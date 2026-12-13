@@ -8,6 +8,8 @@
 // The state machines run without a device (Node tests pass `null`), and an idle `draw` begins no pass.
 import { FAR, NEAR, shader, type Target } from '../probe/gpu.ts'
 import type { View } from './march.ts'
+import { LIGHT_EXTRA, type LocalLightSink } from './lights.ts'
+import { REACTIVE_FORMAT } from './taa.ts'
 import type { BulletImpactMaterial, CombatSound, FirearmId } from './sound/combat.ts'
 import { SABER_GRIP_LOCAL, type WeaponAction } from './weapon-pose.ts'
 import { WEAPON_MESHES, type WeaponMount, type WeaponToolName } from './weapon-mesh.ts'
@@ -687,6 +689,8 @@ export interface CombatToolCallbacks {
   sports?: SportsWasm | null
   combatAudio?: Partial<CombatSound> | null
   emitSparks?(at: Vec3, dir: Vec3, count: number, color: Vec3): void
+  /** Spawns soft depth-faded forward-scattering impact dust/smoke clouds on firearm hits (#1566). */
+  emitImpactDust?(at: Vec3, normal: Vec3, material: number | BulletImpactMaterial | undefined, caliber: 0 | 1 | 2): void
   /** First thing along a ray within `maxDist` cells. Without it shots fly to their range and lasers go straight. */
   raycast?(origin: Vec3, dir: Vec3, maxDist: number): RayHit | null
   /** Firearm impact query with exact bone hits and cover occlusion. Defaults to the ordinary raycast. */
@@ -736,11 +740,40 @@ export interface CombatToolsState {
   rifle: { shots: number; tracers: number; ricochets: number }
   /** Live firearm telemetry when a firearm is equipped, else null (#863). */
   firearm: WeaponTelemetry | null
+  /** Normalized barrel heat (0..1) of the active firearm for shimmer & thermal signatures (#1566). */
+  barrelHeat: number
   rocket: { fired: number; inFlight: number; blasts: number }
   laser: { firing: boolean; segments: number; reflections: number }
   grapple: { phase: 'idle' | 'anchored' ; cables: number; refused: number; pending: Vec3 | null; winch: number }
   tennis: { ready: boolean; phase: RallyPhase | 'off'; ballId: number; score: TennisScoreSnapshot | null; hits: number; bounces: number }
   glowCells: number
+}
+
+export interface CombatHeatWake {
+  readonly a: readonly [number, number, number]
+  readonly b: readonly [number, number, number]
+  readonly radius: number
+  readonly strength: number
+}
+
+export interface CombatReticleTarget {
+  readonly origin: readonly [number, number, number]
+  readonly pos: readonly [number, number, number]
+  readonly normal: readonly [number, number, number]
+  readonly dir: readonly [number, number, number]
+  readonly dist: number
+  readonly spreadRad: number
+  readonly onHostile: boolean
+}
+
+export interface CombatOpticsFeed {
+  readonly barrelHeat: number
+  readonly barrelPos: readonly [number, number, number] | null
+  readonly barrelDir: readonly [number, number, number] | null
+  readonly wakes: readonly CombatHeatWake[]
+  readonly reticle: CombatReticleTarget | null
+  readonly adsActive: boolean
+  readonly reducedFlash: boolean
 }
 
 export interface CombatTools {
@@ -784,9 +817,16 @@ export interface CombatTools {
   viewWeapon(eye: Vec3, forward: Vec3, dt: number): WeaponMount | null
   /** Uploads instance/uniform data; returns true when primitives are ready for `record(pass)`. */
   prepare(to: Target, view: View, time?: number): boolean
-  /** Records prepared combat tool primitives into an active colour-only render pass. */
-  record(pass: GPURenderPassEncoder): void
+  /** Records prepared combat tool primitives into an active colour-only (or colour + reactive) render pass. */
+  record(pass: GPURenderPassEncoder, withReactive?: boolean): void
   draw(encoder: GPUCommandEncoder, to: Target, view: View, time?: number): void
+  /** Emits bounded 2-frame dynamic muzzle-flash bounce lights into `LocalLights` (#1566). */
+  emitLights(sink: LocalLightSink): void
+  /** Enables or disables WCAG-safe reduced-flash mode (disables muzzle bounce lights & damps flash spikes). */
+  setReducedFlash(on: boolean): void
+  readonly reducedFlash: boolean
+  /** Zero-GC snapshot of barrel heat, tracer heat wakes, and projected reticle target for `combat-optics.ts` (#1566). */
+  opticsFeed(eye: Vec3, forward: Vec3): CombatOpticsFeed
   /** Live weapon action snapshot for animating a third-person character (`peekDt` previews the upcoming step). */
   action(peekDt?: number): WeaponAction
   /** Empties live projectiles, cables, sparks, flashes and visual state (on world Reset). Pass `removeJoints = true` to also call `jointsRemove` for each cable. */
@@ -872,15 +912,20 @@ const RETURN_DELAY = 0.12
 /** An assisted return's ball speed (cells/s, ~100 km/h) and where it lands, as a fraction of the far half-court. */
 export const RALLY_SPEED = 280, RALLY_DEPTH = 0.70
 
-/** Floats per drawn primitive: a (xyz, radius), b (xyz, radius), premultiplied colour (rgb, alpha), look (core, falloff, depth softness, 0). */
+/** Floats per drawn primitive: a (xyz, radius), b (xyz, radius), premultiplied colour (rgb, alpha), look (core, falloff, depth softness, mode). */
 export const PRIM_FLOATS = 16
 const MOST_PRIMS = 8192
+/** Minimum interval (s) between full-amplitude muzzle bounce flashes to keep large-area luminance changes below 3 Hz (WCAG 2.3.1). */
+export const MUZZLE_FLASH_MIN_INTERVAL_SEC = 0.34
+/** Number of rendered frames a dynamic muzzle-flash bounce light illuminates nearby walls and the shooter (#1566). */
+export const MUZZLE_BOUNCE_FRAMES = 2
 
 const STEEL: Vec3 = [0.42, 0.44, 0.47]
 const BALL_YELLOW: Vec3 = [0.75, 1.0, 0.08]
 const HOT: Vec3 = [1.0, 0.36, 0.06]
 
-interface Tracer { a: V3; b: V3; born: number; speed: number; life: number; ricochet: boolean }
+interface Tracer { a: V3; b: V3; born: number; speed: number; life: number; wakeLife: number; ricochet: boolean; caliber: number }
+interface MuzzleBounceLight { pos: V3; color: V3; range: number; intensity: number; framesLeft: number }
 interface Rocket { origin: V3; pos: V3; dir: V3; born: number; hitAt: number; hit: RayHit | null; trail: V3[] }
 type ImpactParticle = 'spark' | 'flesh' | 'dust'
 interface Spark { pos: V3; vel: V3; born: number; life: number; color: V3; kind: ImpactParticle }
@@ -926,17 +971,25 @@ export async function createCombatTools(
   let lastFireTool: ToolName | null = null
   let lastFireAt = -1e9
 
-  // Ranged & tactical firearms (#863)
+  // Ranged & tactical firearms (#863, #1566)
   const tracers: Tracer[] = []
+  const muzzleLights: MuzzleBounceLight[] = []
   const rockets: Rocket[] = []
   const sparks: Spark[] = []
   const flashes: Flash[] = []
   let shots = 0, ricochets = 0, rocketsFired = 0, blasts = 0
   let lastRocketAt = -Infinity
+  let lastFullBounceAt = -Infinity
+  let reducedFlash = false
   let laserHeld = false
   let laserSegs: { a: V3; b: V3 }[] = []
   let laserReflections = 0
   let lastLaserSpark = -1
+  const opticsWakesScratch: CombatHeatWake[] = []
+  let cachedReticle: CombatReticleTarget | null = null
+  let cachedReticleEye: V3 = [NaN, NaN, NaN]
+  let cachedReticleDir: V3 = [0, 0, -1]
+  let cachedReticleAt = -1
 
   interface FirearmRuntime {
     mag: number
@@ -951,6 +1004,7 @@ export async function createCombatTools(
     recoilYawDeg: number
     recoilHoldTimer: number
     fireInaccuracyRad: number
+    barrelHeat: number
     zoomStage: ZoomStage
     lastDryFireAt: number
   }
@@ -967,6 +1021,7 @@ export async function createCombatTools(
     recoilYawDeg: 0,
     recoilHoldTimer: 0,
     fireInaccuracyRad: 0,
+    barrelHeat: 0,
     zoomStage: 0,
     lastDryFireAt: -1e9,
   })
@@ -1420,9 +1475,38 @@ export async function createCombatTools(
     } else {
       audio?.[spec.soundCue]?.({ at: origin })
     }
-    flashes.push({ at: [...origin], born: now, life: 0.045, radius: spec.flashRadius, color: spec.flashColor })
+    const flashGain = reducedFlash ? 0.32 : 1.0
+    flashes.push({
+      at: [...origin],
+      born: now,
+      life: reducedFlash ? 0.032 : 0.045,
+      radius: spec.flashRadius * (reducedFlash ? 0.72 : 1.0),
+      color: mul(spec.flashColor, flashGain),
+    })
+    // 2-frame dynamic muzzle-flash bounce light illuminating nearby walls and the shooter (#1566).
+    // Bounded for WCAG 2.3.1 / epilepsy safety: full bounce at <= 3 Hz cadence, damped steady glow during rapid auto fire, and off under reducedFlash.
+    if (!reducedFlash) {
+      const rapid = now - lastFullBounceAt < MUZZLE_FLASH_MIN_INTERVAL_SEC
+      if (!rapid) lastFullBounceAt = now
+      const calScale = spec.impactCaliber >= 2 ? 1.35 : spec.impactCaliber === 0 ? 0.78 : 1.0
+      const bounceIntensity = (rapid ? 0.36 : 1.0) * calScale
+      const bouncePos = add(origin, mul(shotDir, 3.2))
+      if (muzzleLights.length >= 6) muzzleLights.shift()
+      muzzleLights.push({
+        pos: bouncePos,
+        color: [spec.flashColor[0] * 1.45, spec.flashColor[1] * 1.25, spec.flashColor[2] * 0.95],
+        range: 46 + spec.impactCaliber * 12,
+        intensity: bounceIntensity,
+        framesLeft: MUZZLE_BOUNCE_FRAMES,
+      })
+    }
+    // Sustained-fire barrel heat accumulation (cools exponentially in updateFirearms).
+    const heatPerShot = spec.impactCaliber >= 2 ? 0.22 : spec.impactCaliber === 0 ? 0.085 : 0.115
+    st.barrelHeat = clamp(st.barrelHeat + heatPerShot, 0, 1)
     const path = sub(end, origin)
-    tracers.push({ a: [...origin], b: [...end], born: now, speed: spec.muzzleSpeed, life: len(path) / spec.muzzleSpeed + 0.09, ricochet: false })
+    const flightSec = len(path) / spec.muzzleSpeed
+    const wakeLife = flightSec + (spec.impactCaliber >= 2 ? 0.42 : 0.28)
+    tracers.push({ a: [...origin], b: [...end], born: now, speed: spec.muzzleSpeed, life: flightSec + 0.12, wakeLife, ricochet: false, caliber: spec.impactCaliber })
 
     // Advance recoil table & bloom for the next shot.
     const nextIdx = Math.min(spec.sprayPattern.length - 1, shotIdx + 1)
@@ -1457,6 +1541,9 @@ export async function createCombatTools(
       const dust: V3 = muzzleHit.material === MAT.BRICK ? [0.60, 0.29, 0.18] : [0.58, 0.51, 0.42]
       sparksOf(muzzleHit.pos, muzzleHit.normal, bits, dust, 28, 'dust')
     }
+    if (!flesh) {
+      cb.emitImpactDust?.(muzzleHit.pos, muzzleHit.normal, muzzleHit.material, spec.impactCaliber)
+    }
     audio?.bulletImpact?.(
       muzzleHit.material ?? (flesh ? 'flesh' : muzzleHit.car ? 'steel' : muzzleHit.mirror ? 'glass' : muzzleHit.hard ? 'steel' : 'concrete'),
       { at: muzzleHit.pos, dist: muzzleHit.dist, caliber: spec.impactCaliber },
@@ -1468,7 +1555,9 @@ export async function createCombatTools(
       const out = unit(add(reflect(along, muzzleHit.normal), mul(muzzleHit.normal, 0.08)))
       const again = cb.raycast?.(add(muzzleHit.pos, mul(muzzleHit.normal, 0.2)), out, 600) ?? null
       const rEnd = again ? [...again.pos] as V3 : add(muzzleHit.pos, mul(out, 600))
-      tracers.push({ a: [...muzzleHit.pos] as V3, b: rEnd, born: now + len(path) / spec.muzzleSpeed, speed: spec.muzzleSpeed * 0.7, life: len(sub(rEnd, muzzleHit.pos)) / (spec.muzzleSpeed * 0.7) + 0.09, ricochet: true })
+      const rSpeed = spec.muzzleSpeed * 0.7
+      const rFlight = len(sub(rEnd, muzzleHit.pos)) / rSpeed
+      tracers.push({ a: [...muzzleHit.pos] as V3, b: rEnd, born: now + flightSec, speed: rSpeed, life: rFlight + 0.11, wakeLife: rFlight + 0.24, ricochet: true, caliber: spec.impactCaliber })
       audio?.ricochet?.({ at: muzzleHit.pos })
     }
     return true
@@ -1502,6 +1591,10 @@ export async function createCombatTools(
         }
       }
       if (st.cooldown > 0) st.cooldown -= step
+      if (st.barrelHeat > 0) {
+        st.barrelHeat *= Math.exp(-step * 0.28)
+        if (st.barrelHeat < 1e-3) st.barrelHeat = 0
+      }
       if (st.recoilHoldTimer > 0) {
         st.recoilHoldTimer = Math.max(0, st.recoilHoldTimer - step)
         // Fire inaccuracy still recovers gently on semi-auto between shots while recoil index holds briefly.
@@ -2224,7 +2317,7 @@ export async function createCombatTools(
         rockets.splice(i, 1)
       }
     }
-    for (let i = tracers.length - 1; i >= 0; i--) if (now - tracers[i].born > tracers[i].life) tracers.splice(i, 1)
+    for (let i = tracers.length - 1; i >= 0; i--) if (now - tracers[i].born > Math.max(tracers[i].life, tracers[i].wakeLife)) tracers.splice(i, 1)
     for (let i = sparks.length - 1; i >= 0; i--) {
       const s = sparks[i]
       if (now - s.born > s.life) { sparks.splice(i, 1); continue }
@@ -2253,7 +2346,7 @@ export async function createCombatTools(
   let base: V3 = [0, 0, 0]
   let look: V3 = [0, 0, -1]
   /** One capsule from `a` to `b` (a == b: a sprite), clipped to in front of the eye. */
-  const prim = (a: Vec3, b: Vec3, ra: number, rb: number, rgb: Vec3, alpha: number, core: number, falloff: number, soft = 0.5) => {
+  const prim = (a: Vec3, b: Vec3, ra: number, rb: number, rgb: Vec3, alpha: number, core: number, falloff: number, soft = 0.5, mode = 0) => {
     if (count >= MOST_PRIMS) return
     let pa = sub(a, base), pb = sub(b, base)
     const minZ = NEAR * 1.5
@@ -2270,7 +2363,7 @@ export async function createCombatTools(
     list[o] = pa[0]; list[o + 1] = pa[1]; list[o + 2] = pa[2]; list[o + 3] = ra
     list[o + 4] = pb[0]; list[o + 5] = pb[1]; list[o + 6] = pb[2]; list[o + 7] = rb
     list[o + 8] = rgb[0]; list[o + 9] = rgb[1]; list[o + 10] = rgb[2]; list[o + 11] = alpha
-    list[o + 12] = core; list[o + 13] = falloff; list[o + 14] = soft; list[o + 15] = 0
+    list[o + 12] = core; list[o + 13] = falloff; list[o + 14] = soft; list[o + 15] = mode
     count++
   }
   const sprite = (at: Vec3, r: number, rgb: Vec3, alpha: number, core: number, falloff: number) => prim(at, at, r, r, rgb, alpha, core, falloff)
@@ -2342,17 +2435,93 @@ export async function createCombatTools(
       // Small and sharp, so neighbours run together into a glowing seam rather than a pile of beads.
       sprite([glow[i], glow[i + 1], glow[i + 2]], 0.32 + 0.12 * h, [HOT[0] * 2.2 * hot + saberColor[0] * 0.2 * hot, HOT[1] * 2.2 * hot * h, HOT[2] * 1.2 * hot * h], 0, 0.2 * hot * h, 3.5)
     }
-    // Tracers: a bright streak running along the path, and a faint line left behind it.
+    // Tracers (#1566): HDR velocity-stretched comet core + swirling heat-refraction wake.
     for (const t of tracers) {
       const age = now - t.born
       if (age < 0) continue
       const full = len(sub(t.b, t.a))
+      if (full < 0.25) continue
       const dir = unit(sub(t.b, t.a))
+      const flightSec = full / Math.max(t.speed, 1)
       const head = Math.min(full, age * t.speed)
-      const tail = Math.max(0, head - TRACER_LENGTH)
-      if (head < full) prim(add(t.a, mul(dir, tail)), add(t.a, mul(dir, head)), 0.05, 0.1, t.ricochet ? [5, 3, 1.2] : [7, 5, 2.2], 0, 1.5, 1.2, 0.2)
-      const fade = clamp(1 - (age - full / t.speed) / 0.09, 0, 1) * 0.5
-      if (fade > 0) prim(t.a, add(t.a, mul(dir, head)), 0.03, 0.03, [fade * 1.5, fade * 1.1, fade * 0.6], 0, 0, 1, 0.2)
+      // Velocity-stretched tracer length: faster calibers draw longer luminous streaks.
+      const stretchLen = clamp(t.speed * 0.0115, TRACER_LENGTH * 0.55, TRACER_LENGTH * 2.15)
+      const tail = Math.max(0, head - stretchLen)
+      const calBoost = 1 + t.caliber * 0.28
+      if (head < full && head > tail + 0.1) {
+        const hdrCol: Vec3 = t.ricochet
+          ? [6.5 * calBoost, 3.6 * calBoost, 1.1]
+          : [9.5 * calBoost, 6.4 * calBoost, 2.4 * calBoost]
+        prim(
+          add(t.a, mul(dir, tail)),
+          add(t.a, mul(dir, head)),
+          0.035 * calBoost,
+          0.115 * calBoost,
+          hdrCol,
+          0,
+          4.2 * calBoost,
+          1.35,
+          0.25,
+          2,
+        )
+      }
+      // Hot lingering tracer afterglow line.
+      const fade = clamp(1 - (age - flightSec) / 0.11, 0, 1)
+      if (fade > 0.02) {
+        const glowStart = Math.max(0, head - Math.min(full, stretchLen * 2.4))
+        prim(
+          add(t.a, mul(dir, glowStart)),
+          add(t.a, mul(dir, head)),
+          0.025,
+          0.055 * calBoost,
+          [fade * 2.4 * calBoost, fade * 1.45 * calBoost, fade * 0.55],
+          0,
+          fade * 0.75,
+          1.4,
+          0.25,
+          0,
+        )
+      }
+      // Swirling heat-refraction wake trailing behind the supersonic bullet.
+      const wakeFade = clamp(1 - (age - flightSec) / Math.max(0.08, t.wakeLife - flightSec), 0, 1)
+      if (wakeFade > 0.03 && head > 2.0) {
+        const wakeStart = Math.max(0, head - Math.min(full, 240))
+        const wRadius = (0.36 + 0.34 * (1 - wakeFade)) * calBoost
+        prim(
+          add(t.a, mul(dir, wakeStart)),
+          add(t.a, mul(dir, head)),
+          wRadius * 1.15,
+          wRadius * 0.65,
+          [0.95 * wakeFade * 0.24, 0.88 * wakeFade * 0.21, 0.78 * wakeFade * 0.18],
+          wakeFade * 0.09,
+          wakeFade * 0.45,
+          1.6,
+          0.6,
+          1,
+        )
+      }
+    }
+    // Sustained-fire barrel heat shimmer plume rising from a hot firearm muzzle (#1566).
+    const activeFid = firearmIdOf(tool)
+    if (activeFid) {
+      const fst = firearmStateOf(activeFid)
+      if (fst.barrelHeat > 0.22) {
+        const heatK = clamp((fst.barrelHeat - 0.22) / 0.78, 0, 1)
+        const muzzle = muzzleOf(base, look, tool ?? activeFid, h)
+        const top = add(muzzle, [0, 2.2 + heatK * 2.4, 0])
+        prim(
+          muzzle,
+          top,
+          0.42 + heatK * 0.28,
+          0.78 + heatK * 0.48,
+          [0.95 * heatK * 0.20, 0.82 * heatK * 0.17, 0.68 * heatK * 0.14],
+          heatK * 0.06,
+          heatK * 0.35,
+          1.8,
+          0.7,
+          1,
+        )
+      }
     }
     // Rockets: a hot exhaust, a white-hot nozzle, and grey smoke left along the way.
     for (const r of rockets) {
@@ -2523,17 +2692,125 @@ export async function createCombatTools(
     }
   }
 
-  const state = (): CombatToolsState => ({
-    tool,
-    saber: { id: saberId, physics: !!melee, ignited: saberIgnited, extension: saberExt, tipSpeed: saberTip, swinging: swingAt >= 0, carved: carvedCount, clashes },
-    rifle: { shots, tracers: tracers.filter((t) => !t.ricochet).length, ricochets },
-    firearm: telemetryOf(tool),
-    rocket: { fired: rocketsFired, inFlight: rockets.length, blasts },
-    laser: { firing: laserHeld, segments: laserSegs.length, reflections: laserReflections },
-    grapple: { phase: pending ? 'anchored' : 'idle', cables: cables.length, refused, pending: pending ? pending.pos : null, winch: reelSpeed },
-    tennis: { ready: !!court, phase: court ? court.phase : 'off', ballId: court ? court.ballId : 0, score: court ? court.getScore() : null, hits: tennisHits, bounces: tennisBounces },
-    glowCells: glow.length / 4,
-  })
+  const state = (): CombatToolsState => {
+    const activeFid = firearmIdOf(tool)
+    return {
+      tool,
+      saber: { id: saberId, physics: !!melee, ignited: saberIgnited, extension: saberExt, tipSpeed: saberTip, swinging: swingAt >= 0, carved: carvedCount, clashes },
+      rifle: { shots, tracers: tracers.filter((t) => !t.ricochet && now - t.born <= t.life).length, ricochets },
+      firearm: telemetryOf(tool),
+      barrelHeat: activeFid ? firearmStateOf(activeFid).barrelHeat : 0,
+      rocket: { fired: rocketsFired, inFlight: rockets.length, blasts },
+      laser: { firing: laserHeld, segments: laserSegs.length, reflections: laserReflections },
+      grapple: { phase: pending ? 'anchored' : 'idle', cables: cables.length, refused, pending: pending ? pending.pos : null, winch: reelSpeed },
+      tennis: { ready: !!court, phase: court ? court.phase : 'off', ballId: court ? court.ballId : 0, score: court ? court.getScore() : null, hits: tennisHits, bounces: tennisBounces },
+      glowCells: glow.length / 4,
+    }
+  }
+
+  const emitLights = (sink: LocalLightSink): void => {
+    if (reducedFlash) {
+      muzzleLights.length = 0
+      return
+    }
+    for (let i = muzzleLights.length - 1; i >= 0; i--) {
+      const ml = muzzleLights[i]
+      if (ml.framesLeft <= 0) {
+        muzzleLights.splice(i, 1)
+        continue
+      }
+      // Frame 1 = 100% punchy bounce on walls & shooter; Frame 2 = 55% natural afterglow decay.
+      const frameScale = ml.framesLeft >= MUZZLE_BOUNCE_FRAMES ? 1.0 : 0.55
+      const k = ml.intensity * frameScale
+      sink.addPoint(
+        ml.pos[0], ml.pos[1], ml.pos[2],
+        ml.color[0] * k, ml.color[1] * k, ml.color[2] * k,
+        ml.range,
+        ml.range * 0.24,
+        1.15,
+        160,
+        LIGHT_EXTRA,
+      )
+      ml.framesLeft--
+      if (ml.framesLeft <= 0) muzzleLights.splice(i, 1)
+    }
+  }
+
+  const opticsFeed = (at: Vec3, forward: Vec3): CombatOpticsFeed => {
+    const activeFid = firearmIdOf(tool)
+    const fst = activeFid ? firearmStateOf(activeFid) : null
+    const barrelHeat = fst ? fst.barrelHeat : 0
+    const d = unit(forward)
+    const h = holder()
+    const barrelPos = activeFid ? muzzleOf(at, d, tool ?? activeFid, h) : null
+    const barrelDir = activeFid ? (h ? handFwd(h) : d) : null
+    opticsWakesScratch.length = 0
+    for (let i = 0; i < tracers.length && opticsWakesScratch.length < 8; i++) {
+      const t = tracers[i]
+      const age = now - t.born
+      if (age < 0) continue
+      const full = len(sub(t.b, t.a))
+      if (full < 1) continue
+      const flightSec = full / Math.max(t.speed, 1)
+      const wakeFade = clamp(1 - (age - flightSec) / Math.max(0.08, t.wakeLife - flightSec), 0, 1)
+      if (wakeFade <= 0.04) continue
+      const dir = unit(sub(t.b, t.a))
+      const head = Math.min(full, age * t.speed)
+      const wakeStart = Math.max(0, head - Math.min(full, 220))
+      if (head <= wakeStart + 0.5) continue
+      opticsWakesScratch.push({
+        a: add(t.a, mul(dir, wakeStart)),
+        b: add(t.a, mul(dir, head)),
+        radius: (0.45 + 0.35 * (1 - wakeFade)) * (1 + t.caliber * 0.25),
+        strength: wakeFade * (0.65 + t.caliber * 0.2),
+      })
+    }
+    const adsActive = Boolean(activeFid && !fst?.reloading && (aimHeld || closeShoulder || (fst?.zoomStage ?? 0) > 0))
+    const wantReticle = Boolean(activeFid && !fst?.reloading && (adsActive || laserHeld || (tool !== null && lastFireTool === tool && now - lastFireAt < 0.65)))
+    let reticle: CombatReticleTarget | null = null
+    if (wantReticle && barrelPos) {
+      const moved =
+        Math.abs(at[0] - cachedReticleEye[0]) > 0.05 ||
+        Math.abs(at[1] - cachedReticleEye[1]) > 0.05 ||
+        Math.abs(at[2] - cachedReticleEye[2]) > 0.05 ||
+        dot(d, cachedReticleDir) < 0.99995 ||
+        Math.abs(now - cachedReticleAt) > 0.03
+      if (moved) {
+        cachedReticleEye = [at[0], at[1], at[2]]
+        cachedReticleDir = d
+        cachedReticleAt = now
+        const spec = WEAPONS[activeFid!]
+        const raycast = cb.firearmRaycast ?? cb.raycast
+        const aimRes = resolveAim(at, d, Math.min(spec.range, 2400), h, raycast)
+        if (aimRes.hit) {
+          const tel = telemetryOf(tool)
+          cachedReticle = {
+            origin: barrelPos,
+            pos: [aimRes.hit.pos[0], aimRes.hit.pos[1], aimRes.hit.pos[2]],
+            normal: [aimRes.hit.normal[0], aimRes.hit.normal[1], aimRes.hit.normal[2]],
+            dir: unit(sub(aimRes.hit.pos, at), d),
+            dist: aimRes.hit.dist,
+            spreadRad: tel?.spreadRad ?? spec.baseInaccuracyRad,
+            onHostile: aimRes.hit.npcSeed !== undefined || Boolean(aimRes.hit.car),
+          }
+        } else {
+          cachedReticle = null
+        }
+      }
+      reticle = cachedReticle
+    } else {
+      cachedReticle = null
+    }
+    return {
+      barrelHeat,
+      barrelPos,
+      barrelDir,
+      wakes: opticsWakesScratch,
+      reticle,
+      adsActive,
+      reducedFlash,
+    }
+  }
 
   const ignite = (on?: boolean) => {
     const want = on ?? !saberIgnited
@@ -2659,7 +2936,8 @@ export async function createCombatTools(
       const speed = opts?.speed ?? BULLET_SPEED * 0.72
       const dist = len(sub(b, a))
       if (dist < 0.5) return
-      tracers.push({ a, b, born: now, speed, life: dist / speed + 0.09, ricochet: !!opts?.ricochet })
+      const flightSec = dist / speed
+      tracers.push({ a, b, born: now, speed, life: flightSec + 0.11, wakeLife: flightSec + 0.28, ricochet: !!opts?.ricochet, caliber: 1 })
     },
     fireRocket,
     fireLaser,
@@ -2676,8 +2954,8 @@ export async function createCombatTools(
       const { data, count: n } = drawList(view.eye, view.forward)
       return renderer.prepare(to, view, data, n, now)
     },
-    record(pass) {
-      renderer?.record(pass)
+    record(pass, withReactive = false) {
+      renderer?.record(pass, withReactive)
     },
     draw(encoder, to, view, time) {
       void time
@@ -2685,6 +2963,13 @@ export async function createCombatTools(
       const { data, count: n } = drawList(view.eye, view.forward)
       renderer.draw(encoder, to, view, data, n, now)
     },
+    emitLights,
+    setReducedFlash(on) {
+      reducedFlash = Boolean(on)
+      if (reducedFlash) muzzleLights.length = 0
+    },
+    get reducedFlash() { return reducedFlash },
+    opticsFeed,
     action,
     clear(removeJoints = false) {
       aimHeld = closeShoulder = false
@@ -2698,8 +2983,11 @@ export async function createCombatTools(
       reelUntil = -1
       rockets.length = 0
       tracers.length = 0
+      muzzleLights.length = 0
       sparks.length = 0
       flashes.length = 0
+      cachedReticle = null
+      lastFullBounceAt = -Infinity
       glow = new Float32Array(0)
       ballTrail.length = 0
       ballVisualPos = null
@@ -2781,7 +3069,28 @@ struct VOut {
   return out;
 }
 
-@fragment fn fs(in: VOut) -> @location(0) vec4f {
+fn combatHash(p: vec2f) -> f32 {
+  let q = fract(p * vec2f(127.1, 311.7));
+  return fract((q.x + q.y) * dot(q, q + 19.19));
+}
+
+fn combatNoise(p: vec2f) -> f32 {
+  let i = floor(p);
+  let f = fract(p);
+  let e = f * f * (3.0 - 2.0 * f);
+  return mix(
+    mix(combatHash(i), combatHash(i + vec2f(1.0, 0.0)), e.x),
+    mix(combatHash(i + vec2f(0.0, 1.0)), combatHash(i + vec2f(1.0, 1.0)), e.x),
+    e.y,
+  );
+}
+
+struct CombatShade {
+  colour: vec4f,
+  reactive: f32,
+}
+
+fn evalCombatFs(in: VOut) -> CombatShade {
   let maxCoord = vec2i(max(i32(u.resX) - 1, 0), max(i32(u.resY) - 1, 0));
   let px = clamp(vec2i(in.pos.xy), vec2i(0), maxCoord);
   let sceneD = textureLoad(depthTex, px, 0);
@@ -2794,18 +3103,64 @@ struct VOut {
   let r = max(mix(in.span.y, in.span.z, f), 1e-4);
   let dist = length(vec2f(in.uv.x - along, in.uv.y)) / r;
   if (dist >= 1.0) { discard; }
-  let halo = pow(1.0 - dist, max(in.look.y, 0.05));
-  let coreMask = 1.0 - smoothstep(0.0, 0.34, dist);
-  // Soft where it meets a surface, over a little of its own size.
-  let fade = saturate((sceneZ - fragZ) / max(r * 4.0 * in.look.z, 0.05));
-  let rgb = in.colour.rgb * halo + vec3f(in.look.x * coreMask);
-  return vec4f(rgb, in.colour.a * halo) * fade;
+  // C1-smooth depth intersection fade eliminates hard seams against walls & cover.
+  let rawSoft = saturate((sceneZ - fragZ) / max(r * 4.0 * in.look.z, 0.05));
+  let fade = rawSoft * rawSoft * (3.0 - 2.0 * rawSoft);
+  let mode = u32(in.look.w + 0.5);
+
+  var outCol = vec4f(0.0);
+  var react = 0.0;
+  if (mode == 1u) {
+    // Mode 1: Swirling heat-refraction wake / barrel shimmer ribbon.
+    let scroll = vec2f(in.uv.x * 0.42 - u.time * 18.0, in.uv.y / r * 2.6);
+    let n0 = combatNoise(scroll);
+    let warp = vec2f(n0 - 0.5, combatNoise(scroll + vec2f(4.3, 1.9)) - 0.5);
+    let n1 = combatNoise(scroll * 2.1 + warp * 1.45 + vec2f(0.0, sin(in.uv.x * 0.8 + u.time * 14.0) * 0.6));
+    let swirl = smoothstep(0.26, 0.86, n0 * 0.55 + n1 * 0.45);
+    let radial = pow(1.0 - dist, max(in.look.y, 0.5));
+    let endTaper = smoothstep(0.0, 0.14, f) * (1.0 - smoothstep(0.86, 1.0, f));
+    let wisp = swirl * radial * max(endTaper, select(0.0, 1.0, lenAB <= 1e-4));
+    // Subtle warm chromatic mirage glint along turbulent eddies.
+    let glint = pow(swirl, 2.6) * in.look.x * radial;
+    let rgb = in.colour.rgb * wisp + vec3f(0.75, 0.58, 0.36) * glint;
+    outCol = vec4f(rgb, in.colour.a * wisp) * fade;
+    react = clamp(wisp * 0.72, 0.0, 0.85) * fade;
+  } else if (mode == 2u) {
+    // Mode 2: HDR velocity-stretched bullet tracer comet (bright leading head, razor core, tapered plasma tail).
+    let tailTaper = pow(clamp(f, 0.0, 1.0), 0.72);
+    let tipBoost = 1.0 + 1.35 * smoothstep(0.78, 1.0, f);
+    let halo = pow(1.0 - dist, max(in.look.y, 0.05)) * (0.28 + 0.72 * tailTaper);
+    let coreMask = (1.0 - smoothstep(0.0, 0.36, dist)) * (0.35 + 0.65 * tailTaper) * tipBoost;
+    let rgb = in.colour.rgb * halo * tipBoost + vec3f(1.0, 0.96, 0.86) * (in.look.x * coreMask);
+    outCol = vec4f(rgb, in.colour.a * halo) * fade;
+    let luma = dot(max(rgb, vec3f(0.0)), vec3f(0.2126, 0.7152, 0.0722));
+    react = clamp(luma / (0.35 + luma), 0.0, 0.96) * fade;
+  } else {
+    let halo = pow(1.0 - dist, max(in.look.y, 0.05));
+    let coreMask = 1.0 - smoothstep(0.0, 0.34, dist);
+    let rgb = in.colour.rgb * halo + vec3f(in.look.x * coreMask);
+    outCol = vec4f(rgb, in.colour.a * halo) * fade;
+    let luma = dot(max(rgb, vec3f(0.0)), vec3f(0.2126, 0.7152, 0.0722));
+    react = clamp(max(in.colour.a * halo, luma / (0.45 + luma)), 0.0, 0.94) * fade;
+  }
+  return CombatShade(outCol, react);
+}
+
+struct CombatReactOut {
+  @location(0) colour: vec4f,
+  @location(1) reactive: vec4f,
+}
+
+@fragment fn fs(in: VOut) -> @location(0) vec4f { return evalCombatFs(in).colour; }
+@fragment fn fs_react(in: VOut) -> CombatReactOut {
+  let s = evalCombatFs(in);
+  return CombatReactOut(s.colour, vec4f(s.reactive, 0.0, 0.0, 1.0));
 }
 `
 
 interface CombatRenderer {
   prepare(to: Target, view: View, data: Float32Array, count: number, time: number): boolean
-  record(pass: GPURenderPassEncoder): void
+  record(pass: GPURenderPassEncoder, withReactive?: boolean): void
   draw(encoder: GPUCommandEncoder, to: Target, view: View, data: Float32Array, count: number, time: number): void
   destroy(): void
 }
@@ -2820,26 +3175,44 @@ async function createCombatRenderer(device: GPUDevice, format: GPUTextureFormat)
       { binding: 1, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'depth' } },
     ],
   })
+  const pipeLayout = device.createPipelineLayout({ bindGroupLayouts: [layout] })
   // Premultiplied: alpha 0 adds light (plasma, tracers, beams), alpha 1 covers (hilt, cable, ball).
   const blend: GPUBlendComponent = { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' }
-  const pipeline = await device.createRenderPipelineAsync({
-    label: 'combat-tools',
-    layout: device.createPipelineLayout({ bindGroupLayouts: [layout] }),
-    vertex: {
-      module, entryPoint: 'vs',
-      buffers: [{
-        arrayStride: PRIM_FLOATS * 4, stepMode: 'instance',
-        attributes: [
-          { shaderLocation: 0, offset: 0, format: 'float32x4' },
-          { shaderLocation: 1, offset: 16, format: 'float32x4' },
-          { shaderLocation: 2, offset: 32, format: 'float32x4' },
-          { shaderLocation: 3, offset: 48, format: 'float32x4' },
+  const reactiveBlend: GPUBlendComponent = { srcFactor: 'one', dstFactor: 'one', operation: 'max' }
+  const vertex: GPUVertexState = {
+    module, entryPoint: 'vs',
+    buffers: [{
+      arrayStride: PRIM_FLOATS * 4, stepMode: 'instance',
+      attributes: [
+        { shaderLocation: 0, offset: 0, format: 'float32x4' },
+        { shaderLocation: 1, offset: 16, format: 'float32x4' },
+        { shaderLocation: 2, offset: 32, format: 'float32x4' },
+        { shaderLocation: 3, offset: 48, format: 'float32x4' },
+      ],
+    }],
+  }
+  const [pipeline, pipelineReact] = await Promise.all([
+    device.createRenderPipelineAsync({
+      label: 'combat-tools',
+      layout: pipeLayout,
+      vertex,
+      fragment: { module, entryPoint: 'fs', targets: [{ format, blend: { color: blend, alpha: blend } }] },
+      primitive: { topology: 'triangle-strip', cullMode: 'none' },
+    }),
+    device.createRenderPipelineAsync({
+      label: 'combat-tools-react',
+      layout: pipeLayout,
+      vertex,
+      fragment: {
+        module, entryPoint: 'fs_react',
+        targets: [
+          { format, blend: { color: blend, alpha: blend } },
+          { format: REACTIVE_FORMAT, blend: { color: reactiveBlend, alpha: reactiveBlend } },
         ],
-      }],
-    },
-    fragment: { module, entryPoint: 'fs', targets: [{ format, blend: { color: blend, alpha: blend } }] },
-    primitive: { topology: 'triangle-strip', cullMode: 'none' },
-  })
+      },
+      primitive: { topology: 'triangle-strip', cullMode: 'none' },
+    }),
+  ])
   const uniforms = device.createBuffer({ label: 'combat-tools uniforms', size: 64, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
   const u = new Float32Array(16)
   let instances: GPUBuffer | null = null
@@ -2867,9 +3240,9 @@ async function createCombatRenderer(device: GPUDevice, format: GPUTextureFormat)
       preparedCount = count
       return true
     },
-    record(pass) {
+    record(pass, withReactive = false) {
       if (preparedCount <= 0 || !instances || !bound) return
-      pass.setPipeline(pipeline)
+      pass.setPipeline(withReactive ? pipelineReact : pipeline)
       pass.setBindGroup(0, bound.group)
       pass.setVertexBuffer(0, instances)
       pass.draw(4, preparedCount)

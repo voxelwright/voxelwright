@@ -3784,6 +3784,9 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
       addWallSkid(start, end, normal, width, strength) { return ring.addWallSkid(start, end, normal, width, strength) },
       addGraffiti(pos, normal, size, color, seed, upHint) { return ring.addGraffiti(pos, normal, size, color, seed, upHint) },
       addPoster(pos, normal, width, height, color, seed, upHint) { return ring.addPoster(pos, normal, width, height, color, seed, upHint) },
+      addConcreteSpall(pos, normal, radius, intensity, edgeContrast) { return ring.addConcreteSpall(pos, normal, radius, intensity, edgeContrast) },
+      addMetalSlag(pos, normal, radius, slagGlow, coolRate) { return ring.addMetalSlag(pos, normal, radius, slagGlow, coolRate) },
+      addWoodSplinter(pos, normal, radius, grainHint) { return ring.addWoodSplinter(pos, normal, radius, grainHint) },
       step(dt, rainIntensity = 0) { ring.step(dt, rainIntensity) },
       sync(referencePos, rainWetness = 0, worldTime = 0) {
         if (destroyed) throw new Error('decals: cannot sync after destroy()')

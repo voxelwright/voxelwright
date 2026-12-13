@@ -25,7 +25,15 @@ import {
   packLookUniforms,
   type GlowLookInput,
 } from './looks.ts'
+import {
+  createCombatOptics,
+  isCombatOpticsActive,
+  type CombatOpticsInput,
+  type CombatOpticsPass,
+  type CombatOpticsStats,
+} from './combat-optics.ts'
 export type { DofSettings, GlowLookInput, LookBuffers, LookThemeId, LookThemeSpec } from './looks.ts'
+export type { CombatOpticsInput, CombatOpticsStats } from './combat-optics.ts'
 
 const query = typeof location === 'undefined' ? null : new URLSearchParams(location.search)
 const tonemap = query?.get('tonemap')
@@ -1697,6 +1705,8 @@ type GlowDraw = (
   rcas?: number,
   /** Precompile on equip. While looking through the lens, pass the active depth extent before temporal upscaling. */
   scope?: 'warm' | readonly [number, number],
+  /** Optional third-person combat optics (half-res ADS bokeh, heat shimmer, projected reticle, thermal/breach optic, #1566). */
+  combatOptics?: CombatOpticsInput | null,
 ) => void
 /** The last pass, plus async pre-warm hooks for spells (`warmFx`) and stylised looks/motion-blur/DoF (`warmLook`). */
 export type GlowPass = GlowDraw & {
@@ -1713,6 +1723,8 @@ export type GlowPass = GlowDraw & {
   bloomPyramidTexture(): GPUTexture | null
   /** The exposure the last draw mapped the picture with (before the GPU histogram multiplier, which it does not read back). */
   exposure(): number
+  /** Stats from the lazy Render Graph combat optics pass (`null` until first active combat optics frame, #1566). */
+  combatOpticsStats(): CombatOpticsStats | null
   destroy(): void
 }
 
@@ -2596,13 +2608,14 @@ export async function glow(gpu: Gpu, opts?: { readonly autoExposure?: boolean })
 
   let exposureScale = 1.0
   let lastExposure = DAY_EXPOSURE
+  let combatOpticsPass: CombatOpticsPass | null = null
   const setExposureScale = (scale: number) => {
     exposureScale = Number.isFinite(scale) ? Math.max(0.05, Math.min(8.0, scale)) : 1.0
   }
 
   const draw: GlowDraw = (
     encoder, from, to, rain = 0, time = 0, grade = [1.25, 0.35], night = 0, tint = [1, 1, 1],
-    drive = 0, drift = 0, fx = null, depth = null, portal = null, look = null, skyDay = 1 - night, gameRate = 1, lowSun = 0, rcas = 0, scope,
+    drive = 0, drift = 0, fx = null, depth = null, portal = null, look = null, skyDay = 1 - night, gameRate = 1, lowSun = 0, rcas = 0, scope, combatOptics = null,
   ) => {
     const scopeSize = scope === 'warm' ? undefined : scope
     const wantMotion = isMotionBlurActive(look)
@@ -2783,6 +2796,14 @@ export async function glow(gpu: Gpu, opts?: { readonly autoExposure?: boolean })
         dofWorkAllocScratch[0] = ls.capW; dofWorkAllocScratch[1] = ls.capH
         workSrc = dofWorkSrc
       }
+    }
+
+    // Optional third-person combat optics Render Graph pass (0 passes / 0 ms / 0 VRAM when idle, #1566).
+    if (isCombatOpticsActive(combatOptics)) {
+      combatOpticsPass ??= createCombatOptics(device)
+      workSrc = combatOpticsPass.apply(encoder, workSrc, combatOptics)
+    } else if (combatOpticsPass) {
+      combatOpticsPass.apply(encoder, workSrc, null)
     }
 
     const { k, binds, spdBaseBg } = keep(workSrc)
@@ -3110,6 +3131,10 @@ export async function glow(gpu: Gpu, opts?: { readonly autoExposure?: boolean })
       fxPass.runeTex.destroy()
       fxPass = null
     }
+    if (combatOpticsPass) {
+      combatOpticsPass.destroy()
+      combatOpticsPass = null
+    }
     if (lookState) {
       lookState.lookUbo.destroy()
       lookState.brightAuxUbo.destroy()
@@ -3142,6 +3167,7 @@ export async function glow(gpu: Gpu, opts?: { readonly autoExposure?: boolean })
     exposureBuffer: eye,
     bloomPyramidTexture: () => kept?.pyrTex ?? null,
     exposure: () => lastExposure,
+    combatOpticsStats: () => combatOpticsPass?.stats() ?? null,
     destroy,
   })
 }

@@ -585,6 +585,7 @@ export async function bootTier2(ctx: EngineContext<GameServices>): Promise<void>
     getRacing: () => racingBoot?.racing ?? null, getInteriorSys: () => playFeat?.interiors ?? null,
     getWalkInSys: () => playFeat?.walkIn ?? null, getPlayedHud: () => localUi?.playedHud ?? null,
     getGroundTrails: () => pipelines.groundTrails,
+    getCarWheels: () => pipelines.carWheels,
     isPlayerDead: () => playerHealth.health === 0,
     getRealmUiRef: () => localUi?.realmUiRef ?? null, getTelemetry: () => worldUi.telemetry,
     getTools: () => toolsApi?.tools ?? [], getTool: () => toolsApi?.tool ?? 0, pickTool: (i) => { toolsApi?.pickTool(i) },
@@ -807,7 +808,7 @@ export async function bootTier2(ctx: EngineContext<GameServices>): Promise<void>
     blast, ignite, strike, make, put, change, burst: (n) => frameLoop.burst(n),
     shoot: () => cs.shoot(), cut: (at, radius) => cs.cut(at, radius), place,
     wheelVehicles, drawAhead: moverBridge.drawAhead, fallOn: moverBridge.fallOn,
-    stepSpells: cs.stepSpells, stepFight: cs.stepFight, drawSpells: cs.drawSpells, syncWeapon: cs.syncWeapon, worldPace: cs.worldPace,
+    stepSpells: cs.stepSpells, stepFight: cs.stepFight, drawSpells: cs.drawSpells, combatOptics: cs.combatOptics, syncWeapon: cs.syncWeapon, worldPace: cs.worldPace,
     shade, car, fineCar, hands, carried, block, beforeEye, thing, restedRows, rowsOf, fineRows, ball, stream,
     compat,
   })

@@ -275,6 +275,7 @@ export interface ToolsApiDeps {
   readonly stepSpells: PlayHooks['stepSpells']
   readonly stepFight: PlayHooks['stepFight']
   readonly drawSpells: PlayHooks['drawSpells']
+  readonly combatOptics?: PlayHooks['combatOptics']
   readonly syncWeapon: PlayHooks['syncWeapon']
   readonly worldPace: PlayHooks['worldPace']
   readonly shade: Under
@@ -485,7 +486,7 @@ export async function createToolsAndApi(deps: ToolsApiDeps): Promise<ToolsApiCon
     getCombat, getCleave, getEars, getTelemetry,
     setWeaponEquipTool, setWeaponHeldFor, setTimeKey,
     blast, ignite, strike, make, put, change, burst, shoot, cut, place,
-    wheelVehicles, drawAhead, fallOn, stepSpells, stepFight, drawSpells, syncWeapon, worldPace,
+    wheelVehicles, drawAhead, fallOn, stepSpells, stepFight, drawSpells, combatOptics, syncWeapon, worldPace,
     shade, car, fineCar, hands, carried, block, beforeEye, thing, restedRows, rowsOf, fineRows, ball, stream,
   } = deps
   let { gpu, device, world, march, blit, farModel, marine, falling, folk, staff, debris, smoke, water, carWheels } = deps
@@ -1144,6 +1145,7 @@ export async function createToolsAndApi(deps: ToolsApiDeps): Promise<ToolsApiCon
     stepSpells,
     stepFight,
     drawSpells,
+    combatOptics,
     syncWeapon,
     ownHold,
     worldPace,
