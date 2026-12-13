@@ -154,6 +154,7 @@ export function createPedSystem(
   const pedCarGrid = new SpatialHashGrid(64, 1024, 512, 512)
   const pedQueryScratch: number[] = []
   const carQueryScratch: number[] = []
+  const carEscapeQueryScratch: number[] = []
   const depenCarQueryScratch: number[] = []
 
   const pedCarBoxes: PedCarBox[] = []
@@ -1602,9 +1603,9 @@ export function createPedSystem(
                 const candB: [number, number] = Math.abs(dx) >= Math.abs(dz) ? [prevX, tz] : [tx, prevZ]
                 if (!tryDepen(candA[0], candA[1]) && !tryDepen(candB[0], candB[1])) {
                   const carR = PED_RVO_RADIUS - 0.35
-                  const nCand = pedCarGrid.queryRadius(prevX, prevZ, carR + 65, carQueryScratch)
+                  const nCand = pedCarGrid.queryRadius(prevX, prevZ, carR + 65, carEscapeQueryScratch)
                   for (let qi = 0; qi < nCand && !accepted; qi++) {
-                    const b = pedCarBoxes[carQueryScratch[qi]]
+                    const b = pedCarBoxes[carEscapeQueryScratch[qi]]
                     if (pedCarBoxPen(b, prevX, curY, prevZ, carR) <= 0) continue
                     const rx = -b.fz, rz = b.fx
                     const rdx = prevX - b.cx, rdz = prevZ - b.cz

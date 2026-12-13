@@ -317,6 +317,7 @@ export function createTrafficSystem(
   const obstacleGrid = new SpatialHashGrid(128, 4096, 1024, 1024)
   const aiObstacleGrid = new SpatialHashGrid(160, 4096, 1024, 1024)
   const trafficGrid = new SpatialHashGrid(160, 2048, 512, 512)
+  let maxTrafficSpeed = 0
   const liveVehicleGrid = new SpatialHashGrid(128, 4096, 1024, 1024)
   const pedNearMissGrid = new SpatialHashGrid(64, 2048, 512, 512)
   const allVehicleGrid = new SpatialHashGrid(128, 4096, 1024, 1024)
@@ -1160,6 +1161,7 @@ export function createTrafficSystem(
         thrown: thrownNow,
         ...(crashedAtNow !== undefined ? { crashedAt: crashedAtNow } : {}),
         ...(thenCb ? { then: thenCb } : {}),
+        ...(postToDrive ? { toDrive: postToDrive } : {}),
       }
       vehicles.transition(c, isEntryHeld(c.lifecycle) ? { kind: 'entry_hold', prev: landingLc } : landingLc)
       living.add(c)
@@ -1167,11 +1169,13 @@ export function createTrafficSystem(
     } catch {
       const postToDrive = vehicleToDriveOf(c.lifecycle)
       if (postToDrive) postToDrive(null)
-      if (isEvicted(c.lifecycle) || c.slot === undefined) {
+      if (isEvicted(c.lifecycle)) {
         hide(c)
-        if (!isEvicted(c.lifecycle) && c.slot === undefined) freeVehicle(c)
-      } else if (prevInner.kind !== 'evicted') {
+      } else if (prevInner.kind !== 'evicted' && (c.slot !== undefined || traffic.includes(c) || depotCars.includes(c))) {
         vehicles.transition(c, isEntryHeld(c.lifecycle) ? { kind: 'entry_hold', prev: prevInner } : prevInner)
+      } else {
+        hide(c)
+        freeVehicle(c)
       }
       return false
     } finally {
@@ -1184,10 +1188,12 @@ export function createTrafficSystem(
     if (!thing) return
     o.alive.vanish(thing)
     const wasLanding = isLanding(c.lifecycle)
+    const toDriveCb = wasLanding ? vehicleToDriveOf(c.lifecycle) : undefined
     living.delete(c)
     if (wasLanding || c.slot === undefined || isEvicted(c.lifecycle) || parked.get(c.slot) !== c) {
       if (c.slot !== undefined && parked.get(c.slot) === c) { parked.delete(c.slot); c.slot = undefined }
       freeVehicle(c)
+      toDriveCb?.(null)
     } else {
       vehicles.transition(c, { kind: 'parked', slot: c.slot, slotKey: c.slotKey, fineGround: true })
     }
@@ -1211,6 +1217,7 @@ export function createTrafficSystem(
         continue
       }
       const thenCb = inner.then
+      const toDriveCb = inner.toDrive
       const nextInner: VehicleHoldableLifecycle = inner.forDrive
         ? { kind: 'driven', thing }
         : inner.thrown
@@ -1219,6 +1226,7 @@ export function createTrafficSystem(
       vehicles.transition(c, isEntryHeld(c.lifecycle) ? { kind: 'entry_hold', prev: nextInner } : nextInner)
       hide(c)
       if (w) thenCb?.(thing)
+      else toDriveCb?.(null)
     }
     for (const c of living) {
       const t = vehicleThingOf(c.lifecycle)
@@ -1241,11 +1249,13 @@ export function createTrafficSystem(
         const crashedAt = vehicleCrashedAtOf(c.lifecycle)
         if (!retiredUnmoved && crashedAt !== undefined) brokeStat++
         const wasLanding = isLanding(c.lifecycle)
+        const toDriveCb = wasLanding ? vehicleToDriveOf(c.lifecycle) : undefined
         living.delete(c)
         if (!retiredUnmoved) releaseParkedSlot(c, true)
         if (wasLanding || !retiredUnmoved || c.slot === undefined || isEvicted(c.lifecycle) || parked.get(c.slot) !== c) {
           if (c.slot !== undefined && parked.get(c.slot) === c) { parked.delete(c.slot); c.slot = undefined }
           freeVehicle(c)
+          toDriveCb?.(null)
         } else {
           vehicles.transition(c, { kind: 'parked', slot: c.slot, slotKey: c.slotKey, fineGround: true })
         }
@@ -1438,24 +1448,34 @@ export function createTrafficSystem(
 
   // ── Oncoming traffic check (drivingSide-aware & spatially indexed via trafficGrid) ──
   const oncoming = (c: Car, r: Road, ax: number, az: number, jx: number, jz: number) => {
-    const count = trafficGrid.queryRadius(jx, jz, 1100, trIdxScratch)
-    for (let k = 0; k < count; k++) {
-      const oCar = vehicles.records[trIdxScratch[k]]
-      if (!oCar || oCar === c || isEvicted(oCar.lifecycle) || oCar.kind !== 'traffic' || !oCar.road) continue
+    const checkCandidate = (oCar: Car | null | undefined): boolean => {
+      if (!oCar || oCar === c || isEvicted(oCar.lifecycle) || oCar.kind !== 'traffic' || !oCar.road) return false
       const or = oCar.road
       if (or.b === r.b && or !== r) {
         along(or.p, or.cum, or.len, Q)
-        if (Q.tx * ax + Q.tz * az > -0.7) continue
+        if (Q.tx * ax + Q.tz * az > -0.7) return false
         const left = or.len - oCar.s!
-        if (left > 60 + oCar.v * 4 || (oCar.v < 2 && left > 25)) continue
-        if (oCar.next && turning(or, oCar.next) === sideSign) continue
+        if (left > 60 + oCar.v * 4 || (oCar.v < 2 && left > 25)) return false
+        if (oCar.next && turning(or, oCar.next) === sideSign) return false
         return true
       }
       if (oCar.prev && oCar.prev.b === r.b && oCar.s! < 70) {
         along(oCar.prev.p, oCar.prev.cum, oCar.prev.len, Q)
-        if (Q.tx * ax + Q.tz * az > -0.7 || turning(oCar.prev, or) === sideSign) continue
+        if (Q.tx * ax + Q.tz * az > -0.7 || turning(oCar.prev, or) === sideSign) return false
         return true
       }
+      return false
+    }
+    const oncomingRange = Math.max(450, 60 + maxTrafficSpeed * 4 + 160)
+    if (oncomingRange > 2400) {
+      for (let i = 0; i < traffic.length; i++) {
+        if (checkCandidate(traffic[i])) return true
+      }
+      return false
+    }
+    const count = trafficGrid.queryRadius(jx, jz, oncomingRange, trIdxScratch)
+    for (let k = 0; k < count; k++) {
+      if (checkCandidate(vehicles.records[trIdxScratch[k]])) return true
     }
     return false
   }
@@ -2026,6 +2046,7 @@ export function createTrafficSystem(
     obstacleGrid.clear()
     aiObstacleGrid.clear()
     trafficGrid.clear()
+    maxTrafficSpeed = 0
     liveVehicleGrid.clear()
     pedNearMissGrid.clear()
     liveEntries.length = 0
@@ -2054,6 +2075,8 @@ export function createTrafficSystem(
       pushObstacle({ x: c.x, y: c.y, z: c.z, long: hl, wide: hw, v: c.v, hx: ch, hz: sh, id: c.id, car: c, stalled, offLane: isOffLane(c) })
       pushAiObstacle({ x: c.x, y: c.y, z: c.z, halfL: hl, halfW: hw, v: c.v, hx: ch, hz: sh, id: c.id, stalled })
       trafficGrid.insertPoint(c.slotIdx, c.x, c.z)
+      if (c.v > maxTrafficSpeed) maxTrafficSpeed = c.v
+      if (c.racer !== undefined && c.racer > maxTrafficSpeed) maxTrafficSpeed = c.racer
       pushLiveEntry(c.x, c.y, c.z, c.heading, ch, sh, hl, hw, c.v, c)
       if (c.road && (Math.abs(c.laneShift ?? 0) > 2 || c.overtake)) {
         lanePoint(c.road, c.lane!, c.s!, P)
@@ -3494,7 +3517,16 @@ export function createTrafficSystem(
           const next: VehicleHoldableLifecycle = { kind: 'living_idle', thing }
           vehicles.transition(car, isEntryHeld(car.lifecycle) ? { kind: 'entry_hold', prev: next } : next)
         } else if (inner.kind === 'landing') {
-          const next: VehicleHoldableLifecycle = { kind: 'landing', thing, forDrive: false, thrown: inner.thrown, crashedAt: inner.crashedAt, heldSince: inner.heldSince, then: inner.then }
+          const next: VehicleHoldableLifecycle = {
+            kind: 'landing',
+            thing,
+            forDrive: false,
+            thrown: inner.thrown,
+            crashedAt: inner.crashedAt,
+            heldSince: inner.heldSince,
+            then: inner.then,
+            toDrive: inner.toDrive,
+          }
           vehicles.transition(car, isEntryHeld(car.lifecycle) ? { kind: 'entry_hold', prev: next } : next)
         }
       }
@@ -4248,11 +4280,22 @@ export function createTrafficSystem(
     detourCache.map.clear(); nearMissCues.length = 0; pedNearMissCool.clear(); activeCongested.clear(); activeBlockedSig = ''
     for (const depot of depots) { depot.inGateLift = 0; depot.outGateLift = 0; depot.lastSpawn = -99; depot.arrivals = 0; depot.departures = 0 }
     crashCountStat = 0; nearMissCountStat = 0; hornResponsesStat = 0; sentAwayStat = 0; brokeStat = 0
+    const pendingResolvers: ((t: Thing | null) => void)[] = []
+    for (let i = 0; i < vehicles.activeSlots.length; i++) {
+      const rec = vehicles.records[vehicles.activeSlots[i]]
+      const cb = rec ? vehicleToDriveOf(rec.lifecycle) : undefined
+      if (cb) pendingResolvers.push(cb)
+    }
+    for (const how of pending.values()) {
+      if (how.toDrive) pendingResolvers.push(how.toDrive)
+    }
     traffic.length = 0; depotCars.length = 0; forgetTrams(); parked.clear(); gone.clear(); takenSlots.clear()
     holds.clear(); living.clear(); cables.length = 0; pending.clear(); ejectedDrivers.length = 0
     heard = o.shocks.length
     vehicles.clear()
+    for (const resolve of pendingResolvers) resolve(null)
     obstacleGrid.clear(); aiObstacleGrid.clear(); trafficGrid.clear(); liveVehicleGrid.clear(); pedNearMissGrid.clear(); allVehicleGrid.clear()
+    maxTrafficSpeed = 0
     vehicleGridDirty = true
     dropCue()
     o.onEmergencySiren?.(null); o.onWaymoNear?.(null)
@@ -4391,8 +4434,11 @@ export function createTrafficSystem(
     if (th?.alive) {
       o.alive.hit(th, hitAt, norm, hitSpeed, hitPush)
       if (isHeavy) o.alive.kick(th, [d[0] * pushSpeed, pushUp, d[2] * pushSpeed])
+      const inner = unwrapLifecycle(c.lifecycle)
       const prevCrashed = vehicleCrashedAtOf(c.lifecycle)
-      const next: VehicleHoldableLifecycle = { kind: 'thrown', thing: th, crashedAt: prevCrashed ?? simTime }
+      const next: VehicleHoldableLifecycle = inner.kind === 'landing'
+        ? { ...inner, thrown: true, crashedAt: prevCrashed ?? simTime }
+        : { kind: 'thrown', thing: th, crashedAt: prevCrashed ?? simTime }
       vehicles.transition(c, isEntryHeld(c.lifecycle) ? { kind: 'entry_hold', prev: next } : next)
       if (c.slot !== undefined) releaseParkedSlot(c, true)
       o.onCrash?.({ at: hitAt, speed: soundSpeed, force, car: carName(c.model, c.paint), carId: c.id, emergency: c.emergency, woke: true, ridden: false, thingId: th.id })
@@ -4563,6 +4609,7 @@ export function createTrafficSystem(
       const c = putOnRoad(m, { roadKey: r.key, lane, s }, opts.emergency, (car) => {
         const v = Math.max(0, opts.speed ?? 0)
         car.racer = v; car.v = v; car.paint = paint
+        if (v > maxTrafficSpeed) maxTrafficSpeed = v
         if (opts.emergency) { car.emergency = opts.emergency; setSirenFlag(car, true) }
         if (opts.line && opts.line.length >= 4) car.racerLine = opts.line
       })
@@ -4666,6 +4713,7 @@ export function createTrafficSystem(
       const c = vehicles.getById(carId)
       if (!c || !traffic.includes(c) || (c.racer === undefined && !c.emergency)) return false
       c.racer = cellsPerSecond === null ? undefined : Number.isFinite(cellsPerSecond) ? Math.max(0, cellsPerSecond) : 0
+      if (c.racer !== undefined && c.racer > maxTrafficSpeed) maxTrafficSpeed = c.racer
       syncVehicle(c)
       return true
     },
@@ -4750,7 +4798,11 @@ export function createTrafficSystem(
       if (!c) return false
       const th = vehicleThingOf(c.lifecycle)
       if (!th) return false
-      vehicles.transition(c, { kind: 'thrown', thing: th, crashedAt: simTimeNow() })
+      const inner = unwrapLifecycle(c.lifecycle)
+      const next: VehicleHoldableLifecycle = inner.kind === 'landing'
+        ? { ...inner, forDrive: false, thrown: true, crashedAt: inner.crashedAt ?? simTimeNow() }
+        : { kind: 'thrown', thing: th, crashedAt: simTimeNow() }
+      vehicles.transition(c, isEntryHeld(c.lifecycle) ? { kind: 'entry_hold', prev: next } : next)
       c.going = undefined
       th.parked = true; th.strobes = false
       return true
@@ -4773,6 +4825,7 @@ export function createTrafficSystem(
         if (th) { carByThing.delete(th); o.alive.vanish(th) }
         living.delete(d)
         freeVehicle(d)
+        toDriveCb?.(null)
         return true
       }
       const toDriveCb = vehicleToDriveOf(c.lifecycle)

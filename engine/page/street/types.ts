@@ -269,7 +269,7 @@ export type VehicleHoldableLifecycle =
   | { readonly kind: 'robotaxi_stuck'; readonly stuck: RobotaxiStuckState }
   | { readonly kind: 'retiring' }
   | { readonly kind: 'waking'; readonly inside: boolean; readonly forDrive: boolean; crashedAt?: number; then?: (t: Thing) => void; toDrive?: (t: Thing | null) => void }
-  | { readonly kind: 'landing'; readonly thing: Thing; readonly forDrive: boolean; readonly thrown: boolean; crashedAt?: number; heldSince?: number; then?: (t: Thing) => void }
+  | { readonly kind: 'landing'; readonly thing: Thing; readonly forDrive: boolean; readonly thrown: boolean; crashedAt?: number; heldSince?: number; then?: (t: Thing) => void; toDrive?: (t: Thing | null) => void }
   | { readonly kind: 'living_idle'; readonly thing: Thing }
   | { readonly kind: 'thrown'; readonly thing: Thing; crashedAt?: number }
   | { readonly kind: 'driven'; readonly thing: Thing }

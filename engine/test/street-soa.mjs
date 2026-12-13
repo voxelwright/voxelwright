@@ -392,11 +392,24 @@ console.log('4. PlaceManifest activityProfile, speedUnit & Left-Hand Drive (LHD)
     variants: [],
     front: 0,
   }
+  const synthDrivenRecord = {
+    id: 'racer',
+    name: 'red coupe',
+    kind: 'car',
+    size: [44, 15, 20],
+    // Base64 varint RLE: count=13200 (0x90, 0x67), paletteIdx=1 (0x01)
+    body: { palette: [0, 1], runs: Buffer.from([0x90, 0x67, 0x01]).toString('base64') },
+    looks: [],
+    variants: [],
+    front: 0,
+    motor: { top: 200, feet: [], upright: 0 },
+  }
 
   globalThis.fetch = async (url) => {
     const u = String(url)
-    if (u.endsWith('/cars/index.json')) return new Response(JSON.stringify({ cars: [{ id: 'sedan', name: 'blue saloon', kind: 'car', path: 'sedan.json' }] }), { status: 200 })
+    if (u.endsWith('/cars/index.json')) return new Response(JSON.stringify({ cars: [{ id: 'sedan', name: 'blue saloon', kind: 'car', path: 'sedan.json' }, { id: 'racer', name: 'red coupe', kind: 'car', path: 'racer.json' }] }), { status: 200 })
     if (u.endsWith('/cars/sedan.json')) return new Response(JSON.stringify(synthCarRecord), { status: 200 })
+    if (u.endsWith('/cars/racer.json')) return new Response(JSON.stringify(synthDrivenRecord), { status: 200 })
     if (u.endsWith('/life/index.json')) return new Response(JSON.stringify({ life: { '520_4182': { path: '520_4182.json' } } }), { status: 200 })
     if (u.endsWith('/life/520_4182.json')) return new Response(JSON.stringify(synthSquare), { status: 200 })
     return new Response('', { status: 404 })
@@ -468,6 +481,121 @@ console.log('4. PlaceManifest activityProfile, speedUnit & Left-Hand Drive (LHD)
   const lhdSides = lhdTraffic.map(lateralSide)
   check(rhdSides.every((side) => side > 5), `RHD traffic drives strictly on the right of the centerline (min side=${Math.min(...rhdSides).toFixed(1)} cells)`)
   check(lhdSides.every((side) => side < -5), `LHD traffic drives strictly on the left of the centerline (max side=${Math.max(...lhdSides).toFixed(1)} cells)`)
+
+  console.log('5. Body Handoff Lifecycle Regressions (reset / hit / release / wake rejection)')
+  {
+    let clockS = 2000
+    let spawnHandler = async () => ({ id: 1, alive: true })
+    let bodyY = 42 + 400 // starts in SKY (> SKY/2 above ground 42) so it stays in landing until dropped
+    const vanished = []
+    const aliveStub = {
+      things: [],
+      struck: [],
+      riding: null,
+      where: (t) => (t.alive ? { at: [x0 + 5000, bodyY, z0 + 3800], rot: [0, 0, 0, 1], vel: [0, 0, 0] } : null),
+      spawn: (...args) => spawnHandler(...args),
+      place() {},
+      kick() {},
+      vanish(t) { t.alive = false; vanished.push(t.id) },
+      hit() {},
+      mount() {},
+      pieces: () => ({ body: null, worn: [] }),
+      heroStatus: () => ({ status: 'legacy' }),
+      carved: () => false,
+    }
+    const st = street({
+      life: new URL('http://localhost/life/'),
+      cars: new URL('http://localhost/cars/'),
+      land: { ground_at: () => 42, feet_at: () => 42, world_kind: () => 0, top_at: () => 6 },
+      place: rhdManifest,
+      fine: () => true,
+      hour: () => 12,
+      rain: () => 0,
+      lights: () => 0,
+      clock: () => clockS,
+      shocks: [],
+      taken: new Set(),
+      cuts: [],
+      bodies: () => [],
+      feet: () => null,
+      pieces: { add: () => ({ pos: [0, 0, 0], rot: [0, 0, 0, 1], cell: 1, born: { low: [0, 0, 0], com: [0, 0, 0], size: [1, 1, 1], faces: new Uint32Array(0), cells: 0 }, destroy() {} }), refit() {} },
+      alive: aliveStub,
+      hud: { cue: () => ({ remove() {} }), notice() {} },
+      input: { held: () => false, push: () => () => {}, always: () => () => {} },
+    })
+    const eye = [x0 + 5000, 30, z0 + 3800]
+    const view = { eye, forward: [1, 0, 0], right: [0, 0, 1], up: [0, 1, 0], tanHalf: 0.5, aspect: 1.5 }
+    for (let f = 0; f < 15; f++) {
+      clockS += 0.05
+      st.frame(0.05, view)
+      if (f < 8) await new Promise((r) => setTimeout(r, 4))
+    }
+
+    // 5a. Rejected Living.spawn() during drive(id) keeps racer in traffic & ID lookup for retry
+    const racer = st.spawnRacer({ model: 'racer', at: [x0 + 5000, z0 + 3200], heading: 0, speed: 120 })
+    check(racer !== null, 'spawnRacer succeeds on synthetic road')
+    if (racer) {
+      let spawnTried = 0
+      spawnHandler = async () => { spawnTried++; throw new Error('spawn transient failure') }
+      const failedDrive = await st.drive(racer.id)
+      check(spawnTried === 1 && failedDrive === null, 'rejected Living.spawn() resolves drive(id) to null')
+      const out = new Float64Array(5)
+      check(st.where(racer.id, out) === true, 'racer remains resolvable via where(id) after wake rejection')
+      check(st.remove(racer.id) === true, 'racer remains removable via remove(id) after wake rejection')
+    }
+
+    // 5b. reset() settles pending spawnDriven() promise with null and vanishes late-arriving body
+    let releaseDeferredSpawn
+    spawnHandler = () => new Promise((resolve) => { releaseDeferredSpawn = resolve })
+    const d1 = st.spawnDriven({ model: 'racer', at: [x0 + 5000, 42, z0 + 3800], heading: 0, speed: 60 })
+    check(d1 !== null, 'spawnDriven returns handle + promise')
+    if (d1) {
+      let settled = false
+      let got = 'unset'
+      d1.body.then((v) => { settled = true; got = v })
+      await new Promise((r) => setTimeout(r, 4))
+      st.reset()
+      await Promise.resolve()
+      check(settled && got === null, 'reset() settles pending spawnDriven() promise with null')
+      const lateThing = { id: 901, alive: true }
+      releaseDeferredSpawn(lateThing)
+      await new Promise((r) => setTimeout(r, 5))
+      check(vanished.includes(901), 'late-arriving spawn body after reset() is vanished cleanly')
+    }
+
+    // 5c. release() on a landing vehicle preserves landing handoff so body promise still settles on land
+    bodyY = 42 + 400
+    spawnHandler = async () => ({ id: 902, alive: true })
+    const d2 = st.spawnDriven({ model: 'racer', at: [x0 + 5000, 42, z0 + 3800], heading: 0, speed: 60 })
+    check(d2 !== null, 'second spawnDriven returns handle + promise')
+    if (d2) {
+      await new Promise((r) => setTimeout(r, 5))
+      // While still in SKY (landing), call release()
+      check(st.release(d2.id) === true, 'release() succeeds while vehicle is still landing')
+      // Drop body to ground and tick frame so landed() settles the promise
+      bodyY = 42
+      clockS += 0.05
+      st.frame(0.05, view)
+      const resolved = await Promise.race([d2.body, new Promise((r) => setTimeout(() => r('timeout'), 50))])
+      check(resolved !== 'timeout' && resolved?.id === 902, 'release() during landing still settles body promise when body lands')
+    }
+
+    // 5d. hit() on a landing vehicle preserves landing handoff so body promise still settles on land
+    bodyY = 42 + 400
+    spawnHandler = async () => ({ id: 903, alive: true })
+    const d3 = st.spawnDriven({ model: 'racer', at: [x0 + 5000, 42, z0 + 3800], heading: 0, speed: 60 })
+    check(d3 !== null, 'third spawnDriven returns handle + promise')
+    if (d3) {
+      await new Promise((r) => setTimeout(r, 5))
+      const hitRes = st.hitCar(d3.id, [x0 + 5000, 50, z0 + 3800], [1, 0, 0], 'rifle')
+      check(hitRes === true, 'hitCar() succeeds while vehicle is still landing')
+      bodyY = 42
+      clockS += 0.05
+      st.frame(0.05, view)
+      const resolved = await Promise.race([d3.body, new Promise((r) => setTimeout(() => r('timeout'), 50))])
+      check(resolved !== 'timeout' && resolved?.id === 903, 'hit() during landing still settles body promise when body lands')
+    }
+  }
 }
 
 if (failures.length) {

@@ -184,7 +184,8 @@ export function vehicleCrashedAtOf(lc: VehicleLifecycle): number | undefined {
 
 export function vehicleToDriveOf(lc: VehicleLifecycle): ((t: Thing | null) => void) | undefined {
   const inner = unwrapLifecycle(lc)
-  return inner.kind === 'waking' ? inner.toDrive : undefined
+  if (inner.kind === 'waking' || inner.kind === 'landing') return inner.toDrive
+  return undefined
 }
 
 export function vehicleThenOf(lc: VehicleLifecycle): ((t: Thing) => void) | undefined {
