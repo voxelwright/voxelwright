@@ -227,13 +227,18 @@ const restoreCore = () => {
 }
 const onSigInt = () => { restoreCore(); process.exit(130) }
 const onSigTerm = () => { restoreCore(); process.exit(143) }
+const prebuiltBrowserCorePath = join(root, 'page/core.browser.wasm')
 let coreWasmBytes = null
 if (browserCore) {
   slimPath = join(root, `page/.core-browser.${process.pid}.wasm`)
-  const built = spawnSync(process.execPath, [join(root, 'core/build.mjs'), '--release', '--browser', '--out', slimPath], { cwd: root, stdio: 'inherit' })
-  if (built.status !== 0 || !existsSync(slimPath)) {
-    rmSync(slimPath, { force: true })
-    fail('core/build.mjs --release --browser failed')
+  if (existsSync(prebuiltBrowserCorePath)) {
+    copyFileSync(prebuiltBrowserCorePath, slimPath)
+  } else {
+    const built = spawnSync(process.execPath, [join(root, 'core/build.mjs'), '--release', '--browser', '--out', slimPath], { cwd: root, stdio: 'inherit' })
+    if (built.status !== 0 || !existsSync(slimPath)) {
+      rmSync(slimPath, { force: true })
+      fail('core/build.mjs --release --browser failed')
+    }
   }
   coreWasmBytes = readFileSync(slimPath)
   acquireCoreSwapLock()

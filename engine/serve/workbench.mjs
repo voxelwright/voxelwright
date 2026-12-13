@@ -187,6 +187,10 @@ export function createWorkbenchHandler({ root, workbenchDir, studioOn, workbench
         if (!isInsideDir(workbenchDir, resolvedMaskDir, true) && !isInsideDir(sfMasksRoot, resolvedMaskDir, true)) {
           throw Object.assign(new Error('maskDir outside allowed roots'), { status: 403 })
         }
+        if (body.rebake && typeof body.rebake === 'object') {
+          send(res, 410, JSON.stringify({ ok: false, error: RETIRED_GEN2_MSG }), MIME_TYPES['.json'])
+          return true
+        }
         const { patchSemanticMask } = await import('../sf/asset-masks.mjs')
         const patchRes = patchSemanticMask(resolvedMaskDir, {
           view: String(body.view ?? ''),
@@ -199,10 +203,6 @@ export function createWorkbenchHandler({ root, workbenchDir, studioOn, workbench
           radius: body.radius,
           ...(body.viewDims ? { viewDims: body.viewDims } : {}),
         })
-        if (body.rebake && typeof body.rebake === 'object') {
-          send(res, 410, JSON.stringify({ ok: false, error: RETIRED_GEN2_MSG }), MIME_TYPES['.json'])
-          return true
-        }
         send(res, 200, JSON.stringify({ ok: true, ...patchRes }), MIME_TYPES['.json'])
       } catch (e) {
         const status = typeof e?.status === 'number' ? e.status : 400

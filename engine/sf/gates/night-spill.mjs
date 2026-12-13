@@ -11,6 +11,10 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { heroLamps } from '../hero-vehicles.mjs'
+import { writePng } from '../detail.mjs'
+import { strobeLights } from '../../page/workbench-camera.ts'
+import { blobsIn, blueLead, boxOf, lumaAt, meanIn, readShot, redLead } from './lamp-frames.mjs'
+import { NIGHT_VARIANT } from './night-shots.mjs'
 
 /** Bay Highway Patrol livery strobe/lightbar spec for night-spill checks (formerly in retired `sf/cars/patrol-cuts.mjs`). */
 const PATROL_EQUIPMENT = Object.freeze({
@@ -22,10 +26,6 @@ const PATROL_EQUIPMENT = Object.freeze({
     Object.freeze({ x: [84.0, 87.5], y: [7.9, 8.9], z: [74.4, 75.4], colour: 'blue', face: '+z', mirror: true, mirrorColour: 'blue' }),
   ]),
 })
-import { writePng } from '../detail.mjs'
-import { strobeLights } from '../../page/workbench-camera.ts'
-import { blobsIn, blueLead, boxOf, lumaAt, meanIn, readShot, redLead } from './lamp-frames.mjs'
-import { NIGHT_VARIANT } from './night-shots.mjs'
 
 /** The least red lead (0..255) a lit tail lamp adds to the road band behind it. Source: the on-axis captures of 2026-12-05 read 9.3 (pious) to 19.7 (adler) over the lamps-off frame, and 0.0 with `lampGlowGain` 0. */
 export const MIN_TAIL_SPILL = 4

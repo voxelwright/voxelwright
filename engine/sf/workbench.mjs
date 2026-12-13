@@ -1277,54 +1277,9 @@ export function bakeNodeProblem(version = process.versions.node, f16round = Math
   return `workbench bake needs Node ${BAKE_NODE_MAJOR} or newer (it uses Math.f16round); this is Node ${version}. Install Node ${BAKE_NODE_MAJOR}+ and run it again.`
 }
 
-async function cmdBake(opts = {}) {
+async function cmdBake() {
   const nodeProblem = bakeNodeProblem()
   if (nodeProblem) throw new Error(nodeProblem)
-  const glb = resolve(opts.glb ?? positionals[1] ?? '')
-  const id = String(opts.id ?? flag('id', '')).trim()
-  if (!glb || !id) throw new Error('bake requires <glb> --id <id>')
-  const maskDir = opts.masks ?? flag('masks')
-  const exportMasksDir = opts.exportMasks ?? flag('export-masks')
-  const heroOnly = Boolean(opts.heroOnly ?? hasFlag('hero-only'))
-  const body = {
-    glb,
-    id,
-    ...(opts.type ?? flag('type') ? { type: opts.type ?? flag('type') } : {}),
-    ...(maskDir ? { maskDir: resolve(maskDir) } : {}),
-    ...(exportMasksDir ? { exportMasksDir: resolve(exportMasksDir) } : {}),
-    ...(heroOnly ? { heroOnly: true } : {}),
-    cache: opts.cache ?? !hasFlag('no-cache'),
-    provenance: opts.provenance ?? !hasFlag('no-provenance'),
-    ...(opts.targetLen !== undefined || flag('target-len') !== undefined ? { targetLen: Number(opts.targetLen ?? flag('target-len')) } : {}),
-    ...(opts.paintHex ?? flag('paint') ? { paintHex: opts.paintHex ?? flag('paint') } : {}),
-    ...(opts.style ?? flag('style') ? { style: opts.style ?? flag('style') } : {}),
-    ...(opts.outDir ? { outDir: resolve(opts.outDir) } : {}),
-  }
-
-  // --offline: bake in this process whatever daemon runs (the heavy queue's bakes all do: a fresh process has this
-  // checkout's code, and a daemon once failed a QEM reduction on its third bake that baked fine on its own).
-  const offline = Boolean(opts.offline ?? hasFlag('offline'))
-  let running = null
-  if (!offline) try { running = readDaemonState() } catch { /* offline bake fallback */ }
-  // A daemon started before a cut spec, bake module, page module or the core Wasm changed would bake the old code: on
-  // 2026-12-05 (#584) one started before `paintFairing` was set rebaked the Furia without it. Stop it and bake here.
-  if (running && daemonBakeStale(running)) {
-    await stopDaemonProcess(running)
-    running = null
-  }
-  if (running) {
-    const swap = opts.swap ?? hasFlag('swap')
-    if (swap) {
-      const res = await invokeTool(running, 'game_ext_workbench_bake', body)
-      if (!opts.quiet) console.log(JSON.stringify(res, null, 2))
-      return res
-    }
-    // Waits for the server's bake to end however long it takes (a `flock` around this command holds until then).
-    const res = await bakeThroughDaemon(running.serverUrl, body)
-    if (!opts.quiet) console.log(JSON.stringify(res, null, 2))
-    return res
-  }
-
   throw new Error('workbench bake (Gen 2 HMS1 bake-mesh) is retired (#1601); build HSK1 cars in Car Factory (engine/factory/)')
 }
 

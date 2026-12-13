@@ -119,8 +119,9 @@ jobs:
         with:
           path: |
             engine/page/core.wasm
+            engine/page/core.browser.wasm
             engine/page/brotli.wasm
-          key: core-wasm-${{ runner.os }}-${{ env.RUST }}-${{ hashFiles('engine/core/**') }}
+          key: core-wasm-v2-${{ runner.os }}-${{ env.RUST }}-${{ hashFiles('engine/core/**') }}
       # The data bundle restores under ~/.village/engine; data.mjs verifies its stamp and files, and downloads on any mismatch.
       - name: cache data bundle
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -147,7 +148,7 @@ jobs:
           track deploy bash -c 'cd services/deploy && npm ci && npm test'
           track engine bash -c 'cd engine && npm ci --ignore-scripts'
           track data node services/deploy/data.mjs fetch
-          if [[ "$CORE_HIT" != "true" ]]; then track core bash -c 'cd engine && npm run core -- --release'; fi
+          if [[ "$CORE_HIT" != "true" ]]; then track core bash -c 'cd engine && npm run core -- --release && npm run core:browser -- --out page/core.browser.wasm'; fi
           rc=0
           for i in "${!pids[@]}"; do
             wait "${pids[$i]}"; code=$?
