@@ -37,8 +37,10 @@ earlier street of cells learned is in `voxel-world`.
   drops sectors at the edges only. Every box is whole: it also holds what the finer boxes
   inside it hold, coarser.
 - Workers make sectors a column at a time, nearest first, the far boxes a little sooner. The
-  shader is told only the part of each box in which every sector is made, so the world comes
-  in coarse and sharpens, with no holes.
+  world comes in coarse and sharpens, with no holes: a sector not made yet has the word
+  `UNREADY` (`world.ts`), and the march meets it and goes on in the next coarser box for that
+  sector alone (#1616). Every other reader of the boxes is told only `whole`, the part of each
+  box in which every sector is made (see "One sector unmade beside the eye", below).
 - One shader sends a ray a pixel through the boxes and trees (`page/march.ts` `trace`), a
   second towards the sun, a third off glass and water. A ray never goes back to a finer box.
 - The picture is marched at fewer pixels when the GPU is slow and stretched to the screen
@@ -3363,3 +3365,51 @@ Time-boxed prototype on a 1-block cross-sector SF showcase (`4 × 2 × 4 = 32` s
 - **Area-averaged mips vs discrete `most()`:** **+3.81 dB** (`19.31` vs `15.51 dB`) mid-range and **+4.13 dB** (`23.86` vs `19.73 dB`) far-range PSNR against 4× SSAA ground truth.
 - **Raymarch (interleaved paced `1280 × 720`):** `19.86 / 19.38 / 18.62 ms/MP` vs legacy `20.33 / 20.48 / 19.70 ms/MP` (**0.95–0.98×**, 2–5% faster than legacy 64-tree).
 - **Go / No-Go for #1505 (`VoxelWorldSource`):** **GO on `brickmap-v1` wire/pack schema** with lazy mutable `brickTable` allocation for active/editable sectors and popcount-compact cold sectors.
+
+## One sector unmade beside the eye (#1616, December 13)
+
+`whole` is the biggest box round the eye's sector in which every sector is made (`world.ts` `grow`, a face at a
+time). Until #1616 the march was clipped to it. One column diagonally beside and ahead of the eye still being made
+stopped `whole` growing forward at the eye's own sector, so at speed the finest cells ended a few metres past the
+bumper, though every sector down the road was made (`engine/test/stream-reach.mjs`: with the column at (1, 1) or
+(-1, 1) from the eye's, `whole` reached 0 sectors ahead where the box reaches 7).
+
+- **A word for unmade, a box for the march alone.** Each flush gives every slot whose sector is MISSING, QUEUED or
+  FLYING the word `UNREADY` (0x80000000, a uniform sector of kind 0: every reader that decodes it takes it for air, and
+  a made sector never has it) and its mask bit (`World.unready`), and its column's roof is the box's top
+  (`roofs`), so no roof or empty-mask skip steps over it. `globals.ts` `reachWord` tells the march how far the box's
+  own corner lies behind `whole`'s, in the `Level` struct's spare word (`reach`), against the origin `top` was last
+  uploaded with (`Level.topOrigin`). The march (`march-trace/core.ts`) and the beam that gives it a head start
+  (`march-trace/vis.ts`) walk that whole box (`reachOf`). The march, meeting `UNREADY` (it has the uniform bit, so
+  the test sits in the uniform-sector branch), ends the box at that t and goes on in the next coarser box from where
+  the ray is; the beam stops there, as at any uniform sector. A ray still never goes back to a finer box: a look that
+  crosses an unmade sector is coarser from there on.
+- **Everything else keeps to `whole`.** Reflections, the G-buffer's trace, the sky's, sun tiles' plan
+  (`wholeFrom`), GI, particles and smoke read `boxMin` and `boxSize`, which are `whole` as before, so none of them
+  can meet the word. Shading's neighbour probes (`sectorOf`) are counted from `whole`'s corner but take the whole
+  box's bounds, and `UNREADY` decodes as air there. Kept to `whole`, a road the march met past it read its neighbours
+  as air and every cell was bevelled into cobbles. The first cut, which tested for `UNREADY` (then 0xffffffff) in
+  `sectorOf`, cost the views from 58 and 130 m up 1 ms of 16 to 17 on every frame, settled (M1 Pro, quality med,
+  paired against main); with the word air by its own decoding there is no test and no cost measured.
+- **Measure settled.** `still()` can pass the frame after a pose is set, before the boxes have moved: wait, then
+  ask again, and check every slot is made, or a branch that draws more while streaming reads as dearer code.
+- **Checks.** `test/stream-reach.mjs` (no GPU) holds the uploads: a missing column beside the eye no longer cuts the
+  march's reach ahead. `test/stream-unmade-frame.mjs` holds the picture: with the two columns beside the eye's held
+  unmade (`whole` one sector wide) the street ahead differs from the made one in 0.6% of pixels, against 7.9% with the
+  march clipped to `whole` and 2.5% with `sectorOf` kept to it.
+- **Roofs**: a column with an unmade sector has its roof at the box's top, so no ray steps over it (in every
+  reader: those inside `whole` lose that column's skip until it is made). The box's own roofs (`Level.roof`,
+  `roofs`) stay those of what is made: a ray rising over them goes on in the next coarser box, which holds whatever
+  the unmade sector will. Raising them to the box's top while anything was unmade kept every rising look, the sun
+  tiles' among them, walking to the top of every box during streaming. Only the march's jump down to them is unsafe
+  (an unmade tower may stand over them), so bit 30 of the reach word (`Level.unmade`) turns that jump off.
+- **The box's edge stays hard by default.** `?cascadeband=96` makes a look from the eye leave a box at its sides
+  over its last sector and a half by a 4 x 4 Bayer threshold read at the pixel moved by TAA's jitter (`cascadePx`,
+  `CASCADE_BAND`). Tried on Columbus Ave at 11:00 (#1616): a facade about 55 m off showed a checker on its lower
+  storeys and lost its windows to the coarser box's flat wall, as the still pattern of #898 had. TAA does not blend
+  two boxes this different into a cross-fade: the coarser one has no windows to fade to. A seam at a box's edge
+  wants the coarser box to hold more, not a dither.
+- **The far handover's band stays ±10 m.** Widened to a tenth of the reach (450 to 550 m, `ditherReach`), seen from
+  110 m up over North Beach, every block in the band was a checker of cells and far faces, with the threshold still and
+  with it moved by TAA's jitter alike. The two sides differ in shape there, not in tone, so nothing averages out.
+  What did change is the air: `far.ts` calls the march's `surfaceAir`, so both sides of the line are hazed alike.

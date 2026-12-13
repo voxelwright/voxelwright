@@ -1,6 +1,6 @@
 // The march through the world's cells that the visibility and reflection traces share, and the glass classes (#1603: split from march-trace.ts).
 import type { World } from '../world.ts'
-import { type TraceCodeDeps, fineCellWgsl, OCTANT_SKIP } from './common.ts'
+import { type TraceCodeDeps, fineCellWgsl, OCTANT_SKIP, CASCADE_BAND } from './common.ts'
 import { FOLIAGE_WARP_MAX_XZ, FOLIAGE_WARP_MAX_Y } from '../wind-field-wgsl.ts'
 import { DISPLAY_PANE } from '../storefront-layout.ts'
 import { UPPER_WINDOW_CI_MIN } from '../upper-window.ts'
@@ -270,16 +270,25 @@ fn march(ro: vec3f, rd: vec3f, t0: f32, level0: u32, most: u32, wide: f32, sprea
     if (fresh) {
       if (L >= g.levels) { break; }
       let lv = g.level[L];
+      // The whole box, its unmade sectors too (#1616): an unmade one is met by its word below, and the ray goes on in
+      // the next coarser box from there, so one sector still being made beside or behind the eye no longer cuts the
+      // box down for the road ahead.
+      let r = reachOf(L);
       lvScale = lv.scale;
-      lvCellY = lv.cells.y;
-      lvWrap = lv.wrap;
-      q0 = (ro - lv.boxMin) * lvScale;
+      lvCellY = r.cells.y;
+      lvWrap = r.wrap;
+      q0 = (ro - r.boxMin) * lvScale;
       rdS = rd * lvScale;
       k = inv / lvScale;
       eps = 0.002 / lvScale;
-      last = vec3i(lv.boxSize) - 1;
-      let a = -q0 * k;
-      let b = (lv.boxSize - q0) * k;
+      last = vec3i(r.boxSize) - 1;
+      // With ?cascadeband=N a look from the eye leaves a box at its sides somewhere in its last N cells, by a 4 x 4
+      // Bayer threshold that moves with TAA's jitter (cascadePx). Off by default: it still read as a checker on facades
+      // (common.ts CASCADE_BAND). Never for the sun's lines or rays that go through things (their maps want one answer),
+      // nor where nothing coarser follows. With the band at 0 the compiler drops all of it.
+      let inset = ${CASCADE_BAND ? `select(vec2f(0.0), vec2f(cascadeDither(cascadePx) * ${CASCADE_BAND}.0), eyed && ditherOn && !through && !plain && L + 1u < g.levels)` : 'vec2f(0.0)'};
+      let a = (vec3f(inset.x, 0.0, inset.y) - q0) * k;
+      let b = ((r.boxSize - vec3f(inset.x, 0.0, inset.y)) - q0) * k;
       let near = min(a, b);
       let far = max(a, b);
       let comeAt = max(near.x, max(near.y, near.z));
@@ -295,7 +304,9 @@ fn march(ro: vec3f, rd: vec3f, t0: f32, level0: u32, most: u32, wide: f32, sprea
       supAt = 0xffffffffu;
       fresh = false;
       if (comeAt > t || leaveAt <= t) { if (t >= seaOut) { break; } L += select(1u, 2u, rough && L > level0); fresh = true; continue; }
-      if (rd.y < 0.0 && ro.y + rd.y * t > roof && !plain) {
+      // (Not while a sector of the box is unmade: the box's roof is then of what is made, and an unmade tower may stand
+      // over it. The roofs of columns, which count it at the box's top, still bring the look down.)
+      if (rd.y < 0.0 && ro.y + rd.y * t > roof && !plain && (lv.reach & 0x40000000u) == 0u) {
         let roofT = (roof - ro.y) * inv.y;
         if (roofT < leaveAt) { n = vec3f(0.0, 1.0, 0.0); }
         t = min(roofT, leaveAt) + eps;
@@ -357,7 +368,12 @@ fn march(ro: vec3f, rd: vec3f, t0: f32, level0: u32, most: u32, wide: f32, sprea
       } else {
         entry = top[base + w.x + GRID.x * (w.z + GRID.z * w.y)];
         if ((entry & UNIFORM) != 0u) {
-          kind = (entry & 0xffffu) | 0x10000u;
+          // Not made yet (#1616): this sector is the next coarser box's to draw, from where the ray is now. It is air
+          // here and the box ends at t, so the step below holds t and the box's own exit (above) takes the ray on: the
+          // loop gets no new path out.
+          let unmade = entry == UNREADY;
+          leaveAt = select(leaveAt, t, unmade);
+          kind = select((entry & 0xffffu) | 0x10000u, 0u, unmade);
           size = 64;
           low = kSec * 64;
         } else {
@@ -460,7 +476,7 @@ fn march(ro: vec3f, rd: vec3f, t0: f32, level0: u32, most: u32, wide: f32, sprea
               hit.kind = fh.kind;
               hit.n = fh.n;
               hit.level = L;
-              hit.cell = fh.cell + g.level[L].cells;
+              hit.cell = fh.cell + reachOf(L).cells;
               break;
             }
           }
@@ -533,13 +549,15 @@ fn march(ro: vec3f, rd: vec3f, t0: f32, level0: u32, most: u32, wide: f32, sprea
       hit.kind = kind & 0xffffu;
       hit.n = n;
       hit.level = L;
-      hit.cell = cell + g.level[L].cells;
+      hit.cell = cell + reachOf(L).cells;
       break;
     }
     let out = ((vec3f(low) + ahead * f32(size)) - q0) * k;
     let next = min(out.x, min(out.y, out.z));
     ${withThrough ? `if (kind != 0u && (((kind & 15u) != 11u || L > 1u) && ((kind & 79u) != 76u || L > 2u))) { hit.t = max(next, t); hit.kind = kind & 0xffffu; }` : ''}
-    n = negSign * vec3f(out <= vec3f(next));
+    // An unmade sector (#1616) set leaveAt to t: keep the face the ray came in by, not the far face of a sector it
+    // never crossed, for a coarser box solid right there. (Everywhere else leaveAt is past t, or the box was left above.)
+    n = select(negSign * vec3f(out <= vec3f(next)), n, leaveAt <= t);
     t = min(max(next, t), leaveAt) + eps;
   }
   if (hit.t < 0.0 && !hit.left) {

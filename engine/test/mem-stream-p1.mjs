@@ -76,7 +76,8 @@ test('pole/road visual-collision lockstep gates poles until GPU upload and prior
 })
 
 test('zero-cost 4x4 Bayer screen-door cross-fade (~0.25 s / ~20 m band) covers far handover and prop entrances (#1613)', () => {
-  const marchSrc = read('../page/march.ts')
+  // HANDOVER moved into march/wgsl-lib.ts when march.ts was split (#1603).
+  const marchSrc = read('../page/march/wgsl-lib.ts')
   const farSrc = read('../page/far.ts')
   const furnViewSrc = read('../page/street-furniture-view.ts')
   const signsSrc = read('../page/storefront-signs.ts')

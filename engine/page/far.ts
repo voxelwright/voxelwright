@@ -30,7 +30,8 @@
 //   ?farlanding=<url>    a landing cut's landing.json (sf/far/landing.mjs), for a release that does not list one
 //   ?farcutfit=1.6       how many times taller than the cut's tallest picture it is still trusted as the whole of the landing's
 import { DEPTH, FAR, NEAR, withShader, type Target } from '../probe/gpu.ts'
-import { AIR, EDITED, EDITS, FOG, GLOBALS, HANDOVER, LANDMARK_LIGHT, LEAF_NIGHT, LIGHT, NEON_LIGHT, NEON_LIGHTS, NIGHT_WALL, NOISE, PANE_LIGHT, SCREEN, bounded, materials, type Marcher, type View } from './march.ts'
+import { AIR, EDITED, EDITS, FOG, GLOBALS, HANDOVER, LANDMARK_LIGHT, LEAF_NIGHT, LIGHT, NEON_LIGHT, NEON_LIGHTS, NIGHT_WALL, NOISE, PANE_LIGHT, SCREEN, SHADE_EXTRA_BYTES, bounded, materials, type Marcher, type View } from './march.ts'
+import { SHADE_EXTRA_WGSL, SKY_AERIAL_WGSL, SURFACE_AIR_WGSL } from './march-shade-wgsl.ts'
 import { BUDGET as HELD, DEVICE, ON as BAY_ON, TIER, lookaheadOf } from './bay.ts'
 import { createVelocityTracker, lookahead } from './perf-mode.ts'
 import { LOCAL } from './local.ts'
@@ -353,7 +354,7 @@ struct V {
 struct B { pos: vec3f, cell: f32, nth: u32, u0: f32, w0: f32, whole: u32, c0: vec3f, born: f32, c2: vec3f, pad4: f32 }
 struct Style { size: vec4f, glass: vec4f }
 struct Styles { s: array<Style, 16> }
-struct FarMotion { prevViewProj: mat4x4f, info: vec4f }
+${SHADE_EXTRA_WGSL}
 @group(0) @binding(0) var<uniform> v: V;
 ${GLOBALS}
 @group(0) @binding(1) var<uniform> g: Globals;
@@ -362,7 +363,11 @@ ${GLOBALS}
 @group(0) @binding(4) var screen: texture_2d<f32>;
 // The eggs' lockers (lockers.ts): which windows hold an egg, as a table looked up by the window.
 @group(0) @binding(5) var<storage, read> lockers: array<vec4u>;
-@group(0) @binding(6) var<uniform> farMotion: FarMotion;
+// The march's own shade uniforms (its last frame's view for motion, the air's blend and exposure) and its aerial
+// perspective table, so the faces past the handover take the very air the cells before it do (#1616: surfaceAir).
+@group(0) @binding(6) var<uniform> shadeExtra: ShadeExtra;
+@group(0) @binding(7) var skyAerialTex: texture_3d<f32>;
+@group(0) @binding(8) var skyClampSampler: sampler;
 @group(1) @binding(0) var<uniform> b: B;
 ${LIGHT}
 ${AIR}
@@ -370,6 +375,8 @@ ${HANDOVER}
 ${EDITED('v.edits')}
 ${NOISE}
 ${FOG}
+${SKY_AERIAL_WGSL}
+${SURFACE_AIR_WGSL}
 ${SCREEN}
 ${NIGHT_WALL}
 ${LOCKERS}
@@ -530,10 +537,10 @@ struct DrawnPortalVel { @location(0) colour: vec4f, @location(1) mask: f32, @loc
 // Static camera-reprojected motion vector (prevUV - curUV) emitted directly by far's colour pass (#1181),
 // retiring the full-screen march-patch-vel pass.
 fn motionAt(pixel: vec2f, seen: vec3f) -> vec2f {
-  if (farMotion.info.x < 0.5) { return vec2f(0.0); }
+  if (shadeExtra.info.x < 0.5) { return vec2f(0.0); }
   let curUV = pixel / g.res;
   let worldPos = g.eye + seen;
-  let prevClip = farMotion.prevViewProj * vec4f(worldPos, 1.0);
+  let prevClip = shadeExtra.prevViewProj * vec4f(worldPos, 1.0);
   if (prevClip.w <= 1e-4) { return vec2f(2.0, 2.0); }
   let prevNdc = prevClip.xy / prevClip.w;
   let prevUV = vec2f(prevNdc.x * 0.5 + 0.5, 0.5 - prevNdc.y * 0.5);
@@ -727,7 +734,10 @@ fn shadeFar(in: Out) -> vec4f {
     }
     col += landmarkLamp(at) * dark;
   }
-  col = air(col, rd, dist);
+  // The march's air, from the same function (march-shade-wgsl.ts surfaceAir): the height haze, blended with the sky's
+  // aerial perspective table by day as the cells are (#1616). With the haze alone here the faces past 500 m were
+  // hazed by another rule than the cells before them, a step in tone at the handover.
+  col = surfaceAir(col, hazeColour(rd), rd, dist, (in.pos.xy + shadeExtra.jitter.xy) / g.res);
   // The march's fog (FOG), as over the cells: the faces begin 100 m off in the wedge, and the bank had stopped there.
   if (g.fog.x > 0.0) {
     col = inFog(col, rd, dist);
@@ -1589,7 +1599,7 @@ export async function far(
   const vertexBuffers: GPUVertexBufferLayout[] = [{ arrayStride: 20, stepMode: 'instance', attributes: [0, 1, 2, 3, 4].map((n) => ({ shaderLocation: n, offset: n * 4, format: 'uint32' as const })) }]
   const F = GPUShaderStage.FRAGMENT, VF = GPUShaderStage.VERTEX | F
   const VEL_FORMAT: GPUTextureFormat = 'rg16float'
-  const viewLayout = device.createBindGroupLayout({ entries: [{ binding: 0, visibility: VF, buffer: {} }, { binding: 1, visibility: VF, buffer: {} }, { binding: 2, visibility: F, buffer: {} }, { binding: 3, visibility: F, texture: { sampleType: 'depth' } }, { binding: 4, visibility: F, texture: {} }, { binding: 5, visibility: F, buffer: { type: 'read-only-storage' } }, { binding: 6, visibility: F, buffer: {} }] })
+  const viewLayout = device.createBindGroupLayout({ entries: [{ binding: 0, visibility: VF, buffer: {} }, { binding: 1, visibility: VF, buffer: {} }, { binding: 2, visibility: F, buffer: {} }, { binding: 3, visibility: F, texture: { sampleType: 'depth' } }, { binding: 4, visibility: F, texture: {} }, { binding: 5, visibility: F, buffer: { type: 'read-only-storage' } }, { binding: 6, visibility: F, buffer: {} }, { binding: 7, visibility: F, texture: { viewDimension: '3d' } }, { binding: 8, visibility: F, sampler: {} }] })
   const blockLayout = device.createBindGroupLayout({ entries: [{ binding: 0, visibility: VF, buffer: { hasDynamicOffset: true, minBindingSize: 64 } }] })
   const layout = device.createPipelineLayout({ bindGroupLayouts: [viewLayout, blockLayout] })
   const seedLayout = device.createPipelineLayout({ bindGroupLayouts: [viewLayout] })
@@ -1730,7 +1740,9 @@ export async function far(
   let drewHorizon = false
   const uniforms = device.createBuffer({ size: 160 + EDITS * 32, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
   const windows = device.createBuffer({ size: 16 * 32, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
-  const fallbackMotion = device.createBuffer({ label: 'far motion fallback', size: 80, usage: GPUBufferUsage.UNIFORM })
+  const fallbackMotion = device.createBuffer({ label: 'far motion fallback', size: SHADE_EXTRA_BYTES, usage: GPUBufferUsage.UNIFORM })
+  const aerialSampler = device.createSampler({ label: 'far aerial', magFilter: 'linear', minFilter: 'linear', addressModeU: 'clamp-to-edge', addressModeV: 'clamp-to-edge', addressModeW: 'clamp-to-edge' })
+  let boundAerial: GPUTextureView | null = null
   // The lockers' table (lockers.ts): empty (mask 0) until the eggs lay theirs in it.
   const lockerTable = device.createBuffer({ label: 'lockers', size: (SLOTS + 1) * 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
   let styled = false
@@ -2123,7 +2135,7 @@ export async function far(
   }
   /** The reach and the wedge of the last draw (pass): what `handover` answers from. */
   let handed: { reach: number; wedge: number[] | null } | null = null
-  const viewBinds = new WeakMap<GPUTextureView, GPUBindGroup>()
+  let viewBinds = new WeakMap<GPUTextureView, GPUBindGroup>()
   let own: { texture: GPUTexture; view: GPUTextureView; size: readonly [number, number] } | null = null
   let maskTex: { texture: GPUTexture; view: GPUTextureView; size: readonly [number, number] } | null = null
   const ownMask = (sz: readonly [number, number]) => {
@@ -2469,10 +2481,13 @@ export async function far(
       stats.covered = cnt
     }
 
+    // The sky's aerial table is attached after boot (and swapped with the preset): a bind group made with the old one is dropped.
+    const aerial = activeMarch.aerialView
+    if (aerial !== boundAerial) { viewBinds = new WeakMap(); boundAerial = aerial }
     let bind = viewBinds.get(depth)
     if (!bind) {
       const motionBuf = (activeMarch as { shadeExtra?: GPUBuffer }).shadeExtra ?? fallbackMotion
-      bind = device.createBindGroup({ layout: viewLayout, entries: [{ binding: 0, resource: { buffer: uniforms } }, { binding: 1, resource: { buffer: activeMarch.globals } }, { binding: 2, resource: { buffer: windows } }, { binding: 3, resource: depth }, { binding: 4, resource: activeMarch.screen.view }, { binding: 5, resource: { buffer: lockerTable } }, { binding: 6, resource: { buffer: motionBuf } }] })
+      bind = device.createBindGroup({ layout: viewLayout, entries: [{ binding: 0, resource: { buffer: uniforms } }, { binding: 1, resource: { buffer: activeMarch.globals } }, { binding: 2, resource: { buffer: windows } }, { binding: 3, resource: depth }, { binding: 4, resource: activeMarch.screen.view }, { binding: 5, resource: { buffer: lockerTable } }, { binding: 6, resource: { buffer: motionBuf } }, { binding: 7, resource: aerial }, { binding: 8, resource: aerialSampler }] })
       viewBinds.set(depth, bind)
     }
     const out = encoder.beginRenderPass({

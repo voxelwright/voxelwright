@@ -127,6 +127,17 @@ fn sameVoxelPlane(a: vec4u, b: vec4u) -> f32 {
  * as wide as two. The same things are met (test/skips.mjs asks with and without). `?octskip=0` steps a child at a time.
  */
 export const OCTANT_SKIP = new URLSearchParams(globalThis.location?.search ?? '').get('octskip') !== '0'
+/**
+ * How deep the band is, in a box's own cells, over which a look from the eye leaves the box at its sides for the next
+ * coarser one by a 4 x 4 Bayer threshold (#1616). Off unless asked for (`?cascadeband=96`, a sector and a half): in SF
+ * frames (Columbus Ave, 11:00) the band showed as a checker on a facade about 55 m off and took its windows to the
+ * coarser box's flat wall, as the still pattern of #898 did, though the threshold moves with TAA's jitter. The hard
+ * edge loses less: the next box is whole and the step is under three pixels (rendering, references/media-and-lod.md).
+ */
+export const CASCADE_BAND = (() => {
+  const said = Number(new URLSearchParams(globalThis.location?.search ?? '').get('cascadeband') ?? NaN)
+  return Number.isFinite(said) ? Math.max(0, Math.min(128, Math.round(said))) : 0
+})()
 export const TRACE_PARAMS_WGSL = /* wgsl */ `
 struct TraceParams {
   // Active full-res pixel rect: x=ox, y=oy, z=ow, w=oh
@@ -157,6 +168,9 @@ const UNIFORM = 0x80000000u;
 struct Hit { t: f32, kind: u32, n: vec3f, level: u32, cell: vec3i, left: bool, out: f32 }
 var<private> work: u32;
 var<private> visPx: vec2f = vec2f(0.0);
+// Where the box-exit band's Bayer threshold is read (#1616): the pixel moved by TAA's own jitter, so the threshold a
+// pixel takes changes from frame to frame and TAA's history blends the two boxes; with no jitter it holds still.
+var<private> cascadePx: vec2f = vec2f(0.0);
 var<private> ditherOn: bool = false;
 
 fn has(lo: u32, hi: u32, i: u32) -> bool {
@@ -173,9 +187,35 @@ fn meet(lo: vec3f, hi: vec3f, q0: vec3f, k: vec3f) -> Met {
   let far = max(a, b);
   return Met(min(a, b), min(far.x, min(far.y, far.z)));
 }
+// The whole of box L, its unmade slots too (#1616): the march and its beam walk this, meet an unmade sector by its word
+// (UNREADY, world.ts) and go on in the next coarser box from there. Every other reader keeps to \`whole\` (boxMin,
+// boxSize), where every slot is made. With no reach told (a box not placed yet) it is \`whole\` itself.
+const UNREADY = 0x80000000u;
+// A 4 x 4 Bayer threshold for the pixel, in (0, 1): the bits of x ^ y and y interleaved, reversed.
+fn cascadeDither(px: vec2f) -> f32 {
+  let p = vec2u(floor(px)) & vec2u(3u);
+  let a = p.x ^ p.y;
+  return (f32(((a & 1u) << 3u) | ((p.y & 1u) << 2u) | (a & 2u) | ((p.y & 2u) >> 1u)) + 0.5) * (1.0 / 16.0);
+}
+struct Reach { boxMin: vec3f, boxSize: vec3f, wrap: vec3u, cells: vec3i }
+// With the reach not told the offset is 0 and the size is whole's (selects, so each inlined copy has no branch).
+fn reachOf(L: u32) -> Reach {
+  let lv = g.level[L];
+  let told = (lv.reach & 0x80000000u) != 0u;
+  let off = (vec3u(lv.reach) >> vec3u(0u, 8u, 16u)) & vec3u(select(0u, 255u, told));
+  let back = vec3i(off) * 64;
+  return Reach(lv.boxMin - vec3f(back) / lv.scale, select(lv.boxSize, vec3f(GRID) * 64.0, told), (lv.wrap + GRID - off) & (GRID - 1u), lv.cells - back);
+}
+// \`c\` is counted from \`whole\`'s corner. A hit the march found past \`whole\` (#1616) is asked about in the whole box,
+// or its neighbours read as air and every cell of a road there is bevelled into cobbles: the slot is the same either way
+// (the box's wrap is \`whole\`'s less the same offset), only the bounds differ. An unmade sector's word (UNREADY) is a
+// uniform sector of kind 0, which every caller takes for air.
 fn sectorOf(c: vec3i, L: u32) -> u32 {
   let lv = g.level[L];
-  if (any(c < vec3i(0)) || any(c >= vec3i(lv.boxSize))) { return 0u; }
+  let told = (lv.reach & 0x80000000u) != 0u;
+  let back = vec3i((vec3u(lv.reach) >> vec3u(0u, 8u, 16u)) & vec3u(select(0u, 255u, told))) * 64;
+  let size = select(vec3i(lv.boxSize), vec3i(GRID) * 64, told);
+  if (any(c < -back) || any(c >= size - back)) { return 0u; }
   let w = (vec3u(c >> vec3u(6u)) + lv.wrap) & (GRID - 1u);
   let base = L * STRIDE;
   let sup = w >> vec3u(2u);

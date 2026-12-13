@@ -57,17 +57,21 @@ fn beamMarch(ro: vec3f, rd: vec3f, t0: f32, most: u32) -> f32 {
     if (fresh) {
       if (L >= g.levels) { break; }
       let lv = g.level[L];
+      // The whole box and an unmade sector met by its word, as the march walks it (#1616), so the head start it gives
+      // is for the same boxes. (Where the march's look leaves early in its band, the coarser box's cells lie within
+      // what this box holds by their middles, and the head start stops short of those by its margin.)
+      let r = reachOf(L);
       lvScale = lv.scale;
       lvInvScale = 1.0 / lvScale;
-      lvCellY = lv.cells.y;
-      lvWrap = lv.wrap;
-      q0 = (ro - lv.boxMin) * lvScale;
+      lvCellY = r.cells.y;
+      lvWrap = r.wrap;
+      q0 = (ro - r.boxMin) * lvScale;
       rdS = rd * lvScale;
       k = inv * lvInvScale;
       eps = 0.002 * lvInvScale;
-      last = vec3i(lv.boxSize) - 1;
+      last = vec3i(r.boxSize) - 1;
       let a = -q0 * k;
-      let b = (lv.boxSize - q0) * k;
+      let b = (r.boxSize - q0) * k;
       let near = min(a, b);
       let far = max(a, b);
       let comeAt = max(near.x, max(near.y, near.z));
@@ -83,7 +87,7 @@ fn beamMarch(ro: vec3f, rd: vec3f, t0: f32, most: u32) -> f32 {
       supAt = 0xffffffffu;
       fresh = false;
       if (comeAt > t || leaveAt <= t) { L += 1u; fresh = true; continue; }
-      if (rd.y < 0.0) {
+      if (rd.y < 0.0 && (lv.reach & 0x40000000u) == 0u) {
         let tRoof = (roof - ro.y) * inv.y;
         let rPad = max(2.0 * lvInvScale, beamSpread * max(tRoof, 0.0) * 1.25);
         if (ro.y + rd.y * t > roof + rPad) {
@@ -144,6 +148,8 @@ fn beamMarch(ro: vec3f, rd: vec3f, t0: f32, most: u32) -> f32 {
         low = kSec * 64;
       } else {
         entry = top[base + w.x + GRID.x * (w.z + GRID.z * w.y)];
+        // An unmade sector (UNREADY, #1616) has the uniform bit, so the beam stops before it here, as it should: the
+        // pixels' own march goes on into the next coarser box from there.
         if ((entry & UNIFORM) != 0u || cw >= 12.0) {
           return max(t0, t - max(2.0 * lvInvScale, beamSpread * t * 1.5));
         } else {
@@ -442,6 +448,7 @@ fn beamMinAt(px: vec2u) -> f32 {
 fn tracePixel(px: vec2u, storeCoord: vec2i) {
   work = 0u;
   visPx = vec2f(px);
+  cascadePx = visPx + floor((tp.jitter.xy + vec2f(0.5)) * 4.0);
   ditherOn = (g.flags & (64u | 256u)) == 0u;
   let rd = visRay(px);
   ${behind ? `let toward = dot(rd, g.starts.xyz);

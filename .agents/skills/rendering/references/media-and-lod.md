@@ -55,7 +55,17 @@ Numbers come from opened sources in [../sources.md](../sources.md); our code is 
   therefore the same at every level: up to 0.2 / 44.8 ≈ 0.0045 rad on desktop, 0.0104 on phones.
 - A pixel subtends about 2 tan(fov/2) / H. At the default 70° and 810 render rows (1080 at 0.75 scale) that is
   0.00173 rad, so a desktop switch shows cells 2.3 to 2.6 pixels wide; a phone at the same render height, 4.5 to 6.
-  The rays switch between voxel boxes cleanly (note: static screen-space dithering on L0→L1 `leaveAt` slices axis-aligned facades at ~50 m and speckles thin recessed windows against coarser bricks, so voxel box exits stay crisp). At the voxel-to-far handover, `march-trace.ts` and `far.ts` share `ditherReach` (`march.ts` `HANDOVER`) across a ±5% (up to ±25 m) screen-space IGN band (exact on `PICK`/`PLAIN`/sun rays), while newly streamed far bands dissolve in over 0.35 s.
+  The rays switch between voxel boxes with a hard edge. A still screen-space dither on that exit (#898) sliced
+  axis-aligned facades at ~50 m and speckled thin recessed windows against coarser bricks; one whose threshold moves
+  with TAA's jitter (#1616, `?cascadeband=96`, off by default) still showed a checker on a facade 55 m off on Columbus
+  Ave and took its windows to the coarser box's flat wall. An unmade sector is drawn by the next coarser box for
+  itself alone (`UNREADY`, `world.ts`), not by cutting the finer box down to `whole`.
+  At the voxel-to-far handover, `march-trace/core.ts` and `far.ts` share `ditherReach` (`march/wgsl-lib.ts`
+  `HANDOVER`): a still 4 x 4 Bayer band of ±5 % of the reach, at most ±10 m (exact on `PICK`/`PLAIN`/sun rays).
+  #1616 tried a tenth of the reach each way (450 to 550 m), with the threshold still and then moved by TAA's
+  jitter: both showed a checker across whole districts seen from 110 m up, so the band stayed narrow. Both sides are in the same air there: `far.ts` calls the march's `surfaceAir`
+  (`march-shade-wgsl.ts`) with the march's `ShadeExtra` and aerial table bound, where it had the height haze alone
+  while the cells blended the aerial table by day (#1616). Newly streamed far bands dissolve in over 0.35 s.
 - What also softens it: footprint filtering of paint and `AUTOTILE` detail between 2.5 and 6.5 pixels, and
   `STEP_WALLS`.
 - The far model takes over at 500 m (`farreach`) and merges losslessly into the unified infinite reversed-Z

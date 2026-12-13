@@ -11,7 +11,8 @@ export const GLOBALS = /* wgsl */ `
 struct Level {
   boxMin: vec3f, scale: f32,
   boxSize: vec3f, roof: f32,
-  wrap: vec3u, pad1: u32,
+  // reach: march/globals.ts reachWord (#1616), the whole box behind whole, for the march alone (march-trace reachOf).
+  wrap: vec3u, reach: u32,
   cells: vec3i, pad2: i32,
   roofs: vec4f,
 }
@@ -204,6 +205,7 @@ fn handoverIgn(px: vec2f) -> f32 {
 }
 fn ditherReach(reach: f32, px: vec2f) -> f32 {
   // Zero-cost 4x4 Bayer screen-door cross-fade over a ~20 m (200 cells total: +/-100 cells) band (#1613).
+  // A 450-550 m band was tried in #1616 and showed a checker across whole districts that TAA did not hide.
   let band = select(0.0, min(100.0, reach * 0.05), reach >= 500.0);
   return reach + (bayer4x4(px) - 0.5) * 2.0 * band;
 }
