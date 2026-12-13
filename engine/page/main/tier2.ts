@@ -450,8 +450,21 @@ export async function bootTier2(ctx: EngineContext<GameServices>): Promise<void>
     getAlive: () => alive, getTelemetry: () => worldUi.telemetry, jumpEye, setFov: (v) => { camera.fov = v },
     onFoot: (event) => {
       pipelines.ears?.environment.feet(event)
-      if (event.kind !== 'land') return
       const [x, y, z] = event.at
+      const gt = pipelines.groundTrails
+      if (gt) {
+        const k = core.top_at(Math.floor(x), Math.floor(z))
+        gt.stepCharacter({
+          actorId: 'player',
+          at: event.at,
+          yaw: personShadow.me.feet?.yaw ?? pose.yaw,
+          kind: k,
+          speed: event.speed,
+          rain: march.rain,
+          landing: event.kind === 'land',
+        })
+      }
+      if (event.kind !== 'land') return
       // The Bay already owns water recovery. The bed under the water is not a fatal landing.
       if (BAY_ON && y < 0 && core.ground_at(Math.round(x), Math.round(z)) < -4) return
       playerHealth.damage({ kind: 'fall', speed: event.speed, jumpSpeed: jumpSpeedOf(personShadow.me.can) }, { x, z })
@@ -528,6 +541,7 @@ export async function bootTier2(ctx: EngineContext<GameServices>): Promise<void>
     getLying: () => moverBridge.lying, clearLying: () => { moverBridge.lying = [] }, clearPutting,
     getCleave: () => combatSpells?.cleave ?? null, getRewind: () => combatSpells?.rewind ?? null,
     getRubble: () => combatSpells?.rubble ?? null, getGrass: () => combatSpells?.grass ?? null,
+    getGroundTrails: () => pipelines.groundTrails,
     setGrassNeedsRefresh: (r) => { if (gpuSvc.sceneRenderer) gpuSvc.sceneRenderer.grassNeedsRefresh = r },
     setLastBlast: (b) => { if (combatSpells) combatSpells.lastBlast = b },
     getHeard: () => moverBridge.heard, setHeard: (h) => { moverBridge.heard = h },
@@ -552,6 +566,7 @@ export async function bootTier2(ctx: EngineContext<GameServices>): Promise<void>
     getStreetLife: () => streetKept?.streetLife ?? null, getPoliceFeat: () => playFeat?.police ?? null,
     getRacing: () => racingBoot?.racing ?? null, getInteriorSys: () => playFeat?.interiors ?? null,
     getWalkInSys: () => playFeat?.walkIn ?? null, getPlayedHud: () => localUi?.playedHud ?? null,
+    getGroundTrails: () => pipelines.groundTrails,
     isPlayerDead: () => playerHealth.health === 0,
     getRealmUiRef: () => localUi?.realmUiRef ?? null, getTelemetry: () => worldUi.telemetry,
     getTools: () => toolsApi?.tools ?? [], getTool: () => toolsApi?.tool ?? 0, pickTool: (i) => { toolsApi?.pickTool(i) },
@@ -871,6 +886,7 @@ export async function bootTier2(ctx: EngineContext<GameServices>): Promise<void>
     placedLamps: localLights.placedLamps, shotFolkSeeds, spoiled,
     getCleave: () => cs.cleave, getRewind: () => cs.rewind, getRubble: () => cs.rubble,
     getCombat: () => cs.combat, getMagic: () => toolsApi.magic, getGrass: () => cs.grass,
+    getGroundTrails: () => pipelines.groundTrails,
     setGrassNeedsRefresh: (v) => { if (gpuSvc.sceneRenderer) gpuSvc.sceneRenderer.grassNeedsRefresh = v },
     setLastBlast: (v) => { cs.lastBlast = v },
     setHangOwed: (v) => { moverBridge.hangOwed = v }, setMoverHanging: (v) => { moverBridge.moverHanging = v },

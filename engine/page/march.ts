@@ -37,6 +37,7 @@ import { createDecalSystem, DECAL_HEADER_BYTES, DECAL_WGSL, DECALS_BUFFER_BYTES,
 import type { Rewind } from './rewind.ts'
 import type { FroxelFogPass, FroxelFogUpdateParams, FroxelOrographicParams, FroxelSunMapParams, FroxelWakeInput } from './froxel-fog.ts'
 import type { VolumetricClouds } from './volumetric-clouds.ts'
+import type { GroundTrails } from './ground-trails.ts'
 import { createVoxelBvh, type VoxelBvh, type VoxelBvhOptions } from './voxel-bvh.ts'
 import type { SkylineQuadrantRadiance, SkylineScreenPlacement } from './youtube-skyline.ts'
 import type { FlowingPoolBounds, WaterCausticsFeed, WaterCausticsInput } from './water.ts'
@@ -97,8 +98,12 @@ export const GLOBALS_BYTES = (GLOBALS_SKY_GAIN_F32 + 4) * 4
 export const SHADE_EXTRA_SKY_EXPOSURES_F32 = 104
 /** Float32 index of `ShadeExtra.skyReflect` (`vec4f`: x = reflected-sky whitening 0..1, y = Style C Bay water 0..1, z = Style C foliage clean 0..1, w unused; Style C, #1051, #1159). */
 export const SHADE_EXTRA_SKY_REFLECT_F32 = SHADE_EXTRA_SKY_EXPOSURES_F32 + 4
+/** Float32 index of `ShadeExtra.trailOrigin` (`vec4f`: xy = anchor-relative patch origin cells, zw = wrap UV offset, #1559). */
+export const SHADE_EXTRA_TRAIL_ORIGIN_F32 = SHADE_EXTRA_SKY_REFLECT_F32 + 4
+/** Float32 index of `ShadeExtra.trailParams` (`vec4f`: x = active, y = 1/dim, z = epoch trailTime, w = snowSparkle, #1559). */
+export const SHADE_EXTRA_TRAIL_PARAMS_F32 = SHADE_EXTRA_TRAIL_ORIGIN_F32 + 4
 /** Byte size of `ShadeExtra` uniform buffer shared by `march-shade.ts` and `march-trace.ts`. */
-export const SHADE_EXTRA_BYTES = (SHADE_EXTRA_SKY_REFLECT_F32 + 4) * 4
+export const SHADE_EXTRA_BYTES = (SHADE_EXTRA_TRAIL_PARAMS_F32 + 4) * 4
 /** Where `Looks.edits` begins in the looks buffer, bytes: after the palette, materials, far, cover, wedge, bear, keep and letters. */
 const EDITS_AT = 256 * 16 + 16 * 32 + 16 + 512 + 64 + (2 + 2 * LIT_LETTERS) * 16
 /**
@@ -1201,6 +1206,7 @@ export interface MarcherExternalPasses {
   readonly voxelBvh?: VoxelBvh | null
   readonly decalSystem?: DecalSystem | null
   readonly sdfSculpt?: SdfSculpt | null
+  readonly groundTrails?: GroundTrails | null
 }
 
 export interface OverlayTemporal {
@@ -1687,7 +1693,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
     },
   ) => {
     const all = include?.all ?? true
-    const shadeSrc = shadeCode(world, shadeDepsFor(canF16), canF16)
+    const shadeSrc = shadeCode(world, shadeDepsFor(canF16), canF16, false, canGroundTrails)
     const traced = (wgsl: string) => (changeTrace ? changeTrace(wgsl) : wgsl)
     const [shadeMod, sunMod, beamMod, visMod, visPodiumMod, halfGbufMod, reflMod] = await Promise.all([
       shader(device, 'march-shade', change ? change(shadeSrc) : shadeSrc),
@@ -1812,10 +1818,9 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
       { binding: 2, visibility: F, buffer: {} },
       { binding: 3, visibility: F, texture: { sampleType: 'unfilterable-float' } },
       { binding: 4, visibility: F, texture: { sampleType: 'unfilterable-float' } },
-      { binding: 5, visibility: F, texture: { sampleType: 'unfilterable-float' } },
+      { binding: 5, visibility: F, texture: { sampleType: 'unfilterable-float', viewDimension: '2d-array' } },
       { binding: 6, visibility: F, texture: { sampleType: 'unfilterable-float' } },
       { binding: 7, visibility: F, texture: { sampleType: 'unfilterable-float' } },
-      { binding: 10, visibility: F, texture: { sampleType: 'unfilterable-float' } },
     ],
   })
   // Pass 1.6 compacted material-split reflection compute layouts (#601).
@@ -1903,7 +1908,9 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
       { binding: 6, visibility: F | C, sampler: { type: 'filtering' } },
     ],
   })
-  // @group(3): Dynamic-object directional shadows (0..2) + physically based Sky LUTs (3..7) + water caustics uniforms (8) + analytic catenary wire shadows (9..11) + volumetric clouds sky composite (12..14, #1182).
+  // @group(3): Dynamic-object directional shadows (0..2) + physically based Sky LUTs (3..7) + water caustics uniforms (8) + analytic catenary wire shadows (9..11) + volumetric clouds sky composite (12..14, #1182) + rolling toroidal ground trails (15..16, #1559).
+  // Total fragment sampled textures across groups 0..3 = 2 + 7 + 1 + 6 = 16 (fits within the WebGPU core minimum on all GPUs).
+  const canGroundTrails = true
   const shadeLayout3 = device.createBindGroupLayout({
     label: 'march-shade-atmo-shadow-bgl',
     entries: [
@@ -1922,6 +1929,8 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
       { binding: 12, visibility: F, texture: { sampleType: 'float', viewDimension: '2d' } },
       { binding: 13, visibility: F, sampler: { type: 'filtering' } },
       { binding: 14, visibility: F, buffer: { type: 'uniform' } },
+      { binding: 15, visibility: F, texture: { sampleType: 'float', viewDimension: '2d' } },
+      { binding: 16, visibility: F, sampler: { type: 'filtering' } },
     ],
   })
   const shadeLayout = device.createPipelineLayout({ bindGroupLayouts: [shadeLayout0, shadeLayout1, shadeLayout2, shadeLayout3] })
@@ -2134,7 +2143,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
     initGtao,
     initVoxelizer,
   ] = await Promise.all([
-    withShader(device, 'march-shade', shadeCode(world, shadeDepsFor(canF16), canF16), async (mod) => {
+    withShader(device, 'march-shade', shadeCode(world, shadeDepsFor(canF16), canF16, false, canGroundTrails), async (mod) => {
       const [mirrorsPipe, plainPipe] = await shading(mod, !bootMirrors, initUseGtao, initUseSplitRefl)
       return { mod, mirrorsPipe, plainPipe }
     }),
@@ -2382,6 +2391,28 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
   const zeroHalfTex = device.createTexture({ label: 'march-moonshot-fallback', size: [1, 1], format: 'rgba16float', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST })
   device.queue.writeTexture({ texture: zeroHalfTex }, new Uint16Array([0, 0, 0, 0]), { bytesPerRow: 8 }, [1, 1])
   const zeroHalfView = zeroHalfTex.createView()
+  const zeroHalfArrayTex = device.createTexture({ label: 'march-restir-array-fallback', size: [1, 1, 2], format: 'rgba16float', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST })
+  device.queue.writeTexture({ texture: zeroHalfArrayTex }, new Uint16Array([0, 0, 0, 0, 0, 0, 0, 0]), { bytesPerRow: 8, rowsPerImage: 1 }, [1, 1, 2])
+  const zeroHalfArrayView = zeroHalfArrayTex.createView({ dimension: '2d-array', arrayLayerCount: 2 })
+  let restirPackedTex: GPUTexture | null = null
+  let restirPackedView: GPUTextureView | null = null
+  let restirPackedW = 0
+  let restirPackedH = 0
+  const ensureRestirPacked = (w: number, h: number): GPUTexture => {
+    if (!restirPackedTex || restirPackedW < w || restirPackedH < h) {
+      restirPackedTex?.destroy()
+      restirPackedW = Math.max(restirPackedW, w)
+      restirPackedH = Math.max(restirPackedH, h)
+      restirPackedTex = device.createTexture({
+        label: 'march-restir-packed',
+        size: [restirPackedW, restirPackedH, 2],
+        format: 'rgba16float',
+        usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+      })
+      restirPackedView = restirPackedTex.createView({ dimension: '2d-array', arrayLayerCount: 2 })
+    }
+    return restirPackedTex
+  }
 
   let sparseVisOn: boolean = sparseVisInit
   const visPipelines = new Map<string, GPUComputePipeline>()
@@ -2547,8 +2578,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
   let shadeBind1: GPUBindGroup | null = null
   let shadeBind1Refl: [GPUBindGroup, GPUBindGroup] | null = null
   let boundGiView: GPUTextureView = zeroHalfView
-  let boundRestirView: GPUTextureView = zeroHalfView
-  let boundRestirSpecView: GPUTextureView = zeroHalfView
+  let boundRestirView: GPUTextureView = zeroHalfArrayView
 
   // Grow-only Pass 1.6 compacted reflection resources (allocated lazily ONLY when splitRefl runs -> 0 bytes on phones).
   const reflParamsRaw = new ArrayBuffer(48)
@@ -2588,7 +2618,6 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
       { binding: 5, resource: boundRestirView },
       { binding: 6, resource: halfGeomView ?? zeroHalfView },
       { binding: 7, resource: reflView },
-      { binding: 10, resource: boundRestirSpecView },
     ],
   })
 
@@ -3084,6 +3113,10 @@ fn clayNormal(p: vec3f) -> vec3f {
   device.queue.writeTexture({ texture: volCloudsFallbackTex }, new Uint16Array([0, 0, 0, 0x3c00]), { bytesPerRow: 8 }, [1, 1])
   const volCloudsFallbackView = volCloudsFallbackTex.createView()
   const volCloudsFallbackUniform = device.createBuffer({ label: 'march-volclouds-fallback-u', size: 48, usage: GPUBufferUsage.UNIFORM })
+  const groundTrailFallbackTex = device.createTexture({ label: 'march-groundtrails-fallback', size: [1, 1], format: 'rgba16float', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST })
+  device.queue.writeTexture({ texture: groundTrailFallbackTex }, new Uint16Array([0, 0, 0, 0]), { bytesPerRow: 8 }, [1, 1])
+  const groundTrailFallbackView = groundTrailFallbackTex.createView()
+  const groundTrailFallbackSamp = device.createSampler({ label: 'march-groundtrails-fallback-samp', addressModeU: 'repeat', addressModeV: 'repeat', magFilter: 'linear', minFilter: 'linear' })
 
   let extDynShadows: DynamicShadows | null = null
   let dynShadowSourceFor: DynamicShadows | null | undefined
@@ -3091,6 +3124,8 @@ fn clayNormal(p: vec3f) -> vec3f {
   let extCatenaryWires: CatenaryWires | null = null
   let extSkyLut: SkyLut | null = null
   let extVolClouds: VolumetricClouds | null = null
+  let extGroundTrails: GroundTrails | null = null
+  let lastGroundTrailView: GPUTextureView | null = null
   let extGi: VoxelGIPass | null = null
   let extRestir: RestirDIPass | null = null
   let extGlow: GlowPass | null = null
@@ -3146,28 +3181,40 @@ fn clayNormal(p: vec3f) -> vec3f {
   const invalidateShadeBind3 = () => { shadeBind3Cache = new WeakMap<GPUTextureView, GPUBindGroup>() }
   const resolveShadeBind3 = () => {
     const cloudView = extVolClouds?.view ?? volCloudsFallbackView
+    const trailView = extGroundTrails?.textureView ?? groundTrailFallbackView
+    if (trailView !== lastGroundTrailView) {
+      lastGroundTrailView = trailView
+      invalidateShadeBind3()
+    }
     let bg = shadeBind3Cache.get(cloudView)
     if (!bg) {
+      const entries: GPUBindGroupEntry[] = [
+        { binding: 0, resource: { buffer: extDynShadows?.uniformBuffer ?? dynShadowFallbackUniform } },
+        { binding: 1, resource: extDynShadows?.shadowTextureView ?? dynShadowFallbackView },
+        { binding: 2, resource: extDynShadows?.compareSampler ?? dynShadowFallbackCmp },
+        { binding: 3, resource: extSkyLut?.skyView ?? skyViewFallbackView },
+        { binding: 4, resource: extSkyLut?.skyViewSampler ?? skyFallbackLinear },
+        { binding: 5, resource: extSkyLut?.aerialView ?? skyAerialFallbackView },
+        { binding: 6, resource: extSkyLut?.clampSampler ?? skyFallbackLinear },
+        { binding: 7, resource: { buffer: extSkyLut?.shBuffer ?? skyShFallbackBuf } },
+        { binding: 8, resource: { buffer: waterCausticsFeed?.buffer ?? waterCausticsFallbackBuf } },
+        { binding: 9, resource: { buffer: extCatenaryWires?.shadowUniformBuffer ?? wireShadowFallbackUniform } },
+        { binding: 10, resource: extCatenaryWires?.shadowTextureView ?? wireShadowFallbackView },
+        { binding: 11, resource: extCatenaryWires?.shadowSampler ?? wireShadowFallbackSamp },
+        { binding: 12, resource: cloudView },
+        { binding: 13, resource: extVolClouds?.sampler ?? skyFallbackLinear },
+        { binding: 14, resource: { buffer: extVolClouds?.compositeUniforms ?? volCloudsFallbackUniform } },
+      ]
+      if (canGroundTrails) {
+        entries.push(
+          { binding: 15, resource: trailView },
+          { binding: 16, resource: extGroundTrails?.sampler ?? groundTrailFallbackSamp },
+        )
+      }
       bg = device.createBindGroup({
         label: 'march-shade-atmo-shadow-bg',
         layout: shadeLayout3,
-        entries: [
-          { binding: 0, resource: { buffer: extDynShadows?.uniformBuffer ?? dynShadowFallbackUniform } },
-          { binding: 1, resource: extDynShadows?.shadowTextureView ?? dynShadowFallbackView },
-          { binding: 2, resource: extDynShadows?.compareSampler ?? dynShadowFallbackCmp },
-          { binding: 3, resource: extSkyLut?.skyView ?? skyViewFallbackView },
-          { binding: 4, resource: extSkyLut?.skyViewSampler ?? skyFallbackLinear },
-          { binding: 5, resource: extSkyLut?.aerialView ?? skyAerialFallbackView },
-          { binding: 6, resource: extSkyLut?.clampSampler ?? skyFallbackLinear },
-          { binding: 7, resource: { buffer: extSkyLut?.shBuffer ?? skyShFallbackBuf } },
-          { binding: 8, resource: { buffer: waterCausticsFeed?.buffer ?? waterCausticsFallbackBuf } },
-          { binding: 9, resource: { buffer: extCatenaryWires?.shadowUniformBuffer ?? wireShadowFallbackUniform } },
-          { binding: 10, resource: extCatenaryWires?.shadowTextureView ?? wireShadowFallbackView },
-          { binding: 11, resource: extCatenaryWires?.shadowSampler ?? wireShadowFallbackSamp },
-          { binding: 12, resource: cloudView },
-          { binding: 13, resource: extVolClouds?.sampler ?? skyFallbackLinear },
-          { binding: 14, resource: { buffer: extVolClouds?.compositeUniforms ?? volCloudsFallbackUniform } },
-        ],
+        entries,
       })
       shadeBind3Cache.set(cloudView, bg)
     }
@@ -3897,7 +3944,7 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
     probeShade(encoder, to, queryBuf, worldTexView, scissor) {
       if (!vis0View || !vis1View || !lastDrawnShade) return
       if (!probeShadeMod) {
-        const probeSrc = shadeCode(world, shadeDepsFor(canF16), canF16, true)
+        const probeSrc = shadeCode(world, shadeDepsFor(canF16), canF16, true, canGroundTrails)
         probeShadeMod = device.createShaderModule({ label: 'march-shade-probe', code: probeSrc })
         probeShadeLayout1 = device.createBindGroupLayout({
           label: 'march-shade-probe-bgl1',
@@ -3907,12 +3954,11 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
             { binding: 2, visibility: F, buffer: {} },
             { binding: 3, visibility: F, texture: { sampleType: 'unfilterable-float' } },
             { binding: 4, visibility: F, texture: { sampleType: 'unfilterable-float' } },
-            { binding: 5, visibility: F, texture: { sampleType: 'unfilterable-float' } },
+            { binding: 5, visibility: F, texture: { sampleType: 'unfilterable-float', viewDimension: '2d-array' } },
             { binding: 6, visibility: F, texture: { sampleType: 'unfilterable-float' } },
             { binding: 7, visibility: F, texture: { sampleType: 'unfilterable-float' } },
             { binding: 8, visibility: F, buffer: { type: 'uniform' } },
             { binding: 9, visibility: F, storageTexture: { access: 'write-only', format: 'rgba32float' } },
-            { binding: 10, visibility: F, texture: { sampleType: 'unfilterable-float' } },
           ],
         })
         probeShadeLayout = device.createPipelineLayout({ bindGroupLayouts: [shadeLayout0, probeShadeLayout1, shadeLayout2, shadeLayout3] })
@@ -3965,7 +4011,6 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
           { binding: 7, resource: reflView },
           { binding: 8, resource: { buffer: queryBuf } },
           { binding: 9, resource: worldTexView },
-          { binding: 10, resource: boundRestirSpecView },
         ],
       })
       const pass = encoder.beginRenderPass({
@@ -4500,6 +4545,10 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
         extVolClouds = ext.volClouds ?? null
         changedBind3 = true
       }
+      if (ext.groundTrails !== undefined && ext.groundTrails !== extGroundTrails) {
+        extGroundTrails = ext.groundTrails ?? null
+        changedBind3 = true
+      }
       if (changedBind3) invalidateShadeBind3()
       let changedBind1 = false
       if (ext.gi !== undefined && ext.gi !== extGi) {
@@ -4516,8 +4565,7 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
       }
       if (ext.restir !== undefined && ext.restir !== extRestir) {
         extRestir = ext.restir ?? null
-        boundRestirView = extRestir?.outputView ?? zeroHalfView
-        boundRestirSpecView = extRestir?.specOutputView ?? zeroHalfView
+        boundRestirView = extRestir && restirPackedView ? restirPackedView : zeroHalfArrayView
         changedBind1 = true
         if (extRestir && !behind) ensureHalfGbuf()
         if (extRestir && !behind && lightsNow() > 0) {
@@ -5115,6 +5163,27 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
       shadeExtraBuf[SHADE_EXTRA_SKY_REFLECT_F32 + 1] = extra?.bayWaterStyle ?? 0
       shadeExtraBuf[SHADE_EXTRA_SKY_REFLECT_F32 + 2] = extra?.foliageClean ?? 0
       shadeExtraBuf[SHADE_EXTRA_SKY_REFLECT_F32 + 3] = 0
+      // Rolling toroidal ground trails (floats 112..119, #1559).
+      if (canGroundTrails && extGroundTrails && !isReadback) {
+        const tp = extGroundTrails.shaderParams(anchor)
+        shadeExtraBuf[SHADE_EXTRA_TRAIL_ORIGIN_F32] = tp.originRelX
+        shadeExtraBuf[SHADE_EXTRA_TRAIL_ORIGIN_F32 + 1] = tp.originRelZ
+        shadeExtraBuf[SHADE_EXTRA_TRAIL_ORIGIN_F32 + 2] = tp.wrapUvX
+        shadeExtraBuf[SHADE_EXTRA_TRAIL_ORIGIN_F32 + 3] = tp.wrapUvZ
+        shadeExtraBuf[SHADE_EXTRA_TRAIL_PARAMS_F32] = tp.active
+        shadeExtraBuf[SHADE_EXTRA_TRAIL_PARAMS_F32 + 1] = tp.invDim
+        shadeExtraBuf[SHADE_EXTRA_TRAIL_PARAMS_F32 + 2] = tp.trailTime
+        shadeExtraBuf[SHADE_EXTRA_TRAIL_PARAMS_F32 + 3] = tp.snowSparkle
+      } else {
+        shadeExtraBuf[SHADE_EXTRA_TRAIL_ORIGIN_F32] = 0
+        shadeExtraBuf[SHADE_EXTRA_TRAIL_ORIGIN_F32 + 1] = 0
+        shadeExtraBuf[SHADE_EXTRA_TRAIL_ORIGIN_F32 + 2] = 0
+        shadeExtraBuf[SHADE_EXTRA_TRAIL_ORIGIN_F32 + 3] = 0
+        shadeExtraBuf[SHADE_EXTRA_TRAIL_PARAMS_F32] = 0
+        shadeExtraBuf[SHADE_EXTRA_TRAIL_PARAMS_F32 + 1] = 0
+        shadeExtraBuf[SHADE_EXTRA_TRAIL_PARAMS_F32 + 2] = 0
+        shadeExtraBuf[SHADE_EXTRA_TRAIL_PARAMS_F32 + 3] = canGroundTrails && !isReadback ? 1 : 0
+      }
       device.queue.writeBuffer(shadeExtra, 0, shadeExtraRaw)
       if (useCaustics && waterCausticsFeed) {
         causticsSunColor[0] = f[GLOBALS_LIGHT_SUN_F32]
@@ -5589,10 +5658,11 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
                     scratchB: resolveView(restirBH),
                   },
                 )
-                const restirSpecOut = extRestir!.specOutputView
-                if (restirOut !== boundRestirView || restirSpecOut !== boundRestirSpecView) {
-                  boundRestirView = restirOut
-                  boundRestirSpecView = restirSpecOut
+                const packed = ensureRestirPacked(halfW, halfH)
+                enc.copyTextureToTexture({ texture: extRestir!.outputTexture }, { texture: packed, origin: [0, 0, 0] }, [halfW, halfH, 1])
+                enc.copyTextureToTexture({ texture: extRestir!.specOutputTexture }, { texture: packed, origin: [0, 0, 1] }, [halfW, halfH, 1])
+                if (restirPackedView && restirPackedView !== boundRestirView) {
+                  boundRestirView = restirPackedView
                   rebuildShadeBind1()
                 }
                 paceRan(PACE_GPU_RESTIR)
@@ -5888,10 +5958,10 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
         safe(() => gone.visNormal.destroy())
       }))
       for (const tex of [
-        gtaoFallbackTex, zeroHalfTex, beamTex, vis0Tex, vis1Tex,
+        gtaoFallbackTex, zeroHalfTex, zeroHalfArrayTex, restirPackedTex, beamTex, vis0Tex, vis1Tex,
         vis0CoarseTex, vis1CoarseTex, halfDepthTex, halfVelTex, halfMatTex, halfAlbedoTex,
         screenTexture, clusterFallbackGoboTex, dynShadowFallbackTex, skyViewFallbackTex,
-        skyAerialFallbackTex, wireShadowFallbackTex, volCloudsFallbackTex,
+        skyAerialFallbackTex, wireShadowFallbackTex, volCloudsFallbackTex, groundTrailFallbackTex,
         pointTexture, pointDepthTex, photoScratchTex, photoScratchDepth,
         ...(reflHistTex ?? []), ...(reflMetaTex ?? []),
       ]) {

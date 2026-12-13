@@ -12,6 +12,7 @@ import type { Fog } from '../fog.ts'
 import type { FroxelFogPass } from '../froxel-fog.ts'
 import type { VoxelGIPass } from '../gi.ts'
 import type { Grass } from '../grass.ts'
+import { GROUND_TRAIL_HIGH_DIM, GROUND_TRAIL_LOW_DIM, type GroundTrails } from '../ground-trails.ts'
 import { patrolPulseMask } from '../hero-constants.ts'
 import { HERO_ALL_PARTS } from '../hero-limits.mjs'
 import type { HeroRenderer, HeroShadowCaster } from '../hero-mesh.ts'
@@ -131,6 +132,8 @@ export interface SceneRendererDeps {
   readonly getWater: () => Flowing | null
   readonly getRubble: () => AvbdRubble | null
   readonly getGrass: () => Grass | null
+  readonly getGroundTrails?: () => GroundTrails | null
+  readonly ensureGroundTrails?: () => void
   readonly getFolk: () => People | null
   readonly getFalling: () => Pieces | null
   readonly getHeroRenderer: () => HeroRenderer | undefined
@@ -332,7 +335,7 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
     getFroxelFog, getGiOverride, getGiPass, getRestirOverride, getRestirPass,
     getCatenaryWires, getCatenaryEnabled, getCatenaryShadowsEnabled,
     getLampPhaseOverride, getFlames, getPlanet, getSkyEggs, getMarine, getWater,
-    getRubble, getGrass, getFolk, getFalling, getHeroRenderer, getShaderProbeGpu,
+    getRubble, getGrass, getGroundTrails, ensureGroundTrails, getFolk, getFalling, getHeroRenderer, getShaderProbeGpu,
     getPortalDraw, getPillars, getPlayHooks,
   } = deps
 
@@ -384,6 +387,106 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
   let lastWireTold = -1
   let lastWireStir = -1
   const marchAnchorScratch: [number, number, number] = [0, 0, 0]
+  const npcHalfStride = new Map<number, number>()
+  const wheelContactScratch: [number, number, number] = [0, 0, 0]
+  const groundSampleScratch = { y: 0, kind: 0 }
+  const charStepScratch = {
+    actorId: 0 as number | string,
+    at: wheelContactScratch as readonly [number, number, number],
+    yaw: 0,
+    kind: 0,
+    speed: 0,
+    rain: 0,
+  }
+  const wheelStepScratch = {
+    wheelKey: 0,
+    at: wheelContactScratch as readonly [number, number, number],
+    kind: 0,
+    rain: 0,
+    slip: 0,
+    airborne: false,
+  }
+  const stepTrailActors = (
+    trails: GroundTrails,
+    eye: readonly [number, number, number],
+    groundSample: (x: number, z: number, out?: { y: number; kind: number }) => { y: number; kind: number },
+    wheelVehicles: () => readonly import('../wheels.ts').WheelVehicle[],
+    rain: number,
+  ) => {
+    // 1. Nearby walking NPCs (within 32 m of camera, capped to 24 per frame, zero allocations).
+    let npcFed = 0
+    for (const p of folkSeen.values()) {
+      if (p.inCar || p.own || (p.down ?? 0) > 0.2) continue
+      const dx = p.at[0] - eye[0], dz = p.at[2] - eye[2]
+      if (dx * dx + dz * dz > 320 * 320) continue
+      const hs = Math.floor((p.stride ?? 0) * 2)
+      const prev = npcHalfStride.get(p.seed)
+      if (prev === undefined) {
+        npcHalfStride.set(p.seed, hs)
+      } else if (hs !== prev) {
+        npcHalfStride.set(p.seed, hs)
+        if ((p.walking ?? 0) > 0.08 && npcFed < 24) {
+          const g = groundSample(p.at[0], p.at[2], groundSampleScratch)
+          charStepScratch.actorId = p.seed
+          charStepScratch.at = p.at
+          charStepScratch.yaw = p.yaw
+          charStepScratch.kind = g.kind
+          charStepScratch.speed = (p.walking ?? 0.5) * 28
+          charStepScratch.rain = rain
+          trails.stepCharacter(charStepScratch)
+          npcFed++
+        }
+      }
+    }
+    if (npcHalfStride.size > 96) {
+      for (const seed of npcHalfStride.keys()) {
+        if (!folkSeen.has(seed)) npcHalfStride.delete(seed)
+      }
+    }
+    // 2. Active wheeled vehicles within 34 m of camera (continuous tire ruts & fading wet/muddy tracks).
+    const vehicles = wheelVehicles()
+    for (let vi = 0; vi < vehicles.length; vi++) {
+      const veh = vehicles[vi]
+      const vdx = veh.pos[0] - eye[0], vdz = veh.pos[2] - eye[2]
+      if (vdx * vdx + vdz * vdz > 340 * 340) continue
+      const q = veh.rot
+      const qx = q[0], qy = q[1], qz = q[2], qw = q[3]
+      const r00 = 1 - 2 * (qy * qy + qz * qz), r01 = 2 * (qx * qy - qz * qw), r02 = 2 * (qx * qz + qy * qw)
+      const r10 = 2 * (qx * qy + qz * qw), r11 = 1 - 2 * (qx * qx + qz * qz), r12 = 2 * (qy * qz - qx * qw)
+      const r20 = 2 * (qx * qz - qy * qw), r21 = 2 * (qy * qz + qx * qw), r22 = 1 - 2 * (qx * qx + qy * qy)
+      const detached = veh.detachedWheels ?? 0
+      const slip = veh.slip ?? 0
+      const oxBase = veh.bornLow[0] - veh.low[0] + veh.bornCom[0]
+      const oyBase = veh.bornLow[1] - veh.low[1] + veh.bornCom[1]
+      const ozBase = veh.bornLow[2] - veh.low[2] + veh.bornCom[2]
+      const feet = veh.feet
+      for (let fi = 0; fi < feet.length; fi++) {
+        const key = veh.id * 8 + fi
+        if ((detached & (1 << fi)) !== 0) {
+          trails.liftWheel(key)
+          continue
+        }
+        const f = feet[fi]
+        const lx = f.at[0] - oxBase
+        const ly = f.at[1] - f.reach * 0.72 - oyBase
+        const lz = f.at[2] - ozBase
+        const wx = veh.pos[0] + r00 * lx + r01 * ly + r02 * lz
+        const wy = veh.pos[1] + r10 * lx + r11 * ly + r12 * lz
+        const wz = veh.pos[2] + r20 * lx + r21 * ly + r22 * lz
+        const g = groundSample(wx, wz, groundSampleScratch)
+        wheelContactScratch[0] = wx
+        wheelContactScratch[1] = g.y
+        wheelContactScratch[2] = wz
+        wheelStepScratch.wheelKey = key
+        wheelStepScratch.at = wheelContactScratch
+        wheelStepScratch.kind = g.kind
+        wheelStepScratch.rain = rain
+        wheelStepScratch.slip = slip
+        wheelStepScratch.airborne = wy - g.y > 4.5
+        trails.stepWheel(wheelStepScratch)
+      }
+    }
+  }
 
   const planetTimingScratch: GPURenderPassTimestampWrites | undefined = clock
     ? { querySet: clock.set, beginningOfPassWriteIndex: 0, endOfPassWriteIndex: 1 }
@@ -1176,6 +1279,18 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
       marchExtraScratch.restirReset = restirDoReset
       marchExtraScratch.restirFrame = state.restirFrame
       marchExtraScratch.restirDt = dt
+      const groundTrails = getGroundTrails?.() ?? null
+      const suppressTrails = podiumActive || indoors || off.has('trails')
+      if (!groundTrails && !podiumActive && !off.has('trails')) ensureGroundTrails?.()
+      if (groundTrails) {
+        groundTrails.setSuppressed(suppressTrails)
+        if (!suppressTrails) {
+          const wantTrailDim = (phone || activeFeatures.fastShade) ? GROUND_TRAIL_LOW_DIM : GROUND_TRAIL_HIGH_DIM
+          if (groundTrails.dim !== wantTrailDim) groundTrails.setResolution(wantTrailDim)
+          if (ph && worldRate > 0) stepTrailActors(groundTrails, extView.eye, ph.groundSample, ph.wheelVehicles, march.rain)
+          groundTrails.update(encoder, extView.eye, dt * worldRate)
+        }
+      }
       // (ReSTIR is not timed, #255: with timestamps written on its passes, a Mac busy with other work lost the
       // device in the first frames with a lamp in view, about one boot in ten. Metal failed the frame's command buffer
       // as "Insufficient Memory", though almost nothing was held. test/sf-device-loss.mjs counts it.)

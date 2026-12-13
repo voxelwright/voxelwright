@@ -2248,6 +2248,8 @@ struct ShadeExtra {
   skyExposures: vec4f,
   // x: reflected-sky whitening (0 = off), y: Style C Bay water (0 = off), z: Style C foliage clean (0 = off), w: unused (#1051, #1159).
   skyReflect: vec4f,
+  trailOrigin: vec4f,
+  trailParams: vec4f,
 }
 struct ReflParams {
   // x=fullW, y=fullH, z=reflW, w=reflH

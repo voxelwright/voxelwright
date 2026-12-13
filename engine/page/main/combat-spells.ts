@@ -18,6 +18,7 @@ import type { RacingFeature } from '../features/racing.ts'
 import type { First } from '../first.ts'
 import { createInkGate, fxLive, postFx, type BlastFlashState } from '../glow.ts'
 import type { Grass } from '../grass.ts'
+import type { GroundTrails } from '../ground-trails.ts'
 import type { Hud } from '../hud.ts'
 import {
   activeHudMode,
@@ -178,6 +179,7 @@ export interface CombatSpellsDeps {
   readonly getInteriorSys: () => InteriorSystem | null
   readonly getWalkInSys: () => WalkInManager | null
   readonly getPlayedHud: () => PlayHud | null
+  readonly getGroundTrails?: () => GroundTrails | null
   /** True from a death until the player is put back: the wheel slows nothing then. */
   readonly isPlayerDead?: () => boolean
   readonly getRealmUiRef: () => { readonly settingsOpen: boolean; syncShooterPrefs?(prefs: { readonly combatHitmarkers: boolean }): void } | null
@@ -259,7 +261,7 @@ export interface CombatSpellsController {
   blasted(at: readonly [number, number, number], radius: number, color?: readonly [number, number, number]): void
   cleft(cut: CleaveCut): void
   cut(at?: readonly number[], radius?: number): Promise<{ at: V3; [key: string]: unknown } | null>
-  groundSample(x: number, z: number): { y: number; kind: number }
+  groundSample(x: number, z: number, out?: { y: number; kind: number }): { y: number; kind: number }
   syncWeapon(dt: number, v: View, rate: number): void
   stepShooter(dt: number): void
   stepSpells(dt: number): void
@@ -304,7 +306,7 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
     phone, far, first, stageWorkbench, eagerAll, hasCompute, afterDissolve, firstPicture,
     report, off, mover, folkClock, groundUnder, view, baseAimForward, hue,
     getShown, getEars, getCarPlay, getFlames, getPortalToggle, getStreetLife, getPoliceFeat,
-    getRacing, getInteriorSys, getWalkInSys, getPlayedHud, getRealmUiRef, getTelemetry,
+    getRacing, getInteriorSys, getWalkInSys, getPlayedHud, getGroundTrails, getRealmUiRef, getTelemetry,
     getTools, getTool, pickTool, getFlags, getHeard, getMoverAge, getVisiting,
     isResetInProgress, isMenuPaused, getPodiumActive, blockIfShielded, wakeBodies, addWaiting,
     put, change, make, strike, jumpEye, resetTaa, setGrassNeedsRefresh,
@@ -630,6 +632,12 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
     })
     const target: HitOrBlast = impact.cutEnergy > 0 ? { bone: impact.bone, cutEnergy: impact.cutEnergy } : impact.bone
     knockPerson(hit.person, impact.impulse, target, { damage: impact.damage, ko: impact.fatal, enableReflexes: false, suppressBlunt: weapon === 'rifle' })
+    const gt = getGroundTrails?.()
+    if (gt) {
+      const gx = hit.pos[0], gz = hit.pos[2]
+      const gy = groundUnder(gx, hit.pos[1] + 6, gz)
+      gt.stampCombatStain([gx, gy, gz], impact.fatal || impact.cutEnergy > 0 ? 4.8 : 3.2, impact.fatal ? 0.95 : 0.78)
+    }
     const policeFeat = getPoliceFeat()
     if (isPoliceSeed(hit.person.seed)) {
       policeFeat?.onOfficerHit(hit.person.seed, Math.max(25, Math.round(impact.damage * 100)), impact.fatal || hit.bone === BONE.Head)
@@ -794,9 +802,13 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
   }
 
   /** The ground under a column for the grass (grass.ts): the height of its surface (the cell over its top), and what its top is made of (rule-only `top_at`, never building sectors on the main thread). */
-  const groundSample = (x: number, z: number) => {
-    const ix = Math.round(x), iz = Math.round(z), top = core.ground_at(ix, iz)
-    return { y: top + 1, kind: getWalkInSys()?.containsCellXZ(ix, iz) ? 0 : core.top_at(ix, iz) }
+  const groundSample = (x: number, z: number, out?: { y: number; kind: number }) => {
+    const ix = out ? Math.floor(x) : Math.round(x)
+    const iz = out ? Math.floor(z) : Math.round(z)
+    const y = core.ground_at(ix, iz) + 1
+    const kind = getWalkInSys()?.containsCellXZ(ix, iz) ? 0 : core.top_at(ix, iz)
+    if (out) { out.y = y; out.kind = kind; return out }
+    return { y, kind }
   }
 
   /** What is heard of the weapons (sound/combat.ts), once there is sound. */

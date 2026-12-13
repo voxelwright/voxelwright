@@ -14,6 +14,8 @@ import type { Fog } from '../fog.ts'
 import type { FroxelFogPass } from '../froxel-fog.ts'
 import type { VoxelGIPass } from '../gi.ts'
 import { glow, type GlowPass } from '../glow.ts'
+import type { GroundTrails } from '../ground-trails.ts'
+import { GROUND_TRAIL_HIGH_DIM, GROUND_TRAIL_LOW_DIM } from '../ground-trails.ts'
 import type { HeroRenderer } from '../hero-mesh.ts'
 import type { Hud } from '../hud.ts'
 import type { Input } from '../input.ts'
@@ -204,6 +206,7 @@ export interface PipelinesController {
   giPass: VoxelGIPass | null
   restirPass: RestirDIPass | null
   catenaryWires: CatenaryWires | null
+  groundTrails: GroundTrails | null
   planet: Space | null
   skyEggs: EggSky | null
   heroRenderer: HeroRenderer | undefined
@@ -282,6 +285,7 @@ export interface PipelinesController {
   ensurePlanet(): void
   ensureSkyEggs(): void
   ensureCatenaryWires(): void
+  ensureGroundTrails(): void
   ensureSkyLut(): void
   ensureClusterLights(): void
   ensureTaa(want: UpscaleMode): void
@@ -523,6 +527,7 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
   let planetOpening: Promise<void> | null = null
   let skyEggsOpening: Promise<void> | null = null
   let catenaryOpening: Promise<void> | null = null
+  let groundTrailsOpening: Promise<void> | null = null
   let furnitureOpening: Promise<void> | null = null
   let skyLutOpening: Promise<void> | null = null
   let clusterOpening: Promise<void> | null = null
@@ -644,6 +649,21 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
         (e: unknown) => { console.warn('catenaryWires lazy init failed:', e); ctrl.catenaryEnabled = false },
       )
       .finally(() => { catenaryOpening = null }))
+  }
+
+  const groundTrailsWanted = query.get('trails') !== '0'
+  let groundTrailsFailed = false
+  const ensureGroundTrails = (): Promise<void> => {
+    if (destroyed || !groundTrailsWanted || groundTrailsFailed || ctrl.groundTrails) return Promise.resolve()
+    if (groundTrailsOpening) return groundTrailsOpening
+    const dim = (phone || deps.getActiveFeatures().fastShade) ? GROUND_TRAIL_LOW_DIM : GROUND_TRAIL_HIGH_DIM
+    return (groundTrailsOpening = import('../ground-trails.ts')
+      .then(({ createGroundTrails }) => createGroundTrails(device, { dim }))
+      .then(
+        (pass) => { if (destroyed) { pass.destroy(); return } ctrl.groundTrails = pass; march.setExternalPasses({ groundTrails: pass }) },
+        (e: unknown) => { groundTrailsFailed = true; console.warn('groundTrails lazy init failed:', e) },
+      )
+      .finally(() => { groundTrailsOpening = null }))
   }
 
   const ensureSkyLut = (): Promise<void> => {
@@ -1319,6 +1339,7 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
     giPass: initGi,
     restirPass: initRestir,
     catenaryWires: initCatenaryWires,
+    groundTrails: null,
     planet: initPlanet,
     skyEggs: null,
     heroRenderer: undefined,
@@ -1403,6 +1424,7 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
     ensurePlanet,
     ensureSkyEggs,
     ensureCatenaryWires,
+    ensureGroundTrails,
     ensureSkyLut,
     ensureClusterLights,
     ensureTaa,
@@ -1465,6 +1487,7 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
       safe(() => ctrl.giPass?.destroy()); ctrl.giPass = null
       safe(() => ctrl.restirPass?.destroy()); ctrl.restirPass = null
       safe(() => ctrl.catenaryWires?.destroy()); ctrl.catenaryWires = null
+      safe(() => ctrl.groundTrails?.destroy()); ctrl.groundTrails = null
       safe(() => ctrl.planet?.destroy?.()); ctrl.planet = null
       safe(() => ctrl.skyEggs?.destroy?.()); ctrl.skyEggs = null
       safe(() => ctrl.heroRenderer?.destroy()); ctrl.heroRenderer = undefined
@@ -1502,6 +1525,7 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
   })
 
   if (getPodiumActive()) ensurePodiumRefl()
+  else if (groundTrailsWanted && !stageWorkbench) void ensureGroundTrails()
 
   // Show the place once its near boxes and skyline are ready. Coarser fallback cells have lower fetch priority.
   const farFromChanged = world.farFrom !== nearLevels.length
