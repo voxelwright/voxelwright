@@ -4,6 +4,7 @@ import { huskStreet } from '../husk-car.ts'
 import { furnitureView, sparksView } from '../street-furniture.ts'
 import type { HuskStreet, HuskStreetInput } from '../husk-street.ts'
 import { FAR, NEAR, type Offscreen } from '../../probe/gpu.ts'
+import type { AmbientAirFrameParams } from '../ambient-air.ts'
 import type { CarPlay } from '../carplay.ts'
 import type { CatenaryLighting, CatenaryWires } from '../catenary-wires.ts'
 import type { CombatTools } from '../combat-tools.ts'
@@ -300,6 +301,7 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
     getFolk,
     getDebris,
     getSmoke,
+    getAmbientAir,
     getCombat,
     getStaff,
     getPodiumRefl,
@@ -597,6 +599,28 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
     view: undefined,
     aspect: 1,
   }
+  const ambientAirParamsScratch: { -readonly [K in keyof AmbientAirFrameParams]: AmbientAirFrameParams[K] } = {
+    view: null as unknown as View,
+    target: null as unknown as Offscreen,
+    dt: 0,
+    worldRate: 1,
+    day: 1,
+    sunDir: ZERO_V3,
+    sunDirect: 1,
+    sunColor: [1, 1, 1],
+    fillColor: [0.3, 0.35, 0.45],
+    rain: 0,
+    cloud: 0,
+    fog: 0,
+    tier: 'high',
+    phone,
+    groundY: undefined,
+    groundSlope: 0,
+    seaY: 0,
+    coastalWeight: 1,
+    ndcJitter: NDC_ZERO,
+    march,
+  }
 
   const resultScratch: OverlayDrawResult = {
     heroFrame: undefined,
@@ -773,6 +797,10 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
         overlayTemporal,
         seconds,
         dt,
+        worldRate = 1,
+        qualityTier = 'high',
+        groundY,
+        groundSlope = 0,
         aspect,
         flags,
         indoors,
@@ -1738,8 +1766,34 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
         contactPrepScratch.jitter = jitter
         drawContact = contactShadows.prepare(contactPrepScratch)
       }
-      if (drawContact || drawPuffs || drawCombat || drawFroxel) {
-        // Declarative Render Graph preserves contact -> puffs -> combat -> froxel order while auto-merging adjacent passes sharing attachments (#1182, #1492, #1495, #1557).
+      const ambientAir = getAmbientAir?.() ?? null
+      let drawAmbientAir = false
+      if (ambientAir && ambientAir.ready && !indoors && !podiumActive && !studioDarkBackdrop && !isDebugOrPlain && !march.under && !off.has('ambientAir') && (falling?.debugView ?? 'beauty') === 'beauty') {
+        ambientAirParamsScratch.view = v
+        ambientAirParamsScratch.target = to
+        ambientAirParamsScratch.dt = dt
+        ambientAirParamsScratch.worldRate = worldRate
+        ambientAirParamsScratch.day = march.day
+        ambientAirParamsScratch.sunDir = march.sun.s
+        ambientAirParamsScratch.sunDirect = shownDirect
+        ambientAirParamsScratch.sunColor = march.overlaySun
+        ambientAirParamsScratch.fillColor = march.overlayAmbient
+        ambientAirParamsScratch.rain = march.rain
+        ambientAirParamsScratch.cloud = march.cloud
+        ambientAirParamsScratch.fog = fogLvl
+        ambientAirParamsScratch.tier = qualityTier
+        ambientAirParamsScratch.phone = phone
+        ambientAirParamsScratch.groundY = groundY
+        ambientAirParamsScratch.groundSlope = groundSlope
+        ambientAirParamsScratch.seaY = 0
+        const elev = groundY !== undefined ? Math.max(0, groundY) : 0
+        ambientAirParamsScratch.coastalWeight = elev < 260 ? 1.0 : Math.max(0.55, 1.0 - (elev - 260) / 900)
+        ambientAirParamsScratch.ndcJitter = overlayTemporal?.ndcJitter ?? NDC_ZERO
+        ambientAirParamsScratch.march = march
+        drawAmbientAir = ambientAir.prepare(ambientAirParamsScratch)
+      }
+      if (drawContact || drawPuffs || drawAmbientAir || drawCombat || drawFroxel) {
+        // Declarative Render Graph preserves contact -> puffs -> ambient-air -> combat -> froxel order while auto-merging adjacent passes sharing attachments (#1182, #1492, #1495, #1557, #1558).
         overlayGraph.beginFrame()
         const colH = overlayGraph.importTexture('scene-color', null, to.color)
         const reactH = reactiveView ? overlayGraph.importTexture('taa-reactive', null, reactiveView) : null
@@ -1768,6 +1822,23 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
             viewport: to.size,
             sideEffect: true,
             execute: ({ pass }) => smoke.record(pass, useReact),
+          })
+          if (useReact) reactiveWritten = true
+        }
+        if (drawAmbientAir && ambientAir) {
+          const loadReact: GPULoadOp = reactiveWritten ? 'load' : 'clear'
+          overlayGraph.addPass({
+            name: 'post-ambient-air',
+            kind: 'render',
+            colorAttachments: useReact
+              ? [
+                  { texture: colH, loadOp: 'load', storeOp: 'store' },
+                  { texture: reactH!, loadOp: loadReact, storeOp: 'store', clearValue: [0, 0, 0, 0] },
+                ]
+              : [{ texture: colH, loadOp: 'load', storeOp: 'store' }],
+            viewport: to.size,
+            sideEffect: true,
+            execute: ({ pass }) => ambientAir.record(pass, useReact),
           })
           if (useReact) reactiveWritten = true
         }

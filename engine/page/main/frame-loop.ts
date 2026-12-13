@@ -150,6 +150,10 @@ interface MutableOverlayFrameInput {
   overlayTemporal: OverlayFrameInput['overlayTemporal']
   seconds: number
   dt: number
+  worldRate: number
+  qualityTier: QualityTier
+  groundY: number | undefined
+  groundSlope: number
   aspect: number
   flags: number
   indoors: boolean
@@ -645,6 +649,10 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
     overlayTemporal: null as unknown as OverlayFrameInput['overlayTemporal'],
     seconds: 0,
     dt: 0,
+    worldRate: 1,
+    qualityTier: 'high',
+    groundY: undefined,
+    groundSlope: 0,
     aspect: 1,
     flags: 0,
     indoors: false,
@@ -1234,6 +1242,18 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
         overlayInputScratch.overlayTemporal = sceneOut.overlayTemporal
         overlayInputScratch.seconds = sceneOut.seconds
         overlayInputScratch.dt = dt
+        overlayInputScratch.worldRate = worldRate
+        overlayInputScratch.qualityTier = getActiveTier()
+        const gx = v.eye[0], gz = v.eye[2]
+        const hasGroundAtEye = !indoors && heldAt(gx, gz)
+        overlayInputScratch.groundY = hasGroundAtEye ? groundAtFloor(gx, gz) : undefined
+        if (hasGroundAtEye && heldAt(gx + 80, gz) && heldAt(gx - 80, gz) && heldAt(gx, gz + 80) && heldAt(gx, gz - 80)) {
+          const sx = Math.abs(groundAtFloor(gx + 80, gz) - groundAtFloor(gx - 80, gz)) / 160
+          const sz = Math.abs(groundAtFloor(gx, gz + 80) - groundAtFloor(gx, gz - 80)) / 160
+          overlayInputScratch.groundSlope = sx > sz ? sx : sz
+        } else {
+          overlayInputScratch.groundSlope = 0
+        }
         overlayInputScratch.aspect = sceneOut.aspect
         overlayInputScratch.flags = flags
         overlayInputScratch.indoors = indoors
