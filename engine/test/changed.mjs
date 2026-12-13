@@ -97,6 +97,7 @@ export const RULES = [
   [/^engine\/page\/ambient-air\.ts$/, 'camera-wrapped toroidal GPU ambient-life volumes (#1558)', ['types', 'wgsl-dawn-check', 'ambient-air']],
   [/^engine\/page\/(wind-field(-wgsl)?|cloth-banners)\.ts$/, '3D wind/shockwave compute field, swaying voxel trees, and dynamic cloth/wire physics (#1561)', ['types', 'wgsl-dawn-check', 'wind-living-world', 'catenary-wires']],
   [/^engine\/page\/(driving-optics|driving-vfx|racing\/racing-line)\.ts$/, 'high-speed driving & street-racing shaders (#1567)', ['types', 'wgsl-dawn-check', 'driving-v4-shaders', 'racing-core']],
+  [/^engine\/page\/(atmosphere-optics|sdf-sculpt|smoke-grid|water|gpu-particles)\.ts$/, 'GPU compute fluids, visual debris shards, coastal atmosphere & 120 fps GPU SDF sculpting (#1568)', ['types', 'wgsl-dawn-check', 'fluids-debris-sculpt-v4', 'smoke-grid']],
   [/^engine\/page\/(street-furniture(-mesh|-view)?|street-names|street-sparks|wire-ties)\.ts$/, 'street lamps, stop signs, poles, the names on the corners and the sparks of a fallen one (#1450; driven into in the realm: sf-knock)', ['types', 'street-furniture', 'catenary-wires', 'wgsl-dawn-check', 'sf-knock']],
   [/^engine\/page\//, 'the page, which every check that opens it runs', EVERY],
   [/^engine\/(package(-lock)?|tsconfig)\.json$/, "the engine's packages and settings", EVERY],

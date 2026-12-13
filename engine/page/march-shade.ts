@@ -1906,6 +1906,9 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
       let wireVis = sampleCatenaryWireShadow(select(p, at, bwSmooth), geomN);
       sunVis *= wireVis;
     }
+    if (sunVis > 0.001 && !FAST_SHADE && shadeExtra.cloudShadow0.z > 0.001) {
+      sunVis *= evalRollingCloudGroundShadow(select(p, at, bwSmooth));
+    }
     // Style C (#1159): fade coarse-level sun-map self-occlusion on distant hillsides; the macro folds carry the shade.
     sunVis = mix(sunVis, 1.0, farHillW);
     sunVisOut = sunVis;

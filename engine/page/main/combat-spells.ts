@@ -89,7 +89,10 @@ import type { Street } from '../street.ts'
 import type { WalkInManager } from '../walkin-interiors.ts'
 import type { Wand } from '../wand.ts'
 import { wasmView } from '../wasm.ts'
-import type { Flowing } from '../water.ts'
+import type { Flowing, ShallowWaterWakes } from '../water.ts'
+import type { GpuParticles } from '../gpu-particles.ts'
+import type { GpuSmokeGrid } from '../smoke-grid.ts'
+import type { GpuSdfSculpt } from '../sdf-sculpt.ts'
 import type { WEAPON_MESHES as WeaponMeshes, WeaponMount } from '../weapon-mesh.ts'
 import type { weaponPose as weaponPoseType } from '../weapon-pose.ts'
 import type { World } from '../world.ts'
@@ -215,6 +218,14 @@ export interface CombatSpellsDeps {
   readonly getGroundTrails?: () => GroundTrails | null
   readonly getWindField?: () => WindFieldPass | null
   readonly getCatenaryWires?: () => CatenaryWires | null
+  readonly getDebrisParticles?: () => GpuParticles | null
+  readonly ensureDebrisParticles?: () => Promise<void> | void
+  readonly getGpuSmokeGrid?: () => GpuSmokeGrid | null
+  readonly ensureGpuSmokeGrid?: () => Promise<void> | void
+  readonly getShallowWaterWakes?: () => ShallowWaterWakes | null
+  readonly ensureShallowWaterWakes?: () => Promise<void> | void
+  readonly getGpuSdfSculpt?: () => GpuSdfSculpt | null
+  readonly ensureGpuSdfSculpt?: () => Promise<void> | void
   readonly getCarWheels?: () => Wheels | null
   readonly breachUpperWindow?: (wx: number, wy: number, wz: number, radius?: number) => boolean
   readonly resetUpperWindows?: () => void
@@ -346,7 +357,7 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
     phone, far, first, stageWorkbench, eagerAll, hasCompute, afterDissolve, firstPicture,
     report, off, mover, folkClock, groundUnder, view, baseAimForward, hue,
     getShown, getEars, getCarPlay, getFlames, getPortalToggle, getStreetLife, getPoliceFeat,
-    getRacing, getInteriorSys, getWalkInSys, getPlayedHud, getGroundTrails, getWindField, getCatenaryWires, breachUpperWindow, getRealmUiRef, getTelemetry,
+    getRacing, getInteriorSys, getWalkInSys, getPlayedHud, getGroundTrails, getWindField, getCatenaryWires, breachUpperWindow, getDebrisParticles, ensureDebrisParticles, getGpuSmokeGrid, ensureGpuSmokeGrid, getShallowWaterWakes, ensureShallowWaterWakes, getGpuSdfSculpt, ensureGpuSdfSculpt, getRealmUiRef, getTelemetry,
     getTools, getTool, pickTool, getFlags, getHeard, getMoverAge, getVisiting,
     isResetInProgress, isMenuPaused, getPodiumActive, blockIfShielded, wakeBodies, addWaiting,
     put, change, make, strike, jumpEye, resetTaa, setGrassNeedsRefresh,
@@ -558,6 +569,8 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
       getCarPlay,
       getFlames,
       getPortalToggle,
+      getGpuSdfSculpt,
+      ensureGpuSdfSculpt,
       jumpEye,
       make,
       applySnapshotEdits: (edits) => {
@@ -789,6 +802,49 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
     if (rubble && radius >= 10 && !off.has('avbd')) rubble.spawnBurst(at, radius, Math.min(256, Math.round(radius * 6)), core.ground_at(Math.round(at[0]), Math.round(at[2])), color ?? [0.42, 0.38, 0.34], { emberHeat: 0.6 })
     const r = radius * 2 + 16
     smoke.refreshSmokeSolids({ minX: at[0] - r, minY: at[1] - r, minZ: at[2] - r, maxX: at[0] + r, maxY: at[1] + r, maxZ: at[2] + r })
+    // #1568: GPU visual debris shards (thousands of tumbling glass/brick/concrete/spark shards, zero Wasm overhead).
+    if (!off.has('debrisGpu')) {
+      const bx = at[0], by = at[1], bz = at[2]
+      const shardCount = phone ? Math.min(320, Math.round(radius * 14)) : Math.min(2800, Math.round(radius * 95))
+      const emitShards = (dp: GpuParticles) => {
+        const vEye = view().eye
+        dp.setAnchor([Math.floor(vEye[0] / 64) * 64, Math.floor(vEye[1] / 64) * 64, Math.floor(vEye[2] / 64) * 64])
+        dp.emitDebrisBurst({ center: [bx, by, bz], radius, count: shardCount, material: 'mixed' })
+      }
+      const dp = getDebrisParticles?.() ?? null
+      if (dp) {
+        emitShards(dp)
+      } else {
+        const p = ensureDebrisParticles?.()
+        if (p) void p.then(() => { const ready = getDebrisParticles?.() ?? null; if (ready) emitShards(ready) })
+      }
+    }
+    // #1568: GPU compute 32^3 fire/smoke advection plume + solid obstacle refresh so smoke vents out newly blasted openings.
+    if (!phone && !off.has('smokeGrid') && !off.has('fire') && query.get('fire') !== '0') {
+      const bx = at[0], by = at[1], bz = at[2]
+      const applyPlume = (sg: GpuSmokeGrid) => {
+        sg.markSolidsDirty()
+        if (radius >= 8) sg.addBlastPlume(bx, by, bz, radius)
+      }
+      const sg = getGpuSmokeGrid?.() ?? null
+      if (sg) {
+        applyPlume(sg)
+      } else {
+        const p = ensureGpuSmokeGrid?.()
+        if (p) void p.then(() => { const ready = getGpuSmokeGrid?.() ?? null; if (ready) applyPlume(ready) })
+      }
+    }
+    // #1568: Shallow-water blast ring when explosion strikes near Bay water or wet ground.
+    if (!phone && !off.has('wakes') && at[1] <= 42) {
+      const bx = at[0], by = at[1], bz = at[2]
+      const sw = getShallowWaterWakes?.() ?? null
+      if (sw) {
+        sw.addBlastRing(bx, by, bz, radius)
+      } else {
+        const p = ensureShallowWaterWakes?.()
+        if (p) void p.then(() => { getShallowWaterWakes?.()?.addBlastRing(bx, by, bz, radius) })
+      }
+    }
     if (radius >= 10) {
       lastBlast = { at: [at[0], at[1], at[2]], radius, t: 0, ink: false }
       const v = view()

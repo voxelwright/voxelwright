@@ -2,6 +2,11 @@ import type { Offscreen } from '../../probe/gpu.ts'
 import type { AmbientAir } from '../ambient-air.ts'
 import type { DrivingVfxPass } from '../driving-vfx.ts'
 import type { GpuParticles } from '../gpu-particles.ts'
+import type { GpuSdfSculpt } from '../sdf-sculpt.ts'
+import type { GpuSmokeGrid } from '../smoke-grid.ts'
+import type { VolumetricClouds } from '../volumetric-clouds.ts'
+import type { ShallowWaterWakes } from '../water.ts'
+import type { World } from '../world.ts'
 import type { RacingRibbonPass } from '../racing/racing-line.ts'
 import type { QualityTier } from '../perf-mode.ts'
 import type { CarPlay } from '../carplay.ts'
@@ -168,6 +173,13 @@ export interface OverlayRendererDeps {
   readonly getRacingRibbon?: () => RacingRibbonPass | null
   readonly ensureRacingRibbon?: () => void
   readonly getRoosterParticles?: () => GpuParticles | null
+  readonly getShallowWaterWakes?: () => ShallowWaterWakes | null
+  readonly ensureShallowWaterWakes?: () => Promise<void> | void
+  readonly getDebrisParticles?: () => GpuParticles | null
+  readonly getGpuSmokeGrid?: () => GpuSmokeGrid | null
+  readonly getGpuSdfSculpt?: () => GpuSdfSculpt | null
+  readonly getVolClouds?: () => VolumetricClouds | null
+  readonly getWorld?: () => World | null
   readonly groundAtM?: (xM: number, zM: number) => number | null
   readonly getCombat: () => CombatTools | null
   readonly getStaff: () => Wand | null

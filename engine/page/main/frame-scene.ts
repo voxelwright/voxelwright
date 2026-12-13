@@ -53,7 +53,7 @@ import type { Space } from '../space.ts'
 import type { TaaPass } from '../taa.ts'
 import { upscaleJitter, type UpscaleMode } from '../taa-config.ts'
 import type { VolumetricClouds, VolumetricCloudsParams } from '../volumetric-clouds.ts'
-import type { Flowing } from '../water.ts'
+import { shouldEmitWaterWake, WIND_SLOT_BASE_Y_OFFSET, type Flowing, type ShallowWaterWakes } from '../water.ts'
 import type { ShownLight } from './atmosphere.ts'
 import { M, type PlayHooks } from './types.ts'
 
@@ -146,6 +146,8 @@ export interface SceneRendererDeps {
   readonly ensureWindField?: () => void
   readonly getClothBanners?: () => ClothBanners | null
   readonly ensureClothBanners?: () => void
+  readonly getShallowWaterWakes?: () => ShallowWaterWakes | null
+  readonly ensureShallowWaterWakes?: () => Promise<void> | void
   readonly getFolk: () => People | null
   readonly getFalling: () => Pieces | null
   readonly getHeroRenderer: () => HeroRenderer | undefined
@@ -348,7 +350,7 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
     getCatenaryWires, getCatenaryEnabled, getCatenaryShadowsEnabled,
     getLampPhaseOverride, getFlames, getPlanet, getSkyEggs, getMarine, getWater,
     getRubble, getGrass, getGroundTrails, ensureGroundTrails, getBrickSurface, ensureBrickSurface,
-    getWindField, ensureWindField, getClothBanners, ensureClothBanners, getFolk, getFalling, getHeroRenderer, getShaderProbeGpu,
+    getWindField, ensureWindField, getClothBanners, ensureClothBanners, getShallowWaterWakes, ensureShallowWaterWakes, getFolk, getFalling, getHeroRenderer, getShaderProbeGpu,
     getPortalDraw, getPillars, getPlayHooks,
   } = deps
 
@@ -1412,6 +1414,25 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
           windParamsScratch.reset = cameraCut || Boolean(input.resetInProgress)
           windParamsScratch.vehicleCount = vehCount
           windField.update(encoder, windParamsScratch)
+          // #1568: Only vehicles/boats whose actual base Y (`slot.y - 9`) sits at/in Bay water emit Kelvin wakes;
+          // dry street traffic above sea level never wakes up shallow-water compute.
+          if (vehCount > 0 && !phone && !activeFeatures.fastShade && !off.has('wakes')) {
+            const sw = getShallowWaterWakes?.() ?? null
+            for (let vi = 0; vi < vehCount; vi++) {
+              const slot = windVehScratch[vi]
+              if (shouldEmitWaterWake(slot.y, 0)) {
+                const baseY = slot.y - WIND_SLOT_BASE_Y_OFFSET
+                if (sw) {
+                  sw.addBoatWake(slot.x, baseY, slot.z, slot.vx, slot.vz, 16, 1.35)
+                } else {
+                  const sx = slot.x, sy = baseY, sz = slot.z, svx = slot.vx, svz = slot.vz
+                  const p = ensureShallowWaterWakes?.()
+                  if (p) void p.then(() => { getShallowWaterWakes?.()?.addBoatWake(sx, sy, sz, svx, svz, 16, 1.35) })
+                  break
+                }
+              }
+            }
+          }
         }
       }
 

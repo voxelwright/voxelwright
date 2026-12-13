@@ -183,6 +183,14 @@ export interface VolumetricClouds {
   readonly detailNoiseTexture: GPUTexture
   /** Precomputed tileable 128x128 `rgba8unorm` procedural weather 2D texture. */
   readonly weatherTexture: GPUTexture
+  /** 128x128 `rgba16float` rolling top-down volumetric cloud ground-shadow transmittance map (R = transmittance 0..1, #1568). */
+  readonly cloudShadowTexture: GPUTexture
+  /** View of `cloudShadowTexture` (sampled by `froxel-fog.ts` for rolling cloud light shafts). */
+  readonly cloudShadowView: GPUTextureView
+  /** True when rolling cloud ground shadows are active (`coverage > 0.08 && dayT > 0.08`). */
+  readonly cloudShadowActive: boolean
+  /** 8-float synchronized cloud-shadow state `[phaseX, phaseZ, strength, coverage, invScale, sunProjX, sunProjZ, cloudAltCells]` for `ShadeExtra`. */
+  readonly cloudShadowParams: Float32Array
   /** Encodes Pass 1 (raymarch) + Pass 2 (temporal reprojection) and returns the resolved cloud `GPUTextureView`. */
   update(encoder: GPUCommandEncoder, params: VolumetricCloudsParams): GPUTextureView
   /** Composites the resolved volumetric clouds strictly onto open sky pixels behind marched geometry, far skyscrapers, and glass panes. */
@@ -735,6 +743,73 @@ fn blockBayerOffset(block: vec2u, frameIdx: u32) -> vec2u {
 
 // One word per 8x8 weather texels, one bit per radial altitude band.
 const MACRO_DIM = CLOUD_LUT_DIMS.weatherSize / 8
+const CLOUD_SHADOW_DIM = 128
+/** World span in km covered by the rolling 128x128 cloud ground-shadow map (`4.0 km x 4.0 km`). */
+export const CLOUD_SHADOW_SPAN_KM = 4.0
+
+const CLOUD_SHADOW_WGSL = /* wgsl */ `
+${RUNTIME_UNIFORMS_WGSL}
+
+@group(0) @binding(0) var<uniform> u: CloudUniforms;
+@group(0) @binding(1) var weatherTex: texture_2d<f32>;
+@group(0) @binding(2) var repeatSamp: sampler;
+@group(0) @binding(3) var shadowOut: texture_storage_2d<rgba16float, write>;
+
+// Exact 256-periodic cloud shadow pattern shared with evalRollingCloudGroundShadow() in march-shade-wgsl.ts
+// so ground shadows and froxel volumetric light shafts stay 100% synchronized.
+fn csHash21(cell: vec2i) -> f32 {
+  let w = vec2u(cell & vec2i(255));
+  var h = (w.x * 73856093u) ^ (w.y * 83492791u) ^ 0x9e3779b9u;
+  h = (h ^ (h >> 15u)) * 0x2c1b3c6du;
+  return f32((h ^ (h >> 13u)) >> 8u) * (1.0 / 16777216.0);
+}
+
+fn csNoise2(p: vec2f) -> f32 {
+  let i = vec2i(floor(p));
+  let f = fract(p);
+  let s = f * f * (3.0 - 2.0 * f);
+  let a = csHash21(i);
+  let b = csHash21(i + vec2i(1, 0));
+  let c = csHash21(i + vec2i(0, 1));
+  let d = csHash21(i + vec2i(1, 1));
+  return mix(mix(a, b, s.x), mix(c, d, s.x), s.y);
+}
+
+@compute @workgroup_size(8, 8, 1)
+fn cs_cloud_shadow(@builtin(global_invocation_id) gid: vec3u) {
+  if (gid.x >= ${CLOUD_SHADOW_DIM}u || gid.y >= ${CLOUD_SHADOW_DIM}u) {
+    return;
+  }
+  let coverage = u.weather.x;
+  let dayT = u.sunDirInfo.w;
+  // Strictly 1.0 in clear & Style C daylight (coverage <= 0.56) or at night so #1407 daylight never darkens.
+  if (coverage <= 0.56 || dayT <= 0.08) {
+    textureStore(shadowOut, vec2i(gid.xy), vec4f(1.0, 0.0, 0.0, 1.0));
+    return;
+  }
+
+  let uv = (vec2f(gid.xy) + vec2f(0.5)) / f32(${CLOUD_SHADOW_DIM});
+  let offsetKm = (uv - vec2f(0.5)) * f32(${CLOUD_SHADOW_SPAN_KM});
+  let cloudAltKm = u.shell.y;
+  let sunDir = u.sunDirInfo.xyz;
+  let sunY = max(sunDir.y, 0.22);
+  let projKm = offsetKm + sunDir.xz * (cloudAltKm / sunY);
+  let windDrift = u.windTime.xz * u.windTime.w;
+  let patchScaleKm = 2.8;
+  let sampleUv = (u.camPosTan.xz + projKm + windDrift) / patchScaleKm;
+
+  let n0 = csNoise2(sampleUv * 2.4);
+  let n1 = csNoise2(sampleUv * 5.2 + vec2f(11.3, 7.7));
+  let n = n0 * 0.68 + n1 * 0.32;
+  let thresh = mix(0.84, 0.24, coverage);
+  let mask = smoothstep(thresh - 0.14, thresh + 0.22, n);
+  let maxDark = clamp(((coverage - 0.56) / 0.34) * 0.56 * smoothstep(0.08, 0.35, dayT), 0.0, 0.56);
+  let trans = clamp(1.0 - mask * maxDark, 0.35, 1.0);
+  // Keep weatherTex referenced in layout without breaking bindings.
+  let _wKeep = textureSampleLevel(weatherTex, repeatSamp, sampleUv * 0.05, 0.0).r;
+  textureStore(shadowOut, vec2i(gid.xy), vec4f(trans, mask, n + _wKeep * 0.0, 1.0));
+}
+`
 const MACRO_WGSL = /* wgsl */ `
 ${RUNTIME_UNIFORMS_WGSL}
 @group(0) @binding(0) var<uniform> u: CloudUniforms;
@@ -1476,7 +1551,7 @@ export async function createVolumetricClouds(
   const reportedMaxCloud: readonly [number, number] = [maxCloudW, maxCloudH]
 
   // Compile init + runtime compute shaders and sky composite shader in parallel.
-  const [genShapeMod, genDetailMod, genWeatherMod, traceMod, disoccArgsMod, reprojectMod, compSkyMod, macroMod] = await Promise.all([
+  const [genShapeMod, genDetailMod, genWeatherMod, traceMod, disoccArgsMod, reprojectMod, compSkyMod, macroMod, cloudShadowMod] = await Promise.all([
     shader(device, 'vol-clouds-gen-shape', GEN_SHAPE_WGSL),
     shader(device, 'vol-clouds-gen-detail', GEN_DETAIL_WGSL),
     shader(device, 'vol-clouds-gen-weather', GEN_WEATHER_WGSL),
@@ -1485,6 +1560,7 @@ export async function createVolumetricClouds(
     shader(device, 'vol-clouds-reproject', REPROJECT_CLOUDS_WGSL),
     shader(device, 'vol-clouds-composite-sky', COMPOSITE_SKY_WGSL),
     shader(device, 'vol-clouds-occupancy', MACRO_WGSL),
+    shader(device, 'vol-clouds-shadow', CLOUD_SHADOW_WGSL),
   ])
 
   // Explicit bind group layouts (zero layout:'auto' surprises).
@@ -1706,6 +1782,17 @@ export async function createVolumetricClouds(
     distHistoryTextures[1].createView(),
   ]
 
+  const cloudShadowTex = device.createTexture({
+    label: 'vol-clouds-shadow-map',
+    size: [CLOUD_SHADOW_DIM, CLOUD_SHADOW_DIM, 1],
+    format: 'rgba16float',
+    usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.COPY_SRC,
+  })
+  const cloudShadowView = cloudShadowTex.createView()
+  const cloudShadowParams = new Float32Array(new ArrayBuffer(8 * 4))
+  let cloudShadowActive = false
+  let cloudShadowResetSent = false
+
   const repeatSampler = device.createSampler({
     label: 'vol-clouds-repeat',
     magFilter: 'linear',
@@ -1772,6 +1859,31 @@ export async function createVolumetricClouds(
   const macroPipe = await device.createComputePipelineAsync({
     layout: 'auto', compute: { module: macroMod, entryPoint: 'cs_cloud_occupancy' },
   })
+  const cloudShadowBgl = device.createBindGroupLayout({
+    label: 'vol-clouds-shadow-bgl',
+    entries: [
+      { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+      { binding: 1, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
+      { binding: 2, visibility: GPUShaderStage.COMPUTE, sampler: { type: 'filtering' } },
+      { binding: 3, visibility: GPUShaderStage.COMPUTE, storageTexture: { access: 'write-only', format: 'rgba16float' } },
+    ],
+  })
+  const cloudShadowPipe = await device.createComputePipelineAsync({
+    label: 'vol-clouds-shadow',
+    layout: device.createPipelineLayout({ bindGroupLayouts: [cloudShadowBgl] }),
+    compute: { module: cloudShadowMod, entryPoint: 'cs_cloud_shadow' },
+  })
+  const cloudShadowBindGroup = device.createBindGroup({
+    label: 'vol-clouds-shadow-bg',
+    layout: cloudShadowBgl,
+    entries: [
+      { binding: 0, resource: { buffer: uniformBuffer } },
+      { binding: 1, resource: weatherView },
+      { binding: 2, resource: repeatSampler },
+      { binding: 3, resource: cloudShadowView },
+    ],
+  })
+
   const macroBind = device.createBindGroup({
     layout: macroPipe.getBindGroupLayout(0),
     entries: [
@@ -1991,6 +2103,10 @@ export async function createVolumetricClouds(
     shapeNoiseTexture,
     detailNoiseTexture,
     weatherTexture,
+    cloudShadowTexture: cloudShadowTex,
+    cloudShadowView,
+    get cloudShadowActive() { return cloudShadowActive },
+    cloudShadowParams,
 
     update(encoder: GPUCommandEncoder, params: VolumetricCloudsParams): GPUTextureView {
       if (destroyed) throw new Error('volumetric-clouds: update() called after destroy()')
@@ -2038,15 +2154,18 @@ export async function createVolumetricClouds(
         ambSkyG = 0.022 + dayT * 0.36 + duskT * 0.06
         ambSkyB = 0.045 + dayT * 0.56 - duskT * 0.08
       }
+      const coverage = clamp(params.coverage ?? DEFAULT_CLOUD_SHELL.coverage, 0, 1)
       let ambGndR: number, ambGndG: number, ambGndB: number
       if (params.ambientGround) {
         ambGndR = params.ambientGround[0]
         ambGndG = params.ambientGround[1]
         ambGndB = params.ambientGround[2]
       } else {
-        ambGndR = 0.008 + dayT * 0.14 + duskT * 0.16
-        ambGndG = 0.009 + dayT * 0.13 + duskT * 0.06
-        ambGndB = 0.014 + dayT * 0.14 - duskT * 0.02
+        // Subtle warm urban sodium-amber light-pollution dome illuminating low cloud bellies strictly at night (#1568).
+        const nightUrban = clamp((0.25 - dayT) / 0.25, 0, 1) * clamp(coverage * 1.4, 0, 1)
+        ambGndR = 0.008 + dayT * 0.14 + duskT * 0.16 + nightUrban * 0.048
+        ambGndG = 0.009 + dayT * 0.13 + duskT * 0.06 + nightUrban * 0.030
+        ambGndB = 0.014 + dayT * 0.14 - duskT * 0.02 + nightUrban * 0.018
       }
 
       const planetRadiusKm = Math.max(params.planetRadiusKm ?? DEFAULT_CLOUD_SHELL.planetRadiusKm, 100)
@@ -2054,7 +2173,6 @@ export async function createVolumetricClouds(
       lastCloudMinAltKm = cloudMinAltKm
       const cloudMaxAltKm = Math.max(params.cloudMaxAltKm ?? DEFAULT_CLOUD_SHELL.cloudMaxAltKm, cloudMinAltKm + 0.2)
       const maxRayDistKm = Math.max(params.maxRayDistKm ?? DEFAULT_CLOUD_SHELL.maxRayDistKm, 5)
-      const coverage = clamp(params.coverage ?? DEFAULT_CLOUD_SHELL.coverage, 0, 1)
       const densityScale = Math.max(params.densityScale ?? DEFAULT_CLOUD_SHELL.densityScale, 0)
       const cloudType = clamp(params.cloudType ?? DEFAULT_CLOUD_SHELL.cloudType, 0, 1)
       const detailErosion = clamp(params.detailErosion ?? DEFAULT_CLOUD_SHELL.detailErosion, 0, 0.65)
@@ -2157,6 +2275,35 @@ export async function createVolumetricClouds(
       macro.setBindGroup(0, macroBind)
       macro.dispatchWorkgroups(Math.ceil(MACRO_DIM / 8), Math.ceil(MACRO_DIM / 8))
       macro.end()
+
+      // Rolling volumetric cloud ground-shadow map (#1568): strictly off (1.0, 0 ms) on clear & Style C daylight (coverage <= 0.56) or at night.
+      const wantCloudShadow = coverage > 0.56 && dayT > 0.08 && strength > 0.05
+      cloudShadowActive = wantCloudShadow
+      const patchScaleKm = 2.8
+      const invPatchCells = 1 / (patchScaleKm * 10000)
+      const sunYClamped = Math.max(sunDir[1], 0.22)
+      const shadowStr = wantCloudShadow
+        ? clamp(((coverage - 0.56) / 0.34) * 0.56 * clamp((dayT - 0.08) / 0.28, 0, 1) * strength, 0, 0.56)
+        : 0
+      const driftX = ((wind[0] * time) / patchScaleKm) % 256
+      const driftZ = ((wind[2] * time) / patchScaleKm) % 256
+      cloudShadowParams[0] = driftX < 0 ? driftX + 256 : driftX
+      cloudShadowParams[1] = driftZ < 0 ? driftZ + 256 : driftZ
+      cloudShadowParams[2] = shadowStr
+      cloudShadowParams[3] = coverage
+      cloudShadowParams[4] = invPatchCells
+      cloudShadowParams[5] = sunDir[0] / sunYClamped
+      cloudShadowParams[6] = sunDir[2] / sunYClamped
+      cloudShadowParams[7] = cloudMinAltKm * 10000
+
+      if (wantCloudShadow || !cloudShadowResetSent) {
+        const sp = encoder.beginComputePass({ label: 'vol-clouds-shadow' })
+        sp.setPipeline(cloudShadowPipe)
+        sp.setBindGroup(0, cloudShadowBindGroup)
+        sp.dispatchWorkgroups(CLOUD_SHADOW_DIM / 8, CLOUD_SHADOW_DIM / 8)
+        sp.end()
+        cloudShadowResetSent = !wantCloudShadow
+      }
 
       const ts = params.timestampWrites
 
@@ -2314,6 +2461,7 @@ export async function createVolumetricClouds(
       shapeNoiseTexture.destroy()
       detailNoiseTexture.destroy()
       weatherTexture.destroy()
+      cloudShadowTex.destroy()
       traceTex.destroy()
       distTex.destroy()
       historyTextures[0].destroy()

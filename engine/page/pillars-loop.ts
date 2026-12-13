@@ -61,7 +61,7 @@ import {
 } from './realms.ts'
 import type { Rewind, TimeBubbleMode, TimeCloneInput, TimeClonePose } from './rewind.ts'
 import { cameraFeeds, type CameraDescriptor, type CameraFeed, type Screen } from './screens.ts'
-import { bakeSdfToCellRuns, SdfSculpt, type ClayStroke } from './sdf-sculpt.ts'
+import { bakeSdfToCellRuns, SdfSculpt, type ClayStroke, type GpuSdfSculpt } from './sdf-sculpt.ts'
 import { createWasmAcoustics, type AcousticProbe, type AcousticsCore } from './sound/acoustics.ts'
 import type { Patch } from './sound/patch.ts'
 import type { CityBulletin, Radio } from './sound/radio.ts'
@@ -164,6 +164,8 @@ export interface PillarsLoopDeps {
   readonly getCarPlay: () => CarPlay | null
   readonly getFlames: () => Float32Array
   readonly getPortalToggle: () => (() => void) | null
+  readonly getGpuSdfSculpt?: () => GpuSdfSculpt | null
+  readonly ensureGpuSdfSculpt?: () => Promise<void> | void
   readonly jumpEye: (to: Partial<{ x: number; y: number; z: number; yaw: number; pitch: number }>) => void
   readonly make: (edit: Edit, at: [number, number, number]) => void
   readonly applySnapshotEdits: (edits: readonly Edit[]) => void
@@ -968,7 +970,26 @@ export function createPillarsLoop(deps: PillarsLoopDeps): PillarsLoop {
       const stroke = buildClayStroke(settings, clayAnchorPoint())
       latestClayStroke = stroke
       sculpt.set(0, stroke)
-      march.setSdfSculpt(sculpt)
+      // Mirror live stroke into 120 fps GPU compute SDF brickmap sculptor (#1568).
+      const gSdf = deps.getGpuSdfSculpt?.() ?? null
+      const applyLive = (s: GpuSdfSculpt) => {
+        // Pass live hover stroke strictly as previewBrush (not duplicated into stroke 0) and disable legacy march clay
+        // while the GPU brickmap preview is active so the clay is never double-drawn or k/4-inflated (#1568).
+        s.setPreviewBrush(stroke)
+        march.setSdfSculpt(null)
+      }
+      if (gSdf) {
+        applyLive(gSdf)
+      } else {
+        march.setSdfSculpt(sculpt)
+        const p = deps.ensureGpuSdfSculpt?.()
+        if (p) {
+          void p.then(() => {
+            const ready = deps.getGpuSdfSculpt?.() ?? null
+            if (ready && latestClayStroke === stroke) applyLive(ready)
+          })
+        }
+      }
     },
     bake(settings) {
       const center = latestClayStroke
@@ -992,6 +1013,12 @@ export function createPillarsLoop(deps: PillarsLoopDeps): PillarsLoop {
           hud.notice('Clay baked into voxels.', 2500)
         }
         sdfSculpt?.truncate(0)
+        const gSdf = deps.getGpuSdfSculpt?.() ?? null
+        if (gSdf) {
+          gSdf.truncate(0)
+          gSdf.setPreviewBrush(null)
+          gSdf.markWorldDirty()
+        }
         latestClayStroke = null
       } catch (err) {
         console.warn('pillars: bakeSdfToCellRuns failed:', err)
@@ -1113,9 +1140,15 @@ export function createPillarsLoop(deps: PillarsLoopDeps): PillarsLoop {
   const setTool = (tool: PillarsTool | null) => {
     activeTool = tool
     if (tool === 'clay') {
-      march.setSdfSculpt(ensureSdfSculpt())
+      const gSdf = deps.getGpuSdfSculpt?.() ?? null
+      if (gSdf && gSdf.active) {
+        march.setSdfSculpt(null)
+      } else {
+        march.setSdfSculpt(ensureSdfSculpt())
+      }
     } else {
       march.setSdfSculpt(null)
+      deps.getGpuSdfSculpt?.()?.setPreviewBrush(null)
     }
     if (tool === 'scale') {
       staff.gun = { mode: 'scale', targetScale: 1 }
@@ -1195,6 +1228,11 @@ export function createPillarsLoop(deps: PillarsLoopDeps): PillarsLoop {
     blastFlashes.length = 0
     lastLaserHit = null
     sdfSculpt?.truncate(0)
+    const gSdfReset = deps.getGpuSdfSculpt?.() ?? null
+    if (gSdfReset) {
+      gSdfReset.truncate(0)
+      gSdfReset.setPreviewBrush(null)
+    }
     latestClayStroke = null
     interpHasPrev = false
     if (hoverHighlighted) {

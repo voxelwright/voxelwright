@@ -1,5 +1,6 @@
 // Per-frame overlay, hero/street mesh, Studio Podium planar reflection, shared TBDR overlay pass,
 // 3D froxel volumetric fog, and plugin draw orchestration extracted from `engine/page/main.ts` (#165, #584, #630).
+import { ON as BAY_ON } from '../bay.ts'
 import { huskStreet } from '../husk-car.ts'
 import { furnitureView, sparksView } from '../street-furniture.ts'
 import type { HuskStreet, HuskStreetInput } from '../husk-street.ts'
@@ -15,6 +16,7 @@ import type { Crumbs } from '../crumbs.ts'
 import type { Far } from '../far.ts'
 import type { RacingFeature } from '../features/racing.ts'
 import type { FroxelFogApplyParams, FroxelFogPass, FroxelFogUpdateParams, FroxelOrographicParams } from '../froxel-fog.ts'
+import type { VoxelCollisionWorld } from '../gpu-particles.ts'
 import type {
   HeroFrame,
   HeroInstance,
@@ -181,6 +183,12 @@ interface MutableFroxelUpdateParams {
   ambientSky: [number, number, number]
   ambientGround: [number, number, number]
   bankBreakup: number
+  cloudShadowMap?: GPUTextureView | null
+  cloudShadowStrength?: number
+  rainCurtains?: number
+  nightUrbanDome?: number
+  neonBleedGain?: number
+  coastalDrift?: number
   temporalAlpha: number
   dt: number
   temporalJitter: boolean
@@ -313,6 +321,13 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
     getRacingRibbon,
     ensureRacingRibbon,
     getRoosterParticles,
+    getShallowWaterWakes,
+    ensureShallowWaterWakes,
+    getDebrisParticles,
+    getGpuSmokeGrid,
+    getGpuSdfSculpt,
+    getVolClouds,
+    getWorld,
     groundAtM,
     getCombat,
     getStaff,
@@ -594,6 +609,22 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
   const fAmbSkyScratch: [number, number, number] = [0, 0, 0]
   const fAmbGndScratch: [number, number, number] = [0, 0, 0]
   const fAlbedoScratch: [number, number, number] = [0, 0, 0]
+  const v4AnchorScratch: [number, number, number] = [0, 0, 0]
+  const v4WindScratch: [number, number] = [4.5, 2.8]
+  const v4WindCellsXZScratch: [number, number] = [45, 28]
+  const v4Wind3Scratch: [number, number, number] = [4.5, 0, 2.8]
+  const v4SdfOriginScratch: [number, number, number] = [0, 0, 0]
+  const v4VoxOriginScratch: [number, number, number] = [0, 0, 0]
+  const v4VoxWrapScratch: [number, number, number] = [0, 0, 0]
+  const v4VoxGridScratch: [number, number, number] = [0, 0, 0]
+  const v4VoxelWorldScratch = {
+    poolBuffer: null as unknown as GPUBuffer,
+    topBuffer: null as unknown as GPUBuffer,
+    origin: v4VoxOriginScratch,
+    wrap: v4VoxWrapScratch,
+    grid: v4VoxGridScratch,
+    slots: 0,
+  }
   const froxelInjectTsScratch: GPUComputePassTimestampWrites = {
     querySet: null as unknown as GPUQuerySet,
     beginningOfPassWriteIndex: 16,
@@ -743,6 +774,69 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
   }
   const piecesMainRingScratch = { append: false, tubeLights: march.tubeLights.buffer }
   const piecesReflRingScratch = { append: false, tubeLights: march.tubeLights.buffer }
+  // Pre-allocated mutable V4 compute/draw parameter structs (zero per-frame heap allocations, #1568).
+  const v4SwStepScratch = { eye: ZERO_V3 as readonly [number, number, number], dt: 0, time: 0, seaLevel: 0, rain: 0, reset: false }
+  const v4SwDrawScratch = {
+    view: null as unknown as View,
+    size: [1, 1] as readonly [number, number],
+    depthView: null as unknown as GPUTextureView,
+    time: 0,
+    sunDir: ZERO_V3 as readonly [number, number, number],
+    day: 1,
+    seaLevel: 0,
+    rain: 0,
+    puddleY: 0,
+    windXZ: [4.5, 2.8] as readonly [number, number],
+    bayOn: false,
+    withReactive: false,
+  }
+  const v4DebrisStepScratch = {
+    dt: 0,
+    camera: null as unknown as View,
+    viewport: [1, 1] as readonly [number, number],
+    anchor: ZERO_V3 as readonly [number, number, number],
+    groundY: 0,
+    groundBounce: false,
+    collisionDepth: undefined as GPUTextureView | undefined,
+    screenBounce: true,
+    voxelWorld: null as VoxelCollisionWorld | null,
+    wind: ZERO_V3 as readonly [number, number, number],
+    sun: ZERO_V3 as readonly [number, number, number],
+    day: 1,
+    softDepthRange: 2.5,
+    turbulence: 8,
+  }
+  const v4DebrisDrawScratch = { depth: null as unknown as GPUTextureView, withReactive: false }
+  const v4SmokeStepScratch = {
+    eye: ZERO_V3 as readonly [number, number, number],
+    dt: 0,
+    time: 0,
+    windXZ: [45, 28] as readonly [number, number],
+    voxelWorld: null as VoxelCollisionWorld | null,
+    reset: false,
+  }
+  const v4SmokeDrawScratch = {
+    view: null as unknown as View,
+    size: [1, 1] as readonly [number, number],
+    depthView: null as unknown as GPUTextureView,
+    time: 0,
+    sunDir: ZERO_V3 as readonly [number, number, number],
+    day: 1,
+    withReactive: false,
+  }
+  const v4SdfStepScratch = {
+    origin: ZERO_V3 as readonly [number, number, number],
+    voxelWorld: null as VoxelCollisionWorld | null,
+  }
+  const v4SdfDrawScratch = {
+    view: null as unknown as View,
+    size: [1, 1] as readonly [number, number],
+    depthView: null as unknown as GPUTextureView,
+    time: 0,
+    sunDir: ZERO_V3 as readonly [number, number, number],
+    day: 1,
+    withReactive: false,
+  }
 
   const acquireEntry = (instance: HeroInstance, depth: number, dist: number, parent: HeroInstance | null = null): HeroEntry => {
     const idx = heroEntriesScratch.length
@@ -1759,6 +1853,17 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
           froxelUpdateParamsScratch.sunVisibility = sunVis; froxelUpdateParamsScratch.temporalAlpha = 0.10
           froxelUpdateParamsScratch.dt = dt + fogCarriedDt; froxelUpdateParamsScratch.temporalJitter = true
           froxelUpdateParamsScratch.reset = taaReset || froxelFogNeedsReset
+          // Coastal atmosphere polish (#1568): advected marine-layer drift, rolling volumetric cloud shadows,
+          // coloured neon/taillight fog bleed, night urban light-pollution dome, and distant rain curtains.
+          const vcNow = getVolClouds?.() ?? null
+          const useCloudShadow = Boolean(vcNow && vcNow.cloudShadowActive && !phone && qualityTier !== 'min')
+          froxelUpdateParamsScratch.cloudShadowMap = useCloudShadow ? vcNow!.cloudShadowView : null
+          froxelUpdateParamsScratch.cloudShadowStrength = useCloudShadow ? 1.0 : 0.0
+          froxelUpdateParamsScratch.rainCurtains = march.rain > 0.05 ? Math.min(1, march.rain) : 0
+          froxelUpdateParamsScratch.nightUrbanDome = march.day < 0.30 ? Math.max(0, Math.min(1, (0.30 - march.day) / 0.25)) : 0
+          // Strictly zero in bright clear #1407 daylight so calibrated daytime height fog stays untouched.
+          froxelUpdateParamsScratch.neonBleedGain = march.day < 0.55 ? Math.max(0, Math.min(1, (0.55 - march.day) / 0.45)) * 0.95 : 0
+          froxelUpdateParamsScratch.coastalDrift = (!phone && qualityTier !== 'min' && heightDens > 0 && (fogLvl > 0.08 || march.cloud > 0.45)) ? 0.65 : 0
           if ((timedBase || timedPace) && clock) {
             froxelInjectTsScratch.querySet = clock.set
             froxelIntegrateTsScratch.querySet = clock.set
@@ -1943,9 +2048,125 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
         drawRooster = true
       }
 
-      if (drawContact || drawRacingRibbon || drawPuffs || drawRooster || drawDrivingVfx || drawAmbientAir || drawCombat || drawFroxel) {
-        // Declarative Render Graph preserves contact -> racing-line -> puffs -> rooster-tails -> driving-vfx -> ambient-air -> combat -> froxel
-        // while auto-merging adjacent passes sharing `(scene-color, taa-reactive)` into ONE TBDR render pass (#1182, #1492, #1495, #1557, #1558, #1567).
+      // Shared L0 voxel octree handle + wind vector for #1568 GPU compute world simulations (zero GC).
+      const lowTierV4 = phone || qualityTier === 'min'
+      const worldRef = getWorld?.() ?? null
+      let voxWorldNow: typeof v4VoxelWorldScratch | null = null
+      if (worldRef && worldRef.poolBuffer && worldRef.topBuffer && worldRef.levels.length > 0) {
+        const l0 = worldRef.levels[0]
+        const gx = l0.grid[0], gy = l0.grid[1], gz = l0.grid[2]
+        const ox = l0.origin[0], oy = l0.origin[1], oz = l0.origin[2]
+        v4VoxelWorldScratch.poolBuffer = worldRef.poolBuffer
+        v4VoxelWorldScratch.topBuffer = worldRef.topBuffer
+        v4VoxOriginScratch[0] = ox * 64; v4VoxOriginScratch[1] = oy * 64; v4VoxOriginScratch[2] = oz * 64
+        v4VoxWrapScratch[0] = ((ox % gx) + gx) % gx
+        v4VoxWrapScratch[1] = ((oy % gy) + gy) % gy
+        v4VoxWrapScratch[2] = ((oz % gz) + gz) % gz
+        v4VoxGridScratch[0] = gx; v4VoxGridScratch[1] = gy; v4VoxGridScratch[2] = gz
+        v4VoxelWorldScratch.slots = gx * gy * gz
+        voxWorldNow = v4VoxelWorldScratch
+      }
+      const wfNow = getWindField?.() ?? null
+      if (wfNow && wfNow.enabled) {
+        const wh = wfNow.windHeader
+        v4WindScratch[0] = wh[0] * wh[2]
+        v4WindScratch[1] = wh[1] * wh[2]
+        v4WindCellsXZScratch[0] = wh[0] * wh[2] * 10
+        v4WindCellsXZScratch[1] = wh[1] * wh[2] * 10
+        v4Wind3Scratch[0] = v4WindCellsXZScratch[0]
+        v4Wind3Scratch[1] = 0
+        v4Wind3Scratch[2] = v4WindCellsXZScratch[1]
+      } else {
+        v4WindScratch[0] = 4.5; v4WindScratch[1] = 2.8
+        v4WindCellsXZScratch[0] = 45; v4WindCellsXZScratch[1] = 28
+        v4Wind3Scratch[0] = 45; v4Wind3Scratch[1] = 0; v4Wind3Scratch[2] = 28
+      }
+      v4AnchorScratch[0] = Math.floor(v.eye[0] / 64) * 64
+      v4AnchorScratch[1] = Math.floor(v.eye[1] / 64) * 64
+      v4AnchorScratch[2] = Math.floor(v.eye[2] / 64) * 64
+      const v4WorldDt = worldRate > 0 ? Math.min(0.05, dt * worldRate) : 0
+
+      // 1. 2D Shallow-water compute wakes & shoreline sea-spray (Desktop/Deck High; 0 ms when idle/inland or Mobile/Low, #1568).
+      // Only activate shoreline pass when the player is near Bay waterfront elevation (ground <= 2.4 m above sea) or has active wakes/puddles.
+      const nearWaterfront = BAY_ON && groundY !== undefined && groundY <= 24 && v.eye[1] > -30 && v.eye[1] < 180
+      const shallowWater = getShallowWaterWakes?.() ?? null
+      if (!shallowWater && !lowTierV4 && !indoors && !podiumActive && !off.has('wakes') && nearWaterfront) {
+        ensureShallowWaterWakes?.()
+      }
+      let drawShallowWater = false
+      if (shallowWater && !indoors && !podiumActive && !march.under && !off.has('wakes')) {
+        shallowWater.setEnabled(!lowTierV4)
+        if (!lowTierV4) {
+          if (shallowWater.active) {
+            v4SwStepScratch.eye = v.eye
+            v4SwStepScratch.dt = v4WorldDt
+            v4SwStepScratch.time = seconds
+            v4SwStepScratch.seaLevel = 0
+            v4SwStepScratch.rain = march.rain
+            v4SwStepScratch.reset = cameraCut
+            shallowWater.step(encoder, v4SwStepScratch)
+          }
+          drawShallowWater = shallowWater.active || nearWaterfront
+        }
+      }
+
+      // 2. Depth + L0 voxel-colliding GPU visual debris shards (0 ms when idle, #1568).
+      const debrisGpu = getDebrisParticles?.() ?? null
+      let drawDebrisGpu = false
+      if (debrisGpu && debrisGpu.active && !podiumActive && !off.has('debrisGpu')) {
+        v4DebrisStepScratch.dt = v4WorldDt
+        v4DebrisStepScratch.camera = v
+        v4DebrisStepScratch.viewport = to.size
+        v4DebrisStepScratch.anchor = v4AnchorScratch
+        v4DebrisStepScratch.groundY = groundY ?? 0
+        v4DebrisStepScratch.groundBounce = groundY !== undefined
+        v4DebrisStepScratch.collisionDepth = to.depth
+        v4DebrisStepScratch.screenBounce = true
+        v4DebrisStepScratch.voxelWorld = lowTierV4 ? null : voxWorldNow
+        v4DebrisStepScratch.wind = v4Wind3Scratch
+        v4DebrisStepScratch.sun = march.sun.s
+        v4DebrisStepScratch.day = march.day
+        debrisGpu.step(encoder, v4DebrisStepScratch)
+        drawDebrisGpu = true
+      }
+
+      // 3. GPU compute 32^3 buoyant fire/smoke advection & volumetric raymarch (0 ms when idle or Mobile/Low, #1568).
+      const gpuSmoke = getGpuSmokeGrid?.() ?? null
+      let drawGpuSmoke = false
+      if (gpuSmoke && !podiumActive && !march.under && !off.has('smokeGrid')) {
+        gpuSmoke.setEnabled(!lowTierV4)
+        if (!lowTierV4 && gpuSmoke.active) {
+          v4SmokeStepScratch.eye = v.eye
+          v4SmokeStepScratch.dt = v4WorldDt
+          v4SmokeStepScratch.time = seconds
+          v4SmokeStepScratch.windXZ = v4WindCellsXZScratch
+          v4SmokeStepScratch.voxelWorld = voxWorldNow
+          v4SmokeStepScratch.reset = cameraCut
+          gpuSmoke.step(encoder, v4SmokeStepScratch)
+          drawGpuSmoke = true
+        }
+      }
+
+      // 4. 120 fps GPU compute SDF brickmap sculpting & hardware-trilinear brush preview (0 ms when idle, #1568).
+      // Anchor the 64^3 volume to the clay bounds (brick-snapped) rather than the camera so moving the camera never re-seeds!
+      const gpuSdf = getGpuSdfSculpt?.() ?? null
+      let drawGpuSdf = false
+      if (gpuSdf && gpuSdf.active && !podiumActive && !off.has('sdfSculpt')) {
+        const clayOrigin = gpuSdf.recommendedOrigin()
+        if (clayOrigin) {
+          v4SdfOriginScratch[0] = clayOrigin[0]
+          v4SdfOriginScratch[1] = clayOrigin[1]
+          v4SdfOriginScratch[2] = clayOrigin[2]
+        }
+        v4SdfStepScratch.origin = v4SdfOriginScratch
+        v4SdfStepScratch.voxelWorld = voxWorldNow
+        gpuSdf.step(encoder, v4SdfStepScratch)
+        drawGpuSdf = true
+      }
+
+      if (drawContact || drawRacingRibbon || drawShallowWater || drawPuffs || drawDebrisGpu || drawGpuSmoke || drawRooster || drawDrivingVfx || drawAmbientAir || drawCombat || drawGpuSdf || drawFroxel) {
+        // Declarative Render Graph preserves contact -> racing-line -> shallow-water -> puffs -> debris-shards -> gpu-smoke -> rooster-tails -> driving-vfx -> ambient-air -> combat -> sdf-preview -> froxel
+        // while auto-merging adjacent passes sharing `(scene-color, taa-reactive)` into ONE TBDR render pass (#1182, #1492, #1495, #1557, #1558, #1567, #1568).
         overlayGraph.beginFrame()
         const colH = overlayGraph.importTexture('scene-color', null, to.color)
         const reactH = reactiveView ? overlayGraph.importTexture('taa-reactive', null, reactiveView) : null
@@ -1977,6 +2198,35 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
           })
           if (useReact) reactiveWritten = true
         }
+        if (drawShallowWater && shallowWater) {
+          const loadReact: GPULoadOp = reactiveWritten ? 'load' : 'clear'
+          v4SwDrawScratch.view = v
+          v4SwDrawScratch.size = to.size
+          v4SwDrawScratch.depthView = to.depth
+          v4SwDrawScratch.time = seconds
+          v4SwDrawScratch.sunDir = march.sun.s
+          v4SwDrawScratch.day = march.day
+          v4SwDrawScratch.seaLevel = 0
+          v4SwDrawScratch.rain = march.rain
+          v4SwDrawScratch.puddleY = groundY ?? 0
+          v4SwDrawScratch.windXZ = v4WindScratch
+          v4SwDrawScratch.bayOn = nearWaterfront
+          v4SwDrawScratch.withReactive = useReact
+          overlayGraph.addPass({
+            name: 'post-shallow-water',
+            kind: 'render',
+            colorAttachments: useReact
+              ? [
+                  { texture: colH, loadOp: 'load', storeOp: 'store' },
+                  { texture: reactH!, loadOp: loadReact, storeOp: 'store', clearValue: [0, 0, 0, 0] },
+                ]
+              : [{ texture: colH, loadOp: 'load', storeOp: 'store' }],
+            viewport: to.size,
+            sideEffect: true,
+            execute: ({ pass }) => shallowWater.record(pass, v4SwDrawScratch),
+          })
+          if (useReact) reactiveWritten = true
+        }
         if (drawPuffs && smoke) {
           const loadReact: GPULoadOp = reactiveWritten ? 'load' : 'clear'
           overlayGraph.addPass({
@@ -1991,6 +2241,49 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
             viewport: to.size,
             sideEffect: true,
             execute: ({ pass }) => smoke.record(pass, useReact),
+          })
+          if (useReact) reactiveWritten = true
+        }
+        if (drawDebrisGpu && debrisGpu) {
+          const loadReact: GPULoadOp = reactiveWritten ? 'load' : 'clear'
+          v4DebrisDrawScratch.depth = to.depth
+          v4DebrisDrawScratch.withReactive = useReact
+          overlayGraph.addPass({
+            name: 'post-debris-shards',
+            kind: 'render',
+            colorAttachments: useReact
+              ? [
+                  { texture: colH, loadOp: 'load', storeOp: 'store' },
+                  { texture: reactH!, loadOp: loadReact, storeOp: 'store', clearValue: [0, 0, 0, 0] },
+                ]
+              : [{ texture: colH, loadOp: 'load', storeOp: 'store' }],
+            viewport: to.size,
+            sideEffect: true,
+            execute: ({ pass }) => debrisGpu.draw(pass, v4DebrisDrawScratch),
+          })
+          if (useReact) reactiveWritten = true
+        }
+        if (drawGpuSmoke && gpuSmoke) {
+          const loadReact: GPULoadOp = reactiveWritten ? 'load' : 'clear'
+          v4SmokeDrawScratch.view = v
+          v4SmokeDrawScratch.size = to.size
+          v4SmokeDrawScratch.depthView = to.depth
+          v4SmokeDrawScratch.time = seconds
+          v4SmokeDrawScratch.sunDir = march.sun.s
+          v4SmokeDrawScratch.day = march.day
+          v4SmokeDrawScratch.withReactive = useReact
+          overlayGraph.addPass({
+            name: 'post-gpu-smoke',
+            kind: 'render',
+            colorAttachments: useReact
+              ? [
+                  { texture: colH, loadOp: 'load', storeOp: 'store' },
+                  { texture: reactH!, loadOp: loadReact, storeOp: 'store', clearValue: [0, 0, 0, 0] },
+                ]
+              : [{ texture: colH, loadOp: 'load', storeOp: 'store' }],
+            viewport: to.size,
+            sideEffect: true,
+            execute: ({ pass }) => gpuSmoke.record(pass, v4SmokeDrawScratch),
           })
           if (useReact) reactiveWritten = true
         }
@@ -2059,6 +2352,30 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
             viewport: to.size,
             sideEffect: true,
             execute: ({ pass }) => combat.record(pass, useReact),
+          })
+          if (useReact) reactiveWritten = true
+        }
+        if (drawGpuSdf && gpuSdf) {
+          const loadReact: GPULoadOp = reactiveWritten ? 'load' : 'clear'
+          v4SdfDrawScratch.view = v
+          v4SdfDrawScratch.size = to.size
+          v4SdfDrawScratch.depthView = to.depth
+          v4SdfDrawScratch.time = seconds
+          v4SdfDrawScratch.sunDir = march.sun.s
+          v4SdfDrawScratch.day = march.day
+          v4SdfDrawScratch.withReactive = useReact
+          overlayGraph.addPass({
+            name: 'post-sdf-preview',
+            kind: 'render',
+            colorAttachments: useReact
+              ? [
+                  { texture: colH, loadOp: 'load', storeOp: 'store' },
+                  { texture: reactH!, loadOp: loadReact, storeOp: 'store', clearValue: [0, 0, 0, 0] },
+                ]
+              : [{ texture: colH, loadOp: 'load', storeOp: 'store' }],
+            viewport: to.size,
+            sideEffect: true,
+            execute: ({ pass }) => gpuSdf.recordPreview(pass, v4SdfDrawScratch),
           })
           if (useReact) reactiveWritten = true
         }

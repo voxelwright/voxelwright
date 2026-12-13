@@ -60,7 +60,9 @@ import type { Under } from '../under.ts'
 import type { VolumetricClouds } from '../volumetric-clouds.ts'
 import type { Wand } from '../wand.ts'
 import { wasmView } from '../wasm.ts'
-import type { Flowing } from '../water.ts'
+import type { Flowing, ShallowWaterWakes } from '../water.ts'
+import type { GpuSmokeGrid } from '../smoke-grid.ts'
+import type { GpuSdfSculpt } from '../sdf-sculpt.ts'
 import type { Wheels } from '../wheels.ts'
 import { SIDE, type World } from '../world.ts'
 import { M, type Core, type PlayHooks } from './types.ts'
@@ -221,6 +223,10 @@ export interface PipelinesController {
   drivingVfx: DrivingVfxPass | null
   racingRibbon: RacingRibbonPass | null
   roosterParticles: GpuParticles | null
+  shallowWaterWakes: ShallowWaterWakes | null
+  debrisParticles: GpuParticles | null
+  gpuSmokeGrid: GpuSmokeGrid | null
+  gpuSdfSculpt: GpuSdfSculpt | null
   planet: Space | null
   skyEggs: EggSky | null
   heroRenderer: HeroRenderer | undefined
@@ -307,6 +313,10 @@ export interface PipelinesController {
   ensureDrivingVfx(): void
   ensureRacingRibbon(): void
   ensureRoosterParticles(): void
+  ensureShallowWaterWakes(): void
+  ensureDebrisParticles(): void
+  ensureGpuSmokeGrid(): void
+  ensureGpuSdfSculpt(): void
   ensureSkyLut(): void
   ensureClusterLights(): void
   ensureTaa(want: UpscaleMode): void
@@ -572,6 +582,10 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
   let drivingVfxOpening: Promise<void> | null = null
   let racingRibbonOpening: Promise<void> | null = null
   let roosterParticlesOpening: Promise<void> | null = null
+  let shallowWaterOpening: Promise<void> | null = null
+  let debrisParticlesOpening: Promise<void> | null = null
+  let gpuSmokeOpening: Promise<void> | null = null
+  let gpuSdfOpening: Promise<void> | null = null
   let furnitureOpening: Promise<void> | null = null
   let skyLutOpening: Promise<void> | null = null
   let clusterOpening: Promise<void> | null = null
@@ -816,6 +830,68 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
         (e: unknown) => { roosterParticlesFailed = true; console.warn('roosterParticles lazy init failed:', e) },
       )
       .finally(() => { roosterParticlesOpening = null }))
+  }
+
+  const ensureShallowWaterWakes = (): Promise<void> => {
+    if (destroyed || stageWorkbench || !hasCompute || phone || query.get('quality') === 'min' || query.get('wakes') === '0' || ctrl.shallowWaterWakes) return Promise.resolve()
+    if (shallowWaterOpening) return shallowWaterOpening
+    return (shallowWaterOpening = import('../water.ts')
+      .then(({ createShallowWaterWakes }) => createShallowWaterWakes(device, {
+        colorFormat: gpu.sceneFormat,
+        enabled: !phone,
+      }))
+      .then(
+        (p) => { if (destroyed) { p.destroy(); return } ctrl.shallowWaterWakes = p },
+        (e: unknown) => { console.warn('shallowWaterWakes lazy init failed:', e) },
+      )
+      .finally(() => { shallowWaterOpening = null }))
+  }
+
+  const ensureDebrisParticles = (): Promise<void> => {
+    if (destroyed || stageWorkbench || !hasCompute || query.get('debris_gpu') === '0' || ctrl.debrisParticles) return Promise.resolve()
+    if (debrisParticlesOpening) return debrisParticlesOpening
+    return (debrisParticlesOpening = import('../gpu-particles.ts')
+      .then(({ createGpuParticles }) => createGpuParticles(device, {
+        capacity: phone ? 2048 : 16384,
+        maxSpawnsPerFrame: phone ? 512 : 4096,
+        colorFormat: gpu.sceneFormat,
+        reactiveTarget: true,
+      }))
+      .then(
+        (p) => { if (destroyed) { p.destroy(); return } ctrl.debrisParticles = p },
+        (e: unknown) => { console.warn('debrisParticles lazy init failed:', e) },
+      )
+      .finally(() => { debrisParticlesOpening = null }))
+  }
+
+  const ensureGpuSmokeGrid = (): Promise<void> => {
+    if (destroyed || stageWorkbench || !hasCompute || phone || query.get('quality') === 'min' || query.get('smokegrid') === '0' || ctrl.gpuSmokeGrid) return Promise.resolve()
+    if (gpuSmokeOpening) return gpuSmokeOpening
+    return (gpuSmokeOpening = import('../smoke-grid.ts')
+      .then(({ createGpuSmokeGrid }) => createGpuSmokeGrid(device, {
+        colorFormat: gpu.sceneFormat,
+        enabled: !phone,
+      }))
+      .then(
+        (p) => { if (destroyed) { p.destroy(); return } ctrl.gpuSmokeGrid = p },
+        (e: unknown) => { console.warn('gpuSmokeGrid lazy init failed:', e) },
+      )
+      .finally(() => { gpuSmokeOpening = null }))
+  }
+
+  const ensureGpuSdfSculpt = (): Promise<void> => {
+    if (destroyed || stageWorkbench || !hasCompute || ctrl.gpuSdfSculpt) return Promise.resolve()
+    if (gpuSdfOpening) return gpuSdfOpening
+    return (gpuSdfOpening = import('../sdf-sculpt.ts')
+      .then(({ createGpuSdfSculpt }) => createGpuSdfSculpt(device, {
+        colorFormat: gpu.sceneFormat,
+        enabled: true,
+      }))
+      .then(
+        (p) => { if (destroyed) { p.destroy(); return } ctrl.gpuSdfSculpt = p },
+        (e: unknown) => { console.warn('gpuSdfSculpt lazy init failed:', e) },
+      )
+      .finally(() => { gpuSdfOpening = null }))
   }
 
   const ensureSkyLut = (): Promise<void> => {
@@ -1547,6 +1623,10 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
     drivingVfx: null,
     racingRibbon: null,
     roosterParticles: null,
+    shallowWaterWakes: null,
+    debrisParticles: null,
+    gpuSmokeGrid: null,
+    gpuSdfSculpt: null,
     planet: initPlanet,
     skyEggs: null,
     heroRenderer: undefined,
@@ -1639,6 +1719,10 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
     ensureDrivingVfx,
     ensureRacingRibbon,
     ensureRoosterParticles,
+    ensureShallowWaterWakes,
+    ensureDebrisParticles,
+    ensureGpuSmokeGrid,
+    ensureGpuSdfSculpt,
     ensureSkyLut,
     ensureClusterLights,
     ensureTaa,
@@ -1710,6 +1794,10 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
       safe(() => ctrl.drivingVfx?.destroy()); ctrl.drivingVfx = null
       safe(() => ctrl.racingRibbon?.destroy()); ctrl.racingRibbon = null
       safe(() => ctrl.roosterParticles?.destroy()); ctrl.roosterParticles = null
+      safe(() => ctrl.shallowWaterWakes?.destroy()); ctrl.shallowWaterWakes = null
+      safe(() => ctrl.debrisParticles?.destroy()); ctrl.debrisParticles = null
+      safe(() => ctrl.gpuSmokeGrid?.destroy()); ctrl.gpuSmokeGrid = null
+      safe(() => ctrl.gpuSdfSculpt?.destroy()); ctrl.gpuSdfSculpt = null
       safe(() => ctrl.planet?.destroy?.()); ctrl.planet = null
       safe(() => ctrl.skyEggs?.destroy?.()); ctrl.skyEggs = null
       safe(() => ctrl.heroRenderer?.destroy()); ctrl.heroRenderer = undefined

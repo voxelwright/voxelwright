@@ -127,6 +127,7 @@ let checks = [
   ['visual-v1-core', 'node', ['test/visual-v1-core.mjs'], true, here, { noCore: true }],
   ['combat-v4-optics', 'node', ['test/combat-v4-optics.mjs'], true, here, { noCore: true }],
   ['driving-v4-shaders', 'node', ['test/driving-v4-shaders.mjs'], true, here, { noCore: true }],
+  ['fluids-debris-sculpt-v4', 'node', ['test/fluids-debris-sculpt-v4.mjs'], true, here, { noCore: true }],
   ['ground-trails', 'node', ['test/ground-trails.mjs'], true, here, { noCore: true }],
   ['brick-surface', 'node', ['test/brick-surface.mjs'], true, here, { noCore: true }],
   ['wind-living-world', 'node', ['test/wind-living-world.mjs'], true, here, { noCore: true }],
