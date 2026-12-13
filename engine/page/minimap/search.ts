@@ -14,6 +14,7 @@ import type { MapShared } from "./state.ts"
 
 export function createMapSearch(s: MapShared) {
   const getSearchIndex = (): SearchIndex => (s.searchIndex ??= buildSearchIndex(s.map, s.placesPayload))
+  s.getSearchIndex = getSearchIndex
   // 2-phase direct-manipulation snap-point sheet physics (1:1 tracking + rubberBand + projectMomentum).
   const bindSnapSheet = (
     sheetEl: HTMLElement,
