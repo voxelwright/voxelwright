@@ -163,7 +163,7 @@ export function createEffectPreview(device: GPUDevice) {
   }
 
   // The host imports whole images once per frame, using their default views.
-  function schedule(graph: RenderGraph, input: RgTextureHandle, output: RgTextureHandle, enabled: boolean) {
+  function schedule(graph: RenderGraph, input: RgTextureHandle, output: RgTextureHandle, enabled: boolean, timing?: GPUComputePassTimestampWrites) {
     if (!enabled || !live) return input
     const { program, passes } = live
     const source = graph.resolveTexture(input)
@@ -172,7 +172,10 @@ export function createEffectPreview(device: GPUDevice) {
     const { width, height } = source
     const { format, intermediate } = program
     for (const image of [source, target]) {
-      if (image.format !== format || image.dimension !== '2d' || image.depthOrArrayLayers !== 1 ||
+      // An sRGB input view decodes to linear on textureLoad. Both storage
+      // writes, including the graph intermediate, stay linear rgba8unorm.
+      const decoded = image === source && image.format === 'rgba8unorm-srgb'
+      if ((!decoded && image.format !== format) || image.dimension !== '2d' || image.depthOrArrayLayers !== 1 ||
           image.mipLevelCount !== 1 || image.sampleCount !== 1 || image.width !== width || image.height !== height) {
         throw new Error('Expected equally sized single-level 2D ' + format + ' images')
       }
@@ -188,6 +191,9 @@ export function createEffectPreview(device: GPUDevice) {
       const { pipeline, bind } = passes[i]
       graph.addPass({
         kind: 'compute', name: kernel.name, reads: [read], writes: [write],
+        timestampWrites: timing && (kernel.axis === 'x'
+          ? { querySet: timing.querySet, beginningOfPassWriteIndex: timing.beginningOfPassWriteIndex }
+          : { querySet: timing.querySet, endOfPassWriteIndex: timing.endOfPassWriteIndex }),
         execute({ encoder, resolveView, timestampWrites }) {
           const group = bind(resolveView(read), resolveView(write))
           const pass = encoder.beginComputePass({ label: kernel.name, timestampWrites })
