@@ -120,21 +120,14 @@ export interface TidyAnswer {
 export type WorkerAsk = Ask | PillarAsk | TidyAsk
 export type WorkerAnswer = Answer | PillarAnswer | TidyAnswer
 
-interface Core extends PillarWasmCore, MergeCore {
-  memory: WebAssembly.Memory
-  edits_room(words: number): number
-  make_sector(sx: number, sy: number, sz: number, lod: number): number
-  make_finer(sx: number, sy: number, sz: number, fine: number): number
-  fine_cells(on: number): void
-  fine_refused(): number
-  tree_words(): number
-  sector_span(sx: number, sz: number, lod: number): number
-  world_podium?(on: number): void
-  bay_furniture_drawn?(on: number): void
-  bay_furniture?(x: number, z: number, size: number): number
-  bay_furniture_told?(): number
-  world_budget?(tier: number, keeps: number, maxBodies: number, maxFires: number): void
-}
+import type { CoreSubset } from './core-abi.d.ts'
+
+type Core = PillarWasmCore & MergeCore & CoreSubset<
+  | 'edits_room' | 'make_sector' | 'make_finer' | 'fine_cells' | 'fine_refused'
+  | 'tree_words' | 'sector_span',
+  | 'world_podium' | 'bay_furniture_drawn' | 'bay_furniture' | 'bay_furniture_told'
+  | 'world_budget'
+>
 
 /** What a sector far under the ground is: earth in its own colour (kinds.rs: EARTH, OWN). */
 const EARTH = 1

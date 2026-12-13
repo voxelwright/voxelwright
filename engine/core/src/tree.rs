@@ -796,7 +796,7 @@ pub fn encode_fine<S: std::hash::BuildHasher>(
         }
         debug_assert_eq!(out.len(), leaves_base);
         let header_words = (leaves_base + leaf_nodes_out.len()) as u32;
-        for chunk in leaf_nodes_out.chunks_exact_mut(4) {
+        for chunk in leaf_nodes_out.as_chunks_mut::<4>().0 {
             if chunk[3] & UNIFORM == 0 {
                 chunk[2] += header_words;
             }
@@ -1402,7 +1402,7 @@ pub(crate) mod tests {
                 next_kinds = header_words + kinds_out.len();
             }
         }
-        out.extend_from_slice(&kinds_out);
+        out.extend_from_slice(kinds_out);
         Whole::Tree(out.len())
         })
     }

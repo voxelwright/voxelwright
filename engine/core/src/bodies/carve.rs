@@ -1318,8 +1318,8 @@ fn weigh_plain(body: &mut Body) {
 /// Recomputes `count`, `stuff`, `com`, `inv_mass`, `inv_inertia`, `points`, `turned`, and `radius`
 /// from `body.cells`, `body.size`, `body.rot` and a car's `body.ballast`.
 fn rebuild_physics(body: &mut Body, sharp: &mut Vec<V>, flat: &mut Vec<V>) {
-    let [sx, sy, sz] = body.size;
-    let stride_y = sx * sz;
+    let [sx, _sy, sz] = body.size;
+    let _stride_y = sx * sz;
 
     if let Some(ballast) = body.ballast.as_deref() {
         // A car told its weight (ballast.rs): its cells weighed with it.
@@ -1332,8 +1332,8 @@ fn rebuild_physics(body: &mut Body, sharp: &mut Vec<V>, flat: &mut Vec<V>) {
     } else {
         weigh_plain(body);
     }
-    let com = body.com;
-    let cells = &body.cells;
+    let _com = body.com;
+    let _cells = &body.cells;
 
     rebuild_surface_points(body, sharp, flat);
 }
@@ -1803,7 +1803,7 @@ mod tests {
         assert_eq!(report.split_bodies.len(), 1);
         assert_eq!(body.count, 15 * 32 * 32);
         assert_eq!(report.split_bodies[0].count, 15 * 32 * 32);
-        assert_eq!(rebuild_faces(&body).is_empty(), false);
+        assert!(!rebuild_faces(&body).is_empty());
         // In debug builds, unoptimized loops can exceed 2 ms; enforce strict < 2 ms budget in release.
         #[cfg(not(debug_assertions))]
         assert!(

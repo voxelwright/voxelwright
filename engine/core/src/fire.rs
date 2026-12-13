@@ -172,18 +172,7 @@ pub struct DynamicFireReport {
     pub flames: Vec<[f32; 3]>,
 }
 
-#[inline]
-fn v_cross(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
-    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
-}
-#[inline]
-fn q_turn(q: [f32; 4], v: [f32; 3]) -> [f32; 3] {
-    let u = [q[0], q[1], q[2]];
-    let t = v_cross(u, v);
-    let t = [t[0] * 2.0, t[1] * 2.0, t[2] * 2.0];
-    let ut = v_cross(u, t);
-    [v[0] + t[0] * q[3] + ut[0], v[1] + t[1] * q[3] + ut[1], v[2] + t[2] * q[3] + ut[2]]
-}
+use crate::math::quat_rotate as q_turn;
 #[inline]
 fn q_back(q: [f32; 4], v: [f32; 3]) -> [f32; 3] {
     q_turn([-q[0], -q[1], -q[2], q[3]], v)

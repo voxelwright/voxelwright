@@ -8,12 +8,9 @@ import { holdsFiner, stream } from './edits.ts'
 import { releaseBuffer, wasmView } from './wasm.ts'
 
 /** The core's exports a merge needs (lib.rs `merge_rows`, `merged_words`; `edits_room` holds the edits it reads). */
-export interface MergeCore {
-  memory: WebAssembly.Memory
-  edits_room(words: number): number
-  merge_rows(lod: number, x0: number, x1: number, z0: number, z1: number): number
-  merged_words(): number
-}
+import type { CoreSubset } from './core-abi.d.ts'
+
+export type MergeCore = CoreSubset<'edits_room' | 'merge_rows' | 'merged_words'>
 
 /** Edits, one after another, as one edit of rows a column of sectors reads the same after their balls and blasts (the core's `merge_rows`). */
 export function mergeRows(core: MergeCore, edits: readonly Edit[], lod: number, x0: number, x1: number, z0: number, z1: number): Edit {

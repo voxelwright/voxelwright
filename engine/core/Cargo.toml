@@ -35,3 +35,22 @@ incremental = true
 
 [profile.test]
 opt-level = 2
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "warn"
+
+[lints.clippy]
+correctness = { level = "deny", priority = -1 }
+suspicious = { level = "warn", priority = -1 }
+perf = { level = "warn", priority = -1 }
+complexity = { level = "warn", priority = -1 }
+style = { level = "warn", priority = -1 }
+# High-volume style/numeric patterns deliberate in voxel grid, geometry, and FFI code:
+collapsible_if = "allow"
+excessive_precision = "allow"
+manual_is_multiple_of = "allow"
+manual_range_contains = "allow"
+needless_range_loop = "allow"
+nonminimal_bool = "allow"
+too_many_arguments = "allow"
+type_complexity = "allow"

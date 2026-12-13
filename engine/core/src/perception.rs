@@ -648,7 +648,7 @@ impl SectorMaskCache {
                     let sy1 = (hi[1].saturating_sub(1)) >> 6;
                     let sz0 = lo[2] >> 6;
                     let sz1 = (hi[2].saturating_sub(1)) >> 6;
-                    for (k, _) in self.index.iter() {
+                    for k in self.index.keys() {
                         if k[0] >= sx0 && k[0] <= sx1 && k[1] >= sy0 && k[1] <= sy1 && k[2] >= sz0 && k[2] <= sz1 {
                             invalidated = true;
                             break;
@@ -1126,11 +1126,7 @@ impl VisionBatch {
                         let ea = [ax, ay + EYES, az];
                         let eb = [bx, by + EYES, bz];
                         let visible = if let Some(g) = world.as_ground_mut() {
-                            let head_hit = self.mask_cache.los_hit(g, ea, eb);
-                            if head_hit.is_none() {
-                                true
-                            } else {
-                                let (_, t_mid) = head_hit.unwrap();
+                            if let Some((_, t_mid)) = self.mask_cache.los_hit(g, ea, eb) {
                                 let ab_chest = ab && {
                                     let cb = [bx, by + CHEST, bz];
                                     !self.mask_cache.opaque_at_t(g, ea, cb, t_mid)
@@ -1145,27 +1141,25 @@ impl VisionBatch {
                                             && self.mask_cache.los_hit(g, eb, ca).is_none()
                                     }
                                 }
+                            } else {
+                                true
                             }
-                        } else {
-                            let head_hit = los_hit(world, ea, eb);
-                            if head_hit.is_none() {
+                        } else if let Some((_, t_mid)) = los_hit(world, ea, eb) {
+                            let ab_chest = ab && {
+                                let cb = [bx, by + CHEST, bz];
+                                !opaque_at_t(world, ea, cb, t_mid) && has_los(world, ea, cb)
+                            };
+                            if ab_chest {
                                 true
                             } else {
-                                let (_, t_mid) = head_hit.unwrap();
-                                let ab_chest = ab && {
-                                    let cb = [bx, by + CHEST, bz];
-                                    !opaque_at_t(world, ea, cb, t_mid) && has_los(world, ea, cb)
-                                };
-                                if ab_chest {
-                                    true
-                                } else {
-                                    ba && {
-                                        let ca = [ax, ay + CHEST, az];
-                                        !opaque_at_t(world, eb, ca, 1.0 - t_mid)
-                                            && has_los(world, eb, ca)
-                                    }
+                                ba && {
+                                    let ca = [ax, ay + CHEST, az];
+                                    !opaque_at_t(world, eb, ca, 1.0 - t_mid)
+                                        && has_los(world, eb, ca)
                                 }
                             }
+                        } else {
+                            true
                         };
 
                         if visible {
@@ -1344,7 +1338,7 @@ mod tests {
         assert!(pairs_n > 200, "expected same-side agents to see each other (got {pairs_n} pairs)");
 
         let pairs = batch.pairs_slice();
-        for chunk in pairs.chunks_exact(2) {
+        for chunk in pairs.as_chunks::<2>().0 {
             let obs = chunk[0] as usize;
             let tgt = chunk[1] as usize;
             assert_ne!(obs, tgt, "agent must never see itself");
@@ -1371,7 +1365,7 @@ mod tests {
         fov_batch.step(&mut empty, 4, 300.0);
         let sees_from_0: Vec<u32> = fov_batch
             .pairs_slice()
-            .chunks_exact(2)
+            .as_chunks::<2>().0.iter()
             .filter(|p| p[0] == 0)
             .map(|p| p[1])
             .collect();

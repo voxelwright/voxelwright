@@ -267,7 +267,7 @@ pub fn find_cover<S: VoxelSource + VoxelQuery>(
                             let (_, slice) = tile.col_slice(col_index(cx, cz));
                             for sp in slice {
                                 let wy = sp.y as f32;
-                                let feet = [wx as i32, sp.y as i32, wz as i32];
+                                let feet = [wx as i32, sp.y, wz as i32];
                                 if (wy - oy).abs() > 72.0 || src.0.hazardous_footing(feet)
                                     || src.0.landed_kind(feet) != 0
                                 {
@@ -739,14 +739,11 @@ pub fn find_vantage<S: VoxelSource + VoxelQuery>(
     let target_chest = [tx, ty + CHEST, tz];
     let max_rays = 256usize;
     let enough_valid = EQS_MAX_RESULTS * 2;
-    let mut tested = 0usize;
-
-    for i in 0..state.vantage_pre.len() {
-        if tested >= max_rays || state.scratch.len() >= enough_valid {
+    for i in 0..state.vantage_pre.len().min(max_rays) {
+        if state.scratch.len() >= enough_valid {
             break;
         }
         let c = state.vantage_pre[i];
-        tested += 1;
         let eye = [c.x, c.y + EYES, c.z];
         let head_ok = has_los(src, eye, target_head);
         let chest_ok = if head_ok {

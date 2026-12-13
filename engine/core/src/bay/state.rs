@@ -1,0 +1,304 @@
+//! Unified thread-local `BayState` for generic voxel-pack storage, caches, and mode flags (#1499).
+//!
+//! Consolidates the 19 previously scattered `thread_local!` statics into a single explicit struct
+//! with atomic `clear()` and `reset()` operations.
+
+use super::*;
+use std::cell::{Cell, RefCell};
+
+#[derive(Clone, Copy)]
+pub(super) struct FootingEntry {
+    pub(super) x: i32,
+    pub(super) z: i32,
+    pub(super) epoch: u32,
+    pub(super) y: i32,
+    pub(super) paved: bool,
+}
+
+impl FootingEntry {
+    pub(super) const EMPTY: Self = Self { x: 0, z: 0, epoch: 0, y: 0, paved: false };
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct SolidEntry {
+    pub(super) x: i32,
+    pub(super) z: i32,
+    pub(super) epoch: u32,
+    pub(super) top: i32,
+    pub(super) g: i32,
+    pub(super) ground: Kind,
+    /// Lowest fixture cell in this column (`i32::MAX` when none; `i32::MIN` on non-open columns):
+    /// queries below `ceil` hit the O(1) open-column path.
+    pub(super) ceil: i32,
+    /// Highest cell that could possibly be solid in this column (buildings, roofs, trees, fixtures):
+    /// any query with `y > air_above` is guaranteed air.
+    pub(super) air_above: i32,
+}
+
+impl SolidEntry {
+    pub(super) const EMPTY: Self = Self { x: 0, z: 0, epoch: 0, top: 0, g: 0, ground: 0, ceil: 0, air_above: i32::MAX };
+}
+
+#[derive(Default)]
+pub(super) struct SectorColCache {
+    pub(super) low_x: i32,
+    pub(super) low_z: i32,
+    pub(super) lod: u32,
+    pub(super) epoch: u32,
+    pub(super) cols: Vec<OwnedColumn>,
+    pub(super) kerbs: Vec<KerbEval>,
+    pub(super) bridges: Vec<BridgeSegEval>,
+    pub(super) piers: Vec<BridgePier>,
+}
+
+/// Consolidated per-thread state for the voxel-pack world source (`bay/`).
+pub(super) struct BayState {
+    pub(super) on: Cell<bool>,
+    pub(super) packs: RefCell<Vec<Pack>>,
+    pub(super) reuse_packs: Cell<bool>,
+    pub(super) spare_packs: RefCell<Vec<Pack>>,
+    pub(super) pack_gen: Cell<u32>,
+    pub(super) room: RefCell<Vec<u8>>,
+    pub(super) cooked: RefCell<Vec<u8>>,
+    /// The pack `load` last took, until it is asked after (`came`): where its columns start and end, and its `gstep`.
+    pub(super) came: Cell<Option<([i32; 2], [i32; 2], i32)>>,
+    pub(super) heroes: RefCell<Vec<Hero>>,
+    pub(super) landmarks: Cell<bool>,
+    pub(super) style_c: Cell<bool>,
+    pub(super) fit_roofs: Cell<bool>,
+    pub(super) marks: RefCell<Marks>,
+    pub(super) kerbs: RefCell<Kerbs>,
+    pub(super) bridges: RefCell<Bridges>,
+    pub(super) bridges_loaded: Cell<bool>,
+    pub(super) sector_cols: RefCell<SectorColCache>,
+    pub(super) solid_cache: RefCell<Box<[SolidEntry; 2048]>>,
+    pub(super) footing_cache: RefCell<Box<[FootingEntry; 1024]>>,
+}
+
+impl BayState {
+    fn new() -> Self {
+        Self {
+            on: Cell::new(false),
+            packs: RefCell::new(Vec::new()),
+            reuse_packs: Cell::new(false),
+            spare_packs: RefCell::new(Vec::new()),
+            pack_gen: Cell::new(1),
+            room: RefCell::new(Vec::new()),
+            cooked: RefCell::new(Vec::new()),
+            came: Cell::new(None),
+            heroes: RefCell::new(Vec::new()),
+            landmarks: Cell::new(true),
+            style_c: Cell::new(true),
+            fit_roofs: Cell::new(true),
+            marks: RefCell::new(Marks::default()),
+            kerbs: RefCell::new(Kerbs::default()),
+            bridges: RefCell::new(Bridges::default()),
+            bridges_loaded: Cell::new(false),
+            sector_cols: RefCell::new(SectorColCache::default()),
+            solid_cache: RefCell::new(Box::new([SolidEntry::EMPTY; 2048])),
+            footing_cache: RefCell::new(Box::new([FootingEntry::EMPTY; 1024])),
+        }
+    }
+
+    #[inline]
+    pub(super) fn bump_gen(&self) {
+        let next = self.pack_gen.get().wrapping_add(1);
+        self.pack_gen.set(if next == 0 { 1 } else { next });
+    }
+
+    /// Lets every loaded pack and overlay go, returning the world to the procedural town.
+    pub(super) fn clear(&self) {
+        *self.marks.borrow_mut() = Marks::default();
+        self.packs.borrow_mut().clear();
+        self.spare_packs.borrow_mut().clear();
+        *self.kerbs.borrow_mut() = Kerbs::default();
+        *self.bridges.borrow_mut() = Bridges::default();
+        self.bridges_loaded.set(false);
+        self.came.set(None);
+        {
+            let mut sc = self.sector_cols.borrow_mut();
+            sc.cols.clear();
+            sc.kerbs.clear();
+            sc.bridges.clear();
+            sc.piers.clear();
+            sc.epoch = 0;
+        }
+        self.on.set(false);
+        self.bump_gen();
+    }
+
+    /// Atomically resets all `BayState` fields (including heroes, staging buffers, mode flags, and caches).
+    pub(super) fn reset(&self) {
+        self.clear();
+        self.heroes.borrow_mut().clear();
+        self.room.borrow_mut().clear();
+        self.cooked.borrow_mut().clear();
+        self.reuse_packs.set(false);
+        self.landmarks.set(true);
+        self.style_c.set(true);
+        self.fit_roofs.set(true);
+        self.solid_cache.borrow_mut().fill(SolidEntry::EMPTY);
+        self.footing_cache.borrow_mut().fill(FootingEntry::EMPTY);
+        self.bump_gen();
+    }
+}
+
+thread_local! {
+    pub(super) static STATE: BayState = BayState::new();
+}
+
+#[inline]
+pub(super) fn state_with_ref<T, R>(cell: &RefCell<T>, f: impl FnOnce(&T) -> R) -> R {
+    f(&cell.borrow())
+}
+
+#[inline]
+pub(super) fn state_with_mut<T, R>(cell: &RefCell<T>, f: impl FnOnce(&mut T) -> R) -> R {
+    f(&mut cell.borrow_mut())
+}
+
+#[inline]
+pub(super) fn bump_gen() {
+    STATE.with(BayState::bump_gen);
+}
+
+/// Monotonic Bay pack / overlay generation counter (`PACK_GEN`), bumped whenever packs or overlays change (#307).
+#[inline]
+pub(crate) fn pack_gen() -> u32 {
+    STATE.with(|s| s.pack_gen.get())
+}
+
+/// Turns the Bay's named landmarks (heroes.rs) on or off. On by default.
+pub fn landmarks(on: bool) {
+    STATE.with(|s| s.landmarks.set(on));
+    bump_gen();
+}
+
+/// Switches the Style C palette & detail rules on or off. On by default.
+pub fn style(on: bool) {
+    STATE.with(|s| s.style_c.set(on));
+    bump_gen();
+}
+
+/// Whether Style C is active.
+#[inline]
+pub fn is_style_c() -> bool {
+    STATE.with(|s| s.style_c.get())
+}
+
+/// Switches parametric roof fitting (#1108) on or off. On by default.
+pub fn roofs(on: bool) {
+    STATE.with(|s| s.fit_roofs.set(on));
+    bump_gen();
+}
+
+/// Whether parametric roof fitting is active.
+#[inline]
+pub fn is_fit_roofs() -> bool {
+    STATE.with(|s| s.fit_roofs.get())
+}
+
+/// Whether the Bay is active (packs loaded or `begin` called).
+#[inline]
+pub fn on() -> bool {
+    STATE.with(|s| s.on.get())
+}
+
+/// The bounds and ground step of the pack `load` last took, cleared once read.
+pub fn came() -> Option<([i32; 2], [i32; 2], i32)> {
+    STATE.with(|s| s.came.take())
+}
+
+/// Number of packs currently held and their approximate heap footprint in bytes (#255 diagnostics).
+pub fn packs_mem() -> (usize, usize) {
+    STATE.with(|s| {
+        let packs = s.packs.borrow();
+        (packs.len(), packs.iter().map(Pack::heap_bytes).sum())
+    })
+}
+
+/// Phone page and mover replace their fine and medium tiles in small batches. Reuse their heap allocations
+/// in the cooked reader so large rasters never have to find fresh contiguous space between small world objects.
+pub fn reuse_packs(on: bool) {
+    STATE.with(|s| {
+        s.reuse_packs.set(on);
+        if !on {
+            s.spare_packs.borrow_mut().clear();
+        }
+    });
+}
+
+/// Approximate heap footprint of non-pack Bay state (`ROOM`, `MARKS`, `KERBS`, `HEROES`, `SECTOR_COLS`, caches, #541).
+pub fn extra_mem_bytes() -> usize {
+    STATE.with(|s| {
+        let room = s.room.borrow().capacity();
+        let cooked = s.cooked.borrow().capacity();
+        let heroes = s.heroes.borrow().capacity() * std::mem::size_of::<Hero>();
+        let marks = {
+            let m = s.marks.borrow();
+            m.covers.capacity() * 16 + m.lines.bytes()
+        } + road::field_bytes() + sidewalks::bytes();
+        let kerbs = {
+            let k = s.kerbs.borrow();
+            k.verts.capacity() * 8
+                + k.widths.capacity()
+                + k.polys.capacity() * 8
+                + k.bucket_offsets.capacity() * 4
+                + k.bucket_segs.capacity() * 4
+        };
+        let sector_cols = {
+            let sc = s.sector_cols.borrow();
+            sc.cols.capacity() * std::mem::size_of::<OwnedColumn>()
+                + sc.kerbs.capacity() * std::mem::size_of::<KerbEval>()
+                + sc.bridges.capacity() * std::mem::size_of::<BridgeSegEval>()
+                + sc.piers.capacity() * std::mem::size_of::<BridgePier>()
+        };
+        let caches = 2048 * std::mem::size_of::<SolidEntry>() + 1024 * std::mem::size_of::<FootingEntry>();
+        let spare: usize = s.spare_packs.borrow().iter().map(Pack::heap_bytes).sum();
+        room + cooked + heroes + marks + kerbs + sector_cols + caches + spare
+    })
+}
+
+/// Makes the world the Bay's before any pack has come: packs come and go as the eye moves (the page's bay.ts),
+/// and where none is held yet there is water.
+pub fn begin() {
+    STATE.with(|s| {
+        s.on.set(true);
+        s.bump_gen();
+    });
+}
+
+/// Lets every pack go: the world is the town's again.
+pub fn clear() {
+    STATE.with(BayState::clear);
+}
+
+/// Atomically resets all `BayState` (packs, overlays, heroes, staging buffers, mode flags, and caches).
+pub fn reset() {
+    STATE.with(BayState::reset);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bay_state_reset_is_atomic_and_restores_defaults() {
+        begin();
+        landmarks(false);
+        style(false);
+        roofs(false);
+        reuse_packs(true);
+        let gen_before = pack_gen();
+        assert!(on());
+        assert!(!is_style_c());
+        assert!(!is_fit_roofs());
+        reset();
+        assert!(!on());
+        assert!(is_style_c());
+        assert!(is_fit_roofs());
+        assert_ne!(pack_gen(), gen_before);
+        assert_eq!(packs_mem().0, 0);
+        assert!(came().is_none());
+    }
+}

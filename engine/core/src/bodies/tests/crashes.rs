@@ -792,8 +792,8 @@ fn a_scene_goes_the_same_wherever_places_are_counted_from() {
     let apart = (0..3).map(|k| (held.3[k] - free.3[k]).powi(2)).sum::<f64>().sqrt();
     assert!(apart < 1.5 && free.1 > 0, "with the origin free the ragdoll's pelvis ends at {:?}, and held at {:?}; the car was struck {} times", free.3, held.3, free.1);
     // What is put into the world: the same cells, but for the few that a heap's last grains fall one way or the other.
-    let cells = |put: &[u32]| put.chunks_exact(5).filter(|r| r[4] != 0).map(|r| (r[1] - r[0]) as i32).sum::<i32>();
-    let low = |put: &[u32]| put.chunks_exact(5).filter(|r| r[4] != 0).map(|r| r[2] as i32).min();
+    let cells = |put: &[u32]| put.as_chunks::<5>().0.iter().filter(|r| r[4] != 0).map(|r| (r[1] - r[0]) as i32).sum::<i32>();
+    let low = |put: &[u32]| put.as_chunks::<5>().0.iter().filter(|r| r[4] != 0).map(|r| r[2] as i32).min();
     assert!(cells(&held.0) >= 8 * 4 * 6 / 2, "the block lay down as cells: {}", cells(&held.0));
     assert!((cells(&held.0) - cells(&hopped.0)).abs() <= cells(&held.0) / 10 && low(&held.0) == low(&hopped.0), "as many cells are put into the world, on the same ground: {} from {:?} and {} from {:?}", cells(&held.0), low(&held.0), cells(&hopped.0), low(&hopped.0));
     assert_eq!(low(&held.0), Some(held.5 + 1), "on the street");

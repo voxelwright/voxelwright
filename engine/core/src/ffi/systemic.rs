@@ -1,0 +1,342 @@
+//! Systemic carving, environment, joints, ragdolls, ballistics, shockwaves, and beams FFI exports (#1499).
+
+use super::{INSTANCE, begin_out, moving};
+use crate::*;
+
+// ── Systemic body carving, environment, joints, ragdolls, ballistics, shockwaves & beams (#166) ──
+
+/// Carves a world-space sphere out of dynamic body `body_id`, updating or splitting it in place.
+/// Returns the number of output record words at `bodies_words` (`DUST`, `BROKE`, `BORN`/`GONE`).
+#[unsafe(no_mangle)]
+pub extern "C" fn bodies_carve_sphere(body_id: u32, x: f32, y: f32, z: f32, r: f32) -> usize {
+    INSTANCE.with_borrow_mut(|i| {
+        let b = begin_out(i);
+        b.carve_sphere(body_id, [x, y, z], r);
+        b.out.len()
+    })
+}
+
+/// Carves a world-space swept capsule out of dynamic body `body_id`. Returns the `bodies_words` word count.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub extern "C" fn bodies_carve_capsule(
+    body_id: u32,
+    ax: f32,
+    ay: f32,
+    az: f32,
+    bx: f32,
+    by: f32,
+    bz: f32,
+    r: f32,
+) -> usize {
+    INSTANCE.with_borrow_mut(|i| {
+        let b = begin_out(i);
+        b.carve_capsule(body_id, [ax, ay, az], [bx, by, bz], r);
+        b.out.len()
+    })
+}
+
+/// Slices dynamic body `body_id` along a world-space plane of kerf `thick`. Returns the `bodies_words` word count.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub extern "C" fn bodies_carve_plane(
+    body_id: u32,
+    px: f32,
+    py: f32,
+    pz: f32,
+    nx: f32,
+    ny: f32,
+    nz: f32,
+    thick: f32,
+) -> usize {
+    INSTANCE.with_borrow_mut(|i| {
+        let b = begin_out(i);
+        b.carve_plane(body_id, [px, py, pz], [nx, ny, nz], thick);
+        b.out.len()
+    })
+}
+
+/// Configures global sea plane (`sea_on != 0` sets sea level to `sea_y`) and rain intensity (`0..=1`).
+#[unsafe(no_mangle)]
+pub extern "C" fn bodies_set_env(sea_on: i32, sea_y: f32, rain: f32) {
+    INSTANCE.with_borrow_mut(|i| {
+        moving(i).set_env(if sea_on != 0 { Some(sea_y) } else { None }, rain);
+    });
+}
+
+/// Adds a 1-DOF revolute hinge between bodies `a` and `b` (`0` = static world) at world pivot `(px, py, pz)`
+/// along world axis `(ax, ay, az)`, anchored to world cell `(wx, wy, wz)` when one side is static (`i32::MIN` = free).
+/// Returns the non-zero joint ID, or `0` if an endpoint body was not found.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub extern "C" fn joints_add_hinge(
+    a: u32,
+    b: u32,
+    px: f32,
+    py: f32,
+    pz: f32,
+    ax: f32,
+    ay: f32,
+    az: f32,
+    wx: i32,
+    wy: i32,
+    wz: i32,
+) -> u32 {
+    INSTANCE.with_borrow_mut(|i| moving(i).add_hinge(a, b, [px, py, pz], [ax, ay, az], [wx, wy, wz]))
+}
+
+/// Adds a unilateral rope/cable between `a` and `b` (`0` = static world) from world `(ax, ay, az)` to
+/// `(bx, by, bz)` with taut length `max_len` and optional `break_force` (`<= 0` = unbreakable). Returns joint ID or `0`.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub extern "C" fn joints_add_rope(
+    a: u32,
+    b: u32,
+    ax: f32,
+    ay: f32,
+    az: f32,
+    bx: f32,
+    by: f32,
+    bz: f32,
+    max_len: f32,
+    break_force: f32,
+) -> u32 {
+    INSTANCE.with_borrow_mut(|i| moving(i).add_rope(a, b, [ax, ay, az], [bx, by, bz], max_len, break_force))
+}
+
+/// Sets the winch reel speed (cells/s; positive reels in, negative pays out) on a distance/rope joint. Returns 1 if set.
+#[unsafe(no_mangle)]
+pub extern "C" fn joints_set_winch(joint_id: u32, speed: f32) -> u32 {
+    INSTANCE.with_borrow_mut(|i| moving(i).set_winch(joint_id, speed) as u32)
+}
+
+/// Removes a joint from the live solver (#412: a grapple's oldest rope evicted, or cables cleared by the page) and
+/// wakes the bodies it held, so one left hanging falls. Returns 1 if it was there, 0 if not (or there is no solver).
+#[unsafe(no_mangle)]
+pub extern "C" fn joints_remove(joint_id: u32) -> u32 {
+    INSTANCE.with_borrow_mut(|i| {
+        let Some(b) = i.bodies.as_mut() else { return 0 };
+        let Some((a, b_id)) = b.joints.get(joint_id).map(|j| (j.body_a, j.body_b)) else { return 0 };
+        if !b.joints.remove(joint_id) {
+            return 0;
+        }
+        b.wake_body_id(a);
+        b.wake_body_id(b_id);
+        1
+    })
+}
+
+/// Adds a breakable weld between `a` and `b` (`0` = static world) anchored at `(lax, lay, laz)` on `a` and
+/// `(lbx, lby, lbz)` on `b`: each from that body's middle of mass in its own frame (world coordinates on a static
+/// side), as `MOVES` tells where each body is and how it is turned. It holds them as they are turned now. `break_force` / `break_torque` (`<= 0` =
+/// unbreakable); `yield_torque > 0` makes it plastic (it bends past it and stays bent) and `break_bend > 0` is how far
+/// (radians) it bends before it snaps. Returns the non-zero joint ID, or `0` if an endpoint body was not found.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub extern "C" fn joints_add_fixed(
+    body_a: u32,
+    body_b: u32,
+    lax: f32,
+    lay: f32,
+    laz: f32,
+    lbx: f32,
+    lby: f32,
+    lbz: f32,
+    break_force: f32,
+    break_torque: f32,
+    yield_torque: f32,
+    break_bend: f32,
+) -> u32 {
+    INSTANCE.with_borrow_mut(|i| {
+        moving(i).add_fixed(body_a, body_b, [lax, lay, laz], [lbx, lby, lbz], break_force, break_torque, yield_torque, break_bend)
+    })
+}
+
+/// The Cleave: cuts everything in the wedge of the sheet through the eye `(ex, ey, ez)` with normal `(nx, ny, nz)`,
+/// from the way `e1` turned `theta` radians toward `e2`, within `reach` cells; what it lifts off the cut hangs, then
+/// slides along `(sx, sy, sz)` and tips (move it on with `bodies_hang_tick`). Returns how many words tell it, at
+/// `bodies_words` (`EDIT`, `DUST`, `BROKE`/`BORN`).
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub extern "C" fn bodies_cleave(
+    ex: f32,
+    ey: f32,
+    ez: f32,
+    nx: f32,
+    ny: f32,
+    nz: f32,
+    e1x: f32,
+    e1y: f32,
+    e1z: f32,
+    e2x: f32,
+    e2y: f32,
+    e2z: f32,
+    theta: f32,
+    reach: f32,
+    sx: f32,
+    sy: f32,
+    sz: f32,
+) -> i32 {
+    INSTANCE.with_borrow_mut(|i| {
+        let out_len = {
+            let b = begin_out(i);
+            b.cleave_wedge([ex, ey, ez], [nx, ny, nz], [e1x, e1y, e1z], [e2x, e2y, e2z], theta, reach, [sx, sy, sz]);
+            b.out.len() as i32
+        };
+        prune_phone_ground_edits(i);
+        out_len
+    })
+}
+
+/// Moves what the Cleave holds (and what is held in orbit) on by `real_dt` seconds of real time, whatever pace the
+/// world goes at, and gathers one wall-clock slice of freed pieces. Returns how many bodies still hang; any
+/// `EDIT`/`BORN`/`DUST` records emitted here ride out with the next `bodies_advance` / `bodies_flush` word stream.
+#[unsafe(no_mangle)]
+pub extern "C" fn bodies_hang_tick(real_dt: f32) -> i32 {
+    INSTANCE.with_borrow_mut(|i| {
+        let clear = !i.out_pending;
+        let (hanging, grew) = {
+            let b = moving(i);
+            if clear {
+                b.out.clear();
+            }
+            let len_before = b.out.len();
+            let hanging = b.hang_tick(real_dt) as i32;
+            (hanging, b.out.len() > len_before)
+        };
+        if grew {
+            i.out_pending = true;
+        }
+        prune_phone_ground_edits(i);
+        hanging
+    })
+}
+
+/// How many bodies the Cleave holds in the air, and how much it has yet to lift (#254): while this is not 0 the page
+/// keeps calling `bodies_hang_tick`, however long the lift takes to gather on a slow machine.
+#[unsafe(no_mangle)]
+pub extern "C" fn bodies_hanging() -> i32 {
+    INSTANCE.with_borrow(|i| i.bodies.as_ref().map_or(0, |b| b.hanging() as i32))
+}
+
+/// How many cells the last cut freed (#254): all it will lift or bring down, though most is let go on later calls.
+#[unsafe(no_mangle)]
+pub extern "C" fn bodies_cleft_cells() -> i32 {
+    INSTANCE.with_borrow(|i| i.bodies.as_ref().map_or(0, |b| b.cleft_cells.min(i32::MAX as usize) as i32))
+}
+
+/// Puts body `id` where it was (a rewind resumed): place, turn (quaternion x, y, z, w), velocity and spin, awake.
+/// Returns 1 if there is such a body.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub extern "C" fn bodies_set_pose(
+    id: u32,
+    px: f32,
+    py: f32,
+    pz: f32,
+    rx: f32,
+    ry: f32,
+    rz: f32,
+    rw: f32,
+    vx: f32,
+    vy: f32,
+    vz: f32,
+    wx: f32,
+    wy: f32,
+    wz: f32,
+) -> i32 {
+    INSTANCE.with_borrow_mut(|i| moving(i).set_pose(id, [px, py, pz], [rx, ry, rz, rw], [vx, vy, vz], [wx, wy, wz]) as i32)
+}
+
+/// Takes hold of up to `max_count` loose bodies within `radius` of `(cx, cy, cz)`, the nearest first (at most
+/// `bodies::HOLD` held in all), and carries them round it. Returns how many were taken.
+#[unsafe(no_mangle)]
+pub extern "C" fn bodies_capture_orbit(cx: f32, cy: f32, cz: f32, radius: f32, max_count: i32) -> i32 {
+    INSTANCE.with_borrow_mut(|i| moving(i).capture_orbit([cx, cy, cz], radius, max_count.max(0) as usize) as i32)
+}
+
+/// Flings what is held in orbit out from its middle (and along `(dx, dy, dz)`) at about `speed` cells a second, let go
+/// `bodies::OUT` a call of `bodies_advance`, the outermost first. Returns how many were flung.
+#[unsafe(no_mangle)]
+pub extern "C" fn bodies_capture_fling(dx: f32, dy: f32, dz: f32, speed: f32) -> i32 {
+    INSTANCE.with_borrow_mut(|i| moving(i).capture_fling([dx, dy, dz], speed) as i32)
+}
+
+/// Returns the number of currently active (unbroken) joints.
+#[cfg(feature = "test-ffi")]
+#[unsafe(no_mangle)]
+pub extern "C" fn joints_count() -> usize {
+    INSTANCE.with_borrow(|i| i.bodies.as_ref().map_or(0, |b| b.joints.active_count()))
+}
+
+/// Spawns a standing 13-bone active ragdoll with feet at `(x, y, z)`. Returns its non-zero ID.
+#[unsafe(no_mangle)]
+pub extern "C" fn ragdoll_spawn(x: f32, y: f32, z: f32) -> u32 {
+    INSTANCE.with_borrow_mut(|i| moving(i).ragdoll_spawn([x, y, z], 0.0))
+}
+
+/// Applies an impact impulse `(ix, iy, iz)` (`kg * cells/s`) and optional `cut_energy` (`> 0` enables Tier-A severing)
+/// to bone index `bone` (`0..13`) of ragdoll `id`. Returns 1 if applied.
+#[unsafe(no_mangle)]
+pub extern "C" fn ragdoll_hit(id: u32, bone: u32, ix: f32, iy: f32, iz: f32, cut_energy: f32) -> u32 {
+    INSTANCE.with_borrow_mut(|i| moving(i).ragdoll_hit(id, bone, [ix, iy, iz], cut_energy) as u32)
+}
+
+/// Fires a ballistic projectile of `caliber` (`0` = 9mm, `1` = 5.56mm, `2` = .50 cal, `3` = Shrapnel,
+/// `4` = Rocket, `5` = 5.7mm AP, `6` = .338 Sniper) from `(ox, oy, oz)` along `(dx, dy, dz)`. Returns its projectile ID.
+#[unsafe(no_mangle)]
+pub extern "C" fn ballistics_fire(caliber: u32, ox: f32, oy: f32, oz: f32, dx: f32, dy: f32, dz: f32) -> u32 {
+    let cal = match caliber {
+        0 => ballistics::Caliber::Pistol9mm,
+        1 => ballistics::Caliber::Rifle556,
+        2 => ballistics::Caliber::Heavy50Cal,
+        3 => ballistics::Caliber::Shrapnel,
+        4 => ballistics::Caliber::Rocket,
+        5 => ballistics::Caliber::Pistol57,
+        6 => ballistics::Caliber::Sniper338,
+        _ => ballistics::Caliber::Rifle556,
+    };
+    INSTANCE.with_borrow_mut(|i| moving(i).ballistics_fire(cal, [ox, oy, oz], [dx, dy, dz]))
+}
+
+/// Spawns an occluded delayed blast shockwave and directional shrapnel at `(x, y, z)`.
+/// Returns the number of active shockwaves.
+#[unsafe(no_mangle)]
+pub extern "C" fn shockwave_blast(x: f32, y: f32, z: f32, radius: f32, pressure: f32, shrapnel: u32) -> usize {
+    INSTANCE.with_borrow_mut(|i| moving(i).shockwave_blast([x, y, z], radius, pressure, shrapnel))
+}
+
+/// Fires a continuous multi-bounce thermal laser/beam from `(ox, oy, oz)` along `(dx, dy, dz)` with `power` for `dt` s.
+/// Returns the number of traced beam segments.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub extern "C" fn beams_fire(
+    ox: f32,
+    oy: f32,
+    oz: f32,
+    dx: f32,
+    dy: f32,
+    dz: f32,
+    power: f32,
+    dt: f32,
+) -> u32 {
+    INSTANCE.with_borrow_mut(|i| {
+        let b = begin_out(i);
+        b.beams_fire([ox, oy, oz], [dx, dy, dz], power, dt)
+    })
+}
+
+/// How many words the last call left at `bodies_words` (#226/#166): what `beams_fire` melted or set alight, whose
+/// own answer is its segment count.
+#[unsafe(no_mangle)]
+pub extern "C" fn bodies_said() -> usize {
+    INSTANCE.with_borrow(|i| i.bodies.as_ref().map_or(0, |b| b.out.len()))
+}
+
+/// Which way is down for a living thing (a way; all zero for the world's own), and whether it clings: walked at a
+/// wall its down turns into the wall, and over an edge it turns again. Returns 1 if it is there.
+#[unsafe(no_mangle)]
+pub extern "C" fn living_down(id: u32, dx: f32, dy: f32, dz: f32, cling: i32) -> u32 {
+    INSTANCE.with_borrow_mut(|i| moving(i).down(id, [dx, dy, dz], cling != 0) as u32)
+}
+

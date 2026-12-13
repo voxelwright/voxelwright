@@ -330,15 +330,14 @@ fn decode_base64(input: &[u8], out: &mut Vec<u8>) -> bool {
 fn encode_base64(input: &[u8], out: &mut Vec<u8>) {
     out.clear();
     out.reserve(input.len().div_ceil(3) * 4);
-    let mut chunks = input.chunks_exact(3);
-    for c in &mut chunks {
+    let (chunks, rem) = input.as_chunks::<3>();
+    for c in chunks {
         let n = ((c[0] as u32) << 16) | ((c[1] as u32) << 8) | (c[2] as u32);
         out.push(B64_ENC[((n >> 18) & 63) as usize]);
         out.push(B64_ENC[((n >> 12) & 63) as usize]);
         out.push(B64_ENC[((n >> 6) & 63) as usize]);
         out.push(B64_ENC[(n & 63) as usize]);
     }
-    let rem = chunks.remainder();
     if rem.len() == 1 {
         let n = (rem[0] as u32) << 16;
         out.push(B64_ENC[((n >> 18) & 63) as usize]);
@@ -666,7 +665,7 @@ pub fn encode_surface_b64(pairs: &[u32], raw: &mut Vec<u8>, b64: &mut Vec<u8>) {
     let count = pairs.len() / 2;
     write_leb128(count, raw);
     let mut prev = 0u32;
-    for chunk in pairs.chunks_exact(2) {
+    for chunk in pairs.as_chunks::<2>().0 {
         let idx = chunk[0];
         let word = chunk[1];
         let delta = idx.saturating_sub(prev);
@@ -1082,7 +1081,7 @@ fn faces_with_smooth_impl(buf: &mut FineBuf, w: usize, h: usize, d: usize, reach
         let cw = w + 1;
         let cd = d + 1;
         let ch = h + 1;
-        for chunk in buf.surface.chunks_exact(2) {
+        for chunk in buf.surface.as_chunks::<2>().0 {
             let c_idx = chunk[0] as usize;
             let word = chunk[1];
             if word == 0 {
@@ -2420,7 +2419,7 @@ pub fn sculpt_coupe(buf: &mut FineBuf) -> usize {
                 return if y_m < deck_y + 0.01 { COUPE_K.gloss } else if u < 0.1 { COUPE_K.tail } else { paint };
             }
             let cap = ((x_m - mx) / 0.075).powi(2) + ((y_m - my) / 0.045).powi(2) + ((u - mu_c) / 0.065).powi(2) <= 1.0;
-            return if !cap { COUPE_K.gloss } else if x_m < mx - 0.045 { COUPE_K.gloss } else { paint };
+            return if !cap || x_m < mx - 0.045 { COUPE_K.gloss } else { paint };
         }
         if u > inner - 2.2 / s_scale && u < side_fn(x_m, y_m) - 1.5 / s_scale && near_arch(x_m, y_m, 1.4 / s_scale) {
             if u <= inner + 0.8 / s_scale && near_arch(x_m, y_m, 0.6 / s_scale) && y_m > bots_x[x] + 1.0 / s_scale {

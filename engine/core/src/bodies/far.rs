@@ -532,7 +532,8 @@ impl Bodies {
 
         // Tall skyscrapers (> 36 m) are owned exclusively by `TallFar` so `Far` never runs a competing 23 MB pass on them,
         // and local `release_box` stays tight (`<= 96x144x96` on phone, `<= 112x144x112` on desktop/tablet).
-        let tall_owned = radius >= FAR_FROM && radius >= 20 && self.ask_tall_far(at, radius);
+        const { assert!(FAR_FROM <= 20) };
+        let tall_owned = radius >= 20 && self.ask_tall_far(at, radius);
         let rel_size = self.blast_support_size(radius, tall_owned);
         let rel_low = [at[0] - rel_size[0] as i32 / 2, at[1] - 48.min(rel_size[1] as i32 / 2), at[2] - rel_size[2] as i32 / 2];
         let rel_sbox = (

@@ -2,7 +2,7 @@
 //! bearing but the grid's is a flight of 10 cm steps. The primary pass still
 //! finds the cell, so holes, openings and collision stay the tree's own, and
 //! then draws an intact outermost cell on the plane it was cut from.
-use super::{PACKS, is_style_c, street_faces};
+use super::{STATE, is_style_c, street_faces};
 use std::cell::RefCell;
 
 /// Cells a bin, bins a side, and words a plane. The page's shader shares them
@@ -37,7 +37,9 @@ thread_local! {
 fn gather(x: i32, z: i32) -> Vec<Plane> {
     let corner = [x - REACH, z - REACH];
     let mut planes = Vec::new();
-    PACKS.with_borrow(|packs| FACES.with_borrow_mut(|faces| {
+    STATE.with(|s| {
+        let packs = s.packs.borrow();
+        FACES.with_borrow_mut(|faces| {
         for p in packs.iter().filter(|p| p.gstep <= 10) {
             for b in &p.buildings {
                 if b.special != 0
@@ -87,7 +89,8 @@ fn gather(x: i32, z: i32) -> Vec<Plane> {
                 }
             }
         }
-    }));
+        });
+    });
     planes
 }
 

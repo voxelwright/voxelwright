@@ -63,7 +63,7 @@ for coupled dynamics.
   `+simd128,+bulk-memory` (no `+relaxed-simd`). `engine/core/Cargo.toml` sets, for the shipped `release` profile, `opt-level = 3`, `lto = true`,
   `codegen-units = 1`, `panic = "abort"` (the local `fast-wasm` profile inherits it, so floats and panics behave the same). `engine/core/src/hash.rs` provides integer hashes and add/multiply smooth
   noise with no `libm` calls. See `rust-wasm-core` for the Wasm ABI and memory-growth rules.
-- **San Francisco map extent (`f32` reality).** Frame `10n4250` (`engine/core/src/bay.rs`, `engine/page/bay.ts`)
+- **San Francisco map extent (`f32` reality).** Frame `10n4250` (`engine/core/src/bay/mod.rs`, `engine/page/bay.ts`)
   counts cells east and south from UTM 10N `(500 km E, 4250 km N)`. In `engine/bay/sf-squares.json`, lidar squares
   span `x ∈ [427_000, 567_000]`, `z ∈ [615_000, 765_000]` cells (`planet` reaches `x ∈ [-103_000, 597_000]`,
   `z ∈ [515_000, 785_000]`); default arrival (`engine/sf/realm.json`) is `[516466.6, 859.8, 664022.6]`. Arbitrary

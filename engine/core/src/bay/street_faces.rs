@@ -1,7 +1,7 @@
 //! Nearby joinery is drawn on the actual wall planes. A row of surveyed bays can
 //! have a dozen short returns at the parapet but just one shop at street level.
 use super::segments::{Family, Use};
-use super::{Building, PACKS, Pack, is_style_c, pick};
+use super::{Building, Pack, STATE, is_style_c, pick};
 use std::cell::RefCell;
 
 #[repr(C)]
@@ -350,7 +350,8 @@ pub extern "C" fn bay_street_faces_local(x: i32, z: i32) -> *const StreetFace {
     RUNS.with_borrow_mut(|out| {
         out.clear();
         if is_style_c() {
-            PACKS.with_borrow(|packs| {
+            STATE.with(|s| {
+                let packs = s.packs.borrow();
                 for p in packs.iter().filter(|p| p.gstep <= 10) {
                     let wide = (p.gw - 1) * p.gstep;
                     if x + RADIUS < p.gx0
@@ -380,7 +381,7 @@ pub extern "C" fn bay_street_faces_local(x: i32, z: i32) -> *const StreetFace {
                         let mut i = n;
                         while i < out.len() {
                             let r = out[i];
-                            if pick(packs, x + r.x.floor() as i32, z + r.z.floor() as i32, 1)
+                            if pick(&packs, x + r.x.floor() as i32, z + r.z.floor() as i32, 1)
                                 .is_some_and(|owner| std::ptr::eq(p, owner))
                             {
                                 i += 1;

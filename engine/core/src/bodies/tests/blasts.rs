@@ -215,9 +215,9 @@ fn what_holds_a_gutted_front() {
             let mut j = i;
             while root[j] == 0 {
                 path.push(j);
-                let (jx, jy, jz) = (j % nx, j / layer, j / nx % nz);
+                let (jx, _jy, jz) = (j % nx, j / layer, j / nx % nz);
                 match join[j] & 127 {
-                    1 => { root[j] = if jx == 0 { 2 } else if jx == nx - 1 { 3 } else if jz == 0 { 4 } else if jz == nz - 1 { 5 } else if jy == 0 { 1 } else { 1 }; }
+                    1 => { root[j] = if jx == 0 { 2 } else if jx == nx - 1 { 3 } else if jz == 0 { 4 } else if jz == nz - 1 { 5 } else { 1 }; }
                     2 => j -= layer,
                     3 => j -= 1,
                     4 => j += 1,

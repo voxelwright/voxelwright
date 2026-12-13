@@ -131,44 +131,11 @@ pub type Vec3 = [f32; 3];
 /// Unit quaternion stored as `[x, y, z, w]`.
 pub type Quat = [f32; 4];
 
-#[inline]
-fn add(a: Vec3, b: Vec3) -> Vec3 {
-    [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
-}
-
-#[inline]
-fn sub(a: Vec3, b: Vec3) -> Vec3 {
-    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
-}
-
-#[inline]
-fn scale(a: Vec3, k: f32) -> Vec3 {
-    [a[0] * k, a[1] * k, a[2] * k]
-}
-
-#[inline]
-fn dot(a: Vec3, b: Vec3) -> f32 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-}
-
-#[inline]
-fn cross(a: Vec3, b: Vec3) -> Vec3 {
-    [
-        a[1] * b[2] - a[2] * b[1],
-        a[2] * b[0] - a[0] * b[2],
-        a[0] * b[1] - a[1] * b[0],
-    ]
-}
-
-#[inline]
-fn len_sq(a: Vec3) -> f32 {
-    dot(a, a)
-}
-
-#[inline]
-fn len(a: Vec3) -> f32 {
-    dot(a, a).sqrt()
-}
+use crate::math::{
+    add3 as add, cross3 as cross, dot3 as dot, len3 as len, len_sq3 as len_sq,
+    normalize_or3 as normalize_or, quat_conj, quat_inv_rotate, quat_mul, quat_normalize,
+    quat_rotate, scale3 as scale, sub3 as sub,
+};
 
 #[inline]
 fn vec3_finite_bounded(v: Vec3, bound: f32) -> bool {
@@ -188,54 +155,6 @@ fn quat_finite(q: Quat) -> bool {
 #[inline]
 fn flush_subnormal(x: f32) -> f32 {
     if x.abs() < 1e-12 { 0.0 } else { x }
-}
-
-#[inline]
-fn normalize_or(a: Vec3, fallback: Vec3) -> Vec3 {
-    let l2 = dot(a, a);
-    if l2.is_finite() && l2 > 1e-12 {
-        scale(a, 1.0 / l2.sqrt())
-    } else {
-        fallback
-    }
-}
-
-#[inline]
-fn quat_normalize(q: Quat) -> Quat {
-    let l2 = q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3];
-    if l2.is_finite() && l2 > 1e-12 {
-        let inv = 1.0 / l2.sqrt();
-        [q[0] * inv, q[1] * inv, q[2] * inv, q[3] * inv]
-    } else {
-        [0.0, 0.0, 0.0, 1.0]
-    }
-}
-
-#[inline]
-fn quat_conj(q: Quat) -> Quat {
-    [-q[0], -q[1], -q[2], q[3]]
-}
-
-#[inline]
-fn quat_mul(a: Quat, b: Quat) -> Quat {
-    [
-        a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1],
-        a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0],
-        a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3],
-        a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2],
-    ]
-}
-
-#[inline]
-fn quat_rotate(q: Quat, v: Vec3) -> Vec3 {
-    let u = [q[0], q[1], q[2]];
-    let t = scale(cross(u, v), 2.0);
-    add(add(v, scale(t, q[3])), cross(u, t))
-}
-
-#[inline]
-fn quat_inv_rotate(q: Quat, v: Vec3) -> Vec3 {
-    quat_rotate(quat_conj(q), v)
 }
 
 /// Shortest-arc normalized linear interpolation between unit quaternions (purely algebraic).
@@ -812,19 +731,13 @@ fn ray_hits_aabb(p0: Vec3, d: Vec3, bmin: Vec3, bmax: Vec3, t_max: f32) -> bool 
 fn weld_voxel_normal(raw_n: Vec3, mask: u8) -> Option<Vec3> {
     let mut n = raw_n;
     // Bit layout: 0 = -X, 1 = +X, 2 = -Y, 3 = +Y, 4 = -Z, 5 = +Z.
-    if n[0] < 0.0 && (mask & 1) != 0 {
-        n[0] = 0.0;
-    } else if n[0] > 0.0 && (mask & 2) != 0 {
+    if (n[0] < 0.0 && (mask & 1) != 0) || (n[0] > 0.0 && (mask & 2) != 0) {
         n[0] = 0.0;
     }
-    if n[1] < 0.0 && (mask & 4) != 0 {
-        n[1] = 0.0;
-    } else if n[1] > 0.0 && (mask & 8) != 0 {
+    if (n[1] < 0.0 && (mask & 4) != 0) || (n[1] > 0.0 && (mask & 8) != 0) {
         n[1] = 0.0;
     }
-    if n[2] < 0.0 && (mask & 16) != 0 {
-        n[2] = 0.0;
-    } else if n[2] > 0.0 && (mask & 32) != 0 {
+    if (n[2] < 0.0 && (mask & 16) != 0) || (n[2] > 0.0 && (mask & 32) != 0) {
         n[2] = 0.0;
     }
     let l2 = len_sq(n);
@@ -1200,7 +1113,7 @@ fn sweep_voxel_box(
                 if solid([ix, iy, iz + 1]) { mask |= 32; }
 
                 if let Some((t, normal, penetration)) = swept_sphere_vs_voxel(p0, d, r, [ix, iy, iz], mask, t_cur) {
-                    if best.map_or(true, |c| t < c.t) {
+                    if best.is_none_or(|c| t < c.t) {
                         *best = Some(ToiCandidate {
                             t,
                             normal,
@@ -1320,7 +1233,7 @@ fn sweep_court(p0: Vec3, d: Vec3, r: f32, court: &Court, best: &mut Option<ToiCa
         let target_y = gy + r;
         if p0[1] <= target_y && d[1] < 0.0 {
             let pen = (target_y - p0[1]).max(0.0);
-            if best.map_or(true, |c| 0.0 < c.t) {
+            if best.is_none_or(|c| 0.0 < c.t) {
                 *best = Some(ToiCandidate {
                     t: 0.0,
                     normal: [0.0, 1.0, 0.0],
@@ -1372,7 +1285,7 @@ fn sweep_court(p0: Vec3, d: Vec3, r: f32, court: &Court, best: &mut Option<ToiCa
     for (a, b) in [(left_post, center_top), (center_top, right_post)] {
         let t_cur = best.map_or(1.0, |c| c.t);
         if let Some((t, normal, pen)) = swept_sphere_vs_capsule(p0, d, a, b, tape_r, t_cur) {
-            if best.map_or(true, |c| t < c.t) {
+            if best.is_none_or(|c| t < c.t) {
                 *best = Some(ToiCandidate {
                     t,
                     normal,
@@ -1399,7 +1312,7 @@ fn sweep_court(p0: Vec3, d: Vec3, r: f32, court: &Court, best: &mut Option<ToiCa
             && p0[1] <= court.net_height_at(p0[0]) - court.net_tape_radius * 0.5
         {
             let pen = slab_r - dz.abs();
-            if best.map_or(true, |c| 0.0 < c.t) {
+            if best.is_none_or(|c| 0.0 < c.t) {
                 *best = Some(ToiCandidate {
                     t: 0.0,
                     normal: [0.0, 0.0, n_z],
@@ -1603,7 +1516,7 @@ fn sweep_racket(
             let e_n = spec.restitution_at(offset_norm);
             let pen = if phi < 0.0 { -phi } else { 0.0 };
 
-            if best.map_or(true, |c| s < c.t) {
+            if best.is_none_or(|c| s < c.t) {
                 *best = Some(ToiCandidate {
                     t: s,
                     normal: n_world,
@@ -1632,7 +1545,7 @@ fn sweep_racket(
         if iter + 1 == MAX_CA_ITERS && s <= t_limit && phi < 2e-3 && closing > 0.0 {
             let contact_offset_world = quat_rotate(q_s, closest_local);
             let surf_vel = add(v_racket, cross(w_racket, contact_offset_world));
-            if dot(sub(ball_vel, surf_vel), n_world) < 0.0 && best.map_or(true, |c| s < c.t) {
+            if dot(sub(ball_vel, surf_vel), n_world) < 0.0 && best.is_none_or(|c| s < c.t) {
                 let offset_a = closest_local[0] / spec.semi_a;
                 let offset_b = closest_local[1] / spec.semi_b;
                 let offset_norm = (offset_a * offset_a + offset_b * offset_b).sqrt().min(1.0);
@@ -2997,8 +2910,8 @@ mod tests {
             };
             let cli_input = if tick == 9 { Some(client_tick9_swing) } else { None };
 
-            let srv_slice: &[RacketSwing] = srv_input.as_ref().map_or(&[], core::slice::from_ref);
-            let cli_slice: &[RacketSwing] = cli_input.as_ref().map_or(&[], core::slice::from_ref);
+            let srv_slice: &[RacketSwing] = srv_input.as_slice();
+            let cli_slice: &[RacketSwing] = cli_input.as_slice();
 
             step_ball_tick(&mut server_ball, Some(&court), srv_slice, CourtSurface::Clay, |_| false, false, None);
             if tick == 2 {

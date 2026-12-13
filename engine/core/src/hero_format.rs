@@ -127,7 +127,7 @@ fn check(bytes: &[u8]) -> Option<()> {
         return None;
     }
     let vertices = bytes.get(layout.vertices..layout.indices)?;
-    for corner in vertices.chunks_exact(VERTEX_STRIDE) {
+    for corner in vertices.as_chunks::<VERTEX_STRIDE>().0 {
         if [0, 2, 4]
             .into_iter()
             .any(|offset| halfword(corner, offset).is_none_or(|h| h & 0x7c00 == 0x7c00))
@@ -147,7 +147,7 @@ fn check(bytes: &[u8]) -> Option<()> {
     let mut next = 0;
     for range in bytes
         .get(HEADER..layout.vertices)?
-        .chunks_exact(RANGE_STRIDE)
+        .as_chunks::<RANGE_STRIDE>().0
     {
         let first = word(range, 0)? as usize;
         let len = word(range, 4)? as usize;
@@ -158,7 +158,7 @@ fn check(bytes: &[u8]) -> Option<()> {
             return None;
         }
         let begin = layout.indices + first * 2;
-        for tri in bytes.get(begin..begin + len * 2)?.chunks_exact(6) {
+        for tri in bytes.get(begin..begin + len * 2)?.as_chunks::<6>().0 {
             let ids = [halfword(tri, 0)?, halfword(tri, 2)?, halfword(tri, 4)?].map(usize::from);
             if ids[0] == ids[1] || ids[0] == ids[2] || ids[1] == ids[2] {
                 return None;
@@ -213,7 +213,7 @@ fn pack(input: &[u8], vc: usize, ic: usize, rc: usize) -> Option<Vec<u8>> {
     out.extend(&input[..rc * RANGE_STRIDE]);
     for vertex in input
         .get(rc * RANGE_STRIDE..indices_start)?
-        .chunks_exact(INPUT_STRIDE)
+        .as_chunks::<INPUT_STRIDE>().0
     {
         let float = |offset| word(vertex, offset).map(f32::from_bits);
         let p = [float(0)?, float(4)?, float(8)?];

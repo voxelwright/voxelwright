@@ -1753,9 +1753,9 @@ mod tests {
         ];
         mesh.slice_cuts(&cut_data, 1, 0.09).expect("panel cut ok");
         assert_watertight_manifold(&mesh);
-        assert!(mesh.parts.iter().any(|&p| p == 5));
-        assert!(mesh.parts.iter().any(|&p| p == 6));
-        assert!(mesh.parts.iter().any(|&p| p == 0));
+        assert!(mesh.parts.contains(&5));
+        assert!(mesh.parts.contains(&6));
+        assert!(mesh.parts.contains(&0));
     }
 
     #[test]

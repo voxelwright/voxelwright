@@ -13,15 +13,12 @@ export const ROOM_FLOATS = 20
 export const PATH_FLOATS = 8
 
 /** Minimal Wasm core export surface needed by the voxel acoustics bridge. */
-export interface AcousticsCore {
-  memory: WebAssembly.Memory
-  acoustics_room_ptr(): number
-  acoustics_room_len(): number
-  acoustics_probe_room(lx: number, ly: number, lz: number, yaw: number, rays: number, maxDist: number): number
-  acoustics_path_ptr(): number
-  acoustics_path_len(): number
-  acoustics_probe_path(sx: number, sy: number, sz: number, lx: number, ly: number, lz: number, maxDist: number): number
-}
+import type { CoreSubset } from '../core-abi.d.ts'
+
+export type AcousticsCore = CoreSubset<
+  | 'acoustics_room_ptr' | 'acoustics_room_len' | 'acoustics_probe_room'
+  | 'acoustics_path_ptr' | 'acoustics_path_len' | 'acoustics_probe_path'
+>
 
 /** One spatialized early-reflection delay tap produced by the listener room probe. */
 export interface EarlyReflectionTap {

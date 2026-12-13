@@ -115,6 +115,19 @@ jobs:
       - if: steps.passed.outputs.cache-hit != 'true'
         run: node scripts/core-tests.mjs --shard ${{ matrix.shard }}/10
 
+  engine-core-clippy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup toolchain install "$RUST" --profile minimal -c clippy && rustup default "$RUST"
+      - working-directory: engine/core
+        run: |
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo clippy --locked --no-default-features --lib -- -D warnings
+
   engine-core-passed:
     needs: engine-core
     runs-on: ubuntu-latest
@@ -145,6 +158,7 @@ jobs:
           cache: npm
           cache-dependency-path: engine/package-lock.json
       - run: npm ci --ignore-scripts
+      - run: node core/gen-abi.mjs --check
       - run: npx tsc --noEmit
       # A check script no runner runs is a check nobody runs (#783 and #801 each left one on main).
       - run: node --test --test-name-pattern="every engine/test/" test/runners.test.mjs

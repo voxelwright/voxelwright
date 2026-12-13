@@ -1297,6 +1297,12 @@ impl Scratch {
     }
 }
 
+impl Default for Scratch {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// What edits of rows have come to, in the finest cells: every row laid, a later over an earlier, line by line,
 /// within a box (low corner, high corner exclusive). It is what the finest copy holds wherever a row has been, so a
 /// coarser copy can be made from it (`Scratch::rows`), and a blast or a ball that came after the rows is told to it
@@ -1883,7 +1889,7 @@ pub(crate) mod tests {
             // A ball of brick in a corner of the sector, away from the path and the wall, put in between.
             let ball = Edit::Ball { centre: [low[0] + (8 << lod), feet(low[0], low[2]), low[2] + (8 << lod)], radius: 6 << lod, kind: kind(BRICK, 2) };
             let (mut bare, mut one, mut other) = (Scratch::new(), Scratch::new(), Scratch::new());
-            fill(&mut bare, sx, sy, sz, lod, &[ball.clone()]);
+            fill(&mut bare, sx, sy, sz, lod, std::slice::from_ref(&ball));
             fill(&mut one, sx, sy, sz, lod, &[Edit::Runs(path.clone()), Edit::Runs(wall.clone()), gone(&wall), gone(&path)]);
             fill(&mut other, sx, sy, sz, lod, &[Edit::Runs(wall.clone()), Edit::Runs(path.clone()), ball.clone(), gone(&path[..path.len() / 2]), gone(&wall), gone(&path[path.len() / 2..])]);
             let mut none = Scratch::new();
