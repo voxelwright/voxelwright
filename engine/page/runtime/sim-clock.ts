@@ -84,9 +84,11 @@ export interface SimClock {
   /**
    * Synchronizes the rewindable `worldCursor` by an explicit rewind delta (seconds) when a time-rewind subsystem
    * owns the temporal cursor, while keeping monotonic `simTime` / `nowMs()` non-decreasing and updating frame delta
-   * telemetry (`rawDt`, `dt = 0`). Ignores non-finite deltas.
+   * telemetry (`rawDt`, `dt`). When `replaceLastStep` is true, restores the exact pre-step `simTime`/`worldCursor`
+   * from the immediately preceding `step()` call before applying `deltaSec` (used when an external runtime ticked
+   * the clock before the frame's rewind state was evaluated). Ignores non-finite deltas.
    */
-  applyRewindDelta(deltaSec: number, rawDtSec?: number, wallNowMs?: number): void
+  applyRewindDelta(deltaSec: number, rawDtSec?: number, wallNowMs?: number, replaceLastStep?: boolean): void
   /** Resets accumulated time, channels, and pause state (primarily for world resets and tests). */
   reset(options?: { readonly epochSec?: number; readonly wallNowMs?: number }): void
   /** Returns an immutable point-in-time snapshot (for telemetry, assertions, and debugging). */
@@ -115,6 +117,9 @@ export function createSimClock(options: SimClockOptions = {}): SimClock {
   let epochSec = Number.isFinite(options.epochSec) ? (options.epochSec as number) : 0
   let simTime = 0
   let worldCursor = 0
+  let prevSimTime = 0
+  let prevWorldCursor = 0
+  let hasLastStep = false
   let rawDt = 0
   let dt = 0
   let paused = false
@@ -210,6 +215,9 @@ export function createSimClock(options: SimClockOptions = {}): SimClock {
   const step = (rawDtSec: number, wallNowMs?: number): number => {
     if (wallNowMs !== undefined) holdPlay(paused && !shared, wallNowMs)
     rawDt = sanitizeDt(rawDtSec, maxDt)
+    prevSimTime = simTime
+    prevWorldCursor = worldCursor
+    hasLastStep = true
     const effectiveRate = paused ? 0 : getUnpausedRate()
     dt = rawDt * effectiveRate
     if (dt > 0) {
@@ -219,9 +227,19 @@ export function createSimClock(options: SimClockOptions = {}): SimClock {
     return dt
   }
 
-  const applyRewindDelta = (deltaSec: number, rawDtSec?: number, wallNowMs?: number): void => {
+  const applyRewindDelta = (
+    deltaSec: number,
+    rawDtSec?: number,
+    wallNowMs?: number,
+    replaceLastStep = false,
+  ): void => {
     if (wallNowMs !== undefined) holdPlay(paused && !shared, wallNowMs)
     if (rawDtSec !== undefined) rawDt = sanitizeDt(rawDtSec, maxDt)
+    if (replaceLastStep && hasLastStep) {
+      simTime = prevSimTime
+      worldCursor = prevWorldCursor
+    }
+    hasLastStep = false
     if (!Number.isFinite(deltaSec) || deltaSec === 0) {
       dt = 0
       return
@@ -238,6 +256,9 @@ export function createSimClock(options: SimClockOptions = {}): SimClock {
 
   const reset = (opts?: { readonly epochSec?: number; readonly wallNowMs?: number }): void => {
     if (opts?.epochSec !== undefined && Number.isFinite(opts.epochSec)) epochSec = opts.epochSec
+    hasLastStep = false
+    prevSimTime = 0
+    prevWorldCursor = 0
     simTime = 0
     worldCursor = 0
     rawDt = 0

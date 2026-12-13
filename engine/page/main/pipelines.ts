@@ -20,6 +20,8 @@ import type { Input } from '../input.ts'
 import { unseen } from '../landing-view.ts'
 import { loading } from '../loading.ts'
 import { LOCAL } from '../local.ts'
+import type { PlaceManifest } from '../runtime/place-manifest.ts'
+import { readPlaceAtmosphereExt } from '../runtime/place-loader.ts'
 import { marcher, type Marcher } from '../march.ts'
 import type { People } from '../people.ts'
 import { qualitySpecFor, QUALITY_SPECS, type BudgetTier, type QualityFeatures, type QualitySpec, type QualityTier } from '../perf-mode.ts'
@@ -156,6 +158,8 @@ export interface PipelinesDeps {
   readonly getLiveWater?: () => Flowing | null
   /** Persistent audio owner carried across GPU device recovery so pending `sound()` never strands or duplicates (#1495). */
   readonly sharedAudio?: SharedAudioOwner
+  /** Optional validated `PlaceManifest` driving coastal bay horizon & marine piers (#1506). */
+  readonly place?: PlaceManifest | null
 }
 
 export interface SharedAudioOwner {
@@ -401,6 +405,8 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
     loading.step('engine')
     return m
   })
+  const atmosphereExt = readPlaceAtmosphereExt(deps.place)
+  const bayHorizon = deps.place ? atmosphereExt.bayHorizon : false
   const farPromise = releasedPromise.then((rel) =>
     farOf(
       device,
@@ -408,6 +414,7 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
       () => marchRef!,
       farAsked ?? (rel?.far ? rel.manifest : LOCAL?.far ? new URL(LOCAL.far, location.href).href : null),
       farAsked === null && rel?.far ? rel.farListing : undefined,
+      { bayHorizon },
     ),
   )
 
@@ -1174,19 +1181,8 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
           carId: 0,
           ambient: false,
         }
-        const sfPiers: readonly (readonly [number, number, number])[] = BAY_ON
-          ? [
-              [37.79553, -122.39344], // Ferry Building
-              [37.79753, -122.39572], // Pier 1.5
-              [37.79829, -122.39641], // Pier 3
-              [37.80580, -122.40180], // Pier 27
-              [37.80670, -122.40480], // Pier 33 / Pier 35
-              [37.80867, -122.40982], // Pier 39
-              [37.80850, -122.41850], // Fisherman's Wharf / Pier 45
-              [37.80890, -122.42120], // Hyde St Pier
-              [37.80680, -122.43750], // Marina Harbor
-              [37.78150, -122.38720], // South Beach Harbor / Pier 40
-            ].map(([lat, lon]) => {
+        const marinePiers: readonly (readonly [number, number, number])[] = BAY_ON
+          ? atmosphereExt.marinePiers.map(([lat, lon]) => {
               const p = place(lat, lon)
               return [p.x, 25, p.z] as const
             })
@@ -1199,7 +1195,7 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
           afoot: () => deps.getPlayHooks()?.me.on === true,
           entered: () => loaderGone && deps.getFirst()?.engaged !== false,
           falls: () => (deps.getLiveWater ? deps.getLiveWater() : ctrl.water)?.landings ?? [],
-          piers: () => sfPiers,
+          piers: () => marinePiers,
           crowd: (at) => {
             const folk = deps.getStreetLife?.()?.people
             if (!folk?.length) return 0

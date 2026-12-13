@@ -200,6 +200,10 @@ export interface FrameLoopDeps {
   readonly device: GPUDevice
   readonly hsm?: AppHsm
   readonly simClock?: SimClock
+  /** When true, an external runtime (`createEngine`) owns rAF scheduling and `simClock.step` (#1506). */
+  readonly externalDriver?: boolean
+  /** Optional callback notifying the external engine driver when a `burst()` starts/ends so rAF ticks pause during bursts. */
+  readonly onBurstState?: (active: boolean) => void
   readonly isLost: () => boolean
   readonly getLostWhy: () => string
   readonly getPortalAlpha: () => boolean
@@ -362,6 +366,10 @@ export interface FrameLoopController {
   markGiEditPending(): void
   markRoads(tries: number): void
   burst(n?: number): Promise<BurstResult>
+  /** Runs the pre-render frame stage (HSM sync, paused/opaqueCover updates, simulation, world streaming). Returns true when ready for `renderPrepared()`. */
+  prepareFrame(now: number, inBurst?: boolean): boolean
+  /** Encodes and submits the WebGPU scene/overlay/post-fx passes prepared by `prepareFrame()`. */
+  renderPrepared(): void
   frame(now: number, inBurst?: boolean): void
   start(): void
   /** Stops rAF, removes visibility listeners, and destroys GPU timestamp/frame-cost buffers (#1495). */
@@ -519,13 +527,15 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
   const watchers = new Set<(gap: number) => void>()
   const hsm = deps.hsm ?? getActiveAppHsm()
   const simClock = deps.simClock ?? getActiveSimClock()
+  const externalDriver = deps.externalDriver === true
+  const onBurstState = deps.onBurstState
   hsm.setShared(Boolean(joined))
   hsm.setExternalMenuPauseCheck(() => Boolean(getSettingsOpen()) || hasMenuMode(controls))
   simClock.setShared(Boolean(joined))
 
   let rafHandle: number | null = null, saying = '', wasMenuPaused = false
   const scheduleFrame = () => {
-    if (rafHandle !== null || isLost() || bursting || hsm.frameSuspended) return
+    if (externalDriver || rafHandle !== null || isLost() || bursting || hsm.frameSuspended) return
     rafHandle = requestAnimationFrame(frame)
   }
   const cancelScheduledFrame = () => {
@@ -804,14 +814,55 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
     }
   }
 
-  const frame = (now: number, inBurst?: boolean) => {
+  // Reusable prepared-frame state passed from `prepareFrame` (`frame` hook) to `renderPrepared` (`render` hook) with zero allocations.
+  const prepared = {
+    valid: false,
+    now: 0,
+    began: 0,
+    gap: 0,
+    dt: 0,
+    podiumActive: false,
+    nowResting: false,
+    worldRate: 1,
+    indoors: false,
+    budget: 16.67,
+    samplingCost: false,
+    resetInProgress: false,
+    telemetry: null as Recorder | null,
+    ph: null as PlayHooks | null,
+    interiorSys: null as InteriorSystem | null,
+    rewind: null as Rewind | null,
+    smokeRef: null as Puffs | null,
+    v: null as unknown as View,
+    to: null as unknown as Offscreen,
+    eyeSpeed: 0,
+    worldEye: [0, 0, 0] as readonly [number, number, number],
+    sceneRenderer: null as unknown as SceneRenderer,
+  }
+
+  const handleFrameError = (err: unknown) => {
+    if (frameRan > 0) lastRawCpuMs = Math.max(0, performance.now() - frameRan)
+    const msg = err instanceof Error ? err.message : String(err)
+    getTelemetry()?.error(err, 'frame')
+    // A note for each new error, ten at most (#330): a fault that throws every frame would add sixty a second, for good.
+    if (msg !== lastFrameError && frameErrorNotes < 10) { frameErrorNotes++; report.notes.push(`frame error: ${msg}`) }
+    lastFrameError = msg
+    if (!frameErrored) {
+      frameErrored = true
+      console.error('frame error:', err)
+      over.notice(`A frame error occurred: ${msg.slice(0, 140)}`, 6000)
+    }
+  }
+
+  const prepareFrame = (now: number, inBurst?: boolean): boolean => {
+    prepared.valid = false
     if (inBurst !== true) rafHandle = null
-    if (loopDestroyed) return
+    if (loopDestroyed) return false
     if (isLost()) hsm.setPauseReason('lost', true)
-    if (isLost() || (hsm.frameSuspended && inBurst !== true)) return
+    if (isLost() || (hsm.frameSuspended && inBurst !== true)) return false
     const podiumActive = getPodiumActive ? getPodiumActive() : initialPodiumActive
     // (While a burst draws, the screen's own frames wait: the burst's frames are all the GPU is given.)
-    if ((bursting || document.hidden) && inBurst !== true) { scheduleFrame(); return }
+    if ((bursting || document.hidden) && inBurst !== true) { scheduleFrame(); return false }
     streamProbe.raf(now)
     try {
       // At rest, a screen frame that comes too soon after the last one drawn is let go by, unseen by the watchers too: what
@@ -819,9 +870,9 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
       const wasResting = getResting()
       const nowResting = restful(now)
       setResting(nowResting)
-      if (nowResting && now - frameClock.last < REST_MS - 2) return
+      if (nowResting && now - frameClock.last < REST_MS - 2) return false
       // Quality mode's lock (features/pacing.ts): a refresh between two locked frames is let go by, as the rest above is.
-      if (!pacing.due(now)) return
+      if (!pacing.due(now)) return false
       paceProbe.frameStart(now)
       streamProbe.frameStart(now, world.stats)
       const began = mark = performance.now()
@@ -841,15 +892,17 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
       hsm.setPauseReason('opaque-map', Boolean(mapSys?.opaque))
       rawPerfScratch.rawCpuMs = lastRawCpuMs
       if (hsm.renderPaused) {
+        if (externalDriver && inBurst !== true) simClock.applyRewindDelta(0, 0, now, true)
         simClock.setPaused(true, now)
         getEars()?.setPaused(true)
         const dtPaused = Math.min(0.1, rawGap / 1000)
         for (const each of watchers) each(rawGap)
         telemetry?.frame(dtPaused, rawGap, now, rawPerfScratch)
         frameClock.last = now
-        return
+        return false
       }
       if (hsm.opaqueCover) {
+        if (externalDriver && inBurst !== true) simClock.applyRewindDelta(0, 0, now, true)
         simClock.setPaused(true, now)
         getEars()?.setPaused(true)
         const dtMap = Math.min(0.1, rawGap / 1000)
@@ -863,7 +916,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
         if (ahead) world.update(eyeFine(ahead))
         carplay.unit?.frame(now, (now - started) / 1000)
         frameClock.last = now
-        return
+        return false
       }
       // A frame the page draws (a refresh the pacer let go by returned above): what a check counts and times (`engine.frames`, `engine.frameAt`).
       drawnFrames++
@@ -874,7 +927,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
       // is stamped (gpu-frame-cost.ts) unless the clock times this frame.
       clockFrame = Boolean(clock && !clock.busy) && !(frameCost?.on && sinceClockFrame < 2)
       sinceClockFrame = clockFrame ? 0 : sinceClockFrame + 1
-      const samplingCost = frameCost?.begin(clockFrame || off.has('frameCost'))
+      const samplingCost = Boolean(frameCost?.begin(clockFrame || off.has('frameCost')))
       const { gap, dt, discontinuity } = stepFrameClock(frameClock, now, nowResting, wasResting)
       if (discontinuity) pacing.resetClock()
       pacing.advance(gap, engineFrame)
@@ -933,16 +986,23 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
         if (!podiumActive && !menuPaused) features.tick()
       }
       const rewind = getRewind()
+      const clockAlreadyStepped = externalDriver && inBurst !== true
       if (rewind) {
         if (rewindPrevClock === null) {
-          simClock.step(dt, now)
+          if (clockAlreadyStepped && rewind.state !== 'live') {
+            simClock.applyRewindDelta(0, dt, now, true)
+          } else if (!clockAlreadyStepped) {
+            simClock.step(dt, now)
+          }
         } else {
-          simClock.applyRewindDelta(rewind.clock - rewindPrevClock, dt, now)
+          // Replace the engine's pre-frame `clock.step()` with the authoritative rewind delta so
+          // frozen/rewinding frames never leak forward `simTime` or `worldCursor` drift (#1506).
+          simClock.applyRewindDelta(rewind.clock - rewindPrevClock, dt, now, clockAlreadyStepped)
         }
         rewindPrevClock = rewind.clock
       } else {
         rewindPrevClock = null
-        simClock.step(dt, now)
+        if (!clockAlreadyStepped) simClock.step(dt, now)
       }
       rainTime += dt * worldRate
       const smokeRef = getSmoke()
@@ -1019,7 +1079,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
         const farNeedsTick = !farModel.ready && pose.y <= spaceY && farModel.stats.coming === 0
         if (!nearReady && !farNeedsTick && now - lastCoveredDraw < 250) {
           recordLastFramePerf(performance.now() - began, false)
-          return
+          return false
         }
         lastCoveredDraw = now
       } else if (cover && !cover.classList.contains('done') && !cover.classList.contains('failed')) {
@@ -1028,7 +1088,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
         // only slow the boxes, uploads and shader compiles it is waiting for.
         if (now - lastCoveredDraw < 250) {
           recordLastFramePerf(performance.now() - began, false)
-          return
+          return false
         }
         lastCoveredDraw = now
       }
@@ -1045,6 +1105,44 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
         sceneRenderer.bumpGiForceFull()
       }
       lap('spoil')
+      prepared.now = now
+      prepared.began = began
+      prepared.gap = gap
+      prepared.dt = dt
+      prepared.podiumActive = podiumActive
+      prepared.nowResting = nowResting
+      prepared.worldRate = worldRate
+      prepared.indoors = indoors
+      prepared.budget = budget
+      prepared.samplingCost = samplingCost
+      prepared.resetInProgress = resetInProgress
+      prepared.telemetry = telemetry
+      prepared.ph = ph
+      prepared.interiorSys = interiorSys
+      prepared.rewind = rewind
+      prepared.smokeRef = smokeRef
+      prepared.v = v
+      prepared.to = to
+      prepared.eyeSpeed = eyeSpeed
+      prepared.worldEye = worldEye
+      prepared.sceneRenderer = sceneRenderer
+      prepared.valid = true
+      return true
+    } catch (err) {
+      handleFrameError(err)
+      return false
+    }
+  }
+
+  const renderPrepared = (): void => {
+    if (!prepared.valid || loopDestroyed) return
+    prepared.valid = false
+    const {
+      now, began, gap, dt, podiumActive, nowResting, worldRate, indoors,
+      budget, samplingCost, resetInProgress, telemetry, ph, interiorSys,
+      rewind, smokeRef, v, to, eyeSpeed, worldEye, sceneRenderer,
+    } = prepared
+    try {
       const encoder = device.createCommandEncoder()
       const timed = clockFrame
       // Round-robin strictly matched (begin, end) timestamp pairs across 4 phases on the 18-slot query set
@@ -1487,17 +1585,13 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
       paceProbe.frameEnd(laps, engineFrame, drawnScale)
       streamProbe.frameEnd(device.queue, engineFrame.eye, sunRoom.drew)
     } catch (err) {
-      if (frameRan > 0) lastRawCpuMs = Math.max(0, performance.now() - frameRan)
-      const msg = err instanceof Error ? err.message : String(err)
-      getTelemetry()?.error(err, 'frame')
-      // A note for each new error, ten at most (#330): a fault that throws every frame would add sixty a second, for good.
-      if (msg !== lastFrameError && frameErrorNotes < 10) { frameErrorNotes++; report.notes.push(`frame error: ${msg}`) }
-      lastFrameError = msg
-      if (!frameErrored) {
-        frameErrored = true
-        console.error('frame error:', err)
-        over.notice(`A frame error occurred: ${msg.slice(0, 140)}`, 6000)
-      }
+      handleFrameError(err)
+    }
+  }
+
+  const frame = (now: number, inBurst?: boolean) => {
+    try {
+      if (prepareFrame(now, inBurst)) renderPrepared()
     } finally {
       if (!isLost() && !bursting && !hsm.frameSuspended) scheduleFrame()
     }
@@ -1517,6 +1611,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
     const turn = new MessageChannel()
     const nextTask = () => new Promise<void>((done) => { turn.port1.onmessage = () => done(); turn.port2.postMessage(0) })
     bursting = true
+    onBurstState?.(true)
     try {
       await device.queue.onSubmittedWorkDone()
       const t0 = performance.now()
@@ -1525,7 +1620,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
       await device.queue.onSubmittedWorkDone()
       const lostNow = isLost()
       return { frames: n, ms: lostNow ? NaN : (performance.now() - t0) / n, cpuMs: cpu / n, lost: lostNow ? getLostWhy() || 'lost' : null }
-    } finally { bursting = false; turn.port1.close() }
+    } finally { bursting = false; onBurstState?.(false); turn.port1.close() }
   }
 
   // The road's paint and rails (#450): lines the march draws over the asphalt (marks.ts), asked for once the place is
@@ -1618,6 +1713,8 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
     markGiEditPending() { giEditPending = true },
     markRoads,
     burst,
+    prepareFrame,
+    renderPrepared,
     frame,
     start,
     destroy() {

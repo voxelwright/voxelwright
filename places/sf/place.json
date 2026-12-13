@@ -105,13 +105,34 @@
       "position": [0, 4.1, 0],
       "yawRad": 0,
       "kind": "player"
+    },
+    {
+      "id": "landing-view",
+      "name": "Ina Coolbrith Park",
+      "position": [-1053.34, 85.98, -1097.74],
+      "yawRad": 2.097982,
+      "kind": "arrival"
+    },
+    {
+      "id": "meet-default",
+      "name": "Nob Hill Meet",
+      "position": [-1085, 42, -1060],
+      "yawRad": 0,
+      "kind": "lobby-meet"
+    },
+    {
+      "id": "delivery-start",
+      "name": "South Van Ness",
+      "position": [-1416, 8, 2364],
+      "yawRad": 0,
+      "kind": "delivery"
     }
   ],
   "intro": {
     "enabled": true,
     "scriptId": "sf-bay-bridge-chase",
     "spawnId": "downtown-default",
-    "startHour": 17.5,
+    "startHour": 6.48,
     "weather": "clear"
   },
   "extensions": {
@@ -119,6 +140,52 @@
       "legacyFrame": "10n4250",
       "legacyOriginCells": [527000, 0, 675000],
       "supportedPackFormats": ["voxel-tiles-v1", "brickmap-v1", "bmd1-delta"]
+    },
+    "arrival": {
+      "atCells": [516466.6, 859.8, 664022.6],
+      "yawRad": 2.097982,
+      "pitchRad": -0.009161,
+      "fov": 25.0493,
+      "rollDeg": -0.1764,
+      "upright": {
+        "yawRad": 2.06996,
+        "pitchRad": 0.10472,
+        "fov": 47
+      },
+      "meetCells": [516150, 664400],
+      "meetYawRad": 0,
+      "fallbackStartCells": [519500, 661150]
+    },
+    "atmosphere": {
+      "bayHorizon": true,
+      "marinePiers": [
+        [37.79553, -122.39344],
+        [37.79753, -122.39572],
+        [37.79829, -122.39641],
+        [37.8058, -122.4018],
+        [37.8067, -122.4048],
+        [37.80867, -122.40982],
+        [37.8085, -122.4185],
+        [37.8089, -122.4212],
+        [37.8068, -122.4375],
+        [37.7815, -122.3872]
+      ]
+    },
+    "routes": {
+      "delivery": {
+        "startM": [51284, 8, 69864],
+        "lookDeg": [0, -8]
+      },
+      "intro": {
+        "haze": 0.28,
+        "clouds": 0.25,
+        "desktopFov": 58,
+        "mobileFov": 80
+      },
+      "racing": {
+        "coursesUri": "races/courses.json",
+        "breakersUri": "races/breakers.json"
+      }
     }
   }
 }

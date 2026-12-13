@@ -33,19 +33,19 @@ import type { Wheels } from '../wheels.ts'
 import type { World } from '../world.ts'
 import type { Core } from './types.ts'
 
+import type { CompatHarness } from './compat-global.ts'
+
 declare global { var VW_LANDING: boolean | undefined }
 
 /**
- * What the recorder reads of the pacing and graphics on `globalThis.engine` (tier2.ts `engine.perf`, tools-api.ts
- * `engine.governor`, graphics-settings.ts `engine.graphics.resolution`): `perf.rate` is a plain getter, read every
- * frame; the other two build an object on each read, so the recorder reads them only when it reports.
+ * Pacing and graphics facts read by the flight recorder from the compatibility facade / runtime services:
+ * `perf.rate` is a plain getter, read every frame; `governor` and `graphics.resolution` build snapshots only on report.
  */
 interface EnginePacingFacts {
   perf?: { readonly rate?: number }
   governor?: GovernorFacts
   graphics?: { readonly resolution?: ResolutionFacts }
 }
-const enginePacing = (): EnginePacingFacts | undefined => (globalThis as unknown as { engine?: EnginePacingFacts }).engine
 
 export interface TelemetryLosses {
   movers: number
@@ -132,6 +132,8 @@ export interface TelemetryDeps {
   getMoverState: () => TelemetryMoverState
   ensureBodyCount: (min: number) => void
   onTelemetryReady?: (recorder: Recorder, feedback: FeedbackUi) => void
+  getPlayHudMode?: () => string | null
+  compat: CompatHarness
 }
 
 export interface TelemetrySystem {
@@ -151,6 +153,7 @@ export function createTelemetrySystem(deps: TelemetryDeps): TelemetrySystem {
     reset, force, sparks, loose, firstStill, isMenuPaused,
   } = deps
 
+  const enginePacing = (): EnginePacingFacts => deps.compat.target as EnginePacingFacts
   let telemetry: Recorder | null = null
   let feedback: FeedbackUi | null = null
   let telemetryPromise: Promise<void> | null = null
@@ -215,7 +218,7 @@ export function createTelemetrySystem(deps: TelemetryDeps): TelemetrySystem {
         rain: march.rain,
         fog: marine.strength,
         graphics: deps.getActiveTier(),
-        hud: (globalThis as unknown as { engine?: { playHud?: { mode: string | null } } }).engine?.playHud?.mode ?? null,
+        hud: deps.getPlayHudMode?.() ?? null,
       }),
       governor: () => enginePacing()?.governor ?? null,
       resolution: () => enginePacing()?.graphics?.resolution ?? null,
@@ -293,14 +296,14 @@ export function createTelemetrySystem(deps: TelemetryDeps): TelemetrySystem {
     ready = Promise.resolve()
   }
 
-  // Living things, on a line of their own: every lane adds to the line above.
-  Object.defineProperties((globalThis as unknown as { engine: object }).engine, Object.getOwnPropertyDescriptors({
+  // Living things, on a line of their own: every lane adds to the compatibility facade.
+  deps.compat.define({
     get social() { return deps.getSocial() },
     get recorder() { return telemetry },
     get feedback() { return feedback },
     get map() { return deps.getMapSys() },
-  }))
-  Object.assign((globalThis as unknown as { engine: object }).engine, {
+  })
+  deps.compat.attach({
     alive,
     stunts: stuntHud,
     car,
@@ -350,14 +353,15 @@ export function createTelemetrySystem(deps: TelemetryDeps): TelemetrySystem {
       else if (e.op === 'reset') void reset()
     },
   })
-  Object.defineProperty((globalThis as unknown as { engine: object }).engine, 'carplay', {
+  deps.compat.defineProp('carplay', {
     get: () => carplay.unit?.state ?? null,
     enumerable: true,
+    configurable: true,
   })
 
   let scenariosApiLoaded: ScenariosApi | null = null
   let scenariosApiPromise: Promise<ScenariosApi> | null = null
-  const loadScenarios = (): Promise<ScenariosApi> => (scenariosApiPromise ??= import('../scenarios.ts').then(({ createScenarios }) => (scenariosApiLoaded = createScenarios((globalThis as unknown as { engine: ScenarioEngine }).engine))))
+  const loadScenarios = (): Promise<ScenariosApi> => (scenariosApiPromise ??= import('../scenarios.ts').then(({ createScenarios }) => (scenariosApiLoaded = createScenarios(deps.compat.target as unknown as ScenarioEngine))))
   const scenariosFacade = {
     get names() { return scenariosApiLoaded?.names ?? [] },
     get specs() { return scenariosApiLoaded?.specs ?? [] },
@@ -365,7 +369,7 @@ export function createTelemetrySystem(deps: TelemetryDeps): TelemetrySystem {
     capture: () => scenariosApiLoaded?.capture() ?? null,
     restore: (state: ScenarioState) => loadScenarios().then((s) => s.restore(state)),
   }
-  Object.assign((globalThis as unknown as { engine: object }).engine, { scenarios: scenariosFacade })
+  deps.compat.attach({ scenarios: scenariosFacade })
 
   if (scenarioAsked) {
     const scenarioSeed = Number(query.get('seed') ?? '1') || 1

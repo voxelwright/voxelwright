@@ -44,6 +44,8 @@ import type { Street } from '../street.ts'
 import type { CarEntryTarget } from '../car-entry.ts'
 import type { Born } from '../told.ts'
 import { SIDE, type World } from '../world.ts'
+import type { PlaceManifest } from '../runtime/place-manifest.ts'
+import type { CompatHarness } from './compat-global.ts'
 import type { FaceAnswer } from './smoother.ts'
 import { FINE, M, POLISHED_BIT, type Core, type Signboards } from './types.ts'
 
@@ -160,6 +162,8 @@ export interface StreetKeptDeps {
   readonly mover: { postMessage(ask: Ask): void }
   readonly onEnterStreet?: (target: CarEntryTarget) => boolean
   readonly suppressEnter?: () => boolean
+  readonly place?: PlaceManifest | null
+  readonly compat?: CompatHarness
 }
 
 export interface StreetKeptController {
@@ -441,6 +445,7 @@ export function createStreetAndKept(deps: StreetKeptDeps): StreetKeptController 
       const junctionsFile = streetCfg.junctions
       const life = streetOf({
         life: new URL(streetCfg.life, location.href), cars: new URL(streetCfg.cars, location.href), land: core,
+        place: deps.place ?? undefined,
         noParking: (x, z) => (garagesWanted && isBeforeGarageDoor(x / M, z / M)) || (storesWanted && onForecourt(x / M, z / M)),
         fine: (x, z) => !STREAM || holds(deps.getInner(), x - 40, z - 40, x + 40, z + 40, 1), hour: () => deps.getHour() ?? 11, rain: () => march.rain, lights: () => march.lights, clock: () => folkClock.now(), shocks, taken: takenOff, injured: (seed) => shotFolkSeeds.has(seed) || limp.has(seed), cuts, bodies: () => inTheWay(), settled: () => neighborhood?.settled() ?? EMPTY_PEOPLE, feet: () => me.feet?.at ?? null, pieces: falling, alive, vehicleRagdolls: localRagdolls, hud: over, input: controls,
         pushOutProps: (x, y, z, radius, out) => neighborhood?.pushOutFoot(x, y, z, radius, out) ?? null,
@@ -585,10 +590,9 @@ export function createStreetAndKept(deps: StreetKeptDeps): StreetKeptController 
   const boardsPromise: Promise<Signboards | null> = boardsWanted
     ? (boardsEdit ? loadSignboards() : behind('boards', (arrivalAsked ? afterDissolve : afterNearPaint).then(loadSignboards)))
     : Promise.resolve(null)
-  const engineObj = (globalThis as unknown as { engine?: object }).engine
-  if (engineObj) {
-    Object.defineProperty(engineObj, 'boards', { get: () => signboards, configurable: true, enumerable: true })
-    Object.assign(engineObj, { first })
+  if (deps.compat) {
+    deps.compat.defineProp('boards', { get: () => signboards, configurable: true, enumerable: true })
+    deps.compat.attach({ first })
   }
   // `loading.done()` already fired immediately on `nearPicture` before Tier 2 loaded; notify an embedding host with
   // the full board/sign manifest once `boardsPromise` settles, and start board planes + kept-car spawn.
@@ -618,7 +622,7 @@ export function createStreetAndKept(deps: StreetKeptDeps): StreetKeptController 
     const middle = (xs: number[]) => [...xs].sort((x, y) => x - y)[xs.length >> 1]
     return { world: middle(alone), withSigns: middle(both), size: [canvas.width, canvas.height] }
   }
-  if (engineObj) Object.assign(engineObj, { signPasses })
+  deps.compat?.attach({ signPasses })
 
   return {
     get streetLife() { return streetLife },

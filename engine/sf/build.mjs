@@ -652,9 +652,19 @@ if (wheelPacks.length) {
   realm.wheels = [...seenWheels.values()].sort((a, b) => a.id.localeCompare(b.id)).map((w) => w.id)
   console.log(`  wheels library: ${realm.wheels.length} WHL1 packs (${realm.wheels.join(', ')})`)
 }
-// The engine's page with the realm's record in it (as the release made it), and its script beside it.
+// The engine's page with the PlaceManifest (`places/sf/place.json`) and realm record inlined, and its script beside it.
+const placeManifestPath = join(dirname(root), 'places', 'sf', 'place.json')
+let placeManifestTag = ''
+if (existsSync(placeManifestPath)) {
+  const placeManifestRaw = JSON.parse(readFileSync(placeManifestPath, 'utf8'))
+  const { parsePlaceManifest } = await import('../page/runtime/place-manifest.ts')
+  const validatedPlace = parsePlaceManifest(placeManifestRaw)
+  const serializedPlace = JSON.stringify(validatedPlace)
+  put('sf/place.json', `${JSON.stringify(validatedPlace, null, 2)}\n`)
+  placeManifestTag = `<script type="application/json" id="place-manifest">${serializedPlace.replace(/</g, '\\u003c')}</script>\n`
+}
 if (!page.includes('<body>\n<canvas></canvas>\n')) fail('page/index.html no longer opens its body with its canvas: change where the loader goes')
-put('sf/index.html', page.replace('<title>Village engine</title>', `<title>${realm.name}</title><link rel="icon" href="data:,"><link rel="modulepreload" href="${mainScriptHref}"><!--vw-preloads-->${preloads}<!--/vw-preloads-->`).replace('<body>\n<canvas></canvas>\n', () => `<body${eggOverlay ? ' data-egg-media' : ''}>\n<canvas></canvas>\n${loader}\n`).replace('<script type="module" src="/page/main.ts">', `<script type="application/json" id="realm">${JSON.stringify(realm).replace(/</g, '\\u003c')}</script>\n<script type="module" src="${mainScriptHref}">`))
+put('sf/index.html', page.replace('<title>Village engine</title>', `<title>${realm.name}</title><link rel="icon" href="data:,"><link rel="modulepreload" href="${mainScriptHref}"><!--vw-preloads-->${preloads}<!--/vw-preloads-->`).replace('<body>\n<canvas></canvas>\n', () => `<body${eggOverlay ? ' data-egg-media' : ''}>\n<canvas></canvas>\n${loader}\n`).replace('<script type="module" src="/page/main.ts">', `${placeManifestTag}<script type="application/json" id="realm">${JSON.stringify(realm).replace(/</g, '\\u003c')}</script>\n<script type="module" src="${mainScriptHref}">`))
 
 // Only the private build installs media and gives its clips lockers.
 const MEMES = eggOverlay ? memes() : []

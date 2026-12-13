@@ -32,6 +32,7 @@ import type { Tracks } from '../tracks.ts'
 import type { Wheels } from '../wheels.ts'
 import type { StudioLightPresetId } from '../workbench-lights.ts'
 import type { World } from '../world.ts'
+import type { CompatHarness } from './compat-global.ts'
 import { FINE, M, type Core } from './types.ts'
 
 export interface StudioBootDeps {
@@ -103,6 +104,9 @@ export interface StudioBootDeps {
   readonly probePixels: (uvs: readonly (readonly [number, number])[]) => Promise<ShaderProbeBreakdown[]>
   readonly smoothen: (kinds: Uint16Array, size: readonly [number, number, number], born: Born, timeoutMs?: number, surface?: Uint32Array, onDrop?: () => void) => void
   readonly loadHeroRenderer: () => Promise<HeroRenderer>
+  readonly setWeather?: (weather: string) => void
+  readonly compat: CompatHarness
+  readonly onStudioBooted?: (studio: { registerExtension(ext: StudioExtension): () => void } | null) => void
 }
 
 const nextTwoFrames = (): Promise<void> =>
@@ -198,8 +202,7 @@ export function bootWorkbenchAndStudio(deps: StudioBootDeps): void {
       setFog: (v) => { marine.strength = Math.max(0, Math.min(1, v)); march.invalidateEnvProbe() },
       getFog: () => marine.strength,
       setWeather: (w) => {
-        const sky = (globalThis as unknown as { engine: { realmControls?: { sky?: { set?(s: string): void } } } }).engine?.realmControls?.sky
-        sky?.set?.(w)
+        deps.setWeather?.(w)
       },
       setFov: (v) => { deps.setFov(Math.max(20, Math.min(120, v))) },
       getFov: deps.getFov,
@@ -259,7 +262,7 @@ export function bootWorkbenchAndStudio(deps: StudioBootDeps): void {
       send: (ask) => { if (!far) mover.postMessage(ask) },
       wake: () => { deps.setBodies(Math.max(deps.getBodies(), 1)) },
     }))
-    Object.assign((globalThis as unknown as { engine: object }).engine, { workbench })
+    deps.compat.attach({ workbench })
 
     // A person at the podium orbits with the mouse; headless capture sessions keep the plain pose.
     if (podiumHost) podiumHost.attachCamera(canvas, workbench, controls, pose, deps.getFov, deps.setFov, (frame) => { watchers.add(frame) })
@@ -362,7 +365,7 @@ export function bootWorkbenchAndStudio(deps: StudioBootDeps): void {
         deps.resetTaa()
         return true
       }
-      Object.assign((globalThis as unknown as { engine: object }).engine, {
+      deps.compat.attach({
         oracle: ensureOracle,
         // The mesh car's lamp state (dev: a check or a person sets it); nothing is made until a pack is shown.
         huskLamps: async (head: number, brake: number) => { if (husk) (await husk).setLamps(head, brake) },
@@ -428,8 +431,15 @@ export function bootWorkbenchAndStudio(deps: StudioBootDeps): void {
   if (studioWanted) {
     const studioEntry = ['../studio', 'index.ts'].join('/')
     void wbReady.then(() => import(studioEntry)).then((m: { bootStudio: (o: { engine: unknown; canvas: HTMLCanvasElement }) => Promise<unknown> }) =>
-      m.bootStudio({ engine: (globalThis as unknown as { engine: unknown }).engine, canvas }),
-    ).then(() => { for (const ext of studioWaiting.splice(0)) registerStudio(ext) })
+      m.bootStudio({ engine: deps.compat.target, canvas }),
+    ).then((studioInst) => {
+      const reg = (studioInst ?? (deps.compat.target.studio as { registerExtension?(ext: StudioExtension): () => void } | undefined)) as
+        | { registerExtension?(ext: StudioExtension): () => void }
+        | null
+        | undefined
+      deps.onStudioBooted?.(reg && typeof reg.registerExtension === 'function' ? (reg as { registerExtension(ext: StudioExtension): () => void }) : null)
+      for (const ext of studioWaiting.splice(0)) registerStudio(ext)
+    })
       .catch((e: unknown) => console.warn(`studio: ${e instanceof Error ? e.message : String(e)}`))
   }
 }

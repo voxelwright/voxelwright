@@ -2,6 +2,11 @@
 // garages, Auto Stores, DoorSmash delivery, police wanted system, and intro chase extracted from `engine/page/main.ts`.
 import type { PlayerHealth } from '../player-health.ts'
 import { getActiveSimClock } from '../runtime/sim-clock.ts'
+import type { PlaceManifest } from '../runtime/place-manifest.ts'
+import { placeHasLoop } from '../runtime/place-loader.ts'
+import { hasSupportedIntroScript } from './boot.ts'
+import type { CompatHarness } from './compat-global.ts'
+import type { IntroServiceHandle } from './services.ts'
 import { behind } from './behind-loader.ts'
 import { actions } from '../actions.ts'
 import { ON as BAY_ON, STREAM, ground, holds, nameRoad, underfoot, unpin } from '../bay.ts'
@@ -154,6 +159,9 @@ export interface PlayFeaturesDeps {
   readonly nearPicture: Promise<void>
   /** Live World getter so walk-in `commitCells`/`laidStill`/`retire` stay bound after `device.lost` recovery (#1495). */
   readonly getWorld?: () => World
+  readonly place?: PlaceManifest | null
+  readonly compat?: CompatHarness
+  readonly onIntroReady?: (intro: IntroServiceHandle | null) => void
 }
 
 export interface PlayFeaturesController {
@@ -250,6 +258,15 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
     if (STREAM) await Promise.all([underfoot(inner, gx, gz), nearMain(inner, gx, gz)])
   }
 
+  const placeManifest = deps.place ?? null
+  const garagesAllowed = garagesWanted && (deliveryAsked || introAsked || placeHasLoop(placeManifest, 'garages'))
+  const policeAllowed =
+    !far && BAY_ON && lively && query.get('police') !== '0' &&
+    (!placeManifest || (placeManifest.activityProfile.policePresence > 0 && placeHasLoop(placeManifest, 'police-pursuit')))
+  const storesAllowed =
+    !far && BAY_ON && !stageWorkbench && query.get('stores') !== '0' &&
+    placeHasLoop(placeManifest, 'auto-stores')
+
   const ensurePlayFeatures = (): Promise<void> => (playFeaturesPromise ??= Promise.all([
     import('../social.ts'),
     import('../phone.ts'),
@@ -259,10 +276,10 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
     import('../features/delivery.ts'),
     import('../north-beach-course.ts'),
     import('../delivery.ts'),
-    garagesWanted ? import('../garages.ts') : Promise.resolve(null),
-    garagesWanted && !far ? import('../features/garages.ts') : Promise.resolve(null),
-    !far && BAY_ON && lively && query.get('police') !== '0' ? import('../features/police.ts') : Promise.resolve(null),
-    !far && BAY_ON && !stageWorkbench && query.get('stores') !== '0' ? import('../features/auto-stores.ts') : Promise.resolve(null),
+    garagesAllowed ? import('../garages.ts') : Promise.resolve(null),
+    garagesAllowed && !far ? import('../features/garages.ts') : Promise.resolve(null),
+    policeAllowed ? import('../features/police.ts') : Promise.resolve(null),
+    storesAllowed ? import('../features/auto-stores.ts') : Promise.resolve(null),
   ]).then(([{ createSocial }, { createPhone }, { createInteriorSystem }, { createWalkInManager }, { createGarageApp }, { deliveryFeature }, { PIZZA, START, pickupSettled }, { rawShopToMeta }, garagesMod, garagesFeatMod, policeFeatMod, storesMod]) => {
     if (garagesMod) {
       beforeDoorFn = garagesMod.beforeDoor
@@ -753,7 +770,7 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
     }
   }).catch((e: unknown) => { playFeaturesPromise = null; console.warn('play features init failed:', e) }))
 
-  Object.defineProperties((globalThis as unknown as { engine: object }).engine, Object.getOwnPropertyDescriptors({
+  deps.compat?.define({
     get phone() { return phoneOs },
     ensurePlayFeatures,
     get delivery() { return delivery?.ctrl ?? null },
@@ -763,7 +780,7 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
     get autoStores() { return storesFeat },
     get police() { return policeFeat },
     carSummon,
-  }))
+  })
 
   let ready: Promise<void>
   if (!LOCAL || deliveryAsked || introAsked) {
@@ -896,10 +913,11 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
       deliver: car => garagesFeat?.deliver(car),
       notice: (text, ms) => over.notice(text, ms),
     })
-    Object.assign((globalThis as unknown as { engine: object }).engine, { intro })
+    deps.onIntroReady?.(intro)
+    deps.compat?.attach({ intro })
   }
   // Once the place round the start is drawn and the loader is told so (`loading.done`): not under the loader.
-  if (garagesWanted && !far && introAsked) void nearPicture.then(() => { void startIntro() })
+  if (garagesAllowed && !far && introAsked && hasSupportedIntroScript(placeManifest)) void nearPicture.then(() => { void startIntro() })
   if (!far) {
     const onSoloPhoneKey = (e: KeyboardEvent) => {
       if (deps.getResetInProgress()) return true

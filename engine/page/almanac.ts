@@ -6,6 +6,7 @@
 // which is a third of the disc the sky draws. Directions are the world's: x east, y up, z south (bay.ts `utm`, whose
 // grid at San Francisco is a third of a degree off true north: not corrected).
 import type { Weather } from './weather.ts'
+import { classifyMetarWeather, isFreshMetarObservation, type MetarObservation } from './runtime/place-loader.ts'
 
 export type Vec3 = readonly [number, number, number]
 
@@ -62,26 +63,20 @@ export function heavens(ms: number, at: { lat: number; lon: number } = SF): Heav
   return { sun: seen(d, at, s, false), moon: seen(d, at, m, true), lit: (1 + Math.cos(phase)) / 2, waxing: angle < 0 }
 }
 
-/** What the clocks in San Francisco say at an instant, as an hour of the day (0 to 24, minutes as its fraction). */
-export function sfHour(ms: number): number {
-  const parts = new Intl.DateTimeFormat('en-US', { timeZone: SF.zone, hourCycle: 'h23', hour: '2-digit', minute: '2-digit', second: '2-digit' }).formatToParts(new Date(ms))
+/** What the clocks in an IANA timezone say at an instant, as an hour of the day (0 to 24, minutes as its fraction). */
+export function localHour(ms: number, timeZone: string): number {
+  const parts = new Intl.DateTimeFormat('en-US', { timeZone, hourCycle: 'h23', hour: '2-digit', minute: '2-digit', second: '2-digit' }).formatToParts(new Date(ms))
   const n = (type: string) => Number(parts.find((p) => p.type === type)?.value ?? 0)
   return (n('hour') % 24) + n('minute') / 60 + n('second') / 3600
 }
 
-/** What the weather station saw (the Worker's /weather, from the National Weather Service's latest observation). */
-export interface Observed {
-  /** When it was seen (ISO 8601). */
-  time?: string
-  /** What fell or hung in the air, as the report codes it: `-RA`, `DZ`, `TSRA`, `FG`, `BR`... */
-  present?: string[]
-  /** The cloud layers' amounts, lowest first: `FEW`, `SCT`, `BKN`, `OVC`, `VV` (sky hidden), `CLR`, `SKC`. */
-  clouds?: string[]
-  /** The lowest broken or overcast layer's base (or the hidden sky's), m: null when there is none. */
-  ceiling?: number | null
-  /** How far one sees, m (null when not measured). */
-  visibility?: number | null
+/** What the clocks in San Francisco say at an instant, as an hour of the day (0 to 24, minutes as its fraction). */
+export function sfHour(ms: number): number {
+  return localHour(ms, SF.zone)
 }
+
+/** What the weather station saw (the Worker's /weather, from the National Weather Service's latest observation). */
+export type Observed = MetarObservation
 
 /**
  * The weather the city's sky can show, from what the station saw. Rain is any drizzle, rain, shower or storm; fog is
@@ -91,13 +86,8 @@ export interface Observed {
  * it comes from.
  */
 export function weatherOf(seen: Observed): Weather {
-  // (What is only near the station, `VCSH`, `VCTS`, `VCFG`, is not over the city.)
-  const present = (seen.present ?? []).filter((p) => !p.startsWith('VC')).join(' '), clouds = seen.clouds ?? [], see = seen.visibility ?? Infinity
-  if (/DZ|RA|SH|TS|UP/.test(present)) return 'rain'
-  if (/FG/.test(present) || see < 1600 || (seen.ceiling ?? Infinity) < 300) return 'fog'
-  if (/SN|SG|PL|GR|GS/.test(present) || clouds.some((c) => c === 'BKN' || c === 'OVC' || c === 'VV')) return 'overcast'
-  return 'clear'
+  return classifyMetarWeather(seen)
 }
 
 /** Whether an observation is recent enough to stand for now: an hourly report, or one a little late. */
-export const fresh = (seen: Observed, ms: number) => !!seen.time && ms - Date.parse(seen.time) < 3 * 3600_000
+export const fresh = (seen: Observed, ms: number) => isFreshMetarObservation(seen, ms)

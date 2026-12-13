@@ -115,6 +115,8 @@ export interface LivingWiringDeps {
   readonly onExitThing?: (thing: Thing) => boolean
   /** Suppresses the enter-vehicle prompt while an entry sequence is already underway (#1279). */
   readonly suppressEnter?: () => boolean
+  /** Live intro state reader used to silence stunt popups during the opening chase. */
+  readonly getIntro?: () => { readonly state?: string; readonly scene?: string | null } | null
 }
 
 export interface LivingWiringController {
@@ -352,7 +354,7 @@ export function createLivingWiring(deps: LivingWiringDeps): LivingWiringControll
     hud: over,
     sound: () => getEars()?.voice ?? null,
     quiet: () => {
-      const intro = (globalThis as unknown as { engine?: { intro?: { state?: string; scene?: string } } }).engine?.intro, s = intro?.state
+      const intro = deps.getIntro?.(), s = intro?.state
       return !introPlant('stunts') && (s === 'pursuit' || s === 'chase' || intro?.scene === 'garage')
     },
   })

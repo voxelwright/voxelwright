@@ -785,6 +785,7 @@
     "engine/page/runtime/app-hsm.ts": "lines:^export (type|interface|function) ",
     "engine/page/runtime/sim-clock.ts": "lines:^export (type|interface|function) ",
     "engine/page/runtime/place-manifest.ts": "lines:^export (const|type|interface|class|function) ",
+    "engine/page/runtime/place-loader.ts": "lines:^export (type|interface|function) ",
     "engine/page/runtime/create-engine.ts": "lines:^export (type|interface|function) ",
     "engine/page/runtime/index.ts": "lines:^export ",
     "engine/page/key-gate.ts": "lines:^export (interface|function) ",
@@ -820,7 +821,9 @@
     "engine/core/src/road.rs": "lines:FINISH_WORK|FINISH_REFS|charge[(]|out\\[START\\] =|field_detail|const DETAIL:|x0 [+] 240",
     "engine/page/marks.ts": "file",
     "engine/page/march-trace.ts": "lines:glassClassWgsl|glassStock|windowGlass|displayPane|DISPLAY_PANE|^return [(]kind & 15u[)] == 11u|retention|refinedRoad|sameSash|let gap =|hit2.t <= lastLeave|v1\\.x < select\\(6000|let (distEnd|hitEnd) = select\\(|SASH_GAP_WGSL|sashGap|let step = abs|step[.]x == 1|hit2.level == pane1Level|let prior = vec3i",
-    "engine/page/main.ts": "lines:^async function main\\(\\)|bootTier2",
+    "engine/page/main.ts": "lines:^async function main\\(\\)|bootTier2|createEngine|loadPlaceManifest",
+    "engine/page/main/services.ts": "lines:^export (interface|type|function) ",
+    "engine/page/main/compat-global.ts": "lines:^export (interface|function) ",
     "engine/page/main/tier2.ts": "lines:^export async function bootTier2\\(|personShadow[.](setRecoreState|shadowCoreReverted|shadowAge)|^loadHeroRenderer: pipelines[.]loadHeroRenderer",
     "engine/page/main/recovery.ts": "file",
     "engine/sf/map.mjs": "lines:^export const POLICE_STATIONS|^\\['[A-Za-z ]+ Station', |'police', false",
@@ -937,7 +940,7 @@
     "engine/page/main/boot.ts": "lines:openPageCore"
   },
   "guide/engine.md": {
-    "engine/page/main.ts": "lines:^const off = new Set",
+    "engine/page/main.ts": "lines:off: new Set",
     "engine/page/main/boot.ts": "lines:^world\\.update\\(|openPageCore",
     "engine/page/main/camera.ts": "lines:^world\\.update\\(",
     "engine/page/main/frame-loop.ts": "lines:^const frame = |^world\\.update\\(|^if \\(paused \\|\\||^if \\(mapSys\\?\\.opaque\\)|^if \\(!off\\.has\\('|off\\.has\\('spoil'\\)|glowRcasSharp",
