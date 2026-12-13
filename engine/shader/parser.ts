@@ -250,8 +250,8 @@ export function parse(tokens: readonly Token[]): ParseResult {
       advance()
       const inner = parseExpr()
       if (!inner) return null
-      expect('rparen', `')' to close parenthesized expression`)
-      return inner
+      const close = expect('rparen', `')' to close parenthesized expression`)
+      return close ? { ...inner, span: spanOf(t.span.start, close.span.end) } : inner
     }
     error(
       'E105',

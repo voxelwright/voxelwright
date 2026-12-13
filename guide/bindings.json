@@ -1569,7 +1569,9 @@
     "engine/shader/types.ts": "lines:^export const SHADER_TYPES|^export interface (ShaderIr|ShaderGraph|StructLayout)",
     "engine/shader/check.ts": "lines:^const BUILTIN_NAMES|^export function (computeStructLayout|checkShader|toGraph)",
     "engine/shader/emit-wgsl.ts": "lines:^export function (emitWgsl|emitComputeHarness|packParams|packInputs|unpackOutputs)",
-    "engine/shader/index.ts": "lines:^export function (compileShader|formatDiagnostic)",
+    "engine/shader/compile.ts": "lines:^export function compileShader",
+    "engine/shader/edit.ts": "lines:^export |readonly kind:|^  (apply|undo)[(]",
+    "engine/shader/index.ts": "lines:^export function formatDiagnostic",
     "engine/shader/examples/index.ts": "lines:^export const EXAMPLE_FILES|^export function loadExampleShader",
     "engine/shader/examples/regressions.ts": "lines:^export const NEGATIVE_CASES"
   },
@@ -1579,7 +1581,9 @@
     "engine/shader/types.ts": "lines:^export const SHADER_TYPES|^export interface (ShaderIr|ShaderGraph)",
     "engine/shader/check.ts": "lines:^const BUILTIN_NAMES|^export function (computeStructLayout|checkShader|toGraph)",
     "engine/shader/emit-wgsl.ts": "lines:^export function (emitWgsl|emitComputeHarness|packParams|packInputs|unpackOutputs)",
-    "engine/shader/index.ts": "lines:^export function (compileShader|formatDiagnostic)"
+    "engine/shader/compile.ts": "lines:^export function compileShader",
+    "engine/shader/edit.ts": "lines:^export |readonly kind:|^  (apply|undo)[(]",
+    "engine/shader/index.ts": "lines:^export function formatDiagnostic"
   },
   "release/v1-vision.md": {
     "release/rubric.json": [

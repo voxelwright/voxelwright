@@ -1,42 +1,13 @@
 // Public entrypoint for Voxelwright's bespoke shader language compiler (#1527).
 
-import { checkShader, computeStructLayout, toGraph } from './check.ts'
+import { computeStructLayout, toGraph } from './check.ts'
 import { emitComputeHarness, emitWgsl, formatWgslFloat, packInputs, packParams, unpackOutputs } from './emit-wgsl.ts'
-import { tokenize } from './lexer.ts'
-import { parse } from './parser.ts'
-import type { CompileResult, Diagnostic } from './types.ts'
+import type { Diagnostic } from './types.ts'
 
 export * from './types.ts'
+export { compileShader } from './compile.ts'
+export * from './edit.ts'
 export { computeStructLayout, toGraph, emitWgsl, emitComputeHarness, formatWgslFloat, packParams, packInputs, unpackOutputs }
-
-/** Compiles shader language source into a typed IR, dataflow graph, and deterministic WGSL. */
-export function compileShader(source: string): CompileResult {
-  const lexed = tokenize(source)
-  if (lexed.diagnostics.some((d) => d.severity === 'error')) {
-    return { ok: false, ir: null, wgsl: null, graph: null, diagnostics: lexed.diagnostics }
-  }
-
-  const parsed = parse(lexed.tokens)
-  const parseDiags = [...lexed.diagnostics, ...parsed.diagnostics]
-  if (!parsed.ast || parseDiags.some((d) => d.severity === 'error')) {
-    return { ok: false, ir: null, wgsl: null, graph: null, diagnostics: parseDiags }
-  }
-
-  const checked = checkShader(parsed.ast)
-  const allDiags = [...parseDiags, ...checked.diagnostics]
-  if (!checked.ir || !checked.graph || allDiags.some((d) => d.severity === 'error')) {
-    return { ok: false, ir: null, wgsl: null, graph: null, diagnostics: allDiags }
-  }
-
-  const wgsl = emitWgsl(checked.ir)
-  return {
-    ok: true,
-    ir: checked.ir,
-    wgsl,
-    graph: checked.graph,
-    diagnostics: allDiags,
-  }
-}
 
 /** Formats a diagnostic with file-like line:col location, source line, caret underline, and optional hint. */
 export function formatDiagnostic(source: string, diag: Diagnostic, label = '<shader>'): string {

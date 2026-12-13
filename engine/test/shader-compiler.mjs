@@ -7,6 +7,7 @@ import {
   compileShader,
   emitComputeHarness,
   formatDiagnostic,
+  openShaderEditor,
   packInputs,
   packParams,
   unpackOutputs,
@@ -264,3 +265,156 @@ for (const c of NEGATIVE_CASES) {
     assert.ok(formatted.includes('^'), 'formatted diagnostic must underline offending span')
   })
 }
+
+const demo = 'shader demo { input surface { value: unit mask: unit } output { value: unit } layer bright when (mask > 0.5) { value = 1.0 } }'
+
+function valueEdges(source) {
+  const result = compileShader(source)
+  assert.equal(result.ok, true, JSON.stringify(result.diagnostics))
+  return result.graph.edges.filter(e => e.channel === 'value').map(e => [e.from, e.to])
+}
+
+test('a masked constant write keeps the incoming value on the false path', () => {
+  assert.deepEqual(valueEdges(demo), [['in:value', 'layer:bright'], ['layer:bright', 'out:value']])
+})
+
+test('nested guards inherit the latest producer, including a previous total overwrite', () => {
+  const nested = demo.replace('when (mask > 0.5) { value = 1.0 }',
+    '{ when mask > 0.5 { when mask < 0.9 { value = 1.0 } } }')
+  assert.deepEqual(valueEdges(nested), [['in:value', 'layer:bright'], ['layer:bright', 'out:value']])
+  for (const guard of ['', 'when mask > 0.2']) {
+    const source = nested.replace('layer bright', `layer base ${guard} { value = 0.1 } layer bright`)
+    assert.deepEqual(valueEdges(source), [
+      ...(guard ? [['in:value', 'layer:base']] : []),
+      ['layer:base', 'layer:bright'], ['layer:bright', 'out:value'],
+    ])
+  }
+})
+
+test('a total overwrite cuts the incoming value, even with later local reads or masked writes', () => {
+  for (const body of ['value = 1.0', 'value = 1.0 when mask > 0.5 { value = invert(value) }',
+    'when mask > 0.5 { value = 0.0 } value = 1.0']) {
+    assert.deepEqual(valueEdges(demo.replace('when (mask > 0.5) { value = 1.0 }', `{ ${body} }`)),
+      [['layer:bright', 'out:value']])
+  }
+  assert.deepEqual(valueEdges(demo.replace('1.0', 'invert(value)')),
+    [['in:value', 'layer:bright'], ['layer:bright', 'out:value']])
+})
+
+test('expression spans cover both parentheses in a compound replacement', () => {
+  const source = demo.replace('1.0', '(value) * (mask)')
+  const { start, end } = compileShader(source).ir.layers[0].body[0].value.span
+  assert.equal(source.slice(start.offset, end.offset), '(value) * (mask)')
+})
+
+const bright = { kind: 'layer', name: 'bright' }
+const value = { kind: 'expression', layer: 'bright', name: 'value' }
+const guard = { kind: 'guard', layer: 'bright' }
+const gain = { kind: 'param', name: 'gain' }
+const editable = demo.replace('output', 'param { gain: unit in 0.1..0.9 = 0.5 } output')
+  .replace('1.0', '(value) * (gain) /* keep */')
+
+function apply(editor, target, replacement) {
+  const result = editor.apply({ base: editor.current, target, replacement })
+  assert.equal(result.ok, true, JSON.stringify(result.diagnostics))
+  assert.equal(editor.current, result.revision)
+  const { source, ...views } = editor.current
+  assert.deepEqual(views, compileShader(source))
+  return editor.current
+}
+
+function rejected(editor, operation, code) {
+  const before = editor.current
+  const result = operation()
+  assert.equal(result.ok, false)
+  assert.equal(result.diagnostics[0].code, code)
+  assert.equal(editor.current, before)
+  return result.diagnostics[0]
+}
+
+test('one nested expression changes only its bytes, including with CRLF and Unicode comments', () => {
+  const source = '// 🎨 albedo * flop_color\r\n' + loadExampleShader('bodyCoat').replaceAll('\n', '\r\n')
+  const editor = openShaderEditor(source, [{ kind: 'layer', name: 'paint_tint' }])
+  const base = editor.current
+  const next = apply(editor, { kind: 'expression', layer: 'view_flop', name: 'grazing_color' }, 'flop_color')
+  assert.equal(next.source, source.replace('= albedo * flop_color', '= flop_color'))
+  assert.notEqual(next.wgsl, base.wgsl)
+  assert.equal(editor.undo(next).revision, base)
+  assert.equal(editor.current.source, source)
+})
+
+test('parameter, guard, assignment and whole layer share a revision and reject stale edits and undo', () => {
+  const editor = openShaderEditor(editable)
+  const initial = editor.current
+  const tuned = apply(editor, gain, '0.625')
+  assert.equal(tuned.graph.nodes.find(n => n.id === 'param:gain').defaultValue.value, 0.625)
+  rejected(editor, () => editor.apply({ base: initial, target: value, replacement: '0.2' }), 'E300')
+  rejected(editor, () => editor.undo(initial), 'E300')
+  const masked = apply(editor, guard, '(mask > 0.7)')
+  const changed = apply(editor, value, 'gain')
+  assert.ok(changed.source.endsWith('when (mask > 0.7) { value = gain /* keep */ } }'))
+  const total = apply(editor, bright, 'layer bright { value = 0.2 /* keep */ }')
+  assert.deepEqual(valueEdges(total.source), [['layer:bright', 'out:value']])
+  for (const prev of [changed, masked, tuned, initial]) assert.equal(editor.undo(editor.current).revision, prev)
+  rejected(editor, () => editor.undo(initial), 'E306')
+  const fork = apply(editor, gain, '0.625')
+  assert.notEqual(fork, tuned)
+  rejected(editor, () => editor.apply({ base: tuned, target: gain, replacement: '0.3' }), 'E300')
+})
+
+test('bad defaults and invalid expressions report original spans without consuming undo', () => {
+  const editor = openShaderEditor(editable)
+  const initial = editor.current
+  const base = apply(editor, gain, '0.8')
+  const attempt = (target, replacement) => () => editor.apply({ base, target, replacement })
+  const bad = rejected(editor, attempt(value, 'true\n && false'), 'E227')
+  assert.equal(base.source.slice(bad.span.start.offset, bad.span.end.offset), '(value) * (gain)')
+  assert.deepEqual(rejected(editor, attempt(gain, '0.95'), 'E207').span, base.ir.params[0].defaultExpr.span)
+  rejected(editor, attempt(guard, 'gain'), 'E217')
+  rejected(editor, attempt({ ...value, name: 'gone' }, '0.0'), 'E301')
+  assert.equal(editor.undo(base).revision, initial)
+})
+
+test('diagnostics after a multiline replacement point back at the original use', () => {
+  const source = demo.replace('value = 1.0', 'let x = 0.5\n  value = x')
+  const editor = openShaderEditor(source)
+  const bad = rejected(editor, () => editor.apply({
+    base: editor.current, target: { ...value, name: 'x' }, replacement: '(true\n && false)',
+  }), 'E227')
+  assert.deepEqual(bad.span, editor.current.ir.layers[0].body[1].value.span)
+})
+
+test('duplicate names in separate branches are ambiguous and cannot be locked or patched', () => {
+  const source = demo.replace('value = 1.0', 'when true { let a = 0.0 value = a } when false { let a = 1.0 value = a }')
+  const editor = openShaderEditor(source)
+  for (const target of [value, { ...value, name: 'a' }]) {
+    assert.equal(openShaderEditor(source, [target]).diagnostics[0].code, 'E302')
+    rejected(editor, () => editor.apply({ base: editor.current, target, replacement: '0.3' }), 'E302')
+  }
+})
+
+test('protection works in both directions and follows source shifts', () => {
+  for (const [lock, target] of [[bright, value], [guard, bright], [value, bright]]) {
+    const editor = openShaderEditor(editable, [lock])
+    const base = apply(editor, gain, '0.123456')
+    rejected(editor, () => editor.apply({ base, target, replacement: '0.0' }), 'E303')
+  }
+})
+
+test('reject syntactically valid scope escapes and lost comments', () => {
+  const source = editable.replace('/* keep */', '/* keep */ let y = gain\n')
+  const editor = openShaderEditor(source)
+  const attempt = (target, replacement) => () => editor.apply({ base: editor.current, target, replacement })
+  rejected(editor, attempt(value, '0.0 let z = gain'), 'E304')
+  rejected(editor, attempt(value, '0.0 //'), 'E304')
+  rejected(editor, attempt(gain, '0.5 other: unit = 1.0'), 'E304')
+  rejected(editor, attempt(bright, 'layer bright { /* keep */ } layer extra { value = gain }'), 'E304')
+  rejected(editor, attempt(bright, 'layer bright { value = gain }'), 'E305')
+})
+
+test('comment checks tolerate CRLF and LF inside a replacement and keep surrounding bytes', () => {
+  const oldLayer = 'layer bright {\r\n  // keep\r\n  /* a\r\n     b */ value = 1.0\r\n}'
+  const source = demo.slice(0, demo.indexOf('layer')) + oldLayer + '\r\n}\r\n'
+  const replacement = oldLayer.replaceAll('\r\n', '\n').replace('1.0', '0.5')
+  assert.equal(apply(openShaderEditor(source), bright, replacement).source, source.replace(oldLayer, replacement))
+})
