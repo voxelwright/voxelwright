@@ -695,6 +695,7 @@ function buildRenderStackPlugin(): EnginePlugin<GameServices> {
       getFolk: () => gpuSvc.pipelines!.folk,
       getDebris: () => gpuSvc.pipelines!.debris,
       getSmoke: () => gpuSvc.pipelines!.smoke,
+      getAmbientAir: () => gpuSvc.pipelines!.ambientAir,
       getCombat: () => worldUi.combat,
       getStaff: () => gpuSvc.pipelines!.staff,
       getPodiumRefl: () => gpuSvc.pipelines!.podiumRefl,

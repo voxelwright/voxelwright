@@ -150,6 +150,9 @@ interface MutableOverlayFrameInput {
   overlayTemporal: OverlayFrameInput['overlayTemporal']
   seconds: number
   dt: number
+  worldRate: number
+  qualityTier: QualityTier
+  groundY: number | undefined
   aspect: number
   flags: number
   indoors: boolean
@@ -645,6 +648,9 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
     overlayTemporal: null as unknown as OverlayFrameInput['overlayTemporal'],
     seconds: 0,
     dt: 0,
+    worldRate: 1,
+    qualityTier: 'high',
+    groundY: undefined,
     aspect: 1,
     flags: 0,
     indoors: false,
@@ -1234,6 +1240,9 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
         overlayInputScratch.overlayTemporal = sceneOut.overlayTemporal
         overlayInputScratch.seconds = sceneOut.seconds
         overlayInputScratch.dt = dt
+        overlayInputScratch.worldRate = worldRate
+        overlayInputScratch.qualityTier = getActiveTier()
+        overlayInputScratch.groundY = !indoors && heldAt(v.eye[0], v.eye[2]) ? groundAtFloor(v.eye[0], v.eye[2]) : undefined
         overlayInputScratch.aspect = sceneOut.aspect
         overlayInputScratch.flags = flags
         overlayInputScratch.indoors = indoors

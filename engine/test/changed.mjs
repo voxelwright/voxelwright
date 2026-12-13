@@ -93,6 +93,7 @@ export const RULES = [
   [/^engine\/page\/brickmap-spike(-scene|-wgsl)?\.ts$/, 'the #1498 ?brickmap=1 R&D spike (decoupled brickmap, GPU edits, area-averaged mips)', ['types', 'wgsl-dawn-check', 'brickmap-spike']],
   [/^engine\/shader\/material\.ts$/, 'offline shader material history', ['types', 'shader-compiler', 'shader-studio', 'shader-material', 'shader-editor']],
   [/^engine\/shader\//, 'the bespoke shader language compiler, examples, and regression corpus (#1527)', ['types', 'shader-compiler', 'shader-studio', 'shader-material', 'shader-gpu-parity', 'shader-fragment']],
+  [/^engine\/page\/ambient-air\.ts$/, 'camera-wrapped toroidal GPU ambient-life volumes (#1558)', ['types', 'wgsl-dawn-check', 'ambient-air']],
   [/^engine\/page\/(street-furniture(-mesh|-view)?|street-names|street-sparks|wire-ties)\.ts$/, 'street lamps, stop signs, poles, the names on the corners and the sparks of a fallen one (#1450; driven into in the realm: sf-knock)', ['types', 'street-furniture', 'catenary-wires', 'wgsl-dawn-check', 'sf-knock']],
   [/^engine\/page\//, 'the page, which every check that opens it runs', EVERY],
   [/^engine\/(package(-lock)?|tsconfig)\.json$/, "the engine's packages and settings", EVERY],

@@ -1,4 +1,6 @@
 import type { Offscreen } from '../../probe/gpu.ts'
+import type { AmbientAir } from '../ambient-air.ts'
+import type { QualityTier } from '../perf-mode.ts'
 import type { CarPlay } from '../carplay.ts'
 import type { CatenaryWires } from '../catenary-wires.ts'
 import type { CombatTools } from '../combat-tools.ts'
@@ -74,6 +76,9 @@ export interface OverlayFrameInput {
   readonly overlayTemporal: OverlayTemporal
   readonly seconds: number
   readonly dt: number
+  readonly worldRate?: number
+  readonly qualityTier?: QualityTier
+  readonly groundY?: number
   readonly aspect: number
   readonly flags: number
   readonly indoors: boolean
@@ -151,6 +156,7 @@ export interface OverlayRendererDeps {
   readonly getFolk: () => People | null
   readonly getDebris: () => Crumbs | null
   readonly getSmoke: () => Puffs | null
+  readonly getAmbientAir?: () => AmbientAir | null
   readonly getCombat: () => CombatTools | null
   readonly getStaff: () => Wand | null
   readonly getPodiumRefl: () => PodiumReflection | null
