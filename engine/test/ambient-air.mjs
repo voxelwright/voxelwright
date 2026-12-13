@@ -658,6 +658,92 @@ try {
       gpuNightFogMs = (performance.now() - t0) / BENCH_REPS
     }
     const nightFogStats = { ...benchAir.stats().counts }
+
+    // ── Test 7: Coastal Seagull Max On-Screen Wingspan Guard (<= 40 px at 1280x720) ──
+    // Prevents any near-camera 2-triangle gull from appearing as an oversized dark shard against the Bay sky.
+    const gullTex = device.createTexture({
+      label: 'aa-gull-color',
+      size: [BW, BH],
+      format: 'rgba8unorm',
+      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC,
+    })
+    const gullTarget = {
+      texture: gullTex,
+      color: gullTex.createView(),
+      depth: benchTarget.depth,
+      depthTexture: benchDepth,
+      size: [BW, BH],
+      allocSize: [BW, BH],
+      format: 'rgba8unorm',
+    }
+    let birdClusterCount = 0
+    let maxBirdSpanPx = 0
+    const gullEye = [534250, 135, 665650]
+    const visited = new Uint8Array(BW * BH)
+    const stack = new Int32Array(BW * BH)
+    for (let dir = 0; dir < 4; dir++) {
+      const ang = dir * (Math.PI * 0.5)
+      const gullCam = camera(gullEye, [gullEye[0] + Math.cos(ang) * 100, gullEye[1] + 22, gullEye[2] + Math.sin(ang) * 100], 68)
+      const enc = device.createCommandEncoder()
+      const rp = enc.beginRenderPass({
+        colorAttachments: [{ view: gullTarget.color, loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 0] }],
+        depthStencilAttachment: { view: gullTarget.depth, depthLoadOp: 'clear', depthClearValue: 0, depthStoreOp: 'store' },
+      })
+      rp.end()
+      air.draw(enc, {
+        ...streetParams,
+        view: gullCam,
+        target: gullTarget,
+        groundY: 0,
+        seaY: 0,
+        day: 1.0,
+        sunDirect: 1.0,
+        rain: 0,
+        fog: 0,
+        tier: 'ultra',
+        dt: 0.05,
+      })
+      device.queue.submit([enc.finish()])
+      const px = await readRgba8(gullTex, BW, BH)
+      visited.fill(0)
+      for (let y = 0; y < BH; y++) {
+        for (let x = 0; x < BW; x++) {
+          const idx = y * BW + x
+          if (visited[idx] || px[idx * 4 + 3] <= 4) continue
+          visited[idx] = 1
+          let sp = 0
+          stack[sp++] = idx
+          let minX = x, maxX = x, minY = y, maxY = y
+          while (sp > 0) {
+            const cur = stack[--sp]
+            const cx = cur % BW
+            const cy = (cur - cx) / BW
+            if (cx < minX) minX = cx
+            if (cx > maxX) maxX = cx
+            if (cy < minY) minY = cy
+            if (cy > maxY) maxY = cy
+            for (let dy = -1; dy <= 1; dy++) {
+              const ny = cy + dy
+              if (ny < 0 || ny >= BH) continue
+              for (let dx = -1; dx <= 1; dx++) {
+                const nx = cx + dx
+                if (nx < 0 || nx >= BW) continue
+                const nIdx = ny * BW + nx
+                if (!visited[nIdx] && px[nIdx * 4 + 3] > 4) {
+                  visited[nIdx] = 1
+                  stack[sp++] = nIdx
+                }
+              }
+            }
+          }
+          birdClusterCount++
+          const span = Math.max(maxX - minX + 1, maxY - minY + 1)
+          if (span > maxBirdSpanPx) maxBirdSpanPx = span
+        }
+      }
+    }
+    gullTex.destroy()
+
     benchAir.destroy()
     benchColor.destroy(); benchDepth.destroy(); benchReact.destroy()
     air.destroy()
@@ -706,6 +792,8 @@ try {
       timingMode,
       benchStats: dayBenchStats,
       nightFogStats,
+      birdClusterCount,
+      maxBirdSpanPx,
     }
   })
 
@@ -752,6 +840,10 @@ try {
   check(
     res.gpuPassMs !== null && res.gpuPassMs <= 0.2 && res.gpuNightFogMs !== null && res.gpuNightFogMs <= 0.2,
     `1280x720 Desktop High GPU cost within <= 0.2 ms budget (day=${res.gpuPassMs?.toFixed(4)} ms, nightFog=${res.gpuNightFogMs?.toFixed(4)} ms via ${res.timingMode}; day=${res.benchStats.total} inst, nightFog=${res.nightFogStats.total} inst)`,
+  )
+  check(
+    res.birdClusterCount > 0 && res.maxBirdSpanPx <= 40,
+    `coastal seagulls stay tasteful distant silhouettes <= 40 px wingspan at 1280x720 (clusters=${res.birdClusterCount}, maxSpanPx=${res.maxBirdSpanPx})`,
   )
 } finally {
   await finish('ambient-air')

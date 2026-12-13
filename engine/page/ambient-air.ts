@@ -344,8 +344,8 @@ fn projectWorld(relPos: vec3f) -> vec4f {
             let flap = sin(t * flapFreq + h0.w * 20.0) * 1.05;
             let wv = wingVertex(vIdx);
             let pxWorld = (2.0 * distZ * u.tanHalf) / max(u.res.y, 1.0);
-            let span = clamp(0.42 + h1.x * 0.28, pxWorld * 2.1, 1.35);
-            let chord = span * 0.78;
+            let span = clamp(0.55 + h1.x * 0.34, pxWorld * 2.8, 1.55);
+            let chord = span * 0.80;
             let wingDir = side * (wv.x * cos(flap)) + localUp * sin(flap);
             vertRel = relCenter + fwd * (wv.y * chord) + wingDir * (wv.z * span);
             uv = vec2f(wv.z, wv.y);
@@ -353,8 +353,8 @@ fn projectWorld(relPos: vec3f) -> vec4f {
             let lampTint = l.colSpot.rgb / max(lampPeak, 0.05);
             let closeness = 1.0 / (1.0 + dot(off, off) * 0.018);
             let distFade = smoothstep(5.0, 14.0, distZ) * (1.0 - smoothstep(340.0, 540.0, distZ));
-            color = mix(vec3f(1.0, 0.85, 0.45), lampTint, 0.65) * (1.15 + 1.65 * closeness);
-            alpha = (0.76 + 0.22 * closeness) * nightGate * distFade;
+            color = mix(vec3f(1.0, 0.88, 0.50), lampTint, 0.55) * (1.35 + 1.85 * closeness);
+            alpha = (0.80 + 0.18 * closeness) * nightGate * distFade;
             fadeDist = 1.6;
             seedVal = h0.w;
             auxVal = wv.z;
@@ -439,12 +439,12 @@ fn projectWorld(relPos: vec3f) -> vec4f {
       let dirSign = select(-1.0, 1.0, h1.y > 0.5);
       let omega = (0.14 + h1.z * 0.14) * dirSign;
       let ang = t * omega + ph;
-      // Wheel cleanly overhead above both Bay water and hillside rooftops.
-      let floorY = max(max(u.insectPhase.w + 115.0, u.dustPhase.w + 100.0), u.eye.y + 25.0);
+      // Wheel cleanly high overhead above both Bay water and hillside rooftops (never close-up near lens).
+      let floorY = max(max(u.insectPhase.w + 140.0, u.dustPhase.w + 135.0), u.eye.y + 60.0);
       let birdAnchorY = floorY + h0.y * BIRD_BOX.y + sin(ang * 0.5) * 14.0;
       relCenter = vec3f(baseXZ.x + cos(ang) * orbitR, birdAnchorY - u.eye.y, baseXZ.y + sin(ang) * orbitR);
       let distZ = dot(relCenter, u.forward);
-      if (distZ > 70.0 && distZ < 1750.0 && boxFade > 0.01) {
+      if (distZ > 180.0 && distZ < 1750.0 && boxFade > 0.01) {
         let fwd = normalize(vec3f(-sin(ang) * dirSign, cos(ang * 0.5) * 0.06, cos(ang) * dirSign));
         let flatSide = normalize(cross(vec3f(0.0, 1.0, 0.0), fwd) + vec3f(0.001, 0.0, 0.0));
         let bank = dirSign * (0.20 + 0.18 * h1.x);
@@ -455,21 +455,23 @@ fn projectWorld(relPos: vec3f) -> vec4f {
         let beat = sin(t * (14.5 + h1.z * 4.5) + ph * 5.0) * 0.58 * glideWave;
         let flap = 0.14 + beat;
         let wv = wingVertex(vIdx);
-        let span = 6.8 + h1.w * 3.0;
-        let chord = span * 0.30;
+        let pxWorld = (2.0 * distZ * u.tanHalf) / max(u.res.y, 1.0);
+        // Cap on-screen half-wingspan to 14 px (<= 28 px full wingspan) so gulls stay graceful silhouettes, never near shards.
+        let span = min(4.8 + h1.w * 2.2, pxWorld * 14.0);
+        let chord = span * 0.25;
         let wingDir = side * (wv.x * cos(flap)) + localUp * sin(flap);
         vertRel = relCenter + fwd * (wv.y * chord) + wingDir * (wv.z * span);
         uv = vec2f(wv.z, wv.y);
         let viewFromBelow = smoothstep(-0.25, 0.35, dot(normalize(relCenter), localUp));
-        let upperCol = vec3f(0.94, 0.95, 0.98) * (u.sunCol.rgb * 0.80 + u.fillCol.rgb * 0.65);
-        // Crisp shaded slate underside + dark wingtips so gulls read cleanly against both blue sky and bright white clouds.
-        let underCol = vec3f(0.24, 0.28, 0.34) * (u.fillCol.rgb * 0.85 + u.sunCol.rgb * 0.22);
-        let tipShade = mix(1.0, 0.22, smoothstep(0.60, 1.0, wv.z));
-        let distFade = smoothstep(70.0, 150.0, distZ) * (1.0 - smoothstep(1150.0, 1720.0, distZ));
+        let upperCol = vec3f(0.95, 0.96, 0.99) * (u.sunCol.rgb * 0.85 + u.fillCol.rgb * 0.70);
+        // Soft dove-grey underside with darker wingtips so gulls read as coastal seabirds against blue sky or clouds.
+        let underCol = vec3f(0.56, 0.60, 0.66) * (u.fillCol.rgb * 0.90 + u.sunCol.rgb * 0.32);
+        let tipShade = mix(1.0, 0.36, smoothstep(0.62, 1.0, wv.z));
+        let distFade = smoothstep(180.0, 320.0, distZ) * (1.0 - smoothstep(1150.0, 1720.0, distZ));
         let hazeT = smoothstep(420.0, 1650.0, distZ) * (0.38 + 0.38 * fog + 0.22 * cloud);
         let skyFogCol = select(u.fillCol.rgb * 1.15, g.skyHorizon.rgb * 0.92, u.sunCol.w > 0.5);
         color = mix(mix(upperCol, underCol, viewFromBelow) * tipShade, skyFogCol, clamp(hazeT, 0.0, 0.68));
-        alpha = 0.96 * dayGate * boxFade * distFade * u.birdPhase.w;
+        alpha = 0.92 * dayGate * boxFade * distFade * u.birdPhase.w;
         fadeDist = 18.0;
         seedVal = h0.w;
         auxVal = wv.z;
@@ -533,9 +535,11 @@ fn projectWorld(relPos: vec3f) -> vec4f {
             albedo = mix(olive, autumn, smoothstep(0.22, 0.78, h1.z / 0.78));
           }
           let distFade = smoothstep(24.0, 52.0, distZ) * (1.0 - smoothstep(185.0, 285.0, distZ));
+          // At night, keep leaves low near illuminated streets so unlit flecks don't drift across the dark night sky.
+          let nightSkyFade = mix(1.0 - smoothstep(-6.0, 18.0, relCenter.y), 1.0, smoothstep(0.08, 0.35, u.day));
           let nightDim = clamp(0.32 + 0.68 * u.day + dot(localL, vec3f(0.35)), 0.0, 1.0);
           color = albedo * (u.fillCol.rgb * 0.78 + direct + localL);
-          alpha = 0.86 * altGate * landGate * boxFade * distFade * aboveSea * nightDim;
+          alpha = 0.86 * altGate * landGate * boxFade * distFade * aboveSea * nightDim * nightSkyFade;
           fadeDist = 2.0;
           seedVal = h0.w;
           auxVal = select(0.0, 1.0, isPetal);
@@ -662,12 +666,20 @@ fn evalAirFs(in: VsOut) -> AirShade {
     let n2 = wispNoise(in.uv * 4.4 + vec2f(-in.airInfo.z * 7.0, -in.airInfo.w * 4.1));
     let wisp = 0.55 + 0.45 * (n1 * 0.65 + n2 * 0.35);
     shape = radial * wisp * (1.0 - smoothstep(0.35, 1.0, r));
-  } else {
-    // 2-triangle flapping wing (moths, butterflies/gnats, coastal seagulls).
+  } else if (classId == 3u) {
+    // Tapered soft-edged seagull wing silhouette (eliminates hard triangular shard corners).
     let spanT = clamp(in.uv.x, 0.0, 1.0);
     let chordT = abs(in.uv.y);
-    let wingSoft = (1.0 - smoothstep(0.82, 1.0, spanT)) * (1.0 - smoothstep(0.82, 1.0, chordT));
-    shape = 0.35 + 0.65 * wingSoft;
+    let taper = 1.0 - 0.62 * spanT;
+    let wingMask = 1.0 - smoothstep(taper * 0.55, taper, chordT);
+    let tipFade = 1.0 - smoothstep(0.84, 1.0, spanT);
+    shape = wingMask * tipFade;
+  } else {
+    // 2-triangle flapping wing (moths, butterflies/gnats).
+    let spanT = clamp(in.uv.x, 0.0, 1.0);
+    let chordT = abs(in.uv.y);
+    let wingSoft = (1.0 - smoothstep(0.76, 1.0, spanT)) * (1.0 - smoothstep(0.76, 1.0, chordT));
+    shape = 0.30 + 0.70 * wingSoft;
   }
 
   let outAlpha = clamp(in.colorAlpha.a * shape * depthFade, 0.0, 0.95);
