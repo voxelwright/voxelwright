@@ -677,6 +677,7 @@ function pieceForward(piece: Piece): [number, number, number] {
 }
 
 export interface HuskView extends SourceDisplayPass {
+  inspectMaterial(u: number, v: number): ReturnType<typeof import('./workbench-material.ts').sampleBody>
   previewMaterial(edit: PreviewEdit): Promise<PreviewResult>
   cancelMaterial(clear?: boolean): void
   readonly appliedMaterial: PreviewEdit | undefined
@@ -1399,9 +1400,11 @@ export function createHuskView(device: GPUDevice, world: () => HuskWorld, tubeLi
     void wheelsPending.then((w) => { wheels = w; wheelsReady = true }).catch((e: unknown) => console.warn(`husk wheels: ${e instanceof Error ? e.message : String(e)}`))
   }
 
+  let mainWidth = 0, mainHeight = 0
   function prepare(input: SourceDisplayInput): boolean {
     if (!displayOn || !loaded) return false
     if (input.main) ensureWheels(input.format)
+    if (!input.reflected) { mainWidth = input.width; mainHeight = input.height }
     const si = input.reflected ? 1 : 0
     const slot = slots[si]
     if (slot.tube !== input.tubeLights || slot.knobs !== input.knobs) {
@@ -1500,6 +1503,19 @@ export function createHuskView(device: GPUDevice, world: () => HuskWorld, tubeLi
     load,
     get standalone() { return displayOn },
     get appliedMaterial() { return preview?.current?.edit },
+    async inspectMaterial(u, v) {
+      const current = preview?.current
+      if (!current || !displayOn) throw Error('Select a body first')
+      const revision = current.edit.revision
+      const path = ['./workbench-material', 'ts'].join('.')
+      const { sampleBody } = await import(path) as typeof import('./workbench-material.ts')
+      const pipeline = await current.pipelines.inspect()
+      if (!displayOn || preview?.current?.edit.revision !== revision) throw Error('Surface changed')
+      return sampleBody(device, pipeline, DEPTH, mainWidth, mainHeight, u, v, pass => {
+        current.resources.bind(pass)
+        drawRange(pass, false, 0)
+      })
+    },
     async previewMaterial(edit) {
       if (!displayOn || !loaded) return { status: 'cancelled' }
       const ticket = ++request

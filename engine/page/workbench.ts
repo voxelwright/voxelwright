@@ -338,6 +338,8 @@ export interface AssetWorkbench {
   setHuskDisplay?(on: boolean, name?: string, reload?: boolean): Promise<boolean>
   previewMaterial?(edit: import('../shader/preview.ts').PreviewEdit): Promise<import('../shader/preview.ts').PreviewResult>
   cancelMaterial?(clear?: boolean): void
+  shaderEditor?(): Promise<HTMLElement>
+  inspectMaterial?: import('./husk-view.ts').HuskView['inspectMaterial']
   materialRevision?(): string | null
   setHuskPaint?(paint: HuskPaintOverride | null): boolean
   setHuskLamps?(head: number, brake: number): boolean

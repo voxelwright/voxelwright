@@ -78,3 +78,8 @@ Version 1, 2026-12-13 (#1527, vision #1525). Zero-dependency strict TypeScript c
 - **Still outside the fixture:** general-purpose stage IO, Studio graph UI and comparative model accuracy measurements.
 - **Unverified hardware:** Apple Silicon / WebKit Metal and mobile GPUs have not yet been benchmarked on `shader-gpu-parity.mjs` (single-exit codegen and reserved-word protection follow `raw-webgpu` rules, but Safari Metal compile times remain unmeasured).
 - **Refresh when:** adding texture/sampler types, fragment stage emission, live renderer integration, or measuring new hardware or model edit benchmarks.
+
+## Workbench editor (#1540)
+
+- The local Workbench loads `engine/page/workbench-shader.ts` on demand. Keep compiler imports out of the release Studio module host. Use `doc.program` for graph and source spans. Instance drafts reuse the checked program. Pass one gesture symbol per slider drag so each accepted value is savable and one undo rolls back the whole drag. Preview `draft.after` with `draft.revision` before applying a change or `historyDraft`.
+- Run `SHADER_FRAMES=/tmp/coat node engine/test/shader-editor.mjs` for the actual IDE Lab drawer. Keep temporal jitter off for pixel equality. The opaque body inspector replays the main mesh slot on demand before lighting. It does not sample the final composite.
