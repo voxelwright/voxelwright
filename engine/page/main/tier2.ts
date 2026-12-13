@@ -565,7 +565,7 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
     getRacing: () => racingBoot?.racing ?? null, getPoliceFeat: () => playFeat?.police ?? null,
     playLayer: (ctx, map) => playFeat?.mapLayer(ctx, map),
     getGaragesFeat: () => playFeat?.garages ?? null, getStoresFeat: () => playFeat?.autoStores ?? null,
-    getPaused: () => frameLoop.paused,
+    getPaused: () => frameLoop.renderPaused,
     getCleave: () => combatSpells?.cleave ?? null, getResetTeardown: () => localUi?.resetTeardown ?? null,
     getResetGen: () => localUi?.resetGen ?? 0, getResetInProgress: () => slots.isResetInProgress(),
     getTelemetry: () => slots.telemetry, getLoaderDismissed: () => pipelines.loaderDismissed,
@@ -909,7 +909,7 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
     const controller = recovery
     localUi.resetting.add(() => { controller.reset(); playerHealth.restore() })
     frameLoop.watchers.add((gap) => {
-      const dt = frameLoop.paused || frameLoop.isMenuPaused() || mapNav.mapSys?.open ? 0 : Math.min(0.1, gap / 1000)
+      const dt = frameLoop.renderPaused || frameLoop.isMenuPaused() || mapNav.mapSys?.open ? 0 : Math.min(0.1, gap / 1000)
       controller.frame(dt)
       playerHealth.step(dt * cs.worldPace())
     })

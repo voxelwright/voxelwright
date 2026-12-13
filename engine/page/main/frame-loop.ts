@@ -350,6 +350,8 @@ export interface FrameLoopController {
   readonly soloSimTime: number
   readonly rainTime: number
   paused: boolean
+  /** Aggregate render-pause state (`manual | graphics-probe | settings-apply`) for read-only render watchers. */
+  readonly renderPaused: boolean
   /** Independent pause/suspend owner for the App Shell (#1367), never colliding with Graphics Auto-detect `paused`. */
   readonly shellSuspended: boolean
   setShellSuspended(on: boolean): void
@@ -1589,8 +1591,9 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
     get giSvgfMs() { return getSceneRenderer().giSvgfMs },
     get soloSimTime() { return simClock.worldCursor },
     get rainTime() { return rainTime },
-    get paused() { return hsm.renderPaused },
+    get paused() { return hsm.hasPauseReason('manual') },
     set paused(v: boolean) { hsm.setPauseReason('manual', Boolean(v)); simClock.setPaused(hsm.simPaused) },
+    get renderPaused() { return hsm.renderPaused },
     get shellSuspended() { return hsm.hasPauseReason('shell') },
     setShellSuspended,
     get saying() { return saying },
