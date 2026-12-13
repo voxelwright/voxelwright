@@ -42,7 +42,7 @@ import { DEFAULT_HERO_GLB } from '../sf/workbench-suites.mjs'
 import { unrun } from '../page/runs.ts'
 import { readPng, writePng } from '../sf/detail.mjs'
 import { fairLensNormals, fairPaintNormals, fairRearLenses, roleOf } from '../sf/hero-atlas.mjs'
-import { GLASS_BLEND, HERO_INSTANCE_BYTES, HERO_SHADER, PHONE_SURFACE_MASK_SIDE, createHeroRenderer, decodeSurfaceMask, heroBaselineOccupancy, heroBaselineTextureCount, heroLampSources, heroWindscreenFrit, patrolPulseMask, heroCrashRig, crashRigLocal, crashRigLocalOf, crashRigInput, crashGridStale, heroCrashRigsFound, setHeroSurfaceMaskTier, CRASH_FIELD_GAP } from '../page/hero-mesh.ts'
+import { GLASS_BLEND, HERO_INSTANCE_BYTES, HERO_SHADER, HERO_SHADOW_WGSL, PHONE_SURFACE_MASK_SIDE, createHeroRenderer, decodeSurfaceMask, heroBaselineOccupancy, heroBaselineTextureCount, heroLampSources, heroWindscreenFrit, patrolPulseMask, heroCrashRig, crashRigLocal, crashRigLocalOf, crashRigInput, crashGridStale, heroCrashRigsFound, setHeroSurfaceMaskTier, CRASH_FIELD_GAP } from '../page/hero-mesh.ts'
 import { CRASH_IMPACT_FLOATS, CRASH_RIG_IN_FLOATS, CRASH_RIG_OUT_FLOATS, ENGINE_FIRE, VehicleDeformation } from '../page/crash-field.ts'
 import { createPoliceHornSirenState, living, POLICE_HONK_HOLD_S, shouldEmitPatrolFlashers, stepPoliceHornSiren } from '../page/living.ts'
 import { bentMeshStale, pieces as createPieces } from '../page/pieces.ts'
@@ -1404,7 +1404,8 @@ test('the crash rig finds each kidney, each headlamp, the hood hinge and the fen
 test('the hero shader moves rigid parts, the hood and the seams with one function for both frames', () => {
   const src = HERO_SHADER
   assert.match(src, /rig: array<vec4f, 24>/)
-  assert.equal(HERO_INSTANCE_BYTES, 464 + CRASH_RIG_OUT_FLOATS * 4, 'the instance carries the whole rig, carved dirty AABB, restSize, coarse occupancy transform, windscreen frit bounds, and driver door swing hinge (zero legacy Deform structs)')
+  assert.doesNotMatch(HERO_SHADOW_WGSL, /surface: vec4f/, 'surface state belongs only to the colour instance')
+  assert.equal(HERO_INSTANCE_BYTES, 480 + CRASH_RIG_OUT_FLOATS * 4, 'the instance carries the whole rig, carved dirty AABB, restSize, coarse occupancy transform, windscreen frit bounds, driver door swing hinge and surface state (zero legacy Deform structs)')
   // #1137: ceramic frit frames each car's own measured windscreen with smooth normal gating, never Richter's hardcoded .614/.874 box or a hard forwardN > .3 cliff.
   assert.match(src, /windscreen0: vec4f, windscreen1: vec4f/)
   assert.match(src, /smoothstep\(\.04, \.14, forwardN\)/)
@@ -1479,7 +1480,7 @@ test('a cold crash leaves no soot, and debug views draw no smoke', () => {
   assert.match(living.slice(gate, deposit), /engineLevel\(state\.hoodDamage, chassisOf\(thing\), state\.health\) >= ENGINE_FIRE/)
   const overlays = readFileSync(new URL('../page/main/frame-overlays.ts', import.meta.url), 'utf8')
   assert.match(overlays, /if \(!indoors && !off\.has\('puffs'\) && \(falling\?\.debugView \?\? 'beauty'\) === 'beauty'\) \{\s*drawPuffs = smoke\.prepare\(/)
-  assert.match(overlays, /if \(drawPuffs && smoke\) smoke\.record\(/)
+  assert.match(overlays, /if \(drawPuffs && smoke\) \{[^]*?name: 'post-puffs'[^]*?=> smoke\.record\(pass, useReact\)/)
   const puffs = readFileSync(new URL('../page/puffs.ts', import.meta.url), 'utf8')
   assert.doesNotMatch(puffs, /if \(level < 0\.78\)|\(level - 0\.78\)/, 'puffs read the fire stage from ENGINE_FIRE')
 })
@@ -1988,9 +1989,18 @@ test('hero-r8uint baseline texture & occupancy are shared across sub-meshes, war
     // drawn in its rest pose, as the CPU reads it, never bent by the old grid.
     const stride = Math.ceil(HERO_INSTANCE_BYTES / mockDevice.limits.minUniformBufferOffsetAlignment) * mockDevice.limits.minUniformBufferOffsetAlignment / 4
     let crashFlags = []
+    let uniform
     mockDevice.queue.writeBuffer = (_buffer, _offset, data, _from, count) => {
+      if (count === stride) uniform = data.slice(0, stride)
       if (count === stride * 2) crashFlags = [data[81], data[stride + 81]]
     }
+    renderer.prepare(view, target, temporal, [{
+      skin: skinFar, worldMat: matAt(100), glassCrack: NaN, heatGain: Infinity, crackCenter: [NaN, 5, Infinity, 1],
+      surface: { heat: .5, speedKmh: 120, grime: -2 }, rain: NaN,
+    }]).discard()
+    assert.deepEqual([...uniform.slice(57,59)], [0,1])
+    assert.deepEqual([...uniform.slice(68,72)], [0,5,0,1])
+    assert.deepEqual([...uniform.slice(212,216)], [.5,1,0,0])
     const frameFlags = () => {
       renderer.prepare(view, target, temporal, [
         { skin: skinFar, worldMat: matAt(100), deform: deformFar },

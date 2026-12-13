@@ -176,3 +176,21 @@ test('brake glow shader starts past threshold and avoids nuclear HDR bloom inten
   const peak = match[2].split(',').map((s) => Number(s.trim()))
   assert.ok(peak[0] <= 2.5 && peak[1] <= 0.6, `peak HDR glowCol stays realistic without nuclear bloom (${peak.join(', ')})`)
 })
+
+test('exhaust and road spray follow load and distance independently of the brake rotors', async () => {
+  const { writeVehicleSurface } = await import('../page/vehicle-surface.ts')
+  const renderer = await makeRenderer()
+  const car = baseVehicle({ throttle: 1, fwdSpeed: 350 })
+  for (let i = 0; i < 300; i++) renderer.step(1 / 60, [car], () => 0)
+  const { surface, wheels } = renderer.state.get(car.id)
+  const { heat, grime } = surface
+  assert.ok(heat > .6 && heat <= 1 && grime > .09 && grime < .1)
+  assert.ok(wheels.every(w => !w.heat))
+  const packed = new Float32Array(4)
+  writeVehicleSurface(packed, 0, surface, 2)
+  assert.deepEqual([...packed], [Math.fround(heat), 1, Math.fround(grime), 1])
+  renderer.step(1 / 60, [baseVehicle()], () => 0)
+  assert.ok(surface.heat < heat && surface.grime === grime && surface.speedKmh === 0)
+  writeVehicleSurface(packed, 0, { heat: NaN, speedKmh: Infinity, grime: -1 }, NaN)
+  assert.deepEqual([...packed], [0, 0, 0, 0])
+})

@@ -24,8 +24,11 @@ try {
   const page = await (await browser.newContext({ viewport: { width: 1280, height: 720 } })).newPage()
   page.on('pageerror', (e) => errors.push(e.message))
   page.on('console', (m) => { if (m.type() === 'error' && !/404 \(Not Found\)/.test(m.text())) errors.push(m.text()) })
-  await page.goto(`${site.url}/sf/index.html?hour=12.5&sound=0`)
+  await page.goto(`${site.url}/sf/index.html?hour=12.5&sound=0&intro=0&first=0&arrival=0&streetMesh=1`)
   await page.waitForFunction(() => globalThis.engine?.seen?.whole > 0, null, { timeout: 180_000 })
+  // The local realm can start paused in Settings. Resume before positioning the camera or testing wake.
+  if (await page.evaluate(() => globalThis.engine.menuPaused)) await page.keyboard.press('Escape')
+  await page.waitForFunction(() => !globalThis.engine.menuPaused)
   const spot = [522628, 664243]
   await page.evaluate(([x, z]) => { const e = globalThis.engine; e.first?.engage(); Object.assign(e.pose, { x: x / 10, z: z / 10, y: e.ground(x / 10, z / 10) + 30 }) }, spot)
   await page.waitForFunction(() => globalThis.engine.street?.ready, null, { timeout: 180_000 })
@@ -42,19 +45,19 @@ try {
   console.log('  vehicles within 300 m by model:', JSON.stringify(counts))
   /** The eye off one side of the car at a person's height, looking at it: 4.5 m out in the street, 2.6 m on the kerb. */
   const beside = (side, walk) => page.evaluate(({ c, side, walk }) => {
-    const e = globalThis.engine, a = c.heading + side * Math.PI / 2, r = side < 0 ? 45 : 26, x = (c.x + Math.cos(a) * r) / 10, z = (c.z + Math.sin(a) * r) / 10
-    e.me.walk(false)
-    Object.assign(e.pose, { x, z, y: e.ground(x, z) + 1.6, yaw: Math.atan2(-Math.cos(a), Math.sin(a)), pitch: -0.15 })
+    const e = globalThis.engine, a = c.heading + side * Math.PI / 2, r = side > 0 ? 45 : 26, x = (c.x + Math.cos(a) * r) / 10, z = (c.z + Math.sin(a) * r) / 10
+    if (e.me.on) e.me.walk(false)
+    Object.assign(e.pose, { x, z, y: e.ground(x, z) + 1.6, yaw: Math.atan2(-Math.cos(a), Math.sin(a)), pitch: -0.23 })
     if (walk) e.me.walk(true)
   }, { c: car, side, walk })
   const settle = () => page.waitForFunction(() => { const s = globalThis.engine.world.stats; return s.wanted === 0 && s.stale === 0 }, null, { timeout: 60_000, polling: 250 }).catch(() => null)
 
   // In flight beside it: the street's piece, not woken.
-  await beside(-1, false); await settle(); await page.waitForTimeout(1500)
+  await beside(1, false); await settle(); await page.waitForTimeout(1500)
   await page.screenshot({ path: join(out, 'parked-piece.png') })
   // On foot beside it: it wakes, and its hero mesh and wheels are drawn.
   const t0 = Date.now()
-  await beside(-1, true)
+  await beside(1, true)
   const woke = await page.waitForFunction((c) => { const e = globalThis.engine; return e.alive.things.some((t) => { const w = t.alive && e.alive.where(t); return w && Math.hypot(w.at[0] - c.x, w.at[2] - c.z) < 30 }) }, car, { timeout: 30_000 }).then(() => true, () => false)
   check(woke, 'on foot beside it, it is a living thing')
   console.log(`  woken after ${Date.now() - t0} ms`)
@@ -68,7 +71,7 @@ try {
   console.log('  living:', JSON.stringify(state))
   check(state.wheels === 4 && state.detached === 0, `its four wheels are in the wheel pass (${state.wheels}, ${state.detached} detached)`)
   await page.screenshot({ path: join(out, 'woken-street-side.png') })
-  await beside(1, true); await page.waitForTimeout(2500)
+  await beside(-1, true); await page.waitForTimeout(2500)
   await page.screenshot({ path: join(out, 'woken-kerb-side.png') })
   check(!errors.length, `no page errors${errors.length ? `: ${errors.slice(0, 3).join(' | ')}` : ''}`)
 } finally {

@@ -10,6 +10,9 @@
 //   - Per-instance `CarRec` paint colour, reference luminance, & finish encoding (`writeCarPaintRec`).
 //   - Shared WGSL PBR helpers (`HUSK_PBR_WGSL`) matching `hero-mesh.ts` automotive optics.
 
+import { VEHICLE_FINISHES } from './vehicle-finishes.ts'
+import { VEHICLE_DETAIL } from './vehicle-surface.ts'
+
 // Coordinated sRGB leather and cloth trims. Pads carry the main colour, with
 // deeper side bolsters and matching door/console inserts. Roughness controls
 // the width of the highlights, independently of the exterior paint finish.
@@ -123,6 +126,7 @@ export interface HuskPaintOverride {
     readonly clearcoat: number
     /** Metallic flake & view-angle flop intensity in `[0, 1]` (default `0`). */
     readonly flake?: number
+    readonly pearl?: boolean
   }
 }
 
@@ -130,7 +134,7 @@ export interface HuskPaintOverride {
 export const HUSK_PAINT_FINISHES = {
   solidGloss: { roughness: 0.16, metallic: 0.0, clearcoat: 1.0, flake: 0.0 },
   metallicFlake: { roughness: 0.28, metallic: 0.65, clearcoat: 1.0, flake: 0.75 },
-  pearlFlake: { roughness: 0.34, metallic: 0.55, clearcoat: 1.0, flake: 0.90 },
+  pearlFlake: { roughness: 0.34, metallic: 0.55, clearcoat: 1.0, flake: 0.90, pearl: true },
   satinWrap: { roughness: 0.48, metallic: 0.15, clearcoat: 0.20, flake: 0.15 },
   matteWrap: { roughness: 0.82, metallic: 0.0, clearcoat: 0.0, flake: 0.0 },
 } as const satisfies Record<string, NonNullable<HuskPaintOverride['finish']>>
@@ -197,8 +201,8 @@ export function writeCarPaintRec(
     out[f] = Math.max(HUSK_MIN_ROUGHNESS, Math.min(0.98, paint.finish.roughness))
     out[f + 1] = Math.max(0, Math.min(1, paint.finish.metallic))
     out[f + 2] = Math.max(0, Math.min(1, paint.finish.clearcoat))
-    // `w = 0` means no finish override; `w >= 1` enables the override with `flake = w - 1`.
-    out[f + 3] = 1.0 + fl
+    // Zero keeps the stock finish. 1..2 selects flake, 3..4 selects pearl with the same flake range.
+    out[f + 3] = (paint.finish.pearl ? 3 : 1) + fl
   } else {
     out[f] = 0; out[f + 1] = 0; out[f + 2] = 0; out[f + 3] = 0
   }
@@ -220,6 +224,8 @@ struct HuskEnv {
  * with view-angle flop and distance-antialiased micro-flake).
  */
 export const HUSK_PBR_WGSL = /* wgsl */ `
+${VEHICLE_FINISHES}
+${VEHICLE_DETAIL}
 ${CAMERA_NEAR_DITHER_WGSL}
 // Indexed once per upholstered vertex. No extra draws or material textures.
 fn upholstery(trim: u32) -> vec4f {
@@ -263,15 +269,7 @@ fn huskApplyPaintTint(albedo: vec3f, paintMask: f32, tint: vec4f, refLumIn: f32)
   return mix(albedo, tint.rgb * detail, w);
 }
 
-// Deterministic body-space hash for metallic paint micro-flake sparkle (zero UV seams).
-fn huskFlakeHash(cell: vec3f) -> f32 {
-  let p = fract(cell * vec3f(0.1031, 0.1030, 0.0973));
-  let q = p + dot(p, p.yzx + 33.33);
-  return fract((q.x + q.y) * q.z);
-}
-
-// View-angle metallic flop (richer/deeper colour at grazing angles) + distance-antialiased micro-flake glint.
-// \`localFw\` must be computed in uniform control flow (\`length(fwidth(in.localPos))\`) to obey WGSL uniformity rules.
+// View-angle metallic flop darkens the base colour at grazing angles.
 fn huskMetallicFlop(baseCol: vec3f, nv: f32, metal: f32, paintMask: f32, flakeGain: f32) -> vec3f {
   let strength = clamp(max(metal * 0.70, flakeGain), 0.0, 1.0) * step(0.5, paintMask);
   if (strength <= 0.001) { return baseCol; }
@@ -280,17 +278,6 @@ fn huskMetallicFlop(baseCol: vec3f, nv: f32, metal: f32, paintMask: f32, flakeGa
   return mix(baseCol, grazingCol, flop * strength * 0.65);
 }
 
-fn huskMetallicFlakeSparkle(localPos: vec3f, localFw: f32, nh: f32, metal: f32, paintMask: f32, flakeGain: f32) -> f32 {
-  let strength = clamp(max(metal * 0.55, flakeGain), 0.0, 1.0) * step(0.5, paintMask);
-  if (strength <= 0.01) { return 0.0; }
-  // Fade out smoothly once a screen pixel spans more than ~1.5 flake cells so distant paint never aliases (Rendering Rule 12).
-  let distFade = 1.0 - smoothstep(0.012, 0.055, localFw);
-  if (distFade <= 0.001) { return 0.0; }
-  let cell = floor(localPos * 120.0);
-  let rnd = huskFlakeHash(cell);
-  let glint = smoothstep(0.86, 0.995, rnd) * pow(clamp(nh, 0.0, 1.0), 18.0);
-  return glint * strength * distFade * 0.55;
-}
 `
 
 export interface HuskMaterialDefaults {

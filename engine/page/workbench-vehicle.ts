@@ -642,6 +642,19 @@ export function createVehicleWorkbenchAdapter(deps: VehicleWorkbenchDeps): Asset
 
   const paintOriginal = new WeakMap<object, { tint: VehicleHero['tint']; paintMaterialId: number | undefined }>()
   const actions: NonNullable<AssetWorkbenchAdapter['actions']> = {
+      /** Inspect road effects without moving the car, its camera or its physics body. */
+      async setSurface(handle, params, host) {
+        const hero = (handle as LoadedAssetHandle & { __state: VehicleInternalState }).__state.primaryPiece?.hero
+        if (!hero) throw new Error('setSurface requires a hero mesh')
+        const speedKmh = Number(params.speedKmh ?? 0), heat = Number(params.heat ?? 0), grime = Number(params.grime ?? 0)
+        const rain = params.rain === undefined ? undefined : Number(params.rain)
+        if (!Number.isFinite(speedKmh) || speedKmh < 0 || [heat, grime, rain ?? 0].some(v => !Number.isFinite(v) || v < 0 || v > 1)) {
+          throw new Error('setSurface requires a nonnegative speedKmh and heat, grime and rain in 0..1')
+        }
+        hero.surfacePreview = params.reset ? undefined : { speedKmh, heat, grime, rain }
+        host.resetTaa?.()
+        return { ok: true }
+      },
       /** Live paint override for the viewer: `colour` is linear RGB 0..1 (omit for the variant's own),
        *  `material` an OEM paint id (0 fine flake, 1 pearl, 2 satin wrap, 3 brushed alloy, 4 solid gloss, 10 matte wrap) or null for the default. */
       async setPaint(handle, params, host) {

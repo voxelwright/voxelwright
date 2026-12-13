@@ -5,6 +5,7 @@
 import { DEVICE } from './bay.ts'
 import { DEPTH, FAR, NEAR, shader, viewProjection, type Target } from '../probe/gpu.ts'
 import { crashGridShown, crashPointCpu, type CrashGridShown, type DeformState } from './crash-field.ts'
+import { stepVehicleSurface, type VehicleSurface } from './vehicle-surface.ts'
 import { HUSK_ENV_STRUCT_WGSL, HUSK_ENV_WORDS, HUSK_PBR_WGSL, type HuskEnvProbe, type HuskSkySh } from './husk-materials.ts'
 import type { Foot, Motor, WheelLook } from './living.ts'
 import { GLOBALS, GLOBALS_BYTES, LIGHT, SUNLIT, VELOCITY_FORMAT, type OverlayTemporal, type View } from './march.ts'
@@ -82,6 +83,7 @@ struct Out {
   @location(7) @interpolate(flat) hasPrev: f32,
   @location(8) curClip: vec4f,
   @location(9) prevClip: vec4f,
+  @location(10) radial: vec3f,
 }
 
 const NEAR = 1.0;
@@ -142,6 +144,7 @@ const TAU = 6.2831853;
   out.seen = world;
   out.fx = vec4f(axisZHeat.w, props.y, props.z, props.w);
   out.local = pos;
+  out.radial = ax * rx + ay * ry;
   out.finish = finish;
   // The fender hangs over the top of the wheel and the arch closes round its inner side: both see less sky and sun.
   out.arch = (1.0 - 0.55 * smoothstep(0.45, 1.0, ry)) * mix(0.45, 1.0, smoothstep(-0.4, 0.42, pos.z));
@@ -262,8 +265,7 @@ fn evalFs(in: Out) -> vec4f {
     let fine = 1.0 - smoothstep(0.004, 0.025, px);
     let lathe = (k - 0.5) * 0.12 + 0.06 * sin(r * 260.0);
     let diamondFace = smoothstep(0.34, 0.43, p.z);
-    let aniso = 0.90 + 0.20 * abs(cos(ang * 2.0 + 0.55));
-    albedo *= (1.0 + lathe * fine) * mix(0.84, 1.14 * aniso, diamondFace);
+    albedo *= (1.0 + lathe * fine) * mix(0.84, 1.14, diamondFace);
     metal = mix(metal, 0.92, diamondFace * 0.65);
     rough = mix(rough, 0.16, diamondFace * 0.55);
     coat = mix(0.45, 0.80, diamondFace);
@@ -406,7 +408,13 @@ fn evalFs(in: Out) -> vec4f {
   if (nl > 0.0 && any(sunIrrad > vec3f(0.0))) {
     let sunF = wSchlickF(vh, f0) * select(1.0, 0.28, charred);
     let tDir = (1.0 - coat * wSchlickF(nv, coatF0).r) * (1.0 - coat * wSchlickF(nl, coatF0).r);
-    let baseGgx = min(wGgxSpec(rough, nv, nl, nh), 14.0);
+    var baseGgx = min(wGgxSpec(rough, nv, nl, nh), 14.0);
+    if (kind == ${MACHINED}u && !charred && r > 0.01) {
+      // The brush direction rotates with each point on the rim. Keep the clearcoat isotropic.
+      let slope = h - n * nh;
+      let alignment = abs(dot(slope, in.radial)) / (r * max(length(slope), 0.001));
+      baseGgx *= fn_brush(min(alignment, 1.0));
+    }
     let coatGgx = min(wGgxSpec(coatR, nv, nl, nh), 18.0);
     directDiff = tDir * (1.0 - sunF) * (1.0 - metal) * albedo * (nl / PI_W) * sunIrrad;
     directBaseSpec = tDir * sunF * baseGgx * nl * sunIrrad;
@@ -626,7 +634,7 @@ export interface Wheels {
   /** Per-LOD visible wheel instance counts (`[lod0, lod1, lod2]`) from the last `prepare()`. */
   readonly lodCounts: readonly [number, number, number]
   /** Per-vehicle runtime wheel states for checks and debugging. */
-  readonly state: ReadonlyMap<number, { steer: number; wheels: readonly WheelDebug[] }>
+  readonly state: ReadonlyMap<number, { steer: number; wheels: readonly WheelDebug[]; surface: VehicleSurface }>
   warm?(): Promise<void>
 }
 
@@ -1408,6 +1416,7 @@ export function wheelCrashBend(deform: DeformState, hub: readonly [number, numbe
   return out
 }
 interface VehicleState {
+  surface: VehicleSurface
   prevPos: [number, number, number] | null
   deformState?: DeformState
   deformRev: number
@@ -1862,7 +1871,7 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
   const reducedMotion = typeof matchMedia === 'function' ? matchMedia('(prefers-reduced-motion: reduce)') : null
 
   const states = new Map<number, VehicleState>()
-  const debugView = new Map<number, { steer: number; wheels: readonly WheelDebug[] }>()
+  const debugView = new Map<number, { steer: number; wheels: readonly WheelDebug[]; surface: VehicleSurface }>()
   const active: ActiveWheel[] = []
   let sun: [number, number, number] = [0.52, 0.62, 0.59]
   let sunLen = Math.hypot(sun[0], sun[1], sun[2])
@@ -1946,6 +1955,7 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
         let st = states.get(v.id)
         if (!st || st.wheels.length !== v.feet.length) {
           st = {
+            surface: { heat: 0, speedKmh: 0, grime: 0 },
             prevPos: [v.pos[0], v.pos[1], v.pos[2]],
             deformState: undefined,
             deformRev: -1,
@@ -1961,7 +1971,7 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
             lastSeen: tick,
           }
           states.set(v.id, st)
-          debugView.set(v.id, { steer: 0, wheels: st.wheels })
+          debugView.set(v.id, { steer: 0, wheels: st.wheels, surface: st.surface })
         }
         st.lastSeen = tick
 
@@ -1989,6 +1999,7 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
         st.prevPos = [v.pos[0], v.pos[1], v.pos[2]]
 
         const throttle = v.throttle ?? 0
+        stepVehicleSurface(st.surface, clampedDt, fwdSpeed, throttle)
         const brake = v.brake ?? 0
         const handbrake = v.handbrake ?? false
         const slip = v.slip ?? 0

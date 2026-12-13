@@ -8,11 +8,31 @@
 //
 // Run with: node engine/test/shader-gpu-parity.mjs
 
+import { vehicleFunctions } from '../shader/vehicle/build.mjs'
+import { VEHICLE_FINISHES } from '../page/vehicle-finishes.ts'
 import { start } from './kit.mjs'
 import { compileShader, emitComputeHarness, formatDiagnostic, packInputs, packParams, unpackOutputs } from '../shader/index.ts'
 import { loadExampleShader } from '../shader/examples/index.ts'
 import { WGSL_VALIDATION_PROBES } from '../shader/examples/regressions.ts'
 import { HUSK_PBR_WGSL } from '../page/husk-materials.ts'
+
+if (vehicleFunctions !== VEHICLE_FINISHES.trim()) throw new Error('Rebuild vehicle finishes with node engine/shader/vehicle/build.mjs')
+const finishProbe = /* wgsl */ `
+${HUSK_PBR_WGSL}
+@group(0) @binding(0) var<uniform> params: vec4f;
+@group(0) @binding(1) var<storage,read> coords: array<vec2f>;
+@group(0) @binding(2) var<storage,read_write> values: array<vec4f>;
+@compute @workgroup_size(64)
+fn main(@builtin(global_invocation_id) id: vec3u) {
+  let uv = coords[id.x];
+  if (params.w > 0.0) {
+    values[id.x] = vec4f(length(rainSlope(uv,params.x,0.0,1.0)), length(rainSlope(uv,params.x,1.0,1.0)),
+                         lampReturn(uv,vec2f(0),params.x), lampReturn(uv,vec2f(.42,-.1),params.x));
+    return;
+  }
+  values[id.x] = vec4f(lacquerSlope(uv,params.x), flakeSun(uv,params.x,params.y,params.z),
+                       flakeSun(uv,1.0,params.y,params.z));
+}`
 
 // 1. Compile all shaders offline before touching WebGPU (zero per-frame compilation).
 const bodyCoatSrc = loadExampleShader('bodyCoat')
@@ -276,6 +296,30 @@ try {
     }
 
     // Run scoped edit on profile 0 (metallic-red-full) and profile 1 (tint-only-solid)
+    const finish = await compileCompute('vehicle-finishes',payload.finishProbe)
+    const coords = Float32Array.from({length:8192}, (_,i) => (i%2 ? i>>7 : (i>>1)%64) * .03125)
+    const finishRows = (optics = 0) => runOnce(finish.pipeline,new Uint8Array(new Float32Array([.03125,.999,1,optics]).buffer),
+      new Uint8Array(coords.buffer),4096*16,4096)
+    const samples = await finishRows()
+    const repeat = await finishRows()
+    const rows = new Float32Array(new Uint8Array(samples).buffer)
+    const optics = new Float32Array(new Uint8Array(await finishRows(1)).buffer)
+    let beads = 0, trails = 0, shifted = 0
+    for (let i = 0; i < optics.length; i += 4) {
+      if (optics[i] > 0) beads++
+      if (optics[i+1] > 0) trails++
+      if (Math.abs(optics[i+2] - optics[i+3]) > .05) shifted++
+    }
+    const surface = {
+      parallax: shifted > 0,
+      stretched: beads > 0 && trails > beads,
+      deterministic: samples.every((v,i) => v === repeat[i]),
+      finite: rows.every(Number.isFinite) && optics.every(Number.isFinite),
+      slope: rows.some((v,i) => i%4 < 2 && Math.abs(v) > .001),
+      sparkle: rows.some((v,i) => i%4 === 2 && v > .05),
+      filtered: rows.every((v,i) => i%4 !== 3 || v === 0),
+    }
+
     const scopedOutMetallic = await runOnce(scopedCompiled.pipeline, payload.profileParamBytes[0].bytes, payload.bodyInBytes, payload.bodyOutByteSize, payload.bodyCount)
     const scopedOutSolid = await runOnce(scopedCompiled.pipeline, payload.profileParamBytes[1].bytes, payload.bodyInBytes, payload.bodyOutByteSize, payload.bodyCount)
 
@@ -386,7 +430,7 @@ try {
     device.destroy()
 
     return {
-      ok: true,
+      ok: true, surface,
       adapter: {
         vendor: info.vendor || 'unknown',
         architecture: info.architecture || 'unknown',
@@ -422,7 +466,7 @@ try {
       },
     }
   }, {
-    genBodyHarnessWgsl,
+    finishProbe, genBodyHarnessWgsl,
     refBodyHarnessWgsl,
     scopedEditHarnessWgsl,
     brokenHarnessWgsl,
@@ -444,6 +488,7 @@ try {
   check(gpuReport.ok, `WebGPU adapter initialized${gpuReport.reason ? `: ${gpuReport.reason}` : ''}`)
   if (!gpuReport.ok) throw new Error(`WebGPU unavailable: ${gpuReport.reason}`)
 
+  for (const [name,ok] of Object.entries(gpuReport.surface)) check(ok, `vehicle finishes across 4096 GPU samples: ${name}`)
   const toBuf = (arr) => new Uint8Array(arr).buffer
   const maxRgbDiff = (a, b) => Math.max(Math.abs(a[0] - b[0]), Math.abs(a[1] - b[1]), Math.abs(a[2] - b[2]))
 

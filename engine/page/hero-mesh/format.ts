@@ -29,7 +29,7 @@ export function readNormal(v: DataView, i: number): V3 {
 
 export type HeroGet = (url: string, init?: RequestInit) => Promise<Response>
 
-export const HERO_INSTANCE_BYTES = 848
+export const HERO_INSTANCE_BYTES = 864
 export const HERO_SHADOW_BYTES = 640
 // Style C adds one vec4f to the view (`night`, #1117 round 5: x is 1 where the frame draws voxel GI, 0 where it does not).
 export const HERO_VIEW_BYTES = STYLE_C ? 288 : 272

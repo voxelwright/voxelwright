@@ -41,6 +41,7 @@ import { createContactShadowPass } from '../gtao.ts'
 import type { QualityStep } from '../res-governor.ts'
 import type { ShaderProbeGpu } from '../shader-probe.ts'
 import type { SkyLut } from '../sky-lut.ts'
+import { STREET_WHEEL_ID } from '../vehicle-surface.ts'
 import type { StreetMeshCar } from '../street-mesh.ts'
 import type { TaaPass } from '../taa.ts'
 import { usesNativeDemod, type UpscaleMode } from '../taa-config.ts'
@@ -259,6 +260,8 @@ function copyHeroInstanceOpaque(dst: MutableHeroInstance, src: HeroInstance): He
   dst.glassCrack = src.glassCrack
   dst.crackCenter = src.crackCenter
   dst.heatGain = src.heatGain
+  dst.surface = src.surface
+  dst.rain = src.rain
   dst.partMask = src.partMask
   dst.opaqueGlass = true
   dst.coarse = src.coarse
@@ -741,6 +744,7 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
         glassCrack: src.glassCrack,
         crackCenter: src.crackCenter,
         heatGain: src.heatGain,
+        surface: src.surface, rain: src.rain,
         partMask: src.partMask,
         opaqueGlass: true,
         coarse: src.coarse,
@@ -1040,7 +1044,9 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
           // both calls get the same distance so the exterior and its sub-meshes agree.
           const insideCabin = riddenAt !== undefined && Math.hypot(p.pos[0] - riddenAt[0], p.pos[1] - riddenAt[1], p.pos[2] - riddenAt[2]) < radius
           const cameraDistCells = heroEyeDist(p, camera.eye)
-          const instance = heroInstance(p, heroOriginScratch, { cameraDistCells, insideCabin })
+          const wheelId = i < heroPieces.length ? p.hero?.skin.id : STREET_WHEEL_ID + (p as StreetMeshCar).key
+          const surface = typeof wheelId === 'number' ? carWheels?.state.get(wheelId)?.surface : undefined
+          const instance = heroInstance(p, heroOriginScratch, { cameraDistCells, insideCabin, surface, rain: march.rain })
           if (!instance) continue
           if (!reflected) { if (p.hero && instance.skin === p.hero.lod1) heroLodCount1++; else heroLodCount0++ }
           acquireEntry(instance, depth, cameraDistCells)
@@ -1353,6 +1359,8 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
           huskWorldScratch.skySh = null
         }
         h.world = huskWorldScratch
+        h.wheels = carWheels?.state
+        h.rain = march.rain
         drawHusk = husk.prepare(huskInputScratch as HuskStreetInput)
       }
       const drawSigns = !podiumActive && !indoors && !off.has('signs') && (neighborhood?.prepareSigns(to, v, march.sun.s, march.day, Math.max(march.rain, march.cloud, 0.2 * march.fog), farModel.depth, overlayTemporal) ?? false)

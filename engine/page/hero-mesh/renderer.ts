@@ -24,6 +24,7 @@ import { ALPINE_WHITE, OEM_MATERIALS, HAS_PAINT_MATERIAL, PAINT_MATERIAL_SHIFT, 
 import { HERO_SHADER, HERO_SHADOW_WGSL } from "./shaders.ts"
 import { buildCarvedOccupancy, capThickness, checkCrop, makeCaps, makeCarveCaps, normalizePlanes, pickAsset, type HeroHit } from "./carve.ts"
 import { BURN_SLABS, HEAT_UNSEEN, HeroHeat, settleHeroHeat } from "./heat.ts"
+import { surfaceUnit, writeVehicleSurface, type VehicleSurface } from '../vehicle-surface.ts'
 import { VEHICLE_NEAR_FADE_START } from "../husk-materials.ts"
 
 export interface HeroSkin {
@@ -43,6 +44,8 @@ export interface HeroSkin {
   release(): void
 }
 export interface HeroInstance {
+  readonly surface?: VehicleSurface
+  readonly rain?: number
   readonly skin: HeroSkin
   /** Column-major, original primary fine coordinates to world cells relative to the current view origin. */
   readonly worldMat: ArrayLike<number>
@@ -1375,7 +1378,11 @@ export async function createHeroRenderer(
           const status = previous
             ? (lamps[0] !== previous.lamps[0] || lamps[1] !== previous.lamps[1] || lamps[2] !== previous.lamps[2] || lamps[3] !== previous.lamps[3] ? 2 : 1)
             : 0
-          words[base+56] = status; words[base+57] = instance.glassCrack ?? 0; words[base+58] = instance.heatGain ?? 1; words[base+59] = Number(instance.frontZ ?? ((instance.deform?.front ?? 0) >= 2))
+          words[base+56] = status
+          words[base+57] = surfaceUnit(instance.glassCrack ?? 0)
+          const heatGain = instance.heatGain ?? 1
+          words[base+58] = Number.isFinite(heatGain) ? Math.min(8, Math.max(0, heatGain)) : 1
+          words[base+59] = Number(instance.frontZ ?? ((instance.deform?.front ?? 0) >= 2))
           if (live) {
             ints[base+60] = live.origin[0]; ints[base+61] = live.origin[1]; ints[base+62] = live.origin[2]
           } else {
@@ -1393,7 +1400,7 @@ export async function createHeroRenderer(
           const lsz = live?.size ?? empty
           uints[base+64] = lsz[0]; uints[base+65] = lsz[1]; uints[base+66] = lsz[2]; uints[base+67] = mode
           const cc = instance.crackCenter ?? ZERO_V4_LOCAL
-          words[base+68] = cc[0]; words[base+69] = cc[1]; words[base+70] = cc[2]; words[base+71] = cc[3]
+          for (let j = 0; j < 4; j++) words[base+68+j] = Number.isFinite(cc[j]) ? cc[j] : 0
           parts[1] = (parts[1] | packLamps(instance.lamps)) >>> 0
           uints[base+72] = parts[0]; uints[base+73] = parts[1]; uints[base+74] = parts[2]; uints[base+75] = parts[3]
           const deformOrigin = instance.deformOrigin ?? ZERO_V3_LOCAL, deformScale = instance.deformScale ?? 1
@@ -1439,6 +1446,7 @@ export async function createHeroRenderer(
           } else {
             words[base+208] = 0; words[base+209] = 0; words[base+210] = 0; words[base+211] = 0
           }
+          writeVehicleSurface(words, base + 212, instance.surface, instance.rain)
           poses.set(instance.skin,{ world: words.slice(base,base+16),
             origin: [origin[0], origin[1], origin[2]], lamps: [lamps[0], lamps[1], lamps[2], lamps[3]] })
 

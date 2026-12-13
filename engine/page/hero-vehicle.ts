@@ -301,6 +301,8 @@ export interface WornHeroSub {
   readonly skin: HeroSkin
 }
 export interface WornHero {
+  /** Fixed inspection state on a stationary Workbench car. */
+  surfacePreview?: HeroInstance['surface'] & { rain?: number }
   readonly skin: HeroSkin
   /** Forked sub-mesh skins (#584). Release them with `releaseWornHero`, never one by one. */
   readonly subs?: readonly WornHeroSub[]
@@ -353,6 +355,8 @@ export type HeroPosed = Pick<Piece, 'hero' | 'pos' | 'rot' | 'cell' | 'texOffset
 export const HERO_LOD1_DIST = 260
 
 export interface HeroLodOptions {
+  readonly surface?: HeroInstance['surface']
+  readonly rain?: number
   /** Eye to the centre of the vehicle's box (`heroEyeDist`), in world cells. */
   readonly cameraDistCells?: number
   readonly insideCabin?: boolean
@@ -685,6 +689,7 @@ export function heroInstance(piece: HeroPosed, origin: V3, lod?: HeroLodOptions)
   return {
     // A coarse far skin or a closed intact hero with no cockpit sub-mesh has nothing behind its panes:
     // draw dark smoked privacy glass instead of a see-through void onto the road (#584, #1137).
+    surface: hero.surfacePreview ?? lod?.surface, rain: hero.surfacePreview?.rain ?? lod?.rain,
     skin, coarse, opaqueGlass: coarse || (!hasCockpit && !openCabin), wrecked: !!hero.hulk || !!piece.charred, ...(piece.strobes !== undefined ? { strobes: piece.strobes } : {}), ...(doorOpen ? { doorFLOpen: piece.doorFL } : {}), worldMat: [...a, 0, ...b, 0, ...c, 0, ...translate, 1], deform: piece.deform,
     deformOrigin: crop, live: hero.live, planes: hero.planes, ejected: hero.ejected, hasEngineBay: hasHeroEngineBay(hero), partMask: hero.partMask, frontZ: hero.front >= 2, frontNegative: (hero.front & 1) !== 0,
     // A plain paint hides the livery's own kit (light bar, strobes); its grille and plates stay the car's.

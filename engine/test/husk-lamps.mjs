@@ -82,7 +82,9 @@ try {
   page.on('pageerror', (e) => pageErrors.push(e.message))
   page.on('response', (r) => { if (r.status() >= 400) console.log(`  page ${r.status()}: ${r.url()}`) })
   page.on('console', (m) => { if (m.type() === 'error' || m.type() === 'warning') console.log(`  page ${m.type()}: ${m.text().slice(0, 400)}`) })
-  await page.goto(`${srv.url}/city?stage=workbench&headless=1&fly=0&people=0&fire=0&hour=23`, { waitUntil: 'domcontentloaded' })
+  // Pin exposure and resolution. Under load the governor and the histogram otherwise move
+  // the whole image between the two lamps-off controls.
+  await page.goto(`${srv.url}/city?stage=workbench&headless=1&fly=0&people=0&fire=0&hour=23&scale=1&adapt=0`, { waitUntil: 'domcontentloaded' })
   await page.waitForFunction(() => globalThis.engine?.workbench?.setHuskDisplay, null, { timeout: 45_000 }).catch((e) => { throw new Error(`the workbench page did not come up: ${e.message}; page errors: ${pageErrors.join(' | ')}`) })
 
   // The staged car is the synthetic pack, drawn at night under the street's lamps, from the front and from behind.

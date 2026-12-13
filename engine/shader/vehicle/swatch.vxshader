@@ -1,0 +1,36 @@
+shader vehicle_swatch {
+  import pearl from "./finishes.vxshader"
+  import sparkle from "./finishes.vxshader"
+  import temper from "./finishes.vxshader"
+  import peel from "./finishes.vxshader"
+  import bead_aspect from "./finishes.vxshader"
+  import brush from "./finishes.vxshader"
+  input surface {
+    base: color
+    nv: unit
+    strength: unit
+    distance: float
+    seed: unit
+    nh: unit
+    footprint: float
+    heat: unit
+    wear: unit
+    speed: unit
+  }
+  output {
+    paint: color
+    glint: unit
+    exhaust: color
+    exposure: vec3
+    stretch: float
+    radial: float
+  }
+  layer finish {
+    paint = pearl(base, nv, strength)
+    glint = sparkle(distance, seed, nh, footprint)
+    exhaust = temper(heat)
+    exposure = peel(wear)
+    stretch = bead_aspect(speed)
+    radial = brush(nh)
+  }
+}

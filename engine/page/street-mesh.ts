@@ -22,8 +22,7 @@ export const STREET_MESH_DIST = 1600
 export const STREET_MESH_CONSTRAINED_DIST = 1000
 /** Hysteresis factor past `max` before releasing a sleeping car's mesh back to voxels, preventing boundary flicker. */
 export const STREET_MESH_HYSTERESIS = 1.15
-/** Wheel ids for sleeping cars, clear of living things' and chunks' ids (wheels.ts keys its state by id). */
-export const STREET_WHEEL_ID = 1 << 30
+export { STREET_WHEEL_ID } from './vehicle-surface.ts'
 /** Maximum combined phone hero-mesh model types (sleeping street-mesh + awake player/living masks) before evicting idle types (#544). */
 export const PHONE_MAX_STREET_MESH_TYPES = 2
 /** How long a type counts as in use after a car asked for it: a prewarm never takes the place of one that does (#544). */
