@@ -1,13 +1,10 @@
-// Brotli in wasm (#1113, core/brotli): for stored.ts where the browser has no DecompressionStream('brotli') (Chromium).
-// 216 KB of wasm, 59 KB on the wire, fetched the first time a context needs it. About 330 MB/s of output on a
-// macbook, 1.4x native zlib; the largest release file took 8 ms. A worker decodes on its own thread; the page hands its
-// files to one decode worker (brotli-worker.ts), so none of it runs on the page's thread.
+// Stored Brotli copies in browsers without stream support and FAR1 deltas on all devices.
+// Both reuse one Wasm instance per worker. Page-thread Brotli requests go to brotli-worker.ts.
 
 import { memoryTierOf } from './auto-detect.ts'
+import type { FarCodec } from './far-faces.ts'
 
-interface Exports {
-  memory: WebAssembly.Memory
-  input(n: number): number
+interface Exports extends FarCodec {
   decode(n: number): number
   output(): number
   trim?(): void

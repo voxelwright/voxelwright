@@ -25,6 +25,7 @@ import { createHash } from 'node:crypto'
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
+import { packFaces, readFaces } from './codec.mjs'
 
 const arg = (name, fallback) => { const at = process.argv.indexOf(`--${name}`); return at > 0 ? process.argv[at + 1] : fallback }
 const release = process.argv[2]
@@ -62,11 +63,7 @@ for (const [key, recs] of Object.entries(far.tiles)) {
   if (!inView([x * far.size, -2000, z * far.size], [(x + 1) * far.size, 6000, (z + 1) * far.size])) continue
   for (const rec of recs) {
     if (!rec) continue
-    const b = readFileSync(join(release, rec.path)), length = b.readUInt32LE(4), head = JSON.parse(b.subarray(8, 8 + length).toString())
-    const g = b.subarray(8 + length), n = g.length / 20, flat = Buffer.alloc(g.length)
-    if (head.grouped) for (let j = 0; j < 20; j++) for (let i = 0; i < n; i++) flat[i * 20 + j] = g[j * n + i]
-    else g.copy(flat)
-    objects.push({ key, band: recs.indexOf(rec), head, words: new Uint32Array(flat.buffer, flat.byteOffset, flat.length / 4), n })
+    objects.push({ key, band: recs.indexOf(rec), ...readFaces(readFileSync(join(release, rec.path))) })
   }
 }
 
@@ -205,11 +202,7 @@ for (const [key, list] of [...byTile].sort()) {
   if (!start) continue
   const all = new Uint8Array(start * 20)
   for (const [k, c] of chunks.entries()) all.set(new Uint8Array(c.buffer, c.byteOffset, 20), k * 20)
-  const grouped = new Uint8Array(all.length)
-  for (let i = 0; i < start; i++) for (let j = 0; j < 20; j++) grouped[j * start + i] = all[i * 20 + j]
-  let head = Buffer.from(JSON.stringify({ version: 1, sections, styles, sun, grouped: true }))
-  head = Buffer.concat([head, Buffer.alloc((4 - (head.length % 4)) % 4, 32)])
-  const body = Buffer.concat([Buffer.from('FAR1'), Buffer.from(new Uint32Array([head.length]).buffer), head, grouped])
+  const body = packFaces({ version: 1, sections, styles, sun, grouped: true }, all, false)
   const path = `far/landing/${key}.far`
   writeFileSync(join(out, path), body)
   listing.tiles[key] = { path, bytes: body.length, sha256: createHash('sha256').update(body).digest('hex') }

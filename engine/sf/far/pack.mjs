@@ -18,8 +18,8 @@
 //   - A `.far` file: 'FAR1', a u32 length, that many bytes of JSON (spaces to a multiple of 4), then the faces with
 //     each of their 20 bytes grouped (all faces' byte 0, then all byte 1, ...), which Brotli packs better. The JSON
 //     says the sections: faces in one frame (where its corner is, its cell, its turn), their range and bounds in the
-//     world's cells, in runs by which way they look (1 up, 2 to 5 the walls), each run biggest first with how many of
-//     its faces are at least each of `lods` metres across.
+//     world's cells, in runs by which way they look (1 up, 2 to 5 the walls), each run in descending LOD slices.
+//     Band 1 uses the delta layout in codec.mjs within those same prefix counts.
 //
 // One owner a place: the wedge's faces inside it, the squares' outside. A tile the wedge holds whole is the place's;
 // one it holds in part takes both, each face by where its middle is: the tiles round the landing's eye are in part,
@@ -30,6 +30,7 @@ import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
+import { packFaces } from './codec.mjs'
 
 const arg = (name, fallback) => { const at = process.argv.indexOf(`--${name}`); return at > 0 ? process.argv[at + 1] : fallback }
 const FAR = join(homedir(), '.village', 'engine', 'sf', 'far')
@@ -127,7 +128,7 @@ const sign = (key) => createHash('sha256').update(`${PACKED}\n${owner.get(key)}$
 // ── What changed since the last packing ──
 const before = existsSync(join(out, 'far.json')) && existsSync(join(out, 'far.state.json')) ? { ...JSON.parse(readFileSync(join(out, 'far.json'), 'utf8')), sources: JSON.parse(readFileSync(join(out, 'far.state.json'), 'utf8')) } : null
 /** How this packs a tile (the FAR1 object's own layout): raised when it changes, so every tile is packed again. */
-const PACKED = 5
+const PACKED = 6
 // The listing is the release manifest's `far` (engine/sf/release.md, version 1); what each tile was made from is
 // kept beside it in far.state.json, for packing again only what changed.
 const listing = { version: 1, size: SIZE, bands: BANDS, lods: LODS, tiles: {} }
@@ -241,12 +242,8 @@ for (let at = 0; at < todo.length; at += BATCH) {
       const all = new Uint8Array(start * 20)
       let o = 0
       for (const c of chunks) { all.set(new Uint8Array(c.buffer), o); o += c.byteLength }
-      // Each of a face's 20 bytes grouped: byte j of face i at j * n + i.
-      const grouped = new Uint8Array(all.length)
-      for (let i = 0; i < start; i++) for (let j = 0; j < 20; j++) grouped[j * start + i] = all[i * 20 + j]
-      let head = Buffer.from(JSON.stringify({ version: 1, sections, styles: meta.styles, sun: ['place', 'both'].includes(owner.get(key)) ? meta.sun : null, grouped: true }))
-      head = Buffer.concat([head, Buffer.alloc((4 - (head.length % 4)) % 4, 32)])
-      const body = Buffer.concat([Buffer.from('FAR1'), Buffer.from(new Uint32Array([head.length]).buffer), head, grouped])
+      // Only band 1 uses the delta layout. Its sort stays inside each measured LOD prefix.
+      const body = packFaces({ version: 1, sections, styles: meta.styles, sun: ['place', 'both'].includes(owner.get(key)) ? meta.sun : null, grouped: true }, all, band === 1)
       const path = `far/${band}/${key}.far`
       mkdirSync(join(out, 'far', String(band)), { recursive: true })
       writeFileSync(join(out, path), body)

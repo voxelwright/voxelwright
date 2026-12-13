@@ -41,6 +41,7 @@ From `engine/`:
 
 ```sh
 cd engine
+npm run core                         # build the FAR1 codec and landmark rules
 sh sf/far/grow.sh                    # bake new or changed squares, repack only the tiles they touch
 sh sf/far/grow.sh --watch 300        # the same every five minutes, while the city run goes on
 node sf/far/coverage.mjs             # how many lidar squares are archived, baked and packed
@@ -61,6 +62,7 @@ To put new far tiles or a new first-view cut into a release, restock it ([releas
 | --- | --- |
 | `bake.py` | One square's faces, a block per 500 m tile it touches. Skips a square whose archive is unchanged. |
 | `pack.mjs` | Packs the blocks into far tiles and their listing (`far.json`, `far/<band>/<x>_<z>.far`). Repacks only tiles whose sources changed. Raise `PACKED` when the object layout changes. |
+| `codec.mjs` | Groups the 20 byte planes. For band 1 the Rust codec sorts within each LOD slice and stores deltas. Offline readers use the same decoder as the worker. |
 | `heroes.mjs` | Landmarks' faces from their rules, as a source for `pack.mjs` |
 | `landing.mjs` | The first-view cut: of every band, only the faces seen from the realm's arrival camera (`sf/realm.json`), one object a tile, fetched before the first picture |
 | `grow.sh` | Runs `bake.py`, `pack.mjs` and `coverage.mjs` |

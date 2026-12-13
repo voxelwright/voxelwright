@@ -32,7 +32,8 @@ bytes (`runWorkerFirst` excludes `!/releases/*.br` and `!/bay/*.br`). The page t
 ## Build and load
 
 - **Its own crate.** `engine/core/brotli` is not a dependency of the core, so the core stays dependency-free and its
-  size. Safari and Firefox never download the decoder.
+  size. Safari and Firefox use native Brotli. Their far worker also loads this module once when it first
+  encounters a delta tile (#1626).
 - **Build.** [core/build.mjs](../../../engine/core/build.mjs) builds it after the core, always with the release
   profile (LTO, one codegen unit, `panic = "abort"`), into `page/brotli.wasm`.
 - **Caching.**
@@ -44,6 +45,12 @@ bytes (`runWorkerFirst` excludes `!/releases/*.br` and `!/bay/*.br`). The page t
 - **ABI.** The exports are `input(n) -> ptr`, `decode(n) -> len | -1`, `output() -> ptr`, and `trim()`, with no
   imports and no glue. One input and one output buffer are reused, the caller copies the output out, and `trim()`
   releases scratch capacities above 256 KiB after each decode.
+- **FAR1** (#1626). The module also exports `far_sort(start, end)` and `far_delta(encode, first)`.
+  The baker stably sorts disjoint LOD slices in the input buffer and encodes a tile at once.
+  The worker decodes 8,192 faces per chunk with no await between chunks. The first chunk resets the
+  predictors. Keep this synchronous because Brotli and far tiles share `input`. The module with these
+  exports measured 233,101 bytes before compression and 63,587 bytes at quality 11 on December 13.
+  See [the release format](../../../guide/sf-release.md#far1-far-faces) for field widths and checks.
 - **Phone idle teardown (#544).** On constrained/phone tiers (`memoryTierOf(...) === 'constrained'`, synced by
   `bay.ts` `setBudgetTier`), `brotli.ts` terminates `brotli-worker.ts` after 3 s idle (shortened to 250 ms after any
   decode `>= 4 MiB`) and respawns it cleanly on the next decode so `page/brotli.wasm`'s non-shrinkable linear memory is

@@ -1,4 +1,5 @@
 // node test/far-ground.mjs [--gpu] [--partial path/to/one-square/far.json] [--legacy path/to/manifest.json]
+import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -6,6 +7,7 @@ import { join } from 'node:path'
 import { arg, has, start } from './kit.mjs'
 import { World, SIDE } from '../page/world.ts'
 import { grounded } from '../page/far.ts'
+import { readFaces } from '../sf/far/codec.mjs'
 
 const legacy = arg('legacy', null), partial = arg('partial', null)
 const listing = (file) => { const r = JSON.parse(readFileSync(file)); return r.far ?? r }
@@ -26,7 +28,11 @@ const square = (key, xs) => {
 const pack = () => {
   execFileSync(process.execPath, [new URL('../sf/far/pack.mjs', import.meta.url).pathname,
     '--squares', join(dir, 'squares'), '--heroes', join(dir, 'none'), '--place', join(dir, 'none'), '--out', join(dir, 'out')])
-  return listing(join(dir, 'out', 'far.json'))
+  const result = listing(join(dir, 'out', 'far.json'))
+  const { head, words } = readFaces(readFileSync(join(dir, 'out', result.tiles['96_131'][1].path)))
+  assert.equal(head.delta, 1)
+  assert.deepEqual([...words], [1 << 22, 20 << 16, 1, 0, 0])
+  return result
 }
 let patch, joined
 try {
