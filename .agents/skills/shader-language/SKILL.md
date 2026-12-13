@@ -83,3 +83,8 @@ Version 1, 2026-12-13 (#1527, vision #1525). Zero-dependency strict TypeScript c
 
 - The local Workbench loads `engine/page/workbench-shader.ts` on demand. Keep compiler imports out of the release Studio module host. Use `doc.program` for graph and source spans. Instance drafts reuse the checked program. Pass one gesture symbol per slider drag so each accepted value is savable and one undo rolls back the whole drag. Preview `draft.after` with `draft.revision` before applying a change or `historyDraft`.
 - Run `SHADER_FRAMES=/tmp/coat node engine/test/shader-editor.mjs` for the actual IDE Lab drawer. Keep temporal jitter off for pixel equality. The opaque body inspector replays the main mesh slot on demand before lighting. It does not sample the final composite.
+
+## Compare and refine (#1541)
+
+- In the editor, bind a comparison to the current document, layer, Studio session and selected conversation. Request two expressions together via the authenticated Bridge. For a comparison only, return both `answer` and `alternative` plus a short `explanation`. The browser validates both against its own document and checks the fixed panel before offering Apply.
+- Run `SHADER_FRAMES=/tmp/coat node engine/test/shader-editor.mjs` for matched candidates, the lock-breaking control, ten edits, resource counts and offline restore. The fixture replays two Astra answers with a synthetic gradient. It substitutes thread dispatch. For a live trial use an existing connected conversation and deliberately selected synthetic data. Report build time and warm draws separately.

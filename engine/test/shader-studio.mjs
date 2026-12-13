@@ -259,3 +259,30 @@ test('release or close revokes a pending or reviewed turn without another tool c
   await control.close()
   assert.equal((await Promise.race([second.result, Promise.resolve({ status: 'pending' })])).status, 'stale')
 })
+
+test('paired answers share a base, repair together and cannot bypass editor approval', async t => {
+  const { shaders, create, edit, send } = fixture(t)
+  const first = shaders.request(create)
+  await send(first)
+  const doc = first.approve()
+  const turn = shaders.request({ ...edit(doc), compare: true })
+  const bad = await send(turn, replacement, 1, { alternative: 'unknown_color', explanation: 'two colours' })
+  assert.equal(bad.repairAttempt, 2)
+  const alternative = replacement.replace('0.22', '0.11')
+  await send(turn, replacement, 2, { alternative, explanation: 'B halves A' })
+  const result = await turn.result
+  assert.deepEqual(result.variations.answers, [replacement, alternative])
+  assert.throws(() => turn.approve(), /editor/)
+  assert.equal(doc.current.source, source)
+  turn.cancel()
+})
+
+test('identical alternatives receive the repair opportunity', async t => {
+  const { shaders, create, edit, send } = fixture(t)
+  const first = shaders.request(create)
+  await send(first)
+  const turn = shaders.request({ ...edit(first.approve()), compare: true })
+  const duplicate = await send(turn, replacement, 1, { alternative: replacement, explanation: 'Same' })
+  assert.equal(duplicate.repairAttempt, 2)
+  assert.match(duplicate.diagnostics[0].message, /distinct/)
+})

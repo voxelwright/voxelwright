@@ -26,6 +26,7 @@ import {
   discoverLocalT3Server,
   T3ConnectionManager,
 } from './t3-client.mjs'
+import { materialLibrary } from '../shader/material.ts'
 import { shaderRequests } from './shader.mjs'
 import { acceptWebSocket, rejectUpgrade } from './ws-server.mjs'
 
@@ -378,10 +379,21 @@ export async function createStudioBridge({
         return sendJson(req, res, 200, { ok: true, result: resLaunch, attachments: uploaded })
       }
 
-      if (url.pathname === '/studio/api/t3/send-message' && req.method === 'POST') {
+      const compare = url.pathname === '/studio/api/shader/compare'
+      if ((compare || url.pathname === '/studio/api/t3/send-message') && req.method === 'POST') {
         const body = await readJson(req)
         const client = t3.get(body.environmentId)
         if (!client) return sendJson(req, res, 404, { error: 'No T3 environment connected' })
+        let turn
+        if (compare) {
+          const session = body.sessionId && hub.getSession(body.sessionId)
+          if (!session?.control.agentCanActNow('mcp')) throw Error('Choose Let Agent Drive in Tools before requesting variations.')
+          if (typeof body.source !== 'string' || Buffer.byteLength(body.source) > 8192) throw Error('Shader exceeds size limit')
+          const document = materialLibrary(null).create('panel', { source: body.source, instances: { body: {} }, protectedTargets: [], resources: {} })
+          turn = shaders.request({ control: session.control, document, revision: document.revision, compare: true,
+            asset: 'body paint', target: { kind: 'expression', layer: body.layer, name: 'albedo' }, brief: body.brief })
+          res.once('close', turn.cancel)
+        }
         const uploaded = []
         const contextRecords = [...(Array.isArray(body.contextRecords) ? body.contextRecords : [])]
         for (const file of Array.isArray(body.files) ? body.files : []) {
@@ -390,9 +402,12 @@ export async function createStudioBridge({
           uploaded.push({ id: att.attachmentId, type: att.type, name: att.name, mimeType: att.mimeType, sizeBytes: att.sizeBytes })
           contextRecords.push({ kind: att.type === 'image' ? 'image' : 'file', label: file.label || att.name, attachmentId: att.attachmentId, name: att.name, mimeType: att.mimeType, sizeBytes: att.sizeBytes })
         }
+        if (res.destroyed) return
+        // Upload may outlive the lease, deadline or selection.
+        try { turn?.check() } catch { return sendJson(req, res, 409, { error: 'Comparison expired. Please try again.' }) }
         const result = await client.dispatchMessage({
           threadId: body.threadId,
-          text: body.text,
+          text: turn?.prompt ?? body.text,
           contextRecords,
           attachments: uploaded,
           modelSelection: body.modelSelection,
@@ -400,6 +415,12 @@ export async function createStudioBridge({
           deliveryIntent: body.deliveryIntent,
           freshContext: body.freshContext,
         })
+        if (turn) {
+          const proposal = await turn.result
+          if (res.destroyed) return
+          if (!proposal.variations) throw Error(proposal.attempts.at(-1)?.diagnostics[0]?.message ?? proposal.status)
+          return sendJson(req, res, 200, proposal.variations)
+        }
         return sendJson(req, res, 200, { ok: true, result, attachments: uploaded })
       }
 
