@@ -65,7 +65,7 @@ export interface PlayHooks {
   readonly shades: () => readonly { at: readonly [number, number, number]; yaw: number; half: readonly [number, number]; high: number; lift: number; scorch?: number }[]
   readonly wheelVehicles: () => WheelVehicle[]
   readonly groundUnder: (x: number, y: number, z: number) => number
-  readonly groundSample: (x: number, z: number) => { y: number; kind: number }
+  readonly groundSample: (x: number, z: number, out?: { y: number; kind: number }) => { y: number; kind: number }
   readonly drawAhead: (now: number) => void
   readonly fallOn: (dt: number) => void
   readonly stepSpells: (dt: number) => void

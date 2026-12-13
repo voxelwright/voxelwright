@@ -50,6 +50,7 @@ import type { PacingFeature } from '../features/pacing.ts'
 import type { FeedbackUi } from '../feedback.ts'
 import type { First } from '../first.ts'
 import type { Grass } from '../grass.ts'
+import type { GroundTrails } from '../ground-trails.ts'
 import type { HeroRenderer } from '../hero-mesh.ts'
 import type { Hud } from '../hud.ts'
 import type { Input } from '../input.ts'
@@ -276,6 +277,7 @@ export interface LocalRealmUiDeps {
   readonly getCombat: () => CombatTools | null
   readonly getMagic: () => { clear(): void } | null
   readonly getGrass: () => Grass | null
+  readonly getGroundTrails?: () => GroundTrails | null
   readonly setGrassNeedsRefresh: (v: boolean) => void
   readonly setLastBlast: (v: null) => void
   readonly setHangOwed: (v: number) => void
@@ -412,7 +414,7 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
     ragdolls, limp, folkSeen, wheelsOff, ragdollMade, cleftWaiters, moving,
     getLying, clearLying, clearPutting, asked, shocks, cuts, placedLamps,
     shotFolkSeeds, spoiled, getCleave, getRewind, getRubble, getCombat, getMagic,
-    getGrass, setGrassNeedsRefresh, setLastBlast, setHangOwed, setMoverHanging,
+    getGrass, getGroundTrails, setGrassNeedsRefresh, setLastBlast, setHangOwed, setMoverHanging,
     setAsleepUnsupported, setHeard, setWaiting, setBodies, setBurning, setRunning,
     setTicking, setTickSentAt, setOwed, setFlames, spellsReady, getSpellRate,
     getCatenaryWires, ensureCatenaryWires, getCatenaryEnabled, setCatenaryEnabled,
@@ -508,6 +510,7 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
         smoke.clear()
         debris.clear()
         getGrass()?.clear()
+        getGroundTrails?.()?.clear()
         setGrassNeedsRefresh(true)
         setLastBlast(null)
         combat?.select(null)
@@ -1119,6 +1122,7 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
     get cleave() { return getCleave() },
     get rewind() { return getRewind() },
     get grass() { return getGrass() },
+    get groundTrails() { return getGroundTrails?.() ?? null },
     get avbd() { return getRubble() },
     get billows() { return smoke.billows },
     get combat() { return getCombat() },

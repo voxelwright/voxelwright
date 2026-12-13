@@ -127,7 +127,7 @@ export interface ToolsApiDeps {
   readonly pluginDraws: Passes
   readonly shades: PlayHooks['shades']
   readonly groundUnder: (x: number, y: number, z: number) => number
-  readonly groundSample: (x: number, z: number) => { y: number; kind: number }
+  readonly groundSample: (x: number, z: number, out?: { y: number; kind: number }) => { y: number; kind: number }
   readonly off: Set<string>
   readonly overlayPasses: { passes: number; merged: number; mask: number; readonly stages: string[] }
   readonly spent: Record<string, number>

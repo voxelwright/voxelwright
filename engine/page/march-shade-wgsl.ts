@@ -200,6 +200,10 @@ struct ShadeExtra {
   skyExposures: vec4f,
   // x: reflected-sky whitening (0 = off), y: Style C Bay water (0 = off), z: Style C foliage clean (0 = off), w: unused (#1051, #1159).
   skyReflect: vec4f,
+  // Ground trails (#1559): xy = toroidal patch origin relative to march anchor (cells), zw = wrap UV offset in [0, 1).
+  trailOrigin: vec4f,
+  // Ground trails (#1559): x = active (0/1), y = 1 / dim, z = epoch trailTime (s), w = snowSparkle strength (0..1).
+  trailParams: vec4f,
 }
 `
 
@@ -397,6 +401,162 @@ export function wireShadowBindings(group: number, startBinding = 9): string {
 @group(${group}) @binding(${startBinding + 2}) var wireShadowSamp: sampler;
 `
 }
+
+export function groundTrailBindings(group = 3, texBinding = 15, sampBinding = 16): string {
+  return /* wgsl */ `
+@group(${group}) @binding(${texBinding}) var groundTrailTex: texture_2d<f32>;
+@group(${group}) @binding(${sampBinding}) var groundTrailSamp: sampler;
+`
+}
+
+// Rolling 64 m x 64 m toroidal 2D ground-trail surface shading (#1559):
+//   - Soft ground (sand, dirt/mud, snow, grass): 1-step parallax recess, 4-tap finite-difference indented normal,
+//     cavity darkening + ambient occlusion, subtle displaced rim highlight, and snow crystal sparkle suppression.
+//   - Hard surfaces (sidewalk concrete, asphalt, stone, brick, wood): drying wet footprints/tire tracks with glossy
+//     sheen + porous darkening, plus mud and combat-blood stains that dry and fade cleanly back to baseline.
+// Single-exit helper (no early returns, no dynamic local arrays) for fast WebKit Metal AGX compilation (#431).
+export const GROUND_TRAIL_WGSL = /* wgsl */ `
+struct GroundTrailEval {
+  albedo: vec3f,
+  n: vec3f,
+  rough: f32,
+  ao: f32,
+  mirror: f32,
+  sparkle: f32,
+  wet: f32,
+}
+
+fn trailSnowHash(c: vec2i) -> f32 {
+  var h = (bitcast<u32>(c.x) * 0x8da6b343u) ^ (bitcast<u32>(c.y) * 0xd8163841u) ^ 0x9e3779b9u;
+  h = (h ^ (h >> 15u)) * 0x2c1b3c6du;
+  h = (h ^ (h >> 12u)) * 0x297a2d39u;
+  return f32((h ^ (h >> 15u)) >> 8u) * (1.0 / 16777215.0);
+}
+
+fn evalGroundTrail(
+  p: vec3f,
+  n: vec3f,
+  rd: vec3f,
+  albedoIn: vec3f,
+  roughIn: f32,
+  stuff: u32,
+  ci: u32,
+  hitT: f32,
+) -> GroundTrailEval {
+  var out = GroundTrailEval(albedoIn, n, roughIn, 1.0, 0.0, 0.0, 0.0);
+  let upOk = n.y > 0.5 && stuff != 5u && stuff != 11u && stuff != 15u;
+  let lum = dot(albedoIn, vec3f(0.2126, 0.7152, 0.0722));
+  let isSnow = upOk && ((stuff == 4u && (ci == 1u || ci == 2u || ci == 3u || ci == 166u || (lum > 0.42 && albedoIn.b >= albedoIn.r * 0.88))) || (stuff == 14u && ci == 1u));
+  let isSoft = upOk && (stuff == 4u || stuff == 1u || stuff == 3u || isSnow);
+  var indentVal = 0.0;
+
+  if (upOk && shadeExtra.trailParams.x > 0.5) {
+    let local = p.xz - shadeExtra.trailOrigin.xy;
+    let edgeDist = min(min(local.x, 640.0 - local.x), min(local.y, 640.0 - local.y));
+    let edgeFade = smoothstep(4.0, 44.0, edgeDist);
+    if (edgeFade > 0.001) {
+      let uv = local * (1.0 / 640.0) + shadeExtra.trailOrigin.zw;
+      // textureGather(3) reads the 4 unfiltered corner timestamps so bilinear edge filtering never ages fresh rims.
+      let a4 = textureGather(3, groundTrailTex, groundTrailSamp, uv);
+      let stampT = max(max(a4.x, a4.y), max(a4.z, a4.w));
+      if (stampT > 0.001) {
+        let age = max(0.0, shadeExtra.trailParams.z - stampT);
+        let indentFade = (1.0 - smoothstep(45.0, 75.0, age)) * edgeFade;
+        let wetFade = (1.0 - smoothstep(4.0, 24.0, age)) * edgeFade;
+        let stainFade = (1.0 - smoothstep(18.0, 55.0, age)) * edgeFade;
+
+        let raw0 = textureSampleLevel(groundTrailTex, groundTrailSamp, uv, 0.0);
+        var uvS = uv;
+        var raw = raw0;
+        if (isSoft && indentFade > 0.001 && raw0.r > 0.002) {
+          let pDistFade = 1.0 - smoothstep(140.0, 320.0, hitT);
+          let viewSlope = rd.xz / max(-rd.y, 0.42);
+          let pDepth = select(0.42, 0.56, isSnow || stuff == 4u);
+          uvS = uv + viewSlope * (raw0.r * indentFade * pDepth * (1.0 / 640.0) * pDistFade);
+          raw = textureSampleLevel(groundTrailTex, groundTrailSamp, uvS, 0.0);
+        }
+
+        if (isSoft && indentFade > 0.001) {
+          let du = shadeExtra.trailParams.y;
+          let hL = textureSampleLevel(groundTrailTex, groundTrailSamp, uvS - vec2f(du, 0.0), 0.0).r;
+          let hR = textureSampleLevel(groundTrailTex, groundTrailSamp, uvS + vec2f(du, 0.0), 0.0).r;
+          let hD = textureSampleLevel(groundTrailTex, groundTrailSamp, uvS - vec2f(0.0, du), 0.0).r;
+          let hU = textureSampleLevel(groundTrailTex, groundTrailSamp, uvS + vec2f(0.0, du), 0.0).r;
+          let hMax = max(raw.r, max(max(hL, hR), max(hD, hU)));
+          if (hMax > 0.002) {
+            let softScale = select(1.0, 0.62, stuff == 3u);
+            let distN = 1.0 - smoothstep(180.0, 420.0, hitT);
+            let nGain = select(1.90, 2.30, isSnow || stuff == 4u) * softScale * indentFade * distN;
+            let gx = (hR - hL) * nGain;
+            let gz = (hU - hD) * nGain;
+            var bent = normalize(vec3f(n.x + gx, n.y, n.z + gz));
+            let ndv = dot(bent, -rd);
+            if (ndv < 0.06) {
+              let baseNdv = dot(n, -rd);
+              let keepF = clamp((baseNdv - 0.06) / max(baseNdv - ndv, 1e-4), 0.0, 1.0);
+              bent = normalize(mix(n, bent, keepF));
+            }
+            out.n = bent;
+            indentVal = clamp(raw.r * indentFade * softScale, 0.0, 1.0);
+            let rim = max(0.0, (hL + hR + hD + hU) * 0.25 - raw.r) * indentFade * softScale;
+            if (isSnow) {
+              // Compressed snow darkens subtly toward cool ice-blue and smooths slightly.
+              out.albedo = out.albedo * mix(vec3f(1.0), vec3f(0.74, 0.83, 0.96), indentVal * 0.56);
+              out.albedo = out.albedo * (1.0 + rim * 0.05);
+              out.rough = mix(out.rough, 0.52, indentVal * 0.45);
+              out.ao = 1.0 - indentVal * 0.28;
+            } else {
+              // Compressed sand/dirt/mud/grass shows damp/packed cavity darkening and a subtle displaced lip.
+              out.albedo = out.albedo * (1.0 - indentVal * 0.34) * (1.0 + rim * 0.06);
+              out.rough = mix(out.rough, max(0.45, out.rough * 0.82), indentVal * 0.35);
+              out.ao = 1.0 - indentVal * 0.36;
+            }
+          }
+        }
+
+        let wet = clamp(raw.g * wetFade, 0.0, 1.0);
+        let mud = clamp(max(raw.b, 0.0) * stainFade, 0.0, 1.0);
+        let blood = clamp(max(-raw.b, 0.0) * stainFade, 0.0, 1.0);
+        out.wet = wet;
+
+        if (wet > 0.004) {
+          let wetDark = select(0.32, 0.44, stuff == 7u || stuff == 4u || stuff == 1u);
+          out.albedo = out.albedo * (1.0 - wet * wetDark);
+          out.rough = mix(out.rough, 0.12, wet * 0.86);
+          out.mirror = max(out.mirror, wet * 0.24);
+        }
+        if (mud > 0.004) {
+          let mudCol = vec3f(0.072, 0.048, 0.028) * mix(1.0, 0.56, wet);
+          let mudMix = mud * select(0.78, 0.62, stuff == 6u);
+          out.albedo = mix(out.albedo, mudCol, mudMix);
+          out.rough = mix(out.rough, mix(0.92, 0.26, wet), mud * 0.80);
+        }
+        if (blood > 0.004) {
+          let bloodCol = mix(vec3f(0.115, 0.012, 0.008), vec3f(0.245, 0.014, 0.010), wet);
+          out.albedo = mix(out.albedo, bloodCol, clamp(blood * 0.92, 0.0, 0.95));
+          out.rough = mix(out.rough, mix(0.78, 0.22, wet), blood * 0.85);
+          out.mirror = max(out.mirror, blood * wet * 0.09);
+        }
+      }
+    }
+  }
+
+  // Sunlit snow micro-crystal sparkle on untouched snow, cleanly suppressed inside compressed footprints/ruts.
+  if (isSnow && shadeExtra.trailParams.w > 0.01 && hitT < 240.0) {
+    let distSpark = 1.0 - smoothstep(45.0, 220.0, hitT);
+    let suppress = 1.0 - smoothstep(0.06, 0.42, indentVal);
+    let anchorWrap = (vec2i(shadeExtra.anchorInfo.xz) & vec2i(1023)) * 4;
+    let wCell = (vec2i(floor(p.xz * 4.0)) + anchorWrap) & vec2i(4095);
+    let viewBucket = vec2i(floor(rd.xz * 9.0));
+    let h0 = trailSnowHash(wCell + viewBucket * vec2i(37, 53));
+    let h1 = trailSnowHash((wCell >> vec2u(1u)) + viewBucket * vec2i(17, 29));
+    let glint = smoothstep(0.955, 0.996, h0) * (0.55 + 0.45 * h1);
+    out.sparkle = glint * distSpark * suppress * shadeExtra.trailParams.w * 1.45;
+  }
+
+  return out;
+}
+`
 
 export const WIRE_SHADOW_STRUCTS_WGSL = /* wgsl */ `
 struct WireShadowCascade {
