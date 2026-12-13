@@ -299,7 +299,7 @@ try {
       })
       const depthTex = device.createTexture({
         size: [w, h],
-        format: 'depth24plus',
+        format: 'depth32float',
         usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
       })
       return {

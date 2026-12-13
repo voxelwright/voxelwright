@@ -112,7 +112,7 @@ try {
       const encoder = device.createCommandEncoder()
       const clear = encoder.beginRenderPass({
         colorAttachments: [{ view: to.color, loadOp: 'clear', storeOp: 'store', clearValue: { r: 0, g: 0, b: 0, a: 0 } }],
-        depthStencilAttachment: { view: to.depth, depthLoadOp: 'clear', depthStoreOp: 'store', depthClearValue: 1 },
+        depthStencilAttachment: { view: to.depth, depthLoadOp: 'clear', depthStoreOp: 'store', depthClearValue: 0 },
       })
       clear.end()
       grass.draw(encoder, to, view)

@@ -15,7 +15,6 @@ const CODE = /* wgsl */ `
 ${GLOBALS}
 @group(0) @binding(0) var<uniform> g: Globals;
 @group(0) @binding(1) var marched: texture_depth_2d;
-@group(0) @binding(2) var faced: texture_depth_2d;
 @group(0) @binding(3) var screenTex: texture_2d<f32>;
 @group(0) @binding(4) var smooth_: sampler;
 struct SkyEgg {
@@ -52,14 +51,7 @@ fn noise2(p: vec2f) -> f32 {
 }
 
 fn isSky(px: vec2i) -> bool {
-  let z = textureLoad(marched, px, 0);
-  if (z < 1.0) { return false; }
-  let fsize = textureDimensions(faced);
-  if (fsize.x > 1u) {
-    let w = textureLoad(faced, min(px, vec2i(fsize) - 1), 0);
-    if (w > 0.0) { return false; }
-  }
-  return true;
+  return textureLoad(marched, px, 0) <= 0.0;
 }
 
 fn uvToDir(uv: vec2f, fwd: vec3f, right: vec3f, up: vec3f, tanHalf: f32, aspect: f32) -> vec3f {
@@ -386,7 +378,6 @@ export async function eggSky(device: GPUDevice, format: GPUTextureFormat, march:
     entries: [
       { binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
       { binding: 1, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'depth' } },
-      { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'depth' } },
       { binding: 3, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
       { binding: 4, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } },
       { binding: 5, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
@@ -450,14 +441,9 @@ export async function eggSky(device: GPUDevice, format: GPUTextureFormat, march:
   const sampler = device.createSampler({ magFilter: 'linear', minFilter: 'linear' })
   const uniforms = device.createBuffer({ size: 192, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
   const uniformData = new Float32Array(48)
-  const nothing = device.createTexture({ size: [1, 1], format: 'depth32float', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT })
-  const enc = device.createCommandEncoder()
-  enc.beginRenderPass({ colorAttachments: [], depthStencilAttachment: { view: nothing.createView(), depthClearValue: 0, depthLoadOp: 'clear', depthStoreOp: 'store' } }).end()
-  device.queue.submit([enc.finish()])
-  const none = nothing.createView()
 
   const reduced = typeof matchMedia === 'function' ? matchMedia('(prefers-reduced-motion: reduce)') : null
-  let held: { a: GPUTextureView; b: GPUTextureView; bind: GPUBindGroup } | null = null
+  let held: { a: GPUTextureView; bind: GPUBindGroup } | null = null
   let active = false
   let lastTime = 0
   let qMid: Quat = [0, 0, 0, 1]
@@ -468,19 +454,16 @@ export async function eggSky(device: GPUDevice, format: GPUTextureFormat, march:
   let lagAspect = 1
 
   return {
-    draw(encoder, to, faced, view, time, portalMask = null, velocity = null) {
+    draw(encoder, to, _faced, view, time, portalMask = null, velocity = null) {
       if (march.screen.up <= 0 || !march.screen.sky) { active = false; return }
-      const b = faced ?? none
-      if (!held || held.a !== to.depth || held.b !== b) {
+      if (!held || held.a !== to.depth) {
         held = {
           a: to.depth,
-          b,
           bind: device.createBindGroup({
             layout: groupLayout,
             entries: [
               { binding: 0, resource: { buffer: march.globals } },
               { binding: 1, resource: to.depth },
-              { binding: 2, resource: b },
               { binding: 3, resource: march.screen.view },
               { binding: 4, resource: sampler },
               { binding: 5, resource: { buffer: uniforms } },

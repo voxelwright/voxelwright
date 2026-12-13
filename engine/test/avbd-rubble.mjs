@@ -134,7 +134,7 @@ fn copyHdr(@builtin(global_invocation_id) gid: vec3u) {
     function clearTarget(enc) {
       const p = enc.beginRenderPass({
         colorAttachments: [{ view: to.color, loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 1] }],
-        depthStencilAttachment: { view: to.depth, depthLoadOp: 'clear', depthStoreOp: 'store', depthClearValue: 1.0 },
+        depthStencilAttachment: { view: to.depth, depthLoadOp: 'clear', depthStoreOp: 'store', depthClearValue: 0.0 },
       })
       p.end()
     }

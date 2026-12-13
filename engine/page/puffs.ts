@@ -219,7 +219,7 @@ const FAR = ${FAR.toFixed(1)};
   }
   let d = dot(world, u.forward);
   var out: Out;
-  out.pos = vec4f(dot(world, u.right) / (u.tanHalf * u.aspect), dot(world, u.up) / u.tanHalf, FAR / (FAR - NEAR) * (d - NEAR), d);
+  out.pos = vec4f(dot(world, u.right) / (u.tanHalf * u.aspect), dot(world, u.up) / u.tanHalf, NEAR, d);
   out.uv = corner;
   out.colour = colour;
   out.more = more;
@@ -259,7 +259,7 @@ fn evalPuffFs(in: Out) -> PuffShade {
   let maxCoord = vec2i(max(i32(u.resX) - 1, 0), max(i32(u.resY) - 1, 0));
   let px = clamp(vec2i(in.pos.xy), vec2i(0), maxCoord);
   let sceneD = textureLoad(depthTex, px, 0);
-  let sceneLinearZ = select(FAR, NEAR / max(1.0 - sceneD * ((FAR - NEAR) / FAR), 1e-6), sceneD < 1.0);
+  let sceneLinearZ = select(FAR, min(NEAR / max(sceneD, 1e-7), FAR), sceneD > 0.0);
   let fragLinearZ = dot(in.seen, u.forward);
   if (fragLinearZ <= NEAR) { discard; }
 

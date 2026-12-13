@@ -574,7 +574,8 @@ struct WallU { wallZ: f32, nearZ: f32, farZ: f32, pad: f32 }
   return vec4f(p * 2.0 - 1.0, 0.5, 1.0);
 }
 @fragment fn fs() -> @builtin(frag_depth) f32 {
-  return clamp(w.farZ / (w.farZ - w.nearZ) * (1.0 - w.nearZ / max(w.wallZ, w.nearZ)), 0.0, 1.0);
+  if (w.wallZ >= w.farZ) { return 0.0; }
+  return clamp(w.nearZ / max(w.wallZ, w.nearZ), 0.0, 1.0);
 }`)
     const wallPipe = await device.createRenderPipelineAsync({ layout: 'auto', vertex: { module: wallMod, entryPoint: 'vs' }, fragment: { module: wallMod, entryPoint: 'fs', targets: [] }, depthStencil: { format: DEPTH, depthWriteEnabled: true, depthCompare: 'always' } })
     const wallU = device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
@@ -602,7 +603,7 @@ struct WallU { wallZ: f32, nearZ: f32, farZ: f32, pad: f32 }
       device.queue.writeBuffer(wallU, 0, new Float32Array([wallZ, NEAR, FAR, 0]))
       const enc = device.createCommandEncoder()
       enc.beginRenderPass({ colorAttachments: [{ view: to.color, loadOp: 'clear', clearValue: [0, 0, 0, 0], storeOp: 'store' }] }).end()
-      const wall = enc.beginRenderPass({ colorAttachments: [], depthStencilAttachment: { view: to.depth, depthLoadOp: 'clear', depthClearValue: 1, depthStoreOp: 'store' } })
+      const wall = enc.beginRenderPass({ colorAttachments: [], depthStencilAttachment: { view: to.depth, depthLoadOp: 'clear', depthClearValue: 0, depthStoreOp: 'store' } })
       wall.setPipeline(wallPipe); wall.setBindGroup(0, wallBG); wall.draw(3); wall.end()
       if (draw) tools.draw(enc, to, view, 0)
       const c = enc.beginComputePass(); c.setPipeline(readPipe); c.setBindGroup(0, readBG); c.dispatchWorkgroups(W / 8, H / 8); c.end()

@@ -53,7 +53,6 @@ struct U {
 @group(0) @binding(0) var<uniform> u: U;
 @group(0) @binding(1) var atlas: texture_2d<f32>;
 @group(0) @binding(2) var atlasSamp: sampler;
-@group(0) @binding(3) var faced: texture_depth_2d;
 @group(0) @binding(4) var names: texture_2d<f32>;
 @group(1) @binding(0) var<uniform> g: Globals;
 @group(1) @binding(1) var sunMap: texture_2d_array<f32>;
@@ -175,11 +174,6 @@ fn returned(p: vec3f, n: vec3f, rd: vec3f) -> vec3f {
 fn lit(in: Out) -> vec4f {
   let uvX = dpdx(in.uv);
   let uvY = dpdy(in.uv);
-  let size = textureDimensions(faced);
-  if (size.x > 1u) {
-    let behind = textureLoad(faced, min(vec2u(in.pos.xy), size - 1u), 0);
-    if (behind > in.pos.w * 1.004) { discard; }
-  }
   let to = in.seen - u.eye;
   let dist = length(to);
   let rd = to / max(dist, 1e-3);
@@ -336,7 +330,6 @@ export async function createFurnitureView(device: GPUDevice, format: GPUTextureF
       { binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: {} },
       { binding: 1, visibility: GPUShaderStage.FRAGMENT, texture: {} },
       { binding: 2, visibility: GPUShaderStage.FRAGMENT, sampler: {} },
-      { binding: 3, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'depth' } },
       { binding: 4, visibility: GPUShaderStage.FRAGMENT, texture: {} },
     ],
   })
@@ -362,7 +355,7 @@ export async function createFurnitureView(device: GPUDevice, format: GPUTextureF
     label: moving ? 'street-furniture-vel' : 'street-furniture', layout, vertex: { module, entryPoint: 'vs', buffers },
     fragment: { module, entryPoint: moving ? 'fs_vel' : 'fs', targets: moving ? [{ format }, { format: VELOCITY_FORMAT }] : [{ format }] },
     primitive: { topology: 'triangle-list', cullMode: 'back', frontFace: 'ccw' },
-    depthStencil: { format: DEPTH, depthWriteEnabled: true, depthCompare: 'less' },
+    depthStencil: { format: DEPTH, depthWriteEnabled: true, depthCompare: 'greater' },
   })
   const [still, moving] = await Promise.all([pipelineOf(false), pipelineOf(true)])
   const mesh = furnitureMesh()
@@ -372,14 +365,9 @@ export async function createFurnitureView(device: GPUDevice, format: GPUTextureF
   const uniform = device.createBuffer({ label: 'street-furniture-u', size: UNIFORM_FLOATS * 4, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
   const atlas = mipmapped(device, o.phone ? 1024 : 2048, o.phone ? 512 : 1024)
   const sampler = device.createSampler({ label: 'street-furniture', magFilter: 'linear', minFilter: 'linear', mipmapFilter: 'linear', maxAnisotropy: 8 })
-  const nothing = device.createTexture({ label: 'street-furniture-none', size: [1, 1], format: 'depth32float', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT }), none = nothing.createView(), atlasView = atlas.createView()
+  const atlasView = atlas.createView()
   const prints = createPrints(device), printsView = prints.texture.createView()
-  const groups = new WeakMap<GPUTextureView, GPUBindGroup>()
-  const ownGroup = (depth: GPUTextureView) => {
-    let g = groups.get(depth)
-    if (!g) groups.set(depth, (g = device.createBindGroup({ label: 'street-furniture-own', layout: own, entries: [{ binding: 0, resource: { buffer: uniform } }, { binding: 1, resource: atlasView }, { binding: 2, resource: sampler }, { binding: 3, resource: depth }, { binding: 4, resource: printsView }] })))
-    return g
-  }
+  const ownBindGroup = device.createBindGroup({ label: 'street-furniture-own', layout: own, entries: [{ binding: 0, resource: { buffer: uniform } }, { binding: 1, resource: atlasView }, { binding: 2, resource: sampler }, { binding: 4, resource: printsView }] })
   let world: (FurnitureWorld & { group: GPUBindGroup }) | null = null
   const worldGroup = (w: FurnitureWorld) => {
     if (!world || world.globals !== w.globals || world.sunMap !== w.sunMap || world.localLights !== w.localLights) {
@@ -513,7 +501,7 @@ export async function createFurnitureView(device: GPUDevice, format: GPUTextureF
       u[40] = temporal?.ndcJitter[0] ?? 0; u[41] = temporal?.ndcJitter[1] ?? 0; u[42] = (2 * view.tanHalf) / Math.max(1, to.size[1]); u[43] = reach
       u[44] = eye[0] - anchor[0]; u[45] = eye[1] - anchor[1]; u[46] = eye[2] - anchor[2]
       device.queue.writeBuffer(uniform, 0, u)
-      group = ownGroup(depth ?? none)
+      group = ownBindGroup
       lightGroup = worldGroup(w)
       withMotion = Boolean(temporal?.writeVelocity)
       return true
@@ -565,7 +553,7 @@ export async function createFurnitureView(device: GPUDevice, format: GPUTextureF
       for (const f of from.fallen.values()) if (f.piece.cell && Math.abs(f.piece.pos[0] - eye[0]) < 1250 && Math.abs(f.piece.pos[2] - eye[2]) < 1250) cast(f.thing, from.foot(f), from.turn(f))
       return n
     },
-    destroy() { for (const b of [vertices, instances, uniform]) b.destroy(); atlas.destroy(); prints.texture.destroy(); nothing.destroy() },
+    destroy() { for (const b of [vertices, instances, uniform]) b.destroy(); atlas.destroy(); prints.texture.destroy() },
   }
 }
 

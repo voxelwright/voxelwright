@@ -833,7 +833,7 @@ export function createHuskGpu(device: GPUDevice) {
     p = device.createRenderPipeline({
       label: `husk-${key}`, layout, vertex, primitive,
       fragment: { module, entryPoint, targets, ...((isLit || isGlass) && role ? { constants: { ROLE_DEBUG: 1 } } : {}) },
-      depthStencil: { format: DEPTH, depthWriteEnabled: isLit, depthCompare: isAux ? 'less-equal' : 'less' },
+      depthStencil: { format: DEPTH, depthWriteEnabled: isLit, depthCompare: isAux ? 'greater-equal' : 'greater' },
     })
     pipelines.set(key, p)
     return p

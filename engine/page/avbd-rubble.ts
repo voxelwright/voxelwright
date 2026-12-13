@@ -1085,7 +1085,7 @@ fn rubbleHash(c: vec3i) -> f32 {
   out.clipPos = vec4f(
     dot(seen, u.right) / (u.tanHalf * u.aspect),
     dot(seen, u.up) / u.tanHalf,
-    FAR_Z / (FAR_Z - NEAR_Z) * (depthZ - NEAR_Z),
+    NEAR_Z,
     depthZ
   );
   out.worldRel = seen;
@@ -1333,7 +1333,7 @@ export async function createAvbdRubble(
       vertex: renderVertexState,
       fragment: { module: rendMod, entryPoint: 'fs', targets: [{ format }] },
       primitive: { topology: 'triangle-list', cullMode: 'back' },
-      depthStencil: { format: DEPTH, depthWriteEnabled: true, depthCompare: 'less' },
+      depthStencil: { format: DEPTH, depthWriteEnabled: true, depthCompare: 'greater' },
     }),
     device.createRenderPipelineAsync({
       label: 'avbd-rubble-draw-vel',
@@ -1341,7 +1341,7 @@ export async function createAvbdRubble(
       vertex: renderVertexState,
       fragment: { module: rendMod, entryPoint: 'fsVel', targets: [{ format }, { format: 'rg16float' }] },
       primitive: { topology: 'triangle-list', cullMode: 'back' },
-      depthStencil: { format: DEPTH, depthWriteEnabled: true, depthCompare: 'less' },
+      depthStencil: { format: DEPTH, depthWriteEnabled: true, depthCompare: 'greater' },
     }),
   ])
 

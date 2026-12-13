@@ -14,7 +14,7 @@
 //
 // The old site's marquee (~/Developer/site/static/landing, signs.js and sign-renderer.js) is where this comes from:
 // bulbs struck in turn with a 30 Hz stutter, a halo of a wide soft falloff and a tight hot core.
-import { shader, type Target } from '../probe/gpu.ts'
+import { DEPTH, shader, type Target } from '../probe/gpu.ts'
 import { LIT_LETTERS, type View } from './march.ts'
 
 const query = new URLSearchParams(location.search)
@@ -35,7 +35,6 @@ struct U {
   letters: array<vec4f, ${LIT_LETTERS}>,
 }
 @group(0) @binding(0) var<uniform> u: U;
-@group(0) @binding(1) var faced: texture_depth_2d;
 struct Out { @builtin(position) pos: vec4f, @location(0) uv: vec2f, @location(1) @interpolate(flat) light: vec3f }
 const NEAR = 1.0;
 const FAR = 100000.0;
@@ -55,7 +54,7 @@ const FAR = 100000.0;
   p -= normalize(p) * at.w * 1.5;
   let d = dot(p, u.forward);
   var out: Out;
-  out.pos = vec4f(dot(p, u.right) / (u.tanHalf * u.aspect), dot(p, u.up) / u.tanHalf, FAR / (FAR - NEAR) * (d - NEAR), d);
+  out.pos = vec4f(dot(p, u.right) / (u.tanHalf * u.aspect), dot(p, u.up) / u.tanHalf, NEAR, d);
   out.uv = corner;
   let colour = vec3f(1.0, 0.54 + 0.06 * l.y, 0.18 + 0.10 * l.y);
   out.light = colour * l.x * (1.0 + 0.6 * l.z) * u.glow * 1.8 * min(1.0, (own * own) / (reach * reach)) * mix(1.0, 0.25, smoothstep(400.0, 1200.0, far));
@@ -63,11 +62,6 @@ const FAR = 100000.0;
 }
 @fragment fn fs(in: Out) -> @location(0) vec4f {
   if (dot(in.light, vec3f(1.0)) <= 0.0) { discard; }
-  let size = textureDimensions(faced);
-  if (size.x > 1u) {
-    let behind = textureLoad(faced, min(vec2u(in.pos.xy), size - 1u), 0);
-    if (behind > in.pos.w * 1.004) { discard; }
-  }
   // Light scattered in the air round a bright source: a soft skirt and a tighter core (the old site's halo, signs).
   let r = dot(in.uv, in.uv);
   let glow = max(exp(-4.5 * r) - 0.011, 0.0) * 0.11 + exp(-14.0 * r) * 0.09;
@@ -108,14 +102,10 @@ export async function letterLight(device: GPUDevice, format: GPUTextureFormat, l
     vertex: { module, entryPoint: 'vs', buffers: [{ arrayStride: 20, stepMode: 'instance', attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x4' }, { shaderLocation: 1, offset: 16, format: 'float32' }] }] },
     fragment: { module, entryPoint: 'fs', targets: [{ format, blend: { color: { srcFactor: 'one', dstFactor: 'one' }, alpha: { srcFactor: 'zero', dstFactor: 'one' } } }] },
     primitive: { topology: 'triangle-strip', cullMode: 'none' },
-    depthStencil: { format: 'depth24plus', depthWriteEnabled: false, depthCompare: 'less' },
+    depthStencil: { format: DEPTH, depthWriteEnabled: false, depthCompare: 'greater' },
   })
   const uniforms = device.createBuffer({ size: 64 + 16 * LIT_LETTERS, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
-  const nothing = device.createTexture({ size: [1, 1], format: 'depth32float', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT })
-  { const enc = device.createCommandEncoder(); enc.beginRenderPass({ colorAttachments: [], depthStencilAttachment: { view: nothing.createView(), depthClearValue: 0, depthLoadOp: 'clear', depthStoreOp: 'store' } }).end(); device.queue.submit([enc.finish()]) }
-  const none = nothing.createView()
-  let bound: { faced: GPUTextureView; group: GPUBindGroup } | null = null
-  const bind = (faced: GPUTextureView) => (bound?.faced === faced ? bound : (bound = { faced, group: device.createBindGroup({ layout: pipeline.getBindGroupLayout(0), entries: [{ binding: 0, resource: { buffer: uniforms } }, { binding: 1, resource: faced }] }) })).group
+  const bindGroup = device.createBindGroup({ layout: pipeline.getBindGroupLayout(0), entries: [{ binding: 0, resource: { buffer: uniforms } }] })
   const still = matchMedia('(prefers-reduced-motion: reduce)')
 
   const boards = new Map<string, Board>()
@@ -255,7 +245,7 @@ export async function letterLight(device: GPUDevice, format: GPUTextureFormat, l
       pass.setViewport(0, 0, to.size[0], to.size[1], 0, 1)
       pass.setScissorRect(0, 0, to.size[0], to.size[1])
       pass.setPipeline(pipeline)
-      pass.setBindGroup(0, bind(faced ?? none))
+      pass.setBindGroup(0, bindGroup)
       pass.setVertexBuffer(0, cells)
       pass.draw(4, count)
       pass.end()

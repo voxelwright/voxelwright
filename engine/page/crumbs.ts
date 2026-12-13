@@ -3,7 +3,7 @@
 // directly on the GPU in a single WebGPU compute pass (`cs_step_crumbs`, `@workgroup_size(64)`)
 // with automatic `subgroups` ballot/prefix-sum fast path + workgroup shared-memory fallback, and
 // render via a single `pass.drawIndirect()` inside PR #209's shared TBDR overlay render pass.
-import { depthFor, FAR, NEAR, shader, type Target } from '../probe/gpu.ts'
+import { DEPTH, depthFor, FAR, NEAR, shader, type Target } from '../probe/gpu.ts'
 import { writeFrustumPlanesFromCamera, type GpuCamera } from './gpu-particles.ts'
 import { HERO_SOOT } from './hero-constants.ts'
 import type { HeroHeat } from './hero-mesh.ts'
@@ -230,7 +230,7 @@ fn cs_step_crumbs(
             let clip = params.viewProj * vec4f(nextPos + matOffset, 1.0);
             if (clip.w > 0.5) {
               let ndc = clip.xyz / clip.w;
-              if (abs(ndc.x) <= 0.995 && abs(ndc.y) <= 0.995 && ndc.z > 0.0 && ndc.z < 0.999) {
+              if (abs(ndc.x) <= 0.995 && abs(ndc.y) <= 0.995 && ndc.z > 1e-5 && ndc.z < 1.0) {
                 // The picture is the active size, not the whole allocation (to.depth is kept at the tier's largest).
                 let alloc = vec2f(textureDimensions(depthTex));
                 let fdims = select(alloc, min(params.depthSize, alloc), all(params.depthSize > vec2f(0.0)));
@@ -238,11 +238,11 @@ fn cs_step_crumbs(
                 let maxPx = vec2i(fdims) - vec2i(1, 1);
                 let px = clamp(vec2i(uv * fdims), vec2i(0, 0), maxPx);
                 let dC = textureLoad(depthTex, px, 0);
-                if (dC > 0.0001 && dC < 0.9995 && ndc.z > dC) {
+                if (dC > 1e-5 && dC < 0.9995 && ndc.z < dC) {
                   let surfPos = unproject(uv, dC);
                   let thickness = max(4.0, length(pt.vel) * dt * 2.0 + 1.8);
                   let prevClip = params.viewProj * vec4f(prevPos + matOffset, 1.0);
-                  let prevInFront = prevClip.w > 0.5 && (prevClip.z / prevClip.w) <= dC + 0.0005;
+                  let prevInFront = prevClip.w > 0.5 && (prevClip.z / prevClip.w) >= dC - max(1e-5, dC * 0.002);
                   if (prevInFront || length(nextPos - surfPos) < thickness) {
                     let dR = textureLoad(depthTex, clamp(px + vec2i(1, 0), vec2i(0), maxPx), 0);
                     let dL = textureLoad(depthTex, clamp(px - vec2i(1, 0), vec2i(0), maxPx), 0);
@@ -392,7 +392,7 @@ fn buildVertex(v: u32, pt: Particle) -> Out {
   }
   let world = at.xyz + p * at.w - u.eye;
   let d = dot(world, u.forward);
-  let clip = vec4f(dot(world, u.right) / (u.tanHalf * u.aspect), dot(world, u.up) / u.tanHalf, FAR / (FAR - NEAR) * (d - NEAR), d);
+  let clip = vec4f(dot(world, u.right) / (u.tanHalf * u.aspect), dot(world, u.up) / u.tanHalf, NEAR, d);
   out.pos = vec4f(clip.x - u.ndcJitter.x * clip.w, clip.y - u.ndcJitter.y * clip.w, clip.z, clip.w);
   out.colour = colour.rgb;
   out.n = n;
@@ -545,8 +545,8 @@ function viewMatrices(view: View, aspect: number, anchor: readonly [number, numb
   const fx = view.forward[0], fy = view.forward[1], fz = view.forward[2]
   const sx = 1 / (view.tanHalf * aspect)
   const sy = 1 / view.tanHalf
-  const A = FAR / (FAR - NEAR)
-  const B = -(FAR * NEAR) / (FAR - NEAR)
+  const A = 0
+  const B = NEAR
   const er = ex * rx + ey * ry + ez * rz
   const eu = ex * ux + ey * uy + ez * uz
   const ef = ex * fx + ey * fy + ez * fz
@@ -620,7 +620,7 @@ export async function crumbs(device: GPUDevice, format: GPUTextureFormat, option
           vertex: { module: directModule, entryPoint: 'vs' },
           fragment: { module: directModule, entryPoint: 'fs', targets: [{ format }] },
           primitive: { topology: 'triangle-list', cullMode: 'none' },
-          depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' },
+          depthStencil: { format: DEPTH, depthWriteEnabled: true, depthCompare: 'greater' },
         }),
         device.createRenderPipelineAsync({
           label: 'crumbs-direct-vel',
@@ -628,7 +628,7 @@ export async function crumbs(device: GPUDevice, format: GPUTextureFormat, option
           vertex: { module: directModule, entryPoint: 'vs' },
           fragment: { module: directModule, entryPoint: 'fs_vel', targets: [{ format }, { format: VELOCITY_FORMAT }] },
           primitive: { topology: 'triangle-list', cullMode: 'none' },
-          depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' },
+          depthStencil: { format: DEPTH, depthWriteEnabled: true, depthCompare: 'greater' },
         }),
       ])),
       shader(device, 'crumbs-indirect', RENDER_INDIRECT_WGSL).then((indirectModule) => Promise.all([
@@ -638,7 +638,7 @@ export async function crumbs(device: GPUDevice, format: GPUTextureFormat, option
           vertex: { module: indirectModule, entryPoint: 'vs' },
           fragment: { module: indirectModule, entryPoint: 'fs', targets: [{ format }] },
           primitive: { topology: 'triangle-list', cullMode: 'none' },
-          depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' },
+          depthStencil: { format: DEPTH, depthWriteEnabled: true, depthCompare: 'greater' },
         }),
         device.createRenderPipelineAsync({
           label: 'crumbs-indirect-vel',
@@ -646,7 +646,7 @@ export async function crumbs(device: GPUDevice, format: GPUTextureFormat, option
           vertex: { module: indirectModule, entryPoint: 'vs' },
           fragment: { module: indirectModule, entryPoint: 'fs_vel', targets: [{ format }, { format: VELOCITY_FORMAT }] },
           primitive: { topology: 'triangle-list', cullMode: 'none' },
-          depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' },
+          depthStencil: { format: DEPTH, depthWriteEnabled: true, depthCompare: 'greater' },
         }),
       ])),
       hasCompute

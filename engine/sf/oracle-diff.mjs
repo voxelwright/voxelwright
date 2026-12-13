@@ -467,9 +467,9 @@ const srgbToLinear = (() => {
   return t
 })()
 
-/** Linear distance along the view (world cells) from a 0..1 depth-buffer value of `viewProjection` (depth 1 = far). */
+/** Linear distance along the view (world cells) from a reversed-Z 0..1 depth-buffer value of `viewProjection` (`near / d`, depth 0 = infinity). */
 export function linearDepth(depth, near, far) {
-  return (far * near) / (far - depth * (far - near))
+  return depth > 0 ? near / depth : far
 }
 
 /** Luminance (0..1, of sRGB-encoded bytes) of an RGB plane. */

@@ -5,7 +5,7 @@
 // the time the window takes to open: until every box of it is whole over half its width the window shows light,
 // and grows; then it clears. Walking through, the two worlds change places (world.ts `trade`, sun.ts `trade`):
 // no sector is made, nothing is drawn again, and the window leads back.
-import { offscreen, pace, shader, type Gpu, type Offscreen, type Target, type V3 } from '../probe/gpu.ts'
+import { DEPTH, offscreen, pace, shader, type Gpu, type Offscreen, type Target, type V3 } from '../probe/gpu.ts'
 import { ball, rows, type Edit } from './edits.ts'
 import type { Held, Link, Realm, Someone } from './link.ts'
 import type { Marcher, View } from './march.ts'
@@ -195,7 +195,7 @@ struct Out { @builtin(position) pos: vec4f, @location(0) c: vec2f }
   let world = u.at + u.across * c.x * u.halfWide * u.open + vec3f(0.0, 1.0, 0.0) * c.y * u.halfHigh * u.open;
   let d = dot(world, u.forward);
   var out: Out;
-  out.pos = vec4f(dot(world, u.right) / (u.tanHalf * u.aspect), dot(world, u.up) / u.tanHalf, FAR / (FAR - NEAR) * (d - NEAR), d);
+  out.pos = vec4f(dot(world, u.right) / (u.tanHalf * u.aspect), dot(world, u.up) / u.tanHalf, NEAR, d);
   out.c = c;
   return out;
 }
@@ -283,14 +283,14 @@ export async function portal(o: {
       layout: pipelineLayout,
       vertex: { module, entryPoint: 'vs' },
       fragment: { module, entryPoint: 'fs', targets: [{ format: o.gpu.sceneFormat }] },
-      depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' },
+      depthStencil: { format: DEPTH, depthWriteEnabled: true, depthCompare: 'greater' },
     }),
     device.createRenderPipelineAsync({
       label: 'portal-vel',
       layout: pipelineLayout,
       vertex: { module, entryPoint: 'vs' },
       fragment: { module, entryPoint: 'fsVel', targets: [{ format: o.gpu.sceneFormat }, { format: 'rg16float' }] },
-      depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' },
+      depthStencil: { format: DEPTH, depthWriteEnabled: true, depthCompare: 'greater' },
     }),
   ])
   const uniforms = device.createBuffer({ size: 112, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })

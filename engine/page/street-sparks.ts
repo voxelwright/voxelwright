@@ -246,7 +246,7 @@ export async function createSparksView(device: GPUDevice, format: GPUTextureForm
       targets: moving ? [{ format, blend: added }, { format: VELOCITY_FORMAT, writeMask: what === 'halo' ? 0 : GPUColorWrite.ALL }] : [{ format, blend: added }],
     },
     primitive: { topology: 'triangle-list' },
-    depthStencil: { format: DEPTH, depthWriteEnabled: false, depthCompare: 'less' },
+    depthStencil: { format: DEPTH, depthWriteEnabled: false, depthCompare: 'greater' },
   })
   const kinds = ['halo', 'bolt', 'spark'] as const
   const [still, moving] = await Promise.all([Promise.all(kinds.map((k) => pipelineOf(k, false))), Promise.all(kinds.map((k) => pipelineOf(k, true)))])

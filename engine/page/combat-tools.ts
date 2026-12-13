@@ -2772,7 +2772,7 @@ struct VOut {
   let world = a.xyz + dir * t + side * (s * rq);
   let d = dot(world, u.forward);
   var out: VOut;
-  out.pos = vec4f(dot(world, u.right) / (u.tanHalf * u.aspect), dot(world, u.up) / u.tanHalf, FAR_Z / (FAR_Z - NEAR_Z) * (d - NEAR_Z), d);
+  out.pos = vec4f(dot(world, u.right) / (u.tanHalf * u.aspect), dot(world, u.up) / u.tanHalf, NEAR_Z, d);
   out.seen = world;
   out.uv = vec2f(t, s * rq);
   out.colour = colour;
@@ -2785,7 +2785,7 @@ struct VOut {
   let maxCoord = vec2i(max(i32(u.resX) - 1, 0), max(i32(u.resY) - 1, 0));
   let px = clamp(vec2i(in.pos.xy), vec2i(0), maxCoord);
   let sceneD = textureLoad(depthTex, px, 0);
-  let sceneZ = select(FAR_Z, NEAR_Z / max(1.0 - sceneD * ((FAR_Z - NEAR_Z) / FAR_Z), 1e-6), sceneD < 1.0);
+  let sceneZ = select(FAR_Z, min(NEAR_Z / max(sceneD, 1e-7), FAR_Z), sceneD > 0.0);
   let fragZ = dot(in.seen, u.forward);
   if (fragZ <= NEAR_Z || fragZ >= sceneZ) { discard; }
   let lenAB = in.span.x;

@@ -36,7 +36,7 @@ const ok = (name) => console.log(`  ok   ${name}`)
 // ── Synthetic capture ──
 // A 64x40 frame (ss 1): a paint panel with a trim band, a lamp, a glass pane, a wheel, and an engine-bay patch.
 const W = 64, H = 40, N = W * H, NEAR = 1, FAR = 100000
-const depthAt = (dist) => (FAR - (FAR * NEAR) / dist) / (FAR - NEAR) // inverse of linearDepth
+const depthAt = (dist) => NEAR / dist // inverse of linearDepth (infinite reversed-Z)
 const PAINT_SRC = 210, TRIM_SRC = 40, TINT = 12 // the source is 12 sRGB darker overall, as richter-k3-lci.glb is
 
 function blankCapture() {

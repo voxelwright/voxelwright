@@ -1131,8 +1131,8 @@ fn visWVal(t: f32, rd: vec3f) -> f32 {
   if (UNDERWATER && (g.flags & 128u) != 0u && depthT < 0.0 && rd.y > 0.0) {
     depthT = max((g.sea - g.eye.y) / rd.y, 0.0);
   }
-  if (depthT < 0.0) { return 1.0; }
-  return clamp(100000.0 / 99999.0 * (1.0 - 1.0 / max(depthT * dot(rd, g.forward), 1.0)), 0.0, 1.0);
+  if (depthT < 0.0) { return 0.0; }
+  return clamp(1.0 / max(depthT * dot(rd, g.forward), 1.0), 0.0, 1.0);
 }
 
 ${world.options.surveyedWalls ? ROAD_SURFACE + WALL_SURFACE + `
@@ -1508,8 +1508,8 @@ const PODIUM_TICK_KIND: u32 = 2313u;
 
 fn podiumVisWVal(t: f32, rd: vec3f) -> f32 {
   if ((g.flags & 12u) != 0u) { return select(1.0, 0.0, t < 0.0); }
-  if (t < 0.0) { return 1.0; }
-  return clamp(100000.0 / 99999.0 * (1.0 - 1.0 / max(t * dot(rd, g.forward), 1.0)), 0.0, 1.0);
+  if (t < 0.0) { return 0.0; }
+  return clamp(1.0 / max(t * dot(rd, g.forward), 1.0), 0.0, 1.0);
 }
 
 fn podiumSurfaceKind(x: i32, z: i32) -> u32 {
@@ -1565,7 +1565,7 @@ fn cs_vis_podium(@builtin(global_invocation_id) gid: vec3u) {
 /**
  * Generates the shared half-res G-Buffer pass (`vs` + `fs_half_gbuf`) consumed by live Voxel GI
  * and ReSTIR-DI right after Pass 1 (`cs_vis`) and before Pass 2 (`march-shade.ts`).
- * Outputs half-res depth (`depth24plus`), world normal + linearZ (`rgba16float`), analytic motion
+ * Outputs half-res depth (reversed-Z `depth32float`), world normal + linearZ (`rgba16float`), analytic motion
  * vectors (`rg16float`, `prevUV - jitUV`), surface material (`rgba8unorm`: rough, metal, wetSurf, surfTag),
  * and linear surface albedo (`rgba8unorm`: baseAlbedo.rgb, surfTag).
  */
@@ -1617,13 +1617,13 @@ struct HalfGbufOut {
   let fpx = clamp(hpx * 2, vec2i(0), maxFull);
   let v1 = textureLoad(vis1Tex, fpx, 0);
   if (v1.x < 0.0) {
-    return HalfGbufOut(vec4f(0.0), vec2f(0.0), vec4f(0.9, 0.0, 0.0, 0.0), vec4f(1.0, 1.0, 1.0, 0.0), 1.0);
+    return HalfGbufOut(vec4f(0.0), vec2f(0.0), vec4f(0.9, 0.0, 0.0, 0.0), vec4f(1.0, 1.0, 1.0, 0.0), 0.0);
   }
   let jitUV = (vec2f(fpx) + vec2f(0.5) + shadeExtra.jitter.xy) / g.res;
   let uv = jitUV * 2.0 - 1.0;
   let rd = normalize(g.forward + g.right * (uv.x * g.tanHalf * g.aspect) - g.up * (uv.y * g.tanHalf));
   let linZ = max(v1.x * dot(rd, g.forward), NEAR);
-  let d = clamp(FAR / (FAR - NEAR) * (1.0 - NEAR / linZ), 0.0, 1.0);
+  let d = clamp(NEAR / linZ, 0.0, 1.0);
 
   let v0 = textureLoad(vis0Tex, fpx, 0);
   let kind = v0.w & 0xffffu;
@@ -1933,24 +1933,23 @@ const FAR = 100000.0;
   if ((g.flags & 128u) != 0u && visT < 0.0 && rd.y > 0.0) {
     visT = max((g.sea - g.eye.y) / rd.y, 0.0);
   }
-  var marchD = 1.0;
+  var marchD = 0.0;
   if (visT >= 0.0) {
-    marchD = clamp(FAR / (FAR - NEAR) * (1.0 - NEAR / max(visT * dot(rd, g.forward), NEAR)), 0.0, 1.0);
+    marchD = clamp(NEAR / max(visT * dot(rd, g.forward), NEAR), 0.0, 1.0);
   }
   let fdDim = vec2i(textureDimensions(farDepth, 0));
   var farInvZ = 0.0;
   if (fdDim.x > 1 && px.x < fdDim.x && px.y < fdDim.y) {
     farInvZ = textureLoad(farDepth, px, 0);
   }
-  let farD = select(1.0, clamp(FAR / (FAR - NEAR) * (1.0 - NEAR * farInvZ), 0.0, 1.0), farInvZ > 0.0);
-  let staticD = min(marchD, farD);
+  let staticD = max(marchD, farInvZ);
   let finalD = textureLoad(sceneDepth, px, 0);
 
-  if (finalD < staticD - 2e-6) {
+  if (finalD > staticD + max(1e-7, staticD * 1e-4)) {
     return vec2f(2.0, 2.0);
   }
 
-  if (farInvZ > 0.0 && farD < marchD) {
+  if (farInvZ > 0.0 && farInvZ > marchD) {
     if (shadeExtra.info.x < 0.5) { return vec2f(0.0); }
     let curUV = at.xy / g.res;
     let ndc = curUV * 2.0 - 1.0;

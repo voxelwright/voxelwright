@@ -678,7 +678,6 @@ struct FroxelCompositeView {
 @group(0) @binding(1) var froxelFogSampler: sampler;
 @group(0) @binding(2) var<uniform> froxelFogParams: FroxelFogParams;
 @group(0) @binding(3) var sceneDepth: texture_depth_2d;
-@group(0) @binding(4) var farDepth: texture_depth_2d;
 @group(0) @binding(5) var<uniform> compView: FroxelCompositeView;
 
 ${FROXEL_FOG_WGSL}
@@ -689,22 +688,12 @@ ${FROXEL_FOG_WGSL}
 fn sceneSurface(px: vec2i, uv: vec2f) -> vec2f {
   let z = textureLoad(sceneDepth, px, 0);
   let nearD = froxelFogParams.flags.y;
-  let farD = froxelFogParams.flags.z;
   var linearDepth = froxelFogParams.depth.y;
-  var isSky = z >= 0.999999;
+  var isSky = z <= 0.0;
   if (!isSky) {
-    linearDepth = nearD / max(1.0 - z * (farD - nearD) / farD, 1e-6);
+    linearDepth = nearD / z;
   }
-  if (compView.viewport.z > 0.5) {
-    let fDims = vec2i(textureDimensions(farDepth));
-    let fpx = clamp(px, vec2i(0), max(fDims - vec2i(1), vec2i(0)));
-    let w = textureLoad(farDepth, fpx, 0);
-    if (w > 0.0) {
-      linearDepth = min(linearDepth, 1.0 / w);
-      isSky = false;
-    }
-  }
-  // Distant bay water past the marched voxel boxes writes sky depth (z = 1.0); intersect downward rays with the sea plane
+  // Distant bay water past the marched voxel boxes writes sky depth (z = 0.0); intersect downward rays with the sea plane
   // so fog depth is continuous across the voxel-box boundary instead of jumping straight to maxDist (#1160).
   if (isSky && compView.seaRay.w > 0.0) {
     let ndcX = uv.x * 2.0 - 1.0;
@@ -1245,7 +1234,6 @@ export async function createFroxelFog(
       { binding: 1, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } },
       { binding: 2, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
       { binding: 3, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'depth', viewDimension: '2d' } },
-      { binding: 4, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'depth', viewDimension: '2d' } },
       { binding: 5, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
       { binding: 6, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'read-only-storage' } },
     ],
@@ -1378,22 +1366,6 @@ export async function createFroxelFog(
   )
   const dummyTerrainView = dummyTerrainTex.createView()
 
-  // Default 1x1 zero depth32float texture when no external far-model depth is bound.
-  const dummyFarDepthTex = device.createTexture({
-    label: 'froxel-far-depth-dummy',
-    size: [1, 1],
-    format: 'depth32float',
-    usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT,
-  })
-  const dummyFarDepthView = dummyFarDepthTex.createView()
-  {
-    const clearEnc = device.createCommandEncoder()
-    clearEnc.beginRenderPass({
-      colorAttachments: [],
-      depthStencilAttachment: { view: dummyFarDepthView, depthClearValue: 0, depthLoadOp: 'clear', depthStoreOp: 'store' },
-    }).end()
-    device.queue.submit([clearEnc.finish()])
-  }
   const compViewUniforms = device.createBuffer({
     label: 'froxel-composite-view-u',
     size: 32,
@@ -1543,7 +1515,6 @@ export async function createFroxelFog(
   ]
 
   let cachedDepthView: GPUTextureView | null = null
-  let cachedFarDepthView: GPUTextureView | null = null
   let cachedCompositeBind: GPUBindGroup | null = null
   let preparedCompositePipe: GPURenderPipeline | null = null
 
@@ -1562,19 +1533,16 @@ export async function createFroxelFog(
   let edgeDepth: GPUTextureView | undefined
   const fullViewport = device.createBuffer({ size: 32, usage: GPUBufferUsage.UNIFORM })
   let edgeViewport: GPUBuffer | undefined
-  let edgeFar: GPUTextureView | undefined
-  const detectEdges = (encoder: GPUCommandEncoder, depth: GPUTextureView, farView: GPUTextureView, viewport = compViewUniforms) => {
-    if (edgeDepth !== depth || edgeFar !== farView || edgeViewport !== viewport) {
+  const detectEdges = (encoder: GPUCommandEncoder, depth: GPUTextureView, viewport = compViewUniforms) => {
+    if (edgeDepth !== depth || edgeViewport !== viewport) {
       edgeViewport = viewport
       edgeDepth = depth
-      edgeFar = farView
       edgeBind = device.createBindGroup({
         layout: edgePipeline.getBindGroupLayout(0),
         entries: [
           { binding: 0, resource: integratedView },
           { binding: 2, resource: { buffer: samplingUniforms } },
           { binding: 3, resource: depth },
-          { binding: 4, resource: farView },
           { binding: 5, resource: { buffer: viewport } },
           { binding: 7, resource: { buffer: edgeMask } },
           { binding: 8, resource: { buffer: lightsBuffer } },
@@ -2117,7 +2085,7 @@ export async function createFroxelFog(
       integratePass.end()
 
       updateDepth = depthView(params.depthTex)
-      if (updateDepth) detectEdges(encoder, updateDepth, dummyFarDepthView, fullViewport)
+      if (updateDepth) detectEdges(encoder, updateDepth, fullViewport)
       // Save camera state for next frame's reprojection.
       prevEye[0] = ex; prevEye[1] = ey; prevEye[2] = ez
       prevRight[0] = view.right[0]; prevRight[1] = view.right[1]; prevRight[2] = view.right[2]
@@ -2149,7 +2117,7 @@ export async function createFroxelFog(
       }
       const vw = params.viewportSize ? Math.max(1, params.viewportSize[0]) : 0
       const vh = params.viewportSize ? Math.max(1, params.viewportSize[1]) : 0
-      const hasFar = params.farDepth ? 1 : 0
+      const hasFar = 0
       const skyWeight = Math.max(0, Math.min(1, params.skyWeight ?? 1))
       let seaFwdY = lastSeaFwdY
       let seaRightY = lastSeaRightY
@@ -2182,11 +2150,9 @@ export async function createFroxelFog(
         compViewF32[7] = eyeAboveSea
         device.queue.writeBuffer(compViewUniforms, 0, compViewF32)
       }
-      const farView = params.farDepth ?? dummyFarDepthView
-      detectEdges(encoder, depth, farView)
-      if (cachedDepthView !== depth || cachedFarDepthView !== farView || !cachedCompositeBind) {
+      detectEdges(encoder, depth)
+      if (cachedDepthView !== depth || !cachedCompositeBind) {
         cachedDepthView = depth
-        cachedFarDepthView = farView
         cachedCompositeBind = device.createBindGroup({
           label: 'froxel-composite-bg',
           layout: compositeLayout,
@@ -2195,7 +2161,6 @@ export async function createFroxelFog(
             { binding: 1, resource: sampler },
             { binding: 2, resource: { buffer: samplingUniforms } },
             { binding: 3, resource: depth },
-            { binding: 4, resource: farView },
             { binding: 5, resource: { buffer: compViewUniforms } },
             { binding: 6, resource: { buffer: edgeMask } },
           ],
@@ -2258,7 +2223,6 @@ export async function createFroxelFog(
       dummyShadowTex.destroy()
       dummySunMapTex.destroy()
       dummyTerrainTex.destroy()
-      dummyFarDepthTex.destroy()
       injectUniforms.destroy()
       lightsBuffer.destroy()
       wakesBuffer.destroy()
@@ -2270,7 +2234,6 @@ export async function createFroxelFog(
       cachedCompositeBind = null
       preparedCompositePipe = null
       cachedDepthView = null
-      cachedFarDepthView = null
     },
   }
 

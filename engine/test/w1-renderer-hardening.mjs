@@ -313,7 +313,7 @@ console.log('4. Source hardening & dead-work guards')
   check(marchSrc.includes('let g2 = dot(grad, grad)'), 'march.ts clayNormal guards zero-gradient normalize')
 
   const fogSrc = read('fog.ts')
-  check(fogSrc.includes('textureDimensions(faced)') && fogSrc.includes('min(rd.y, -1e-4)'), 'fog.ts guards faced 1x1 dimensions and rd.y == 0 division')
+  check(fogSrc.includes('textureDimensions(marched)') && fogSrc.includes('min(rd.y, -1e-4)'), 'fog.ts guards depth dimensions and rd.y == 0 division')
 
   const crumbsSrc = read('crumbs.ts')
   check(crumbsSrc.includes('exp(-0.65 * dt)') && crumbsSrc.includes('Math.exp(-0.65 * dt)') && !crumbsSrc.includes('1.0 - 0.65 * dt') && !crumbsSrc.includes('1 - 0.65 * dt'), 'crumbs.ts uses frame-rate-independent exp(-0.65 * dt) on GPU and CPU')

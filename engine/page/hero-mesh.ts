@@ -4047,7 +4047,7 @@ struct WithVelocity { @location(0) colour: vec4f, @location(1) velocity: vec2f }
   if (slot < 0 || status == 0u) { return; }
   if ((status & 2u) != 0u) { m = applyCarvedRim(in, m, status); }
   let depth = textureLoad(finalDepth,vec2i(in.position.xy),0);
-  if (abs(depth-in.position.z)>0.00000018) { return; }
+  if (abs(depth-in.position.z)>max(0.00000018,depth*1e-5)) { return; }
   let terms = shade(in,m,front);
   let source = select(5.0,6.0,in.tags.x==1u);
   probeOut[slot] = ProbeSample(vec4f(m.albedo,m.rough),vec4f(terms.diffuse,source),
@@ -6158,7 +6158,7 @@ export async function createHeroRenderer(device: GPUDevice, get: HeroGet = fetch
         // lays the pane's. A pane at the depth already there fails both, never only the multiply (#1155).
         depthStencil: kind === 'probe' ? undefined : {
           format: DEPTH, depthWriteEnabled: kind !== 'aux' && stage !== 1,
-          depthCompare: kind === 'aux' ? 'equal' : 'less',
+          depthCompare: kind === 'aux' ? 'equal' : 'greater',
         },
       },
     }

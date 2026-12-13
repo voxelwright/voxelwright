@@ -480,7 +480,7 @@ export async function blocks(device: GPUDevice, format: GPUTextureFormat, option
       label: 'blocks: cubes', layout: layoutOf(lit),
       vertex: { module, entryPoint: 'cube', buffers: [corners, where, colour, shut, normal] },
       fragment: { module, entryPoint: 'face', targets: [{ format }] },
-      depthStencil: { format: DEPTH, depthWriteEnabled: true, depthCompare: 'less-equal' },
+      depthStencil: { format: DEPTH, depthWriteEnabled: true, depthCompare: world ? 'greater-equal' : 'less-equal' },
       multisample,
     }),
     device.createRenderPipelineAsync({
@@ -488,14 +488,14 @@ export async function blocks(device: GPUDevice, format: GPUTextureFormat, option
       vertex: { module, entryPoint: 'ground' },
       fragment: { module, entryPoint: 'shaded', targets: [{ format, blend: over }] },
       // In a page nothing is in front of the page but the part's own cubes, drawn after it. In the world there may be.
-      depthStencil: { format: DEPTH, depthWriteEnabled: false, depthCompare: world ? 'less-equal' : 'always' },
+      depthStencil: { format: DEPTH, depthWriteEnabled: false, depthCompare: world ? 'greater-equal' : 'always' },
       primitive: { topology: 'triangle-strip' }, multisample,
     }),
     device.createRenderPipelineAsync({
       label: 'blocks: halos', layout: layoutOf(lit),
       vertex: { module, entryPoint: 'halo', buffers: [whereOnly, colour] },
       fragment: { module, entryPoint: 'haloed', targets: [{ format, blend: over }] },
-      depthStencil: { format: DEPTH, depthWriteEnabled: false, depthCompare: 'less-equal' },
+      depthStencil: { format: DEPTH, depthWriteEnabled: false, depthCompare: world ? 'greater-equal' : 'less-equal' },
       multisample,
     }),
     device.createRenderPipelineAsync({

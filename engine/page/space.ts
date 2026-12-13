@@ -5,7 +5,7 @@
 //
 // The flat world is laid on the ball from under the eye: a place at an angle from straight down, on a bearing, is
 // that far along the ground on that bearing. Straight down is exact, so coming down from space ends where it began.
-import { shader, type Target } from '../probe/gpu.ts'
+import { DEPTH, shader, type Target } from '../probe/gpu.ts'
 import type { View } from './march.ts'
 
 const CODE = /* wgsl */ `
@@ -21,7 +21,7 @@ struct U {
 @group(0) @binding(2) var between: sampler;
 @vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
   let p = vec2f(f32((i << 1u) & 2u), f32(i & 2u));
-  return vec4f(p * 2.0 - 1.0, 0.5, 1.0);
+  return vec4f(p * 2.0 - 1.0, 0.0, 1.0);
 }
 // The ball's radius, km, and how far north of its middle line the page starts (San Francisco's).
 const R = 6371.0;
@@ -520,7 +520,7 @@ export async function space(device: GPUDevice, format: GPUTextureFormat): Promis
   const module = await shader(device, 'space', CODE)
   const pipeline = await device.createRenderPipelineAsync({
     label: 'space', layout: 'auto', vertex: { module, entryPoint: 'vs' }, fragment: { module, entryPoint: 'fs', targets: [{ format }] },
-    depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'always' },
+    depthStencil: { format: DEPTH, depthWriteEnabled: true, depthCompare: 'always' },
   })
   const uniforms = device.createBuffer({ size: 96, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
   // Chance numbers, four to a point, 256 points a side and the same every time: the pass asks between them for
@@ -549,7 +549,7 @@ export async function space(device: GPUDevice, format: GPUTextureFormat): Promis
       ]))
       const pass = encoder.beginRenderPass({
         colorAttachments: [{ view: to.color, loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 1] }],
-        depthStencilAttachment: { view: to.depth, depthLoadOp: 'clear', depthStoreOp: 'store', depthClearValue: 1 },
+        depthStencilAttachment: { view: to.depth, depthLoadOp: 'clear', depthStoreOp: 'store', depthClearValue: 0 },
         ...(timing ? { timestampWrites: timing } : {}),
       })
       pass.setViewport(0, 0, to.size[0], to.size[1], 0, 1)

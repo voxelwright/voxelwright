@@ -617,7 +617,7 @@ try {
       const signs = await createStorefrontSigns(device, 'rgba8unorm', { rows: 1, slotW: 32, slotH: 16, painter: {}, march })
       const size = [1, 1]
       const target = format => device.createTexture({ size, format, usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC })
-      const colour = target('rgba8unorm'), velocity = target(VELOCITY_FORMAT), depth = target('depth24plus')
+      const colour = target('rgba8unorm'), velocity = target(VELOCITY_FORMAT), depth = target('depth32float')
       const copy = device.createBuffer({ size: 512, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST })
       // The second cell of a diagonal sash touches the previous one along
       // an edge. Two parallel sheets have an intervening cell of air.
@@ -672,7 +672,7 @@ try {
         const encoder = device.createCommandEncoder()
         const pass = encoder.beginRenderPass({
           colorAttachments: [colour, velocity].map(t => ({ view: t.createView(), loadOp: 'clear', storeOp: 'store' })),
-          depthStencilAttachment: { view: depth.createView(), depthClearValue: wall ? 100000 / 99999 * (1 - 1 / (wall * march.fineScale)) : 1, depthLoadOp: 'clear', depthStoreOp: 'discard' },
+          depthStencilAttachment: { view: depth.createView(), depthClearValue: wall ? 1 / (wall * march.fineScale) : 0, depthLoadOp: 'clear', depthStoreOp: 'discard' },
         })
         signs.record(pass)
         pass.end()

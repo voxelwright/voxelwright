@@ -12,12 +12,10 @@ const CODE = /* wgsl */ `
 ${GLOBALS}
 @group(0) @binding(0) var<uniform> g: Globals;
 @group(0) @binding(1) var marched: texture_depth_2d;
-@group(0) @binding(2) var faced: texture_depth_2d;
 struct Fog { eye: vec3f, tanHalf: f32, right: vec3f, aspect: f32, up: vec3f, time: f32, forward: vec3f, strength: f32, size: vec2f, steps: f32, pad: f32 }
-@group(0) @binding(3) var<uniform> f: Fog;
-// The march's depth (march.ts fs), and the far model's: one over the distance along the look (far.ts vs).
+@group(0) @binding(2) var<uniform> f: Fog;
+// Unified reversed-Z depth32float (NEAR / d, 0 = sky; holds both marched world and merged far-model depth).
 const NEAR = 1.0;
-const FAR = 100000.0;
 // The bank's top, in the world's cells of 10 cm over the sea: 70 m where it is thin, 125 m where it is thick.
 const LOW = 700.0;
 const HIGH = 1250.0;
@@ -49,17 +47,12 @@ fn cover(xz: vec2f) -> f32 {
   let uv = at.xy / f.size * 2.0 - 1.0;
   let rd = normalize(f.forward + f.tanHalf * (f.right * uv.x * f.aspect - f.up * uv.y));
   if (rd.y > -0.0005 && f.eye.y > HIGH) { return vec4f(0.0); }
-  // How far the look goes: to the nearer of what the march met and what the far model drew.
+  // How far the look goes: unified reversed-Z depth32float holds both marched and far-model geometry.
   var reach = 60000.0;
   let px = vec2i(at.xy);
   let mDims = vec2i(textureDimensions(marched));
   let z = textureLoad(marched, clamp(px, vec2i(0), mDims - vec2i(1)), 0);
-  if (z < 1.0) { reach = min(reach, NEAR / max(1.0 - z * (FAR - NEAR) / FAR, 1e-6) / max(dot(rd, f.forward), 1e-3)); }
-  let fDims = vec2i(textureDimensions(faced));
-  if (fDims.x > 1 || fDims.y > 1) {
-    let w = textureLoad(faced, clamp(px, vec2i(0), fDims - vec2i(1)), 0);
-    if (w > 0.0) { reach = min(reach, 1.0 / w / max(dot(rd, f.forward), 1e-3)); }
-  }
+  if (z > 0.0) { reach = min(reach, (NEAR / z) / max(dot(rd, f.forward), 1e-3)); }
   // Into the bank from above, or from where the eye is in it.
   // Line 51 already returned when f.eye.y > HIGH && rd.y > -0.0005, so rd.y <= -0.0005 whenever selected;
   // clamp the denominator because WGSL select() evaluates both branches (preventing / 0.0 when rd.y == 0).
@@ -124,26 +117,16 @@ export async function fog(device: GPUDevice, format: GPUTextureFormat, march: Ma
   if (!options?.defer) await warm()
   const uniforms = device.createBuffer({ size: 80, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
   const uniformData = new Float32Array(20)
-  // Where there is no far model: a depth that says nothing was drawn.
-  const nothing = device.createTexture({ size: [1, 1], format: 'depth32float', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT })
-  const enc = device.createCommandEncoder()
-  enc.beginRenderPass({ colorAttachments: [], depthStencilAttachment: { view: nothing.createView(), depthClearValue: 0, depthLoadOp: 'clear', depthStoreOp: 'store' } }).end()
-  device.queue.submit([enc.finish()])
-  const none = nothing.createView()
-  const binds = new Map<string, { a: GPUTextureView; b: GPUTextureView; bind: GPUBindGroup }>()
+  let held: { a: GPUTextureView; bind: GPUBindGroup } | null = null
   const self: Fog = {
     strength: Math.max(0, Math.min(1, Number(new URLSearchParams(globalThis.location?.search ?? '').get('fog') ?? 0))),
     warm,
-    draw(encoder, to, faced, view, time) {
+    draw(encoder, to, _faced, view, time) {
       if (self.strength <= 0) return
       if (!pipeline) { void warm(); return }
-      const b = faced ?? none
-      let held = binds.get('last')
-      if (!held || held.a !== to.depth || held.b !== b) {
-        held = { a: to.depth, b, bind: device.createBindGroup({ layout: pipeline.getBindGroupLayout(0), entries: [{ binding: 0, resource: { buffer: march.globals } }, { binding: 1, resource: to.depth }, { binding: 2, resource: b }, { binding: 3, resource: { buffer: uniforms } }] }) }
-        binds.set('last', held)
+      if (!held || held.a !== to.depth) {
+        held = { a: to.depth, bind: device.createBindGroup({ layout: pipeline.getBindGroupLayout(0), entries: [{ binding: 0, resource: { buffer: march.globals } }, { binding: 1, resource: to.depth }, { binding: 2, resource: { buffer: uniforms } }] }) }
       }
-      // The faced depth is guarded in the shader against the 1 x 1 fallback texture.
       uniformData[0] = view.eye[0]; uniformData[1] = view.eye[1]; uniformData[2] = view.eye[2]; uniformData[3] = view.tanHalf
       uniformData[4] = view.right[0]; uniformData[5] = view.right[1]; uniformData[6] = view.right[2]; uniformData[7] = to.size[0] / to.size[1]
       uniformData[8] = view.up[0]; uniformData[9] = view.up[1]; uniformData[10] = view.up[2]; uniformData[11] = time

@@ -97,7 +97,7 @@ export interface VoxelGISky {
 
 /** This frame's scene depth, from which `inject()` finds the cascade voxels worth gather rays. */
 export interface VoxelGIDepthSource {
-  /** Scene depth (`depth24plus`, 0 = near, 1 = far; active `renderSize` sub-rect). */
+  /** Scene depth (reversed-Z `depth32float`, 1 = near, 0 = sky/infinity; active `renderSize` sub-rect). */
   depth: GPUTextureView
   /** Active rendered pixels `[width, height]` inside `depth`. */
   renderSize: readonly [number, number]
@@ -138,7 +138,7 @@ export interface VoxelGIInjectInput {
 }
 
 export interface VoxelGITraceInput {
-  /** Current frame depth (`depth24plus`, 0 = near, 1 = far; active `renderSize` sub-rect). */
+  /** Current frame depth (reversed-Z `depth32float`, 1 = near, 0 = sky/infinity; active `renderSize` sub-rect). */
   depth: GPUTextureView
   /** Current frame world-space normal texture (active `renderSize` sub-rect). */
   normal: GPUTextureView
@@ -599,8 +599,8 @@ fn evalSky(rd: vec3f, sunDir: vec3f, zenith: vec3f, horizon: vec3f, ground: vec3
 }
 
 fn linearDepth(d: f32, nearDist: f32, farDist: f32) -> f32 {
-  let denom = max(1.0 - d * ((farDist - nearDist) / farDist), 1e-6);
-  return nearDist / denom;
+  if (d <= 0.0) { return farDist; }
+  return min(nearDist / d, farDist);
 }
 
 fn hash31(p: vec3u) -> f32 {
@@ -1295,7 +1295,7 @@ fn cs_demand_mark(@builtin(global_invocation_id) gid: vec3u) {
     return;
   }
   let depth = textureLoad(depthTex, px, 0);
-  if (depth >= 0.99995) {
+  if (depth <= 1e-7) {
     return;
   }
 
@@ -1624,7 +1624,7 @@ fn cs_trace_gi(@builtin(global_invocation_id) gid: vec3u) {
 
   let depth = textureLoad(depthTex, px, 0);
   let n = decodeNormal(textureLoad(normalTex, px, 0).xyz, params.traceFlags.w);
-  if (depth >= 0.99995 || dot(n, n) < 0.25) {
+  if (depth <= 1e-7 || dot(n, n) < 0.25) {
     textureStore(rawGiOut, px, vec4f(0.0, 0.0, 0.0, 1.0));
     return;
   }
@@ -1945,7 +1945,7 @@ fn cs_svgf_temporal(@builtin(global_invocation_id) gid: vec3u) {
   // Store current frame geometry and voxel plane tag for next frame's disocclusion test.
   textureStore(prevGeomOut, px, vec4f(curN, curZClamped));
 
-  if (curDepth >= 0.99995 || dot(curN, curN) < 0.25) {
+  if (curDepth <= 1e-7 || dot(curN, curN) < 0.25) {
     textureStore(histGiOut, px, vec4f(0.0));
     textureStore(histMomOut, px, vec4f(0.0));
     textureStore(surfTagOut, px, vec4f(0.0));
@@ -2056,7 +2056,7 @@ fn cs_svgf_temporal(@builtin(global_invocation_id) gid: vec3u) {
           continue;
         }
         let qDepth = textureLoad(depthTex, q, 0);
-        if (qDepth >= 0.99995) { continue; }
+        if (qDepth <= 1e-7) { continue; }
         let qN = decodeNorm(textureLoad(normalTex, q, 0).xyz, normEnc);
         if (dot(qN, qN) < 0.25) { continue; }
         let qTag = decodeSurfTagNorm(textureLoad(surfTagIn, min(q, surfTagLim), 0).a);

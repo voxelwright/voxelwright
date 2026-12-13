@@ -2173,8 +2173,8 @@ test('see-through glass blends in the pass that drew the scene: no copy, a multi
     assert.equal(multiply.fragment.targets.length, 2, 'the velocity target rides beside the colour (why not dual-source blending)')
     assert.equal(multiply.fragment.targets[1].writeMask, 0, 'the multiply leaves motion alone')
     assert.ok(add.fragment.targets[1].writeMask === undefined, 'the add writes the pane\'s motion')
-    assert.ok(!multiply.depthStencil.depthWriteEnabled && multiply.depthStencil.depthCompare === 'less', 'the multiply only tests depth')
-    assert.ok(add.depthStencil.depthWriteEnabled && add.depthStencil.depthCompare === 'less', 'the add passes where the multiply did, never where it failed, and lays the pane\'s depth')
+    assert.ok(!multiply.depthStencil.depthWriteEnabled && multiply.depthStencil.depthCompare === 'greater', 'the multiply only tests depth')
+    assert.ok(add.depthStencil.depthWriteEnabled && add.depthStencil.depthCompare === 'greater', 'the add passes where the multiply did, never where it failed, and lays the pane\'s depth')
     assert.ok(!/opaqueScene|textureLoad\(opaqueScene/.test(HERO_SHADER) && sceneBindings.length === 0, 'the shader reads no scene texture and no bind group carries one')
     renderer.destroy()
   } finally {

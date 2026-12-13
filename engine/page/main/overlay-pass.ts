@@ -28,7 +28,7 @@ export function createOverlayPass(): OverlayPass {
     { view: NO_VIEW, loadOp: 'load', storeOp: 'store' },
     { view: NO_VIEW, loadOp: 'load', storeOp: 'store' },
   ]
-  const depthFirst: GPURenderPassDepthStencilAttachment = { view: NO_VIEW, depthLoadOp: 'load', depthClearValue: 1, depthStoreOp: 'store' }
+  const depthFirst: GPURenderPassDepthStencilAttachment = { view: NO_VIEW, depthLoadOp: 'load', depthClearValue: 0, depthStoreOp: 'store' }
   const depthTail: GPURenderPassDepthStencilAttachment = { view: NO_VIEW, depthLoadOp: 'load', depthStoreOp: 'store' }
   const first: GPURenderPassDescriptor = { label: 'overlay-tbdr', colorAttachments: color1, depthStencilAttachment: depthFirst }
   const tailDesc: GPURenderPassDescriptor = { label: 'overlay-tbdr-crumbs', colorAttachments: color1, depthStencilAttachment: depthTail }

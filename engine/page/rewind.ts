@@ -503,8 +503,8 @@ ${TIME_BUBBLE_WGSL}
     let rd = normalize(rayOff);
 
     let dRaw = textureLoad(depthTex, px, 0);
-    let isSky = dRaw >= 0.999999;
-    let linZ = select(${NEAR.toFixed(1)} / max(1.0e-7, 1.0 - dRaw * ${((FAR - NEAR) / FAR).toFixed(7)}), ${FAR.toFixed(1)}, isSky);
+    let isSky = dRaw <= 0.0;
+    let linZ = select(min(${NEAR.toFixed(1)} / max(dRaw, 1.0e-7), ${FAR.toFixed(1)}), ${FAR.toFixed(1)}, isSky);
     let sceneT = linZ / max(dot(rd, bv.fwdTan.xyz), 1e-4);
     let relSurf = rd * sceneT;
 
@@ -598,7 +598,7 @@ struct Mote { @builtin(position) pos: vec4f, @location(0) uv: vec2f, @location(1
   let a = exp(-r * r * 5.0) + 0.6 * exp(-r * 26.0);
   // (whatever stands nearer than it does hides it)
   let d = textureLoad(depths, vec2i(in.pos.xy), 0);
-  let behind = ${NEAR.toFixed(1)} / max(1.0e-7, 1.0 - d * ${((FAR - NEAR) / FAR).toFixed(7)});
+  let behind = select(${FAR.toFixed(1)}, min(${NEAR.toFixed(1)} / max(d, 1.0e-7), ${FAR.toFixed(1)}), d > 0.0);
   let seen = 1.0 - smoothstep(behind - 0.5, behind + 0.5, in.off);
   return vec4f(u.hue.rgb * a * in.light * seen * (1.0 - smoothstep(0.85, 1.0, r)), 0.0);
 }

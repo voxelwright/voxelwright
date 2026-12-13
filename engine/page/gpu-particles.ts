@@ -22,7 +22,7 @@
 //        global `drawIndirectBuffer`, per-instance `multiDrawIndirectBuffer`, and per-bucket
 //        `bucketIndirectBuffer` counts with zero CPU culling overhead.
 
-import { FAR, NEAR, shader } from '../probe/gpu.ts'
+import { DEPTH, FAR, NEAR, shader } from '../probe/gpu.ts'
 
 // ── Shared Types & Constants ────────────────────────────────────────────────
 
@@ -226,7 +226,7 @@ export interface GpuParticlesStepOptions {
   groundY?: number
   /** Enable ground height collision bounce (default `true`). */
   groundBounce?: boolean
-  /** Optional scene depth view (`depth24plus`) to enable screen-space depth collision bounce in compute. */
+  /** Optional scene depth view (reversed-Z `depth32float`) to enable screen-space depth collision bounce in compute. */
   collisionDepth?: GPUTextureView
   /** Enable screen-space depth collision bounce when `collisionDepth` is provided (default `false`). */
   screenBounce?: boolean
@@ -249,7 +249,7 @@ export interface GpuParticlesStepOptions {
 }
 
 export interface GpuParticlesDrawOptions {
-  /** Scene depth texture view (`depth24plus`, `TEXTURE_BINDING`) for soft-particle depth fade and occlusion. */
+  /** Scene depth texture view (reversed-Z `depth32float`, `TEXTURE_BINDING`) for soft-particle depth fade and occlusion. */
   depth: GPUTextureView
 }
 
@@ -309,9 +309,8 @@ struct ParticleUniforms {
 }
 
 fn linearizeParticleDepth(rawD: f32, nearZ: f32, farZ: f32) -> f32 {
-  let ratio = (farZ - nearZ) / farZ;
-  let denom = max(1.0 - clamp(rawD, 0.0, 1.0) * ratio, nearZ / farZ);
-  return min(nearZ / denom, farZ);
+  if (rawD <= 0.0) { return farZ; }
+  return min(nearZ / rawD, farZ);
 }
 `
 
@@ -613,7 +612,7 @@ fn vs(
 
   let world = centerWorld + (u.rightAspect.xyz * corner.x + u.upTanHalf.xyz * corner.y) * effSize;
   let d = dot(world, u.forwardNear.xyz);
-  let clipZ = clipFar / (clipFar - clipNear) * (d - clipNear);
+  let clipZ = clipNear;
 
   out.pos = vec4f(
     dot(world, u.rightAspect.xyz) / (u.upTanHalf.w * u.rightAspect.w),
@@ -649,7 +648,7 @@ fn fs(in: VOut) -> @location(0) vec4f {
   let kind = u32(in.info.z + 0.5);
   if (kind != 2u && r >= 1.0) { discard; }
 
-  // Depth-buffer soft-particle fade (reads scene depth24plus via textureLoad).
+  // Depth-buffer soft-particle fade (reads unified reversed-Z depth32float via textureLoad).
   let dims = vec2i(textureDimensions(depthTex));
   let px = clamp(vec2i(in.pos.xy), vec2i(0), max(dims - vec2i(1), vec2i(0)));
   let rawSceneDepth = textureLoad(depthTex, px, 0);
@@ -785,7 +784,7 @@ export async function createGpuParticles(
       },
       primitive: { topology: 'triangle-list', cullMode: 'none' },
       ...(options.depthAttachmentFormat
-        ? { depthStencil: { format: options.depthAttachmentFormat, depthWriteEnabled: false, depthCompare: 'less' } }
+        ? { depthStencil: { format: options.depthAttachmentFormat, depthWriteEnabled: false, depthCompare: 'greater' } }
         : {}),
     }),
   ])
@@ -834,7 +833,7 @@ export async function createGpuParticles(
   const dummyDepthTex = device.createTexture({
     label: 'gpu-particles-dummy-depth',
     size: [1, 1],
-    format: 'depth24plus',
+    format: DEPTH,
     usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT,
   })
   const dummyDepthView = dummyDepthTex.createView()

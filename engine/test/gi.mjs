@@ -298,14 +298,13 @@ struct GbufOut {
   }
 
   if (!hit || dot(hitN, hitN) < 0.5) {
-    return GbufOut(vec4f(0.0), vec2f(0.0), 1.0);
+    return GbufOut(vec4f(0.0), vec2f(0.0), 0.0);
   }
 
   let hitCells = tHit * vox;
   let linZ = hitCells / rdLen;
   let nearD = u.camEyeNear.w;
-  let farD = u.camFwdFar.w;
-  let depth = clamp((farD / (farD - nearD)) * (1.0 - nearD / max(linZ, nearD)), 0.0, 0.9999);
+  let depth = clamp(nearD / max(linZ, nearD), 0.0, 1.0);
 
   let worldPos = u.camEyeNear.xyz + rd * hitCells;
   let prevClip = u.prevVp * vec4f(worldPos, 1.0);
@@ -336,7 +335,7 @@ struct GbufOut {
         entryPoint: 'fs',
         targets: [{ format: 'rgba16float' }, { format: 'rg16float' }],
       },
-      depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'always' },
+      depthStencil: { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'always' },
     })
 
     const gbufUbo = device.createBuffer({ size: 160, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
@@ -345,7 +344,7 @@ struct GbufOut {
 
     const depthTex = device.createTexture({
       size: [MAX_W, MAX_H],
-      format: 'depth24plus',
+      format: 'depth32float',
       usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
     })
     const normalTex = device.createTexture({
@@ -404,7 +403,7 @@ struct GbufOut {
           { view: normalView, clearValue: [0, 0, 0, 0], loadOp: 'clear', storeOp: 'store' },
           { view: velView, clearValue: [0, 0, 0, 0], loadOp: 'clear', storeOp: 'store' },
         ],
-        depthStencilAttachment: { view: depthView, depthClearValue: 1.0, depthLoadOp: 'clear', depthStoreOp: 'store' },
+        depthStencilAttachment: { view: depthView, depthClearValue: 0.0, depthLoadOp: 'clear', depthStoreOp: 'store' },
       })
       pass.setViewport(0, 0, w, h, 0, 1)
       pass.setScissorRect(0, 0, w, h)

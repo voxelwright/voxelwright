@@ -40,7 +40,7 @@ export interface GtaoTimestampWrites {
 }
 
 export interface GtaoDispatchOptions {
-  /** Scene depth texture view (`depth24plus` or compatible `texture_depth_2d`). Required unless `vis0` and `vis1` are given. */
+  /** Scene depth texture view (reversed-Z `depth32float` or compatible `texture_depth_2d`). Required unless `vis0` and `vis1` are given. */
   depth?: GPUTextureView
   /** Optional scene normal texture view (`rgba8snorm`, `rgba16float`, or `rgba8unorm`). Reconstructed from depth when omitted. */
   normal?: GPUTextureView
@@ -183,9 +183,8 @@ fn loadLinearRaw(coord: vec2i) -> f32 {
 fn linearizeDepth(d: f32) -> f32 {
   let nearZ = u.clipRange.x;
   let farZ = u.clipRange.y;
-  let ratio = (farZ - nearZ) / farZ;
-  let denom = max(1.0 - clamp(d, 0.0, 1.0) * ratio, nearZ / farZ);
-  return min(nearZ / denom, farZ);
+  if (d <= 0.0) { return farZ; }
+  return min(nearZ / d, farZ);
 }
 
 fn loadLinearRaw(coord: vec2i) -> f32 {
@@ -507,7 +506,7 @@ ${visInput ? /* wgsl */ `
   let falloffStart = effectRadius * (1.0 - falloffFrac);
   let invFalloffSpan = 1.0 / max(effectRadius - falloffStart, 1e-4);
 
-  // Tiny normal bias eliminates depth24plus quantization self-occlusion on flat planes at all angles.
+  // Tiny normal bias eliminates depth quantization self-occlusion on flat planes at all angles.
   let pOrigin = pC + viewN * (zC * 0.002 + 0.012);
 
   let noise = spatioTemporalNoise(gid.xy, u.params1.x);

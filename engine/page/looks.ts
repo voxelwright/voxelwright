@@ -6,7 +6,7 @@
 //   - `surfaceAux.a`:   property reactive / bright-lamp weight (lamps/emitters >= 0.40)
 //   - `vis0` / `vis1`:  voxel cell coordinates, level, face index, hit validity, and `visSurfTag` plane boundaries
 //   - `velocity`:       screen-space motion vectors (`prevUV - curUV`, sentinel `(2, 2)` for untracked)
-//   - `depth`:          standard-Z `depth24plus` (`NEAR = 1`, `FAR = 100000`)
+//   - `depth`:          unified reversed-Z `depth32float` (`NEAR = 1`, `FAR = 100000`, 1 = near, 0 = sky)
 //
 // All WGSL helpers stay single-exit with zero dynamically-indexed local arrays for fast WebKit/Metal compilation.
 import { NEAR, FAR, BLOOM_DAY_KNEE, BLOOM_DAY_MATTE_OVER, BLOOM_DAY_OVER, BLOOM_MATTE_KNEE, BLOOM_NIGHT_OVER } from '../probe/gpu.ts'
@@ -254,7 +254,7 @@ export interface LookBuffers {
   readonly surfaceAux?: GPUTextureView | null
   /** Screen-space motion vectors (`rg16float`: `prevUV - curUV`, sentinel `(2, 2)` for untracked). */
   readonly velocity?: GPUTextureView | null
-  /** Scene depth buffer (`depth24plus`, 0 = near, 1 = far). */
+  /** Scene depth buffer (reversed-Z `depth32float`, 1 = near, 0 = sky/infinity). */
   readonly depth?: GPUTextureView | null
   /** Active rendered pixels `[width, height]` inside the aux buffers (defaults to `from.size`). */
   readonly renderSize?: readonly [number, number]
@@ -462,7 +462,8 @@ const LOOK_NEAR = ${NEAR.toFixed(1)};
 const LOOK_FAR = ${FAR.toFixed(1)};
 
 fn lookLinearDepth(d: f32) -> f32 {
-  return LOOK_NEAR / max(1.0e-6, 1.0 - clamp(d, 0.0, 0.999999) * ((LOOK_FAR - LOOK_NEAR) / LOOK_FAR));
+  if (d <= 1e-7) { return LOOK_FAR; }
+  return min(LOOK_NEAR / d, LOOK_FAR);
 }
 
 fn lookCleanRgb(c: vec3f) -> vec3f {
@@ -471,9 +472,9 @@ fn lookCleanRgb(c: vec3f) -> vec3f {
 }
 
 fn lookIsMarched(dScene: f32, dMarch: f32, hasDepth: bool) -> bool {
-  var ok = dMarch < 0.99999;
+  var ok = dMarch > 1e-7;
   if (ok && hasDepth) {
-    ok = abs(dScene - dMarch) <= 2e-5;
+    ok = abs(dScene - dMarch) <= max(2e-5, dMarch * 1e-3);
   }
   return ok;
 }
@@ -766,7 +767,7 @@ fn loadSurfSample(px: vec2i, auxMax: vec2i, hasVis: bool, hasDepth: bool) -> Sur
     res.z = select(1.0e6, lookLinearDepth(dScene), marched);
   } else if (hasDepth) {
     let dScene = textureLoad(depthTex, q, 0);
-    res.marched = dScene < 0.99999;
+    res.marched = dScene > 1e-7;
     res.z = lookLinearDepth(dScene);
   }
   return res;
@@ -1048,7 +1049,7 @@ fn planeInkEdge(auxPx: vec2i, auxMax: vec2i, center: SurfSample, hasVis: bool, h
       let sheen = mix(vec3f(0.075, 0.10, 0.19), vec3f(0.27, 0.17, 0.34), 1.0 - facing);
       outCol = mix(outCol, sheen, 0.42 * (1.0 - hot));
     }
-    if (hasView && hasDepth && textureLoad(depthTex, auxPx, 0) >= 1.0 && !surfC.marched && v1.y <= 0.0) {
+    if (hasView && hasDepth && textureLoad(depthTex, auxPx, 0) <= 0.0 && !surfC.marched && v1.y <= 0.0) {
       outCol = retrowaveSky(lookRay(sampleUv), 2.0 * lk.camF.w / srcSize.y);
     }
   }

@@ -5,7 +5,7 @@
 // The spells' own finishing (#226, after Small Magic's page.js, MIT): what the Cleave, a blast, a singularity and
 // stopped time do to the whole picture (`PostFx`). It is a second shader module and pipeline, used only in a frame
 // some effect is on: with none, or with no `fx` given, the plain pass below draws exactly as it always has.
-import { shader, withShader, type Gpu, type Offscreen, BLOOM_DAY_MATTE_OVER, BLOOM_MATTE_KNEE, BLOOM_NIGHT_OVER, NEAR, FAR } from '../probe/gpu.ts'
+import { DEPTH, shader, withShader, type Gpu, type Offscreen, BLOOM_DAY_MATTE_OVER, BLOOM_MATTE_KNEE, BLOOM_NIGHT_OVER, NEAR, FAR } from '../probe/gpu.ts'
 import type { View } from './march.ts'
 import {
   BRIGHT_ALBEDO_WGSL,
@@ -189,7 +189,7 @@ fn lensFocus(uv: vec2f, sharp: vec3f) -> vec4f {
   // Undo the perspective depth scale (10 cells per metre). The offset
   // cancels on subtraction. A larger difference in reciprocal metres gives a
   // wider blur, with a sharp band around the focus plane and the optical axis.
-  const inverseMetres = 10.0 * ${((FAR - NEAR) / (FAR * NEAR)).toFixed(8)};
+  const inverseMetres = 10.0 / ${NEAR.toFixed(8)};
   let dims = vec2i(u.srcStep.xy);
   let z = textureLoad(scopeDepth, clamp(vec2i(uv * u.srcStep.xy), vec2i(0), dims - 1), 0);
   let focus = textureLoad(scopeDepth, dims / 2, 0);
@@ -512,7 +512,8 @@ fn depthAt(uv: vec2f) -> f32 {
   let dims = vec2f(textureDimensions(depths)) * fx.size.zw;
   let p = vec2i(clamp(vec2f(uv.x, 1.0 - uv.y) * dims, vec2f(0.0), dims - vec2f(1.0)));
   let d = textureLoad(depths, p, 0);
-  return FX_NEAR / max(1.0e-7, 1.0 - d * (FX_FAR - FX_NEAR) / FX_FAR);
+  if (d <= 0.0) { return 1.0e9; }
+  return FX_NEAR / d;
 }
 // The way the eye looks through a place of the picture.
 fn rayAt(uv: vec2f) -> vec3f {
@@ -1531,7 +1532,7 @@ export async function glow(gpu: Gpu): Promise<GlowPass> {
     bindsByTex: WeakMap<GPUTexture, GPUBindGroup[]>
   }
   let kept: Kept | null = null
-  const emptyDepth = device.createTexture({ label: 'no depth', size: [1, 1], format: 'depth24plus', usage: GPUTextureUsage.TEXTURE_BINDING })
+  const emptyDepth = device.createTexture({ label: 'no depth', size: [1, 1], format: DEPTH, usage: GPUTextureUsage.TEXTURE_BINDING })
   const noDepth = emptyDepth.createView()
   const scopeBinds = new WeakMap<GPUBindGroup, WeakMap<GPUTextureView, GPUBindGroup>>()
   const bind = (picture: GPUTextureView, spread: GPUTextureView, uniforms: GPUBuffer, depth = noDepth) =>
@@ -1864,7 +1865,7 @@ export async function glow(gpu: Gpu): Promise<GlowPass> {
     device.queue.writeTexture({ texture: dummySurfAuxTex }, new Uint16Array([0x3c00, 0x3c00, 0x3c00, 0]), { bytesPerRow: 8 }, [1, 1])
     const dummyVelTex = device.createTexture({ label: 'glow-look-d-vel', size: [1, 1], format: 'rg16float', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST })
     device.queue.writeTexture({ texture: dummyVelTex }, new Uint16Array([0, 0]), { bytesPerRow: 4 }, [1, 1])
-    const dummyDepthTex = device.createTexture({ label: 'glow-look-d-depth', size: [1, 1], format: 'depth24plus', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT })
+    const dummyDepthTex = device.createTexture({ label: 'glow-look-d-depth', size: [1, 1], format: DEPTH, usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT })
     const dummyColorTex = device.createTexture({ label: 'glow-look-d-color', size: [1, 1], format: 'rgba16float', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST })
     device.queue.writeTexture({ texture: dummyColorTex }, new Uint16Array([0, 0, 0, 0x3c00]), { bytesPerRow: 8 }, [1, 1])
     return {

@@ -154,7 +154,7 @@ try {
       })
       const depthTex = device.createTexture({
         size: [W, H],
-        format: 'depth24plus',
+        format: 'depth32float',
         usage: GPUTextureUsage.RENDER_ATTACHMENT,
       })
       const target = { color: colorTex.createView(), depth: depthTex.createView(), size: [W, H], format: 'rgba16float' }
@@ -178,7 +178,7 @@ try {
         vertex: { module: occMod, entryPoint: 'vs' },
         fragment: { module: occMod, entryPoint: 'fs', targets: [{ format: 'rgba16float' }] },
         primitive: { topology: 'triangle-list' },
-        depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'always' },
+        depthStencil: { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'always' },
       })
       const occBuf = device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
       const occBg = device.createBindGroup({ layout: occPipe.getBindGroupLayout(0), entries: [{ binding: 0, resource: { buffer: occBuf } }] })
@@ -249,7 +249,7 @@ try {
             { view: colorTex.createView(), loadOp: 'clear', storeOp: 'store', clearValue: [SKY_R, SKY_G, SKY_B, 1] },
             { view: velTex.createView(), loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 0] },
           ],
-          depthStencilAttachment: { view: depthTex.createView(), depthLoadOp: 'clear', depthClearValue: 1, depthStoreOp: 'store' },
+          depthStencilAttachment: { view: depthTex.createView(), depthLoadOp: 'clear', depthClearValue: 0, depthStoreOp: 'store' },
         })
         clearPass.end()
         wires.draw(enc, target, cam, lighting, null, velTex.createView(), {
@@ -317,7 +317,7 @@ try {
             { view: colorTex.createView(), loadOp: 'clear', storeOp: 'store', clearValue: [SKY_R, SKY_G, SKY_B, 1] },
             { view: velTex.createView(), loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 0] },
           ],
-          depthStencilAttachment: { view: depthTex.createView(), depthLoadOp: 'clear', depthClearValue: 1, depthStoreOp: 'store' },
+          depthStencilAttachment: { view: depthTex.createView(), depthLoadOp: 'clear', depthClearValue: 0, depthStoreOp: 'store' },
         }).end()
         wires.draw(enc, target, cam, lighting, null, velTex.createView(), { ndcJitter: [0, 0], prevView: prevCam, prevAspect: W / H, writeVelocity: true })
         device.queue.submit([enc.finish()])
@@ -328,7 +328,7 @@ try {
 
       // ── Case B: Depth occlusion against `to.depth` (`NEAR=1, FAR=100000`) ──
       // Put occluder wall at d = 150 cells (15 m) across NDC x in [-0.35, +0.35], and wire behind it at d = 300 cells (30 m).
-      const occZ = (FAR / (FAR - NEAR)) * (1 - NEAR / 150)
+      const occZ = NEAR / 150
       device.queue.writeBuffer(occBuf, 0, new Float32Array([-0.35, 0.35, occZ, 0]))
       wires.setSpans([
         520000 - 260, 210, 662000 - 300, 520000 + 260, 210, 662000 - 300, 6, 0.16,
@@ -337,7 +337,7 @@ try {
         const enc = device.createCommandEncoder()
         const pass = enc.beginRenderPass({
           colorAttachments: [{ view: colorTex.createView(), loadOp: 'clear', storeOp: 'store', clearValue: [SKY_R, SKY_G, SKY_B, 1] }],
-          depthStencilAttachment: { view: depthTex.createView(), depthLoadOp: 'clear', depthClearValue: 1, depthStoreOp: 'store' },
+          depthStencilAttachment: { view: depthTex.createView(), depthLoadOp: 'clear', depthClearValue: 0, depthStoreOp: 'store' },
         })
         pass.setViewport(0, 0, W, H, 0, 1)
         pass.setPipeline(occPipe)
@@ -362,7 +362,7 @@ try {
         const enc = device.createCommandEncoder()
         const pass = enc.beginRenderPass({
           colorAttachments: [{ view: colorTex.createView(), loadOp: 'clear', storeOp: 'store', clearValue: [5.0, 4.8, 4.5, 1] }],
-          depthStencilAttachment: { view: depthTex.createView(), depthLoadOp: 'clear', depthClearValue: 1, depthStoreOp: 'store' },
+          depthStencilAttachment: { view: depthTex.createView(), depthLoadOp: 'clear', depthClearValue: 0, depthStoreOp: 'store' },
         })
         pass.end()
         wires.draw(enc, target, cam, { ...lighting, hazeDensity: 0.00012, hazeNear: 360 })

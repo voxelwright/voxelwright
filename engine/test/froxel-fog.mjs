@@ -137,7 +137,7 @@ try {
       const enc = device.createCommandEncoder()
       enc.beginRenderPass({
         colorAttachments: [{ view: hdrTex.createView(), loadOp: 'clear', storeOp: 'store', clearValue: clearCol }],
-        depthStencilAttachment: { view: hdrDepth.createView(), depthLoadOp: 'clear', depthStoreOp: 'store', depthClearValue: 1 },
+        depthStencilAttachment: { view: hdrDepth.createView(), depthLoadOp: 'clear', depthStoreOp: 'store', depthClearValue: 0 },
       }).end()
       fog.apply(enc, { target: hdrTex.createView(), format: 'rgba16float', depth: hdrDepth.createView() })
       enc.copyTextureToBuffer({ texture: hdrTex }, { buffer: hdrRead, bytesPerRow: 512, rowsPerImage: 36 }, [64, 36])

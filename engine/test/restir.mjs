@@ -294,14 +294,13 @@ fn safeInv3(d: vec3f) -> vec3f {
   }
 
   if (bestT > 1e10) {
-    return GbufOut(vec4f(0.0), vec4f(0.0), vec4f(0.5, 0.0, 0.0, 1.0), vec2f(0.0), 1.0);
+    return GbufOut(vec4f(0.0), vec4f(0.0), vec4f(0.5, 0.0, 0.0, 1.0), vec2f(0.0), 0.0);
   }
 
   let worldPos = eye + rd * bestT;
   let linearZ = dot(worldPos - eye, u.fwdAspect.xyz);
   let zNear = u.rightNear.w;
-  let zFar = u.upFar.w;
-  let depthVal = clamp((zFar / (zFar - zNear)) * (1.0 - zNear / max(linearZ, zNear)), 0.0, 0.99998);
+  let depthVal = clamp(zNear / max(linearZ, zNear), 0.0, 1.0);
 
   // Exact analytic screen-space motion vector: vel = prevUV - curUV.
   let prevRel = worldPos - u.prevEyeTanHalf.xyz;
@@ -356,13 +355,13 @@ fn cs_bruteforce_ref(@builtin(global_invocation_id) gid: vec3u) {
   if (gid.x >= w || gid.y >= h) { return; }
   let px = vec2i(i32(gid.x), i32(gid.y));
   let rawD = textureLoad(depthTex, px, 0);
-  if (rawD >= 0.99999) {
+  if (rawD <= 1e-7) {
     textureStore(outTex, px, vec4f(0.0, 0.0, 0.0, 0.0));
     return;
   }
   let zNear = u.rightNear.w;
   let zFar = u.upFar.w;
-  let linearZ = zNear / max(1.0 - rawD * ((zFar - zNear) / zFar), 1e-7);
+  let linearZ = min(zNear / rawD, zFar);
   let uv = (vec2f(f32(gid.x) + 0.5, f32(gid.y) + 0.5)) * u.renderInfo.zw;
   let ndcX = uv.x * 2.0 - 1.0;
   let ndcY = 1.0 - uv.y * 2.0;
@@ -426,7 +425,7 @@ fn cs_bruteforce_ref(@builtin(global_invocation_id) gid: vec3u) {
           { format: 'rg16float' },
         ],
       },
-      depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'always' },
+      depthStencil: { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'always' },
     })
 
     const refBgl = device.createBindGroupLayout({
@@ -484,7 +483,7 @@ fn cs_bruteforce_ref(@builtin(global_invocation_id) gid: vec3u) {
           { view: gMatView, loadOp: 'clear', storeOp: 'store', clearValue: [0.5, 0, 0, 1] },
           { view: gVelView, loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 0] },
         ],
-        depthStencilAttachment: { view: gDepthView, depthLoadOp: 'clear', depthStoreOp: 'store', depthClearValue: 1 },
+        depthStencilAttachment: { view: gDepthView, depthLoadOp: 'clear', depthStoreOp: 'store', depthClearValue: 0 },
       })
       rp.setViewport(0, 0, w, h, 0, 1)
       rp.setScissorRect(0, 0, w, h)

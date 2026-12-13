@@ -185,7 +185,7 @@ try {
       const W = 64, H = 32
       const tex = (format, usage) => device.createTexture({ size: [W, H], format, usage }).createView()
       const color = tex('rgba16float', GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT)
-      const depth = tex('depth24plus', GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT)
+      const depth = tex('depth32float', GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT)
       const velocity = tex('rg16float', GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT)
       const taa = await createTaa(device, [W, H])
       for (const dt of [1 / 30, 1 / 60, 1 / 120, undefined]) {

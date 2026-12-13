@@ -260,7 +260,7 @@ struct BillowOut {
   let clip = vec4f(
     dot(rel, u.right) / (u.tanHalf * u.aspect),
     dot(rel, u.up) / u.tanHalf,
-    FAR_Z / (FAR_Z - NEAR_Z) * (depthZ - NEAR_Z),
+    NEAR_Z,
     depthZ
   );
   var out: BillowOut;
@@ -473,7 +473,7 @@ fn evalTonguePose(localPos: vec3f, iP: vec4f, iS: vec4f, tClock: f32, eyeXZ: vec
   let clip = vec4f(
     dot(rel, u.right) / (u.tanHalf * u.aspect),
     dot(rel, u.up) / u.tanHalf,
-    FAR_Z / (FAR_Z - NEAR_Z) * (depthZ - NEAR_Z),
+    NEAR_Z,
     depthZ
   );
 
@@ -485,7 +485,7 @@ fn evalTonguePose(localPos: vec3f, iP: vec4f, iS: vec4f, tClock: f32, eyeXZ: vec
     prevClip = vec4f(
       dot(pRel, u.prevRight) / (u.prevTanHalf * u.prevAspect),
       dot(pRel, u.prevUp) / u.prevTanHalf,
-      FAR_Z / (FAR_Z - NEAR_Z) * (pZ - NEAR_Z),
+      NEAR_Z,
       pZ
     );
   }
@@ -788,7 +788,7 @@ export async function createBillows(device: GPUDevice, format: GPUTextureFormat,
             vertex: billowVertex,
             fragment: { module: billowMod, entryPoint: 'fs', targets: [billowTarget] },
             primitive: { topology: 'triangle-list', cullMode: 'none' },
-            depthStencil: { format: DEPTH, depthWriteEnabled: false, depthCompare: 'less' },
+            depthStencil: { format: DEPTH, depthWriteEnabled: false, depthCompare: 'greater' },
           }),
           device.createRenderPipelineAsync({
             label: 'billows-solid-vel',
@@ -796,7 +796,7 @@ export async function createBillows(device: GPUDevice, format: GPUTextureFormat,
             vertex: billowVertex,
             fragment: { module: billowMod, entryPoint: 'fs_vel', targets: [billowTarget, { format: VELOCITY_FORMAT, writeMask: 0 }] },
             primitive: { topology: 'triangle-list', cullMode: 'none' },
-            depthStencil: { format: DEPTH, depthWriteEnabled: false, depthCompare: 'less' },
+            depthStencil: { format: DEPTH, depthWriteEnabled: false, depthCompare: 'greater' },
           }),
           device.createRenderPipelineAsync({
             label: 'billows-solid-vel-react',
@@ -804,7 +804,7 @@ export async function createBillows(device: GPUDevice, format: GPUTextureFormat,
             vertex: billowVertex,
             fragment: { module: billowMod, entryPoint: 'fs_vel_react', targets: [billowTarget, { format: VELOCITY_FORMAT, writeMask: 0 }, reactiveTarget] },
             primitive: { topology: 'triangle-list', cullMode: 'none' },
-            depthStencil: { format: DEPTH, depthWriteEnabled: false, depthCompare: 'less' },
+            depthStencil: { format: DEPTH, depthWriteEnabled: false, depthCompare: 'greater' },
           }),
         ])
       }),
@@ -817,7 +817,7 @@ export async function createBillows(device: GPUDevice, format: GPUTextureFormat,
             vertex: tongueVertex,
             fragment: { module: tongueMod, entryPoint: 'fs', targets: [{ format }] },
             primitive: { topology: 'triangle-list', cullMode: 'none' },
-            depthStencil: { format: DEPTH, depthWriteEnabled: true, depthCompare: 'less' },
+            depthStencil: { format: DEPTH, depthWriteEnabled: true, depthCompare: 'greater' },
           }),
           device.createRenderPipelineAsync({
             label: 'flame-tongues-solid-vel',
@@ -825,7 +825,7 @@ export async function createBillows(device: GPUDevice, format: GPUTextureFormat,
             vertex: tongueVertex,
             fragment: { module: tongueMod, entryPoint: 'fs_vel', targets: [{ format }, { format: VELOCITY_FORMAT }] },
             primitive: { topology: 'triangle-list', cullMode: 'none' },
-            depthStencil: { format: DEPTH, depthWriteEnabled: true, depthCompare: 'less' },
+            depthStencil: { format: DEPTH, depthWriteEnabled: true, depthCompare: 'greater' },
           }),
           device.createRenderPipelineAsync({
             label: 'flame-tongues-solid-vel-react',
@@ -833,7 +833,7 @@ export async function createBillows(device: GPUDevice, format: GPUTextureFormat,
             vertex: tongueVertex,
             fragment: { module: tongueMod, entryPoint: 'fs_vel_react', targets: [{ format }, { format: VELOCITY_FORMAT }, reactiveTarget] },
             primitive: { topology: 'triangle-list', cullMode: 'none' },
-            depthStencil: { format: DEPTH, depthWriteEnabled: true, depthCompare: 'less' },
+            depthStencil: { format: DEPTH, depthWriteEnabled: true, depthCompare: 'greater' },
           }),
         ])
       }),

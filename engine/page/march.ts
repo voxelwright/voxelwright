@@ -2,7 +2,7 @@
 // a compute primary-geometry + glass visibility pass (vis0/vis1, march-trace.ts), and a deferred
 // GGX Metallic/Roughness PBR shading pass (march-shade.ts) that writes linear HDR color, frag_depth,
 // rg16float analytic motion vectors (prevUV - curUV), rgba16float world normals, and rgba16float panes.
-import { FAR, NEAR, shader, viewProjection, withShader, type Target } from '../probe/gpu.ts'
+import { DEPTH, FAR, NEAR, shader, viewProjection, withShader, type Target } from '../probe/gpu.ts'
 import { BUDGET, DEVICE } from './bay.ts'
 import { mark, paceRan, ENV_PROBE_WARMUP, PACE_GPU_ENV_PROBE, PACE_GPU_FROXEL, PACE_GPU_GI, PACE_GPU_RESTIR, PACE_GPU_SHADE, PACE_GPU_VIS_TRACE, SHADER_COMPILE } from './pace-probe.ts'
 import { SUN_AROUND, SUN_SIDE, SUN_TILE, SunMaps } from './sun.ts'
@@ -1990,7 +1990,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
               { format: 'rgba8unorm' },
             ],
           },
-          depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'always' },
+          depthStencil: { format: DEPTH, depthWriteEnabled: true, depthCompare: 'always' },
         })
       : Promise.resolve(null)
   const makeReflClassifyPipeline = (mod: GPUShaderModule | null) =>
@@ -2078,7 +2078,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
       },
       targets: shadeTargets(mirrors, targetFormat, readback),
     },
-    depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'always' },
+    depthStencil: { format: DEPTH, depthWriteEnabled: true, depthCompare: 'always' },
   })
   const shadingAs = (mod: GPUShaderModule, mirrors: boolean, foggy = false, night = false, isUnder = false, occ = false, targetFormat: GPUTextureFormat = format, readback = false, useGtao = false, useCluster = false, useGi = false, useRestir = false, useSplitRefl = false, useClusterGobo = false, useCaustics = false) =>
     device.createRenderPipelineAsync(shadeDesc(mod, mirrors, foggy, night, isUnder, occ, targetFormat, readback, useGtao, useCluster, useGi, useRestir, useSplitRefl, useClusterGobo, useCaustics))
@@ -2614,7 +2614,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
     halfVelTex?.destroy()
     halfMatTex?.destroy()
     halfAlbedoTex?.destroy()
-    halfDepthTex = device.createTexture({ label: 'march-half-depth', size: [halfAllocW, halfAllocH], format: 'depth24plus', usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING })
+    halfDepthTex = device.createTexture({ label: 'march-half-depth', size: [halfAllocW, halfAllocH], format: DEPTH, usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING })
     halfGeomTex = device.createTexture({ label: 'march-half-geom', size: [halfAllocW, halfAllocH], format: VIS_NORMAL_FORMAT, usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING })
     halfVelTex = device.createTexture({ label: 'march-half-vel', size: [halfAllocW, halfAllocH], format: VELOCITY_FORMAT, usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING })
     halfMatTex = device.createTexture({ label: 'march-half-mat', size: [halfAllocW, halfAllocH], format: 'rgba8unorm', usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING })
@@ -3531,7 +3531,7 @@ fn clayNormal(p: vec3f) -> vec3f {
   // One pixel to ask what is under a point (always 4-byte rgba8unorm for exact integer bit-packing readback).
   const pickFormat: GPUTextureFormat = 'rgba8unorm'
   const pointTexture = device.createTexture({ size: [1, 1], format: pickFormat, usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC })
-  const point: Target = { color: pointTexture.createView(), depth: device.createTexture({ size: [1, 1], format: 'depth24plus', usage: GPUTextureUsage.RENDER_ATTACHMENT }).createView(), size: [1, 1], format: pickFormat }
+  const point: Target = { color: pointTexture.createView(), depth: device.createTexture({ size: [1, 1], format: DEPTH, usage: GPUTextureUsage.RENDER_ATTACHMENT }).createView(), size: [1, 1], format: pickFormat }
   const pointRead = device.createBuffer({ size: 16, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ })
   const once = async (view: View, plain: boolean) => {
     const encoder = device.createCommandEncoder()
@@ -4198,7 +4198,7 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
           photoScratchDepth = device.createTexture({
             label: 'march-photo-scratch-depth',
             size: [photoScratchW, photoScratchH],
-            format: 'depth24plus',
+            format: DEPTH,
             usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
           })
         }
@@ -5289,7 +5289,7 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
           lastGtaoRan = false
         }
 
-        // Pass 1.5b: Shared half-res G-Buffer (depth24plus, normal+linZ, velocity, rough/metal/wet) for live GI & ReSTIR-DI.
+        // Pass 1.5b: Shared half-res G-Buffer (reversed-Z depth32float, normal+linZ, velocity, rough/metal/wet) for live GI & ReSTIR-DI.
         if ((runGi || runRestir) && halfGbufPipeline && halfGbufBind1) {
           ensureHalfGbufTextures(visAllocW, visAllocH)
           const hgPass = encoder.beginRenderPass({
@@ -5300,7 +5300,7 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
               { view: halfMatView, loadOp: 'clear', storeOp: 'store', clearValue: [0.9, 0, 0, 0] },
               { view: halfAlbedoView, loadOp: 'clear', storeOp: 'store', clearValue: [1, 1, 1, 0] },
             ],
-            depthStencilAttachment: { view: halfDepthView, depthLoadOp: 'clear', depthStoreOp: 'store', depthClearValue: 1 },
+            depthStencilAttachment: { view: halfDepthView, depthLoadOp: 'clear', depthStoreOp: 'store', depthClearValue: 0 },
           })
           hgPass.setViewport?.(0, 0, halfW, halfH, 0, 1)
           hgPass.setScissorRect?.(0, 0, halfW, halfH)
@@ -5557,7 +5557,7 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
         : undefined
       const pass = encoder.beginRenderPass({
         colorAttachments,
-        depthStencilAttachment: { view: to.depth, depthLoadOp: 'clear', depthStoreOp: 'store', depthClearValue: 1 },
+        depthStencilAttachment: { view: to.depth, depthLoadOp: 'clear', depthStoreOp: 'store', depthClearValue: 0 },
         ...(passTiming ? { timestampWrites: passTiming } : {}),
       })
       pass.setViewport?.(0, 0, w, h, 0, 1)
