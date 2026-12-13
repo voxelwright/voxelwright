@@ -830,7 +830,7 @@ function heroHasStructuralCarve(hero: WornHero): boolean {
 }
 
 export function heroSubMeshInstances(piece: HeroPosed, origin: V3,
-  lodState: Partial<HeroSubMeshLod> & { readonly eye?: V3; readonly forceLod?: 0 | 1 } = {}): HeroInstance[] {
+  lodState: Partial<HeroSubMeshLod> & { readonly parent?: HeroInstance; readonly eye?: V3; readonly forceLod?: 0 | 1 } = {}): HeroInstance[] {
   const hero = piece.hero
   if (!hero?.subs?.length) return []
   const mask = (hero.partMask ?? HERO_ALL_PARTS) >>> 0
@@ -840,7 +840,7 @@ export function heroSubMeshInstances(piece: HeroPosed, origin: V3,
   // An open door keeps the full exterior (`heroInstance`), so it keeps the cabin behind it too.
   const doorOpen = (piece.doorFL ?? 0) > 0.005
   if (!doorOpen && hero.lod1 && selectHeroSkin(hero, { cameraDistCells, insideCabin: lodState.insideCabin, forceLod: lodState.forceLod }) === hero.lod1) return []
-  const parent = heroInstance(piece, origin)
+  const parent = lodState.parent ?? heroInstance(piece, origin)
   if (!parent) return []
   const lod: HeroSubMeshLod = {
     cameraDistCells,

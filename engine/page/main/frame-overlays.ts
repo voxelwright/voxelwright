@@ -1053,7 +1053,7 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
           if (insideCabin || instance.wrecked || (instance.doorFLOpen ?? 0) > 0.005 || (instance.planes?.length ?? 0) > 0
               || ((instance.partMask ?? DOOR_BITS) & DOOR_BITS) !== DOOR_BITS) heroOpenCabins.add(instance)
           // Independent sub-mesh buffers (cockpit, engine bay, bolt-ons) ride the same pose and depth (#584).
-          const subs = heroSubMeshInstances(p, heroOriginScratch, { eye: camera.eye, cameraDistCells, insideCabin })
+          const subs = heroSubMeshInstances(p, heroOriginScratch, { parent: instance, cameraDistCells, insideCabin })
           for (let j = 0; j < subs.length; j++) acquireEntry(subs[j], depth, cameraDistCells, instance)
         }
         if (!heroEntriesScratch.length) return undefined

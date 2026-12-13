@@ -8,6 +8,7 @@ import { mkdirSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { chromium } from 'playwright'
 import { arg, CHROME, here, quiet } from './kit.mjs'
+import { HERO_INSTANCE_BYTES } from '../page/hero-mesh/format.ts'
 import { plain } from '../player/serve.mjs'
 
 const dist = resolve(here, arg('dist', 'dist-sf')), out = resolve(arg('out', join(here, '..', '.check', 'mesh-cars')))
@@ -62,13 +63,41 @@ try {
   check(woke, 'on foot beside it, it is a living thing')
   console.log(`  woken after ${Date.now() - t0} ms`)
   await page.waitForTimeout(4000)
-  const state = await page.evaluate((c) => {
+  const state = await page.evaluate(async ({ c, bytes }) => {
     const e = globalThis.engine
     const t = e.alive.things.find((t) => { const w = t.alive && e.alive.where(t); return w && Math.hypot(w.at[0] - c.x, w.at[2] - c.z) < 30 })
     const w = t && e.wheels.state.get(t.id)
-    return { id: t?.id, name: t?.name, hero: !!t?.hero, wheels: w ? w.wheels.length : 0, detached: w ? w.wheels.filter((x) => x.detached).length : 0, drawn: e.wheels.count }
-  }, car)
+    // The template has a string id. The skin worn by a living thing must use its numeric wheel key.
+    const skinId = t && e.alive.pieces(t).worn[0]?.hero?.skin.id
+    let uploaded = false
+    if (w?.surface && skinId === t.id) {
+      const { heat, grime } = w.surface
+      const { queue, limits } = e.gpu.device
+      const align = limits.minUniformBufferOffsetAlignment
+      const stride = Math.ceil(bytes / align) * align / 4
+      const write = queue.writeBuffer
+      try {
+        // Mark just this car and follow the sample through frame assembly to the actual instance upload.
+        w.surface.heat = .83
+        w.surface.grime = .41735
+        queue.writeBuffer = function (buffer, offset, data, start, count) {
+          if (buffer.label === 'hero-instance-uniforms') {
+            for (let i = start + bytes / 4 - 4; i + 3 < start + count; i += stride) {
+              if (data[i] > .7 && Math.abs(data[i + 2] - .41735) < .0001) uploaded = true
+            }
+          }
+          return write.apply(this, arguments)
+        }
+        for (let i = 0; i < 10 && !uploaded; i++) await new Promise(requestAnimationFrame)
+      } finally {
+        delete queue.writeBuffer
+        Object.assign(w.surface, { heat, grime })
+      }
+    }
+    return { id: t?.id, name: t?.name, hero: !!t?.hero, skinId, uploaded, wheels: w ? w.wheels.length : 0, detached: w ? w.wheels.filter((x) => x.detached).length : 0, drawn: e.wheels.count }
+  }, { c: car, bytes: HERO_INSTANCE_BYTES })
   console.log('  living:', JSON.stringify(state))
+  check(state.hero && state.skinId === state.id && state.uploaded, 'live heat and grime reach the worn hero uniform')
   check(state.wheels === 4 && state.detached === 0, `its four wheels are in the wheel pass (${state.wheels}, ${state.detached} detached)`)
   await page.screenshot({ path: join(out, 'woken-street-side.png') })
   await beside(-1, true); await page.waitForTimeout(2500)

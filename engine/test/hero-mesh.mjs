@@ -2927,7 +2927,7 @@ test('decodeKept applies exact custom pink tint + brushed/OEM paintMaterialId in
 
 test('a cockpit sub-mesh front door card swings on the exterior hinge and leaves with its panel (#1409)', async () => {
   const { heroDoorFLPivot } = await import('../page/hero-mesh.ts')
-  const { heroSubMeshInstances, invertAffine4 } = await import('../page/hero-vehicle.ts')
+  const { heroInstance, heroSubMeshInstances, invertAffine4 } = await import('../page/hero-vehicle.ts')
   const P = HERO_PART_ID
   const meshOf = (...parts) => {
     const vertices = new Uint8Array(20 * 8 * parts.length)
@@ -2961,7 +2961,12 @@ test('a cockpit sub-mesh front door card swings on the exterior hinge and leaves
   const at = (p) => heroSubMeshInstances(p, [0, 0, 0], { eye: [100, 10, 101] })
   const byId = (list, id) => list.find((i) => i.skin.id === id)
 
-  const open = at(piece({ doorFL: 0.8 }))
+  const body = piece({ doorFL: 0.8 })
+  const surface = { heat: .8, speedKmh: 120, grime: .35 }
+  const parent = heroInstance(body, [0, 0, 0], { surface, rain: .9 })
+  const open = heroSubMeshInstances(body, [0, 0, 0], { parent })
+  assert.equal(byId(open, 'boltOn').surface, surface, 'bolt-ons share the live body motion sample')
+  assert.equal(byId(open, 'boltOn').rain, .9, 'bolt-ons inherit rain')
   assert.deepEqual(byId(open, 'cockpit').doorFLHinge, [100.5, 20, 6], 'the exterior hinge, through the inverse of the sub transform, in cockpit rest cells')
   assert.equal(byId(open, 'cockpit').doorFLOpen, 0.8, 'the cockpit turns by the exterior angle')
   assert.equal(byId(open, 'boltOn').doorFLHinge, undefined, 'an independent accessory keeps its own behaviour')

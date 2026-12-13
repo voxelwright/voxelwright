@@ -484,7 +484,7 @@ export function createVehicleWorkbenchAdapter(deps: VehicleWorkbenchDeps): Asset
           return [st.primaryPiece, ...alive.chunks().filter(c => c.parentId === st.thing.id).map(c => c.piece)].flatMap(piece => {
             const cameraDistCells = piece ? heroEyeDist(piece, eye) : 0
             const instance = piece && heroInstance(piece, [0, 0, 0], { cameraDistCells, insideCabin })
-            return instance ? [instance, ...heroSubMeshInstances(piece, [0, 0, 0], { cameraDistCells, insideCabin })] : []
+            return instance ? [instance, ...heroSubMeshInstances(piece, [0, 0, 0], { parent: instance, cameraDistCells, insideCabin })] : []
           })
         },
 

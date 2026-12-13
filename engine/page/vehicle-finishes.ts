@@ -9,7 +9,7 @@ fn fn_pearl(a_base: vec3f, a_nv: f32, a_weight: f32) -> vec3f {
 fn fn_sparkle(a_distance: f32, a_seed: f32, a_nh: f32, a_footprint: f32) -> f32 {
   let l_resolved: f32 = (1.0 - smoothstep(0.28, 0.95, a_footprint));
   let l_disc: f32 = (1.0 - smoothstep(0.07, 0.23 + 0.18 * a_footprint, a_distance));
-  return l_disc * l_resolved * smoothstep(0.66, 0.97, a_seed) * pow(a_nh, 12.0);
+  return l_disc * l_resolved * smoothstep(0.66, 0.97, a_seed) * pow(a_nh, 32.0);
 }
 
 fn fn_temper(a_heat: f32) -> vec3f {

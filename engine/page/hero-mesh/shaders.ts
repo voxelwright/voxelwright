@@ -970,7 +970,7 @@ struct Material {
   coat: f32, ao: f32, reactive: f32, optics: f32, normal: vec3f, tangent: vec3f, dielectric: f32, coatRough: f32, atlasSample: vec4f,
   flopColor: vec3f, flopPower: f32,
   coatTint: vec3f, iridescence: f32, iridescenceThicknessNm: f32, iridescenceIor: f32, anisotropy: f32, gratingPeriodNm: f32,
-  charAmt: f32, flake: f32, footprint: f32,
+  charAmt: f32, flake: f32, footprint: f32, bead: f32,
 }
 fn heroAtlas(uv: vec2f, x: vec2f, y: vec2f) -> vec4f {
   // Keep footprints within the two-texel base chart gutters, at this atlas's own side (128 or 256).
@@ -1037,7 +1037,7 @@ fn material(in: SurfaceVertex, front: bool) -> Material {
   let filteredCoat = sqrt(sqrt(coatRough*coatRough*coatRough*coatRough + variance));
   var m = Material(preset.baseColor,vec3f(0),vec3f(0),preset.roughness,preset.metallic,preset.coatWeight,
     1,LAYER_REACTIVE[semantic],0,n,t,.04,filteredCoat,texel,preset.flopColor,preset.flopPower,
-    preset.coatTint,preset.iridescence,preset.iridescenceThicknessNm,preset.iridescenceIor,preset.anisotropy,preset.gratingPeriodNm,0.0,0.0,max(length(localX),length(localY)));
+    preset.coatTint,preset.iridescence,preset.iridescenceThicknessNm,preset.iridescenceIor,preset.anisotropy,preset.gratingPeriodNm,0.0,0.0,max(length(localX),length(localY)),0.0);
   if (painted) {
     if ((mode & ${HAS_PAINT_TINT}u) != 0u) {
       let ratio = obj.paintTint.rgb / max(preset.baseColor, vec3f(0.0001));
@@ -1182,9 +1182,9 @@ fn material(in: SurfaceVertex, front: bool) -> Material {
             let edge = min(min((in.rest.y - yFoot) * rake / 4.0, (yHeader - in.rest.y) * rake / 3.2), (halfW - lateral) / 2.4);
             let dotsUV = vec2f(lateral, (in.rest.y - yFoot) * rake) * 2.6;
             let radius = .45 * (1.0 - smoothstep(.88,1.70,edge));
-            let width = clamp(m.footprint * 1.3,.025,.42);
-            let dotMask = 1.0 - smoothstep(radius-width,radius+width,length(fract(dotsUV)-.5));
-            let dots = mix(dotMask, PI*radius*radius, smoothstep(.14,.38,m.footprint));
+            let dx = vec2f(select(localX.z,localX.x,wide),localX.y*rake);
+            let dy = vec2f(select(localY.z,localY.x,wide),localY.y*rake);
+            let dots = fritCoverage(dotsUV,radius,2.6*max(length(dx),length(dy)));
             let frit = max(1.0 - smoothstep(.91,1.0,edge),dots) * wsMask;
             m.dispersion = mix(m.dispersion, vec3f(.012), frit);
             m.albedo = mix(m.albedo, vec3f(.012), frit);
@@ -1612,7 +1612,7 @@ fn material(in: SurfaceVertex, front: bool) -> Material {
       let darkSteel = clamp(vec3f(0.055, 0.060, 0.068) + vec3f(shear * 0.25), vec3f(0.038), vec3f(0.092));
       let steelCol = mix(brightSteel, darkSteel, recessed);
       m = Material(steelCol,vec3f(0),vec3f(0),mix(.48,.84,recessed),mix(.64,.24,recessed),0,mix(1.0,0.45,recessed),.90,0,n,t,.04,1,vec4f(steelCol,1),steelCol,0,
-        vec3f(1.0),0,400.0,1.5,0,0,0.0,0.0,0.0);
+        vec3f(1.0),0,400.0,1.5,0,0,0.0,0.0,0.0,0.0);
     }
   }
   if (masked) {
@@ -1691,7 +1691,11 @@ fn material(in: SurfaceVertex, front: bool) -> Material {
     if (m.footprint < .5) {
       var slope = lacquerSlope(panel,m.footprint) * paint * m.coat;
       if (obj.surface.w > .001) {
-        slope += rainSlope(panel,m.footprint,obj.surface.y,obj.surface.w) * select(paint,1.0,layer == GLASS);
+        let drop = rainSlope(panel,m.footprint,obj.surface.y,obj.surface.w);
+        if (layer == GLASS) {
+          m.bead = beadRim(drop);
+          slope += wetPaneSlope(drop,dot(n,normalize(view.eye.xyz - in.world)));
+        } else { slope += drop * paint; }
       }
       m.normal = panelTilt(m.normal,in.restNormal,obj.worldMat,slope);
     }
@@ -2098,7 +2102,7 @@ fn shade(in: SurfaceVertex, mIn: Material, front: bool) -> LightTerms {
       // Front glass reflects crisp city cubemap or broad studio softboxes; inside face reflects cabin.
       let glassSky = select(vec3f(dot(amb,vec3f(.2126,.7152,.0722)))*.08,skyCoat,front);
       let sunGlint = sunIrrad*nl*specular(m.rough,nv,nl,nh)*schlick(f0,vh)*knobs.glass0.z;
-      env = (sunGlint + glassSky*reflected + evalTubeGlass(anchorP,n,-v,reflected)*knobs.lighting0.w)*exposure;
+      env = (sunGlint + amb*m.bead + glassSky*reflected + evalTubeGlass(anchorP,n,-v,reflected)*knobs.lighting0.w)*exposure;
       diffuse = m.albedo*amb*(1.0-max(max(m.dispersion.r,m.dispersion.g),m.dispersion.b))*exposure;
     } else {
       env = env*(1.0-lens) + (skyCoat+evalTubeGlass(anchorP,n,-v,1.0)*knobs.lighting0.w)*lens*knobs.lamps0.z*exposure;

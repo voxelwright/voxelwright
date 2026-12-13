@@ -77,9 +77,10 @@ fn lacquerSlope(uv: vec2f, fw: f32) -> vec2f {
 }
 fn flakeSun(uv: vec2f, fw: f32, nh: f32, strength: f32) -> f32 {
   var result = 0.0;
-  if (fw < .16 && strength > .001 && nh > .45) {
-    let flake = nearestFlake(uv * 6.0);
-    result = fn_sparkle(flake.x, flake.y, nh, fw * 6.0) * strength * .53;
+  let frequency = 8.0;
+  if (fw * frequency < .95 && strength > .001 && nh > .70) {
+    let flake = nearestFlake(uv * frequency);
+    result = fn_sparkle(flake.x, flake.y, nh, fw * frequency) * strength * .43;
   }
   return result;
 }
@@ -98,6 +99,24 @@ fn rainSlope(uv: vec2f, fw: f32, speed: f32, rain: f32) -> vec2f {
   let coverage = smoothstep(1.0 - rain, 1.15 - rain, seed.z) * (1.0 - smoothstep(.25,.50,fw));
   let cap = (1.0 - smoothstep(.72,1.0,r)) * coverage;
   return vec2f(d.x / aspect, d.y) * cap * 0.56 / max(.01, radius);
+}
+
+// Curved bead rims catch diffuse skylight even when the tilted pane reflects the road.
+fn beadRim(drop: vec2f) -> f32 {
+  return min(.24, 1.4 * dot(drop,drop));
+}
+
+// Limit grazing deflection on side panes so a bead cannot turn a sky highlight into a black pit.
+fn wetPaneSlope(drop: vec2f, nv: f32) -> vec2f {
+  return drop * mix(.14,.66,smoothstep(.15,.58,nv));
+}
+
+// Projected dot spacing includes the rake of the glass. Integrate the circle over a
+// unit cell before the gaps between dots become subpixel on oblique glass.
+fn fritCoverage(uv: vec2f, radius: f32, frequency: f32) -> f32 {
+  let width = clamp(frequency * .5,.025,.25);
+  let mask = (1.0 - smoothstep(radius-width,radius+width,length(fract(uv)-.5))) * smoothstep(0.0,width,radius);
+  return mix(mask, 3.14159265*radius*radius, smoothstep(.10,.22,frequency));
 }
 
 // Facets across a stress line turn in opposite directions, following its local normal.

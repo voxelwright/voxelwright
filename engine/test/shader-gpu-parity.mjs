@@ -25,6 +25,11 @@ ${HUSK_PBR_WGSL}
 @compute @workgroup_size(64)
 fn main(@builtin(global_invocation_id) id: vec3u) {
   let uv = coords[id.x];
+  if (params.w > 1.0) {
+    values[id.x] = vec4f(fritCoverage(uv,.35,.24),fritCoverage(uv,0.0,.2),
+                        flakeSun(uv,params.x,.80,1.0),beadRim(rainSlope(uv,params.x,0.0,1.0)));
+    return;
+  }
   if (params.w > 0.0) {
     values[id.x] = vec4f(length(rainSlope(uv,params.x,0.0,1.0)), length(rainSlope(uv,params.x,1.0,1.0)),
                          lampReturn(uv,vec2f(0),params.x), lampReturn(uv,vec2f(.42,-.1),params.x));
@@ -310,7 +315,11 @@ try {
       if (optics[i+1] > 0) trails++
       if (Math.abs(optics[i+2] - optics[i+3]) > .05) shifted++
     }
+    const detail = new Float32Array(new Uint8Array(await finishRows(2)).buffer)
     const surface = {
+      frit: detail.every((v,i) => i%4 === 0 ? Math.abs(v - Math.PI * .35 ** 2) < 1e-6 : i%4 !== 1 || v === 0),
+      focused: detail.every((v,i) => i%4 !== 2 || v < .001),
+      rim: detail.every((v,i) => i%4 !== 3 || (optics[i-3] > 0 ? v > 0 && v <= .24 : v === 0)),
       parallax: shifted > 0,
       stretched: beads > 0 && trails > beads,
       deterministic: samples.every((v,i) => v === repeat[i]),
