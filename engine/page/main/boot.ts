@@ -733,6 +733,7 @@ export async function bootWorldAndConfig(deps: BootWorldDeps): Promise<BootWorld
     const w = new World(dev, {
       merge,
       surveyedWalls: BAY_ON,
+      roadMaterial: query.get('roadMaterial') === '1' ? LOCAL?.roadMaterial : undefined,
       grid,
       levels: bounded(query.get('levels'), (phone ? 8 : 9) + FINE_ASKED, 1, MAX_LEVELS, true),
       poolWords: (devPoolMb << 20) / 4,

@@ -714,6 +714,7 @@ Add these to the page's address. "Realm" means the San Francisco realm, as `./wo
 | `scenario=<name>`, `seed=N` | Local realm build | Skip the first view and pre-seed a deterministic downtown San Francisco scenario (`pileup-intersection`, `blasted-block`, `rush-hour-rain-night`, `freeway-chain`, `settings-mid-chaos`, `streaming-dash`, `tower-collapse`) via `engine/page/scenarios.ts` |
 | `walk=1` | Both | Start on foot |
 | `living=car`, `living=finecar` | Both | A test car in the street ahead |
+| `roadMaterial=1` | Realm built with [the rain material](/shader-language#rain-on-two-surfaces) | Add a patchy water film to exposed asphalt under full shading. The effect leaves wheel grip and markings alone. |
 | `hour=0..24`, `rain=0..1` | Both | Pin the hour and the rain |
 | `haze`, `clouds` | Realm | Scale the realm's haze and clouds |
 | `hud=wheel`, `context`, `quiet` | Realm | The style of play controls (anything else gives `wheel`) |

@@ -1,0 +1,26 @@
+// Water collects in pores first. Keep even the feathered edges of inlaid paint.
+shader rain {
+  input surface {
+    albedo: color
+    roughness: unit
+    rain_amount: unit
+    retention: unit
+    marking: unit
+    ndotv: unit
+  }
+  param {
+    absorption: unit = 0.52
+    film_roughness: unit = 0.24
+  }
+  output { albedo: color, roughness: unit }
+
+  import grazing_curve from "./curves.vxshader"
+
+  layer film when (rain_amount > 0 && retention > 0 && marking == 0) {
+    let water = smoothstep(0.08, 0.8, rain_amount * retention)
+    // The light pass owns reflections. Ease absorption towards grazing.
+    let loss = absorption * invert(grazing_curve(ndotv, 4.0))
+    albedo = mix(albedo, albedo * invert(loss), water)
+    roughness = mix(roughness, min(roughness, film_roughness), water)
+  }
+}

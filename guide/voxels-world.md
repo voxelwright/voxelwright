@@ -8,7 +8,7 @@ Voxelwright is organized as a strict **3-layer monorepo** with one-way dependenc
 | Layer | Folders | Responsibility | Allowed imports |
 | --- | --- | --- | --- |
 | **Layer 1: Engine** | `engine/{core,render,runtime,studio,build,shader}/` | Reusable 10 cm voxel engine, WebGPU renderer, `createEngine`/`PlaceManifest` runtime, Studio bridge, standalone bundler, and shader compiler. | `engine/` only (never `kits/` or `games/`) |
-| **Layer 2: Kits** | `kits/{vehicles,characters,combat,open-world,geo-bake}/` | Opt-in reusable gameplay and baking kits wired through `engine.use(...)`. | `engine/` and sibling `kits/` (never `games/`) |
+| **Layer 2: Kits** | `kits/{vehicles,characters,combat,open-world,weather,geo-bake}/` | Opt-in reusable gameplay and baking kits wired through `engine.use(...)`. | `engine/` and sibling `kits/` (never `games/`) |
 | **Layer 3: Games** | `games/voxels-world/`, `games/sandbox/` | Concrete games built on the engine and kits. | `engine/`, `kits/`, and own game modules (`games/voxels-world/src/` never imports `places/*`) |
 | **Services** | `services/{master,deploy,site}/` | Lobby master server (Rust), Cloudflare Workers deploy pipeline, and the personal site/blog generator. | Service and engine assets |
 
@@ -27,5 +27,5 @@ Voxelwright is organized as a strict **3-layer monorepo** with one-way dependenc
 Every pull request verifies both decoupling boundaries automatically:
 
 - **One-way architectural import lint** (`npm run lint:arch`, with negative tests in `scripts/arch-lint.test.mjs`): parses every JS/TS file in `engine/`, `kits/`, and `games/` with the TypeScript compiler AST and fails immediately on any reverse-layer import.
-- **Canary 1 — Standalone game** (`games/sandbox/`, run via `npm run test:canaries`): a small destructible 10 cm voxel courtyard with 1 drivable car built strictly on `engine/runtime/` + `kits/vehicles/` and bundled via `engine/build/` with zero imports from `games/voxels-world/` or `kits/open-world/`.
+- **Canary 1 — Standalone game** (`games/sandbox/`, run via `npm run test:canaries`): a small destructible 10 cm voxel courtyard with 1 drivable car built on `engine/runtime/` and `kits/vehicles/` with optional [rain on clay paving](/shader-language#rain-on-two-surfaces) from `kits/weather/` and bundled via `engine/build/` with zero imports from `games/voxels-world/` or `kits/open-world/`.
 - **Canary 2 — Synthetic 2nd Place** (`games/voxels-world/second-place.test.mjs`, run via `npm run test:canaries` and `npm --prefix engine run sf -- --only second-place`): boots `synthetic-left` and `sf` through the same `games/voxels-world/src/` runtime and asserts left-hand lane offset, `km/h` HUD formatting, custom timezone/weather resolution, and zero SF leakage.

@@ -11,7 +11,7 @@ import type { World } from './world.ts'
 import { SHOP_WINDOWS } from './storefront-layout.ts'
 import { MARKS } from './marks.ts'
 import { STYLE_C, LIT_PANE_SURFACE, nightGlowAtWgsl, styleCWallWgsl, warmWindowWgsl } from './style.ts'
-import { ASPHALT_LOOK_WGSL, ASPHALT_WET_WGSL } from './asphalt-look.ts'
+import { asphaltLookWgsl, ASPHALT_WET_WGSL } from './asphalt-look.ts'
 import { BROADWAY_WGSL } from './broadway-wgsl.ts'
 import { CLUSTER_LIGHTS_WGSL, LOCAL_LIGHTS_STRUCT, clusterLightsBindings, localLightsEval } from './lights.ts'
 import { WET_LAMP_WGSL } from './lamp-reflections.ts'
@@ -121,7 +121,8 @@ ${SHADE_EXTRA_WGSL}
 @group(0) @binding(4) var sunMap: texture_2d_array<f32>;
 @group(0) @binding(5) var screen: texture_2d<f32>;
 ${world.options.surveyedWalls ? MARKS : ''}
-${world.options.surveyedWalls ? ASPHALT_LOOK_WGSL : ''}
+${world.options.surveyedWalls ? asphaltLookWgsl(STYLE_C, !!world.options.roadMaterial) : ''}
+${world.options.surveyedWalls ? world.options.roadMaterial ?? '' : ''}
 ${world.options.surveyedWalls ? BROADWAY_WGSL : ''}
 ${LOCAL_LIGHTS_STRUCT}
 @group(0) @binding(7) var<uniform> localLights: LocalLights;
@@ -1701,7 +1702,8 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
   ${world.options.surveyedWalls ? `if (!FAST_SHADE && stuff == 6u && !bwSmooth && n.y > 0.5) {
     let asphScale = f32(1u << hit.level);
     let surfaceQ = (p - lvh.boxMin) - vec3f(hit.cell - lvh.cells) * asphScale;
-    let asph = asphaltLook(hit.cell * i32(1u << hit.level), surfaceQ, n, 1.0 / (max(hit.t, 1.0) * g.pixel), g.weather.y, albedo * markFinish.lift, m.rough);
+    let asph = asphaltLook(hit.cell * i32(1u << hit.level), surfaceQ, n, 1.0 / (max(hit.t, 1.0) * g.pixel), g.weather.y, albedo * markFinish.lift, m.rough${world.options.roadMaterial ?
+      ', roadFinish(roadRayPoint(p, v0Center.w, roadMeta, ROAD_UNIT), hit.level, v0Center.w, dot(n, -rd))' : ''});
     albedo = asph.albedo / markFinish.lift;
     n = asph.n;
     asphRough = mix(asph.rough, markFinish.rough, markFinish.gloss);

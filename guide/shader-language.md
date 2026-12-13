@@ -366,3 +366,26 @@ const next = bridge.shaders.request({
 A revision takes just the replacement text. A new request on that lease supersedes the previous one. Call `turn.cancel()` on deselection or rejection. Human takeover, a revision change or expiry also invalidates approval. The default deadline including review is two minutes, configurable up to five with `timeoutMs`. Briefs are limited to 2,048 UTF-8 bytes. Shaders are limited to 8,192 bytes, 1,023 tokens, 64 levels of nesting, eight layers and 16 parameters.
 
 Run `npm --prefix engine run check -- --only shader-studio` to replay the captured Astra conversation offline. The second answer changes one reflection weight from 0.44 to 0.22. The check verifies source, guarded pass-through outputs, save, reload and undo. Pixel comparisons belong to the fragment checks.
+
+## Rain on two surfaces
+
+The [rain material](https://github.com/voxelwright/voxelwright/blob/main/kits/weather/rain.vxshader) combines rain, surface retention and view angle. An inlaid marking or a dry pore keeps both original channels. The kit opens the published document, checks the surface inputs and packs the selected instance once. The shared grazing curve is already in the document. No Studio connection or model is needed.
+
+From the repository root, republish after changing the source or shared curve. Each publication gets a new revision.
+
+```sh
+node kits/weather/publish.mjs > kits/weather/rain.json
+SHADER_FRAMES=/tmp/rain node scripts/shader-weather.mjs
+```
+
+Run `npm run dev` and open `/games/sandbox/?rain=1` on the local server with WebGPU. Drive across the courtyard. A sixteen-second shower wets and dries the clay under a moving light. The camera follows the car. The porous instance uses a rougher film than the road. Without the switch the original fixed Canvas 2D view stays in use.
+
+For a local SF build, supply the trusted game binding at build time. This requires the staged city data and a built engine core.
+
+```sh
+node --input-type=module -e "import {roadMaterial} from './games/voxels-world/src/road-material.ts'; console.log(roadMaterial)" > /tmp/road.wgsl
+node engine/sf/build.mjs --fast --out /tmp/rain-city --road-material /tmp/road.wgsl
+SHADER_FRAMES=/tmp/rain npm run test:road-material -- /tmp/rain-city
+```
+
+On the static realm, open `/sf/index.html?roadMaterial=1&rain=1&fast_shade=0`. Change the rain and hour in World & Sky. The dense instance reads rain exposure, the world’s puddle pattern, wheel tracks, surface finishes and angle before lighting. Bare asphalt takes the stronger of the existing wet treatment and the authored absorption, both evaluated against the dry binder. The existing renderer still controls roughness and reflections. Wheel grip is unchanged. The courtyard uses both colour and roughness. Fast shading skips the asphalt detail pass. Without the build input or the URL switch the shader omits the additional film.

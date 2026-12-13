@@ -189,7 +189,7 @@ export function asphaltCrackMask(cellX: number, cellZ: number, fx = 0.5, fz = 0.
  * pattern stays continuous (any whole part of `q` is moved into the cell before the wrap). `n` is the surface's normal,
  * `sharp` how many pixels a cell spans, `wetness` 0 dry to 1 soaked. Helpers are `asph`-prefixed; single exit, no loops.
  */
-export function asphaltLookWgsl(styleC: boolean): string {
+export function asphaltLookWgsl(styleC: boolean, customBinder = false): string {
   return /* wgsl */ `
 struct AsphaltLook { albedo: vec3f, n: vec3f, rough: f32 }
 
@@ -265,13 +265,19 @@ fn asphStyleScale(lumIn: f32, wetness: f32, up: f32, sharp: f32) -> f32 {
   return mix(1.0, ${f(ASPHALT.styleValue)}, asphalt) * mix(1.0, toward, bare) * mix(1.0, ${f(ASPHALT.styleWetDark)}, wet * asphalt);
 }
 
-fn asphaltLook(worldCell: vec3i, q: vec3f, n: vec3f, sharp: f32, wetness: f32, baseAlbedo: vec3f, baseRough: f32) -> AsphaltLook {
+fn asphaltLook(worldCell: vec3i, q: vec3f, n: vec3f, sharp: f32, wetness: f32, baseAlbedo: vec3f, baseRough: f32${customBinder ? ', binder: f32' : ''}) -> AsphaltLook {
   var res = AsphaltLook(baseAlbedo, n, baseRough);
   if (n.y > 0.5) {
     let up = smoothstep(0.5, 0.8, n.y);
     let lumBase = dot(baseAlbedo, vec3f(0.2126, 0.7152, 0.0722));
     var base = baseAlbedo;
-    if (asphStyleC) { base = baseAlbedo * asphStyleScale(lumBase, wetness, up, sharp); }
+    if (asphStyleC) { base = baseAlbedo * asphStyleScale(lumBase, wetness, up, sharp); }${customBinder ? `
+    // Both films act on the dry binder. Take the stronger absorption once,
+    // leaving normal, roughness and reflection classification unchanged.
+    if (binder < 1.0) {
+      let dryScale = select(1.0, asphStyleScale(lumBase, 0.0, up, sharp), asphStyleC);
+      base = min(base, baseAlbedo * (dryScale * binder));
+    }` : ''}
     let qi = floor(q.xz);
     let c = (worldCell.xz + vec2i(qi)) & vec2i(${ASPHALT.wrap});
     let fr = q.xz - qi;

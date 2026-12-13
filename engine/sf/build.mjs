@@ -103,6 +103,15 @@ for (const dir of [...(existsSync(defaultWheelsDir) ? [defaultWheelsDir] : []), 
 if (fast && (!arg('out', null) || out === resolve(root, 'dist-sf'))) { console.error('--fast needs an --out of its own (not dist-sf, which deploy/assemble.mjs ships)'); process.exit(1) }
 if (reuse && (reuse === out || reuse.startsWith(out + sep))) { console.error(`--reuse ${reuse} is inside --out ${out}, which the build clears first`); process.exit(1) }
 const realm = JSON.parse(readFileSync(join(root, 'sf', 'realm.json'), 'utf8'))
+const roadMaterial = arg('road-material', null)
+if (roadMaterial) {
+  // The binding is trusted build input. Reject a source document or a stale entry point here.
+  const code = readFileSync(roadMaterial, 'utf8')
+  if (!/^fn roadFinish\(at: vec3f, level: u32, packed: u32, nv: f32\) -> f32 \{/m.test(code)) {
+    throw new Error('--road-material expects the compiled roadFinish binding')
+  }
+  realm.roadMaterial = code
+}
 // Stamp the built code commit so telemetry & F8 feedback tie each report to the exact deployed commit (not only the SF data pin).
 const rawCommit = (process.env.GITHUB_SHA || spawnSync('git', ['rev-parse', 'HEAD'], { cwd: dirname(root), encoding: 'utf8' }).stdout || '').trim()
 if (/^[0-9a-f]{7,40}$/i.test(rawCommit)) realm.commit = rawCommit.slice(0, 12).toLowerCase()

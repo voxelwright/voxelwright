@@ -1,0 +1,23 @@
+{
+  "v": 1,
+  "revision": "1ac3a154-009a-4c4a-abe8-e65064397898",
+  "seed": {
+    "source": "// Water collects in pores first. Keep even the feathered edges of inlaid paint.\nshader rain {\n  input surface {\n    albedo: color\n    roughness: unit\n    rain_amount: unit\n    retention: unit\n    marking: unit\n    ndotv: unit\n  }\n  param {\n    absorption: unit = 0.52\n    film_roughness: unit = 0.24\n  }\n  output { albedo: color, roughness: unit }\n\n   \n\n  layer film when (rain_amount > 0 && retention > 0 && marking == 0) {\n    let water = smoothstep(0.08, 0.8, rain_amount * retention)\n    // The light pass owns reflections. Ease absorption towards grazing.\n    let loss = absorption * invert(grazing_curve(ndotv, 4.0))\n    albedo = mix(albedo, albedo * invert(loss), water)\n    roughness = mix(roughness, min(roughness, film_roughness), water)\n  }\n\n  fn grazing_curve(ndotv: unit, power: float) -> unit {\n    let fresnel: float = pow(saturate(1.0 - ndotv), power)\n    return saturate(fresnel)\n  }\n}\n",
+    "protectedTargets": [
+      {
+        "kind": "guard",
+        "layer": "film"
+      }
+    ],
+    "instances": {
+      "dense": {},
+      "porous": {
+        "absorption": 0.56,
+        "film_roughness": 0.38
+      }
+    },
+    "resources": {}
+  },
+  "changes": [],
+  "cursor": 0
+}
