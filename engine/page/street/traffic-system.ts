@@ -1144,7 +1144,7 @@ export function createTrafficSystem(
         const sorted = [...wakeLags].sort((a, b) => a - b)
         wakeLag = sorted[Math.min(sorted.length - 1, Math.floor((sorted.length - 1) * 0.75))]
       }
-      if (c.piece?.meshDrawn && !o2.push) thing.lookHeld = true
+      if ((c.meshDrawn || c.piece?.meshDrawn) && !o2.push) thing.lookHeld = true
       carByThing.set(thing, c)
       let drivenNow = forDrive
       if (postToDrive) {
