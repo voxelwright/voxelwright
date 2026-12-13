@@ -206,3 +206,44 @@ The right panel keeps 0.75. Set an override to `null` to return to the shared de
 Keep the revision from selection for draft, undo, redo and save. Applying after undo replaces the redo branch. Each save uses Web Locks and one localStorage write. If another tab saved first, reopen or save a `coat.fork('alternate')` with its own history. A failed write leaves the previous save available.
 
 Use `coat.serialize()` and `library.import('copy', json)` to move a versioned document with undo and redo. Supply a resource path for each declared texture by name. Include referenced files separately at their relative paths. Reopening validates the resource list and replays accepted edits offline. Run `npm --prefix engine run check -- --only shader-material` for both examples and recovery checks.
+
+## Ask a Studio agent for a shader
+
+A trusted local Studio host can offer one selected material to an existing conversation with the `voxelwright-game` MCP tools. The host and the agent must use the same Bridge. Start with its `createStudioBridge` return value, the selected session's `control`, a material library and a checked surface template such as `wet-surface.vxshader`.
+
+```js
+const selection = {
+  control, asset: 'rain-stone',
+  guard: '(wet_mask > 0.05 && marking_mask < 0.5)',
+}
+const turn = bridge.shaders.request({
+  ...selection, library, template,
+  brief: 'Darken wet stone and add violet grazing highlights in a separate reflection layer.',
+})
+// Send only the request handle to the chosen Studio conversation.
+try {
+  await bridge.t3.get(environmentId).dispatchMessage({ threadId, text: turn.prompt })
+} catch (error) {
+  turn.cancel()
+  throw error
+}
+const proposal = await turn.result
+```
+
+The connected agent calls `game_shader_inspect` with the request ID. It receives the brief, surface contract, selected source, locks, target and attempt number. It returns text through `game_shader_propose` with that ID, `attempt` and `answer`. Creation takes a complete program without helper functions. The host fixes the name, input and output order, texture declarations and local resource paths. For textured templates pass the host's `resources` mapping with the request. The agent sees texture names and types only. A supplied guard must match every layer exactly and stays locked on the new document.
+
+Review `proposal.attempts` in order. Each contains the answer and elapsed time since the request began. Compiler locations refer to the submitted program for creation and to the selected source for edits. The agent may repair once within the same deadline. A successful proposal includes the resulting source and a diff with a one-based line, removed lines and added lines.
+
+Only after reviewing a `proposed` result, call `const document = turn.approve()`. This creates or updates the in-memory document. Save separately with `await document.save(document.revision)`. For the follow-up, send the next prompt through the same conversation.
+
+```js
+const next = bridge.shaders.request({
+  ...selection, document, revision: document.revision,
+  target: { kind: 'expression', layer: 'reflection', name: 'albedo' },
+  brief: 'Halve the peak of the wet highlights. Keep the width and colour.',
+})
+```
+
+A revision takes just the replacement text. A new request on that lease supersedes the previous one. Call `turn.cancel()` on deselection or rejection. Human takeover, a revision change or expiry also invalidates approval. The default deadline including review is two minutes, configurable up to five with `timeoutMs`. Briefs are limited to 2,048 UTF-8 bytes. Shaders are limited to 8,192 bytes, 1,023 tokens, 64 levels of nesting, eight layers and 16 parameters.
+
+Run `npm --prefix engine run check -- --only shader-studio` to replay the captured Astra conversation offline. The second answer changes one reflection weight from 0.44 to 0.22. The check verifies source, guarded pass-through outputs, save, reload and undo. Pixel comparisons belong to the fragment checks.

@@ -208,12 +208,13 @@ export function emitWgsl(ir: ShaderIr): string {
         return `${safeFnName(expr.name)}(${args})`
       }
       case 'builtin': {
-        const args = expr.args.map((a) => emitExpr(a, 0))
+        // Emit once at the required precedence, even for nested invert calls.
+        const args = expr.args.map((a) => emitExpr(a, expr.name === 'invert' ? 6 : 0))
         switch (expr.name) {
           case 'saturate':
             return `clamp(${args[0]!}, 0.0, 1.0)`
           case 'invert':
-            return `(1.0 - ${emitExpr(expr.args[0]!, 6)})`
+            return `(1.0 - ${args[0]!})`
           case 'luminance':
             return `dot(${args[0]!}, vec3f(0.2126, 0.7152, 0.0722))`
           case 'color':

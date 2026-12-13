@@ -14,6 +14,7 @@ import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
 import { fileURLToPath } from 'node:url'
+import { shaderTools } from './shader.mjs'
 
 const MCP_REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..')
 
@@ -372,7 +373,7 @@ const errorResult = (err) => ({
 })
 
 /** Creates a reusable MCP JSON-RPC 2.0 handler backed directly by a GameSessionHub. */
-export function createMcpHandler(hub, { agentId = 'mcp' } = {}) {
+export function createMcpHandler(hub, { agentId = 'mcp', shaders } = {}) {
   async function listTools() {
     const dynamicTools = hub.listExtensionTools().map((t) => {
       const base = t.schema && typeof t.schema === 'object' ? t.schema : { type: 'object', properties: {} }
@@ -390,11 +391,14 @@ export function createMcpHandler(hub, { agentId = 'mcp' } = {}) {
         },
       }
     })
-    return [...CORE_GAME_TOOLS, ...dynamicTools]
+    return [...CORE_GAME_TOOLS, ...(shaders ? shaderTools : []), ...dynamicTools]
   }
 
   async function callTool(name, args = {}) {
     try {
+      if (shaders && shaderTools.some(t => t.name === name)) {
+        return jsonContent(await shaders.call(name, args, agentId))
+      }
       if (name === 'game_session_list') {
         return jsonContent({ sessions: hub.listSessions() })
       }

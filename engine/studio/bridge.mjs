@@ -26,6 +26,7 @@ import {
   discoverLocalT3Server,
   T3ConnectionManager,
 } from './t3-client.mjs'
+import { shaderRequests } from './shader.mjs'
 import { acceptWebSocket, rejectUpgrade } from './ws-server.mjs'
 
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]'])
@@ -164,7 +165,8 @@ export async function createStudioBridge({
 } = {}) {
   const t3 = new T3ConnectionManager({ storePath: join(studioDir, 'environments.json') })
   const hub = new GameSessionHub({ capturesDir, defaultGameUrl: gameUrl })
-  const mcp = createMcpHandler(hub)
+  const shaders = shaderRequests()
+  const mcp = createMcpHandler(hub, { shaders })
   const uiSockets = new Set() // StudioWebSocket instances from in-game Studio UI (/studio/ws/t3)
   const uiSubs = new Map() // ws -> Map<clientSubId, unsubscribeFn>
 
@@ -630,6 +632,7 @@ export async function createStudioBridge({
   const link = `${gameUrl.replace(/\/$/, '')}/city?studio=1&fly=0#studio=${encodeURIComponent(url)}&secret=${encodeURIComponent(secret)}`
 
   const close = async () => {
+    shaders.close()
     wasmTokens.clear()
     for (const ws of [...uiSockets]) ws.close(1001, 'shutdown')
     uiSockets.clear()
@@ -641,7 +644,7 @@ export async function createStudioBridge({
     await new Promise((res) => { server.closeAllConnections?.(); server.close(res) })
   }
 
-  return { url, port: actualPort, secret, link, t3, hub, mcp, server, issueWasmToken, close }
+  return { url, port: actualPort, secret, link, t3, hub, mcp, shaders, server, issueWasmToken, close }
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {

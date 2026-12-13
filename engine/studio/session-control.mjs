@@ -22,6 +22,7 @@ export class SessionControl {
   #pending = Promise.resolve()
   #owner = null // null (unclaimed/agent-ready) | 'human' | string (human viewer id)
   #epoch = 0
+  #lease
   #closed = false
   #lastHumanActivityAt = 0
 
@@ -52,11 +53,24 @@ export class SessionControl {
     if (this.#closed) throw new GameControlInterruptedError('This game session is closed.', 'closed')
   }
 
+  /** Notify outstanding requests even when no further action reaches the queue. */
+  get leaseSignal() {
+    this.#assertOpen()
+    return (this.#lease ??= new AbortController()).signal
+  }
+
+  #advance() {
+    this.#epoch++
+    const previous = this.#lease
+    this.#lease = undefined
+    previous?.abort()
+    this.#onChange(this.status())
+  }
+
   #changeOwner(nextOwner) {
     if (this.#owner === nextOwner) return
     this.#owner = nextOwner
-    this.#epoch++
-    this.#onChange(this.status())
+    this.#advance()
   }
 
   #enqueue(run) {
@@ -80,8 +94,7 @@ export class SessionControl {
     }
     if (this.#agentId !== agentId) {
       this.#agentId = agentId
-      this.#epoch++
-      this.#onChange(this.status())
+      this.#advance()
     }
     return this.status()
   }
@@ -89,8 +102,7 @@ export class SessionControl {
   releaseAgent(agentId) {
     if (this.#agentId === agentId || agentId === '*') {
       this.#agentId = null
-      this.#epoch++
-      this.#onChange(this.status())
+      this.#advance()
     }
     return this.status()
   }
@@ -154,8 +166,7 @@ export class SessionControl {
     if (!this.#closed) {
       this.#closed = true
       this.#owner = null
-      this.#epoch++
-      this.#onChange(this.status())
+      this.#advance()
     }
     await this.#tail
   }

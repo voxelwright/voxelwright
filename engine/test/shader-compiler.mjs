@@ -7,6 +7,7 @@ import {
   compileShader,
   bindTextures,
   emitComputeHarness,
+  emitWgsl,
   formatDiagnostic,
   openShaderEditor,
   packInputs,
@@ -504,4 +505,15 @@ test('texture limit is checked at the declaration that exceeds it', () => {
   const failure = compileShader(source(15))
   assert.equal(failure.diagnostics[0].code, 'E231')
   assert.equal(failure.diagnostics[0].span.start.line, 20)
+})
+
+test('nested invert emits its operand once at subtraction precedence', () => {
+  const expr = 'invert('.repeat(10) + 'x' + ')'.repeat(10)
+  const { ir, wgsl } = compileShader(`shader surface { input { x: unit } output { x: unit } layer flip { x = ${expr} } }`)
+  let operand = ir.layers[0].body[0].value
+  while (operand.kind === 'builtin') operand = operand.args[0]
+  let visits = 0
+  Object.defineProperty(operand, 'name', { get() { visits++; return 'x' } })
+  assert.equal(emitWgsl(ir), wgsl)
+  assert.equal(visits, 1)
 })

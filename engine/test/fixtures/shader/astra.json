@@ -1,0 +1,20 @@
+[
+  {
+    "brief": "Make this porous stone darken and get smoother in the rain. Give it a cool violet sky reflection that comes in at grazing angles. Use a separate layer called reflection whose only output is albedo, with an explicit peak weight in that expression. Preserve dry stone and painted markings.",
+    "attempts": [
+      {
+        "answer": "shader wet_surface {\n  input {\n    albedo: color\n    roughness: unit\n    wet_mask: unit\n    marking_mask: unit\n    ndotv: unit\n  }\n  output {\n    albedo: color\n    roughness: unit\n  }\n  layer rain when (wet_mask > 0.05 && marking_mask < 0.5) {\n    albedo = mix(albedo, color(0, 0, 0), saturate(0.38 * wet_mask))\n    roughness = mix(roughness, 0.0, saturate(0.68 * wet_mask))\n  }\n  layer reflection when (wet_mask > 0.05 && marking_mask < 0.5) {\n    albedo = mix(albedo, color(0.48, 0.42, 0.82), saturate(0.44 * wet_mask * invert(ndotv) * invert(ndotv) * invert(ndotv)))\n  }\n}",
+        "elapsedMs": 17825.013214000002
+      }
+    ]
+  },
+  {
+    "brief": "Halve just the peak of the wet highlights. Keep the same width, tint, absorption and roughness. Keep dry areas and paint unchanged.",
+    "attempts": [
+      {
+        "answer": "mix(albedo, color(0.48, 0.42, 0.82), saturate(0.22 * wet_mask * invert(ndotv) * invert(ndotv) * invert(ndotv)))",
+        "elapsedMs": 8744.942787999997
+      }
+    ]
+  }
+]
