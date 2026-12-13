@@ -49,7 +49,7 @@ impl Bodies {
         self.record_boxes(boxes, EDIT_BOXES);
     }
 
-    fn record_boxes(&mut self, boxes: Vec<BoxRun>, tag: u32) {
+    pub(crate) fn record_boxes(&mut self, boxes: Vec<BoxRun>, tag: u32) {
         if boxes.is_empty() {
             return;
         }

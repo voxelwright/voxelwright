@@ -2298,5 +2298,121 @@ impl Default for Bodies {
     }
 }
 
+#[cfg(feature = "test-ffi")]
+impl Bodies {
+    /// Emits a deterministic sentinel `bodies.out` stream through the real Rust encoders (`change`,
+    /// `change_boxes`, `record_boxes`, `figure`, `born`, `build_skin_clip_words`, `ragdoll_spawn`,
+    /// `flush` [`STRUCK`/`MOVES`/`LIVE`/`POSE`], and `Water::tell` [`FLOW`]) so `engine/test/ffi-abi.mjs`
+    /// decodes real encoded records through `engine/page/told.ts` instead of checking handwritten tables (#1499).
+    pub(crate) fn abi_stream_probe() -> Vec<u32> {
+        let mut bodies = Bodies::new();
+        bodies.origin = Origin::default();
+        bodies.fixed = true;
+
+        // 1. EDIT (single run)
+        bodies.change(vec![Run { x0: -12, x1: -7, y: 34, z: -56, kind: 0x0123 }]);
+        // 2. EDIT_BOXES (single box)
+        bodies.change_boxes(vec![BoxRun { x0: 10, x1: 14, y0: 20, y1: 25, z0: 30, z1: 36, kind: 0x0456 }]);
+        // 3. DISPLAY_CUT (single box)
+        bodies.record_boxes(vec![BoxRun { x0: 2, x1: 5, y0: 4, y1: 9, z0: 6, z1: 12, kind: 0 }], DISPLAY_CUT);
+
+        // 4. FIGURE (walker body, id = 1)
+        let fig_id = bodies.figure([2, 3, 4], [100, 200, 300]);
+        assert_eq!(fig_id, 1);
+        assert!(bodies.drive(fig_id, 0.75, -0.25, 0.5, false, false));
+        if let Some(fig) = bodies.list.iter_mut().find(|b| b.id == fig_id) {
+            fig.pos = [101.25, 201.5, 302.75];
+            fig.rot = [0.0, 0.0, 0.0, 1.0];
+            fig.vel = [5.0, 0.0, 0.0];
+            fig.touched = 3;
+            if let Some(live) = fig.live.as_mut() {
+                live.front = 0;
+                live.on = 2;
+                live.aloft = true;
+                live.frame = Some([0.0, 0.6, 0.0, 0.8]);
+            }
+        }
+
+        // 5. BORN + SKIN_CLIP + rolling vehicle LIVE/MOVES (body id = 2)
+        let k_steel = crate::kinds::kind(crate::kinds::STEEL, crate::kinds::OWN);
+        let mut cells = vec![0; 2 * 2 * 3];
+        // Solid at (0,0,0), (1,0,0), (0,1,0), (1,1,1), (0,0,2) -> 5 solid cells
+        for &(x, y, z) in &[(0usize, 0usize, 0usize), (1, 0, 0), (0, 1, 0), (1, 1, 1), (0, 0, 2)] {
+            cells[x + 2 * (z + 3 * y)] = k_steel;
+        }
+        let mut car = Body::new(bodies.next, cells, [2, 2, 3], [12, 22, 32]).seat(bodies.origin);
+        bodies.next += 1;
+        car.orig_born = [10, 20, 30];
+        car.pos = [14.5, 23.25, 35.75];
+        car.rot = [0.0, 0.0, 0.0, 1.0];
+        car.vel = [12.0, 0.0, 16.0];
+        car.touched = 7;
+        car.wear = 0.6;
+        let mut car_live = Live::new();
+        assert!(car_live.set(&[
+            0.0, 1.0, 100.0, 200.0, 0.5, 0.0, 0.0, 0.0, 0.0, 0.0, 100.0,
+            0.0, 0.0, 0.0, 2.0, 1.0, 1.0,
+        ]));
+        car_live.carved = true;
+        car_live.on = 4;
+        car_live.steer_rad = 0.375;
+        car_live.road_pulse = 3;
+        car_live.boost_on = true;
+        car_live.launch_timer = 0.5;
+        car_live.wrecked = true;
+        car_live.boost_fuel = 153.0 / 255.0;
+        car_live.burnout_charge = 102.0 / 255.0;
+        car_live.detached_wheels = 5;
+        car.live = Some(Box::new(car_live));
+        let clip_words = build_skin_clip_words(&car, 77, SKIN_CUT_SPHERE, [1.5, 2.5, 3.5, 4.5, 5.5, 6.5, 7.5, 8.5])
+            .expect("probe skin clip words");
+        let car_id = car.id;
+        bodies.list.push(car);
+        assert!(bodies.drive(car_id, 0.5, -0.5, 0.25, false, false));
+        // Call real `born` after pushing to `self.list` so `emit_born` reads `live.carved == true`.
+        let car_idx = bodies.list.iter().position(|b| b.id == car_id).unwrap();
+        let faces = support::faces_of(&bodies.list[car_idx].cells, bodies.list[car_idx].size);
+        let (count, size, com, born_at) = (
+            bodies.list[car_idx].count,
+            bodies.list[car_idx].size,
+            bodies.list[car_idx].com,
+            bodies.list[car_idx].born,
+        );
+        bodies.emit_born(car_id, count, size, com, born_at, faces);
+        bodies.record(SKIN_CLIP, &clip_words);
+
+        // 6. STRUCK (flushed via real `tell_struck`)
+        bodies.struck.push(Struck {
+            a: car_id,
+            b: fig_id,
+            at: [40.5, 50.25, -60.75],
+            speed: 42.5,
+            push: 123.25,
+            kinds: [0x11, 0x22],
+            flags: 13,
+        });
+
+        // 7. POSE (flushed via real `emit_poses` -> `pack_pose_words`)
+        let rid = bodies.ragdoll_spawn([12.5, 34.5, -56.5], 0.5);
+        assert_eq!(rid, 1);
+        if let Some(active) = bodies.ragdolls.iter_mut().find(|r| r.id == rid) {
+            active.ragdoll.missing_limbs = (1 << 4) | (1 << 11);
+            active.ragdoll.mode = crate::ragdoll::RagdollMode::HitReaction;
+        }
+
+        // 8. Real flush: emits STRUCK, MOVES, LIVE (walker + rolling vehicle), and POSE
+        bodies.flush();
+
+        // 9. FLOW via real `Water::pour_at` + `Water::tell`
+        let mut water = crate::water::Water::default();
+        let gy = crate::city::ground(80, -40);
+        assert!(water.pour_at(&mut bodies.ground, 80, gy + 10, -40, 12.0, 0));
+        let flow_words = water.tell();
+        bodies.record(FLOW, &flow_words);
+
+        bodies.out
+    }
+}
+
 #[cfg(test)]
 mod tests;

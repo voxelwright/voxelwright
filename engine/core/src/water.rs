@@ -1833,7 +1833,7 @@ impl Water {
     /// in pairs of cells a second (5 bits), and whether it lies over other water (1 bit, #226). A dry column is 0.
     /// Where water lies over water the word is of the top-most: the layers under it are told as a distance field
     /// (`sdf_bricks`).
-    fn tell(&self) -> Vec<u32> {
+    pub(crate) fn tell(&self) -> Vec<u32> {
         let (mut x0, mut z0, mut x1, mut z1) = (N, N, 0, 0);
         for &e in &self.wet {
             let (cx, cz) = ((e >> 2) as usize % N, (e >> 2) as usize / N);

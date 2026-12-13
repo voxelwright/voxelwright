@@ -7,27 +7,12 @@
 // Usage:
 //   node engine/core/gen-abi.mjs           (regenerates engine/page/core-abi.d.ts)
 //   node engine/core/gen-abi.mjs --check   (exits 1 if engine/page/core-abi.d.ts is out of sync)
-import { readdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { join, relative } from 'node:path'
+import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { dirname, join, relative } from 'node:path'
 
 const engineDir = new URL('..', import.meta.url).pathname
 const srcDir = join(engineDir, 'core', 'src')
 const outFile = join(engineDir, 'page', 'core-abi.d.ts')
-
-/** Files whose entire module is gated by a Cargo feature in `lib.rs` or `ffi/mod.rs`. */
-const MODULE_FEATURE_GATES = new Map([
-  ['abi_check.rs', 'test-ffi'],
-  ['water_ffi.rs', 'test-ffi'],
-  ['ffi/bake.rs', 'offline-tools'],
-  ['bake.rs', 'offline-tools'],
-  ['hero_topology.rs', 'offline-tools'],
-  ['hero_preqem.rs', 'offline-tools'],
-  ['hero_qem.rs', 'offline-tools'],
-  ['hero_surface.rs', 'offline-tools'],
-  ['hero_format.rs', 'offline-tools'],
-  ['hero_cut.rs', 'offline-tools'],
-  ['source_gate.rs', 'offline-tools'],
-])
 
 const RESERVED_TS = new Set([
   'in', 'for', 'let', 'var', 'new', 'do', 'if', 'else', 'this', 'with', 'case',
@@ -69,21 +54,183 @@ function sanitizeParamName(name) {
   return clean
 }
 
-/** Strips `#[cfg(test)]` trailing modules so test-only items are never treated as exports. */
+/**
+ * Finds the index immediately after the matching `}` for an opening `{` at `openIdx`,
+ * skipping Rust line comments, nested block comments, strings, raw strings, and char literals.
+ */
+function findMatchingBraceEnd(text, openIdx) {
+  let depth = 0
+  let i = openIdx
+  const n = text.length
+  while (i < n) {
+    const ch = text[i]
+    const next = text[i + 1]
+    if (ch === '/' && next === '/') {
+      const nl = text.indexOf('\n', i + 2)
+      i = nl === -1 ? n : nl + 1
+      continue
+    }
+    if (ch === '/' && next === '*') {
+      let cdepth = 1
+      i += 2
+      while (i < n && cdepth > 0) {
+        if (text[i] === '/' && text[i + 1] === '*') { cdepth++; i += 2 }
+        else if (text[i] === '*' && text[i + 1] === '/') { cdepth--; i += 2 }
+        else i++
+      }
+      continue
+    }
+    // Raw string literals: r"...", r#"..."#, br#"..."#
+    if ((ch === 'r' || (ch === 'b' && next === 'r')) && (i === 0 || !/[A-Za-z0-9_]/.test(text[i - 1]))) {
+      let j = ch === 'b' ? i + 2 : i + 1
+      let hashes = 0
+      while (j < n && text[j] === '#') { hashes++; j++ }
+      if (j < n && text[j] === '"') {
+        const endDelim = `"${'#'.repeat(hashes)}`
+        const close = text.indexOf(endDelim, j + 1)
+        i = close === -1 ? n : close + endDelim.length
+        continue
+      }
+    }
+    if (ch === '"') {
+      i++
+      while (i < n) {
+        if (text[i] === '\\') { i += 2; continue }
+        if (text[i] === '"') { i++; break }
+        i++
+      }
+      continue
+    }
+    if (ch === '\'') {
+      // Distinguish char literal ('a', '\n', '\x7f', '\u{1234}') from lifetime ('a, 'static)
+      if (text[i + 1] === '\\') {
+        i += 2
+        while (i < n && text[i] !== '\'' && text[i] !== '\n') i++
+        if (i < n && text[i] === '\'') i++
+        continue
+      }
+      if (i + 2 < n && text[i + 2] === '\'') {
+        i += 3
+        continue
+      }
+      i++
+      continue
+    }
+    if (ch === '{') depth++
+    else if (ch === '}') {
+      depth--
+      if (depth === 0) return i + 1
+    }
+    i++
+  }
+  throw new Error('gen-abi: unmatched `{` while stripping #[cfg(test)] block')
+}
+
+/**
+ * Strips every `#[cfg(test)] mod <name> { ... }` block and `#[cfg(test)] mod <name>;`
+ * declaration without truncating subsequent items in the file.
+ */
 function stripCfgTest(text) {
-  const idx = text.search(/^#\[cfg\(test\)\]\s*\n\s*mod\s+/m)
-  return idx === -1 ? text : text.slice(0, idx)
+  let out = ''
+  let pos = 0
+  const re = /^[ \t]*#\[cfg\(test\)\]\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+[A-Za-z0-9_]+\s*([;{])/gm
+  let m
+  while ((m = re.exec(text)) !== null) {
+    out += text.slice(pos, m.index)
+    if (m[1] === ';') {
+      pos = re.lastIndex
+    } else {
+      const openIdx = re.lastIndex - 1
+      pos = findMatchingBraceEnd(text, openIdx)
+      re.lastIndex = pos
+    }
+  }
+  out += text.slice(pos)
+  return out
+}
+
+/**
+ * Parses `#[cfg(...)]` attributes from an attribute block. Returns:
+ * - `'test'` if `#[cfg(test)]` is present
+ * - feature name string if `#[cfg(feature = "...")]` is present
+ * - `null` if unconditional
+ * Throws on unsupported compound `#[cfg(...)]` attributes so nothing is silently misclassified.
+ */
+function parseCfgFeature(attrs, context) {
+  const cfgs = [...attrs.matchAll(/#\[cfg\(([^)]+)\)\]/g)].map((m) => m[1].trim())
+  if (cfgs.length === 0) return null
+  if (cfgs.some((c) => c === 'test')) return 'test'
+  const features = new Set()
+  for (const cfg of cfgs) {
+    const fm = /^feature\s*=\s*"([^"]+)"$/.exec(cfg)
+    if (!fm) {
+      throw new Error(`gen-abi: unsupported #[cfg(${cfg})] on ${context}; extend parseCfgFeature explicitly`)
+    }
+    features.add(fm[1])
+  }
+  if (features.size > 1) {
+    throw new Error(`gen-abi: multiple distinct feature gates (${[...features].join(', ')}) on ${context}`)
+  }
+  return [...features][0]
+}
+
+/**
+ * Dynamically discovers module-level Cargo feature gates by walking `mod <name>;` declarations
+ * starting from `engine/core/src/lib.rs`, eliminating hardcoded module-gate tables that can drift.
+ */
+function discoverModuleFeatureGates() {
+  const gates = new Map()
+  const visitModFile = (filePath, inheritedFeature) => {
+    if (!existsSync(filePath)) return
+    const rel = relative(srcDir, filePath).replace(/\\/g, '/')
+    if (inheritedFeature) gates.set(rel, inheritedFeature)
+
+    const raw = stripCfgTest(readFileSync(filePath, 'utf8'))
+    const baseDir = filePath.endsWith('lib.rs') || filePath.endsWith('mod.rs')
+      ? dirname(filePath)
+      : join(dirname(filePath), rel.replace(/\.rs$/, ''))
+
+    // Match optional leading attributes followed by `[pub(...)] mod <ident>;`
+    const modRe = /((?:^[ \t]*#\[[^\n]*\]\s*\n)*)[ \t]*(?:pub(?:\([^)]*\))?\s+)?mod\s+([A-Za-z0-9_]+)\s*;/gm
+    let m
+    while ((m = modRe.exec(raw)) !== null) {
+      const attrs = m[1]
+      const modName = m[2]
+      const cfg = attrs ? parseCfgFeature(attrs, `${rel}:mod ${modName}`) : null
+      if (cfg === 'test') continue
+      const feature = cfg ?? inheritedFeature
+      if (cfg && inheritedFeature && cfg !== inheritedFeature) {
+        throw new Error(`gen-abi: nested conflicting feature gates (${inheritedFeature} vs ${cfg}) on ${rel}:mod ${modName}`)
+      }
+
+      // Check for explicit `#[path = "..."]` override
+      const pathMatch = attrs.match(/#\[path\s*=\s*"([^"]+)"\]/)
+      if (pathMatch) {
+        const target = join(dirname(filePath), pathMatch[1])
+        visitModFile(target, feature)
+        continue
+      }
+
+      const fileChild = join(baseDir, `${modName}.rs`)
+      const dirChild = join(baseDir, modName, 'mod.rs')
+      if (existsSync(fileChild)) visitModFile(fileChild, feature)
+      else if (existsSync(dirChild)) visitModFile(dirChild, feature)
+    }
+  }
+  visitModFile(join(srcDir, 'lib.rs'), null)
+  return gates
 }
 
 /** Extracts all `extern "C"` exports from `engine/core/src/**`. */
 export function scanRustExports() {
   const exportsList = []
   const seenNames = new Map()
+  const moduleGates = discoverModuleFeatureGates()
   const files = walkRs(srcDir)
 
   for (const file of files) {
     const rel = relative(srcDir, file).replace(/\\/g, '/')
-    const modGate = MODULE_FEATURE_GATES.get(rel) ?? null
+    const modGate = moduleGates.get(rel) ?? null
     const raw = stripCfgTest(readFileSync(file, 'utf8'))
 
     // Match attributes block leading up to `pub [unsafe] extern "C" fn name(params) [-> ret] {`
@@ -98,11 +245,13 @@ export function scanRustExports() {
       }
       seenNames.set(name, rel)
 
-      // Determine Cargo feature gate (item-level overrides/combines with module-level)
-      let feature = modGate
-      const cfgMatch = attrs.match(/#\[cfg\(feature\s*=\s*"([^"]+)"\)\]/)
-      if (cfgMatch) feature = cfgMatch[1]
-      if (/#\[cfg\(test\)\]/.test(attrs)) continue
+      // Determine Cargo feature gate (item-level + module-level)
+      const itemCfg = parseCfgFeature(attrs, `${rel}:${name}`)
+      if (itemCfg === 'test') continue
+      if (itemCfg && modGate && itemCfg !== modGate) {
+        throw new Error(`gen-abi: conflicting module (${modGate}) and item (${itemCfg}) feature gates on ${rel}:${name}`)
+      }
+      const feature = itemCfg ?? modGate
 
       // Parse parameter list (ignoring line comments inside multi-line param lists)
       const paramsRaw = m[3].replace(/\/\/[^\n]*/g, '').trim()

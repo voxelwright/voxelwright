@@ -106,6 +106,10 @@ export interface CoreBrowserExports {
   fine_out_air_ptr(): number
   fine_decode_surface_b64(): number
   fine_encode_surface_b64(): number
+  fine_coarser(w: number, h: number, d: number, by: number): number
+  fine_sculpt_coupe(): number
+  fine_sculpt_kart(paint: number, per: number): number
+  fine_sculpt_ojai(): number
   // ffi/living.rs
   living_spawn(sx: number, sy: number, sz: number, x: number, y: number, z: number, take: number): number
   living_last(): number
@@ -353,10 +357,6 @@ export interface CoreOfflineExports {
   bake_views_mr_ptr(): number
   bake_views_norm_ptr(): number
   bake_view_dims_ptr(): number
-  fine_coarser(w: number, h: number, d: number, by: number): number
-  fine_sculpt_coupe(): number
-  fine_sculpt_kart(paint: number, per: number): number
-  fine_sculpt_ojai(): number
   // ffi/world.rs
   material_weight(material: number): number
   material_weighs(material: number, value: number): number
@@ -444,6 +444,8 @@ export interface CoreTestExports {
   // abi_check.rs
   abi_layout_json_ptr(): number
   abi_layout_json_len(): number
+  abi_stream_probe_ptr(): number
+  abi_stream_probe_len(): number
   // ffi/ai.rs
   eqs_results_len(): number
   eqs_find_cover(ox: number, oy: number, oz: number, tx: number, ty: number, tz: number, radius: number): number

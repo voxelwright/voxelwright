@@ -324,6 +324,7 @@ pub fn layout_json() -> String {
 }
 
 static JSON: OnceLock<String> = OnceLock::new();
+static STREAM_PROBE: OnceLock<Vec<u32>> = OnceLock::new();
 
 /// Address of the read-only layout table (UTF-8 JSON) in the instance's memory. Read `abi_layout_json_len()` bytes.
 #[unsafe(no_mangle)]
@@ -335,6 +336,18 @@ pub extern "C" fn abi_layout_json_ptr() -> usize {
 #[unsafe(no_mangle)]
 pub extern "C" fn abi_layout_json_len() -> usize {
     JSON.get_or_init(layout_json).len()
+}
+
+/// Address of the sentinel `bodies.out` word stream produced by real Rust encoders (`Bodies::abi_stream_probe`).
+#[unsafe(no_mangle)]
+pub extern "C" fn abi_stream_probe_ptr() -> *const u32 {
+    STREAM_PROBE.get_or_init(crate::bodies::Bodies::abi_stream_probe).as_ptr()
+}
+
+/// Word length (`u32` count) of the sentinel `bodies.out` stream at `abi_stream_probe_ptr()`.
+#[unsafe(no_mangle)]
+pub extern "C" fn abi_stream_probe_len() -> usize {
+    STREAM_PROBE.get_or_init(crate::bodies::Bodies::abi_stream_probe).len()
 }
 
 #[cfg(test)]
@@ -378,5 +391,24 @@ mod tests {
         }
         assert_eq!(j.matches('{').count(), j.matches('}').count());
         assert!(!j.contains(",}") && !j.contains(",,"), "{j}");
+    }
+
+    #[test]
+    fn stream_probe_emits_real_records_for_every_core_stream() {
+        use crate::bodies::{BORN, DISPLAY_CUT, EDIT, EDIT_BOXES, FIGURE, FLOW, LIVE, MOVES, POSE, SKIN_CLIP, STRUCK};
+        let words = crate::bodies::Bodies::abi_stream_probe();
+        let mut tags = Vec::new();
+        let mut i = 0;
+        while i + 2 <= words.len() {
+            let tag = words[i];
+            let n = words[i + 1] as usize;
+            assert!(i + 2 + n <= words.len(), "record tag {tag} overflows probe stream");
+            tags.push(tag);
+            i += 2 + n;
+        }
+        assert_eq!(i, words.len(), "probe stream must consume every word cleanly");
+        for expected in [EDIT, EDIT_BOXES, DISPLAY_CUT, FIGURE, BORN, SKIN_CLIP, STRUCK, MOVES, LIVE, POSE, FLOW] {
+            assert!(tags.contains(&expected), "stream probe missing record tag {expected}; got {tags:?}");
+        }
     }
 }

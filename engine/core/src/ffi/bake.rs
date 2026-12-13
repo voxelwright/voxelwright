@@ -342,23 +342,3 @@ pub extern "C" fn bake_view_dims_ptr() -> *const usize {
     INSTANCE.with_borrow(|i| i.bake_buf.view_dims.as_ptr())
 }
 
-#[unsafe(no_mangle)]
-pub extern "C" fn fine_coarser(w: usize, h: usize, d: usize, by: usize) -> usize {
-    INSTANCE.with_borrow_mut(|i| fine::coarser(&mut i.fine_buf, w, h, d, by))
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn fine_sculpt_coupe() -> usize {
-    INSTANCE.with_borrow_mut(|i| fine::sculpt_coupe(&mut i.fine_buf))
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn fine_sculpt_kart(paint: u32, per: f64) -> usize {
-    INSTANCE.with_borrow_mut(|i| fine::sculpt_kart(&mut i.fine_buf, paint as u16, per))
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn fine_sculpt_ojai() -> usize {
-    INSTANCE.with_borrow_mut(|i| fine::sculpt_ojai(&mut i.fine_buf))
-}
-

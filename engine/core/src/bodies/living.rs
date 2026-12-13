@@ -334,7 +334,7 @@ pub struct Live {
     pub boost_fuel: f32,
     pub boost_on: bool,
     /// Peak road texture since the last LIVE report, in thirds.
-    road_pulse: u32,
+    pub(super) road_pulse: u32,
     boost_cd: f32,
     air_time: f32,
     overturned: f32,
