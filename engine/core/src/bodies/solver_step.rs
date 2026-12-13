@@ -1,5 +1,43 @@
 use super::*;
 
+/// Integrates a unit quaternion orientation by world angular velocity `w` over `h` seconds.
+/// Uses branch-free first-order integration + single renormalization for all normal spin rates
+/// (`|w| * h <= 1.0` rad) to avoid software `libm` trig in wasm32 hot loops, and exact exponential-map
+/// integration for extreme spin (`|w| * h > 1.0` rad), while always guarding zero/non-finite quaternions.
+#[inline]
+fn integrate_rot(q: Q, w: V, h: f32) -> Q {
+    let w2 = dot(w, w);
+    if w2.is_finite() && h.is_finite() && w2 * h * h > 1.0 {
+        let qn2 = q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3];
+        let q_unit = if qn2 > 1e-16 && qn2.is_finite() {
+            let inv = 1.0 / qn2.sqrt();
+            [q[0] * inv, q[1] * inv, q[2] * inv, q[3] * inv]
+        } else {
+            [0.0, 0.0, 0.0, 1.0]
+        };
+        return crate::joints::quat_integrate(q_unit, w, h);
+    }
+    let dq = if w2.is_finite() && h.is_finite() {
+        let half = 0.5 * h;
+        [
+            half * (w[0] * q[3] + w[1] * q[2] - w[2] * q[1]),
+            half * (w[1] * q[3] + w[2] * q[0] - w[0] * q[2]),
+            half * (w[2] * q[3] + w[0] * q[1] - w[1] * q[0]),
+            half * (-w[0] * q[0] - w[1] * q[1] - w[2] * q[2]),
+        ]
+    } else {
+        [0.0; 4]
+    };
+    let out = [q[0] + dq[0], q[1] + dq[1], q[2] + dq[2], q[3] + dq[3]];
+    let l = (out[0] * out[0] + out[1] * out[1] + out[2] * out[2] + out[3] * out[3]).sqrt();
+    if l > 1e-8 && l.is_finite() {
+        let inv = 1.0 / l;
+        [out[0] * inv, out[1] * inv, out[2] * inv, out[3] * inv]
+    } else {
+        [0.0, 0.0, 0.0, 1.0]
+    }
+}
+
 impl Bodies {
     /// Moves every body on by `dt` seconds, in whole steps; what is left over is owed to the next call.
     pub fn advance(&mut self, dt: f32) {
@@ -244,14 +282,14 @@ impl Bodies {
         // What is held (hung by the Cleave, in something's grip) is out of the solver while it steps.
         let held = self.take_held();
         if !held.is_empty() {
-            self.rebuild_broadphase();
+            self.sync_broadphase_incremental(STEP);
         }
         // A ghost put somewhere else wakes what slept on it and what it is now in (sleep.rs, #370).
         self.stir_about_moved();
         let max_steps = most as u32;
         let mut rest_budget = self.rest_budget;
-        let has_cables = !self.joints.cables().is_empty();
-        while self.owed >= STEP && self.steps < max_steps && (has_cables || self.list.iter().any(|b| !b.asleep)) {
+        let has_cables_or_sensors = !self.joints.cables().is_empty() || self.has_enabled_sensor();
+        while self.owed >= STEP && self.steps < max_steps && (has_cables_or_sensors || self.list.iter().any(|b| !b.asleep)) {
             self.owed -= STEP;
             self.step(STEP, &mut rest_budget);
             self.steps += 1;
@@ -260,13 +298,13 @@ impl Bodies {
         if self.steps == max_steps && self.owed >= STEP {
             self.owed = 0.0;
         }
-        if !has_cables && !self.list.iter().any(|b| !b.asleep) {
+        if !has_cables_or_sensors && !self.list.iter().any(|b| !b.asleep) {
             self.owed = 0.0;
         }
         let any_held = !held.is_empty();
         self.put_held(held);
-        if self.steps > 0 || any_held {
-            self.rebuild_broadphase();
+        if any_held {
+            self.sync_broadphase_incremental(STEP);
         }
         self.step_ballistics(world_dt);
         self.step_ragdolls(world_dt);
@@ -848,12 +886,103 @@ impl Bodies {
         // Each body's are an edit of their own (`torn_ends`): one edit round two cars far apart woke all that slept between.
         let (mut torn, mut torn_ends, mut tear_left): (Vec<[i32; 3]>, Vec<usize>, usize) = (Vec::new(), Vec::new(), TORN);
         let origin = self.origin;
-        // Body against body via spatial broadphase (#166): eliminates O(N*M) scanning while preserving exact filters
-        // (small against small, sleeping pairs, living hull checks, deterministic ordering).
+        // Evaluate contraption sensors & thrusters BEFORE broadphase/collision gathering so any body woken
+        // by a sensor (`BreakJoint`) or accelerated by a thruster's first powered impulse participates in
+        // BVH sweeps, discrete contacts, and swept TOI CCD on the very same step (#1496).
+        let joint_cfg = crate::joints::SolverConfig::default();
+        let mut joint_bodies = std::mem::take(&mut self.joint_bodies_buf);
+        joint_bodies.clear();
+        let has_thrusters = !self.joints.thrusters().is_empty();
+        let has_sensors = self.has_enabled_sensor();
+        let has_cables = !self.joints.cables().is_empty();
+        if self.joints.active_count() > 0 || has_thrusters || has_sensors || has_cables {
+            self.invalidate_joint_world_anchors();
+        }
+        self.index();
+        if has_sensors || has_thrusters {
+            sc.island_joint_slots.clear();
+            sc.list_to_joint_slot.clear();
+            sc.list_to_joint_slot.resize(self.list.len(), usize::MAX);
+            if has_sensors {
+                // Proximity sensors can detect any body in the world (including jointed bodies and cable endpoints),
+                // so pack all bodies when enabled sensors are present; scenes without enabled sensors pay zero cost.
+                for (idx, b) in self.list.iter().enumerate() {
+                    sc.list_to_joint_slot[idx] = sc.island_joint_slots.len();
+                    sc.island_joint_slots.push(idx);
+                    joint_bodies.push(crate::joints::SolverBody::from_local_inertia(
+                        b.id, b.pos, b.rot, b.vel, b.spin, b.inv_mass, b.inv_inertia, b.asleep,
+                    ));
+                }
+            } else {
+                for t in self.joints.thrusters() {
+                    if t.body_id == 0 {
+                        continue;
+                    }
+                    if let Some(&idx) = self.id_to_idx.get(&t.body_id) {
+                        if sc.list_to_joint_slot[idx] == usize::MAX {
+                            sc.list_to_joint_slot[idx] = sc.island_joint_slots.len();
+                            sc.island_joint_slots.push(idx);
+                            let b = &self.list[idx];
+                            joint_bodies.push(crate::joints::SolverBody::from_local_inertia(
+                                b.id, b.pos, b.rot, b.vel, b.spin, b.inv_mass, b.inv_inertia, b.asleep,
+                            ));
+                        }
+                    }
+                }
+            }
+            if has_sensors && !joint_bodies.is_empty() {
+                let ground = &mut self.ground;
+                let _ = self.joints.evaluate_sensors(&joint_bodies, |ray_o, ray_d, max_r| {
+                    let steps = (max_r * 2.0).ceil().clamp(1.0, 256.0) as i32;
+                    for k in 1..=steps {
+                        let s = (k as f32 * 0.5).min(max_r);
+                        let c = origin.cell(add(ray_o, scale(ray_d, s)));
+                        if ground.solid(c[0], c[1], c[2]) {
+                            return Some(s);
+                        }
+                    }
+                    None
+                });
+                let sensor_broken = self.joints.take_sensor_broken_joints();
+                if !sensor_broken.is_empty() {
+                    self.wake_joint_bodies(&sensor_broken);
+                    for (slot, &idx) in sc.island_joint_slots.iter().enumerate() {
+                        joint_bodies[slot].asleep = self.list[idx].asleep;
+                    }
+                }
+            }
+            if has_thrusters && !joint_bodies.is_empty() {
+                self.joints.step_thrusters(&mut joint_bodies, h);
+                let mut thruster_woken = Vec::new();
+                for (slot, &idx) in sc.island_joint_slots.iter().enumerate() {
+                    let sb = &joint_bodies[slot];
+                    if self.list[idx].asleep && !sb.asleep {
+                        thruster_woken.push(sb.id);
+                    }
+                    self.list[idx].vel = sb.vel;
+                    self.list[idx].spin = sb.spin;
+                }
+                for bid in thruster_woken {
+                    self.wake_body_id(bid);
+                }
+            }
+            joint_bodies.clear();
+        }
+        let has_joints = self.joints.active_count() > 0;
+        // Body against body via incremental `DynamicBvh` broadphase (#166, #1496):
+        // Sleeping bodies perform 0 AABB computations, 0 proxy moves, and 0 BVH queries.
         let is_big = |b: &Body| ((b.count >= SMALL || b.persist_sleep) && !b.lump) || b.live.is_some();
-        self.rebuild_broadphase_hash();
+        self.sync_broadphase_incremental(h);
         let mut pairs = std::mem::take(&mut self.pairs);
-        self.broadphase.query_pairs(&mut pairs);
+        sc.active_queries.clear();
+        for (i, b) in self.list.iter().enumerate() {
+            if b.asleep || b.ghostly() {
+                continue;
+            }
+            let disp = [b.vel[0] * h, (b.vel[1] - G * h) * h, b.vel[2] * h];
+            sc.active_queries.push((i, b.aabb().fat(0.15, disp, 1.0, 24.0)));
+        }
+        self.broadphase.bvh.query_active_pairs(&sc.active_queries, &mut pairs);
         // A sleeper that something awake touches wakes, with all that sleeps with it (sleep.rs), and has its turn in
         // this same step: its own pull, its touches on the world, and its touches on the rest of its island. So
         // the two that follow are gone through again for whatever the last time through woke (`turn`), until
@@ -877,8 +1006,8 @@ impl Bodies {
             if !turn_of[i] || b.asleep || b.ghostly() {
                 continue;
             }
-            b.vel[1] -= G * h;
-            b.spin = scale(b.spin, 1.0 - 0.4 * h);
+            // Note: gravity (`-G * h_sub`) and spin damping (`1 - 0.4 * h_sub`) are applied per substep
+            // inside the unified island TGS-Soft/XPBD loop below so stacks and joints see sub-stepped gravity (#1496).
             if water_active && b.inv_mass > 0.0 {
                 let wpos = origin.told(b.pos);
                 let buoy = self.water.compute_buoyancy(
@@ -972,6 +1101,14 @@ impl Bodies {
             // and one of the cells, for the rustle's colour. A car fast enough tears what it goes through (`TEARS`).
             let (mut give, mut brushed, mut brush_at, mut brush_kind) = (0.0f32, 0u32, [0.0f32; 3], 0);
             let tears = self.list[i].live.as_ref().is_some_and(|live| live.rides() && !live.figure) && dot(self.list[i].vel, self.list[i].vel) > TEARS * TEARS;
+            let rides_body = self.list[i].live.as_ref().is_some_and(|live| live.rides());
+            let felled_body = self.list[i].felled.is_some();
+            let felled_upright = felled_body && turn(rot, [0.0, 1.0, 0.0])[1] > 0.5;
+            let ploughs_rubble = self.list[i].live.as_ref().is_some_and(|live| live.going() && !live.figure);
+            let v_pred = [self.list[i].vel[0], self.list[i].vel[1] - G * h, self.list[i].vel[2]];
+            let spin_cur = self.list[i].spin;
+            let max_pt_speed = dot(v_pred, v_pred).sqrt() + dot(spin_cur, spin_cur).sqrt() * self.list[i].radius;
+            let do_sweep = max_pt_speed * h >= 1.05;
             for k in 0..self.list[i].points.len() {
                 let r = turn(rot, self.list[i].points[k]);
                 self.list[i].turned.push(r);
@@ -982,9 +1119,31 @@ impl Bodies {
                 let at = origin.out(cell);
                 self.tried += 1;
                 if !self.ground.solid(at[0], at[1], at[2]) {
+                    // Swept TOI speculative contact for fast bodies so cars/debris cannot tunnel 10 cm walls (#1496).
+                    if do_sweep {
+                        let v_pt = add(v_pred, cross(spin_cur, r));
+                        let disp = scale(v_pt, h);
+                        if dot(disp, disp) >= 1.05 * 1.05 {
+                            if let Some((n, sep, _toi)) = sweep_world_point(
+                                p,
+                                cell,
+                                disp,
+                                r,
+                                rides_body,
+                                felled_body,
+                                ploughs_rubble,
+                                origin,
+                                &mut self.ground,
+                            ) {
+                                let r_use = if felled_upright { self.list[i].on_its_line(r) } else { r };
+                                found.push((r_use, [0.0; 3], n, -sep));
+                            }
+                        }
+                    }
                     continue;
                 }
                 // Leaves are gone through, not touched (#1447): no push out of them, only the drag they make below.
+                // Still run swept TOI CCD when fast so a point starting inside foliage cannot tunnel an adjacent wall.
                 let gives = self.ground.yields(at[0], at[1], at[2]);
                 if gives > 0.0 {
                     give += gives;
@@ -1004,12 +1163,52 @@ impl Bodies {
                             }
                         }
                     }
+                    if do_sweep {
+                        let v_pt = add(v_pred, cross(spin_cur, r));
+                        let disp = scale(v_pt, h);
+                        if dot(disp, disp) >= 1.05 * 1.05 {
+                            if let Some((n, sep, _toi)) = sweep_world_point(
+                                p,
+                                cell,
+                                disp,
+                                r,
+                                rides_body,
+                                felled_body,
+                                ploughs_rubble,
+                                origin,
+                                &mut self.ground,
+                            ) {
+                                let r_use = if felled_upright { self.list[i].on_its_line(r) } else { r };
+                                found.push((r_use, [0.0; 3], n, -sep));
+                            }
+                        }
+                    }
                     continue;
                 }
                 // A living thing that is told to go ploughs through loose rubble, from standing too: a car that broke a wall sat on the heap
                 // with its belly caught on it, and could go neither on nor back.
                 if self.list[i].live.as_ref().is_some_and(|live| live.going() && !live.figure) && ploughed.len() < 48 && rubble(self.ground.kind(at[0], at[1], at[2])) {
                     ploughed.push(at);
+                    if do_sweep {
+                        let v_pt = add(v_pred, cross(spin_cur, r));
+                        let disp = scale(v_pt, h);
+                        if dot(disp, disp) >= 1.05 * 1.05 {
+                            if let Some((n, sep, _toi)) = sweep_world_point(
+                                p,
+                                cell,
+                                disp,
+                                r,
+                                rides_body,
+                                felled_body,
+                                ploughs_rubble,
+                                origin,
+                                &mut self.ground,
+                            ) {
+                                let r_use = if felled_upright { self.list[i].on_its_line(r) } else { r };
+                                found.push((r_use, [0.0; 3], n, -sep));
+                            }
+                        }
+                    }
                     continue;
                 }
                 // What rides on feet goes up over the top of a step it meets low down, as a wheel would: pushed back
@@ -1084,7 +1283,7 @@ impl Bodies {
                     self.record(DUST, &[c[0].to_bits(), c[1].to_bits(), c[2].to_bits(), brush_kind as u32, amount]);
                 }
             }
-            if !found.is_empty() {
+            if found.iter().any(|f| f.3 >= 0.0) {
                 self.list[i].apart = 0.0;
             }
             keep(found, i, NONE, rot, &mut self.touches);
@@ -1141,7 +1340,9 @@ impl Bodies {
                 continue;
             }
             let apart = sub(b.pos, a.pos);
-            let reach = a.radius + b.radius;
+            let v_rel = sub(a.vel, b.vel);
+            let sweep_ext = dot(v_rel, v_rel).sqrt() * h + 0.15;
+            let reach = a.radius + b.radius + sweep_ext;
             if dot(apart, apart) > reach * reach {
                 continue;
             }
@@ -1156,6 +1357,8 @@ impl Bodies {
                 self.paired += (a.points.len() + b.points.len()) as u32;
                 if let Some((n, deep)) = hull::meet(a, ha, b, hb, found) {
                     self.parted.push((i, j, n, deep));
+                } else {
+                    let _ = hull::meet_speculative(a, ha, b, hb, h, found);
                 }
                 skip_cells = true;
             } else if let Some(ha) = hull_a {
@@ -1217,7 +1420,38 @@ impl Bodies {
                     if flip { found.push((rb, ra, scale(n, -1.0), deep)) } else { found.push((ra, rb, n, deep)) }
                 }
             }
+            // Swept body-body speculative CCD when fast bodies have not yet overlapped discretely (#1496).
+            // Matches `sweep_world_point`'s high-speed threshold (`>= 2.5 cells/step` = 300 cells/s at 120 Hz)
+            // so world and body-body impacts stay time-aligned while preventing high-speed tunneling.
+            if !skip_cells && found.is_empty() && dot(v_rel, v_rel) * h * h >= 2.5 * 2.5 {
+                for (one, other, flip) in [(i, j, false), (j, i, true)] {
+                    let (a, b) = (&self.list[one], &self.list[other]);
+                    let disp = scale(sub(a.vel, b.vel), h);
+                    let dist = dot(disp, disp).sqrt();
+                    if dist < 0.35 || !dist.is_finite() {
+                        continue;
+                    }
+                    let dir = scale(disp, 1.0 / dist);
+                    for &ra in &a.turned {
+                        if dot(ra, dir) < -0.25 * a.radius {
+                            continue;
+                        }
+                        let pt_o = add(a.pos, ra);
+                        if let Some((t_hit, _, _, wn)) = b.ray_cell(pt_o, dir, 0.0, dist) {
+                            let n_out = if dot(wn, dir) <= 0.0 { wn } else { scale(wn, -1.0) };
+                            let sep = (t_hit * (-dot(dir, n_out))).max(0.0);
+                            let rb = sub(add(pt_o, scale(dir, t_hit)), b.pos);
+                            if flip {
+                                found.push((rb, ra, scale(n_out, -1.0), -sep));
+                            } else {
+                                found.push((ra, rb, n_out, -sep));
+                            }
+                        }
+                    }
+                }
+            }
             if !found.is_empty() {
+                let any_real = found.iter().any(|f| f.3 >= 0.0);
                 let (id_a, id_b) = (self.list[i].id, self.list[j].id);
                 let edge = if id_a < id_b { (id_a, id_b) } else { (id_b, id_a) };
                 self.recent_contacts.insert(edge, CONTACT_TTL);
@@ -1231,7 +1465,7 @@ impl Bodies {
                 // waterline. A lump lies on such a body as a body, and is put down when what is under it is the world.
                 let loose = self.list[j].lump && self.list[i].live.is_none();
                 for k in [i, j] {
-                    if !loose {
+                    if any_real && !loose {
                         self.list[k].apart = 0.0;
                     }
                     if self.list[k].asleep || self.list[k].island_id != 0 {
@@ -1256,36 +1490,40 @@ impl Bodies {
             break;
         }
         let mut woke = false;
+        sc.active_queries.clear();
         for i in 0..self.list.len() {
             turn_of[i] = slept[i] && !self.list[i].asleep;
             if turn_of[i] {
                 woke = true;
                 self.motor_of(i, h);
+                let b = &self.list[i];
+                let disp = [b.vel[0] * h, (b.vel[1] - G * h) * h, b.vel[2] * h];
+                sc.active_queries.push((i, b.aabb().fat(0.15, disp, 1.0, 24.0)));
             }
         }
         if !woke {
             break;
         }
+        // Query incremental BVH ONLY for the newly woken bodies to cascade pairs in the same step (O(1) dedup).
+        if !sc.active_queries.is_empty() {
+            if wake_pass == 0 {
+                sc.seen_pairs.clear();
+                sc.seen_pairs.extend(pairs.iter().copied());
+            }
+            sc.extra_pairs.clear();
+            self.broadphase.bvh.query_active_pairs(&sc.active_queries, &mut sc.extra_pairs);
+            for &p in &sc.extra_pairs {
+                if sc.seen_pairs.insert(p) {
+                    pairs.push(p);
+                    tried_pair.push(false);
+                }
+            }
+        }
         }
         self.pairs = pairs;
         #[cfg(test)]
         mark(1);
-        // What each body stands on: the stretch its touches cover.
-        for t in &self.touches {
-            let loose = t.b != NONE && self.list[t.b].lump && self.list[t.a].live.is_none();
-            for (who, r) in [(t.a, t.ra), (t.b, t.rb)] {
-                if who != NONE && !loose {
-                    let f = &mut self.list[who].footing;
-                    *f = [f[0].min(r[0]), f[1].max(r[0]), f[2].min(r[2]), f[3].max(r[2])];
-                }
-            }
-        }
-        self.holds();
-        // Each touch stops what is closing and rubs against what is sliding, a few times over. How hard each touch
-        // is to push along its own way and the two ways across it is worked out once: nothing turns while the pushes
-        // are shared out, and worked out at every push it was half of all the solver did.
-        // For each touch: the three ways, how hard each is to push, and the spin a push of one along each gives its
-        // two bodies.
+        // Pre-solve contact metadata (approach speed, restitution, friction, effective mass).
         // Legs handle figures' traction (0.03 body friction); tyres handle rolling vehicles' traction.
         // Metal bodywork glances at 0.24, while masonry/debris keeps 0.7.
         for b in &mut self.list {
@@ -1297,32 +1535,40 @@ impl Bodies {
         let rides = |i: usize| i != NONE && self.list[i].live.as_ref().is_some_and(|live| live.rides());
         sc.vehicles.clear();
         sc.vehicles.extend(self.touches.iter().map(|t| rides(t.a) || rides(t.b)));
-        let vehicles = &sc.vehicles;
-        // Hull against hull (hull.rs): what each of the two loses to the other is kept, for what breaks it below.
         let hulled = |i: usize| i != NONE && self.list[i].live.as_ref().is_some_and(|live| live.hull.is_some());
         sc.hulls.clear();
         sc.hulls.extend(self.touches.iter().map(|t| hulled(t.a) && hulled(t.b)));
-        let hulls = &sc.hulls;
         sc.rubs.clear();
         sc.rubs.extend(self.touches.iter().enumerate().map(|(i, t)|
-            if person(t.a) || person(t.b) { 0.03 } else if vehicles[i] { 0.24 } else { 0.7 }));
-        let rubs = &sc.rubs;
-        // Store approach speeds before any contact is solved. Otherwise earlier points hide the hit from later ones.
+            if person(t.a) || person(t.b) { 0.03 } else if sc.vehicles[i] { 0.24 } else { 0.7 }));
+        // Store approach speeds before any contact is solved (including one step of gravity & spin damping
+        // so impact speed & restitution match full-step arrival identically).
+        let g_step = [0.0, -G * h, 0.0];
+        let spin_keep = 1.0 - 0.4 * h;
         for t in &mut self.touches {
-            let va = self.list[t.a].speed_at(t.ra);
-            let vb = if t.b == NONE { [0.0; 3] } else { self.list[t.b].speed_at(t.rb) };
+            let ba = &self.list[t.a];
+            let va = if !ba.asleep && !ba.ghostly() {
+                add(add(ba.vel, g_step), cross(scale(ba.spin, spin_keep), t.ra))
+            } else {
+                ba.speed_at(t.ra)
+            };
+            let vb = if t.b == NONE {
+                [0.0; 3]
+            } else {
+                let bb = &self.list[t.b];
+                if !bb.asleep && !bb.ghostly() {
+                    add(add(bb.vel, g_step), cross(scale(bb.spin, spin_keep), t.rb))
+                } else {
+                    bb.speed_at(t.rb)
+                }
+            };
             t.closing = dot(sub(va, vb), t.n);
         }
-        // How fast each touch is to leave its two parting: a tenth of how fast vehicles met, an eighth for what
-        // does not live, of what met hard. Worked out here, once, from how they met: worked out in each round from
-        // what closing was left, the round after took the bounce back, and a shot landed dead (#335). Nothing for a
-        // touch of someone's body or anything else on legs: their legs take a landing up, and with an eighth
-        // of it given back as well one who fell ten metres left the ground half as fast again.
+        // Restitution target computed once from pre-solve approach speed (rigid-bodies Rule 7).
         let lives = |i: usize| i != NONE && self.list[i].live.is_some();
         sc.rebounds.clear();
-        sc.rebounds.extend(self.touches.iter().zip(vehicles).map(|(t, &vehicle)|
+        sc.rebounds.extend(self.touches.iter().zip(&sc.vehicles).map(|(t, &vehicle)|
             if vehicle { if t.closing < -50.0 { -t.closing * 0.1 } else { 0.0 } } else if lives(t.a) || lives(t.b) { 0.0 } else if t.closing < -40.0 { -t.closing * 0.12 } else { 0.0 }));
-        let rebounds = &sc.rebounds;
         sc.ways.clear();
         sc.ways.extend(self.touches.iter().map(|t| {
             let across = if t.n[1].abs() < 0.9 { unit(cross(t.n, [0.0, 1.0, 0.0])) } else { unit(cross(t.n, [1.0, 0.0, 0.0])) };
@@ -1338,112 +1584,842 @@ impl Bodies {
             });
             (ds, weights, spins_a, spins_b)
         }));
-        let ways = &sc.ways;
-        // Warm-start persistent resting rigid contacts from `solver::ManifoldCache` (#166). A key is loaded once a
-        // step: where a corner of each of a pair's two bodies is at one place, both touches have the one key, and
-        // loaded for each the push of the step before went in twice over.
         sc.manifold_keys.clear();
-        let manifold_keys = &mut sc.manifold_keys;
-        let has_cache = !self.manifold_cache.is_empty();
-        for (t_idx, t) in self.touches.iter_mut().enumerate() {
+        for t in &self.touches {
             let live_a = self.list[t.a].live.as_ref();
             let live_b = if t.b != NONE { self.list[t.b].live.as_ref() } else { None };
-            let eligible = live_a.is_none() && live_b.is_none();
-            if !eligible {
-                manifold_keys.push(None);
+            if live_a.is_some() || live_b.is_some() {
+                sc.manifold_keys.push(None);
                 continue;
             }
             let id_a = self.list[t.a].id;
             let id_b = if t.b == NONE { crate::solver::WORLD_BODY_ID } else { self.list[t.b].id };
             let local_ra = back(self.list[t.a].rot, t.ra);
-            let key = crate::solver::ManifoldKey::new(id_a, id_b, contact_feature_key(local_ra, t.n));
-            manifold_keys.push(Some(key));
-            if has_cache && t.closing > -40.0 {
-                if let Some(cached) = self.manifold_cache.warm(key, self.solver_step) {
-                    let s = crate::solver::DEFAULT_WARM_START_SCALE;
-                    let jn = (cached.jn * s).max(0.0);
-                    let (ds, _, spins_a, spins_b) = &ways[t_idx];
-                    let jt_world = add(scale(cached.t1, cached.jt1), scale(cached.t2, cached.jt2));
-                    let max_f = rubs[t_idx] * jn;
-                    let (mut jt1, mut jt2) = (dot(jt_world, ds[1]) * s, dot(jt_world, ds[2]) * s);
-                    let long = (jt1 * jt1 + jt2 * jt2).sqrt();
-                    if long > max_f {
-                        (jt1, jt2) = (jt1 * max_f / long, jt2 * max_f / long);
+            sc.manifold_keys.push(Some(crate::solver::ManifoldKey::new(id_a, id_b, contact_feature_key(local_ra, t.n))));
+        }
+        sc.sub_touches.clear();
+        sc.sub_touches.extend(self.touches.iter().map(|t| SubTouch {
+            sep: -t.depth,
+            sub_jn: 0.0,
+            sub_jt: [0.0, 0.0],
+            max_pen: t.depth.max(0.0),
+            speculative: t.depth < 0.0,
+            bounced: false,
+        }));
+
+        // Build per-island connected components via `IslandSolver` over body-body touches and active joints (#1496).
+        // Contacts and `JointSet` constraints are solved together per island with substepped TGS-Soft / XPBD,
+        // retiring the old 56-round `PILE_ROUNDS` hack and eliminating joint-vs-contact fighting.
+        let n_bodies = self.list.len();
+        self.islands.reset(n_bodies);
+        for t in &self.touches {
+            if t.b != NONE {
+                self.islands.union(t.a, t.b);
+            }
+        }
+        if has_joints {
+            for j in self.joints.joints() {
+                if j.broken || j.body_a == 0 || j.body_b == 0 {
+                    continue;
+                }
+                if let (Some(&ia), Some(&ib)) = (self.id_to_idx.get(&j.body_a), self.id_to_idx.get(&j.body_b)) {
+                    self.islands.union(ia, ib);
+                }
+            }
+        }
+        let built_islands = self.islands.build_islands(n_bodies);
+        let n_islands = built_islands.len();
+        sc.island_of.clear();
+        sc.island_of.resize(n_bodies, usize::MAX);
+        if sc.island_members.len() < n_islands {
+            sc.island_members.resize_with(n_islands, Vec::new);
+            sc.island_touches.resize_with(n_islands, Vec::new);
+            sc.island_joints.resize_with(n_islands, Vec::new);
+            sc.island_parted.resize_with(n_islands, Vec::new);
+        }
+        for isl_idx in 0..n_islands {
+            sc.island_members[isl_idx].clear();
+            sc.island_touches[isl_idx].clear();
+            sc.island_joints[isl_idx].clear();
+            sc.island_parted[isl_idx].clear();
+            sc.island_members[isl_idx].extend_from_slice(&built_islands[isl_idx].members);
+            for &m in &sc.island_members[isl_idx] {
+                sc.island_of[m] = isl_idx;
+            }
+        }
+        for (ti, t) in self.touches.iter().enumerate() {
+            let isl = sc.island_of[t.a];
+            if isl != usize::MAX {
+                sc.island_touches[isl].push(ti);
+            }
+        }
+        if has_joints {
+            for (ji, j) in self.joints.joints().iter().enumerate() {
+                if j.broken {
+                    continue;
+                }
+                let isl = if j.body_a != 0 {
+                    self.id_to_idx.get(&j.body_a).map_or(usize::MAX, |&idx| sc.island_of[idx])
+                } else if j.body_b != 0 {
+                    self.id_to_idx.get(&j.body_b).map_or(usize::MAX, |&idx| sc.island_of[idx])
+                } else {
+                    usize::MAX
+                };
+                if isl != usize::MAX {
+                    sc.island_joints[isl].push(ji);
+                }
+            }
+        }
+        for (pi, &(a, _, _, _)) in self.parted.iter().enumerate() {
+            let isl = sc.island_of[a];
+            if isl != usize::MAX {
+                sc.island_parted[isl].push(pi);
+            }
+        }
+
+        sc.body_dp.clear();
+        sc.body_dp.resize(n_bodies, [0.0; 3]);
+        sc.body_dtheta.clear();
+        sc.body_dtheta.resize(n_bodies, [0.0; 3]);
+        sc.pos_start.clear();
+        sc.pos_start.extend(self.list.iter().map(|b| b.pos));
+        sc.accum_dp.clear();
+        sc.accum_dp.resize(n_bodies, [0.0; 3]);
+        sc.grounded.clear();
+        sc.grounded.resize(n_bodies, false);
+        sc.list_to_joint_slot.clear();
+        sc.list_to_joint_slot.resize(n_bodies, usize::MAX);
+
+        let has_cache = !self.manifold_cache.is_empty();
+        let mut joint_events: Vec<crate::joints::JointEvent> = Vec::new();
+        let mut joint_woken_ids: Vec<u32> = Vec::new();
+        #[cfg(test)]
+        let mut total_island_sweeps = 0.0f64;
+        #[cfg(test)]
+        let mut max_island_sweeps = 0.0f64;
+        #[cfg(test)]
+        let mut max_island_pushes = 0.0f64;
+
+        for isl_idx in 0..n_islands {
+            let members = &sc.island_members[isl_idx];
+            // Sleeping islands pay zero solver and integration cost.
+            if !members.iter().any(|&m| !self.list[m].asleep) {
+                continue;
+            }
+            let isl_touches = &mut sc.island_touches[isl_idx];
+            let isl_joints = &sc.island_joints[isl_idx];
+            let isl_parted = &sc.island_parted[isl_idx];
+
+            // Fast path: free-flying island with no contacts and no joints.
+            if isl_touches.is_empty() && isl_joints.is_empty() && isl_parted.is_empty() {
+                for &m in members {
+                    let b = &mut self.list[m];
+                    if b.asleep || b.ghostly() {
+                        continue;
                     }
-                    t.pushed = jn;
-                    t.rubbed = [jt1, jt2];
-                    let (a, b) = (t.a, t.b);
-                    for (k, by) in [(0usize, jn), (1usize, jt1), (2usize, jt2)] {
-                        if by == 0.0 {
+                    b.vel[1] -= G * h;
+                    b.spin = scale(b.spin, 1.0 - 0.4 * h);
+                    b.pos = add(b.pos, scale(b.vel, h));
+                    b.rot = integrate_rot(b.rot, b.spin, h);
+                }
+                continue;
+            }
+
+            // Bottom-up contact ordering: world ground touches first, then body-body touches ascending by Y.
+            let list_ref = &self.list;
+            let touches_ref = &self.touches;
+            isl_touches.sort_unstable_by(|&ia, &ib| {
+                let ta = &touches_ref[ia];
+                let tb = &touches_ref[ib];
+                let wa = ta.b != NONE;
+                let wb = tb.b != NONE;
+                wa.cmp(&wb).then_with(|| {
+                    let ya = if ta.b == NONE {
+                        list_ref[ta.a].pos[1]
+                    } else {
+                        list_ref[ta.a].pos[1].min(list_ref[ta.b].pos[1])
+                    };
+                    let yb = if tb.b == NONE {
+                        list_ref[tb.a].pos[1]
+                    } else {
+                        list_ref[tb.a].pos[1].min(list_ref[tb.b].pos[1])
+                    };
+                    ya.total_cmp(&yb)
+                        .then_with(|| ta.a.cmp(&tb.a))
+                        .then_with(|| ta.b.cmp(&tb.b))
+                        .then_with(|| ia.cmp(&ib))
+                })
+            });
+
+            let isl_has_joints = !isl_joints.is_empty();
+            let isl_has_big_bb = isl_touches.iter().any(|&ti| {
+                let t = &self.touches[ti];
+                if t.b == NONE {
+                    return false;
+                }
+                let big = |b: &Body| (!b.lump && b.count >= SMALL) || b.persist_sleep || b.live.is_some();
+                big(&self.list[t.a]) && big(&self.list[t.b])
+            });
+            let isl_has_hull = isl_touches.iter().any(|&ti| sc.hulls[ti]);
+            let isl_has_spec = isl_touches.iter().any(|&ti| sc.sub_touches[ti].speculative);
+
+            let mut max_speed = 0.0f32;
+            for &m in members {
+                let b = &self.list[m];
+                if !b.asleep && !b.ghostly() {
+                    let s = dot(b.vel, b.vel).sqrt() + dot(b.spin, b.spin).sqrt() * b.radius;
+                    max_speed = max_speed.max(s);
+                }
+            }
+            let mut max_mass_ratio = 1.0f32;
+            for &ti in isl_touches.iter() {
+                let t = &self.touches[ti];
+                if t.b != NONE {
+                    let (ma, mb) = (self.list[t.a].inv_mass, self.list[t.b].inv_mass);
+                    if ma > 0.0 && mb > 0.0 {
+                        max_mass_ratio = max_mass_ratio.max((ma / mb).max(mb / ma));
+                    }
+                }
+            }
+            if isl_has_joints {
+                for &ji in isl_joints {
+                    let j = &self.joints.joints()[ji];
+                    if j.body_a != 0 && j.body_b != 0 {
+                        if let (Some(&ia), Some(&ib)) = (self.id_to_idx.get(&j.body_a), self.id_to_idx.get(&j.body_b)) {
+                            let (ma, mb) = (self.list[ia].inv_mass, self.list[ib].inv_mass);
+                            if ma > 0.0 && mb > 0.0 {
+                                max_mass_ratio = max_mass_ratio.max((ma / mb).max(mb / ma));
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Adaptive substep & iteration schedule: substeps do the heavy lifting (O(h_sub^2) error shrink)
+            // for coupled multi-body, jointed, and swept-CCD islands, completely retiring the old 56-round
+            // `PILE_ROUNDS` hack while single-body static-world islands run a crisp single-step TGS solve.
+            let substeps: usize = if isl_has_spec && max_speed * h > 2.4 && isl_touches.len() <= 96 {
+                ((max_speed * h / 1.2).ceil() as usize).clamp(4, 6)
+            } else if isl_has_joints || isl_has_big_bb || isl_has_hull || isl_has_spec {
+                if isl_touches.len() > 140 && !isl_has_joints && max_mass_ratio < 8.0 {
+                    2
+                } else {
+                    4
+                }
+            } else {
+                1
+            };
+            let base_vel_iters: usize = if isl_has_joints {
+                if max_mass_ratio >= 10.0 && isl_touches.len() <= 64 { 16 } else { 4 }
+            } else if isl_has_big_bb && isl_touches.len() <= 24 && max_mass_ratio >= 1.5 {
+                64
+            } else if isl_has_big_bb && isl_touches.len() <= 48 {
+                if isl_has_hull { 10 } else { 24 }
+            } else if isl_has_hull {
+                if isl_touches.len() <= 64 { 10 } else { 3 }
+            } else if isl_has_big_bb {
+                4
+            } else {
+                8
+            };
+            // Hard per-island work ceiling (<= 4096 pushes/step) so dense vehicle pileups stay O(1)-bounded (#354, #1496)
+            // while tiny high-mass-ratio chains (e.g. car -> crate -> wall or 200:1 stacks) get full convergence.
+            let n_isl_touches = isl_touches.len().max(1);
+            let substeps = substeps.min((4096 / (n_isl_touches * 2)).max(1));
+            let max_iters_for_budget = (4096 / (substeps * n_isl_touches)).max(1);
+            let vel_iters = base_vel_iters.min(max_iters_for_budget);
+            let h_sub = h / substeps as f32;
+
+            // Pack SolverBodies ONLY for this island's joint-referenced bodies (O(island_size), no O(N) finds).
+            joint_bodies.clear();
+            sc.island_joint_slots.clear();
+            if isl_has_joints {
+                for &ji in isl_joints {
+                    let j = &self.joints.joints()[ji];
+                    for bid in [j.body_a, j.body_b] {
+                        if bid == 0 {
                             continue;
                         }
-                        self.list[a].vel = add(self.list[a].vel, scale(ds[k], by * self.list[a].inv_mass));
-                        self.list[a].spin = add(self.list[a].spin, scale(spins_a[k], by));
-                        if b != NONE {
-                            self.list[b].vel = sub(self.list[b].vel, scale(ds[k], by * self.list[b].inv_mass));
-                            self.list[b].spin = sub(self.list[b].spin, scale(spins_b[k], by));
+                        if let Some(&idx) = self.id_to_idx.get(&bid) {
+                            if sc.list_to_joint_slot[idx] == usize::MAX {
+                                sc.list_to_joint_slot[idx] = sc.island_joint_slots.len();
+                                sc.island_joint_slots.push(idx);
+                                let b = &self.list[idx];
+                                joint_bodies.push(crate::joints::SolverBody::from_local_inertia(
+                                    b.id, b.pos, b.rot, b.vel, b.spin, b.inv_mass, b.inv_inertia, b.asleep,
+                                ));
+                            }
                         }
                     }
                 }
             }
-        }
-        for _ in 0..ROUNDS {
-            for t in 0..self.touches.len() {
-                Self::push_touch(&mut self.list, &mut self.touches[t], &ways[t], rubs[t], rebounds[t], hulls[t]);
+
+            // Warm-start eligible non-living contacts once from `ManifoldCache` for substep 0
+            // (applied AFTER substep 0 external forces below so spin damping never damps warm-start impulses).
+            let inv_sub = 1.0 / substeps as f32;
+
+            #[cfg(test)]
+            let mut island_sweeps = 0.0f64;
+
+            for substep in 0..substeps {
+                // 1. Substep external forces (gravity + spin damping).
+                for &m in members {
+                    let b = &mut self.list[m];
+                    if b.asleep || b.ghostly() {
+                        continue;
+                    }
+                    b.vel[1] -= G * h_sub;
+                    b.spin = scale(b.spin, 1.0 - 0.4 * h_sub);
+                }
+
+                // 2. Warm-start contacts: substep 0 from `ManifoldCache`, substeps 1.. from previous substep.
+                if substep == 0 && has_cache {
+                    for &ti in isl_touches.iter() {
+                        let Some(key) = sc.manifold_keys[ti] else { continue };
+                        let t = &self.touches[ti];
+                        let st = &mut sc.sub_touches[ti];
+                        if st.speculative || t.closing <= -40.0 {
+                            continue;
+                        }
+                        if let Some(cached) = self.manifold_cache.warm(key, self.solver_step) {
+                            let s = if isl_has_big_bb && t.closing > -10.0 {
+                                crate::solver::RESTING_WARM_START_SCALE
+                            } else {
+                                crate::solver::DEFAULT_WARM_START_SCALE
+                            };
+                            let jn = (cached.jn * s * inv_sub).max(0.0);
+                            let (ds, _, spins_a, spins_b) = &sc.ways[ti];
+                            let jt_world = add(scale(cached.t1, cached.jt1), scale(cached.t2, cached.jt2));
+                            let max_f = sc.rubs[ti] * jn;
+                            let (mut jt1, mut jt2) = (
+                                dot(jt_world, ds[1]) * s * inv_sub,
+                                dot(jt_world, ds[2]) * s * inv_sub,
+                            );
+                            let long = (jt1 * jt1 + jt2 * jt2).sqrt();
+                            if long > max_f {
+                                (jt1, jt2) = (jt1 * max_f / long, jt2 * max_f / long);
+                            }
+                            st.sub_jn = jn;
+                            st.sub_jt = [jt1, jt2];
+                            let (a, b) = (t.a, t.b);
+                            for (k, by) in [(0usize, jn), (1usize, jt1), (2usize, jt2)] {
+                                if by == 0.0 {
+                                    continue;
+                                }
+                                self.list[a].vel = add(self.list[a].vel, scale(ds[k], by * self.list[a].inv_mass));
+                                self.list[a].spin = add(self.list[a].spin, scale(spins_a[k], by));
+                                if b != NONE {
+                                    self.list[b].vel = sub(self.list[b].vel, scale(ds[k], by * self.list[b].inv_mass));
+                                    self.list[b].spin = sub(self.list[b].spin, scale(spins_b[k], by));
+                                }
+                            }
+                        }
+                    }
+                } else if substep > 0 {
+                    for &ti in isl_touches.iter() {
+                        let t = &self.touches[ti];
+                        let st = &mut sc.sub_touches[ti];
+                        // Only carry substep-to-substep contact warm-starts for true resting contacts
+                        // (`closing > -2.0`, i.e., ~2.4x one-step gravity `G * h = 0.82` cells/s); any faster
+                        // impact absorbed its arrival delta-V on substep 0 and must not re-apply it on substep 1.
+                        let eligible = sc.manifold_keys[ti].is_some()
+                            && !st.speculative
+                            && !st.bounced
+                            && t.closing > -2.0
+                            && st.sep <= 0.05;
+                        if eligible && st.sub_jn > 0.0 {
+                            let s = 0.95f32;
+                            let jn = st.sub_jn * s;
+                            let jt1 = st.sub_jt[0] * s;
+                            let jt2 = st.sub_jt[1] * s;
+                            st.sub_jn = jn;
+                            st.sub_jt = [jt1, jt2];
+                            let (ds, _, spins_a, spins_b) = &sc.ways[ti];
+                            let (a, b) = (t.a, t.b);
+                            for (k, by) in [(0usize, jn), (1usize, jt1), (2usize, jt2)] {
+                                if by == 0.0 {
+                                    continue;
+                                }
+                                self.list[a].vel = add(self.list[a].vel, scale(ds[k], by * self.list[a].inv_mass));
+                                self.list[a].spin = add(self.list[a].spin, scale(spins_a[k], by));
+                                if b != NONE {
+                                    self.list[b].vel = sub(self.list[b].vel, scale(ds[k], by * self.list[b].inv_mass));
+                                    self.list[b].spin = sub(self.list[b].spin, scale(spins_b[k], by));
+                                }
+                            }
+                        } else {
+                            st.sub_jn = 0.0;
+                            st.sub_jt = [0.0, 0.0];
+                        }
+                    }
+                }
+
+                // 3. Prepare & warm-start island joints for this substep.
+                if isl_has_joints && !joint_bodies.is_empty() {
+                    for (slot, &idx) in sc.island_joint_slots.iter().enumerate() {
+                        let b = &self.list[idx];
+                        let sb = &mut joint_bodies[slot];
+                        sb.pos = b.pos;
+                        sb.rot = b.rot;
+                        sb.vel = b.vel;
+                        sb.spin = b.spin;
+                        sb.asleep = b.asleep;
+                        sb.refresh_world_inertia(b.inv_inertia);
+                    }
+                    let ws = if substep == 0 { joint_cfg.warm_start_factor } else { 0.95 };
+                    self.joints.prepare_island_substep(&mut joint_bodies, isl_joints, h_sub, ws, true);
+                    for (slot, &idx) in sc.island_joint_slots.iter().enumerate() {
+                        let sb = &joint_bodies[slot];
+                        if self.list[idx].asleep && !sb.asleep {
+                            joint_woken_ids.push(sb.id);
+                        }
+                        self.list[idx].vel = sb.vel;
+                        self.list[idx].spin = sb.spin;
+                    }
+                }
+
+                // 4. Unified interleaved contact + joint TGS-Soft/XPBD velocity iterations.
+                let last_substep = substep + 1 == substeps;
+                for iter in 0..vel_iters {
+                    let reverse = iter % 2 == 1;
+                    let mut most = 0.0f32;
+                    for &ti in isl_touches.iter() {
+                        let rebound = if sc.sub_touches[ti].bounced { 0.0 } else { sc.rebounds[ti] };
+                        let dv = Self::push_touch_tgs(
+                            &mut self.list,
+                            &self.touches[ti],
+                            &mut sc.sub_touches[ti],
+                            &sc.ways[ti],
+                            sc.rubs[ti],
+                            rebound,
+                            sc.hulls[ti],
+                            h_sub,
+                            last_substep,
+                        );
+                        most = most.max(dv);
+                    }
+                    #[cfg(test)]
+                    {
+                        island_sweeps += 1.0;
+                    }
+                    if isl_has_joints && !joint_bodies.is_empty() {
+                        for (slot, &idx) in sc.island_joint_slots.iter().enumerate() {
+                            joint_bodies[slot].vel = self.list[idx].vel;
+                            joint_bodies[slot].spin = self.list[idx].spin;
+                        }
+                        self.joints.solve_island_velocity_iter(&mut joint_bodies, h_sub, reverse);
+                        for (slot, &idx) in sc.island_joint_slots.iter().enumerate() {
+                            self.list[idx].vel = joint_bodies[slot].vel;
+                            self.list[idx].spin = joint_bodies[slot].spin;
+                        }
+                    } else if substeps > 1 && iter >= 3 && most < SETTLED {
+                        break;
+                    }
+                }
+
+                // Accumulate substep contact impulses into full-step totals and mark restitution fired
+                // ONLY when `push_touch_tgs` was actually eligible to fire restitution (`sep <= 0` or `last_substep`).
+                for &ti in isl_touches.iter() {
+                    let st = &mut sc.sub_touches[ti];
+                    let t = &mut self.touches[ti];
+                    t.pushed += st.sub_jn;
+                    t.rubbed[0] += st.sub_jt[0];
+                    t.rubbed[1] += st.sub_jt[1];
+                    if sc.rebounds[ti] > 0.0 && st.sub_jn > 0.0 && (st.sep <= 0.0 || (last_substep && st.sep <= CONTACT_SLOP)) {
+                        st.bounced = true;
+                    }
+                }
+
+                // 5. Substep position & orientation integration (accumulated in local `accum_dp` so
+                //    `Origin` shifts round against `pos_start` only once per step).
+                //    For single-step islands (`substeps == 1 && !isl_has_joints`), face-grouped easing runs first
+                //    followed by `pos += vel * h` so floating-point rounding matches single-step origin invariance.
+                if substeps > 1 || isl_has_joints {
+                    for &m in members {
+                        let b = &mut self.list[m];
+                        if b.asleep || b.ghostly() {
+                            sc.body_dp[m] = [0.0; 3];
+                            sc.body_dtheta[m] = [0.0; 3];
+                            continue;
+                        }
+                        let dp = scale(b.vel, h_sub);
+                        let dtheta = scale(b.spin, h_sub);
+                        sc.accum_dp[m] = add(sc.accum_dp[m], dp);
+                        b.pos = add(sc.pos_start[m], sc.accum_dp[m]);
+                        b.rot = integrate_rot(b.rot, b.spin, h_sub);
+                        sc.body_dp[m] = dp;
+                        sc.body_dtheta[m] = dtheta;
+                    }
+                    if substeps > 1 {
+                        for &ti in isl_touches.iter() {
+                            let t = &self.touches[ti];
+                            let va = add(sc.body_dp[t.a], cross(sc.body_dtheta[t.a], t.ra));
+                            let vb = if t.b == NONE {
+                                [0.0; 3]
+                            } else {
+                                add(sc.body_dp[t.b], cross(sc.body_dtheta[t.b], t.rb))
+                            };
+                            let st = &mut sc.sub_touches[ti];
+                            st.sep += dot(sub(va, vb), t.n);
+                            st.max_pen = st.max_pen.max(-st.sep);
+                        }
+                    }
+                }
+
+                // 6. Unified XPBD position projection (joints + grounded contacts, zero phantom velocity).
+                for &m in members {
+                    sc.body_dp[m] = [0.0; 3];
+                    sc.grounded[m] = false;
+                }
+                if isl_has_joints && !joint_bodies.is_empty() {
+                    for (slot, &idx) in sc.island_joint_slots.iter().enumerate() {
+                        let b = &self.list[idx];
+                        let sb = &mut joint_bodies[slot];
+                        sb.pos = b.pos;
+                        sb.rot = b.rot;
+                        sb.vel = b.vel;
+                        sb.spin = b.spin;
+                        sb.asleep = b.asleep;
+                        sb.refresh_world_inertia(b.inv_inertia);
+                    }
+                    self.joints.evaluate_island_plastic_yield(&joint_bodies, isl_joints, h_sub, &mut joint_events);
+                    if joint_cfg.position_iters > 0 {
+                        self.joints.solve_island_positions_iter(
+                            &mut joint_bodies,
+                            isl_joints,
+                            h_sub,
+                            &joint_cfg,
+                            substep % 2 == 1,
+                        );
+                    }
+                    for (slot, &idx) in sc.island_joint_slots.iter().enumerate() {
+                        let sb = &joint_bodies[slot];
+                        let dp = sub(sb.pos, self.list[idx].pos);
+                        sc.accum_dp[idx] = add(sc.accum_dp[idx], dp);
+                        sc.body_dp[idx] = add(sc.body_dp[idx], dp);
+                        self.list[idx].pos = add(sc.pos_start[idx], sc.accum_dp[idx]);
+                        self.list[idx].rot = sb.rot;
+                        self.list[idx].vel = sb.vel;
+                        self.list[idx].spin = sb.spin;
+                    }
+                }
+
+                // Mark grounded bodies for bottom-up shock conditioning in high mass-ratio stacks.
+                for &ti in isl_touches.iter() {
+                    let t = &self.touches[ti];
+                    if t.b == NONE && t.n[1] > 0.5 && sc.sub_touches[ti].sep <= 0.1 {
+                        sc.grounded[t.a] = true;
+                    }
+                }
+                let still_body = |b: &Body| b.live.as_ref().is_some_and(|live| live.ghost);
+                if substeps == 1 && !isl_has_joints {
+                    // Single-step islands match exact face-grouped easing (`dot >= 0.8`, deepest touch per face)
+                    // so rolling spheres/debris on sloped corners never double-ease across slightly tilted normals.
+                    let mut k_start = 0usize;
+                    while k_start < isl_touches.len() {
+                        let first = &self.touches[isl_touches[k_start]];
+                        let (a, b) = (first.a, first.b);
+                        let mut faces = [([0.0f32; 3], 0.0f32); FACES];
+                        let mut count = 0usize;
+                        let mut k_end = k_start;
+                        while k_end < isl_touches.len() {
+                            let ti = isl_touches[k_end];
+                            let t = &self.touches[ti];
+                            if t.a != a || t.b != b {
+                                break;
+                            }
+                            k_end += 1;
+                            if sc.hulls[ti] {
+                                continue;
+                            }
+                            let is_live = self.list[a].live.is_some()
+                                || (b != NONE && self.list[b].live.is_some());
+                            let max_ease = if is_live && t.depth > 1.0 { 1.5 } else { 0.3 };
+                            let ease = ((t.depth - CONTACT_SLOP) * 0.2).clamp(0.0, max_ease);
+                            let mut face = faces[..count].iter().position(|f| dot(f.0, t.n) >= 0.8);
+                            if face.is_none() && count == FACES {
+                                face = (0..FACES).max_by(|&x, &y| dot(faces[x].0, t.n).total_cmp(&dot(faces[y].0, t.n)));
+                            }
+                            let fi = face.unwrap_or_else(|| { faces[count].0 = t.n; count += 1; count - 1 });
+                            if ease > faces[fi].1 {
+                                faces[fi] = (t.n, ease);
+                            }
+                        }
+                        for &(n, ease) in &faces[..count] {
+                            if ease <= 0.0 {
+                                continue;
+                            }
+                            if b == NONE {
+                                if !still_body(&self.list[a]) && self.list[a].inv_mass > 0.0 {
+                                    self.list[a].pos = add(self.list[a].pos, scale(n, ease));
+                                }
+                            } else {
+                                let ma = if still_body(&self.list[a]) { 0.0 } else { self.list[a].inv_mass };
+                                let mb = if still_body(&self.list[b]) { 0.0 } else { self.list[b].inv_mass };
+                                if ma + mb <= 0.0 {
+                                    continue;
+                                }
+                                let sa = scale(n, ease * ma / (ma + mb));
+                                let sb = scale(n, ease * mb / (ma + mb));
+                                self.list[a].pos = add(self.list[a].pos, sa);
+                                self.list[b].pos = sub(self.list[b].pos, sb);
+                            }
+                        }
+                        k_start = k_end;
+                    }
+                    for &m in members {
+                        let b = &mut self.list[m];
+                        if b.asleep || b.ghostly() {
+                            continue;
+                        }
+                        b.pos = add(b.pos, scale(b.vel, h));
+                        b.rot = integrate_rot(b.rot, b.spin, h);
+                    }
+                    for &pi in isl_parted {
+                        let (a, b, n, deep) = self.parted[pi];
+                        let ma = if still_body(&self.list[a]) { 0.0 } else { self.list[a].inv_mass };
+                        let mb = if still_body(&self.list[b]) { 0.0 } else { self.list[b].inv_mass };
+                        if ma + mb <= 0.0 {
+                            continue;
+                        }
+                        let ease = hull::ease(deep);
+                        let sa = scale(n, ease * ma / (ma + mb));
+                        let sb = scale(n, ease * mb / (ma + mb));
+                        self.list[a].pos = add(self.list[a].pos, sa);
+                        self.list[b].pos = sub(self.list[b].pos, sb);
+                    }
+                } else {
+                for &ti in isl_touches.iter() {
+                    if sc.hulls[ti] {
+                        continue;
+                    }
+                    let t = &self.touches[ti];
+                    let dp_a = sc.body_dp[t.a];
+                    let dp_b = if t.b == NONE { [0.0; 3] } else { sc.body_dp[t.b] };
+                    let already = dot(sub(dp_a, dp_b), t.n);
+                    let cur_sep = sc.sub_touches[ti].sep + already;
+                    if cur_sep >= -CONTACT_SLOP {
+                        continue;
+                    }
+                    let is_live = self.list[t.a].live.is_some()
+                        || (t.b != NONE && self.list[t.b].live.is_some());
+                    let max_corr = if is_live && -cur_sep > 1.0 {
+                        1.5 * inv_sub
+                    } else {
+                        0.3 * inv_sub
+                    };
+                    let heavy_over_light = t.b != NONE
+                        && max_mass_ratio > 8.0
+                        && ((t.n[1] > 0.5
+                            && sc.grounded[t.b]
+                            && self.list[t.b].inv_mass > self.list[t.a].inv_mass * 4.0)
+                            || (t.n[1] < -0.5
+                                && sc.grounded[t.a]
+                                && self.list[t.a].inv_mass > self.list[t.b].inv_mass * 4.0));
+                    let relax = if heavy_over_light { 0.5 * inv_sub } else { 0.2 * inv_sub };
+                    // Apply soft relaxation at most once per face (by the deepest touch on that normal) so
+                    // coplanar multi-point faces do not compound `1 - (1 - relax)^K` over-easing (#335, #1496).
+                    let pen = if already > 0.0 {
+                        let want = ((-sc.sub_touches[ti].sep - CONTACT_SLOP) * relax).min(max_corr);
+                        (want - already).max(0.0)
+                    } else {
+                        ((-cur_sep - CONTACT_SLOP) * relax).min(max_corr)
+                    };
+                    if pen <= 0.0 {
+                        continue;
+                    }
+                    if t.b == NONE {
+                        if !still_body(&self.list[t.a]) && self.list[t.a].inv_mass > 0.0 {
+                            let shift = scale(t.n, pen);
+                            sc.accum_dp[t.a] = add(sc.accum_dp[t.a], shift);
+                            self.list[t.a].pos = add(sc.pos_start[t.a], sc.accum_dp[t.a]);
+                            sc.body_dp[t.a] = add(sc.body_dp[t.a], shift);
+                        }
+                    } else {
+                        let mut ma = if still_body(&self.list[t.a]) { 0.0 } else { self.list[t.a].inv_mass };
+                        let mut mb = if still_body(&self.list[t.b]) { 0.0 } else { self.list[t.b].inv_mass };
+                        // Shock-propagation positional conditioning for high mass-ratio stacks on static ground:
+                        // prevents a 200x heavier upper body from driving a light grounded base into the floor.
+                        if max_mass_ratio > 8.0 && ma > 0.0 && mb > 0.0 {
+                            if t.n[1] > 0.5 && sc.grounded[t.b] && mb > ma {
+                                mb = ma;
+                            } else if t.n[1] < -0.5 && sc.grounded[t.a] && ma > mb {
+                                ma = mb;
+                            }
+                        }
+                        if ma + mb <= 0.0 {
+                            continue;
+                        }
+                        let inv_sum = 1.0 / (ma + mb);
+                        let sa = scale(t.n, pen * ma * inv_sum);
+                        let sb = scale(t.n, pen * mb * inv_sum);
+                        sc.accum_dp[t.a] = add(sc.accum_dp[t.a], sa);
+                        sc.accum_dp[t.b] = sub(sc.accum_dp[t.b], sb);
+                        self.list[t.a].pos = add(sc.pos_start[t.a], sc.accum_dp[t.a]);
+                        self.list[t.b].pos = add(sc.pos_start[t.b], sc.accum_dp[t.b]);
+                        sc.body_dp[t.a] = add(sc.body_dp[t.a], sa);
+                        sc.body_dp[t.b] = sub(sc.body_dp[t.b], sb);
+                    }
+                }
+                // Hull-hull pair positional separation (`hull::ease`), distributed smoothly across substeps
+                // and folded into `body_dp` before updating `st.sep` so shifts toward walls are seen on the next substep.
+                for &pi in isl_parted {
+                    let (a, b, n, deep) = self.parted[pi];
+                    let ma = if still_body(&self.list[a]) { 0.0 } else { self.list[a].inv_mass };
+                    let mb = if still_body(&self.list[b]) { 0.0 } else { self.list[b].inv_mass };
+                    if ma + mb <= 0.0 {
+                        continue;
+                    }
+                    let ease = hull::ease(deep) * inv_sub;
+                    let sa = scale(n, ease * ma / (ma + mb));
+                    let sb = scale(n, ease * mb / (ma + mb));
+                    sc.accum_dp[a] = add(sc.accum_dp[a], sa);
+                    sc.accum_dp[b] = sub(sc.accum_dp[b], sb);
+                    self.list[a].pos = add(sc.pos_start[a], sc.accum_dp[a]);
+                    self.list[b].pos = add(sc.pos_start[b], sc.accum_dp[b]);
+                    sc.body_dp[a] = add(sc.body_dp[a], sa);
+                    sc.body_dp[b] = sub(sc.body_dp[b], sb);
+                }
+                }
+                if substeps > 1 {
+                    for &ti in isl_touches.iter() {
+                        let t = &self.touches[ti];
+                        let dp_a = sc.body_dp[t.a];
+                        let dp_b = if t.b == NONE { [0.0; 3] } else { sc.body_dp[t.b] };
+                        sc.sub_touches[ti].sep += dot(sub(dp_a, dp_b), t.n);
+                    }
+                }
+
+                // 7. Zero-bias velocity relaxation for TGS-Soft joints (contacts already solve with zero bias
+                //    in velocity space and resolve penetration in the XPBD position pass above).
+                if isl_has_joints && !joint_bodies.is_empty() && joint_cfg.relaxation_iters > 0 {
+                    for (slot, &idx) in sc.island_joint_slots.iter().enumerate() {
+                        let b = &self.list[idx];
+                        let sb = &mut joint_bodies[slot];
+                        sb.pos = b.pos;
+                        sb.rot = b.rot;
+                        sb.vel = b.vel;
+                        sb.spin = b.spin;
+                        sb.refresh_world_inertia(b.inv_inertia);
+                    }
+                    self.joints.prepare_island_relax(&joint_bodies, isl_joints, h_sub);
+                    self.joints.relax_island_velocity_iter(&mut joint_bodies, substep % 2 == 1);
+                    for (slot, &idx) in sc.island_joint_slots.iter().enumerate() {
+                        self.list[idx].vel = joint_bodies[slot].vel;
+                        self.list[idx].spin = joint_bodies[slot].spin;
+                    }
+                }
+
+                // 8. Joint break & stress-creak checks at substep force scale.
+                if isl_has_joints {
+                    self.joints.evaluate_island_breaks(isl_joints, h_sub, &mut joint_events);
+                }
+            }
+            // Clamp impact-step `ManifoldCache` entries on multi-substep islands (`closing <= -15`):
+            // substep 0 absorbs the arrival spike, while the final substep carries the post-impact steady load.
+            if substeps > 1 {
+                let sub_f = substeps as f32;
+                for &ti in isl_touches.iter() {
+                    let st = &mut sc.sub_touches[ti];
+                    if self.touches[ti].closing <= -15.0 {
+                        st.sub_jn *= sub_f;
+                        st.sub_jt[0] *= sub_f;
+                        st.sub_jt[1] *= sub_f;
+                    } else {
+                        st.sub_jn = self.touches[ti].pushed;
+                        st.sub_jt = self.touches[ti].rubbed;
+                    }
+                }
+            } else {
+                for &ti in isl_touches.iter() {
+                    let st = &mut sc.sub_touches[ti];
+                    st.sub_jn = self.touches[ti].pushed;
+                    st.sub_jt = self.touches[ti].rubbed;
+                }
+            }
+
+            #[cfg(test)]
+            {
+                total_island_sweeps += island_sweeps;
+                max_island_sweeps = max_island_sweeps.max(island_sweeps);
+                max_island_pushes = max_island_pushes.max(island_sweeps * isl_touches.len() as f64);
+            }
+
+            // Reset sparse list_to_joint_slot entries touched by this island.
+            for &idx in &sc.island_joint_slots {
+                sc.list_to_joint_slot[idx] = usize::MAX;
             }
         }
-        // Vehicles that met are pushed on until the pushes settle. Eight rounds do not settle a car between two
-        // others: stopped there, what was left over was a turn, a car struck square from behind went on four
-        // degrees off its line, and which way hung on the order its touches were pushed in (#335).
-        //
-        // Pushed on with them is every touch of their pile: of whatever touches one of them, and whatever touches
-        // that, the world's touches on each among them. (Pushed on without those, a crate between a struck car and a
-        // wall was driven on by the car round after round with nothing of the wall's to stop it, and was left going
-        // into the wall as fast as the car.) And no more pushes than `pile_work` in a step, in whole rounds: a
-        // pile too big for one round more is left as the eight rounds left it.
-        if hulls.iter().any(|&h| h) {
-            let (mut piled, mut again) = (std::mem::take(&mut self.piled), std::mem::take(&mut self.again));
-            piled.clear();
-            piled.resize(self.list.len(), false);
-            for (t, _) in self.touches.iter().zip(hulls).filter(|(_, h)| **h) {
-                (piled[t.a], piled[t.b]) = (true, true);
+
+        #[cfg(test)]
+        if total_island_sweeps > 0.0 {
+            SPENT.with(|s| {
+                let mut s = s.borrow_mut();
+                s[7] += total_island_sweeps;
+                s[8] = s[8].max(max_island_sweeps);
+                s[9] += 1.0;
+                s[10] = s[10].max(max_island_pushes);
+            });
+        }
+
+        // Propagate any wakes or breaks produced by joints during the unified island solve.
+        for bid in joint_woken_ids {
+            self.wake_body_id(bid);
+        }
+        if !joint_events.is_empty() {
+            let broken_ids: Vec<u32> = joint_events
+                .iter()
+                .map(|&crate::joints::JointEvent::Broken { id, .. }| id)
+                .collect();
+            self.wake_joint_bodies(&broken_ids);
+        }
+
+        // Drop un-triggered speculative candidates so they never pollute `touched`, `footing`, `holds`,
+        // `STRUCK`, `knock`, or `ManifoldCache`; mark pushed speculative impacts as real contact (`apart = 0`).
+        let mut write_t = 0usize;
+        for read_t in 0..self.touches.len() {
+            let st = sc.sub_touches[read_t];
+            let pushed = self.touches[read_t].pushed;
+            if st.speculative && pushed <= 0.0 {
+                continue;
             }
-            // Asked again while another body is found to be of a pile: what touches a body of one is of it.
-            let mut more = true;
-            while more {
-                more = false;
-                for t in &self.touches {
-                    if t.b != NONE && piled[t.a] != piled[t.b] {
-                        (piled[t.a], piled[t.b], more) = (true, true, true);
+            if st.speculative && pushed > 0.0 {
+                let t = &self.touches[read_t];
+                let loose = t.b != NONE && self.list[t.b].lump && self.list[t.a].live.is_none();
+                if !loose {
+                    self.list[t.a].apart = 0.0;
+                    if t.b != NONE {
+                        self.list[t.b].apart = 0.0;
                     }
                 }
             }
-            again.clear();
-            again.extend((0..self.touches.len() as u32).filter(|&t| piled[self.touches[t as usize].a]));
-            let rounds = PILE_ROUNDS.min(self.pile_work / again.len().max(1));
-            #[cfg(test)]
-            let mut ran = 0.0;
-            for _ in 0..rounds {
-                let mut most = 0.0f32;
-                for &t in &again {
-                    let t = t as usize;
-                    most = most.max(Self::push_touch(&mut self.list, &mut self.touches[t], &ways[t], rubs[t], rebounds[t], hulls[t]));
-                }
-                #[cfg(test)]
-                { ran += 1.0; }
-                if most < SETTLED {
-                    break;
+            if write_t != read_t {
+                self.touches.swap(write_t, read_t);
+                sc.sub_touches.swap(write_t, read_t);
+                sc.ways.swap(write_t, read_t);
+                sc.manifold_keys.swap(write_t, read_t);
+            }
+            write_t += 1;
+        }
+        self.touches.truncate(write_t);
+        sc.sub_touches.truncate(write_t);
+        sc.ways.truncate(write_t);
+        sc.manifold_keys.truncate(write_t);
+
+        // Update footing, support holds, and touch counts from real / pushed touches.
+        for t in &self.touches {
+            let loose = t.b != NONE && self.list[t.b].lump && self.list[t.a].live.is_none();
+            for (who, r) in [(t.a, t.ra), (t.b, t.rb)] {
+                if who != NONE && !loose {
+                    let f = &mut self.list[who].footing;
+                    *f = [f[0].min(r[0]), f[1].max(r[0]), f[2].min(r[2]), f[3].max(r[2])];
                 }
             }
-            #[cfg(test)]
-            SPENT.with(|s| { let mut s = s.borrow_mut(); (s[7], s[8], s[9], s[10]) = (s[7] + ran, s[8].max(ran), s[9] + 1.0, s[10].max(ran * again.len() as f64)); });
-            (self.piled, self.again) = (piled, again);
         }
+        self.holds();
         for b in &mut self.list {
             b.touched = 0;
         }
-        // How many touches each had, kept for what is told of the living (`tell_live`): by then the list has been
-        // shuffled by what broke and what came to rest, and a touch's bodies are no longer where it says.
         for t in &self.touches {
             self.list[t.a].touched += 1;
             if t.b != NONE {
@@ -1451,17 +2427,17 @@ impl Bodies {
             }
         }
         // Persist solved contact impulses into `solver::ManifoldCache` and evict stale contacts.
-        for (t_idx, &key_opt) in manifold_keys.iter().enumerate() {
+        for (t_idx, &key_opt) in sc.manifold_keys.iter().enumerate() {
             if let Some(key) = key_opt {
-                let t = &self.touches[t_idx];
-                if t.pushed > 0.0 {
-                    let (ds, _, _, _) = &ways[t_idx];
+                let st = sc.sub_touches[t_idx];
+                if st.sub_jn > 0.0 {
+                    let (ds, _, _, _) = &sc.ways[t_idx];
                     self.manifold_cache.store(
                         key,
                         crate::solver::CachedImpulse {
-                            jn: t.pushed,
-                            jt1: t.rubbed[0],
-                            jt2: t.rubbed[1],
+                            jn: st.sub_jn,
+                            jt1: st.sub_jt[0],
+                            jt2: st.sub_jt[1],
                             t1: ds[1],
                             t2: ds[2],
                             last_step: self.solver_step,
@@ -1477,93 +2453,59 @@ impl Bodies {
         mark(2);
         #[cfg(test)]
         SPENT.with(|s| s.borrow_mut()[6] += self.touches.len() as f64);
-        // Pair by pair, and for each pair face by face (the touches that push one way, `keep`):
-        //
-        // - What overlaps is eased apart, without that becoming speed: once for a face, by the deepest of its
-        //   touches. Each touch eased for itself, a small box that landed on eight or sixteen of them was lifted that
-        //   many times as far as it was in, and stood in the air over the road (#335).
-        // - The hardest knock each body took, as a change of speed: the push of a face in all, over how many places
-        //   carry it (`Body::carried`): a blow on one corner is hard, and the same blow spread over a face is not.
-        //   (Read touch by touch in each round, as it was, the knock was the first round's, before the rounds after
-        //   shared that push out and took back a bounce that was not kept: more than the blow. And shared among
-        //   however many touches the face had kept, sixteen of them, a block that landed flat never broke.)
+        // Pair by pair, face by face: compute the hardest knock each non-living body took (`Body::carried`).
+        // Positional separation was already resolved smoothly inside the unified TGS-Soft/XPBD substeps above.
         let mut from = 0;
         let of = &mut sc.of;
         of.clear();
         while from < self.touches.len() {
             let (a, b) = (self.touches[from].a, self.touches[from].b);
-            // For each face: its way (that of its deepest touch), how far it is eased, its push in all, and how deep
-            // the deepest of its touches that pushed is.
-            let mut faces = [([0.0f32; 3], 0.0f32, 0.0f32, f32::MIN); FACES];
+            let mut faces = [([0.0f32; 3], 0.0f32, f32::MIN); FACES];
             let mut count = 0;
             let mut to = from;
             of.clear();
             while to < self.touches.len() && self.touches[to].a == a && self.touches[to].b == b {
                 let t = &self.touches[to];
+                let pen = if sc.sub_touches[to].speculative { sc.sub_touches[to].max_pen } else { t.depth };
                 to += 1;
-                let is_live = self.list[a].live.is_some() || (b != NONE && self.list[b].live.is_some());
-                let max_ease = if is_live && t.depth > 1.0 { 1.5 } else { 0.3 };
-                let ease = ((t.depth - 0.05) * 0.2).clamp(0.0, max_ease);
                 let mut face = faces[..count].iter().position(|f| dot(f.0, t.n) >= 0.8);
                 if face.is_none() && count == FACES {
                     face = (0..FACES).max_by(|&x, &y| dot(faces[x].0, t.n).total_cmp(&dot(faces[y].0, t.n)));
                 }
                 let k = face.unwrap_or_else(|| { faces[count].0 = t.n; count += 1; count - 1 });
-                if ease > faces[k].1 {
-                    (faces[k].0, faces[k].1) = (t.n, ease);
-                }
-                faces[k].2 += t.pushed;
+                faces[k].1 += t.pushed;
                 if t.pushed > 0.0 {
-                    faces[k].3 = faces[k].3.max(t.depth);
+                    faces[k].2 = faces[k].2.max(pen);
                 }
                 of.push(k as u8);
             }
-            for (k, &(n, ease, pushed, deepest)) in faces[..count].iter().enumerate() {
-                // Of the face's touches, those that pushed and are in at least half as far as the deepest of them:
-                // where the blow fell. (One that came down on an edge is by the end of the step in a little way
-                // along the faces either side of it too. And one that lay on the road and was struck down on one
-                // corner has the rest of its touches there yet, pushing nothing: counted, they made a blow on a
-                // corner one spread over the whole face, and brick knocked at 52 cells a second was whole.)
-                let struck = self.touches[from..to].iter().zip(of.iter()).filter(|(t, f)| **f == k as u8 && t.pushed > 0.0 && t.depth >= deepest * 0.5);
+            for (k, &(n, pushed, deepest)) in faces[..count].iter().enumerate() {
+                let depth_cut = deepest * 0.5;
+                let struck = self.touches[from..to]
+                    .iter()
+                    .enumerate()
+                    .filter(|&(off_i, t)| {
+                        let pen = if sc.sub_touches[from + off_i].speculative {
+                            sc.sub_touches[from + off_i].max_pen
+                        } else {
+                            t.depth
+                        };
+                        of[off_i] == k as u8
+                            && t.pushed > 0.0
+                            && (deepest <= 0.05 || pen >= depth_cut)
+                    });
                 for (who, second) in [(a, false), (b, true)] {
-                    // Only what does not live breaks by its knock (what lives, by the speed it lost), and nothing
-                    // by less than the weakest stuff takes.
                     if who == NONE || self.list[who].live.is_some() || pushed * self.list[who].inv_mass < FAINT {
                         continue;
                     }
                     let body = &self.list[who];
-                    let carried = body.carried(n, struck.clone().map(|(t, _)| if second { t.rb } else { t.ra }));
+                    let carried = body.carried(n, struck.clone().map(|(_, t)| if second { t.rb } else { t.ra }));
                     self.list[who].knock = self.list[who].knock.max(pushed * self.list[who].inv_mass / carried);
-                }
-                if ease <= 0.0 {
-                    continue;
-                }
-                if b == NONE {
-                    self.list[a].pos = add(self.list[a].pos, scale(n, ease));
-                } else {
-                    // A ghost stays where it is put: the other body is eased out of it all the way.
-                    let still = |b: &Body| b.live.as_ref().is_some_and(|live| live.ghost);
-                    let (ma, mb) = (if still(&self.list[a]) { 0.0 } else { self.list[a].inv_mass }, if still(&self.list[b]) { 0.0 } else { self.list[b].inv_mass });
-                    if ma + mb == 0.0 {
-                        continue;
-                    }
-                    self.list[a].pos = add(self.list[a].pos, scale(n, ease * ma / (ma + mb)));
-                    self.list[b].pos = sub(self.list[b].pos, scale(n, ease * mb / (ma + mb)));
                 }
             }
             from = to;
         }
         self.step_scratch = sc;
-        let still = |b: &Body| b.live.as_ref().is_some_and(|live| live.ghost);
-        for &(a, b, n, deep) in &self.parted {
-            let (ma, mb) = (if still(&self.list[a]) { 0.0 } else { self.list[a].inv_mass }, if still(&self.list[b]) { 0.0 } else { self.list[b].inv_mass });
-            if ma + mb <= 0.0 {
-                continue;
-            }
-            let ease = hull::ease(deep);
-            self.list[a].pos = add(self.list[a].pos, scale(n, ease * ma / (ma + mb)));
-            self.list[b].pos = sub(self.list[b].pos, scale(n, ease * mb / (ma + mb)));
-        }
         // Check parked/sleeping vehicles standing in newly energized floodwater so they stall on contact (#601).
         if elec_active {
             for b in &mut self.list {
@@ -1744,120 +2686,64 @@ impl Bodies {
         }
         #[cfg(test)]
         mark(4);
-        // Solve 6-DOF joints, contraption sensors/thrusters, and breakable XPBD cables (`joints.rs`, #166, #601).
-        let joint_cfg = crate::joints::SolverConfig::default();
-        let mut joint_bodies = std::mem::take(&mut self.joint_bodies_buf);
-        joint_bodies.clear();
-        let has_joints_work = self.joints.active_count() > 0
-            || !self.joints.thrusters().is_empty()
-            || !self.joints.sensors().is_empty()
-            || !self.joints.cables().is_empty();
-        if has_joints_work {
-            self.invalidate_joint_world_anchors();
-            let mut ref_ids: Vec<u32> = Vec::new();
-            for j in self.joints.joints() {
-                if j.broken {
-                    continue;
-                }
-                if j.body_a != 0 && !ref_ids.contains(&j.body_a) {
-                    ref_ids.push(j.body_a);
-                }
-                if j.body_b != 0 && !ref_ids.contains(&j.body_b) {
-                    ref_ids.push(j.body_b);
-                }
-            }
-            for t in self.joints.thrusters() {
-                if t.active && t.body_id != 0 && !ref_ids.contains(&t.body_id) {
-                    ref_ids.push(t.body_id);
-                }
-            }
-            for s in self.joints.sensors() {
-                if s.body_id != 0 && !ref_ids.contains(&s.body_id) {
-                    ref_ids.push(s.body_id);
-                }
-            }
+        // Step breakable XPBD cables and sync energized live wire tips (#601).
+        if has_cables {
+            joint_bodies.clear();
+            let mut cable_slots: Vec<usize> = Vec::new();
+            self.index();
             for c in self.joints.cables() {
                 for n in &c.nodes {
-                    if n.attached_body != 0 && !ref_ids.contains(&n.attached_body) {
-                        ref_ids.push(n.attached_body);
-                    }
-                }
-            }
-            for &bid in &ref_ids {
-                if let Some(b) = self.list.iter().find(|b| b.id == bid) {
-                    joint_bodies.push(crate::joints::SolverBody::from_local_inertia(
-                        b.id,
-                        b.pos,
-                        b.rot,
-                        b.vel,
-                        b.spin,
-                        b.inv_mass,
-                        b.inv_inertia,
-                        b.asleep,
-                    ));
-                }
-            }
-            if !self.joints.sensors().is_empty() && !joint_bodies.is_empty() {
-                let ground = &mut self.ground;
-                let _ = self.joints.evaluate_sensors(&joint_bodies, |ray_o, ray_d, max_r| {
-                    let steps = (max_r * 2.0).ceil().clamp(1.0, 256.0) as i32;
-                    for k in 1..=steps {
-                        let s = (k as f32 * 0.5).min(max_r);
-                        let c = origin.cell(add(ray_o, scale(ray_d, s)));
-                        if ground.solid(c[0], c[1], c[2]) {
-                            return Some(s);
+                    if n.attached_body != 0 {
+                        if let Some(&idx) = self.id_to_idx.get(&n.attached_body) {
+                            if !cable_slots.contains(&idx) {
+                                cable_slots.push(idx);
+                                let b = &self.list[idx];
+                                joint_bodies.push(crate::joints::SolverBody::from_local_inertia(
+                                    b.id, b.pos, b.rot, b.vel, b.spin, b.inv_mass, b.inv_inertia, b.asleep,
+                                ));
+                            }
                         }
                     }
-                    None
-                });
-            }
-            if !self.joints.thrusters().is_empty() && !joint_bodies.is_empty() {
-                self.joints.step_thrusters(&mut joint_bodies, h);
-            }
-            let mut events: Vec<crate::joints::JointEvent> = Vec::new();
-            if !joint_bodies.is_empty() && self.joints.active_count() > 0 {
-                events = self.joints.solve_velocities(&mut joint_bodies, h, &joint_cfg);
-            }
-            if !self.joints.cables().is_empty() {
-                // Allow speeding vehicles & falling debris to snag and tension overhead cables.
-                for b in &self.list {
-                    if b.asleep || b.ghostly() || b.live.as_ref().is_some_and(|l| l.figure) {
-                        continue;
-                    }
-                    if dot(b.vel, b.vel) < 4.0 {
-                        continue;
-                    }
-                    for chain in self.joints.cables_mut() {
-                        chain.collide_sphere(b.pos, b.radius, b.vel);
-                    }
                 }
-                let snapped_cables = self.joints.step_cables(&mut joint_bodies, [0.0, -G, 0.0], h, 4);
-                let spark_kind = crate::kinds::kind(crate::kinds::LAMP, crate::kinds::WHITE) as u32;
-                for ev in snapped_cables {
-                    let wpos = origin.told(ev.pos);
-                    if self.cable_snaps.len() < 64 {
-                        self.cable_snaps.push(crate::joints::CableSnapEvent {
-                            pos: wpos,
-                            ..ev
-                        });
-                    }
-                    if ev.energized {
-                        self.record(DUST, &[wpos[0].to_bits(), wpos[1].to_bits(), wpos[2].to_bits(), spark_kind, 6]);
-                        if let Some(chain) = self.joints.cables().iter().find(|c| c.id == ev.chain_id) {
-                            let voltage = chain.voltage.max(600.0);
-                            for seg in &chain.segments {
-                                if !seg.snapped {
-                                    continue;
-                                }
-                                for tip_idx in [seg.a, seg.b] {
-                                    if let Some(node) = chain.nodes.get(tip_idx) {
-                                        if node.inv_mass > 0.0
-                                            && !self.cable_live_wires.iter().any(|&(cid, nidx, _)| cid == ev.chain_id && nidx == tip_idx)
-                                        {
-                                            let wid = self.water.add_live_wire(origin.told(node.pos), voltage, 4.5);
-                                            if wid != 0 {
-                                                self.cable_live_wires.push((ev.chain_id, tip_idx, wid));
-                                            }
+            }
+            // Allow speeding vehicles & falling debris to snag and tension overhead cables.
+            for b in &self.list {
+                if b.asleep || b.ghostly() || b.live.as_ref().is_some_and(|l| l.figure) {
+                    continue;
+                }
+                if dot(b.vel, b.vel) < 4.0 {
+                    continue;
+                }
+                for chain in self.joints.cables_mut() {
+                    chain.collide_sphere(b.pos, b.radius, b.vel);
+                }
+            }
+            let snapped_cables = self.joints.step_cables(&mut joint_bodies, [0.0, -G, 0.0], h, 4);
+            let spark_kind = crate::kinds::kind(crate::kinds::LAMP, crate::kinds::WHITE) as u32;
+            for ev in snapped_cables {
+                let wpos = origin.told(ev.pos);
+                if self.cable_snaps.len() < 64 {
+                    self.cable_snaps.push(crate::joints::CableSnapEvent {
+                        pos: wpos,
+                        ..ev
+                    });
+                }
+                if ev.energized {
+                    self.record(DUST, &[wpos[0].to_bits(), wpos[1].to_bits(), wpos[2].to_bits(), spark_kind, 6]);
+                    if let Some(chain) = self.joints.cables().iter().find(|c| c.id == ev.chain_id) {
+                        let voltage = chain.voltage.max(600.0);
+                        for seg in &chain.segments {
+                            if !seg.snapped {
+                                continue;
+                            }
+                            for tip_idx in [seg.a, seg.b] {
+                                if let Some(node) = chain.nodes.get(tip_idx) {
+                                    if node.inv_mass > 0.0
+                                        && !self.cable_live_wires.iter().any(|&(cid, nidx, _)| cid == ev.chain_id && nidx == tip_idx)
+                                    {
+                                        let wid = self.water.add_live_wire(origin.told(node.pos), voltage, 4.5);
+                                        if wid != 0 {
+                                            self.cable_live_wires.push((ev.chain_id, tip_idx, wid));
                                         }
                                     }
                                 }
@@ -1865,47 +2751,36 @@ impl Bodies {
                         }
                     }
                 }
-                // Keep snapped live wire tips synced with swinging XPBD cable endpoints.
-                let mut keep_wires: Vec<(u32, usize, u32)> = Vec::with_capacity(self.cable_live_wires.len());
-                for &(cid, nidx, wid) in &self.cable_live_wires {
-                    if let Some(chain) = self.joints.cables().iter().find(|c| c.id == cid) {
-                        if let Some(node) = chain.nodes.get(nidx) {
-                            self.water.update_live_wire(wid, origin.told(node.pos), true);
-                            keep_wires.push((cid, nidx, wid));
-                        } else {
-                            self.water.remove_live_wire(wid);
-                        }
+            }
+            // Keep snapped live wire tips synced with swinging XPBD cable endpoints.
+            let mut keep_wires: Vec<(u32, usize, u32)> = Vec::with_capacity(self.cable_live_wires.len());
+            for &(cid, nidx, wid) in &self.cable_live_wires {
+                if let Some(chain) = self.joints.cables().iter().find(|c| c.id == cid) {
+                    if let Some(node) = chain.nodes.get(nidx) {
+                        self.water.update_live_wire(wid, origin.told(node.pos), true);
+                        keep_wires.push((cid, nidx, wid));
                     } else {
                         self.water.remove_live_wire(wid);
                     }
+                } else {
+                    self.water.remove_live_wire(wid);
                 }
-                self.cable_live_wires = keep_wires;
             }
-            if !joint_bodies.is_empty() {
-                let mut woken_ids: Vec<u32> = Vec::new();
-                for sb in &joint_bodies {
-                    if let Some(b) = self.list.iter_mut().find(|b| b.id == sb.id) {
-                        let woke = b.asleep && !sb.asleep;
-                        b.vel = sb.vel;
-                        b.spin = sb.spin;
-                        if woke {
-                            woken_ids.push(b.id);
-                        }
-                    }
+            self.cable_live_wires = keep_wires;
+            let mut cable_woken = Vec::new();
+            for (slot, &idx) in cable_slots.iter().enumerate() {
+                let sb = &joint_bodies[slot];
+                if self.list[idx].asleep && !sb.asleep {
+                    cable_woken.push(sb.id);
                 }
-                for bid in woken_ids {
-                    self.wake_body_id(bid);
-                }
-                if !events.is_empty() {
-                    let broken_ids: Vec<u32> = events
-                        .iter()
-                        .map(|&crate::joints::JointEvent::Broken { id, .. }| id)
-                        .collect();
-                    self.wake_joint_bodies(&broken_ids);
-                }
+                self.list[idx].vel = sb.vel;
+                self.list[idx].spin = sb.spin;
+            }
+            for bid in cable_woken {
+                self.wake_body_id(bid);
             }
         }
-        // On they go; what has lain still long enough is cells again.
+        // Finalize struck ghosts and tally stillness timers for awake bodies (integration ran per substep above).
         let mut i = 0;
         while i < self.list.len() {
             let b = &mut self.list[i];
@@ -1913,8 +2788,6 @@ impl Bodies {
                 i += 1;
                 continue;
             }
-            // A ghost that was struck does not go anywhere: what the blow would have done to it is told, for whoever
-            // moves the body it stands for, and it waits where it was put.
             if b.live.as_ref().is_some_and(|live| live.ghost) {
                 let (id, took) = (b.id, b.vel);
                 b.lie_as_a_ghost();
@@ -1924,72 +2797,39 @@ impl Bodies {
                 i += 1;
                 continue;
             }
-            b.pos = add(b.pos, scale(b.vel, h));
-            let w = b.spin;
-            let q = b.rot;
-            let dq = [
-                0.5 * h * (w[0] * q[3] + w[1] * q[2] - w[2] * q[1]),
-                0.5 * h * (w[1] * q[3] + w[2] * q[0] - w[0] * q[2]),
-                0.5 * h * (w[2] * q[3] + w[0] * q[1] - w[1] * q[0]),
-                0.5 * h * (-w[0] * q[0] - w[1] * q[1] - w[2] * q[2]),
-            ];
-            let q = [q[0] + dq[0], q[1] + dq[1], q[2] + dq[2], q[3] + dq[3]];
-            let l = (q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]).sqrt();
-            b.rot = if l > 1e-8 && l.is_finite() {
-                let inv = 1.0 / l;
-                [q[0] * inv, q[1] * inv, q[2] * inv, q[3] * inv]
-            } else {
-                [0.0, 0.0, 0.0, 1.0]
-            };
-            // What it has counted towards being at rest; `settle` decides what becomes of it (sleep.rs).
             b.tally(h);
             i += 1;
         }
-        // Post-integration XPBD position projection & zero-bias velocity relaxation for active joints.
-        if !joint_bodies.is_empty() && self.joints.active_count() > 0 {
-            for sb in &mut joint_bodies {
-                if let Some(b) = self.list.iter().find(|b| b.id == sb.id) {
-                    sb.pos = b.pos;
-                    sb.rot = b.rot;
-                    sb.vel = b.vel;
-                    sb.spin = b.spin;
-                    sb.asleep = b.asleep;
-                    sb.refresh_world_inertia(b.inv_inertia);
-                }
-            }
-            // A plastic weld that gave this step holds where it bent before positions are projected.
-            let mut yielded = Vec::new();
-            self.joints.evaluate_plastic_yield(&joint_bodies, h, &mut yielded);
-            if !yielded.is_empty() {
-                let ids: Vec<u32> = yielded.iter().map(|&crate::joints::JointEvent::Broken { id, .. }| id).collect();
-                self.wake_joint_bodies(&ids);
-            }
-            self.joints.solve_positions(&mut joint_bodies, h, &joint_cfg);
-            for sb in &joint_bodies {
-                if let Some(b) = self.list.iter_mut().find(|b| b.id == sb.id) {
-                    b.pos = sb.pos;
-                    b.rot = sb.rot;
-                    b.vel = sb.vel;
-                    b.spin = sb.spin;
-                }
-            }
-        }
         self.joint_bodies_buf = joint_bodies;
+        // Refresh awake bodies' BVH proxies BEFORE `settle()` marks any of them asleep so newly sleeping
+        // bodies keep exact final-pose bounds while already-sleeping bodies stay at zero broadphase cost (#1496).
+        self.update_awake_broadphase(h);
         self.settle(rest_budget);
-        self.broadphase_stale = true;
         self.stepping = false;
         #[cfg(test)]
         mark(5);
     }
 
-    /// One touch's turn in a round: it stops what is closing along its way, up to the speed it is to leave the two
-    /// parting at (`rebound`), and rubs against what slides across it, no more than the push allows. Both are kept
-    /// as what has been pushed in all, and it is that which is held within its bounds. Returns the most it changed
-    /// the speed the two meet at, cells a second.
-    pub(super) fn push_touch(list: &mut [Body], t: &mut Touch, way: &Way, rub: f32, rebound: f32, hull: bool) -> f32 {
+    /// One touch's turn inside a substep of the unified TGS-Soft/XPBD solver (#1496):
+    /// - Speculative (`sep > 0`): hard non-penetration bound `vn >= -sep / h_sub` (zero ghost push-back),
+    ///   gliding smoothly to the surface before firing restitution on contact (or on the final substep if arriving).
+    /// - Active (`sep <= 0`): exact zero-bias non-penetration velocity constraint (`vn >= rebound`) paired with
+    ///   isotropic Coulomb circle friction clamped to `rub * next_jn`; penetration is resolved without phantom
+    ///   bounce in the substep XPBD position projection pass.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn push_touch_tgs(
+        list: &mut [Body],
+        t: &Touch,
+        st: &mut SubTouch,
+        way: &Way,
+        rub: f32,
+        rebound: f32,
+        hull: bool,
+        h_sub: f32,
+        last_substep: bool,
+    ) -> f32 {
         let (a, b) = (t.a, t.b);
         let (ds, weights, spins_a, spins_b) = way;
-        // A push of `by` along the touch's way `k`: on the first body, and back on the second.
         let push = |list: &mut [Body], k: usize, by: f32| {
             list[a].vel = add(list[a].vel, scale(ds[k], by * list[a].inv_mass));
             list[a].spin = add(list[a].spin, scale(spins_a[k], by));
@@ -2002,36 +2842,94 @@ impl Bodies {
             let va = list[a].speed_at(t.ra);
             if b == NONE { va } else { sub(va, list[b].speed_at(t.rb)) }
         };
-        let closing = dot(rel(list), t.n);
-        let was = t.pushed;
-        let now = if weights[0] > 0.0 { (was - (closing - rebound) / weights[0]).max(0.0) } else { was };
-        t.pushed = now;
-        push(list, 0, now - was);
-        if hull {
-            for (who, by) in [(a, now - was), (b, was - now)] {
-                let given = scale(t.n, by * list[who].inv_mass);
-                let live = list[who].live.as_mut().unwrap();
-                live.given = add(live.given, given);
+        let vn = dot(rel(list), t.n);
+        let was = st.sub_jn;
+        let now = if weights[0] > 0.0 {
+            let is_spec = st.sep > 0.0 && (st.speculative || st.sep > 0.01);
+            let target = if is_spec {
+                let spec_target = -st.sep / h_sub;
+                // Only fire restitution on a speculative contact once within `CONTACT_SLOP` (5 mm) of the surface;
+                // at larger gaps strictly glide to the surface (`spec_target`) so bodies never bounce in mid-air.
+                if rebound > 0.0 && last_substep && st.sep <= CONTACT_SLOP && t.closing < spec_target {
+                    rebound.max(spec_target)
+                } else {
+                    spec_target
+                }
+            } else {
+                rebound
+            };
+            let raw = was - (vn - target) / weights[0];
+            if raw.is_finite() { raw.max(0.0) } else { was }
+        } else {
+            was
+        };
+        st.sub_jn = now;
+        let djn = now - was;
+        if djn != 0.0 {
+            push(list, 0, djn);
+            if hull {
+                for (who, by) in [(a, djn), (b, -djn)] {
+                    let given = scale(t.n, by * list[who].inv_mass);
+                    let live = list[who].live.as_mut().unwrap();
+                    live.given = add(live.given, given);
+                }
             }
         }
-        // Rubbing, across the touch: the two ways together are held to what the push allows, a circle. Each way
-        // held to it by itself is a square, and what slid cornerwise across it was held half as hard again (#335).
+        // Coulomb circle friction bounded by `rub * now` (isotropic, rigid-bodies Rule 9).
         let sliding = rel(list);
         let most = rub * now;
-        let rubbed = t.rubbed;
+        let rubbed = st.sub_jt;
         let mut next = [
             if weights[1] > 0.0 { rubbed[0] - dot(sliding, ds[1]) / weights[1] } else { rubbed[0] },
             if weights[2] > 0.0 { rubbed[1] - dot(sliding, ds[2]) / weights[2] } else { rubbed[1] },
         ];
+        if !next[0].is_finite() || !next[1].is_finite() {
+            next = rubbed;
+        }
         let long = (next[0] * next[0] + next[1] * next[1]).sqrt();
         if long > most {
             let k = if long > 0.0 { most / long } else { 0.0 };
             next = [next[0] * k, next[1] * k];
         }
-        t.rubbed = next;
-        push(list, 1, next[0] - rubbed[0]);
-        push(list, 2, next[1] - rubbed[1]);
-        ((now - was).abs() * weights[0]).max((next[0] - rubbed[0]).abs() * weights[1]).max((next[1] - rubbed[1]).abs() * weights[2])
+        st.sub_jt = next;
+        let djt0 = next[0] - rubbed[0];
+        let djt1 = next[1] - rubbed[1];
+        if djt0 != 0.0 {
+            push(list, 1, djt0);
+        }
+        if djt1 != 0.0 {
+            push(list, 2, djt1);
+        }
+        (djn.abs() * weights[0])
+            .max(djt0.abs() * weights[1])
+            .max(djt1.abs() * weights[2])
+    }
+
+    /// Legacy hard-impulse wrapper over [`Self::push_touch_tgs`] retained for zero-weight guard unit tests.
+    #[cfg(test)]
+    pub(super) fn push_touch(list: &mut [Body], t: &mut Touch, way: &Way, rub: f32, rebound: f32, hull: bool) -> f32 {
+        let mut st = SubTouch {
+            sep: 0.0,
+            sub_jn: t.pushed,
+            sub_jt: t.rubbed,
+            max_pen: t.depth.max(0.0),
+            speculative: false,
+            bounced: false,
+        };
+        let dv = Self::push_touch_tgs(
+            list,
+            t,
+            &mut st,
+            way,
+            rub,
+            rebound,
+            hull,
+            STEP,
+            true,
+        );
+        t.pushed = st.sub_jn;
+        t.rubbed = st.sub_jt;
+        dv
     }
 
     /// A body that has come to rest is cells of the world again, as it lies. One lying nearly square to the world is

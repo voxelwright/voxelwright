@@ -393,8 +393,8 @@ impl Bodies {
         if self.list.is_empty() || !self.list.iter().any(|b| b.asleep || b.island_id != 0) {
             return;
         }
-        if self.broadphase_stale || self.broadphase.len() != self.list.len() {
-            self.rebuild_broadphase();
+        if self.broadphase_stale || self.broadphase.bvh.len() != self.list.len() {
+            self.sync_broadphase_incremental(STEP);
         }
         let mut hits = std::mem::take(&mut self.query_buf);
         self.broadphase.query_aabb(Aabb::new(lo, hi), &mut hits);
@@ -437,8 +437,8 @@ impl Bodies {
         if self.list.is_empty() || !self.list.iter().any(|b| b.asleep && !b.ghostly()) {
             return;
         }
-        if self.broadphase_stale || self.broadphase.len() != self.list.len() {
-            self.rebuild_broadphase();
+        if self.broadphase_stale || self.broadphase.bvh.len() != self.list.len() {
+            self.sync_broadphase_incremental(STEP);
         }
         let mut hits = std::mem::take(&mut self.query_buf);
         for d in boxes {
@@ -613,8 +613,25 @@ impl Bodies {
     /// keeps the rest of the list in its order.
     pub(super) fn take_out(&mut self, idx: usize, in_order: bool) -> Body {
         self.lets_go(idx);
-        self.broadphase_stale = true;
-        if in_order { self.list.remove(idx) } else { self.list.swap_remove(idx) }
+        let mut removed = if in_order { self.list.remove(idx) } else { self.list.swap_remove(idx) };
+        if removed.bvh_proxy != crate::broadphase::NO_PROXY {
+            self.broadphase.bvh.destroy_proxy(removed.bvh_proxy);
+            removed.bvh_proxy = crate::broadphase::NO_PROXY;
+            if in_order {
+                for (k, b) in self.list.iter().enumerate().skip(idx) {
+                    if b.bvh_proxy != crate::broadphase::NO_PROXY {
+                        self.broadphase.bvh.update_user_index(b.bvh_proxy, k);
+                    }
+                }
+            } else if let Some(swapped) = self.list.get(idx) {
+                if swapped.bvh_proxy != crate::broadphase::NO_PROXY {
+                    self.broadphase.bvh.update_user_index(swapped.bvh_proxy, idx);
+                }
+            }
+        } else {
+            self.broadphase_stale = true;
+        }
+        removed
     }
 
     /// Selects the next loose debris body to retire to dust when freeing a body slot (#477):
@@ -759,8 +776,24 @@ impl Bodies {
                 }
             }
         }
-        self.broadphase_stale = true;
-        let body = if in_order { self.list.remove(idx) } else { self.list.swap_remove(idx) };
+        let mut body = if in_order { self.list.remove(idx) } else { self.list.swap_remove(idx) };
+        if body.bvh_proxy != crate::broadphase::NO_PROXY {
+            self.broadphase.bvh.destroy_proxy(body.bvh_proxy);
+            body.bvh_proxy = crate::broadphase::NO_PROXY;
+            if in_order {
+                for (k, b) in self.list.iter().enumerate().skip(idx) {
+                    if b.bvh_proxy != crate::broadphase::NO_PROXY {
+                        self.broadphase.bvh.update_user_index(b.bvh_proxy, k);
+                    }
+                }
+            } else if let Some(swapped) = self.list.get(idx) {
+                if swapped.bvh_proxy != crate::broadphase::NO_PROXY {
+                    self.broadphase.bvh.update_user_index(swapped.bvh_proxy, idx);
+                }
+            }
+        } else {
+            self.broadphase_stale = true;
+        }
         let mut head = 1usize;
         while head < queue.len() {
             let woken_id = queue[head];
@@ -855,8 +888,8 @@ impl Bodies {
         let any_sleeper = self.list.iter().any(|b| b.asleep && !b.ghostly());
         let any_ragdoll = self.ragdolls.iter().any(|r| r.asleep);
         if any_sleeper || any_ragdoll {
-            if any_sleeper && (self.broadphase_stale || self.broadphase.len() != self.list.len()) {
-                self.rebuild_broadphase();
+            if any_sleeper && (self.broadphase_stale || self.broadphase.bvh.len() != self.list.len()) {
+                self.sync_broadphase_incremental(STEP);
             }
             let mut hits = std::mem::take(&mut self.query_buf);
             let mut wake = std::mem::take(&mut self.sleep_scratch.ghost_wake);
@@ -989,6 +1022,32 @@ impl Bodies {
                 (b.hold.ground, b.hold.aloft) = (b.hold.ground || live.on > 0, live.holds_itself_up());
             }
         }
+        // What rests on top of a body is not something that body leans against: a stepped edge contact under
+        // a crate/person standing on loose rubble must not freeze the rubble into permanent sleep (#1496).
+        for i in 0..self.list.len() {
+            if self.list[i].asleep {
+                continue;
+            }
+            let my_id = self.list[i].id;
+            let mut beside = self.list[i].hold.beside;
+            let mut changed = false;
+            for slot in &mut beside {
+                if *slot == 0 {
+                    continue;
+                }
+                let other_on_me = self
+                    .id_to_idx
+                    .get(slot)
+                    .is_some_and(|&oi| self.list[oi].hold.on.contains(&my_id));
+                if other_on_me {
+                    *slot = 0;
+                    changed = true;
+                }
+            }
+            if changed {
+                self.list[i].hold.beside = beside;
+            }
+        }
     }
 
     /// The joints that hold: the two bodies of each (0 is the world), whether it is pulling (a winch running,
@@ -1069,7 +1128,7 @@ impl Bodies {
         }
     }
 
-    fn index(&mut self) {
+    pub(super) fn index(&mut self) {
         self.id_to_idx.clear();
         for (i, b) in self.list.iter().enumerate() {
             self.id_to_idx.insert(b.id, i);
@@ -1290,8 +1349,8 @@ impl Bodies {
     }
 
     fn look_under(&mut self, most: usize) {
-        if self.broadphase_stale || self.broadphase.len() != self.list.len() {
-            self.rebuild_broadphase();
+        if self.broadphase_stale || self.broadphase.bvh.len() != self.list.len() {
+            self.sync_broadphase_incremental(STEP);
         }
         if self.joints.active_count() > 0 {
             self.index();

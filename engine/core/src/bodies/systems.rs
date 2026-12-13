@@ -22,7 +22,7 @@ impl Bodies {
         self.support_jobs.push(job);
     }
 
-    pub(super) fn wake_joint_bodies(&mut self, joint_ids: &[u32]) {
+    pub(crate) fn wake_joint_bodies(&mut self, joint_ids: &[u32]) {
         if joint_ids.is_empty() {
             return;
         }

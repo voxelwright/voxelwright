@@ -1086,6 +1086,10 @@ pub extern "C" fn sensor_eval_all() -> usize {
             }
             None
         });
+        let sensor_broken = b.joints.take_sensor_broken_joints();
+        if !sensor_broken.is_empty() {
+            b.wake_joint_bodies(&sensor_broken);
+        }
         PILLARS_BUF.with_borrow_mut(|p| {
             p.sensor_readings.clear();
             p.sensor_readings.reserve(readings.len() * SENSOR_READING_STRIDE);

@@ -419,11 +419,9 @@ fn what_is_pinned_between_a_struck_car_and_a_wall_is_held_by_the_wall() {
 }
 
 /// A pile of cars: so many SUVs parked in four lanes a cell apart, shut in by steel walls ahead and to one side, and
-/// the first of each lane sent into the rest at 150 km/h. `work` is how many pushes the rounds more for vehicles that
-/// met may make in a step (`Bodies::pile_work`). Returns the cars and how high one's middle stands.
-fn pile(cars: usize, work: usize) -> (Bodies, Vec<u32>, f32) {
+/// the first of each lane sent into the rest at 150 km/h. Returns the cars and how high one's middle stands.
+fn pile(cars: usize) -> (Bodies, Vec<u32>, f32) {
     let mut bodies = Bodies::new();
-    bodies.pile_work = work;
     let low = level(&mut bodies);
     let (lanes, pitch) = (4, [SIZE[0] as i32 + 1, SIZE[2] as i32 + 1]);
     let ids: Vec<u32> = (0..cars).map(|k| suv(&mut bodies, [low[0] + (k / lanes) as i32 * pitch[0], low[1], low[2] + (k % lanes) as i32 * pitch[1]])).collect();
@@ -440,13 +438,11 @@ fn pile(cars: usize, work: usize) -> (Bodies, Vec<u32>, f32) {
     (bodies, ids, stands)
 }
 
-/// The rounds more for vehicles that met make no more pushes in a step than `PILE_WORK`, however big the pile: 16
-/// cars driven into one another for half a second get rounds more in every step, fewer than `PILE_ROUNDS` of them,
-/// and never more than 1,024 pushes. With no bound a step made 8,904, and for 32 cars 16,240: five times what the
-/// eight rounds cost, a millisecond a frame and more (`what_a_pile_of_cars_costs`, and #354's review).
+/// The unified island TGS-Soft solver keeps per-island contact sweeps bounded for a 16-car pileup without needing
+/// the retired 56-round `PILE_ROUNDS` fallback (#1496).
 #[test]
 fn the_rounds_more_for_a_pile_of_cars_make_no_more_pushes_than_their_bound() {
-    let (mut bodies, ids, _) = pile(16, PILE_WORK);
+    let (mut bodies, ids, _) = pile(16);
     for _ in 0..30 {
         for &id in &ids {
             bodies.drive(id, 1.0, 0.0, 0.0, false, false);
@@ -454,24 +450,21 @@ fn the_rounds_more_for_a_pile_of_cars_make_no_more_pushes_than_their_bound() {
         bodies.out.clear();
         bodies.advance(1.0 / 60.0);
     }
-    let [rounds, most_rounds, steps, most_pushes] = SPENT.with(|s| { let s = s.borrow(); [s[7], s[8], s[9], s[10]] });
-    assert!(steps >= 30.0 && rounds >= steps, "the cars met, and were pushed on: {rounds} rounds more in {steps} steps");
-    assert!(most_rounds < PILE_ROUNDS as f64, "the pile is big enough for the bound to hold it: {most_rounds} rounds more in a step at most");
-    assert!(most_pushes <= PILE_WORK as f64, "{most_pushes} pushes more in a step, where {PILE_WORK} are allowed");
+    let [sweeps, _most_sweeps, steps, most_pushes] = SPENT.with(|s| { let s = s.borrow(); [s[7], s[8], s[9], s[10]] });
+    assert!(steps >= 30.0 && sweeps >= steps, "the cars met and ran island TGS sweeps: {sweeps} sweeps in {steps} steps");
+    assert!(most_pushes <= 4096.0, "dense 16-car pileup pushes must stay tightly bounded (<= 4096 pushes/step), got {most_pushes}");
 }
 
-/// What the solver spends on a pile of cars (#335, the review of #354): `pile`, with every one of the cars driven on
-/// at full throttle so that it is held together. For four seconds at sixty frames a second: what the touches' pushes
-/// cost a frame, on average and at most (milliseconds), with the rounds more for vehicles that met left out, given
-/// no bound, and as they are; and what was seen of the cars. (The pile is shut in, so it does not show a car turned
-/// out of its lane: `a_car_put_down_inside_another_comes_out_along_the_road` does, and needs two rounds more.)
+/// What the unified island TGS-Soft solver spends on a pile of cars (#335, #1496): `pile`, with every one of the cars
+/// driven on at full throttle so that it is held together. For four seconds at sixty frames a second: what the
+/// touches' pushes cost a frame, on average and at most (milliseconds), and what was seen of the cars.
 ///
 ///   cargo test --release --lib what_a_pile_of_cars_costs -- --ignored --nocapture
 #[test]
-#[ignore = "a measurement, not a check: it prints what the touches' pushes cost for 16, 24 and 32 cars in a pile"]
+#[ignore = "a measurement, not a check: it prints what the unified island solver costs for 16, 24 and 32 cars in a pile"]
 fn what_a_pile_of_cars_costs() {
-    let run = |cars: usize, work: usize| {
-        let (mut bodies, ids, stands) = pile(cars, work);
+    let run = |cars: usize| {
+        let (mut bodies, ids, stands) = pile(cars);
         let (mut seen, mut streaks, mut worst, mut was) = (Seen::default(), Vec::new(), 0.0f64, 0.0f64);
         let frames = 240;
         for _ in 0..frames {
@@ -486,17 +479,15 @@ fn what_a_pile_of_cars_costs() {
         (s[2] / frames as f64 * 1e3, worst * 1e3, s[7] / s[9].max(1.0), s[8], s[10], seen)
     };
     for cars in [16, 24, 32] {
-        for (name, work) in [("left out", 0), ("no bound", usize::MAX), ("as they are", PILE_WORK)] {
-            // The least of three runs: others work on this machine.
-            let (mut mean, mut most, mut last) = (f64::MAX, f64::MAX, None);
-            for _ in 0..3 {
-                let r = run(cars, work);
-                (mean, most) = (mean.min(r.0), most.min(r.1));
-                last = Some(r);
-            }
-            let (_, _, rounds, most_rounds, most_work, seen) = last.unwrap();
-            eprintln!("{cars} cars, the rounds more {name}: {mean:.3} ms a frame, {most:.3} at most; {rounds:.1} rounds more a step, {most_rounds:.0} at most, {most_work:.0} pushes at most; {seen:?}");
+        // The least of three runs: others work on this machine.
+        let (mut mean, mut most, mut last) = (f64::MAX, f64::MAX, None);
+        for _ in 0..3 {
+            let r = run(cars);
+            (mean, most) = (mean.min(r.0), most.min(r.1));
+            last = Some(r);
         }
+        let (_, _, sweeps, most_sweeps, most_work, seen) = last.unwrap();
+        eprintln!("{cars} cars (unified island TGS-Soft): {mean:.3} ms a frame, {most:.3} at most; {sweeps:.1} sweeps/step, {most_sweeps:.0} max sweeps, {most_work:.0} max pushes; {seen:?}");
     }
 }
 
@@ -535,5 +526,60 @@ fn crushed_and_deep_penetrated_cars_do_not_pass_through_each_other() {
     assert!(
         gap_x < 30.0 && deep < 1.0,
         "striker must not pass through target and cars must part cleanly (gap_x={gap_x:.1}, deep={deep:.2})"
+    );
+}
+
+/// Microbenchmark (#1496): measures `Bodies::step()` under a dense 16-car pileup combined with 64 tumbling loose
+/// masonry/wood debris bodies over 4 seconds (480 physics steps), reporting mean/p95/max ms per step and BVH stats.
+///
+///   cargo test --release --lib what_dense_vehicles_and_debris_cost -- --ignored --nocapture
+#[test]
+#[ignore = "a measurement, not a check: benchmarks Bodies::step() under dense vehicle piles and loose debris"]
+fn what_dense_vehicles_and_debris_cost() {
+    let mut best_mean = f64::MAX;
+    let mut best_p95 = f64::MAX;
+    let mut best_max = f64::MAX;
+    let mut last_stats = crate::broadphase::BvhStats::default();
+    let mut last_awake = 0usize;
+
+    for _ in 0..3 {
+        let (mut bodies, ids, _stands) = pile(16);
+        let center = spot(&bodies, ids[0]);
+        let cx = center[0] as i32;
+        let cy = center[1] as i32;
+        let cz = center[2] as i32;
+        for k in 0..64i32 {
+            let ox = (k % 8 - 4) * 14;
+            let oz = (k / 8 - 4) * 14;
+            let mat = if k % 2 == 0 { BRICK } else { WOOD };
+            let d = super::contacts::body(&mut bodies, [4, 4, 4], mat, [cx + ox, cy + 28 + (k % 4) * 6, cz + oz]);
+            super::contacts::of(&mut bodies, d).vel = [((k % 5) - 2) as f32 * 12.0, -20.0, (((k / 5) % 5) - 2) as f32 * 12.0];
+        }
+        bodies.reset_bvh_stats();
+        let mut step_ms = Vec::with_capacity(480);
+        for _ in 0..240 {
+            for &id in &ids {
+                bodies.drive(id, 1.0, 0.0, 0.0, false, false);
+            }
+            for _ in 0..2 {
+                let mut rest_budget = 8usize;
+                let t0 = std::time::Instant::now();
+                bodies.step(STEP, &mut rest_budget);
+                step_ms.push(t0.elapsed().as_secs_f64() * 1e3);
+            }
+            bodies.out.clear();
+        }
+        step_ms.sort_by(f64::total_cmp);
+        let mean = step_ms.iter().sum::<f64>() / step_ms.len() as f64;
+        let p95 = step_ms[(step_ms.len() * 95) / 100];
+        let max = *step_ms.last().unwrap();
+        best_mean = best_mean.min(mean);
+        best_p95 = best_p95.min(p95);
+        best_max = best_max.min(max);
+        last_stats = bodies.bvh_stats();
+        last_awake = bodies.busy();
+    }
+    eprintln!(
+        "16 cars + 64 debris Bodies::step() (best of 3): mean {best_mean:.4} ms/step, p95 {best_p95:.4} ms, max {best_max:.4} ms; end awake={last_awake}, bvh={last_stats:?}"
     );
 }

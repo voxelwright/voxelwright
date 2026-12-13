@@ -231,3 +231,155 @@ pub(super) fn ride_slope_contact(p: V, cell: [i32; 3], r: V, origin: Origin, gro
     let deep = (dy * n[1]).clamp(0.05, 8.0);
     Some((n, deep))
 }
+
+/// Sweeps a body collision point `p` (in `Origin`-relative cells, starting inside open `start_cell`)
+/// along predicted substep displacement `disp` using 3D Amanatides-Woo DDA (#1496).
+///
+/// Returns `Some((normal, sep, toi))` for the first stopping solid cell crossed in `t in (0, 1]`,
+/// where `normal` is the outward face normal (smooth `wall_face` for angled walls hit by vehicles),
+/// `sep >= 0.0` is the perpendicular distance from `p` to the struck face plane, and `toi` is the
+/// fractional time of impact in `(0.0, 1.0]`. Leaves (`gives_way`) and ploughable rubble are skipped.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn sweep_world_point(
+    p: V,
+    start_cell: [i32; 3],
+    disp: V,
+    r: V,
+    rides: bool,
+    felled: bool,
+    ploughs_rubble: bool,
+    origin: Origin,
+    ground: &mut Ground,
+) -> Option<(V, f32, f32)> {
+    let end_p = add(p, disp);
+    let end_cell = [
+        end_p[0].floor() as i32,
+        end_p[1].floor() as i32,
+        end_p[2].floor() as i32,
+    ];
+    if end_cell == start_cell {
+        return None;
+    }
+    let mut cell = start_cell;
+    let mut step = [0i32; 3];
+    let mut t_max = [f32::INFINITY; 3];
+    let mut t_delta = [f32::INFINITY; 3];
+    for a in 0..3 {
+        if disp[a] > 1e-6 {
+            let inv = 1.0 / disp[a];
+            step[a] = 1;
+            t_max[a] = ((start_cell[a] as f32 + 1.0) - p[a]) * inv;
+            t_delta[a] = inv;
+        } else if disp[a] < -1e-6 {
+            let inv = 1.0 / disp[a];
+            step[a] = -1;
+            t_max[a] = (start_cell[a] as f32 - p[a]) * inv;
+            t_delta[a] = -inv;
+        }
+    }
+    let max_steps = ((end_cell[0] - start_cell[0]).abs()
+        + (end_cell[1] - start_cell[1]).abs()
+        + (end_cell[2] - start_cell[2]).abs()
+        + 2)
+    .clamp(1, 32);
+    for _ in 0..max_steps {
+        let a = if t_max[0] <= t_max[1] && t_max[0] <= t_max[2] {
+            0
+        } else if t_max[1] <= t_max[2] {
+            1
+        } else {
+            2
+        };
+        let t_hit = t_max[a];
+        if !t_hit.is_finite() || t_hit > 1.0 {
+            return None;
+        }
+        cell[a] += step[a];
+        t_max[a] += t_delta[a];
+        let at = origin.out(cell);
+        if !ground.solid(at[0], at[1], at[2]) {
+            continue;
+        }
+        if ground.yields(at[0], at[1], at[2]) > 0.0 {
+            continue;
+        }
+        if ploughs_rubble && rubble(ground.kind(at[0], at[1], at[2])) {
+            continue;
+        }
+        // Only emit a swept speculative contact when the trajectory risks tunneling through a thin obstacle
+        // (1-cell wall, fence, glass pane, or thin floor — open air on the far side of the struck cell AND
+        // at `end_cell`) or on very high-speed impacts (`>= 2.5 cells/step` = `300+ cells/s` = `108+ km/h`
+        // at 120 Hz) where discrete entry would bury multiple cells deep.
+        // Moderate-speed arrivals into solid hillsides/roads/stair treads use discrete contacts for exact
+        // masonry break thresholds and origin invariance.
+        let mut behind = at;
+        behind[a] += step[a];
+        let thin_wall = !ground.stops(behind[0], behind[1], behind[2]);
+        let end_at = origin.out(end_cell);
+        let tunnels_through = thin_wall && !ground.stops(end_at[0], end_at[1], end_at[2]);
+        let fast_impact = dot(disp, disp) >= 2.5 * 2.5;
+        if !tunnels_through && !fast_impact {
+            return None;
+        }
+        // Only emit a swept speculative contact along an axis where displacement exceeds half a cell;
+        // grazing crossings with tiny normal displacement are left to discrete contact detection.
+        if disp[a].abs() < 0.5 {
+            return None;
+        }
+        // A 1-cell-high ground curb/stair riser (`at - y` solid, `at + y` open air) is handled by discrete
+        // contacts / `ride_slope_contact` rather than swept thin-wall CCD; continue the DDA so a tall wall
+        // behind the curb in the same step is still caught.
+        if a != 1 && !ground.stops(at[0], at[1] + 1, at[2]) && (rides || ground.stops(at[0], at[1] - 1, at[2])) {
+            continue;
+        }
+        // Rolling vehicles ride on wheel suspension and traverse steep SF hills (-32% grade = ~-0.9 cells/step
+        // vertical motion at 60 km/h); only sweep downward into the floor when plunging vertically.
+        if rides && a == 1 && disp[1] > -1.5 {
+            return None;
+        }
+        let mut n = [0.0f32; 3];
+        n[a] = -(step[a] as f32);
+        let mut sep = if step[a] > 0 {
+            (cell[a] as f32 - p[a]).max(0.0)
+        } else {
+            (p[a] - (cell[a] as f32 + 1.0)).max(0.0)
+        };
+        // Sloped ramps/hills for rolling vehicles & felled posts: match `ride_slope_contact` so steep ramps
+        // (e.g. 52° ramps at 130 km/h) receive the true continuous slope normal instead of a vertical wall normal.
+        if rides || felled {
+            let hit_p = add(p, scale(disp, t_hit.max(0.0)));
+            if let Some((sn, _)) = ride_slope_contact(hit_p, cell, r, origin, ground) {
+                let closing_s = -dot(disp, sn);
+                if closing_s <= 1e-4 {
+                    return None;
+                }
+                return Some((sn, (t_hit.max(0.0) * closing_s).max(0.0), t_hit.clamp(0.0, 1.0)));
+            }
+        }
+        // Smooth angled walls (e.g. tunnel walkways / kerbs drawn off-grid) for rolling vehicles (#704, #1496):
+        // match `ride_wall_contact` by checking both `at[1]` and `at[1] + 1` so grazing a staircase riser never
+        // produces a head-on axis-aligned stop.
+        if rides && a != 1 && ground.stops(at[0], at[1] - 1, at[2]) {
+            let mut smooth = None;
+            for up in 0..2 {
+                if let Some(wn) = wall_face(ground, [at[0], at[1] + up, at[2]]) {
+                    smooth = Some(wn);
+                    break;
+                }
+            }
+            if let Some(wn) = smooth {
+                let reach = dot(r, r).sqrt();
+                let closing_w = -dot(disp, wn);
+                if dot(wn, n) < RISER_COS {
+                    if closing_w <= 1e-4 || (reach > 0.0 && dot(wn, r) > reach * 0.35) {
+                        return None;
+                    }
+                    n = wn;
+                    sep = (t_hit.max(0.0) * closing_w).max(0.0);
+                }
+            }
+        }
+        return Some((n, sep, t_hit.clamp(0.0, 1.0)));
+    }
+    None
+}

@@ -992,6 +992,7 @@ fn finalize_carve(
                     asleep: false,
                     persist_sleep: false,
                     island_id: 0,
+                    bvh_proxy: crate::broadphase::NO_PROXY,
                     touched: 0,
                     hold: Default::default(),
                     ballast: old_ballast.clone(),

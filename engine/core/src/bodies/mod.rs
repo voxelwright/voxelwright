@@ -605,6 +605,8 @@ pub struct Body {
     pub persist_sleep: bool,
     /// Non-zero id of the sleeping simulation island this body belongs to (`0` while awake or unassigned).
     island_id: u32,
+    /// Stable leaf proxy handle in `Bodies::broadphase.bvh` (`crate::broadphase::NO_PROXY` when unlinked).
+    pub(crate) bvh_proxy: u32,
     /// How many touches it had in the last step it took.
     pub(crate) touched: u32,
     /// What holds it up (sleep.rs).
@@ -676,7 +678,7 @@ impl Body {
     pub fn new(id: u32, cells: Vec<Kind>, size: [usize; 3], low: [i32; 3]) -> Body {
         let mut b = Body {
             id, size, cells, count: 0, inv_mass: 0.0, com: [0.0; 3], inv_inertia: [[0.0; 3]; 3], pos: [0.0; 3], rot: [0.0, 0.0, 0.0, 1.0],
-            vel: [0.0; 3], spin: [0.0; 3], points: Vec::new(), turned: Vec::new(), radius: 0.0, still: 0.0, age: 0.0, apart: 1.0, footing: [0.0; 4], knock: 0.0, broken: 0, wear: 0.0, stuff: 0, lump: false, thrown: false, passing: false, born: low, orig_born: low, orig_size: size, skin_parent: 0, live: None, asleep: false, persist_sleep: false, island_id: 0, touched: 0, hold: sleep::Hold::default(), ballast: None, felled: None,
+            vel: [0.0; 3], spin: [0.0; 3], points: Vec::new(), turned: Vec::new(), radius: 0.0, still: 0.0, age: 0.0, apart: 1.0, footing: [0.0; 4], knock: 0.0, broken: 0, wear: 0.0, stuff: 0, lump: false, thrown: false, passing: false, born: low, orig_born: low, orig_size: size, skin_parent: 0, live: None, asleep: false, persist_sleep: false, island_id: 0, bvh_proxy: crate::broadphase::NO_PROXY, touched: 0, hold: sleep::Hold::default(), ballast: None, felled: None,
         };
         let (sx, sy, sz) = (size[0], size[1], size[2]);
         let layer = sx * sz;
@@ -1027,18 +1029,11 @@ const NONE: usize = usize::MAX;
 /// For a touch: its three ways (the way it pushes and two across it), how hard each is to push along, and the spin a
 /// push of one along each gives its two bodies.
 type Way = ([V; 3], [f32; 3], [V; 3], [V; 3]);
-/// How many times over the touches of a step are pushed; how many times more those of vehicles that met are, at
-/// most; and the change of speed in a round (cells a second) under which they have settled.
-const ROUNDS: usize = 8;
-const PILE_ROUNDS: usize = 56;
-const SETTLED: f32 = 0.05;
-/// How many pushes of a touch the rounds more for vehicles that met may make in a step, all told. Three cars in a
-/// row have 17 touches, and all 56 rounds; 32 driven into one another have 290, and three rounds or four. Without
-/// it those 32 cost five times what the eight rounds do, a millisecond a frame and more (pileup.rs
-/// `what_a_pile_of_cars_costs`); with it, two fifths more. A car struck between two others needs two rounds more to
-/// stay in its lane (with one it ends 95 cells out of it): a pile of more than 512 touches, some 56 cars or fewer
-/// with rubble among them, no longer gets those.
-const PILE_WORK: usize = 1024;
+/// Velocity change threshold (cells/s) below which an island's TGS-Soft contact pass has converged.
+const SETTLED: f32 = 1e-3;
+/// Penetration deadband (cells = 5 mm) matching the discrete easing slop so stacked bodies keep a clean
+/// vertical overlap without flipping `way_out` onto side walls.
+const CONTACT_SLOP: f32 = 0.05;
 
 /// Over how many places the push on a whole face is carried, and that along a whole edge, for the knock it gives
 /// (`Body::carried`). Set by how fast masonry has to land to break (`breaks_at` times this, over the speed it lands
@@ -1104,43 +1099,88 @@ fn keep(found: &mut Vec<(V, V, V, f32)>, a: usize, b: usize, frame: Q, out: &mut
     let most = OF_A_FACE[(count > 2) as usize];
     let axes = [turn(frame, [1.0, 0.0, 0.0]), turn(frame, [0.0, 1.0, 0.0]), turn(frame, [0.0, 0.0, 1.0])];
     for (k, &(n, sum, many)) in faces[..count].iter().enumerate() {
-        let mine = |i: usize| of[i] == k as u8;
-        if many <= most {
-            (0..found.len()).filter(|&i| mine(i)).for_each(|i| push(&found[i]));
-            continue;
-        }
-        let mid = scale(sum, 1.0 / many as f32);
-        // Two ways across the face: the body's own axis that lies most across it, and the one square to both.
-        let flat = |v: V| sub(v, scale(n, dot(v, n)));
-        let t1 = axes.iter().map(|&v| flat(v)).max_by(|x, y| dot(*x, *x).total_cmp(&dot(*y, *y))).unwrap();
-        let t1 = unit(t1);
-        let t2 = cross(n, t1);
-        let mut picked = [usize::MAX; 9];
-        let mut picks = 0;
-        let mut pick = |i: usize| { if !picked[..picks].contains(&i) && picks < most { picked[picks] = i; picks += 1; } };
-        // The deepest: it is what the pair is eased apart by. (Two vehicles' touches are all as deep, hull.rs.)
-        let (mut deep, mut off) = (usize::MAX, f32::MAX);
-        for i in (0..found.len()).filter(|&i| mine(i)) {
-            let r = sub(found[i].0, mid);
-            let aside = dot(r, r);
-            if deep == usize::MAX || found[i].3 > found[deep].3 + 1e-4 || (found[i].3 > found[deep].3 - 1e-4 && aside < off) {
-                (deep, off) = (i, aside);
-            }
-        }
-        pick(deep);
-        for (u, v) in [(1.0, 1.0), (-1.0, 1.0), (1.0, -1.0), (-1.0, -1.0), (1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)] {
-            let (w, side) = (add(scale(t1, u), scale(t2, v)), sub(scale(t2, u), scale(t1, v)));
-            let (mut best, mut far, mut off) = (usize::MAX, f32::MIN, f32::MAX);
+        let any_real = (0..found.len()).any(|i| of[i] == k as u8 && found[i].3 >= 0.0);
+        let mine = |i: usize| of[i] == k as u8 && (!any_real || found[i].3 >= 0.0);
+        let real_many = if any_real { (0..found.len()).filter(|&i| mine(i)).count() } else { many };
+        let mut kept_real = [usize::MAX; 9];
+        let mut kept_real_n = 0usize;
+        if real_many <= most {
             for i in (0..found.len()).filter(|&i| mine(i)) {
-                let r = sub(found[i].0, mid);
-                let (along, aside) = (dot(r, w), dot(r, side).abs());
-                if along > far + 0.01 || (along > far - 0.01 && aside < off) {
-                    (best, far, off) = (i, far.max(along), aside);
+                push(&found[i]);
+                if any_real && kept_real_n < kept_real.len() {
+                    kept_real[kept_real_n] = i;
+                    kept_real_n += 1;
                 }
             }
-            pick(best);
+        } else {
+            let mid = if any_real && real_many != many {
+                let s = (0..found.len()).filter(|&i| mine(i)).fold([0.0f32; 3], |acc, i| add(acc, found[i].0));
+                scale(s, 1.0 / real_many as f32)
+            } else {
+                scale(sum, 1.0 / many as f32)
+            };
+            // Two ways across the face: the body's own axis that lies most across it, and the one square to both.
+            let flat = |v: V| sub(v, scale(n, dot(v, n)));
+            let t1 = axes.iter().map(|&v| flat(v)).max_by(|x, y| dot(*x, *x).total_cmp(&dot(*y, *y))).unwrap();
+            let t1 = unit(t1);
+            let t2 = cross(n, t1);
+            let mut picked = [usize::MAX; 9];
+            let mut picks = 0;
+            let mut pick = |i: usize| { if !picked[..picks].contains(&i) && picks < most { picked[picks] = i; picks += 1; } };
+            // The deepest: it is what the pair is eased apart by. (Two vehicles' touches are all as deep, hull.rs.)
+            let (mut deep, mut off) = (usize::MAX, f32::MAX);
+            for i in (0..found.len()).filter(|&i| mine(i)) {
+                let r = sub(found[i].0, mid);
+                let aside = dot(r, r);
+                if deep == usize::MAX || found[i].3 > found[deep].3 + 1e-4 || (found[i].3 > found[deep].3 - 1e-4 && aside < off) {
+                    (deep, off) = (i, aside);
+                }
+            }
+            pick(deep);
+            for (u, v) in [(1.0, 1.0), (-1.0, 1.0), (1.0, -1.0), (-1.0, -1.0), (1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)] {
+                let (w, side) = (add(scale(t1, u), scale(t2, v)), sub(scale(t2, u), scale(t1, v)));
+                let (mut best, mut far, mut off) = (usize::MAX, f32::MIN, f32::MAX);
+                for i in (0..found.len()).filter(|&i| mine(i)) {
+                    let r = sub(found[i].0, mid);
+                    let (along, aside) = (dot(r, w), dot(r, side).abs());
+                    if along > far + 0.01 || (along > far - 0.01 && aside < off) {
+                        (best, far, off) = (i, far.max(along), aside);
+                    }
+                }
+                pick(best);
+            }
+            for &i in &picked[..picks] {
+                push(&found[i]);
+                if any_real && kept_real_n < kept_real.len() {
+                    kept_real[kept_real_n] = i;
+                    kept_real_n += 1;
+                }
+            }
         }
-        picked[..picks].iter().for_each(|&i| push(&found[i]));
+        // When a face mixes real touches (e.g. rear wheels on a flat floor) with speculative swept touches
+        // at the far end of the body (e.g. a diving nose), retain the most-imminent far-end speculative
+        // touch (> 2 cells from every kept real contact) without ever displacing real corner support.
+        if any_real && real_many < many {
+            let mut best_spec = usize::MAX;
+            let mut best_depth = f32::NEG_INFINITY;
+            for i in 0..found.len() {
+                if of[i] != k as u8 || found[i].3 >= 0.0 {
+                    continue;
+                }
+                let p = found[i].0;
+                let far_from_real = kept_real[..kept_real_n].iter().all(|&j| {
+                    let d = sub(p, found[j].0);
+                    dot(d, d) > 4.0
+                });
+                if far_from_real && found[i].3 > best_depth {
+                    best_depth = found[i].3;
+                    best_spec = i;
+                }
+            }
+            if best_spec != usize::MAX {
+                push(&found[best_spec]);
+            }
+        }
     }
     found.clear();
 }
@@ -1682,18 +1722,13 @@ pub struct Bodies {
     struck: Vec<Struck>,
     /// The id of the living thing last made, 0 if the last asked for could not be.
     pub spawned: u32,
-    /// Spatial broadphase (`SpatialHash` + flat `DynamicBvh`) over active and sleeping bodies (#166).
+    /// Spatial broadphase (incremental `DynamicBvh` + legacy `SpatialHash`) over active and sleeping bodies (#166, #1496).
     broadphase: Broadphase,
     broadphase_stale: bool,
+    broadphase_origin: Origin,
     pairs: Vec<(usize, usize)>,
     query_buf: Vec<usize>,
-    /// For the rounds more that vehicles that met are pushed for (`step`): which bodies are of their piles, and
-    /// which touches are pushed again. Kept from step to step, so that a step makes neither anew.
-    piled: Vec<bool>,
-    again: Vec<u32>,
-    /// How many pushes of a touch those rounds may make in a step, all told (`PILE_WORK`).
-    pile_work: usize,
-    /// Union-Find simulation island solver and persistent contact-graph memory for island sleeping.
+    /// Union-Find simulation island solver and persistent contact-graph memory for island solving & sleeping.
     islands: IslandSolver,
     recent_contacts: Map<(u32, u32), u8>,
     id_to_idx: Map<u32, usize>,
@@ -1793,8 +1828,25 @@ pub struct Bodies {
     test_shift: Option<(i32, i32)>,
 }
 
+/// Per-touch transient state tracked across substeps inside one `Bodies::step` (#1496).
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct SubTouch {
+    /// Current signed separation (`> 0` speculative gap, `< 0` penetration); updated each substep.
+    pub(super) sep: f32,
+    /// Current substep's accumulated normal impulse (clamped `>= 0`).
+    pub(super) sub_jn: f32,
+    /// Current substep's accumulated tangent impulses.
+    pub(super) sub_jt: [f32; 2],
+    /// Maximum penetration depth reached during this step (`>= 0`, for face knock distribution).
+    pub(super) max_pen: f32,
+    /// Whether this touch was initially speculative (`depth < 0.0`) at detection time.
+    pub(super) speculative: bool,
+    /// Whether restitution has already fired on this touch during this step.
+    pub(super) bounced: bool,
+}
+
 /// Reusable per-substep scratch buffers owned by `Bodies` so 120 Hz `step()` and 240 Hz `step_ragdolls()`
-/// avoid heap allocations on active substeps (#1489).
+/// avoid heap allocations on active substeps (#1489, #1496).
 #[derive(Default)]
 pub(super) struct StepScratch {
     pub(super) found: Vec<(V, V, V, f32)>,
@@ -1814,6 +1866,35 @@ pub(super) struct StepScratch {
     pub(super) ragdoll_group: Vec<usize>,
     pub(super) ragdoll_tops: Vec<usize>,
     pub(super) ragdoll_unready: Vec<bool>,
+    /// Reusable active-body swept query buffer for incremental `DynamicBvh::query_active_pairs` (#1496).
+    pub(super) active_queries: Vec<(usize, Aabb)>,
+    /// Reusable O(1) pair deduplication set and cascade query buffer for wake passes (#1496).
+    pub(super) seen_pairs: crate::hash::FastSet<(usize, usize)>,
+    pub(super) extra_pairs: Vec<(usize, usize)>,
+    /// Per-touch substep state parallel to `Bodies::touches`.
+    pub(super) sub_touches: Vec<SubTouch>,
+    /// Per-body solver island slot (`usize::MAX` if sleeping/unassigned).
+    pub(super) island_of: Vec<usize>,
+    /// Per-island member body indices (reused across steps).
+    pub(super) island_members: Vec<Vec<usize>>,
+    /// Per-island touch indices into `Bodies::touches`.
+    pub(super) island_touches: Vec<Vec<usize>>,
+    /// Per-island joint indices into `Bodies::joints.joints()`.
+    pub(super) island_joints: Vec<Vec<usize>>,
+    /// Per-island hull-hull separation indices into `Bodies::parted`.
+    pub(super) island_parted: Vec<Vec<usize>>,
+    /// Per-body substep position & angular deltas for O(1) separation updates and position projection.
+    pub(super) body_dp: Vec<V>,
+    pub(super) body_dtheta: Vec<V>,
+    /// Per-body origin-invariant accumulated position delta across substeps (added once to `pos_start` per step).
+    pub(super) pos_start: Vec<V>,
+    pub(super) accum_dp: Vec<V>,
+    /// Per-body groundedness mask for bottom-up shock-propagation position projection in high mass-ratio stacks.
+    pub(super) grounded: Vec<bool>,
+    /// Direct slot -> `Bodies::list` index mapping for an island's `SolverBody` slice (eliminates O(N) finds).
+    pub(super) island_joint_slots: Vec<usize>,
+    /// Per-body list-index -> slot index in `joint_bodies_buf` (`usize::MAX` if not present).
+    pub(super) list_to_joint_slot: Vec<usize>,
 }
 
 struct DisplayLocal {
@@ -1909,9 +1990,10 @@ struct TallFar {
 impl Bodies {
     pub fn new() -> Self {
         let fixed = cfg!(test) && std::env::var_os("ORIGIN_HELD").is_some();
+        let origin = if fixed { Origin::default() } else { probe_shift(Origin::default()) };
         Bodies {
             ground: Ground::new(),
-            origin: if fixed { Origin::default() } else { probe_shift(Origin::default()) },
+            origin,
             stepping: false,
             fixed,
             list: Vec::new(),
@@ -1947,11 +2029,9 @@ impl Bodies {
             spawned: 0,
             broadphase: Broadphase::new(),
             broadphase_stale: true,
+            broadphase_origin: origin,
             pairs: Vec::new(),
             query_buf: Vec::new(),
-            piled: Vec::new(),
-            again: Vec::new(),
-            pile_work: PILE_WORK,
             islands: IslandSolver::new(),
             recent_contacts: Map::default(),
             id_to_idx: Map::default(),
@@ -2145,29 +2225,109 @@ impl Bodies {
         fire + contacts + ragdolls + ballistics
     }
 
-    /// Rebuilds both the spatial hash and flat BVH over all bodies in `self.list`.
+    /// Returns incremental `DynamicBvh` performance counters (`proxy_moves`, `leaf_reinsertions`, `active_queries`).
+    #[inline]
+    pub fn bvh_stats(&self) -> crate::broadphase::BvhStats {
+        self.broadphase.bvh.stats()
+    }
+
+    /// Resets incremental `DynamicBvh` performance counters (used in benchmarks and zero-cost sleeping tests).
+    #[inline]
+    pub fn reset_bvh_stats(&mut self) {
+        self.broadphase.bvh.reset_stats();
+    }
+
+    /// Rebuilds the incremental `DynamicBvh` cleanly from all bodies in `self.list`.
     pub fn rebuild_broadphase(&mut self) {
         self.broadphase.clear();
-        for (i, b) in self.list.iter().enumerate() {
-            self.broadphase.insert(i, b.aabb());
+        for (i, b) in self.list.iter_mut().enumerate() {
+            b.bvh_proxy = self.broadphase.bvh.create_proxy(i, b.id, b.aabb(), [0.0; 3]);
         }
-        self.broadphase.rebuild();
+        self.broadphase_origin = self.origin;
         self.broadphase_stale = false;
     }
 
-    /// Fast O(N) spatial-hash-only rebuild used inside 120 Hz physics substeps.
-    fn rebuild_broadphase_hash(&mut self) {
-        self.broadphase.clear_hash_only();
-        for (i, b) in self.list.iter().enumerate() {
-            self.broadphase.insert_hash_only(i, b.aabb());
+    /// Incrementally synchronizes `self.broadphase.bvh` with `self.list` (#1496).
+    ///
+    /// On steady-state 120 Hz substeps (`!broadphase_stale && bvh.len() == list.len()`), only awake
+    /// bodies are touched — sleeping bodies perform zero AABB computations and zero BVH updates.
+    pub(super) fn sync_broadphase_incremental(&mut self, h: f32) {
+        if self.broadphase_origin != self.origin {
+            let dx = (self.origin.x as f64 - self.broadphase_origin.x as f64) as f32;
+            let dz = (self.origin.z as f64 - self.broadphase_origin.z as f64) as f32;
+            self.broadphase.bvh.shift_xz(-dx, -dz);
+            self.broadphase_origin = self.origin;
         }
-        self.broadphase.rebuild_hash();
+        if self.broadphase.bvh.len() > self.list.len() {
+            self.rebuild_broadphase();
+            return;
+        }
+        if self.broadphase_stale || self.broadphase.bvh.len() != self.list.len() {
+            // Verify existing proxy handles still match body IDs (guards direct Vec mutations in tests).
+            let valid = self.list.iter().all(|b| {
+                b.bvh_proxy == crate::broadphase::NO_PROXY
+                    || self.broadphase.bvh.leaf_body_id(b.bvh_proxy) == Some(b.id)
+            });
+            if !valid {
+                self.rebuild_broadphase();
+                return;
+            }
+            for (i, b) in self.list.iter_mut().enumerate() {
+                if b.bvh_proxy == crate::broadphase::NO_PROXY {
+                    let disp = if b.asleep { [0.0; 3] } else { scale(b.vel, h) };
+                    b.bvh_proxy = self.broadphase.bvh.create_proxy(i, b.id, b.aabb(), disp);
+                } else {
+                    self.broadphase.bvh.update_user_index(b.bvh_proxy, i);
+                    let aabb = b.aabb();
+                    if !b.asleep || self.broadphase.bvh.leaf_tight_aabb(b.bvh_proxy) != Some(aabb) {
+                        let disp = if b.asleep { [0.0; 3] } else { scale(b.vel, h) };
+                        self.broadphase.bvh.move_proxy(b.bvh_proxy, aabb, disp);
+                    }
+                }
+            }
+            self.broadphase_stale = false;
+            return;
+        }
+        // Fast steady-state path: update ONLY awake bodies; sleeping bodies have 0 cost.
+        for (i, b) in self.list.iter_mut().enumerate() {
+            if b.asleep {
+                continue;
+            }
+            let disp = scale(b.vel, h);
+            if b.bvh_proxy == crate::broadphase::NO_PROXY {
+                b.bvh_proxy = self.broadphase.bvh.create_proxy(i, b.id, b.aabb(), disp);
+            } else {
+                self.broadphase.bvh.move_proxy(b.bvh_proxy, b.aabb(), disp);
+            }
+        }
+    }
+
+    /// Updates BVH proxies for only the currently awake bodies (called after substep integration).
+    pub(super) fn update_awake_broadphase(&mut self, h: f32) {
+        if self.broadphase_stale || self.broadphase.bvh.len() != self.list.len() {
+            self.sync_broadphase_incremental(h);
+            return;
+        }
+        for (i, b) in self.list.iter_mut().enumerate() {
+            if b.asleep {
+                continue;
+            }
+            let disp = scale(b.vel, h);
+            if b.bvh_proxy == crate::broadphase::NO_PROXY {
+                b.bvh_proxy = self.broadphase.bvh.create_proxy(i, b.id, b.aabb(), disp);
+            } else {
+                self.broadphase.bvh.move_proxy(b.bvh_proxy, b.aabb(), disp);
+            }
+        }
     }
 
     /// Queries the broadphase for all body indices whose world AABB intersects `aabb` (sorted, deduplicated).
     pub fn broadphase_query_aabb(&self, aabb: Aabb, out: &mut Vec<usize>) {
-        if !self.broadphase_stale && self.broadphase.len() == self.list.len() {
-            self.broadphase.query_aabb(aabb, out);
+        if !self.broadphase_stale
+            && self.broadphase_origin == self.origin
+            && self.broadphase.bvh.len() == self.list.len()
+        {
+            self.broadphase.bvh.query_aabb(aabb, out);
         } else {
             out.clear();
             for (i, b) in self.list.iter().enumerate() {
@@ -2180,8 +2340,11 @@ impl Bodies {
 
     /// Raycasts against all body world AABBs via the broadphase BVH (sorted, deduplicated indices).
     pub fn broadphase_raycast(&self, origin: [f32; 3], inv_dir: [f32; 3], max_t: f32, out: &mut Vec<usize>) {
-        if !self.broadphase_stale && self.broadphase.len() == self.list.len() {
-            self.broadphase.raycast(origin, inv_dir, max_t, out);
+        if !self.broadphase_stale
+            && self.broadphase_origin == self.origin
+            && self.broadphase.bvh.len() == self.list.len()
+        {
+            self.broadphase.bvh.raycast(origin, inv_dir, max_t, out);
         } else {
             out.clear();
             for (i, b) in self.list.iter().enumerate() {
@@ -2227,7 +2390,8 @@ impl Bodies {
         for s in &mut self.struck {
             moved(&mut s.at);
         }
-        self.broadphase_stale = true;
+        self.broadphase.bvh.shift_xz(-dx as f32, -dz as f32);
+        self.broadphase_origin = to;
     }
 
     /// Keeps the origin near what is awake: when the middle of it is more than `NEAR` away, places are counted from
@@ -2265,6 +2429,14 @@ impl Bodies {
         }
     }
 
+    /// Whether any enabled contraption sensor is mounted on a live body in this world.
+    pub(super) fn has_enabled_sensor(&self) -> bool {
+        self.joints
+            .sensors()
+            .iter()
+            .any(|s| s.enabled && self.list.iter().any(|b| b.id == s.body_id))
+    }
+
     /// How many bodies move, and wide boxes/jobs/ragdolls/projectiles still active: while it is not nothing the solver
     /// is to be called on, for what a charge left standing may yet come loose.
     pub fn busy(&self) -> usize {
@@ -2273,6 +2445,7 @@ impl Bodies {
         // counted for itself, `busy_now` in sleep.rs.)
         self.list.iter().filter(|b| !b.asleep).count()
             + usize::from(!self.spilt.is_empty())
+            + usize::from(self.has_enabled_sensor())
             + self.fire.dynamic.len()
             + self.beams.warm()
             + self.far.len()

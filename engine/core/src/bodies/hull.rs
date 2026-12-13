@@ -389,6 +389,87 @@ pub(super) fn meet(a: &Body, ha: &Hull, b: &Body, hb: &Hull, found: &mut Vec<(V,
     })
 }
 
+/// Swept speculative contact for two non-overlapping vehicle hulls approaching fast enough to
+/// collide within `h` (#1496). Uses exact 6-axis separating-interval TOI (`[t_enter, t_exit]`) so
+/// fast vehicles approaching head-on or T-boning emit a speculative contact `(ra, rb, n, -sep)`
+/// before penetrating. Returns `Some(toi)` when a speculative contact was emitted.
+pub(super) fn meet_speculative(
+    a: &Body,
+    ha: &Hull,
+    b: &Body,
+    hb: &Hull,
+    h: f32,
+    found: &mut Vec<(V, V, V, f32)>,
+) -> Option<f32> {
+    let v_rel = sub(a.vel, b.vel);
+    if dot(v_rel, v_rel) * h * h < 0.25 {
+        return None;
+    }
+    let (ba, bb) = (Boxed::of(a, ha, a.pos), Boxed::of(b, hb, a.pos));
+    let d = sub(ba.mid, bb.mid);
+    let mut t_enter = 0.0f32;
+    let mut t_exit = h;
+    let mut hit_n = [0.0f32; 3];
+    let mut hit_sep = 0.0f32;
+    let mut any_sep = false;
+    for &u in ba.ways.iter().chain(&bb.ways) {
+        let along = dot(d, u);
+        let reach = ba.reach(u) + bb.reach(u);
+        let v = dot(v_rel, u);
+        if along > reach {
+            any_sep = true;
+            if v >= -1e-6 {
+                return None;
+            }
+            let sep = along - reach;
+            let t0 = sep / -v;
+            let t1 = (along + reach) / -v;
+            if t0 > t_enter {
+                t_enter = t0;
+                hit_n = u;
+                hit_sep = sep;
+            }
+            t_exit = t_exit.min(t1);
+        } else if along < -reach {
+            any_sep = true;
+            if v <= 1e-6 {
+                return None;
+            }
+            let sep = -along - reach;
+            let t0 = sep / v;
+            let t1 = (-along + reach) / v;
+            if t0 > t_enter {
+                t_enter = t0;
+                hit_n = scale(u, -1.0);
+                hit_sep = sep;
+            }
+            t_exit = t_exit.min(t1);
+        } else if v.abs() > 1e-6 {
+            let t_out = if v > 0.0 { (reach - along) / v } else { (-reach - along) / v };
+            t_exit = t_exit.min(t_out);
+        }
+        if t_enter > t_exit {
+            return None;
+        }
+    }
+    if !any_sep || t_enter <= 0.0 || t_enter > h || dot(hit_n, hit_n) < 0.5 {
+        return None;
+    }
+    // Emit contact points on the approaching faces at predicted contact time `t_enter`.
+    let apart = sub(b.pos, a.pos);
+    let ba_at = Boxed { mid: add(ba.mid, scale(v_rel, t_enter)), ..ba };
+    let clamp_to = |pt: V, bx: &Boxed| -> V {
+        (0..3).fold(bx.mid, |acc, k| {
+            add(acc, scale(bx.ways[k], dot(sub(pt, bx.mid), bx.ways[k]).clamp(-bx.half[k], bx.half[k])))
+        })
+    };
+    let mid_at = scale(add(clamp_to(bb.mid, &ba_at), clamp_to(ba_at.mid, &bb)), 0.5);
+    let ra = sub(mid_at, scale(v_rel, t_enter));
+    let rb = sub(mid_at, apart);
+    found.push((ra, rb, hit_n, -hit_sep));
+    Some((t_enter / h).clamp(0.0, 1.0))
+}
+
 /// Collides a living vehicle's solid `Hull` against a non-hulled living body (e.g. a player `figure` or `ghost`) so
 /// people cannot walk through open doors/windows into hollow vehicle cabins, while still allowing standing on bonnets
 /// and roofs (`local_top_y`). Emits contacts as `(ra, rb, n, depth)` ordered by `veh_is_first`.

@@ -1005,3 +1005,554 @@ fn vehicle_substep_cap_bounds_advance_catchup_to_few_steps() {
     bodies.advance(0.1);
     assert!(bodies.steps <= FEW_STEPS as u32 && bodies.steps <= 5, "expected <= 5 substeps, got {}", bodies.steps);
 }
+
+/// Swept TOI CCD (#1496): a fast rigid body and a fast vehicle at 150 km/h (417 cells/s = 3.47 cells/step at 120 Hz)
+/// must never tunnel through a 1-cell-thick (10 cm) steel wall, wooden fence, or glass pane, nor tunnel through a
+/// thin rigid body target.
+#[test]
+fn fast_body_and_vehicle_at_150kmh_never_tunnel_10cm_wall_fence_or_glass() {
+    const V_150KMH: f32 = 417.0; // 41.7 m/s = 150 km/h in 10 cm cells/s
+
+    // Part A: fast 3x3x3 steel projectile (27 cells < 60 so world `crush()` leaves the 1-cell barrier intact)
+    // fired at 150 km/h directly into a 1-cell-thick wall/fence/glass pane across multiple fractional starting phases.
+    for (label, mat, height) in [
+        ("10 cm steel wall", STEEL, 24),
+        ("10 cm wood fence", WOOD, 14),
+        ("10 cm glass pane", GLASS, 20),
+    ] {
+        for phase in [0.0f32, 0.35, 0.7] {
+            let mut bodies = Bodies::new();
+            let low = level(&mut bodies);
+            let wall_x = low[0] + 60;
+            let wall: Vec<Run> = (ROAD..ROAD + height)
+                .flat_map(|y| (low[2] - 20..low[2] + 40).map(move |z| Run { x0: wall_x, x1: wall_x + 1, y, z, kind: kind(mat, OWN) }))
+                .collect();
+            bodies.ground.push(Edit::Runs(wall), false, None);
+
+            let proj = body(&mut bodies, [3, 3, 3], STEEL, [wall_x - 10, ROAD + 4, low[2] + 8]);
+            {
+                let b = of(&mut bodies, proj);
+                b.persist_sleep = true;
+                b.broken = 10; // test pure CCD containment without shattering the projectile into shards
+                b.pos[0] += phase;
+                b.vel = [V_150KMH, 0.0, 0.0];
+            }
+            let mut max_front_x = f32::NEG_INFINITY;
+            for _ in 0..20 {
+                steps(&mut bodies, 1);
+                let b = the(&bodies, proj);
+                assert!(b.pos.iter().all(|v| v.is_finite()) && b.vel.iter().all(|v| v.is_finite()));
+                let front_x = bodies.origin.told(b.pos)[0] + 1.5;
+                max_front_x = max_front_x.max(front_x);
+            }
+            assert!(
+                max_front_x < wall_x as f32 + 1.0,
+                "{label} (phase={phase}): fast steel block tunneled past 1-cell barrier at x={wall_x} (max front_x={max_front_x:.2})"
+            );
+            assert!(
+                the(&bodies, proj).vel[0] < V_150KMH * 0.25,
+                "{label} (phase={phase}): fast steel block was not stopped by 1-cell barrier (vel_x={:.1})",
+                the(&bodies, proj).vel[0]
+            );
+        }
+    }
+
+    // Part B: full living vehicle driven at 150 km/h straight into a 1-cell steel wall, 1-cell wood fence, and 1-cell glass pane.
+    for (label, mat, height, must_halt) in [
+        ("vehicle vs 10 cm steel wall", STEEL, 24, true),
+        ("vehicle vs 10 cm wood fence", WOOD, 14, false),
+        ("vehicle vs 10 cm glass pane", GLASS, 20, false),
+    ] {
+        let mut bodies = Bodies::new();
+        let low = level(&mut bodies);
+        let wall_x = low[0] + 90;
+        let wall: Vec<Run> = (ROAD..ROAD + height)
+            .flat_map(|y| (low[2] - 20..low[2] + 50).map(move |z| Run { x0: wall_x, x1: wall_x + 1, y, z, kind: kind(mat, OWN) }))
+            .collect();
+        bodies.ground.push(Edit::Runs(wall), false, None);
+
+        let veh = car(&mut bodies, [low[0], ROAD + 2, low[2] + 4]);
+        if let Some(live) = of(&mut bodies, veh).live.as_mut() {
+            live.tough = 2000.0; // keep chassis intact on 150 km/h wall slam so nose position is tracked
+        }
+        steps(&mut bodies, 90);
+        assert!(bodies.kick(veh, [V_150KMH, 0.0, 0.0]));
+
+        let mut max_nose_x = f32::NEG_INFINITY;
+        let mut min_vel_x = V_150KMH;
+        for _ in 0..25 {
+            steps(&mut bodies, 1);
+            let b = the(&bodies, veh);
+            assert!(b.pos.iter().all(|v| v.is_finite()) && b.vel.iter().all(|v| v.is_finite()));
+            let aabb = b.aabb();
+            let nose_x = bodies.origin.told(aabb.max)[0];
+            max_nose_x = max_nose_x.max(nose_x);
+            min_vel_x = min_vel_x.min(b.vel[0]);
+        }
+        if must_halt {
+            assert!(
+                max_nose_x < wall_x as f32 + 2.0,
+                "{label}: 150 km/h vehicle tunneled past 1-cell steel wall at x={wall_x} (max nose_x={max_nose_x:.2})"
+            );
+        }
+        assert!(
+            min_vel_x < V_150KMH * 0.85,
+            "{label}: 150 km/h vehicle passed through 1-cell barrier without swept CCD impact (min vel_x={min_vel_x:.1})"
+        );
+    }
+
+    // Part C: fast 150 km/h body-body swept CCD against a thin 2-cell sleeping steel slab.
+    {
+        let mut bodies = Bodies::new();
+        let low = level(&mut bodies);
+        let target_x = low[0] + 60;
+        let target = body(&mut bodies, [2, 12, 12], STEEL, [target_x, ROAD, low[2] + 4]);
+        of(&mut bodies, target).persist_sleep = true;
+        steps(&mut bodies, 180);
+        assert!(the(&bodies, target).asleep, "target slab should sleep before impact");
+
+        let proj = body(&mut bodies, [3, 3, 3], STEEL, [target_x - 10, ROAD + 4, low[2] + 8]);
+        {
+            let b = of(&mut bodies, proj);
+            b.persist_sleep = true;
+            b.broken = 10;
+            b.vel = [V_150KMH, 0.0, 0.0];
+        }
+        of(&mut bodies, target).broken = 10;
+        let mut hit = false;
+        for _ in 0..12 {
+            steps(&mut bodies, 1);
+            let t = the(&bodies, target);
+            if !t.asleep && t.vel[0] > 5.0 {
+                hit = true;
+            }
+        }
+        assert!(
+            hit,
+            "150 km/h projectile tunneled past thin 2-cell sleeping steel slab without waking/transferring momentum"
+        );
+    }
+}
+
+/// 200:1 mass-ratio stacking (#1496): a steel slab 200x heavier than a light wooden base resting on static ground
+/// stays stable with minimal compression, zero floor tunneling, and sleeps cleanly together as one supported island.
+#[test]
+fn high_mass_ratio_200_to_1_stack_is_stable_and_sleeps_supported() {
+    let mut bodies = Bodies::new();
+    let low = level(&mut bodies);
+    let base = body(&mut bodies, [10, 4, 10], STEEL, [low[0] + 20, ROAD, low[2] + 20]);
+    let heavy = body(&mut bodies, [10, 4, 10], STEEL, [low[0] + 20, ROAD + 4, low[2] + 20]);
+    {
+        let b = of(&mut bodies, base);
+        b.persist_sleep = true;
+        b.broken = 10; // test pure 200:1 solver stability without crushing the base block
+    }
+    let base_inv_m = the(&bodies, base).inv_mass;
+    {
+        let h = of(&mut bodies, heavy);
+        h.persist_sleep = true;
+        h.broken = 10;
+        let scale_inv = (base_inv_m / 200.0) / h.inv_mass;
+        h.inv_mass = base_inv_m / 200.0;
+        for row in &mut h.inv_inertia {
+            for v in row {
+                *v *= scale_inv;
+            }
+        }
+    }
+
+    let mut min_base_bottom = f32::INFINITY;
+    let mut max_overlap = 0.0f32;
+    for _ in 0..300 {
+        steps(&mut bodies, 1);
+        let b = the(&bodies, base);
+        let h = the(&bodies, heavy);
+        let base_bottom = b.pos[1] - 2.0;
+        let base_top = b.pos[1] + 2.0;
+        let heavy_bottom = h.pos[1] - 2.0;
+        min_base_bottom = min_base_bottom.min(base_bottom);
+        max_overlap = max_overlap.max(base_top - heavy_bottom);
+        assert!(b.pos.iter().all(|v| v.is_finite()) && h.pos.iter().all(|v| v.is_finite()));
+    }
+    assert!(
+        min_base_bottom >= ROAD as f32 - 0.35,
+        "200:1 stack drove light base into floor (min base bottom={min_base_bottom:.3}, road={ROAD})"
+    );
+    assert!(
+        max_overlap < 0.5,
+        "200:1 stack compressed excessively (max overlap={max_overlap:.3} cells)"
+    );
+    assert!(
+        the(&bodies, base).asleep && the(&bodies, heavy).asleep,
+        "200:1 stack must settle and sleep cleanly (base asleep={}, heavy asleep={})",
+        the(&bodies, base).asleep,
+        the(&bodies, heavy).asleep
+    );
+    assert_eq!(bodies.asleep_unsupported(), 0, "sleeping 200:1 stack must be fully supported");
+}
+
+/// Unified contacts + joints (#1496): a multi-body welded/hinged contraption resting on static ground solves
+/// contacts and `JointSet` constraints together per island without floor sinking, anchor separation, or jitter.
+#[test]
+fn unified_joint_and_contact_contraption_settles_without_fighting() {
+    use crate::joints::{FixedJoint, HingeJoint, Joint, Limits1D};
+
+    let mut bodies = Bodies::new();
+    let low = level(&mut bodies);
+    let chassis = body(&mut bodies, [16, 4, 12], STEEL, [low[0] + 20, ROAD, low[2] + 20]);
+    let mast = body(&mut bodies, [6, 10, 6], STEEL, [low[0] + 25, ROAD + 4, low[2] + 23]);
+    let arm = body(&mut bodies, [10, 3, 4], WOOD, [low[0] + 31, ROAD + 10, low[2] + 24]);
+    for id in [chassis, mast, arm] {
+        of(&mut bodies, id).persist_sleep = true;
+    }
+
+    // Weld mast onto chassis top center; hinge arm onto mast side with angular limits so it rests cleanly.
+    let weld_id = bodies.joints.add(Joint::fixed(
+        chassis,
+        mast,
+        [0.0, 2.0, 0.0],
+        [0.0, -5.0, 0.0],
+        FixedJoint::default(),
+    ));
+    let mut hinge_cfg = HingeJoint::new([0.0, 0.0, 1.0], [0.0, 0.0, 1.0]);
+    hinge_cfg.limits = Some(Limits1D::new(-0.35, 0.35));
+    let hinge_id = bodies.joints.add(Joint::hinge(
+        mast,
+        arm,
+        [3.0, 2.5, 0.0],
+        [-5.0, 0.0, 0.0],
+        hinge_cfg,
+    ));
+    assert!(weld_id > 0 && hinge_id > 0);
+
+    let mut min_chassis_bottom = f32::INFINITY;
+    let mut max_weld_err = 0.0f32;
+    let mut max_hinge_err = 0.0f32;
+    for _ in 0..360 {
+        steps(&mut bodies, 1);
+        let c = the(&bodies, chassis);
+        let m = the(&bodies, mast);
+        let a = the(&bodies, arm);
+        min_chassis_bottom = min_chassis_bottom.min(c.pos[1] - 2.0);
+        let wa = add(c.pos, turn(c.rot, [0.0, 2.0, 0.0]));
+        let wb = add(m.pos, turn(m.rot, [0.0, -5.0, 0.0]));
+        let dw = sub(wa, wb);
+        max_weld_err = max_weld_err.max(dot(dw, dw).sqrt());
+
+        let ha = add(m.pos, turn(m.rot, [3.0, 2.5, 0.0]));
+        let hb = add(a.pos, turn(a.rot, [-5.0, 0.0, 0.0]));
+        let dh = sub(ha, hb);
+        max_hinge_err = max_hinge_err.max(dot(dh, dh).sqrt());
+    }
+    assert!(
+        min_chassis_bottom >= ROAD as f32 - 0.25,
+        "jointed contraption sank into floor (min chassis bottom={min_chassis_bottom:.3}, road={ROAD})"
+    );
+    assert!(max_weld_err < 0.20, "weld anchor drifted under contact+joint solve: {max_weld_err:.3} cells");
+    assert!(max_hinge_err < 0.25, "hinge anchor drifted under contact+joint solve: {max_hinge_err:.3} cells");
+    for id in [chassis, mast, arm] {
+        let b = the(&bodies, id);
+        let speed = dot(b.vel, b.vel).sqrt();
+        assert!(speed < 0.5, "contraption body {id} still jittering after 6 s (speed={speed:.3})");
+        assert!(b.asleep, "contraption body {id} failed to sleep cleanly");
+    }
+    assert_eq!(bodies.asleep_unsupported(), 0, "sleeping contraption must be fully supported");
+}
+
+/// Regression (#1496 review): fast body whose collision points start inside yielding foliage (`LEAVES`)
+/// directly adjacent to a 1-cell steel wall still runs swept TOI CCD and cannot tunnel through the wall.
+#[test]
+fn fast_body_starting_inside_foliage_cannot_tunnel_adjacent_10cm_wall() {
+    let mut bodies = Bodies::new();
+    let low = level(&mut bodies);
+    let wall_x = low[0] + 60;
+    let foliage: Vec<Run> = (ROAD..ROAD + 16)
+        .flat_map(|y| (low[2]..low[2] + 30).map(move |z| Run { x0: wall_x - 4, x1: wall_x, y, z, kind: kind(LEAVES, OWN) }))
+        .collect();
+    let wall: Vec<Run> = (ROAD..ROAD + 16)
+        .flat_map(|y| (low[2]..low[2] + 30).map(move |z| Run { x0: wall_x, x1: wall_x + 1, y, z, kind: kind(STEEL, OWN) }))
+        .collect();
+    bodies.ground.push(Edit::Runs(foliage), false, None);
+    bodies.ground.push(Edit::Runs(wall), false, None);
+
+    // Place 3x3x3 steel block wholly inside the foliage strip, 1 cell shy of the 1-cell steel wall, at 150 km/h.
+    let proj = body(&mut bodies, [3, 3, 3], STEEL, [wall_x - 4, ROAD + 4, low[2] + 10]);
+    {
+        let b = of(&mut bodies, proj);
+        b.persist_sleep = true;
+        b.broken = 10;
+        b.vel = [417.0, 0.0, 0.0];
+    }
+    let mut max_front_x = f32::NEG_INFINITY;
+    for _ in 0..10 {
+        steps(&mut bodies, 1);
+        let front_x = bodies.origin.told(the(&bodies, proj).pos)[0] + 1.5;
+        max_front_x = max_front_x.max(front_x);
+    }
+    assert!(
+        max_front_x < wall_x as f32 + 1.0,
+        "fast body starting inside foliage tunneled through adjacent 1-cell steel wall (max front_x={max_front_x:.2}, wall_x={wall_x})"
+    );
+}
+
+/// Regression (#1496 review): speculative contacts must glide to the wall surface before firing restitution
+/// instead of reversing velocity in mid-air ~0.7 cells before impact.
+#[test]
+fn speculative_contact_glides_to_wall_before_bouncing() {
+    let mut bodies = Bodies::new();
+    let low = level(&mut bodies);
+    let wall_x = low[0] + 60;
+    let wall: Vec<Run> = (ROAD..ROAD + 20)
+        .flat_map(|y| (low[2]..low[2] + 30).map(move |z| Run { x0: wall_x, x1: wall_x + 1, y, z, kind: kind(STEEL, OWN) }))
+        .collect();
+    bodies.ground.push(Edit::Runs(wall), false, None);
+
+    // 3x3x3 steel block whose leading face starts 2.9 cells short of the wall at 360 cells/s (3.0 cells/step).
+    let proj = body(&mut bodies, [3, 3, 3], STEEL, [wall_x - 6, ROAD + 4, low[2] + 10]);
+    {
+        let b = of(&mut bodies, proj);
+        b.persist_sleep = true;
+        b.broken = 10;
+        b.pos[0] += 0.1; // leading face at wall_x - 2.9
+        b.vel = [360.0, 0.0, 0.0];
+    }
+    let mut max_front_x = f32::NEG_INFINITY;
+    for _ in 0..4 {
+        steps(&mut bodies, 1);
+        let front_x = bodies.origin.told(the(&bodies, proj).pos)[0] + 1.5;
+        max_front_x = max_front_x.max(front_x);
+    }
+    assert!(
+        max_front_x >= wall_x as f32 - 0.15 && max_front_x < wall_x as f32 + 1.0,
+        "fast body bounced early in mid-air or tunneled instead of reaching wall at x={wall_x} (max front_x={max_front_x:.3})"
+    );
+}
+
+/// Regression (#1496 review): proximity sensors still see non-sensor/non-thruster bodies in `Bodies::list`,
+/// and a sensor-triggered thruster wakes its sleeping owner body so it actually accelerates and moves.
+#[test]
+fn sensor_triggered_thruster_and_proximity_target_wake_sleeping_bodies() {
+    use crate::joints::{SensorAction, SensorKind, Thruster};
+
+    let mut bodies = Bodies::new();
+    let low = level(&mut bodies);
+    let owner = body(&mut bodies, [6, 4, 6], STEEL, [low[0] + 20, ROAD, low[2] + 20]);
+    let target = body(&mut bodies, [6, 6, 6], STEEL, [low[0] + 34, ROAD, low[2] + 20]);
+    of(&mut bodies, owner).persist_sleep = true;
+    of(&mut bodies, target).persist_sleep = true;
+    steps(&mut bodies, 180);
+    assert!(the(&bodies, owner).asleep && the(&bodies, target).asleep, "both bodies start asleep");
+
+    let thruster_id = bodies.joints.add_thruster(
+        Thruster::new(owner, [0.0, 0.0, 0.0], [1.0, 0.0, 0.0], 800_000.0).with_fuel(5.0),
+    );
+    let _sensor_id = bodies.joints.add_sensor(
+        owner,
+        SensorKind::Proximity {
+            local_origin: [3.0, 0.0, 0.0],
+            local_dir: [1.0, 0.0, 0.0],
+            range: 25.0,
+            cone_cos: 0.7,
+        },
+        SensorAction::SetThrusterThrottle {
+            thruster_id,
+            on_throttle: 1.0,
+            off_throttle: 0.0,
+        },
+    );
+    let start_x = spot(&bodies, owner)[0];
+    steps(&mut bodies, 15);
+    assert!(
+        !the(&bodies, owner).asleep && spot(&bodies, owner)[0] > start_x + 0.5,
+        "sensor must detect unrelated target body, fire thruster, wake sleeping owner, and move it (asleep={}, dx={:.3})",
+        the(&bodies, owner).asleep,
+        spot(&bodies, owner)[0] - start_x
+    );
+}
+
+/// Regression (#1496 review): bodies that move during their final settling step update their BVH proxy
+/// before `settle()` puts them to sleep so BVH AABB queries match their exact resting pose.
+#[test]
+fn newly_sleeping_body_keeps_exact_final_bvh_bounds() {
+    let mut bodies = Bodies::new();
+    let low = level(&mut bodies);
+    let b = body(&mut bodies, [4, 4, 4], STEEL, [low[0] + 20, ROAD, low[2] + 20]);
+    of(&mut bodies, b).persist_sleep = true;
+    of(&mut bodies, b).vel = [4.0, 0.0, 0.0];
+    for _ in 0..300 {
+        steps(&mut bodies, 1);
+        if the(&bodies, b).asleep {
+            break;
+        }
+    }
+    assert!(the(&bodies, b).asleep, "body must fall asleep");
+    let final_aabb = the(&bodies, b).aabb();
+    let idx = bodies.list.iter().position(|x| x.id == b).unwrap();
+    let mut hits = Vec::new();
+    // Query a razor-thin 0.02-cell slice right inside the leading face of the final resting AABB.
+    let thin = crate::broadphase::Aabb::new(
+        [final_aabb.max[0] - 0.02, final_aabb.min[1] + 0.5, final_aabb.min[2] + 0.5],
+        [final_aabb.max[0] - 0.005, final_aabb.max[1] - 0.5, final_aabb.max[2] - 0.5],
+    );
+    bodies.broadphase_query_aabb(thin, &mut hits);
+    assert!(hits.contains(&idx), "newly sleeping body's BVH bounds must match exact final pose (hits={hits:?}, idx={idx})");
+}
+
+/// Regression (#1496 CodeRabbit): skipping a 1-cell ground curb in `sweep_world_point` must continue
+/// the DDA rather than returning early, so a tall 10 cm wall behind the curb still stops a 150 km/h body.
+#[test]
+fn curb_before_wall_still_blocks_150kmh_body() {
+    let mut bodies = Bodies::new();
+    let low = level(&mut bodies);
+    let curb_x = low[0] + 58;
+    let wall_x = curb_x + 2;
+    let mut runs: Vec<Run> = Vec::new();
+    // 1-cell-high curb at `ROAD` and a tall 1-cell-thick steel wall 2 cells behind it.
+    for z in low[2]..low[2] + 30 {
+        runs.push(Run { x0: curb_x, x1: curb_x + 1, y: ROAD, z, kind: kind(STEEL, OWN) });
+        for y in ROAD..ROAD + 20 {
+            runs.push(Run { x0: wall_x, x1: wall_x + 1, y, z, kind: kind(STEEL, OWN) });
+        }
+    }
+    bodies.ground.push(Edit::Runs(runs), false, None);
+
+    // 2x1x2 thin steel slab skimming at curb height (`ROAD`) at 417 cells/s (150 km/h = 3.47 cells/step).
+    let proj = body(&mut bodies, [2, 1, 2], STEEL, [curb_x - 3, ROAD, low[2] + 10]);
+    {
+        let b = of(&mut bodies, proj);
+        b.persist_sleep = true;
+        b.broken = 10;
+        b.vel = [417.0, 0.0, 0.0];
+    }
+    let mut max_front_x = f32::NEG_INFINITY;
+    for _ in 0..8 {
+        steps(&mut bodies, 1);
+        let front_x = bodies.origin.told(the(&bodies, proj).pos)[0] + 1.0;
+        max_front_x = max_front_x.max(front_x);
+    }
+    assert!(
+        max_front_x < wall_x as f32 + 1.0,
+        "150 km/h body crossed curb and tunneled through tall wall behind it (max front_x={max_front_x:.2}, wall_x={wall_x})"
+    );
+}
+
+/// Regression (#1496 CodeRabbit): `Bodies::busy()` stays non-zero for enabled sensors (and zero when disabled),
+/// and a sensor-triggered `BreakJoint` wakes sleeping endpoints so supported bodies fall immediately.
+#[test]
+fn sensor_break_joint_wakes_sleeping_body_and_busy_tracks_enabled_sensors() {
+    use crate::joints::{FixedJoint, Joint, SensorAction, SensorKind};
+
+    let mut bodies = Bodies::new();
+    let low = level(&mut bodies);
+    let hanging = body(&mut bodies, [4, 4, 4], STEEL, [low[0] + 20, ROAD + 18, low[2] + 20]);
+    let probe = body(&mut bodies, [4, 4, 4], STEEL, [low[0] + 32, ROAD, low[2] + 20]);
+    of(&mut bodies, hanging).persist_sleep = true;
+    of(&mut bodies, probe).persist_sleep = true;
+    let hold_anchor = the(&bodies, hanging).pos;
+    let jid = bodies.joints.add(Joint::fixed(0, hanging, hold_anchor, [0.0; 3], FixedJoint::default()));
+    steps(&mut bodies, 240);
+    assert!(the(&bodies, hanging).asleep && the(&bodies, probe).asleep, "both bodies settle to sleep");
+    assert_eq!(bodies.busy(), 0, "no sensors yet: quiet world reports busy == 0");
+
+    let sid = bodies.joints.add_sensor(
+        probe,
+        SensorKind::Proximity {
+            local_origin: [0.0, 2.0, 0.0],
+            local_dir: [-1.0, 1.0, 0.0],
+            range: 40.0,
+            cone_cos: 0.2,
+        },
+        SensorAction::BreakJoint { joint_id: jid },
+    );
+    bodies.joints.set_sensor_enabled(sid, false);
+    assert_eq!(bodies.busy(), 0, "disabled sensor must not keep quiet world busy");
+    bodies.joints.set_sensor_enabled(sid, true);
+    assert!(bodies.busy() > 0, "enabled sensor keeps shared-world clock running");
+
+    let start_y = spot(&bodies, hanging)[1];
+    steps(&mut bodies, 40);
+    assert!(bodies.joints.get(jid).is_some_and(|j| j.broken), "proximity sensor must break the support joint");
+    assert!(
+        !the(&bodies, hanging).asleep && spot(&bodies, hanging)[1] < start_y - 2.0,
+        "breaking support joint must wake sleeping hanging body so it falls (asleep={}, dy={:.2})",
+        the(&bodies, hanging).asleep,
+        spot(&bodies, hanging)[1] - start_y
+    );
+}
+
+/// Regression (#1496 CodeRabbit): a same-position `set_pose` that marks the broadphase stale while
+/// injecting opposing high velocities must still refresh awake proxy sweeps so head-on slabs collide.
+#[test]
+fn same_position_set_pose_head_on_velocity_jump_never_tunnels() {
+    let mut bodies = Bodies::new();
+    let low = level(&mut bodies);
+    let a = body(&mut bodies, [1, 4, 4], STEEL, [low[0] + 20, ROAD + 8, low[2] + 20]);
+    let b = body(&mut bodies, [1, 4, 4], STEEL, [low[0] + 26, ROAD + 8, low[2] + 20]);
+    of(&mut bodies, a).persist_sleep = true;
+    of(&mut bodies, b).persist_sleep = true;
+    of(&mut bodies, a).broken = 10;
+    of(&mut bodies, b).broken = 10;
+    let pos_a = bodies.origin.told(the(&bodies, a).pos);
+    let pos_b = bodies.origin.told(the(&bodies, b).pos);
+    let rot_a = the(&bodies, a).rot;
+    let rot_b = the(&bodies, b).rot;
+    // Build initial stationary BVH proxies.
+    steps(&mut bodies, 1);
+    let pos_a_now = bodies.origin.told(the(&bodies, a).pos);
+    let pos_b_now = bodies.origin.told(the(&bodies, b).pos);
+    let _ = (pos_a, pos_b);
+    // Inject same-position `set_pose` with huge opposing velocities (`broadphase_stale = true`).
+    assert!(bodies.set_pose(a, pos_a_now, rot_a, [480.0, 0.0, 0.0], [0.0; 3]));
+    assert!(bodies.set_pose(b, pos_b_now, rot_b, [-480.0, 0.0, 0.0], [0.0; 3]));
+    steps(&mut bodies, 1);
+    let ax = bodies.origin.told(the(&bodies, a).pos)[0];
+    let bx = bodies.origin.told(the(&bodies, b).pos)[0];
+    assert!(
+        ax < bx,
+        "same-position set_pose head-on slabs tunneled past each other (ax={ax:.2}, bx={bx:.2})"
+    );
+}
+
+/// Regression (#1496 CodeRabbit): a sleeping body woken by a sensor-triggered thruster burst must
+/// include its very first powered step in broadphase/swept CCD so it cannot tunnel an adjacent 10 cm wall.
+#[test]
+fn sensor_woken_thruster_first_powered_step_hits_adjacent_wall() {
+    use crate::joints::{SensorAction, SensorKind, Thruster};
+
+    let mut bodies = Bodies::new();
+    let low = level(&mut bodies);
+    let wall_x = low[0] + 35;
+    let wall: Vec<Run> = (ROAD..ROAD + 20)
+        .flat_map(|y| (low[2]..low[2] + 30).map(move |z| Run { x0: wall_x, x1: wall_x + 1, y, z, kind: kind(STEEL, OWN) }))
+        .collect();
+    bodies.ground.push(Edit::Runs(wall), false, None);
+
+    let owner = body(&mut bodies, [2, 2, 2], STEEL, [wall_x - 3, ROAD, low[2] + 10]);
+    of(&mut bodies, owner).persist_sleep = true;
+    of(&mut bodies, owner).broken = 10;
+    steps(&mut bodies, 180);
+    assert!(the(&bodies, owner).asleep, "owner starts asleep next to 1-cell wall");
+
+    // Mass of 2x2x2 steel block is small; a huge thruster burst drives ~450 cells/s on the very first step.
+    let inv_m = the(&bodies, owner).inv_mass;
+    let force_for_450_per_step = (450.0 / STEP) / inv_m;
+    let tid = bodies.joints.add_thruster(
+        Thruster::new(owner, [0.0; 3], [1.0, 0.0, 0.0], force_for_450_per_step).with_fuel(5.0),
+    );
+    let _sid = bodies.joints.add_sensor(
+        owner,
+        SensorKind::Speed { threshold: 100.0, axis_local: None, trigger_above: false },
+        SensorAction::SetThrusterThrottle { thruster_id: tid, on_throttle: 1.0, off_throttle: 0.0 },
+    );
+
+    let mut max_front_x = f32::NEG_INFINITY;
+    for _ in 0..4 {
+        steps(&mut bodies, 1);
+        let front_x = bodies.origin.told(the(&bodies, owner).pos)[0] + 1.0;
+        max_front_x = max_front_x.max(front_x);
+    }
+    assert!(
+        max_front_x < wall_x as f32 + 1.0,
+        "sensor-woken thruster burst tunneled 10 cm steel wall on first powered step (max front_x={max_front_x:.2}, wall_x={wall_x})"
+    );
+}
