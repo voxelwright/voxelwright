@@ -93,3 +93,8 @@ Version 1, 2026-12-13 (#1527, vision #1525). Zero-dependency strict TypeScript c
 
 - Use `compileEffect(files, definition)` and `createEffectPreview(device)` in `engine/shader/effect.ts`. See `engine/shader/examples/blur.json` and `engine/shader/examples/blur.vxshader`. Preserve the named intermediate edge and let the graph order the passes. Keep full-image imports distinct and use default views. Reapply after an edit, schedule each frame and use the returned handle for bypass.
 - Run `SHADER_FRAMES=/tmp/blur node engine/test/shader-effect.mjs` and `node engine/test/render-graph.mjs`. Inspect both radii against the square convolution and the horizontal-only control. Check GPU rejection and retry, idle commands, dispatch counts and transient bytes. Compare first pipeline creation separately from paired timestamps. Changes to the shared pipeline cache also need `npm --prefix engine run check -- --only shader-preview`.
+
+## World materials (#1544)
+
+- Follow the [rain example](../../../guide/shader-language.md#rain-on-two-surfaces). Publish the linked document from `kits/weather/publish.mjs` and keep game uniforms and mask selection in the games. Use the same instance controls for every tile. Reuse the rebased puddle phases and protect even partial paint coverage.
+- Run `node scripts/shader-weather.mjs` and the packaged road test. Compare wet and dry poses with matching light. Measure pipeline setup separately from repeated draws.

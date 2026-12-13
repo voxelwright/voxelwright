@@ -10,6 +10,7 @@
     "audio": "npm --prefix engine run audio",
     "check": "node scripts/check.mjs",
     "lint:arch": "node scripts/arch-lint.mjs",
+    "test:road-material": "node games/voxels-world/road-material.test.mjs",
     "test:canaries": "node --test games/sandbox/canary.test.mjs games/voxels-world/second-place.test.mjs"
   }
 }

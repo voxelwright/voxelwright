@@ -237,10 +237,10 @@ test("Style C's WGSL and its CPU mirror agree, and its numbers are written into 
   }
 })
 
-test("Style C's pivot is the bake's measured road grey (bay.rs MEASURED_ASPHALT, palette grey 9)", () => {
-  const bay = readFileSync(new URL('../core/src/bay.rs', import.meta.url), 'utf8')
+test("Style C's pivot is the bake's measured road grey (bay/pack.rs MEASURED_ASPHALT, palette grey 9)", () => {
+  const bay = readFileSync(new URL('../core/src/bay/pack.rs', import.meta.url), 'utf8')
   const m = bay.match(/const MEASURED_ASPHALT: u8 = (\d+);/)
-  assert.ok(m, 'MEASURED_ASPHALT found in bay.rs')
+  assert.ok(m, 'MEASURED_ASPHALT found in bay/pack.rs')
   const measured = grey(Number(m[1]))
   assert.ok(Math.abs(measured - PIVOT) / measured < 0.005, `pivot ${PIVOT} is grey ${m[1]}'s luminance ${measured.toFixed(4)}: if the bake's grey moves, move the pivot`)
 })
