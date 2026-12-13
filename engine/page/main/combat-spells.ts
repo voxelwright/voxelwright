@@ -266,7 +266,7 @@ export interface CombatSpellsController {
   stepFight(dt: number, v: View, rate: number): void
   drawSpells(encoder: GPUCommandEncoder, to: Offscreen, v: View, t: number): ReturnType<typeof postFx> | null
   readonly shooterApi: ShooterApi
-  /** Rebinds GPU-backed passes and rebuilt rewind/grass/rubble after `device.lost` recovery (#1495). */
+  /** Recreates GPU-backed spells/combat passes (`cleave`, `rewind`, `grass`, `rubble`, `combat`) on the recovered device (#1495). */
   rebindGpu(next: {
     readonly gpu: Gpu
     readonly world: World
@@ -276,10 +276,7 @@ export interface CombatSpellsController {
     readonly debris: Crumbs | null
     readonly water: Flowing | null
     readonly ragdolls: RagdollLiveController | null
-    readonly grass: Grass | null
-    readonly rubble: AvbdRubble | null
-    readonly rewind: Rewind | null
-  }): void
+  }): Promise<void>
 }
 
 const unitV = (a: readonly number[]): V3 => {
@@ -910,153 +907,167 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
   let jointHandle = 0
   let litAt = 0
 
+  const openCleavePass = () => import('../cleave.ts').then(({ createCleave }) => createCleave(gpu, gpu.sceneFormat, {
+    reach: CLEAVE_REACH,
+    onCut: cleft,
+    onCue: (what, much) => getEars()?.cleave(what, much),
+    probe: (eye, dir, reach) => rayHit(eye, dir, reach)?.dist ?? null,
+  })).then((made) => {
+    cleave = made
+    if (getTools()[getTool()]?.name === 'Cleave') pickTool(getTool())
+  })
+
+  const openRewindPass = () => import('../rewind.ts').then(({ createRewind }) => createRewind(gpu, gpu.sceneFormat, {
+    ground: (x, z) => core.ground_at(Math.round(x), Math.round(z)),
+    onCue: (what) => getEars()?.rewind(what === 'back' ? 'rewinding' : what === 'go' ? 'live' : 'frozen'),
+  })).then((made) => {
+    rewind = made
+    pillars?.attachRewind(made)
+    made.onPose = (id, pos, rot) => { const p = moving.get(id); if (!p) return; p.pos = [pos[0], pos[1], pos[2]]; p.rot = [rot[0], rot[1], rot[2], rot[3]]; went.delete(p) }
+    // Let go after it was wound back: each piece goes on from where it was put, as it was going then.
+    made.onResumePose = (id, pos, rot, vel, spin) => { if (!far && moving.has(id)) mover.postMessage({ pose: { id, pos: [pos[0], pos[1], pos[2]], rot: [rot[0], rot[1], rot[2], rot[3]], vel: [vel[0], vel[1], vel[2]], spin: [spin[0], spin[1], spin[2]] } } satisfies Ask) }
+  })
+
+  const openGrassPass = () => (query.get('grass') === '0' || off.has('grass')
+    ? Promise.resolve()
+    : import('../grass.ts').then(({ createGrass }) => createGrass(device, gpu.sceneFormat, march)).then((made) => {
+        grass = made
+        const s = getShown()
+        made.light(s.sun, s.day)
+      }))
+
+  const openRubblePass = () => (query.get('avbd') === '0' || off.has('avbd') || typeof device.createComputePipelineAsync !== 'function'
+    ? Promise.resolve()
+    : import('../avbd-rubble.ts').then(({ createAvbdRubble }) => createAvbdRubble(device, gpu.sceneFormat, march, core.rubble_tile ? { fillTile: (x0, z0, step, n, fromY, out) => { const ptr = core.rubble_tile!(x0, z0, step, n, fromY, 96, 64); out.set(wasmView(Float32Array, core.memory, ptr, n * n)) } } : groundUnder)).then((made) => {
+        rubble = made
+        const s = getShown()
+        made.light(s.sun, s.day)
+      }))
+
+  const openCombatToolsPass = () => Promise.all([import('../combat-tools.ts'), import('../weapon-pose.ts'), import('../weapon-mesh.ts'), import('../sports-court.ts')]).then(([{ createCombatTools, hasMeleeExports }, { weaponPose }, { WEAPON_MESHES }, { SportsWasm }]) => {
+    weaponPoseFn = weaponPose
+    weaponMeshes = WEAPON_MESHES
+    return createCombatTools(device, gpu.sceneFormat, {
+      holder: weaponHolder,
+      viewWeaponMesh: () => firstPersonWeapon !== null,
+      melee: hasMeleeExports(core) ? core : null,
+      sports: (() => {
+        try { return new SportsWasm(core as never) } catch { return null }
+      })(),
+      combatAudio: combatEars,
+      emitSparks: (at, dir, count, colour) => smoke.emitMoltenSparks(at, count, dir, colour),
+      raycast: rayHit,
+      firearmRaycast,
+      groundAt: (x, z) => core.ground_at(Math.round(x), Math.round(z)),
+      carveCells,
+      // The blade through loose pieces it passes (the world's cells come as the arena's kerf).
+      carveCapsule: (a, b, radius) => {
+        for (const [id, p] of moving) {
+          // (a thing wearing its fine look has its own piece hidden, `cell` 0, by living.ts: its cells are still the world's size)
+          const r = Math.hypot(p.born.size[0], p.born.size[1], p.born.size[2]) * (p.cell || 1) * 0.5 + radius
+          const ab = [b[0] - a[0], b[1] - a[1], b[2] - a[2]], ap = [p.pos[0] - a[0], p.pos[1] - a[1], p.pos[2] - a[2]]
+          const k = Math.max(0, Math.min(1, (ap[0] * ab[0] + ap[1] * ab[1] + ap[2] * ab[2]) / Math.max(1e-6, ab[0] * ab[0] + ab[1] * ab[1] + ab[2] * ab[2])))
+          if (Math.hypot(ap[0] - ab[0] * k, ap[1] - ab[1] * k, ap[2] - ab[2] * k) < r) fight({ op: 'carveCapsule', body: id, a: [a[0], a[1], a[2]], b: [b[0], b[1], b[2]], radius })
+        }
+        knock(b, 10, 20, 300)
+      },
+      igniteCell: (cell) => {
+        const now = simClock.nowMs()
+        if (far || isResetInProgress() || blockIfShielded() || now - litAt < 200) return
+        litAt = now
+        mover.postMessage({ ignite: [cell[0], cell[1], cell[2]], radius: 2, tick: 0 } satisfies Ask)
+      },
+      ballisticsFire: (caliber, from, dir, hit) => {
+        if (far || isResetInProgress() || blockIfShielded()) return 0
+        fight({ op: 'ballistics', caliber, from: [...from], dir: [...dir] })
+        const impactCal = caliber === 5 ? 0 : caliber === 6 ? 2 : caliber
+        emitGunshotShock(from, impactCal >= 2 ? 28 : impactCal === 0 ? 18 : 22)
+        if (!hit) return 0
+        if (hit.npcSeed !== undefined && hit.npcBone !== undefined) {
+          const person = folkSeen.get(hit.npcSeed)
+          if (person && applyFolkShot({
+            person, bone: hit.npcBone, pos: [...hit.pos], dist: hit.dist, alreadyRagdoll: hit.npcAlreadyRagdoll ?? false,
+          }, dir, 'rifle', { caliber })) return 0
+        } else if (!hitVehicleBody(hit, dir, 'rifle')) {
+          if (hit.bodyId) triggerHitmarker()
+          else pillars?.onBulletHit(hit.pos, hit.normal, hit.material, impactCal)
+        }
+        if (hit.dist > 80) emitGunshotShock(hit.pos, 16)
+        return 0
+      },
+      shockwaveBlast: (at, radius, pressure, shrapnel) => {
+        fight({ op: 'shockwave', at: [at[0], at[1], at[2]], radius, pressure, shrapnel })
+        strike([Math.round(at[0]), Math.round(at[1]), Math.round(at[2])], Math.min(16, Math.round(radius * 0.3)), true)
+        return 1
+      },
+      onRocketHit: (hit, dir) => {
+        hitVehicleBody(hit, dir, 'rocket')
+        if (hit.bodyId === 0 && !hit.car && hit.npcSeed === undefined) {
+          pillars?.onRocketHit(hit.pos, hit.normal, 12)
+        }
+      },
+      beamsFire: (from, dir, power, dt) => {
+        fight({ op: 'beams', from: [from[0], from[1], from[2]], dir: [dir[0], dir[1], dir[2]], power, dt })
+        emitGunshotShock(from, 16)
+        let o: V3 = [from[0], from[1], from[2]]
+        let d = unitV(dir)
+        let left = 512
+        for (let bounce = 0; bounce <= 6 && left > 0.5; bounce++) {
+          const bh = rayHit(o, d, left)
+          const folkHit = shootFolk(o, d, bh?.npcSeed !== undefined ? bh.dist + 4 : (bh?.dist ?? left), 'laser', { dt })
+          if (!bh) break
+          if (bounce === 0 && !folkHit && bh.dist > 80) emitGunshotShock(bh.pos, 14)
+          if (bh.bodyId === 0 && !bh.car && bh.npcSeed === undefined) {
+            pillars?.onLaserHit(o, bh.pos, bh.normal)
+          }
+          hitVehicleBody(bh, d, 'laser')
+          left -= bh.dist
+          if (!bh.mirror) break
+          const dn = d[0] * bh.normal[0] + d[1] * bh.normal[1] + d[2] * bh.normal[2]
+          d = unitV([d[0] - 2 * dn * bh.normal[0], d[1] - 2 * dn * bh.normal[1], d[2] - 2 * dn * bh.normal[2]])
+          o = [bh.pos[0] + bh.normal[0] * 0.05, bh.pos[1] + bh.normal[1] * 0.05, bh.pos[2] + bh.normal[2] * 0.05]
+        }
+      },
+      jointsAddRope: (a, b, length, breaks) => {
+        if (far || isResetInProgress()) return 0
+        for (const end of [a, b]) {
+          const p = end.bodyId ? moving.get(end.bodyId) : undefined
+          if (p) anchored.set(end, turnV([-p.rot[0], -p.rot[1], -p.rot[2], p.rot[3]], [end.pos[0] - p.pos[0], end.pos[1] - p.pos[1], end.pos[2] - p.pos[2]]))
+        }
+        const handle = ++jointHandle
+        mover.postMessage({ joint: { handle, op: 'rope', a: a.bodyId, b: b.bodyId, at: [a.pos[0], a.pos[1], a.pos[2]], to: [b.pos[0], b.pos[1], b.pos[2]], length, breaks } } satisfies Ask)
+        wakeBodies()
+        return handle
+      },
+      jointsSetWinch: (handle, speed) => {
+        if (far || isResetInProgress()) return false
+        mover.postMessage({ winch: { handle, speed } } satisfies Ask)
+        wakeBodies()
+        return true
+      },
+      // A rope let go (#412): an evicted grapple cable leaves the live solver too, not only the picture.
+      jointsRemove: (handle) => {
+        if (far || isResetInProgress()) return false
+        mover.postMessage({ removeJoint: handle } satisfies Ask)
+        wakeBodies()
+        return true
+      },
+      anchorAt: (end) => {
+        if (!end.bodyId) return end.pos
+        const p = moving.get(end.bodyId), local = anchored.get(end)
+        if (!p || !local) return null
+        const w = turnV(p.rot, local)
+        return [p.pos[0] + w[0], p.pos[1] + w[1], p.pos[2] + w[2]]
+      },
+    }, { cellScale: 1 })
+  }).then((made) => { combat = made; pickTool(getTool()) })
+
   const spellsReady = behind('spells', (eagerAll ? Promise.resolve() : (LOCAL ? afterDissolve : firstPicture).then(() => new Promise<void>((r) => setTimeout(r, 0)))).then(() => Promise.all([
-    import('../cleave.ts').then(({ createCleave }) => createCleave(gpu, gpu.sceneFormat, {
-      reach: CLEAVE_REACH,
-      onCut: cleft,
-      onCue: (what, much) => getEars()?.cleave(what, much),
-      probe: (eye, dir, reach) => rayHit(eye, dir, reach)?.dist ?? null,
-    })).then((made) => {
-      cleave = made
-      if (getTools()[getTool()]?.name === 'Cleave') pickTool(getTool())
-    }),
-    import('../rewind.ts').then(({ createRewind }) => createRewind(gpu, gpu.sceneFormat, {
-      ground: (x, z) => core.ground_at(Math.round(x), Math.round(z)),
-      onCue: (what) => getEars()?.rewind(what === 'back' ? 'rewinding' : what === 'go' ? 'live' : 'frozen'),
-    })).then((made) => {
-      rewind = made
-      pillars?.attachRewind(made)
-      made.onPose = (id, pos, rot) => { const p = moving.get(id); if (!p) return; p.pos = [pos[0], pos[1], pos[2]]; p.rot = [rot[0], rot[1], rot[2], rot[3]]; went.delete(p) }
-      // Let go after it was wound back: each piece goes on from where it was put, as it was going then.
-      made.onResumePose = (id, pos, rot, vel, spin) => { if (!far && moving.has(id)) mover.postMessage({ pose: { id, pos: [pos[0], pos[1], pos[2]], rot: [rot[0], rot[1], rot[2], rot[3]], vel: [vel[0], vel[1], vel[2]], spin: [spin[0], spin[1], spin[2]] } } satisfies Ask) }
-    }),
-    query.get('grass') === '0' || off.has('grass') ? null : import('../grass.ts').then(({ createGrass }) => createGrass(device, gpu.sceneFormat, march)).then((made) => {
-      grass = made
-      const s = getShown()
-      made.light(s.sun, s.day)
-    }),
-    query.get('avbd') === '0' || off.has('avbd') || !hasCompute ? null : import('../avbd-rubble.ts').then(({ createAvbdRubble }) => createAvbdRubble(device, gpu.sceneFormat, march, core.rubble_tile ? { fillTile: (x0, z0, step, n, fromY, out) => { const ptr = core.rubble_tile!(x0, z0, step, n, fromY, 96, 64); out.set(wasmView(Float32Array, core.memory, ptr, n * n)) } } : groundUnder)).then((made) => {
-      rubble = made
-      const s = getShown()
-      made.light(s.sun, s.day)
-    }),
-    Promise.all([import('../combat-tools.ts'), import('../weapon-pose.ts'), import('../weapon-mesh.ts'), import('../sports-court.ts')]).then(([{ createCombatTools, hasMeleeExports }, { weaponPose }, { WEAPON_MESHES }, { SportsWasm }]) => {
-      weaponPoseFn = weaponPose
-      weaponMeshes = WEAPON_MESHES
-      return createCombatTools(device, gpu.sceneFormat, {
-        holder: weaponHolder,
-        viewWeaponMesh: () => firstPersonWeapon !== null,
-        melee: hasMeleeExports(core) ? core : null,
-        sports: (() => {
-          try { return new SportsWasm(core as never) } catch { return null }
-        })(),
-        combatAudio: combatEars,
-        emitSparks: (at, dir, count, colour) => smoke.emitMoltenSparks(at, count, dir, colour),
-        raycast: rayHit,
-        firearmRaycast,
-        groundAt: (x, z) => core.ground_at(Math.round(x), Math.round(z)),
-        carveCells,
-        // The blade through loose pieces it passes (the world's cells come as the arena's kerf).
-        carveCapsule: (a, b, radius) => {
-          for (const [id, p] of moving) {
-            // (a thing wearing its fine look has its own piece hidden, `cell` 0, by living.ts: its cells are still the world's size)
-            const r = Math.hypot(p.born.size[0], p.born.size[1], p.born.size[2]) * (p.cell || 1) * 0.5 + radius
-            const ab = [b[0] - a[0], b[1] - a[1], b[2] - a[2]], ap = [p.pos[0] - a[0], p.pos[1] - a[1], p.pos[2] - a[2]]
-            const k = Math.max(0, Math.min(1, (ap[0] * ab[0] + ap[1] * ab[1] + ap[2] * ab[2]) / Math.max(1e-6, ab[0] * ab[0] + ab[1] * ab[1] + ab[2] * ab[2])))
-            if (Math.hypot(ap[0] - ab[0] * k, ap[1] - ab[1] * k, ap[2] - ab[2] * k) < r) fight({ op: 'carveCapsule', body: id, a: [a[0], a[1], a[2]], b: [b[0], b[1], b[2]], radius })
-          }
-          knock(b, 10, 20, 300)
-        },
-        igniteCell: (cell) => {
-          const now = simClock.nowMs()
-          if (far || isResetInProgress() || blockIfShielded() || now - litAt < 200) return
-          litAt = now
-          mover.postMessage({ ignite: [cell[0], cell[1], cell[2]], radius: 2, tick: 0 } satisfies Ask)
-        },
-        ballisticsFire: (caliber, from, dir, hit) => {
-          if (far || isResetInProgress() || blockIfShielded()) return 0
-          fight({ op: 'ballistics', caliber, from: [...from], dir: [...dir] })
-          const impactCal = caliber === 5 ? 0 : caliber === 6 ? 2 : caliber
-          emitGunshotShock(from, impactCal >= 2 ? 28 : impactCal === 0 ? 18 : 22)
-          if (!hit) return 0
-          if (hit.npcSeed !== undefined && hit.npcBone !== undefined) {
-            const person = folkSeen.get(hit.npcSeed)
-            if (person && applyFolkShot({
-              person, bone: hit.npcBone, pos: [...hit.pos], dist: hit.dist, alreadyRagdoll: hit.npcAlreadyRagdoll ?? false,
-            }, dir, 'rifle', { caliber })) return 0
-          } else if (!hitVehicleBody(hit, dir, 'rifle')) {
-            if (hit.bodyId) triggerHitmarker()
-            else pillars?.onBulletHit(hit.pos, hit.normal, hit.material, impactCal)
-          }
-          if (hit.dist > 80) emitGunshotShock(hit.pos, 16)
-          return 0
-        },
-        shockwaveBlast: (at, radius, pressure, shrapnel) => {
-          fight({ op: 'shockwave', at: [at[0], at[1], at[2]], radius, pressure, shrapnel })
-          strike([Math.round(at[0]), Math.round(at[1]), Math.round(at[2])], Math.min(16, Math.round(radius * 0.3)), true)
-          return 1
-        },
-        onRocketHit: (hit, dir) => {
-          hitVehicleBody(hit, dir, 'rocket')
-          if (hit.bodyId === 0 && !hit.car && hit.npcSeed === undefined) {
-            pillars?.onRocketHit(hit.pos, hit.normal, 12)
-          }
-        },
-        beamsFire: (from, dir, power, dt) => {
-          fight({ op: 'beams', from: [from[0], from[1], from[2]], dir: [dir[0], dir[1], dir[2]], power, dt })
-          emitGunshotShock(from, 16)
-          let o: V3 = [from[0], from[1], from[2]]
-          let d = unitV(dir)
-          let left = 512
-          for (let bounce = 0; bounce <= 6 && left > 0.5; bounce++) {
-            const bh = rayHit(o, d, left)
-            const folkHit = shootFolk(o, d, bh?.npcSeed !== undefined ? bh.dist + 4 : (bh?.dist ?? left), 'laser', { dt })
-            if (!bh) break
-            if (bounce === 0 && !folkHit && bh.dist > 80) emitGunshotShock(bh.pos, 14)
-            if (bh.bodyId === 0 && !bh.car && bh.npcSeed === undefined) {
-              pillars?.onLaserHit(o, bh.pos, bh.normal)
-            }
-            hitVehicleBody(bh, d, 'laser')
-            left -= bh.dist
-            if (!bh.mirror) break
-            const dn = d[0] * bh.normal[0] + d[1] * bh.normal[1] + d[2] * bh.normal[2]
-            d = unitV([d[0] - 2 * dn * bh.normal[0], d[1] - 2 * dn * bh.normal[1], d[2] - 2 * dn * bh.normal[2]])
-            o = [bh.pos[0] + bh.normal[0] * 0.05, bh.pos[1] + bh.normal[1] * 0.05, bh.pos[2] + bh.normal[2] * 0.05]
-          }
-        },
-        jointsAddRope: (a, b, length, breaks) => {
-          if (far || isResetInProgress()) return 0
-          for (const end of [a, b]) {
-            const p = end.bodyId ? moving.get(end.bodyId) : undefined
-            if (p) anchored.set(end, turnV([-p.rot[0], -p.rot[1], -p.rot[2], p.rot[3]], [end.pos[0] - p.pos[0], end.pos[1] - p.pos[1], end.pos[2] - p.pos[2]]))
-          }
-          const handle = ++jointHandle
-          mover.postMessage({ joint: { handle, op: 'rope', a: a.bodyId, b: b.bodyId, at: [a.pos[0], a.pos[1], a.pos[2]], to: [b.pos[0], b.pos[1], b.pos[2]], length, breaks } } satisfies Ask)
-          wakeBodies()
-          return handle
-        },
-        jointsSetWinch: (handle, speed) => {
-          if (far || isResetInProgress()) return false
-          mover.postMessage({ winch: { handle, speed } } satisfies Ask)
-          wakeBodies()
-          return true
-        },
-        // A rope let go (#412): an evicted grapple cable leaves the live solver too, not only the picture.
-        jointsRemove: (handle) => {
-          if (far || isResetInProgress()) return false
-          mover.postMessage({ removeJoint: handle } satisfies Ask)
-          wakeBodies()
-          return true
-        },
-        anchorAt: (end) => {
-          if (!end.bodyId) return end.pos
-          const p = moving.get(end.bodyId), local = anchored.get(end)
-          if (!p || !local) return null
-          const w = turnV(p.rot, local)
-          return [p.pos[0] + w[0], p.pos[1] + w[1], p.pos[2] + w[2]]
-        },
-      }, { cellScale: 1 })
-    }).then((made) => { combat = made; pickTool(getTool()) }),
+    openCleavePass(),
+    openRewindPass(),
+    openGrassPass(),
+    openRubblePass(),
+    openCombatToolsPass(),
   ])).catch((e) => { console.warn('spells: not all could be made', e); report.notes.push(`spells: ${e}`) }))
 
   /** Reusable scratch array + pooled entries for `rewind.record()` so parked/moving bodies allocate nothing per frame (#330). */
@@ -1373,7 +1384,7 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
     stepFight,
     drawSpells,
     shooterApi,
-    rebindGpu(next) {
+    async rebindGpu(next) {
       gpu = next.gpu
       device = next.gpu.device
       world = next.world
@@ -1383,10 +1394,19 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
       if (next.debris) debris = next.debris
       if (next.water) water = next.water
       if (next.ragdolls) ragdolls = next.ragdolls
-      grass = next.grass
-      rubble = next.rubble
-      rewind = next.rewind
-      if (pillars && next.rewind) pillars.attachRewind(next.rewind)
+      // Clear stale GPU handles before recreating on the replacement device so nothing draws with dead pipelines.
+      cleave = null
+      combat = null
+      grass = null
+      rubble = null
+      rewind = null
+      await Promise.all([
+        openCleavePass().catch(() => {}),
+        openRewindPass().catch(() => {}),
+        openGrassPass().catch(() => {}),
+        openRubblePass().catch(() => {}),
+        openCombatToolsPass().catch(() => {}),
+      ])
     },
   }
 }

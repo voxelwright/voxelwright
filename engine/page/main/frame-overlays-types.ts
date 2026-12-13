@@ -175,6 +175,7 @@ export interface OverlayRenderer {
   readonly overlayPasses: OverlayPasses
   readonly lastCatenaryActive: boolean
   readonly renderGraph?: RenderGraph
+  renderGraphStats?(): ReturnType<RenderGraph['stats']>
   resetStats(): void
   draw(frame: OverlayFrameInput): OverlayDrawResult
   destroy?(): void

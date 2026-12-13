@@ -172,6 +172,8 @@ export interface InteriorSystem {
   prepareSigns(to: Target, view: View, sun: readonly [number, number, number], day: number, dull: number, temporal?: OverlayTemporal): boolean
   recordSigns(pass: GPURenderPassEncoder): void
   folk(view: View, seconds: number): readonly Person[]
+  /** Rebinds GPU device/format/pieces after `device.lost` recovery so interiors remain usable (#1495). */
+  rebindGpu(next: { readonly device: GPUDevice; readonly format: GPUTextureFormat; readonly pieces: Pieces }): void
 }
 
 function hashStr(s: string): number {
@@ -1227,10 +1229,16 @@ export function createInteriorSystem(opts: InteriorSystemOptions): InteriorSyste
   const overrides = new Map<string, InteriorBlueprint>()
   let signsPass: StorefrontSigns | null = null
   let signsOpening: Promise<void> | null = null
+  let signsGen = 0
   let pendingSigns: SignSpec[] | null = null
   const ensureSignsPass = () => {
     if (signsPass || signsOpening) return
+    const gen = signsGen
     signsOpening = createStorefrontSigns(opts.device, opts.format, DEVICE === 'phone' ? { rows: 4 } : undefined).then((sp) => {
+      if (gen !== signsGen) {
+        sp.destroy()
+        return
+      }
       signsOpening = null
       if (!active && DEVICE === 'phone') {
         sp.destroy()
@@ -1241,7 +1249,7 @@ export function createInteriorSystem(opts: InteriorSystemOptions): InteriorSyste
         sp.sync(pendingSigns)
         pendingSigns = null
       }
-    }).catch(() => { signsOpening = null })
+    }).catch(() => { if (gen === signsGen) signsOpening = null })
   }
   const moduleKit = getInteriorModuleKit()
 
@@ -2171,5 +2179,15 @@ export function createInteriorSystem(opts: InteriorSystemOptions): InteriorSyste
       signsPass.record(pass)
     },
     folk,
+    rebindGpu(next) {
+      signsGen++
+      try { signsPass?.destroy() } catch { /* old device already lost */ }
+      signsPass = null
+      signsOpening = null
+      pendingSigns = null
+      opts.device = next.device
+      opts.format = next.format
+      opts.pieces = next.pieces
+    },
   }
 }

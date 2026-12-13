@@ -605,6 +605,54 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
     deferredFroxelSkyWeight: null,
   }
   const overlayGraph = createRenderGraph(device, { cullUnused: false, mergePasses: true })
+  const overlayFrameStats = {
+    declaredPassCount: 0,
+    compiledPassCount: 0,
+    culledPassCount: 0,
+    renderPassCount: 0,
+    openedRenderPassCount: 0,
+    mergedRenderPassCount: 0,
+    virtualCount: 0,
+    virtualBytes: 0,
+    physicalCount: 0,
+    physicalBytes: 0,
+    savedBytes: 0,
+    aliasingRatio: 1,
+    poolTextureCount: 0,
+    poolBytes: 0,
+  }
+  const resetOverlayFrameStats = () => {
+    overlayFrameStats.declaredPassCount = 0
+    overlayFrameStats.compiledPassCount = 0
+    overlayFrameStats.culledPassCount = 0
+    overlayFrameStats.renderPassCount = 0
+    overlayFrameStats.openedRenderPassCount = 0
+    overlayFrameStats.mergedRenderPassCount = 0
+    overlayFrameStats.virtualCount = 0
+    overlayFrameStats.virtualBytes = 0
+    overlayFrameStats.physicalCount = 0
+    overlayFrameStats.physicalBytes = 0
+    overlayFrameStats.savedBytes = 0
+    overlayFrameStats.aliasingRatio = 1
+    overlayFrameStats.poolTextureCount = 0
+    overlayFrameStats.poolBytes = 0
+  }
+  const accumOverlayFrameStats = (st: ReturnType<typeof overlayGraph.stats>) => {
+    overlayFrameStats.declaredPassCount += st.declaredPassCount
+    overlayFrameStats.compiledPassCount += st.compiledPassCount
+    overlayFrameStats.culledPassCount += st.culledPassCount
+    overlayFrameStats.renderPassCount += st.renderPassCount
+    overlayFrameStats.openedRenderPassCount += st.openedRenderPassCount
+    overlayFrameStats.mergedRenderPassCount += st.mergedRenderPassCount
+    overlayFrameStats.virtualCount += st.virtualCount
+    overlayFrameStats.virtualBytes += st.virtualBytes
+    overlayFrameStats.physicalCount = Math.max(overlayFrameStats.physicalCount, st.physicalCount)
+    overlayFrameStats.physicalBytes = Math.max(overlayFrameStats.physicalBytes, st.physicalBytes)
+    overlayFrameStats.savedBytes = Math.max(0, overlayFrameStats.virtualBytes - overlayFrameStats.physicalBytes)
+    overlayFrameStats.aliasingRatio = overlayFrameStats.virtualBytes > 0 ? overlayFrameStats.physicalBytes / overlayFrameStats.virtualBytes : 1
+    overlayFrameStats.poolTextureCount = st.poolTextureCount
+    overlayFrameStats.poolBytes = st.poolBytes
+  }
   const piecesMainRingScratch = { append: false, tubeLights: march.tubeLights.buffer }
   const piecesReflRingScratch = { append: false, tubeLights: march.tubeLights.buffer }
 
@@ -739,6 +787,7 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
       } = frameInput
 
       const heroRenderer = getHeroRenderer()
+      resetOverlayFrameStats()
       const heroVehicleMod = getHeroVehicleMod()
       const falling = getFalling()
       const carWheels = getCarWheels()
@@ -1408,7 +1457,7 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
               execute: ({ pass }) => folk.recordAux(pass),
             })
           }
-          overlayGraph.execute(encoder)
+          accumOverlayFrameStats(overlayGraph.execute(encoder))
         }
         // On-demand scissored workbench shader probe pass reading final `to.depth` explicitly so occluded interior faces
         // can never overwrite frontmost visible surface samples regardless of driver early-Z behavior (#584).
@@ -1645,7 +1694,7 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
           })
           if (useReact) reactiveWritten = true
         }
-        overlayGraph.execute(encoder)
+        accumOverlayFrameStats(overlayGraph.execute(encoder))
       }
       taaPass?.setFrameReactive(reactiveWritten)
 
@@ -1659,6 +1708,7 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
       return resultScratch
     },
     renderGraph: overlayGraph,
+    renderGraphStats: () => ({ ...overlayFrameStats }),
     destroy() {
       overlayGraph.destroy()
     },

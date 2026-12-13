@@ -584,6 +584,26 @@ console.log('6. attachDeviceLoss in-place recovery & retry cap fallback')
   await new Promise((r) => setTimeout(r, 10))
   check(!loss3.isLost() && !retryModal && retryAttempts === 2 && loss3.recoveryCount() === 1,
     `replacement device lost during rebind() retries under budget and recovers cleanly (attempts=${retryAttempts}, modal=${retryModal}, count=${loss3.recoveryCount()})`)
+
+  // 6d. Hung recovery attempt hits deadline, opens modal fallback, and ignores late completion.
+  let timeoutModal = false
+  let resolveHung = null
+  let initialCb4 = null
+  const loss4 = attachDeviceLoss({
+    gpu: { onLost(fn) { initialCb4 = fn } },
+    report: { notes: [] },
+    controls: { push: () => { timeoutModal = true } },
+    over: { status: () => {} },
+    maxRecoveries: 2,
+    recoveryTimeoutMs: 20,
+    onRecover: () => new Promise((resolve) => { resolveHung = resolve }),
+  })
+  initialCb4({ reason: 'unknown', message: 'hung recovery' })
+  await new Promise((r) => setTimeout(r, 45))
+  resolveHung?.(true)
+  await new Promise((r) => setTimeout(r, 10))
+  check(loss4.isLost() && timeoutModal && loss4.recoveryCount() === 0 && !loss4.isRecovering(),
+    `hung recovery times out to reload fallback and ignores late resolution (modal=${timeoutModal}, count=${loss4.recoveryCount()}, recovering=${loss4.isRecovering()})`)
 }
 
 if (failures.length) {

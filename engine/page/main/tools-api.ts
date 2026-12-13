@@ -302,6 +302,23 @@ export interface ToolsApiController {
   recore(url: string): Promise<number>
   setEnvProbeSize(size: number): Promise<EnvProbeSize | null>
   taken(edit: Edit): boolean
+  /** Rebinds wand actions (`powers`/`oncast`) and GPU pass refs onto the replacement device after `device.lost` recovery (#1495). */
+  rebindGpu(next: {
+    readonly gpu: Gpu
+    readonly device: GPUDevice
+    readonly world: World
+    readonly march: Marcher
+    readonly blit: GlowPass
+    readonly farModel: Far
+    readonly marine: Fog | null
+    readonly falling: Pieces | null
+    readonly folk: People | null
+    readonly staff: Wand | null
+    readonly debris: Crumbs | null
+    readonly smoke: Puffs | null
+    readonly water: Flowing | null
+    readonly carWheels: Wheels | null
+  }): void
 }
 
 /** Reload the page, sector workers and foot shadow together. Loose bodies stay in the mover. */
@@ -439,9 +456,9 @@ export function createRecore(deps: Pick<ToolsApiDeps,
 
 export async function createToolsAndApi(deps: ToolsApiDeps): Promise<ToolsApiController> {
   const {
-    query, canvas, gpu, device, core, world, getShadowCoreReverted,
-    budgetTier, hasCompute, march, blit, farModel, marine, falling, folk, folkClock, staff,
-    debris, smoke, water, carWheels, streaks, pluginDraws, shades, groundUnder, groundSample,
+    query, canvas, core, getShadowCoreReverted,
+    budgetTier, hasCompute, folkClock,
+    streaks, pluginDraws, shades, groundUnder, groundSample,
     off, overlayPasses, spent, laps, pacing, engineGraphics,
     getScale, setScale, getFlags, setFlags, getHour, setHour, getFov, getDriveFov,
     getLampPhaseOverride, setLampPhaseOverride, applyHeroSurfaceMask, getPaused, setPaused, isMenuPaused,
@@ -465,6 +482,7 @@ export async function createToolsAndApi(deps: ToolsApiDeps): Promise<ToolsApiCon
     wheelVehicles, drawAhead, fallOn, stepSpells, stepFight, drawSpells, syncWeapon, worldPace,
     shade, car, fineCar, hands, carried, block, beforeEye, thing, restedRows, rowsOf, fineRows, ball, stream,
   } = deps
+  let { gpu, device, world, march, blit, farModel, marine, falling, folk, staff, debris, smoke, water, carWheels } = deps
 
   // ── Tools ───────────────────────────────────────────────────────────────
   // Reorganized weapon wheel slots:
@@ -830,21 +848,24 @@ export async function createToolsAndApi(deps: ToolsApiDeps): Promise<ToolsApiCon
   })
   const casts = () => { staff.powers = [{ name: inHand?.name ?? 'Fireball' }, ...grip.offered.filter((o) => o.aim).map((o) => ({ name: o.word, offer: o }))] }
   grip.onchange = casts
-  casts()
   if (!LOCAL) await ensureSpellsMod()
   else if (!globalThis.VW_LANDING) void behind('spell tools', afterDissolve.then(() => ensureSpellsMod()))
   /** Casts a spell at a target, and says why not if it could not be. */
   const spell = (which: Spell, target: Aim | null) => { if (!magic) return 'spells loading'; const why = magic.cast(which, target, view()); if (why) over.notice(why); return why }
-  staff.oncast = (target) => {
-    const offer = (staff.powers[staff.power] as { offer?: (typeof grip.offered)[number] } | undefined)?.offer
-    if (!offer) {
-      if (inHand && magic) spell(inHand, target)
-      else void ensureSpellsMod().then(({ mod }) => { inHand ??= mod.LIBRARY[0]; spell(inHand, target) })
-      return
+  const bindStaffHandlers = (s: Wand) => {
+    casts()
+    s.oncast = (target) => {
+      const offer = (s.powers[s.power] as { offer?: (typeof grip.offered)[number] } | undefined)?.offer
+      if (!offer) {
+        if (inHand && magic) spell(inHand, target)
+        else void ensureSpellsMod().then(({ mod }) => { inHand ??= mod.LIBRARY[0]; spell(inHand, target) })
+        return
+      }
+      grip.do(offer)
+      if (offer.hold) grip.do(offer, 'up')
     }
-    grip.do(offer)
-    if (offer.hold) grip.do(offer, 'up')
   }
+  bindStaffHandlers(staff)
   // Words alone that call a known spell are taken before they are a wish; anything else is the making lane's wish.
   over.line.take((ask, dry) => {
     if (!staff.held) return false
@@ -1288,5 +1309,25 @@ export async function createToolsAndApi(deps: ToolsApiDeps): Promise<ToolsApiCon
     recore,
     setEnvProbeSize,
     taken,
+    rebindGpu(next) {
+      gpu = next.gpu
+      device = next.device
+      world = next.world
+      march = next.march
+      blit = next.blit
+      farModel = next.farModel
+      if (next.marine) marine = next.marine
+      if (next.falling) falling = next.falling
+      if (next.folk) folk = next.folk
+      if (next.staff) {
+        staff = next.staff
+        bindStaffHandlers(staff)
+      }
+      if (next.debris) debris = next.debris
+      if (next.smoke) smoke = next.smoke
+      if (next.water) water = next.water
+      if (next.carWheels) carWheels = next.carWheels
+      Object.assign(engineObj, { world, gpu, march, wand: staff, falling, far: farModel, wheels: carWheels })
+    },
   }
 }

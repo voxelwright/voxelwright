@@ -150,6 +150,10 @@ export interface PipelinesDeps {
   readonly skipSound?: boolean
   /** Existing quick-radio tuner preserved across in-place GPU recovery (#1495). */
   readonly existingQuickTuner?: QuickRadioTuner | null
+  /** Live marcher getter so preserved hearing (`ears`) reads post-recovery weather/underwater state (#1495). */
+  readonly getLiveMarch?: () => Marcher
+  /** Live water getter so preserved hearing (`ears`) reads post-recovery waterfall landings (#1495). */
+  readonly getLiveWater?: () => Flowing | null
 }
 
 export interface ShaderWarmupStatus {
@@ -1180,7 +1184,7 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
           top: core.top_at,
           afoot: () => deps.getPlayHooks()?.me.on === true,
           entered: () => loaderGone && deps.getFirst()?.engaged !== false,
-          falls: () => ctrl.water?.landings ?? [],
+          falls: () => (deps.getLiveWater ? deps.getLiveWater() : ctrl.water)?.landings ?? [],
           piers: () => sfPiers,
           crowd: (at) => {
             const folk = deps.getStreetLife?.()?.people
@@ -1194,9 +1198,9 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
             return n
           },
           paving: core.paving_at,
-          roadStep: (x, z, y) => core.world_road_step?.(x, z, y, march.rain) ?? 0,
-          rain: () => march.rain,
-          under: () => march.under,
+          roadStep: (x, z, y) => core.world_road_step?.(x, z, y, (deps.getLiveMarch ? deps.getLiveMarch() : march).rain) ?? 0,
+          rain: () => (deps.getLiveMarch ? deps.getLiveMarch() : march).rain,
+          under: () => (deps.getLiveMarch ? deps.getLiveMarch() : march).under,
           flames: deps.getFlames,
           bodies: deps.getBodies,
           hour: () => deps.getHour() ?? 12,

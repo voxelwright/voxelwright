@@ -49,6 +49,8 @@ export interface DeviceLossDeps {
   onRecovered?: (() => void) | undefined
   /** Maximum automatic in-place recoveries before falling back to the modal reload card (default `3`). */
   maxRecoveries?: number | undefined
+  /** Deadline in ms for a single in-place recovery attempt before falling back to the reload card (default `15000`). */
+  recoveryTimeoutMs?: number | undefined
 }
 
 export interface DeviceLossState {
@@ -156,7 +158,9 @@ export function attachDeviceLoss(deps: DeviceLossDeps): DeviceLossState {
   let recovering = false
   let recoveries = 0
   let recoveryAttempts = 0
+  let activeAttempt = 0
   const maxRecoveries = Math.max(0, deps.maxRecoveries ?? 3)
+  const recoveryTimeoutMs = Math.max(0, deps.recoveryTimeoutMs ?? 15_000)
   let shown = false
   let pageUnloading = false
   let boundGpu: Pick<Gpu, 'onLost'> | null = null
@@ -196,10 +200,23 @@ export function attachDeviceLoss(deps: DeviceLossDeps): DeviceLossState {
     deps.report.notes.push(`device lost: ${info.reason}`)
     if (deps.onRecover && !pageUnloading && recoveryAttempts < maxRecoveries) {
       recoveryAttempts++
+      const myAttempt = ++activeAttempt
       recovering = true
       lostDuringRecovery = null
-      void deps.onRecover(info).then(
+      let timer: ReturnType<typeof setTimeout> | null = null
+      const recoverWork = deps.onRecover(info)
+      const raced = recoveryTimeoutMs > 0
+        ? Promise.race([
+            recoverWork,
+            new Promise<never>((_, reject) => {
+              timer = setTimeout(() => reject(new Error(`device recovery timed out after ${recoveryTimeoutMs} ms`)), recoveryTimeoutMs)
+            }),
+          ])
+        : recoverWork
+      void raced.then(
         (ok) => {
+          if (timer !== null) { clearTimeout(timer); timer = null }
+          if (myAttempt !== activeAttempt) return
           recovering = false
           const nestedLoss = lostDuringRecovery
           lostDuringRecovery = null
@@ -221,6 +238,9 @@ export function attachDeviceLoss(deps: DeviceLossDeps): DeviceLossState {
           }
         },
         (err) => {
+          if (timer !== null) { clearTimeout(timer); timer = null }
+          if (myAttempt !== activeAttempt) return
+          activeAttempt++
           recovering = false
           const nestedLoss = lostDuringRecovery
           lostDuringRecovery = null

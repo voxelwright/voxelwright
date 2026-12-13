@@ -279,6 +279,8 @@ async function bootGame(fromColdStudio = false): Promise<GameRuntime> {
       onVolCloudsReset: () => { if (sceneRenderer) sceneRenderer.volCloudsNeedsReset = true },
       skipSound: opts?.skipSound,
       existingQuickTuner: opts?.existingQuickTuner,
+      getLiveMarch: () => march,
+      getLiveWater: () => pipelines.water,
     })
     pipelines = p
     march = p.march
@@ -532,7 +534,7 @@ async function bootGame(fromColdStudio = false): Promise<GameRuntime> {
     g.shaders = pipelines.shaders
     g.renderGraphStats = () => ({
       march: march.renderGraphStats?.() ?? null,
-      overlay: overlayRenderer?.renderGraph?.stats() ?? null,
+      overlay: overlayRenderer?.renderGraphStats?.() ?? overlayRenderer?.renderGraph?.stats() ?? null,
     })
     g.recoveryCount = () => deviceLoss?.recoveryCount() ?? 0
     g.drawnFrames = () => frameLoop?.drawnFrames ?? 0
@@ -569,18 +571,19 @@ async function bootGame(fromColdStudio = false): Promise<GameRuntime> {
       const prevHour = atmos.hour
       const prevUpscaleMode = graphics.upscaleMode
       const prevTaaEnabled = graphics.taaEnabled
-      const savedEdits = world.activeEdits()
       const savedWatchers = [...frameLoop.watchers]
       const keptEars = pipelines.ears
       const keptSoundVoice = pipelines.soundVoice
       const keptQuickTuner = pipelines.quickTuner
 
       // 1. Unified destroy() across every active GPU render pass, RenderGraph, target, and World.
+      // Pause mover-bridge edit delivery FIRST so any in-flight mover replies are buffered instead of lost.
       gpuGeneration++
       const safe = (fn?: () => void) => { try { fn?.() } catch { /* old device already lost */ } }
       safe(() => frameLoop.destroy())
       safe(() => overlayRenderer.destroy?.())
       safe(() => slots.destroyTier2Gpu?.())
+      const savedEdits = world.activeEdits()
       safe(() => shaderProbeGpu?.destroy())
       shaderProbeGpu = null
       shaderProbeLoading = null

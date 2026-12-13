@@ -690,11 +690,10 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
   let retainedFolkFrom: People['from'] = []
   let retainedFolkFootGround: People['footGround'] = null
   let retainedFolkViewWeapon: People['viewWeapon'] = undefined
-  let recoveredGrass: Grass | null = null
-  let recoveredRubble: AvbdRubble | null = null
-  let recoveredRewind: Rewind | null = null
   slots.destroyTier2Gpu = () => {
     const safe = (fn?: () => void) => { try { fn?.() } catch { /* old device already lost */ } }
+    // Buffer incoming mover edits before main.ts snapshots & destroys the old World.
+    safe(() => moverBridge.pauseForRecovery())
     // Snapshot CPU gameplay providers attached to live `folk` before the old GPU People renderer is destroyed.
     const curFolk = tier1.pipelines.folk
     if (curFolk) {
@@ -703,12 +702,9 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
       retainedFolkViewWeapon = curFolk.viewWeapon
     }
     safe(() => combatSpells?.combat?.destroy())
-    safe(() => (recoveredRubble ?? combatSpells?.rubble)?.dispose())
-    safe(() => (recoveredGrass ?? combatSpells?.grass)?.dispose())
-    safe(() => (recoveredRewind ?? combatSpells?.rewind)?.destroy?.())
-    recoveredGrass = null
-    recoveredRubble = null
-    recoveredRewind = null
+    safe(() => combatSpells?.rubble?.dispose())
+    safe(() => combatSpells?.grass?.dispose())
+    safe(() => combatSpells?.rewind?.destroy?.())
     safe(() => slots.sourceDisplay?.unload?.())
     slots.sourceDisplay = null
     slots.portalDraw = null
@@ -733,7 +729,7 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
     slots.getPillars = () => null
   }
   slots.rebindTier2Gpu = async ({ gpu: nextGpu, device: nextDevice, world: nextWorld, march: nextMarch, farModel: nextFarModel, pipelines: nextPipelines }) => {
-    // Rebind mover bridge so solo terrain edits and water heightfield windows target the replacement GPU stack.
+    // Rebind mover bridge so solo terrain edits, edit retirement, far exclusions, surviving pieces, and water target the replacement GPU stack.
     moverBridge.rebindGpu({
       world: nextWorld,
       farModel: nextFarModel,
@@ -745,22 +741,50 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
       water: nextPipelines.water,
       ragdolls: nextPipelines.ragdolls,
     })
+    // Rebind tools/wand handlers (`powers`/`oncast`) onto the replacement staff & GPU passes.
+    toolsApi?.rebindGpu({
+      gpu: nextGpu,
+      device: nextDevice,
+      world: nextWorld,
+      march: nextMarch,
+      blit: nextPipelines.blit,
+      farModel: nextFarModel,
+      marine: nextPipelines.marine,
+      falling: nextPipelines.falling,
+      folk: nextPipelines.folk,
+      staff: nextPipelines.staff,
+      debris: nextPipelines.debris,
+      smoke: nextPipelines.smoke,
+      water: nextPipelines.water,
+      carWheels: nextPipelines.carWheels,
+    })
     // Reconnect retained pedestrian/player providers onto the recovered People pass.
     if (nextPipelines.folk) {
       for (const provider of retainedFolkFrom) nextPipelines.folk.from.push(provider)
       nextPipelines.folk.footGround = retainedFolkFootGround
       nextPipelines.folk.viewWeapon = retainedFolkViewWeapon
     }
-    // Re-create Tier 2 GPU effects, neighborhood storefronts, and character renderer on the recovered device.
-    const nextHasCompute = typeof nextDevice.createComputePipelineAsync === 'function'
-    const [nextGrass, nextRubble, nextRewind, nextNeighborhood] = await Promise.all([
-      query.get('grass') === '0' || off.has('grass')
-        ? Promise.resolve(null)
-        : import('../grass.ts').then(({ createGrass }) => createGrass(nextDevice, nextGpu.sceneFormat, nextMarch)).catch(() => null),
-      query.get('avbd') === '0' || off.has('avbd') || !nextHasCompute
-        ? Promise.resolve(null)
-        : import('../avbd-rubble.ts').then(({ createAvbdRubble }) => createAvbdRubble(nextDevice, nextGpu.sceneFormat, nextMarch, groundUnder)).catch(() => null),
-      import('../rewind.ts').then(({ createRewind }) => createRewind(nextGpu, nextGpu.sceneFormat)).catch(() => null),
+    // Rebind interiors & walk-in shops onto the replacement GPU device and restore their getters.
+    if (playFeat?.interiors && nextPipelines.falling) {
+      playFeat.interiors.rebindGpu({ device: nextDevice, format: nextGpu.sceneFormat, pieces: nextPipelines.falling })
+      slots.getInteriorSys = () => playFeat?.interiors ?? null
+    }
+    if (playFeat?.walkIn && nextPipelines.falling) {
+      playFeat.walkIn.rebindGpu({ device: nextDevice, format: nextGpu.sceneFormat, pieces: nextPipelines.falling, changes: nextWorld })
+      slots.getWalkInSys = () => playFeat?.walkIn ?? null
+    }
+    // Recreate Cleave, Rewind (with onPose/onResumePose/onCue), Grass, AVBD Rubble, CombatTools, and Neighborhood on the replacement device.
+    const [, nextNeighborhood] = await Promise.all([
+      combatSpells?.rebindGpu({
+        gpu: nextGpu,
+        world: nextWorld,
+        march: nextMarch,
+        staff: nextPipelines.staff,
+        smoke: nextPipelines.smoke,
+        debris: nextPipelines.debris,
+        water: nextPipelines.water,
+        ragdolls: nextPipelines.ragdolls,
+      }) ?? Promise.resolve(),
       streetKept && nextPipelines.falling
         ? streetKept.recreateNeighborhood({
             device: nextDevice,
@@ -772,30 +796,18 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
           })
         : Promise.resolve(null),
     ])
-    recoveredGrass = nextGrass
-    recoveredRubble = nextRubble
-    recoveredRewind = nextRewind
-    // Reconnect combatSpells to the replacement rewind/grass/rubble BEFORE publishing `slots.getRewind`.
-    combatSpells?.rebindGpu({
-      gpu: nextGpu,
-      world: nextWorld,
-      march: nextMarch,
-      staff: nextPipelines.staff,
-      smoke: nextPipelines.smoke,
-      debris: nextPipelines.debris,
-      water: nextPipelines.water,
-      ragdolls: nextPipelines.ragdolls,
-      grass: recoveredGrass,
-      rubble: recoveredRubble,
-      rewind: recoveredRewind,
-    })
-    slots.getGrass = () => recoveredGrass
-    slots.getRubble = () => recoveredRubble
-    slots.getRewind = () => recoveredRewind
+    slots.getCombat = () => combatSpells?.combat ?? null
+    slots.getCleave = () => combatSpells?.cleave ?? null
+    slots.getGrass = () => combatSpells?.grass ?? null
+    slots.getRubble = () => combatSpells?.rubble ?? null
+    slots.getRewind = () => combatSpells?.rewind ?? null
+    slots.getPillars = () => combatSpells?.pillars ?? null
     if (nextNeighborhood) slots.getNeighborhood = () => streetKept?.neighborhood ?? null
-    if (recoveredGrass) tier1.scene.grassNeedsRefresh = true
+    if (combatSpells?.grass) tier1.scene.grassNeedsRefresh = true
+    // Reload optional skinned avatars with a short wait budget so slow network fetches can never hang GPU recovery.
     if (avatarCtrl && nextPipelines.folk) {
-      await avatarCtrl.rebindGpu({ device: nextDevice, march: nextMarch, folk: nextPipelines.folk }).catch(() => {})
+      const avatarReload = avatarCtrl.rebindGpu({ device: nextDevice, march: nextMarch, folk: nextPipelines.folk }).catch(() => {})
+      await Promise.race([avatarReload, new Promise<void>((r) => setTimeout(r, 2_000))])
     }
   }
 
