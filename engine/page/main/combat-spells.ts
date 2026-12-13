@@ -1205,7 +1205,6 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
   const turnScratch: [number, number, number] = [0, 0, 0]
   const restOriginScratch: [number, number, number] = [0, 0, 0]
   const vehicleById = new Map<number, Thing>()
-  let vehicleMapLen = -1
   const heroHeatRecency = new WeakMap<HeroHeat, { rev: number; lastHotSec: number }>()
 
   const turnVInto = (q: readonly number[], vx: number, vy: number, vz: number, out: [number, number, number]): [number, number, number] => {
@@ -1219,15 +1218,91 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
     return out
   }
 
-  const refreshVehicleMap = () => {
+  let vehicleMapLen = -1
+  let vehicleMapFirstId = -1
+  let vehicleMapLastId = -1
+  let vehicleMapBuiltThisFrame = false
+  const rebuildVehicleMap = () => {
     const list = alive.things
-    if (list.length === vehicleMapLen) return
     vehicleById.clear()
     for (let i = 0; i < list.length; i++) {
       const item = list[i]
       if ((item.controls ?? 'drive') === 'drive') vehicleById.set(item.id, item)
     }
     vehicleMapLen = list.length
+    vehicleMapFirstId = list.length > 0 ? list[0].id : -1
+    vehicleMapLastId = list.length > 0 ? list[list.length - 1].id : -1
+    vehicleMapBuiltThisFrame = true
+  }
+  const refreshVehicleMap = () => {
+    const list = alive.things
+    const firstId = list.length > 0 ? list[0].id : -1
+    const lastId = list.length > 0 ? list[list.length - 1].id : -1
+    if (list.length === vehicleMapLen && firstId === vehicleMapFirstId && lastId === vehicleMapLastId) return
+    rebuildVehicleMap()
+  }
+  // Hoisted visitor state + callback so thermal collection allocates 0 closures per frame.
+  let tmEx = 0, tmEy = 0, tmEz = 0, tmNowSec = 0, tmEmitCount = 0
+  let tmCarWheels: ReturnType<NonNullable<typeof deps.getCarWheels>> = null
+  const visitMovingThermal = (p: Piece, id: number) => {
+    if (tmEmitCount >= MAX_THERMAL_EMITTERS) return
+    const dx = p.pos[0] - tmEx, dy = p.pos[1] - tmEy, dz = p.pos[2] - tmEz
+    if (dx * dx + dy * dy + dz * dz > 1400 * 1400) return
+    const heroHeat = p.hero?.skin.heat
+    if (heroHeat?.values) {
+      const rest = heroHeat.restSize
+      const cell = p.cell || 1
+      restOriginScratch[0] = rest[0] * 0.5 * cell
+      restOriginScratch[1] = rest[1] * 0.5 * cell
+      restOriginScratch[2] = rest[2] * 0.5 * cell
+      const hScale = heroHeatTempScale(heroHeat, tmNowSec)
+      tmEmitCount = extractHeroHeatEmitters(
+        heroHeat,
+        p.pos,
+        p.rot,
+        restOriginScratch,
+        cell,
+        emitterScratch,
+        tmEmitCount,
+        4,
+        hScale,
+      )
+    }
+    let th = vehicleById.get(id)
+    if (!th && !vehicleMapBuiltThisFrame) {
+      rebuildVehicleMap()
+      th = vehicleById.get(id)
+    }
+    if (th) {
+      const fLocal = FRONT_AXIS_DIRS[(th.motor.front ?? 0) & 3]
+      const fwd = turnVInto(p.rot, fLocal[0], fLocal[1], fLocal[2], turnScratch)
+      const fwdX = fwd[0], fwdY = fwd[1], fwdZ = fwd[2]
+      const engX = p.pos[0] + fwdX * 14.5
+      const engY = p.pos[1] + fwdY * 14.5 + 3.8
+      const engZ = p.pos[2] + fwdZ * 14.5
+      tmEmitCount = pushEmitter(
+        tmEmitCount,
+        engX - fwdX * 4.5, engY, engZ - fwdZ * 4.5,
+        engX + fwdX * 4.5, engY + 1.5, engZ + fwdZ * 4.5,
+        7.8, 0.88, THERMAL_KIND_ENGINE,
+      )
+      const ws = tmCarWheels?.state.get(id)
+      if (ws && th.motor.feet) {
+        for (let wi = 0; wi < th.motor.feet.length && wi < ws.wheels.length && tmEmitCount < MAX_THERMAL_EMITTERS; wi++) {
+          const bh = ws.wheels[wi].heat
+          if (bh <= 0.12) continue
+          const ft = th.motor.feet[wi]
+          const lw = turnVInto(p.rot, ft.at[0], ft.at[1], ft.at[2], turnScratch)
+          const wx = p.pos[0] + lw[0], wy = p.pos[1] + lw[1], wz = p.pos[2] + lw[2]
+          tmEmitCount = pushEmitter(
+            tmEmitCount,
+            wx, wy - 1.2, wz,
+            wx, wy + 1.2, wz,
+            3.8, Math.min(1.35, 0.52 + bh * 0.85), THERMAL_KIND_BRAKE,
+          )
+        }
+      }
+    }
   }
 
   const heroHeatTempScale = (h: HeroHeat, nowSec: number): number => {
@@ -1586,64 +1661,12 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
       }
       if (wantThermal) {
         // 6b. Hero vehicle `HeroHeat` 3D `heatGrid` hotspots + warm engines + glowing brake rotors (zero-alloc O(1) lookup).
+        vehicleMapBuiltThisFrame = false
         refreshVehicleMap()
-        const carWheels = deps.getCarWheels?.() ?? null
-        moving.forEach((p, id) => {
-          if (emitCount >= MAX_THERMAL_EMITTERS) return
-          const dx = p.pos[0] - ex, dy = p.pos[1] - ey, dz = p.pos[2] - ez
-          if (dx * dx + dy * dy + dz * dz > 1400 * 1400) return
-          const heroHeat = p.hero?.skin.heat
-          if (heroHeat?.values) {
-            const rest = heroHeat.restSize
-            const cell = p.cell || 1
-            restOriginScratch[0] = rest[0] * 0.5 * cell
-            restOriginScratch[1] = rest[1] * 0.5 * cell
-            restOriginScratch[2] = rest[2] * 0.5 * cell
-            const hScale = heroHeatTempScale(heroHeat, nowSec)
-            emitCount = extractHeroHeatEmitters(
-              heroHeat,
-              p.pos,
-              p.rot,
-              restOriginScratch,
-              cell,
-              emitterScratch,
-              emitCount,
-              4,
-              hScale,
-            )
-          }
-          const th = vehicleById.get(id)
-          if (th) {
-            const fLocal = FRONT_AXIS_DIRS[(th.motor.front ?? 0) & 3]
-            const fwd = turnVInto(p.rot, fLocal[0], fLocal[1], fLocal[2], turnScratch)
-            const fwdX = fwd[0], fwdY = fwd[1], fwdZ = fwd[2]
-            const engX = p.pos[0] + fwdX * 14.5
-            const engY = p.pos[1] + fwdY * 14.5 + 3.8
-            const engZ = p.pos[2] + fwdZ * 14.5
-            emitCount = pushEmitter(
-              emitCount,
-              engX - fwdX * 4.5, engY, engZ - fwdZ * 4.5,
-              engX + fwdX * 4.5, engY + 1.5, engZ + fwdZ * 4.5,
-              7.8, 0.88, THERMAL_KIND_ENGINE,
-            )
-            const ws = carWheels?.state.get(id)
-            if (ws && th.motor.feet) {
-              for (let wi = 0; wi < th.motor.feet.length && wi < ws.wheels.length && emitCount < MAX_THERMAL_EMITTERS; wi++) {
-                const bh = ws.wheels[wi].heat
-                if (bh <= 0.12) continue
-                const ft = th.motor.feet[wi]
-                const lw = turnVInto(p.rot, ft.at[0], ft.at[1], ft.at[2], turnScratch)
-                const wx = p.pos[0] + lw[0], wy = p.pos[1] + lw[1], wz = p.pos[2] + lw[2]
-                emitCount = pushEmitter(
-                  emitCount,
-                  wx, wy - 1.2, wz,
-                  wx, wy + 1.2, wz,
-                  3.8, Math.min(1.35, 0.52 + bh * 0.85), THERMAL_KIND_BRAKE,
-                )
-              }
-            }
-          }
-        })
+        tmEx = ex; tmEy = ey; tmEz = ez; tmNowSec = nowSec; tmEmitCount = emitCount
+        tmCarWheels = deps.getCarWheels?.() ?? null
+        moving.forEach(visitMovingThermal)
+        emitCount = tmEmitCount
         // 6c. Nearby ambient street traffic cars (warm engines + exhausts).
         const streetCars = getStreetLife()?.snapshot(ex, ez, 850) ?? null
         if (streetCars) {
@@ -1698,14 +1721,23 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
     return isCombatOpticsActive(opticsOutScratch) ? opticsOutScratch : null
   }
 
-  /** Converts a world-space damage origin into a screen-space directional hit pulse (#1566). */
+  /** Converts a world-space damage origin into a screen-space directional hit pulse, or radial suppression for self-origin collisions (#1566). */
   const onPlayerDamage = (from: { readonly x: number; readonly z: number }, strength = 0.75) => {
     const v = view()
-    const dx = from.x - v.eye[0], dz = from.z - v.eye[2]
+    const ridePos = alive.riding ? moving.get(alive.riding.id)?.pos : null
+    const selfX = ridePos ? ridePos[0] : (me.feet ? me.feet.at[0] : v.eye[0])
+    const selfZ = ridePos ? ridePos[2] : (me.feet ? me.feet.at[2] : v.eye[2])
+    const dx = from.x - selfX, dz = from.z - selfZ
+    if (dx * dx + dz * dz < 2.25) {
+      // Self-origin damage (e.g. vehicle collision passing player position) has no external bearing:
+      // emit a non-directional radial impact jolt instead of a misleading top-of-screen directional arrow.
+      shooterApi.setSuppression(Math.min(1, (Number(strength) || 0.5) * 0.55))
+      return
+    }
     const rightDot = dx * v.right[0] + dz * v.right[2]
     const fwdDot = dx * v.forward[0] + dz * v.forward[2]
     // Screen-space angle matching combat-optics.ts `atan2(-ndc.y, ndc.x)`: 0 = right, -pi/2 = ahead/top, pi/2 = behind/bottom, pi = left.
-    const angle = Math.hypot(rightDot, fwdDot) > 1e-3 ? Math.atan2(-fwdDot, rightDot) : Math.PI * 0.5
+    const angle = Math.atan2(-fwdDot, rightDot)
     shooterApi.triggerHitPulse(angle, strength)
   }
 

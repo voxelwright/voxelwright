@@ -919,8 +919,10 @@ const MOST_PRIMS = 8192
 export const MUZZLE_FLASH_MIN_INTERVAL_SEC = 0.34
 /** Single-shot muzzle-flash bounce light duration in seconds (~2 frames at 60 Hz; frame-rate independent, #1566). */
 export const MUZZLE_BOUNCE_DURATION_SEC = 0.036
-/** Continuous low-ripple auto-fire muzzle glow hold time (s) eliminating > 3 Hz discrete flashing during rapid bursts. */
-export const MUZZLE_AUTO_HOLD_SEC = 0.16
+/** Continuous flat-plateau auto-fire muzzle glow hold + smooth fade time (s) eliminating > 3 Hz flashing during rapid bursts. */
+export const MUZZLE_AUTO_HOLD_SEC = 0.26
+/** Flat sustain plateau (s) inside steady auto-fire mode so 8+ rounds/s bursts hold 0% ripple before fading smoothly to zero. */
+export const MUZZLE_AUTO_PLATEAU_SEC = 0.14
 
 const STEEL: Vec3 = [0.42, 0.44, 0.47]
 const BALL_YELLOW: Vec3 = [0.75, 1.0, 0.08]
@@ -2774,10 +2776,18 @@ export async function createCombatTools(
         continue
       }
       // Smooth time-based decay: single shots punch on frame 1 (100%) and settle smoothly over ~36 ms;
-      // rapid auto-fire holds a steady low-ripple glow decaying smoothly after trigger release.
-      const env = ml.steady
-        ? Math.exp(-ml.age * 7.5)
-        : Math.max(0, 1 - ml.age / Math.max(ml.duration, 1e-4))
+      // rapid auto-fire holds a flat 0%-ripple plateau while firing continues and fades smoothly to 0 on release.
+      let env: number
+      if (ml.steady) {
+        if (ml.age <= MUZZLE_AUTO_PLATEAU_SEC) {
+          env = 1.0
+        } else {
+          const u = Math.max(0, 1 - (ml.age - MUZZLE_AUTO_PLATEAU_SEC) / Math.max(ml.duration - MUZZLE_AUTO_PLATEAU_SEC, 1e-4))
+          env = u * u
+        }
+      } else {
+        env = Math.max(0, 1 - ml.age / Math.max(ml.duration, 1e-4))
+      }
       const k = ml.intensity * env
       if (k <= 0.01) continue
       sink.addPoint(

@@ -309,12 +309,12 @@ fn sceneHit(ro: vec3f, rd: vec3f, mode: u32) -> Hit {
     let woodBox = hitBox(ro, rd, vec3f(-26.0, 0.0, -64.0), vec3f(-14.0, 11.0, -54.0));
     if (woodBox.x < h.t) { h.t = woodBox.x; h.n = woodBox.yzw; h.albedo = vec3f(0.44, 0.30, 0.16); h.rough = 0.78; h.mat = 3u; }
 
-    // Visible character standing in alley at (-7, 0..17, -54).
-    let ch1 = hitCapsule(ro, rd, vec3f(-7.0, 2.5, -54.0), vec3f(-7.0, 15.8, -54.0), 3.8);
+    // Visible character standing in alley at (-7, 0..17, -54) (realistic 2.3-cell torso half-width inside 4.1-cell thermal emitter).
+    let ch1 = hitCapsule(ro, rd, vec3f(-7.0, 2.5, -54.0), vec3f(-7.0, 15.8, -54.0), 2.3);
     if (ch1.x < h.t) { h.t = ch1.x; h.n = ch1.yzw; h.albedo = vec3f(0.12, 0.13, 0.16); h.rough = 0.76; h.mat = 5u; }
 
     // Second character at (4.5, 0..17, -60).
-    let ch2 = hitCapsule(ro, rd, vec3f(4.5, 2.5, -60.0), vec3f(4.5, 15.8, -60.0), 3.6);
+    let ch2 = hitCapsule(ro, rd, vec3f(4.5, 2.5, -60.0), vec3f(4.5, 15.8, -60.0), 2.1);
     if (ch2.x < h.t) { h.t = ch2.x; h.n = ch2.yzw; h.albedo = vec3f(0.14, 0.15, 0.18); h.rough = 0.76; h.mat = 5u; }
 
     // Streetlight glowing globe overhead in night scenes (gives nice bokeh discs in ADS!).
@@ -707,7 +707,7 @@ fn sceneHit(ro: vec3f, rd: vec3f, mode: u32) -> Hit {
     combat.emitLights(mockSink)
     const f3Count = emittedLights.length
 
-    // Rapid follow-up shots within 0.34 s -> continuous low-ripple steady glow (1 light, < 0.5x first shot, no 10 Hz flicker).
+    // Rapid follow-up shots within 0.34 s -> flat 0%-ripple steady glow (1 light, < 0.5x first shot, no 10 Hz flicker).
     combat.update(0.08, alleyView.eye, alleyView.forward)
     combat.primary(alleyView.eye, alleyView.forward, true)
     combat.primary(alleyView.eye, alleyView.forward, false)
@@ -715,12 +715,27 @@ fn sceneHit(ro: vec3f, rd: vec3f, mode: u32) -> Hit {
     const rapidPower = emittedLights[0]?.r ?? 0
     const rapidCount1 = emittedLights.length
     emittedLights.length = 0
-    // Second rapid shot 0.10 s later sustains the SAME steady glow (still 1 continuous light, not stacking).
+    // Mid-burst (0.10 s later, right before the next 10 rounds/s shot): steady plateau must have 0% ripple!
     combat.update(0.10, alleyView.eye, alleyView.forward)
+    combat.emitLights(mockSink)
+    const rapidPowerMid = emittedLights[0]?.r ?? 0
+    emittedLights.length = 0
+    // Second rapid shot sustains the SAME steady glow (still 1 continuous light, not stacking).
     combat.primary(alleyView.eye, alleyView.forward, true)
     combat.primary(alleyView.eye, alleyView.forward, false)
     combat.emitLights(mockSink)
     const rapidCount2 = emittedLights.length
+    emittedLights.length = 0
+    // After trigger release, glow fades smoothly past plateau (2 x 0.10 s = 0.20 s; combat.update clamps dt <= 0.10 s)
+    // and reaches 0 cleanly after MUZZLE_AUTO_HOLD_SEC (0.26 s).
+    combat.update(0.10, alleyView.eye, alleyView.forward)
+    combat.update(0.10, alleyView.eye, alleyView.forward)
+    combat.emitLights(mockSink)
+    const rapidFadeTail = emittedLights[0]?.r ?? 0
+    emittedLights.length = 0
+    combat.update(0.08, alleyView.eye, alleyView.forward)
+    combat.emitLights(mockSink)
+    const rapidAfterFade = emittedLights.length
     emittedLights.length = 0
 
     // Reduced-flash mode suppresses dynamic muzzle bounce lights completely (0 emitted).
@@ -1186,6 +1201,9 @@ fn sceneHit(ro: vec3f, rd: vec3f, mode: u32) -> Hit {
         f2Power,
         f3Count,
         rapidPower,
+        rapidPowerMid,
+        rapidFadeTail,
+        rapidAfterFade,
         rapidCount1,
         rapidCount2,
         reducedMuzzleLights,
@@ -1266,8 +1284,16 @@ fn sceneHit(ro: vec3f, rd: vec3f, mode: u32) -> Hit {
   console.log('\n5. Ballistics: 2-frame WCAG muzzle bounce light, barrel heat, wakes & reduced-flash safety')
   check(result.ballistics.f1Count === 1 && result.ballistics.f2Count === 1 && result.ballistics.f3Count === 0 && result.ballistics.f1Power > result.ballistics.f2Power,
     `muzzle bounce light illuminates 2 frames and clears on frame 3 (f1=${result.ballistics.f1Count}/${result.ballistics.f1Power.toFixed(2)}, f2=${result.ballistics.f2Count}/${result.ballistics.f2Power.toFixed(2)}, f3=${result.ballistics.f3Count})`)
-  check(result.ballistics.rapidPower < result.ballistics.f1Power * 0.5 && result.ballistics.rapidCount1 === 1 && result.ballistics.rapidCount2 === 1,
-    `rapid auto-fire holds 1 continuous low-ripple glow instead of 10 Hz pulses (rapid=${result.ballistics.rapidPower.toFixed(2)}, lights=${result.ballistics.rapidCount1}/${result.ballistics.rapidCount2})`)
+  check(
+    result.ballistics.rapidPower < result.ballistics.f1Power * 0.5 &&
+    result.ballistics.rapidCount1 === 1 &&
+    result.ballistics.rapidCount2 === 1 &&
+    Math.abs(result.ballistics.rapidPowerMid - result.ballistics.rapidPower) < 1e-5 &&
+    result.ballistics.rapidFadeTail > 0 &&
+    result.ballistics.rapidFadeTail < result.ballistics.rapidPower * 0.5 &&
+    result.ballistics.rapidAfterFade === 0,
+    `rapid auto-fire holds 0%-ripple steady glow plateau and fades smoothly to 0 (rapid=${result.ballistics.rapidPower.toFixed(2)}, mid=${result.ballistics.rapidPowerMid.toFixed(2)}, tail=${result.ballistics.rapidFadeTail.toFixed(2)}, after=${result.ballistics.rapidAfterFade}, lights=${result.ballistics.rapidCount1}/${result.ballistics.rapidCount2})`,
+  )
   check(result.ballistics.reducedMuzzleLights === 0,
     `reducedFlash disables dynamic muzzle bounce lights (emitted=${result.ballistics.reducedMuzzleLights})`)
   check(result.ballistics.barrelHeatAfterBurst > 0.22 && result.ballistics.wakesAfterBurst > 0,
