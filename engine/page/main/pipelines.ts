@@ -16,6 +16,7 @@ import type { FroxelFogPass } from '../froxel-fog.ts'
 import type { VoxelGIPass } from '../gi.ts'
 import { glow, type GlowPass } from '../glow.ts'
 import type { GroundTrails } from '../ground-trails.ts'
+import type { BrickSurfacePass } from '../brick-surface.ts'
 import { GROUND_TRAIL_HIGH_DIM, GROUND_TRAIL_LOW_DIM } from '../ground-trails.ts'
 import type { HeroRenderer } from '../hero-mesh.ts'
 import type { Hud } from '../hud.ts'
@@ -208,6 +209,7 @@ export interface PipelinesController {
   restirPass: RestirDIPass | null
   catenaryWires: CatenaryWires | null
   groundTrails: GroundTrails | null
+  brickSurface: BrickSurfacePass | null
   ambientAir: AmbientAir | null
   planet: Space | null
   skyEggs: EggSky | null
@@ -288,6 +290,7 @@ export interface PipelinesController {
   ensureSkyEggs(): void
   ensureCatenaryWires(): void
   ensureGroundTrails(): void
+  ensureBrickSurface(): void
   ensureAmbientAir(): void
   ensureSkyLut(): void
   ensureClusterLights(): void
@@ -537,6 +540,7 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
   let skyEggsOpening: Promise<void> | null = null
   let catenaryOpening: Promise<void> | null = null
   let groundTrailsOpening: Promise<void> | null = null
+  let brickSurfaceOpening: Promise<void> | null = null
   let ambientAirOpening: Promise<void> | null = null
   let furnitureOpening: Promise<void> | null = null
   let skyLutOpening: Promise<void> | null = null
@@ -674,6 +678,26 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
         (e: unknown) => { groundTrailsFailed = true; console.warn('groundTrails lazy init failed:', e) },
       )
       .finally(() => { groundTrailsOpening = null }))
+  }
+
+  const brickSurfaceWanted = query.get('bricksurf') !== '0' && hasCompute
+  let brickSurfaceFailed = false
+  const ensureBrickSurface = (): Promise<void> => {
+    if (destroyed || !brickSurfaceWanted || brickSurfaceFailed || ctrl.brickSurface) return Promise.resolve()
+    if (brickSurfaceOpening) return brickSurfaceOpening
+    const preset = phone ? 'low' : 'high'
+    return (brickSurfaceOpening = import('../brick-surface.ts')
+      .then(({ createBrickSurface }) => createBrickSurface(device, { preset }))
+      .then(
+        (pass) => {
+          if (destroyed) { pass.destroy(); return }
+          ctrl.brickSurface = pass
+          world.onSectorReady = (sx, sy, sz, editBox) => { ctrl.brickSurface?.notifySectorReady(sx, sy, sz, editBox) }
+          march.setExternalPasses({ brickSurface: pass })
+        },
+        (e: unknown) => { brickSurfaceFailed = true; console.warn('brickSurface lazy init failed:', e) },
+      )
+      .finally(() => { brickSurfaceOpening = null }))
   }
 
   const ensureAmbientAir = (): Promise<void> => {
@@ -1391,6 +1415,7 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
     restirPass: initRestir,
     catenaryWires: initCatenaryWires,
     groundTrails: null,
+    brickSurface: null,
     ambientAir: initAmbientAir,
     planet: initPlanet,
     skyEggs: null,
@@ -1477,6 +1502,7 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
     ensureSkyEggs,
     ensureCatenaryWires,
     ensureGroundTrails,
+    ensureBrickSurface,
     ensureAmbientAir,
     ensureSkyLut,
     ensureClusterLights,
@@ -1497,7 +1523,7 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
     resetTaa,
     pendingOpenings: () => {
       const list: Promise<void>[] = []
-      for (const p of [dynShadowsOpening, volCloudsGrowing, froxelFogOpening, giOpening, restirOpening, taaOpening, skyLutOpening, clusterOpening, groundTrailsOpening, ambientAirOpening]) {
+      for (const p of [dynShadowsOpening, volCloudsGrowing, froxelFogOpening, giOpening, restirOpening, taaOpening, skyLutOpening, clusterOpening, groundTrailsOpening, brickSurfaceOpening, ambientAirOpening]) {
         if (p) list.push(p)
       }
       return list
@@ -1541,6 +1567,8 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
       safe(() => ctrl.restirPass?.destroy()); ctrl.restirPass = null
       safe(() => ctrl.catenaryWires?.destroy()); ctrl.catenaryWires = null
       safe(() => ctrl.groundTrails?.destroy()); ctrl.groundTrails = null
+      world.onSectorReady = null
+      safe(() => ctrl.brickSurface?.destroy()); ctrl.brickSurface = null
       safe(() => ctrl.ambientAir?.destroy()); ctrl.ambientAir = null
       safe(() => ctrl.planet?.destroy?.()); ctrl.planet = null
       safe(() => ctrl.skyEggs?.destroy?.()); ctrl.skyEggs = null
@@ -1579,7 +1607,10 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
   })
 
   if (getPodiumActive()) ensurePodiumRefl()
-  else if (groundTrailsWanted && !stageWorkbench) void ensureGroundTrails()
+  else if (!stageWorkbench) {
+    if (groundTrailsWanted) void ensureGroundTrails()
+    if (brickSurfaceWanted) void ensureBrickSurface()
+  }
 
   // Show the place once its near boxes and skyline are ready. Coarser fallback cells have lower fetch priority.
   const farFromChanged = world.farFrom !== nearLevels.length

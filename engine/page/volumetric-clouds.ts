@@ -175,6 +175,8 @@ export interface VolumetricClouds {
   readonly sampler: GPUSampler
   /** Uniform buffer kept in sync with active `uvScale`, `invAlloc`, and `strength` for `VOLUMETRIC_CLOUDS_WGSL`. */
   readonly compositeUniforms: GPUBuffer
+  /** CPU-side 12-float view of `compositeUniforms` (uvScaleInvAlloc, flags, extra) for inline embedding in `ShadeExtra`. */
+  readonly compositeParams: Float32Array
   /** Precomputed tileable 64x64x64 `rgba8unorm` base shape 3D texture. */
   readonly shapeNoiseTexture: GPUTexture
   /** Precomputed tileable 32x32x32 `rgba8unorm` detail erosion 3D texture. */
@@ -198,20 +200,21 @@ export interface VolumetricClouds {
  * Consumers (`march-shade.ts`) may call this or declare `volCloudsTex`, `volCloudsSampler`, and
  * `volCloudsParams` at custom binding slots.
  */
-export function volumetricCloudsBindings(group = 1, baseBinding = 0): string {
+export function volumetricCloudsBindings(group = 1, baseBinding = 0, includeUniform = true): string {
   return /* wgsl */ `
 @group(${group}) @binding(${baseBinding}) var volCloudsTex: texture_2d<f32>;
-@group(${group}) @binding(${baseBinding + 1}) var volCloudsSampler: sampler;
-@group(${group}) @binding(${baseBinding + 2}) var<uniform> volCloudsParams: VolumetricCloudsParams;
+@group(${group}) @binding(${baseBinding + 1}) var volCloudsSampler: sampler;${includeUniform ? `\n@group(${group}) @binding(${baseBinding + 2}) var<uniform> volCloudsParams: VolumetricCloudsParams;` : ''}
 `
 }
 
 /**
  * Reusable WGSL compositing snippet for `march-shade.ts` or any fullscreen linear-HDR sky pass.
- * Expects bindings `volCloudsTex: texture_2d<f32>`, `volCloudsSampler: sampler`, and
- * `volCloudsParams: VolumetricCloudsParams` (see `volumetricCloudsBindings()`).
+ * When `paramsExpr` is `'volCloudsParams'` (default), expects `volumetricCloudsBindings(..., true)`.
+ * Pass `'shadeExtra.volClouds'` with `includeUniform = false` to read params inline from `ShadeExtra`
+ * without consuming a dedicated fragment uniform slot.
  */
-export const VOLUMETRIC_CLOUDS_WGSL = /* wgsl */ `
+export function volumetricCloudsWgsl(paramsExpr = 'volCloudsParams', declareStruct = true): string {
+  return /* wgsl */ `${declareStruct ? `
 struct VolumetricCloudsParams {
   // xy: activeCloudSize / maxCloudSize, zw: 1.0 / maxCloudSize
   uvScaleInvAlloc: vec4f,
@@ -220,19 +223,19 @@ struct VolumetricCloudsParams {
   // x: cloudMinAltKm, y..w: reserved
   extra: vec4f,
 }
-
+` : ''}
 // Samples linear HDR (inScatteredRadiance.rgb, transmittance.a) at full-screen UV in [0, 1]^2
 // using 4-tap uniform cubic B-spline filtering (Ruijters et al., C2 continuous) so the half-res
 // cloud buffer upsamples to soft, continuous cloud edges with zero 2-pixel bilinear faceting.
 fn sampleVolumetricClouds(uv: vec2f) -> vec4f {
-  if (volCloudsParams.flags.x <= 0.0) {
+  if (${paramsExpr}.flags.x <= 0.0) {
     return vec4f(0.0, 0.0, 0.0, 1.0);
   }
-  let uvScale = volCloudsParams.uvScaleInvAlloc.xy;
-  let invAlloc = volCloudsParams.uvScaleInvAlloc.zw;
+  let uvScale = ${paramsExpr}.uvScaleInvAlloc.xy;
+  let invAlloc = ${paramsExpr}.uvScaleInvAlloc.zw;
   let halfTexel = invAlloc * 0.5;
   let maxUv = max(uvScale - halfTexel, halfTexel);
-  let activeSize = max(volCloudsParams.flags.zw, vec2f(1.0));
+  let activeSize = max(${paramsExpr}.flags.zw, vec2f(1.0));
   let texPos = uv * activeSize - 0.5;
   let f = fract(texPos);
   let base = texPos - f;
@@ -253,7 +256,7 @@ fn sampleVolumetricClouds(uv: vec2f) -> vec4f {
   let t01 = textureSampleLevel(volCloudsTex, volCloudsSampler, vec2f(uv0.x, uv1.y), 0.0);
   let t11 = textureSampleLevel(volCloudsTex, volCloudsSampler, vec2f(uv1.x, uv1.y), 0.0);
   var cloud = mix(mix(t11, t01, g0.x), mix(t10, t00, g0.x), g0.y);
-  let strength = clamp(volCloudsParams.flags.y, 0.0, 1.0);
+  let strength = clamp(${paramsExpr}.flags.y, 0.0, 1.0);
   if (strength < 0.9999) {
     cloud = vec4f(cloud.rgb * strength, mix(1.0, cloud.a, strength));
   }
@@ -269,13 +272,16 @@ fn compositeVolumetricClouds(sky: vec3f, uv: vec2f) -> vec3f {
 // Horizon-faded sky-miss cloud composite used inline inside march-shade.ts (#1182).
 fn compositeVolumetricCloudsSky(sky: vec3f, uv: vec2f, camAltKm: f32, rdY: f32) -> vec3f {
   var cloud = sampleVolumetricClouds(uv);
-  if (camAltKm < volCloudsParams.extra.x) {
+  if (camAltKm < ${paramsExpr}.extra.x) {
     let elevFade = smoothstep(0.004, 0.065, rdY);
     cloud = vec4f(cloud.rgb * elevFade, mix(1.0, cloud.a, elevFade));
   }
   return sky * clamp(cloud.a, 0.0, 1.0) + max(cloud.rgb, vec3f(0.0));
 }
 `
+}
+
+export const VOLUMETRIC_CLOUDS_WGSL = volumetricCloudsWgsl('volCloudsParams', true)
 
 // Parity-balanced Latin-square 4x4 sub-pixel order (0..15): visits all 16 sub-pixels once per 16
 // frames while alternating checkerboard parity ((x + y) & 1) every 2 frames and hitting every X
@@ -1981,6 +1987,7 @@ export async function createVolumetricClouds(
     },
     sampler: clampSampler,
     compositeUniforms,
+    compositeParams: cf,
     shapeNoiseTexture,
     detailNoiseTexture,
     weatherTexture,

@@ -13,6 +13,8 @@ import type { FroxelFogPass } from '../froxel-fog.ts'
 import type { VoxelGIPass } from '../gi.ts'
 import type { Grass } from '../grass.ts'
 import { GROUND_TRAIL_HIGH_DIM, GROUND_TRAIL_LOW_DIM, type GroundTrails } from '../ground-trails.ts'
+import type { BrickSurfacePass } from '../brick-surface.ts'
+import type { World } from '../world.ts'
 import { patrolPulseMask } from '../hero-constants.ts'
 import { HERO_ALL_PARTS } from '../hero-limits.mjs'
 import type { HeroRenderer, HeroShadowCaster } from '../hero-mesh.ts'
@@ -78,6 +80,7 @@ export interface SceneOverlayPasses {
 export interface SceneRendererDeps {
   readonly gpu: Pick<Gpu, 'sceneFormat'>
   readonly canvas: Pick<HTMLCanvasElement, 'width'>
+  readonly world: World
   readonly march: Marcher
   readonly farModel: Pick<Far, 'draw' | 'depth' | 'portalMask'>
   readonly pose: Pick<Pose, 'x' | 'y' | 'z'>
@@ -134,6 +137,8 @@ export interface SceneRendererDeps {
   readonly getGrass: () => Grass | null
   readonly getGroundTrails?: () => GroundTrails | null
   readonly ensureGroundTrails?: () => void
+  readonly getBrickSurface?: () => BrickSurfacePass | null
+  readonly ensureBrickSurface?: () => void
   readonly getFolk: () => People | null
   readonly getFalling: () => Pieces | null
   readonly getHeroRenderer: () => HeroRenderer | undefined
@@ -325,7 +330,7 @@ interface MutableMarchExtra {
  */
 export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
   const {
-    gpu, canvas, march, farModel, pose, shown, seen, off, started, phone, eagerAll,
+    gpu, canvas, world, march, farModel, pose, shown, seen, off, started, phone, eagerAll,
     spaceY, clock, overlayPasses, folkSeen, carplay, shedding, updateLocalLights,
     ensurePlanet, ensureFroxelFog, ensureVolCloudsSize, resetTaa,
     getPendingShaderProbe, clearPendingShaderProbe, getLost, getActiveFeatures,
@@ -335,7 +340,7 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
     getFroxelFog, getGiOverride, getGiPass, getRestirOverride, getRestirPass,
     getCatenaryWires, getCatenaryEnabled, getCatenaryShadowsEnabled,
     getLampPhaseOverride, getFlames, getPlanet, getSkyEggs, getMarine, getWater,
-    getRubble, getGrass, getGroundTrails, ensureGroundTrails, getFolk, getFalling, getHeroRenderer, getShaderProbeGpu,
+    getRubble, getGrass, getGroundTrails, ensureGroundTrails, getBrickSurface, ensureBrickSurface, getFolk, getFalling, getHeroRenderer, getShaderProbeGpu,
     getPortalDraw, getPillars, getPlayHooks,
   } = deps
 
@@ -1290,6 +1295,13 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
           if (ph && worldRate > 0) stepTrailActors(groundTrails, extView.eye, ph.groundSample, ph.wheelVehicles, march.rain)
           groundTrails.update(encoder, extView.eye, dt * worldRate)
         }
+      }
+      const brickSurface = getBrickSurface?.() ?? null
+      const suppressBrickSurf = podiumActive || activeFeatures.fastShade || off.has('brickSurface')
+      if (!brickSurface && !podiumActive && !activeFeatures.fastShade && !off.has('brickSurface')) ensureBrickSurface?.()
+      if (brickSurface) {
+        brickSurface.setSuppressed(suppressBrickSurf)
+        if (!suppressBrickSurf) brickSurface.update(encoder, world, extView.eye)
       }
       // (ReSTIR is not timed, #255: with timestamps written on its passes, a Mac busy with other work lost the
       // device in the first frames with a lamp in view, about one boot in ten. Metal failed the frame's command buffer

@@ -41,8 +41,9 @@ import {
   wireShadowBindings,
 } from './march-shade-wgsl.ts'
 import { WALL_FINISH_WGSL } from './wall-surface.ts'
+import { BRICK_SURFACE_SHADE_WGSL, BRICK_SURF_TUNE, brickSurfaceBindings } from './brick-surface-wgsl.ts'
 import { fineCellWgsl, RAIN_PUDDLE_WGSL, treeCommonWgsl, VIS_PACK_WGSL, VIS_SURF_TAG_WGSL } from './march-trace.ts'
-import { VOLUMETRIC_CLOUDS_WGSL, volumetricCloudsBindings } from './volumetric-clouds.ts'
+import { volumetricCloudsBindings, volumetricCloudsWgsl } from './volumetric-clouds.ts'
 
 /**
  * Style C distant hillsides (#1288), in 10 cm cells: from `midFrom` (1.2 km) to `midTo` (2.2 km) hillside terrain
@@ -160,15 +161,17 @@ ${dynamicShadowBindings(3, 0)}
 ${SKY_LUT_WGSL}
 ${SURFACE_AIR_WGSL}
 ${SURFACE_SKY_SH_WGSL}
-${skyLutBindings(3, 3)}
+${skyLutBindings(3, 3, true)}
 ${STYLE_C_WATER_NORMAL_WGSL}
 ${ASPHALT_WET_WGSL}
 ${deps.WATER_CAUSTICS_WGSL}
 ${deps.WATER_CAUSTICS_BINDING}
 ${WIRE_SHADOW_WGSL}
 ${wireShadowBindings(3, 9)}
-${VOLUMETRIC_CLOUDS_WGSL}
-${volumetricCloudsBindings(3, 12)}
+${volumetricCloudsWgsl('shadeExtra.volClouds', false)}
+${volumetricCloudsBindings(3, 12, false)}
+${brickSurfaceBindings(3, 14)}
+${BRICK_SURFACE_SHADE_WGSL}
 ${canGroundTrails ? `${groundTrailBindings(3, 15, 16)}\n${GROUND_TRAIL_WGSL}` : ''}
 
 override MIRRORS: bool = true;
@@ -881,47 +884,69 @@ ${world.options.fineSun ? `    if (((((bitcast<u32>(r00) & u32(d < r00)) | (bitc
   return -1.0;
 }
 
-// Analytic cell-local micro-bevel normal softening along exposed convex voxel edges (#601).
-fn microBevelNormal(n: vec3f, rd: vec3f, cellLocal: vec3i, level: u32, qc: vec3f, wide: f32) -> vec3f {
-  let bevelFade = smoothstep(2.0, 6.0, wide);
-  if (bevelFade <= 0.001) { return n; }
-  var uAxis = vec3i(1, 0, 0);
-  var vAxis = vec3i(0, 0, 1);
-  if (abs(n.x) > 0.5) { uAxis = vec3i(0, 1, 0); vAxis = vec3i(0, 0, 1); }
-  else if (abs(n.z) > 0.5) { uAxis = vec3i(1, 0, 0); vAxis = vec3i(0, 1, 0); }
-  let fu = clamp(dot(qc, vec3f(uAxis)), 0.0, 1.0);
-  let fv = clamp(dot(qc, vec3f(vAxis)), 0.0, 1.0);
-  let du = min(fu, 1.0 - fu);
-  let dv = min(fv, 1.0 - fv);
-  const BEVEL_W = 0.16;
-  if (du >= BEVEL_W && dv >= BEVEL_W) { return n; }
-  let nInt = vec3i(round(n));
-  var tilt = vec3f(0.0);
-  if (du < BEVEL_W) {
-    let su = select(-1, 1, fu >= 0.5);
-    let dirU = uAxis * su;
-    if (!solidNear(cellLocal + dirU, level) && !solidNear(cellLocal + dirU + nInt, level)) {
-      let t = 1.0 - smoothstep(0.0, BEVEL_W, du);
-      let s = t * t * (3.0 - 2.0 * t);
-      tilt += vec3f(dirU) * (s * 0.56 * bevelFade);
+// Material-aware analytic sub-cell micro-bevel chamfer normal perturbation (#601, #1560).
+// Smoothly widens and fades against pixel footprint (wide) so far edges never shimmer.
+// When v2Bevel is false (?bricksurf=0), matches the baseline uniform 0.16-cell / 0.56 bevel exactly.
+fn microBevelNormal(n: vec3f, rd: vec3f, cellLocal: vec3i, level: u32, qc: vec3f, wide: f32, stuff: u32, v2Bevel: bool) -> vec3f {
+  let bevelFade = select(smoothstep(2.0, 6.0, wide), smoothstep(1.6, 5.5, wide), v2Bevel);
+  var bn = n;
+  if (bevelFade > 0.001) {
+    // Material-calibrated chamfer width (in cell fractions, 1 cell = 10 cm) and strength:
+    // metal = crisp machined bevel; brick/stone = worn masonry arris; concrete = cast chamfer; wood/plaster = clean trim.
+    var effW = 0.16;
+    var str = 0.56 * bevelFade;
+    if (v2Bevel) {
+      var baseW = 0.14;
+      var baseStr = 0.52;
+      if (stuff == 12u) { baseW = 0.11; baseStr = 0.72; }
+      else if (stuff == 8u || stuff == 2u) { baseW = 0.17; baseStr = 0.58; }
+      else if (stuff == 7u) { baseW = 0.14; baseStr = 0.54; }
+      else if (stuff == 10u || stuff == 9u || stuff == 14u) { baseW = 0.13; baseStr = 0.46; }
+      // Anti-alias chamfer width against screen pixel footprint to prevent sub-pixel edge shimmer.
+      effW = max(baseW, min(0.28, 0.85 / max(wide, 1.0)));
+      str = baseStr * (baseW / effW) * bevelFade;
     }
-  }
-  if (dv < BEVEL_W) {
-    let sv = select(-1, 1, fv >= 0.5);
-    let dirV = vAxis * sv;
-    if (!solidNear(cellLocal + dirV, level) && !solidNear(cellLocal + dirV + nInt, level)) {
-      let t = 1.0 - smoothstep(0.0, BEVEL_W, dv);
-      let s = t * t * (3.0 - 2.0 * t);
-      tilt += vec3f(dirV) * (s * 0.56 * bevelFade);
+
+    var uAxis = vec3i(1, 0, 0);
+    var vAxis = vec3i(0, 0, 1);
+    if (abs(n.x) > 0.5) { uAxis = vec3i(0, 1, 0); vAxis = vec3i(0, 0, 1); }
+    else if (abs(n.z) > 0.5) { uAxis = vec3i(1, 0, 0); vAxis = vec3i(0, 1, 0); }
+    let fu = clamp(dot(qc, vec3f(uAxis)), 0.0, 1.0);
+    let fv = clamp(dot(qc, vec3f(vAxis)), 0.0, 1.0);
+    let du = min(fu, 1.0 - fu);
+    let dv = min(fv, 1.0 - fv);
+    if (du < effW || dv < effW) {
+      let nInt = vec3i(round(n));
+      var tilt = vec3f(0.0);
+      if (du < effW) {
+        let su = select(-1, 1, fu >= 0.5);
+        let dirU = uAxis * su;
+        if (!solidNear(cellLocal + dirU, level) && !solidNear(cellLocal + dirU + nInt, level)) {
+          let t = 1.0 - smoothstep(0.0, effW, du);
+          let s = t * t * (3.0 - 2.0 * t);
+          tilt += vec3f(dirU) * (s * str);
+        }
+      }
+      if (dv < effW) {
+        let sv = select(-1, 1, fv >= 0.5);
+        let dirV = vAxis * sv;
+        if (!solidNear(cellLocal + dirV, level) && !solidNear(cellLocal + dirV + nInt, level)) {
+          let t = 1.0 - smoothstep(0.0, effW, dv);
+          let s = t * t * (3.0 - 2.0 * t);
+          tilt += vec3f(dirV) * (s * str);
+        }
+      }
+      if (dot(tilt, tilt) > 1e-6) {
+        var cand = normalize(n + tilt);
+        let ndv = dot(cand, -rd);
+        if (ndv < 0.06) {
+          let baseNdv = dot(n, -rd);
+          let fracKeep = clamp((baseNdv - 0.06) / max(baseNdv - ndv, 1e-4), 0.0, 1.0);
+          cand = normalize(mix(n, cand, fracKeep));
+        }
+        bn = cand;
+      }
     }
-  }
-  if (dot(tilt, tilt) <= 1e-6) { return n; }
-  var bn = normalize(n + tilt);
-  let ndv = dot(bn, -rd);
-  if (ndv < 0.06) {
-    let baseNdv = dot(n, -rd);
-    let fracKeep = clamp((baseNdv - 0.06) / max(baseNdv - ndv, 1e-4), 0.0, 1.0);
-    bn = normalize(mix(n, bn, fracKeep));
   }
   return bn;
 }
@@ -1694,11 +1719,60 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
   }` : ''}
   let wide = 1.0 / (lvh.scale * max(hit.t, 1.0) * g.pixel);
   let geomN = face;
+  // Brickmap-v2 smooth/bent normals, incremental crevice AO, micro-bevels, triplanar PBR detail, and weathering (#1560).
+  // All #1560 shading additions are gated cleanly by the brick-surface enable flag (?bricksurf=0 / off.has('brickSurface')).
+  // Skip ground treads, kerbs, refined roads, and sidewalk paving (0x0607) so sloped SF hill terraces never show step seams.
+  var brickSurfCfg = 0u;
+  if (!FAST_SHADE) { brickSurfCfg = brickSurfaceConfig(); }
+  let brickSurfOn = brickSurfCfg != 0u;
+  let archEligible = isArchKind(paintKind) && !tread && !kerbFace && !refinedRoad(v0Center.w, roadMeta);
+  var brickPacked = vec2u(0u, 0u);
+  if (brickSurfOn && hit.level == 0u && !bwSmooth && (g.flags & 32u) == 0u && archEligible) {
+    brickPacked = sampleBrickPacked(hit.cell, brickSurfCfg);
+    // Smooth 3x3x3 occupancy normal softens harsh 90-degree flat shading on non-onWall/fractured voxels
+    // while keeping intact wall-surface planes razor-flat.
+    if (brickPacked.x != 0u && !onWall && !slope && faced && ((brickPacked.x >> 14u) & 63u) < 62u) {
+      let bentN0 = brickOctDecode(brickPacked.x & 0x3fffu);
+      if (dot(bentN0, geomN) > 0.35) {
+        let smoothW = select(${BRICK_SURF_TUNE.smoothNormalBlend.toFixed(3)}, ${BRICK_SURF_TUNE.rockNormalBlend.toFixed(3)}, stuff == 2u) * bitcast<f32>(brickPacked.y);
+        var sn = normalize(mix(n, bentN0, smoothW));
+        let ndvS = dot(sn, -rd);
+        if (ndvS < 0.06) {
+          let baseNdv = dot(n, -rd);
+          let fracKeep = clamp((baseNdv - 0.06) / max(baseNdv - ndvS, 1e-4), 0.0, 1.0);
+          sn = normalize(mix(n, sn, fracKeep));
+        }
+        n = sn;
+      }
+    }
+  }
   // Skip asphalt roads (stuff == 6u): convex edges on a sloped carriageway are 10 cm terrain terrace steps,
   // and beveling them under satin asphalt roughness creates bright stitched glints and creases across crosswalks (#810).
   let canBevel = stuff == 2u || stuff == 7u || stuff == 8u || stuff == 9u || stuff == 10u || stuff == 12u || stuff == 14u;
-  if (!FAST_SHADE && (SHADE_CUT & 4u) == 0u && faced && !slope && !bwSmooth && !refinedRoad(v0Center.w, roadMeta) && hit.level == 0u && canBevel && wide > 2.0) {
-    n = microBevelNormal(n, rd, hit.cell - lvh.cells, hit.level, qc, wide);
+  let bevelMinWide = select(2.0, 1.6, brickSurfOn);
+  if (!FAST_SHADE && (SHADE_CUT & 4u) == 0u && faced && !slope && !bwSmooth && !refinedRoad(v0Center.w, roadMeta) && hit.level == 0u && canBevel && wide > bevelMinWide) {
+    n = microBevelNormal(n, rd, hit.cell - lvh.cells, hit.level, qc, wide, stuff, brickSurfOn);
+  }
+  // Sub-cm triplanar PBR surface detail keyed on wrapped integer cell coordinates (#1560).
+  var archRoughDelta = 0.0;
+  if (brickSurfOn && (SHADE_CUT & 4u) == 0u && faced && !bwSmooth && (g.flags & 32u) == 0u && hit.level <= 1u && archEligible) {
+    let archScale = f32(1u << hit.level);
+    let archSharp = 1.0 / (max(hit.t, 1.0) * g.pixel);
+    let ciArch = select((hit.kind >> 8u) & 255u, 0u, seawallWater);
+    let archDet = archTriplanarDetail(hit.cell * i32(1u << hit.level), qc * archScale, geomN, stuff, ciArch, archSharp, onWall);
+    albedo *= archDet.albedoMul;
+    archRoughDelta = archDet.roughDelta;
+    if (dot(archDet.normalTilt, archDet.normalTilt) > 1e-7) {
+      var dn = n + archDet.normalTilt;
+      dn *= 1.5 - 0.5 * dot(dn, dn);
+      let ndvD = dot(dn, -rd);
+      if (ndvD < 0.06) {
+        let baseNdv = dot(n, -rd);
+        let fracKeep = clamp((baseNdv - 0.06) / max(baseNdv - ndvD, 1e-4), 0.0, 1.0);
+        dn = normalize(mix(n, dn, fracKeep));
+      }
+      n = dn;
+    }
   }
   var asphRough = -1.0;
   ${world.options.surveyedWalls ? `if (!FAST_SHADE && stuff == 6u && !bwSmooth && n.y > 0.5) {
@@ -1794,6 +1868,12 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
         let linZ = max(hit.t * dot(rd, g.forward), NEAR);
         var ao = select(sampleGtao(px, linZ, v0Center), bwAo, bwSmooth);
         if (kerbFace && !bwSmooth) { ao = kerbVisibility(ao, abs(dot(rd, n))); }
+        // Compose incremental brickmap crevice AO via soft-min so 10 cm voxel corners stay crisp
+        // without double-darkening seams alongside GTAO or #1557 screen-space contact shadows (#1560).
+        if (brickPacked.x != 0u && !bwSmooth) {
+          let cAo = mix(1.0, f32((brickPacked.x >> 14u) & 63u) * (1.0 / 63.0), bitcast<f32>(brickPacked.y));
+          ao = mix(min(ao, cAo), ao * cAo, ${BRICK_SURF_TUNE.creviceGtaoCouple.toFixed(3)});
+        }
         aoScalar = ao;
         ambientAo = max(gtaoMultiBounce(ao, albedo), vec3f(0.16));
         specAo = mix(ao, 1.0, 0.25);
@@ -1803,7 +1883,12 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
         let o = openness(p, hit.n, hit, ground && hit.n.y > 0.5);
         directOpen = mix(1.0, 0.1 + 0.9 * o * o, clamp(wide - 1.5, 0.0, 1.0));
       }
-      aoScalar = select(directOpen, bwAo, bwSmooth);
+      var baseAo = select(directOpen, bwAo, bwSmooth);
+      if (brickPacked.x != 0u && !bwSmooth) {
+        let cAo = mix(1.0, f32((brickPacked.x >> 14u) & 63u) * (1.0 / 63.0), bitcast<f32>(brickPacked.y));
+        baseAo = mix(min(baseAo, cAo), baseAo * cAo, ${BRICK_SURF_TUNE.creviceGtaoCouple.toFixed(3)});
+      }
+      aoScalar = baseAo;
       ambientAo = vec3f(aoScalar);
       specAo = aoScalar;
     }
@@ -1832,7 +1917,13 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
   let baseRoughRaw = select(select(m.rough, min(m.rough, bwRough), bwRough > 0.0), min(m.rough, 0.22), (hit.kind & 128u) != 0u);
   let baseRoughAsph = select(baseRoughRaw, asphRough, asphRough >= 0.0);
   let baseRough = select(baseRoughAsph, trailRough, trailRough >= 0.0);
-  let surfRough = max(baseRough, mix(baseRough, 0.94, grimeRough));
+  var surfRough = clamp(max(baseRough, mix(baseRough, 0.94, grimeRough)) + archRoughDelta, 0.045, 1.0);
+  // Apply one-shot on-stream weathering channels (rain streaks under sills, base damp/moss, subtle SW sun-fade).
+  if (brickPacked.x != 0u && !bwSmooth) {
+    let weathered = applyBrickWeatheringPacked(albedo, surfRough, brickPacked, stuff);
+    albedo = weathered.rgb;
+    surfRough = weathered.a;
+  }
   let surfMet = select(m.metallic, max(m.metallic, 0.65), stuff == 12u && (((hit.kind & 128u) != 0u) || ci == 0u));
   let linZPrimary = max(hit.t * dot(rd, g.forward), NEAR);
   if (USE_GI && !bwSmooth && shadows > 0u && (g.flags & 32u) == 0u && stuff != 5u && stuff != 15u && shadeExtra.moonshotInfo.z > 0.001) {
@@ -1854,7 +1945,16 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
     effAmbientAo = mix(vec3f(1.0), ambientAo, wbKnobs.paint1.w) * wbKnobs.lighting0.z;
     effSpecAo = mix(1.0, specAo, wbKnobs.paint1.w) * wbKnobs.lighting0.z;
   }
-  skyShIrr = surfaceSkySH(n);
+  // Steer directional sky SH ambient irradiance with the 3x3x3 bent normal on curved/occluded voxels (#1560).
+  // Flat unoccluded walls (ao6 >= 62u) have bentN == geomN, so skipping oct decode saves EM inverseSqrt on ~75% of wall pixels.
+  var ambN = n;
+  if (brickPacked.x != 0u && ((brickPacked.x >> 14u) & 63u) < 62u) {
+    let bentN = brickOctDecode(brickPacked.x & 0x3fffu);
+    if (dot(bentN, n) > 0.15) {
+      ambN = normalize(mix(n, bentN, ${BRICK_SURF_TUNE.bentAmbientBlend.toFixed(3)} * bitcast<f32>(brickPacked.y)));
+    }
+  }
+  skyShIrr = surfaceSkySH(ambN);
   ${world.options.surveyedWalls && STYLE_C ? 'if (onWall) { skyShIrr = vec4f(wallLight(skyShIrr.rgb), skyShIrr.a); }' : ''}
   ${STYLE_C ? `// Style C street glow (#1117 round 4): full on the lower storeys, gone up high; the street is taken as a little below the eye.
   nightGlowW = ${nightGlowAtWgsl('p', 10 * (1 << (world.options.fine ?? 0)), 'rainSpill(hit.cell * i32(1u << hit.level))')};

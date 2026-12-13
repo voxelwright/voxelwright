@@ -38,6 +38,7 @@ import type { Rewind } from './rewind.ts'
 import type { FroxelFogPass, FroxelFogUpdateParams, FroxelOrographicParams, FroxelSunMapParams, FroxelWakeInput } from './froxel-fog.ts'
 import type { VolumetricClouds } from './volumetric-clouds.ts'
 import type { GroundTrails } from './ground-trails.ts'
+import type { BrickSurfacePass } from './brick-surface.ts'
 import { createVoxelBvh, type VoxelBvh, type VoxelBvhOptions } from './voxel-bvh.ts'
 import type { SkylineQuadrantRadiance, SkylineScreenPlacement } from './youtube-skyline.ts'
 import type { FlowingPoolBounds, WaterCausticsFeed, WaterCausticsInput } from './water.ts'
@@ -102,8 +103,10 @@ export const SHADE_EXTRA_SKY_REFLECT_F32 = SHADE_EXTRA_SKY_EXPOSURES_F32 + 4
 export const SHADE_EXTRA_TRAIL_ORIGIN_F32 = SHADE_EXTRA_SKY_REFLECT_F32 + 4
 /** Float32 index of `ShadeExtra.trailParams` (`vec4f`: x = active, y = 1/dim, z = epoch trailTime, w = snowSparkle, #1559). */
 export const SHADE_EXTRA_TRAIL_PARAMS_F32 = SHADE_EXTRA_TRAIL_ORIGIN_F32 + 4
+/** Float32 index of `ShadeExtra.volClouds` (3 x `vec4f`: uvScaleInvAlloc, flags, extra, #1560). */
+export const SHADE_EXTRA_VOL_CLOUDS_F32 = SHADE_EXTRA_TRAIL_PARAMS_F32 + 4
 /** Byte size of `ShadeExtra` uniform buffer shared by `march-shade.ts` and `march-trace.ts`. */
-export const SHADE_EXTRA_BYTES = (SHADE_EXTRA_TRAIL_PARAMS_F32 + 4) * 4
+export const SHADE_EXTRA_BYTES = (SHADE_EXTRA_VOL_CLOUDS_F32 + 12) * 4
 /** Where `Looks.edits` begins in the looks buffer, bytes: after the palette, materials, far, cover, wedge, bear, keep and letters. */
 const EDITS_AT = 256 * 16 + 16 * 32 + 16 + 512 + 64 + (2 + 2 * LIT_LETTERS) * 16
 /**
@@ -1207,6 +1210,7 @@ export interface MarcherExternalPasses {
   readonly decalSystem?: DecalSystem | null
   readonly sdfSculpt?: SdfSculpt | null
   readonly groundTrails?: GroundTrails | null
+  readonly brickSurface?: BrickSurfacePass | null
 }
 
 export interface OverlayTemporal {
@@ -1908,8 +1912,8 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
       { binding: 6, visibility: F | C, sampler: { type: 'filtering' } },
     ],
   })
-  // @group(3): Dynamic-object directional shadows (0..2) + physically based Sky LUTs (3..7) + water caustics uniforms (8) + analytic catenary wire shadows (9..11) + volumetric clouds sky composite (12..14, #1182) + rolling toroidal ground trails (15..16, #1559).
-  // Total fragment sampled textures across groups 0..3 = 2 + 7 + 1 + 6 = 16 (fits within the WebGPU core minimum on all GPUs).
+  // @group(3): Dynamic-object directional shadows (0..2) + physically based Sky LUTs (3..7; skySh as uniform) + water caustics uniforms (8) + analytic catenary wire shadows (9..11) + volumetric clouds texture/sampler (12..13; params inlined in ShadeExtra) + brickmap-v2 smooth/bent normals, crevice AO & weathering cache (14, #1560) + rolling toroidal ground trails (15..16, #1559).
+  // Totals across groups 0..3: 16 sampled textures, 8 read-only storage buffers, 11 uniform buffers (12 with probe=true) — all within WebGPU core minimums.
   const canGroundTrails = true
   const shadeLayout3 = device.createBindGroupLayout({
     label: 'march-shade-atmo-shadow-bgl',
@@ -1921,14 +1925,14 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
       { binding: 4, visibility: F, sampler: { type: 'filtering' } },
       { binding: 5, visibility: F, texture: { sampleType: 'float', viewDimension: '3d' } },
       { binding: 6, visibility: F, sampler: { type: 'filtering' } },
-      { binding: 7, visibility: F, buffer: { type: 'read-only-storage' } },
+      { binding: 7, visibility: F, buffer: { type: 'uniform' } },
       { binding: 8, visibility: F, buffer: { type: 'uniform' } },
       { binding: 9, visibility: F, buffer: { type: 'uniform' } },
       { binding: 10, visibility: F, texture: { sampleType: 'float', viewDimension: '2d-array' } },
       { binding: 11, visibility: F, sampler: { type: 'filtering' } },
       { binding: 12, visibility: F, texture: { sampleType: 'float', viewDimension: '2d' } },
       { binding: 13, visibility: F, sampler: { type: 'filtering' } },
-      { binding: 14, visibility: F, buffer: { type: 'uniform' } },
+      { binding: 14, visibility: F, buffer: { type: 'read-only-storage' } },
       { binding: 15, visibility: F, texture: { sampleType: 'float', viewDimension: '2d' } },
       { binding: 16, visibility: F, sampler: { type: 'filtering' } },
     ],
@@ -3112,7 +3116,7 @@ fn clayNormal(p: vec3f) -> vec3f {
   const volCloudsFallbackTex = device.createTexture({ label: 'march-volclouds-fallback', size: [1, 1], format: 'rgba16float', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST })
   device.queue.writeTexture({ texture: volCloudsFallbackTex }, new Uint16Array([0, 0, 0, 0x3c00]), { bytesPerRow: 8 }, [1, 1])
   const volCloudsFallbackView = volCloudsFallbackTex.createView()
-  const volCloudsFallbackUniform = device.createBuffer({ label: 'march-volclouds-fallback-u', size: 48, usage: GPUBufferUsage.UNIFORM })
+  const brickSurfaceFallbackBuf = device.createBuffer({ label: 'march-bricksurf-fallback', size: 128, usage: GPUBufferUsage.STORAGE })
   const groundTrailFallbackTex = device.createTexture({ label: 'march-groundtrails-fallback', size: [1, 1], format: 'rgba16float', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST })
   device.queue.writeTexture({ texture: groundTrailFallbackTex }, new Uint16Array([0, 0, 0, 0]), { bytesPerRow: 8 }, [1, 1])
   const groundTrailFallbackView = groundTrailFallbackTex.createView()
@@ -3126,6 +3130,8 @@ fn clayNormal(p: vec3f) -> vec3f {
   let extVolClouds: VolumetricClouds | null = null
   let extGroundTrails: GroundTrails | null = null
   let lastGroundTrailView: GPUTextureView | null = null
+  let extBrickSurface: BrickSurfacePass | null = null
+  let lastBrickSurfaceBuf: GPUBuffer | null = null
   let extGi: VoxelGIPass | null = null
   let extRestir: RestirDIPass | null = null
   let extGlow: GlowPass | null = null
@@ -3182,8 +3188,10 @@ fn clayNormal(p: vec3f) -> vec3f {
   const resolveShadeBind3 = () => {
     const cloudView = extVolClouds?.view ?? volCloudsFallbackView
     const trailView = extGroundTrails?.textureView ?? groundTrailFallbackView
-    if (trailView !== lastGroundTrailView) {
+    const brickBuf = extBrickSurface?.buffer ?? brickSurfaceFallbackBuf
+    if (trailView !== lastGroundTrailView || brickBuf !== lastBrickSurfaceBuf) {
       lastGroundTrailView = trailView
+      lastBrickSurfaceBuf = brickBuf
       invalidateShadeBind3()
     }
     let bg = shadeBind3Cache.get(cloudView)
@@ -3203,7 +3211,7 @@ fn clayNormal(p: vec3f) -> vec3f {
         { binding: 11, resource: extCatenaryWires?.shadowSampler ?? wireShadowFallbackSamp },
         { binding: 12, resource: cloudView },
         { binding: 13, resource: extVolClouds?.sampler ?? skyFallbackLinear },
-        { binding: 14, resource: { buffer: extVolClouds?.compositeUniforms ?? volCloudsFallbackUniform } },
+        { binding: 14, resource: { buffer: brickBuf } },
       ]
       if (canGroundTrails) {
         entries.push(
@@ -4549,6 +4557,10 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
         extGroundTrails = ext.groundTrails ?? null
         changedBind3 = true
       }
+      if (ext.brickSurface !== undefined && ext.brickSurface !== extBrickSurface) {
+        extBrickSurface = ext.brickSurface ?? null
+        changedBind3 = true
+      }
       if (changedBind3) invalidateShadeBind3()
       let changedBind1 = false
       if (ext.gi !== undefined && ext.gi !== extGi) {
@@ -5183,6 +5195,12 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
         shadeExtraBuf[SHADE_EXTRA_TRAIL_PARAMS_F32 + 1] = 0
         shadeExtraBuf[SHADE_EXTRA_TRAIL_PARAMS_F32 + 2] = 0
         shadeExtraBuf[SHADE_EXTRA_TRAIL_PARAMS_F32 + 3] = canGroundTrails && !isReadback ? 1 : 0
+      }
+      if (extVolClouds) {
+        const vc = extVolClouds.compositeParams
+        for (let i = 0; i < 12; i++) shadeExtraBuf[SHADE_EXTRA_VOL_CLOUDS_F32 + i] = vc[i]
+      } else {
+        for (let i = 0; i < 12; i++) shadeExtraBuf[SHADE_EXTRA_VOL_CLOUDS_F32 + i] = 0
       }
       device.queue.writeBuffer(shadeExtra, 0, shadeExtraRaw)
       if (useCaustics && waterCausticsFeed) {
@@ -5970,7 +5988,7 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
       for (const buf of [
         globals, looks, traceParams, shadeExtra, roadBuffer, marksBuffer,
         clusterFallbackParams, clusterFallbackLights, clusterFallbackGrid, clusterFallbackIndices, clusterFallbackGobos,
-        dynShadowFallbackUniform, waterCausticsFallbackBuf, wireShadowFallbackUniform, volCloudsFallbackUniform,
+        dynShadowFallbackUniform, waterCausticsFallbackBuf, wireShadowFallbackUniform, brickSurfaceFallbackBuf,
         skyShFallbackBuf, edgeArgsResetBuf, edgeArgsBuf, edgeListBuf, edgeArgsReadBuf,
         reflParamsBuf, reflArgsResetBuf, reflArgsBuf, reflListBuf, reflArgsReadBuf, pointRead,
       ]) {

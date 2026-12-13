@@ -903,6 +903,10 @@ export class World {
   }
   /** Told when this world first holds finer cells and has turned `bricks` on for itself: whoever draws it makes its shader again. */
   onFine: (() => void) | null = null
+  /** Told whenever an L0 sector settles in `take()` (`editBox` is non-null if rebuilt after edits/blasts, #1560). */
+  onSectorReady: ((sx: number, sy: number, sz: number, editBox: readonly [number, number, number, number, number, number] | null) => void) | null = null
+  /** Per-L0-slot unioned world-cell edit boxes waiting for their rebuilt sector in `take()` (#1560). */
+  private pendingL0EditBoxes = new Map<number, [number, number, number, number, number, number]>()
   /** This world holds finer cells: the switch goes on, if it was left to (`bricksLater`) and is not yet. */
   private finer() {
     const later = this.options.bricksLater
@@ -937,6 +941,7 @@ export class World {
     this.lackingCols.clear()
     this.poolFullKeys.clear()
     this.evictedKeys.clear()
+    this.pendingL0EditBoxes.clear()
     for (const e of old) if (e !== RETIRED_EDIT) this.touch(e, false)
     for (const e of edits) this.edit(e)
     return old
@@ -970,6 +975,7 @@ export class World {
         level.dirty = true
         level.statsDirty = true
       }
+      world.pendingL0EditBoxes.clear()
       world.plan = true
       world.moved = world.levels.map((l) => l.index)
     }
@@ -992,6 +998,7 @@ export class World {
     this.lackingCols.clear()
     this.poolFullKeys.clear()
     this.evictedKeys.clear()
+    this.pendingL0EditBoxes.clear()
     const msg = module ? { core: url, module } : { core: url }
     for (const w of this.workers) w.worker.postMessage(msg)
     this.invalidateCoreSectors()
@@ -1040,6 +1047,7 @@ export class World {
     this.lackingCols.clear()
     this.poolFullKeys.clear()
     this.evictedKeys.clear()
+    this.pendingL0EditBoxes.clear()
     this.again.length = 0
     this.tries.clear()
     this.asks.length = 0
@@ -1405,6 +1413,21 @@ export class World {
           // One being made was asked before this edit: what comes back is already old.
           else if (level.state[slot] === FLYING) { level.state[slot] = MISSING; changed = true }
           else if (level.state[slot] === STALE_FLYING) { level.state[slot] = STALE; changed = true }
+          if (level.index === 0 && this.onSectorReady) {
+            const x0 = e.box[0] * f, y0 = e.box[1] * f, z0 = e.box[2] * f
+            const x1 = e.box[3] * f, y1 = e.box[4] * f, z1 = e.box[5] * f
+            const prev = this.pendingL0EditBoxes.get(slot)
+            if (prev) {
+              if (x0 < prev[0]) prev[0] = x0
+              if (y0 < prev[1]) prev[1] = y0
+              if (z0 < prev[2]) prev[2] = z0
+              if (x1 > prev[3]) prev[3] = x1
+              if (y1 > prev[4]) prev[4] = y1
+              if (z1 > prev[5]) prev[5] = z1
+            } else {
+              this.pendingL0EditBoxes.set(slot, [x0, y0, z0, x1, y1, z1])
+            }
+          }
         }
       }
       if (changed) level.statsDirty = true
@@ -1880,6 +1903,7 @@ export class World {
     this.lackingCols.clear()
     this.poolFullKeys.clear()
     this.evictedKeys.clear()
+    this.pendingL0EditBoxes.clear()
     this.again.length = 0
     this.tries.clear()
     this.asks.length = 0
@@ -1934,6 +1958,7 @@ export class World {
     this.lackingCols.clear()
     this.poolFullKeys.clear()
     this.evictedKeys.clear()
+    this.pendingL0EditBoxes.clear()
     this.again.length = 0
     this.tries.clear()
     this.asks.length = 0
@@ -2582,12 +2607,22 @@ export class World {
         if (level.at[slot] >= 0) { this.deferFree(level.at[slot], level.size[slot]); level.at[slot] = -1; level.size[slot] = 0 }
         level.state[slot] = READY
         level.show(slot, 0, 0)
+        if (answer.level === 0 && this.onSectorReady) {
+          const eb = this.pendingL0EditBoxes.get(slot) ?? null
+          if (eb) this.pendingL0EditBoxes.delete(slot)
+          if (eb) this.onSectorReady(answer.sx, sy, answer.sz, eb)
+        }
         continue
       }
       if (n === 1) {
         if (level.at[slot] >= 0) { this.deferFree(level.at[slot], level.size[slot]); level.at[slot] = -1; level.size[slot] = 0 }
         level.state[slot] = READY
         level.show(slot, (UNIFORM | answer.words[from]) >>> 0, SIDE)
+        if (answer.level === 0 && this.onSectorReady) {
+          const eb = this.pendingL0EditBoxes.get(slot) ?? null
+          if (eb) this.pendingL0EditBoxes.delete(slot)
+          this.onSectorReady(answer.sx, sy, answer.sz, eb)
+        }
         continue
       }
       let room = this.pool.take(n)
@@ -2628,6 +2663,11 @@ export class World {
       this.tookWords += n
       // The root says which is the highest leaf that holds anything (tree.rs).
       level.show(slot, room, (((answer.words[from + 2] >>> 24) & 15) + 1) * 4)
+      if (answer.level === 0 && this.onSectorReady) {
+        const eb = this.pendingL0EditBoxes.get(slot) ?? null
+        if (eb) this.pendingL0EditBoxes.delete(slot)
+        this.onSectorReady(answer.sx, sy, answer.sz, eb)
+      }
     }
     level.dirty = true
     level.statsDirty = true
