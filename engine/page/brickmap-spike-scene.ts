@@ -662,15 +662,16 @@ export interface BrickmapPackedBlock {
   }
 }
 
-/** Majority-vote helper matching core/src/tree.rs:256 `most()`. */
+/** Majority-vote helper matching core/src/tree.rs:256 `most()` (count all first, then pick max in first-occurrence order). */
 function majorityAttr(list: readonly number[]): number {
-  let best = 0
-  let bestCount = 0
   const counts = new Map<number, number>()
   for (let i = 0; i < list.length; i++) {
     const v = list[i]
-    const c = (counts.get(v) ?? 0) + 1
-    counts.set(v, c)
+    counts.set(v, (counts.get(v) ?? 0) + 1)
+  }
+  let best = 0
+  let bestCount = 0
+  for (const [v, c] of counts) {
     if (c > bestCount) {
       bestCount = c
       best = v
