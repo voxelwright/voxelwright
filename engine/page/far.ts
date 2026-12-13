@@ -38,6 +38,8 @@ import { mark, FAR_UPLOAD } from './pace-probe.ts'
 import { streamFar } from './stream-probe.ts'
 import { uploadFaces } from './far-upload.ts'
 import { LOCKERS, SLOTS } from './lockers.ts'
+import { DriveDetail, drivePackDistance, wantsFarDetail } from './far-stream.ts'
+import { streamPackName } from './stream-packs.ts'
 import { PACKS_ENABLED } from './pack.ts'
 import { farFetcher } from './far-fetch.ts'
 import { fetchStored } from './stored.ts'
@@ -1005,6 +1007,7 @@ export function prefetchAway(d: number, ex: number, ey: number, ez: number, dx: 
 }
 
 export interface FarWantSortItem {
+  driveDistance?: number
   band: number
   d: number
   seen: number
@@ -1033,6 +1036,7 @@ export function sortFarWants<T extends FarWantSortItem>(want: T[]): T[] {
     const visDiff = (a.seen > 0 ? 0 : 1) - (b.seen > 0 ? 0 : 1)
     if (visDiff) return visDiff
     if (a.band !== b.band) return a.band - b.band
+    if (a.band === 1 && a.driveDistance !== b.driveDistance) return (a.driveDistance ?? Infinity) - (b.driveDistance ?? Infinity)
     if (a.band === 0) {
       const hotDiff = b.packHot - a.packHot
       if (hotDiff) return hotDiff
@@ -1504,6 +1508,7 @@ export interface Far {
   near: number
   /** Pixels across a face must be to be drawn. */
   detail: number
+  fineDetail?: boolean
   /** What the last frame drew, and what is held. */
   readonly stats: { faces: number; sections: number; tiles: number; held: number; heldBytes: number; fetched: number; fetchedBytes: number; coming: number; covered: number; failed: number; error: string }
   /** Whether every band the view needs is here. */
@@ -1802,10 +1807,13 @@ export async function far(
     } else if (packs) {
       if (band === C && !landingAt && packs.landing) {
         packUrl = new URL(packs.landing, releaseBaseUrl).href
-      } else if (band === 0 && packs.far0) {
-        const k = packs.far0
-        const dir = packs.dir ?? 'packs/'
-        packUrl = new URL(`${dir}far0-${Math.floor(t.x / k)}_${Math.floor(t.z / k)}.pack`, releaseBaseUrl).href
+      } else if (band === 0 || band === 1) {
+        const kind = band === 0 ? 'far0' : 'far1'
+        const side = packs[kind]
+        if (side) {
+          const name = streamPackName(kind, t.x, t.z, side)
+          packUrl = new URL((packs.dir ?? 'packs/') + (packs.horizon?.[name] ?? name), releaseBaseUrl).href
+        }
       }
     }
     return packUrl ? { packUrl, relPath } : null
@@ -1851,16 +1859,21 @@ export async function far(
     return run
   }
 
+  const pace = new DriveDetail()
+  const detailKeys = tiles.map(t => t.recs[1] ? packUrlOf(t, 1, t.recs[1])?.packUrl ?? t.key : t.key)
+  let finerComing = 0
   let releaseEpoch = 0
   const load = async (t: Tile, band: number) => {
     const epoch = releaseEpoch
     const rec = t.recs[band]!
     t.held[band] = 'coming'
+    const finer = band > 0 && band < C
+    if (finer) finerComing++
     stats.coming++
     try {
       // The tile from its pack when it holds one of the listed size, else from its own address (far-fetch.ts).
       const inPack = packUrlOf(t, band, rec)
-      const { head, faces, wire: wireBytes } = await fetcher.read({ url: new URL(rec.path, releaseBaseUrl).href, pack: inPack?.packUrl ?? null, member: inPack?.relPath ?? null, size: rec.bytes ?? -1 })
+      const { head, faces, wire: wireBytes } = await fetcher.read({ priority: finer ? 'low' : 'auto', url: new URL(rec.path, releaseBaseUrl).href, pack: inPack?.packUrl ?? null, member: inPack?.relPath ?? null, size: rec.bytes ?? -1 })
       if (epoch !== releaseEpoch) {
         releaseBuffer(faces.buffer)
         if (t.held[band] === 'coming') t.held[band] = null
@@ -1917,6 +1930,8 @@ export async function far(
         failedGround.add(t.key)
         self.onFallback?.(t.x * size, t.z * size, (t.x + 1) * size, (t.z + 1) * size)
       }
+    } finally {
+      if (finer) finerComing--
     }
     stats.coming--
   }
@@ -1926,57 +1941,7 @@ export async function far(
   /** The eye's smoothed velocity, for streaming ahead of a fast one (#651): a car's 400 m ahead, not its 400 m behind. */
   const eyeVelocity = createVelocityTracker()
   const aheadParams = lookaheadOf(DEVICE === 'phone' ? 'phone' : TIER)
-  /** Precomputed 4 side frustum plane normals for the current frame (zero per-tile allocations). */
-  const planes = new Float64Array(12)
-  const setPlanes = (view: View, aspect: number) => {
-    const tx = view.tanHalf * aspect * 1.05, ty = view.tanHalf * 1.05
-    const f0 = view.forward[0], f1 = view.forward[1], f2 = view.forward[2]
-    const r0 = view.right[0], r1 = view.right[1], r2 = view.right[2]
-    const u0 = view.up[0], u1 = view.up[1], u2 = view.up[2]
-    planes[0] = f0 * tx - r0; planes[1] = f1 * tx - r1; planes[2] = f2 * tx - r2
-    planes[3] = f0 * tx + r0; planes[4] = f1 * tx + r1; planes[5] = f2 * tx + r2
-    planes[6] = f0 * ty - u0; planes[7] = f1 * ty - u1; planes[8] = f2 * ty - u2
-    planes[9] = f0 * ty + u0; planes[10] = f1 * ty + u1; planes[11] = f2 * ty + u2
-  }
-  /** Whether an AABB is anywhere in the precomputed view frustum (zero allocations). */
-  const inView = (ex: number, ey: number, ez: number, lo: readonly number[], hi: readonly number[]) => {
-    const l0 = lo[0] - ex, l1 = lo[1] - ey, l2 = lo[2] - ez
-    const h0 = hi[0] - ex, h1 = hi[1] - ey, h2 = hi[2] - ez
-    for (let k = 0; k < 12; k += 3) {
-      const nx = planes[k], ny = planes[k + 1], nz = planes[k + 2]
-      if (nx * (nx > 0 ? h0 : l0) + ny * (ny > 0 ? h1 : l1) + nz * (nz > 0 ? h2 : l2) < 0) return false
-    }
-    return true
-  }
-  /**
-   * How much of the screen a box covers, 0 to 1: the rectangle round its corners as the eye sees them, cut to the
-   * screen. A box the eye is in or beside counts as the whole screen.
-   */
-  const coverage = (view: View, aspect: number, lo: readonly number[], hi: readonly number[]) => {
-    const ex = view.eye[0], ey = view.eye[1], ez = view.eye[2]
-    const f0 = view.forward[0], f1 = view.forward[1], f2 = view.forward[2]
-    const r0 = view.right[0], r1 = view.right[1], r2 = view.right[2]
-    const u0 = view.up[0], u1 = view.up[1], u2 = view.up[2]
-    const invTx = 1 / (view.tanHalf * aspect), invTy = 1 / view.tanHalf
-    let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity
-    for (let ix = 0; ix < 2; ix++) {
-      const dx = (ix ? hi[0] : lo[0]) - ex
-      for (let iy = 0; iy < 2; iy++) {
-        const dy = (iy ? hi[1] : lo[1]) - ey
-        for (let iz = 0; iz < 2; iz++) {
-          const dz = (iz ? hi[2] : lo[2]) - ez
-          const along = dx * f0 + dy * f1 + dz * f2
-          if (along < 10) return 1
-          const inv = 1 / along
-          const sx = (dx * r0 + dy * r1 + dz * r2) * inv * invTx
-          const sy = (dx * u0 + dy * u1 + dz * u2) * inv * invTy
-          if (sx < x0) x0 = sx; if (sx > x1) x1 = sx
-          if (sy < y0) y0 = sy; if (sy > y1) y1 = sy
-        }
-      }
-    }
-    return (Math.max(0, Math.min(1, x1) - Math.max(-1, x0)) * Math.max(0, Math.min(1, y1) - Math.max(-1, y0))) / 4
-  }
+  const { planes, setPlanes, inView, coverage } = farVisibility()
   const needBuf: boolean[] = new Array(C).fill(false)
   const fetchBuf: boolean[] = new Array(C + 1).fill(false)
   const uBuf = new Float32Array(40)
@@ -2177,7 +2142,7 @@ export async function far(
     const shaded = sunBaked && activeMarch.sun.s ? sunBaked[0] * activeMarch.sun.s[0] + sunBaked[1] * activeMarch.sun.s[1] + sunBaked[2] * activeMarch.sun.s[2] > 0.999 : false
     const there = !!landing && Math.hypot(ex - landing.eye[0], ey - landing.eye[1], ez - landing.eye[2]) < LANDED
     const exact = there && Math.hypot(ex - landing!.eye[0], ey - landing!.eye[1], ez - landing!.eye[2]) < 10 && (self.cutAlone || (!!cutLook && sz[1] <= cutTall && view.tanHalf <= cutTan.y && view.tanHalf * aspect <= cutTan.x && view.forward[0] * cutLook[0] + view.forward[1] * cutLook[1] + view.forward[2] * cutLook[2] > 0.99999))
-    const want: { t: Tile; band: number; d: number; seen: number; bytes: number; packUrl: string | null; packHot: number }[] = []
+    const want: (FarWantSortItem & { t: Tile; bytes: number })[] = []
     cover.fill(0)
     let short = false
     let held = 0, heldBytes = 0, comingFaces = 0
@@ -2185,7 +2150,6 @@ export async function far(
     /** Whether a tile draws the landing's cut, which holds no face nearer than the reach it was cut for. */
     let onCut = false
     const furthCells = FURTHEST * 10
-    const detailOver10 = self.detail / 10
     const nowPerf = performance.now()
     if (!(Math.hypot(ex - moveX, ey - moveY, ez - moveZ) < 10)) {
       moveX = ex; moveY = ey; moveZ = ez; lastMovedAt = nowPerf
@@ -2193,11 +2157,9 @@ export async function far(
     const stationary = nowPerf - lastMovedAt >= 6_000
     const eyeV = eyeVelocity.update(ex, ez, nowPerf)
     const lead = lookahead(eyeV[0], eyeV[1], aheadParams), leadX = lead.dx, leadZ = lead.dz
+    const driving = Math.hypot(eyeV[0], eyeV[1]) >= 100 || nowPerf - startPerf < 500
     const isPhone = DEVICE === 'phone'
     const unseenMaxD = isPhone ? 7_500 : 30_000
-    // On phones never prefetch unseen finer bands behind the camera: `planVisibleFinerReclaim` immediately evicts
-    // unseen finer bands (`tier 1`), which created an infinite fetch/evict/pack-refetch thrash loop (#544).
-    const unseenFinerD = isPhone ? 0 : 10_000
     const evictCooldownMs = isPhone ? 20_000 : 8_000
     const unseenBudget = isPhone ? Math.floor(BUDGET * (stationary ? 0.45 : 0.55)) : BUDGET
     for (let ti = 0; ti < tiles.length; ti++) {
@@ -2210,11 +2172,15 @@ export async function far(
       t.lastSeen = seen
       if (d >= furthCells || (!seen && dPre > unseenMaxD)) {
         for (let k = 0; k < C; k++) needBuf[k] = false
-      } else if (dPre > unseenFinerD && !seen) {
-        for (let k = 0; k < C; k++) needBuf[k] = k === 0
       } else {
-        const dDetail = d * detailOver10
-        for (let k = 0; k < C; k++) needBuf[k] = k === 0 || dDetail < bands[k - 1] * focal
+        needBuf[0] = true
+        const dx = Math.max(Math.abs(ex - t.lo[0]), Math.abs(ex - t.hi[0]))
+        const dz = Math.max(Math.abs(ez - t.lo[2]), Math.abs(ez - t.hi[2]))
+        for (let k = 1; k < C; k++) {
+          needBuf[k] = wantsFarDetail(k, isPhone, self.fineDetail ?? self.detail < 1, seen > 0,
+            d, dx * dx + dz * dz, reach, self.detail, bands[k - 1] * focal)
+            && (t.held[k] !== null || pace.allowed(k, k === 1 ? detailKeys[ti] : t.key, nowPerf, driving))
+        }
       }
       let all = true, baseAll = true, tileComing = false, tileMinFiner = Infinity, bandHeld = false, anyHeld = false
       for (let k = 0; k < C; k++) {
@@ -2265,9 +2231,12 @@ export async function far(
         if (!fetchBuf[k] || !t.listed[k] || (h !== null && h !== 'coming')) continue
         const canFetch = h === null && nowPerf >= t.retry[k] && (seenBool || nowPerf >= t.evictedUntil[k]) && !(k === 0 && d > 25_000 && nowPerf < t.horizonUntil)
         if (canFetch) {
-          const pInfo = k === 0 || k === C ? packUrlOf(t, k, t.recs[k]!) : null
+          const pInfo = k <= 1 || k === C ? packUrlOf(t, k, t.recs[k]!) : null
           const packUrl = pInfo?.packUrl ?? null
-          want.push({ t, band: k === C ? -1 : k, d: dPre, seen, bytes: t.recs[k]?.bytes ?? 0, packUrl, packHot: packUrl && fetcher.hot(packUrl) ? 1 : 0 })
+          const driveDistance = driving && k === 1 && packs?.far1
+            ? drivePackDistance(t.x, t.z, packs.far1, size, ex, ez, view.forward[0], view.forward[2], reach)
+            : undefined
+          want.push({ t, driveDistance, band: k === C ? -1 : k, d: dPre, seen, bytes: t.recs[k]?.bytes ?? 0, packUrl, packHot: packUrl && fetcher.hot(packUrl) ? 1 : 0 })
         }
         if (k === C && first && (h === 'coming' || !t.fails[k])) short = true
       }
@@ -2359,7 +2328,15 @@ export async function far(
     // All landing-cut slices share one deduplicated `landing.pack` HTTP fetch and pace GPU uploads via `withUploadSlot`,
     // so admit them in one pass instead of stalling across 10+ full-screen render frames (#840).
     const plan = planFarFetches(fetchWant, held, comingFaces, stats.coming, BUDGET, effMissingBase, seenComing, minMissingFiner, maxComing, unseenBudget)
-    for (const w of plan.admit) void load(w.t, w.band < 0 ? C : w.band)
+    for (const w of plan.admit) {
+      if (w.band > 0) {
+        // Leave slots for near terrain even if its first request starts mid-flight.
+        const key = w.packUrl ?? w.t.key
+        if (finerComing >= 2 || !pace.allowed(w.band, key, nowPerf, driving)) continue
+        pace.start(w.band, key, nowPerf)
+      }
+      void load(w.t, w.band < 0 ? C : w.band)
+    }
     // Whole once every visible tile has its cut (if exact) or its coarse band plus every finer band that fits within BUDGET.
     // While concurrency is saturated (`stats.coming >= baseMaxComing`) and a visible finer band still waits on reclaim headroom, keep
     // `whole = false` until a fetch slot opens and reclaim runs (#544).
@@ -2560,4 +2537,60 @@ export async function far(
     stats.faces = draws.faces; stats.sections = draws.sections; stats.tiles = draws.drawn
   }
   return self
+}
+
+/** The same frustum and projected area for the live planner and headless drive. */
+export function farVisibility() {
+  /** Precomputed 4 side frustum plane normals for the current frame (zero per-tile allocations). */
+  const planes = new Float64Array(12)
+  const setPlanes = (view: View, aspect: number) => {
+    const tx = view.tanHalf * aspect * 1.05, ty = view.tanHalf * 1.05
+    const f0 = view.forward[0], f1 = view.forward[1], f2 = view.forward[2]
+    const r0 = view.right[0], r1 = view.right[1], r2 = view.right[2]
+    const u0 = view.up[0], u1 = view.up[1], u2 = view.up[2]
+    planes[0] = f0 * tx - r0; planes[1] = f1 * tx - r1; planes[2] = f2 * tx - r2
+    planes[3] = f0 * tx + r0; planes[4] = f1 * tx + r1; planes[5] = f2 * tx + r2
+    planes[6] = f0 * ty - u0; planes[7] = f1 * ty - u1; planes[8] = f2 * ty - u2
+    planes[9] = f0 * ty + u0; planes[10] = f1 * ty + u1; planes[11] = f2 * ty + u2
+  }
+  /** Whether an AABB is anywhere in the precomputed view frustum (zero allocations). */
+  const inView = (ex: number, ey: number, ez: number, lo: readonly number[], hi: readonly number[]) => {
+    const l0 = lo[0] - ex, l1 = lo[1] - ey, l2 = lo[2] - ez
+    const h0 = hi[0] - ex, h1 = hi[1] - ey, h2 = hi[2] - ez
+    for (let k = 0; k < 12; k += 3) {
+      const nx = planes[k], ny = planes[k + 1], nz = planes[k + 2]
+      if (nx * (nx > 0 ? h0 : l0) + ny * (ny > 0 ? h1 : l1) + nz * (nz > 0 ? h2 : l2) < 0) return false
+    }
+    return true
+  }
+  /**
+   * How much of the screen a box covers, 0 to 1: the rectangle round its corners as the eye sees them, cut to the
+   * screen. A box the eye is in or beside counts as the whole screen.
+   */
+  const coverage = (view: View, aspect: number, lo: readonly number[], hi: readonly number[]) => {
+    const ex = view.eye[0], ey = view.eye[1], ez = view.eye[2]
+    const f0 = view.forward[0], f1 = view.forward[1], f2 = view.forward[2]
+    const r0 = view.right[0], r1 = view.right[1], r2 = view.right[2]
+    const u0 = view.up[0], u1 = view.up[1], u2 = view.up[2]
+    const invTx = 1 / (view.tanHalf * aspect), invTy = 1 / view.tanHalf
+    let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity
+    for (let ix = 0; ix < 2; ix++) {
+      const dx = (ix ? hi[0] : lo[0]) - ex
+      for (let iy = 0; iy < 2; iy++) {
+        const dy = (iy ? hi[1] : lo[1]) - ey
+        for (let iz = 0; iz < 2; iz++) {
+          const dz = (iz ? hi[2] : lo[2]) - ez
+          const along = dx * f0 + dy * f1 + dz * f2
+          if (along < 10) return 1
+          const inv = 1 / along
+          const sx = (dx * r0 + dy * r1 + dz * r2) * inv * invTx
+          const sy = (dx * u0 + dy * u1 + dz * u2) * inv * invTy
+          if (sx < x0) x0 = sx; if (sx > x1) x1 = sx
+          if (sy < y0) y0 = sy; if (sy > y1) y1 = sy
+        }
+      }
+    }
+    return (Math.max(0, Math.min(1, x1) - Math.max(-1, x0)) * Math.max(0, Math.min(1, y1) - Math.max(-1, y0))) / 4
+  }
+  return { planes, setPlanes, inView, coverage }
 }

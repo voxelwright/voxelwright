@@ -144,7 +144,7 @@ export interface GraphicsSettingsDeps {
     Marcher,
     'whenWarm' | 'fastShade' | 'autotile' | 'gtao' | 'detail' | 'taaMeta' | 'sparseVis' | 'splitRefl' | 'envProbeStats' | 'setEnvProbeSize'
   > & Partial<Pick<Marcher, 'brickSurface' | 'groundTrails' | 'foliageShade' | 'foliageWarp' | 'upperWindow' | 'layeredAsphalt'>>
-  readonly farModel?: { detail: number }
+  readonly farModel?: { detail: number; fineDetail?: boolean }
   readonly over: Pick<Hud, 'notice'>
   readonly pacing: PacingFeature
   readonly off: ReadonlySet<string>
@@ -273,7 +273,7 @@ export interface GraphicsSettingsController {
     readonly gpu: Gpu
     readonly device: GPUDevice
     readonly march: GraphicsSettingsDeps['march']
-    readonly farModel?: { detail: number }
+    readonly farModel?: { detail: number; fineDetail?: boolean }
     readonly hasCompute: boolean
   }): void
   /** Destroys the offscreen scene target and clears pending UI timers for device teardown/recovery. */
@@ -749,6 +749,7 @@ export function createGraphicsSettings(deps: GraphicsSettingsDeps): GraphicsSett
 
     const applyGpu = (): Promise<unknown> | null => {
       if (!query.has('detail')) march.detail = features.fastShade ? QUALITY_SPECS.min.marchDetail : (spec.fastShade ? 1 : spec.marchDetail)
+      if (farModel) farModel.fineDetail = tier === 'high' || tier === 'ultra'
       if (farModel && !query.has('fardetail')) farModel.detail = features.fastShade ? QUALITY_SPECS.min.farDetail : (spec.fastShade ? 0.75 : spec.farDetail)
       // Set `gtao`, `autotile`, `sparseVis`, `splitRefl`, and Track C shader toggles BEFORE `fastShade` (#1272, #1600):
       // `set fastShade` immediately warms `march-shade` using current state, so switching tiers never compiles wasted pipelines.

@@ -89,6 +89,8 @@ let checks = [
   ['render-pass-perf', 'node', ['test/render-pass-perf.mjs'], false, here, { noCore: true }],
   ['device-lost-recovery', 'node', ['test/device-lost-recovery.mjs'], true],
   ['far-upload', 'node', ['test/far-upload.mjs'], false, here, { noCore: true }],
+  ['stream-packs', 'node', ['test/stream-packs.mjs'], false, here, { noCore: true }],
+  ['cold-drive', 'node', ['test/cold-drive.mjs'], false, here, { noCore: true, ciSkip: 'requires the built SF release' }],
   ['far-fetch', 'node', ['test/far-fetch.mjs'], false, here, { noCore: true }],
   ['stored', 'node', ['test/stored.mjs'], false, here],
   ['sign-words', 'node', ['test/sign-words.mjs'], false, here, { noCore: true }],
