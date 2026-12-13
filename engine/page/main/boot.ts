@@ -51,6 +51,8 @@ import {
 import type { PodiumHost } from '../podium.ts'
 import { save } from '../save.ts'
 import { BAY_DAWN_HOUR, highwayTest } from '../intro/opening.ts'
+import type { PlaceManifest } from '../runtime/place-manifest.ts'
+import { readPlaceArrivalExt, readPlaceRoutesExt } from '../runtime/place-loader.ts'
 import { setSunSide } from '../sun.ts'
 import { UPSCALE_MODES, type UpscaleMode } from '../taa-config.ts'
 import { mergeRows } from '../tidy.ts'
@@ -218,6 +220,7 @@ export interface LobbyJoinDeps {
   readonly query: URLSearchParams
   readonly over: Hud
   readonly controls: Input
+  readonly place?: PlaceManifest | null
 }
 
 export interface LobbyJoinResult {
@@ -228,32 +231,52 @@ export interface LobbyJoinResult {
   readonly joined: Door | null
 }
 
+/** Intro script identifiers implemented by this page bundle (gated via `PlaceManifest.intro.scriptId`). */
+const SUPPORTED_INTRO_SCRIPTS = new Set(['sf-bay-bridge-chase'])
+
+/** Returns true only when the active Place enables an intro script supported by this bundle. */
+export function hasSupportedIntroScript(place: PlaceManifest | null | undefined): boolean {
+  return Boolean(place?.intro?.enabled && place.intro.scriptId && SUPPORTED_INTRO_SCRIPTS.has(place.intro.scriptId))
+}
+
 /**
  * Applies `?delivery=1` / `?intro=1` opening coordinate hints and resolves early lobby join gating (#526, #711, #712)
  * before GPU/WASM initialization creates the world.
  */
 export async function resolveLobbyJoin(deps: LobbyJoinDeps): Promise<LobbyJoinResult> {
-  const { query, over, controls } = deps
-  // `?delivery=1` (#711) opens on South Van Ness, where the K3's delivery starts (garages.ts `DELIVERY_START`).
+  const { query, over, controls, place } = deps
+  const routesExt = readPlaceRoutesExt(place)
+  // `?delivery=1` (#711) opens where the Place's delivery route starts (`place.json` `extensions.routes.delivery`, fallback `garages.ts`).
   if (query.get('delivery') === '1' && !query.has('at')) {
-    const { DELIVERY_START } = await import('../garages.ts')
-    query.set('at', `${DELIVERY_START.x},8,${DELIVERY_START.z}`)
-    query.set('look', '0,-8')
+    if (routesExt.delivery) {
+      const [dx, dy, dz] = routesExt.delivery.startM
+      const [yawDeg, pitchDeg] = routesExt.delivery.lookDeg
+      query.set('at', `${dx},${dy},${dz}`)
+      query.set('look', `${yawDeg},${pitchDeg}`)
+    } else {
+      const { DELIVERY_START } = await import('../garages.ts')
+      query.set('at', `${DELIVERY_START.x},8,${DELIVERY_START.z}`)
+      query.set('look', '0,-8')
+    }
   }
-  // `?intro=1` (#712) opens on the Bay Bridge where the chase starts (intro/chase.ts `START_M`, or `?from=<metres>`).
-  if (query.get('intro') === '1' && !query.has('at')) {
+  // `?intro=1` (#712) opens on the Place's intro route (gated by `PlaceManifest.intro.enabled` + supported `scriptId`).
+  if (query.get('intro') === '1' && !query.has('at') && hasSupportedIntroScript(place)) {
     const [{ Route, START_M }, { OPENING_M, downtownRoute }] = await Promise.all([import('../intro/chase.ts'), import('../intro/act-zero.ts')])
     const roadTest = highwayTest(query)
     const p = roadTest ? new Route().spot(Number(query.get('from') ?? START_M) * 10) : downtownRoute().spot(OPENING_M * 10)
+    const introDawnHour = place?.intro?.startHour ?? BAY_DAWN_HOUR
+    const introHaze = routesExt.intro?.haze ?? 0.28
+    const introClouds = routesExt.intro?.clouds ?? 0.25
+    const introDesktopFov = routesExt.intro?.desktopFov ?? 58
+    const introMobileFov = routesExt.intro?.mobileFov ?? 80
     if (!roadTest) {
       if (!query.has('hour')) {
-        query.set('hour', String(BAY_DAWN_HOUR))
-        if (!query.has('haze')) query.set('haze', '0.28')
-        if (!query.has('clouds')) query.set('clouds', '0.25')
+        query.set('hour', String(introDawnHour))
+        if (!query.has('haze')) query.set('haze', String(introHaze))
+        if (!query.has('clouds')) query.set('clouds', String(introClouds))
       }
-      // SF's opening photograph has a telephoto lens. Use the chase
-      // camera's intended angle on the first playable frame.
-      if (!query.has('fov')) query.set('fov', innerHeight > innerWidth ? '80' : '58')
+      // Use the intro camera's intended lens angle on the first playable frame.
+      if (!query.has('fov')) query.set('fov', innerHeight > innerWidth ? String(introMobileFov) : String(introDesktopFov))
     }
     query.set('at', `${(p.x / 10).toFixed(1)},70,${(p.z / 10).toFixed(1)}`)
     query.set('look', `${((Math.atan2(p.dx, -p.dz) * 180) / Math.PI).toFixed(0)},-8`)
@@ -375,6 +398,7 @@ export interface BootWorldDeps {
   readonly podiumHost?: PodiumHost | undefined
   readonly report: Pick<Report, 'env'> & { faults?: unknown }
   readonly isLost: () => boolean
+  readonly place?: PlaceManifest | null
 }
 
 export interface BootWorldResult {
@@ -656,18 +680,29 @@ export async function bootWorldAndConfig(deps: BootWorldDeps): Promise<BootWorld
   const nearMain = (c: object, x: number, z: number, velocity?: readonly [number, number], follow?: boolean): Promise<boolean> =>
     TIER_CODE !== 2 ? near(c, x, z, undefined, velocity) : phoneNear(c, x, z, follow)
   // Start on land, a little above a street — resolve arrival coordinates early so tile & release fetches overlap GPU pipeline creation (#83).
-  const upright = innerHeight > innerWidth && !query.has('look') ? LOCAL?.upright : undefined
+  const arrivalExt = readPlaceArrivalExt(deps.place)
+  const manifestUpright = arrivalExt.upright
+    ? { yaw: arrivalExt.upright.yawRad, pitch: arrivalExt.upright.pitchRad, fov: arrivalExt.upright.fov }
+    : undefined
+  const upright = innerHeight > innerWidth && !query.has('look') ? (LOCAL?.upright ?? manifestUpright) : undefined
   const directLL = query.has('ll') && !!BAY_START
+  const manifestArrive =
+    arrivalExt.atCells && arrivalExt.yawRad !== undefined && arrivalExt.pitchRad !== undefined
+      ? { at: [arrivalExt.atCells[0], arrivalExt.atCells[1], arrivalExt.atCells[2]] as [number, number, number], yaw: arrivalExt.yawRad, pitch: arrivalExt.pitchRad }
+      : null
+  const baseArrive = LOCAL?.arrive?.at.length === 3 ? LOCAL.arrive : manifestArrive
   const arrive =
-    !query.has('at') && !directLL && LOCAL?.arrive?.at.length === 3
+    !query.has('at') && !directLL && baseArrive
       ? {
-          ...LOCAL.arrive,
+          ...baseArrive,
           ...(upright?.yaw !== undefined ? { yaw: upright.yaw } : {}),
           ...(upright?.pitch !== undefined ? { pitch: upright.pitch } : {}),
         }
       : null
-  let startX = arrive ? arrive.at[0] : podiumActive ? 0 : BAY_START ? BAY_START[0] : BAY_ON ? 519_500 : 700
-  const startZ = arrive ? arrive.at[2]! : podiumActive ? 0 : BAY_START ? BAY_START[1] : BAY_ON ? 661_150 : 4070
+  const fallbackBayX = arrivalExt.fallbackStartCells?.[0] ?? 519_500
+  const fallbackBayZ = arrivalExt.fallbackStartCells?.[1] ?? 661_150
+  let startX = arrive ? arrive.at[0] : podiumActive ? 0 : BAY_START ? BAY_START[0] : BAY_ON ? fallbackBayX : 700
+  const startZ = arrive ? arrive.at[2]! : podiumActive ? 0 : BAY_START ? BAY_START[1] : BAY_ON ? fallbackBayZ : 4070
   // Before `seen.near`, fetch only the single L0 tile under the eye for `ground_at`/`feet_at` (full `nearMain` defers to `nearPicture`, #840).
   const underfootPromise = STREAM && !podiumActive ? need(getInner(), startX - 250, startZ - 250, startX + 250, startZ + 250, 1) : Promise.resolve(true)
   const releasedPromise = LOCAL?.release ? where().catch(() => null) : Promise.resolve(null)
@@ -983,6 +1018,7 @@ export interface BootEngineShellDeps {
   readonly report: Pick<Report, 'env'> & { faults?: unknown }
   readonly isLost: () => boolean
   readonly onGpuReady?: (gpu: Gpu) => void
+  readonly place?: PlaceManifest | null
 }
 
 export interface BootShell extends LobbyJoinResult, BootWorldResult {
@@ -995,7 +1031,7 @@ export interface BootShell extends LobbyJoinResult, BootWorldResult {
  */
 export async function bootEngineShell(deps: BootEngineShellDeps): Promise<BootShell> {
   deps.report.env = environment()
-  const lobby = await resolveLobbyJoin({ query: deps.query, over: deps.over, controls: deps.controls })
+  const lobby = await resolveLobbyJoin({ query: deps.query, over: deps.over, controls: deps.controls, place: deps.place })
   const { gpu, innerInit } = await openGpuAndCore()
   deps.onGpuReady?.(gpu)
   if (deps.isLost()) throw new Error('WebGPU device lost during startup')
@@ -1012,6 +1048,7 @@ export async function bootEngineShell(deps: BootEngineShellDeps): Promise<BootSh
     podiumHost: deps.podiumHost,
     report: deps.report,
     isLost: deps.isLost,
+    place: deps.place,
   })
   return {
     ...lobby,

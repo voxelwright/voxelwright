@@ -12,8 +12,9 @@
 // The choice is kept beside the blog's own (site/static/site.js): `vx-sky` holds it, and Light and Dark are also told
 // to `vx-theme`, the blog's night, so the blog follows. With nothing kept, the blog's night says; with none, a dark
 // system has Dark, and a light one the realm's own light (no key pressed) until a choice is made.
-import { fresh, heavens, sfHour, weatherOf } from './almanac.ts'
+import { fresh, heavens, localHour, SF, weatherOf } from './almanac.ts'
 import type { Heavens, Observed } from './almanac.ts'
+import type { PlaceManifest, WeatherAdapter, WeatherCondition } from './runtime/place-manifest.ts'
 import { OWN_HOUR } from './weather.ts'
 import type { Skies, Weather } from './weather.ts'
 
@@ -39,9 +40,32 @@ export interface ModesPage {
   pinned: boolean
   /** Where the weather is asked (the Worker's /weather); a failure keeps the weather as it is. */
   weather: string
+  /** Optional validated `PlaceManifest` driving timezone, geo coordinates, and weather poll cadence (#1506). */
+  place?: PlaceManifest | null
+  /** Optional pluggable `WeatherAdapter` resolved for the active Place (#1506). */
+  weatherAdapter?: WeatherAdapter | null
   now?: () => number
   /** The sky is the mode's now: whoever kept a sky to give back (an egg, eggs.ts) forgets it. */
   claim?: () => void
+}
+
+function mapWeatherCondition(condition: WeatherCondition): Weather {
+  switch (condition) {
+    case 'clear':
+      return 'clear'
+    case 'overcast':
+    case 'snow':
+      return 'overcast'
+    case 'fog':
+      return 'fog'
+    case 'rain':
+    case 'storm':
+      return 'rain'
+    default: {
+      const _exhaustive: never = condition
+      return _exhaustive
+    }
+  }
 }
 
 const store = {
@@ -62,6 +86,14 @@ export function keptMode(): Mode | null {
 
 export function modes(page: ModesPage) {
   const now = page.now ?? Date.now
+  const place = page.place ?? null
+  const weatherAdapter = page.weatherAdapter ?? null
+  const placeZone = place?.timezone ?? SF.zone
+  const placeGeo = place ? { lat: place.origin.geo.lat, lon: place.origin.geo.lon } : SF
+  const weatherEverySec =
+    place?.weather.kind === 'http-observation'
+      ? place.weather.pollIntervalSec
+      : WEATHER_EVERY
   let mode: Mode | null = keptMode()
   /** Whether the mode's sky is the one shown: false until it is applied, and once something else has taken the sky. */
   let held = false
@@ -75,10 +107,29 @@ export function modes(page: ModesPage) {
   const askWeather = () => {
     if (asking) return
     askedAt = now()
+    if (weatherAdapter) {
+      asking = weatherAdapter
+        .fetch({
+          placeId: place?.id ?? 'default',
+          lat: placeGeo.lat,
+          lon: placeGeo.lon,
+          timezone: placeZone,
+          nowMs: askedAt,
+        })
+        .then((obs) => {
+          real = mapWeatherCondition(obs.condition)
+        })
+        .catch((e) => {
+          real = null
+          console.info(`${place?.name ?? 'Place'}'s weather did not come; the sky keeps its own:`, String(e))
+        })
+        .finally(() => { asking = null })
+      return
+    }
     asking = fetch(page.weather)
       .then((r) => { if (!r.ok) throw Error(`${r.status}`); return r.json() as Promise<{ observed?: Observed }> })
       .then((body) => { if (!body.observed || !fresh(body.observed, now())) throw Error('no recent report'); real = weatherOf(body.observed) })
-      .catch((e) => { real = null; console.info('San Francisco\'s weather did not come; the sky keeps its own:', String(e)) })
+      .catch((e) => { real = null; console.info(`${place?.name ?? 'Place'}'s weather did not come; the sky keeps its own:`, String(e)) })
       .finally(() => { asking = null })
   }
   /** Goes to an hour the short way (from the realm's own light, from the hour nearest it: set now, glided from on the next frame). */
@@ -90,7 +141,7 @@ export function modes(page: ModesPage) {
     pending = null
     if (!mode) return void (held = false)
     page.claim?.()
-    if (mode === 'sf') { settled = false; if (now() - askedAt > WEATHER_EVERY * 1000) askWeather(); return }
+    if (mode === 'sf') { settled = false; if (now() - askedAt > weatherEverySec * 1000) askWeather(); return }
     page.sky.set('clear')
     glideTo(HOURS[mode])
     // Where it is going is its own from now (the sky's glide says so while it moves): a change on the way is someone else's.
@@ -126,12 +177,12 @@ export function modes(page: ModesPage) {
       if (away) { away = false; settled = false }
       if (mode !== 'sf') return
       const t = now()
-      if (t - askedAt > WEATHER_EVERY * 1000) askWeather()
+      if (t - askedAt > weatherEverySec * 1000) askWeather()
       if (real && real !== page.sky.weather) page.sky.set(real)
       // Moved on with the real sky once a minute (each move turns the sun's maps): a minute's move at once, a long way
       // (the start, the light taken over by the rising moon or given back to the night) eased there (main.ts `setSky`).
       if (t - movedAt > SKY_EVERY * 1000) { settled = false; movedAt = t }
-      if (!settled) settled = page.setSky(sfHour(t), heavens(t), Math.min(1, dt * 2.5))
+      if (!settled) settled = page.setSky(localHour(t, placeZone), heavens(t, placeGeo), Math.min(1, dt * 2.5))
       wrote = { hour: page.hour(), weather: page.sky.weather }
     },
     /** The mode whose sky is on the page (on its way there too), or null: the address's, a fader's, a key's or an egg's. */

@@ -1552,7 +1552,14 @@ export interface Far {
 }
 
 /** The far model whose listing is at `base`far.json (a folder beside the page) or in the release manifest `base` names, or one that draws nothing. */
-export async function far(device: GPUDevice, format: GPUTextureFormat, march: Marcher | (() => Marcher), base: string | null, preloaded?: unknown): Promise<Far> {
+export async function far(
+  device: GPUDevice,
+  format: GPUTextureFormat,
+  march: Marcher | (() => Marcher),
+  base: string | null,
+  preloaded?: unknown,
+  opts?: { readonly bayHorizon?: boolean },
+): Promise<Far> {
   const getMarch = typeof march === 'function' ? march : () => march
   const stats = { faces: 0, sections: 0, tiles: 0, held: 0, heldBytes: 0, fetched: 0, fetchedBytes: 0, coming: 0, covered: 0, failed: 0, error: '' }
   const none: Far = { listing: null, draw() {}, drawIds() {}, drawKeys: async () => {}, lockers() {}, lockerHeader() {}, reach: 0, cutAlone: false, near: 0, detail: 1, stats, whole: true, ready: true, shown() {}, left() {}, depth: null, portalMask: null, held: () => [], releaseHeld() {}, destroy() {}, edited() {}, forget() {}, keep() {}, handover: () => Infinity, covers: () => false, onFallback: null, warmSecondary() {} }
@@ -1564,7 +1571,7 @@ export async function far(device: GPUDevice, format: GPUTextureFormat, march: Ma
   const listing = (preloaded && typeof preloaded === 'object' ? (preloaded as Listing & { far?: Listing }) : null)
     ?? await fetchStored(file).then((r) => (r.ok ? (r.json() as Promise<Listing & { far?: Listing }>) : null)).then((l) => l?.far ?? l).catch(() => null)
   if (!listing || !Object.keys(listing.tiles).length) return none
-  const useBayHorizon = LOCAL?.id === 'sf' && BAY_ON
+  const useBayHorizon = (opts?.bayHorizon ?? false) && BAY_ON
   // The landing's cut: the release's, or one asked for by address (its own landing.json, its paths from there).
   const landingAt = samePath(query.get('farlanding'))
   const landing: (Landing & { base: string }) | null = landingAt

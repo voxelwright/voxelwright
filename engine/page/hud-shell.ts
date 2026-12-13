@@ -668,12 +668,26 @@ export interface ShooterTelemetry {
 
 // ── UI v1 foundation (#1328): speed units, speedometer, contextual health, top-centre event banner, edge margin ──
 
-/** The units the driving HUD shows speed in. Miles per hour by default (the city is San Francisco). */
+/** The units the driving HUD shows speed in. Driven by the active PlaceManifest (`speedUnit`), defaulting to `'mph'`. */
 export type SpeedUnit = 'mph' | 'kmh'
 export const SPEED_UNIT_KEY = 'vw.speedUnit' as const
 export const DEFAULT_SPEED_UNIT: SpeedUnit = 'mph'
+let activeDefaultSpeedUnit: SpeedUnit = DEFAULT_SPEED_UNIT
 export const SHOW_SPEEDO_KEY = 'vw.showSpeedo' as const
 export const DEFAULT_SHOW_SPEEDO = true
+
+/** Sets the Place-derived default speed unit used when no explicit `vw.speedUnit` player preference is saved (#1506). */
+export function setDefaultSpeedUnit(unit: SpeedUnit): void {
+  const next: SpeedUnit = unit === 'kmh' ? 'kmh' : 'mph'
+  if (activeDefaultSpeedUnit === next) return
+  activeDefaultSpeedUnit = next
+  announceHudPrefs(save.prefs)
+}
+
+/** Returns the active Place-derived default speed unit. */
+export function getDefaultSpeedUnit(): SpeedUnit {
+  return activeDefaultSpeedUnit
+}
 
 /**
  * Event on `window` after `saveSpeedUnit` or `saveShowSpeedo` changes a value, so the speedometer and the race HUD
@@ -690,13 +704,15 @@ function announceHudPrefs(storage: StorageLike | null): void {
 export const MS_TO_MPH = 2.236936292
 export const MS_TO_KMH = 3.6
 
-/** The player's speed unit: `'kmh'` only when exactly that was saved; anything else (missing, corrupt, blocked storage) is `'mph'`. */
+/** The player's speed unit: respects explicit `'kmh'` / `'mph'` saved in storage, else falls back to the active Place default. */
 export function loadSpeedUnit(storage: StorageLike | null = save.prefs): SpeedUnit {
-  if (!storage) return DEFAULT_SPEED_UNIT
+  if (!storage) return activeDefaultSpeedUnit
   try {
-    return storage.getItem(SPEED_UNIT_KEY) === 'kmh' ? 'kmh' : DEFAULT_SPEED_UNIT
+    const raw = storage.getItem(SPEED_UNIT_KEY)
+    if (raw === 'kmh' || raw === 'mph') return raw
+    return activeDefaultSpeedUnit
   } catch {
-    return DEFAULT_SPEED_UNIT
+    return activeDefaultSpeedUnit
   }
 }
 

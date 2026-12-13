@@ -33,6 +33,7 @@ import type { Me } from '../person.ts'
 import type { Piece, Pieces } from '../pieces.ts'
 import type { Puffs } from '../puffs.ts'
 import type { Pose, Realms, realms as realmsFn } from '../realms.ts'
+import type { CompatHarness } from './compat-global.ts'
 import type { Recorder } from '../recorder.ts'
 import type { Shock } from '../residents.ts'
 import type { Rewind } from '../rewind.ts'
@@ -365,6 +366,7 @@ export interface PortalFlightDeps {
   readonly getLyingCount: () => number
   readonly getPuttingCount: () => number
   readonly fell: { readonly pieces: number; readonly cells: number; readonly ms: number; readonly worstMs: number; readonly most: number }
+  readonly compat: CompatHarness
 }
 
 export interface PortalFlightResult {
@@ -459,13 +461,13 @@ export async function bootPortalAndFlight(deps: PortalFlightDeps): Promise<Porta
     // door keeps realms for its admins (door.mjs `ROUTES`), who have the keys, and a visitor is shown nothing they
     // would only be refused; on a phone the two lay over the Charge key there.
     if (!joined) buttons.append(button, realmsButton)
-    Object.assign((globalThis as unknown as { engine: object }).engine, { wheel: currentRing, enterRealm: (id: string) => getEnterRealm()(id) })
+    deps.compat.attach({ wheel: currentRing, enterRealm: (id: string) => getEnterRealm()(id) })
   }
   const portalDraw: PortalDrawFn | null = gate ? (encoder, to, v, time, timing, velocity) => { gate.walk(); return gate.draw(encoder, to, v, getFlags(), time, timing, velocity) } : null
   const portalLights: PortalLightsFn | null = gate ? (sink) => gate.emitLights(sink) : null
   setPortalDraw(portalDraw)
   setPortalLights(portalLights)
-  Object.assign((globalThis as unknown as { engine: object }).engine, { portal: gate })
+  deps.compat.attach({ portal: gate })
 
   if (flying) {
     // The flight is long and nobody touches the screen: ask that it stay on.

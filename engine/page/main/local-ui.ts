@@ -3,6 +3,9 @@
 // saved-place memory & `arriveHome`, and mobile summon / radio triggers extracted from `engine/page/main.ts`
 // (#255, #385, #450, #524, #526, #709, #711, #715).
 import { behindNames, behindSettled, headway } from './behind-loader.ts'
+import type { PlaceManifest, WeatherAdapter } from '../runtime/place-manifest.ts'
+import type { CompatHarness } from './compat-global.ts'
+import type { EggsServiceHandle } from './services.ts'
 import { actions } from '../actions.ts'
 import {
   CATENARY_WIRES_ON,
@@ -345,6 +348,16 @@ export interface LocalRealmUiDeps {
   readonly coatOf: typeof coatOfFn
   readonly paintName: typeof paintNameFn
   readonly footing: typeof footingFn
+  readonly place?: PlaceManifest | null
+  readonly weatherAdapter?: WeatherAdapter | null
+  readonly compat: CompatHarness
+  readonly getEggs?: () => EggsServiceHandle | null
+  readonly onEggsReady?: (eggs: EggsServiceHandle | null) => void
+  readonly onRealmControlsReady?: (ui: RealmControls) => void
+  readonly onPlayHudReady?: (hud: PlayHud) => void
+  readonly onSyncRadioTriggersReady?: (fn: (st: RadioState) => void) => void
+  readonly getPhone?: () => { toggle(): void } | null
+  readonly ensurePlayFeatures?: () => Promise<void>
 }
 
 export interface LocalRealmUiController {
@@ -418,7 +431,7 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
     remember, forgetPlace, introAddress, replayIntro, coatOf, paintName, footing,
   } = deps
 
-  const engineObj = (globalThis as unknown as { engine: object }).engine
+  const engineObj = deps.compat.target
 
   let entryCtrl: EntryController | null = null
   let realmUiRef: RealmControls | null = null
@@ -898,7 +911,7 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
           carplay.unit?.setEnabled(enabled)
           if (enabled) ensureCarplay()
         },
-        say: () => (globalThis as unknown as { engine: { eggs?: { open(): void } } }).engine.eggs?.open(),
+        say: () => deps.getEggs?.()?.open?.(),
         ...(!globalThis.VW_LANDING ? {
           onLookTheme: (theme: LookThemeId) => {
             const pillars = getPillars()
@@ -926,11 +939,15 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
           photo: () => { void startPillars().then((p) => p?.realmLookOptions.photo?.()) },
           snapshot: () => { void startPillars().then((p) => p?.realmLookOptions.snapshot?.()) },
         } : {}),
-        // Light, Dark or San Francisco now (#524): only where the realm is lit as San Francisco is (its own light is the photograph's).
+        // Light, Dark or Place live sky (#524, #1506): timezone, geo, and weather adapter come from `PlaceManifest`.
         modes: localCfg.air?.sun ? {
           setSky,
-          claim: () => (globalThis as unknown as { engine: { eggs?: { letSkyGo(): void } } }).engine.eggs?.letSkyGo(),
-          weather: new URL('/weather', location.href).href,
+          claim: () => deps.getEggs?.()?.letSkyGo?.(),
+          weather: deps.place?.weather.kind === 'http-observation'
+            ? new URL(deps.place.weather.endpoint, location.href).href
+            : new URL('/weather', location.href).href,
+          place: deps.place ?? null,
+          weatherAdapter: deps.weatherAdapter ?? null,
           pinned: query.has('hour') || query.has('rain') || localCfg.look?.hour !== undefined || localCfg.look?.rain !== undefined,
         } : undefined,
         ...(makesHere ? { ai: () => void connecting().then((c) => c.open()) } : {}),
@@ -944,6 +961,7 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
         } : {}),
       })
       realmUiRef = realmUi
+      deps.onRealmControlsReady?.(realmUi)
       if (alive.seatEnabled !== realmUi.experimentalDriverCam) realmUi.syncExperimentalDriverCam(alive.seatEnabled)
       first?.during(() => { realmUi.fold(true); return () => { if (!joined) realmUi.rest() } })
       if (joined || directLL || deliveryAsked || introAsked || entryCtrl?.state === 'going' || entryCtrl?.state === 'in') realmUi.fold(true)
@@ -981,13 +999,14 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
           stepHour: (delta) => realmUi.sky.glide((realmUi.sky.hour ?? getHour() ?? 12) + delta),
           openSettings: () => realmUi.fold(false),
           openPhone: () => {
-            const eng = engineObj as { phone?: { toggle(): void } | null; ensurePlayFeatures?: () => Promise<void> }
-            if (eng.phone) eng.phone.toggle()
-            else void eng.ensurePlayFeatures?.().then(() => eng.phone?.toggle())
+            const phone = deps.getPhone?.()
+            if (phone) phone.toggle()
+            else void deps.ensurePlayFeatures?.().then(() => deps.getPhone?.()?.toggle())
           },
         },
       })
       playedHud = played
+      deps.onPlayHudReady?.(played)
       played.setHitmarkers(getCombatHitmarkers())
       // The kept sky, once the park is shown: the loader clears onto the day it was pictured in, and the clock goes on from there.
       realmUi.modes?.start()
@@ -1000,9 +1019,7 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
       void import('../eggs.ts').then(({ eggs }) => {
         if (isLost()) return
         let savedScale: { scale: number; pinned: boolean } | null = null
-        Object.assign(engineObj, {
-          signs,
-          eggs: said = eggs({
+        said = eggs({
             device,
             march,
             controls,
@@ -1088,8 +1105,9 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
                 hushed = null
               }
             },
-          }),
-        })
+          })
+        deps.onEggsReady?.(said)
+        Object.assign(engineObj, { signs, eggs: said })
       }).catch((e: unknown) => { console.warn('eggs init failed:', e) })
     }).catch((e: unknown) => {
       console.warn('realm UI init failed:', e)

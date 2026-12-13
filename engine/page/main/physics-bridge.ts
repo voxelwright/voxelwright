@@ -210,6 +210,7 @@ export interface MoverBridgeDeps {
   readonly rows: typeof rowsFn
   readonly splitWideRemovals: typeof splitWideRemovalsFn
   readonly strikePedestrians: typeof strikePedestriansFn
+  readonly isShielded?: () => boolean
 }
 
 export interface MoverBridge {
@@ -1049,7 +1050,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
 
   let shieldToldAt = -Infinity
   const blockIfShielded = (): boolean => {
-    if (!(globalThis as unknown as { engine?: { eggs?: { shielded?(): boolean } } }).engine?.eggs?.shielded?.()) return false
+    if (!deps.isShielded?.()) return false
     const now = simClock.nowMs()
     if (now - shieldToldAt > 1500) {
       shieldToldAt = now

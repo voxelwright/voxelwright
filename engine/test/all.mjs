@@ -161,6 +161,7 @@ let checks = [
   ['runtime-hsm-clock', 'node', ['test/runtime-hsm-clock.mjs'], false, here, { noCore: true }],
   ['place-manifest', 'node', ['test/place-manifest.mjs'], false, here, { noCore: true }],
   ['create-engine', 'node', ['test/create-engine.mjs'], false, here, { noCore: true }],
+  ['place-boot', 'node', ['test/place-boot.mjs'], false, here, { noCore: true }],
   ['ambience-gate', 'node', ['test/ambience-gate.mjs'], false, here, { noCore: true }],
   ['input-stack', 'node', ['test/input-stack.mjs'], false, here, { ciSkip: 'launches Playwright Chromium (CI skips browser download)' }],
   ['hud-ui', 'node', ['test/hud-ui.mjs'], false, here, { ciSkip: 'launches Playwright Chromium (CI skips browser download)' }],

@@ -572,6 +572,13 @@ const server = createServer((req, res) => {
     return void done(studioAsset(res, url))
   }
   if (req.method !== 'GET') return send(res, 405, 'GET or POST /report')
+  const placeMatch = /^\/places\/([a-z0-9][a-z0-9-]{0,63})\/place\.json$/.exec(url.pathname)
+  if (placeMatch) {
+    return void done(readFile(join(root, '..', 'places', placeMatch[1], 'place.json')).then(
+      (bytes) => send(res, 200, bytes, TYPES['.json']),
+      () => send(res, 404, 'no such place manifest'),
+    ))
+  }
   if (handleBayAndReleaseRoute(req, res, url, done)) return
   const allowRecorded = recordedSound && req.method === 'GET' && isLoopbackReq(req)
   if (allowRecorded && url.pathname.startsWith('/page/sound/ai/')) {

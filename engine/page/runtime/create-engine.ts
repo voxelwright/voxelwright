@@ -59,6 +59,8 @@ export interface FrameStepInfo {
   readonly fixedSteps: number
   /** Monotonic 1-based executed frame counter. */
   readonly frameIndex: number
+  /** High-resolution wall timestamp in milliseconds for this frame (from scheduler/rAF or `tick(_, wallNowMs)`). */
+  readonly wallNowMs: number
   /** True when simulation stepping is paused by HSM pause reasons or modals. */
   readonly simPaused: boolean
   /** True when 3D rendering is paused (`hsm.renderPaused`). */
@@ -76,6 +78,8 @@ export interface RenderStepInfo {
   readonly dt: number
   /** Monotonic 1-based executed frame counter matching `FrameStepInfo.frameIndex`. */
   readonly frameIndex: number
+  /** High-resolution wall timestamp in milliseconds matching `FrameStepInfo.wallNowMs`. */
+  readonly wallNowMs: number
 }
 
 export interface EngineTickResult {
@@ -407,11 +411,12 @@ export function createEngine<TServices extends Record<string, unknown> = Record<
     worldTime: 0,
     fixedSteps: 0,
     frameIndex: 0,
+    wallNowMs: 0,
     simPaused: false,
     renderPaused: false,
     opaqueCover: false,
   }
-  const renderStepView = { alpha: 0, rawDt: 0, dt: 0, frameIndex: 0 }
+  const renderStepView = { alpha: 0, rawDt: 0, dt: 0, frameIndex: 0, wallNowMs: 0 }
 
   // Reusable internal tick outcome fields so `onLoopFrame` allocates zero objects per frame.
   let lastTickExecuted = false
@@ -823,6 +828,10 @@ export function createEngine<TServices extends Record<string, unknown> = Record<
     const renderPaused = hsm.renderPaused
     const opaqueCover = hsm.opaqueCover
 
+    const resolvedWallNowMs =
+      wallNowMs !== undefined && Number.isFinite(wallNowMs)
+        ? wallNowMs
+        : (scheduler?.nowMs?.() ?? (typeof performance !== 'undefined' && typeof performance.now === 'function' ? performance.now() : Date.now()))
     frameStepView.rawDt = rawDt
     frameStepView.dt = dt
     frameStepView.alpha = alpha
@@ -830,6 +839,7 @@ export function createEngine<TServices extends Record<string, unknown> = Record<
     frameStepView.worldTime = clock.worldTime
     frameStepView.fixedSteps = executedSubsteps
     frameStepView.frameIndex = frameIndex
+    frameStepView.wallNowMs = resolvedWallNowMs
     frameStepView.simPaused = simPaused
     frameStepView.renderPaused = renderPaused
     frameStepView.opaqueCover = opaqueCover
@@ -845,6 +855,7 @@ export function createEngine<TServices extends Record<string, unknown> = Record<
       renderStepView.rawDt = rawDt
       renderStepView.dt = dt
       renderStepView.frameIndex = frameIndex
+      renderStepView.wallNowMs = resolvedWallNowMs
       for (let i = 0; i < renderHooks.length; i++) {
         if (state !== 'running' || hsm.frameSuspended) break
         renderHooks[i](ctx, renderStepView)

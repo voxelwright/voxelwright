@@ -2,190 +2,75 @@
 // so gameplay, vehicles, spells, combat, UI panels, streaming residents, telemetry, racing, Studio,
 // and portal/flight modules stay completely off the Frame 1 bundle & critical path.
 import { PlayerHealth } from '../player-health.ts'
-import { getActiveSimClock } from '../runtime/sim-clock.ts'
+import type { EngineContext } from '../runtime/create-engine.ts'
 import { behind } from './behind-loader.ts'
 import { huskPackUrls, huskStreet, huskStreetModels, huskVariantFor, setHuskStreet } from '../husk-car.ts'
 import { createAvatarController } from '../avatar-ctrl.ts'
 import { SF_PLAYER_SKIN } from '../sf-resident-roster.ts'
 import { createWalkBack } from '../ragdoll-bridge.ts'
-import type { Report } from '../../probe/tell.ts'
-import type { AvbdRubble } from '../avbd-rubble.ts'
 import { ON as BAY_ON, STREAM, WORLD } from '../bay.ts'
-import type { Cleave } from '../cleave.ts'
-import type { CombatTools } from '../combat-tools.ts'
 import type { Edit } from '../edits.ts'
-import type { CarPlayFeature, carplayFeature } from '../features/carplay.ts'
-import type { PacingFeature, pacingFeature } from '../features/pacing.ts'
-import type { RacingMixFeature, racingMixFeature, RacingMixInit } from '../features/racing-mix.ts'
-import type { RacingFeature } from '../features/racing.ts'
-import type { TireRubberFeature, tireRubberFeature, TireRubberInit } from '../features/tire-rubber.ts'
-import type { EngineFrame, FeatureRegistry } from '../feature-registry.ts'
-import type { FeedbackUi } from '../feedback.ts'
-import type { Grass } from '../grass.ts'
-import type { Hud } from '../hud.ts'
-import type { Input } from '../input.ts'
-import type { InteriorSystem } from '../interiors.ts'
+import type { RacingMixFeature, RacingMixInit } from '../features/racing-mix.ts'
+import type { TireRubberFeature, TireRubberInit } from '../features/tire-rubber.ts'
 import { LOCAL } from '../local.ts'
 import { materials, palette, type View } from '../march.ts'
-import type { MapSystem } from '../minimap.ts'
 import type { Ask } from '../mover.ts'
-import type { Neighborhood } from '../neighborhood.ts'
-import type { SourceDisplayPass } from '../oracle-glb.ts'
 import type { People, Person } from '../people.ts'
-import type { PhoneOS } from '../phone.ts'
-import type { PillarsLoop } from '../pillars-loop.ts'
-import type { PlayHud } from '../play-hud.ts'
-import type { Passes } from '../plugins.ts'
-import type { PodiumHost } from '../podium.ts'
 import type { Pose } from '../realms.ts'
-import type { Recorder } from '../recorder.ts'
 import type { Shock } from '../residents.ts'
-import type { Rewind } from '../rewind.ts'
-import type { ShaderProbeBreakdown } from '../shader-probe.ts'
-import type { SocialController } from '../social.ts'
-import type { RadioState } from '../sound/radio.ts'
-import type { Street } from '../street.ts'
 import type { StudioExtension } from '../studio/types.ts'
-import type { WalkInManager } from '../walkin-interiors.ts'
-import { directOf, moonFor, type Atmosphere } from './atmosphere.ts'
-import type { BootShell } from './boot.ts'
-import type { CameraAndEntryController } from './camera.ts'
+import { directOf, moonFor } from './atmosphere.ts'
 import { createCombatAndSpells, type CombatSpellsController } from './combat-spells.ts'
-import type { DeviceLossState } from './fail-card.ts'
-import type { FrameLoopController, SeenTimestamps } from './frame-loop.ts'
-import type { OverlayRenderer } from './frame-overlays.ts'
-import type { SceneRenderer } from './frame-scene.ts'
-import type { GraphicsSettingsController } from './graphics-settings.ts'
 import { createLivingWiring } from './living-wiring.ts'
 import { createCarEntryRuntime, type CarEntryRuntime } from './car-entry-runtime.ts'
-import type { LocalLightsController } from './local-lights.ts'
-import { createLocalRealmUi, type LocalRealmUiController, type PwaController } from './local-ui.ts'
+import { createLocalRealmUi, type LocalRealmUiController } from './local-ui.ts'
 import { createMapNav } from './map-nav.ts'
 import { createMoverBridge, createPersonShadow } from './physics-bridge.ts'
-import type { PipelinesController } from './pipelines.ts'
 import { createPlayFeatures, type PlayFeaturesController } from './play-features.ts'
 import { createRecovery, stageRecoveryGround } from './recovery.ts'
 import { initRacingBoot, type RacingBootDeps, type RacingBootHandle } from './racing-boot.ts'
-import { bootPortalAndFlight, createRealmsAndMaking, type PortalDrawFn } from './realms-making.ts'
+import { bootPortalAndFlight, createRealmsAndMaking } from './realms-making.ts'
+import type { GameServices } from './services.ts'
 import { createSmoother } from './smoother.ts'
 import { createStreetAndKept, type StreetKeptController } from './street-kept.ts'
 import { bootWorkbenchAndStudio } from './stage-boot.ts'
 import { createTelemetrySystem } from './telemetry.ts'
 import { EXPERIMENTAL_NAMES, createToolsAndApi } from './tools-api.ts'
 import { paceExtension, paceProbe, paceReset, paceStatus } from '../pace-probe.ts'
-import { M, type PlayHooks } from './types.ts'
+import { M } from './types.ts'
 
 declare global {
   var VW_LANDING: boolean | undefined
 }
 
-export interface Tier2Slots {
-  playHooks: PlayHooks | null
-  portalDraw: PortalDrawFn | null
-  telemetry: Recorder | null
-  feedback: FeedbackUi | null
-  ticking: boolean
-  tickSentAt: number
-  bodies: number
-  flames: Float32Array<ArrayBuffer>
-  getInteriorSys: () => InteriorSystem | null
-  getWalkInSys: () => WalkInManager | null
-  getPhoneOs: () => PhoneOS | null
-  getRewind: () => Rewind | null
-  getCombat: () => CombatTools | null
-  getRubble: () => AvbdRubble | null
-  getGrass: () => Grass | null
-  getCleave: () => Cleave | null
-  getPillars: () => PillarsLoop | null
-  getStreetLife: () => Street | null
-  getNeighborhood: () => Neighborhood | null
-  getSocial: () => SocialController | null
-  getMapSys: () => MapSystem | null
-  getRacing: () => RacingFeature | null
-  isResetInProgress: () => boolean
-  getResetWarmFrames: () => number
-  decResetWarmFrames: () => void
-  isSettingsOpen: () => boolean
-  getPlayedHud: () => PlayHud | null
-  getSyncRadioTriggers: () => ((st: RadioState) => void) | null
-  getStreetMeshOn: () => boolean
-  sourceDisplay: SourceDisplayPass | null
-  /** Releases Tier 2 GPU-bound passes on `device.lost` so the recovered device never submits dead resources (#1495). */
-  destroyTier2Gpu?: () => void
-  /** Rebuilds Tier 2 GPU effects and reconnects retained gameplay providers onto the recovered device (#1495). */
-  rebindTier2Gpu?: (next: {
-    readonly gpu: BootShell['gpu']
-    readonly device: GPUDevice
-    readonly world: BootShell['world']
-    readonly march: PipelinesController['march']
-    readonly farModel: PipelinesController['farModel']
-    readonly pipelines: PipelinesController
-  }) => Promise<void>
-  /** Re-attaches Render Graph & recovery telemetry onto `globalThis.engine` after Tier 2 replaces it (#1495). */
-  syncEngineGlobals?: () => void
-}
-
-export interface Tier1State {
-  readonly query: URLSearchParams
-  readonly canvas: HTMLCanvasElement
-  readonly laid: { readonly w: number; readonly h: number }
-  readonly phone: boolean
-  readonly podiumHost: PodiumHost | undefined
-  readonly stageWorkbench: boolean
-  readonly headlessSession: boolean
-  readonly flying: boolean
-  readonly controls: Input
-  readonly over: Hud
-  readonly pwa: PwaController
-  readonly report: Report
-  readonly post: (stage: string) => Promise<boolean>
-  readonly deviceLoss: DeviceLossState
-  readonly shell: BootShell
-  readonly pipelines: PipelinesController
-  readonly camera: CameraAndEntryController
-  readonly atmos: Atmosphere
-  readonly localLights: LocalLightsController
-  readonly graphics: GraphicsSettingsController
-  readonly scene: SceneRenderer
-  readonly overlays: OverlayRenderer
-  readonly frameLoop: FrameLoopController
-  readonly gpu: BootShell['gpu']
-  readonly device: GPUDevice
-  readonly world: BootShell['world']
-  readonly getGpuGeneration: () => number
-  readonly waitForGpuReady: () => Promise<void>
-  readonly pluginDraws: Passes
-  readonly seen: SeenTimestamps
-  readonly off: Set<string>
-  readonly spoiled: Pick<Edit, 'box'>[]
-  readonly tempo: { rate: number }
-  readonly started: number
-  readonly getFlags: () => number
-  readonly setFlags: (v: number) => void
-  readonly folkSeen: Map<number, Person>
-  readonly features: FeatureRegistry<readonly [typeof pacingFeature, typeof carplayFeature, typeof tireRubberFeature, typeof racingMixFeature]>
-  readonly pacing: PacingFeature
-  readonly carplay: CarPlayFeature
-  readonly tireRubber: TireRubberFeature
-  readonly racingMix: RacingMixFeature
-  readonly engineFrame: EngineFrame
-  readonly probePixels: (uvs: readonly (readonly [number, number])[]) => Promise<ShaderProbeBreakdown[]>
-  readonly getPodiumActive: () => boolean
-  readonly setPodiumActive: (active: boolean) => void
-  readonly slots: Tier2Slots
-}
-
-/** Boots Tier 2 deferred imports, physics/mover workers, living things, tools, local UI, racing, Studio, portal, and flight. */
-export async function bootTier2(tier1: Tier1State): Promise<void> {
-  await tier1.waitForGpuReady()
-  const bootGen = tier1.getGpuGeneration()
+/** Boots Tier 2 deferred imports, physics/mover workers, living things, tools, local UI, racing, Studio, portal, and flight via `EngineContext<GameServices>` (#840, #1506). */
+export async function bootTier2(ctx: EngineContext<GameServices>): Promise<void> {
+  const { env, gpu: gpuSvc, camera: camSvc, sim, worldUi, compat } = ctx.services
+  await gpuSvc.recoverReadyPromise
+  if (ctx.signal.aborted) return
+  const bootGen = gpuSvc.gpuGeneration
   const {
     query, canvas, laid, phone, podiumHost, stageWorkbench, flying, controls, over, pwa,
-    report, post, deviceLoss, shell, pipelines, camera, atmos, localLights, graphics,
-    frameLoop, gpu, device, world, pluginDraws, seen, off, spoiled, tempo, getFlags, setFlags, folkSeen,
-    features, pacing, carplay, tireRubber, racingMix, engineFrame, probePixels,
-    getPodiumActive, setPodiumActive, slots,
-  } = tier1
+    report, post, pluginDraws, seen, off, spoiled, tempo, folkSeen,
+    features, carplay, tireRubber, racingMix, engineFrame,
+  } = env
+  const pacing = env.pacing!
+  const deviceLoss = gpuSvc.deviceLoss!
+  const shell = gpuSvc.shell!
+  const pipelines = gpuSvc.pipelines!
+  const camera = camSvc.controller!
+  const atmos = gpuSvc.atmos!
+  const localLights = gpuSvc.localLights!
+  const graphics = gpuSvc.graphics!
+  const frameLoop = gpuSvc.frameLoop!
+  const gpu = gpuSvc.gpu!
+  const device = gpuSvc.device!
+  const world = gpuSvc.world!
+  const probePixels = gpuSvc.probePixels!
+  const getFlags = () => env.flags
+  const setFlags = (v: number) => { env.flags = v }
+  const getPodiumActive = () => env.podiumActive
+  const setPodiumActive = (active: boolean) => { env.podiumActive = active }
 
   const {
     core, getInner, swapInner, grid, merge, nearMain, applyMainBudget,
@@ -196,7 +81,7 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
   const { march, blit, farModel, released, nearLevels } = pipelines
   const { pose, street, first, own, scenarioAsked, deliveryAsked, introAsked, garagesWanted, arrivalAsked } = camera
 
-  const simClock = getActiveSimClock()
+  const simClock = ctx.clock
   const folkClock = { now: () => simClock.now() }
   const shocks: Shock[] = []
   const cuts: { at: [number, number, number]; radius: number }[] = []
@@ -205,8 +90,7 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
   let playerSiren: { at: readonly [number, number, number]; intensity: number; yelp: boolean } | null = null
   const studioWaiting: StudioExtension[] = []
   const registerStudio = (ext: StudioExtension) => {
-    const studio = (globalThis as unknown as { engine?: { studio?: { registerExtension(e: StudioExtension): () => void } } }).engine?.studio
-    if (studio) return studio.registerExtension(ext)
+    if (worldUi.studio) return worldUi.studio.registerExtension(ext)
     studioWaiting.push(ext)
   }
 
@@ -229,7 +113,7 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
     recovery?.onDeath(death)
     playFeat?.interiors?.exit()
   }, () => !recovery || recoveryBusy() || policeOutcome() || racingNow() || getPodiumActive() ||
-    slots.isResetInProgress() || !(first?.engaged ?? true) || (far !== null && !far.live))
+    worldUi.resetInProgress || !(first?.engaged ?? true) || (far !== null && !far.live))
 
   const EMPTY_PEOPLE: readonly Person[] = []
   // People walk back to their place on the street after a ragdoll lets go far from it (#1059).
@@ -332,9 +216,9 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
     import('../car-sculpt.ts'), import('../summon.ts'), import('../valet-models.ts'), import('../arrival.ts'),
     import('../refit-look.ts'), import('../intro/plant.ts'), import('../paint.ts'), import('../remember.ts'),
   ])
-  if (tier1.getGpuGeneration() !== bootGen) {
-    await tier1.waitForGpuReady()
-    return bootTier2(tier1)
+  if (gpuSvc.gpuGeneration !== bootGen) {
+    await gpuSvc.recoverReadyPromise
+    return bootTier2(ctx)
   }
 
   // 2. Instantiate deferred overlay GPU passes & push them back onto `pipelines` refs.
@@ -350,12 +234,12 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
     pipelines.staff ? Promise.resolve(pipelines.staff) : wand(device, gpu.sceneFormat, march, core, controls, over, deferPass),
     pipelines.carWheels ? Promise.resolve(pipelines.carWheels) : wheels(device, gpu.sceneFormat, march.localLights.buffer, march.tubeLights.buffer, { ...deferPass, world: () => ({ globals: march.globals, sunMap: march.sun.all }) }),
   ])
-  if (tier1.getGpuGeneration() !== bootGen) {
+  if (gpuSvc.gpuGeneration !== bootGen) {
     for (const p of [debris, smoke, water, shade, roadTracks, falling, marine, folk, staff, carWheels]) {
       try { (p as { destroy?: () => void })?.destroy?.() } catch { /* old device already lost */ }
     }
-    await tier1.waitForGpuReady()
-    return bootTier2(tier1)
+    await gpuSvc.recoverReadyPromise
+    return bootTier2(ctx)
   }
   Object.assign(pipelines, { debris, smoke, water, shade, roadTracks, falling, marine, folk, staff, carWheels })
 
@@ -397,9 +281,8 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
         get damaged() { return hs.stats().damaged },
         models: {},
       }
-      const engine = globalThis as unknown as { engine: Record<string, unknown> }
-      engine.engine.huskLoad = stamps
-      if (query.get('huskHold') === '1') await new Promise<void>((go) => { engine.engine.huskGo = () => go() })
+      compat.attach({ huskLoad: stamps })
+      if (query.get('huskHold') === '1') await new Promise<void>((go) => { compat.attach({ huskGo: () => go() }) })
       stamps.startedAt = performance.now()
       const loads: Record<string, Awaited<ReturnType<typeof hs.loadModel>>> = {}
       const readyWaiters: Promise<void>[] = []
@@ -425,7 +308,7 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
           loadedCount++
           if (loadedCount === 1) {
             setHuskStreet(hs)
-            Object.assign(engine.engine, { huskStreet: () => ({ ...hs.stats(), load: loads[huskModels[0].id] ?? Object.values(loads)[0] ?? null, loads }) })
+            compat.attach({ huskStreet: () => ({ ...hs.stats(), load: loads[huskModels[0].id] ?? Object.values(loads)[0] ?? null, loads }) })
           }
           readyWaiters.push(hs.whenModelReady(cfg.id).then(
             () => { rec.readyAt = performance.now() },
@@ -486,7 +369,7 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
     }, 0)))
   }
 
-  const wake = () => { slots.bodies = Math.max(slots.bodies, 1) }
+  const wake = () => { sim.bodies = Math.max(sim.bodies, 1) }
 
   // 3. Mover worker + break/blast physics bridge.
   const moverBridge = await createMoverBridge({
@@ -494,11 +377,11 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
     march, staff, falling, smoke, debris, water, ragdolls, over, pose, view: () => camera.view(), engineFrame,
     deliveryAsked, scenarioAsked, directLL, afterDissolve: pipelines.afterDissolve,
     getDissolved: () => pipelines.dissolved, getAhead: () => camera.ahead, getPodiumActive,
-    isLost: () => deviceLoss.isLost(), getResetInProgress: () => slots.isResetInProgress(),
-    getTicking: () => slots.ticking, setTicking: (v) => { slots.ticking = v },
-    getTickSentAt: () => slots.tickSentAt, setTickSentAt: (v) => { slots.tickSentAt = v },
-    getBodies: () => slots.bodies, setBodies: (v) => { slots.bodies = v },
-    getFlames: () => slots.flames, setFlames: (v) => { slots.flames = v as Float32Array<ArrayBuffer> },
+    isLost: () => deviceLoss.isLost(), getResetInProgress: () => worldUi.resetInProgress,
+    getTicking: () => sim.ticking, setTicking: (v) => { sim.ticking = v },
+    getTickSentAt: () => sim.tickSentAt, setTickSentAt: (v) => { sim.tickSentAt = v },
+    getBodies: () => sim.bodies, setBodies: (v) => { sim.bodies = v },
+    getFlames: () => sim.flames, setFlames: (v) => { sim.flames = v as Float32Array<ArrayBuffer> },
     getWorldPace: () => combatSpells?.worldPace() ?? 1, getFrameMs: () => frameLoop.frameMs,
     getScale: () => graphics.scale, post, report, spent: frameLoop.spent, spoiled,
     markGiEditPending: () => frameLoop.markGiEditPending(), trackLampEdit: (edit) => localLights.trackLampEdit(edit),
@@ -510,7 +393,8 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
     getEars: () => pipelines.ears, getStreetLife: () => streetKept?.streetLife ?? null,
     getPoliceFeat: () => playFeat?.police ?? null, getLocalRagdolls: () => combatSpells?.localRagdolls ?? false,
     getKnockByVehicle: () => combatSpells ? combatSpells.knockByVehicle : () => {},
-    getTelemetry: () => slots.telemetry, blasted: (at, radius, color) => combatSpells?.blasted(at, radius, color),
+    getTelemetry: () => worldUi.telemetry, blasted: (at, radius, color) => combatSpells?.blasted(at, radius, color),
+    isShielded: () => Boolean(worldUi.eggs?.shielded?.()),
     onBlast: (at, radius) => {
       const ride = livingWiring.alive.riding
       const seated = ride && livingWiring.alive.where(ride)
@@ -550,6 +434,7 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
     getMade: () => made, getStreetLife: () => streetKept?.streetLife ?? null,
     getPolice: () => playFeat?.police ?? null, getGarages: () => playFeat?.garages ?? null,
     getRacing: () => racingBoot?.racing ?? null, getPillars: () => combatSpells?.pillars ?? null, getEars: () => pipelines.ears,
+    getIntro: () => worldUi.intro,
     living, stunts, thing, refitLook, rollsOnCarWheels, engineVent, engineVentRest, engineOut, introPlant,
     onEnterThing: (t) => carEntry?.startForLiving(t) ?? false,
     onExitThing: (t) => carEntry?.exitLiving(t) ?? false,
@@ -561,8 +446,8 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
   personShadow = createPersonShadow({
     query, canvas, far, mover, mainBudget: MAIN_BUDGET, core, getInner, world, folk, takenOff,
     controls, over, pose, march, first, joined, report, isLost: () => deviceLoss.isLost(),
-    getResetInProgress: () => slots.isResetInProgress(), wakeBodies: () => { if (!far) wake() },
-    getAlive: () => alive, getTelemetry: () => slots.telemetry, jumpEye, setFov: (v) => { camera.fov = v },
+    getResetInProgress: () => worldUi.resetInProgress, wakeBodies: () => { if (!far) wake() },
+    getAlive: () => alive, getTelemetry: () => worldUi.telemetry, jumpEye, setFov: (v) => { camera.fov = v },
     onFoot: (event) => {
       pipelines.ears?.environment.feet(event)
       if (event.kind !== 'land') return
@@ -596,22 +481,22 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
     getShadow: () => personShadow.shadow, nearMain, jumpEye, first, seen, arrivalAsked, stageWorkbench,
     nearPicture: pipelines.nearPicture, afterDissolve: pipelines.afterDissolve, watchers: frameLoop.watchers, features,
     getRacing: () => racingBoot?.racing ?? null, getPoliceFeat: () => playFeat?.police ?? null,
-    playLayer: (ctx, map) => playFeat?.mapLayer(ctx, map),
+    playLayer: (ctx2d, map) => playFeat?.mapLayer(ctx2d, map),
     getGaragesFeat: () => playFeat?.garages ?? null, getStoresFeat: () => playFeat?.autoStores ?? null,
     getPaused: () => frameLoop.renderPaused,
     getCleave: () => combatSpells?.cleave ?? null, getResetTeardown: () => localUi?.resetTeardown ?? null,
-    getResetGen: () => localUi?.resetGen ?? 0, getResetInProgress: () => slots.isResetInProgress(),
-    getTelemetry: () => slots.telemetry, getLoaderDismissed: () => pipelines.loaderDismissed,
+    getResetGen: () => localUi?.resetGen ?? 0, getResetInProgress: () => worldUi.resetInProgress,
+    getTelemetry: () => worldUi.telemetry, getLoaderDismissed: () => pipelines.loaderDismissed,
     getEars: () => pipelines.ears, getHour: () => atmos.hour, getPillars: () => combatSpells?.pillars ?? null,
     getFlags, setFlags,
   })
-  slots.getMapSys = () => mapNav.mapSys
+  Object.defineProperty(worldUi, 'mapSys', { get: () => mapNav.mapSys, configurable: true, enumerable: true })
 
   let toolsApi!: Awaited<ReturnType<typeof createToolsAndApi>>
 
   // 8. Realms, wishes, Connect AI, and direct world edit helpers.
   const make = (edit: Edit, at: [number, number, number]) => {
-    if (slots.isResetInProgress()) return
+    if (worldUi.resetInProgress) return
     moverBridge.waiting++
     mover.postMessage({ edit: edit.words, after: moverBridge.heard, release: at } satisfies Ask)
     if (far) return
@@ -620,11 +505,11 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
   }
 
   const place = async () => {
-    if (slots.isResetInProgress()) return null
+    if (worldUi.resetInProgress) return null
     const age = moverBridge.moverAge, v = camera.view(), hit = await march.pick(v)
-    if (!hit || slots.isResetInProgress() || moverBridge.moverAge !== age) return null
+    if (!hit || worldUi.resetInProgress || moverBridge.moverAge !== age) return null
     const at = v.eye.map((e, a) => Math.round(e + v.forward[a] * (hit.t - 6))) as [number, number, number]
-    slots.telemetry?.edit({ op: 'place', at, radius: 5, kind: 8 | (30 << 8) })
+    worldUi.telemetry?.edit({ op: 'place', at, radius: 5, kind: 8 | (30 << 8) })
     make(ball(at[0], at[1], at[2], 5, 8 | (30 << 8)), at)
     return { at, ...hit }
   }
@@ -638,17 +523,17 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
     placedLamps: localLights.placedLamps, spoiled, ownLook: atmos.ownLook, realmLook: atmos.realmLook,
     setHour: (h) => atmos.setHour(h), jumpEye, resetTaa: () => pipelines.resetTaa(), mover,
     force: moverBridge.force, make, put, taken: (edit) => toolsApi.taken(edit), change, struck, settle, blockIfShielded,
-    getResetInProgress: () => slots.isResetInProgress(), getMoverAge: () => moverBridge.moverAge,
-    getTelemetry: () => slots.telemetry, getShadow: () => personShadow.shadow,
+    getResetInProgress: () => worldUi.resetInProgress, getMoverAge: () => moverBridge.moverAge,
+    getTelemetry: () => worldUi.telemetry, getShadow: () => personShadow.shadow,
     getLying: () => moverBridge.lying, clearLying: () => { moverBridge.lying = [] }, clearPutting,
     getCleave: () => combatSpells?.cleave ?? null, getRewind: () => combatSpells?.rewind ?? null,
     getRubble: () => combatSpells?.rubble ?? null, getGrass: () => combatSpells?.grass ?? null,
-    setGrassNeedsRefresh: (r) => { tier1.scene.grassNeedsRefresh = r },
+    setGrassNeedsRefresh: (r) => { if (gpuSvc.sceneRenderer) gpuSvc.sceneRenderer.grassNeedsRefresh = r },
     setLastBlast: (b) => { if (combatSpells) combatSpells.lastBlast = b },
     getHeard: () => moverBridge.heard, setHeard: (h) => { moverBridge.heard = h },
     incrementWaiting: () => { moverBridge.waiting++ }, setWaiting: (w) => { moverBridge.waiting = w },
-    setBodies: (b) => { slots.bodies = b }, setBurning: (b) => { moverBridge.burning = b },
-    setRunning: (r) => { moverBridge.running = r }, setFlames: (f) => { slots.flames = f },
+    setBodies: (b) => { sim.bodies = b }, setBurning: (b) => { moverBridge.burning = b },
+    setRunning: (r) => { moverBridge.running = r }, setFlames: (f) => { sim.flames = f },
     setAdopted: (a) => { moverBridge.adopted = a },
     later, asker, made, making, gather, kept, realms,
   })
@@ -663,18 +548,18 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
     stageWorkbench, eagerAll, hasCompute, afterDissolve: pipelines.afterDissolve, firstPicture: pipelines.firstPicture,
     report, off, mover, folkClock, groundUnder, view: () => camera.view(), baseAimForward: () => camera.baseAimForward(), hue,
     getShown: () => atmos.shown, getEars: () => pipelines.ears, getCarPlay: () => carplay.unit,
-    getFlames: () => slots.flames, getPortalToggle: () => portalToggle,
+    getFlames: () => sim.flames, getPortalToggle: () => portalToggle,
     getStreetLife: () => streetKept?.streetLife ?? null, getPoliceFeat: () => playFeat?.police ?? null,
     getRacing: () => racingBoot?.racing ?? null, getInteriorSys: () => playFeat?.interiors ?? null,
     getWalkInSys: () => playFeat?.walkIn ?? null, getPlayedHud: () => localUi?.playedHud ?? null,
     isPlayerDead: () => playerHealth.health === 0,
-    getRealmUiRef: () => localUi?.realmUiRef ?? null, getTelemetry: () => slots.telemetry,
+    getRealmUiRef: () => localUi?.realmUiRef ?? null, getTelemetry: () => worldUi.telemetry,
     getTools: () => toolsApi?.tools ?? [], getTool: () => toolsApi?.tool ?? 0, pickTool: (i) => { toolsApi?.pickTool(i) },
     getFlags, getHeard: () => moverBridge.heard, getMoverAge: () => moverBridge.moverAge,
-    getVisiting: () => mapNav.visiting, isResetInProgress: () => slots.isResetInProgress(),
+    getVisiting: () => mapNav.visiting, isResetInProgress: () => worldUi.resetInProgress,
     isMenuPaused: () => frameLoop.isMenuPaused(), getPodiumActive, blockIfShielded,
     wakeBodies: wake, addWaiting: () => { moverBridge.waiting++ }, put, change, make, strike, jumpEye,
-    resetTaa: () => pipelines.resetTaa(), setGrassNeedsRefresh: (r) => { tier1.scene.grassNeedsRefresh = r },
+    resetTaa: () => pipelines.resetTaa(), setGrassNeedsRefresh: (r) => { if (gpuSvc.sceneRenderer) gpuSvc.sceneRenderer.grassNeedsRefresh = r },
     getFov: () => camera.fov, getDriveFov: () => camera.driveFov,
     getSpellFov: () => camera.spellFov, setSpellFov: (v) => { camera.spellFov = v },
     setSpellJolt: (v) => { camera.spellJolt = v },
@@ -686,141 +571,142 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
     getMoverHanging: () => moverBridge.moverHanging, setMoverHanging: (v) => { moverBridge.moverHanging = v },
     hasSkinnedPlayer: () => Boolean(folk.characters?.stats().playerAvatar),
   })
-  slots.getRewind = () => combatSpells?.rewind ?? null
-  slots.getCombat = () => combatSpells?.combat ?? null
+  const bindCombatServices = (active: boolean) => {
+    Object.defineProperties(worldUi, {
+      rewind: { get: () => (active ? combatSpells?.rewind ?? null : null), configurable: true, enumerable: true },
+      combat: { get: () => (active ? combatSpells?.combat ?? null : null), configurable: true, enumerable: true },
+      rubble: { get: () => (active ? combatSpells?.rubble ?? null : null), configurable: true, enumerable: true },
+      grass: { get: () => (active ? combatSpells?.grass ?? null : null), configurable: true, enumerable: true },
+      cleave: { get: () => (active ? combatSpells?.cleave ?? null : null), configurable: true, enumerable: true },
+      pillars: { get: () => (active ? combatSpells?.pillars ?? null : null), configurable: true, enumerable: true },
+    })
+  }
+  bindCombatServices(true)
   folk.viewWeapon = () => combatSpells?.firstPersonWeapon ?? null
-  slots.getRubble = () => combatSpells?.rubble ?? null
-  slots.getGrass = () => combatSpells?.grass ?? null
-  slots.getCleave = () => combatSpells?.cleave ?? null
-  slots.getPillars = () => combatSpells?.pillars ?? null
   let retainedFolkFrom: People['from'] = []
   let retainedFolkFootGround: People['footGround'] = null
   let retainedFolkViewWeapon: People['viewWeapon'] = undefined
-  slots.destroyTier2Gpu = () => {
-    const safe = (fn?: () => void) => { try { fn?.() } catch { /* old device already lost */ } }
-    // Buffer incoming mover edits before main.ts snapshots & destroys the old World.
-    safe(() => moverBridge.pauseForRecovery())
-    // Snapshot CPU gameplay providers attached to live `folk` before the old GPU People renderer is destroyed.
-    const curFolk = tier1.pipelines.folk
-    if (curFolk) {
-      retainedFolkFrom = [...curFolk.from]
-      retainedFolkFootGround = curFolk.footGround ?? null
-      retainedFolkViewWeapon = curFolk.viewWeapon
-    }
-    safe(() => combatSpells?.combat?.destroy())
-    safe(() => combatSpells?.rubble?.dispose())
-    safe(() => combatSpells?.grass?.dispose())
-    safe(() => combatSpells?.rewind?.destroy?.())
-    safe(() => slots.sourceDisplay?.unload?.())
-    slots.sourceDisplay = null
-    slots.portalDraw = null
-    safe(() => slots.getNeighborhood()?.destroy?.())
-    safe(() => slots.getWalkInSys()?.reset?.())
-    safe(() => slots.getInteriorSys()?.suspendForGpuLoss?.())
-    safe(() => carplay.unit?.destroy?.())
-    const hs = huskStreet()
-    if (hs) {
-      setHuskStreet(null)
-      safe(() => hs.unload?.())
-    }
-    slots.getNeighborhood = () => null
-    slots.getWalkInSys = () => null
-    slots.getInteriorSys = () => null
-    slots.getRacing = () => null
-    slots.getRewind = () => null
-    slots.getCombat = () => null
-    slots.getRubble = () => null
-    slots.getGrass = () => null
-    slots.getCleave = () => null
-    slots.getPillars = () => null
-  }
-  slots.rebindTier2Gpu = async ({ gpu: nextGpu, device: nextDevice, world: nextWorld, march: nextMarch, farModel: nextFarModel, pipelines: nextPipelines }) => {
-    // Rebind mover bridge so solo terrain edits, edit retirement, far exclusions, surviving pieces, and water target the replacement GPU stack.
-    moverBridge.rebindGpu({
-      world: nextWorld,
-      farModel: nextFarModel,
-      march: nextMarch,
-      staff: nextPipelines.staff,
-      falling: nextPipelines.falling,
-      smoke: nextPipelines.smoke,
-      debris: nextPipelines.debris,
-      water: nextPipelines.water,
-      ragdolls: nextPipelines.ragdolls,
-    })
-    // Rebind tools/wand handlers (`powers`/`oncast`) onto the replacement staff & GPU passes.
-    toolsApi?.rebindGpu({
-      gpu: nextGpu,
-      device: nextDevice,
-      world: nextWorld,
-      march: nextMarch,
-      blit: nextPipelines.blit,
-      farModel: nextFarModel,
-      marine: nextPipelines.marine,
-      falling: nextPipelines.falling,
-      folk: nextPipelines.folk,
-      staff: nextPipelines.staff,
-      debris: nextPipelines.debris,
-      smoke: nextPipelines.smoke,
-      water: nextPipelines.water,
-      carWheels: nextPipelines.carWheels,
-    })
-    // Reconnect retained pedestrian/player providers onto the recovered People pass.
-    if (nextPipelines.folk) {
-      for (const provider of retainedFolkFrom) nextPipelines.folk.from.push(provider)
-      nextPipelines.folk.footGround = retainedFolkFootGround
-      nextPipelines.folk.viewWeapon = retainedFolkViewWeapon
-    }
-    // Rebind interiors & walk-in shops onto the replacement GPU device and restore their getters.
-    if (playFeat?.interiors && nextPipelines.falling) {
-      playFeat.interiors.rebindGpu({ device: nextDevice, format: nextGpu.sceneFormat, pieces: nextPipelines.falling })
-      slots.getInteriorSys = () => playFeat?.interiors ?? null
-    }
-    if (playFeat?.walkIn && nextPipelines.falling) {
-      playFeat.walkIn.rebindGpu({ device: nextDevice, format: nextGpu.sceneFormat, pieces: nextPipelines.falling, changes: nextWorld })
-      slots.getWalkInSys = () => playFeat?.walkIn ?? null
-    }
-    // Recreate Cleave, Rewind (with onPose/onResumePose/onCue), Grass, AVBD Rubble, CombatTools, Neighborhood, and Racing beacons on the replacement device.
-    const [, nextNeighborhood] = await Promise.all([
-      combatSpells?.rebindGpu({
-        gpu: nextGpu,
+  gpuSvc.addLifecycleHook({
+    destroy() {
+      const safe = (fn?: () => void) => { try { fn?.() } catch { /* old device already lost */ } }
+      // Buffer incoming mover edits before GPU recovery snapshots & destroys the old World.
+      safe(() => moverBridge.pauseForRecovery())
+      // Snapshot CPU gameplay providers attached to live `folk` before the old GPU People renderer is destroyed.
+      const curFolk = gpuSvc.pipelines?.folk
+      if (curFolk) {
+        retainedFolkFrom = [...curFolk.from]
+        retainedFolkFootGround = curFolk.footGround ?? null
+        retainedFolkViewWeapon = curFolk.viewWeapon
+      }
+      safe(() => combatSpells?.combat?.destroy())
+      safe(() => combatSpells?.rubble?.dispose())
+      safe(() => combatSpells?.grass?.dispose())
+      safe(() => combatSpells?.rewind?.destroy?.())
+      safe(() => worldUi.sourceDisplay?.unload?.())
+      worldUi.sourceDisplay = null
+      worldUi.portalDraw = null
+      safe(() => worldUi.neighborhood?.destroy?.())
+      safe(() => worldUi.walkIn?.reset?.())
+      safe(() => worldUi.interiors?.suspendForGpuLoss?.())
+      safe(() => carplay.unit?.destroy?.())
+      const hs = huskStreet()
+      if (hs) {
+        setHuskStreet(null)
+        safe(() => hs.unload?.())
+      }
+      Object.defineProperties(worldUi, {
+        neighborhood: { value: null, writable: true, configurable: true, enumerable: true },
+        walkIn: { value: null, writable: true, configurable: true, enumerable: true },
+        interiors: { value: null, writable: true, configurable: true, enumerable: true },
+        racing: { value: null, writable: true, configurable: true, enumerable: true },
+      })
+      bindCombatServices(false)
+    },
+    async rebind({ gpu: nextGpu, device: nextDevice, world: nextWorld, march: nextMarch, farModel: nextFarModel, pipelines: nextPipelines }) {
+      // Rebind mover bridge so solo terrain edits, edit retirement, far exclusions, surviving pieces, and water target the replacement GPU stack.
+      moverBridge.rebindGpu({
         world: nextWorld,
+        farModel: nextFarModel,
         march: nextMarch,
         staff: nextPipelines.staff,
+        falling: nextPipelines.falling,
         smoke: nextPipelines.smoke,
         debris: nextPipelines.debris,
         water: nextPipelines.water,
         ragdolls: nextPipelines.ragdolls,
-      }) ?? Promise.resolve(),
-      streetKept && nextPipelines.falling
-        ? streetKept.recreateNeighborhood({
-            device: nextDevice,
-            format: nextGpu.sceneFormat,
-            pieces: nextPipelines.falling,
-            march: nextMarch,
-            world: nextWorld,
-            folk: nextPipelines.folk,
-          })
-        : Promise.resolve(null),
-      racingBoot?.racing?.rebindGpu?.(() => import('../racing/checkpoints.ts').then(({ checkpointBeacons }) => checkpointBeacons(nextDevice, nextGpu.sceneFormat))) ?? Promise.resolve(),
-    ])
-    slots.getCombat = () => combatSpells?.combat ?? null
-    slots.getCleave = () => combatSpells?.cleave ?? null
-    slots.getGrass = () => combatSpells?.grass ?? null
-    slots.getRubble = () => combatSpells?.rubble ?? null
-    slots.getRewind = () => combatSpells?.rewind ?? null
-    slots.getPillars = () => combatSpells?.pillars ?? null
-    slots.getRacing = () => racingBoot?.racing ?? null
-    if (nextNeighborhood) slots.getNeighborhood = () => streetKept?.neighborhood ?? null
-    if (combatSpells?.grass) tier1.scene.grassNeedsRefresh = true
-    // Reload optional skinned avatars with a short wait budget so slow network fetches can never hang GPU recovery.
-    if (avatarCtrl && nextPipelines.folk) {
-      const avatarReload = avatarCtrl.rebindGpu({ device: nextDevice, march: nextMarch, folk: nextPipelines.folk }).catch(() => {})
-      await Promise.race([avatarReload, new Promise<void>((r) => setTimeout(r, 2_000))])
-    }
-  }
+      })
+      // Rebind tools/wand handlers (`powers`/`oncast`) onto the replacement staff & GPU passes.
+      toolsApi?.rebindGpu({
+        gpu: nextGpu,
+        device: nextDevice,
+        world: nextWorld,
+        march: nextMarch,
+        blit: nextPipelines.blit,
+        farModel: nextFarModel,
+        marine: nextPipelines.marine,
+        falling: nextPipelines.falling,
+        folk: nextPipelines.folk,
+        staff: nextPipelines.staff,
+        debris: nextPipelines.debris,
+        smoke: nextPipelines.smoke,
+        water: nextPipelines.water,
+        carWheels: nextPipelines.carWheels,
+      })
+      // Reconnect retained pedestrian/player providers onto the recovered People pass.
+      if (nextPipelines.folk) {
+        for (const provider of retainedFolkFrom) nextPipelines.folk.from.push(provider)
+        nextPipelines.folk.footGround = retainedFolkFootGround
+        nextPipelines.folk.viewWeapon = retainedFolkViewWeapon
+      }
+      // Rebind interiors & walk-in shops onto the replacement GPU device and restore their live getters.
+      if (playFeat?.interiors && nextPipelines.falling) {
+        playFeat.interiors.rebindGpu({ device: nextDevice, format: nextGpu.sceneFormat, pieces: nextPipelines.falling })
+        Object.defineProperty(worldUi, 'interiors', { get: () => playFeat?.interiors ?? null, configurable: true, enumerable: true })
+      }
+      if (playFeat?.walkIn && nextPipelines.falling) {
+        playFeat.walkIn.rebindGpu({ device: nextDevice, format: nextGpu.sceneFormat, pieces: nextPipelines.falling, changes: nextWorld })
+        Object.defineProperty(worldUi, 'walkIn', { get: () => playFeat?.walkIn ?? null, configurable: true, enumerable: true })
+      }
+      // Recreate Cleave, Rewind (with onPose/onResumePose/onCue), Grass, AVBD Rubble, CombatTools, Neighborhood, and Racing beacons on the replacement device.
+      const [, nextNeighborhood] = await Promise.all([
+        combatSpells?.rebindGpu({
+          gpu: nextGpu,
+          world: nextWorld,
+          march: nextMarch,
+          staff: nextPipelines.staff,
+          smoke: nextPipelines.smoke,
+          debris: nextPipelines.debris,
+          water: nextPipelines.water,
+          ragdolls: nextPipelines.ragdolls,
+        }) ?? Promise.resolve(),
+        streetKept && nextPipelines.falling
+          ? streetKept.recreateNeighborhood({
+              device: nextDevice,
+              format: nextGpu.sceneFormat,
+              pieces: nextPipelines.falling,
+              march: nextMarch,
+              world: nextWorld,
+              folk: nextPipelines.folk,
+            })
+          : Promise.resolve(null),
+        racingBoot?.racing?.rebindGpu?.(() => import('../racing/checkpoints.ts').then(({ checkpointBeacons }) => checkpointBeacons(nextDevice, nextGpu.sceneFormat))) ?? Promise.resolve(),
+      ])
+      bindCombatServices(true)
+      Object.defineProperty(worldUi, 'racing', { get: () => racingBoot?.racing ?? null, configurable: true, enumerable: true })
+      if (nextNeighborhood) {
+        Object.defineProperty(worldUi, 'neighborhood', { get: () => streetKept?.neighborhood ?? null, configurable: true, enumerable: true })
+      }
+      if (combatSpells?.grass && gpuSvc.sceneRenderer) gpuSvc.sceneRenderer.grassNeedsRefresh = true
+      // Reload optional skinned avatars with a short wait budget so slow network fetches can never hang GPU recovery.
+      if (avatarCtrl && nextPipelines.folk) {
+        const avatarReload = avatarCtrl.rebindGpu({ device: nextDevice, march: nextMarch, folk: nextPipelines.folk }).catch(() => {})
+        await Promise.race([avatarReload, new Promise<void>((r) => setTimeout(r, 2_000))])
+      }
+    },
+  })
 
   const cs = combatSpells
-  // 10. Tools bar, spells, `recore`, fine edits & base `globalThis.engine` API.
+  // 10. Tools bar, spells, `recore`, fine edits & compatibility harness API.
   toolsApi = await createToolsAndApi({
     query, canvas, gpu, device, core, getInner, swapInner, applyMainBudget, nearMain, world,
     getPodiumActive, getAhead: () => camera.ahead,
@@ -829,7 +715,7 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
     getShadowCoreReverted: () => personShadow.shadowCoreReverted,
     budgetTier, hasCompute, march, blit, farModel, marine, falling, folk, folkClock, staff, debris, smoke, water,
     carWheels, streaks, pluginDraws, shades, groundUnder, groundSample: cs.groundSample,
-    off, overlayPasses: tier1.overlays.overlayPasses, spent: frameLoop.spent, laps: frameLoop.laps,
+    off, overlayPasses: gpuSvc.overlayRenderer!.overlayPasses, spent: frameLoop.spent, laps: frameLoop.laps,
     pacing, engineGraphics: graphics.engineGraphics,
     getScale: () => graphics.scale, setScale: (v) => { graphics.scale = v }, getFlags, setFlags,
     getHour: () => atmos.hour, setHour: (h) => atmos.setHour(h),
@@ -850,39 +736,39 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
     getClusterLightsEnabled: () => pipelines.clusterLightsEnabled,
     setClusterLightsEnabled: (v) => { pipelines.clusterLightsEnabled = v },
     ensureClusterLights: () => pipelines.ensureClusterLights(),
-    getLastClusterActive: () => tier1.scene.lastClusterActive, getClusterLightsMs: () => frameLoop.clusterLightsMs,
+    getLastClusterActive: () => gpuSvc.sceneRenderer!.lastClusterActive, getClusterLightsMs: () => frameLoop.clusterLightsMs,
     getDynShadowsEnabled: () => pipelines.dynShadowsEnabled,
     setDynShadowsEnabled: (v) => { pipelines.dynShadowsEnabled = v },
     getDynShadows: () => pipelines.dynShadows, ensureDynShadows: (size) => pipelines.ensureDynShadows(size),
-    getLastDynShadowActive: () => tier1.scene.lastDynShadowActive, getDynShadowsMs: () => frameLoop.dynShadowsMs,
+    getLastDynShadowActive: () => gpuSvc.sceneRenderer!.lastDynShadowActive, getDynShadowsMs: () => frameLoop.dynShadowsMs,
     getSkyLutEnabled: () => pipelines.skyLutEnabled, setSkyLutEnabled: (v) => { pipelines.skyLutEnabled = v },
     getSkyLut: () => pipelines.skyLut, ensureSkyLut: () => pipelines.ensureSkyLut(),
-    getLastSkyLutActive: () => tier1.scene.lastSkyLutActive,
+    getLastSkyLutActive: () => gpuSvc.sceneRenderer!.lastSkyLutActive,
     getVolCloudsEnabled: () => pipelines.volCloudsEnabled, setVolCloudsEnabled: (v) => { pipelines.volCloudsEnabled = v },
     getVolClouds: () => pipelines.volClouds, ensureVolClouds: () => pipelines.ensureVolClouds(),
     resetVolumetrics: () => pipelines.resetVolumetrics(),
-    getLastVolCloudsActive: () => tier1.scene.lastVolCloudsActive,
-    setVolCloudsNeedsReset: (v) => { tier1.scene.volCloudsNeedsReset = v }, getVolCloudsMs: () => frameLoop.volCloudsMs,
+    getLastVolCloudsActive: () => gpuSvc.sceneRenderer!.lastVolCloudsActive,
+    setVolCloudsNeedsReset: (v) => { if (gpuSvc.sceneRenderer) gpuSvc.sceneRenderer.volCloudsNeedsReset = v }, getVolCloudsMs: () => frameLoop.volCloudsMs,
     getFroxelFogEnabled: () => pipelines.froxelFogEnabled, setFroxelFogEnabled: (v) => { pipelines.froxelFogEnabled = v },
     getFroxelFog: () => pipelines.froxelFog, ensureFroxelFog: (dims) => pipelines.ensureFroxelFog(dims),
-    getLastFroxelFogActive: () => tier1.scene.lastFroxelFogActive,
-    setFroxelFogNeedsReset: (v) => { tier1.scene.froxelFogNeedsReset = v }, getFroxelFogMs: () => frameLoop.froxelFogMs,
+    getLastFroxelFogActive: () => gpuSvc.sceneRenderer!.lastFroxelFogActive,
+    setFroxelFogNeedsReset: (v) => { if (gpuSvc.sceneRenderer) gpuSvc.sceneRenderer.froxelFogNeedsReset = v }, getFroxelFogMs: () => frameLoop.froxelFogMs,
     getGiOverride: () => pipelines.giOverride, setGiOverride: (v) => { pipelines.giOverride = v },
     getActiveFeatures: () => graphics.activeFeatures, getGiPass: () => pipelines.giPass,
     ensureGiPass: () => pipelines.ensureGiPass(), resetGi: () => pipelines.resetGi(),
-    getLastGiActive: () => tier1.scene.lastGiActive, getGiMs: () => frameLoop.giMs,
+    getLastGiActive: () => gpuSvc.sceneRenderer!.lastGiActive, getGiMs: () => frameLoop.giMs,
     getGiCascadeMs: () => frameLoop.giCascadeMs, getGiTraceMs: () => frameLoop.giTraceMs, getGiSvgfMs: () => frameLoop.giSvgfMs,
     getRestirOverride: () => pipelines.restirOverride, setRestirOverride: (v) => { pipelines.restirOverride = v },
     getRestirPass: () => pipelines.restirPass, ensureRestirPass: () => pipelines.ensureRestirPass(),
-    resetRestir: () => pipelines.resetRestir(), getLastRestirActive: () => tier1.scene.lastRestirActive,
+    resetRestir: () => pipelines.resetRestir(), getLastRestirActive: () => gpuSvc.sceneRenderer!.lastRestirActive,
     getPillars: () => cs.pillars, pose, view: () => camera.view(), baseAimForward: () => camera.baseAimForward(),
     controls, own, over, alive, me, stuntHud, gathering, made, wishes, wish, ghost, makesHere, makingSeam,
     far, joined, arrival, others, takenOff, tempo, moving, fell, leaning, loose,
     getLyingCount: () => moverBridge.lying.length, getPuttingCount: () => moverBridge.putting.length,
-    getBodies: () => slots.bodies, getBurning: () => moverBridge.burning,
+    getBodies: () => sim.bodies, getBurning: () => moverBridge.burning,
     getRunning: () => moverBridge.running, getWaiting: () => moverBridge.waiting,
-    getResetInProgress: () => slots.isResetInProgress(), blockIfShielded, mover, afterDissolve: pipelines.afterDissolve,
-    getCombat: () => cs.combat, getCleave: () => cs.cleave, getEars: () => pipelines.ears, getTelemetry: () => slots.telemetry,
+    getResetInProgress: () => worldUi.resetInProgress, blockIfShielded, mover, afterDissolve: pipelines.afterDissolve,
+    getCombat: () => cs.combat, getCleave: () => cs.cleave, getEars: () => pipelines.ears, getTelemetry: () => worldUi.telemetry,
     setWeaponEquipTool: (t) => { cs.weaponEquipTool = t }, setWeaponHeldFor: (t) => { cs.weaponHeldFor = t },
     setTimeKey: (v) => { cs.timeKey = v },
     blast, ignite, strike, make, put, change, burst: (n) => frameLoop.burst(n),
@@ -890,12 +776,12 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
     wheelVehicles, drawAhead: moverBridge.drawAhead, fallOn: moverBridge.fallOn,
     stepSpells: cs.stepSpells, stepFight: cs.stepFight, drawSpells: cs.drawSpells, syncWeapon: cs.syncWeapon, worldPace: cs.worldPace,
     shade, car, fineCar, hands, carried, block, beforeEye, thing, restedRows, rowsOf, fineRows, ball, stream,
+    compat,
   })
-  slots.playHooks = { ...toolsApi.playHooks, carEntry,
+  sim.playHooks = { ...toolsApi.playHooks, carEntry,
     beforeStunts: (dt, reset) => playFeat?.delivery?.ctrl?.northBeach?.beforeStunts(dt, reset || !!cs.rewind && cs.rewind.state !== 'live'),
   }
-  Object.assign((globalThis as { engine?: Record<string, unknown> }).engine ?? {}, {
-    shaders: pipelines.shaders,
+  compat.attach({
     pace: {
       status: paceStatus,
       reset: paceReset,
@@ -906,7 +792,6 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
       extension: paceExtension,
     },
   })
-  slots.syncEngineGlobals?.()
 
   // 11. Street life, neighborhood, kept library placement & storefront signboards.
   let setDownGen = 0
@@ -917,7 +802,7 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
     isBeforeGarageDoor: (xM, zM, reach, width) => playFeat?.isBeforeGarageDoor(xM, zM, reach, width) ?? false,
     alive, me, falling, debris, smoke, folk, observeNpcFolk, folkClock, shocks, takenOff, shotFolkSeeds,
     limp: cs.limp, cuts, inTheWay: () => inTheWayFn(), lookFaces, facePool,
-    loadHeroRenderer: (mode) => tier1.pipelines.loadHeroRenderer(mode), askSmoother, prebakeLook, detailImage, wornLooks, fleetModels,
+    loadHeroRenderer: (mode) => gpuSvc.pipelines!.loadHeroRenderer(mode), askSmoother, prebakeLook, detailImage, wornLooks, fleetModels,
     signs, engineFrame, ensurePlacesPayload: mapNav.ensurePlacesPayload,
     storefrontPlacement: (id) => playFeat?.walkIn?.placementFor(id),
     nearPicture: pipelines.nearPicture, afterNearPaint: pipelines.afterNearPaint, afterDissolve: pipelines.afterDissolve,
@@ -927,17 +812,21 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
     isLanding: () => camera.landing,
     isPodiumActive: getPodiumActive, isResetting: () => Boolean(localUi?.resettingNow),
     getSetDownGen: () => setDownGen, nextSetDownGen: () => ++setDownGen,
-    getTelemetry: () => slots.telemetry, getEars: () => pipelines.ears,
+    getTelemetry: () => worldUi.telemetry, getEars: () => pipelines.ears,
     getRacing: () => racingBoot?.racing ?? null, getPoliceFeat: () => playFeat?.police ?? null,
     onPlayerCollision: (speed, at, inVehicle) => playerHealth.damage({ kind: 'collision', speed, inVehicle }, { x: at[0], z: at[2] }),
     getHeroVehicleMod: () => pipelines.heroVehicleMod, setHeroVehicleMod: (mod) => { pipelines.heroVehicleMod = mod },
-    markGrassNeedsRefresh: () => { tier1.scene.grassNeedsRefresh = true }, put, change, mover,
+    markGrassNeedsRefresh: () => { if (gpuSvc.sceneRenderer) gpuSvc.sceneRenderer.grassNeedsRefresh = true }, put, change, mover,
     onEnterStreet: (target) => carEntry?.startForStreet(target) ?? false,
     suppressEnter: () => Boolean(carEntry?.active),
+    place: ctx.place,
+    compat,
   })
-  slots.getStreetLife = () => streetKept?.streetLife ?? null
-  slots.getNeighborhood = () => streetKept?.neighborhood ?? null
-  slots.getStreetMeshOn = () => streetKept?.streetMeshOn() ?? (query.get('streetMesh') !== '0')
+  Object.defineProperties(worldUi, {
+    streetLife: { get: () => streetKept?.streetLife ?? null, configurable: true, enumerable: true },
+    neighborhood: { get: () => streetKept?.neighborhood ?? null, configurable: true, enumerable: true },
+  })
+  worldUi.streetMeshOn = () => streetKept?.streetMeshOn() ?? (query.get('streetMesh') !== '0')
 
   // 12. Local UI, realm reset, PlayHud, Settings panel, car summon, homecoming & mobile triggers.
   localUi = createLocalRealmUi({
@@ -974,7 +863,7 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
     ensureMapSystem: mapNav.ensureMapSystem, ensureMap: mapNav.ensureMap,
     carplay, ensureCarplay: mapNav.ensureCarplay,
     getPillars: () => cs.pillars, startPillars: cs.startPillars, makesHere, connecting,
-    ensureTelemetry: () => telemetrySys.ensureTelemetry(), getTelemetry: () => slots.telemetry, getFeedback: () => slots.feedback,
+    ensureTelemetry: () => telemetrySys.ensureTelemetry(), getTelemetry: () => worldUi.telemetry, getFeedback: () => worldUi.feedback,
     released, me, alive, stuntHud, staff, falling, smoke, debris, roadTracks, carWheels, ragdolls,
     limp: cs.limp, folkSeen, wheelsOff: moverBridge.wheelsOff, ragdollMade: moverBridge.ragdollMade,
     cleftWaiters: moverBridge.cleftWaiters, moving, getLying: () => moverBridge.lying,
@@ -982,21 +871,21 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
     placedLamps: localLights.placedLamps, shotFolkSeeds, spoiled,
     getCleave: () => cs.cleave, getRewind: () => cs.rewind, getRubble: () => cs.rubble,
     getCombat: () => cs.combat, getMagic: () => toolsApi.magic, getGrass: () => cs.grass,
-    setGrassNeedsRefresh: (v) => { tier1.scene.grassNeedsRefresh = v },
+    setGrassNeedsRefresh: (v) => { if (gpuSvc.sceneRenderer) gpuSvc.sceneRenderer.grassNeedsRefresh = v },
     setLastBlast: (v) => { cs.lastBlast = v },
     setHangOwed: (v) => { moverBridge.hangOwed = v }, setMoverHanging: (v) => { moverBridge.moverHanging = v },
     setAsleepUnsupported: (v) => { moverBridge.asleepUnsupported = v },
     setHeard: (v) => { moverBridge.heard = v }, setWaiting: (v) => { moverBridge.waiting = v },
-    setBodies: (v) => { slots.bodies = v }, setBurning: (v) => { moverBridge.burning = v },
-    setRunning: (v) => { moverBridge.running = v }, setTicking: (v) => { slots.ticking = v },
-    setTickSentAt: (v) => { slots.tickSentAt = v }, setOwed: (v) => { moverBridge.owed = v },
-    setFlames: (v) => { slots.flames = v }, spellsReady: cs.spellsReady, getSpellRate: () => cs.spellRate,
+    setBodies: (v) => { sim.bodies = v }, setBurning: (v) => { moverBridge.burning = v },
+    setRunning: (v) => { moverBridge.running = v }, setTicking: (v) => { sim.ticking = v },
+    setTickSentAt: (v) => { sim.tickSentAt = v }, setOwed: (v) => { moverBridge.owed = v },
+    setFlames: (v) => { sim.flames = v }, spellsReady: cs.spellsReady, getSpellRate: () => cs.spellRate,
     getCatenaryWires: () => pipelines.catenaryWires, ensureCatenaryWires: () => pipelines.ensureCatenaryWires(),
     getCatenaryEnabled: () => pipelines.catenaryEnabled, setCatenaryEnabled: (v) => { pipelines.catenaryEnabled = v },
     getCatenaryShadowsEnabled: () => pipelines.catenaryShadowsEnabled,
     setCatenaryShadowsEnabled: (v) => { pipelines.catenaryShadowsEnabled = v },
-    getLastCatenaryActive: () => tier1.overlays.lastCatenaryActive,
-    getLastCatenaryShadowActive: () => tier1.scene.lastCatenaryShadowActive,
+    getLastCatenaryActive: () => gpuSvc.overlayRenderer!.lastCatenaryActive,
+    getLastCatenaryShadowActive: () => gpuSvc.sceneRenderer!.lastCatenaryShadowActive,
     getTools: () => toolsApi.tools, getTool: () => toolsApi.tool, pickTool: toolsApi.pickTool,
     getExperimentalTools: () => toolsApi.experimentalTools, setExperimentalTools: (v) => { toolsApi.experimentalTools = v },
     experimentalNames: EXPERIMENTAL_NAMES,
@@ -1016,20 +905,29 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
     onEntryCtrl: (ctrl) => { mapNav.entryCtrl = ctrl },
     gtCoupe: GT_COUPE, createCarSummon, carModels, carColors, defaultCar, fleetModels, meshFleet,
     remember, forgetPlace, introAddress, replayIntro, coatOf, paintName, footing,
+    place: ctx.place,
+    weatherAdapter: ctx.weather,
+    compat,
+    getEggs: () => worldUi.eggs,
+    onEggsReady: (eggs) => { worldUi.eggs = eggs },
+    onRealmControlsReady: (ui) => { worldUi.realmControls = ui },
+    onPlayHudReady: (hud) => { worldUi.playedHud = hud },
+    getPhone: () => playFeat?.phone ?? null,
+    ensurePlayFeatures: () => playFeat?.ensurePlayFeatures() ?? Promise.resolve(),
   })
-  slots.isResetInProgress = () => localUi?.resetInProgress ?? false
-  slots.getResetWarmFrames = () => localUi?.resetWarmFrames ?? 0
-  slots.decResetWarmFrames = () => { if (localUi && localUi.resetWarmFrames > 0) localUi.resetWarmFrames-- }
-  slots.isSettingsOpen = () => localUi?.realmUiRef?.settingsOpen ?? false
-  slots.getPlayedHud = () => localUi?.playedHud ?? null
-  slots.getSyncRadioTriggers = () => localUi?.syncRadioTriggers ?? null
+  Object.defineProperties(worldUi, {
+    resetInProgress: { get: () => localUi?.resetInProgress ?? false, configurable: true, enumerable: true },
+    resetWarmFrames: { get: () => localUi?.resetWarmFrames ?? 0, set: (v: number) => { if (localUi) localUi.resetWarmFrames = v }, configurable: true, enumerable: true },
+    syncRadioTriggers: { get: () => localUi?.syncRadioTriggers ?? null, configurable: true, enumerable: true },
+  })
+  worldUi.decResetWarmFrames = () => { if (localUi && localUi.resetWarmFrames > 0) localUi.resetWarmFrames-- }
 
   if (!stageWorkbench) {
     recovery = createRecovery({
       core, inner: getInner, controls, me, alive, pose, hud: over,
       home: { x: began.x * M, z: began.z * M },
       map: () => mapNav.mapSys?.data ?? null, ensureMap: mapNav.ensureMap,
-      available: () => (!far || far.live) && !getPodiumActive() && !slots.isResetInProgress() && (first?.engaged ?? true) &&
+      available: () => (!far || far.live) && !getPodiumActive() && !worldUi.resetInProgress && (first?.engaged ?? true) &&
         !mapNav.visiting && !playFeat?.interiors?.active,
       racing: racingNow,
       localRecovery: !far,
@@ -1062,13 +960,13 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
       onRelocate() {
         jumped()
         pipelines.resetTaa()
-        slots.telemetry?.noteTeleport({ reason: 'teleport' })
+        worldUi.telemetry?.noteTeleport({ reason: 'teleport' })
       },
     })
     const controller = recovery
     localUi.resetting.add(() => { controller.reset(); playerHealth.restore() })
     frameLoop.watchers.add((gap) => {
-      const fl = tier1.frameLoop
+      const fl = gpuSvc.frameLoop!
       const dt = fl.renderPaused || fl.isMenuPaused() || mapNav.mapSys?.open ? 0 : Math.min(0.1, gap / 1000)
       controller.frame(dt)
       playerHealth.step(dt * cs.worldPace())
@@ -1078,9 +976,9 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
   // 13. Social, PhoneOS, Interiors, Walk-ins, Delivery, Garages, Police & Intro Chase.
   playFeat = createPlayFeatures({
     stunts: stuntHud.engine,
-    query, device, sceneFormat: gpu.sceneFormat, core, getInner, world, getWorld: () => tier1.world, mover,
+    query, device, sceneFormat: gpu.sceneFormat, core, getInner, world, getWorld: () => gpuSvc.world!, mover,
     getShadow: () => personShadow.shadow, getHeard: () => moverBridge.heard, put, change,
-    setGrassNeedsRefresh: (r) => { tier1.scene.grassNeedsRefresh = r }, nearMain, over, controls, far, others,
+    setGrassNeedsRefresh: (r) => { if (gpuSvc.sceneRenderer) gpuSvc.sceneRenderer.grassNeedsRefresh = r }, nearMain, over, controls, far, others,
     me, alive, pose, view: () => camera.view(), remoteActors, first,
     getMapSys: () => mapNav.mapSys, ensureMap: mapNav.ensureMap, getPlayedHud: () => localUi?.playedHud ?? null,
     grip: toolsApi.grip, march, marine, sky: atmos, resetTaa: () => pipelines.resetTaa(),
@@ -1093,9 +991,9 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
     carKinds: streetKept.carKinds, carKindOf: localUi.carKindOf, remadeOf: localUi.remadeOf, carWheels,
     stageWorkbench, folk, observeNpcFolk, lively, garagesWanted, deliveryAsked, introAsked, finishLoading: pipelines.finishLoading, laid, jumpEye,
     getFov: () => camera.fov, setFov: (v) => { camera.fov = v }, setShot: (by) => { camera.shot = by },
-    smoke, debris, getCombat: () => cs.combat, getTelemetry: () => slots.telemetry,
+    smoke, debris, getCombat: () => cs.combat, getTelemetry: () => worldUi.telemetry,
     getPodiumActive, getRacing: () => racingBoot?.racing ?? null, folkSeen, shotFolkSeeds, limp: cs.limp,
-    getPlayerSiren: () => playerSiren, getResetInProgress: () => slots.isResetInProgress(),
+    getPlayerSiren: () => playerSiren, getResetInProgress: () => worldUi.resetInProgress,
     isCarEntryActive: () => Boolean(carEntry?.active),
     recoveryBusy, playerHealth,
     onPoliceRelease: (from) => {
@@ -1104,18 +1002,23 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
     },
     resetting: localUi.resetting, afterDissolve: pipelines.afterDissolve,
     firstPicture: pipelines.firstPicture, nearPicture: pipelines.nearPicture,
+    place: ctx.place,
+    compat,
+    onIntroReady: (intro) => { worldUi.intro = intro },
   })
-  slots.getInteriorSys = () => playFeat?.interiors ?? null
-  slots.getWalkInSys = () => playFeat?.walkIn ?? null
-  slots.getPhoneOs = () => playFeat?.phone ?? null
-  slots.getSocial = () => playFeat?.social ?? null
+  Object.defineProperties(worldUi, {
+    interiors: { get: () => playFeat?.interiors ?? null, configurable: true, enumerable: true },
+    walkIn: { get: () => playFeat?.walkIn ?? null, configurable: true, enumerable: true },
+    phone: { get: () => playFeat?.phone ?? null, configurable: true, enumerable: true },
+    social: { get: () => playFeat?.social ?? null, configurable: true, enumerable: true },
+  })
 
   localUi.resetting.add(() => {
     carEntry?.reset()
     stuntHud.reset()
     localUi?.carSummon.clear()
     cs.pillarsResetHook?.()
-    slots.telemetry?.edit({ op: 'reset' })
+    worldUi.telemetry?.edit({ op: 'reset' })
   })
 
   // 14. Flight recorder, feedback UI, `engine.carplay` & `engine.scenarios`.
@@ -1128,8 +1031,9 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
     force: moverBridge.force, sparks: moverBridge.sparks, loose, firstStill: camera.firstStill,
     isMenuPaused: frameLoop.isMenuPaused, getFov: () => camera.fov,
     getStreetLife: () => streetKept?.streetLife ?? null, getSocial: () => playFeat?.social ?? null,
-    getMapSys: () => mapNav.mapSys, getSettingsOpen: () => slots.isSettingsOpen(),
-    getResetInProgress: () => slots.isResetInProgress(), getHour: () => atmos.hour, getActiveTier: () => graphics.activeTier,
+    getMapSys: () => mapNav.mapSys, getSettingsOpen: () => Boolean(worldUi.realmControls?.settingsOpen),
+    getResetInProgress: () => worldUi.resetInProgress, getHour: () => atmos.hour, getActiveTier: () => graphics.activeTier,
+    getPlayHudMode: () => worldUi.playedHud?.mode ?? null,
     getLosses: () => ({
       movers: localUi?.moversLost ?? 0, shadows: personShadow.shadowLossesTotal, smoothers: smoother.losses,
       moverFailure: moverBridge.lastMoverFailure, shadowReason: personShadow.lastShadowReason, smootherReason: smoother.lastReason,
@@ -1137,15 +1041,16 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
     getFrameState: () => ({
       frameMs: frameLoop.frameMs, gpuMs: frameLoop.gpuMs, cpuMs: frameLoop.cpuMs,
       workCpuMs: frameLoop.workCpuMs, presentWaitMs: frameLoop.presentWaitMs, scale: graphics.scale,
-      bodies: slots.bodies, burning: moverBridge.burning, resting: camera.resting,
+      bodies: sim.bodies, burning: moverBridge.burning, resting: camera.resting,
       paused: frameLoop.paused, asleepUnsupported: moverBridge.asleepUnsupported,
     }),
     getMoverState: () => ({
-      ticking: slots.ticking, tickSentAt: slots.tickSentAt,
+      ticking: sim.ticking, tickSentAt: sim.tickSentAt,
       waiting: moverBridge.waiting, wasmBytes: moverBridge.moverWasmBytes,
     }),
-    ensureBodyCount: (min) => { slots.bodies = Math.max(slots.bodies, min) },
-    onTelemetryReady: (recorder, feedback) => { slots.telemetry = recorder; slots.feedback = feedback },
+    ensureBodyCount: (min) => { sim.bodies = Math.max(sim.bodies, min) },
+    onTelemetryReady: (recorder, feedback) => { worldUi.telemetry = recorder; worldUi.feedback = feedback },
+    compat,
   })
   await playFeat.ready
   await telemetrySys.ready
@@ -1173,8 +1078,8 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
     getStreetLife: () => streetKept?.streetLife ?? null, getPoliceFeat: () => playFeat?.police ?? null,
     getHour: () => atmos.hour, setHour: (h) => atmos.setHour(h), make, registerStudio,
   })
-  slots.getRacing = () => racingBoot?.racing ?? null
-  Object.defineProperty((globalThis as unknown as { engine: object }).engine, 'raceTuner', { get: () => racingBoot?.raceTuner ?? null, configurable: true, enumerable: true })
+  Object.defineProperty(worldUi, 'racing', { get: () => racingBoot?.racing ?? null, configurable: true, enumerable: true })
+  compat.defineProp('raceTuner', { get: () => racingBoot?.raceTuner ?? null, configurable: true, enumerable: true })
   const avatar = avatarCtrl = createAvatarController({
     device,
     march,
@@ -1187,9 +1092,9 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
     defaultResidentSkins: LOCAL ? LOCAL.residentSkins === true : Boolean(WORLD?.release),
     afterNearPaint: pipelines.afterNearPaint,
     defaultPlayerAvatar: stageWorkbench ? undefined : LOCAL ? LOCAL.playerAvatar : WORLD?.release ? SF_PLAYER_SKIN : undefined,
-    resetTaa: () => tier1.pipelines.resetTaa(),
+    resetTaa: () => gpuSvc.pipelines!.resetTaa(),
   })
-  Object.assign((globalThis as unknown as { engine: object }).engine, {
+  compat.attach({
     avatar,
     features,
     perf: {
@@ -1220,17 +1125,23 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
     getCleave: () => cs.cleave, getRubble: () => cs.rubble,
     getHour: () => atmos.hour, setHour: (h) => atmos.setHour(h), setSunAngles: (az, el) => atmos.setSunAngles(az, el),
     getFov: () => camera.fov, setFov: (v) => { camera.fov = v },
-    getBodies: () => slots.bodies, setBodies: (b) => { slots.bodies = b },
+    getBodies: () => sim.bodies, setBodies: (b) => { sim.bodies = b },
     getBurning: () => moverBridge.burning, setBurning: (b) => { moverBridge.burning = b },
     getLying: () => moverBridge.lying, clearLying: () => { moverBridge.lying = [] }, clearPutting,
-    setRunning: (r) => { moverBridge.running = r }, setFlames: (f) => { slots.flames = f },
+    setRunning: (r) => { moverBridge.running = r }, setFlames: (f) => { sim.flames = f },
     setLastBlast: (b) => { cs.lastBlast = b },
-    setGrassNeedsRefresh: (r) => { tier1.scene.grassNeedsRefresh = r },
+    setGrassNeedsRefresh: (r) => { if (gpuSvc.sceneRenderer) gpuSvc.sceneRenderer.grassNeedsRefresh = r },
     setWorkbenchLights: (fn) => localLights.setWorkbenchLights(fn),
     setPodiumPicturePending: (p) => { frameLoop.podiumPicturePending = p },
-    setSourceDisplay: (pass) => { slots.sourceDisplay = pass },
+    setSourceDisplay: (pass) => { worldUi.sourceDisplay = pass },
     ensurePodiumRefl: () => pipelines.ensurePodiumRefl(), resetTaa: () => pipelines.resetTaa(),
     applyKnobsToSubsystems, probePixels, smoothen, loadHeroRenderer: () => pipelines.loadHeroRenderer(),
+    setWeather: (w) => {
+      const sky = worldUi.realmControls?.sky as { set?(s: string): void } | undefined
+      sky?.set?.(w)
+    },
+    compat,
+    onStudioBooted: (studio) => { worldUi.studio = studio },
   })
 
   // 17. Portal, realm wheel & scripted benchmark flight (`?fly=1`).
@@ -1240,11 +1151,12 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
     setPaused: (on) => { frameLoop.paused = on }, me, over, controls, beginRealm,
     getEnterRealm: () => realmsMaking.enterRealm, setEnterRealm: (fn) => { realmsMaking.enterRealm = fn },
     joined, getFlags, setPortalToggle: (fn) => { portalToggle = fn },
-    setPortalDraw: (fn) => { slots.portalDraw = fn }, setPortalLights: (fn) => localLights.setPortalLights(fn),
+    setPortalDraw: (fn) => { worldUi.portalDraw = fn }, setPortalLights: (fn) => localLights.setPortalLights(fn),
     flying, report, post, street, view: () => camera.view(),
     getFrameMs: () => frameLoop.frameMs, getGpuMs: () => frameLoop.gpuMs, getScale: () => graphics.scale,
     watchers: frameLoop.watchers, setSaying: (text) => { frameLoop.saying = text }, blast,
     getWaiting: () => moverBridge.waiting, loose,
     getLyingCount: () => moverBridge.lying.length, getPuttingCount: () => moverBridge.putting.length, fell,
+    compat,
   })
 }

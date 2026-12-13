@@ -83,6 +83,25 @@ export {
 } from './place-manifest.ts'
 
 export {
+  classifyMetarWeather,
+  createHttpObservationWeatherAdapter,
+  isFreshMetarObservation,
+  isValidPlaceSlug,
+  loadPlaceManifest,
+  placeHasLoop,
+  readInlinePlaceManifest,
+  readPlaceArrivalExt,
+  readPlaceAtmosphereExt,
+  readPlaceRoutesExt,
+  resolvePlaceWeatherAdapter,
+  type MetarObservation,
+  type PlaceArrivalExtension,
+  type PlaceAtmosphereExtension,
+  type PlaceLoadOptions,
+  type PlaceRoutesExtension,
+} from './place-loader.ts'
+
+export {
   createEngine,
   type Engine,
   type EngineConfig,

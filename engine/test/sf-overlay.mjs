@@ -92,8 +92,25 @@ export async function overlay(dist, code, opts = {}) {
     extra: (req, res) => {
       if (opts?.extraHandler?.(req, res)) return true
       const rel = decodeURIComponent(new URL(req.url ?? '/', 'http://x').pathname).replace(/^\/+/, '')
+      const placeMatch = /^places\/([a-z0-9][a-z0-9-]{0,63})\/place\.json$/.exec(rel)
+      if (placeMatch) {
+        const placeFile = join(codeDir, '..', 'places', placeMatch[1], 'place.json')
+        if (!existsSync(placeFile)) return false
+        const body = readFileSync(placeFile)
+        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'Content-Length': body.length })
+        res.end(body)
+        return true
+      }
       if (rel === 'sf/index.html') {
         let html = readFileSync(indexHtml, 'utf8').replace(/\.\.\/assets\/main-[^"]+\.js/g, '../page/main.js')
+        const sfPlaceFile = join(codeDir, '..', 'places', 'sf', 'place.json')
+        if (!html.includes('id="place-manifest"') && existsSync(sfPlaceFile)) {
+          const manifestJson = JSON.stringify(JSON.parse(readFileSync(sfPlaceFile, 'utf8'))).replace(/</g, '\\u003c')
+          const tag = `<script type="application/json" id="place-manifest">${manifestJson}</script>\n`
+          html = html.includes('<script type="application/json" id="realm">')
+            ? html.replace('<script type="application/json" id="realm">', `${tag}<script type="application/json" id="realm">`)
+            : html.replace('</head>', `${tag}</head>`)
+        }
         if (opts?.injectStudio) html = injectStudioHtml(html, opts.injectStudio)
         const body = Buffer.from(html)
         res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'Content-Length': body.length })

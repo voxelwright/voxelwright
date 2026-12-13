@@ -213,6 +213,7 @@ export interface GraphicsSettingsDeps {
   readonly getDynShadowsMs: () => number
   readonly getLastVolCloudsActive: () => boolean
   readonly getVolCloudsMs: () => number
+  readonly onWakeEggsAudio?: () => void
 }
 
 export interface GraphicsSettingsController {
@@ -429,7 +430,7 @@ export function createGraphicsSettings(deps: GraphicsSettingsDeps): GraphicsSett
     if (!WINDOW_EFFECTS.includes(mode)) return
     windowEffect = mode
     if (keep) try { storage.setItem?.('village.windowEffect', mode) } catch { /* this visit only */ }
-    ;(globalThis as unknown as { engine?: { eggs?: { wakeAudio?(): void } } }).engine?.eggs?.wakeAudio?.()
+    deps.onWakeEggsAudio?.()
   }
 
   const steered = () => !fixed && !pacing.governor.pinned

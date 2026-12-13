@@ -2,6 +2,7 @@
 // live WASM core hot-swap (`recore`), `globalThis.engine` public console/test API, `ownHold`,
 // `fine`/`beside` cell handover, and `playHooks` assembly extracted from `engine/page/main.ts`.
 import { behind } from './behind-loader.ts'
+import type { CompatHarness } from './compat-global.ts'
 import { actions } from '../actions.ts'
 import { offscreen, pace, type Gpu } from '../../probe/gpu.ts'
 import type { Asker } from '../ask.ts'
@@ -289,6 +290,7 @@ export interface ToolsApiDeps {
   readonly fineRows: typeof fineRowsFn
   readonly ball: typeof ballFn
   readonly stream: typeof streamFn
+  readonly compat: CompatHarness
 }
 
 export interface ToolsApiController {
@@ -889,10 +891,10 @@ export async function createToolsAndApi(deps: ToolsApiDeps): Promise<ToolsApiCon
     return march.setEnvProbeSize(n)
   }
 
-  // For the checks, and for looking round from the console.
-  Object.assign(globalThis, {
-    engine: {
-      world, pose, gpu, input: controls, hud: over, things: made, asker: wishes, ask: wishes.ask, wish, gathering, march, wand: staff, view, alive, stunts: stuntHud, car, fineCar, me, tempo, shots: streaks, wheels: carWheels,
+  // Expose tools & diagnostic properties on the single compatibility harness facade (never overwriting `globalThis.engine`
+  // or clobbering the live `world`/`gpu`/`march`/`shaders` getters defined by `compat-harness`).
+  deps.compat.define({
+      pose, input: controls, hud: over, things: made, asker: wishes, ask: wishes.ask, wish, gathering, wand: staff, view, alive, stunts: stuntHud, car, fineCar, me, tempo, shots: streaks, wheels: carWheels,
       feet: (x: number, z: number) => core.feet_at(x, z),
       /** What the ground's top is made of at a column, by the land's rule (cells). */
       top: (x: number, z: number) => core.top_at(Math.round(x), Math.round(z)),
@@ -1066,9 +1068,8 @@ export async function createToolsAndApi(deps: ToolsApiDeps): Promise<ToolsApiCon
         reset: resetRestir,
         stats: () => getRestirPass()?.stats() ?? null,
       },
-    },
   })
-  const engineObj = (globalThis as unknown as { engine: object }).engine
+  const engineObj = deps.compat.target
   Object.defineProperty(engineObj, 'ears', { get: () => getEars() })
   Object.defineProperty(engineObj, 'pillars', { get: () => getPillars(), configurable: true, enumerable: true })
   Object.assign(engineObj, {
@@ -1331,7 +1332,7 @@ export async function createToolsAndApi(deps: ToolsApiDeps): Promise<ToolsApiCon
       if (next.smoke) smoke = next.smoke
       if (next.water) water = next.water
       if (next.carWheels) carWheels = next.carWheels
-      Object.assign(engineObj, { world, gpu, march, wand: staff, falling, far: farModel, wheels: carWheels })
+      deps.compat.attach({ wand: staff, falling, far: farModel, wheels: carWheels })
     },
   }
 }
