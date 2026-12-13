@@ -555,7 +555,9 @@ fn march(ro: vec3f, rd: vec3f, t0: f32, level0: u32, most: u32, wide: f32, sprea
     let out = ((vec3f(low) + ahead * f32(size)) - q0) * k;
     let next = min(out.x, min(out.y, out.z));
     ${withThrough ? `if (kind != 0u && (((kind & 15u) != 11u || L > 1u) && ((kind & 79u) != 76u || L > 2u))) { hit.t = max(next, t); hit.kind = kind & 0xffffu; }` : ''}
-    n = negSign * vec3f(out <= vec3f(next));
+    // An unmade sector (#1616) set leaveAt to t: keep the face the ray came in by, not the far face of a sector it
+    // never crossed, for a coarser box solid right there. (Everywhere else leaveAt is past t, or the box was left above.)
+    n = select(negSign * vec3f(out <= vec3f(next)), n, leaveAt <= t);
     t = min(max(next, t), leaveAt) + eps;
   }
   if (hit.t < 0.0 && !hit.left) {
