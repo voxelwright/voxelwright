@@ -183,14 +183,26 @@ let ready: Promise<Core> = watched(applyInit(open<Core>(new URL('./core.wasm', i
 /** Serializes incoming column asks in FIFO order so two concurrent `need()` calls never pin double the Bay packs in WASM linear memory (#544). */
 let queue: Promise<void> = Promise.resolve()
 
-/** Bounded reusable staging buffer for sector tree words so per-sector `.slice()` never piles up in `jsWorkersBacking` (#544, #1613). */
+/** Bounded fixed-arena staging buffers so per-sector allocations never pile up or force mid-drive worker recycling (#544, #1613, #1617). */
 const MAX_SCRATCH_WORDS_DESKTOP = 262_144
 const MAX_SCRATCH_WORDS_PHONE = 65_536
+const FIXED_SCRATCH_WORDS_PHONE = 32_768
+const FIXED_SCRATCH_WORDS_DESKTOP = 65_536
 const IDLE_TRIM_MS = 1500
+const PROACTIVE_TRIM_GROWTH_BYTES = 12 << 20
 let scratch = new Uint32Array(0)
+let touchedScratch = new Uint8Array(64)
 let activeAsks = 0
+let columnsSinceTrim = 0
 let idleTrimTimer: ReturnType<typeof setTimeout> | null = null
 const maxScratchWords = () => (workerTier === 2 ? MAX_SCRATCH_WORDS_PHONE : MAX_SCRATCH_WORDS_DESKTOP)
+const fixedScratchWords = () => (workerTier === 2 ? FIXED_SCRATCH_WORDS_PHONE : FIXED_SCRATCH_WORDS_DESKTOP)
+function trimArenaInPlace(core: Core, dropTiles: boolean): void {
+  const cap = fixedScratchWords()
+  if (scratch.length > cap) scratch = new Uint32Array(cap)
+  if (dropTiles) bayMod.releaseMakerTiles?.(core)
+  try { core.bay_trim_lean?.() } catch { /* ignore */ }
+}
 function scheduleLeanTrim() {
   if (workerTier !== 2) return
   if (idleTrimTimer !== null) clearTimeout(idleTrimTimer)
@@ -207,7 +219,7 @@ function scheduleLeanTrim() {
 }
 function ensureScratch(need: number, used: number): Uint32Array<ArrayBuffer> {
   if (need <= scratch.length) return scratch
-  let cap = Math.max(16_384, scratch.length)
+  let cap = Math.max(fixedScratchWords(), scratch.length)
   while (cap < need) cap *= 2
   const next = new Uint32Array(cap)
   if (used > 0) next.set(scratch.subarray(0, used))
@@ -314,6 +326,13 @@ async function handle(data: WorkerAsk): Promise<void> {
   }
   const forgotten = (data as unknown as { furnitureForgotten?: string }).furnitureForgotten
   if (forgotten !== undefined) { furnitureTold.delete(forgotten); return }
+  // In-place scratch & lean-tile trim requested by World when approaching soft Wasm headroom mid-drive (#1617).
+  const trimMsg = (data as unknown as { trim?: boolean }).trim
+  if (trimMsg === true) {
+    const core = await ready
+    if (activeAsks === 0) trimArenaInPlace(core, workerTier === 2)
+    return
+  }
   // The core built again (#264, world.ts `recore`): what is asked for from here on is made by the new one.
   const recoreMsg = data as unknown as { core?: string; module?: WebAssembly.Module }
   if (recoreMsg.core || recoreMsg.module) {
@@ -350,9 +369,11 @@ async function handle(data: WorkerAsk): Promise<void> {
     core.fine_cells(ask.bricks ? 1 : 0)
     // Check which sectors in `y0..y1` are touched by any edit before touching WASM edit scratch (#544):
     // untouched vertical spans skip copying edits into `edits_room`, and `edits_room(0)` reclaims scratch on exit.
-    const touched = new Uint8Array(count)
+    if (touchedScratch.length < count) touchedScratch = new Uint8Array(count)
+    const touched = touchedScratch
     let anyTouched = false
     for (let i = 0; i < count; i++) {
+      touched[i] = 0
       const sy = ask.y0 + i
       for (let k = 0; k < ask.heights.length; k += 2) {
         if (ask.heights[k + 1] * fineScale > sy * size && ask.heights[k] * fineScale < (sy + 1) * size) {
@@ -392,7 +413,15 @@ async function handle(data: WorkerAsk): Promise<void> {
       if (loadEdits) {
         try { core.edits_room(0) } catch {}
       }
-      if (scratch.length > maxScratchWords()) scratch = new Uint32Array(0)
+      if (scratch.length > maxScratchWords()) scratch = new Uint32Array(fixedScratchWords())
+      // Proactively trim lean Rust scratch arenas mid-drive every 16 columns (or when dynamic Wasm growth
+      // exceeds 12 MiB above base) so fixed arenas stay bounded without mid-drive worker recycling (#1617).
+      columnsSinceTrim++
+      const dynGrowth = baseWasmBytes > 0 ? core.memory.buffer.byteLength - baseWasmBytes : 0
+      if (workerTier === 2 && (columnsSinceTrim >= 16 || dynGrowth >= PROACTIVE_TRIM_GROWTH_BYTES)) {
+        columnsSinceTrim = 0
+        try { core.bay_trim_lean?.() } catch {}
+      }
     }
     const pillarResults = ask.pillars?.length ? ask.pillars.map((cmd) => executePillarCommand(core, cmd)) : undefined
     const pillarEvents = ask.drainPillars ? drainPillarEvents(core) : undefined

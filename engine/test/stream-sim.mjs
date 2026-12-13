@@ -63,7 +63,7 @@ export async function simulateStream({ line = null, track = null, speed = 40, fp
     let poolWords = 0
     const device = {
       createBuffer: (d) => ({ label: d.label, size: d.size, usage: d.usage, destroy() {} }),
-      createCommandEncoder: () => ({ copyBufferToBuffer() {}, finish: () => ({}) }),
+      createCommandEncoder: () => ({ copyBufferToBuffer(_src, _srcOff, dst, _dstOff, size) { if (dst?.label === 'trees') poolWords += size / 4 }, finish: () => ({}) }),
       queue: { submit() {}, writeBuffer(buffer, _at, _data, _from, n) { if (buffer.label === 'trees') poolWords += n ?? 0 } },
     }
     world = new World(device, { grid, levels, poolWords: (160 << 20) / 4, workers, merge: () => ({ kind: 'rows', words: new Int32Array(0), minY: 0, maxY: 0 }) })

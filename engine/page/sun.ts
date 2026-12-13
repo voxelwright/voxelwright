@@ -33,6 +33,12 @@ const dot = (a: V3, b: V3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 const mod = (a: number, n: number) => ((a % n) + n) % n
 
 export interface SunTile { level: number; slotX: number; slotY: number; tx: number; ty: number }
+/** Box-origin transition passed to `SunMaps.age` so only newly wrapped strip tiles are invalidated (#1617). */
+export interface SunBoxShift {
+  readonly oldOrigin: readonly [number, number, number]
+  readonly newOrigin: readonly [number, number, number]
+  readonly grid: readonly [number, number, number]
+}
 
 export class SunMaps {
   readonly side: number
@@ -65,6 +71,8 @@ export class SunMaps {
   /** How many tiles round the eye are not drawn yet, as of the last plan; and how many are drawn but wrong since an edit. */
   undrawn = 0
   spoiled = 0
+  /** Tiles aged by the most recent `age()` call (diagnostic for toroidal strip invalidation, #1617). */
+  lastAged = 0
 
   constructor(device: GPUDevice, levels: number, sun: V3, side = SUN_SIDE) {
     this.levels = levels
@@ -252,11 +260,108 @@ export class SunMaps {
   }
 
   /**
+   * Ages only drawn tiles in `level` whose sun-projection square intersects the 3D AABB `[x0..x1, y0..y1, z0..z1]`
+   * (in finest cells) using an exact 2D zonotope Separating Axis Theorem test in `(u, v)` space (#1617).
+   */
+  private ageStripBox(level: number, x0: number, y0: number, z0: number, x1: number, y1: number, z1: number): number {
+    const size = (1 << level) * SUN_TILE
+    const halfTile = 0.5 * size
+    const mx = (x0 + x1) * 0.5, my = (y0 + y1) * 0.5, mz = (z0 + z1) * 0.5
+    const hx = (x1 - x0) * 0.5, hy = (y1 - y0) * 0.5, hz = (z1 - z0) * 0.5
+    const ux = this.u[0], uy = this.u[1], uz = this.u[2]
+    const vx = this.v[0], vy = this.v[1], vz = this.v[2]
+    const cu = mx * ux + my * uy + mz * uz
+    const cv = mx * vx + my * vy + mz * vz
+    const exU = hx * ux, exV = hx * vx
+    const eyU = hy * uy, eyV = hy * vy
+    const ezU = hz * uz, ezV = hz * vz
+    const ru = Math.abs(exU) + Math.abs(eyU) + Math.abs(ezU) + halfTile + 1e-4
+    const rv = Math.abs(exV) + Math.abs(eyV) + Math.abs(ezV) + halfTile + 1e-4
+    // Edge-normal separating axes of the projected AABB zonotope in 2D `(u, v)`.
+    const nxU = -exV, nxV = exU
+    const limX = Math.abs(nxU * eyU + nxV * eyV) + Math.abs(nxU * ezU + nxV * ezV) + halfTile * (Math.abs(nxU) + Math.abs(nxV)) + 1e-4
+    const nyU = -eyV, nyV = eyU
+    const limY = Math.abs(nyU * exU + nyV * exV) + Math.abs(nyU * ezU + nyV * ezV) + halfTile * (Math.abs(nyU) + Math.abs(nyV)) + 1e-4
+    const nzU = -ezV, nzV = ezU
+    const limZ = Math.abs(nzU * exU + nzV * exV) + Math.abs(nzU * eyU + nzV * eyV) + halfTile * (Math.abs(nzU) + Math.abs(nzV)) + 1e-4
+
+    const held = this.held[level], drawnBits = this.drawn[level], when = this.when[level]
+    const count = this.tiles * this.tiles
+    let aged = 0
+    for (let slot = 0; slot < count; slot++) {
+      if (when[slot] === 0 || (drawnBits[slot >> 5] & (1 << (slot & 31))) === 0) continue
+      const hOff = slot << 1
+      const tx = held[hOff], ty = held[hOff + 1]
+      if (tx === 0x7fffffff) continue
+      const du = (tx + 0.5) * size - cu
+      if (Math.abs(du) > ru) continue
+      const dv = (ty + 0.5) * size - cv
+      if (Math.abs(dv) > rv) continue
+      if (Math.abs(nxU * du + nxV * dv) > limX) continue
+      if (Math.abs(nyU * du + nyV * dv) > limY) continue
+      if (Math.abs(nzU * du + nzV * dv) > limZ) continue
+      when[slot] = 0
+      aged++
+    }
+    return aged
+  }
+
+  /**
    * A box moved. A tile's line was followed from where it came into the box as the box then stood, so a
    * point the box has since come to hold, further from the sun than that, may be told it is lit when
-   * something stands between. The box's tiles are drawn again as there is room, and used until then.
+   * something stands between. When `shift` is supplied for a smooth toroidal shift, only drawn tiles
+   * whose sun lines intersect the newly wrapped strip(s) are aged; full cascade invalidation is reserved
+   * for teleports, initial box placement, or callers without shift bounds (#1617).
    */
-  age(level: number) { this.when[level].fill(0) }
+  age(level: number, shift?: SunBoxShift): number {
+    if (level < 0 || level >= this.levels) return 0
+    if (!shift) {
+      this.when[level].fill(0)
+      this.lastAged = this.tiles * this.tiles
+      return this.lastAged
+    }
+    const { oldOrigin, newOrigin, grid } = shift
+    const gx = grid[0], gy = grid[1], gz = grid[2]
+    if (!Number.isFinite(oldOrigin[0]) || !Number.isFinite(oldOrigin[1]) || !Number.isFinite(oldOrigin[2])) {
+      this.when[level].fill(0)
+      this.lastAged = this.tiles * this.tiles
+      return this.lastAged
+    }
+    const dx = newOrigin[0] - oldOrigin[0]
+    const dy = newOrigin[1] - oldOrigin[1]
+    const dz = newOrigin[2] - oldOrigin[2]
+    if (dx === 0 && dy === 0 && dz === 0) {
+      this.lastAged = 0
+      return 0
+    }
+    if (Math.abs(dx) >= gx || Math.abs(dy) >= gy || Math.abs(dz) >= gz) {
+      this.when[level].fill(0)
+      this.lastAged = this.tiles * this.tiles
+      return this.lastAged
+    }
+    const sectorCells = SUN_TILE << level
+    const nx0 = newOrigin[0] * sectorCells, nx1 = (newOrigin[0] + gx) * sectorCells
+    const ny0 = newOrigin[1] * sectorCells, ny1 = (newOrigin[1] + gy) * sectorCells
+    const nz0 = newOrigin[2] * sectorCells, nz1 = (newOrigin[2] + gz) * sectorCells
+    let aged = 0
+    if (dx !== 0) {
+      const sx0 = (dx > 0 ? oldOrigin[0] + gx : newOrigin[0]) * sectorCells
+      const sx1 = (dx > 0 ? newOrigin[0] + gx : oldOrigin[0]) * sectorCells
+      aged += this.ageStripBox(level, sx0, ny0, nz0, sx1, ny1, nz1)
+    }
+    if (dy !== 0) {
+      const sy0 = (dy > 0 ? oldOrigin[1] + gy : newOrigin[1]) * sectorCells
+      const sy1 = (dy > 0 ? newOrigin[1] + gy : oldOrigin[1]) * sectorCells
+      aged += this.ageStripBox(level, nx0, sy0, nz0, nx1, sy1, nz1)
+    }
+    if (dz !== 0) {
+      const sz0 = (dz > 0 ? oldOrigin[2] + gz : newOrigin[2]) * sectorCells
+      const sz1 = (dz > 0 ? newOrigin[2] + gz : oldOrigin[2]) * sectorCells
+      aged += this.ageStripBox(level, nx0, ny0, sz0, nx1, ny1, sz1)
+    }
+    this.lastAged = aged
+    return aged
+  }
 
   /** Everything is to be drawn again: the world behind the maps changed wholesale. */
   spoilAll() { for (const d of this.drawn) d.fill(0); for (const w of this.wrong) w.fill(0) }

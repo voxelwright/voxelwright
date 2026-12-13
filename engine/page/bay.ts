@@ -16,6 +16,7 @@ import { save } from './save.ts'
 import { STYLE, STYLE_C } from './style.ts'
 import { setBrotliIdleMs } from './brotli.ts'
 import { fetchStored, WIRE_HEADER } from './stored.ts'
+import { BreadcrumbTrail, BREADCRUMB_TTL_MS } from './stream-traversal.ts'
 import { PHONE_MAX_WHEEL_PACKS, setWheelPackCacheCap } from './wheel-pack.ts'
 
 /** The squares baked first, whole: what `?bay=551.7_4183.5,550.7_4183.5` names, as the first slice was measured. */
@@ -914,7 +915,27 @@ const deflateTile = async (raw: TileBuffer): Promise<ArrayBuffer> => {
 }
 const inflateTile = async (packed: ArrayBuffer): Promise<TileBuffer> =>
   toStreamTileBuffer(await new Response(new Blob([packed]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).arrayBuffer())!
-const tileScore = (e: HeldTile) => e.used + Math.min(e.hits, 12) * 24
+/** Breadcrumb trail of recently traversed Bay tiles (10-15 s TTL) tagged as low eviction priority for 180-deg J-turns (#1617). */
+const breadcrumbTiles = new BreadcrumbTrail<string>(BREADCRUMB_TTL_MS, 256)
+/** Tags the L0 and L1 Bay tiles under world cell `(x, z)` as recently traversed breadcrumbs (#1617). */
+export function recordBreadcrumb(x: number, z: number, now = performance.now()): void {
+  const lvls = toldLevels
+  const s0 = lvls[0]?.size ?? LEVELS[0].size
+  if (s0 > 0) breadcrumbTiles.mark(`0/${Math.floor(x / s0)}_${Math.floor(z / s0)}`, now)
+  const s1 = lvls[1]?.size ?? LEVELS[1].size
+  if (s1 > 0) breadcrumbTiles.mark(`1/${Math.floor(x / s1)}_${Math.floor(z / s1)}`, now)
+}
+/** True when `tileKey` (`level/tx_tz` or `raw:level/tx_tz`) was traversed within the breadcrumb hysteresis window (#1617). */
+export function isBreadcrumbTile(tileKey: string, now = performance.now()): boolean {
+  const key = tileKey.startsWith('raw:') ? tileKey.slice(4) : tileKey
+  return breadcrumbTiles.has(key, now)
+}
+/** Clears recorded tile breadcrumbs (for tests & realm resets, #1617). */
+export function clearBreadcrumbs(): void { breadcrumbTiles.clear() }
+
+const BREADCRUMB_SCORE_BONUS = 1_000_000
+const tileScore = (k: string, e: HeldTile, now: number) =>
+  e.used + Math.min(e.hits, 12) * 24 + (isBreadcrumbTile(k, now) ? BREADCRUMB_SCORE_BONUS : 0)
 function tryReleaseTile(e: HeldTile) {
   if (!e.evicted || e.packing || e.pending) return
   if (e.packed) {
@@ -956,17 +977,18 @@ function schedulePack() {
 }
 async function drainPack(): Promise<void> {
   while (heldTotal > HOLD.bytes) {
+    const now = performance.now()
     let victimK: string | null = null, victimE: HeldTile | null = null, bestScore = Infinity
     for (const [k, e] of bytesHeld) {
       if (!e.raw || e.pending || e.packing || e.readers > 0 || e === lastAdded) continue
-      const s = tileScore(e)
+      const s = tileScore(k, e, now)
       if (s < bestScore) { bestScore = s; victimK = k; victimE = e }
     }
     if (!victimK || !victimE) {
       let coldK: string | null = null, coldE: HeldTile | null = null, coldScore = Infinity
       for (const [k, e] of bytesHeld) {
         if (!e.packed || e.pending || e.readers > 0 || e === lastAdded) continue
-        const s = tileScore(e)
+        const s = tileScore(k, e, now)
         if (s < coldScore) { coldScore = s; coldK = k; coldE = e }
       }
       if (!coldK || !coldE) break
@@ -1005,8 +1027,9 @@ async function drainPack(): Promise<void> {
 function trimHeld(keep: HeldTile) {
   lastAdded = keep
   if (heldTotal <= HOLD.bytes) { tally.held = heldTotal; return }
+  const now = performance.now()
   if (!canPackTiles()) {
-    for (const [k, e] of [...bytesHeld].sort((a, b) => tileScore(a[1]) - tileScore(b[1]))) {
+    for (const [k, e] of [...bytesHeld].sort((a, b) => tileScore(a[0], a[1], now) - tileScore(b[0], b[1], now))) {
       if (heldTotal <= HOLD.bytes) break
       if (e === keep || !e.size || e.pending || e.packing) continue
       dropHeld(k, e)
@@ -1018,7 +1041,7 @@ function trimHeld(keep: HeldTile) {
   for (const e of bytesHeld.values()) if (e.packed && !e.raw) coldBytes += e.size
   const maxCold = HOLD.bytes >> 1
   if (coldBytes > maxCold) {
-    for (const [k, e] of [...bytesHeld].filter(([, e]) => e.packed && !e.raw && !e.pending && !e.packing && e !== keep).sort((a, b) => tileScore(a[1]) - tileScore(b[1]))) {
+    for (const [k, e] of [...bytesHeld].filter(([, e]) => e.packed && !e.raw && !e.pending && !e.packing && e !== keep).sort((a, b) => tileScore(a[0], a[1], now) - tileScore(b[0], b[1], now))) {
       if (coldBytes <= maxCold) break
       coldBytes -= e.size
       dropHeld(k, e)
@@ -1026,7 +1049,7 @@ function trimHeld(keep: HeldTile) {
   }
   const burstCap = HOLD.bytes + Math.min(8 << 20, Math.max(HOLD.bytes >> 2, 1 << 20))
   if (heldTotal > burstCap) {
-    for (const [k, e] of [...bytesHeld].sort((a, b) => tileScore(a[1]) - tileScore(b[1]))) {
+    for (const [k, e] of [...bytesHeld].sort((a, b) => tileScore(a[0], a[1], now) - tileScore(b[0], b[1], now))) {
       if (heldTotal <= burstCap) break
       if (e === keep || !e.size || e.pending || e.packing) continue
       dropHeld(k, e)
@@ -2618,9 +2641,10 @@ export async function ground(core: object, x0: number, z0: number, x1: number, z
       let curCount = 0
       for (const t of mine.values()) if (t.level === level) curCount++
       if (curCount + neededNew > keep[level]) {
+        const nowPerf = performance.now()
         const dropCand = [...mine]
           .filter(([k, t]) => t.level === level && !reqSet.has(k) && free(core, k, t))
-          .sort((a, b) => a[1].used - b[1].used)
+          .sort((a, b) => (Number(isBreadcrumbTile(a[0], nowPerf)) - Number(isBreadcrumbTile(b[0], nowPerf))) || (a[1].used - b[1].used))
         for (let over = curCount + neededNew - keep[level]; over > 0 && dropCand.length; over--) {
           const [k, t] = dropCand.shift()!
           evict(core, mine, k, t)
@@ -2760,12 +2784,15 @@ export function releaseMakerTiles(core: object): number {
   return droppedCount
 }
 
-/** Let go of the oldest unpinned tiles over the budget. After an ordinary load, keep its own and newer tiles. */
+/** Let go of the oldest unpinned tiles over the budget (breadcrumb tiles evicted last, #1617). After an ordinary load, keep its own and newer tiles. */
 function trimCoreTiles(core: object, mine: Map<string, Held>, level: number, keep: number, before = Infinity): void {
   let count = 0
   for (const t of mine.values()) if (t.level === level) count++
   if (count <= keep) return
-  const oldest = [...mine].filter(([k, t]) => t.level === level && t.used < before && free(core, k, t)).sort((a, b) => a[1].used - b[1].used)
+  const nowPerf = performance.now()
+  const oldest = [...mine]
+    .filter(([k, t]) => t.level === level && t.used < before && free(core, k, t))
+    .sort((a, b) => (Number(isBreadcrumbTile(a[0], nowPerf)) - Number(isBreadcrumbTile(b[0], nowPerf))) || (a[1].used - b[1].used))
   for (const [key, tile] of oldest.slice(0, count - keep)) evict(core, mine, key, tile)
 }
 /** How many tiles a core holds (or is waiting for) that are not its own ground. */
@@ -2783,11 +2810,19 @@ const evict = (core: object, mine: Map<string, Held>, key: string, t: Held) => {
   if (t.ready) { if (t.took) (core as Core).bay_drop(t.x0, t.z0, t.gstep) }
   else void t.came.then((took) => { if (took && !retired.has(core) && !mine.has(key)) (core as Core).bay_drop(t.x0, t.z0, t.gstep) })
 }
-/** Makes room for one more tile in a core that holds `most` beyond its own: lets go of the least lately wanted that has come, may be let go, and nobody wanted in the last two seconds. */
+/** Makes room for one more tile in a core that holds `most` beyond its own: lets go of the least lately wanted that has come, may be let go, and nobody wanted in the last two seconds (evicting non-breadcrumb tiles first, #1617). */
 function roomIn(core: object, mine: Map<string, Held>, stamp: number): boolean {
-  const now = Date.now()
+  const now = Date.now(), nowPerf = performance.now()
   let oldest: [string, Held] | null = null
-  for (const e of mine) if (free(core, e[0], e[1]) && e[1].used < stamp && now - e[1].seen > 2000 && (!oldest || e[1].seen < oldest[1].seen)) oldest = e
+  let oldestCrumb = true
+  for (const e of mine) {
+    if (!free(core, e[0], e[1]) || e[1].used >= stamp || now - e[1].seen <= 2000) continue
+    const crumb = isBreadcrumbTile(e[0], nowPerf)
+    if (!oldest || (!crumb && oldestCrumb) || (crumb === oldestCrumb && e[1].seen < oldest[1].seen)) {
+      oldest = e
+      oldestCrumb = crumb
+    }
+  }
   if (!oldest) return false
   evict(core, mine, ...oldest)
   return true

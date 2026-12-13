@@ -2363,6 +2363,15 @@ await check('D27: frame_stall detail logs rawCpuMs and top laps (via perf() and 
   }
 })
 
+// ── D28: SF boot.ts enables tidyOnMakers and askOnAnswer on all tiers (#1617) ────────────────────
+await check('D28: boot.ts enables tidyOnMakers and askOnAnswer on all tiers (including phones)', () => {
+  const bootSrc = readMain('main/boot.ts')
+  assert.ok(!/tidyOnMakers\s*=\s*query\.get\('tidyhere'\)\s*!==\s*'1'\s*&&\s*!phone/.test(bootSrc),
+    'boot.ts must enable tidyOnMakers on phones as well as desktop')
+  assert.ok(/w\.askOnAnswer\s*=\s*askNowDefault/.test(bootSrc),
+    'boot.ts wires w.askOnAnswer from askNowDefault (default true on all tiers)')
+})
+
 console.log(`\n${results.filter((r) => r.ok).length}/${results.length} frame-worker-fixes checks passed`)
 if (failures.length) {
   console.error(`\nFAILED:\n  ${failures.join('\n  ')}`)

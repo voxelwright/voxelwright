@@ -75,6 +75,8 @@ let checks = [
   ['gpu-probe', 'node', ['test/gpu-probe.mjs'], true, here, { noCore: true }],
   ['tex-compress', 'node', ['test/tex-compress.mjs'], true, here, { noCore: true }],
   ['mem-stream-p1', 'node', ['test/mem-stream-p1.mjs'], false, here, { noCore: true }],
+  ['stream-r2', 'node', ['test/stream-r2.mjs'], false, here, { noCore: true }],
+  ['stream-r2-gpu', 'node', ['test/stream-r2-gpu.mjs'], true],
   ['graphics-setup', 'node', ['../games/voxels-world/test/graphics-setup.mjs'], false, here, { noCore: true }],
   ['quality-tier-matrix', 'node', ['../games/voxels-world/test/quality-tier-matrix.mjs'], false, here, { noCore: true }],
   ['light-budget', 'node', ['../games/voxels-world/test/light-budget.mjs'], false, here, { noCore: true }],

@@ -779,8 +779,10 @@ export async function bootWorldAndConfig(deps: BootWorldDeps): Promise<BootWorld
   if (query.has('far') && farAsked === null) console.warn("?far= names no path of this site: the realm's own far model is drawn")
   const earlyFarReach = bounded(query.get('farreach'), 500, 0, 20_000)
   const expectFar = farAsked !== '' && (farAsked !== null || !!LOCAL?.far || !!LOCAL?.release) && earlyFarReach > 0
-  const tidyOnMakers = query.get('tidyhere') !== '1' && !phone
-  const askNowDefault = query.has('asknow') ? query.get('asknow') === '1' : tidyOnMakers
+  // Enable off-thread row-edit merging (`tidyOnMakers`) and worker-side `askOnAnswer` safely on all tiers (#1617):
+  // main-thread `onmessage` stays allocation/tidy-free while phones get full maker throughput.
+  const tidyOnMakers = query.get('tidyhere') !== '1'
+  const askNowDefault = query.has('asknow') ? query.get('asknow') === '1' : true
   const createWorld = (dev: GPUDevice, podiumOverride = podiumActive): World => {
     const devRoom = Math.min(dev.limits.maxStorageBufferBindingSize, dev.limits.maxBufferSize)
     const devPoolMb = Math.min(bounded(query.get('pool'), POOL_MB, 16, 2048, true), Math.floor(devRoom / (1 << 20)))
@@ -810,7 +812,7 @@ export async function bootWorldAndConfig(deps: BootWorldDeps): Promise<BootWorld
     }
     w.tidyOnMakers = tidyOnMakers
     w.leadAsks = query.get('nearlead') !== '0'
-    w.askOnAnswer = true
+    w.askOnAnswer = askNowDefault
     setTileArrived((_lvl, x0, z0, size) => w.wakeLacking(x0, z0, x0 + size, z0 + size))
     return w
   }

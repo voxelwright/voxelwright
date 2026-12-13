@@ -574,7 +574,7 @@ export async function portal(o: {
       veil = Math.max(0, Math.min(1, veil + (arrived >= 1 ? -dt / 0.3 : dt / 0.2)))
       const v2 = through(view)
       other.update(v2.eye)
-      for (const level of other.moved) march2.sun.age(level)
+      for (let mi = 0; mi < other.moved.length; mi++) march2.sun.age(other.moved[mi], other.movedShifts[mi])
       march2.tend(encoder, v2, other.nearlyWhole())
       const r = rect(gate, view, to.size, open)
       if (!r) return false

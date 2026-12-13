@@ -7,11 +7,11 @@ import type { Report } from '../../../../../engine/probe/tell.ts'
 import type { AutoSettlerSample } from '../../../../../engine/page/auto-detect.ts'
 import type { AutoDetectController } from '../../../../../engine/page/auto-detect-runtime.ts'
 import type { RoadProfiles } from '../../../../../engine/page/marks.ts'
-import { roadFieldUpdater } from '../../../../../engine/page/road-surface.ts'
-import { wallFieldUpdater } from '../../../../../engine/page/wall-surface.ts'
+import { createSurveyScheduler } from '../../../../../engine/page/survey-scheduler.ts'
+import { TurnBurstController } from '../../../../../engine/page/stream-traversal.ts'
 import { ON as BAY_ON, FURNITURE_ON, holds, marks as roadMarks, trackEye } from '../../../../../engine/page/bay.ts'
 import { names as streetsNear } from '../bay.ts'
-import { releaseBuffer, roadFinishInstaller } from '../../../../../engine/page/wasm.ts'
+import { releaseBuffer } from '../../../../../engine/page/wasm.ts'
 import type { Crumbs } from '../../../../../engine/page/crumbs.ts'
 import type { Edit } from '../../../../../engine/page/edits.ts'
 import type { Far } from '../../../../../engine/page/far.ts'
@@ -604,10 +604,9 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
   let lastCoveredDraw = 0
   let marksAsked = false
   let roadProfiles: RoadProfiles | null = null
-  let nearbyProfiles: Uint8Array | null = null
-  const installRoadFinish = roadFinishInstaller(() => nearbyProfiles)
-  const updateRoadField = roadFieldUpdater()
-  const updateWallField = wallFieldUpdater()
+  const surveyScheduler = createSurveyScheduler()
+  const turnBurst = new TurnBurstController()
+  let prevEyeSpeedMps = 0
 
   // Reusable per-frame scratch containers to keep `frame()` allocation-free.
   const eyeTrack = trackEye()
@@ -1177,6 +1176,14 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
         frustumScratch.eye = worldEye; frustumScratch.forward = v.forward; frustumScratch.right = v.right
         frustumScratch.tanHalfX = v.tanHalf * (to.size[0] / Math.max(1, to.size[1]))
         world.setFrustum(frustumScratch, !seen.near && !fullBootFrustum)
+        // Turn-burst bandwidth reallocation (#1617): on sharp |yawRate| spikes, pause .far band-1/2 and rear
+        // hemisphere baking for ~400 ms and funnel 100% of worker + GPU upload byte budget forward.
+        const burstActive = turnBurst.update(v.forward[0], v.forward[2], dt, now, !seen.near || resetInProgress)
+        world.setTurnBurst(burstActive)
+        farModel.setTurnBurst?.(burstActive)
+      } else {
+        world.setTurnBurst(false)
+        farModel.setTurnBurst?.(false)
       }
       // Keep sector `take()` uploads unthrottled on desktop (8 ms paced on phones to avoid upload bursts/spikes)
       // while the opaque loading cover is up; apply normal take budgeting once the loader dismisses (#1611).
@@ -1288,19 +1295,16 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
         if (!off.has('wheels') && carWheelsRef && ph) carWheelsRef.step(dt * worldRate, ph.wheelVehicles(), ph.groundUnder)
       }
       lap('step')
-      // A 128 m survey follows the camera in 10 m strides. Refill on
-      // streaming changes too, even if the camera has stayed still.
+      // A 128 m survey follows the camera in 10 m / 12 m strides. During live play, run roadFinish /
+      // roadField / wallField off the synchronous rAF path (time-sliced post-frame + double-buffered upload, #1617).
       const surveyActive = bayOn && !indoors && !podiumActive
-      if (surveyActive && roadProfiles && core.bay_road_field && core.bay_road_epoch) {
-        nearbyProfiles = roadProfiles(v.eye[0], v.eye[2])
-        installRoadFinish(core, now)
-      }
       const activeTierNow = getActiveTier()
       const activeSpecNow = getActiveSpec?.() ?? qualitySpecFor(activeTierNow, pacing.tier === 'phone')
       march.roadWeather(surveyActive ? getStreetLife()?.parkedCars : undefined, pacing.tier !== 'phone' && activeTierNow !== 'min' && activeSpecNow.roadSurface === 'full')
-      updateRoadField(core, march, v.eye[0], v.eye[2], now, surveyActive)
-      updateWallField(core, march, v.eye[0], v.eye[2], surveyActive)
-      for (const level of world.moved) march.sun.age(level)
+      surveyScheduler.frame(core, march, roadProfiles, v.eye[0], v.eye[2], now, surveyActive, bursting || !seen.near)
+      for (let mi = 0; mi < world.moved.length; mi++) {
+        march.sun.age(world.moved[mi], world.movedShifts[mi])
+      }
       // (Moving: more than a metre a second.)
       const moving = eyeSpeed > 1
       sunRoom.moving = moving
@@ -1318,7 +1322,11 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
       const fwdDot = taaPrevValid ? v.forward[0] * taaPrevFwdScratch[0] + v.forward[1] * taaPrevFwdScratch[1] + v.forward[2] * taaPrevFwdScratch[2] : 1
       const fovJump = taaPrevValid ? Math.abs(v.tanHalf - taaPrevTanHalf) : 0
       const stateChanged = flags !== taaPrevFlags || march.maps !== taaPrevMaps || march.under !== taaPrevUnder
-      const cameraCut = eyeJumpM > 5 || fwdDot < 0.7 || fovJump > 0.15 || stateChanged
+      // Scale smooth-motion jump allowance with prior driving speed (capped at 18 m) so smooth 150 mph
+      // traversal never falsely triggers `cameraCut` / SVGF history resets on a transient slow frame (#1617).
+      const smoothJumpLimitM = Math.min(18, Math.max(5, prevEyeSpeedMps * Math.min(dt, 0.2) * 1.8))
+      const cameraCut = eyeJumpM > smoothJumpLimitM || fwdDot < 0.7 || fovJump > 0.15 || stateChanged
+      prevEyeSpeedMps = cameraCut ? 0 : eyeSpeed
       const extView = indoors ? (interiorSys?.exteriorView(v, 1) ?? v) : v
 
       sceneInputScratch.encoder = encoder
@@ -1662,6 +1670,8 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
       if (!drawUi) frameCost?.resolve(encoder, getScale())
       const subBegan = performance.now()
       device.queue.submit([encoder.finish()])
+      // Kick any pending off-rAF time-sliced road/wall survey stage only after GPU commands are submitted (#1617).
+      surveyScheduler.kickAfterSubmit()
       // Submit the scene first. A failed UI pass must never invalidate the player's picture.
       const uiBegan = performance.now()
       if (drawUi) {
@@ -2081,6 +2091,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
         resolve(hiddenWarmupDone)
       }
       cancelScheduledFrame()
+      surveyScheduler.dispose()
       removeVisibilityListeners?.()
       removeVisibilityListeners = null
       if (frameCost) {
