@@ -773,7 +773,7 @@ if (process.env.VW_HUSK_RECORD && process.env.VW_HUSK_PACK) {
   assert.match(overlays, /if \(drawHusk && husk\) husk\.record\(pass\)/)
   assert.match(overlays, /if \(drawHusk && husk\) husk\.recordGlass\(tail\)/)
   assert.match(overlays, /const runOverlayAux = taaActive && overlayAuxNeeded && !off\.has\('heroAux'\)/)
-  assert.match(overlays, /if \(drawHusk && husk && runOverlayAux\) \{/)
+  assert.match(overlays, /const drawHuskAux = Boolean\(runOverlayAux && drawHusk && husk\)[\s\S]*if \(drawHuskAux && husk\) \{/)
   assert.match(pass, /function prepare\(input: HuskStreetInput\): boolean \{\n\s+active = null\n[\s\S]*?stepUploads\(\)\n\s+if \(!totalVisible\) return false/, 'prepare draws nothing without a visible car')
   assert.match(pass, /record\(pass\) \{\n\s+if \(!active\) return/, 'record draws nothing without a prepared frame')
   ok('multi-model switches, phone variant selection, and off-by-default lazy wiring verified')

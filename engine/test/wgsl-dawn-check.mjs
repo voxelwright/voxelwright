@@ -66,7 +66,18 @@ try {
     ])
     const { STREET_FURNITURE_WGSL } = await import('/page/street-furniture-view.ts'), { STREET_SPARKS_WGSL } = await import('/page/street-sparks.ts')
     const { BRICKMAP_EDIT_WGSL, BRICKMAP_MIP_WGSL, BRICKMAP_TRACE_WGSL, BRICKMAP_LEGACY_TRACE_WGSL, BRICKMAP_BLIT_WGSL } = await import('/page/brickmap-spike-wgsl.ts')
+    const { HIZ_BUILD_WGSL, HIZ_MIP_WGSL } = await import('/page/hiz-cull.ts')
+    const { PIECE_CULL_WGSL, PIECE_EXPAND_WGSL } = await import('/page/pieces-indirect.ts')
+    const { PIECE_INDIRECT_WGSL } = await import('/page/pieces.ts')
+    const { HUSK_CULL_WGSL } = await import('/page/husk-cull.ts')
     const snippets = {
+      // #1495 Wave 3B GPU-driven Hi-Z culling, mega-slab expansion, and indirect draw shaders.
+      HIZ_BUILD_WGSL,
+      HIZ_MIP_WGSL,
+      PIECE_CULL_WGSL,
+      PIECE_EXPAND_WGSL,
+      PIECE_INDIRECT_WGSL,
+      HUSK_CULL_WGSL,
       // #1498 Brickmap R&D spike shaders (compute edit, incremental mip rebuild, decoupled raymarch, legacy A/B trace, blit).
       BRICKMAP_EDIT_WGSL,
       BRICKMAP_MIP_WGSL,

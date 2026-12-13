@@ -35,6 +35,7 @@ import type { Passes } from '../plugins.ts'
 import type { PodiumReflection } from '../podium-refl.ts'
 import type { Puffs } from '../puffs.ts'
 import { createRenderGraph } from '../render-graph.ts'
+import { createHiZPyramid, type HiZSnapshot } from '../hiz-cull.ts'
 import type { QualityStep } from '../res-governor.ts'
 import type { ShaderProbeGpu } from '../shader-probe.ts'
 import type { SkyLut } from '../sky-lut.ts'
@@ -605,6 +606,7 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
     deferredFroxelSkyWeight: null,
   }
   const overlayGraph = createRenderGraph(device, { cullUnused: false, mergePasses: true })
+  const hizPyramid = createHiZPyramid(device, { maxWidth: phone ? 256 : 512, maxHeight: phone ? 128 : 256 })
   const overlayFrameStats = {
     declaredPassCount: 0,
     compiledPassCount: 0,
@@ -1266,7 +1268,7 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
       if (falling) falling.farCut = off.has('fineFar') ? 600 : Infinity
       piecesMainRingScratch.append = piecesReflPrepared
       piecesMainRingScratch.tubeLights = march.tubeLights.buffer
-      const drawPieces = Boolean(!showSource && falling && !off.has('pieces') && !off.has('fine') && falling.prepare(to, v, march.sun.s, (flags & MIRRORS) !== 0, undefined, indoors ? 3800 : undefined, overlayTemporal, true, piecesMainRingScratch))
+      const drawPieces = Boolean(!showSource && falling && !off.has('pieces') && !off.has('fine') && falling.prepare(to, v, march.sun.s, (flags & MIRRORS) !== 0, activeProbe ? undefined : encoder, indoors ? 3800 : undefined, overlayTemporal, true, piecesMainRingScratch))
       const mainHero = showSource ? undefined : prepareHero(to, v, overlayTemporal)
       const heroFrame = mainHero?.frame
       const drawSource = showSource && prepareSourceDisplay(to, v, overlayTemporal, false)
@@ -1368,6 +1370,52 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
       const inlineCarplay = Boolean(overlayMask && !indoors && !off.has('pieces') && !off.has('carplay') && getCarplayUnit()?.prepareMips(encoder))
       // All active overlay-aux passes share `(march.surfaceAuxView, to.depth)` and auto-merge into 1 pass via RenderGraph (#1495).
       overlayPasses.passes = (overlayMask ? 1 : 0) + (drawCrumbs && !off.has('crumbsInline') ? 1 : 0) + (anyOverlayAux ? 1 : 0)
+      // GPU-driven Reversed-Z Hi-Z pyramid + compute culling for pieces and HSK1 street cars (#1495).
+      // Scheduled through the declarative Render Graph before `overlay-tbdr` opens so `hiz-build` orders strictly before cull dispatches.
+      const runPiecesCull = Boolean(drawPieces && falling && !activeProbe)
+      const runHuskCull = Boolean(drawHusk && husk && husk.dispatchCull)
+      if (runPiecesCull || runHuskCull) {
+        const useHiZ = !indoors && !podiumActive && !off.has('hiz') && Boolean(to.depth)
+        let hizSnapshot: HiZSnapshot | null = null
+        overlayGraph.beginFrame()
+        const sceneDepthH = useHiZ ? overlayGraph.importTexture('scene-depth-hiz', null, to.depth) : null
+        const hizOutH = useHiZ ? overlayGraph.importTexture('hiz-pyramid', null, hizPyramid.dummyView) : null
+        if (useHiZ && sceneDepthH !== null && hizOutH !== null) {
+          overlayGraph.addPass({
+            name: 'hiz-build',
+            kind: 'custom',
+            reads: [sceneDepthH],
+            writes: [hizOutH],
+            sideEffect: true,
+            execute: ({ encoder: enc }) => {
+              hizSnapshot = hizPyramid.build(enc, to.depth, to.size[0], to.size[1])
+            },
+          })
+        }
+        if (runPiecesCull && falling) {
+          overlayGraph.addPass({
+            name: 'pieces-gpu-cull',
+            kind: 'custom',
+            reads: hizOutH !== null ? [hizOutH] : undefined,
+            sideEffect: true,
+            execute: ({ encoder: enc }) => {
+              falling.dispatchCull(enc, hizSnapshot)
+            },
+          })
+        }
+        if (runHuskCull && husk) {
+          overlayGraph.addPass({
+            name: 'husk-gpu-cull',
+            kind: 'custom',
+            reads: hizOutH !== null ? [hizOutH] : undefined,
+            sideEffect: true,
+            execute: ({ encoder: enc }) => {
+              husk.dispatchCull?.(enc, hizSnapshot)
+            },
+          })
+        }
+        accumOverlayFrameStats(overlayGraph.execute(encoder))
+      }
       if (overlayMask) {
         if (indoors) {
           // Clear street-level world glass panes so exterior buildings never tint interior walls or NPCs via behindPane().
@@ -1710,6 +1758,7 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
     renderGraph: overlayGraph,
     renderGraphStats: () => ({ ...overlayFrameStats }),
     destroy() {
+      hizPyramid.destroy()
       overlayGraph.destroy()
     },
   }

@@ -372,7 +372,7 @@ fn shadeGlass(in: LitV, front: bool) -> vec4f {
   let sunSpec = schlickF(max(dot(v, h), 0.0), vec3f(0.04)) * ggxSpec(gloss, nv, nl, clamp(dot(n, h), 0.0, 1.0)) * nl * solar;
   let tubes = evalTubeGlass(in.world, n, -v, fres) * knobs.lighting0.w;
   let exposure = u.ambient.w * knobs.lighting0.x;
-  var tint = textureSample(albedoTex, albedoSampler, vec2f(0.5));
+  var tint = resolveGlassTint(in.instIdx, textureSample(albedoTex, albedoSampler, vec2f(0.5)));
   tint = vec4f(mix(tint.rgb, vec3f(0.84, 0.88, 0.92), crackAmt * 0.88), clamp(tint.a + crackAmt * 0.55, 0.0, 1.0));
   let a = clamp(tint.a + (1.0 - tint.a) * fres, 0.0, 1.0);
   let body = (tint.rgb * (amb + solar * nl / PI) + litLocal(in.world, n, -v, tint.rgb, gloss, 1.0)) * exposure;
@@ -690,12 +690,13 @@ export interface HuskView extends SourceDisplayPass {
 /** A drawn pack's GPU side: its buffers, textures and one draw per texture set, with a bind group per slot. */
 export interface HuskTextureSet { colour: GPUTextureView; normal: GPUTextureView; mask: GPUTextureView; material: GPUTextureView; /** Bumped when a view is replaced by a fuller one, so a bind group over it is made again. */ version: number }
 /** `set` is shared by every level that draws the part the same way, so a bind group is made once for it. */
-export interface HuskDraw { glass: boolean; firstIndex: number; indexCount: number; set: HuskTextureSet; ranges?: readonly HuskPartRange[]; hasDoorFL?: boolean; groups: [GPUBindGroup | null, GPUBindGroup | null]; groupVersion: [number, number] }
+export interface HuskDraw { glass: boolean; firstIndex: number; indexCount: number; set: HuskTextureSet; tint?: readonly number[] | null; ranges?: readonly HuskPartRange[]; hasDoorFL?: boolean; groups: [GPUBindGroup | null, GPUBindGroup | null]; groupVersion: [number, number] }
+export interface HuskLevelRange { readonly level: number; readonly baseVertex: number; readonly vertexCount: number; readonly firstIndex: number; readonly indexCount: number }
 export interface HuskLevelGpu { level: number; triangles: number; draws: HuskDraw[]; hasDoorFL?: boolean }
 /** `draws` are level 0's (the workbench view draws only it); `levels` hold every level's; `paintRefLum` is the outside albedo's mean linear luminance for recolouring. */
 export interface HuskLoaded {
   driverDoor?: DriverDoor
-  vertex: GPUBuffer; frame: GPUBuffer; index: GPUBuffer; textures: GPUTexture[]; draws: HuskDraw[]; levels: HuskLevelGpu[]; header: HuskHeader; paintRefLum: number
+  vertex: GPUBuffer; frame: GPUBuffer; index: GPUBuffer; textures: GPUTexture[]; draws: HuskDraw[]; levels: HuskLevelGpu[]; levelRanges: readonly HuskLevelRange[]; header: HuskHeader; paintRefLum: number
   /** Stops uploads still under way (frees their staging textures); `destroy` calls it. */
   cancel?: () => void
 }
@@ -761,6 +762,9 @@ export function createHuskGpu(device: GPUDevice) {
       // 10 cm Rust/Wasm crash displacement grid (1x1x1 dummy for intact draws; per-car grid when crumpled, #1147).
       { binding: 10, visibility: GPUShaderStage.VERTEX, texture: { sampleType: 'float', viewDimension: '3d' } },
       { binding: 11, visibility: GPUShaderStage.VERTEX, sampler: { type: 'filtering' } },
+      // GPU-driven culling visible car/material indirection (`vec2u(carIdx, matIdx)`) and storage material table (#1495).
+      { binding: 12, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: 'read-only-storage', hasDynamicOffset: true } },
+      { binding: 13, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'read-only-storage' } },
     ],
   })
   const worldLayout = device.createBindGroupLayout({
@@ -813,8 +817,8 @@ export function createHuskGpu(device: GPUDevice) {
   }
   const primitive: GPUPrimitiveState = { topology: 'triangle-list', frontFace: 'ccw', cullMode: 'none' }
   const pipelines = new Map<string, GPURenderPipeline>()
-  const pipelineFor = (kind: 'lit' | 'lit-solid' | 'glass' | 'glass-solid' | 'aux' | 'aux-carved', fmt: GPUTextureFormat, vel: boolean, role = false) => {
-    const key = `${kind}:${fmt}:${vel ? 1 : 0}:${role ? 1 : 0}`
+  const pipelineFor = (kind: 'lit' | 'lit-solid' | 'glass' | 'glass-solid' | 'aux' | 'aux-carved', fmt: GPUTextureFormat, vel: boolean, role = false, indirect = false) => {
+    const key = `${kind}:${fmt}:${vel ? 1 : 0}:${role ? 1 : 0}:${indirect ? 1 : 0}`
     let p = pipelines.get(key)
     if (p) return p
     const blend: GPUBlendState = { color: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' }, alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' } }
@@ -830,14 +834,25 @@ export function createHuskGpu(device: GPUDevice) {
           : kind === 'glass' ? 'fs_glass'
             : kind === 'lit-solid' ? (vel ? 'fs_lit_vel_solid' : 'fs_lit_solid')
               : (vel ? 'fs_lit_vel' : 'fs_lit')
+    const fragConstants: Record<string, number> = {}
+    if ((isLit || isGlass) && role) fragConstants.ROLE_DEBUG = 1
+    if (indirect) fragConstants.USE_INDIRECT_IDS = 1
+    const hasFragConstants = Object.keys(fragConstants).length > 0
     p = device.createRenderPipeline({
-      label: `husk-${key}`, layout, vertex, primitive,
-      fragment: { module, entryPoint, targets, ...((isLit || isGlass) && role ? { constants: { ROLE_DEBUG: 1 } } : {}) },
+      label: `husk-${key}`, layout,
+      vertex: indirect ? { ...vertex, constants: { USE_INDIRECT_IDS: 1 } } : vertex,
+      primitive,
+      fragment: { module, entryPoint, targets, ...(hasFragConstants ? { constants: fragConstants } : {}) },
       depthStencil: { format: DEPTH, depthWriteEnabled: isLit, depthCompare: isAux ? 'greater-equal' : 'greater' },
     })
     pipelines.set(key, p)
     return p
   }
+
+  const dummyVisibleIds = device.createBuffer({ label: 'husk-dummy-vis-ids', size: 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
+  device.queue.writeBuffer(dummyVisibleIds, 0, new Uint32Array(4))
+  const dummyMaterials = device.createBuffer({ label: 'husk-dummy-materials', size: 32, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
+  device.queue.writeBuffer(dummyMaterials, 0, new Float32Array([0, 0, 0, 0, 1, 1, 1, 0]))
 
   const dummyOcc = device.createTexture({ label: 'husk-dummy-occ', size: [1, 1, 1], dimension: '3d', format: 'r8uint', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST })
   device.queue.writeTexture({ texture: dummyOcc }, new Uint8Array([1]), { bytesPerRow: 1, rowsPerImage: 1 }, [1, 1, 1])
@@ -987,7 +1002,8 @@ export function createHuskGpu(device: GPUDevice) {
     const plans = levelNos.map((n) => huskDrawPlan(header, n))
     const totalVertices = plans.reduce((a, pl) => a + pl.vertices, 0), totalIndices = plans.reduce((a, pl) => a + pl.indices, 0)
     device.pushErrorScope('validation')
-    const make = (label: string, size: number, usage: number) => device.createBuffer({ label, size: Math.max(16, size), usage: usage | GPUBufferUsage.COPY_DST })
+    const copySrc = GPUBufferUsage.COPY_SRC ?? 0
+    const make = (label: string, size: number, usage: number) => device.createBuffer({ label, size: Math.max(16, size), usage: usage | GPUBufferUsage.COPY_DST | copySrc })
     const vertex = make('husk-vertex', totalVertices * VERTEX_FLOATS * 4, GPUBufferUsage.VERTEX)
     const frame = make('husk-frame', totalVertices * 36, GPUBufferUsage.VERTEX)
     const index = make('husk-index', totalIndices * 4, GPUBufferUsage.INDEX)
@@ -1016,6 +1032,7 @@ export function createHuskGpu(device: GPUDevice) {
     }
     const uploads: LevelUpload[] = []
     const levels: HuskLevelGpu[] = []
+    const levelRanges: HuskLevelRange[] = []
     let vBase = 0, iBase = 0
     for (const plan of plans) {
       const draws: HuskDraw[] = [], lvJobs: TexJob[] = []
@@ -1034,9 +1051,10 @@ export function createHuskGpu(device: GPUDevice) {
         for (const j of jobs.values()) if (j.sets.has(set) && !lvJobs.includes(j)) lvJobs.push(j)
         const drawRanges = d.ranges.map((rng) => ({ ...rng, firstIndex: iBase + rng.firstIndex }))
         const hasDoorFL = drawRanges.some((rng) => rng.anim === HUSK_ANIM_DOOR_FL)
-        draws.push({ glass: d.glass, firstIndex: iBase + d.firstIndex, indexCount: d.indexCount, set, ranges: drawRanges, hasDoorFL, groups: [null, null], groupVersion: [-1, -1] })
+        draws.push({ glass: d.glass, firstIndex: iBase + d.firstIndex, indexCount: d.indexCount, set, tint: d.tint ?? null, ranges: drawRanges, hasDoorFL, groups: [null, null], groupVersion: [-1, -1] })
       }
       levels.push({ level: plan.level, triangles: plan.indices / 3, draws, hasDoorFL: draws.some((d) => d.hasDoorFL) })
+      levelRanges.push({ level: plan.level, baseVertex: vBase, vertexCount: plan.vertices, firstIndex: iBase, indexCount: plan.indices })
       uploads.push({ level: plan.level, v: vBase, i: iBase, plan, chunks: [], assembled: false, geometryDone: false, jobs: lvJobs, lowOnly: plan.level >= HUSK_FLAT_FROM, done: false, bytes: 0 })
       vBase += plan.vertices; iBase += plan.indices
     }
@@ -1106,7 +1124,7 @@ export function createHuskGpu(device: GPUDevice) {
       }
     }
     const loaded: HuskLoaded = {
-      vertex, frame, index, textures, draws: (levels.find((l) => l.level === 0) ?? levels[0]).draws, levels, header, paintRefLum: HUSK_DEFAULT_REF_LUM,
+      vertex, frame, index, textures, draws: (levels.find((l) => l.level === 0) ?? levels[0]).draws, levels, levelRanges, header, paintRefLum: HUSK_DEFAULT_REF_LUM,
       cancel: () => {
         if (cancelled) return
         cancelled = true
@@ -1293,6 +1311,8 @@ export function createHuskGpu(device: GPUDevice) {
       shadowGpu = null
     }
     shadowCascadeCache = null
+    dummyVisibleIds.destroy()
+    dummyMaterials.destroy()
   }
 
   const destroy = (l: HuskLoaded) => {
@@ -1309,7 +1329,8 @@ export function createHuskGpu(device: GPUDevice) {
     sampler, bindLayout, worldGroup, pipelineFor, pipelines, load, loadSliced, destroy,
     /** Textures decoded in the worker, on this thread, and handed back to this thread when the worker failed. */
     decodeStats: () => ({ ...decodes }),
-    defaultMatView: matDefaults.defaultMatView, dummyOccView, dummyCrashView, crashSampler,
+    defaultMatView: matDefaults.defaultMatView, flatView, noMaskView, dummyOccView, dummyCrashView, crashSampler,
+    dummyVisibleIds, dummyMaterials,
     shadowPipelineFor, shadowCascadeGroups, writeShadowCascadeSel, shadowModelGroup, destroyShadow,
   }
 }
@@ -1330,6 +1351,7 @@ export function createHuskView(device: GPUDevice, world: () => HuskWorld, tubeLi
   const slots = [0, 1].map((i) => ({ uniform: device.createBuffer({ label: `husk-u-${i}`, size: LIT_WORDS * 4, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST }), car: device.createBuffer({ label: `husk-car-${i}`, size: CAR_REC_WORDS * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST }), tube: null as GPUBuffer | null, knobs: null as GPUBuffer | null }))
   const words = new Float32Array(LIT_WORDS), rec = new Float32Array(CAR_REC_WORDS)
   const vp = new Float32Array(16), prevVp = new Float32Array(16), model = new Float32Array(16)
+  const ZERO_DYN_OFFSET: readonly [number] = [0]
   const eye: [number, number, number] = [0, 0, 0], prevEye: [number, number, number] = [0, 0, 0]
   let active: { slot: number; lit: GPURenderPipeline; glass: GPURenderPipeline; wheels: boolean } | null = null
   const hubs: { x: number; y: number; z: number; r: number }[] = []
@@ -1373,6 +1395,7 @@ export function createHuskView(device: GPUDevice, world: () => HuskWorld, tubeLi
         { binding: 3, resource: { buffer: input.tubeLights } }, { binding: 4, resource: { buffer: input.knobs } }, { binding: 5, resource: d.set.normal },
         { binding: 6, resource: d.set.mask }, { binding: 7, resource: { buffer: slot.car } }, { binding: 8, resource: d.set.material },
         { binding: 9, resource: gpu.dummyOccView }, { binding: 10, resource: gpu.dummyCrashView }, { binding: 11, resource: gpu.crashSampler },
+        { binding: 12, resource: { buffer: gpu.dummyVisibleIds } }, { binding: 13, resource: { buffer: gpu.dummyMaterials } },
       ] })
     }
     const v = input.view
@@ -1442,7 +1465,7 @@ export function createHuskView(device: GPUDevice, world: () => HuskWorld, tubeLi
     pass.setIndexBuffer(loaded.index, 'uint32')
     for (const d of loaded.draws) {
       if (d.glass !== glass || !d.groups[slot]) continue
-      pass.setBindGroup(0, d.groups[slot]!)
+      pass.setBindGroup(0, d.groups[slot]!, ZERO_DYN_OFFSET)
       pass.drawIndexed(d.indexCount, 1, d.firstIndex)
     }
   }

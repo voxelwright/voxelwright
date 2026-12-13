@@ -17,6 +17,7 @@ import type { Piece } from './pieces.ts'
 import type { VehicleLampAt } from './lights.ts'
 import type { HuskPaintOverride } from './husk-materials.ts'
 import type { DynamicShadows } from './dynamic-shadows.ts'
+import type { HiZSnapshot } from './hiz-cull.ts'
 import { HERO_PART_ID } from './hero-limits.mjs'
 
 type V3 = readonly [number, number, number]
@@ -408,6 +409,18 @@ export interface HuskStreetStats {
   draws: number
   solidDraws: number
   carvedDraws: number
+  /** GPU-driven `drawIndexedIndirect` calls issued this frame (#1495). */
+  indirectDraws?: number
+  /** Legacy/special direct `drawIndexed` calls issued this frame (#1495). */
+  directDraws?: number
+  /** Total bytes resident in consolidated HSK1 mega vertex/frame/index slabs (#1495). */
+  megaSlabBytes?: number
+  /** True when Reversed-Z Hi-Z occlusion culling ran on GPU for HSK1 street cars (#1495). */
+  hizActive?: boolean
+  /** True when GPU compute culler pipelines (`cs_cull_husk`, `cs_finalize_husk_indirect`) compiled cleanly (#1495). */
+  cullReady?: boolean
+  /** Non-null if GPU compute culler pipeline creation failed (#1495). */
+  cullError?: string | null
   shadowCasters?: number
   shadowDraws?: number
   pipelines: number
@@ -452,6 +465,10 @@ export interface HuskStreetPass {
   driverDoorFor?(name: string, size: V3): import('./car-entry.ts').DriverDoor | undefined
   /** Reusable wheel asset ID recorded in a loaded HSK1 pack's header, if any (#1094). */
   wheelIdOf?(name: string): string | undefined
+  /** Dispatches GPU frustum + Reversed-Z Hi-Z culling and mega-slab sync before `record` (#1495). */
+  dispatchCull?(encoder: GPUCommandEncoder, hiz?: HiZSnapshot | null): boolean
+  /** Enables or disables GPU-driven culling + `drawIndexedIndirect` (default true when supported; false forces legacy direct path for A/B benchmarks). */
+  gpuIndirectEnabled?: boolean
   /** Releases GPU resources for all loaded models (#1495). */
   unload?(): void
 }
