@@ -2263,7 +2263,7 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
     } else if (!activeClk.paused) {
       playMs += stepDt * activeClk.rate * 1000
     }
-    const simDt = Math.max(0, (playMs - lastFramePlayMs) / 1000)
+    const simDt = Math.max(0, Math.min(0.1, (playMs - lastFramePlayMs) / 1000))
     lastFramePlayMs = playMs
     const now = playMs
     const p = opts.player()

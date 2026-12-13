@@ -582,10 +582,7 @@ export function createAppHsm(options: AppHsmOptions = {}): AppHsm {
         if (m.onKeyDown) {
           const handled = m.onKeyDown(e)
           if (handled === true || e.cancelBubble) {
-            if (handled === true) {
-              e.preventDefault()
-              e.stopImmediatePropagation()
-            }
+            if (handled === true) e.stopImmediatePropagation()
             if (esc) markEscapeHandledOnKeyDown()
             lastCaptureConsumed = true
             return
