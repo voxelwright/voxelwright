@@ -1,3 +1,4 @@
+import { createRenderPipelineAsync } from './pipeline-registry.ts'
 // A car's tangent-space normal map as octahedral two-channel values (#976): the one owner of the convention, shared by
 // the pack (engine/sf/husk-pack.mjs writes it) and the page (husk-view.ts and oracle-glb.ts upload it, LIT_WGSL decodes it).
 //
@@ -283,12 +284,12 @@ export function createNormalOctGpu(device: GPUDevice) {
   let compiling: Promise<void> | null = null
   const ready = () => compiling ??= (async () => {
     const module = device.createShaderModule({ label: 'normal-oct-build', code: NORMAL_OCT_BUILD_WGSL })
-    const make = (entryPoint: string) => device.createRenderPipelineAsync({
+    const make = (entryPoint: string) => createRenderPipelineAsync(device, {
       label: `normal-oct-${entryPoint}`, layout: 'auto',
       vertex: { module, entryPoint: 'vs' },
       fragment: { module, entryPoint, targets: [{ format: NORMAL_OCT_FORMAT }] },
       primitive: { topology: 'triangle-list' },
-    })
+    }, { warmPhase: 'lazy' })
     const [oct, rgb, mip] = await Promise.all([make('fs_oct'), make('fs_rgb'), make('fs_mip')])
     pipes = { oct, rgb, mip }
   })()

@@ -7,6 +7,7 @@ import { NEAR, shader } from '../probe/gpu.ts'
 import type { View } from './march.ts'
 import type { VoxelCollisionWorld } from './gpu-particles.ts'
 import { REACTIVE_FORMAT } from './taa.ts'
+import { createComputePipelineAsync, createRenderPipelineAsync } from './pipeline-registry.ts'
 
 /** Cells along each axis of the local smoke volume. */
 export const SMOKE_GRID_SIZE = 32
@@ -2060,17 +2061,17 @@ export async function createGpuSmokeGrid(
   const maxBlend: GPUBlendComponent = { srcFactor: 'one', dstFactor: 'one', operation: 'max' }
 
   const [solidsPipe, stepPipe, divPressPipe, rendPipe, rendReactPipe] = await Promise.all([
-    device.createComputePipelineAsync({ label: 'gpu-smoke-solids', layout: solidsLayout, compute: { module: compMod, entryPoint: 'cs_smoke_solids' } }),
-    device.createComputePipelineAsync({ label: 'gpu-smoke-step-advect-forces', layout: simLayout, compute: { module: compMod, entryPoint: 'cs_smoke_step_advect_forces' } }),
-    device.createComputePipelineAsync({ label: 'gpu-smoke-div-press', layout: simLayout, compute: { module: compMod, entryPoint: 'cs_smoke_div_press' } }),
-    device.createRenderPipelineAsync({
+    createComputePipelineAsync(device, { label: 'gpu-smoke-solids', layout: solidsLayout, compute: { module: compMod, entryPoint: 'cs_smoke_solids' } }, { warmPhase: 'first5m', minTier: 'med' }),
+    createComputePipelineAsync(device, { label: 'gpu-smoke-step-advect-forces', layout: simLayout, compute: { module: compMod, entryPoint: 'cs_smoke_step_advect_forces' } }, { warmPhase: 'first5m', minTier: 'med' }),
+    createComputePipelineAsync(device, { label: 'gpu-smoke-div-press', layout: simLayout, compute: { module: compMod, entryPoint: 'cs_smoke_div_press' } }, { warmPhase: 'first5m', minTier: 'med' }),
+    createRenderPipelineAsync(device, {
       label: 'gpu-smoke-render',
       layout: rendLayout,
       vertex: { module: rendMod, entryPoint: 'vs' },
       fragment: { module: rendMod, entryPoint: 'fs', targets: [{ format: options.colorFormat, blend: premulBlend }] },
       primitive: { topology: 'triangle-list' },
-    }),
-    device.createRenderPipelineAsync({
+    }, { warmPhase: 'first5m', minTier: 'med' }),
+    createRenderPipelineAsync(device, {
       label: 'gpu-smoke-render-react',
       layout: rendLayout,
       vertex: { module: rendMod, entryPoint: 'vs' },
@@ -2083,7 +2084,7 @@ export async function createGpuSmokeGrid(
         ],
       },
       primitive: { topology: 'triangle-list' },
-    }),
+    }, { warmPhase: 'first5m', minTier: 'med' }),
   ])
 
   const pressBytes = TOTAL * 4

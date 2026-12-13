@@ -14,6 +14,7 @@ import { FAR, NEAR, shader, type Target } from '../../probe/gpu.ts'
 import type { View } from '../march.ts'
 import { REACTIVE_FORMAT } from '../taa.ts'
 import type { GroundAt } from './checkpoints.ts'
+import { createRenderPipelineAsync } from '../pipeline-registry.ts'
 
 const CELLS_PER_M = 10
 /** Maximum number of road-hugging segments projected ahead of the car per frame. */
@@ -360,7 +361,7 @@ export async function createRacingRibbon(device: GPUDevice, colorFormat: GPUText
   const maxBlend: GPUBlendComponent = { srcFactor: 'one', dstFactor: 'one', operation: 'max' }
 
   const [pipe, pipeReactive] = await Promise.all([
-    device.createRenderPipelineAsync({
+    createRenderPipelineAsync(device, {
       label: 'racing-ribbon-pipe',
       layout,
       vertex: { module: mod, entryPoint: 'vs', buffers: [vertexBufferLayout] },
@@ -371,8 +372,8 @@ export async function createRacingRibbon(device: GPUDevice, colorFormat: GPUText
       },
       // Backface culling on the decal volume box ensures each screen pixel is shaded at most ONCE per segment!
       primitive: { topology: 'triangle-list', cullMode: 'front' },
-    }),
-    device.createRenderPipelineAsync({
+    }, { warmPhase: 'lazy' }),
+    createRenderPipelineAsync(device, {
       label: 'racing-ribbon-pipe-reactive',
       layout,
       vertex: { module: mod, entryPoint: 'vs', buffers: [vertexBufferLayout] },
@@ -385,7 +386,7 @@ export async function createRacingRibbon(device: GPUDevice, colorFormat: GPUText
         ],
       },
       primitive: { topology: 'triangle-list', cullMode: 'front' },
-    }),
+    }, { warmPhase: 'lazy' }),
   ])
 
   const ubo = device.createBuffer({

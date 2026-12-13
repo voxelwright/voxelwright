@@ -19,6 +19,7 @@
     "player": "npm run -s core && node player/build.mjs",
     "landing": "npm run -s player && node player/serve.mjs --port 5950",
     "check": "node test/all.mjs",
+    "pre-push:shaders": "node test/pre-push-shader-gate.mjs",
     "typecheck": "tsc --noEmit",
     "sf": "node test/sf-suite.mjs",
     "lobby": "node test/lobby-suite.mjs"

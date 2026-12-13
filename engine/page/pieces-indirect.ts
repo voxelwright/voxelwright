@@ -12,6 +12,7 @@
 //     render ALL standard/debris/shared mega-slab pieces in ONE `pass.drawIndirect()` call per pass.
 
 import { HIZ_OCCLUSION_WGSL, type HiZSnapshot } from './hiz-cull.ts'
+import { createComputePipeline, createComputePipelineAsync } from './pipeline-registry.ts'
 
 /** Float32 words in `PieceFrameU` (336 bytes, 16-byte aligned). */
 export const PIECE_FRAME_WORDS = 84
@@ -282,10 +283,10 @@ export function createPieceIndirectCuller(device: GPUDevice): PieceIndirectCulle
   const warm = (): Promise<void> => {
     if (cullPipe && expandPipe) return Promise.resolve()
     if (warmPromise) return warmPromise
-    const mk = device.createComputePipelineAsync
-      ? (d: GPUComputePipelineDescriptor) => device.createComputePipelineAsync(d)
-      : device.createComputePipeline
-        ? (d: GPUComputePipelineDescriptor) => Promise.resolve(device.createComputePipeline(d))
+    const mk = typeof device.createComputePipelineAsync === 'function'
+      ? (d: GPUComputePipelineDescriptor) => createComputePipelineAsync(device, d, { warmPhase: 'first5m' })
+      : typeof device.createComputePipeline === 'function'
+        ? (d: GPUComputePipelineDescriptor) => Promise.resolve(createComputePipeline(device, d, { warmPhase: 'first5m', allowSync: true }))
         : null
     if (!mk) return Promise.resolve()
     let warmError: string | null = null

@@ -164,6 +164,7 @@ export interface DynamicShadows {
  *   - `@binding(start + 2)` `dynShadowCmp`: `sampler_comparison`
  */
 import { DYN_SHADOW_STRUCTS_WGSL } from './march-shade-wgsl.ts'
+import { createRenderPipelineAsync } from './pipeline-registry.ts'
 export { DYNAMIC_SHADOW_WGSL, dynamicShadowBindings } from './march-shade-wgsl.ts'
 
 const CASTER_WGSL = /* wgsl */ `
@@ -436,7 +437,7 @@ export async function createDynamicShadows(
   }
 
   const [boxPipeline, meshPipeline, piecePipeline] = await Promise.all([
-    device.createRenderPipelineAsync({
+    createRenderPipelineAsync(device, {
       label: 'dynamic-shadows-box-pipeline',
       layout: boxPipelineLayout,
       vertex: {
@@ -450,8 +451,8 @@ export async function createDynamicShadows(
       },
       primitive: { topology: 'triangle-list', cullMode: 'back' },
       depthStencil,
-    }),
-    device.createRenderPipelineAsync({
+    }, { warmPhase: 'first5m', minTier: 'med' }),
+    createRenderPipelineAsync(device, {
       label: 'dynamic-shadows-mesh-pipeline',
       layout: meshPipelineLayout,
       vertex: {
@@ -465,8 +466,8 @@ export async function createDynamicShadows(
       },
       primitive: { topology: 'triangle-list', cullMode: 'none' },
       depthStencil,
-    }),
-    device.createRenderPipelineAsync({
+    }, { warmPhase: 'first5m', minTier: 'med' }),
+    createRenderPipelineAsync(device, {
       label: 'dynamic-shadows-piece-pipeline',
       layout: meshPipelineLayout,
       vertex: {
@@ -483,7 +484,7 @@ export async function createDynamicShadows(
       },
       primitive: { topology: 'triangle-strip', cullMode: 'none' },
       depthStencil,
-    }),
+    }, { warmPhase: 'first5m', minTier: 'med' }),
   ])
 
   const cascadeSharedBindGroups: readonly [GPUBindGroup, GPUBindGroup] = [

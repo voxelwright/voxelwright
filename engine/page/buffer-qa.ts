@@ -1,3 +1,4 @@
+import { createComputePipeline } from './pipeline-registry.ts'
 // On-demand QA for the active render rectangle, in linear scene color before tone mapping.
 type VisibilityKind = 'visSurfTag' | 'packed'
 type FloatSamples = Float32Array | readonly number[]
@@ -105,7 +106,7 @@ export async function captureBufferFrame(device: GPUDevice, input: BufferViews):
           ${vis0?.kind === 'packed' ? 'words[i + 10u] = hit.y; words[i + 11u] = hit.z; words[i + 12u] = hit.w;' : ''}
         }
       ` })
-      const pipeline = device.createComputePipeline({ label: 'buffer-qa-pack', layout: 'auto', compute: { module } })
+      const pipeline = createComputePipeline(device, { label: 'buffer-qa-pack', layout: 'auto', compute: { module } }, { warmPhase: 'studio', allowSync: true })
       storage = device.createBuffer({ label: 'buffer-qa-packed', size: bytes, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC })
       readback = device.createBuffer({ label: 'buffer-qa-readback', size: bytes, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ })
       const entries: GPUBindGroupEntry[] = [

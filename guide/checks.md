@@ -48,6 +48,7 @@ Use a name with `npm run check -- --only NAME`. The default CI run excludes loca
 | `physics-game` | local |  |
 | `physics-touch` | local |  |
 | `physics-toys` | local |  |
+| `pipeline-registry-lint` | ci |  |
 | `place` | local |  |
 | `plan-history` | ci |  |
 | `prop-sandbox` | local |  |

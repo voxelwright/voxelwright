@@ -9,6 +9,7 @@
 import { DEPTH, FAR, NEAR, shader, viewProjection, type Target } from '../probe/gpu.ts'
 import { VELOCITY_FORMAT, type OverlayTemporal, type View } from './march.ts'
 import type { Furniture } from './street-furniture.ts'
+import { createRenderPipelineAsync } from './pipeline-registry.ts'
 
 /** Pops drawn at once, and the most sparks one throws. */
 const POPS = 48, MOST = 160
@@ -238,7 +239,7 @@ export async function createSparksView(device: GPUDevice, format: GPUTextureForm
   const own = device.createBindGroupLayout({ label: 'street-sparks', entries: [{ binding: 0, visibility: GPUShaderStage.VERTEX, buffer: {} }] })
   const layout = device.createPipelineLayout({ label: 'street-sparks', bindGroupLayouts: [own] })
   const added: GPUBlendState = { color: { srcFactor: 'one', dstFactor: 'one' }, alpha: { srcFactor: 'zero', dstFactor: 'one' } }
-  const pipelineOf = (what: 'spark' | 'bolt' | 'halo', moving: boolean) => device.createRenderPipelineAsync({
+  const pipelineOf = (what: 'spark' | 'bolt' | 'halo', moving: boolean) => createRenderPipelineAsync(device, {
     label: `street-${what}${moving ? '-vel' : ''}`, layout, vertex: { module, entryPoint: `vs_${what}` },
     fragment: {
       module, entryPoint: what === 'halo' ? 'fs_halo' : moving ? 'fs_vel' : 'fs',
@@ -247,7 +248,7 @@ export async function createSparksView(device: GPUDevice, format: GPUTextureForm
     },
     primitive: { topology: 'triangle-list' },
     depthStencil: { format: DEPTH, depthWriteEnabled: false, depthCompare: 'greater' },
-  })
+  }, { warmPhase: 'first5m' })
   const kinds = ['halo', 'bolt', 'spark'] as const
   const [still, moving] = await Promise.all([Promise.all(kinds.map((k) => pipelineOf(k, false))), Promise.all(kinds.map((k) => pipelineOf(k, true)))])
   const uniform = device.createBuffer({ label: 'street-sparks-u', size: FLOATS * 4, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })

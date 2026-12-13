@@ -16,6 +16,7 @@ import { baseOf, type Pose, type Realms } from './realms.ts'
 import { SUN_SIDE } from './sun.ts'
 import { read } from './told.ts'
 import type { World } from './world.ts'
+import { createRenderPipelineAsync } from './pipeline-registry.ts'
 
 /** A window: where its middle stands in this world and which way it faces (cells, radians from north towards east), how wide and high it is, and the place of the other world that its middle is. */
 export interface Gate { at: [number, number, number]; yaw: number; size: [number, number]; to: [number, number, number] }
@@ -278,20 +279,20 @@ export async function portal(o: {
   })
   const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [groupLayout] })
   const [pipeline, pipelineVel] = await Promise.all([
-    device.createRenderPipelineAsync({
+    createRenderPipelineAsync(device, {
       label: 'portal',
       layout: pipelineLayout,
       vertex: { module, entryPoint: 'vs' },
       fragment: { module, entryPoint: 'fs', targets: [{ format: o.gpu.sceneFormat }] },
       depthStencil: { format: DEPTH, depthWriteEnabled: true, depthCompare: 'greater' },
-    }),
-    device.createRenderPipelineAsync({
+    }, { warmPhase: 'lazy' }),
+    createRenderPipelineAsync(device, {
       label: 'portal-vel',
       layout: pipelineLayout,
       vertex: { module, entryPoint: 'vs' },
       fragment: { module, entryPoint: 'fsVel', targets: [{ format: o.gpu.sceneFormat }, { format: 'rg16float' }] },
       depthStencil: { format: DEPTH, depthWriteEnabled: true, depthCompare: 'greater' },
-    }),
+    }, { warmPhase: 'lazy' }),
   ])
   const uniforms = device.createBuffer({ size: 112, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
   const sampler = device.createSampler({ magFilter: 'linear', minFilter: 'linear' })

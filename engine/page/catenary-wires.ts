@@ -27,6 +27,7 @@ const WIRE_SIM_UNIFORM_BYTES = 64 // 4 x vec4f
 const WIRE_SIM_MAX_VEL = 240.0 // cells/s (24 m/s hard stability cap)
 const WIRE_SIM_MAX_DISP_CAP = 22.0 // cells (2.2 m hard displacement cap)
 import { WIRE_SHADOW_STRUCTS_WGSL, WIRE_SHADOW_UNIFORM_BYTES } from './march-shade-wgsl.ts'
+import { createComputePipelineAsync, createRenderPipelineAsync } from './pipeline-registry.ts'
 export { WIRE_SHADOW_UNIFORM_BYTES, WIRE_SHADOW_WGSL, wireShadowBindings } from './march-shade-wgsl.ts'
 
 /** Default visual tuning constants (pixels / cells) exposed for tests and calibration. */
@@ -754,35 +755,35 @@ export async function createCatenaryWires(
   }
 
   const [pipeline, pipelineVel, shadowPipeline, simPipeline] = await Promise.all([
-    device.createRenderPipelineAsync({
+    createRenderPipelineAsync(device, {
       label: 'catenary-wires',
       layout: pipelineLayout,
       vertex: vertexState,
       fragment: { module, entryPoint: 'fs', targets: [colorTarget] },
       primitive: { topology: 'triangle-strip', cullMode: 'none' },
       depthStencil,
-    }),
-    device.createRenderPipelineAsync({
+    }, { warmPhase: 'first5m' }),
+    createRenderPipelineAsync(device, {
       label: 'catenary-wires-vel',
       layout: pipelineLayout,
       vertex: vertexState,
       fragment: { module, entryPoint: 'fs_vel', targets: [colorTarget, { format: VELOCITY_FORMAT }] },
       primitive: { topology: 'triangle-strip', cullMode: 'none' },
       depthStencil,
-    }),
-    device.createRenderPipelineAsync({
+    }, { warmPhase: 'first5m' }),
+    createRenderPipelineAsync(device, {
       label: 'catenary-wire-shadows',
       layout: shadowPipelineLayout,
       vertex: { module: shadowModule, entryPoint: 'vs_shadow', buffers: [instanceBufferLayout] },
       fragment: { module: shadowModule, entryPoint: 'fs_shadow', targets: [shadowColorTarget] },
       primitive: { topology: 'triangle-strip', cullMode: 'none' },
-    }),
+    }, { warmPhase: 'first5m' }),
     simModule && simPipelineLayout
-      ? device.createComputePipelineAsync({
+      ? createComputePipelineAsync(device, {
           label: 'catenary-wire-sim',
           layout: simPipelineLayout,
           compute: { module: simModule, entryPoint: 'cs_wire_step' },
-        })
+        }, { warmPhase: 'first5m' })
       : Promise.resolve(null),
   ])
 

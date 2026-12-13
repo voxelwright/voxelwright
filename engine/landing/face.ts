@@ -7,6 +7,7 @@
 // face, drawn over the head in place of the checks (clear where the picture is clear).
 import { DEPTH, shader, type Target } from '../probe/gpu.ts'
 import { GLOBALS, LIGHT, SUNLIT, type Marcher, type View } from '../page/march.ts'
+import { createRenderPipelineAsync } from '../page/pipeline-registry.ts'
 
 type V3 = readonly [number, number, number]
 
@@ -119,13 +120,13 @@ export interface Face {
  */
 export async function face(device: GPUDevice, format: GPUTextureFormat, march: Marcher, where: { at: V3; wide: number; tall: number; normal: V3 }, blue: V3, yellow: V3, photo?: ImageBitmap): Promise<Face> {
   const module = await shader(device, 'face', CODE)
-  const pipeline = await device.createRenderPipelineAsync({
+  const pipeline = await createRenderPipelineAsync(device, {
     label: 'face', layout: 'auto',
     vertex: { module, entryPoint: 'vs', buffers: [{ arrayStride: 36, attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x3' }, { shaderLocation: 1, offset: 12, format: 'float32x3' }, { shaderLocation: 2, offset: 24, format: 'float32x2' }, { shaderLocation: 3, offset: 32, format: 'float32' }] }] },
     fragment: { module, entryPoint: 'fs', targets: [{ format }] },
     primitive: { topology: 'triangle-list', cullMode: 'none' },
     depthStencil: { format: DEPTH, depthWriteEnabled: true, depthCompare: 'greater' },
-  })
+  }, { warmPhase: 'boot' })
   const picture = device.createTexture({ size: photo ? [photo.width, photo.height] : [1, 1], format: 'rgba8unorm', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT })
   if (photo) device.queue.copyExternalImageToTexture({ source: photo }, { texture: picture }, [photo.width, photo.height])
   const uniforms = device.createBuffer({ size: 128, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })

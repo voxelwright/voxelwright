@@ -25,6 +25,7 @@ import {
   type WeaponMesh,
   type WeaponMount,
 } from './weapon-mesh.ts'
+import { createRenderPipelineAsync } from './pipeline-registry.ts'
 
 /** One person, as whoever draws them is told. Lengths are the world's finest cells (10 cm). */
 /** How near the eye someone else may come and still be drawn, cells: a body's nearest part closer than this is not. */
@@ -1997,27 +1998,27 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
   const warm = (): Promise<void> => {
     if (bodies && bodiesVel && shadows && shadowsVel && signed && signedVel) return Promise.resolve()
     // Held weapons are the one part people can do without: a device that rejects their pipelines still draws everyone.
-    const weaponPipeline = (desc: GPURenderPipelineDescriptor) => device.createRenderPipelineAsync(desc).catch((e) => { console.error('weapon pipeline failed; people draw without held weapons', e); return null })
+    const weaponPipeline = (desc: GPURenderPipelineDescriptor) => createRenderPipelineAsync(device, desc, { warmPhase: 'first5m' }).catch((e) => { console.error('weapon pipeline failed; people draw without held weapons', e); return null })
     return (warming ??= Promise.all([
       shader(device, 'people', CODE).then((module) => {
         const bodyVertex: GPUVertexState = { module, entryPoint: 'vs', buffers: bodyBuffers }
         const weaponVertex: GPUVertexState = { module, entryPoint: 'weaponVs', buffers: weaponBuffers }
         const shadowVertex: GPUVertexState = { module, entryPoint: 'shadowVs', buffers: shadowBuffers }
         return Promise.all([
-          device.createRenderPipelineAsync({
+          createRenderPipelineAsync(device, {
             label: 'people', layout,
             vertex: bodyVertex,
             fragment: { module, entryPoint: 'fs', targets: [{ format }] },
             primitive: { topology: 'triangle-list', cullMode: 'back' },
             depthStencil: { format: DEPTH, depthWriteEnabled: true, depthCompare: 'greater' },
-          }),
-          device.createRenderPipelineAsync({
+          }, { warmPhase: 'first5m' }),
+          createRenderPipelineAsync(device, {
             label: 'people-vel', layout,
             vertex: bodyVertex,
             fragment: { module, entryPoint: 'fs_vel', targets: [{ format }, { format: VELOCITY_FORMAT }] },
             primitive: { topology: 'triangle-list', cullMode: 'back' },
             depthStencil: { format: DEPTH, depthWriteEnabled: true, depthCompare: 'greater' },
-          }),
+          }, { warmPhase: 'first5m' }),
           weaponPipeline({
             label: 'held weapon meshes', layout,
             vertex: weaponVertex,
@@ -2032,39 +2033,39 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
             primitive: { topology: 'triangle-list', cullMode: 'back' },
             depthStencil: { format: DEPTH, depthWriteEnabled: true, depthCompare: 'greater' },
           }),
-          device.createRenderPipelineAsync({
+          createRenderPipelineAsync(device, {
             label: 'people shadows', layout,
             vertex: shadowVertex,
             fragment: { module, entryPoint: 'shadowFs', targets: [{ format, blend: shadowBlend }] },
             primitive: { topology: 'triangle-list', cullMode: 'none' },
             depthStencil: { format: DEPTH, depthWriteEnabled: false, depthCompare: 'greater' },
-          }),
-          device.createRenderPipelineAsync({
+          }, { warmPhase: 'first5m' }),
+          createRenderPipelineAsync(device, {
             label: 'people shadows-vel', layout,
             vertex: shadowVertex,
             fragment: { module, entryPoint: 'shadowFs_vel', targets: [{ format, blend: shadowBlend }, { format: VELOCITY_FORMAT, writeMask: 0 }] },
             primitive: { topology: 'triangle-list', cullMode: 'none' },
             depthStencil: { format: DEPTH, depthWriteEnabled: false, depthCompare: 'greater' },
-          }),
+          }, { warmPhase: 'first5m' }),
         ])
       }),
       shader(device, 'people signs', SIGN).then((signs) => {
         const signVertex: GPUVertexState = { module: signs, entryPoint: 'vs', buffers: signBuffers }
         return Promise.all([
-          device.createRenderPipelineAsync({
+          createRenderPipelineAsync(device, {
             label: 'people signs', layout: signLayout,
             vertex: signVertex,
             fragment: { module: signs, entryPoint: 'fs', targets: [{ format, blend: signBlend }] },
             primitive: { topology: 'triangle-list', cullMode: 'none' },
             depthStencil: { format: DEPTH, depthWriteEnabled: false, depthCompare: 'greater' },
-          }),
-          device.createRenderPipelineAsync({
+          }, { warmPhase: 'first5m' }),
+          createRenderPipelineAsync(device, {
             label: 'people signs-vel', layout: signLayout,
             vertex: signVertex,
             fragment: { module: signs, entryPoint: 'fs_vel', targets: [{ format, blend: signBlend }, { format: VELOCITY_FORMAT, writeMask: 0 }] },
             primitive: { topology: 'triangle-list', cullMode: 'none' },
             depthStencil: { format: DEPTH, depthWriteEnabled: false, depthCompare: 'greater' },
-          }),
+          }, { warmPhase: 'first5m' }),
         ])
       }),
       shader(device, 'held weapon glb', WEAPON_GLB_CODE).then((glbMod) => {

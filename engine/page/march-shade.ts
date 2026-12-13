@@ -201,6 +201,7 @@ ${FOLIAGE_SHADE_WGSL}
 ${canGroundTrails ? `${groundTrailBindings(3, 15, 16)}\n${GROUND_TRAIL_WGSL}` : ''}
 
 override MIRRORS: bool = true;
+override GLASS_THROUGH: f32 = 2.0;
 override SPLIT_REFL: bool = false;
 override FOGGY: bool = false;
 override NIGHT: bool = false;
@@ -2720,7 +2721,7 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
     let q1 = (p1 - lv1.boxMin) * lv1.scale;
     let side1 = min(q1, lv1.boxSize - q1);
     let edge1 = select(1e9, min(side1.x, min(side1.y, side1.z)), pane1Level == 1u);
-    let fade1 = smoothstep(${deps.THROUGH}, ${deps.THROUGH} * 1.5, across1) * smoothstep(0.0, 48.0, edge1) * smoothstep(0.33, 0.26, mir1);
+    let fade1 = smoothstep(GLASS_THROUGH, GLASS_THROUGH * 1.5, across1) * smoothstep(0.0, 48.0, edge1) * smoothstep(0.33, 0.26, mir1);
     ${STYLE_C && SHOP_WINDOWS ? `// The clear, unlit shop sash has no painted sky or room of its own.
     // Highlight exposed cut edges where the adjacent ray goes through a hole.
     if (displayPane(pane1Kind) && pane1Level == 0u) {

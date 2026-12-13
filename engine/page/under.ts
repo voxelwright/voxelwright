@@ -7,6 +7,7 @@
 import { DEPTH, shader, type Target } from '../probe/gpu.ts'
 import { VELOCITY_FORMAT, type OverlayTemporal, type View } from './march.ts'
 import { SHADER_PROBE_FIND_WGSL, SHADER_PROBE_STRUCTS_WGSL } from './shader-probe.ts'
+import { createRenderPipeline, createRenderPipelineAsync } from './pipeline-registry.ts'
 
 const CODE = /* wgsl */ `
 struct U { right: vec3f, tanHalf: f32, up: vec3f, aspect: f32, forward: vec3f, pad: f32, ndcJitter: vec2f, pad1: vec2f }
@@ -82,20 +83,20 @@ export async function under(device: GPUDevice, format: GPUTextureFormat, options
     return (warming ??= shader(device, 'under', CODE).then((module) => {
       const vertexState: GPUVertexState = { module, entryPoint: 'vs', buffers: vertexBuffers }
       return Promise.all([
-        device.createRenderPipelineAsync({
+        createRenderPipelineAsync(device, {
           label: 'under', layout: pipelineLayout,
           vertex: vertexState,
           fragment: { module, entryPoint: 'fs', targets: [colorTarget] },
           primitive: { topology: 'triangle-list' },
           depthStencil: { format: DEPTH, depthWriteEnabled: false, depthCompare: 'greater' },
-        }),
-        device.createRenderPipelineAsync({
+        }, { warmPhase: 'first5m' }),
+        createRenderPipelineAsync(device, {
           label: 'under-vel', layout: pipelineLayout,
           vertex: vertexState,
           fragment: { module, entryPoint: 'fs_vel', targets: [colorTarget, { format: VELOCITY_FORMAT, writeMask: 0 }] },
           primitive: { topology: 'triangle-list' },
           depthStencil: { format: DEPTH, depthWriteEnabled: false, depthCompare: 'greater' },
-        }),
+        }, { warmPhase: 'first5m' }),
       ])
     }).then(
       ([p, pv]) => { pipeline = p; pipelineVel = pv },
@@ -144,7 +145,7 @@ ${SHADER_PROBE_FIND_WGSL}
       ],
     })
     const probeLayout = device.createPipelineLayout({ bindGroupLayouts: [bgl, probeBgl1] })
-    probePipeColor = device.createRenderPipeline({
+    probePipeColor = createRenderPipeline(device, {
       label: 'under-probe',
       layout: probeLayout,
       vertex: { module: probeMod, entryPoint: 'vs', buffers: vertexBuffers },
@@ -154,7 +155,7 @@ ${SHADER_PROBE_FIND_WGSL}
         targets: [{ format, writeMask: 0 }],
       },
       primitive: { topology: 'triangle-list' },
-    })
+    }, { warmPhase: 'studio', allowSync: true })
   }
   const self: Under = {
     warm,

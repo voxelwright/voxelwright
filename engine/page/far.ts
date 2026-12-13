@@ -46,6 +46,7 @@ import { fetchStored } from './stored.ts'
 import { releaseBuffer } from './wasm.ts'
 import { STYLE_C } from './style.ts'
 import { palette } from './palette.ts'
+import { createRenderPipeline, createRenderPipelineAsync } from './pipeline-registry.ts'
 
 const query = new URLSearchParams(globalThis.location?.search ?? '')
 
@@ -1614,7 +1615,7 @@ export async function far(
     fragment: { module: mod, entryPoint: entry, targets: targets.map((format) => ({ format, writeMask: 0 })) },
     depthStencil: { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'always' },
   })
-  const horizonPipeline = (mod: GPUShaderModule, entryPoint: string, ...targets: GPUTextureFormat[]) => device.createRenderPipelineAsync({
+  const horizonPipeline = (mod: GPUShaderModule, entryPoint: string, ...targets: GPUTextureFormat[]) => createRenderPipelineAsync(device, {
     label: `far ${entryPoint}`,
     layout: seedLayout,
     vertex: { module: mod, entryPoint: 'vsHorizon', buffers: [{ arrayStride: 24, attributes: [
@@ -1622,7 +1623,7 @@ export async function far(
     ] }] },
     fragment: { module: mod, entryPoint, targets: targets.map((format) => ({ format })) },
     depthStencil: { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'greater' },
-  })
+  }, { warmPhase: 'boot' })
   // Compile critical Frame-1 far pipelines (no-discard 'equal' colour pass, depth-only boundary prepass, opaque fast path,
   // and depth seed — both plain and velocity MRT) in parallel; defer portal, neon, and diagnostic pipelines (#1181).
   const [{
@@ -1635,15 +1636,15 @@ export async function far(
         picture, pictureOpaque, boundaryDepth, seedPipe, horizonPipe,
         pictureVel, pictureOpaqueVel, boundaryDepthVel, seedVelPipe, horizonVelPipe,
       ] = await Promise.all([
-        device.createRenderPipelineAsync(equalPipelineDesc(mod, 'fs', format)),
-        device.createRenderPipelineAsync(pipelineDesc(mod, 'fsOpaque', format)),
-        device.createRenderPipelineAsync(boundaryDepthDesc(mod, 'fsBoundaryDepth', format)),
-        device.createRenderPipelineAsync(seedPipelineDesc(mod, 'fsSeed', format)),
+        createRenderPipelineAsync(device, equalPipelineDesc(mod, 'fs', format), { warmPhase: 'boot' }),
+        createRenderPipelineAsync(device, pipelineDesc(mod, 'fsOpaque', format), { warmPhase: 'boot' }),
+        createRenderPipelineAsync(device, boundaryDepthDesc(mod, 'fsBoundaryDepth', format), { warmPhase: 'boot' }),
+        createRenderPipelineAsync(device, seedPipelineDesc(mod, 'fsSeed', format), { warmPhase: 'boot' }),
         useBayHorizon ? horizonPipeline(mod, 'fsHorizon', format) : null,
-        device.createRenderPipelineAsync(equalPipelineDesc(mod, 'fsVel', format, VEL_FORMAT)),
-        device.createRenderPipelineAsync(pipelineDesc(mod, 'fsOpaqueVel', format, VEL_FORMAT)),
-        device.createRenderPipelineAsync(boundaryDepthDesc(mod, 'fsBoundaryDepthVel', format, VEL_FORMAT)),
-        device.createRenderPipelineAsync(seedPipelineDesc(mod, 'fsSeedVel', format, VEL_FORMAT)),
+        createRenderPipelineAsync(device, equalPipelineDesc(mod, 'fsVel', format, VEL_FORMAT), { warmPhase: 'boot' }),
+        createRenderPipelineAsync(device, pipelineDesc(mod, 'fsOpaqueVel', format, VEL_FORMAT), { warmPhase: 'boot' }),
+        createRenderPipelineAsync(device, boundaryDepthDesc(mod, 'fsBoundaryDepthVel', format, VEL_FORMAT), { warmPhase: 'boot' }),
+        createRenderPipelineAsync(device, seedPipelineDesc(mod, 'fsSeedVel', format, VEL_FORMAT), { warmPhase: 'boot' }),
         useBayHorizon ? horizonPipeline(mod, 'fsHorizonVel', format, VEL_FORMAT) : null,
       ])
       return {
@@ -1652,13 +1653,13 @@ export async function far(
         pictureVel, pictureOpaqueVel, boundaryDepthVel, seedVelPipe, horizonVelPipe,
       }
     }),
-    withShader(device, 'far depth', MERGE, (mergeModule) => device.createRenderPipelineAsync({
+    withShader(device, 'far depth', MERGE, (mergeModule) => createRenderPipelineAsync(device, {
       label: 'far depth', layout: 'auto', vertex: { module: mergeModule, entryPoint: 'vs' }, fragment: { module: mergeModule, entryPoint: 'fs', targets: [] },
       depthStencil: { format: DEPTH, depthWriteEnabled: true, depthCompare: 'greater' },
-    })),
+    }, { warmPhase: 'boot' })),
   ])
   const vertexNeon: GPUVertexState = { module, entryPoint: 'vsNeon', buffers: vertexBuffers }
-  const pipelineFor = (entry: string, ...targets: GPUTextureFormat[]) => device.createRenderPipelineAsync(pipelineDesc(module, entry, ...targets))
+  const pipelineFor = (entry: string, ...targets: GPUTextureFormat[]) => createRenderPipelineAsync(device, pipelineDesc(module, entry, ...targets), { warmPhase: 'boot' })
   let picturePortal: GPURenderPipeline | null = null, picturePortalOpaque: GPURenderPipeline | null = null, boundaryDepthPortal: GPURenderPipeline | null = null, seedPortalPipe: GPURenderPipeline | null = null
   let picturePortalVel: GPURenderPipeline | null = null, picturePortalOpaqueVel: GPURenderPipeline | null = null, boundaryDepthPortalVel: GPURenderPipeline | null = null, seedPortalVelPipe: GPURenderPipeline | null = null
   let horizonPortalPipe: GPURenderPipeline | null = null, horizonPortalVelPipe: GPURenderPipeline | null = null
@@ -1667,14 +1668,14 @@ export async function far(
     if (picturePortal || picturePortalMaking) return
     picturePortalMaking = true
     void Promise.all([
-      device.createRenderPipelineAsync(equalPipelineDesc(module, 'fsPortal', format, 'r8unorm')),
-      device.createRenderPipelineAsync(pipelineDesc(module, 'fsOpaquePortal', format, 'r8unorm')),
-      device.createRenderPipelineAsync(boundaryDepthDesc(module, 'fsBoundaryDepthPortal', format, 'r8unorm')),
-      device.createRenderPipelineAsync(seedPipelineDesc(module, 'fsSeedPortal', format, 'r8unorm')),
-      device.createRenderPipelineAsync(equalPipelineDesc(module, 'fsPortalVel', format, 'r8unorm', VEL_FORMAT)),
-      device.createRenderPipelineAsync(pipelineDesc(module, 'fsOpaquePortalVel', format, 'r8unorm', VEL_FORMAT)),
-      device.createRenderPipelineAsync(boundaryDepthDesc(module, 'fsBoundaryDepthPortalVel', format, 'r8unorm', VEL_FORMAT)),
-      device.createRenderPipelineAsync(seedPipelineDesc(module, 'fsSeedPortalVel', format, 'r8unorm', VEL_FORMAT)),
+      createRenderPipelineAsync(device, equalPipelineDesc(module, 'fsPortal', format, 'r8unorm'), { warmPhase: 'lazy' }),
+      createRenderPipelineAsync(device, pipelineDesc(module, 'fsOpaquePortal', format, 'r8unorm'), { warmPhase: 'lazy' }),
+      createRenderPipelineAsync(device, boundaryDepthDesc(module, 'fsBoundaryDepthPortal', format, 'r8unorm'), { warmPhase: 'lazy' }),
+      createRenderPipelineAsync(device, seedPipelineDesc(module, 'fsSeedPortal', format, 'r8unorm'), { warmPhase: 'lazy' }),
+      createRenderPipelineAsync(device, equalPipelineDesc(module, 'fsPortalVel', format, 'r8unorm', VEL_FORMAT), { warmPhase: 'lazy' }),
+      createRenderPipelineAsync(device, pipelineDesc(module, 'fsOpaquePortalVel', format, 'r8unorm', VEL_FORMAT), { warmPhase: 'lazy' }),
+      createRenderPipelineAsync(device, boundaryDepthDesc(module, 'fsBoundaryDepthPortalVel', format, 'r8unorm', VEL_FORMAT), { warmPhase: 'lazy' }),
+      createRenderPipelineAsync(device, seedPipelineDesc(module, 'fsSeedPortalVel', format, 'r8unorm', VEL_FORMAT), { warmPhase: 'lazy' }),
       useBayHorizon ? horizonPipeline(module, 'fsHorizonPortal', format, 'r8unorm') : null,
       useBayHorizon ? horizonPipeline(module, 'fsHorizonPortalVel', format, 'r8unorm', VEL_FORMAT) : null,
     ]).then(
@@ -1693,12 +1694,12 @@ export async function far(
     const targets: GPUColorTargetState[] = portal
       ? (hasVel ? [{ format, blend: neonBlend }, { format: 'r8unorm', writeMask: 0 }, { format: VEL_FORMAT, writeMask: 0 }] : [{ format, blend: neonBlend }, { format: 'r8unorm', writeMask: 0 }])
       : (hasVel ? [{ format, blend: neonBlend }, { format: VEL_FORMAT, writeMask: 0 }] : [{ format, blend: neonBlend }])
-    return device.createRenderPipelineAsync({
+    return createRenderPipelineAsync(device, {
       label: `far ${entryPoint}`, layout, vertex: vertexNeon,
       fragment: { module, entryPoint, targets },
       primitive: { topology: 'triangle-strip', cullMode: 'none' },
       depthStencil: { format: 'depth32float', depthWriteEnabled: false, depthCompare: 'equal' },
-    })
+    }, { warmPhase: 'boot' })
   }
   // Compile additive neon-wash pipelines lazily on the first night frame with an active neon blade sign so boot and daytime pay zero compile cost (#429).
   const neonPipes: (GPURenderPipeline | null)[] = [null, null, null, null]
@@ -2096,7 +2097,7 @@ export async function far(
     },
     drawIds(encoder, ids, depth, size, view) {
       // Diagnostic/tool readback outside `frame()`: compile `fsIds` lazily on first call.
-      numbers ??= device.createRenderPipeline(pipelineDesc(module, 'fsIds', 'rgba8unorm'))
+      numbers ??= createRenderPipeline(device, pipelineDesc(module, 'fsIds', 'rgba8unorm'), { warmPhase: 'studio', allowSync: true })
       pass(encoder, [ids], depth, size, size, view, numbers, true)
     },
     async drawKeys(encoder, keys, at, depth, size, view) { pass(encoder, [keys, at], depth, size, size, view, await (keyed ??= pipelineFor('fsKeys', 'rgba32uint', 'rgba32float')), true) },

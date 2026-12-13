@@ -14,6 +14,7 @@
 //
 // Zero GPU passes run when the camera stays within its current texel and no actors stamp.
 import { shader } from '../probe/gpu.ts'
+import { createRenderPipelineAsync } from './pipeline-registry.ts'
 
 /** World span covered by the rolling toroidal trail window in 10 cm cells (64 m x 64 m). */
 export const GROUND_TRAIL_SPAN_CELLS = 640
@@ -521,14 +522,14 @@ export async function createGroundTrails(device: GPUDevice, options?: GroundTrai
   }
 
   const [clearPipe, rebaseSubPipe, rebaseClampPipe, decayPipe, stampMaxPipe, stampBloodPipe] = await Promise.all([
-    device.createRenderPipelineAsync({
+    createRenderPipelineAsync(device, {
       label: 'ground-trails-clear-pipe',
       layout: clearPipeLayout,
       vertex: { module: clearMod, entryPoint: 'vs' },
       fragment: { module: clearMod, entryPoint: 'fs_clear', targets: [{ format: 'rgba16float' }] },
       primitive: { topology: 'triangle-list', cullMode: 'none' },
-    }),
-    device.createRenderPipelineAsync({
+    }, { warmPhase: 'idle', minTier: 'med' }),
+    createRenderPipelineAsync(device, {
       label: 'ground-trails-rebase-sub',
       layout: clearPipeLayout,
       vertex: { module: clearMod, entryPoint: 'vs' },
@@ -545,8 +546,8 @@ export async function createGroundTrails(device: GPUDevice, options?: GroundTrai
         }],
       },
       primitive: { topology: 'triangle-list', cullMode: 'none' },
-    }),
-    device.createRenderPipelineAsync({
+    }, { warmPhase: 'idle', minTier: 'med' }),
+    createRenderPipelineAsync(device, {
       label: 'ground-trails-rebase-clamp',
       layout: clearPipeLayout,
       vertex: { module: clearMod, entryPoint: 'vs' },
@@ -563,8 +564,8 @@ export async function createGroundTrails(device: GPUDevice, options?: GroundTrai
         }],
       },
       primitive: { topology: 'triangle-list', cullMode: 'none' },
-    }),
-    device.createRenderPipelineAsync({
+    }, { warmPhase: 'idle', minTier: 'med' }),
+    createRenderPipelineAsync(device, {
       label: 'ground-trails-decay-purge',
       layout: decayPipeLayout,
       vertex: { module: decayMod, entryPoint: 'vs' },
@@ -574,8 +575,8 @@ export async function createGroundTrails(device: GPUDevice, options?: GroundTrai
         targets: [{ format: 'rgba16float' }],
       },
       primitive: { topology: 'triangle-list', cullMode: 'none' },
-    }),
-    device.createRenderPipelineAsync({
+    }, { warmPhase: 'idle', minTier: 'med' }),
+    createRenderPipelineAsync(device, {
       label: 'ground-trails-stamp-max',
       layout: stampPipeLayout,
       vertex: { module: stampMod, entryPoint: 'vs', buffers: [instBufferLayout] },
@@ -591,8 +592,8 @@ export async function createGroundTrails(device: GPUDevice, options?: GroundTrai
         }],
       },
       primitive: { topology: 'triangle-list', cullMode: 'none' },
-    }),
-    device.createRenderPipelineAsync({
+    }, { warmPhase: 'idle', minTier: 'med' }),
+    createRenderPipelineAsync(device, {
       label: 'ground-trails-stamp-blood',
       layout: stampPipeLayout,
       vertex: { module: stampMod, entryPoint: 'vs', buffers: [instBufferLayout] },
@@ -609,7 +610,7 @@ export async function createGroundTrails(device: GPUDevice, options?: GroundTrai
         }],
       },
       primitive: { topology: 'triangle-list', cullMode: 'none' },
-    }),
+    }, { warmPhase: 'idle', minTier: 'med' }),
   ])
 
   const makeTrailTexture = (d: number) => {

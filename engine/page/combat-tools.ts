@@ -506,6 +506,7 @@ export const MELEE_GROUND = { none: 0, plane: 1, world: 2 } as const
 export type MeleeGround = keyof typeof MELEE_GROUND
 
 import type { CoreSubset } from './core-abi.d.ts'
+import { createRenderPipelineAsync } from './pipeline-registry.ts'
 
 export type MeleeExports = CoreSubset<
   | 'melee_reset' | 'melee_set_ground' | 'melee_spawn' | 'melee_remove' | 'melee_count'
@@ -3299,14 +3300,14 @@ async function createCombatRenderer(device: GPUDevice, format: GPUTextureFormat)
     }],
   }
   const [pipeline, pipelineReact] = await Promise.all([
-    device.createRenderPipelineAsync({
+    createRenderPipelineAsync(device, {
       label: 'combat-tools',
       layout: pipeLayout,
       vertex,
       fragment: { module, entryPoint: 'fs', targets: [{ format, blend: { color: blend, alpha: blend } }] },
       primitive: { topology: 'triangle-strip', cullMode: 'none' },
-    }),
-    device.createRenderPipelineAsync({
+    }, { warmPhase: 'first5m' }),
+    createRenderPipelineAsync(device, {
       label: 'combat-tools-react',
       layout: pipeLayout,
       vertex,
@@ -3318,7 +3319,7 @@ async function createCombatRenderer(device: GPUDevice, format: GPUTextureFormat)
         ],
       },
       primitive: { topology: 'triangle-strip', cullMode: 'none' },
-    }),
+    }, { warmPhase: 'first5m' }),
   ])
   const uniforms = device.createBuffer({ label: 'combat-tools uniforms', size: 64, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
   const u = new Float32Array(16)

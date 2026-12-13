@@ -255,6 +255,22 @@ export async function bootTier2(ctx: EngineContext<GameServices>): Promise<void>
     return bootTier2(ctx)
   }
   Object.assign(pipelines, { debris, smoke, water, shade, roadTracks, falling, marine, folk, staff, carWheels })
+  if (!stageWorkbench && !globalThis.VW_LANDING && query.get('shader_warm') !== '0') {
+    pipelines.setTier2OverlaysWarm(Promise.allSettled([
+      debris.warm?.(),
+      smoke.warm?.(),
+      water.warm?.(),
+      shade.warm?.(),
+      roadTracks.warm?.(),
+      falling.warm?.(),
+      marine.warm?.(),
+      folk.warm?.(),
+      staff.warm?.(),
+      carWheels.warm?.(),
+    ]))
+  } else {
+    pipelines.setTier2OverlaysWarm(Promise.resolve())
+  }
 
   debris.steam = (at, amount) => smoke.steam(at, amount)
   pipelines.bindSmokeSolidSampler(smoke)
@@ -1139,6 +1155,7 @@ export async function bootTier2(ctx: EngineContext<GameServices>): Promise<void>
       paused: frameLoop.paused, asleepUnsupported: moverBridge.asleepUnsupported,
     }),
     getGpuPassMs: () => frameLoop.gpuPassMs,
+    getDevice: () => gpuSvc.device ?? gpu.device,
     getMoverState: () => ({
       ticking: sim.ticking, tickSentAt: sim.tickSentAt,
       waiting: moverBridge.waiting, wasmBytes: moverBridge.moverWasmBytes,
@@ -1146,6 +1163,9 @@ export async function bootTier2(ctx: EngineContext<GameServices>): Promise<void>
     ensureBodyCount: (min) => { sim.bodies = Math.max(sim.bodies, min) },
     onTelemetryReady: (recorder, feedback) => { worldUi.telemetry = recorder; worldUi.feedback = feedback },
     compat,
+  })
+  gpuSvc.addLifecycleHook({
+    rebind: (next) => { telemetrySys.rebindDevice(next.device) },
   })
   await playFeat.ready
   await telemetrySys.ready

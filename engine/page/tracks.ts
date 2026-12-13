@@ -2,6 +2,7 @@
 // work when no marks are active. (The vehicle light pools it once had were never called, #414: removed.)
 import { DEPTH, shader, type Target } from '../probe/gpu.ts'
 import { VELOCITY_FORMAT, type OverlayTemporal, type View } from './march.ts'
+import { createRenderPipelineAsync } from './pipeline-registry.ts'
 
 const SKID_CODE = /* wgsl */ `
 struct U { right: vec3f, tanHalf: f32, up: vec3f, aspect: f32, forward: vec3f, pad: f32, ndcJitter: vec2f, pad1: vec2f }
@@ -91,20 +92,20 @@ export async function tracks(device: GPUDevice, format: GPUTextureFormat, option
     return (warming ??= shader(device, 'tracks-skid', SKID_CODE).then((skidMod) => {
       const vertexState: GPUVertexState = { module: skidMod, entryPoint: 'vs', buffers: [{ arrayStride: FLOATS * 4, attributes: attrs }] }
       return Promise.all([
-        device.createRenderPipelineAsync({
+        createRenderPipelineAsync(device, {
           label: 'tracks-skid', layout: pipelineLayout,
           vertex: vertexState,
           fragment: { module: skidMod, entryPoint: 'fs', targets: [colorTarget] },
           primitive: { topology: 'triangle-list', cullMode: 'none' },
           depthStencil: { format: DEPTH, depthWriteEnabled: false, depthCompare: 'greater' },
-        }),
-        device.createRenderPipelineAsync({
+        }, { warmPhase: 'first5m' }),
+        createRenderPipelineAsync(device, {
           label: 'tracks-skid-vel', layout: pipelineLayout,
           vertex: vertexState,
           fragment: { module: skidMod, entryPoint: 'fs_vel', targets: [colorTarget, { format: VELOCITY_FORMAT, writeMask: 0 }] },
           primitive: { topology: 'triangle-list', cullMode: 'none' },
           depthStencil: { format: DEPTH, depthWriteEnabled: false, depthCompare: 'greater' },
-        }),
+        }, { warmPhase: 'first5m' }),
       ])
     }).then(
       ([p, pv]) => { skidPipe = p; skidPipeVel = pv },

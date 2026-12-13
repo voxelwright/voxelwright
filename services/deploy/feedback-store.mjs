@@ -614,6 +614,34 @@ function compactClient(rawMeta) {
     }
     if (Object.keys(gpuPassMs).length) out.gpuPassMs = gpuPassMs
   }
+  if (Array.isArray(rawMeta.latePipelineCompiles) && rawMeta.latePipelineCompiles.length) {
+    const items = []
+    for (const raw of rawMeta.latePipelineCompiles.slice(-16)) {
+      if (!raw || typeof raw !== 'object') continue
+      const label = sanitizeUntrustedText(raw.label ?? '', 64)
+      const shaderId = sanitizeUntrustedText(raw.shaderId ?? label, 64)
+      const overrideMask = sanitizeUntrustedText(raw.overrideMask ?? 'none', 80)
+      const mode = sanitizeUntrustedText(raw.mode ?? 'play', 24)
+      const compileMs = finiteNum(raw.compileMs)
+      const elapsedSec = finiteNum(raw.elapsedSec)
+      if (!label && !shaderId) continue
+      items.push({
+        label: label || shaderId,
+        shaderId: shaderId || label,
+        overrideMask: overrideMask || 'none',
+        ...(compileMs !== undefined && compileMs >= 0 ? { compileMs } : {}),
+        ...(elapsedSec !== undefined && elapsedSec >= 0 ? { elapsedSec } : {}),
+        mode: mode || 'play',
+      })
+    }
+    if (items.length) {
+      const explicitCount = finiteNum(rawMeta.latePipelineCompileCount)
+      out.latePipelineCompileCount = explicitCount !== undefined && explicitCount >= items.length
+        ? Math.floor(explicitCount)
+        : rawMeta.latePipelineCompiles.length
+      out.latePipelineCompiles = items
+    }
+  }
   return Object.keys(out).length ? out : undefined
 }
 

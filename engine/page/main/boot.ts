@@ -50,6 +50,7 @@ import {
 } from '../perf-mode.ts'
 import type { PodiumHost } from '../podium.ts'
 import { save } from '../save.ts'
+import { initPipelineRegistry, setPipelineRegistryTier } from '../pipeline-registry.ts'
 import { BAY_DAWN_HOUR, highwayTest } from '../intro/opening.ts'
 import type { PlaceManifest } from '../../runtime/place-manifest.ts'
 import { readPlaceArrivalExt, readPlaceRoutesExt } from '../../runtime/place-loader.ts'
@@ -697,6 +698,7 @@ export async function bootWorldAndConfig(deps: BootWorldDeps): Promise<BootWorld
     bootFeatures = qualityFeaturesOf(bootTier)
   }
   const bootSpec = qualitySpecFor(bootTier, phone)
+  setPipelineRegistryTier(device, bootTier)
   setSunSide(phone ? 512 : bootSpec.sunSide)
   const POOL_MB = globalThis.VW_LANDING ? Math.min(BUDGET.pool, 160) : BUDGET.pool
   const WORKERS = phone ? BUDGET.workers : Math.max(2, Math.min(BUDGET.workers, (navigator.hardwareConcurrency || 4) - 2))
@@ -1091,6 +1093,9 @@ export async function bootEngineShell(deps: BootEngineShellDeps): Promise<BootSh
   deps.report.env = environment()
   const lobby = await resolveLobbyJoin({ query: deps.query, over: deps.over, controls: deps.controls, place: deps.place })
   const { gpu, innerInit } = await openGpuAndCore()
+  initPipelineRegistry(gpu.device, {
+    mode: deps.stageWorkbench ? 'studio' : deps.podiumActive ? 'podium' : 'play',
+  })
   deps.onGpuReady?.(gpu)
   if (deps.isLost()) throw new Error('WebGPU device lost during startup')
   loading.step('gpu')
