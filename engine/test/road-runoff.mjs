@@ -22,11 +22,11 @@ try {
     lights.roomedBy(1, 0)
     const clear = !lights.rainSheltered()
     const { openGpu } = await import('/probe/gpu.ts')
-    const { GLOBALS, GLOBALS_BYTES, GLOBALS_LIGHT_SUN_F32: light, MAX_LEVELS, SUNLIT } = await import('/page/march.ts')
+    const { GLOBALS, GLOBALS_BYTES, GLOBALS_LIGHT_SUN_F32: light, MAX_LEVELS, NOISE, SUNLIT } = await import('/page/march.ts')
     const { ROAD_BASIS, ROAD_SIDE, ROAD_WORDS } = await import('/page/road-surface.ts')
-    const { SKY_COLUMN, treeCommonWgsl } = await import('/page/march-trace.ts')
-    const { createRoadRunoff, ROAD_WATER, FLOW_STEP } = await import('/page/road-runoff.ts')
-    const { ASPHALT_LOOK_WGSL } = await import('/page/asphalt-look.ts')
+    const { SKY_COLUMN, RAIN_PUDDLE_WGSL, treeCommonWgsl } = await import('/page/march-trace.ts')
+    const { createRoadRunoff, FLOW_STEP } = await import('/page/road-runoff.ts')
+    const { asphaltLookWgsl, ASPHALT_WET_WGSL, ASPHALT_FINISH } = await import('/page/asphalt-look.ts')
     const { MARKS } = await import('/page/marks.ts')
     const { device, faults, canTime } = await openGpu()
     const { STORAGE, UNIFORM, COPY_DST, COPY_SRC, MAP_READ } = GPUBufferUsage
@@ -41,6 +41,7 @@ try {
     const bits = new Uint32Array(fields.buffer)
     fields.set([256, 80, 256])
     bits[15] = 1
+    fields[24] = 1 / 32
     fields[17] = fields[28] = fields[34] = fields[39] = 1
     fields.set([512,256,512], 40)
     bits.set([X,0,Z], 48)
@@ -69,8 +70,13 @@ try {
     const flow = await createRoadRunoff(device, world, globals, upload(survey), sun.createView({ dimension: '2d-array' }),
       GLOBALS + treeCommonWgsl(world) + SKY_COLUMN + SUNLIT + ROAD_BASIS)
     flow.parked = new Map([[1, { lifecycle: { kind: 'parked' }, x: X + 300, z: Z + 250, y: 64, heading: 0.5, model: { long: 44, wide: 18 } }]])
-    const code = GLOBALS + ROAD_WATER + FLOW_STEP + ASPHALT_LOOK_WGSL + MARKS + `
-      const ROAD_UNIT = 1.0;
+    const code = GLOBALS + treeCommonWgsl(world) + NOISE + ASPHALT_WET_WGSL + RAIN_PUDDLE_WGSL +
+      FLOW_STEP + asphaltLookWgsl(true, true) + MARKS + ASPHALT_FINISH + `
+      @group(0) @binding(2) var<storage,read> top: array<u32>;
+      @group(0) @binding(3) var<storage,read> pool: array<u32>;
+      struct Extra { skyReflect: vec4f, patWet: vec4f, patPuddle: vec4f, patRipple: vec4f }
+      var<private> shadeExtra: Extra;
+      const FAST_SHADE = false;
       const SHADE_CUT = 0u;
       var<private> tally: u32;
       struct MarkLooks { palette: array<vec4f,64> }
@@ -90,12 +96,38 @@ try {
         let stream = vec3f(0.8,0.25,0);
         dst[4096u+k] = vec4f(test.albedo.x, test.roughness,
           flowStep(side,stream,side,side,side,0.0,0.0), flowStep(side,side,stream,side,side,0.0,0.0));
+        if (k == 0u) {
+          let pavement = surfaceWater(vec3f(180,65,200),0u,0x0607u,true);
+          let roof = surfaceWater(vec3f(120,65,200),0u,6u,true);
+          dst[8196] = vec4f(pavement,roof);
+        }
+        if (k < 4u) {
+          let up = vec3f(0,1,0);
+          let q = vec3f(fr.x,0.0,fr.y);
+          var hit = Hit(1.0,6u,up,0u,g.level[0].cells,false,0.0);
+          let cut = k >= 2u;
+          if (cut) { hit.out = -1.0; }
+          if (k == 0u) { markProtected = 0.0; }
+          if (k == 1u) { markFinish = MarkFinish(1.0,1.0,0.41,1.0,0.0,0.0); }
+          let full = finishRoad(vec3f(0.135),0.9,up,q,-up,hit,-4.0,vec2f(0),1.0);
+          shadeExtra.skyReflect.w = -1.0;
+          let low = finishRoad(vec3f(0.135),0.9,up,q,-up,hit,-4.0,vec2f(0),1.0);
+          let wet = finishRoad(vec3f(0.135),0.9,up,q,-up,hit,-4.0,vec2f(1,0),1.0);
+          let err = length(full.albedo-low.albedo) + length(full.n-low.n) + abs(full.rough-low.rough);
+          // Wet relief also flattens the grain. Compare absorption against
+          // the same relief before the film, so the paint test isolates colour.
+          let relief = asphaltLook(hit.cell, q, up, 32.0, 1.0, vec3f(0.135), 0.9);
+          dst[8192u+k] = vec4f(err,low.rough,wet.rough,wet.albedo.x/select(relief.albedo.x,low.albedo.x,cut));
+          if (k == 3u) { dst[8195] = vec4f(vec3f(roadCorner(vec3i(-1,-4,-5),4)), low.albedo.x); }
+        }
       }`
     const pipe = await device.createComputePipelineAsync({ layout: 'auto', compute: { module: device.createShaderModule({ code }), entryPoint: 'inspectRoad' } })
-    const bytes = 8192 * 16 + 16
+    const bytes = 8197 * 16 + 16
     const result = buffer(bytes, STORAGE | COPY_SRC), read = buffer(bytes, MAP_READ | COPY_DST)
     const bind = device.createBindGroup({ layout: pipe.getBindGroupLayout(0), entries: [
-      { binding: 0, resource: { buffer: globals } }, { binding: 1, resource: { buffer: result } }, { binding: 10, resource: { buffer: flow.map } },
+      { binding: 0, resource: { buffer: globals } }, { binding: 1, resource: { buffer: result } },
+      { binding: 2, resource: { buffer: world.topBuffer } }, { binding: 3, resource: { buffer: world.poolBuffer } },
+      { binding: 10, resource: { buffer: flow.map } },
     ] })
     const queries = canTime && device.createQuerySet({ type: 'timestamp', count: 2 })
     const times = [], resolve = buffer(16, GPUBufferUsage.QUERY_RESOLVE | COPY_SRC)
@@ -149,6 +181,8 @@ try {
     const off = await draw(0, false)
     flow.destroy()
     return {
+      skins: Array.from(first.values.slice(8192*4,8196*4)),
+      pavement: dry.values[8196*4], underRoof: first.values[8196*4+2],
       faults, peaks, openSides, clear, high: high / peaks, low: low / base, parity: Array.from(first.values.slice(16384,16392)),
       finite: [first,moved,dry,later].every(f => f.values.every(Number.isFinite)),
       open: first.at(180,200), shelter: moved.at(120,200), car: moved.at(300,250),
@@ -162,6 +196,14 @@ try {
   check(r.high < r.low - 0.35 && r.peaks > 20, 'paint breaks first at resolved stone peaks')
   const [base, rough, downhill, uphill, paint, paintRough] = r.parity
   check(Math.abs(base-0.6)<1e-6 && Math.abs(rough-0.32)<1e-6 && paint===1 && Math.abs(paintRough-0.85)<1e-6, 'wet binder and protected paint match the analytic shader response')
+  const [dryErr, dryRough, wetRough, absorption, paintErr, gloss, wetGloss, value, cutErr, gravel, wetGravel, cutRatio, ...corner] = r.skins
+  check(dryErr + paintErr + cutErr < 1e-6 && dryRough < 0.9 && Math.abs(wetRough-0.32)<1e-5 && Math.abs(absorption-0.66)<1e-5,
+    'Low preserves dry grain, normal and polish and wets bare asphalt')
+  check(Math.abs(gloss-0.41)<1e-5 && gloss === wetGloss && Math.abs(value-1)<1e-5, 'Low protects beaded paint colour and gloss')
+  check(Math.abs(gravel-0.94)<1e-5 && wetGravel < gravel && Math.abs(cutRatio-0.66)<1e-5,
+    'crater gravel absorbs water exactly once despite skipping marks')
+  check(corner[0] === -1 && corner[1] === -1 && corner[2] === -2, 'negative fine cells floor across the origin')
+  check(r.pavement === 1 && r.underRoof === 0, 'exposed sidewalk retains its film after rain while covered asphalt stays dry')
   check(r.open > 0.6 && r.shelter === 0 && r.car === 0, 'dry underneath the overpass and parked car')
   check(r.openSides && r.clear, 'overpass suppresses foreground streaks until the viewer leaves cover')
   check(r.seam === 0 && r.changed, 'flowing surface stays continuous across window shift')

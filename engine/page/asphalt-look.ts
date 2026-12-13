@@ -189,7 +189,7 @@ export function asphaltCrackMask(cellX: number, cellZ: number, fx = 0.5, fz = 0.
  * pattern stays continuous (any whole part of `q` is moved into the cell before the wrap). `n` is the surface's normal,
  * `sharp` how many pixels a cell spans, `wetness` 0 dry to 1 soaked. Helpers are `asph`-prefixed; single exit, no loops.
  */
-export function asphaltLookWgsl(styleC: boolean, customBinder = false): string {
+export function asphaltLookWgsl(styleC: boolean, layered = false): string {
   return /* wgsl */ `
 struct AsphaltLook { albedo: vec3f, n: vec3f, rough: f32 }
 
@@ -281,19 +281,14 @@ fn asphStyleScale(lumIn: f32, wetness: f32, up: f32, sharp: f32) -> f32 {
   return mix(1.0, ${f(ASPHALT.styleValue)}, asphalt) * mix(1.0, toward, bare) * mix(1.0, ${f(ASPHALT.styleWetDark)}, wet * asphalt);
 }
 
-fn asphaltLook(worldCell: vec3i, q: vec3f, n: vec3f, sharp: f32, wetness: f32, baseAlbedo: vec3f, baseRough: f32${customBinder ? ', binder: f32' : ''}) -> AsphaltLook {
+fn asphaltLook(worldCell: vec3i, q: vec3f, n: vec3f, sharp: f32, wetness: f32, baseAlbedo: vec3f, baseRough: f32) -> AsphaltLook {
   var res = AsphaltLook(baseAlbedo, n, baseRough);
   if (n.y > 0.5) {
     let up = smoothstep(0.5, 0.8, n.y);
     let lumBase = dot(baseAlbedo, vec3f(0.2126, 0.7152, 0.0722));
     var base = baseAlbedo;
-    if (asphStyleC) { base = baseAlbedo * asphStyleScale(lumBase, wetness, up, sharp); }${customBinder ? `
-    // Both films act on the dry binder. Take the stronger absorption once,
-    // leaving normal, roughness and reflection classification unchanged.
-    if (binder < 1.0) {
-      let dryScale = select(1.0, asphStyleScale(lumBase, 0.0, up, sharp), asphStyleC);
-      base = min(base, baseAlbedo * (dryScale * binder));
-    }` : ''}
+    // In the player roadLayer owns absorption. Wetness still damps relief.
+    if (asphStyleC) { base = baseAlbedo * asphStyleScale(lumBase, ${layered ? '0.0' : 'wetness'}, up, sharp); }
     let qi = floor(q.xz);
     let c = (worldCell.xz + vec2i(qi)) & vec2i(${ASPHALT.wrap});
     let fr = q.xz - qi;
@@ -449,20 +444,28 @@ export const ASPHALT_WET_WGSL = asphaltWetWgsl(STYLE_C)
 // The player links the generated material with MARKS. Reflected light
 // keeps its own trace, this is the coloured film on the binder beneath it.
 export const ASPHALT_FINISH = /* wgsl */ `
-fn roadLayer(base: vec3f, rough: f32, water: vec2f, p: vec3f, nv: f32, lowSun: f32) -> AsphaltOut {
-  let marking = max(markProtected, markFinish.beads);
+// Floor division for fine worlds, including cells west or south of the origin.
+fn roadCorner(corner: vec3i, unit: i32) -> vec3i {
+  return (corner - (corner & vec3i(unit - 1))) / unit;
+}
+fn roadLayer(base: vec3f, rough: f32, water: vec2f, p: vec3f, nv: f32, lowSun: f32, cut: bool, binder: f32) -> AsphaltOut {
+  // A cut skips marked(), so its default protection is not a painted surface.
+  let marking = select(max(markProtected, markFinish.beads), 0.0, cut);
   var tint = vec3f(1.0);
   var oil = 0.0;
   let waiting = max(markStop, water.y);
-  if (waiting > 0.0 && water.x > 0.01 && marking == 0.0) {
+  if (shadeExtra.skyReflect.w >= 0.0 && !cut && waiting > 0.0 && water.x > 0.01 && marking == 0.0) {
     let pool = noise2(p.xz * 0.071 + shadeExtra.patPuddle.zw);
     let fringe = noise2(p.xz * 0.23 + shadeExtra.patWet.xy);
     let thickness = pool + 0.21 * fringe;
     oil = waiting * smoothstep(0.67, 0.82, thickness);
     tint += 0.26 * cos(vec3f(0.0,2.1,4.2) + (thickness * 23.0 + nv * 5.0));
   }
-  return asphalt_eval(AsphaltIn(base, rough, water.x, marking, nv, markFinish.water,
+  var layer = asphalt_eval(AsphaltIn(base, rough, water.x, marking, nv, markFinish.water,
     asphPeaks.x, asphPeaks.y, 0.0, lowSun, tint, oil), AsphaltParams());
+  // Optional authored absorption and the stock film act on the same dry base.
+  if (!cut && binder < 1.0 && marking == 0.0) { layer.albedo = min(layer.albedo, base * binder); }
+  return layer;
 }
 
 fn exposedCourse(base: vec3f, depth: f32, cell: vec3i, q: vec3f) -> vec3f {
@@ -471,5 +474,30 @@ fn exposedCourse(base: vec3f, depth: f32, cell: vec3i, q: vec3f) -> vec3f {
   let aggregate = asphStone(c, fract(q.xz));
   let concrete = vec3f(0.22, 0.205, 0.18) * (0.65 + 0.55 * grit + 0.36 * aggregate.z * aggregate.w);
   return mix(base, concrete, smoothstep(0.35, 2.7, depth + grit - 0.5));
+}
+
+struct RoadSkin { albedo: vec3f, n: vec3f, rough: f32, glint: f32 }
+fn finishRoad(base: vec3f, rough: f32, normal: vec3f, p: vec3f, rd: vec3f, hit: Hit,
+              roadMeta: f32, water: vec2f, binder: f32) -> RoadSkin {
+  let lv = g.level[hit.level];
+  let scale = 1u << hit.level;
+  let corner = hit.cell * i32(scale);
+  let cell = roadCorner(corner, i32(ROAD_UNIT));
+  let residual = corner - cell * i32(ROAD_UNIT);
+  let q = ((p - lv.boxMin) - vec3f(hit.cell - lv.cells) * f32(scale) + vec3f(residual)) / ROAD_UNIT;
+  var look = AsphaltLook(base * markFinish.lift, normal, rough);
+  if (!FAST_SHADE) {
+    let sharp = ROAD_UNIT / (max(hit.t, 1.0) * g.pixel);
+    look = asphaltLook(cell, q, normal, sharp, water.x, look.albedo, rough);
+  }
+  look.albedo /= markFinish.lift;
+  look.rough = mix(look.rough, markFinish.rough, markFinish.gloss);
+  if (hit.out < 0.0) {
+    look.albedo = exposedCourse(look.albedo, -roadMeta, cell, q);
+    look.rough = 0.94;
+  }
+  let layer = roadLayer(look.albedo, look.rough, water, p, saturate(dot(look.n, -rd)),
+    1.0 - smoothstep(0.12, 0.55, dot(look.n, g.sun)), hit.out < 0.0, binder);
+  return RoadSkin(layer.albedo, look.n, layer.roughness, layer.glint);
 }
 `

@@ -2110,7 +2110,7 @@ fn rainSkyVisibility(p: vec3f, level: u32, packed: u32) -> f32 {
 }
 
 fn surfaceWater(p: vec3f, level: u32, packed: u32, checkRainSky: bool) -> vec2f {
-  var water = vec2f(g.weather.x, 0.0);
+  var water = vec2f(g.weather.y, 0.0);
   if ((packed & 15u) == 6u && shadeExtra.skyReflect.w > 0.0) { water = roadWaterAt(p); }
   if (checkRainSky && water.x > 0.01) { water.x *= rainSkyVisibility(p, level, packed); }
   return water;
