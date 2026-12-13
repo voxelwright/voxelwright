@@ -262,6 +262,10 @@ test('every engine/test/*.mjs file is in a runner or listed in OUTSIDE_RUNNERS w
   assert.deepEqual(stale, [], `stale or duplicate entries in OUTSIDE_RUNNERS: ${stale.join(', ')}`)
 })
 
+test('compiler edits select GPU replay of authoring trials', () => {
+  assert.ok(covering(['engine/shader/compile.ts']).names.has('shader-trials'))
+})
+
 test('changed.mjs narrows server/rules/make files and covers car checks on engine/sf/cars.mjs', () => {
   const cars = covering(['engine/sf/cars.mjs'])
   for (const want of ['sculpt-cars', 'smooth-cars', 'made-cars', 'sf-life', 'street']) {
