@@ -250,7 +250,7 @@ Give someone fifteen minutes in North Beach and a reason to try the hill again. 
 Keep these **out** of Milestone `Public Release 1`:
 - **Multiplayer** (shared worlds, lobbies, `master/`, WebRTC sync, griefing controls).
 - **Street Races** (needs dedicated polish pass; cut/hidden for v1).
-- **Global City Expansion** (Odesa, Paris, Waves 4–5 `#830`–`#833`).
+- **Global Places Expansion & 3-Layer Engine/Game Decoupling** (`#1505`–`#1509`, Odesa, Paris, Big Sur / Highway 1, Marin Headlands, Stelvio Pass, Carmel; sequenced cleanly after Waves 1–3 `#1488`–`#1500` so SF Public Release 1 experiences zero folder-move churn).
 - **Neural Voxel R&D** (Colab teacher/student pipeline, Steps 1–3).
 - **Style C Phase 3–4 Decorative Set Pieces** (rooftop turntable garage `W-05`, container yard `NR-05`, Chinatown lantern strings, racing curbs everywhere).
 - **Articulated car sub-parts & Toro Furia Classic** (pop-up headlights for the 1991 Furia Classic, active spoilers, opening doors/hoods).
@@ -261,6 +261,13 @@ Keep these **out** of Milestone `Public Release 1`:
 ---
 
 ## Decision Log
+
+- **2026-12-12 (Owner, #1505–#1509):** Approved the **Voxelwright (reusable engine) + Voxels.World (global game) + Composable Places** 3-layer target architecture, sequenced cleanly in Waves 4–5 **after** Waves 1–3 (`#1488`–`#1500`) without disrupting San Francisco Public Release 1:
+  - **Product split & 3-layer layout (`#1508`):** Separate the repository into three layers — the reusable Voxelwright engine (`engine/` covering core, render, runtime, studio, and build with zero game or place knowledge), opt-in reusable engine kits (vehicles, characters, combat, open-world, and global geo-bake), and the place-agnostic Voxels.World game (shared fleet catalog, composable natural and built biomes, and place packs where San Francisco is Place #1), alongside services (master, deploy, site) and split Engine vs Voxels.World docs in `guide/`.
+  - **`VoxelWorldSource` & zero hardcoded landmarks in Rust core (`#1505`):** Extract SF-specific `engine/core/src/bay.rs` and `engine/core/src/heroes.rs` logic out of the runtime Wasm core so terrain/curb rules and landmarks stream as data packs referenced by each Place's manifest, anchored around a local `(0, 0, 0)` origin per Place (removing UTM-scale baseline offsets while preserving camera-relative coordinates on the GPU and floating-origin physics across long corridors).
+  - **Inverted `createEngine(config)` + `PlaceManifest` (`#1506`):** Invert `engine/page/main.ts` so the game boots the engine via `createEngine(config)` and `engine.use(...)` lifecycle hooks (retiring the 30-slot callback bag and `globalThis.engine`). Every Place ships a unified `PlaceManifest` supporting bounding-box (`bbox`) and highway (`corridor`) shapes, local `(0, 0, 0)` origin, timezone + global weather adapter, right/left driving side, `mph`/`kmh` units, composable natural + built biomes, and an `activityProfile` scaling traffic, crowds, police, and gameplay loops across cities, small towns, and scenic highways.
+  - **Global corridor baking (`#1507`):** Unify global geo-bake (OSM + DEM/LiDAR + ESA WorldCover 10 m + Sentinel-2/NAIP + street imagery) so iconic highways and mountain passes (Big Sur / Highway 1, Marin Headlands, Stelvio Pass, etc.) bake a ~100–300 m playable roadside ribbon in 10 cm destructible voxels seamlessly transitioning into 30–80 km multi-ring `engine/page/far.ts` vista terrain.
+  - **Enforced boundaries & dual CI canaries (`#1508`, `#1509`):** Enforce one-way import lint in CI (engine never imports kits or games; kits never import games; Voxels.World runtime never imports individual place packs), proven continuously by Canary 1 (a ~200-LOC standalone destructible-courtyard sandbox game) and Canary 2 (the first non-SF Place corridor or block running with zero SF-specific branches).
 
 - **2026-12-12 (Owner, #1435)** The full Style C look ships by default. This brings the Gate 3 switch forward. The seven-camera review still applies. Use `?style=default` for comparisons.
 
