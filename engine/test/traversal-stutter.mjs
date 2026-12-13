@@ -412,7 +412,7 @@ test('street.ts keeps prior cableBases across light updates and prunes minGap id
     assert.ok(typeof base === 'number' && Number.isFinite(base) && base >= 0)
   }
 
-  const streetSrc = read('page/street.ts')
+  const streetSrc = read('page/street/traffic-system.ts')
   const freshBlock = streetSrc.match(/const freshLights = [\s\S]*?\n  \}/)
   assert.ok(freshBlock, 'freshLights helper present')
   assert.doesNotMatch(freshBlock[0], /cableBases\.clear\(\)/, 'freshLights should retain prior cableBases while warming incrementally')

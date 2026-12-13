@@ -344,6 +344,7 @@ let checks = [
   ['iphone-perf-fixes', 'node', ['test/iphone-perf-fixes.mjs'], false],
   ['hitch-fixes-node', 'node', ['test/hitch-fixes-node.mjs'], false],
   ['street-road-ask', 'node', ['test/street-road-ask.mjs'], false],
+  ['street-soa', 'node', ['test/street-soa.mjs'], false, here, { noCore: true }],
   ['feedback-anomalies', 'node', ['test/feedback-anomalies.mjs'], false],
   ['network-opt', 'node', ['test/network-opt.mjs'], false],
   ['page-anomaly-clusters-node', 'node', ['test/page-anomaly-clusters.mjs', '--node-only'], false],
