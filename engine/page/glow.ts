@@ -1031,7 +1031,7 @@ fn tone1(uv: vec2f) -> f32 { let l = luma(scene(uv)); return 1.5 * l / (1.0 + l)
 
 // Lightweight premultiplied display-space FX overlay for transient flashes/tints/shocks over active Look Themes (#1491).
 @fragment fn lastFxOverlay(in: Out) -> @location(0) vec4f {
-  let vUv = vec2f(in.uv.x, 1.0 - in.uv.y);
+  let vUv = lensUv(vec2f(in.uv.x, 1.0 - in.uv.y));
   let asp0 = vec2f(fx.camR.w, 1.0);
   var col = vec3f(0.0);
   var alpha = 0.0;
@@ -1173,7 +1173,7 @@ export function fxLive(fx: PostFx): boolean {
  * so brief combat hits do not drop stylised looks (#1491).
  */
 export function fxNeedsFullPass(fx: PostFx): boolean {
-  return fx.mode > 0 || fx.circle > 0 || fx.split > 0 || fx.rings.age > 0 || fx.seam.glow > 0.001
+  return fx.focus > 0 || fx.fringe > 0 || fx.mode > 0 || fx.circle > 0 || fx.split > 0 || fx.rings.age > 0 || fx.seam.glow > 0.001
     || fx.ink !== 0 || fx.hole.power > 0 || fx.rewind > 0 || fx.wave < 8
 }
 
@@ -1586,7 +1586,8 @@ export async function glow(gpu: Gpu): Promise<GlowPass> {
     pipeLayout: GPUPipelineLayout
     pipes: (GPURenderPipeline | null)[]
     making: boolean[]
-    overlayPipe: GPURenderPipeline
+    overlayPipes: (GPURenderPipeline | null)[]
+    overlayMaking: boolean[]
     layout: GPUBindGroupLayout
     block: GPUBuffer
     runeTex: GPUTexture
@@ -1596,6 +1597,32 @@ export async function glow(gpu: Gpu): Promise<GlowPass> {
   }
   let fxPass: FxPass | null = null, fxBuilding: Promise<boolean> | null = null
   const fxData = new Float32Array(FX_VEC4S * 4)
+  const fxOverlayPipeFor = (fp: FxPass, mask: number): GPURenderPipeline => {
+    const scoped: 0 | 1 = (mask & 4) ? 1 : 0
+    const ready = fp.overlayPipes[scoped]
+    if (ready) return ready
+    if (!fp.overlayMaking[scoped]) {
+      fp.overlayMaking[scoped] = true
+      void device.createRenderPipelineAsync({
+        label: `glow lastFxOverlay${scoped ? ' scope' : ''}`,
+        layout: fp.pipeLayout,
+        vertex: { module: fp.module, entryPoint: 'vs' },
+        fragment: {
+          module: fp.module,
+          entryPoint: 'lastFxOverlay',
+          constants: { SCOPE: scoped },
+          targets: [{
+            format: gpu.format,
+            blend: {
+              color: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
+              alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
+            },
+          }],
+        },
+      }).then((p) => { fp.overlayPipes[scoped] = p }, (e) => { fp.overlayMaking[scoped] = false; console.error('glow lastFxOverlay variant failed', e) })
+    }
+    return fp.overlayPipes[0]!
+  }
   const fxPipeFor = (fp: FxPass, mask: number): GPURenderPipeline => {
     const ready = fp.pipes[mask]
     if (ready) return ready
@@ -1631,6 +1658,7 @@ export async function glow(gpu: Gpu): Promise<GlowPass> {
         fragment: {
           module: fxModule,
           entryPoint: 'lastFxOverlay',
+          constants: { SCOPE: 0 },
           targets: [{
             format: gpu.format,
             blend: {
@@ -1650,7 +1678,8 @@ export async function glow(gpu: Gpu): Promise<GlowPass> {
       module: fxModule, pipeLayout,
       pipes: [pipeline, null, null, null, null, null, null, null],
       making: Array.from({ length: COMP_VARIANTS }, () => false),
-      overlayPipe,
+      overlayPipes: [overlayPipe, null],
+      overlayMaking: [false, false],
       layout: fxLayout, block,
       runeTex, runes: runeTex.createView(), none: noDepth, binds: new WeakMap(),
     }
@@ -2499,8 +2528,9 @@ export async function glow(gpu: Gpu): Promise<GlowPass> {
         const fp = fxPass!
         const bg = getFxBind(fp)
         writeFx(fp, fx!, srcW, srcH, !!effDepth)
+        if (scope === 'warm') fxOverlayPipeFor(fp, compMask | 4)
         const po = encoder.beginRenderPass({ colorAttachments: [{ view: to, loadOp: 'load', storeOp: 'store' }] })
-        po.setPipeline(fp.overlayPipe)
+        po.setPipeline(fxOverlayPipeFor(fp, compMask))
         po.setBindGroup(0, composite)
         po.setBindGroup(1, bg)
         po.draw(3)

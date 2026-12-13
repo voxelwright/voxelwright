@@ -206,6 +206,16 @@ console.log('2. glow.ts 8-state mask pipes, destroy() cleanup & non-exclusive co
     scopedLookPipe?.constants?.RCAS === 1 && scopedLookPipe?.constants?.RAIN === 1 && scopedLookPipe?.constants?.SCOPE === 1,
     `mask=7 (RCAS|RAIN|SCOPE) resolves exact scoped pipeline variant (${JSON.stringify(scopedLookPipe?.constants)})`,
   )
+  const scopedOverlayPipe = recordedPasses.find((p) => p.pipe?.entryPoint === 'lastFxOverlay')?.pipe
+  check(
+    scopedOverlayPipe?.constants?.SCOPE === 1,
+    `scoped lastFxOverlay resolves SCOPE=1 variant (${JSON.stringify(scopedOverlayPipe?.constants)})`,
+  )
+
+  // Cleave aim focus must also require full lastFx pass so lens/blur/vignette are preserved over Look Themes.
+  const focusFx = postFx()
+  focusFx.focus = 0.6
+  check(fxNeedsFullPass(focusFx), 'Cleave focus requires full lastFx pass')
 
   // Full cinematic spell (Cleave beat) + portal must run lastFx AND preserve portal via applyPortalMask.
   const fullSpellFx = postFx()

@@ -2953,7 +2953,7 @@ export function playHud(o: {
     }
     if (!aimElCache || !aimElCache.isConnected) aimElCache = document.getElementById('aim')
     const aimVisible = Boolean(aimElCache && (aimElCache.checkVisibility?.({ visibilityProperty: true, opacityProperty: true }) ?? true))
-    const aimActive = Boolean(aimElCache && (aimVisible || cueReadAimBody))
+    const aimActive = Boolean(aimElCache && (aimVisible || cueReadAimBody || html.classList.contains('aim-body')))
     const aimClear = 14
     let aimBox: Box | null = null
     if (aimActive && aimElCache) {
