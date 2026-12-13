@@ -1,0 +1,474 @@
+// WGSL every march pass shares: the Globals uniform, screen, noise, fog, the sun's maps, glass, edits, air and light (#1603).
+import { MAX_LEVELS, NEON_LIGHTS, EDITS } from './config.ts'
+import { SUN_AROUND, SUN_TILE, SUN_SIDE } from '../sun.ts'
+import { glassClassWgsl } from '../march-trace.ts'
+import { STYLE_C, NIGHT_GLOW, NIGHT_RAIN_GLOW, NIGHT_GLOW_PALE } from '../style.ts'
+import { SHOP_WINDOWS } from '../storefront-layout.ts'
+import { UPPER_WINDOW_SEED_WGSL, UPPER_WINDOW_CI_MIN } from '../upper-window.ts'
+
+/** The view, the boxes and the sun's maps as the shaders are told them. */
+export const GLOBALS = /* wgsl */ `
+struct Level {
+  boxMin: vec3f, scale: f32,
+  boxSize: vec3f, roof: f32,
+  wrap: vec3u, pad1: u32,
+  cells: vec3i, pad2: i32,
+  roofs: vec4f,
+}
+struct Globals {
+  eye: vec3f, tanHalf: f32,
+  right: vec3f, aspect: f32,
+  up: vec3f, time: f32,
+  forward: vec3f, levels: u32,
+  sun: vec3f, flags: u32,
+  res: vec2f, most: u32, sea: f32,
+  pixel: f32, detail: f32, day: f32, low: f32,
+  sunU: vec3f, sunFar: f32,
+  sunV: vec3f, sunMaps: u32,
+  level: array<Level, ${MAX_LEVELS}>,
+  sunLevel: array<SunLevel, ${MAX_LEVELS}>,
+  lightSun: vec4f, lightFill: vec4f, skyZenith: vec4f, skyHorizon: vec4f, skyHorizonSun: vec4f, cloudTint: vec4f, cloudTintSun: vec4f,
+  weather: vec4f,
+  starts: vec4f,
+  air: vec4f,
+  fog: vec4f,
+  fogTint: vec4f,
+  beacon: array<Beacon, 8>,
+  moon: vec4f,
+  portal: vec4f,
+  neon: array<Neon, ${NEON_LIGHTS}>,
+  // x: visibleSkyGain, y: reflectedSkyGain, z: skyShGain, w: hazeGain (#1042).
+  skyGain: vec4f,
+}
+struct Beacon { at: vec4f, span: vec4f, colour: vec4f, more: vec4f }
+struct Neon { base: vec4f, cyan: vec4f, red: vec4f, top: vec4f, chase: vec4u }
+struct SunLevel { base: vec2f, pad: vec2f, drawn0: vec4u, drawn1: vec4u }
+`
+
+/**
+ * The window screen (#450, eggs.ts): a small picture the city's lit windows show, as if every pane were a pixel of
+ * one screen the size of the view.
+ */
+export const SCREEN = /* wgsl */ `
+fn screenAt(uv: vec2f) -> vec4f {
+  if (g.air.z <= 0.0 || any(uv < vec2f(0.0)) || any(uv >= vec2f(1.0))) { return vec4f(0.0); }
+  return textureLoad(screen, vec2i(uv * vec2f(textureDimensions(screen))), 0) * g.air.z;
+}
+`
+
+export const THIN = (1 / 280).toFixed(6)
+
+/** A quick number for a place on a plane, and a smooth noise of them: the clouds', the fog's (FOG) and the far model's fog. */
+export const NOISE = /* wgsl */ `
+fn hash2i(c: vec2i) -> f32 {
+  var h = (u32(c.x) * 73856093u) ^ (u32(c.y) * 83492791u);
+  h = (h ^ (h >> 13u)) * 0x5bd1e995u;
+  return f32((h ^ (h >> 15u)) >> 8u) / 16777216.0;
+}
+fn noise2(p: vec2f) -> f32 {
+  let i0 = vec2i(floor(p)) & vec2i(2047);
+  let i1 = (i0 + vec2i(1)) & vec2i(2047);
+  let f = fract(p);
+  let u = f * f * (3.0 - 2.0 * f);
+  return mix(mix(hash2i(i0), hash2i(vec2i(i1.x, i0.y)), u.x), mix(hash2i(vec2i(i0.x, i1.y)), hash2i(i1), u.x), u.y);
+}
+`
+
+export const FOG = /* wgsl */ `
+fn fogged(rd: vec3f, dist: f32) -> vec2f {
+  var t0 = 0.0;
+  var t1 = dist;
+  let ax = vec2f(g.fog.w, g.fogTint.a);
+  if (abs(rd.x) > 1e-5) {
+    var meet = (g.fog.z - g.eye.x) / rd.x;
+    let z = (g.eye.z + rd.z * meet + ax.y) * 0.00035;
+    meet = (g.fog.z + (noise2(vec2f(z, g.time * 0.01)) - 0.5) * 2400.0 - g.eye.x) / rd.x;
+    if (rd.x > 0.0) { t1 = min(t1, meet); } else { t0 = max(t0, meet); }
+  } else if (g.eye.x > g.fog.z) { return vec2f(0.0); }
+  if (t1 <= t0) { return vec2f(0.0); }
+  var top = g.sea + g.fog.y;
+  var lump = 0.5;
+  if (abs(rd.y) > 1e-4) {
+    let at = (g.eye.xz + rd.xz * clamp((top - g.eye.y) / rd.y, 0.0, 2e5) + ax) * 0.0006 + vec2f(g.time * 0.006, g.time * 0.002);
+    lump = noise2(at) * 0.7 + noise2(at * 3.1) * 0.3;
+    top += (lump - 0.5) * 700.0;
+  }
+  let ya = g.eye.y + rd.y * t0;
+  let yb = g.eye.y + rd.y * t1;
+  let span = t1 - t0;
+  var under = 0.0;
+  if (abs(yb - ya) < 0.01) { under = select(0.0, span, ya < top); }
+  else {
+    let c = clamp((top - ya) / (yb - ya), 0.0, 1.0);
+    under = span * select(1.0 - c, c, yb > ya);
+    if (ya < top && yb < top) { under = span; }
+    if (ya >= top && yb >= top) { under = 0.0; }
+  }
+  let y1 = max(ya, top) - top;
+  let y2 = max(yb, top) - top;
+  let e1 = exp(-y1 * ${THIN});
+  var over = (span - under) * e1;
+  if (abs(y2 - y1) > 0.5) { over = (span - under) * (e1 - exp(-y2 * ${THIN})) / ((y2 - y1) * ${THIN}); }
+  return vec2f(1.0 - exp(-min(g.fog.x * (under + over), 30.0)), lump);
+}
+fn inFog(col: vec3f, rd: vec3f, dist: f32) -> vec3f {
+  let fog = fogged(rd, dist);
+  let over = smoothstep(0.0, 600.0, g.eye.y - g.sea - g.fog.y);
+  return mix(col, g.fogTint.rgb * (1.0 + over * (0.08 + 0.36 * (fog.y - 0.35))), fog.x);
+}
+`
+
+export const sunlitText = (marks: boolean) => /* wgsl */ `
+fn sunlit(p: vec3f, n: vec3f, level: u32) -> f32 {
+  let pU = dot(p, g.sunU);
+  let pV = dot(p, g.sunV);
+  let pS = dot(p, g.sun) + g.sunFar;
+  let nU = dot(n, g.sunU);
+  let nV = dot(n, g.sunV);
+  let nS = dot(n, g.sun);
+  let eU = dot(g.eye, g.sunU);
+  let eV = dot(g.eye, g.sunV);
+  for (var L = level; L < g.levels; L++) {
+    let scale = g.level[L].scale;
+    let uv = vec2f(pU * scale + 0.6 * nU, pV * scale + 0.6 * nV);
+    let eye = vec2f(eU * scale, eV * scale);
+    if (any(abs(uv - eye) > vec2f(${SUN_AROUND * SUN_TILE - 2}.0))) { continue; }
+    let sl = g.sunLevel[L];
+    let wrap = vec2i(${SUN_SIDE - 1});
+    let at = (vec2i(floor(uv + sl.base)) + ${SUN_SIDE}) & wrap;
+    let tile = u32(at.x >> ${Math.log2(SUN_TILE)}u) + ${SUN_SIDE / SUN_TILE}u * u32(at.y >> ${Math.log2(SUN_TILE)}u);
+    let word = select(sl.drawn0, sl.drawn1, (tile >> 5u) >= 4u)[(tile >> 5u) & 3u];
+    if (((word >> (tile & 31u)) & 1u) == 0u) { continue; }
+    let d = pS + (0.6 * nS + 0.35) / scale;
+    let between = uv + sl.base - 0.5;
+    let low = vec2i(floor(between)) + ${SUN_SIDE};
+    let f = fract(between);
+${marks ? `    let r00 = textureLoad(sunMap, low & wrap, L, 0).r;
+    let r10 = textureLoad(sunMap, (low + vec2i(1, 0)) & wrap, L, 0).r;
+    let r01 = textureLoad(sunMap, (low + vec2i(0, 1)) & wrap, L, 0).r;
+    let r11 = textureLoad(sunMap, (low + vec2i(1, 1)) & wrap, L, 0).r;
+    if (((((bitcast<u32>(r00) & u32(d < r00)) | (bitcast<u32>(r10) & u32(d < r10)) | (bitcast<u32>(r01) & u32(d < r01)) | (bitcast<u32>(r11) & u32(d < r11)))) & 1u) != 0u) { return -2.0; }
+    let s00 = step(r00, d);
+    let s10 = step(r10, d);
+    let s01 = step(r01, d);
+    let s11 = step(r11, d);
+` : `    let s00 = step(textureLoad(sunMap, low & wrap, L, 0).r, d);
+    let s10 = step(textureLoad(sunMap, (low + vec2i(1, 0)) & wrap, L, 0).r, d);
+    let s01 = step(textureLoad(sunMap, (low + vec2i(0, 1)) & wrap, L, 0).r, d);
+    let s11 = step(textureLoad(sunMap, (low + vec2i(1, 1)) & wrap, L, 0).r, d);
+`}    return mix(mix(s00, s10, f.x), mix(s01, s11, f.x), f.y);
+  }
+  return -1.0;
+}
+`
+
+export const SUNLIT = sunlitText(false)
+
+/** Glass (#163), for the world and for bodies: transmission tint and grazing reflection strength. */
+export const GLASS = /* wgsl */ `
+${glassClassWgsl(STYLE_C && SHOP_WINDOWS)}${UPPER_WINDOW_SEED_WGSL}fn glassTint(kind: u32, thick: f32) -> vec3f {
+  let ci = (kind >> 8u) & 255u;
+  var base = looks.material[11].colour;
+  if (ci != 0u && ci < ${UPPER_WINDOW_CI_MIN}u) { base = looks.palette[ci].rgb; }
+  let hue = base / max(max(base.r, base.g), max(base.b, 0.001));
+  return pow(mix(vec3f(1.0), hue, 0.25), vec3f(thick));
+}
+fn glassMirror(rd: vec3f, n: vec3f) -> f32 {
+  let facing = 1.0 - clamp(dot(-rd, n), 0.0, 1.0);
+  let f2 = facing * facing;
+  return looks.material[11].mirror * (0.08 + 0.92 * f2 * f2 * facing);
+}
+// The short return faces of a stepped display pane are part of one sheet.
+// Keep them transmissive in both the visibility and shading passes.
+fn sashMirror(kind: u32, rd: vec3f, n: vec3f) -> f32 {
+  let mirror = glassMirror(rd, n);
+  return select(mirror, min(mirror, 0.12), displayPane(kind));
+}
+`
+
+/** Where the far model takes over from the cells at a point p (far.ts), the same for both. */
+export const HANDOVER = /* wgsl */ `
+fn bayer4x4(px: vec2f) -> f32 {
+  let p = vec2u(floor(px)) & vec2u(3u);
+  let idx = (p.y << 2u) | p.x;
+  const M = array<f32, 16>(
+     0.0,  8.0,  2.0, 10.0,
+    12.0,  4.0, 14.0,  6.0,
+     3.0, 11.0,  1.0,  9.0,
+    15.0,  7.0, 13.0,  5.0,
+  );
+  return (M[idx] + 0.5) * (1.0 / 16.0);
+}
+fn handoverIgn(px: vec2f) -> f32 {
+  return bayer4x4(px);
+}
+fn ditherReach(reach: f32, px: vec2f) -> f32 {
+  // Zero-cost 4x4 Bayer screen-door cross-fade over a ~20 m (200 cells total: +/-100 cells) band (#1613).
+  let band = select(0.0, min(100.0, reach * 0.05), reach >= 500.0);
+  return reach + (bayer4x4(px) - 0.5) * 2.0 * band;
+}
+fn inWedge(p: vec3f, wedge: vec4f, bear: vec4f) -> bool {
+  let d = p.xz - wedge.xy;
+  let b = atan2(d.x, -d.y);
+  let bearing = select(b, b + 6.2831853, b < 0.0);
+  return wedge.z > 0.0 && bearing > bear.x && bearing < bear.y && dot(d, d) < wedge.z * wedge.z;
+}
+fn kept(p: vec3f, k0: vec4f, k1: vec4f) -> bool {
+  return k1.w > 0.0 && all(p >= k0.xyz) && all(p <= k1.xyz);
+}
+fn reachAt(p: vec3f, reach: f32, wedge: vec4f, bear: vec4f, k0: vec4f, k1: vec4f) -> f32 {
+  return select(reach, min(reach, wedge.w), inWedge(p, wedge, bear) && !kept(p, k0, k1));
+}
+`
+
+export const EDITED = (boxes: string) => /* wgsl */ `
+fn edited(p: vec3f) -> bool {
+  var hit = false;
+  for (var i = 0u; i < ${EDITS}u; i++) {
+    let lo = ${boxes}[2u * i];
+    let hi = ${boxes}[2u * i + 1u];
+    hit = hit || (hi.w > 0.0 && all(p >= lo.xyz) && all(p < hi.xyz));
+  }
+  return hit;
+}
+`
+
+/** The sky's own colour along a look, and what the air between does to a thing seen far off. */
+export const AIR = /* wgsl */ `
+fn skyBaseRaw(rd: vec3f) -> vec3f {
+  let up = clamp(rd.y, 0.0, 1.0);
+  var horizon = g.skyHorizon.rgb;
+  if (g.low > 0.0) {
+    let sunward = max(dot(normalize(rd.xz + vec2f(0.0001, 0.0)), vec2f(g.skyHorizonSun.a, g.cloudTint.a)), 0.0);
+    horizon = mix(horizon, g.skyHorizonSun.rgb, sunward * sunward);
+  }
+  var col = mix(horizon, g.skyZenith.rgb, pow(up, g.skyZenith.a));
+  let toward = max(dot(rd, g.sun), 0.0);
+  let t3 = toward * toward * toward;
+  col += g.lightSun.rgb * vec3f(1.0, 0.8, 0.56) * (t3 * t3 * 0.22 + t3 * g.skyHorizon.a);
+  return mix(col, horizon * 0.94, clamp(-rd.y * 6.0, 0.0, 1.0));
+}
+fn skyBase(rd: vec3f) -> vec3f { return skyBaseRaw(rd) * g.skyGain.x; }
+fn haze(rd: vec3f, dist: f32) -> f32 {
+  let low = (g.eye.y - g.sea) / 12000.0;
+  let rise = rd.y * dist / 12000.0;
+  var thick = exp(-max(low, 0.0));
+  if (abs(rise) > 0.01) { thick *= (1.0 - exp(-rise)) / rise; }
+  return 1.0 - exp(-dist * 0.00003 * g.air.x * thick);
+}
+fn hazeColour(rd: vec3f) -> vec3f { return skyBaseRaw(vec3f(rd.x, max(rd.y, 0.02) * 0.3, rd.z)) * (1.6 * g.skyGain.w); }
+fn air(col: vec3f, rd: vec3f, dist: f32) -> vec3f { return mix(col, hazeColour(rd), haze(rd, dist)); }
+`
+
+/**
+ * Energy-Conserving GGX Metallic/Roughness PBR lighting model (#165), shared by the world, bodies, people, and far model.
+ * Keeps the exact 8-argument `shade(...)` signature (metallic = 0) and exposes `shadePbr(..., metallic)` for metallic materials.
+ */
+// Style C night lift (#1117): ambient added after the GI mix, at full night only (the same weight as colours(): 1 at day 0,
+// 0 from day 0.35). Where GI is on, the ambient is max(GI, floor), so the sky fill alone left the road between the lamps near
+// black. It falls off as the paint gets lighter (1 / (1 + NIGHT_LIFT_FALLOFF x albedo luminance squared)): dark paint (the
+// road, a dark car) keeps most of it and pale walls almost none, so an even lift cannot turn white walls to daylight. A surface that never sets nightAlbedo (the street's mesh car) takes the whole lift.
+// It is indigo, not grey (green holds the luminance the street floors read, blue carries the tint): an even grey lift made a
+// clear night read as overcast dusk, with pale walls brighter than the lamp pools.
+// Round 3: the lift also follows how open the face is to the sky and the street (`giOpenness`, 1 where GI is off), down to
+// NIGHT_LIFT_SHELTERED of it under an awning, in a bay or a sealed room. An even lift lit the red corner building as
+// brightly under its awning as on its upper floors, so its bays read flat.
+// Round 4 (Ally, Wave 6A): the lift is cobalt (less red: on pale paint the red in it read lavender) and follows the face:
+// NIGHT_LIFT_UP on faces that look up (the road between the lamps keeps its floor while the fill is dimmed), NIGHT_LIFT_WALL
+// on walls, so the facades' light comes from the street glow (style.ts NIGHT_GLOW, `nightGlowW` set by the march for its
+// own cells; 0, none, for every other surface) rather than one even wash.
+// Without the GI (gi=0, the Medium preset) the open sky's fill reached every wall unoccluded: walls 79 and lavender 0.36 on
+// the Ally. At full night the no-GI ambient keeps NIGHT_NO_GI_SKY of the sky fill, about what the GI gathers on a street; the
+// cut is in the ambient the GI fades back to, so there is no step where the GI's range ends.
+// Round 5 (Ally, Wave 6B-1): in rain the glow is stronger on the lower storeys and reaches every storey with a floor and the
+// lit rooms' spill (`nightGlowW.y`, style.ts NIGHT_RAIN_*), all by the rain amount, so the clear night keeps round 4's values,
+// and only on red-dominant paint (`nightRed`: brick, red paint; none on concrete, stone or steel), because the amber on a grey
+// wall under the cobalt lift sums to the near-white the rain night's neutral and lavender checks fail.
+// Without ?style=c the shader text is unchanged.
+export const NIGHT_LIFT = [0.42, 0.66, 1.25] as const
+
+export const NIGHT_LIFT_FALLOFF = 40
+
+export const NIGHT_LIFT_SHELTERED = 0.3
+
+export const NIGHT_LIFT_UP = 1.4
+
+export const NIGHT_LIFT_WALL = 0.9
+
+export const NIGHT_NO_GI_SKY = 0.8
+
+export const lightWgsl = (useF16: boolean) => /* wgsl */ `
+${STYLE_C ? `var<private> nightAlbedo: f32 = 0.0;
+var<private> nightGlowW: vec2f = vec2f(0.0);
+var<private> nightRed: f32 = 0.0;
+// Limit the warm diffuse bounce on already saturated paint. The street glow
+// was tuned on dark brick, which can take much more amber than bright lacquer.
+var<private> nightPaint: f32 = 0.0;
+fn nightT2() -> f32 { let t = clamp(1.0 - g.day / 0.35, 0.0, 1.0); return t * t; }
+fn nightLift(open: f32, ny: f32) -> vec3f { return vec3f(${NIGHT_LIFT.map((v) => v.toFixed(3)).join(', ')}) * (nightT2() * mix(${NIGHT_LIFT_WALL.toFixed(2)}, ${NIGHT_LIFT_UP.toFixed(2)}, clamp(ny, 0.0, 1.0)) * mix(${NIGHT_LIFT_SHELTERED.toFixed(2)}, 1.0, open) / (1.0 + ${NIGHT_LIFT_FALLOFF.toFixed(1)} * nightAlbedo * nightAlbedo)); }
+fn nightGlow(ny: f32) -> vec3f { let rain = clamp(g.weather.x, 0.0, 1.0); return vec3f(${NIGHT_GLOW.map((v) => v.toFixed(3)).join(', ')}) * (nightT2() * (nightGlowW.x * (1.0 + ${NIGHT_RAIN_GLOW.toFixed(2)} * rain * nightRed) + nightGlowW.y * rain * nightRed) * (1.0 - nightPaint * smoothstep(0.0,0.8,rain)) * (1.0 - clamp(ny, 0.0, 1.0)) * (1.0 - smoothstep(${NIGHT_GLOW_PALE.map((v) => v.toFixed(2)).join(', ')}, nightAlbedo)) / (1.0 + ${NIGHT_LIFT_FALLOFF.toFixed(1)} * nightAlbedo * nightAlbedo)); }
+fn nightNoGiSky() -> f32 { return 1.0 - ${(1 - NIGHT_NO_GI_SKY).toFixed(2)} * nightT2(); }
+` : ''}const ROOM_LIGHT = 1.6;
+// The light of the night sky and the town's glow on a face (#255), the one rule for both precisions. The bodies, the
+// people and the far model are shaded in f32 and the world in f16 where the GPU has it: when the f32 copy was 13 times
+// the f16 one, with a lift of the paint's own colour for anything of low luminance, a red car shone flat red by night
+// beside the street it stood on.
+fn nightFill(ndv: f32) -> vec3f { return vec3f(0.062, 0.074, 0.100) * g.weather.z * (0.55 + 0.45 * ndv); }
+var<private> roomLit: f32 = 1.0;
+var<private> skyLit: f32 = 1.0;
+var<private> giOverride: vec4f = vec4f(0.0);
+// Directional L2 sky SH irradiance (linear, scaled to skylight luminance) set by march-shade when skyLut is active (#810).
+var<private> skyShIrr: vec4f = vec4f(0.0);
+// Where the voxel GI is on (giOverride.a > 0) it is the ambient: a room it finds sealed is dark but readable. Its floor
+// is the brighter of nightFill and GI_FLOOR (linear irradiance), not a third of the outdoors' ambient with the room light
+// in it, which lit every closed room like a shaded street (#407). Taking max (not sum) keeps night sealed rooms from
+// inflating above nightFill. ROOM_LIGHT (the guess at light through windows the march cannot see) stays out of it: the GI
+// sees the windows.
+const GI_FLOOR = 0.042;
+// How open to the sky GI finds a point: what it gathers over what the open sky would give there. Twice the ratio, so that
+// a face GI sees half as bright as the sky model still mirrors the whole sky; a sealed room (giOverride.rgb == 0) mirrors
+// none of it at day or night. 1 where GI is off.
+fn giOpenness(outdoor: vec3f, ndv: f32) -> f32 {
+  if (giOverride.a <= 0.001) { return 1.0; }
+  let lum = vec3f(0.2126, 0.7152, 0.0722);
+  let open = clamp(2.0 * dot(giOverride.rgb, lum) / max(dot(outdoor, lum), 1e-3), 0.0, 1.0);
+  return mix(1.0, open, giOverride.a);
+}
+// The light a face takes from all about it, besides the sun (f32): the sky over it, the bounce off the street, the room
+// light a shaded face gets, the night's fill and the GI where it is on. \`outdoor\` is the open-air part GI's openness is
+// measured against. One rule for every f32 surface (the pieces, the people, the far model, the street's mesh car #948);
+// the f16 world below keeps its own precision copy of the same lines.
+struct AmbientLight { outdoor: vec3f, irrad: vec3f }
+fn ambientLight(n: vec3f, ndv: f32, sun: vec3f, direct: f32) -> AmbientLight {
+  let above = 0.5 + 0.5 * n.y;
+  let roomMask = 1.0 - smoothstep(0.0, 0.15, direct);
+  let bounceW = (0.6 - 0.4 * n.y) * (0.5 + 0.5 * max(-dot(n, sun), 0.0)) * g.lightSun.a;
+  let skylightBase = mix(vec3f(0.12, 0.118, 0.115) * g.lightFill.a, g.lightFill.rgb, above);
+  let skylight = select(skylightBase, mix(skylightBase, skyShIrr.rgb, skyShIrr.a), skyShIrr.a > 0.001);
+  let goldenBounce = mix(vec3f(0.24, 0.20, 0.15), g.lightSun.rgb * vec3f(0.34, 0.26, 0.17), g.low * g.day);
+  let bounce = goldenBounce * bounceW;
+  let room = g.lightSun.rgb * g.lightSun.a * g.weather.w * roomLit * ROOM_LIGHT * roomMask;
+  let outAmb = (skylight + bounce) * skyLit;
+  let nf = nightFill(ndv);
+  let baseAmb = outAmb${STYLE_C ? ' * nightNoGiSky()' : ''} + room + nf;
+  let ambIrrad = select(baseAmb, mix(baseAmb, max(giOverride.rgb, max(nf, vec3f(GI_FLOOR))), giOverride.a), giOverride.a > 0.001);
+  return AmbientLight(outAmb, ambIrrad${STYLE_C ? ' + nightLift(giOpenness(outAmb, ndv), n.y) + nightGlow(n.y)' : ''});
+}
+fn shadePbrAo(albedo: vec3f, n: vec3f, rd: vec3f, sun: vec3f, direct: f32, directOpen: f32, ambientAo: vec3f, specAo: f32, rough: f32, glow: f32, metallic: f32) -> vec3f {${STYLE_C ? '\n  nightAlbedo = dot(max(albedo, vec3f(0.0)), vec3f(0.2126, 0.7152, 0.0722)); nightRed = smoothstep(0.35, 0.6, (albedo.r - max(albedo.g, albedo.b)) / max(albedo.r, 1e-4)); nightPaint = 0.88 * nightRed * smoothstep(0.18, 0.43, albedo.r); ' : ''}
+  let r = clamp(rough, 0.045, 1.0);
+  let v = -rd;
+  let ndv = max(dot(n, v), 0.001);
+  // Rough dielectrics (earth, sand, grass, brick) scatter ambient via skylight/bounce rather than mirror IBL;
+  // metallics and smooth dielectrics retain full GGX specular & hemisphere environment reflection.
+  let specEnergy = mix(1.0 - 0.78 * r * r, 1.0, metallic);
+  ${useF16 ? `let alb = vec3<f16>(min(max(albedo, vec3f(0.0)), vec3f(60000.0)));
+  let met = f16(clamp(metallic, 0.0, 1.0));
+  let f0 = mix(vec3<f16>(0.04h), alb, met);
+  let sunCol = vec3<f16>(min(max(g.lightSun.rgb, vec3f(0.0)), vec3f(60000.0)));
+  var directLit = vec3<f16>(0.0h);
+  if (direct > 0.0) {
+    let a = r * r;
+    let a2 = a * a;
+    let hRaw = sun + v;
+    let hLen2 = dot(hRaw, hRaw);
+    let hv = select(vec3f(0.0), hRaw * inverseSqrt(max(hLen2, 1e-10)), hLen2 > 1e-10);
+    let ndh = max(dot(n, hv), 0.0);
+    let vdh = max(dot(v, hv), 0.0);
+    let ndl = max(dot(n, sun), 0.001);
+    // Trowbridge-Reitz GGX NDF + Height-Correlated Smith-GGX Visibility (f32 for denominator precision).
+    let dDen = ndh * ndh * (a2 - 1.0) + 1.0;
+    let D = a2 / max(3.14159265 * dDen * dDen, 1e-5);
+    let gv = ndl * sqrt(ndv * ndv * (1.0 - a2) + a2);
+    let gl = ndv * sqrt(ndl * ndl * (1.0 - a2) + a2);
+    let Vis = 0.5 / max(gv + gl, 1e-4);
+    let dv = min(D * Vis, 16.0);
+    let omVdh = 1.0 - vdh;
+    let omVdh2 = omVdh * omVdh;
+    let omVdh5 = omVdh2 * omVdh2 * omVdh;
+    let F = f0 + (vec3<f16>(1.0h) - f0) * f16(omVdh5);
+    let kD = (vec3<f16>(1.0h) - F * f16(specEnergy)) * (1.0h - met);
+    let openH = f16(directOpen);
+    directLit = sunCol * f16(direct * 3.6) * (kD * alb * (0.75h + 0.25h * openH) + F * f16(dv * 3.14159265 * specEnergy) * (0.65h + 0.35h * openH));
+  }
+  let fillCol = vec3<f16>(min(max(g.lightFill.rgb, vec3f(0.0)), vec3f(60000.0)));
+  let above = 0.5 + 0.5 * n.y;
+  let roomMask = 1.0 - smoothstep(0.0, 0.15, direct);
+  let bounceW = (0.6 - 0.4 * n.y) * (0.5 + 0.5 * max(-dot(n, sun), 0.0)) * g.lightSun.a;
+  let skylightBase = mix(vec3<f16>(0.12h, 0.118h, 0.115h) * f16(g.lightFill.a), fillCol, f16(above));
+  let skylight = select(skylightBase, mix(skylightBase, vec3<f16>(min(max(skyShIrr.rgb, vec3f(0.0)), vec3f(60000.0))), f16(skyShIrr.a)), skyShIrr.a > 0.001);
+  let goldenBounce = mix(vec3<f16>(0.24h, 0.20h, 0.15h), sunCol * vec3<f16>(0.34h, 0.26h, 0.17h), f16(g.low * g.day));
+  let bounce = goldenBounce * f16(bounceW);
+  let room = sunCol * f16(g.lightSun.a * g.weather.w * roomLit * ROOM_LIGHT * roomMask);
+  let outAmb = (skylight + bounce) * f16(skyLit);
+  let nf = nightFill(ndv);
+  let baseAmb = outAmb${STYLE_C ? ' * f16(nightNoGiSky())' : ''} + room + vec3<f16>(nf);
+  let giRgbH = vec3<f16>(min(max(giOverride.rgb, vec3f(0.0)), vec3f(60000.0)));
+  let giFloor = vec3<f16>(max(nf, vec3f(GI_FLOOR)));
+  let giOpen = giOpenness(vec3f(outAmb), ndv);
+  let ambIrrad = select(baseAmb, mix(baseAmb, max(giRgbH, giFloor), f16(giOverride.a)), giOverride.a > 0.001)${STYLE_C ? ' + vec3<f16>(nightLift(giOpen, n.y) + nightGlow(n.y))' : ''};
+  let omNdv = 1.0 - ndv;
+  let omNdv2 = omNdv * omNdv;
+  let omNdv5 = omNdv2 * omNdv2 * omNdv;
+  let omR = 1.0 - r;
+  let envWeight = mix(omR * omR * omR, 0.35 + 0.65 * omR, metallic) * skyLit;
+  let refl = reflect(rd, n);
+  let envSky = mix(g.skyHorizon.rgb, g.skyZenith.rgb, pow(max(refl.y, 0.0), max(g.skyZenith.a, 0.25))) * g.skyGain.y;
+  let envUp = smoothstep(-0.65, 0.65, refl.y);
+  let fEnv = f0 + (max(vec3<f16>(f16(1.0 - r)), f0) - f0) * f16(omNdv5);
+  let kDEnv = (vec3<f16>(1.0h) - fEnv * f16(mix(1.0 - r, 1.0, metallic))) * (1.0h - met);
+  let envGround = fillCol * 0.55h + vec3<f16>(0.14h, 0.145h, 0.155h) * f16(g.lightFill.a * 0.35 + g.lightSun.a * 0.95);
+  let envSkyH = vec3<f16>(min(max(envSky, vec3f(0.0)), vec3f(60000.0)));
+  let envSpec = mix(envGround, mix(fillCol, envSkyH, f16(1.0 - r * 0.75)), f16(envUp)) * fEnv * f16(envWeight * giOpen);
+  let ambientLit = alb * kDEnv * ambIrrad * vec3<f16>(min(max(ambientAo, vec3f(0.0)), vec3f(60000.0))) + envSpec * f16(specAo);
+  return vec3f(directLit + ambientLit + alb * f16(glow * 3.2));` : `let f0 = mix(vec3f(0.04), albedo, metallic);
+  var directLit = vec3f(0.0);
+  if (direct > 0.0) {
+    let a = r * r;
+    let a2 = a * a;
+    let hRaw = sun + v;
+    let hLen2 = dot(hRaw, hRaw);
+    let hv = select(vec3f(0.0), hRaw * inverseSqrt(max(hLen2, 1e-10)), hLen2 > 1e-10);
+    let ndh = max(dot(n, hv), 0.0);
+    let vdh = max(dot(v, hv), 0.0);
+    let ndl = max(dot(n, sun), 0.001);
+    let dDen = ndh * ndh * (a2 - 1.0) + 1.0;
+    let D = a2 / max(3.14159265 * dDen * dDen, 1e-5);
+    let gv = ndl * sqrt(ndv * ndv * (1.0 - a2) + a2);
+    let gl = ndv * sqrt(ndl * ndl * (1.0 - a2) + a2);
+    let Vis = 0.5 / max(gv + gl, 1e-4);
+    let dv = min(D * Vis, 16.0);
+    let omVdh = 1.0 - vdh;
+    let omVdh2 = omVdh * omVdh;
+    let omVdh5 = omVdh2 * omVdh2 * omVdh;
+    let F = f0 + (vec3f(1.0) - f0) * omVdh5;
+    let kD = (vec3f(1.0) - F * specEnergy) * (1.0 - metallic);
+    let SUN_LIGHT = g.lightSun.rgb;
+    directLit = SUN_LIGHT * direct * 3.6 * (kD * albedo * (0.75 + 0.25 * directOpen) + F * (dv * 3.14159265 * specEnergy) * (0.65 + 0.35 * directOpen));
+  }
+  let amb = ambientLight(n, ndv, sun, direct);
+  let ambIrrad = amb.irrad;
+  let giOpen = giOpenness(amb.outdoor, ndv);
+  let omNdv = 1.0 - ndv;
+  let omNdv2 = omNdv * omNdv;
+  let omNdv5 = omNdv2 * omNdv2 * omNdv;
+  let omR = 1.0 - r;
+  let envWeight = mix(omR * omR * omR, 0.35 + 0.65 * omR, metallic) * skyLit;
+  let refl = reflect(rd, n);
+  let envSky = mix(g.skyHorizon.rgb, g.skyZenith.rgb, pow(max(refl.y, 0.0), max(g.skyZenith.a, 0.25))) * g.skyGain.y;
+  let envUp = smoothstep(-0.65, 0.65, refl.y);
+  let fEnv = f0 + (max(vec3f(1.0 - r), f0) - f0) * omNdv5;
+  let kDEnv = (vec3f(1.0) - fEnv * mix(1.0 - r, 1.0, metallic)) * (1.0 - metallic);
+  let envGround = g.lightFill.rgb * 0.55 + vec3f(0.14, 0.145, 0.155) * (g.lightFill.a * 0.35 + g.lightSun.a * 0.95);
+  let envSpec = mix(envGround, mix(g.lightFill.rgb, envSky, 1.0 - r * 0.75), envUp) * fEnv * envWeight * giOpen;
+  let ambientLit = albedo * kDEnv * ambIrrad * ambientAo + envSpec * specAo;
+  return directLit + ambientLit + albedo * glow * 3.2;`}
+}
+fn shadePbr(albedo: vec3f, n: vec3f, rd: vec3f, sun: vec3f, direct: f32, open: f32, rough: f32, glow: f32, metallic: f32) -> vec3f {
+  return shadePbrAo(albedo, n, rd, sun, direct, open, vec3f(open), open, rough, glow, metallic);
+}
+fn shade(albedo: vec3f, n: vec3f, rd: vec3f, sun: vec3f, direct: f32, open: f32, rough: f32, glow: f32) -> vec3f {
+  return shadePbr(albedo, n, rd, sun, direct, open, rough, glow, 0.0);
+}
+`
+
+export const LIGHT = lightWgsl(false)

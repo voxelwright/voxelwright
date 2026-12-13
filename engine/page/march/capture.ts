@@ -1,0 +1,288 @@
+// Readbacks and off-screen views: picking, photo mode, buffer QA captures and the probe shade (#1603).
+import type { MarchState } from './state.ts'
+import type { View, PhotoCaptureOptions, BufferCaptureOptions } from './types.ts'
+import { PICK, CELLS, PLAIN, SHADOWS, MIRRORS, TERRACE_SUN_ON } from './config.ts'
+import { DEPTH, type Target } from '../../probe/gpu.ts'
+import { marchView, wrap2048, lightsNow } from './globals.ts'
+import { shadeCode } from '../march-shade.ts'
+import { shadeDepsFor, shadeKeyOf } from './pipelines.ts'
+import { createRenderPipeline } from '../pipeline-registry.ts'
+import { resolveShadeBind2, resolveShadeBind3 } from './resources.ts'
+
+export async function once(st: MarchState, view: View, plain: boolean) {
+  const encoder = st.device.createCommandEncoder()
+  st.self.draw(encoder, st.point, { ...view, tanHalf: 0.0001 }, PICK | CELLS | (plain ? PLAIN : 0), 0)
+  encoder.copyTextureToBuffer({ texture: st.pointTexture }, { buffer: st.pointRead }, [1, 1])
+  st.device.queue.submit([encoder.finish()])
+  await st.pointRead.mapAsync(GPUMapMode.READ)
+  const b = new Uint8Array(st.pointRead.getMappedRange().slice(0, 4))
+  st.pointRead.unmap()
+  const v = b[0] | (b[1] << 8) | (b[2] << 16) | (b[3] << 24)
+  const material = (v >>> 20) & 15
+  return material ? { t: (v & 0xfffff) / (8 * st.fineScale), material, colour: v >>> 24 } : null
+}
+
+export function saveMainState(st: MarchState) {
+  st.auxCache.pin(st.lastAux)
+  return {
+    hasPrevView: st.hasPrevView,
+    prevEye: [st.prevEye[0], st.prevEye[1], st.prevEye[2]] as const,
+    prevFwd: [st.prevFwd[0], st.prevFwd[1], st.prevFwd[2]] as const,
+    prevRight: [st.prevRight[0], st.prevRight[1], st.prevRight[2]] as const,
+    prevUp: [st.prevUp[0], st.prevUp[1], st.prevUp[2]] as const,
+    prevTanHalf: st.prevCam.tanHalf,
+    prevAspect: st.prevAspect,
+    lastAux: st.lastAux,
+    lastColorView: st.lastColorView,
+    lastDepthView: st.lastDepthView,
+    lastRenderW: st.lastRenderW,
+    lastRenderH: st.lastRenderH,
+    lastAllocW: st.lastAllocW,
+    lastAllocH: st.lastAllocH,
+    lastView: st.lastView,
+    lastAnchor: [st.lastAnchor[0], st.lastAnchor[1], st.lastAnchor[2]] as const,
+    lastCameraCut: st.lastCameraCut,
+    lastTime: st.lastTime,
+    reflNeedsReset: st.reflNeedsReset,
+    froxelsOwnFog: st.froxelsOwnFog,
+  }
+}
+
+export function restoreMainState(st: MarchState, saved: ReturnType<typeof saveMainState>) {
+  st.hasPrevView = saved.hasPrevView
+  st.prevEye[0] = saved.prevEye[0]; st.prevEye[1] = saved.prevEye[1]; st.prevEye[2] = saved.prevEye[2]
+  st.prevFwd[0] = saved.prevFwd[0]; st.prevFwd[1] = saved.prevFwd[1]; st.prevFwd[2] = saved.prevFwd[2]
+  st.prevRight[0] = saved.prevRight[0]; st.prevRight[1] = saved.prevRight[1]; st.prevRight[2] = saved.prevRight[2]
+  st.prevUp[0] = saved.prevUp[0]; st.prevUp[1] = saved.prevUp[1]; st.prevUp[2] = saved.prevUp[2]
+  st.prevCam.tanHalf = saved.prevTanHalf
+  st.prevAspect = saved.prevAspect
+  st.lastAux = saved.lastAux
+  st.auxCache.setActive(st.lastAux)
+  st.auxCache.unpin(saved.lastAux)
+  st.lastColorView = saved.lastColorView
+  st.lastDepthView = saved.lastDepthView
+  st.lastRenderW = saved.lastRenderW
+  st.lastRenderH = saved.lastRenderH
+  st.lastAllocW = saved.lastAllocW
+  st.lastAllocH = saved.lastAllocH
+  st.lastView = saved.lastView
+  st.lastAnchor[0] = saved.lastAnchor[0]; st.lastAnchor[1] = saved.lastAnchor[1]; st.lastAnchor[2] = saved.lastAnchor[2]
+  st.lastCameraCut = saved.lastCameraCut
+  st.lastTime = saved.lastTime
+  st.reflNeedsReset = saved.reflNeedsReset
+  st.froxelsOwnFog = saved.froxelsOwnFog
+}
+
+export async function capturePhoto(st: MarchState, options?: PhotoCaptureOptions) {
+  const photoView = options?.view ?? st.lastView
+  if (!photoView) throw new Error('march.capturePhoto: draw a frame first or pass options.view')
+  const reqW = Math.max(1, Math.round(options?.size?.[0] ?? options?.target?.size[0] ?? (st.lastRenderW > 0 ? st.lastRenderW : 640)))
+  const reqH = Math.max(1, Math.round(options?.size?.[1] ?? options?.target?.size[1] ?? (st.lastRenderH > 0 ? st.lastRenderH : 360)))
+  const drawFlags = options?.flags ?? (SHADOWS | MIRRORS)
+  const photoTime = options?.time ?? st.lastTime
+  if (!st.photoPass) {
+    const { createPhotoMode } = await import('../photo.ts')
+    st.photoPass = await createPhotoMode(st.device, [reqW, reqH])
+  }
+  let renderTarget = options?.target
+  if (!renderTarget) {
+    if (!st.photoScratchTex || !st.photoScratchDepth || st.photoScratchW < reqW || st.photoScratchH < reqH) {
+      st.photoScratchTex?.destroy()
+      st.photoScratchDepth?.destroy()
+      st.photoScratchW = Math.max(st.photoScratchW, reqW)
+      st.photoScratchH = Math.max(st.photoScratchH, reqH)
+      st.photoScratchTex = st.device.createTexture({
+        label: 'march-photo-scratch',
+        size: [st.photoScratchW, st.photoScratchH],
+        format: st.format,
+        usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_SRC,
+      })
+      st.photoScratchDepth = st.device.createTexture({
+        label: 'march-photo-scratch-depth',
+        size: [st.photoScratchW, st.photoScratchH],
+        format: DEPTH,
+        usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+      })
+    }
+    renderTarget = {
+      color: st.photoScratchTex.createView(),
+      depth: st.photoScratchDepth.createView(),
+      size: [reqW, reqH],
+      allocSize: [st.photoScratchW, st.photoScratchH],
+      format: st.format,
+    }
+  }
+  const saved = saveMainState(st)
+  try {
+    st.photoPass.begin({
+      theme: st.lookTheme,
+      ...(st.dofSettings ? { dof: st.dofSettings } : {}),
+      ...options?.config,
+    })
+    const total = st.photoPass.config.targetSamples
+    const targetAlloc = renderTarget.allocSize ?? renderTarget.size
+    for (let i = 0; i < total; i++) {
+      const sample = st.photoPass.nextJitter(reqW, reqH)
+      const enc = st.device.createCommandEncoder({ label: `march-photo-sample-${i}` })
+      st.self.draw(enc, renderTarget, photoView, drawFlags, photoTime, undefined, undefined, undefined, {
+        ...options?.extra,
+        jitter: sample.jitter,
+        resetHistory: i === 0,
+      })
+      st.photoPass.accumulate(enc, {
+        color: renderTarget.color,
+        renderSize: [reqW, reqH],
+        allocSize: targetAlloc,
+        outputSize: [reqW, reqH],
+        reset: i === 0,
+      })
+      st.device.queue.submit([enc.finish()])
+    }
+    const photoLook = st.photoPass.buildLookOptions(
+      {
+        vis0: st.vis0View,
+        vis1: st.vis1View,
+        surfaceAux: st.lastAux.visNormalView,
+        velocity: st.lastAux.velocityView,
+        depth: renderTarget.depth,
+        renderSize: [reqW, reqH],
+        allocSize: targetAlloc,
+      },
+      {
+        view: marchView(st, photoView),
+        aspect: reqW / reqH,
+        worldAnchor: [wrap2048(st, st.lastAnchor[0]), wrap2048(st, st.lastAnchor[1]), wrap2048(st, st.lastAnchor[2])],
+        reducedMotion: st.reducedMotion,
+        cameraCut: true,
+        time: photoTime,
+        cityLamps: !st.world.options.surveyedWalls,
+      },
+    )
+    if (options?.presentTo && st.extGlow) {
+      const presentEnc = st.device.createCommandEncoder({ label: 'march-photo-present' })
+      st.extGlow(presentEnc, st.photoPass.source, options.presentTo, st.rain, photoTime, undefined, lightsNow(st), undefined, 0, 0, null, renderTarget.depth, null, photoLook, st.day, 1, st.low)
+      st.device.queue.submit([presentEnc.finish()])
+    }
+    return {
+      source: st.photoPass.source,
+      texture: st.photoPass.texture,
+      look: photoLook,
+      stats: st.photoPass.stats(),
+      photo: st.photoPass,
+    }
+  } finally {
+    restoreMainState(st, saved)
+  }
+}
+
+export async function captureBuffers(st: MarchState, options?: BufferCaptureOptions) {
+  const color = options?.color ?? st.lastColorView
+  const width = options?.width ?? st.lastRenderW
+  const height = options?.height ?? st.lastRenderH
+  if (!color || width <= 0 || height <= 0) {
+    throw new Error('march.captureBuffers: draw a non-readback frame first or pass color, width, and height')
+  }
+  const { captureBufferFrame } = await import('../buffer-qa.ts')
+  return captureBufferFrame(st.device, {
+    width,
+    height,
+    color,
+    surfaceAux: st.lastAux.visNormalView,
+    velocityView: st.lastAux.velocityView,
+    ...(options?.includeVis0 !== false && st.vis0View ? { vis0: { kind: 'packed', view: st.vis0View } } : {}),
+  })
+}
+
+export function probeShade(st: MarchState, encoder: GPUCommandEncoder, to: Target, queryBuf: GPUBuffer, worldTexView: GPUTextureView, scissor: readonly [number, number, number, number]) {
+  if (!st.vis0View || !st.vis1View || !st.lastDrawnShade) return
+  if (!st.probeShadeMod) {
+    const probeSrc = shadeCode(st.world, shadeDepsFor(st, st.canF16), st.canF16, true, st.canGroundTrails)
+    st.probeShadeMod = st.device.createShaderModule({ label: 'march-shade-probe', code: probeSrc })
+    st.probeShadeLayout1 = st.device.createBindGroupLayout({
+      label: 'march-shade-probe-bgl1',
+      entries: [
+        { binding: 0, visibility: st.F, texture: { sampleType: 'uint' } },
+        { binding: 1, visibility: st.F, texture: { sampleType: 'unfilterable-float' } },
+        { binding: 2, visibility: st.F, buffer: {} },
+        { binding: 3, visibility: st.F, texture: { sampleType: 'unfilterable-float' } },
+        { binding: 4, visibility: st.F, texture: { sampleType: 'unfilterable-float' } },
+        { binding: 5, visibility: st.F, texture: { sampleType: 'unfilterable-float', viewDimension: '2d-array' } },
+        { binding: 6, visibility: st.F, texture: { sampleType: 'unfilterable-float' } },
+        { binding: 7, visibility: st.F, texture: { sampleType: 'unfilterable-float' } },
+        { binding: 8, visibility: st.F, buffer: { type: 'uniform' } },
+        { binding: 9, visibility: st.F, storageTexture: { access: 'write-only', format: 'rgba32float' } },
+      ],
+    })
+    st.probeShadeLayout = st.device.createPipelineLayout({ bindGroupLayouts: [st.shadeLayout0, st.probeShadeLayout1, st.shadeLayout2, st.shadeLayout3] })
+  }
+  if (!st.probeShadeMod || !st.probeShadeLayout1 || !st.probeShadeLayout) return
+  const s = st.lastDrawnShade
+  const key = shadeKeyOf(st, s.mirrors, s.foggy, s.night, s.isUnder, s.occ, s.format, false, s.useGtao, s.useCluster, s.useGi, s.useRestir, s.useSplitRefl, s.useClusterGobo, s.useCaustics, s.useStudioPodium)
+  let pipe = st.probeShadePipelines.get(key)
+  if (!pipe) {
+    pipe = createRenderPipeline(st.device, {
+      label: 'march-shade-probe-pipe',
+      layout: st.probeShadeLayout,
+      vertex: { module: st.probeShadeMod, entryPoint: 'vs' },
+      fragment: {
+        module: st.probeShadeMod,
+        entryPoint: 'fs',
+        constants: {
+          MIRRORS: s.mirrors && !s.isUnder ? 1 : 0,
+          SPLIT_REFL: s.mirrors && s.useSplitRefl && !s.isUnder ? 1 : 0,
+          FOGGY: s.foggy ? 1 : 0,
+          NIGHT: s.night ? 1 : 0,
+          UNDERWATER: s.isUnder ? 1 : 0,
+          LOCAL_OCCLUDE: s.occ ? 1 : 0,
+          USE_GTAO: s.useGtao && !s.isUnder ? 1 : 0,
+          USE_CLUSTER_LIGHTS: s.useCluster && s.night && !s.isUnder ? 1 : 0,
+          USE_CLUSTER_GOBO: s.useCluster && s.useClusterGobo && s.night && !s.isUnder && !st.fastShadeOn ? 1 : 0,
+          USE_GI: s.useGi && !s.isUnder ? 1 : 0,
+          USE_RESTIR: s.useRestir && s.night && !s.isUnder ? 1 : 0,
+          USE_WATER_CAUSTICS: s.useCaustics && !s.isUnder ? 1 : 0,
+          USE_BRICK_SURFACE: st.brickSurfaceEnabled && !s.isUnder && !st.fastShadeOn ? 1 : 0,
+          USE_GROUND_TRAILS: st.canGroundTrails && st.groundTrailsEnabled && !s.isUnder && !st.fastShadeOn ? 1 : 0,
+          USE_FOLIAGE_SHADE: st.foliageShadeEnabled && !s.isUnder && !st.fastShadeOn ? 1 : 0,
+          USE_LAYERED_ASPHALT: st.layeredAsphaltEnabled && !s.isUnder && !st.fastShadeOn ? 1 : 0,
+          USE_UPPER_WINDOW: st.upperWindowEnabled && !s.isUnder && !st.fastShadeOn ? 1 : 0,
+          USE_STUDIO_PODIUM: s.useStudioPodium && !s.isUnder ? 1 : 0,
+          AUTOTILE: st.autotileOn ? 1 : 0,
+          TERRACE_SUN: TERRACE_SUN_ON ? 1 : 0,
+          FAST_SHADE: st.fastShadeOn ? 1 : 0,
+          ...st.shadeExtraConstants,
+        },
+        targets: [{ format: s.format, writeMask: 0 }],
+      },
+    }, { warmPhase: 'studio', allowSync: true })
+    st.probeShadePipelines.set(key, pipe)
+  }
+  const reflView = s.useSplitRefl && st.reflHistView ? st.reflHistView[st.reflPing] : st.zeroHalfView
+  const probeBg1 = st.device.createBindGroup({
+    layout: st.probeShadeLayout1,
+    entries: [
+      { binding: 0, resource: st.vis0View },
+      { binding: 1, resource: st.vis1View },
+      { binding: 2, resource: { buffer: st.shadeExtra } },
+      { binding: 3, resource: st.gtaoPass?.view ?? st.gtaoFallbackView },
+      { binding: 4, resource: st.boundGiView },
+      { binding: 5, resource: st.boundRestirView },
+      { binding: 6, resource: st.halfGeomView ?? st.zeroHalfView },
+      { binding: 7, resource: reflView },
+      { binding: 8, resource: { buffer: queryBuf } },
+      { binding: 9, resource: worldTexView },
+    ],
+  })
+  const pass = encoder.beginRenderPass({
+    label: 'march-shade-probe',
+    colorAttachments: [{ view: to.color, loadOp: 'load', storeOp: 'store' }],
+  })
+  pass.setViewport(0, 0, to.size[0], to.size[1], 0, 1)
+  pass.setScissorRect(scissor[0], scissor[1], scissor[2], scissor[3])
+  pass.setPipeline(pipe)
+  pass.setBindGroup(0, st.shadeBind0)
+  pass.setBindGroup(1, probeBg1)
+  pass.setBindGroup(2, resolveShadeBind2(st))
+  pass.setBindGroup(3, resolveShadeBind3(st))
+  pass.draw(3)
+  pass.end()
+}
