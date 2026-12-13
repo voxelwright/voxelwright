@@ -16,7 +16,9 @@ import type { VoxelGIPass, VoxelGISky } from './gi.ts'
 import type { GiEmissiveInput, WorldVoxelizer } from './gi-world.ts'
 import type { RestirDIPass } from './restir.ts'
 import { SIDE, type World } from './world.ts'
-import { ROAD_BUFFER_WORDS, ROAD_WORDS } from './road-surface.ts'
+import { createRoadRunoff, ROAD_WATER_BYTES } from './road-runoff.ts'
+import type { Car } from './street/types.ts'
+import { ROAD_BASIS, ROAD_BUFFER_WORDS, ROAD_WORDS } from './road-surface.ts'
 import { SIDEWALK_WORDS } from './sidewalks.ts'
 import { WALL_AT, WALL_WORDS } from './wall-surface.ts'
 import { grid as marksGrid, type RoadProfiles } from './marks.ts'
@@ -25,7 +27,7 @@ import { createEnvProbe, ENV_PROBE_LIFT_CELLS, ENV_PROBE_PARAMS_BYTES, isEnvProb
 import { createTubeLights, type TubeLights } from './tube-lights.ts'
 import { createWorkbenchKnobs, type WorkbenchKnobsGpu } from './workbench-knobs.ts'
 import { SHOP_WINDOWS } from './storefront-layout.ts'
-import { beamCode, glassClassWgsl, halfGbufCode, reflCode, restirOcclusionWgsl, sunCode, sunTraceWgsl, visCode, visPodiumCode, type ReflCodeDeps, type TraceCodeDeps } from './march-trace.ts'
+import { SKY_COLUMN, treeCommonWgsl, beamCode, glassClassWgsl, halfGbufCode, reflCode, restirOcclusionWgsl, sunCode, sunTraceWgsl, visCode, visPodiumCode, type ReflCodeDeps, type TraceCodeDeps } from './march-trace.ts'
 import { shadeCode, type ShadeCodeDeps } from './march-shade.ts'
 import { loadSavedLookTheme, prefersReducedMotion, saveLookTheme, type DofSettings, type GlowLookInput, type LookThemeId } from './looks.ts'
 import type { GlowPass, GlowSource, PortalMask, PostFx } from './glow.ts'
@@ -1256,6 +1258,7 @@ export interface Marcher {
   rebind(): void
   /** The road's paint and rails (#450, marks.ts `grid`), drawn by a Bay world's march from now on. */
   marks(bytes: ArrayBuffer, onFinish?: (profiles: RoadProfiles) => void): number
+  roadWeather(parked: ReadonlyMap<number, Car> | undefined, detailed: boolean): void
   roadField(knots: Float32Array<ArrayBuffer>, walk?: Float32Array<ArrayBuffer>): void
   /** The wall planes round the eye (wall-surface.ts, #1440). */
   wallField(planes: Float32Array<ArrayBuffer>): void
@@ -1822,6 +1825,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
       { binding: 7, visibility: F, buffer: {} },
       { binding: 8, visibility: F, buffer: {} },
       { binding: 9, visibility: F, buffer: {} },
+      { binding: 10, visibility: F, buffer: {} },
     ],
   })
   const shadeLayout1 = device.createBindGroupLayout({
@@ -1845,6 +1849,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
       { binding: 2, visibility: C, buffer: { type: 'read-only-storage' } },
       { binding: 3, visibility: C, buffer: {} },
       { binding: 4, visibility: C, texture: { sampleType: 'unfilterable-float', viewDimension: '2d-array' } },
+      { binding: 10, visibility: C, buffer: {} },
     ],
   })
   const reflClassifyLayout1 = device.createBindGroupLayout({
@@ -3053,6 +3058,11 @@ fn clayNormal(p: vec3f) -> vec3f {
   const screen = { texture: screenTexture, view: screenTexture.createView(), up: 0, moon: 0, sky: false, portal: false, rect: [0, 0, 1, 1] as [number, number, number, number] }
   const roadBuffer = device.createBuffer({ label: 'road survey', size: world.options.surveyedWalls ? (WALL_AT + WALL_WORDS) * 4 : 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
   const noWalk = new Float32Array(4)
+  let detailedRain = DEVICE !== 'phone'
+  const runoff = world.options.surveyedWalls && detailedRain && hasCompute && !behind
+    ? await createRoadRunoff(device, world, globals, roadBuffer, sunMaps.all, GLOBALS + treeCommonWgsl(world) + SKY_COLUMN + SUNLIT + ROAD_BASIS)
+    : null
+  const waterMap = runoff?.map ?? device.createBuffer({ size: ROAD_WATER_BYTES, usage: GPUBufferUsage.UNIFORM })
   let marksBuffer = device.createBuffer({ label: 'marks', size: 32, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
   const localLights = createLocalLights(device)
   const tubeLights = createTubeLights(device, format)
@@ -3325,6 +3335,7 @@ fn clayNormal(p: vec3f) -> vec3f {
       { binding: 7, resource: { buffer: localLights.buffer } },
       { binding: 8, resource: { buffer: tubeLights.buffer } },
       { binding: 9, resource: { buffer: knobs.buffer } },
+      { binding: 10, resource: { buffer: waterMap } },
     ],
   })
   const makeSunBind0 = () => device.createBindGroup({
@@ -3340,6 +3351,7 @@ fn clayNormal(p: vec3f) -> vec3f {
       { binding: 2, resource: { buffer: world.topBuffer } },
       { binding: 3, resource: { buffer: looks } },
       { binding: 4, resource: sunMaps.all },
+      { binding: 10, resource: { buffer: waterMap } },
     ],
   })
   const makeReflSkyBind2 = () => device.createBindGroup({
@@ -3836,6 +3848,9 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
       addWallSkid(start, end, normal, width, strength) { return ring.addWallSkid(start, end, normal, width, strength) },
       addGraffiti(pos, normal, size, color, seed, upHint) { return ring.addGraffiti(pos, normal, size, color, seed, upHint) },
       addPoster(pos, normal, width, height, color, seed, upHint) { return ring.addPoster(pos, normal, width, height, color, seed, upHint) },
+      addConcreteSpall(pos, normal, radius, intensity, edgeContrast) { return ring.addConcreteSpall(pos, normal, radius, intensity, edgeContrast) },
+      addMetalSlag(pos, normal, radius, slagGlow, coolRate) { return ring.addMetalSlag(pos, normal, radius, slagGlow, coolRate) },
+      addWoodSplinter(pos, normal, radius, grainHint) { return ring.addWoodSplinter(pos, normal, radius, grainHint) },
       step(dt, rainIntensity = 0) { ring.step(dt, rainIntensity) },
       sync(referencePos, rainWetness = 0, worldTime = 0) {
         if (destroyed) throw new Error('decals: cannot sync after destroy()')
@@ -4697,7 +4712,12 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
       shadeBind0 = makeShadeBind0()
       sunBind0 = makeSunBind0()
       if (reflWorldBind0) reflWorldBind0 = makeReflWorldBind0()
+      runoff?.rebind()
       voxelizer?.rebind()
+    },
+    roadWeather(parked, detailed) {
+      detailedRain = detailed && DEVICE !== 'phone'
+      if (runoff) runoff.parked = parked
     },
     roadField(knots, walk) {
       if (world.options.surveyedWalls) {
@@ -4849,6 +4869,9 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
         skyGain[2] = extra?.skyShExposure !== undefined && skyShExposure !== baseSkyExposure && baseSkyExposure > 0 ? skyShExposure / baseSkyExposure : 1.0
         skyGain[3] = extra?.aerialExposure !== undefined && aerialExposure !== baseSkyExposure && baseSkyExposure > 0 ? aerialExposure / baseSkyExposure : 1.0
       }
+      const richRain = detailedRain && !fastShadeOn
+      const film = runoff && !isReadback && !podiumFast ? runoff.advance(encoder, rawView.eye, time, rain, richRain) : rain
+      f[GLOBALS_LIGHT_SUN_F32 + 29] = Math.max(rain, film)
       const anchor = tell(view, to.size, marchFlags, time, starts)
       if (!isReadback) {
         lastDrawAnchor[0] = anchor[0]
@@ -5230,7 +5253,7 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
       shadeExtraBuf[SHADE_EXTRA_SKY_REFLECT_F32] = extra?.reflectedSkyWhiten ?? 0
       shadeExtraBuf[SHADE_EXTRA_SKY_REFLECT_F32 + 1] = extra?.bayWaterStyle ?? 0
       shadeExtraBuf[SHADE_EXTRA_SKY_REFLECT_F32 + 2] = extra?.foliageClean ?? 0
-      shadeExtraBuf[SHADE_EXTRA_SKY_REFLECT_F32 + 3] = 0
+      shadeExtraBuf[SHADE_EXTRA_SKY_REFLECT_F32 + 3] = richRain ? (runoff && film > 0.01 ? 1 : 0) : -1
       // Rolling toroidal ground trails (floats 112..119, #1559).
       if (canGroundTrails && extGroundTrails && !isReadback) {
         const tp = extGroundTrails.shaderParams(anchor)
@@ -6063,6 +6086,8 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
       ]) {
         if (tex) safe(() => tex.destroy())
       }
+      if (runoff) runoff.destroy()
+      else waterMap.destroy()
       for (const buf of [
         globals, looks, traceParams, shadeExtra, roadBuffer, marksBuffer,
         clusterFallbackParams, clusterFallbackLights, clusterFallbackGrid, clusterFallbackIndices, clusterFallbackGobos,

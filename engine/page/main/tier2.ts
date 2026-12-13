@@ -419,9 +419,15 @@ export async function bootTier2(ctx: EngineContext<GameServices>): Promise<void>
       const bodyAt = seated?.at ?? feet?.at
       if (!bodyAt) return
       const distance = Math.hypot(bodyAt[0] - at[0], bodyAt[1] + (seated ? 0 : 9) - at[1], bodyAt[2] - at[2])
-      playerHealth.damage({ kind: 'explosion', radius, distance }, { x: bodyAt[0], z: bodyAt[2] })
+      if (playerHealth.damage({ kind: 'explosion', radius, distance }, { x: bodyAt[0], z: bodyAt[2] })) {
+        combatSpells?.onPlayerDamage({ x: at[0], z: at[2] }, 0.8)
+      }
     },
-    onCollision: (speed, at, inVehicle) => playerHealth.damage({ kind: 'collision', speed, inVehicle }, { x: at[0], z: at[2] }),
+    onCollision: (speed, at, inVehicle) => {
+      if (playerHealth.damage({ kind: 'collision', speed, inVehicle }, { x: at[0], z: at[2] })) {
+        combatSpells?.onPlayerDamage({ x: at[0], z: at[2] }, 0.65)
+      }
+    },
     shots, createToldScratch, extrapolatePose, readInto, rehireDelay, ball, boxEdit, clusterBoxes, rows, splitWideRemovals, strikePedestrians,
   })
   moverBridge.setMoverLost(() => localUi?.moverLost())
@@ -546,7 +552,11 @@ export async function bootTier2(ctx: EngineContext<GameServices>): Promise<void>
 
   realmsMaking = createRealmsAndMaking({
     query, core, getInner, world, march, far, joined, over, controls, me, alive, tempo, folkClock,
-    damagePlayer: (hit, from) => playerHealth.damage(hit, from),
+    damagePlayer: (hit, from) => {
+      const hurt = playerHealth.damage(hit, from)
+      if (hurt) combatSpells?.onPlayerDamage(from, 0.72)
+      return hurt
+    },
     recoveryBusy,
     setWorldHour: (fn) => { atmos.worldHour = fn }, pose, view: () => camera.view(), first, others,
     debris, smoke, falling, roadTracks, carWheels, moving, asked: moverBridge.asked, shocks, cuts,
@@ -589,6 +599,7 @@ export async function bootTier2(ctx: EngineContext<GameServices>): Promise<void>
     getGroundTrails: () => pipelines.groundTrails,
     getWindField: () => pipelines.windField,
     getCatenaryWires: () => pipelines.catenaryWires,
+    getCarWheels: () => pipelines.carWheels,
     isPlayerDead: () => playerHealth.health === 0,
     getRealmUiRef: () => localUi?.realmUiRef ?? null, getTelemetry: () => worldUi.telemetry,
     getTools: () => toolsApi?.tools ?? [], getTool: () => toolsApi?.tool ?? 0, pickTool: (i) => { toolsApi?.pickTool(i) },
@@ -811,7 +822,7 @@ export async function bootTier2(ctx: EngineContext<GameServices>): Promise<void>
     blast, ignite, strike, make, put, change, burst: (n) => frameLoop.burst(n),
     shoot: () => cs.shoot(), cut: (at, radius) => cs.cut(at, radius), place,
     wheelVehicles, drawAhead: moverBridge.drawAhead, fallOn: moverBridge.fallOn,
-    stepSpells: cs.stepSpells, stepFight: cs.stepFight, drawSpells: cs.drawSpells, syncWeapon: cs.syncWeapon, worldPace: cs.worldPace,
+    stepSpells: cs.stepSpells, stepFight: cs.stepFight, drawSpells: cs.drawSpells, combatOptics: cs.combatOptics, cycleThermalOptic: () => cs.shooterApi.cycleThermalMode(), syncWeapon: cs.syncWeapon, worldPace: cs.worldPace,
     shade, car, fineCar, hands, carried, block, beforeEye, thing, restedRows, rowsOf, fineRows, ball, stream,
     compat,
   })

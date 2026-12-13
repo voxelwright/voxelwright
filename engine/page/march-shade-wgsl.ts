@@ -203,7 +203,7 @@ struct ShadeExtra {
   hover: vec4u,
   // x: visibleSkyExposure, y: reflectedSkyExposure, z: skyShExposure, w: aerialExposure (#1042).
   skyExposures: vec4f,
-  // x: reflected-sky whitening (0 = off), y: Style C Bay water (0 = off), z: Style C foliage clean (0 = off), w: unused (#1051, #1159).
+  // x: reflected-sky whitening (0 = off), y: Style C Bay water (0 = off), z: Style C foliage clean (0 = off), w: rain mode (-1 simple, 0 global, 1 local film).
   skyReflect: vec4f,
   // Ground trails (#1559): xy = toroidal patch origin relative to march anchor (cells), zw = wrap UV offset in [0, 1).
   trailOrigin: vec4f,

@@ -1872,14 +1872,21 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
           if (useReact) reactiveWritten = true
         }
         if (drawCombat && combat) {
+          const loadReact: GPULoadOp = reactiveWritten ? 'load' : 'clear'
           overlayGraph.addPass({
             name: 'post-combat',
             kind: 'render',
-            colorAttachments: [{ texture: colH, loadOp: 'load', storeOp: 'store' }],
+            colorAttachments: useReact
+              ? [
+                  { texture: colH, loadOp: 'load', storeOp: 'store' },
+                  { texture: reactH!, loadOp: loadReact, storeOp: 'store', clearValue: [0, 0, 0, 0] },
+                ]
+              : [{ texture: colH, loadOp: 'load', storeOp: 'store' }],
             viewport: to.size,
             sideEffect: true,
-            execute: ({ pass }) => combat.record(pass),
+            execute: ({ pass }) => combat.record(pass, useReact),
           })
+          if (useReact) reactiveWritten = true
         }
         if (drawFroxel && froxelFog) {
           const loadReact: GPULoadOp = reactiveWritten ? 'load' : 'clear'

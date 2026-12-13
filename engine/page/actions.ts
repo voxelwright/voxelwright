@@ -45,6 +45,7 @@ export const DEFAULT_ACTIONS = [
   { id: 'grab', label: 'Pick up / Put down', group: 'tools', defaultCode: 'KeyG', scope: 'foot', rebindable: true, pad: '—', touch: 'Grab' },
   { id: 'rewind', label: 'Throw / Rewind time', group: 'tools', defaultCode: 'KeyT', scope: 'foot', rebindable: true, pad: 'D-pad ←', touch: 'Rewind' },
   { id: 'reload', label: 'Reload firearm', group: 'tools', defaultCode: 'KeyR', scope: 'foot', rebindable: true, pad: 'X', touch: 'Reload' },
+  { id: 'thermalOptic', label: 'Cycle thermal optic', group: 'tools', defaultCode: 'KeyL', scope: 'foot', rebindable: true, pad: '—', touch: 'Thermal' },
   { id: 'ignite', label: 'Ignite ahead', group: 'tools', defaultCode: 'Semicolon', scope: 'foot', rebindable: true, pad: '—', touch: 'Use' },
 
   // World & Navigation

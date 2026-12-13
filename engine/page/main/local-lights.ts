@@ -2,6 +2,7 @@
 import { FURNITURE_ON, ON as BAY_ON, streetLamps } from '../bay.ts'
 import { furniture, furnitureView } from '../street-furniture.ts'
 import type { Edit } from '../edits.ts'
+import type { CombatTools } from '../combat-tools.ts'
 import { patrolPulseMask } from '../hero-constants.ts'
 import type { InteriorSystem } from '../interiors.ts'
 import { LIGHT_EXTRA, type LocalLightSink } from '../lights.ts'
@@ -107,6 +108,7 @@ export interface LocalLightsDeps {
   readonly getStreetLife: () => Pick<Street, 'lights'> | null
   readonly getFalling: () => Pick<Pieces, 'emitLights'> | null
   readonly getSmoke: () => Pick<Puffs, 'lights'> | null
+  readonly getCombat?: () => Pick<CombatTools, 'emitLights'> | null
   readonly getPillars: () => Pick<PillarsLoop, 'syncLocalLights'> | null
   readonly getClusterLightsEnabled: () => boolean
 }
@@ -115,6 +117,7 @@ export interface LocalLightsController {
   readonly lampPhaseOverride: number | null
   readonly placedLamps: PlacedLamp[]
   inRoom(): boolean
+  rainSheltered(): boolean
   roomedBy(dt: number, speed: number): number
   trackLampEdit(edit: Edit): void
   emitTunnelLights(sink: LocalLightSink, v: View): void
@@ -131,7 +134,7 @@ export function createLocalLights(deps: LocalLightsDeps): LocalLightsController 
   const {
     core, pose, march, off, started, features,
     getPlayHooks, getActiveFeatures, getInteriorSys, getPodiumActive,
-    getStreetLife, getFalling, getSmoke, getPillars, getClusterLightsEnabled,
+    getStreetLife, getFalling, getSmoke, getCombat, getPillars, getClusterLightsEnabled,
   } = deps
   const spaceY = deps.spaceY ?? DEFAULT_SPACE_Y
 
@@ -140,7 +143,7 @@ export function createLocalLights(deps: LocalLightsDeps): LocalLightsController 
   // Leaves and water are not counted. The last test is what keeps an awning out: under one on the pavement the
   // metre towards the street is open (swept over the start street at 1.5 to 2.5 m: none of the open air counted).
   // Eased over a quarter of a second or so, as eyes take to a room; 0 or 1 once settled.
-  let roomed = 0
+  let roomed = 0, overhead = false, sheltered = false
   let roomX = NaN, roomY = NaN, roomZ = NaN, roomAt = -1e9, roomCached = false
   const stands = (x: number, y: number, z: number): boolean => {
     const k = core.world_kind(x, y, z) & 15
@@ -173,7 +176,8 @@ export function createLocalLights(deps: LocalLightsDeps): LocalLightsController 
     // Moving slowly still throttles to ~12 Hz (roomed eases over ~250 ms anyway).
     if (Math.abs(x - roomX) <= 2 && Math.abs(y - roomY) <= 2 && Math.abs(z - roomZ) <= 2 && now - roomAt < 80) return roomCached
     roomX = x; roomY = y; roomZ = z; roomAt = now
-    if (!covered(x, y, z)) return (roomCached = false)
+    overhead = covered(x, y, z)
+    if (!overhead) return (roomCached = false)
     let sides = 0
     for (let i = 0; i < SIDES.length; i++) {
       if (hasSideWall(x, y, z, SIDES[i][0], SIDES[i][1])) sides++
@@ -194,7 +198,10 @@ export function createLocalLights(deps: LocalLightsDeps): LocalLightsController 
   // learn that nobody at that speed is in a room: a room has walls on three sides within 8 m. (A car's tracks, wheels
   // and camera ask the core about the ground under it all the same, `groundUnder`: those sectors are still made here.)
   const roomedBy = (dt: number, speed: number): number => {
-    const to = pose.y < spaceY && speed < ROOM_SPEED && inRoom() ? 1 : 0
+    const probe = pose.y < spaceY && speed < ROOM_SPEED
+    const to = probe && inRoom() ? 1 : 0
+    // Reuse the head column even under a bridge with all four sides open.
+    sheltered = probe && overhead
     roomed += (to - roomed) * Math.min(1, dt * 4)
     if (Math.abs(to - roomed) < 0.01) roomed = to
     return roomed
@@ -324,8 +331,9 @@ export function createLocalLights(deps: LocalLightsDeps): LocalLightsController 
     march.localLights.beginFrame(v, ancX, ancY, ancZ, lightQuality, march.lights, march.rain)
     const podiumActive = getPodiumActive()
     if (getInteriorSys()?.active) {
-      // Indoors at y = 420 m: only interior room lights (ceiling lamps, pizza oven glow) affect the room.
+      // Indoors at y = 420 m: only interior room lights (ceiling lamps, pizza oven glow) and muzzle bounce affect the room.
       if (!podiumActive) features.lights(march.localLights)
+      getCombat?.()?.emitLights(march.localLights)
       march.localLights.finishFrame()
       return
     }
@@ -334,6 +342,7 @@ export function createLocalLights(deps: LocalLightsDeps): LocalLightsController 
     getStreetLife()?.lights(march.localLights)
     getFalling()?.emitLights(march.localLights)
     getSmoke()?.lights(march.localLights)
+    getCombat?.()?.emitLights(march.localLights)
     portalLights?.(march.localLights)
     workbenchLights?.(march.localLights, phases)
     if (!podiumActive) features.lights(march.localLights)
@@ -388,6 +397,7 @@ export function createLocalLights(deps: LocalLightsDeps): LocalLightsController 
     placedLamps,
     inRoom,
     roomedBy,
+    rainSheltered: () => sheltered,
     trackLampEdit,
     emitTunnelLights,
     updateLocalLights,

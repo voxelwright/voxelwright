@@ -1,0 +1,14 @@
+// Resolved high stones lose their paint and catch the last low light.
+module relief {
+  fn road_peak(height: unit) -> unit {
+    return smoothstep(0.38, 0.86, height)
+  }
+
+  fn road_chip(height: unit, age: unit) -> unit {
+    return road_peak(height) * mix(0.46, 0.84, age)
+  }
+
+  fn road_glint(height: unit, fleck: unit, grazing: unit) -> unit {
+    return saturate((road_peak(height) * 0.36 + smoothstep(0.86, 1.0, fleck) * 0.28) * grazing)
+  }
+}
