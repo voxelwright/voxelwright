@@ -506,7 +506,7 @@ impl JointSet {
                     let sin_t = v_len(raw_cross);
                     let cos_t = v_dot(a1, a2);
                     let align_vec = if sin_t > 1e-6 {
-                        v_scale(raw_cross, sin_t.atan2(cos_t) / sin_t)
+                        v_scale(raw_cross, crate::math::fast_atan2(sin_t, cos_t) / sin_t)
                     } else if cos_t < 0.0 {
                         // 180-degree antiparallel fallback.
                         v_scale(t1, PI)
@@ -523,7 +523,7 @@ impl JointSet {
                     let ua = ortho_perp(a1, quat_rotate(ba.rot, cfg.ref_a));
                     let va = v_cross(a1, ua);
                     let ub = ortho_perp(a2, quat_rotate(bb.rot, cfg.ref_b));
-                    let raw_angle = v_dot(ub, va).atan2(v_dot(ub, ua));
+                    let raw_angle = crate::math::fast_atan2(v_dot(ub, va), v_dot(ub, ua));
                     let cache = &mut self.joints[j_idx].cache;
                     let angle = if cfg.limits.is_some() {
                         if cache.hinge_angle_init {
@@ -582,7 +582,7 @@ impl JointSet {
                         ID_QUAT
                     };
                     let q_swing = quat_mul(qrel, quat_conj(q_twist));
-                    let twist_angle = 2.0 * q_twist[0].atan2(q_twist[3]);
+                    let twist_angle = 2.0 * crate::math::fast_atan2(q_twist[0], q_twist[3]);
                     let twist_axis = v_unit_or(quat_rotate(qfb, [1.0, 0.0, 0.0]), [1.0, 0.0, 0.0]);
                     let kt = angular_row_k(&ia, &ib, twist_axis);
                     let twist_eff = if kt > 1e-12 { 1.0 / kt } else { 0.0 };
@@ -593,7 +593,7 @@ impl JointSet {
                             let sz = q_swing[2];
                             let sr = (sy * sy + sz * sz).sqrt();
                             let (ay, az) = if sr > 1e-6 {
-                                let ang = 2.0 * sr.atan2(q_swing[3].abs());
+                                let ang = 2.0 * crate::math::fast_atan2(sr, q_swing[3].abs());
                                 (ang * sy / sr, ang * sz / sr)
                             } else {
                                 (2.0 * sy, 2.0 * sz)
@@ -1384,7 +1384,7 @@ impl JointSet {
                         let sin_t = v_len(raw_cross);
                         let cos_t = v_dot(a1, a2);
                         let align_vec = if sin_t > 1e-6 {
-                            v_scale(raw_cross, sin_t.atan2(cos_t) / sin_t)
+                            v_scale(raw_cross, crate::math::fast_atan2(sin_t, cos_t) / sin_t)
                         } else {
                             raw_cross
                         };
@@ -1424,7 +1424,7 @@ impl JointSet {
                             let ua = ortho_perp(a1, quat_rotate(ba.rot, cfg.ref_a));
                             let va = v_cross(a1, ua);
                             let ub = ortho_perp(a2, quat_rotate(bb.rot, cfg.ref_b));
-                            let raw_angle = v_dot(ub, va).atan2(v_dot(ub, ua));
+                            let raw_angle = crate::math::fast_atan2(v_dot(ub, va), v_dot(ub, ua));
                             let angle = if j.cache.hinge_angle_init {
                                 j.cache.hinge_angle + wrap_pi(raw_angle - j.cache.hinge_angle)
                             } else {
@@ -1483,7 +1483,7 @@ impl JointSet {
                                 let (sy, sz) = (q_swing[1], q_swing[2]);
                                 let sr = (sy * sy + sz * sz).sqrt();
                                 let (ay, az) = if sr > 1e-6 {
-                                    let ang = 2.0 * sr.atan2(q_swing[3].abs());
+                                    let ang = 2.0 * crate::math::fast_atan2(sr, q_swing[3].abs());
                                     (ang * sy / sr, ang * sz / sr)
                                 } else {
                                     (2.0 * sy, 2.0 * sz)
@@ -1506,7 +1506,7 @@ impl JointSet {
                                 }
                             }
                             if let Some(lim) = cfg.twist_limits {
-                                let twist_angle = 2.0 * q_twist[0].atan2(q_twist[3]);
+                                let twist_angle = 2.0 * crate::math::fast_atan2(q_twist[0], q_twist[3]);
                                 let viol = if twist_angle < lim.min {
                                     twist_angle - lim.min
                                 } else if twist_angle > lim.max {

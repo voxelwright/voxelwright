@@ -84,7 +84,7 @@ impl Body {
         let Some(at) = self.felled else { return r };
         let p = back(self.rot, r);
         let [x, z] = [0, 2].map(|a| (at[a] - self.born[a]) as f32 - self.com[a] - p[a]);
-        if x.hypot(z) > SHAFT { r } else { add(r, turn(self.rot, [x, 0.0, z])) }
+        if crate::math::fast_hypot(x, z) > SHAFT { r } else { add(r, turn(self.rot, [x, 0.0, z])) }
     }
 
     /// Starts a thing over about its foot, the way it hangs over already or, if it is straight, one of its own. What was
@@ -92,7 +92,7 @@ impl Body {
     fn tip(&mut self, at: [i32; 3]) {
         let foot = [(at[0] - self.born[0]) as f32 - self.com[0], -self.com[1], (at[2] - self.born[2]) as f32 - self.com[2]];
         let mut way = [-foot[0], 0.0, -foot[2]];
-        if way[0].hypot(way[2]) < 0.5 {
+        if crate::math::fast_hypot(way[0], way[2]) < 0.5 {
             let own = at[0].wrapping_mul(73) ^ at[2].wrapping_mul(179);
             way = [[1.0, 0.0, 0.3], [-0.3, 0.0, 1.0], [-1.0, 0.0, -0.3], [0.3, 0.0, -1.0]][(own >> 2 & 3) as usize];
         }
@@ -202,7 +202,7 @@ impl Bodies {
         }
         for i in 0..self.list.len() {
             let b = &self.list[i];
-            let fast = b.vel[0].hypot(b.vel[2]);
+            let fast = crate::math::fast_hypot(b.vel[0], b.vel[2]);
             if b.asleep || fast < SLOWEST || !b.live.as_ref().is_some_and(|l| l.rides() && !l.ghost) {
                 continue;
             }
@@ -376,7 +376,7 @@ impl Bodies {
         let far = REACH.max(furniture::ARM) + 2;
         let (lo, hi) = ([at[0] - far, at[2] - far], [at[0] + far + 1, at[2] + far + 1]);
         furniture::any(lo, hi) && furniture::standing(lo, hi).iter().any(|f| {
-            let away = ((f.at[0] - at[0]) as f32).hypot((f.at[2] - at[2]) as f32);
+            let away = crate::math::fast_hypot((f.at[0] - at[0]) as f32, (f.at[2] - at[2]) as f32);
             takes(f.what).is_some_and(|(needs, _)| energy < needs.min(BURIED) * JOULE)
                 && (away <= REACH as f32 + f.thick && at[1] < f.at[1] + f.high || f.has(at))
                 && self.ground.kind(f.at[0], f.at[1] + 10, f.at[2]) != 0

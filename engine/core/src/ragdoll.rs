@@ -196,14 +196,16 @@ pub fn q_from_axis_angle(axis: Vec3, angle: f32) -> Quat {
 #[inline]
 pub fn q_from_rotvec(rv: Vec3) -> Quat {
     let theta2 = v_len_sq(rv);
-    if theta2 < 1e-8 {
-        // Second-order Taylor expansion avoids 0/0 near zero angle.
-        q_norm([0.5 * rv[0], 0.5 * rv[1], 0.5 * rv[2], 1.0 - 0.125 * theta2])
+    if theta2 < 1e-3 {
+        // Exact 4th-order Taylor expansion for small 240 Hz steps (< 1 ULP, zero sqrt/trig).
+        let k = 0.5 - theta2 * (1.0 / 48.0);
+        let c = 1.0 - theta2 * 0.125 + theta2 * theta2 * (1.0 / 384.0);
+        q_norm([rv[0] * k, rv[1] * k, rv[2] * k, c])
     } else {
         let theta = theta2.sqrt();
-        let half = 0.5 * theta;
-        let k = half.sin() / theta;
-        [rv[0] * k, rv[1] * k, rv[2] * k, half.cos()]
+        let (sin_h, cos_h) = crate::math::fast_sin_cos(0.5 * theta);
+        let k = sin_h / theta;
+        [rv[0] * k, rv[1] * k, rv[2] * k, cos_h]
     }
 }
 
@@ -212,12 +214,21 @@ pub fn q_from_rotvec(rv: Vec3) -> Quat {
 pub fn q_to_rotvec(q: Quat) -> Vec3 {
     let q = if q[3] < 0.0 { [-q[0], -q[1], -q[2], -q[3]] } else { q };
     let v = [q[0], q[1], q[2]];
-    let v_len = v_len(v);
-    if v_len < 1e-6 {
-        v_scale(v, 2.0)
+    let v2 = v_len_sq(v);
+    if v2 < 1e-4 * q[3] * q[3] {
+        // Small-angle exact expansion: 2*atan(v/w)/v = (2/w)*(1 - (v/w)^2/3), < 1 ULP, zero sqrt/atan2.
+        let inv_w = 1.0 / q[3].max(1e-8);
+        let t2 = v2 * inv_w * inv_w;
+        let k = 2.0 * inv_w * (1.0 - t2 * (1.0 / 3.0));
+        v_scale(v, k)
     } else {
-        let angle = 2.0 * v_len.atan2(q[3]);
-        v_scale(v, angle / v_len)
+        let v_len = v2.sqrt();
+        if v_len < 1e-6 {
+            v_scale(v, 2.0)
+        } else {
+            let angle = 2.0 * crate::math::fast_atan2(v_len, q[3]);
+            v_scale(v, angle / v_len)
+        }
     }
 }
 
@@ -225,7 +236,7 @@ pub fn q_to_rotvec(q: Quat) -> Vec3 {
 #[inline]
 pub fn q_angle_between(a: Quat, b: Quat) -> f32 {
     let dot = (a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3]).abs().min(1.0);
-    2.0 * dot.acos()
+    2.0 * crate::math::fast_acos(dot)
 }
 
 /// Spherical linear interpolation along the shortest arc.
@@ -247,10 +258,10 @@ pub fn q_slerp(a: Quat, b: Quat, t: f32) -> Quat {
             a[3] + (b[3] - a[3]) * t,
         ]);
     }
-    let theta = dot.clamp(-1.0, 1.0).acos();
-    let inv_sin = theta.sin().recip();
-    let wa = ((1.0 - t) * theta).sin() * inv_sin;
-    let wb = (t * theta).sin() * inv_sin;
+    let theta = crate::math::fast_acos(dot.clamp(-1.0, 1.0));
+    let inv_sin = crate::math::fast_sin_cos(theta).0.recip();
+    let wa = crate::math::fast_sin_cos((1.0 - t) * theta).0 * inv_sin;
+    let wb = crate::math::fast_sin_cos(t * theta).0 * inv_sin;
     q_norm([
         a[0] * wa + b[0] * wb,
         a[1] * wa + b[1] * wb,
@@ -1091,7 +1102,7 @@ fn compute_hinge_angle(qa: Quat, qb: Quat, axis_local: Vec3, perp_local: Vec3) -
     let u_c_proj = v_sub(u_c, v_scale(a_w, v_dot(u_c, a_w)));
     let sin_a = v_dot(v_cross(u_p, u_c_proj), a_w);
     let cos_a = v_dot(u_p, u_c_proj);
-    sin_a.atan2(cos_a)
+    crate::math::fast_atan2(sin_a, cos_a)
 }
 
 /// Enforces either a 1-DOF hinge limit or a 3-DOF swing-cone + twist limit.
@@ -1103,7 +1114,7 @@ fn solve_joint_limit(a: &mut BoneState, b: &mut BoneState, limit: &JointLimit) {
             let a_c = q_rotate(b.rot, axis);
             let dot_a = v_dot(a_c, a_p).clamp(-1.0, 1.0);
             if dot_a < 0.999_999 {
-                let angle = dot_a.acos();
+                let angle = crate::math::fast_acos(dot_a);
                 let cross = v_cross(a_c, a_p);
                 let align_axis = if v_len_sq(cross) > 1e-10 {
                     v_unit_or(cross, v_perp(a_p))
@@ -1134,7 +1145,7 @@ fn solve_joint_limit(a: &mut BoneState, b: &mut BoneState, limit: &JointLimit) {
             let d_p = q_rotate(a.rot, cone_axis_parent);
             let d_c = q_rotate(b.rot, twist_axis_child);
             let cos_s = v_dot(d_p, d_c).clamp(-1.0, 1.0);
-            let swing = cos_s.acos();
+            let swing = crate::math::fast_acos(cos_s);
             if swing > max_swing {
                 let excess = swing - max_swing;
                 let cross = v_cross(d_c, d_p);
@@ -1152,7 +1163,7 @@ fn solve_joint_limit(a: &mut BoneState, b: &mut BoneState, limit: &JointLimit) {
                 q_rel = [-q_rel[0], -q_rel[1], -q_rel[2], -q_rel[3]];
             }
             let proj = v_dot([q_rel[0], q_rel[1], q_rel[2]], twist_axis_child);
-            let twist_angle = 2.0 * proj.atan2(q_rel[3]);
+            let twist_angle = 2.0 * crate::math::fast_atan2(proj, q_rel[3]);
             if twist_angle < min_twist {
                 let t_w = q_rotate(b.rot, twist_axis_child);
                 solve_angular_correction(a, b, v_scale(t_w, min_twist - twist_angle));
@@ -1440,8 +1451,8 @@ impl DetachedLimb {
 
         // 5. Derive velocities & apply Coulomb friction.
         let inv_h = 1.0 / h;
-        let lin_damp = (-0.5 * h).exp();
-        let ang_damp = (-1.5 * h).exp();
+        let lin_damp = crate::math::fast_exp_neg(0.5 * h);
+        let ang_damp = crate::math::fast_exp_neg(1.5 * h);
         for (idx, b) in self.bones.iter_mut().enumerate().take(n) {
             b.vel = v_clamp_len(v_scale(v_sub(b.pos, prev_pos[idx]), inv_h), MAX_LIN_VEL);
             let dq = q_mul(b.rot, q_conj(prev_rot[idx]));
@@ -3213,7 +3224,7 @@ impl Ragdoll {
                     let pel_right = q_rotate(pel.rot, [1.0, 0.0, 0.0]);
                     let fwd_s = v_dot(self.reflex_state.stumble_dir, pel_fwd);
                     let side_s = v_dot(self.reflex_state.stumble_dir, pel_right);
-                    let phase = (self.reflex_state.stumble_timer * 14.0).sin();
+                    let phase = crate::math::fast_sin_cos(self.reflex_state.stumble_timer * 14.0).0;
 
                     let ch = PoseChannels {
                         lean: (-0.22 * fwd_s * w).clamp(-0.4, 0.4),
@@ -3598,8 +3609,8 @@ impl Ragdoll {
 
         // 7. Derive velocities from constrained displacements + subtle air damping.
         let inv_h = 1.0 / h;
-        let lin_damp = (-0.4 * h).exp();
-        let ang_damp = (-1.2 * h).exp();
+        let lin_damp = crate::math::fast_exp_neg(0.4 * h);
+        let ang_damp = crate::math::fast_exp_neg(1.2 * h);
         for b in BoneId::ALL {
             let idx = b.index();
             if self.is_missing(b) {

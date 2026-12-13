@@ -485,7 +485,7 @@ impl Bodies {
         }
         let weight = G / b.inv_mass;
         let lift = buoy.force[1];
-        let push = buoy.force[0].hypot(buoy.force[2]);
+        let push = crate::math::fast_hypot(buoy.force[0], buoy.force[2]);
         // Anything buoyant enough to float (e.g. wood crate, hollow car cabin) always wakes as water rises to lift it.
         if lift >= 0.85 * weight {
             return true;
@@ -515,7 +515,7 @@ impl Bodies {
         };
         let n_eff = (weight - lift).max(0.0);
         let half_base = (0.5 * (hi[0] - lo[0]).min(hi[2] - lo[2])).max(0.5);
-        let torque_xz = buoy.torque[0].hypot(buoy.torque[2]);
+        let torque_xz = crate::math::fast_hypot(buoy.torque[0], buoy.torque[2]);
         if torque_xz > n_eff * half_base * 0.8 {
             return true;
         }
@@ -1289,7 +1289,7 @@ impl Bodies {
                                 if buoy.submerged_cells > 0 {
                                     w_settled = true;
                                     w_lift = buoy.force[1];
-                                    w_push = buoy.force[0].hypot(buoy.force[2]);
+                                    w_push = crate::math::fast_hypot(buoy.force[0], buoy.force[2]);
                                 }
                             }
                         }
@@ -1914,14 +1914,14 @@ fn rope_pull_xz(pos: V, anchors: &[V]) -> [f32; 2] {
             let a = [anchors[i][0], anchors[i][2]];
             for j in i + 1..n {
                 let b = [anchors[j][0], anchors[j][2]];
-                let ab = (b[0] - a[0]).hypot(b[1] - a[1]);
+                let ab = crate::math::fast_hypot(b[0] - a[0], b[1] - a[1]);
                 if ab < 1e-3 {
                     continue;
                 }
                 for k in j + 1..n {
                     let c = [anchors[k][0], anchors[k][2]];
-                    let bc = (c[0] - b[0]).hypot(c[1] - b[1]);
-                    let ca = (a[0] - c[0]).hypot(a[1] - c[1]);
+                    let bc = crate::math::fast_hypot(c[0] - b[0], c[1] - b[1]);
+                    let ca = crate::math::fast_hypot(a[0] - c[0], a[1] - c[1]);
                     if bc < 1e-3 || ca < 1e-3 {
                         continue;
                     }
@@ -2271,7 +2271,7 @@ fn ghost_sweep_hits(ghost: &Body, m: &GhostMove, he: V, dist: f32, other: &Body)
     let overlap_dist = (t_exit - t_enter) * dist;
     let cos_half = (0..4).map(|k| m.from_rot[k] * m.to_rot[k]).sum::<f32>().abs().clamp(0.0, 1.0);
     let rot_span = if dist < 1e-4 { 1.0 } else { (t_exit - t_enter).max(0.0) };
-    let rot_arc = 2.0 * cos_half.acos() * ghost.radius * rot_span;
+    let rot_arc = 2.0 * crate::math::fast_acos(cos_half) * ghost.radius * rot_span;
     let steps = ((overlap_dist / 0.5).max(rot_arc / 0.5).ceil() as usize).clamp(1, 256);
     for i in 0..=steps {
         let u = i as f32 / steps as f32;
@@ -2407,8 +2407,8 @@ mod tests {
             );
             let weight = G / b.inv_mass;
             let n_eff = (weight - buoy.force[1]).max(0.0);
-            let push = buoy.force[0].hypot(buoy.force[2]);
-            let torque_xz = buoy.torque[0].hypot(buoy.torque[2]);
+            let push = crate::math::fast_hypot(buoy.force[0], buoy.force[2]);
+            let torque_xz = crate::math::fast_hypot(buoy.torque[0], buoy.torque[2]);
             assert!(push <= 0.7 * n_eff * 0.9, "test must exercise tipping, not sliding (push={push:.1}, slip={:.1})", 0.7 * n_eff * 0.9);
             assert!(
                 torque_xz > n_eff * rot_half_base * 0.8 && torque_xz < n_eff * 5.0 * 0.8,

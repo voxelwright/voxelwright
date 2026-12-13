@@ -208,15 +208,21 @@ impl Hull {
         self.set_bounds(lo, hi);
     }
 
-    pub(super) fn holds(&self, b: &Body, point: V) -> bool {
-        if (0..3).any(|a| (point[a] - self.mid[a]).abs() > self.half[a] + 1e-4) {
-            return false;
-        }
+    /// Fast check assuming `|point - self.mid| <= self.half + 1e-4` was already verified by SIMD filter.
+    #[inline]
+    fn holds_in_obb(&self, b: &Body, point: V) -> bool {
         if point[1] >= self.waist[0] - 1e-4 && point[1] <= self.waist[1] + 1e-4 {
             return true;
         }
         let c = [0, 1, 2].map(|a| ((point[a] + b.com[a]).floor() as i32).clamp(0, b.size[a] as i32 - 1) as usize);
         self.inside[b.at(c[0], c[1], c[2])]
+    }
+
+    pub(super) fn holds(&self, b: &Body, point: V) -> bool {
+        if (0..3).any(|a| (point[a] - self.mid[a]).abs() > self.half[a] + 1e-4) {
+            return false;
+        }
+        self.holds_in_obb(b, point)
     }
 
     /// Highest Y (COM frame) where `inside` is solid across `(cx, cz)` overlapping `[x0..=x1, z0..=z1]` in `b`'s grid.
@@ -250,7 +256,12 @@ impl Boxed {
     /// `f32` keeps at the body's distance from it, and a point on a face fell one side of it or the other with the
     /// origin.
     fn of(b: &Body, hull: &Hull, from: V) -> Boxed {
-        Boxed { mid: add(sub(b.pos, from), turn(b.rot, hull.mid)), ways: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]].map(|w| turn(b.rot, w)), half: hull.half }
+        let ways = crate::math::quat_to_inv_rot_mat(b.rot);
+        let mid_rot = add(
+            add(scale(ways[0], hull.mid[0]), scale(ways[1], hull.mid[1])),
+            scale(ways[2], hull.mid[2]),
+        );
+        Boxed { mid: add(sub(b.pos, from), mid_rot), ways, half: hull.half }
     }
 
     fn of_points(b: &Body, from: V) -> Boxed {
@@ -270,21 +281,48 @@ impl Boxed {
             let h = [b.size[0] as f32 * 0.5, b.size[1] as f32 * 0.5, b.size[2] as f32 * 0.5];
             ([h[0] - b.com[0], h[1] - b.com[1], h[2] - b.com[2]], h)
         };
-        Boxed { mid: add(sub(b.pos, from), turn(b.rot, local_mid)), ways: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]].map(|w| turn(b.rot, w)), half }
+        let ways = crate::math::quat_to_inv_rot_mat(b.rot);
+        let mid_rot = add(
+            add(scale(ways[0], local_mid[0]), scale(ways[1], local_mid[1])),
+            scale(ways[2], local_mid[2]),
+        );
+        Boxed { mid: add(sub(b.pos, from), mid_rot), ways, half }
     }
 
     /// How far it reaches from its middle along a way.
+    #[inline]
     fn reach(&self, u: V) -> f32 {
-        (0..3).map(|k| self.half[k] * dot(self.ways[k], u).abs()).sum()
+        self.half[0] * dot(self.ways[0], u).abs()
+            + self.half[1] * dot(self.ways[1], u).abs()
+            + self.half[2] * dot(self.ways[2], u).abs()
     }
 
     /// Its eight corners, twelve edge midpoints, six face centers, and four mid-height flank quarter points.
-    fn outer(&self) -> impl Iterator<Item = V> + '_ {
-        (0..27)
-            .map(|k| [k % 3, k / 3 % 3, k / 9].map(|s| s as f32 - 1.0))
-            .filter(|s| s.iter().filter(|&&v| v == 0.0).count() <= 2)
-            .chain([[0.5, 0.0, 1.0], [-0.5, 0.0, 1.0], [0.5, 0.0, -1.0], [-0.5, 0.0, -1.0]])
-            .map(|s| (0..3).fold(self.mid, |p, k| add(p, scale(self.ways[k], s[k] * self.half[k]))))
+    fn outer_points(&self) -> [V; 30] {
+        let wx = scale(self.ways[0], self.half[0]);
+        let wy = scale(self.ways[1], self.half[1]);
+        let wz = scale(self.ways[2], self.half[2]);
+        let mut out = [[0.0f32; 3]; 30];
+        let mut idx = 0usize;
+        for iz in -1..=1 {
+            let pz = add(self.mid, scale(wz, iz as f32));
+            for iy in -1..=1 {
+                let pyz = add(pz, scale(wy, iy as f32));
+                for ix in -1..=1 {
+                    if ix == 0 && iy == 0 && iz == 0 {
+                        continue;
+                    }
+                    out[idx] = add(pyz, scale(wx, ix as f32));
+                    idx += 1;
+                }
+            }
+        }
+        let hx = scale(wx, 0.5);
+        out[26] = add(add(self.mid, hx), wz);
+        out[27] = add(sub(self.mid, hx), wz);
+        out[28] = sub(add(self.mid, hx), wz);
+        out[29] = sub(sub(self.mid, hx), wz);
+        out
     }
 }
 
@@ -366,15 +404,43 @@ pub(super) fn meet(a: &Body, ha: &Hull, b: &Body, hb: &Hull, found: &mut Vec<(V,
         // The one whose point it is leaves the other along `out`.
         let out = if flip { scale(n, -1.0) } else { n };
         let (own, boxed, apart) = (Boxed::of(one, mine, one.pos), Boxed::of(other, theirs, other.pos), sub(one.pos, other.pos));
-        for r in one.turned.iter().copied().chain(own.outer()) {
-            let from = add(apart, r);
-            if dot(from, from) > other.radius * other.radius || !theirs.holds(other, back(other.rot, from)) {
-                continue;
+        let other_r2 = other.radius * other.radius;
+        let out_reach = boxed.reach(out);
+        let [r0, r1, r2] = boxed.ways;
+        let outer = own.outer_points();
+        let mut test_slice = |pts: &[V]| {
+            let chunks = pts.chunks_exact(4);
+            let rem = chunks.remainder();
+            for chunk in chunks {
+                let arr = [chunk[0], chunk[1], chunk[2], chunk[3]];
+                let (mut mask, froms, locals) = crate::simd::hull_points_filter_4(
+                    apart, other_r2, r0, r1, r2, theirs.mid, theirs.half, &arr,
+                );
+                while mask != 0 {
+                    let lane = mask.trailing_zeros() as usize;
+                    mask &= mask - 1;
+                    if theirs.holds_in_obb(other, locals[lane]) {
+                        let from = froms[lane];
+                        deepest = deepest.max((out_reach - dot(sub(from, boxed.mid), out)).clamp(0.0, over));
+                        found.push(if flip { (from, arr[lane], n, 0.0) } else { (arr[lane], from, n, 0.0) });
+                    }
+                }
             }
-            deepest = deepest.max((boxed.reach(out) - dot(sub(from, boxed.mid), out)).clamp(0.0, over));
-            // Eased as a pair (`ease`), so no touch of it is eased again for its own depth.
-            found.push(if flip { (from, r, n, 0.0) } else { (r, from, n, 0.0) });
-        }
+            for &r in rem {
+                let from = add(apart, r);
+                if dot(from, from) > other_r2 {
+                    continue;
+                }
+                let local = [dot(r0, from), dot(r1, from), dot(r2, from)];
+                if !theirs.holds(other, local) {
+                    continue;
+                }
+                deepest = deepest.max((out_reach - dot(sub(from, boxed.mid), out)).clamp(0.0, over));
+                found.push(if flip { (from, r, n, 0.0) } else { (r, from, n, 0.0) });
+            }
+        };
+        test_slice(&one.turned);
+        test_slice(&outer);
     }
     (!found.is_empty()).then_some((n, deepest)).or_else(|| {
         // OBBs overlap (`part` returned `Some`) yet no sampled point landed in `holds`; synthesize a fallback contact
@@ -506,14 +572,45 @@ pub(super) fn meet_body(veh: &Body, hull: &Hull, other: &Body, veh_is_first: boo
     let own_other = Boxed::of_points(other, other.pos);
     let apart = sub(other.pos, veh.pos);
     let before = found.len();
-    for r_other in other.turned.iter().copied().chain(own_other.outer()).chain(std::iter::once(own_other.mid)) {
-        let from_veh = add(apart, r_other);
-        if dot(from_veh, from_veh) > veh.radius * veh.radius || !hull.holds(veh, back(veh.rot, from_veh)) {
-            continue;
+    let veh_r2 = veh.radius * veh.radius;
+    let out_reach = veh_box.reach(n_out);
+    let [r0, r1, r2] = veh_box.ways;
+    let outer = own_other.outer_points();
+    let mid_arr = [own_other.mid];
+    let mut test_slice = |pts: &[V]| {
+        let chunks = pts.chunks_exact(4);
+        let rem = chunks.remainder();
+        for chunk in chunks {
+            let arr = [chunk[0], chunk[1], chunk[2], chunk[3]];
+            let (mut mask, froms, locals) = crate::simd::hull_points_filter_4(
+                apart, veh_r2, r0, r1, r2, hull.mid, hull.half, &arr,
+            );
+            while mask != 0 {
+                let lane = mask.trailing_zeros() as usize;
+                mask &= mask - 1;
+                if hull.holds_in_obb(veh, locals[lane]) {
+                    let from_veh = froms[lane];
+                    let depth = (out_reach - dot(sub(from_veh, veh_box.mid), n_out)).clamp(0.0, over);
+                    push_contact(from_veh, arr[lane], depth, found);
+                }
+            }
         }
-        let depth = (veh_box.reach(n_out) - dot(sub(from_veh, veh_box.mid), n_out)).clamp(0.0, over);
-        push_contact(from_veh, r_other, depth, found);
-    }
+        for &r_other in rem {
+            let from_veh = add(apart, r_other);
+            if dot(from_veh, from_veh) > veh_r2 {
+                continue;
+            }
+            let local = [dot(r0, from_veh), dot(r1, from_veh), dot(r2, from_veh)];
+            if !hull.holds(veh, local) {
+                continue;
+            }
+            let depth = (out_reach - dot(sub(from_veh, veh_box.mid), n_out)).clamp(0.0, over);
+            push_contact(from_veh, r_other, depth, found);
+        }
+    };
+    test_slice(&other.turned);
+    test_slice(&outer);
+    test_slice(&mid_arr);
     if found.len() == before {
         let clamp_to = |pt: V, bx: &Boxed| -> V {
             (0..3).fold(bx.mid, |acc, k| add(acc, scale(bx.ways[k], dot(sub(pt, bx.mid), bx.ways[k]).clamp(-bx.half[k], bx.half[k]))))

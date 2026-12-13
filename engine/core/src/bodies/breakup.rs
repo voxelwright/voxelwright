@@ -105,7 +105,7 @@ impl Bodies {
     /// far as each material gives), what was there comes out as lumps, and what that leaves unheld comes loose.
     /// `push` is how hard it struck: its weight times the speed it lost.
     pub(super) fn crush(&mut self, at: [i32; 3], push: f32, fragments: bool) {
-        let radius = ((push / 500.0).cbrt() as i32).clamp(2, 6);
+        let radius = (crate::math::fast_cbrt_pos(push / 500.0) as i32).clamp(2, 6);
         let far = radius * 3 + 4;
         self.wake_in_cells(at, at.map(|c| c + 1), far);
         // A thing of the street that something heavy falls on goes down whole.
@@ -268,7 +268,7 @@ impl Bodies {
             cells.sort_unstable_by_key(|c| (c[1], c[2], c[0]));
             self.change(cells.iter().map(|c| Run { x0: c[0], x1: c[0] + 1, y: c[1], z: c[2], kind: 0 }).collect());
             // A drum 80 cm across empties 2.5 m round it; a tank as far as the biggest charge there is.
-            let radius = (((n as f32).cbrt() * 4.0) as i32).clamp(10, 40);
+            let radius = ((crate::math::fast_cbrt_pos(n as f32) * 4.0) as i32).clamp(10, 40);
             let wait = 0.2 + (hash3(middle[0], middle[1], middle[2], 53) % 100) as f32 * 0.002;
             self.fuses.push((middle, radius, wait));
         }
@@ -317,7 +317,7 @@ impl Bodies {
         let r = radius as f32;
         // What a blast throws out lands near: flung as far as it was, a wall lay thinly across the whole street and
         // there was no heap at its foot.
-        let push = (30.0 * r * r / (far + r) / (body.count as f32).cbrt()).min(160.0) * if body.lump { 0.45 } else { 1.0 };
+        let push = (30.0 * r * r / (far + r) / crate::math::fast_cbrt_pos(body.count as f32).max(1.0)).min(160.0) * if body.lump { 0.45 } else { 1.0 };
         let h = |seed: u32| hash3(body.born[0], body.born[1], body.born[2], seed) as f32 / u32::MAX as f32 - 0.5;
         body.thrown = radius > 0;
         body.vel = add(body.vel, scale(add(unit(away), [h(4) * 0.5, 0.35 + h(5) * 0.3, h(6) * 0.5]), push));
