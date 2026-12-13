@@ -24,6 +24,7 @@ import {
   cacheSupportSkin,
   createAnimInstance,
   crowdVariety,
+  hasGroundChangedForLod,
   stepCharacterAnim,
   stepCharacterRootOnly,
   type CharacterAnimInstance,
@@ -119,6 +120,13 @@ export function selectCharacterLod(distCells: number, prevLod: CharacterLodTier,
  * shrinks smoothly toward `NPC_DRAW_BUDGET` so distant NPCs dither cleanly through `FADE_BAND` (1 -> 0)
  * instead of abruptly popping out, while enforcing `MAX_NPC_SLOTS` immediately on bursts so nearer NPCs
  * are never displaced by farther ones (`farthestDrawn < nearestLeftOut`).
+ *
+ * @param currentRadius Current draw cutoff distance (world cells; 10 cells = 1 m).
+ * @param wanted Scratch array of candidate NPC distances from the camera (world cells).
+ * @param wantedCount Number of populated entries in `wanted` (count).
+ * @param tanHalf `tan(fovY / 2)` of the active camera projection (dimensionless).
+ * @param dt Elapsed frame time (seconds; do NOT pass milliseconds — controls exponential damping and growth/s).
+ * @returns Next frame's draw cutoff distance (world cells).
  */
 export function stepCrowdDrawRadius(
   currentRadius: number,
@@ -163,17 +171,44 @@ export function stepCrowdDrawRadius(
   return Math.min(softTarget, currentRadius + RADIUS_GROWTH * safeDt)
 }
 
+/** Work budgets for upload-time LOD clustering so malformed/overlapping packs decline cleanly without stalling. */
+const MAX_LOD_WORK_VERTS = 120_000
+const MAX_LOD_WORK_INDICES = 300_000
+
 /**
  * Builds a real reduced-triangle skeletal LOD index buffer sharing the asset's existing vertex/skin buffers (#1497).
- * Clusters vertices strictly within identical `(dominantJoint, quantizedUV, spatialCell)` buckets so skeletal
- * joint boundaries and UV texture seams stay intact with zero extra vertex VRAM.
+ * Clusters vertices strictly within identical `(dominantJoint, materialIndex, unwrappedQuantizedUV, spatialCell)`
+ * buckets so skeletal joint boundaries, material seams, and UV tile boundaries stay intact with zero extra vertex VRAM.
  */
 export function buildSkeletalLodIndices(asset: CharacterAsset): SkeletalMeshLod | null {
   const nVerts = asset.vertexCount
   const nTris = asset.triangleCount
-  if (nTris < LOD_MIN_TRIANGLES || nVerts < 100 || asset.staticVertices.length < nVerts * CHR_STATIC_FLOATS) {
+  if (
+    nTris < LOD_MIN_TRIANGLES ||
+    nVerts < 100 ||
+    nVerts > MAX_LOD_WORK_VERTS ||
+    asset.primitives.length === 0 ||
+    asset.staticVertices.length < nVerts * CHR_STATIC_FLOATS
+  ) {
     return null
   }
+  const src = asset.indices
+  let totalPrimIndices = 0
+  for (let pi = 0; pi < asset.primitives.length; pi++) {
+    const prim = asset.primitives[pi]
+    if (
+      prim.firstIndex < 0 ||
+      prim.indexCount < 0 ||
+      prim.firstIndex + prim.indexCount > src.length
+    ) {
+      return null
+    }
+    totalPrimIndices += prim.indexCount
+    if (totalPrimIndices > MAX_LOD_WORK_INDICES) return null
+  }
+  const effectiveSourceTris = Math.min(nTris, (totalPrimIndices / 3) | 0)
+  if (effectiveSourceTris < LOD_MIN_TRIANGLES) return null
+
   const verts = asset.staticVertices
   const joints = asset.skinJoints
   const weights = asset.skinWeights
@@ -181,18 +216,18 @@ export function buildSkeletalLodIndices(asset: CharacterAsset): SkeletalMeshLod 
   let minX = Infinity, minY = Infinity, minZ = Infinity
   let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity
   const domJoint = new Uint8Array(nVerts)
-  // Track per-vertex material ownership so vertices on a material boundary (value 255) never weld across materials.
-  const vertMat = new Uint8Array(nVerts).fill(254)
+  // Lossless per-vertex material ownership (-1 = unused, -2 = multi-material boundary un-welded, >= 0 = exact materialIndex).
+  const vertMat = new Int32Array(nVerts).fill(-1)
   for (let pi = 0; pi < asset.primitives.length; pi++) {
     const prim = asset.primitives[pi]
-    const matTag = prim.materialIndex & 0x7f
+    const matIdx = prim.materialIndex
     const end = prim.firstIndex + prim.indexCount
     for (let i = prim.firstIndex; i < end; i++) {
-      const v = asset.indices[i]
+      const v = src[i]
       if (v >= nVerts) continue
       const cur = vertMat[v]
-      if (cur === 254) vertMat[v] = matTag
-      else if (cur !== matTag) vertMat[v] = 255
+      if (cur === -1) vertMat[v] = matIdx
+      else if (cur !== matIdx) vertMat[v] = -2
     }
   }
   for (let v = 0; v < nVerts; v++) {
@@ -210,21 +245,18 @@ export function buildSkeletalLodIndices(asset: CharacterAsset): SkeletalMeshLod 
   }
   const span = Math.max(maxX - minX, maxY - minY, maxZ - minZ, 1e-4)
 
-  const quantizeUv = (coord: number): number => {
-    // Preserve UV 0 vs 1 seam boundaries instead of wrapping 1.0 onto 0.0.
-    const c = coord >= 0 && coord <= 1 ? coord : coord - Math.floor(coord)
-    return Math.min(15, Math.max(0, Math.floor(c * 15.9999)))
-  }
-
-  const clusterAt = (gridSteps: number): SkeletalMeshLod => {
+  const clusterAt = (gridSteps: number): SkeletalMeshLod | null => {
     const invCell = gridSteps / span
     const remap = new Uint32Array(nVerts)
     const buckets = new Map<number, number>()
+    // Lossless secondary map used only when UVs lie outside [0, 1] (multi-tile textures) or materialIndex >= 128.
+    let extBuckets: Map<string, number> | null = null
     const cellMax = Math.min(127, Math.max(1, gridSteps))
 
     for (let v = 0; v < nVerts; v++) {
-      // Keep multi-material boundary vertices strictly un-welded.
-      if (vertMat[v] === 255) {
+      const mat = vertMat[v]
+      // Keep multi-material boundary vertices (and unused vertices) strictly un-welded.
+      if (mat < 0) {
         remap[v] = v
         continue
       }
@@ -232,22 +264,44 @@ export function buildSkeletalLodIndices(asset: CharacterAsset): SkeletalMeshLod 
       const ix = Math.min(cellMax, Math.max(0, Math.floor((verts[o] - minX) * invCell)))
       const iy = Math.min(cellMax, Math.max(0, Math.floor((verts[o + 1] - minY) * invCell)))
       const iz = Math.min(cellMax, Math.max(0, Math.floor((verts[o + 2] - minZ) * invCell)))
-      const iu = quantizeUv(verts[o + 10])
-      const iv = quantizeUv(verts[o + 11])
-      // 43-bit collision-free integer key (7+7+7 spatial + 7 bone + 7 mat + 4+4 UV <= 53-bit exact safe int).
-      const key =
-        (((((ix * 128 + iy) * 128 + iz) * 128 + domJoint[v]) * 128 + (vertMat[v] & 0x7f)) * 16 + iu) * 16 + iv
-      const hit = buckets.get(key)
-      if (hit !== undefined) {
-        remap[v] = hit
-      } else {
-        buckets.set(key, v)
+      const rawU = verts[o + 10]
+      const rawV = verts[o + 11]
+      if (!Number.isFinite(rawU) || !Number.isFinite(rawV)) {
         remap[v] = v
+        continue
+      }
+      if (rawU >= 0 && rawU <= 1 && rawV >= 0 && rawV <= 1 && mat < 128) {
+        // Fast numeric path: preserves UV 0 vs 1 seam boundaries (`0 -> 0`, `1 -> 15`) with zero string allocation.
+        const iu = Math.min(15, Math.max(0, Math.floor(rawU * 15.9999)))
+        const iv = Math.min(15, Math.max(0, Math.floor(rawV * 15.9999)))
+        // 43-bit collision-free integer key (7+7+7 spatial + 7 bone + 7 mat + 4+4 UV <= 53-bit exact safe int).
+        const key =
+          (((((ix * 128 + iy) * 128 + iz) * 128 + domJoint[v]) * 128 + mat) * 16 + iu) * 16 + iv
+        const hit = buckets.get(key)
+        if (hit !== undefined) {
+          remap[v] = hit
+        } else {
+          buckets.set(key, v)
+          remap[v] = v
+        }
+      } else {
+        // Lossless unwrapped UV tile + full material index key: never merges U=0 with U=2 or material 0 with 128.
+        const iu = Math.floor(rawU * 15.9999)
+        const iv = Math.floor(rawV * 15.9999)
+        const skey = `${ix},${iy},${iz},${domJoint[v]},${mat},${iu},${iv}`
+        if (!extBuckets) extBuckets = new Map()
+        const hit = extBuckets.get(skey)
+        if (hit !== undefined) {
+          remap[v] = hit
+        } else {
+          extBuckets.set(skey, v)
+          remap[v] = v
+        }
       }
     }
 
-    const src = asset.indices
-    const out = new Uint32Array(src.length)
+    // Size output buffer to the summed primitive ranges (not `src.length`) so overlapping ranges can never overflow.
+    const out = new Uint32Array(totalPrimIndices)
     const primitives: CharacterPrimitive[] = []
     let cursor = 0
     for (let pi = 0; pi < asset.primitives.length; pi++) {
@@ -255,10 +309,13 @@ export function buildSkeletalLodIndices(asset: CharacterAsset): SkeletalMeshLod 
       const firstIndex = cursor
       const end = prim.firstIndex + prim.indexCount
       for (let i = prim.firstIndex; i + 2 < end; i += 3) {
-        const a = remap[src[i]]
-        const b = remap[src[i + 1]]
-        const c = remap[src[i + 2]]
+        const va = src[i], vb = src[i + 1], vc = src[i + 2]
+        if (va >= nVerts || vb >= nVerts || vc >= nVerts) return null
+        const a = remap[va]
+        const b = remap[vb]
+        const c = remap[vc]
         if (a === b || b === c || a === c) continue
+        if (cursor + 3 > out.length) return null
         out[cursor++] = a
         out[cursor++] = b
         out[cursor++] = c
@@ -269,18 +326,30 @@ export function buildSkeletalLodIndices(asset: CharacterAsset): SkeletalMeshLod 
       }
     }
     const indices = out.slice(0, cursor)
+    for (let pi = 0; pi < primitives.length; pi++) {
+      const p = primitives[pi]
+      if (p.firstIndex < 0 || p.indexCount < 0 || p.firstIndex + p.indexCount > indices.length) return null
+    }
     return { indices, primitives, triangleCount: (cursor / 3) | 0 }
   }
 
   let best = clusterAt(32)
-  if (best.triangleCount > nTris * 0.68) {
+  if (!best) return null
+  if (best.triangleCount > effectiveSourceTris * 0.68) {
     const coarser = clusterAt(22)
-    if (coarser.triangleCount >= nTris * 0.22 && coarser.triangleCount < best.triangleCount) best = coarser
-  } else if (best.triangleCount < nTris * 0.25) {
+    if (coarser && coarser.triangleCount >= effectiveSourceTris * 0.22 && coarser.triangleCount < best.triangleCount) best = coarser
+  } else if (best.triangleCount < effectiveSourceTris * 0.25) {
     const finer = clusterAt(48)
-    if (finer.triangleCount <= nTris * 0.85 && finer.triangleCount > best.triangleCount) best = finer
+    if (finer && finer.triangleCount <= effectiveSourceTris * 0.85 && finer.triangleCount > best.triangleCount) best = finer
   }
-  if (best.triangleCount >= nTris * 0.88 || best.triangleCount < 60 || best.primitives.length === 0) return null
+  if (
+    best.triangleCount >= effectiveSourceTris * 0.88 ||
+    best.triangleCount < 60 ||
+    best.primitives.length === 0 ||
+    best.indices.length < best.triangleCount * 3
+  ) {
+    return null
+  }
   return best
 }
 /** Maximum joint matrices in the shared per-frame GPU skinning palette (64 chars x 64 joints avg, grows if needed). */
@@ -1652,8 +1721,8 @@ export function createCharacterRenderer(
     let skinBuf: GPUBuffer
     let indexBuf: GPUBuffer
     let lodIndexBuf: GPUBuffer | null = null
+    let meshLod: SkeletalMeshLod | null = null
     let aoBuf: GPUBuffer
-    const meshLod = buildSkeletalLodIndices(asset)
     const textures: GPUTexture[] = []
     const materials: GpuMaterial[] = []
 
@@ -1694,16 +1763,6 @@ export function createCharacterRenderer(
       })
       createdBuffers.push(indexBuf)
       device.queue.writeBuffer(indexBuf, 0, asset.indices)
-
-      if (meshLod) {
-        lodIndexBuf = device.createBuffer({
-          label: `char-idx-lod2-${id}`,
-          size: Math.max(4, meshLod.indices.byteLength),
-          usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST,
-        })
-        createdBuffers.push(lodIndexBuf)
-        device.queue.writeBuffer(lodIndexBuf, 0, meshLod.indices)
-      }
 
       const imgViews = new Map<string, GPUTextureView>()
       for (const [key, spec] of neededImageSlots) {
@@ -1763,6 +1822,43 @@ export function createCharacterRenderer(
       throw e
     } finally {
       closeAllBitmaps()
+    }
+
+    // Build and upload the optional distant-LOD index buffer in complete isolation so any CPU reducer refusal
+    // or GPU validation failure falls back cleanly to the already-uploaded full mesh without leaking bitmaps.
+    try {
+      const candidateLod = buildSkeletalLodIndices(asset)
+      if (candidateLod) {
+        let lodScopeOpen = false
+        let candidateBuf: GPUBuffer | null = null
+        try {
+          device.pushErrorScope('validation')
+          lodScopeOpen = true
+          candidateBuf = device.createBuffer({
+            label: `char-idx-lod2-${id}`,
+            size: Math.max(4, candidateLod.indices.byteLength),
+            usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST,
+          })
+          device.queue.writeBuffer(candidateBuf, 0, candidateLod.indices)
+          await device.queue.onSubmittedWorkDone()
+          lodScopeOpen = false
+          const lodErr = await device.popErrorScope()
+          if (lodErr) {
+            candidateBuf.destroy()
+          } else {
+            lodIndexBuf = candidateBuf
+            meshLod = candidateLod
+          }
+        } catch {
+          if (lodScopeOpen) {
+            try { await device.popErrorScope() } catch { /* device already lost */ }
+          }
+          if (candidateBuf) candidateBuf.destroy()
+        }
+      }
+    } catch {
+      meshLod = null
+      lodIndexBuf = null
     }
 
     const prev = models.get(id)
@@ -2167,6 +2263,7 @@ export function createCharacterRenderer(
         lod === 0 ||
         !inst.hasPrevPose ||
         activeOverride !== null ||
+        Boolean(p.inCar) !== inst.wasInCar ||
         Boolean(p.ragdollPose?.limbs?.length || p.carEntry || p.vaulting || p.gettingUp || p.struck || (p.down ?? 0) > 0.05) ||
         Boolean(p.weaponAnim && p.weaponAnim.fireAge >= 0 && p.weaponAnim.fireAge < 0.75) ||
         inst.inertializer.active ||
@@ -2174,6 +2271,7 @@ export function createCharacterRenderer(
         inst.modelBlendElapsed < inst.modelBlendDuration ||
         inst.upperBlendElapsed < inst.upperBlendDuration ||
         (inst.prevClip >= 0 && inst.blendElapsed < inst.blendDuration) ||
+        (lod === 1 && hasGroundChangedForLod(inst, p)) ||
         (lod === 1 ? ((frameNo + p.seed) & 1) === 0 : ((frameNo + p.seed) & 3) === 0)
 
       const pose = needsFullEval

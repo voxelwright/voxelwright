@@ -277,6 +277,18 @@ export interface CharacterAnimInstance {
   prevBackwards: boolean
   /** Cached LOD tier with hysteresis (0 = hero/near, 1 = mid crowd, 2 = far crowd). */
   lodTier: 0 | 1 | 2
+  /** Unscaled base plan playback rate (`want.rate`) so root-only standing wraps recompute `activeRate` cleanly. */
+  basePlanRate: number
+  /** Whether the actor was seated in a car on the previous frame (forces full LOD eval on seat entry/exit). */
+  wasInCar: boolean
+  /** Whether the last full frame used the relaxed sidearm-carry hand frame (reused on root-only updates). */
+  lastSidearmCarry: boolean
+  /** Last sampled per-foot ground deltas and fitted target ankle heights (model cells) for LOD & post-inertialization floor checks. */
+  lastFootSampleL: number
+  lastFootSampleR: number
+  targetFootAnkleL: number
+  targetFootAnkleR: number
+  hasLastFootSamples: boolean
 }
 
 /**
@@ -394,6 +406,14 @@ export function createAnimInstance(asset: CharacterAsset, variety: CrowdVariety 
     activeState: 'locomotion',
     prevBackwards: false,
     lodTier: 0,
+    basePlanRate: 1,
+    wasInCar: false,
+    lastSidearmCarry: false,
+    lastFootSampleL: 0,
+    lastFootSampleR: 0,
+    targetFootAnkleL: 0,
+    targetFootAnkleR: 0,
+    hasLastFootSamples: false,
   }
 }
 
@@ -1251,11 +1271,17 @@ function adjustPose(
 
       // Continuous damped foot locking & hip IK across locomotion AND stop (#1497):
       // never snap foot/hip offsets on `walking <= 0.12`.
+      inst.lastFootSampleL = dL
+      inst.lastFootSampleR = dR
+      inst.hasLastFootSamples = true
       stepDampedFootOffsets(inst, rawL, rawR, rawHip, dL, dR, liftL, liftR, py, scale, dt, SLOPE_HIP_DROP_MAX, snapImmediate, teleported)
       shiftL = inst.footOffL
       shiftR = inst.footOffR
       hipShift = inst.hipOff
+      inst.targetFootAnkleL = FOOT_AT[1] + shiftL
+      inst.targetFootAnkleR = FOOT_AT[4] + shiftR
     } else if (inst.hasFootGround) {
+      inst.hasLastFootSamples = false
       if (snapImmediate || teleported) {
         inst.footOffL = 0; inst.footOffR = 0; inst.hipOff = 0; inst.hasFootGround = false
       } else {
@@ -1689,9 +1715,294 @@ function armed(p: Person): boolean {
   return Boolean(p.weaponAnim?.tool)
 }
 
+function isAimingFacing(p: Person): boolean {
+  const wa = p.weaponAnim
+  return Boolean(wa && (wa.ads || (wa.fireAge >= 0 && wa.fireAge < 0.75)))
+}
+
+// Per-rig scale factor (model cells per joint-local translation unit) so inertializer translation speed caps
+// apply in consistent model cells/s regardless of whether a rig is authored in metres or centimetres.
+const nodeTransScales = new WeakMap<CharacterAsset['nodes'], Float32Array<ArrayBuffer>>()
+function nodeTransScaleFor(asset: CharacterAsset): Float32Array<ArrayBuffer> {
+  const cached = nodeTransScales.get(asset.nodes)
+  if (cached) return cached
+  const n = asset.nodes.length
+  const t = new Float32Array(n * 3), r = new Float32Array(n * 4), s = new Float32Array(n * 3)
+  const wm = new Float32Array(n * 16)
+  for (let i = 0; i < n; i++) {
+    const nd = asset.nodes[i]
+    t[i * 3] = nd.translation[0]; t[i * 3 + 1] = nd.translation[1]; t[i * 3 + 2] = nd.translation[2]
+    r[i * 4] = nd.rotation[0]; r[i * 4 + 1] = nd.rotation[1]; r[i * 4 + 2] = nd.rotation[2]; r[i * 4 + 3] = nd.rotation[3]
+    s[i * 3] = nd.scale[0]; s[i * 3 + 1] = nd.scale[1]; s[i * 3 + 2] = nd.scale[2]
+  }
+  forwardKinematics(asset, t, r, s, wm)
+  const rootM = asset.rootNorm
+  const rootScale = Math.hypot(rootM[0], rootM[1], rootM[2]) || 1
+  const out = new Float32Array(n)
+  for (let i = 0; i < n; i++) {
+    const parent = asset.nodes[i].parent
+    if (parent < 0) {
+      out[i] = rootScale
+    } else {
+      const po = parent * 16
+      const ps = Math.hypot(wm[po], wm[po + 1], wm[po + 2])
+      out[i] = Number.isFinite(ps) && ps > 1e-4 ? ps : rootScale
+    }
+  }
+  nodeTransScales.set(asset.nodes, out)
+  return out
+}
+
+/**
+ * Shared per-frame root motion and slope-grade integration used by both `stepCharacterAnim` and `stepCharacterRootOnly`
+ * so skipped LOD frames never drop voxel step rises before overwriting `inst.lastAt`.
+ */
+function advanceRootMotion(inst: CharacterAnimInstance, p: Person, dt: number): boolean {
+  const feetAt = p.ragdollPose?.feetPos ?? p.at
+  let teleported = !inst.hasLastAt
+  if (inst.hasLastAt && dt > 1e-4) {
+    const dx = feetAt[0] - inst.lastAt[0], dy = feetAt[1] - inst.lastAt[1], dz = feetAt[2] - inst.lastAt[2]
+    const run = Math.hypot(dx, dz)
+    if (run > TELEPORT_CELLS || Math.abs(dy) > TELEPORT_CELLS) teleported = true
+    else {
+      const k = 1 - Math.exp(-dt * 10)
+      inst.velX += (dx / dt - inst.velX) * k
+      inst.velZ += (dz / dt - inst.velZ) * k
+      // Rise over run while on the ground and going somewhere; a step of a stepped slope is one frame's jump in
+      // height, so the grade is eased over a fifth of a second. Standing, it fades (the way uphill is not known).
+      // (Each frame's own rise is not clamped: a one-cell step over 0.6 cells of run is a grade of 1.7 for that frame,
+      // and clamping it read a 30% stepped street as 18%. The eased grade is.)
+      if (!p.aloft && !p.inCar && !p.frame && run / dt > 2) {
+        const g = Math.max(-4, Math.min(4, dy / run))
+        inst.grade = Math.max(-1, Math.min(1, inst.grade + (g - inst.grade) * (1 - Math.exp(-dt * 5))))
+      } else if (!p.aloft || inst.loco.aloftFor >= ALOFT_GRACE_SECONDS) inst.grade *= Math.exp(-dt * 3)
+    }
+  }
+  if (teleported) { inst.velX = 0; inst.velZ = 0; inst.grade = 0 }
+  inst.lastAt[0] = feetAt[0]; inst.lastAt[1] = feetAt[1]; inst.lastAt[2] = feetAt[2]
+  inst.hasLastAt = true
+  inst.loco.aloftFor = p.aloft ? inst.loco.aloftFor + dt : 0
+  return teleported
+}
+
+/**
+ * Advances the active clip clock and shares standing-loop wrap bookkeeping (`cycles` / `cadence` / `activeRate`)
+ * between full evaluation and LOD pose-hold frames.
+ */
+function advanceActiveClipClock(
+  inst: CharacterAnimInstance,
+  asset: CharacterAsset,
+  clipObj: CharacterClip,
+  dt: number,
+  speedMul: number,
+  recomputeStandingRate: boolean,
+): void {
+  const before = inst.activeTime
+  inst.activeTime = wrapTime(inst.activeTime + dt * speedMul, clipObj.duration, inst.activeLoop, inst.activeMaxTime)
+  // Round again: a standing loop takes this time round's cadence (#1130).
+  if (inst.activeLoop && speedMul > 0 && inst.activeTime < before && inst.variety !== NO_VARIETY && isStandingClip(asset, inst.activeClip)) {
+    inst.cycles++
+    inst.cadence = cadenceFor(inst.variety.phase, inst.cycles)
+    if (recomputeStandingRate) {
+      inst.activeRate = inst.basePlanRate * crowdRate(inst, asset, inst.activeClip)
+    }
+  }
+  if (isGaitClip(asset, inst.activeClip)) {
+    inst.loco.stridePhase = gaitPhase(asset, inst.activeClip, inst.activeTime)
+  }
+}
+
+/**
+ * Rebuilds `p.handR` world-space attachment from the already-computed `inst.worldMats` and current `inst.model`
+ * (zero skeleton resampling), shared by full evaluation and LOD root-only frames so held weapons stay locked to hands.
+ */
+function updateRightHandAttachment(
+  inst: CharacterAnimInstance,
+  p: Person,
+  anchor: readonly [number, number, number],
+  sidearmCarry: boolean,
+  gripStep: number,
+): void {
+  const asset = inst.asset
+  if (!p.handR || asset.bones.rightHand < 0) return
+  const wm = inst.worldMats
+  const h = p.handR
+  const blendGrip = gripStep < 1 && h[0] * h[0] + h[1] * h[1] + h[2] * h[2] > 0.25
+  if (blendGrip) gripRotation(h, oldGrip)
+  const ho = asset.bones.rightHand * 16
+  const m = inst.model
+  const colWorld = (c: number): [number, number, number] => {
+    const bx = wm[ho + c * 4], by = wm[ho + c * 4 + 1], bz = wm[ho + c * 4 + 2]
+    const rx = m[0] * bx + m[4] * by + m[8] * bz
+    const ry = m[1] * bx + m[5] * by + m[9] * bz
+    const rz = m[2] * bx + m[6] * by + m[10] * bz
+    const l = Math.hypot(rx, ry, rz) || 1
+    return [rx / l, ry / l, rz / l]
+  }
+  const mx = colWorld(0), my = colWorld(1), mz = colWorld(2)
+  const hb = asset.rightHandBasis
+  const mapAxis = (o: number): [number, number, number] => {
+    const a0 = hb[o], a1 = hb[o + 1], a2 = hb[o + 2]
+    const vx = mx[0] * a0 + my[0] * a1 + mz[0] * a2
+    const vy = mx[1] * a0 + my[1] * a1 + mz[1] * a2
+    const vz = mx[2] * a0 + my[2] * a1 + mz[2] * a2
+    const vl = Math.hypot(vx, vy, vz) || 1
+    return [vx / vl, vy / vl, vz / vl]
+  }
+  const hr = mapAxis(0), hu = mapAxis(3), hback = mapAxis(6)
+  const wx = m[0] * wm[ho + 12] + m[4] * wm[ho + 13] + m[8] * wm[ho + 14] + m[12] + anchor[0]
+  const wy = m[1] * wm[ho + 12] + m[5] * wm[ho + 13] + m[9] * wm[ho + 14] + m[13] + anchor[1]
+  const wz = m[2] * wm[ho + 12] + m[6] * wm[ho + 13] + m[10] * wm[ho + 14] + m[14] + anchor[2]
+  // `-hu` is the finger/forward axis in world space
+  const palmOffset = asset.rightHandPalmOffset
+  const rx = wx - hu[0] * palmOffset
+  const ry = wy - hu[1] * palmOffset
+  const rz = wz - hu[2] * palmOffset
+
+  // Two-handed rifle alignment: when holding/aiming/firing a long gun (and not mid-draw/swap),
+  // align the barrel axis (`-u`) from the right trigger palm directly through the left support palm
+  // (`R -> L`) with upright sights (`-b` near world +Y) so the rifle forend stays locked in both hands.
+  const isTwoHandRifle =
+    weaponAnimFamilyOf(p.weaponAnim?.tool) === 'rifle' &&
+    !p.weaponAnim?.transition &&
+    asset.bones.leftHand >= 0
+  let usedTwoHand = false
+  if (isTwoHandRifle) {
+    const lho = asset.bones.leftHand * 16
+    const lwx = m[0] * wm[lho + 12] + m[4] * wm[lho + 13] + m[8] * wm[lho + 14] + m[12] + anchor[0]
+    const lwy = m[1] * wm[lho + 12] + m[5] * wm[lho + 13] + m[9] * wm[lho + 14] + m[13] + anchor[1]
+    const lwz = m[2] * wm[lho + 12] + m[6] * wm[lho + 13] + m[10] * wm[lho + 14] + m[14] + anchor[2]
+    const dx = lwx - rx, dy = lwy - ry, dz = lwz - rz
+    const dist = Math.hypot(dx, dy, dz)
+    if (dist > 1.2 && dist < 8.5) {
+      const fx = dx / dist, fy = dy / dist, fz = dz / dist
+      const rvx = -fz, rvy = 0, rvz = fx
+      const rl = Math.hypot(rvx, rvy, rvz)
+      if (rl > 1e-4) {
+        const ux = -fx, uy = -fy, uz = -fz
+        const nrx = rvx / rl, nry = 0, nrz = rvz / rl
+        const bx = nry * uz - nrz * uy
+        const by = nrz * ux - nrx * uz
+        const bz = nrx * uy - nry * ux
+        p.handR[0] = nrx; p.handR[1] = nry; p.handR[2] = nrz
+        p.handR[3] = ux; p.handR[4] = uy; p.handR[5] = uz
+        p.handR[6] = bx; p.handR[7] = by; p.handR[8] = bz
+        p.handR[9] = rx; p.handR[10] = ry; p.handR[11] = rz
+        usedTwoHand = true
+      }
+    }
+  }
+  if (sidearmCarry) {
+    // An open hand's thumb axis rolls the prop across the thigh. Follow the
+    // drawn body through turns, retaining the wrist's swing in its forward plane.
+    const inv = 1 / Math.hypot(m[0], m[1], m[2])
+    const swing = (hu[0] * m[8] + hu[1] * m[9] + hu[2] * m[10]) * inv
+    const forward = Math.max(0.32, Math.min(0.65, 0.44 + 0.35 * swing))
+    const down = Math.sqrt(1 - forward * forward)
+    for (let k = 0; k < 3; k++) {
+      h[k] = m[k] * inv
+      h[3 + k] = (down * m[4 + k] + forward * m[8 + k]) * inv
+      h[6 + k] = (down * m[8 + k] - forward * m[4 + k]) * inv
+    }
+    h[9] = rx; h[10] = ry; h[11] = rz
+  } else if (!usedTwoHand) {
+    p.handR[0] = hr[0]; p.handR[1] = hr[1]; p.handR[2] = hr[2]
+    p.handR[3] = hu[0]; p.handR[4] = hu[1]; p.handR[5] = hu[2]
+    p.handR[6] = hback[0]; p.handR[7] = hback[1]; p.handR[8] = hback[2]
+    p.handR[9] = rx; p.handR[10] = ry; p.handR[11] = rz
+  }
+  stabilizeWeaponHandFrame(p, h)
+  if (blendGrip) {
+    gripRotation(h, newGrip)
+    blendSimilarity(oldGrip, newGrip, gripStep, newGrip)
+    for (let k = 0; k < 3; k++) {
+      h[k] = newGrip[k]
+      h[3 + k] = newGrip[4 + k]
+      h[6 + k] = newGrip[8 + k]
+    }
+  }
+  // Seat the handle inside the curled fingers on the palm side.
+  if (inst.carryWeight) {
+    for (let k = 0; k < 3; k++) h[9 + k] += inst.carryWeight * (0.16 * h[6 + k] - 0.2 * h[k])
+  }
+}
+
+/**
+ * Enforces the raised-step contact floor on the final post-inertialization pose so a walk->stop transition
+ * onto a newly risen step never lets an inertialized residual pull a planted shoe below solid ground.
+ * Keeps hip and free-foot motion untouched whenever they do not violate the floor.
+ */
+function enforceInertializedFootFloor(inst: CharacterAnimInstance, p: Person): void {
+  if (p.footGroundL === undefined && p.footGroundR === undefined && !p.footGround) return
+  const rig = limbRigFor(inst.asset)
+  if (!rig.legL || !rig.legR) return
+  const wm = inst.worldMats
+  const legs = [rig.legL, rig.legR] as const
+  const scale = inst.variety.heightScale || 1
+  const py = p.at[1]
+  const cosYaw = Math.cos(inst.facing), sinYaw = Math.sin(inst.facing)
+  let lifted = false
+  for (let k = 0; k < 2; k++) {
+    const ankle = legs[k][2]
+    const explicit = k === 0 ? p.footGroundL : p.footGroundR
+    let d = 0
+    if (explicit !== undefined) {
+      d = Math.max(-SLOPE_HIP_DROP_MAX, Math.min(SLOPE_HIP_DROP_MAX, (explicit - py) / scale))
+    } else if (p.footGround) {
+      // Sample ground directly beneath the actual post-inertialization ankle XZ.
+      const ao = ankle * 16
+      const ax = wm[ao + 12] * scale, az = wm[ao + 14] * scale
+      const wx = p.at[0] + ax * cosYaw - az * sinYaw
+      const wz = p.at[2] + ax * sinYaw + az * cosYaw
+      const g = p.footGround(wx, wz, py)
+      if (g !== null && Number.isFinite(g) && Math.abs(g - py) <= FOOT_GROUND_IGNORE) {
+        d = Math.max(-SLOPE_HIP_DROP_MAX, Math.min(SLOPE_HIP_DROP_MAX, (g - py) / scale))
+      }
+    }
+    if (!(d > 0.08)) continue
+    const ankleBindY = k === 0 ? rig.ankleLY : rig.ankleRY
+    const targetAnkleY = k === 0 ? inst.targetFootAnkleL : inst.targetFootAnkleR
+    // Only undo downward pull caused by the inertializer residual below BOTH the raised-step floor
+    // and the incoming target pose's own fitted ankle height.
+    const floorAnkleY = Math.min(targetAnkleY, ankleBindY + d - 0.08)
+    const curAnkleY = wm[ankle * 16 + 13]
+    const pen = floorAnkleY - curAnkleY
+    if (pen > 1e-3) {
+      const w = Math.min(1, pen / 0.20)
+      quatFromMat(wm, ankle * 16, FOOT_Q, 0)
+      fitLeg(inst, legs[k], wm[ankle * 16 + 12], curAnkleY + pen, wm[ankle * 16 + 14], w, FOOT_Q)
+      lifted = true
+    }
+  }
+  if (lifted) forwardKinematics(inst.asset, inst.localT, inst.localR, inst.localS, wm)
+}
+
+/**
+ * Checks whether the ground beneath a tier-1 character's planted contacts changed enough since the last full
+ * evaluation to require a full skeletal step rather than reusing a held pose.
+ */
+export function hasGroundChangedForLod(inst: CharacterAnimInstance, p: Person): boolean {
+  if (!inst.hasLastFootSamples || p.inCar || p.aloft || p.ragdollPose?.limbs?.length) return false
+  if (p.footGroundL === undefined && p.footGroundR === undefined && !p.footGround) return false
+  const rig = limbRigFor(inst.asset)
+  if (!rig.legL || !rig.legR) return false
+  const scale = inst.variety.heightScale || 1
+  const py = p.at[1]
+  const cosYaw = Math.cos(inst.facing), sinYaw = Math.sin(inst.facing)
+  const wm = inst.worldMats
+  const dL = p.footGroundL !== undefined
+    ? Math.max(-SLOPE_HIP_DROP_MAX, Math.min(SLOPE_HIP_DROP_MAX, (p.footGroundL - py) / scale))
+    : p.footGround ? sampleFootGround(wm, rig.legL[2], rig.toeL, p.at[0], py, p.at[2], cosYaw, sinYaw, scale, p.footGround) : 0
+  const dR = p.footGroundR !== undefined
+    ? Math.max(-SLOPE_HIP_DROP_MAX, Math.min(SLOPE_HIP_DROP_MAX, (p.footGroundR - py) / scale))
+    : p.footGround ? sampleFootGround(wm, rig.legR[2], rig.toeR, p.at[0], py, p.at[2], cosYaw, sinYaw, scale, p.footGround) : 0
+  return Math.abs(dL - inst.lastFootSampleL) > 0.12 || Math.abs(dR - inst.lastFootSampleR) > 0.12
+}
+
 /**
  * Fast 60 Hz root-only update for distant LOD 1/2 crowd characters on pose-hold frames (#1497):
- * updates world placement (`prevModel`/`model`) and TAA velocity without re-sampling bone channels or IK.
+ * updates world placement (`prevModel`/`model`), slope grade, clip clocks, hand attachment, and TAA velocity
+ * without re-sampling bone channels or IK.
  */
 export function stepCharacterRootOnly(
   inst: CharacterAnimInstance,
@@ -1711,34 +2022,19 @@ export function stepCharacterRootOnly(
     inst.prevModel[14] += inst.prevAnchor[2] - anchor[2]
   }
 
-  const feetAt = p.ragdollPose?.feetPos ?? p.at
   const targetYaw = p.ragdollPose?.yaw ?? p.yaw
-  let teleported = !inst.hasLastAt
-  if (inst.hasLastAt && dt > 1e-4) {
-    const dx = feetAt[0] - inst.lastAt[0], dy = feetAt[1] - inst.lastAt[1], dz = feetAt[2] - inst.lastAt[2]
-    const run = Math.hypot(dx, dz)
-    if (run > TELEPORT_CELLS || Math.abs(dy) > TELEPORT_CELLS) teleported = true
-    else {
-      const k = 1 - Math.exp(-dt * 10)
-      inst.velX += (dx / dt - inst.velX) * k
-      inst.velZ += (dz / dt - inst.velZ) * k
-    }
-  }
-  if (teleported) { inst.velX = 0; inst.velZ = 0; inst.grade = 0 }
-  inst.lastAt[0] = feetAt[0]; inst.lastAt[1] = feetAt[1]; inst.lastAt[2] = feetAt[2]
-  inst.hasLastAt = true
-  inst.loco.aloftFor = p.aloft ? inst.loco.aloftFor + dt : 0
+  const teleported = advanceRootMotion(inst, p, dt)
 
   const isArmed = Boolean(p.weaponAnim?.tool)
-  if (!inst.hasFacing || teleported || p.inCar || p.carEntry || p.vaulting) inst.facing = targetYaw
+  const aiming = isAimingFacing(p)
+  if (!inst.hasFacing || teleported || p.ragdollPose || p.inCar || p.carEntry || p.struck?.catchAt || p.vaulting || aiming) inst.facing = targetYaw
   else inst.facing = wrapAngle(inst.facing + wrapAngle(targetYaw - inst.facing) * (1 - Math.exp(-dt * (isArmed ? TURN_RATE_ARMED : TURN_RATE))))
   inst.hasFacing = true
 
-  // Keep clip clocks (base and upper) advancing smoothly so the next full LOD evaluation resumes in phase without drift.
+  // Keep clip clocks (base and upper) advancing smoothly with shared standing-loop wrap bookkeeping.
   const activeClipObj = inst.activeClip >= 0 ? asset.clips[inst.activeClip] : undefined
   if (activeClipObj && inst.activeRate !== 0) {
-    inst.activeTime = wrapTime(inst.activeTime + dt * inst.activeRate, activeClipObj.duration, inst.activeLoop, inst.activeMaxTime)
-    if (isGaitClip(asset, inst.activeClip)) inst.loco.stridePhase = gaitPhase(asset, inst.activeClip, inst.activeTime)
+    advanceActiveClipClock(inst, asset, activeClipObj, dt, inst.activeRate, true)
   }
   const upperClipObj = inst.upperClip >= 0 ? asset.clips[inst.upperClip] : undefined
   if (upperClipObj && inst.upperRate !== 0) {
@@ -1749,6 +2045,10 @@ export function stepCharacterRootOnly(
   inst.outModel.set(inst.model)
   inst.outAnchor[0] = anchor[0]; inst.outAnchor[1] = anchor[1]; inst.outAnchor[2] = anchor[2]
   inst.prevAnchor[0] = anchor[0]; inst.prevAnchor[1] = anchor[1]; inst.prevAnchor[2] = anchor[2]
+  inst.wasInCar = Boolean(p.inCar)
+
+  // Rebuild world-space weapon hand attachment from the held worldMats + updated model matrix (zero bone resampling).
+  updateRightHandAttachment(inst, p, anchor, inst.lastSidearmCarry, 1)
 
   return {
     activeClipName: activeClipObj?.name ?? 'bind',
@@ -1787,31 +2087,8 @@ export function stepCharacterAnim(
   }
 
   // How the body moves over the ground (#1083, #1176): velocity, the slope it walks on, time off its feet.
-  const feetAt = p.ragdollPose?.feetPos ?? p.at
   const targetYaw = p.ragdollPose?.yaw ?? p.yaw
-  let teleported = !inst.hasLastAt
-  if (inst.hasLastAt && dt > 1e-4) {
-    const dx = feetAt[0] - inst.lastAt[0], dy = feetAt[1] - inst.lastAt[1], dz = feetAt[2] - inst.lastAt[2]
-    const run = Math.hypot(dx, dz)
-    if (run > TELEPORT_CELLS || Math.abs(dy) > TELEPORT_CELLS) teleported = true
-    else {
-      const k = 1 - Math.exp(-dt * 10)
-      inst.velX += (dx / dt - inst.velX) * k
-      inst.velZ += (dz / dt - inst.velZ) * k
-      // Rise over run while on the ground and going somewhere; a step of a stepped slope is one frame's jump in
-      // height, so the grade is eased over a fifth of a second. Standing, it fades (the way uphill is not known).
-      // (Each frame's own rise is not clamped: a one-cell step over 0.6 cells of run is a grade of 1.7 for that frame,
-      // and clamping it read a 30% stepped street as 18%. The eased grade is.)
-      if (!p.aloft && !p.inCar && !p.frame && run / dt > 2) {
-        const g = Math.max(-4, Math.min(4, dy / run))
-        inst.grade = Math.max(-1, Math.min(1, inst.grade + (g - inst.grade) * (1 - Math.exp(-dt * 5))))
-      } else if (!p.aloft || inst.loco.aloftFor >= ALOFT_GRACE_SECONDS) inst.grade *= Math.exp(-dt * 3)
-    }
-  }
-  if (teleported) { inst.velX = 0; inst.velZ = 0; inst.grade = 0 }
-  inst.lastAt[0] = feetAt[0]; inst.lastAt[1] = feetAt[1]; inst.lastAt[2] = feetAt[2]
-  inst.hasLastAt = true
-  inst.loco.aloftFor = p.aloft ? inst.loco.aloftFor + dt : 0
+  const teleported = advanceRootMotion(inst, p, dt)
 
   // Armed, the body faces the aim and may move any way: the legs go the way it moves (backwards past 105 degrees).
   const armed = Boolean(p.weaponAnim?.tool)
@@ -1899,25 +2176,18 @@ export function stepCharacterAnim(
     }
   }
 
+  inst.basePlanRate = want.rate
   const speedMul = override?.paused ? 0 : (override?.speed ?? want.rate * crowdRate(inst, asset, want.clip))
   const activeClipObj = inst.activeClip >= 0 ? asset.clips[inst.activeClip] : undefined
   if (override?.time !== undefined && Number.isFinite(override.time)) {
     inst.activeTime = activeClipObj ? wrapTime(override.time, activeClipObj.duration, inst.activeLoop, inst.activeMaxTime) : 0
+    if (activeClipObj && isGaitClip(asset, inst.activeClip)) inst.loco.stridePhase = gaitPhase(asset, inst.activeClip, inst.activeTime)
   } else if (want.drivenTime !== undefined && !override?.paused) {
     inst.activeTime = activeClipObj ? wrapTime(want.drivenTime, activeClipObj.duration, false, inst.activeMaxTime) : 0
   } else if (activeClipObj) {
-    const before = inst.activeTime
-    inst.activeTime = wrapTime(inst.activeTime + dt * speedMul, activeClipObj.duration, inst.activeLoop, inst.activeMaxTime)
-    // Round again: a standing loop takes this time round's cadence (#1130).
-    if (inst.activeLoop && speedMul > 0 && inst.activeTime < before && inst.variety !== NO_VARIETY && isStandingClip(asset, inst.activeClip)) {
-      inst.cycles++
-      inst.cadence = cadenceFor(inst.variety.phase, inst.cycles)
-    }
+    advanceActiveClipClock(inst, asset, activeClipObj, dt, speedMul, false)
   }
-  inst.activeRate = override?.paused ? 0 : speedMul
-  if (activeClipObj && isGaitClip(asset, inst.activeClip)) {
-    inst.loco.stridePhase = gaitPhase(asset, inst.activeClip, inst.activeTime)
-  }
+  inst.activeRate = override?.paused ? 0 : (override?.speed ?? want.rate * crowdRate(inst, asset, want.clip))
 
   let blendAlpha = 1
   if (inst.prevClip >= 0 && inst.blendElapsed < inst.blendDuration) {
@@ -2074,10 +2344,11 @@ export function stepCharacterAnim(
     ? 1 : Math.min(1, dt / (COMBAT_BLEND_SECONDS * Math.abs(remaining)))
   inst.carryWeight += remaining * gripStep
   if (inst.carryWeight) holdSidearm(inst, inst.carryWeight)
-  const aiming = Boolean(wa && (wa.ads || (wa.fireAge >= 0 && wa.fireAge < 0.75)))
+  const aiming = isAimingFacing(p)
   if (!inst.hasFacing || snapImmediate || teleported || p.ragdollPose || p.inCar || p.carEntry || p.struck?.catchAt || p.vaulting || aiming) inst.facing = targetYaw
   else inst.facing = wrapAngle(inst.facing + wrapAngle(targetYaw - inst.facing) * (1 - Math.exp(-dt * (armed ? TURN_RATE_ARMED : TURN_RATE))))
   inst.hasFacing = true
+  inst.lastSidearmCarry = Boolean(sidearmCarry)
   // The legs' turn toward the way they go, relative to the drawn facing.
   let warpWant = 0
   if (directional) {
@@ -2087,6 +2358,7 @@ export function stepCharacterAnim(
   }
   inst.warp = snapImmediate || teleported ? warpWant : inst.warp + (warpWant - inst.warp) * (1 - Math.exp(-dt * 12))
   if (lodTier < 2) adjustPose(inst, p, plan, override, speedH, dt, snapImmediate, teleported)
+  else inst.hasLastFootSamples = false
 
   // Placement, then the ragdoll (which is relative to it), then the quintic inertializer over both (#1497).
   writeCharacterModelMatrix(inst.model, p, anchor, asset.bounds, inst.variety.heightScale, inst.facing)
@@ -2113,8 +2385,12 @@ export function stepCharacterAnim(
         const activeYawOff = override?.clip ? 0 : clipAimYawCorrection(asset, inst.activeClip, inst.aimYawCache)
         evalClipTrs(asset, activeClipObj, nextBaseT, inst.blendT, inst.blendR, inst.blendS, inst.activePinHipsXZ, activeYawOff)
         if (lodTier === 0) fitFreeArms(asset, inst.activeClip, inst.blendR)
-        if (!stance && spineNode >= 0 && upperClipObj && inst.upperRate !== 0) {
-          const nextUpperT = wrapTime(inst.upperTime + eps * inst.upperRate, upperClipObj.duration, inst.upperLoop, inst.upperMaxTime)
+        if (!stance && spineNode >= 0 && upperClipObj) {
+          // Retain the active upper-body layer in the lookahead sample (including driven firing overlays where
+          // `upperRate === 0` holds the current driven time) so `computePoseVelocity` never invents a fake jump.
+          const nextUpperT = inst.upperRate !== 0
+            ? wrapTime(inst.upperTime + eps * inst.upperRate, upperClipObj.duration, inst.upperLoop, inst.upperMaxTime)
+            : inst.upperTime
           const upperYawOff = clipAimYawCorrection(asset, inst.upperClip, inst.aimYawCache)
           evalClipTrs(asset, upperClipObj, nextUpperT, inst.upperPrevT, inst.upperPrevR, inst.upperPrevS, false, upperYawOff)
           if (lodTier === 0) fitFreeArms(asset, inst.upperClip, inst.upperPrevR)
@@ -2139,6 +2415,7 @@ export function stepCharacterAnim(
           inst.inertializer.targetVelT,
           inst.inertializer.targetVelR,
           inst.inertializer.targetVelS,
+          nodeTransScaleFor(asset),
         )
       }
       commitPoseInertializer(
@@ -2179,6 +2456,9 @@ export function stepCharacterAnim(
   const wm = inst.worldMats
   forwardKinematics(asset, inst.localT, inst.localR, inst.localS, wm)
   if (!override?.clip && !ragOn) {
+    if (inst.inertializer.active && lodTier < 2 && inst.hasLastFootSamples && !p.inCar && !p.aloft && !p.carEntry && !p.struck && (p.down ?? 0) <= 0.05) {
+      enforceInertializedFootFloor(inst, p)
+    }
     // Take weight on the first boot as it reaches the street. Do this
     // before solving the shared grip so the wrist stays with the player.
     if (p.carEntry?.phase === 'enter' && p.carEntry.steps) {
@@ -2199,11 +2479,12 @@ export function stepCharacterAnim(
   }
   const poseDt = inst.lastFullSeconds >= 0 ? Math.max(0, Math.min(0.4, seconds - inst.lastFullSeconds)) : dt
   if (inst.hasOut && !snapImmediate && !teleported && poseDt > 1e-4) {
-    recordPoseVelocity(inst.inertializer, inst.outT, inst.outR, inst.outS, inst.localT, inst.localR, inst.localS, poseDt)
+    recordPoseVelocity(inst.inertializer, inst.outT, inst.outR, inst.outS, inst.localT, inst.localR, inst.localS, poseDt, nodeTransScaleFor(asset))
   } else {
     inst.inertializer.hasVelocity = false
   }
   inst.lastFullSeconds = seconds
+  inst.wasInCar = Boolean(p.inCar)
   inst.outT.set(inst.localT); inst.outR.set(inst.localR); inst.outS.set(inst.localS)
   inst.outModel.set(inst.model)
   inst.outAnchor[0] = anchor[0]; inst.outAnchor[1] = anchor[1]; inst.outAnchor[2] = anchor[2]
@@ -2227,107 +2508,7 @@ export function stepCharacterAnim(
   // Update world-space `p.handR` frame matching `people.ts`/`weapon-pose.ts` convention using the
   // rig-agnostic `asset.rightHandBasis` (derived from finger/thumb bones in `character-format.ts`)
   // and two-hand `handR -> handL` barrel alignment for rifles.
-  if (p.handR && asset.bones.rightHand >= 0) {
-    const h = p.handR
-    const blendGrip = gripStep < 1 && h[0] * h[0] + h[1] * h[1] + h[2] * h[2] > 0.25
-    if (blendGrip) gripRotation(h, oldGrip)
-    const ho = asset.bones.rightHand * 16
-    const m = inst.model
-    const colWorld = (c: number): [number, number, number] => {
-      const bx = wm[ho + c * 4], by = wm[ho + c * 4 + 1], bz = wm[ho + c * 4 + 2]
-      const rx = m[0] * bx + m[4] * by + m[8] * bz
-      const ry = m[1] * bx + m[5] * by + m[9] * bz
-      const rz = m[2] * bx + m[6] * by + m[10] * bz
-      const l = Math.hypot(rx, ry, rz) || 1
-      return [rx / l, ry / l, rz / l]
-    }
-    const mx = colWorld(0), my = colWorld(1), mz = colWorld(2)
-    const hb = asset.rightHandBasis
-    const mapAxis = (o: number): [number, number, number] => {
-      const a0 = hb[o], a1 = hb[o + 1], a2 = hb[o + 2]
-      const vx = mx[0] * a0 + my[0] * a1 + mz[0] * a2
-      const vy = mx[1] * a0 + my[1] * a1 + mz[1] * a2
-      const vz = mx[2] * a0 + my[2] * a1 + mz[2] * a2
-      const vl = Math.hypot(vx, vy, vz) || 1
-      return [vx / vl, vy / vl, vz / vl]
-    }
-    const hr = mapAxis(0), hu = mapAxis(3), hback = mapAxis(6)
-    const wx = m[0] * wm[ho + 12] + m[4] * wm[ho + 13] + m[8] * wm[ho + 14] + m[12] + anchor[0]
-    const wy = m[1] * wm[ho + 12] + m[5] * wm[ho + 13] + m[9] * wm[ho + 14] + m[13] + anchor[1]
-    const wz = m[2] * wm[ho + 12] + m[6] * wm[ho + 13] + m[10] * wm[ho + 14] + m[14] + anchor[2]
-    // `-hu` is the finger/forward axis in world space
-    const palmOffset = asset.rightHandPalmOffset
-    const rx = wx - hu[0] * palmOffset
-    const ry = wy - hu[1] * palmOffset
-    const rz = wz - hu[2] * palmOffset
-
-    // Two-handed rifle alignment: when holding/aiming/firing a long gun (and not mid-draw/swap),
-    // align the barrel axis (`-u`) from the right trigger palm directly through the left support palm
-    // (`R -> L`) with upright sights (`-b` near world +Y) so the rifle forend stays locked in both hands.
-    const isTwoHandRifle =
-      weaponAnimFamilyOf(p.weaponAnim?.tool) === 'rifle' &&
-      !p.weaponAnim?.transition &&
-      asset.bones.leftHand >= 0
-    let usedTwoHand = false
-    if (isTwoHandRifle) {
-      const lho = asset.bones.leftHand * 16
-      const lwx = m[0] * wm[lho + 12] + m[4] * wm[lho + 13] + m[8] * wm[lho + 14] + m[12] + anchor[0]
-      const lwy = m[1] * wm[lho + 12] + m[5] * wm[lho + 13] + m[9] * wm[lho + 14] + m[13] + anchor[1]
-      const lwz = m[2] * wm[lho + 12] + m[6] * wm[lho + 13] + m[10] * wm[lho + 14] + m[14] + anchor[2]
-      const dx = lwx - rx, dy = lwy - ry, dz = lwz - rz
-      const dist = Math.hypot(dx, dy, dz)
-      if (dist > 1.2 && dist < 8.5) {
-        const fx = dx / dist, fy = dy / dist, fz = dz / dist
-        const rvx = -fz, rvy = 0, rvz = fx
-        const rl = Math.hypot(rvx, rvy, rvz)
-        if (rl > 1e-4) {
-          const ux = -fx, uy = -fy, uz = -fz
-          const nrx = rvx / rl, nry = 0, nrz = rvz / rl
-          const bx = nry * uz - nrz * uy
-          const by = nrz * ux - nrx * uz
-          const bz = nrx * uy - nry * ux
-          p.handR[0] = nrx; p.handR[1] = nry; p.handR[2] = nrz
-          p.handR[3] = ux; p.handR[4] = uy; p.handR[5] = uz
-          p.handR[6] = bx; p.handR[7] = by; p.handR[8] = bz
-          p.handR[9] = rx; p.handR[10] = ry; p.handR[11] = rz
-          usedTwoHand = true
-        }
-      }
-    }
-    if (sidearmCarry) {
-      // An open hand's thumb axis rolls the prop across the thigh. Follow the
-      // drawn body through turns, retaining the wrist's swing in its forward plane.
-      const inv = 1 / Math.hypot(m[0], m[1], m[2])
-      const swing = (hu[0] * m[8] + hu[1] * m[9] + hu[2] * m[10]) * inv
-      const forward = Math.max(0.32, Math.min(0.65, 0.44 + 0.35 * swing))
-      const down = Math.sqrt(1 - forward * forward)
-      for (let k = 0; k < 3; k++) {
-        h[k] = m[k] * inv
-        h[3 + k] = (down * m[4 + k] + forward * m[8 + k]) * inv
-        h[6 + k] = (down * m[8 + k] - forward * m[4 + k]) * inv
-      }
-      h[9] = rx; h[10] = ry; h[11] = rz
-    } else if (!usedTwoHand) {
-      p.handR[0] = hr[0]; p.handR[1] = hr[1]; p.handR[2] = hr[2]
-      p.handR[3] = hu[0]; p.handR[4] = hu[1]; p.handR[5] = hu[2]
-      p.handR[6] = hback[0]; p.handR[7] = hback[1]; p.handR[8] = hback[2]
-      p.handR[9] = rx; p.handR[10] = ry; p.handR[11] = rz
-    }
-    stabilizeWeaponHandFrame(p, h)
-    if (blendGrip) {
-      gripRotation(h, newGrip)
-      blendSimilarity(oldGrip, newGrip, gripStep, newGrip)
-      for (let k = 0; k < 3; k++) {
-        h[k] = newGrip[k]
-        h[3 + k] = newGrip[4 + k]
-        h[6 + k] = newGrip[8 + k]
-      }
-    }
-    // Seat the handle inside the curled fingers on the palm side.
-    if (inst.carryWeight) {
-      for (let k = 0; k < 3; k++) h[9 + k] += inst.carryWeight * (0.16 * h[6 + k] - 0.2 * h[k])
-    }
-  }
+  updateRightHandAttachment(inst, p, anchor, Boolean(sidearmCarry), gripStep)
 
   return {
     activeClipName: activeClipObj?.name ?? 'bind',

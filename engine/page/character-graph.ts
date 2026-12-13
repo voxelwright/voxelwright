@@ -723,6 +723,11 @@ export function evaluateAnimGraph(
   override?: CharacterClipOverride | null,
   loco?: LocoState | null,
 ): GraphEvaluation {
+  if (loco && (person.down ?? 0) <= 0.05 && (loco.downPhase !== 'none' || (loco.prevDown ?? 0) > 0.05)) {
+    // Always clear knockdown history when the character recovers, even if an override or higher-priority state wins.
+    loco.downPhase = 'none'
+    loco.prevDown = person.down ?? 0
+  }
   if (asset.clips.length === 0) {
     if (loco) loco.state = 'bind'
     return {
@@ -986,7 +991,11 @@ function clampInertialScalarVel(x0: number, v0: number, duration: number, maxAbs
   return v
 }
 
-/** Computes finite, clamped pose velocities `(curr - prev) / dt` into caller-supplied output buffers. */
+/**
+ * Computes finite, clamped pose velocities `(curr - prev) / dt` into caller-supplied output buffers.
+ * When `nodeTransScale` (model cells per joint-local unit for each node) is provided, `MAX_INERTIAL_TRANS_VEL`
+ * is enforced in model cells/s and converted back to joint-local units/s.
+ */
 export function computePoseVelocity(
   nNodes: number,
   prevT: Float32Array,
@@ -999,6 +1008,7 @@ export function computePoseVelocity(
   outVelT: Float32Array,
   outVelR: Float32Array,
   outVelS: Float32Array,
+  nodeTransScale?: Float32Array | null,
 ): boolean {
   if (!(dt > 1e-4) || !Number.isFinite(dt)) {
     outVelT.fill(0)
@@ -1010,12 +1020,14 @@ export function computePoseVelocity(
   for (let i = 0; i < nNodes; i++) {
     const o3 = i * 3
     const o4 = i * 4
+    const localScale = nodeTransScale ? Math.max(1e-4, nodeTransScale[i]) : 1
+    const maxLocalVel = MAX_INERTIAL_TRANS_VEL / localScale
     const tx = (currT[o3] - prevT[o3]) * invDt
     const ty = (currT[o3 + 1] - prevT[o3 + 1]) * invDt
     const tz = (currT[o3 + 2] - prevT[o3 + 2]) * invDt
-    outVelT[o3] = Number.isFinite(tx) ? Math.max(-MAX_INERTIAL_TRANS_VEL, Math.min(MAX_INERTIAL_TRANS_VEL, tx)) : 0
-    outVelT[o3 + 1] = Number.isFinite(ty) ? Math.max(-MAX_INERTIAL_TRANS_VEL, Math.min(MAX_INERTIAL_TRANS_VEL, ty)) : 0
-    outVelT[o3 + 2] = Number.isFinite(tz) ? Math.max(-MAX_INERTIAL_TRANS_VEL, Math.min(MAX_INERTIAL_TRANS_VEL, tz)) : 0
+    outVelT[o3] = Number.isFinite(tx) ? Math.max(-maxLocalVel, Math.min(maxLocalVel, tx)) : 0
+    outVelT[o3 + 1] = Number.isFinite(ty) ? Math.max(-maxLocalVel, Math.min(maxLocalVel, ty)) : 0
+    outVelT[o3 + 2] = Number.isFinite(tz) ? Math.max(-maxLocalVel, Math.min(maxLocalVel, tz)) : 0
 
     const sx = (currS[o3] - prevS[o3]) * invDt
     const sy = (currS[o3 + 1] - prevS[o3 + 1]) * invDt
@@ -1049,6 +1061,7 @@ export function recordPoseVelocity(
   currR: Float32Array,
   currS: Float32Array,
   dt: number,
+  nodeTransScale?: Float32Array | null,
 ): void {
   inert.hasVelocity = computePoseVelocity(
     inert.nNodes,
@@ -1062,6 +1075,7 @@ export function recordPoseVelocity(
     inert.lastVelT,
     inert.lastVelR,
     inert.lastVelS,
+    nodeTransScale,
   )
 }
 
@@ -1253,9 +1267,11 @@ export function stepPoseInertializer(
     localT[o3 + 1] += offT[o3 + 1] * h0 + velT[o3 + 1] * h1T
     localT[o3 + 2] += offT[o3 + 2] * h0 + velT[o3 + 2] * h1T
 
-    localS[o3] = Math.max(1e-4, localS[o3] + offS[o3] * h0 + velS[o3] * h1T)
-    localS[o3 + 1] = Math.max(1e-4, localS[o3 + 1] + offS[o3 + 1] * h0 + velS[o3 + 1] * h1T)
-    localS[o3 + 2] = Math.max(1e-4, localS[o3 + 2] + offS[o3 + 2] * h0 + velS[o3 + 2] * h1T)
+    // Preserve authored negative scales (e.g. mirrored GLB X-scale = -1) while keeping scales away from zero.
+    for (let k = 0; k < 3; k++) {
+      const sv = localS[o3 + k] + offS[o3 + k] * h0 + velS[o3 + k] * h1T
+      localS[o3 + k] = Math.abs(sv) < 1e-4 ? (sv < 0 || (sv === 0 && localS[o3 + k] < 0) ? -1e-4 : 1e-4) : sv
+    }
 
     const rx = offR[o3] * h0 + velR[o3] * h1T
     const ry = offR[o3 + 1] * h0 + velR[o3 + 1] * h1T
