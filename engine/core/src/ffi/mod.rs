@@ -15,6 +15,7 @@ mod fine;
 mod living;
 mod nav;
 mod pillars;
+#[cfg(feature = "sports")]
 mod sports;
 mod systemic;
 mod world;
@@ -30,6 +31,7 @@ pub use self::nav::*;
 pub use self::pillars::*;
 #[cfg(test)]
 pub(crate) use self::pillars::LiveBodiesWorld;
+#[cfg(feature = "sports")]
 pub use self::sports::*;
 pub use self::systemic::*;
 pub use self::world::*;
@@ -54,6 +56,7 @@ pub(super) struct Instance {
     #[cfg(feature = "offline-tools")]
     pub(super) bake_buf: crate::bake::BakeBuf,
     /// Precision 480 Hz sports/tennis physics & deterministic rollback state (#166).
+    #[cfg(feature = "sports")]
     pub(super) sports: Option<Box<crate::sports::SportsWorld>>,
     /// Destructible tiled navmesh, HPA* portals, panic flow fields and ORCA/RVO2 crowd avoidance (#164).
     pub(super) nav: crate::nav::NavWorld,
@@ -96,6 +99,7 @@ thread_local! {
         fine_buf: crate::fine::FineBuf::new(),
         #[cfg(feature = "offline-tools")]
         bake_buf: crate::bake::BakeBuf::new(),
+        #[cfg(feature = "sports")]
         sports: None,
         nav: crate::nav::NavWorld::new(),
         keep_limit: None,

@@ -1094,8 +1094,8 @@ export async function createCombatTools(
   let refused = 0
   let reelSpeed = 0
 
-  // Tennis (lazily loads sports-court.ts only when a sports WASM core is supplied)
-  const sportsMod = cb.sports ? await import('./sports-court.ts') : null
+  // Tennis (lazily loads sports-court.ts only when enabled and a sports WASM core is supplied; folded out of v1 browser bundles)
+  const sportsMod = (globalThis as { VW_SPORTS?: boolean }).VW_SPORTS !== false && cb.sports ? await import('./sports-court.ts') : null
   let court: TennisCourtController | null = null
   const ballTrail: V3[] = []
   let visualRacket: { start: V3; end: V3; backswing: V3; normal: V3; up: V3; born: number; life: number; awaitingHit: boolean } | null = null

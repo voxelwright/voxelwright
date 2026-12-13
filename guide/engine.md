@@ -3,7 +3,7 @@ title: The engine
 description: The engine at a glance. Its parts, how a frame is made and where a shared world runs.
 ---
 
-The engine in `engine/` is Layer 1 of the [3-layer monorepo](/voxels-world): it stores a world as cells and draws it in the browser with zero game or place knowledge. Its core is Rust compiled to WebAssembly (`engine/core`), its place-agnostic runtime lives in `engine/runtime`, its rendering surface in `engine/render` and `engine/page`, its standalone bundler in `engine/build`, its Studio bridge in `engine/studio`, and its shader compiler in `engine/shader`. A world can also run in a world server (`serve.mjs --world`) that many pages share. People and models change a running world through rules and plugins. What a player does in Voxels.World (controls, driving, the map, the sky) is on [gameplay](/gameplay).
+The engine in `engine/` is Layer 1 of the [3-layer monorepo](/voxels-world): it stores a world as cells and draws it in the browser with zero game or place knowledge. Its core is Rust compiled to WebAssembly (`engine/core`), its place-agnostic runtime lives in `engine/runtime`, its rendering surface in `engine/render` and `engine/page`, its standalone bundler in `engine/build`, its Studio bridge in `engine/studio`, and its shader compiler in `engine/shader`. A world can also run in a world server (`serve.mjs --world`, with modular routers under `engine/serve/`) that many pages share. People and models change a running world through rules and plugins. What a player does in Voxels.World (controls, driving, the map, the sky) is on [gameplay](/gameplay).
 
 ## Concepts
 

@@ -391,12 +391,11 @@
     "engine/page/mover.ts": "lines:living_(motor|mass|drive_aux)"
   },
   ".agents/skills/vehicle-pipeline/SKILL.md": {
-    "engine/sf/hero-grille.mjs": "lines:^export function (grilleNoseX|recessGrilleCavity|buildHeroGrille)",
-    "engine/sf/hero-bake.mjs": "lines:^const recipeVersion =|^export function bakeReviewedHero",
+    "engine/sf/husk-pack.mjs": "lines:^export function ",
+    "engine/sf/valet-podium.mjs": "lines:^export function resolvePortraitTarget",
+    "engine/sf/wheel-rim.mjs": "lines:^export function bakeHeroRimCenter",
     "engine/sf/workbench-suites.mjs": "lines:^export function resolveShotRoiCrops",
-    "engine/sf/hero-vehicles.mjs": "lines:^export const REQUIRED =|^export function defineHeroVehicles",
-    "engine/page/hero-limits.mjs": "lines:^export const (HERO_SUBROLES|MAX_HERO_SUBROLE|HERO_SUBROLE_WGSL) =",
-    "engine/page/hero-mesh/shaders.ts": "lines:^fn frontOptics\\(|^export const HERO_SHADER ="
+    "engine/sf/hero-vehicles.mjs": "lines:^export const REQUIRED =|^export function defineHeroVehicles"
   },
   ".agents/skills/village-home-stack/SKILL.md": {
     "home/package.json": [

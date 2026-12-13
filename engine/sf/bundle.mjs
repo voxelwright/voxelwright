@@ -313,8 +313,9 @@ export async function bundlePage({ root, out, esbuild, extra = {}, landing = fal
     write: false,
     entryNames: '[name]-[hash]',
     chunkNames: 'c-[name]-[hash]',
-    // The realm's page (main.ts) is the game: every branch on the landing (sf/landing.mjs, page/landing.ts) folds away.
-    define: { 'globalThis.VW_LANDING': 'false' },
+    // The realm's page (main.ts) is the game: every branch on the landing (sf/landing.mjs, page/landing.ts) and
+    // disabled v1 sports-court imports fold away.
+    define: { 'globalThis.VW_LANDING': 'false', 'globalThis.VW_SPORTS': 'false' },
     plugins: [assetPlugin],
   })
   if (nodeImports.size) fail(`browser-reachable .mjs modules import Node at their top: ${[...nodeImports].join(', ')}`)
@@ -400,7 +401,7 @@ async function bundleLanding({ root, out, esbuild, assetPlugin, entryFiles, fail
     // Named apart from the realm's chunks (`c-`): a chunk's name is hashed before the names it holds are, so the two
     // builds' chunks of one name can differ.
     chunkNames: 'l-[name]-[hash]',
-    define: { 'globalThis.VW_LANDING': 'true' },
+    define: { 'globalThis.VW_LANDING': 'true', 'globalThis.VW_SPORTS': 'false' },
     plugins: [assetPlugin],
   })
   const realmNamed = Object.fromEntries(Object.entries(entryFiles).map(([key, file]) => [`__VW_ASSET_${key}__`, `./${file}`]))

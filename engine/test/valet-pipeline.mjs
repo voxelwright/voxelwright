@@ -61,7 +61,7 @@ try {
   assert.deepEqual(miss.missingMeshIds.sort(), ['carB', 'carC'])
   assert.deepEqual(miss.missingCellIds, ['cellD'])
 
-  // 3. resolvePortraitTarget supports HMS1, HSK1 (--husk, --husk-dir, <assets>/<id>.bin), and sidecar core JSON.
+  // 3. resolvePortraitTarget supports HSK1 (--husk, --husk-dir, <assets>/<id>.bin, release husk.desktop JSON), and sidecar core JSON.
   const assets = join(tmp, 'assets'), huskDir = join(tmp, 'husk')
   mkdirSync(assets, { recursive: true }); mkdirSync(huskDir, { recursive: true })
   writeFileSync(join(assets, 'hero1.json'), JSON.stringify({ heroMesh: { url: 'a.hms' } }))
@@ -80,14 +80,14 @@ try {
   writeFileSync(join(huskDir, 'paymo.json'), JSON.stringify({ size: [42, 14, 18], motor: { front: 0, feet: [] } }))
   writeFileSync(join(assets, 'scooter.bin'), binBytes)
 
-  assert.equal(resolvePortraitTarget('hero1', { assets }).kind, 'hms1')
+  assert.throws(() => resolvePortraitTarget('hero1', { assets }), /has no husk\.desktop pack/)
   const paymoTarget = resolvePortraitTarget('paymo', { assets, huskDirs: [huskDir] })
   assert.equal(paymoTarget.kind, 'husk')
   assert.equal(paymoTarget.corePath, join(huskDir, 'paymo.json'))
   const scooterTarget = resolvePortraitTarget('scooter', { assets })
   assert.equal(scooterTarget.kind, 'husk')
   assert.equal(scooterTarget.corePath, null)
-  assert.throws(() => resolvePortraitTarget('missing', { assets }), /no baked missing/)
+  assert.throws(() => resolvePortraitTarget('missing', { assets }), /no HSK1 pack for missing/)
 
   // 4. buildHuskStageCore derives valid vehicle core dimensions, 4 feet, and decodable RLE body runs.
   const core = buildHuskStageCore(join(assets, 'scooter.bin'), 'scooter')

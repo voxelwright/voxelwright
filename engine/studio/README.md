@@ -63,7 +63,7 @@ Core tools exposed to AI agents:
 
 Built-in extensions (`voxel-inspector`, `render-lab`, `city-tiles`, `sound-lab`, `workshop-plus`, `workbench`) and engine plugins (`engine/plugins/*/page.ts`) register panels, context collectors, dynamic MCP tools, and quick-launch playbooks via `engine.studio?.registerExtension(...)`.
 
-The **Asset Workbench** (`?stage=workbench`, `engine/core/src/podium.rs`, `engine/page/tube-lights.ts`, `engine/page/workbench.ts`, `engine/page/workbench-lights.ts`, `engine/page/workbench-vehicle.ts`, `engine/page/studio/workbench-ext.ts`, loopback `/workbench/*` routes in `serve.mjs`) defaults to a pure Studio Podium (`env=podium|city`) with analytical NFS-style linear LED light-tube rigs (`nfs-white`, `nfs-neon`, `nfs-cyber`, `zebra-tunnel`, `sunlight`, `golden-hour`, `overcast`, `street-night`), hot-swap loading (`piece` + `vehicle` adapters), 6 shader debug views, 3D DDA voxel-to-provenance picking (`.prov.json` / `.prov.bin`), cached Stage-1 GLB bakes (`engine/sf/bake-mesh.mjs`), 5-view semantic part masks (`engine/sf/asset-masks.mjs`), and the warm CLI daemon (`node sf/workbench.mjs`).
+The **Asset Workbench** (`?stage=workbench`, `engine/core/src/podium.rs`, `engine/page/tube-lights.ts`, `engine/page/workbench.ts`, `engine/page/workbench-lights.ts`, `engine/page/workbench-vehicle.ts`, `engine/page/studio/workbench-ext.ts`, loopback `/workbench/*` routes in `serve.mjs`) defaults to a pure Studio Podium (`env=podium|city`) with analytical linear LED light-tube rigs (`nfs-white`, `nfs-neon`, `nfs-cyber`, `zebra-tunnel`, `sunlight`, `golden-hour`, `overcast`, `street-night`), hot-swap loading (`piece` + `vehicle` adapters), 6 shader debug views, 3D DDA voxel picking, 5-view semantic part masks (`engine/sf/asset-masks.mjs`), and the warm CLI daemon (`node sf/workbench.mjs`). Legacy Gen 2 `/workbench/bake` and `/workbench/oracle/pack` routes were retired in #1601; build HSK1 cars in Car Factory (`engine/factory/`).
 
 ## Security
 
@@ -78,5 +78,5 @@ The **Asset Workbench** (`?stage=workbench`, `engine/core/src/podium.rs`, `engin
 cd engine
 npm run typecheck
 node test/studio.mjs
-node test/asset-workbench.mjs
+node test/workbench-tooling.mjs
 ```

@@ -75,10 +75,12 @@ const T = (name) => { if (!streams[name]) { failures++; console.error(`FAIL the 
     'world_landmark_load', 'world_landmark_drop', 'world_landmark_count',
     'world_tunnel_load', 'world_tunnel_count', 'world_rules_load',
     'fine_faces', 'fine_faces_smooth', 'fine_coarser', 'fine_sculpt_coupe', 'fine_sculpt_kart', 'fine_sculpt_ojai',
-    'living_spawn', 'living_drive', 'nav_find_path', 'sports_step', 'acoustics_probe_room',
+    'living_spawn', 'living_drive', 'nav_find_path', 'acoustics_probe_room',
   ]) {
     eq(`required browser export ${required} is unconditional (CoreBrowserExports)`, browserSet.has(required), true)
   }
+  const sportsSet = new Set(rustExports.filter((e) => e.feature === 'sports').map((e) => e.name))
+  eq('sports_step is gated under Cargo feature sports (excluded from v1 browser wasm)', sportsSet.has('sports_step') && !browserSet.has('sports_step'), true)
 
   // Verify `useFineCore` succeeds against a browser-only export view (catches fine_* gating regressions).
   const browserView = { memory: core.memory }

@@ -8,16 +8,8 @@
 // and the field. Importing it loads no wasm.
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import { specFaults } from '../page/wheel-spec.ts'
+import { specFaults, wheelLook } from '../page/wheel-spec.ts'
 import { cabinKind as k, grey, hue } from './cabin-kinds.mjs'
-import { buildPatrolCuts } from './cars/patrol-cuts.mjs'
-import { buildPiousCuts } from './cars/pious-cuts.mjs'
-import { buildRichterK3Cuts, richterK3Modules } from './cars/richter-k3-cuts.mjs'
-import { buildRoveCuts } from './cars/rove-cuts.mjs'
-import { buildSteinerCuts } from './cars/steiner-cuts.mjs'
-import { buildPolygonCuts } from './cars/polygon-cuts.mjs'
-import { buildFuriaCuts } from './cars/furia-cuts.mjs'
-import { buildAdlerCuts } from './cars/adler-cuts.mjs'
 import { CITY_SHOTS, PODIUM_SHOTS, TRACKB_SHOTS } from './workbench-shots.mjs'
 
 const BENCH = join(homedir(), '.village', 'engine', 'asset-bench')
@@ -249,8 +241,6 @@ const HEROES = {
     id: 'suv',
     name: 'Richter K3',
     pose: { long: 184, pad: 2, fitTall: 0.357, fitWide: 0.4013, flipFront: false, symmetrize: true, bilateralIters: 5, creaseCos: 0.72 },
-    cuts: buildRichterK3Cuts,
-    modules: richterK3Modules,
     // Rich dark-anthracite leather, a sculpted dash with a brushed silver strip, an instrument binnacle behind a
     // three-spoke sport wheel (the high-res roundel on its hub in carplay.ts), and a widescreen dash display.
     cabin: {
@@ -307,7 +297,6 @@ const HEROES = {
     id: 'patrol',
     name: 'Caliber Interceptor',
     pose: { long: 191, pad: 2, fitTall: 0.282, fitWide: 0.397, flipFront: false, symmetrize: true, bilateralIters: 5, creaseCos: 0.72 },
-    cuts: buildPatrolCuts,
     // An all-black patrol cockpit, charcoal cloth seats with darker bolsters, a matte dash with a dark-red strip, the
     // Richter-style wide screen and a three-spoke wheel, one-piece sport headrests.
     cabin: {
@@ -381,7 +370,6 @@ const HEROES = {
     id: 'steiner',
     name: 'Steiner 990 Turbo',
     pose: { long: 181, pad: 2, fitTall: 0.287, fitWide: 0.419, flipFront: false, symmetrize: true, bilateralIters: 5, creaseCos: 0.72 },
-    cuts: buildSteinerCuts,
     // Black leather sports cockpit, slate stitching, a thin dark-silver dash strip, three-spoke wheel, one-piece
     // bucket headrests.
     cabin: {
@@ -441,7 +429,6 @@ const HEROES = {
     id: 'pious',
     name: 'Kensho Pious',
     pose: { long: 184, pad: 2, fitTall: 0.311, fitWide: 0.387, flipFront: false, symmetrize: true, bilateralIters: 5, creaseCos: 0.72 },
-    cuts: buildPiousCuts,
     // A dark-grey cloth cabin with a pale-grey dash strip, a two-spoke wheel and split headrests.
     cabin: {
       look: {
@@ -504,7 +491,6 @@ const HEROES = {
     id: 'rove',
     name: 'Kensho Rove',
     pose: { long: 184, pad: 2, fitTall: 0.366, fitWide: 0.403, flipFront: false, symmetrize: true, bilateralIters: 5, creaseCos: 0.72 },
-    cuts: buildRoveCuts,
     // A black cloth cabin with a dark-grey dash strip, a three-spoke wheel and split headrests.
     cabin: {
       look: {
@@ -560,7 +546,6 @@ const HEROES = {
     id: 'polygon',
     name: 'Marconi Polygon',
     pose: { long: 224, pad: 2, fitTall: 0.315, fitWide: 0.358, flipFront: false, symmetrize: true, bilateralIters: 5, creaseCos: 0.72 },
-    cuts: buildPolygonCuts,
     // A grey-and-black minimalist cabin: one wide screen, a two-spoke yoke drawn as the three-spoke wheel.
     cabin: {
       look: {
@@ -612,7 +597,6 @@ const HEROES = {
     id: 'furia',
     name: 'Toro Furia',
     pose: { long: 178, pad: 2, fitTall: 0.248, fitWide: 0.457, flipFront: false, symmetrize: true, bilateralIters: 5, creaseCos: 0.72 },
-    cuts: buildFuriaCuts,
     cabin: {
       look: {
         seat: k(grey(13)), bolster: k(grey(14)), seam: k(grey(9)), base: k(grey(13)),
@@ -660,7 +644,6 @@ const HEROES = {
     id: 'adler',
     name: 'Adler V8 GT',
     pose: { long: 182, pad: 2, fitTall: 0.283, fitWide: 0.427, flipFront: false, symmetrize: true, bilateralIters: 5, creaseCos: 0.72 },
-    cuts: buildAdlerCuts,
     cabin: {
       // Its interior references (adler-refs/interior-*.png, drawn for it): black leather seats and dash with grey
       // stitching, a brushed aluminium strip across the dash and bright rings round the vents and on the wheel's spokes.
@@ -710,7 +693,7 @@ const HEROES = {
 
 /** Fields every hero must have; a nested name is a field of that object. */
 export const REQUIRED = Object.freeze([
-  'id', 'name', 'pose', 'cuts', 'cabin', 'cabin.look', 'cabin.panes', 'cabin.dPillarBaffles', 'cabin.seals',
+  'id', 'name', 'pose', 'cabin', 'cabin.look', 'cabin.panes', 'cabin.dPillarBaffles', 'cabin.seals',
   'wheels', 'handling', 'handling.power', 'handling.top', 'handling.grip',
   'handling.steer', 'handling.tough', 'colours', 'glbs', 'glb', 'refs', 'workbench', 'workbench.suites', 'workbench.crops',
 ])
@@ -737,8 +720,6 @@ export function defineHeroVehicles(table) {
     }
     const fail = (why) => new Error(`Hero vehicle "${key}": ${why}`)
     if (hero.id !== key) throw fail(`its id is "${hero.id}"`)
-    if (typeof hero.cuts !== 'function') throw fail('"cuts" is not a cut spec factory')
-    if (hero.modules !== undefined && typeof hero.modules !== 'function') throw fail('"modules" is not a pack factory')
     // Hand-numbered seals (`top`/`foot`: five [x, y, dz]) or `columns` (five [x, yTop, yFoot]) measured off the bake's
     // exterior (`deriveHeroSeals`), never both.
     const five = (cols) => Array.isArray(cols) && cols.length === 5 && cols.every((c) => Array.isArray(c) && c.length === 3 && c.every(Number.isFinite))
@@ -785,6 +766,12 @@ export function defineHeroVehicles(table) {
 }
 
 export const HERO_VEHICLES = defineHeroVehicles(HEROES)
+
+/** Drawn wheel presets derived from `HERO_VEHICLES` (formerly in retired `sf/bake-mesh.mjs`). */
+export const WHEEL_PRESETS = Object.freeze({
+  saloon: Object.freeze({ spokes: 10, swept: 0.4, wide: 0.085, rim: [0.76, 0.77, 0.8], caliper: [0.66, 0.07, 0.05], cap: [0.16, 0.16, 0.17], size: 0.72 }),
+  ...Object.fromEntries(Object.values(HERO_VEHICLES).map((h) => [h.id, wheelLook(h.wheels)])),
+})
 
 /** The hero entry for `id`, or null for a car that is not a hero. */
 export const heroVehicle = (id) => (Object.hasOwn(HERO_VEHICLES, id) ? HERO_VEHICLES[id] : null)

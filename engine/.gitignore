@@ -2,6 +2,7 @@ node_modules/
 core/target/
 core/brotli/target/
 page/core.wasm
+page/core.browser.wasm
 page/brotli.wasm
 dist/
 dist-sf*/

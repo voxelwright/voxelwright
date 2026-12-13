@@ -1797,7 +1797,7 @@ full speed: say it again four times a second.
 ## What a look costs a page, and its limits (#584, December 5)
 
 A worn look (a part of 4 or more cells to the body's, `hero-limits.mjs` `isWornLook`) is limited by one rule,
-`page/living.ts` `lookWithin`, which the page's `wear`, the bake (`sf/bake-mesh.mjs` `assertPageDrawsLooks`), a typed
+`page/living.ts` `lookWithin`, which the page's `wear`, a typed
 thing (`make/alive.mjs`) and a look from the shared world all use. Measured on the Polygon, Furia and Steiner records
 in Node on knz-omarchy (`~/.cache/vw-cells/REPORT.md`):
 - **The box costs, not the filled cells.** The smoother (`facesWithSmooth`, the streetfaces worker) grows Wasm to 22-26

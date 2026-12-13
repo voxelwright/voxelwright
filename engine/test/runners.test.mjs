@@ -696,9 +696,9 @@ error: test failed, to rerun pass \`--lib\`
 })
 
 test('a mesh car registry change runs every gate test that reads it (#798 changed the patrol wheel; only gates-geometry-2 pinned it)', () => {
-  for (const file of ['engine/sf/hero-vehicles.mjs', 'engine/sf/cars/patrol-cuts.mjs', 'engine/sf/hero-atlas.mjs']) {
+  for (const file of ['engine/sf/hero-vehicles.mjs']) {
     const { names } = covering([file])
-    for (const check of ['gates-geometry', 'gates-geometry-2', 'gates-lights', 'gates-oracle', 'hero-mesh']) assert.ok(names.has(check), `${file} runs ${check}`)
+    for (const check of ['gates-geometry', 'gates-geometry-2', 'gates-lights', 'gates-oracle']) assert.ok(names.has(check), `${file} runs ${check}`)
   }
   for (const check of ['gates-geometry', 'gates-geometry-2', 'gates-lights']) assert.ok(covering(['engine/sf/gates/tyres.mjs']).names.has(check))
 })

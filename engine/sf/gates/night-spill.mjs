@@ -10,12 +10,22 @@
 //    no glow is a failure; no such frame (an old capture with no manifest, or no strobe shot) leaves it unmeasured.
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { PATROL_OVERRIDES } from '../cars/patrol-cuts.mjs'
 import { heroLamps } from '../hero-vehicles.mjs'
 import { writePng } from '../detail.mjs'
 import { strobeLights } from '../../page/workbench-camera.ts'
 import { blobsIn, blueLead, boxOf, lumaAt, meanIn, readShot, redLead } from './lamp-frames.mjs'
 import { NIGHT_VARIANT } from './night-shots.mjs'
+
+/** Bay Highway Patrol livery strobe/lightbar spec for night-spill checks (formerly in retired `sf/cars/patrol-cuts.mjs`). */
+const PATROL_EQUIPMENT = Object.freeze({
+  mid: 40,
+  lightbar: Object.freeze({ x: [85.5, 92.5], y: 53.1, z: [19.0, 61.0], base: 0.9, height: 2.7, segments: Object.freeze(['red', 'red', 'red', 'amber', 'amber', 'blue', 'blue', 'blue']) }),
+  strobes: Object.freeze([
+    Object.freeze({ x: [186.6, 187.9], y: [24.9, 26.1], z: [29.0, 32.5], colour: 'red', face: '+x', mirror: true, mirrorColour: 'blue' }),
+    Object.freeze({ x: [115.0, 118.5], y: [7.9, 8.9], z: [74.4, 75.4], colour: 'red', face: '+z', mirror: true, mirrorColour: 'red' }),
+    Object.freeze({ x: [84.0, 87.5], y: [7.9, 8.9], z: [74.4, 75.4], colour: 'blue', face: '+z', mirror: true, mirrorColour: 'blue' }),
+  ]),
+})
 
 /** The least red lead (0..255) a lit tail lamp adds to the road band behind it. Source: the on-axis captures of 2026-12-05 read 9.3 (pious) to 19.7 (adler) over the lamps-off frame, and 0.0 with `lampGlowGain` 0. */
 export const MIN_TAIL_SPILL = 4
@@ -41,7 +51,7 @@ const SHOTS = Object.freeze({
 
 /** The strobe colours a car's livery declares, by hero id (`equipment` in its cuts): none for a car with no livery. */
 export function strobeColours(id) {
-  const equipment = id === 'patrol' ? PATROL_OVERRIDES.equipment : null
+  const equipment = id === 'patrol' ? PATROL_EQUIPMENT : null
   if (!equipment) return []
   const colours = new Set([...(equipment.lightbar?.segments ?? []), ...(equipment.strobes ?? []).flatMap((s) => [s.colour, s.mirrorColour ?? s.colour])])
   return [...colours].filter((c) => c === 'red' || c === 'blue')

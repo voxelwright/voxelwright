@@ -220,30 +220,6 @@ export interface CoreBrowserExports {
   perception_sample_sight(ax: number, ay: number, az: number, bx: number, by: number, bz: number, luminance: number): number
   perception_sight_sample_ptr(): number
   eqs_find_cover_live(ox: number, oy: number, oz: number, tx: number, ty: number, tz: number, radius: number): number
-  // ffi/sports.rs
-  sports_reset(): void
-  sports_set_origin(ox: number, oy: number, oz: number): void
-  sports_set_court(surface: number, ground_y: number, net_z: number, enabled: number, net_x: number): number
-  sports_spawn(x: number, y: number, z: number, vx: number, vy: number, vz: number, wx: number, wy: number, wz: number): number
-  sports_remove(id: number): number
-  sports_count(): number
-  sports_racket_swing(p0x: number, p0y: number, p0z: number, q0x: number, q0y: number, q0z: number, q0w: number, p1x: number, p1y: number, p1z: number, q1x: number, q1y: number, q1z: number, q1w: number): number
-  sports_ball_hit(id: number, vx: number, vy: number, vz: number, wx: number, wy: number, wz: number, sweet_spot_offset: number): number
-  sports_clear_rackets(): void
-  sports_step(ticks: number, use_world: number): number
-  sports_impacts_ptr(): number
-  sports_impacts_count(): number
-  sports_impacts_dropped(): number
-  sports_ball_read(id: number): number
-  sports_ball_read_ring(id: number, tick: number): number
-  sports_ball_shift(id: number, dx: number, dy: number, dz: number): number
-  sports_ball_snap(id: number, snap_tick: number, px: number, py: number, pz: number, vx: number, vy: number, vz: number, wx: number, wy: number, wz: number, mark_server_tick: number): number
-  sports_replay_racket_swing(p0x: number, p0y: number, p0z: number, q0x: number, q0y: number, q0z: number, q0w: number, p1x: number, p1y: number, p1z: number, q1x: number, q1y: number, q1z: number, q1w: number): number
-  sports_replay_ball_hit(id: number, vx: number, vy: number, vz: number, wx: number, wy: number, wz: number, sweet_spot_offset: number): number
-  sports_ball_replay_step(id: number, record_tick: number, use_world: number): number
-  sports_snapshot_write(id: number): number
-  sports_snapshot_room(): number
-  sports_rollback(id: number, use_world: number): number
   // ffi/systemic.rs
   bodies_carve_sphere(body_id: number, x: number, y: number, z: number, r: number): number
   bodies_carve_capsule(body_id: number, ax: number, ay: number, az: number, bx: number, by: number, bz: number, r: number): number
@@ -516,15 +492,46 @@ export interface CoreTestExports {
 }
 
 /**
- * Full `core.wasm` export surface with all default Cargo features (`offline-tools` + `test-ffi`).
+ * Exports enabled by Cargo feature `sports` (480 Hz tennis/sports physics and rollback;
+ * enabled in default local/Node builds, omitted from v1 `--browser` builds, #1601).
  */
-export type CoreFullExports = CoreBrowserExports & CoreOfflineExports & CoreTestExports
+export interface CoreSportsExports {
+  // ffi/sports.rs
+  sports_reset(): void
+  sports_set_origin(ox: number, oy: number, oz: number): void
+  sports_set_court(surface: number, ground_y: number, net_z: number, enabled: number, net_x: number): number
+  sports_spawn(x: number, y: number, z: number, vx: number, vy: number, vz: number, wx: number, wy: number, wz: number): number
+  sports_remove(id: number): number
+  sports_count(): number
+  sports_racket_swing(p0x: number, p0y: number, p0z: number, q0x: number, q0y: number, q0z: number, q0w: number, p1x: number, p1y: number, p1z: number, q1x: number, q1y: number, q1z: number, q1w: number): number
+  sports_ball_hit(id: number, vx: number, vy: number, vz: number, wx: number, wy: number, wz: number, sweet_spot_offset: number): number
+  sports_clear_rackets(): void
+  sports_step(ticks: number, use_world: number): number
+  sports_impacts_ptr(): number
+  sports_impacts_count(): number
+  sports_impacts_dropped(): number
+  sports_ball_read(id: number): number
+  sports_ball_read_ring(id: number, tick: number): number
+  sports_ball_shift(id: number, dx: number, dy: number, dz: number): number
+  sports_ball_snap(id: number, snap_tick: number, px: number, py: number, pz: number, vx: number, vy: number, vz: number, wx: number, wy: number, wz: number, mark_server_tick: number): number
+  sports_replay_racket_swing(p0x: number, p0y: number, p0z: number, q0x: number, q0y: number, q0z: number, q0w: number, p1x: number, p1y: number, p1z: number, q1x: number, q1y: number, q1z: number, q1w: number): number
+  sports_replay_ball_hit(id: number, vx: number, vy: number, vz: number, wx: number, wy: number, wz: number, sweet_spot_offset: number): number
+  sports_ball_replay_step(id: number, record_tick: number, use_world: number): number
+  sports_snapshot_write(id: number): number
+  sports_snapshot_room(): number
+  sports_rollback(id: number, use_world: number): number
+}
+
+/**
+ * Full `core.wasm` export surface with all default Cargo features (`offline-tools` + `test-ffi` + `sports`).
+ */
+export type CoreFullExports = CoreBrowserExports & CoreOfflineExports & CoreTestExports & CoreSportsExports
 
 /**
  * Runtime `core.wasm` export surface safe for both slim browser builds and full builds:
- * browser exports are required; `offline-tools` and `test-ffi` exports are optional.
+ * browser exports are required; `offline-tools`, `test-ffi`, and `sports` exports are optional.
  */
-export type CoreExports = CoreBrowserExports & Partial<CoreOfflineExports> & Partial<CoreTestExports>
+export type CoreExports = CoreBrowserExports & Partial<CoreOfflineExports> & Partial<CoreTestExports> & Partial<CoreSportsExports>
 
 /**
  * Helper for declaring a typed subset of `core.wasm` exports with required and optional methods,

@@ -7,7 +7,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { deflateSync } from 'node:zlib'
-import { readGlb } from '../sf/bake-mesh.mjs'
+import { readGlb } from '../sf/glb-read.mjs'
 import { writePng } from '../sf/detail.mjs'
 import {
   buildProviderPayload,
