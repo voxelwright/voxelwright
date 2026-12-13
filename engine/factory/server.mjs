@@ -62,9 +62,14 @@ export function loadConfig(store, flags = {}) {
  * breaking the same stale lock can both believe they took it, so `release.owns()` reads it again: the runner asks
  * before it starts a step or sends to fal, and the one that lost does neither.
  */
-export function takeLock(store) {
+export function takeLock(store, { emptyGraceMs = 2000 } = {}) {
   const lock = join(store.dirs.root, 'daemon.lock')
   const owns = () => { try { return readFileSync(lock, 'utf8') === String(process.pid) } catch { return false } }
+  const isAlive = (raw) => {
+    const pid = /^\d+$/.test(raw) ? Number(raw) : NaN
+    if (!Number.isInteger(pid) || pid <= 0) return { alive: false, pid }
+    try { process.kill(pid, 0); return { alive: true, pid } } catch (err) { return { alive: err?.code === 'EPERM', pid } }
+  }
   for (let i = 0; i < 2; i++) {
     try {
       const fd = openSync(lock, 'wx')
@@ -72,9 +77,27 @@ export function takeLock(store) {
       return Object.assign(() => { if (owns()) rmSync(lock, { force: true }) }, { owns })
     } catch (e) {
       if (e.code !== 'EEXIST') throw e
-      const pid = Number(readFileSync(lock, 'utf8'))
-      let alive = false
-      try { process.kill(pid, 0); alive = true } catch {}
+      let raw = ''
+      try { raw = readFileSync(lock, 'utf8').trim() } catch (readErr) {
+        if (readErr?.code === 'ENOENT') continue
+        throw readErr
+      }
+      if (raw === '') {
+        let mtimeMs = Date.now()
+        try { mtimeMs = statSync(lock).mtimeMs } catch (statErr) {
+          if (statErr?.code === 'ENOENT') continue
+          throw statErr
+        }
+        if (Date.now() - mtimeMs < emptyGraceMs) {
+          throw new Error(`the factory is starting (empty lock created recently); see ${join(store.dirs.root, 'daemon.json')}`)
+        }
+        // Revalidate right before removing so a concurrent starter that just wrote its PID is never clobbered.
+        try { raw = readFileSync(lock, 'utf8').trim() } catch (readErr) {
+          if (readErr?.code === 'ENOENT') continue
+          throw readErr
+        }
+      }
+      const { alive, pid } = isAlive(raw)
       if (alive && pid !== process.pid) throw new Error(`the factory already runs (process ${pid}); see ${join(store.dirs.root, 'daemon.json')}`)
       rmSync(lock, { force: true })
     }
@@ -107,7 +130,13 @@ export function createFactory({ data = DEFAULT_DATA, flags = {}, fetchImpl = fet
   const store = openStore(data)
   const config = loadConfig(store, flags)
   const clients = new Set()
-  const emit = (ev) => { const line = `event: ${ev.type}\ndata: ${JSON.stringify(ev)}\n\n`; for (const c of clients) c.write(line) }
+  const emit = (ev) => {
+    const line = `event: ${ev.type}\ndata: ${JSON.stringify(ev)}\n\n`
+    for (const c of clients) {
+      if (c.destroyed || c.writableEnded) { clients.delete(c); continue }
+      try { c.write(line) } catch { clients.delete(c) }
+    }
+  }
   const runner = createRunner({ store, config, emit, fetchImpl, keyFn, slots, mesh, bases, ownsLock, engineFetch })
   let gitSha = null
   try { gitSha = execFileSync('git', ['-C', REPO, 'rev-parse', 'HEAD'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], env: cleanEnv() }).trim() } catch {}
@@ -254,7 +283,10 @@ export function createHttp(factory, { token, hosts }) {
         res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', Connection: 'keep-alive' })
         res.write(': hello\n\n')
         factory.clients.add(res)
-        const beat = setInterval(() => res.write(': beat\n\n'), 20_000)
+        const beat = setInterval(() => {
+          if (res.destroyed || res.writableEnded) { clearInterval(beat); factory.clients.delete(res); return }
+          try { res.write(': beat\n\n') } catch { clearInterval(beat); factory.clients.delete(res) }
+        }, 20_000)
         req.on('close', () => { clearInterval(beat); factory.clients.delete(res) })
         return
       }
@@ -348,8 +380,17 @@ async function main() {
   const token = randomBytes(24).toString('hex')
   const hosts = new Set([`127.0.0.1:${port}`, `localhost:${port}`, `[::1]:${port}`, `${host}:${port}`.toLowerCase()])
   const server = createServer(createHttp(factory, { token, hosts }))
-  const stop = () => { release(); rmSync(join(factory.store.dirs.root, 'daemon.json'), { force: true }); process.exit(0) }
-  process.on('SIGINT', stop); process.on('SIGTERM', stop)
+  let stopping = false
+  const stop = async () => {
+    if (stopping) return
+    stopping = true
+    try { await factory.runner.shutdown() } finally {
+      release()
+      rmSync(join(factory.store.dirs.root, 'daemon.json'), { force: true })
+      process.exit(0)
+    }
+  }
+  process.on('SIGINT', () => void stop()); process.on('SIGTERM', () => void stop())
   server.on('error', (e) => { release(); console.error(`factory: ${e.message}`); process.exit(1) })
   server.listen(port, host, () => {
     const url = `http://${host.includes(':') ? `[${host}]` : host}:${port}/`

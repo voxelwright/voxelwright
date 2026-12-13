@@ -227,17 +227,41 @@ export function createRunner({ store, config = {}, emit = () => {}, fetchImpl = 
     Object.assign(env, fill(node.env ?? {}, ctx), { VW_ASSEMBLE_PYTHON: tools.python ?? '', VW_BLENDER: tools.blender ?? '', CAR_MM: String(job.inputs.lengthMm ?? ''), VW_WHEEL_ID: safeWheelId, ...badgeEnv(job, node) })
     const logPath = join(dir, 'log.txt')
     const fd = openSync(logPath, 'w')
-    writeFileSync(fd, `$ ${cmd.map((c) => (/\s/.test(c) ? JSON.stringify(c) : c)).join(' ')}\n`)
-    const nice = process.platform === 'win32' ? cmd : ['nice', ...cmd]
-    const code = await new Promise((res, rej) => {
-      const child = spawn(nice[0], nice.slice(1), { cwd: dir, env, stdio: ['ignore', fd, fd] })
-      track.child = child
-      const limit = setTimeout(() => { child.kill('SIGTERM'); rej(new Error(`still running after ${node.timeoutMin ?? 60} min; stopped`)) }, (node.timeoutMin ?? 60) * 60_000)
-      signal.addEventListener('abort', () => child.kill('SIGTERM'), { once: true })
-      child.on('error', (e) => { clearTimeout(limit); rej(e) })
-      child.on('exit', (c, sig) => { clearTimeout(limit); res(c ?? sig) })
-    })
-    closeSync(fd)
+    let code
+    try {
+      writeFileSync(fd, `$ ${cmd.map((c) => (/\s/.test(c) ? JSON.stringify(c) : c)).join(' ')}\n`)
+      const nice = process.platform === 'win32' ? cmd : ['nice', ...cmd]
+      const detached = process.platform !== 'win32'
+      code = await new Promise((res, rej) => {
+        const child = spawn(nice[0], nice.slice(1), { cwd: dir, env, stdio: ['ignore', fd, fd], detached })
+        track.child = child
+        const killGroup = (sig = 'SIGTERM') => {
+          if (detached && child.pid) {
+            try { process.kill(-child.pid, sig); return } catch {}
+          }
+          try { child.kill(sig) } catch {}
+        }
+        const onAbort = () => killGroup('SIGTERM')
+        const cleanup = () => {
+          clearTimeout(limit)
+          signal.removeEventListener('abort', onAbort)
+        }
+        const limit = setTimeout(() => {
+          cleanup()
+          killGroup('SIGTERM')
+          rej(new Error(`still running after ${node.timeoutMin ?? 60} min; stopped`))
+        }, (node.timeoutMin ?? 60) * 60_000)
+        if (signal.aborted) {
+          onAbort()
+        } else {
+          signal.addEventListener('abort', onAbort, { once: true })
+        }
+        child.on('error', (e) => { cleanup(); rej(e) })
+        child.on('exit', (c, sig) => { cleanup(); res(c ?? sig) })
+      })
+    } finally {
+      closeSync(fd)
+    }
     if (signal.aborted) throw new Error('stopped')
     if (code !== 0) {
       const text = readFileSync(logPath, 'utf8')
@@ -346,12 +370,17 @@ export function createRunner({ store, config = {}, emit = () => {}, fetchImpl = 
     }).catch((e) => {
       if (!mine()) return
       if (e?.over && st.remote) st.remote.over = true
+      // A daemon shutdown leaves non-unsure interrupted work in `running` so recover() resumes it on restart.
+      if (track.shutdown && !st.unsure && !e?.over) return
       if (job.status === 'cancelled' && !st.unsure) Object.assign(st, { status: 'pending', ended: iso(), error: 'stopped' })
       else Object.assign(st, { status: 'failed', ended: iso(), error: String(e?.message ?? e).slice(0, 2000) })
       log(job, `${node.id}: ${st.status === 'failed' ? `failed: ${st.error.split('\n')[0]}` : 'stopped'}`)
     }).finally(() => {
       busy[slot]--
-      if (mine()) { running.delete(`${job.id}/${node.id}`); settle(job); save(job) }
+      if (mine()) {
+        running.delete(`${job.id}/${node.id}`)
+        if (!track.shutdown || st.unsure || st.status !== 'running') { settle(job); save(job) }
+      }
       tick()
     })
   }
@@ -364,8 +393,10 @@ export function createRunner({ store, config = {}, emit = () => {}, fetchImpl = 
     return job
   }
 
+  let shuttingDown = false
   /** Starts every step that can start. */
   function tick() {
+    if (shuttingDown) return
     if (ticking) { again = true; return }
     if (!ownsLock()) { if (!lost) console.error('factory: another process holds the lock; this one starts nothing'); lost = true; return }
     ticking = true
@@ -781,8 +812,43 @@ export function createRunner({ store, config = {}, emit = () => {}, fetchImpl = 
     tick()
   }
 
+  /** Aborts all running steps and awaits tracked child process groups before exit/lock release. */
+  async function shutdown(timeoutMs = 3000) {
+    shuttingDown = true
+    const detached = process.platform !== 'win32'
+    const killGroup = (child, sig) => {
+      if (!child) return
+      if (detached && child.pid) {
+        try { process.kill(-child.pid, sig); return } catch {}
+      }
+      try { child.kill(sig) } catch {}
+    }
+    const children = []
+    for (const track of running.values()) {
+      track.shutdown = true
+      track.abort.abort()
+      if (track.child && track.child.exitCode === null && track.child.signalCode === null) {
+        children.push(track.child)
+      }
+    }
+    if (!children.length) return
+    await Promise.race([
+      Promise.all(children.map((child) => new Promise((res) => {
+        if (child.exitCode !== null || child.signalCode !== null) return res()
+        child.once('exit', () => res())
+        child.once('error', () => res())
+      }))),
+      new Promise((res) => setTimeout(() => {
+        for (const child of children) {
+          if (child.exitCode === null && child.signalCode === null) killGroup(child, 'SIGKILL')
+        }
+        res()
+      }, timeoutMs)),
+    ])
+  }
+
   return {
-    recover, tick, createJob, retry, cancel, importStep, add, podium, portraitsArgs, portraits, summary,
+    recover, tick, shutdown, createJob, retry, cancel, importStep, add, podium, portraitsArgs, portraits, summary,
     job: held,
     jobs: () => [...jobs.values()].sort((a, b) => b.id.localeCompare(a.id)),
     busy: () => ({ ...busy }), running: () => [...running.keys()],

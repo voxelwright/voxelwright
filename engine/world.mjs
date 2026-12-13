@@ -778,6 +778,7 @@ const LOOK = 800
 /** The first cell along a line from a place that is not air, as a pair of eyes there would meet it. */
 function look(from, to) {
   const long = Math.hypot(...to)
+  if (!Number.isFinite(long) || long === 0) return { at: null, kind: 0, far: LOOK }
   let last = []
   for (let far = 0; far <= LOOK; far += 0.5) {
     const c = from.map((v, a) => Math.floor(v + (to[a] / long) * far))
@@ -2082,9 +2083,9 @@ function handle(said) {
     if (GROUND && !old) owners()
     return tell(p)
   }
-  if (line) return parentPort.postMessage({ id, ...look(line.from, line.to) })
+  if (line) return reply({ id, ...look(line.from, line.to) })
   // A question, answered at once: what a cell is made of, and how high the ground's rule puts the land there.
-  if (at) return parentPort.postMessage({ id, kind: core.world_kind(at[0], at[1], at[2]), ground: core.ground_at(at[0], at[2]) })
+  if (at) return reply({ id, kind: core.world_kind(at[0], at[1], at[2]), ground: core.ground_at(at[0], at[2]) })
   // What was done before this process began: the edits only, with nothing thrown and nothing let fall.
   if (replay) { if (said.built) builds.replayed(said.built, replay); return void edit(replay, 'replay') }
   // A thing picked up or put down: the ask is made whole here (its edit, what the hand carries), or said why not.
@@ -2092,16 +2093,16 @@ function handle(said) {
   // Someone throws what they hold, themselves: nothing of the ask is kept (the thing's going is, when it leaves the hand).
   if (ask.director) {
     const director = readDirectorCommand(ask.director)
-    if (!director) return parentPort.postMessage({ id, error: 'Invalid director command' })
+    if (!director) return reply({ id, error: 'Invalid director command' })
     if (director.kind === 'spawn-ramp') directorRamp(ask.by, director)
     parentPort.postMessage({ director })
-    return parentPort.postMessage({ id, done: true })
+    return reply({ id, done: true })
   }
-  if (ask.extraction) return parentPort.postMessage({ id, error: extractionAsk(ask.by, ask.extraction) })
+  if (ask.extraction) return reply({ id, error: extractionAsk(ask.by, ask.extraction) })
   if (ask.minigame) {
     try { installGame('page/' + ask.by, ask.minigame.rules) }
-    catch (e) { return parentPort.postMessage({ id, error: e.message }) }
-    return parentPort.postMessage({ id, done: true })
+    catch (e) { return reply({ id, error: e.message }) }
+    return reply({ id, done: true })
   }
   if (ask.throw !== undefined) { const why = blow.toss(ask.by, ask.to); if (why) parentPort.postMessage({ refused: { by: ask.by, why } }); return }
   if (ask.hold !== undefined && grasp.of(ask.by)) {
@@ -2134,7 +2135,7 @@ function handle(said) {
       nudged = true
     } else emitEcho()
     removeMadeThingFromCity(ask.gone)
-    if (id !== undefined) parentPort.postMessage({ id, laid: true, loose: 0 })
+    if (id !== undefined) reply({ id, laid: true, loose: 0 })
     return
   }
   if (ask.gone) removeMadeThingFromCity(ask.gone)
@@ -2157,7 +2158,7 @@ function handle(said) {
     told(n, false)
   }
   // Asked to say it was done (`wait`): it was.
-  if ((ask.blast || ask.ignite || ask.ball) && id !== undefined) parentPort.postMessage({ id, done: true })
+  if ((ask.blast || ask.ignite || ask.ball) && id !== undefined) reply({ id, done: true })
   else if (ask.edit) {
     const changed = edit(ask.edit, loose)
     // A thing that comes with its controls lives at once: before the world is asked what the edit left unheld, or a
@@ -2183,7 +2184,7 @@ function handle(said) {
     emitEcho()
     if (ask.thing) syncMadeThingToCity(ask.thing, { emit: true, now: Date.now() })
     // Asked to say how it went (an ask with `wait`, make/place.mjs `send`): how many bodies the edit left loose, now that it is laid.
-    if (id !== undefined) parentPort.postMessage({ id, laid: true, loose: Math.max(0, core.bodies_count() - before), ...(ask.thing?.controls !== undefined ? { alive: alive.has(ask.thing.id) } : {}) })
+    if (id !== undefined) reply({ id, laid: true, loose: Math.max(0, core.bodies_count() - before), ...(ask.thing?.controls !== undefined ? { alive: alive.has(ask.thing.id) } : {}) })
     told(n, true, loose, ask.restated ? changed : [])
   }
   // A thing that is there, given controls with a motor, lives from now on (the server sent its cells with the ask).
@@ -2344,6 +2345,8 @@ function changes(said, at = pending.length) {
   pending.splice(at, 0, ...items)
   pump()
 }
+let repliedId = undefined
+const reply = (msg) => { repliedId = msg.id; parentPort.postMessage(msg) }
 let pumping = false, again = false
 /** Does every change that may be done now: its ground is had (or not) and nothing before it at its place is waiting. */
 function pump() {
@@ -2369,9 +2372,10 @@ function pump() {
           done(item)
         } else {
           for (const p of item.parts) {
+            repliedId = undefined
             const more = handle(p)
-            // Asked to say when it is done (serve.mjs, a page's ask in a released world): it is.
-            if (p.ask && p.id !== undefined) parentPort.postMessage({ id: p.id, done: true })
+            // Asked to say when it is done (serve.mjs, a page's ask in a released world): it is, unless handle() already answered this id.
+            if (p.ask && p.id !== undefined && repliedId !== p.id) parentPort.postMessage({ id: p.id, done: true })
             // What a swap held, before anything said since.
             if (Array.isArray(more)) { const ordered = more.filter(orderedOf); changes(ordered, i); for (const m of more) if (!orderedOf(m)) hear(m) }
           }
@@ -2393,7 +2397,9 @@ const SLEEP_AFTER = 5
 if (GROUND) setInterval(() => {
   if (swapping || stopped) return
   const now = Date.now()
-  void Promise.all(owners(now).map((b) => groundOf(core, b[0], b[1], b[2], b[3], 1))).then(fresh)
+  void Promise.all(owners(now).map((b) => groundOf(core, b[0], b[1], b[2], b[3], 1)))
+    .then(fresh)
+    .catch((e) => console.error(`ground refresh failed: ${e?.message ?? e}`))
   for (const [id, a] of alive) {
     const at = (a.pose ?? a.born)?.at
     if (!at) continue
