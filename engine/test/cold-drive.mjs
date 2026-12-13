@@ -133,10 +133,6 @@ function drive(phone) {
 for (const phone of [true, false]) {
   const trace = drive(phone)
   const budget = phone ? BUDGETS.phone : BUDGETS.desktop
-  // Page and far worker own distinct LRUs. Start both cold for each profile.
-  const page = await import(`../page/pack.ts?page=${phone}`)
-  const worker = await import(`../page/pack.ts?worker=${phone}`)
-  for (const reader of [page, worker]) reader.setPackBudget(budget.packCache, budget.packBytes)
   const base = `https://voxels.world/releases/${pin.release}/`
   let requests = 0, bytes = 0
   const sw = loadSw({ fetchImpl: async request => {
@@ -153,6 +149,10 @@ for (const phone of [true, false]) {
   }
   const tilesHeld = new Set()
   for (const warm of [false, true]) {
+    // Page and far worker own distinct LRUs. Start both cold on each pass.
+    const page = await import(`../page/pack.ts?page=${phone}-${warm}`)
+    const worker = await import(`../page/pack.ts?worker=${phone}-${warm}`)
+    for (const reader of [page, worker]) reader.setPackBudget(budget.packCache, budget.packBytes)
     requests = bytes = 0
     for (const { path, rec, kind } of trace.values()) {
       if (tilesHeld.has(rec.path)) continue
