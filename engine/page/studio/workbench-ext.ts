@@ -44,6 +44,8 @@ const getWb = (ctx: StudioCtx): AssetWorkbench => {
 }
 
 export function makeAssetWorkbenchExtension(): StudioExtension {
+  // Keep the draft and keyboard selection across Studio shell remounts.
+  let shader: HTMLElement | undefined
   return {
     id: 'workbench',
     title: 'Asset Workbench (Studio Podium & Lighting Rig)',
@@ -446,6 +448,25 @@ export function makeAssetWorkbenchExtension(): StudioExtension {
           // Refresh once shortly after boot so async asset + default preset load appear immediately in UI.
           const initTimer = setTimeout(() => { render(); renderKnobs() }, 900)
           return () => { clearTimeout(initTimer); container.replaceChildren() }
+        },
+      },
+      {
+        id: 'shader', title: 'Shader Studio', icon: '◈', slot: 'rail',
+        mount(container, ctx) {
+          const unmount = () => container.replaceChildren()
+          if (shader) { container.append(shader); return unmount }
+          const wb = ctx.engine.workbench
+          if (!wb?.shaderEditor) {
+            container.append(el('div', 'st-muted', 'Open the local Asset Workbench to edit body paint.'))
+            return unmount
+          }
+          const host = el('div', 'st-ext-box')
+          container.append(host)
+          void wb.shaderEditor().then(editor => {
+            shader ??= editor
+            if (host.isConnected) host.append(shader)
+          }).catch(error => { host.textContent = String(error) })
+          return unmount
         },
       },
     ],

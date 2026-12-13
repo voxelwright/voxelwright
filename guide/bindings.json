@@ -312,6 +312,7 @@
   },
   ".agents/skills/shader-language/SKILL.md": {
     "engine/studio/shader.mjs": "lines:^export |^const maxBytes|^game_shader_|^function prepare|^function request|^approve[(]|^'Limit |^const .*timeoutMs",
+    "engine/page/workbench-shader.ts": "file",
     "engine/page/workbench-material.ts": "file",
     "engine/shader/preview.ts": "file",
     "engine/shader/textures.ts": "file",
@@ -1378,6 +1379,7 @@
   },
   "guide/shader-language.md": {
     "engine/studio/shader.mjs": "lines:^export |^const maxBytes|^game_shader_|^function prepare|^function request|^approve[(]|^'Limit |^const .*timeoutMs",
+    "engine/page/workbench-shader.ts": "file",
     "engine/page/workbench-material.ts": "file",
     "engine/shader/preview.ts": "file",
     "engine/shader/textures.ts": "file",

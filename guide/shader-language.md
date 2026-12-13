@@ -267,6 +267,18 @@ A newer request supersedes any pending build. Call `wb.cancelMaterial()` to aban
 
 Run `SHADER_FRAMES=/tmp/shader-preview node engine/test/shader-preview.mjs` from the repository root. Compare the left car against its paint mask and the unchanged car on the right. The deliberately broken version also colours the windows and wheels. The check reports first module and pipeline creation separately from warm GPU timestamps for the whole two-car pass.
 
+## Edit body paint in Shader Studio
+
+Open the local Asset Workbench with a mesh pack in its `husk` directory and `?stage=workbench&studio=1&husk=<name>`. Show the mesh with **Husk car**. In **IDE Lab → Shader Studio**, choose **Select body**. The first selection starts from the bundled body coat. No agent connection is needed for edits.
+
+- Choose **Paint tint** or **View flop**. **Controls** shows the parameters that layer reads. Drag a range or focus it and use the arrow keys. **Reset** removes that instance's override.
+- **Graph** shows contributors and the next consumer. **Bypass** wraps the layer guard in a false condition. **Enable** unwraps it. **Apply guard** checks a replacement condition.
+- **Source** edits the selected named layer. Keep its name and existing comments. For example, change `tint_color * detail` to `color(0.03, 0.62, 0.94) * detail` and choose **Apply source**. The graph and controls drop the unused tint colour. **Inspect program** shows the full shared source. Layer and guard changes affect every instance of that material.
+- **Pick pixel** samples the opaque mesh under the pointer. **Inspect centre** uses the middle of the view. Compare the paint mask, view cosine and colour before and after the shader. This sample excludes scene lighting, separate glass and post-processing.
+- **Undo** and **Redo** follow accepted edits across views. **Save** writes the material and history to this browser under the mesh name. **Reopen** replaces the draft with that save. A missing save leaves the preview in place. If a saved document is unreadable on selection, the editor opens a separate recovery copy and preserves the original. **Clear preview** restores stock paint and keeps the draft for reselection.
+
+Run `SHADER_FRAMES=/tmp/coat node engine/test/shader-editor.mjs` for the interactive drawer at 1280 × 800 and 1600 × 1000. The check uses the local Studio Bridge and a synthetic mesh, with temporal jitter off for exact fragment comparisons.
+
 ## Ask a Studio agent for a shader
 
 A trusted local Studio host can offer one selected material to an existing conversation with the `voxelwright-game` MCP tools. The host and the agent must use the same Bridge. Start with its `createStudioBridge` return value, the selected session's `control`, a material library and a checked standalone surface template such as `loadExampleShader('wetSurface')`.

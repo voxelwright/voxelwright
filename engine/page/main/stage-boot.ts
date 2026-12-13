@@ -421,6 +421,15 @@ export function bootWorkbenchAndStudio(deps: StudioBootDeps): void {
       })
       Object.assign(workbench, {
         previewMaterial,
+        async shaderEditor() {
+          const path = ['../workbench-shader', 'ts'].join('.')
+          const mod = await import(path) as typeof import('../workbench-shader.ts')
+          return mod.shaderEditor(workbench)
+        },
+        async inspectMaterial(u: number, v: number) {
+          if (!huskView) throw Error('Select a body first')
+          return huskView.inspectMaterial(u, v)
+        },
         materialRevision: () => accepted?.revision ?? null,
         cancelMaterial(clear = false) {
           huskView?.cancelMaterial(clear)

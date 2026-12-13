@@ -92,6 +92,8 @@ node sf/build.mjs --fast --reuse dist-sf --out /tmp/sf-qa
 
 ## Asset Workbench (`?stage=workbench`)
 
+With a local mesh car visible, open **IDE Lab → Shader Studio** to [edit body paint](/shader-language#edit-body-paint-in-shader-studio), inspect a pixel and compare a guarded layer with its bypass.
+
 The generalized **Asset Workbench** (`engine/page/workbench.ts`, `engine/page/workbench-lights.ts`, `engine/page/tube-lights.ts`, `engine/page/studio/workbench-ext.ts`, plus the `vehicle` specialization in `engine/page/workbench-vehicle.ts`) speeds up sculpting, surfacing, and reflection verification on fine-voxel / smooth / detail-atlas assets:
 
 - **Pure Studio Podium (`env=podium` default, `env=city` optional)**: `engine/core/src/podium.rs` generates a flat infinite studio floor (`y = 255`, top `25.6 m` exact power-of-2 across LOD 0..8) with a flush 13 m brushed-steel turntable and zero buildings, roads, trees, or poles. Interactive `?stage=workbench` auto-opens the Studio Workbench lighting deck without locking 3D viewport navigation.
