@@ -2213,7 +2213,9 @@ export async function createFroxelFog(
     },
 
     apply(encoder, params) {
-      if (!self.prepareApply(encoder, params)) return
+      // Standalone `apply` opens a single color attachment pass; force color-only pipeline even if `withReactive` was set.
+      const colorOnlyParams = params.withReactive ? { ...params, withReactive: false } : params
+      if (!self.prepareApply(encoder, colorOnlyParams)) return
       const vw = params.viewportSize ? Math.max(1, params.viewportSize[0]) : 0
       const vh = params.viewportSize ? Math.max(1, params.viewportSize[1]) : 0
       const renderPass = encoder.beginRenderPass({

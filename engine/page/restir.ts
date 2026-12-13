@@ -888,6 +888,30 @@ fn cs_temporal_reuse(@builtin(global_invocation_id) gid: vec3u) {
     prevM = 0u;
     visInvalidated = true;
   }
+
+  // Temporal visibility re-validation ahead of MIS merge (#1492): verify the previous-frame candidate
+  // at the current world position before adding its weight/confidence into the 2-domain MIS sum so a
+  // newly occluded light A never inflates or zeroes a verified current-frame light B.
+  if (prevY != RESTIR_INVALID_LIGHT && prevY < lightCount && prevW > 0.0) {
+    let lPrevVis = lights[prevY];
+    let hasArea = restirSourceRadius(lPrevVis, isScene) > 1e-4;
+    let curVerifiedSame = restirUnpackVisible(rCur.ageFlags)
+      && prevY == curY
+      && (!hasArea || prevSampleId == restirUnpackFrameTag(rCur.ageFlags));
+    if (!curVerifiedSame) {
+      let vis = traceLightVisibility(curWorldPos, curN, lPrevVis, params.tuning.x, prevSampleId, isScene);
+      if (vis <= 0.001) {
+        prevW = 0.0;
+        prevM = 0u;
+        prevVis = false;
+        visInvalidated = true;
+      } else {
+        prevW = restirCleanWeight(prevW * vis);
+        prevVis = true;
+      }
+    }
+  }
+
   let cCur = f32(curM);
   let cPrev = f32(prevM);
 
@@ -900,7 +924,6 @@ fn cs_temporal_reuse(@builtin(global_invocation_id) gid: vec3u) {
   var outVis: bool = false;
   var outSampleId: u32 = restirUnpackFrameTag(rCur.ageFlags);
   var outHash: u32 = 0u;
-  var fromPrev: bool = false;
 
   if (curY != RESTIR_INVALID_LIGHT && curY < lightCount && curW > 0.0) {
     let lCur = lights[curY];
@@ -942,7 +965,6 @@ fn cs_temporal_reuse(@builtin(global_invocation_id) gid: vec3u) {
           outVis = prevVis;
           outSampleId = prevSampleId;
           outHash = prevLightHash;
-          fromPrev = true;
         }
       }
     }
@@ -955,29 +977,6 @@ fn cs_temporal_reuse(@builtin(global_invocation_id) gid: vec3u) {
   var outW: f32 = 0.0;
   if (outY != RESTIR_INVALID_LIGHT && outPHat > RESTIR_PHAT_EPS && wSum > 0.0) {
     outW = restirCleanWeight(wSum / outPHat);
-  }
-
-  // Temporal visibility re-validation (#1492): when a previous-frame light wins temporal reuse,
-  // re-verify visibility at the current world position so newly occluded lights (moving camera,
-  // shadow-edge crossings, or newly placed walls) never leak through occluders.
-  if (fromPrev && outY != RESTIR_INVALID_LIGHT && outY < lightCount && outW > 0.0) {
-    let winLight = lights[outY];
-    let hasArea = restirSourceRadius(winLight, isScene) > 1e-4;
-    let curVerifiedSame = restirUnpackVisible(rCur.ageFlags)
-      && outY == curY
-      && (!hasArea || outSampleId == restirUnpackFrameTag(rCur.ageFlags));
-    if (!curVerifiedSame) {
-      let vis = traceLightVisibility(curWorldPos, curN, winLight, params.tuning.x, outSampleId, isScene);
-      if (vis <= 0.001) {
-        outW = 0.0;
-        outVis = false;
-        prevM = 0u;
-        visInvalidated = true;
-      } else {
-        outW = restirCleanWeight(outW * vis);
-        outVis = true;
-      }
-    }
   }
 
   let outM = min(curM + prevM, maxM);
