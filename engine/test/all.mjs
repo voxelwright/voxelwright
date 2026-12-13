@@ -120,6 +120,7 @@ let checks = [
   ['shader-effect', 'node', ['test/shader-effect.mjs'], true, here, { noCore: true }],
   ['shader-weather', 'node', ['../scripts/shader-weather.mjs'], true, here, { noCore: true }],
   ['shader-fragment', 'node', ['test/shader-fragment.mjs'], true, here, { noCore: true }],
+  ['shader-trials', 'node', ['test/shader-trials.mjs'], true, here, { noCore: true }],
   ['brickmap-spike', 'node', ['test/brickmap-spike.mjs'], true, here, { noCore: true }],
   ['reversed-z-depth', 'node', ['test/reversed-z-depth.mjs'], true],
   ['gpu-driven-culling', 'node', ['test/gpu-driven-culling.mjs'], true],
