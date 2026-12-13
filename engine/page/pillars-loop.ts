@@ -1140,9 +1140,15 @@ export function createPillarsLoop(deps: PillarsLoopDeps): PillarsLoop {
   const setTool = (tool: PillarsTool | null) => {
     activeTool = tool
     if (tool === 'clay') {
-      march.setSdfSculpt(ensureSdfSculpt())
+      const gSdf = deps.getGpuSdfSculpt?.() ?? null
+      if (gSdf && gSdf.active) {
+        march.setSdfSculpt(null)
+      } else {
+        march.setSdfSculpt(ensureSdfSculpt())
+      }
     } else {
       march.setSdfSculpt(null)
+      deps.getGpuSdfSculpt?.()?.setPreviewBrush(null)
     }
     if (tool === 'scale') {
       staff.gun = { mode: 'scale', targetScale: 1 }
@@ -1222,6 +1228,11 @@ export function createPillarsLoop(deps: PillarsLoopDeps): PillarsLoop {
     blastFlashes.length = 0
     lastLaserHit = null
     sdfSculpt?.truncate(0)
+    const gSdfReset = deps.getGpuSdfSculpt?.() ?? null
+    if (gSdfReset) {
+      gSdfReset.truncate(0)
+      gSdfReset.setPreviewBrush(null)
+    }
     latestClayStroke = null
     interpHasPrev = false
     if (hoverHighlighted) {

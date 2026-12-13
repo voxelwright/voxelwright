@@ -1594,6 +1594,17 @@ const SW_IMPULSE_STRIDE = 8 // 2 x vec4f = 32 bytes
 export const WATER_IMPULSE_WAKE = 0
 export const WATER_IMPULSE_PUDDLE = 1
 export const WATER_IMPULSE_BLAST = 2
+/** Vertical center offset (cells) that wind-field vehicle slots add to vehicle base Y (`frame-scene.ts`). */
+export const WIND_SLOT_BASE_Y_OFFSET = 9
+
+/**
+ * Returns true when a wind-field vehicle slot (`slotY = baseY + 9` cells) sits at or in Bay water
+ * (`baseY` within `[seaLevel - 20, seaLevel + 4]` cells), while excluding dry land traffic on streets/piers.
+ */
+export function shouldEmitWaterWake(slotY: number, seaLevel = 0): boolean {
+  const baseY = slotY - WIND_SLOT_BASE_Y_OFFSET
+  return Number.isFinite(baseY) && baseY <= seaLevel + 4 && baseY >= seaLevel - 20
+}
 
 export interface ShallowWaterImpulse {
   readonly x: number

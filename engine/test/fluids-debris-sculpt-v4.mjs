@@ -55,7 +55,9 @@ try {
     const { glow } = await import('/page/glow.ts')
     const {
       createShallowWaterWakes,
+      shouldEmitWaterWake,
       SHALLOW_WATER_GRID,
+      WIND_SLOT_BASE_Y_OFFSET,
       WATER_CAUSTICS_WGSL,
       waterCausticsBinding,
     } = await import('/page/water.ts')
@@ -587,6 +589,11 @@ fn rayBox(ro: vec3f, rd: vec3f, bMin: vec3f, bMax: vec3f) -> vec2f {
         edgeMax: swEdgeMax,
         changedPx: bayChangedPx,
         meanDiff: bayDiffSum / (W * H),
+        boatGateOk:
+          shouldEmitWaterWake(0 + WIND_SLOT_BASE_Y_OFFSET, 0) &&
+          shouldEmitWaterWake(3 + WIND_SLOT_BASE_Y_OFFSET, 0) &&
+          !shouldEmitWaterWake(18 + WIND_SLOT_BASE_Y_OFFSET, 0) &&
+          !shouldEmitWaterWake(30 + WIND_SLOT_BASE_Y_OFFSET, 0),
       }
       if (wantShots) shots['01-water-wakes-shoreline.png'] = await toneMapToPng(0, 1.0, 0)
     }
@@ -1093,8 +1100,9 @@ fn rayBox(ro: vec3f, rd: vec3f, bMin: vec3f, bMax: vec3f) -> vec2f {
     c.shallowWater.maxH > 0.05 && c.shallowWater.maxH <= 3.05 &&
     c.shallowWater.activeCells > 200 &&
     c.shallowWater.edgeMax < 0.35 &&
-    c.shallowWater.changedPx > 4000,
-    `Pillar 1: 2D shallow-water wakes CFL-stable (${JSON.stringify(c.shallowWater)})`,
+    c.shallowWater.changedPx > 4000 &&
+    c.shallowWater.boatGateOk,
+    `Pillar 1: 2D shallow-water wakes CFL-stable & boat/street wake gate verified (${JSON.stringify(c.shallowWater)})`,
   )
 
   check(

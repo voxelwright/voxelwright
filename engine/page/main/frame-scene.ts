@@ -53,7 +53,7 @@ import type { Space } from '../space.ts'
 import type { TaaPass } from '../taa.ts'
 import { upscaleJitter, type UpscaleMode } from '../taa-config.ts'
 import type { VolumetricClouds, VolumetricCloudsParams } from '../volumetric-clouds.ts'
-import type { Flowing, ShallowWaterWakes } from '../water.ts'
+import { shouldEmitWaterWake, WIND_SLOT_BASE_Y_OFFSET, type Flowing, type ShallowWaterWakes } from '../water.ts'
 import type { ShownLight } from './atmosphere.ts'
 import { M, type PlayHooks } from './types.ts'
 
@@ -1414,17 +1414,18 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
           windParamsScratch.reset = cameraCut || Boolean(input.resetInProgress)
           windParamsScratch.vehicleCount = vehCount
           windField.update(encoder, windParamsScratch)
-          // #1568: Only vehicles/boats actually in Bay water (y <= 4 cells above sea level) emit Kelvin wakes;
+          // #1568: Only vehicles/boats whose actual base Y (`slot.y - 9`) sits at/in Bay water emit Kelvin wakes;
           // dry street traffic above sea level never wakes up shallow-water compute.
           if (vehCount > 0 && !phone && !activeFeatures.fastShade && !off.has('wakes')) {
             const sw = getShallowWaterWakes?.() ?? null
             for (let vi = 0; vi < vehCount; vi++) {
               const slot = windVehScratch[vi]
-              if (slot.y <= 4 && slot.y >= -20) {
+              if (shouldEmitWaterWake(slot.y, 0)) {
+                const baseY = slot.y - WIND_SLOT_BASE_Y_OFFSET
                 if (sw) {
-                  sw.addBoatWake(slot.x, slot.y, slot.z, slot.vx, slot.vz, 16, 1.35)
+                  sw.addBoatWake(slot.x, baseY, slot.z, slot.vx, slot.vz, 16, 1.35)
                 } else {
-                  const sx = slot.x, sy = slot.y, sz = slot.z, svx = slot.vx, svz = slot.vz
+                  const sx = slot.x, sy = baseY, sz = slot.z, svx = slot.vx, svz = slot.vz
                   const p = ensureShallowWaterWakes?.()
                   if (p) void p.then(() => { getShallowWaterWakes?.()?.addBoatWake(sx, sy, sz, svx, svz, 16, 1.35) })
                   break
