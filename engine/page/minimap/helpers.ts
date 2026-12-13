@@ -7,10 +7,9 @@ import type { MapMarker, StreetLabel } from "./types.ts"
 
 export const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v))
 export const wrapAngle = (a: number) => {
-  let x = a
-  while (x > Math.PI) x -= Math.PI * 2
-  while (x < -Math.PI) x += Math.PI * 2
-  return x
+  let d = (a + Math.PI) % (Math.PI * 2)
+  if (d < 0) d += Math.PI * 2
+  return d - Math.PI
 }
 
 const markerGlyphs = new Map<string, Path2D>()

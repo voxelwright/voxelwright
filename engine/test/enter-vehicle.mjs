@@ -38,7 +38,7 @@ console.log('\nNothing floats over a car')
 const page = (name) => readFileSync(join(here, 'page', name), 'utf8')
 const said = readdirSync(join(here, 'page'), { recursive: true }).filter((f) => /\.(ts|html)$/.test(f)).filter((f) => /['"`>][^'"`<\n]*tap to drive/i.test(page(f)))
 check(said.length === 0, `no text on screen says "tap to drive" (${said.join(', ') || 'none'})`)
-for (const name of ['living.ts', 'street.ts']) check(!/\.hud\.cue\(/.test(page(name)), `${name} puts no label in the world over a vehicle`)
+for (const name of ['living.ts', 'living/controller.ts', 'street.ts']) check(!/\.hud\.cue\(/.test(page(name)), `${name} puts no label in the world over a vehicle`)
 
 const HARNESS = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <style>html, body { margin: 0; height: 100%; background: #46617a; }</style></head><body><div id="over"></div>

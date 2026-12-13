@@ -1523,7 +1523,7 @@ console.log('\n10. Wave 7B-1: phone storefront atlas rows, rewind budget, HeroHe
   heat.release()
   check(heat.values === undefined && rawHeatBuf.byteLength === 0,
     `HeroHeat.release() detaches backing ArrayBuffer immediately (byteLength=${rawHeatBuf.byteLength})`)
-  const heroSrc = readFileSync(new URL('../page/hero-mesh/occupancy.ts', import.meta.url), 'utf8') + readFileSync(new URL('../page/hero-mesh/renderer.ts', import.meta.url), 'utf8')
+  const heroSrc = readFileSync(new URL('../page/hero-mesh/occupancy.ts', import.meta.url), 'utf8') + readFileSync(new URL('../page/hero-mesh/carve.ts', import.meta.url), 'utf8') + readFileSync(new URL('../page/hero-mesh/renderer.ts', import.meta.url), 'utf8')
   check(heroSrc.includes("const carveSubDepth = DEVICE === 'phone' ? 2 : 5")
     && heroSrc.includes("const keepFrames = DEVICE === 'phone' ? 180 : 600")
     && heroSrc.includes("DEVICE === 'phone' && freeSlots.length >= 8"),

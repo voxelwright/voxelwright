@@ -11,7 +11,7 @@
 //   - Requires per-launch secret (X-Studio-Secret header or WS ?secret= query param)
 //   - Never bundled into public voxels.world deploys
 import { randomBytes } from 'node:crypto'
-import { readBody, safeEqual } from '../http-util.mjs'
+import { readBody as readHttpBody, safeEqual } from '../http-util.mjs'
 export { safeEqual }
 import { existsSync, realpathSync } from 'node:fs'
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
@@ -50,6 +50,8 @@ function isLocalHost(host) {
   const hostname = host.replace(/:\d+$/, '').toLowerCase()
   return LOOPBACK_HOSTS.has(hostname)
 }
+
+const readBody = (req, limit = MAX_BODY_BYTES) => readHttpBody(req, limit)
 
 async function readJson(req, limit = MAX_BODY_BYTES) {
   const buf = await readBody(req, limit)

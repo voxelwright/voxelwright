@@ -11,6 +11,6 @@ export function ensureStylesheet(href: string, id: string, doc: Document = docum
   link.rel = 'stylesheet'
   link.href = href
   link.dataset.vwCss = id
-  doc.head.appendChild(link)
+  doc.head.append(link)
   return link
 }

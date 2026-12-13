@@ -21,7 +21,9 @@ export function readHalf(bits: number) {
   return (s ? -1 : 1) * (1 + m / 1024) * 2 ** (e - 15)
 }
 export function readNormal(v: DataView, i: number): V3 {
-  const x = readHalf(v.getUint16(i, true)), y = readHalf(v.getUint16(i + 2, true)), z = readHalf(v.getUint16(i + 4, true))
+  let x = v.getInt16(i + 8, true) / 32767, y = v.getInt16(i + 10, true) / 32767
+  const z = 1 - Math.abs(x) - Math.abs(y)
+  if (z < 0) [x, y] = [(1 - Math.abs(y)) * Math.sign(x || 1), (1 - Math.abs(x)) * Math.sign(y || 1)]
   return mul([x, y, z], 1 / Math.hypot(x, y, z))
 }
 

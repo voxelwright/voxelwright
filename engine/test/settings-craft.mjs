@@ -380,7 +380,8 @@ check('no page serves /studio yet: the Studio key, S and the badge link wait for
 
 check('realm-ui wires it: build binding resynced on open, S after the rebind guard, nav keys, console released from voxels', () => {
   const rui = readFileSync(join(here, 'page/realm-ui/realm-ui.css'), 'utf8') + readFileSync(join(here, 'page/realm-ui/options.ts'), 'utf8') + readFileSync(join(here, 'page/realm-ui/controls.ts'), 'utf8')
-  assert.match(rui, /style\.textContent = STYLE \+ SETTINGS_CRAFT_CSS/)
+  assert.match(rui, /ensureStylesheet\(new URL\('\.\/realm-ui\.css', import\.meta\.url\)\.href, 'realm-ui'\)/)
+  assert.match(rui, /style\.textContent = SETTINGS_CRAFT_CSS/)
   assert.match(rui, /\$\{craftHeaderMarkup\(savedEnclosure\(\)\)\}/)
   assert.match(rui, /bindHardwareBuild\(\{ root: panel, win: window, doc: document \}\)/)
   assert.match(rui, /if \(!wasOpen && isOpen\) \{\s*craft\.sync\(\)\s*aperture\.sync\(\)/)

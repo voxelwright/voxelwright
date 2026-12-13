@@ -927,7 +927,7 @@ await check('data-vx-gpu marks only drawn roots, and comes off when the pass sto
 })
 
 await check('game instruments opt in with a painted plate or lens and keep a CSS fallback', () => {
-  for (const file of ['podium-ui', 'settings-console', 'feedback', 'garage-ui', 'radio-tuner', 'play-hud']) {
+  for (const file of ['podium-ui', 'settings-console', 'feedback', 'garage-ui', 'radio-tuner', 'play-hud/hud']) {
     assert.match(read(`page/${file}.ts`), /setAttribute\('data-vx-gpu-ready', ''\)/)
   }
   assert.match(read('page/realm-ui/controls.ts'), /id="realm-sky" data-vx-hw="panel"/)

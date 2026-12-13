@@ -1,5 +1,6 @@
 // Shared world worker host & HTTP/stream endpoints extracted from engine/serve.mjs (#1500).
-import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
+import { randomUUID } from "node:crypto"
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs"
 import { Worker } from "node:worker_threads"
 import { dirname, join } from "node:path"
 import { MIME_TYPES } from "../http-util.mjs"
@@ -11,7 +12,7 @@ import { zoneOf } from "../anchor-zones.mjs"
 import {
   LOG, STATE, ECHO, NOW, HERE, SAID, LIVING, OFFERS, SHOWN, PLUGGED, BODIES, BLOW, GROUND,
   ASKS_A_SECOND, LOG_MOST, WAIT_MOST, BODIES_A_SECOND, SOCIALS_A_SECOND, SOCIAL_ACTIONS, SOCIAL_ACTOR_ID, FORBIDDEN_IDS, DRIVES_A_SECOND, TOPS_MOST,
-  frame, words, kept, TALK, changed, compacted, allowed, stranger, cellsIn,
+  frame, words, kept, TALK, changed, compacted, allowed, stranger, cellsIn, whole, place, ID,
 } from "./protocol.mjs"
 
 export function createWorldHost(ctx) {
@@ -118,7 +119,7 @@ function open(of) {
     })
     if (m.error) return []
     for (const l of m.plugged) plugged.set(l.name, { v: l.v, does: l.does, ms: l.ms, error: l.error })
-    for (const name of [...pluginStates.keys()]) if (!plugins.some((p) => p.name === name)) pluginStates.delete(name)
+    for (const name of [...pluginStates.keys()]) if (!getPlugins().some((p) => p.name === name)) pluginStates.delete(name)
     const list = pluggedList()
     for (const r of readers) r.write(list)
     return m.plugged

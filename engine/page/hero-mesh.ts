@@ -13,9 +13,11 @@ export {
   type HeroChart, type HeroGrid, type HeroCrop, type HeroAssetInput, type HeroLamp, type HeroWindscreenFrit, type HeroGet,
 } from "./hero-mesh/format.ts"
 export {
-  heroSurfaceOccupancy, loadSurfaceMask, decodeSurfaceMask,
+  heroSurfaceOccupancy, vertexOcclusion, encodeBackingDepth, heroBackingStep,
+  heroSupportCovered, heroCropExempt, heroSkinBacking, heroBaselineOccupancy,
+  markBaselineSupported, surfaceMaskLevels, loadSurfaceMask, decodeSurfaceMask,
   heroBaselineTextureCount, heroCacheStats,
-  type HeroArchetypeBytes,
+  type HeroArchetypeBytes, type HeroSkinBacking,
 } from "./hero-mesh/occupancy.ts"
 export {
   OEM_MATERIALS_PACKED, OEM_MATERIALS, OEM_LAYER_MATERIAL_ID,

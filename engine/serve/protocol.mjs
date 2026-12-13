@@ -199,7 +199,7 @@ export function kept(kind, payload) {
   return { edit: Int32Array.from(edits), payload: words([0, 0, 0, 0], only) }
 }
 export const whole = (v, most = 2 ** 30) => Number.isInteger(v) && Math.abs(v) <= most
-const place = (a) => Array.isArray(a) && a.length === 3 && a.every((v) => whole(v))
+export const place = (a) => Array.isArray(a) && a.length === 3 && a.every((v) => whole(v))
 export const FACINGS = ["south", "north", "east", "west"]
 export const ID = /^[a-z0-9][a-z0-9-]{0,39}$/
 export function record(t, by, whole_) {
