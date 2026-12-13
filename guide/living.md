@@ -11,7 +11,7 @@ For the keys a player uses to drive, walk and look, see [gameplay](/gameplay). F
 
 | Body | What it is | Moved by | Source |
 | --- | --- | --- | --- |
-| Living thing | A made thing whose record's `controls` has a motor. Its cells leave the world while it lives. | The core's solver: the world process in a shared world, the page's own solver in a world the page runs alone | `Controls` in `engine/page/living.ts`, `engine/core/src/bodies/living.rs` |
+| Living thing | A made thing whose record's `controls` has a motor. Its cells leave the world while it lives. | The core's solver: the world process in a shared world, the page's own solver in a world the page runs alone | `Controls` in `engine/page/living.ts`, `engine/core/src/bodies/living/` |
 | A person's own body | Someone at a page on their feet: a box 1.4 m tall on a springy leg that reaches 0.6 m down | That person's page, in a core of its own that is told every edit the world tells of | `engine/page/person.ts` |
 | Actor | A body the world moves for a rule. Everyone sees it. | The world process, for the rule that owns it | `actor` in `engine/world.mjs`, `engine/about.mjs` (Rust WASM tiled navmesh HPA*, panic flow fields & ORCA/RVO2 crowd avoidance with JS fallback) |
 | Seat | A body for an agent or any program that joins with `POST /world/join` | The world process, a step at a time over the world's cells | `engine/world.mjs` |

@@ -2531,8 +2531,13 @@ impl Bodies {
             if let Some(live) = fig.live.as_mut() {
                 live.front = 0;
                 live.on = 2;
-                live.aloft = true;
-                live.frame = Some([0.0, 0.6, 0.0, 0.8]);
+                let mut fl = living::FlyerState::new(0.0, 1.0);
+                fl.aloft = true;
+                let mut wc = living::WallClingerState::default();
+                wc.walker.flight = Some(fl);
+                wc.base = Some([0.0, 0.6, 0.0, 0.8]);
+                wc.frame = Some([0.0, 0.6, 0.0, 0.8]);
+                live.archetype = living::Archetype::WallClinger(wc);
             }
         }
 
@@ -2558,14 +2563,17 @@ impl Bodies {
         ]));
         car_live.carved = true;
         car_live.on = 4;
-        car_live.steer_rad = 0.375;
-        car_live.road_pulse = 3;
-        car_live.boost_on = true;
-        car_live.launch_timer = 0.5;
         car_live.wrecked = true;
-        car_live.boost_fuel = 153.0 / 255.0;
-        car_live.burnout_charge = 102.0 / 255.0;
-        car_live.detached_wheels = 5;
+        {
+            let veh = car_live.vehicle_mut().unwrap();
+            veh.steer_rad = 0.375;
+            veh.road_pulse = 3;
+            veh.boost_on = true;
+            veh.launch_timer = 0.5;
+            veh.boost_fuel = 153.0 / 255.0;
+            veh.burnout_charge = 102.0 / 255.0;
+            veh.detached_wheels = 5;
+        }
         car.live = Some(Box::new(car_live));
         let clip_words = build_skin_clip_words(&car, 77, SKIN_CUT_SPHERE, [1.5, 2.5, 3.5, 4.5, 5.5, 6.5, 7.5, 8.5])
             .expect("probe skin clip words");

@@ -1,6 +1,7 @@
 //! Run the real springs and tyre solver over a surveyed road (#1406).
+use super::surface::{road_contact, surface_kind_at};
 use super::tests::{car, person, records, run, spot, the};
-use super::*;
+use super::super::*;
 use crate::kinds::{OWN, kind};
 
 struct Street;
@@ -303,7 +304,7 @@ fn damage_reduces_grip_at_just_that_tyre() {
         bodies.set_env(Some(0.0), wet);
         let id = car(&mut bodies, [100, 22, 100]);
         run(&mut bodies, 1.0, id, [0.0; 3]);
-        bodies.list[0].live.as_mut().unwrap().wheel_health[0] = health;
+        bodies.list[0].live.as_mut().unwrap().vehicle_mut().unwrap().wheel_health[0] = health;
         assert!(bodies.kick(id, [100.0, 0.0, 0.0]));
         bodies.advance(STEP);
         let feet = &the(&bodies, id).live.as_ref().unwrap().feet;

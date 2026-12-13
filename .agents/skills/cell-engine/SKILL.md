@@ -1711,7 +1711,7 @@ moments are useless), it was that: a flash, a ball for 0.3 s, then dark smoke wi
   twenty bodies, when the ball has gone to smoke and the pieces are still in the air.
 - Cost: ten more puffs a blast, each small. Not timed (load average over 100).
 
-## Living things: bodies that are kept and driven (#245, `core/src/bodies/living.rs`, `page/living.ts`; November 13)
+## Living things: bodies that are kept and driven (#245, `core/src/bodies/living/`, `page/living.ts`; November 13)
 
 A body with `live` set is never put down for lying still. It is moved each step by a motor that is all numbers
 (`Live::set`: front, grip, power, top, steer, hover, lift, upright, turns, jump, tough, then feet) from what it was
@@ -2115,7 +2115,7 @@ How to use it is in `engine/README.md` "Realms" and in the guide (`GET /world/`,
   stride stops dead (an actor stands until told to walk); residents that stand on paved lots can be taken only
   where the world process has already found their places.
 
-## A person's body (#264, `bodies/living.rs` `figure`, `page/person.ts`; November 13)
+## A person's body (#264, `core/src/bodies/living/mod.rs` `figure`, `page/person.ts`; November 13)
 
 - **It is a living thing**: a box of 4 by 14 by 3 cells on one leg (a foot that does not steer, reach 6), kept
   upright, nobody draws its cells (`FIGURE`, record 12, in place of `BORN`). What goes on legs is taken to the speed

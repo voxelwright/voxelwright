@@ -1,6 +1,6 @@
 ---
 name: vehicle-dynamics
-description: How a car makes and loses grip (tyre slip, the friction circle, load transfer, suspension, drivetrain, brakes, road surfaces wet and dry) and how shipped engines simplify it, with the pitfalls that turn into chains of handling bugs and a review rubric. Load before writing, tuning or reviewing anything that drives on wheels in engine/core/src/bodies/living.rs, its motor numbers, surfaces and weather, driving assists, or car damage that changes handling.
+description: How a car makes and loses grip (tyre slip, the friction circle, load transfer, suspension, drivetrain, brakes, road surfaces wet and dry) and how shipped engines simplify it, with the pitfalls that turn into chains of handling bugs and a review rubric. Load before writing, tuning or reviewing anything that drives on wheels in engine/core/src/bodies/living/, its motor numbers, surfaces and weather, driving assists, or car damage that changes handling.
 ---
 
 # Vehicle dynamics
@@ -43,22 +43,30 @@ What does not bend: units, conservation of momentum through contacts, and a fixe
   | 1 g (9.8 m/s²) | 98 cells/s² |
   | 35 m stop from 100 km/h (best of 16 tyres, ADAC 2024) | 350 cells, mean 110 cells/s² |
 
-- **Where it lives.** `Live::step` and `Live::inner` in `engine/core/src/bodies/living.rs` run every living
-  body's motor: cars, carts, aircraft, boats and people on legs share one function, gated by `rides()`, `legs`
-  and `flies`. A change for cars must not move people. Each grounded foot's suspension ray (`ray_hit`) returns
+- **Where it lives.** `Live::step` in `engine/core/src/bodies/living/mod.rs` dispatches by explicit typed `Archetype`
+  (`Vehicle(Box<VehicleState>)`, `Walker(WalkerState)`, `Flyer(FlyerState)`, `WallClinger(WallClingerState)`, #1497)
+  to `living/vehicle.rs`, `living/walker.rs`, and `living/flyer.rs`, with shared road/material sampling in
+  `living/surface.rs`. A change for cars cannot touch walkers or flyers. Each grounded foot's suspension ray (`ray_hit`) returns
   its hit cell; `surface_kind_at` reads the live `Ground` material via `Ground::live_kind_no_alloc` with per-foot
   `(cell, edit_gen)` caching (honoring edits without allocating 512 KB `Ground::kept` sectors and keeping unedited
-  procedural town 1-cell street risers on `city::top`), `material_base_grip` maps it to a dry factor (which also
-  gates `j_offroad` so wet paved asphalt never hits an off-road drag cliff), and `wet_surface_factor`
+  procedural town 1-cell street risers on `city::top`), `material_base_grip` / `surface_class` map it to a dry factor
+  and surface class (`Asphalt`, `Curb`, `Offroad`, `Water`), and `wet_surface_factor`
   applies speed-dependent rain/hydroplaning grip loss from core `Bodies::rain_intensity` (`bodies_set_env`, the
   single owner of rain for player, resident, and traffic vehicles, reconciled via `max` with any explicit
   per-vehicle `drive_aux` wetness override) to both live ground and explicit `surface_grip` overrides. The page
-  sends motor numbers with `living_motor`, controls with `living_drive` (which clears `boost_ask`), and boost /
-  optional overrides with `living_drive_aux` (`engine/page/mover.ts`); omitted wetness (`NaN`), `HOLD` expiry,
-  sleep, and `living_place` clear `live.wetness` back to `0.0` (follow core `rain_intensity`), while an omitted
-  `surface_grip` (`NaN`) leaves the surface override as it was.
-- **The rung we are on.** See the ladder below. Today's cars are on rung 1 with hand-written handling layered on
-  top (drift, boost, launch, recovery). `Live::inner` fits a 2×2 road plane `(road_grade, road_cross)` across
+  sends motor numbers with `living_motor`, optional curb mass / ballast specs with `living_mass`, controls with
+  `living_drive` (which clears `boost_ask`), and boost / optional overrides with `living_drive_aux` (`engine/page/mover.ts`);
+  omitted wetness (`NaN`), `HOLD` expiry, sleep, and `living_place` clear `veh.wetness` back to `0.0` (follow core
+  `rain_intensity`), while an omitted `surface_grip` (`NaN`) leaves the surface override as it was.
+- **The rung we are on.** See the ladder below. Cars now run **Rung-2 wheel-spin dynamics** (#1497): each wheel carries
+  angular velocity `omega`, rolling radius, and rotational inertia (`WheelDyn` in `living/vehicle.rs`, with reflected
+  drivetrain inertia on driven wheels), coupled semi-implicitly to the chassis (`m_coupled`), driving real slip ratio
+  and slip angle into a combined-slip Brush/Pacejka friction envelope (`brush_tyre_envelope`, `PEAK_SLIP_RATIO = 0.10`,
+  `PEAK_SLIP_ANGLE = 0.175 rad`) with concave load-sensitive friction `load_sensitivity(Fz / Fz_nom)`, surface-dependent
+  post-peak sliding ratios (`surface_slide_ratio`) and extra curb/off-road rolling resistance (`surface_extra_rr`),
+  open-vs-LSD split-μ differential torque biasing, closed-loop ABS (holding peak slip while retaining steering
+  authority, vs locked-wheel steering loss with ABS off) and closed-loop TC (trimming excess torque on runaway
+  wheelspin while bypassed during burnout/launch control). `step_vehicle` fits a 2×2 road plane `(road_grade, road_cross)` across
   grounded attached feet (holding/decaying the previous plane on diagonal rank-1 two-wheel contacts so straight
   grades never fabricate phantom cross-slope) and applies uncapped 3D inclined-plane gravity `-dv_load * (rg·flat + rc·right) / (1 + rg² + rc²)`
   proportional to actual vertical spring support (never double-counting vertical `-G·h`), uses a continuous

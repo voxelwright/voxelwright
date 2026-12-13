@@ -282,7 +282,7 @@ const HEROES = {
     // the zone between the axles' 360 x 22 px box, 117 square cells; half of it is the floor.
     parts: [{ name: 'sill', layer: 'trim', minArea: 58, zone: { x: [0.32, 0.62], y: [0, 0.17] } }],
     // A confident, high-grip hill climber (151 km/h).
-    handling: { power: 96, top: 420, grip: 1.48, steer: 0.54, tough: 460, sport: 0.15, heavy: 0.25 },
+    handling: { power: 96, top: 420, grip: 1.48, steer: 0.54, tough: 460, sport: 0.15, heavy: 0.25, mass: 2250 },
     // Its baked motor has carried no sport or heavy trait since #262 (only its shelf build does); kept so.
     bakeHandlingTraits: false,
     panoramicRoof: false,
@@ -349,7 +349,7 @@ const HEROES = {
     // a black strip, so presence of "black trim" is not what the reference shows.
     parts: [{ name: 'rear side marker', layer: 'lamp', minArea: 2.6, zone: { x: [0.06, 0.22], y: [0.1, 0.45], z: [0.9, 1] } }],
     // A rear-drive V8 pursuit coupe: the fastest, a touch heavier (216 km/h).
-    handling: { power: 150, top: 600, grip: 1.30, steer: 0.58, tough: 460, sport: 0.85, heavy: 0.10 },
+    handling: { power: 150, top: 600, grip: 1.30, steer: 0.58, tough: 460, sport: 0.85, heavy: 0.10, mass: 1780 },
     panoramicRoof: false,
     powertrain: 'combustion',
     badges: false,
@@ -416,7 +416,7 @@ const HEROES = {
     // Round lamps with four light-guide points; white blades over the intakes; one light bar across the tail.
     lamps: { head: 'ring', brow: false, aux: 'white', tail: 'bar' },
     // Rear-engine, all-wheel grip, the quickest off the line (209 km/h).
-    handling: { power: 160, top: 580, grip: 1.52, steer: 0.62, tough: 400, sport: 0.95, heavy: 0.0 },
+    handling: { power: 160, top: 580, grip: 1.52, steer: 0.62, tough: 400, sport: 0.95, heavy: 0.0, mass: 1540 },
     panoramicRoof: false,
     powertrain: 'combustion',
     badges: false,
@@ -473,7 +473,7 @@ const HEROES = {
       dims: { length: 4599, width: 1782, height: 1430, wheelbase: 2750, trackFront: 1563, trackRear: 1580, overhangFront: 974, overhangRear: 875, clearance: 144, source: 'https://media.toyota.co.uk/wp-content/uploads/sites/5/pdf/240830-PriusTechSpecs.pdf (Toyota GB technical specification, 2024: the UK car is the plug-in, the same XW60 body on the same 195/50R19; height, rear track and clearance are its 19 in figures; Toyota USA publishes no track)' },
     },
     // A light front-drive hybrid hatch: gentle power, sure-footed (137 km/h).
-    handling: { power: 72, top: 380, grip: 1.30, steer: 0.56, tough: 380, sport: 0.10, heavy: 0.0 },
+    handling: { power: 72, top: 380, grip: 1.30, steer: 0.56, tough: 380, sport: 0.10, heavy: 0.0, mass: 1420 },
     panoramicRoof: false,
     powertrain: 'combustion',
     badges: false,
@@ -534,7 +534,7 @@ const HEROES = {
       dims: { length: 4595, width: 1855, height: 1701, wheelbase: 2690, trackFront: 1600, trackRear: 1619, clearance: 206, source: 'https://media.toyota.ca/en/specifications/2019/2019-toyota-rav4-hybrid-specifications.html (Toyota Canada, 2019 RAV4 Hybrid, April 24, 2019: one figure for the LE, XLE and Limited Hybrid; the XSE is not a column there but shares the body; overhangs not published)' },
     },
     // A tall all-wheel-drive hybrid: steady, tough, a little heavy (144 km/h).
-    handling: { power: 80, top: 400, grip: 1.32, steer: 0.52, tough: 440, sport: 0.05, heavy: 0.20 },
+    handling: { power: 80, top: 400, grip: 1.32, steer: 0.52, tough: 440, sport: 0.05, heavy: 0.20, mass: 1730 },
     panoramicRoof: false,
     powertrain: 'combustion',
     badges: false,
@@ -584,7 +584,7 @@ const HEROES = {
       oem: { car: 'Tesla Cybertruck Foundation Series', front: '285/65R20', rear: '285/65R20', source: 'https://www.tesla.cn/ownersmanual/cybertruck/en_ae/GUID-9284C9F2-A2F2-4604-83BF-6599F47766B7.html (20x9.0J ET58.5 all variants; 285/65R20 per shop.teslarati.com wheel and tyre guide)' },
     },
     // A heavy, quick electric truck (180 km/h).
-    handling: { power: 150, top: 500, grip: 1.25, steer: 0.48, tough: 620, sport: 0.3, heavy: 0.7 },
+    handling: { power: 150, top: 500, grip: 1.25, steer: 0.48, tough: 620, sport: 0.3, heavy: 0.7, mass: 3050 },
     panoramicRoof: false,
     powertrain: 'electric',
     // The refs: a thin full-width white bar across the nose, white strips at the bumper's top corners, a full-width red
@@ -636,7 +636,7 @@ const HEROES = {
       oem: { car: 'Lamborghini Diablo SV (1998)', front: '245/40ZR17', rear: '335/35ZR17', source: 'https://tiresize.com/tires/Lamborghini/Diablo/1998/SV/ (Goodyear and BFGoodrich fitment give 245/40ZR17; tiresize.com says 235/40R17, the original size; rear 335/35ZR17 everywhere; the 18 in sizes are the 1999 MY, the photos are a 1998 SV)' },
     },
     // A mid-engine V12 wedge: the fastest top end, a handful to steer (225 km/h).
-    handling: { power: 165, top: 625, grip: 1.45, steer: 0.56, tough: 380, sport: 1.0, heavy: 0.05 },
+    handling: { power: 165, top: 625, grip: 1.45, steer: 0.56, tough: 380, sport: 1.0, heavy: 0.05, mass: 1590 },
     panoramicRoof: false,
     powertrain: 'combustion',
     // The refs (pop-ups closed): plain clear inboard sections beside amber indicators in the nose, twin round tail lamps
@@ -686,7 +686,7 @@ const HEROES = {
       oem: { car: 'Aston Martin Vantage (2018-, V8 coupe)', front: '255/40ZR20', rear: '295/35ZR20', source: 'https://www.goodyear.com/en-us/vehicles/Aston-Martin/Vantage/2022 (also tiresize.com 2022 V8; the F1 Edition 21 in is a different trim; photos are a 2022 coupe)' },
     },
     // A front-engine V8 grand tourer: strong and planted (212 km/h).
-    handling: { power: 150, top: 590, grip: 1.40, steer: 0.55, tough: 440, sport: 0.8, heavy: 0.15 },
+    handling: { power: 150, top: 590, grip: 1.40, steer: 0.55, tough: 440, sport: 0.8, heavy: 0.15, mass: 1630 },
     panoramicRoof: false,
     powertrain: 'combustion',
     // The refs: smoked teardrops with a hooked guide along the upper and outer edges round small projectors, slim swept

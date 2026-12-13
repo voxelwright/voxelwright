@@ -179,7 +179,8 @@
     "engine/core/src/bodies/carve.rs": "lines:^fn (rebuild_physics|finalize_carve)\\(",
     "engine/core/src/ragdoll.rs": "lines:pub const RAGDOLL_STEP:|pub fn step_substep\\(",
     "engine/core/src/ballistics.rs": "lines:fn (dda_ray_ex|swept_sphere_dda|step_projectile)\\(",
-    "engine/core/src/bodies/living.rs": "lines:^const (ROLL_RESIST|AERO_DRAG|ENGINE_BRAKE):|let j_(rr|offroad|aero|over|eng) = ",
+    "engine/core/src/bodies/living/mod.rs": "lines:^(pub\\(crate\\) )?const (ROLL_RESIST|AERO_DRAG|ENGINE_BRAKE):",
+    "engine/core/src/bodies/living/vehicle.rs": "lines:let j_(rr|offroad|aero|over|eng) = ",
     "engine/page/avbd-rubble.ts": "lines:^export const MAX_RUBBLE_BODIES|^const AVBD_ITERATIONS|stepF32\\[(2|6|7)\\] = |const clampedDt",
     "engine/page/main/frame-scene.ts": "lines:rubble\\.step\\(encoder",
     "engine/world.mjs": "lines:Nobody else decides anything"
@@ -276,8 +277,10 @@
   },
   ".agents/skills/vehicle-dynamics/SKILL.md": {
     "engine/core/src/bodies/mod.rs": "lines:^pub const (G|STEP):|^const (STEPS|FEW_STEPS|MANY):",
-    "engine/core/src/bodies/living.rs": "lines:^const (SAG|DAMP|ROAD|STOP|HILL|GRIPS|MAX_FEET|ROLL_RESIST|AERO_DRAG|ENGINE_BRAKE|HOLD_SPEED|HOLD_RELEASE|DEMAND_THROTTLE|DRIVE_OPPOSE_BLEND):|fn (surface_factor|inner|step|rides)\\(|GRASS \\| EARTH \\| SAND",
-    "engine/page/mover.ts": "lines:living_(motor|drive_aux)"
+    "engine/core/src/bodies/living/mod.rs": "lines:^(pub\\(crate\\) )?const (SAG|DAMP|ROAD|STOP|GRIPS|MAX_FEET|ROLL_RESIST|AERO_DRAG|ENGINE_BRAKE|HOLD_SPEED|HOLD_RELEASE|DEMAND_THROTTLE|DRIVE_OPPOSE_BLEND):|pub fn (step|rides)\\(",
+    "engine/core/src/bodies/living/vehicle.rs": "lines:^pub const (PEAK_SLIP_RATIO|PEAK_SLIP_ANGLE):|pub\\(crate\\) fn (load_sensitivity|brush_tyre_envelope|step_vehicle)\\(",
+    "engine/core/src/bodies/living/surface.rs": "lines:pub\\(crate\\) fn (material_base_grip|surface_slide_ratio|wet_surface_factor)\\(|GRASS \\| EARTH \\| SAND",
+    "engine/page/mover.ts": "lines:living_(motor|mass|drive_aux)"
   },
   ".agents/skills/vehicle-pipeline/SKILL.md": {
     "engine/sf/hero-grille.mjs": "lines:^export function (grilleNoseX|recessGrilleCavity|buildHeroGrille)",
@@ -597,7 +600,8 @@
     "engine/core/src/bay/pack.rs": "lines:fn pick\\(|^pub fn least_step",
     "engine/core/src/bay/boundary.rs": "lines:coarse_grade_rows|boxes_with|committed_neighbour|fine_stroke|grade_columns|apply_fine|below_kind|below_cut|lost_base|cap_hit|above_filled|b\\.owns|let (supported|clear_above|solid_below|emit) =|cells.*!= had|live != oc\\.ground|live != 0|let height = .h: f32|let graded =|edge\\.claim|prune_stale_fine",
     "engine/core/src/road.rs": "lines:pub fn (height|profile|contact)|p.ground.*!= y|checked = .*supported",
-    "engine/core/src/bodies/living.rs": "lines:road_contact|road::profile|road::original|surface_kind_at.*ASPHALT|foot.asphalt",
+    "engine/core/src/bodies/living/surface.rs": "lines:road_contact|road::original|surface_kind_at",
+    "engine/core/src/bodies/living/vehicle.rs": "lines:road_contact|road::profile|surface_kind_at|foot\\.asphalt",
     "engine/core/src/lib.rs": "lines:GradeReplay|FineOwners|edit_records|owners[.](row|replay)|needed[.]contains|jobs[.]|planes[.]chunk_by|cy >= side - 2|group\\[0\\][.]1|replay[.](publish|fine)|if publish|committed_neighbour|edge[.]fine_stroke|fn world_road_top|bay::road::height|if mat != kinds::ASPHALT|ground.kind_no_alloc.*top - 1",
     "engine/page/bay.ts": "lines:^export const FRAME",
     "engine/page/main/boot.ts": "lines:levels: bounded\\(query\\.get\\('levels'\\)",
@@ -715,7 +719,7 @@
     "engine/page/bay.ts": "lines:core[.]bay_style|MAX_MARK_BYTES|installMarks|preloadGround|terrain preload|const loaded = await Promise.all|marks this core does not read|opened\\.push\\(core\\)|prepareRegistered|dropped\\(core\\)|return prepare<T>|applySurvey\\(core",
     "engine/page/told.ts": "lines:DISPLAY_CUT|displayCut|horizontalSpeed:|roadPulse:|rolling = \\(flags",
     "engine/core/src/road.rs": "file",
-    "engine/core/src/bodies/living.rs": "lines:water_drag|road::|road_contact\\(|surface_kind_at\\(|let (surveyed|refine|pool|film|damage|w_speed|mut w_surf|relief) =|w_surf \\*=|contact\\.grip\\(|foot\\.sheltered|relief_speed|road_pulse",
+    "engine/core/src/bodies/living/vehicle.rs": "lines:water_drag|road::|road_contact\\(|surface_kind_at\\(|let (surveyed|refine|pool|film|damage|w_speed|mut w_surf|relief) =|w_surf \\*=|contact\\.grip\\(|foot\\.sheltered|relief_speed|road_pulse",
     "engine/sf/landmark-baker/src/heroes.rs": "lines:^(pub(\\(crate\\))? )?const (GG|GT)_",
     "engine/core/src/roofs.rs": "lines:^//! |^(Scan|Flat|Shed|Gable|Hip)( \\{|,)|^let parapet_w =|^let h = if parapet_h > 0|span_u < 15\\.0|^let try_cross =|^pub\\(crate\\) const (FITTED_ROOF|ROOF_BOX)_BAYC_BYTES",
     "engine/page/mover.ts": "lines:clearDisplayChecks|displayChecks|displayOutcome|sendDisplayReceipt|displayProgress|displayCursor|displayCuts|receipt|DISPLAY_CUT|displayIncomplete|world_display_hit_limit|displayThrough|displayHit|displayDone|pendingDisplayHit|bodies_display_status|bodies_display_progress|world_display_hit_limit|bodies_replay_display|supportsDisplayCuts|shopWindows|bodies_last_steps|steppedSeconds",
@@ -1039,7 +1043,8 @@
     ],
     "engine/sf/fleet.mjs": "lines:^(coupe|saloon|hatch|suv|van|truck|bus): +\\{ power",
     "engine/sf/cars.mjs": "lines:^kept\\('|^return \\{ \\.\\.\\.motor, power",
-    "engine/core/src/bodies/living.rs": "lines:^let boost_(thrust|top) =|^let (in_burnout|min_fuel|bonus|mult) = |^self\\.launch_timer = 0\\.8;|^self\\.(boost_fuel|burnout_charge) = \\(self\\.(boost_fuel|burnout_charge) [-+] |^if rolls > self\\.top \\* 0\\.45|^if self\\.on >= 2 && self\\.air_time >= |^GRASS [|] EARTH|^WATER => |^1\\.0 - 0\\.22 \\* wet|^self\\.surf_base = if|^\\(\\(self\\.(top|wheelbase) - ",
+    "engine/core/src/bodies/living/vehicle.rs": "lines:^let boost_(thrust|top) =|^let (in_burnout|min_fuel|bonus|mult) = |^veh\\.launch_timer = 0\\.8;|^veh\\.(boost_fuel|burnout_charge) = \\(veh\\.(boost_fuel|burnout_charge) [-+] |^if rolls > live\\.top \\* 0\\.45|^if live\\.on >= 2 && veh\\.air_time >= |^veh\\.surf_base = if",
+    "engine/core/src/bodies/living/surface.rs": "lines:^GRASS [|] EARTH|^WATER => |^1\\.0 - 0\\.22 \\* wet",
     "engine/page/summon.ts": "lines:^const MAX_R =|^if \\(opts\\.land\\.feet_at|^if \\(maxG - minG >|^candidates\\.sort|^if \\(w && Math\\.hypot|^front: 0, grip:",
     "engine/page/cockpit.ts": "lines:^const (WIPER_PARK|WIPER_PEAK|RAIN_ON|NIGHT_ON) =|^const (sweepDur|dwell) =",
     "engine/page/wheel-carve.ts": "lines:^export function carveWheelWells|^export const rollsOnCarWheels",

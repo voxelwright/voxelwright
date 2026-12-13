@@ -28,7 +28,16 @@ export interface Foot { at: [number, number, number]; reach: number; steers?: bo
  * how fast it climbs; `upright` how firmly it is kept upright (0: left to roll); `turns` how fast it turns when it
  * is; `jump` the speed a jump gives; `tough` the loss of speed in one step that breaks it.
  */
-export interface Motor { front: number; grip: number; power: number; top: number; steer: number; hover: number; lift: number; upright: number; turns: number; jump: number; tough: number; feet: Foot[]; /** Optional explicit handling traits (`0..1`), decoupled from `top` and wheelbase (#307). */ sport?: number; heavy?: number; wheels?: WheelLook }
+/** Optional physical mass / centre-of-mass / inertia ballast specification forwarded to `core.living_mass` (#1149, #1497). */
+export interface MassSpec {
+  /** Intact vehicle curb mass in kg (`<= 0` or omitted keeps voxel-cell mass). */
+  mass?: number
+  /** Intact centre of mass in the body's grid cells (omitted keeps cell COM). */
+  com?: [number, number, number]
+  /** Intact principal moments of inertia `[ix, iy, iz]` in kg·m² (`<= 0` leaves that axis cell-computed). */
+  moments?: [number, number, number]
+}
+export interface Motor { front: number; grip: number; power: number; top: number; steer: number; hover: number; lift: number; upright: number; turns: number; jump: number; tough: number; feet: Foot[]; /** Optional explicit handling traits (`0..1`), decoupled from `top` and wheelbase (#307). */ sport?: number; heavy?: number; /** Optional intact mass / ballast spec wired to `living_mass` (#1497). */ mass?: MassSpec; wheels?: WheelLook }
 /**
  * How a thing's drawn wheels look (page/wheels.ts), where its own were carved out of its look to turn: how many spokes,
  * whether in pairs (a Y) and how far round their outer half sweeps (radians: a turbine's curved blades), how wide a spoke is at the rim (either side
@@ -230,7 +239,17 @@ export function controlsOf(value: unknown): Controls | null {
     if (!f || !finite(f.at, 3) || !real(f.reach)) return null
     feet.push({ at: [f.at[0], f.at[1], f.at[2]], reach: f.reach, steers: f.steers === true, drives: f.drives === true })
   }
-  const traits = { ...(real(m.sport) ? { sport: m.sport } : {}), ...(real(m.heavy) ? { heavy: m.heavy } : {}) }
+  const rawMass = m.mass && typeof m.mass === 'object' ? (m.mass as Partial<MassSpec>) : undefined
+  const massSpec: MassSpec | undefined = rawMass
+    ? (() => {
+        const out: MassSpec = {}
+        if (real(rawMass.mass) && rawMass.mass > 0) out.mass = rawMass.mass
+        if (finite(rawMass.com, 3)) out.com = [rawMass.com[0], rawMass.com[1], rawMass.com[2]]
+        if (finite(rawMass.moments, 3)) out.moments = [rawMass.moments[0], rawMass.moments[1], rawMass.moments[2]]
+        return out.mass !== undefined || out.com !== undefined || out.moments !== undefined ? out : undefined
+      })()
+    : undefined
+  const traits = { ...(real(m.sport) ? { sport: m.sport } : {}), ...(real(m.heavy) ? { heavy: m.heavy } : {}), ...(massSpec ? { mass: massSpec } : {}) }
   const motor = { ...Object.fromEntries(plain.map((k) => [k, m[k]])), ...traits, feet } as unknown as Motor
   const rest = c.rest && finite(c.rest.at, 3) && finite(c.rest.rot, 4) ? { at: [...c.rest.at] as [number, number, number], rot: [...c.rest.rot] as [number, number, number, number] } : undefined
   const seats = Array.isArray(c.seats) && c.seats.length <= 8 && c.seats.every((s) => finite(s, 3)) && finite(c.size, 3) ? { seats: c.seats.map((s) => [s[0], s[1], s[2]] as [number, number, number]), size: [...c.size!] as [number, number, number] } : {}
