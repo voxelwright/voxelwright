@@ -30,8 +30,10 @@ struct CharacterOut {
 }
 
 fn fn_dye(a_base: vec3f, a_turn: f32, a_wear: f32) -> vec3f {
-  let l_rotated: vec3f = vec3f(a_base.y - a_base.z, a_base.z - a_base.x, a_base.x - a_base.y);
-  let l_tinted: vec3f = a_base + l_rotated * a_turn;
+  let l_warm: f32 = smoothstep(0.0, 0.5, (a_base.x - a_base.z) / max(a_base.x, 0.01));
+  let l_amount: f32 = 0.86 - 0.56 * l_warm;
+  let l_left: vec3f = mix(a_base, vec3f(a_base.z, a_base.x, a_base.y), clamp(-a_turn * l_amount, 0.0, 1.0));
+  let l_tinted: vec3f = mix(l_left, vec3f(a_base.y, a_base.z, a_base.x), clamp(a_turn * l_amount, 0.0, 1.0));
   let l_grey: f32 = dot(a_base, vec3f(0.2126, 0.7152, 0.0722));
   return mix(l_tinted, vec3f(l_grey, l_grey, l_grey), a_wear * 0.22);
 }

@@ -16,6 +16,7 @@ export async function checkCharacters(page, url, check) {
     await page.route('**/page/character-base.ts', route => route.fulfill({ contentType: 'text/javascript', body: stripTypeScriptTypes(source) }))
   }
   const result = await page.evaluate(async (compare) => {
+    const { CHARACTER_SURFACE } = await import('/page/character-surface.ts')
     const { createCharacterRenderer } = await import('/page/characters.ts')
     const { GLOBALS_LIGHT_SUN_F32: sun, GLOBALS_BYTES } = await import('/page/march.ts')
     const { offscreen } = await import('/probe/gpu.ts')
@@ -45,6 +46,33 @@ export async function checkCharacters(page, url, check) {
     }
     const bytes = size[0] * size[1] * 4
     const read = d.createBuffer({ size: bytes * 2, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ })
+    // At either end of the seed range, ochre, rust and brown must
+    // remain warm (R > G > B) and within their original pigment range.
+    const swatches = d.createBuffer({ size: 96, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC })
+    const module = d.createShaderModule({ code: CHARACTER_SURFACE + `
+      @group(0) @binding(0) var<storage, read_write> samples: array<vec4f>;
+      @compute @workgroup_size(6) fn warm(@builtin(local_invocation_index) i: u32) {
+        let base = array(vec3f(0.65, 0.42, 0.035), vec3f(0.55, 0.16, 0.03), vec3f(0.29, 0.081, 0.028))[i / 2u];
+        let c = fn_dye(base, select(-0.44, 0.44, i % 2u == 1u), 0.0);
+        samples[i] = vec4f(c, min(base.r - c.r, c.b - base.b));
+      }` })
+    const pipeline = await d.createComputePipelineAsync({ layout: 'auto', compute: { module, entryPoint: 'warm' } })
+    const enc = d.createCommandEncoder()
+    const pass = enc.beginComputePass()
+    pass.setPipeline(pipeline)
+    pass.setBindGroup(0, d.createBindGroup({ layout: pipeline.getBindGroupLayout(0), entries: [{ binding: 0, resource: { buffer: swatches } }] }))
+    pass.dispatchWorkgroups(1)
+    pass.end()
+    enc.copyBufferToBuffer(swatches, 0, read, 0, 96)
+    d.queue.submit([enc.finish()])
+    await read.mapAsync(GPUMapMode.READ, 0, 96)
+    const colours = new Float32Array(read.getMappedRange(0, 96))
+    let warm = 0
+    for (let i = 0; i < colours.length; i += 4) {
+      const [r, g, b, margin] = colours.subarray(i, i + 4)
+      if (r > g && g > b && margin >= 0) warm++
+    }
+    read.unmap()
     const packs = ['resident-01-tech-founder', 'resident-06-mission-muralist', 'style-c']
     const meshes = await Promise.all(packs.map(async id => (await fetch('/characters/' + id + '.chr?shipped=1')).arrayBuffer()))
     let textures = 0, jobs = 0, frame, instances, pigment, probe = null
@@ -235,13 +263,14 @@ export async function checkCharacters(page, url, check) {
     const error = await d.popErrorScope()
     d.destroy()
     if (error) throw new Error(error.message)
-    return { wet, lod, mid, variants: variants.size, growth, jobs, rgb, velocity, moving, timing }
+    return { warm, wet, lod, mid, variants: variants.size, growth, jobs, rgb, velocity, moving, timing }
   }, Boolean(base))
-  const { wet, lod, mid, variants, growth, jobs, rgb, velocity, moving, timing } = result
+  const { warm, wet, lod, mid, variants, growth, jobs, rgb, velocity, moving, timing } = result
   check(wet[0] > 1000 && wet.slice(1, 4).every(n => !n), 'rain changes exposed fabric only (open, umbrella, awning, cabin): ' + wet.slice(0, 4))
   check(wet[4] > 1000 && !wet[5], 'player sky probe (open, roof): ' + wet.slice(4))
   check(lod.every(n => n <= 1), 'LOD 12/25/38/50 m crossing within one display step: ' + lod)
   check(mid > 100, 'low drops close shading by 15 m: ' + mid + ' channels differ from high')
+  check(warm === 6, 'ochre, rust and brown stay warm and in range at both dye extremes: ' + warm + '/6')
   check(variants === 8 && !growth, 'distinct dyed outfits with no texture allocation: ' + variants + ', allocations ' + growth)
   check(jobs === 2 && moving && rgb.changed / (1280 * 720 * 4) < 0.001 && velocity.changed / (1280 * 720 * 4) < 0.001,
     '96 animated bodies, two compute batches match vertex colour and motion: ' + JSON.stringify({ jobs, moving, rgb, velocity }))

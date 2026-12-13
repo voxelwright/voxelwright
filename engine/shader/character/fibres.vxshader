@@ -1,8 +1,11 @@
 module fibres {
-  // Rotate chroma around grey. Neutral cloth keeps its value.
+  // Blend towards a cyclic channel permutation so no channel can leave
+  // the source range. Limit the shift on warm leather and ochre cloth.
   fn dye(base: color, turn: float, wear: unit) -> color {
-    let rotated = color(base.g - base.b, base.b - base.r, base.r - base.g)
-    let tinted = base + rotated * turn
+    let warm = smoothstep(0.0, 0.5, (base.r - base.b) / max(base.r, 0.01))
+    let amount = 0.86 - 0.56 * warm
+    let left = mix(base, color(base.b, base.r, base.g), saturate(-turn * amount))
+    let tinted = mix(left, color(base.g, base.b, base.r), saturate(turn * amount))
     let grey = luminance(base)
     return mix(tinted, color(grey, grey, grey), wear * 0.22)
   }
