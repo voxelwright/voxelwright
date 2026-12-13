@@ -432,7 +432,7 @@ console.log('\n4. march.ts Phase 2B deferred Frame-1 pipelines and USE_GTAO=1 gu
   // A `march.ts?x` or `glow.ts?x` re-import shares the split modules (and the URL switches they read once), so it
   // cannot boot a pass under other switches (#1603); no check may rely on one.
   const testRoot = fileURLToPath(new URL('..', import.meta.url))
-  const testDirs = [join(testRoot, 'test'), join(testRoot, '..', 'kits', 'test')]
+  const testDirs = [join(testRoot, 'test'), join(testRoot, '..', 'kits', 'test'), join(testRoot, '..', 'games', 'voxels-world', 'test')]
   const reimports = testDirs.flatMap((dir) => readdirSync(dir).filter((f) => f.endsWith('.mjs')).flatMap((f) =>
     [...readFileSync(join(dir, f), 'utf8').matchAll(/import\(\s*['"`][^'"`]*\/(?:march|glow|march-trace|march-shade|gi|pieces)\.ts\?/g)].map(() => f)))
   check(reimports.length === 0, `no check re-imports a split renderer file with a ?query (found in: ${reimports.join(', ') || 'none'})`)
