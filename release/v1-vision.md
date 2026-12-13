@@ -24,6 +24,9 @@ Canonical product spec and launch bar for **Public Release 1** (single-player Sa
   - **Zero late pipeline compiles & honest loader gate (#1610, #1611):** Route all pipeline creation through a central pipeline registry module with a static CI lint banning raw `create*Pipeline*`. Overlap `t=0` async prewarm for `'boot'` + `'first5m'` pipelines, run 2 hidden warmup frames before loader dismiss, and track `latePipelineCompile` telemetry. Hold the honest staged loader until 2–3 blocks (~250–300 m) of sectors/poles/collision + LOD2 fleet meshes + shaders + HUD/audio are ready.
   - The camera hands off to third-person on the player's character **only when the game is fully ready** — zero post-landing stutter or hitches allowed (e.g. zero >50 ms frames in the first 10 s after handoff).
   - **iOS WebKit RAM budget (<1.3 GB peak) & zero-pop-in streaming lockstep (#1613):** Reclaim 250–450 MB (ASTC/BC7 textures, `rg11b10ufloat`, remove `hw-ui` second canvas, complete `destroy()`, lean cook-and-release workers), reinvest ~40–60 MB into 2 lean workers + `pool: 96–112 MiB` on flagship phones for 2–3 block visual stability at driving speed, enforce atomic pole/road visual-before-collision lockstep (`invisibleHit` / `lateSectorInFrustum` telemetry), and apply Bayer dither cross-fade on LOD transitions.
+  - **High-Speed Racing Traversal (60–180 mph / 27–80 m/s, #1616, #1617, #1618):** Next flagship mode in Voxels.World is high-speed city racing.
+    - **Zero visible LOD collapse or horizon snapping (#1616):** Forward racing line must never drop to coarse voxels because of an unbaked off-axis side/rear corner; voxel cascade seams and the 500 m voxel-to-far-mesh handover must cross-fade seamlessly with unified lighting and aerial perspective.
+    - **Zero traversal stutter at 150 mph (#1617, #1618):** `p99` frame time `<= 16.6 ms` (desktop) / `33.3 ms` (phone), max single-frame hitch `<= 25 ms` across sector/tile boundaries and hairpin turns, `wholeAhead(L0) >= 40 m` ahead of the bumper, zero unready slots in the forward 30-degree racing cone, and zero invisible obstacle collisions.
   - Cold-load download weight and throttled-network arrival remain reasonable with an honest progress indicator.
 
 ---
@@ -265,6 +268,11 @@ Keep these **out** of Milestone `Public Release 1`:
 ---
 
 ## Decision Log
+
+- **2026-12-13 (Owner, #1616, #1617, #1618) — High-Speed Racing Traversal bar (60–180 mph / 27–80 m/s):**
+  - **Next flagship mode:** High-speed city racing (60–180 mph / 27–80 m/s) in Voxels.World sets the streaming and LOD quality bar.
+  - **Zero visible LOD collapse or horizon snapping (`#1616`):** The forward racing line must never drop to coarse voxels because of an unbaked off-axis side/rear corner; voxel cascade seams and the 500 m voxel-to-far-mesh handover must cross-fade seamlessly with unified lighting and aerial perspective.
+  - **Zero traversal stutter at 150 mph (`#1617`, `#1618`):** `p99` frame time `<= 16.6 ms` (desktop) / `33.3 ms` (phone), max single-frame hitch `<= 25 ms` across sector/tile boundaries and hairpin turns, `wholeAhead(L0) >= 40 m` ahead of the bumper, zero unready slots in the forward 30-degree racing cone, and zero invisible obstacle collisions.
 
 - **2026-12-13 (Owner, #1597, #1598, #1600, #1603, #1610–#1613) — Crisp Resolution First, Apple Silicon/TBDR GPU architecture, zero late compiles, zero voxel cars ever, and <1.3 GB iOS WebKit RAM budget:**
   - **Crisp Resolution First (`#1598`, `#1600`):** Never use blurry `0.5x` dynamic resolution as a crutch. Strictly honor Dynamic Resolution OFF (upscaler presets never silently override it). When ON, shed optional/expensive render passes first and clamp the floor high (`>= 0.78–0.80x` desktop; `~1.3–1.6M px` sharp ~2x Retina + RCAS on 3x DPR phones — never `0.5x` mush). Prioritize crisp internal resolution and clean lighting over stacking heavy low-ROI Track C passes, and keep `sparseVis: true` on phones.
