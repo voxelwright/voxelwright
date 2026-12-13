@@ -1367,6 +1367,13 @@ export interface Marcher {
   gtao: boolean
   /** Temporal GTAO mode (`2` vs `3` steps). */
   taaMeta: boolean
+  /** Live Track C shader/pass override toggles driven by `QualitySpec` (#1600). */
+  brickSurface: boolean
+  groundTrails: boolean
+  foliageShade: boolean
+  foliageWarp: boolean
+  upperWindow: boolean
+  layeredAsphalt: boolean
   /** Whether the compacted material-split reflection pass ran on the most recent `draw()`. */
   readonly reflRan: boolean
   /** Persistent resource & dispatch statistics for the compacted reflection pass. */
@@ -1600,11 +1607,14 @@ export interface MarcherOptions {
   readonly eagerNight?: boolean
   /** True on phone / constrained mobile form-factors: compiles out Track C shader blocks & foliage warp (#1594). */
   readonly phone?: boolean
-  /** Optional explicit overrides for Track C WGSL compile-time constants (#1594). */
+  /** Optional explicit overrides for Track C WGSL compile-time constants (#1594, #1600). */
   readonly brickSurface?: boolean
   readonly groundTrails?: boolean
   readonly foliageShade?: boolean
   readonly foliageWarp?: boolean
+  readonly upperWindow?: boolean
+  readonly layeredAsphalt?: boolean
+  readonly detailedRain?: boolean
 }
 
 export interface Moon {
@@ -1725,7 +1735,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
   const { WATER_CAUSTICS_WGSL, waterCausticsBinding, createWaterCausticsUniforms, WATER_CAUSTICS_BYTES } = await import('./water.ts')
 
   const isPhone = options?.phone ?? (DEVICE === 'phone')
-  let detailedRain = !isPhone
+  let detailedRain = (options?.detailedRain ?? !isPhone) && !isPhone
   let gtaoWanted: boolean = options?.gtao ?? (gtaoQuery === '1' || (gtaoQuery !== '0' && BUDGET.gtao))
   const giOn = options?.gi ?? (giQuery === '1' || (giQuery !== '0' && BUDGET.gi))
   let fastShadeOn: boolean = options?.fastShade ?? (fastShadeQuery === '1' || (fastShadeQuery !== '0' && BUDGET.fastShade))
@@ -1733,10 +1743,12 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
   let taaMetaOn: boolean = options?.taaMeta ?? BUDGET.taaMeta
   const sparseVisInit: boolean = options?.sparseVis ?? BUDGET.sparseVis
   let splitReflOn: boolean = (options?.splitRefl ?? (SPLIT_REFL_ASKED && sparseVisInit && BUDGET.splitRefl)) && hasCompute && !behind
-  const brickSurfaceEnabled = (options?.brickSurface ?? !isPhone) && hasCompute
-  const groundTrailsEnabled = (options?.groundTrails ?? !isPhone) && hasCompute
-  const foliageShadeEnabled = options?.foliageShade ?? !isPhone
-  const foliageWarpEnabled = (options?.foliageWarp ?? !isPhone) && hasCompute
+  let brickSurfaceEnabled = (options?.brickSurface ?? !isPhone) && hasCompute
+  let groundTrailsEnabled = (options?.groundTrails ?? !isPhone) && hasCompute
+  let foliageShadeEnabled = options?.foliageShade ?? !isPhone
+  let foliageWarpEnabled = (options?.foliageWarp ?? !isPhone) && hasCompute
+  let upperWindowEnabled = options?.upperWindow ?? true
+  let layeredAsphaltEnabled = options?.layeredAsphalt ?? !isPhone
 
   const traceDeps: TraceCodeDeps = { GLOBALS, HANDOVER, EDITED, GLASS, LIT_LETTERS, EDITS, TRIES, THROUGH, PANES, INLOOP }
   const shadeDepsFor = (useF16: boolean): ShadeCodeDeps => ({
@@ -2142,8 +2154,14 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
 
   // ── Deferred Shade pipeline cache (Pass 2: no FAR_MODEL permutation needed!) ──
   const defaultSplitRefl = (mirrors: boolean) => mirrors && splitReflOn && hasCompute && !behind
+  const trackCShadeMask = (isUnder: boolean, readback: boolean) =>
+    (brickSurfaceEnabled && !isUnder && !readback && !fastShadeOn ? 1 : 0)
+    | (canGroundTrails && groundTrailsEnabled && !isUnder && !readback && !fastShadeOn ? 2 : 0)
+    | (foliageShadeEnabled && !isUnder && !readback && !fastShadeOn ? 4 : 0)
+    | (layeredAsphaltEnabled && !isUnder && !readback && !fastShadeOn ? 8 : 0)
+    | (upperWindowEnabled && !isUnder && !readback && !fastShadeOn ? 16 : 0)
   const shadeKeyOf = (mirrors: boolean, foggy: boolean, night: boolean, isUnder: boolean, occ = false, targetFormat: GPUTextureFormat = format, readback = false, useGtao = false, useCluster = false, useGi = false, useRestir = false, useSplitRefl = false, useClusterGobo = false, useCaustics = false, useStudioPodium = podiumBoot) =>
-    `${targetFormat}:${readback ? 'rb:' : ''}${(mirrors ? 1 : 0) | (foggy ? 2 : 0) | (night ? 4 : 0) | (isUnder ? 8 : 0) | (occ ? 16 : 0) | (useGtao ? 32 : 0) | (useCluster ? 64 : 0) | (useGi ? 128 : 0) | (useRestir ? 256 : 0) | (mirrors && useSplitRefl && !isUnder && !readback ? 512 : 0) | (useCluster && useClusterGobo && night && !isUnder && !readback && !fastShadeOn ? 1024 : 0) | (useCaustics && !isUnder && !readback ? 2048 : 0) | (fastShadeOn ? 4096 : 0) | (autotileOn ? 8192 : 0) | (detailedRain && !fastShadeOn && !isUnder && !readback ? 16384 : 0) | (useStudioPodium && !isUnder && !readback ? 32768 : 0)}`
+    `${targetFormat}:${readback ? 'rb:' : ''}${(mirrors ? 1 : 0) | (foggy ? 2 : 0) | (night ? 4 : 0) | (isUnder ? 8 : 0) | (occ ? 16 : 0) | (useGtao ? 32 : 0) | (useCluster ? 64 : 0) | (useGi ? 128 : 0) | (useRestir ? 256 : 0) | (mirrors && useSplitRefl && !isUnder && !readback ? 512 : 0) | (useCluster && useClusterGobo && night && !isUnder && !readback && !fastShadeOn ? 1024 : 0) | (useCaustics && !isUnder && !readback ? 2048 : 0) | (fastShadeOn ? 4096 : 0) | (autotileOn ? 8192 : 0) | (useStudioPodium && !isUnder && !readback ? 32768 : 0)}:tc${trackCShadeMask(isUnder, readback)}`
   const shadeLabel = (mirrors: boolean, foggy: boolean, night: boolean, isUnder: boolean, occ: boolean, targetFormat: GPUTextureFormat, readback: boolean, useGtao: boolean, useCluster: boolean, useGi: boolean, useRestir: boolean, useSplitRefl: boolean, useClusterGobo = false, useCaustics = false, useStudioPodium = podiumBoot) => {
     const sr = mirrors && useSplitRefl && !isUnder && !readback
     const cg = useCluster && useClusterGobo && night && !isUnder && !readback && !fastShadeOn
@@ -2183,7 +2201,8 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
         USE_BRICK_SURFACE: brickSurfaceEnabled && !isUnder && !readback && !fastShadeOn ? 1 : 0,
         USE_GROUND_TRAILS: canGroundTrails && groundTrailsEnabled && !isUnder && !readback && !fastShadeOn ? 1 : 0,
         USE_FOLIAGE_SHADE: foliageShadeEnabled && !isUnder && !readback && !fastShadeOn ? 1 : 0,
-        USE_LAYERED_ASPHALT: detailedRain && !isUnder && !readback && !fastShadeOn ? 1 : 0,
+        USE_LAYERED_ASPHALT: layeredAsphaltEnabled && !isUnder && !readback && !fastShadeOn ? 1 : 0,
+        USE_UPPER_WINDOW: upperWindowEnabled && !isUnder && !readback && !fastShadeOn ? 1 : 0,
         USE_STUDIO_PODIUM: useStudioPodium && !isUnder && !readback ? 1 : 0,
         AUTOTILE: autotileOn ? 1 : 0,
         TERRACE_SUN: TERRACE_SUN_ON ? 1 : 0,
@@ -2546,7 +2565,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
     useCaustics: boolean
     useFastShade: boolean
     useAutotile: boolean
-    useDetailedRain: boolean
+    trackCMask: number
     useStudioPodium: boolean
     format: GPUTextureFormat
   } | null = null
@@ -4160,7 +4179,8 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
               USE_BRICK_SURFACE: brickSurfaceEnabled && !s.isUnder && !fastShadeOn ? 1 : 0,
               USE_GROUND_TRAILS: canGroundTrails && groundTrailsEnabled && !s.isUnder && !fastShadeOn ? 1 : 0,
               USE_FOLIAGE_SHADE: foliageShadeEnabled && !s.isUnder && !fastShadeOn ? 1 : 0,
-              USE_LAYERED_ASPHALT: detailedRain && !s.isUnder && !fastShadeOn ? 1 : 0,
+              USE_LAYERED_ASPHALT: layeredAsphaltEnabled && !s.isUnder && !fastShadeOn ? 1 : 0,
+              USE_UPPER_WINDOW: upperWindowEnabled && !s.isUnder && !fastShadeOn ? 1 : 0,
               USE_STUDIO_PODIUM: s.useStudioPodium && !s.isUnder ? 1 : 0,
               AUTOTILE: autotileOn ? 1 : 0,
               TERRACE_SUN: TERRACE_SUN_ON ? 1 : 0,
@@ -4265,6 +4285,47 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
     },
     get taaMeta() { return taaMetaOn },
     set taaMeta(v: boolean) { taaMetaOn = Boolean(v) },
+    get brickSurface() { return brickSurfaceEnabled },
+    set brickSurface(v: boolean) {
+      const next = Boolean(v) && hasCompute
+      if (next === brickSurfaceEnabled) return
+      brickSurfaceEnabled = next
+      coldShadePending = false
+    },
+    get groundTrails() { return groundTrailsEnabled },
+    set groundTrails(v: boolean) {
+      const next = Boolean(v) && hasCompute
+      if (next === groundTrailsEnabled) return
+      groundTrailsEnabled = next
+      coldShadePending = false
+    },
+    get foliageShade() { return foliageShadeEnabled },
+    set foliageShade(v: boolean) {
+      const next = Boolean(v)
+      if (next === foliageShadeEnabled) return
+      foliageShadeEnabled = next
+      coldShadePending = false
+    },
+    get foliageWarp() { return foliageWarpEnabled },
+    set foliageWarp(v: boolean) {
+      const next = Boolean(v) && hasCompute
+      if (next === foliageWarpEnabled) return
+      foliageWarpEnabled = next
+    },
+    get upperWindow() { return upperWindowEnabled },
+    set upperWindow(v: boolean) {
+      const next = Boolean(v)
+      if (next === upperWindowEnabled) return
+      upperWindowEnabled = next
+      coldShadePending = false
+    },
+    get layeredAsphalt() { return layeredAsphaltEnabled },
+    set layeredAsphalt(v: boolean) {
+      const next = Boolean(v)
+      if (next === layeredAsphaltEnabled) return
+      layeredAsphaltEnabled = next
+      coldShadePending = false
+    },
     get reflRan() { return lastReflRan },
     get reflStats() {
       return {
@@ -4818,9 +4879,11 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
       voxelizer?.rebind()
     },
     roadWeather(parked, detailed) {
+      const prev = detailedRain
       detailedRain = detailed && !isPhone
       pendingRunoffParked = parked
       if (runoff) runoff.parked = parked
+      if (detailedRain && !prev && secondaryWarmStarted) ensureRunoff()
     },
     roadField(knots, walk) {
       if (world.options.surveyedWalls) {
@@ -5185,6 +5248,7 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
       }
       const wantShadeKey = shadeKeyOf(mirrors, useFog, useNight, wantUnder, useOcc, targetFormat, isReadback, shadeUseGtao, useCluster, useGi, useRestir, useSplitRefl, useClusterGobo, useCaustics, wantStudioPodium)
       let activeShade = shadePipelines.get(wantShadeKey)
+      const curTrackCMask = trackCShadeMask(wantUnder, isReadback)
       const canReuseLast = !isReadback
         && !wantUnder
         && lastDrawnShade !== null
@@ -5192,7 +5256,7 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
         && (!runCompute || !lastDrawnShade.mirrors || visPipelines.has(visKeyOf(true, useFar, wantUnder)))
         && (
           !activeShade
-          || (coldShadePending && lastDrawnShade.useFastShade === fastShadeOn && lastDrawnShade.useAutotile === autotileOn && lastDrawnShade.useDetailedRain === detailedRain && lastDrawnShade.useStudioPodium === wantStudioPodium)
+          || (coldShadePending && lastDrawnShade.useFastShade === fastShadeOn && lastDrawnShade.useAutotile === autotileOn && lastDrawnShade.trackCMask === curTrackCMask && lastDrawnShade.useStudioPodium === wantStudioPodium)
         )
       if (canReuseLast && (!activeShade || !drawnShadePipelines.has(activeShade))) {
         // Pace cold `march-shade` Metal specialization to one pipeline per GPU drain and compile missing
@@ -5231,7 +5295,7 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
               })
             }
           }
-          lastDrawnShade = { pipeline: activeShade, mirrors, foggy: useFog, night: useNight, isUnder: wantUnder, occ: useOcc, useGtao: shadeUseGtao, useCluster, useClusterGobo, useGi, useRestir, useSplitRefl: mirrors && useSplitRefl, useCaustics, useFastShade: fastShadeOn, useAutotile: autotileOn, useDetailedRain: detailedRain, useStudioPodium: wantStudioPodium, format: targetFormat }
+          lastDrawnShade = { pipeline: activeShade, mirrors, foggy: useFog, night: useNight, isUnder: wantUnder, occ: useOcc, useGtao: shadeUseGtao, useCluster, useClusterGobo, useGi, useRestir, useSplitRefl: mirrors && useSplitRefl, useCaustics, useFastShade: fastShadeOn, useAutotile: autotileOn, trackCMask: curTrackCMask, useStudioPodium: wantStudioPodium, format: targetFormat }
         }
       }
 

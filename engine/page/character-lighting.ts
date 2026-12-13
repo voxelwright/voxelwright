@@ -55,9 +55,11 @@ export function skinLut(device: GPUDevice): GPUTexture {
 export const CHARACTER_LIGHTING = /* wgsl */ `
 ${CHARACTER_SURFACE}
 
-fn characterLod(dist: f32, low: bool) -> vec2f {
-  let end = select(250.0, 120.0, low);
-  return vec2f(1.0 - smoothstep(0.72 * end, end, dist), smoothstep(380.0, 500.0, dist));
+fn characterLod(dist: f32, lodLevel: f32) -> vec2f {
+  // lodLevel: 0.0 = high (25 m detail / 38–50 m crowd), 0.5 = med (18.5 m / 31–43 m), 1.0 = low (12 m / 24–36 m) (#1600).
+  let end = mix(250.0, 120.0, clamp(lodLevel, 0.0, 1.0));
+  let crowdStart = mix(380.0, 240.0, clamp(lodLevel, 0.0, 1.0));
+  return vec2f(1.0 - smoothstep(0.72 * end, end, dist), smoothstep(crowdStart, crowdStart + 120.0, dist));
 }
 
 fn skinDiffusion(nl: f32) -> vec3f {

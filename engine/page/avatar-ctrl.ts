@@ -84,6 +84,8 @@ export interface AvatarControllerDeps {
   readonly afterNearPaint: Promise<void>
   /** The character the player wears unless the address says otherwise (#1059): equipped once the near world has painted. `?avatar=0` keeps the voxel figure. */
   readonly defaultPlayerAvatar?: string
+  /** Reads the active Track C character PBR LOD tier (`'low' | 'med' | 'high'`, #1600) so lazy boot & post-device-loss creation inherit it immediately. */
+  readonly getCharPbrLod?: () => 'low' | 'med' | 'high'
   readonly resetTaa: () => void
 }
 
@@ -146,6 +148,8 @@ export function createAvatarController(deps: AvatarControllerDeps): AvatarContro
           r.destroy?.()
           throw new Error('avatar renderer superseded by GPU recovery')
         }
+        const initialLod = deps.getCharPbrLod?.()
+        if (initialLod) r.setPbrLod(initialLod)
         renderer = r
         curFolk.characters = r
         return r

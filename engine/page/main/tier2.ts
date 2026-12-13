@@ -80,7 +80,7 @@ export async function bootTier2(ctx: EngineContext<GameServices>): Promise<void>
       void pipelines.heroRenderer.warmMode({
         velocityMode: 'colour',
         mirrored: true,
-        detailAtlas: pipelines.heroSurfaceMaskOn && !phone,
+        detailAtlas: pipelines.heroSurfaceMaskOn && !phone && graphics.activeSpec.heroSurface === 'full',
       })
     }
   }
@@ -1187,6 +1187,7 @@ export async function bootTier2(ctx: EngineContext<GameServices>): Promise<void>
     defaultResidentSkins: LOCAL ? LOCAL.residentSkins === true : Boolean(WORLD?.release),
     afterNearPaint: pipelines.afterNearPaint,
     defaultPlayerAvatar: stageWorkbench ? undefined : LOCAL ? LOCAL.playerAvatar : WORLD?.release ? SF_PLAYER_SKIN : undefined,
+    getCharPbrLod: () => (graphics.activeFeatures.fastShade ? 'low' : graphics.activeSpec.charPbrLod),
     resetTaa: () => gpuSvc.pipelines!.resetTaa(),
   })
   compat.attach({

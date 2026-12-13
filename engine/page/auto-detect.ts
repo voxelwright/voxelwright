@@ -11,7 +11,7 @@
 //   3. Closed-loop runtime settling (`createAutoSettler`) — session-only GPU-bound downshift fed
 //      from `res-governor.ts` (`scale`, `floor`, `shed`, `lateShare`, `gpuMs`, `workCpuMs`) that
 //      catches thermal throttling or heavy downtown scenes without poisoning the 30-day cache.
-import { LOCK_ROUNDING, refreshesPerFrame, type BudgetTier } from './perf-mode.ts'
+import { DESKTOP_MED_MAX_CANVAS_PIXELS, LOCK_ROUNDING, refreshesPerFrame, type BudgetTier } from './perf-mode.ts'
 
 export type MemoryTier = 'constrained' | 'standard' | 'large'
 export type AutoQualityTier = 'min' | 'med' | 'high' | 'ultra'
@@ -350,11 +350,11 @@ export function priorRatesFor(hints: AdapterHints, memoryTier: MemoryTier): GpuR
  * range from Intel UHD 770 to RTX 5090.
  *
  * Calibrated to M1 Pro reference (`marchMpMs ≈ 1.0`, `bwMpMs ≈ 0.55`, Embarcadero 10 PM chase camera
- * in `.agents/skills/performance/references/per-pixel-cost.md` plus `#841` prepared TSR & render-res bloom):
- *   - `min`: fast-shade + 480k pixel cap + coarse marchDetail 2.25 + 128 primary steps, zero GI/volumetrics/TSR/grass.
- *   - `med`: full shade + GTAO + volClouds + 80x48x32 froxels + 512 dynShadows + TSR, no GI/ReSTIR.
- *   - `high`: adds 3-cascade VoxelGI + ReSTIR-DI + sparseVis + splitRefl + 160x90x64 froxels + 1024 dynShadows.
- *   - `ultra`: adds 240x135x96 froxels (3.37x volume), 2048 dynShadows (4x texels), and sharper target scale.
+ * in `.agents/skills/performance/references/per-pixel-cost.md` plus `#841` prepared TSR & `#1600` Track C tier matrix):
+ *   - `min`: fast-shade + 480k pixel cap + coarse marchDetail 2.25 + 128 primary steps, zero GI/volumetrics/TSR/V2–V4.
+ *   - `med`: full shade + GTAO + sparseVis + 512 dynShadows + TSR + RCAS + high-ROI Track C (`contactShadows`, `upperWindow`, `groundTrails: low`, `roadSurface: layered`, `heroSurface: standard`, `charPbrLod: med`), 1080p desktop cap, zero GI/ReSTIR/volClouds/froxelFog/V4.
+ *   - `high`: adds 3-cascade VoxelGI + ReSTIR-DI + splitRefl + 128x72x48 froxels + 1024 dynShadows + Track C V1–V3 + paced V4 optics.
+ *   - `ultra`: adds 200x112x80 froxels, volClouds, 2048 dynShadows, 256 env probes, full V4 compute fluids/vortices/motion blur, and 0.85 minRenderScale.
  *
  * `targetRenderMP` lets TSR tiers scale cleanly to 4K (where `0.50` scale is already full 1080p internal)
  * clamped inside `[minNominalScale, maxNominalScale]` so we never evaluate at muddy `< 0.50` scale.
@@ -389,7 +389,7 @@ export const TIER_COST_MODELS: Readonly<Record<AutoQualityTier, TierCostModel>> 
     minNominalScale: 0.50,
     maxNominalScale: 0.75,
     targetRenderMP: 1.45,
-    maxCanvasPixels: Infinity,
+    maxCanvasPixels: DESKTOP_MED_MAX_CANVAS_PIXELS,
   },
   high: {
     kMarch: 8.6,

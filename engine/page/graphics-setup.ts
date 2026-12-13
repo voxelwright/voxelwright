@@ -12,6 +12,7 @@ import {
   parseQualityTier,
   parseSetup,
   qualityFeaturesOf,
+  qualitySpecFor,
   type FpsLimit,
   type GraphicsSetup,
   type PerfMode,
@@ -49,12 +50,14 @@ export const featuresShed = (features: QualityFeatures, _base: QualityTier, step
  * First (#1598) sheds real optional passes immediately instead of dwelling on no-ops.
  */
 export const activeStepMask = (features: QualityFeatures, base: QualityTier, phone = false): number => {
+  const spec = qualitySpecFor(base, phone)
   let mask = 0
   for (let i = 0; i < QUALITY_STEPS.length; i++) {
     const step = QUALITY_STEPS[i]
     if (featuresShed(features, base, step)) continue
-    if (phone && step === 'fogHalfRate') continue
-    if (!features.volumetrics && step === 'fogHalfRate') continue
+    if ((!spec.froxelFog || !features.volumetrics) && step === 'fogHalfRate') continue
+    if (phone && !spec.gi && (step === 'giHalfRate' || step === 'giFarLean' || step === 'giOff')) continue
+    if (phone && !spec.restir && step === 'restirOff') continue
     if (!features.shadows && step === 'sunTilesHalfShare') continue
     mask |= 1 << i
   }

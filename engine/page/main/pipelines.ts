@@ -424,6 +424,7 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
   const windFieldWanted = query.get('wind') !== '0' && hasCompute && (!phone || query.get('wind') === '1')
   const clothBannersWanted = query.get('wind') !== '0' && query.get('banners') !== '0' && hasCompute && (!phone || query.get('banners') === '1')
   const ambientAirWanted = !stageWorkbench && query.get('ambient_air') !== '0' && (!phone || query.get('ambient_air') === '1')
+  const upperWindowWanted = query.get('upperparallax') !== '0'
   let marchRef: Marcher | null = null
   const marchPromise = marcher(device, gpu.sceneFormat, world, false, !!LOCAL?.release, renderMax, {
     envProbeSize,
@@ -441,10 +442,13 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
     eagerRestir,
     eagerNight,
     phone,
-    brickSurface: brickSurfaceWanted,
-    groundTrails: groundTrailsWanted,
-    foliageShade: windFieldWanted,
-    foliageWarp: windFieldWanted,
+    brickSurface: brickSurfaceWanted && (query.get('bricksurf') === '1' || bootSpec.brickSurface !== 'off'),
+    groundTrails: groundTrailsWanted && (query.get('trails') === '1' || bootSpec.groundTrails !== 'off'),
+    foliageShade: windFieldWanted && (query.get('wind') === '1' || bootSpec.windField),
+    foliageWarp: windFieldWanted && (query.get('wind') === '1' || bootSpec.windField),
+    upperWindow: upperWindowWanted && (query.get('upperparallax') === '1' || bootSpec.upperWindow),
+    layeredAsphalt: !phone && bootSpec.roadSurface !== 'basic',
+    detailedRain: !phone && bootSpec.roadSurface === 'full',
   }).then((m) => {
     marchRef = m
     loading.step('engine')
@@ -713,7 +717,8 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
   const ensureGroundTrails = (): Promise<void> => {
     if (destroyed || !groundTrailsWanted || groundTrailsFailed || ctrl.groundTrails) return Promise.resolve()
     if (groundTrailsOpening) return groundTrailsOpening
-    const dim = (phone || deps.getActiveFeatures().fastShade) ? GROUND_TRAIL_LOW_DIM : GROUND_TRAIL_HIGH_DIM
+    const spec = qualitySpecFor(deps.getActiveTier(), phone)
+    const dim = (phone || deps.getActiveFeatures().fastShade || spec.groundTrails === 'low') ? GROUND_TRAIL_LOW_DIM : GROUND_TRAIL_HIGH_DIM
     return (groundTrailsOpening = import('../ground-trails.ts')
       .then(({ createGroundTrails }) => createGroundTrails(device, { dim }))
       .then(
@@ -727,7 +732,8 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
   const ensureBrickSurface = (): Promise<void> => {
     if (destroyed || !brickSurfaceWanted || brickSurfaceFailed || ctrl.brickSurface) return Promise.resolve()
     if (brickSurfaceOpening) return brickSurfaceOpening
-    const preset = phone ? 'low' : 'high'
+    const spec = qualitySpecFor(deps.getActiveTier(), phone)
+    const preset = (phone || spec.brickSurface === 'low') ? 'low' : 'high'
     return (brickSurfaceOpening = import('../brick-surface.ts')
       .then(({ createBrickSurface }) => createBrickSurface(device, { preset }))
       .then(
@@ -954,9 +960,10 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
     if (destroyed) return Promise.resolve()
     ctrl.pendingUpscaleMode = want
     if (isWebKitUa && ctrl.heroRenderer?.warmMode) {
+      const heroFull = qualitySpecFor(deps.getActiveTier(), phone).heroSurface === 'full'
       void ctrl.heroRenderer.warmMode({
         velocityMode: want !== 'off' ? 'colourVel' : 'colour',
-        detailAtlas: ctrl.heroSurfaceMaskOn && !phone,
+        detailAtlas: ctrl.heroSurfaceMaskOn && !phone && heroFull,
       })
     }
     if (ctrl.taaPass || taaFailed || !hasCompute) return Promise.resolve()
@@ -985,7 +992,8 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
           ctrl.upscaleMode = 'off'
           ctrl.taaEnabled = false
           if (isWebKitUa && ctrl.heroRenderer?.warmMode) {
-            void ctrl.heroRenderer.warmMode({ velocityMode: 'colour', detailAtlas: ctrl.heroSurfaceMaskOn && !phone })
+            const heroFull = qualitySpecFor(deps.getActiveTier(), phone).heroSurface === 'full'
+            void ctrl.heroRenderer.warmMode({ velocityMode: 'colour', detailAtlas: ctrl.heroSurfaceMaskOn && !phone && heroFull })
           }
           deps.onTaaFailed?.()
         },
@@ -1110,13 +1118,14 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
         const upscaleNow = deps.getUpscaleMode?.() ?? ctrl.upscaleMode
         const taaOn = ctrl.taaEnabled || upscaleNow !== 'off'
         const fastShadeOn = deps.getActiveFeatures().fastShade
+        const heroFull = qualitySpecFor(deps.getActiveTier(), phone).heroSurface === 'full'
         const podiumOn = getPodiumActive()
         // A release's cars (`.hms`, LODs, masks) come from `cars.pack` when packed (#1112), else stored Brotli copies (#1113).
         return hm.createHeroRenderer(device, fetchCarAsset, gpu.sceneFormat, {
           velocityMode: isWebKitUa ? (taaOn ? 'colourVel' : 'colour') : 'both',
           aux: !fastShadeOn,
           mirrored: podiumOn,
-          detailAtlas: ctrl.heroSurfaceMaskOn && !phone,
+          detailAtlas: ctrl.heroSurfaceMaskOn && !phone && heroFull,
           damageEager: true,
           backgroundSecondary: !isWebKitUa,
         })
@@ -1236,19 +1245,23 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
         : undefined))
     }
     const activeFeatures = deps.getActiveFeatures()
-    const wantGiNow = activeFeatures.gi && !activeFeatures.fastShade
+    const activeSpecNow = qualitySpecFor(deps.getActiveTier(), phone)
+    const wantGiNow = activeFeatures.gi && !activeFeatures.fastShade && (!phone || activeSpecNow.gi)
     if ((ctrl.giOverride ?? wantGiNow) && !ctrl.giPass && hasCompute && giParam !== '0') {
       slices.push(() => {
         const feats = deps.getActiveFeatures()
-        const giNow = feats.gi && !feats.fastShade
+        const sp = qualitySpecFor(deps.getActiveTier(), phone)
+        const giNow = feats.gi && !feats.fastShade && (!phone || sp.gi)
         return (ctrl.giOverride ?? giNow) && !ctrl.giPass && hasCompute && giParam !== '0' ? ensureGiPass() : undefined
       })
     }
-    if ((ctrl.restirOverride ?? (wantGiNow && budgetTier !== 'xr')) && !ctrl.restirPass && hasCompute && restirParam !== '0') {
+    if ((ctrl.restirOverride ?? (wantGiNow && (!phone || activeSpecNow.restir) && budgetTier !== 'xr')) && !ctrl.restirPass && hasCompute && restirParam !== '0') {
       slices.push(() => {
         const feats = deps.getActiveFeatures()
-        const giNow = feats.gi && !feats.fastShade
-        return (ctrl.restirOverride ?? (giNow && budgetTier !== 'xr')) && !ctrl.restirPass && hasCompute && restirParam !== '0' ? ensureRestirPass() : undefined
+        const sp = qualitySpecFor(deps.getActiveTier(), phone)
+        const giNow = feats.gi && !feats.fastShade && (!phone || sp.gi)
+        const restirNow = giNow && (phone ? sp.restir : (feats.gi === sp.gi ? sp.restir : true))
+        return (ctrl.restirOverride ?? (restirNow && budgetTier !== 'xr')) && !ctrl.restirPass && hasCompute && restirParam !== '0' ? ensureRestirPass() : undefined
       })
     }
     if (ctrl.falling?.warm) slices.push(() => ctrl.falling?.warm?.())
@@ -1268,21 +1281,22 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
     // across loader/background warmup can never shift indices or skip a slice.
     if (!stageWorkbench) {
       if (windFieldWanted) {
-        slices.push(() => (!getPodiumActive() && !ctrl.windField && !deps.getActiveFeatures().fastShade ? ensureWindField() : undefined))
+        slices.push(() => (!getPodiumActive() && !ctrl.windField && !deps.getActiveFeatures().fastShade && (query.get('wind') === '1' || qualitySpecFor(deps.getActiveTier(), phone).windField) ? ensureWindField() : undefined))
       }
       if (groundTrailsWanted) {
-        slices.push(() => (!getPodiumActive() && !ctrl.groundTrails && !deps.getActiveFeatures().fastShade ? ensureGroundTrails() : undefined))
+        slices.push(() => (!getPodiumActive() && !ctrl.groundTrails && !deps.getActiveFeatures().fastShade && (query.get('trails') === '1' || qualitySpecFor(deps.getActiveTier(), phone).groundTrails !== 'off') ? ensureGroundTrails() : undefined))
       }
       if (brickSurfaceWanted) {
-        slices.push(() => (!getPodiumActive() && !ctrl.brickSurface && !deps.getActiveFeatures().fastShade ? ensureBrickSurface() : undefined))
+        slices.push(() => (!getPodiumActive() && !ctrl.brickSurface && !deps.getActiveFeatures().fastShade && (query.get('bricksurf') === '1' || qualitySpecFor(deps.getActiveTier(), phone).brickSurface !== 'off') ? ensureBrickSurface() : undefined))
       }
       if (clothBannersWanted) {
-        slices.push(() => (!getPodiumActive() && !ctrl.clothBanners && !deps.getActiveFeatures().fastShade ? ensureClothBanners() : undefined))
+        slices.push(() => (!getPodiumActive() && !ctrl.clothBanners && !deps.getActiveFeatures().fastShade && (query.get('banners') === '1' || qualitySpecFor(deps.getActiveTier(), phone).windField) ? ensureClothBanners() : undefined))
       }
     }
     if (ambientAirWanted) {
       slices.push(() => {
         if (deps.getActiveFeatures().fastShade) return undefined
+        if (query.get('ambient_air') !== '1' && !qualitySpecFor(deps.getActiveTier(), phone).ambientAir) return undefined
         return ctrl.ambientAir ? ctrl.ambientAir.warm() : ensureAmbientAir()
       })
     }
@@ -1653,7 +1667,7 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
     get soundVoice() { return audioOwner.soundVoice },
     set soundVoice(v) { audioOwner.soundVoice = v },
 
-    heroSurfaceMaskOn: query.get('surfaceMask') !== '0',
+    heroSurfaceMaskOn: query.get('surfaceMask') !== '0' && bootSpec.heroSurface !== 'basic',
     catenaryEnabled: Boolean(BAY_ON && CATENARY_WIRES_ON),
     catenaryShadowsEnabled: query.get('wire_shadows') !== '0',
     upscaleMode: deps.initialUpscaleMode,
