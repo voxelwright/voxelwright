@@ -1632,7 +1632,7 @@ export function createPillarsLoop(deps: PillarsLoopDeps): PillarsLoop {
       kind = 'metalSlag'
       color = [0.024, 0.028, 0.036]
       opacity = 0.94
-      emissive = cal >= 2 ? 3.2 : cal === 0 ? 1.8 : 2.5
+      emissive = cal >= 2 ? 2.25 : cal === 0 ? 1.45 : 1.85
       coolRate = 0.68
       washResist = 0.84
     } else if (mat === 10) {

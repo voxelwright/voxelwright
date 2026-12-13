@@ -561,9 +561,9 @@ fn sceneHit(ro: vec3f, rd: vec3f, mode: u32) -> Hit {
     ring.addConcreteSpall([-15.0, 9.2, 0], [0, 0, 1], 3.4, 1.0)
     ring.addConcreteSpall([-12.4, 6.6, 0], [0, 0, 1], 2.5, 0.95)
     // Center slab: cooled metal slag (upper, aged 2.4 s -> deep cherry-orange) + fresh blazing slag (lower)
-    ring.addMetalSlag([0.0, 11.4, 0], [0, 0, 1], 3.1, 3.6, 0.68)
+    ring.addMetalSlag([0.0, 11.4, 0], [0, 0, 1], 3.1, 2.25, 0.68)
     stepDecalsBy(2.4)
-    ring.addMetalSlag([0.0, 5.6, 0], [0, 0, 1], 3.1, 3.6, 0.68)
+    ring.addMetalSlag([0.0, 5.6, 0], [0, 0, 1], 3.1, 2.25, 0.68)
     // Right slab: splintered wood (vertical grain)
     ring.addWoodSplinter([15.0, 9.4, 0], [0, 0, 1], 3.5, [0, 1, 0])
     ring.addWoodSplinter([13.2, 6.2, 0], [0, 0, 1], 2.6, [0, 1, 0])
@@ -580,6 +580,43 @@ fn sceneHit(ro: vec3f, rd: vec3f, mode: u32) -> Hit {
       var woodMean = regionMean(px, W, H, W * 0.72, H * 0.36, W * 0.86, H * 0.64)
       if (wantShots) shots['03-impact-decals-closeup.png'] = await readRgba8Png(sdrTex, W, H)
     }
+
+    // Regression test for world-locked 10 cm fresh-fracture voxel edges (Finding #1):
+    // Sample the same concrete-spall world point from two camera eye positions differing by a sub-cell offset (+0.47, +0.33).
+    ring.clear()
+    ring.addConcreteSpall([0.0, 8.5, 0], [0, 0, 1], 3.6, 1.0)
+    const lockViewA = makeView([0.0, 8.5, 18.0], [0.0, 8.5, 0.0], 0.45)
+    const lockViewB = makeView([0.47, 8.83, 18.0], [0.47, 8.83, 0.0], 0.45)
+    {
+      const enc = device.createCommandEncoder()
+      renderScene(enc, lockViewA, 1, 0.15, [0, 0, 0], 0, 2.0)
+      device.queue.submit([enc.finish()])
+      await device.queue.onSubmittedWorkDone()
+      var lockPxA = await readRgba16f(sceneTarget.texture, W, H)
+    }
+    {
+      const enc = device.createCommandEncoder()
+      renderScene(enc, lockViewB, 1, 0.15, [0, 0, 0], 0, 2.0)
+      device.queue.submit([enc.finish()])
+      await device.queue.onSubmittedWorkDone()
+      var lockPxB = await readRgba16f(sceneTarget.texture, W, H)
+    }
+    const sampleWorldPt = (px, vw, wx, wy, wz) => {
+      const dx = wx - vw.eye[0], dy = wy - vw.eye[1], dz = wz - vw.eye[2]
+      const z = dx * vw.forward[0] + dy * vw.forward[1] + dz * vw.forward[2]
+      const x = dx * vw.right[0] + dy * vw.right[1] + dz * vw.right[2]
+      const y = dx * vw.up[0] + dy * vw.up[1] + dz * vw.up[2]
+      const aspect = W / H
+      const u = 0.5 + 0.5 * (x / (z * vw.tanHalf * aspect))
+      const v = 0.5 - 0.5 * (y / (z * vw.tanHalf))
+      const ix = Math.max(0, Math.min(W - 1, Math.round(u * W)))
+      const iy = Math.max(0, Math.min(H - 1, Math.round(v * H)))
+      const o = (iy * W + ix) * 4
+      return 0.2126 * px[o] + 0.7152 * px[o + 1] + 0.0722 * px[o + 2]
+    }
+    const worldEdgeLumA = sampleWorldPt(lockPxA, lockViewA, 1.0, 9.0, 0.0)
+    const worldEdgeLumB = sampleWorldPt(lockPxB, lockViewB, 1.0, 9.0, 0.0)
+    const voxelEdgeDrift = Math.abs(worldEdgeLumA - worldEdgeLumB)
 
     // ════════════════════════════════════════════════════════════════════════
     // 3. SOFT DEPTH-FADE CONTINUITY & FORWARD-SCATTERING COMBAT SMOKE (CPU + GPU)
@@ -654,26 +691,36 @@ fn sceneHit(ro: vec3f, rd: vec3f, mode: u32) -> Hit {
         emittedLights.push({ x, y, z, r, g, b, range })
       },
     }
-    // Single shot -> should emit bounce light for 2 frames (frame 1 > frame 2), then 0 on frame 3!
+    // Single shot -> time-enveloped ~2-frame (36 ms) bounce light: strong at t=0, decayed at t=17 ms, 0 at t=45 ms!
     combat.primary(alleyView.eye, alleyView.forward, true)
     combat.primary(alleyView.eye, alleyView.forward, false)
     combat.emitLights(mockSink)
     const f1Count = emittedLights.length
     const f1Power = emittedLights[0]?.r ?? 0
     emittedLights.length = 0
+    combat.update(0.017, alleyView.eye, alleyView.forward)
     combat.emitLights(mockSink)
     const f2Count = emittedLights.length
     const f2Power = emittedLights[0]?.r ?? 0
     emittedLights.length = 0
+    combat.update(0.025, alleyView.eye, alleyView.forward)
     combat.emitLights(mockSink)
     const f3Count = emittedLights.length
 
-    // Rapid follow-up shot within 0.12 s -> WCAG damped (< 0.5x first shot).
-    combat.update(0.12, alleyView.eye, alleyView.forward)
+    // Rapid follow-up shots within 0.34 s -> continuous low-ripple steady glow (1 light, < 0.5x first shot, no 10 Hz flicker).
+    combat.update(0.08, alleyView.eye, alleyView.forward)
     combat.primary(alleyView.eye, alleyView.forward, true)
     combat.primary(alleyView.eye, alleyView.forward, false)
     combat.emitLights(mockSink)
     const rapidPower = emittedLights[0]?.r ?? 0
+    const rapidCount1 = emittedLights.length
+    emittedLights.length = 0
+    // Second rapid shot 0.10 s later sustains the SAME steady glow (still 1 continuous light, not stacking).
+    combat.update(0.10, alleyView.eye, alleyView.forward)
+    combat.primary(alleyView.eye, alleyView.forward, true)
+    combat.primary(alleyView.eye, alleyView.forward, false)
+    combat.emitLights(mockSink)
+    const rapidCount2 = emittedLights.length
     emittedLights.length = 0
 
     // Reduced-flash mode suppresses dynamic muzzle bounce lights completely (0 emitted).
@@ -691,6 +738,8 @@ fn sceneHit(ro: vec3f, rd: vec3f, mode: u32) -> Hit {
     for (let i = 0; i < 6; i++) combat.update(0.11, alleyView.eye, alleyView.forward)
     combat.primary(alleyView.eye, alleyView.forward, false)
     const feedAfterBurst = combat.opticsFeed(alleyView.eye, alleyView.forward)
+    const barrelHeatAfterBurst = feedAfterBurst.barrelHeat
+    const wakesAfterBurst = feedAfterBurst.wakes.length
 
     // WCAG hit-pulse safety gate checks.
     const safeNorm1 = clampHitPulseForSafety(0.95, 0.6, false, 10.0, 0.0)
@@ -810,7 +859,7 @@ fn sceneHit(ro: vec3f, rd: vec3f, mode: u32) -> Hit {
       device.queue.submit([enc.finish()])
       await device.queue.onSubmittedWorkDone()
     }
-    const adsStats = optics.stats()
+    const adsStats = { ...optics.stats() }
     const adsPx = await readRgba16f(adsOutSrc.texture, W, H)
     if (wantShots) shots['04-ads-bokeh-reticle-hitpulse.png'] = await readRgba8Png(sdrTex, W, H)
 
@@ -825,6 +874,35 @@ fn sceneHit(ro: vec3f, rd: vec3f, mode: u32) -> Hit {
       for (let dx = 4; dx <= 90; dx++) {
         const o = ((cy + dy) * W + (Math.floor(W * 0.5) + dx)) * 4
         farStepLift = Math.max(farStepLift, adsPx[o + 1] - baseStepPx[o + 1])
+      }
+    }
+    // Verify foreground occluder cut-off (Finding #9): when reticle targets the FAR wall (z=-70),
+    // the near concrete cover (z=-34, along = -36 << 0) must NOT receive a doubled projected ring!
+    let farTargetNearCoverLift = 0
+    {
+      const enc = device.createCommandEncoder()
+      renderScene(enc, stepView, 2, 0.35)
+      const farRetOut = optics.apply(enc, sceneTarget, {
+        ...reticleInput,
+        adsBokeh: 0,
+        hitPulse: 0,
+        suppression: 0,
+        reticle: {
+          pos: [0.2, 9.5, -70.0],
+          normal: [0, 0, 1],
+          aimDir: stepView.forward,
+          radius: 2.8,
+          color: [0.20, 1.15, 0.72],
+        },
+      })
+      device.queue.submit([enc.finish()])
+      await device.queue.onSubmittedWorkDone()
+      const farRetPx = await readRgba16f(farRetOut.texture, W, H)
+      for (let dy = -60; dy <= 60; dy++) {
+        for (let dx = -90; dx <= -6; dx++) {
+          const o = ((cy + dy) * W + (Math.floor(W * 0.5) + dx)) * 4
+          farTargetNearCoverLift = Math.max(farTargetNearCoverLift, farRetPx[o + 1] - baseStepPx[o + 1])
+        }
       }
     }
     // Verify directional hit pulse lights up right outer edge significantly more than left edge & leaves center clear.
@@ -1021,14 +1099,34 @@ fn sceneHit(ro: vec3f, rd: vec3f, mode: u32) -> Hit {
       optics.apply(enc, sceneTarget, activeFirefightInput)
     }, 120)
 
-    const pThermal = await pace(gpu, sceneTarget, (enc) => {
+    // Worst-case 64-emitter thermal/breach stress test (Finding #7: busy SF street with 64 heat sources + 8x8 tile culling).
+    const stressEmitters64 = [...thermalEmitters]
+    for (let i = stressEmitters64.length; i < 64; i++) {
+      const col = (i % 8) - 3.5
+      const row = Math.floor(i / 8)
+      stressEmitters64.push({
+        ax: col * 14.0, ay: 2.5, az: -28.0 - row * 12.0,
+        bx: col * 14.0, by: 15.0, bz: -28.0 - row * 12.0,
+        radius: 4.0, heat: 0.82, kind: (i & 1) ? THERMAL_KIND_ENGINE : THERMAL_KIND_CHARACTER,
+      })
+    }
+    const pThermal64 = await pace(gpu, sceneTarget, (enc) => {
       optics.apply(enc, sceneTarget, {
         ...idleInput,
         thermalMode: 'breach',
-        emitters: thermalEmitters,
-        emitterCount: thermalEmitters.length,
+        emitters: stressEmitters64,
+        emitterCount: 64,
       })
     }, 120)
+
+    // Verify 60 consecutive idle frames trim lazily allocated output/transient textures cleanly (Finding #13).
+    {
+      const enc = device.createCommandEncoder()
+      for (let f = 0; f < 62; f++) optics.apply(enc, sceneTarget, idleInput)
+      device.queue.submit([enc.finish()])
+      await device.queue.onSubmittedWorkDone()
+    }
+    const postTrimStats = optics.stats()
 
     // Cleanup GPU resources cleanly.
     optics.destroy()
@@ -1054,8 +1152,9 @@ fn sceneHit(ro: vec3f, rd: vec3f, mode: u32) -> Hit {
       },
       perf: {
         activeFirefightMs: pActiveFirefight.ms,
-        thermalBreachMs: pThermal.ms,
+        thermalBreach64Ms: pThermal64.ms,
         canTime: gpu.canTime,
+        postTrimIdle: !postTrimStats.active && postTrimStats.lastPasses === 0,
       },
       slag: {
         cpuSlagCurve,
@@ -1068,6 +1167,7 @@ fn sceneHit(ro: vec3f, rd: vec3f, mode: u32) -> Hit {
         concLum: concMean.lum,
         woodWarmRatio: woodMean.r / Math.max(woodMean.b, 1e-4),
         concWarmRatio: concMean.r / Math.max(concMean.b, 1e-4),
+        voxelEdgeDrift,
       },
       smoke: {
         fade0,
@@ -1086,9 +1186,11 @@ fn sceneHit(ro: vec3f, rd: vec3f, mode: u32) -> Hit {
         f2Power,
         f3Count,
         rapidPower,
+        rapidCount1,
+        rapidCount2,
         reducedMuzzleLights,
-        barrelHeatAfterBurst: feedAfterBurst.barrelHeat,
-        wakesAfterBurst: feedAfterBurst.wakes.length,
+        barrelHeatAfterBurst,
+        wakesAfterBurst,
         safeNorm1Pulse: safeNorm1.hitPulse,
         safeNormRapidPulse: safeNormRapid.hitPulse,
         safeReducedPulse: safeReduced.hitPulse,
@@ -1100,6 +1202,7 @@ fn sceneHit(ro: vec3f, rd: vec3f, mode: u32) -> Hit {
         adsTransients: adsStats.lastTransients,
         nearStepLift,
         farStepLift,
+        farTargetNearCoverLift,
         hitRightRedLift: hitRightEdge.r - baseRightEdge.r,
         hitLeftRed: hitLeftEdge.r,
         maxNightRimLift,
@@ -1133,13 +1236,14 @@ fn sceneHit(ro: vec3f, rd: vec3f, mode: u32) -> Hit {
   check(result.idle.glowIdleStatsIsNull, 'glow lazily skips combat optics creation when idle (stats === null)')
   check(result.idle.idleMs < 0.08, `idle pace overhead near zero (${result.idle.idleMs.toFixed(4)} ms)`)
 
-  console.log('\n2. Active firefight GPU budget (<= 0.5 ms)')
-  console.log(`  info GPU pace (canTime=${result.perf.canTime}): firefight=${result.perf.activeFirefightMs.toFixed(3)} ms, thermal/breach=${result.perf.thermalBreachMs.toFixed(3)} ms`)
+  console.log('\n2. Active firefight & worst-case 64-emitter thermal GPU budget (<= 0.5 ms)')
+  console.log(`  info GPU pace (canTime=${result.perf.canTime}): firefight=${result.perf.activeFirefightMs.toFixed(3)} ms, thermal/breach(64 emitters)=${result.perf.thermalBreach64Ms.toFixed(3)} ms`)
   const budgetCapMs = result.perf.canTime ? 0.5 : 4.0
   check(result.perf.activeFirefightMs <= budgetCapMs,
     `active firefight optics (2-pass half-res bokeh + wakes + reticle + rim + hit pulse) within budget (${result.perf.activeFirefightMs.toFixed(3)} ms <= ${budgetCapMs} ms)`)
-  check(result.perf.thermalBreachMs <= budgetCapMs,
-    `thermal/breach optic within budget (${result.perf.thermalBreachMs.toFixed(3)} ms <= ${budgetCapMs} ms)`)
+  check(result.perf.thermalBreach64Ms <= budgetCapMs,
+    `worst-case 64-emitter thermal/breach optic with 8x8 tile culling within budget (${result.perf.thermalBreach64Ms.toFixed(3)} ms <= ${budgetCapMs} ms)`)
+  check(result.perf.postTrimIdle, '60+ idle frames trim lazily allocated GPU optics targets cleanly')
 
   console.log('\n3. Cooling metal slag curve monotonicity & material-aware impact decals')
   check(result.slag.cpuSlagMonotonic && result.slag.cpuHotBrighter,
@@ -1150,6 +1254,8 @@ fn sceneHit(ro: vec3f, rd: vec3f, mode: u32) -> Hit {
     `fresh metal slag glows much hotter than cooled slag (hot=${result.slag.slagHotLum.toFixed(3)} > cool=${result.slag.slagCoolLum.toFixed(3)})`)
   check(result.slag.woodWarmRatio > result.slag.concWarmRatio + 0.35,
     `wood splinter slab reads warmer than neutral concrete spall (wood R/B=${result.slag.woodWarmRatio.toFixed(2)} vs conc=${result.slag.concWarmRatio.toFixed(2)})`)
+  check(result.slag.voxelEdgeDrift < 0.04,
+    `concrete-spall 10 cm fresh-fracture voxel edges stay world-locked across sub-cell eye shifts (drift=${result.slag.voxelEdgeDrift.toFixed(4)})`)
 
   console.log('\n4. Soft depth-fade continuity & forward-scattering combat smoke')
   check(result.smoke.fade0 === 0 && result.smoke.fadeZeroSlope && result.smoke.fadeMonotonic && Math.abs(result.smoke.fadeMid - 0.5) < 1e-4 && result.smoke.fadeFull === 1,
@@ -1160,8 +1266,8 @@ fn sceneHit(ro: vec3f, rd: vec3f, mode: u32) -> Hit {
   console.log('\n5. Ballistics: 2-frame WCAG muzzle bounce light, barrel heat, wakes & reduced-flash safety')
   check(result.ballistics.f1Count === 1 && result.ballistics.f2Count === 1 && result.ballistics.f3Count === 0 && result.ballistics.f1Power > result.ballistics.f2Power,
     `muzzle bounce light illuminates 2 frames and clears on frame 3 (f1=${result.ballistics.f1Count}/${result.ballistics.f1Power.toFixed(2)}, f2=${result.ballistics.f2Count}/${result.ballistics.f2Power.toFixed(2)}, f3=${result.ballistics.f3Count})`)
-  check(result.ballistics.rapidPower < result.ballistics.f1Power * 0.5,
-    `rapid fire within 0.34 s damps muzzle bounce for WCAG 2.3.1 safety (rapid=${result.ballistics.rapidPower.toFixed(2)} < 0.5 * first=${result.ballistics.f1Power.toFixed(2)})`)
+  check(result.ballistics.rapidPower < result.ballistics.f1Power * 0.5 && result.ballistics.rapidCount1 === 1 && result.ballistics.rapidCount2 === 1,
+    `rapid auto-fire holds 1 continuous low-ripple glow instead of 10 Hz pulses (rapid=${result.ballistics.rapidPower.toFixed(2)}, lights=${result.ballistics.rapidCount1}/${result.ballistics.rapidCount2})`)
   check(result.ballistics.reducedMuzzleLights === 0,
     `reducedFlash disables dynamic muzzle bounce lights (emitted=${result.ballistics.reducedMuzzleLights})`)
   check(result.ballistics.barrelHeatAfterBurst > 0.22 && result.ballistics.wakesAfterBurst > 0,
@@ -1174,6 +1280,8 @@ fn sceneHit(ro: vec3f, rd: vec3f, mode: u32) -> Hit {
     `ADS bokeh executes Render Graph 2-pass half-res blur + composite (passes=${result.optics.adsPasses}, bokehPasses=${result.optics.adsBokehPasses}, transients=${result.optics.adsTransients})`)
   check(result.optics.nearStepLift > 0.25 && result.optics.farStepLift > 0.20,
     `projected laser/reticle conforms across 3D cover step onto BOTH near cover & far wall (nearLift=${result.optics.nearStepLift.toFixed(3)}, farLift=${result.optics.farStepLift.toFixed(3)})`)
+  check(result.optics.farTargetNearCoverLift < 0.02,
+    `projected reticle aimed past cover onto far wall does NOT double onto foreground cover (nearCoverLift=${result.optics.farTargetNearCoverLift.toFixed(4)})`)
   check(result.optics.hitRightRedLift > 0.12 && result.optics.hitRightRedLift > result.optics.hitLeftRed,
     `directional hit edge pulse illuminates incoming right outer edge (rightLift=${result.optics.hitRightRedLift.toFixed(3)} > left=${result.optics.hitLeftRed.toFixed(3)})`)
   check(result.optics.maxNightRimLift > 0.025 && result.optics.maxNightRimLift < 0.35,

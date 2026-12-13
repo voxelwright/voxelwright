@@ -263,17 +263,19 @@ fn decalFbm2(p: vec2f, seed: u32) -> f32 {
 // Physical blackbody ramp for incandescent molten metal slag cooling monotonically over time (#1566).
 fn decalSlagBlackbody(heat: f32) -> vec3f {
   let h = max(heat, 0.0);
-  let t = clamp(h / 3.0, 0.0, 1.0);
-  return vec3f(1.8 + 4.4 * t, 0.14 + 2.35 * t * t, 0.015 + 1.05 * t * t * t) * h;
+  let t = clamp(h / 2.6, 0.0, 1.0);
+  return vec3f(1.45 + 3.2 * t, 0.12 + 1.85 * t * t, 0.012 + 0.78 * t * t * t) * h;
 }
 
-// Distance to nearest 10 cm voxel cell boundary in the struck face's tangent plane for fresh-fracture edge contrast (#1566).
+// Distance to nearest world-locked 10 cm voxel cell boundary in the struck face's tangent plane (#1566).
+// Adds eyeFrac (worldDecals.info.xyz) back to camera-relative relPos so edges never slide on camera movement.
 fn decalVoxelEdgeMask(relPos: vec3f, faceIdx: u32, aaBase: f32) -> f32 {
-  var st = relPos.xy;
+  let wp = relPos + worldDecals.info.xyz;
+  var st = wp.xy;
   if (faceIdx == 1u || faceIdx == 2u) {
-    st = relPos.zy;
+    st = wp.zy;
   } else if (faceIdx == 3u || faceIdx == 4u) {
-    st = relPos.xz;
+    st = wp.xz;
   }
   let edgeDist = min(0.5 - abs(fract(st.x) - 0.5), 0.5 - abs(fract(st.y) - 0.5));
   let band = clamp(0.14 + aaBase * 0.85, 0.14, 0.34);
@@ -447,18 +449,20 @@ fn evalDecals(relPos: vec3f, faceIdx: u32, surfNormal: vec3f, pixelFootprint: f3
         dRough = mix(0.62, 0.22, rainWet);
         washResist = 0.70;
       } else if (kind == 6u) {
-        // Material-aware concrete / brick spall impact decal + fresh-fracture voxel edge contrast (#1566).
+        // Material-aware concrete / brick spall impact decal + world-locked fresh-fracture voxel edge contrast (#1566).
         let r = length(vec2f(uCoord, vCoord));
         let ang = atan2(vCoord, uCoord);
+        let dir2 = vec2f(cos(ang), sin(ang));
         let nChip = decalFbm2(vec2f(uCoord, vCoord) * 5.2 + 2.3, seedU);
-        let nCrack = decalNoise2(vec2f(ang * 2.4, r * 3.0 + f32(seedU & 15u)), seedU ^ 0x3b71u);
+        // Periodic unit-circle lookup avoids any atan2 +-pi seam kink along radial cracks.
+        let nCrack = decalNoise2(dir2 * 2.4 + vec2f(r * 2.1, f32(seedU & 15u) * 0.37), seedU ^ 0x3b71u);
         let rChip = r + (nChip - 0.5) * 0.28;
         let bore = 1.0 - smoothstep(0.14, 0.30 + aaBase, rChip);
         let spallRim = (1.0 - smoothstep(0.24, 0.68, rChip)) * (1.0 - bore * 0.85);
         // 5..7 jagged radial fracture cracks extending outward from the spalled crater.
         let spokeCount = 5.0 + f32(seedU % 3u);
-        let spokePhase = abs(fract((ang + nCrack * 0.55) / 6.2831853 * spokeCount + 0.5) - 0.5) * 2.0;
-        let crackWidth = mix(0.16, 0.04, clamp(r, 0.0, 1.0)) + aaBase * 0.35;
+        let spokePhase = abs(fract((ang + (nCrack - 0.5) * 0.52) / 6.2831853 * spokeCount + 0.5) - 0.5) * 2.0;
+        let crackWidth = mix(0.15, 0.038, clamp(r, 0.0, 1.0)) + aaBase * 0.35;
         let cracks = (1.0 - smoothstep(crackWidth * 0.35, crackWidth, spokePhase))
           * smoothstep(0.16, 0.28, r) * (1.0 - smoothstep(0.58, 0.98, r + (nChip - 0.5) * 0.24));
         let voxEdge = decalVoxelEdgeMask(relPos, faceIdx, aaBase);
@@ -466,8 +470,8 @@ fn evalDecals(relPos: vec3f, faceIdx: u32, surfNormal: vec3f, pixelFootprint: f3
         let chalkCol = mix(vec3f(0.46, 0.43, 0.39), d.colorAlpha.rgb * 4.5 + vec3f(0.28, 0.24, 0.21), 0.38);
         let boreCol = vec3f(0.018, 0.017, 0.018);
         dCol = mix(chalkCol, boreCol, clamp(bore * 0.96 + cracks * 0.88, 0.0, 1.0));
-        // Fresh chipped voxel edges catch bright dusty mineral contrast.
-        dCol += vec3f(0.18, 0.17, 0.15) * (voxEdge * spallRim * (0.55 + 0.45 * clamp(glow, 0.0, 1.0)));
+        // Fresh chipped voxel edges catch subtle dusty mineral contrast locked to the 10 cm world grid.
+        dCol += vec3f(0.14, 0.135, 0.12) * (voxEdge * spallRim * (0.50 + 0.50 * clamp(glow, 0.0, 1.0)));
         dCol = markWetDarken(dCol, rainWet, 0.52);
         dAlpha = clamp(bore * 0.96 + freshRim * 0.78 + cracks * 0.84, 0.0, 0.96);
         dRough = mix(0.96, 0.65, rainWet * 0.55);
@@ -476,14 +480,16 @@ fn evalDecals(relPos: vec3f, faceIdx: u32, surfNormal: vec3f, pixelFootprint: f3
         // Material-aware metal bullet impact: punched steel core + glowing molten slag cooling over time (#1566).
         let r = length(vec2f(uCoord, vCoord));
         let ang = atan2(vCoord, uCoord);
+        let dir2 = vec2f(cos(ang), sin(ang));
         let nSlag = decalFbm2(vec2f(uCoord, vCoord) * 6.5 + 1.7, seedU);
-        let splash = decalNoise2(vec2f(ang * 4.5, r * 5.0), seedU ^ 0x6f29u);
+        // Periodic unit-circle noise eliminates any rectangular atan2 +-pi seam stubs.
+        let splash = decalNoise2(dir2 * 3.8 + vec2f(r * 3.2, 1.9), seedU ^ 0x6f29u);
         let rPert = r + (nSlag - 0.5) * 0.22 + (splash - 0.5) * 0.16;
         let bore = 1.0 - smoothstep(0.12, 0.28 + aaBase, rPert);
         let slagLip = smoothstep(0.14, 0.30, rPert) * (1.0 - smoothstep(0.36, 0.66, rPert));
         let heatHalo = (1.0 - smoothstep(0.42, 0.96, rPert)) * (0.55 + 0.45 * nSlag);
         let slagDrops = smoothstep(0.72, 0.90, splash) * smoothstep(0.28, 0.52, r) * (1.0 - smoothstep(0.62, 0.95, r));
-        let slagMask = clamp(slagLip * (0.65 + 0.55 * nSlag) + slagDrops * 0.75 + bore * 0.35, 0.0, 1.0);
+        let slagMask = clamp(slagLip * (0.60 + 0.50 * nSlag) + slagDrops * 0.68 + bore * 0.28, 0.0, 1.0);
         // Heat-blued oxidized steel halo surrounding dark punched metal bore.
         let blueTemper = vec3f(0.055, 0.068, 0.115);
         let oxidized = mix(blueTemper, vec3f(0.016, 0.018, 0.024), clamp(bore + slagLip * 0.5, 0.0, 1.0));
@@ -1212,9 +1218,10 @@ export class DecalRingBuffer {
     out[1] = Math.max(0, Math.min(1, rainWetness))
     out[2] = worldTime
     out[3] = 0
-    out[4] = 0
-    out[5] = 0
-    out[6] = 0
+    // Pack fractional world eye offset so decalVoxelEdgeMask locks 10 cm voxel boundaries to world space (#1566).
+    out[4] = rx - Math.floor(rx)
+    out[5] = ry - Math.floor(ry)
+    out[6] = rz - Math.floor(rz)
     out[7] = packed > 0 ? 1 : 0
     return { count: packed, byteLength: DECAL_HEADER_BYTES + packed * DECAL_STRIDE_BYTES }
   }

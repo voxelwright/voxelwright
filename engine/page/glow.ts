@@ -2798,12 +2798,20 @@ export async function glow(gpu: Gpu, opts?: { readonly autoExposure?: boolean })
       }
     }
 
-    // Optional third-person combat optics Render Graph pass (0 passes / 0 ms / 0 VRAM when idle, #1566).
+    const dayCurve = Math.pow(Math.max(0, 1 - night), 1.8)
+    // Match the brighter GT7 midtones at noon. Fade out before twilight so the red lamp shoulder stays intact.
+    const highSun = Math.max(0, 1 - lowSun)
+    const noonScale = GT7 ? 1 - 0.20 * skyDay * highSun * highSun : 1
+    const baseExposure = TONEMAP_ACES ? 0.43 : (NIGHT_EXPOSURE + (DAY_EXPOSURE - NIGHT_EXPOSURE) * dayCurve) * noonScale
+    const exposure = exposureScale === 1.0 ? baseExposure : baseExposure * exposureScale
+    lastExposure = exposure
+
+    // Optional third-person combat optics Render Graph pass (0 passes / 0 ms when idle; calibrated to current exposure, #1566).
     if (isCombatOpticsActive(combatOptics)) {
       combatOpticsPass ??= createCombatOptics(device)
-      workSrc = combatOpticsPass.apply(encoder, workSrc, combatOptics)
+      workSrc = combatOpticsPass.apply(encoder, workSrc, combatOptics, exposure)
     } else if (combatOpticsPass) {
-      combatOpticsPass.apply(encoder, workSrc, null)
+      combatOpticsPass.apply(encoder, workSrc, null, exposure)
     }
 
     const { k, binds, spdBaseBg } = keep(workSrc)
@@ -2821,14 +2829,6 @@ export async function glow(gpu: Gpu, opts?: { readonly autoExposure?: boolean })
     const qUvX = qW / k.quarter[0], qUvY = qH / k.quarter[1]
     const qStepX = 1 / k.quarter[0], qStepY = 1 / k.quarter[1]
     qActiveScratch[0] = qW; qActiveScratch[1] = qH
-
-    const dayCurve = Math.pow(Math.max(0, 1 - night), 1.8)
-    // Match the brighter GT7 midtones at noon. Fade out before twilight so the red lamp shoulder stays intact.
-    const highSun = Math.max(0, 1 - lowSun)
-    const noonScale = GT7 ? 1 - 0.20 * skyDay * highSun * highSun : 1
-    const baseExposure = TONEMAP_ACES ? 0.43 : (NIGHT_EXPOSURE + (DAY_EXPOSURE - NIGHT_EXPOSURE) * dayCurve) * noonScale
-    const exposure = exposureScale === 1.0 ? baseExposure : baseExposure * exposureScale
-    lastExposure = exposure
     const nightBloom = Math.min(1, night * 1.45)
     const bloomGain = 0.38 + nightBloom * 0.88
     const rcasSharp = Number.isFinite(rcas) ? Math.max(0, Math.min(1, rcas)) : 0

@@ -917,15 +917,25 @@ export const PRIM_FLOATS = 16
 const MOST_PRIMS = 8192
 /** Minimum interval (s) between full-amplitude muzzle bounce flashes to keep large-area luminance changes below 3 Hz (WCAG 2.3.1). */
 export const MUZZLE_FLASH_MIN_INTERVAL_SEC = 0.34
-/** Number of rendered frames a dynamic muzzle-flash bounce light illuminates nearby walls and the shooter (#1566). */
-export const MUZZLE_BOUNCE_FRAMES = 2
+/** Single-shot muzzle-flash bounce light duration in seconds (~2 frames at 60 Hz; frame-rate independent, #1566). */
+export const MUZZLE_BOUNCE_DURATION_SEC = 0.036
+/** Continuous low-ripple auto-fire muzzle glow hold time (s) eliminating > 3 Hz discrete flashing during rapid bursts. */
+export const MUZZLE_AUTO_HOLD_SEC = 0.16
 
 const STEEL: Vec3 = [0.42, 0.44, 0.47]
 const BALL_YELLOW: Vec3 = [0.75, 1.0, 0.08]
 const HOT: Vec3 = [1.0, 0.36, 0.06]
 
 interface Tracer { a: V3; b: V3; born: number; speed: number; life: number; wakeLife: number; ricochet: boolean; caliber: number }
-interface MuzzleBounceLight { pos: V3; color: V3; range: number; intensity: number; framesLeft: number }
+interface MuzzleBounceLight {
+  pos: V3
+  color: V3
+  range: number
+  intensity: number
+  age: number
+  duration: number
+  steady: boolean
+}
 interface Rocket { origin: V3; pos: V3; dir: V3; born: number; hitAt: number; hit: RayHit | null; trail: V3[] }
 type ImpactParticle = 'spark' | 'flesh' | 'dust'
 interface Spark { pos: V3; vel: V3; born: number; life: number; color: V3; kind: ImpactParticle }
@@ -986,9 +996,27 @@ export async function createCombatTools(
   let laserReflections = 0
   let lastLaserSpark = -1
   const opticsWakesScratch: CombatHeatWake[] = []
+  const opticsWakePool: { a: V3; b: V3; radius: number; strength: number }[] = Array.from({ length: 8 }, () => ({
+    a: [0, 0, 0], b: [0, 0, 0], radius: 0, strength: 0,
+  }))
+  const opticsBarrelPosScratch: V3 = [0, 0, 0]
+  const opticsBarrelDirScratch: V3 = [0, 0, -1]
+  const opticsDirScratch: V3 = [0, 0, -1]
+  const opticsFeedScratch: {
+    barrelHeat: number
+    barrelPos: V3 | null
+    barrelDir: V3 | null
+    wakes: CombatHeatWake[]
+    reticle: CombatReticleTarget | null
+    adsActive: boolean
+    reducedFlash: boolean
+  } = { barrelHeat: 0, barrelPos: null, barrelDir: null, wakes: opticsWakesScratch, reticle: null, adsActive: false, reducedFlash: false }
   let cachedReticle: CombatReticleTarget | null = null
-  let cachedReticleEye: V3 = [NaN, NaN, NaN]
-  let cachedReticleDir: V3 = [0, 0, -1]
+  const cachedReticleScratch: {
+    origin: V3; pos: V3; normal: V3; dir: V3; dist: number; spreadRad: number; onHostile: boolean
+  } = { origin: [0, 0, 0], pos: [0, 0, 0], normal: [0, 1, 0], dir: [0, 0, -1], dist: 0, spreadRad: 0, onHostile: false }
+  const cachedReticleEye: V3 = [NaN, NaN, NaN]
+  const cachedReticleDir: V3 = [0, 0, -1]
   let cachedReticleAt = -1
 
   interface FirearmRuntime {
@@ -1483,22 +1511,42 @@ export async function createCombatTools(
       radius: spec.flashRadius * (reducedFlash ? 0.72 : 1.0),
       color: mul(spec.flashColor, flashGain),
     })
-    // 2-frame dynamic muzzle-flash bounce light illuminating nearby walls and the shooter (#1566).
-    // Bounded for WCAG 2.3.1 / epilepsy safety: full bounce at <= 3 Hz cadence, damped steady glow during rapid auto fire, and off under reducedFlash.
+    // Time-enveloped dynamic muzzle-flash bounce light illuminating nearby walls and the shooter (#1566).
+    // Bounded for WCAG 2.3.1 / epilepsy safety:
+    //   - Single shots spaced >= 0.34 s emit a punchy ~2-frame (36 ms) bounce light.
+    //   - Rapid auto-fire within 0.34 s smoothly sustains ONE continuous low-ripple steady glow (zero > 3 Hz flashing).
+    //   - Completely disabled under reducedFlash.
     if (!reducedFlash) {
       const rapid = now - lastFullBounceAt < MUZZLE_FLASH_MIN_INTERVAL_SEC
       if (!rapid) lastFullBounceAt = now
       const calScale = spec.impactCaliber >= 2 ? 1.35 : spec.impactCaliber === 0 ? 0.78 : 1.0
-      const bounceIntensity = (rapid ? 0.36 : 1.0) * calScale
       const bouncePos = add(origin, mul(shotDir, 3.2))
-      if (muzzleLights.length >= 6) muzzleLights.shift()
-      muzzleLights.push({
-        pos: bouncePos,
-        color: [spec.flashColor[0] * 1.45, spec.flashColor[1] * 1.25, spec.flashColor[2] * 0.95],
-        range: 46 + spec.impactCaliber * 12,
-        intensity: bounceIntensity,
-        framesLeft: MUZZLE_BOUNCE_FRAMES,
-      })
+      const colR = spec.flashColor[0] * 1.45
+      const colG = spec.flashColor[1] * 1.25
+      const colB = spec.flashColor[2] * 0.95
+      const bounceRange = 46 + spec.impactCaliber * 12
+      if (rapid && muzzleLights.length > 0) {
+        // Hold ONE continuous low-ripple glow instead of discrete 10 Hz pulses.
+        const existing = muzzleLights[muzzleLights.length - 1]
+        existing.pos[0] = bouncePos[0]; existing.pos[1] = bouncePos[1]; existing.pos[2] = bouncePos[2]
+        existing.color[0] = colR; existing.color[1] = colG; existing.color[2] = colB
+        existing.range = bounceRange
+        existing.intensity = 0.34 * calScale
+        existing.age = 0
+        existing.duration = MUZZLE_AUTO_HOLD_SEC
+        existing.steady = true
+      } else {
+        if (muzzleLights.length >= 6) muzzleLights.shift()
+        muzzleLights.push({
+          pos: bouncePos,
+          color: [colR, colG, colB],
+          range: bounceRange,
+          intensity: (rapid ? 0.34 : 1.0) * calScale,
+          age: 0,
+          duration: rapid ? MUZZLE_AUTO_HOLD_SEC : MUZZLE_BOUNCE_DURATION_SEC,
+          steady: rapid,
+        })
+      }
     }
     // Sustained-fire barrel heat accumulation (cools exponentially in updateFirearms).
     const heatPerShot = spec.impactCaliber >= 2 ? 0.22 : spec.impactCaliber === 0 ? 0.085 : 0.115
@@ -2297,6 +2345,12 @@ export async function createCombatTools(
     now += step
     eye = [at[0], at[1], at[2]]
     aim = unit(dir)
+    // Advance and expire muzzle bounce lights in simulation seconds so skipped light passes never queue stale flashes (#1566).
+    for (let i = muzzleLights.length - 1; i >= 0; i--) {
+      const ml = muzzleLights[i]
+      ml.age += step
+      if (ml.age >= ml.duration) muzzleLights.splice(i, 1)
+    }
     updateFirearms(step)
     updateSaber(step)
     if (tool !== 'saber' && melee && glow.length) {
@@ -2715,13 +2769,17 @@ export async function createCombatTools(
     }
     for (let i = muzzleLights.length - 1; i >= 0; i--) {
       const ml = muzzleLights[i]
-      if (ml.framesLeft <= 0) {
+      if (ml.age >= ml.duration) {
         muzzleLights.splice(i, 1)
         continue
       }
-      // Frame 1 = 100% punchy bounce on walls & shooter; Frame 2 = 55% natural afterglow decay.
-      const frameScale = ml.framesLeft >= MUZZLE_BOUNCE_FRAMES ? 1.0 : 0.55
-      const k = ml.intensity * frameScale
+      // Smooth time-based decay: single shots punch on frame 1 (100%) and settle smoothly over ~36 ms;
+      // rapid auto-fire holds a steady low-ripple glow decaying smoothly after trigger release.
+      const env = ml.steady
+        ? Math.exp(-ml.age * 7.5)
+        : Math.max(0, 1 - ml.age / Math.max(ml.duration, 1e-4))
+      const k = ml.intensity * env
+      if (k <= 0.01) continue
       sink.addPoint(
         ml.pos[0], ml.pos[1], ml.pos[2],
         ml.color[0] * k, ml.color[1] * k, ml.color[2] * k,
@@ -2731,8 +2789,6 @@ export async function createCombatTools(
         160,
         LIGHT_EXTRA,
       )
-      ml.framesLeft--
-      if (ml.framesLeft <= 0) muzzleLights.splice(i, 1)
     }
   }
 
@@ -2740,30 +2796,72 @@ export async function createCombatTools(
     const activeFid = firearmIdOf(tool)
     const fst = activeFid ? firearmStateOf(activeFid) : null
     const barrelHeat = fst ? fst.barrelHeat : 0
-    const d = unit(forward)
+    const fl = Math.hypot(forward[0], forward[1], forward[2]) || 1
+    opticsDirScratch[0] = forward[0] / fl
+    opticsDirScratch[1] = forward[1] / fl
+    opticsDirScratch[2] = forward[2] / fl
     const h = holder()
-    const barrelPos = activeFid ? muzzleOf(at, d, tool ?? activeFid, h) : null
-    const barrelDir = activeFid ? (h ? handFwd(h) : d) : null
+    let barrelPos: V3 | null = null
+    let barrelDir: V3 | null = null
+    if (activeFid) {
+      if (h) {
+        const hl = Math.hypot(h.handUp[0], h.handUp[1], h.handUp[2]) || 1
+        opticsBarrelDirScratch[0] = -h.handUp[0] / hl
+        opticsBarrelDirScratch[1] = -h.handUp[1] / hl
+        opticsBarrelDirScratch[2] = -h.handUp[2] / hl
+        const localMuz = WEAPON_MESHES[tool ?? activeFid]?.muzzle
+        if (localMuz) {
+          opticsBarrelPosScratch[0] = h.handPos[0] + h.handRight[0] * localMuz[0] + h.handUp[0] * localMuz[1] + h.handBack[0] * localMuz[2]
+          opticsBarrelPosScratch[1] = h.handPos[1] + h.handRight[1] * localMuz[0] + h.handUp[1] * localMuz[1] + h.handBack[1] * localMuz[2]
+          opticsBarrelPosScratch[2] = h.handPos[2] + h.handRight[2] * localMuz[0] + h.handUp[2] * localMuz[1] + h.handBack[2] * localMuz[2]
+        } else {
+          opticsBarrelPosScratch[0] = h.handPos[0] + opticsBarrelDirScratch[0] * 3.5
+          opticsBarrelPosScratch[1] = h.handPos[1] + opticsBarrelDirScratch[1] * 3.5
+          opticsBarrelPosScratch[2] = h.handPos[2] + opticsBarrelDirScratch[2] * 3.5
+        }
+      } else {
+        opticsBarrelDirScratch[0] = opticsDirScratch[0]
+        opticsBarrelDirScratch[1] = opticsDirScratch[1]
+        opticsBarrelDirScratch[2] = opticsDirScratch[2]
+        const rx = -opticsDirScratch[2], rz = opticsDirScratch[0]
+        const rl = Math.hypot(rx, rz) || 1
+        const rnx = rx / rl, rnz = rz / rl
+        const ux = rnz * opticsDirScratch[1]
+        const uy = -rnx * opticsDirScratch[2] + rnz * opticsDirScratch[0]
+        const uz = -rnx * opticsDirScratch[1]
+        opticsBarrelPosScratch[0] = at[0] + rnx * 1.4 - ux * 1.1 + opticsDirScratch[0] * 4.5
+        opticsBarrelPosScratch[1] = at[1] - uy * 1.1 + opticsDirScratch[1] * 4.5
+        opticsBarrelPosScratch[2] = at[2] + rnz * 1.4 - uz * 1.1 + opticsDirScratch[2] * 4.5
+      }
+      barrelPos = opticsBarrelPosScratch
+      barrelDir = opticsBarrelDirScratch
+    }
     opticsWakesScratch.length = 0
     for (let i = 0; i < tracers.length && opticsWakesScratch.length < 8; i++) {
       const t = tracers[i]
       const age = now - t.born
       if (age < 0) continue
-      const full = len(sub(t.b, t.a))
+      const dx = t.b[0] - t.a[0], dy = t.b[1] - t.a[1], dz = t.b[2] - t.a[2]
+      const full = Math.hypot(dx, dy, dz)
       if (full < 1) continue
       const flightSec = full / Math.max(t.speed, 1)
       const wakeFade = clamp(1 - (age - flightSec) / Math.max(0.08, t.wakeLife - flightSec), 0, 1)
       if (wakeFade <= 0.04) continue
-      const dir = unit(sub(t.b, t.a))
+      const invF = 1 / full
+      const dirX = dx * invF, dirY = dy * invF, dirZ = dz * invF
       const head = Math.min(full, age * t.speed)
       const wakeStart = Math.max(0, head - Math.min(full, 220))
       if (head <= wakeStart + 0.5) continue
-      opticsWakesScratch.push({
-        a: add(t.a, mul(dir, wakeStart)),
-        b: add(t.a, mul(dir, head)),
-        radius: (0.45 + 0.35 * (1 - wakeFade)) * (1 + t.caliber * 0.25),
-        strength: wakeFade * (0.65 + t.caliber * 0.2),
-      })
+      const slot = opticsWakePool[opticsWakesScratch.length]
+      slot.a[0] = t.a[0] + dirX * wakeStart
+      slot.a[1] = t.a[1] + dirY * wakeStart
+      slot.a[2] = t.a[2] + dirZ * wakeStart
+      slot.b[0] = t.a[0] + dirX * head
+      slot.b[1] = t.a[1] + dirY * head
+      slot.b[2] = t.a[2] + dirZ * head
+      slot.radius = (0.45 + 0.35 * (1 - wakeFade)) * (1 + t.caliber * 0.25)
+      slot.strength = wakeFade * (0.65 + t.caliber * 0.2)
+      opticsWakesScratch.push(slot)
     }
     const adsActive = Boolean(activeFid && !fst?.reloading && (aimHeld || closeShoulder || (fst?.zoomStage ?? 0) > 0))
     const wantReticle = Boolean(activeFid && !fst?.reloading && (adsActive || laserHeld || (tool !== null && lastFireTool === tool && now - lastFireAt < 0.65)))
@@ -2773,26 +2871,27 @@ export async function createCombatTools(
         Math.abs(at[0] - cachedReticleEye[0]) > 0.05 ||
         Math.abs(at[1] - cachedReticleEye[1]) > 0.05 ||
         Math.abs(at[2] - cachedReticleEye[2]) > 0.05 ||
-        dot(d, cachedReticleDir) < 0.99995 ||
+        (opticsDirScratch[0] * cachedReticleDir[0] + opticsDirScratch[1] * cachedReticleDir[1] + opticsDirScratch[2] * cachedReticleDir[2]) < 0.99995 ||
         Math.abs(now - cachedReticleAt) > 0.03
       if (moved) {
-        cachedReticleEye = [at[0], at[1], at[2]]
-        cachedReticleDir = d
+        cachedReticleEye[0] = at[0]; cachedReticleEye[1] = at[1]; cachedReticleEye[2] = at[2]
+        cachedReticleDir[0] = opticsDirScratch[0]; cachedReticleDir[1] = opticsDirScratch[1]; cachedReticleDir[2] = opticsDirScratch[2]
         cachedReticleAt = now
         const spec = WEAPONS[activeFid!]
         const raycast = cb.firearmRaycast ?? cb.raycast
-        const aimRes = resolveAim(at, d, Math.min(spec.range, 2400), h, raycast)
+        const aimRes = resolveAim(at, opticsDirScratch, Math.min(spec.range, 2400), h, raycast)
         if (aimRes.hit) {
           const tel = telemetryOf(tool)
-          cachedReticle = {
-            origin: barrelPos,
-            pos: [aimRes.hit.pos[0], aimRes.hit.pos[1], aimRes.hit.pos[2]],
-            normal: [aimRes.hit.normal[0], aimRes.hit.normal[1], aimRes.hit.normal[2]],
-            dir: unit(sub(aimRes.hit.pos, at), d),
-            dist: aimRes.hit.dist,
-            spreadRad: tel?.spreadRad ?? spec.baseInaccuracyRad,
-            onHostile: aimRes.hit.npcSeed !== undefined || Boolean(aimRes.hit.car),
-          }
+          const hx = aimRes.hit.pos[0] - at[0], hy = aimRes.hit.pos[1] - at[1], hz = aimRes.hit.pos[2] - at[2]
+          const hl = Math.hypot(hx, hy, hz) || 1
+          cachedReticleScratch.origin[0] = barrelPos[0]; cachedReticleScratch.origin[1] = barrelPos[1]; cachedReticleScratch.origin[2] = barrelPos[2]
+          cachedReticleScratch.pos[0] = aimRes.hit.pos[0]; cachedReticleScratch.pos[1] = aimRes.hit.pos[1]; cachedReticleScratch.pos[2] = aimRes.hit.pos[2]
+          cachedReticleScratch.normal[0] = aimRes.hit.normal[0]; cachedReticleScratch.normal[1] = aimRes.hit.normal[1]; cachedReticleScratch.normal[2] = aimRes.hit.normal[2]
+          cachedReticleScratch.dir[0] = hx / hl; cachedReticleScratch.dir[1] = hy / hl; cachedReticleScratch.dir[2] = hz / hl
+          cachedReticleScratch.dist = aimRes.hit.dist
+          cachedReticleScratch.spreadRad = tel?.spreadRad ?? spec.baseInaccuracyRad
+          cachedReticleScratch.onHostile = aimRes.hit.npcSeed !== undefined || Boolean(aimRes.hit.car)
+          cachedReticle = cachedReticleScratch
         } else {
           cachedReticle = null
         }
@@ -2801,15 +2900,13 @@ export async function createCombatTools(
     } else {
       cachedReticle = null
     }
-    return {
-      barrelHeat,
-      barrelPos,
-      barrelDir,
-      wakes: opticsWakesScratch,
-      reticle,
-      adsActive,
-      reducedFlash,
-    }
+    opticsFeedScratch.barrelHeat = barrelHeat
+    opticsFeedScratch.barrelPos = barrelPos
+    opticsFeedScratch.barrelDir = barrelDir
+    opticsFeedScratch.reticle = reticle
+    opticsFeedScratch.adsActive = adsActive
+    opticsFeedScratch.reducedFlash = reducedFlash
+    return opticsFeedScratch
   }
 
   const ignite = (on?: boolean) => {
@@ -3232,7 +3329,7 @@ async function createCombatRenderer(device: GPUDevice, format: GPUTextureFormat)
       u[0] = view.right[0]; u[1] = view.right[1]; u[2] = view.right[2]; u[3] = view.tanHalf
       u[4] = view.up[0]; u[5] = view.up[1]; u[6] = view.up[2]; u[7] = to.size[0] / to.size[1]
       u[8] = view.forward[0]; u[9] = view.forward[1]; u[10] = view.forward[2]; u[11] = to.size[0]
-      u[12] = to.size[1]; u[13] = time; u[14] = 0; u[15] = 0
+      u[12] = to.size[1]; u[13] = ((time % 1024) + 1024) % 1024; u[14] = 0; u[15] = 0
       device.queue.writeBuffer(uniforms, 0, u)
       if (bound?.depth !== to.depth) {
         bound = { depth: to.depth, group: device.createBindGroup({ layout, entries: [{ binding: 0, resource: { buffer: uniforms } }, { binding: 1, resource: to.depth }] }) }

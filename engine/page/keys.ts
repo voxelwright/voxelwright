@@ -30,7 +30,7 @@ export const YIELDED: Readonly<Record<string, string>> = {
   KeyR: 'reload equipped firearm; repair while driving; restart while a race runs',
   KeyF: 'enter / exit vehicle; defuse / intercept NPC; free roam from a race finish card',
   KeyH: 'antagonize NPC (on foot); horn (driving)',
-  KeyL: 'headlights while driving',
+  KeyL: 'headlights while driving; cycle thermal optic while holding a firearm on foot',
   KeyN: 'radio on foot; the next course from a race\'s finish card',
   KeyI: 'toggle Studio IDE (Cmd/Ctrl+Shift+I)',
 }

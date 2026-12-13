@@ -12,8 +12,8 @@ import type { CarPlay } from '../carplay.ts'
 import type { Cleave, CleaveCut } from '../cleave.ts'
 import type { CableAnchor, CombatTools, RayHit, ToolName, WeaponHolder } from '../combat-tools.ts'
 import {
-  clampHitPulseForSafety,
   extractHeroHeatEmitters,
+  gateHitPulseTrigger,
   isCombatOpticsActive,
   MAX_HEAT_WAKES,
   MAX_THERMAL_EMITTERS,
@@ -27,6 +27,7 @@ import {
   type CombatThermalMode,
   type ThermalEmitter,
 } from '../combat-optics.ts'
+import type { HeroHeat } from '../hero-mesh/heat.ts'
 import type { Wheels } from '../wheels.ts'
 import type { Crumbs } from '../crumbs.ts'
 import { moverEdit, type Edit, type rows as rowsFn } from '../edits.ts'
@@ -145,6 +146,7 @@ export interface ShooterApi {
   flashHitmarker(headshot?: boolean): void
   readonly thermalMode: CombatThermalMode
   setThermalMode(mode: CombatThermalMode): void
+  cycleThermalMode(): CombatThermalMode
   readonly reducedFlash: boolean
   setReducedFlash(on: boolean | null): void
   readonly projectedReticle: boolean
@@ -298,6 +300,7 @@ export interface CombatSpellsController {
   stepFight(dt: number, v: View, rate: number): void
   drawSpells(encoder: GPUCommandEncoder, to: Offscreen, v: View, t: number): ReturnType<typeof postFx> | null
   combatOptics(to: Offscreen, v: View, t: number, night: number): CombatOpticsInput | null
+  onPlayerDamage(from: { readonly x: number; readonly z: number }, strength?: number): void
   readonly shooterApi: ShooterApi
   /** Recreates GPU-backed spells/combat passes (`cleave`, `rewind`, `grass`, `rubble`, `combat`) on the recovered device (#1495). */
   rebindGpu(next: {
@@ -761,6 +764,12 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
     smoke.refreshSmokeSolids({ minX: at[0] - r, minY: at[1] - r, minZ: at[2] - r, maxX: at[0] + r, maxY: at[1] + r, maxZ: at[2] + r })
     if (radius >= 10) {
       lastBlast = { at: [at[0], at[1], at[2]], radius, t: 0, ink: false }
+      const v = view()
+      const dist = Math.hypot(at[0] - v.eye[0], at[1] - v.eye[1], at[2] - v.eye[2])
+      if (dist < 220) {
+        const prox = Math.max(0, 1 - dist / 220)
+        shooterApi.setSuppression(Math.min(0.5, prox * 0.55))
+      }
     }
     knock(at, radius * 3 + 20, 40 + radius * 4)
     if (radius >= 10) getPoliceFeat()?.reportCrime('explosion', [at[0], at[1], at[2]])
@@ -1193,6 +1202,50 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
     emitterCount: 0,
   }
   const FRONT_AXIS_DIRS: readonly (readonly [number, number, number])[] = [[1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1]]
+  const turnScratch: [number, number, number] = [0, 0, 0]
+  const restOriginScratch: [number, number, number] = [0, 0, 0]
+  const vehicleById = new Map<number, Thing>()
+  let vehicleMapLen = -1
+  const heroHeatRecency = new WeakMap<HeroHeat, { rev: number; lastHotSec: number }>()
+
+  const turnVInto = (q: readonly number[], vx: number, vy: number, vz: number, out: [number, number, number]): [number, number, number] => {
+    const qx = q[0], qy = q[1], qz = q[2], qw = q[3]
+    const tx = 2 * (qy * vz - qz * vy)
+    const ty = 2 * (qz * vx - qx * vz)
+    const tz = 2 * (qx * vy - qy * vx)
+    out[0] = vx + qw * tx + (qy * tz - qz * ty)
+    out[1] = vy + qw * ty + (qz * tx - qx * tz)
+    out[2] = vz + qw * tz + (qx * ty - qy * tx)
+    return out
+  }
+
+  const refreshVehicleMap = () => {
+    const list = alive.things
+    if (list.length === vehicleMapLen) return
+    vehicleById.clear()
+    for (let i = 0; i < list.length; i++) {
+      const item = list[i]
+      if ((item.controls ?? 'drive') === 'drive') vehicleById.set(item.id, item)
+    }
+    vehicleMapLen = list.length
+  }
+
+  const heroHeatTempScale = (h: HeroHeat, nowSec: number): number => {
+    let rec = heroHeatRecency.get(h)
+    if (!rec) {
+      rec = { rev: h.revision, lastHotSec: nowSec }
+      heroHeatRecency.set(h, rec)
+      return 1.0
+    }
+    if (h.revision !== rec.rev) {
+      rec.rev = h.revision
+      rec.lastHotSec = nowSec
+      return 1.0
+    }
+    // Smoothly cool static burn-dose grids (e.g. old charred wrecks) after active heating stops.
+    const idleSec = Math.max(0, nowSec - rec.lastHotSec)
+    return 0.16 + 0.84 * Math.exp(-idleSec / 18.0)
+  }
 
   const isReducedFlash = (): boolean =>
     reducedFlashOverride !== null
@@ -1496,10 +1549,9 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
       reticle = reticleScratch
     }
 
-    // 3. Directional hit / suppression pulse gated for WCAG 2.3.1 flash safety.
-    const nowSec = performance.now() * 0.001
-    const safePulse = clampHitPulseForSafety(rawHitPulse, rawSuppression, reduce, nowSec, lastHitFlashAt)
-    lastHitFlashAt = safePulse.nextLastFlashAt
+    // 3. Directional hit / suppression pulse (already WCAG trigger-gated in triggerHitPulse; zero per-frame spikes or allocs).
+    const hitPulseNow = rawHitPulse
+    const suppNow = rawSuppression
 
     // 4. Half-res ADS bokeh strength (0 when not ADS and no override).
     const effBokeh = adsBokehOverride !== null ? Math.max(0, Math.min(1, adsBokehOverride)) : (shooterOn ? adsBokehBlend : 0)
@@ -1508,8 +1560,8 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
     const wantRim = shooterOn && night > 0.22 && ambientRimStrength > 0.01 ? ambientRimStrength : 0
     const wantThermal = thermalMode !== 'off'
 
-    // Fast exit BEFORE scanning entities if nothing is active: strict 0 CPU + 0 GPU idle cost!
-    if (!wantThermal && effBokeh <= 0.01 && !reticle && safePulse.hitPulse <= 0.004 && safePulse.suppression <= 0.004 && wakeCount === 0 && wantRim <= 0.01) {
+    // Fast exit BEFORE scanning entities if nothing is active: strict 0 CPU + 0 GPU + 0 alloc idle cost!
+    if (!wantThermal && effBokeh <= 0.01 && !reticle && hitPulseNow <= 0.004 && suppNow <= 0.004 && wakeCount === 0 && wantRim <= 0.01) {
       return null
     }
 
@@ -1517,6 +1569,7 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
     let emitCount = 0
     if (wantThermal || wantRim > 0.01) {
       const ex = v.eye[0], ey = v.eye[1], ez = v.eye[2]
+      const nowSec = performance.now() * 0.001
       // 6a. Nearby characters (`folkSeen` pedestrians + NPCs).
       const charRange2 = wantThermal ? 1100 * 1100 : 520 * 520
       for (const p of folkSeen.values()) {
@@ -1528,54 +1581,59 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
           emitCount,
           p.at[0], p.at[1] + 2.5, p.at[2],
           p.at[0], p.at[1] + 15.8, p.at[2],
-          4.1, 0.76, THERMAL_KIND_CHARACTER,
+          4.1, 0.84, THERMAL_KIND_CHARACTER,
         )
       }
       if (wantThermal) {
-        // 6b. Hero vehicle `HeroHeat` 3D `heatGrid` hotspots + warm engines + glowing brake rotors.
+        // 6b. Hero vehicle `HeroHeat` 3D `heatGrid` hotspots + warm engines + glowing brake rotors (zero-alloc O(1) lookup).
+        refreshVehicleMap()
         const carWheels = deps.getCarWheels?.() ?? null
-        for (const [id, p] of moving) {
-          if (emitCount >= MAX_THERMAL_EMITTERS) break
+        moving.forEach((p, id) => {
+          if (emitCount >= MAX_THERMAL_EMITTERS) return
           const dx = p.pos[0] - ex, dy = p.pos[1] - ey, dz = p.pos[2] - ez
-          if (dx * dx + dy * dy + dz * dz > 1400 * 1400) continue
+          if (dx * dx + dy * dy + dz * dz > 1400 * 1400) return
           const heroHeat = p.hero?.skin.heat
           if (heroHeat?.values) {
             const rest = heroHeat.restSize
             const cell = p.cell || 1
+            restOriginScratch[0] = rest[0] * 0.5 * cell
+            restOriginScratch[1] = rest[1] * 0.5 * cell
+            restOriginScratch[2] = rest[2] * 0.5 * cell
+            const hScale = heroHeatTempScale(heroHeat, nowSec)
             emitCount = extractHeroHeatEmitters(
               heroHeat,
               p.pos,
               p.rot,
-              [rest[0] * 0.5 * cell, rest[1] * 0.5 * cell, rest[2] * 0.5 * cell],
+              restOriginScratch,
               cell,
               emitterScratch,
               emitCount,
               4,
+              hScale,
             )
           }
-          // Warm engine bay & glowing brake rotors on driven/living vehicles.
-          const th = alive.things.find((item) => item.id === id)
-          if (th && (th.controls ?? 'drive') === 'drive') {
+          const th = vehicleById.get(id)
+          if (th) {
             const fLocal = FRONT_AXIS_DIRS[(th.motor.front ?? 0) & 3]
-            const fwd = turnV(p.rot, fLocal)
-            const engX = p.pos[0] + fwd[0] * 14.5
-            const engY = p.pos[1] + fwd[1] * 14.5 + 3.8
-            const engZ = p.pos[2] + fwd[2] * 14.5
+            const fwd = turnVInto(p.rot, fLocal[0], fLocal[1], fLocal[2], turnScratch)
+            const fwdX = fwd[0], fwdY = fwd[1], fwdZ = fwd[2]
+            const engX = p.pos[0] + fwdX * 14.5
+            const engY = p.pos[1] + fwdY * 14.5 + 3.8
+            const engZ = p.pos[2] + fwdZ * 14.5
             emitCount = pushEmitter(
               emitCount,
-              engX - fwd[0] * 4.5, engY, engZ - fwd[2] * 4.5,
-              engX + fwd[0] * 4.5, engY + 1.5, engZ + fwd[2] * 4.5,
+              engX - fwdX * 4.5, engY, engZ - fwdZ * 4.5,
+              engX + fwdX * 4.5, engY + 1.5, engZ + fwdZ * 4.5,
               7.8, 0.88, THERMAL_KIND_ENGINE,
             )
-            // Brake rotor thermal hotspots from live `wheels.state`.
             const ws = carWheels?.state.get(id)
             if (ws && th.motor.feet) {
               for (let wi = 0; wi < th.motor.feet.length && wi < ws.wheels.length && emitCount < MAX_THERMAL_EMITTERS; wi++) {
                 const bh = ws.wheels[wi].heat
                 if (bh <= 0.12) continue
                 const ft = th.motor.feet[wi]
-                const localW = turnV(p.rot, [ft.at[0], ft.at[1], ft.at[2]])
-                const wx = p.pos[0] + localW[0], wy = p.pos[1] + localW[1], wz = p.pos[2] + localW[2]
+                const lw = turnVInto(p.rot, ft.at[0], ft.at[1], ft.at[2], turnScratch)
+                const wx = p.pos[0] + lw[0], wy = p.pos[1] + lw[1], wz = p.pos[2] + lw[2]
                 emitCount = pushEmitter(
                   emitCount,
                   wx, wy - 1.2, wz,
@@ -1585,7 +1643,7 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
               }
             }
           }
-        }
+        })
         // 6c. Nearby ambient street traffic cars (warm engines + exhausts).
         const streetCars = getStreetLife()?.snapshot(ex, ez, 850) ?? null
         if (streetCars) {
@@ -1624,17 +1682,31 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
     opticsOutScratch.depthSize[1] = to.size[1]
     opticsOutScratch.night = night
     opticsOutScratch.adsBokeh = effBokeh
-    opticsOutScratch.adsFocusDepth = reticle ? 0 : 0
+    // Lock ADS focus plane to projected reticle's forward view depth when locked onto a target (else 0 = auto-focus).
+    opticsOutScratch.adsFocusDepth = reticle
+      ? Math.max(4, (reticle.pos[0] - v.eye[0]) * v.forward[0] + (reticle.pos[1] - v.eye[1]) * v.forward[1] + (reticle.pos[2] - v.eye[2]) * v.forward[2])
+      : 0
     opticsOutScratch.thermalMode = thermalMode
     opticsOutScratch.reticle = reticle
     opticsOutScratch.ambientRim = wantRim
-    opticsOutScratch.hitPulse = safePulse.hitPulse
+    opticsOutScratch.hitPulse = hitPulseNow
     opticsOutScratch.hitAngleRad = hitPulseAngle
-    opticsOutScratch.suppression = safePulse.suppression
+    opticsOutScratch.suppression = suppNow
     opticsOutScratch.reducedFlash = reduce
     opticsOutScratch.wakeCount = wakeCount
     opticsOutScratch.emitterCount = emitCount
     return isCombatOpticsActive(opticsOutScratch) ? opticsOutScratch : null
+  }
+
+  /** Converts a world-space damage origin into a screen-space directional hit pulse (#1566). */
+  const onPlayerDamage = (from: { readonly x: number; readonly z: number }, strength = 0.75) => {
+    const v = view()
+    const dx = from.x - v.eye[0], dz = from.z - v.eye[2]
+    const rightDot = dx * v.right[0] + dz * v.right[2]
+    const fwdDot = dx * v.forward[0] + dz * v.forward[2]
+    // Screen-space angle matching combat-optics.ts `atan2(-ndc.y, ndc.x)`: 0 = right, -pi/2 = ahead/top, pi/2 = behind/bottom, pi = left.
+    const angle = Math.hypot(rightDot, fwdDot) > 1e-3 ? Math.atan2(-fwdDot, rightDot) : Math.PI * 0.5
+    shooterApi.triggerHitPulse(angle, strength)
   }
 
   // Small Magic (#226) and the live tools (#166), for the checks and the Studio: each null until it is made.
@@ -1676,6 +1748,14 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
     setThermalMode(mode: CombatThermalMode) {
       thermalMode = mode === 'thermal' || mode === 'breach' ? mode : 'off'
     },
+    cycleThermalMode() {
+      thermalMode = thermalMode === 'off' ? 'thermal' : thermalMode === 'thermal' ? 'breach' : 'off'
+      over.notice(
+        thermalMode === 'thermal' ? 'Thermal optic' : thermalMode === 'breach' ? 'Breach scanner' : 'Optic off',
+        1800,
+      )
+      return thermalMode
+    },
     get reducedFlash() { return isReducedFlash() },
     setReducedFlash(on: boolean | null) {
       reducedFlashOverride = on === null ? null : Boolean(on)
@@ -1693,10 +1773,14 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
     },
     triggerHitPulse(angleRad: number, strength = 0.75) {
       hitPulseAngle = Number.isFinite(angleRad) ? angleRad : 0
-      rawHitPulse = Math.max(rawHitPulse, Math.max(0, Math.min(1, Number(strength) || 0)))
+      const nowSec = performance.now() * 0.001
+      const gated = gateHitPulseTrigger(Number(strength) || 0, rawSuppression, isReducedFlash(), nowSec, lastHitFlashAt)
+      lastHitFlashAt = gated.nextLastFlashAt
+      rawHitPulse = Math.max(rawHitPulse, gated.hitPulse)
     },
     setSuppression(strength: number) {
-      rawSuppression = Math.max(0, Math.min(1, Number(strength) || 0))
+      const gated = gateHitPulseTrigger(0, Number(strength) || 0, isReducedFlash(), 0, lastHitFlashAt)
+      rawSuppression = Math.max(rawSuppression, gated.suppression)
     },
   }
 
@@ -1748,6 +1832,7 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
     stepFight,
     drawSpells,
     combatOptics,
+    onPlayerDamage,
     shooterApi,
     async rebindGpu(next) {
       gpu = next.gpu
