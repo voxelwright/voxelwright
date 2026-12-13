@@ -595,6 +595,27 @@ console.log('4. PlaceManifest activityProfile, speedUnit & Left-Hand Drive (LHD)
       const resolved = await Promise.race([d3.body, new Promise((r) => setTimeout(() => r('timeout'), 50))])
       check(resolved !== 'timeout' && resolved?.id === 903, 'hit() during landing still settles body promise when body lands')
     }
+
+    // 5e. Large camera teleport while drive(id) awaits Living.spawn() settles promise with null and vanishes late body
+    const racer2 = st.spawnRacer({ model: 'racer', at: [x0 + 5000, z0 + 3200], heading: 0, speed: 120 })
+    check(racer2 !== null, 'second spawnRacer succeeds on synthetic road')
+    if (racer2) {
+      let releaseTeleportSpawn
+      spawnHandler = () => new Promise((resolve) => { releaseTeleportSpawn = resolve })
+      let settled = false
+      let got = 'unset'
+      st.drive(racer2.id).then((v) => { settled = true; got = v })
+      await new Promise((r) => setTimeout(r, 4))
+      // Teleport camera > 3000 cells away to trigger teleport cleanup through freeVehicle()
+      clockS += 0.05
+      st.frame(0.05, { ...view, eye: [x0 + 50000, 30, z0 + 50000] })
+      await Promise.resolve()
+      check(settled && got === null, 'teleport eviction settles pending drive(id) promise with null')
+      const lateTeleportThing = { id: 904, alive: true }
+      releaseTeleportSpawn(lateTeleportThing)
+      await new Promise((r) => setTimeout(r, 5))
+      check(vanished.includes(904), 'late-arriving spawn body after teleport eviction is vanished cleanly')
+    }
   }
 }
 

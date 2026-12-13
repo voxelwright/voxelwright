@@ -368,9 +368,12 @@ export function createTrafficSystem(
     vehicleGridDirty = false
   }
   const freeVehicle = (c: Car) => {
+    const toDriveCb = vehicleToDriveOf(c.lifecycle) ?? pending.get(c)?.toDrive
+    pending.delete(c)
     hide(c)
     vehicles.free(c.handle)
     vehicleGridDirty = true
+    toDriveCb?.(null)
   }
   const setSirenFlag = (c: Car, active: boolean) => {
     vehicles.setFlag(c, VF_SIREN_ACTIVE, active)
