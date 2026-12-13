@@ -1170,8 +1170,8 @@ const GG_ANCHOR_S: f32 = -1150.0;
 const GG_SOUTH_LANDING_Y: f32 = 55.2;
 /// The plaza's lanes fall 3% across, towards the bay; the deck takes the same fall where it leaves them and loses it
 /// over this far, so no lane meets a step at the joint (#1120).
-const GG_PLAZA_FALL: f32 = 0.03;
-const GG_PLAZA_FALL_RUN: f32 = 60.0;
+pub(crate) const GG_PLAZA_FALL: f32 = 0.03;
+pub(crate) const GG_PLAZA_FALL_RUN: f32 = 60.0;
 /// US 101's middle line over the south approach, (u, w): surveyed midpoint of OSM ways 537838948 and 595194543,
 /// leaving the bridge's axis at u = -1140 m and curving smoothly east onto the Toll Plaza (#249).
 const GG_101_SOUTH: [(f32, f32); 11] = [
@@ -1562,8 +1562,8 @@ fn golden_gate(u: f32, y: f32, w: f32, s: f32) -> Kind {
 const GG_ABUTMENT: f32 = 40.0;
 /// 101's line at the north landing (its w at u = GG_NORTH) and which way it runs there, (du, dw) unit: the last
 /// segment of `GG_101`, which `gg_line` carries on past its end.
-const GT_P0W: f32 = -72.0;
-const GT_DIR: (f32, f32) = (0.8, -0.6);
+pub(crate) const GT_P0W: f32 = -72.0;
+pub(crate) const GT_DIR: (f32, f32) = (0.8, -0.6);
 /// The turning bay: its middle this far along 101 from the landing, the outer barrier's face and the island's.
 const GT_D: f32 = 60.0;
 const GT_RO: f32 = 28.0;
@@ -2023,7 +2023,7 @@ fn bay_bridge(u: f32, y: f32, w: f32, s: f32) -> Kind {
 }
 
 /// The Bay Bridge's cell `s` wide at (u, y, w), on a grid its frame is turned against by `slant` (kind_at_world_on).
-fn bay_bridge_on(u: f32, y: f32, w: f32, s: f32, slant: f32) -> Kind {
+pub(crate) fn bay_bridge_on(u: f32, y: f32, w: f32, s: f32, slant: f32) -> Kind {
     let steel = kind(STEEL, grey(6));
     let concrete = kind(CONCRETE, grey(5));
     let aw = w.abs();
@@ -3175,7 +3175,7 @@ fn valley_palms(u: f32, y: f32, w: f32, s: f32) -> Kind {
 
 /// Low leaves carry the mass of the border. A 10 cm cell already represents a
 /// whole cluster of bells, so apply flower colour sparingly to the spike itself.
-fn valley_planting(u: f32, y: f32, w: f32, s: f32) -> Option<Kind> {
+pub(crate) fn valley_planting(u: f32, y: f32, w: f32, s: f32) -> Option<Kind> {
     if y > 1.30 || !valley_bed(u, w) { return None; }
     const STEP: f32 = 0.48;
     let (pu, pw) = ((u / STEP).floor() as i32, (w / STEP).floor() as i32);

@@ -2393,27 +2393,65 @@ const surveyedBridges = () => (bridging ??= (
         }
       })()
 ))
-/** Optional streamed Place data pack (`landmarks.bin`, `tunnels.bin`, `rules.bin`, #1505). Silent null on 404 for non-SF places or mock servers. */
-const placePackFile = (name: string) => (ON && FRAME === '10n4250'
-  ? readTimed(`${BASE}${name}`, (r) => (r.ok ? r.arrayBuffer() : null), fetchTimeout).catch(() => null)
-  : Promise.resolve(null))
+/**
+ * Loads streamed Place packs (`rules.bin`, `tunnels.bin`, `landmarks.bin`) into a standalone core instance
+ * (e.g. `maker.ts` validation cores not registered via `prepare`).
+ */
+export async function applyPlacePacks(core: unknown): Promise<void> {
+  if (!ON || FRAME !== '10n4250') return
+  const c = core as Partial<Core>
+  if (!c.memory || !c.bay_room) return
+  const [rulBytes, tunBytes, lndBytes] = await Promise.all([streamedRules(), streamedTunnels(), streamedLandmarks()])
+  const stage = (bytes: TileBuffer | null, fn: (() => number) | undefined, label: string) => {
+    if (!bytes || !fn) return
+    const at = c.bay_room!(bytes.byteLength)
+    wasmView(Uint8Array, c.memory!, at, bytes.byteLength).set(new Uint8Array(bytes))
+    if (fn() < 0) console.warn(`streamed ${label} pack rejected by core`)
+  }
+  stage(rulBytes, c.world_rules_load, 'place rules')
+  stage(tunBytes, c.world_tunnel_load, 'tunnels')
+  stage(lndBytes, c.world_landmark_load, 'landmarks')
+}
+
+/** Streamed Place data pack (`landmarks.bin`, `tunnels.bin`, `rules.bin`, #1505). Retries 3× on transient errors, fast-null on 404. */
+const placePackFileOnce = async (name: string, without: string): Promise<{ ok: boolean; missing?: boolean; buf: ArrayBuffer | null }> => {
+  if (!(ON && FRAME === '10n4250')) return { ok: true, buf: null }
+  try {
+    return await readTimed(`${BASE}${name}`, async (r) => {
+      if (r.ok) return { ok: true, buf: await r.arrayBuffer() }
+      if (r.status === 404) return { ok: true, missing: true, buf: null }
+      console.error(`streamed place pack failed (${BASE}${name}: ${r.status}): ${without}`)
+      return { ok: false, buf: null }
+    }, fetchTimeout)
+  } catch (e) {
+    console.error(`streamed place pack failed (${BASE}${name}: ${(e as Error).message}): ${without}`)
+    return { ok: false, buf: null }
+  }
+}
+const placePackFile = async (name: string, without: string): Promise<TileBuffer | null> => {
+  for (let tries = 3; ; tries--) {
+    const res = await placePackFileOnce(name, tries > 1 ? 'retrying' : without)
+    if (res.ok || tries <= 1 || !(ON && FRAME === '10n4250')) return toShared(res.buf)
+    await new Promise((r) => setTimeout(r, 1000))
+  }
+}
 let landmarksPack: Promise<TileBuffer | null> | null = null
 const streamedLandmarks = () => (landmarksPack ??= (
   !(ON && FRAME === '10n4250') ? Promise.resolve(null)
-    : !owns ? portReady.then(() => (toldLandmarks !== undefined ? toldLandmarks : placePackFile('landmarks.bin').then(toShared)))
-      : placePackFile('landmarks.bin').then(toShared)
+    : !owns ? portReady.then(() => (toldLandmarks !== undefined ? toldLandmarks : placePackFile('landmarks.bin', 'streamed landmarks are unavailable')))
+      : placePackFile('landmarks.bin', 'streamed landmarks are unavailable')
 ))
 let tunnelsPack: Promise<TileBuffer | null> | null = null
 const streamedTunnels = () => (tunnelsPack ??= (
   !(ON && FRAME === '10n4250') ? Promise.resolve(null)
-    : !owns ? portReady.then(() => (toldTunnels !== undefined ? toldTunnels : placePackFile('tunnels.bin').then(toShared)))
-      : placePackFile('tunnels.bin').then(toShared)
+    : !owns ? portReady.then(() => (toldTunnels !== undefined ? toldTunnels : placePackFile('tunnels.bin', 'streamed tunnels are unavailable')))
+      : placePackFile('tunnels.bin', 'streamed tunnels are unavailable')
 ))
 let rulesPack: Promise<TileBuffer | null> | null = null
 const streamedRules = () => (rulesPack ??= (
   !(ON && FRAME === '10n4250') ? Promise.resolve(null)
-    : !owns ? portReady.then(() => (toldRules !== undefined ? toldRules : placePackFile('rules.bin').then(toShared)))
-      : placePackFile('rules.bin').then(toShared)
+    : !owns ? portReady.then(() => (toldRules !== undefined ? toldRules : placePackFile('rules.bin', 'streamed place rules are unavailable')))
+      : placePackFile('rules.bin', 'streamed place rules are unavailable')
 ))
 /**
  * The marks themselves (marks.bin, 1.5 MB, 0.4 MB as Brotli), for the march (marks.ts): asked for once the place is

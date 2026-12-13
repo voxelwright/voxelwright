@@ -359,6 +359,17 @@ pub fn active_kind() -> WorldSourceKind {
     }
 }
 
+/// Returns capability bitflags advertised by the currently active [`VoxelWorldSource`].
+#[inline]
+pub fn active_caps() -> WorldSourceCaps {
+    match active_kind() {
+        WorldSourceKind::StreamedPacks => WorldSourceCaps::ALL_STREAMED,
+        WorldSourceKind::Podium | WorldSourceKind::ProceduralTown => {
+            WorldSourceCaps(WorldSourceCaps::PLACE_LOCAL_ORIGIN)
+        }
+    }
+}
+
 /// Returns true if a `BRK1` (`brickmap-v1`) sector is loaded for `s`'s exact `(sx, sy, sz, lod)`
 /// and fills `s.cells` from it.
 pub fn try_fill_brickmap_sector(s: &mut Scratch) -> bool {
@@ -449,7 +460,13 @@ impl VoxelWorldSource for StreamedPackSource {
         if let Some((y, k)) = brickmap_column_top(x, z) {
             let mat = crate::kinds::material(k);
             let paved = matches!(mat, crate::kinds::ASPHALT | crate::kinds::CONCRETE | crate::kinds::BRICK);
-            return (y + 1, paved, 3);
+            let sort = match mat {
+                crate::kinds::ASPHALT | crate::kinds::CONCRETE | crate::kinds::BRICK => 3,
+                crate::kinds::GRASS | crate::kinds::EARTH => 2,
+                crate::kinds::WATER => 1,
+                _ => 0,
+            };
+            return (y + 1, paved, sort);
         }
         let o = origin();
         if o.is_zero() {
@@ -496,12 +513,33 @@ impl VoxelWorldSource for StreamedPackSource {
         let (mut lo, mut hi) = if o.is_zero() {
             crate::bay::span(sx, sz, lod)
         } else {
-            let size = (SIDE as i32) << lod;
-            let px0 = sx.saturating_mul(size).saturating_add(o.origin_cells[0]);
-            let pz0 = sz.saturating_mul(size).saturating_add(o.origin_cells[2]);
-            let (blo, bhi) = crate::bay::span(px0.div_euclid(size), pz0.div_euclid(size), lod);
-            let y_shift = o.origin_cells[1].div_euclid(size);
-            (blo.saturating_sub(y_shift), bhi.saturating_sub(y_shift))
+            let size = i64::from((SIDE as i32) << lod);
+            let px0 = i64::from(sx) * size + i64::from(o.origin_cells[0]);
+            let px1 = px0 + size - 1;
+            let pz0 = i64::from(sz) * size + i64::from(o.origin_cells[2]);
+            let pz1 = pz0 + size - 1;
+            let psx0 = px0.div_euclid(size) as i32;
+            let psx1 = px1.div_euclid(size) as i32;
+            let psz0 = pz0.div_euclid(size) as i32;
+            let psz1 = pz1.div_euclid(size) as i32;
+            let (mut blo, mut bhi) = (i32::MAX, i32::MIN);
+            for psx in psx0..=psx1 {
+                for psz in psz0..=psz1 {
+                    let (a, b) = crate::bay::span(psx, psz, lod);
+                    if a <= b {
+                        blo = blo.min(a);
+                        bhi = bhi.max(b);
+                    }
+                }
+            }
+            if blo > bhi {
+                (0, -1)
+            } else {
+                let oy = i64::from(o.origin_cells[1]);
+                let ly0 = (i64::from(blo) * size - oy).div_euclid(size) as i32;
+                let ly1 = ((i64::from(bhi) + 1) * size - 1 - oy).div_euclid(size) as i32;
+                (ly0, ly1)
+            }
         };
         if let Some((mlo, mhi)) = bm_span {
             lo = lo.min(mlo);

@@ -11,6 +11,9 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from '
 import { homedir } from 'node:os'
 import { dirname, join, normalize, resolve, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { landmarksBin } from './sf/landmarks.mjs'
+import { tunnelsBin } from './sf/tunnels.mjs'
+import { placeRulesBin } from './sf/place-rules.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
 /** Where an address's objects are kept once checked: one folder a host. */
@@ -66,13 +69,16 @@ export async function ground(where, { cache = CACHE, arrive = null } = {}) {
   // The manifest too, from an address: a host that does not give it fails the start here, plainly and in bounded time,
   // not a world's process later. It is then on its way to that process already (`once` holds it a minute).
   const manifest = remote ? new URL(said.manifest ?? '', pointer).href : null
-  const [heroesKept, squares, marks, kerbs, bridges, landmarks, tunnels, rules, mapBin, listed] = await Promise.all([
+  const [heroesKept, squares, marks, kerbs, bridges, landmarksKept, tunnelsKept, rulesKept, mapBin, listed] = await Promise.all([
     beside('heroes.json'), beside('marks-squares.bin'), beside('marks.bin'), beside('kerbs.bin'), beside('bridges.bin'),
     beside('landmarks.bin'), beside('tunnels.bin'), beside('rules.bin'), beside('map.bin'),
     manifest && (existsSync(keptAt(cache, manifest) ?? '') ? { status: 200 } : fetchOnce(manifest)),
   ])
   if (listed && listed.status !== 200) throw new Error(`no release at ${pointer}: its manifest did not come (${listed.status === 503 ? `nothing came in ${FETCH_MOST / 1000} s, or the host could not be reached` : listed.status})`)
   const heroes = heroesKept ?? readFileSync(join(here, 'sf', 'heroes.json'))
+  const landmarks = landmarksKept ?? Buffer.from(landmarksBin())
+  const tunnels = tunnelsKept ?? Buffer.from(tunnelsBin())
+  const rules = rulesKept ?? Buffer.from(placeRulesBin())
   const realm = JSON.parse(readFileSync(join(here, 'sf', 'realm.json'), 'utf8'))
   return {
     release, pointer, bytes, read, passed, heroes, squares, marks, kerbs, bridges, landmarks, tunnels, rules, map: mapBin, remote, cache, fetchOnce,

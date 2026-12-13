@@ -911,9 +911,17 @@ impl BrickmapSector {
             m.flags = read_u32(cursor + 24)?;
             m._pad = read_u32(cursor + 28)?;
             cursor += 32;
+            if m.flags & !(MID_FLAG_COMPACT | MID_FLAG_MUTABLE) != 0 {
+                return None;
+            }
             if m.brick_table_off != INVALID_OFFSET {
+                let want_flag = if mutable { MID_FLAG_MUTABLE } else { MID_FLAG_COMPACT };
+                if m.flags != want_flag {
+                    return None;
+                }
+                let mid_mutable = mutable;
                 let base = m.brick_table_off as usize;
-                if m.flags & MID_FLAG_MUTABLE != 0 {
+                if mid_mutable {
                     if base.checked_add(BRICKS_PER_MID)? > table_words {
                         return None;
                     }
@@ -987,15 +995,43 @@ impl BrickmapSector {
         if records.is_empty() {
             return Some(0);
         }
-        // Validate every brick_id before mutating any state so a corrupt packet leaves the sector untouched.
+        // Validate every brick_id (and direct-mode attribute consistency) before mutating any state.
         for rec in &records {
-            if (rec.brick_id as usize) >= self.bricks.len() {
-                return None;
+            let &b = self.bricks.get(rec.brick_id as usize)?;
+            if (rec.occ_lo != 0 || rec.occ_hi != 0) && b.mode() == ATTR_MODE_DIRECT {
+                let off = b.pool_offset();
+                for bit in 0..64usize {
+                    let solid = if bit < 32 {
+                        (rec.occ_lo & (1u32 << bit)) != 0
+                    } else {
+                        (rec.occ_hi & (1u32 << (bit - 32))) != 0
+                    };
+                    if solid && self.attr_pool.get(off + bit).copied().unwrap_or(0) == 0 && rec.mip_attr == 0 {
+                        return None;
+                    }
+                }
             }
         }
         self.promote_to_mutable();
         for rec in &records {
             let b = &mut self.bricks[rec.brick_id as usize];
+            if (rec.occ_lo != 0 || rec.occ_hi != 0) && b.mode() == ATTR_MODE_DIRECT && rec.mip_attr != 0 {
+                let off = b.pool_offset();
+                for bit in 0..64usize {
+                    let solid = if bit < 32 {
+                        (rec.occ_lo & (1u32 << bit)) != 0
+                    } else {
+                        (rec.occ_hi & (1u32 << (bit - 32))) != 0
+                    };
+                    if solid {
+                        if let Some(slot) = self.attr_pool.get_mut(off + bit) {
+                            if *slot == 0 {
+                                *slot = rec.mip_attr;
+                            }
+                        }
+                    }
+                }
+            }
             b.occ_lo = rec.occ_lo;
             b.occ_hi = rec.occ_hi;
             b.mip_attr = rec.mip_attr;
@@ -1030,11 +1066,26 @@ impl BrickmapSector {
             let mut mid_emi = 0.0f32;
             let mut mid_mats = [0u32; 16];
 
+            let mid_mutable = (mid.flags & MID_FLAG_MUTABLE) != 0;
+            let table_base = mid.brick_table_off as usize;
             for b_bit in 0..BRICKS_PER_MID {
-                let Some(bid) = mid.resolve_brick(&self.brick_table, b_bit) else {
+                let bid = if mid_mutable {
+                    let Some(&slot) = self.brick_table.get(table_base + b_bit) else {
+                        continue;
+                    };
+                    if slot == INVALID_OFFSET {
+                        continue;
+                    }
+                    slot as usize
+                } else {
+                    let Some(bid) = mid.resolve_brick(&self.brick_table, b_bit) else {
+                        continue;
+                    };
+                    bid
+                };
+                let Some(&b) = self.bricks.get(bid) else {
                     continue;
                 };
-                let b = self.bricks[bid];
                 let pop = b.popcount();
                 if pop == 0 {
                     continue;
@@ -1380,11 +1431,43 @@ mod tests {
             mip_attr: brick_a.0,
         }]);
         assert_eq!(decoded.apply_bmd1(&delta), Some(1));
+        assert!(decoded.mutable);
+        assert_eq!(decoded.sample_attr(0, 0, 0), SurfaceAttr::EMPTY);
+
+        // M1 regression: emptying a brick completely via BMD1 and then refilling it via a second BMD1
+        // must restore its MidNode occupancy bit and solidity.
         assert!(decoded.mutable, "BMD1 apply must promote sector to mutable brick_table");
         assert!(!decoded.brick_table.is_empty());
         assert_eq!(decoded.solid_count, 96);
         assert!(!decoded.is_solid(0, 0, 0));
         assert!(decoded.is_solid(0, 2, 0));
+
+        // M1 regression: emptying a brick completely and later refilling it via BMD1 must restore visibility.
+        let clear_all = encode_bmd1(&[Bmd1Record {
+            brick_id: 0,
+            occ_lo: 0,
+            occ_hi: 0,
+            mip_attr: 0,
+        }]);
+        assert_eq!(decoded.apply_bmd1(&clear_all), Some(1));
+        assert_eq!(decoded.sample_attr(0, 0, 0), SurfaceAttr::EMPTY);
+        assert_eq!(decoded.sample_attr(0, 2, 0), SurfaceAttr::EMPTY);
+        assert_eq!(decoded.solid_count, 64);
+        let refill = encode_bmd1(&[Bmd1Record {
+            brick_id: 0,
+            occ_lo: 1,
+            occ_hi: 0,
+            mip_attr: brick_a.0,
+        }]);
+        assert_eq!(decoded.apply_bmd1(&refill), Some(1));
+        assert_eq!(decoded.sample_attr(0, 0, 0), brick_a);
+        assert_eq!(decoded.solid_count, 65);
+
+        // H4 regression: BRK1 header mutable=0 with a MidNode claiming MID_FLAG_MUTABLE must be rejected cleanly.
+        let mut corrupt = wire.clone();
+        // MidNode 0 flags live at offset 56 + 24 = 80
+        corrupt[80..84].copy_from_slice(&MID_FLAG_MUTABLE.to_le_bytes());
+        assert!(BrickmapSector::decode_brk1(&corrupt).is_none());
 
         // Corrupt / truncated packets rejected cleanly without panicking
         assert!(BrickmapSector::decode_brk1(&wire[..wire.len() - 4]).is_none());

@@ -547,11 +547,11 @@ pub extern "C" fn hero_owns(sort: u32, u: f32, w: f32) -> i32 {
     landmarks::owns(sort, u, 0.0, w) as i32
 }
 
-/// Whether a streamed landmark pack erases surveyed trees at `(u, w)` (`MASK_ERASE_TREE`).
+/// Whether a streamed landmark pack owns surveyed tree returns at `(u, w)` (`MASK_ERASE_TREE_RETURN`).
 #[cfg(feature = "offline-tools")]
 #[unsafe(no_mangle)]
 pub extern "C" fn hero_owns_tree(sort: u32, u: f32, w: f32) -> i32 {
-    landmarks::erases_tree(sort, u, w) as i32
+    landmarks::erases_tree_return(sort, u, w) as i32
 }
 
 // ── VoxelWorldSource & streamed pack FFI (#1505) ────────────────────────────
@@ -561,6 +561,7 @@ pub extern "C" fn hero_owns_tree(sort: u32, u: f32, w: f32) -> i32 {
 fn invalidate_world_caches() {
     INSTANCE.with_borrow_mut(|i| {
         i.finer_of = None;
+        i.nav.reset();
         if let Some(b) = i.bodies.as_mut() {
             b.ground.forget_all();
         }
@@ -591,10 +592,10 @@ pub extern "C" fn world_source_kind() -> u32 {
     world_source::active_kind() as u32
 }
 
-/// Returns capability bitflags supported by `VoxelWorldSource` (`WorldSourceCaps`).
+/// Returns capability bitflags advertised by the currently active `VoxelWorldSource` (`WorldSourceCaps`).
 #[unsafe(no_mangle)]
 pub extern "C" fn world_source_caps() -> u32 {
-    world_source::WorldSourceCaps::ALL_STREAMED.0
+    world_source::active_caps().0
 }
 
 /// Loads a `BRK1` (`brickmap-v1`) binary sector pack staged in `bay_room`. Returns total loaded brickmap sectors, or `-1`.

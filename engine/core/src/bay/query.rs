@@ -1762,7 +1762,7 @@ pub(super) fn owned_column(packs: &[Pack], pack_indices: &[usize], heroes_slice:
     let raw_sdf = p.resolve_kerb_slice(kerbs, x, z);
     let (mut class, tint, kerb_sdf) = p.surface_with_kerbs(x, z, raw_sdf);
     if class & 7 == ROAD && heroes[..hero_n as usize].iter().flatten().any(|(h, u, w)| {
-        landmarks::draped_road(h.sort, *u, *w)
+        landmarks::draped_road(h.sort, *u, *w, (g - h.at[1]) as f32 * 0.1)
     }) {
         class = GRASS_HERE;
     }
@@ -1966,7 +1966,12 @@ pub fn kind_single(x: i32, y: i32, z: i32) -> Kind {
     if let Some(k) = crate::world_source::brickmap_kind_single(x, y, z) {
         return k;
     }
-    let [x, y, z] = crate::world_source::origin().local_to_pack(x, y, z);
+    let [px, py, pz] = crate::world_source::origin().local_to_pack(x, y, z);
+    kind_single_pack(px, py, pz)
+}
+
+/// Inner pack-coordinate single-cell kind query (caller has already translated local→pack).
+fn kind_single_pack(x: i32, y: i32, z: i32) -> Kind {
     let in_tunnel = STATE.with(|st| st.tunnels.borrow().near(x, z));
     if in_tunnel {
         let g = STATE.with(|st| state_with_ref(&st.packs, |packs| pick(packs, x, z, 1).map(|p| p.ground_height(x, z))));
@@ -2031,6 +2036,7 @@ pub fn kind_single(x: i32, y: i32, z: i32) -> Kind {
 /// - `3`: head/torso wall (a solid cell in `y_hi + 11..y_hi + AGENT_TALL`)
 pub(crate) fn nav_barrier_column(x: i32, z: i32, y_hi: i32) -> u8 {
     use crate::nav::heightfield::AGENT_TALL;
+    let [x, y_hi, z] = crate::world_source::origin().local_to_pack(x, y_hi, z);
     let y_head = y_hi + AGENT_TALL - 1;
     let epoch = STATE.with(|st| st.pack_gen.get());
     let idx = ((x.wrapping_mul(73856093) ^ z.wrapping_mul(19349663)) as usize) & 2047;
@@ -2123,7 +2129,7 @@ pub fn solid_single(x: i32, y: i32, z: i32) -> bool {
     if let Some(hit) = STATE.with(|st| state_with_ref(&st.packs, |packs| fast_solid_check(packs, x, y, z))) {
         return hit;
     }
-    kind_single(x, y, z) != 0
+    kind_single_pack(x, y, z) != 0
 }
 
 /// How an unedited Bay cell gives way to a body in it (kinds.rs `gives_way`, `Ground::yields`): 0 for air and for
@@ -2131,6 +2137,10 @@ pub fn solid_single(x: i32, y: i32, z: i32) -> bool {
 /// answered from the column cache without building the column; only a cell in what stands on it asks what it is.
 #[inline]
 pub fn yields_single(x: i32, y: i32, z: i32) -> f32 {
+    if let Some(k) = crate::world_source::brickmap_kind_single(x, y, z) {
+        return crate::kinds::gives_way(crate::kinds::material(k));
+    }
+    let [x, y, z] = crate::world_source::origin().local_to_pack(x, y, z);
     if !STATE.with(|st| st.tunnels.borrow().near(x, z)) {
         let epoch = STATE.with(|st| st.pack_gen.get());
         let idx = ((x.wrapping_mul(73856093) ^ z.wrapping_mul(19349663)) as usize) & 2047;
@@ -2144,11 +2154,30 @@ pub fn yields_single(x: i32, y: i32, z: i32) -> f32 {
             }
         }
     }
-    crate::kinds::gives_way(crate::kinds::material(kind_single(x, y, z)))
+    crate::kinds::gives_way(crate::kinds::material(kind_single_pack(x, y, z)))
 }
 
 /// Fast single-column top solid cell + 1 at or below `y` within `depth` cells (#73), or `i32::MIN` if none.
 pub fn under(x: i32, y: i32, z: i32, depth: i32) -> i32 {
+    if crate::world_source::has_brickmaps() {
+        let end = y.saturating_sub(depth);
+        let mut at = y;
+        while at > end {
+            if let Some(solid) = crate::world_source::brickmap_solid_single(x, at, z) {
+                if solid {
+                    return at + 1;
+                }
+            }
+            at -= 1;
+        }
+        if !on() {
+            return i32::MIN;
+        }
+    }
+    let origin = crate::world_source::origin();
+    let oy = origin.origin_cells[1];
+    let [x, y, z] = origin.local_to_pack(x, y, z);
+    let to_local = |py: i32| if py == i32::MIN { i32::MIN } else { py.saturating_sub(oy) };
     let epoch = STATE.with(|st| st.pack_gen.get());
     let idx = ((x.wrapping_mul(73856093) ^ z.wrapping_mul(19349663)) as usize) & 2047;
     let in_tunnel = STATE.with(|st| st.tunnels.borrow().near(x, z));
@@ -2161,15 +2190,15 @@ pub fn under(x: i32, y: i32, z: i32, depth: i32) -> i32 {
         }))
     };
     if let Some(e) = cached {
-        return if y <= e.top {
+        return to_local(if y <= e.top {
             y + 1
         } else if e.top > y - depth {
             e.top + 1
         } else {
             i32::MIN
-        };
+        });
     }
-    STATE.with(|st| state_with_ref(&st.packs, |packs| {
+    let found = STATE.with(|st| state_with_ref(&st.packs, |packs| {
         let c = column(packs, x, z, 1);
         if !in_tunnel && c.hero_n == 0 && c.bridges.is_empty() {
             let max_fix = c.fixtures.iter().map(|f| f.high).max().unwrap_or(i32::MIN);
@@ -2206,7 +2235,8 @@ pub fn under(x: i32, y: i32, z: i32, depth: i32) -> i32 {
             at -= 1;
         }
         i32::MIN
-    }))
+    }));
+    to_local(found)
 }
 
 /// What a column of the Bay holds, in one pack's knowledge: asked cell by cell with `kind_at`.
@@ -2304,7 +2334,7 @@ pub(super) fn column_for_min_y<'a>(packs: &'a [Pack], x: i32, z: i32, size: i32,
     };
     let (mut class, tint, kerb_sdf) = p.surface_with_kerbs(x, z, raw_sdf);
     if class & 7 == ROAD && heroes[..hero_n as usize].iter().flatten().any(|(h, u, w)| {
-        landmarks::draped_road(h.sort, *u, *w)
+        landmarks::draped_road(h.sort, *u, *w, (g - h.at[1]) as f32 * 0.1)
     }) {
         class = GRASS_HERE;
     }
@@ -2433,7 +2463,7 @@ pub(super) fn kind_at(c: &Column, x: i32, y: i32, z: i32, size: i32) -> Kind {
         if mid >= c.g - 3 * size.max(2) {
             for slot in 0..c.hero_n as usize {
                 if let Some((h, u, w)) = c.heroes[slot] {
-                    if let Some(surf) = landmarks::surface_at(h.sort, u, w) {
+                    if let Some(surf) = landmarks::surface_at_world(h.sort, u, w, (c.g - h.at[1]) as f32 * 0.1) {
                         return surf;
                     }
                 }
@@ -2799,7 +2829,7 @@ pub(super) fn footing_uncached(packs: &[Pack], x: i32, z: i32) -> (i32, bool) {
     };
     let (mut class, _, kerb_sdf) = p.surface_with_kerbs(x, z, raw_sdf);
     if class & 7 == ROAD && heroes[..hero_n as usize].iter().flatten().any(|(h, u, w)| {
-        landmarks::draped_road(h.sort, *u, *w)
+        landmarks::draped_road(h.sort, *u, *w, (g - h.at[1]) as f32 * 0.1)
     }) {
         class = GRASS_HERE;
     }
@@ -2834,14 +2864,19 @@ pub(crate) fn extract_nav_spans(
     min_foot: i32,
 ) -> (Vec<crate::nav::heightfield::NavSpan>, [u8; crate::nav::heightfield::TILE_COL_COUNT]) {
     use crate::nav::heightfield::{AGENT_TALL, NavSpan, SPAN_RUBBLE, TILE_COL_COUNT, TILE_COLS, col_center, col_index};
+    let origin = crate::world_source::origin();
+    let [ox, oy, oz] = origin.origin_cells;
+    let y_lo = y_lo.saturating_add(oy);
+    let y_hi = y_hi.saturating_add(oy);
+    let min_foot = min_foot.saturating_add(oy);
     let mut raw_spans: Vec<NavSpan> = Vec::with_capacity(TILE_COL_COUNT * 2);
     let mut col_counts = [0u8; TILE_COL_COUNT];
     let stop_down = (y_lo - 64).max(min_foot - 1);
     STATE.with(|st| state_with_ref(&st.packs, |packs| {
         for cz in 0..TILE_COLS {
-            let wz = col_center(tz, cz);
+            let wz = col_center(tz, cz).saturating_add(oz);
             for cx in 0..TILE_COLS {
-                let wx = col_center(tx, cx);
+                let wx = col_center(tx, cx).saturating_add(ox);
                 let cidx = col_index(cx, cz);
                 let c = column(packs, wx, wz, 1);
                 if c.hero_n == 0 && c.fixtures.is_empty() && c.bridges.is_empty() && !STATE.with(|st| st.tunnels.borrow().near(wx, wz)) {
@@ -2974,6 +3009,11 @@ pub(crate) fn extract_nav_spans(
             }
         }
     }));
+    if oy != 0 {
+        for sp in &mut raw_spans {
+            sp.y = sp.y.saturating_sub(oy);
+        }
+    }
     (raw_spans, col_counts)
 }
 
@@ -3001,6 +3041,9 @@ pub fn surface4(x: i32, z: i32) -> i32 {
 /// trunk stands in this column (6th), whether a surveyed tree's trunk is within a crown's reach (7th), and the kind
 /// the ground's top is drawn in (8th: its material, asphalt or concrete on a street).
 pub fn street_probe(x: i32, z: i32) -> [i32; 8] {
+    let origin = crate::world_source::origin();
+    let oy = origin.origin_cells[1];
+    let [x, _, z] = origin.local_to_pack(x, 0, z);
     STATE.with(|st| state_with_ref(&st.packs, |packs| {
         let Some(p) = pick(packs, x, z, 1) else { return [-1, -1, BED, 0, BED, 0, 0, 0] };
         let raw = p.cell(x, z).map_or(-1, |k| p.class[k] as i32);
@@ -3024,7 +3067,7 @@ pub fn street_probe(x: i32, z: i32) -> [i32; 8] {
                 (x - t[0]).pow(2) + (z - t[1]).pow(2) <= REACH * REACH
             }) as i32
         };
-        [raw, drawn, c.g, tag, high, trunk, stem, c.ground as i32]
+        [raw, drawn, c.g.saturating_sub(oy), tag, high.saturating_sub(oy), trunk, stem, c.ground as i32]
     }))
 }
 
@@ -3032,6 +3075,7 @@ pub fn street_probe(x: i32, z: i32) -> [i32; 8] {
 /// `None` outside every building: so that a Cleave cuts through the one building it was drawn across and stops at
 /// the party wall of the next (bodies.rs `cleave_targets`).
 pub fn building_at(x: i32, z: i32) -> Option<u64> {
+    let [x, _, z] = crate::world_source::origin().local_to_pack(x, 0, z);
     STATE.with(|st| state_with_ref(&st.packs, |packs| {
         let p = pick(packs, x, z, 1)?;
         let (bi, probe) = p.building_idx(x, z)?;
@@ -3048,7 +3092,10 @@ pub fn building_at(x: i32, z: i32) -> Option<u64> {
 /// block sampling. Skips kerb SDF, surface texturing, fixture spans, and eave blending (~15x faster than `column`).
 /// Returns `built_top_y <= ground_y` when the column has no building mass (open street, park, or tree canopy).
 pub fn column_built(x: i32, z: i32) -> (i32, i32, Kind) {
-    STATE.with(|st| state_with_ref(&st.packs, |packs| {
+    let origin = crate::world_source::origin();
+    let oy = origin.origin_cells[1];
+    let [x, _, z] = origin.local_to_pack(x, 0, z);
+    let (g, top, wall_kind) = STATE.with(|st| state_with_ref(&st.packs, |packs| {
         let (heroes, hero_n) = heroes_at(x, z, 1);
         let Some(p) = pick(packs, x, z, 1) else {
             return (BED, BED, 0 as Kind);
@@ -3109,12 +3156,16 @@ pub fn column_built(x: i32, z: i32) -> (i32, i32, Kind) {
             }
         }
         (g, top, wall_kind)
-    }))
+    }));
+    (g.saturating_sub(oy), top.saturating_sub(oy), wall_kind)
 }
 
 /// Fills an `n * n` grid of analytical Bay columns `(x0 + i * step, z0 + j * step)` for GPU rubble floor tiles (#332),
 /// borrowing `PACKS`, `BRIDGES` and `HEROES` once per tile and building zero 64³ sectors.
 pub(crate) fn rubble_tile_cols(x0: i32, z0: i32, step: i32, n: usize, out: &mut [crate::RubbleCol]) {
+    let origin = crate::world_source::origin();
+    let oy = origin.origin_cells[1];
+    let [x0, _, z0] = origin.local_to_pack(x0, 0, z0);
     let x1 = x0 + (n.saturating_sub(1) as i32) * step;
     let z1 = z0 + (n.saturating_sub(1) as i32) * step;
     let has_bridges = STATE.with(|st| state_with_ref(&st.bridges, |br| {
@@ -3229,6 +3280,17 @@ pub(crate) fn rubble_tile_cols(x0: i32, z0: i32, step: i32, n: usize, out: &mut 
                                 }
                             }
                         }
+                    }
+                }
+                if oy != 0 {
+                    col.ground_top = col.ground_top.saturating_sub(oy);
+                    if col.build_hi > col.build_lo {
+                        col.build_lo = col.build_lo.saturating_sub(oy);
+                        col.build_hi = col.build_hi.saturating_sub(oy);
+                    }
+                    if col.deck_hi > col.deck_lo {
+                        col.deck_lo = col.deck_lo.saturating_sub(oy);
+                        col.deck_hi = col.deck_hi.saturating_sub(oy);
                     }
                 }
                 out[row + i] = col;

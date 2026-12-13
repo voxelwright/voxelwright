@@ -117,7 +117,7 @@ check('core.wasm exports VoxelWorldSource / brickmap-v1 / streamed packs and rem
   ]) {
     assert.equal(typeof core[fn], 'function', `missing export ${fn}`)
   }
-  assert.equal(core.world_source_caps(), 0x7f, 'expected all 7 VoxelWorldSource capability bits')
+  assert.equal(core.world_source_caps(), 0x40, 'ProceduralTown advertises PLACE_LOCAL_ORIGIN capability')
   const browserWasmPath = join(ENGINE, 'core', 'target', 'browser', 'wasm32-unknown-unknown', 'release', 'village_core.wasm')
   const browserNote = existsSync(browserWasmPath)
     ? `, browser-slim=${(statSync(browserWasmPath).size / 1024).toFixed(1)} KiB`
@@ -143,6 +143,7 @@ check('streamed SF landmarks (LNDB) load and serve reach, night, and owns', () =
 
 check('streamed SF tunnels (TUN1) enable bay_tunnel_y only when loaded', () => {
   core.bay_begin()
+  assert.equal(core.world_source_caps(), 0x7f, 'StreamedPacks advertises all 7 VoxelWorldSource capability bits')
   // Midpoint of SF Broadway Tunnel north bore in SF Bay frame
   const d = 2700.0, off = 47.5
   const mx = 518304 + Math.floor(0.0 + d * -0.9859887 - off * 0.1668122)
@@ -194,7 +195,7 @@ check('native brickmap-v1 (BRK1) sector load + BMD1 dirty-brick delta apply', ()
     u32(base + 12, m === 0 ? 64 : 0) // solid_count
     u32(base + 16, m === 0 ? 0xffffffff : 0) // mip_rgba8
     u32(base + 20, 0) // mip_mat_pbr
-    u32(base + 24, 0) // MID_FLAG_COMPACT
+    u32(base + 24, m === 0 ? 1 : 0) // MID_FLAG_COMPACT (1) for non-empty compact mid, 0 for empty
     u32(base + 28, 0) // _pad
   }
   // BrickTopo 0 (uniform solid concrete, all 64 voxels solid)
@@ -210,6 +211,7 @@ check('native brickmap-v1 (BRK1) sector load + BMD1 dirty-brick delta apply', ()
   assert.equal(c.world_brickmap_load(), 1)
   assert.equal(c.world_brickmap_count(), 1)
   assert.equal(c.world_source_kind(), 2, 'StreamedPacks active when brickmap sector loaded')
+  assert.equal(c.world_source_caps(), 0x7f, 'StreamedPacks caps active when brickmap sector loaded')
   assert.equal(c.world_solid(0, 0, 0), 1, 'brick voxel (0,0,0) solid after BRK1 load')
   assert.equal(c.world_solid(1, 0, 0), 1, 'brick voxel (1,0,0) solid after BRK1 load')
   assert.equal(c.world_solid(5, 0, 0), 0, 'empty neighbor brick air')

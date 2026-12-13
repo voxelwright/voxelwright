@@ -31,8 +31,12 @@ pub const FLAG_OWNS_OVER_GROUND: u32 = 1 << 2;
 pub const FLAG_HAS_NIGHT: u32 = 1 << 3;
 
 /// `mask_grid` per-cell bitflags.
-pub const MASK_ERASE_TREE: u8 = 1 << 0;
-pub const MASK_DRAPED_ROAD: u8 = 1 << 1;
+pub const MASK_ERASE_TREE_STEM: u8 = 1 << 0;
+pub const MASK_ERASE_TREE_RETURN: u8 = 1 << 1;
+pub const MASK_DRAPED_ROAD: u8 = 1 << 2;
+
+/// High bit of wire `step_dm` indicating a ground-relative (`over_g`) landmark volume.
+pub const VOL_FLAG_OVER_GROUND: u16 = 0x8000;
 
 /// `OwnsGrid2D` per-cell ownership modes.
 pub const OWNS_NONE: u8 = 0;
@@ -138,6 +142,8 @@ impl LandmarkBrick {
 pub struct LandmarkVolume {
     /// Voxel size in 10 cm cells (e.g. `1` = 0.1 m, `2` = 0.2 m, `4` = 0.4 m, `8` = 0.8 m, `16` = 1.6 m).
     pub step_dm: u16,
+    /// When true, `y` is sampled relative to local ground (`over_g`) rather than landmark foot (`up`).
+    pub over_ground: bool,
     /// Sorted by `LandmarkBrick::key` for O(log B) lookup.
     pub bricks: Vec<LandmarkBrick>,
     /// Deduplicated tiered `Kind` attribute pool.
@@ -179,6 +185,15 @@ impl LandmarkVolume {
 
     /// Builds a deduplicated sparse `LandmarkVolume` from a map of `(bx, by, bz) -> [Kind; 64]`.
     pub fn from_bricks(step_dm: u16, raw: impl IntoIterator<Item = ([i32; 3], [Kind; 64])>) -> Self {
+        Self::from_bricks_with_mode(step_dm, false, raw)
+    }
+
+    /// Builds a deduplicated sparse `LandmarkVolume` with explicit foot-relative vs ground-relative `y`.
+    pub fn from_bricks_with_mode(
+        step_dm: u16,
+        over_ground: bool,
+        raw: impl IntoIterator<Item = ([i32; 3], [Kind; 64])>,
+    ) -> Self {
         let mut bricks = Vec::new();
         let mut pool = Vec::new();
         let mut dedup: HashMap<Vec<u16>, u32> = HashMap::new();
@@ -258,7 +273,7 @@ impl LandmarkVolume {
             });
         }
         bricks.sort_unstable_by_key(|b| b.key);
-        Self { step_dm, bricks, pool }
+        Self { step_dm, over_ground, bricks, pool }
     }
 }
 
@@ -330,18 +345,20 @@ impl<T: Copy + Eq> Grid2D<T> {
     }
 }
 
-/// One longitudinal knot of a smooth elevated bridge deck strip (`center_w`, `half_w`, `y_m` in metres).
+/// One longitudinal knot of a smooth elevated bridge deck strip (`center_w`, `half_w`, `y_m`, `slope_w`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DeckKnot {
     pub center_w: f32,
     pub half_w: f32,
     pub y_m: f32,
+    /// Optional lateral cross-fall slope `dy/dw` (0.0 for level decks).
+    pub slope_w: f32,
 }
 
 /// Generic smooth piecewise-linear elevated roadway deck profile (works for any suspension bridge or viaduct).
 #[derive(Clone, Debug)]
 pub struct DeckStrip {
-    /// Target OSM road layer (`-1` matches any `layer >= 1`).
+    /// Target OSM road layer (`-1` matches any `layer >= 1`; `-2` matches any `layer >= 2`).
     pub layer: i32,
     /// Optional abutment threshold: when `u < layer0_u_max`, `layer == 0` roads also join this deck.
     pub layer0_u_max: f32,
@@ -354,10 +371,10 @@ pub struct DeckStrip {
 impl DeckStrip {
     #[inline]
     pub fn sample(&self, u: f32, w: f32, layer: i32) -> Option<f32> {
-        let layer_ok = if self.layer < 0 {
-            layer >= 1 || (layer == 0 && u < self.layer0_u_max)
-        } else {
-            layer == self.layer || (layer == 0 && u < self.layer0_u_max)
+        let layer_ok = match self.layer {
+            -1 => layer >= 1 || (layer == 0 && u < self.layer0_u_max),
+            -2 => layer >= 2 || (layer == 0 && u < self.layer0_u_max),
+            target => layer == target || (layer == 0 && u < self.layer0_u_max),
         };
         if !layer_ok || self.du <= 0.0 || self.knots.len() < 2 {
             return None;
@@ -379,7 +396,9 @@ impl DeckStrip {
         if hw <= 0.0 || (w - cw).abs() > hw {
             return None;
         }
-        Some(a.y_m + (b.y_m - a.y_m) * t)
+        let y_m = a.y_m + (b.y_m - a.y_m) * t;
+        let sw = a.slope_w + (b.slope_w - a.slope_w) * t;
+        Some(y_m + sw * (w - cw))
     }
 
     pub fn heap_bytes(&self) -> usize {
@@ -445,6 +464,16 @@ impl LandmarkPack {
     }
 
     #[inline]
+    pub fn surface_at_world(&self, u: f32, w: f32, ground_m: f32) -> Option<Kind> {
+        let k = self.surface_at(u, w)?;
+        // Where terrain meets an elevated bridge deck (abutment joint), let the ground road keep its asphalt.
+        if self.bridge_deck_m(u, w, 1).is_some_and(|deck| ground_m >= deck - 0.5) {
+            return None;
+        }
+        Some(k)
+    }
+
+    #[inline]
     pub fn tread_at(&self, u: f32, w: f32) -> Option<f32> {
         let cm = self.tread_grid.as_ref()?.sample_metres(u, w)?;
         (cm != i16::MIN).then(|| f32::from(cm) * 0.01)
@@ -465,25 +494,45 @@ impl LandmarkPack {
         None
     }
 
-    /// Picks the best available LOD volume for cell size `s_m` metres.
+    /// Picks the best available LOD volume for cell size `step_dm` decimetres matching `over_ground`.
+    #[inline]
+    pub fn volume_for_step_mode(&self, step_dm: u16, over_ground: bool) -> Option<&LandmarkVolume> {
+        let mut best_le: Option<&LandmarkVolume> = None;
+        let mut finest: Option<&LandmarkVolume> = None;
+        for v in &self.volumes {
+            if v.over_ground != over_ground {
+                continue;
+            }
+            if finest.is_none() {
+                finest = Some(v);
+            }
+            if v.step_dm <= step_dm {
+                best_le = Some(v);
+            }
+        }
+        best_le.or(finest)
+    }
+
+    /// Picks the best available foot-relative LOD volume for cell size `step_dm` decimetres.
     #[inline]
     pub fn volume_for_step(&self, step_dm: u16) -> Option<&LandmarkVolume> {
-        if self.volumes.is_empty() {
-            return None;
-        }
-        // Prefer coarsest volume with `v.step_dm <= step_dm`, otherwise finest available.
-        self.volumes
-            .iter()
-            .rev()
-            .find(|v| v.step_dm <= step_dm)
-            .or_else(|| self.volumes.first())
+        self.volume_for_step_mode(step_dm, false)
+            .or_else(|| self.volume_for_step_mode(step_dm, true))
     }
 
     #[inline]
     pub fn kind_at_world(&self, u: f32, up: f32, over_g: f32, w: f32, s_m: f32) -> Kind {
-        let y = if self.flags & FLAG_OVER_GROUND_Y != 0 { over_g } else { up };
         let step_dm = ((s_m * 10.0).round() as u16).max(1);
-        let Some(vol) = self.volume_for_step(step_dm) else {
+        if over_g > 0.0 {
+            if let Some(og_vol) = self.volume_for_step_mode(step_dm, true) {
+                let k = og_vol.sample_metres(u, over_g, w);
+                if k != 0 {
+                    return k;
+                }
+            }
+        }
+        let y = if self.flags & FLAG_OVER_GROUND_Y != 0 { over_g } else { up };
+        let Some(vol) = self.volume_for_step_mode(step_dm, false) else {
             return 0;
         };
         vol.sample_metres(u, y, w)
@@ -518,7 +567,9 @@ impl LandmarkPack {
             out.extend_from_slice(&v.to_le_bytes());
         }
         for vol in &self.volumes[..vol_n] {
-            out.extend_from_slice(&u32::from(vol.step_dm).to_le_bytes());
+            let wire_step = u32::from(vol.step_dm & !VOL_FLAG_OVER_GROUND)
+                | if vol.over_ground { u32::from(VOL_FLAG_OVER_GROUND) } else { 0 };
+            out.extend_from_slice(&wire_step.to_le_bytes());
             out.extend_from_slice(&(vol.bricks.len() as u32).to_le_bytes());
             out.extend_from_slice(&(vol.pool.len() as u32).to_le_bytes());
             for b in &vol.bricks {
@@ -558,6 +609,7 @@ impl LandmarkPack {
                 out.extend_from_slice(&k.center_w.to_le_bytes());
                 out.extend_from_slice(&k.half_w.to_le_bytes());
                 out.extend_from_slice(&k.y_m.to_le_bytes());
+                out.extend_from_slice(&k.slope_w.to_le_bytes());
             }
         }
         out
@@ -797,7 +849,12 @@ fn decode_lnd1_at(bytes: &[u8], cursor: &mut usize) -> Option<LandmarkPack> {
 
     let mut volumes = Vec::with_capacity(vol_n);
     for _ in 0..vol_n {
-        let step_dm = u16::try_from(rd_u32(bytes, cursor)?).ok()?;
+        let raw_step = rd_u32(bytes, cursor)?;
+        if raw_step > u32::from(u16::MAX) {
+            return None;
+        }
+        let over_ground = (raw_step as u16 & VOL_FLAG_OVER_GROUND) != 0;
+        let step_dm = (raw_step as u16) & !VOL_FLAG_OVER_GROUND;
         let brick_n = rd_u32(bytes, cursor)? as usize;
         let pool_n = rd_u32(bytes, cursor)? as usize;
         if step_dm == 0 || brick_n > MAX_BRICKS_PER_VOLUME || pool_n > MAX_POOL_WORDS {
@@ -809,8 +866,13 @@ fn decode_lnd1_at(bytes: &[u8], cursor: &mut usize) -> Option<LandmarkPack> {
             return None;
         }
         let mut bricks = Vec::with_capacity(brick_n);
+        let mut prev_key: Option<u64> = None;
         for _ in 0..brick_n {
             let key = rd_u64(bytes, cursor)?;
+            if prev_key.is_some_and(|pk| key <= pk) {
+                return None;
+            }
+            prev_key = Some(key);
             let occ_lo = rd_u32(bytes, cursor)?;
             let occ_hi = rd_u32(bytes, cursor)?;
             let attr_ref = rd_u32(bytes, cursor)?;
@@ -839,9 +901,9 @@ fn decode_lnd1_at(bytes: &[u8], cursor: &mut usize) -> Option<LandmarkPack> {
             }
             *cursor += 1;
         }
-        volumes.push(LandmarkVolume { step_dm, bricks, pool });
+        volumes.push(LandmarkVolume { step_dm, over_ground, bricks, pool });
     }
-    volumes.sort_by_key(|v| v.step_dm);
+    volumes.sort_by_key(|v| (v.over_ground, v.step_dm));
 
     let owns_grid = if sections & 1 != 0 { Some(decode_rle_u32_grid(bytes, cursor)?) } else { None };
     let surface_grid = if sections & 2 != 0 { Some(decode_rle_u16_grid(bytes, cursor)?) } else { None };
@@ -858,7 +920,7 @@ fn decode_lnd1_at(bytes: &[u8], cursor: &mut usize) -> Option<LandmarkPack> {
         if !u0.is_finite() || !du.is_finite() || du <= 0.0 || kn < 2 || kn > MAX_DECK_KNOTS {
             return None;
         }
-        if cursor.checked_add(kn.checked_mul(12)?)? > bytes.len() {
+        if cursor.checked_add(kn.checked_mul(16)?)? > bytes.len() {
             return None;
         }
         let mut knots = Vec::with_capacity(kn);
@@ -866,10 +928,11 @@ fn decode_lnd1_at(bytes: &[u8], cursor: &mut usize) -> Option<LandmarkPack> {
             let center_w = rd_f32(bytes, cursor)?;
             let half_w = rd_f32(bytes, cursor)?;
             let y_m = rd_f32(bytes, cursor)?;
-            if !center_w.is_finite() || !half_w.is_finite() || !y_m.is_finite() {
+            let slope_w = rd_f32(bytes, cursor)?;
+            if !center_w.is_finite() || !half_w.is_finite() || !y_m.is_finite() || !slope_w.is_finite() {
                 return None;
             }
-            knots.push(DeckKnot { center_w, half_w, y_m });
+            knots.push(DeckKnot { center_w, half_w, y_m, slope_w });
         }
         decks.push(DeckStrip { layer, layer0_u_max, u0, du, knots });
     }
@@ -1019,6 +1082,10 @@ pub fn surface_at(id: u32, u: f32, w: f32) -> Option<Kind> {
     REGISTRY.with(|r| r.borrow().packs.get(&id).and_then(|p| p.surface_at(u, w)))
 }
 
+pub fn surface_at_world(id: u32, u: f32, w: f32, ground_m: f32) -> Option<Kind> {
+    REGISTRY.with(|r| r.borrow().packs.get(&id).and_then(|p| p.surface_at_world(u, w, ground_m)))
+}
+
 pub fn tread_at(id: u32, u: f32, w: f32) -> Option<f32> {
     REGISTRY.with(|r| r.borrow().packs.get(&id).and_then(|p| p.tread_at(u, w)))
 }
@@ -1028,16 +1095,27 @@ pub fn erases_tree(id: u32, u: f32, w: f32) -> bool {
         r.borrow()
             .packs
             .get(&id)
-            .is_some_and(|p| p.mask_at(u, w) & MASK_ERASE_TREE != 0)
+            .is_some_and(|p| p.mask_at(u, w) & MASK_ERASE_TREE_STEM != 0)
     })
 }
 
-pub fn draped_road(id: u32, u: f32, w: f32) -> bool {
+pub fn erases_tree_return(id: u32, u: f32, w: f32) -> bool {
     REGISTRY.with(|r| {
         r.borrow()
             .packs
             .get(&id)
-            .is_some_and(|p| p.mask_at(u, w) & MASK_DRAPED_ROAD != 0)
+            .is_some_and(|p| p.mask_at(u, w) & MASK_ERASE_TREE_RETURN != 0)
+    })
+}
+
+pub fn draped_road(id: u32, u: f32, w: f32, ground_m: f32) -> bool {
+    REGISTRY.with(|r| {
+        r.borrow().packs.get(&id).is_some_and(|p| {
+            if p.mask_at(u, w) & MASK_DRAPED_ROAD == 0 {
+                return false;
+            }
+            p.bridge_deck_m(u, w, 1).is_none_or(|deck| ground_m < deck - 3.0)
+        })
     })
 }
 
@@ -1219,18 +1297,30 @@ mod tests {
                 step_dm: 10,
                 nu: 2,
                 nw: 2,
-                data: vec![MASK_ERASE_TREE, MASK_DRAPED_ROAD, 0, 0],
+                data: vec![MASK_ERASE_TREE_STEM, MASK_DRAPED_ROAD | MASK_ERASE_TREE_RETURN, 0, 0],
             }),
-            decks: vec![DeckStrip {
-                layer: -1,
-                layer0_u_max: -50.0,
-                u0: -100.0,
-                du: 100.0,
-                knots: vec![
-                    DeckKnot { center_w: 0.0, half_w: 12.0, y_m: 30.0 },
-                    DeckKnot { center_w: 4.0, half_w: 12.0, y_m: 40.0 },
-                ],
-            }],
+            decks: vec![
+                DeckStrip {
+                    layer: -1,
+                    layer0_u_max: -50.0,
+                    u0: -100.0,
+                    du: 100.0,
+                    knots: vec![
+                        DeckKnot { center_w: 0.0, half_w: 12.0, y_m: 30.0, slope_w: -0.03 },
+                        DeckKnot { center_w: 4.0, half_w: 12.0, y_m: 40.0, slope_w: 0.0 },
+                    ],
+                },
+                DeckStrip {
+                    layer: -2,
+                    layer0_u_max: f32::NEG_INFINITY,
+                    u0: 0.0,
+                    du: 100.0,
+                    knots: vec![
+                        DeckKnot { center_w: 0.0, half_w: 10.0, y_m: 50.0, slope_w: 0.0 },
+                        DeckKnot { center_w: 0.0, half_w: 10.0, y_m: 50.0, slope_w: 0.0 },
+                    ],
+                },
+            ],
         };
 
         let wire = encode_bundle(&[pack]);
@@ -1243,13 +1333,59 @@ mod tests {
         assert_eq!(surface_at(42, 0.0, 0.0), Some(kind(WATER, 0)));
         assert_eq!(tread_at(42, 0.5, 0.5), Some(1.25));
         assert!(erases_tree(42, 0.5, 0.5));
-        assert!(draped_road(42, 1.5, 0.5));
+        assert!(!erases_tree_return(42, 0.5, 0.5));
+        assert!(erases_tree_return(42, 1.5, 0.5));
+        assert!(draped_road(42, 1.5, 0.5, 0.0));
         assert_eq!(bridge_deck_m(42, -50.0, 2.0, 1), Some(35.0));
-        assert_eq!(bridge_deck_m(42, -60.0, 1.0, 0), Some(34.0));
+        assert!((bridge_deck_m(42, -100.0, 10.0, 1).unwrap() - 29.7).abs() < 1e-4);
+        assert_eq!(bridge_deck_m(42, -60.0, 1.0, 0), Some(34.0 + (-0.018) * (-0.6)));
         assert_eq!(bridge_deck_m(42, -20.0, 3.0, 0), None);
+        assert_eq!(bridge_deck_m(42, 50.0, 0.0, 3), Some(50.0));
         assert_eq!(kind_at_world(42, 0.2, 0.2, 0.2, 0.2, 0.4), kind(BRICK, grey(4)));
         assert_eq!(kind_at_world(42, 0.6, 0.2, 0.2, 0.2, 0.4), kind(GLASS, grey(2)));
         let _ = kind(CONCRETE, 0);
         clear();
+    }
+
+    #[test]
+    fn decode_rejects_unsorted_bricks_and_supports_over_ground_volumes() {
+        let mut a = [0u16; 64];
+        a[0] = kind(BRICK, grey(3));
+        let mut b = [0u16; 64];
+        b[0] = kind(GLASS, grey(2));
+        let mut vol = LandmarkVolume::from_bricks(4, [([0, 0, 0], a), ([1, 0, 0], b)]);
+        vol.bricks.reverse(); // corrupt sort order
+        let bad = LandmarkPack {
+            id: 77,
+            flags: 0,
+            reach: [0.0; 6],
+            night: [0.0; 12],
+            volumes: vec![vol],
+            owns_grid: None,
+            surface_grid: None,
+            tread_grid: None,
+            mask_grid: None,
+            decks: Vec::new(),
+        };
+        assert!(LandmarkPack::decode_lnd1(&bad.encode_lnd1()).is_none());
+
+        // Over-ground volume takes precedence when over_g > 0, falls back to foot-relative otherwise.
+        let og = LandmarkVolume::from_bricks_with_mode(4, true, [([0, 0, 0], b)]);
+        let base = LandmarkVolume::from_bricks(4, [([0, 0, 0], a)]);
+        let good = LandmarkPack {
+            id: 78,
+            flags: 0,
+            reach: [0.0; 6],
+            night: [0.0; 12],
+            volumes: vec![base, og],
+            owns_grid: None,
+            surface_grid: None,
+            tread_grid: None,
+            mask_grid: None,
+            decks: Vec::new(),
+        };
+        let dec = LandmarkPack::decode_lnd1(&good.encode_lnd1()).expect("valid pack");
+        assert_eq!(dec.kind_at_world(0.1, 0.1, 0.1, 0.1, 0.4), kind(GLASS, grey(2)));
+        assert_eq!(dec.kind_at_world(0.1, 0.1, 0.0, 0.1, 0.4), kind(BRICK, grey(3)));
     }
 }

@@ -117,7 +117,7 @@
   "extensions": {
     "voxelWorldSource": {
       "legacyFrame": "10n4250",
-      "legacyOriginCells": [552700, 0, 675000],
+      "legacyOriginCells": [527000, 0, 675000],
       "supportedPackFormats": ["voxel-tiles-v1", "brickmap-v1", "bmd1-delta"]
     }
   }

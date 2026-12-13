@@ -26,7 +26,45 @@ import { existsSync, readFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { place } from '../page/bay.ts'
-import { ggProbe } from '../sf/golden-gate-spec.mjs'
+
+// Read the single-source Golden Gate probe table emitted by `engine/sf/landmark-baker` directly from `heroes.rs`
+// (no JS formula mirror).
+const ggTable = JSON.parse(readFileSync(join(dirname(dirname(fileURLToPath(import.meta.url))), 'sf', 'landmarks', 'golden-gate-table.json'), 'utf8'))
+function sampleGgRow(u) {
+  const f = (u - ggTable.u0) / ggTable.du
+  const last = ggTable.samples.length - 1
+  if (f <= 0) return ggTable.samples[0]
+  if (f >= last) return ggTable.samples[last]
+  const i = Math.floor(f), t = f - i
+  const a = ggTable.samples[i], b = ggTable.samples[i + 1]
+  return [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t, a[3] + (b[3] - a[3]) * t]
+}
+const SCALAR_KEYS = { 8: 'SOUTH', 9: 'NORTH', 10: 'PLANE', 11: 'BAY_D', 12: 'BAY_RO', 13: 'BAY_RI', 14: 'BAR_TOP', 15: 'MOUTH_OUT', 16: 'ABUT', 17: 'MOUTH_U' }
+function ggProbe(which, u = 0, w = 0) {
+  if (which in SCALAR_KEYS) return ggTable.scalars[SCALAR_KEYS[which]]
+  const { NORTH, PLANE, BAY_D, BAY_RO, MOUTH_U } = ggTable.scalars
+  const [dx, dy] = ggTable.gtDir
+  const du = u - NORTH, dw = w - ggTable.gtP0w
+  const a = du * dx + dw * dy, o = du * -dy + dw * dx
+  if (which === 3) return a
+  if (which === 4) return o
+  if (which === 5) {
+    if (u < NORTH - 1) return -Infinity
+    const conn = a <= BAY_D ? PLANE - Math.abs(o) : -Infinity
+    return Math.max(conn, BAY_RO - Math.hypot(a - BAY_D, o))
+  }
+  if (which === 6 || which === 7) {
+    const long = Math.hypot(1, ggTable.mouthTurn)
+    const along = ((u - MOUTH_U) + (w - ggTable.mouthW0) * ggTable.mouthTurn) / long
+    const out = Math.abs(((w - ggTable.mouthW0) - (u - MOUTH_U) * ggTable.mouthTurn) / long) - PLANE - 0.2
+    return which === 6 ? along : out
+  }
+  const [lw, slope, roadCenter, plazaSlopeW] = sampleGgRow(u)
+  if (which === 2) return lw
+  if (which === 1) return (w - lw) / Math.hypot(1, slope)
+  if (which === 0) return roadCenter + plazaSlopeW * (w - lw)
+  return NaN
+}
 
 const ENGINE = dirname(dirname(fileURLToPath(import.meta.url)))
 const arg = (name, fallback) => { const at = process.argv.indexOf(`--${name}`); return at > 0 ? process.argv[at + 1] : fallback }

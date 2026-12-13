@@ -20,7 +20,7 @@ import { pilotDirectory } from './studio.mjs'
 export function createBayAssetsHandler({ root, ground, earth, send, streamFile }) {
   let earthRequests = 0, earthSince = Date.now()
   /** The road's marks (/bay/marks.bin), surveyed kerbs (/bay/kerbs.bin), elevated bridges (/bay/bridges.bin), streamed landmarks (/bay/landmarks.bin), tunnels (/bay/tunnels.bin), rules (/bay/rules.bin), neighborhood places (/bay/places.json) and 3D map binary (/bay/map.bin), once made. */
-  let roadMarks = null, roadKerbs = null, roadBridges = null, placeLandmarks = null, placeTunnels = null, placeRules = null, navMap = null, bayPlaces = null
+  let roadMarks = null, roadKerbs = null, roadBridges = null, placeLandmarks = null, placeLandmarksBr = null, placeTunnels = null, placeRules = null, navMap = null, bayPlaces = null
 
   async function handleCharacterOrWeaponRoute(req, res, url) {
     if (req.method === 'GET' && url.pathname.startsWith('/characters/')) {
@@ -153,8 +153,17 @@ export function createBayAssetsHandler({ root, ground, earth, send, streamFile }
       return true
     }
     if (url.pathname === '/bay/landmarks.bin') {
+      const wantsBr = String(req.headers['accept-encoding'] ?? '').includes('br')
+      if (wantsBr) {
+        placeLandmarksBr ??= import('../sf/landmarks.mjs').then((m) => m.landmarksBrotliBin())
+        placeLandmarksBr.then(
+          (bytes) => send(res, 200, bytes, 'application/octet-stream', { 'Content-Encoding': 'br', Vary: 'Accept-Encoding' }),
+          (e) => { placeLandmarksBr = null; console.error(`no streamed landmarks: ${e.message}`); send(res, 404, 'no streamed landmarks') },
+        )
+        return true
+      }
       placeLandmarks ??= import('../sf/landmarks.mjs').then((m) => m.landmarksBin())
-      placeLandmarks.then((bytes) => send(res, 200, bytes, 'application/octet-stream'), (e) => { placeLandmarks = null; console.error(`no streamed landmarks: ${e.message}`); send(res, 404, 'no streamed landmarks') })
+      placeLandmarks.then((bytes) => send(res, 200, bytes, 'application/octet-stream', { Vary: 'Accept-Encoding' }), (e) => { placeLandmarks = null; console.error(`no streamed landmarks: ${e.message}`); send(res, 404, 'no streamed landmarks') })
       return true
     }
     if (url.pathname === '/bay/tunnels.bin') {

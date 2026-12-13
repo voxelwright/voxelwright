@@ -3220,16 +3220,16 @@ fn hero_bridge_y_matches_golden_gate_deck_and_viaduct_clears_raw_lidar_mass() {
     let vol = landmarks::LandmarkVolume::from_bricks(1, raw_bricks);
     // Uniform 20 m knots from u = -1320 m to u = -1240 m
     let knots = vec![
-        landmarks::DeckKnot { center_w: 65.0, half_w: 14.0, y_m: 55.5 }, // u = -1320
-        landmarks::DeckKnot { center_w: 56.3, half_w: 14.0, y_m: 56.0 }, // u = -1300
-        landmarks::DeckKnot { center_w: 45.0, half_w: 14.0, y_m: 58.0 }, // u = -1280
-        landmarks::DeckKnot { center_w: 33.9, half_w: 14.0, y_m: 60.0 }, // u = -1260
-        landmarks::DeckKnot { center_w: 22.0, half_w: 14.0, y_m: 62.0 }, // u = -1240
+        landmarks::DeckKnot { center_w: 65.0, half_w: 14.0, y_m: 55.5, slope_w: 0.0 }, // u = -1320
+        landmarks::DeckKnot { center_w: 56.3, half_w: 14.0, y_m: 56.0, slope_w: 0.0 }, // u = -1300
+        landmarks::DeckKnot { center_w: 45.0, half_w: 14.0, y_m: 58.0, slope_w: 0.0 }, // u = -1280
+        landmarks::DeckKnot { center_w: 33.9, half_w: 14.0, y_m: 60.0, slope_w: 0.0 }, // u = -1260
+        landmarks::DeckKnot { center_w: 22.0, half_w: 14.0, y_m: 62.0, slope_w: 0.0 }, // u = -1240
     ];
     let bridge_pack = landmarks::LandmarkPack {
         id: 9002,
         flags: 0,
-        reach: [-1500.0, 1500.0, 0.0, 250.0, -100.0, 100.0],
+        reach: [-1500.0, 0.0, -100.0, 1500.0, 250.0, 100.0],
         night: [0.0; 12],
         volumes: vec![vol],
         owns_grid: None,
@@ -3259,6 +3259,47 @@ fn hero_bridge_y_matches_golden_gate_deck_and_viaduct_clears_raw_lidar_mass() {
     STATE.with(|st| state_with_mut(&st.heroes, |h| h.clear()));
     landmarks::drop_pack(9002);
     clear();
+}
+
+#[test]
+fn non_zero_place_origin_translates_once_across_all_bay_queries() {
+    use crate::world_source::{StreamedPackSource, VoxelWorldSource};
+    reset();
+    crate::world_source::reset();
+    // `pack()` covers [0..640, 0..640] with a building at [200..400, 200..400], roof at y=260, ground at (300,300) = 160.
+    let bytes = pack();
+    let at = room(bytes.len());
+    unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), at, bytes.len()); }
+    assert_eq!(load(), 1);
+
+    // Anchor local (0, 0, 0) at pack (300, 37, 300) — non-zero X/Z and non-sector-aligned Y!
+    crate::world_source::set_origin(300, 37, 300);
+    let src = StreamedPackSource;
+
+    // Building interior at local (0, *, 0) corresponds to pack (300, * + 37, 300):
+    // local ground = 160 - 37 = 123, local roof = 260 - 37 = 223.
+    assert_eq!(src.ground(0, 0), 123);
+    assert!(solid_single(0, 180, 0), "solid_single must not double-translate on building fallthrough");
+    assert!(!solid_single(0, 240, 0), "air above building roof at local y=240");
+    assert_ne!(kind_single(0, 180, 0), 0);
+    assert_eq!(kind_single(0, 240, 0), 0);
+    assert_eq!(yields_single(0, 180, 0), 0.0);
+    assert!(building_at(0, 0).is_some(), "building_at translates local→pack");
+    assert!(building_at(-250, -250).is_none(), "outside building in local coords");
+    let (cg, ctop, _) = column_built(0, 0);
+    assert_eq!(cg, 123);
+    assert!(ctop >= 220, "column_built returns local roof y (~223), got {ctop}");
+    let u_hit = under(0, 240, 0, 40);
+    assert!((220..=230).contains(&u_hit), "under() returns local y (~224), got {u_hit}");
+    let sp = street_probe(0, 0);
+    assert_eq!(sp[2], 123, "street_probe returns local ground y");
+    assert!(sp[4] >= 220, "street_probe returns local roof high");
+    // Sector span with non-64-aligned oy=37 must cover local roof y=223 (sector 3, cells 192..256).
+    let (slo, shi) = src.span(0, 0, 0);
+    assert!(slo <= 0 && shi >= 3, "span covers shifted building sectors: ({slo}, {shi})");
+
+    crate::world_source::reset();
+    reset();
 }
 
 #[test]
