@@ -72,16 +72,24 @@ shape comes from (#262).
   claimed tickets `in-progress` (and owner-gated tickets `needs-owner`), check
   progress with `node scripts/release-status.mjs`, and pick next unblocked
   tasks via `node scripts/release-status.mjs --next --lane <gpu|headless>`.
-- **Autonomous PR, CodeRabbit & merge loop:** Every worktree worker starts with
+- **Autonomous PR & merge loop:** Every worktree worker starts with
   `node scripts/worktree-link.mjs`, runs only the targeted checks covering its
   changes (never the full ~1 h drawing suite unless changing the full drawing
   pipeline), opens a PR with `Closes #<issue>` in the body when completing the
   issue (`Refs #<issue>` if partial) plus a plain-English `## Release notes`
-  section, watches GitHub CI and CodeRabbit review comments, fixes real
-  findings (or replies concisely on intentional design choices), and
-  squash-merges automatically once CI is green and reviews are resolved. For
-  non-trivial systems, rendering, or math PRs, run one cross-provider review
-  before merging.
+  section, watches GitHub CI, fixes real findings (or replies concisely on
+  intentional design choices), and squash-merges automatically once CI is green
+  and reviews are resolved. For non-trivial systems, rendering, or math PRs, run
+  one cross-provider review before merging. Do NOT re-review routine/small
+  test-covered fixes after addressing review comments; run **at most 1** scoped
+  cross-provider re-review (fresh `delegate_task` on only the fixup diff
+  `git diff <pre-fix-sha>..HEAD` plus the prior findings list, asking only
+  whether each finding was resolved without introducing a correctness regression
+  and ignoring style/nits) ONLY when addressing the review: (a) changed control
+  flow, architecture, ABI/FFI, `unsafe` Rust/Wasm, concurrency, or > ~50–100
+  lines; (b) fixed something automated tests don't fully cover (shaders,
+  render-graph lifetimes, `device.lost`, determinism); or (c) rejected a
+  high-severity finding.
 - **No real vehicle brand names in repo or issues:** Never write real-world
   car/vehicle brand or model names into GitHub issues, asset filenames, mesh
   IDs, or shipped JSON metadata. Stick strictly to in-game names (`hoshi_wrt`,
