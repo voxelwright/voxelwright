@@ -73,7 +73,7 @@ Add the stages along the path from a press to the first thing that changes on sc
 
 So: what a player presses must show on the page at once, and the world's or the rule's answer follows. Today:
 
-- `blast` in `engine/page/main.ts` bursts debris (`debris.burst`) without waiting for the world's echo, which
+- `blast` in `games/voxels-world/places/sf/main.ts` bursts debris (`debris.burst`) without waiting for the world's echo, which
   `strike` waits for in a shared world: the right shape.
 - A tapped `world.offer` sends `far.act`, and `engine/page/hands.ts` adds no sound or state of its own; only a held
   one gets `on`. The rule's answer is the first feedback. Meier's warning applies: "There's nothing more

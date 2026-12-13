@@ -13,7 +13,6 @@ import {
   type EmergencyKind,
 } from '../../../engine/page/traffic-ai.ts'
 import type { RouterOptions } from '../../../engine/page/junction-graph.ts'
-import { introPlant } from '../../../engine/page/intro/plant.ts'
 import {
   ASPHALT_TOP,
   BROADWAY_BORE_WAY,
@@ -406,7 +405,7 @@ export function createTrafficSpawn(tc: TrafficShared) {
       if (!n || n.blocked || !open(n)) continue
       let d = 0
       for (const at of [Math.min(n.len, 100), Math.min(n.len, 300)]) { along(n.p, n.cum, at, tc.Q); d = Math.max(d, offLine(line, tc.Q.x, tc.Q.z)) }
-      const score = d + (introPlant('layerblind') ? 0 : LINE_LAYER * Math.abs(n.layer - r.layer))
+      const score = d + (tc.o.ignoreRacerLayers ? 0 : LINE_LAYER * Math.abs(n.layer - r.layer))
       if (d < bestD && score < bestScore) { bestScore = score; best = n }
     }
     return best

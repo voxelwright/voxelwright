@@ -1,8 +1,8 @@
 // Apple Maps-style POI search index, category catalog, location-ranked autocomplete,
 // recent searches persistence, screen-space pin clustering, and vector category icons.
 import type { MapData } from './nav-data.ts'
-import type { PlacesPayload } from './neighborhood.ts'
-import { GARAGE_SITES } from './garage-sites.ts'
+import type { PlacesPayload } from './places-data.ts'
+export interface MapGarage { id: string; name: string; street: string; x: number; z: number }
 import { save } from './save.ts'
 
 export type SearchIconId =
@@ -482,7 +482,7 @@ export interface SearchIndex {
 }
 
 /** Builds the unified searchable POI index from `MapData` + optional `PlacesPayload` (`bay/places.json`). */
-export function buildSearchIndex(map: MapData | null, places: PlacesPayload | null): SearchIndex {
+export function buildSearchIndex(map: MapData | null, places: PlacesPayload | null, garages: readonly MapGarage[] = []): SearchIndex {
   const hoods: { name: string; x: number; z: number }[] = []
   if (map) {
     for (const p of map.places) {
@@ -605,8 +605,7 @@ export function buildSearchIndex(map: MapData | null, places: PlacesPayload | nu
   }
 
   // 2b. Curated San Francisco Garages / Body Shops (`garage-sites.ts`, scoped to active map bounds)
-  for (let i = 0; i < GARAGE_SITES.length; i++) {
-    const g = GARAGE_SITES[i]
+  for (const g of garages) {
     if (map && (g.x < map.x0 || g.x > map.x0 + map.spanX || g.z < map.z0 || g.z > map.z0 + map.spanZ)) continue
     const nameNorm = normalizeQuery(g.name)
     if (!nameNorm) continue

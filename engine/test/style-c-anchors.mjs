@@ -22,7 +22,6 @@ import { fileURLToPath } from 'node:url'
 import { crc32, deflateSync } from 'node:zlib'
 import { arg, CHROME, has, here, launchChrome, quiet, still, turn } from './kit.mjs'
 import { decodePng } from './sf-towers.mjs'
-import { startOpening } from '../page/intro/opening.ts'
 
 export const PROFILES = {
   'desktop-ultrawide': { viewport: { width: 3384, height: 1289 }, deviceScaleFactor: 1 },
@@ -444,7 +443,6 @@ function runSelfCheck() {
   checkBuildingPose(cameras[5], state)
   for (const switched of [true, false]) {
     const query = new URLSearchParams(buildingQuery('', switched))
-    assert.equal(startOpening(query, undefined, false, true), false, 'opening chase owns the building camera')
     assert.equal(query.has('shopWindows'), switched)
     checkBuildingPose(cameras[5], { ...state, shopWindows: switched }, switched)
     assert.throws(() => checkBuildingPose(cameras[5], { ...state, shopWindows: !switched }, switched), /shop display/)
@@ -688,7 +686,7 @@ async function buildingFrame(page, cam, readState) {
 }
 
 
-function buildingQuery(style, shopWindows) {
+export function buildingQuery(style, shopWindows) {
   // A fresh profile must reach free roam on both sides of a comparison.
   return ['intro=0', style, shopWindows && 'shopWindows=1'].filter(Boolean).join('&')
 }

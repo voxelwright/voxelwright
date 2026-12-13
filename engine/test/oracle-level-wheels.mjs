@@ -30,7 +30,7 @@ const faults = (fit) => [
   assert.equal(packIsBodyOnly({ wheelTriangles: 560 }), false)
   assert.equal(packIsBodyOnly({}), false, 'a pack that does not say keeps the source view hiding the wheels')
   // The overlay pass hides the engine's wheels only for a pack with wheels of its own, in the main and reflected draws.
-  const src = readFileSync(join(here, 'page/main/frame-overlays.ts'), 'utf8')
+  const src = readFileSync(join(here, '../games/voxels-world/places/sf/main/frame-overlays.ts'), 'utf8')
   const hide = /const hideWheels = showSource && !sourceDisplay\?\.bodyOnly/.test(src)
   assert.ok(hide, 'frame-overlays.ts: the source view must hide the wheels only when the pack is not body only')
   assert.match(src, /const rw = !hideWheels && /, 'the podium reflection draws the wheels beside a body-only copy')

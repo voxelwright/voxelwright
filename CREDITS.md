@@ -16,14 +16,14 @@ Frank Schulenburg photographed *View of San Francisco from Ina Coolbrith Park-01
 
 - Source: the latest report that saw the sky at San Francisco International Airport (station KSFO), chosen from the last eight observations in the National Weather Service's API, https://api.weather.gov/stations/KSFO/observations?limit=8
 - Licence: a work of the United States government, in the public domain; the API asks for no key and for a User-Agent that names the caller (https://www.weather.gov/documentation/services-web-api).
-- Where: `deploy/worker.mjs` answers `/weather` with it on voxels.world, kept ten minutes at the edge; the SF realm's "SF now" sky reads it (`engine/page/modes.ts`, `kits/open-world/almanac.ts` `weatherOf`). The sky's title names the service.
+- Where: `deploy/worker.mjs` answers `/weather` with it on voxels.world, kept ten minutes at the edge; the SF realm's "SF now" sky reads it (`engine/page/modes.ts`, `games/voxels-world/places/sf/almanac.ts` `weatherOf`). The sky's title names the service.
 - Changes: trimmed to the report's time, its weather codes, its cloud amounts, its ceiling and its visibility, and read as one of the realm's four weathers.
 
 ## Sun and moon: suncalc's formulas (BSD-2-Clause)
 
 - Source: the low-precision formulas of Jean Meeus, *Astronomical Algorithms*, as suncalc by Vladimir Agafonkin has them, https://github.com/mourner/suncalc
 - Licence: BSD 2-Clause, Copyright (c) 2014, Vladimir Agafonkin. The formulas are rewritten, not copied.
-- Where: `kits/open-world/almanac.ts` (where the sun and moon stand over San Francisco, and how much of the moon is lit), and the sun in the head of every blog page (`site/generator/pages.mjs` `SF_NIGHT`).
+- Where: `kits/open-world/astronomy.ts` (where the sun and moon stand over San Francisco, and how much of the moon is lit), and the sun in the head of every blog page (`site/generator/pages.mjs` `SF_NIGHT`).
 
 ## Engine sounds: engine-sim by Ange Yaghi (MIT)
 
@@ -56,7 +56,7 @@ Frank Schulenburg photographed *View of San Francisco from Ina Coolbrith Park-01
 | `home/public/audio/groove-music.ogg` | Groove Music | [benpm, Freesound](https://freesound.org/s/203099/) | CC BY 4.0 | Adjacent credit and licence link |
 | `home/public/audio/sfx/*.ogg` | 14 recordings in 11 sprites | Freesound, individual credits and links above | CC0 1.0 | Adjacent credits and licence link |
 | `site/static/landing/ina.webp`, `ina.faces.gz` | Landing render and geometry | Frank Schulenburg, Wikimedia Commons (above) | CC BY-SA 4.0 | Link in root credits |
-| `kits/open-world/almanac.ts`, `site/generator/pages.mjs` | Rewritten astronomical formulas | Vladimir Agafonkin, SunCalc (above) | BSD-2-Clause | Full text in root NOTICE |
+| `kits/open-world/astronomy.ts`, `site/generator/pages.mjs` | Rewritten astronomical formulas | Vladimir Agafonkin, SunCalc (above) | BSD-2-Clause | Full text in root NOTICE |
 | `deploy/worker.mjs` | Weather observations at runtime | US National Weather Service | US public domain | Source linked above |
 | `engine/bay`, local bake outputs | Layer inventory including unresolved source terms | [Dataset and credit per layer](DATA-LICENSES.md) | Per source | Guide links, no bundled source licences |
 | Engine and vendored showcase desk materials | Walnut grain and contour lines | [Original NumPy/Pillow drawing](engine/kit/tools/draw-desk-materials.py), recovered from the session for commit 0125290. It reproduces both files byte for byte. | Apache-2.0 | Root licence |

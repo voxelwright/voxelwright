@@ -31,7 +31,7 @@ if (release !== pins[phase] || manifest !== `releases/${release}/manifest.json` 
 }
 if (storefronts) {
   console.log('After-only storefront check using the saved core and this checkout’s JavaScript')
-  execFileSync(process.execPath, [join(here, 'test/sf-storefronts.mjs'), '--style-c', '--dist', dist,
+  execFileSync(process.execPath, [join(here, '../games/voxels-world/test/sf-storefronts.mjs'), '--style-c', '--dist', dist,
     '--wasm', wasm], { stdio: 'inherit' })
   process.exit(0)
 }

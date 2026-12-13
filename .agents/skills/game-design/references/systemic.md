@@ -77,7 +77,7 @@ cells it hopes stay standing.
 Each is a place where a material's behaviour lives outside its row. They are examples of the pattern, for the sweep
 to judge, not a list of everything:
 
-- `rayHit` in `engine/page/main.ts` decides a world hit's `mirror` by `(kind & 15) === 11` (glass) and `hard` by
+- `rayHit` in `games/voxels-world/places/sf/main.ts` decides a world hit's `mirror` by `(kind & 15) === 11` (glass) and `hard` by
   `(kind & 15) === 5`, which is `WATER` in `kinds.rs`.
 - `clear` in `engine/rules/sight.mjs` decides what is seen through by id: `k === 0 || k === 5 || k === 11` (air,
   water, glass).

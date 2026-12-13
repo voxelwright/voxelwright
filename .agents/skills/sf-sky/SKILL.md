@@ -1,6 +1,6 @@
 ---
 name: sf-sky
-description: "San Francisco's real sky for the realm's \"SF now\" (#524): the National Weather Service's observations behind the Worker's /weather, and the sun and moon formulas in kits/open-world/almanac.ts. Load before changing /weather, the weather mapping, the almanac, the blog's SF_NIGHT, or adding another sky or weather source."
+description: "San Francisco's real sky for the realm's \"SF now\" (#524): the National Weather Service's observations behind the Worker's /weather, and the sun and moon formulas in games/voxels-world/places/sf/almanac.ts. Load before changing /weather, the weather mapping, the almanac, the blog's SF_NIGHT, or adding another sky or weather source."
 ---
 
 # San Francisco's sky
@@ -29,13 +29,13 @@ Rejected: Open-Meteo `api.open-meteo.com` timed out (TLS connected, no answer) f
 network on Nov 24, 2026, while its other hosts answered. It is model output, not observation, and free only for
 non-commercial use. Reconsider only with a reason.
 
-## Sun and moon: kits/open-world/almanac.ts
+## Sun and moon: games/voxels-world/places/sf/almanac.ts
 
 - Meeus' low-precision formulas as suncalc (BSD-2-Clause, github.com/mourner/suncalc) has them, rewritten. World
   axes: x east, y up, z south; suncalc's azimuth is from the south, positive west → `[-sin az cos alt, sin alt, cos az cos alt]`.
-- Proved by `node kits/test/almanac.mjs`: the landing photograph's fitted sun within 0.22°, sunrise and sunset of
+- Proved by `node games/voxels-world/test/almanac.mjs`: the landing photograph's fitted sun within 0.22°, sunrise and sunset of
   2026-11-24 within 2 min of the published, the new and full moons of November 2026, the clock across DST.
-- On screen, by `node kits/test/sf-modes.mjs`: tonight's full moon, a 13% crescent after sunset on 12 Nov (lit limb
+- On screen, by `node games/voxels-world/test/sf-modes.mjs`: tonight's full moon, a 13% crescent after sunset on 12 Nov (lit limb
   toward the set sun), noon, each within 0.2° of the almanac.
 - The blog's head carries the same sun inline (`site/generator/pages.mjs` `SF_NIGHT`); `site/test/sf-night.test.mjs`
   holds it to the almanac every 20 minutes for a year. Change both together.

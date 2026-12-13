@@ -10,7 +10,7 @@ import type { Living } from './living.ts'
 import type { Marcher, View } from './march.ts'
 import type { Me } from './person.ts'
 import type { Street } from './street-api.ts'
-import { DEVICE, FRAME, latLon, ON as BAY_ON, TIER, tileOf } from './bay.ts'
+import { DEVICE, FRAME, TIER } from './bay.ts'
 import {
   buildFeedbackFormData,
   createFeedbackQueue,
@@ -881,17 +881,10 @@ export function obbPenetration(
   return -maxGap
 }
 
-/** Converts a cell position to a GeoRef (adding SF lat/lon, level-0 tile key, and 1 km square when in Bay mode). */
-export function cellToGeo(cell: readonly [number, number, number], bay = BAY_ON, street?: string): GeoRef {
+function cellToGeo(cell: readonly [number, number, number], deps: RecorderDeps, street?: string): GeoRef {
   const c: [number, number, number] = [Math.round(cell[0]), Math.round(cell[1]), Math.round(cell[2])]
   const out: GeoRef = { cell: c }
-  if (bay) {
-    const ll = latLon(c[0], c[2], FRAME)
-    if (ll) out.latLon = [ll.lat, ll.lon]
-    const t = tileOf(c[0], c[2])
-    out.tile = t.tile
-    out.square = t.square
-  }
+  if (deps.bay && deps.projectCell) Object.assign(out, deps.projectCell(c[0], c[2]))
   if (street) out.street = street
   return out
 }
@@ -907,6 +900,7 @@ export interface WorkerFailureInfo {
 }
 
 export interface RecorderDeps {
+  projectCell?(x: number, z: number): Partial<GeoRef>
   build: string
   localRealm: string | null
   bay: boolean
@@ -1689,7 +1683,7 @@ export function createRecorder(deps: RecorderDeps): Recorder {
       kind,
       severity,
       summary,
-      ...(whereCell ? { where: cellToGeo(whereCell, deps.bay, street) } : {}),
+      ...(whereCell ? { where: cellToGeo(whereCell, deps, street) } : {}),
       detail,
     }
     totalAnomalyCount++
@@ -3235,7 +3229,7 @@ export function createRecorder(deps: RecorderDeps): Recorder {
         cell,
         material: hit.material,
         colour: hit.colour,
-        geo: cellToGeo(cell, deps.bay, deps.whereLabel() || undefined),
+        geo: cellToGeo(cell, deps, deps.whereLabel() || undefined),
         ...(nearVehicle ? { nearVehicle } : {}),
       }
     },
@@ -3502,7 +3496,7 @@ export function createRecorder(deps: RecorderDeps): Recorder {
       if (wasmMb !== null && wasmMb > 0) bits.push(`WASM ${wasmMb} MB`)
       if (lastEv) bits.push(`last: ${lastEv}`)
       const summary = `Previous session (${crumb.sessionId}) ended unexpectedly after ${crumb.uptimeS}s in ${crumb.mode} mode${bits.length ? ` (${bits.join(', ')})` : ''}`
-      const where = Array.isArray(crumb.cell) && crumb.cell.length === 3 ? cellToGeo(crumb.cell, deps.bay, crumb.street || undefined) : undefined
+      const where = Array.isArray(crumb.cell) && crumb.cell.length === 3 ? cellToGeo(crumb.cell, deps, crumb.street || undefined) : undefined
       const anomaly: Anomaly = {
         id: `a-${++anomalySeq}-0`,
         t: 0,

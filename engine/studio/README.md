@@ -70,13 +70,13 @@ The **Asset Workbench** (`?stage=workbench`, `engine/core/src/podium.rs`, `engin
 - Studio Bridge binds strictly to `127.0.0.1`, refuses foreign `Host` and `Origin` headers (`403`), and requires `X-Studio-Secret` (`401`).
 - `/studio/api/worktree/core.wasm` serves built core WebAssembly binaries only from registered `git worktree list` paths of this repository.
 - Loopback `/workbench/*` routes (`serve.mjs --studio` or `--workbench`) enforce host + socket loopback checks and block path traversal (`403`) outside `--workbench-dir`.
-- `engine/page/main.ts` imports Studio and Workbench lazily with computed specifiers gated by `!LOCAL`, so `sf/build.mjs` bundles zero Studio/Workbench bytes into public deployments.
+- `games/voxels-world/places/sf/main.ts` imports Studio and Workbench lazily with computed specifiers gated by `!LOCAL`, so `sf/build.mjs` bundles zero Studio/Workbench bytes into public deployments.
 
 ## Check
 
 ```sh
 cd engine
 npm run typecheck
-node test/studio.mjs
+node ../games/voxels-world/test/studio.mjs
 node test/workbench-tooling.mjs
 ```

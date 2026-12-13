@@ -95,7 +95,7 @@ const manifest = { car_length_mm: 4600, wheels: { wheels: {
 // (the colours) is not checked here; this holds the wiring a frame depends on.
 {
   const read = (p) => readFileSync(join(here, p), 'utf8')
-  const view = read('page/husk-view.ts'), pass = read('page/husk-street.ts'), overlays = read('page/main/frame-overlays.ts'), boot = read('page/main/stage-boot.ts')
+  const view = read('page/husk-view.ts'), pass = read('page/husk-street.ts'), overlays = read('../games/voxels-world/places/sf/main/frame-overlays.ts'), boot = read('../games/voxels-world/places/sf/main/stage-boot.ts')
   const shader = LIT_INSTANCED_SHADER_WGSL + HUSK_WORLD_WGSL + GLASS_WGSL
   // The shader's group 1 and the layout's entries agree, binding for binding; materialTex lives per-part in group 0.
   const bound = [...shader.matchAll(/@group\(1\) @binding\((\d)\) var(<uniform>)? (\w+): ([^;]+);/g)].map((m) => [Number(m[1]), m[3], m[4]])
@@ -127,7 +127,7 @@ const manifest = { car_length_mm: 4600, wheels: { wheels: {
   for (const [name, src] of [['husk-view', view], ['husk-street', pass]]) {
     assert.deepEqual([...src.matchAll(anchorOf)].map((m) => m[1]).slice(0, 3), ['0', '1', '2'], `${name} measures from the march's anchor`)
   }
-  const march = read('page/march.ts'), lightsMain = read('page/main/local-lights.ts')
+  const march = read('page/march.ts'), lightsMain = read('../games/voxels-world/places/sf/main/local-lights.ts')
   assert.match(march, /const anchor = view\.eye\.map\(\(v\) => Math\.floor\(v \/ SIDE\) \* SIDE\)/, 'the march anchors at SIDE')
   assert.match(read('page/world.ts'), /export const SIDE = 64\n/, 'SIDE is the 64 cells the mesh passes anchor at')
   assert.match(lightsMain, /const ancX = Math\.floor\(v\.eye\[0\] \/ SIDE\) \* SIDE/, 'the light buffer is anchored as the march is')
@@ -164,7 +164,7 @@ const manifest = { car_length_mm: 4600, wheels: { wheels: {
   assert.match(WHEELS_WGSL, /let anchorP = in\.seen \+ u\.eye;[\s\S]*let sunny = sunlit\(anchorP, n, 0u\);[\s\S]*sunSeen = sunny;[\s\S]*let sunIrrad = [^\n]*\* sunSeen;/, 'wheels: the sun on the wheel is shadowed per pixel, in the anchor frame')
   assert.match(src, /bindGroupLayouts: \[bindLayout, worldLayout\]/, 'wheels: the pipelines carry group 1')
   assert.match(src, /pass\.setBindGroup\(1, worldGroup\(\)\)/, 'wheels: group 1 is bound when drawn')
-  for (const f of ['page/main/pipelines.ts', 'page/main/tier2.ts']) assert.match(read(f), /world: \(\) => \(\{ globals: march\.globals, sunMap: march\.sun\.all \}\)/, `${f} hands the wheels the march's sun maps`)
+  for (const f of ['../games/voxels-world/places/sf/main/pipelines.ts', '../games/voxels-world/places/sf/main/tier2.ts']) assert.match(read(f), /world: \(\) => \(\{ globals: march\.globals, sunMap: march\.sun\.all \}\)/, `${f} hands the wheels the march's sun maps`)
   assert.match(HUSK_WORLD_WGSL, /fn litAmbient\([^)]*\) -> vec3f \{\n\s+return ambientLight\(/, 'mesh: the ambient hook is the engine\'s own ambientLight')
   assert.match(LIT_WGSL, /let amb = litAmbient\(n, v, nl \* sunSeen, l, u\.ambient\.rgb\)/, 'paint: the ambient comes through the hook')
   assert.match(GLASS_WGSL, /let amb = litAmbient\(n, v, nl, l, u\.ambient\.rgb\)/, 'glass: the ambient comes through the hook')
@@ -177,7 +177,7 @@ const manifest = { car_length_mm: 4600, wheels: { wheels: {
 // pass plans a level for every car by its height on screen. No GPU: planHuskLevels is the pass's own planner.
 {
   // The pass has no cap of its own and plans through the same function; the frame hands it the view and viewport.
-  const pass = readFileSync(join(here, 'page/husk-street.ts'), 'utf8'), loop = readFileSync(join(here, 'page/main/frame-loop.ts'), 'utf8')
+  const pass = readFileSync(join(here, 'page/husk-street.ts'), 'utf8'), loop = readFileSync(join(here, '../games/voxels-world/places/sf/main/frame-loop.ts'), 'utf8')
   assert.doesNotMatch(pass, /HUSK_MAX\b|huskMaxParam|\bcap\b/, 'no cap on the cars of the model')
   assert.match(pass, /planHuskLevelsMulti\(activePlanGroups, cam, width, height, maxL0\)/, 'collectAll plans every model together under one global L0 cap')
   assert.match(pass, /for \(let h = 0; h < p\.car\.hide\.length; h\+\+\) \{ const piece = p\.car\.hide\[h\]; piece\.meshDrawn = true/, 'every planned intact car hides its voxel look')
@@ -767,7 +767,7 @@ if (process.env.VW_HUSK_RECORD && process.env.VW_HUSK_PACK) {
   assert.equal(huskPack.HUSK_PHONE_MAX_BYTES, huskCar.HUSK_PHONE_MAX_BYTES, 'single owner for HUSK_PHONE_MAX_BYTES')
 
   const read = (p) => readFileSync(join(here, p), 'utf8')
-  const boot = read('page/main/tier2.ts'), loop = read('page/main/frame-loop.ts'), overlays = read('page/main/frame-overlays.ts'), pass = read('page/husk-street.ts'), streetSrc = read('../kits/open-world/street/models-render.ts') + '\n' + read('../kits/open-world/street/traffic-system.ts'), piecesSrc = read('page/pieces.ts'), sceneSrc = read('page/main/frame-scene.ts')
+  const boot = read('../games/voxels-world/places/sf/main/tier2.ts'), loop = read('../games/voxels-world/places/sf/main/frame-loop.ts'), overlays = read('../games/voxels-world/places/sf/main/frame-overlays.ts'), pass = read('page/husk-street.ts'), streetSrc = read('../kits/open-world/street/models-render.ts') + '\n' + read('../kits/open-world/street/traffic-system.ts'), piecesSrc = read('page/pieces.ts'), sceneSrc = read('../games/voxels-world/places/sf/main/frame-scene.ts')
   assert.match(piecesSrc, /if \(!piece\.cell \|\| !piece\.count \|\| piece\.ghost \|\| piece\.meshDrawn \|\| piece\.hero\) continue/, 'pieces.castShadows skips mesh-drawn HSK1 and HMS1 hero cars (zero voxel shadow fallback, #1141)')
   assert.match(sceneSrc, /heroRef\.castShadows\(dynShadows, heroShadowCastersScratch\)/, 'frame-scene wires HMS1 mesh LOD shadow casters')
   assert.match(sceneSrc, /huskActive\?\.castShadows\?\.\(dynShadows\)/, 'frame-scene wires HSK1 LOD2/L3 mesh shadow casters')

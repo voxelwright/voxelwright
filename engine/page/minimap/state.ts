@@ -6,7 +6,7 @@ import type {
 } from "../map-search.ts"
 import type { SheetSnap } from "../world-map-ui.ts"
 import type { MapData, MapPlace } from "../nav-data.ts"
-import type { PlacesPayload } from "../neighborhood.ts"
+import type { PlacesPayload } from "../places-data.ts"
 import type {
   DestMeta, EntryPickOptions, EntryPickTarget, MapDiveState, MapMarker, MapSystemOptions,
   MapWaypoint, StreetLabel,

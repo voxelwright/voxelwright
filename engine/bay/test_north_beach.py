@@ -281,7 +281,7 @@ class SourceBuild(unittest.TestCase):
     def test_same_terrain_rebuild_cannot_change_the_control_or_renderer(self):
         marks = self.dist / "bay/marks.bin"
         marks.write_bytes(b"first graph")
-        client = self.engine.parent / "games/voxels-world/src/client.ts"
+        client = self.engine.parent / "games/voxels-world/places/sf/client.ts"
         client.parent.mkdir(parents=True)
         client.write_text("original client")
         kit = self.engine.parent / "kits/vehicles/drive-cam.ts"
@@ -292,7 +292,7 @@ class SourceBuild(unittest.TestCase):
         client.write_text("later client")
         kit.write_text("later kit")
         renderer = self.output.parent / "renderer"
-        self.assertEqual((renderer / "games/voxels-world/src/client.ts").read_text(), "original client")
+        self.assertEqual((renderer / "games/voxels-world/places/sf/client.ts").read_text(), "original client")
         self.assertEqual((renderer / "kits/vehicles/drive-cam.ts").read_text(), "original kit")
         (self.engine / "page/core.wasm").write_bytes(b"later core")
         study = self.output.parent

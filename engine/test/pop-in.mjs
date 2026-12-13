@@ -11,7 +11,7 @@ import { setStreetMesh, STREET_MESH_CONSTRAINED_DIST, STREET_MESH_DIST, STREET_M
 const read = (rel) => readFileSync(new URL(rel, import.meta.url), 'utf8')
 
 test('sleeping mesh cars default on for all devices (160 m unconstrained, 100 m constrained iOS/iPadOS/mobile) with hysteresis', () => {
-  const mainSrc = read('../page/main.ts')
+  const mainSrc = read('../../games/voxels-world/places/sf/main.ts')
   assert.match(
     mainSrc,
     /initialStreetMeshOn:\s*query\.get\('streetMesh'\)\s*!==\s*'0'/,
@@ -48,7 +48,7 @@ test('sleeping mesh cars default on for all devices (160 m unconstrained, 100 m 
 test('non-mesh sleeping cars carve wheel wells on their finest exterior LOD on all devices and always feed 3D wheels', () => {
   const streetSrc = read('../../kits/open-world/street/models-render.ts')
   const streetfacesSrc = read('../page/streetfaces.ts')
-  const livingWiringSrc = read('../page/main/living-wiring.ts')
+  const livingWiringSrc = read('../../games/voxels-world/places/sf/main/living-wiring.ts')
   assert.match(streetSrc, /carveSleeping\s*=\s*!m\.heroMesh\s*&&\s*ext\.length > 0/, 'street.ts carves finest sleeping non-mesh LOD on all devices')
   assert.match(streetSrc, /carvedProfiles\.set\(e.data.key, e.data.wheelProfile\)/, 'retain the carved profile')
   assert.match(read('../../kits/open-world/street/traffic-wake.ts'), /got\.wheelProfile && carvedProfiles\.has\(/, 'waking a car respects the carved profile')
@@ -122,8 +122,8 @@ test('finer-level lacking columns stay MISSING (never hiding coarser buildings b
 })
 
 test('frustum priority, velocity lead, and off-thread askOnAnswer stay active after boot for building streaming', () => {
-  const bootSrc = read('../page/main/boot.ts')
-  const frameLoopSrc = read('../page/main/frame-loop.ts')
+  const bootSrc = read('../../games/voxels-world/places/sf/main/boot.ts')
+  const frameLoopSrc = read('../../games/voxels-world/places/sf/main/frame-loop.ts')
   assert.match(bootSrc, /w\.leadAsks\s*=\s*query\.get\('nearlead'\)\s*!==\s*'0'/, 'near velocity lead defaults on')
   assert.match(bootSrc, /askNowDefault\s*=\s*query\.has\('asknow'\)\s*\?\s*query\.get\('asknow'\)\s*===\s*'1'\s*:\s*tidyOnMakers/, 'askOnAnswer stays on when tidy runs off-thread')
   assert.match(bootSrc, /setTileArrived\(\(_lvl, x0, z0, size\) => w\.wakeLacking\(/, 'bay tile arrivals wake lacking columns immediately')

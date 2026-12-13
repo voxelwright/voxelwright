@@ -54,7 +54,7 @@ bytes (`runWorkerFirst` excludes `!/releases/*.br` and `!/bay/*.br`). The page t
 - **Phone idle teardown (#544).** On constrained/phone tiers (`memoryTierOf(...) === 'constrained'`, synced by
   `bay.ts` `setBudgetTier`), `brotli.ts` terminates `brotli-worker.ts` after 3 s idle (shortened to 250 ms after any
   decode `>= 4 MiB`) and respawns it cleanly on the next decode so `page/brotli.wasm`'s non-shrinkable linear memory is
-  reclaimed instead of sitting in `wasmMakers` (`kits/test/phone-streaming-lifecycle.mjs`).
+  reclaimed instead of sitting in `wasmMakers` (`games/voxels-world/test/phone-streaming-lifecycle.mjs`).
 
 ## Measured (December 9, 2026, macbook)
 

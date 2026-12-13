@@ -183,5 +183,5 @@ grep -rniE "checksum|state_?hash" engine/world.mjs engine/page/link.ts engine/pa
 # 3D debug draw (wireframes, colliders, contacts)
 grep -rniE "debug_?draw|wireframe|drawLine" engine/page --include=*.ts
 # memory_pressure on Safari: main.ts gives the recorder no memory sampler
-sed -n '/createRecorder({/,/^  })/p' engine/page/main.ts | grep -nE '^\s*memory\s*[:,(]'
+sed -n '/createRecorder({/,/^  })/p' games/voxels-world/places/sf/main.ts | grep -nE '^\s*memory\s*[:,(]'
 ```

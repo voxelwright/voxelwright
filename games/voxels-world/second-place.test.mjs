@@ -12,7 +12,7 @@ import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { createWeatherAdapterRegistry } from '../../engine/runtime/index.ts'
 import { getDefaultSpeedUnit } from '../../engine/page/hud-shell.ts'
-import { bootVoxelsWorldPlace, placeHasLoop } from './src/index.ts'
+import { bootVoxelsWorldPlace, bootVoxelsWorldRuntime, placeHasLoop } from './src/index.ts'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const SYNTH_DIR = join(HERE, 'places', 'synthetic-left')
@@ -171,4 +171,37 @@ test('Place #1 (SF) and Place #2 (synthetic-left) both boot cleanly through the 
   } finally {
     await sfSession.teardown()
   }
+})
+
+test('the page host boots plugins with the inline SF manifest and rejects invalid inline data before setup', async () => {
+  const inline = (textContent) => ({
+    document: { getElementById: id => id === 'place-manifest' ? { textContent } : null },
+    baseUrl: 'https://example.test/',
+  })
+  const services = {}
+  const engine = await bootVoxelsWorldRuntime(
+    inline(readFileSync(join(SF_DIR, 'place.json'), 'utf8')),
+    place => {
+      assert.equal(place.id, 'sf')
+      return { services, scheduler: null, hsm: { attach: false } }
+    },
+    host => host.use({
+      id: 'page-probe',
+      boot(ctx) {
+        assert.equal(ctx.place.id, 'sf')
+        assert.match(ctx.weather.id, /^http-observation:/)
+        ctx.services.unit = ctx.place.speedUnit
+      },
+    }),
+  )
+  try {
+    assert.equal(engine.state, 'running')
+    assert.equal(services.unit, 'mph')
+  } finally {
+    await engine.teardown()
+  }
+  await assert.rejects(
+    bootVoxelsWorldRuntime(inline('{}'), assert.fail, assert.fail),
+    { name: 'PlaceManifestError' },
+  )
 })

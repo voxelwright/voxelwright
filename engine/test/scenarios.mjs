@@ -57,7 +57,7 @@ function getBrowserScenariosSource() {
 
 /**
  * Ensures `globalThis.engine.scenarios` is mounted on the page.
- * Works both on fresh builds (where `page/main.ts` attaches it natively) and on older static `--dist`
+ * Works both on fresh builds (where `../games/voxels-world/places/sf/main.ts` attaches it natively) and on older static `--dist`
  * builds (injects `page/scenarios.ts` dynamically so `--all` works against origin/main builds too).
  */
 export async function ensurePageScenarios(page, { force = false } = {}) {

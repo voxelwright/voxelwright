@@ -316,6 +316,6 @@ jobs:
       - run: node ../scripts/pipeline-registry-lint.mjs
       - run: node --test ../scripts/pipeline-registry-lint.test.mjs
       - run: node --test ../games/sandbox/canary.test.mjs ../games/voxels-world/second-place.test.mjs
-      - run: node ../kits/test/place-boot.mjs
+      - run: node ../games/voxels-world/test/place-boot.mjs
       # A check script no runner runs is a check nobody runs (#783 and #801 each left one on main).
       - run: node --test --test-name-pattern="every engine/test/" test/runners.test.mjs

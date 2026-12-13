@@ -1092,7 +1092,7 @@ await check('disabling the pass mid-session restores CSS until it draws again', 
 })
 
 await check('a rejected UI submission restores paint, leaves the scene intact and stops', async () => {
-  const loop = read('page/main/frame-loop.ts')
+  const loop = read('../games/voxels-world/places/sf/main/frame-loop.ts')
   assert.match(loop, /device\.queue\.submit\(\[encoder\.finish\(\)\]\)[\s\S]+hwUi\.submit\(blitSrc/)
   assert.match(loop, /if \(!drawUi\) frameCost\?\.resolve\(encoder[\s\S]+hwUi\.submit\(blitSrc[\s\S]+frameCost\.resolve\(readback[\s\S]+frameCost\?\.submitted\(\)/)
   assert.match(loop, /const presentMs = [^\n]*- uiWorkMs/)
@@ -1415,7 +1415,7 @@ await check('lazy hw-ui compiles zero pipelines at init, paces needed variants 1
 })
 
 await check('main.ts gates hw-ui behind hwGpuDecision (zero compile on min tier), defers boot mount, and lazy-mounts on tier upgrade (#1573)', () => {
-  const mainSrc = read('page/main.ts')
+  const mainSrc = read('../games/voxels-world/places/sf/main.ts')
   const gateIdx = mainSrc.indexOf('const wantsHwUiNow =')
   const mountIdx = mainSrc.indexOf('const mountHwUiIfWanted =')
   assert.ok(gateIdx > 0 && mountIdx > gateIdx, 'main.ts defines wantsHwUiNow before mountHwUiIfWanted')

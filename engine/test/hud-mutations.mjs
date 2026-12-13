@@ -185,7 +185,7 @@ check(spd.textContent === String(Math.round(lastKmh)) && gear.textContent === St
 {
   const VIEWPORT = /(?<![\w.-])\d+(?:\.\d+)?(?:vw|vh|dvh|svh|lvh|vmin|vmax)\b(?!\s*\/\s*var\(--hud-scale)/
   const loose = []
-  for (const f of ['page/realm-ui.ts', 'page/play-hud.ts', 'page/phone.ts', 'page/interiors.ts', 'page/police-ui.ts', 'page/hud.ts', 'page/social.ts', 'page/walkin-interiors.ts']) {
+  for (const f of ['page/realm-ui.ts', 'page/play-hud.ts', 'page/phone.ts', 'page/interiors.ts', '../games/voxels-world/src/police-ui.ts', 'page/hud.ts', 'page/social.ts', 'page/walkin-interiors.ts']) {
     const lines = readFileSync(join(engine, f), 'utf8').split('\n')
     lines.forEach((l, i) => {
       const t = l.trim()

@@ -136,7 +136,7 @@ try {
   // 7. HSK1 ROLE_DEBUG, reload restoration, daemon --no-start probe, podium lock, --ids, and build/fleet invariants.
   const oracleSrc = readFileSync(join(engineRoot, 'page/oracle-glb.ts'), 'utf8')
   const huskViewSrc = readFileSync(join(engineRoot, 'page/husk-view.ts'), 'utf8')
-  const overlaysSrc = readFileSync(join(engineRoot, 'page/main/frame-overlays.ts'), 'utf8')
+  const overlaysSrc = readFileSync(join(engineRoot, '../games/voxels-world/places/sf/main/frame-overlays.ts'), 'utf8')
   const podiumSrc = readFileSync(join(engineRoot, 'sf/valet-podium.mjs'), 'utf8')
   const wbSrc = readFileSync(join(engineRoot, 'sf/workbench.mjs'), 'utf8')
   const shipSrc = readFileSync(join(engineRoot, 'sf/ship-cars.mjs'), 'utf8')

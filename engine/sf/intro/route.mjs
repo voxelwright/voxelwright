@@ -1,6 +1,6 @@
 // The intro chase's road (#712): the Bay Bridge's west span westbound (upper deck), I-80 west through SoMa, the ramp
 // onto US-101 South and the James Lick Freeway to the county line, read out of the pinned release's street graphs and
-// written as page/intro/chase-route.ts, a module the page imports (no fetch, nothing for a build to copy).
+// written as games/voxels-world/places/sf/intro/chase-route.ts, a module the page imports (no fetch, nothing for a build to copy).
 //
 //   node sf/intro/route.mjs [--release <a release folder holding graph/>] [--check]
 //
@@ -171,9 +171,9 @@ ${exits.map((e) => `    { at: ${e.at}, name: ${q(e.name)}, street: ${q(e.street)
   ],
 } as const
 `
-const file = join(here, '..', '..', 'page', 'intro', 'chase-route.ts')
+const file = join(here, '../../../games/voxels-world/places/sf/intro/chase-route.ts')
 if (process.argv.includes('--check')) {
-  if (!existsSync(file) || readFileSync(file, 'utf8') !== text) fail('page/intro/chase-route.ts is not what the release gives: run node sf/intro/route.mjs')
+  if (!existsSync(file) || readFileSync(file, 'utf8') !== text) fail('games/voxels-world/places/sf/intro/chase-route.ts is not what the release gives: run node sf/intro/route.mjs')
   console.log(`chase-route.ts agrees with release ${pin.slice(0, 12)}: ${points.length} points, ${metres} m, ${exits.length} exits`)
 } else {
   writeFileSync(file, text)

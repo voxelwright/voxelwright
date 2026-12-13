@@ -178,7 +178,7 @@ touch was refused.
   after each tear so that loads find other paths (`AGAIN`) is written and off: some houses
   never settled in forty rounds.
 
-## Tools (`page/main.ts`)
+## Tools (`games/voxels-world/places/sf/main.ts`)
 
 Keys 1 to 7 or the bar: hammer (a blast of 5 cells, no fire), charge (12), big charge (32),
 cannon (a steel ball 80 cm across at 42 m/s, a body: what it strikes breaks by `crush`),

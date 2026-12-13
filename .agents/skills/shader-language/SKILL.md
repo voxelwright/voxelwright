@@ -92,7 +92,7 @@ Version 1, 2026-12-13 (#1527, vision #1525). Zero-dependency strict TypeScript c
 ## Two-pass image preview (#1543)
 
 - Use `compileEffect(files, definition)` and `createEffectPreview(device)` in `engine/shader/effect.ts`. See `engine/shader/examples/blur.json` and `engine/shader/examples/blur.vxshader`. Preserve the named intermediate edge and let the graph order the passes. Keep full-image imports distinct and use default views. Reapply after an edit, schedule each frame and use the returned handle for bypass.
-- Run `SHADER_FRAMES=/tmp/blur node engine/test/shader-effect.mjs` and `node engine/test/render-graph.mjs`. Inspect both radii against the square convolution and the horizontal-only control. Check GPU rejection and retry, idle commands, dispatch counts and transient bytes. Compare first pipeline creation separately from paired timestamps. Changes to the shared pipeline cache also need `npm --prefix engine run check -- --only shader-preview`.
+- Run `SHADER_FRAMES=/tmp/blur node engine/test/shader-effect.mjs` and `node games/voxels-world/test/render-graph.mjs`. Inspect both radii against the square convolution and the horizontal-only control. Check GPU rejection and retry, idle commands, dispatch counts and transient bytes. Compare first pipeline creation separately from paired timestamps. Changes to the shared pipeline cache also need `npm --prefix engine run check -- --only shader-preview`.
 
 ## World materials (#1544)
 

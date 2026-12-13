@@ -1,4 +1,5 @@
-import type { RawShop } from './neighborhood.ts'
+import type { StorePlaceMeta } from './interiors.ts'
+import type { RawShop, PlacesPayload } from './places-data.ts'
 import type { WalkInPlacement } from './walkin-interiors.ts'
 
 export const SHOP_WINDOWS = new URLSearchParams(globalThis.location?.search ?? '').get('shopWindows') === '1'
@@ -56,4 +57,22 @@ export function entranceCorridor(x: number, z: number, nx: number, nz: number, r
   const near = -0.4, far = Math.max(3.3, reach) + recess
   const center = (near + far) / 2
   return { x: x + center * sin, z: z + center * cos, cos, sin, halfWidth: DOOR_HALF_WIDTH_CELLS / 10 + 0.35, halfDepth: (far - near) / 2 }
+}
+
+export const rawShopToMeta = (s: RawShop, payload: PlacesPayload): StorePlaceMeta => {
+  const st = payload.styles[s.s]
+  return {
+    id: storefrontId(s),
+    name: s.fn || s.n,
+    category: s.c,
+    brandId: s.br ?? null,
+    x: s.x,
+    z: s.z,
+    nx: s.nx,
+    nz: s.nz,
+    widthM: s.w,
+    heightM: s.h,
+    address: s.a,
+    style: st ? { bg: st[0], ink: st[1], accent: st[2], trim: st[3], font: st[4], glow: !!st[5] } : undefined,
+  }
 }

@@ -107,7 +107,7 @@ housing with `data-vx-live` and the painted faces step aside with no layout shif
 - **Accessibility:** `prefers-reduced-transparency: reduce` solidifies every housing (no blur, an opaque
   glass colour per finish) and still never floods a hollow thumbstick ring; `prefers-contrast: more`
   draws a light rim on housings, toggles and faders; `prefers-reduced-motion: reduce` makes pips and
-  paddles change in place. No rule uses `transition: all`. `engine/test/ui-gates.mjs` holds all of this.
+  paddles change in place. No rule uses `transition: all`. `games/voxels-world/test/ui-gates.mjs` holds all of this.
 
 ## Studio hardware craft (UI v1)
 

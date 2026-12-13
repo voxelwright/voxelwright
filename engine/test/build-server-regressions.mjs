@@ -140,13 +140,23 @@ test('SF loads all four kits after the initial client imports', async t => {
   })
   assert.ok(existsSync(join(out, 'assets', result.landingScript)))
   const outputs = graph.outputs
-  const main = Object.keys(outputs).find(file => outputs[file].entryPoint === '../games/voxels-world/src/client.ts')
+  const main = Object.keys(outputs).find(file => outputs[file].entryPoint === '../games/voxels-world/places/sf/client.ts')
   assert.ok(main)
   const initial = new Set([main])
+  const inputs = new Set()
   for (const file of initial) {
     const chunk = outputs[file]
     for (const dep of chunk.imports) if (dep.kind === 'import-statement') initial.add(dep.path)
-    for (const input of Object.keys(chunk.inputs)) assert.ok(!input.startsWith('../kits/'), input)
+    for (const input of Object.keys(chunk.inputs)) {
+      inputs.add(input)
+      assert.ok(!input.startsWith('../kits/'), input)
+    }
+  }
+  assert.ok(inputs.has('../games/voxels-world/src/runtime.ts'), 'the live entry boots the shared runtime')
+  assert.ok(!inputs.has('../games/voxels-world/src/simulation.ts'), 'headless simulation stays out of the client')
+  for (const file of readdirSync(join(out, 'assets')).filter(f => f.endsWith('.js'))) {
+    const body = readFileSync(join(out, 'assets', file), 'utf8')
+    assert.doesNotMatch(body, /\.\.\/engine\/page\/valet\//, 'valet images and models resolve from the shipped page folder')
   }
   for (const kit of ['vehicles', 'characters', 'combat', 'open-world']) {
     assert.ok(Object.keys(graph.inputs).some(path => path.startsWith(`../kits/${kit}/`)), kit)
@@ -168,12 +178,12 @@ test('serve.mjs serves kit CSS/fonts and omits hardcoded personal VPS hostname f
 
     const home = await fetch(`${server.url}/`)
     const entry = (await home.text()).match(/<script type="module" src="([^"]+)"/)?.[1]
-    assert.equal(entry, '/games/voxels-world/src/client.ts')
+    assert.equal(entry, '/games/voxels-world/places/sf/client.ts')
     const client = await fetch(new URL(entry, server.url))
     assert.equal(client.status, 200)
     const main = (await client.text()).match(/from '([^']+main.ts)'/)?.[1]
-    assert.equal(new URL(main, client.url).pathname, '/page/main.ts')
-    for (const path of ['games/voxels-world/src/gameplay.ts', 'kits/characters/avatar-ctrl.ts',
+    assert.equal(new URL(main, client.url).pathname, '/games/voxels-world/places/sf/main.ts')
+    for (const path of ['games/voxels-world/places/sf/gameplay.ts', 'kits/characters/avatar-ctrl.ts',
       'kits/combat/combat-tools.ts', 'kits/vehicles/living/controller.ts', 'kits/open-world/street/models-render.ts']) {
       const response = await fetch(new URL(path, server.url))
       assert.equal(response.status, 200, path)

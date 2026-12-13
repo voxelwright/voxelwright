@@ -257,7 +257,7 @@ if (browserCore) {
 }
 
 const sheet = assembleGameCss(join(root, 'kit'))
-let mainScriptHref = '../games/voxels-world/src/client.js'
+let mainScriptHref = '../games/voxels-world/places/sf/client.js'
 let coreAssetHref = '../page/core.wasm'
 /** The landing's bundle under assets/ (#708): written only where the page is bundled. */
 let landingScript = null
@@ -282,7 +282,7 @@ if (esbuild) {
 } else {
   const modules = new Set(), todo = []
   const reachOf = (from, text) => { for (const [, , , path, ext] of text.matchAll(NAMED)) { const to = relative(root, resolve(root, dirname(from), `${path}.${ext}`)); if (!modules.has(to)) { modules.add(to); todo.push(to) } } }
-  const entry = '../games/voxels-world/src/client.ts'
+  const entry = '../games/voxels-world/places/sf/client.ts'
   modules.add(entry); todo.push(entry)
   while (todo.length) {
     const path = todo.pop(), source = readFileSync(join(root, path), 'utf8'), text = path.endsWith('.ts') ? stripTypeScriptTypes(source) : source
@@ -339,7 +339,7 @@ if (esbuild) {
 }
 // The engine's page with the realm's record in it, and its script beside it.
 const page = readFileSync(join(root, 'page/index.html'), 'utf8')
-if (!page.includes('src="/games/voxels-world/src/client.ts"')) fail('page/index.html no longer loads /games/voxels-world/src/client.ts: change the build')
+if (!page.includes('src="/games/voxels-world/places/sf/client.ts"')) fail('page/index.html no longer loads /games/voxels-world/places/sf/client.ts: change the build')
 
 copyGameAudioBank(join(root, 'page/sound/ai'), join(out, 'page/sound/ai'))
 // Copy shipped animated characters (`sf/characters/`) when present so static builds serve them at `/characters/`.
@@ -674,7 +674,7 @@ if (existsSync(placeManifestPath)) {
   placeManifestTag = `<script type="application/json" id="place-manifest">${serializedPlace.replace(/</g, '\\u003c')}</script>\n`
 }
 if (!page.includes('<body>\n<canvas></canvas>\n')) fail('page/index.html no longer opens its body with its canvas: change where the loader goes')
-put('sf/index.html', page.replace('<title>Village engine</title>', `<title>${realm.name}</title><link rel="icon" href="data:,"><link rel="modulepreload" href="${mainScriptHref}"><!--vw-preloads-->${preloads}<!--/vw-preloads-->`).replace('<body>\n<canvas></canvas>\n', () => `<body${eggOverlay ? ' data-egg-media' : ''}>\n<canvas></canvas>\n${loader}\n`).replace('<script type="module" src="/games/voxels-world/src/client.ts">', `${placeManifestTag}<script type="application/json" id="realm">${JSON.stringify(realm).replace(/</g, '\\u003c')}</script>\n<script type="module" src="${mainScriptHref}">`))
+put('sf/index.html', page.replace('<title>Village engine</title>', `<title>${realm.name}</title><link rel="icon" href="data:,"><link rel="modulepreload" href="${mainScriptHref}"><!--vw-preloads-->${preloads}<!--/vw-preloads-->`).replace('<body>\n<canvas></canvas>\n', () => `<body${eggOverlay ? ' data-egg-media' : ''}>\n<canvas></canvas>\n${loader}\n`).replace('<script type="module" src="/games/voxels-world/places/sf/client.ts">', `${placeManifestTag}<script type="application/json" id="realm">${JSON.stringify(realm).replace(/</g, '\\u003c')}</script>\n<script type="module" src="${mainScriptHref}">`))
 
 // Only the private build installs media and gives its clips lockers.
 const MEMES = eggOverlay ? memes() : []

@@ -3,7 +3,7 @@
 // another), with what is not committed yet (new files too). The whole suite stays the rule on the head that is reported.
 //
 // Each file goes by the first rule it matches. A file no rule matches runs everything, as does any rule that is not
-// sure: every module of the page comes in through page/main.ts, so a change to one can break any check that opens it.
+// sure: every module of the page comes in through the SF entry, so a change to one can break any check that opens it.
 import { spawnSync } from 'node:child_process'
 import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -15,12 +15,20 @@ const REALM = ['sf', 'sf-junctions', 'sf-grid', 'sf-golden-gate', 'sf-recovery',
 /** [what a path matches, what it is, the checks that cover it: names, EVERY, or from the match]. In order. */
 export const RULES = [
   [/(^|\/)[^/]+\.mdx?$|^docs\/|^\.agents\/|^\.claude\/|^CREDITS|^DESIGN/, 'words', []],
-  [/^kits\/test\/([a-z0-9.-]+)\.mjs$/, 'gameplay integration check', (m) => m[1]],
+  [/^(?:kits|games\/voxels-world)\/test\/([a-z0-9.-]+)\.mjs$/, 'gameplay integration check', (m) => m[1]],
   [/^kits\/characters\//, 'skeletal animation and avatars', ['types', 'character-skin', 'character-motion', 'character-graph', 'car-entry-clips', 'car-entry', 'character-gpu', 'character-shadow', 'people', 'phone-streaming-lifecycle', 'wgsl-dawn-check']],
   [/^kits\/vehicles\//, 'vehicle controller and cameras', ['types', 'drive-cam', 'seat-view', 'riding', 'car-entry', 'vehicle-damage-snapshot', 'frame-worker-fixes', 'driving-hud']],
   [/^kits\/combat\//, 'combat and health', ['types', 'combat-tools', 'combat-aim-rig', 'combat-spells-regressions', 'player-recovery', 'police', 'weapon-roster-recoil']],
   [/^kits\/open-world\//, 'street simulation and sky', ['types', 'place-boot', 'almanac', 'street-soa', 'street-macro', 'street', 'traffic-ai', 'traffic-drivers', 'crowd-wiring', 'sf-life']],
-  [/^games\/voxels-world\/src\/(client|gameplay|landing)\.ts$/, 'game composition', ['types', 'build-server-regressions', 'city', ...REALM]],
+  [/^games\/voxels-world\/src\/police/, 'police response and HUD', ['types', 'police', 'police-hud']],
+  [/^games\/voxels-world\/src\/neighborhood/, 'neighborhoods', ['types', 'neighborhood', 'map-search', 'sf-neighborhood']],
+  [/^games\/voxels-world\/places\/sf\/intro\//, 'intro chase', ['types', 'intro-route', 'intro-hud-rules', 'intro-chase', 'act-zero']],
+  [/^games\/voxels-world\/places\/sf\/almanac\.ts$/, 'SF sky and time', ['types', 'almanac', 'place-boot']],
+  [/^games\/voxels-world\/places\/sf\/(?:delivery|north-beach)/, 'SF delivery', ['types', 'north-beach', 'stunts-delivery-regressions', 'sf-north-beach']],
+  [/^(?:engine\/page|games\/voxels-world\/places\/sf)\/(garages|garage-sites|garage-ui|paint|features\/garages)\.ts$/, 'the garages and the paint a car wears (#711): the bays, the work, its card, the respray', (m) => ['types', 'city', 'garages', 'save', ...[PART[m[1].replace('features/', '')]].flat()]],
+  [/^(?:engine\/page|games\/voxels-world\/places\/sf)\/(auto-stores|auto-store-ui|showroom-light|features\/auto-stores)\.ts$/, 'the Auto Stores (#1088): their sites, buying, the free test drive, the showroom lights and card', ['types', 'city', 'auto-stores', 'auto-stores-card', 'save', 'garages']],
+  [/^games\/voxels-world\/(?:places|src)\//, 'game composition', ['types', 'build-server-regressions', 'city', 'place-boot', 'main-structure', ...REALM]],
+  [/^games\/voxels-world\//, 'Voxels.World runtime, catalog, biomes, and Place manifests (#1508, #1509)', ['types', 'place-boot', 'second-place']],
   [/^(?!engine\/)/, 'outside the engine', []],
   [/^engine\/test\/(kit|all|changed|sf-suite)\.mjs$/, "the checks' own kit", EVERY],
   [/^engine\/test\/plugkit\.mjs$/, "the plugins' checks' kit (plugins/*/check.mjs, which plugged runs)", ['plugkit', 'plugins', 'swap', 'plugged']],
@@ -36,8 +44,6 @@ export const RULES = [
   [/^engine\/test\/([a-z0-9.-]+)\.mjs$/, "a check's own script, or a helper of the checks that import it", (m) => script(m[1])],
   [/^engine\/test\/(.+)$/, "data a check reads", (m) => readers(m[1])],
   [/^engine\/page\/(boards|boards-edit|banner-fleet|banner-eggs|eggs|eggs-pictures|logos|neon|first|explore|entry|boards-gate)\.ts$/, 'a module only the SF realm runs (the city page imports it, so it must still come up)', (m) => ['types', 'city', ...REALM, ...[PART[m[1]]].flat()]],
-  [/^engine\/page\/(garages|garage-sites|garage-ui|paint|features\/garages)\.ts$/, 'the garages and the paint a car wears (#711): the bays, the work, its card, the respray', (m) => ['types', 'city', 'garages', 'save', ...[PART[m[1].replace('features/', '')]].flat()]],
-  [/^engine\/page\/(auto-stores|auto-store-ui|showroom-light|features\/auto-stores)\.ts$/, 'the Auto Stores (#1088): their sites, buying, the free test drive, the showroom lights and card', ['types', 'city', 'auto-stores', 'auto-stores-card', 'save', 'garages']],
   [/^engine\/sf\/bundle\.mjs$/, "the page's bundler, which the realm and the podium share", ['types', 'build-server-regressions', 'podium', ...REALM]],
   [/^engine\/sf\/junctions\.mjs$/, 'the junction graph the SF build folds for races', ['sf-junctions']],
   [/^engine\/sf\/races\//, "the races' courses and breakers", ['racing-core', 'racing-feature', 'racing-rivals', 'racing-ui', 'racing-breakers', 'racing-line', 'sf-junctions', 'sf-grid']],
@@ -81,7 +87,6 @@ export const RULES = [
   [/^engine\/runtime\//, 'the standalone App/Input/Pause HSM, SimClock, PlaceManifest and createEngine runtime (#1493, #1506, #1508)', ['types', 'runtime-hsm-clock', 'place-manifest', 'create-engine', 'place-boot', 'app-shell', 'input-stack', 'second-place', ...REALM]],
   [/^engine\/(render|build)\//, 'the Layer-1 engine rendering and standalone bundling surfaces (#1508)', ['types']],
   [/^kits\//, 'reusable Layer-2 engine kits (#1508)', ['types', 'place-boot', 'second-place']],
-  [/^games\/voxels-world\//, 'Voxels.World runtime, catalog, biomes, and Place manifests (#1508, #1509)', ['types', 'place-boot', 'second-place']],
   [/^games\/sandbox\//, 'standalone Sandbox canary game (#1509)', ['types']],
   [/^engine\/page\/(app-shell|key-gate|studio-modes)\.ts$/, 'the Game ↔ Studio app shell (#1367), live Studio modes and key gate', ['types', 'app-shell', 'runtime-hsm-clock', 'settings-craft']],
   [/^engine\/page\/studio\//, 'the in-game T3 Studio client runtime & IDE', ['types', 'studio', 'shader-editor']],
@@ -247,7 +252,7 @@ const tests = join(here, 'test'), KIT = ['all.mjs', 'changed.mjs', 'sf-suite.mjs
 /** The scripts directly under test/ whose text names `what`, the runners and this map aside. */
 const naming = (what, but = '') => {
   const needles = Array.isArray(what) ? what : [what]
-  return [tests, join(here, '../kits/test')].flatMap(dir => readdirSync(dir).filter(f => {
+  return [tests, join(here, '../kits/test'), join(here, '../games/voxels-world/test')].flatMap(dir => readdirSync(dir).filter(f => {
     if (!f.endsWith('.mjs') || f === but || KIT.includes(f)) return false
     const source = readFileSync(join(dir, f), 'utf8')
     return needles.some(n => source.includes(n))

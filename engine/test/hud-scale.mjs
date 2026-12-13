@@ -35,7 +35,7 @@ const HARNESS = `<!doctype html>
   import { hud } from '/page/hud.ts'
   import { realmControls } from '/page/realm-ui.ts'
   import { playHud } from '/page/play-hud.ts'
-  import { createPoliceHud } from '/page/police-ui.ts'
+  import { createPoliceHud } from '/games/voxels-world/src/police-ui.ts'
   import { offerEnter } from '/page/hud-enter.ts'
   const controls = input(document.getElementById('c'))
   const over = hud(controls)

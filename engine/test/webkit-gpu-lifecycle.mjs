@@ -839,7 +839,7 @@ console.log('\n6. WebKit #1573 Metal compile-queue stall & boot-probe guards')
 
   // 6b-6d: Structural source guards for pipelines.ts, tier2.ts, and pieces.ts WebKit pacing (#1573).
   const engineRoot = fileURLToPath(new URL('..', import.meta.url))
-  const pipelinesSrc = readFileSync(join(engineRoot, 'page/main/pipelines.ts'), 'utf8')
+  const pipelinesSrc = readFileSync(join(engineRoot, '../games/voxels-world/places/sf/main/pipelines.ts'), 'utf8')
   check(/createHeroRenderer\([\s\S]{0,600}backgroundSecondary:\s*!isWebKitUa/.test(pipelinesSrc),
     'main/pipelines.ts disables hero-mesh 41-variant background secondary storm on WebKit')
   check(/createHeroRenderer\([\s\S]{0,600}damageEager:\s*true/.test(pipelinesSrc),
@@ -849,7 +849,7 @@ console.log('\n6. WebKit #1573 Metal compile-queue stall & boot-probe guards')
   check(/ensureTaa[\s\S]{0,400}heroRenderer\?\.warmMode/.test(pipelinesSrc),
     'main/pipelines.ts warms active hero velocityMode when TAA/upscale toggles')
 
-  const tier2Src = readFileSync(join(engineRoot, 'page/main/tier2.ts'), 'utf8')
+  const tier2Src = readFileSync(join(engineRoot, '../games/voxels-world/places/sf/main/tier2.ts'), 'utf8')
   const overlayIdx = tier2Src.indexOf('const overlaySlices')
   check(overlayIdx > 0 && /runPacedSlices\(overlaySlices/.test(tier2Src.slice(overlayIdx, overlayIdx + 1200)),
     'main/tier2.ts paces overlay module loads through runPacedSlices instead of Promise.allSettled stampedes')

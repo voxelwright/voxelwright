@@ -38,8 +38,8 @@ Read [references/facts.md](references/facts.md) first. The load-bearing ones:
   check scripts, about 100 of which open the real page in Chrome. CI skips drawing, `npm run sf` and `npm run lobby`.
   It compiles the core once in `engine-core-build` and runs the core's lib tests across twelve shards (as is and shifted, skipped
   when `engine/core` is untouched on a PR or matches a run that passed). It also checks types, architecture and pipeline rules,
-  the game canaries and `kits/test/place-boot.mjs`. The runner check catches orphaned scripts under `engine/test` and
-  `kits/test` and missing test paths in the workflow (#783, #801, #1604).
+  the game canaries and `games/voxels-world/test/place-boot.mjs`. The runner check catches orphaned scripts under `engine/test`,
+  `kits/test` and `games/voxels-world/test` and missing test paths in the workflow (#783, #801, #1604).
 - **Worktrees: scope the run, share the build, borrow a GPU.** `node scripts/check.mjs --profile=fast|car|render|ai|audio`
   runs one slice (`fast`: the root's static checks, about 3 s; the others hand `engine/test/all.mjs` a fixed `--only`
   list, and `profileProblems` in `scripts/checks.mjs` fails a list naming a check `all.mjs` lacks or `city`, `blast`
@@ -91,7 +91,7 @@ checks time out under load → flakes are blamed on the change → people stop r
 **Spot it.** A new check missing from `engine/test/changed.mjs` `RULES` (it then runs only under "everything"); a
 rule that maps a narrow file to `EVERY`; a brief that asks for the full suite on each iteration; a check with no
 `seconds` estimate in `scripts/checks.mjs`.
-**When not.** Changes to `page/main.ts`, the core or the checks' own kit really can break anything;
+**When not.** Changes to `games/voxels-world/places/sf/main.ts`, the core or the checks' own kit really can break anything;
 `changed.mjs` runs everything for them on purpose.
 
 ### 3. A flaky check is a defect with an owner, not a rerun

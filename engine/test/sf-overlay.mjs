@@ -11,7 +11,7 @@ import { plain } from '../player/serve.mjs'
 const NAMED = /(\bfrom\s*|\bimport\s*\(\s*|\bimport\s*|new URL\(\s*)(['"`])(\.{1,2}\/[^'"`?$]+?)\.(ts|mjs)\b/g
 // (The last are the modules at the engine's root the page shares with the servers: test/sf-overlay-modules.mjs walks
 // every import and says which is missing.)
-const GAME_ROOT = /^(kits\/(vehicles|characters|combat|open-world)|games\/voxels-world\/src)\/[\w/-]+\.(js|ts)$/
+const GAME_ROOT = /^(kits\/(vehicles|characters|combat|open-world)|games\/voxels-world\/(?:src|places\/sf|biomes|catalog))\/[\w/-]+\.(js|ts)$/
 const OVERLAY_ROOT = /^(page|runtime|render|make|kit\/src|blocks|probe)\/|^[a-z-]+\.(js|mjs)$/
 
 function detectCommit(codeDir) {
@@ -59,10 +59,10 @@ export async function overlay(dist, code, opts = {}) {
     throw new Error(`Missing ${wasmPath}. Build core.wasm in ${codeDir} first: npm --prefix engine run core -- --release`)
   }
 
-  const client = 'games/voxels-world/src/client'
+  const clients = ['games/voxels-world/places/sf/client', 'games/voxels-world/src/client']
   // Frozen comparisons keep the game and kit sources inside the renderer snapshot.
-  const repo = existsSync(join(codeDir, client + '.ts')) ? codeDir : join(codeDir, '..')
-  const entry = existsSync(join(repo, client + '.ts')) ? client : 'page/main'
+  const repo = clients.some(client => existsSync(join(codeDir, client + '.ts'))) ? codeDir : join(codeDir, '..')
+  const entry = clients.find(client => existsSync(join(repo, client + '.ts'))) ?? 'page/main'
   const commit = detectCommit(codeDir)
   const made = new Map()
   const source = (rel) => {
@@ -109,7 +109,7 @@ export async function overlay(dist, code, opts = {}) {
         return true
       }
       if (rel === 'sf/index.html') {
-        let html = readFileSync(indexHtml, 'utf8').replace(/\.\.\/(?:assets\/main-[^"]+|page\/main|games\/voxels-world\/src\/client)\.js/g, `../${entry}.js`)
+        let html = readFileSync(indexHtml, 'utf8').replace(/\.\.\/(?:assets\/main-[^"]+|page\/main|games\/voxels-world\/(?:src|places\/sf)\/client)\.js/g, `../${entry}.js`)
         const sfPlaceFile = join(repo, 'games', 'voxels-world', 'places', 'sf', 'place.json')
         if (!html.includes('id="place-manifest"') && existsSync(sfPlaceFile)) {
           const manifestJson = JSON.stringify(JSON.parse(readFileSync(sfPlaceFile, 'utf8'))).replace(/</g, '\\u003c')

@@ -44,7 +44,7 @@ These hold everywhere in the sound code:
 - On an iPhone the ringer switch silences page audio unless the page says it is playing media, so `sound()` sets `navigator.audioSession.type = 'playback'` where it exists.
 - The page suspends the context while it is hidden (`visibilitychange` hidden, `pagehide`, or `freeze`) and pauses active external streaming providers (`radio.ts`), resuming on foreground (`visibilitychange` visible / `pageshow`) or iOS interruption recovery (`statechange`) without mutating saved mute preferences. On fatal GPU loss, `main/fail-card.ts` calls `silenceAudio` (`voice.silence()` in `main/pipelines.ts`) so gesture and visibility wake listeners are removed, `out.gain` is muted, and the context stays suspended instead of resuming ambient beds over a stopped canvas.
 - User **Master**, **SFX**, and **Music** levels plus quick **Mute** live in Settings → Audio & System (`audio-prefs.ts`, persisted as `vw.audioPrefs.v1`) and scale `dsp.ts` buses, `ai.ts` buses, external radio providers, and Voxelmorphism kit switch clicks cleanly without overwriting internal radio or ducking gains. Paused simulation (`hearing.setPaused(true)`) releases sustained combat/cleave/siren/horn loops so nothing runs away in the background.
-- On playable San Francisco boots, the honest boot gate (`engine/page/main/boot-gate.ts`, #1611) initializes `sound()` behind the opaque loading cover alongside UI and fleet meshes so audio is ready at camera handoff; non-SF and static landing pages still defer `sound()` until after the loader clears (`afterLoaderGone`). A worklet that fails to load leaves a silent page, not a broken one.
+- On playable San Francisco boots, the honest boot gate (`games/voxels-world/places/sf/main/boot-gate.ts`, #1611) initializes `sound()` behind the opaque loading cover alongside UI and fleet meshes so audio is ready at camera handoff; non-SF and static landing pages still defer `sound()` until after the loader clears (`afterLoaderGone`). A worklet that fails to load leaves a silent page, not a broken one.
 
 `dsp.ts` has no runtime imports, so the same file runs in Node as `new Synth(rate).render(left, right)`. Sample-rate filter and envelope coefficients are precomputed in the constructor, and undriven modal resonators and unity-cutoff voices take fast paths. The checks and the benchmark render the exact code the page plays.
 
@@ -486,7 +486,7 @@ All eight are in `npm run check` in `engine/`. To run one:
 ```sh
 cd engine
 node test/sound.mjs     # Node only
-node test/sound-audit.mjs # Node only: volume/mute routing, tab-blur suspend, iOS unlock, footsteps, sirens & pause cleanup
+node ../games/voxels-world/test/sound-audit.mjs # Node only: volume/mute routing, tab-blur suspend, iOS unlock, footsteps, sirens & pause cleanup
 node test/music.mjs     # Node only
 node test/judged.mjs    # Node and uv
 node test/heard.mjs     # the installed Chrome

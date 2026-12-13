@@ -76,7 +76,7 @@ Short, design-level facts. The full lists, with every limit, are in `game-mechan
 - **Authority.** In a shared world `world.mjs` runs the one core everyone sees. Of the page's mover asks,
   `engine/page/link.ts` forwards only `blast`, `ignite`, `ball` and `edit`; offers, holding and throwing go by their
   own paths (`far.act`, `far.ask`). `fight`, `igniteCell`, `jointsAddRope` and `jointsSetWinch` in
-  `engine/page/main.ts` return early when `far` is set, so most weapons are local visuals there; the Rocket's crater
+  `games/voxels-world/places/sf/main.ts` return early when `far` is set, so most weapons are local visuals there; the Rocket's crater
   is not (`shockwaveBlast` also calls `strike`). Stunts, delivery, tennis and the eggs are page-local, and a shared
   world has no street life (traffic, pedestrians, near misses, crashes are made only when `!far`, `main.ts`).
 - **Strangers.** In a lobby, the door (`LIMITS` in `engine/door.mjs`) lets a non-admin make 6 things a minute, keep

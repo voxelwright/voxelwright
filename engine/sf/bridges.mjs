@@ -272,7 +272,7 @@ export function shutSpans(survey, fixes = SHUT_FIXES) {
  * One-way spans whose vertices the survey lists against their traffic (OSM way ids), from the city run's street graphs
  * (each one-way road is the graph's in the direction it is driven): the survey joins its chains either way round. A
  * deck is painted by its traffic's left and right (core bridges.rs `deck_marking`: the yellow edge on the left), so
- * each carries the flag AGAINST (#712). `engine/test/intro-route.mjs` derives the list again where the graphs are.
+ * each carries the flag AGAINST (#712). `games/voxels-world/test/intro-route.mjs` derives the list again where the graphs are.
  */
 export const AGAINST_TRAFFIC = ['27652088', '27660104', '31487923', '31487927', '31609103', '48582250', '59766616', '119237653', '154966358', '510583844', '617730086', '778988054', '778988068', '876616474', '8915263', '930251366', '983283669']
 const AGAINST = 1 << 13

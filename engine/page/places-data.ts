@@ -1,0 +1,92 @@
+import type { SignStyle } from './storefront-signs.ts'
+
+export interface RawShop {
+  n: string
+  c: string
+  t: string
+  x: number
+  z: number
+  nx: number
+  nz: number
+  w: number
+  sw: number
+  h: number
+  s: number
+  p: string
+  bl: number
+  br?: string
+  po?: number
+  out?: number
+  /** Street address or street name from open-data extract (for map search & location disambiguation). */
+  a?: string
+  /** Full display name when longer than the storefront sign short label `n`. */
+  fn?: string
+  /** The fascia's width its neighbours on the wall leave it, metres; 0: it has none (sign-slots.ts `settleSlots`). */
+  fw?: number
+}
+
+export interface PlazaConfig {
+  pav: number
+  arch: number
+  lit: number
+  deck: number
+  stalls: number
+  tables: number
+  planters: number
+  bollards: number
+  lib: number
+  fnt: number
+  crowd: number
+  perf: number
+  acc: string
+  bg: string
+  ink: string
+}
+
+export interface RawPlaza {
+  id: string
+  n: string
+  label: string
+  sub: string
+  t: string
+  x: number
+  z: number
+  ex: number
+  ez: number
+  nx: number
+  nz: number
+  lu: number
+  lv: number
+  a: number
+  p: [number, number][]
+  k?: [number, number, number][]
+  bn?: [number, number][]
+  bk?: [number, number][]
+  fn?: [number, number][]
+  wt?: [number, number][]
+  mk?: number
+  cfg: PlazaConfig
+  hero?: number
+}
+
+export interface PlacesPayload {
+  version: number
+  frame: string
+  credits?: string
+  styles: [string, string, string, string, SignStyle['font'], number][]
+  shops: RawShop[]
+  plazas: RawPlaza[]
+}
+
+export interface NeighborhoodLand {
+  memory?: WebAssembly.Memory
+  world_trim_edited?(x: number, y: number, z: number, u: number, v: number, w: number): number
+  bay_street_faces_local?(x: number, z: number): number
+  bay_street_face_count?(): number
+  bay_street_blade_edited?(index: number, pier: number, x: number, z: number): number
+  bay_street_revision?(): bigint
+  ground_at(x: number, z: number): number
+  feet_at(x: number, z: number): number
+  top_at(x: number, z: number): number
+  world_kind(x: number, y: number, z: number): number
+}
