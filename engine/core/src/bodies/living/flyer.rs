@@ -24,6 +24,19 @@ impl FlyerState {
         Self { hover, lift, aloft: false, rolling: 0.0, rolled: 0.0 }
     }
 
+    /// Updates flight capabilities in place while preserving live `aloft`/`rolling`/`rolled` state (#1497).
+    #[inline]
+    pub fn retune_opt(prev: Option<Self>, hover: f32, lift: f32) -> Option<Self> {
+        (hover > 0.0 || lift > 0.0).then(|| match prev {
+            Some(mut fl) => {
+                fl.hover = hover;
+                fl.lift = lift;
+                fl
+            }
+            None => Self::new(hover, lift),
+        })
+    }
+
     /// Whether this flyer has any flight/hover capability.
     #[inline]
     pub fn can_fly(&self) -> bool {

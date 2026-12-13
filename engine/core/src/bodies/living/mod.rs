@@ -414,46 +414,39 @@ impl Live {
             (0.0, 0.0)
         };
 
-        // Preserve any active custom gravity/wall-cling frame across motor updates; preserve saved
-        // repairable panel cells & boost reserve when retuning an existing vehicle (#1141).
-        let prev_climb = self.walker().map_or(0.0, |w| w.climb);
-        let prev_clinger = match &self.archetype {
-            Archetype::WallClinger(wc) if wc.frame.is_some() || wc.base.is_some() || wc.cling => Some(*wc),
-            _ => None,
-        };
-        let prev_vehicle_saved = match &mut self.archetype {
-            Archetype::Vehicle(v) => Some((
-                std::mem::replace(&mut v.detached_panel_cells, std::array::from_fn(|_| Vec::new())),
-                v.carved_panels,
-                v.boost_fuel,
-            )),
-            _ => None,
-        };
+        // Preserve live archetype state across motor retunes (#1141, #1497):
+        // - Active WallClinger frame/base/cling + walker climb/climbing/reel + flight `aloft`/roll.
+        // - Existing Vehicle updates in place (keeping pilot, wheel omega, boost, wetness, stall, flight, saved panels).
+        // - Existing Walker / Flyer keeps `climbing`, `reel`, and flight `aloft`/roll.
         let has_flight = hover > 0.0 || lift > 0.0;
         let is_vehicle = !self.feet.is_empty() && !(self.steer == 0.0 && self.upright > 0.0) && !self.figure;
+        let prev_flight = self.flight().copied();
+        let prev_walker = self.walker().copied();
 
-        self.archetype = if let Some(mut wc) = prev_clinger {
-            wc.walker.climb = prev_climb;
-            wc.walker.flight = has_flight.then(|| FlyerState::new(hover, lift));
-            Archetype::WallClinger(wc)
-        } else if is_vehicle {
-            let mut veh = VehicleState::from_motor(&self.feet, self.front, sport, heavy, hover, lift);
-            if let Some((saved_cells, carved_panels, boost_fuel)) = prev_vehicle_saved {
-                veh.detached_panel_cells = saved_cells;
-                veh.carved_panels = carved_panels;
-                veh.boost_fuel = boost_fuel;
+        if let Archetype::WallClinger(wc) = &mut self.archetype
+            && (wc.frame.is_some() || wc.base.is_some() || wc.cling)
+        {
+            wc.walker.flight = FlyerState::retune_opt(wc.walker.flight, hover, lift);
+            return true;
+        }
+
+        if is_vehicle {
+            if let Archetype::Vehicle(veh) = &mut self.archetype {
+                veh.retune_from_motor(&self.feet, self.front, sport, heavy, hover, lift);
+            } else {
+                let mut veh = VehicleState::from_motor(&self.feet, self.front, sport, heavy, hover, lift);
+                veh.flight = FlyerState::retune_opt(prev_flight, hover, lift);
+                self.archetype = Archetype::Vehicle(Box::new(veh));
             }
-            Archetype::Vehicle(Box::new(veh))
         } else if has_flight && self.feet.is_empty() {
-            Archetype::Flyer(FlyerState::new(hover, lift))
+            self.archetype = Archetype::Flyer(
+                FlyerState::retune_opt(prev_flight, hover, lift).unwrap_or_else(|| FlyerState::new(hover, lift)),
+            );
         } else {
-            Archetype::Walker(WalkerState {
-                climb: prev_climb,
-                climbing: None,
-                reel: 0.0,
-                flight: has_flight.then(|| FlyerState::new(hover, lift)),
-            })
-        };
+            let mut wk = prev_walker.unwrap_or_default();
+            wk.flight = FlyerState::retune_opt(prev_flight, hover, lift);
+            self.archetype = Archetype::Walker(wk);
+        }
         true
     }
 
@@ -1641,11 +1634,12 @@ impl Bodies {
             }
         };
         let live = b.live.as_mut().unwrap();
+        // Only walkers/wall-clingers support custom gravity and wall-cling frames; refuse on vehicles/pure flyers
+        // so calling `down` never discards `VehicleState` or repairable panel cells (#1497).
         let cur_walker = match &live.archetype {
             Archetype::Walker(wk) => *wk,
             Archetype::WallClinger(wc) => wc.walker,
-            Archetype::Flyer(fl) => WalkerState { flight: Some(*fl), ..Default::default() },
-            Archetype::Vehicle(v) => WalkerState { flight: v.flight, ..Default::default() },
+            Archetype::Vehicle(_) | Archetype::Flyer(_) => return false,
         };
         if base.is_some() || cling {
             live.archetype = Archetype::WallClinger(WallClingerState {

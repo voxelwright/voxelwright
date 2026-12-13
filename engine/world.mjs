@@ -503,6 +503,9 @@ function live(id, value, rows, fresh, name = '', beforePost) {
     if (name) known.name = name
     if (known.body) {
       const { ok, trimmed } = applyMotorWithDamage(known, cleanControls.motor, cleanControls.scheme)
+      if (ok && cleanControls.motor.mass && JSON.stringify(prev.motor?.mass ?? null) !== JSON.stringify(cleanControls.motor.mass)) {
+        massOf(known.body, cleanControls.motor.mass)
+      }
       if (ok && trimmed && known.damage) {
         known.damage.rev++
         known.lastDamageSig = damageSignature(known.damage)
@@ -537,6 +540,13 @@ function live(id, value, rows, fresh, name = '', beforePost) {
 }
 /** Gives a body its motor. False where the core will not take it (a number past what it reads). */
 const motorOf = (body, motor) => { const room = core.edits_room(motor.length); new Float32Array(core.memory.buffer, room, motor.length).set(motor); return core.living_motor(body, motor.length) }
+/** Applies an optional intact mass / ballast spec to a living vehicle (#1497). Must be called after consuming `living_spawn` output words. */
+const massOf = (body, mass) => {
+  if (!mass || typeof core.living_mass !== 'function') return
+  const [cx, cy, cz] = mass.com ?? [Number.NaN, Number.NaN, Number.NaN]
+  const [ix, iy, iz] = mass.moments ?? [0, 0, 0]
+  core.living_mass(body, mass.mass ?? 0, cx, cy, cz, ix, iy, iz)
+}
 /** Has the core make a living thing's body, from its cells (`g`, or its rows as it was made), where it last slept. False where it could not. */
 function rise(id, a, fresh, g = grid(a.rows, false), beforePost) {
   if (!g) return false
@@ -554,6 +564,9 @@ function rise(id, a, fresh, g = grid(a.rows, false), beforePost) {
   if (typeof driven !== 'undefined') driven.tune(id)
   beforePost?.()
   told(n, false, 'kept')
+  // Apply intact vehicle ballast mass/COM/moments after `told(n)` consumes `living_spawn`'s words,
+  // and before replaying any durable cuts so cuts shift the ballasted COM identically to solo (#1497).
+  massOf(body, a.controls.motor.mass)
   // Restore durable structural cuts and physical vehicle damage before placing at rest pose (#1151).
   if (!fresh && a.controls.damage) {
     a.damage = cloneDamage(a.controls.damage)

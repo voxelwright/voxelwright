@@ -207,7 +207,7 @@ impl VehicleState {
             (true, false) => DrivetrainKind::Fwd,
             _ => DrivetrainKind::Rwd,
         };
-        let flight = (hover > 0.0 || lift > 0.0).then(|| FlyerState::new(hover, lift));
+        let flight = FlyerState::retune_opt(None, hover, lift);
         Self {
             steer_now: 0.0,
             steer_rad: 0.0,
@@ -250,6 +250,58 @@ impl VehicleState {
             pilot_steer: None,
             flight,
         }
+    }
+
+    /// Updates motor-derived fields in place when an existing vehicle receives a new motor (#1497).
+    /// Preserves live runtime state (`pilot`, `elec_stall`, `wetness`, `surface_grip`, `boost_*`,
+    /// `overturned`, `air_time`, assist overrides, saved repairable panel cells, flight `aloft`/roll,
+    /// and per-wheel spin `omega`) while resetting only what `Live::set` historically cleared.
+    pub fn retune_from_motor(
+        &mut self,
+        feet: &[super::Foot],
+        front: u8,
+        sport: f32,
+        heavy: f32,
+        hover: f32,
+        lift: f32,
+    ) {
+        let fwd = FRONTS[front as usize];
+        let (mut lo, mut hi) = (f32::MAX, f32::MIN);
+        let (mut has_front_drv, mut has_rear_drv) = (false, false);
+        for (i, w) in self.wheels.iter_mut().enumerate() {
+            if let Some(f) = feet.get(i) {
+                let along = dot(f.at, fwd);
+                lo = lo.min(along);
+                hi = hi.max(along);
+                w.radius = WheelDyn::radius_from_reach(f.reach);
+                if f.drives {
+                    if f.steers {
+                        has_front_drv = true;
+                    } else {
+                        has_rear_drv = true;
+                    }
+                }
+            } else {
+                *w = WheelDyn::default();
+            }
+        }
+        self.wheelbase = if hi > lo { hi - lo } else { 28.0 };
+        self.drivetrain = match (has_front_drv, has_rear_drv) {
+            (true, true) => DrivetrainKind::Awd,
+            (true, false) => DrivetrainKind::Fwd,
+            _ => DrivetrainKind::Rwd,
+        };
+        self.sport = sport;
+        self.heavy = heavy;
+        self.flight = FlyerState::retune_opt(self.flight, hover, lift);
+        self.detached_wheels = 0;
+        self.carved_wheels = 0;
+        self.wheel_health = [1.0; 4];
+        self.detached_panels = 0;
+        self.panel_health = [1.0; 6];
+        self.steer_rad = 0.0;
+        self.road_grade = 0.0;
+        self.road_cross = 0.0;
     }
 
     #[inline]

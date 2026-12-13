@@ -1,6 +1,6 @@
 //! Deterministic Rung-2 wheel-spin vehicle dynamics & typed `Live` archetype regression tests (#1497).
 use super::surface::{SurfaceClass, material_base_grip, surface_extra_rr, surface_slide_ratio};
-use super::tests::{car, fast_car, level, run, shell, skidpad, spot, the};
+use super::tests::{car, fast_car, level, person, run, shell, skidpad, spot, the};
 use super::vehicle::{DrivetrainKind, PEAK_SLIP_ANGLE, PEAK_SLIP_RATIO, brush_tyre_envelope, load_sensitivity};
 use super::*;
 use crate::bodies::ballast::MassSpec;
@@ -485,4 +485,67 @@ fn rung2_front_heavy_two_wheeler_full_lock_turn_never_spins_out() {
     }
     assert!(min_fwd > 20.0, "front-heavy scooter full-lock turn must stay forward: min_fwd={min_fwd:.1}");
     assert!(max_yaw < 4.5, "front-heavy scooter yaw rate must stay bounded: max_yaw={max_yaw:.2} rad/s");
+}
+
+#[test]
+fn rung2_motor_retune_preserves_live_vehicle_and_flyer_state_and_down_guards_vehicle() {
+    let mut bodies = Bodies::new();
+    let low = skidpad(&mut bodies);
+    let cid = car(&mut bodies, low);
+    run(&mut bodies, 0.5, cid, [0.0; 3]);
+    // Spin up the car, attach a pilot line, trigger electrical stall, wetness, boost, and surface grip override.
+    run(&mut bodies, 1.0, cid, [1.0, 0.0, 0.0]);
+    let line = [low[0] as f32, low[2] as f32, low[0] as f32 + 500.0, low[2] as f32];
+    assert!(bodies.pilot(cid, &line, 0.0, 100.0));
+    bodies.drive_aux(cid, 1.0, 0.65, 0.72);
+    bodies.living(cid).unwrap().live.as_mut().unwrap().apply_electrical_shock(1.0, 2.5);
+    let omega_before = the(&bodies, cid).live.as_ref().unwrap().vehicle().unwrap().wheels[0].omega;
+    assert!(omega_before > 1.0, "driven wheel should be spinning before retune: {omega_before}");
+
+    // Mid-drive motor retune (e.g. tellGrip): must preserve wheel omega, pilot, stall, wetness, surface grip, boost.
+    let mut retuned = vec![0.0, 1.12, 60.0, 200.0, 0.55, 0.0, 0.0, 0.0, 0.0, 0.0, 120.0];
+    for (x, z, front) in [(7.0, 1.0, false), (7.0, 17.0, false), (35.0, 1.0, true), (35.0, 17.0, true)] {
+        retuned.extend([x, 3.0, z, 6.0, front as u32 as f32, !front as u32 as f32]);
+    }
+    assert!(bodies.motor(cid, &retuned));
+    {
+        let veh = the(&bodies, cid).live.as_ref().unwrap().vehicle().expect("stays Vehicle after retune");
+        assert!((veh.wheels[0].omega - omega_before).abs() < 1e-4, "wheel omega preserved across retune");
+        assert!(veh.pilot.is_some(), "pilot preserved across motor retune");
+        assert!(veh.elec_stall > 0.0, "electrical stall preserved across retune");
+        assert!((veh.wetness - 0.65).abs() < 1e-4, "wetness preserved across retune");
+        assert!((veh.surface_grip - 0.72).abs() < 1e-4, "surface_grip preserved across retune");
+        assert!(veh.boost_ask, "boost request preserved across retune");
+    }
+
+    // Calling down() on a Vehicle must be refused without destroying VehicleState.
+    assert!(!bodies.down(cid, [1.0, 0.0, 0.0], true), "down() must refuse Vehicle archetype");
+    assert!(matches!(the(&bodies, cid).live.as_ref().unwrap().archetype, Archetype::Vehicle(_)));
+
+    // Flying figure motor retune must preserve `flight.aloft`, `climb`, and `reel`.
+    let pid = person(&mut bodies, [low[0] + 60, low[1] + 5, low[2]], 50.0);
+    let mut fig_motor = [
+        0.0, 1.0, 300.0, 90.0, 0.0, 0.0, 120.0, 30.0, 6.0, 110.0, 400.0,
+        2.5, 0.5, 2.5, 6.0, 0.0, 1.0,
+    ];
+    assert!(bodies.motor(pid, &fig_motor));
+    bodies.ways(pid, 100.0, 12.0);
+    // Lift off into flight, then re-send motor (as person.ts does when switching canopy/fly speed).
+    for _ in 0..30 {
+        bodies.walk(pid, 0.0, 0.0, 0.0, 1.0, false);
+        bodies.out.clear();
+        bodies.advance(1.0 / 60.0);
+    }
+    assert!(
+        the(&bodies, pid).live.as_ref().unwrap().flight().is_some_and(|f| f.aloft),
+        "figure should be aloft before retune"
+    );
+    fig_motor[3] = 75.0; // e.g. canopy glide pace update
+    fig_motor[6] = 40.0; // canopy sink rate
+    assert!(bodies.motor(pid, &fig_motor));
+    let live_p = the(&bodies, pid).live.as_ref().unwrap();
+    let fl = live_p.flight().expect("walker retains flight after retune");
+    assert!(fl.aloft, "flying figure must stay aloft across motor retune");
+    assert!((fl.lift - 40.0).abs() < 1e-4, "flight lift updated to retuned value");
+    assert!((live_p.walker().unwrap().climb - 12.0).abs() < 1e-4, "walker climb preserved across retune");
 }
