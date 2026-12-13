@@ -4,14 +4,12 @@
 import { STYLE_C } from './style.ts'
 import { releaseBuffer, wasmView } from './wasm.ts'
 
-interface CookCore {
-  memory: WebAssembly.Memory
-  bay_room(bytes: number): number
-  bay_bridges?(): number
-  bay_cook(stripWires: number): number
-  bay_cooked(): number
-  bay_style?(on: number): void
-}
+import type { CoreSubset } from './core-abi.d.ts'
+
+type CookCore = CoreSubset<
+  'bay_room' | 'bay_cook' | 'bay_cooked',
+  'bay_bridges' | 'bay_style'
+>
 
 /** `style`: the page's Style C flag (#1057): the cook reads walls by it, so a cooked pack carries its walls. */
 type CookAsk = { id: number; buf: ArrayBuffer; stripWires: boolean; style?: boolean }

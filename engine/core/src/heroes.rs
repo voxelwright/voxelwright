@@ -4586,7 +4586,7 @@ mod tests {
         assert!(n > 2000 && n % 2 == 0, "{n} words");
         let words = FACES.with_borrow(|f| f.clone());
         let mut looks = [0usize; 6];
-        for f in words.chunks_exact(2) {
+        for f in words.as_chunks::<2>().0 {
             let (long, axis, side) = ((f[1] & 255) as i32, (f[1] >> 8 & 3) as usize, (f[1] >> 10 & 1) as usize);
             looks[axis * 2 + side] += 1;
             let start = [(f[0] & 1023) as i32, (f[0] >> 10 & 1023) as i32, (f[0] >> 20 & 1023) as i32];
@@ -5347,7 +5347,7 @@ mod tests {
                 let mut trunk = false;
                 let mut crown = std::collections::BTreeSet::new();
                 let mut highest = 0.0_f32;
-                for pair in words.chunks_exact(2) {
+                for pair in words.as_chunks::<2>().0 {
                     let (a, b) = (pair[0], pair[1]);
                     let axis = (b >> 8) & 3;
                     let x = ((a & 1023) as i32 + from[0]) as f32 * 0.4 + 0.2;
@@ -5458,7 +5458,7 @@ mod tests {
         let (y, w) = (2.0, 6.6);
         let coarse: std::collections::BTreeSet<Kind> = (0..120).map(|i| conservatory(-25.0 + i as f32 * 0.4, y, w, 0.4)).filter(|&k| k != 0).collect();
         assert_eq!(coarse.len(), 1, "{coarse:?}");
-        assert_eq!((|k: Kind| (k >> 8) as u8)(*coarse.iter().next().unwrap()), WHITE);
+        assert_eq!((*coarse.iter().next().unwrap() >> 8) as u8, WHITE);
         // A fine cell still finds the bars.
         let fine: Vec<Kind> = (0..200).map(|i| conservatory(-25.0 + i as f32 * 0.05, y, w, 0.1)).collect();
         assert!(fine.iter().any(|&k| material(k) == WOOD), "{fine:?}");

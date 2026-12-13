@@ -1048,7 +1048,7 @@ mod tests {
 
     #[test]
     fn broadphase_raycast_hits_intersected_and_skips_missed() {
-        let boxes = vec![
+        let boxes = [
             Aabb::new([10.0, 0.0, -2.0], [14.0, 4.0, 2.0]),   // 0: on +X ray
             Aabb::new([30.0, 1.0, -1.0], [36.0, 5.0, 1.0]),   // 1: on +X ray further out
             Aabb::new([20.0, 10.0, -2.0], [24.0, 14.0, 2.0]), // 2: above ray (missed)

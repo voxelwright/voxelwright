@@ -156,7 +156,7 @@ impl Bodies {
         let report = match cut_kind {
             SKIN_CUT_SPHERE => {
                 let r = orig_params[3];
-                if !(r > 0.0) {
+                if r.is_nan() || r <= 0.0 {
                     return 0;
                 }
                 let local = carve::LocalSphere { center: to_cur_local([orig_params[0], orig_params[1], orig_params[2]]), radius: r };
@@ -164,7 +164,7 @@ impl Bodies {
             }
             SKIN_CUT_PLANE => {
                 let half = orig_params[6];
-                if !(half > 0.0) {
+                if half.is_nan() || half <= 0.0 {
                     return 0;
                 }
                 let local = carve::LocalPlane {
@@ -176,7 +176,7 @@ impl Bodies {
             }
             SKIN_CUT_CAPSULE => {
                 let r = orig_params[6];
-                if !(r > 0.0) {
+                if r.is_nan() || r <= 0.0 {
                     return 0;
                 }
                 let local = carve::LocalCapsule {
@@ -1077,7 +1077,8 @@ impl Bodies {
         } else {
             self.ground.push(crater, false, None);
         }
-        let tall = radius >= FAR_FROM && radius >= 20 && Self::tall_far_center(at).is_some();
+        const { assert!(FAR_FROM <= 20) };
+        let tall = radius >= 20 && Self::tall_far_center(at).is_some();
         let size = if Self::fitting_chip(in_shop, hit_materials) {
             Self::DISPLAY_SUPPORT
         } else {
@@ -1188,7 +1189,7 @@ impl Bodies {
         // When loose pieces would exceed remaining body slots, prioritize the largest structural slabs so giant
         // collapsing sections always become rigid bodies while tiny splinters gracefully become dust.
         if self.list.len().saturating_add(pieces.len()) > body_cap || pieces.len() > max_bodies {
-            pieces.sort_unstable_by(|a, b| b.cells.cmp(&a.cells));
+            pieces.sort_unstable_by_key(|p| std::cmp::Reverse(p.cells));
         }
         let mut made = 0;
         let mut debris = self.list.iter().filter(|b| b.live.is_none() && !b.asleep).count();

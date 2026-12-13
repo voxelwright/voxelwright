@@ -71,7 +71,7 @@ fn run(bodies: &mut Bodies, seconds: f32) -> Vec<Run> {
         while i < out.len() {
             let (tag, n) = (out[i], out[i + 1] as usize);
             if tag == EDIT {
-                for r in out[i + 8..i + 2 + n].chunks_exact(5) {
+                for r in out[i + 8..i + 2 + n].as_chunks::<5>().0 {
                     put.push(Run { x0: r[0] as i32, x1: r[1] as i32, y: r[2] as i32, z: r[3] as i32, kind: r[4] as Kind });
                 }
             }

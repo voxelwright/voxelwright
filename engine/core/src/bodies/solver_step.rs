@@ -550,7 +550,7 @@ impl Bodies {
         proj_targets.clear();
         shock_targets.clear();
         events.clear();
-        events.extend(self.ballistics.events.drain(..));
+        events.append(&mut self.ballistics.events);
 
         // Shots and shockwaves fly in the world's own cells (`Origin`): what they may hit is told to them there.
         let o = self.origin;
@@ -1812,7 +1812,7 @@ impl Bodies {
                 });
             }
             if !self.joints.thrusters().is_empty() && !joint_bodies.is_empty() {
-                let _ = self.joints.step_thrusters(&mut joint_bodies, h);
+                self.joints.step_thrusters(&mut joint_bodies, h);
             }
             let mut events: Vec<crate::joints::JointEvent> = Vec::new();
             if !joint_bodies.is_empty() && self.joints.active_count() > 0 {

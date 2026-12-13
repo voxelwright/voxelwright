@@ -1,7 +1,9 @@
 //! SF's wearing surface. Voxel rays decide *whether* a road is present and which
 //! deck it belongs to. Only refine a hit on the original asphalt top. Coordinates
 //! stay split into integer cells and small offsets all the way to a tyre patch.
-use super::{MARKS, MarkError, PACKS, Pack, pick};
+#[cfg(test)]
+use super::state_with_mut;
+use super::{MarkError, Pack, STATE, pick, state_with_ref};
 use std::collections::HashMap;
 
 const SIDE: usize = 128;
@@ -52,13 +54,13 @@ pub fn field(x: i32, z: i32) -> *const f32 {
         out[0] = x0 as f32;
         out[1] = z0 as f32;
         let (raw, grade) = out[2..START].split_at_mut(SIDE * SIDE);
-        PACKS.with_borrow(|packs| {
-            for (j, row) in raw.chunks_exact_mut(SIDE).enumerate() {
+        STATE.with(|s| state_with_ref(&s.packs, |packs| {
+            for (j, row) in raw.as_chunks_mut::<SIDE>().0.iter_mut().enumerate() {
                 for (i, val) in row.iter_mut().enumerate() {
                     *val = knot(packs, x0 + i as i32 * STEP, z0 + j as i32 * STEP);
                 }
             }
-        });
+        }));
         grade.copy_from_slice(raw);
         for j in 1..SIDE - 1 {
             for i in 1..SIDE - 1 {
@@ -67,7 +69,7 @@ pub fn field(x: i32, z: i32) -> *const f32 {
             }
         }
         out[START] = 0.0;
-        MARKS.with_borrow(|m| m.lines.field_detail(x0 + 240, z0 + 240, out));
+        STATE.with(|s| state_with_ref(&s.marks, |m| m.lines.field_detail(x0 + 240, z0 + 240, out)));
         out.as_ptr()
     })
 }
@@ -91,7 +93,7 @@ pub fn height(cell: [i32; 3], fx: f32, fz: f32) -> Option<f32> {
 /// Height and loss of standing water down a grade. Differentiate the
 /// same continuous spline used for contact, including between metre knots.
 pub fn profile([x, y, z]: [i32; 3], fx: f32, fz: f32) -> Option<(f32, f32)> {
-    PACKS.with_borrow(|packs| {
+    STATE.with(|s| state_with_ref(&s.packs, |packs| {
         let p = pick(packs, x, z, 1)?;
         if p.gstep != STEP || p.ground(x, z) != y {
             return None;
@@ -115,14 +117,14 @@ pub fn profile([x, y, z]: [i32; 3], fx: f32, fz: f32) -> Option<(f32, f32)> {
             && (z0 - p.gz0) % STEP == 0
         {
             let base = ((z0 - p.gz0) / STEP * p.gw + (x0 - p.gx0) / STEP) as usize;
-            for (j, row) in raw.chunks_exact_mut(5).enumerate() {
+            for (j, row) in raw.as_chunks_mut::<5>().0.iter_mut().enumerate() {
                 let start = base + j * p.gw as usize;
                 for (v, &y) in row.iter_mut().zip(&p.ground[start..start + 5]) {
                     *v = y as f32 + 1.0;
                 }
             }
         } else {
-            for (j, row) in raw.chunks_exact_mut(5).enumerate() {
+            for (j, row) in raw.as_chunks_mut::<5>().0.iter_mut().enumerate() {
                 for (i, v) in row.iter_mut().enumerate() {
                     *v = knot(packs, x0 + i as i32 * STEP, z0 + j as i32 * STEP);
                 }
@@ -150,7 +152,7 @@ pub fn profile([x, y, z]: [i32; 3], fx: f32, fz: f32) -> Option<(f32, f32)> {
         let grade2 = slope[0] * slope[0] + slope[1] * slope[1];
         let runoff = -0.24 * grade2 / (0.36 + grade2);
         ((h - (y + 1) as f32).abs() <= 1.0).then_some((h, runoff))
-    })
+    }))
 }
 
 #[derive(Default)]
@@ -197,7 +199,7 @@ impl Lines {
         use MarkError::Invalid;
         let mut lines = Self::default();
         let mut budget = if surface_only { FINISH_REFS } else { 2_000_000usize };
-        for s in words.chunks_exact(5) {
+        for s in words.as_chunks::<5>().0 {
             // The page needs crossing ends, profiles, drainage and shoe sounds.
             // Sector workers keep coverage alone. Movers take every style.
             if surface_only && (s[4] & 15) < 13 {
@@ -489,11 +491,11 @@ fn band(d: f32, radius: f32) -> f32 {
 
 /// Surveyed top cell before edits, for the support check between wheel hits.
 pub fn original(x: i32, z: i32) -> Option<i32> {
-    PACKS.with_borrow(|packs| {
+    STATE.with(|s| state_with_ref(&s.packs, |packs| {
         pick(packs, x, z, 1)
             .filter(|p| p.gstep == STEP)
             .map(|p| p.ground(x, z))
-    })
+    }))
 }
 
 // From markStencil in the actual drawing shader. The 48x48 masks cover
@@ -598,7 +600,7 @@ pub fn contact(
     mut supported: impl FnMut(i32, i32) -> bool,
 ) -> Contact {
     let mut c = Contact::default();
-    MARKS.with_borrow(|m| {
+    STATE.with(|s| state_with_ref(&s.marks, |m| {
         let count = (travel[0].abs().max(travel[1].abs()) * 1.5)
             .ceil()
             .clamp(1.0, 10.0) as i32;
@@ -634,7 +636,7 @@ pub fn contact(
                 c.finish.drain += sample.finish.drain * scale;
             }
         }
-    });
+    }));
     c
 }
 
@@ -679,7 +681,7 @@ mod tests {
     #[test]
     fn patch_sweeps_marks_across_bins_and_respects_decks() {
         let lines = Lines::read(&[196, 0, 600, 0, 2 | (70 << 8), 0, 100, 600, 100, 7]).unwrap();
-        MARKS.with_borrow_mut(|marks| marks.lines = lines);
+        STATE.with(|s| state_with_mut(&s.marks, |marks| marks.lines = lines));
         // A 72 m/s wheel covers 6 cells per step. Both ends miss the stud at x=256.
         let at = |x, y, travel| contact([x, y, 0], 0.0, 0.0, [travel, 0.0]);
         assert_eq!(at(253, 20, 0.0).stud + at(259, 20, 0.0).stud, 0.0);
@@ -698,7 +700,7 @@ mod tests {
     #[test]
     fn sweep_includes_the_far_end_and_the_previous_bin() {
         let lines = Lines::read(&[0, 0, 100, 0, 1, 100, 231, 200, 231, 4]).unwrap();
-        MARKS.with_borrow_mut(|marks| marks.lines = lines);
+        STATE.with(|s| state_with_mut(&s.marks, |marks| marks.lines = lines));
         let end = contact([109, 20, 0], 0.1, 0.0, [10.0, 0.0]);
         let across = contact([153, 20, 256], 0.0, 0.0, [0.0, 10.0]);
         super::super::clear();
@@ -721,7 +723,7 @@ mod tests {
         let mut records = [-300, 50, 300, 50, 14 | (20 << 24)].repeat(500);
         records.extend([2900, 50, 3100, 50, 13 | (31 << 24)]);
         let lines = Lines::index(&records, true).unwrap();
-        MARKS.with_borrow_mut(|m| m.lines = lines);
+        STATE.with(|s| state_with_mut(&s.marks, |m| m.lines = lines));
         field(0, 0);
         FIELD.with_borrow(|out| {
             assert_eq!(out.len(), START + 1);
@@ -768,7 +770,7 @@ mod tests {
         ];
         let lines = Lines::index(&records, true).unwrap();
         assert_eq!(lines.segments.len(), 4);
-        MARKS.with_borrow_mut(|m| m.lines = lines);
+        STATE.with(|s| state_with_mut(&s.marks, |m| m.lines = lines));
         field(0, 0);
         FIELD.with_borrow(|out| {
             assert_eq!(out[START], DETAIL as f32);
@@ -820,7 +822,7 @@ mod tests {
     fn tread_follows_stencil_ink_in_travel_direction() {
         let lines =
             Lines::read(&[0, 100, 28, 100, 12 | 5 << 24, 100, 0, 100, 28, 12 | 5 << 24]).unwrap();
-        MARKS.with_borrow_mut(|m| m.lines = lines);
+        STATE.with(|s| state_with_mut(&s.marks, |m| m.lines = lines));
         let at = |x, z| contact([x, 20, z], 0.0, 0.0, [0.0; 2]);
         assert!(at(10, 100).paint > 0.8);
         assert_eq!(at(10, 103).paint, 0.0);

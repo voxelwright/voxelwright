@@ -178,9 +178,7 @@ pub struct Field {
     pub packed: Vec<u16>,
 }
 
-fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-}
+use crate::math::dot3 as dot;
 fn finite3(a: [f32; 3]) -> bool {
     a.iter().all(|v| v.is_finite())
 }
@@ -264,7 +262,7 @@ impl Field {
             return Err(Reject::TooMany);
         }
         for w in &spec.wheels {
-            if !finite3(w.centre) || !(w.radius > 0.0) || !(w.half_width > 0.0) || w.axis > 2 {
+            if !finite3(w.centre) || w.radius.is_nan() || w.radius <= 0.0 || w.half_width.is_nan() || w.half_width <= 0.0 || w.axis > 2 {
                 return Err(Reject::BadWheel);
             }
         }

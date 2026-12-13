@@ -80,7 +80,7 @@ impl Bodies {
             const BLAST_HEAP_CAP: usize = 4_000;
             if loose.len() > BLAST_HEAP_CAP {
                 let extra = loose.len() - BLAST_HEAP_CAP;
-                let step = (loose.len() + BLAST_HEAP_CAP - 1) / BLAST_HEAP_CAP;
+                let step = loose.len().div_ceil(BLAST_HEAP_CAP);
                 let mut kept = Vec::with_capacity(BLAST_HEAP_CAP);
                 for (idx, item) in loose.iter().copied().enumerate() {
                     if idx % step == 0 {
@@ -243,7 +243,7 @@ impl Bodies {
     /// gone from the world at once, and a blast of its own, bigger the more of it there was, goes off where its
     /// middle was a moment later: so a row of them goes off one after another, each caught by the last.
     pub(super) fn go_up(&mut self, seeds: &[[i32; 3]]) {
-        let mut seen: std::collections::HashSet<[i32; 3], BuildHasherDefault<Mix>> = Default::default();
+        let mut seen: crate::hash::FastSet<[i32; 3]> = Default::default();
         for &seed in seeds {
             if seen.contains(&seed) || !charged(self.ground.kind(seed[0], seed[1], seed[2])) {
                 continue;

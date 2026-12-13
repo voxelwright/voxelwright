@@ -31,7 +31,7 @@ apply. Challenge a choice by showing the case in our code; the identities themse
 
 Checked against the code at `f6c6b401` (2026-12-01). The code wins if it has moved.
 
-- **The frame.** `engine/core/src/bay.rs` (header): a cell is 10 cm; **x is east, z is south**, counted from UTM
+- **The frame.** `engine/core/src/bay/mod.rs` (header): a cell is 10 cm; **x is east, z is south**, counted from UTM
   zone 10N (500,000 m E, 4,250,000 m N); **y is up**. `cross(east, up) = south`, so the frame is
   **right-handed**. San Francisco sits around x 516,000 and z 664,000 cells (`engine/sf/realm.json` arrival
   `[516466.6, 859.8, 664022.6]`); city-scale `f32` precision is `simulation-numerics` rule 7.

@@ -23,7 +23,9 @@ import { sceneOf, type Scene } from './scene.ts'
 /** How the core pulls things down, cells a second each second (bodies.rs `G`). */
 export const G = 98
 
-export interface Core { memory: WebAssembly.Memory; ground_at(x: number, z: number): number; world_kind(x: number, y: number, z: number): number; edits_room(words: number): number; merge_rows(lod: number, x0: number, x1: number, z0: number, z1: number): number; merged_words(): number }
+import type { CoreSubset } from '../page/core-abi.d.ts'
+
+export type Core = CoreSubset<'ground_at' | 'world_kind' | 'edits_room' | 'merge_rows' | 'merged_words'>
 
 /** What is under a place on the picture: how far off (cells), where, and of what. */
 export interface Met { t: number; at: [number, number, number]; material: number; colour: number }

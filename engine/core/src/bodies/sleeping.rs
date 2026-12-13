@@ -359,7 +359,7 @@ fn what_was_put_to_sleep_from_outside_stays_asleep() {
 fn flat_bay_pack(gx0: i32, gz0: i32, gstep: i32, gw: i32, y: i16) -> Vec<u8> {
     let mut b = Vec::with_capacity(64 + (gw * gw) as usize * 2);
     for v in [0x3159_4142, 0, 0, (gw - 1) * gstep, gstep, gw, gx0, gz0, 0, 0, 0, 0, 0, 0, 0, 0] {
-        b.extend((v as i32).to_le_bytes());
+        b.extend(v.to_le_bytes());
     }
     for _ in 0..(gw * gw) {
         b.extend(y.to_le_bytes());

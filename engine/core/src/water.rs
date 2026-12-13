@@ -90,25 +90,9 @@ fn invert_sym_3x3(m: &[[f32; 3]; 3]) -> [[f32; 3]; 3] {
     }
 }
 
-#[inline]
-fn v_add(a: [f32; 3], b: [f32; 3]) -> [f32; 3] { [a[0] + b[0], a[1] + b[1], a[2] + b[2]] }
 #[cfg(test)]
-#[inline]
-fn v_sub(a: [f32; 3], b: [f32; 3]) -> [f32; 3] { [a[0] - b[0], a[1] - b[1], a[2] - b[2]] }
-#[inline]
-fn v_scale(a: [f32; 3], k: f32) -> [f32; 3] { [a[0] * k, a[1] * k, a[2] * k] }
-#[inline]
-fn v_dot(a: [f32; 3], b: [f32; 3]) -> f32 { a[0] * b[0] + a[1] * b[1] + a[2] * b[2] }
-#[inline]
-fn v_cross(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
-    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
-}
-#[inline]
-fn q_turn(q: [f32; 4], v: [f32; 3]) -> [f32; 3] {
-    let u = [q[0], q[1], q[2]];
-    let t = v_scale(v_cross(u, v), 2.0);
-    v_add(v_add(v, v_scale(t, q[3])), v_cross(u, t))
-}
+use crate::math::sub3 as v_sub;
+use crate::math::{add3 as v_add, cross3 as v_cross, dot3 as v_dot, quat_rotate as q_turn, scale3 as v_scale};
 #[inline]
 fn rot_basis(rot: [f32; 4]) -> ([f32; 3], [f32; 3], [f32; 3]) {
     let len2 = rot[0] * rot[0] + rot[1] * rot[1] + rot[2] * rot[2] + rot[3] * rot[3];
@@ -1249,7 +1233,7 @@ impl Water {
     /// Water from anywhere (#226): `cells` of it let go at a place in the world, onto the floor under there. The
     /// window opens round the first of it. Whether it was in the window.
     pub fn pour_at(&mut self, ground: &mut Ground, x: i32, y: i32, z: i32, cells: f32, fluid: u8) -> bool {
-        if !(cells > 0.0) {
+        if cells.is_nan() || cells <= 0.0 {
             return false;
         }
         if self.slot.is_empty() {

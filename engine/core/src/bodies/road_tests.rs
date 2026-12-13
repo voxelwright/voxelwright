@@ -36,12 +36,7 @@ fn street(metres_per_rise: usize, lines: &[[i32; 5]]) -> Street {
     }
     for (size, stride) in [(101, 1), (201, 2)] {
         for i in 0..size * size {
-            let h = 20i16
-                + if metres_per_rise != 0 {
-                    ((i % size) / stride / metres_per_rise) as i16
-                } else {
-                    0
-                };
+            let h = 20i16 + (((i % size) / stride) as usize).checked_div(metres_per_rise).unwrap_or(0) as i16;
             bytes.extend(h.to_le_bytes());
         }
     }

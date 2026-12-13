@@ -96,7 +96,7 @@ fn a_person_walks_through_a_bush_and_is_stopped_by_wood() {
 #[test]
 fn a_brick_falls_through_a_crown_slowed_and_a_person_cannot_stand_on_one() {
     let mut bodies = Bodies::new();
-    let low = living::tests::level(&mut bodies);
+    let _low = living::tests::level(&mut bodies);
     // A crown 3 m deep whose underside is 2 m over the road.
     let crown: Vec<Run> = (2420..2450).flat_map(|y| (4030..4090).map(move |z| Run { x0: 730, x1: 800, y, z, kind: kind(LEAVES, OWN) })).collect();
     bodies.ground.push(Edit::Runs(crown), false, None);

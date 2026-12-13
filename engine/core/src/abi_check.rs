@@ -240,6 +240,69 @@ fn living_damage_json(s: &mut String) {
     );
 }
 
+/// Binary `told` stream schemas emitted by `bodies/mod.rs`, `water.rs`, and `ragdoll.rs` (#1499).
+/// Locks record tags, fixed header word counts (`LEAST`), repeated item word strides (`STRIDE`),
+/// and key word offsets across Rust and `page/told.ts` / `page/ragdoll-bridge.ts` / `page/water.ts`.
+fn streams_json(s: &mut String) {
+    use crate::bodies::{
+        BORN, BROKE, BURST, DISPLAY_CUT, DUST, EDIT, EDIT_BOXES, FELLED, FIGURE, FIRE, FLOW, GONE,
+        LIVE, MOVES, POSE, SKIN_CLIP, STRUCK,
+    };
+    use crate::ragdoll::POSE_WIRE_BYTES;
+    const POSE_PACKED_WORDS: usize = POSE_WIRE_BYTES.div_ceil(4);
+    const POSE_RECORD_WORDS: usize = 1 + POSE_PACKED_WORDS;
+    const _: () = assert!(POSE_WIRE_BYTES == 67);
+    const _: () = assert!(POSE_PACKED_WORDS == 17);
+    const _: () = assert!(POSE_RECORD_WORDS == 18);
+
+    // Every stream record is encoded in `bodies.out` as `[tag: u32, payload_words: u32, ...payload]`.
+    // `least` is the minimum payload word count (`told.ts` `LEAST`); `stride` is the per-item word
+    // stride for repeated trailing items (`told.ts` `STRIDE`, or `0` when unstrided/fixed).
+    let _ = write!(
+        s,
+        concat!(
+            "\"EDIT\":{{\"tag\":{},\"least\":6,\"stride\":5,\"offsets\":{{\"box\":0,\"runs\":6}}}},",
+            "\"EDIT_BOXES\":{{\"tag\":{},\"least\":6,\"stride\":7,\"offsets\":{{\"box\":0,\"boxes\":6}}}},",
+            "\"DISPLAY_CUT\":{{\"tag\":{},\"least\":6,\"stride\":7,\"offsets\":{{\"box\":0,\"boxes\":6}}}},",
+            "\"BORN\":{{\"tag\":{},\"least\":11,\"stride\":2,\"offsets\":{{\"id\":0,\"cells_flags\":1,\"size\":2,\"com\":5,\"low\":8,\"faces\":11}}}},",
+            "\"GONE\":{{\"tag\":{},\"least\":8,\"stride\":0,\"offsets\":{{\"id\":0,\"pos\":1,\"rot\":4}}}},",
+            "\"DUST\":{{\"tag\":{},\"least\":5,\"stride\":0,\"offsets\":{{\"at\":0,\"kind\":3,\"amount\":4}}}},",
+            "\"MOVES\":{{\"tag\":{},\"least\":0,\"stride\":8,\"offsets\":{{\"id\":0,\"pos\":1,\"rot\":4}}}},",
+            "\"BROKE\":{{\"tag\":{},\"least\":1,\"stride\":0,\"offsets\":{{\"id\":0}}}},",
+            "\"FIRE\":{{\"tag\":{},\"least\":1,\"stride\":3,\"offsets\":{{\"count\":0,\"points\":1}}}},",
+            "\"FLOW\":{{\"tag\":{},\"least\":0,\"stride\":0,\"header\":9,\"offsets\":{{\"low\":0,\"col\":2,\"n\":3,\"base\":4,\"box\":5,\"cells\":9}}}},",
+            "\"BURST\":{{\"tag\":{},\"least\":4,\"stride\":0,\"offsets\":{{\"at\":0,\"radius\":3}}}},",
+            "\"STRUCK\":{{\"tag\":{},\"least\":10,\"stride\":0,\"offsets\":{{\"a\":0,\"b\":1,\"at\":2,\"speed\":5,\"push\":6,\"kind_a\":7,\"kind_b\":8,\"flags\":9}}}},",
+            "\"LIVE\":{{\"tag\":{},\"least\":0,\"stride\":12,\"offsets\":{{\"id\":0,\"speed\":1,\"feet\":2,\"touches\":3,\"go\":4,\"turn\":5,\"rise\":6,\"flags\":7,\"frame\":8}}}},",
+            "\"FIGURE\":{{\"tag\":{},\"least\":7,\"stride\":0,\"offsets\":{{\"id\":0,\"size\":1,\"com\":4}}}},",
+            "\"POSE\":{{\"tag\":{},\"least\":{},\"stride\":{},\"wire_bytes\":{},\"packed_words\":{},\"offsets\":{{\"ragdoll_id\":0,\"packed\":1}}}},",
+            "\"SKIN_CLIP\":{{\"tag\":{},\"least\":17,\"stride\":0,\"offsets\":{{\"child_id\":0,\"parent_id\":1,\"off\":2,\"size\":5,\"cut_kind\":8,\"params\":9,\"mask\":17}}}},",
+            "\"FELLED\":{{\"tag\":{},\"least\":8,\"stride\":0,\"offsets\":{{\"id\":0,\"what\":1,\"at\":2,\"toward\":5,\"how\":7}}}}"
+        ),
+        EDIT,
+        EDIT_BOXES,
+        DISPLAY_CUT,
+        BORN,
+        GONE,
+        DUST,
+        MOVES,
+        BROKE,
+        FIRE,
+        FLOW,
+        BURST,
+        STRUCK,
+        LIVE,
+        FIGURE,
+        POSE,
+        POSE_RECORD_WORDS,
+        POSE_RECORD_WORDS,
+        POSE_WIRE_BYTES,
+        POSE_PACKED_WORDS,
+        SKIN_CLIP,
+        FELLED,
+    );
+}
+
 /// The whole table as JSON text.
 pub fn layout_json() -> String {
     let mut s = String::from("{\"version\":1,\"structs\":{");
@@ -254,6 +317,8 @@ pub fn layout_json() -> String {
     layout!(s, BvhInstance, pos_scale, rot, prev_pos_has, prev_rot, com_inv_scale, instance_info);
     layout!(s, ClusterLight, pos_range, color_type, dir_inner, extra);
     s.pop(); // the last comma
+    s.push_str("},\"streams\":{");
+    streams_json(&mut s);
     s.push_str("}}");
     s
 }
@@ -300,6 +365,17 @@ mod tests {
     fn table_is_well_formed() {
         let j = layout_json();
         assert!(j.starts_with("{\"version\":1,\"structs\":{") && j.ends_with("}}}"), "{j}");
+        assert!(j.contains("},\"streams\":{"), "{j}");
+        for needle in [
+            "\"MOVES\":{\"tag\":5,\"least\":0,\"stride\":8,",
+            "\"BORN\":{\"tag\":2,\"least\":11,\"stride\":2,",
+            "\"LIVE\":{\"tag\":11,\"least\":0,\"stride\":12,",
+            "\"EDIT\":{\"tag\":1,\"least\":6,\"stride\":5,",
+            "\"FLOW\":{\"tag\":8,\"least\":0,\"stride\":0,\"header\":9,",
+            "\"POSE\":{\"tag\":14,\"least\":18,\"stride\":18,\"wire_bytes\":67,\"packed_words\":17,",
+        ] {
+            assert!(j.contains(needle), "{needle} missing from {j}");
+        }
         assert_eq!(j.matches('{').count(), j.matches('}').count());
         assert!(!j.contains(",}") && !j.contains(",,"), "{j}");
     }

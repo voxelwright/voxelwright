@@ -1,7 +1,7 @@
 //! Street furniture as whole things (#1450): a street lamp, a stop sign or a utility pole, where a tile holds only
 //! the rods each was baked as (bay/street_furniture.py). A thing that falls falls whole, so the solver asks here
 //! which rods are one thing; and the page asks here where each stands and which way it faces, to draw its true shape.
-use super::{FixtureSpan, PACKS, PATCH, Pack, ROAD, rod_span};
+use super::{FixtureSpan, PATCH, Pack, ROAD, STATE, rod_span};
 use crate::kinds::{LAMP as LIT, STEEL, WOOD, material};
 use crate::tree::Kind;
 use std::cell::{Cell, RefCell};
@@ -200,17 +200,17 @@ fn feet(packs: &[Pack], lo: [i32; 2], hi: [i32; 2]) -> Vec<(&Pack, u32, [i32; 8]
 
 /// The things whose foot is in a box of columns (its high corner left out).
 pub fn standing(lo: [i32; 2], hi: [i32; 2]) -> Vec<Whole> {
-    PACKS.with_borrow(|packs| feet(packs, lo, hi).into_iter().map(|(p, what, r)| p.whole(what, r)).collect())
+    STATE.with(|s| feet(&s.packs.borrow(), lo, hi).into_iter().map(|(p, what, r)| p.whole(what, r)).collect())
 }
 
 /// Their posts alone, with nothing gathered: the foot, how high it is and its radius in cells.
 pub fn posts(lo: [i32; 2], hi: [i32; 2]) -> Vec<([i32; 3], i32, f32)> {
-    PACKS.with_borrow(|packs| feet(packs, lo, hi).into_iter().map(|(_, _, r)| ([r[0], r[1], r[2]], r[4] - r[1], r[6] as f32 / 10.0)).collect())
+    STATE.with(|s| feet(&s.packs.borrow(), lo, hi).into_iter().map(|(_, _, r)| ([r[0], r[1], r[2]], r[4] - r[1], r[6] as f32 / 10.0)).collect())
 }
 
 /// Whether any thing has its foot in a box of columns: `standing` without building them.
 pub fn any(lo: [i32; 2], hi: [i32; 2]) -> bool {
-    PACKS.with_borrow(|packs| packs.iter().filter(|p| p.gstep <= 10).any(|p| {
+    STATE.with(|s| s.packs.borrow().iter().filter(|p| p.gstep <= 10).any(|p| {
         let mut some = false;
         p.rods_in(lo, hi, |_, r| some |= r[0] >= lo[0] && r[0] < hi[0] && r[2] >= lo[1] && r[2] < hi[1] && post(r).is_some());
         some

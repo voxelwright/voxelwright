@@ -10,71 +10,28 @@
 
 import { wasmView } from './wasm.ts'
 
-export interface FineCore {
-  memory: WebAssembly.Memory
-  fine_cells_room(n: number): number
-  fine_cells_ptr(): number
-  fine_out_cells_ptr(): number
-  fine_bytes_room(n: number): number
-  fine_bytes_ptr(): number
-  fine_bytes_len(): number
-  fine_palette_room(n: number): number
-  fine_palette_ptr(): number
-  fine_palette_len(): number
-  fine_params_room(n: number): number
-  fine_faces_ptr(): number
-  fine_smooth_ptr(): number
-  fine_filled(): number
-  fine_swap_out_to_cells(): void
-  fine_unrun_b64(n: number): number
-  fine_encode_runs(n: number, fromOut: number): number
-  fine_faces(w: number, h: number, d: number): number
-  fine_faces_smooth(w: number, h: number, d: number, reach: number): number
-  fine_surface_room(n: number): number
-  fine_surface_ptr(): number
-  fine_surface_len(): number
-  fine_faces_smooth_baked(w: number, h: number, d: number, reach: number): number
-  fine_trim?(): void
-  fine_outside_air?(w: number, h: number, d: number): number
-  fine_out_air_ptr?(): number
-  fine_decode_surface_b64(): number
-  fine_encode_surface_b64(): number
-  fine_coarser(w: number, h: number, d: number, by: number): number
-  fine_sculpt_coupe(): number
-  fine_sculpt_kart(paint: number, per: number): number
-  fine_sculpt_ojai(): number
-  bake_verts_room(floats: number): number
-  bake_indices_room(count: number): number
-  bake_tri_kinds_room?(count: number): number
-  bake_uvs_room(floats: number): number
-  bake_tex_room(bytes: number): number
-  bake_mr_room(bytes: number): number
-  bake_mesh(long: number, pad: number, upAxis: number, flags: number, fitTall: number, fitWide: number, bilateralIters: number, creaseCos: number, paintKind: number): number
-  bake_pose?(long: number, pad: number, upAxis: number, flags: number, fitTall: number, fitWide: number): number
-  bake_coarse_core?(cw: number, ch: number, cd: number, scale: number, ox: number, oy: number, oz: number, mirrorZ: number, flags: number, paintKind: number, interiorKind: number): number
-  bake_posed_verts_ptr(): number
-  bake_normal_axes_ptr(): number
-  bake_metrics_ptr(): number
-  bake_error_ptr?(): number
-  bake_error_len?(): number
-  source_max_vertices?(): number
-  source_max_triangles?(): number
-  bake_raster_views(texW: number, texH: number, mrW: number, mrH: number, scale: number): number
-  bake_views_rgba_ptr(): number
-  bake_views_mr_ptr(): number
-  bake_views_norm_ptr(): number
-  bake_view_dims_ptr(): number
-  gate_positions_room(floats: number): number
-  gate_normals_ptr(): number
-  gate_uvs_room(floats: number): number
-  gate_indices_room(count: number): number
-  gate_raster(w: number, h: number, d: number, scale: number): number
-  gate_depth_ptr(): number
-  gate_normal_ptr(): number
-  gate_uv_ptr(): number
-  gate_dims_ptr(): number
-  gate_release(): void
-}
+import type { CoreSubset } from './core-abi.d.ts'
+
+export type FineCore = CoreSubset<
+  | 'fine_cells_room' | 'fine_cells_ptr' | 'fine_out_cells_ptr'
+  | 'fine_bytes_room' | 'fine_bytes_ptr' | 'fine_bytes_len'
+  | 'fine_palette_room' | 'fine_palette_ptr' | 'fine_palette_len'
+  | 'fine_params_room' | 'fine_faces_ptr' | 'fine_smooth_ptr' | 'fine_filled'
+  | 'fine_swap_out_to_cells' | 'fine_unrun_b64' | 'fine_encode_runs'
+  | 'fine_faces' | 'fine_faces_smooth'
+  | 'fine_surface_room' | 'fine_surface_ptr' | 'fine_surface_len'
+  | 'fine_faces_smooth_baked' | 'fine_decode_surface_b64' | 'fine_encode_surface_b64'
+  | 'fine_coarser' | 'fine_sculpt_coupe' | 'fine_sculpt_kart' | 'fine_sculpt_ojai'
+  | 'bake_verts_room' | 'bake_indices_room' | 'bake_uvs_room' | 'bake_tex_room' | 'bake_mr_room'
+  | 'bake_mesh' | 'bake_posed_verts_ptr' | 'bake_normal_axes_ptr' | 'bake_metrics_ptr'
+  | 'bake_raster_views' | 'bake_views_rgba_ptr' | 'bake_views_mr_ptr'
+  | 'bake_views_norm_ptr' | 'bake_view_dims_ptr'
+  | 'gate_positions_room' | 'gate_normals_ptr' | 'gate_uvs_room' | 'gate_indices_room'
+  | 'gate_raster' | 'gate_depth_ptr' | 'gate_normal_ptr' | 'gate_uv_ptr' | 'gate_dims_ptr' | 'gate_release',
+  | 'fine_trim' | 'fine_outside_air' | 'fine_out_air_ptr'
+  | 'bake_tri_kinds_room' | 'bake_pose' | 'bake_coarse_core'
+  | 'bake_error_ptr' | 'bake_error_len' | 'source_max_vertices' | 'source_max_triangles'
+>
 
 export interface FineCoupeParams {
   L: number

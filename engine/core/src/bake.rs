@@ -864,9 +864,9 @@ struct TriGrid {
 
 impl TriGrid {
     fn build(posed: &[f32], indices: &[u32], outer_tris: &[u32], [w, h, d]: [usize; 3]) -> Self {
-        let bw = (w + 1) / 2 + 1;
-        let bh = (h + 1) / 2 + 1;
-        let bd = (d + 1) / 2 + 1;
+        let bw = w.div_ceil(2) + 1;
+        let bh = h.div_ceil(2) + 1;
+        let bd = d.div_ceil(2) + 1;
         let bn = bw * bh * bd;
         let mut counts = vec![0u32; bn];
 
@@ -2042,9 +2042,7 @@ pub(crate) fn bake_selected_mesh(
             }
             if inside_cnt >= 5 {
                 -1.0f32
-            } else if inside_cnt <= 3 {
-                1.0f32
-            } else if proj >= 0.0 {
+            } else if inside_cnt <= 3 || proj >= 0.0 {
                 1.0f32
             } else {
                 -1.0f32
@@ -2576,7 +2574,7 @@ mod tests {
         let cd = d + 1;
         let mut rad_errs = Vec::new();
         let mut ang_errs = Vec::new();
-        for pair in out.surface.chunks_exact(2) {
+        for pair in out.surface.as_chunks::<2>().0 {
             let idx = pair[0] as usize;
             let word = pair[1];
             let x = (idx % cw) as f64;
@@ -2629,7 +2627,7 @@ mod tests {
         // Interior top-face corners (away from the 90° edges) must stay pointing straight +Y.
         let mut top_checked = 0usize;
         let mut top_bad = 0usize;
-        for pair in out.surface.chunks_exact(2) {
+        for pair in out.surface.as_chunks::<2>().0 {
             let idx = pair[0] as usize;
             let x = idx % cw;
             let rem = idx / cw;
@@ -2737,7 +2735,7 @@ mod tests {
         // Scale is 10 cells per world unit (long=40 over x=-2..2), so recess depth 0.15 => 1.5 cells.
         let mut pane_z = Vec::new();
         let mut frame_z = Vec::new();
-        for pair in out.surface.chunks_exact(2) {
+        for pair in out.surface.as_chunks::<2>().0 {
             let idx = pair[0] as usize;
             let x = idx % cw;
             let rem = idx / cw;
@@ -2798,7 +2796,7 @@ mod tests {
         let cw = w + 1;
         let cd = d + 1;
         let mut filtered = Vec::new();
-        for pair in out.surface.chunks_exact(2) {
+        for pair in out.surface.as_chunks::<2>().0 {
             let idx = pair[0] as usize;
             let x = idx % cw;
             let rem = idx / cw;

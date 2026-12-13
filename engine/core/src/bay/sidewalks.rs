@@ -1,7 +1,7 @@
 //! Curb-relative paving for the SF renderer. A moving 128 m square reuses
 //! the survey already in the core. Distances along a polyline always start
 //! at its first vertex, even when the visible window cuts it in two.
-use super::{KERBS, Kerbs, MARKS};
+use super::{Kerbs, STATE};
 use std::cell::RefCell;
 
 const SIDE: i32 = 16;
@@ -28,7 +28,7 @@ pub extern "C" fn bay_sidewalks(x: i32, z: i32) -> *const f32 {
     WALK.with_borrow_mut(|out| {
         out.clear();
         let ok =
-            KERBS.with_borrow(|k| MARKS.with_borrow(|m| write(out, k, &m.lines.crossings, x, z)));
+            STATE.with(|s| write(out, &s.kerbs.borrow(), &s.marks.borrow().lines.crossings, x, z));
         if !ok {
             out.clear();
         }
@@ -71,8 +71,8 @@ fn landing(edges: &[f32], x: f32, z: f32, dx: f32, dz: f32) -> Option<Edge> {
     let (dx, dz) = (dx / length, dz / length);
     let mut best = 36.0;
     let mut hit = None;
-    for edge in edges.chunks_exact(WORDS) {
-        let [ax, az, u, v, len, _, _] = Edge::try_from(edge).unwrap();
+    for &edge in edges.as_chunks::<WORDS>().0 {
+        let [ax, az, u, v, len, _, _] = edge;
         let across = u * dz - v * dx;
         if across < 0.50 {
             continue;
@@ -184,11 +184,12 @@ fn write(out: &mut Vec<f32>, k: &Kerbs, crossings: &[[i32; 4]], x: i32, z: i32) 
         // after the terrain restores the underlying walk.
         let mx = e.ax + e.dx * 0.5;
         let mz = e.az + e.dz * 0.5;
-        let borders_road = super::PACKS.with_borrow(|packs| {
+        let borders_road = STATE.with(|s| {
+            let packs = s.packs.borrow();
             for (d, expected) in [(-3.0, super::ROAD), (3.0, super::PAVEMENT)] {
                 let px = (mx + d * e.nx).floor() as i32;
                 let pz = (mz + d * e.nz).floor() as i32;
-                if let Some(p) = super::pick(packs, px, pz, 1) {
+                if let Some(p) = super::pick(&packs, px, pz, 1) {
                     let sdf = p.resolve_kerb_global(k, px, pz);
                     if p.surface_with_kerbs(px, pz, sdf).0 & 7 != expected {
                         return false;
@@ -226,7 +227,7 @@ fn write(out: &mut Vec<f32>, k: &Kerbs, crossings: &[[i32; 4]], x: i32, z: i32) 
                 continue;
             };
             if out[end..]
-                .chunks_exact(WORDS)
+                .as_chunks::<WORDS>().0.iter()
                 .any(|p| (p[0] - pad[0]).powi(2) + (p[1] - pad[1]).powi(2) < 16.0 * 16.0)
             {
                 continue;
@@ -241,8 +242,8 @@ fn write(out: &mut Vec<f32>, k: &Kerbs, crossings: &[[i32; 4]], x: i32, z: i32) 
     // for each record reaching it, even for a diagonal spanning the city.
     let mut cursor = [0usize; (SIDE * SIDE) as usize];
     let records = out.len();
-    for edge in out[HEADER..].chunks_exact(WORDS) {
-        bins(edge.try_into().unwrap(), |i| cursor[i] += 1);
+    for &edge in out[HEADER..].as_chunks::<WORDS>().0 {
+        bins(edge, |i| cursor[i] += 1);
     }
     let mut total = records;
     for (i, n) in cursor.iter_mut().enumerate() {

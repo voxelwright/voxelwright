@@ -35,59 +35,22 @@ export const nearestPosed = <T extends { pos: readonly number[] }>(posed: readon
   return best
 }
 
+import type { CoreSubset } from '../core-abi.d.ts'
+
 /** Main-thread WebAssembly core exports read by `page/main.ts` and its submodules. */
-export interface Core extends DisplayCore {
-  memory: WebAssembly.Memory
-  world_trim_edited?(x: number, y: number, z: number, u: number, v: number, w: number): number
-  bay_street_faces_local?(x: number, z: number): number
-  bay_street_face_count?(): number
-  bay_street_blade_edited?(index: number, pier: number, x: number, z: number): number
-  bay_street_revision?(): bigint
-  town_shop_front(x: number, z: number, shop: number): number
-  hero_night(sort: number, which: number): number
-  hero_reach(sort: number, which: number): number
-  bay_road_epoch?(): number
-  bay_wall_field?(x: number, z: number): number
-  bay_wall_field_words?(): number
-  bay_road_field?(x: number, z: number): number
-  bay_road_field_words?(): number
-  bay_sidewalks?(x: number, z: number): number
-  bay_sidewalk_words?(): number
-  bay_road_finish?(): number
-  bay_marks_room?(bytes: number): number
-  world_road_step?(x: number, z: number, y: number, rain: number): number
-  world_road_top?(x: number, z: number, top: number): number
-  ground_at(x: number, z: number): number
-  /** Where the ground's surface is, in quarter cells (core/src/lib.rs). */
-  surface4_at?(x: number, z: number): number
-  top_at(x: number, z: number): number
-  feet_at(x: number, z: number): number
-  bay_bridge_y?(x: number, z: number, layer: number): number
-  bay_tunnel_y?(x: number, z: number): number
-  world_edit(after: number): void
-  world_edit_transient?(after: number, group: number): void
-  world_retire_edits?(groupCount: number): void
-  world_set_focus?(x: number, z: number): void
-  world_forget(): void
-  world_podium?(on: number): void
-  world_memory_budget?(keeps: number): void
-  world_budget?(tier: number, keeps: number, maxBodies: number, maxFires: number): void
-  world_regrow?(x0: number, z0: number, x1: number, z1: number): void
-  core_mem_stat?(which: number): number
-  paving_at(x: number, z: number): number
-  world_kind(x: number, y: number, z: number): number
-  world_solid?(x: number, y: number, z: number): number
-  world_stops?(x: number, y: number, z: number): number
-  world_solid_box?(ox: number, oy: number, oz: number, step: number, nx: number, ny: number, nz: number): number
-  world_under?(x: number, y: number, z: number, depth: number): number
-  rubble_tile?(x0: number, z0: number, step: number, n: number, fromY: number, depth: number, up: number): number
-  edits_room(words: number): number
-  merge_rows(lod: number, x0: number, x1: number, z0: number, z1: number): number
-  merged_words(): number
-  fine_cells(on: number): void
-  fine_refused(): number
-  make_sector(sx: number, sy: number, sz: number, lod: number): number
-}
+export type Core = DisplayCore & CoreSubset<
+  | 'town_shop_front' | 'hero_night' | 'hero_reach' | 'ground_at' | 'top_at' | 'feet_at'
+  | 'world_edit' | 'world_forget' | 'paving_at' | 'world_kind' | 'edits_room'
+  | 'merge_rows' | 'merged_words' | 'fine_cells' | 'fine_refused' | 'make_sector',
+  | 'world_trim_edited' | 'bay_street_faces_local' | 'bay_street_face_count'
+  | 'bay_street_blade_edited' | 'bay_street_revision' | 'bay_road_epoch'
+  | 'bay_wall_field' | 'bay_wall_field_words' | 'bay_road_field' | 'bay_road_field_words'
+  | 'bay_sidewalks' | 'bay_sidewalk_words' | 'bay_road_finish' | 'bay_marks_room'
+  | 'world_road_step' | 'world_road_top' | 'surface4_at' | 'bay_bridge_y' | 'bay_tunnel_y'
+  | 'world_edit_transient' | 'world_retire_edits' | 'world_set_focus' | 'world_podium'
+  | 'world_memory_budget' | 'world_budget' | 'world_regrow' | 'core_mem_stat'
+  | 'world_solid' | 'world_stops' | 'world_solid_box' | 'world_under' | 'rubble_tile'
+>
 
 /** Live Tier 2 simulation hooks wired into `frame()`, `updateLocalLights()`, and `startSound()` once loaded. */
 export interface PlayHooks {

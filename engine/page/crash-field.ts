@@ -317,17 +317,13 @@ export const CRASH_RIG_GROUP_IN = 6
 export const CRASH_RIG_IN_FLOATS = CRASH_RIG_GROUPS * CRASH_RIG_GROUP_IN + 8
 export const CRASH_RIG_OUT_FLOATS = 96
 
-interface CrashCore {
-  readonly memory: WebAssembly.Memory
-  crash_field_impacts_room(count: number): number
-  crash_field_wheels_room(count: number): number
-  crash_field_build(bx: number, by: number, bz: number, per: number, minX: number, minY: number, minZ: number,
-    maxX: number, maxY: number, maxZ: number, halfRes: number, count: number, wheelCount: number): number
-  crash_field_out_ptr(): number
-  crash_field_dim(axis: number): number
-  crash_field_rig_room?(): number
-  crash_field_rig?(): number
-}
+import type { CoreSubset } from './core-abi.d.ts'
+
+type CrashCore = CoreSubset<
+  | 'crash_field_impacts_room' | 'crash_field_wheels_room' | 'crash_field_build'
+  | 'crash_field_out_ptr' | 'crash_field_dim',
+  'crash_field_rig_room' | 'crash_field_rig'
+>
 function crashCore(): CrashCore | null {
   // `main.ts` registers (and on a new device re-registers) its core with fine-core; read it fresh every build.
   const core = getFineCore() as unknown as Partial<CrashCore> | null

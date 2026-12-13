@@ -425,7 +425,7 @@ impl Live {
         self.turns = n[8].clamp(0.0, 12.0);
         self.jump = n[9].clamp(0.0, 300.0);
         self.tough = n[10].clamp(10.0, 2000.0);
-        self.feet = n[11..foot_end].chunks_exact(6).take(16).map(|f| Foot { at: [f[0], f[1], f[2]], reach: f[3].clamp(1.0, 24.0), steers: f[4] != 0.0, drives: f[5] != 0.0, pressed: 0.0, spun: 0.0, road: f32::NAN, rise: 0.0, surf: 1.0, surf_cell: [i32::MIN; 3], asphalt: false, sheltered: None, relief: 0.0, surf_gen: u64::MAX, surf_base: 1.0 }).collect();
+        self.feet = n[11..foot_end].as_chunks::<6>().0.iter().take(16).map(|f| Foot { at: [f[0], f[1], f[2]], reach: f[3].clamp(1.0, 24.0), steers: f[4] != 0.0, drives: f[5] != 0.0, pressed: 0.0, spun: 0.0, road: f32::NAN, rise: 0.0, surf: 1.0, surf_cell: [i32::MIN; 3], asphalt: false, sheltered: None, relief: 0.0, surf_gen: u64::MAX, surf_base: 1.0 }).collect();
         if rem == 2 {
             self.sport = n[foot_end].clamp(0.0, 1.0);
             self.heavy = n[foot_end + 1].clamp(0.0, 1.0);
@@ -722,6 +722,12 @@ impl Live {
 
     pub(super) fn idle(&self) -> bool {
         (self.heard >= HOLD || (self.go == 0.0 && self.turn == 0.0 && self.rise == 0.0 && self.side == 0.0 && !self.boost_ask)) && !self.hop && self.rolling == 0.0 && self.launch_timer <= 0.0
+    }
+}
+
+impl Default for Live {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -4986,7 +4992,7 @@ pub mod tests {
                 bodies.out.clear();
                 bodies.advance(STEP);
             }
-            let lump_moved = bodies.list.iter().find(|b| b.id == lump_id).map_or(true, |b| {
+            let lump_moved = bodies.list.iter().find(|b| b.id == lump_id).is_none_or(|b| {
                 let x = bodies.origin.told(b.pos)[0];
                 x > lump_x0 + 5.0 || b.vel[0] > 50.0
             });
@@ -5062,7 +5068,7 @@ pub mod tests {
                 live.hull.as_ref().unwrap().is_crushed(),
                 lo[1] - before_lo[1],
             );
-            let live_flags = records(&bodies.out, LIVE).iter().flat_map(|r| r.chunks_exact(12)).find(|c| c[0] == id).map(|c| c[7]).unwrap_or(0);
+            let live_flags = records(&bodies.out, LIVE).iter().flat_map(|r| r.as_chunks::<12>().0).find(|c| c[0] == id).map(|c| c[7]).unwrap_or(0);
             assert_eq!(live_flags & 8, 0, "3 m upright drop must not trip LIVE needsRepair bit");
         }
 
@@ -6063,7 +6069,7 @@ pub mod tests {
         bodies.out.clear();
         bodies.tell_live();
         let rows = records(&bodies.out, LIVE);
-        let row = rows.iter().flat_map(|r| r.chunks_exact(12)).find(|c| c[0] == id).unwrap();
+        let row = rows.iter().flat_map(|r| r.as_chunks::<12>().0).find(|c| c[0] == id).unwrap();
         assert_eq!(f32::from_bits(row[1]), 0.0);
         assert_ne!(row[7] & 64, 0);
         assert_eq!(f32::from_bits(row[9]), 24.0);
@@ -6086,7 +6092,7 @@ pub mod tests {
             out = bodies.out.clone();
         }
         let live_rows = records(&out, LIVE);
-        let row = live_rows.iter().flat_map(|r| r.chunks_exact(12)).find(|c| c[0] == id).expect("LIVE row for scooter");
+        let row = live_rows.iter().flat_map(|r| r.as_chunks::<12>().0).find(|c| c[0] == id).expect("LIVE row for scooter");
         let reported = f32::from_bits(row[8]);
         let physics = the(&bodies, id).live.as_ref().unwrap().steer_rad;
         assert!((reported - physics).abs() < 1e-5, "LIVE word 8 must match physics steer_rad: {reported} vs {physics}");
@@ -6108,7 +6114,7 @@ pub mod tests {
             bodies.out.clear();
             bodies.advance(1.0 / 60.0);
             let rows = records(&bodies.out, LIVE);
-            if let Some(row) = rows.iter().flat_map(|r| r.chunks_exact(12)).find(|c| c[0] == id) {
+            if let Some(row) = rows.iter().flat_map(|r| r.as_chunks::<12>().0).find(|c| c[0] == id) {
                 let b = the(&bodies, id);
                 if turn(b.rot, [0.0, 1.0, 0.0])[1] < -0.7 && b.vel[1].abs() < 5.0 {
                     last_roof_live = Some((row[2], row[3]));
@@ -6131,7 +6137,7 @@ pub mod tests {
             bodies.out.clear();
             bodies.advance(1.0 / 60.0);
             let rows = records(&bodies.out, LIVE);
-            if let Some(row) = rows.iter().flat_map(|r| r.chunks_exact(12)).find(|c| c[0] == id) {
+            if let Some(row) = rows.iter().flat_map(|r| r.as_chunks::<12>().0).find(|c| c[0] == id) {
                 if row[2] == 0 && row[3] == 0 {
                     saw_jump_live = true;
                     break;
@@ -6712,7 +6718,7 @@ mod greenwich_shatter_tests {
             bodies.list.iter_mut().find(|b| b.id == id).unwrap().asleep = false;
             bodies.out.clear();
             bodies.tell_live();
-            super::tests::records(&bodies.out, LIVE).iter().flat_map(|r| r.chunks_exact(12).map(|c| c.to_vec()).collect::<Vec<_>>()).find(|c| c[0] == id).map(|c| c[7]).unwrap_or(0)
+            super::tests::records(&bodies.out, LIVE).iter().flat_map(|r| r.as_chunks::<12>().0.iter().map(|c| c.to_vec()).collect::<Vec<_>>()).find(|c| c[0] == id).map(|c| c[7]).unwrap_or(0)
         };
         assert_ne!(flags(&mut bodies) & 32, 0, "LIVE tells the page it is wrecked");
         assert!(bodies.repair(id) && bodies.set_wear(id, 0.5));

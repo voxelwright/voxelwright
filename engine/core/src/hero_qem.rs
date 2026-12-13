@@ -461,13 +461,8 @@ impl Mesh {
             }
             edges.sort_unstable();
             let neighbors: Vec<_> = edges
-                .chunks_exact(2)
-                .filter_map(|pair| {
-                    let [(a, first), (b, second)] = pair else {
-                        return None;
-                    };
-                    (a == b && first != second).then_some(*a)
-                })
+                .as_chunks::<2>().0.iter()
+                .filter_map(|&[(a, first), (b, second)]| (a == b && first != second).then_some(a))
                 .collect();
             if let ([a, b], Some(normal)) = (neighbors.as_slice(), unit(normal)) {
                 seams.push((id, *a, *b, normal));

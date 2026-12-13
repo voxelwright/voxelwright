@@ -4142,10 +4142,7 @@ impl JointSet {
                     ..
                 } => {
                     let jv = v_dot(point_rel_vel(&ba, c.ra, &bb, c.rb), axis);
-                    if is_rod {
-                        let dl = -eff_mass * (jv - max_target_vel);
-                        apply_linear_impulse(bodies, c, v_scale(axis, dl));
-                    } else if dist >= max_dist && jv > max_target_vel {
+                    if is_rod || (dist >= max_dist && jv > max_target_vel) {
                         let dl = -eff_mass * (jv - max_target_vel);
                         apply_linear_impulse(bodies, c, v_scale(axis, dl));
                     } else if min_dist > 0.0 && dist <= min_dist && jv < 0.0 {
@@ -6650,7 +6647,7 @@ mod tests {
         assert!(proj_err < 1e-5, "solve_positions left inv_inertia_world stale by {proj_err}");
 
         // 2. Repeated integrate_positions + step_bodies on a fast-spinning anisotropic body must not drift.
-        let mut bodies2 = vec![SolverBody::dynamic_box(1, [0.0, 20.0, 0.0], 10.0, [0.5, 0.5, 4.0])];
+        let mut bodies2 = [SolverBody::dynamic_box(1, [0.0, 20.0, 0.0], 10.0, [0.5, 0.5, 4.0])];
         let inv_local2 = bodies2[0].inv_inertia_world;
         bodies2[0].spin = [12.0, 18.0, 25.0];
         for _ in 0..240 {

@@ -282,13 +282,13 @@ const FIB_64: [RayDir; 64] = make_ray_table([
 /// Precomputed 8-direction ring offsets `(cos, sin)` for doorway/breach diffraction probing.
 const DIFFRACT_RING: [[f32; 2]; 8] = [
     [1.0, 0.0],
-    [0.7071068, 0.7071068],
+    [core::f32::consts::FRAC_1_SQRT_2, core::f32::consts::FRAC_1_SQRT_2],
     [0.0, 1.0],
-    [-0.7071068, 0.7071068],
+    [-core::f32::consts::FRAC_1_SQRT_2, core::f32::consts::FRAC_1_SQRT_2],
     [-1.0, 0.0],
-    [-0.7071068, -0.7071068],
+    [-core::f32::consts::FRAC_1_SQRT_2, -core::f32::consts::FRAC_1_SQRT_2],
     [0.0, -1.0],
-    [0.7071068, -0.7071068],
+    [core::f32::consts::FRAC_1_SQRT_2, -core::f32::consts::FRAC_1_SQRT_2],
 ];
 
 /// Concentric search radii (in fine 10 cm cells) around a blocking wall midpoint to locate
@@ -497,27 +497,24 @@ fn trace_room_ray<W: VoxelQuery>(
 
     for _ in 0..max_steps {
         let t_enter;
-        let axis;
-        let nsign;
-        if t_max_x <= t_max_y && t_max_x <= t_max_z {
+        
+        
+        let (axis, nsign) = if t_max_x <= t_max_y && t_max_x <= t_max_z {
             t_enter = t_max_x;
             ix += ray.step_x;
             t_max_x += ray.t_delta_x;
-            axis = 0u8;
-            nsign = -(ray.step_x as i8);
+            (0u8, -(ray.step_x as i8))
         } else if t_max_y <= t_max_z {
             t_enter = t_max_y;
             iy += ray.step_y;
             t_max_y += ray.t_delta_y;
-            axis = 1u8;
-            nsign = -(ray.step_y as i8);
+            (1u8, -(ray.step_y as i8))
         } else {
             t_enter = t_max_z;
             iz += ray.step_z;
             t_max_z += ray.t_delta_z;
-            axis = 2u8;
-            nsign = -(ray.step_z as i8);
-        }
+            (2u8, -(ray.step_z as i8))
+        };
 
         if t_enter >= max_dist {
             break;
@@ -921,23 +918,23 @@ fn trace_segment_absorption<W: VoxelQuery>(
 
     for _ in 0..max_steps {
         let t_enter;
-        let axis;
-        if t_max_x <= t_max_y && t_max_x <= t_max_z {
+        
+        let axis = if t_max_x <= t_max_y && t_max_x <= t_max_z {
             t_enter = t_max_x;
             ix += step_x;
             t_max_x += t_delta_x;
-            axis = 0u8;
+            0u8
         } else if t_max_y <= t_max_z {
             t_enter = t_max_y;
             iy += step_y;
             t_max_y += t_delta_y;
-            axis = 1u8;
+            1u8
         } else {
             t_enter = t_max_z;
             iz += step_z;
             t_max_z += t_delta_z;
-            axis = 2u8;
-        }
+            2u8
+        };
 
         if t_enter >= 1.0 || (ix == ex && iy == ey && iz == ez) {
             break;

@@ -384,103 +384,17 @@ export interface SportsImpact {
 
 // ── Typed WASM Bridge (`SportsWasm`) ────────────────────────────────────────
 
-export interface SportsWasmExports {
-  readonly memory: WebAssembly.Memory
-  sports_reset(): void
-  sports_set_origin(ox: number, oy: number, oz: number): void
-  sports_set_court(surface: number, groundY: number, netZ: number, enabled: number, netX: number): number
-  sports_spawn(
-    x: number,
-    y: number,
-    z: number,
-    vx: number,
-    vy: number,
-    vz: number,
-    wx: number,
-    wy: number,
-    wz: number,
-  ): number
-  sports_remove(id: number): number
-  sports_count(): number
-  sports_racket_swing(
-    p0x: number,
-    p0y: number,
-    p0z: number,
-    q0x: number,
-    q0y: number,
-    q0z: number,
-    q0w: number,
-    p1x: number,
-    p1y: number,
-    p1z: number,
-    q1x: number,
-    q1y: number,
-    q1z: number,
-    q1w: number,
-  ): number
-  sports_ball_hit(
-    id: number,
-    vx: number,
-    vy: number,
-    vz: number,
-    wx: number,
-    wy: number,
-    wz: number,
-    sweetSpotOffset: number,
-  ): number
-  sports_clear_rackets(): void
-  sports_step(ticks: number, useWorld: number): number
-  sports_impacts_ptr(): number
-  sports_impacts_count(): number
-  sports_impacts_dropped(): number
-  sports_ball_read(id: number): number
-  sports_ball_read_ring(id: number, tick: number): number
-  sports_ball_shift(id: number, dx: number, dy: number, dz: number): number
-  sports_ball_snap(
-    id: number,
-    snapTick: number,
-    px: number,
-    py: number,
-    pz: number,
-    vx: number,
-    vy: number,
-    vz: number,
-    wx: number,
-    wy: number,
-    wz: number,
-    markServerTick: number,
-  ): number
-  sports_replay_racket_swing(
-    p0x: number,
-    p0y: number,
-    p0z: number,
-    q0x: number,
-    q0y: number,
-    q0z: number,
-    q0w: number,
-    p1x: number,
-    p1y: number,
-    p1z: number,
-    q1x: number,
-    q1y: number,
-    q1z: number,
-    q1w: number,
-  ): number
-  sports_replay_ball_hit(
-    id: number,
-    vx: number,
-    vy: number,
-    vz: number,
-    wx: number,
-    wy: number,
-    wz: number,
-    sweetSpotOffset: number,
-  ): number
-  sports_ball_replay_step(id: number, recordTick: number, useWorld: number): number
-  sports_snapshot_write(id: number): number
-  sports_snapshot_room(): number
-  sports_rollback(id: number, useWorld: number): number
-}
+import type { CoreSubset } from './core-abi.d.ts'
+
+export type SportsWasmExports = CoreSubset<
+  | 'sports_reset' | 'sports_set_origin' | 'sports_set_court' | 'sports_spawn'
+  | 'sports_remove' | 'sports_count' | 'sports_racket_swing' | 'sports_ball_hit'
+  | 'sports_clear_rackets' | 'sports_step' | 'sports_impacts_ptr' | 'sports_impacts_count'
+  | 'sports_impacts_dropped' | 'sports_ball_read' | 'sports_ball_read_ring'
+  | 'sports_ball_shift' | 'sports_ball_snap' | 'sports_replay_racket_swing'
+  | 'sports_replay_ball_hit' | 'sports_ball_replay_step' | 'sports_snapshot_write'
+  | 'sports_snapshot_room' | 'sports_rollback'
+>
 
 export function hasSportsExports(x: unknown): x is SportsWasmExports {
   const e = x as Partial<SportsWasmExports> | null | undefined

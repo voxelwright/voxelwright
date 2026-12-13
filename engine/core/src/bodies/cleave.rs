@@ -279,7 +279,7 @@ impl Bodies {
     }
 
     pub(super) fn cleave_wedge_in(&mut self, eye: V, normal: V, e1: V, e2: V, theta: f32, reach: f32, slide: V) -> usize {
-        if !(theta > 0.0) || !(reach > 0.0) || dot(normal, normal) < 1e-12 || dot(e1, e1) < 1e-12 || dot(e2, e2) < 1e-12 {
+        if theta.is_nan() || theta <= 0.0 || reach.is_nan() || reach <= 0.0 || dot(normal, normal) < 1e-12 || dot(e1, e1) < 1e-12 || dot(e2, e2) < 1e-12 {
             return 0;
         }
         let n = unit(normal);

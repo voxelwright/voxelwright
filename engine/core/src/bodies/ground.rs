@@ -1811,7 +1811,6 @@ impl Ground {
     /// in-place, protects `protect_box` from cache eviction, and feeds every emptied cell directly into `on_hit`.
     /// When `record_at` is `Some(idx)`, inserts the `Edit::Ball` at `idx` and keeps affected sectors up to date.
     #[allow(clippy::too_many_arguments)]
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn blast_stream(
         &mut self,
         at: [i32; 3],
@@ -2302,6 +2301,12 @@ impl Ground {
                 }
             }
         }
+    }
+}
+
+impl Default for Ground {
+    fn default() -> Self {
+        Self::new()
     }
 }
 

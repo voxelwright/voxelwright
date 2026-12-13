@@ -503,26 +503,14 @@ export type MeleeKindName = keyof typeof MELEE_KIND
 export const MELEE_GROUND = { none: 0, plane: 1, world: 2 } as const
 export type MeleeGround = keyof typeof MELEE_GROUND
 
-export interface MeleeExports {
-  readonly memory: WebAssembly.Memory
-  melee_reset(): void
-  melee_set_ground(mode: number, y: number): number
-  melee_spawn(kind: number, px: number, py: number, pz: number, rx: number, ry: number, rz: number, rw: number): number
-  melee_remove(id: number): number
-  melee_count(): number
-  melee_ignite(id: number, on: number): number
-  melee_set_color(id: number, r: number, g: number, b: number): number
-  melee_set_hand(id: number, tx: number, ty: number, tz: number, qx: number, qy: number, qz: number, qw: number, dt: number): number
-  melee_step(dt: number): number
-  melee_drive_hand(id: number, tx: number, ty: number, tz: number, qx: number, qy: number, qz: number, qw: number, dt: number): number
-  melee_events_ptr(): number
-  melee_events_len(): number
-  melee_glow_ptr(): number
-  melee_glow_count(): number
-  melee_pose_room(): number
-  melee_pose(id: number, outPtr: number): number
-  melee_blade(id: number): number
-}
+import type { CoreSubset } from './core-abi.d.ts'
+
+export type MeleeExports = CoreSubset<
+  | 'melee_reset' | 'melee_set_ground' | 'melee_spawn' | 'melee_remove' | 'melee_count'
+  | 'melee_ignite' | 'melee_set_color' | 'melee_set_hand' | 'melee_step' | 'melee_drive_hand'
+  | 'melee_events_ptr' | 'melee_events_len' | 'melee_glow_ptr' | 'melee_glow_count'
+  | 'melee_pose_room' | 'melee_pose' | 'melee_blade'
+>
 
 const MELEE_NAMES: readonly (keyof MeleeExports)[] = [
   'melee_reset', 'melee_set_ground', 'melee_spawn', 'melee_remove', 'melee_count', 'melee_ignite', 'melee_set_color',

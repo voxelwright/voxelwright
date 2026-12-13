@@ -1843,7 +1843,7 @@ fn stamp_windpump(s: &mut Scratch, x: i32, z: i32) {
     for part in 0..9 {
         let (out, y) = (12 - part, g - 6 + part * 11);
         for (dx, dz) in [(-1, -1), (1, -1), (-1, 1), (1, 1)] {
-            let (lx, lz) = (x + dx * out - (dx - 1) / 2 * 0 - if dx > 0 { 2 } else { 0 }, z + dz * out - if dz > 0 { 2 } else { 0 });
+            let (lx, lz) = (x + dx * out - if dx > 0 { 2 } else { 0 }, z + dz * out - if dz > 0 { 2 } else { 0 });
             s.fill([lx, y, lz], [lx + 2, y + 12, lz + 2], steel, Meet::Touch);
         }
         if s.lod <= 2 && part % 2 == 1 {
@@ -2338,7 +2338,7 @@ mod tests {
         b.start(sx, sy, sz, 0);
         make(&mut b);
         assert!(a.cells == b.cells);
-        assert!(a.cells.iter().any(|&c| c != 0) && a.cells.iter().any(|&c| c == 0), "the ground's sector has ground and air");
+        assert!(a.cells.iter().any(|&c| c != 0) && a.cells.contains(&0), "the ground's sector has ground and air");
     }
 
     #[test]

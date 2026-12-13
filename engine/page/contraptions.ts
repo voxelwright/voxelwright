@@ -1270,76 +1270,31 @@ export interface PillarResult {
   events?: DrainedPillarEvents
 }
 
+import type { CoreSubset } from './core-abi.d.ts'
+
 /** Subset of `core.wasm` exports used by Wave 2C-1 systemic physics, contraptions, ragdoll reflexes & AI FFI. */
-export interface PillarWasmCore {
-  memory: WebAssembly.Memory
-  joints_add_fixed?(a: number, b: number, lax: number, lay: number, laz: number, lbx: number, lby: number, lbz: number, bf: number, bt: number, yt: number, bb: number): number
-  joints_add_hinge?(a: number, b: number, px: number, py: number, pz: number, ax: number, ay: number, az: number, wx: number, wy: number, wz: number): number
-  joints_add_rope?(a: number, b: number, ax: number, ay: number, az: number, bx: number, by: number, bz: number, maxLen: number, breakForce: number): number
-  joints_set_winch?(jointId: number, speed: number): number
-  joints_remove?(jointId: number): number
-  joints_add_axle?(a: number, b: number, px: number, py: number, pz: number, ax: number, ay: number, az: number, targetVel: number, maxTorque: number, breakForce: number): number
-  joints_add_piston?(a: number, b: number, lax: number, lay: number, laz: number, lbx: number, lby: number, lbz: number, ax: number, ay: number, az: number, minTravel: number, maxTravel: number, targetPos: number, maxForce: number, breakForce: number): number
-  joints_add_spring_6dof?(a: number, b: number, lax: number, lay: number, laz: number, lbx: number, lby: number, lbz: number, linHz: number, linZeta: number, angHz: number, angZeta: number, maxForce: number, maxTorque: number): number
-  joints_set_motor?(jointId: number, mode: number, target: number, maxEffort: number): number
-  joints_yields_drain?(): number
-  joints_yields_ptr?(): number
-  joints_yields_stride?(): number
-  joints_creaks_drain?(): number
-  joints_creaks_ptr?(): number
-  joints_creaks_stride?(): number
-  stress_analyze?(x0: number, y0: number, z0: number, sx: number, sy: number, sz: number): number
-  stress_creaks_drain?(): number
-  stress_creaks_ptr?(): number
-  stress_creaks_stride?(): number
-  pancake_crush?(x: number, y: number, z: number, massKg: number, speed: number, radius: number): number
-  pancake_drain?(): number
-  pancake_ptr?(): number
-  pancake_stride?(): number
-  water_live_wire_add?(x: number, y: number, z: number, voltage: number, radius: number): number
-  water_live_wire_update?(id: number, x: number, y: number, z: number, active: number): number
-  water_live_wire_remove?(id: number): number
-  water_propagate_electricity?(): number
-  water_electricity_at?(x: number, y: number, z: number): number
-  water_electric_arcs_drain?(): number
-  water_electric_arcs_ptr?(): number
-  water_electric_arcs_stride?(): number
-  fire_extinguish_coupled?(rainIntensity: number): number
-  fire_steam_drain?(): number
-  fire_steam_ptr?(): number
-  fire_steam_stride?(): number
-  fire_updraft_at?(x: number, y: number, z: number): number
-  fire_thermal_plumes_query?(): number
-  fire_thermal_plumes_ptr?(): number
-  fire_thermal_plumes_stride?(): number
-  cable_span_add?(sx: number, sy: number, sz: number, ex: number, ey: number, ez: number, segments: number, kind: number): number
-  cable_span_add_anchored?(sx: number, sy: number, sz: number, ex: number, ey: number, ez: number, segments: number, kind: number, ax: number, ay: number, az: number, bx: number, by: number, bz: number): number
-  cable_span_remove?(id: number): number
-  cable_sever_at?(x: number, y: number, z: number, radius: number): number
-  cable_snaps_drain?(): number
-  cable_snaps_ptr?(): number
-  cable_snaps_stride?(): number
-  thruster_add?(bodyId: number, lx: number, ly: number, lz: number, dx: number, dy: number, dz: number, maxThrust: number, throttle: number, fuelSeconds: number): number
-  thruster_set_throttle?(id: number, throttle: number): number
-  thruster_remove?(id: number): number
-  sensor_add?(bodyId: number, kindTag: number, p0: number, p1: number, p2: number, p3: number, p4: number, p5: number, p6: number, p7: number, actionTag: number, targetId: number, onVal: number, offVal: number): number
-  sensor_remove?(id: number): number
-  sensor_eval_all?(): number
-  sensor_readings_ptr?(): number
-  sensor_readings_stride?(): number
-  ragdoll_enable_reflexes?(id: number): number
-  ragdoll_blast_cover?(id: number, bx: number, by: number, bz: number, intensity: number): number
-  ragdoll_try_grab?(id: number, handBone: number, ax: number, ay: number, az: number): number
-  ragdoll_release_grab?(id: number, handBone: number): number
-  ragdoll_stand_up?(id: number): number
-  ragdoll_active_reflex?(id: number): number
-  perception_media_clear?(): void
-  perception_media_add?(x: number, y: number, z: number, radius: number, smoke: number, steam: number): number
-  perception_sample_sight?(ax: number, ay: number, az: number, bx: number, by: number, bz: number, luminance: number): number
-  perception_sight_sample_ptr?(): number
-  eqs_find_cover_live?(ox: number, oy: number, oz: number, tx: number, ty: number, tz: number, radius: number): number
-  eqs_results_ptr?(): number
-}
+export type PillarWasmCore = CoreSubset<
+  never,
+  | 'joints_add_fixed' | 'joints_add_hinge' | 'joints_add_rope' | 'joints_set_winch' | 'joints_remove'
+  | 'joints_add_axle' | 'joints_add_piston' | 'joints_add_spring_6dof' | 'joints_set_motor'
+  | 'joints_yields_drain' | 'joints_yields_ptr' | 'joints_yields_stride'
+  | 'joints_creaks_drain' | 'joints_creaks_ptr' | 'joints_creaks_stride'
+  | 'stress_analyze' | 'stress_creaks_drain' | 'stress_creaks_ptr' | 'stress_creaks_stride'
+  | 'pancake_crush' | 'pancake_drain' | 'pancake_ptr' | 'pancake_stride'
+  | 'water_live_wire_add' | 'water_live_wire_update' | 'water_live_wire_remove'
+  | 'water_propagate_electricity' | 'water_electricity_at'
+  | 'water_electric_arcs_drain' | 'water_electric_arcs_ptr' | 'water_electric_arcs_stride'
+  | 'fire_extinguish_coupled' | 'fire_steam_drain' | 'fire_steam_ptr' | 'fire_steam_stride'
+  | 'fire_updraft_at' | 'fire_thermal_plumes_query' | 'fire_thermal_plumes_ptr' | 'fire_thermal_plumes_stride'
+  | 'cable_span_add' | 'cable_span_add_anchored' | 'cable_span_remove' | 'cable_sever_at'
+  | 'cable_snaps_drain' | 'cable_snaps_ptr' | 'cable_snaps_stride'
+  | 'thruster_add' | 'thruster_set_throttle' | 'thruster_remove'
+  | 'sensor_add' | 'sensor_remove' | 'sensor_eval_all' | 'sensor_readings_ptr' | 'sensor_readings_stride'
+  | 'ragdoll_enable_reflexes' | 'ragdoll_blast_cover' | 'ragdoll_try_grab' | 'ragdoll_release_grab'
+  | 'ragdoll_stand_up' | 'ragdoll_active_reflex'
+  | 'perception_media_clear' | 'perception_media_add' | 'perception_sample_sight' | 'perception_sight_sample_ptr'
+  | 'eqs_find_cover_live' | 'eqs_results_ptr'
+>
 
 export function emptyPillarEvents(): DrainedPillarEvents {
   return {

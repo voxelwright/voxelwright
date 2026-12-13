@@ -18,8 +18,6 @@ use crate::scratch::{BoxRun, Run, Scratch};
 use crate::support::{self, Region};
 use crate::tree::{CELLS, Kind, SIDE, at, at as at_cell};
 use crate::{Edit, SETTLE, WIDE, city, fill_of};
-use std::collections::HashMap;
-use std::hash::{BuildHasherDefault, Hasher};
 
 pub mod ballast;
 pub mod carve;
@@ -171,27 +169,9 @@ const NEAR: f32 = 512.0;
 type V = [f32; 3];
 type Q = [f32; 4];
 
-#[inline]
-fn add(a: V, b: V) -> V { [a[0] + b[0], a[1] + b[1], a[2] + b[2]] }
-#[inline]
-fn sub(a: V, b: V) -> V { [a[0] - b[0], a[1] - b[1], a[2] - b[2]] }
-#[inline]
-fn scale(a: V, k: f32) -> V { [a[0] * k, a[1] * k, a[2] * k] }
-#[inline]
-fn dot(a: V, b: V) -> f32 { a[0] * b[0] + a[1] * b[1] + a[2] * b[2] }
-#[inline]
-fn cross(a: V, b: V) -> V { [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]] }
+use crate::math::{add3 as add, cross3 as cross, dot3 as dot, quat_inv_rotate as back, quat_rotate as turn, scale3 as scale, sub3 as sub};
 #[inline]
 fn unit(a: V) -> V { let l = dot(a, a).sqrt(); if l > 1e-6 { scale(a, 1.0 / l) } else { [0.0, 1.0, 0.0] } }
-/// Turns a vector by a quaternion (x, y, z, w).
-#[inline]
-fn turn(q: Q, v: V) -> V {
-    let u = [q[0], q[1], q[2]];
-    let t = scale(cross(u, v), 2.0);
-    add(add(v, scale(t, q[3])), cross(u, t))
-}
-#[inline]
-fn back(q: Q, v: V) -> V { turn([-q[0], -q[1], -q[2], q[3]], v) }
 fn mul(m: &[V; 3], v: V) -> V { [dot(m[0], v), dot(m[1], v), dot(m[2], v)] }
 
 /// Where what moves is counted from (#321): a whole cell of the world, along x and z. The places a `Bodies` steps
@@ -282,15 +262,9 @@ impl Origin {
     }
 }
 
-/// A hasher for sector places: the standard one is safe against strangers, which these keys are not.
-#[derive(Default, Clone, Copy)]
-pub struct Mix(u64);
-impl Hasher for Mix {
-    fn finish(&self) -> u64 { self.0 }
-    fn write(&mut self, bytes: &[u8]) { for &b in bytes { self.0 = (self.0 ^ b as u64).wrapping_mul(0x100_0000_01b3) } }
-    fn write_i32(&mut self, v: i32) { self.0 = (self.0.rotate_left(23) ^ v as u32 as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) }
-}
-pub(crate) type Map<K, T> = HashMap<K, T, BuildHasherDefault<Mix>>;
+/// Re-exported fast deterministic hasher and map from [`crate::hash`] (#1499).
+pub use crate::hash::FastMix as Mix;
+pub(crate) type Map<K, T> = crate::hash::FastMap<K, T>;
 
 /// A sector kept whole: all of one kind (air, or the ground far down), or its cells.
 enum Kept {
@@ -881,7 +855,7 @@ impl Body {
         }
         let d_raw = back(self.rot, dir);
         let d_len2 = dot(d_raw, d_raw);
-        if !(d_len2 > 1e-12) || !d_len2.is_finite() {
+        if !d_len2.is_finite() || d_len2 <= 1e-12 {
             return None;
         }
         let rd = scale(d_raw, 1.0 / d_len2.sqrt());
@@ -2315,6 +2289,12 @@ impl Bodies {
             + self.ballistics.shockwaves.active_shrapnel()
             + self.shockwaves.active_waves()
             + self.shockwaves.active_shrapnel()
+    }
+}
+
+impl Default for Bodies {
+    fn default() -> Self {
+        Self::new()
     }
 }
 

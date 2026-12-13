@@ -17,9 +17,10 @@ import { CLUSTER_LIGHT_BYTES, CLUSTER_LIGHTS_WGSL } from '../page/lights-cluster
 import { RESTIR_LIGHT_BYTES, RESTIR_STRUCTS_WGSL } from '../page/restir.ts'
 import { LIVING_DAMAGE_LANES, LIVING_DAMAGE_WORDS } from '../page/vehicle-damage.ts'
 import { HERO_SHADER } from '../page/hero-mesh.ts'
-import { POSE_TAG } from '../page/ragdoll-bridge.ts'
+import { POSE_PACKED_WORDS, POSE_RECORD_WORDS, POSE_TAG, POSE_WIRE_BYTES } from '../page/ragdoll-bridge.ts'
 import { SKIN_CLIP_TAG } from '../page/told.ts'
 import { DISPLAY_CUT } from '../page/wasm.ts'
+import { generateCoreAbiDts, scanRustExports } from '../core/gen-abi.mjs'
 
 const here = new URL('..', import.meta.url).pathname
 let failures = 0, checked = 0
@@ -33,8 +34,33 @@ const core = instance.exports
 if (typeof core.abi_layout_json_ptr !== 'function') { console.error('FAIL page/core.wasm has no abi_layout_json_ptr: npm run core'); process.exit(1) }
 // Call first, read the buffer after (it moves when the memory grows).
 const len = core.abi_layout_json_len(), ptr = core.abi_layout_json_ptr()
-const table = JSON.parse(new TextDecoder().decode(new Uint8Array(core.memory.buffer, ptr, len))).structs
+const abiJson = JSON.parse(new TextDecoder().decode(new Uint8Array(core.memory.buffer, ptr, len)))
+const table = abiJson.structs
+const streams = abiJson.streams ?? {}
 const S = (name) => { if (!table[name]) { failures++; console.error(`FAIL the wasm table has no ${name}`); return { size: -1, floats: -1, offsets: {} } } return table[name] }
+const T = (name) => { if (!streams[name]) { failures++; console.error(`FAIL the wasm table has no stream ${name}`); return { tag: -1, least: -1, stride: -1, offsets: {} } } return streams[name] }
+
+// ── Single-source Rust -> TypeScript ABI check (#1499): core-abi.d.ts must match Rust sources and core.wasm exports ──
+{
+  const expectedDts = generateCoreAbiDts()
+  const actualDts = await readFile(here + 'page/core-abi.d.ts', 'utf8')
+  eq('page/core-abi.d.ts matches engine/core/src/** (run: node engine/core/gen-abi.mjs)', actualDts === expectedDts, true)
+  const rustExports = scanRustExports()
+  const rustByName = new Map(rustExports.map((e) => [e.name, e]))
+  const wasmFnNames = Object.entries(core)
+    .filter(([, v]) => typeof v === 'function')
+    .map(([k]) => k)
+    .sort()
+  eq('core.wasm exported function count matches core-abi.d.ts', wasmFnNames.length, rustExports.length)
+  for (const name of wasmFnNames) {
+    const spec = rustByName.get(name)
+    eq(`core.wasm export ${name} present in core-abi.d.ts`, Boolean(spec), true)
+    if (spec) eq(`core.wasm export ${name} arity`, core[name].length, spec.params.length)
+  }
+  for (const exp of rustExports) {
+    eq(`core-abi.d.ts export ${exp.name} present in core.wasm`, typeof core[exp.name], 'function')
+  }
+}
 
 // ── WGSL struct layouts, from the text (storage/uniform rules for the types these shaders use) ──
 const SCALAR = { f32: [4, 4], u32: [4, 4], i32: [4, 4] }
@@ -77,6 +103,35 @@ const snake = (s) => s.replace(/[A-Z]/g, (c) => `_${c.toLowerCase()}`)
   for (const m of /^const (EDIT = 1, .*)$/m.exec(told)?.[1].matchAll(/(\w+) = (\d+)/g) ?? []) page[m[1]] = +m[2]
   for (const name of ['EDIT', 'EDIT_BOXES', 'DISPLAY_CUT', 'FELLED', 'SKIN_CLIP']) eq(`the page reads ${name}`, page[name], Object.fromEntries(tags)[name])
   eq("the page's kinds of record are all different", new Set(Object.values(page)).size, Object.keys(page).length)
+
+  // ── Binary stream layouts (`MOVES`/`BORN`/`LIVE`/`EDIT`/`FLOW`/`POSE` & peers, #1499) ──
+  const leastLine = /^const LEAST: Record<number, number> = \{([^}]+)\}/m.exec(told)?.[1] ?? ''
+  const strideLine = /^const STRIDE: Record<number, number> = \{([^}]+)\}/m.exec(told)?.[1] ?? ''
+  const resolveVal = (v) => {
+    const s = v.trim()
+    if (s === 'POSE_RECORD_WORDS') return POSE_RECORD_WORDS
+    if (s === 'SKIN_CLIP_HEADER') return 17
+    return Number(s)
+  }
+  const pageLeast = Object.fromEntries([...leastLine.matchAll(/\[(\w+)\]:\s*([^,}]+)/g)].map((m) => [m[1], resolveVal(m[2])]))
+  const pageStride = Object.fromEntries([...strideLine.matchAll(/\[(\w+)\]:\s*([^,}]+)/g)].map((m) => [m[1], resolveVal(m[2])]))
+  for (const name of ['EDIT', 'EDIT_BOXES', 'DISPLAY_CUT', 'BORN', 'GONE', 'DUST', 'MOVES', 'BROKE', 'FIRE', 'FLOW', 'BURST', 'STRUCK', 'LIVE', 'FIGURE', 'POSE', 'SKIN_CLIP', 'FELLED']) {
+    const st = T(name)
+    eq(`stream ${name} tag matches page/told.ts`, st.tag, page[name])
+    eq(`stream ${name} least words matches page/told.ts LEAST`, st.least, pageLeast[name])
+    eq(`stream ${name} stride words matches page/told.ts STRIDE`, st.stride, pageStride[name] ?? 0)
+  }
+  // Lock POSE wire constants against page/ragdoll-bridge.ts
+  const pose = T('POSE')
+  eq('POSE tag vs POSE_TAG', pose.tag, POSE_TAG)
+  eq('POSE wire_bytes vs POSE_WIRE_BYTES', pose.wire_bytes, POSE_WIRE_BYTES)
+  eq('POSE packed_words vs POSE_PACKED_WORDS', pose.packed_words, POSE_PACKED_WORDS)
+  eq('POSE stride vs POSE_RECORD_WORDS', pose.stride, POSE_RECORD_WORDS)
+  // Lock FLOW 9-word header offsets against page/water.ts
+  const flow = T('FLOW')
+  const waterTs = await readFile(here + 'page/water.ts', 'utf8')
+  eq('FLOW header word count', flow.header, 9)
+  eq('FLOW header offsets match water.ts', waterTs.includes('low = [i32[0], i32[1]]; col = words[2]; base = i32[4]') && waterTs.includes('box = [words[5], words[6], words[7], words[8]]'), true)
 }
 
 // ── The Rust structs the core writes: the wire layout against ROOM_FLOATS / PATH_FLOATS ──
@@ -151,4 +206,4 @@ const shop = S('StreetFace')
 eq('StreetFace stride', shop.floats, RUN_FLOATS)
 for (const [field, lane] of Object.entries(RUN)) eq('StreetFace.' + field, shop.offsets[field], lane * 4)
 if (failures) { console.error(`ffi-abi: ${failures} of ${checked} checks failed`); process.exit(1) }
-console.log(`ffi-abi: ${checked} of ${checked} layout checks match (${Object.keys(table).length} structs in the wasm table)`)
+console.log(`ffi-abi: ${checked} of ${checked} layout/ABI checks match (${Object.keys(table).length} structs, ${Object.keys(streams).length} streams in the wasm table)`)
