@@ -142,7 +142,7 @@ export interface GraphicsSettingsDeps {
     Marcher,
     'whenWarm' | 'fastShade' | 'autotile' | 'gtao' | 'detail' | 'taaMeta' | 'sparseVis' | 'splitRefl' | 'envProbeStats' | 'setEnvProbeSize'
   >
-  readonly farModel?: { detail: number }
+  readonly farModel?: { detail: number; fineDetail?: boolean }
   readonly over: Pick<Hud, 'notice'>
   readonly pacing: PacingFeature
   readonly off: ReadonlySet<string>
@@ -268,7 +268,7 @@ export interface GraphicsSettingsController {
     readonly gpu: Gpu
     readonly device: GPUDevice
     readonly march: GraphicsSettingsDeps['march']
-    readonly farModel?: { detail: number }
+    readonly farModel?: { detail: number; fineDetail?: boolean }
     readonly hasCompute: boolean
   }): void
   /** Destroys the offscreen scene target and clears pending UI timers for device teardown/recovery. */
@@ -726,6 +726,7 @@ export function createGraphicsSettings(deps: GraphicsSettingsDeps): GraphicsSett
 
     const applyGpu = (): Promise<unknown> | null => {
       if (!query.has('detail')) march.detail = features.fastShade ? QUALITY_SPECS.min.marchDetail : 1
+      if (farModel) farModel.fineDetail = tier === 'high' || tier === 'ultra'
       if (farModel && !query.has('fardetail')) farModel.detail = features.fastShade ? QUALITY_SPECS.min.farDetail : spec.farDetail
       // Set `gtao`, `autotile`, `sparseVis`, and `splitRefl` BEFORE `fastShade` (#1272): `set fastShade` immediately
       // warms `march-shade` using the current `gtao` state, so switching `med -> min` must clear `gtao` first instead

@@ -18,6 +18,9 @@ export interface PackConfig {
   landing?: string
   /** Band-0 far tiles grouped in squares x squares tiles (e.g. 4 = 2 km). */
   far0?: number
+  horizon?: Record<string, string>
+  far1?: number
+  bay0?: number
   /** Single pack holding cars/index.json and all cars/<id>.json objects. */
   cars?: string
   /** Single pack holding life/index.json and life/transit.json. */
@@ -76,10 +79,15 @@ export function setPackBudget(packs: number, bytes: number): void {
 }
 
 function evictPacks(): void {
-  while (packCache.size > maxCachedPacks || (packCache.size > 1 && cachedBytes > maxCachedBytes)) {
+  while (packCache.size > maxCachedPacks || cachedBytes > maxCachedBytes) {
     let victim: [string, CachedPack] | null = null
     for (const pair of packCache) {
-      if (!pair[1].pinned && pair[1].readers === 0) { victim = pair; break }
+      const entry = pair[1]
+      if (entry.pinned) continue
+      if (entry.readers === 0) { victim = pair; break }
+      // Let an older member finish parsing before dropping a newer pack just for count.
+      // Never defer byte pressure or wait on an unfinished network request.
+      if (entry.buf && cachedBytes <= maxCachedBytes) break
     }
     if (!victim) break
     const [url, entry] = victim
@@ -110,7 +118,7 @@ export function unpack(bytes: Uint8Array<ArrayBuffer>): Map<string, Uint8Array<A
   return out
 }
 
-function acquirePack(url: string, pin: boolean): CachedPack | null {
+function acquirePack(url: string, pin: boolean, priority?: RequestPriority): CachedPack | null {
   if (!PACKS_ENABLED) return null
   const existing = packCache.get(url)
   if (existing) {
@@ -130,7 +138,7 @@ function acquirePack(url: string, pin: boolean): CachedPack | null {
     evicted: false,
     pinned: pin,
   }
-  const p = fetchStored(url).then(async (r) => {
+  const p = fetchStored(url, { priority }).then(async (r) => {
     if (!r.ok) return null
     const buf = await r.arrayBuffer()
     const bytes = new Uint8Array(buf)
@@ -175,8 +183,8 @@ export function fetchPack(url: string): Promise<Map<string, Uint8Array<ArrayBuff
 }
 
 /** Reads one member's bytes (copied so callers can transfer/mutate safely) from a pack URL, or null on miss/failure. */
-export async function readPackedBytes(packUrl: string, member: string): Promise<Uint8Array<ArrayBuffer> | null> {
-  const entry = acquirePack(packUrl, false)
+export async function readPackedBytes(packUrl: string, member: string, priority?: RequestPriority): Promise<Uint8Array<ArrayBuffer> | null> {
+  const entry = acquirePack(packUrl, false, priority)
   if (!entry) return null
   try {
     const m = await entry.promise

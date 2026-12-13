@@ -1,0 +1,78 @@
+// Exercise the release writer and both production readers with a synthetic immutable release.
+import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
+import { spawnSync } from 'node:child_process'
+import { makePack, streamPacks } from '../sf/stream-packs.mjs'
+import { DriveDetail, wantsFarDetail } from '../page/far-stream.ts'
+import { streamGroups } from '../page/stream-packs.ts'
+
+const loose = process.argv.includes('--loose')
+const origin = 'https://example.test/'
+globalThis.location = new URL(origin + (loose ? '?packs=0' : ''))
+const realm = { release: 'current.json', packs: streamGroups }
+globalThis.document = { getElementById: id => id === 'realm' ? { textContent: JSON.stringify(realm) } : null }
+const sha = data => createHash('sha256').update(data).digest('hex')
+const files = new Map(), calls = []
+function record(path, data) {
+  files.set(path, data)
+  return { path, bytes: data.length, sha256: sha(data) }
+}
+const levels = [0, 1].map(level => ({ level, sea: [], size: level ? 10000 : 2500, gstep: level ? 20 : 10,
+  tiles: Object.fromEntries(['-2_1', '-1_1', '2_1'].map(key => [key, record(`tiles/${level}/${key}.bay`, Buffer.from(key))])) }))
+const far = Buffer.alloc(10)
+far.writeUInt32LE(2, 4)
+far.write('{}', 8)
+const rec = record('far/1/-2_1.far', far)
+const manifest = { version: 1, frame: '10n4250', credits: [], names: {}, levels, far: { tiles: { '-2_1': [null, rec] } } }
+const json = JSON.stringify(manifest)
+files.set('manifest.json', json)
+files.set('current.json', JSON.stringify({ version: 1, release: sha(json), manifest: 'manifest.json' }))
+for (const [name, paths] of streamPacks(manifest)) {
+  if (name !== 'bay0-1_0.pack') files.set('packs/' + name, makePack(paths.map(p => [p, files.get(p)])))
+}
+globalThis.fetch = async (url, init) => {
+  const path = new URL(url).pathname.slice(1)
+  calls.push([path, init?.priority])
+  return files.has(path) ? new Response(files.get(path)) : new Response(null, { status: 404 })
+}
+const { tile } = await import('../page/bay.ts')
+const { readFar } = await import('../page/far-fetch.ts')
+const { setPackBudget, isPackCached, readPackedBytes } = await import('../page/pack.ts')
+for (const [i, bytes] of (await Promise.all(['-2_1', '-1_1', '2_1'].map(k => tile(0, k)))).entries())
+  assert.equal(Buffer.from(bytes).toString(), ['-2_1', '-1_1', '2_1'][i])
+await tile(1, '-1_1')
+assert.equal(calls.filter(([p]) => p === 'packs/bay0--1_0.pack').length, loose ? 0 : 1)
+assert.equal(calls.filter(([p]) => p.startsWith('tiles/')).length, loose ? 4 : 2)
+assert.ok(calls.filter(([p]) => !p.endsWith('.json')).every(([, priority]) => priority === 'high'))
+const ask = { url: origin + rec.path, pack: origin + 'packs/far1--1_0.pack', member: rec.path, size: far.length, priority: 'low' }
+await readFar(ask, null)
+assert.deepEqual(calls.at(-1), [loose ? rec.path : 'packs/far1--1_0.pack', 'low'])
+await readFar({ ...ask, pack: origin + 'missing.pack' }, null)
+assert.deepEqual(calls.at(-1), [rec.path, 'low'])
+if (loose) {
+  assert.ok(!calls.some(([p]) => p.endsWith('.pack')))
+} else {
+  setPackBudget(8, 1 << 20)
+  files.set('large.pack', makePack([['a', Buffer.alloc(1 << 20)], ['b', Buffer.from('ok')]]))
+  const copy = await readPackedBytes(origin + 'large.pack', 'b')
+  assert.equal(isPackCached(origin + 'large.pack'), false)
+  assert.equal(Buffer.from(copy).toString(), 'ok')
+  const child = spawnSync(process.execPath, [import.meta.filename, '--loose'], { stdio: 'inherit' })
+  assert.equal(child.status, 0)
+}
+const wants = (k, phone, fine, visible, d, corner) => wantsFarDetail(k, phone, fine, visible, d, corner ** 2, 5000, 0.75, k === 1 ? 2400 : 1000)
+assert.ok(!wants(1, true, false, true, 0, 4500))
+assert.ok(wants(1, true, false, true, 0, 5000))
+assert.ok(!wants(1, true, false, true, 20500, 25000))
+assert.ok(!wants(2, true, true, true, 6000, 11000))
+assert.ok(!wants(2, false, false, true, 6000, 11000))
+assert.ok(!wants(2, false, true, false, 6000, 11000))
+assert.ok(!wants(2, false, true, true, 3000, 9000))
+assert.ok(wants(2, false, true, true, 6000, 11000))
+assert.ok(!wants(2, false, true, true, 12500, 17500))
+const pace = new DriveDetail()
+pace.start(1, 'a', 0)
+assert.ok(pace.allowed(1, 'a', 100, true))
+assert.ok(!pace.allowed(1, 'b', 100, true))
+assert.ok(pace.allowed(1, 'b', 100, false))
+console.log('ok stream packs, priorities, fallback, detail policy', loose ? 'packs off' : 'packs on')
