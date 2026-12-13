@@ -8,6 +8,7 @@ export interface SourcePos {
 }
 
 export interface Span {
+  readonly file?: string
   readonly start: SourcePos
   readonly end: SourcePos
 }
@@ -89,6 +90,7 @@ export interface FnParamAst {
 }
 
 export interface FnDeclAst {
+  readonly calls: readonly IdentNode[]
   readonly name: IdentNode
   readonly params: readonly FnParamAst[]
   readonly returnType: ShaderType
@@ -102,6 +104,7 @@ export type FnStmtAst =
   | { readonly kind: 'return'; readonly value: ExprAst; readonly span: Span }
 
 export interface LayerDeclAst {
+  readonly calls: readonly IdentNode[]
   readonly name: IdentNode
   readonly guard: ExprAst | null
   readonly body: readonly LayerStmtAst[]
@@ -129,7 +132,15 @@ export type ExprAst =
   | { readonly kind: 'member'; readonly object: ExprAst; readonly field: IdentNode; readonly span: Span }
   | { readonly kind: 'if_expr'; readonly cond: ExprAst; readonly thenExpr: ExprAst; readonly elseExpr: ExprAst; readonly span: Span }
 
+export interface FunctionImport {
+  readonly name: IdentNode
+  readonly path: string
+  readonly pathSpan: Span
+  readonly span: Span
+}
+
 export interface ShaderAst {
+  readonly imports: readonly FunctionImport[]
   readonly name: IdentNode
   readonly inputGroupName: IdentNode | null
   readonly textures: readonly TextureAst[]
@@ -165,6 +176,7 @@ export type TypedFnStmt =
   | { readonly kind: 'return'; readonly value: TypedExpr; readonly span: Span }
 
 export interface TypedFn {
+  readonly calls?: readonly IdentNode[]
   readonly name: string
   readonly params: readonly { readonly name: string; readonly type: ShaderType; readonly span: Span }[]
   readonly returnType: ShaderType
@@ -178,6 +190,7 @@ export type TypedLayerStmt =
   | { readonly kind: 'when'; readonly cond: TypedExpr; readonly body: readonly TypedLayerStmt[]; readonly span: Span }
 
 export interface TypedLayer {
+  readonly calls?: readonly IdentNode[]
   readonly name: string
   readonly guard: TypedExpr | null
   readonly body: readonly TypedLayerStmt[]
@@ -250,7 +263,7 @@ export interface ShaderIr {
 export interface ShaderGraphNode {
   readonly id: string
   readonly texture?: TextureBinding
-  readonly kind: 'texture' | 'input' | 'param' | 'layer' | 'output'
+  readonly kind: 'texture' | 'input' | 'param' | 'function' | 'layer' | 'output'
   readonly label: string
   readonly type?: ShaderType
   readonly defaultValue?: ConstValue
@@ -260,6 +273,7 @@ export interface ShaderGraphNode {
 }
 
 export interface ShaderGraphEdge {
+  readonly callSite?: Span
   readonly from: string
   readonly to: string
   readonly channel: string

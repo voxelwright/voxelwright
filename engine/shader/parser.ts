@@ -1,7 +1,7 @@
 // Recursive-descent parser for Voxelwright's shader language (#1527).
 // Recovers at block/statement boundaries and reports source-spanned diagnostics.
 
-import { spanOf, type Token, type TokenKind } from './lexer.ts'
+import { spans, type Token, type TokenKind } from './lexer.ts'
 import {
   SHADER_TYPES,
   type BinaryOp,
@@ -10,6 +10,7 @@ import {
   type FnDeclAst,
   type FnParamAst,
   type FnStmtAst,
+  type FunctionImport,
   type IdentNode,
   type InputFieldAst,
   type LayerDeclAst,
@@ -42,7 +43,10 @@ const WGSL_TYPE_HINTS: Record<string, string> = {
 
 const RAW_WGSL_TOP_LEVEL = new Set(['struct', 'var', 'const', 'override', 'alias', 'enable'])
 
-export function parse(tokens: readonly Token[]): ParseResult {
+export function parse(tokens: readonly Token[], module = false): ParseResult {
+  const file = tokens[0].span.file
+  const spanOf = spans(file)
+  const calls: IdentNode[] = []
   const diagnostics: Diagnostic[] = []
   let idx = 0
 
@@ -224,6 +228,8 @@ export function parse(tokens: readonly Token[]): ParseResult {
     if (t.kind === 'ident') {
       advance()
       if (match('lparen')) {
+        const callee = { name: t.text, span: t.span }
+        calls.push(callee)
         const args: ExprAst[] = []
         if (!check('rparen')) {
           while (true) {
@@ -240,7 +246,7 @@ export function parse(tokens: readonly Token[]): ParseResult {
         const rp = expect('rparen', `')' after call arguments to '${t.text}'`)
         return {
           kind: 'call',
-          callee: { name: t.text, span: t.span },
+          callee,
           args,
           span: spanOf(t.span.start, (rp ?? prev()).span.end),
         }
@@ -353,6 +359,7 @@ export function parse(tokens: readonly Token[]): ParseResult {
   }
 
   const parseFnDecl = (kwTok: Token): FnDeclAst | null => {
+    const firstCall = calls.length
     const name = expectIdent('function')
     if (!name) return null
     if (!expect('lparen', `'(' after function name '${name.name}'`)) return null
@@ -418,6 +425,7 @@ export function parse(tokens: readonly Token[]): ParseResult {
     }
     const rb = expect('rbrace', `'}' to close function '${name.name}'`)
     return {
+      calls: calls.slice(firstCall),
       name,
       params,
       returnType: retTy.type,
@@ -490,6 +498,7 @@ export function parse(tokens: readonly Token[]): ParseResult {
   }
 
   const parseLayerDecl = (kwTok: Token): LayerDeclAst | null => {
+    const firstCall = calls.length
     const name = expectIdent('layer')
     if (!name) return null
     let guard: ExprAst | null = null
@@ -500,6 +509,7 @@ export function parse(tokens: readonly Token[]): ParseResult {
     const body = parseLayerStmts()
     const rb = expect('rbrace', `'}' to close layer '${name.name}'`)
     return {
+      calls: calls.slice(firstCall),
       name,
       guard,
       body,
@@ -525,15 +535,17 @@ export function parse(tokens: readonly Token[]): ParseResult {
     return { ast: null, diagnostics }
   }
 
-  const shaderTok = expect('keyword', `'shader' declaration`, 'shader')
+  const kind = module ? 'module' : 'shader'
+  const shaderTok = expect(module ? 'ident' : 'keyword', `'${kind}' declaration`, kind)
   if (!shaderTok) return { ast: null, diagnostics }
 
-  const name = expectIdent('shader')
+  const name = expectIdent(kind)
   if (!name) return { ast: null, diagnostics }
 
-  if (!expect('lbrace', `'{' to open shader '${name.name}'`)) return { ast: null, diagnostics }
+  if (!expect('lbrace', `'{' to open ${kind} '${name.name}'`)) return { ast: null, diagnostics }
 
   let inputGroupName: IdentNode | null = null
+  const imports: FunctionImport[] = []
   const inputs: InputFieldAst[] = []
   const textures: TextureAst[] = []
   const params: ParamFieldAst[] = []
@@ -543,6 +555,20 @@ export function parse(tokens: readonly Token[]): ParseResult {
 
   while (!atEof() && !check('rbrace')) {
     const t = peek()
+    if (match('ident', 'import')) {
+      if (!file) error('E113', 'imports require a declared shader bundle', t.span)
+      const imported = expectIdent('imported function')
+      if (!imported || !expect('ident', "'from'", 'from')) break
+      const path = expect('path', 'a double-quoted relative module path')
+      if (!path) break
+      skipOptionalSep()
+      imports.push({ name: imported, path: path.text, pathSpan: path.span, span: spanOf(t.span.start, prev().span.end) })
+      continue
+    }
+    if (module && !check('keyword', 'fn')) {
+      error('E114', 'modules allow only imports and pure functions', t.span)
+      return { ast: null, diagnostics }
+    }
     if (match('ident', 'texture')) {
       const field = expectIdent('texture')
       if (!field || !expect('colon', "':' after texture name")) break
@@ -608,14 +634,15 @@ export function parse(tokens: readonly Token[]): ParseResult {
     syncTo(['rbrace'], ['input', 'param', 'output', 'fn', 'layer'])
   }
 
-  const endTok = expect('rbrace', `'}' to close shader '${name.name}'`)
+  const endTok = expect('rbrace', `'}' to close ${kind} '${name.name}'`)
   if (!atEof()) {
-    error('E111', `unexpected trailing token '${peek().text}' after shader '${name.name}'`, peek().span)
+    error('E111', `unexpected trailing token '${peek().text}' after ${kind} '${name.name}'`, peek().span)
   }
 
   return {
     ast: {
       name,
+      imports,
       inputGroupName,
       textures,
       inputs,

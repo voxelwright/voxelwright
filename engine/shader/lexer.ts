@@ -5,6 +5,7 @@ import type { Diagnostic, SourcePos, Span } from './types.ts'
 
 export type TokenKind =
   | 'ident'
+  | 'path'
   | 'number'
   | 'keyword'
   | 'lparen' | 'rparen'
@@ -52,11 +53,12 @@ const isIdentPart = (c: number): boolean =>
 
 const isDigit = (c: number): boolean => c >= 48 && c <= 57
 
-export function spanOf(start: SourcePos, end: SourcePos): Span {
-  return { start, end }
+export function spans(file?: string) {
+  return (start: SourcePos, end: SourcePos): Span => file === undefined ? { start, end } : { file, start, end }
 }
 
-export function tokenize(source: string, comments?: string[]): LexResult {
+export function tokenize(source: string, comments?: string[], file?: string): LexResult {
+  const spanOf = spans(file)
   const tokens: Token[] = []
   const diagnostics: Diagnostic[] = []
   const len = source.length
@@ -122,6 +124,19 @@ export function tokenize(source: string, comments?: string[]): LexResult {
 
     const start = pos()
     const code = ch.charCodeAt(0)
+
+    if (ch === '"') {
+      advance()
+      while (offset < len && !['"', '\r', '\n'].includes(peek())) advance()
+      const text = source.slice(start.offset + 1, offset)
+      if (peek() !== '"') {
+        diagnostics.push({ severity: 'error', code: 'E007', message: 'unterminated module path', span: spanOf(start, pos()) })
+      } else {
+        advance()
+        tokens.push({ kind: 'path', text, span: spanOf(start, pos()) })
+      }
+      continue
+    }
 
     // Identifier or keyword
     if (isIdentStart(code)) {

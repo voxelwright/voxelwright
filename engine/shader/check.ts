@@ -145,7 +145,7 @@ const isPositiveExpr = (expr: TypedExpr, paramRanges: ReadonlyMap<string, RangeB
   return false
 }
 
-const BUILTIN_NAMES = new Set([
+export const BUILTIN_NAMES = new Set([
   'saturate', 'invert', 'clamp', 'smoothstep', 'step', 'mix',
   'min', 'max', 'abs', 'floor', 'fract', 'sqrt', 'pow',
   'dot', 'length', 'normalize', 'luminance',
@@ -923,6 +923,7 @@ export function checkShader(ast: ShaderAst, stage: ShaderStage = 'fragment'): Ch
       params: fn.params.map((p) => ({ name: p.name.name, type: p.type, span: p.span })),
       returnType: fn.returnType,
       body: typedBody,
+      ...(fn.span.file && { calls: fn.calls.filter(call => fnMap.has(call.name)) }),
       span: fn.span,
     })
   }
@@ -1072,6 +1073,7 @@ export function checkShader(ast: ShaderAst, stage: ShaderStage = 'fragment'): Ch
       readsParams: [...readsParams].sort(),
       readsOutputs: [...readsOutputs].sort(),
       writesOutputs: [...writesOutputs].sort(),
+      ...(layer.span.file && { calls: layer.calls.filter(call => fnMap.has(call.name)) }),
       span: layer.span,
     })
   }
@@ -1132,6 +1134,18 @@ export function toGraph(ir: ShaderIr): ShaderGraph {
     })
   }
 
+  const addCalls = (to: string, owner: TypedFn | TypedLayer) => {
+    for (const call of owner.calls ?? []) {
+      edges.push({ from: `fn:${call.name}`, to, channel: call.name, callSite: call.span })
+    }
+  }
+  for (const fn of ir.functions) {
+    if (!fn.span.file) continue
+    const id = `fn:${fn.name}`
+    nodes.push({ id, kind: 'function', label: fn.name, type: fn.returnType, span: fn.span })
+    addCalls(id, fn)
+  }
+
   // Track latest producer node per output channel so layers form a true dataflow DAG.
   const latestProducer = new Map<string, string>()
   for (const out of ir.outputs) {
@@ -1140,6 +1154,7 @@ export function toGraph(ir: ShaderIr): ShaderGraph {
 
   for (const layer of ir.layers) {
     const id = `layer:${layer.name}`
+    addCalls(id, layer)
     nodes.push({ id, kind: 'layer', label: layer.name, guarded: layer.guard !== null, span: layer.span })
     for (const inp of layer.readsInputs) {
       edges.push({ from: `in:${inp}`, to: id, channel: inp })

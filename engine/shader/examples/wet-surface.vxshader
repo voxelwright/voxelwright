@@ -31,10 +31,7 @@ shader wet_surface {
     return wet_ramp * keep_unmarked
   }
 
-  fn grazing_curve(ndotv: unit, power: float) -> unit {
-    let fresnel: float = pow(saturate(1.0 - ndotv), power)
-    return saturate(fresnel)
-  }
+  import grazing_curve from "./curves.vxshader"
 
   // Layer 1: Darken porous material where wet, preserving painted markings and dry areas.
   layer wet_absorption when (wet_mask > 0.05 && marking_mask < 0.5) {
