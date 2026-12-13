@@ -31,13 +31,13 @@ import { rehireDelay } from './worker-recovery.ts'
 export const SIDE = 64
 const UNIFORM = 0x80000000
 /**
- * What the shader reads for a slot whose sector is not made yet (MISSING, QUEUED or FLYING, #1616): no tree, no kind
- * (a made sector's word is 0, a pool offset under 2^31, or UNIFORM with a 16-bit kind, so none is this). Its mask bit
- * is set and its column's roof is the box's top, so the march (march-trace/core.ts) always comes to read it, and falls
- * through to the next coarser box for that sector alone. Only the march and its beam look past `whole`; every other
- * reader keeps to `whole`, inside which every slot is made, and never meets this.
+ * What the shader reads for a slot whose sector is not made yet (MISSING, QUEUED or FLYING, #1616): a uniform sector of
+ * kind 0. Every reader that decodes a word takes that for air (kind 0 is air), and no made sector has it (an all-air
+ * sector's word is 0 with its mask bit clear, and a uniform answer of kind 0 is shown as that). Its mask bit is set and
+ * its column's roof is the box's top, so the march (march-trace/core.ts) always comes to read it and goes on in the next
+ * coarser box for that sector alone. Only the march, its beam and shading's neighbour probes look past `whole`.
  */
-export const UNREADY = 0xffffffff
+export const UNREADY = 0x80000000
 /** A slot: nothing wanted yet, asked for but not sent, being made, made, made but changed since (wanted again), changed and being made again. */
 const MISSING = 0, QUEUED = 1, FLYING = 2, READY = 3, STALE = 4, STALE_FLYING = 5
 /**
@@ -3433,7 +3433,9 @@ export class World {
       if (n === 1) {
         if (level.at[slot] >= 0) { this.deferFree(level.at[slot], level.size[slot]); level.at[slot] = -1; level.size[slot] = 0 }
         level.state[slot] = READY
-        level.show(slot, (UNIFORM | answer.words[from]) >>> 0, SIDE)
+        // A uniform sector of kind 0 is air, and its word would be UNREADY's (#1616).
+        const kind = answer.words[from] & 0xffff
+        level.show(slot, kind ? (UNIFORM | answer.words[from]) >>> 0 : 0, kind ? SIDE : 0)
         if (answer.level === 0 && this.onSectorReady) {
           const eb = this.pendingL0EditBoxes.get(slot) ?? null
           if (eb) this.pendingL0EditBoxes.delete(slot)

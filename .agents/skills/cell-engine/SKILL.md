@@ -3375,7 +3375,8 @@ bumper, though every sector down the road was made (`engine/test/stream-reach.mj
 (-1, 1) from the eye's, `whole` reached 0 sectors ahead where the box reaches 7).
 
 - **A word for unmade, a box for the march alone.** Each flush gives every slot whose sector is MISSING, QUEUED or
-  FLYING the word `UNREADY` (0xffffffff) and its mask bit (`World.unready`), and its column's roof is the box's top
+  FLYING the word `UNREADY` (0x80000000, a uniform sector of kind 0: every reader that decodes it takes it for air, and
+  a made sector never has it) and its mask bit (`World.unready`), and its column's roof is the box's top
   (`roofs`), so no roof or empty-mask skip steps over it. `globals.ts` `reachWord` tells the march how far the box's
   own corner lies behind `whole`'s, in the `Level` struct's spare word (`reach`), against the origin `top` was last
   uploaded with (`Level.topOrigin`). The march (`march-trace/core.ts`) and the beam that gives it a head start
@@ -3385,13 +3386,17 @@ bumper, though every sector down the road was made (`engine/test/stream-reach.mj
   crosses an unmade sector is coarser from there on.
 - **Everything else keeps to `whole`.** Reflections, the G-buffer's trace, the sky's, sun tiles' plan
   (`wholeFrom`), GI, particles and smoke read `boxMin` and `boxSize`, which are `whole` as before, so none of them
-  can meet the word. Shading's neighbour probes (`sectorOf`) keep to `whole` too, so a face the march met past
-  `whole` reads its neighbours as air (no corner darkening, no finer cells) until `whole` takes it in. Giving them
-  the whole box's bounds, unmade slots as air, cost the views from 58 and 130 m up 1 ms of 16 to 17 on every frame,
-  settled (M1 Pro, quality med, paired against main). The brick-surface bake reads the whole L0 box and does read
-  `UNREADY` as air (`brick-surface.ts` `l0SectorEntry`).
+  can meet the word. Shading's neighbour probes (`sectorOf`) are counted from `whole`'s corner but take the whole
+  box's bounds, and `UNREADY` decodes as air there. Kept to `whole`, a road the march met past it read its neighbours
+  as air and every cell was bevelled into cobbles. The first cut, which tested for `UNREADY` (then 0xffffffff) in
+  `sectorOf`, cost the views from 58 and 130 m up 1 ms of 16 to 17 on every frame, settled (M1 Pro, quality med,
+  paired against main); with the word air by its own decoding there is no test and no cost measured.
 - **Measure settled.** `still()` can pass the frame after a pose is set, before the boxes have moved: wait, then
   ask again, and check every slot is made, or a branch that draws more while streaming reads as dearer code.
+- **Checks.** `test/stream-reach.mjs` (no GPU) holds the uploads: a missing column beside the eye no longer cuts the
+  march's reach ahead. `test/stream-unmade-frame.mjs` holds the picture: with the two columns beside the eye's held
+  unmade (`whole` one sector wide) the street ahead differs from the made one in 0.6% of pixels, against 7.9% with the
+  march clipped to `whole` and 2.5% with `sectorOf` kept to it.
 - **Roofs**: a column with an unmade sector has its roof at the box's top, so no ray steps over it (in every
   reader: those inside `whole` lose that column's skip until it is made). The box's own roofs (`Level.roof`,
   `roofs`) stay those of what is made: a ray rising over them goes on in the next coarser box, which holds whatever

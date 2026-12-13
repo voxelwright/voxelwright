@@ -190,7 +190,7 @@ fn meet(lo: vec3f, hi: vec3f, q0: vec3f, k: vec3f) -> Met {
 // The whole of box L, its unmade slots too (#1616): the march and its beam walk this, meet an unmade sector by its word
 // (UNREADY, world.ts) and go on in the next coarser box from there. Every other reader keeps to \`whole\` (boxMin,
 // boxSize), where every slot is made. With no reach told (a box not placed yet) it is \`whole\` itself.
-const UNREADY = 0xffffffffu;
+const UNREADY = 0x80000000u;
 // A 4 x 4 Bayer threshold for the pixel, in (0, 1): the bits of x ^ y and y interleaved, reversed.
 fn cascadeDither(px: vec2f) -> f32 {
   let p = vec2u(floor(px)) & vec2u(3u);
@@ -206,13 +206,16 @@ fn reachOf(L: u32) -> Reach {
   let back = vec3i(off) * 64;
   return Reach(lv.boxMin - vec3f(back) / lv.scale, select(lv.boxSize, vec3f(GRID) * 64.0, told), (lv.wrap + GRID - off) & (GRID - 1u), lv.cells - back);
 }
-// \`c\` is counted from \`whole\`'s corner, and only \`whole\` is asked, where every slot is made (#1616). A hit the march
-// found past \`whole\` while a sector beside the eye is still being made reads its neighbours as air here (no corner
-// darkening, no finer cells) until \`whole\` takes it in. Asking the whole box instead, its unmade slots as air, cost
-// the views from 58 and 130 m up 1 ms of 16 to 17 on every frame, settled (M1 Pro, quality med).
+// \`c\` is counted from \`whole\`'s corner. A hit the march found past \`whole\` (#1616) is asked about in the whole box,
+// or its neighbours read as air and every cell of a road there is bevelled into cobbles: the slot is the same either way
+// (the box's wrap is \`whole\`'s less the same offset), only the bounds differ. An unmade sector's word (UNREADY) is a
+// uniform sector of kind 0, which every caller takes for air.
 fn sectorOf(c: vec3i, L: u32) -> u32 {
   let lv = g.level[L];
-  if (any(c < vec3i(0)) || any(c >= vec3i(lv.boxSize))) { return 0u; }
+  let told = (lv.reach & 0x80000000u) != 0u;
+  let back = vec3i((vec3u(lv.reach) >> vec3u(0u, 8u, 16u)) & vec3u(select(0u, 255u, told))) * 64;
+  let size = select(vec3i(lv.boxSize), vec3i(GRID) * 64, told);
+  if (any(c < -back) || any(c >= size - back)) { return 0u; }
   let w = (vec3u(c >> vec3u(6u)) + lv.wrap) & (GRID - 1u);
   let base = L * STRIDE;
   let sup = w >> vec3u(2u);

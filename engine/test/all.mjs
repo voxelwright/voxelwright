@@ -247,6 +247,7 @@ let checks = [
   ['skips', 'node', ['test/skips.mjs'], true],
   ['hours', 'node', ['test/hours.mjs'], true],
   ['sea', 'node', ['test/sea.mjs'], true],
+  ['stream-unmade-frame', 'node', ['test/stream-unmade-frame.mjs'], true],
   ['water', 'node', ['test/water.mjs'], true],
   ['space', 'node', ['test/space.mjs'], true],
   ['far', 'node', ['test/far.mjs'], true],
