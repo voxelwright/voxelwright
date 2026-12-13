@@ -98,13 +98,13 @@ fn hoverHighlight(rgb: vec3f, pixel: vec4u, hover: vec4u) -> vec3f {
 }
 `
 
-export function skyLutBindings(group = 1, baseBinding = 0): string {
+export function skyLutBindings(group = 1, baseBinding = 0, shUniform = false): string {
   return /* wgsl */ `
 @group(${group}) @binding(${baseBinding}) var skyViewTex: texture_2d<f32>;
 @group(${group}) @binding(${baseBinding + 1}) var skyViewSampler: sampler;
 @group(${group}) @binding(${baseBinding + 2}) var skyAerialTex: texture_3d<f32>;
 @group(${group}) @binding(${baseBinding + 3}) var skyClampSampler: sampler;
-@group(${group}) @binding(${baseBinding + 4}) var<storage, read> skySh: array<vec4f, 9>;
+@group(${group}) @binding(${baseBinding + 4}) var<${shUniform ? 'uniform' : 'storage, read'}> skySh: array<vec4f, 9>;
 `
 }
 
@@ -161,6 +161,11 @@ fn evalSkyIrradianceSH(normal: vec3f) -> vec3f {
 `
 
 export const SHADE_EXTRA_WGSL = /* wgsl */ `
+struct ShadeVolClouds {
+  uvScaleInvAlloc: vec4f,
+  flags: vec4f,
+  extra: vec4f,
+}
 struct ShadeExtra {
   // Previous frame view-projection matrix evaluated relative to the CURRENT frame's anchor.
   prevViewProj: mat4x4f,
@@ -204,6 +209,8 @@ struct ShadeExtra {
   trailOrigin: vec4f,
   // Ground trails (#1559): x = active (0/1), y = 1 / dim, z = epoch trailTime (s), w = snowSparkle strength (0..1).
   trailParams: vec4f,
+  // Volumetric cloud composite params inlined to keep fragment uniform slots <= 12 even with probe=true (#1560).
+  volClouds: ShadeVolClouds,
 }
 `
 
