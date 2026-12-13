@@ -197,6 +197,7 @@
         "engine/page/living.ts",
         "engine/page/living/",
         "engine/page/street.ts",
+        "engine/page/street/",
         "engine/page/hero-mesh.ts",
         "engine/page/hero-mesh/",
         "engine/page/street-mesh.ts",

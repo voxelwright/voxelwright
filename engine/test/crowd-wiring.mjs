@@ -668,7 +668,7 @@ console.log('7. Local-origin SF RVO, SoA view ordering, fleeing-in-lane car brak
     let list = []
     for (let f = 0; f < 5; f++) { tSf += 0.05; list = st.folk(view, tSf) }
     const allInSf = list.length >= 10 && list.every((p) => Math.abs(p.at[0] - sfX) < 1400 && Math.abs(p.at[2] - sfZ) < 1400)
-    const streetSrc = readFileSync(new URL('../page/street.ts', import.meta.url), 'utf8')
+    const streetSrc = readFileSync(new URL('../page/street/ped-system.ts', import.meta.url), 'utf8')
     const hasUnsignedPtrs =
       /wasmView\([^)]*crowd_agents_ptr/.test(streetSrc) &&
       /wasmView\([^)]*nav_flow_vec_ptr/.test(streetSrc) &&
