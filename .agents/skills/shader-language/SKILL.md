@@ -16,7 +16,7 @@ Version 1, 2026-12-13 (#1527, vision #1525). Zero-dependency strict TypeScript c
 - `engine/shader/emit-wgsl.ts` — deterministic single-exit WGSL emitter (`emitWgsl`), compute benchmark/parity wrapper (`emitComputeHarness`), and layout-driven CPU buffer packers (`packParams`, `packInputs`, `unpackOutputs`).
 - `engine/shader/compile.ts` — one compilation path for all views. `engine/shader/edit.ts` exposes `openShaderEditor(source, protectedTargets)`. Capture `editor.current` at selection time as the base for `apply({ base, target, replacement })` or `undo(base)`. Target a param default, named layer, guard or unique layer expression. Keep embedded comments in order and report failed edits against the unchanged source. See the shader language guide for examples.
 - `engine/shader/index.ts` — public API (`compileShader`, `formatDiagnostic`, packing & emission exports).
-- `engine/shader/examples/` — `body-coat.vxshader` (automotive paint tint + metallic flop), `wet-surface.vxshader` (non-car wet darkening + sheen preserving markings), and `regressions.ts` (`NEGATIVE_CASES` replay corpus).
+- `engine/shader/examples/` — `body-coat.vxshader` (automotive paint tint + metallic flop), `wet-surface.vxshader` (non-car wet darkening + sheen preserving markings), `printed-tile.vxshader` (sampled ink and stencil), and `regressions.ts` (`NEGATIVE_CASES` replay corpus).
 
 ## Load-bearing language & WGSL rules
 
@@ -37,7 +37,7 @@ Version 1, 2026-12-13 (#1527, vision #1525). Zero-dependency strict TypeScript c
 ## Verified probes & measurements (Steam Deck, 2026-12-13)
 
 - **Checks:**
-  - Pure Node compiler + 20 negative/domain regressions + grammar probes + graph dependencies and revision edits: `npm --prefix engine run check -- --only shader-compiler` (37/37 passing, ~0.1 s).
+  - Pure Node compiler + 21 negative/domain regressions + grammar probes + graph dependencies and revision edits: `npm --prefix engine run check -- --only shader-compiler` (59/59 passing, ~0.1 s).
   - Real WebGPU parity + broken control + scoped edit + non-default flop params + 5 WGSL grammar/namespace probes + paired timing: `node engine/test/shader-gpu-parity.mjs` (24/24 passing; acquires GPU turn lease via `engine/test/kit.mjs`).
 - **Hardware measured:** AMD Phoenix1 (`vendor=amd`, `architecture=rdna-3`, `fallback=false`, `timestampQuery=true`, Playwright Chromium 1.65 Vulkan).
 - **Parity:** `body-coat.vxshader` vs verbatim `HUSK_PBR_WGSL` (`huskApplyPaintTint` + `huskMetallicFlop`) across 5 parameter profiles × 1,152 surface combinations (5,760 GPU evaluations covering mask boundaries `0.499/0.5/0.501/0.575/0.65`, oblique angles, dark/light albedos, `refLum` fallback): max abs error `1.192e-7` (1 float32 ULP), unmasked (`paint_mask < 0.5`) drift `0`.
@@ -47,11 +47,17 @@ Version 1, 2026-12-13 (#1527, vision #1525). Zero-dependency strict TypeScript c
 ## Fragment parity (#1534)
 
 - `SHADER_FRAMES=/tmp/shader-frames node engine/test/shader-fragment.mjs` runs the offscreen raster fixture through the GPU turn queue. Inspect the matched untreated, generated and independent reference frames for each pose. The broken control drops only the metallic mask multiplier.
-- `engine/shader/fragment.ts` adapts the two example contracts. Keep `huskApplyPaintTint` and `huskMetallicFlop` as the paint oracle. At exactly 0.5 tint must be absent, while the metallic response can darken grazing pixels. Markings at 0.5 retain their original colour and roughness.
+- `engine/shader/fragment.ts` adapts the three example contracts. Keep `huskApplyPaintTint` and `huskMetallicFlop` as the paint oracle. At exactly 0.5 tint must be absent, while the metallic response can darken grazing pixels. Markings at 0.5 retain their original colour and roughness.
 - `engine/shader/offscreen.ts` reads back linear RGBA (roughness in A), half-float masks and angles, and sRGB bytes. Check protected linear values exactly. Measure the first pipeline creation separately from paired warm passes. Timestamp queries cover the whole pass, including lighting and attachments.
+
+## Sampled fragment materials (#1537)
+
+- Declare `texture ink: color linear` for hardware-decoded sRGB or `texture stencil: unit nearest` for a linear mask. The filter applies to magnification, minification and mips. The example uses both. Read the declaration from `ir.textures` or the graph node's `texture` field. Use `await bindTextures(device, ir.textures, { ink, stencil })` from `engine/shader/textures.ts` and pass the result as the third argument to fixture compilation. Keep untextured paths free of texture groups.
+- Only fragment layers can sample. Use `sample(map, uv)` before a varying guard and `sample_level(map, uv, level)` inside. Check short-circuit operands as well as nested guards. The WGSL `select` behind conditional expressions evaluates both arms.
+- Run `node engine/test/shader-fragment.mjs` for the 2 × 2 clamp, filter, mip and mask comparisons. Its analytic reference interpolates decoded texels without a sampler. The double-decode control must fail. Compare whole-pass timestamps separately from pipeline compilation.
 
 ## Known limits & refresh triggers
 
-- **Still outside the fixture:** texture sampling, general-purpose stage IO, live renderer integration (`engine/page/*` untouched), Studio graph UI, natural-language edit driver, and model accuracy benchmarks.
+- **Still outside the fixture:** general-purpose stage IO, live renderer integration (`engine/page/*` untouched), Studio graph UI, natural-language edit driver, and model accuracy benchmarks.
 - **Unverified hardware:** Apple Silicon / WebKit Metal and mobile GPUs have not yet been benchmarked on `shader-gpu-parity.mjs` (single-exit codegen and reserved-word protection follow `raw-webgpu` rules, but Safari Metal compile times remain unmeasured).
 - **Refresh when:** adding texture/sampler types, fragment stage emission, live renderer integration, or measuring new hardware or model edit benchmarks.

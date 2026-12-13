@@ -1,0 +1,16 @@
+// The stencil stays sharp while the printed colour blends between texels.
+shader printed_tile {
+  input { uv: vec2, albedo: color, roughness: unit }
+  texture ink: color linear
+  texture stencil: unit nearest
+  param { level: float in 0..1 = 0 }
+  output { albedo: color, roughness: unit }
+
+  layer print {
+    let coverage = sample(stencil, uv)
+    when coverage > 0.0 {
+      albedo = sample_level(ink, uv, level)
+      roughness = coverage
+    }
+  }
+}

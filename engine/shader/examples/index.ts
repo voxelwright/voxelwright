@@ -9,6 +9,7 @@ const HERE = dirname(fileURLToPath(import.meta.url))
 export const EXAMPLE_FILES = {
   bodyCoat: join(HERE, 'body-coat.vxshader'),
   wetSurface: join(HERE, 'wet-surface.vxshader'),
+  printedTile: join(HERE, 'printed-tile.vxshader'),
 } as const
 
 export function loadExampleShader(name: keyof typeof EXAMPLE_FILES): string {

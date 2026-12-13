@@ -197,6 +197,12 @@ export function emitWgsl(ir: ShaderIr): string {
         const f = emitExpr(expr.elseExpr, 0)
         return `select(${f}, ${t}, ${cond})`
       }
+      case 'sample': {
+        const { texture, uv, level } = expr
+        const args = `tex_${texture.binding}, smp_${texture.samplerBinding}, ${emitExpr(uv)}`
+        const read = level ? `textureSampleLevel(${args}, ${emitExpr(level)})` : `textureSample(${args})`
+        return read + (texture.type === 'color' ? '.rgb' : '.r')
+      }
       case 'call_fn': {
         const args = expr.args.map((a) => emitExpr(a, 0)).join(', ')
         return `${safeFnName(expr.name)}(${args})`
@@ -321,6 +327,11 @@ export function emitWgsl(ir: ShaderIr): string {
     emitStruct(outStruct, ir.outputLayout),
   ]
 
+  for (const map of ir.textures) {
+    sections.push(`@group(${map.group}) @binding(${map.binding}) var tex_${map.binding}: texture_2d<f32>;
+@group(${map.group}) @binding(${map.samplerBinding}) var smp_${map.samplerBinding}: sampler;`)
+  }
+
   if (needsSrgbHelper) {
     sections.push([
       'fn vx_srgb_ch(c: f32) -> f32 {',
@@ -344,6 +355,7 @@ export function emitWgsl(ir: ShaderIr): string {
  */
 export function emitComputeHarness(ir: ShaderIr, workgroupSize = 64): string {
   const pascal = toPascal(ir.name)
+  if (ir.textures.length) throw new Error('Sampled textures require the fragment stage')
   const core = emitWgsl(ir)
   const evalFn = safeEvalName(ir.name)
   return [
