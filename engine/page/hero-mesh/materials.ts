@@ -102,6 +102,8 @@ export const WRECKED = 1 << 16
 export const STROBES_OFF = 1 << 17
 /** Instance mode bit: the drawn mesh is a coarse far skin (`HeroInstance.coarse`), which has one part and uses the livery door box. */
 export const COARSE_SKIN = 1 << 18
+/** The rear bumper includes untagged exhaust bores. */
+export const CENTRE_PIPES = 1 << 19
 
 const hexU32 = (v: number) => `0x${(v >>> 0).toString(16).padStart(8, '0')}u`
 
@@ -157,9 +159,9 @@ fn oemInterference(opd: f32, ior: f32, f0: vec3f) -> vec3f {
   return clamp(r * r + amp * amp + 2.0 * r * amp * fringe, vec3f(0), vec3f(1));
 }
 // Local +X follows the tangent of the material, +Z the surface normal.
-// Returns BRDF * N.L. Multiply by linear incident radiance.
-fn oemReflect(m: OemMaterialPreset, v: vec3f, l: vec3f) -> vec3f {
-  if (min(v.z, l.z) <= 0.0) { return vec3f(0); }
+// For positive v.z and l.z the first three terms are BRDF * N.L. Transmission attenuates flakes below the coat.
+struct OemLobes { diffuse: vec3f, specular: vec3f, coat: vec3f, transmission: vec3f }
+fn oemReflect(m: OemMaterialPreset, v: vec3f, l: vec3f) -> OemLobes {
   let h = normalize(v + l);
   let vh = clamp(dot(v, h), 0.0, 1.0);
   let color = mix(m.baseColor, m.flopColor, pow(1.0 - vh, m.flopPower));
@@ -170,16 +172,17 @@ fn oemReflect(m: OemMaterialPreset, v: vec3f, l: vec3f) -> vec3f {
     if (m.gratingPeriodNm > 0.0) { opd = 2.0 * m.gratingPeriodNm * vh * length(h.xy); }
     f = mix(f, oemF(vh, oemInterference(opd, m.iridescenceIor, f0)), m.iridescence);
   }
-  let base = oemGgx(v, l, h, oemAxes(m.roughness, m.anisotropy)) * f
-    + (1.0 - f) * (1.0 - m.metallic) * color * (l.z / 3.14159265);
-  if (m.coatWeight == 0.0) { return base; }
+  let specular = oemGgx(v, l, h, oemAxes(m.roughness, m.anisotropy)) * f;
+  let diffuse = (1.0 - f) * (1.0 - m.metallic) * color * (l.z / 3.14159265);
+  if (m.coatWeight == 0.0) { return OemLobes(diffuse,specular,vec3f(0),vec3f(1)); }
   let dielectric = vec3f(0.04);
   var t = (1.0 - m.coatWeight * oemF(v.z, dielectric)) * (1.0 - m.coatWeight * oemF(l.z, dielectric));
   if (any(m.coatTint != vec3f(1))) {
     let path = 1.5 * inverseSqrt(1.25 + v.z * v.z) + 1.5 * inverseSqrt(1.25 + l.z * l.z);
     t *= pow(max(m.coatTint, vec3f(0.001)), vec3f(path * m.coatWeight));
   }
-  return t * base + m.coatWeight * oemF(vh, dielectric) * oemGgx(v, l, h, vec2f(m.coatRoughness * m.coatRoughness));
+  let coat = m.coatWeight * oemF(vh, dielectric) * oemGgx(v, l, h, vec2f(m.coatRoughness * m.coatRoughness));
+  return OemLobes(t * diffuse,t * specular,coat,t);
 }
 ${Object.keys(OEM_LAYER_MATERIAL_ID).map((name, layer) => `const ${name} = ${layer}u;`).join('\n')}
 const OEM_LAYER_MATERIAL_ID = array<u32, 7>(${Object.values(OEM_LAYER_MATERIAL_ID).map(id => `${id}u`).join(',')});

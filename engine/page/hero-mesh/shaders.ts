@@ -12,7 +12,7 @@ import { CRASH_SHADING_WGSL, crashCpuCounts, crashGridShown, sampleCrashGrid, ty
 import { LAMP_AUX_WHITE, LAMP_HEAD, LAMP_HEAD_SHIFT, LAMP_NO_BROW, LAMP_TAIL, LAMP_TAIL_SHIFT, LIVERY_BARE_MOUNTS, LIVERY_BLANK_PLATES, LIVERY_GRILLE, LIVERY_GRILLE_SHIFT, LIVERY_ON, LIVERY_SECONDARY } from "../hero-livery.ts"
 import { HERO_SOOT } from "../hero-constants.ts"
 import { CRASH_RIG_NONE, HERO_BODY_PANEL_MASK, HERO_CUT_CORE, PATROL_AMBER, PATROL_BLUE, PATROL_RED, type V3 } from "./format.ts"
-import { HERO_LAYER_ID, OEM_MATERIAL_WGSL, HAS_PAINT_MATERIAL, PAINT_MATERIAL_SHIFT, HAS_PAINT_TINT, HAS_ALBEDO_ATLAS, OPAQUE_GLASS, WRECKED, STROBES_OFF, COARSE_SKIN } from "./materials.ts"
+import { HERO_LAYER_ID, OEM_MATERIAL_WGSL, HAS_PAINT_MATERIAL, PAINT_MATERIAL_SHIFT, HAS_PAINT_TINT, HAS_ALBEDO_ATLAS, OPAQUE_GLASS, WRECKED, STROBES_OFF, COARSE_SKIN, CENTRE_PIPES } from "./materials.ts"
 import { CAMERA_NEAR_DITHER_WGSL, VEHICLE_NEAR_FADE_END, VEHICLE_NEAR_FADE_START } from "../husk-materials.ts"
 
 import { VEHICLE_FINISHES } from '../vehicle-finishes.ts'
@@ -1738,7 +1738,7 @@ fn material(in: SurfaceVertex, front: bool) -> Material {
     let y = in.rest.y * obj.restSize.w;
     let pipe = in.tags.w == ${HERO_PART_ID.BOLT_EXHAUST}u;
     let chrome = layer == CHROME_METAL && fromRear < .085 && y < .38;
-    let lip = in.tags.w == ${HERO_PART_ID.REAR_BUMPER}u && layer == TRIM_MATTE && sub == 0u
+    let lip = (mode & ${CENTRE_PIPES}u) != 0u && in.tags.w == ${HERO_PART_ID.REAR_BUMPER}u && layer == TRIM_MATTE && sub == 0u
       && fromRear < .022 && lateral < .11 && y > .20 && y < .34 && (in.tags.y & 4u) == 0u;
     if (pipe || chrome || lip) {
       let heat = obj.surface.x * select(1.0-5.0*fromRear,1.0,pipe);
@@ -2045,37 +2045,16 @@ fn shade(in: SurfaceVertex, mIn: Material, front: bool) -> LightTerms {
   var directBaseSpec = vec3f(0.0);
   var directCoat = vec3f(0.0);
   if (lTan.z > 0.0 && any(sunIrrad > vec3f(0.0))) {
-    let oemTotal = oemReflect(oemP, vTan, lTan);
-    let hTan = normalize(vTan + lTan);
-    let vhTan = clamp(dot(vTan, hTan), 0.0, 1.0);
-    if (oemP.coatWeight > 0.0) {
-      directCoat = oemP.coatWeight * oemF(vhTan, dielectricCoat) * oemGgx(vTan, lTan, hTan, vec2f(coatR * coatR));
-    }
-    let directBase = max(oemTotal - directCoat, vec3f(0.0));
-    let sunCol = mix(oemP.baseColor, oemP.flopColor, pow(1.0 - vhTan, oemP.flopPower));
-    let sunF0 = mix(dielectricCoat, sunCol, oemP.metallic);
-    var sunF = oemF(vhTan, sunF0);
-    if (oemP.iridescence > 0.0) {
-      var opdD = 2.0 * oemP.iridescenceThicknessNm * sqrt(oemP.iridescenceIor * oemP.iridescenceIor - 1.0 + vhTan * vhTan);
-      if (oemP.gratingPeriodNm > 0.0) { opdD = 2.0 * oemP.gratingPeriodNm * vhTan * length(hTan.xy); }
-      sunF = mix(sunF, oemF(vhTan, oemInterference(opdD, oemP.iridescenceIor, sunF0)), oemP.iridescence);
-    }
-    var tDir = vec3f(1.0);
-    if (oemP.coatWeight > 0.0) {
-      tDir = vec3f((1.0 - oemP.coatWeight * oemF(vTan.z, dielectricCoat).r) * (1.0 - oemP.coatWeight * oemF(lTan.z, dielectricCoat).r));
-      if (any(oemP.coatTint != vec3f(1.0))) {
-        let pathD = 1.5 * inverseSqrt(1.25 + vTan.z * vTan.z) + 1.5 * inverseSqrt(1.25 + lTan.z * lTan.z);
-        tDir *= pow(max(oemP.coatTint, vec3f(0.001)), vec3f(pathD * oemP.coatWeight));
-      }
-    }
-    let rawDiff = tDir * (1.0 - sunF) * (1.0 - oemP.metallic) * sunCol * (lTan.z / PI);
-    directDiff = min(rawDiff, directBase) * sunIrrad;
-    directBaseSpec = (directBase - min(rawDiff, directBase)) * sunIrrad;
+    // Carry the split out of GGX once. Reconstructing it from a total repeats
+    // the thin-film interference, clearcoat and absorption calculations.
+    let lobes = oemReflect(oemP, vTan, lTan);
+    directDiff = lobes.diffuse * sunIrrad;
+    directBaseSpec = lobes.specular * sunIrrad;
+    directCoat = lobes.coat * sunIrrad;
     if (GLASS_STAGE == 0u) {
       let glint = flakeSun(panelUV(in.rest,in.restNormal),m.footprint,nh,m.flake * m.coat);
-      directBaseSpec += glint * tDir * mix(baseCol,vec3f(1.0),.48) * nl * sunIrrad;
+      directBaseSpec += glint * lobes.transmission * mix(baseCol,vec3f(1.0),.48) * nl * sunIrrad;
     }
-    directCoat *= sunIrrad;
   }
 
   var diffuse = (directDiff + baseCol * (1.0 - m.metal) * amb * m.ao * (1.0 - baseF) * coatTransDiff) * exposure;

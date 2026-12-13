@@ -15,12 +15,12 @@ import { DEVICE } from "../bay.ts"
 import type { DriverDoor } from "../car-entry.ts"
 import { releaseBuffer } from "../wasm.ts"
 import {
-  CAP_VERTEX_BYTES, CRASH_FIELD_GAP, CRASH_RIG_NONE, HERO_BODY_PANEL_MASK, HERO_INSTANCE_BYTES, HERO_SHADOW_BYTES, HERO_VIEW_BYTES, VERTEX_BYTES, align, doorFLHingeOf, driverDoorOf, heroDoorFLPivot, heroLampSources, heroOccupancyWrites, patrolPulseMask, surfaceMaskOn, wholeWhy, windscreenFritOf,
+  CAP_VERTEX_BYTES, CRASH_FIELD_GAP, CRASH_RIG_NONE, HERO_BODY_PANEL_MASK, HERO_INSTANCE_BYTES, HERO_SHADOW_BYTES, HERO_VIEW_BYTES, VERTEX_BYTES, align, doorFLHingeOf, driverDoorOf, heroDoorFLPivot, heroLampSources, heroOccupancyWrites, patrolPulseMask, surfaceMaskOn, wholeWhy, windscreenFritOf, hasCentrePipes,
   crashGridStale, crashRigInput, crashRigLocalOf, heroDebugMode, occupancyWrites,
   type V3, type V4, type HeroAssetInput, type HeroCrop, type HeroGet, type HeroLamp, type HeroPlane, type ShaderDebugView,
 } from "./format.ts"
 import { acquire, destroyAsset, deviceAssets, extent, uploadBuffer, volume, writeVolume, type Asset, type HeroArchetypeBytes } from "./occupancy.ts"
-import { ALPINE_WHITE, OEM_MATERIALS, HAS_PAINT_MATERIAL, PAINT_MATERIAL_SHIFT, HAS_PAINT_TINT, HAS_ALBEDO_ATLAS, OPAQUE_GLASS, WRECKED, STROBES_OFF, COARSE_SKIN } from "./materials.ts"
+import { ALPINE_WHITE, OEM_MATERIALS, HAS_PAINT_MATERIAL, PAINT_MATERIAL_SHIFT, HAS_PAINT_TINT, HAS_ALBEDO_ATLAS, OPAQUE_GLASS, WRECKED, STROBES_OFF, COARSE_SKIN, CENTRE_PIPES } from "./materials.ts"
 import { HERO_SHADER, HERO_SHADOW_WGSL } from "./shaders.ts"
 import { buildCarvedOccupancy, capThickness, checkCrop, makeCaps, makeCarveCaps, normalizePlanes, pickAsset, type HeroHit } from "./carve.ts"
 import { BURN_SLABS, HEAT_UNSEEN, HeroHeat, settleHeroHeat } from "./heat.ts"
@@ -1389,12 +1389,15 @@ export async function createHeroRenderer(
             ints[base+60] = 0; ints[base+61] = 0; ints[base+62] = 0
           }
           ints[base+63] = planeCount
+          const frontZFlag = Boolean(instance.frontZ ?? ((instance.deform?.front ?? 0) >= 2))
+          const frontNegFlag = Boolean(instance.frontNegative)
           const mode = Number(!!live) | (Number(heat.revision > 0)<<1) | (Number(!!instance.ejected)<<2) | (Number(!!instance.frontNegative)<<3)
             | (materialId === undefined ? 0 : HAS_PAINT_MATERIAL | (materialId << PAINT_MATERIAL_SHIFT))
             | (customColour || materialId === undefined ? HAS_PAINT_TINT : 0)
             | (asset.mesh.hasAlbedoAtlas ? HAS_ALBEDO_ATLAS : 0)
             | (instance.opaqueGlass ? OPAQUE_GLASS : 0)
             | (instance.coarse ? COARSE_SKIN : 0)
+            | (hasCentrePipes(asset.mesh, asset.size, frontZFlag, frontNegFlag) ? CENTRE_PIPES : 0)
             | (instance.wrecked ? WRECKED : 0)
             | (instance.strobes === false ? STROBES_OFF : 0)
           const lsz = live?.size ?? empty
@@ -1429,8 +1432,6 @@ export async function createHeroRenderer(
           words[base+194] = live ? live.origin[2] : 0
           words[base+195] = occScaleVal < 0.99 ? 1 : 0
           words[base+196] = occScaleVal; words[base+197] = occScaleVal; words[base+198] = occScaleVal; words[base+199] = asset.gridPer || 1
-          const frontZFlag = Boolean(instance.frontZ ?? ((instance.deform?.front ?? 0) >= 2))
-          const frontNegFlag = Boolean(instance.frontNegative)
           const ws = windscreenFritOf(asset.mesh, asset.size, frontZFlag, frontNegFlag)
           if (ws) {
             words[base+200] = ws.yFoot; words[base+201] = ws.yHeader; words[base+202] = ws.halfWFoot; words[base+203] = ws.halfWHeader

@@ -359,6 +359,24 @@ const mesh = {
   atlas: new Uint8Array(128 * 128 * 4),
 }
 
+test('the legacy exhaust tint needs a curved bore, never a flat insert under the plate', async () => {
+  const { decodeMesh, hasCentrePipes } = await import('../page/hero-mesh/format.ts')
+  function bumper(curved) {
+    const vertices = [], tags = []
+    for (const [y,z] of [[-1,-1],[1,-1],[1,1],[-1,1]]) {
+      const normal = curved ? [0,y * Math.SQRT1_2,z * Math.SQRT1_2] : [-1,0,0]
+      vertices.push(2,13+y,48+z,...normal,0,0)
+      tags.push(HERO_LAYER.TRIM_MATTE,0,0,HERO_PART_ID.REAR_BUMPER)
+    }
+    return decodeMesh(packHeroMesh({ atlas: mesh.atlas, vertices: Float32Array.from(vertices), tags: Uint8Array.from(tags),
+      indices: Uint16Array.of(0,1,2,0,2,3), ranges: Uint32Array.of(0,6,HERO_LAYER.TRIM_MATTE,0) }).buffer)
+  }
+  const size = [182,49,96], pipes = bumper(true)
+  assert.equal(hasCentrePipes(bumper(false),size,false,false),false)
+  assert.equal(hasCentrePipes(pipes,size,false,false),true)
+  assert.equal(hasCentrePipes(pipes,size,false,true),false, 'a front insert stays cool')
+})
+
 test('HMS1 packing is deterministic and rejects corrupt length, index, and detailed chart', () => {
   const bytes = packHeroMesh(mesh)
   assert.deepEqual(packHeroMesh(mesh), bytes)
