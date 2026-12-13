@@ -514,6 +514,7 @@ const BLUE = vec3f(0.3, 0.52, 1.0);
 export interface Space {
   /** Draws the planet as seen from `high` km over a place `over` km east and south of where the page starts. `day` is how much of the day it is there. */
   draw(encoder: GPUCommandEncoder, to: Target, view: View, high: number, over: readonly [number, number], sun: readonly number[], day: number, time: number, timing?: GPURenderPassTimestampWrites): void
+  destroy?(): void
 }
 
 export async function space(device: GPUDevice, format: GPUTextureFormat): Promise<Space> {
@@ -558,6 +559,10 @@ export async function space(device: GPUDevice, format: GPUTextureFormat): Promis
       pass.setBindGroup(0, bind)
       pass.draw(3)
       pass.end()
+    },
+    destroy() {
+      try { uniforms.destroy() } catch { /* ignore */ }
+      try { chance.destroy() } catch { /* ignore */ }
     },
   }
 }

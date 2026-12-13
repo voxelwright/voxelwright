@@ -518,6 +518,7 @@ export interface Crumbs {
   draw(encoder: GPUCommandEncoder, to: Target, view: View, temporal?: OverlayTemporal): void
   /** Where the light comes from and how much of the day it is. */
   light(sun: readonly number[], day: number, direct?: number): void
+  destroy?(): void
   readonly live: number
   /** True when integration and frustum compaction run in the WebGPU compute pipeline (0 ms main-thread particle stepping). */
   readonly gpuCompute: boolean
@@ -1316,6 +1317,11 @@ export async function crumbs(device: GPUDevice, format: GPUTextureFormat, option
       pass.setScissorRect(0, 0, to.size[0], to.size[1])
       self.record(pass)
       pass.end()
+    },
+    destroy() {
+      for (const b of [uniforms, instances, carriedInstances, visibleIndicesBuf, indirectBuf, indirectResetBuf, computeUniforms, floorBuf]) {
+        if (b) try { b.destroy() } catch { /* ignore */ }
+      }
     },
   }
   return self

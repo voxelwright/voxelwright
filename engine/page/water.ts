@@ -396,6 +396,7 @@ export interface Flowing {
   /** Makes the forest of bricks this water draws with while it holds any. Nothing is made until this is asked. */
   forest(): Promise<BrickForest>
   warm?(): Promise<void>
+  destroy?(): void
 }
 
 export async function flowing(device: GPUDevice, format: GPUTextureFormat, march?: Marcher, options?: { defer?: boolean }): Promise<Flowing> {
@@ -644,6 +645,19 @@ export async function flowing(device: GPUDevice, format: GPUTextureFormat, march
       shadePass.setBindGroup(1, wGroup)
       shadePass.draw(4, count)
       shadePass.end()
+    },
+    destroy() {
+      uniforms.destroy()
+      dummyGlobals.destroy()
+      dummySun.destroy()
+      dummyLights.destroy()
+      texture?.destroy(); texture = null; heightsView = null
+      waterDepthTex?.destroy(); waterDepthTex = null; waterDepthView = null; waterDepthSize = [0, 0]
+      ownBind = null
+      worldBind = null
+      bricks?.destroy?.()
+      bricks = null
+      growing = null
     },
   }
 }
@@ -913,6 +927,7 @@ export interface BrickForest {
   /** Counts up whenever the root is laid out anew. */
   readonly version: number
   stats(): { bricks: number; wanted: number; slots: number; version: number; asked: number; stale: number; reads: number }
+  destroy?(): void
 }
 
 export async function brickForest(device: GPUDevice, format: GPUTextureFormat): Promise<BrickForest> {
@@ -1159,6 +1174,14 @@ export async function brickForest(device: GPUDevice, format: GPUTextureFormat): 
       pass.setBindGroup(0, bindFor(to.depth))
       pass.draw(3)
       pass.end()
+    },
+    destroy() {
+      bind = null
+      rootTex.destroy()
+      atlasTex.destroy()
+      uniforms.destroy()
+      ring.destroy()
+      landing.destroy()
     },
   }
 }

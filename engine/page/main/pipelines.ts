@@ -2,7 +2,7 @@
 import type { Gpu, Offscreen } from '../../probe/gpu.ts'
 import { behind } from './behind-loader.ts'
 import { BUDGET, CATENARY_WIRES_ON, FURNITURE_ON, ON as BAY_ON, place, type Source } from '../bay.ts'
-import { furniture, furnitureView, openFurniture } from '../street-furniture.ts'
+import { furniture, furnitureView, openFurniture, setFurnitureView, sparksView } from '../street-furniture.ts'
 import type { CatenaryWires } from '../catenary-wires.ts'
 import type { Crumbs } from '../crumbs.ts'
 import type { DynamicShadows } from '../dynamic-shadows.ts'
@@ -146,6 +146,8 @@ export interface PipelinesDeps {
   readonly onResetTaa?: () => void
   readonly onFroxelFogReset?: () => void
   readonly onVolCloudsReset?: () => void
+  /** Skip initializing audio / radio controls (used during in-place GPU device recovery). */
+  readonly skipSound?: boolean
 }
 
 export interface ShaderWarmupStatus {
@@ -296,6 +298,8 @@ export interface PipelinesController {
   readonly quickTuner: QuickRadioTuner | null
   setRadioDriving(on: boolean): void
   silenceAudio(): void
+  /** Releases all GPU resources owned by this pipeline set (leaves audio intact for in-place `device.lost` recovery). */
+  destroy(): void
 }
 
 export interface PacedWarmupOptions {
@@ -395,13 +399,14 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
   const dynShadowOpts = phone ? { maxBoxCasters: 512, maxMeshDraws: 256 } : undefined
   const giOptions = (maxSize: readonly [number, number]) =>
     phone
-      ? { maxSize, cascadeSize: [32, 16, 32] as const, cascadeVoxelCells: [16, 64, 256] as const, maxActiveCells: 4096, atrousPasses: 2 }
-      : { maxSize }
+      ? { maxSize, cascadeSize: [32, 16, 32] as const, cascadeVoxelCells: [16, 64, 256] as const, maxActiveCells: 4096, atrousPasses: 2, skipPrivateScratch: true }
+      : { maxSize, skipPrivateScratch: true }
   const restirOptions = (maxSize: readonly [number, number], m: Pick<Marcher, 'restirOcclusionWgsl' | 'worldBindGroupLayout'>) => ({
     maxSize,
     evalMode: 'scene' as const,
     occlusionWgsl: m.restirOcclusionWgsl,
     occlusionBindGroupLayout: m.worldBindGroupLayout,
+    skipPrivateScratch: true,
     ...(phone ? { initialCandidates: 8, maxTemporalM: 12, spatialNeighbors: 2, spatialRadius: 12 } : {}),
   })
 
@@ -508,6 +513,8 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
   let restirOpening: Promise<void> | null = null
   let heroWarming: Promise<HeroRenderer> | undefined
   let heroLoading: Promise<HeroRenderer> | undefined
+  let destroyed = false
+  const isStopped = () => destroyed || deps.getLost()
 
   let firstPicturedResolve: (() => void) | null = null
   let nearPicturedResolve: (() => void) | null = null
@@ -568,24 +575,24 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
   ]
 
   const ensurePlanet = (): Promise<void> => {
-    if (ctrl.planet) return Promise.resolve()
+    if (destroyed || ctrl.planet) return Promise.resolve()
     if (planetOpening) return planetOpening
     return (planetOpening = import('../space.ts')
       .then(({ space }) => space(device, gpu.sceneFormat))
       .then(
-        (p) => { ctrl.planet = p },
+        (p) => { if (destroyed) { p.destroy?.(); return } ctrl.planet = p },
         (e: unknown) => { console.warn('space lazy init failed:', e) },
       )
       .finally(() => { planetOpening = null }))
   }
 
   const ensureSkyEggs = (): Promise<void> => {
-    if (ctrl.skyEggs) return Promise.resolve()
+    if (destroyed || ctrl.skyEggs) return Promise.resolve()
     if (skyEggsOpening) return skyEggsOpening
     return (skyEggsOpening = import('../eggs-sky.ts')
       .then(({ eggSky }) => eggSky(device, gpu.sceneFormat, march))
       .then(
-        (p) => { ctrl.skyEggs = p },
+        (p) => { if (destroyed) { p.destroy?.(); return } ctrl.skyEggs = p },
         (e: unknown) => { console.warn('eggSky lazy init failed:', e) },
       )
       .finally(() => { skyEggsOpening = null }))
@@ -593,40 +600,40 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
 
   /** The street's lamps, signs and poles in their true shapes (#1450): the makers leave their cells out, so this opens with the world. */
   const ensureFurniture = (): Promise<void> => {
-    if (!BAY_ON || !FURNITURE_ON || furnitureView()) return Promise.resolve()
+    if (destroyed || !BAY_ON || !FURNITURE_ON || furnitureView()) return Promise.resolve()
     return (furnitureOpening ??= openFurniture({
       view: async () => (await import('../street-furniture-view.ts')).createFurnitureView(device, gpu.sceneFormat, furniture, { phone }),
       sparks: async () => (await import('../street-sparks.ts')).createSparksView(device, gpu.sceneFormat, furniture),
-      cells: () => world.showFurnitureCells(), lost: deps.getLost,
+      cells: () => world.showFurnitureCells(), lost: isStopped,
     }))
   }
 
   const ensureCatenaryWires = (): Promise<void> => {
-    if (!BAY_ON || !CATENARY_WIRES_ON || ctrl.catenaryWires) return Promise.resolve()
+    if (destroyed || !BAY_ON || !CATENARY_WIRES_ON || ctrl.catenaryWires) return Promise.resolve()
     if (catenaryOpening) return catenaryOpening
     return (catenaryOpening = import('../catenary-wires.ts')
       .then(({ createCatenaryWires }) => createCatenaryWires(device, gpu.sceneFormat, { shadowResolution: phone ? 512 : 1024 }))
       .then(
-        (p) => { ctrl.catenaryWires = p; march.setExternalPasses({ catenaryWires: p }) },
+        (p) => { if (destroyed) { p.destroy(); return } ctrl.catenaryWires = p; march.setExternalPasses({ catenaryWires: p }) },
         (e: unknown) => { console.warn('catenaryWires lazy init failed:', e); ctrl.catenaryEnabled = false },
       )
       .finally(() => { catenaryOpening = null }))
   }
 
   const ensureSkyLut = (): Promise<void> => {
-    if (!ctrl.skyLutEnabled || !hasCompute || ctrl.skyLut) return Promise.resolve()
+    if (destroyed || !ctrl.skyLutEnabled || !hasCompute || ctrl.skyLut) return Promise.resolve()
     if (skyLutOpening) return skyLutOpening
     return (skyLutOpening = import('../sky-lut.ts')
       .then(({ createSkyLut }) => createSkyLut(device))
       .then(
-        (pass) => { ctrl.skyLut = pass; march.setExternalPasses({ skyLut: pass }) },
+        (pass) => { if (destroyed) { pass.destroy(); return } ctrl.skyLut = pass; march.setExternalPasses({ skyLut: pass }) },
         (e: unknown) => { console.warn('skyLut lazy init failed:', e); ctrl.skyLutEnabled = false },
       )
       .finally(() => { skyLutOpening = null }))
   }
 
   const ensureClusterLights = (): Promise<void> => {
-    if (!ctrl.clusterLightsEnabled || !hasCompute || march.localLights.clustered) return Promise.resolve()
+    if (destroyed || !ctrl.clusterLightsEnabled || !hasCompute || march.localLights.clustered) return Promise.resolve()
     if (clusterOpening) return clusterOpening
     return (clusterOpening = march.localLights.initClustered().then(
       () => {},
@@ -967,7 +974,7 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
   }
 
   const startSecondaryWarmup = () => {
-    if (backgroundWarmStarted || loaderWarmActive || deps.getLost()) return
+    if (backgroundWarmStarted || loaderWarmActive || isStopped()) return
     backgroundWarmStarted = true
     const slices = buildSecondarySlices()
     const total = slices.length
@@ -981,7 +988,7 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
     void (async () => {
       if (prevLoop) {
         await prevLoop
-        if (deps.getLost()) return
+        if (isStopped()) return
         if (nextSliceIndex >= total) {
           markShadersReady()
           return
@@ -993,18 +1000,18 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
         const gap = secondarySliceDelayMs(phone)
         if (gap > 0) await new Promise<void>((r) => setTimeout(r, gap))
       }
-      if (deps.getLost()) return
+      if (isStopped()) return
       await runPacedSlices(slices, {
         startIndex: nextSliceIndex,
         delayMs: secondarySliceDelayMs(phone),
-        isStopped: deps.getLost,
+        isStopped,
         onStep: (idx) => {
           nextSliceIndex = idx + 1
           compiledSlices = Math.min(total, compiledSlices + 1)
           gpuPipelines()?.markWarmStep?.(1)
         },
       })
-      if (!deps.getLost() && nextSliceIndex >= total) {
+      if (!isStopped() && nextSliceIndex >= total) {
         markShadersReady()
       }
     })()
@@ -1012,7 +1019,7 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
 
   const warmActiveShadersBehindLoader = (opts?: { readonly maxMs?: number }): Promise<void> => {
     if (loaderWarmPromise) return loaderWarmPromise
-    if (!LOCAL || globalThis.VW_LANDING || stageWorkbench || deps.getLost() || loaderDismissed || backgroundWarmStarted || shadersReady || shadersSkipped) {
+    if (!LOCAL || globalThis.VW_LANDING || stageWorkbench || isStopped() || loaderDismissed || backgroundWarmStarted || shadersReady || shadersSkipped) {
       return Promise.resolve()
     }
     if (query.get('shader_warm') === '0') {
@@ -1256,7 +1263,7 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
     else void startSound().then(run)
   }
 
-  const quickTuner: QuickRadioTuner | null = soundEnabled ? createQuickRadioTuner({
+  const quickTuner: QuickRadioTuner | null = soundEnabled && !deps.skipSound ? createQuickRadioTuner({
     input: controls,
     getRadio: () => ctrl.ears?.radio ?? null,
     ensureRadio: async () => (await startSound())?.radio ?? null,
@@ -1408,6 +1415,43 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
       if (quickTuner?.isOpen()) quickTuner.refreshLegends()
     },
     silenceAudio: () => { silenceAudioFn?.() },
+    destroy() {
+      if (destroyed) return
+      destroyed = true
+      const fv = furnitureView()
+      const sv = sparksView()
+      if (fv || sv) {
+        setFurnitureView(null, null)
+        try { fv?.destroy() } catch { /* ignore */ }
+        try { sv?.destroy() } catch { /* ignore */ }
+      }
+      const safe = (fn?: () => void) => { try { fn?.() } catch { /* device already lost */ } }
+      safe(() => march.destroy?.())
+      safe(() => blit.destroy())
+      safe(() => farModel.destroy?.())
+      safe(() => ctrl.taaPass?.destroy()); ctrl.taaPass = null
+      safe(() => ctrl.dynShadows?.destroy()); ctrl.dynShadows = null
+      safe(() => ctrl.skyLut?.destroy()); ctrl.skyLut = null
+      safe(() => ctrl.volClouds?.destroy()); ctrl.volClouds = null
+      safe(() => ctrl.froxelFog?.destroy()); ctrl.froxelFog = null
+      safe(() => ctrl.giPass?.destroy()); ctrl.giPass = null
+      safe(() => ctrl.restirPass?.destroy()); ctrl.restirPass = null
+      safe(() => ctrl.catenaryWires?.destroy()); ctrl.catenaryWires = null
+      safe(() => ctrl.planet?.destroy?.()); ctrl.planet = null
+      safe(() => ctrl.skyEggs?.destroy?.()); ctrl.skyEggs = null
+      safe(() => ctrl.heroRenderer?.destroy()); ctrl.heroRenderer = undefined
+      safe(() => ctrl.podiumRefl?.destroy()); ctrl.podiumRefl = null
+      safe(() => ctrl.debris?.destroy?.()); ctrl.debris = null
+      safe(() => ctrl.smoke?.destroy?.()); ctrl.smoke = null
+      safe(() => ctrl.water?.destroy?.()); ctrl.water = null
+      safe(() => ctrl.shade?.destroy?.()); ctrl.shade = null
+      safe(() => ctrl.roadTracks?.destroy?.()); ctrl.roadTracks = null
+      safe(() => ctrl.falling?.destroy?.()); ctrl.falling = null
+      safe(() => ctrl.marine?.destroy?.()); ctrl.marine = null
+      safe(() => ctrl.folk?.destroy?.()); ctrl.folk = null
+      safe(() => ctrl.staff?.destroy?.()); ctrl.staff = null
+      safe(() => ctrl.carWheels?.destroy?.()); ctrl.carWheels = null
+    },
   }
 
   // Quenched fire's steam comes as dust of kind WATER (#414): it rises from the smoke, not as cubes from the debris.
@@ -1454,7 +1498,7 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
   // The arrival starts it behind its held loader instead (`releaseBehindLoader`): started 1 s after the loader went, its
   // set-up (`sound()` and the hearing, one task of 220-340 ms on an M1 Pro) stalled the map's drops past 250 ms, #1063.
   // Its MP3s are not fetched then either way: they warm once a tap or key lets the audio run (sound/ai.ts `maybeWarmup`).
-  if (soundEnabled && !globalThis.VW_LANDING) void (LOCAL ? afterLoaderGone : firstPicture).then(() => setTimeout(() => { void startSound() }, 0))
+  if (soundEnabled && !deps.skipSound && !globalThis.VW_LANDING) void (LOCAL ? afterLoaderGone : firstPicture).then(() => setTimeout(() => { void startSound() }, 0))
 
   return ctrl
 }

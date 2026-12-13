@@ -1518,6 +1518,8 @@ export interface Far {
   held(): string[]
   /** Destroys all resident far-band GPU face buffers and depth/mask textures when leaving SF for Studio (#1367). */
   releaseHeld(): void
+  /** Releases all GPU buffers, textures, and held tile geometry owned by the far model (#1495). */
+  destroy?(): void
   /**
    * The world changed in this box (finest cells, high corner exclusive): the far model leaves the box (a little wider)
    * to the cells, which hold the change, however far off; the rest of its tiles it draws as before. Boxes near one
@@ -1549,7 +1551,7 @@ export interface Far {
 export async function far(device: GPUDevice, format: GPUTextureFormat, march: Marcher | (() => Marcher), base: string | null, preloaded?: unknown): Promise<Far> {
   const getMarch = typeof march === 'function' ? march : () => march
   const stats = { faces: 0, sections: 0, tiles: 0, held: 0, heldBytes: 0, fetched: 0, fetchedBytes: 0, coming: 0, covered: 0, failed: 0, error: '' }
-  const none: Far = { listing: null, draw() {}, drawIds() {}, drawKeys: async () => {}, lockers() {}, lockerHeader() {}, reach: 0, cutAlone: false, near: 0, detail: 1, stats, whole: true, ready: true, shown() {}, left() {}, depth: null, portalMask: null, held: () => [], releaseHeld() {}, edited() {}, forget() {}, keep() {}, handover: () => Infinity, covers: () => false, onFallback: null, warmSecondary() {} }
+  const none: Far = { listing: null, draw() {}, drawIds() {}, drawKeys: async () => {}, lockers() {}, lockerHeader() {}, reach: 0, cutAlone: false, near: 0, detail: 1, stats, whole: true, ready: true, shown() {}, left() {}, depth: null, portalMask: null, held: () => [], releaseHeld() {}, destroy() {}, edited() {}, forget() {}, keep() {}, handover: () => Infinity, covers: () => false, onFallback: null, warmSecondary() {} }
   const reachAsked = bounded(query.get('farreach'), 500, 0, 20_000)
   if (!base || reachAsked <= 0) return none
   // A folder with far.json in it, or a release's manifest (engine/sf/release.md), whose `far` is the same listing.
@@ -2065,6 +2067,16 @@ export async function far(device: GPUDevice, format: GPUTextureFormat, march: Ma
       stats.sections = 0
       stats.tiles = 0
       stats.covered = 0
+    },
+    destroy() {
+      try { self.releaseHeld() } catch { /* ignore */ }
+      for (const b of [uniforms, windows, fallbackMotion, lockerTable, blockBuf]) {
+        try { b.destroy() } catch { /* ignore */ }
+      }
+      if (horizonMesh) {
+        try { horizonMesh.vertex.destroy() } catch { /* ignore */ }
+        try { horizonMesh.index.destroy() } catch { /* ignore */ }
+      }
     },
     get depth() { return own?.view ?? null },
     get portalMask() { return maskTex?.view ?? null },

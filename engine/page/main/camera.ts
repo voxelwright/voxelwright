@@ -54,6 +54,9 @@ export interface CameraAndEntryDeps {
   readonly world: Pick<World, 'update' | 'restsWhenWhole' | 'onPoolBuffer'>
   readonly march: Pick<Marcher, 'rebind' | 'under' | 'screen'>
   readonly farModel: Pick<Far, 'listing' | 'left'>
+  readonly getWorld?: () => Pick<World, 'update' | 'restsWhenWhole' | 'onPoolBuffer'>
+  readonly getMarch?: () => Pick<Marcher, 'rebind' | 'under' | 'screen'>
+  readonly getFarModel?: () => Pick<Far, 'listing' | 'left'>
   readonly getStreetLife: () => { enabled: boolean } | null
   readonly getNeighborhood: () => { enabled: boolean } | null
   readonly seen: { readonly near: number }
@@ -390,7 +393,7 @@ export async function createCameraAndEntry(deps: CameraAndEntryDeps): Promise<Ca
       return { eye, eyeFine: eyeFine(eye), forward: rotateQuat(q, forward), right: rotateQuat(q, right), up: rotateQuat(q, up), tanHalf }
     }
     // Under the sea: under its top, where the ground by itself lies under it too (not in a pit dug on land).
-    march.under = pose.y < 0 && core.ground_at(Math.round(pose.x * M), Math.round(pose.z * M)) < -1
+    ;(deps.getMarch?.() ?? march).under = pose.y < 0 && core.ground_at(Math.round(pose.x * M), Math.round(pose.z * M)) < -1
     return { eye, eyeFine: eyeFine(eye), forward, right, up, tanHalf }
   }
 
@@ -449,7 +452,7 @@ export async function createCameraAndEntry(deps: CameraAndEntryDeps): Promise<Ca
   const leaveLanding = () => {
     if (!landing || !seen.near || (first && !first.engaged && (!way || way.state === 'idle' || way.state === 'picking') && !!arrive && atArrival())) return
     landing = false
-    farModel.left()
+    ;(deps.getFarModel?.() ?? farModel).left()
     const podiumActive = getPodiumActive ? getPodiumActive() : initialPodiumActive
     const streetLife = getStreetLife()
     if (streetLife && !podiumActive) streetLife.enabled = true
@@ -459,7 +462,7 @@ export async function createCameraAndEntry(deps: CameraAndEntryDeps): Promise<Ca
   // An eye that turned, or a window screen that is up (an egg playing, eggs.ts), stirs it as a hand does.
   let lookYaw = NaN, lookPitch = NaN, lookFov = NaN
   const restful = (now: number) => {
-    if (pose.yaw !== lookYaw || pose.pitch !== lookPitch || fov !== lookFov || march.screen.up > 0) {
+    if (pose.yaw !== lookYaw || pose.pitch !== lookPitch || fov !== lookFov || (deps.getMarch?.() ?? march).screen.up > 0) {
       lookYaw = pose.yaw; lookPitch = pose.pitch; lookFov = fov; stirred = now
     }
     return rests && seen.near > 0 && now - seen.near > 4000 && now - stirred > 2000 && firstStill()

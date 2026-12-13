@@ -599,8 +599,8 @@ export interface Wheels {
     groundUnder: (x: number, y: number, z: number) => number,
     detachedByVehicle?: ReadonlyMap<number, number>,
   ): void
-  /** Culls visible wheels and uploads instance/uniform buffers before a render pass begins; returns true when at least one wheel will draw. */
-  prepare(to: Target, view: View, temporal?: OverlayTemporal, advanceHistory?: boolean): boolean
+  /** Culls visible wheels and uploads instance/uniform buffers before a render pass begins; returns true when at least one wheel will draw. Optional `slot` (0 = main, 1 = reflected podium view) uses ring/dynamic offsets so both views record in one submit (#1495). */
+  prepare(to: Target, view: View, temporal?: OverlayTemporal, advanceHistory?: boolean, slot?: 0 | 1, tubeLightsBuf?: GPUBuffer): boolean
   /** Records the prepared wheel instances into an active `(to.color, to.depth)` render pass. */
   record(pass: GPURenderPassEncoder): void
   /** Draws all visible active vehicle wheels. No GPU work when none are active/visible. */
@@ -1655,13 +1655,16 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
   const envWords = new Float32Array(new ArrayBuffer(HUSK_ENV_WORDS * 4))
   const envUniform = device.createBuffer({ label: 'wheels-env-uniform', size: HUSK_ENV_WORDS * 4, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
   const dummySkySh = device.createBuffer({ label: 'wheels-dummy-sky-sh', size: 9 * 16, usage: GPUBufferUsage.UNIFORM })
-  const dummyEnvProbeView = typeof device.createTexture === 'function'
+  const dummyEnvProbeTex = typeof device.createTexture === 'function'
     ? device.createTexture({
         label: 'wheels-dummy-env-probe',
         size: [1, 1, 6],
         format: 'rgba16float',
         usage: GPUTextureUsage.TEXTURE_BINDING,
-      }).createView({ dimension: 'cube' })
+      })
+    : null
+  const dummyEnvProbeView = dummyEnvProbeTex
+    ? dummyEnvProbeTex.createView({ dimension: 'cube' })
     : ({} as GPUTextureView)
   const dummyEnvSampler = typeof device.createSampler === 'function'
     ? device.createSampler({ magFilter: 'linear', minFilter: 'linear', mipmapFilter: 'linear' })
@@ -1680,9 +1683,11 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
   let explicitEnvProbe: HuskEnvProbe | null | undefined = undefined
   let explicitSkySh: HuskSkySh | null | undefined = undefined
 
+  const uniformAlign = Math.max(256, device.limits?.minUniformBufferOffsetAlignment ?? 256)
+  const uniformStride = Math.ceil(UNIFORM_BYTES / uniformAlign) * uniformAlign
   const bindLayout = device.createBindGroupLayout({
     entries: [
-      { binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: {} },
+      { binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: 'uniform', hasDynamicOffset: true, minBindingSize: UNIFORM_BYTES } },
       { binding: 1, visibility: GPUShaderStage.FRAGMENT, buffer: {} },
       { binding: 2, visibility: GPUShaderStage.FRAGMENT, buffer: {} },
     ],
@@ -1701,6 +1706,7 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
   })
   const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [bindLayout, worldLayout] })
   let noWorld: WheelsWorld | null = null
+  let noWorldSunTex: GPUTexture | null = null
   let worldBound: {
     globals: GPUBuffer
     sunMap: GPUTextureView
@@ -1710,12 +1716,15 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
     group: GPUBindGroup
   } | null = null
   const worldGroup = () => {
-    const w = options?.world?.() ?? (noWorld ??= {
-      globals: device.createBuffer({ label: 'wheels-no-world-globals', size: GLOBALS_BYTES, usage: GPUBufferUsage.UNIFORM }),
-      sunMap: device.createTexture({ label: 'wheels-no-world-sun', size: [1, 1, 1], format: 'r32float', usage: GPUTextureUsage.TEXTURE_BINDING }).createView({ dimension: '2d-array' }),
-    })
-    const probe = explicitEnvProbe !== undefined ? explicitEnvProbe : (w.envProbe ?? null)
-    const sky = explicitSkySh !== undefined ? explicitSkySh : (w.skySh ?? null)
+    const w = options?.world?.() ?? (noWorld ??= (() => {
+      noWorldSunTex = device.createTexture({ label: 'wheels-no-world-sun', size: [1, 1, 1], format: 'r32float', usage: GPUTextureUsage.TEXTURE_BINDING })
+      return {
+        globals: device.createBuffer({ label: 'wheels-no-world-globals', size: GLOBALS_BYTES, usage: GPUBufferUsage.UNIFORM }),
+        sunMap: noWorldSunTex.createView({ dimension: '2d-array' }),
+      }
+    })())
+    const probe = explicitEnvProbe !== undefined ? explicitEnvProbe : ((w as WheelsWorld).envProbe ?? null)
+    const sky = explicitSkySh !== undefined ? explicitSkySh : ((w as WheelsWorld).skySh ?? null)
     writeWheelEnv(probe, sky)
     const envTex = probe ? probe.texture : dummyEnvProbeView
     const envSampler = probe ? probe.sampler : dummyEnvSampler
@@ -1821,9 +1830,24 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
   if (!options?.defer) await warm()
 
   const instBuf = device.createBuffer({ label: 'wheels-instances', size: MAX_WHEELS * INST_FLOATS * 4, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST })
-  const uniforms = device.createBuffer({ label: 'wheels-uniforms', size: UNIFORM_BYTES, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
-  const fallbackTubes = tubeLightsBuffer ?? device.createBuffer({ label: 'wheels-tubes-fallback', size: TUBE_LIGHTS_BYTES, usage: GPUBufferUsage.UNIFORM })
-  const bind = device.createBindGroup({ layout: bindLayout, entries: [{ binding: 0, resource: { buffer: uniforms } }, { binding: 1, resource: { buffer: localLightsBuffer } }, { binding: 2, resource: { buffer: fallbackTubes } }] })
+  let reflInstBuf: GPUBuffer | null = null
+  const uniforms = device.createBuffer({ label: 'wheels-uniforms', size: uniformStride * 2, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
+  const ownedFallbackTubes = tubeLightsBuffer ? null : device.createBuffer({ label: 'wheels-tubes-fallback', size: TUBE_LIGHTS_BYTES, usage: GPUBufferUsage.UNIFORM })
+  const fallbackTubes = tubeLightsBuffer ?? ownedFallbackTubes!
+  const makeBind = (tubes: GPUBuffer) =>
+    device.createBindGroup({
+      layout: bindLayout,
+      entries: [
+        { binding: 0, resource: { buffer: uniforms, offset: 0, size: UNIFORM_BYTES } },
+        { binding: 1, resource: { buffer: localLightsBuffer } },
+        { binding: 2, resource: { buffer: tubes } },
+      ],
+    })
+  const bind = makeBind(fallbackTubes)
+  let reflBind: GPUBindGroup | null = null
+  let reflBindTubes: GPUBuffer | null = null
+  let preparedSlot: 0 | 1 = 0
+  let preparedTubes: GPUBuffer = fallbackTubes
 
   const instData = new Float32Array(new ArrayBuffer(MAX_WHEELS * INST_FLOATS * 4))
   const uniformData = new Float32Array(new ArrayBuffer(UNIFORM_BYTES))
@@ -1887,6 +1911,21 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
     destroy() {
       unsubWheelPack()
       self.clear()
+      for (const set of meshes.values()) destroyLodSet(set)
+      meshes.clear()
+      instBuf.destroy()
+      reflInstBuf?.destroy()
+      reflInstBuf = null
+      uniforms.destroy()
+      ownedFallbackTubes?.destroy()
+      envUniform.destroy()
+      dummySkySh.destroy()
+      dummyEnvProbeTex?.destroy()
+      noWorld?.globals.destroy()
+      noWorldSunTex?.destroy()
+      noWorld = null
+      noWorldSunTex = null
+      worldBound = null
     },
     cool(id) {
       for (const w of states.get(id)?.wheels ?? []) if (w.heat > 0) w.heat = 0
@@ -2179,7 +2218,9 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
       evictIdleMeshes()
     },
     warm,
-    prepare(to, view, temporal, advanceHistory = true) {
+    prepare(to, view, temporal, advanceHistory = true, slot: 0 | 1 = 0, tubeLightsBuf?: GPUBuffer) {
+      preparedSlot = slot
+      preparedTubes = tubeLightsBuf ?? fallbackTubes
       lodCounts[0] = 0; lodCounts[1] = 0; lodCounts[2] = 0
       if (!active.length || !pipeline || !pipelineVel || !wheelMod) {
         lastCount = 0
@@ -2333,17 +2374,32 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
       uniformData[45] = calAmbient[1]
       uniformData[46] = calAmbient[2]
       uniformData[47] = calAmbient[3]
-      device.queue.writeBuffer(uniforms, 0, uniformData)
-      device.queue.writeBuffer(instBuf, 0, instData, 0, n * INST_FLOATS)
+      device.queue.writeBuffer(uniforms, preparedSlot * uniformStride, uniformData)
+      if (preparedSlot === 1) {
+        if (!reflInstBuf) {
+          reflInstBuf = device.createBuffer({ label: 'wheels-instances-refl', size: MAX_WHEELS * INST_FLOATS * 4, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST })
+        }
+        device.queue.writeBuffer(reflInstBuf, 0, instData, 0, n * INST_FLOATS)
+      } else {
+        device.queue.writeBuffer(instBuf, 0, instData, 0, n * INST_FLOATS)
+      }
       return true
     },
     record(pass) {
       if (!lastCount) return
       if (!pipeline || !pipelineVel) return
+      let activeBind = bind
+      if (preparedTubes !== fallbackTubes) {
+        if (!reflBind || reflBindTubes !== preparedTubes) {
+          reflBindTubes = preparedTubes
+          reflBind = makeBind(preparedTubes)
+        }
+        activeBind = reflBind
+      }
       pass.setPipeline(preparedAlpha && alphaPipeline ? alphaPipeline : preparedWriteVel ? pipelineVel : pipeline)
-      pass.setBindGroup(0, bind)
+      pass.setBindGroup(0, activeBind, [preparedSlot * uniformStride])
       pass.setBindGroup(1, worldGroup())
-      pass.setVertexBuffer(1, instBuf)
+      pass.setVertexBuffer(1, preparedSlot === 1 && reflInstBuf ? reflInstBuf : instBuf)
       for (let i = 0; i < runCount; i++) {
         const r = runs[i]
         pass.setVertexBuffer(0, r.mesh.vbuf)

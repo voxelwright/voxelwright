@@ -1,0 +1,448 @@
+// Headless unit tests for the declarative WebGPU Render Graph (#1495):
+//   1. Topological ordering (out-of-order declarations, WAW/WAR chains, tie-breaking, cycle detection).
+//   2. Dead-pass culling (unread transient passes culled; sink & sideEffect passes preserved).
+//   3. Transient VRAM texture aliasing & reuse (simulating full half-res HDR chain: 9 virtual -> 3 physical,
+//      zero overlapping-lifetime collisions, 0 steady-state createTexture calls, trim() & destroy()).
+//   4. Adjacent render-pass auto-merging (runOverlayAux 3->1, post-overlay 3->1, and non-merge guards).
+//   5. Podium mid-frame queue.submit() elimination (tubeLights slots, wheels dynamic offsets, pieces ring).
+//   6. Unified device.lost recovery state machine (in-place recovery, rebind, retry cap -> fallback).
+//
+//   node engine/test/render-graph.mjs
+import { readFileSync } from 'node:fs'
+
+globalThis.location ??= { href: 'http://127.0.0.1/', search: '' }
+globalThis.GPUBufferUsage ??= { MAP_READ: 1, MAP_WRITE: 2, COPY_SRC: 4, COPY_DST: 8, INDEX: 16, VERTEX: 32, UNIFORM: 64, STORAGE: 128, INDIRECT: 256, QUERY_RESOLVE: 512 }
+globalThis.GPUTextureUsage ??= { COPY_SRC: 1, COPY_DST: 2, TEXTURE_BINDING: 4, STORAGE_BINDING: 8, RENDER_ATTACHMENT: 16 }
+globalThis.GPUShaderStage ??= { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 }
+globalThis.GPUColorWrite ??= { RED: 1, GREEN: 2, BLUE: 4, ALPHA: 8, ALL: 15 }
+
+import { createRenderGraph, estimateTextureBytes, RG_TRANSIENT_RGBA16F_USAGE } from '../page/render-graph.ts'
+import { attachDeviceLoss } from '../page/main/fail-card.ts'
+import { createTubeLights } from '../page/tube-lights.ts'
+import { wheels } from '../page/wheels.ts'
+
+const failures = []
+const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }
+
+function createMockDevice() {
+  let texSeq = 0
+  const textures = []
+  const buffers = []
+  let createTextureCalls = 0
+  let submitCalls = 0
+
+  const makeView = (tex, vd) => ({ __view: true, tex, label: `${tex.label}:${vd?.baseMipLevel ?? 0}` })
+  const makeTexture = (desc) => {
+    createTextureCalls++
+    const size = Array.isArray(desc.size)
+      ? [desc.size[0], desc.size[1] ?? 1, desc.size[2] ?? 1]
+      : [desc.size.width, desc.size.height ?? 1, desc.size.depthOrArrayLayers ?? 1]
+    const tex = {
+      id: ++texSeq,
+      label: desc.label ?? `tex-${texSeq}`,
+      width: size[0],
+      height: size[1],
+      depthOrArrayLayers: size[2],
+      format: desc.format,
+      usage: desc.usage,
+      destroyed: false,
+      createView(vd) { return makeView(tex, vd) },
+      destroy() { tex.destroyed = true },
+    }
+    textures.push(tex)
+    return tex
+  }
+  const makeBuffer = (desc) => {
+    const buf = {
+      label: desc.label ?? '',
+      size: desc.size ?? 0,
+      usage: desc.usage ?? 0,
+      destroyed: false,
+      destroy() { buf.destroyed = true },
+    }
+    buffers.push(buf)
+    return buf
+  }
+  const makeEncoder = () => {
+    const renderPasses = []
+    const computePasses = []
+    return {
+      renderPasses,
+      computePasses,
+      beginRenderPass(desc) {
+        const rec = {
+          label: desc.label ?? '',
+          colors: desc.colorAttachments ?? [],
+          depth: desc.depthStencilAttachment ?? null,
+          viewports: [],
+          scissors: [],
+          draws: [],
+          ended: false,
+        }
+        renderPasses.push(rec)
+        return {
+          setViewport(...a) { rec.viewports.push(a) },
+          setScissorRect(...a) { rec.scissors.push(a) },
+          setPipeline() {},
+          setBindGroup(_idx, _bg, dynOffsets) { if (dynOffsets) rec.draws.push({ dynOffsets: [...dynOffsets] }) },
+          setVertexBuffer() {},
+          setIndexBuffer() {},
+          draw(...a) { rec.draws.push(['draw', ...a]) },
+          drawIndexed(...a) { rec.draws.push(['drawIndexed', ...a]) },
+          end() { rec.ended = true },
+        }
+      },
+      beginComputePass(desc) {
+        const rec = { label: desc?.label ?? '', dispatches: [], ended: false }
+        computePasses.push(rec)
+        return {
+          setPipeline() {},
+          setBindGroup() {},
+          dispatchWorkgroups(...a) { rec.dispatches.push(a) },
+          end() { rec.ended = true },
+        }
+      },
+      finish() { return {} },
+    }
+  }
+  return {
+    features: new Set(),
+    limits: { maxBufferSize: 256 * 1024 * 1024, maxStorageBufferBindingSize: 128 * 1024 * 1024, minUniformBufferOffsetAlignment: 256 },
+    createShaderModule(d) { return { label: d?.label ?? '', getCompilationInfo: async () => ({ messages: [] }) } },
+    createBindGroupLayout(d) { return { label: d?.label ?? '', entries: d?.entries ?? [] } },
+    createPipelineLayout(d) { return { bindGroupLayouts: d?.bindGroupLayouts ?? [] } },
+    createBuffer: makeBuffer,
+    createTexture: makeTexture,
+    createSampler(d) { return { label: d?.label ?? '' } },
+    createBindGroup(d) { return { label: d?.label ?? '', entries: d?.entries ?? [] } },
+    createRenderPipeline(d) { return { label: d?.label ?? '', desc: d } },
+    async createRenderPipelineAsync(d) { return { label: d?.label ?? '', desc: d } },
+    createComputePipeline(d) { return { label: d?.label ?? '', desc: d } },
+    async createComputePipelineAsync(d) { return { label: d?.label ?? '', desc: d } },
+    createCommandEncoder: makeEncoder,
+    queue: { writeBuffer() {}, writeTexture() {}, submit() { submitCalls++ }, onSubmittedWorkDone: async () => {} },
+    get createTextureCalls() { return createTextureCalls },
+    resetCreateTextureCalls() { createTextureCalls = 0 },
+    get submitCalls() { return submitCalls },
+    textures,
+    buffers,
+    makeEncoder,
+  }
+}
+
+// ── 1. Topological ordering & cycle detection ───────────────────────────────────────────────────────────────────
+console.log('1. topological ordering, WAW/WAR chains, and cycle detection')
+{
+  const dev = createMockDevice()
+  const rg = createRenderGraph(dev, { cullUnused: true, mergePasses: false })
+  const ran = []
+
+  // Declare consumer BEFORE producer to prove topological sort reorders RAW edges cleanly.
+  rg.beginFrame()
+  const texA = rg.createTransient({ label: 'a', size: [64, 64], format: 'rgba16float', usage: RG_TRANSIENT_RGBA16F_USAGE })
+  const texB = rg.createTransient({ label: 'b', size: [64, 64], format: 'rgba16float', usage: RG_TRANSIENT_RGBA16F_USAGE })
+  const outTex = dev.createTexture({ label: 'swap', size: [64, 64, 1], format: 'rgba16float', usage: GPUTextureUsage.RENDER_ATTACHMENT })
+  const outH = rg.importTexture('swap', outTex, outTex.createView())
+
+  rg.addPass({ name: 'shade', kind: 'compute', reads: [texB], writes: [outH], execute: () => { ran.push('shade') } })
+  rg.addPass({ name: 'denoise', kind: 'compute', reads: [texA], writes: [texB], execute: () => { ran.push('denoise') } })
+  rg.addPass({ name: 'trace', kind: 'compute', writes: [texA], execute: () => { ran.push('trace') } })
+  const plan = rg.compile()
+  rg.execute(dev.makeEncoder())
+  check(plan.names.join(' -> ') === 'trace -> denoise -> shade', `topological order reorders out-of-order RAW chain (${plan.names.join(' -> ')})`)
+  check(ran.join(' -> ') === 'trace -> denoise -> shade', `execution matches topological order (${ran.join(' -> ')})`)
+
+  // Cycle detection: pass-1 writes X reads Y, pass-2 writes Y reads X.
+  rg.beginFrame()
+  const cycX = rg.createTransient({ label: 'x', size: [32, 32], format: 'rgba16float', usage: RG_TRANSIENT_RGBA16F_USAGE })
+  const cycY = rg.createTransient({ label: 'y', size: [32, 32], format: 'rgba16float', usage: RG_TRANSIENT_RGBA16F_USAGE })
+  rg.addPass({ name: 'pass-1', kind: 'compute', reads: [cycY], writes: [cycX], sideEffect: true, execute: () => {} })
+  rg.addPass({ name: 'pass-2', kind: 'compute', reads: [cycX], writes: [cycY], sideEffect: true, execute: () => {} })
+  let threwCycle = false
+  try { rg.compile() } catch (e) { threwCycle = /cycle/i.test(String(e)) }
+  check(threwCycle, 'cycle detection rejects cyclic pass dependency graph')
+  rg.destroy()
+}
+
+// ── 2. Dead-pass culling ────────────────────────────────────────────────────────────────────────────────────────
+console.log('2. dead-pass culling')
+{
+  const dev = createMockDevice()
+  const rg = createRenderGraph(dev, { cullUnused: true, mergePasses: false })
+  const executed = []
+  rg.beginFrame()
+  const liveT = rg.createTransient({ label: 'live', size: [64, 64], format: 'rgba16float', usage: RG_TRANSIENT_RGBA16F_USAGE })
+  const deadT = rg.createTransient({ label: 'dead', size: [64, 64], format: 'rgba16float', usage: RG_TRANSIENT_RGBA16F_USAGE })
+  const outTex = dev.createTexture({ label: 'out', size: [64, 64, 1], format: 'rgba16float', usage: GPUTextureUsage.RENDER_ATTACHMENT })
+  const outH = rg.importTexture('out', outTex, outTex.createView())
+
+  rg.addPass({ name: 'unused-producer', kind: 'compute', writes: [deadT], execute: () => { executed.push('unused-producer') } })
+  rg.addPass({ name: 'live-producer', kind: 'compute', writes: [liveT], execute: () => { executed.push('live-producer') } })
+  rg.addPass({ name: 'side-effect-only', kind: 'compute', sideEffect: true, execute: () => { executed.push('side-effect-only') } })
+  rg.addPass({ name: 'sink', kind: 'compute', reads: [liveT], writes: [outH], execute: () => { executed.push('sink') } })
+  const plan = rg.compile()
+  rg.execute(dev.makeEncoder())
+  check(!plan.names.includes('unused-producer') && plan.stats.culledPassCount === 1,
+    `unread transient pass is culled (culled=${plan.stats.culledPassCount}, order=${plan.names.join(',')})`)
+  check(executed.includes('live-producer') && executed.includes('side-effect-only') && executed.includes('sink'),
+    'sink, its transitive producer, and sideEffect passes execute')
+  rg.destroy()
+}
+
+// ── 3. Transient VRAM texture aliasing & reuse (full half-res HDR chain) ───────────────────────────────────────
+console.log('3. transient VRAM texture aliasing, steady-state reuse, trim & destroy')
+{
+  const dev = createMockDevice()
+  const rg = createRenderGraph(dev, { cullUnused: false, mergePasses: true })
+  const W = 960, H = 540 // 1920x1080 half-res
+  const halfDesc = (label) => ({ label, size: [W, H], format: 'rgba16float', usage: RG_TRANSIENT_RGBA16F_USAGE })
+  const colorTex = dev.createTexture({ label: 'color', size: [1920, 1080, 1], format: 'rgba16float', usage: GPUTextureUsage.RENDER_ATTACHMENT })
+  const colorView = colorTex.createView()
+
+  const runHalfResFrame = () => {
+    const resolved = {}
+    rg.beginFrame()
+    const colorH = rg.importTexture('color', colorTex, colorView)
+    const gtaoRaw = rg.createTransient(halfDesc('gtao-raw'))
+    const halfGeom = rg.createTransient(halfDesc('half-geom'))
+    const giRaw = rg.createTransient(halfDesc('gi-raw'))
+    const giAtrous1 = rg.createTransient(halfDesc('gi-atrous-1'))
+    const restirOut = rg.createTransient(halfDesc('restir-out'))
+    const restirTmp = rg.createTransient(halfDesc('restir-tmp'))
+    const restirSpecOut = rg.createTransient(halfDesc('restir-spec-out'))
+    const restirSpecTmp = rg.createTransient(halfDesc('restir-spec-tmp'))
+    const reflRaw = rg.createTransient(halfDesc('refl-raw'))
+
+    rg.addPass({
+      name: 'gtao', kind: 'compute', writes: [gtaoRaw], sideEffect: true,
+      execute: ({ resolveTexture }) => { resolved.gtaoRaw = resolveTexture(gtaoRaw) },
+    })
+    rg.addPass({
+      name: 'half-gbuf', kind: 'compute', writes: [halfGeom], sideEffect: true,
+      execute: ({ resolveTexture }) => { resolved.halfGeom = resolveTexture(halfGeom) },
+    })
+    rg.addPass({
+      name: 'gi', kind: 'compute', reads: [halfGeom], writes: [giRaw, giAtrous1], sideEffect: true,
+      execute: ({ resolveTexture }) => { resolved.giRaw = resolveTexture(giRaw); resolved.giAtrous1 = resolveTexture(giAtrous1) },
+    })
+    rg.addPass({
+      name: 'restir-diff', kind: 'compute', reads: [halfGeom], writes: [restirOut, restirTmp], sideEffect: true,
+      execute: ({ resolveTexture }) => { resolved.restirOut = resolveTexture(restirOut); resolved.restirTmp = resolveTexture(restirTmp) },
+    })
+    rg.addPass({
+      name: 'restir-spec', kind: 'compute', reads: [halfGeom], writes: [restirSpecOut, restirSpecTmp], sideEffect: true,
+      execute: ({ resolveTexture }) => { resolved.restirSpecOut = resolveTexture(restirSpecOut); resolved.restirSpecTmp = resolveTexture(restirSpecTmp) },
+    })
+    rg.addPass({
+      name: 'refl', kind: 'compute', reads: [halfGeom], writes: [reflRaw], sideEffect: true,
+      execute: ({ resolveTexture }) => { resolved.reflRaw = resolveTexture(reflRaw) },
+    })
+    rg.addPass({
+      name: 'shade', kind: 'render',
+      reads: [halfGeom, reflRaw],
+      colorAttachments: [{ texture: colorH, loadOp: 'clear', storeOp: 'store' }],
+      execute: ({ resolveTexture }) => { resolved.shadeHalfGeom = resolveTexture(halfGeom); resolved.shadeReflRaw = resolveTexture(reflRaw) },
+    })
+
+    const stats = rg.execute(dev.makeEncoder())
+    return { stats, resolved }
+  }
+
+  const f1 = runHalfResFrame()
+  const stats1 = f1.stats
+  const oneTexBytes = estimateTextureBytes({ size: [W, H], format: 'rgba16float' })
+  check(stats1.virtualCount === 9, `9 virtual half-res textures declared (${stats1.virtualCount})`)
+  check(stats1.physicalCount === 3, `9 virtual half-res textures alias onto 3 physical textures (${stats1.physicalCount})`)
+  check(stats1.virtualBytes === 9 * oneTexBytes && stats1.physicalBytes === 3 * oneTexBytes && stats1.savedBytes === 6 * oneTexBytes,
+    `VRAM drops from ${(stats1.virtualBytes / 1048576).toFixed(1)} MB -> ${(stats1.physicalBytes / 1048576).toFixed(1)} MB (saved ${(stats1.savedBytes / 1048576).toFixed(1)} MB)`)
+
+  // Verify zero overlapping-lifetime collisions!
+  const r = f1.resolved
+  check(r.halfGeom === r.shadeHalfGeom, 'half-geom stays on the same physical texture from half-gbuf through shade')
+  check(r.halfGeom !== r.giRaw && r.halfGeom !== r.giAtrous1 && r.giRaw !== r.giAtrous1, 'half-geom, gi-raw, and gi-atrous-1 are 3 distinct textures during gi')
+  check(r.halfGeom !== r.restirOut && r.halfGeom !== r.restirTmp && r.restirOut !== r.restirTmp, 'half-geom, restir-out, and restir-tmp are 3 distinct textures during restir-diff')
+  check(r.halfGeom !== r.restirSpecOut && r.halfGeom !== r.restirSpecTmp && r.restirSpecOut !== r.restirSpecTmp, 'half-geom, restir-spec-out, and restir-spec-tmp are 3 distinct textures during restir-spec')
+  check(r.halfGeom !== r.reflRaw && r.reflRaw === r.shadeReflRaw, 'refl-raw is distinct from half-geom and persists cleanly to shade')
+
+  // Steady-state frame 2+: ZERO new createTexture calls!
+  dev.resetCreateTextureCalls()
+  runHalfResFrame()
+  runHalfResFrame()
+  check(dev.createTextureCalls === 0, `steady-state frames allocate 0 new GPU textures (calls=${dev.createTextureCalls})`)
+
+  // trim() reclaims textures idle past maxIdleFrames, and destroy() destroys all physical textures.
+  rg.beginFrame()
+  rg.execute(dev.makeEncoder())
+  const trimmed = rg.trim(0)
+  check(trimmed === 3 && rg.stats().poolTextureCount === 0, `trim(0) reclaims idle pooled textures (trimmed=${trimmed})`)
+
+  // Re-allocate and verify destroy() destroys every physical texture.
+  runHalfResFrame()
+  const aliveBefore = dev.textures.filter((t) => t !== colorTex && !t.destroyed).length
+  rg.destroy()
+  const aliveAfter = dev.textures.filter((t) => t !== colorTex && !t.destroyed).length
+  check(aliveBefore === 3 && aliveAfter === 0, `destroy() releases every pooled physical texture (${aliveBefore} -> ${aliveAfter})`)
+}
+
+// ── 4. Adjacent render-pass auto-merging & safety guards ────────────────────────────────────────────────────────
+console.log('4. adjacent render-pass auto-merging (runOverlayAux, post-overlay, and safety guards)')
+{
+  const dev = createMockDevice()
+  const rg = createRenderGraph(dev, { cullUnused: false, mergePasses: true })
+  const auxTex = dev.createTexture({ label: 'aux', size: [640, 360, 1], format: 'rgba16float', usage: GPUTextureUsage.RENDER_ATTACHMENT })
+  const depTex = dev.createTexture({ label: 'dep', size: [640, 360, 1], format: 'depth32float', usage: GPUTextureUsage.RENDER_ATTACHMENT })
+  const auxView = auxTex.createView(), depView = depTex.createView()
+
+  // 4a. runOverlayAux: 3 adjacent passes sharing (aux, depthReadOnly: true) -> 1 GPURenderPassEncoder.
+  rg.beginFrame()
+  const auxH = rg.importTexture('aux', auxTex, auxView)
+  const depH = rg.importTexture('dep', depTex, depView)
+  const auxOrder = []
+  for (const name of ['hero-aux', 'husk-aux', 'people-aux']) {
+    rg.addPass({
+      name, kind: 'render',
+      colorAttachments: [{ texture: auxH, loadOp: 'load', storeOp: 'store' }],
+      depthStencilAttachment: { texture: depH, depthReadOnly: true },
+      viewport: [640, 360],
+      scissor: [0, 0, 640, 360],
+      execute: ({ pass }) => { auxOrder.push(name); pass.draw(3) },
+    })
+  }
+  const encAux = dev.makeEncoder()
+  const statsAux = rg.execute(encAux)
+  check(encAux.renderPasses.length === 1 && statsAux.mergedRenderPassCount === 2 && auxOrder.join(',') === 'hero-aux,husk-aux,people-aux',
+    `runOverlayAux merges 3 passes into 1 GPU render pass (passes=${encAux.renderPasses.length}, merged=${statsAux.mergedRenderPassCount})`)
+  check(encAux.renderPasses[0].depth?.depthReadOnly === true, 'merged aux render pass preserves depthReadOnly: true')
+
+  // 4b. Non-merge guards: loadOp 'clear', allowMerge: false, and read-after-attachment barrier.
+  rg.beginFrame()
+  const c1 = rg.importTexture('aux', auxTex, auxView)
+  rg.addPass({
+    name: 'p1', kind: 'render',
+    colorAttachments: [{ texture: c1, loadOp: 'load', storeOp: 'store' }],
+    execute: ({ pass }) => pass.draw(3),
+  })
+  rg.addPass({
+    name: 'p2-clear', kind: 'render',
+    colorAttachments: [{ texture: c1, loadOp: 'clear', storeOp: 'store' }],
+    execute: ({ pass }) => pass.draw(3),
+  })
+  rg.addPass({
+    name: 'p3-no-merge', kind: 'render',
+    colorAttachments: [{ texture: c1, loadOp: 'load', storeOp: 'store' }],
+    allowMerge: false,
+    execute: ({ pass }) => pass.draw(3),
+  })
+  rg.addPass({
+    name: 'p4-reads-c1', kind: 'render',
+    reads: [c1],
+    colorAttachments: [{ texture: c1, loadOp: 'load', storeOp: 'store' }],
+    execute: ({ pass }) => pass.draw(3),
+  })
+  const encGuard = dev.makeEncoder()
+  const statsGuard = rg.execute(encGuard)
+  check(encGuard.renderPasses.length === 4 && statsGuard.mergedRenderPassCount === 0,
+    `non-merge guards prevent merging across clear / allowMerge:false / read-after-write (${encGuard.renderPasses.length} passes)`)
+  rg.destroy()
+}
+
+// ── 5. Podium mid-frame queue.submit() elimination (ring / dynamic offsets) ────────────────────────────────────
+console.log('5. podium mid-frame queue.submit() elimination (tubeLights slots + wheels dynamic offsets)')
+{
+  const overlaysCode = readFileSync(new URL('../page/main/frame-overlays.ts', import.meta.url), 'utf8').replace(/\/\/.*/g, '')
+  check(!/createCommandEncoder/.test(overlaysCode) && !/queue\.submit/.test(overlaysCode),
+    'frame-overlays.ts has zero secondary command encoders and zero mid-frame queue.submit() calls')
+
+  const dev = createMockDevice()
+  const tl = createTubeLights(dev, 'rgba16float')
+  const mainBuf = tl.bufferFor(0)
+  const reflBuf = tl.bufferFor(1)
+  check(mainBuf === tl.buffer && reflBuf !== mainBuf, 'tubeLights provides distinct slot 0 (main) and slot 1 (reflection) uniform buffers')
+  tl.destroy()
+  check(mainBuf.destroyed && reflBuf.destroyed, 'tubeLights.destroy() destroys both main and reflection buffers')
+
+  const lightsBuf = dev.createBuffer({ label: 'lights', size: 256, usage: GPUBufferUsage.UNIFORM })
+  const tl2 = createTubeLights(dev, 'rgba16float')
+  const w = await wheels(dev, 'rgba16float', lightsBuf, tl2.buffer, { defer: false })
+  const dummyView = { eye: [0, 10, 50], forward: [0, 0, -1], right: [1, 0, 0], up: [0, 1, 0], tanHalf: 0.6 }
+  const dummyTo = { size: [640, 360], color: {}, depth: {} }
+  const vehicles = [{
+    id: 1,
+    pos: [0, 5, 0],
+    rot: [0, 0, 0, 1],
+    size: [20, 14, 44],
+    low: [-10, 0, -22],
+    bornLow: [-10, 0, -22],
+    bornCom: [0, 6, 0],
+    front: 2,
+    steerLimit: 0.5,
+    topSpeed: 500,
+    feet: [
+      { at: [-9, 3, 14], reach: 3.2, steers: true },
+      { at: [9, 3, 14], reach: 3.2, steers: true },
+      { at: [-9, 3, -14], reach: 3.2, drives: true },
+      { at: [9, 3, -14], reach: 3.2, drives: true },
+    ],
+  }]
+  w.step(0.016, vehicles, () => 0)
+  const enc = dev.makeEncoder()
+  const pass = enc.beginRenderPass({ colorAttachments: [] })
+  const ok0 = w.prepare(dummyTo, dummyView, undefined, true, 0, tl2.bufferFor(0))
+  w.record(pass)
+  const ok1 = w.prepare(dummyTo, dummyView, undefined, false, 1, tl2.bufferFor(1))
+  w.record(pass)
+  pass.end()
+  const dynCalls = enc.renderPasses[0].draws.filter((d) => d && d.dynOffsets)
+  check(ok0 && ok1 && dynCalls.length === 2 && dynCalls[0].dynOffsets[0] === 0 && dynCalls[1].dynOffsets[0] >= 256,
+    `wheels.prepare/record(slot 0/1) binds distinct aligned dynamic uniform offsets (${dynCalls.map((d) => d.dynOffsets[0]).join(', ')})`)
+  w.destroy()
+  tl2.destroy()
+  lightsBuf.destroy()
+}
+
+// ── 6. Unified device.lost recovery state machine ──────────────────────────────────────────────────────────────
+console.log('6. attachDeviceLoss in-place recovery & retry cap fallback')
+{
+  const makeFakeGpu = () => {
+    let cb = null
+    return {
+      onLost(fn) { cb = fn },
+      trigger(reason = 'destroyed', message = 'simulated loss') { cb?.({ reason, message }) },
+    }
+  }
+  let gpu = makeFakeGpu()
+  const notes = []
+  let recoverCalls = 0
+  let modalPushed = false
+  const loss = attachDeviceLoss({
+    gpu,
+    report: { notes },
+    controls: { push: () => { modalPushed = true } },
+    over: { status: () => {} },
+    maxRecoveries: 2,
+    onRecover: async () => {
+      recoverCalls++
+      gpu = makeFakeGpu()
+      loss.rebind(gpu)
+      return true
+    },
+  })
+
+  gpu.trigger('destroyed', 'first loss')
+  await new Promise((r) => setTimeout(r, 10))
+  check(!loss.isLost() && loss.recoveryCount() === 1 && !modalPushed, `first device.lost recovers cleanly without modal (count=${loss.recoveryCount()})`)
+
+  gpu.trigger('unknown', 'second loss')
+  await new Promise((r) => setTimeout(r, 10))
+  check(!loss.isLost() && loss.recoveryCount() === 2 && !modalPushed, `second device.lost recovers cleanly after rebind (count=${loss.recoveryCount()})`)
+
+  gpu.trigger('unknown', 'third loss exceeds cap')
+  await new Promise((r) => setTimeout(r, 10))
+  check(loss.isLost() && recoverCalls === 2 && modalPushed, `third device.lost hits maxRecoveries cap and falls back to modal card (recoverCalls=${recoverCalls}, modal=${modalPushed})`)
+}
+
+if (failures.length) {
+  console.error(`\nFAILED (${failures.length}):\n  ${failures.join('\n  ')}`)
+  process.exit(1)
+}
+console.log('\nrender-graph: ok')

@@ -452,6 +452,8 @@ export interface HuskStreetPass {
   driverDoorFor?(name: string, size: V3): import('./car-entry.ts').DriverDoor | undefined
   /** Reusable wheel asset ID recorded in a loaded HSK1 pack's header, if any (#1094). */
   wheelIdOf?(name: string): string | undefined
+  /** Releases GPU resources for all loaded models (#1495). */
+  unload?(): void
 }
 
 let current: HuskStreetPass | null = null

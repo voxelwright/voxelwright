@@ -83,6 +83,7 @@ export interface Wand {
    */
   buildPreview?: { box: Box; subtractive: boolean } | null
   warm?(): Promise<void>
+  destroy?(): void
 }
 
 const CODE = /* wgsl */ `
@@ -589,7 +590,7 @@ export async function wand(device: GPUDevice, format: GPUTextureFormat, march: M
   const onWandKey = (e: KeyboardEvent) => { if (e.metaKey || e.ctrlKey || e.altKey || keys.live('mounted')) return false; self.held = !held; return true }
   let boundWandCode = actions.codeOf('wand')
   let unbindWand: (() => void) | void = keys.always(boundWandCode, onWandKey)
-  actions.onChange(() => {
+  const unbindActions = actions.onChange(() => {
     panel.syncKey()
     const next = actions.codeOf('wand')
     if (next === boundWandCode) return
@@ -597,6 +598,15 @@ export async function wand(device: GPUDevice, format: GPUTextureFormat, march: M
     boundWandCode = next
     unbindWand = keys.always(boundWandCode, onWandKey)
   })
+  self.destroy = () => {
+    if (leave) { leave(); leave = null }
+    unbindWand?.(); unbindWand = undefined
+    unbindActions?.()
+    forget()
+    bound = null
+    uniforms.destroy()
+    none.destroy()
+  }
   panel.show()
   return self
 }

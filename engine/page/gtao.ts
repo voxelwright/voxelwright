@@ -90,6 +90,8 @@ export interface GtaoDispatchOptions {
   jitter?: readonly [number, number]
   /** When true and `normal` is provided, `.a` holds normalized 8-bit voxel plane tag (`visSurfTag / 255`). */
   surfTagInNormalAlpha?: boolean
+  /** Optional Render Graph transient texture view overriding internal `rawTexture` for VRAM aliasing (#1495). */
+  rawView?: GPUTextureView
 }
 
 export interface GtaoStats {
@@ -787,12 +789,13 @@ fn denoiseMain(@builtin(global_invocation_id) gid: vec3u) {
 const ceilDiv = (n: number, d: number) => Math.max(1, Math.ceil(n / d))
 
 /** Creates a persistent, zero-GC WebGPU compute GTAO pass allocated once at `maxSize`. When `options.halfRes` is true, AO textures allocate at half `maxSize` (saving 75% VRAM, #255). When `options.visInput` is true, reads Pass 1 `vis0`/`vis1` directly without `march-vis-depth` (#1182). */
-export async function createGtao(device: GPUDevice, maxSize: readonly [number, number], options?: { halfRes?: boolean; temporal?: boolean; visInput?: boolean }): Promise<GtaoPass> {
+export async function createGtao(device: GPUDevice, maxSize: readonly [number, number], options?: { halfRes?: boolean; temporal?: boolean; visInput?: boolean; skipPrivateRaw?: boolean }): Promise<GtaoPass> {
   const maxW = Math.max(16, Math.floor(maxSize[0]))
   const maxH = Math.max(16, Math.floor(maxSize[1]))
   const halfAlloc = options?.halfRes === true
   const temporalAlloc = options?.temporal === true
   const visInput = options?.visInput === true
+  const skipPrivateRaw = options?.skipPrivateRaw === true
   const aoMaxW = halfAlloc ? Math.max(8, (maxW + 1) >> 1) : maxW
   const aoMaxH = halfAlloc ? Math.max(8, (maxH + 1) >> 1) : maxH
   const reportedMax: readonly [number, number] = [Math.max(1, Math.floor(maxSize[0])), Math.max(1, Math.floor(maxSize[1]))]
@@ -903,7 +906,7 @@ export async function createGtao(device: GPUDevice, maxSize: readonly [number, n
 
   const rawTexture = device.createTexture({
     label: 'gtao-raw-ao',
-    size: [aoMaxW, aoMaxH, 1],
+    size: skipPrivateRaw ? [1, 1, 1] : [aoMaxW, aoMaxH, 1],
     format: 'rgba16float',
     usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.COPY_SRC,
   })
@@ -968,8 +971,10 @@ export async function createGtao(device: GPUDevice, maxSize: readonly [number, n
 
   // WeakMap caches avoid recreating bind groups for persistent depth/normal views across frames/steer.
   const prefilterCache = new WeakMap<GPUTextureView, GPUBindGroup>()
-  const horizonCache = new WeakMap<GPUTextureView, GPUBindGroup>()
-  const denoiseCache = new WeakMap<GPUTextureView, [GPUBindGroup, GPUBindGroup]>()
+  const horizonCache = new WeakMap<GPUTextureView, { raw: GPUTextureView; bg: GPUBindGroup }>()
+  const denoiseCache = new WeakMap<GPUTextureView, { raw: GPUTextureView; pair: [GPUBindGroup, GPUBindGroup] }>()
+  let defaultHorizonRaw: GPUTextureView = rawView
+  let defaultHorizonBg: GPUBindGroup = defaultHorizonBindGroup
 
   let lastRenderW = reportedMax[0]
   let lastRenderH = reportedMax[1]
@@ -1006,46 +1011,59 @@ export async function createGtao(device: GPUDevice, maxSize: readonly [number, n
     return bg
   }
 
-  function getHorizonBindGroup(normalView?: GPUTextureView): GPUBindGroup {
-    if (!normalView) return defaultHorizonBindGroup
-    let bg = horizonCache.get(normalView)
-    if (!bg) {
-      bg = device.createBindGroup({
-        label: 'gtao-horizon-bg',
-        layout: horizonLayout,
-        entries: [
-          { binding: 0, resource: { buffer: uniformBuffer } },
-          { binding: 1, resource: depthPyrAllView },
-          { binding: 2, resource: normalView },
-          { binding: 3, resource: rawView },
-        ],
-      })
-      horizonCache.set(normalView, bg)
-    }
-    return bg
-  }
-
-  function getDenoiseBindGroup(normalView: GPUTextureView, readHistIdx: 0 | 1): GPUBindGroup {
-    let pair = denoiseCache.get(normalView)
-    if (!pair) {
-      const make = (r: 0 | 1) => {
-        const w: 0 | 1 = r === 0 ? 1 : 0
-        return device.createBindGroup({
-          label: `gtao-denoise-bg-${r}`,
-          layout: denoiseLayout,
+  function getHorizonBindGroup(normalView: GPUTextureView | undefined, activeRaw: GPUTextureView): GPUBindGroup {
+    if (!normalView) {
+      if (defaultHorizonRaw !== activeRaw) {
+        defaultHorizonRaw = activeRaw
+        defaultHorizonBg = device.createBindGroup({
+          label: 'gtao-horizon-default-bg',
+          layout: horizonLayout,
           entries: [
             { binding: 0, resource: { buffer: uniformBuffer } },
-            { binding: 1, resource: rawView },
-            { binding: 2, resource: normalView },
-            { binding: 3, resource: histViews[r] },
-            { binding: 4, resource: denoisedView },
-            { binding: 5, resource: histViews[w] },
+            { binding: 1, resource: depthPyrAllView },
+            { binding: 2, resource: dummyNormalView },
+            { binding: 3, resource: activeRaw },
           ],
         })
       }
-      pair = [make(0), make(1)]
-      denoiseCache.set(normalView, pair)
+      return defaultHorizonBg
     }
+    const cached = horizonCache.get(normalView)
+    if (cached && cached.raw === activeRaw) return cached.bg
+    const bg = device.createBindGroup({
+      label: 'gtao-horizon-bg',
+      layout: horizonLayout,
+      entries: [
+        { binding: 0, resource: { buffer: uniformBuffer } },
+        { binding: 1, resource: depthPyrAllView },
+        { binding: 2, resource: normalView },
+        { binding: 3, resource: activeRaw },
+      ],
+    })
+    horizonCache.set(normalView, { raw: activeRaw, bg })
+    return bg
+  }
+
+  function getDenoiseBindGroup(normalView: GPUTextureView, readHistIdx: 0 | 1, activeRaw: GPUTextureView): GPUBindGroup {
+    const cached = denoiseCache.get(normalView)
+    if (cached && cached.raw === activeRaw) return cached.pair[readHistIdx]
+    const make = (r: 0 | 1) => {
+      const w: 0 | 1 = r === 0 ? 1 : 0
+      return device.createBindGroup({
+        label: `gtao-denoise-bg-${r}`,
+        layout: denoiseLayout,
+        entries: [
+          { binding: 0, resource: { buffer: uniformBuffer } },
+          { binding: 1, resource: activeRaw },
+          { binding: 2, resource: normalView },
+          { binding: 3, resource: histViews[r] },
+          { binding: 4, resource: denoisedView },
+          { binding: 5, resource: histViews[w] },
+        ],
+      })
+    }
+    const pair: [GPUBindGroup, GPUBindGroup] = [make(0), make(1)]
+    denoiseCache.set(normalView, { raw: activeRaw, pair })
     return pair[readHistIdx]
   }
 
@@ -1151,11 +1169,13 @@ export async function createGtao(device: GPUDevice, maxSize: readonly [number, n
         p.end()
       }
 
+      const activeRaw = options.rawView ?? rawView
+
       // Pass 2: Horizon-based GTAO compute.
       {
         const p = encoder.beginComputePass({ label: 'gtao-horizon', timestampWrites: ts?.gtao })
         p.setPipeline(visInput || normalSource ? horizonWithNormalPipeline : horizonNoNormalPipeline!)
-        p.setBindGroup(0, getHorizonBindGroup(normalSource))
+        p.setBindGroup(0, getHorizonBindGroup(normalSource, activeRaw))
         p.dispatchWorkgroups(ceilDiv(aoW, 8), ceilDiv(aoH, 8))
         p.end()
       }
@@ -1165,7 +1185,7 @@ export async function createGtao(device: GPUDevice, maxSize: readonly [number, n
       {
         const p = encoder.beginComputePass({ label: 'gtao-denoise', timestampWrites: ts?.denoise })
         p.setPipeline(denoisePipeline)
-        p.setBindGroup(0, getDenoiseBindGroup(normalSource ?? dummyNormalView, readHistIdx))
+        p.setBindGroup(0, getDenoiseBindGroup(normalSource ?? dummyNormalView, readHistIdx, activeRaw))
         p.dispatchWorkgroups(ceilDiv(aoW, 8), ceilDiv(aoH, 8))
         p.end()
       }

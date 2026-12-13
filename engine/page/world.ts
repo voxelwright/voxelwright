@@ -1914,6 +1914,28 @@ export class World {
     this.resetWatchdog(performance.now())
   }
 
+  /** Terminates all maker workers and destroys GPU octree/box buffers on teardown or `device.lost` (#1495). */
+  destroy(): void {
+    this.dropPendingTakes()
+    this.failTries.clear()
+    this.holdOff.clear()
+    this.lackingCols.clear()
+    this.poolFullKeys.clear()
+    this.evictedKeys.clear()
+    this.again.length = 0
+    this.tries.clear()
+    this.asks.length = 0
+    this.rehires.length = 0
+    for (const w of this.workers) {
+      try { end(w.worker) } catch { /* ignore */ }
+      try { w.worker.terminate() } catch { /* ignore */ }
+    }
+    this.workers = []
+    this.resting = true
+    try { this.poolBuffer.destroy() } catch { /* ignore */ }
+    try { this.topBuffer.destroy() } catch { /* ignore */ }
+  }
+
   /** Called when `poolBuffer` is another buffer than it was (`fit`): whoever binds it binds it again (march.ts `rebind`). */
   onPoolBuffer: (() => void) | null = null
   /**

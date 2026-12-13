@@ -260,6 +260,8 @@ export interface GraphicsSettingsController {
   currentDisplayHints(): DisplayHints
   onSettingsOpenChanged(open: boolean): void
   onViewportChanged(): void
+  /** Destroys the offscreen scene target and clears pending UI timers for device teardown/recovery. */
+  destroy(): void
 }
 
 /** Coordinates dynamic resolution, render-target allocation, quality tiers, upscaler state, persistence, and Settings/auto-detect APIs. */
@@ -970,5 +972,12 @@ export function createGraphicsSettings(deps: GraphicsSettingsDeps): GraphicsSett
     currentDisplayHints,
     onSettingsOpenChanged,
     onViewportChanged: () => { autoDetectCtrl.onViewportChanged(currentDisplayHints()) },
+    destroy() {
+      settingsNoticeClear?.()
+      settingsNoticeClear = undefined
+      applyingListeners.clear()
+      target?.destroy()
+      target = null
+    },
   }
 }

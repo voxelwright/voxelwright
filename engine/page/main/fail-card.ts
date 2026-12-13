@@ -39,12 +39,24 @@ export interface DeviceLossDeps {
   getTelemetry?: (() => Pick<Recorder, 'deviceLost'> | null) | undefined
   dismissArrivalCover?: (() => void) | undefined
   silenceAudio?: (() => void) | undefined
+  /**
+   * Optional in-place recovery callback (#1495). When provided and returning `true`, the engine
+   * tears down old GPU passes via unified `destroy()` and rebuilds on a fresh `GPUDevice` without
+   * reloading the page. Returning `false` or exceeding `maxRecoveries` falls back to `failCard`.
+   */
+  onRecover?: ((info: { reason: string; message: string }) => Promise<boolean>) | undefined
+  /** Maximum automatic in-place recoveries before falling back to the modal reload card (default `3`). */
+  maxRecoveries?: number | undefined
 }
 
 export interface DeviceLossState {
   isLost(): boolean
+  isRecovering(): boolean
   why(): string
   isUnloading(): boolean
+  recoveryCount(): number
+  /** Attaches the loss listener to a freshly recovered `Gpu` instance. */
+  rebind(gpu: Pick<Gpu, 'onLost'>): void
 }
 
 export interface BootFailureDeps {
@@ -136,12 +148,16 @@ export async function copyLink(key: HTMLButtonElement): Promise<void> {
  */
 export function attachDeviceLoss(deps: DeviceLossDeps): DeviceLossState {
   let lost: { reason: string; message: string } | null = null
+  let recovering = false
+  let recoveries = 0
+  const maxRecoveries = Math.max(0, deps.maxRecoveries ?? 3)
   let shown = false
   let pageUnloading = false
+  let boundGpu: Pick<Gpu, 'onLost'> | null = null
   const showLoss = () => {
-    if (!lost || shown || pageUnloading) return
+    if (!lost || recovering || shown || pageUnloading) return
     shown = true
-    document.documentElement.classList.remove('arriving', 'entry-going')
+    if (typeof document !== 'undefined') document.documentElement.classList.remove('arriving', 'entry-going')
     deps.dismissArrivalCover?.()
     deps.silenceAudio?.()
     deps.podiumHost?.failed(lost.message)
@@ -167,17 +183,51 @@ export function attachDeviceLoss(deps: DeviceLossDeps): DeviceLossState {
     // A device can be lost while this page is in the back-forward cache.
     addEventListener('pageshow', () => { pageUnloading = false; showLoss() })
   }
-  deps.gpu.onLost((info) => {
-    if (lost) return
-    lost = info
-    deps.getTelemetry?.()?.deviceLost(info)
-    deps.report.notes.push(`device lost: ${info.reason}`)
-    showLoss()
-  })
+  const bind = (gpuTarget: Pick<Gpu, 'onLost'>) => {
+    boundGpu = gpuTarget
+    if (recovering) {
+      lost = null
+      shown = false
+    }
+    gpuTarget.onLost((info) => {
+      if (boundGpu !== gpuTarget) return
+      if (lost || recovering) return
+      lost = info
+      deps.getTelemetry?.()?.deviceLost(info)
+      deps.report.notes.push(`device lost: ${info.reason}`)
+      if (deps.onRecover && !pageUnloading && recoveries < maxRecoveries) {
+        recovering = true
+        void deps.onRecover(info).then(
+          (ok) => {
+            recovering = false
+            if (ok && !pageUnloading) {
+              recoveries++
+              lost = null
+              shown = false
+              deps.report.notes.push(`device recovered (#${recoveries})`)
+            } else {
+              showLoss()
+            }
+          },
+          (err) => {
+            recovering = false
+            deps.report.notes.push(`device recovery failed: ${err instanceof Error ? err.message : String(err)}`)
+            showLoss()
+          },
+        )
+        return
+      }
+      showLoss()
+    })
+  }
+  bind(deps.gpu)
   return {
     isLost: () => lost !== null,
+    isRecovering: () => recovering,
     why: () => lost ? `${lost.reason}: ${lost.message}` : '',
     isUnloading: () => pageUnloading,
+    recoveryCount: () => recoveries,
+    rebind: bind,
   }
 }
 

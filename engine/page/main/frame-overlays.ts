@@ -34,6 +34,7 @@ import { createOverlayPass } from './overlay-pass.ts'
 import type { Passes } from '../plugins.ts'
 import type { PodiumReflection } from '../podium-refl.ts'
 import type { Puffs } from '../puffs.ts'
+import { createRenderGraph } from '../render-graph.ts'
 import type { QualityStep } from '../res-governor.ts'
 import type { ShaderProbeGpu } from '../shader-probe.ts'
 import type { SkyLut } from '../sky-lut.ts'
@@ -503,19 +504,6 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
 
   const overlayPass = createOverlayPass()
 
-  const auxColorAttach: [GPURenderPassColorAttachment] = [
-    { view: null as unknown as GPUTextureView, loadOp: 'load', storeOp: 'store' },
-  ]
-  const auxDepthAttach: GPURenderPassDepthStencilAttachment = {
-    view: null as unknown as GPUTextureView,
-    depthReadOnly: true,
-  }
-  const auxPassDesc: GPURenderPassDescriptor = {
-    label: 'hero-surface-aux',
-    colorAttachments: auxColorAttach,
-    depthStencilAttachment: auxDepthAttach,
-  }
-
   const probeColorAttach: [GPURenderPassColorAttachment] = [
     { view: null as unknown as GPUTextureView, loadOp: 'load', storeOp: 'store' },
   ]
@@ -530,24 +518,6 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
   const heroProbePassDesc: GPURenderPassDescriptor = {
     label: 'hero-shader-probe',
     colorAttachments: heroProbeColorAttach,
-  }
-
-  // Merged post-overlay colour-only depth-reading pass shared by puffs, combat-tools, and froxel-fog (#1182).
-  const postOverlayColorAttach: [GPURenderPassColorAttachment] = [
-    { view: null as unknown as GPUTextureView, loadOp: 'load', storeOp: 'store' },
-  ]
-  const postOverlayPassDesc: GPURenderPassDescriptor = {
-    label: 'post-overlays-color',
-    colorAttachments: postOverlayColorAttach,
-  }
-  // 2-target post-overlay pass (colour + continuous r8unorm TAA reactive mask) for puffs and froxel-fog (#1492).
-  const postOverlayReactAttach: [GPURenderPassColorAttachment, GPURenderPassColorAttachment] = [
-    { view: null as unknown as GPUTextureView, loadOp: 'load', storeOp: 'store' },
-    { view: null as unknown as GPUTextureView, loadOp: 'clear', storeOp: 'store', clearValue: { r: 0, g: 0, b: 0, a: 0 } },
-  ]
-  const postOverlayReactPassDesc: GPURenderPassDescriptor = {
-    label: 'post-overlays-color-react',
-    colorAttachments: postOverlayReactAttach,
   }
 
   // Pre-allocated catenary and froxel fog parameter blocks.
@@ -620,11 +590,15 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
 
   const resultScratch: OverlayDrawResult = {
     heroFrame: undefined,
+    reflectedHeroFrame: undefined,
     drewPieces: false,
     lastCatenaryActive: false,
     froxelFogRan: false,
     deferredFroxelSkyWeight: null,
   }
+  const overlayGraph = createRenderGraph(device, { cullUnused: false, mergePasses: true })
+  const piecesMainRingScratch = { append: false, tubeLights: march.tubeLights.buffer }
+  const piecesReflRingScratch = { append: false, tubeLights: march.tubeLights.buffer }
 
   const acquireEntry = (instance: HeroInstance, depth: number, dist: number, parent: HeroInstance | null = null): HeroEntry => {
     const idx = heroEntriesScratch.length
@@ -1072,7 +1046,7 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
         heroViewScratch.sunColour = march.overlaySun
         heroViewScratch.ambient = march.overlayAmbient
         heroViewScratch.clipBelowY = reflected ? march.tubeLights.stageCenter[1] - oy : undefined
-        heroViewScratch.tubeLights = march.tubeLights.buffer
+        heroViewScratch.tubeLights = reflected ? march.tubeLights.bufferFor(1) : march.tubeLights.buffer
         heroViewScratch.knobs = march.knobs.buffer
 
         heroTargetScratch.width = target.size[0]
@@ -1142,7 +1116,7 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
         sourceDisplayInputScratch.sunColour = march.overlaySun
         sourceDisplayInputScratch.ambient = march.overlayAmbient
         sourceDisplayInputScratch.clipBelowY = reflected ? march.tubeLights.stageCenter[1] - Math.floor(camera.eye[1] / 64) * 64 : -1e9
-        sourceDisplayInputScratch.tubeLights = march.tubeLights.buffer
+        sourceDisplayInputScratch.tubeLights = reflected ? march.tubeLights.bufferFor(1) : march.tubeLights.buffer
         sourceDisplayInputScratch.knobs = march.knobs.buffer
         sourceDisplayInputScratch.target = target
         sourceDisplayInputScratch.temporal = temporal
@@ -1171,10 +1145,13 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
         carWheels.light(march.sun.s, march.day, shownDirect, march.overlaySun, march.overlayAmbient)
       }
 
-      // Real-time planar wet-floor Studio Podium reflection (#630): render reflected vehicle (pieces + wheels) into a
-      // half-res HDR target with an exact det=+1 Y-mirrored camera BEFORE main overlay prepare(), then composite onto
-      // the wet concrete floor inside overlay-tbdr so the real car occludes its reflection cleanly.
+      // Real-time planar wet-floor Studio Podium reflection (#630, #1495): render reflected vehicle (pieces + wheels + hero)
+      // into a half-res HDR target with an exact det=+1 Y-mirrored camera directly on the main `encoder` using ring/dynamic
+      // uniform offsets (slot 1 for tube lights / wheels / hero / source, ring-appended dynamic offsets for pieces) so zero
+      // mid-frame `queue.submit()` flush occurs before `overlay-tbdr`.
       let drawPodiumRefl = false
+      let reflectedHeroFrame: HeroFrame | undefined
+      let piecesReflPrepared = false
       if (podiumActive && podiumRefl && falling && carWheels && !indoors && !off.has('pieces') && march.tubeLights.floorGloss > 0.2 && (falling.count > 0 || carWheels.count > 0 || heroPieces.length > 0)) {
         const floorY = march.tubeLights.stageCenter[1]
         if (v.eye[1] > floorY + 0.5) {
@@ -1183,16 +1160,19 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
           const rAx = Math.floor(reflView.eye[0] / 64) * 64
           const rAy = Math.floor(reflView.eye[1] / 64) * 64
           const rAz = Math.floor(reflView.eye[2] / 64) * 64
-          march.tubeLights.upload(rAx, rAy, rAz)
-          const rw = !hideWheels && !off.has('wheels') && carWheels.prepare(reflTarget, reflView, undefined, false)
-          const rp = !showSource && falling.prepare(reflTarget, reflView, march.sun.s, (flags & MIRRORS) !== 0, undefined, undefined, undefined, false)
+          const reflTubes = march.tubeLights.bufferFor(1)
+          march.tubeLights.upload(rAx, rAy, rAz, 1)
+          piecesReflRingScratch.append = false
+          piecesReflRingScratch.tubeLights = reflTubes
+          const rw = !hideWheels && !off.has('wheels') && carWheels.prepare(reflTarget, reflView, undefined, false, 1, reflTubes)
+          const rp = !showSource && falling.prepare(reflTarget, reflView, march.sun.s, (flags & MIRRORS) !== 0, undefined, undefined, undefined, false, piecesReflRingScratch)
+          piecesReflPrepared = Boolean(rp)
           const reflected = showSource ? undefined : prepareHero(reflTarget, reflView, undefined, true)
           const rSource = showSource && prepareSourceDisplay(reflTarget, reflView, undefined, true)
           if (rw || rp || reflected || rSource) {
-            const reflEnc = device.createCommandEncoder({ label: 'podium-refl' })
             reflColorAttach[0].view = reflTarget.color
             reflDepthAttach.view = reflTarget.depth
-            const rpass = reflEnc.beginRenderPass(reflPassDesc)
+            const rpass = encoder.beginRenderPass(reflPassDesc)
             rpass.setViewport(0, 0, reflTarget.size[0], reflTarget.size[1], 0, 1)
             rpass.setScissorRect(0, 0, reflTarget.size[0], reflTarget.size[1])
             if (rw) carWheels.record(rpass)
@@ -1203,8 +1183,7 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
             if (rSource && sourceDisplay) sourceDisplay.recordGlass?.(rpass)
             if (reflected) recordHeroGlass(rpass, reflected)
             rpass.end()
-            device.queue.submit([reflEnc.finish()])
-            reflected?.frame.submitted()
+            reflectedHeroFrame = reflected?.frame
             drawPodiumRefl = podiumRefl.prepareComposite(
               to.size,
               v,
@@ -1217,8 +1196,6 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
               march.knobs.values.podiumReflBlur,
             )
           }
-          // Restore main camera's anchor-relative tube lights before the main encoder submits.
-          march.tubeLights.upload(Math.floor(v.eye[0] / 64) * 64, Math.floor(v.eye[1] / 64) * 64, Math.floor(v.eye[2] / 64) * 64)
         }
       }
 
@@ -1227,9 +1204,11 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
       const shadeLight = Math.max(march.day, march.tubeLights.active ? 0.94 : 0.52)
       const drawShade = Boolean(shade && ph && !indoors && !off.has('under') && (ph.alive.things.length > 0 || ph.alive.chunks().length > 0) && shade.prepare(to, v, ph.shades(), ph.groundUnder, shadeLight, march.sun.s, overlayTemporal, march.knobs.values.contactShadowStrength, march.knobs.values.scorchGain))
       const drawTracks = Boolean(roadTracks && ph && !indoors && !off.has('under') && roadTracks.prepare(to, v, ph.groundUnder, overlayTemporal))
-      const drawWheels = Boolean(!hideWheels && carWheels && !indoors && !off.has('wheels') && carWheels.prepare(to, v, overlayTemporal))
+      const drawWheels = Boolean(!hideWheels && carWheels && !indoors && !off.has('wheels') && carWheels.prepare(to, v, overlayTemporal, true, 0))
       if (falling) falling.farCut = off.has('fineFar') ? 600 : Infinity
-      const drawPieces = Boolean(!showSource && falling && !off.has('pieces') && !off.has('fine') && falling.prepare(to, v, march.sun.s, (flags & MIRRORS) !== 0, undefined, indoors ? 3800 : undefined, overlayTemporal))
+      piecesMainRingScratch.append = piecesReflPrepared
+      piecesMainRingScratch.tubeLights = march.tubeLights.buffer
+      const drawPieces = Boolean(!showSource && falling && !off.has('pieces') && !off.has('fine') && falling.prepare(to, v, march.sun.s, (flags & MIRRORS) !== 0, undefined, indoors ? 3800 : undefined, overlayTemporal, true, piecesMainRingScratch))
       const mainHero = showSource ? undefined : prepareHero(to, v, overlayTemporal)
       const heroFrame = mainHero?.frame
       const drawSource = showSource && prepareSourceDisplay(to, v, overlayTemporal, false)
@@ -1321,10 +1300,16 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
       // world pixels (`isMarchedDepth` / `lookIsMarched`), never overlays; skip the extra overlay aux geometry passes
       // unless a stylized look theme or DoF actually reads overlay `surfaceAux` (#957).
       const runOverlayAux = taaActive && overlayAuxNeeded && !off.has('heroAux')
+      const drawHeroAux = Boolean(runOverlayAux && mainHero)
+      const drawSourceAux = Boolean(runOverlayAux && !mainHero && drawSource && sourceDisplay)
+      const drawHuskAux = Boolean(runOverlayAux && drawHusk && husk)
+      const drawPeopleAux = Boolean(runOverlayAux && drawPeople && folk?.hasSkinned)
+      const anyOverlayAux = drawHeroAux || drawSourceAux || drawHuskAux || drawPeopleAux
       const drawVoxelGlass = Boolean(drawPieces && falling?.hasGlass)
       const hasHeroGlass = Boolean(mainHero && mainHero.glassSkins.length > 0 && !off.has('heroGlass'))
       const inlineCarplay = Boolean(overlayMask && !indoors && !off.has('pieces') && !off.has('carplay') && getCarplayUnit()?.prepareMips(encoder))
-      overlayPasses.passes = (overlayMask ? 1 : 0) + (drawCrumbs && !off.has('crumbsInline') ? 1 : 0) + ((mainHero || drawSource) && runOverlayAux ? 1 : 0) + (drawHusk && runOverlayAux ? 1 : 0) + (drawPeople && folk?.hasSkinned && runOverlayAux ? 1 : 0)
+      // All active overlay-aux passes share `(march.surfaceAuxView, to.depth)` and auto-merge into 1 pass via RenderGraph (#1495).
+      overlayPasses.passes = (overlayMask ? 1 : 0) + (drawCrumbs && !off.has('crumbsInline') ? 1 : 0) + (anyOverlayAux ? 1 : 0)
       if (overlayMask) {
         if (indoors) {
           // Clear street-level world glass panes so exterior buildings never tint interior walls or NPCs via behindPane().
@@ -1364,32 +1349,57 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
         if (hasHeroGlass && mainHero) recordHeroGlass(tail, mainHero)
         if (drawVoxelGlass && falling) falling.recordGlass(tail)
         tail.end()
-        if (mainHero) {
-          if (runOverlayAux) {
-            auxColorAttach[0].view = march.surfaceAuxView
-            auxDepthAttach.view = to.depth
-            const aux = encoder.beginRenderPass(auxPassDesc)
-            aux.setViewport(0, 0, to.size[0], to.size[1], 0, 1)
-            mainHero.frame.recordAux(aux)
-            aux.end()
+        if (anyOverlayAux) {
+          // Declarative Render Graph auto-merges adjacent overlay-aux passes sharing `(surfaceAuxView, to.depth)` into ONE pass (#1495).
+          overlayGraph.beginFrame()
+          const auxColH = overlayGraph.importTexture('surface-aux', null, march.surfaceAuxView)
+          const auxDepH = overlayGraph.importTexture('scene-depth', null, to.depth)
+          const auxCol = [{ texture: auxColH, loadOp: 'load' as const, storeOp: 'store' as const }]
+          const auxDep = { texture: auxDepH, depthReadOnly: true }
+          if (drawHeroAux && mainHero) {
+            overlayGraph.addPass({
+              name: 'hero-aux',
+              kind: 'render',
+              colorAttachments: auxCol,
+              depthStencilAttachment: auxDep,
+              viewport: to.size,
+              sideEffect: true,
+              execute: ({ pass }) => mainHero.frame.recordAux(pass),
+            })
+          } else if (drawSourceAux && sourceDisplay) {
+            overlayGraph.addPass({
+              name: 'source-aux',
+              kind: 'render',
+              colorAttachments: auxCol,
+              depthStencilAttachment: auxDep,
+              viewport: to.size,
+              sideEffect: true,
+              execute: ({ pass }) => sourceDisplay.recordAux(pass),
+            })
           }
-        } else if (drawSource && sourceDisplay && runOverlayAux) {
-          auxColorAttach[0].view = march.surfaceAuxView
-          auxDepthAttach.view = to.depth
-          const aux = encoder.beginRenderPass(auxPassDesc)
-          aux.setViewport(0, 0, to.size[0], to.size[1], 0, 1)
-          sourceDisplay.recordAux(aux)
-          aux.end()
-        }
-        if (drawHusk && husk && runOverlayAux) {
-          auxColorAttach[0].view = march.surfaceAuxView; auxDepthAttach.view = to.depth
-          const aux = encoder.beginRenderPass(auxPassDesc)
-          aux.setViewport(0, 0, to.size[0], to.size[1], 0, 1); husk.recordAux(aux); aux.end()
-        }
-        if (drawPeople && folk?.hasSkinned && runOverlayAux) {
-          auxColorAttach[0].view = march.surfaceAuxView; auxDepthAttach.view = to.depth
-          const aux = encoder.beginRenderPass(auxPassDesc)
-          aux.setViewport(0, 0, to.size[0], to.size[1], 0, 1); folk.recordAux(aux); aux.end()
+          if (drawHuskAux && husk) {
+            overlayGraph.addPass({
+              name: 'husk-aux',
+              kind: 'render',
+              colorAttachments: auxCol,
+              depthStencilAttachment: auxDep,
+              viewport: to.size,
+              sideEffect: true,
+              execute: ({ pass }) => husk.recordAux(pass),
+            })
+          }
+          if (drawPeopleAux && folk) {
+            overlayGraph.addPass({
+              name: 'people-aux',
+              kind: 'render',
+              colorAttachments: auxCol,
+              depthStencilAttachment: auxDep,
+              viewport: to.size,
+              sideEffect: true,
+              execute: ({ pass }) => folk.recordAux(pass),
+            })
+          }
+          overlayGraph.execute(encoder)
         }
         // On-demand scissored workbench shader probe pass reading final `to.depth` explicitly so occluded interior faces
         // can never overwrite frontmost visible surface samples regardless of driver early-Z behavior (#584).
@@ -1577,60 +1587,56 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
 
       const drawCombat = Boolean(combat && !off.has('combat') && combat.prepare(to, v, seconds))
       if (drawPuffs || drawCombat || drawFroxel) {
-        if (reactiveView && (drawPuffs || drawFroxel)) {
-          if (!drawCombat) {
-            // Fast path: merge puffs + froxel-fog into ONE colour+reactive render pass (#1182, #1492).
-            postOverlayReactAttach[0].view = to.color
-            postOverlayReactAttach[1].view = reactiveView
-            postOverlayReactAttach[1].loadOp = reactiveWritten ? 'load' : 'clear'
-            const postPass = encoder.beginRenderPass(postOverlayReactPassDesc)
-            postPass.setViewport(0, 0, to.size[0], to.size[1], 0, 1)
-            postPass.setScissorRect(0, 0, to.size[0], to.size[1])
-            if (drawPuffs && smoke) smoke.record(postPass, true)
-            if (drawFroxel && froxelFog) froxelFog.recordApply(postPass)
-            postPass.end()
-            reactiveWritten = true
-          } else {
-            // Preserve exact puffs -> combat -> froxel draw order while keeping reactive writes on puffs & froxel.
-            if (drawPuffs && smoke) {
-              postOverlayReactAttach[0].view = to.color
-              postOverlayReactAttach[1].view = reactiveView
-              postOverlayReactAttach[1].loadOp = reactiveWritten ? 'load' : 'clear'
-              const pPass = encoder.beginRenderPass(postOverlayReactPassDesc)
-              pPass.setViewport(0, 0, to.size[0], to.size[1], 0, 1)
-              pPass.setScissorRect(0, 0, to.size[0], to.size[1])
-              smoke.record(pPass, true)
-              pPass.end()
-              reactiveWritten = true
-            }
-            postOverlayColorAttach[0].view = to.color
-            const cPass = encoder.beginRenderPass(postOverlayPassDesc)
-            cPass.setViewport(0, 0, to.size[0], to.size[1], 0, 1)
-            cPass.setScissorRect(0, 0, to.size[0], to.size[1])
-            if (combat) combat.record(cPass)
-            cPass.end()
-            if (drawFroxel && froxelFog) {
-              postOverlayReactAttach[0].view = to.color
-              postOverlayReactAttach[1].view = reactiveView
-              postOverlayReactAttach[1].loadOp = reactiveWritten ? 'load' : 'clear'
-              const fPass = encoder.beginRenderPass(postOverlayReactPassDesc)
-              fPass.setViewport(0, 0, to.size[0], to.size[1], 0, 1)
-              fPass.setScissorRect(0, 0, to.size[0], to.size[1])
-              froxelFog.recordApply(fPass)
-              fPass.end()
-              reactiveWritten = true
-            }
-          }
-        } else {
-          postOverlayColorAttach[0].view = to.color
-          const postPass = encoder.beginRenderPass(postOverlayPassDesc)
-          postPass.setViewport(0, 0, to.size[0], to.size[1], 0, 1)
-          postPass.setScissorRect(0, 0, to.size[0], to.size[1])
-          if (drawPuffs && smoke) smoke.record(postPass)
-          if (drawCombat && combat) combat.record(postPass)
-          if (drawFroxel && froxelFog) froxelFog.recordApply(postPass)
-          postPass.end()
+        // Declarative Render Graph preserves puffs -> combat -> froxel order while auto-merging adjacent passes sharing attachments (#1182, #1492, #1495).
+        overlayGraph.beginFrame()
+        const colH = overlayGraph.importTexture('scene-color', null, to.color)
+        const reactH = reactiveView ? overlayGraph.importTexture('taa-reactive', null, reactiveView) : null
+        const useReact = Boolean(reactH)
+        if (drawPuffs && smoke) {
+          const loadReact: GPULoadOp = reactiveWritten ? 'load' : 'clear'
+          overlayGraph.addPass({
+            name: 'post-puffs',
+            kind: 'render',
+            colorAttachments: useReact
+              ? [
+                  { texture: colH, loadOp: 'load', storeOp: 'store' },
+                  { texture: reactH!, loadOp: loadReact, storeOp: 'store', clearValue: [0, 0, 0, 0] },
+                ]
+              : [{ texture: colH, loadOp: 'load', storeOp: 'store' }],
+            viewport: to.size,
+            sideEffect: true,
+            execute: ({ pass }) => smoke.record(pass, useReact),
+          })
+          if (useReact) reactiveWritten = true
         }
+        if (drawCombat && combat) {
+          overlayGraph.addPass({
+            name: 'post-combat',
+            kind: 'render',
+            colorAttachments: [{ texture: colH, loadOp: 'load', storeOp: 'store' }],
+            viewport: to.size,
+            sideEffect: true,
+            execute: ({ pass }) => combat.record(pass),
+          })
+        }
+        if (drawFroxel && froxelFog) {
+          const loadReact: GPULoadOp = reactiveWritten ? 'load' : 'clear'
+          overlayGraph.addPass({
+            name: 'post-froxel',
+            kind: 'render',
+            colorAttachments: useReact
+              ? [
+                  { texture: colH, loadOp: 'load', storeOp: 'store' },
+                  { texture: reactH!, loadOp: loadReact, storeOp: 'store', clearValue: [0, 0, 0, 0] },
+                ]
+              : [{ texture: colH, loadOp: 'load', storeOp: 'store' }],
+            viewport: to.size,
+            sideEffect: true,
+            execute: ({ pass }) => froxelFog.recordApply(pass),
+          })
+          if (useReact) reactiveWritten = true
+        }
+        overlayGraph.execute(encoder)
       }
       taaPass?.setFrameReactive(reactiveWritten)
 
@@ -1638,10 +1644,14 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
       if (!podiumActive) pluginDraws.draw(encoder, to, v, seconds)
       staff?.draw(encoder, to, v, seconds)
       if (activeProbe && shaderProbeGpu) { shaderProbeGpu.captureHdr(encoder, to.color); shaderProbeGpu.copyForReadback(encoder) }
-      resultScratch.heroFrame = heroFrame; resultScratch.drewPieces = drewPieces
+      resultScratch.heroFrame = heroFrame; resultScratch.reflectedHeroFrame = reflectedHeroFrame; resultScratch.drewPieces = drewPieces
       resultScratch.lastCatenaryActive = lastCatenaryActive; resultScratch.froxelFogRan = froxelFogRan
       resultScratch.deferredFroxelSkyWeight = deferredFroxelSkyWeight
       return resultScratch
+    },
+    renderGraph: overlayGraph,
+    destroy() {
+      overlayGraph.destroy()
     },
   }
 }

@@ -421,6 +421,8 @@ export interface BootWorldResult {
   readonly grid: [number, number, number]
   readonly merge: (edits: readonly Edit[], lod: number, x0: number, x1: number, z0: number, z1: number) => Edit
   readonly world: World
+  /** Factory that builds a fresh `World` on a newly opened `GPUDevice` during in-place `device.lost` recovery (#1495). */
+  readonly createWorld: (device: GPUDevice) => World
   readonly farAsked: string | null
   readonly expectFar: boolean
   readonly askNowDefault: boolean
@@ -680,45 +682,45 @@ export async function bootWorldAndConfig(deps: BootWorldDeps): Promise<BootWorld
   /** Edits, one after another, as one edit of rows a column of sectors reads the same after their balls and blasts (the core's `merge_rows`). */
   const merge = (edits: readonly Edit[], lod: number, x0: number, x1: number, z0: number, z1: number): Edit =>
     mergeRows(core, edits, lod, x0, x1, z0, z1)
-  const world = new World(device, {
-    merge,
-    surveyedWalls: BAY_ON,
-    grid,
-    levels: bounded(query.get('levels'), (phone ? 8 : 9) + FINE_ASKED, 1, MAX_LEVELS, true),
-    poolWords: (poolMb << 20) / 4,
-    fine: FINE_ASKED,
-    // Cells may hold finer cells (#259): a made thing may be of cells of 2.5 or 1.25 cm (#372). `?bricks=1` from the
-    // start, `?bricks=0` never; otherwise from the moment this world first holds such a thing, so that a world
-    // without one pays nothing (world.ts `bricksLater`).
-    bricks: query.get('bricks') === '1' || (BAY_ON && query.get('bricks') !== '0'),
-    fineSun: query.get('bricks') === '1' && query.get('finesun') !== '0',
-    // Shadows at the thing's own grain are dear where a fine thing fills the view (#372: 47% of the frame against 30% without, a car 5 m off and a house front), so they are for `?finesun=1`; without, a fine thing shades as its cells of 10 cm.
-    bricksLater: !BAY_ON && query.get('bricks') === null ? { fineSun: query.get('finesun') === '1' } : undefined,
-    // Each maker holds its own core and the tiles round what it makes (bay.ts `HOLD`): a phone has two (#450).
-    workers: bounded(query.get('workers'), WORKERS, 1, 8, true),
-    podium: podiumActive,
-  })
-  world.onFurniture = (tiles) => { for (const { tile, words } of tiles) furniture.hear(tile, words) }
-  furniture.onForget = (tile) => world.forgetFurniture(tile)
-  // Start sector workers immediately so tile fetches and near-sector builds overlap WebGPU shader compilation (#840 Phase 2B).
   const farAsked = query.get('far') === '' ? '' : query.has('far') ? samePath(query.get('far')) : null
   if (query.has('far') && farAsked === null) console.warn("?far= names no path of this site: the realm's own far model is drawn")
   const earlyFarReach = bounded(query.get('farreach'), 500, 0, 20_000)
   const expectFar = farAsked !== '' && (farAsked !== null || !!LOCAL?.far || !!LOCAL?.release) && earlyFarReach > 0
-  if (expectFar) {
-    world.farFrom = world.levels.filter((l) => l.index === 0 || ((l.grid[0] * SIDE) << (l.index - 1)) / 2 < earlyFarReach * M).length
+  const tidyOnMakers = query.get('tidyhere') !== '1' && !phone
+  const askNowDefault = query.has('asknow') ? query.get('asknow') === '1' : tidyOnMakers
+  const createWorld = (dev: GPUDevice): World => {
+    const devRoom = Math.min(dev.limits.maxStorageBufferBindingSize, dev.limits.maxBufferSize)
+    const devPoolMb = Math.min(bounded(query.get('pool'), POOL_MB, 16, 2048, true), Math.floor(devRoom / (1 << 20)))
+    const w = new World(dev, {
+      merge,
+      surveyedWalls: BAY_ON,
+      grid,
+      levels: bounded(query.get('levels'), (phone ? 8 : 9) + FINE_ASKED, 1, MAX_LEVELS, true),
+      poolWords: (devPoolMb << 20) / 4,
+      fine: FINE_ASKED,
+      // Cells may hold finer cells (#259): a made thing may be of cells of 2.5 or 1.25 cm (#372). `?bricks=1` from the
+      // start, `?bricks=0` never; otherwise from the moment this world first holds such a thing, so that a world
+      // without one pays nothing (world.ts `bricksLater`).
+      bricks: query.get('bricks') === '1' || (BAY_ON && query.get('bricks') !== '0'),
+      fineSun: query.get('bricks') === '1' && query.get('finesun') !== '0',
+      // Shadows at the thing's own grain are dear where a fine thing fills the view (#372: 47% of the frame against 30% without, a car 5 m off and a house front), so they are for `?finesun=1`; without, a fine thing shades as its cells of 10 cm.
+      bricksLater: !BAY_ON && query.get('bricks') === null ? { fineSun: query.get('finesun') === '1' } : undefined,
+      // Each maker holds its own core and the tiles round what it makes (bay.ts `HOLD`): a phone has two (#450).
+      workers: bounded(query.get('workers'), WORKERS, 1, 8, true),
+      podium: podiumActive,
+    })
+    w.onFurniture = (tiles) => { for (const { tile, words } of tiles) furniture.hear(tile, words) }
+    furniture.onForget = (tile) => w.forgetFurniture(tile)
+    if (expectFar) {
+      w.farFrom = w.levels.filter((l) => l.index === 0 || ((l.grid[0] * SIDE) << (l.index - 1)) / 2 < earlyFarReach * M).length
+    }
+    w.tidyOnMakers = tidyOnMakers
+    w.leadAsks = query.get('nearlead') !== '0'
+    w.askOnAnswer = true
+    setTileArrived((_lvl, x0, z0, size) => w.wakeLacking(x0, z0, x0 + size, z0 + size))
+    return w
   }
-  // A column's edits merged by a maker, not in `World.update` (#704); `?tidyhere=1` merges them on this thread as before.
-  // Phones keep the old way: a column's first ask would go out unmerged, against #544's bound on a maker's edits.
-  world.tidyOnMakers = query.get('tidyhere') !== '1' && !phone
-  // Keep workers fed as they answer on unconstrained desktops (where tidy runs off-thread) and lead asks along travel velocity
-  // so buildings stay at full detail ahead of the player at driving/flying speeds (`?asknow=0` / `?nearlead=0` opt out).
-  const askNowDefault = query.has('asknow') ? query.get('asknow') === '1' : world.tidyOnMakers
-  world.leadAsks = query.get('nearlead') !== '0'
-  // Keep workers fed immediately on answer while booting before `seen.near` (no edits yet, zero tidy cost); restored once `seen.near` clears.
-  world.askOnAnswer = true
-  // Wake any `lacking` columns immediately as soon as their Bay tile finishes fetching on the page.
-  setTileArrived((_lvl, x0, z0, size) => world.wakeLacking(x0, z0, x0 + size, z0 + size))
+  const world = createWorld(device)
   while (!BAY_ON && !podiumActive && core.ground_at(startX, startZ) < 120 && startX < 400_000) startX += 1280
   const earlyAt = arrive
     ? arrive.at.map((c) => c / M)
@@ -889,6 +891,7 @@ export async function bootWorldAndConfig(deps: BootWorldDeps): Promise<BootWorld
     grid,
     merge,
     world,
+    createWorld,
     farAsked,
     expectFar,
     askNowDefault,

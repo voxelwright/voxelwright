@@ -158,11 +158,11 @@ console.log('fixed-cost overlay & shader guards (#957, #1155, #1181, #1182)')
     'volumetric clouds composite folds into march-shade.ts sky-miss branch behind USE_VOL_CLOUDS (#1182)',
   )
   check(
-    /label:\s*'post-overlays-color'/.test(src)
+    (/label:\s*'post-overlays-color'/.test(src) || (/name:\s*'post-puffs'/.test(src) && /name:\s*'post-combat'/.test(src) && /name:\s*'post-froxel'/.test(src) && /overlayGraph\.execute\(encoder\)/.test(src)))
     && /smoke\.prepare\(/.test(src)
     && /combat\.prepare\(/.test(src)
     && /froxelFog\.prepareApply\(/.test(src),
-    'frame-overlays.ts merges puffs, combat-tools, and froxel-fog into one post-overlays-color pass (#1182)',
+    'frame-overlays.ts merges puffs, combat-tools, and froxel-fog into one post-overlays-color pass (#1182, #1495)',
   )
   check(
     src.indexOf('smoke.prepare(') < src.indexOf('froxelFog.prepareApply('),
@@ -200,7 +200,7 @@ console.log('zero-copy car glass (#1155)')
   check(!/\bopaqueScene\b/.test(heroSrc), 'the hero shader and renderer bind no copy of the scene')
   const glassAt = onTail.find((c) => c.call === 'recordHeroGlass')?.at ?? -1
   check(glassAt > 0 && glassAt > Math.max(...onTail.filter((c) => c.call !== 'recordHeroGlass' && c.call !== 'falling.recordGlass').map((c) => c.at)), 'the street\'s hero glass draws on the overlay tail, after every opaque draw')
-  const refl = src.slice(src.indexOf('const rpass = reflEnc.beginRenderPass('), src.indexOf('rpass.end()'))
+  const refl = src.slice(src.indexOf('const rpass = encoder.beginRenderPass('), src.indexOf('rpass.end()'))
   check(/recordHeroGlass\(rpass, reflected\)/.test(refl), 'the podium reflection draws its glass in its own scene pass')
   check(!/heroGlassPasses/.test(src), 'the overlay pass count holds no glass passes')
   // All far panes before any near one let a nearer car's far pane depth-cull a farther car's near pane (review, #1155).

@@ -4,7 +4,7 @@
 import { PlayerHealth } from '../player-health.ts'
 import { getActiveSimClock } from '../runtime/sim-clock.ts'
 import { behind } from './behind-loader.ts'
-import { huskPackUrls, huskStreetModels, huskVariantFor, setHuskStreet } from '../husk-car.ts'
+import { huskPackUrls, huskStreet, huskStreetModels, huskVariantFor, setHuskStreet } from '../husk-car.ts'
 import { createAvatarController } from '../avatar-ctrl.ts'
 import { SF_PLAYER_SKIN } from '../sf-resident-roster.ts'
 import { createWalkBack } from '../ragdoll-bridge.ts'
@@ -110,6 +110,10 @@ export interface Tier2Slots {
   getSyncRadioTriggers: () => ((st: RadioState) => void) | null
   getStreetMeshOn: () => boolean
   sourceDisplay: SourceDisplayPass | null
+  /** Releases Tier 2 GPU-bound passes on `device.lost` so the recovered device never submits dead resources (#1495). */
+  destroyTier2Gpu?: () => void
+  /** Re-attaches Render Graph & recovery telemetry onto `globalThis.engine` after Tier 2 replaces it (#1495). */
+  syncEngineGlobals?: () => void
 }
 
 export interface Tier1State {
@@ -660,6 +664,27 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
   slots.getGrass = () => combatSpells?.grass ?? null
   slots.getCleave = () => combatSpells?.cleave ?? null
   slots.getPillars = () => combatSpells?.pillars ?? null
+  slots.destroyTier2Gpu = () => {
+    const safe = (fn?: () => void) => { try { fn?.() } catch { /* old device already lost */ } }
+    safe(() => combatSpells?.combat?.destroy())
+    safe(() => combatSpells?.rubble?.dispose())
+    safe(() => combatSpells?.grass?.dispose())
+    safe(() => combatSpells?.rewind?.destroy?.())
+    safe(() => slots.sourceDisplay?.unload?.())
+    slots.sourceDisplay = null
+    slots.portalDraw = null
+    const hs = huskStreet()
+    if (hs) {
+      setHuskStreet(null)
+      safe(() => hs.unload?.())
+    }
+    slots.getRewind = () => null
+    slots.getCombat = () => null
+    slots.getRubble = () => null
+    slots.getGrass = () => null
+    slots.getCleave = () => null
+    slots.getPillars = () => null
+  }
 
   const cs = combatSpells
   // 10. Tools bar, spells, `recore`, fine edits & base `globalThis.engine` API.
@@ -748,6 +773,7 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
       extension: paceExtension,
     },
   })
+  slots.syncEngineGlobals?.()
 
   // 11. Street life, neighborhood, kept library placement & storefront signboards.
   let setDownGen = 0

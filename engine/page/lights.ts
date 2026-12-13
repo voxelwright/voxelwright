@@ -150,6 +150,8 @@ export interface LocalLights extends LocalLightSink {
   readonly stats: LocalLightsStats
   /** Active 512-light GPU compute 3D frustum clustering backend, or `null` until `initClustered()` completes. */
   readonly clustered: ClusteredLights | null
+  /** Releases GPU buffers and any active clustered-lights backend (#1495). */
+  destroy?(): void
   /** Total lights staged into the 3D clustered backend this frame (up to 512). */
   readonly clusterCount: number
   /** Fragment/compute bind group layout matching `clusterLightsBindings()` (0=params, 1=lights, 2=grid, 3=indices). */
@@ -706,6 +708,15 @@ export function createLocalLights(device: GPUDevice): LocalLights {
       clusterBindGroup = null
       clusterStagedCount = 0
       stats.clustered = 0
+    },
+    destroy() {
+      try {
+        if (clustered !== null) {
+          clustered.destroy()
+          clustered = null
+        }
+      } catch { /* ignore */ }
+      try { buffer.destroy() } catch { /* ignore */ }
     },
     clear,
     beginFrame(view, anchorX, anchorY, anchorZ, quality, dark, wet) {

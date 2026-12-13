@@ -321,6 +321,7 @@ export interface Rewind {
   /** Spawns or updates a localized spatial TimeBubble sphere; returns its bubble id. */
   spawnBubble(input: TimeBubbleInput): number
   /** Removes one localized TimeBubble by id. */
+  destroy?(): void
   removeBubble(id: number): boolean
   /** Clears all localized TimeBubbles. */
   clearBubbles(): void
@@ -1649,6 +1650,14 @@ export async function createRewind(gpu: Gpu, format: GPUTextureFormat = gpu.scen
       const ink = inkFor > 0.045 ? 1 : inkFor > 0 ? -1 : 0
       if (ink !== 0 || flash > 0) { out.ink = ink; out.white = Math.max(out.white, flash * 0.35); wroteFlash = true }
       else if (wroteFlash) { out.ink = 0; out.white = 0; wroteFlash = false }
+    },
+    destroy() {
+      for (const b of [block, motes, bubbleUniforms, bubbleViewBuf]) {
+        try { b.destroy() } catch { /* ignore */ }
+      }
+      for (const t of [dummyVelTex, dummyColorTex]) {
+        try { t.destroy() } catch { /* ignore */ }
+      }
     },
   }
   return api

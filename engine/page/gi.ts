@@ -168,6 +168,10 @@ export interface VoxelGITraceInput {
   indirectScale?: number
   /** Hard temporal history reset on teleport, camera cut, or scene switch. */
   reset?: boolean
+  /** Optional Render Graph transient texture overriding `rawGiTex` (and `atrousTex[1]` when `atrousPasses !== 2`) for VRAM aliasing (#1495). */
+  scratchRaw?: { readonly texture: GPUTexture; readonly view: GPUTextureView }
+  /** Optional Render Graph transient texture overriding `atrousTex[1]` for VRAM aliasing (#1495). */
+  scratchAtrous?: { readonly texture: GPUTexture; readonly view: GPUTextureView }
 }
 
 export interface VoxelGIOptions {
@@ -199,6 +203,8 @@ export interface VoxelGIOptions {
   maxActiveCells?: number
   /** Share of unseen exposed voxels refreshed each time their slice comes up (`0..1`, default `0.125`). */
   demandBackgroundRate?: number
+  /** Skip full-size private `rawGiTex`/`atrousTex[1]` allocations when Render Graph provides aliased scratch views (#1495). */
+  skipPrivateScratch?: boolean
 }
 
 /** Counters from the most recent demand-activated `inject()`, read back from the GPU. */
@@ -2696,6 +2702,7 @@ const GI_DEMAND_BACKGROUND: f32 = ${demandBackground.toFixed(6)};
 
   // ── Persistent Screen-Space Textures (0 reallocs while renderSize <= maxSize) ──
 
+  const skipPrivateScratch = options.skipPrivateScratch === true
   const initMax = options.maxSize ?? [1280, 720]
   let capW = Math.max(1, Math.round(initMax[0]))
   let capH = Math.max(1, Math.round(initMax[1]))
@@ -2708,7 +2715,7 @@ const GI_DEMAND_BACKGROUND: f32 = ${demandBackground.toFixed(6)};
   device.queue.writeTexture({ texture: dummySurfTagTex }, new Uint8Array([0, 0, 0, 0]), { bytesPerRow: 4 }, [1, 1])
   const dummySurfTagView = dummySurfTagTex.createView()
 
-  let rawGiTex = makeScreenTex('gi-raw', capW, capH)
+  let rawGiTex = makeScreenTex('gi-raw', skipPrivateScratch ? 1 : capW, skipPrivateScratch ? 1 : capH)
   let rawGiView = rawGiTex.createView()
   let histGiTex: [GPUTexture, GPUTexture] = [makeScreenTex('gi-hist-0', capW, capH), makeScreenTex('gi-hist-1', capW, capH)]
   let histGiView: [GPUTextureView, GPUTextureView] = [histGiTex[0].createView(), histGiTex[1].createView()]
@@ -2718,7 +2725,7 @@ const GI_DEMAND_BACKGROUND: f32 = ${demandBackground.toFixed(6)};
   let prevGeomView: [GPUTextureView, GPUTextureView] = [prevGeomTex[0].createView(), prevGeomTex[1].createView()]
   let surfTagHistTex: [GPUTexture, GPUTexture] = [makeTagTex('gi-surftag-0', capW, capH), makeTagTex('gi-surftag-1', capW, capH)]
   let surfTagHistView: [GPUTextureView, GPUTextureView] = [surfTagHistTex[0].createView(), surfTagHistTex[1].createView()]
-  let atrousTex: [GPUTexture, GPUTexture] = [makeScreenTex('gi-atrous-0', capW, capH), makeScreenTex('gi-atrous-1', capW, capH)]
+  let atrousTex: [GPUTexture, GPUTexture] = [makeScreenTex('gi-atrous-0', capW, capH), makeScreenTex('gi-atrous-1', skipPrivateScratch ? 1 : capW, skipPrivateScratch ? 1 : capH)]
   let atrousView: [GPUTextureView, GPUTextureView] = [atrousTex[0].createView(), atrousTex[1].createView()]
 
   // ── Cached Bind Groups (zero steady-state per-frame allocations) ──────────
@@ -2739,13 +2746,15 @@ const GI_DEMAND_BACKGROUND: f32 = ${demandBackground.toFixed(6)};
   let cachedNormal: GPUTextureView | null = null
   let cachedVelocity: GPUTextureView | null = null
   let cachedSurfTag: GPUTextureView | null = null
+  let cachedRawGi: GPUTextureView | null = null
+  let cachedAtrous1: GPUTextureView | null = null
   let traceBinds: [GPUBindGroup, GPUBindGroup] | null = null
   let temporalBinds: [GPUBindGroup, GPUBindGroup] | null = null
   // atrousFirstBinds[histWriteIdx]: reads histGiView[histWriteIdx] + prevGeomView[histWriteIdx] -> writes atrousView[0] (step 1)
   let atrousFirstBinds: [GPUBindGroup, GPUBindGroup] | null = null
-  // atrousStep1Binds[histWriteIdx]: reads atrousView[0] + prevGeomView[histWriteIdx] -> writes atrousView[1] (step 2)
+  // atrousStep1Binds[histWriteIdx]: reads atrousView[0] + prevGeomView[histWriteIdx] -> writes atrous1 (step 2)
   let atrousStep1Binds: [GPUBindGroup, GPUBindGroup] | null = null
-  // atrousStep2Binds[histWriteIdx]: reads atrousView[1] + prevGeomView[histWriteIdx] -> writes atrousView[0] (step 4)
+  // atrousStep2Binds[histWriteIdx]: reads atrous1 + prevGeomView[histWriteIdx] -> writes atrousView[0] (step 4)
   let atrousStep2Binds: [GPUBindGroup, GPUBindGroup] | null = null
 
   const invalidateScreenCaches = () => {
@@ -2753,6 +2762,8 @@ const GI_DEMAND_BACKGROUND: f32 = ${demandBackground.toFixed(6)};
     cachedNormal = null
     cachedVelocity = null
     cachedSurfTag = null
+    cachedRawGi = null
+    cachedAtrous1 = null
     traceBinds = null
     temporalBinds = null
     atrousFirstBinds = null
@@ -2791,7 +2802,14 @@ const GI_DEMAND_BACKGROUND: f32 = ${demandBackground.toFixed(6)};
     return slot.binds[readSet]
   }
 
-  const ensureScreenBinds = (depth: GPUTextureView, normal: GPUTextureView, velocity: GPUTextureView, surfTag: GPUTextureView) => {
+  const ensureScreenBinds = (
+    depth: GPUTextureView,
+    normal: GPUTextureView,
+    velocity: GPUTextureView,
+    surfTag: GPUTextureView,
+    activeRawGi: GPUTextureView,
+    activeAtrous1: GPUTextureView,
+  ) => {
     if (
       traceBinds &&
       temporalBinds &&
@@ -2801,7 +2819,9 @@ const GI_DEMAND_BACKGROUND: f32 = ${demandBackground.toFixed(6)};
       cachedDepth === depth &&
       cachedNormal === normal &&
       cachedVelocity === velocity &&
-      cachedSurfTag === surfTag
+      cachedSurfTag === surfTag &&
+      cachedRawGi === activeRawGi &&
+      cachedAtrous1 === activeAtrous1
     ) {
       return
     }
@@ -2809,6 +2829,8 @@ const GI_DEMAND_BACKGROUND: f32 = ${demandBackground.toFixed(6)};
     cachedNormal = normal
     cachedVelocity = velocity
     cachedSurfTag = surfTag
+    cachedRawGi = activeRawGi
+    cachedAtrous1 = activeAtrous1
 
     traceBinds = [0, 1].map((casIdx) =>
       device.createBindGroup({
@@ -2821,7 +2843,7 @@ const GI_DEMAND_BACKGROUND: f32 = ${demandBackground.toFixed(6)};
           { binding: 3, resource: casFullViews[casIdx][1] },
           { binding: 4, resource: casFullViews[casIdx][2] },
           { binding: 5, resource: { buffer: facesBuf[casIdx] } },
-          { binding: 6, resource: rawGiView },
+          { binding: 6, resource: activeRawGi },
           { binding: 7, resource: repeatSampler },
           { binding: 8, resource: { buffer: traceUbo } },
         ],
@@ -2834,7 +2856,7 @@ const GI_DEMAND_BACKGROUND: f32 = ${demandBackground.toFixed(6)};
         label: `gi-temporal-bg-${r}to${w}`,
         layout: temporalLayout,
         entries: [
-          { binding: 0, resource: rawGiView },
+          { binding: 0, resource: activeRawGi },
           { binding: 1, resource: depth },
           { binding: 2, resource: normal },
           { binding: 3, resource: velocity },
@@ -2873,7 +2895,7 @@ const GI_DEMAND_BACKGROUND: f32 = ${demandBackground.toFixed(6)};
         entries: [
           { binding: 0, resource: atrousView[0] },
           { binding: 1, resource: prevGeomView[histIdx] },
-          { binding: 2, resource: atrousView[1] },
+          { binding: 2, resource: activeAtrous1 },
           { binding: 3, resource: { buffer: atrousUbos[1] } },
           { binding: 4, resource: surfTagHistView[histIdx] },
         ],
@@ -2885,7 +2907,7 @@ const GI_DEMAND_BACKGROUND: f32 = ${demandBackground.toFixed(6)};
         label: `gi-atrous-2-h${histIdx}`,
         layout: atrousLayout,
         entries: [
-          { binding: 0, resource: atrousView[1] },
+          { binding: 0, resource: activeAtrous1 },
           { binding: 1, resource: prevGeomView[histIdx] },
           { binding: 2, resource: atrousView[0] },
           { binding: 3, resource: { buffer: atrousUbos[2] } },
@@ -2958,7 +2980,7 @@ const GI_DEMAND_BACKGROUND: f32 = ${demandBackground.toFixed(6)};
     surfTagHistTex[0].destroy(); surfTagHistTex[1].destroy()
     atrousTex[0].destroy(); atrousTex[1].destroy()
 
-    rawGiTex = makeScreenTex('gi-raw', capW, capH)
+    rawGiTex = makeScreenTex('gi-raw', skipPrivateScratch ? 1 : capW, skipPrivateScratch ? 1 : capH)
     rawGiView = rawGiTex.createView()
     histGiTex = [makeScreenTex('gi-hist-0', capW, capH), makeScreenTex('gi-hist-1', capW, capH)]
     histGiView = [histGiTex[0].createView(), histGiTex[1].createView()]
@@ -2968,7 +2990,7 @@ const GI_DEMAND_BACKGROUND: f32 = ${demandBackground.toFixed(6)};
     prevGeomView = [prevGeomTex[0].createView(), prevGeomTex[1].createView()]
     surfTagHistTex = [makeTagTex('gi-surftag-0', capW, capH), makeTagTex('gi-surftag-1', capW, capH)]
     surfTagHistView = [surfTagHistTex[0].createView(), surfTagHistTex[1].createView()]
-    atrousTex = [makeScreenTex('gi-atrous-0', capW, capH), makeScreenTex('gi-atrous-1', capW, capH)]
+    atrousTex = [makeScreenTex('gi-atrous-0', capW, capH), makeScreenTex('gi-atrous-1', skipPrivateScratch ? 1 : capW, skipPrivateScratch ? 1 : capH)]
     atrousView = [atrousTex[0].createView(), atrousTex[1].createView()]
 
     lastOutTex = atrousTex[0]
@@ -3338,7 +3360,10 @@ const GI_DEMAND_BACKGROUND: f32 = ${demandBackground.toFixed(6)};
       const renderH = Math.max(1, Math.min(allocH, Math.round(input.renderSize[1])))
 
       ensureCapacity(renderW, renderH)
-      ensureScreenBinds(input.depth, input.normal, input.velocity, input.surfTag ?? dummySurfTagView)
+      const activeRawGi = input.scratchRaw?.view ?? rawGiView
+      const activeAtrous1Tex = input.scratchAtrous?.texture ?? atrousTex[1]
+      const activeAtrous1View = input.scratchAtrous?.view ?? atrousView[1]
+      ensureScreenBinds(input.depth, input.normal, input.velocity, input.surfTag ?? dummySurfTagView, activeRawGi, activeAtrous1View)
 
       const mode: GiTraceMode = input.mode ?? GI_MODE_STOCHASTIC
       const spp: 1 | 2 = input.spp === 2 ? 2 : 1
@@ -3524,7 +3549,7 @@ const GI_DEMAND_BACKGROUND: f32 = ${demandBackground.toFixed(6)};
       if (atrousCount > 0) {
         const atrousList: [GPUBindGroup, GPUTexture, GPUTextureView][] = [
           [atrousFirstBinds![histWriteIdx], atrousTex[0], atrousView[0]],
-          [atrousStep1Binds![histWriteIdx], atrousTex[1], atrousView[1]],
+          [atrousStep1Binds![histWriteIdx], activeAtrous1Tex, activeAtrous1View],
           [atrousStep2Binds![histWriteIdx], atrousTex[0], atrousView[0]],
         ]
         for (let i = 0; i < atrousCount; i++) {

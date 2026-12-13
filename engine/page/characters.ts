@@ -994,6 +994,8 @@ export interface CharacterRenderer {
   animOf(seed: number): Readonly<CharacterAnimInstance> | undefined
   /** Unloads a cached character model by id (or all models if omitted). */
   unload(id?: string): void
+  /** Releases all GPU buffers, textures, and cached character models for device teardown/recovery. */
+  destroy?(): void
 }
 
 /** Resolves a short character name (`style-c`) to `/characters/style-c.chr`, preserving full/relative URLs. */
@@ -2648,6 +2650,38 @@ export function createCharacterRenderer(
         playerAvatarId = null
         npcDefaultId = null
       }
+    },
+    destroy() {
+      for (const m of models.values()) destroyModel(m)
+      models.clear()
+      loading.clear()
+      animInstances.clear()
+      npcMap.clear()
+      npcClips.clear()
+      evictedUntil.clear()
+      playerAvatarId = null
+      npcDefaultId = null
+      worldGroupCache = null
+      shadowGroupCache = null
+      giCascadeGroups = null
+      if (giProbe) {
+        giProbe.uniform.destroy()
+        giProbe = null
+      }
+      if (gpu) {
+        gpu.whiteTex.destroy()
+        gpu.flatNormalTex.destroy()
+        gpu.frameUniform.destroy()
+        gpu.shadowSel[0].destroy()
+        gpu.shadowSel[1].destroy()
+        gpu.instanceBuf.destroy()
+        gpu.currJointsBuf.destroy()
+        gpu.prevJointsBuf.destroy()
+        gpu.giProbeBuf.destroy()
+        gpu.pipelines.clear()
+        gpu = null
+      }
+      gpuInitPromise = null
     },
   }
 }

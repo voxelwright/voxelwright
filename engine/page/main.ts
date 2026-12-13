@@ -62,6 +62,7 @@ import type { SocialController } from './social.ts'
 import type { RadioState } from './sound/radio.ts'
 import type { Street } from './street.ts'
 import type { WalkInManager } from './walkin-interiors.ts'
+import { openGpu, type Gpu } from '../probe/gpu.ts'
 import { environment, reporter } from '../probe/tell.ts'
 
 // The landing (#708, landing.ts): zahynailo.dev's front page vs realm bundle. Keep `globalThis.VW_LANDING` spelled in full.
@@ -153,10 +154,14 @@ async function bootGame(fromColdStudio = false): Promise<GameRuntime> {
     getSyncRadioTriggers: () => null as ((st: RadioState) => void) | null,
     getStreetMeshOn: () => streetMeshFlag,
     sourceDisplay: null as SourceDisplayPass | null,
+    destroyTier2Gpu: undefined as (() => void) | undefined,
+    syncEngineGlobals: undefined as (() => void) | undefined,
   }
 
   let dismissArrivalCover: (() => void) | null = null
   let silenceAudioFn: (() => void) | null = null
+  const gpuRecoverEnabled = query.get('gpuRecover') !== '0'
+  let recoverGpuFn: ((info: { reason: string; message: string }) => Promise<boolean>) | null = null
 
   // 1. Open WebGPU + WASM core, resolve lobby door join, allocate opening World & config.
   const shell = await bootEngineShell({
@@ -168,16 +173,22 @@ async function bootGame(fromColdStudio = false): Promise<GameRuntime> {
         getTelemetry: () => slots.telemetry,
         dismissArrivalCover: () => dismissArrivalCover?.(),
         silenceAudio: () => silenceAudioFn?.(),
+        onRecover: gpuRecoverEnabled ? (info) => (recoverGpuFn ? recoverGpuFn(info) : Promise.resolve(false)) : undefined,
       })
     },
   })
 
   const {
-    gpu, device, context, core, getInner, world, nearMain, hasCompute, budgetTier,
+    core, getInner, nearMain, budgetTier,
     earlyAt, earlyLook, earlyFov, earlyYaw, earlyPitch, earlyEye, applyOpeningFrustum,
     underfootPromise, releasedPromise, upright, directLL, arrive, startX, startZ,
     farAsked, askNowDefault,
   } = shell
+  let gpu: Gpu = shell.gpu
+  let device: GPUDevice = shell.device
+  let context: GPUCanvasContext = shell.context
+  let world = shell.world
+  let hasCompute = shell.hasCompute
   if (deviceLoss?.isLost()) throw new Error('WebGPU device lost during boot')
 
   let flags =
@@ -213,53 +224,70 @@ async function bootGame(fromColdStudio = false): Promise<GameRuntime> {
   let sceneRenderer!: SceneRenderer
   let graphics!: ReturnType<typeof createGraphicsSettings>
   let atmos!: ReturnType<typeof createAtmosphere>
+  let localLights!: ReturnType<typeof createLocalLights>
+  let overlayRenderer!: ReturnType<typeof createOverlayRenderer>
+  let pipelines!: Awaited<ReturnType<typeof openPipelines>>
+  let march!: typeof pipelines.march
+  let blit!: typeof pipelines.blit
+  let farModel!: typeof pipelines.farModel
+  let nearLevels!: typeof pipelines.nearLevels
+
+  const openGpuPipelines = async (opts?: { skipSound?: boolean; upscaleMode?: typeof shell.upscaleMode; taaEnabled?: boolean }) => {
+    const p = await openPipelines({
+      gpu, world, core, controls, over, query, canvas, pwa, phone, stageWorkbench, podiumHost, hasCompute, budgetTier,
+      renderMax: shell.renderMax, initMax: shell.initMax, halfInitMax: shell.halfInitMax, envProbeSize: shell.envProbeSize,
+      bootSpec: shell.bootSpec, bootFastShade: shell.bootFastShade, bootAutotile: shell.bootAutotile,
+      gtaoAlloc: shell.gtaoAlloc, giAlloc: shell.giAlloc, sparseVisAlloc: shell.sparseVisAlloc,
+      splitReflAlloc: shell.splitReflAlloc, restirAlloc: shell.restirAlloc, taaAsked: shell.taaAsked,
+      dynShadowsAsked: shell.dynShadowsAsked, skyLutAsked: shell.skyLutAsked,
+      volCloudsAsked: shell.volCloudsAsked, froxelFogAsked: shell.froxelFogAsked,
+      initialUpscaleMode: opts?.upscaleMode ?? shell.upscaleMode, initialTaaEnabled: opts?.taaEnabled ?? shell.taaEnabled,
+      initialClusterLightsEnabled: shell.clusterLightsEnabled, initialDynShadowsEnabled: shell.dynShadowsEnabled,
+      initialSkyLutEnabled: shell.skyLutEnabled, initialVolCloudsEnabled: shell.volCloudsEnabled,
+      initialFroxelFogEnabled: shell.froxelFogEnabled,
+      initialGiOverride: shell.giOverride, initialRestirOverride: shell.restirOverride,
+      eagerAll: shell.eagerAll, eagerTaa: shell.eagerTaa, eagerDynShadows: shell.eagerDynShadows,
+      eagerSkyLut: shell.eagerSkyLut, eagerVolClouds: shell.eagerVolClouds, eagerFroxelFog: shell.eagerFroxelFog,
+      eagerGi: shell.eagerGi, eagerRestir: shell.eagerRestir, eagerCluster: shell.eagerCluster,
+      eagerGtao: shell.eagerGtao, eagerFog: shell.eagerFog, eagerSpace: shell.eagerSpace, eagerNight: shell.eagerNight,
+      giParam: shell.giParam, restirParam: shell.restirParam, farAsked, releasedPromise,
+      earlyEye, earlyYaw, earlyPitch, earlyFov, applyOpeningFrustum,
+      getPodiumActive: () => podiumActive, getActiveTier: () => graphics.activeTier,
+      getActiveFeatures: () => graphics.activeFeatures, getScale: () => graphics.scale,
+      getLost: () => deviceLoss?.isLost() ?? false, getHour: () => atmos.hour,
+      getFlames: () => slots.flames, getBodies: () => slots.bodies,
+      getPlayHooks: () => slots.playHooks, getStreetLife: () => slots.getStreetLife(), getPillars: () => slots.getPillars(),
+      getFirst: () => camera?.first ?? null, getSyncRadioTriggers: () => slots.getSyncRadioTriggers(),
+      setSilenceAudio: (fn) => { silenceAudioFn = fn },
+      getUpscaleMode: () => graphics.upscaleMode,
+      onUpscaleReady: (mode, enabled) => { graphics.upscaleMode = mode; graphics.pendingUpscaleMode = mode; graphics.taaEnabled = enabled },
+      onTaaFailed: () => { graphics.upscaleMode = 'off'; graphics.pendingUpscaleMode = 'off'; graphics.taaEnabled = false },
+      onResetGi: () => { if (sceneRenderer) { sceneRenderer.giNeedsReset = true; sceneRenderer.giForceFullFrames = 2 } },
+      onResetRestir: () => { if (sceneRenderer) sceneRenderer.restirNeedsReset = true },
+      onResetVolumetrics: () => { if (sceneRenderer) { sceneRenderer.volCloudsNeedsReset = true; sceneRenderer.froxelFogNeedsReset = true } },
+      onResetTaa: () => { if (sceneRenderer) { sceneRenderer.taaNeedsReset = true; sceneRenderer.prevOverlayValid = false } },
+      onFroxelFogReset: () => { if (sceneRenderer) sceneRenderer.froxelFogNeedsReset = true },
+      onVolCloudsReset: () => { if (sceneRenderer) sceneRenderer.volCloudsNeedsReset = true },
+      skipSound: opts?.skipSound,
+    })
+    pipelines = p
+    march = p.march
+    blit = p.blit
+    farModel = p.farModel
+    nearLevels = p.nearLevels
+    gpu.pipelines.onSyncCompile((offender) => {
+      if (!offender.allowed) paceProbe.noteSyncCompile(offender.afterReady)
+    })
+    // The tracker counts; it does not queue. Queuing post-boot compiles one at a time (`setPostBootQueue`) held back the
+    // spells' own pipelines: effects-clock found no rewind after `engine.spells` (#946). Kept on feature/942-async-pipelines.
+    march.detail = Number(query.get('detail') ?? (shell.bootFeatures.fastShade ? QUALITY_SPECS.min.marchDetail : BUDGET.marchDetail))
+    if (!query.has('fardetail')) farModel.detail = shell.bootFeatures.fastShade ? QUALITY_SPECS.min.farDetail : shell.bootSpec.farDetail
+    march.maps = podiumActive ? false : query.get('maps') !== '0'
+    return p
+  }
 
   // 2. Open Frame 1 GPU passes (`march`, `blit`, `farModel`, eager passes) & sound pipeline.
-  const pipelines = await openPipelines({
-    gpu, world, core, controls, over, query, canvas, pwa, phone, stageWorkbench, podiumHost, hasCompute, budgetTier,
-    renderMax: shell.renderMax, initMax: shell.initMax, halfInitMax: shell.halfInitMax, envProbeSize: shell.envProbeSize,
-    bootSpec: shell.bootSpec, bootFastShade: shell.bootFastShade, bootAutotile: shell.bootAutotile,
-    gtaoAlloc: shell.gtaoAlloc, giAlloc: shell.giAlloc, sparseVisAlloc: shell.sparseVisAlloc,
-    splitReflAlloc: shell.splitReflAlloc, restirAlloc: shell.restirAlloc, taaAsked: shell.taaAsked,
-    dynShadowsAsked: shell.dynShadowsAsked, skyLutAsked: shell.skyLutAsked,
-    volCloudsAsked: shell.volCloudsAsked, froxelFogAsked: shell.froxelFogAsked,
-    initialUpscaleMode: shell.upscaleMode, initialTaaEnabled: shell.taaEnabled,
-    initialClusterLightsEnabled: shell.clusterLightsEnabled, initialDynShadowsEnabled: shell.dynShadowsEnabled,
-    initialSkyLutEnabled: shell.skyLutEnabled, initialVolCloudsEnabled: shell.volCloudsEnabled,
-    initialFroxelFogEnabled: shell.froxelFogEnabled,
-    initialGiOverride: shell.giOverride, initialRestirOverride: shell.restirOverride,
-    eagerAll: shell.eagerAll, eagerTaa: shell.eagerTaa, eagerDynShadows: shell.eagerDynShadows,
-    eagerSkyLut: shell.eagerSkyLut, eagerVolClouds: shell.eagerVolClouds, eagerFroxelFog: shell.eagerFroxelFog,
-    eagerGi: shell.eagerGi, eagerRestir: shell.eagerRestir, eagerCluster: shell.eagerCluster,
-    eagerGtao: shell.eagerGtao, eagerFog: shell.eagerFog, eagerSpace: shell.eagerSpace, eagerNight: shell.eagerNight,
-    giParam: shell.giParam, restirParam: shell.restirParam, farAsked, releasedPromise,
-    earlyEye, earlyYaw, earlyPitch, earlyFov, applyOpeningFrustum,
-    getPodiumActive: () => podiumActive, getActiveTier: () => graphics.activeTier,
-    getActiveFeatures: () => graphics.activeFeatures, getScale: () => graphics.scale,
-    getLost: () => deviceLoss?.isLost() ?? false, getHour: () => atmos.hour,
-    getFlames: () => slots.flames, getBodies: () => slots.bodies,
-    getPlayHooks: () => slots.playHooks, getStreetLife: () => slots.getStreetLife(), getPillars: () => slots.getPillars(),
-    getFirst: () => camera?.first ?? null, getSyncRadioTriggers: () => slots.getSyncRadioTriggers(),
-    setSilenceAudio: (fn) => { silenceAudioFn = fn },
-    getUpscaleMode: () => graphics.upscaleMode,
-    onUpscaleReady: (mode, enabled) => { graphics.upscaleMode = mode; graphics.pendingUpscaleMode = mode; graphics.taaEnabled = enabled },
-    onTaaFailed: () => { graphics.upscaleMode = 'off'; graphics.pendingUpscaleMode = 'off'; graphics.taaEnabled = false },
-    onResetGi: () => { if (sceneRenderer) { sceneRenderer.giNeedsReset = true; sceneRenderer.giForceFullFrames = 2 } },
-    onResetRestir: () => { if (sceneRenderer) sceneRenderer.restirNeedsReset = true },
-    onResetVolumetrics: () => { if (sceneRenderer) { sceneRenderer.volCloudsNeedsReset = true; sceneRenderer.froxelFogNeedsReset = true } },
-    onResetTaa: () => { if (sceneRenderer) { sceneRenderer.taaNeedsReset = true; sceneRenderer.prevOverlayValid = false } },
-    onFroxelFogReset: () => { if (sceneRenderer) sceneRenderer.froxelFogNeedsReset = true },
-    onVolCloudsReset: () => { if (sceneRenderer) sceneRenderer.volCloudsNeedsReset = true },
-  })
-  const { march, blit, farModel, nearLevels } = pipelines
-  gpu.pipelines.onSyncCompile((offender) => {
-    if (!offender.allowed) paceProbe.noteSyncCompile(offender.afterReady)
-  })
-  // The tracker counts; it does not queue. Queuing post-boot compiles one at a time (`setPostBootQueue`) held back the
-  // spells' own pipelines: effects-clock found no rewind after `engine.spells` (#946). Kept on feature/942-async-pipelines.
-  march.detail = Number(query.get('detail') ?? (shell.bootFeatures.fastShade ? QUALITY_SPECS.min.marchDetail : BUDGET.marchDetail))
-  if (!query.has('fardetail')) farModel.detail = shell.bootFeatures.fastShade ? QUALITY_SPECS.min.farDetail : shell.bootSpec.farDetail
-  march.maps = podiumActive ? false : query.get('maps') !== '0'
+  await openGpuPipelines()
 
   const pacing = features.start('pacing', {
     tier: budgetTier,
@@ -272,6 +300,7 @@ async function bootGame(fromColdStudio = false): Promise<GameRuntime> {
   // 3. Camera pose, opening survey wait, landing cover, view projection & navigation.
   const camera = await createCameraAndEntry({
     query, canvas, laid, controls, core, getInner, nearMain, world, march, farModel,
+    getWorld: () => world, getMarch: () => march, getFarModel: () => farModel,
     getStreetLife: () => slots.getStreetLife(), getNeighborhood: () => slots.getNeighborhood(),
     seen, podiumHost: !!podiumHost, podiumActive, getPodiumActive: () => podiumActive, stageWorkbench,
     startX, startZ, upright, directLL, arrive, earlyAt, earlyLook, earlyFov, applyOpeningFrustum,
@@ -285,59 +314,7 @@ async function bootGame(fromColdStudio = false): Promise<GameRuntime> {
     setDismissArrivalCover: (fn) => { dismissArrivalCover = fn },
   })
 
-  // 4. Sun/moon atmosphere, lighting mood & indoor local lights.
-  atmos = createAtmosphere({
-    march, core, query, resetTaa: pipelines.resetTaa, stageWorkbench,
-    getSmoke: () => pipelines.smoke, getDebris: () => pipelines.debris, getWater: () => pipelines.water,
-    getCarWheels: () => pipelines.carWheels, getGrass: () => slots.getGrass(), getRubble: () => slots.getRubble(),
-  })
-
-  const localLights = createLocalLights({
-    core, pose: camera.pose, march, off, started, features,
-    getPlayHooks: () => slots.playHooks, getActiveFeatures: () => graphics.activeFeatures,
-    getInteriorSys: () => slots.getInteriorSys(), getPodiumActive: () => podiumActive,
-    getStreetLife: () => slots.getStreetLife(), getFalling: () => pipelines.falling,
-    getSmoke: () => pipelines.smoke, getPillars: () => slots.getPillars(),
-    getClusterLightsEnabled: () => pipelines.clusterLightsEnabled,
-  })
-
-  // 5. Dynamic resolution governor, quality tiers, upscaler controls & viewport tracking.
-  graphics = createGraphicsSettings({
-    query, canvas, laid, gpu, device, march, farModel, over, pacing, off, phone, budgetTier, hasCompute, stageWorkbench,
-    podiumHost: !!podiumHost, eagerAll: shell.eagerAll, adapterHints: shell.adapterHints,
-    bootAuto: shell.bootAuto, bootDisplay: shell.bootDisplay, bootTier: shell.bootTier, bootFeatures: shell.bootFeatures,
-    initialAutoTier: shell.autoTier, hasExplicitTier: shell.hasExplicitTier, hasSavedTier: shell.hasSavedTier,
-    savedResPrefs: shell.savedResPrefs, savedLegacyGfx: shell.savedLegacyGfx, savedUpPrefs: shell.savedUpPrefs,
-    initialActiveMaxCanvasPixels: shell.activeMaxCanvasPixels, initialUpscaleMode: shell.upscaleMode,
-    initialTaaEnabled: shell.taaEnabled, initialTaaSharpness: shell.taaSharpness,
-    initialUserSetUpscale: shell.userSetUpscale, initialUserSetSharpness: shell.userSetSharpness,
-    initialUserSetMotionBlur: shell.userSetMotionBlur,
-    getFastestMs: () => frameLoop?.fastestMs ?? (1000 / 60),
-    getTelemetry: () => slots.telemetry, getSettingsOpen: () => slots.isSettingsOpen(),
-    getNearPainted: () => pipelines.nearPainted, getFirstDrawn: () => pipelines.firstDrawn,
-    isLost: () => deviceLoss?.isLost() ?? false, setPaused: (v) => { appHsm.setPauseReason('graphics-probe', Boolean(v)); simClock.setPaused(appHsm.simPaused) },
-    getWorkCpuMs: () => frameLoop?.workCpuMs ?? 0, getFlags: () => flags, setFlags: (v) => { flags = v },
-    getGiOverride: () => pipelines.giOverride, getRestirOverride: () => pipelines.restirOverride,
-    getTaaPass: () => pipelines.taaPass, getTaaFailed: () => pipelines.taaFailed,
-    ensureTaa: pipelines.ensureTaa, resetTaa: pipelines.resetTaa,
-    getDynShadowsEnabled: () => pipelines.dynShadowsEnabled, setDynShadowsEnabled: (v) => { pipelines.dynShadowsEnabled = v },
-    getDynShadows: () => pipelines.dynShadows, getDynShadowsSize: () => pipelines.dynShadowsSize,
-    ensureDynShadows: pipelines.ensureDynShadows,
-    getVolCloudsEnabled: () => pipelines.volCloudsEnabled, setVolCloudsEnabled: (v) => { pipelines.volCloudsEnabled = v },
-    getVolClouds: () => pipelines.volClouds, ensureVolClouds: pipelines.ensureVolClouds,
-    getFroxelFogEnabled: () => pipelines.froxelFogEnabled, setFroxelFogEnabled: (v) => { pipelines.froxelFogEnabled = v },
-    getFroxelFog: () => pipelines.froxelFog, ensureFroxelFog: pipelines.ensureFroxelFog,
-    getGiPass: () => pipelines.giPass, ensureGiPass: pipelines.ensureGiPass,
-    getRestirPass: () => pipelines.restirPass, ensureRestirPass: pipelines.ensureRestirPass,
-    getOpeningPasses: () => pipelines.pendingOpenings(),
-    getTaaMs: () => frameLoop?.taaMs ?? 0,
-    getLastFroxelFogActive: () => sceneRenderer?.lastFroxelFogActive ?? false, getFroxelFogMs: () => frameLoop?.froxelFogMs ?? 0,
-    getLastDynShadowActive: () => sceneRenderer?.lastDynShadowActive ?? false, getDynShadowsMs: () => frameLoop?.dynShadowsMs ?? 0,
-    getLastVolCloudsActive: () => sceneRenderer?.lastVolCloudsActive ?? false, getVolCloudsMs: () => frameLoop?.volCloudsMs ?? 0,
-  })
-  onCanvasResize = () => { graphics.onViewportChanged() }
-
-  // 6. Shader pixel probe helper shared with Tier 1 passes & Tier 2 workbench/API.
+  // 4. Shader pixel probe helper shared with Tier 1 passes & Tier 2 workbench/API.
   let shaderProbeGpu: ShaderProbeGpu | null = null
   let pendingShaderProbe: PendingShaderProbe | null = null
   let shaderProbeLoading: Promise<ShaderProbeGpu> | null = null
@@ -356,116 +333,288 @@ async function bootGame(fromColdStudio = false): Promise<GameRuntime> {
       void shaderProbeLoading.then(enqueue, rejectProbe)
     })
 
-  // 7. Scene & overlay pass renderers + main `requestAnimationFrame` loop.
-  // Create `frameLoop` first so `sceneRenderer` receives the live GPU timestamp `clock` for its pre-allocated
-  // pass timestamp descriptors; call `frameLoop.start()` only after `overlayRenderer` and `sceneRenderer` exist.
-  let overlayRenderer!: ReturnType<typeof createOverlayRenderer>
   // The hardware UI pass (#1360), with the same Lite preference as Studio.
   let hwUi: HwUiMount | null = null
   let hwUiStore: Storage | null = null
   try { hwUiStore = localStorage } catch { hwUiStore = null }
-  if (hwUiSwitch(location.search, hwUiStore)) {
+  const mountHwUiIfWanted = () => {
+    if (!hwUiSwitch(location.search, hwUiStore)) return
+    const curDev = device
+    const curFmt = gpu.format
     void Promise.all([import('./hw-ui/mount.ts'), import('./glow.ts')])
       .then(([{ mountHwUi }, { DISPLAY_TRANSFORM_WGSL }]) => mountHwUi({
-        device, format: gpu.format, canvas, display: DISPLAY_TRANSFORM_WGSL, lowGpu: () => graphics.activeTier === 'min',
+        device: curDev, format: curFmt, canvas, display: DISPLAY_TRANSFORM_WGSL, lowGpu: () => graphics.activeTier === 'min',
       }))
-      .then((mounted) => { hwUi = mounted }, (e) => console.warn('hardware UI pass did not start', e))
+      .then((mounted) => { if (device === curDev) hwUi = mounted; else mounted?.destroy() }, (e) => console.warn('hardware UI pass did not start', e))
   }
-  frameLoop = createFrameLoop({
-    query, canvas, context, gpu, device, hsm: appHsm, simClock,
-    isLost: () => deviceLoss?.isLost() ?? false, getLostWhy: () => deviceLoss?.why() ?? '',
-    getPortalAlpha: shell.getPortalAlpha, core, getInner, world, march, farModel, nearLevels, askNowDefault,
-    getSceneRenderer: () => sceneRenderer, getOverlayRenderer: () => overlayRenderer,
-    blit, getHwUi: () => hwUi, taaGlowSrc: pipelines.taaGlowSrc, getTaaPass: () => pipelines.taaPass,
-    getTaaSharpness: () => graphics.taaSharpness, getUpscaleMode: () => graphics.upscaleMode,
-    getFroxelFog: () => pipelines.froxelFog, getShaderProbeGpu: () => shaderProbeGpu,
-    pacing, choice: graphics.choice, fixed: graphics.fixed, clocked: graphics.clocked,
-    hasExplicitTier: shell.hasExplicitTier, hasSavedTier: shell.hasSavedTier,
-    getActiveTier: () => graphics.activeTier, getScale: () => graphics.scale, getFlags: () => flags,
-    fit: graphics.fit, steer: graphics.steer, shedding: graphics.shedding, fixedGpuMs: graphics.fixedGpuMs,
-    drawnScale: graphics.drawnScale, autoDetectCtrl: graphics.autoDetectCtrl,
-    isPendingSettingsApply: () => graphics.pendingSettingsApply,
-    pose: camera.pose, view: camera.view, eyeFine: camera.eyeFine, project: camera.project, walk: camera.walk,
-    getSpeed: () => camera.speed, controls, over, first: camera.first, joined: shell.joined, headlessSession,
-    podiumActive, getPodiumActive: () => podiumActive, podiumHost, arrivalAsked: camera.arrivalAsked,
-    getResting: () => camera.resting, setResting: (on) => { camera.resting = on },
-    restful: camera.restful, leaveLanding: camera.leaveLanding,
-    getAhead: () => camera.ahead, getShot: () => camera.shot,
-    getDriveEnergy: () => camera.driveEnergy, getDriveDrift: () => camera.driveDrift,
-    getPlayedHud: () => slots.getPlayedHud(), shown: atmos.shown, realmLook: atmos.realmLook,
-    getGrade: () => atmos.grade, easeMood: atmos.easeMood, started, seen, off,
-    engineFrame, features, tempo, carplay, roomedBy: localLights.roomedBy, spoiled,
-    getPlayHooks: () => slots.playHooks, getInteriorSys: () => slots.getInteriorSys(),
-    getWalkInSys: () => slots.getWalkInSys(), getPhoneOs: () => slots.getPhoneOs(),
-    getRewind: () => slots.getRewind(), getSmoke: () => pipelines.smoke, getDebris: () => pipelines.debris,
-    getRoadTracks: () => pipelines.roadTracks, getCarWheels: () => pipelines.carWheels,
-    getStaff: () => pipelines.staff, getEars: () => pipelines.ears,
-    getStreetLife: () => slots.getStreetLife(), getNeighborhood: () => slots.getNeighborhood(),
-    getSocial: () => slots.getSocial(), getPillars: () => slots.getPillars(),
-    getMapSys: () => slots.getMapSys(), getSettingsOpen: () => slots.isSettingsOpen(), getTelemetry: () => slots.telemetry,
-    report, isMainSurveyReady: () => camera.mainSurveyReady,
-    isResetInProgress: () => slots.isResetInProgress(),
-    getResetWarmFrames: () => slots.getResetWarmFrames(), decResetWarmFrames: () => slots.decResetWarmFrames(),
-    getTicking: () => slots.ticking, getTickSentAt: () => slots.tickSentAt, setTickSentAt: (at) => { slots.tickSentAt = at },
-    afterDissolve: pipelines.afterDissolve, firstPictured: pipelines.firstPictured, nearPictured: pipelines.nearPictured,
-  })
 
-  overlayRenderer = createOverlayRenderer({
-    device, sceneFormat: gpu.sceneFormat, canvas, phone, query, heroGlassMax: HERO_GLASS_MAX, off, march, farModel,
-    billowsAsked: query.get('billows') !== '0', podiumHost: !!podiumHost, pluginDraws,
-    getHeroRenderer: () => pipelines.heroRenderer, getHeroVehicleMod: () => pipelines.heroVehicleMod,
-    getSourceDisplay: () => slots.sourceDisplay,
-    getStreetMeshOn: () => slots.getStreetMeshOn(), getFalling: () => pipelines.falling,
-    getCarWheels: () => pipelines.carWheels, getShade: () => pipelines.shade, getRoadTracks: () => pipelines.roadTracks,
-    getFolk: () => pipelines.folk, getDebris: () => pipelines.debris, getSmoke: () => pipelines.smoke,
-    getCombat: () => slots.getCombat(), getStaff: () => pipelines.staff, getPodiumRefl: () => pipelines.podiumRefl,
-    getSkyLut: () => pipelines.skyLut, getFroxelFog: () => pipelines.froxelFog, getCatenaryWires: () => pipelines.catenaryWires,
-    getNeighborhood: () => slots.getNeighborhood(), getWalkInSys: () => slots.getWalkInSys(),
-    getInteriorSys: () => slots.getInteriorSys(), getCarplayUnit: () => carplay.unit,
-    getRacing: () => slots.getRacing(), getPlayHooks: () => slots.playHooks,
-    getShaderProbeGpu: () => shaderProbeGpu, getTaaPass: () => pipelines.taaPass,
-    getClock: () => frameLoop.clock, getEagerAll: () => shell.eagerAll, getSeenFirst: () => seen.first,
-    getFroxelFogNeedsReset: () => sceneRenderer.froxelFogNeedsReset,
-    setFroxelFogNeedsReset: (v) => { sceneRenderer.froxelFogNeedsReset = v },
-    shedding: graphics.shedding,
-  })
+  // 5–7. Sun/moon atmosphere, local lights, dynamic resolution governor, scene/overlay renderers & main rAF loop.
+  const buildGpuRenderStack = (opts?: { hour?: number | null; scale?: number; upscaleMode?: typeof shell.upscaleMode; taaEnabled?: boolean; taaSharpness?: number }) => {
+    atmos = createAtmosphere({
+      march, core, query, resetTaa: pipelines.resetTaa, stageWorkbench,
+      getSmoke: () => pipelines.smoke, getDebris: () => pipelines.debris, getWater: () => pipelines.water,
+      getCarWheels: () => pipelines.carWheels, getGrass: () => slots.getGrass(), getRubble: () => slots.getRubble(),
+    })
+    if (opts?.hour !== undefined) atmos.setHour(opts.hour)
 
-  const bayDawn = camera.introAsked && !highwayTest(query) && !shell.joined && STYLE_C
-  sceneRenderer = createSceneRenderer({
-    bayDawn: () => bayDawn && Math.abs((atmos.hour ?? 0) - BAY_DAWN_HOUR) < 0.001,
-    gpu, canvas, march, farModel, pose: camera.pose, shown: atmos.shown, seen, off, started, phone,
-    eagerAll: shell.eagerAll, spaceY: 6_000, clock: frameLoop.clock, overlayPasses: overlayRenderer.overlayPasses, folkSeen, carplay,
-    shedding: graphics.shedding, updateLocalLights: localLights.updateLocalLights,
-    ensurePlanet: pipelines.ensurePlanet, ensureFroxelFog: pipelines.ensureFroxelFog,
-    ensureVolCloudsSize: pipelines.ensureVolCloudsSize, resetTaa: pipelines.resetTaa,
-    getPendingShaderProbe: () => pendingShaderProbe, clearPendingShaderProbe: () => { pendingShaderProbe = null },
-    getLost: () => deviceLoss?.isLost() ?? false, getActiveFeatures: () => graphics.activeFeatures,
-    getBudgetTier: () => budgetTier, getUpscaleMode: () => graphics.upscaleMode,
-    getTaaEnabled: () => graphics.taaEnabled, getTaaPass: () => pipelines.taaPass,
-    getClusterLightsEnabled: () => pipelines.clusterLightsEnabled,
-    getDynShadowsEnabled: () => pipelines.dynShadowsEnabled, getDynShadows: () => pipelines.dynShadows,
-    getSkyLutEnabled: () => pipelines.skyLutEnabled, getSkyLut: () => pipelines.skyLut,
-    getVolCloudsEnabled: () => pipelines.volCloudsEnabled, getVolClouds: () => pipelines.volClouds,
-    getVolCloudsMax: () => pipelines.volCloudsMax,
-    getFroxelFogEnabled: () => pipelines.froxelFogEnabled, getFroxelFog: () => pipelines.froxelFog,
-    getGiOverride: () => pipelines.giOverride, getGiPass: () => pipelines.giPass,
-    getRestirOverride: () => pipelines.restirOverride, getRestirPass: () => pipelines.restirPass,
-    getCatenaryWires: () => pipelines.catenaryWires, getCatenaryEnabled: () => pipelines.catenaryEnabled,
-    getCatenaryShadowsEnabled: () => pipelines.catenaryShadowsEnabled,
-    getLampPhaseOverride: () => localLights.lampPhaseOverride, getFlames: () => slots.flames,
-    getPlanet: () => pipelines.planet, getSkyEggs: () => pipelines.skyEggs,
-    getMarine: () => pipelines.marine, getWater: () => pipelines.water,
-    getRubble: () => slots.getRubble(), getGrass: () => slots.getGrass(),
-    getFolk: () => pipelines.folk, getFalling: () => pipelines.falling,
-    getHeroRenderer: () => pipelines.heroRenderer, getShaderProbeGpu: () => shaderProbeGpu,
-    getPortalDraw: () => slots.portalDraw, getPillars: () => slots.getPillars(), getPlayHooks: () => slots.playHooks,
-  })
+    localLights = createLocalLights({
+      core, pose: camera.pose, march, off, started, features,
+      getPlayHooks: () => slots.playHooks, getActiveFeatures: () => graphics.activeFeatures,
+      getInteriorSys: () => slots.getInteriorSys(), getPodiumActive: () => podiumActive,
+      getStreetLife: () => slots.getStreetLife(), getFalling: () => pipelines.falling,
+      getSmoke: () => pipelines.smoke, getPillars: () => slots.getPillars(),
+      getClusterLightsEnabled: () => pipelines.clusterLightsEnabled,
+    })
+
+    graphics = createGraphicsSettings({
+      query, canvas, laid, gpu, device, march, farModel, over, pacing, off, phone, budgetTier, hasCompute, stageWorkbench,
+      podiumHost: !!podiumHost, eagerAll: shell.eagerAll, adapterHints: shell.adapterHints,
+      bootAuto: shell.bootAuto, bootDisplay: shell.bootDisplay, bootTier: shell.bootTier, bootFeatures: shell.bootFeatures,
+      initialAutoTier: shell.autoTier, hasExplicitTier: shell.hasExplicitTier, hasSavedTier: shell.hasSavedTier,
+      savedResPrefs: shell.savedResPrefs, savedLegacyGfx: shell.savedLegacyGfx, savedUpPrefs: shell.savedUpPrefs,
+      initialActiveMaxCanvasPixels: shell.activeMaxCanvasPixels, initialUpscaleMode: opts?.upscaleMode ?? shell.upscaleMode,
+      initialTaaEnabled: opts?.taaEnabled ?? shell.taaEnabled, initialTaaSharpness: opts?.taaSharpness ?? shell.taaSharpness,
+      initialUserSetUpscale: shell.userSetUpscale, initialUserSetSharpness: shell.userSetSharpness,
+      initialUserSetMotionBlur: shell.userSetMotionBlur,
+      getFastestMs: () => frameLoop?.fastestMs ?? (1000 / 60),
+      getTelemetry: () => slots.telemetry, getSettingsOpen: () => slots.isSettingsOpen(),
+      getNearPainted: () => pipelines.nearPainted, getFirstDrawn: () => pipelines.firstDrawn,
+      isLost: () => deviceLoss?.isLost() ?? false, setPaused: (v) => { appHsm.setPauseReason('graphics-probe', Boolean(v)); simClock.setPaused(appHsm.simPaused) },
+      getWorkCpuMs: () => frameLoop?.workCpuMs ?? 0, getFlags: () => flags, setFlags: (v) => { flags = v },
+      getGiOverride: () => pipelines.giOverride, getRestirOverride: () => pipelines.restirOverride,
+      getTaaPass: () => pipelines.taaPass, getTaaFailed: () => pipelines.taaFailed,
+      ensureTaa: pipelines.ensureTaa, resetTaa: pipelines.resetTaa,
+      getDynShadowsEnabled: () => pipelines.dynShadowsEnabled, setDynShadowsEnabled: (v) => { pipelines.dynShadowsEnabled = v },
+      getDynShadows: () => pipelines.dynShadows, getDynShadowsSize: () => pipelines.dynShadowsSize,
+      ensureDynShadows: pipelines.ensureDynShadows,
+      getVolCloudsEnabled: () => pipelines.volCloudsEnabled, setVolCloudsEnabled: (v) => { pipelines.volCloudsEnabled = v },
+      getVolClouds: () => pipelines.volClouds, ensureVolClouds: pipelines.ensureVolClouds,
+      getFroxelFogEnabled: () => pipelines.froxelFogEnabled, setFroxelFogEnabled: (v) => { pipelines.froxelFogEnabled = v },
+      getFroxelFog: () => pipelines.froxelFog, ensureFroxelFog: pipelines.ensureFroxelFog,
+      getGiPass: () => pipelines.giPass, ensureGiPass: pipelines.ensureGiPass,
+      getRestirPass: () => pipelines.restirPass, ensureRestirPass: pipelines.ensureRestirPass,
+      getOpeningPasses: () => pipelines.pendingOpenings(),
+      getTaaMs: () => frameLoop?.taaMs ?? 0,
+      getLastFroxelFogActive: () => sceneRenderer?.lastFroxelFogActive ?? false, getFroxelFogMs: () => frameLoop?.froxelFogMs ?? 0,
+      getLastDynShadowActive: () => sceneRenderer?.lastDynShadowActive ?? false, getDynShadowsMs: () => frameLoop?.dynShadowsMs ?? 0,
+      getLastVolCloudsActive: () => sceneRenderer?.lastVolCloudsActive ?? false, getVolCloudsMs: () => frameLoop?.volCloudsMs ?? 0,
+    })
+    if (opts?.scale !== undefined) graphics.scale = opts.scale
+    onCanvasResize = () => { graphics.onViewportChanged() }
+
+    // Create `frameLoop` first so `sceneRenderer` receives the live GPU timestamp `clock`.
+    frameLoop = createFrameLoop({
+      query, canvas, context, gpu, device, hsm: appHsm, simClock,
+      isLost: () => deviceLoss?.isLost() ?? false, getLostWhy: () => deviceLoss?.why() ?? '',
+      getPortalAlpha: shell.getPortalAlpha, core, getInner, world, march, farModel, nearLevels, askNowDefault,
+      getSceneRenderer: () => sceneRenderer, getOverlayRenderer: () => overlayRenderer,
+      blit, getHwUi: () => hwUi, taaGlowSrc: pipelines.taaGlowSrc, getTaaPass: () => pipelines.taaPass,
+      getTaaSharpness: () => graphics.taaSharpness, getUpscaleMode: () => graphics.upscaleMode,
+      getFroxelFog: () => pipelines.froxelFog, getShaderProbeGpu: () => shaderProbeGpu,
+      pacing, choice: graphics.choice, fixed: graphics.fixed, clocked: graphics.clocked,
+      hasExplicitTier: shell.hasExplicitTier, hasSavedTier: shell.hasSavedTier,
+      getActiveTier: () => graphics.activeTier, getScale: () => graphics.scale, getFlags: () => flags,
+      fit: graphics.fit, steer: graphics.steer, shedding: graphics.shedding, fixedGpuMs: graphics.fixedGpuMs,
+      drawnScale: graphics.drawnScale, autoDetectCtrl: graphics.autoDetectCtrl,
+      isPendingSettingsApply: () => graphics.pendingSettingsApply,
+      pose: camera.pose, view: camera.view, eyeFine: camera.eyeFine, project: camera.project, walk: camera.walk,
+      getSpeed: () => camera.speed, controls, over, first: camera.first, joined: shell.joined, headlessSession,
+      podiumActive, getPodiumActive: () => podiumActive, podiumHost, arrivalAsked: camera.arrivalAsked,
+      getResting: () => camera.resting, setResting: (on) => { camera.resting = on },
+      restful: camera.restful, leaveLanding: camera.leaveLanding,
+      getAhead: () => camera.ahead, getShot: () => camera.shot,
+      getDriveEnergy: () => camera.driveEnergy, getDriveDrift: () => camera.driveDrift,
+      getPlayedHud: () => slots.getPlayedHud(), shown: atmos.shown, realmLook: atmos.realmLook,
+      getGrade: () => atmos.grade, easeMood: atmos.easeMood, started, seen, off,
+      engineFrame, features, tempo, carplay, roomedBy: localLights.roomedBy, spoiled,
+      getPlayHooks: () => slots.playHooks, getInteriorSys: () => slots.getInteriorSys(),
+      getWalkInSys: () => slots.getWalkInSys(), getPhoneOs: () => slots.getPhoneOs(),
+      getRewind: () => slots.getRewind(), getSmoke: () => pipelines.smoke, getDebris: () => pipelines.debris,
+      getRoadTracks: () => pipelines.roadTracks, getCarWheels: () => pipelines.carWheels,
+      getStaff: () => pipelines.staff, getEars: () => pipelines.ears,
+      getStreetLife: () => slots.getStreetLife(), getNeighborhood: () => slots.getNeighborhood(),
+      getSocial: () => slots.getSocial(), getPillars: () => slots.getPillars(),
+      getMapSys: () => slots.getMapSys(), getSettingsOpen: () => slots.isSettingsOpen(), getTelemetry: () => slots.telemetry,
+      report, isMainSurveyReady: () => camera.mainSurveyReady,
+      isResetInProgress: () => slots.isResetInProgress(),
+      getResetWarmFrames: () => slots.getResetWarmFrames(), decResetWarmFrames: () => slots.decResetWarmFrames(),
+      getTicking: () => slots.ticking, getTickSentAt: () => slots.tickSentAt, setTickSentAt: (at) => { slots.tickSentAt = at },
+      afterDissolve: pipelines.afterDissolve, firstPictured: pipelines.firstPictured, nearPictured: pipelines.nearPictured,
+    })
+
+    overlayRenderer = createOverlayRenderer({
+      device, sceneFormat: gpu.sceneFormat, canvas, phone, query, heroGlassMax: HERO_GLASS_MAX, off, march, farModel,
+      billowsAsked: query.get('billows') !== '0', podiumHost: !!podiumHost, pluginDraws,
+      getHeroRenderer: () => pipelines.heroRenderer, getHeroVehicleMod: () => pipelines.heroVehicleMod,
+      getSourceDisplay: () => slots.sourceDisplay,
+      getStreetMeshOn: () => slots.getStreetMeshOn(), getFalling: () => pipelines.falling,
+      getCarWheels: () => pipelines.carWheels, getShade: () => pipelines.shade, getRoadTracks: () => pipelines.roadTracks,
+      getFolk: () => pipelines.folk, getDebris: () => pipelines.debris, getSmoke: () => pipelines.smoke,
+      getCombat: () => slots.getCombat(), getStaff: () => pipelines.staff, getPodiumRefl: () => pipelines.podiumRefl,
+      getSkyLut: () => pipelines.skyLut, getFroxelFog: () => pipelines.froxelFog, getCatenaryWires: () => pipelines.catenaryWires,
+      getNeighborhood: () => slots.getNeighborhood(), getWalkInSys: () => slots.getWalkInSys(),
+      getInteriorSys: () => slots.getInteriorSys(), getCarplayUnit: () => carplay.unit,
+      getRacing: () => slots.getRacing(), getPlayHooks: () => slots.playHooks,
+      getShaderProbeGpu: () => shaderProbeGpu, getTaaPass: () => pipelines.taaPass,
+      getClock: () => frameLoop.clock, getEagerAll: () => shell.eagerAll, getSeenFirst: () => seen.first,
+      getFroxelFogNeedsReset: () => sceneRenderer.froxelFogNeedsReset,
+      setFroxelFogNeedsReset: (v) => { sceneRenderer.froxelFogNeedsReset = v },
+      shedding: graphics.shedding,
+    })
+
+    const bayDawn = camera.introAsked && !highwayTest(query) && !shell.joined && STYLE_C
+    sceneRenderer = createSceneRenderer({
+      bayDawn: () => bayDawn && Math.abs((atmos.hour ?? 0) - BAY_DAWN_HOUR) < 0.001,
+      gpu, canvas, march, farModel, pose: camera.pose, shown: atmos.shown, seen, off, started, phone,
+      eagerAll: shell.eagerAll, spaceY: 6_000, clock: frameLoop.clock, overlayPasses: overlayRenderer.overlayPasses, folkSeen, carplay,
+      shedding: graphics.shedding, updateLocalLights: localLights.updateLocalLights,
+      ensurePlanet: pipelines.ensurePlanet, ensureFroxelFog: pipelines.ensureFroxelFog,
+      ensureVolCloudsSize: pipelines.ensureVolCloudsSize, resetTaa: pipelines.resetTaa,
+      getPendingShaderProbe: () => pendingShaderProbe, clearPendingShaderProbe: () => { pendingShaderProbe = null },
+      getLost: () => deviceLoss?.isLost() ?? false, getActiveFeatures: () => graphics.activeFeatures,
+      getBudgetTier: () => budgetTier, getUpscaleMode: () => graphics.upscaleMode,
+      getTaaEnabled: () => graphics.taaEnabled, getTaaPass: () => pipelines.taaPass,
+      getClusterLightsEnabled: () => pipelines.clusterLightsEnabled,
+      getDynShadowsEnabled: () => pipelines.dynShadowsEnabled, getDynShadows: () => pipelines.dynShadows,
+      getSkyLutEnabled: () => pipelines.skyLutEnabled, getSkyLut: () => pipelines.skyLut,
+      getVolCloudsEnabled: () => pipelines.volCloudsEnabled, getVolClouds: () => pipelines.volClouds,
+      getVolCloudsMax: () => pipelines.volCloudsMax,
+      getFroxelFogEnabled: () => pipelines.froxelFogEnabled, getFroxelFog: () => pipelines.froxelFog,
+      getGiOverride: () => pipelines.giOverride, getGiPass: () => pipelines.giPass,
+      getRestirOverride: () => pipelines.restirOverride, getRestirPass: () => pipelines.restirPass,
+      getCatenaryWires: () => pipelines.catenaryWires, getCatenaryEnabled: () => pipelines.catenaryEnabled,
+      getCatenaryShadowsEnabled: () => pipelines.catenaryShadowsEnabled,
+      getLampPhaseOverride: () => localLights.lampPhaseOverride, getFlames: () => slots.flames,
+      getPlanet: () => pipelines.planet, getSkyEggs: () => pipelines.skyEggs,
+      getMarine: () => pipelines.marine, getWater: () => pipelines.water,
+      getRubble: () => slots.getRubble(), getGrass: () => slots.getGrass(),
+      getFolk: () => pipelines.folk, getFalling: () => pipelines.falling,
+      getHeroRenderer: () => pipelines.heroRenderer, getShaderProbeGpu: () => shaderProbeGpu,
+      getPortalDraw: () => slots.portalDraw, getPillars: () => slots.getPillars(), getPlayHooks: () => slots.playHooks,
+    })
+  }
+
+  buildGpuRenderStack()
+  mountHwUiIfWanted()
   frameLoop.start()
+
+  const syncEngineGlobals = () => {
+    const g = (globalThis as { engine?: Record<string, unknown> }).engine
+    if (!g) return
+    g.gpu = gpu
+    g.world = world
+    g.march = march
+    g.shaders = pipelines.shaders
+    g.renderGraphStats = () => ({
+      march: march.renderGraphStats?.() ?? null,
+      overlay: overlayRenderer?.renderGraph?.stats() ?? null,
+    })
+    g.recoveryCount = () => deviceLoss?.recoveryCount() ?? 0
+    g.drawnFrames = () => frameLoop?.drawnFrames ?? 0
+  }
+  slots.syncEngineGlobals = syncEngineGlobals
+
+  // Unified GPU teardown + in-place `device.lost` recovery without page reload (#1495).
+  let recoveringGpu = false
+  const recoverGpu = async (_info: { reason: string; message: string }): Promise<boolean> => {
+    if (recoveringGpu) return false
+    recoveringGpu = true
+    try {
+      const prevHour = atmos.hour
+      const prevScale = graphics.scale
+      const prevUpscaleMode = graphics.upscaleMode
+      const prevTaaEnabled = graphics.taaEnabled
+      const prevTaaSharpness = graphics.taaSharpness
+      const keptEars = pipelines.ears
+      const keptSoundVoice = pipelines.soundVoice
+
+      // 1. Unified destroy() across every active GPU render pass, RenderGraph, target, and World.
+      const safe = (fn?: () => void) => { try { fn?.() } catch { /* old device already lost */ } }
+      safe(() => frameLoop.destroy())
+      safe(() => overlayRenderer.destroy?.())
+      safe(() => slots.destroyTier2Gpu?.())
+      safe(() => shaderProbeGpu?.destroy())
+      shaderProbeGpu = null
+      shaderProbeLoading = null
+      if (pendingShaderProbe) {
+        pendingShaderProbe.reject(new Error('WebGPU device lost'))
+        pendingShaderProbe = null
+      }
+      safe(() => hwUi?.destroy())
+      hwUi = null
+      safe(() => pipelines.destroy())
+      safe(() => graphics.destroy())
+      safe(() => world.destroy())
+
+      // 2. Request a fresh WebGPU adapter/device (retry briefly in case the GPU process is still restarting).
+      let nextGpu: Gpu | null = null
+      const delays = [0, 150, 400, 800]
+      for (let attempt = 0; attempt < delays.length; attempt++) {
+        if (delays[attempt] > 0) await new Promise<void>((r) => setTimeout(r, delays[attempt]))
+        if (deviceLoss?.isUnloading()) return false
+        try {
+          nextGpu = await openGpu()
+          break
+        } catch {
+          nextGpu = null
+        }
+      }
+      if (!nextGpu) return false
+      const nextCtx = canvas.getContext('webgpu')
+      if (!nextCtx) return false
+      nextCtx.configure({
+        device: nextGpu.device,
+        format: nextGpu.format,
+        alphaMode: shell.getPortalAlpha() ? 'premultiplied' : 'opaque',
+      })
+
+      // 3. Swap active GPU handles and rebuild World + Pipelines + Renderers in-place.
+      gpu = nextGpu
+      device = nextGpu.device
+      context = nextCtx
+      hasCompute = typeof device.createComputePipelineAsync === 'function'
+      world = shell.createWorld(device)
+      world.restsWhenWhole = !!globalThis.VW_LANDING
+      world.onPoolBuffer = () => march.rebind()
+
+      await openGpuPipelines({ skipSound: true, upscaleMode: prevUpscaleMode, taaEnabled: prevTaaEnabled })
+      pipelines.ears = keptEars
+      pipelines.soundVoice = keptSoundVoice
+      pipelines.firstPictured()
+      pipelines.nearPictured()
+      pipelines.finishLoading()
+
+      // Seed sectors around the preserved camera pose immediately.
+      const v = camera.view()
+      world.update(v.eyeFine ?? v.eye)
+      buildGpuRenderStack({
+        hour: prevHour,
+        scale: prevScale,
+        upscaleMode: prevUpscaleMode,
+        taaEnabled: prevTaaEnabled,
+        taaSharpness: prevTaaSharpness,
+      })
+      mountHwUiIfWanted()
+      deviceLoss?.rebind(gpu)
+      appHsm.setPauseReason('lost', false)
+      simClock.setPaused(appHsm.simPaused)
+      syncEngineGlobals()
+      frameLoop.start()
+      over.notice('Graphics recovered.', 2500)
+      return true
+    } catch (err) {
+      console.warn('GPU device recovery failed:', err)
+      return false
+    } finally {
+      recoveringGpu = false
+    }
+  }
+  recoverGpuFn = recoverGpu
 
   let worldChunksReleased = false
   let worldCoreReleased = false
   const runtime: GameRuntime = {
-    device,
+    get device() { return device },
     setRunning(running) {
       frameLoop.setShellSuspended(!running)
       if (running) {
@@ -529,6 +678,7 @@ async function bootGame(fromColdStudio = false): Promise<GameRuntime> {
         set scale(v: number) { graphics.scale = v; pacing.governor.pin(v) },
       },
     })
+    syncEngineGlobals()
     void pipelines.nearPicture.then(async () => {
       if (camera.introAsked && !highwayTest(query) && !shell.joined) {
         // Stream the car and the pursuers behind the loader. The first
