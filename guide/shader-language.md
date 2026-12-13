@@ -59,3 +59,29 @@ Two domain-independent example shaders live in `engine/shader/examples/`:
    ```
    This compiles the shader offline, dispatches generated WGSL alongside the hand-written reference on the same WebGPU adapter and controlled input grid (mask boundaries, oblique angles, dark/light colours), checks actual readback pixels, confirms a deliberate broken control fails the check, verifies scoped edits leave unrelated pixels bit-identical, and compares warm execution time in alternating paired rounds separately from cold compile time.
 4. **Capture mistakes as replayable regressions:** whenever a human or agent hits a recurring mistake or awkward edit, add a case to `NEGATIVE_CASES` in `engine/shader/examples/regressions.ts` with its expected diagnostic code and line so future compiler revisions are measured against real failures.
+
+## Compare the same material on a lit surface
+
+Run the fragment check from the repository root. Set `SHADER_FRAMES` to save the full 896 × 512 PNGs for inspection.
+
+```bash
+SHADER_FRAMES=/tmp/shader-frames node engine/test/shader-fragment.mjs
+```
+
+Each view has an untreated frame, a hand-written reference and the generated result. The camera stays fixed as a triangle strip forms a curved panel or a tilted stone slab. A second slab pose brings the view close to grazing. Each comparison uses the same pose, illumination and procedural inputs, without starting the game.
+
+| Pixel | Expected result |
+|---|---|
+| Paint mask below 0.5 | Trim keeps its original colour. |
+| Paint mask exactly 0.5 | Tint is off. Metallic darkening is active and visible toward grazing angles. |
+| Paint mask above 0.5 | Tint ramps to full strength at 0.65. |
+| Wet mask at most 0.05 or marking mask at least 0.5 | Colour and roughness stay unchanged. |
+| Fully wet, unmarked stone | Roughness drops from 0.82 to 0.14. The stone darkens and picks up sky colour at grazing angles. |
+
+For another comparison, pass the successful compiler result to `fragmentShader` in `engine/shader/fragment.ts`. The adapter supports the two example input and output layouts. Use `createFixture(device)` in `engine/shader/offscreen.ts` to compile the WGSL with the bytes from `packParams`, set the tilt and light with `pose`, then await `capture`. Read the three four-channel arrays in row order from the top left.
+
+- `material` holds linear RGB and roughness as 32-bit floats.
+- `masks` holds paint or wet coverage, marking coverage, the normal–view dot product and a surface-presence flag as half-float bits.
+- `lit` holds opaque sRGB bytes. The check requires exact protected material values and allows one display step for rounding.
+
+Await each capture or measurement before starting another, then call `destroy()`. The test reports first shader-module and pipeline creation separately from 16 alternating pairs of warm render passes after four warm-up pairs. It uses GPU timestamps when available and queue completion wall time otherwise. The timings include geometry, lighting and all three attachments. Compare them on the same adapter.

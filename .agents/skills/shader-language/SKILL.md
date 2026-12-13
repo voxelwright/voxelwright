@@ -42,8 +42,14 @@ Version 1, 2026-12-13 (#1527, vision #1525). Zero-dependency strict TypeScript c
 - **Cold compile (separate from warm):** TS compiler `~3.4 ms`; WebGPU shader module + compute pipeline `~4.2 ms` (generated) vs `~3.8 ms` (reference).
 - **Warm execution (16 alternating AB/BA paired rounds × 2,097,152 pixel evals/sample, 4 warmup):** GPU timestamp median `1.725 ms` (generated) vs `1.724 ms` (reference), ratio `1.001x` (paced wall median `2.287 ms` vs `2.283 ms`, `1.002x`). Note: this compute kernel is memory-bandwidth-bound, so `~1.00x` confirms generated WGSL adds no measurable overhead over hand-written WGSL on this workload rather than isolating ALU throughput.
 
+## Fragment parity (#1534)
+
+- `SHADER_FRAMES=/tmp/shader-frames node engine/test/shader-fragment.mjs` runs the offscreen raster fixture through the GPU turn queue. Inspect the matched untreated, generated and independent reference frames for each pose. The broken control drops only the metallic mask multiplier.
+- `engine/shader/fragment.ts` adapts the two example contracts. Keep `huskApplyPaintTint` and `huskMetallicFlop` as the paint oracle. At exactly 0.5 tint must be absent, while the metallic response can darken grazing pixels. Markings at 0.5 retain their original colour and roughness.
+- `engine/shader/offscreen.ts` reads back linear RGBA (roughness in A), half-float masks and angles, and sRGB bytes. Check protected linear values exactly. Measure the first pipeline creation separately from paired warm passes. Timestamp queries cover the whole pass, including lighting and attachments.
+
 ## Known limits & refresh triggers
 
-- **Not yet built (intentional scope of #1527):** texture sampling, fragment/vertex stage IO, live renderer integration (`engine/page/*` untouched), Studio graph UI, natural-language edit driver, and model accuracy benchmarks.
+- **Still outside the fixture:** texture sampling, general-purpose stage IO, live renderer integration (`engine/page/*` untouched), Studio graph UI, natural-language edit driver, and model accuracy benchmarks.
 - **Unverified hardware:** Apple Silicon / WebKit Metal and mobile GPUs have not yet been benchmarked on `shader-gpu-parity.mjs` (single-exit codegen and reserved-word protection follow `raw-webgpu` rules, but Safari Metal compile times remain unmeasured).
 - **Refresh when:** adding texture/sampler types, fragment stage emission, live renderer integration, or measuring new hardware or model edit benchmarks.
