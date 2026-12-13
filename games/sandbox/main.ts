@@ -28,13 +28,15 @@ export interface SandboxGame {
   teardown(): Promise<void>
 }
 
-function createSandboxCourtyardPlugin(canvas: HTMLCanvasElement | null): EnginePlugin<SandboxServices> {
+function createSandboxCourtyardPlugin(canvas: HTMLCanvasElement | null, rain: boolean): EnginePlugin<SandboxServices> {
+  let paving: Awaited<ReturnType<typeof import('./paving.ts').createPaving>> | undefined
   const ctx2d = canvas ? canvas.getContext('2d') : null
 
   return {
     id: 'sandbox:courtyard',
     order: 10,
-    boot(ctx) {
+    async boot(ctx) {
+      if (rain && canvas) paving = await (await import('./paving.ts')).createPaving(canvas.width, canvas.height)
       const courtyard = createVoxelCourtyard()
       ctx.services.courtyard = courtyard
       ctx.services.vehicleCollider = courtyard
@@ -50,11 +52,17 @@ function createSandboxCourtyardPlugin(canvas: HTMLCanvasElement | null): EngineP
       const w = canvas.width
       const h = canvas.height
       const scale = Math.min(w, h) / (courtyard.halfExtentM * 2.2)
-      const cx = w / 2
-      const cy = h / 2
+      const cx = w / 2 - (paving ? car.state.x * scale : 0)
+      const cy = h / 2 - (paving ? car.state.z * scale : 0)
 
       ctx2d.fillStyle = '#141921'
       ctx2d.fillRect(0, 0, w, h)
+      if (paving) {
+        const t = ctx.clock.simTime
+        const amount = 0.5 - 0.5 * Math.cos(t * Math.PI / 8)
+        const sun = 0.7 + 0.28 * Math.cos(t * Math.PI / 6)
+        ctx2d.drawImage(paving.draw(cx, cy, scale, courtyard.halfExtentM, amount, sun), 0, 0)
+      }
       ctx2d.strokeStyle = '#52745c'
       ctx2d.lineWidth = 2
       ctx2d.strokeRect(cx - courtyard.halfExtentM * scale, cy - courtyard.halfExtentM * scale, courtyard.halfExtentM * 2 * scale, courtyard.halfExtentM * 2 * scale)
@@ -75,6 +83,8 @@ function createSandboxCourtyardPlugin(canvas: HTMLCanvasElement | null): EngineP
       ctx2d.restore()
     },
     teardown(ctx) {
+      paving?.destroy()
+      paving = undefined
       ctx.services.vehicleCollider = null
       ctx.services.courtyard = undefined
     },
@@ -82,7 +92,7 @@ function createSandboxCourtyardPlugin(canvas: HTMLCanvasElement | null): EngineP
 }
 
 /** Boots the standalone Sandbox courtyard + drivable car game via `createEngine` + `engine.use`. */
-export async function bootSandboxGame(options: { readonly canvas?: HTMLCanvasElement | null; readonly fixedDt?: number } = {}): Promise<SandboxGame> {
+export async function bootSandboxGame(options: { readonly canvas?: HTMLCanvasElement | null; readonly fixedDt?: number; readonly rain?: boolean } = {}): Promise<SandboxGame> {
   const services: SandboxServices = {}
   const engine = createEngine<SandboxServices>({
     fixedDt: options.fixedDt ?? 1 / 60,
@@ -92,7 +102,7 @@ export async function bootSandboxGame(options: { readonly canvas?: HTMLCanvasEle
   })
 
   engine
-    .use(createSandboxCourtyardPlugin(options.canvas ?? null))
+    .use(createSandboxCourtyardPlugin(options.canvas ?? null, options.rain ?? false))
     .use(createVehicleKitPlugin<SandboxServices>({
       requires: ['sandbox:courtyard'],
       car: { id: 'sandbox-courtyard-car', startX: 0, startY: 0, startZ: 0, startYaw: 0 },
@@ -124,7 +134,7 @@ export async function bootSandboxGame(options: { readonly canvas?: HTMLCanvasEle
 if (typeof document !== 'undefined') {
   const canvas = document.querySelector<HTMLCanvasElement>('#sandbox-canvas')
   if (canvas) {
-    void bootSandboxGame({ canvas }).then((game) => {
+    void bootSandboxGame({ canvas, rain: new URLSearchParams(location.search).get('rain') === '1' }).then((game) => {
       const held = new Set<string>()
       const syncInput = () => {
         game.car.setInput({

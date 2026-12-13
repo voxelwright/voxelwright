@@ -26,6 +26,7 @@ import { createCarEntryRuntime, type CarEntryRuntime } from './car-entry-runtime
 import { createLocalRealmUi, type LocalRealmUiController } from './local-ui.ts'
 import { createMapNav } from './map-nav.ts'
 import { createMoverBridge, createPersonShadow } from './physics-bridge.ts'
+import { runPacedSlices, secondarySliceDelayMs } from './pipelines.ts'
 import { createPlayFeatures, type PlayFeaturesController } from './play-features.ts'
 import { createRecovery, stageRecoveryGround } from './recovery.ts'
 import { initRacingBoot, type RacingBootDeps, type RacingBootHandle } from './racing-boot.ts'
@@ -70,7 +71,16 @@ export async function bootTier2(ctx: EngineContext<GameServices>): Promise<void>
   const getFlags = () => env.flags
   const setFlags = (v: number) => { env.flags = v }
   const getPodiumActive = () => env.podiumActive
-  const setPodiumActive = (active: boolean) => { env.podiumActive = active }
+  const setPodiumActive = (active: boolean) => {
+    env.podiumActive = active
+    if (active && pipelines.heroRenderer?.warmMode) {
+      void pipelines.heroRenderer.warmMode({
+        velocityMode: 'colour',
+        mirrored: true,
+        detailAtlas: pipelines.heroSurfaceMaskOn && !phone,
+      })
+    }
+  }
 
   const {
     core, getInner, swapInner, grid, merge, nearMain, applyMainBudget,
@@ -356,17 +366,24 @@ export async function bootTier2(ctx: EngineContext<GameServices>): Promise<void>
     )
   }
   if (!eagerAll) {
-    // (Held for by the arrival's loader too, main/behind-loader.ts: these overlays' pipelines are made here, after the
-    // preset's shaders were warmed, #1063.)
-    const all = (ws: (Promise<void> | undefined)[]) => Promise.allSettled(ws).then(() => {})
-    void behind('overlay shaders', new Promise<void>((done) => setTimeout(() => {
-      if (deviceLoss.isLost()) { done(); return }
-      const first = all([falling.warm?.(), folk.warm?.(), carWheels.warm?.(), shade.warm?.(), roadTracks.warm?.()])
-      setTimeout(() => {
-        if (deviceLoss.isLost()) { done(); return }
-        void Promise.all([first, all([debris.warm?.(), smoke.warm?.(), water.warm?.(), marine.warm?.(), staff.warm?.()])]).then(() => done())
-      }, 0)
-    }, 0)))
+    // Pace Tier-2 overlay warmup one pass at a time through `runPacedSlices` instead of dumping 100+ pipelines
+    // into simultaneous `Promise.allSettled` bursts, which blocked WebKit's serial Metal queue for seconds (#1573).
+    const overlaySlices: (() => unknown)[] = [
+      () => carWheels.warm?.(),
+      () => falling.warm?.(),
+      () => folk.warm?.(),
+      () => shade.warm?.(),
+      () => roadTracks.warm?.(),
+      () => debris.warm?.(),
+      () => smoke.warm?.(),
+      () => water.warm?.(),
+      () => marine.warm?.(),
+      () => staff.warm?.(),
+    ]
+    void behind('overlay shaders', runPacedSlices(overlaySlices, {
+      delayMs: secondarySliceDelayMs(phone),
+      isStopped: () => deviceLoss.isLost() || gpuSvc.gpuGeneration !== bootGen,
+    }))
   }
 
   const wake = () => { sim.bodies = Math.max(sim.bodies, 1) }

@@ -61,6 +61,10 @@ export interface HwUiStats {
   translucent: boolean
   /** Thread time of the last `encode`, ms. */
   encodeMs: number
+  /** Pipelines compiled so far on this renderer (#1573). */
+  compiledPipelines: number
+  /** Pipelines queued for lazy async compilation (#1573). */
+  pendingPipelines: number
 }
 
 export interface HwUiRenderer {
@@ -79,6 +83,11 @@ export interface HwUiOptions {
   format: GPUTextureFormat
   /** WGSL defining `fn displayColor(x: vec3f) -> vec3f`; the engine passes glow.ts `DISPLAY_TRANSFORM_WGSL`. */
   display?: string
+  /**
+   * When true, compiles only the pipelines actually needed by the active theme/path, sequentially (max 1 in-flight)
+   * on demand, returning `false` from `encode` until ready so CSS hardware stays visible with zero boot stall (#1573).
+   */
+  lazy?: boolean
 }
 
 /** Vertex attributes of one instance, from the shared layout table. */
@@ -154,10 +163,14 @@ async function compiled(device: GPUDevice, label: string, code: string): Promise
 
 export async function createHwUiRenderer(device: GPUDevice, options: HwUiOptions): Promise<HwUiRenderer> {
   const storageFormat = options.format === 'bgra8unorm' && device.features?.has('bgra8unorm-storage') ? 'bgra8unorm' : 'rgba8unorm'
-  const [downModule, uiModule] = await Promise.all([
-    compiled(device, 'hw-ui-down', DOWN_WGSL),
-    compiled(device, 'hw-ui', uiWgsl(options.display, storageFormat)),
-  ])
+  const lazy = Boolean(options.lazy)
+  let downModule: GPUShaderModule | null = null
+  const uiModule = lazy
+    ? await compiled(device, 'hw-ui', uiWgsl(options.display, storageFormat))
+    : (await Promise.all([
+        compiled(device, 'hw-ui-down', DOWN_WGSL).then((m) => { downModule = m; return m }),
+        compiled(device, 'hw-ui', uiWgsl(options.display, storageFormat)),
+      ]))[1]
   const sampler = device.createSampler({ label: 'hw-ui', magFilter: 'linear', minFilter: 'linear', mipmapFilter: 'linear', addressModeU: 'clamp-to-edge', addressModeV: 'clamp-to-edge' })
 
   const downLayout = device.createBindGroupLayout({
@@ -183,32 +196,13 @@ export async function createHwUiRenderer(device: GPUDevice, options: HwUiOptions
     ],
   })
   // Explicit layouts: the opaque variant drops the glass code, and its bind groups must still fit.
-  const downPipe = await device.createComputePipelineAsync({
-    label: 'hw-ui-down',
-    layout: device.createPipelineLayout({ bindGroupLayouts: [downLayout] }),
-    compute: { module: downModule, entryPoint: 'down' },
-  })
+  const downPipeLayout = device.createPipelineLayout({ bindGroupLayouts: [downLayout] })
   const uiPipeLayout = device.createPipelineLayout({ bindGroupLayouts: [uiLayout] })
   const blend: GPUBlendState = {
     color: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
     alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
   }
   const layer = { format: 'rgba8unorm' as const, blend }
-  const uiPipes = (translucent: boolean, bake: boolean) => Promise.all(MATERIALS.map(name => device.createRenderPipelineAsync({
-    label: `hw-ui-${bake ? 'bake-' : ''}${translucent ? 'glass' : 'opaque'}-${name}`,
-    layout: uiPipeLayout,
-    vertex: {
-      module: uiModule, entryPoint: 'vsUi',
-      buffers: [{ arrayStride: PRIM_BYTES, stepMode: 'instance', attributes: PRIM_ATTRIBUTES }],
-    },
-    fragment: { module: uiModule, entryPoint: (bake ? 'bake' : 'fs') + name, targets: bake ? [layer, layer] : [{ format: options.format, blend }], constants: { TRANSLUCENT: translucent ? 1 : 0 } },
-    primitive: { topology: 'triangle-strip' },
-  })))
-  const wipe = device.createRenderPipelineAsync({
-    label: 'hw-ui-wipe', layout: uiPipeLayout,
-    vertex: { module: uiModule, entryPoint: 'vsCover' },
-    fragment: { module: uiModule, entryPoint: 'wipe', targets: [{ format: layer.format }, { format: layer.format }] },
-  })
   const compute = GPUShaderStage.COMPUTE
   const coverLayout = device.createBindGroupLayout({ label: 'hw-ui-cover', entries: [
     { binding: 0, visibility: compute, buffer: { type: 'uniform' } },
@@ -219,10 +213,7 @@ export async function createHwUiRenderer(device: GPUDevice, options: HwUiOptions
     { binding: 6, visibility: compute, texture: { sampleType: 'float' } },
     { binding: 7, visibility: compute, storageTexture: { format: storageFormat } },
   ] })
-  const cover = device.createComputePipelineAsync({
-    label: 'hw-ui-cover', layout: device.createPipelineLayout({ bindGroupLayouts: [coverLayout] }),
-    compute: { module: uiModule, entryPoint: 'resolveCover' },
-  })
+  const coverPipeLayout = device.createPipelineLayout({ bindGroupLayouts: [coverLayout] })
   // Main-swapchain retained composite (#1493): shares baked surfaces without needing a storage overlay canvas.
   const frag = GPUShaderStage.FRAGMENT
   const coverBlendLayout = device.createBindGroupLayout({ label: 'hw-ui-cover-blend', entries: [
@@ -233,31 +224,161 @@ export async function createHwUiRenderer(device: GPUDevice, options: HwUiOptions
     { binding: 5, visibility: frag, texture: { sampleType: 'float' } },
     { binding: 6, visibility: frag, texture: { sampleType: 'float' } },
   ] })
-  const coverBlend = device.createRenderPipelineAsync({
-    label: 'hw-ui-cover-blend',
-    layout: device.createPipelineLayout({ bindGroupLayouts: [coverBlendLayout] }),
-    vertex: { module: uiModule, entryPoint: 'vsCover' },
-    fragment: { module: uiModule, entryPoint: 'fsCover', targets: [{ format: options.format, blend }] },
-  })
+  const coverBlendPipeLayout = device.createPipelineLayout({ bindGroupLayouts: [coverBlendLayout] })
   // Sum only incident light here. Each material samples it before its
   // own shading, so a dark gasket, metal fastener or solid key can mask it.
   const guideLayout = device.createBindGroupLayout({ entries: [
     { binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
     { binding: 1, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
   ] })
+  const guidePipeLayout = device.createPipelineLayout({ bindGroupLayouts: [guideLayout] })
   const add: GPUBlendComponent = { srcFactor: 'one', dstFactor: 'one', operation: 'add' }
-  const guide = device.createRenderPipelineAsync({
+
+  const uiKey = (translucent: boolean, bake: boolean, family: number) =>
+    `ui:${bake ? 'bake' : 'direct'}:${translucent ? 'glass' : 'opaque'}:${family}`
+  const makeUiPipe = (translucent: boolean, bake: boolean, family: number): Promise<GPURenderPipeline> => {
+    const name = MATERIALS[family]
+    return device.createRenderPipelineAsync({
+      label: `hw-ui-${bake ? 'bake-' : ''}${translucent ? 'glass' : 'opaque'}-${name}`,
+      layout: uiPipeLayout,
+      vertex: {
+        module: uiModule, entryPoint: 'vsUi',
+        buffers: [{ arrayStride: PRIM_BYTES, stepMode: 'instance', attributes: PRIM_ATTRIBUTES }],
+      },
+      fragment: { module: uiModule, entryPoint: (bake ? 'bake' : 'fs') + name, targets: bake ? [layer, layer] : [{ format: options.format, blend }], constants: { TRANSLUCENT: translucent ? 1 : 0 } },
+      primitive: { topology: 'triangle-strip' },
+    })
+  }
+  const makeDownPipe = async (): Promise<GPUComputePipeline> => {
+    const mod = downModule ?? (downModule = await compiled(device, 'hw-ui-down', DOWN_WGSL))
+    return device.createComputePipelineAsync({
+      label: 'hw-ui-down',
+      layout: downPipeLayout,
+      compute: { module: mod, entryPoint: 'down' },
+    })
+  }
+  const makeWipePipe = (): Promise<GPURenderPipeline> => device.createRenderPipelineAsync({
+    label: 'hw-ui-wipe', layout: uiPipeLayout,
+    vertex: { module: uiModule, entryPoint: 'vsCover' },
+    fragment: { module: uiModule, entryPoint: 'wipe', targets: [{ format: layer.format }, { format: layer.format }] },
+  })
+  const makeCoverPipe = (): Promise<GPUComputePipeline> => device.createComputePipelineAsync({
+    label: 'hw-ui-cover', layout: coverPipeLayout,
+    compute: { module: uiModule, entryPoint: 'resolveCover' },
+  })
+  const makeCoverBlendPipe = (): Promise<GPURenderPipeline> => device.createRenderPipelineAsync({
+    label: 'hw-ui-cover-blend',
+    layout: coverBlendPipeLayout,
+    vertex: { module: uiModule, entryPoint: 'vsCover' },
+    fragment: { module: uiModule, entryPoint: 'fsCover', targets: [{ format: options.format, blend }] },
+  })
+  const makeGuidePipe = (): Promise<GPURenderPipeline> => device.createRenderPipelineAsync({
     label: 'hw-ui-guides',
-    layout: device.createPipelineLayout({ bindGroupLayouts: [guideLayout] }),
+    layout: guidePipeLayout,
     vertex: { module: uiModule, entryPoint: 'vsGuide',
       buffers: [{ arrayStride: PRIM_BYTES, stepMode: 'instance', attributes: PRIM_ATTRIBUTES }] },
     fragment: { module: uiModule, entryPoint: 'fsGuide',
       targets: [{ format: 'rgba16float', blend: { color: add, alpha: add } }] },
     primitive: { topology: 'triangle-strip' },
   })
-  const [opaque, glass, bakeOpaque, bakeGlass, wipePipe, coverPipe, coverBlendPipe, guidePipe] = await Promise.all([
-    uiPipes(false, false), uiPipes(true, false), uiPipes(false, true), uiPipes(true, true), wipe, cover, coverBlend, guide,
-  ])
+
+  const renderPipes = new Map<string, GPURenderPipeline>()
+  const computePipes = new Map<string, GPUComputePipeline>()
+  const queuedKeys = new Set<string>()
+  const compileQueue: string[] = []
+  let compilingQueue = false
+  let destroyed = false
+  let lazyCompileError: unknown = null
+
+  const buildByKey = async (key: string): Promise<void> => {
+    if (destroyed || renderPipes.has(key) || computePipes.has(key)) return
+    if (key === 'down') {
+      const p = await makeDownPipe()
+      if (!destroyed) computePipes.set(key, p)
+    } else if (key === 'cover') {
+      const p = await makeCoverPipe()
+      if (!destroyed) computePipes.set(key, p)
+    } else if (key === 'wipe') {
+      const p = await makeWipePipe()
+      if (!destroyed) renderPipes.set(key, p)
+    } else if (key === 'coverBlend') {
+      const p = await makeCoverBlendPipe()
+      if (!destroyed) renderPipes.set(key, p)
+    } else if (key === 'guide') {
+      const p = await makeGuidePipe()
+      if (!destroyed) renderPipes.set(key, p)
+    } else if (key.startsWith('ui:')) {
+      const [, mode, trans, fam] = key.split(':')
+      const p = await makeUiPipe(trans === 'glass', mode === 'bake', Number(fam))
+      if (!destroyed) renderPipes.set(key, p)
+    }
+  }
+
+  const inBrowser = typeof requestAnimationFrame === 'function'
+  const ua = typeof navigator !== 'undefined' ? (navigator.userAgent ?? '') : ''
+  const isWebKitBrowser = inBrowser && /AppleWebKit/i.test(ua) && !/(?:Chrome|Chromium|Edg|OPR|Firefox)\//i.test(ua)
+  const yieldStep = (): Promise<void> => new Promise<void>((resolve) => {
+    if (!inBrowser) { resolve(); return }
+    requestAnimationFrame(() => {
+      if (isWebKitBrowser) setTimeout(resolve, 32)
+      else resolve()
+    })
+  })
+
+  const drainQueue = () => {
+    if (compilingQueue || destroyed || !compileQueue.length) return
+    compilingQueue = true
+    void (async () => {
+      try {
+        while (compileQueue.length && !destroyed) {
+          const key = compileQueue.shift()!
+          try {
+            await buildByKey(key)
+          } catch (e) {
+            lazyCompileError ??= e
+          } finally {
+            queuedKeys.delete(key)
+          }
+          if (compileQueue.length && !destroyed) await yieldStep()
+        }
+      } finally {
+        compilingQueue = false
+        if (compileQueue.length && !destroyed) drainQueue()
+      }
+    })()
+  }
+
+  const ensurePipelines = (keys: readonly string[]): boolean => {
+    if (lazyCompileError) throw lazyCompileError
+    let ready = true
+    for (let i = 0; i < keys.length; i++) {
+      const k = keys[i]
+      if (renderPipes.has(k) || computePipes.has(k)) continue
+      ready = false
+      if (!queuedKeys.has(k)) {
+        queuedKeys.add(k)
+        compileQueue.push(k)
+      }
+    }
+    if (!ready) drainQueue()
+    return ready
+  }
+
+  if (!lazy) {
+    const uiPipes = (translucent: boolean, bake: boolean) => Promise.all(
+      MATERIALS.map((_, family) => makeUiPipe(translucent, bake, family).then((p) => { renderPipes.set(uiKey(translucent, bake, family), p); return p })),
+    )
+    const [downPipe, , , , , wipePipe, coverPipe, coverBlendPipe, guidePipe] = await Promise.all([
+      makeDownPipe(),
+      uiPipes(false, false), uiPipes(true, false), uiPipes(false, true), uiPipes(true, true),
+      makeWipePipe(), makeCoverPipe(), makeCoverBlendPipe(), makeGuidePipe(),
+    ])
+    computePipes.set('down', downPipe)
+    computePipes.set('cover', coverPipe)
+    renderPipes.set('wipe', wipePipe)
+    renderPipes.set('coverBlend', coverBlendPipe)
+    renderPipes.set('guide', guidePipe)
+  }
 
   const instances = device.createBuffer({ label: 'hw-ui-prims', size: MAX_PRIMS * PRIM_BYTES, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST })
   const staging = new ArrayBuffer(MAX_PRIMS * PRIM_BYTES)
@@ -346,7 +467,7 @@ export async function createHwUiRenderer(device: GPUDevice, options: HwUiOptions
   const uiAttachment: GPURenderPassColorAttachment = { view: null as unknown as GPUTextureView, loadOp: 'load', clearValue: [0, 0, 0, 0], storeOp: 'store' }
   const uiPass: GPURenderPassDescriptor = { label: 'hw-ui', colorAttachments: [uiAttachment] }
 
-  function drawParts(pass: GPURenderPassEncoder, group: GPUBindGroup, pipes: GPURenderPipeline[]) {
+  function drawParts(pass: GPURenderPassEncoder, group: GPUBindGroup, translucent: boolean, bake: boolean) {
     pass.setBindGroup(0, group)
     pass.setVertexBuffer(0, instances, 0, count * PRIM_BYTES)
     let first = 0
@@ -354,7 +475,7 @@ export async function createHwUiRenderer(device: GPUDevice, options: HwUiOptions
       const family = materialIndex(u32[first * PRIM_WORDS + meta])
       let end = first + 1
       while (end < count && materialIndex(u32[end * PRIM_WORDS + meta]) === family) end++
-      pass.setPipeline(pipes[family])
+      pass.setPipeline(renderPipes.get(uiKey(translucent, bake, family))!)
       pass.draw(4, end - first, 0, first)
       first = end
     }
@@ -413,6 +534,42 @@ export async function createHwUiRenderer(device: GPUDevice, options: HwUiOptions
       }
       const cache = retain ? (layers.retained ??= new RetainedHardware(device, targetSize)) : undefined
       const dirty = !cache || cache.update(u32, f32, count)
+      const illuminated = dirty && theme.transmitsLight && poweredKey(u32, f32, count)
+      if (lazy) {
+        const needed: string[] = []
+        if (cache) {
+          needed.push(frame.storage ? 'cover' : 'coverBlend')
+          if (dirty) {
+            if (!cache.full) needed.push('wipe')
+            if (illuminated) needed.push('guide')
+            let mask = 0
+            for (let i = 0; i < count; i++) {
+              const fam = materialIndex(u32[i * PRIM_WORDS + meta])
+              if (!(mask & (1 << fam))) {
+                mask |= 1 << fam
+                needed.push(uiKey(theme.translucent, true, fam))
+              }
+            }
+          }
+        } else {
+          needed.push('down')
+          if (illuminated) needed.push('guide')
+          let mask = 0
+          for (let i = 0; i < count; i++) {
+            const fam = materialIndex(u32[i * PRIM_WORDS + meta])
+            if (!(mask & (1 << fam))) {
+              mask |= 1 << fam
+              needed.push(uiKey(theme.translucent, false, fam))
+            }
+          }
+        }
+        if (!ensurePipelines(needed)) {
+          // Keep retained cache dirty so the first frame after lazy compilation bakes every surface.
+          if (dirty) cache?.invalidate()
+          encodeMs = performance.now() - began
+          return false
+        }
+      }
       if (dirty) device.queue.writeBuffer(instances, 0, staging, 0, count * PRIM_WORDS * 4)
       // Level 0 from the scene's active part.
       const alloc = scene.allocSize ?? scene.size
@@ -434,7 +591,7 @@ export async function createHwUiRenderer(device: GPUDevice, options: HwUiOptions
         // Each dispatch reads the previous mip and writes only the next one.
         // A single compute pass keeps all levels in order without reopening attachments.
         const reduce = encoder.beginComputePass(downPass)
-        reduce.setPipeline(downPipe)
+        reduce.setPipeline(computePipes.get('down')!)
         for (let k = 0; k < py.levelCount; k++) {
           reduce.setBindGroup(0, k === 0 ? g0 : py.groups[k])
           reduce.dispatchWorkgroups(Math.ceil((py.texture.width >> k) / 8), Math.ceil((py.texture.height >> k) / 8))
@@ -454,7 +611,6 @@ export async function createHwUiRenderer(device: GPUDevice, options: HwUiOptions
       device.queue.writeBuffer(frameBuf, 0, frameData)
       let ug: GPUBindGroup | undefined
       if (dirty) {
-        const illuminated = theme.transmitsLight && poweredKey(u32, f32, count)
         if (illuminated !== layers.illuminated) {
           layers.illuminated = illuminated
           layers.uiGroups = new WeakMap()
@@ -470,7 +626,7 @@ export async function createHwUiRenderer(device: GPUDevice, options: HwUiOptions
           }
           guideAttachment.view = layers.guideView!
           const lights = encoder.beginRenderPass(guidePass)
-          lights.setPipeline(guidePipe)
+          lights.setPipeline(renderPipes.get('guide')!)
           lights.setBindGroup(0, guideGroup)
           lights.setVertexBuffer(0, instances, 0, count * PRIM_BYTES)
           lights.draw(4, count)
@@ -497,11 +653,11 @@ export async function createHwUiRenderer(device: GPUDevice, options: HwUiOptions
         ] })
         if (!cache.full) {
           bake.setScissorRect(cache.x, cache.y, cache.width, cache.height)
-          bake.setPipeline(wipePipe)
+          bake.setPipeline(renderPipes.get('wipe')!)
           bake.setBindGroup(0, ug)
           bake.draw(3)
         }
-        drawParts(bake, ug, theme.translucent ? bakeGlass : bakeOpaque)
+        drawParts(bake, ug, theme.translucent, true)
         bake.end()
       }
       if (cache && frame.storage) {
@@ -522,7 +678,7 @@ export async function createHwUiRenderer(device: GPUDevice, options: HwUiOptions
           byView.set(view, group)
         }
         const pass = encoder.beginComputePass({ label: 'hw-ui' })
-        pass.setPipeline(coverPipe)
+        pass.setPipeline(computePipes.get('cover')!)
         pass.setBindGroup(0, group)
         pass.dispatchWorkgroups(Math.ceil(targetSize[0] / COVER_TILE), Math.ceil(targetSize[1] / COVER_TILE))
         pass.end()
@@ -542,7 +698,7 @@ export async function createHwUiRenderer(device: GPUDevice, options: HwUiOptions
         uiAttachment.loadOp = frame.clear ? 'clear' : 'load'
         const pass = encoder.beginRenderPass(uiPass)
         pass.setViewport(0, 0, targetSize[0], targetSize[1], 0, 1)
-        pass.setPipeline(coverBlendPipe)
+        pass.setPipeline(renderPipes.get('coverBlend')!)
         pass.setBindGroup(0, group)
         const scissors = disjointCoverRects(cache.cover, targetSize[0], targetSize[1])
         for (let i = 0; i < scissors.length; i++) {
@@ -556,14 +712,25 @@ export async function createHwUiRenderer(device: GPUDevice, options: HwUiOptions
         uiAttachment.loadOp = frame.clear ? 'clear' : 'load'
         const pass = encoder.beginRenderPass(uiPass)
         pass.setViewport(0, 0, targetSize[0], targetSize[1], 0, 1)
-        drawParts(pass, ug!, theme.translucent ? glass : opaque)
+        drawParts(pass, ug!, theme.translucent, false)
         pass.end()
       }
       encodeMs = performance.now() - began
       return true
     },
-    stats: () => ({ primitives: count, dropped, pyramidLevels: surfaces?.retained ? 0 : surfaces?.direct?.levelCount ?? 0, translucent: theme.translucent, encodeMs }),
+    stats: () => ({
+      primitives: count,
+      dropped,
+      pyramidLevels: surfaces?.retained ? 0 : surfaces?.direct?.levelCount ?? 0,
+      translucent: theme.translucent,
+      encodeMs,
+      compiledPipelines: renderPipes.size + computePipes.size,
+      pendingPipelines: queuedKeys.size,
+    }),
     destroy() {
+      destroyed = true
+      compileQueue.length = 0
+      queuedKeys.clear()
       board?.destroy()
       unlit.destroy()
       releaseSurfaces()

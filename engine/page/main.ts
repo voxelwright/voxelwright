@@ -29,7 +29,7 @@ import { initPwa } from './pwa.ts'
 import { save } from './save.ts'
 import type { ShaderProbeBreakdown, ShaderProbeGpu } from './shader-probe.ts'
 import { STYLE_C } from './style.ts'
-import { hwUiSwitch } from './hw-ui/dom.ts'
+import { hwGpuDecision, hwUiSwitch } from './hw-ui/dom.ts'
 import { createAppHsm, setActiveAppHsm } from '../runtime/app-hsm.ts'
 import { createEngine, type Engine, type EngineContext, type EnginePlugin } from '../runtime/create-engine.ts'
 import { loadPlaceManifest, resolvePlaceWeatherAdapter } from '../runtime/place-loader.ts'
@@ -398,27 +398,69 @@ function buildRenderStackPlugin(): EnginePlugin<GameServices> {
   let shaderProbeLoading: Promise<ShaderProbeGpu> | null = null
   let recoveringGpu = false
 
-  const mountHwUiIfWanted = (ctx: EngineContext<GameServices>) => {
-    const { env, gpu: gpuSvc } = ctx.services
+  let hwUiMountingDev: GPUDevice | null = null
+  let hwUiMediaBound = false
+
+  const wantsHwUiNow = (ctx: EngineContext<GameServices>): boolean => {
+    const { gpu: gpuSvc } = ctx.services
     let hwUiStore: Storage | null = null
     try { hwUiStore = localStorage } catch { hwUiStore = null }
-    if (!hwUiSwitch(location.search, hwUiStore)) return
+    if (!hwUiSwitch(location.search, hwUiStore)) return false
+    const page = document.documentElement
+    const reduced = (typeof matchMedia === 'function' && matchMedia('(prefers-reduced-transparency: reduce)').matches)
+      || page?.getAttribute?.('data-vx-solid') === '1'
+    const forced = typeof matchMedia === 'function' && matchMedia('(forced-colors: active)').matches
+    return hwGpuDecision({
+      switchedOn: true,
+      webgpu: Boolean(gpuSvc.device && !gpuSvc.deviceLoss?.isLost()),
+      reducedTransparency: reduced,
+      forcedColors: forced,
+      lowGpu: gpuSvc.graphics?.activeTier === 'min',
+    }).gpu
+  }
+
+  const mountHwUiIfWanted = (ctx: EngineContext<GameServices>, opts?: { deferUntilNear?: boolean }) => {
+    const { env, gpu: gpuSvc } = ctx.services
+    if (!hwUiMediaBound && typeof matchMedia === 'function') {
+      hwUiMediaBound = true
+      const retry = () => mountHwUiIfWanted(ctx)
+      matchMedia('(prefers-reduced-transparency: reduce)').addEventListener('change', retry)
+      matchMedia('(forced-colors: active)').addEventListener('change', retry)
+    }
+    if (gpuSvc.hwUi || !wantsHwUiNow(ctx)) return
     const curDev = gpuSvc.device!
+    if (hwUiMountingDev === curDev) return
+    hwUiMountingDev = curDev
     const curFmt = gpuSvc.gpu!.format
-    void Promise.all([import('./hw-ui/mount.ts'), import('./glow.ts')])
-      .then(([{ mountHwUi }, { DISPLAY_TRANSFORM_WGSL }]) => mountHwUi({
-        device: curDev,
-        format: curFmt,
-        canvas: env.canvas,
-        display: DISPLAY_TRANSFORM_WGSL,
-        lowGpu: () => gpuSvc.graphics!.activeTier === 'min',
-      }))
+    const ready = opts?.deferUntilNear && gpuSvc.pipelines?.afterNearPaint
+      ? gpuSvc.pipelines.afterNearPaint
+      : Promise.resolve()
+    void ready
+      .then(() => {
+        if (gpuSvc.device !== curDev || gpuSvc.hwUi || !wantsHwUiNow(ctx)) return null
+        return Promise.all([import('./hw-ui/mount.ts'), import('./glow.ts')])
+          .then(([{ mountHwUi }, { DISPLAY_TRANSFORM_WGSL }]) => {
+            if (gpuSvc.device !== curDev || gpuSvc.hwUi || !wantsHwUiNow(ctx)) return null
+            return mountHwUi({
+              device: curDev,
+              format: curFmt,
+              canvas: env.canvas,
+              display: DISPLAY_TRANSFORM_WGSL,
+              lowGpu: () => gpuSvc.graphics!.activeTier === 'min',
+            })
+          })
+      })
       .then(
         (mounted) => {
-          if (gpuSvc.device === curDev) gpuSvc.hwUi = mounted
-          else mounted?.destroy()
+          if (hwUiMountingDev === curDev) hwUiMountingDev = null
+          if (!mounted) return
+          if (gpuSvc.device === curDev && !gpuSvc.hwUi) gpuSvc.hwUi = mounted
+          else mounted.destroy()
         },
-        (e) => console.warn('hardware UI pass did not start', e),
+        (e) => {
+          if (hwUiMountingDev === curDev) hwUiMountingDev = null
+          console.warn('hardware UI pass did not start', e)
+        },
       )
   }
 
@@ -545,6 +587,19 @@ function buildRenderStackPlugin(): EnginePlugin<GameServices> {
         getLastVolCloudsActive: () => gpuSvc.sceneRenderer?.lastVolCloudsActive ?? false,
         getVolCloudsMs: () => gpuSvc.frameLoop?.volCloudsMs ?? 0,
         onWakeEggsAudio: () => { worldUi.eggs?.wakeAudio?.() },
+        onTierChanged: () => {
+          mountHwUiIfWanted(ctx)
+          const hr = gpuSvc.pipelines?.heroRenderer
+          if (hr?.warmMode && gpuSvc.graphics) {
+            const taaOn = gpuSvc.graphics.taaEnabled || gpuSvc.graphics.upscaleMode !== 'off'
+            void hr.warmMode({
+              velocityMode: taaOn ? 'colourVel' : 'colour',
+              aux: !gpuSvc.graphics.activeFeatures.fastShade,
+              mirrored: env.podiumActive,
+              detailAtlas: gpuSvc.pipelines!.heroSurfaceMaskOn && !env.phone,
+            })
+          }
+        },
       })
     } else {
       gpuSvc.graphics.rebindGpu({ gpu, device, march, farModel, hasCompute: gpuSvc.hasCompute })
@@ -695,6 +750,7 @@ function buildRenderStackPlugin(): EnginePlugin<GameServices> {
       getFolk: () => gpuSvc.pipelines!.folk,
       getDebris: () => gpuSvc.pipelines!.debris,
       getSmoke: () => gpuSvc.pipelines!.smoke,
+      getAmbientAir: () => gpuSvc.pipelines!.ambientAir,
       getCombat: () => worldUi.combat,
       getStaff: () => gpuSvc.pipelines!.staff,
       getPodiumRefl: () => gpuSvc.pipelines!.podiumRefl,
@@ -824,7 +880,7 @@ function buildRenderStackPlugin(): EnginePlugin<GameServices> {
         })
 
       buildGpuRenderStack(ctx)
-      mountHwUiIfWanted(ctx)
+      mountHwUiIfWanted(ctx, { deferUntilNear: !env.stageWorkbench })
       gpuSvc.frameLoop!.start()
 
       // Unified GPU teardown + in-place `device.lost` recovery without page reload (#1495).

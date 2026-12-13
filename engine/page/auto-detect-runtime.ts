@@ -71,8 +71,6 @@ export function shouldSkipBootProbe(opts: {
   readonly adapterHints: AdapterHints
 }): boolean {
   if (opts.adapterHints.isFallbackAdapter || opts.adapterHints.hasCompute === false) return true
-  // Apple mobile WebKit is `min` whatever a probe reads (`selectQualityTier`), so probing only compiles wasted shaders (#1272).
-  if (opts.adapterHints.isAppleMobileWebKit) return true
   const bench = opts.query.get('bench')
   if (bench === '0') return true
   // Explicit tier or quality pins skip boot probing unless `?bench=1` opts in.

@@ -1,0 +1,14 @@
+// Each kernel adds one contribution per texel along its axis.
+shader blur {
+  input { texel: vec4 offset: float }
+  param { radius: float in 1..16 = 2 }
+  output { contribution: vec4 }
+
+  fn box_tap(value: vec4, extent: float) -> vec4 {
+    return value / (2 * extent + 1)
+  }
+
+  layer average {
+    contribution = box_tap(texel, radius)
+  }
+}

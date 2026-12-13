@@ -714,6 +714,7 @@ Add these to the page's address. "Realm" means the San Francisco realm, as `./wo
 | `scenario=<name>`, `seed=N` | Local realm build | Skip the first view and pre-seed a deterministic downtown San Francisco scenario (`pileup-intersection`, `blasted-block`, `rush-hour-rain-night`, `freeway-chain`, `settings-mid-chaos`, `streaming-dash`, `tower-collapse`) via `engine/page/scenarios.ts` |
 | `walk=1` | Both | Start on foot |
 | `living=car`, `living=finecar` | Both | A test car in the street ahead |
+| `roadMaterial=1` | Realm built with [the rain material](/shader-language#rain-on-two-surfaces) | Add a patchy water film to exposed asphalt under full shading. The effect leaves wheel grip and markings alone. |
 | `hour=0..24`, `rain=0..1` | Both | Pin the hour and the rain |
 | `haze`, `clouds` | Realm | Scale the realm's haze and clouds |
 | `hud=wheel`, `context`, `quiet` | Realm | The style of play controls (anything else gives `wheel`) |
@@ -747,7 +748,7 @@ Add these to the page's address. "Realm" means the San Francisco realm, as `./wo
 | `lobbies=1`, `master=`, `lobby=` | Both | Find and join lobbies through a master server |
 | `fly=1`, `breaks=0`, `seconds=` | Server | The measuring flight (the default at `/`) and its settings |
 | `shadows=0`, `mirrors=0`, `maps=0`, `heat=1`, `flat=1` | Both | Drawing switches, as the keys give |
-| `sky_lut=0`, `vol_clouds=0`, `froxel_fog=0`, `dyn_shadows=0`, `cluster_lights=0`, `tsr=legacy` | Both | Diagnostic fallbacks disabling physical sky LUTs, volumetric 3D clouds, froxel volumetric fog, dynamic-object shadows, 3D clustered local lights, or prepared TSR (`cs_prepare`/`cs_accumulate`, falling back to legacy `cs_resolve`) ([the page](/engine-page#concepts)) |
+| `sky_lut=0`, `vol_clouds=0`, `froxel_fog=0`, `ambient_air=0`, `dyn_shadows=0`, `cluster_lights=0`, `tsr=legacy` | Both | Diagnostic fallbacks disabling physical sky LUTs, volumetric 3D clouds, froxel volumetric fog, toroidal GPU ambient-air volumes (`engine/page/ambient-air.ts`), dynamic-object shadows, 3D clustered local lights, or prepared TSR (`cs_prepare`/`cs_accumulate`, falling back to legacy `cs_resolve`) ([the page](/engine-page#concepts)) |
 | `targetcap=0.5` | Both | A measurement switch (#957): the render targets are allocated for this render scale, not the tier's largest (a scale over it grows them). It cost nothing either way on an M1 Pro ([the play gate](/engine-page#device-classes-and-what-each-holds)) |
 | `gi=0`, `gi=1`, `restir=0`, `restir=1` | Both | Disable (`0`) or force (`1`) live Voxel-Native 3D Clipmap GI + SVGF and ReSTIR-DI 64-tree shadowed local lights (default ON on High/Ultra presets, off on Min/Med; ReSTIR-DI is skipped at 0 ms whenever 0 local lights are active) |
 | `scale`, `detail`, `rest=0`, `suntiles`, `ahead=0` | Both | Fixed resolution scale (0.25 to 1.5), march detail, no resting at 30 fps when still, a fixed number of sun-map tiles a frame ([the sun's share](/engine-page#the-sun%E2%80%99s-share-of-a-frame)), bodies drawn as the mover last said them ([where a moving thing is drawn](/engine-page#where-a-moving-thing-is-drawn)) |

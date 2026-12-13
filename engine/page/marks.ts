@@ -178,6 +178,9 @@ export const MARKS = /* wgsl */ `
 @group(0) @binding(6) var<storage, read> marks: array<u32>;
 ${SIDEWALKS}
 ${ROAD_MARKINGS}
+// Untested faces keep the stock finish. A successful walk also protects
+// anti-aliased reflector rims and housings, independently of lens retroreflection.
+var<private> markProtected: f32 = 1.0;
 var<private> markFinish: MarkFinish = MarkFinish(0.0, 1.0, 0.8, 0.0, 0.0, 0.0);
 // The share of [lo, hi] a box of half-width w round x covers.
 fn markBand(x: f32, lo: f32, hi: f32, w: f32) -> f32 { return clamp((min(hi, x + w) - max(lo, x - w)) / (2.0 * w), 0.0, 1.0); }
@@ -260,6 +263,7 @@ fn markLines(col: vec4f, skin: ptr<function, vec3f>, slot: u32, d: f32, w: f32, 
 // straight road's lanes) have none, and most asphalt was walking its square twice to learn so. The same picture.
 const MARK_CROSSINGS_LAZY: bool = ${MARK_CROSSINGS_LAZY ? 'true' : 'false'};
 fn marked(col: vec3f, eye: vec3f, rd: vec3f, distanceToHit: f32, railsOnly: bool) -> vec4f {
+  markProtected = 0.0;
   markFinish = MarkFinish(0.0, 1.0, 0.8, 0.0, 0.0, 0.0);
   let ro = eye / ROAD_UNIT;
   let t = distanceToHit / ROAD_UNIT;
@@ -521,6 +525,7 @@ fn marked(col: vec3f, eye: vec3f, rd: vec3f, distanceToHit: f32, railsOnly: bool
     rut *= 1.0 - inside;
     tar = max(tar, markBoth(hand, 0.0, 0.38 + 0.23 * blot, cutWide));
   }
+  let barePolish = skin.y;
   c = mix(c, vec4f(0.017, 0.017, 0.019, 0.0), tar * 0.92);
   skin = mix(skin, vec3f(0.36, 1.0, 0.0), tar * 0.92);
   var abrasion = 0.0;
@@ -558,6 +563,7 @@ fn marked(col: vec3f, eye: vec3f, rd: vec3f, distanceToHit: f32, railsOnly: bool
   let lum = max(markLum(c.rgb), 0.01);
   markFinish = MarkFinish(clamp(c.a / lum, 0.0, 1.0), mix(1.0 / max(tone, 0.3), max(0.45 / lum, 1.0), skin.z), skin.x / max(skin.y, 1e-3), skin.y,
     clamp(rut, 0.0, 1.0) * (0.4 + 0.6 * age) * (1.0 - iron.a) * (1.0 - clamp(inkWhite + inkYellow, 0.0, 1.0)), skin.z);
+  markProtected = max(max(rim, reflector), max(lens, skin.y - barePolish));
   let edge = mix(c.rgb, vec3f(0.028, 0.023, 0.021), rim);
   let housing = mix(edge, vec3f(0.54, 0.29, 0.045), reflector);
   return vec4f(mix(housing, vec3f(1.0, 0.78, 0.36), lens), lens);

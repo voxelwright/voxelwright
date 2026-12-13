@@ -92,6 +92,8 @@ export interface WorldOptions {
   levels: number
   /** How many words of trees the GPU keeps. */
   poolWords: number
+  /** Optional compiled roadFinish function supplied by the game. */
+  roadMaterial?: string
   /** Surveyed facades can run diagonally across the cell grid. */
   surveyedWalls?: boolean
   workers: number

@@ -33,6 +33,7 @@ export interface Rules {
 }
 
 export interface Local extends Realm {
+  roadMaterial?: string
   id: string
   /** Which world it is: `bay` as `?bay=` says it (bay.ts). */
   world?: { bay?: string }

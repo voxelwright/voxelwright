@@ -1868,23 +1868,57 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
       },
     ))
   }
+  const inBrowser = typeof requestAnimationFrame === 'function'
+  const ua = typeof navigator !== 'undefined' ? (navigator.userAgent ?? '') : ''
+  const isWebKitBrowser = inBrowser && /AppleWebKit/i.test(ua) && !/(?:Chrome|Chromium|Edg|OPR|Firefox)\//i.test(ua)
+  const yieldPieceCompile = (): Promise<void> => new Promise<void>((resolve) => {
+    if (!inBrowser) { resolve(); return }
+    requestAnimationFrame(() => setTimeout(resolve, 16))
+  })
   const warm = (): Promise<void> => {
     const directReady = Boolean(pipeline && nearest && tint && glint && pipelineVel && nearestVel && tintVel && glintVel)
-    if (directReady && ((indPipeline && indirectCuller.ready) || indirectFailed)) return Promise.resolve()
-    const directP = directReady ? Promise.resolve() : (warming ??= shader(device, 'pieces', CODE).then((mod) => {
+    const skipIndirect = isWebKitBrowser
+    if (directReady && (skipIndirect || (indPipeline && indirectCuller.ready) || indirectFailed)) return Promise.resolve()
+    const directP = directReady ? Promise.resolve() : (warming ??= shader(device, 'pieces', CODE).then(async (mod) => {
       piecesMod = mod
       const compile = (entryPoint: string, glass?: GPUBlendComponent, near = false, writeVel = false, velWriteMask = true, targetFormat = format) =>
         device.createRenderPipelineAsync(drawn(mod, entryPoint, glass, near, writeVel, velWriteMask, targetFormat))
-      return Promise.all([
-        compile('fs'),
-        compile('fs_near', undefined, true),
-        compile('fs_tint', { srcFactor: 'zero', dstFactor: 'src', operation: 'add' }),
-        compile('fs_glint', { srcFactor: 'one', dstFactor: 'one', operation: 'add' }),
-        compile('fs_vel', undefined, false, true, true),
-        compile('fs_near_vel', undefined, true, true, true),
-        compile('fs_tint_vel', { srcFactor: 'zero', dstFactor: 'src', operation: 'add' }, false, true, false),
-        compile('fs_glint_vel', { srcFactor: 'one', dstFactor: 'one', operation: 'add' }, false, true, false),
-      ]).then((pipes) => {
+      const specs: readonly [string, GPUBlendComponent | undefined, boolean, boolean, boolean][] = [
+        ['fs', undefined, false, false, true],
+        ['fs_near', undefined, true, false, true],
+        ['fs_tint', { srcFactor: 'zero', dstFactor: 'src', operation: 'add' }, false, false, true],
+        ['fs_glint', { srcFactor: 'one', dstFactor: 'one', operation: 'add' }, false, false, true],
+        ['fs_vel', undefined, false, true, true],
+        ['fs_near_vel', undefined, true, true, true],
+        ['fs_tint_vel', { srcFactor: 'zero', dstFactor: 'src', operation: 'add' }, false, true, false],
+        ['fs_glint_vel', { srcFactor: 'one', dstFactor: 'one', operation: 'add' }, false, true, false],
+      ]
+      let pipes: GPURenderPipeline[]
+      if (isWebKitBrowser) {
+        // Compile sequentially on WebKit so 8+ 120 KB Metal compiles never pile onto the serial WebGPU queue (#1573).
+        pipes = []
+        for (let i = 0; i < specs.length; i++) {
+          const [ep, g, nr, wv, vm] = specs[i]
+          pipes.push(await compile(ep, g, nr, wv, vm))
+          if (i + 1 < specs.length) await yieldPieceCompile()
+        }
+        // Keep the 4 rgba16float reflection/alpha pipelines prewarmed sequentially (1-at-a-time) on WebKit so
+        // drawing into an rgba16float reflection target never triggers 4 synchronous compiles in one frame (#1573).
+        if (format !== 'rgba16float' && !alphaPipes) {
+          void (async () => {
+            try {
+              const ap: GPURenderPipeline[] = []
+              for (let i = 0; i < 4; i++) {
+                await yieldPieceCompile()
+                const [ep, g, nr, wv, vm] = specs[i]
+                ap.push(await compile(ep, g, nr, wv, vm, 'rgba16float'))
+              }
+              if (!alphaPipes) alphaPipes = ap
+            } catch { /* fallback in draw handles unavailable alpha pipes */ }
+          })()
+        }
+      } else {
+        pipes = await Promise.all(specs.map(([ep, g, nr, wv, vm]) => compile(ep, g, nr, wv, vm)))
         // Pre-warm rgba16float reflection/alpha pipelines off the main frame loop when sceneFormat is rg11b10ufloat.
         if (format !== 'rgba16float' && !alphaPipes) {
           void Promise.all([
@@ -1894,8 +1928,8 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
             compile('fs_glint', { srcFactor: 'one', dstFactor: 'one', operation: 'add' }, false, false, true, 'rgba16float'),
           ]).then((ap) => { if (!alphaPipes) alphaPipes = ap }, () => {})
         }
-        return pipes
-      })
+      }
+      return pipes
     }).then(
       ([p, nr, tn, gl, pv, nrv, tnv, glv]) => {
         pipeline = p; nearest = nr; tint = tn; glint = gl
@@ -1903,6 +1937,8 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
       },
       (e) => { warming = null; console.error('pieces pipeline failed', e) },
     ))
+    // On WebKit, skip the duplicate 120 KB `pieces-indirect` shader module during boot (direct fallback stays active).
+    if (skipIndirect) return directP
     // Warm direct and indirect sets independently so an indirect/compute compile failure never prevents direct pieces from drawing.
     return Promise.all([directP, warmIndirect()]).then(() => undefined)
   }

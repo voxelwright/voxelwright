@@ -4,6 +4,7 @@ import { behind } from './behind-loader.ts'
 import { BUDGET, CATENARY_WIRES_ON, FURNITURE_ON, ON as BAY_ON, place, type Source } from '../bay.ts'
 import { furniture, furnitureView, openFurniture, setFurnitureView, sparksView } from '../street-furniture.ts'
 import type { CatenaryWires } from '../catenary-wires.ts'
+import type { AmbientAir } from '../ambient-air.ts'
 import type { Crumbs } from '../crumbs.ts'
 import type { DynamicShadows } from '../dynamic-shadows.ts'
 import type { EggSky } from '../eggs-sky.ts'
@@ -207,6 +208,7 @@ export interface PipelinesController {
   restirPass: RestirDIPass | null
   catenaryWires: CatenaryWires | null
   groundTrails: GroundTrails | null
+  ambientAir: AmbientAir | null
   planet: Space | null
   skyEggs: EggSky | null
   heroRenderer: HeroRenderer | undefined
@@ -286,6 +288,7 @@ export interface PipelinesController {
   ensureSkyEggs(): void
   ensureCatenaryWires(): void
   ensureGroundTrails(): void
+  ensureAmbientAir(): void
   ensureSkyLut(): void
   ensureClusterLights(): void
   ensureTaa(want: UpscaleMode): void
@@ -449,6 +452,7 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
     initGi,
     initPlanet,
     initCatenaryWires,
+    initAmbientAir,
     initRestir,
     initDebris,
     initSmoke,
@@ -499,6 +503,11 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
           .then(({ createCatenaryWires }) => createCatenaryWires(device, gpu.sceneFormat, { shadowResolution: phone ? 512 : 1024 }))
           .catch((e) => { console.warn('catenaryWires init failed:', e); return null })
       : Promise.resolve<CatenaryWires | null>(null),
+    !stageWorkbench && query.get('ambient_air') !== '0'
+      ? import('../ambient-air.ts')
+          .then(({ createAmbientAir }) => createAmbientAir(device, gpu.sceneFormat, deferPass))
+          .catch((e) => { console.warn('ambientAir init failed:', e); return null })
+      : Promise.resolve<AmbientAir | null>(null),
     eagerRestir && restirAlloc && hasCompute
       ? Promise.all([marchPromise, import('../restir.ts')]).then(([m, { createRestirDI }]) =>
           createRestirDI(device, restirOptions(halfInitMax, m))
@@ -528,6 +537,7 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
   let skyEggsOpening: Promise<void> | null = null
   let catenaryOpening: Promise<void> | null = null
   let groundTrailsOpening: Promise<void> | null = null
+  let ambientAirOpening: Promise<void> | null = null
   let furnitureOpening: Promise<void> | null = null
   let skyLutOpening: Promise<void> | null = null
   let clusterOpening: Promise<void> | null = null
@@ -666,6 +676,18 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
       .finally(() => { groundTrailsOpening = null }))
   }
 
+  const ensureAmbientAir = (): Promise<void> => {
+    if (destroyed || stageWorkbench || query.get('ambient_air') === '0' || ctrl.ambientAir) return Promise.resolve()
+    if (ambientAirOpening) return ambientAirOpening
+    return (ambientAirOpening = import('../ambient-air.ts')
+      .then(({ createAmbientAir }) => createAmbientAir(device, gpu.sceneFormat))
+      .then(
+        (p) => { if (destroyed) { p.destroy(); return } ctrl.ambientAir = p },
+        (e: unknown) => { console.warn('ambientAir lazy init failed:', e) },
+      )
+      .finally(() => { ambientAirOpening = null }))
+  }
+
   const ensureSkyLut = (): Promise<void> => {
     if (destroyed || !ctrl.skyLutEnabled || !hasCompute || ctrl.skyLut) return Promise.resolve()
     if (skyLutOpening) return skyLutOpening
@@ -718,9 +740,19 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
     resetVolumetrics()
   }
 
+  const isWebKitUa = typeof navigator !== 'undefined'
+    && /AppleWebKit/i.test(navigator.userAgent ?? '')
+    && !/(?:Chrome|Chromium|Edg|OPR|Firefox)\//i.test(navigator.userAgent ?? '')
+
   const ensureTaa = (want: UpscaleMode): Promise<void> => {
     if (destroyed) return Promise.resolve()
     ctrl.pendingUpscaleMode = want
+    if (isWebKitUa && ctrl.heroRenderer?.warmMode) {
+      void ctrl.heroRenderer.warmMode({
+        velocityMode: want !== 'off' ? 'colourVel' : 'colour',
+        detailAtlas: ctrl.heroSurfaceMaskOn && !phone,
+      })
+    }
     if (ctrl.taaPass || taaFailed || !hasCompute) return Promise.resolve()
     if (taaOpening) return taaOpening
     const targetSize: [number, number] = [Math.max(initMax[0], canvas.width || 1280), Math.max(initMax[1], canvas.height || 720)]
@@ -746,6 +778,9 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
           taaFailed = true
           ctrl.upscaleMode = 'off'
           ctrl.taaEnabled = false
+          if (isWebKitUa && ctrl.heroRenderer?.warmMode) {
+            void ctrl.heroRenderer.warmMode({ velocityMode: 'colour', detailAtlas: ctrl.heroSurfaceMaskOn && !phone })
+          }
           deps.onTaaFailed?.()
         },
       )
@@ -866,8 +901,19 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
         ctrl.heroVehicleMod = hv
         hm.setHeroSurfaceMaskTier(phone)
         hm.setHeroSurfaceMask(ctrl.heroSurfaceMaskOn)
+        const upscaleNow = deps.getUpscaleMode?.() ?? ctrl.upscaleMode
+        const taaOn = ctrl.taaEnabled || upscaleNow !== 'off'
+        const fastShadeOn = deps.getActiveFeatures().fastShade
+        const podiumOn = getPodiumActive()
         // A release's cars (`.hms`, LODs, masks) come from `cars.pack` when packed (#1112), else stored Brotli copies (#1113).
-        return hm.createHeroRenderer(device, fetchCarAsset, gpu.sceneFormat)
+        return hm.createHeroRenderer(device, fetchCarAsset, gpu.sceneFormat, {
+          velocityMode: isWebKitUa ? (taaOn ? 'colourVel' : 'colour') : 'both',
+          aux: !fastShadeOn,
+          mirrored: podiumOn,
+          detailAtlas: ctrl.heroSurfaceMaskOn && !phone,
+          damageEager: true,
+          backgroundSecondary: !isWebKitUa,
+        })
       })
       .then((renderer) => {
         if (destroyed) { renderer.destroy(); throw new Error('pipeline controller destroyed') }
@@ -1010,6 +1056,11 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
     if (ctrl.marine?.warm) slices.push(() => ctrl.marine?.warm?.())
     if (ctrl.staff?.warm) slices.push(() => ctrl.staff?.warm?.())
     if (BAY_ON && FURNITURE_ON && !furnitureView()) slices.unshift(() => ensureFurniture())
+    if (ctrl.ambientAir) {
+      slices.unshift(() => ctrl.ambientAir?.warm())
+    } else if (!stageWorkbench && query.get('ambient_air') !== '0') {
+      slices.unshift(() => (!ctrl.ambientAir ? ensureAmbientAir() : undefined))
+    }
     if (BAY_ON && CATENARY_WIRES_ON && !ctrl.catenaryWires) {
       slices.push(() => (BAY_ON && CATENARY_WIRES_ON && !ctrl.catenaryWires ? ensureCatenaryWires() : undefined))
     }
@@ -1340,6 +1391,7 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
     restirPass: initRestir,
     catenaryWires: initCatenaryWires,
     groundTrails: null,
+    ambientAir: initAmbientAir,
     planet: initPlanet,
     skyEggs: null,
     heroRenderer: undefined,
@@ -1425,6 +1477,7 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
     ensureSkyEggs,
     ensureCatenaryWires,
     ensureGroundTrails,
+    ensureAmbientAir,
     ensureSkyLut,
     ensureClusterLights,
     ensureTaa,
@@ -1444,7 +1497,7 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
     resetTaa,
     pendingOpenings: () => {
       const list: Promise<void>[] = []
-      for (const p of [dynShadowsOpening, volCloudsGrowing, froxelFogOpening, giOpening, restirOpening, taaOpening, skyLutOpening, clusterOpening]) {
+      for (const p of [dynShadowsOpening, volCloudsGrowing, froxelFogOpening, giOpening, restirOpening, taaOpening, skyLutOpening, clusterOpening, groundTrailsOpening, ambientAirOpening]) {
         if (p) list.push(p)
       }
       return list
@@ -1488,6 +1541,7 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
       safe(() => ctrl.restirPass?.destroy()); ctrl.restirPass = null
       safe(() => ctrl.catenaryWires?.destroy()); ctrl.catenaryWires = null
       safe(() => ctrl.groundTrails?.destroy()); ctrl.groundTrails = null
+      safe(() => ctrl.ambientAir?.destroy()); ctrl.ambientAir = null
       safe(() => ctrl.planet?.destroy?.()); ctrl.planet = null
       safe(() => ctrl.skyEggs?.destroy?.()); ctrl.skyEggs = null
       safe(() => ctrl.heroRenderer?.destroy()); ctrl.heroRenderer = undefined

@@ -123,7 +123,7 @@ export interface DisplayHints {
   readonly xr?: boolean
   /** Optional memory-tier canvas pixel cap (defaults to `CONSTRAINED_MAX_CANVAS_PIXELS` on `'constrained'`, `Infinity` otherwise). */
   readonly budgetMaxCanvasPixels?: number
-  /** Optional memory-tier max render scale (defaults to `0.75` on `'constrained'`, `1.0` otherwise). */
+  /** Optional memory-tier max render scale (defaults to `0.67` on `'constrained'` matching `BUDGETS.phone.maxRenderScale`, `1.0` otherwise). */
   readonly budgetMaxRenderScale?: number
 }
 
@@ -140,7 +140,7 @@ export interface TierCostBreakdown {
 export interface AutoDetectDecision {
   readonly tier: AutoQualityTier
   readonly memoryTier: MemoryTier
-  readonly reason: 'fallback' | 'no-compute' | 'mobile-webkit' | 'cost-model'
+  readonly reason: 'fallback' | 'no-compute' | 'cost-model'
   readonly rates: GpuRates
   readonly breakdown: readonly TierCostBreakdown[]
 }
@@ -329,11 +329,9 @@ export function priorRatesFor(hints: AdapterHints, memoryTier: MemoryTier): GpuR
   ) {
     return { marchMpMs: 0.18, bwMpMs: 0.11, source: 'prior' }
   }
-  // iOS/iPadOS WebKit (mobile Metal TBDR + single-pass TSR + thermal envelope, #1272): conservative prior so `min` holds 60 fps on flagship phones without over-promising `med`.
-  if (hints.isAppleMobileWebKit) {
-    return { marchMpMs: 2.2, bwMpMs: 1.1, source: 'prior' }
-  }
   // Mid-range mobile / handheld APUs (Radeon 680M/780M/880M/890M, Steam Deck Van Gogh/Aerith, constrained Apple/Adreno/Mali).
+  // iOS/iPadOS phones & iPads are NOT forced to a pessimistic prior (#1573): live GPU probing measures actual
+  // Apple Silicon throughput, while `memoryTier === 'constrained'` keeps the 2048 MB jetsam memory ceiling separate.
   if (
     memoryTier === 'constrained'
     || /\b(680m|780m|880m|890m|van\s*gogh|aerith|adreno|mali)\b/i.test(name)
@@ -483,7 +481,7 @@ export function predictTierFrameMs(
 ): TierCostBreakdown {
   const m = TIER_COST_MODELS[tier]
   const outputPixels = effectiveDisplayPixels(display, tier, memoryTier)
-  const maxScale = display.budgetMaxRenderScale ?? (memoryTier === 'constrained' ? 0.75 : 1.0)
+  const maxScale = display.budgetMaxRenderScale ?? (memoryTier === 'constrained' ? 0.67 : 1.0)
   const outMP = outputPixels / 1_000_000
   const wantedScale = outMP > 0 ? Math.sqrt(m.targetRenderMP / outMP) : m.maxNominalScale
   const nomScale = Math.min(maxScale, Math.max(m.minNominalScale, Math.min(m.maxNominalScale, wantedScale)))
@@ -515,7 +513,7 @@ export function selectQualityTier(
   rates: GpuRates,
   display: DisplayHints,
   memoryTier: MemoryTier,
-  hints: Pick<AdapterHints, 'isFallbackAdapter' | 'hasCompute' | 'isAppleMobileWebKit'> = {},
+  hints: Pick<AdapterHints, 'isFallbackAdapter' | 'hasCompute'> = {},
 ): AutoDetectDecision {
   const breakdown = TIER_ORDER.map((t) => predictTierFrameMs(rates, display, t, memoryTier))
   if (hints.isFallbackAdapter) {
@@ -524,13 +522,9 @@ export function selectQualityTier(
   if (hints.hasCompute === false) {
     return { tier: 'min', memoryTier, reason: 'no-compute', rates, breakdown }
   }
-  // On iOS/iPadOS WebKit (including iPhone 17 Pro Max, #1272), `med` enables full 384-step shade + autotile + GTAO +
-  // volClouds + dynShadows + legacy single-pass TSR at up to 1.68+ MP on WebKit's serial Metal compile queue, causing a
-  // ~30 s ~1 fps post-load stall. Boot directly into `min` (fastShade + 480k cap, 60 fps on fast chips); players can
-  // still manually choose `med` or `high` in Settings.
-  if (hints.isAppleMobileWebKit) {
-    return { tier: 'min', memoryTier, reason: 'mobile-webkit', rates, breakdown }
-  }
+  // Decouple GPU shading tier from form factor (#1573): flagship mobile GPUs (e.g. modern iPhones) are evaluated by
+  // actual probed/modeled frame time just like desktop GPUs, while `memoryTier === 'constrained'` (`budgetTier: 'phone'`)
+  // independently preserves the 2048 MB WebKit jetsam ceiling (`maxAutoTierForMemory('constrained') === 'med'`).
   let chosen: AutoQualityTier = 'min'
   for (let i = breakdown.length - 1; i >= 0; i--) {
     const b = breakdown[i]

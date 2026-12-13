@@ -22,3 +22,14 @@ assert.deepEqual(calls, ['new'])
 ```
 
 See the [page plugin types](/plugin-types) for callback signatures and the [paint plugin](https://github.com/voxelwright/voxelwright/blob/main/engine/plugins/paint/page.ts) for a working page module.
+
+## Post-overlay translucent & ambient-air passes
+
+Before plugin draws and TSR/TAA resolve, the engine schedules translucent scene effects in a declarative `RenderGraph` (`engine/page/main/frame-overlays.ts`):
+
+1. `post-puffs` (`engine/page/puffs.ts`): depth-faded smoke, steam, and fire billboards.
+2. `post-ambient-air` (`engine/page/ambient-air.ts`, `#1558`): camera-wrapped toroidal GPU ambient-life volumes (sunlit dust motes, night streetlamp moths, 2-triangle flapping butterflies/gnats and coastal seagulls, wind-blown leaves/petals, and street-level manhole steam wisps), toggled off with `?ambient_air=0` or `engine.off.add('ambientAir')`.
+3. `post-combat` (`engine/page/combat-tools.ts`): velocity-stretched combat primitives when active.
+4. `post-froxel` (`engine/page/froxel-fog.ts`): 3D froxel volumetric fog composite.
+
+Adjacent passes sharing `(scene-color, taa-reactive)` attachments auto-merge into a single TBDR render pass with zero extra attachment load/store. Each pass samples unified reversed-Z `to.depth` (`NEAR / d`) for soft depth occlusion without binding a depth-stencil attachment, blends in linear HDR premultiplied alpha, and max-blends continuous reactive weights into `taa-reactive` (`r8unorm`) so fast-moving particles and wisps remain ghost-free under TSR/TAA.
