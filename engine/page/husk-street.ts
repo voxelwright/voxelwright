@@ -20,7 +20,7 @@ import {
   buildCrashField, crashSettings, crashSettingsRevision, hideCrashGrid, showCrashGrid,
   type CrashGridShown, type DeformState,
 } from './crash-field.ts'
-import { upholsteryFor, writeCarPaintRec, type HuskPaintOverride } from './husk-materials.ts'
+import { upholsteryFor, VEHICLE_NEAR_FADE_START, writeCarPaintRec, type HuskPaintOverride } from './husk-materials.ts'
 import { VIS_NORMAL_FORMAT } from './march.ts'
 import { createHuskGpu, type HuskDraw, type HuskLoaded, type HuskSlices, type HuskTextureSet, type HuskWorld } from './husk-view.ts'
 import { mipChainBytes } from './normal-oct.ts'
@@ -1057,19 +1057,41 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
         for (const [k, e] of m.occ) if (e.seen < occEpoch - 2) { e.texture.destroy(); m.occ.delete(k) }
         continue
       }
-      // Build per-car crash grids and open-door hinge lookups first so crumpled or open-door cars route to special draws
-      // while closed intact cars keep contiguous 1-call instanced batches (#1147, #1409).
+      // Build per-car crash grids and open-door hinge lookups first so crumpled, open-door, or camera-near cars route
+      // to special/dithered draws while chase-cam & mid/far intact cars keep Early-Z GPU-indirect instanced batches (#1147, #1409, #1557).
+      const nearFadeSq = VEHICLE_NEAR_FADE_START * VEHICLE_NEAR_FADE_START
+      const carNearCam = (car: HuskCarPose): boolean => {
+        // Exact distance from camera eye to the car's oriented bounding box (OBB) so chase-cam (~5 m) stays strictly batched.
+        const [qx, qy, qz, qw] = car.rot
+        const r00 = 1 - 2 * (qy * qy + qz * qz), r10 = 2 * (qx * qy + qz * qw), r20 = 2 * (qx * qz - qy * qw)
+        const r01 = 2 * (qx * qy - qz * qw), r11 = 1 - 2 * (qx * qx + qz * qz), r21 = 2 * (qy * qz + qx * qw)
+        const r02 = 2 * (qx * qz + qy * qw), r12 = 2 * (qy * qz - qx * qw), r22 = 1 - 2 * (qx * qx + qy * qy)
+        const hx = car.size[0] * 0.5, hy = car.size[1] * 0.5, hz = car.size[2] * 0.5
+        const lx = hx - car.off[0], ly = hy - car.off[1], lz = hz - car.off[2]
+        const ex = v.eye[0] - (car.pos[0] + r00 * lx + r01 * ly + r02 * lz)
+        const ey = v.eye[1] - (car.pos[1] + r10 * lx + r11 * ly + r12 * lz)
+        const ez = v.eye[2] - (car.pos[2] + r20 * lx + r21 * ly + r22 * lz)
+        const dx = Math.max(0, Math.abs(r00 * ex + r10 * ey + r20 * ez) - hx)
+        const dy = Math.max(0, Math.abs(r01 * ex + r11 * ey + r21 * ez) - hy)
+        const dz = Math.max(0, Math.abs(r02 * ex + r12 * ey + r22 * ez) - hz)
+        return dx * dx + dy * dy + dz * dz < nearFadeSq
+      }
       const crashByCar: (HuskCrashEntry | null)[] = new Array(m.shown.length)
       const doorHingeByCar: (V3 | null)[] = new Array(m.shown.length)
+      const nearCamByCar: boolean[] = new Array(m.shown.length)
       let openDoorCount = 0
       for (let i = 0; i < m.shown.length; i++) {
         const p = m.shown[i]
         const ce = crashEntryFor(m, carDeformOf(p.car), true)
         const dh = doorHingeFor(m, p.level, p.car)
+        const nc = carNearCam(p.car)
         crashByCar[i] = ce
         doorHingeByCar[i] = dh
+        nearCamByCar[i] = nc
         if (dh) openDoorCount++
-        if (!huskCarNeedsCarved(p.car) && !huskCarHasHiddenRanges(p.car) && !ce && !dh) m.batchedByLevel[p.level]++
+        if (!nc) {
+          if (!huskCarNeedsCarved(p.car) && !huskCarHasHiddenRanges(p.car) && !ce && !dh) m.batchedByLevel[p.level]++
+        }
       }
       const totalSlots = m.shown.length + openDoorCount
       if (totalSlots > m.carCap || !m.cars) {
@@ -1173,10 +1195,11 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
       for (let i = 0; i < m.shown.length; i++) {
         const p = m.shown[i], car = p.car
         const needsCarved = huskCarNeedsCarved(car)
+        const nearCam = nearCamByCar[i]
         const hasHidden = huskCarHasHiddenRanges(car)
         const crashEntry = crashByCar[i]
         const doorHinge = doorHingeByCar[i]
-        if (!needsCarved && !hasHidden && !crashEntry && !doorHinge) {
+        if (!needsCarved && !nearCam && !hasHidden && !crashEntry && !doorHinge) {
           const slotIdx = m.cursor[p.level]++
           writeRec(slotIdx, car, false, null)
           // Anchor-relative world AABB + bounding sphere for GPU frustum & Hi-Z occlusion culling (#1495).
@@ -1211,7 +1234,7 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
             occEntry,
             crashEntry,
           }
-          if (needsCarved) m.carvedDrawsList.push(item)
+          if (needsCarved || nearCam) m.carvedDrawsList.push(item)
           else m.solidRangeDraws.push(item)
         }
       }

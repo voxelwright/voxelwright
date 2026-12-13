@@ -121,6 +121,7 @@ let checks = [
   ['brickmap-spike', 'node', ['test/brickmap-spike.mjs'], true, here, { noCore: true }],
   ['reversed-z-depth', 'node', ['test/reversed-z-depth.mjs'], true],
   ['gpu-driven-culling', 'node', ['test/gpu-driven-culling.mjs'], true],
+  ['visual-v1-core', 'node', ['test/visual-v1-core.mjs'], true, here, { noCore: true }],
   ['catenary-wires', 'node', ['test/catenary-wires.mjs'], true],
   ['sf-overlay-modules', 'node', ['--test', 'test/sf-overlay-modules.mjs'], false, here, { noCore: true }],
   ['street-furniture', 'node', ['--test', 'test/street-furniture.mjs'], false, here, { noCore: true }],

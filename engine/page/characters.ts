@@ -33,6 +33,7 @@ import {
   type CharacterPoseResult,
 } from './character-anim.ts'
 import { PEOPLE_LAMPLIGHT_WGSL, isTownEye, type Person } from './people.ts'
+import { CAMERA_NEAR_DITHER_WGSL, CHAR_NEAR_FADE_END, CHAR_NEAR_FADE_START } from './husk-materials.ts'
 import { DYN_SHADOW_STRUCTS_WGSL, DYNAMIC_SHADOW_WGSL, dynamicShadowBindings } from './march-shade-wgsl.ts'
 import type { DynamicShadows } from './dynamic-shadows.ts'
 import { GI_SPECULAR_WGSL, giSpecularBindings, type VoxelGIPass } from './gi.ts'
@@ -473,9 +474,10 @@ struct FrameU {
   giOn: f32, giGain: f32, _gi0: f32, _gi1: f32,
 }
 ${CHAR_INST_WGSL}
-// Screen-door dither for a fading body: interleaved gradient noise (Jimenez 2014) on the pixel, 0..1.
+${CAMERA_NEAR_DITHER_WGSL}
+// Screen-door dither for a fading body: delegates to shared temporally-stable blue-noise IGN (#1557).
 fn fadeDither(pix: vec2f) -> f32 {
-  return fract(52.9829189 * fract(dot(floor(pix), vec2f(0.06711056, 0.00583715))));
+  return blueNoiseDither(pix);
 }
 @group(0) @binding(0) var<uniform> u: FrameU;
 @group(0) @binding(1) var<storage, read> instances: array<CharInst>;
@@ -679,13 +681,14 @@ fn evalCharacter(in: VertOut, front: bool) -> vec4f {
   let plane = cross(dpdy(in.worldPos), dpdx(in.worldPos));
   let faceN = plane * inverseSqrt(max(dot(plane, plane), 1e-24));
   if (mat.isMask > 0.5 && baseSample.a < mat.alphaCutoff) { discard; }
-  if (in.fade < 1.0 && in.fade <= fadeDither(in.pos.xy)) { discard; }
+  let seen = in.worldPos - u.eye;
+  let dist = max(length(seen), 0.001);
+  let effFade = in.fade * cameraNearDitherFade(dist, ${CHAR_NEAR_FADE_END.toFixed(1)}, ${CHAR_NEAR_FADE_START.toFixed(1)});
+  if (effFade < 1.0 && effFade <= blueNoiseDither(in.pos.xy)) { discard; }
   var rough = clamp(mrSample.g * mat.roughness, 0.08, 0.98);
   let metal = clamp(mrSample.b * mat.metallic, 0.0, 1.0);
   var albedo = baseSample.rgb * (1.0 - metal * 0.45);
 
-  let seen = in.worldPos - u.eye;
-  let dist = max(length(seen), 0.001);
   let rd = seen / dist;
 
   var n = normalize(in.worldNrm) * select(-1.0, 1.0, front);
@@ -840,7 +843,9 @@ struct VelOut { @location(0) colour: vec4f, @location(1) velocity: vec2f }
 @fragment fn fs_aux(in: VertOut) -> @location(0) vec4f {
   let baseSample = textureSample(baseTex, texSampler, in.uv) * mat.baseColor;
   if (mat.isMask > 0.5 && baseSample.a < mat.alphaCutoff) { discard; }
-  if (in.fade < 1.0 && in.fade <= fadeDither(in.pos.xy)) { discard; }
+  let camDist = length(in.worldPos - u.eye);
+  let effFade = in.fade * cameraNearDitherFade(camDist, ${CHAR_NEAR_FADE_END.toFixed(1)}, ${CHAR_NEAR_FADE_START.toFixed(1)});
+  if (effFade < 1.0 && effFade <= blueNoiseDither(in.pos.xy)) { discard; }
   return vec4f(clamp(baseSample.rgb, vec3f(0.25), vec3f(1.0)), 0.0);
 }
 `

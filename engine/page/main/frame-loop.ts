@@ -180,6 +180,7 @@ interface MutableOverlayFrameInput {
   drawPeople: boolean
   catenaryWanted: boolean
   froxelFogActive: boolean
+  contactShadowsActive: boolean
   timedBase: boolean
   timedPace: boolean
   streetMeshCars: readonly StreetMeshCar[]
@@ -674,6 +675,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
     drawPeople: false,
     catenaryWanted: false,
     froxelFogActive: false,
+    contactShadowsActive: false,
     timedBase: false,
     timedPace: false,
     streetMeshCars: EMPTY_STREET_MESH_CARS,
@@ -1262,6 +1264,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
         overlayInputScratch.drawPeople = sceneOut.drawPeople
         overlayInputScratch.catenaryWanted = sceneOut.catenaryWanted
         overlayInputScratch.froxelFogActive = sceneOut.froxelFogActive
+        overlayInputScratch.contactShadowsActive = sceneOut.contactShadowsActive
         overlayInputScratch.timedBase = timedBase
         overlayInputScratch.timedPace = timedPace
         overlayInputScratch.streetMeshCars = streetMeshCars
@@ -1374,6 +1377,8 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
         portalMask = portalMaskScratch
       }
       if (!off.has('glow')) {
+        // Reset eye adaptation strictly on real camera cuts/teleports (never on taaReset so walking out of interiors adapts smoothly).
+        if (cameraCut) blit.resetAutoExposure()
         blit(
           encoder,
           blitSrc,

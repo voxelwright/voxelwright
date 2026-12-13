@@ -194,6 +194,7 @@ export interface ScenePassOut {
   gtaoRan: boolean
   giRan: boolean
   restirRan: boolean
+  contactShadowsActive: boolean
   windowed: boolean
   readonly heroPieces: readonly Piece[]
 }
@@ -646,6 +647,7 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
     gtaoRan: false,
     giRan: false,
     restirRan: false,
+    contactShadowsActive: false,
     windowed: false,
     heroPieces: heroPiecesScratch,
   }
@@ -1168,6 +1170,8 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
           : timedPhase === 3
             ? giTimingPhase3Scratch
             : undefined
+      const contactShadowsActive = !phone && !activeFeatures.fastShade && activeFeatures.shadows && activeFeatures.volumetrics && (flags & SHADOWS) !== 0 && !podiumActive && !off.has('contact')
+      out.contactShadowsActive = contactShadowsActive
       marchExtraScratch.restirActive = restirActive
       marchExtraScratch.restirReset = restirDoReset
       marchExtraScratch.restirFrame = state.restirFrame

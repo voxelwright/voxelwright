@@ -108,6 +108,8 @@ export interface OverlayFrameInput {
   readonly drawPeople: boolean
   readonly catenaryWanted: boolean
   readonly froxelFogActive: boolean
+  /** Enables screen-space micro contact shadows over unified scene depth (disabled on Mobile / Low preset, #1557). */
+  readonly contactShadowsActive?: boolean
   readonly timedBase: boolean
   readonly timedPace: boolean
   readonly streetMeshCars: readonly StreetMeshCar[]

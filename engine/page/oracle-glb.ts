@@ -12,7 +12,7 @@ import { VELOCITY_FORMAT, VIS_NORMAL_FORMAT, type OverlayTemporal, type View } f
 import type { Piece } from './pieces.ts'
 import { VEHICLE_LAMP_GLOW_WGSL } from './lights.ts'
 import { CRASH_SHADING_WGSL } from './crash-field.ts'
-import { HUSK_MIN_ROUGHNESS, HUSK_PBR_WGSL } from './husk-materials.ts'
+import { HUSK_MIN_ROUGHNESS, HUSK_PBR_WGSL, VEHICLE_NEAR_FADE_END, VEHICLE_NEAR_FADE_START } from './husk-materials.ts'
 import { TUBE_LIGHTS_EVAL_WGSL, TUBE_LIGHTS_STRUCT } from './tube-lights.ts'
 import { WORKBENCH_KNOBS_STRUCT } from './workbench-knobs.ts'
 import { createNormalOctGpu, NORMAL_OCT_WGSL, normalSourceSize } from './normal-oct.ts'
@@ -678,16 +678,16 @@ fn litCarveStatus(in: LitV) -> u32 {
   return LitVelOut(vec4f(litShade(in, front, 0u), 1.0), litMotion(in));
 }
 
-// Carved/cleaved/reflected entry points with clip plane, analytic Cleave planes, and coarse 10 cm occupancy culling.
+// Carved/cleaved/reflected entry points with clip plane, analytic Cleave planes, coarse 10 cm occupancy culling, and camera-near dither fade.
 @fragment fn fs_lit(in: LitV, @builtin(front_facing) front: bool) -> @location(0) vec4f {
   let status = litCarveStatus(in);
-  if (status == 0u) { discard; }
+  if (status == 0u || cameraNearDitherDiscard(in.position.xy, length(in.world - u.eye.xyz), ${VEHICLE_NEAR_FADE_END.toFixed(1)}, ${VEHICLE_NEAR_FADE_START.toFixed(1)})) { discard; }
   return vec4f(litShade(in, front, status), 1.0);
 }
 
 @fragment fn fs_lit_vel(in: LitV, @builtin(front_facing) front: bool) -> LitVelOut {
   let status = litCarveStatus(in);
-  if (status == 0u) { discard; }
+  if (status == 0u || cameraNearDitherDiscard(in.position.xy, length(in.world - u.eye.xyz), ${VEHICLE_NEAR_FADE_END.toFixed(1)}, ${VEHICLE_NEAR_FADE_START.toFixed(1)})) { discard; }
   return LitVelOut(vec4f(litShade(in, front, status), 1.0), litMotion(in));
 }
 
@@ -718,7 +718,7 @@ fn litCarvedRimAlbedo(in: LitV, baseCol: vec3f, rimStatus: u32, isGlass: bool) -
 
 @fragment fn fs_aux_carved(in: LitV) -> @location(0) vec4f {
   let status = litCarveStatus(in);
-  if (status == 0u) { discard; }
+  if (status == 0u || cameraNearDitherDiscard(in.position.xy, length(in.world - u.eye.xyz), ${VEHICLE_NEAR_FADE_END.toFixed(1)}, ${VEHICLE_NEAR_FADE_START.toFixed(1)})) { discard; }
   let mask = litMask(in.uv);
   let baseAlbedo = litBaseAlbedo(in, mask, litMaterial(in.uv));
   let albedo = litCarvedRimAlbedo(in, baseAlbedo, status, mask.r >= 0.5);

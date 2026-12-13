@@ -218,6 +218,234 @@ fn cs_hiz_mip(@builtin(global_invocation_id) gid: vec3u) {
 }
 `
 
+/**
+ * Shared-memory Single-Pass Downsampler (SPD) for Reversed-Z Hi-Z (#1557).
+ * Each `@workgroup_size(16, 16)` workgroup (256 threads) covers a 16x16 mip-0 tile with 1 thread per mip-0 texel
+ * (zero redundant depth loads, full wave occupancy) and reduces mips 1..3 in workgroup shared memory
+ * (4 storage textures = WebGPU baseline limit).
+ */
+export const HIZ_SPD_BASE_WGSL = /* wgsl */ `
+struct HiZSpdBaseU {
+  // x: srcW, y: srcH, z: mip0W, w: mip0H
+  dims: vec4u,
+  // x: totalMips (1..12), yzw: unused
+  counts: vec4u,
+}
+
+@group(0) @binding(0) var<uniform> u: HiZSpdBaseU;
+@group(0) @binding(1) var srcDepth: texture_depth_2d;
+@group(0) @binding(2) var outMip0: texture_storage_2d<r32float, write>;
+@group(0) @binding(3) var outMip1: texture_storage_2d<r32float, write>;
+@group(0) @binding(4) var outMip2: texture_storage_2d<r32float, write>;
+@group(0) @binding(5) var outMip3: texture_storage_2d<r32float, write>;
+
+var<workgroup> spd: array<f32, 256>;
+
+fn sampleBaseMin(coord: vec2u) -> f32 {
+  let srcW = u.dims.x;
+  let srcH = u.dims.y;
+  let dstW = u.dims.z;
+  let dstH = u.dims.w;
+  let cx = min(coord.x, dstW - 1u);
+  let cy = min(coord.y, dstH - 1u);
+  let x0 = (cx * srcW) / dstW;
+  let x1 = min(srcW - 1u, ((cx + 1u) * srcW + dstW - 1u) / dstW - 1u);
+  let y0 = (cy * srcH) / dstH;
+  let y1 = min(srcH - 1u, ((cy + 1u) * srcH + dstH - 1u) / dstH - 1u);
+  var minZ = 1.0;
+  for (var py = y0; py <= y1; py++) {
+    for (var px = x0; px <= x1; px++) {
+      minZ = min(minZ, textureLoad(srcDepth, vec2i(i32(px), i32(py)), 0));
+    }
+  }
+  return minZ;
+}
+
+@compute @workgroup_size(16, 16, 1)
+fn cs_hiz_spd_base(
+  @builtin(workgroup_id) wg: vec3u,
+  @builtin(local_invocation_id) lid: vec3u,
+) {
+  let lx = lid.x;
+  let ly = lid.y;
+  let mip0W = u.dims.z;
+  let mip0H = u.dims.w;
+  let mipCount = u.counts.x;
+  let m0 = vec2u(wg.x * 16u + lx, wg.y * 16u + ly);
+
+  var z0 = 1.0;
+  if (m0.x < mip0W && m0.y < mip0H) {
+    z0 = sampleBaseMin(m0);
+    textureStore(outMip0, vec2i(m0), vec4f(z0, 0.0, 0.0, 0.0));
+  }
+  spd[ly * 16u + lx] = z0;
+  workgroupBarrier();
+
+  if ((lx & 1u) == 0u && (ly & 1u) == 0u) {
+    let m1 = m0 >> vec2u(1u);
+    let m1W = max(1u, mip0W >> 1u);
+    let m1H = max(1u, mip0H >> 1u);
+    if (mipCount > 1u && m1.x < m1W && m1.y < m1H) {
+      let nx = select(lx + 1u, lx, m0.x + 1u >= mip0W);
+      let ny = select(ly + 1u, ly, m0.y + 1u >= mip0H);
+      let z1 = min(
+        min(spd[ly * 16u + lx], spd[ly * 16u + nx]),
+        min(spd[ny * 16u + lx], spd[ny * 16u + nx]),
+      );
+      textureStore(outMip1, vec2i(m1), vec4f(z1, 0.0, 0.0, 0.0));
+      spd[ly * 16u + lx] = z1;
+    }
+  }
+  workgroupBarrier();
+
+  if ((lx & 3u) == 0u && (ly & 3u) == 0u) {
+    let m2 = m0 >> vec2u(2u);
+    let m1 = m0 >> vec2u(1u);
+    let m1W = max(1u, mip0W >> 1u);
+    let m1H = max(1u, mip0H >> 1u);
+    let m2W = max(1u, mip0W >> 2u);
+    let m2H = max(1u, mip0H >> 2u);
+    if (mipCount > 2u && m2.x < m2W && m2.y < m2H) {
+      let nx = select(lx + 2u, lx, m1.x + 1u >= m1W);
+      let ny = select(ly + 2u, ly, m1.y + 1u >= m1H);
+      let z2 = min(
+        min(spd[ly * 16u + lx], spd[ly * 16u + nx]),
+        min(spd[ny * 16u + lx], spd[ny * 16u + nx]),
+      );
+      textureStore(outMip2, vec2i(m2), vec4f(z2, 0.0, 0.0, 0.0));
+      spd[ly * 16u + lx] = z2;
+    }
+  }
+  workgroupBarrier();
+
+  if ((lx & 7u) == 0u && (ly & 7u) == 0u) {
+    let m3 = m0 >> vec2u(3u);
+    let m2 = m0 >> vec2u(2u);
+    let m2W = max(1u, mip0W >> 2u);
+    let m2H = max(1u, mip0H >> 2u);
+    let m3W = max(1u, mip0W >> 3u);
+    let m3H = max(1u, mip0H >> 3u);
+    if (mipCount > 3u && m3.x < m3W && m3.y < m3H) {
+      let nx = select(lx + 4u, lx, m2.x + 1u >= m2W);
+      let ny = select(ly + 4u, ly, m2.y + 1u >= m2H);
+      let z3 = min(
+        min(spd[ly * 16u + lx], spd[ly * 16u + nx]),
+        min(spd[ny * 16u + lx], spd[ny * 16u + nx]),
+      );
+      textureStore(outMip3, vec2i(m3), vec4f(z3, 0.0, 0.0, 0.0));
+    }
+  }
+}
+`
+
+/**
+ * Shared-memory SPD tail stage (#1557): reduces up to 4 mip levels (`M+1..M+4`) in a single compute dispatch
+ * from `srcMip` (mip `M`). Each `@workgroup_size(16, 16)` workgroup covers a 16x16 tile of `M+1` (1 thread/texel).
+ */
+export const HIZ_SPD_TAIL_WGSL = /* wgsl */ `
+struct HiZSpdTailU {
+  // x: srcW, y: srcH, z: d0W (M+1), w: d0H (M+1)
+  dims: vec4u,
+  // x: outLevels (1..4), yzw: unused
+  counts: vec4u,
+}
+
+@group(0) @binding(0) var<uniform> u: HiZSpdTailU;
+@group(0) @binding(1) var srcMip: texture_2d<f32>;
+@group(0) @binding(2) var outMip0: texture_storage_2d<r32float, write>;
+@group(0) @binding(3) var outMip1: texture_storage_2d<r32float, write>;
+@group(0) @binding(4) var outMip2: texture_storage_2d<r32float, write>;
+@group(0) @binding(5) var outMip3: texture_storage_2d<r32float, write>;
+
+var<workgroup> spd: array<f32, 256>;
+
+fn loadReduced2x2(dstCoord: vec2u, maxSrc: vec2i) -> f32 {
+  let base = vec2i(i32(dstCoord.x * 2u), i32(dstCoord.y * 2u));
+  let z00 = textureLoad(srcMip, min(base, maxSrc), 0).r;
+  let z10 = textureLoad(srcMip, min(base + vec2i(1, 0), maxSrc), 0).r;
+  let z01 = textureLoad(srcMip, min(base + vec2i(0, 1), maxSrc), 0).r;
+  let z11 = textureLoad(srcMip, min(base + vec2i(1, 1), maxSrc), 0).r;
+  return min(min(z00, z10), min(z01, z11));
+}
+
+@compute @workgroup_size(16, 16, 1)
+fn cs_hiz_spd_tail(
+  @builtin(workgroup_id) wg: vec3u,
+  @builtin(local_invocation_id) lid: vec3u,
+) {
+  let lx = lid.x;
+  let ly = lid.y;
+  let maxSrc = vec2i(i32(u.dims.x) - 1, i32(u.dims.y) - 1);
+  let d0W = u.dims.z;
+  let d0H = u.dims.w;
+  let outLevels = u.counts.x;
+  let m0 = vec2u(wg.x * 16u + lx, wg.y * 16u + ly);
+
+  var z0 = 1.0;
+  if (m0.x < d0W && m0.y < d0H) {
+    z0 = loadReduced2x2(m0, maxSrc);
+    textureStore(outMip0, vec2i(m0), vec4f(z0, 0.0, 0.0, 0.0));
+  }
+  spd[ly * 16u + lx] = z0;
+  workgroupBarrier();
+
+  if ((lx & 1u) == 0u && (ly & 1u) == 0u) {
+    let m1 = m0 >> vec2u(1u);
+    let d1W = max(1u, d0W >> 1u);
+    let d1H = max(1u, d0H >> 1u);
+    if (outLevels > 1u && m1.x < d1W && m1.y < d1H) {
+      let nx = select(lx + 1u, lx, m0.x + 1u >= d0W);
+      let ny = select(ly + 1u, ly, m0.y + 1u >= d0H);
+      let z1 = min(
+        min(spd[ly * 16u + lx], spd[ly * 16u + nx]),
+        min(spd[ny * 16u + lx], spd[ny * 16u + nx]),
+      );
+      textureStore(outMip1, vec2i(m1), vec4f(z1, 0.0, 0.0, 0.0));
+      spd[ly * 16u + lx] = z1;
+    }
+  }
+  workgroupBarrier();
+
+  if ((lx & 3u) == 0u && (ly & 3u) == 0u) {
+    let m2 = m0 >> vec2u(2u);
+    let m1 = m0 >> vec2u(1u);
+    let d1W = max(1u, d0W >> 1u);
+    let d1H = max(1u, d0H >> 1u);
+    let d2W = max(1u, d0W >> 2u);
+    let d2H = max(1u, d0H >> 2u);
+    if (outLevels > 2u && m2.x < d2W && m2.y < d2H) {
+      let nx = select(lx + 2u, lx, m1.x + 1u >= d1W);
+      let ny = select(ly + 2u, ly, m1.y + 1u >= d1H);
+      let z2 = min(
+        min(spd[ly * 16u + lx], spd[ly * 16u + nx]),
+        min(spd[ny * 16u + lx], spd[ny * 16u + nx]),
+      );
+      textureStore(outMip2, vec2i(m2), vec4f(z2, 0.0, 0.0, 0.0));
+      spd[ly * 16u + lx] = z2;
+    }
+  }
+  workgroupBarrier();
+
+  if ((lx & 7u) == 0u && (ly & 7u) == 0u) {
+    let m3 = m0 >> vec2u(3u);
+    let m2 = m0 >> vec2u(2u);
+    let d2W = max(1u, d0W >> 2u);
+    let d2H = max(1u, d0H >> 2u);
+    let d3W = max(1u, d0W >> 3u);
+    let d3H = max(1u, d0H >> 3u);
+    if (outLevels > 3u && m3.x < d3W && m3.y < d3H) {
+      let nx = select(lx + 4u, lx, m2.x + 1u >= d2W);
+      let ny = select(ly + 4u, ly, m2.y + 1u >= d2H);
+      let z3 = min(
+        min(spd[ly * 16u + lx], spd[ly * 16u + nx]),
+        min(spd[ny * 16u + lx], spd[ny * 16u + nx]),
+      );
+      textureStore(outMip3, vec2i(m3), vec4f(z3, 0.0, 0.0, 0.0));
+    }
+  }
+}
+`
+
 /** Snapshot of an active Hi-Z pyramid bound by GPU compute cullers. */
 export interface HiZSnapshot {
   readonly view: GPUTextureView
@@ -235,6 +463,8 @@ export interface HiZPyramid {
   build(encoder: GPUCommandEncoder, depthView: GPUTextureView, viewW: number, viewH: number): HiZSnapshot | null
   /** Latest built pyramid snapshot (or null before first build / after destroy). */
   current(): HiZSnapshot | null
+  /** Number of compute dispatches executed by the last `build()` call (SPD reduces 10 mips to 3 dispatches). */
+  readonly lastDispatchCount: number
   /** 1x1 zero-filled fallback `r32float` view for bind groups when Hi-Z occlusion is inactive. */
   readonly dummyView: GPUTextureView
   /** True after `destroy()`. */
@@ -244,9 +474,10 @@ export interface HiZPyramid {
 }
 
 /**
- * Creates a reusable Reversed-Z Hi-Z min-depth pyramid builder.
- * Compiles compute pipelines asynchronously (zero main-thread stall) and incurs zero steady-state
- * heap or bind-group allocations across frames once the viewport settles.
+ * Creates a reusable Reversed-Z Hi-Z min-depth pyramid builder using shared-memory SPD (#1557).
+ * Folds up to 4 mip levels per compute dispatch in workgroup shared memory (cutting a 512x256
+ * 10-mip pyramid from 10 dispatches to 3 in one compute pass) with bit-for-bit parity against
+ * the sequential 2x2 reference pyramid, zero steady-state allocations, and baseline WebGPU limits.
  */
 export function createHiZPyramid(
   device: GPUDevice,
@@ -255,43 +486,49 @@ export function createHiZPyramid(
   const maxW = opts.maxWidth ?? HIZ_MAX_WIDTH
   const maxH = opts.maxHeight ?? HIZ_MAX_HEIGHT
 
-  const baseBgl = device.createBindGroupLayout({
-    label: 'hiz-base-bgl',
+  const spdBaseBgl = device.createBindGroupLayout({
+    label: 'hiz-spd-base-bgl',
     entries: [
-      { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform', minBindingSize: 16 } },
+      { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform', minBindingSize: 32 } },
       { binding: 1, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'depth' } },
       { binding: 2, visibility: GPUShaderStage.COMPUTE, storageTexture: { access: 'write-only', format: 'r32float' } },
+      { binding: 3, visibility: GPUShaderStage.COMPUTE, storageTexture: { access: 'write-only', format: 'r32float' } },
+      { binding: 4, visibility: GPUShaderStage.COMPUTE, storageTexture: { access: 'write-only', format: 'r32float' } },
+      { binding: 5, visibility: GPUShaderStage.COMPUTE, storageTexture: { access: 'write-only', format: 'r32float' } },
     ],
   })
-  const mipBgl = device.createBindGroupLayout({
-    label: 'hiz-mip-bgl',
+  const spdTailBgl = device.createBindGroupLayout({
+    label: 'hiz-spd-tail-bgl',
     entries: [
-      { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform', minBindingSize: 16 } },
+      { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform', minBindingSize: 32 } },
       { binding: 1, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'unfilterable-float' } },
       { binding: 2, visibility: GPUShaderStage.COMPUTE, storageTexture: { access: 'write-only', format: 'r32float' } },
+      { binding: 3, visibility: GPUShaderStage.COMPUTE, storageTexture: { access: 'write-only', format: 'r32float' } },
+      { binding: 4, visibility: GPUShaderStage.COMPUTE, storageTexture: { access: 'write-only', format: 'r32float' } },
+      { binding: 5, visibility: GPUShaderStage.COMPUTE, storageTexture: { access: 'write-only', format: 'r32float' } },
     ],
   })
 
-  const baseMod = device.createShaderModule({ label: 'hiz-build-base', code: HIZ_BUILD_WGSL })
-  const mipMod = device.createShaderModule({ label: 'hiz-build-mip', code: HIZ_MIP_WGSL })
-  const basePl = device.createPipelineLayout({ label: 'hiz-base-pl', bindGroupLayouts: [baseBgl] })
-  const mipPl = device.createPipelineLayout({ label: 'hiz-mip-pl', bindGroupLayouts: [mipBgl] })
+  const baseMod = device.createShaderModule({ label: 'hiz-spd-base', code: HIZ_SPD_BASE_WGSL })
+  const tailMod = device.createShaderModule({ label: 'hiz-spd-tail', code: HIZ_SPD_TAIL_WGSL })
+  const basePl = device.createPipelineLayout({ label: 'hiz-spd-base-pl', bindGroupLayouts: [spdBaseBgl] })
+  const tailPl = device.createPipelineLayout({ label: 'hiz-spd-tail-pl', bindGroupLayouts: [spdTailBgl] })
 
   let basePipe: GPUComputePipeline | null = null
-  let mipPipe: GPUComputePipeline | null = null
+  let tailPipe: GPUComputePipeline | null = null
   let warmError: string | null = null
   let warmPromise: Promise<void> | null = null
   const warm = (): Promise<void> => {
-    if (basePipe && mipPipe) return Promise.resolve()
+    if (basePipe && tailPipe) return Promise.resolve()
     if (warmPromise) return warmPromise
     const mk = device.createComputePipelineAsync
       ? (d: GPUComputePipelineDescriptor) => device.createComputePipelineAsync(d)
       : (d: GPUComputePipelineDescriptor) => Promise.resolve(device.createComputePipeline(d))
     warmPromise = Promise.all([
-      mk({ label: 'hiz-base-pipe', layout: basePl, compute: { module: baseMod, entryPoint: 'cs_hiz_base' } }),
-      mk({ label: 'hiz-mip-pipe', layout: mipPl, compute: { module: mipMod, entryPoint: 'cs_hiz_mip' } }),
-    ]).then(([bp, mp]) => {
-      if (!dead) { basePipe = bp; mipPipe = mp }
+      mk({ label: 'hiz-spd-base-pipe', layout: basePl, compute: { module: baseMod, entryPoint: 'cs_hiz_spd_base' } }),
+      mk({ label: 'hiz-spd-tail-pipe', layout: tailPl, compute: { module: tailMod, entryPoint: 'cs_hiz_spd_tail' } }),
+    ]).then(([bp, tp]) => {
+      if (!dead) { basePipe = bp; tailPipe = tp }
     }, (err: unknown) => {
       warmError = err instanceof Error ? err.message : String(err)
       throw err instanceof Error ? err : new Error(warmError)
@@ -310,22 +547,43 @@ export function createHiZPyramid(
   device.queue.writeTexture({ texture: dummyTex }, new Float32Array([0]), { bytesPerRow: 4 }, [1, 1])
   const dummyView = dummyTex.createView()
 
-  // One small uniform buffer per mip level (max 12 mips = 192 B total) so every dispatch reads its own dims.
+  // 1x1 write-only scratch storage textures so unused trailing SPD mip bindings stay disjoint and valid.
+  const scratchStorageTexs: GPUTexture[] = []
+  const scratchStorageViews: GPUTextureView[] = []
+  for (let i = 0; i < 3; i++) {
+    const t = device.createTexture({
+      label: `hiz-spd-scratch-${i}`,
+      size: [1, 1],
+      format: 'r32float',
+      usage: GPUTextureUsage.STORAGE_BINDING,
+    })
+    scratchStorageTexs.push(t)
+    scratchStorageViews.push(t.createView())
+  }
+
+  // Up to 3 SPD stages cover 12 mips (0..3, 4..7, 8..11) — 32 bytes each = 96 B total.
   const MAX_MIPS = 12
-  const mipUniforms: GPUBuffer[] = []
-  for (let i = 0; i < MAX_MIPS; i++) {
-    mipUniforms.push(device.createBuffer({
-      label: `hiz-u-${i}`,
-      size: 16,
+  const MAX_STAGES = 3
+  const stageUniforms: GPUBuffer[] = []
+  for (let i = 0; i < MAX_STAGES; i++) {
+    stageUniforms.push(device.createBuffer({
+      label: `hiz-spd-u-${i}`,
+      size: 32,
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
     }))
   }
-  const uScratch = new Uint32Array(4)
+  const uScratch = new Uint32Array(8)
+
+  interface TailStage {
+    readonly bg: GPUBindGroup
+    readonly wgX: number
+    readonly wgY: number
+  }
 
   let hizTex: GPUTexture | null = null
   let fullView: GPUTextureView | null = null
   let mipViews: GPUTextureView[] = []
-  let mipBindGroups: GPUBindGroup[] = []
+  let tailStages: TailStage[] = []
   let cachedBaseDepthView: GPUTextureView | null = null
   let cachedBaseBindGroup: GPUBindGroup | null = null
   let curW = 0
@@ -333,6 +591,7 @@ export function createHiZPyramid(
   let curMips = 0
   let lastSrcW = 0
   let lastSrcH = 0
+  let lastDispatches = 0
   let version = 0
   let dead = false
 
@@ -344,6 +603,9 @@ export function createHiZPyramid(
     version: 0,
   }
   let builtOnce = false
+
+  const mipViewOrScratch = (mipIdx: number, slot: number): GPUTextureView =>
+    mipIdx < curMips ? mipViews[mipIdx] : scratchStorageViews[slot]
 
   function ensureSize(viewW: number, viewH: number): boolean {
     const dims = computeHiZDims(viewW, viewH, maxW, maxH)
@@ -365,36 +627,47 @@ export function createHiZPyramid(
       size: [curW, curH],
       mipLevelCount: curMips,
       format: 'r32float',
-      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.STORAGE_BINDING,
+      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.COPY_SRC,
     })
     fullView = hizTex.createView({ baseMipLevel: 0, mipLevelCount: curMips })
     mipViews = new Array(curMips)
     for (let m = 0; m < curMips; m++) {
       mipViews[m] = hizTex.createView({ baseMipLevel: m, mipLevelCount: 1 })
     }
-    mipBindGroups = new Array(Math.max(0, curMips - 1))
-    let sw = curW
-    let sh = curH
-    for (let m = 1; m < curMips; m++) {
-      const dw = Math.max(1, sw >> 1)
-      const dh = Math.max(1, sh >> 1)
-      uScratch[0] = sw
-      uScratch[1] = sh
-      uScratch[2] = dw
-      uScratch[3] = dh
-      device.queue.writeBuffer(mipUniforms[m], 0, uScratch)
-      mipBindGroups[m - 1] = device.createBindGroup({
-        label: `hiz-mip-bg-${m}`,
-        layout: mipBgl,
+
+    // Build tail SPD stages for mips 4..7 (stage 1) and 8..11 (stage 2).
+    tailStages = []
+    for (let stage = 1; stage < MAX_STAGES; stage++) {
+      const firstOutMip = stage * 4
+      if (firstOutMip >= curMips) break
+      const srcMipIdx = firstOutMip - 1
+      const srcW = Math.max(1, curW >> srcMipIdx)
+      const srcH = Math.max(1, curH >> srcMipIdx)
+      const d0W = Math.max(1, curW >> firstOutMip)
+      const d0H = Math.max(1, curH >> firstOutMip)
+      const outLevels = Math.min(4, curMips - firstOutMip)
+      uScratch[0] = srcW
+      uScratch[1] = srcH
+      uScratch[2] = d0W
+      uScratch[3] = d0H
+      uScratch[4] = outLevels
+      uScratch[5] = 0; uScratch[6] = 0; uScratch[7] = 0
+      device.queue.writeBuffer(stageUniforms[stage], 0, uScratch)
+      const bg = device.createBindGroup({
+        label: `hiz-spd-tail-bg-${stage}`,
+        layout: spdTailBgl,
         entries: [
-          { binding: 0, resource: { buffer: mipUniforms[m] } },
-          { binding: 1, resource: mipViews[m - 1] },
-          { binding: 2, resource: mipViews[m] },
+          { binding: 0, resource: { buffer: stageUniforms[stage] } },
+          { binding: 1, resource: mipViews[srcMipIdx] },
+          { binding: 2, resource: mipViews[firstOutMip] },
+          { binding: 3, resource: mipViewOrScratch(firstOutMip + 1, 0) },
+          { binding: 4, resource: mipViewOrScratch(firstOutMip + 2, 1) },
+          { binding: 5, resource: mipViewOrScratch(firstOutMip + 3, 2) },
         ],
       })
-      sw = dw
-      sh = dh
+      tailStages.push({ bg, wgX: (d0W + 15) >>> 4, wgY: (d0H + 15) >>> 4 })
     }
+
     cachedBaseDepthView = null
     cachedBaseBindGroup = null
     lastSrcW = 0
@@ -411,11 +684,12 @@ export function createHiZPyramid(
     warm,
     get dummyView() { return dummyView },
     get destroyed() { return dead },
+    get lastDispatchCount() { return lastDispatches },
     current() {
       return !dead && builtOnce && fullView ? snapshot : null
     },
     build(encoder, depthView, viewW, viewH) {
-      if (dead || !basePipe || !mipPipe) return null
+      if (dead || !basePipe || !tailPipe) return null
       const sw = Math.max(1, Math.floor(viewW))
       const sh = Math.max(1, Math.floor(viewH))
       ensureSize(sw, sh)
@@ -426,40 +700,45 @@ export function createHiZPyramid(
         uScratch[1] = sh
         uScratch[2] = curW
         uScratch[3] = curH
-        device.queue.writeBuffer(mipUniforms[0], 0, uScratch)
+        uScratch[4] = curMips
+        uScratch[5] = 0; uScratch[6] = 0; uScratch[7] = 0
+        device.queue.writeBuffer(stageUniforms[0], 0, uScratch)
         lastSrcW = sw
         lastSrcH = sh
       }
       if (cachedBaseDepthView !== depthView || !cachedBaseBindGroup) {
         cachedBaseDepthView = depthView
         cachedBaseBindGroup = device.createBindGroup({
-          label: 'hiz-base-bg',
-          layout: baseBgl,
+          label: 'hiz-spd-base-bg',
+          layout: spdBaseBgl,
           entries: [
-            { binding: 0, resource: { buffer: mipUniforms[0] } },
+            { binding: 0, resource: { buffer: stageUniforms[0] } },
             { binding: 1, resource: depthView },
             { binding: 2, resource: mipViews[0] },
+            { binding: 3, resource: mipViewOrScratch(1, 0) },
+            { binding: 4, resource: mipViewOrScratch(2, 1) },
+            { binding: 5, resource: mipViewOrScratch(3, 2) },
           ],
         })
       }
 
-      const pass = encoder.beginComputePass({ label: 'hiz-pyramid-build' })
+      const pass = encoder.beginComputePass({ label: 'hiz-pyramid-spd' })
       pass.setPipeline(basePipe)
       pass.setBindGroup(0, cachedBaseBindGroup)
-      pass.dispatchWorkgroups((curW + 7) >>> 3, (curH + 7) >>> 3, 1)
+      pass.dispatchWorkgroups((curW + 15) >>> 4, (curH + 15) >>> 4, 1)
+      let dispatches = 1
 
-      if (curMips > 1) {
-        pass.setPipeline(mipPipe)
-        let dw = curW
-        let dh = curH
-        for (let m = 1; m < curMips; m++) {
-          dw = Math.max(1, dw >> 1)
-          dh = Math.max(1, dh >> 1)
-          pass.setBindGroup(0, mipBindGroups[m - 1])
-          pass.dispatchWorkgroups((dw + 7) >>> 3, (dh + 7) >>> 3, 1)
+      if (tailStages.length > 0) {
+        pass.setPipeline(tailPipe)
+        for (let i = 0; i < tailStages.length; i++) {
+          const st = tailStages[i]
+          pass.setBindGroup(0, st.bg)
+          pass.dispatchWorkgroups(st.wgX, st.wgY, 1)
+          dispatches++
         }
       }
       pass.end()
+      lastDispatches = dispatches
       builtOnce = true
       return snapshot
     },
@@ -471,12 +750,15 @@ export function createHiZPyramid(
       hizTex = null
       fullView = null
       mipViews = []
-      mipBindGroups = []
+      tailStages = []
       cachedBaseDepthView = null
       cachedBaseBindGroup = null
       try { dummyTex.destroy() } catch { /* ignore */ }
-      for (let i = 0; i < mipUniforms.length; i++) {
-        try { mipUniforms[i].destroy() } catch { /* ignore */ }
+      for (let i = 0; i < scratchStorageTexs.length; i++) {
+        try { scratchStorageTexs[i].destroy() } catch { /* ignore */ }
+      }
+      for (let i = 0; i < stageUniforms.length; i++) {
+        try { stageUniforms[i].destroy() } catch { /* ignore */ }
       }
     },
   }
