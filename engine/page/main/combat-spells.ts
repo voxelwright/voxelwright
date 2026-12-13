@@ -19,6 +19,8 @@ import type { First } from '../first.ts'
 import { createInkGate, fxLive, postFx, type BlastFlashState } from '../glow.ts'
 import type { Grass } from '../grass.ts'
 import type { GroundTrails } from '../ground-trails.ts'
+import type { WindFieldPass } from '../wind-field.ts'
+import type { CatenaryWires } from '../catenary-wires.ts'
 import type { Hud } from '../hud.ts'
 import {
   activeHudMode,
@@ -180,6 +182,8 @@ export interface CombatSpellsDeps {
   readonly getWalkInSys: () => WalkInManager | null
   readonly getPlayedHud: () => PlayHud | null
   readonly getGroundTrails?: () => GroundTrails | null
+  readonly getWindField?: () => WindFieldPass | null
+  readonly getCatenaryWires?: () => CatenaryWires | null
   /** True from a death until the player is put back: the wheel slows nothing then. */
   readonly isPlayerDead?: () => boolean
   readonly getRealmUiRef: () => { readonly settingsOpen: boolean; syncShooterPrefs?(prefs: { readonly combatHitmarkers: boolean }): void } | null
@@ -306,7 +310,7 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
     phone, far, first, stageWorkbench, eagerAll, hasCompute, afterDissolve, firstPicture,
     report, off, mover, folkClock, groundUnder, view, baseAimForward, hue,
     getShown, getEars, getCarPlay, getFlames, getPortalToggle, getStreetLife, getPoliceFeat,
-    getRacing, getInteriorSys, getWalkInSys, getPlayedHud, getGroundTrails, getRealmUiRef, getTelemetry,
+    getRacing, getInteriorSys, getWalkInSys, getPlayedHud, getGroundTrails, getWindField, getCatenaryWires, getRealmUiRef, getTelemetry,
     getTools, getTool, pickTool, getFlags, getHeard, getMoverAge, getVisiting,
     isResetInProgress, isMenuPaused, getPodiumActive, blockIfShielded, wakeBodies, addWaiting,
     put, change, make, strike, jumpEye, resetTaa, setGrassNeedsRefresh,
@@ -720,11 +724,32 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
     wakeBodies()
   }
 
-  /** A blast's marks beyond the cells it empties (#226, #166): the grass laid flat and burnt, rubble thrown, the smoke's walls looked at again, its frame of ink, and whoever stood near it. */
+  /** A blast's marks beyond the cells it empties (#226, #166, #1561): grass flattened/burnt, wind shockwave, wire whip, foliage leaf burst, rubble, smoke, and knockback. */
   const blasted = (at: readonly [number, number, number], radius: number, color?: readonly [number, number, number]) => {
     grass?.setShock(at, radius * 4, Math.min(2, radius / 8))
     grass?.scorch(at, radius * 1.4)
     grass?.flatten(at, radius * 2.5)
+    getWindField?.()?.addShockwave(at, radius, Math.min(35, 16 + radius * 0.75))
+    // Zero direction vector instructs catenary-wires to compute a per-span radial outward blast impulse.
+    getCatenaryWires?.()?.triggerPoleSnap(at, [0, 0, 0], Math.min(180, 60 + radius * 4), radius * 5 + 40)
+    // Check nearby canopy for LEAVES (13) and shed fluttering GPU foliage leaves outward with the shockwave (#1561).
+    let leafHits = 0
+    const probeR = Math.max(12, Math.min(64, Math.round(radius * 2.2)))
+    const bx = Math.round(at[0]), by = Math.round(at[1]), bz = Math.round(at[2])
+    for (let dy = -6; dy <= probeR; dy += 8) {
+      for (let dz = -probeR; dz <= probeR; dz += 12) {
+        for (let dx = -probeR; dx <= probeR; dx += 12) {
+          if ((core.world_kind(bx + dx, by + dy, bz + dz) & 15) === 13) leafHits++
+        }
+      }
+    }
+    if (leafHits > 0 && debris) {
+      debris.leaves(
+        [at[0], at[1] + Math.min(24, radius * 0.8), at[2]],
+        Math.min(140, Math.max(24, Math.round(radius * 3.8 + leafHits * 2))),
+        { radius: Math.max(8, radius * 1.2), speed: Math.min(95, 36 + radius * 1.6), lasts: 4.2 },
+      )
+    }
     if (rubble && radius >= 10 && !off.has('avbd')) rubble.spawnBurst(at, radius, Math.min(256, Math.round(radius * 6)), core.ground_at(Math.round(at[0]), Math.round(at[2])), color ?? [0.42, 0.38, 0.34], { emberHeat: 0.6 })
     const r = radius * 2 + 16
     smoke.refreshSmokeSolids({ minX: at[0] - r, minY: at[1] - r, minZ: at[2] - r, maxX: at[0] + r, maxY: at[1] + r, maxZ: at[2] + r })
@@ -750,6 +775,7 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
     cuts.push({ at, radius: 44 })
     getPoliceFeat()?.reportCrime('explosion', [at[0], at[1], at[2]], { scale: 1.15 })
     grass?.setShock(at, 600, 1.4)
+    getWindField?.()?.addShockwave(at, 44, 24)
     if (rubble && !off.has('avbd')) {
       let cutKind = 0
       if (hit?.bodyId) {
@@ -1002,7 +1028,19 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
           }, dir, 'rifle', { caliber })) return 0
         } else if (!hitVehicleBody(hit, dir, 'rifle')) {
           if (hit.bodyId) triggerHitmarker()
-          else pillars?.onBulletHit(hit.pos, hit.normal, hit.material, impactCal)
+          else {
+            pillars?.onBulletHit(hit.pos, hit.normal, hit.material, impactCal)
+            // Shed a crisp burst of fluttering GPU leaves when bullets strike tree foliage (#1561).
+            const isLeafHit = hit.material === 'leaves' || (typeof hit.material === 'number' && (hit.material & 15) === 13)
+            if (isLeafHit && debris) {
+              debris.leaves(hit.pos, impactCal >= 2 ? 28 : 18, {
+                radius: 3.5,
+                dir: [hit.normal[0] * 0.5 + dir[0] * 0.5, Math.max(0.25, hit.normal[1] * 0.5 + 0.35), hit.normal[2] * 0.5 + dir[2] * 0.5],
+                speed: impactCal >= 2 ? 52 : 38,
+                lasts: 3.4,
+              })
+            }
+          }
         }
         if (hit.dist > 80) emitGunshotShock(hit.pos, 16)
         return 0

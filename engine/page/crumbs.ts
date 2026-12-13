@@ -32,6 +32,7 @@ const KIND_SHARD = 1
 const KIND_SPLINTER = 2
 const KIND_SPARK = 3
 const KIND_PLASMA = 4
+const KIND_LEAF = 5
 
 // Particle flag bits.
 const FLAG_EMISSIVE = 1
@@ -131,7 +132,7 @@ struct Params {
   invViewProj: mat4x4f,
   planes: array<vec4f, 6>,
   depthSize: vec2f, // the picture's active size in the depth texture (dynamic resolution draws in its top-left corner)
-  pad2: vec2f,
+  windXZ: vec2f,    // prevailing wind velocity XZ in cells/s (drives fluttering KIND_LEAF drift, #1561)
 }
 
 struct DrawIndirectArgs {
@@ -215,11 +216,19 @@ fn cs_step_crumbs(
           particles[idx] = pt;
         } else {
           let isSpark = (pt.kind == 3u) || (pt.kind == 4u);
-          let gravity = select(98.0, 72.0, pt.kind == 4u);
+          let isLeaf = pt.kind == 5u;
+          let gravity = select(select(98.0, 72.0, pt.kind == 4u), 18.0, isLeaf);
           pt.vel.y -= gravity * dt;
           if (isSpark) {
             let airDrag = exp(-0.65 * dt);
             pt.vel *= airDrag;
+          } else if (isLeaf) {
+            // Tumbling shed leaves flutter softly on air currents & prevailing SF bay wind (#1561).
+            let leafDrag = exp(-2.2 * dt);
+            pt.vel *= leafDrag;
+            let spin = pt.colour.a;
+            let flutter = vec3f(sin(spin * 1.9) * 16.0, cos(spin * 2.3) * 7.0, cos(spin * 1.7) * 16.0);
+            pt.vel += (vec3f(params.windXZ.x, 0.0, params.windXZ.y) * 0.65 + flutter) * dt;
           }
           var nextPos = prevPos + pt.vel * dt;
           var collided = false;
@@ -274,18 +283,19 @@ fn cs_step_crumbs(
           let floorY = sampleFloor(nextPos.x, nextPos.z, pt.ground) + floorPad;
           if (nextPos.y < floorY) {
             nextPos.y = floorY;
-            let bounce = select(0.25, 0.52, isSpark);
-            let dampXZ = select(0.5, 0.78, isSpark);
+            let bounce = select(select(0.25, 0.52, isSpark), 0.05, isLeaf);
+            let dampXZ = select(select(0.5, 0.78, isSpark), 0.25, isLeaf);
             pt.vel.y = abs(pt.vel.y) * bounce;
             pt.vel.x *= dampXZ;
             pt.vel.z *= dampXZ;
             collided = true;
           }
 
-          // Spin shards and splinters while airborne.
+          // Spin shards, splinters, and fluttering shed leaves while airborne.
           if (!collided && !isSpark && pt.colour.a != -1.0) {
             let dir = select(-1.0, 1.0, pt.colour.a >= 0.0);
-            pt.colour.a += dir * dt * (6.0 + 0.14 * abs(pt.vel.y));
+            let spinRate = select(6.0 + 0.14 * abs(pt.vel.y), 4.2 + 0.06 * length(pt.vel), isLeaf);
+            pt.colour.a += dir * dt * spinRate;
           }
 
           let shrinkSpan = select(0.35, 0.22, isSpark);
@@ -363,6 +373,7 @@ fn buildVertex(v: u32, pt: Particle) -> Out {
   let colour = pt.colour;
   let isEmissive = (pt.flags & 1u) != 0u;
   let isStreak = (pt.flags & 4u) != 0u;
+  let isLeaf = pt.kind == 5u;
   var shard = 0.0;
 
   if (isStreak) {
@@ -378,10 +389,11 @@ fn buildVertex(v: u32, pt: Particle) -> Out {
     n = normalize(sRight * n.x + sUp * n.y + dir * n.z);
   } else {
     // Paint has a positive spin angle. Matte splinters count down from -2. Block debris uses -1.
-    shard = step(0.0, colour.a);
+    shard = select(step(0.0, colour.a), -1.0, isLeaf);
     if (colour.a != -1.0) {
-      p *= select(vec3f(1.90, 0.23, 0.43), vec3f(1.45, 0.24, 0.95), shard > 0.5);
-      let a = select(-2.0 - colour.a, colour.a, shard > 0.5);
+      let shapeScale = select(select(vec3f(1.90, 0.23, 0.43), vec3f(1.45, 0.24, 0.95), shard > 0.5), vec3f(1.65, 0.12, 0.90), isLeaf);
+      p *= shapeScale;
+      let a = select(select(-2.0 - colour.a, colour.a, shard > 0.5), colour.a, isLeaf);
       let ca = cos(a); let sa = sin(a);
       let cb = cos(a * 0.63 + 0.7); let sb = sin(a * 0.63 + 0.7);
       p = vec3f(p.x * ca - p.z * sa, p.y, p.x * sa + p.z * ca);
@@ -410,7 +422,13 @@ fn evalFs(in: Out) -> vec4f {
   }
   let above = 0.5 + 0.5 * in.n.y;
   var col = in.colour * (vec3f(1.0, 0.94, 0.84) * max(dot(in.n, u.sun), 0.0) * 2.4 * u.day * u.direct + mix(vec3f(0.1, 0.095, 0.09), vec3f(0.3, 0.38, 0.5), above) * mix(0.06, 1.0, u.day));
-  if (in.glossy > 0.5) {
+  if (in.glossy < -0.5) {
+    // Warm sunlit chlorophyll translucency on tumbling shed leaves (#1561).
+    let rdLen2 = dot(in.seen, in.seen);
+    let rd = select(vec3f(0.0, 0.0, 1.0), in.seen * inverseSqrt(max(rdLen2, 1e-10)), rdLen2 > 1e-10);
+    let backLit = pow(max(dot(rd, u.sun), 0.0), 2.2) * 0.95 + 0.22 * abs(dot(in.n, u.sun));
+    col += in.colour * vec3f(1.30, 1.48, 0.48) * (backLit * u.day * u.direct);
+  } else if (in.glossy > 0.5) {
     let rdLen2 = dot(in.seen, in.seen);
     let rd = select(vec3f(0.0, 0.0, 1.0), in.seen * inverseSqrt(max(rdLen2, 1e-10)), rdLen2 > 1e-10);
     let hRaw = u.sun - rd;
@@ -493,6 +511,20 @@ export interface Crumbs {
   steam: ((at: readonly [number, number, number], amount: number) => void) | null
   /** Throws bright incandescent sparks (metallic parry sparks, ricochet sparks, molten plasma droplets) with GPU depth-bounce physics (#166). */
   spark(at: readonly [number, number, number], count?: number, options?: SparkOptions): void
+  /** Sheds fluttering wind-advected GPU foliage leaves on bullet or blast canopy impacts (#1561). */
+  leaves(
+    at: readonly [number, number, number],
+    count?: number,
+    options?: {
+      readonly radius?: number
+      readonly dir?: readonly [number, number, number]
+      readonly speed?: number
+      readonly lasts?: number
+      readonly colour?: readonly [number, number, number]
+    },
+  ): void
+  /** Updates prevailing wind velocity XZ (m/s) used by GPU fluttering leaf particles (#1561). */
+  setWind(dirX: number, dirZ: number, speedMs: number): void
   /**
    * Binds (or clears) a scene depth texture for GPU screen-space collision bounce. The picture is read from its
    * top-left `to.size` (the size `prepare`/`draw` is given), so a texture allocated larger for dynamic resolution works.
@@ -827,6 +859,7 @@ export async function crumbs(device: GPUDevice, format: GPUTextureFormat, option
   }
   let next = 0, cpuLive = 0
   let sun: readonly number[] = [0.52, 0.62, 0.59], sunLength = Math.hypot(sun[0], sun[1], sun[2]), day = 1, direct = 1
+  let windVelX = 44, windVelZ = 28 // cells/s (default ~5.2 m/s SF bay breeze)
   const carried: Crumbs['carried'] = new Set()
 
   const emitParticle = (
@@ -1084,6 +1117,55 @@ export async function crumbs(device: GPUDevice, format: GPUTextureFormat, option
         )
       }
     },
+    setWind(dirX, dirZ, speedMs) {
+      const len = Math.hypot(dirX, dirZ) || 1
+      const spdCells = Math.max(0, Math.min(350, speedMs * 10))
+      windVelX = (dirX / len) * spdCells
+      windVelZ = (dirZ / len) * spdCells
+    },
+    leaves(at, count = 24, options) {
+      const n = Math.max(0, Math.min(240, Math.round(count)))
+      if (n <= 0) return
+      const rad = Math.max(1.5, options?.radius ?? 5)
+      const baseSpeed = Math.max(8, options?.speed ?? 42)
+      const baseLife = Math.max(0.8, options?.lasts ?? 3.6)
+      const baseCol = options?.colour ?? [0.11, 0.24, 0.06]
+      const hasDir = Boolean(options?.dir)
+      const d = options?.dir ?? [0, 1, 0]
+      const dl = Math.hypot(d[0], d[1], d[2]) || 1
+      const dx0 = d[0] / dl, dy0 = d[1] / dl, dz0 = d[2] / dl
+      const under = groundAt(at[0], at[2])
+      for (let k = 0; k < n; k++) {
+        let rx = 0, ry = 0, rz = 0
+        do { rx = Math.random() * 2 - 1; ry = Math.random() * 2 - 1; rz = Math.random() * 2 - 1 } while (rx * rx + ry * ry + rz * rz > 1)
+        const spd = baseSpeed * (0.35 + Math.random() * 0.95)
+        let vx: number, vy: number, vz: number
+        if (hasDir) {
+          vx = (dx0 * 0.65 + rx * 0.85) * spd + windVelX * 0.25
+          vy = (dy0 * 0.45 + Math.abs(ry) * 0.65 + 0.15) * spd
+          vz = (dz0 * 0.65 + rz * 0.85) * spd + windVelZ * 0.25
+        } else {
+          vx = rx * spd + windVelX * 0.35
+          vy = (Math.abs(ry) * 0.75 + 0.15) * spd
+          vz = rz * spd + windVelZ * 0.35
+        }
+        // Natural chlorophyll palette variation: deep olive, sunlit leaf green, occasional warm ochre leaf.
+        const tone = Math.random()
+        const warm = tone > 0.84 ? 1 : 0
+        const r = warm ? 0.34 + Math.random() * 0.12 : baseCol[0] * (0.78 + Math.random() * 0.48)
+        const g = warm ? 0.28 + Math.random() * 0.10 : baseCol[1] * (0.78 + Math.random() * 0.45)
+        const b = warm ? 0.05 + Math.random() * 0.04 : baseCol[2] * (0.72 + Math.random() * 0.40)
+        emitParticle(
+          at[0] + rx * rad, at[1] + ry * rad * 0.75, at[2] + rz * rad,
+          vx, vy, vz,
+          baseLife * (0.55 + Math.random() * 0.85),
+          0.34 + Math.random() * 0.24,
+          r, g, b,
+          Math.random() * 6.2831853 + 0.1,
+          KIND_LEAF, 0, under,
+        )
+      }
+    },
     step(dt, ground) {
       groundOf = ground
       if (useGpu) {
@@ -1206,6 +1288,7 @@ export async function crumbs(device: GPUDevice, format: GPUTextureFormat, option
           anchorCam.tanHalf = view.tanHalf
           writeFrustumPlanesFromCamera(paramsF32, 48, anchorCam, aspect, NEAR, FAR)
           paramsF32[72] = to.size[0]; paramsF32[73] = to.size[1]
+          paramsF32[74] = windVelX; paramsF32[75] = windVelZ
 
           device.queue.writeBuffer(computeUniforms, 0, paramsRaw)
           pendingDt = 0

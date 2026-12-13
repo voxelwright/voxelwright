@@ -20,6 +20,7 @@ import { WORKBENCH_KNOBS_STRUCT } from './workbench-knobs.ts'
 import {
   CLUSTER_GOBO_WGSL,
   DYNAMIC_SHADOW_WGSL,
+  FOLIAGE_SHADE_WGSL,
   GROUND_TRAIL_WGSL,
   GTAO_WGSL,
   HOVER_HIGHLIGHT_WGSL,
@@ -42,6 +43,7 @@ import {
 } from './march-shade-wgsl.ts'
 import { WALL_FINISH_WGSL } from './wall-surface.ts'
 import { BRICK_SURFACE_SHADE_WGSL, BRICK_SURF_TUNE, brickSurfaceBindings } from './brick-surface-wgsl.ts'
+import { FOLIAGE_META_PACK_WGSL } from './wind-field-wgsl.ts'
 import { fineCellWgsl, RAIN_PUDDLE_WGSL, treeCommonWgsl, VIS_PACK_WGSL, VIS_SURF_TAG_WGSL } from './march-trace.ts'
 import { volumetricCloudsBindings, volumetricCloudsWgsl } from './volumetric-clouds.ts'
 
@@ -172,6 +174,8 @@ ${volumetricCloudsWgsl('shadeExtra.volClouds', false)}
 ${volumetricCloudsBindings(3, 12, false)}
 ${brickSurfaceBindings(3, 14)}
 ${BRICK_SURFACE_SHADE_WGSL}
+${FOLIAGE_META_PACK_WGSL}
+${FOLIAGE_SHADE_WGSL}
 ${canGroundTrails ? `${groundTrailBindings(3, 15, 16)}\n${GROUND_TRAIL_WGSL}` : ''}
 
 override MIRRORS: bool = true;
@@ -1774,6 +1778,33 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
       n = dn;
     }
   }
+  // Soft dappled leaf cluster normals & gentle wind shimmer (#1561): dissolves the 10 cm cube look of voxel canopies
+  // while combining cleanly with Pass 1 ray-warped cluster normals packed into roadMeta.
+  var leafDapple = 0.5;
+  if (stuff == 13u && hit.level <= 1u && farHillW < 0.5 && (g.flags & 32u) == 0u) {
+    let hasWarp = isFoliageMeta(v0Center.w, roadMeta);
+    let warpN = select(n, unpackFoliageNormal(roadMeta), hasWarp);
+    if (!FAST_SHADE) {
+      let leafDet = evalLeafClusterDetail(hit.cell * i32(1u << hit.level), qc, n, rd, hit.t, hasWarp, warpN, shadeExtra.windInfo, shadeExtra.windState);
+      n = leafDet.normal;
+      albedo *= leafDet.albedoMul;
+      archRoughDelta += leafDet.roughDelta;
+      leafDapple = leafDet.dapple;
+    } else {
+      // Mobile/Low trunk-rigid gentle leaf breeze shimmer (zero ray-warp cost).
+      let wpL = vec3f((hit.cell * i32(1u << hit.level)) & vec3i(2047));
+      let fl = sin(dot(wpL.xz, shadeExtra.windInfo.xy) * 0.22 - shadeExtra.windState.x * 2.2) * 0.14;
+      n = normalize(n + vec3f(shadeExtra.windInfo.x * fl, 0.12, shadeExtra.windInfo.y * fl));
+    }
+  }
+  // Wind-rippled normal perturbation on thin overhead storefront awnings (#1561): gated strictly to downward-facing
+  // awning undersides within 22 m so vertical plaster walls pay zero extra tree lookups.
+  if (!FAST_SHADE && stuff == 9u && hit.level == 0u && hit.t < 220.0 && geomN.y < -0.5 && (g.flags & 32u) == 0u && !onWall && shadeExtra.windInfo.z > 0.2) {
+    let cAwn = hit.cell - lvh.cells;
+    if (!solidAt(cAwn + vec3i(0, 2, 0), 0u)) {
+      n = evalAwningWindNormal(hit.cell, qc, n, rd, hit.t, shadeExtra.windInfo, shadeExtra.windState);
+    }
+  }
   var asphRough = -1.0;
   ${world.options.surveyedWalls ? `if (!FAST_SHADE && stuff == 6u && !bwSmooth && n.y > 0.5) {
     let asphScale = f32(1u << hit.level);
@@ -1983,10 +2014,21 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
           if (es >= 0.0) { exitSun = es; }
         }
         let trans = exp(-thick * 0.42) * exitSun;
-        let backLobe = pow(clamp(dot(rd, g.sun), 0.0, 1.0), 3.0) * 1.15 + 0.28 + 0.25 * max(-dot(geomN, g.sun), 0.0);
-        let sssTint = mix(vec3f(1.35, 1.55, 0.45), vec3f(1.15, 1.25, 0.74), shadeExtra.skyReflect.z);
-        let sssAdd = g.lightSun.rgb * (albedo * sssTint) * trans * backLobe * g.day * 1.05;
+        let viewBack = pow(clamp(dot(rd, g.sun), 0.0, 1.0), 3.0);
+        let backLobe = viewBack * 1.38 + 0.30 + 0.28 * max(-dot(geomN, g.sun), 0.0);
+        // Dappled sunlit chlorophyll glow peaks on thin outer leaf clusters when backlit by the sun (#1561).
+        let dappleGlow = 0.78 + 0.48 * leafDapple;
+        let sssTint = mix(vec3f(1.38, 1.62, 0.42), vec3f(1.20, 1.34, 0.68), shadeExtra.skyReflect.z);
+        let sssAdd = g.lightSun.rgb * (albedo * sssTint) * trans * backLobe * dappleGlow * g.day * 1.12;
         ${useF16 ? 'col += vec3<f16>(min(max(sssAdd, vec3f(0.0)), vec3f(60000.0)));' : 'col += max(sssAdd, vec3f(0.0));'}
+      } else {
+        // Porous multi-bounce backlit chlorophyll glow through deeper sunlit canopy clusters (#1561).
+        let viewBackDeep = pow(clamp(dot(rd, g.sun), 0.0, 1.0), 2.5);
+        if (viewBackDeep > 0.02) {
+          let sssTint = mix(vec3f(1.28, 1.54, 0.38), vec3f(1.16, 1.32, 0.62), shadeExtra.skyReflect.z);
+          let deepAdd = g.lightSun.rgb * (albedo * sssTint) * viewBackDeep * (0.14 + 0.16 * leafDapple) * max(effAmbientAo.g, 0.35) * g.day;
+          ${useF16 ? 'col += vec3<f16>(min(max(deepAdd, vec3f(0.0)), vec3f(60000.0)));' : 'col += max(deepAdd, vec3f(0.0));'}
+        }
       }
     } else if (stuff == 9u && hit.level <= 1u && dot(geomN, g.sun) < 0.15 && geomN.y < 0.5) {
       let openBelow = geomN.y < -0.5 || !solidAt(cLocal - vec3i(0, 1, 0), hit.level);
@@ -2350,13 +2392,17 @@ fn deep(rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv: vec2f, v0Center:
 // Analytic screen-space motion vector (prevUV - jitUV) from anchor-relative world position (or sky direction when visT < 0).
 // Because rd passes through the jittered screen coordinate jitUV while prevViewProj is unjittered,
 // subtracting jitUV cancels Halton(2, 3) jitter exactly so static world/sky pixels produce velocity == (0, 0).
-fn motionVector(rd: vec3f, visT: f32, jitUV: vec2f) -> vec2f {
+fn motionVectorSway(rd: vec3f, visT: f32, jitUV: vec2f, swayDeltaXZ: vec2f) -> vec2f {
   if (shadeExtra.info.x < 0.5) { return vec2f(0.0); }
-  let prevClip = select(shadeExtra.prevViewProj * vec4f(rd, 0.0), shadeExtra.prevViewProj * vec4f(g.eye + rd * visT, 1.0), visT >= 0.0);
+  let prevWorld = g.eye + rd * visT - vec3f(swayDeltaXZ.x, 0.0, swayDeltaXZ.y);
+  let prevClip = select(shadeExtra.prevViewProj * vec4f(rd, 0.0), shadeExtra.prevViewProj * vec4f(prevWorld, 1.0), visT >= 0.0);
   if (prevClip.w <= 1e-4) { return vec2f(2.0, 2.0); }
   let prevNdc = prevClip.xy / prevClip.w;
   let prevUV = vec2f(prevNdc.x * 0.5 + 0.5, 0.5 - prevNdc.y * 0.5);
   return prevUV - jitUV;
+}
+fn motionVector(rd: vec3f, visT: f32, jitUV: vec2f) -> vec2f {
+  return motionVectorSway(rd, visT, jitUV, vec2f(0.0));
 }
 
 @vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
@@ -2929,7 +2975,10 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
   textureStore(probeWorldTex, vec2i(6, pRow), vec4f(1.0, f32(hit.kind), 0.0, 0.0));
   return vec4f(0.0);` : `let depth = depthOf(visT, rd);
   let velT = select(visT, reflVirtT, useReflVel);
-  let vel = motionVector(rd, velT, jitUV);
+  let isSwayLeaf = !useReflVel && isFoliageMeta(packed, v1.z);
+  let swayDelta = select(vec2f(0.0), unpackFoliageDeltaXZ(v1.z), isSwayLeaf);
+  let vel = motionVectorSway(rd, velT, jitUV, swayDelta);
+  if (isSwayLeaf) { reactive = max(reactive, clamp(length(swayDelta) * 1.25, 0.0, 0.22)); }
   let surfAux = vec4f(demodAlbedo, clamp(reactive, 0.0, 0.90));
 
   if ((g.flags & 4u) != 0u) {

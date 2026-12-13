@@ -96,6 +96,7 @@ export const RULES = [
   [/^engine\/shader\/material\.ts$/, 'offline shader material history', ['types', 'shader-compiler', 'shader-studio', 'shader-material', 'shader-editor']],
   [/^engine\/shader\//, 'the bespoke shader language compiler, examples, and regression corpus (#1527)', ['types', 'shader-compiler', 'shader-studio', 'shader-material', 'shader-authoring', 'shader-gpu-parity', 'shader-fragment', 'shader-trials', 'shader-effect']],
   [/^engine\/page\/ambient-air\.ts$/, 'camera-wrapped toroidal GPU ambient-life volumes (#1558)', ['types', 'wgsl-dawn-check', 'ambient-air']],
+  [/^engine\/page\/(wind-field(-wgsl)?|cloth-banners)\.ts$/, '3D wind/shockwave compute field, swaying voxel trees, and dynamic cloth/wire physics (#1561)', ['types', 'wgsl-dawn-check', 'wind-living-world', 'catenary-wires']],
   [/^engine\/page\/(street-furniture(-mesh|-view)?|street-names|street-sparks|wire-ties)\.ts$/, 'street lamps, stop signs, poles, the names on the corners and the sparks of a fallen one (#1450; driven into in the realm: sf-knock)', ['types', 'street-furniture', 'catenary-wires', 'wgsl-dawn-check', 'sf-knock']],
   [/^engine\/page\//, 'the page, which every check that opens it runs', EVERY],
   [/^engine\/(package(-lock)?|tsconfig)\.json$/, "the engine's packages and settings", EVERY],

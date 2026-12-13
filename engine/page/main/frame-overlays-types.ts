@@ -3,6 +3,8 @@ import type { AmbientAir } from '../ambient-air.ts'
 import type { QualityTier } from '../perf-mode.ts'
 import type { CarPlay } from '../carplay.ts'
 import type { CatenaryWires } from '../catenary-wires.ts'
+import type { ClothBanners } from '../cloth-banners.ts'
+import type { WindFieldPass } from '../wind-field.ts'
 import type { CombatTools } from '../combat-tools.ts'
 import type { Crumbs } from '../crumbs.ts'
 import type { Far } from '../far.ts'
@@ -164,6 +166,8 @@ export interface OverlayRendererDeps {
   readonly getSkyLut: () => SkyLut | null
   readonly getFroxelFog: () => FroxelFogPass | null
   readonly getCatenaryWires: () => CatenaryWires | null
+  readonly getWindField?: () => WindFieldPass | null
+  readonly getClothBanners?: () => ClothBanners | null
   readonly getNeighborhood: () => Neighborhood | null
   readonly getWalkInSys: () => WalkInManager | null
   readonly getInteriorSys: () => InteriorSystem | null

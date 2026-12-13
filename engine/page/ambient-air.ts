@@ -745,6 +745,10 @@ export interface AmbientAirFrameParams {
     readonly hasLocalLights?: boolean
     readonly activeLightCount?: number
   }
+  /** Optional shared 3D wind-field header `[dirX, dirZ, speedMs, gustAmp]` (#1561). */
+  readonly windHeader?: readonly [number, number, number, number]
+  /** Optional shared 3D wind shockwave/gust burst energy (0..2) to boost V1-2 ambient leaf surge (#1561). */
+  readonly windBurst?: number
 }
 
 export interface AmbientAirClassCounts {
@@ -1052,14 +1056,20 @@ export async function createAmbientAir(
     const duskNight = Math.max(nightWeight(day), duskRamp * duskRamp * (3 - 2 * duskRamp))
     lastDuskNight = duskNight
 
-    // Gentle wind veer + weather-driven gusting (coherent with grass.ts prevailing breeze).
+    // Gentle wind veer + weather-driven gusting (coherent with shared 3D wind field & grass.ts, #1561).
     const veer = Math.sin(airClock * 0.068) * 0.18
     const cv = Math.cos(veer)
     const sv = Math.sin(veer)
-    windCurX = windBaseX * cv - windBaseZ * sv
-    windCurZ = windBaseX * sv + windBaseZ * cv
-    windCurSpeed = (11.0 + 10.0 * cloud + 8.0 * fog + 16.0 * rain) * windStrength
-    const gustAmp = Math.min(1.2, (0.30 + 0.35 * cloud + 0.25 * fog + 0.55 * rain) * windStrength)
+    const wh = params.windHeader
+    const bx = wh ? wh[0] : windBaseX
+    const bz = wh ? wh[1] : windBaseZ
+    const burst = Math.max(0, Math.min(2, params.windBurst ?? 0))
+    windCurX = bx * cv - bz * sv
+    windCurZ = bx * sv + bz * cv
+    const baseFromField = wh ? Math.max(4, wh[2] * 2.2) : (11.0 + 10.0 * cloud + 8.0 * fog + 16.0 * rain)
+    windCurSpeed = (baseFromField + burst * 28.0) * windStrength
+    const gustBase = wh ? wh[3] : (0.30 + 0.35 * cloud + 0.25 * fog + 0.55 * rain)
+    const gustAmp = Math.min(1.6, (gustBase + burst * 0.65) * windStrength)
 
     if (stepDt > 0) {
       windTravelX += windCurX * windCurSpeed * stepDt

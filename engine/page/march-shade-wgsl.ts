@@ -211,6 +211,10 @@ struct ShadeExtra {
   trailParams: vec4f,
   // Volumetric cloud composite params inlined to keep fragment uniform slots <= 12 even with probe=true (#1560).
   volClouds: ShadeVolClouds,
+  // Shared 3D wind field header (#1561): xy = unit wind dir XZ, z = speed (m/s), w = gust amplitude (0..2).
+  windInfo: vec4f,
+  // Shared 3D wind state (#1561): x = time (s), y = prevTime (s), z = burstEnergy (0..2), w = foliageWarpScale (0..1).
+  windState: vec4f,
 }
 `
 
@@ -1282,5 +1286,150 @@ fn evalStyleCWater(p: vec3f, baseN: vec3f, dist: f32) -> StyleCWaterSurface {
   out.crest = clamp(crestRaw * 1.15, -1.0, 1.0);
   out.spark = smoothstep(0.16, 0.56, sparkRaw);
   return out;
+}
+`
+
+/**
+ * Modular soft-voxel foliage cluster shading & wind-rippled fabric awning helpers (#1561).
+ * Uses wrapped integer cell coordinates (& 2047) so SF world coordinates stay bit-exact in f32
+ * with zero texture or storage bindings added to march-shade.ts.
+ */
+export const FOLIAGE_SHADE_WGSL = /* wgsl */ `
+struct FoliageDetail {
+  normal: vec3f,
+  albedoMul: vec3f,
+  dapple: f32,
+  roughDelta: f32,
+}
+
+fn leafHash3(c: vec3i) -> f32 {
+  let w = vec3u(c & vec3i(2047));
+  var h = (w.x * 0x8da6b343u) ^ (w.y * 0xd8163841u) ^ (w.z * 0x9e3779b1u);
+  h = (h ^ (h >> 15u)) * 0x2c1b3c6du;
+  h = (h ^ (h >> 12u)) * 0x297a2d39u;
+  return f32((h ^ (h >> 15u)) >> 8u) / 16777216.0;
+}
+
+fn leafSmooth3Grad(p: vec3f) -> vec4f {
+  let i = vec3i(floor(p));
+  let f = fract(p);
+  let u = f * f * (3.0 - 2.0 * f);
+  let du = 6.0 * f * (1.0 - f);
+  let n000 = leafHash3(i);
+  let n100 = leafHash3(i + vec3i(1, 0, 0));
+  let n010 = leafHash3(i + vec3i(0, 1, 0));
+  let n110 = leafHash3(i + vec3i(1, 1, 0));
+  let n001 = leafHash3(i + vec3i(0, 0, 1));
+  let n101 = leafHash3(i + vec3i(1, 0, 1));
+  let n011 = leafHash3(i + vec3i(0, 1, 1));
+  let n111 = leafHash3(i + vec3i(1, 1, 1));
+  let k0 = n000;
+  let k1 = n100 - n000;
+  let k2 = n010 - n000;
+  let k3 = n001 - n000;
+  let k4 = n000 - n100 - n010 + n110;
+  let k5 = n000 - n010 - n001 + n011;
+  let k6 = n000 - n100 - n001 + n101;
+  let k7 = -n000 + n100 + n010 - n110 + n001 - n101 - n011 + n111;
+  let val = k0 + k1 * u.x + k2 * u.y + k3 * u.z + k4 * u.x * u.y + k5 * u.y * u.z + k6 * u.z * u.x + k7 * u.x * u.y * u.z;
+  let gx = du.x * (k1 + k4 * u.y + k6 * u.z + k7 * u.y * u.z);
+  let gy = du.y * (k2 + k5 * u.z + k4 * u.x + k7 * u.z * u.x);
+  let gz = du.z * (k3 + k6 * u.x + k5 * u.y + k7 * u.x * u.y);
+  return vec4f(val, gx, gy, gz);
+}
+
+// Breaks the rigid 10 cm cube look of voxel foliage into soft dappled leaf clusters with
+// sunlit olive tips, deeper emerald interior pockets, and subtle wind-driven leaf shimmer.
+// Single-exit for fast Apple Silicon Metal compilation.
+fn evalLeafClusterDetail(
+  fineCell: vec3i,
+  qc: vec3f,
+  baseN: vec3f,
+  rd: vec3f,
+  dist: f32,
+  hasWarpMeta: bool,
+  warpN: vec3f,
+  windInfo: vec4f,
+  windState: vec4f,
+) -> FoliageDetail {
+  var out: FoliageDetail;
+  out.normal = baseN;
+  out.albedoMul = vec3f(1.0);
+  out.dapple = 0.5;
+  out.roughDelta = 0.0;
+
+  let fade = 1.0 - smoothstep(180.0, 620.0, dist);
+  if (fade > 0.005) {
+    let wrapped = vec3f(fineCell & vec3i(2047)) + clamp(qc, vec3f(0.0), vec3f(1.0));
+    let t = windState.x;
+    let windSpd = clamp(windInfo.z * 0.08 + windState.z * 0.5, 0.12, 1.5);
+    let shimmerPhase = dot(wrapped.xz, windInfo.xy) * 0.22 - t * (1.8 + windSpd * 1.4);
+    let shimmer = sin(shimmerPhase + wrapped.y * 0.35) * (0.08 + 0.10 * windSpd);
+
+    // Multi-scale dappled leaf-cluster waves (coarse 45 cm bough lobes + fine 14 cm leaf tufts with analytic gradient).
+    let pCoarse = wrapped * 0.24 + vec3f(windInfo.x * shimmer, 0.0, windInfo.y * shimmer);
+    let pFine = wrapped * 0.72 + vec3f(0.0, shimmer * 0.6, 0.0);
+    let c0 = leafSmooth3Grad(pCoarse).x;
+    let fg = leafSmooth3Grad(pFine);
+    let f0 = fg.x;
+    let fx = fg.y * 0.35;
+    let fy = fg.z * 0.35;
+    let fz = fg.w * 0.35;
+
+    let dapple = clamp(c0 * 0.58 + f0 * 0.42, 0.0, 1.0);
+    // Start from ray-warped smooth cluster normal when available, otherwise tilt gently outward/upward.
+    var candN = baseN;
+    if (hasWarpMeta && dot(warpN, warpN) > 0.5) {
+      candN = normalize(mix(baseN, warpN, 0.78 * fade));
+    }
+    // Perturb with fine leaf-tuft normal facets + subtle upward crown puff to dissolve flat cube faces.
+    let tuftGrad = vec3f(fx, fy * 0.85 + 0.08, fz) * (1.35 * fade);
+    let flutterTilt = vec3f(windInfo.x, 0.25, windInfo.y) * (shimmer * 0.45 * fade);
+    candN = normalize(candN + tuftGrad + flutterTilt);
+    // Prevent grazing normal inversions relative to the view ray.
+    let ndv = dot(candN, -rd);
+    if (ndv < 0.12) {
+      let baseNdv = dot(baseN, -rd);
+      let keepFrac = clamp((baseNdv - 0.12) / max(baseNdv - ndv, 1e-4), 0.0, 1.0);
+      candN = normalize(mix(baseN, candN, keepFrac));
+    }
+
+    // Subtle organic chlorophyll variation: warm sunlit yellow-green tips vs cooler deep-leaf pockets.
+    // Calibrated tightly around 1.0 mean luminance to preserve #1407's vibrant SF daylight palette.
+    let tipTint = mix(vec3f(0.90, 0.94, 0.88), vec3f(1.10, 1.06, 0.92), smoothstep(0.22, 0.82, dapple));
+    out.normal = candN;
+    out.albedoMul = mix(vec3f(1.0), tipTint, 0.72 * fade);
+    out.dapple = dapple;
+    out.roughDelta = (0.5 - dapple) * 0.14 * fade;
+  }
+  return out;
+}
+
+// Subtle cloth ripple normal perturbation for thin overhead storefront awnings (#1561).
+fn evalAwningWindNormal(
+  fineCell: vec3i,
+  qc: vec3f,
+  baseN: vec3f,
+  rd: vec3f,
+  dist: f32,
+  windInfo: vec4f,
+  windState: vec4f,
+) -> vec3f {
+  var outN = baseN;
+  let fade = 1.0 - smoothstep(140.0, 420.0, dist);
+  if (fade > 0.005) {
+    let wrapped = vec3f(fineCell & vec3i(2047)) + clamp(qc, vec3f(0.0), vec3f(1.0));
+    let spd = clamp(windInfo.z * 0.12 + windState.z * 0.65, 0.15, 1.8);
+    let t = windState.x;
+    let phase = dot(wrapped.xz, windInfo.xy) * 0.48 - t * (3.2 + spd * 2.1);
+    let crossP = dot(wrapped.xz, vec2f(-windInfo.y, windInfo.x)) * 0.35 + t * 1.4;
+    let wave = cos(phase) * (0.09 + 0.08 * spd) + sin(crossP) * 0.04;
+    var cand = normalize(baseN + vec3f(windInfo.x * wave, wave * 0.45, windInfo.y * wave) * fade);
+    if (dot(cand, -rd) < 0.08) {
+      cand = baseN;
+    }
+    outN = cand;
+  }
+  return outN;
 }
 `

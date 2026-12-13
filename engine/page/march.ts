@@ -39,6 +39,7 @@ import type { FroxelFogPass, FroxelFogUpdateParams, FroxelOrographicParams, Frox
 import type { VolumetricClouds } from './volumetric-clouds.ts'
 import type { GroundTrails } from './ground-trails.ts'
 import type { BrickSurfacePass } from './brick-surface.ts'
+import { WIND_SAMPLE_UNIFORM_BYTES, type WindFieldPass } from './wind-field.ts'
 import { createVoxelBvh, type VoxelBvh, type VoxelBvhOptions } from './voxel-bvh.ts'
 import type { SkylineQuadrantRadiance, SkylineScreenPlacement } from './youtube-skyline.ts'
 import type { FlowingPoolBounds, WaterCausticsFeed, WaterCausticsInput } from './water.ts'
@@ -105,8 +106,12 @@ export const SHADE_EXTRA_TRAIL_ORIGIN_F32 = SHADE_EXTRA_SKY_REFLECT_F32 + 4
 export const SHADE_EXTRA_TRAIL_PARAMS_F32 = SHADE_EXTRA_TRAIL_ORIGIN_F32 + 4
 /** Float32 index of `ShadeExtra.volClouds` (3 x `vec4f`: uvScaleInvAlloc, flags, extra, #1560). */
 export const SHADE_EXTRA_VOL_CLOUDS_F32 = SHADE_EXTRA_TRAIL_PARAMS_F32 + 4
+/** Float32 index of `ShadeExtra.windInfo` (`vec4f`: dirX, dirZ, speedMs, gustAmp, #1561). */
+export const SHADE_EXTRA_WIND_INFO_F32 = SHADE_EXTRA_VOL_CLOUDS_F32 + 12
+/** Float32 index of `ShadeExtra.windState` (`vec4f`: time, prevTime, burstEnergy, foliageWarpScale, #1561). */
+export const SHADE_EXTRA_WIND_STATE_F32 = SHADE_EXTRA_WIND_INFO_F32 + 4
 /** Byte size of `ShadeExtra` uniform buffer shared by `march-shade.ts` and `march-trace.ts`. */
-export const SHADE_EXTRA_BYTES = (SHADE_EXTRA_VOL_CLOUDS_F32 + 12) * 4
+export const SHADE_EXTRA_BYTES = (SHADE_EXTRA_WIND_STATE_F32 + 4) * 4
 /** Where `Looks.edits` begins in the looks buffer, bytes: after the palette, materials, far, cover, wedge, bear, keep and letters. */
 const EDITS_AT = 256 * 16 + 16 * 32 + 16 + 512 + 64 + (2 + 2 * LIT_LETTERS) * 16
 /**
@@ -1211,6 +1216,7 @@ export interface MarcherExternalPasses {
   readonly sdfSculpt?: SdfSculpt | null
   readonly groundTrails?: GroundTrails | null
   readonly brickSurface?: BrickSurfacePass | null
+  readonly windField?: WindFieldPass | null
 }
 
 export interface OverlayTemporal {
@@ -1744,6 +1750,9 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
       { binding: 2, visibility: C, buffer: { type: 'read-only-storage' } },
       { binding: 3, visibility: C, buffer: {} },
       { binding: 4, visibility: C, buffer: { type: 'read-only-storage' } },
+      { binding: 5, visibility: C, buffer: { type: 'uniform', minBindingSize: WIND_SAMPLE_UNIFORM_BYTES } },
+      { binding: 6, visibility: C, texture: { sampleType: 'float', viewDimension: '3d' } },
+      { binding: 7, visibility: C, sampler: { type: 'filtering' } },
     ],
   })
   const visLayout1 = device.createBindGroupLayout({
@@ -3121,6 +3130,10 @@ fn clayNormal(p: vec3f) -> vec3f {
   device.queue.writeTexture({ texture: groundTrailFallbackTex }, new Uint16Array([0, 0, 0, 0]), { bytesPerRow: 8 }, [1, 1])
   const groundTrailFallbackView = groundTrailFallbackTex.createView()
   const groundTrailFallbackSamp = device.createSampler({ label: 'march-groundtrails-fallback-samp', addressModeU: 'repeat', addressModeV: 'repeat', magFilter: 'linear', minFilter: 'linear' })
+  const windFallbackUniform = device.createBuffer({ label: 'march-wind-fallback-u', size: WIND_SAMPLE_UNIFORM_BYTES, usage: GPUBufferUsage.UNIFORM })
+  const windFallbackTex = device.createTexture({ label: 'march-wind-fallback-3d', dimension: '3d', size: [1, 1, 1], format: 'rgba16float', usage: GPUTextureUsage.TEXTURE_BINDING })
+  const windFallbackView = windFallbackTex.createView({ dimension: '3d' })
+  const windFallbackSamp = device.createSampler({ label: 'march-wind-fallback-samp', magFilter: 'linear', minFilter: 'linear' })
 
   let extDynShadows: DynamicShadows | null = null
   let dynShadowSourceFor: DynamicShadows | null | undefined
@@ -3132,6 +3145,9 @@ fn clayNormal(p: vec3f) -> vec3f {
   let lastGroundTrailView: GPUTextureView | null = null
   let extBrickSurface: BrickSurfacePass | null = null
   let lastBrickSurfaceBuf: GPUBuffer | null = null
+  let extWindField: WindFieldPass | null = null
+  let visBind0Cache = new WeakMap<GPUTextureView, GPUBindGroup>()
+  const invalidateVisBind0 = () => { visBind0Cache = new WeakMap<GPUTextureView, GPUBindGroup>() }
   let extGi: VoxelGIPass | null = null
   let extRestir: RestirDIPass | null = null
   let extGlow: GlowPass | null = null
@@ -3256,10 +3272,46 @@ fn clayNormal(p: vec3f) -> vec3f {
     layout: beamLayout0,
     entries: [{ binding: 0, resource: { buffer: globals } }, { binding: 1, resource: { buffer: world.poolBuffer } }, { binding: 2, resource: { buffer: world.topBuffer } }],
   })
-  const makeVisBind0 = () => device.createBindGroup({
-    layout: visLayout0,
-    entries: [{ binding: 0, resource: { buffer: globals } }, { binding: 1, resource: { buffer: world.poolBuffer } }, { binding: 2, resource: { buffer: world.topBuffer } }, { binding: 3, resource: { buffer: looks } }, { binding: 4, resource: { buffer: roadBuffer } }],
-  })
+  const makeVisBind0 = () => {
+    invalidateVisBind0()
+    const wView = extWindField?.textureView ?? windFallbackView
+    const bg = device.createBindGroup({
+      layout: visLayout0,
+      entries: [
+        { binding: 0, resource: { buffer: globals } },
+        { binding: 1, resource: { buffer: world.poolBuffer } },
+        { binding: 2, resource: { buffer: world.topBuffer } },
+        { binding: 3, resource: { buffer: looks } },
+        { binding: 4, resource: { buffer: roadBuffer } },
+        { binding: 5, resource: { buffer: extWindField?.sampleUniformBuffer ?? windFallbackUniform } },
+        { binding: 6, resource: wView },
+        { binding: 7, resource: extWindField?.sampler ?? windFallbackSamp },
+      ],
+    })
+    visBind0Cache.set(wView, bg)
+    return bg
+  }
+  const resolveVisBind0 = () => {
+    const wView = extWindField?.textureView ?? windFallbackView
+    let bg = visBind0Cache.get(wView)
+    if (!bg) {
+      bg = device.createBindGroup({
+        layout: visLayout0,
+        entries: [
+          { binding: 0, resource: { buffer: globals } },
+          { binding: 1, resource: { buffer: world.poolBuffer } },
+          { binding: 2, resource: { buffer: world.topBuffer } },
+          { binding: 3, resource: { buffer: looks } },
+          { binding: 4, resource: { buffer: roadBuffer } },
+          { binding: 5, resource: { buffer: extWindField?.sampleUniformBuffer ?? windFallbackUniform } },
+          { binding: 6, resource: wView },
+          { binding: 7, resource: extWindField?.sampler ?? windFallbackSamp },
+        ],
+      })
+      visBind0Cache.set(wView, bg)
+    }
+    return bg
+  }
   const makeShadeBind0 = () => device.createBindGroup({
     layout: shadeLayout0,
     entries: [
@@ -4561,6 +4613,10 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
         extBrickSurface = ext.brickSurface ?? null
         changedBind3 = true
       }
+      if (ext.windField !== undefined && ext.windField !== extWindField) {
+        extWindField = ext.windField ?? null
+        invalidateVisBind0()
+      }
       if (changedBind3) invalidateShadeBind3()
       let changedBind1 = false
       if (ext.gi !== undefined && ext.gi !== extGi) {
@@ -5202,6 +5258,27 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
       } else {
         for (let i = 0; i < 12; i++) shadeExtraBuf[SHADE_EXTRA_VOL_CLOUDS_F32 + i] = 0
       }
+      if (extWindField && extWindField.enabled && !isReadback) {
+        const wh = extWindField.windHeader
+        const ws = extWindField.windState
+        shadeExtraBuf[SHADE_EXTRA_WIND_INFO_F32] = wh[0]
+        shadeExtraBuf[SHADE_EXTRA_WIND_INFO_F32 + 1] = wh[1]
+        shadeExtraBuf[SHADE_EXTRA_WIND_INFO_F32 + 2] = wh[2]
+        shadeExtraBuf[SHADE_EXTRA_WIND_INFO_F32 + 3] = wh[3]
+        shadeExtraBuf[SHADE_EXTRA_WIND_STATE_F32] = ws[0]
+        shadeExtraBuf[SHADE_EXTRA_WIND_STATE_F32 + 1] = ws[1]
+        shadeExtraBuf[SHADE_EXTRA_WIND_STATE_F32 + 2] = ws[2]
+        shadeExtraBuf[SHADE_EXTRA_WIND_STATE_F32 + 3] = ws[3]
+      } else {
+        shadeExtraBuf[SHADE_EXTRA_WIND_INFO_F32] = 0.84
+        shadeExtraBuf[SHADE_EXTRA_WIND_INFO_F32 + 1] = 0.54
+        shadeExtraBuf[SHADE_EXTRA_WIND_INFO_F32 + 2] = 0
+        shadeExtraBuf[SHADE_EXTRA_WIND_INFO_F32 + 3] = 0
+        shadeExtraBuf[SHADE_EXTRA_WIND_STATE_F32] = time
+        shadeExtraBuf[SHADE_EXTRA_WIND_STATE_F32 + 1] = time
+        shadeExtraBuf[SHADE_EXTRA_WIND_STATE_F32 + 2] = 0
+        shadeExtraBuf[SHADE_EXTRA_WIND_STATE_F32 + 3] = 0
+      }
       device.queue.writeBuffer(shadeExtra, 0, shadeExtraRaw)
       if (useCaustics && waterCausticsFeed) {
         causticsSunColor[0] = f[GLOBALS_LIGHT_SUN_F32]
@@ -5262,6 +5339,7 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
         device.queue.writeBuffer(traceParams, 0, traceParamsRaw)
 
         const frozen = self.ablate
+        const activeVisBind0 = resolveVisBind0()
         if (podiumFast && visPodiumPipeline && visBind1) {
           // Analytic Studio Podium fast-path (#584): exact flat-floor intersection at y = 256.0, skipping cs_beam and 3D octree cs_vis.
           const podiumPass = encoder.beginComputePass({
@@ -5269,7 +5347,7 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
             ...(timing?.beginningOfPassWriteIndex !== undefined ? { timestampWrites: { querySet: timing.querySet, beginningOfPassWriteIndex: timing.beginningOfPassWriteIndex } } : {}),
           })
           podiumPass.setPipeline(visPodiumPipeline)
-          podiumPass.setBindGroup(0, visBind0)
+          podiumPass.setBindGroup(0, activeVisBind0)
           podiumPass.setBindGroup(1, visBind1)
           podiumPass.dispatchWorkgroups(Math.ceil(ow / 8), Math.ceil(oh / 8), 1)
           podiumPass.end()
@@ -5313,7 +5391,7 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
           })
           if (!noVis && !frozen?.has('visCoarse')) {
             coarsePass.setPipeline(coarsePipe)
-            coarsePass.setBindGroup(0, visBind0)
+            coarsePass.setBindGroup(0, activeVisBind0)
             coarsePass.setBindGroup(1, visCoarseBind1!)
             coarsePass.dispatchWorkgroups(Math.ceil(cw / 8), Math.ceil(ch / 8), 1)
           }
@@ -5322,7 +5400,7 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
           if (!noFlat) {
             const flatPass = encoder.beginComputePass({ label: 'march-vis-flat' })
             flatPass.setPipeline(flatPipe)
-            flatPass.setBindGroup(0, visBind0)
+            flatPass.setBindGroup(0, activeVisBind0)
             flatPass.setBindGroup(1, visFlatBind1!)
             flatPass.dispatchWorkgroups(Math.ceil(ow / 8), Math.ceil(oh / 8), 1)
             flatPass.end()
@@ -5331,7 +5409,7 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
           if (!noVis && !frozen?.has('visEdges')) {
             const edgePass = encoder.beginComputePass({ label: 'march-vis-edges' })
             edgePass.setPipeline(edgePipe)
-            edgePass.setBindGroup(0, visBind0)
+            edgePass.setBindGroup(0, activeVisBind0)
             edgePass.setBindGroup(1, visEdgeBind1!)
             edgePass.dispatchWorkgroupsIndirect(edgeArgsBuf!, 0)
             edgePass.end()
@@ -5345,7 +5423,7 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
             })
             if (!frozen?.has('vis')) {
               visPass.setPipeline(activeVis)
-              visPass.setBindGroup(0, visBind0)
+              visPass.setBindGroup(0, activeVisBind0)
               visPass.setBindGroup(1, visBind1)
               visPass.dispatchWorkgroups(Math.ceil(ow / 8), Math.ceil(oh / 8), 1)
             }
@@ -5979,7 +6057,7 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
         gtaoFallbackTex, zeroHalfTex, zeroHalfArrayTex, restirPackedTex, beamTex, vis0Tex, vis1Tex,
         vis0CoarseTex, vis1CoarseTex, halfDepthTex, halfVelTex, halfMatTex, halfAlbedoTex,
         screenTexture, clusterFallbackGoboTex, dynShadowFallbackTex, skyViewFallbackTex,
-        skyAerialFallbackTex, wireShadowFallbackTex, volCloudsFallbackTex, groundTrailFallbackTex,
+        skyAerialFallbackTex, wireShadowFallbackTex, volCloudsFallbackTex, groundTrailFallbackTex, windFallbackTex,
         pointTexture, pointDepthTex, photoScratchTex, photoScratchDepth,
         ...(reflHistTex ?? []), ...(reflMetaTex ?? []),
       ]) {
@@ -5988,7 +6066,7 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
       for (const buf of [
         globals, looks, traceParams, shadeExtra, roadBuffer, marksBuffer,
         clusterFallbackParams, clusterFallbackLights, clusterFallbackGrid, clusterFallbackIndices, clusterFallbackGobos,
-        dynShadowFallbackUniform, waterCausticsFallbackBuf, wireShadowFallbackUniform, brickSurfaceFallbackBuf,
+        dynShadowFallbackUniform, waterCausticsFallbackBuf, wireShadowFallbackUniform, brickSurfaceFallbackBuf, windFallbackUniform,
         skyShFallbackBuf, edgeArgsResetBuf, edgeArgsBuf, edgeListBuf, edgeArgsReadBuf,
         reflParamsBuf, reflArgsResetBuf, reflArgsBuf, reflListBuf, reflArgsReadBuf, pointRead,
       ]) {

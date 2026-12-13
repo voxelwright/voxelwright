@@ -127,6 +127,7 @@ let checks = [
   ['visual-v1-core', 'node', ['test/visual-v1-core.mjs'], true, here, { noCore: true }],
   ['ground-trails', 'node', ['test/ground-trails.mjs'], true, here, { noCore: true }],
   ['brick-surface', 'node', ['test/brick-surface.mjs'], true, here, { noCore: true }],
+  ['wind-living-world', 'node', ['test/wind-living-world.mjs'], true, here, { noCore: true }],
   ['ambient-air', 'node', ['test/ambient-air.mjs'], true, here, { noCore: true }],
   ['catenary-wires', 'node', ['test/catenary-wires.mjs'], true],
   ['sf-overlay-modules', 'node', ['--test', 'test/sf-overlay-modules.mjs'], false, here, { noCore: true }],
