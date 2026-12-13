@@ -79,6 +79,7 @@ export interface OverlayFrameInput {
   readonly worldRate?: number
   readonly qualityTier?: QualityTier
   readonly groundY?: number
+  readonly groundSlope?: number
   readonly aspect: number
   readonly flags: number
   readonly indoors: boolean

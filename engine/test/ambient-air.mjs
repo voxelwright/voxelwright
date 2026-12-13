@@ -129,7 +129,13 @@ try {
       rp.end()
     }
 
-    // Build a real Globals + SunMap where x < 0 (left half of view) is 100% sunlit and x >= 0 (right half) is shadowed.
+    // Build a real Globals + SunMap at SF-scale coordinates (~667k cells) with a non-zero 64-cell anchor,
+    // exercising the anchor-relative Globals, sunMap, LocalLights, and f64-wrapped toroidal paths end-to-end.
+    // Left half of view (x < eye.x) is 100% sunlit and right half (x >= eye.x) is deeply shadowed.
+    const SF_EYE = [522505.25, 236.5, 667326.75]
+    const SF_ANC = [Math.floor(SF_EYE[0] / 64) * 64, Math.floor(SF_EYE[1] / 64) * 64, Math.floor(SF_EYE[2] / 64) * 64]
+    const REL_EYE = [SF_EYE[0] - SF_ANC[0], SF_EYE[1] - SF_ANC[1], SF_EYE[2] - SF_ANC[2]]
+
     const globalsBuf = device.createBuffer({
       label: 'aa-test-globals',
       size: GLOBALS_BYTES,
@@ -139,31 +145,36 @@ try {
     const gF32 = new Float32Array(gBuf)
     const gU32 = new Uint32Array(gBuf)
 
-    // Camera at [0, 50, 0] looking downward (-39 deg, top of 68 deg FOV is -5 deg below eye.y) so high-altitude seagulls
-    // (birdAnchorY >= eye.y + 35) stay strictly above the frustum and Test 1 isolates sunlit vs shaded dust motes cleanly.
-    const camDay = camera([0, 50, 0], [0, -80, -100], 68)
+    // Camera at SF_EYE looking downward (-39 deg, top of 68 deg FOV is -5 deg below eye.y) so high-altitude seagulls
+    // (birdAnchorY >= eye.y + 28) stay strictly above the frustum and Test 1 isolates sunlit vs shaded dust motes cleanly.
+    const camDay = camera(SF_EYE, [SF_EYE[0], SF_EYE[1] - 130, SF_EYE[2] - 100], 68)
     // Globals layout (march.ts):
-    // 0..3: eye, tanHalf | 4..7: right, aspect | 8..11: up, time | 12..15: forward, levels
-    // 16..19: sun, flags | 20..23: res(2), most, sea | 24..27: pixel, detail, day, low
-    // 28..31: sunU, sunFar | 32..35: sunV, sunMaps
+    // 0..3: eye (anchor-rel), tanHalf | 4..7: right, aspect | 8..11: up, time | 12..15: forward, levels
+    // 16..19: sun, flags | 20..23: res(2), most, sea (-ancY) | 24..27: pixel, detail, day, low
+    // 28..31: sunU, sunFar (dot(anc, sun)) | 32..35: sunV, sunMaps
     // 36..36+MAX_LEVELS*20: level[L] (20 f32 each: boxMin, scale, boxSize, roof, wrap(3), pad1, cells(3), pad2, roofs(4))
     // 36+MAX_LEVELS*20..36+MAX_LEVELS*32: sunLevel[L] (12 f32 each: base(2), pad(2), drawn0(4), drawn1(4))
-    gF32[0] = 0; gF32[1] = 50; gF32[2] = 0; gF32[3] = camDay.tanHalf
+    // s = 36 + MAX_LEVELS*32 + 32: starts(+0), air(+4), fog(+8, fog.w = ancX), fogTint(+12, fogTint.a = ancZ)
+    gF32[0] = REL_EYE[0]; gF32[1] = REL_EYE[1]; gF32[2] = REL_EYE[2]; gF32[3] = camDay.tanHalf
     gF32[4] = camDay.right[0]; gF32[5] = camDay.right[1]; gF32[6] = camDay.right[2]; gF32[7] = W / H
     gF32[8] = camDay.up[0]; gF32[9] = camDay.up[1]; gF32[10] = camDay.up[2]; gF32[11] = 1
     gF32[12] = camDay.forward[0]; gF32[13] = camDay.forward[1]; gF32[14] = camDay.forward[2]; gU32[15] = 1
-    // Overhead sun along +Y, sunU = +X, sunV = +Z -> u = x, v = z.
+    // Overhead sun along +Y, sunU = +X, sunV = +Z -> u = q.x, v = q.z.
     gF32[16] = 0; gF32[17] = 1; gF32[18] = 0; gU32[19] = 1
-    gF32[20] = W; gF32[21] = H; gU32[22] = 0; gF32[23] = 0
+    gF32[20] = W; gF32[21] = H; gU32[22] = 0; gF32[23] = -SF_ANC[1]
     gF32[24] = 1; gF32[25] = 1; gF32[26] = 1; gF32[27] = 0
-    gF32[28] = 1; gF32[29] = 0; gF32[30] = 0; gF32[31] = 1000
+    gF32[28] = 1; gF32[29] = 0; gF32[30] = 0; gF32[31] = SF_ANC[1]
     gF32[32] = 0; gF32[33] = 0; gF32[34] = 1; gU32[35] = 1
     // level[0].scale = 1.0 (texel = 1 cell)
     gF32[36 + 3] = 1.0
-    // sunLevel[0]: base = (0, 0), all tiles drawn (0xffffffff)
+    // sunLevel[0]: center shadow boundary at REL_EYE.xz so x < eye.x is sunlit and x >= eye.x is shadowed.
     const sl0 = 36 + MAX_LEVELS * 20
-    gF32[sl0 + 0] = 0; gF32[sl0 + 1] = 0
+    gF32[sl0 + 0] = -REL_EYE[0]; gF32[sl0 + 1] = -REL_EYE[2]
     for (let k = 4; k < 12; k++) gU32[sl0 + k] = 0xffffffff
+    // Anchor XZ in g.fog.w and g.fogTint.a (matching march.ts tell()).
+    const sOff = (144 + MAX_LEVELS * 128 + 128) / 4
+    gF32[sOff + 11] = SF_ANC[0]
+    gF32[sOff + 15] = SF_ANC[2]
     device.queue.writeBuffer(globalsBuf, 0, gBuf)
 
     // Populate sunMap (r32float, SUN_SIDE x SUN_SIDE x 1):
@@ -191,7 +202,7 @@ try {
     )
     const sunView = sunTex.createView({ dimension: '2d-array' })
 
-    // Build a real LocalLights uniform buffer with 1 warm streetlamp directly ahead at (0, 52, -45).
+    // Build a real LocalLights uniform buffer with 1 warm streetlamp directly ahead of REL_EYE in anchor-relative coords.
     const lightsBuf = device.createBuffer({
       label: 'aa-test-lights',
       size: LIGHTS_BYTES,
@@ -208,9 +219,9 @@ try {
     lU32[7] = 0
     // Mark all 64 spatial tiles with bit 0
     for (let i = 8; i < 8 + 128; i += 2) lU32[i] = 1
-    // item[0] starts at float offset 8 + 128 = 136
+    // item[0] starts at float offset 8 + 128 = 136 (anchor-relative coordinates)
     const item0 = 8 + 128
-    lF32[item0 + 0] = 0; lF32[item0 + 1] = 52; lF32[item0 + 2] = -45; lF32[item0 + 3] = 1 / (215 * 215)
+    lF32[item0 + 0] = REL_EYE[0]; lF32[item0 + 1] = REL_EYE[1] + 2; lF32[item0 + 2] = REL_EYE[2] - 45; lF32[item0 + 3] = 1 / (215 * 215)
     lF32[item0 + 4] = 0; lF32[item0 + 5] = -1; lF32[item0 + 6] = 0; lF32[item0 + 7] = -0.05 // streetlamp cone
     lF32[item0 + 8] = 3.8; lF32[item0 + 9] = 2.2; lF32[item0 + 10] = 0.85; lF32[item0 + 11] = 1 / (0.58 - (-0.05))
     lF32[item0 + 12] = 1 / (82 * 82); lF32[item0 + 13] = 0; lF32[item0 + 14] = 0; lF32[item0 + 15] = 1
@@ -282,8 +293,8 @@ try {
     }
     const shadowContrastRatio = shadedSum > 0 ? sunlitSum / shadedSum : (sunlitSum > 0 ? Infinity : 0)
 
-    // ── Test 2: Night-Only Streetlamp Moth Activation & Animation ──
-    const camNight = camera([0, 50, 0], [0, 50, -100], 68)
+    // ── Test 2: Night-Only Streetlamp Moth Activation & Animation (at SF-scale coords) ──
+    const camNight = camera(SF_EYE, [SF_EYE[0], SF_EYE[1], SF_EYE[2] - 100], 68)
     const nightParams = {
       ...dayParams,
       view: camNight,
@@ -332,12 +343,13 @@ try {
     }
 
     // ── Test 3: All Daytime Street + Sky Classes (Insects, Birds, Wind Leaves, Manhole Steam) + Depth Occlusion ──
-    const streetView = camera([0, 50, 0], [0, 56, -100], 70)
+    const streetView = camera(SF_EYE, [SF_EYE[0], SF_EYE[1] + 6, SF_EYE[2] - 100], 70)
     const streetParams = {
       ...dayParams,
       view: streetView,
       dt: 0.032,
-      groundY: 33, // 1.7 m below eye -> street level
+      groundY: SF_EYE[1] - 17, // 1.7 m below eye -> street level
+      groundSlope: 0.0,
       seaY: 0,
       fog: 0.25,
       cloud: 0.2,
@@ -369,6 +381,18 @@ try {
     // Over open Bay water (groundY <= seaY): land-bound leaves, insects, and manhole steam must suppress to 0 while coastal seagulls remain active.
     air.prepare({ ...streetParams, groundY: 0, seaY: 0, dt: 0.016, tier: 'high' })
     const overWaterCounts = { ...air.stats().counts }
+
+    // Unloaded tile (groundY undefined): must NOT fall back to fake land — suppress land-bound classes cleanly while keeping birds.
+    air.prepare({ ...streetParams, groundY: undefined, seaY: 0, dt: 0.016, tier: 'high' })
+    const unloadedGroundCounts = { ...air.stats().counts }
+
+    // Clear sunny midday (day=1, fog=0, rain=0, cloud=0): manhole steam must be suppressed to 0 (no sourceless grey smudges).
+    air.prepare({ ...streetParams, day: 1.0, fog: 0, rain: 0, cloud: 0, dt: 0.016, tier: 'high' })
+    const clearMiddaySteam = air.stats().counts.steam
+
+    // Steep SF hill (groundSlope = 0.25): manhole steam must fade out to 0 so wisps never float downhill.
+    air.prepare({ ...streetParams, day: 0.0, fog: 0.6, groundSlope: 0.25, dt: 0.016, tier: 'high' })
+    const steepHillSteam = air.stats().counts.steam
 
     const tierTotals = {}
     for (const [label, tier, isPhone] of [
@@ -560,7 +584,80 @@ try {
       gpuRecordMs = (performance.now() - t0) / BENCH_REPS
     }
 
-    const benchStats = { ...benchAir.stats().counts }
+    const dayBenchStats = { ...benchAir.stats().counts }
+
+    // Worst-case foggy-night GPU timing (near-camera steam + moths + wind leaves at 1280x720 High).
+    const nightFogParams = {
+      ...streetParams,
+      target: benchTarget,
+      day: 0.0,
+      sunDirect: 0.0,
+      fog: 0.85,
+      rain: 0.4,
+      cloud: 0.9,
+      groundSlope: 0.0,
+      tier: 'high',
+      phone: false,
+    }
+    let gpuNightFogMs = null
+    if (gpu.canTime) {
+      const qs = device.createQuerySet({ type: 'timestamp', count: 4 })
+      const resolved = device.createBuffer({ size: 32, usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC })
+      const readBuf = device.createBuffer({ size: 32, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ })
+      const benchReactView = benchReact.createView()
+      benchAir.prepare(nightFogParams)
+      const enc = device.createCommandEncoder()
+      const emptyPass = enc.beginRenderPass({
+        colorAttachments: [
+          { view: benchTarget.color, loadOp: 'load', storeOp: 'store' },
+          { view: benchReactView, loadOp: 'load', storeOp: 'store' },
+        ],
+        timestampWrites: { querySet: qs, beginningOfPassWriteIndex: 0, endOfPassWriteIndex: 1 },
+      })
+      emptyPass.end()
+      const mergedPass = enc.beginRenderPass({
+        colorAttachments: [
+          { view: benchTarget.color, loadOp: 'load', storeOp: 'store' },
+          { view: benchReactView, loadOp: 'load', storeOp: 'store' },
+        ],
+        timestampWrites: { querySet: qs, beginningOfPassWriteIndex: 2, endOfPassWriteIndex: 3 },
+      })
+      mergedPass.setViewport(0, 0, BW, BH, 0, 1)
+      mergedPass.setScissorRect(0, 0, BW, BH)
+      for (let i = 0; i < BENCH_REPS; i++) benchAir.record(mergedPass, true)
+      mergedPass.end()
+      enc.resolveQuerySet(qs, 0, 4, resolved, 0)
+      enc.copyBufferToBuffer(resolved, 0, readBuf, 0, 32)
+      device.queue.submit([enc.finish()])
+      await device.queue.onSubmittedWorkDone()
+      await readBuf.mapAsync(GPUMapMode.READ)
+      const stamps = new BigUint64Array(readBuf.getMappedRange())
+      const emptyMs = Number(stamps[1] - stamps[0]) / 1e6
+      const mergedMs = Number(stamps[3] - stamps[2]) / 1e6
+      readBuf.unmap()
+      qs.destroy(); resolved.destroy(); readBuf.destroy()
+      if (mergedMs > 0) gpuNightFogMs = Math.max(0, (mergedMs - emptyMs) / BENCH_REPS)
+    }
+    if (gpuNightFogMs === null) {
+      const benchReactView = benchReact.createView()
+      benchAir.prepare(nightFogParams)
+      const t0 = performance.now()
+      const enc = device.createCommandEncoder()
+      const mergedPass = enc.beginRenderPass({
+        colorAttachments: [
+          { view: benchTarget.color, loadOp: 'load', storeOp: 'store' },
+          { view: benchReactView, loadOp: 'load', storeOp: 'store' },
+        ],
+      })
+      mergedPass.setViewport(0, 0, BW, BH, 0, 1)
+      mergedPass.setScissorRect(0, 0, BW, BH)
+      for (let i = 0; i < BENCH_REPS; i++) benchAir.record(mergedPass, true)
+      mergedPass.end()
+      device.queue.submit([enc.finish()])
+      await device.queue.onSubmittedWorkDone()
+      gpuNightFogMs = (performance.now() - t0) / BENCH_REPS
+    }
+    const nightFogStats = { ...benchAir.stats().counts }
     benchAir.destroy()
     benchColor.destroy(); benchDepth.destroy(); benchReact.destroy()
     air.destroy()
@@ -592,6 +689,9 @@ try {
       clockBeforePause,
       clockAfterPause,
       overWaterCounts,
+      unloadedGroundCounts,
+      clearMiddaySteam,
+      steepHillSteam,
       tierTotals,
       allocBuffers,
       allocTextures,
@@ -602,8 +702,10 @@ try {
       framesAlloc: FRAMES_ALLOC,
       gpuPassMs: gpuRecordMs,
       gpuStandaloneMs,
+      gpuNightFogMs,
       timingMode,
-      benchStats,
+      benchStats: dayBenchStats,
+      nightFogStats,
     }
   })
 
@@ -632,6 +734,14 @@ try {
     `over-water Bay view suppresses dust/leaves/steam/insects while keeping coastal seagulls (birds=${res.overWaterCounts.birds}, dust=${res.overWaterCounts.dust}, leaves=${res.overWaterCounts.leaves}, steam=${res.overWaterCounts.steam}, insects=${res.overWaterCounts.insects})`,
   )
   check(
+    res.unloadedGroundCounts.dust === 0 && res.unloadedGroundCounts.leaves === 0 && res.unloadedGroundCounts.steam === 0 && res.unloadedGroundCounts.insects === 0 && res.unloadedGroundCounts.birds > 0,
+    `unloaded groundY (undefined) suppresses land classes without fake land fallback (birds=${res.unloadedGroundCounts.birds}, dust=${res.unloadedGroundCounts.dust}, steam=${res.unloadedGroundCounts.steam})`,
+  )
+  check(
+    res.clearMiddaySteam === 0 && res.steepHillSteam === 0,
+    `manhole steam suppresses on clear sunny midday (steam=${res.clearMiddaySteam}) and steep SF hills (slope=0.25 -> steam=${res.steepHillSteam})`,
+  )
+  check(
     res.tierTotals.ultra > res.tierTotals.high && res.tierTotals.high > res.tierTotals.med && res.tierTotals.med > res.tierTotals.min && res.tierTotals.min >= res.tierTotals.phone && res.tierTotals.phone > 0,
     `instance budgets scale cleanly across tiers (ultra=${res.tierTotals.ultra} > high=${res.tierTotals.high} > med=${res.tierTotals.med} > min=${res.tierTotals.min} >= phone=${res.tierTotals.phone})`,
   )
@@ -640,9 +750,9 @@ try {
     `zero GPU resource allocations & 1x256B upload/frame across ${res.framesAlloc} moving SF frames (buf=${res.allocBuffers}, tex=${res.allocTextures}, bg=${res.allocBindGroups}, pipe=${res.allocPipelines}, writes=${res.writeBufferCalls}, bytes=${res.writeBufferBytes})`,
   )
   check(
-    res.gpuPassMs !== null && res.gpuPassMs <= 0.2,
-    `1280x720 Desktop High GPU cost within <= 0.2 ms budget (${res.gpuPassMs?.toFixed(4)} ms via ${res.timingMode}, ${res.benchStats.total} instances / ${res.benchStats.drawCalls} draws)`,
+    res.gpuPassMs !== null && res.gpuPassMs <= 0.2 && res.gpuNightFogMs !== null && res.gpuNightFogMs <= 0.2,
+    `1280x720 Desktop High GPU cost within <= 0.2 ms budget (day=${res.gpuPassMs?.toFixed(4)} ms, nightFog=${res.gpuNightFogMs?.toFixed(4)} ms via ${res.timingMode}; day=${res.benchStats.total} inst, nightFog=${res.nightFogStats.total} inst)`,
   )
 } finally {
-  await finish()
+  await finish('ambient-air')
 }

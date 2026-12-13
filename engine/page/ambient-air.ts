@@ -11,7 +11,7 @@
 // using an immutable dynamic-offset class-slot buffer, depth-tested against unified infinite reversed-Z
 // `to.depth` (`NEAR / d`) and writing continuous TAA reactive weights into `taa-reactive` (`r8unorm`).
 import { FAR, NEAR, shader, type Target } from '../probe/gpu.ts'
-import { GLOBALS, GLOBALS_BYTES, sunlitText, type Marcher, type OverlayTemporal, type View } from './march.ts'
+import { GLOBALS, GLOBALS_BYTES, sunlitText, type Marcher, type View } from './march.ts'
 import { LIGHTS_BYTES, LOCAL_LIGHTS_STRUCT } from './lights.ts'
 import type { QualityTier } from './perf-mode.ts'
 import { nightWeight } from './style.ts'
@@ -30,7 +30,7 @@ export const DUST_SPAN: readonly [number, number, number] = [220, 120, 220]
 export const INSECT_SPAN: readonly [number, number, number] = [260, 85, 260]
 export const BIRD_SPAN: readonly [number, number, number] = [1800, 240, 1800]
 export const LEAF_SPAN: readonly [number, number, number] = [320, 110, 320]
-export const STEAM_SPAN: readonly [number, number, number] = [380, 90, 380]
+export const STEAM_SPAN: readonly [number, number, number] = [260, 90, 260]
 
 export interface AmbientAirTierBudget {
   readonly dust: number
@@ -45,11 +45,11 @@ export interface AmbientAirTierBudget {
 
 /** Per-tier GPU instance budgets (0% CPU frame cost; smoothly scaled from Ultra down to Phone/Min). */
 export const AMBIENT_AIR_TIERS: Readonly<Record<QualityTier | 'phone', AmbientAirTierBudget>> = {
-  ultra: { dust: 1280, mothsPerLamp: 8, maxLampSlots: 44, insects: 160, birds: 48, leaves: 300, steamVents: 20, wispsPerVent: 5 },
-  high: { dust: 960, mothsPerLamp: 6, maxLampSlots: 36, insects: 120, birds: 36, leaves: 220, steamVents: 16, wispsPerVent: 5 },
-  med: { dust: 560, mothsPerLamp: 4, maxLampSlots: 24, insects: 72, birds: 22, leaves: 128, steamVents: 10, wispsPerVent: 4 },
-  min: { dust: 260, mothsPerLamp: 3, maxLampSlots: 14, insects: 32, birds: 10, leaves: 56, steamVents: 8, wispsPerVent: 4 },
-  phone: { dust: 220, mothsPerLamp: 3, maxLampSlots: 14, insects: 28, birds: 8, leaves: 48, steamVents: 6, wispsPerVent: 4 },
+  ultra: { dust: 1280, mothsPerLamp: 8, maxLampSlots: 64, insects: 160, birds: 48, leaves: 300, steamVents: 20, wispsPerVent: 5 },
+  high: { dust: 960, mothsPerLamp: 6, maxLampSlots: 56, insects: 120, birds: 36, leaves: 220, steamVents: 16, wispsPerVent: 5 },
+  med: { dust: 560, mothsPerLamp: 4, maxLampSlots: 36, insects: 72, birds: 22, leaves: 128, steamVents: 10, wispsPerVent: 4 },
+  min: { dust: 260, mothsPerLamp: 3, maxLampSlots: 20, insects: 32, birds: 10, leaves: 56, steamVents: 8, wispsPerVent: 4 },
+  phone: { dust: 220, mothsPerLamp: 3, maxLampSlots: 16, insects: 28, birds: 8, leaves: 48, steamVents: 6, wispsPerVent: 4 },
 }
 
 export function ambientAirBudgetFor(tier: QualityTier, phone: boolean): AmbientAirTierBudget {
@@ -233,7 +233,7 @@ fn projectWorld(relPos: vec3f) -> vec4f {
   let d = dot(relPos, u.forward);
   let cx = dot(relPos, u.right) / (u.tanHalf * u.aspect);
   let cy = dot(relPos, u.up) / u.tanHalf;
-  return vec4f(cx + u.res.z * d, cy + u.res.w * d, NEAR_Z, d);
+  return vec4f(cx - u.res.z * d, cy - u.res.w * d, NEAR_Z, d);
 }
 
 @vertex fn vs(@builtin(vertex_index) vIdx: u32, @builtin(instance_index) inst: u32) -> VsOut {
@@ -317,7 +317,7 @@ fn projectWorld(relPos: vec3f) -> vec4f {
       let l = localLights.items[lampIdx];
       // Select streetlamps (downward cone with cosOuter around -0.05) and warm static lamps; exclude car headlights/hazards.
       let isStreetLamp = l.dirCone.y < -0.9 && l.dirCone.w > -0.5 && l.dirCone.w < 0.25 && l.shape.y < 0.25;
-      let isWarmStatic = l.dirCone.w < -1.5 && l.posRange.w <= 0.00028 && l.colSpot.g >= l.colSpot.r * 0.32;
+      let isWarmStatic = l.dirCone.w < -1.5 && l.posRange.w <= 0.0005 && l.colSpot.g >= l.colSpot.r * 0.32;
       if (isStreetLamp || isWarmStatic) {
         let lampCenter = l.posRange.xyz + vec3f(0.0, select(0.5, 1.35, isStreetLamp), 0.0);
         let lampRel = lampCenter - u.eye;
@@ -326,13 +326,13 @@ fn projectWorld(relPos: vec3f) -> vec4f {
           let lampWorldXZ = vec2i(floor((lampCenter.xz + vec2f(g.fog.w, g.fogTint.a)) * 0.1));
           let h0 = lampHash(lampWorldXZ, mothSlot);
           let h1 = lampHash(lampWorldXZ + vec2i(17, 31), mothSlot + 13u);
-          let orbitR = 2.2 + h0.x * 7.8;
+          let orbitR = 1.8 + h0.x * 6.5;
           let dirSign = select(-1.0, 1.0, h0.y > 0.5);
           let omega = (1.8 + h0.z * 2.4) * dirSign;
           let ang = t * omega + h0.w * 6.2831853;
           let wobble = sin(t * (5.2 + h1.x * 3.8) + h1.y * 6.2831853);
           let rNow = orbitR * (0.78 + 0.28 * wobble);
-          let bobY = sin(t * (2.6 + h1.z * 2.1) + h0.w * 9.0) * (1.4 + h1.x * 2.2) - 0.8 * h1.y;
+          let bobY = sin(t * (2.6 + h1.z * 2.1) + h0.w * 9.0) * (1.2 + h1.x * 1.9) - 0.6 * h1.y;
           let off = vec3f(cos(ang) * rNow, bobY, sin(ang) * rNow);
           relCenter = lampRel + off;
           let distZ = dot(relCenter, u.forward);
@@ -344,17 +344,17 @@ fn projectWorld(relPos: vec3f) -> vec4f {
             let flap = sin(t * flapFreq + h0.w * 20.0) * 1.05;
             let wv = wingVertex(vIdx);
             let pxWorld = (2.0 * distZ * u.tanHalf) / max(u.res.y, 1.0);
-            let span = clamp(0.32 + h1.x * 0.24, pxWorld * 1.6, 0.95);
-            let chord = span * 0.72;
+            let span = clamp(0.42 + h1.x * 0.28, pxWorld * 2.1, 1.35);
+            let chord = span * 0.78;
             let wingDir = side * (wv.x * cos(flap)) + localUp * sin(flap);
             vertRel = relCenter + fwd * (wv.y * chord) + wingDir * (wv.z * span);
             uv = vec2f(wv.z, wv.y);
             let lampPeak = max(l.colSpot.r, max(l.colSpot.g, l.colSpot.b));
             let lampTint = l.colSpot.rgb / max(lampPeak, 0.05);
-            let closeness = 1.0 / (1.0 + dot(off, off) * 0.016);
+            let closeness = 1.0 / (1.0 + dot(off, off) * 0.018);
             let distFade = smoothstep(5.0, 14.0, distZ) * (1.0 - smoothstep(340.0, 540.0, distZ));
-            color = mix(vec3f(1.0, 0.88, 0.66), lampTint, 0.62) * (1.35 + 2.15 * closeness);
-            alpha = (0.72 + 0.24 * closeness) * nightGate * distFade;
+            color = mix(vec3f(1.0, 0.85, 0.45), lampTint, 0.65) * (1.15 + 1.65 * closeness);
+            alpha = (0.76 + 0.22 * closeness) * nightGate * distFade;
             fadeDist = 1.6;
             seedVal = h0.w;
             auxVal = wv.z;
@@ -440,11 +440,11 @@ fn projectWorld(relPos: vec3f) -> vec4f {
       let omega = (0.14 + h1.z * 0.14) * dirSign;
       let ang = t * omega + ph;
       // Wheel cleanly overhead above both Bay water and hillside rooftops.
-      let floorY = max(max(u.insectPhase.w + 135.0, u.dustPhase.w + 115.0), u.eye.y + 30.0);
+      let floorY = max(max(u.insectPhase.w + 115.0, u.dustPhase.w + 100.0), u.eye.y + 25.0);
       let birdAnchorY = floorY + h0.y * BIRD_BOX.y + sin(ang * 0.5) * 14.0;
       relCenter = vec3f(baseXZ.x + cos(ang) * orbitR, birdAnchorY - u.eye.y, baseXZ.y + sin(ang) * orbitR);
       let distZ = dot(relCenter, u.forward);
-      if (distZ > 85.0 && distZ < 1750.0 && boxFade > 0.01) {
+      if (distZ > 70.0 && distZ < 1750.0 && boxFade > 0.01) {
         let fwd = normalize(vec3f(-sin(ang) * dirSign, cos(ang * 0.5) * 0.06, cos(ang) * dirSign));
         let flatSide = normalize(cross(vec3f(0.0, 1.0, 0.0), fwd) + vec3f(0.001, 0.0, 0.0));
         let bank = dirSign * (0.20 + 0.18 * h1.x);
@@ -455,7 +455,7 @@ fn projectWorld(relPos: vec3f) -> vec4f {
         let beat = sin(t * (14.5 + h1.z * 4.5) + ph * 5.0) * 0.58 * glideWave;
         let flap = 0.14 + beat;
         let wv = wingVertex(vIdx);
-        let span = 5.4 + h1.w * 2.6;
+        let span = 6.8 + h1.w * 3.0;
         let chord = span * 0.30;
         let wingDir = side * (wv.x * cos(flap)) + localUp * sin(flap);
         vertRel = relCenter + fwd * (wv.y * chord) + wingDir * (wv.z * span);
@@ -463,9 +463,9 @@ fn projectWorld(relPos: vec3f) -> vec4f {
         let viewFromBelow = smoothstep(-0.25, 0.35, dot(normalize(relCenter), localUp));
         let upperCol = vec3f(0.94, 0.95, 0.98) * (u.sunCol.rgb * 0.80 + u.fillCol.rgb * 0.65);
         // Crisp shaded slate underside + dark wingtips so gulls read cleanly against both blue sky and bright white clouds.
-        let underCol = vec3f(0.26, 0.30, 0.36) * (u.fillCol.rgb * 0.85 + u.sunCol.rgb * 0.22);
-        let tipShade = mix(1.0, 0.24, smoothstep(0.62, 1.0, wv.z));
-        let distFade = smoothstep(85.0, 175.0, distZ) * (1.0 - smoothstep(1150.0, 1720.0, distZ));
+        let underCol = vec3f(0.24, 0.28, 0.34) * (u.fillCol.rgb * 0.85 + u.sunCol.rgb * 0.22);
+        let tipShade = mix(1.0, 0.22, smoothstep(0.60, 1.0, wv.z));
+        let distFade = smoothstep(70.0, 150.0, distZ) * (1.0 - smoothstep(1150.0, 1720.0, distZ));
         let hazeT = smoothstep(420.0, 1650.0, distZ) * (0.38 + 0.38 * fog + 0.22 * cloud);
         let skyFogCol = select(u.fillCol.rgb * 1.15, g.skyHorizon.rgb * 0.92, u.sunCol.w > 0.5);
         color = mix(mix(upperCol, underCol, viewFromBelow) * tipShade, skyFogCol, clamp(hazeT, 0.0, 0.68));
@@ -569,19 +569,19 @@ fn projectWorld(relPos: vec3f) -> vec4f {
         baseXZ.y + windDir.y * driftDist + windDir.x * curl,
       );
       let distZ = dot(relCenter, u.forward);
-      if (distZ > 22.0 && distZ < 360.0 && boxFade > 0.01) {
-        let radius = 1.9 + age * (4.8 + hv2.z * 2.2);
+      if (distZ > 22.0 && distZ < 245.0 && boxFade > 0.01) {
+        let radius = 1.4 + age * (3.8 + hv2.z * 1.8);
         let corner = quadCorner(vIdx);
-        vertRel = relCenter + (u.right * corner.x + u.up * corner.y) * radius;
+        vertRel = relCenter + u.right * (corner.x * radius) + u.up * (corner.y * radius * 1.35);
         uv = corner;
         let anchorPos = u.eye + relCenter;
         let sunVis = sampleAirSun(anchorPos);
         let localL = sampleAirLocalLight(anchorPos);
         let lifeEnv = smoothstep(0.0, 0.16, age) * (1.0 - smoothstep(0.45, 1.0, age));
-        let distFade = smoothstep(22.0, 48.0, distZ) * (1.0 - smoothstep(220.0, 355.0, distZ));
+        let distFade = smoothstep(22.0, 48.0, distZ) * (1.0 - smoothstep(155.0, 240.0, distZ));
         let lit = u.fillCol.rgb * (0.72 + 0.38 * u.day) + u.sunCol.rgb * (0.50 * sunVis * u.day) + localL * 0.92;
         color = min(lit * vec3f(0.88, 0.91, 0.95), vec3f(1.45));
-        alpha = (0.28 + 0.18 * hv2.w) * steamStrength * lifeEnv * boxFade * distFade * altGate * landGate;
+        alpha = (0.26 + 0.16 * hv2.w) * steamStrength * lifeEnv * boxFade * distFade * altGate * landGate;
         fadeDist = max(radius * 1.35, 4.0);
         seedVal = hv.w + f32(wispSlot) * 0.17;
         auxVal = age;
@@ -661,7 +661,7 @@ fn evalAirFs(in: VsOut) -> AirShade {
     let n1 = wispNoise(in.uv * 2.2 + vec2f(in.airInfo.z * 11.0, -in.airInfo.w * 2.6));
     let n2 = wispNoise(in.uv * 4.4 + vec2f(-in.airInfo.z * 7.0, -in.airInfo.w * 4.1));
     let wisp = 0.55 + 0.45 * (n1 * 0.65 + n2 * 0.35);
-    shape = radial * wisp * smoothstep(1.0, 0.35, r);
+    shape = radial * wisp * (1.0 - smoothstep(0.35, 1.0, r));
   } else {
     // 2-triangle flapping wing (moths, butterflies/gnats, coastal seagulls).
     let spanT = clamp(in.uv.x, 0.0, 1.0);
@@ -718,6 +718,8 @@ export interface AmbientAirFrameParams {
   readonly tier: QualityTier
   readonly phone: boolean
   readonly groundY?: number
+  /** Local street grade `max(|dh/dx|, |dh/dz|)` near the eye; fades street-level steam out on steep hills. */
+  readonly groundSlope?: number
   readonly seaY?: number
   readonly coastalWeight?: number
   readonly ndcJitter?: readonly [number, number]
@@ -1026,7 +1028,7 @@ export async function createAmbientAir(
     const rawDt = Number.isFinite(params.dt) ? Math.max(0, Math.min(params.dt, 0.1)) : 0
     const rate = params.worldRate !== undefined ? Math.max(0, params.worldRate) : 1
     const stepDt = rawDt * rate
-    airClock += stepDt
+    airClock = (airClock + stepDt) % 3600.0
 
     const rain = Math.max(0, Math.min(1, params.rain))
     const cloud = Math.max(0, Math.min(1, params.cloud))
@@ -1064,13 +1066,16 @@ export async function createAmbientAir(
     const relEyeZ = ez - ancZ
 
     const seaY = params.seaY ?? 0
-    const groundY = params.groundY !== undefined && Number.isFinite(params.groundY) ? params.groundY : ey - 17
-    const eyeAboveGround = Math.max(0, ey - groundY)
-    const groundAboveSea = groundY - seaY
+    const hasGround = params.groundY !== undefined && Number.isFinite(params.groundY)
+    const groundY = hasGround ? params.groundY! : seaY
+    const eyeAboveGround = hasGround ? Math.max(0, ey - groundY) : Math.max(0, ey - seaY)
+    const groundAboveSea = hasGround ? groundY - seaY : 0
+    const slope = params.groundSlope !== undefined && Number.isFinite(params.groundSlope) ? Math.max(0, params.groundSlope) : 0
+    const flatGate = slope <= 0.05 ? 1 : slope >= 0.14 ? 0 : (0.14 - slope) / 0.09
     const coastalWeight = params.coastalWeight !== undefined ? Math.max(0.25, Math.min(1, params.coastalWeight)) : 1.0
 
-    // Steam rises softly in cool air (dawn/dusk/night/fog/rain) and stays restrained in warm midday sun.
-    const steamStrength = Math.min(1, 0.28 + 0.48 * duskNight + 0.32 * fog + 0.28 * rain + 0.18 * cloud)
+    // Steam rises strictly in cool/damp air (dusk, night, fog, rain, overcast) and stays 0 on clear sunny midday streets or steep grades.
+    const steamStrength = Math.min(1, 0.52 * duskNight + 0.36 * fog + 0.28 * rain + 0.08 * cloud) * flatGate
 
     const budget = ambientAirBudgetFor(params.tier, params.phone)
     lastTier = params.tier

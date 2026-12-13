@@ -615,6 +615,7 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
     tier: 'high',
     phone,
     groundY: undefined,
+    groundSlope: 0,
     seaY: 0,
     coastalWeight: 1,
     ndcJitter: NDC_ZERO,
@@ -799,6 +800,7 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
         worldRate = 1,
         qualityTier = 'high',
         groundY,
+        groundSlope = 0,
         aspect,
         flags,
         indoors,
@@ -1782,8 +1784,9 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
         ambientAirParamsScratch.tier = qualityTier
         ambientAirParamsScratch.phone = phone
         ambientAirParamsScratch.groundY = groundY
+        ambientAirParamsScratch.groundSlope = groundSlope
         ambientAirParamsScratch.seaY = 0
-        const elev = groundY !== undefined ? Math.max(0, groundY) : Math.max(0, v.eye[1] - 17)
+        const elev = groundY !== undefined ? Math.max(0, groundY) : 0
         ambientAirParamsScratch.coastalWeight = elev < 260 ? 1.0 : Math.max(0.55, 1.0 - (elev - 260) / 900)
         ambientAirParamsScratch.ndcJitter = overlayTemporal?.ndcJitter ?? NDC_ZERO
         ambientAirParamsScratch.march = march

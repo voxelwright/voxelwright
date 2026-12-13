@@ -501,7 +501,7 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
       : Promise.resolve<CatenaryWires | null>(null),
     !stageWorkbench && query.get('ambient_air') !== '0'
       ? import('../ambient-air.ts')
-          .then(({ createAmbientAir }) => createAmbientAir(device, gpu.sceneFormat, { defer: false }))
+          .then(({ createAmbientAir }) => createAmbientAir(device, gpu.sceneFormat, deferPass))
           .catch((e) => { console.warn('ambientAir init failed:', e); return null })
       : Promise.resolve<AmbientAir | null>(null),
     eagerRestir && restirAlloc && hasCompute
@@ -1008,15 +1008,15 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
     if (ctrl.roadTracks?.warm) slices.push(() => ctrl.roadTracks?.warm?.())
     if (ctrl.debris?.warm) slices.push(() => ctrl.debris?.warm?.())
     if (ctrl.smoke?.warm) slices.push(() => ctrl.smoke?.warm?.())
-    if (ctrl.ambientAir) {
-      slices.push(() => ctrl.ambientAir?.warm())
-    } else if (!stageWorkbench && query.get('ambient_air') !== '0') {
-      slices.push(() => (!ctrl.ambientAir ? ensureAmbientAir() : undefined))
-    }
     if (ctrl.water?.warm) slices.push(() => ctrl.water?.warm?.())
     if (ctrl.marine?.warm) slices.push(() => ctrl.marine?.warm?.())
     if (ctrl.staff?.warm) slices.push(() => ctrl.staff?.warm?.())
     if (BAY_ON && FURNITURE_ON && !furnitureView()) slices.unshift(() => ensureFurniture())
+    if (ctrl.ambientAir) {
+      slices.unshift(() => ctrl.ambientAir?.warm())
+    } else if (!stageWorkbench && query.get('ambient_air') !== '0') {
+      slices.unshift(() => (!ctrl.ambientAir ? ensureAmbientAir() : undefined))
+    }
     if (BAY_ON && CATENARY_WIRES_ON && !ctrl.catenaryWires) {
       slices.push(() => (BAY_ON && CATENARY_WIRES_ON && !ctrl.catenaryWires ? ensureCatenaryWires() : undefined))
     }
