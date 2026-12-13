@@ -325,9 +325,11 @@ export interface ToolsApiController {
 export function createRecore(deps: Pick<ToolsApiDeps,
   'getInner' | 'swapInner' | 'getShadowCoreReverted' | 'applyMainBudget' | 'nearMain' | 'world' | 'getPodiumActive' | 'getAhead' |
   'setRecoreState' | 'getShadow' | 'getShadowAge' | 'pose' | 'me' | 'controls' | 'march'
->, stream = STREAM, manualTimeoutMs = 12_000) {
-  const { getInner, swapInner, applyMainBudget, nearMain, world, getPodiumActive, getAhead,
-    setRecoreState, getShadow, getShadowAge, pose, me, controls, march } = deps
+> & { readonly getWorld?: () => World; readonly getMarch?: () => Marcher }, stream = STREAM, manualTimeoutMs = 12_000) {
+  const { getInner, swapInner, applyMainBudget, nearMain, getPodiumActive, getAhead,
+    setRecoreState, getShadow, getShadowAge, pose, me, controls } = deps
+  const currentWorld = () => deps.getWorld ? deps.getWorld() : deps.world
+  const currentMarch = () => deps.getMarch ? deps.getMarch() : deps.march
   let latest: AbortController | undefined, manual: AbortController | undefined, installed = bootCoreURL
   const superseded = () => new Error('Core reload superseded')
   // A Studio attempt is provisional. A failed attempt leaves the realm's
@@ -357,13 +359,15 @@ export function createRecore(deps: Pick<ToolsApiDeps,
 
   async function install(url: string, request: AbortController, signal: AbortSignal, onRetry: (() => void) | undefined, realm: boolean) {
     const began = performance.now()
+    const startWorld = currentWorld()
     const checkCurrent = () => {
       signal.throwIfAborted()
       if (realm ? request !== latest : request !== manual) throw superseded()
+      if (currentWorld() !== startWorld) throw superseded()
     }
     // A matching join notification confirms boot without remaking the world.
     // Manual reloads and recovery from a failed worker still replace the core.
-    if (realm && url === installed && !world.coreReverted && !deps.getShadowCoreReverted()) return 0
+    if (realm && url === installed && !startWorld.coreReverted && !deps.getShadowCoreReverted()) return 0
     const mod = await untilCancelled(compileCore(url), signal)
     checkCurrent()
     const next = await open<Core>(url, { module: mod, signal })
@@ -371,7 +375,7 @@ export function createRecore(deps: Pick<ToolsApiDeps,
       checkCurrent()
       // The solo mover stays on its boot module. Never leave grouped
       // shells resident on just the page when Studio rolls back the core.
-      if (world.onRetireWalkIns && !supportsDisplayCuts(next)) throw new Error('This core cannot retire streamed shop edits')
+      if (startWorld.onRetireWalkIns && !supportsDisplayCuts(next)) throw new Error('This core cannot retire streamed shop edits')
       applyMainBudget(next)
       if (stream) {
         // Only realm notifications retry. Reuse the unpublished core and follow
@@ -417,8 +421,8 @@ export function createRecore(deps: Pick<ToolsApiDeps,
       // The live core kept receiving edits while this one was loading.
       checkCurrent()
       if (getPodiumActive()) next.world_podium?.(1)
-      if (world.options.bricks) next.fine_cells(1)
-      for (const edit of world.done()) writeWorldEdit(next, edit)
+      if (startWorld.options.bricks) next.fine_cells(1)
+      for (const edit of startWorld.done()) writeWorldEdit(next, edit)
     } catch (err) {
       dropped(next)
       throw err
@@ -430,7 +434,7 @@ export function createRecore(deps: Pick<ToolsApiDeps,
     dropped(prev)
     useFineCore(next)
     setRecoreState(url, mod)
-    world.recore(url, mod)
+    startWorld.recore(url, mod)
     const shadow = getShadow()
     if (shadow) {
       const moveCodes = [
@@ -444,9 +448,9 @@ export function createRecore(deps: Pick<ToolsApiDeps,
       const on = me.on, held = on ? moveCodes.filter((code) => controls.held(code)) : []
       if (on) me.walk(false)
       shadow.postMessage({ core: url, module: mod } as never)
-      shadow.postMessage({ env: { sea: 0, rain: Math.round(march.rain * 20) / 20 } } satisfies Ask)
+      shadow.postMessage({ env: { sea: 0, rain: Math.round(currentMarch().rain * 20) / 20 } } satisfies Ask)
       if (stream) shadow.postMessage({ bay: [Math.round(pose.x * M), Math.round(pose.z * M)] } as never)
-      for (const batch of replayEdits(world.done())) shadow.postMessage({ ...batch, age: getShadowAge() } satisfies Ask)
+      for (const batch of replayEdits(startWorld.done())) shadow.postMessage({ ...batch, age: getShadowAge() } satisfies Ask)
       if (on) { me.walk(true); for (const code of held) dispatchEvent(new KeyboardEvent('keydown', { code })) }
     }
     installed = url
@@ -1078,7 +1082,7 @@ export async function createToolsAndApi(deps: ToolsApiDeps): Promise<ToolsApiCon
   if (makesHere) Object.assign(engineObj, { unmake: () => wishes.rule('', { undo: true }), making: makingSeam })
   // A voice for what people say (#264: being tried, off unless asked for): others' words, not this page's own.
   if (far && query.has('voices')) { const shown = far.onsaid; far.onsaid = (v) => { shown?.(v); if (v.by !== far.me) getEars()?.spoke(v, query.get('voices')) } }
-  const recore = createRecore(deps)
+  const recore = createRecore({ ...deps, getWorld: () => world, getMarch: () => march })
   Object.defineProperties(engineObj, Object.getOwnPropertyDescriptors({
     recore,
     get coreReverted() { return world.coreReverted || getShadowCoreReverted() },

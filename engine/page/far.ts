@@ -1528,6 +1528,10 @@ export interface Far {
    */
   edited(box: readonly [number, number, number, number, number, number]): void
   forget(): void
+  /** Snapshots active far-mesh exclusions (merged edit boxes + overflow fallback tiles) across `device.lost` recovery (#1495). */
+  snapshotExclusions?(): { readonly edits: readonly (readonly number[])[]; readonly changed: readonly string[] }
+  /** Restores previously snapshotted exclusions onto a replacement Far instance (#1495). */
+  restoreExclusions?(snap: { readonly edits: readonly (readonly number[])[]; readonly changed: readonly string[] }): void
   /** A box (finest cells, low and high corners) that stays the cells' out to the reach in the wedge, or null: a lettering board's (boards.ts). */
   keep(box: readonly number[] | null): void
   /**
@@ -2026,6 +2030,15 @@ export async function far(device: GPUDevice, format: GPUTextureFormat, march: Ma
       }
     },
     forget() { edits.length = 0; changed.clear() },
+    snapshotExclusions() {
+      return { edits: edits.map((b) => [...b]), changed: [...changed] }
+    },
+    restoreExclusions(snap) {
+      edits.length = 0
+      for (const b of snap.edits) edits.push([...b])
+      changed.clear()
+      for (const k of snap.changed) changed.add(k)
+    },
     keep(box) { kept = box },
     handover(x, z) {
       if (!handed) return Infinity

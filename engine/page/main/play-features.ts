@@ -152,6 +152,8 @@ export interface PlayFeaturesDeps {
   readonly afterDissolve: Promise<void>
   readonly firstPicture: Promise<void>
   readonly nearPicture: Promise<void>
+  /** Live World getter so walk-in `commitCells`/`laidStill`/`retire` stay bound after `device.lost` recovery (#1495). */
+  readonly getWorld?: () => World
 }
 
 export interface PlayFeaturesController {
@@ -224,19 +226,20 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
   const isBeforeGarageDoor = (xM: number, zM: number, reach?: number, width?: number) =>
     Boolean(garagesOpen.length && beforeDoorFn && beforeDoorFn(garagesOpen, xM, zM, reach, width))
 
+  const activeWorld = () => deps.getWorld ? deps.getWorld() : world
   /** Cells put in the world for a room (the walk-ins, the garages' bays): kept in this page's edits, told to the solver; which edit it is, and whether it still is. */
   const commitCells = (edit: Edit) => {
     deps.getTelemetry()?.noteUnreplayableEdit('lay')
     change(edit, false)
     mover.postMessage(moverEdit(edit, deps.getHeard()) satisfies Ask)
     deps.setGrassNeedsRefresh(true)
-    return world.editCount
+    return activeWorld().editCount
   }
   const layCells = (edit: Edit) => {
     put()
     return commitCells(edit)
   }
-  const laidStill = (seq: number) => world.hasLiveEdit(seq)
+  const laidStill = (seq: number) => activeWorld().hasLiveEdit(seq)
 
   // The world round a place for the page's core and the physics' (the mover's and its shadow's), as a car put there needs.
   const reach = async (x: number, z: number) => {
@@ -324,9 +327,9 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
     })
     walkInSys = !far ? createWalkInManager({
       shopWindows: mover.shopWindows,
-      changes: world,
+      changes: activeWorld(),
       flushChanges: put,
-      retire: seqs => world.retireWalkIns(seqs),
+      retire: seqs => activeWorld().retireWalkIns(seqs),
       themeFor: place => interiorSys!.themeFor(place),
       device,
       format: sceneFormat,

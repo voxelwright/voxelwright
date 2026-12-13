@@ -355,7 +355,6 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
   let lastWaterWindow: Parameters<Flowing['set']>[0] | null = null
   let recoveringEdits = false
   const pendingRecoveryEdits: { edit: Edit; farToo: boolean }[] = []
-  const farEditedBoxes: Edit['box'][] = []
 
   // ── Breaking ────────────────────────────────────────────────────────────
   // The sun's maps are spoiled where the world changed, once the sectors that reached have been made again.
@@ -421,7 +420,6 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
         for (const { box } of edits) {
           spoiled.push({ box })
           getRubble()?.refresh(box)
-          farEditedBoxes.push(box)
           farModel.edited(box)
         }
         furniture.changed()
@@ -619,10 +617,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
     furniture.changed()
     spoiled.push({ box: edit.box })
     markGiEditPending()
-    if (farToo) {
-      farEditedBoxes.push(edit.box)
-      if (!recoveringEdits) farModel.edited(edit.box)
-    }
+    if (farToo && !recoveringEdits) farModel.edited(edit.box)
     tellCore(edit)
     staff.changed(edit, true)
     getMe().edit(edit.words)
@@ -1220,13 +1215,10 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
       if (pendingRecoveryEdits.length > 0) {
         const queued = pendingRecoveryEdits.splice(0)
         for (let i = 0; i < queued.length; i++) {
-          const { edit } = queued[i]
+          const { edit, farToo } = queued[i]
           if (!adopted) world.edit(edit)
+          if (farToo) farModel.edited(edit.box)
         }
-      }
-      // Restore far-mesh exclusions for every surviving `farToo = true` terrain edit.
-      for (let i = 0; i < farEditedBoxes.length; i++) {
-        farModel.edited(farEditedBoxes[i])
       }
       if (lastWaterWindow) water.set(lastWaterWindow)
     },

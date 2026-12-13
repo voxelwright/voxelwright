@@ -154,6 +154,15 @@ export interface PipelinesDeps {
   readonly getLiveMarch?: () => Marcher
   /** Live water getter so preserved hearing (`ears`) reads post-recovery waterfall landings (#1495). */
   readonly getLiveWater?: () => Flowing | null
+  /** Persistent audio owner carried across GPU device recovery so pending `sound()` never strands or duplicates (#1495). */
+  readonly sharedAudio?: SharedAudioOwner
+}
+
+export interface SharedAudioOwner {
+  ears: ReturnType<typeof rawHearingFn> | null
+  soundVoice: Sound | null
+  soundPromise: Promise<ReturnType<typeof rawHearingFn> | null> | null
+  silenceAudioFn: (() => void) | null
 }
 
 export interface ShaderWarmupStatus {
@@ -572,8 +581,12 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
     subscribe: (fn: (prefs: AudioPrefs) => void) => { audioListeners.add(fn); return () => { audioListeners.delete(fn) } },
   }
   let radioPickerPromise: Promise<RadioPicker> | null = null
-  let soundPromise: Promise<ReturnType<typeof rawHearingFn> | null> | null = null
-  let silenceAudioFn: (() => void) | null = null
+  const audioOwner: SharedAudioOwner = deps.sharedAudio ?? {
+    ears: null,
+    soundVoice: null,
+    soundPromise: null,
+    silenceAudioFn: null,
+  }
 
   const currentHalfSize = (): [number, number] => [
     Math.max(1, (Math.max(1, Math.round((canvas.width || initMax[0]) * deps.getScale())) + 1) >> 1),
@@ -830,10 +843,11 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
         return hm.createHeroRenderer(device, fetchCarAsset, gpu.sceneFormat)
       })
       .then((renderer) => {
-        if (destroyed) { renderer.destroy(); return renderer }
+        if (destroyed) { renderer.destroy(); throw new Error('pipeline controller destroyed') }
         return (ctrl.heroRenderer = renderer)
       })
   const loadHeroRenderer = (mode?: 'warm'): Promise<HeroRenderer> => {
+    if (destroyed) return Promise.reject(new Error('pipeline controller destroyed'))
     if (heroLoading) return heroLoading
     if (mode === 'warm') return (heroWarming ??= startHeroRenderer())
     // StreetMesh remembers a failed model. Cars joining a failed warmup share one real attempt (#1457).
@@ -1134,14 +1148,14 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
 
   const startSound = (): Promise<ReturnType<typeof rawHearingFn> | null> => {
     if (!soundEnabled) return Promise.resolve(null)
-    if (soundPromise) return soundPromise
-    soundPromise = Promise.all([import('../sound/sound.ts'), import('../sound/world.ts')])
+    if (audioOwner.soundPromise) return audioOwner.soundPromise
+    audioOwner.soundPromise = Promise.all([import('../sound/sound.ts'), import('../sound/world.ts')])
       .then(async ([{ sound }, { hearing: rawHearing }]) => {
         const voice = await sound({ vehicleAcoustics, simEngines: ctrl.engineSound === 'sim', audioPrefs })
         voice.setVolume?.(audioPrefs)
-        ctrl.soundVoice = voice
+        audioOwner.soundVoice = voice
         const silence = () => { voice.silence?.() }
-        silenceAudioFn = silence
+        audioOwner.silenceAudioFn = silence
         deps.setSilenceAudio?.(silence)
         if (deps.getLost()) voice.silence?.()
         const cabinSeal = () => {
@@ -1258,8 +1272,8 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
         deps.getPillars()?.onSoundReady(h)
         return h
       })
-      .catch(() => { soundPromise = null; return null })
-    return soundPromise
+      .catch(() => { audioOwner.soundPromise = null; return null })
+    return audioOwner.soundPromise
   }
 
   let radioDriving = false
@@ -1326,8 +1340,10 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
     staff: initStaff,
     carWheels: initCarWheels,
     ragdolls: null,
-    ears: null,
-    soundVoice: null,
+    get ears() { return audioOwner.ears },
+    set ears(v) { audioOwner.ears = v },
+    get soundVoice() { return audioOwner.soundVoice },
+    set soundVoice(v) { audioOwner.soundVoice = v },
 
     heroSurfaceMaskOn: query.get('surfaceMask') !== '0',
     catenaryEnabled: Boolean(BAY_ON && CATENARY_WIRES_ON),
@@ -1430,7 +1446,7 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
       radioDriving = on
       if (quickTuner?.isOpen()) quickTuner.refreshLegends()
     },
-    silenceAudio: () => { silenceAudioFn?.() },
+    silenceAudio: () => { audioOwner.silenceAudioFn?.() },
     destroy() {
       if (destroyed) return
       destroyed = true

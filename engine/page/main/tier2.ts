@@ -153,6 +153,7 @@ export interface Tier1State {
   readonly device: GPUDevice
   readonly world: BootShell['world']
   readonly getGpuGeneration: () => number
+  readonly waitForGpuReady: () => Promise<void>
   readonly pluginDraws: Passes
   readonly seen: SeenTimestamps
   readonly off: Set<string>
@@ -176,6 +177,7 @@ export interface Tier1State {
 
 /** Boots Tier 2 deferred imports, physics/mover workers, living things, tools, local UI, racing, Studio, portal, and flight. */
 export async function bootTier2(tier1: Tier1State): Promise<void> {
+  await tier1.waitForGpuReady()
   const bootGen = tier1.getGpuGeneration()
   const {
     query, canvas, laid, phone, podiumHost, stageWorkbench, flying, controls, over, pwa,
@@ -330,7 +332,10 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
     import('../car-sculpt.ts'), import('../summon.ts'), import('../valet-models.ts'), import('../arrival.ts'),
     import('../refit-look.ts'), import('../intro/plant.ts'), import('../paint.ts'), import('../remember.ts'),
   ])
-  if (tier1.getGpuGeneration() !== bootGen) return bootTier2(tier1)
+  if (tier1.getGpuGeneration() !== bootGen) {
+    await tier1.waitForGpuReady()
+    return bootTier2(tier1)
+  }
 
   // 2. Instantiate deferred overlay GPU passes & push them back onto `pipelines` refs.
   const [debris, smoke, water, shade, roadTracks, falling, marine, folk, staff, carWheels] = await Promise.all([
@@ -349,6 +354,7 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
     for (const p of [debris, smoke, water, shade, roadTracks, falling, marine, folk, staff, carWheels]) {
       try { (p as { destroy?: () => void })?.destroy?.() } catch { /* old device already lost */ }
     }
+    await tier1.waitForGpuReady()
     return bootTier2(tier1)
   }
   Object.assign(pipelines, { debris, smoke, water, shade, roadTracks, falling, marine, folk, staff, carWheels })
@@ -710,7 +716,7 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
     slots.portalDraw = null
     safe(() => slots.getNeighborhood()?.destroy?.())
     safe(() => slots.getWalkInSys()?.reset?.())
-    safe(() => slots.getInteriorSys()?.exit?.())
+    safe(() => slots.getInteriorSys()?.suspendForGpuLoss?.())
     safe(() => carplay.unit?.destroy?.())
     const hs = huskStreet()
     if (hs) {
@@ -773,7 +779,7 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
       playFeat.walkIn.rebindGpu({ device: nextDevice, format: nextGpu.sceneFormat, pieces: nextPipelines.falling, changes: nextWorld })
       slots.getWalkInSys = () => playFeat?.walkIn ?? null
     }
-    // Recreate Cleave, Rewind (with onPose/onResumePose/onCue), Grass, AVBD Rubble, CombatTools, and Neighborhood on the replacement device.
+    // Recreate Cleave, Rewind (with onPose/onResumePose/onCue), Grass, AVBD Rubble, CombatTools, Neighborhood, and Racing beacons on the replacement device.
     const [, nextNeighborhood] = await Promise.all([
       combatSpells?.rebindGpu({
         gpu: nextGpu,
@@ -795,6 +801,7 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
             folk: nextPipelines.folk,
           })
         : Promise.resolve(null),
+      racingBoot?.racing?.rebindGpu?.(() => import('../racing/checkpoints.ts').then(({ checkpointBeacons }) => checkpointBeacons(nextDevice, nextGpu.sceneFormat))) ?? Promise.resolve(),
     ])
     slots.getCombat = () => combatSpells?.combat ?? null
     slots.getCleave = () => combatSpells?.cleave ?? null
@@ -802,6 +809,7 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
     slots.getRubble = () => combatSpells?.rubble ?? null
     slots.getRewind = () => combatSpells?.rewind ?? null
     slots.getPillars = () => combatSpells?.pillars ?? null
+    slots.getRacing = () => racingBoot?.racing ?? null
     if (nextNeighborhood) slots.getNeighborhood = () => streetKept?.neighborhood ?? null
     if (combatSpells?.grass) tier1.scene.grassNeedsRefresh = true
     // Reload optional skinned avatars with a short wait budget so slow network fetches can never hang GPU recovery.
@@ -909,7 +917,7 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
     isBeforeGarageDoor: (xM, zM, reach, width) => playFeat?.isBeforeGarageDoor(xM, zM, reach, width) ?? false,
     alive, me, falling, debris, smoke, folk, observeNpcFolk, folkClock, shocks, takenOff, shotFolkSeeds,
     limp: cs.limp, cuts, inTheWay: () => inTheWayFn(), lookFaces, facePool,
-    loadHeroRenderer: pipelines.loadHeroRenderer, askSmoother, prebakeLook, detailImage, wornLooks, fleetModels,
+    loadHeroRenderer: (mode) => tier1.pipelines.loadHeroRenderer(mode), askSmoother, prebakeLook, detailImage, wornLooks, fleetModels,
     signs, engineFrame, ensurePlacesPayload: mapNav.ensurePlacesPayload,
     storefrontPlacement: (id) => playFeat?.walkIn?.placementFor(id),
     nearPicture: pipelines.nearPicture, afterNearPaint: pipelines.afterNearPaint, afterDissolve: pipelines.afterDissolve,
@@ -1070,7 +1078,7 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
   // 13. Social, PhoneOS, Interiors, Walk-ins, Delivery, Garages, Police & Intro Chase.
   playFeat = createPlayFeatures({
     stunts: stuntHud.engine,
-    query, device, sceneFormat: gpu.sceneFormat, core, getInner, world, mover,
+    query, device, sceneFormat: gpu.sceneFormat, core, getInner, world, getWorld: () => tier1.world, mover,
     getShadow: () => personShadow.shadow, getHeard: () => moverBridge.heard, put, change,
     setGrassNeedsRefresh: (r) => { tier1.scene.grassNeedsRefresh = r }, nearMain, over, controls, far, others,
     me, alive, pose, view: () => camera.view(), remoteActors, first,

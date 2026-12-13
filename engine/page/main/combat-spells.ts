@@ -1400,12 +1400,14 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
       grass = null
       rubble = null
       rewind = null
+      // Required player tools (`cleave`, `rewind`, `combat`) must reopen cleanly; propagate failures so
+      // recovery never reports success with broken tools. Optional visual passes log if skipped.
       await Promise.all([
-        openCleavePass().catch(() => {}),
-        openRewindPass().catch(() => {}),
-        openGrassPass().catch(() => {}),
-        openRubblePass().catch(() => {}),
-        openCombatToolsPass().catch(() => {}),
+        openCleavePass(),
+        openRewindPass(),
+        openCombatToolsPass(),
+        openGrassPass().catch((e) => { report.notes.push(`grass recovery skipped: ${e}`) }),
+        openRubblePass().catch((e) => { report.notes.push(`rubble recovery skipped: ${e}`) }),
       ])
     },
   }

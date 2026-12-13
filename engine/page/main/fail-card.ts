@@ -44,12 +44,12 @@ export interface DeviceLossDeps {
    * tears down old GPU passes via unified `destroy()` and rebuilds on a fresh `GPUDevice` without
    * reloading the page. Returning `false` or exceeding `maxRecoveries` falls back to `failCard`.
    */
-  onRecover?: ((info: { reason: string; message: string }) => Promise<boolean>) | undefined
+  onRecover?: ((info: { reason: string; message: string }, signal?: AbortSignal) => Promise<boolean>) | undefined
   /** Invoked only after a recovery attempt is accepted (not unloading and no nested loss on the replacement device). */
   onRecovered?: (() => void) | undefined
   /** Maximum automatic in-place recoveries before falling back to the modal reload card (default `3`). */
   maxRecoveries?: number | undefined
-  /** Deadline in ms for a single in-place recovery attempt before falling back to the reload card (default `15000`). */
+  /** Deadline in ms for a single in-place recovery attempt before falling back to the reload card (default `30000`). */
   recoveryTimeoutMs?: number | undefined
 }
 
@@ -160,7 +160,7 @@ export function attachDeviceLoss(deps: DeviceLossDeps): DeviceLossState {
   let recoveryAttempts = 0
   let activeAttempt = 0
   const maxRecoveries = Math.max(0, deps.maxRecoveries ?? 3)
-  const recoveryTimeoutMs = Math.max(0, deps.recoveryTimeoutMs ?? 15_000)
+  const recoveryTimeoutMs = Math.max(0, deps.recoveryTimeoutMs ?? 30_000)
   let shown = false
   let pageUnloading = false
   let boundGpu: Pick<Gpu, 'onLost'> | null = null
@@ -204,12 +204,17 @@ export function attachDeviceLoss(deps: DeviceLossDeps): DeviceLossState {
       recovering = true
       lostDuringRecovery = null
       let timer: ReturnType<typeof setTimeout> | null = null
-      const recoverWork = deps.onRecover(info)
+      const ac = typeof AbortController !== 'undefined' ? new AbortController() : null
+      const recoverWork = deps.onRecover(info, ac?.signal)
       const raced = recoveryTimeoutMs > 0
         ? Promise.race([
             recoverWork,
             new Promise<never>((_, reject) => {
-              timer = setTimeout(() => reject(new Error(`device recovery timed out after ${recoveryTimeoutMs} ms`)), recoveryTimeoutMs)
+              timer = setTimeout(() => {
+                const err = new Error(`device recovery timed out after ${recoveryTimeoutMs} ms`)
+                ac?.abort(err)
+                reject(err)
+              }, recoveryTimeoutMs)
             }),
           ])
         : recoverWork

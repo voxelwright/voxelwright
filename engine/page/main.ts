@@ -37,7 +37,7 @@ import { createOverlayRenderer } from './main/frame-overlays.ts'
 import { createSceneRenderer, type PendingShaderProbe, type SceneRenderer } from './main/frame-scene.ts'
 import { createGraphicsSettings } from './main/graphics-settings.ts'
 import { createLocalLights } from './main/local-lights.ts'
-import { openPipelines } from './main/pipelines.ts'
+import { openPipelines, type SharedAudioOwner } from './main/pipelines.ts'
 import type { PlayHooks } from './main/types.ts'
 import { FLAT, HEAT, MIRRORS, SHADOWS } from './march.ts'
 import type { MapSystem } from './minimap.ts'
@@ -162,7 +162,7 @@ async function bootGame(fromColdStudio = false): Promise<GameRuntime> {
   let dismissArrivalCover: (() => void) | null = null
   let silenceAudioFn: (() => void) | null = null
   const gpuRecoverEnabled = query.get('gpuRecover') !== '0'
-  let recoverGpuFn: ((info: { reason: string; message: string }) => Promise<boolean>) | null = null
+  let recoverGpuFn: ((info: { reason: string; message: string }, signal?: AbortSignal) => Promise<boolean>) | null = null
 
   // 1. Open WebGPU + WASM core, resolve lobby door join, allocate opening World & config.
   const shell = await bootEngineShell({
@@ -174,7 +174,7 @@ async function bootGame(fromColdStudio = false): Promise<GameRuntime> {
         getTelemetry: () => slots.telemetry,
         dismissArrivalCover: () => dismissArrivalCover?.(),
         silenceAudio: () => silenceAudioFn?.(),
-        onRecover: gpuRecoverEnabled ? (info) => (recoverGpuFn ? recoverGpuFn(info) : Promise.resolve(false)) : undefined,
+        onRecover: gpuRecoverEnabled ? (info, signal) => (recoverGpuFn ? recoverGpuFn(info, signal) : Promise.resolve(false)) : undefined,
         onRecovered: () => { over.notice('Graphics recovered.', 2500) },
       })
     },
@@ -234,6 +234,7 @@ async function bootGame(fromColdStudio = false): Promise<GameRuntime> {
   let blit!: typeof pipelines.blit
   let farModel!: typeof pipelines.farModel
   let nearLevels!: typeof pipelines.nearLevels
+  const sharedAudio: SharedAudioOwner = { ears: null, soundVoice: null, soundPromise: null, silenceAudioFn: null }
 
   const openGpuPipelines = async (opts?: {
     skipSound?: boolean
@@ -281,6 +282,7 @@ async function bootGame(fromColdStudio = false): Promise<GameRuntime> {
       existingQuickTuner: opts?.existingQuickTuner,
       getLiveMarch: () => march,
       getLiveWater: () => pipelines.water,
+      sharedAudio,
     })
     pipelines = p
     march = p.march
@@ -546,9 +548,12 @@ async function bootGame(fromColdStudio = false): Promise<GameRuntime> {
   let worldCoreReleased = false
   let shellSuspended = false
   let recoveringGpu = false
-  const recoverGpu = async (_info: { reason: string; message: string }): Promise<boolean> => {
+  let recoverReadyPromise: Promise<void> = Promise.resolve()
+  const recoverGpu = async (_info: { reason: string; message: string }, signal?: AbortSignal): Promise<boolean> => {
     if (recoveringGpu) return false
     recoveringGpu = true
+    let resolveReady!: () => void
+    recoverReadyPromise = new Promise<void>((r) => { resolveReady = r })
     let stagedGpu: Gpu | null = null
     let stagedWorld: typeof world | null = null
     let stagedPipelines: typeof pipelines | null = null
@@ -572,8 +577,7 @@ async function bootGame(fromColdStudio = false): Promise<GameRuntime> {
       const prevUpscaleMode = graphics.upscaleMode
       const prevTaaEnabled = graphics.taaEnabled
       const savedWatchers = [...frameLoop.watchers]
-      const keptEars = pipelines.ears
-      const keptSoundVoice = pipelines.soundVoice
+      const savedFarExcl = farModel.snapshotExclusions?.() ?? null
       const keptQuickTuner = pipelines.quickTuner
 
       // 1. Unified destroy() across every active GPU render pass, RenderGraph, target, and World.
@@ -639,8 +643,7 @@ async function bootGame(fromColdStudio = false): Promise<GameRuntime> {
         taaEnabled: prevTaaEnabled,
         existingQuickTuner: keptQuickTuner,
       })
-      pipelines.ears = keptEars
-      pipelines.soundVoice = keptSoundVoice
+      if (savedFarExcl) farModel.restoreExclusions?.(savedFarExcl)
       pipelines.firstPictured()
       pipelines.nearPictured()
       pipelines.finishLoading()
@@ -661,8 +664,12 @@ async function bootGame(fromColdStudio = false): Promise<GameRuntime> {
       if (shellSuspended) frameLoop.setShellSuspended(true)
 
       await slots.rebindTier2Gpu?.({ gpu, device, world, march, farModel, pipelines })
+      if (signal?.aborted) {
+        cleanupStaged()
+        return false
+      }
       deviceLoss?.rebind(gpu)
-      if (deviceLoss?.hasNestedLoss() || deviceLoss?.isUnloading()) {
+      if (signal?.aborted || deviceLoss?.hasNestedLoss() || deviceLoss?.isUnloading()) {
         cleanupStaged()
         return false
       }
@@ -681,6 +688,7 @@ async function bootGame(fromColdStudio = false): Promise<GameRuntime> {
       return false
     } finally {
       recoveringGpu = false
+      resolveReady()
     }
   }
   recoverGpuFn = recoverGpu
@@ -802,6 +810,7 @@ async function bootGame(fromColdStudio = false): Promise<GameRuntime> {
       get device() { return device },
       get world() { return world },
       getGpuGeneration: () => gpuGeneration,
+      waitForGpuReady: () => recoverReadyPromise,
       pluginDraws, seen, off, spoiled, tempo, started,
       getFlags: () => flags, setFlags: (v) => { flags = v },
       folkSeen, features, pacing, carplay, tireRubber, racingMix, engineFrame, probePixels,
