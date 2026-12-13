@@ -69,7 +69,7 @@ The receipt is JSON with:
 
 ## 3. Restock street life, vehicles or the far model
 
-When the tiles stay the same, restage the pinned release with only the new parts. `sf/cars.mjs` cleans each vehicle's finest outside look with `sf/sculpt-cars.mjs` before building coarser looks (specks off, pinholes and edge gaps sealed, nubs smoothed), and `node sf/car-shots.mjs --out DIR` draws each car close up by day and night for before-and-after checks. `ROOT` is unused, so pass `-`:
+When the tiles stay the same, restage the pinned release with only the new parts. `sf/cars.mjs` cleans each vehicle's finest outside look with `sf/sculpt-cars.mjs` before building coarser looks (specks off, pinholes and edge gaps sealed, nubs smoothed). `ROOT` is unused, so pass `-`:
 
 ```sh
 $PY engine/sf/release.py --restock --life LIFE_DIR --cars CARS_DIR - OUT

@@ -19,7 +19,6 @@ From `engine/`:
 ```sh
 npm run player            # the core, then dist/: the player's page, its modules as .js, the core, the scenes
 node player/serve.mjs     # a host of plain files on http://127.0.0.1:5760/player/index.html (host.html: two in a page)
-node player/sample.mjs    # writes the sample scene again (player/scenes/sample.json), after npm run core
 node test/player.mjs      # measures it in Chrome and WebKit; pictures in ~/.village/engine/player
 ```
 

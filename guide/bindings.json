@@ -1261,7 +1261,6 @@
     "engine/studio/session-control.mjs": "lines:^export class SessionControl",
     "engine/page/studio/index.ts": "lines:^export async function bootStudio",
     "engine/page/studio/ext.ts": "lines:^export class StudioExtensionRegistry",
-    "engine/page/studio/cutaway.ts": "lines:^export (function|const)|^return box\\[1\\] \\+",
     "engine/podium/build.mjs": "lines:^export function|^  const record =",
     "engine/page/podium-ui.ts": "lines:^export (const|function)|^const (FINISHES|CAMERAS)|addEventListener\\('storage'|saveHardwareBuild\\(|applyHardwareBuild\\(|wearBuild\\(",
     "deploy/studio.mjs": "lines:export const AUDIO_STUDIO|engine/page/valet/suv-Red",

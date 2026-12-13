@@ -32,7 +32,7 @@ specifications, and the probes in `engine/probe` and `engine/test`.
   the GPU's own clock within 2% on a quiet GPU.
 - Both the paced time and `timestamp-query` are wall time on a shared GPU. On this Mac the
   same probe read twice as slow an hour later because another thread was drawing. Compare two
-  settings in one session, in turn (`test/look.mjs --ab`), and run `test/probe.mjs` as a
+  settings in one session, in turn (`test/look.mjs --ab`), and run `test/gpu-probe.mjs` as a
   reference before believing a regression.
 - Apple GPUs throw hidden opaque layers away, so a fill test must blend its layers or it
   times one.

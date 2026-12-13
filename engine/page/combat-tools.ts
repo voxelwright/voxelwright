@@ -14,17 +14,13 @@ import { WEAPON_MESHES, type WeaponMount, type WeaponToolName } from './weapon-m
 import { MAT } from './ray-hit.ts'
 import type { BoneId } from './ragdoll-bridge.ts'
 import type { ShooterTelemetry, ZoomStage } from './hud-shell.ts'
-import {
-  BALL_RADIUS_CELLS,
-  ITF_COURT,
-  RACKET_SPEC,
+import type {
+  CourtSurface,
+  SportsWasm,
   TennisCourtController,
-  racketPoseFromNormal,
-  type CourtSurface,
-  type SportsWasm,
-  type TennisCourtEvent,
-  type TennisScoreSnapshot,
-  type RallyPhase,
+  TennisCourtEvent,
+  TennisScoreSnapshot,
+  RallyPhase,
 } from './sports-court.ts'
 
 export type { FirearmId }
@@ -1025,7 +1021,8 @@ export async function createCombatTools(
   let refused = 0
   let reelSpeed = 0
 
-  // Tennis
+  // Tennis (lazily loads sports-court.ts only when a sports WASM core is supplied)
+  const sportsMod = cb.sports ? await import('./sports-court.ts') : null
   let court: TennisCourtController | null = null
   const ballTrail: V3[] = []
   let visualRacket: { start: V3; end: V3; backswing: V3; normal: V3; up: V3; born: number; life: number; awaitingHit: boolean } | null = null
@@ -1675,7 +1672,7 @@ export async function createCombatTools(
   let warnedFineScale = false
   let ballVisualPos: V3 | null = null
   const tennisSetup = (at: Vec3): boolean => {
-    if (!cb.sports) return false
+    if (!cb.sports || !sportsMod) return false
     if (!Number.isFinite(cellScale) || cellScale !== 1) {
       if (!warnedFineScale) {
         warnedFineScale = true
@@ -1685,9 +1682,9 @@ export async function createCombatTools(
     }
     const ground = cb.groundAt ? cb.groundAt(at[0], at[2]) : at[1]
     // The player stands on the near baseline facing +Z; the net is half a court ahead.
-    const origin: V3 = [at[0], ground, at[2] + ITF_COURT.halfLength]
+    const origin: V3 = [at[0], ground, at[2] + sportsMod.ITF_COURT.halfLength]
     const sound = audio?.tennisPop && audio.tennisBounce ? { tennisPop: audio.tennisPop.bind(audio), tennisBounce: audio.tennisBounce.bind(audio), tennisNet: audio.tennisNet?.bind(audio) } : null
-    court = new TennisCourtController(cb.sports, { origin, surface: options.courtSurface ?? 'hard', cellScale, sound })
+    court = new sportsMod.TennisCourtController(cb.sports, { origin, surface: options.courtSurface ?? 'hard', cellScale, sound })
     court.resetMatch('near')
     ballTrail.length = 0
     ballVisualPos = null
@@ -1742,7 +1739,7 @@ export async function createCombatTools(
         life: 0.2,
         awaitingHit: false,
       }
-      c.swingRacket('near', racketPoseFromNormal(sub(at, [0, 0, 0.04]), n), racketPoseFromNormal(add(at, [0, 0, 0.04]), n))
+      c.swingRacket('near', sportsMod!.racketPoseFromNormal(sub(at, [0, 0, 0.04]), n), sportsMod!.racketPoseFromNormal(add(at, [0, 0, 0.04]), n))
       return 'swing'
     }
 
@@ -1751,6 +1748,7 @@ export async function createCombatTools(
     // the exact top-tape capsule and mesh slab from any near-side position, then apply deterministically
     // in the core via `hitBall` so the hit sits in the rollback input history. The racket animation
     // starts at the ball on the hit tick and sweeps through follow-through without pushing the ball.
+    const { BALL_RADIUS_CELLS, ITF_COURT } = sportsMod!
     const o = c.origin
     const halfW = c.activeHalfWidth
     const halfL = ITF_COURT.halfLength
@@ -2142,12 +2140,12 @@ export async function createCombatTools(
 
   const farReturn = () => {
     const c = court
-    if (!c) return
+    if (!c || !sportsMod) return
     const ball = c.readBall()
     if (!ball) return
     // The far side's player sends it back deep into the near court with topspin.
     const o = c.origin
-    const target: V3 = [o[0] + (Math.random() * 2 - 1) * 25, o[1], o[2] - ITF_COURT.halfLength * 0.6]
+    const target: V3 = [o[0] + (Math.random() * 2 - 1) * 25, o[1], o[2] - sportsMod.ITF_COURT.halfLength * 0.6]
     const flat = [target[0] - ball.pos[0], target[2] - ball.pos[2]]
     const dist = Math.hypot(flat[0], flat[1])
     const safeDist = Math.max(1, dist)
@@ -2429,7 +2427,8 @@ export async function createCombatTools(
       }
     }
     // Tennis: the court's lines and net, an optic-yellow ball and its spin trail.
-    if (court) {
+    if (court && sportsMod) {
+      const { ITF_COURT, RACKET_SPEC } = sportsMod
       const o = court.origin
       const y = o[1] + 0.06
       const hw = court.activeHalfWidth, hl = ITF_COURT.halfLength, sl = ITF_COURT.serviceLineDist

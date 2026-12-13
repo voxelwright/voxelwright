@@ -6,8 +6,8 @@
 // `globalThis.VW_LANDING` true, so the game's modules fold out of it; every other bundle has it false.
 import { createHash } from 'node:crypto'
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
-import { stripTypeScriptTypes } from 'node:module'
 import { basename, dirname, join, relative, resolve, sep } from 'node:path'
+import { assembleGameCss } from '../kit/tools/css.mjs'
 
 /**
  * Rehashes a map of `filename -> jsText` chunks to a fixed point over the chunk import graph.
@@ -128,12 +128,85 @@ export function rehashChunks(files) {
 }
 
 /**
- * @param {{ root: string, out: string, esbuild: any, extra?: Record<string, string>, landing?: boolean, fail: (why: string) => never }} o
- * @returns {Promise<{ mainScriptHref: string, coreAsset: string, mainChunks: string[], bundleCount: number, entryFiles: Record<string, string>, landingScript: string | null }>} hrefs relative to `<out>/<any one folder>/`; `landingScript` is the landing's entry under assets/
+ * Unified esbuild asset/worker plugin:
+ * - Guards against static top-level `node:*` imports in `.mjs` files reachable by the browser.
+ * - Rewrites `new URL('<relative>', import.meta.url)` asset/worker/kit references and `typeface.ts` font paths
+ *   to deterministic tokens resolved against esbuild's metafile before fixed-point chunk rehashing.
+ * - Uses esbuild's native TypeScript loader directly (no redundant Node `stripTypeScriptTypes` pass).
+ * @param {{ root: string, tokenForPath: Record<string, string>, unmapped: Set<string>, nodeImports: Set<string> }} o
+ */
+export function createAssetPlugin({ root, tokenForPath, unmapped, nodeImports }) {
+  return {
+    name: 'vw-assets',
+    setup(build) {
+      build.onResolve({ filter: /^node:/ }, (a) => {
+        if (a.kind === 'import-statement' && a.importer.endsWith('.mjs')) {
+          const relImporter = relative(root, a.importer).split(sep).join('/')
+          nodeImports.add(`${relImporter} -> ${a.path}`)
+        }
+        return { path: a.path, external: true }
+      })
+      build.onLoad({ filter: /\.(ts|js|mjs)$/ }, (a) => {
+        let text = readFileSync(a.path, 'utf8')
+        const fromDir = dirname(a.path)
+        const relSelf = relative(root, a.path).split(sep).join('/')
+        // Rewrite explicit `new URL('<relative>', import.meta.url)` asset/worker/kit references.
+        text = text.replace(/(new URL\(\s*['"`])(\.{1,2}\/[^'"`?$]+?\.(?:ts|js|mjs|wasm|css|json))(?=['"`$])/g, (match, lead, relPath) => {
+          const resolved = relative(root, resolve(fromDir, relPath)).split(sep).join('/')
+          const mapped = tokenForPath[resolved]
+          // A module started by address that is not an entry would ship as a 404 (a worker that never starts).
+          if (!mapped && /\.(?:ts|mjs)$/.test(relPath)) unmapped.add(`${relSelf} -> ${resolved}`)
+          return mapped ? `${lead}${mapped}` : match
+        })
+        // Rewrite typeface.ts dynamic font glyph table addresses.
+        if (relSelf === 'page/typeface.ts') {
+          text = text.replace(/(at:\s*['"])(\.\.\/kit\/src\/core\/fonts\/[^'"]+\.js)(['"])/g, (match, lead, relPath, tail) => {
+            const resolved = relative(root, resolve(fromDir, relPath)).split(sep).join('/')
+            const mapped = tokenForPath[resolved]
+            return mapped ? `${lead}${mapped}${tail}` : match
+          })
+        }
+        return { contents: text, loader: a.path.endsWith('.ts') ? 'ts' : 'js' }
+      })
+    },
+  }
+}
+
+/**
+ * Collects built `.js` chunk text from esbuild's in-memory `outputFiles` (when `write: false`),
+ * falling back to reading from `fallbackDir` for test stubs that write directly to disk.
+ * @param {{ outputFiles?: Array<{ path: string, text?: string, contents?: Uint8Array }>, metafile?: { outputs: Record<string, any> } }} built
+ * @param {string} fallbackDir
+ * @returns {{ files: Map<string, string>, fromDisk: boolean }}
+ */
+function readBuiltJs(built, fallbackDir) {
+  const files = new Map()
+  if (Array.isArray(built.outputFiles)) {
+    for (const f of built.outputFiles) {
+      const name = basename(f.path)
+      if (!name.endsWith('.js')) continue
+      files.set(name, f.text ?? Buffer.from(f.contents).toString('utf8'))
+    }
+    return { files, fromDisk: false }
+  }
+  const names = built.metafile?.outputs
+    ? Object.keys(built.metafile.outputs).map((p) => basename(p)).filter((f) => f.endsWith('.js'))
+    : readdirSync(fallbackDir).filter((f) => f.endsWith('.js'))
+  for (const name of names) files.set(name, readFileSync(join(fallbackDir, name), 'utf8'))
+  return { files, fromDisk: true }
+}
+
+/**
+ * @param {{ root: string, out: string, esbuild?: any, extra?: Record<string, string>, landing?: boolean, fail: (why: string) => never }} o
+ * @returns {Promise<{ mainScriptHref: string, coreAsset: string, mainChunks: string[], bundleCount: number, moduleCount: number, entryFiles: Record<string, string>, landingScript: string | null }>} hrefs relative to `<out>/<any one folder>/`; `landingScript` is the landing's entry under assets/
  */
 export async function bundlePage({ root, out, esbuild, extra = {}, landing = false, fail }) {
+  esbuild ??= await import('esbuild')
   const put = (path, body) => { mkdirSync(dirname(join(out, path)), { recursive: true }); writeFileSync(join(out, path), body) }
-  const sheet = readFileSync(join(root, 'kit/voxelmorphism.css'), 'utf8')
+  const rawSheet = assembleGameCss(join(root, 'kit'))
+  const sheet = typeof esbuild.transform === 'function'
+    ? (await esbuild.transform(rawSheet, { loader: 'css', minify: true })).code
+    : rawSheet
   const coreBytes = readFileSync(join(root, 'page/core.wasm'))
   const coreHash = createHash('sha256').update(coreBytes).digest('hex').slice(0, 8)
   const coreAsset = `core-${coreHash}.wasm`
@@ -148,7 +221,7 @@ export async function bundlePage({ root, out, esbuild, extra = {}, landing = fal
   const sheetHash = createHash('sha256').update(sheet).digest('hex').slice(0, 8)
   const sheetAsset = `voxelmorphism-${sheetHash}.css`
   put(`kit/${sheetAsset}`, sheet)
-  for (const [, font] of sheet.matchAll(/url\("?(fonts\/[^")]+)/g)) {
+  for (const [, font] of sheet.matchAll(/url\(["']?(fonts\/[^"')]+)/g)) {
     mkdirSync(dirname(join(out, 'kit', font)), { recursive: true })
     copyFileSync(join(root, 'kit', font), join(out, 'kit', font))
     const ofl = join('kit', dirname(font), 'OFL.txt')
@@ -156,12 +229,6 @@ export async function bundlePage({ root, out, esbuild, extra = {}, landing = fal
   }
 
   // AudioWorklet (sound/dsp.ts) is built as a single self-contained ES module for cross-browser addModule compatibility.
-  const stripOnly = {
-    name: 'vw-strip',
-    setup(build) {
-      build.onLoad({ filter: /\.ts$/ }, (a) => ({ contents: stripTypeScriptTypes(readFileSync(a.path, 'utf8')), loader: 'js' }))
-    },
-  }
   const dspBuilt = await esbuild.build({
     absWorkingDir: root,
     entryPoints: ['page/sound/dsp.ts'],
@@ -172,7 +239,6 @@ export async function bundlePage({ root, out, esbuild, extra = {}, landing = fal
     target: 'es2022',
     platform: 'browser',
     write: false,
-    plugins: [stripOnly],
   })
   const dspBytes = Buffer.from(dspBuilt.outputFiles[0].contents)
   const dspAsset = `dsp-${createHash('sha256').update(dspBytes).digest('hex').slice(0, 8)}.js`
@@ -208,52 +274,28 @@ export async function bundlePage({ root, out, esbuild, extra = {}, landing = fal
     ...Object.fromEntries(Object.entries(entries).map(([key, src]) => [src, `__VW_ASSET_${key}__`])),
   }
   const unmapped = new Set()
-  const rewritePlugin = {
-    name: 'vw-strip-and-urls',
-    setup(build) {
-      build.onLoad({ filter: /\.(ts|js|mjs)$/ }, (a) => {
-        const raw = readFileSync(a.path, 'utf8')
-        let text = a.path.endsWith('.ts') ? stripTypeScriptTypes(raw) : raw
-        const fromDir = dirname(a.path)
-        const relSelf = relative(root, a.path).split(sep).join('/')
-        // Rewrite explicit `new URL('<relative>', import.meta.url)` asset/worker/kit references.
-        text = text.replace(/(new URL\(\s*['"`])(\.{1,2}\/[^'"`?$]+?\.(?:ts|js|mjs|wasm|css|json))(?=['"`$])/g, (match, lead, relPath) => {
-          const resolved = relative(root, resolve(fromDir, relPath)).split(sep).join('/')
-          const mapped = tokenForPath[resolved]
-          // A module started by address that is not an entry would ship as a 404 (a worker that never starts).
-          if (!mapped && /\.(?:ts|mjs)$/.test(relPath)) unmapped.add(`${relSelf} -> ${resolved}`)
-          return mapped ? `${lead}${mapped}` : match
-        })
-        // Rewrite typeface.ts dynamic font glyph table addresses.
-        if (relSelf === 'page/typeface.ts') {
-          text = text.replace(/(at:\s*['"])(\.\.\/kit\/src\/core\/fonts\/[^'"]+\.js)(['"])/g, (match, lead, relPath, tail) => {
-            const resolved = relative(root, resolve(fromDir, relPath)).split(sep).join('/')
-            const mapped = tokenForPath[resolved]
-            return mapped ? `${lead}${mapped}${tail}` : match
-          })
-        }
-        return { contents: text, loader: 'js' }
-      })
-    },
-  }
+  const nodeImports = new Set()
+  const assetPlugin = createAssetPlugin({ root, tokenForPath, unmapped, nodeImports })
+  const assetDir = join(out, 'assets')
   const built = await esbuild.build({
     absWorkingDir: root,
     entryPoints: entries,
-    outdir: join(out, 'assets'),
+    outdir: assetDir,
     bundle: true,
     splitting: true,
     format: 'esm',
     minify: true,
     target: 'es2022',
     platform: 'browser',
-    external: ['node:*'],
     metafile: true,
+    write: false,
     entryNames: '[name]-[hash]',
     chunkNames: 'c-[name]-[hash]',
     // The realm's page (main.ts) is the game: every branch on the landing (sf/landing.mjs, page/landing.ts) folds away.
     define: { 'globalThis.VW_LANDING': 'false' },
-    plugins: [rewritePlugin],
+    plugins: [assetPlugin],
   })
+  if (nodeImports.size) fail(`browser-reachable .mjs modules import Node at their top: ${[...nodeImports].join(', ')}`)
   if (unmapped.size) fail(`modules started by \`new URL(..., import.meta.url)\` that are not bundle entries (add them to sf/bundle.mjs's entries): ${[...unmapped].join(', ')}`)
   const resolvedTargets = {}
   for (const [outPath, info] of Object.entries(built.metafile.outputs)) {
@@ -262,12 +304,10 @@ export async function bundlePage({ root, out, esbuild, extra = {}, landing = fal
     const key = Object.entries(entries).find(([, src]) => src === entrySrc)?.[0]
     if (key) resolvedTargets[`__VW_ASSET_${key}__`] = `./${basename(outPath)}`
   }
-  const assetDir = join(out, 'assets')
-  const jsFiles = () => readdirSync(assetDir).filter((f) => f.endsWith('.js'))
-  const builtJs = Object.keys(built.metafile.outputs).map((p) => basename(p)).filter((f) => f.endsWith('.js'))
+  const { files: rawChunks, fromDisk } = readBuiltJs(built, assetDir)
   const chunkTexts = new Map()
-  for (const file of builtJs) {
-    let text = readFileSync(join(assetDir, file), 'utf8')
+  for (const [file, rawText] of rawChunks) {
+    let text = rawText
     for (const [token, target] of Object.entries(resolvedTargets)) {
       if (text.includes(token)) text = text.replaceAll(token, target)
     }
@@ -276,7 +316,10 @@ export async function bundlePage({ root, out, esbuild, extra = {}, landing = fal
   }
   // Rehash chunks in reverse topological order (with SCC cycle handling) so rewritten importers always get fresh immutable hashes.
   const { renames, contents } = rehashChunks(chunkTexts)
-  for (const oldName of chunkTexts.keys()) rmSync(join(assetDir, oldName), { force: true })
+  mkdirSync(assetDir, { recursive: true })
+  if (fromDisk) {
+    for (const oldName of chunkTexts.keys()) rmSync(join(assetDir, oldName), { force: true })
+  }
   for (const [newName, text] of contents) writeFileSync(join(assetDir, newName), text)
   const entryFiles = {}
   for (const [token, target] of Object.entries(resolvedTargets)) {
@@ -304,9 +347,12 @@ export async function bundlePage({ root, out, esbuild, extra = {}, landing = fal
     }
     mainChunks.sort()
   }
-  const landingScript = landing ? await bundleLanding({ root, out, esbuild, rewritePlugin, entryFiles, fail }) : null
+  const landingScript = landing ? await bundleLanding({ root, out, esbuild, assetPlugin, entryFiles, fail }) : null
+  if (nodeImports.size) fail(`browser-reachable .mjs modules import Node at their top: ${[...nodeImports].join(', ')}`)
   if (unmapped.size) fail(`modules started by \`new URL(..., import.meta.url)\` that are not bundle entries (add them to sf/bundle.mjs's entries): ${[...unmapped].join(', ')}`)
-  return { mainScriptHref: `../assets/${entryFiles.main}`, coreAsset, mainChunks, bundleCount: jsFiles().length, entryFiles, landingScript }
+  const jsFiles = readdirSync(assetDir).filter((f) => f.endsWith('.js'))
+  const moduleCount = Object.keys(built.metafile?.inputs ?? {}).length
+  return { mainScriptHref: `../assets/${entryFiles.main}`, coreAsset, mainChunks, bundleCount: jsFiles.length, moduleCount, entryFiles, landingScript }
 }
 
 /**
@@ -314,7 +360,7 @@ export async function bundlePage({ root, out, esbuild, extra = {}, landing = fal
  * game's modules fold out of it. Built apart (its own chunks, hashed as the realm's are) into assets/; the workers, the
  * kit and the fonts it names by address are the realm's own files (`entryFiles`). Returns its entry's file name.
  */
-async function bundleLanding({ root, out, esbuild, rewritePlugin, entryFiles, fail }) {
+async function bundleLanding({ root, out, esbuild, assetPlugin, entryFiles, fail }) {
   const assetDir = join(out, 'assets'), apart = join(out, '.landing-build')
   const landingBuilt = await esbuild.build({
     absWorkingDir: root,
@@ -326,20 +372,20 @@ async function bundleLanding({ root, out, esbuild, rewritePlugin, entryFiles, fa
     minify: true,
     target: 'es2022',
     platform: 'browser',
-    external: ['node:*'],
     metafile: true,
+    write: false,
     entryNames: '[name]-[hash]',
     // Named apart from the realm's chunks (`c-`): a chunk's name is hashed before the names it holds are, so the two
     // builds' chunks of one name can differ.
     chunkNames: 'l-[name]-[hash]',
     define: { 'globalThis.VW_LANDING': 'true' },
-    plugins: [rewritePlugin],
+    plugins: [assetPlugin],
   })
   const realmNamed = Object.fromEntries(Object.entries(entryFiles).map(([key, file]) => [`__VW_ASSET_${key}__`, `./${file}`]))
-  const apartFiles = () => readdirSync(apart).filter((f) => f.endsWith('.js'))
+  const { files: rawLanding, fromDisk } = readBuiltJs(landingBuilt, apart)
   const landingTexts = new Map()
-  for (const file of apartFiles()) {
-    let text = readFileSync(join(apart, file), 'utf8')
+  for (const [file, rawText] of rawLanding) {
+    let text = rawText
     for (const [token, target] of Object.entries(realmNamed)) text = text.replaceAll(token, target)
     if (text.includes('__VW_ASSET_')) fail(`unresolved asset token in the landing's ${file}`)
     landingTexts.set(file, text)
@@ -352,6 +398,6 @@ async function bundleLanding({ root, out, esbuild, rewritePlugin, entryFiles, fa
     if (existsSync(to)) fail(`the landing's ${basename(to)} is named as a file of the realm's`)
     writeFileSync(to, text)
   }
-  rmSync(apart, { recursive: true, force: true })
+  if (fromDisk) rmSync(apart, { recursive: true, force: true })
   return landingFile
 }
