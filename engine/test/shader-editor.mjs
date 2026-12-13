@@ -57,7 +57,7 @@ try {
   }
   const status = panel.getByRole('status')
   const wait = text => status.filter({hasText:text}).waitFor({timeout:5000}).catch(async e => { console.log(await status.innerText()); throw e })
-  const source = () => panel.locator('pre').textContent()
+  const source = () => panel.locator('pre').last().textContent()
   const revision = () => page.evaluate(() => engine.workbench.materialRevision())
   const pixel = () => page.evaluate(() => engine.workbench.inspectMaterial(450/1280,440/800))
   await page.evaluate(() => {
@@ -185,7 +185,7 @@ try {
       const create = device[method].bind(device)
       device[method] = desc => {
         const resource = create(desc)
-        if (new Error().stack.includes('/shader/offscreen')) {
+        if (/\/shader\/offscreen|\/page\/shader-comparison/.test(new Error().stack)) {
           resources.add(resource)
           window.peak = Math.max(window.peak, resources.size)
           const destroy = resource.destroy.bind(resource)
@@ -221,6 +221,13 @@ try {
       const call = (name,args={}) => bridge.shaders.call('game_shader_'+name,{requestId,...args},'mcp')
       const input = await call('inspect')
       turns.push(input)
+      if (input.brief.includes('Target ')) {
+        const answer = input.target.name === 'radius' ? '8' :
+          variations[0].answer.replace('0.02, 0.55', '0.14, 0.55')
+        const result = await call('propose',{attempt:1,answer})
+        assert.deepEqual(result.diagnostics,[])
+        return
+      }
       if (input.brief.startsWith('Wait')) { delayed = call; return }
       if (input.brief.startsWith('Break')) {
         await call('propose',{attempt:1,answer:tint('0.1,0.4,0.5'),alternative:'mix(albedo, color(0.1,0.4,0.5) * detail, blend)',explanation:'B also colours the centre.'})
@@ -255,12 +262,15 @@ try {
   await click('Compare')
   const baseCanvas = panel.locator('canvas').first()
   await baseCanvas.waitFor({timeout:5000})
-  const box = await baseCanvas.boundingBox()
-  await page.mouse.move(box.x+box.width*.35,box.y+box.height*.48)
-  await page.mouse.down()
-  await page.mouse.move(box.x+box.width*.64,box.y+box.height*.52)
-  await page.mouse.up()
-  await panel.getByText('Trim + box locked').waitFor({timeout:2000})
+  async function lockCentre() {
+    const box = await baseCanvas.boundingBox()
+    await page.mouse.move(box.x+box.width*.35,box.y+box.height*.48)
+    await page.mouse.down()
+    await page.mouse.move(box.x+box.width*.64,box.y+box.height*.52)
+    await page.mouse.up()
+    await panel.getByText('Trim + box locked').waitFor({timeout:2000})
+  }
+  await lockCentre()
   await ask('Break the lock')
   await wait('Changed a locked pixel')
   check(await source() === initial && !await panel.locator('.st-variations').count(), 'reject plausible recolour across the selected region')
@@ -337,9 +347,148 @@ try {
   assert.deepEqual(await pixel(),end)
   check(await source() === history.at(-1),'ten accepted edits, protected panels, full undo and offline restore')
   await page.context().setOffline(false)
+  // Exercise the same scoped Bridge and editor against a GPU limit. Only the
+  // thread's replies are synthetic. Read the shown pixels, not a pass flag.
+  const budget = panel.getByLabel('GPU budget in ms')
+  const apply = panel.getByRole('button',{name:'Apply',exact:true})
+  const inspect = async brief => {
+    await panel.getByLabel('Shader request').fill(brief)
+    await click('Ask Studio')
+  }
+  const images = () => panel.locator('.st-variations canvas').evaluateAll(nodes => nodes.map(n => n.toDataURL()))
+  async function matched(name) {
+    const pair = await images()
+    check(pair.length === 2 && pair[0] !== pair[1], name + ' has two different readbacks')
+    if (frames) pair.forEach((png,i) => writeFileSync(join(frames,name + (i ? '-proposed' : '-approved') + '.png'),
+      Buffer.from(png.split(',')[1], 'base64')))
+    console.log(await panel.locator('.st-compare').innerText())
+    return pair
+  }
+  await page.evaluate(saved=>localStorage.setItem('voxelwright.material.body-coupe',saved),saved)
+  await click('Reopen')
+  await click('Undo')
+  await click('Undo')
+  assert.equal(await source(),initial)
+  await click('Compare')
+  await wait('Send to')
+  await lockCentre()
+  check(await page.evaluate(async source => {
+    const { inspectBudget } = await import('/page/shader-comparison.ts')
+    const adapter = await navigator.gpu.requestAdapter()
+    const device = await adapter.requestDevice() // Deliberately omit optional timestamps.
+    try {
+      const paint = { source, instances:{ coupe:{} } }
+      const result = await inspectBudget(device,'coupe',paint,paint,new AbortController().signal)
+      return result.cost === null && result.unsupported?.includes('timestamps') && result.poses.length === 3
+    } finally { device.destroy() }
+  }, initial), 'untimed WebGPU device still shows previews but cannot verify a GPU budget')
+  const originalRevision = await revision()
+  await click('Budget')
+  await wait('Panel draw')
+  await budget.fill('0.0001')
+  await inspect('Fade to teal at the edges. Preserve the centre.')
+  await panel.getByText(/Over budget/).waitFor({timeout:10000})
+  check(await apply.isDisabled() && await revision() === originalRevision, 'over-budget proposal retains approved paint')
+  await capture('rejected',1280,800)
+  await budget.fill('')
+  await click('Ask Studio')
+  await wait('positive GPU budget')
+  check(await apply.isDisabled() && !(await images()).length && !await panel.getByText(/Warm GPU/).count(),
+    'failed retry clears stale frames and costs')
+  await budget.fill('1')
+  await click('Ask Studio')
+  await panel.getByText(/Within budget/).waitFor({timeout:10000})
+  const paintPair = await matched('paint')
+  const strip = (x, y, w, h) => panel.locator('.st-variations canvas').evaluateAll((nodes, rect) =>
+    nodes.map(n => [...n.getContext('2d').getImageData(...rect).data]), [x,y,w,h])
+  const [centre, preserved] = await strip(330,252,200,8)
+  assert.deepEqual(preserved,centre)
+  const [trim] = await strip(60,176,20,160)
+  check(new Set(trim).size > 10 && turns.at(-1).brief.includes('ndotv between'), 'actual lock range sent and selected pixels intact')
+  await click('Tilt')
+  const tilt = await matched('paint-tilt')
+  check(tilt[0] !== paintPair[0] && tilt[1] !== paintPair[1], 'both paint previews turn under a new light')
+  await click('Relight')
+  const relit = await matched('paint-relit')
+  check(relit[0] !== tilt[0] && relit[1] !== tilt[1], 'paint responds to lighting at fixed tilt')
+  await capture('paint-budget',1280,800)
+  check(await panel.locator('.st-lock:visible').count() === 2 &&
+    await budget.evaluate(n => getComputedStyle(n).colorScheme === 'dark') &&
+    await panel.getByText('Inspect program').evaluate(n => n.getBoundingClientRect().bottom <= innerHeight),
+    'both paint previews show the box and the dark budget panel fits at 1280 × 800')
+  await click('Apply')
+  await wait('Panel draw')
+  const accepted = await source()
+  check((await images())[0] === paintPair[1] && accepted !== initial, 'Apply reproduces the measured paint')
+  await click('Save')
+  await wait('Saved on')
+  await click('Undo')
+  await wait('Panel draw')
+  check((await images())[0] === paintPair[0] && await source() === initial, 'undo restores exact paint')
+  await page.context().setOffline(true)
+  await click('Reopen')
+  await wait('Panel draw')
+  check((await images())[0] === paintPair[1] && await source() === accepted, 'offline replay of the approved expression')
+  await page.context().setOffline(false)
+  await click('Compare')
+  await wait('Send to')
+  await lockCentre()
+  await page.evaluate(() => localStorage.setItem('voxelwright.material.panel-blur', '{'))
+  await click('Blur')
+  await wait('Two passes')
+  check(!await panel.locator('.st-lock').count() && !(await status.innerText()).includes('Box locked') &&
+    await panel.getByText('Blur recovery copy').isVisible(), 'blur opens independently of the paint lock and damaged save')
+  const originalBlur = await source()
+  await inspect('Soften the paint with an eight pixel radius.')
+  await panel.getByText(/Within budget/).waitFor({timeout:10000})
+  check(turns.at(-1).target.name === 'radius' && await source() === originalBlur, 'effect scope locks both taps and graph edges')
+  await click('Apply')
+  await wait('8 px radius')
+  const wide = await source()
+  check(wide === originalBlur.replace('= 2 }','= 8 }'), 'only the radius changed')
+  await budget.fill('0.0001')
+  await click('Try 4 px')
+  await panel.getByText(/Over budget/).waitFor({timeout:10000})
+  check(await apply.isDisabled() && await source() === wide, 'a saving can still exceed the GPU budget')
+  await budget.fill('1')
+  const soft = await matched('blur')
+  // The first fully painted column beside trim should match the flat interior.
+  for (const line of await strip(125,260,20,1)) {
+    check(line.slice(0,3).every((v,i) => Math.abs(v-line[76+i]) <= 3), 'no trim halo inside the paint')
+  }
+  for (const edge of await strip(60,176,20,160)) assert.deepEqual(edge,trim)
+  check(await panel.evaluate(n => n.scrollWidth <= n.clientWidth &&
+    n.querySelector('[aria-live]').getBoundingClientRect().bottom <= innerHeight), 'filter preserves original sRGB trim and verdict fits handheld')
+  check(await apply.isEnabled() && await panel.getByText(/Consistently faster/).count(), 'half radius wins paired draws and fits')
+  await capture('blur-budget',1280,800)
+  await click('Tilt')
+  const turned = await matched('blur-tilt')
+  check(soft[0] !== turned[0] && soft[1] !== turned[1], 'both filtered images respond to movement and light')
+  await click('Relight')
+  const light = await matched('blur-relit')
+  check(light[0] !== turned[0] && light[1] !== turned[1], 'filter responds to lighting at fixed tilt')
+  await capture('blur-relit',1600,1000)
+  await page.setViewportSize({width:1280,height:800})
+  await click('Apply')
+  await wait('4 px radius')
+  check((await images())[0] === soft[1], 'Apply reproduces both passes')
+  await click('Save')
+  await wait('Saved on')
+  check(await page.evaluate(() => localStorage.getItem('voxelwright.material.panel-blur') === '{'),
+    'saving the recovered blur retains the unreadable original')
+  await click('Undo')
+  await wait('8 px radius')
+  check((await images())[0] === soft[0], 'undo restores the wide filter')
+  await page.context().setOffline(true)
+  await click('Reopen')
+  await wait('4 px radius')
+  check((await images())[0] === soft[1] && await source() === originalBlur.replace('= 2 }','= 4 }'), 'saved two-pass effect replays offline')
+  await page.context().setOffline(false)
+  await click('Controls')
+  check(await source() === accepted && await page.evaluate(()=>resources.size === 0), 'blur history leaves paint and GPU allocations intact')
   await page.evaluate(saved=>localStorage.setItem('voxelwright.material.body-coupe',saved),saved)
   console.log('peak live comparison allocations', await page.evaluate(()=>window.peak))
-  check(await page.evaluate(()=>window.peak > 0 && window.peak <= 9),'one offscreen stage at a time')
+  check(await page.evaluate(()=>window.peak > 0 && window.peak <= 16),'one offscreen stage at a time')
   await click('Compare')
   await wait('Send to')
   await ask('Wait')

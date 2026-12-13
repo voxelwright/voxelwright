@@ -390,8 +390,11 @@ export async function createStudioBridge({
           if (!session?.control.agentCanActNow('mcp')) throw Error('Choose Let Agent Drive in Tools before requesting variations.')
           if (typeof body.source !== 'string' || Buffer.byteLength(body.source) > 8192) throw Error('Shader exceeds size limit')
           const document = materialLibrary(null).create('panel', { source: body.source, instances: { body: {} }, protectedTargets: [], resources: {} })
-          turn = shaders.request({ control: session.control, document, revision: document.revision, compare: true,
-            asset: 'body paint', target: { kind: 'expression', layer: body.layer, name: 'albedo' }, brief: body.brief })
+          const blur = body.budget === 'blur'
+          turn = shaders.request({ control: session.control, document, revision: document.revision,
+            compare: !blur && body.budget !== 'paint', asset: blur ? 'two-pass blur' : 'body paint',
+            target: blur ? { kind: 'param', name: 'radius' } : { kind: 'expression', layer: body.layer, name: 'albedo' },
+            brief: body.brief })
           res.once('close', turn.cancel)
         }
         const uploaded = []
@@ -418,6 +421,9 @@ export async function createStudioBridge({
         if (turn) {
           const proposal = await turn.result
           if (res.destroyed) return
+          if (proposal.status === 'proposed' && !proposal.variations) {
+            return sendJson(req, res, 200, { answer: proposal.attempts.at(-1).answer })
+          }
           if (!proposal.variations) throw Error(proposal.attempts.at(-1)?.diagnostics[0]?.message ?? proposal.status)
           return sendJson(req, res, 200, proposal.variations)
         }

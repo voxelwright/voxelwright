@@ -76,7 +76,7 @@ const result = preview.schedule(graph, sceneHandle, softHandle, enabled)
 // Read result in the next pass. The host executes and submits the graph.
 ```
 
-- Import two distinct, equally sized, single-sample 2D `rgba8unorm` textures with one mip and default views. The source needs `TEXTURE_BINDING` and the destination needs `STORAGE_BINDING`. Reimport after a resize. The graph owns the intermediate through the second pass and can reuse its storage afterward.
+- Import two distinct, equally sized, single-sample 2D `rgba8unorm` textures with one mip and default views. The source can also use `rgba8unorm-srgb` for automatic decoding on load. The source needs `TEXTURE_BINDING` and the destination needs `STORAGE_BINDING`. Reimport after a resize. The graph owns the intermediate through the second pass and can reuse its storage afterward.
 - The compiler checks the shared shader at compute stage. The adapter supplies integer texel loads, stores, bindings and 8 × 8 workgroups. The radius must be an integer within a declared range inside 1–16. Fragment sampling, reversed dependencies, cycles and in-place writes fail validation.
 - Apply only on edits. A rejected promise leaves the last successful revision active. A superseded build returns `false`. With no accepted program or when disabled, scheduling returns the input handle without adding any work. Call `preview.destroy()` after the last submission. The host retains the graph and imported images.
 - Run `SHADER_FRAMES=/tmp/blur node engine/test/shader-effect.mjs` for matched images, the horizontal-only control, an independent square convolution, and alternating warm timings for both radii. The fixture measures pipeline creation separately.
@@ -404,6 +404,19 @@ Select an existing agent conversation in **Threads** on the same local Bridge. I
 4. Choose A or B. Try “Halve the edge intensity” and **Refine**. Both new options start from the chosen source. **Apply** previews your final choice on the mesh and records the whole refinement as one undo step. **Discard** leaves the mesh unchanged. **Save** and **Reopen** restore accepted edits offline. The box stays with the open document until cleared or reopened.
 
 Each card reports module and pipeline build time separately from the median of three warm 896 × 512 panel draws. GPU time uses timestamp queries when available. Wall time includes queue waiting. Pixel counts cover displayed colours that differ by more than two byte levels in any channel.
+
+## Set a GPU budget
+
+In the local Workbench, select the body and open **Budget** for paint or **Blur** for the two-pass filter. Enter a limit in milliseconds for the selected operation on the 896 × 512 panel. The game keeps its resolution and graphics settings.
+
+- For paint, drag a box on **Compare** first to lock a region. Return to **Budget**. With a connected Studio thread and agent control, try “Fade to teal at the edges. Preserve the centre.” **Ask Studio** requests just the selected layer’s albedo expression. Expand the proposal to inspect the replacement.
+- **Blur** filters the same lit panel. Try “Soften the paint with an eight pixel radius.” Only the integer radius can change. After applying 8 px, **Try 4 px** halves the radius locally. That takes each pass from 17 samples per pixel to nine. The crease and the edge of the highlight become sharper. The smallest supported radius is one pixel.
+- Compare **Front**, **Tilt** and **Relight**. The last two share an angle so you can isolate the change in lighting. Each view counts pixels that move by more than two display levels in any channel and reports the largest change. Blur only samples fully painted pixels. Both tabs protect trim. The box applies to paint edits in every view. Any change to protected material values or display bytes rejects the proposal.
+- **Apply** accepts the proposal. Paint updates the mesh. Blur runs in the panel only and has its own shared local history. **Undo**, **Redo**, **Save** and **Reopen** act on the displayed document. **Discard** keeps the approved version. An unreadable local save stays intact while the editor works in a recovery copy. Reopening a save in the loaded editor works offline. A fresh installation needs the editor and bundled examples.
+
+Cold build measures initial setup in each fresh preview with browser and driver caches retained. For paint it covers the GPU module and pipeline. For blur it includes the compiler, both pipelines and controls. Warm GPU time is the median of 16 front-view pairs after four warmup pairs, reversing order each round. Timestamps span one panel draw or both filter passes, excluding readback and display compositing. This does not measure gameplay frame time.
+
+The proposed median must fit the budget. A creative edit can fit without saving time. The local half-radius option also has to win at least 12 pairs and reduce the median by at least 5%. If it misses, inspect the measured cost before changing the limit. A fallback adapter, missing timestamps or an invalid sample cannot verify a budget.
 
 ## Ask a Studio agent for a shader
 
