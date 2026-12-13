@@ -20,7 +20,7 @@ import {
   buildCrashField, CRASH_SHADING_WGSL, crashGridShown, crashSettings, crashSettingsRevision, hideCrashGrid, showCrashGrid,
   type CrashGridShown, type DeformState,
 } from './crash-field.ts'
-import { createIndirectCuller, writeFrustumPlanesFromCamera, type GpuCamera, type IndirectCuller } from './gpu-particles.ts'
+import { writeFrustumPlanesFromCamera, type GpuCamera } from './gpu-particles.ts'
 import type { DynamicShadows } from './dynamic-shadows.ts'
 import { GLASS, GLOBALS, LIGHT, PAINT, SUNLIT, VELOCITY_FORMAT, palette, type Marcher, type OverlayTemporal, type View } from './march.ts'
 import { DEVICE } from './bay.ts'
@@ -1419,17 +1419,13 @@ export interface Piece {
   destroy(): void
 }
 
-/** Per-frame culling and GPU indirect-culler telemetry for `pieces.ts` (#165). */
+/** Per-frame culling telemetry for `pieces.ts` (#165). */
 export interface PiecesStats {
   total: number
   visible: number
   culled: number
   faces: number
   glassPieces: number
-  gpuCullerReady: boolean
-  gpuCullerSubgroups: boolean
-  gpuCullerDispatches: number
-  lastStagedCount: number
   lastPrepareMs: number
 }
 
@@ -1457,7 +1453,7 @@ export interface Pieces {
    * openings or hero, by the worker that made them, #958); without it they are sorted on this thread.
    */
   refit(piece: Piece, faces: Uint32Array<ArrayBuffer>, smooth?: Uint32Array<ArrayBuffer>, sorted?: SortedFaces): void
-  /** Culls visible pieces (6-plane sphere + tight AABB, zero-GC) and writes per-piece uniform/deformed-mesh buffers before a render pass begins; when `encoder` is supplied, also dispatches `createIndirectCuller` on the GPU. Optional `minYCells` skips pieces below an elevation floor (e.g. outdoor street props while inside a sky-elevated interior). Returns true when at least one piece will draw. */
+  /** Culls visible pieces (6-plane sphere + tight AABB, zero-GC) and writes per-piece uniform/deformed-mesh buffers before a render pass begins. Optional `minYCells` skips pieces below an elevation floor (e.g. outdoor street props while inside a sky-elevated interior). Returns true when at least one piece will draw. */
   prepare(to: Target, view: View, sun: readonly [number, number, number], mirrors?: boolean, encoder?: GPUCommandEncoder, minYCells?: number, temporal?: OverlayTemporal, advanceHistory?: boolean): boolean
   /** Records the prepared solid faces into an active `(to.color, to.depth)` render pass. */
   record(pass: GPURenderPassEncoder): void
@@ -1471,12 +1467,8 @@ export interface Pieces {
   probeGlass(pass: GPURenderPassEncoder, queryBuf: GPUBuffer, outBuf: GPUBuffer, depthView: GPUTextureView): void
   /** mirrors: false is the M key's mirrors off, under which glass is seen through, tinted, mirroring nothing. */
   draw(encoder: GPUCommandEncoder, to: Target, view: View, sun: readonly [number, number, number], timing?: GPURenderPassTimestampWrites, mirrors?: boolean, sharedPass?: GPURenderPassEncoder): void
-  /** Uploads all active piece bounds and dispatches GPU compute 6-plane frustum culling via `createIndirectCuller` (returns staged instance count). */
-  cull(encoder: GPUCommandEncoder, to: Target, view: View): number
-  /** Returns latest culling & GPU indirect-culler telemetry snapshot (zero-GC). */
+  /** Returns latest culling telemetry snapshot (zero-GC). */
   stats(): PiecesStats
-  /** Underlying GPU compute frustum culler (`createIndirectCuller` from `gpu-particles.ts`) when compute is available. */
-  readonly culler: IndirectCuller | null
   /** Automatically emits local lights for every non-vehicle piece containing LAMP (material 15) voxels (robotaxi LiDAR domes, traffic signals, depot canopies, conjured lamps). */
   emitLights(sink: LocalLightSink): void
   /** Queues active nearby non-ghost pieces as dynamic directional shadow casters (exact merged faces for closest hero pieces in Cascade 0, OBB boxes for mid-range pieces). Returns true when exact mesh draws are queued. */
@@ -1696,48 +1688,39 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
   let nearestVel: GPURenderPipeline | null = null
   let tintVel: GPURenderPipeline | null = null
   let glintVel: GPURenderPipeline | null = null
-  let culler: IndirectCuller | null = null
-  let onCullerReady: ((c: IndirectCuller | null) => void) | null = null
   let alphaPipes: readonly GPURenderPipeline[] | undefined
   let warming: Promise<void> | null = null
   const warm = (): Promise<void> => {
     if (pipeline && nearest && tint && glint && pipelineVel && nearestVel && tintVel && glintVel) return Promise.resolve()
-    return (warming ??= Promise.all([
-      shader(device, 'pieces', CODE).then((mod) => {
-        piecesMod = mod
-        const compile = (entryPoint: string, glass?: GPUBlendComponent, near = false, writeVel = false, velWriteMask = true, targetFormat = format) =>
-          device.createRenderPipelineAsync(drawn(mod, entryPoint, glass, near, writeVel, velWriteMask, targetFormat))
-        return Promise.all([
-          compile('fs'),
-          compile('fs_near', undefined, true),
-          compile('fs_tint', { srcFactor: 'zero', dstFactor: 'src', operation: 'add' }),
-          compile('fs_glint', { srcFactor: 'one', dstFactor: 'one', operation: 'add' }),
-          compile('fs_vel', undefined, false, true, true),
-          compile('fs_near_vel', undefined, true, true, true),
-          compile('fs_tint_vel', { srcFactor: 'zero', dstFactor: 'src', operation: 'add' }, false, true, false),
-          compile('fs_glint_vel', { srcFactor: 'one', dstFactor: 'one', operation: 'add' }, false, true, false),
-        ]).then((mainPipes) => {
-          // Pre-warm rgba16float reflection/alpha pipelines off the main frame loop when sceneFormat is rg11b10ufloat.
-          if (format !== 'rgba16float' && !alphaPipes) {
-            void Promise.all([
-              compile('fs', undefined, false, false, true, 'rgba16float'),
-              compile('fs_near', undefined, true, false, true, 'rgba16float'),
-              compile('fs_tint', { srcFactor: 'zero', dstFactor: 'src', operation: 'add' }, false, false, true, 'rgba16float'),
-              compile('fs_glint', { srcFactor: 'one', dstFactor: 'one', operation: 'add' }, false, false, true, 'rgba16float'),
-            ]).then((ap) => { if (!alphaPipes) alphaPipes = ap }, () => {})
-          }
-          return mainPipes
-        })
-      }),
-      typeof device.createComputePipelineAsync === 'function'
-        ? createIndirectCuller(device, { maxInstances: 4096, maxBuckets: 64, defaultVertexCount: 4 }).catch(() => null)
-        : Promise.resolve(null),
-    ]).then(
-      ([[p, nr, tn, gl, pv, nrv, tnv, glv], c]) => {
+    return (warming ??= shader(device, 'pieces', CODE).then((mod) => {
+      piecesMod = mod
+      const compile = (entryPoint: string, glass?: GPUBlendComponent, near = false, writeVel = false, velWriteMask = true, targetFormat = format) =>
+        device.createRenderPipelineAsync(drawn(mod, entryPoint, glass, near, writeVel, velWriteMask, targetFormat))
+      return Promise.all([
+        compile('fs'),
+        compile('fs_near', undefined, true),
+        compile('fs_tint', { srcFactor: 'zero', dstFactor: 'src', operation: 'add' }),
+        compile('fs_glint', { srcFactor: 'one', dstFactor: 'one', operation: 'add' }),
+        compile('fs_vel', undefined, false, true, true),
+        compile('fs_near_vel', undefined, true, true, true),
+        compile('fs_tint_vel', { srcFactor: 'zero', dstFactor: 'src', operation: 'add' }, false, true, false),
+        compile('fs_glint_vel', { srcFactor: 'one', dstFactor: 'one', operation: 'add' }, false, true, false),
+      ]).then((mainPipes) => {
+        // Pre-warm rgba16float reflection/alpha pipelines off the main frame loop when sceneFormat is rg11b10ufloat.
+        if (format !== 'rgba16float' && !alphaPipes) {
+          void Promise.all([
+            compile('fs', undefined, false, false, true, 'rgba16float'),
+            compile('fs_near', undefined, true, false, true, 'rgba16float'),
+            compile('fs_tint', { srcFactor: 'zero', dstFactor: 'src', operation: 'add' }, false, false, true, 'rgba16float'),
+            compile('fs_glint', { srcFactor: 'one', dstFactor: 'one', operation: 'add' }, false, false, true, 'rgba16float'),
+          ]).then((ap) => { if (!alphaPipes) alphaPipes = ap }, () => {})
+        }
+        return mainPipes
+      })
+    }).then(
+      ([p, nr, tn, gl, pv, nrv, tnv, glv]) => {
         pipeline = p; nearest = nr; tint = tn; glint = gl
         pipelineVel = pv; nearestVel = nrv; tintVel = tnv; glintVel = glv
-        culler = c
-        onCullerReady?.(c)
       },
       (e) => { warming = null; console.error('pieces pipeline failed', e) },
     ))
@@ -2286,9 +2269,6 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
     return hero ? { faces: piece.faces, first: 0, count: 0, glass: 0, hasLamp: false } : piece
   }
 
-  /** Minimum live piece count before auto-staging/dispatching the GPU indirect culler during `prepare()` / `draw()`. */
-  const CULLER_BATCH_THRESHOLD = 16
-
   const live = new Set<Held>()
   /** Dense swap-remove array of live pieces for zero-allocation indexed iteration during big debris collapses. */
   const liveList: Held[] = []
@@ -2319,22 +2299,13 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
     up: [0, 1, 0],
     tanHalf: 1,
   }
-  const initCuller = culler as IndirectCuller | null
   const telemetry: PiecesStats = {
     total: 0,
     visible: 0,
     culled: 0,
     faces: 0,
     glassPieces: 0,
-    gpuCullerReady: initCuller !== null,
-    gpuCullerSubgroups: initCuller?.usesSubgroups ?? false,
-    gpuCullerDispatches: 0,
-    lastStagedCount: 0,
     lastPrepareMs: 0,
-  }
-  onCullerReady = (c) => {
-    telemetry.gpuCullerReady = c !== null
-    telemetry.gpuCullerSubgroups = c?.usesSubgroups ?? false
   }
 
   /** Exact 6-plane sphere + tight world AABB frustum test matching `gpu-particles.ts` `testFrustumSphereAabb`. */
@@ -2401,7 +2372,6 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
     set farCut(cells: number) { farCut = cells > 0 ? cells : Infinity },
     list() { return liveList },
     get count() { return liveList.length },
-    get culler() { return culler },
     get faces() { let n = 0; for (let i = 0; i < liveList.length; i++) n += facesOf(liveList[i], false).count; return n },
     stats() { return telemetry },
     add(born, share = false) {
@@ -2467,67 +2437,8 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
       cancelRefit(piece)
       refitting.push({ piece, from: piece.held, look, buffer: null, at: 0 })
     },
-    cull(encoder, to, view) {
-      if (!culler || !liveList.length) {
-        telemetry.lastStagedCount = 0
-        return 0
-      }
-      const aspect = to.size[0] / to.size[1]
-      const ex = view.eye[0], ey = view.eye[1], ez = view.eye[2]
-      const anchorX = Math.floor(ex / 64) * 64, anchorY = Math.floor(ey / 64) * 64, anchorZ = Math.floor(ez / 64) * 64
-      cullEye[0] = ex - anchorX; cullEye[1] = ey - anchorY; cullEye[2] = ez - anchorZ
-      cullCam.forward = view.forward; cullCam.right = view.right; cullCam.up = view.up; cullCam.tanHalf = view.tanHalf
-
-      const n = liveList.length
-      const maxSlots = culler.maxInstances
-      let staged = 0
-      for (let idx = 0; idx < n && staged < maxSlots; idx++) {
-        const piece = liveList[idx]
-        if (!piece.cell || !piece.count || piece.meshDrawn) continue
-        const [x, y, z, w] = piece.rot, b = piece.born, cell = piece.cell
-        const m00 = 1 - 2 * (y * y + z * z), m10 = 2 * (x * y + z * w), m20 = 2 * (x * z - y * w)
-        const m01 = 2 * (x * y - z * w), m11 = 1 - 2 * (x * x + z * z), m21 = 2 * (y * z + x * w)
-        const m02 = 2 * (x * z + y * w), m12 = 2 * (y * z - x * w), m22 = 1 - 2 * (x * x + y * y)
-        const midX = b.size[0] * 0.5, midY = b.size[1] * 0.5, midZ = b.size[2] * 0.5
-        const deformPad = piece.deform?.impactCount ? 2.0 : 0.0
-        const hx = midX * cell + deformPad, hy = midY * cell + deformPad, hz = midZ * cell + deformPad
-        const ox = (midX - b.com[0]) * cell, oy = (midY - b.com[1]) * cell, oz = (midZ - b.com[2]) * cell
-        const cx = piece.pos[0] + m00 * ox + m01 * oy + m02 * oz - anchorX
-        const cy = piece.pos[1] + m10 * ox + m11 * oy + m12 * oz - anchorY
-        const cz = piece.pos[2] + m20 * ox + m21 * oy + m22 * oz - anchorZ
-        const exA = Math.abs(m00) * hx + Math.abs(m01) * hy + Math.abs(m02) * hz
-        const eyA = Math.abs(m10) * hx + Math.abs(m11) * hy + Math.abs(m12) * hz
-        const ezA = Math.abs(m20) * hx + Math.abs(m21) * hy + Math.abs(m22) * hz
-        const rad = Math.hypot(hx, hy, hz)
-        const bucket = piece.glass > 0 ? 1 : 0
-        culler.setInstance(
-          staged,
-          cx, cy, cz, rad,
-          cx - exA, cy - eyA, cz - ezA,
-          cx + exA, cy + eyA, cz + ezA,
-          4, 0, idx, bucket,
-        )
-        staged++
-      }
-      telemetry.lastStagedCount = staged
-      if (staged > 0) {
-        culler.upload(staged)
-        culler.dispatch(encoder, {
-          instanceCount: staged,
-          camera: cullCam,
-          aspect,
-          near: NEAR,
-          far: FAR,
-          testAabb: true,
-          writeMultiDraw: true,
-          updateBuckets: true,
-        })
-        telemetry.gpuCullerDispatches++
-      }
-      return staged
-    },
     warm,
-    prepare(to, view, sun, mirrors = true, encoder, minYCells, temporal, advanceHistory = true) {
+    prepare(to, view, sun, mirrors = true, _encoder, minYCells, temporal, advanceHistory = true) {
       const t0 = performance.now()
       if (advanceHistory) {
         drawnFrame++
@@ -2554,7 +2465,7 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
         preparedGlass = false
         if (visiblePieces.length) { visiblePieces.length = 0; visibleFaces.length = 0; visibleOffsets.length = 0; visibleBinds.length = 0 }
         telemetry.total = n; telemetry.visible = 0; telemetry.culled = 0
-        telemetry.faces = 0; telemetry.glassPieces = 0; telemetry.lastStagedCount = 0
+        telemetry.faces = 0; telemetry.glassPieces = 0
         telemetry.lastPrepareMs = performance.now() - t0
         if (n) void warm()
         return false
@@ -2603,9 +2514,6 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
       const smoothF = smooth ? (shaped ? 2 : 1) : 0, mirrorsF = mirrors ? 1 : 0
       const debugCode = DEBUG_VIEW_CODES[debugView] ?? 0
 
-      const stageGpuCull = culler !== null && encoder !== undefined && n >= CULLER_BATCH_THRESHOLD
-      const maxCullSlots = culler ? culler.maxInstances : 0
-      let staged = 0
       let activeTotal = 0
       let culled = 0
       let drawnFaces = 0
@@ -2651,17 +2559,6 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
         const minX = cx - exA, minY = cy - eyA, minZ = cz - ezA
         const maxX = cx + exA, maxY = cy + eyA, maxZ = cz + ezA
         const rad = Math.hypot(hx, hy, hz)
-
-        if (stageGpuCull && staged < maxCullSlots) {
-          culler!.setInstance(
-            staged,
-            cx, cy, cz, rad,
-            minX, minY, minZ,
-            maxX, maxY, maxZ,
-            4, 0, idx, piece.glass > 0 ? 1 : 0,
-          )
-          staged++
-        }
 
         if (!testFrustum6(cx, cy, cz, rad, minX, minY, minZ, maxX, maxY, maxZ)) {
           if (sweepBent && piece.bent && t0 - piece.bent.usedAt >= phoneBentIdleMs) releaseBent(piece)
@@ -2788,27 +2685,11 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
         device.queue.writeBuffer(uniformBuf, 0, uniformStage, 0, visibleCount * uniformStride)
       }
 
-      if (encoder && culler && staged > 0) {
-        culler.upload(staged)
-        culler.dispatch(encoder, {
-          instanceCount: staged,
-          camera: cullCam,
-          aspect,
-          near: NEAR,
-          far: FAR,
-          testAabb: true,
-          writeMultiDraw: true,
-          updateBuckets: true,
-        })
-        telemetry.gpuCullerDispatches++
-      }
-
       telemetry.total = activeTotal
       telemetry.visible = visibleCount
       telemetry.culled = culled
       telemetry.faces = drawnFaces
       telemetry.glassPieces = glassPieces
-      telemetry.lastStagedCount = staged
       telemetry.lastPrepareMs = performance.now() - t0
 
       if (advanceHistory) for (let idx = 0; idx < n; idx++) {
@@ -2930,9 +2811,7 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
       }
     },
     draw(encoder, to, view, sun, timing, mirrors = true, sharedPass) {
-      // Never start a compute pass when already inside an active `sharedPass`; otherwise dispatch GPU indirect culler for large debris batches.
-      const cullEncoder = !sharedPass && liveList.length >= CULLER_BATCH_THRESHOLD ? encoder : undefined
-      const ready = self.prepare(to, view, sun, mirrors, cullEncoder)
+      const ready = self.prepare(to, view, sun, mirrors)
       if (!ready && !(timing && liveList.length)) return
       if (sharedPass && !timing) { if (ready) { self.record(sharedPass); self.recordGlass(sharedPass) } return }
       const pass = encoder.beginRenderPass({

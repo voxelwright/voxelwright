@@ -665,7 +665,9 @@ fn shadePbrAo(albedo: vec3f, n: vec3f, rd: vec3f, sun: vec3f, direct: f32, direc
   let a2 = a * a;
   let v = -rd;
   let ndv = max(dot(n, v), 0.001);
-  let hv = normalize(sun + v);
+  let hRaw = sun + v;
+  let hLen2 = dot(hRaw, hRaw);
+  let hv = select(vec3f(0.0), hRaw * inverseSqrt(max(hLen2, 1e-10)), hLen2 > 1e-10);
   let ndh = max(dot(n, hv), 0.0);
   let vdh = max(dot(v, hv), 0.0);
   let ndl = max(dot(n, sun), 0.001);
@@ -1568,6 +1570,58 @@ export function createSkyShFallback(device: GPUDevice) {
 }
 
 /** `behind` allows a look to begin at a window plane. A released city's first view can draw while Metal compiles its mirrors. */
+/**
+ * Bounded LRU cache for per-size MRT auxiliary targets (`panes` / `velocity` / `visNormal`).
+ * Hits promote the entry to most-recently-used, and active/pinned entries are never evicted.
+ */
+export function createAuxCache<T>(
+  max: number,
+  create: (w: number, h: number) => T,
+  destroy: (item: T) => void,
+) {
+  const kept = new Map<string, T>()
+  const pins = new Map<T, number>()
+  let active: T | null = null
+  const isProtected = (item: T) => item === active || (pins.get(item) ?? 0) > 0
+  return {
+    get(size: readonly [number, number]): T {
+      const w = Math.max(1, size[0]), h = Math.max(1, size[1])
+      const key = `${w}x${h}`
+      let item = kept.get(key)
+      if (item !== undefined) {
+        // Re-insert so Map iteration order tracks true LRU recency.
+        kept.delete(key)
+        kept.set(key, item)
+        return item
+      }
+      while (kept.size >= max) {
+        let victimKey: string | null = null
+        let victim: T | undefined
+        for (const [k, v] of kept) {
+          if (!isProtected(v)) { victimKey = k; victim = v; break }
+        }
+        if (victimKey === null) break
+        kept.delete(victimKey)
+        destroy(victim!)
+      }
+      item = create(w, h)
+      kept.set(key, item)
+      return item
+    },
+    setActive(item: T | null): void { active = item },
+    pin(item: T): void { pins.set(item, (pins.get(item) ?? 0) + 1) },
+    unpin(item: T): void {
+      const n = (pins.get(item) ?? 0) - 1
+      if (n > 0) pins.set(item, n)
+      else pins.delete(item)
+    },
+    get size(): number { return kept.size },
+    has(size: readonly [number, number]): boolean {
+      return kept.has(`${Math.max(1, size[0])}x${Math.max(1, size[1])}`)
+    },
+  }
+}
+
 export async function marcher(device: GPUDevice, format: GPUTextureFormat, world: World, behind = false, deferMirrors = false, maxSize?: readonly [number, number], options?: MarcherOptions): Promise<Marcher> {
   const envProbeFacesPerFrame = options?.envProbeFacesPerFrame
   const envProbeOpts = (size: EnvProbeSize | undefined) => ({ size, facesPerFrame: envProbeFacesPerFrame })
@@ -2532,10 +2586,15 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
       .then(({ createGtao }) => createGtao(device, nextMax, { halfRes: true, temporal: taaMetaOn, visInput: true }))
       .then(
         (nextPass) => {
-          gtaoPass?.destroy()
+          const oldPass = gtaoPass
           gtaoPass = nextPass
           gtaoMax = nextMax
           rebuildShadeBind1()
+          if (oldPass) {
+            const done = device.queue.onSubmittedWorkDone?.()
+            if (done) void done.then(() => oldPass.destroy(), () => oldPass.destroy())
+            else oldPass.destroy()
+          }
         },
         (error: unknown) => { console.error('GTAO init/resize failed', error) },
       ).finally(() => { gtaoGrowing = null })
@@ -2831,12 +2890,13 @@ fn clayNormal(p: vec3f) -> vec3f {
   let k1 = vec3f(-1.0, -1.0, 1.0);
   let k2 = vec3f(-1.0, 1.0, -1.0);
   let k3 = vec3f(1.0, 1.0, 1.0);
-  return normalize(
+  let grad =
     k0 * sculptField(p + k0 * e, 1e6) +
     k1 * sculptField(p + k1 * e, 1e6) +
     k2 * sculptField(p + k2 * e, 1e6) +
-    k3 * sculptField(p + k3 * e, 1e6)
-  );
+    k3 * sculptField(p + k3 * e, 1e6);
+  let g2 = dot(grad, grad);
+  return select(vec3f(0.0, 1.0, 0.0), grad * inverseSqrt(max(g2, 1e-12)), g2 > 1e-12);
 }
 
 @fragment fn fs(@builtin(position) at: vec4f) -> @location(0) vec4f {
@@ -2899,29 +2959,31 @@ fn clayNormal(p: vec3f) -> vec3f {
 
   // Per-allocSize MRT auxiliary cache (panes + velocity + visNormal): matches exact target attachment dimensions
   // while causing 0 reallocs on dynamic resolution scaling (`steer`), since `to.allocSize` is grow-only.
-  const auxKept = new Map<string, TargetAux>()
+  // True LRU eviction protects the live active frame's MRTs (and saved main-frame MRTs during portal/photo renders).
   const auxMax = DEVICE === 'phone' ? 2 : 4
-  const auxFor = (size: readonly [number, number]): TargetAux => {
-    const w = Math.max(1, size[0]), h = Math.max(1, size[1])
-    const key = `${w}x${h}`
-    let a = auxKept.get(key)
-    if (!a) {
-      if (auxKept.size >= auxMax) {
-        const [oldest, gone] = auxKept.entries().next().value!
-        gone.panes.destroy()
-        gone.velocity.destroy()
-        gone.visNormal.destroy()
-        auxKept.delete(oldest)
-      }
+  const destroyAux = (gone: TargetAux) => {
+    const release = () => {
+      gone.panes.destroy()
+      gone.velocity.destroy()
+      gone.visNormal.destroy()
+    }
+    const done = device.queue.onSubmittedWorkDone?.()
+    if (done) void done.then(release, release)
+    else release()
+  }
+  const auxCache = createAuxCache<TargetAux>(
+    auxMax,
+    (w, h) => {
       const panes = device.createTexture({ label: 'march-panes', size: [w, h], format: PANES_FORMAT, usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING })
       const velocity = device.createTexture({ label: 'march-velocity', size: [w, h], format: VELOCITY_FORMAT, usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING })
       const visNormal = device.createTexture({ label: 'march-vis-normal', size: [w, h], format: VIS_NORMAL_FORMAT, usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING })
-      a = { panes, panesView: panes.createView(), velocity, velocityView: velocity.createView(), visNormal, visNormalView: visNormal.createView() }
-      auxKept.set(key, a)
-    }
-    return a
-  }
+      return { panes, panesView: panes.createView(), velocity, velocityView: velocity.createView(), visNormal, visNormalView: visNormal.createView() }
+    },
+    destroyAux,
+  )
+  const auxFor = (size: readonly [number, number]): TargetAux => auxCache.get(size)
   let lastAux = auxFor([1, 1])
+  auxCache.setActive(lastAux)
   let glassReady = true
   const panesWritten = new WeakSet<GPUTexture>()
   const panesView = (size: readonly [number, number]) => auxFor(size).panesView
@@ -3483,28 +3545,31 @@ fn clayNormal(p: vec3f) -> vec3f {
   let picking: Promise<unknown> = Promise.resolve()
 
   const wrap2048 = (x: number) => { const m = ((x % 2048) + 2048) % 2048; return m >= 1024 ? m - 2048 : m }
-  const saveMainState = () => ({
-    hasPrevView,
-    prevEye: [prevEye[0], prevEye[1], prevEye[2]] as const,
-    prevFwd: [prevFwd[0], prevFwd[1], prevFwd[2]] as const,
-    prevRight: [prevRight[0], prevRight[1], prevRight[2]] as const,
-    prevUp: [prevUp[0], prevUp[1], prevUp[2]] as const,
-    prevTanHalf: prevCam.tanHalf,
-    prevAspect,
-    lastAux,
-    lastColorView,
-    lastDepthView,
-    lastRenderW,
-    lastRenderH,
-    lastAllocW,
-    lastAllocH,
-    lastView,
-    lastAnchor: [lastAnchor[0], lastAnchor[1], lastAnchor[2]] as const,
-    lastCameraCut,
-    lastTime,
-    reflNeedsReset,
-    froxelsOwnFog,
-  })
+  const saveMainState = () => {
+    auxCache.pin(lastAux)
+    return {
+      hasPrevView,
+      prevEye: [prevEye[0], prevEye[1], prevEye[2]] as const,
+      prevFwd: [prevFwd[0], prevFwd[1], prevFwd[2]] as const,
+      prevRight: [prevRight[0], prevRight[1], prevRight[2]] as const,
+      prevUp: [prevUp[0], prevUp[1], prevUp[2]] as const,
+      prevTanHalf: prevCam.tanHalf,
+      prevAspect,
+      lastAux,
+      lastColorView,
+      lastDepthView,
+      lastRenderW,
+      lastRenderH,
+      lastAllocW,
+      lastAllocH,
+      lastView,
+      lastAnchor: [lastAnchor[0], lastAnchor[1], lastAnchor[2]] as const,
+      lastCameraCut,
+      lastTime,
+      reflNeedsReset,
+      froxelsOwnFog,
+    }
+  }
   const restoreMainState = (saved: ReturnType<typeof saveMainState>) => {
     hasPrevView = saved.hasPrevView
     prevEye[0] = saved.prevEye[0]; prevEye[1] = saved.prevEye[1]; prevEye[2] = saved.prevEye[2]
@@ -3514,6 +3579,8 @@ fn clayNormal(p: vec3f) -> vec3f {
     prevCam.tanHalf = saved.prevTanHalf
     prevAspect = saved.prevAspect
     lastAux = saved.lastAux
+    auxCache.setActive(lastAux)
+    auxCache.unpin(saved.lastAux)
     lastColorView = saved.lastColorView
     lastDepthView = saved.lastDepthView
     lastRenderW = saved.lastRenderW
@@ -4900,7 +4967,7 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
       }
 
       const aux = isReadback ? lastAux : auxFor(allocSize)
-      if (!isReadback) lastAux = aux
+      if (!isReadback) { lastAux = aux; auxCache.setActive(aux) }
       const jx = isReadback ? 0 : (extra?.jitter?.[0] ?? 0)
       const jy = isReadback ? 0 : (extra?.jitter?.[1] ?? 0)
       const aoW = runGtao ? Math.max(1, (w + 1) >> 1) : 1

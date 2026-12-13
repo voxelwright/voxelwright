@@ -1554,6 +1554,33 @@ export function keptRead<T>(read: () => T, win: Pick<EventTarget, 'addEventListe
   return () => (kept ??= { v: read() }).v
 }
 
+/**
+ * Caches a DOM layout read keyed by a state signature string, invalidated on window resize, orientation change,
+ * fullscreen change, explicit `invalidate()`, or once `maxAgeMs` elapses (default 500 ms) so steady-state frames
+ * while contextual cues are visible perform zero synchronous reflows (#1491).
+ */
+export function cachedLayoutRead<T>(
+  read: () => T,
+  maxAgeMs = 500,
+  win: Pick<EventTarget, 'addEventListener'> = globalThis,
+  doc: Pick<EventTarget, 'addEventListener'> | undefined = globalThis.document,
+) {
+  let kept: { key: string; at: number; v: T } | null = null
+  const invalidate = () => { kept = null }
+  win.addEventListener('resize', invalidate)
+  win.addEventListener('orientationchange', invalidate)
+  doc?.addEventListener('fullscreenchange', invalidate)
+  return {
+    get(key: string, now: number): T {
+      if (kept && kept.key === key && now - kept.at < maxAgeMs) return kept.v
+      const v = read()
+      kept = { key, at: now, v }
+      return v
+    },
+    invalidate,
+  }
+}
+
 export function playHud(o: {
   ui: { root: HTMLElement; readonly kit: Kit | null }
   me: Me
@@ -1703,6 +1730,7 @@ export function playHud(o: {
   const say = (el: HTMLElement, key: string, words: string, icon?: string) => {
     if (said.get(el) === key + words + (icon ?? '')) return
     said.set(el, key + words + (icon ?? ''))
+    cueLayout.invalidate()
     const kbd = el.querySelector<HTMLElement>('.vx-kbd')!
     const kbdLbl = kbd.querySelector<HTMLElement>(':scope > .vx-label') ?? kbd
     if (icon) { kbdLbl.innerHTML = icon; kbd.setAttribute('aria-label', `${key} key`) }
@@ -2894,10 +2922,50 @@ export function playHud(o: {
   let driveEl: HTMLElement | null = null, wasDriveVis = false
   placeEnterKey()
   let cuePos: [number, number] | null = null
+  let aimElCache: HTMLElement | null = null
+  let cueReadShown: HTMLElement = fly
+  let cueReadChute = false, cueReadFly = false, cueReadLand = false, cueReadAimBody = false
+  const cueLayout = cachedLayoutRead(() => {
+    const cueZoom = hudZoom(cues)
+    // Measure each active cue element directly (valid even before `.on` is toggled because `.cue` always lays out its
+    // intrinsic box) so all DOM reads batch strictly before class/style writes (#1491).
+    let rawW = 0, rawH = 0, activeCount = 0
+    for (const [el, on] of [[chute, cueReadChute], [fly, cueReadFly], [land, cueReadLand]] as const) {
+      if (!on) continue
+      rawW = Math.max(rawW, el.offsetWidth)
+      rawH += el.offsetHeight
+      activeCount++
+    }
+    if (activeCount > 1) rawH += 6 * (activeCount - 1)
+    if (!rawW || !rawH) { rawW = cues.offsetWidth; rawH = cues.offsetHeight }
+    const w = rawW * cueZoom, h = rawH * cueZoom
+    const { lift, bleed } = solidOf(cueReadShown)
+    const keys: Box[] = []
+    for (const el of root.querySelectorAll<HTMLElement>('.act .use, .act .shoot, .act .reload, .act .aim, .act .up, .act .down, .act .walks, .act .toolkey, .held, [data-panel="ammo-vitals"]')) {
+      if (!el.offsetParent) continue
+      const r = el.getBoundingClientRect(), k = solidOf(el)
+      keys.push({ left: r.left - k.lift - k.bleed, top: r.top - k.lift - k.bleed, right: r.right + k.bleed, bottom: r.bottom + k.bleed })
+    }
+    for (const el of document.querySelectorAll<HTMLElement>('#minimap, #ask-row, #where, [data-panel="phone-trigger"], [data-panel="radio-trigger"]')) {
+      if (!el.offsetParent) continue
+      const r = el.getBoundingClientRect(), k = solidOf(el)
+      keys.push({ left: r.left - k.lift - k.bleed, top: r.top - k.lift - k.bleed, right: r.right + k.bleed, bottom: r.bottom + k.bleed })
+    }
+    if (!aimElCache || !aimElCache.isConnected) aimElCache = document.getElementById('aim')
+    const aimVisible = Boolean(aimElCache && (aimElCache.checkVisibility?.({ visibilityProperty: true, opacityProperty: true }) ?? true))
+    const aimActive = Boolean(aimElCache && (aimVisible || cueReadAimBody))
+    const aimClear = 14
+    let aimBox: Box | null = null
+    if (aimActive && aimElCache) {
+      const r = aimElCache.getBoundingClientRect()
+      if (r.width > 0 && r.height > 0) aimBox = { left: r.left - aimClear, top: r.top - aimClear, right: r.right + aimClear, bottom: r.bottom + aimClear }
+    }
+    return { zoom: cueZoom, w, h, lift, bleed, keys, aimBox }
+  }, 500)
   // (Written only when it moves: a style written a frame, even the value it had, is a style the browser works out again.)
   const placed = new WeakMap<HTMLElement, string>()
   // x and y are screen px; the element draws at the HUD zoom (#1184), so its own px are screen px over that zoom.
-  const place = (el: HTMLElement, x: number, y: number) => { const z = hudZoom(el), v = `${Math.round(x / z)}px ${Math.round(y / z)}px`; if (placed.get(el) !== v) { placed.set(el, v); el.style.translate = v } }
+  const place = (el: HTMLElement, x: number, y: number, zoom?: number) => { const z = zoom ?? hudZoom(el), v = `${Math.round(x / z)}px ${Math.round(y / z)}px`; if (placed.get(el) !== v) { placed.set(el, v); el.style.translate = v } }
   o.watch((gap) => {
     flushKit()
     // (The wheel's keys are gone from under it, a menu or a death pushed over it: it goes too, and the world's pace with it.)
@@ -3022,7 +3090,7 @@ export function playHud(o: {
     const aimHalf = 3.5
     const dot: Box = { left: vw / 2 - aimHalf, top: vh / 2 - aimHalf, right: vw / 2 + aimHalf, bottom: vh / 2 + aimHalf }
     if (all.some((p) => meets(dot, p))) aimMetAt = now
-    html.classList.toggle('aim-body', !shooterTelemetry?.raised && now - aimMetAt < 300)
+    const wantAimBody = !shooterTelemetry?.raised && now - aimMetAt < 300
     // The tool's name and crisp icon on its keys (and on the mobile Use button).
     const t = current()
     if (t >= 0 && recent[0] !== t) { const k = recent.indexOf(t); if (k >= 0) recent.splice(k, 1); recent.unshift(t); recent.length = Math.min(recent.length, 16) }
@@ -3041,6 +3109,7 @@ export function playHud(o: {
       const useIc = root.querySelector<HTMLElement>('.act .use .ic')
       if (useIc) useIc.innerHTML = ic
       if (o.ui.kit && toolkey.offsetWidth) o.ui.kit.refresh?.(toolkey)
+      cueLayout.invalidate()
     }
     // Ensure Use icon is populated once decorated even if tool did not change this frame.
     if (touch) {
@@ -3088,27 +3157,49 @@ export function playHud(o: {
     const drawer = touch && root.classList.contains('open')
     const anyCue = cueChute || cueFly || cueLand
     const free = anyCue && !open && !quickOpen && !drawer && !root.querySelector('.egg-line:not([hidden])') && !document.querySelector('#choice:not([hidden]), #ask.open, #connect[open], #radio-picker[open], #ai-line:not([hidden])')
+    const wantChute = cueChute && free
+    const wantFly = cueFly && free
+    const wantLand = cueLand && free
+    const cueActive = wantChute || wantFly || wantLand
+    const shownCue = wantChute ? chute : wantFly ? fly : land
+
+    // Read phase: batch cached/dirty-checked layout reads strictly BEFORE class/style writes (#1491).
+    let cueGeom: { zoom: number; w: number; h: number; lift: number; bleed: number; keys: Box[]; aimBox: Box | null } | null = null
+    if (cueActive) {
+      cueReadShown = shownCue
+      cueReadChute = wantChute
+      cueReadFly = wantFly
+      cueReadLand = wantLand
+      cueReadAimBody = wantAimBody
+      const cueBits = (wantChute ? 1 : 0) | (wantFly ? 2 : 0) | (wantLand ? 4 : 0)
+      const layoutKey = `${vw}x${vh}|${touch ? 1 : 0}|${drawer ? 1 : 0}|${inInterior ? 1 : 0}|${wantAimBody ? 1 : 0}|${t}|${cueBits}|${said.get(shownCue) ?? ''}|${shownCue.hasAttribute('data-vx-live') ? 1 : 0}`
+      cueGeom = cueLayout.get(layoutKey, now)
+    }
+
+    // Write phase: apply class toggles after layout reads so steady frames trigger zero synchronous reflows.
+    html.classList.toggle('aim-body', wantAimBody)
     html.classList.toggle('drawer', drawer)
-    for (const [el, want] of [[chute, cueChute && free], [fly, cueFly && free], [land, cueLand && free]] as const) {
+    for (const [el, want] of [[chute, wantChute], [fly, wantFly], [land, wantLand]] as const) {
       const was = el.classList.contains('on')
-      el.classList.toggle('on', want)
+      if (was !== want) el.classList.toggle('on', want)
       if (want && !was && o.ui.kit) {
         const kbd = el.querySelector<HTMLElement>('.vx-kbd')
         if (kbd) o.ui.kit.refresh?.(kbd)
         o.ui.kit.refresh?.(el)
+        cueLayout.invalidate()
       }
     }
     // Beside the body, on the side with more room; with no body seen, in the middle a third of the way up.
     const frameMs = Math.max(0, Math.min(gap, 100))
-    if (cueChute || cueFly || cueLand) {
-      const cueZoom = hudZoom(cues), w = cues.offsetWidth * cueZoom, h = cues.offsetHeight * cueZoom
-      const shown = [chute, fly, land].find((el) => el.classList.contains('on')) ?? fly, { lift, bleed } = solidOf(shown), up = lift + bleed, gap = 18
+    if (cueActive && cueGeom) {
+      const { zoom: cueZoom, w, h, lift, bleed, keys, aimBox } = cueGeom
+      const up = lift + bleed, gapPx = 18
       let x: number, y: number
       if (b) {
         const right = vw - s.right - 16 - b.right, left = b.left - s.left - 16
-        const room = w + up + bleed + gap
+        const room = w + up + bleed + gapPx
         if (right >= room || left >= room) {
-          x = right >= room ? b.right + up + gap : b.left - bleed - gap - w
+          x = right >= room ? b.right + up + gapPx : b.left - bleed - gapPx - w
           y = Math.max(s.top + 72, Math.min(vh - s.bottom - h - 120, (b.top + b.bottom) / 2 - h))
         } else { x = (b.left + b.right - w) / 2; y = Math.max(s.top + 88 + up, b.top - h - bleed - 56) }
       } else { x = (vw - w) / 2; y = Math.max(s.top + 72, vh - s.bottom - h - 78) }
@@ -3116,21 +3207,13 @@ export function playHud(o: {
       // Clear of the keys, minimap, street name, phone/radio triggers, ask pill, and center #aim reticle too (#304):
       // keep a single crisp 14 px margin around #aim (avoiding double-padding) and hold clearance across transient
       // `aim-body` reticle hides so the cue stays steady instead of dropping into center screen and hopping back.
-      const keys = [...root.querySelectorAll<HTMLElement>('.act .use, .act .shoot, .act .reload, .act .aim, .act .up, .act .down, .act .walks, .act .toolkey, .held, [data-panel="ammo-vitals"]'), ...document.querySelectorAll<HTMLElement>('#minimap, #ask-row, #where, [data-panel="phone-trigger"], [data-panel="radio-trigger"]')].filter((el) => el.offsetParent).map((el) => { const r = el.getBoundingClientRect(), k = solidOf(el); return { left: r.left - k.lift - k.bleed, top: r.top - k.lift - k.bleed, right: r.right + k.bleed, bottom: r.bottom + k.bleed } })
-      const aimEl = document.querySelector<HTMLElement>('#aim')
-      const aimVisible = Boolean(aimEl && (aimEl.checkVisibility?.({ visibilityProperty: true, opacityProperty: true }) ?? true))
-      const aimActive = Boolean(aimEl && (aimVisible || html.classList.contains('aim-body')))
-      const aimClear = 14
-      const aimBox: Box | null = aimActive && aimEl
-        ? (() => { const r = aimEl.getBoundingClientRect(); return r.width > 0 && r.height > 0 ? { left: r.left - aimClear, top: r.top - aimClear, right: r.right + aimClear, bottom: r.bottom + aimClear } : null })()
-        : null
       const hitsBox = (cx: number, cy: number, box: Box) => cx - up < box.right && cx + w + bleed > box.left && cy - up < box.bottom && cy + h + bleed > box.top
       const cardAt = (cx: number, cy: number): Box => ({ left: cx - up, top: cy - up, right: cx + w + bleed, bottom: cy + h + bleed })
       const hitsBody = (cx: number, cy: number) => {
         const c = cardAt(cx, cy)
         return all.some((p) => meets(c, { left: p.left - 12, top: p.top - 12, right: p.right + 12, bottom: p.bottom + 12 }))
       }
-      for (const k of keys) if (hitsBox(x, y, k)) y = Math.min(y, k.top - gap - h - bleed)
+      for (const k of keys) if (hitsBox(x, y, k)) y = Math.min(y, k.top - gapPx - h - bleed)
       if (aimBox && hitsBox(x, y, aimBox)) {
         const aboveY = Math.floor(aimBox.top - h - bleed - 1)
         const belowY = Math.ceil(aimBox.bottom + up + 1)
@@ -3154,7 +3237,7 @@ export function playHud(o: {
           drawY = sy
         }
       }
-      place(cues, drawX, drawY)
+      place(cues, drawX, drawY, cueZoom)
       const card = cardAt(drawX, drawY)
       const hitsAim = Boolean(aimBox && meets(card, aimBox))
       const hideCue = hitsAim || hitsBody(drawX, drawY) || card.top < s.top || card.bottom > vh - s.bottom || card.left < s.left || card.right > vw - s.right

@@ -68,10 +68,9 @@ import type { CityBulletin, Radio } from './sound/radio.ts'
 import type { Sound } from './sound/sound.ts'
 import type { hearing } from './sound/world.ts'
 import type { ThermalUpdraftInput } from './smoke-grid.ts'
-import { BVH_FLAG_CAR, BVH_FLAG_CAST_SHADOW, BVH_FLAG_RUBBLE } from './voxel-bvh.ts'
 import type { VisHit, Wand } from './wand.ts'
 import type { Flowing, FlowingPoolBounds } from './water.ts'
-import { SIDE, type World } from './world.ts'
+import type { World } from './world.ts'
 import {
   createSkylineRadianceSampler,
   type SkylineRadianceSampler,
@@ -734,8 +733,7 @@ export function createPillarsLoop(deps: PillarsLoopDeps): PillarsLoop {
   const clonePoseScratch: TimeClonePose = { pos: clonePosScratch, yaw: 0, pitch: 0 }
   const cloneInputScratch: TimeCloneInput = { moveX: 0, moveY: 0, rise: 0, yaw: 0, pitch: 0, buttons: 0 }
 
-  // ── 3A: Lazy GPU Voxel BVH, Skyline Radiance, Emissive GI & Water Caustics ─
-  const bvhPieces = new Map<number, { piece: Piece; blasId: number }>()
+  // ── 3A: Skyline Radiance, Emissive GI & Water Caustics ──────────────────
   let skylineSampler: SkylineRadianceSampler | null = null
   let skylineActive = false
   let skylineFeedCache: SkylineRadianceFeed | null = null
@@ -1193,7 +1191,6 @@ export function createPillarsLoop(deps: PillarsLoopDeps): PillarsLoop {
   deps.onReset(() => {
     march.decalSystem?.clear()
     march.voxelBvh?.clearAll()
-    bvhPieces.clear()
     activeScaled.clear()
     blastFlashes.length = 0
     lastLaserHit = null
@@ -1394,59 +1391,8 @@ export function createPillarsLoop(deps: PillarsLoopDeps): PillarsLoop {
       }
     }
 
-    // 3A: Lazy 2-level GPU Voxel BVH for moving dynamic bodies (skipped on phones & when 0 bodies move).
-    if (!phone && moving.size > 0 && moving.size <= 256) {
-      const bvh = march.voxelBvh ?? march.initVoxelBvh({
-        maxInstances: 256,
-        maxBlases: 128,
-        blasDataWords: 1024 * 1024,
-      })
-      const ancX = Math.floor(view.eye[0] / SIDE) * SIDE
-      const ancY = Math.floor(view.eye[1] / SIDE) * SIDE
-      const ancZ = Math.floor(view.eye[2] / SIDE) * SIDE
-      bvh.beginFrame(ancX, ancY, ancZ)
-
-      // Evict stale BLAS registrations for pieces that left `moving`.
-      for (const [id, rec] of bvhPieces) {
-        const cur = moving.get(id)
-        if (!cur || cur !== rec.piece) {
-          bvh.unregisterBlas(rec.blasId)
-          bvhPieces.delete(id)
-        }
-      }
-
-      const riderId = alive.riding?.id ?? -1
-      for (const [id, piece] of moving) {
-        let rec = bvhPieces.get(id)
-        if (!rec) {
-          const blasId = piece.born.faces.length > 0
-            ? bvh.registerBlasFromBorn(piece.born)
-            : bvh.registerBoxBlas(piece.born.size, 7)
-          if (blasId < 0) continue
-          rec = { piece, blasId }
-          bvhPieces.set(id, rec)
-        }
-        const cat = id === riderId ? (BVH_FLAG_CAR | BVH_FLAG_CAST_SHADOW) : (BVH_FLAG_RUBBLE | BVH_FLAG_CAST_SHADOW)
-        bvh.setInstance(
-          id,
-          rec.blasId,
-          piece.pos[0], piece.pos[1], piece.pos[2],
-          piece.rot[0], piece.rot[1], piece.rot[2], piece.rot[3],
-          piece.born.com[0], piece.born.com[1], piece.born.com[2],
-          piece.cell || 1,
-          cat,
-        )
-      }
-      bvh.buildAndUpload(device.queue)
-    } else if (bvhPieces.size > 0) {
-      const bvh = march.voxelBvh
-      if (bvh) {
-        for (const rec of bvhPieces.values()) bvh.unregisterBlas(rec.blasId)
-        bvh.beginFrame(0, 0, 0)
-        bvh.buildAndUpload(device.queue)
-      }
-      bvhPieces.clear()
-    }
+    // 3A: GPU Voxel BVH live build/upload removed (#1491): no shader currently binds or traces it,
+    // while `march.initVoxelBvh` / `voxel-bvh.ts` stay intact for future ray tracing and ABI checks.
 
     // 3A: Skyscraper YouTube/video skyline radiance & gobo sync (zero work when skyline screen is off).
     if (march.screen.up > 0.01) {
