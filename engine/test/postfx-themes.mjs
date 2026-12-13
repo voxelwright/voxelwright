@@ -314,6 +314,7 @@ fn evalMode(fx: f32, fy: f32) -> Sample {
     s.col = vec3f(select(0.04, 0.8, fract(fx / (2.0 * stripe)) < 0.5));
     s.albedo = s.col;
     s.z = select(select(300.0 + sx, 1000.0, farPatch), 25.0, nearPatch);
+    if (fx < 80.0 && fy < 80.0) { s.z = 250.0 + 3.0 * fy; } // underside of a deck
   } else {
     // Mode 5: Cinema Photo Mode high-frequency slanted grid (~18 deg) for 32x-64x Halton supersampling proof.
     let ca = 0.9510565;
@@ -1074,13 +1075,27 @@ struct DvOut {
     // #1427. Read actual composite pixels. The optical axis stays fixed, the
     // outer bars bow and separate in color, and detail off the focus plane softens.
     renderScene(6)
-    const captureLens = async (scope, look = null) => {
+    const captureLens = async (scope, look = null, sheltered = false) => {
       const enc = device.createCommandEncoder()
-      blit(enc, srcA, outView, 0, 0, [1, 0], 0, [1, 1, 1], 0, 0, null, depthView, null, look, 1, 1, 0, 0, scope ? [W, H] : undefined)
+      blit(enc, srcA, outView, sheltered ? 1 : 0, 0, [1, 0], 0, [1, 1, 1], 0, 0, null, depthView, null, look, 1, 1, 0, 0, scope ? [W, H] : undefined, null, sheltered ? [W, H] : undefined)
       device.queue.submit([enc.finish()])
       return readRgba8(outTex)
     }
     const flat = await captureLens(false)
+    // The same view from under an overpass. Foreground stays clear and
+    // background rain still crosses the open street.
+    let nearDrops = 0, farDrops = 0, ceilingDrops = 0
+    for (let i = 0; i < 40 && !farDrops; i++) {
+      const rain = await captureLens(false, null, true)
+      for (let j = 0; j < flat.length; j += 4) {
+        if (rain[j] <= flat[j] + 4) continue
+        const x = (j / 4) % W
+        if (x < 76 && j / 4 < W * 76) ceilingDrops++
+        if (Math.abs(x - 134) < 10) nearDrops++
+        if (Math.abs(x - 238) < 10) farDrops++
+      }
+      if (!farDrops) await new Promise(r => setTimeout(r, 10))
+    }
     let glass
     // As with rain, the first draw requests the specialised pipeline asynchronously.
     for (let i = 0; i < 40; i++) {
@@ -1134,7 +1149,7 @@ struct DvOut {
     genUbo.destroy(); readBufU8.destroy(); readBufF16.destroy()
 
     return {
-      lens, defaultIsGt7, daylightDrop, nightEqual, warmedLook, sunChange, wallChange, lampRedOverGreen,
+      nearDrops, farDrops, ceilingDrops, lens, defaultIsGt7, daylightDrop, nightEqual, warmedLook, sunChange, wallChange, lampRedOverGreen,
       themeLumas,
       minPairDiff,
       minPairNames,
@@ -1255,6 +1270,7 @@ struct DvOut {
     `Test 9 (32x Cinema Photo Mode): RMSE ${ph.rmse1.toFixed(4)} -> ${ph.rmse32.toFixed(4)} (-${ph.dropPct.toFixed(1)}%), samples=${ph.stats.samplesAccumulated}/32, letterboxTop=${ph.letterboxTopSum}, mid=${ph.letterboxMidSum}`,
   )
 
+  check(report.nearDrops === 0 && report.ceilingDrops === 0 && report.farDrops > 0, `sheltered rain pixels ceiling ${report.ceilingDrops}, near ${report.nearDrops}, distant ${report.farDrops}`)
   const nb = report.noLegacyBlur
   check(
     nb.driftMaxDiff === 0 && nb.brickContrastDrive >= nb.brickContrastRest * 0.88,

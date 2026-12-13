@@ -49,7 +49,7 @@ export function roadFieldUpdater() {
   }
 }
 
-export const ROAD_SURFACE = /* wgsl */ `
+export const ROAD_BASIS = /* wgsl */ `
 @group(0) @binding(4) var<storage, read> roadField: array<f32>;
 fn roadRow(i: i32) -> vec3f {
   return vec3f(roadField[i - 1], roadField[i], roadField[i + 1]);
@@ -101,6 +101,22 @@ fn roadOriginal(column: vec2i, grid: vec2i, a: vec3f, b: vec3f, c: vec3f) -> i32
   return i32(floor(raw + 0.5001)) - 1;
 }
 
+fn roadGrade(i: i32, f: vec2f) -> vec3f {
+  let j = i + ${ROAD_SIDE * ROAD_SIDE};
+  let lo = roadRow(j - ${ROAD_SIDE});
+  let mid = roadRow(j);
+  let hi = roadRow(j + ${ROAD_SIDE});
+  let wx = roadWeight(f.x);
+  let wz = roadWeight(f.y);
+  let rows = vec3f(dot(lo, wx), dot(mid, wx), dot(hi, wx));
+  let h = dot(rows, wz);
+  let dx = roadD(f.x);
+  let grade = 0.1 * vec2f(dot(vec3f(dot(lo, dx), dot(mid, dx), dot(hi, dx)), wz), dot(rows, roadD(f.y)));
+  return vec3f(h, grade);
+}
+`
+
+export const ROAD_SURFACE = ROAD_BASIS + /* wgsl */ `
 // Returns t, a pair of slopes and a local bias for pooling. Pack 2 x 11 bits into an exactly representable
 // positive float in the otherwise unused pane slot of an opaque hit. A negative
 // value tags exposed asphalt below the survey so paint never lines a pothole.
@@ -128,21 +144,13 @@ fn roadHit(rd: vec3f, t: f32, fineCell: vec3i, face: u32, kind: u32) -> vec3f {
       let rise = select(0, 1, walk);
       let original = roadOriginal(cell.xz, grid, a, b, c) + rise;
       if (cell.y < original) {
-        return vec3f(t, select(0.0, -1.0, cell.y >= original - 7), 0.0);
+        return vec3f(t, select(0.0, select(f32(cell.y - original), -1.0, walk), cell.y >= original - 7), 0.0);
       }
       // Only after checking the live column, use the filtered metre
       // survey for both derivatives and the surface intersection.
-      let j = i + ${ROAD_SIDE * ROAD_SIDE};
-      let lo = roadRow(j - ${ROAD_SIDE});
-      let mid = roadRow(j);
-      let hi = roadRow(j + ${ROAD_SIDE});
-      let f = uv - vec2f(ij);
-      let wx = roadWeight(f.x);
-      let wz = roadWeight(f.y);
-      let rows = vec3f(dot(lo, wx), dot(mid, wx), dot(hi, wx));
-      let h = dot(rows, wz) + f32(rise);
-      let dx = roadD(f.x);
-      let grade = 0.1 * vec2f(dot(vec3f(dot(lo, dx), dot(mid, dx), dot(hi, dx)), wz), dot(rows, roadD(f.y)));
+      let surface = roadGrade(i, uv - vec2f(ij));
+      let h = surface.x + f32(rise);
+      let grade = surface.yz;
       var detail = vec4f(0.0);
       if (!walk) { detail = roadFinish(vec2f(delta) + p.xz, t / ROAD_UNIT); }
       let slope = grade + detail.zw;

@@ -475,6 +475,17 @@ A revision takes just the replacement text. A new request on that lease supersed
 
 Run `npm --prefix engine run check -- --only shader-studio` to replay the captured Astra conversation offline. The second answer changes one reflection weight from 0.44 to 0.22. The check verifies source, guarded pass-through outputs, save, reload and undo. Pixel comparisons belong to the fragment checks.
 
+## Asphalt and rain
+
+The SF player includes [asphalt.vxshader](https://github.com/voxelwright/voxelwright/blob/main/engine/shader/road/asphalt.vxshader) in the normal road pass. It imports the grazing curve from the shared examples and the paint and glint functions from [relief.vxshader](https://github.com/voxelwright/voxelwright/blob/main/engine/shader/road/relief.vxshader). Edit those sources, then regenerate and check the linked material from the repository root.
+
+```sh
+node engine/shader/road/build.mjs
+node engine/test/road-runoff.mjs
+```
+
+The renderer wraps the integer road cell before adding its local fraction, so moving the camera anchor keeps the same stones under the paint. The wetness input is the film remaining on the exposed surface. Current rainfall controls impacts separately. The material darkens bare binder and changes its roughness before lighting. The reflection pass uses the same film and pool edges without applying absorption a second time. Paint retains its own gloss. Cuts through the asphalt expose gravel that takes up water even where there are no road marks. See [asphalt and wet roads](/visual-shaders-compute) for the moving water grid.
+
 ## Rain on two surfaces
 
 The [rain material](https://github.com/voxelwright/voxelwright/blob/main/kits/weather/rain.vxshader) combines rain, surface retention and view angle. An inlaid marking or a dry pore keeps both original channels. The kit opens the published document, checks the surface inputs and packs the selected instance once. The shared grazing curve is already in the document. No Studio connection or model is needed.

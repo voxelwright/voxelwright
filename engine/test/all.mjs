@@ -128,6 +128,7 @@ let checks = [
   ['combat-v4-optics', 'node', ['test/combat-v4-optics.mjs'], true, here, { noCore: true }],
   ['ground-trails', 'node', ['test/ground-trails.mjs'], true, here, { noCore: true }],
   ['brick-surface', 'node', ['test/brick-surface.mjs'], true, here, { noCore: true }],
+  ['road-runoff', 'node', ['test/road-runoff.mjs'], true, here, { noCore: true }],
   ['ambient-air', 'node', ['test/ambient-air.mjs'], true, here, { noCore: true }],
   ['catenary-wires', 'node', ['test/catenary-wires.mjs'], true],
   ['sf-overlay-modules', 'node', ['--test', 'test/sf-overlay-modules.mjs'], false, here, { noCore: true }],

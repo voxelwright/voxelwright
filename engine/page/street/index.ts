@@ -337,6 +337,7 @@ export function street(o: StreetOptions): Street {
     get roadAsk() { return world.roadAsk },
     carOf: trafficSys.carOf,
     cars: trafficSys.cars,
+    parkedCars: trafficSys.parked,
     snapshot: trafficSys.snapshot,
     policeCars: trafficSys.policeCars,
     pushOutFoot: trafficSys.pushOutFoot,

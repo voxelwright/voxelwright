@@ -799,6 +799,7 @@ export interface Street {
   readonly placeConfig: StreetPlaceConfig
   /** Drives, parks and draws the vehicles: once a frame, before the pieces are drawn. */
   frame(dt: number, view: View): void
+  readonly parkedCars?: ReadonlyMap<number, Car>
   meshCars(view: View): readonly StreetMeshCar[]
   meshWheels(): readonly WheelVehicle[]
   huskCars(id: string, out: HuskCarPose[]): HuskCarPose[]
