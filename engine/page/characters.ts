@@ -17,6 +17,7 @@ import {
   type CanonicalClipKey,
   type CharacterAsset,
   type CharacterMaterial,
+  type CharacterPrimitive,
 } from './character-format.ts'
 import {
   braceDriverArm,
@@ -24,6 +25,7 @@ import {
   createAnimInstance,
   crowdVariety,
   stepCharacterAnim,
+  stepCharacterRootOnly,
   type CharacterAnimInstance,
   type CharacterClipOverride,
   type CharacterPoseResult,
@@ -58,19 +60,207 @@ export const MAX_CHAR_INSTANCES = 96
 export const MAX_SKINNED_NPC_DIST = 1200
 /** Slots reserved for the local player (`p.own`) so nearby/distant NPCs can never crowd out the player avatar. */
 const RESERVED_OWN_SLOTS = 2
+/** Maximum non-player slots available including the 8 spare headroom slots used for graceful crowd fade-outs (#1497). */
+export const MAX_NPC_SLOTS = MAX_CHAR_INSTANCES - RESERVED_OWN_SLOTS
 /**
  * Non-player characters drawn at most: the nearest this many, by last frame's distances. The slots between this and
- * `MAX_CHAR_INSTANCES - RESERVED_OWN_SLOTS` take people who come into range within one frame.
+ * `MAX_NPC_SLOTS` absorb incoming people and graceful shrink fade-outs so distant NPCs never pop out abruptly.
  */
-export const NPC_DRAW_BUDGET = MAX_CHAR_INSTANCES - RESERVED_OWN_SLOTS - 8
+export const NPC_DRAW_BUDGET = MAX_NPC_SLOTS - 8
 /** A body that would stand less than this share of the picture's height is not drawn (1/90: 12 pixels of 1080). */
 const MIN_BODY_SHARE = 1 / 90
 /** The outer share of the draw radius over which a body dithers out (fully drawn inside 85% of it). */
 const FADE_BAND = 0.15
 /** The draw radius never shrinks below this (cells; 100 = 10 m): within it only the slots limit who is drawn. */
 const MIN_DRAW_RADIUS = 100
-/** How fast the draw radius may grow, cells a second; it shrinks at once when the crowd budget needs it to. */
+/** How fast the draw radius may grow, cells a second. */
 const RADIUS_GROWTH = 80
+/** Exponential shrink rate (1/s) when `NPC_DRAW_BUDGET` tightens so distant NPCs glide smoothly across `FADE_BAND` (#1497). */
+export const RADIUS_SHRINK_FRAC = 2.2
+/** Minimum shrink speed (cells/s) while converging toward a tighter crowd budget. */
+export const RADIUS_SHRINK_MIN = 60
+/** Small deadband (fraction of `drawRadius`) suppressing single-frame radius chatter at steady crowd edges. */
+const RADIUS_HYST_FRAC = 0.015
+/** Skeletal animation & mesh LOD distances (world cells: 24 m for LOD 1, 50 m for LOD 2) with 3 m hysteresis (#1497). */
+export const CHAR_LOD1_DIST = 240
+export const CHAR_LOD2_DIST = 500
+export const CHAR_LOD_HYST = 30
+/** Minimum triangle count required before building a reduced LOD 2 skeletal index buffer. */
+const LOD_MIN_TRIANGLES = 400
+
+export type CharacterLodTier = 0 | 1 | 2
+
+export interface SkeletalMeshLod {
+  readonly indices: Uint32Array<ArrayBuffer>
+  readonly primitives: readonly CharacterPrimitive[]
+  readonly triangleCount: number
+}
+
+/** Selects skeletal animation & mesh LOD tier with hysteresis; the local player (`own`) always stays at LOD 0. */
+export function selectCharacterLod(distCells: number, prevLod: CharacterLodTier, own: boolean): CharacterLodTier {
+  if (own) return 0
+  if (prevLod === 0) {
+    if (distCells >= CHAR_LOD2_DIST + CHAR_LOD_HYST) return 2
+    if (distCells >= CHAR_LOD1_DIST + CHAR_LOD_HYST) return 1
+    return 0
+  }
+  if (prevLod === 1) {
+    if (distCells < CHAR_LOD1_DIST - CHAR_LOD_HYST) return 0
+    if (distCells >= CHAR_LOD2_DIST + CHAR_LOD_HYST) return 2
+    return 1
+  }
+  if (distCells < CHAR_LOD1_DIST - CHAR_LOD_HYST) return 0
+  if (distCells < CHAR_LOD2_DIST - CHAR_LOD_HYST) return 1
+  return 2
+}
+
+/**
+ * Advances the crowd draw radius smoothly for one frame (#1097, #1497):
+ * shrinks smoothly toward `NPC_DRAW_BUDGET` so distant NPCs dither cleanly through `FADE_BAND` (1 -> 0)
+ * instead of abruptly popping out, while enforcing `MAX_NPC_SLOTS` immediately on bursts so nearer NPCs
+ * are never displaced by farther ones (`farthestDrawn < nearestLeftOut`).
+ */
+export function stepCrowdDrawRadius(
+  currentRadius: number,
+  wanted: Float32Array,
+  wantedCount: number,
+  tanHalf: number,
+  dt: number,
+): number {
+  const viewCap = Math.min(
+    MAX_SKINNED_NPC_DIST,
+    DEFAULT_CHARACTER_HEIGHT_CELLS / (2 * Math.max(0.05, tanHalf) * MIN_BODY_SHARE),
+  )
+  let softTarget = viewCap
+  let hardCap = viewCap
+
+  if (wantedCount > NPC_DRAW_BUDGET) {
+    const near = wanted.subarray(0, wantedCount).sort()
+    let softCut = NPC_DRAW_BUDGET
+    while (softCut < wantedCount && near[softCut] <= near[NPC_DRAW_BUDGET - 1]) softCut++
+    if (softCut < wantedCount) softTarget = Math.min(softTarget, near[softCut])
+
+    if (wantedCount > MAX_NPC_SLOTS) {
+      let hardCut = MAX_NPC_SLOTS
+      while (hardCut < wantedCount && near[hardCut] <= near[MAX_NPC_SLOTS - 1]) hardCut++
+      if (hardCut < wantedCount) hardCap = Math.min(hardCap, near[hardCut])
+    }
+  }
+
+  softTarget = Math.max(MIN_DRAW_RADIUS, softTarget)
+  hardCap = Math.max(MIN_DRAW_RADIUS, hardCap)
+
+  const safeDt = dt > 0 && Number.isFinite(dt) ? dt : 0
+  if (softTarget < currentRadius) {
+    if (hardCap >= currentRadius && currentRadius - softTarget <= currentRadius * RADIUS_HYST_FRAC) {
+      return currentRadius
+    }
+    const expStep = currentRadius * (1 - Math.exp(-RADIUS_SHRINK_FRAC * safeDt))
+    const step = Math.max(RADIUS_SHRINK_MIN * safeDt, expStep)
+    const damped = Math.max(softTarget, currentRadius - step)
+    return Math.min(damped, hardCap)
+  }
+  return Math.min(softTarget, currentRadius + RADIUS_GROWTH * safeDt)
+}
+
+/**
+ * Builds a real reduced-triangle skeletal LOD index buffer sharing the asset's existing vertex/skin buffers (#1497).
+ * Clusters vertices strictly within identical `(dominantJoint, quantizedUV, spatialCell)` buckets so skeletal
+ * joint boundaries and UV texture seams stay intact with zero extra vertex VRAM.
+ */
+export function buildSkeletalLodIndices(asset: CharacterAsset): SkeletalMeshLod | null {
+  const nVerts = asset.vertexCount
+  const nTris = asset.triangleCount
+  if (nTris < LOD_MIN_TRIANGLES || nVerts < 100 || asset.staticVertices.length < nVerts * CHR_STATIC_FLOATS) {
+    return null
+  }
+  const verts = asset.staticVertices
+  const joints = asset.skinJoints
+  const weights = asset.skinWeights
+
+  let minX = Infinity, minY = Infinity, minZ = Infinity
+  let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity
+  const domJoint = new Uint8Array(nVerts)
+  for (let v = 0; v < nVerts; v++) {
+    const o = v * CHR_STATIC_FLOATS
+    const x = verts[o], y = verts[o + 1], z = verts[o + 2]
+    if (x < minX) minX = x; if (x > maxX) maxX = x
+    if (y < minY) minY = y; if (y > maxY) maxY = y
+    if (z < minZ) minZ = z; if (z > maxZ) maxZ = z
+    const s = v * 4
+    let bestK = s
+    if (weights[s + 1] > weights[bestK]) bestK = s + 1
+    if (weights[s + 2] > weights[bestK]) bestK = s + 2
+    if (weights[s + 3] > weights[bestK]) bestK = s + 3
+    domJoint[v] = joints[bestK] & 0x7f
+  }
+  const span = Math.max(maxX - minX, maxY - minY, maxZ - minZ, 1e-4)
+
+  const clusterAt = (gridSteps: number): SkeletalMeshLod => {
+    const invCell = gridSteps / span
+    const remap = new Uint32Array(nVerts)
+    const buckets = new Map<number, number>()
+    const cellMax = Math.min(127, Math.max(1, gridSteps))
+
+    for (let v = 0; v < nVerts; v++) {
+      const o = v * CHR_STATIC_FLOATS
+      const ix = Math.min(cellMax, Math.max(0, Math.floor((verts[o] - minX) * invCell)))
+      const iy = Math.min(cellMax, Math.max(0, Math.floor((verts[o + 1] - minY) * invCell)))
+      const iz = Math.min(cellMax, Math.max(0, Math.floor((verts[o + 2] - minZ) * invCell)))
+      // Wrap UVs into [0, 1) and bucket into 16x16 regions to prevent welding across UV seam islands.
+      const u = verts[o + 10] - Math.floor(verts[o + 10])
+      const vv = verts[o + 11] - Math.floor(verts[o + 11])
+      const iu = Math.min(15, Math.max(0, Math.floor(u * 16)))
+      const iv = Math.min(15, Math.max(0, Math.floor(vv * 16)))
+      // 36-bit collision-free integer key (7+7+7 spatial + 7 bone + 4+4 UV <= 53-bit exact safe int).
+      const key =
+        ((((ix * 128 + iy) * 128 + iz) * 128 + domJoint[v]) * 16 + iu) * 16 + iv
+      const hit = buckets.get(key)
+      if (hit !== undefined) {
+        remap[v] = hit
+      } else {
+        buckets.set(key, v)
+        remap[v] = v
+      }
+    }
+
+    const src = asset.indices
+    const out = new Uint32Array(src.length)
+    const primitives: CharacterPrimitive[] = []
+    let cursor = 0
+    for (let pi = 0; pi < asset.primitives.length; pi++) {
+      const prim = asset.primitives[pi]
+      const firstIndex = cursor
+      const end = prim.firstIndex + prim.indexCount
+      for (let i = prim.firstIndex; i + 2 < end; i += 3) {
+        const a = remap[src[i]]
+        const b = remap[src[i + 1]]
+        const c = remap[src[i + 2]]
+        if (a === b || b === c || a === c) continue
+        out[cursor++] = a
+        out[cursor++] = b
+        out[cursor++] = c
+      }
+      const indexCount = cursor - firstIndex
+      if (indexCount > 0) {
+        primitives.push({ firstIndex, indexCount, materialIndex: prim.materialIndex })
+      }
+    }
+    const indices = out.slice(0, cursor)
+    return { indices, primitives, triangleCount: (cursor / 3) | 0 }
+  }
+
+  let best = clusterAt(32)
+  if (best.triangleCount > nTris * 0.68) {
+    const coarser = clusterAt(22)
+    if (coarser.triangleCount >= nTris * 0.22 && coarser.triangleCount < best.triangleCount) best = coarser
+  } else if (best.triangleCount < nTris * 0.25) {
+    const finer = clusterAt(48)
+    if (finer.triangleCount <= nTris * 0.85 && finer.triangleCount > best.triangleCount) best = finer
+  }
+  if (best.triangleCount >= nTris * 0.88 || best.triangleCount < 60 || best.primitives.length === 0) return null
+  return best
+}
 /** Maximum joint matrices in the shared per-frame GPU skinning palette (64 chars x 64 joints avg, grows if needed). */
 const INIT_JOINT_CAPACITY = 2048
 /** Floats per `CharInstance` in the GPU storage buffer (model 16 + prevModel 16 + meta 4 + fade 4 = 40 floats = 160 bytes). */
@@ -574,6 +764,10 @@ interface GpuCharacterModel {
   readonly staticBuf: GPUBuffer
   readonly skinBuf: GPUBuffer
   readonly indexBuf: GPUBuffer
+  /** Optional reduced-triangle LOD 2 index buffer sharing `staticBuf`/`skinBuf`/`aoBuf` (#1497). */
+  readonly lodIndexBuf: GPUBuffer | null
+  readonly lodPrimitives: readonly CharacterPrimitive[] | null
+  readonly lodTriangleCount: number
   /** Baked ambient occlusion (x, 255 if absent) and material masks, `unorm8x4` per vertex. */
   readonly aoBuf: GPUBuffer
   readonly textures: GPUTexture[]
@@ -587,6 +781,7 @@ interface QueuedDraw {
   readonly slot: number
   readonly seed: number
   readonly own: boolean
+  readonly lod: CharacterLodTier
   readonly pose: CharacterPoseResult
 }
 
@@ -1302,6 +1497,7 @@ export function createCharacterRenderer(
     m.staticBuf.destroy()
     m.skinBuf.destroy()
     m.indexBuf.destroy()
+    m.lodIndexBuf?.destroy()
     m.aoBuf.destroy()
     for (const t of m.textures) t.destroy()
     for (const mat of m.materials) mat.uniform.destroy()
@@ -1432,7 +1628,9 @@ export function createCharacterRenderer(
     let staticBuf: GPUBuffer
     let skinBuf: GPUBuffer
     let indexBuf: GPUBuffer
+    let lodIndexBuf: GPUBuffer | null = null
     let aoBuf: GPUBuffer
+    const meshLod = buildSkeletalLodIndices(asset)
     const textures: GPUTexture[] = []
     const materials: GpuMaterial[] = []
 
@@ -1473,6 +1671,16 @@ export function createCharacterRenderer(
       })
       createdBuffers.push(indexBuf)
       device.queue.writeBuffer(indexBuf, 0, asset.indices)
+
+      if (meshLod) {
+        lodIndexBuf = device.createBuffer({
+          label: `char-idx-lod2-${id}`,
+          size: Math.max(4, meshLod.indices.byteLength),
+          usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST,
+        })
+        createdBuffers.push(lodIndexBuf)
+        device.queue.writeBuffer(lodIndexBuf, 0, meshLod.indices)
+      }
 
       const imgViews = new Map<string, GPUTextureView>()
       for (const [key, spec] of neededImageSlots) {
@@ -1551,6 +1759,9 @@ export function createCharacterRenderer(
       staticBuf,
       skinBuf,
       indexBuf,
+      lodIndexBuf,
+      lodPrimitives: meshLod?.primitives ?? null,
+      lodTriangleCount: meshLod?.triangleCount ?? slimAsset.triangleCount,
       aoBuf,
       textures,
       materials,
@@ -1836,24 +2047,10 @@ export function createCharacterRenderer(
       declining = {}
       farthestDrawn = farthestDrawing; nearestLeftOut = nearestLeavingOut
       farthestDrawing = -1; nearestLeavingOut = -1
-      // This frame's radius: the range, the distance at which a body is `MIN_BODY_SHARE` of the picture, and the
-      // distance of the first person past the budget (people come and go a few a frame, which the spare slots take).
-      let target = Math.min(MAX_SKINNED_NPC_DIST, DEFAULT_CHARACTER_HEIGHT_CELLS / (2 * Math.max(0.05, tanHalf) * MIN_BODY_SHARE))
-      if (wantedCount > NPC_DRAW_BUDGET) {
-        // The radius goes past the last person in the budget to the next distance beyond theirs, so people tied with
-        // them are drawn (the slots cap a tie that runs over) and no one drawn sits fully faded on the edge.
-        const near = wanted.subarray(0, wantedCount).sort()
-        let cut = NPC_DRAW_BUDGET
-        while (cut < wantedCount && near[cut] <= near[NPC_DRAW_BUDGET - 1]) cut++
-        if (cut < wantedCount) target = Math.min(target, near[cut])
-      }
-      wantedCount = 0
       const dt = radiusSeconds >= 0 ? Math.max(0, Math.min(0.1, seconds - radiusSeconds)) : 0
       radiusSeconds = seconds
-      // Never under `MIN_DRAW_RADIUS`: people that near are drawn while there are slots (a crowd all at one distance, or
-      // `claim` without one, would otherwise set the radius to it and leave every one of them out).
-      target = Math.max(MIN_DRAW_RADIUS, target)
-      drawRadius = target < drawRadius ? target : Math.min(target, drawRadius + RADIUS_GROWTH * dt)
+      drawRadius = stepCrowdDrawRadius(drawRadius, wanted, wantedCount, tanHalf, dt)
+      wantedCount = 0
       frameNo++
       evictIdleModels()
       stepBorrow()
@@ -1937,7 +2134,23 @@ export function createCharacterRenderer(
       if (jointCursor + jCount > MAX_CHAR_INSTANCES * MAX_SKIN_JOINTS) return decline('joints')
       ensureJointCapacity(gpu, jointCursor + jCount)
 
-      const pose = stepCharacterAnim(inst, p, anchorScratch, frameSeconds, p.own ? clipOverride : npcClips.get(p.seed) ?? null)
+      const lod = selectCharacterLod(distCells, inst.lodTier, Boolean(p.own))
+      inst.lodTier = lod
+      const activeOverride = p.own ? clipOverride : npcClips.get(p.seed) ?? null
+      const needsFullEval =
+        lod === 0 ||
+        !inst.hasPrevPose ||
+        activeOverride !== null ||
+        Boolean(p.ragdollPose?.limbs?.length || p.carEntry || p.vaulting || p.gettingUp || p.struck || (p.down ?? 0) > 0.05) ||
+        Boolean(p.weaponAnim && p.weaponAnim.fireAge >= 0 && p.weaponAnim.fireAge < 0.75) ||
+        inst.inertializer.active ||
+        inst.inertializer.pending ||
+        (inst.prevClip >= 0 && inst.blendElapsed < inst.blendDuration) ||
+        (lod === 1 ? ((frameNo + p.seed) & 1) === 0 : ((frameNo + p.seed) & 3) === 0)
+
+      const pose = needsFullEval
+        ? stepCharacterAnim(inst, p, anchorScratch, frameSeconds, activeOverride, lod)
+        : stepCharacterRootOnly(inst, p, anchorScratch, frameSeconds)
       inst.seenFrame = frameNo
 
       const slot = queued.length
@@ -1959,8 +2172,8 @@ export function createCharacterRenderer(
       prevJointData.set(inst.prevJoints, jointCursor * 16)
       jointCursor += jCount
 
-      queued.push({ model, slot, seed: p.seed, own: Boolean(p.own), pose })
-      lastDrawnTris += model.asset.triangleCount
+      queued.push({ model, slot, seed: p.seed, own: Boolean(p.own), lod, pose })
+      lastDrawnTris += lod >= 2 && model.lodIndexBuf ? model.lodTriangleCount : model.asset.triangleCount
       if (p.own) {
         lastPlayerClip = pose.activeClipName
         lastPlayerUpperClip = pose.upperClipName
@@ -2058,18 +2271,25 @@ export function createCharacterRenderer(
       pass.setBindGroup(1, worldGroupFor(gpu, preparedPanes))
       let lastPipe: GPURenderPipeline | null = null
       let lastModel: GpuCharacterModel | null = null
+      let lastIndexBuf: GPUBuffer | null = null
       for (let i = 0; i < queued.length; i++) {
         const q = queued[i]
         const m = q.model
+        const useLod = q.lod >= 2 && m.lodIndexBuf !== null && m.lodPrimitives !== null
+        const idxBuf = useLod ? m.lodIndexBuf! : m.indexBuf
         if (m !== lastModel) {
           pass.setVertexBuffer(0, m.staticBuf)
           pass.setVertexBuffer(1, m.skinBuf)
           pass.setVertexBuffer(2, m.aoBuf)
-          pass.setIndexBuffer(m.indexBuf, 'uint32')
           lastModel = m
         }
-        for (let pi = 0; pi < m.asset.primitives.length; pi++) {
-          const prim = m.asset.primitives[pi]
+        if (idxBuf !== lastIndexBuf) {
+          pass.setIndexBuffer(idxBuf, 'uint32')
+          lastIndexBuf = idxBuf
+        }
+        const prims = useLod ? m.lodPrimitives! : m.asset.primitives
+        for (let pi = 0; pi < prims.length; pi++) {
+          const prim = prims[pi]
           const mat = m.materials[prim.materialIndex] ?? m.materials[0]
           const pipe = pipelineFor(gpu, kind, preparedFormat, mat.doubleSided)
           if (pipe !== lastPipe) {
@@ -2087,18 +2307,25 @@ export function createCharacterRenderer(
       pass.setBindGroup(1, worldGroupFor(gpu, preparedPanes))
       let lastPipe: GPURenderPipeline | null = null
       let lastModel: GpuCharacterModel | null = null
+      let lastIndexBuf: GPUBuffer | null = null
       for (let i = 0; i < queued.length; i++) {
         const q = queued[i]
         const m = q.model
+        const useLod = q.lod >= 2 && m.lodIndexBuf !== null && m.lodPrimitives !== null
+        const idxBuf = useLod ? m.lodIndexBuf! : m.indexBuf
         if (m !== lastModel) {
           pass.setVertexBuffer(0, m.staticBuf)
           pass.setVertexBuffer(1, m.skinBuf)
           pass.setVertexBuffer(2, m.aoBuf)
-          pass.setIndexBuffer(m.indexBuf, 'uint32')
           lastModel = m
         }
-        for (let pi = 0; pi < m.asset.primitives.length; pi++) {
-          const prim = m.asset.primitives[pi]
+        if (idxBuf !== lastIndexBuf) {
+          pass.setIndexBuffer(idxBuf, 'uint32')
+          lastIndexBuf = idxBuf
+        }
+        const prims = useLod ? m.lodPrimitives! : m.asset.primitives
+        for (let pi = 0; pi < prims.length; pi++) {
+          const prim = prims[pi]
           const mat = m.materials[prim.materialIndex] ?? m.materials[0]
           const pipe = pipelineFor(gpu, 'aux', VIS_NORMAL_FORMAT, mat.doubleSided)
           if (pipe !== lastPipe) {
@@ -2139,8 +2366,11 @@ export function createCharacterRenderer(
         const fx = anchorScratch[0] + instanceData[io + 12], fy = anchorScratch[1] + instanceData[io + 13], fz = anchorScratch[2] + instanceData[io + 14]
         feet0[0] = fx - o0[0]; feet0[1] = fy - o0[1]; feet0[2] = fz - o0[2]
         feet1[0] = fx - o1[0]; feet1[1] = fy - o1[1]; feet1[2] = fz - o1[2]
-        // A body more than half faded out (#1097) casts nothing: it is at the edge of the draw radius.
-        const mask = instanceData[io + 36] < 0.5 ? 0 : shadowCascadeMask(feet0, feet1, basisU, basisV, st.cascadeRadii, st.cascade0Alone)
+        // A body more than half faded out (#1097) or in far LOD 2 (#1497) casts no dynamic sun shadow.
+        const mask =
+          queued[i].lod >= 2 || instanceData[io + 36] < 0.5
+            ? 0
+            : shadowCascadeMask(feet0, feet1, basisU, basisV, st.cascadeRadii, st.cascade0Alone)
         shadowCascades[i] = mask
         if (mask) shadowCasterCount++
       }
