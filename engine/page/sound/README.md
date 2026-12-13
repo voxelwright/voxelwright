@@ -84,7 +84,7 @@ node instrument.mjs piano --world http://127.0.0.1:5764
 ```sh
 cd ../..
 node test/sound.mjs     # the synthesiser in Node: materials, force, size, tuning, the form, the ceiling, cost
-node test/sound-audit.mjs # Node: volume sliders/mute, tab-hide pause, iOS unlock, elevated footsteps, sirens & loop cleanup
+node ../games/voxels-world/test/sound-audit.mjs # Node: volume sliders/mute, tab-hide pause, iOS unlock, elevated footsteps, sirens & loop cleanup
 node test/music.mjs     # the rules, the search and the handover between places
 node test/judged.mjs    # the sound judge (needs uv; see ../../ears/README.md)
 node test/heard.mjs     # the real page in Chrome, its sound tapped and measured

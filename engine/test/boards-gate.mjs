@@ -31,7 +31,7 @@ check('`?boards=0` hides them on the landing, whichever way it is known', () => 
 console.log('the loader asks it, and nothing else')
 const read = (rel) => readFileSync(join(here, rel), 'utf8')
 check('street-kept.ts loads the planes by `planesHere` and hands the rooftop boards only where `boardsHere` says (this fails on the page before #1043)', () => {
-  const src = read('page/main/street-kept.ts')
+  const src = read('../games/voxels-world/places/sf/main/street-kept.ts')
   assert.match(src, /import \{ boardsHere, planesHere \} from '\.\.\/boards-gate\.ts'/)
   assert.match(src, /const boardsWanted = Boolean\(LOCAL\?\.signs && !far && planesHere\(query\)\)/)
   assert.match(src, /const roofBoards = boardsHere\(query\)/)
@@ -46,7 +46,7 @@ check('the gate reads the landing flag spelled in full, so the bundles can fold 
 })
 check('no other page module reads `?boards=` to show or hide them (only `edit`, which turns the first view off)', () => {
   const hits = []
-  for (const rel of ['page/main.ts', 'page/main/camera.ts', 'page/main/local-ui.ts', 'page/main/tier2.ts', 'page/main/street-kept.ts', '../games/voxels-world/src/landing.ts', 'page/eggs.ts', 'page/boards.ts']) {
+  for (const rel of ['../games/voxels-world/places/sf/main.ts', '../games/voxels-world/places/sf/main/camera.ts', '../games/voxels-world/places/sf/main/local-ui.ts', '../games/voxels-world/places/sf/main/tier2.ts', '../games/voxels-world/places/sf/main/street-kept.ts', '../games/voxels-world/places/sf/landing.ts', 'page/eggs.ts', 'page/boards.ts']) {
     for (const line of read(rel).split('\n')) if (/query\.get\('boards'\)/.test(line) && !/=== 'edit'|!== 'edit'/.test(line)) hits.push(`${rel}: ${line.trim().slice(0, 100)}`)
   }
   assert.deepEqual(hits, [])

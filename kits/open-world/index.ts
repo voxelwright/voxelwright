@@ -22,7 +22,7 @@ import {
   type StreetPlaceOverrides,
 } from './street/types.ts'
 import { setDefaultSpeedUnit } from '../../engine/page/hud-shell.ts'
-import { heavens, localHour, type Heavens } from './almanac.ts'
+import { heavens, localHour, type Heavens } from './astronomy.ts'
 
 export {
   DEFAULT_STREET_PLACE_CONFIG,

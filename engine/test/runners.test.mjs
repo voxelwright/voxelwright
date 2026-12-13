@@ -118,7 +118,7 @@ test('SF runners preserve existing directories when building to --dist', () => {
     const marker = join(dist, 'keep.txt')
     writeFileSync(marker, 'keep the existing output')
     for (const runner of ['sf', 'sf-look', 'sf-loader']) {
-      const result = runNode(`test/${runner}.mjs`, ['--dist', dist, '--shots', dist])
+      const result = runNode(runner === "sf-loader" ? "../games/voxels-world/test/sf-loader.mjs" : `test/${runner}.mjs`, ['--dist', dist, '--shots', dist])
       assert.equal(result.status, 1, `${runner}: ${result.stderr}`)
       assert.ok(result.stderr.includes(`Output already exists at ${dist}`), result.stderr)
       assert.equal(readFileSync(marker, 'utf8'), 'keep the existing output')
@@ -196,7 +196,7 @@ test('standalone SF recovery builds a fresh distribution and reuses one with --n
       assert.equal(result.status, 0, result.stderr)
       return result.stdout.trim().split('\n').map((line) => JSON.parse(line))
     }
-    const check = ['test/sf-recovery.mjs', '--dist', dist]
+    const check = ['../games/voxels-world/test/sf-recovery.mjs', '--dist', dist]
     assert.deepEqual(run('--no-build'), [check])
     assert.deepEqual(run(), [['sf/build.mjs', '--out', dist, '--fresh-out'], check])
     assert.deepEqual(run('--no-build'), [check])
@@ -239,18 +239,18 @@ test('sf-suite.mjs rejects unknown/empty --only, exits non-zero on empty --chang
 test('every engine/test/*.mjs file is in a runner or listed in OUTSIDE_RUNNERS with a reason', () => {
   const testDir = join(here, 'test')
   const workflow = readFileSync(join(here, '../.github/workflows/check.yml'), 'utf8')
-  for (const [, path] of workflow.matchAll(/- run: node ((?:\.\.\/kits\/)?test\/[\w.-]+\.mjs)\b/g)) {
+  for (const [, path] of workflow.matchAll(/- run: node ((?:\.\.\/(?:kits|games\/voxels-world)\/)?test\/[\w.-]+\.mjs)\b/g)) {
     assert.ok(existsSync(join(here, path)), `CI runs missing engine check ${path}`)
   }
-  const files = [...readdirSync(testDir), ...readdirSync(join(here, '../kits/test'))].filter((f) => f.endsWith('.mjs')).sort()
+  const files = [...readdirSync(testDir), ...readdirSync(join(here, '../kits/test')), ...readdirSync(join(here, '../games/voxels-world/test'))].filter((f) => f.endsWith('.mjs')).sort()
   const allSrc = readFileSync(join(testDir, 'all.mjs'), 'utf8')
   const sfSrc = readFileSync(join(testDir, 'sf-suite.mjs'), 'utf8')
   const lobbySrc = readFileSync(join(testDir, 'lobby-suite.mjs'), 'utf8')
 
   const referenced = new Set([
-    ...[...allSrc.matchAll(/['"](?:\.\.\/kits\/)?test\/([a-z0-9.-]+\.mjs)['"]/g)].map((m) => m[1]),
-    ...[...sfSrc.matchAll(/['"](?:\.\.\/kits\/)?test\/([a-z0-9.-]+\.mjs)['"]/g)].map((m) => m[1]),
-    ...[...lobbySrc.matchAll(/['"](?:\.\.\/kits\/)?test\/([a-z0-9.-]+\.mjs)['"]/g)].map((m) => m[1]),
+    ...[...allSrc.matchAll(/['"](?:\.\.\/(?:kits|games\/voxels-world)\/)?test\/([a-z0-9.-]+\.mjs)['"]/g)].map((m) => m[1]),
+    ...[...sfSrc.matchAll(/['"](?:\.\.\/(?:kits|games\/voxels-world)\/)?test\/([a-z0-9.-]+\.mjs)['"]/g)].map((m) => m[1]),
+    ...[...lobbySrc.matchAll(/['"](?:\.\.\/(?:kits|games\/voxels-world)\/)?test\/([a-z0-9.-]+\.mjs)['"]/g)].map((m) => m[1]),
   ])
 
   const validKinds = new Set(['runner', 'helper', 'sf-closer', 'gpu-standalone', 'tool'])

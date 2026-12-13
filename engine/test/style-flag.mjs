@@ -120,12 +120,12 @@ check('night-only looks are gated on the night weight, so dusk keeps today\'s la
   assert.deepEqual([0, 0.35, 0.5, 1].map(styleMod.nightWeight), [1, 0, 0, 0])
   const march = readFileSync(join(here, 'page/march.ts'), 'utf8')
   assert.doesNotMatch(march, /hour\(sc\.night|= sc\.nightHorizon/, 'the style\'s night sky must be blended in by nightW, not by day alone')
-  assert.match(readFileSync(join(here, 'page/main/local-lights.ts'), 'utf8'), /addStreetLamps\(.*nightWeight\(march\.day\)\)/, 'the lamps\' night gain follows daylight, not lamp activation')
+  assert.match(readFileSync(join(here, '../games/voxels-world/places/sf/main/local-lights.ts'), 'utf8'), /addStreetLamps\(.*nightWeight\(march\.day\)\)/, 'the lamps\' night gain follows daylight, not lamp activation')
   // Round 4: the night fill's tint, grey-out and fog colour are blended in by nightW, and the default controls leave the
   // fill and fog numbers exactly as they were (tint 1, grey 0.55, fog [0.07, 0.065, 0.075]).
   assert.match(march, /fillGrey = 0\.55 \* \(1 - sc\.nightFillChroma \* nightW\), fillTint = mix\(white, sc\.nightFillTint, nightW\)/, 'night fill tint and chroma follow nightW')
   assert.match(march, /mix\(DEFAULT_SKY_CONTROLS\.nightFogTint, sc\.nightFogTint, nightW\)/, 'night fog tint follows nightW')
-  assert.match(readFileSync(join(here, 'page/main/frame-overlays.ts'), 'utf8'), /const froxelNight = STYLE_C \? nightWeight\(march\.day\) : 0/, 'the froxel fog\'s cobalt night ambient follows the night weight, so dusk keeps today\'s')
+  assert.match(readFileSync(join(here, '../games/voxels-world/places/sf/main/frame-overlays.ts'), 'utf8'), /const froxelNight = STYLE_C \? nightWeight\(march\.day\) : 0/, 'the froxel fog\'s cobalt night ambient follows the night weight, so dusk keeps today\'s')
 })
 
 check('the rain night\'s wall terms follow the rain amount and the car\'s GI-off fill follows the frame\'s GI, so the clear night keeps round 4 (#1117 round 5)', () => {
@@ -138,7 +138,7 @@ check('the rain night\'s wall terms follow the rain amount and the car\'s GI-off
   assert.match(hero, /localLampFrame: vec4f,\$\{STYLE_C \? ' night: vec4f,' : ''\}/, 'the `night` vec4f is the view\'s last field, under Style C only')
   assert.match(hero, /viewWords\[68\] = view\.giActive === false \? 0 : 1/, 'GI counts as on unless a caller says it is off (workbench and podium keep today\'s car)')
   assert.match(hero, /select\(\$\{HERO_NIGHT_NO_GI\.toFixed\(2\)\}, 1\.0, view\.night\.x > 0\.5\)/, 'the GI-off boost fires only where the frame says GI is off')
-  assert.match(readFileSync(join(here, 'page/main/frame-overlays.ts'), 'utf8'), /heroViewScratch\.giActive = giActive/, 'the street car takes the frame\'s GI state')
+  assert.match(readFileSync(join(here, '../games/voxels-world/places/sf/main/frame-overlays.ts'), 'utf8'), /heroViewScratch\.giActive = giActive/, 'the street car takes the frame\'s GI state')
 })
 
 check('fadeSkyControls: today\'s values at k = 0, the style\'s at k = 1, and the switch off is untouched at every k (#1051)', () => {
@@ -172,7 +172,7 @@ check('fogBank: thin haze is not a bank, a real bank is (#1051)', () => {
 })
 
 check('frame-scene fades the Style C sky by sun height and keeps it for fog (golden hour must not turn cobalt, #1051)', () => {
-  const src = readFileSync(join(here, 'page', 'main', 'frame-scene.ts'), 'utf8')
+  const src = readFileSync(join(here, '../games/voxels-world/places/sf/main', 'frame-scene.ts'), 'utf8')
   assert.match(src, /styleFade = Math\.max\(skyDayFade\(physSun\[1\]\), Math\.min\(1, fogLvl \* 2\)\)/)
   assert.match(src, /fadeSkyControls\(getSkyControls\(\), styleFade, skyControlsScratch\)/)
   assert.match(src, /horizonWarm = goldenWarmAmount\(skyControls, physSun\[1\], fogLvl\)/)
@@ -250,7 +250,7 @@ check('style.ts is the sole page module reading ?style from URL query params', (
     if (/\.(?:get|has)\(\s*['"]style['"]\s*\)/.test(src)) offenders.push(file)
   }
   assert.deepEqual(offenders, [], `only style.ts may read ?style: found ${offenders.join(', ')}`)
-  const frameSceneSrc = readFileSync(join(pageDir, 'main', 'frame-scene.ts'), 'utf8')
+  const frameSceneSrc = readFileSync(join(here, '../games/voxels-world/places/sf/main', 'frame-scene.ts'), 'utf8')
   assert.doesNotMatch(frameSceneSrc, /Math\.max\(\s*0\.65\s*,/, 'frame-scene.ts must use skyControls.atmoHazeFloor, not hardcoded 0.65')
   assert.match(frameSceneSrc, /Math\.max\(\s*skyControls\.atmoHazeFloor\s*,/, 'frame-scene.ts must clamp atmoHaze with skyControls.atmoHazeFloor')
 })

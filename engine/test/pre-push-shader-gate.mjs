@@ -64,7 +64,7 @@ const SHADER_RENDER_PATH_RE = new RegExp(
       'engine/page/dynamic-shadows\\.ts$',
       'engine/page/env-probe\\.ts$',
       'engine/page/gpu-frame-cost\\.ts$',
-      'engine/page/main/(?:pipelines|frame-loop|frame-scene|frame-overlays)\\.ts$',
+      'games/voxels-world/places/sf/main/(?:pipelines|frame-loop|frame-scene|frame-overlays)\\.ts$',
       'engine/shader/',
       'engine/blocks/pass\\.ts$',
       '.*wgsl.*\\.ts$',

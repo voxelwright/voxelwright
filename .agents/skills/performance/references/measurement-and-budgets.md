@@ -6,9 +6,9 @@ All constants below come from opened sources in [../sources.md](../sources.md) o
 
 | Target | Budget | Source / ground truth |
 |---|---|---|
-| 60 Hz display | 16.67 ms/frame | Standard refresh; `engine/page/main.ts` default `frameMs` |
+| 60 Hz display | 16.67 ms/frame | Standard refresh; `games/voxels-world/places/sf/main.ts` default `frameMs` |
 | 120 Hz display (ProMotion Mac/iPhone) | 8.33 ms/frame | Standard refresh; `main.ts` adapts `fastestMs` every 120 frames |
-| Idle landing view | 33.33 ms (30 Hz) | `REST_MS = 1000 / 30` in `engine/page/main.ts` |
+| Idle landing view | 33.33 ms (30 Hz) | `REST_MS = 1000 / 30` in `games/voxels-world/places/sf/main.ts` |
 | Clocked GPU aim | 85% of the frame for the timed march plus output-size passes | `GOVERNOR_DEFAULTS.aimShare` in `engine/page/res-governor.ts` ([dynamic-resolution.md](dynamic-resolution.md)) |
 | Phone CPU-bound threshold | `workCpuMs > budget * 0.72` | `GOVERNOR_DEFAULTS.cpuBoundShare` in `engine/page/res-governor.ts` (excludes swapchain wait) |
 | iOS `WebContent` hard kill (jetsam) | 2048 MiB (`LIMIT_MB`) | Owner's iPhone JetsamEvent; `engine/test/webkit-footprint.mjs` |

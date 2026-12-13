@@ -738,7 +738,7 @@ async function writeHub(studio, kitCss, build) {
     import * as hardware from '../../engine/kit/src/core/hardware-theme.js'
     import { renderer } from '../../engine/kit/src/engine.js'
     import { lightInstrument } from './ui-kit-gpu.ts'
-    import { latLon, place } from '../../engine/page/bay.ts'
+    import { latLon, place } from '../../engine/runtime/utm.ts'
     import { MapGpu, projectMapPoint } from '../../engine/page/map-gpu.ts'
     import { parseMap } from '../../engine/page/nav-data.ts'
     import { parseSave, SAVE_KEY } from '../../engine/page/save.ts'

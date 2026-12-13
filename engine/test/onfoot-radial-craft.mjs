@@ -231,7 +231,7 @@ check('health and the weapon strip are one height, --hud-strip-h', () => {
   assert.match(pod, /block-size: var\(--hud-strip-h, \d+px\);/)
   assert.match(pod, /min-block-size: 0;/, 'and no inherited minimum makes it taller')
   // (The strip of health is border-box too, police-ui.ts: `.police-hud *`.)
-  assert.match(read('page/police-ui.ts'), /\.police-hud, \.police-hud \* \{ box-sizing: border-box; \}/)
+  assert.match(read('../games/voxels-world/src/police-ui.ts'), /\.police-hud, \.police-hud \* \{ box-sizing: border-box; \}/)
 })
 check('the weapon strip is one line, `<mag> / ∞ · NAME` and its silhouette, with no TAB and no ACC', () => {
   assert.match(playCss, /#realm \.held \.wp-read \{ display: flex; align-items: baseline;[^}]*white-space: nowrap;/)

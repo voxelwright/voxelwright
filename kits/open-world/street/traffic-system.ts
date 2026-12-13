@@ -20,7 +20,6 @@ import {
 } from '../../../engine/page/traffic-ai.ts'
 import type { MacroArchetype } from '../../../engine/page/junction-graph.ts'
 import { BODY_SPAWN, mark } from '../../../engine/page/pace-probe.ts'
-import { introPlant } from '../../../engine/page/intro/plant.ts'
 import {
   CABLE_SPEED,
   CYCLE,
@@ -496,7 +495,7 @@ export function createTrafficSystem(
       if (opts.hidden && tc.lastView && !tc.unseen(x, z, tc.lastView)) return null
       const given = opts.road ? roads.get(opts.road) : undefined
       const near = roadsNearPoint(x, z, 300)
-      const onLayer = opts.layer !== undefined && !introPlant('layerblind') ? near.filter((r) => r.layer === opts.layer) : near
+      const onLayer = opts.layer !== undefined && !tc.o.ignoreRacerLayers ? near.filter((r) => r.layer === opts.layer) : near
       const under = given
         ? { road: given, s: opts.s ?? onLine(given, x, z).s, right: onLine(given, x, z).right, against: false }
         : roadUnder(onLayer.length ? onLayer : near, x, z, Math.cos(opts.heading), Math.sin(opts.heading), laneOff)

@@ -309,7 +309,7 @@ Cloudflare evaluates Single Redirects before the Worker. Install `world-blog-rul
 
 ## Studio
 
-The VWS-01 Studio Hub ships with its own bundled module, stylesheet, wordmark and switch sounds under `/studio/hub/`. Its map reads `/bay/map.bin` from the same-origin realm Worker and uses the game’s map renderer in WebGPU mode. Lite uses the same streets and coastline in a 2D canvas, with CSS hardware. The browser’s saved place supplies the map beacon. The game releases stay on the realm Worker. [Studio Hub](/studio#the-studio-hub)
+The VWS-01 Studio Hub ships with its own bundled module, stylesheet, wordmark and switch sounds under `/studio/hub/`. Its map reads `/bay/map.bin` from the same-origin realm Worker and uses the game’s map renderer in WebGPU mode. Lite uses the same streets and coastline in a 2D canvas, with CSS hardware. The map uses the engine’s shared projection in `engine/runtime/utm.ts` to position the beacon at the browser’s saved place. The game releases stay on the realm Worker. [Studio Hub](/studio#the-studio-hub)
 
 The Signal Desk in Finish & Fittings previews hardware independently until **Apply to workspace** saves the build in this browser. Studio and the game share those settings. The Hub’s **Light** dial updates the shared build as it turns.
 

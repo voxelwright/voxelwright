@@ -63,7 +63,7 @@ speed in cells/s × 0.36 is km/h.
   the wall clock (`things.mjs`), so under `world.clock` its seconds are wall seconds.
 - **The page's frame** (`stepFrameClock` in `engine/page/steer.ts`): `dt = min(0.1, gap / 1000)` s; a gap over
   500 ms, a resume or the end of a rest is a `discontinuity`. While `paused` or the map is open, `frame` in
-  `engine/page/main.ts` returns early after calling `watchers` with the raw gap; stunts, delivery, the spells'
+  `games/voxels-world/places/sf/main.ts` returns early after calling `watchers` with the raw gap; stunts, delivery, the spells'
   flights and the fight are not stepped.
 
 ## The material table
@@ -155,8 +155,8 @@ Each is the page's alone unless the Authority section says otherwise. Paths are 
 | Blast × support | `support.rs` after `bodies_blast` | handled | `support.rs` tests (`a_house_with_its_ground_floor_blasted_out_comes_down_and_stays_down`) | world |
 | Blast × CHARGED cells | `go_up` in `bodies.rs` | handled | `engine/test/chain.mjs` | world |
 | Thrown thing × ghost | `heed` in `blows.mjs`; rules hear `struck` | handled; each thing strikes a person once, the same pair again after `AGAIN = 400` ms | `engine/test/blows.mjs`, `ghost.mjs`, `blows-swap.mjs` | world |
-| Fall or collision × player | A landing reports descent speed; a crash reports closing speed | Local damage uses the landing, solver or ambient traffic contact. Ground contact on foot is counted by the landing alone | `kits/test/player-recovery.mjs` | page; shared ghost contacts come from the world |
-| Blast × player | Solo strike and solver bursts; shared blast reports from `world.mjs` | Damage falls with distance. At zero health the same recovery handles the move | `kits/test/player-recovery.mjs`, `blows-swap.mjs` | page for solo, world for shared contacts |
+| Fall or collision × player | A landing reports descent speed; a crash reports closing speed | Local damage uses the landing, solver or ambient traffic contact. Ground contact on foot is counted by the landing alone | `games/voxels-world/test/player-recovery.mjs` | page; shared ghost contacts come from the world |
+| Blast × player | Solo strike and solver bursts; shared blast reports from `world.mjs` | Damage falls with distance. At zero health the same recovery handles the move | `games/voxels-world/test/player-recovery.mjs`, `blows-swap.mjs` | page for solo, world for shared contacts |
 | Player cannon or rule hazard × ghost | `blows.mjs` reports cannon or thrown object hits to the struck page | The page's health owner handles the hit and ignores it during recovery. Scripted pushes only move the body | `engine/test/blows-swap.mjs`, `player-recovery.mjs` | world for the contact |
 | Held thing thrown × actor or seat | `heed`: `from?.thing` at `speed >= 30` puts them down 2500 ms | handled | `engine/test/hold.mjs` (thrown, landed); the knock-down: not checked | world |
 | Driven thing × ghost | ghosts meet "what drives" (`blows.mjs` header) | handled; riders have no ghost | `engine/test/blows.mjs` ("A car driven into her") | world |
@@ -170,7 +170,7 @@ Each is the page's alone unless the Authority section says otherwise. Paths are 
 | Rule build × another rule's build | `put` in `built.mjs` refuses cells another rule's build holds | handled | `plugins/build/check.mjs` | world |
 | Rule's tuning × things it did not bring | `made.get(id) === rule.id` in `things.mjs` | refused by design | none found (`engine/test/tough.mjs` covers ranges and timing) | world |
 | Rule taken out × what it set | `drop` in `world.mjs` calls `.dropped` on hands, plugins, about, bodies, things and builds, and `minds.drop` | partly: `blows.mjs` has no `dropped`, so a `world.down` it set runs its time; `bodies.mjs` keeps one rule id per person (`can`), so with two rules on one person dropping either is wrong; the matter plugin has no `dropped`, so weights outlive the rule (#410) | `engine/test/powers.mjs`, `brings.mjs` | world |
-| Carving (Cleave) × support | `cleave` ask to the mover; `cleft` returns when `far` | page only | `engine/test/cleave-clock.mjs` (gesture only) | page |
+| Carving (Cleave) × support | `cleave` ask to the mover; `cleft` returns when `far` | page only | `games/voxels-world/test/cleave-clock.mjs` (gesture only) | page |
 | Rocket × shared world | `strike` posts `{ blast }` | crater shared, shockwave not | not checked | world for the crater |
 | Stunts, delivery × crash | `voxelwright:crash`, `alive.struck` | page only; see Page mechanics for today's units and list | `engine/test/stunts.mjs`, `delivery.mjs` | page |
 | Delivery × stunts (one car) | both read `alive.riding`, `telemetry`, `struck` | uncoupled, by design | none | page |

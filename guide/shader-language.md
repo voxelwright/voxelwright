@@ -481,7 +481,7 @@ The SF player includes [asphalt.vxshader](https://github.com/voxelwright/voxelwr
 
 ```sh
 node engine/shader/road/build.mjs
-node engine/test/road-runoff.mjs
+node games/voxels-world/test/road-runoff.mjs
 ```
 
 The renderer wraps the integer road cell before adding its local fraction, so moving the camera anchor keeps the same stones under the paint. The wetness input is the film remaining on the exposed surface. Current rainfall controls impacts separately. The material darkens bare binder and changes its roughness before lighting. The reflection pass uses the same film and pool edges without applying absorption a second time. Paint retains its own gloss. Cuts through the asphalt expose gravel that takes up water even where there are no road marks. See [asphalt and wet roads](/visual-shaders-compute) for the moving water grid.

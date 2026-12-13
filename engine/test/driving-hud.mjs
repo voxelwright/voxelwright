@@ -220,7 +220,7 @@ check('by touch they stay: none of that is outside pointer: fine (#1333)', () =>
 })
 check('the stars stand in the top right corner itself, in Vermilion', () => {
   assert.match(playCss.inside, /html\[data-hud\]\.riding\.driving[^{]*\.police-hud \.ph-wanted \{ top: var\(--vx-hud-edge-top, 9px\); right: var\(--vx-hud-edge-right, 9px\); \}/)
-  assert.match(read('page/police-ui.ts'), /\.police-hud \.ph-star\.on \{\s*fill: var\(--vx-vermilion/)
+  assert.match(read('../games/voxels-world/src/police-ui.ts'), /\.police-hud \.ph-star\.on \{\s*fill: var\(--vx-vermilion/)
 })
 check('health: nothing at full, there on a hit, gone 10 s after it unless below half (#1378)', () => {
   const h = createHealthVisibility()
@@ -230,7 +230,7 @@ check('health: nothing at full, there on a hit, gone 10 s after it unless below 
   assert.equal(h.update(80, 100, 11_001), false, 'damaged but above half, 10 s on: the world is clear again')
   assert.equal(h.update(30, 100, 20_000), true)
   assert.equal(h.update(30, 100, 60_000), true, 'below half it stays')
-  assert.match(read('page/police-ui.ts'), /healthShown\.update\(snap\.health, snap\.maxHealth, now\)/)
+  assert.match(read('../games/voxels-world/src/police-ui.ts'), /healthShown\.update\(snap\.health, snap\.maxHealth, now\)/)
 })
 check('health: a smaller maximum is no hit, a restore to full hides it, one fading flash is one hit (review of #1387)', () => {
   const h = createHealthVisibility()
@@ -245,11 +245,11 @@ check('health: a smaller maximum is no hit, a restore to full hides it, one fadi
   assert.equal(g.update(75, 100, 1000), true)
   assert.equal(g.update(75, 100, 10_999), true)
   assert.equal(g.update(75, 100, 11_001), false, 'one 25 HP hit: gone 10 s after it')
-  const police = read('page/police-ui.ts')
+  const police = read('../games/voxels-world/src/police-ui.ts')
   assert.match(police, /if \(v\.hitFlash > lastFlash \+ 0\.02\) healthShown\.hurt\(now\)\n\s*lastFlash = v\.hitFlash/, 'only the flash rising is a hit, not each frame it fades over')
 })
 check('the health LEDs stay Signal Emerald at every level: only the + glyph takes the warning tones', () => {
-  for (const src of [read('page/police-ui.ts'), read('page/play-hud/play-hud.css'), html]) assert.doesNotMatch(src, /data-tone="(warn|low)"\][^{]*\.ph-health-seg/)
+  for (const src of [read('../games/voxels-world/src/police-ui.ts'), read('page/play-hud/play-hud.css'), html]) assert.doesNotMatch(src, /data-tone="(warn|low)"\][^{]*\.ph-health-seg/)
 })
 
 console.log('\n4. the stunt combo in the event banner')
@@ -677,7 +677,7 @@ check('driving, health is a slim strip under the minimap, its width, and the min
   assert.ok(lift >= strip + 2 && lift <= strip + 6, `the minimap lifts ${lift} px over a ${strip} px strip`)
   // (The minimap sits at max(18px, safe bottom), left the same: minimap.ts. The strip shares both, so it is under it.)
   assert.match(read('page/minimap/minimap.css'), /#minimap \{\n  position: fixed;\n  left: max\(18px, env\(safe-area-inset-left\)\);\n  bottom: max\(18px, env\(safe-area-inset-bottom\)\);/)
-  assert.match(read('page/police-ui.ts'), /background: var\(--vx-signal-emerald, #2ee578\);/, 'Signal Emerald LEDs')
+  assert.match(read('../games/voxels-world/src/police-ui.ts'), /background: var\(--vx-signal-emerald, #2ee578\);/, 'Signal Emerald LEDs')
   assert.match(read('kit/css/hardware-v2.css'), /--vx-signal-emerald: #2ee578;/)
 })
 

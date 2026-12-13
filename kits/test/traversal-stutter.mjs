@@ -381,7 +381,7 @@ test('hero-mesh vertexOcclusion, markBaselineSupported, and surfaceMaskLevels ma
   assert.ok(scopeBlock, 'pushErrorScope block present')
   const scopeCodeOnly = scopeBlock[0].replace(/\/\/[^\n]*/g, '')
   assert.doesNotMatch(scopeCodeOnly, /\bawait\b/, 'must not await between pushErrorScope and popErrorScope')
-  assert.match(read('page/main/pipelines.ts'), /createHeroRenderer\(device,\s*(?:fetch|fetchStored|fetchCarAsset),\s*gpu\.sceneFormat(?:\s*,|\))/)
+  assert.match(read('../games/voxels-world/places/sf/main/pipelines.ts'), /createHeroRenderer\(device,\s*(?:fetch|fetchStored|fetchCarAsset),\s*gpu\.sceneFormat(?:\s*,|\))/)
 })
 
 test('street.ts keeps prior cableBases across light updates and prunes minGap identically', async () => {
@@ -860,10 +860,10 @@ test('gameplay stutter & latency guards stay wired across rendering, audio, stre
   assert.match(read('page/decals.ts'), /rg11b10ufloat-renderable/, 'decals.ts must pre-warm rg11b10ufloat world-decals pipeline')
   assert.match(read('page/pieces.ts'), /rgba16float/, 'pieces.ts must pre-warm rgba16float alpha pipeline')
   assert.match(read('page/wheels.ts'), /rgba16float/, 'wheels.ts must pre-warm rgba16float alpha pipeline')
-  const pipelinesSrc = read('page/main/pipelines.ts')
-  const frameLoopSrc = read('page/main/frame-loop.ts')
-  const frameSceneSrc = read('page/main/frame-scene.ts')
-  const frameOverlaysSrc = read('page/main/frame-overlays.ts')
+  const pipelinesSrc = read('../games/voxels-world/places/sf/main/pipelines.ts')
+  const frameLoopSrc = read('../games/voxels-world/places/sf/main/frame-loop.ts')
+  const frameSceneSrc = read('../games/voxels-world/places/sf/main/frame-scene.ts')
+  const frameOverlaysSrc = read('../games/voxels-world/places/sf/main/frame-overlays.ts')
   assert.match(pipelinesSrc, /blit\.warmLook\(\)/, 'pipelines.ts must pre-warm glow look pipelines in secondary warmup')
   assert.match(frameLoopSrc, /world\.takeBudgetMs\s*=\s*2/, 'frame-loop.ts must enable budgeted World column take() after seen.near')
   assert.match(frameLoopSrc, /gpuInFlight\s*=\s*clock\.busy/, 'frame-loop.ts must piggyback GPU backpressure on clock.busy instead of per-frame onSubmittedWorkDone')

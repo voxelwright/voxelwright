@@ -730,8 +730,8 @@ const faceSet = (index) => {
 
 // ── Off by default: no import, no draw ──
 {
-  const boot = readFileSync(join(here, 'page/main/stage-boot.ts'), 'utf8')
-  const overlays = readFileSync(join(here, 'page/main/frame-overlays.ts'), 'utf8')
+  const boot = readFileSync(join(here, '../games/voxels-world/places/sf/main/stage-boot.ts'), 'utf8')
+  const overlays = readFileSync(join(here, '../games/voxels-world/places/sf/main/frame-overlays.ts'), 'utf8')
   const imports = [...boot.matchAll(/import\(huskMod\)/g)]
   assert.equal(imports.length, 1, 'stage-boot imports the husk view in one place')
   assert.match(boot, /const ensureHusk = \(\) => husk \?\?= \(import\(huskMod\)/, 'the import is lazy, behind ensureHusk')

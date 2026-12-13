@@ -8,7 +8,7 @@ import { gpsHeaderView, hudZoom, HUD_PREFS_EVENT, loadSpeedUnit, nextTurn, type 
 import { loadRecents } from "../map-search.ts"
 import { detectShiftActive, uiIconSvg } from "../world-map-ui.ts"
 import type { MapData } from "../nav-data.ts"
-import type { PlacesPayload } from "../neighborhood.ts"
+import type { PlacesPayload } from "../places-data.ts"
 import { TOAST_MS, type MapCameraSnapshot, type MapDiveState, type MapSystem, type MapSystemOptions } from "./types.ts"
 import { buildStreetLabels, clamp, crossStreet, glyphSprites, wrapAngle } from "./helpers.ts"
 import type { MapShared } from "./state.ts"

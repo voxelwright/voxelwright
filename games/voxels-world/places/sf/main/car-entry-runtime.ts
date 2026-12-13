@@ -1,0 +1,420 @@
+// Live runtime bridge for the physical car-entry sequence (#1279):
+// connects `car-entry.ts` (`CarEntryController`) to `Me`, `Living`, `Street`, `Input`, `PlayerHealth`,
+// audio, and roof-safe exterior third-person camera placement.
+import { actions } from '../../../../../engine/page/actions.ts'
+import {
+  createCarEntryController,
+  rotateQuat,
+  type CarEntryAbortReason,
+  type CarEntryController,
+  type CarEntryTarget,
+} from '../../../../../engine/page/car-entry.ts'
+import { clearWay, roomAfter, standsBy } from '../../../../../engine/page/eye.ts'
+import type { Input } from '../../../../../engine/page/input.ts'
+import { powertrainOf, type Living, type Thing } from '../../../../../engine/page/living.ts'
+import { behindAt, type Me } from '../../../../../engine/page/person.ts'
+import { wrap } from '../../../../../engine/page/eye.ts'
+import type { PlayerHealth } from '../../../../../engine/page/damage-events.ts'
+import type { Pose } from '../../../../../engine/page/realms.ts'
+import type { Street } from '../../../../../engine/page/street-api.ts'
+import { M } from '../../../../../engine/page/main/types.ts'
+
+const EYES_CELLS = 16.5
+/** Vertical focus height above the player's feet during car entry (cells; 1.2 m chest/door beltline). */
+export const ENTRY_CAM_FOCUS_Y = 12.0
+/** Camera distance behind focus during approach/open/pull (cells; expands toward `drive-cam` `close` during `enter`). */
+export const ENTRY_CAM_BACK = 50
+/** Vertical offset above focus (cells; compared to `BEHIND.desk.over = 2` on `EYES = 16.5` in `person.ts`). */
+export const ENTRY_CAM_OVER = 1.5
+/** Horizontal shoulder offset during exterior phases (cells; fades to 0 by seated handoff). */
+export const ENTRY_CAM_ASIDE = 5.0
+/** Gentle downward framing pitch matching `drive-cam.ts` `close` mode (radians; ~-6 deg). */
+export const ENTRY_CAM_PITCH = -0.105
+
+export interface CarEntryRuntimeDeps {
+  readonly getMe: () => Me
+  readonly getAlive: () => Living
+  readonly getStreetLife: () => Street | null
+  readonly input: Input
+  readonly pose: Pose & { tilt?: [number, number, number, number] }
+  readonly playerHealth: PlayerHealth
+  readonly kind: (x: number, y: number, z: number) => number
+  readonly clearWay?: (hx: number, hy: number, hz: number, ox: number, oy: number, oz: number) => number
+  readonly groundUnder: (x: number, y: number, z: number) => number
+  readonly onDoorOpenSound?: (powertrain?: string) => void
+}
+
+export interface CarEntryRuntime {
+  readonly controller: CarEntryController
+  readonly active: boolean
+  startForLiving(thing: Thing): boolean
+  exitLiving(thing: Thing): boolean
+  startForStreet(target: CarEntryTarget): boolean
+  frame(dt: number): boolean
+  cancel(reason?: CarEntryAbortReason): boolean
+  reset(): void
+}
+
+export function createCarEntryRuntime(deps: CarEntryRuntimeDeps): CarEntryRuntime {
+  const { getMe, getAlive, getStreetLife, input, pose, playerHealth, kind, clearWay: clearWayFast, groundUnder, onDoorOpenSound } = deps
+  const stands = standsBy(kind, clearWayFast)
+  const ctrl = createCarEntryController({ solidAt: stands })
+
+  let modeLeave: (() => void) | null = null
+  let cancelPressed = false
+  let freshMovePress = false
+  let jumpWas = false
+  let escapeLeave: (() => void) | null = null
+  let camRoom = 1
+  let camFocusX = 0
+  let camFocusY = 0
+  let camFocusZ = 0
+  let hasCamFocus = false
+  let userPitched = false
+  let userOrbited = false
+  let chaseBlend = 0
+
+  const releaseMode = (): void => {
+    modeLeave?.()
+    modeLeave = null
+    escapeLeave?.()
+    escapeLeave = null
+    cancelPressed = false
+    freshMovePress = false
+  }
+
+  const attachMode = (): void => {
+    releaseMode()
+    camRoom = 1
+    hasCamFocus = false
+    userPitched = false
+    userOrbited = false
+    chaseBlend = 0
+    jumpWas = actions.held(input, 'jump')
+    // A browser may release the pointer on Escape without ever sending the key.
+    escapeLeave = input.onPointerEscape?.(() => { cancelPressed = true; return true }) ?? null
+    modeLeave = input.push({
+      name: 'car-entry',
+      keepHeld: true,
+      key: (code, e) => {
+        if (code === 'Escape' || actions.matches('jump', code)) {
+          if (code === 'Escape') e?.preventDefault()
+          cancelPressed = true
+          return true
+        }
+        // Swallow duplicate Enter-Vehicle presses while already entering so nothing resets mid-sequence.
+        if (actions.matches('vehicle', code)) return true
+        if (!e?.repeat && (
+          actions.matches('moveForward', code) ||
+          actions.matches('moveBack', code) ||
+          actions.matches('moveLeft', code) ||
+          actions.matches('moveRight', code)
+        )) {
+          freshMovePress = true
+        }
+        return false
+      },
+    })
+  }
+
+  const wrapLivingThing = (thing: Thing): CarEntryTarget => {
+    const alive = getAlive()
+    const pt = powertrainOf(thing)
+    return {
+      id: `living:${thing.id}`,
+      spec: {
+        size: thing.size,
+        front: thing.motor.front,
+        seats: thing.seats,
+        door: alive.driverDoor?.(thing) ?? getStreetLife()?.entryTargetForThing?.(thing)?.spec.door,
+        ...(thing.cabin ? { cabin: thing.cabin } : {}),
+        kind: thing.controls === 'drive' && pt === 'scooter' ? 'scooter' : 'car',
+      },
+      powertrain: pt,
+      sample() {
+        if (!thing.alive) return null
+        const w = alive.where(thing)
+        if (!w) return null
+        const center = alive.placeLocal?.(thing, [thing.size[0] * 0.5, thing.size[1] * 0.5, thing.size[2] * 0.5]) ?? w.at
+        const speed = thing.state?.horizontalSpeed ?? Math.abs(thing.state?.speed ?? 0)
+        return {
+          alive: true,
+          center,
+          rot: w.rot,
+          speed,
+          placeLocal(local) {
+            const p = alive.placeLocal?.(thing, local)
+            if (p) return p
+            const com = w.com ?? [thing.size[0] * 0.5, thing.size[1] / 3, thing.size[2] * 0.5]
+            const off = rotateQuat(w.rot, [local[0] - com[0], local[1] - com[1], local[2] - com[2]])
+            return [w.at[0] + off[0], w.at[1] + off[1], w.at[2] + off[2]]
+          },
+        }
+      },
+      hasOccupant() { return false },
+      setDoorAngle(rad) {
+        thing.doorFL = rad > 0.001 ? rad : 0
+      },
+      completeMount() {
+        if (!thing.alive) return 'failed'
+        thing.doorFL = 0
+        alive.mount(thing, { byPlayer: true })
+        return 'mounted'
+      },
+    }
+  }
+
+  const canStart = (): { me: Me; feet: NonNullable<Me['feet']> } | null => {
+    const me = getMe()
+    const alive = getAlive()
+    if (!me.on || !me.feet || alive.riding || ctrl.active) return null
+    if (playerHealth.health <= 0 || me.isDown) return null
+    return { me, feet: me.feet }
+  }
+
+  /**
+   * True when the request is the sequence's to accept or refuse, so the caller must not mount instantly.
+   * False only when there is no body on foot to animate (the free camera).
+   */
+  const startTarget = (target: CarEntryTarget): boolean => {
+    const me = getMe()
+    if (!me.on || !me.feet) return false
+    const ready = canStart()
+    if (ready && ctrl.start(target, ready.feet.at, ready.feet.yaw)) {
+      attachMode()
+      ready.me.carEntryPose = ctrl.pose
+    }
+    return true
+  }
+
+  const startForLiving = (thing: Thing): boolean => {
+    // Flying, hovering and ridden things have no car door: they are mounted directly.
+    if (thing.controls && thing.controls !== 'drive') return false
+    const streetTarget = getStreetLife()?.entryTargetForThing?.(thing) ?? null
+    return startTarget(streetTarget ?? wrapLivingThing(thing))
+  }
+
+  const startForStreet = (target: CarEntryTarget): boolean => startTarget(target)
+
+  const groundAt = (x: number, z: number, refY: number): number => groundUnder(x, refY + 10, z)
+
+  const exitLiving = (thing: Thing): boolean => {
+    const alive = getAlive()
+    if (alive.riding !== thing || !thing.cabin?.enclosed || playerHealth.health <= 0) return false
+    if (!ctrl.startExit(wrapLivingThing(thing), groundAt)) return false
+    // Release control through the usual ride path. Spawn the on-foot body once,
+    // at the checked landing. The sequence draws and turns the body
+    // until its feet catch up, so no second driver is visible inside the car.
+    const outside = ctrl.safeExteriorAt!
+    const cameraYaw = pose.yaw
+    pose.x = outside[0] / M
+    pose.y = (outside[1] + EYES_CELLS) / M
+    pose.z = outside[2] / M
+    pose.tilt = undefined
+    alive.mount(null, { keepEyePosition: true })
+    pose.yaw = cameraYaw
+    attachMode()
+    getMe().carEntryPose = ctrl.pose
+    return true
+  }
+
+  const restoreOnFoot = (me: Me): void => {
+    me.carEntryPose = null
+    if (!me.on || playerHealth.health <= 0) return
+    const safe = ctrl.safeExteriorAt
+    const cur = me.feet
+    if (safe && (!cur || Math.hypot(safe[0] - cur.at[0], safe[2] - cur.at[2]) > 2.0)) {
+      // `walk(false)` puts the eye back on the old body, so the safe spot is written after it.
+      me.walk(false)
+      pose.x = safe[0] / M
+      pose.y = (safe[1] + EYES_CELLS) / M
+      pose.z = safe[2] / M
+      pose.tilt = undefined
+      me.walk(true)
+    }
+  }
+
+  const updateCamera = (dt: number): void => {
+    const p = ctrl.pose
+    if (!p) return
+    const [rightTurn, upTurn] = input.turn()
+    pose.yaw += rightTurn
+    if (Math.abs(upTurn) > 1e-4) userPitched = true
+    if (Math.abs(rightTurn) > 1e-4) userOrbited = true
+    // Follow the driver's side of the car through the action. Leave the
+    // orbit alone as soon as the player takes it, in either direction.
+    const sample = ctrl.target?.sample()
+    const anchors = ctrl.anchors
+    const seatBlend = p.seatBlend
+    const u = Math.min(1, ctrl.phaseTime / 0.55)
+    const ease = u * u * (3 - 2 * u)
+    const close = anchors?.hasDoor && p.carEntry ? (1 - seatBlend) * (ctrl.phase === 'open' ? ease : 1) : 0
+    if (!userOrbited && close && sample && anchors && ctrl.phase !== 'enter') {
+      const f = rotateQuat(sample.rot, anchors.frontLocal)
+      const rearQuarter = Math.atan2(f[0], -f[2]) + 0.89
+      const delta = wrap(rearQuarter - pose.yaw)
+      const limit = 2.5 * dt
+      pose.yaw += Math.max(-limit, Math.min(limit, delta * (1 - Math.exp(-5 * dt)))) * close
+    }
+    if (userPitched) {
+      pose.pitch = Math.max(-1.05, Math.min(0.65, pose.pitch + upTurn))
+    } else {
+      const pitchK = 1 - Math.exp(-Math.max(dt, 1 / 120) * 5)
+      pose.pitch = Math.max(-1.05, Math.min(0.65, pose.pitch + (ENTRY_CAM_PITCH - 0.19 * close - pose.pitch) * pitchK))
+    }
+    pose.tilt = undefined
+
+    // Mounting aligns the view with the car. Share that turn across the climb
+    // instead of cutting from a side view to the chase view on the last frame,
+    // without snapping over user orbit or fighting the final 5% once aligned.
+    if (!userOrbited && ctrl.phase === 'enter' && sample && ctrl.anchors) {
+      const f = rotateQuat(sample.rot, ctrl.anchors.frontLocal)
+      const u = Math.min(1, ctrl.phaseTime / (0.95 * ctrl.phaseDuration))
+      const weight = u * u * (3 - 2 * u)
+      if (weight > chaseBlend && chaseBlend < 1) {
+        const delta = wrap(Math.atan2(f[0], -f[2]) - pose.yaw)
+        pose.yaw += delta * ((weight - chaseBlend) / (1 - chaseBlend))
+      }
+      chaseBlend = weight
+    }
+    let fx = p.at[0]
+    let fy = p.at[1] + ENTRY_CAM_FOCUS_Y
+    let fz = p.at[2]
+    if (sample && p.carEntry) {
+      // Look between the two people while the driver passes the player.
+      // The camera should not lurch back as the player loads the rear foot.
+      fy -= close * 3
+      if (anchors && (ctrl.phase === 'pull' || (ctrl.phase === 'enter' && ctrl.occupantEjected))) {
+        const landing = sample.placeLocal(anchors.ejectLocal)
+        const weight = 0.58 * (ctrl.phase === 'pull' ? ease : 1 - ease)
+        fx += (landing[0] - fx) * weight
+        fz += (landing[2] - fz) * weight
+        fy -= 1.7 * weight
+      }
+      // Frame player + swinging driver door + hijacked car together during open/pull,
+      // then center cleanly on the vehicle roofline as `seatBlend -> 1` for a seamless handoff to `drive-cam`.
+      const carBias = 0.25 + seatBlend * 0.55 - 0.17 * close
+      fx += (sample.center[0] - fx) * carBias
+      fz += (sample.center[2] - fz) * carBias
+      if (seatBlend > 0) {
+        const carFocusY = sample.center[1] + (ctrl.target?.spec.size[1] ?? 15) * 0.45
+        fy += (carFocusY - fy) * seatBlend
+      }
+    }
+    if (!hasCamFocus) {
+      camFocusX = fx
+      camFocusY = fy
+      camFocusZ = fz
+      hasCamFocus = true
+    } else {
+      const k = 1 - Math.exp(-Math.max(dt, 1 / 120) * 12)
+      camFocusX += (fx - camFocusX) * k
+      camFocusY += (fy - camFocusY) * k
+      camFocusZ += (fz - camFocusZ) * k
+    }
+
+    const cp = Math.cos(pose.pitch)
+    const look = [Math.sin(pose.yaw) * cp, Math.sin(pose.pitch), -Math.cos(pose.yaw) * cp]
+    const right = [Math.cos(pose.yaw), 0, Math.sin(pose.yaw)]
+    const back = ENTRY_CAM_BACK + seatBlend * 12 - 17 * close
+    const over = ENTRY_CAM_OVER
+    const aside = ENTRY_CAM_ASIDE * (1 - seatBlend) * (1 - 0.75 * close)
+    const offset = [
+      -look[0] * back + right[0] * aside,
+      over - look[1] * back,
+      -look[2] * back + right[2] * aside,
+    ]
+    const focus = [camFocusX, camFocusY, camFocusZ]
+    if (ctrl.phase === 'close') {
+      // Finish the camera move before the earliest point the player can walk.
+      const me = getMe()
+      const feet = me.feet?.at ?? p.at
+      const head = [feet[0], feet[1] + EYES_CELLS, feet[2]]
+      const eye = me.view === 'head' ? head : behindAt(feet, pose.yaw, pose.pitch, me.standOff)
+      const u = Math.min(1, ctrl.phaseTime / (ctrl.phaseDuration * 0.6))
+      const weight = u * u * (3 - 2 * u)
+      for (let i = 0; i < 3; i++) {
+        focus[i] += (head[i] - focus[i]) * weight
+        offset[i] += (eye[i] - head[i] - offset[i]) * weight
+      }
+    }
+    camRoom = roomAfter(camRoom, clearWay(stands, focus, offset), 1, dt)
+    pose.x = (focus[0] + offset[0] * camRoom) / M
+    pose.y = (focus[1] + offset[1] * camRoom) / M
+    pose.z = (focus[2] + offset[2] * camRoom) / M
+  }
+
+  const frame = (dt: number): boolean => {
+    const wasActive = ctrl.active
+    const me = getMe()
+    if (wasActive && !me.on) {
+      ctrl.cancel('cancel')
+      releaseMode()
+      me.carEntryPose = null
+      return false
+    }
+
+    const go = (actions.held(input, 'moveForward') ? 1 : 0) - (actions.held(input, 'moveBack') ? 1 : 0)
+    const side = (actions.held(input, 'moveRight') ? 1 : 0) - (actions.held(input, 'moveLeft') ? 1 : 0)
+    const moveMagnitude = Math.min(1, Math.hypot(go - input.stick[1], side + input.stick[0]))
+    const activePowertrain = ctrl.target?.powertrain
+    // The touch Jump button only holds the key (`Input.hold`), so the mode's key handler never hears it.
+    const jump = actions.held(input, 'jump')
+    if (wasActive && jump && !jumpWas) cancelPressed = true
+    jumpWas = jump
+
+    const res = ctrl.step({
+      dt,
+      playerDown: playerHealth.health <= 0 || me.isDown,
+      cancelPressed,
+      moveMagnitude,
+      freshMovePress,
+      groundAt,
+    })
+    cancelPressed = false
+    freshMovePress = false
+
+    if (res.doorOpenedNow) onDoorOpenSound?.(activePowertrain)
+
+    if (res.active && ctrl.pose) {
+      me.carEntryPose = ctrl.pose
+      updateCamera(dt)
+      return true
+    }
+
+    if (wasActive) {
+      releaseMode()
+      if (res.completed) {
+        me.carEntryPose = null
+        return true
+      }
+      restoreOnFoot(me)
+    }
+    return false
+  }
+
+  const cancel = (reason: CarEntryAbortReason = 'cancel'): boolean => {
+    if (!ctrl.active) return false
+    const ok = ctrl.cancel(reason)
+    releaseMode()
+    restoreOnFoot(getMe())
+    return ok
+  }
+
+  const reset = (): void => {
+    ctrl.reset()
+    releaseMode()
+    getMe().carEntryPose = null
+  }
+
+  return {
+    controller: ctrl,
+    get active() { return ctrl.active },
+    startForLiving,
+    exitLiving,
+    startForStreet,
+    frame,
+    cancel,
+    reset,
+  }
+}

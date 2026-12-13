@@ -713,6 +713,8 @@ export interface Street {
 }
 
 export interface StreetOptions {
+  /** Fault injection for the multilayer route regression check. */
+  ignoreRacerLayers?: boolean
   /** Where the life files (`life/index.json`) and the kept vehicles (`cars/index.json`) are. */
   life: URL
   cars: URL

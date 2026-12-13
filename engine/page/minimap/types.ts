@@ -3,7 +3,7 @@ import type { MapCamera } from "../map-gpu.ts"
 import type { GpsRoute, GpsStop, MultiStopRoute, RouteProgress } from "../gps.ts"
 import type { MapData, MapPlace } from "../nav-data.ts"
 import type { SheetSnap } from "../world-map-ui.ts"
-import type { PlacesPayload } from "../neighborhood.ts"
+import type { PlacesPayload } from "../places-data.ts"
 import type { Input } from "../input.ts"
 import type { Hud } from "../hud.ts"
 
@@ -47,6 +47,7 @@ export interface EntryPickOptions {
 }
 
 export interface MapSystemOptions {
+  readonly garages?: readonly import('../map-search.ts').MapGarage[]
   device: GPUDevice
   format: GPUTextureFormat
   input: Input

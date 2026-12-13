@@ -27,9 +27,9 @@ const HARNESS = `<!doctype html>
 <script type="module">
   import { input } from '/page/input.ts'
   import { createPhone } from '/page/phone.ts'
-  import { createGarageApp } from '/page/garage.ts'
-  import { createDoorSmashApp } from '/page/delivery-ui.ts'
-  import { createDeliveryEngine } from '/page/delivery.ts'
+  import { createGarageApp } from '/games/voxels-world/places/sf/garage.ts'
+  import { createDoorSmashApp } from '/games/voxels-world/places/sf/delivery-ui.ts'
+  import { createDeliveryEngine } from '/games/voxels-world/places/sf/delivery.ts'
   import { createRadioPicker } from '/page/radio-ui.ts'
   import { createRadio } from '/page/sound/radio.ts'
 

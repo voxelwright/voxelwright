@@ -16,7 +16,7 @@ import { finishHtml } from './finish-page.mjs'
 import { studioStyle } from './finish-style.mjs'
 import { capFamily, hardwareWorkspace, renderSwatches, scopePaths, studioShortcut } from './finish-controls.mjs'
 import * as hardwareTheme from '../../engine/kit/src/core/hardware-theme.js'
-import { latLon, place } from '../../engine/page/bay.ts'
+import { latLon, place } from '../../engine/runtime/utm.ts'
 import { cssColorToLinear } from '../../engine/page/hw-ui/dom.ts'
 import { parseMap } from '../../engine/page/nav-data.ts'
 import { hexToPaint, PAINT_FAMILIES } from '../../engine/page/paint.ts'
@@ -213,6 +213,13 @@ function mapFixture() {
 const sfPose = { ...place(37.801, -122.419), y: 100, yaw: 0, realm: 'sf', release: null }
 const savedPlace = value => JSON.stringify({ v: 1, records: { place: { at: 1, value } } })
 const locationOf = (map, raw) => studioMapLocation(map, raw, { parseSave, latLon, place })
+
+test('changes to the map projection trigger deploy checks', () => {
+  const workflow = readFileSync(new URL('../../.github/workflows/check.yml', import.meta.url), 'utf8')
+  const filter = workflow.match(/emit deploy "\$\(match '([^']+)'/)
+  assert.ok(filter, 'missing deploy job path filter')
+  assert.match('engine/runtime/utm.ts', new RegExp(filter[1]))
+})
 
 test('the map selects a validated same-realm save in bounds and falls back to North Beach', () => {
   const map = parseMap(mapFixture())
@@ -604,6 +611,8 @@ test('the assembled site serves the hub, latest showroom, hardware route and Aud
       const res = await get(path)
       assert.equal(res.status, 200, path)
       assert.match(res.headers.get('Cache-Control'), /immutable/)
+      // Consume each asset so the local Worker can close its response streams on disposal.
+      assert.ok((await res.arrayBuffer()).byteLength > 0, path)
     }
 
     const library = await get('/studio/audio/api/library?kind=sfx')

@@ -160,7 +160,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
     { id: 1, callFrame: cf('(root)'), children: [2, 3, 4, 7] },
     { id: 2, callFrame: cf('(idle)') },
     { id: 3, callFrame: cf(MARK_NAME) },
-    { id: 4, callFrame: cf('frame', 'http://127.0.0.1/engine/page/main/frame-loop.ts', 699), children: [5, 6] },
+    { id: 4, callFrame: cf('frame', 'http://127.0.0.1/games/voxels-world/places/sf/main/frame-loop.ts', 699), children: [5, 6] },
     { id: 5, callFrame: cf('march', 'http://127.0.0.1/engine/page/march.ts', 9) },
     { id: 6, callFrame: cf('compile', 'http://127.0.0.1/engine/page/glow.ts', 41) },
     { id: 7, callFrame: cf('(garbage collector)') },

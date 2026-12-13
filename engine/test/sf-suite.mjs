@@ -5,7 +5,7 @@
 // carriageway (test/racing-grid.mjs), the Golden Gate driven end to end and closed at both ends (test/golden-gate.mjs),
 // seeded chaos soak (test/chaos-soak.mjs --guard --seeds 3 --minutes 4),
 // downtown preset scenarios (test/scenarios.mjs --all), the realm played and judged as a player would (test/play-gate.mjs),
-// and its loader (test/sf-loader.mjs).
+// and its loader (../games/voxels-world/test/sf-loader.mjs).
 // Arguments go to test/sf.mjs. The other steps share the selected build folder.
 // `--only a,b` selects specific steps. `--changed` runs only what covers the branch's change against origin/main,
 // uncommitted files too (test/changed.mjs says which and why; `--list` only says), and names the closer checks of the
@@ -78,11 +78,11 @@ let built = run.includes('sf') || has('no-build')
 if (run.includes('sf-recovery')) {
   const dist = resolve(here, distVal ?? 'dist-sf')
   if (!built && node('sf/build.mjs', ['--out', dist, '--fresh-out']) !== 0) process.exit(1)
-  if (node('test/sf-recovery.mjs', distArgs) !== 0) process.exit(1)
+  if (node('../games/voxels-world/test/sf-recovery.mjs', distArgs) !== 0) process.exit(1)
   built = true
 }
 // The look, on the folder test/sf.mjs has just built (or `--dist`), rebuilding only when test/sf.mjs did not run.
-if (run.includes('sf-storefronts') && node('test/sf-storefronts.mjs', [...distArgs, ...(has('style-c') ? ['--style-c'] : [])]) !== 0) process.exit(1)
+if (run.includes('sf-storefronts') && node('../games/voxels-world/test/sf-storefronts.mjs', [...distArgs, ...(has('style-c') ? ['--style-c'] : [])]) !== 0) process.exit(1)
 if (run.includes('sf-look') && node('test/sf-look.mjs', [...(built ? ['--no-build'] : []), ...distArgs, '--only', 'look', ...headedArgs]) !== 0) process.exit(1)
 // A street on a hill in the afternoon sun is one slope, not a stair of dark lines (#704), on the same folder.
 if (run.includes('sf-terraces') && node('test/sf-terraces.mjs', ['--no-build', ...distArgs]) !== 0) process.exit(1)
@@ -114,7 +114,7 @@ if (run.includes('sf-play')) {
 }
 // A first visit gets the same graphics tier every boot (#943, test/tier-repeat.mjs): 8 first-visit boots alone, 4 with a second page drawing beside.
 if (run.includes('sf-tier') && node('test/tier-repeat.mjs', ['--boots', '8', '--beside', '4', ...distArgs, ...headedArgs]) !== 0) process.exit(1)
-if (run.includes('sf-loader') && node('test/sf-loader.mjs', [...(built || run.includes('sf-look') ? ['--no-build'] : []), ...distArgs, ...headedArgs]) !== 0) process.exit(1)
+if (run.includes('sf-loader') && node('../games/voxels-world/test/sf-loader.mjs', [...(built || run.includes('sf-look') ? ['--no-build'] : []), ...distArgs, ...headedArgs]) !== 0) process.exit(1)
 // Synthetic 2nd-Place decoupling canary (#1509): proves Voxels.World boots and simulates a non-SF Place beside SF.
 if (run.includes('second-place') && node('--test', ['../games/voxels-world/second-place.test.mjs']) !== 0) process.exit(1)
 if (unsmooth.length) console.error(`FAILED: sf-play (test/play-gate.mjs): the realm was not smooth (${unsmooth.join(', ')})`)

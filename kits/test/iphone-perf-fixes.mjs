@@ -16,7 +16,7 @@ import { readFile } from 'node:fs/promises'
 import { createWalkGraph } from '../../engine/sf-walks.mjs'
 
 // ── 1. The dynamic resolution governor without a clock (phones): CPU-bound guard, on-time probing, GPU-bound backoff ──
-// (res-governor.ts, #704, replaced steerScale; engine/test/res-governor.mjs holds its traces.)
+// (res-governor.ts, #704, replaced steerScale; games/voxels-world/test/res-governor.mjs holds its traces.)
 {
   const RANGE = { min: 0.4, max: 0.75, quality: 0.67 }
   const at = (scale) => { const g = createGovernor(RANGE); g.pin(scale); g.unpin(); return g }

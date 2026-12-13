@@ -1153,7 +1153,7 @@ export function createStudioModes(
               const [{ parseMap }, { parseSave, SAVE_KEY }, { latLon, place }] = await Promise.all([
                 import('./nav-data.ts'),
                 import('./save.ts'),
-                import('./bay.ts'),
+                import('../runtime/utm.ts'),
               ])
               if (scope.signal.aborted) return
               const parsed = parseMap(buf)

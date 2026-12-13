@@ -1,0 +1,214 @@
+// Act 0 as played. The WebGPU check in sf-act-zero.mjs drives the loaded city.
+import { buildingQuery } from '../../../engine/test/style-c-anchors.mjs'
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { startOpening, afterOpening } from '../places/sf/intro/opening.ts'
+import { BARRIER_M, BayRun, CLEAR_S, FORK_M, OPENING_M, OPENING_SPEED, TORO, bridgeBarricade, downtownRoute, seesCar } from '../places/sf/intro/act-zero.ts'
+import { M } from '../places/sf/intro/chase.ts'
+import { packLivery, LIVERY_BLANK_PLATES, LIVERY_BARE_MOUNTS, LIVERY_GRILLE_SHIFT } from '../../../engine/page/hero-livery.ts'
+import { drivingPrompt } from '../places/sf/intro/run-ui.ts'
+import { createScanner, localSpeech } from '../places/sf/intro/radio.ts'
+
+test('solo start, interrupted game, return, opt-out and explicit replay', () => {
+  const open = (q, saved, seen = false) => startOpening(new URLSearchParams(q), saved, seen, true)
+  for (const windows of [true, false]) assert.ok(!open(buildingQuery('', windows)), 'opening chase must leave the building camera alone')
+  assert.ok(open(''))
+  assert.ok(open('', { state: 'unseen' }, true))
+  assert.ok(!open('', null, true))
+  for (const saved of [{ state: 'completed' }, { state: 'skipped', stage: 'hide' }]) {
+    assert.ok(!open('', saved))
+    assert.ok(open('intro=1', saved))
+  }
+  for (const q of ['at=1,2,3', 'intro=0', 'first=0', 'll=1,2', 'scenario=hill', 'shared=1', 'delivery=1', 'arrival=1', 'intro=1&join=room']) assert.ok(!open(q), q)
+  assert.equal(afterOpening('https://example.org/sf?intro=1&route=101&sound=0#test'), 'https://example.org/sf?sound=0#test')
+})
+
+test('the westbound lane leads to Fremont Street without reaching the freeway interchange', () => {
+  const route = downtownRoute(), p = route.spot(OPENING_M * M)
+  assert.ok(p.dx < 0 && p.dz > 0 && p.layer === 2 && p.lanes === 5)
+  assert.equal(Math.round(OPENING_SPEED / M / 0.44704), 95)
+  const react = (BARRIER_M - OPENING_M) * M / OPENING_SPEED
+  assert.ok(react >= 3 && react < 4, 'visible barricade with room to choose a lane')
+  assert.equal(TORO.model, 'furia')
+  assert.equal(TORO.respray.finish, 1)
+  assert.ok(route.length / M - FORK_M > 714 && route.length / M - FORK_M < 740)
+  assert.deepEqual([route.x.at(-1), route.z.at(-1)], [533259, 674673])
+  assert.equal(route.spot(3940 * M).layer, 2, 'stay on the physical deck after the graph changes layer early')
+})
+
+test('the bridge has breakable timber, striped cones, and an open way through', () => {
+  const route = downtownRoute(), p = route.spot(BARRIER_M * M)
+  const data = bridgeBarricade(route, () => 600)
+  let timber = 0, cones = 0, right = -Infinity
+  for (let i = 0; i < data.length; i += 7) {
+    const [x, x1, y, y1, z, z1, k] = data.subarray(i, i + 7)
+    assert.ok(x1 > x && y1 > y && y >= 600 && z1 > z)
+    if ((k & 15) === 10) timber++
+    if (k >> 8 === 39) cones++
+    right = Math.max(right, -p.dz * (x - p.x) + p.dx * (z - p.z))
+  }
+  assert.ok(timber > 0 && cones >= 4)
+  assert.ok(right < 30 && right > 0)
+})
+
+test('sight respects the car heading, range, other decks and walls that open', () => {
+  const cop = { x: 0, y: 5, z: 0, heading: 0 }, car = [850, 5, 0]
+  const air = () => false
+  assert.ok(seesCar(cop, car, air))
+  for (let lo = 200; lo < 210; ++lo) {
+    assert.ok(!seesCar(cop, car, x => x === lo || x === lo + 1), 'two-cell wall at ' + lo)
+  }
+  assert.ok(!seesCar(cop, car, x => x > 400 && x < 410))
+  assert.ok(!seesCar(cop, [-850, 5, 0], air))
+  assert.ok(seesCar(cop, [-190, 5, 0], air))
+  assert.ok(!seesCar(cop, [50, 86, 0], air))
+  assert.ok(!seesCar(cop, [1850, 5, 0], air))
+})
+
+const frame = { onAir: false, downtown: false, seen: true, nearest: 28, speed: 24, boosted: false, wreck: false }
+function play() {
+  const cues = [], run = new BayRun(kind => cues.push(kind))
+  const step = (frames, patch = {}) => { for (let i = 0; i < frames; i++) run.tick(0.1, { ...frame, ...patch }) }
+  return { run, cues, step }
+}
+
+test('the bridge cannot auto-clear, boost reacts once and regaining sight resets search', () => {
+  const { run, cues, step } = play()
+  step(600, { seen: false, nearest: Infinity })
+  assert.equal(run.scene, 'bridge')
+  step(1, { downtown: true })
+  assert.equal(run.scene, 'boost')
+  step(50, { boosted: true })
+  assert.equal(run.scene, 'hide')
+  step(260)
+  step(60, { seen: false })
+  assert.ok(run.lost > 5)
+  step(1)
+  assert.equal(run.lost, 0)
+  step(CLEAR_S * 10 - 1, { seen: false })
+  assert.equal(run.scene, 'hide')
+  step(5, { seen: false })
+  assert.equal(run.scene, 'garage')
+  assert.deepEqual(cues, ['call', 'boost', 'hide', 'hot', 'lost', 'lost', 'clear'])
+})
+
+test('mounted pad prompts use the throttle trigger and face button for boost', () => {
+  const { run, step } = play()
+  assert.match(drivingPrompt(run, OPENING_M, 800, 'pad')[0], /RT/)
+  step(1, { downtown: true })
+  assert.equal(drivingPrompt(run, 0, 0, 'pad')[0], 'Hold B / ○')
+  assert.equal(drivingPrompt(run, 0, 0, 'touch')[0], 'Hold Boost')
+})
+
+test('no boost charge cannot strand a driver and a pause cannot advance capture', () => {
+  const { run, step } = play()
+  step(200, { downtown: true })
+  assert.equal(run.scene, 'hide')
+  step(45, { speed: 0, nearest: 4 })
+  run.tick(0, { ...frame, wreck: true })
+  assert.equal(run.failure, null)
+  step(10, { speed: 0, nearest: 4 })
+  assert.equal(run.failure, 'boxed')
+  step(300, { seen: false })
+  assert.equal(run.scene, 'hide')
+  const wreck = play()
+  wreck.step(1, { wreck: true })
+  assert.equal(wreck.run.failure, 'wreck')
+})
+
+test('captions work without sound and a retry or clean escape displaces stale radio', () => {
+  const text = []
+  const radio = createScanner(() => null, (who, line) => { if (line) text.push([who, line]) })
+  radio.cue('opening')
+  radio.frame(0)
+  assert.equal(text.length, 0)
+  radio.frame(0.1)
+  assert.equal(text.at(-1)[0], 'Dispatch')
+  for (let i = 0; i < 300; i++) radio.frame(0.1)
+  assert.ok(text.some(([who]) => who === 'Unit 14'))
+  assert.ok(text.some(([, line]) => line.includes('Oakland Sector 4')))
+  radio.cue('call')
+  radio.cue('wreck')
+  radio.frame(0.1)
+  assert.match(text.at(-1)[1], /four wheels/)
+  radio.cue('clear')
+  radio.frame(0.1)
+  assert.match(text.at(-1)[1], /Bay 2/)
+  radio.reset()
+})
+
+test('fast driver hears each instruction with its objective, even with sound off', () => {
+  const heard = []
+  const radio = createScanner(() => null, (name, text) => { if (text) heard.push([run.scene, name + ' ' + text]) })
+  const run = new BayRun(radio.cue)
+  let hidden = 0
+  for (let tick = 0; tick < 650; tick++) {
+    run.tick(0.1, { ...frame, downtown: true, boosted: tick === 1, seen: false, onAir: radio.onAir })
+    radio.frame(0.1)
+    if (run.scene === 'hide') hidden++
+  }
+  const spoken = scene => heard.filter(([when]) => scene === when).map(([, line]) => line).join(' ')
+  assert.match(spoken('boost'), /Mack Hey.*Hit the boost.*Unit 22.*Russian Hill/)
+  assert.match(spoken('hide'), /^Mack Alright.*Duck into an alley.*Dispatch Visual lost.*outbound lanes/)
+  assert.match(spoken('garage'), /^Mack Clean.*Bay 2/)
+  assert.ok(hidden >= CLEAR_S * 10 && run.scene === 'garage' && !radio.onAir)
+  assert.equal(heard.filter(([, line]) => line.includes('Hit the boost')).length, 1)
+})
+
+test('a returning sighting cancels Dispatch’s lost call and its queued second half', () => {
+  let text = ''
+  const radio = createScanner(() => null, (_, line) => { text = line })
+  radio.cue('lost')
+  radio.frame(0.1)
+  assert.match(text, /Visual lost/)
+  radio.frame(0.1, true)
+  assert.equal(text, '')
+  assert.equal(radio.onAir, false)
+  radio.frame(6)
+  assert.equal(text, '')
+})
+
+test('FM reports follow radio and music levels, while scanner speech follows effects and both respect mute', () => {
+  const heard = [], signal = { master: 0.5, sfx: 0.25, music: 0.75, muted: false }
+  let clicks = 0, stops = 0, station = 0.4
+  const sound = { running: true, getVolume: () => signal, play: () => clicks++ }
+  const device = {
+    getVoices: () => [{ localService: false, lang: 'en-US' }, { localService: true, lang: 'en-US' }],
+    speak: line => heard.push(line), cancel: () => { stops++ },
+  }
+  const globals = { document: { hidden: false }, window: { speechSynthesis: device }, SpeechSynthesisUtterance: class {} }
+  Object.assign(globalThis, globals)
+  try {
+    const fm = localSpeech(() => station), scanner = localSpeech()
+    fm.say(sound, 'Bay', 'Short cut open.')
+    assert.equal(heard[0].voice.localService, true)
+    assert.ok(Math.abs(heard[0].volume - 0.5 * 0.75 * 0.4 * 0.84) < 0.001)
+    assert.equal(clicks, 0)
+    station = 0
+    fm.check(sound)
+    assert.equal(stops, 1)
+    fm.say(sound, 'Bay', 'Off air')
+    scanner.say(sound, 'Mack', 'You’re clear.')
+    assert.equal(heard.length, 2)
+    assert.equal(heard[1].volume, 0.5 * 0.25 * 0.84)
+    assert.equal(clicks, 1)
+    signal.muted = true
+    scanner.check(sound)
+    assert.equal(stops, 2)
+    scanner.say(sound, 'Mack', 'Muted.')
+    assert.equal(heard.length, 2)
+  } finally { for (const k of Object.keys(globals)) delete globalThis[k] }
+})
+
+test('a bare plate mount is distinct from a white exempt plate and ordinary lettering', () => {
+  const stock = { grille: 'honeycomb', blankPlates: false, secondaryParts: 0 }
+  for (const on of [false, true]) {
+    const word = extra => packLivery(0xffff, { ...stock, ...extra }, on)[1]
+    assert.equal(word({}) & (LIVERY_BLANK_PLATES | LIVERY_BARE_MOUNTS), 0)
+    assert.equal(word({ blankPlates: true }) & LIVERY_BARE_MOUNTS, 0)
+    const mount = word({ bareMounts: true })
+    assert.ok(mount & LIVERY_BARE_MOUNTS)
+    assert.ok(mount & LIVERY_BLANK_PLATES)
+    assert.equal((mount >> LIVERY_GRILLE_SHIFT) & 15, 1)
+  }
+})

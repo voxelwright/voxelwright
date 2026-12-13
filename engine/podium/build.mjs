@@ -92,8 +92,8 @@ async function main() {
   })
 
   const page = readFileSync(join(root, 'page/index.html'), 'utf8')
-  const script = '<script type="module" src="/games/voxels-world/src/client.ts"></script>'
-  if (!page.includes(script)) fail('page/index.html no longer loads /games/voxels-world/src/client.ts as its one script: change the build')
+  const script = '<script type="module" src="/games/voxels-world/places/sf/client.ts"></script>'
+  if (!page.includes(script)) fail('page/index.html no longer loads /games/voxels-world/places/sf/client.ts as its one script: change the build')
   const record = { commit, branch, subject, date, ...cars[0], cars }
   cpSync(join(root, 'page/sound/ai'), join(out, 'page/sound/ai'), { recursive: true })
   cpSync(join(root, 'page/wheels'), join(out, 'assets/wheels'), { recursive: true })

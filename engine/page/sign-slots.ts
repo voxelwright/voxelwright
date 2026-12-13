@@ -2,7 +2,7 @@
 // A shop's wall is measured in neighborhood.ts (`buildShop`: its ground, its awning, how far it stands out); what
 // that measure gives is laid out here, with no GPU and no land, so Node can lay out every shop in the city
 // (test/storefront-slots.mjs) and the page can check the signs it has placed (`signConflicts`).
-import type { RawShop } from './neighborhood.ts'
+import type { RawShop } from './places-data.ts'
 import type { SignSpec, SignStyle } from './storefront-signs.ts'
 
 /** Cells to a metre. */

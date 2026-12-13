@@ -36,7 +36,7 @@ Checked against the code at `f6c6b401` (2026-12-01). The code wins if it has mov
   **right-handed**. San Francisco sits around x 516,000 and z 664,000 cells (`engine/sf/realm.json` arrival
   `[516466.6, 859.8, 664022.6]`); city-scale `f32` precision is `simulation-numerics` rule 7.
 - **Units.** The core and the mover work in cells (10 cm), seconds and radians; `G = 98.0` cells/s², physics
-  step `STEP = 1/120` s (`bodies/mod.rs`). `engine/page/main.ts` keeps the camera `pose` in **metres** and converts
+  step `STEP = 1/120` s (`bodies/mod.rs`). `games/voxels-world/places/sf/main.ts` keeps the camera `pose` in **metres** and converts
   with `M = 10` cells per metre, a constant declared separately in 19 page files. A number crossing between
   `pose` and the core changes unit.
 - **Angle conventions in use** (each confirmed in the code; see [frames.md](references/frames.md)):

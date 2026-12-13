@@ -12,7 +12,7 @@ test('release/rubric.json validates cleanly', () => {
 
 test('the public signoff watches the single-player entry guards', () => {
   const { watchedPaths } = loadRubric().pillars.find((pillar) => pillar.id === 'public')
-  for (const path of ['engine/page/main/boot.ts', 'engine/page/main/racing-boot.ts', 'engine/page/local.ts']) {
+  for (const path of ['games/voxels-world/places/sf/main/boot.ts', 'games/voxels-world/places/sf/main/racing-boot.ts', 'engine/page/local.ts']) {
     assert.ok(watchedPaths.includes(path), `${path} must invalidate a stale public signoff`)
   }
 })

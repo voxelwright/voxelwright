@@ -862,7 +862,7 @@ try {
   import { input } from '/page/input.ts'
   import { FeatureRegistry } from '/page/feature-registry.ts'
   import { carplayFeature } from '/page/features/carplay.ts'
-  import { createLocalRealmUi } from '/page/main/local-ui.ts'
+  import { createLocalRealmUi } from '/games/voxels-world/places/sf/main/local-ui.ts'
   import { loadExperimentalDriverCam } from '/page/hud-shell.ts'
 
   const noop = () => {}

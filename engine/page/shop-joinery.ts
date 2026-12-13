@@ -4,7 +4,7 @@ import { SHOP_WINDOWS, entranceCorridor, footprintsMeet, type Footprint } from '
 import { palette } from './palette.ts'
 import { hashStr, signFits } from './sign-slots.ts'
 import type { SignSpec } from './storefront-signs.ts'
-import type { NeighborhoodLand } from './neighborhood.ts'
+import type { NeighborhoodLand } from './places-data.ts'
 import type { WalkInPlacement } from './walkin-interiors.ts'
 
 const paint = palette()

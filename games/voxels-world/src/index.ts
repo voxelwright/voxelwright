@@ -7,7 +7,8 @@ export {
   type BootVoxelsWorldOptions,
   type VoxelsWorldServices,
   type VoxelsWorldSession,
-} from './runtime.ts'
+} from './simulation.ts'
+export { bootVoxelsWorldRuntime } from './runtime.ts'
 
 export {
   createPlaceRoadGridSim,

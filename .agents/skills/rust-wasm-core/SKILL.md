@@ -85,7 +85,7 @@ from TypeScript to `engine/core/src/fine.rs` gave 3.6× to 7.5× speedups with b
   iOS Safari) favors a single zero-import ES module; precomputing sample-rate coefficients and
   avoiding per-sample allocations already achieves 3.1× speedup (~10% of the 2.67 ms quantum).
 - **Short off-thread JS search & WebGPU/DOM orchestration** (`engine/page/sound/music/rules.ts`,
-  `engine/page/world.ts`, `engine/page/main.ts`, `engine/page/map-gpu.ts`): zero-alloc typed-array
+  `engine/page/world.ts`, `games/voxels-world/places/sf/main.ts`, `engine/page/map-gpu.ts`): zero-alloc typed-array
   TS gets 2.6×–3.2× with no Wasm binary size or call-boundary overhead.
 - **Per-pixel GPU work (`engine/page/march.ts`)**: optimize in WGSL (pipeline-overridable
   `override` constants), not Rust.

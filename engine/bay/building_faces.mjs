@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { hasStoreInterior, rawShopToMeta } from '../page/delivery.ts'
+import { hasStoreInterior, rawShopToMeta } from '../page/storefront-layout.ts'
 import { synthesizeInteriorBlueprint } from '../page/interiors.ts'
 import { RUN, RUN_FLOATS } from '../page/shop-joinery.ts'
 import { palette } from '../page/palette.ts'

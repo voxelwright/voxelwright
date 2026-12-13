@@ -180,7 +180,7 @@ def snapshot(dist, output, *, renderer_engine=None):
     for folder in ("runtime", "render", "sf-walks.mjs", "text.mjs"):
         if (engine / folder).exists():
             renderer_sources[folder] = engine / folder
-    for folder in ("games/voxels-world/src", "kits/characters", "kits/combat", "kits/vehicles", "kits/open-world"):
+    for folder in ("games/voxels-world/src", "games/voxels-world/places/sf", "kits/characters", "kits/combat", "kits/vehicles", "kits/open-world"):
         if (engine.parent / folder).is_dir():
             renderer_sources[folder] = engine.parent / folder
     sources.extend(renderer_sources.values())

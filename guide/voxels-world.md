@@ -14,9 +14,11 @@ Voxelwright is organized as a strict **3-layer monorepo** with one-way dependenc
 
 ## Gameplay at startup
 
-The browser starts in `games/voxels-world/src/client.ts`. It passes a loader to the engine so the first frame can draw before `gameplay.ts` loads. That module supplies the vehicle controller and drive cameras from `kits/vehicles`, the avatar controller and animation graph from `kits/characters`, player health from `kits/combat` and the sky calendar from `kits/open-world`. Street simulation and combat tools each load on demand.
+The browser enters through `games/voxels-world/places/sf/client.ts`. The SF page passes its document, query and local realm to `bootVoxelsWorldRuntime` in `games/voxels-world/src/runtime.ts`. The runtime validates the Place manifest, resolves weather and boots one engine with the page's clock, services and plugins. The static build embeds the manifest in the page. A query such as `?place=synthetic-left` takes precedence. The procedural town still works without a manifest.
 
-The engine defines the interfaces its renderer, Studio and network code consume. The server and browser share the engine’s vehicle wire formats. Tests that exercise kit implementations live in `kits/test/` and run through the engine’s existing check names.
+The SF page owns the opening drive, deliveries, garages, stores, sky calendar and address labels. The game shares neighborhood and police logic across places. After the first picture, `gameplay.ts` loads the vehicle, character and combat controllers. Street simulation and combat tools load on demand. Cold Studio waits for Play before booting the world.
+
+The headless canary uses the same runtime with a road grid and a manually stepped clock. Its simulator stays out of the browser bundle. Game integration checks live in `games/voxels-world/test/` and keep their engine runner names.
 
 ## Voxels.World layout
 

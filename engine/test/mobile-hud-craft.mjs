@@ -83,8 +83,8 @@ const HARNESS = `<!doctype html>
   window.__offer = offerInteraction
   import { driveTouch } from '/page/drive-touch.ts'
   import { driveReadout } from '/page/living.ts'
-  import { createPoliceHud } from '/page/police-ui.ts'
-  import { garageUi } from '/page/garage-ui.ts'
+  import { createPoliceHud } from '/games/voxels-world/src/police-ui.ts'
+  import { garageUi } from '/games/voxels-world/places/sf/garage-ui.ts'
   import { wrapLabel } from '/kit/src/components/util.js'
   import { createRadioWaveMarkup } from '/page/radio-tuner.ts'
   // Radio's key on foot as main/local-ui.ts fills it when the quick tuner is there.

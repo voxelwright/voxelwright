@@ -1,3 +1,5 @@
+import { place } from '../runtime/utm.ts'
+export { place } from '../runtime/utm.ts'
 // The Bay Area from data (#373): `?bay=1` makes the world the real place in place of the town, from the packs the
 // page server holds (`/bay/<square>.bay`, baked by engine/bay/bake.py; the core's bay.rs reads them). Every core
 // that makes or asks about the world (this page's, each maker of sectors, the mover) must hold the same packs
@@ -66,7 +68,7 @@ let asked = WORLD ? (WORLD.release ? '1' : null) : query.get('bay') ?? LOCAL?.wo
  * Where the packs are: beside the page's own folder (`/bay/` under the page server, `<site>/bay/` in a static
  * folder, #450), the same for the page and its workers, whose modules are all in page/.
  */
-const BASE = new URL('../bay/', import.meta.url).href
+export const BASE = new URL('../bay/', import.meta.url).href
 /** A file the build writes beside the packs (sf/build.mjs: marks.bin, junctions.bin), by name. */
 export const bayFile = (name: string) => `${BASE}${name}`
 /**
@@ -151,47 +153,6 @@ export const BAY = (() => {
 /** Query string for standalone fine-core workers (`streetfaces.ts`, `robotaxi-maker.ts`) receiving the page's compiled Wasm module. */
 export const WASM_SHARED_QUERY = '?wasm=1'
 
-/**
- * Where on Earth a latitude and longitude are, as the world's cells have it (bay/earth.py `frame_of`, which this
- * must agree with): the frame is a UTM zone and the northing (a multiple of 250 km) that z is counted south from,
- * so that cells stay small numbers near any place; x is east of the zone's middle. Cells are 10 cm.
- */
-export function place(lat: number, lon: number): { frame: string; x: number; z: number } {
-  const zone = Math.floor((lon + 180) / 6) + 1, a = 6378137, f = 1 / 298.257223563, n = f / (2 - f), rad = Math.PI / 180
-  const A = (a / (1 + n)) * (1 + n ** 2 / 4 + n ** 4 / 64), alpha = [n / 2 - (2 * n ** 2) / 3 + (5 * n ** 3) / 16, (13 * n ** 2) / 48 - (3 * n ** 3) / 5, (61 * n ** 3) / 240]
-  const phi = lat * rad, lam = (lon - (zone * 6 - 183)) * rad, e = (2 * Math.sqrt(n)) / (1 + n)
-  const t = Math.sinh(Math.atanh(Math.sin(phi)) - e * Math.atanh(e * Math.sin(phi))), xi = Math.atan(t / Math.cos(lam)), eta = Math.atanh(Math.sin(lam) / Math.sqrt(1 + t * t))
-  let east = eta, north = xi
-  alpha.forEach((c, j) => { east += c * Math.cos(2 * (j + 1) * xi) * Math.sinh(2 * (j + 1) * eta); north += c * Math.sin(2 * (j + 1) * xi) * Math.cosh(2 * (j + 1) * eta) })
-  const E = 0.9996 * A * east, N = 0.9996 * A * north + (lat < 0 ? 10_000_000 : 0), top = Math.ceil(N / 250_000) * 250
-  return { frame: `${zone}${lat < 0 ? 's' : 'n'}${top}`, x: Math.round(E * 10), z: Math.round((top * 1000 - N) * 10) }
-}
-/** Inverse of `place`: world cell coordinates (x, z) in `frame` (default `FRAME`) back to WGS84 latitude & longitude. */
-export function latLon(x: number, z: number, frame = FRAME): { lat: number; lon: number } | null {
-  const m = /^(\d{1,2})([ns])(\d+)$/.exec(frame)
-  if (!m) return null
-  const zone = Number(m[1]), south = m[2] === 's', top = Number(m[3])
-  const E = x / 10, N = top * 1000 - z / 10 - (south ? 10_000_000 : 0)
-  const a = 6378137, f = 1 / 298.257223563, n = f / (2 - f), k0 = 0.9996
-  const A = (a / (1 + n)) * (1 + n ** 2 / 4 + n ** 4 / 64)
-  const beta = [n / 2 - (2 * n ** 2) / 3 + (37 * n ** 3) / 96, n ** 2 / 48 + n ** 3 / 15, (17 * n ** 3) / 480]
-  const delta = [2 * n - (2 * n ** 2) / 3 - 2 * n ** 3, (7 * n ** 2) / 3 - (8 * n ** 3) / 5, (56 * n ** 3) / 15]
-  const xi = N / (k0 * A), eta = E / (k0 * A)
-  let xiP = xi, etaP = eta
-  beta.forEach((b, j) => { const k = 2 * (j + 1); xiP -= b * Math.sin(k * xi) * Math.cosh(k * eta); etaP -= b * Math.cos(k * xi) * Math.sinh(k * eta) })
-  const chi = Math.asin(Math.max(-1, Math.min(1, Math.sin(xiP) / Math.cosh(etaP))))
-  let phi = chi
-  delta.forEach((d, j) => { phi += d * Math.sin(2 * (j + 1) * chi) })
-  const lam = Math.atan2(Math.sinh(etaP), Math.cos(xiP))
-  return { lat: Math.round((phi * 180 / Math.PI) * 1e6) / 1e6, lon: Math.round(((zone * 6 - 183) + lam * 180 / Math.PI) * 1e6) / 1e6 }
-}
-/** Level-0 tile key (`tx_tz`) and SF 1 km square name (`E_N`) for a cell coordinate in the Bay frame. */
-export function tileOf(x: number, z: number, tileSize = 2500): { tile: string; square: string } {
-  const tx = Math.floor(x / tileSize), tz = Math.floor(z / tileSize)
-  const eKm = Math.floor((500000 + x / 10) / 1000 * 10) / 10
-  const nKm = Math.floor((4250000 - z / 10) / 1000 * 10) / 10
-  return { tile: `0/${tx}_${tz}`, square: `${eKm.toFixed(1)}_${nKm.toFixed(1)}` }
-}
 /** `&ll=latitude,longitude`: where on Earth the page starts; the Bay where it does not say. */
 const there = STREAM && asked_ll ? place(asked_ll[0], asked_ll[1]) : null
 /** The frame this page's cells are counted in, and where it starts in it (the Bay's own start where null). */
@@ -2924,16 +2885,10 @@ export const near = (core: object, x: number, z: number, within?: number, veloci
 
 /** What the page says of a square: its streets by name and its addresses, in cells. */
 export interface Names { square: string; at: [number, number, number]; names: string[]; ways: { name: number; line: [number, number][] }[]; addresses: [number, number, number, string][]; credit: string }
-const squareBox = (square: string): [number, number, number, number] | null => {
-  const [e, n] = square.split('_').map(Number)
-  if (!Number.isFinite(e) || !Number.isFinite(n)) return null
-  const x0 = Math.round((e * 1000 - 500000) * 10), z1 = Math.round((4250000 - n * 1000) * 10)
-  return [x0, z1 - 10000, x0 + 10000, z1]
-}
-const nearBox = (box: readonly [number, number, number, number] | null, x: number, z: number, margin: number): boolean =>
+export const nearBox = (box: readonly [number, number, number, number] | null, x: number, z: number, margin: number): boolean =>
   !box || (x >= box[0] - margin && x <= box[2] + margin && z >= box[1] - margin && z <= box[3] + margin)
 const namedCache = new Map<string, Promise<Names | null>>()
-const loadNames = (url: string, square?: string, manifestUrl?: string | null): Promise<Names | null> => {
+export const loadNames = (url: string, square?: string, manifestUrl?: string | null): Promise<Names | null> => {
   let p = namedCache.get(url)
   if (!p) {
     const packKm = PACKS_ENABLED && manifestUrl ? LOCAL?.packs?.names : undefined
@@ -2948,12 +2903,7 @@ const loadNames = (url: string, square?: string, manifestUrl?: string | null): P
   }
   return p
 }
-export const names = async (nearAt?: readonly [number, number], margin = 1200): Promise<Names[]> => {
-  const src = STREAM ? await where() : null
-  const entries = src ? src.names : SQUARES.map((square) => ({ square, url: `${BASE}${square}.json` }))
-  const wanted = nearAt ? entries.filter((e) => nearBox(squareBox(e.square), nearAt[0], nearAt[1], margin)) : entries
-  return (await Promise.all(wanted.map((e) => loadNames(e.url, e.square, src?.manifest)))).filter((n): n is Names => !!n)
-}
+export const forgetNames = (url: string) => namedCache.delete(url)
 
 /** How many squares' names `whereabouts` keeps (#81, #255): tier-budgeted so a drive across the city does not hold all 155. */
 export const NAMES_KEPT = BUDGET.namesKept
@@ -2970,99 +2920,4 @@ export function forgetFar<T extends { box: readonly [number, number, number, num
     held.delete(square)
     gone(square, entries.find((e) => e.square === square)?.url ?? '')
   }
-}
-
-/** The road a feature names for a while in place of the nearest way (`nameRoad`), and the label's repaint. */
-let namedRoad: string | null = null
-let repaintWhere: (() => void) | null = null
-/**
- * Names the road in the place's label bottom left until called with null (the intro's chase, #712: the map's ways
- * have no deck or carriageway, so on the elevated I-80 the nearest way is a street under it, and on 101 South it is
- * the northbound side). The name replaces the whole line, the nearest address too, and is shown at once.
- */
-export function nameRoad(name: string | null): void {
-  const next = name?.trim() || null
-  if (next === namedRoad) return
-  namedRoad = next
-  repaintWhere?.()
-}
-
-/**
- * Where one is, said as a map would: the street underfoot and the nearest address, bottom left, with whose data the
- * place is made from. `at` is the eye's place in cells. Nothing here says who lives anywhere: the data does not.
- */
-export async function whereabouts(at: () => [number, number], /** Whose else the place is made from (the far model's, far.ts). */ more: readonly string[] = [], /** Who shows the credits instead of the line under the street's name (first.ts): given each, said once. */ said?: (credits: string[]) => void, /** Optional gate (e.g. `nearPicture`) to defer `names-*.pack` fetches until after first picture. */ ready?: Promise<void>): Promise<void> {
-  const src = STREAM ? await where() : null
-  const entries = (src ? src.names : SQUARES.map((square) => ({ square, url: `${BASE}${square}.json` }))).map((e) => ({ ...e, box: squareBox(e.square) }))
-  const label = document.createElement('div')
-  label.id = 'where'
-  label.style.cssText = 'position:fixed;left:16px;bottom:14px;font:600 15px system-ui,sans-serif;color:#fff;text-shadow:0 1px 3px #000c;pointer-events:none;z-index:5'
-  const credit = document.createElement('div')
-  credit.style.cssText = 'font:400 10px system-ui,sans-serif;opacity:.75;margin-top:2px'
-  const line = document.createElement('div')
-  // (The line is rewritten every half second: into its own text node, and only when the words change. A replaced text
-  // node is a child list change, and one under the page restyled about sixty elements of other panels, #974.)
-  const lineText = line.appendChild(document.createTextNode(''))
-  const say = (words: string) => { if (lineText.data !== words) lineText.data = words }
-  label.append(line, ...(said ? [] : [credit]))
-  document.body.append(label)
-  // Loaded lazily per square round the eye (155 squares citywide: never fetch them all at start).
-  const loaded = new Map<string, { data: Names; box: [number, number, number, number] | null; near: Map<string, Names['addresses']> }>()
-  const asked = new Set<string>()
-  const ensure = (x: number, z: number): Promise<unknown>[] => {
-    const coming: Promise<unknown>[] = []
-    for (const e of entries) {
-      if (asked.has(e.square) || !nearBox(e.box, x, z, 600)) continue
-      asked.add(e.square)
-      coming.push(loadNames(e.url, e.square, src?.manifest).then((data) => {
-        if (!data) { asked.delete(e.square); return }
-        const near = new Map<string, Names['addresses']>()
-        for (const a of data.addresses) { const key = `${a[0] >> 8},${a[1] >> 8}`; const list = near.get(key); if (list) list.push(a); else near.set(key, [a]) }
-        loaded.set(e.square, { data, box: e.box, near })
-      }))
-    }
-    return coming
-  }
-  // Who the place is made from: the release's credits where there is one (they name every source in it, already in
-  // manifest.json with zero extra fetches), else the initial square's and the planet's; with `more`, each said once.
-  const credits = src?.credits ?? null
-  if (credits) {
-    const each = [...new Set([...credits, ...more])].filter(Boolean)
-    if (said) said(each); else credit.textContent = each.join('; ')
-  }
-  if (ready) await ready
-  const initial = at()
-  const firstBatch = ensure(initial[0], initial[1])
-  if (!credits) {
-    if (firstBatch.length) await Promise.all(firstBatch)
-    const fallbackCredits = [...[...loaded.values()].map((s) => s.data.credit), ...(STREAM ? ['© OpenStreetMap contributors, Overture Maps Foundation; terrain: Mapterhorn'] : [])]
-    // (Whole, as written: first.ts cuts them where a "; " stands outside brackets, credits.ts.)
-    const each = [...new Set([...fallbackCredits, ...more])].filter(Boolean)
-    if (said) said(each); else credit.textContent = each.join('; ')
-  }
-  const update = () => {
-    const [x, z] = at()
-    ensure(x, z)
-    forgetFar(loaded, x, z, (square, url) => { asked.delete(square); namedCache.delete(url) }, entries)
-    if (namedRoad !== null) { say(namedRoad); return }
-    let street = '', least = 400 ** 2
-    let address: Names['addresses'][number] | null = null, best = 300 ** 2
-    for (const s of loaded.values()) {
-      if (!nearBox(s.box, x, z, 600)) continue
-      for (const w of s.data.ways) for (let i = 1; i < w.line.length; i++) {
-        const [ax, az] = w.line[i - 1], [bx, bz] = w.line[i], dx = bx - ax, dz = bz - az
-        const t = Math.max(0, Math.min(1, ((x - ax) * dx + (z - az) * dz) / (dx * dx + dz * dz || 1))), far = (x - ax - dx * t) ** 2 + (z - az - dz * t) ** 2
-        if (far < least) { least = far; street = s.data.names[w.name] }
-      }
-      for (let pz = (z >> 8) - 1; pz <= (z >> 8) + 1; pz++) for (let px = (x >> 8) - 1; px <= (x >> 8) + 1; px++) for (const a of s.near.get(`${px},${pz}`) ?? []) {
-        const far = (a[0] - x) ** 2 + (a[1] - z) ** 2
-        if (far < best) { best = far; address = a }
-      }
-    }
-    const neat = (s: string) => s.replace(/\b0?(\d+)(St|Nd|Rd|Th)\b/g, (_, n: string, suf: string) => n + suf.toLowerCase())
-    say([street, address ? `${address[2]} ${address[3]}` : ''].filter(Boolean).map(neat).join(' · '))
-  }
-  repaintWhere = update
-  void Promise.all(firstBatch).then(update)
-  setInterval(update, 500)
 }

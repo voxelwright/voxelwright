@@ -65,10 +65,10 @@
         "node engine/test/play-verdict.mjs"
       ],
       "watchedPaths": [
-        "engine/page/main.ts",
+        "games/voxels-world/places/sf/main.ts",
         "engine/page/march.ts",
         "engine/page/arrival.ts",
-        "games/voxels-world/src/landing.ts",
+        "games/voxels-world/places/sf/landing.ts",
         "engine/page/auto-detect.ts",
         "engine/page/auto-detect-runtime.ts",
         "engine/page/gpu-frame-cost.ts"
@@ -100,7 +100,7 @@
         "engine/page/hero-mesh/",
         "engine/page/hero-vehicle.ts",
         "engine/page/valet-models.ts",
-        "engine/sf/cars/"
+        "engine/sf/cars.mjs"
       ],
       "subchecks": [
         { "id": "cars-road-contact", "text": "Continuous running and tire contact on hills, perceptible separator bumps and progressive grip across surface and water conditions. Repairs, covers and drainage change local contact across city neighbourhoods. Large voxel cuts remove support and its fine surface together.", "done": false },
@@ -131,7 +131,7 @@
         "engine/page/fog.ts",
         "engine/page/froxel-fog.ts",
         "engine/page/env-probe.ts",
-        "engine/core/src/bay.rs",
+        "engine/core/src/bay/",
         "engine/core/src/bay/frontage.rs",
         "engine/core/src/bay/vegetation.rs",
         "engine/bay/street_detail.py",
@@ -145,7 +145,7 @@
         "engine/page/march-shade.ts",
         "engine/page/march-shade-wgsl.ts",
         "engine/page/march-trace.ts",
-        "engine/page/neighborhood.ts",
+        "games/voxels-world/src/neighborhood.ts",
         "engine/page/storefront-signs.ts",
         "engine/page/shop-joinery.ts",
         "engine/page/sign-slots.ts",
@@ -179,7 +179,7 @@
         "node kits/test/character-gpu.mjs",
         "node kits/test/character-skin.mjs",
         "node kits/test/character-motion.mjs",
-        "node kits/test/car-entry.mjs",
+        "node games/voxels-world/test/car-entry.mjs",
         "node kits/test/car-collision-entry.mjs"
       ],
       "watchedPaths": [
@@ -191,9 +191,9 @@
         "engine/page/people.ts",
         "kits/characters/character-ik.ts",
         "engine/page/car-entry.ts",
-        "engine/page/main/car-entry-runtime.ts",
-        "engine/page/main/tier2.ts",
-        "engine/page/main/living-wiring.ts",
+        "games/voxels-world/places/sf/main/car-entry-runtime.ts",
+        "games/voxels-world/places/sf/main/tier2.ts",
+        "games/voxels-world/places/sf/main/living-wiring.ts",
         "engine/page/living.ts",
         "engine/page/living/",
         "kits/vehicles/living/",
@@ -205,7 +205,7 @@
         "engine/page/husk-view.ts",
         "engine/page/husk-street.ts",
         "engine/page/told.ts",
-        "engine/core/src/bodies/living.rs",
+        "engine/core/src/bodies/living/",
         "kits/characters/character-ragdoll.ts",
         "kits/characters/avatar-ctrl.ts"
       ],
@@ -227,7 +227,7 @@
       "summary": "Enjoyable, non-frustrating combat with cover, arsenal, expected hit feedback on NPCs & cars, and proper 3D weapon assets.",
       "gates": [
         "node kits/test/combat-tools.mjs",
-        "node kits/test/combat-aim-rig.mjs",
+        "node games/voxels-world/test/combat-aim-rig.mjs",
         "node kits/test/character-motion.mjs",
         "node engine/test/postfx-themes.mjs",
         "node engine/test/shooter-hud-sens.mjs",
@@ -279,9 +279,9 @@
       "currentLevel": "L1",
       "summary": "Ergonomic GTA Online / FiveM-style controls & HUD across keyboard, gamepad, and touch, with flip & unstuck prompts.",
       "gates": [
-        "node engine/test/ui-gates.mjs",
+        "node games/voxels-world/test/ui-gates.mjs",
         "node engine/test/intro-hud.mjs",
-        "node engine/test/police-hud.mjs",
+        "node games/voxels-world/test/police-hud.mjs",
         "node engine/test/hw-ui-gpu.mjs"
       ],
       "watchedPaths": [
@@ -319,12 +319,12 @@
       "currentLevel": "L1",
       "summary": "Basic reasonable NPC, traffic, and police reactions to player driving, combat, and pursuits.",
       "gates": [
-        "node kits/test/police.mjs",
+        "node games/voxels-world/test/police.mjs",
         "node engine/test/ai-statetree.mjs"
       ],
       "watchedPaths": [
-        "engine/page/police.ts",
-        "engine/page/features/police.ts",
+        "games/voxels-world/src/police.ts",
+        "games/voxels-world/places/sf/features/police.ts",
         "engine/rules/"
       ],
       "subchecks": [
@@ -341,20 +341,20 @@
       "currentLevel": "L1",
       "summary": "Toro Furia police chase -> escape -> garage contact dialogue, name & character picker -> 1-of-3 starter car -> exit phone text installing Valet app.",
       "gates": [
-        "node engine/test/act-zero.mjs",
-        "node engine/test/sf-act-zero.mjs",
-        "node engine/test/intro-chase.mjs",
-        "node engine/test/intro-route.mjs",
-        "node engine/test/sf-intro-chase.mjs",
-        "node engine/test/sf-intro-route.mjs"
+        "node games/voxels-world/test/act-zero.mjs",
+        "node games/voxels-world/test/sf-act-zero.mjs",
+        "node games/voxels-world/test/intro-chase.mjs",
+        "node games/voxels-world/test/intro-route.mjs",
+        "node games/voxels-world/test/sf-intro-chase.mjs",
+        "node games/voxels-world/test/sf-intro-route.mjs"
       ],
       "watchedPaths": [
-        "engine/page/intro/",
+        "games/voxels-world/places/sf/intro/",
         "engine/sf/intro/",
-        "engine/test/act-zero.mjs",
-        "engine/test/sf-act-zero.mjs",
-        "engine/page/features/intro.ts",
-        "engine/page/features/garages.ts",
+        "games/voxels-world/test/act-zero.mjs",
+        "games/voxels-world/test/sf-act-zero.mjs",
+        "games/voxels-world/places/sf/features/intro.ts",
+        "games/voxels-world/places/sf/features/garages.ts",
         "engine/page/phone.ts",
         "engine/page/save.ts"
       ],
@@ -376,34 +376,34 @@
       "currentLevel": "L1",
       "summary": "Police/shootouts, garage/respray, unified deliveries + money, Auto Stores podium (buy + free Test Drive), and all 5 recovery flows.",
       "gates": [
-        "node engine/test/garage.mjs",
-        "node engine/test/garages.mjs",
+        "node games/voxels-world/test/garage.mjs",
+        "node games/voxels-world/test/garages.mjs",
         "node engine/test/sf-garage.mjs",
-        "node engine/test/north-beach.mjs",
-        "node engine/test/sf-north-beach.mjs",
-        "node --test kits/test/player-recovery.mjs"
+        "node games/voxels-world/test/north-beach.mjs",
+        "node games/voxels-world/test/sf-north-beach.mjs",
+        "node --test games/voxels-world/test/player-recovery.mjs"
       ],
       "watchedPaths": [
-        "engine/page/garage.ts",
-        "engine/page/garages.ts",
-        "engine/page/garage-ui.ts",
-        "engine/page/delivery.ts",
+        "games/voxels-world/places/sf/garage.ts",
+        "games/voxels-world/places/sf/garages.ts",
+        "games/voxels-world/places/sf/garage-ui.ts",
+        "games/voxels-world/places/sf/delivery.ts",
         "engine/page/delivery-vehicles.ts",
-        "engine/page/delivery-ui.ts",
-        "engine/page/north-beach.ts",
-        "engine/page/north-beach-course.ts",
-        "engine/page/north-beach-ui.ts",
+        "games/voxels-world/places/sf/delivery-ui.ts",
+        "games/voxels-world/places/sf/north-beach.ts",
+        "games/voxels-world/places/sf/north-beach-course.ts",
+        "games/voxels-world/places/sf/north-beach-ui.ts",
         "engine/page/street-records.ts",
         "engine/page/stunts.ts",
-        "engine/test/north-beach.mjs",
-        "engine/test/sf-north-beach.mjs",
-        "engine/page/features/delivery.ts",
+        "games/voxels-world/test/north-beach.mjs",
+        "games/voxels-world/test/sf-north-beach.mjs",
+        "games/voxels-world/places/sf/features/delivery.ts",
         "engine/page/walkin-interiors.ts",
         "engine/page/shop-joinery.ts",
-        "engine/test/sf-storefronts.mjs",
+        "games/voxels-world/test/sf-storefronts.mjs",
         "kits/combat/player-health.ts",
-        "engine/page/main/recovery.ts",
-        "engine/page/police.ts",
+        "games/voxels-world/places/sf/main/recovery.ts",
+        "games/voxels-world/src/police.ts",
         "engine/page/save.ts"
       ],
       "subchecks": [
@@ -427,19 +427,19 @@
       "gates": [
         "npm --prefix deploy test",
         "npm --prefix site run check",
-        "node engine/test/public-launch.mjs"
+        "node games/voxels-world/test/public-launch.mjs"
       ],
       "watchedPaths": [
-        "deploy/",
+        "services/deploy/",
         ".github/workflows/deploy.yml",
         "engine/page/boards-gate.ts",
         "engine/page/first.ts",
         "engine/page/loading.html",
-        "engine/page/main.ts",
-        "engine/page/main/boot.ts",
-        "engine/page/main/fail-card.ts",
-        "engine/page/main/frame-loop.ts",
-        "engine/page/main/racing-boot.ts",
+        "games/voxels-world/places/sf/main.ts",
+        "games/voxels-world/places/sf/main/boot.ts",
+        "games/voxels-world/places/sf/main/fail-card.ts",
+        "games/voxels-world/places/sf/main/frame-loop.ts",
+        "games/voxels-world/places/sf/main/racing-boot.ts",
         "engine/page/local.ts"
       ],
       "subchecks": [
