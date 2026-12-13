@@ -64,6 +64,14 @@ For buildings on fine tiles, `engine/core/src/roofs.rs` fits clean source-agnost
 
 The frame is UTM zone 10N with its origin at 500,000 m east and 4,250,000 m north (`10n4250`). x runs east and z south, in cells. A world on San Francisco is pinned to one **release**: a pointer, a manifest named by its own SHA-256, and the tiles it lists. The binary layout of a tile (`BAY1`), the far model (`FAR1`) and the manifest are in [the San Francisco release](/sf-release). How the tiles are made is in [the city pipeline](/city-pipeline).
 
+## Brickmap R&D spike (`?brickmap=1`)
+
+A standalone query-gated prototype (`engine/page/brickmap-spike.ts`, `engine/page/brickmap-spike-wgsl.ts`, `engine/page/brickmap-spike-scene.ts`, verified by `engine/test/brickmap-spike.mjs`) evaluates replacing the coupled 16-bit `Kind` 64-tree with a decoupled `4³` brickmap on a 32-sector (`256 × 128 × 256` cell) San Francisco showcase block before locking the streamed `VoxelWorldSource` pack format:
+
+- **Decoupled topology and attributes.** Hot ray traversal and shadow rays touch only a 16-byte `BrickTopo` (`occLo`, `occHi`, `attrRef`, `mipAttr`). Surface attributes live in a separate tiered pool (`UNIFORM` inline, `PALETTE4` 32 B, `PALETTE16` 96 B, `DIRECT` 256 B) using a 32-bit `SurfaceAttr` (RGB565 albedo + 4-bit material + 4-bit roughness + 3-bit metallic + 3-bit emissive + rubble/translucent flags), cutting authored facade colour RMSE by 7.48× over the 256-colour global palette.
+- **In-place GPU edits and delta sync.** Compute shaders carve cross-sector blasts directly in `BrickTopo` and incrementally rebuild only dirty brick/mid/sector mips (2.67 ms GPU vs 29.90 ms CPU full-sector rebuild across 6 sectors; 5.16 KiB delta brick packet vs 260.3 KiB full-sector upload).
+- **Area-averaged mip LODs.** Linear-RGB + roughness/metallic/occupancy filtered mips outperform discrete majority-vote `most()` by +3.91 to +4.23 dB PSNR against 4× supersampled reference renders while keeping primary raymarch speed 3–6% faster than the legacy 64-tree comparator on the same views.
+
 ## What would break if a field changed
 
 - A change to a release's manifest or tile format is listed in [the San Francisco release](/sf-release#what-breaks-if-a-format-changes).
