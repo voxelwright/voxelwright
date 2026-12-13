@@ -25,7 +25,15 @@ import {
   packLookUniforms,
   type GlowLookInput,
 } from './looks.ts'
+import {
+  createCombatOptics,
+  isCombatOpticsActive,
+  type CombatOpticsInput,
+  type CombatOpticsPass,
+  type CombatOpticsStats,
+} from './combat-optics.ts'
 export type { DofSettings, GlowLookInput, LookBuffers, LookThemeId, LookThemeSpec } from './looks.ts'
+export type { CombatOpticsInput, CombatOpticsStats } from './combat-optics.ts'
 
 const query = typeof location === 'undefined' ? null : new URLSearchParams(location.search)
 const tonemap = query?.get('tonemap')
@@ -1707,6 +1715,8 @@ type GlowDraw = (
   rcas?: number,
   /** Precompile on equip. While looking through the lens, pass the active depth extent before temporal upscaling. */
   scope?: 'warm' | readonly [number, number],
+  /** Optional third-person combat optics (half-res ADS bokeh, heat shimmer, projected reticle, thermal/breach optic, #1566). */
+  combatOptics?: CombatOpticsInput | null,
   /** Active depth extent while looking out from under cover in rain. */
   shelteredSize?: readonly [number, number],
 ) => void
@@ -1725,6 +1735,8 @@ export type GlowPass = GlowDraw & {
   bloomPyramidTexture(): GPUTexture | null
   /** The exposure the last draw mapped the picture with (before the GPU histogram multiplier, which it does not read back). */
   exposure(): number
+  /** Stats from the lazy Render Graph combat optics pass (`null` until first active combat optics frame, #1566). */
+  combatOpticsStats(): CombatOpticsStats | null
   destroy(): void
 }
 
@@ -2608,13 +2620,14 @@ export async function glow(gpu: Gpu, opts?: { readonly autoExposure?: boolean })
 
   let exposureScale = 1.0
   let lastExposure = DAY_EXPOSURE
+  let combatOpticsPass: CombatOpticsPass | null = null
   const setExposureScale = (scale: number) => {
     exposureScale = Number.isFinite(scale) ? Math.max(0.05, Math.min(8.0, scale)) : 1.0
   }
 
   const draw: GlowDraw = (
     encoder, from, to, rain = 0, time = 0, grade = [1.25, 0.35], night = 0, tint = [1, 1, 1],
-    drive = 0, drift = 0, fx = null, depth = null, portal = null, look = null, skyDay = 1 - night, gameRate = 1, lowSun = 0, rcas = 0, scope, shelteredSize,
+    drive = 0, drift = 0, fx = null, depth = null, portal = null, look = null, skyDay = 1 - night, gameRate = 1, lowSun = 0, rcas = 0, scope, combatOptics = null, shelteredSize,
   ) => {
     const scopeSize = scope === 'warm' ? undefined : scope
     const depthSize = scopeSize ?? shelteredSize
@@ -2798,6 +2811,22 @@ export async function glow(gpu: Gpu, opts?: { readonly autoExposure?: boolean })
       }
     }
 
+    const dayCurve = Math.pow(Math.max(0, 1 - night), 1.8)
+    // Match the brighter GT7 midtones at noon. Fade out before twilight so the red lamp shoulder stays intact.
+    const highSun = Math.max(0, 1 - lowSun)
+    const noonScale = GT7 ? 1 - 0.20 * skyDay * highSun * highSun : 1
+    const baseExposure = TONEMAP_ACES ? 0.43 : (NIGHT_EXPOSURE + (DAY_EXPOSURE - NIGHT_EXPOSURE) * dayCurve) * noonScale
+    const exposure = exposureScale === 1.0 ? baseExposure : baseExposure * exposureScale
+    lastExposure = exposure
+
+    // Optional third-person combat optics Render Graph pass (0 passes / 0 ms when idle; calibrated to current exposure, #1566).
+    if (isCombatOpticsActive(combatOptics)) {
+      combatOpticsPass ??= createCombatOptics(device)
+      workSrc = combatOpticsPass.apply(encoder, workSrc, combatOptics, exposure)
+    } else if (combatOpticsPass) {
+      combatOpticsPass.apply(encoder, workSrc, null, exposure)
+    }
+
     const { k, binds, spdBaseBg } = keep(workSrc)
     const alloc = workSrc.allocSize ?? workSrc.size
     const srcUvX = srcW / alloc[0], srcUvY = srcH / alloc[1]
@@ -2813,14 +2842,6 @@ export async function glow(gpu: Gpu, opts?: { readonly autoExposure?: boolean })
     const qUvX = qW / k.quarter[0], qUvY = qH / k.quarter[1]
     const qStepX = 1 / k.quarter[0], qStepY = 1 / k.quarter[1]
     qActiveScratch[0] = qW; qActiveScratch[1] = qH
-
-    const dayCurve = Math.pow(Math.max(0, 1 - night), 1.8)
-    // Match the brighter GT7 midtones at noon. Fade out before twilight so the red lamp shoulder stays intact.
-    const highSun = Math.max(0, 1 - lowSun)
-    const noonScale = GT7 ? 1 - 0.20 * skyDay * highSun * highSun : 1
-    const baseExposure = TONEMAP_ACES ? 0.43 : (NIGHT_EXPOSURE + (DAY_EXPOSURE - NIGHT_EXPOSURE) * dayCurve) * noonScale
-    const exposure = exposureScale === 1.0 ? baseExposure : baseExposure * exposureScale
-    lastExposure = exposure
     const nightBloom = Math.min(1, night * 1.45)
     const bloomGain = 0.38 + nightBloom * 0.88
     const rcasSharp = Number.isFinite(rcas) ? Math.max(0, Math.min(1, rcas)) : 0
@@ -3123,6 +3144,10 @@ export async function glow(gpu: Gpu, opts?: { readonly autoExposure?: boolean })
       fxPass.runeTex.destroy()
       fxPass = null
     }
+    if (combatOpticsPass) {
+      combatOpticsPass.destroy()
+      combatOpticsPass = null
+    }
     if (lookState) {
       lookState.lookUbo.destroy()
       lookState.brightAuxUbo.destroy()
@@ -3155,6 +3180,7 @@ export async function glow(gpu: Gpu, opts?: { readonly autoExposure?: boolean })
     exposureBuffer: eye,
     bloomPyramidTexture: () => kept?.pyrTex ?? null,
     exposure: () => lastExposure,
+    combatOpticsStats: () => combatOpticsPass?.stats() ?? null,
     destroy,
   })
 }

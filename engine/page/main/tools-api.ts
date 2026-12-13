@@ -275,6 +275,8 @@ export interface ToolsApiDeps {
   readonly stepSpells: PlayHooks['stepSpells']
   readonly stepFight: PlayHooks['stepFight']
   readonly drawSpells: PlayHooks['drawSpells']
+  readonly combatOptics?: PlayHooks['combatOptics']
+  readonly cycleThermalOptic?: () => void
   readonly syncWeapon: PlayHooks['syncWeapon']
   readonly worldPace: PlayHooks['worldPace']
   readonly shade: Under
@@ -485,7 +487,7 @@ export async function createToolsAndApi(deps: ToolsApiDeps): Promise<ToolsApiCon
     getCombat, getCleave, getEars, getTelemetry,
     setWeaponEquipTool, setWeaponHeldFor, setTimeKey,
     blast, ignite, strike, make, put, change, burst, shoot, cut, place,
-    wheelVehicles, drawAhead, fallOn, stepSpells, stepFight, drawSpells, syncWeapon, worldPace,
+    wheelVehicles, drawAhead, fallOn, stepSpells, stepFight, drawSpells, combatOptics, cycleThermalOptic, syncWeapon, worldPace,
     shade, car, fineCar, hands, carried, block, beforeEye, thing, restedRows, rowsOf, fineRows, ball, stream,
   } = deps
   let { gpu, device, world, march, blit, farModel, marine, falling, folk, staff, debris, smoke, water, carWheels } = deps
@@ -562,6 +564,10 @@ export async function createToolsAndApi(deps: ToolsApiDeps): Promise<ToolsApiCon
       const combat = getCombat()
       if (actions.matches('reload', code) && combat?.tool && FIREARM_TOOLS.has(combat.tool)) {
         combat.reload()
+        return true
+      }
+      if (actions.matches('thermalOptic', code) && combat?.tool && FIREARM_TOOLS.has(combat.tool)) {
+        cycleThermalOptic?.()
         return true
       }
       return false
@@ -1144,6 +1150,7 @@ export async function createToolsAndApi(deps: ToolsApiDeps): Promise<ToolsApiCon
     stepSpells,
     stepFight,
     drawSpells,
+    combatOptics,
     syncWeapon,
     ownHold,
     worldPace,

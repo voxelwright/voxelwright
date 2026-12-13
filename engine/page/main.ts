@@ -504,6 +504,7 @@ function buildRenderStackPlugin(): EnginePlugin<GameServices> {
       getStreetLife: () => worldUi.streetLife,
       getFalling: () => gpuSvc.pipelines!.falling,
       getSmoke: () => gpuSvc.pipelines!.smoke,
+      getCombat: () => worldUi.combat,
       getPillars: () => worldUi.pillars,
       getClusterLightsEnabled: () => gpuSvc.pipelines!.clusterLightsEnabled,
     })

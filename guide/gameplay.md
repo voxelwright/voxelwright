@@ -49,6 +49,7 @@ The letter keys the page owns are listed in `engine/page/keys.ts`, and `node tes
 | Aim | Hold the right mouse button for a closer shoulder view or to look through a dedicated scope | Tap Aim for the closer view, or cycle the scope | Hold LT / L2 |
 | Zoom while aiming | Scroll up to move closer and down to step back | Tap Aim again | D-pad up / down |
 | Reload firearm | R | Reload key | X / Square (firearm equipped) |
+| Cycle thermal / breach optic (firearm equipped) | L | - | - |
 | Draw a Cleave | Click to take the point out, then press, drag and let go; right click or Esc puts it away | Use key three times: point, begin, let go | - |
 | Stop time, wind it back | T (when nothing is held): tap to stop, hold to wind back, tap again to let go | - | D-pad left |
 | Set what is ahead alight | ; | - | - |

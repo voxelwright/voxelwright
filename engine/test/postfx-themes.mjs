@@ -1077,7 +1077,7 @@ struct DvOut {
     renderScene(6)
     const captureLens = async (scope, look = null, sheltered = false) => {
       const enc = device.createCommandEncoder()
-      blit(enc, srcA, outView, sheltered ? 1 : 0, 0, [1, 0], 0, [1, 1, 1], 0, 0, null, depthView, null, look, 1, 1, 0, 0, scope ? [W, H] : undefined, sheltered ? [W, H] : undefined)
+      blit(enc, srcA, outView, sheltered ? 1 : 0, 0, [1, 0], 0, [1, 1, 1], 0, 0, null, depthView, null, look, 1, 1, 0, 0, scope ? [W, H] : undefined, null, sheltered ? [W, H] : undefined)
       device.queue.submit([enc.finish()])
       return readRgba8(outTex)
     }

@@ -1,5 +1,6 @@
 // Shared page-level contracts and tiny stateless helpers used across `engine/page/main/*.ts`.
 import type { Offscreen } from '../../probe/gpu.ts'
+import type { CombatOpticsInput } from '../combat-optics.ts'
 import type { postFx } from '../glow.ts'
 import type { link as linkFn } from '../link.ts'
 import { FINE_ASKED, type View } from '../march.ts'
@@ -71,6 +72,7 @@ export interface PlayHooks {
   readonly stepSpells: (dt: number) => void
   readonly stepFight: (dt: number, v: View, rate: number) => void
   readonly drawSpells: (enc: GPUCommandEncoder, to: Offscreen, v: View, t: number) => ReturnType<typeof postFx> | null
+  readonly combatOptics?: (to: Offscreen, v: View, t: number, night: number) => CombatOpticsInput | null
   readonly syncWeapon: (dt: number, v: View, rate: number) => void
   readonly ownHold: (v: View) => void
   readonly worldPace: () => number

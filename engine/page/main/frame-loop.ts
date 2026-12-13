@@ -1401,6 +1401,10 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
       if (!off.has('glow')) {
         // Reset eye adaptation strictly on real camera cuts/teleports (never on taaReset so walking out of interiors adapts smoothly).
         if (cameraCut) blit.resetAutoExposure()
+        const glowNight = march.under || pose.y > spaceY ? 0 : 1 - march.day
+        const combatOpticsNow = ph?.combatOptics && !off.has('combatOptics')
+          ? ph.combatOptics(to, v, rainTime, glowNight)
+          : null
         const underCover = march.rain > 0 && rainSheltered()
         blit(
           encoder,
@@ -1411,12 +1415,12 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
           indoors || getWalkInSys()?.inside || march.under || pose.y > spaceY ? 0 : march.rain * (0.35 + 0.65 * march.day) * (ph?.alive.inside ? 0.45 : 1),
           rainTime,
           march.under ? UNDER_GRADE : realmLook.grade ?? getGrade(),
-          march.under || pose.y > spaceY ? 0 : 1 - march.day,
+          glowNight,
           realmLook.tint,
           getDriveEnergy(),
           getDriveDrift(),
           fxNow,
-          fxNow || ph?.me.scoped || underCover ? to.depth : null,
+          fxNow || ph?.me.scoped || combatOpticsNow || underCover ? to.depth : null,
           portalMask,
           glowLook,
           march.day,
@@ -1424,6 +1428,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
           shown.low,
           glowRcasSharp,
           ph?.me.scoped ? to.size : weaponHasScope(ph?.me.weapon?.anim?.tool) ? 'warm' : undefined,
+          combatOpticsNow,
           underCover ? to.size : undefined,
         )
       }

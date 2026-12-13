@@ -250,15 +250,19 @@ console.log('3. pillars-loop.ts bullet-impact, rocket-scorch, blast & surface-al
     onReset(fn) { resetHook = fn },
   })
 
-  // Bullet hits: concrete (5.56) + steel (.50 cal) stamped; glass/water/flesh skipped.
+  // Bullet hits: concrete (5.56) + steel (.50 cal) + wood stamped; glass/water/flesh skipped.
   loop.onBulletHit([100, 20, 50], [0, 0, -1], 7, 1)
   loop.onBulletHit([105, 20, 50], [0, 0, -1], 12, 2)
+  loop.onBulletHit([108, 20, 50], [0, 0, -1], 10, 1)
   loop.onBulletHit([110, 20, 50], [0, 0, -1], 11, 1)
   loop.onBulletHit([115, 20, 50], [0, 0, -1], 5, 1)
   loop.onBulletHit([120, 20, 50], [0, 0, -1], 'flesh', 1)
-  check(added.length === 2 && ring.count === 2, `onBulletHit stamped 2 decals (concrete + steel) and skipped glass/water/flesh (got ${added.length})`)
-  check(added[0].kind === 'scorch' && added[1].halfWidth > added[0].halfWidth, `.50 cal bullet decal (${added[1].halfWidth}) is wider than 5.56 (${added[0].halfWidth})`)
-  check((added[1].emissive ?? 0) > (added[0].emissive ?? 0), `STEEL bullet decal has hotter spark emissive (${added[1].emissive}) than CONCRETE (${added[0].emissive})`)
+  check(added.length === 3 && ring.count === 3, `onBulletHit stamped 3 material-aware decals (concreteSpall + metalSlag + woodSplinter) and skipped glass/water/flesh (got ${added.length})`)
+  check(
+    added[0].kind === 'concreteSpall' && added[1].kind === 'metalSlag' && added[2].kind === 'woodSplinter' && added[1].halfWidth > added[0].halfWidth,
+    `material-aware impact kinds stamped cleanly (.50 cal metalSlag ${added[1].halfWidth} > 5.56 concreteSpall ${added[0].halfWidth})`,
+  )
+  check((added[1].emissive ?? 0) > (added[0].emissive ?? 0), `STEEL metalSlag decal has hotter molten emissive (${added[1].emissive}) than CONCRETE spall (${added[0].emissive})`)
 
   // Rocket hit on a vertical wall stamps wall-aligned scorch decal with DECAL_FACE_MASK_ALL.
   loop.onRocketHit([140, 25, 50], [0, 0, -1], 12)

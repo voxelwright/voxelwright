@@ -2,6 +2,7 @@
 import { FURNITURE_ON, ON as BAY_ON, streetLamps } from '../bay.ts'
 import { furniture, furnitureView } from '../street-furniture.ts'
 import type { Edit } from '../edits.ts'
+import type { CombatTools } from '../combat-tools.ts'
 import { patrolPulseMask } from '../hero-constants.ts'
 import type { InteriorSystem } from '../interiors.ts'
 import { LIGHT_EXTRA, type LocalLightSink } from '../lights.ts'
@@ -107,6 +108,7 @@ export interface LocalLightsDeps {
   readonly getStreetLife: () => Pick<Street, 'lights'> | null
   readonly getFalling: () => Pick<Pieces, 'emitLights'> | null
   readonly getSmoke: () => Pick<Puffs, 'lights'> | null
+  readonly getCombat?: () => Pick<CombatTools, 'emitLights'> | null
   readonly getPillars: () => Pick<PillarsLoop, 'syncLocalLights'> | null
   readonly getClusterLightsEnabled: () => boolean
 }
@@ -132,7 +134,7 @@ export function createLocalLights(deps: LocalLightsDeps): LocalLightsController 
   const {
     core, pose, march, off, started, features,
     getPlayHooks, getActiveFeatures, getInteriorSys, getPodiumActive,
-    getStreetLife, getFalling, getSmoke, getPillars, getClusterLightsEnabled,
+    getStreetLife, getFalling, getSmoke, getCombat, getPillars, getClusterLightsEnabled,
   } = deps
   const spaceY = deps.spaceY ?? DEFAULT_SPACE_Y
 
@@ -329,8 +331,9 @@ export function createLocalLights(deps: LocalLightsDeps): LocalLightsController 
     march.localLights.beginFrame(v, ancX, ancY, ancZ, lightQuality, march.lights, march.rain)
     const podiumActive = getPodiumActive()
     if (getInteriorSys()?.active) {
-      // Indoors at y = 420 m: only interior room lights (ceiling lamps, pizza oven glow) affect the room.
+      // Indoors at y = 420 m: only interior room lights (ceiling lamps, pizza oven glow) and muzzle bounce affect the room.
       if (!podiumActive) features.lights(march.localLights)
+      getCombat?.()?.emitLights(march.localLights)
       march.localLights.finishFrame()
       return
     }
@@ -339,6 +342,7 @@ export function createLocalLights(deps: LocalLightsDeps): LocalLightsController 
     getStreetLife()?.lights(march.localLights)
     getFalling()?.emitLights(march.localLights)
     getSmoke()?.lights(march.localLights)
+    getCombat?.()?.emitLights(march.localLights)
     portalLights?.(march.localLights)
     workbenchLights?.(march.localLights, phases)
     if (!podiumActive) features.lights(march.localLights)
