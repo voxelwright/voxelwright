@@ -1968,13 +1968,24 @@ function enforceInertializedFootFloor(inst: CharacterAnimInstance, p: Person): v
     const curAnkleY = wm[ankle * 16 + 13]
     const pen = floorAnkleY - curAnkleY
     if (pen > 1e-3) {
-      const w = Math.min(1, pen / 0.20)
+      // Full-weight 2-bone floor solve for any reachable ankle pulled below the raised-step floor.
       quatFromMat(wm, ankle * 16, FOOT_Q, 0)
-      fitLeg(inst, legs[k], wm[ankle * 16 + 12], curAnkleY + pen, wm[ankle * 16 + 14], w, FOOT_Q)
+      fitLeg(inst, legs[k], wm[ankle * 16 + 12], curAnkleY + pen, wm[ankle * 16 + 14], 1, FOOT_Q)
       lifted = true
     }
   }
   if (lifted) forwardKinematics(inst.asset, inst.localT, inst.localR, inst.localS, wm)
+}
+
+/**
+ * Returns true if the character moved past `TELEPORT_CELLS` since `inst.lastAt`, so LOD scheduling forces a full
+ * pose evaluation instead of letting a hold frame swallow the teleport reset.
+ */
+export function hasPendingTeleport(inst: CharacterAnimInstance, p: Person): boolean {
+  if (!inst.hasLastAt) return false
+  const feetAt = p.ragdollPose?.feetPos ?? p.at
+  const dx = feetAt[0] - inst.lastAt[0], dy = feetAt[1] - inst.lastAt[1], dz = feetAt[2] - inst.lastAt[2]
+  return Math.hypot(dx, dz) > TELEPORT_CELLS || Math.abs(dy) > TELEPORT_CELLS
 }
 
 /**
@@ -2104,7 +2115,8 @@ export function stepCharacterAnim(
     inst.loco.backwards = inst.loco.backwards ? a > BACK_EXIT : a > BACK_ENTER
   } else inst.loco.backwards = false
 
-  const plan = chooseClipPlanForPerson(asset, p, override, override?.clip ? null : inst.loco)
+  // Pass `inst.loco` even while a clip override is active so knockdown recovery clears stale history cleanly.
+  const plan = chooseClipPlanForPerson(asset, p, override, inst.loco)
   inst.activeState = plan.state
   const want = plan.base
   // A clip held by an override from the first frame starts at its beginning, not at the phase the idle was given.
@@ -2333,6 +2345,58 @@ export function stepCharacterAnim(
     }
   }
 
+  // Sample the incoming target pose one 60 Hz step ahead at the exact same clip-layer stage (before procedural
+  // `holdSidearm`/`adjustPose` edits) so C1 inertialization subtracts real target clip velocity without mistaking
+  // procedural ground/hip offsets for motion (#1497).
+  let hasTargetVel = false
+  if (
+    !snapImmediate &&
+    inst.inertializer.pending &&
+    activeClipObj &&
+    !p.ragdollPose?.limbs?.length &&
+    !override?.paused &&
+    inst.prevClip < 0 &&
+    !(inst.upperPrevClip >= 0 && upperAlpha < 1) &&
+    want.drivenTime === undefined &&
+    inst.activeRate !== 0
+  ) {
+    const eps = 1 / 60
+    const nextBaseT = wrapTime(inst.activeTime + eps * inst.activeRate, activeClipObj.duration, inst.activeLoop, inst.activeMaxTime)
+    const activeYawOff = override?.clip ? 0 : clipAimYawCorrection(asset, inst.activeClip, inst.aimYawCache)
+    evalClipTrs(asset, activeClipObj, nextBaseT, inst.blendT, inst.blendR, inst.blendS, inst.activePinHipsXZ, activeYawOff)
+    if (lodTier === 0) fitFreeArms(asset, inst.activeClip, inst.blendR)
+    if (!stance && spineNode >= 0 && upperClipObj) {
+      const nextUpperT = inst.upperRate !== 0
+        ? wrapTime(inst.upperTime + eps * inst.upperRate, upperClipObj.duration, inst.upperLoop, inst.upperMaxTime)
+        : inst.upperTime
+      const upperYawOff = clipAimYawCorrection(asset, inst.upperClip, inst.aimYawCache)
+      evalClipTrs(asset, upperClipObj, nextUpperT, inst.upperPrevT, inst.upperPrevR, inst.upperPrevS, false, upperYawOff)
+      if (lodTier === 0) fitFreeArms(asset, inst.upperClip, inst.upperPrevR)
+      compensateSpineForHips(inst.blendR, inst.upperPrevR, hipsNode, spineNode)
+      for (let i = 0; i < nNodes; i++) {
+        if (!mask[i]) continue
+        const o3 = i * 3, o4 = i * 4
+        inst.blendT[o3] = inst.upperPrevT[o3]; inst.blendT[o3 + 1] = inst.upperPrevT[o3 + 1]; inst.blendT[o3 + 2] = inst.upperPrevT[o3 + 2]
+        inst.blendR[o4] = inst.upperPrevR[o4]; inst.blendR[o4 + 1] = inst.upperPrevR[o4 + 1]; inst.blendR[o4 + 2] = inst.upperPrevR[o4 + 2]; inst.blendR[o4 + 3] = inst.upperPrevR[o4 + 3]
+        inst.blendS[o3] = inst.upperPrevS[o3]; inst.blendS[o3 + 1] = inst.upperPrevS[o3 + 1]; inst.blendS[o3 + 2] = inst.upperPrevS[o3 + 2]
+      }
+    }
+    hasTargetVel = computePoseVelocity(
+      nNodes,
+      inst.localT,
+      inst.localR,
+      inst.localS,
+      inst.blendT,
+      inst.blendR,
+      inst.blendS,
+      eps,
+      inst.inertializer.targetVelT,
+      inst.inertializer.targetVelR,
+      inst.inertializer.targetVelS,
+      nodeTransScaleFor(asset),
+    )
+  }
+
   // The drawn body turns to its facing over a few frames (#1083). The
   // driver's pivot already has a timed turn tied to the planted shoe.
   const wa = p.weaponAnim
@@ -2376,48 +2440,7 @@ export function stepCharacterAnim(
     inst.modelBlendElapsed = inst.modelBlendDuration
   } else {
     if (inst.inertializer.pending) {
-      // Sample the incoming target pose one 60 Hz step ahead on the commit frame so C1 inertialization
-      // subtracts incoming target linear & angular velocity (`srcVel - targetVel`) for moving targets (#1497).
-      let hasTargetVel = false
-      const eps = 1 / 60
-      if (activeClipObj && !ragOn && !override?.paused && inst.prevClip < 0 && want.drivenTime === undefined && inst.activeRate !== 0) {
-        const nextBaseT = wrapTime(inst.activeTime + eps * inst.activeRate, activeClipObj.duration, inst.activeLoop, inst.activeMaxTime)
-        const activeYawOff = override?.clip ? 0 : clipAimYawCorrection(asset, inst.activeClip, inst.aimYawCache)
-        evalClipTrs(asset, activeClipObj, nextBaseT, inst.blendT, inst.blendR, inst.blendS, inst.activePinHipsXZ, activeYawOff)
-        if (lodTier === 0) fitFreeArms(asset, inst.activeClip, inst.blendR)
-        if (!stance && spineNode >= 0 && upperClipObj) {
-          // Retain the active upper-body layer in the lookahead sample (including driven firing overlays where
-          // `upperRate === 0` holds the current driven time) so `computePoseVelocity` never invents a fake jump.
-          const nextUpperT = inst.upperRate !== 0
-            ? wrapTime(inst.upperTime + eps * inst.upperRate, upperClipObj.duration, inst.upperLoop, inst.upperMaxTime)
-            : inst.upperTime
-          const upperYawOff = clipAimYawCorrection(asset, inst.upperClip, inst.aimYawCache)
-          evalClipTrs(asset, upperClipObj, nextUpperT, inst.upperPrevT, inst.upperPrevR, inst.upperPrevS, false, upperYawOff)
-          if (lodTier === 0) fitFreeArms(asset, inst.upperClip, inst.upperPrevR)
-          compensateSpineForHips(inst.blendR, inst.upperPrevR, hipsNode, spineNode)
-          for (let i = 0; i < nNodes; i++) {
-            if (!mask[i]) continue
-            const o3 = i * 3, o4 = i * 4
-            inst.blendT[o3] = inst.upperPrevT[o3]; inst.blendT[o3 + 1] = inst.upperPrevT[o3 + 1]; inst.blendT[o3 + 2] = inst.upperPrevT[o3 + 2]
-            inst.blendR[o4] = inst.upperPrevR[o4]; inst.blendR[o4 + 1] = inst.upperPrevR[o4 + 1]; inst.blendR[o4 + 2] = inst.upperPrevR[o4 + 2]; inst.blendR[o4 + 3] = inst.upperPrevR[o4 + 3]
-            inst.blendS[o3] = inst.upperPrevS[o3]; inst.blendS[o3 + 1] = inst.upperPrevS[o3 + 1]; inst.blendS[o3 + 2] = inst.upperPrevS[o3 + 2]
-          }
-        }
-        hasTargetVel = computePoseVelocity(
-          nNodes,
-          inst.localT,
-          inst.localR,
-          inst.localS,
-          inst.blendT,
-          inst.blendR,
-          inst.blendS,
-          eps,
-          inst.inertializer.targetVelT,
-          inst.inertializer.targetVelR,
-          inst.inertializer.targetVelS,
-          nodeTransScaleFor(asset),
-        )
-      }
+      if (ragOn) hasTargetVel = false
       commitPoseInertializer(
         inst.inertializer,
         inst.localT,
@@ -2426,6 +2449,7 @@ export function stepCharacterAnim(
         hasTargetVel ? inst.inertializer.targetVelT : null,
         hasTargetVel ? inst.inertializer.targetVelR : null,
         hasTargetVel ? inst.inertializer.targetVelS : null,
+        nodeTransScaleFor(asset),
       )
     }
     if (inst.inertializer.active) {

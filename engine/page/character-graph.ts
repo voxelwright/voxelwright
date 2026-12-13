@@ -27,8 +27,8 @@ export const RUN_REF_PACE = 37.0
 export const SPRINT_REF_PACE = 61.0
 
 /**
- * Gait thresholds with hysteresis (#1083, #1176): a pace that hovers at a boundary (a run up a hill of steps,
- * a sprint that slows on a grade) keeps the gait it has instead of switching clips every few frames.
+ * Gait thresholds with hysteresis (world cells/s; 10 cells = 1 m, #1083, #1176): a pace that hovers at a boundary
+ * (a run up a hill of steps, a sprint that slows on a grade) keeps the gait it has instead of switching clips every few frames.
  */
 const RUN_ENTER_PACE = 24
 const RUN_EXIT_PACE = 20
@@ -1131,6 +1131,7 @@ export function commitPoseInertializer(
   targetVelT: Float32Array | null = null,
   targetVelR: Float32Array | null = null,
   targetVelS: Float32Array | null = null,
+  nodeTransScale: Float32Array | null = null,
 ): void {
   if (!inert.pending) return
   const n = inert.nNodes
@@ -1151,11 +1152,13 @@ export function commitPoseInertializer(
       continue
     }
 
+    const localScale = nodeTransScale ? Math.max(1e-4, nodeTransScale[i]) : 1
+    const maxLocalTransVel = MAX_INERTIAL_TRANS_VEL / localScale
     for (let k = 0; k < 3; k++) {
       const dt0 = srcT[o3 + k] - targetT[o3 + k]
       offT[o3 + k] = Number.isFinite(dt0) ? dt0 : 0
       const relVT = srcVelT[o3 + k] - (targetVelT ? targetVelT[o3 + k] : 0)
-      velT[o3 + k] = clampInertialScalarVel(offT[o3 + k], relVT, dur, MAX_INERTIAL_TRANS_VEL)
+      velT[o3 + k] = clampInertialScalarVel(offT[o3 + k], relVT, dur, maxLocalTransVel)
 
       const ds0 = srcS[o3 + k] - targetS[o3 + k]
       offS[o3 + k] = Number.isFinite(ds0) ? ds0 : 0
@@ -1341,10 +1344,11 @@ export function stepDampedFootOffsets(
 
   const invScale = scale > 1e-4 ? 1 / scale : 1
   const dpy = (py - state.lastGroundY) * invScale
+  // Exponential damping rates (s^-1), multiplying `safeDt` in seconds (not per-frame weights).
   const safeDt = dt > 0 && Number.isFinite(dt) ? dt : 0
-  const kDown = 1 - Math.exp(-safeDt * 18)
-  const kUp = 1 - Math.exp(-safeDt * 22)
-  const kHip = 1 - Math.exp(-safeDt * 14)
+  const kDown = 1 - Math.exp(-safeDt * 18) // 18 s^-1 downward settle rate
+  const kUp = 1 - Math.exp(-safeDt * 22) // 22 s^-1 upward curb-clearance rate
+  const kHip = 1 - Math.exp(-safeDt * 14) // 14 s^-1 hip vertical settle rate
 
   const curL = Math.max(-maxDrop, Math.min(maxDrop, state.footOffL - dpy))
   const curR = Math.max(-maxDrop, Math.min(maxDrop, state.footOffR - dpy))

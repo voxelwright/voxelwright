@@ -5,6 +5,7 @@
 import assert from 'node:assert/strict'
 import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { CHR_STATIC_FLOATS, parseCharacterPack } from '../page/character-format.ts'
 import { borrowClips } from '../page/character-borrow.ts'
 import {
@@ -14,6 +15,7 @@ import {
   crowdVariety,
   gaitPhase,
   hasGroundChangedForLod,
+  hasPendingTeleport,
   stepCharacterAnim,
   stepCharacterRootOnly,
 } from '../page/character-anim.ts'
@@ -41,7 +43,7 @@ import {
 } from '../page/characters.ts'
 import { SF_PLAYER_SKIN, SF_SPECIALIST_SKINS } from '../page/sf-resident-roster.ts'
 
-const DIR = new URL('../sf/characters/', import.meta.url).pathname
+const DIR = fileURLToPath(new URL('../sf/characters/', import.meta.url))
 const raw = readdirSync(DIR)
   .filter((f) => f.endsWith('.chr'))
   .sort()
@@ -89,19 +91,24 @@ const worldPos = (inst, node) => {
   // at 12 different stride phases. Measure worst single-frame hip & knee displacement on the stop frame and after.
   let worstStopHip = 0
   let worstStopKnee = 0
+  let sawCurbStepUp = false
   const slopeGround = (_x, z) => 0.25 * (-z)
-  const curbGround = (x, _z) => (Math.floor(x) >= 100 ? 1 : 0)
+  const curbBeside = (x, _z) => (Math.floor(x) >= 100 ? 1 : 0)
+  const curbAcrossZ = (_x, z) => (z <= 93.0 ? 1 : 0)
 
   for (const slug of ['style-c', 'resident-01-tech-founder', 'npc-s01-sfpd-patrol']) {
     const asset = byName.get(slug)
     const rig = limbRigFor(asset)
     for (const [label, startX, ground] of [
       ['25% slope', 0, slopeGround],
-      ['1-voxel curb', 99.6, curbGround],
+      ['beside-curb', 99.6, curbBeside],
+      ['step-up curb', 0, curbAcrossZ],
     ]) {
       for (let stopFrame = 25; stopFrame < 73; stopFrame += 4) {
         const inst = createAnimInstance(asset)
         let z = 100.5
+        let minPy = Infinity
+        let maxPy = -Infinity
         let prevHip = null
         let prevKneeL = null
         let prevKneeR = null
@@ -109,6 +116,8 @@ const worldPos = (inst, node) => {
           const walking = f < stopFrame ? 1 : 0
           if (walking) z -= 14.5 * DT
           const py = ground(startX, z)
+          if (py < minPy) minPy = py
+          if (py > maxPy) maxPy = py
           stepCharacterAnim(
             inst,
             { at: [startX, py, z], yaw: 0, seed: 1, walking, pace: walking ? 14.5 : 0, footGround: ground },
@@ -131,9 +140,11 @@ const worldPos = (inst, node) => {
           prevKneeR = kneeR
           for (const v of inst.worldMats) assert.ok(Number.isFinite(v), `${slug} ${label}: finite worldMats`)
         }
+        if (label === 'step-up curb' && maxPy - minPy >= 0.9) sawCurbStepUp = true
       }
     }
   }
+  assert.ok(sawCurbStepUp, 'step-up curb fixture actually crosses the 1-voxel Z rise (py 0 -> 1)')
   // Old 1-frame snap jumped hips by ~0.7–1.2 cells and knees by >1.1 cells on stopFrame.
   assert.ok(worstStopHip < 0.45, `walk->stop hip jump on slopes/curbs too large (${worstStopHip.toFixed(3)} cells >= 0.45)`)
   assert.ok(worstStopKnee < 0.65, `walk->stop knee jump on slopes/curbs too large (${worstStopKnee.toFixed(3)} cells >= 0.65)`)
@@ -416,6 +427,16 @@ const worldPos = (inst, node) => {
   assert.equal(freshFall.state, 'knockdownFall', 'recovery during clip override clears knockdown history')
   assert.notEqual(freshFall.base.clip, gp, 'fresh fall after override recovery must NOT play getUpProne')
 
+  // Verify full animator (`stepCharacterAnim`) ALSO clears knockdown history when recovery happens under a clip override.
+  {
+    const animInst = createAnimInstance(player)
+    stepCharacterAnim(animInst, { at: [0, 0, 0], yaw: 0, seed: 1, down: 0.95 }, [0, 0, 0], 0)
+    stepCharacterAnim(animInst, { at: [0, 0, 0], yaw: 0, seed: 1, down: 0 }, [0, 0, 0], DT, { clip: 'idle' })
+    const res = stepCharacterAnim(animInst, { at: [0, 0, 0], yaw: 0, seed: 1, down: 0.2 }, [0, 0, 0], 2 * DT)
+    assert.equal(res.activeState, 'knockdownFall', 'stepCharacterAnim recovery under override clears knockdown history')
+    assert.notEqual(res.activeClipIndex, gp, 'stepCharacterAnim fresh fall after override recovery does not play getUpProne')
+  }
+
   // Recovered: returns to locomotion
   const stand = chooseClipPlanForPerson(player, { at: [0, 0, 0], yaw: 0, seed: 1, down: 0 }, null, loco)
   assert.equal(stand.state, 'locomotion')
@@ -455,6 +476,19 @@ const worldPos = (inst, node) => {
   const afterBurst1 = stepCrowdDrawRadius(MAX_SKINNED_NPC_DIST, wanted, 180, 0.5774, DT)
   assert.ok(afterBurst1 <= wanted[MAX_NPC_SLOTS] + 1e-4, `burst caps at MAX_NPC_SLOTS (${afterBurst1} <= ${wanted[MAX_NPC_SLOTS]})`)
   assert.ok(afterBurst1 > wanted[NPC_DRAW_BUDGET], `burst retains spare headroom above NPC_DRAW_BUDGET for smooth fade-out (${afterBurst1} > ${wanted[NPC_DRAW_BUDGET]})`)
+
+  // Distance tie straddling MAX_NPC_SLOTS: hard cutoff must exclude the tied distance (500) so nearer NPCs keep slots.
+  const tiedWanted = new Float32Array(256)
+  for (let i = 0; i < 85; i++) tiedWanted[i] = 300 + i
+  for (let i = 0; i < 9; i++) tiedWanted[85 + i] = 500
+  tiedWanted[94] = 150
+  const tiedR = stepCrowdDrawRadius(1200, tiedWanted, 95, 0.55, DT)
+  assert.ok(tiedR <= 500, `hard cutoff excludes tied distance straddling MAX_NPC_SLOTS (r=${tiedR.toFixed(1)} <= 500)`)
+
+  // Narrowing projection cutoff (e.g. slight FOV widen inside 1.5% deadband) must take effect immediately.
+  const fovR0 = stepCrowdDrawRadius(1200, wanted, 0, Math.tan((45 * Math.PI) / 180), DT)
+  const fovR1 = stepCrowdDrawRadius(fovR0, wanted, 0, Math.tan((45.25 * Math.PI) / 180), DT)
+  assert.ok(fovR1 < fovR0, `tighter projection cutoff bypasses crowd deadband (${fovR1.toFixed(2)} < ${fovR0.toFixed(2)})`)
   ok(`graceful crowd radius scaling shrinks smoothly (${firstStep.toFixed(1)} cells/frame, ${midFades.length} fade frames) and enforces MAX_NPC_SLOTS on bursts`)
 }
 
@@ -544,12 +578,15 @@ const worldPos = (inst, node) => {
     stepCharacterRootOnly(standInst, { at: [0, 0, 0], yaw: 0, seed: 77 }, [0, 0, 0], DT)
     assert.equal(standInst.cycles, cyclesBefore + 1, 'root-only wrap increments standing loop cycles')
   }
-  // Verify hasGroundChangedForLod detects a dynamic ground step beneath a standing tier-1 character.
+  // Verify hasGroundChangedForLod detects a dynamic ground step beneath a standing tier-1 character,
+  // and hasPendingTeleport flags >30-cell teleports before a hold frame can swallow them.
   {
     const gInst = createAnimInstance(player, crowdVariety(78, player.name))
     stepCharacterAnim(gInst, { at: [0, 0, 0], yaw: 0, seed: 78, footGroundL: 0, footGroundR: 0 }, [0, 0, 0], 0, null, 1)
     assert.equal(hasGroundChangedForLod(gInst, { at: [0, 0, 0], yaw: 0, seed: 78, footGroundL: 0, footGroundR: 0 }), false)
     assert.equal(hasGroundChangedForLod(gInst, { at: [0, 0, 0], yaw: 0, seed: 78, footGroundL: 1.0, footGroundR: 0 }), true)
+    assert.equal(hasPendingTeleport(gInst, { at: [0, 0, 1], yaw: 0, seed: 78 }), false)
+    assert.equal(hasPendingTeleport(gInst, { at: [0, 0, 40], yaw: 0, seed: 78 }), true)
   }
   // Next full eval after 3 hold frames (total elapsed = 4 * DT): compare recorded velocity magnitude against a 60 Hz baseline.
   stepCharacterAnim(inst, armedWalk(-2.0, 0.8, 0.4), [0, 0, 0], 4 * DT, null, 2)
@@ -562,15 +599,15 @@ const worldPos = (inst, node) => {
   }
   assert.ok(maxLodVel <= Math.max(maxRefVel * 1.6, 0.5), `LOD hold frames do not inflate pose velocity (${maxLodVel.toFixed(2)} vs 60Hz ref ${maxRefVel.toFixed(2)})`)
 
-  // Verify UV seam (u=0 vs u=1 vs u=2), material boundary (mat 0 vs mat 128), and overlapping-primitive range safety in buildSkeletalLodIndices.
+  // Verify UV seam (u=0 vs u=1 vs u=1.999 vs u=2), material boundary (mat 0 vs mat 128), and overlapping-primitive range safety in buildSkeletalLodIndices.
   {
     const W = 24, H = 24
-    const nVerts = 4 + W * H
+    const nVerts = 5 + W * H
     const uvVerts = new Float32Array(nVerts * CHR_STATIC_FLOATS)
     const uvJoints = new Uint16Array(nVerts * 4)
     const uvWeights = new Uint16Array(nVerts * 4)
     for (let v = 0; v < nVerts; v++) uvWeights[v * 4] = 65535
-    // Coincident vertices at (0,0,0): v0 (u=0, mat 0), v1 (u=1, mat 0), v2 (u=2, mat 0), v3 (u=0, mat 128).
+    // Coincident vertices at (0,0,0): v0 (u=0, mat 0), v1 (u=1, mat 0), v2 (u=2, mat 0), v3 (u=0, mat 128), v4 (u=1.999, mat 0).
     const setVert = (v, u) => {
       const o = v * CHR_STATIC_FLOATS
       uvVerts[o] = 0; uvVerts[o + 1] = 0; uvVerts[o + 2] = 0
@@ -580,9 +617,10 @@ const worldPos = (inst, node) => {
     setVert(1, 1.0)
     setVert(2, 2.0)
     setVert(3, 0.0)
+    setVert(4, 1.999)
     for (let y = 0; y < H; y++) {
       for (let x = 0; x < W; x++) {
-        const v = 4 + y * W + x
+        const v = 5 + y * W + x
         const o = v * CHR_STATIC_FLOATS
         uvVerts[o] = (x / (W - 1)) * 6
         uvVerts[o + 1] = (y / (H - 1)) * 17.6
@@ -591,17 +629,17 @@ const worldPos = (inst, node) => {
         uvVerts[o + 11] = 0.1 + 0.8 * (y / (H - 1))
       }
     }
-    const idxMat0 = [0, 1, 2]
+    const idxMat0 = [0, 1, 2, 2, 4, 5 + W + 1]
     for (let y = 0; y < H - 1; y++) {
       for (let x = 0; x < W - 1; x++) {
-        const a = 4 + y * W + x
+        const a = 5 + y * W + x
         const b = a + 1
         const c = a + W
         const d = c + 1
         idxMat0.push(a, b, c, b, d, c)
       }
     }
-    const idxMat128 = [3, 4 + W + 2, 4 + W + 3]
+    const idxMat128 = [3, 5 + W + 2, 5 + W + 3]
     const fullIdx = Uint32Array.from([...idxMat0, ...idxMat128])
     const seamAsset = {
       ...raw[0],
@@ -621,6 +659,8 @@ const worldPos = (inst, node) => {
     assert.equal(seamLod.indices[0], 0, 'u=0 seam vertex preserved')
     assert.equal(seamLod.indices[1], 1, 'u=1 seam vertex not welded onto u=0')
     assert.equal(seamLod.indices[2], 2, 'u=2 tile seam vertex not welded onto u=0')
+    assert.equal(seamLod.indices[3], 2, 'u=2 preserved in tile-boundary triangle')
+    assert.equal(seamLod.indices[4], 4, 'u=1.999 not welded onto u=2.0 across tile boundary')
     const prim128 = seamLod.primitives.find((p) => p.materialIndex === 128)
     assert.ok(prim128, 'material 128 primitive preserved')
     assert.equal(seamLod.indices[prim128.firstIndex], 3, 'material 128 vertex not welded onto material 0')

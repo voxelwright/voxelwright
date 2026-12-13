@@ -25,6 +25,7 @@ import {
   createAnimInstance,
   crowdVariety,
   hasGroundChangedForLod,
+  hasPendingTeleport,
   stepCharacterAnim,
   stepCharacterRootOnly,
   type CharacterAnimInstance,
@@ -149,45 +150,51 @@ export function stepCrowdDrawRadius(
     if (softCut < wantedCount) softTarget = Math.min(softTarget, near[softCut])
 
     if (wantedCount > MAX_NPC_SLOTS) {
-      let hardCut = MAX_NPC_SLOTS
-      while (hardCut < wantedCount && near[hardCut] <= near[MAX_NPC_SLOTS - 1]) hardCut++
-      if (hardCut < wantedCount) hardCap = Math.min(hardCap, near[hardCut])
+      // Cut AT `near[MAX_NPC_SLOTS]` without skipping tied distances: if a tied group straddles MAX_NPC_SLOTS,
+      // excluding that tied distance ensures nearer NPCs always claim slots ahead of farther tied ones.
+      hardCap = Math.min(hardCap, near[MAX_NPC_SLOTS])
     }
   }
 
+  const projCap = Math.max(MIN_DRAW_RADIUS, viewCap)
   softTarget = Math.max(MIN_DRAW_RADIUS, softTarget)
   hardCap = Math.max(MIN_DRAW_RADIUS, hardCap)
 
   const safeDt = dt > 0 && Number.isFinite(dt) ? dt : 0
   if (softTarget < currentRadius) {
     if (hardCap >= currentRadius && currentRadius - softTarget <= currentRadius * RADIUS_HYST_FRAC) {
-      return currentRadius
+      // Always honor a tighter projection cutoff (`projCap`, e.g. widened FOV) outside the crowd deadband.
+      return Math.min(currentRadius, projCap)
     }
     const expStep = currentRadius * (1 - Math.exp(-RADIUS_SHRINK_FRAC * safeDt))
     const step = Math.max(RADIUS_SHRINK_MIN * safeDt, expStep)
     const damped = Math.max(softTarget, currentRadius - step)
-    return Math.min(damped, hardCap)
+    return Math.min(damped, hardCap, projCap)
   }
-  return Math.min(softTarget, currentRadius + RADIUS_GROWTH * safeDt)
+  return Math.min(softTarget, projCap, currentRadius + RADIUS_GROWTH * safeDt)
 }
 
 /** Work budgets for upload-time LOD clustering so malformed/overlapping packs decline cleanly without stalling. */
 const MAX_LOD_WORK_VERTS = 120_000
 const MAX_LOD_WORK_INDICES = 300_000
+const MAX_LOD_PRIMITIVES = 256
 
 /**
  * Builds a real reduced-triangle skeletal LOD index buffer sharing the asset's existing vertex/skin buffers (#1497).
- * Clusters vertices strictly within identical `(dominantJoint, materialIndex, unwrappedQuantizedUV, spatialCell)`
+ * Clusters vertices strictly within identical `(dominantJoint, materialIndex, uvTile, quantizedUV, spatialCell)`
  * buckets so skeletal joint boundaries, material seams, and UV tile boundaries stay intact with zero extra vertex VRAM.
  */
 export function buildSkeletalLodIndices(asset: CharacterAsset): SkeletalMeshLod | null {
   const nVerts = asset.vertexCount
   const nTris = asset.triangleCount
   if (
+    !Number.isSafeInteger(nVerts) ||
+    !Number.isSafeInteger(nTris) ||
     nTris < LOD_MIN_TRIANGLES ||
     nVerts < 100 ||
     nVerts > MAX_LOD_WORK_VERTS ||
     asset.primitives.length === 0 ||
+    asset.primitives.length > MAX_LOD_PRIMITIVES ||
     asset.staticVertices.length < nVerts * CHR_STATIC_FLOATS
   ) {
     return null
@@ -197,6 +204,9 @@ export function buildSkeletalLodIndices(asset: CharacterAsset): SkeletalMeshLod 
   for (let pi = 0; pi < asset.primitives.length; pi++) {
     const prim = asset.primitives[pi]
     if (
+      !Number.isSafeInteger(prim.firstIndex) ||
+      !Number.isSafeInteger(prim.indexCount) ||
+      !Number.isSafeInteger(prim.materialIndex) ||
       prim.firstIndex < 0 ||
       prim.indexCount < 0 ||
       prim.firstIndex + prim.indexCount > src.length
@@ -285,10 +295,13 @@ export function buildSkeletalLodIndices(asset: CharacterAsset): SkeletalMeshLod 
           remap[v] = v
         }
       } else {
-        // Lossless unwrapped UV tile + full material index key: never merges U=0 with U=2 or material 0 with 128.
-        const iu = Math.floor(rawU * 15.9999)
-        const iv = Math.floor(rawV * 15.9999)
-        const skey = `${ix},${iy},${iz},${domJoint[v]},${mat},${iu},${iv}`
+        // Lossless per-tile + within-tile quantized UV & full material index key: never merges across tile boundaries
+        // (e.g. U=1.999 vs U=2.0, or U=0 vs U=2) or material indices >= 128 (e.g. 0 vs 128).
+        const tileU = Math.floor(rawU)
+        const tileV = Math.floor(rawV)
+        const fracU = Math.min(15, Math.max(0, Math.floor((rawU - tileU) * 15.9999)))
+        const fracV = Math.min(15, Math.max(0, Math.floor((rawV - tileV) * 15.9999)))
+        const skey = `${ix},${iy},${iz},${domJoint[v]},${mat},${tileU}:${fracU},${tileV}:${fracV}`
         if (!extBuckets) extBuckets = new Map()
         const hit = extBuckets.get(skey)
         if (hit !== undefined) {
@@ -856,9 +869,9 @@ interface GpuCharacterModel {
   readonly skinBuf: GPUBuffer
   readonly indexBuf: GPUBuffer
   /** Optional reduced-triangle LOD 2 index buffer sharing `staticBuf`/`skinBuf`/`aoBuf` (#1497). */
-  readonly lodIndexBuf: GPUBuffer | null
-  readonly lodPrimitives: readonly CharacterPrimitive[] | null
-  readonly lodTriangleCount: number
+  lodIndexBuf: GPUBuffer | null
+  lodPrimitives: readonly CharacterPrimitive[] | null
+  lodTriangleCount: number
   /** Baked ambient occlusion (x, 255 if absent) and material masks, `unorm8x4` per vertex. */
   readonly aoBuf: GPUBuffer
   readonly textures: GPUTexture[]
@@ -1808,9 +1821,12 @@ export function createCharacterRenderer(
         materials.push({ uniform, group, doubleSided: m.doubleSided })
       }
 
-      await device.queue.onSubmittedWorkDone()
+      // Pop the validation scope synchronously BEFORE awaiting queue completion so concurrent desktop imports
+      // never cross-pop each other's device error scopes (`hero-mesh.ts` convention).
       scopeOpen = false
-      const err = await device.popErrorScope()
+      const errPromise = device.popErrorScope()
+      await device.queue.onSubmittedWorkDone()
+      const err = await errPromise
       if (err) throw new Error(`character GPU upload failed (${id}): ${err.message}`)
     } catch (e) {
       if (scopeOpen) {
@@ -1824,41 +1840,12 @@ export function createCharacterRenderer(
       closeAllBitmaps()
     }
 
-    // Build and upload the optional distant-LOD index buffer in complete isolation so any CPU reducer refusal
-    // or GPU validation failure falls back cleanly to the already-uploaded full mesh without leaking bitmaps.
+    // Build candidate LOD indices while CPU buffers are still present (errors isolated to fallback to full mesh).
+    let candidateLod: SkeletalMeshLod | null = null
     try {
-      const candidateLod = buildSkeletalLodIndices(asset)
-      if (candidateLod) {
-        let lodScopeOpen = false
-        let candidateBuf: GPUBuffer | null = null
-        try {
-          device.pushErrorScope('validation')
-          lodScopeOpen = true
-          candidateBuf = device.createBuffer({
-            label: `char-idx-lod2-${id}`,
-            size: Math.max(4, candidateLod.indices.byteLength),
-            usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST,
-          })
-          device.queue.writeBuffer(candidateBuf, 0, candidateLod.indices)
-          await device.queue.onSubmittedWorkDone()
-          lodScopeOpen = false
-          const lodErr = await device.popErrorScope()
-          if (lodErr) {
-            candidateBuf.destroy()
-          } else {
-            lodIndexBuf = candidateBuf
-            meshLod = candidateLod
-          }
-        } catch {
-          if (lodScopeOpen) {
-            try { await device.popErrorScope() } catch { /* device already lost */ }
-          }
-          if (candidateBuf) candidateBuf.destroy()
-        }
-      }
+      candidateLod = buildSkeletalLodIndices(asset)
     } catch {
-      meshLod = null
-      lodIndexBuf = null
+      candidateLod = null
     }
 
     const prev = models.get(id)
@@ -1878,9 +1865,9 @@ export function createCharacterRenderer(
       staticBuf,
       skinBuf,
       indexBuf,
-      lodIndexBuf,
-      lodPrimitives: meshLod?.primitives ?? null,
-      lodTriangleCount: meshLod?.triangleCount ?? slimAsset.triangleCount,
+      lodIndexBuf: null,
+      lodPrimitives: null,
+      lodTriangleCount: slimAsset.triangleCount,
       aoBuf,
       textures,
       materials,
@@ -1895,6 +1882,47 @@ export function createCharacterRenderer(
     evictedUntil.delete(id)
     evictIdleModels(id)
     lastError = null
+    // Publish the usable full-mesh rig immediately; attach optional LOD asynchronously only if `loaded` is still
+    // the resident model for `id` (never clobbering a newer replacement or an unload).
+    if (candidateLod) {
+      let lodScopeOpen = false
+      let candidateBuf: GPUBuffer | null = null
+      let lodErrPromise: Promise<GPUError | null> | null = null
+      try {
+        device.pushErrorScope('validation')
+        lodScopeOpen = true
+        candidateBuf = device.createBuffer({
+          label: `char-idx-lod2-${id}`,
+          size: Math.max(4, candidateLod.indices.byteLength),
+          usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST,
+        })
+        device.queue.writeBuffer(candidateBuf, 0, candidateLod.indices)
+        lodScopeOpen = false
+        lodErrPromise = device.popErrorScope()
+      } catch {
+        if (lodScopeOpen) {
+          try { void device.popErrorScope().catch(() => {}) } catch { /* device already lost */ }
+        }
+        if (candidateBuf) { candidateBuf.destroy(); candidateBuf = null }
+        lodErrPromise = null
+      }
+      if (candidateBuf && lodErrPromise) {
+        const buf = candidateBuf
+        const lod = candidateLod
+        void Promise.all([device.queue.onSubmittedWorkDone(), lodErrPromise]).then(
+          ([, lodErr]) => {
+            if (lodErr || models.get(id) !== loaded) {
+              buf.destroy()
+              return
+            }
+            loaded.lodIndexBuf = buf
+            loaded.lodPrimitives = lod.primitives
+            loaded.lodTriangleCount = lod.triangleCount
+          },
+          () => { buf.destroy() },
+        )
+      }
+    }
     // Publish the usable rig first. A slow optional response must never
     // hold the phone upload queue or a dropped avatar's equip operation.
     if (id === SF_PLAYER_SKIN) void completeDonor(loaded)
@@ -2263,7 +2291,9 @@ export function createCharacterRenderer(
         lod === 0 ||
         !inst.hasPrevPose ||
         activeOverride !== null ||
+        inst.ragdollOn ||
         Boolean(p.inCar) !== inst.wasInCar ||
+        hasPendingTeleport(inst, p) ||
         Boolean(p.ragdollPose?.limbs?.length || p.carEntry || p.vaulting || p.gettingUp || p.struck || (p.down ?? 0) > 0.05) ||
         Boolean(p.weaponAnim && p.weaponAnim.fireAge >= 0 && p.weaponAnim.fireAge < 0.75) ||
         inst.inertializer.active ||
