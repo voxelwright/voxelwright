@@ -1471,7 +1471,7 @@ test('a smashed front headlamp shades as a cracked lens over broken internals, t
 
 test('a cold crash leaves no soot, and debug views draw no smoke', () => {
   assert.equal(ENGINE_FIRE, 0.78)
-  const living = readFileSync(new URL('../page/living.ts', import.meta.url), 'utf8')
+  const living = readFileSync(new URL('../page/living/controller.ts', import.meta.url), 'utf8')
   // The blow's heat deposit (the only one outside a fire) waits for the engine to burn.
   const deposit = living.indexOf('w.piece.hero.skin.heat.owe(at')
   const gate = living.lastIndexOf('if (w.piece.hero && speed > 50', deposit)

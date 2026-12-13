@@ -642,7 +642,13 @@ export function latestPageSourceMtimeMs(pageDir = join(ENGINE_ROOT, 'page')) {
  * holds stale handlers or bakes with stale code and must restart; a page reload cannot refresh it. */
 export function latestDaemonSourceMtimeMs(engineDir = ENGINE_ROOT) {
   let newest = 0
-  const files = [join(engineDir, 'serve.mjs')]
+  const files = [join(engineDir, 'serve.mjs'), join(engineDir, 'http-util.mjs')]
+  const serveDir = join(engineDir, 'serve')
+  if (existsSync(serveDir)) {
+    try {
+      for (const name of readdirSync(serveDir)) if (name.endsWith('.mjs')) files.push(join(serveDir, name))
+    } catch { /* missing, or not a directory */ }
+  }
   const sfDir = join(engineDir, 'sf')
   if (existsSync(sfDir)) {
     // Each car's cut spec (sf/cars/*.mjs) is bake code too.

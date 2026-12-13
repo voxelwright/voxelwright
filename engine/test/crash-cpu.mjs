@@ -255,8 +255,13 @@ test('no mesh-car or CPU path falls back to legacy 6-dent deform.ts, and burned 
   assert.equal(crashCpuCounts.dents, 0, 'refused build triggers zero legacy dent evaluations')
 
   // 6. Static gate: zero mesh-car or voxel renderer imports deform.ts or evaluates 6-dent functions.
-  const forbidden = /\b(deformPointCpu|deformPoint|deformSmooth|deformPosition|packDeformUniforms|packRestDeform|DEFORM_STRUCT|DEFORM_SMOOTH_WGSL)\b|['"]\.\/deform\.ts['"]/
-  for (const file of ['hero-mesh.ts', 'oracle-glb.ts', 'husk-view.ts', 'husk-street.ts', 'pieces.ts', 'wheels.ts', 'puffs.ts', 'living.ts', 'crash-field.ts']) {
+  const forbidden = /\b(deformPointCpu|deformPoint|deformSmooth|deformPosition|packDeformUniforms|packRestDeform|DEFORM_STRUCT|DEFORM_SMOOTH_WGSL)\b|['"]\.\.?\/deform\.ts['"]/
+  for (const file of [
+    'hero-mesh.ts', 'hero-mesh/format.ts', 'hero-mesh/occupancy.ts', 'hero-mesh/materials.ts', 'hero-mesh/shaders.ts', 'hero-mesh/carve.ts', 'hero-mesh/heat.ts', 'hero-mesh/renderer.ts',
+    'oracle-glb.ts', 'husk-view.ts', 'husk-street.ts', 'pieces.ts', 'wheels.ts', 'puffs.ts',
+    'living.ts', 'living/types.ts', 'living/cabin.ts', 'living/readout.ts', 'living/car-preset.ts', 'living/controller.ts',
+    'crash-field.ts',
+  ]) {
     const src = readFileSync(new URL(file, pageDir), 'utf8')
     const hit = forbidden.exec(src)
     assert.equal(hit, null, `${file} must not reference retired 6-dent evaluator (found ${hit?.[0]})`)

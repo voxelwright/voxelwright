@@ -561,7 +561,7 @@ check(radioHeightened.resumes === resumesBeforeBlurPause && !radioHeightened.pla
 console.log('5. UI / Phone apps & full action category DSP coverage')
 const garageSrc = readFileSync(resolve(dir, '../page/garage.ts'), 'utf8')
 const policeUiSrc = readFileSync(resolve(dir, '../page/police-ui.ts'), 'utf8')
-const realmUiSrc = readFileSync(resolve(dir, '../page/realm-ui.ts'), 'utf8')
+const realmUiSrc = readFileSync(resolve(dir, '../page/realm-ui/controls.ts'), 'utf8')
 const kitSoundSrc = readFileSync(resolve(dir, '../kit/src/core/sound.js'), 'utf8')
 check(/ctx\?\.sfx\('tap'\)/.test(garageSrc) && /ctx\?\.sfx\(ok \? 'order' : 'spill'\)/.test(garageSrc), 'Valet phone app triggers tap/order/spill UI SFX')
 check(/ctx\?\.sfx\(res\.ok \? 'scan' : 'spill'\)/.test(policeUiSrc) && /ctx\?\.sfx\(ok \? 'door' : 'spill'\)/.test(policeUiSrc), 'Fixer phone app triggers scan/order/door/spill UI SFX')

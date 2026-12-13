@@ -20,7 +20,7 @@ const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); 
 const index = readFileSync(join(here, 'page', 'index.html'), 'utf8')
 const styles = [...index.matchAll(/<style[^>]*>([\s\S]*?)<\/style>/g)].map((m) => m[1]).join('\n')
 // The minimap draws with WebGPU, so its box is stood in for; its stylesheet is the real one.
-const mapStyle = /const STYLE = \/\* css \*\/ `([\s\S]*?)`/.exec(readFileSync(join(here, 'page', 'minimap.ts'), 'utf8'))?.[1]
+const mapStyle = readFileSync(join(here, 'page', 'minimap', 'minimap.css'), 'utf8')
 if (!mapStyle?.includes('--mm-w')) throw new Error('page/minimap.ts: its stylesheet was not found')
 
 const HARNESS = `<!doctype html>
