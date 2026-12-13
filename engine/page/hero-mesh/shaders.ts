@@ -1346,13 +1346,6 @@ fn material(in: SurfaceVertex, front: bool) -> Material {
         m.flopColor = m.albedo;
         m.rough = max(m.rough, 0.18);
       }
-      let axial = select(in.rest.x / obj.restSize.x,in.rest.z / obj.restSize.z,obj.state.w > .5);
-      let fromRear = select(axial,1.0-axial,(mode & 8u) != 0u);
-      if (fromRear < .085 && in.rest.y * obj.restSize.w < .38 && obj.surface.x > 0.0) {
-        let oxide = fn_temper(obj.surface.x * (1.0 - 5.0 * fromRear));
-        m.albedo *= oxide;
-        m.flopColor *= oxide;
-      }
     }
     case LAMP: {
       m.optics = 2;
@@ -1722,6 +1715,28 @@ fn material(in: SurfaceVertex, front: bool) -> Material {
       m.flopColor = mix(m.flopColor,vec3f(.12,.092,.062),dirt);
       m.rough = mix(m.rough,.86,dirt);
       m.coat *= 1.0 - dirt;
+    }
+  }
+  if (obj.surface.x > .01 && !CAP && (layer == CHROME_METAL || layer == TRIM_MATTE)) {
+    // Older packs fold the centre pipes into the bumper's trim. Keep the fallback on
+    // the low, projecting lips and their curved walls, away from the plate and diffuser.
+    let wide = obj.state.w > .5;
+    let axial = select(in.rest.x / obj.restSize.x,in.rest.z / obj.restSize.z,wide);
+    let fromRear = select(axial,1.0-axial,(mode & 8u) != 0u);
+    let lateral = abs(select(in.rest.z / obj.restSize.z,in.rest.x / obj.restSize.x,wide) - .5);
+    let y = in.rest.y * obj.restSize.w;
+    let pipe = in.tags.w == ${HERO_PART_ID.BOLT_EXHAUST}u;
+    let chrome = layer == CHROME_METAL && fromRear < .085 && y < .38;
+    let lip = in.tags.w == ${HERO_PART_ID.REAR_BUMPER}u && layer == TRIM_MATTE && sub == 0u
+      && fromRear < .022 && lateral < .11 && y > .20 && y < .34 && (in.tags.y & 4u) == 0u;
+    if (pipe || chrome || lip) {
+      let heat = obj.surface.x * select(1.0-5.0*fromRear,1.0,pipe);
+      let blend = smoothstep(.10,.48,heat);
+      let oxide = fn_temper(heat);
+      m.albedo = mix(m.albedo,max(m.albedo,vec3f(.32))*oxide,blend);
+      m.flopColor = m.albedo;
+      m.metal = mix(m.metal,.88,blend);
+      m.rough = mix(m.rough,.24,blend);
     }
   }
   let char = charAt(in.rest);
