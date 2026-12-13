@@ -227,7 +227,7 @@ await check('supports place-free sandbox engines and resolves static/custom/expl
   assert.equal(customEngine.weather, customAdapter)
   await customEngine.teardown()
 
-  // Missing custom adapter in explicit registry throws immediately
+  // Missing custom adapter throws consistently both with an explicit registry and with no registry
   assert.throws(
     () => createEngine({
       place: makePlace({ weather: { kind: 'custom', adapterId: 'unknown-provider', fallback: 'clear' } }),
@@ -235,6 +235,13 @@ await check('supports place-free sandbox engines and resolves static/custom/expl
       hsm: { host: null, attach: false },
     }),
     /unknown-provider/,
+  )
+  assert.throws(
+    () => createEngine({
+      place: makePlace({ weather: { kind: 'custom', adapterId: 'unwired-provider', fallback: 'clear' } }),
+      hsm: { host: null, attach: false },
+    }),
+    /unwired-provider/,
   )
 })
 
@@ -329,11 +336,12 @@ await check('rolls back already-booted plugins in reverse order when async boot 
   const bootP = e2.boot()
   await Promise.resolve()
   const tdP = e2.teardown()
-  releaseSecond()
+  // Cancels immediately without deadlocking on the pending boot hook; already-booted plugin `one` rolls back.
   await assert.rejects(() => bootP, /teardown\(\) was called during boot/)
   await tdP
+  releaseSecond()
   assert.equal(e2.state, 'stopped')
-  assert.deepEqual(midLog, ['boot:one', 'boot:two:start', 'boot:two:end', 'teardown:two', 'teardown:one'])
+  assert.deepEqual(midLog, ['boot:one', 'boot:two:start', 'teardown:one'])
 })
 
 await check('composes AppHsm pause/opaque/suspended states with SimClock accumulator and slow-mo channels', async () => {
@@ -543,14 +551,185 @@ await check('teardown is idempotent, runs every remaining plugin on error, and p
     )
     assert.deepEqual(torn, ['p2', 'p1'])
     assert.equal(engine.state, 'stopped')
+    // Active globals are restored to previous instances on teardown
+    assert.equal(getActiveAppHsm(), prevHsm)
+    assert.equal(getActiveSimClock(), prevClock)
 
     // Second teardown is idempotent no-op
     await engine.teardown()
     assert.deepEqual(torn, ['p2', 'p1'])
+
+    // Failed boot also restores active globals
+    const failing = createEngine({
+      hsm: { host: null, attach: false },
+      registerActiveGlobals: true,
+    })
+    failing.use({
+      id: 'bad-boot',
+      boot: () => { throw new Error('boot crash') },
+    })
+    await assert.rejects(() => failing.boot(), /boot crash/)
+    assert.equal(getActiveAppHsm(), prevHsm)
+    assert.equal(getActiveSimClock(), prevClock)
   } finally {
     setActiveAppHsm(prevHsm)
     setActiveSimClock(prevClock)
   }
+})
+
+await check('regression: sync & awaited teardown inside boot hooks, concurrent boot-teardown error sharing, and class plugin #private fields', async () => {
+  // 1. First sync boot hook calling teardown() must never leave engine running
+  const syncLog = []
+  const eSync = createEngine({ hsm: { host: null, attach: false } })
+  eSync
+    .use({
+      id: 'first-sync',
+      boot: (ctx) => {
+        syncLog.push('boot:first-sync')
+        void ctx.engine.teardown()
+      },
+      teardown: () => { syncLog.push('teardown:first-sync') },
+    })
+    .use({
+      id: 'second-never',
+      boot: () => { syncLog.push('boot:second-never') },
+    })
+  await assert.rejects(() => eSync.boot(), /teardown\(\) was called during boot/)
+  assert.equal(eSync.state, 'stopped')
+  assert.deepEqual(syncLog, ['boot:first-sync', 'teardown:first-sync'])
+
+  // 2. Async boot hook awaiting ctx.engine.teardown() must NOT deadlock
+  const asyncLog = []
+  const eAsync = createEngine({ hsm: { host: null, attach: false } })
+  eAsync
+    .use({
+      id: 'booted-before',
+      boot: () => { asyncLog.push('boot:booted-before') },
+      teardown: () => { asyncLog.push('teardown:booted-before') },
+    })
+    .use({
+      id: 'self-cancel',
+      boot: async (ctx) => {
+        asyncLog.push('boot:self-cancel:before-teardown')
+        await ctx.engine.teardown()
+        asyncLog.push('boot:self-cancel:after-teardown')
+      },
+    })
+  await assert.rejects(() => eAsync.boot(), /teardown\(\) was called during boot/)
+  assert.equal(eAsync.state, 'stopped')
+  assert.deepEqual(asyncLog, ['boot:booted-before', 'boot:self-cancel:before-teardown', 'teardown:booted-before', 'boot:self-cancel:after-teardown'])
+
+  // 3. Two concurrent teardown() callers during boot both receive rollback failure
+  let releasePending
+  const pendingGate = new Promise((resolve) => { releasePending = resolve })
+  const eConcurrent = createEngine({ hsm: { host: null, attach: false } })
+  eConcurrent
+    .use({
+      id: 'rb-fail',
+      boot: () => {},
+      teardown: () => { throw new Error('rollback boom') },
+    })
+    .use({
+      id: 'slow',
+      boot: async () => { await pendingGate },
+    })
+  const bootP = eConcurrent.boot()
+  await Promise.resolve()
+  const td1 = eConcurrent.teardown()
+  const td2 = eConcurrent.teardown()
+  assert.equal(td1, td2)
+  releasePending()
+  await assert.rejects(() => bootP, /teardown\(\) was called during boot/)
+  await assert.rejects(() => td1, /rollback boom/)
+  await assert.rejects(() => td2, /rollback boom/)
+  assert.equal(eConcurrent.state, 'stopped')
+
+  // 4. Class plugin with #private fields preserves receiver `this` in fixedUpdate, frame, render
+  class PrivateFieldPlugin {
+    id = 'class-plugin'
+    #fixed = 0
+    #frames = 0
+    #renders = 0
+    fixedUpdate() { this.#fixed++ }
+    frame() { this.#frames++ }
+    render() { this.#renders++ }
+    counts() { return { fixed: this.#fixed, frames: this.#frames, renders: this.#renders } }
+  }
+  const clsPlugin = new PrivateFieldPlugin()
+  const eCls = createEngine({ hsm: { host: null, attach: false }, fixedDt: 0.02 })
+  eCls.use(clsPlugin)
+  await eCls.boot()
+  eCls.tick(0.02)
+  assert.deepEqual(clsPlugin.counts(), { fixed: 1, frames: 1, renders: 1 })
+  await eCls.teardown()
+})
+
+await check('regression: mid-tick teardown stops subsequent hooks, mid-fixed suspend stops substeps/frame, and throwing fixed hook drops leftover accumulator', async () => {
+  // 1. Teardown inside frame hook stops subsequent frame & render hooks
+  const postTeardownCalls = []
+  let tdPromise = null
+  const eFrameTd = createEngine({ hsm: { host: null, attach: false } })
+  eFrameTd
+    .use({
+      id: 'stopper',
+      frame: (ctx) => {
+        postTeardownCalls.push('stopper:frame')
+        tdPromise = ctx.engine.teardown()
+      },
+      render: () => { postTeardownCalls.push('stopper:render') },
+    })
+    .use({
+      id: 'follower',
+      frame: () => { postTeardownCalls.push('follower:frame') },
+      render: () => { postTeardownCalls.push('follower:render') },
+    })
+  await eFrameTd.boot()
+  const tdTick = eFrameTd.tick(0.016)
+  await tdPromise
+  assert.equal(tdTick.rendered, false)
+  assert.deepEqual(postTeardownCalls, ['stopper:frame'])
+
+  // 2. Suspending HSM inside first fixedUpdate substep stops remaining substeps and frame/render
+  let substepsRan = 0
+  let framesRan = 0
+  const eSub = createEngine({ hsm: { host: null, attach: false }, fixedDt: 0.02, maxFixedSubsteps: 4 })
+  eSub.use({
+    id: 'suspender',
+    fixedUpdate: (ctx) => {
+      substepsRan++
+      ctx.hsm.setPauseReason('shell', true)
+    },
+    frame: () => { framesRan++ },
+  })
+  await eSub.boot()
+  const subRes = eSub.tick(0.06) // would plan 3 substeps, must stop after 1
+  assert.equal(substepsRan, 1)
+  assert.equal(subRes.fixedSteps, 1)
+  assert.equal(framesRan, 0)
+  assert.equal(subRes.rendered, false)
+  await eSub.teardown()
+
+  // 3. Throwing fixedUpdate hook clears remaining accumulator so subsequent tick(0) has alpha === 0
+  let boom = true
+  let ranAfterBoom = 0
+  const eThrow = createEngine({ hsm: { host: null, attach: false }, fixedDt: 0.02, maxFixedSubsteps: 4 })
+  eThrow.use({
+    id: 'faulty',
+    fixedUpdate: () => {
+      if (boom) {
+        boom = false
+        throw new Error('fixed step fault')
+      }
+      ranAfterBoom++
+    },
+  })
+  await eThrow.boot()
+  assert.throws(() => eThrow.tick(0.06), /fixed step fault/)
+  const afterRes = eThrow.tick(0)
+  assert.equal(afterRes.fixedSteps, 0)
+  assert.equal(afterRes.alpha, 0)
+  assert.equal(ranAfterBoom, 0)
+  await eThrow.teardown()
 })
 
 console.log(`\ncreate-engine: ${checks - failures.length}/${checks} passed`)

@@ -430,6 +430,9 @@ function isValidSlug(value: unknown): value is string {
 
 function isValidIanaTimezone(tz: string): boolean {
   if (tz.length === 0 || tz.trim() !== tz) return false
+  // Reject numeric UTC offsets (e.g. "+05:30", "-08:00") which V8/Node accepts in Intl.DateTimeFormat
+  // even though they are not IANA timezone identifiers.
+  if (/^[+-]/.test(tz)) return false
   try {
     new Intl.DateTimeFormat('en-US', { timeZone: tz })
     return true
@@ -437,6 +440,8 @@ function isValidIanaTimezone(tz: string): boolean {
     return false
   }
 }
+
+const RELATIVE_URI_BASE = 'https://place.invalid/root/sub/'
 
 function isSafeUri(value: string): { readonly ok: true } | { readonly ok: false; readonly reason: string } {
   const trimmed = value.trim()
@@ -448,6 +453,9 @@ function isSafeUri(value: string): { readonly ok: true } | { readonly ok: false;
     if (c < 0x20 || c === 0x7f) {
       return { ok: false, reason: 'must not contain control characters' }
     }
+  }
+  if (value.includes('\\')) {
+    return { ok: false, reason: 'must not contain backslashes ("\\"); use forward slashes "/"' }
   }
   if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(value)) {
     let parsed: URL
@@ -468,16 +476,76 @@ function isSafeUri(value: string): { readonly ok: true } | { readonly ok: false;
       reason: `uses unsupported scheme "${parsed.protocol}"; use a relative path, "https://", or loopback "http://"`,
     }
   }
-  // Relative or root-relative asset path: reject protocol-relative URLs and `..` traversal segments.
+  // Relative or root-relative asset path: reject protocol-relative URLs, encoded slashes/dots, and traversal.
   if (value.startsWith('//')) {
     return { ok: false, reason: 'must not use protocol-relative "//" URLs; use explicit "https://" or a relative path' }
   }
   const withoutQuery = value.split(/[?#]/, 1)[0]
-  const segments = withoutQuery.split(/[\\/]/)
+  if (/%(?:2e|2f|5c)/i.test(withoutQuery)) {
+    return { ok: false, reason: 'must not contain percent-encoded ".", "/" or "\\" path traversal sequences' }
+  }
+  const segments = withoutQuery.split('/')
   if (segments.includes('..')) {
     return { ok: false, reason: 'must not contain ".." path traversal segments' }
   }
+  let resolved: URL
+  try {
+    resolved = new URL(value, RELATIVE_URI_BASE)
+  } catch {
+    return { ok: false, reason: 'is not a valid relative URI' }
+  }
+  if (resolved.origin !== 'https://place.invalid') {
+    return { ok: false, reason: 'resolves to an external host; use an explicit "https://" URL or a relative path' }
+  }
+  if (!value.startsWith('/') && !resolved.pathname.startsWith('/root/sub/')) {
+    return { ok: false, reason: 'escapes the manifest base directory' }
+  }
   return { ok: true }
+}
+
+function cloneJsonValue(
+  value: unknown,
+  path: string,
+  issues: PlaceManifestIssue[],
+  seen: Set<unknown>,
+): unknown {
+  if (value === null || typeof value === 'boolean' || typeof value === 'string') return value
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value)) {
+      issues.push({ path, message: `got ${fmtVal(value)}; extensions must contain only finite JSON numbers` })
+      return null
+    }
+    return value
+  }
+  if (Array.isArray(value)) {
+    if (seen.has(value)) {
+      issues.push({ path, message: 'circular reference detected in extensions' })
+      return null
+    }
+    seen.add(value)
+    const out = value.map((item, idx) => cloneJsonValue(item, `${path}[${idx}]`, issues, seen))
+    seen.delete(value)
+    return out
+  }
+  if (isPlainRecord(value)) {
+    if (seen.has(value)) {
+      issues.push({ path, message: 'circular reference detected in extensions' })
+      return null
+    }
+    seen.add(value)
+    const out: Record<string, unknown> = {}
+    for (const [k, v] of Object.entries(value)) {
+      if (v === undefined) {
+        issues.push({ path: `${path}.${k}`, message: 'got undefined; extensions must contain only JSON-compatible values' })
+        continue
+      }
+      out[k] = cloneJsonValue(v, `${path}.${k}`, issues, seen)
+    }
+    seen.delete(value)
+    return out
+  }
+  issues.push({ path, message: `got ${fmtVal(value)}; extensions must contain only JSON-compatible values` })
+  return null
 }
 
 function validateVec2(value: unknown, path: string, issues: PlaceManifestIssue[]): PlaceVec2 | null {
@@ -1271,10 +1339,10 @@ function validateIntro(
       issues.push({ path: 'intro.spawnId', message: `got ${fmtVal(value.spawnId)}; expected a lowercase slug matching ${SLUG_RE}` })
     } else {
       spawnId = value.spawnId
-      if (spawns && !spawns.some((s) => s.id === spawnId)) {
+      if (!spawns?.some((s) => s.id === spawnId)) {
         issues.push({
           path: 'intro.spawnId',
-          message: `references spawn "${spawnId}", which is not defined in spawns (${spawns.map((s) => s.id).join(', ') || 'empty'})`,
+          message: `references spawn "${spawnId}", which is not defined in spawns (${spawns?.map((s) => s.id).join(', ') || 'none'})`,
         })
       }
     }
@@ -1455,7 +1523,8 @@ export function validatePlaceManifest(input: unknown): PlaceManifestValidationRe
     if (!isPlainRecord(input.extensions)) {
       issues.push({ path: 'extensions', message: `got ${fmtVal(input.extensions)}; expected a plain JSON object` })
     } else {
-      extensions = { ...input.extensions }
+      const cloned = cloneJsonValue(input.extensions, 'extensions', issues, new Set())
+      if (isPlainRecord(cloned)) extensions = cloned
     }
   }
 

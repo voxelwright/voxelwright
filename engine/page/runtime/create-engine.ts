@@ -9,6 +9,7 @@
 
 import {
   createAppHsm,
+  getActiveAppHsm,
   setActiveAppHsm,
   type AppHsm,
   type AppHsmOptions,
@@ -16,6 +17,7 @@ import {
 } from './app-hsm.ts'
 import {
   createSimClock,
+  getActiveSimClock,
   setActiveSimClock,
   type SimClock,
   type SimClockOptions,
@@ -38,7 +40,7 @@ export interface FixedStepInfo {
   readonly simTime: number
   /** 0-based substep index within the current tick (`0 .. stepCount - 1`). */
   readonly stepIndex: number
-  /** Total fixed substeps executed in the current tick. */
+  /** Total fixed substeps planned for the current tick. */
   readonly stepCount: number
 }
 
@@ -77,7 +79,7 @@ export interface RenderStepInfo {
 }
 
 export interface EngineTickResult {
-  /** False when `hsm.frameSuspended` is active (App Shell suspended or GPU lost). */
+  /** False when `hsm.frameSuspended` is active (App Shell suspended or GPU lost) before running work. */
   readonly executed: boolean
   readonly skipReason: 'frame-suspended' | null
   readonly frameIndex: number
@@ -138,7 +140,7 @@ export interface EnginePlugin<TServices extends Record<string, unknown> = Record
   readonly teardown?: (ctx: EngineContext<TServices>) => void | Promise<void>
 }
 
-export interface EngineConfig<TServices extends Record<string, unknown> = Record<string, unknown>> {
+interface EngineConfigBase {
   /** Optional `PlaceManifest` object or raw JSON/object (validated via `parsePlaceManifest`). */
   readonly place?: PlaceManifest | unknown
   /** Existing `AppHsm` instance (caller-owned) or options to construct an engine-owned `AppHsm`. */
@@ -151,17 +153,23 @@ export interface EngineConfig<TServices extends Record<string, unknown> = Record
   readonly maxFixedSubsteps?: number
   /** Explicit pluggable global weather adapter (overrides manifest/registry resolution). */
   readonly weather?: WeatherAdapter
-  /** Optional registry used to resolve `place.weather.kind === 'custom'` adapters. */
+  /** Registry used to resolve `place.weather.kind === 'custom'` adapters when `config.weather` is omitted. */
   readonly weatherRegistry?: WeatherAdapterRegistry
-  /** Typed shared services bag exposed on `ctx.services` and `engine.services`. */
-  readonly services?: TServices
   /** Injectable rAF scheduler for `start()` / `stop()` (defaults to browser `requestAnimationFrame`). */
   readonly scheduler?: EngineFrameScheduler | null
-  /** When true, registers `hsm` and `clock` as active page singletons on `boot()` (default `false`). */
+  /** When true, registers `hsm` and `clock` as active page singletons on `boot()` and restores previous values on cleanup (default `false`). */
   readonly registerActiveGlobals?: boolean
   /** Error handler invoked if a `start()` frame loop callback throws (stops the loop; never swallows). */
   readonly onError?: (err: unknown, phase: 'frame-loop') => void
 }
+
+/**
+ * Engine configuration. Requires `services` whenever `TServices` declares required properties.
+ */
+export type EngineConfig<TServices extends Record<string, unknown> = Record<string, unknown>> =
+  Record<string, never> extends TServices
+    ? EngineConfigBase & { readonly services?: TServices }
+    : EngineConfigBase & { readonly services: TServices }
 
 export interface EngineSnapshot {
   readonly state: EngineState
@@ -195,7 +203,7 @@ export interface Engine<TServices extends Record<string, unknown> = Record<strin
   boot(): Promise<void>
   /** Advances one deterministic engine tick (sync HSM->clock, fixedUpdate substeps, frame, render). */
   tick(rawDtSec: number, wallNowMs?: number): EngineTickResult
-  /** Starts the frame scheduler loop (auto-suspends while `hsm.frameSuspended`). */
+  /** Starts the frame scheduler loop (auto-suspends while `hsm.frameSuspended`, zero per-frame allocations). */
   start(): void
   /** Stops the frame scheduler loop without tearing down plugins. */
   stop(): void
@@ -308,8 +316,11 @@ function resolvePluginOrder<TServices extends Record<string, unknown>>(
  * optional validated `PlaceManifest`, pluggable weather adapter, and typed plugin lifecycle hooks.
  */
 export function createEngine<TServices extends Record<string, unknown> = Record<string, unknown>>(
-  config: EngineConfig<TServices> = {},
+  ...args: Record<string, never> extends TServices
+    ? [config?: EngineConfig<TServices>]
+    : [config: EngineConfig<TServices>]
 ): Engine<TServices> {
+  const config = (args[0] ?? {}) as EngineConfigBase & { readonly services?: TServices }
   const fixedDt = config.fixedDt ?? DEFAULT_FIXED_DT
   if (!Number.isFinite(fixedDt) || fixedDt <= 0) {
     throw new Error(`createEngine: config.fixedDt got ${String(fixedDt)}; expected a finite positive timestep in seconds (e.g. 1 / 60)`)
@@ -330,18 +341,20 @@ export function createEngine<TServices extends Record<string, unknown> = Record<
         weather = createStaticWeatherAdapter(place.weather)
         break
       case 'custom': {
-        if (config.weatherRegistry) {
-          const found = config.weatherRegistry.get(place.weather.adapterId)
-          if (!found) {
-            throw new Error(
-              `createEngine: weather adapter "${place.weather.adapterId}" required by place "${place.id}" is not registered in config.weatherRegistry (registered: ${config.weatherRegistry.list().join(', ') || 'none'})`,
-            )
-          }
-          weather = found
+        const found = config.weatherRegistry?.get(place.weather.adapterId)
+        if (!found) {
+          const detail = config.weatherRegistry
+            ? `registered: ${config.weatherRegistry.list().join(', ') || 'none'}`
+            : 'no config.weatherRegistry provided'
+          throw new Error(
+            `createEngine: weather adapter "${place.weather.adapterId}" required by place "${place.id}" is unavailable (${detail}); pass config.weather or register "${place.weather.adapterId}" in config.weatherRegistry`,
+          )
         }
+        weather = found
         break
       }
       case 'http-observation':
+        // Transport-specific HTTP observation adapters are supplied by the host via `config.weather`.
         weather = null
         break
       default: {
@@ -368,7 +381,7 @@ export function createEngine<TServices extends Record<string, unknown> = Record<
   const registeredIds = new Set<string>()
   const bootedPlugins: EnginePlugin<TServices>[] = []
 
-  // Pre-compiled dense hook lists populated at `boot()` for zero-allocation ticks.
+  // Pre-compiled bound dense hook lists populated at `boot()` for zero-allocation ticks.
   let fixedHooks: ((ctx: EngineContext<TServices>, step: FixedStepInfo) => void)[] = []
   let frameHooks: ((ctx: EngineContext<TServices>, frame: FrameStepInfo) => void)[] = []
   let renderHooks: ((ctx: EngineContext<TServices>, render: RenderStepInfo) => void)[] = []
@@ -389,13 +402,31 @@ export function createEngine<TServices extends Record<string, unknown> = Record<
   }
   const renderStepView = { alpha: 0, rawDt: 0, dt: 0, frameIndex: 0 }
 
+  // Reusable internal tick outcome fields so `onLoopFrame` allocates zero objects per frame.
+  let lastTickExecuted = false
+  let lastTickSkipReason: 'frame-suspended' | null = null
+  let lastTickRawDt = 0
+  let lastTickDt = 0
+  let lastTickFixedSteps = 0
+  let lastTickRendered = false
+  let lastTickAlpha = 0
+  let lastTickSimPaused = false
+  let lastTickRenderPaused = false
+
   let loopActive = false
   let rafHandle: number | null = null
   let lastLoopNowMs: number | null = null
+
   let teardownPromise: Promise<void> | null = null
-  let teardownRequestedDuringBoot = false
-  let bootTeardownErrors: unknown[] = []
-  let activeBootPromise: Promise<void> | null = null
+  let bootCancelRequested = false
+  let resolveBootCancel: (() => void) | null = null
+  let bootRollbackPromise: Promise<void> | null = null
+  let resolveBootRollback: (() => void) | null = null
+  let rejectBootRollback: ((err: unknown) => void) | null = null
+
+  let prevActiveAppHsm: AppHsm | null = null
+  let prevActiveSimClock: SimClock | null = null
+  let registeredGlobals = false
   let cleanedUpResources = false
 
   if (ownsHsm && clock.shared && !hsm.shared) {
@@ -433,7 +464,7 @@ export function createEngine<TServices extends Record<string, unknown> = Record<
     const rawDtSec = lastLoopNowMs === null ? 0 : Math.max(0, (wallMs - lastLoopNowMs) / 1000)
     lastLoopNowMs = wallMs
     try {
-      tick(rawDtSec, wallMs)
+      runTick(rawDtSec, wallMs)
     } catch (err) {
       loopActive = false
       cancelScheduledFrame()
@@ -467,6 +498,13 @@ export function createEngine<TServices extends Record<string, unknown> = Record<
     fixedHooks = []
     frameHooks = []
     renderHooks = []
+    if (registeredGlobals) {
+      registeredGlobals = false
+      if (prevActiveAppHsm && getActiveAppHsm() === hsm) setActiveAppHsm(prevActiveAppHsm)
+      if (prevActiveSimClock && getActiveSimClock() === clock) setActiveSimClock(prevActiveSimClock)
+      prevActiveAppHsm = null
+      prevActiveSimClock = null
+    }
     if (ownsHsm) hsm.destroy()
   }
 
@@ -483,6 +521,32 @@ export function createEngine<TServices extends Record<string, unknown> = Record<
       }
     }
     return errors
+  }
+
+  const ensureBootRollbackPromise = (): Promise<void> => {
+    if (!bootRollbackPromise) {
+      bootRollbackPromise = new Promise<void>((resolve, reject) => {
+        resolveBootRollback = resolve
+        rejectBootRollback = reject
+      })
+    }
+    return bootRollbackPromise
+  }
+
+  const settleBootRollback = (errors: unknown[]): void => {
+    teardownPromise = null
+    if (!bootRollbackPromise) return
+    const resolve = resolveBootRollback
+    const reject = rejectBootRollback
+    bootRollbackPromise = null
+    resolveBootRollback = null
+    rejectBootRollback = null
+    if (errors.length === 1) reject?.(errors[0])
+    else if (errors.length > 1) {
+      reject?.(new AggregateError(errors, `Engine teardown during boot encountered ${errors.length} plugin error(s)`))
+    } else {
+      resolve?.()
+    }
   }
 
   const use = (plugin: EnginePlugin<TServices>): Engine<TServices> => {
@@ -520,21 +584,39 @@ export function createEngine<TServices extends Record<string, unknown> = Record<
       throw new Error(`engine.boot(): cannot boot engine in state "${state}" (expected "idle")`)
     }
     state = 'booting'
-    teardownRequestedDuringBoot = false
+    bootCancelRequested = false
 
-    const doBoot = async (): Promise<void> => {
+    // Establish cancellation signal before invoking any plugin hook so sync or re-entrant
+    // teardown() calls inside boot hooks always cancel boot without deadlocking.
+    const bootCancelSignal = new Promise<'cancelled'>((resolve) => {
+      resolveBootCancel = () => resolve('cancelled')
+    })
+
+    const abortBoot = async (): Promise<never> => {
+      const rollbackErrors = await runReverseTeardown()
+      state = 'stopped'
+      releaseEngineResources()
+      settleBootRollback(rollbackErrors)
+      throw new Error('Engine boot aborted: teardown() was called during boot')
+    }
+
+    try {
       let ordered: RegisteredPlugin<TServices>[]
       try {
         ordered = resolvePluginOrder(registered)
       } catch (err) {
         state = 'failed'
         releaseEngineResources()
+        settleBootRollback([])
         throw err
       }
 
       if (registerActiveGlobals) {
+        prevActiveAppHsm = getActiveAppHsm()
+        prevActiveSimClock = getActiveSimClock()
         setActiveAppHsm(hsm)
         setActiveSimClock(clock)
+        registeredGlobals = true
       }
 
       syncClockFromHsm()
@@ -542,21 +624,31 @@ export function createEngine<TServices extends Record<string, unknown> = Record<
       fixedSimTime = clock.simTime
 
       for (let i = 0; i < ordered.length; i++) {
-        if (teardownRequestedDuringBoot) {
-          bootTeardownErrors = await runReverseTeardown()
-          state = 'stopped'
-          releaseEngineResources()
-          throw new Error('Engine boot aborted: teardown() was called during boot')
-        }
+        if (bootCancelRequested) return await abortBoot()
         const plugin = ordered[i].plugin
         try {
-          if (plugin.boot) await plugin.boot(ctx)
+          if (plugin.boot) {
+            const maybePromise = plugin.boot(ctx)
+            if (maybePromise && typeof (maybePromise as Promise<void>).then === 'function') {
+              const hookPromise = Promise.resolve(maybePromise).then(() => 'done' as const)
+              const outcome = await Promise.race([hookPromise, bootCancelSignal])
+              if (outcome === 'cancelled' || bootCancelRequested) {
+                // Intentionally ignore late rejections from an abandoned boot hook after explicit teardown().
+                hookPromise.catch(() => {})
+                return await abortBoot()
+              }
+            } else if (bootCancelRequested) {
+              // Synchronous boot hook returned cleanly after requesting teardown: include it in rollback.
+              bootedPlugins.push(plugin)
+              return await abortBoot()
+            }
+          }
           bootedPlugins.push(plugin)
         } catch (bootErr) {
           const rollbackErrors = await runReverseTeardown()
-          bootTeardownErrors = rollbackErrors
-          state = teardownRequestedDuringBoot ? 'stopped' : 'failed'
+          state = bootCancelRequested ? 'stopped' : 'failed'
           releaseEngineResources()
+          settleBootRollback(rollbackErrors)
           if (rollbackErrors.length > 0) {
             throw new AggregateError(
               [bootErr, ...rollbackErrors],
@@ -567,103 +659,120 @@ export function createEngine<TServices extends Record<string, unknown> = Record<
         }
       }
 
-      if (teardownRequestedDuringBoot) {
-        bootTeardownErrors = await runReverseTeardown()
-        state = 'stopped'
-        releaseEngineResources()
-        throw new Error('Engine boot aborted: teardown() was called during boot')
-      }
+      if (bootCancelRequested) return await abortBoot()
 
       fixedHooks = []
       frameHooks = []
       renderHooks = []
       for (let i = 0; i < ordered.length; i++) {
         const p = ordered[i].plugin
-        if (p.fixedUpdate) fixedHooks.push(p.fixedUpdate)
-        if (p.frame) frameHooks.push(p.frame)
-        if (p.render) renderHooks.push(p.render)
+        if (p.fixedUpdate) fixedHooks.push(p.fixedUpdate.bind(p))
+        if (p.frame) frameHooks.push(p.frame.bind(p))
+        if (p.render) renderHooks.push(p.render.bind(p))
       }
 
       state = 'running'
-    }
-
-    activeBootPromise = doBoot()
-    try {
-      await activeBootPromise
     } finally {
-      activeBootPromise = null
+      resolveBootCancel = null
     }
   }
 
-  const tick = (rawDtSec: number, wallNowMs?: number): EngineTickResult => {
+  const runTick = (rawDtSec: number, wallNowMs?: number): void => {
     if (state !== 'running') {
       throw new Error(`engine.tick(): engine must be in state "running" (current state: "${state}"). Call await engine.boot() first.`)
     }
     syncClockFromHsm()
 
     if (hsm.frameSuspended) {
-      return {
-        executed: false,
-        skipReason: 'frame-suspended',
-        frameIndex,
-        rawDt: 0,
-        dt: 0,
-        fixedSteps: 0,
-        rendered: false,
-        alpha: fixedDt > 0 ? Math.min(1, Math.max(0, accumulator / fixedDt)) : 0,
-        simPaused: true,
-        renderPaused: true,
-      }
+      lastTickExecuted = false
+      lastTickSkipReason = 'frame-suspended'
+      lastTickRawDt = 0
+      lastTickDt = 0
+      lastTickFixedSteps = 0
+      lastTickRendered = false
+      lastTickAlpha = Math.min(1, Math.max(0, accumulator / fixedDt))
+      lastTickSimPaused = true
+      lastTickRenderPaused = true
+      return
     }
 
     const dt = clock.step(rawDtSec, wallNowMs)
     const rawDt = clock.rawDt
-    const simPaused = hsm.simPaused
-    const renderPaused = hsm.renderPaused
-    const opaqueCover = hsm.opaqueCover
+    let simPaused = hsm.simPaused
     frameIndex++
 
-    let stepCount = 0
+    let executedSubsteps = 0
     if (!simPaused && dt > 0) {
       accumulator += dt
       const maxAccum = fixedDt * maxFixedSubsteps
       if (accumulator > maxAccum) accumulator = maxAccum
-      stepCount = Math.floor(accumulator / fixedDt)
-      if (stepCount > maxFixedSubsteps) stepCount = maxFixedSubsteps
+      const plannedSteps = Math.min(maxFixedSubsteps, Math.floor(accumulator / fixedDt))
 
-      if (stepCount > 0) {
+      if (plannedSteps > 0) {
         fixedStepView.fixedDt = fixedDt
-        fixedStepView.stepCount = stepCount
-        for (let s = 0; s < stepCount; s++) {
-          fixedSimTime += fixedDt
-          fixedStepView.simTime = fixedSimTime
-          fixedStepView.stepIndex = s
-          for (let i = 0; i < fixedHooks.length; i++) {
-            fixedHooks[i](ctx, fixedStepView)
+        fixedStepView.stepCount = plannedSteps
+        try {
+          for (let s = 0; s < plannedSteps; s++) {
+            syncClockFromHsm()
+            if (state !== 'running' || hsm.frameSuspended || hsm.simPaused) {
+              simPaused = true
+              break
+            }
+            accumulator = Math.max(0, accumulator - fixedDt)
+            fixedSimTime += fixedDt
+            fixedStepView.simTime = fixedSimTime
+            fixedStepView.stepIndex = s
+            executedSubsteps++
+            for (let i = 0; i < fixedHooks.length; i++) {
+              if (state !== 'running') break
+              fixedHooks[i](ctx, fixedStepView)
+            }
+            if (state !== 'running') break
           }
+        } catch (err) {
+          // Drop unconsumed accumulated time when a fixed hook throws so subsequent ticks never replay an interrupted burst.
+          accumulator = 0
+          throw err
         }
-        accumulator -= stepCount * fixedDt
-        if (accumulator < 0) accumulator = 0
       }
     }
 
     const alpha = Math.min(1, Math.max(0, accumulator / fixedDt))
+
+    syncClockFromHsm()
+    if (state !== 'running' || hsm.frameSuspended) {
+      lastTickExecuted = executedSubsteps > 0
+      lastTickSkipReason = hsm.frameSuspended ? 'frame-suspended' : null
+      lastTickRawDt = rawDt
+      lastTickDt = dt
+      lastTickFixedSteps = executedSubsteps
+      lastTickRendered = false
+      lastTickAlpha = alpha
+      lastTickSimPaused = hsm.simPaused
+      lastTickRenderPaused = true
+      return
+    }
+
+    simPaused = hsm.simPaused
+    const renderPaused = hsm.renderPaused
+    const opaqueCover = hsm.opaqueCover
 
     frameStepView.rawDt = rawDt
     frameStepView.dt = dt
     frameStepView.alpha = alpha
     frameStepView.simTime = clock.simTime
     frameStepView.worldTime = clock.worldTime
-    frameStepView.fixedSteps = stepCount
+    frameStepView.fixedSteps = executedSubsteps
     frameStepView.frameIndex = frameIndex
     frameStepView.simPaused = simPaused
     frameStepView.renderPaused = renderPaused
     frameStepView.opaqueCover = opaqueCover
     for (let i = 0; i < frameHooks.length; i++) {
+      if (state !== 'running') break
       frameHooks[i](ctx, frameStepView)
     }
 
-    const renderBlocked = hsm.renderPaused || hsm.opaqueCover || hsm.frameSuspended
+    const renderBlocked = state !== 'running' || hsm.renderPaused || hsm.opaqueCover || hsm.frameSuspended
     const shouldRender = !renderBlocked
     if (shouldRender) {
       renderStepView.alpha = alpha
@@ -671,21 +780,35 @@ export function createEngine<TServices extends Record<string, unknown> = Record<
       renderStepView.dt = dt
       renderStepView.frameIndex = frameIndex
       for (let i = 0; i < renderHooks.length; i++) {
+        if (state !== 'running') break
         renderHooks[i](ctx, renderStepView)
       }
     }
 
+    lastTickExecuted = true
+    lastTickSkipReason = null
+    lastTickRawDt = rawDt
+    lastTickDt = dt
+    lastTickFixedSteps = executedSubsteps
+    lastTickRendered = shouldRender
+    lastTickAlpha = alpha
+    lastTickSimPaused = hsm.simPaused
+    lastTickRenderPaused = renderBlocked
+  }
+
+  const tick = (rawDtSec: number, wallNowMs?: number): EngineTickResult => {
+    runTick(rawDtSec, wallNowMs)
     return {
-      executed: true,
-      skipReason: null,
+      executed: lastTickExecuted,
+      skipReason: lastTickSkipReason,
       frameIndex,
-      rawDt,
-      dt,
-      fixedSteps: stepCount,
-      rendered: shouldRender,
-      alpha,
-      simPaused,
-      renderPaused: renderBlocked,
+      rawDt: lastTickRawDt,
+      dt: lastTickDt,
+      fixedSteps: lastTickFixedSteps,
+      rendered: lastTickRendered,
+      alpha: lastTickAlpha,
+      simPaused: lastTickSimPaused,
+      renderPaused: lastTickRenderPaused,
     }
   }
 
@@ -708,38 +831,25 @@ export function createEngine<TServices extends Record<string, unknown> = Record<
     cancelScheduledFrame()
   }
 
-  const teardown = async (): Promise<void> => {
-    if (state === 'stopped') return
+  const teardown = (): Promise<void> => {
+    if (state === 'stopped') return Promise.resolve()
     if (teardownPromise) return teardownPromise
 
     loopActive = false
     cancelScheduledFrame()
 
-    if (state === 'booting' && activeBootPromise) {
-      teardownRequestedDuringBoot = true
-      teardownPromise = activeBootPromise.then(
-        () => undefined,
-        () => undefined,
-      )
-      let errors: unknown[] = []
-      try {
-        await teardownPromise
-        errors = bootTeardownErrors
-        bootTeardownErrors = []
-      } finally {
-        teardownPromise = null
-      }
-      if (errors.length === 1) throw errors[0]
-      if (errors.length > 1) {
-        throw new AggregateError(errors, `Engine teardown during boot encountered ${errors.length} plugin error(s)`)
-      }
-      return
+    if (state === 'booting') {
+      bootCancelRequested = true
+      const shared = ensureBootRollbackPromise()
+      teardownPromise = shared
+      resolveBootCancel?.()
+      return shared
     }
 
     if (state === 'idle' || state === 'failed') {
       state = 'stopped'
       releaseEngineResources()
-      return
+      return Promise.resolve()
     }
 
     state = 'stopping'

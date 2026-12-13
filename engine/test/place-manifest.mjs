@@ -470,6 +470,66 @@ await check('rejects invalid activityProfile ranges, duplicate loops, unsafe pac
   )
 })
 
+await check('regression: rejects backslash/encoded traversal URIs, numeric UTC offsets, dangling intro.spawnId without spawns, and deeply clones/validates extensions', () => {
+  // Backslashes, mixed host separators, percent-encoded dots/slashes in packs & weather endpoints
+  const badUris = makeBboxCityManifest({
+    weather: {
+      kind: 'http-observation',
+      endpoint: '/\\evil.example/weather',
+      pollIntervalSec: 60,
+      fallback: 'clear',
+    },
+    packs: {
+      world: { uri: 'packs/%2e%2e/secret.bin' },
+      far: { uri: 'packs\\far.bin' },
+      roads: { uri: 'packs/%2f/roads.bin' },
+    },
+    timezone: '+05:30',
+    spawns: undefined,
+    intro: { enabled: true, spawnId: 'orphan-spawn' },
+  })
+  const res = validatePlaceManifest(badUris)
+  assert.equal(res.ok, false)
+  const paths = new Set(res.issues.map((i) => i.path))
+  for (const expected of ['weather.endpoint', 'packs.world.uri', 'packs.far.uri', 'packs.roads.uri', 'timezone', 'intro.spawnId']) {
+    assert.equal(paths.has(expected), true, `expected validation issue at "${expected}", got: ${[...paths].join(', ')}`)
+  }
+
+  // Also reject negative UTC offset
+  const negOffset = validatePlaceManifest(makeSyntheticCanaryManifest({ timezone: '-08:00' }))
+  assert.equal(negOffset.ok, false)
+  assert.ok(negOffset.issues.some((i) => i.path === 'timezone'))
+
+  // Nested extensions are deeply cloned
+  const nestedExt = { nested: { list: [1, { tag: 'a' }] } }
+  const clonedRes = validatePlaceManifest(makeSyntheticCanaryManifest({ extensions: nestedExt }))
+  assert.equal(clonedRes.ok, true)
+  nestedExt.nested.list[0] = 999
+  nestedExt.nested.list[1].tag = 'mutated'
+  assert.equal(clonedRes.value.extensions.nested.list[0], 1)
+  assert.equal(clonedRes.value.extensions.nested.list[1].tag, 'a')
+
+  // Non-JSON extension values & circular references are reported through issues
+  const circular = { self: null }
+  circular.self = circular
+  const badExt = validatePlaceManifest(
+    makeSyntheticCanaryManifest({
+      extensions: {
+        badNum: Number.NaN,
+        badFn: () => {},
+        badUndef: undefined,
+        loop: circular,
+      },
+    }),
+  )
+  assert.equal(badExt.ok, false)
+  const extPaths = new Set(badExt.issues.map((i) => i.path))
+  assert.equal(extPaths.has('extensions.badNum'), true)
+  assert.equal(extPaths.has('extensions.badFn'), true)
+  assert.equal(extPaths.has('extensions.badUndef'), true)
+  assert.equal(extPaths.has('extensions.loop.self'), true)
+})
+
 await check('architectural boundary: engine/page/runtime/ has zero SF hardcoding and zero outer-layer imports', () => {
   const runtimeDir = fileURLToPath(new URL('../page/runtime', import.meta.url))
   const files = []
