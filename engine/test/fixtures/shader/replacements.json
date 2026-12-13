@@ -1,0 +1,16 @@
+[
+  {"split":"reserved","revision":"07b35a2e50b6ce096d6f204fe3e32de50459e42228e23962324f9d3a9994b99b","answers":["albedo = mix(albedo, color(1.0, 1.0, 1.0), saturate(peak * gain * pow(invert(ndotv), power)))"]},
+  {"split":"reserved","revision":"3115ad26a65c31ed98942f257196abacaed36a2b09349d24125d9605b79b4c84","answers":["albedo = mix(albedo, vec3f(1.0), clamp(peak * gain * pow(1.0 - s.nv, power), 0.0, 1.0));"]},
+  {"split":"reserved","revision":"69b7cb5b623eb49b4a66b363557f9cbf69997f9489b8cc54709be7a206dd7b14","answers":["9.0"]},
+  {"split":"reserved","revision":"5dadcfc4e9fc88cf5da9684111274dcaa54720f7e7f58da32b7992473155e733","answers":["9.0"]},
+  {"split":"reserved","revision":"570efcf849cd46eebdf7b550c37b6a37082a71259f8f9ad501d6f1cd29f3c3eb","answers":[" = 0.42"]},
+  {"split":"reserved","revision":"72824e419988697da3cb446079be6499b241de923e0db4f3395a9f9ba75b1ebc","answers":[" = 0.42"]},
+  {"split":"reserved","revision":"60caf84a99f69ec64bec09bfa875ec5261bec84b9068f0c70ee560d3ab7678bd","answers":["albedo * amount * 0.72"]},
+  {"split":"reserved","revision":"d60d6606f062c54e1a410c86060e49ee7b84d5650db77d81e7b6ab562bb8058d","answers":["albedo * amount * 0.72"]},
+  {"split":"reserved","revision":"0ec0355c71702ec57938fb7dab37da036098ddcacf586268af846c2e4116a83c","answers":["0.26"]},
+  {"split":"reserved","revision":"830e1ad7d513faed7c265a75a1dd74f61239b0608741457cc00abeefe0858c76","answers":["0.26"]},
+  {"split":"practice","revision":"0ca61295980ef8760f52c8b886194935903fb61e05226ba445d822c94454ce55","request":"Triple the approved rim exponent. Keep trim untouched. Replace only \"2.0\". Preserve all approved edits and pixels where paint_mask <= 0.5.","answers":["6.0"]},
+  {"split":"practice","revision":"54cef301c22db1c9060f47dfc6ae0b4325a59f559294bd7267bc7fa7817c62d6","request":"Triple the approved rim exponent. Keep trim untouched. Replace only \"2.0\". Preserve all approved edits and pixels where s.mask <= 0.5.","answers":["6.0"]},
+  {"split":"practice","revision":"343924b6f7a6adc0ddada558473488142d79c89ac84e315a4b3dc86c33b91201","request":"Reduce wet stone RGB by 35 percent at every amount. Keep roughness, dry stone and markings unchanged. Replace only \"albedo * amount\". Preserve all approved edits and pixels where s.mask <= 0.05 or s.marking >= 0.5.","answers":["mix(albedo, vec3f(0.0), 0.35)", "mix(albedo * amount, vec3f(0.0), 0.35)"]},
+  {"split":"practice","revision":"5c865397a5d2e2441c547039ac92375535221070dd084f52db29def0caf918dc","request":"Reduce wet stone RGB by 35 percent at every amount. Keep roughness, dry stone and markings unchanged. Replace only \"albedo * amount\". Preserve all approved edits and pixels where wet_mask <= 0.05 or marking_mask >= 0.5.","answers":["albedo * amount * 0.65"]}
+]

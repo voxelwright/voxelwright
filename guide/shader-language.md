@@ -268,11 +268,44 @@ On December 13, 2026, ten fresh GPT-6.3 Astra medium sessions received only thei
 | Darken wet RGB by 0.72 | scope | scope | 2.885 / 0.1156 | 2.650 / 0.1157 |
 | Replace vector roughness with 0.26 | pass | pass | 3.830 / 0.1155 | 3.905 / 0.1156 |
 
-First attempts passed 2/5 and 3/5 respectively. Both reached 5/5 after repairs. All five failures collapsed the file into one line. The frozen “One line only” hint conflicts with returning a whole file. Next try asking for just the replacement and applying it at the selected span. A fresh Astra medium reviewer compared requests and original sources with all attempts, without answer keys or GPU results. Wall time from printing each batch through writing findings was 6.230 s for WGSL then 4.236 s for VXShader. The reviewer identified the same five scope failures. Order, one reviewer and one run per task limit inference. Human effort and smaller-model transfer remain unmeasured. These results establish no language advantage.
+First attempts passed 2/5 and 3/5 respectively. Both reached 5/5 after repairs. All five failures collapsed the file into one line. The frozen “One line only” hint conflicts with returning a whole file. A fresh Astra medium reviewer compared requests and original sources with all attempts, without answer keys or GPU results. Wall time from printing each batch through writing findings was 6.230 s for WGSL then 4.236 s for VXShader. The reviewer identified the same five scope failures. Order, one reviewer and one run per task limit inference. Human effort and smaller-model transfer remain unmeasured. These results establish no language advantage.
 
 Chrome reported non-fallback AMD RDNA 3 on an Ally RC71L. Steam Deck and other adapters remain unverified. The table gives first-attempt cold module and pipeline creation wall time on one device before repairs or references, without clearing driver caches. The first rim compile can include device initialization. Repairs may reuse cached programs. Without timestamp queries the runner labels queue-inclusive wall time separately. Warm pass time uses GPU timestamps after four warmups and 16 alternating pairs against handwritten WGSL, excluding readback. Across all 15 answers the median paired ratios ranged from 0.996 to 1.009. None exceeded the parity benchmark's 1.5× threshold. These measurements cover isolated passes only.
 
 At tilt 0.94 the rim covered 217,718 target and 44,602 protected pixels, stone 168,784 and 83,172. All 15 compiled. Maximum linear RGB, roughness and lit byte errors and protected drift were zero. The check allows 2e-6 material error and one lit byte on targets, exact preservation elsewhere. A second readback at 0.5 catches dropped gain or amount multipliers that the frozen default of 1 hides. Controls reject unchanged source, a compiling guard removal that changes trim, a wrong exponent and invalid WGSL.
+
+### Ask for one replacement (#1546)
+
+For an offline edit, give the author the current source and ask for only the selected text. Returning `9.0` for `2.0` changes one exponent. The host keeps the approved rim and all line breaks. This also works with handwritten WGSL and broken source that cannot yet open in the typed editor.
+
+```js
+import { shaderSelection } from './engine/shader/selection.ts'
+import { inputs, run } from './engine/test/fixtures/shader/run.mjs'
+
+const task = inputs().find(t => t.language === 'vxshader' && t.id === 'shrink')
+const selection = shaderSelection(task)
+console.log(selection.prompt)
+const source = selection.candidate(task.source, '6.0')
+console.log(run({ revision: task.revision, attempts: [{ source }] }).first.status)
+```
+
+Select a unique, nonempty piece of one line. Pass the current source and the literal answer, including spaces. Reselect if the file changed. Retry empty or multiline answers against the unchanged source. A candidate is only text. Review it, compile and check pixels before accepting it. Keep using the revision editor for Studio locks and undo. Existing shaders need no migration.
+
+Run `node engine/test/shader-trials.mjs` for both workflows. Fourteen fresh Astra medium sessions used the same prompted budgets and no tools. The first ten repeated the reserved tasks in the original order. The last four used new requests on the practice sources at tilt 0.3, asking for triple the exponent and 35 percent less wet RGB in each language. These held out the wording and arithmetic, reusing the existing pixel references.
+
+| Workflow | First pass | Scope failures | Repairs | Model review | Warm ratio to handwritten |
+| --- | --- | --- | --- | --- | --- |
+| Full source replay | 5/10 | 5 | 5 | 5.111 s | 0.992–1.005× |
+| Selected text | 10/10 | 0 | 0 | 4.907 s | 0.994–1.005× |
+| Relative requests | 3/4 | 0 | 1 | 4.639 s | 0.995–1.001× |
+
+Both languages reached 5/5 first passes on the matched edits. All ten files exactly matched the final baseline files. First replies totalled 253 bytes instead of 2,941. A fresh Astra medium reviewer read selections first, full sources second and relative requests last, timing each batch through writing findings without keys or GPU results. Reviewing just the changed expression made a missing multiplier visible. One ordered run cannot establish a speedup or a language advantage. Human review and smaller models remain unmeasured.
+
+The relative WGSL answer `mix(albedo, vec3f(0.0), 0.35)` passed at full strength but lost `amount`. At half strength the maximum linear error reached 0.207. After seeing the error the same session returned `mix(albedo * amount, vec3f(0.0), 0.35)`. All final edits passed both settings with zero protected drift, at most 2.99e-8 linear error and one lit byte of error.
+
+On the same Ally model and non-fallback AMD RDNA 3 adapter class, first module and pipeline creation took 2.195–4.790 ms across batches. Driver caches were retained. The table uses the paired timestamp method above, including repairs. The matched outputs were identical, so there was no reason to change shader syntax or emission. Steam Deck and other adapters remain unverified.
+
+For the next mistake, save the split, revision and literal answers in order as in [replacements.json](https://github.com/voxelwright/voxelwright/blob/main/engine/test/fixtures/shader/replacements.json). Include the exact request if it differed. Verify the capture against the session before updating its pinned hash. Add a failing assertion to `shader-authoring` for text or `shader-trials` for pixels. Keep the original first reply and the independent reference.
 
 ## Save a reusable material
 

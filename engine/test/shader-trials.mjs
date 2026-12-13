@@ -1,3 +1,5 @@
+import { shaderSelection } from '../shader/selection.ts'
+import captures from './fixtures/shader/replacements.json' with { type: 'json' }
 import { start } from './kit.mjs'
 import { replay, verdict } from './fixtures/shader/gpu.mjs'
 import { inputs } from './fixtures/shader/run.mjs'
@@ -47,5 +49,34 @@ try {
     check(new Set(final.map(r => r.id)).size === 5 && final.every(r => ['pass', 'slow'].includes(verdict(r))),
       language + ' all five final edits in scope with measured cost')
   }
+
+  // Reconstruct full candidates from raw answers before entering the same v1 scorer.
+  const selected = captures.map(({ split, revision, request, answers }) => {
+    const input = inputs(split).find(t => t.revision === revision)
+    const selection = shaderSelection({ ...input, request: request ?? input.request })
+    return { split, revision, attempts: answers.map(answer => ({ source: selection.candidate(input.source, answer) })) }
+  })
+  const matched = selected.slice(0, trials.length)
+  check(matched.length === trials.length && matched.every(({ revision, attempts }, i) =>
+    revision === trials[i].revision && attempts.length === 1),
+    'same ten revisions in the original order without repairs')
+  const held = selected.slice(trials.length)
+  const expected = inputs().filter(t => ['shrink', 'markings'].includes(t.id))
+  check(held.length === expected.length && expected.every(t => held.some(h => h.revision === t.revision)),
+    'both relative tasks in both languages')
+  const { results: edits, ...device } = await replay(await page(), url, selected)
+  console.log('Replacement trials', device)
+  for (const row of edits) console.log(JSON.stringify({ ...row, verdict: verdict(row) }))
+  check(edits.slice(0, matched.length).every(r => !r.repair && verdict(r) === 'pass'),
+    'ten replacement answers pass on first attempt')
+  const relative = edits.slice(matched.length)
+  const lost = relative.find(r => r.id === 'markings' && r.language === 'wgsl' && !r.repair)
+  check(lost && verdict(lost) === 'wrong' && lost.gpu.protectedDrift === 0 &&
+    lost.gpu.targetError <= 2e-6 && lost.gpu.litError <= 1 &&
+    lost.gpu.probe.protectedDrift === 0 && lost.gpu.probe.targetError > 2e-6,
+    'relative WGSL edit loses amount at half strength')
+  check(lost && relative.length === held.length + 1 &&
+    relative.some(r => r.id === lost.id && r.language === lost.language && r.repair === 1) &&
+    relative.every(r => r === lost || verdict(r) === 'pass'), 'four relative requests pass after one repair')
 } catch (error) { check(false, error.stack) }
 await finish('shader-trials')
