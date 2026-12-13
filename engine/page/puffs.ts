@@ -101,6 +101,17 @@ export function engineOut(piece: Piece): readonly [number, number, number] | und
   return len > 1e-4 ? [w[0] / len, 0, w[2] / len] : undefined
 }
 
+/**
+ * C1-continuous soft-particle depth-fade curve (cubic Hermite S-curve, #1566):
+ * vanishes with zero slope at `deltaZ = 0` (`f(0) = 0, f'(0+) = 0`) to eliminate hard billboard
+ * intersection seams against walls, floors, and cover while remaining strictly monotonic on `[0, fadeDist]`.
+ */
+export function evalSoftDepthFade(deltaZ: number, fadeDist: number): number {
+  if (!(deltaZ > 0) || !(fadeDist > 0) || !Number.isFinite(deltaZ) || !Number.isFinite(fadeDist)) return 0
+  const t = Math.min(1, deltaZ / Math.max(fadeDist, 1e-4))
+  return t * t * (3 - 2 * t)
+}
+
 const MOST = 3072
 /** Maximum advected smoke-grid cells rendered per frame alongside particle puffs. */
 const GRID_PUFFS_MAX = 384
@@ -249,6 +260,21 @@ fn billowAt(uv: vec2f, drift: vec2f, seed: u32) -> f32 {
   let p3 = rot * 7.8 + warp * 1.9 - drift * 1.2;
   return w0 * 0.46 + cloud(p2, seed + 7u) * 0.35 + cloud(p3, seed + 19u) * 0.19;
 }
+// C1-smooth cubic Hermite soft-particle depth fade matching evalSoftDepthFade on CPU (#1566).
+fn puffSoftDepthFade(deltaZ: f32, fadeDist: f32) -> f32 {
+  let t = saturate(deltaZ / max(fadeDist, 1e-4));
+  return t * t * (3.0 - 2.0 * t);
+}
+
+// Normalized Henyey-Greenstein forward-scattering phase lobe in [0, 1] for sunlit & local-lit combat dust/smoke (#1566).
+fn puffForwardPhase(cosTheta: f32, g: f32) -> f32 {
+  let g2 = g * g;
+  let denom = max(1.0 + g2 - 2.0 * g * clamp(cosTheta, -1.0, 1.0), 0.08);
+  let hg = (1.0 - g2) / (denom * sqrt(denom));
+  let peak = (1.0 + g) / max((1.0 - g) * (1.0 - g), 0.08);
+  return clamp(hg / max(peak, 1e-4), 0.0, 1.0);
+}
+
 struct PuffShade {
   colour: vec4f,
   reactive: f32,
@@ -314,11 +340,10 @@ fn evalPuffFs(in: Out) -> PuffShade {
   let billow = billowAt(in.uv, drift, seed);
   let body = (1.0 - smoothstep(0.24, 0.88, r + (billow - 0.5) * 1.12)) * pow(max(1.0 - r, 0.0), 1.22);
   if (body <= 0.004) { discard; }
-  // Soft-particle depth fade proportional to puff radius eliminates hard wall/sidewalk billboard cuts
-  // while capping back fadeDist so huge lingering clouds stay visible near walls.
+  // Soft-particle C1-smooth depth fade proportional to puff radius eliminates hard wall/sidewalk billboard cuts
+  // while capping back fadeDist so huge lingering clouds stay visible near walls (#1566).
   let fadeDist = clamp(in.radius * 1.4, 1.2, 18.0) + frontSpan;
-  let rawSoft = saturate((sceneLinearZ - frontZ) / fadeDist);
-  let softFade = rawSoft * (2.0 - rawSoft);
+  let softFade = puffSoftDepthFade(sceneLinearZ - frontZ, fadeDist);
   if (softFade <= 0.002) { discard; }
   // The smoke a blast leaves comes late (more.w): it shows as the ball of fire goes out, not in front of it.
   let fade = smoothstep(in.more.w, in.more.w + 0.06, age) * (1.0 - smoothstep(0.55, 1.0, age));
@@ -348,12 +373,16 @@ fn evalPuffFs(in: Out) -> PuffShade {
     let fillDown = vec3f(0.10, 0.10, 0.105) * g.lightFill.a;
     skyAmbient = mix(fillDown, g.lightFill.rgb * 0.95, topLight);
   }
-  // Pale steam scatters light internally (never dark grey in its core); dark oil smoke keeps deep shadowed undersides.
+  // Pale steam & combat dust scatter light forward (Henyey-Greenstein backlit silver lining); dark oil smoke keeps deep shadowed undersides.
   let baseCol = pow(max(in.colour.rgb, vec3f(0.0)), vec3f(2.2));
   let lum = dot(in.colour.rgb, vec3f(0.333));
-  let scatter = smoothstep(0.45, 0.82, lum);
+  let scatter = smoothstep(0.42, 0.82, lum);
+  let sunCos = dot(rd, u.sun);
+  let fwdPhase = puffForwardPhase(sunCos, 0.56);
+  let thinEdge = (1.0 - clamp(body * 0.85, 0.0, 0.85)) * pow(1.0 - max(round.z, 0.0), 1.45);
+  let sunFwdScatter = fwdPhase * (0.22 + 0.78 * thinEdge) * (0.35 + 0.65 * scatter);
   let shadowTint = mix(skyAmbient, max(skyAmbient * 1.45, vec3f(0.28, 0.32, 0.38) * mix(0.06, 1.0, u.day)), scatter * 0.65);
-  let sunTint = sunRadiance * (sunFace * 0.85 + rim * 0.28) * worldSun;
+  let sunTint = sunRadiance * (sunFace * 0.85 + rim * 0.28 + sunFwdScatter * 0.62) * worldSun;
   var smoke = baseCol * (shadowTint + sunTint);
   // Warm local light reception on smoke from nearby fires, blasts, street lamps, and car headlights.
   // Keep daytime dark oil soot reading as authentic charcoal-black smoke rather than glowing orange-peach fog.
@@ -413,6 +442,8 @@ export interface Puffs {
   blast(at: readonly [number, number, number], radius: number): void
   /** Dust thrown up where something came down: `count` puffs of a colour (as the screen shows it) round `at`, spreading `radius` cells. */
   dust(at: readonly [number, number, number], radius: number, count: number, colour: readonly [number, number, number]): void
+  /** Soft depth-faded forward-scattering combat dust/smoke puff kicked up by a bullet impact (#1566). */
+  combatImpactDust(at: readonly [number, number, number], normal: readonly [number, number, number], material?: number | string, caliber?: number): void
   /** One frame of a ball of fire in flight (a spell, #246): a white-hot heart, and flames and a little smoke left behind it. */
   ball(at: readonly [number, number, number], radius: number, dt: number): void
   /** A flash of a spell's own cool light, with no fire and no smoke. */
@@ -944,6 +975,50 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
       // some seconds after all is still.
       for (let k = count; k > 0; k--) {
         puff(at, radius * 0.7, rnd(10, 34), rnd(1, 7), { size: rnd(5, 11) + radius * 0.45, grow: rnd(5, 11), life: rnd(4, 9), heat: 0, cool: 0, rise: 2, drag: 1.7, colour, cover: 0.36 })
+      }
+    },
+    combatImpactDust(at, normal, material, caliber = 1) {
+      if (worldRate <= 0) return
+      const cal = Math.max(0, Math.min(2, Number.isFinite(caliber) ? caliber : 1))
+      const mat = typeof material === 'number' ? (material & 15) : material
+      if (mat === 5 || mat === 'water' || mat === 13 || mat === 'leaves') return
+      let colour: readonly [number, number, number] = [0.76, 0.73, 0.68]
+      let cover = 0.46
+      let count = cal >= 2 ? 4 : cal === 0 ? 2 : 3
+      if (mat === 8 || mat === 'brick') {
+        colour = [0.72, 0.46, 0.34]
+        cover = 0.50
+      } else if (mat === 10 || mat === 'wood') {
+        colour = [0.74, 0.58, 0.38]
+        cover = 0.40
+      } else if (mat === 12 || mat === 'steel') {
+        colour = [0.52, 0.54, 0.58]
+        cover = 0.28
+        count = Math.max(2, count - 1)
+      } else if (mat === 11 || mat === 'glass') {
+        colour = [0.88, 0.92, 0.96]
+        cover = 0.32
+      }
+      const nx = Number.isFinite(normal[0]) ? normal[0] : 0
+      const ny = Number.isFinite(normal[1]) ? normal[1] : 1
+      const nz = Number.isFinite(normal[2]) ? normal[2] : 0
+      const origin: readonly [number, number, number] = [at[0] + nx * 0.8, at[1] + ny * 0.8, at[2] + nz * 0.8]
+      const scale = 0.75 + cal * 0.32
+      for (let k = 0; k < count; k++) {
+        const jet = rnd(8, 22) * scale
+        puff(origin, 0.65 * scale, rnd(3, 9) * scale, rnd(2, 6), {
+          size: rnd(1.4, 2.6) * scale,
+          grow: rnd(2.8, 4.8) * scale,
+          life: rnd(0.85, 1.55) + cal * 0.25,
+          heat: 0,
+          cool: 0,
+          rise: 4.5,
+          drag: 3.1,
+          colour,
+          cover,
+          wind: 0.65,
+          drift: [nx * jet, ny * jet + 2.5, nz * jet],
+        })
       }
     },
     ball(at, r, dt) {

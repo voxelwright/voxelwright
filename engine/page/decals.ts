@@ -31,9 +31,37 @@ export const DECAL_KINDS = {
   graffiti: 3,
   poster: 4,
   tireSkid: 5,
+  concreteSpall: 6,
+  metalSlag: 7,
+  woodSplinter: 8,
 } as const
 
 export type DecalKind = keyof typeof DECAL_KINDS
+
+/**
+ * Pure monotonic cooling curve for incandescent metal slag impact decals (#1566).
+ * Strictly non-increasing in `ageSec >= 0` and frame-rate independent.
+ */
+export function coolingSlagIntensity(initialEmissive: number, coolRate: number, ageSec: number): number {
+  if (!(initialEmissive > 0) || !Number.isFinite(initialEmissive)) return 0
+  const rate = Number.isFinite(coolRate) ? Math.max(0.05, coolRate) : 0.45
+  const age = Number.isFinite(ageSec) ? Math.max(0, ageSec) : 0
+  const v = initialEmissive * Math.exp(-rate * age)
+  return v < 1e-3 ? 0 : v
+}
+
+/**
+ * Maps a linear slag heat level (`>= 0`) to a physical blackbody HDR RGB triplet
+ * (cherry red -> molten orange -> white-yellow core), matching `decalSlagBlackbody` in WGSL.
+ */
+export function slagBlackbodyRgb(heat: number): V3 {
+  if (!(heat > 0) || !Number.isFinite(heat)) return [0, 0, 0]
+  const t = Math.min(1, heat / 3.0)
+  const r = (1.8 + 4.4 * t) * heat
+  const g = (0.14 + 2.35 * t * t) * heat
+  const b = (0.015 + 1.05 * t * t * t) * heat
+  return [r, g, b]
+}
 
 /** Bitmask over cardinal `faceIdx` 1..6 (`bit = 1 << (faceIdx - 1)`). */
 export const DECAL_FACE_MASK_ALL = 0x3f
@@ -130,6 +158,9 @@ export interface DecalSystem {
   addWallSkid(start: V3, end: V3, normal: V3, width?: number, strength?: number): number
   addGraffiti(pos: V3, normal: V3, size: number, color: V3, seed?: number, upHint?: V3): number
   addPoster(pos: V3, normal: V3, width: number, height: number, color: V3, seed?: number, upHint?: V3): number
+  addConcreteSpall(pos: V3, normal: V3, radius?: number, freshEdge?: number, color?: V3): number
+  addMetalSlag(pos: V3, normal: V3, radius?: number, slagGlow?: number, coolRate?: number): number
+  addWoodSplinter(pos: V3, normal: V3, radius?: number, grainHint?: V3): number
   /** Advances decal lifetimes, ember cooling, and frame-rate-independent rain wash-off. */
   step(dt: number, rainIntensity?: number): void
   /** Packs active decals relative to `referencePos` in f64 and uploads to the GPU ring buffer. */
@@ -229,6 +260,28 @@ fn decalFbm2(p: vec2f, seed: u32) -> f32 {
   return n0 * 0.56 + n1 * 0.29 + n2 * 0.15;
 }
 
+// Physical blackbody ramp for incandescent molten metal slag cooling monotonically over time (#1566).
+fn decalSlagBlackbody(heat: f32) -> vec3f {
+  let h = max(heat, 0.0);
+  let t = clamp(h / 2.6, 0.0, 1.0);
+  return vec3f(1.45 + 3.2 * t, 0.12 + 1.85 * t * t, 0.012 + 0.78 * t * t * t) * h;
+}
+
+// Distance to nearest world-locked 10 cm voxel cell boundary in the struck face's tangent plane (#1566).
+// Adds eyeFrac (worldDecals.info.xyz) back to camera-relative relPos so edges never slide on camera movement.
+fn decalVoxelEdgeMask(relPos: vec3f, faceIdx: u32, aaBase: f32) -> f32 {
+  let wp = relPos + worldDecals.info.xyz;
+  var st = wp.xy;
+  if (faceIdx == 1u || faceIdx == 2u) {
+    st = wp.zy;
+  } else if (faceIdx == 3u || faceIdx == 4u) {
+    st = wp.xz;
+  }
+  let edgeDist = min(0.5 - abs(fract(st.x) - 0.5), 0.5 - abs(fract(st.y) - 0.5));
+  let band = clamp(0.14 + aaBase * 0.85, 0.14, 0.34);
+  return 1.0 - smoothstep(0.03, band, edgeDist);
+}
+
 // Evaluates all projected world decals at reference-relative position \`relPos\` (cells) and \`faceIdx\` (1..6).
 fn evalDecals(relPos: vec3f, faceIdx: u32, surfNormal: vec3f, pixelFootprint: f32) -> DecalEval {
   var accCol = vec3f(0.0);
@@ -312,6 +365,11 @@ fn evalDecals(relPos: vec3f, faceIdx: u32, surfNormal: vec3f, pixelFootprint: f3
         if (glow > 0.005) {
           let cracks = smoothstep(0.56, 0.86, grain) * smoothstep(0.55, 0.08, r);
           dEmit = vec3f(3.6, 0.85, 0.12) * (cracks * glow * (1.0 - rainWet * 0.65));
+          // Fresh-fracture voxel edge contrast on newly blasted masonry/concrete rims (#1566).
+          let voxEdge = decalVoxelEdgeMask(relPos, faceIdx, aaBase);
+          let rimBand = smoothstep(0.35, 0.62, rPert) * (1.0 - smoothstep(0.68, 0.96, rPert));
+          let chip = voxEdge * rimBand * clamp(glow * 0.55, 0.0, 0.65);
+          dCol = mix(dCol, vec3f(0.46, 0.43, 0.39), chip);
         }
       } else if (kind == 1u) {
         // Laser burn: carbonized trench along U with incandescent slag core.
@@ -378,7 +436,7 @@ fn evalDecals(relPos: vec3f, faceIdx: u32, surfNormal: vec3f, pixelFootprint: f3
         dAlpha = clamp(sheet * cornerPeel, 0.0, 1.0);
         dRough = mix(0.82, 0.32, rainWet * 0.75);
         washResist = 0.65;
-      } else {
+      } else if (kind == 5u) {
         // Tyre rubber laid on the road: a ribbon along U (the way the car went), feathered across V. A sliding tyre
         // (slip in the seed's third byte) lays a wider patch scored by striations turned by the slip angle. Rubber is
         // not porous, so rain does not darken it; it only slicks it.
@@ -390,6 +448,77 @@ fn evalDecals(relPos: vec3f, faceIdx: u32, surfNormal: vec3f, pixelFootprint: f3
         dAlpha = clamp(alongFade * edgeFade * striation * blot, 0.0, 0.9);
         dRough = mix(0.62, 0.22, rainWet);
         washResist = 0.70;
+      } else if (kind == 6u) {
+        // Material-aware concrete / brick spall impact decal + world-locked fresh-fracture voxel edge contrast (#1566).
+        let r = length(vec2f(uCoord, vCoord));
+        let ang = atan2(vCoord, uCoord);
+        let dir2 = vec2f(cos(ang), sin(ang));
+        let nChip = decalFbm2(vec2f(uCoord, vCoord) * 5.2 + 2.3, seedU);
+        // Periodic unit-circle lookup avoids any atan2 +-pi seam kink along radial cracks.
+        let nCrack = decalNoise2(dir2 * 2.4 + vec2f(r * 2.1, f32(seedU & 15u) * 0.37), seedU ^ 0x3b71u);
+        let rChip = r + (nChip - 0.5) * 0.28;
+        let bore = 1.0 - smoothstep(0.14, 0.30 + aaBase, rChip);
+        let spallRim = (1.0 - smoothstep(0.24, 0.68, rChip)) * (1.0 - bore * 0.85);
+        // 5..7 jagged radial fracture cracks extending outward from the spalled crater.
+        let spokeCount = 5.0 + f32(seedU % 3u);
+        let spokePhase = abs(fract((ang + (nCrack - 0.5) * 0.52) / 6.2831853 * spokeCount + 0.5) - 0.5) * 2.0;
+        let crackWidth = mix(0.15, 0.038, clamp(r, 0.0, 1.0)) + aaBase * 0.35;
+        let cracks = (1.0 - smoothstep(crackWidth * 0.35, crackWidth, spokePhase))
+          * smoothstep(0.16, 0.28, r) * (1.0 - smoothstep(0.58, 0.98, r + (nChip - 0.5) * 0.24));
+        let voxEdge = decalVoxelEdgeMask(relPos, faceIdx, aaBase);
+        let freshRim = spallRim * (0.48 + 0.52 * voxEdge);
+        let chalkCol = mix(vec3f(0.46, 0.43, 0.39), d.colorAlpha.rgb * 4.5 + vec3f(0.28, 0.24, 0.21), 0.38);
+        let boreCol = vec3f(0.018, 0.017, 0.018);
+        dCol = mix(chalkCol, boreCol, clamp(bore * 0.96 + cracks * 0.88, 0.0, 1.0));
+        // Fresh chipped voxel edges catch subtle dusty mineral contrast locked to the 10 cm world grid.
+        dCol += vec3f(0.14, 0.135, 0.12) * (voxEdge * spallRim * (0.50 + 0.50 * clamp(glow, 0.0, 1.0)));
+        dCol = markWetDarken(dCol, rainWet, 0.52);
+        dAlpha = clamp(bore * 0.96 + freshRim * 0.78 + cracks * 0.84, 0.0, 0.96);
+        dRough = mix(0.96, 0.65, rainWet * 0.55);
+        washResist = 0.62;
+      } else if (kind == 7u) {
+        // Material-aware metal bullet impact: punched steel core + glowing molten slag cooling over time (#1566).
+        let r = length(vec2f(uCoord, vCoord));
+        let ang = atan2(vCoord, uCoord);
+        let dir2 = vec2f(cos(ang), sin(ang));
+        let nSlag = decalFbm2(vec2f(uCoord, vCoord) * 6.5 + 1.7, seedU);
+        // Periodic unit-circle noise eliminates any rectangular atan2 +-pi seam stubs.
+        let splash = decalNoise2(dir2 * 3.8 + vec2f(r * 3.2, 1.9), seedU ^ 0x6f29u);
+        let rPert = r + (nSlag - 0.5) * 0.22 + (splash - 0.5) * 0.16;
+        let bore = 1.0 - smoothstep(0.12, 0.28 + aaBase, rPert);
+        let slagLip = smoothstep(0.14, 0.30, rPert) * (1.0 - smoothstep(0.36, 0.66, rPert));
+        let heatHalo = (1.0 - smoothstep(0.42, 0.96, rPert)) * (0.55 + 0.45 * nSlag);
+        let slagDrops = smoothstep(0.72, 0.90, splash) * smoothstep(0.28, 0.52, r) * (1.0 - smoothstep(0.62, 0.95, r));
+        let slagMask = clamp(slagLip * (0.60 + 0.50 * nSlag) + slagDrops * 0.68 + bore * 0.28, 0.0, 1.0);
+        // Heat-blued oxidized steel halo surrounding dark punched metal bore.
+        let blueTemper = vec3f(0.055, 0.068, 0.115);
+        let oxidized = mix(blueTemper, vec3f(0.016, 0.018, 0.024), clamp(bore + slagLip * 0.5, 0.0, 1.0));
+        dCol = markWetDarken(oxidized, rainWet, 0.25);
+        dAlpha = clamp(bore * 0.96 + slagLip * 0.88 + heatHalo * 0.52 + slagDrops * 0.65, 0.0, 0.96);
+        dRough = mix(0.44, 0.22, clamp(slagLip + rainWet * 0.4, 0.0, 1.0));
+        washResist = 0.84;
+        if (glow > 0.002) {
+          let localHeat = glow * slagMask * (1.0 - rainWet * 0.45);
+          dEmit = decalSlagBlackbody(localHeat);
+        }
+      } else {
+        // kind == 8u: Material-aware splintered wood impact (grain-aligned jagged splinters + exposed heartwood, #1566).
+        let grainUv = vec2f(uCoord * 1.0, vCoord * 2.4);
+        let r = length(grainUv);
+        let grain = decalFbm2(vec2f(uCoord * 2.4, vCoord * 14.0), seedU);
+        let fibers = decalNoise2(vec2f(uCoord * 4.5, vCoord * 22.0 + 3.1), seedU ^ 0x4a1du);
+        let bore = 1.0 - smoothstep(0.16, 0.34 + aaBase, r + (grain - 0.5) * 0.24);
+        // Elongated jagged splinters ripping along U (wood grain axis).
+        let along = 1.0 - smoothstep(0.25, 0.98, abs(uCoord) + (fibers - 0.5) * 0.32);
+        let across = 1.0 - smoothstep(0.14, 0.56, abs(vCoord) + (grain - 0.5) * 0.26);
+        let splinterMask = clamp(along * across * smoothstep(0.32, 0.78, fibers), 0.0, 1.0);
+        let heartwood = vec3f(0.56, 0.38, 0.20) * (0.80 + 0.35 * grain);
+        let darkTear = vec3f(0.032, 0.020, 0.012);
+        dCol = mix(heartwood, darkTear, clamp(bore * 0.95 + (1.0 - fibers) * 0.25, 0.0, 1.0));
+        dCol = markWetDarken(dCol, rainWet, 0.50);
+        dAlpha = clamp(bore * 0.94 + splinterMask * 0.84, 0.0, 0.95);
+        dRough = mix(0.92, 0.62, rainWet * 0.5);
+        washResist = 0.58;
       }
 
       let attenAlpha = markRainAtten(dAlpha * baseOpacity * depthFade * angleFade, rainWet, washResist, faceIdx);
@@ -589,6 +718,18 @@ const DECAL_KIND_ALIASES: Readonly<Record<string, DecalKind>> = {
   skidmark: 'wallSkid',
   graffiti: 'graffiti',
   poster: 'poster',
+  concretespall: 'concreteSpall',
+  concrete_spall: 'concreteSpall',
+  'concrete-spall': 'concreteSpall',
+  spall: 'concreteSpall',
+  metalslag: 'metalSlag',
+  metal_slag: 'metalSlag',
+  'metal-slag': 'metalSlag',
+  slag: 'metalSlag',
+  woodsplinter: 'woodSplinter',
+  wood_splinter: 'woodSplinter',
+  'wood-splinter': 'woodSplinter',
+  splinter: 'woodSplinter',
 }
 
 function isFiniteVec3(v: unknown): v is readonly [number, number, number] {
@@ -621,6 +762,9 @@ function defaultWashRate(kind: DecalKind): number {
     case 'poster': return 0.014
     case 'graffiti': return 0.005
     case 'laserBurn': return 0.004
+    case 'concreteSpall': return 0.012
+    case 'metalSlag': return 0.005
+    case 'woodSplinter': return 0.010
     default: return 0.045
   }
 }
@@ -631,6 +775,9 @@ function defaultTtl(kind: DecalKind): number {
     case 'laserBurn': return 140
     case 'wallSkid': return 90
     case 'tireSkid': return TIRE_SKID_TTL
+    case 'concreteSpall': return 120
+    case 'metalSlag': return 120
+    case 'woodSplinter': return 110
     case 'graffiti': return Infinity
     case 'poster': return Infinity
     default: return 180
@@ -643,6 +790,9 @@ function defaultColor(kind: DecalKind): V3 {
     case 'laserBurn': return [0.025, 0.020, 0.022]
     case 'wallSkid': return [0.032, 0.032, 0.036]
     case 'tireSkid': return [0.016, 0.016, 0.018]
+    case 'concreteSpall': return [0.052, 0.049, 0.045]
+    case 'metalSlag': return [0.024, 0.028, 0.036]
+    case 'woodSplinter': return [0.048, 0.032, 0.018]
     case 'graffiti': return [0.95, 0.18, 0.42]
     case 'poster': return [0.85, 0.22, 0.16]
     default: return FALLBACK_DECAL_COLOR
@@ -937,6 +1087,59 @@ export class DecalRingBuffer {
     })
   }
 
+  addConcreteSpall(pos: V3, normal: V3, radius = 1.8, freshEdge = 0.55, color?: V3): number {
+    const r = Math.max(0.8, radius)
+    return this.add({
+      kind: 'concreteSpall',
+      position: pos,
+      normal,
+      halfWidth: r,
+      halfHeight: r,
+      depth: Math.max(2.0, r * 0.9),
+      color,
+      opacity: 0.92,
+      emissive: Math.max(0, freshEdge),
+      coolRate: 0.45,
+      washResist: 0.62,
+      ttl: 120,
+    })
+  }
+
+  addMetalSlag(pos: V3, normal: V3, radius = 1.6, slagGlow = 2.6, coolRate = 0.65): number {
+    const r = Math.max(0.7, radius)
+    return this.add({
+      kind: 'metalSlag',
+      position: pos,
+      normal,
+      halfWidth: r,
+      halfHeight: r,
+      depth: Math.max(1.8, r * 0.85),
+      opacity: 0.94,
+      emissive: Math.max(0, slagGlow),
+      coolRate: Math.max(0.05, coolRate),
+      washResist: 0.84,
+      ttl: 120,
+    })
+  }
+
+  addWoodSplinter(pos: V3, normal: V3, radius = 2.1, grainHint?: V3): number {
+    const r = Math.max(0.8, radius)
+    return this.add({
+      kind: 'woodSplinter',
+      position: pos,
+      normal,
+      tangent: grainHint,
+      halfWidth: r * 1.45,
+      halfHeight: r * 0.72,
+      depth: Math.max(1.8, r * 0.85),
+      opacity: 0.92,
+      emissive: 0.12,
+      coolRate: 1.5,
+      washResist: 0.58,
+      ttl: 110,
+    })
+  }
+
   /** Advances ages, exponential ember cooling, and frame-rate-independent rain wash-off. */
   step(dt: number, rainIntensity = 0): void {
     if (!(dt > 0) || this._count === 0) return
@@ -1015,9 +1218,10 @@ export class DecalRingBuffer {
     out[1] = Math.max(0, Math.min(1, rainWetness))
     out[2] = worldTime
     out[3] = 0
-    out[4] = 0
-    out[5] = 0
-    out[6] = 0
+    // Pack fractional world eye offset so decalVoxelEdgeMask locks 10 cm voxel boundaries to world space (#1566).
+    out[4] = rx - Math.floor(rx)
+    out[5] = ry - Math.floor(ry)
+    out[6] = rz - Math.floor(rz)
     out[7] = packed > 0 ? 1 : 0
     return { count: packed, byteLength: DECAL_HEADER_BYTES + packed * DECAL_STRIDE_BYTES }
   }
@@ -1168,6 +1372,15 @@ export async function createDecalSystem(
     },
     addPoster(pos, normal, width, height, color, seed, upHint) {
       return ring.addPoster(pos, normal, width, height, color, seed, upHint)
+    },
+    addConcreteSpall(pos, normal, radius, freshEdge, color) {
+      return ring.addConcreteSpall(pos, normal, radius, freshEdge, color)
+    },
+    addMetalSlag(pos, normal, radius, slagGlow, coolRate) {
+      return ring.addMetalSlag(pos, normal, radius, slagGlow, coolRate)
+    },
+    addWoodSplinter(pos, normal, radius, grainHint) {
+      return ring.addWoodSplinter(pos, normal, radius, grainHint)
     },
 
     step(dt, rainIntensity = 0) {

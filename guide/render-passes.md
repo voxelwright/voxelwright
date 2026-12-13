@@ -27,9 +27,16 @@ See the [page plugin types](/plugin-types) for callback signatures and the [pain
 
 Before plugin draws and TSR/TAA resolve, the engine schedules translucent scene effects in a declarative `RenderGraph` (`engine/page/main/frame-overlays.ts`):
 
-1. `post-puffs` (`engine/page/puffs.ts`): depth-faded smoke, steam, and fire billboards.
+1. `post-puffs` (`engine/page/puffs.ts`): C1-smooth depth-faded forward-scattering combat smoke, steam, and fire billboards.
 2. `post-ambient-air` (`engine/page/ambient-air.ts`, `#1558`): camera-wrapped toroidal GPU ambient-life volumes (sunlit dust motes, night streetlamp moths, 2-triangle flapping butterflies/gnats and coastal seagulls, wind-blown leaves/petals, and street-level manhole steam wisps), toggled off with `?ambient_air=0` or `engine.off.add('ambientAir')`.
-3. `post-combat` (`engine/page/combat-tools.ts`): velocity-stretched combat primitives when active.
+3. `post-combat` (`engine/page/combat-tools.ts`, `#1566`): HDR velocity-stretched tracers, swirling heat-wake ribbons, barrel shimmer, and combat primitives, writing continuous `r8unorm` weights into `taa-reactive` so it auto-merges into the shared post-overlay pass.
 4. `post-froxel` (`engine/page/froxel-fog.ts`): 3D froxel volumetric fog composite.
 
-Adjacent passes sharing `(scene-color, taa-reactive)` attachments auto-merge into a single TBDR render pass with zero extra attachment load/store. Each pass samples unified reversed-Z `to.depth` (`NEAR / d`) for soft depth occlusion without binding a depth-stencil attachment, blends in linear HDR premultiplied alpha, and max-blends continuous reactive weights into `taa-reactive` (`r8unorm`) so fast-moving particles and wisps remain ghost-free under TSR/TAA.
+Adjacent passes sharing `(scene-color, taa-reactive)` attachments auto-merge into a single TBDR render pass with zero extra attachment load/store. Each pass samples unified reversed-Z `to.depth` (`NEAR / d`) for soft depth occlusion without binding a depth-stencil attachment, blends in linear HDR premultiplied alpha, and max-blends continuous reactive weights into `taa-reactive` (`r8unorm`) so fast-moving particles, tracers, and wisps remain ghost-free under TSR/TAA.
+
+## Pre-bloom combat optics Render Graph (`#1566`)
+
+Before HDR auto-exposure and SPD bloom inside `engine/page/glow.ts`, `engine/page/combat-optics.ts` optionally runs a lazy-initialized `RenderGraph` stage when third-person combat optics are active (toggled off with `engine.off.add('combatOptics')`, skipped with `0` passes / `0` transients / `0 ms` overhead when idle, and releasing lazily allocated GPU textures after 60 consecutive idle frames):
+
+1. `combat-ads-bokeh-x` & `combat-ads-bokeh-y` (half-res compute, skipped when ADS bokeh is off): two-pass separable depth-gated ADS depth-of-field bokeh using pooled `rgba16float` Render Graph transients (`RG_TRANSIENT_RGBA16F_USAGE`) with a sharp central sight aperture and matched depth-gating on both X and Y passes.
+2. `combat-optics-composite` (full-res compute with 8×8 workgroup tile culling over up to 64 thermal/character emitters): applies world-space heat-refraction wakes and barrel shimmer, blends half-res ADS bokeh, adds exposure-calibrated dark-alley character silhouette rim light, projects the world-surface-conforming laser/reticle over 3D cover steps without doubling onto foreground cover, applies WCAG trigger-gated outer-edge directional hit/suppression pulses, and renders the ironbow-style thermal / breach-scanner optic over recency-decayed `HeroHeat` (`heatGrid`), warm engines, glowing brake rotors, and character signatures.

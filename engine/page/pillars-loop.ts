@@ -1621,43 +1621,49 @@ export function createPillarsLoop(deps: PillarsLoopDeps): PillarsLoop {
     if (mat === 5 || mat === 11 || mat === 13) return
     const cal = Number.isFinite(caliber) ? caliber : 1
     const halfW = cal >= 2 ? 2.4 : cal === 0 ? 1.1 : 1.5
-    let color: V3 = [0.032, 0.032, 0.034]
-    let opacity = 0.90
-    let emissive = 0.40
-    let coolRate = 2.0
-    let washResist = 0.45
+    let kind: WorldDecalInput['kind'] = 'concreteSpall'
+    let halfH = halfW
+    let color: V3 = [0.052, 0.049, 0.045]
+    let opacity = 0.92
+    let emissive = 0.45
+    let coolRate = 0.55
+    let washResist = 0.62
     if (mat === 12) {
-      color = [0.025, 0.028, 0.034]
-      opacity = 0.90
-      emissive = 0.95
-      coolRate = 2.2
-      washResist = 0.72
+      kind = 'metalSlag'
+      color = [0.024, 0.028, 0.036]
+      opacity = 0.94
+      emissive = cal >= 2 ? 2.25 : cal === 0 ? 1.45 : 1.85
+      coolRate = 0.68
+      washResist = 0.84
     } else if (mat === 10) {
-      color = [0.042, 0.028, 0.018]
-      opacity = 0.88
-      emissive = 0.35
-      coolRate = 1.8
-      washResist = 0.50
+      kind = 'woodSplinter'
+      color = [0.048, 0.032, 0.018]
+      halfH = halfW * 0.62
+      opacity = 0.92
+      emissive = 0.14
+      coolRate = 1.6
+      washResist = 0.58
     } else if (mat === 8 || mat === 9) {
-      color = [0.055, 0.040, 0.036]
-      opacity = 0.86
-      emissive = 0.25
-      coolRate = 2.0
-      washResist = 0.35
+      kind = 'concreteSpall'
+      color = [0.072, 0.044, 0.036]
+      opacity = 0.90
+      emissive = 0.52
+      coolRate = 0.50
+      washResist = 0.55
     }
     stampWorldDecal({
-      kind: 'scorch',
+      kind,
       position: [pos[0], pos[1], pos[2]],
       normal: [normal[0], normal[1], normal[2]],
-      halfWidth: halfW,
-      halfHeight: halfW,
+      halfWidth: kind === 'woodSplinter' ? halfW * 1.45 : halfW,
+      halfHeight: halfH,
       depth: 2.2,
       color,
       opacity,
       emissive,
       coolRate,
       washResist,
-      ttl: 90,
+      ttl: 110,
     })
   }
 
