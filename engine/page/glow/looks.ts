@@ -2,7 +2,7 @@
 import type { GlowState } from './state.ts'
 import type { LookState } from './types.ts'
 import { createRenderPipelineAsync, createComputePipelineAsync, createRenderPipeline, createComputePipeline } from '../pipeline-registry.ts'
-import { variantLabel, compositeConstants } from './composite.ts'
+import { variantLabel, compositeConstants } from './binds.ts'
 import { DEPTH, shader } from '../../probe/gpu.ts'
 import { LOOK_UNIFORM_BYTES, MOTION_UNIFORM_BYTES, DOF_UNIFORM_BYTES, LOOK_FRAG_WGSL, BRIGHT_ALBEDO_WGSL, MOTION_BLUR_WGSL, DOF_BOKEH_WGSL, MOTION_TILE_K } from '../looks.ts'
 import { HEAD, DISPLAY } from './tonemap.ts'

@@ -12,10 +12,7 @@ import { type DrivingOpticsInput, isDrivingOpticsActive, createDrivingOptics } f
 import { type AtmosphereOpticsInput, isAtmosphereOpticsActive, createAtmosphereOptics } from '../atmosphere-optics.ts'
 import { ensureLookSync, ensureLookComputeTargets, lookPipeFor } from './looks.ts'
 import { keep } from './bloom.ts'
-
-export function variantLabel(gs: GlowState, mask: number) { return `${(mask & 1) ? ' rcas' : ''}${(mask & 2) ? ' rain' : ''}${(mask & 4) ? ' scope' : ''}` }
-
-export function compositeConstants(gs: GlowState, mask: number) { return ({ RCAS: (mask & 1) ? 1 : 0, RAIN: (mask & 2) ? 1 : 0, SCOPE: (mask & 4) ? 1 : 0 }) }
+import { variantLabel, compositeConstants, bind } from './binds.ts'
 
 export function lastPipeFor(gs: GlowState, mask: number): GPURenderPipeline {
   const ready = gs.lastPipes[mask]
@@ -109,8 +106,6 @@ export function writeU(gs: GlowState, idx: number, stepX: number, stepY: number,
   gs.scratch[20] = sW; gs.scratch[21] = sH; gs.scratch[22] = sStepX; gs.scratch[23] = sStepY
   gs.device.queue.writeBuffer(gs.blocks[idx], 0, gs.scratch)
 }
-
-export function bind(gs: GlowState, picture: GPUTextureView, spread: GPUTextureView, uniforms: GPUBuffer, depth: GPUTextureView = gs.noDepth) { return gs.device.createBindGroup({ layout: gs.layout, entries: [{ binding: 0, resource: picture }, { binding: 1, resource: gs.sampler }, { binding: 2, resource: spread }, { binding: 3, resource: { buffer: uniforms } }, { binding: 4, resource: depth }] }) }
 
 export function pass(gs: GlowState, encoder: GPUCommandEncoder, pipeline: GPURenderPipeline, bg: GPUBindGroup, to: GPUTextureView, onto: boolean = false, viewport?: readonly [number, number]) {
   const p = encoder.beginRenderPass({ label: 'glow-composite', colorAttachments: [{ view: to, loadOp: onto ? 'load' : 'clear', storeOp: 'store', clearValue: [0, 0, 0, 1] }] })

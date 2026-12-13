@@ -2,7 +2,7 @@
 import { BLOOM_DAY_MATTE_OVER, BLOOM_NIGHT_OVER, BLOOM_MATTE_KNEE } from '../../probe/gpu.ts'
 import type { GlowState } from './state.ts'
 import type { GlowSource, Kept } from './types.ts'
-import { bind } from './composite.ts'
+import { bind } from './binds.ts'
 
 /**
  * Shared-memory Single-Pass Downsampler (SPD) for the linear HDR bloom pyramid (#1557).

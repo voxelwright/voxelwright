@@ -1058,6 +1058,7 @@
     "engine/page/living/types.ts": "lines:^export const (DENTS_FROM|CRASH_FROM|HEAD_ROOM|ENGINE_SEEN) =",
     "kits/vehicles/living/heard.ts": "lines:^repair\\(thing\\)|stripPanelsFromSkin\\(curKinds|curKinds === orig\\.kinds \\? \\(orig\\.exteriorAir",
     "engine/page/glow.ts": "lines:^export const DISPLAY_TRANSFORM_WGSL|exposure: \\(\\) => gs\\.lastExposure|SCOPE|scope(Size|Depth|Binds)|scope ===|warmPortalVariant|portalMaking|portalPipes|lens[A-Z]|inverseMetres|^let (blur|soft|radius|focus) =|^col = mix|^return uv - d|^return 1[.]0 - 0[.]32",
+    "engine/page/glow/binds.ts": "lines:^export const DISPLAY_TRANSFORM_WGSL|exposure: \\(\\) => gs\\.lastExposure|SCOPE|scope(Size|Depth|Binds)|scope ===|warmPortalVariant|portalMaking|portalPipes|lens[A-Z]|inverseMetres|^let (blur|soft|radius|focus) =|^col = mix|^return uv - d|^return 1[.]0 - 0[.]32",
     "engine/page/glow/bloom.ts": "lines:^export const DISPLAY_TRANSFORM_WGSL|exposure: \\(\\) => gs\\.lastExposure|SCOPE|scope(Size|Depth|Binds)|scope ===|warmPortalVariant|portalMaking|portalPipes|lens[A-Z]|inverseMetres|^let (blur|soft|radius|focus) =|^col = mix|^return uv - d|^return 1[.]0 - 0[.]32",
     "engine/page/glow/composite.ts": "lines:^export const DISPLAY_TRANSFORM_WGSL|exposure: \\(\\) => gs\\.lastExposure|SCOPE|scope(Size|Depth|Binds)|scope ===|warmPortalVariant|portalMaking|portalPipes|lens[A-Z]|inverseMetres|^let (blur|soft|radius|focus) =|^col = mix|^return uv - d|^return 1[.]0 - 0[.]32",
     "engine/page/glow/lens-fx.ts": "lines:^export const DISPLAY_TRANSFORM_WGSL|exposure: \\(\\) => gs\\.lastExposure|SCOPE|scope(Size|Depth|Binds)|scope ===|warmPortalVariant|portalMaking|portalPipes|lens[A-Z]|inverseMetres|^let (blur|soft|radius|focus) =|^col = mix|^return uv - d|^return 1[.]0 - 0[.]32",
@@ -1206,6 +1207,7 @@
     "engine/page/play-hud/weapons.ts": "lines:^export const HUDS",
     "engine/page/play-hud/hud.ts": "lines:get\\('hud'\\)|aim-body|shooter-aim|^const scoped =|shooterTelemetry[?][.]raised",
     "engine/page/minimap/system.ts": "lines:offRouteM >|^const (BASE_SPAN|MAX_DRIVE_ZOOM) =|^targetAhead = |^targetSpeedGlow = |^targetDriftGlow = ",
+    "engine/page/glow/binds.ts": "lines:SCOPE|scope(Size|Depth)|lens[A-Z]|inverseMetres|^return length[(]delta|^return uv - d|edge [*] edge|^let (step|dx|dy|offset|red|blue) =|^let soft = texture|^if [(]blur|^col = mix|^return vec4f[(]col, blur",
     "engine/page/glow/composite.ts": "lines:SCOPE|scope(Size|Depth)|lens[A-Z]|inverseMetres|^return length[(]delta|^return uv - d|edge [*] edge|^let (step|dx|dy|offset|red|blue) =|^let soft = texture|^if [(]blur|^col = mix|^return vec4f[(]col, blur",
     "engine/page/glow/lens-fx.ts": "lines:SCOPE|scope(Size|Depth)|lens[A-Z]|inverseMetres|^return length[(]delta|^return uv - d|edge [*] edge|^let (step|dx|dy|offset|red|blue) =|^let soft = texture|^if [(]blur|^col = mix|^return vec4f[(]col, blur",
     "engine/page/glow/tonemap.ts": "lines:SCOPE|scope(Size|Depth)|lens[A-Z]|inverseMetres|^return length[(]delta|^return uv - d|edge [*] edge|^let (step|dx|dy|offset|red|blue) =|^let soft = texture|^if [(]blur|^col = mix|^return vec4f[(]col, blur"

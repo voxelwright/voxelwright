@@ -488,11 +488,11 @@ struct DvOut {
 
     // ── Test 1: All Look Themes render cleanly (0 faults/NaNs) & produce distinct outputs ────────
     renderScene(0, { velPx: 8 })
-    // Re-import with the player URL flag, then compare four renders of the same HDR texture.
-    const priorUrl = location.href
-    history.replaceState(null, '', '?tonemap=gt7')
-    const gt7 = await (await import('/page/glow.ts?calibration')).glow(gpu)
-    history.replaceState(null, '', priorUrl)
+    // The harness page has no `?tonemap=`, so the default curve is the calibrated one; four renders of the same HDR
+    // texture through a second pass. (The curve is read once per page in glow/tonemap.ts since #1603, so a
+    // `glow.ts?query` re-import would share it and could not prove the default.)
+    const tonemapMod = await import('/page/glow/tonemap.ts')
+    const gt7 = await glowMod.glow(gpu)
     const captureGt7 = async (day, lowSun, pass = gt7) => {
       const enc = device.createCommandEncoder()
       pass(enc, srcA, outView, 0, 0, [1, 0], 1 - day, undefined, 0, 0, null, null, null, null, day, 1, lowSun)
@@ -504,7 +504,9 @@ struct DvOut {
     const daylightDrop = horizon.reduce((sum, value, i) => sum + value - noon[i], 0) / (W * H * 3)
     const nightEqual = midnight.every((v, i) => v === moon[i])
     const defaultNoon = await captureGt7(1, 0, blit)
-    const defaultIsGt7 = noon.every((v, i) => v === defaultNoon[i])
+    const defaultIsGt7 = !new URLSearchParams(location.search).has('tonemap') && tonemapMod.GT7 && !tonemapMod.TONEMAP_ACES
+      && /displayColor\(x: vec3f\) -> vec3f \{ return tonemapGt7\(x\); \}/.test(tonemapMod.DISPLAY)
+      && noon.every((v, i) => v === defaultNoon[i])
     gt7.destroy()
     /** @type {Record<string, Uint8Array>} */
     const themePixels = {}
@@ -1186,7 +1188,7 @@ struct DvOut {
   check(lens.far < lens.farSharp * 0.8 && lens.distant < lens.farSharp * 0.96 && lens.distant > lens.far,
     'Detail at 100 m softens when focused at 30 m and less at 60 m')
   check(lens.skyRatios.every(r => r > 0 && r < 0.9), 'Blueprint and Retrowave skies retain lens falloff')
-  check(report.defaultIsGt7, 'Default composite matches explicit calibrated GT7 pixel for pixel')
+  check(report.defaultIsGt7, 'With no ?tonemap= the composite compiles the calibrated default curve, and a second pass matches it pixel for pixel')
   check(report.daylightDrop > 1 && report.nightEqual,
     `GT7 daylight calibration darkens the fixture by ${report.daylightDrop.toFixed(2)} code values and preserves midnight: ${report.nightEqual}`)
   check(report.lampRedOverGreen > 125,
