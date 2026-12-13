@@ -1,3 +1,5 @@
+import type { BoundTextures } from './textures.ts'
+
 // A standalone WebGPU stage. Keep render-pass timing independent of pixel transfers.
 export const rows = 96
 export const width = 896, height = 512
@@ -24,13 +26,14 @@ export function createFixture(device: GPUDevice) {
   ] })
   const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [layout] })
   const uniforms: GPUBuffer[] = []
-  async function compile(code: string, data: ArrayBuffer) {
+  async function compile(code: string, data: ArrayBuffer, maps?: BoundTextures) {
     const start = performance.now()
     const module = device.createShaderModule({ code })
     const errors = (await module.getCompilationInfo()).messages.filter(m => m.type === 'error')
     if (errors.length) throw new Error(errors.map(m => `${m.lineNum}:${m.linePos} ${m.message}`).join('\n'))
     const pipeline = await device.createRenderPipelineAsync({
-      layout: pipelineLayout, primitive: { topology: 'triangle-strip' },
+      layout: maps ? device.createPipelineLayout({ bindGroupLayouts: [layout, maps.layout] }) : pipelineLayout,
+      primitive: { topology: 'triangle-strip' },
       vertex: { module, entryPoint: 'vertex' },
       fragment: { module, entryPoint: 'fragment', targets: targets.map(format => ({ format })) },
     })
@@ -41,7 +44,7 @@ export function createFixture(device: GPUDevice) {
     const group = device.createBindGroup({ layout, entries: [
       { binding: 0, resource: { buffer: params } }, { binding: 1, resource: { buffer: scene } },
     ] })
-    return { pipeline, group, compileMs }
+    return { pipeline, group, maps, compileMs }
   }
 
   type Draw = Awaited<ReturnType<typeof compile>>
@@ -50,6 +53,7 @@ export function createFixture(device: GPUDevice) {
     const pass = encoder.beginRenderPass({ colorAttachments, timestampWrites })
     pass.setPipeline(program.pipeline)
     pass.setBindGroup(0, program.group)
+    if (program.maps) pass.setBindGroup(program.maps.index, program.maps.group)
     pass.draw(2 * (rows + 1))
     pass.end()
     return encoder

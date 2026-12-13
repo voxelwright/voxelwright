@@ -7,6 +7,7 @@ import type { Diagnostic } from './types.ts'
 export * from './types.ts'
 export { compileShader } from './compile.ts'
 export * from './edit.ts'
+export * from './textures.ts'
 export { computeStructLayout, toGraph, emitWgsl, emitComputeHarness, formatWgslFloat, packParams, packInputs, unpackOutputs }
 
 /** Formats a diagnostic with file-like line:col location, source line, caret underline, and optional hint. */

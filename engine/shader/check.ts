@@ -17,9 +17,11 @@ import type {
   ShaderGraphEdge,
   ShaderGraphNode,
   ShaderIr,
+  ShaderStage,
   ShaderType,
   Span,
   StructLayout,
+  TextureBinding,
   TypedExpr,
   TypedFn,
   TypedFnStmt,
@@ -147,10 +149,25 @@ const BUILTIN_NAMES = new Set([
   'saturate', 'invert', 'clamp', 'smoothstep', 'step', 'mix',
   'min', 'max', 'abs', 'floor', 'fract', 'sqrt', 'pow',
   'dot', 'length', 'normalize', 'luminance',
-  'color', 'srgb', 'vec2', 'vec3', 'vec4',
+  'color', 'srgb', 'vec2', 'vec3', 'vec4', 'sample', 'sample_level',
 ])
 
-export function checkShader(ast: ShaderAst): CheckResult {
+// Conservative proof for guards and short-circuit operands. Locals and
+// mutable channels may depend on a per-fragment input or an earlier mask.
+function uniform(expr: TypedExpr): boolean {
+  switch (expr.kind) {
+    case 'number': case 'bool': return true
+    case 'var': return expr.scope === 'param'
+    case 'unary': return uniform(expr.operand)
+    case 'member': return uniform(expr.object)
+    case 'binary': return uniform(expr.left) && uniform(expr.right)
+    case 'if_expr': return uniform(expr.cond) && uniform(expr.thenExpr) && uniform(expr.elseExpr)
+    case 'builtin': case 'call_fn': return expr.args.every(uniform)
+    case 'sample': return false
+  }
+}
+
+export function checkShader(ast: ShaderAst, stage: ShaderStage = 'fragment'): CheckResult {
   const diagnostics: Diagnostic[] = []
   const error = (code: string, message: string, span: Span, hint?: string): void => {
     diagnostics.push({ severity: 'error', code, message, span, ...(hint ? { hint } : {}) })
@@ -170,12 +187,35 @@ export function checkShader(ast: ShaderAst): CheckResult {
     inputs.push(ir)
   }
 
+  const textureMap = new Map<string, TextureBinding>()
+  for (const field of ast.textures) {
+    const name = field.name.name
+    if (stage !== 'fragment') {
+      error('E230', 'sampled textures require the fragment stage', field.span)
+    }
+    if (textureMap.has(name) || inputMap.has(name)) {
+      error('E201', `duplicate input '${name}'`, field.name.span)
+      continue
+    }
+    // One texture and one sampler per declaration, within WebGPU's default stage limits.
+    if (textureMap.size >= 16) {
+      error('E231', 'at most 16 textures per fragment shader', field.span)
+      continue
+    }
+    const binding = textureMap.size * 2
+    textureMap.set(name, {
+      ...field, name, format: field.type === 'color' ? 'rgba8unorm-srgb' : 'r8unorm',
+      group: 1, binding, samplerBinding: binding + 1,
+    })
+  }
+
   const paramMap = new Map<string, ParamFieldIr>()
   const paramRanges = new Map<string, RangeBound | null>()
   const params: ParamFieldIr[] = []
 
   // Helper to type-check expressions in a given scope.
   interface Scope {
+    readonly divergent?: boolean
     readonly mode: 'const' | 'fn' | 'layer'
     readonly locals: Map<string, ShaderType>
     readonly fnParams?: ReadonlyMap<string, ShaderType>
@@ -242,6 +282,10 @@ export function checkShader(ast: ShaderAst): CheckResult {
           scope.readsParams?.add(name)
           return { kind: 'var', name, scope: 'param', type: pIr.type, span: expr.span }
         }
+        if (textureMap.has(name)) {
+          error('E231', `texture '${name}' needs coordinates`, expr.span, `Use sample(${name}, uv) or sample_level(${name}, uv, level).`)
+          return null
+        }
         error('E204', `unknown identifier '${name}'`, expr.span, 'Check spelling or declare it in `input`, `param`, or a `let` binding.')
         return null
       }
@@ -265,7 +309,8 @@ export function checkShader(ast: ShaderAst): CheckResult {
       }
       case 'binary': {
         const left = checkExpr(expr.left, scope)
-        const right = checkExpr(expr.right, scope)
+        const shortCircuit = expr.op === '&&' || expr.op === '||'
+        const right = checkExpr(expr.right, shortCircuit && left && !uniform(left) ? { ...scope, divergent: true } : scope)
         if (!left || !right) return null
         const op = expr.op
         if (op === '&&' || op === '||') {
@@ -389,6 +434,42 @@ export function checkShader(ast: ShaderAst): CheckResult {
       }
       case 'call': {
         const callee = expr.callee.name
+        if (callee === 'sample' || callee === 'sample_level') {
+          const implicit = callee === 'sample'
+          if (scope.mode !== 'layer') {
+            error('E230', 'sample textures in a fragment layer and pass the result to helpers', expr.span)
+            return null
+          }
+          if (expr.args.length !== (implicit ? 2 : 3)) {
+            error('E218', `expected ${callee}(texture, uv${implicit ? '' : ', level'})`, expr.span)
+            return null
+          }
+          const [map, coords, lod] = expr.args
+          const texture = map.kind === 'ident' && textureMap.get(map.name)
+          if (!texture) {
+            error('E231', `'${callee}' requires a declared texture name`, map.span)
+            return null
+          }
+          if (implicit && scope.divergent) {
+            error('E232', 'implicit derivatives require uniform control flow', expr.span,
+              'Sample before the guard or use sample_level(texture, uv, level).')
+            return null
+          }
+          const uv = checkExpr(coords, scope)
+          if (!uv) return null
+          if (uv.type !== 'vec2') {
+            error('E218', `texture coordinates must be 'vec2', got '${uv.type}'`, coords.span)
+            return null
+          }
+          const level = lod ? checkExpr(lod, scope) : null
+          if (lod && !level) return null
+          if (level && !isNumericScalar(level.type)) {
+            error('E218', 'mip level must be a scalar number', level.span)
+            return null
+          }
+          scope.readsInputs?.add(texture.name)
+          return { kind: 'sample', texture, uv, level, type: texture.type, span: expr.span }
+        }
         const args: TypedExpr[] = []
         let ok = true
         for (const a of expr.args) {
@@ -689,7 +770,7 @@ export function checkShader(ast: ShaderAst): CheckResult {
       error('E201', `duplicate param '${p.name.name}'`, p.name.span)
       continue
     }
-    if (inputMap.has(p.name.name)) {
+    if (inputMap.has(p.name.name) || textureMap.has(p.name.name)) {
       error('E201', `param '${p.name.name}' collides with input of the same name`, p.name.span)
       continue
     }
@@ -745,6 +826,10 @@ export function checkShader(ast: ShaderAst): CheckResult {
     }
     if (paramMap.has(o.name.name)) {
       error('E201', `output '${o.name.name}' collides with param of the same name`, o.name.span)
+      continue
+    }
+    if (textureMap.has(o.name.name)) {
+      error('E201', `output '${o.name.name}' collides with a texture`, o.name.span)
       continue
     }
     const matchingInput = inputMap.get(o.name.name)
@@ -858,9 +943,10 @@ export function checkShader(ast: ShaderAst): CheckResult {
     readsOutputs: Set<string>,
     writesOutputs: Set<string>,
     writtenHere: Set<string>,
+    divergent: boolean,
   ): TypedLayerStmt[] => {
     const locals = new Map(outerLocals)
-    const scope: Scope = { mode: 'layer', locals, initializedOutputs: definitelyInitialized, readsInputs, readsParams, readsOutputs, writtenHere }
+    const scope: Scope = { mode: 'layer', divergent, locals, initializedOutputs: definitelyInitialized, readsInputs, readsParams, readsOutputs, writtenHere }
     const out: TypedLayerStmt[] = []
     for (const stmt of stmts) {
       if (stmt.kind === 'let') {
@@ -868,7 +954,7 @@ export function checkShader(ast: ShaderAst): CheckResult {
           error('E201', `duplicate local variable '${stmt.name.name}' in the same scope`, stmt.name.span)
           continue
         }
-        if (inputMap.has(stmt.name.name) || paramMap.has(stmt.name.name) || outputMap.has(stmt.name.name)) {
+        if (textureMap.has(stmt.name.name) || inputMap.has(stmt.name.name) || paramMap.has(stmt.name.name) || outputMap.has(stmt.name.name)) {
           error('E201', `local '${stmt.name.name}' cannot shadow shader field of the same name`, stmt.name.span)
           continue
         }
@@ -890,7 +976,9 @@ export function checkShader(ast: ShaderAst): CheckResult {
         const targetName = stmt.target.name
         const targetOut = outputMap.get(targetName)
         if (!targetOut) {
-          if (inputMap.has(targetName)) {
+          if (textureMap.has(targetName)) {
+            error('E221', `cannot assign to texture '${targetName}'`, stmt.target.span)
+          } else if (inputMap.has(targetName)) {
             error('E221', `cannot assign to read-only input '${targetName}'`, stmt.target.span, `Add '${targetName}' to the 'output' block to make it a mutable pass-through channel.`)
           } else if (paramMap.has(targetName)) {
             error('E221', `cannot assign to read-only param '${targetName}'`, stmt.target.span)
@@ -924,7 +1012,8 @@ export function checkShader(ast: ShaderAst): CheckResult {
         if (cond && cond.type !== 'bool') {
           error('E217', `'when' condition must be 'bool', got '${cond.type}'`, stmt.cond.span)
         }
-        const inner = checkLayerStmts(stmt.body, locals, readsInputs, readsParams, readsOutputs, writesOutputs, new Set(writtenHere))
+        const inner = checkLayerStmts(stmt.body, locals, readsInputs, readsParams, readsOutputs, writesOutputs,
+          new Set(writtenHere), divergent || !cond || !uniform(cond))
         if (cond && cond.type === 'bool') {
           out.push({ kind: 'when', cond, body: inner, span: stmt.span })
         }
@@ -965,6 +1054,7 @@ export function checkShader(ast: ShaderAst): CheckResult {
       readsOutputs,
       writesOutputs,
       topLevelWrites,
+      typedGuard !== null && !uniform(typedGuard),
     )
 
     // A skipped write passes through the value at layer entry. A top-level
@@ -1004,6 +1094,7 @@ export function checkShader(ast: ShaderAst): CheckResult {
 
   const ir: ShaderIr = {
     name: ast.name.name,
+    textures: [...textureMap.values()],
     inputs,
     params,
     outputs,
@@ -1025,6 +1116,9 @@ export function toGraph(ir: ShaderIr): ShaderGraph {
 
   for (const inp of ir.inputs) {
     nodes.push({ id: `in:${inp.name}`, kind: 'input', label: inp.name, type: inp.type, span: inp.span })
+  }
+  for (const texture of ir.textures) {
+    nodes.push({ id: `in:${texture.name}`, kind: 'texture', label: texture.name, type: texture.type, texture, span: texture.span })
   }
   for (const p of ir.params) {
     nodes.push({

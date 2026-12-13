@@ -35,14 +35,52 @@ flowchart LR
 | `if cond then a else b` | Pure conditional expression (lowers to WGSL `select(b, a, cond)`) | `if ref_luminance <= 0.001 then 0.35 else ref_luminance` |
 
 Built-in types: `float`, `unit`, `bool`, `color`, `vec2`, `vec3`, `vec4`.
-Built-in primitives: `saturate`, `invert`, `clamp`, `smoothstep`, `step`, `mix`, `min`, `max`, `abs`, `floor`, `fract`, `sqrt`, `pow`, `dot`, `length`, `normalize`, `luminance`, `color`, `srgb`, `vec2`, `vec3`, `vec4`.
+Built-in primitives: `saturate`, `invert`, `clamp`, `smoothstep`, `step`, `mix`, `min`, `max`, `abs`, `floor`, `fract`, `sqrt`, `pow`, `dot`, `length`, `normalize`, `luminance`, `color`, `srgb`, `vec2`, `vec3`, `vec4`, `sample`, `sample_level`.
 
 ## Examples
 
-Two domain-independent example shaders live in `engine/shader/examples/`:
+Three example shaders live in `engine/shader/examples/`.
 
 1. **`body-coat.vxshader`** — expresses masked body paint tinting (`paint_tint`) and view-angle metallic colour flop (`view_flop`), matching `huskApplyPaintTint` and `huskMetallicFlop` in `engine/page/husk-materials.ts`.
 2. **`wet-surface.vxshader`** — expresses wet porous surface darkening (`wet_absorption`) and grazing sky sheen (`wet_sheen`) while strictly preserving dry areas and painted markings, using pure helper functions (`wet_coverage`, `grazing_curve`) and multi-channel outputs (`albedo`, `roughness`).
+3. **`printed-tile.vxshader`** prints a colour map on a slab through a numeric stencil.
+
+## Sample a colour map through a mask
+
+In `printed-tile.vxshader`, the ink blends between texels and the stencil keeps a sharp edge. A zero stencil leaves the incoming colour and roughness untouched.
+
+```text
+texture ink: color linear
+texture stencil: unit nearest
+
+layer print {
+  let coverage = sample(stencil, uv)
+  when coverage > 0.0 {
+    albedo = sample_level(ink, uv, level)
+    roughness = coverage
+  }
+}
+```
+
+| Result type | Required 2D texture | Returned value |
+|---|---|---|
+| `color` | `rgba8unorm-srgb` | Linear RGB after hardware sRGB decoding. Alpha is ignored. |
+| `unit` | `r8unorm` | Red byte divided by 255. A mask byte of 128 gives about 0.502. |
+
+The last word chooses `nearest` or `linear` filtering for minification, magnification and mip selection. Both clamp to the edge. Supply normalized `vec2` coordinates. The host supplies the mip chain. `sample_level` takes a scalar level, with zero selecting the base image.
+
+Both operations belong in fragment layers. `compileShader(source)` defaults to the fragment stage. Passing `'vertex'` or `'compute'` as the second argument rejects texture declarations, as does the compute harness. Pass sampled values into pure helpers.
+
+`sample` uses implicit derivatives. Every pixel in a derivative group must reach the call. Move it before a varying `when`, or choose `sample_level` inside the branch. The same rule covers guarded layers and the right side of `&&` and `||`. Guards built from constants and uniform parameters are safe. The checker conservatively treats locals and output channels as varying. A conditional expression evaluates both arms.
+
+Use the compiled metadata to bind textures by name. For example, with a successful compilation and the offscreen fixture below, prepare the draw once.
+
+```ts
+const maps = await bindTextures(device, program.ir.textures, { stencil, ink })
+const draw = await fixture.compile(fragmentShader(program), packParams(program.ir), maps)
+```
+
+The compiler assigns up to 16 texture and sampler pairs in declaration order in group 1. Each texture graph node carries the same binding record and connects to the layers that read it. Textures stay out of packed input and parameter buffers. The host checks names, format, shape and sampling usage before drawing. Keep the supplied textures alive through the last draw. Shaders without textures use only the original buffer group.
 
 ## Editing a revision
 
@@ -109,7 +147,9 @@ Each view has an untreated frame, a hand-written reference and the generated res
 | Wet mask at most 0.05 or marking mask at least 0.5 | Colour and roughness stay unchanged. |
 | Fully wet, unmarked stone | Roughness drops from 0.82 to 0.14. The stone darkens and picks up sky colour at grazing angles. |
 
-For another comparison, pass the successful compiler result to `fragmentShader` in `engine/shader/fragment.ts`. The adapter supports the two example input and output layouts. Use `createFixture(device)` in `engine/shader/offscreen.ts` to compile the WGSL with the bytes from `packParams`, set the tilt and light with `pose`, then await `capture`. Read the three four-channel arrays in row order from the top left.
+The tile check draws a 2 × 2 ink map and stencil with coordinates extending past all four edges. It compares nearest and linear filtering at level zero and a separate 1 × 1 mip against arithmetic on independently decoded texels. The control applies sRGB decoding twice and must fail the comparison.
+
+For another comparison, pass the successful compiler result to `fragmentShader` in `engine/shader/fragment.ts`. The adapter supports the three example input and output layouts. Use `createFixture(device)` in `engine/shader/offscreen.ts` to compile the WGSL with the bytes from `packParams`, set the tilt and light with `pose`, then await `capture`. Read the three four-channel arrays in row order from the top left.
 
 - `material` holds linear RGB and roughness as 32-bit floats.
 - `masks` holds paint or wet coverage, marking coverage, the normal–view dot product and a surface-presence flag as half-float bits.

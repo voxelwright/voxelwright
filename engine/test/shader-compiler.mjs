@@ -5,6 +5,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
   compileShader,
+  bindTextures,
   emitComputeHarness,
   formatDiagnostic,
   openShaderEditor,
@@ -417,4 +418,90 @@ test('comment checks tolerate CRLF and LF inside a replacement and keep surround
   const source = demo.slice(0, demo.indexOf('layer')) + oldLayer + '\r\n}\r\n'
   const replacement = oldLayer.replaceAll('\r\n', '\n').replace('1.0', '0.5')
   assert.equal(apply(openShaderEditor(source), bright, replacement).source, source.replace(oldLayer, replacement))
+})
+
+const tile = loadExampleShader('printedTile')
+
+test('one texture declaration drives named graph inputs, WGSL and host bindings', () => {
+  const result = compileShader(tile)
+  assert.equal(result.ok, true)
+  assert.equal(result.wgsl, compileShader('// comment\n' + tile).wgsl)
+  const { textures, inputLayout } = result.ir
+  assert.deepEqual(inputLayout.fields.map(f => f.name), ['uv', 'albedo', 'roughness'])
+  assert.deepEqual(textures.map(t => [t.name, t.type, t.format, t.filter, t.group, t.binding, t.samplerBinding]), [
+    ['ink', 'color', 'rgba8unorm-srgb', 'linear', 1, 0, 1],
+    ['stencil', 'unit', 'r8unorm', 'nearest', 1, 2, 3],
+  ])
+  for (const t of textures) {
+    const node = result.graph.nodes.find(n => n.id === 'in:' + t.name)
+    assert.equal(node.texture, t)
+    assert.ok(result.graph.edges.some(e => e.from === node.id && e.to === 'layer:print'))
+    assert.ok(tile.slice(t.span.start.offset, t.span.end.offset).startsWith('texture ' + t.name))
+  }
+  assert.match(result.wgsl, /textureSample\(tex_2, smp_3, surf.uv\).r/)
+  assert.match(result.wgsl, /textureSampleLevel\(tex_0, smp_1, surf.uv, p.level\).rgb/)
+  assert.throws(() => emitComputeHarness(result.ir), /fragment stage/)
+  for (const stage of ['compute', 'vertex']) {
+    const failure = compileShader(tile, stage)
+    assert.equal(failure.diagnostics[0].code, 'E230')
+    assert.equal(failure.diagnostics[0].span.start.line, 4)
+  }
+})
+
+test('untextured examples need no texture allocation or new bindings', async () => {
+  for (const key of ['bodyCoat', 'wetSurface']) {
+    const { ir, wgsl } = compileShader(loadExampleShader(key))
+    assert.deepEqual(ir.textures, [])
+    assert.doesNotMatch(wgsl, /@group|textureSample|sampler/)
+    assert.equal(await bindTextures(null, ir.textures, {}), undefined)
+  }
+})
+
+test('uniform guards and eager conditionals allow implicit sampling', () => {
+  const source = tile.replace('coverage > 0.0', 'level > 0.0')
+    .replace('sample_level(ink, uv, level)', 'if coverage > 0.0 then sample(ink, uv) else albedo')
+  assert.equal(compileShader(source).ok, true)
+})
+
+for (const [before, after, code, token] of [
+  ['color linear', 'vec3 linear', 'E112', 'vec3'],
+  ['unit nearest', 'unit cubic', 'E112', 'cubic'],
+  ['texture ink', 'texture uv', 'E201', 'uv'],
+  ['texture stencil', 'texture ink', 'E201', 'ink'],
+  ['sample(stencil, uv)', 'stencil', 'E231', 'stencil'],
+  ['sample(stencil, uv)', 'sample(uv, uv)', 'E231', 'uv'],
+  ['sample(stencil, uv)', 'sample(stencil, albedo)', 'E218', 'albedo'],
+  ['sample(stencil, uv)', 'sample(stencil)', 'E218', 'sample(stencil)'],
+  ['ink, uv, level', 'ink, uv, uv', 'E218', 'uv'],
+  ['ink, uv, level', 'stencil, uv, level', 'E227', 'sample_level(stencil, uv, level)'],
+  ['when coverage > 0.0', 'when coverage > 0.0 && sample(stencil, uv) > 0.1', 'E232', 'sample(stencil, uv)'],
+  ['when coverage > 0.0', 'when coverage > 0.0 || sample(stencil, uv) > 0.1', 'E232', 'sample(stencil, uv)'],
+  ['layer print', 'layer print when uv.x > 0.2', 'E232', 'sample(stencil, uv)'],
+  ['layer print', 'fn f(v: vec2) -> unit { return sample(stencil, v) } layer print', 'E230', 'sample(stencil, v)'],
+  ['let coverage', 'let ink', 'E201', 'ink'],
+  ['roughness = coverage', 'ink = coverage', 'E221', 'ink'],
+]) {
+  test('texture diagnostic at source for ' + after, () => {
+    const source = tile.replace(before, after)
+    const result = compileShader(source)
+    assert.equal(result.ok, false)
+    const diagnostic = result.diagnostics[0]
+    assert.equal(diagnostic.code, code)
+    assert.equal(source.slice(diagnostic.span.start.offset, diagnostic.span.end.offset), token)
+  })
+}
+
+test('texture names cannot collide with the shader evaluator', () => {
+  const shader = compileShader(tile.replace('printed_tile', 'tex_tile').replaceAll('ink', 'tile_eval'))
+  assert.equal(shader.ok, true)
+  assert.doesNotMatch(shader.wgsl, /var tex_tile_eval:/)
+})
+
+test('texture limit is checked at the declaration that exceeds it', () => {
+  const source = n => tile.replace('texture ink', Array.from({ length: n }, (_, i) =>
+    `texture extra${i}: unit nearest\n`).join('') + 'texture ink')
+  assert.equal(compileShader(source(14)).ok, true)
+  const failure = compileShader(source(15))
+  assert.equal(failure.diagnostics[0].code, 'E231')
+  assert.equal(failure.diagnostics[0].span.start.line, 20)
 })

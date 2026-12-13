@@ -14,6 +14,22 @@ export interface NegativeCase {
 
 export const NEGATIVE_CASES: readonly NegativeCase[] = [
   {
+    id: 'sample-in-mask',
+    category: 'domain-mistake',
+    description: 'Implicit derivatives inside a varying mask need a sample before the guard or an explicit mip.',
+    source: `shader decal {
+  input { uv: vec2, albedo: color }
+  texture ink: color linear
+  output { albedo: color }
+  layer print {
+    when uv.x > 0.5 { albedo = sample(ink, uv) }
+  }
+}`,
+    expectedCode: 'E232',
+    expectedLine: 6,
+    expectedMessageMatch: /implicit derivatives/i,
+  },
+  {
     id: 'empty-source',
     category: 'malformed',
     description: 'Empty file reports a clean start-of-file diagnostic.',

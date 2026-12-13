@@ -22,6 +22,7 @@ export interface Diagnostic {
   readonly hint?: string
 }
 
+export type ShaderStage = 'fragment' | 'compute' | 'vertex'
 export type ScalarType = 'float' | 'unit' | 'bool'
 export type VectorType = 'vec2' | 'vec3' | 'vec4'
 export type ColorType = 'color'
@@ -41,6 +42,21 @@ export interface IdentNode {
 }
 
 // ── AST ────────────────────────────────────────────────────────────────────
+
+export interface TextureAst {
+  readonly name: IdentNode
+  readonly type: 'color' | 'unit'
+  readonly filter: 'nearest' | 'linear'
+  readonly span: Span
+}
+
+export interface TextureBinding extends Omit<TextureAst, 'name'> {
+  readonly name: string
+  readonly format: 'rgba8unorm-srgb' | 'r8unorm'
+  readonly group: 1
+  readonly binding: number
+  readonly samplerBinding: number
+}
 
 export interface InputFieldAst {
   readonly name: IdentNode
@@ -116,6 +132,7 @@ export type ExprAst =
 export interface ShaderAst {
   readonly name: IdentNode
   readonly inputGroupName: IdentNode | null
+  readonly textures: readonly TextureAst[]
   readonly inputs: readonly InputFieldAst[]
   readonly params: readonly ParamFieldAst[]
   readonly outputs: readonly OutputFieldAst[]
@@ -132,6 +149,7 @@ export type ConstValue =
   | { readonly kind: 'vec'; readonly values: readonly number[] }
 
 export type TypedExpr =
+  | { readonly kind: 'sample'; readonly texture: TextureBinding; readonly uv: TypedExpr; readonly level: TypedExpr | null; readonly type: 'color' | 'unit'; readonly span: Span }
   | { readonly kind: 'number'; readonly value: number; readonly type: 'float' | 'unit'; readonly span: Span }
   | { readonly kind: 'bool'; readonly value: boolean; readonly type: 'bool'; readonly span: Span }
   | { readonly kind: 'var'; readonly name: string; readonly scope: 'input' | 'param' | 'output' | 'local' | 'fn_param'; readonly type: ShaderType; readonly span: Span }
@@ -215,6 +233,7 @@ export interface StructLayout {
 
 export interface ShaderIr {
   readonly name: string
+  readonly textures: readonly TextureBinding[]
   readonly inputs: readonly InputFieldIr[]
   readonly params: readonly ParamFieldIr[]
   readonly outputs: readonly OutputFieldIr[]
@@ -230,7 +249,8 @@ export interface ShaderIr {
 
 export interface ShaderGraphNode {
   readonly id: string
-  readonly kind: 'input' | 'param' | 'layer' | 'output'
+  readonly texture?: TextureBinding
+  readonly kind: 'texture' | 'input' | 'param' | 'layer' | 'output'
   readonly label: string
   readonly type?: ShaderType
   readonly defaultValue?: ConstValue

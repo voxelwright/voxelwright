@@ -1,9 +1,9 @@
-// Offscreen material adapters for the two bundled surface contracts (#1534).
+// Offscreen material adapters for the bundled surface contracts (#1534).
 // Both reference and generated draws use the same geometry, lights and input fields.
 import type { CompileResult } from './index.ts'
 import { rows } from './offscreen.ts'
 
-export type Surface = 'body_coat' | 'wet_surface'
+export type Surface = 'body_coat' | 'wet_surface' | 'printed_tile'
 
 export function fragmentShader(program: Extract<CompileResult, { ok: true }>): string {
   const name = program.ir.name
@@ -18,6 +18,12 @@ fn evaluate(s: Surface) -> vec4f {
 fn evaluate(s: Surface) -> vec4f {
   let stone = wet_surface_eval(WetSurfaceIn(s.rgb, s.rough, s.mask, s.marking, s.nv), params);
   return vec4f(stone.albedo, stone.roughness);
+}`)
+  if (name === 'printed_tile') return surfaceShader(name, program.wgsl + `
+@group(0) @binding(0) var<uniform> params: PrintedTileParams;
+fn evaluate(s: Surface, uv: vec2f) -> vec4f {
+  let tile = printed_tile_eval(PrintedTileIn(uv, s.rgb, s.rough), params);
+  return vec4f(tile.albedo, tile.roughness);
 }`)
   throw new Error(`No fragment fixture for ${name}`)
 }
@@ -66,7 +72,7 @@ ${evaluator}
   let view = normalize(v.toEye);
   let nv = saturate(dot(n, view));
   let s = inputs(v.uv, nv);
-  let m = evaluate(s);
+  let m = evaluate(s${surface === 'printed_tile' ? ', v.uv * 1.5 - 0.25' : ''});
   let key = normalize(scene.xyz);
   let nh = saturate(dot(n, normalize(view + key)));
   let highlight = pow(nh, 2.0 / (m.a * m.a)) * (1.0 - m.a);

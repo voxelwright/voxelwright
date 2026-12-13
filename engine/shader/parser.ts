@@ -20,6 +20,7 @@ import {
   type ShaderAst,
   type ShaderType,
   type Span,
+  type TextureAst,
 } from './types.ts'
 
 export interface ParseResult {
@@ -534,6 +535,7 @@ export function parse(tokens: readonly Token[]): ParseResult {
 
   let inputGroupName: IdentNode | null = null
   const inputs: InputFieldAst[] = []
+  const textures: TextureAst[] = []
   const params: ParamFieldAst[] = []
   const outputs: OutputFieldAst[] = []
   const functions: FnDeclAst[] = []
@@ -541,6 +543,22 @@ export function parse(tokens: readonly Token[]): ParseResult {
 
   while (!atEof() && !check('rbrace')) {
     const t = peek()
+    if (match('ident', 'texture')) {
+      const field = expectIdent('texture')
+      if (!field || !expect('colon', "':' after texture name")) break
+      const type = expectIdent('texture result type')
+      const filter = expectIdent('texture filter')
+      if (!type || !filter) break
+      if (type.name !== 'color' && type.name !== 'unit') {
+        error('E112', "texture type must be 'color' (sRGB) or 'unit' (linear mask)", type.span)
+      } else if (filter.name !== 'nearest' && filter.name !== 'linear') {
+        error('E112', "texture filter must be 'nearest' or 'linear'", filter.span)
+      } else {
+        textures.push({ name: field, type: type.name, filter: filter.name, span: spanOf(t.span.start, filter.span.end) })
+      }
+      skipOptionalSep()
+      continue
+    }
     if (t.kind === 'keyword' && t.text === 'input') {
       advance()
       const grp = parseInputBlock(inputs)
@@ -574,7 +592,7 @@ export function parse(tokens: readonly Token[]): ParseResult {
         'E109',
         `raw WGSL declaration '${t.text}' is not allowed inside a shader`,
         t.span,
-        "Use 'input', 'param', 'output', 'fn', or 'layer' blocks.",
+        "Use 'input', 'texture', 'param', 'output', 'fn', or 'layer' blocks.",
       )
       advance()
       syncTo(['rbrace'], ['input', 'param', 'output', 'fn', 'layer'])
@@ -584,7 +602,7 @@ export function parse(tokens: readonly Token[]): ParseResult {
       'E110',
       `unexpected token '${t.text}' at shader top level`,
       t.span,
-      "Expected 'input', 'param', 'output', 'fn', or 'layer'.",
+      "Expected 'input', 'texture', 'param', 'output', 'fn', or 'layer'.",
     )
     advance()
     syncTo(['rbrace'], ['input', 'param', 'output', 'fn', 'layer'])
@@ -599,6 +617,7 @@ export function parse(tokens: readonly Token[]): ParseResult {
     ast: {
       name,
       inputGroupName,
+      textures,
       inputs,
       params,
       outputs,

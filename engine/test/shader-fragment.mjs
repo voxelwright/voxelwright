@@ -47,7 +47,52 @@ function example(key, reference, poses) {
   return result
 }
 
+// Independent analytic reference. The 2x2 ink texels below are sRGB bytes.
+// Decode each corner before blending. The mask uses straight byte fractions.
+const linear = byte => {
+  const c = byte / 255
+  return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4
+}
+const rgb = bytes => `vec3f(${bytes.map(linear).join(', ')})`
+const ink = [[8, 64, 144], [240, 96, 16], [48, 192, 176], [128, 40, 104]]
+const mip = [96, 144, 64]
+function tile(level, nearest) {
+  const source = loadExampleShader('printedTile')
+  const start = performance.now()
+  const program = compileShader(nearest ? source.replace('color linear', 'color nearest') : source)
+  if (!program.ok) throw new Error(JSON.stringify(program.diagnostics))
+  const code = fragmentShader(program)
+  const compilerMs = performance.now() - start
+  const reference = `
+fn evaluate(s: Surface, uv: vec2f) -> vec4f {
+  let cell = step(vec2f(0.5), uv);
+  let mask = select(select(0.0, 128.0/255.0, cell.x > 0.0),
+                    select(64.0/255.0, 1.0, cell.x > 0.0), cell.y > 0.0);
+  let f = ${nearest ? 'cell' : 'saturate(2.0 * uv - 0.5)'};
+  let top = mix(${rgb(ink[0])}, ${rgb(ink[1])}, f.x);
+  let bottom = mix(${rgb(ink[2])}, ${rgb(ink[3])}, f.x);
+  let color = ${level ? rgb(mip) : 'mix(top, bottom, f.y)'};
+  return select(vec4f(s.rgb, s.rough), vec4f(color, mask), mask > 0.0);
+}`
+  const result = {
+    name: `tile-${nearest ? 'nearest' : 'linear'}-mip${level}`, code, compilerMs,
+    maps: program.ir.textures, poses: [[0, [-0.45, 0.7, 1]]],
+    params: [...new Uint8Array(packParams(program.ir, { level }))],
+    reference: surfaceShader('printed_tile', reference),
+    plain: surfaceShader('printed_tile', plain.replace('s: Surface', 's: Surface, uv: vec2f')),
+  }
+  if (!nearest && !level) {
+    // A second sRGB decode of already linear values must visibly fail.
+    const broken = compileShader(source.replace('roughness = coverage',
+      'albedo = srgb(albedo.r, albedo.g, albedo.b) roughness = coverage'))
+    if (!broken.ok) throw new Error(JSON.stringify(broken.diagnostics))
+    result.broken = fragmentShader(broken)
+  }
+  return result
+}
+
 const scenes = [
+  tile(0, false), tile(0, true), tile(1, false),
   example('bodyCoat', paint, [[0, [-0.45, 0.7, 1]]]),
   example('wetSurface', stone, [[0.89, [0.42, 1, -0.1]], [1.39, [0.1, 0.4, -1]]]),
 ]
@@ -60,12 +105,12 @@ try {
     contentType: 'text/html', body: '<!doctype html><title>Shader fixture</title>',
     headers: { 'Cross-Origin-Opener-Policy': 'same-origin', 'Cross-Origin-Embedder-Policy': 'require-corp' },
   }))
-  await page.route(url + '/offscreen.js', route => route.fulfill({
+  for (const file of ['offscreen', 'textures']) await page.route(url + '/' + file + '.js', route => route.fulfill({
     contentType: 'text/javascript',
-    body: stripTypeScriptTypes(readFileSync(new URL('../shader/offscreen.ts', import.meta.url), 'utf8')),
+    body: stripTypeScriptTypes(readFileSync(new URL(`../shader/${file}.ts`, import.meta.url), 'utf8')),
   }))
   await page.goto(harness)
-  const report = await page.evaluate(async ({ scenes, save }) => {
+  const report = await page.evaluate(async ({ scenes, save, ink, mip }) => {
     const { createFixture, width, height } = await import('/offscreen.js')
     const adapter = await navigator.gpu.requestAdapter()
     if (!adapter) throw new Error('WebGPU adapter unavailable')
@@ -74,6 +119,34 @@ try {
     const { vendor, architecture, description, isFallbackAdapter } = adapter.info
     device.pushErrorScope('validation')
     const stage = createFixture(device)
+    const { bindTextures } = await import('/textures.js')
+    const usage = GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST
+    const color = device.createTexture({ size: [2, 2], format: 'rgba8unorm-srgb', usage, mipLevelCount: 2 })
+    const stencil = device.createTexture({ size: [2, 2], format: 'r8unorm', usage })
+    const wrong = device.createTexture({ size: [2, 2], format: 'rgba8unorm', usage })
+    const array = device.createTexture({ size: [2, 2, 2], format: 'r8unorm', usage })
+    const copyOnly = device.createTexture({ size: [2, 2], format: 'r8unorm', usage: GPUTextureUsage.COPY_DST })
+    const inputs = { stencil, ink: color } // opposite to declaration order
+    const rejected = []
+    const tileMaps = scenes.find(scene => scene.maps).maps
+    for (const [input, reason] of [
+      [{ stencil }, 'missing'], [{ ...inputs, extra: stencil }, 'Unexpected'],
+      [{ stencil, ink: wrong }, 'rgba8unorm-srgb'], [{ ink: color, stencil: color }, 'r8unorm'],
+      [{ ink: color, stencil: array }, 'single-sampled 2D'], [{ ink: color, stencil: copyOnly }, 'TEXTURE_BINDING'],
+    ]) {
+      try { await bindTextures(device, tileMaps, input) }
+      catch (e) {
+        if (!e.message.includes(reason)) throw e
+        rejected.push(reason)
+      }
+    }
+    wrong.destroy()
+    array.destroy()
+    copyOnly.destroy()
+    device.queue.writeTexture({ texture: color }, new Uint8Array(ink.flatMap(c => [...c, 255])), { bytesPerRow: 8 }, [2, 2])
+    device.queue.writeTexture({ texture: color, mipLevel: 1 }, new Uint8Array([...mip, 255]), {}, [1, 1])
+    device.queue.writeTexture({ texture: stencil }, new Uint8Array([0, 128, 64, 255]), { bytesPerRow: 2 }, [2, 2])
+
     const images = {}, results = [], timings = []
     function keep(name, frame) {
       if (!save) return
@@ -82,6 +155,24 @@ try {
       canvas.height = height
       canvas.getContext('2d').putImageData(new ImageData(frame.lit, width, height), 0, 0)
       images[name] = canvas.toDataURL().split(',')[1]
+    }
+
+    function compareTile(actual, reference, before) {
+      let error = 0, maskError = 0, litError = 0, unprinted = 0, drift = 0, printed = 0
+      for (let i = 0; i < before.material.length; i += 4) {
+        if (!before.masks[i + 3]) continue
+        const blank = before.material[i + 3] === reference.material[i + 3]
+        if (blank) unprinted++
+        else printed++
+        for (let c = i; c < i + 4; c++) {
+          const delta = Math.abs(actual.material[c] - reference.material[c])
+          if (c === i + 3) maskError = Math.max(maskError, delta)
+          else error = Math.max(error, delta)
+          if (blank && actual.material[c] !== before.material[c]) drift++
+          litError = Math.max(litError, Math.abs(actual.lit[c] - reference.lit[c]))
+        }
+      }
+      return { error, maskError, litError, unprinted, drift, printed }
     }
 
     function compare(actual, reference, before, tint) {
@@ -132,7 +223,9 @@ try {
     }
     for (const scene of scenes) {
       const params = new Uint8Array(scene.params).buffer
-      const generated = await stage.compile(scene.code, params)
+      const maps = scene.maps && await bindTextures(device, scene.maps, inputs)
+      const comparePixels = maps ? compareTile : compare
+      const generated = await stage.compile(scene.code, params, maps)
       const reference = await stage.compile(scene.reference, params)
       const plain = await stage.compile(scene.plain, params)
       for (const [i, [angle, light]] of scene.poses.entries()) {
@@ -142,7 +235,7 @@ try {
         const ref = await stage.capture(reference)
         const actual = await stage.capture(generated)
         const tint = scene.tintOnly && await stage.capture(await stage.compile(scene.code, new Uint8Array(scene.tintOnly).buffer))
-        results.push({ id, ...compare(actual, ref, before, tint) })
+        results.push({ id, ...comparePixels(actual, ref, before, tint) })
         if (id === 'wet_surface-0') {
           // The old linear grain repeated every four texels (~9 px at this depth).
           const variation = lag => {
@@ -159,8 +252,8 @@ try {
         keep(id + '-reference', ref)
         keep(id + '-generated', actual)
         if (scene.broken) {
-          const broken = await stage.capture(await stage.compile(scene.broken, params))
-          results.push({ id: 'broken', ...compare(broken, ref, before, tint) })
+          const broken = await stage.capture(await stage.compile(scene.broken, params, maps))
+          results.push({ id: maps ? 'tile-broken' : 'broken', ...comparePixels(broken, ref, before, tint) })
           keep(id + '-broken', broken)
         }
       }
@@ -177,19 +270,31 @@ try {
       timings.push({ name: scene.name, compilerMs: scene.compilerMs, coldMs: [generated.compileMs, reference.compileMs],
         warmMs: [median(a), median(b)], pairedRatio: median(ratios) })
     }
+    color.destroy()
+    stencil.destroy()
     stage.destroy()
     const error = await device.popErrorScope()
     device.destroy()
     if (error) throw new Error(error.message)
-    return { adapter: { vendor, architecture, description, isFallbackAdapter, timestamps }, images, results, timings }
-  }, { scenes, save: Boolean(frames) })
+    return { adapter: { vendor, architecture, description, isFallbackAdapter, timestamps }, images, results, timings, rejected }
+  }, { scenes, save: Boolean(frames), ink, mip })
   console.log('adapter', report.adapter)
   if (frames) {
     mkdirSync(frames, { recursive: true })
     for (const [name, data] of Object.entries(report.images)) writeFileSync(join(frames, name + '.png'), Buffer.from(data, 'base64'))
   }
+  check(report.rejected.length === 6, 'missing, extra, wrong format, array and copy-only textures rejected before draw')
   for (const r of report.results) {
     console.log(r.id, JSON.stringify(r))
+    if (r.id.startsWith('tile-')) {
+      check(r.drift === 0 && r.unprinted > 0 && r.printed > 0, r.id + ' masked branch preserves the unprinted surface')
+      check(r.maskError < 1e-6, r.id + ' linear mask byte fractions survive sampling')
+      // Allow for hardware sRGB lookup and subtexel interpolation precision.
+      const matches = r.error <= 0.005 && r.litError <= 3
+      if (r.id === 'tile-broken') check(!matches && r.error > 0.1, 'double sRGB conversion fails pixel comparison')
+      else check(matches, r.id + ' matches analytical clamped UV and mip reference')
+      continue
+    }
     const parity = r.error <= 2e-6 && r.litError <= 1
     if (r.id === 'broken') {
       check(!parity && r.drift > 0 && r.error > 0.01, 'missing metallic mask fails parity and changes trim')
