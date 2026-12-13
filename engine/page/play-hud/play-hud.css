@@ -1,0 +1,1307 @@
+/* ── The HUD scales with the screen's height (#1184) ──
+   Laid out in CSS px for a 730 px tall window; taller windows (1080p, 4K, a TV) grow the whole desktop HUD together, so
+   the gaps between panels scale with them. --hud-scale is a number hud-shell.ts updateHudScale() writes on the root
+   (the height over 730, kept to 1300 px of layout across, times the UI scale). Only the top-level HUD roots take the
+   zoom (a zoom on a child would compound). Phones keep their own layouts. Script that writes a screen position into a
+   zoomed root divides by hudZoom(). Inside a zoomed root vh and vw are zoomed too: a rule there that needs the real
+   viewport writes calc(100dvh / var(--hud-scale)), and a box that fills the screen is sized by its fixed inset. */
+@media (pointer: fine) {
+  :is(#minimap, #realm, #over, #where, #lobby-tag) { zoom: var(--hud-scale, 1); }
+  /* The 16:9 frame (Settings, off by default): on a wider screen the corner pieces come in to the edges of a 16:9 band.
+     --hud-inset is 0 otherwise (hud-shell.ts). A margin on each piece, never on a root: marks on the world and the
+     crosshair are placed in screen coordinates and must not move. A new piece anchored to a side joins its list. */
+  html :is(#minimap, #where, #lobby-tag, #card, #realm .lobbies, .police-hud .ph-health, [data-panel="wand-take"], [data-panel="store-checklist"], .vw-enter-hint) { margin-left: var(--hud-inset, 0px); }
+  html :is(#realm .fold, #realm .held, #realm [data-panel="ammo-vitals"], .police-hud .ph-wanted, [data-panel="drive-hud"], [data-panel="phone"], [data-panel="phone-trigger"], [data-panel="phone-toast"], [data-panel="radio-trigger"], [data-panel="radio-toast"], [data-panel="radio-yt"], [data-panel="offers"]) { margin-right: var(--hud-inset, 0px); }
+}
+/* ── Voxelmorphism 2.0 "slim" look: anodized gunmetal alloy, Carbon PBT, warm terracotta & mint-cyan Tide glow (#812) ── */
+html[data-hud] :is(#realm, #over, #lobby-tag, #first) {
+  --vx-look: slim;
+  --vx-ink: var(--vx-hw-ink, #e8eef2);
+  --vx-ink-quiet: var(--vx-hw-ink-dim, #9eb0bc);
+  --lit-legend: var(--vx-hw-cap-ink, #eef2f5);
+  --vx-on-enamel: #fff6f0;
+  --vx-danger-text: #ff7e70;
+  --vx-danger-legend: #ff8e80;
+  --vx-key: #2c3136;
+  --vx-chalk: #212c34;
+  --vx-chalk-top: #3a4a54;
+  --vx-chalk-side: #13181d;
+  --vx-slate: #1b242b;
+  --vx-floor: #101519;
+  --vx-steel: #52636e;
+  --vx-enamel: #c46539;
+  --vx-enamel-top: #d47245;
+  --vx-enamel-side: #7a391c;
+  --vx-led: var(--vx-hw-cyan, #6ef7e6);
+  --hud-font: "IBM Plex Sans", -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+}
+
+/* Fine 2px voxel pitch for sleek low-profile in-play keys; 3px for the Settings enclosure. */
+html[data-hud] #realm .fold,
+html:not(.first)[data-hud] #realm :is(.lobbies, .held, .toolkey, .act .vx-button, .cue, .float, .float .cap),
+html[data-hud] #first .corner .vx-button,
+html:not(.first)[data-hud] #lobby-tag,
+html:not(.first)[data-hud] #ask-row .ask-voxel,
+html:not(.first)[data-hud] [data-panel="living"] .vx-button,
+html:not(.first)[data-hud] [data-panel="wand-take"] .vx-button,
+html:not(.first)[data-hud] [data-panel="phone-trigger"] .vx-button,
+html:not(.first)[data-hud] [data-panel="radio-trigger"] .vx-button {
+  --vx: 2px;
+}
+html[data-hud] #realm .sky {
+  --vx: 3px;
+  border-top: 0;
+  --vx-key-size: 13px;
+}
+
+/* The first view's corner (Credits, and the lockers' count beside it): slim keys of the HUD's size. */
+html[data-hud] #first .corner .vx-button { display: inline-flex; align-items: center; gap: 6px; block-size: 36px; min-block-size: 36px; padding: 0 13px; opacity: 1; }
+html[data-hud] #first .corner { gap: 10px; }
+@media (pointer: coarse) { html[data-hud] #first .corner .vx-button { block-size: 44px; min-block-size: 44px; } }
+
+/* In play, Credits moves into the Settings panel's keys and Mapillary attribution sits cleanly inside #minimap. */
+html:not(.first)[data-hud] #first .corner { display: none !important; }
+/* While the Settings panel or radial pie wheel is open, hide overlapping corner chrome cleanly. */
+html:not(.first)[data-hud]:has(#realm.open) :is(#ask:not(.open), #realm .held),
+html:not(.first)[data-hud].choosing #ask:not(.open) { visibility: hidden !important; }
+
+#realm[data-hud] .help, #realm[data-hud] .stick { display: none !important; }
+/* ── Driving on a desk, the top corners are clear (#1332) ──
+   At rest only the minimap and the tachometer show. The card of the car's name and keys, the servers key and a lobby's
+   tag go from the top left; the Settings gear and the phone's key from the top right (Esc, the phone's own key and the
+   pad's buttons still open them). Health shows only on a hit or below half, tucked under the minimap, and the stars only
+   while wanted, in the top right corner (police-ui.ts). By touch these keys stay (#1333). */
+@media (pointer: fine) {
+  html[data-hud].driving #card,
+  html[data-hud].driving #lobby-tag,
+  html[data-hud].driving #realm .lobbies,
+  html[data-hud].driving #realm:not(.open) > .fold,
+  html[data-hud].driving [data-panel="phone-trigger"] { display: none !important; }
+  /* Health is a razor-slim strip tucked under the minimap, its width (#1378): the minimap (and the street's name over
+     it) stands up by the strip's height while it shows (a hit in the last 10 s, or below half), and back down when it goes. */
+  html[data-hud].driving .police-hud .ph-health { top: auto !important; left: max(18px, env(safe-area-inset-left)); bottom: max(18px, env(safe-area-inset-bottom)); width: var(--mm-w); height: 12px; gap: 4px; padding: 2px 3px 2px 4px; }
+  html[data-hud].driving .police-hud .ph-health-track { gap: 2px; padding: 1.5px; }
+  html[data-hud].driving .police-hud :is(.ph-health-ic, .ph-health-ic svg) { width: 8px; height: 8px; }
+  /* (The street's name stands above the minimap and goes up with it. The lift is instant: sliding, the minimap would
+     pass over the strip that has just appeared, test/police-hud.mjs.) */
+  html[data-hud].driving:has(.police-hud:not([hidden]) .ph-health:not([hidden])) :is(#minimap, #where) { translate: 0 -16px; }
+  /* The driving HUD's other housings (minimap frame, health strip, wanted pod) take the tint of a chosen Finish &
+     Fittings enclosure (#1351, hud-shell.ts applyHudEnclosure) as the tachometer's bezel does; their inks stay. */
+  html[data-hud][data-vx-enclosure].driving :is(#minimap, .police-hud) { --vx-hw-glass: var(--dh-enc-glass); --vx-hw-bezel: var(--dh-enc-bezel); --vx-hw-rim-hi: var(--dh-enc-rim); --vx-hw-rule: var(--dh-enc-rule); }
+  html[data-vx-enclosure="graphite-walnut"] { --dh-enc-glass: rgb(18 18 20 / 0.76); --dh-enc-bezel: linear-gradient(180deg, #2e2f33 0%, #18181b 8%, #121214 92%, #0b0b0c 100%); --dh-enc-rim: rgb(197 166 109 / 0.32); --dh-enc-rule: rgb(197 166 109 / 0.16); --dh-enc-solid: rgb(18 18 20); --dh-enc-trim: linear-gradient(135deg, #c9b27c, #5a4b2c); }
+  html[data-vx-enclosure="smoke-poly"] { --dh-enc-glass: rgb(16 24 34 / 0.6); --dh-enc-bezel: linear-gradient(160deg, rgb(73 88 101 / 0.62), rgb(20 29 41 / 0.66) 40%, rgb(8 14 22 / 0.76)); --dh-enc-rim: rgb(174 204 223 / 0.36); --dh-enc-rule: rgb(174 204 223 / 0.16); --dh-enc-solid: rgb(16 24 34); --dh-enc-trim: linear-gradient(135deg, #eef3f6, #7d8a93); }
+  html[data-vx-enclosure="walnut-bronze"] { --dh-enc-glass: rgb(43 32 24 / 0.8); --dh-enc-bezel: linear-gradient(180deg, #6d4a30 0%, #4f3423 8%, #3a271a 92%, #24170e 100%); --dh-enc-rim: rgb(197 166 109 / 0.5); --dh-enc-rule: rgb(197 166 109 / 0.2); --dh-enc-solid: rgb(43 32 24); --dh-enc-trim: linear-gradient(135deg, #e0c27a, #8a6a2e); }
+  html[data-vx-enclosure="forged-carbon"] { --dh-enc-glass: rgb(24 26 29 / 0.8); --dh-enc-bezel: linear-gradient(180deg, #3a3e42 0%, #1e2023 8%, #181a1d 92%, #0e0f11 100%); --dh-enc-rim: rgb(186 193 197 / 0.4); --dh-enc-rule: rgb(186 193 197 / 0.16); --dh-enc-solid: rgb(24 26 29); --dh-enc-trim: linear-gradient(135deg, #c3cbd0, #5c656b); }
+  html[data-vx-enclosure="glazed-ceramic"] { --dh-enc-glass: rgb(30 29 26 / 0.74); --dh-enc-bezel: linear-gradient(180deg, #fffff5 0%, #ece9df 8%, #dfdbce 92%, #b8b3a6 100%); --dh-enc-rim: rgb(255 255 245 / 0.7); --dh-enc-rule: rgb(255 255 245 / 0.2); --dh-enc-solid: rgb(30 29 26); --dh-enc-trim: linear-gradient(135deg, #ffffff, #9aa3a9); }
+  html[data-vx-enclosure="jade-poly"] { --dh-enc-glass: rgb(6 40 37 / 0.66); --dh-enc-bezel: linear-gradient(160deg, rgb(50 138 131 / 0.7), rgb(6 44 41 / 0.7) 40%, rgb(4 26 24 / 0.8)); --dh-enc-rim: rgb(120 210 196 / 0.42); --dh-enc-rule: rgb(207 144 83 / 0.22); --dh-enc-solid: rgb(6 40 37); --dh-enc-trim: linear-gradient(135deg, #e3c27c, #8a6a2e); }
+  html[data-vx-enclosure="purple-poly"] { --dh-enc-glass: rgb(34 20 54 / 0.66); --dh-enc-bezel: linear-gradient(160deg, rgb(130 98 161 / 0.7), rgb(39 23 62 / 0.7) 40%, rgb(22 12 36 / 0.8)); --dh-enc-rim: rgb(196 170 226 / 0.42); --dh-enc-rule: rgb(206 198 186 / 0.2); --dh-enc-solid: rgb(34 20 54); --dh-enc-trim: linear-gradient(135deg, #e3c27c, #8a6a2e); }
+  /* (Reduced transparency, by the OS or the Comfort switch, keeps every housing opaque, kit SPEC: the enclosure's glass
+     without its alpha.) */
+  html[data-hud][data-vx-solid="1"][data-vx-enclosure].driving :is(#minimap, .police-hud) { --vx-hw-glass: var(--dh-enc-solid); --vx-hw-bezel: var(--dh-enc-solid); }
+  @media (prefers-reduced-transparency: reduce) { html[data-hud][data-vx-enclosure].driving :is(#minimap, .police-hud) { --vx-hw-glass: var(--dh-enc-solid); --vx-hw-bezel: var(--dh-enc-solid); } }
+  html[data-hud].riding.driving:not(.in-interior):not(.first) .police-hud .ph-wanted { top: var(--vx-hud-edge-top, 9px); right: var(--vx-hud-edge-right, 9px); }
+}
+/* ── On foot on a desk, the top corners are razor-slim strips of one height (#1376) ──
+   Health (top left, only for 10 s after a hit or below half, police-ui.ts) and the weapon strip (top right, the pod:
+   "<mag> / ∞ · NAME" and its silhouette on one line) are both --hud-strip-h tall; the wanted pod is that height too and
+   tucks directly under the weapon strip, or into the corner with none. Every housing (minimap, strips, wanted pod, the
+   district toast, minimap.ts) wears the chosen Finish & Fittings enclosure on foot as it does driving, its standoffs
+   and screws the enclosure's metal (brass on Atomic Jade and Purple); their readouts keep their inks. */
+@media (pointer: fine) {
+  html[data-hud]:not(.driving) .police-hud .ph-health { height: var(--hud-strip-h); padding: 6px 8px 6px 9px; }
+  html[data-hud]:not(.driving) .police-hud .ph-wanted { height: var(--hud-strip-h); padding: 0 6px; }
+  html[data-hud]:not(.driving) .police-hud .ph-stars { padding: 2px 6px; }
+  html[data-hud]:not(.driving) .police-hud .ph-star { width: 16px; height: 16px; }
+  html[data-hud="wheel"]:not(.driving):not(.holstered):not(.in-interior):not(.first) .police-hud .ph-wanted { top: calc(var(--wp-top, var(--vx-hud-edge-top, 9px)) + var(--hud-strip-h) + 6px); }
+  html[data-hud][data-vx-enclosure] :is(#minimap, .police-hud, #realm .held, #hood-toast) { --vx-hw-glass: var(--dh-enc-glass); --vx-hw-bezel: var(--dh-enc-bezel); --vx-hw-rim-hi: var(--dh-enc-rim); --vx-hw-rule: var(--dh-enc-rule); --vx-hw-trim: var(--dh-enc-trim); --vx-hw-screw: var(--dh-enc-trim); }
+  html[data-hud][data-vx-solid="1"][data-vx-enclosure] :is(#minimap, .police-hud, #realm .held, #hood-toast) { --vx-hw-glass: var(--dh-enc-solid); --vx-hw-bezel: var(--dh-enc-solid); }
+  @media (prefers-reduced-transparency: reduce) { html[data-hud][data-vx-enclosure] :is(#minimap, .police-hud, #realm .held, #hood-toast) { --vx-hw-glass: var(--dh-enc-solid); --vx-hw-bezel: var(--dh-enc-solid); } }
+}
+/* While the wheel is held open (#1376) the corner pods step back, dimmed and softly blurred, so the octagon holds the eye.
+   (Dimmed by filter, never by opacity: a filter's opacity multiplies the piece's own, so whatever is hidden, as the
+   district toast between arrivals, stays hidden; setting opacity here would bring it up at half.) */
+html[data-hud].choosing :is(#minimap, #where, .police-hud .ph-health, .police-hud .ph-wanted, #realm .held, #hood-toast) { filter: blur(1.5px) saturate(0.85) opacity(0.5); pointer-events: none; }
+@media (prefers-reduced-transparency: reduce) { html[data-hud].choosing :is(#minimap, #where, .police-hud .ph-health, .police-hud .ph-wanted, #realm .held, #hood-toast) { filter: opacity(0.4); } }
+html[data-hud][data-vx-solid="1"].choosing :is(#minimap, #where, .police-hud .ph-health, .police-hud .ph-wanted, #realm .held, #hood-toast) { filter: opacity(0.4); }
+/* A thing's cue in the world ("E Take the van", hud.ts) is not drawn over the open Settings drawer or radial wheel. */
+html[data-hud]:is(.drawer, .choosing) #over > #cues { visibility: hidden; }
+/* The street's name steps aside while the line to say something on is open (on a phone on its side they share the top). */
+html[data-hud]:has(#realm .egg-line:not([hidden])) :is(#where, #realm .held) { visibility: hidden; }
+
+/* ── Shared crisp typography & surface polish for slim voxel buttons ── */
+html[data-hud] #realm .fold,
+html:not(.first)[data-hud] #realm :is(.lobbies, .held, .toolkey, .act .vx-button),
+html[data-hud] #first .corner .vx-button,
+html:not(.first)[data-hud] #lobby-tag,
+html:not(.first)[data-hud] [data-panel="living"] .vx-button,
+html:not(.first)[data-hud] [data-panel="wand-take"] .vx-button {
+  font: 600 12.5px/1 var(--hud-font);
+  letter-spacing: 0.015em;
+  color: var(--lit-legend);
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.45);
+  transition: opacity 0.25s ease-out;
+}
+html:not(.first)[data-hud] #realm .act :is(.use, .shoot, .drive),
+html:not(.first)[data-hud] #realm .act .up.chute {
+  color: #ffffff;
+}
+
+/* Settings gear button (first view and play): whisper-slim voxel key top-right (32px desktop, 44px touch). */
+html[data-hud] #realm .fold {
+  position: absolute;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  top: var(--vx-hud-edge-top, max(14px, env(safe-area-inset-top)));
+  right: var(--vx-hud-edge-right, max(14px, env(safe-area-inset-right)));
+  inline-size: 32px;
+  block-size: 32px;
+  min-inline-size: 32px;
+  min-block-size: 32px;
+  padding: 0;
+  opacity: 0.78;
+}
+@media (hover: hover) and (pointer: fine) {
+  html[data-hud] #realm .fold:hover { opacity: 1; }
+}
+
+/* Servers / active lobby badge in play: slim voxel key at top-left. */
+html:not(.first)[data-hud] #realm .lobbies,
+html:not(.first)[data-hud] #lobby-tag {
+  top: max(18px, env(safe-area-inset-top));
+  left: max(18px, env(safe-area-inset-left));
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  block-size: 38px;
+  min-block-size: 38px;
+  padding: 0 14px;
+}
+html:not(.first)[data-hud]:has(#realm .lobbies, #lobby-tag) #card { top: calc(max(18px, env(safe-area-inset-top)) + 50px); }
+
+/* ── Contextual cues: slim 2-course smoked voxel card with miniature voxel keycap ── */
+#realm .cues { position: absolute; left: 0; top: 0; display: grid; gap: 6px; pointer-events: none !important; }
+html:has(#choice:not([hidden]), #ask.open, #connect[open], #radio-picker[open], #ai-line:not([hidden])) #realm .cues { visibility: hidden; }
+#realm .cue {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  padding: 6px 12px 6px 10px;
+  border-top: 0;
+  color: var(--vx-ink);
+  font: 500 12.5px/1.2 var(--hud-font);
+  white-space: nowrap;
+  opacity: 0;
+  translate: -4px 0;
+  transition: opacity 0.25s ease-out, translate 0.3s cubic-bezier(0.23, 1, 0.32, 1);
+}
+#realm .cue.on { opacity: 1; translate: 0 0; }
+#realm .cue:not(.on) { position: absolute; }
+#realm .cue .vx-kbd {
+  --vx: 2px;
+  min-inline-size: 20px;
+  min-block-size: 20px;
+  padding: 0 6px;
+  font: 600 11px/1 var(--vx-mono);
+  color: #f4f7fc;
+}
+
+/* ── Floating hollow stepped octagonal voxel thumbstick gimbal + sculpted concave voxel cap ──
+   The interior MUST stay strictly open/transparent even under prefers-reduced-transparency so the street stays clear. */
+#realm .float {
+  position: absolute;
+  left: 0;
+  top: 0;
+  inline-size: 96px;
+  block-size: 96px;
+  margin: -48px 0 0 -48px;
+  background: transparent !important;
+  border: 0 !important;
+  box-shadow: none !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  pointer-events: none !important;
+  opacity: 0;
+  transition: opacity 0.12s ease-out;
+}
+#realm .float.on { opacity: 1; }
+#realm .float .gimbal-ring {
+  position: absolute;
+  inset: 0;
+  inline-size: 100%;
+  block-size: 100%;
+  pointer-events: none;
+  overflow: visible;
+}
+#realm .float[data-vx-live] .gimbal-ring { display: none; }
+#realm .float .gimbal-ring .gr-outer { fill: none !important; stroke: rgb(26 34 40 / 0.72); stroke-width: 7; stroke-linejoin: miter; }
+#realm .float .gimbal-ring .gr-bevel { fill: none !important; stroke: rgb(206 226 238 / 0.42); stroke-width: 1.5; stroke-linejoin: miter; }
+#realm .float .gimbal-ring .gr-pip { fill: var(--vx-hw-cyan, #6ef7e6); opacity: 0.9; }
+@media (prefers-reduced-transparency: reduce) {
+  #realm .float .gimbal-ring .gr-outer { stroke: #1a2228; }
+  #realm .float .gimbal-ring .gr-bevel { stroke: #c6dae6; }
+}
+html[data-vx-solid="1"] #realm .float .gimbal-ring .gr-outer { stroke: #1a2228; }
+html[data-vx-solid="1"] #realm .float .gimbal-ring .gr-bevel { stroke: #c6dae6; }
+#realm .float .cap {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  inline-size: 36px;
+  block-size: 36px;
+  margin: -18px 0 0 -18px;
+  min-inline-size: 0;
+  min-block-size: 0;
+  padding: 0;
+  border-radius: 50%;
+  pointer-events: none;
+}
+#realm .float .cap:not([data-vx-live]) {
+  background: radial-gradient(circle at 38% 32%, #48525b, #23282e 68%, #14181c);
+  border: 1.5px solid rgb(210 228 240 / 0.36);
+  box-shadow: 0 3px 8px rgb(0 0 0 / 0.56), inset 0 1px 0 rgb(255 255 255 / 0.24);
+}
+
+/* ── Held tool slim voxel key (desktop bottom-right) & pie wheel ── */
+#realm .held { display: none; }
+#realm .wheel { z-index: 3; pointer-events: none !important; }
+#realm .tool-ic { inline-size: 24px; block-size: 12px; fill: currentColor; flex: none; opacity: 0.94; }
+#realm .tool-glyph { display: inline-grid; place-items: center; inline-size: 18px; block-size: 18px; border-radius: 3px; border: 1.5px solid currentColor; font-size: 10px; flex: none; }
+
+@media (prefers-reduced-motion: reduce) {
+  #realm .cue, #realm .float, #realm[data-hud] :is(.tools, .act, .act *, .held, .fold) { transition: none !important; }
+  #realm .cue { translate: none; }
+}
+
+/* ── wheel ── */
+#realm[data-hud="wheel"] .tools { display: none; }
+/* The weapon pod (#1329, #1376): a razor-slim machined smoked-glass strip top right, as tall as the health strip
+   (--hud-strip-h): "<mag> / ∞ · NAME" on one line and the tool's voxel silhouette after it. No key badge (the wheel's
+   key is said in its title and to a reader) and no accuracy word (the crosshair shows spread). Gone while holstered, so
+   a peaceful walk shows only the minimap. It stands left of the Settings gear while the gear shows, and in the corner
+   while play holds the pointer. */
+html[data-hud] { --wp-right: calc(var(--vx-hud-edge-right, 9px) + 38px); --wp-top: var(--vx-hud-edge-top, 9px); --hud-strip-h: 28px; }
+html:is([data-hud="quiet"], [data-hud="wheel"]).away { --wp-right: var(--vx-hud-edge-right, 9px); }
+html:not(.away):has([data-panel="phone-trigger"].has-unread) { --wp-top: calc(var(--vx-hud-edge-top, 9px) + 44px); }
+html:not(.first)[data-hud="wheel"] #realm .held {
+  position: absolute;
+  top: var(--wp-top);
+  right: var(--wp-right);
+  display: inline-grid;
+  grid-auto-flow: column;
+  align-items: center;
+  gap: 10px;
+  box-sizing: border-box;
+  block-size: var(--hud-strip-h, 28px);
+  min-block-size: 0;
+  min-inline-size: 0;
+  padding: 0 10px 0 12px;
+  border: 0;
+  margin: 0;
+  cursor: pointer;
+  font: 700 9.5px/1.1 var(--hud-font);
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  text-align: left;
+  color: var(--vx-hw-ink, #e2ebf0);
+  text-shadow: none;
+  pointer-events: auto;
+}
+html:not(.first)[data-hud="wheel"].holstered #realm .held { display: none !important; }
+#realm .held .wp-read { display: flex; align-items: baseline; gap: 7px; min-inline-size: 0; white-space: nowrap; }
+#realm .held .wp-ammo { display: flex; align-items: baseline; gap: 4px; font-variant-numeric: tabular-nums; }
+#realm .held.ammo .name::before { content: '·'; margin-inline-end: 7px; color: var(--vx-hw-ink-dim, rgb(212 226 236 / 0.64)); }
+#realm .held:not(.ammo) .wp-ammo { display: none; }
+#realm .held .wp-mag { font: 700 17px/1 var(--vx-mono, ui-monospace, monospace); letter-spacing: 0; color: #f6f8fa; }
+#realm .held .wp-res { font: 600 12px/1 var(--vx-mono, ui-monospace, monospace); letter-spacing: 0; color: var(--vx-hw-ink-dim, rgb(212 226 236 / 0.64)); }
+#realm .held.low .wp-mag { color: var(--vx-hw-accent-ink, #ff6a2e); text-shadow: 0 0 8px rgb(255 79 36 / 0.45); }
+#realm .held.reloading .wp-mag { opacity: 0.5; }
+#realm .held .name { max-inline-size: 150px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; color: var(--vx-hw-ink, #e2ebf0); }
+#realm .held .ic { display: grid; place-items: center; }
+#realm .held .ic .tool-ic { inline-size: 44px; block-size: 22px; fill: #eef2f5; opacity: 0.92; }
+#realm .held .ic .tool-glyph { inline-size: 18px; block-size: 18px; }
+#realm .held .vx-bolt.tl { top: 3px; left: 3px; }
+#realm .held .vx-bolt.tr { top: 3px; right: 3px; }
+#realm .held .vx-bolt.bl { bottom: 3px; left: 3px; }
+#realm .held .vx-bolt.br { bottom: 3px; right: 3px; }
+#realm .held:focus-visible { outline: 2px solid var(--vx-hw-focus, #f4f7fa); outline-offset: 2px; }
+/* On a desk the pod carries the magazine: the shooter's separate read-out is for touch and the other HUD styles. */
+@media (pointer: fine) { html[data-hud="wheel"] #realm [data-panel="ammo-vitals"] { display: none !important; } }
+#realm .toolkey { touch-action: none; }
+html.in-interior #realm :is(.held, .tools) { display: none !important; }
+html.in-interior #where { display: none !important; }
+html[data-hud] #realm .time-stop-pill {
+  position: absolute;
+  left: 50%;
+  top: max(18px, calc(env(safe-area-inset-top, 0px) + 14px));
+  transform: translateX(-50%);
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 12px;
+  border-radius: 3px;
+  border: 1.5px solid rgba(160, 200, 255, 0.52);
+  background: rgba(16, 24, 38, 0.84);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  color: #e6f0ff;
+  font: 700 11.5px/1.1 var(--hud-font);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  pointer-events: auto;
+  cursor: pointer;
+  touch-action: manipulation;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.42);
+  white-space: nowrap;
+  transition: transform 0.1s ease-out, background 0.14s ease-out;
+}
+html[data-hud] #realm .time-stop-pill:active { transform: translateX(-50%) scale(0.97); }
+html[data-hud] #realm .time-stop-pill[hidden] { display: none; }
+@media (pointer: coarse) and (orientation: portrait) {
+  html[data-hud] #realm .time-stop-pill { top: calc(env(safe-area-inset-top, 0px) + 130px); }
+}
+
+/* ── Shooter ammo & weapon vitals readout (slim hardware bezel, shown only in 'shooter' HUD mode) ── */
+#realm [data-panel="ammo-vitals"] {
+  position: absolute;
+  right: max(14px, env(safe-area-inset-right));
+  bottom: calc(max(14px, env(safe-area-inset-bottom)) + 88px);
+  display: none;
+  flex-direction: column;
+  gap: 3px;
+  min-inline-size: 112px;
+  padding: 5px 9px 6px;
+  border-radius: 5px;
+  background: var(--vx-hw-bezel, linear-gradient(180deg, #52636e 0%, #3a4a54 7%, #2e3b44 93%, #1e272e 100%));
+  border: 1px solid var(--vx-hw-rim-hi, rgb(196 222 236 / 0.28));
+  color: var(--vx-hw-ink, #e2ebf0);
+  pointer-events: none;
+  font-variant-numeric: tabular-nums;
+  box-shadow: 0 1px 0 var(--vx-hw-rim-hi, rgb(196 222 236 / 0.28)) inset, 0 -1px 0 var(--vx-hw-rim-lo, rgb(7 11 14 / 0.86)) inset, 0 8px 20px rgba(0, 0, 0, 0.44);
+}
+html.shooter-hud:not(.riding):not(.drawer):not(.choosing):not(.first):not(.map-open):not(.phone-open):not(.in-interior):not(.workbench):not(:has(#ask.open)):not(:has(#realm .egg-line:not([hidden]))) #realm [data-panel="ammo-vitals"] {
+  display: flex;
+}
+html.shooter-hud [data-panel="radio-toast"] {
+  bottom: calc(max(14px, env(safe-area-inset-bottom)) + 156px);
+}
+#realm [data-panel="ammo-vitals"] .av-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font: 700 9.5px/1.1 var(--hud-font);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--vx-hw-ink-dim, rgba(212, 226, 236, 0.78));
+}
+#realm [data-panel="ammo-vitals"] .av-name {
+  max-inline-size: 96px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--vx-hw-cyan, #6ef7e6);
+}
+#realm [data-panel="ammo-vitals"] .av-badge {
+  padding: 1px 4px;
+  border-radius: 2px;
+  background: rgba(110, 247, 230, 0.14);
+  border: 1px solid rgba(110, 247, 230, 0.36);
+  color: var(--vx-hw-cyan, #6ef7e6);
+  font: 700 8.5px/1.1 var(--vx-mono, ui-monospace, monospace);
+}
+#realm [data-panel="ammo-vitals"] .av-badge[hidden] { display: none; }
+#realm [data-panel="ammo-vitals"] .av-well {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 3px 7px;
+  border-radius: 4px;
+  background: #0a0e12;
+  box-shadow: 0 1.5px 4px rgb(0 0 0 / 0.88) inset, 0 0 0 1px rgb(255 255 255 / 0.06);
+}
+#realm [data-panel="ammo-vitals"] .av-mag {
+  font: 700 20px/1 var(--vx-mono, ui-monospace, monospace);
+  color: var(--vx-hw-amber, #ffbe66);
+  text-shadow: 0 0 8px var(--vx-hw-amber-glow, rgb(255 179 71 / 0.45));
+}
+#realm [data-panel="ammo-vitals"].low .av-mag {
+  color: #ff6e62;
+  text-shadow: 0 0 8px rgb(255 90 74 / 0.52);
+}
+#realm [data-panel="ammo-vitals"] .av-res {
+  font: 600 11px/1 var(--vx-mono, ui-monospace, monospace);
+  color: rgba(220, 232, 240, 0.68);
+}
+#realm [data-panel="ammo-vitals"] .av-state {
+  font: 700 9px/1 var(--vx-mono, ui-monospace, monospace);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: rgba(212, 226, 236, 0.72);
+}
+#realm [data-panel="ammo-vitals"].reloading .av-state {
+  color: var(--vx-hw-amber, #ffbe66);
+}
+@media (pointer: coarse) {
+  #realm [data-panel="ammo-vitals"] {
+    bottom: auto;
+    right: max(14px, calc(env(safe-area-inset-right, 0px) + 14px));
+    top: calc(env(safe-area-inset-top, 0px) + 66px);
+    min-inline-size: 98px;
+    padding: 4px 7px 5px;
+  }
+  #realm [data-panel="ammo-vitals"] .av-mag { font-size: 16px; }
+  @media (orientation: landscape) {
+    #realm [data-panel="ammo-vitals"] {
+      right: auto;
+      left: calc(max(14px, env(safe-area-inset-left, 0px) + 14px) + 146px);
+      top: calc(env(safe-area-inset-top, 0px) + 12px);
+    }
+  }
+}
+@media (prefers-reduced-transparency: reduce) {
+  #realm [data-panel="ammo-vitals"] { background: #1e272e; }
+}
+html[data-vx-solid="1"] #realm [data-panel="ammo-vitals"] { background: #1e272e; }
+
+/* ── context & quiet ── */
+#realm[data-hud="context"] .tools { left: auto; right: max(16px, env(safe-area-inset-right)); bottom: auto; top: 50%; transform: translateY(-50%); }
+#realm[data-hud="quiet"] .tools { left: auto; right: max(16px, env(safe-area-inset-right)); bottom: auto; top: 50%; transform: translateY(-50%); transition: opacity 0.3s ease-out; }
+html[data-hud].hung #aim, html[data-hud].aim-body #aim, html.choosing #aim, html.drawer #aim, html:has(#ask.open) #aim { visibility: hidden; }
+#realm[data-hud="quiet"]:not(.flash) .tools { opacity: 0; pointer-events: none; }
+/* On a desk the bank stands between Settings and Make, its words in the HUD's face on the Settings panel's 3 px voxels
+   (#255: in the key font's small size they were 8 px tall and thin, and on 4 px voxels the thirteen keys ran under Make). */
+@media (pointer: fine) {
+  #realm:is([data-hud="context"], [data-hud="quiet"]) .tools { --vx: 3px; }
+  #realm:is([data-hud="context"], [data-hud="quiet"]) .tools > label { font: 600 14px/1 var(--hud-font); letter-spacing: 0.01em; }
+}
+@media (pointer: fine) { html[data-hud="quiet"]:not(.away) #realm[data-hud="quiet"] .tools { opacity: 1; pointer-events: auto; } }
+
+/* Active play fade (pointer locked on desktop): fade secondary chrome so San Francisco fills the screen. */
+html:is([data-hud="quiet"], [data-hud="wheel"]).away :is(#realm .fold, #realm .sky, #hud) { opacity: 0 !important; pointer-events: none !important; transition: opacity 0.35s ease-out; }
+/* (The car key, by touch beside ✦, rests and wakes with it: put away in quiet, dimmed with the wheel, #255. Its own
+   selectors, not inside an :is() with #ask, whose weight would beat the rule that puts it away while riding or choosing.) */
+html:is([data-hud="quiet"], [data-hud="wheel"]).away #ask:not(.open),
+html:is([data-hud="quiet"], [data-hud="wheel"]).away [data-panel="summon"] .vx-button { opacity: 0 !important; pointer-events: none !important; }
+/* (The wand's key, context and quiet only, goes with them in quiet: it stayed whole while all else rested, #255.) */
+html[data-hud="quiet"].away [data-panel="wand-take"],
+html[data-hud="quiet"].away [data-panel="wand-take"] .vx-button { opacity: 0 !important; pointer-events: none !important; }
+html:is([data-hud="quiet"], [data-hud="wheel"]).away:not(.arrived) #where { opacity: 0 !important; transition: opacity 0.4s ease-out; }
+html[data-hud="quiet"] :is(#where, #realm .fold) { transition: opacity 0.25s ease-out; }
+
+/* ── Collapsed Ask trigger: real slim voxel keycap behind ✦ Make ↵ (desktop) and ✦ (mobile) ── */
+html:not(.first)[data-hud] #ask:not(.open) #ask-row {
+  position: relative;
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+html:not(.first)[data-hud] #ask:not(.open) #ask-row > :not(.ask-voxel) { position: relative; z-index: 1; }
+html:not(.first)[data-hud] #ask:not(.open) #ask-row .ask-voxel {
+  display: block;
+  position: absolute;
+  inset: 0;
+  min-inline-size: 0;
+  min-block-size: 0;
+  padding: 0;
+  pointer-events: none;
+  z-index: 0;
+}
+html:not(.first)[data-hud] #ask.open #ask-row .ask-voxel { display: none; }
+
+@media (pointer: fine) {
+  html:not(.first)[data-hud] #ask:not(.open) {
+    left: auto;
+    right: max(14px, env(safe-area-inset-right));
+    bottom: calc(max(14px, env(safe-area-inset-bottom)) + 39px);
+    transform: none;
+    width: auto;
+    opacity: 0.76;
+  }
+  @media (hover: hover) {
+    html:not(.first)[data-hud] #ask:not(.open):hover { opacity: 1; }
+  }
+  html:not(.first)[data-hud] #ask:not(.open) #ask-row {
+    gap: 3px;
+    padding: 2px 6px 2px 7px;
+    block-size: 28px;
+    box-sizing: border-box;
+  }
+  html:not(.first)[data-hud] #ask:not(.open) #line {
+    width: 36px;
+    flex: none;
+    padding: 0 1px;
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.03em;
+    text-transform: uppercase;
+    cursor: pointer;
+  }
+  html:not(.first)[data-hud] #ask:not(.open) :is(#ask-picture, #ask-camera, #ask-which) { display: none; }
+  html:not(.first) #where { bottom: calc(env(safe-area-inset-bottom, 0px) + 26px + var(--mm-h, 108px)) !important; left: max(16px, env(safe-area-inset-left)) !important; font-size: 11.5px !important; letter-spacing: 0.03em; }
+  html[data-hud] [data-panel="wand-take"] { bottom: calc(env(safe-area-inset-bottom, 0px) + 52px + var(--mm-h, 108px) + var(--mm-head-h, 0px)); left: max(14px, env(safe-area-inset-left)); }
+}
+
+/* Street name: appears smoothly on arrival and fades out cleanly with crisp backdrop contrast. */
+html[data-hud] #where { transition: opacity 0.55s ease-out; text-shadow: 0 1px 3px rgba(0, 0, 0, 0.88), 0 0 8px rgba(0, 0, 0, 0.6); }
+html[data-hud] #where > div { box-sizing: border-box; max-inline-size: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+html[data-hud] #where > div:not(:empty) { display: inline-block; padding: 2px 8px; border-radius: 6px; background: rgba(12, 16, 24, 0.48); backdrop-filter: blur(4px); -webkit-backdrop-filter: blur(4px); }
+html[data-hud]:not(.arrived) #where { opacity: 0; }
+
+/* The line to say something on (eggs.ts) at the top, in the middle. */
+@media (pointer: fine) { html[data-hud] #realm .egg-line { bottom: auto !important; top: 20px !important; } }
+/* On a desk the say card is one row, the ideas beside the field (#13: two rows, 150 px tall, it met the body under its
+   canopy at 1280 x 720, whose box begins about 150 px down). Too narrow for one row, it wraps as before. */
+@media (pointer: fine) and (min-width: 900px) {
+  html[data-hud] #realm .egg-line { inline-size: min(1000px, calc(calc(100vw / var(--hud-scale, 1)) - 32px)) !important; }
+  html[data-hud] #realm .egg-line .egg-ideas { flex: 0 1 auto !important; }
+}
+
+/* The wand's key (non-wheel modes) & wand bar. */
+html:not(.first)[data-hud] [data-panel="wand-take"] button.vx-button { display: inline-flex; align-items: center; gap: 6px; block-size: 38px; min-block-size: 38px; padding: 0 12px; }
+html[data-hud="wheel"] [data-panel="wand-take"] { display: none !important; }
+html[data-hud] [data-panel="wand"] { bottom: auto; top: max(68px, calc(env(safe-area-inset-top) + 56px)); }
+/* Summon Car button is touch-only (desktop uses G). */
+[data-panel="summon"] { display: none; }
+
+/* ── Mobile / Touch layout: clean top corners, hollow voxel thumbstick gimbal, compact slim voxel thumb cluster ── */
+@media (pointer: coarse) {
+  #realm[data-hud] .act { position: absolute; inset: 0; display: block; pointer-events: none !important; }
+  #realm[data-hud] .act .fly { display: contents; }
+  #realm[data-hud] .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .drive) { top: auto; }
+  #realm[data-hud] .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey, .drive) {
+    position: absolute;
+    right: calc(env(safe-area-inset-right, 0px) + 14px + var(--x) - var(--w) / 2);
+    bottom: calc(env(safe-area-inset-bottom, 0px) + 14px + var(--y) - var(--h) / 2);
+    inline-size: var(--w);
+    block-size: var(--h);
+    min-inline-size: 0;
+    min-block-size: 0;
+    padding: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    pointer-events: auto;
+    touch-action: none;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
+    transition: opacity 0.28s ease-out, bottom 0.2s cubic-bezier(0.23, 1, 0.32, 1);
+  }
+  #realm[data-hud] .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey, .drive) .vx-label {
+    display: inline-flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 2px;
+  }
+  /* (By touch the kit no longer adopts these keys, so there is no .vx-label: the key itself stacks its picture over its
+     word, as ref 50 has them.) */
+  #realm[data-hud] .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey, .drive) { flex-direction: column; align-items: center; justify-content: center; gap: 2px; }
+  #realm[data-hud] .act .hud-lbl { font: 600 9.5px/1 var(--hud-font); letter-spacing: 0.02em; opacity: 0.9; }
+  /* The thumb arc (#1333, owner's ref 50): Shoot (Use, unarmed) where the thumb rests, the weapon key in the corner under
+     it, Jump over the weapon, Aim over Shoot, Reload beside it, and the conditional get-in lens beside Reload. Each key
+     has one place whatever else shows (#707: no key moves because another came), and no two boxes meet
+     (test/mobile-hud-craft.mjs runs the recorder's overlap test over them). --x and --y are the key's middle from the
+     corner, inside the safe area and the 14 px margin; upright and on its side alike. */
+  #realm[data-hud] .act :is(.use, .shoot) { --w: 62px; --h: 62px; --x: 88px; --y: 62px; }
+  #realm[data-hud] .act .toolkey { --w: 48px; --h: 48px; --x: 24px; --y: 24px; padding: 0; }
+  #realm[data-hud] .act .up { --w: 48px; --h: 48px; --x: 24px; --y: 104px; }
+  #realm[data-hud] .act .aim { --w: 48px; --h: 48px; --x: 82px; --y: 140px; }
+  /* Clear the centre during a sustained fall. Keep the thumb controls available. */
+  html.freefall #aim { visibility: hidden; }
+  #realm[data-hud] .act .reload { --w: 48px; --h: 48px; --x: 150px; --y: 40px; }
+  /* Get in (#1277, hud-enter.ts): the steering wheel, there only beside a vehicle that is looked at. */
+  #realm[data-hud] .act .drive { --w: 56px; --h: 56px; --x: 152px; --y: 108px; flex-direction: column; gap: 2px; }
+  #realm[data-hud] .act .down { --w: 46px; --h: 46px; --x: 24px; --y: 160px; }
+  #realm[data-hud] .act .walks { --w: 46px; --h: 46px; --x: 24px; --y: 214px; }
+
+  #realm[data-hud] .act .drive[hidden],
+  #realm[data-hud] .act .down[hidden],
+  #realm[data-hud] .act :is(.shoot, .reload, .aim)[hidden] { display: none; }
+  html.shooter-hud #realm[data-hud] .act .use { display: none; }
+  html:not(.shooter-hud) #realm[data-hud] .act :is(.shoot, .reload, .aim) { display: none; }
+  /* Unarmed the arc is lean: no Aim, no Reload (and no weapon strip at the top). */
+  html.holstered #realm[data-hud] .act :is(.aim, .reload) { display: none; }
+  /* Make, Car and Fly are not thumb keys (#1333). A body already aloft keeps what brings it down: Down, and Walk
+     (.walks while it says Walk, .flying). */
+  #realm[data-hud] .act .walks:not(.flying) { display: none; }
+
+  #realm[data-hud] .act .use .tool-ic { inline-size: 23px; block-size: 11.5px; }
+  #realm[data-hud] .act .use .hud-lbl { font-size: 9px; opacity: 0.95; }
+  /* Contextual icon swapping on mobile action keys. */
+  #realm[data-hud] .act .up .ic-chute { display: none; }
+  #realm[data-hud] .act .up.chute .ic-jump { display: none; }
+  #realm[data-hud] .act .up.chute .ic-chute { display: block; }
+  #realm[data-hud] .act .walks .ic-walk { display: none; }
+  #realm[data-hud] .act .walks.flying .ic-fly { display: none; }
+  #realm[data-hud] .act .walks.flying .ic-walk { display: block; }
+  /* The weapon key: the tool's silhouette and a short name; hold and slide to choose (the wheel). */
+  #realm[data-hud] .act .toolkey .tool-ic { inline-size: 26px; block-size: 13px; }
+  #realm[data-hud] .act .toolkey .name { font: 600 8.5px/1 var(--hud-font); max-inline-size: 42px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; opacity: 0.9; }
+  html.shooter-hud #realm[data-hud] .act .shoot .ic-shoot { inline-size: 23px; block-size: 23px; }
+  html.shooter-hud #realm[data-hud] .act .shoot .hud-lbl { font-size: 9.5px; opacity: 0.96; }
+  html.shooter-hud #realm[data-hud] .act .aim .hud-lbl { font-size: 9px; }
+  html.shooter-hud #realm[data-hud] .act .aim[aria-pressed="true"] { color: var(--vx-hw-cyan, #6ef7e6); }
+  html.shooter-hud #realm[data-hud] .act .reload .hud-lbl { font-size: 8.5px; }
+  html.shooter-hud #realm[data-hud] .act .reload.reloading { color: var(--vx-hw-amber, #ffbe66); }
+  html.shooter-hud #realm[data-hud] .act .reload.empty:not(.reloading) { color: #ff8e80; }
+
+  #realm[data-hud].open .act .toolkey { display: none; }
+  html.in-interior #realm[data-hud] .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey, .drive) { display: none !important; }
+  html.in-interior [data-panel="summon"] { display: none !important; }
+  #realm[data-hud].choosing .act .toolkey { opacity: 0; }
+  #realm[data-hud].choosing .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .drive) { visibility: hidden; }
+  #realm:is([data-hud="context"], [data-hud="quiet"]) .tools { display: none; }
+
+  /* Contextual auto-dimming when idle so the city shines through. */
+  /* (quiet: each key rests at the least that keeps its words 4.5:1 over a white street, game-hud rule 24. At 0.22 Jump and
+     Use could not be read over the crosswalk, #255. The slate keys rest at 0.74, Use's cobalt at 0.93.) */
+  #realm[data-hud="quiet"].rest .act :is(.up, .down, .walks, .toolkey, .reload, .aim) { opacity: 0.74; }
+  #realm[data-hud="quiet"].rest .act :is(.use, .shoot, .drive) { opacity: 0.93; }
+  #realm[data-hud="wheel"].rest .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey, .drive) { opacity: 0.93; }
+  html[data-hud="wheel"].away #realm .fold { opacity: 0.86 !important; pointer-events: auto !important; }
+  html[data-hud="wheel"].away #ask:not(.open),
+  html[data-hud="wheel"].away:not(.riding) [data-panel="summon"] .vx-button { opacity: 0.72 !important; pointer-events: auto !important; }
+  html[data-hud].riding [data-panel="summon"] .vx-button { pointer-events: none !important; }
+
+  /* The Settings gear alone in the top right, matching the minimap top-left. (Back to the view is in its panel, #75.) */
+  html[data-hud] #realm .fold {
+    top: calc(env(safe-area-inset-top, 0px) + 14px);
+    right: max(14px, calc(env(safe-area-inset-right) + 14px));
+    inline-size: 44px;
+    block-size: 44px;
+    min-inline-size: 44px;
+    min-block-size: 44px;
+    touch-action: none;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
+  }
+
+  /* Servers / lobby tag on touch: tucked cleanly under the top-left minimap and street name. */
+  html:not(.first)[data-hud] #realm .lobbies,
+  html:not(.first)[data-hud] #lobby-tag {
+    top: calc(env(safe-area-inset-top, 0px) + 128px);
+    left: max(14px, calc(env(safe-area-inset-left) + 14px));
+    block-size: 36px;
+    min-block-size: 36px;
+    padding: 0 12px;
+    font-size: 12px;
+    touch-action: none;
+  }
+
+  /* No Make key over play by touch (#1333): the bottom left is the floating stick's. (Opened by other means, the
+     composer still opens in the middle, below.) */
+  html:not(.first)[data-hud] #ask:not(.open) { display: none; }
+  html:not(.first)[data-hud]:has(#ask.open) #realm .act { visibility: hidden; }
+  html:not(.first)[data-hud] #ask.open {
+    left: 50%;
+    transform: translateX(-50%);
+    width: calc(calc(100vw / var(--hud-scale, 1)) - max(28px, env(safe-area-inset-left) + env(safe-area-inset-right) + 28px));
+    bottom: calc(max(14px, env(safe-area-inset-bottom) + 10px) + var(--lift, 0px));
+  }
+
+  /* Say card (.egg-line) sits cleanly in the upper sky, compact and clear of the parachute canopy. */
+  html:not(.first)[data-hud] #realm .egg-line { --vx: 2px; --vx-key-size: 12px; border-top: 0; padding: 10px 12px !important; gap: 6px !important; top: calc(env(safe-area-inset-top, 0px) + 74px) !important; }
+  /* (44 px to hit by a finger, #387: the card's keys, upright and on its side.) */
+  html:not(.first)[data-hud] #realm .egg-line .vx-button { --vx: 2px; min-block-size: 44px; padding: 0 12px; font-size: 13px; }
+  @media (orientation: landscape) {
+    html[data-hud] [data-panel="wand"] { top: 68px; }
+    html:not(.first)[data-hud] #realm .egg-line {
+      top: calc(env(safe-area-inset-top, 0px) + 6px) !important;
+      max-inline-size: calc(calc(100vw / var(--hud-scale, 1)) - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px) - 120px) !important;
+      padding: 4px 10px !important;
+      gap: 2px !important;
+    }
+    html:not(.first)[data-hud] #realm .egg-line .vx-button { min-block-size: 44px; padding: 0 10px; font-size: 12px; }
+  }
+
+  /* Wand key (non-wheel modes) & wand bar. */
+  /* (Under the street's name, which stands at the top left by touch; 44 px tall to hit, game-hud rule 16.) */
+  /* (138: the name's pill ends near 125, and the key's raised voxel cap needs a clear gap under it, as on its side.) */
+  html[data-hud] [data-panel="wand-take"] { bottom: auto; top: calc(env(safe-area-inset-top, 0px) + 138px); left: max(14px, calc(env(safe-area-inset-left) + 14px)); }
+  html[data-hud]:has(.police-hud:not([hidden]) .ph-wanted:not([hidden])) [data-panel="wand-take"] { top: calc(env(safe-area-inset-top, 0px) + 164px); }
+  html:not(.first)[data-hud] [data-panel="wand-take"] button.vx-button { block-size: 44px; min-block-size: 44px; }
+  html[data-hud] [data-panel="wand-take"] .vx-kbd { display: none; }
+  /* (Upright with a wand key, context and quiet, under that key; with the wheel, and on its side, where it was: lower it
+     was over the pie's top wedge.) */
+  html[data-hud] [data-panel="wand"] { top: calc(env(safe-area-inset-top, 0px) + 100px); }
+  @media (orientation: portrait) { html[data-hud]:not([data-hud="wheel"]) [data-panel="wand"] { top: calc(env(safe-area-inset-top, 0px) + 180px); } }
+
+  /* Sky drawer open: gameplay chrome steps aside cleanly. */
+  html[data-hud].drawer :is([data-panel="wand-take"], #where, #realm .lobbies, #lobby-tag, #ask:not(.open), #realm .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey, .drive)) { visibility: hidden; }
+  html:not(.first)[data-hud] #where {
+    bottom: auto !important;
+    top: calc(env(safe-area-inset-top, 0px) + 107px) !important;
+    left: max(16px, calc(env(safe-area-inset-left) + 16px)) !important;
+    font-size: 12.5px !important;
+  }
+  html:not(.first)[data-hud]:has(.police-hud:not([hidden]) .ph-wanted:not([hidden])) #where {
+    top: calc(env(safe-area-inset-top, 0px) + 133px) !important;
+  }
+  @media (orientation: landscape) {
+    html:not(.first)[data-hud] #where { top: calc(env(safe-area-inset-top, 0px) + 108px) !important; }
+    html:not(.first)[data-hud]:has(.police-hud:not([hidden]) .ph-wanted:not([hidden])) #where { top: calc(env(safe-area-inset-top, 0px) + 134px) !important; }
+    html:not(.first)[data-hud]:has([data-panel="radio-yt"]:not([hidden])) #where { visibility: hidden; }
+    /* (The street's name stands 4 px lower on its side, under the wider minimap: the wand key under it goes down with it,
+       and a few px more, so its voxel cap clears the name's pill.) */
+    html[data-hud] [data-panel="wand-take"] { top: calc(env(safe-area-inset-top, 0px) + 142px); }
+    html[data-hud]:has(.police-hud:not([hidden]) .ph-wanted:not([hidden])) [data-panel="wand-take"] { top: calc(env(safe-area-inset-top, 0px) + 168px); }
+    html:not(.first)[data-hud]:not(.driving):has([data-panel="phone-toast"].show) #where {
+      max-inline-size: min(176px, calc(calc(50vw / var(--hud-scale, 1)) - max(180px, env(safe-area-inset-left, 0px) + 180px)));
+      overflow: hidden;
+    }
+    html:not(.first)[data-hud]:not(.driving):has([data-panel="phone-toast"].show) #where > div {
+      box-sizing: border-box;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      max-inline-size: 100%;
+    }
+  }
+
+  /* (No Car key by touch, #1333: the quick menu summons one.) */
+  html:not(.first)[data-hud] [data-panel="phone-trigger"] .vx-button { touch-action: none; }
+
+  /* Riding keys (living.ts): non-drive schemes sit in a compact bottom-right column. */
+  html[data-hud] [data-panel="living"] { right: calc(env(safe-area-inset-right, 0px) + 14px); bottom: calc(env(safe-area-inset-bottom, 0px) + 14px); gap: 8px; }
+  html[data-hud] [data-panel="living"] .vx-button { min-inline-size: 74px; min-block-size: 44px; padding: 0 14px; display: inline-flex; align-items: center; justify-content: center; font-size: 12.5px; touch-action: none; user-select: none; -webkit-user-select: none; }
+
+  /* Touch driving (#140): the steering and the pedals are drive-touch.ts's (.dt-cluster, placed from its layout); the
+     quiet icon-only utility keys (Horn, Radio, Cam, Exit + Repair when damaged) stand along the top right. */
+  html[data-hud].driving [data-panel="living"] {
+    position: fixed;
+    inset: 0;
+    display: block;
+    max-height: none;
+    pointer-events: none;
+  }
+  html[data-hud].driving [data-panel="living"] .vx-button {
+    min-inline-size: 44px;
+    min-block-size: 44px;
+    padding: 0;
+    pointer-events: auto;
+  }
+  /* The utility keys are solid caps, awake or at rest (#255: at 0.78 to 0.92 the street showed through them). */
+  html[data-hud].driving [data-panel="living"] .vx-button .vx-label {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+  html[data-hud].driving [data-panel="living"] .vx-button .hud-lbl { display: none; }
+  html[data-hud].driving [data-panel="living"] .dt-cluster .vx-button:is([data-act="gas"], [data-act="brake"], [data-act="drift"], [data-act="boost"]) .vx-label {
+    flex-direction: column;
+    gap: 2px;
+  }
+  html[data-hud].driving [data-panel="living"] .dt-cluster .vx-button:is([data-act="gas"], [data-act="brake"], [data-act="drift"], [data-act="boost"]) .hud-lbl {
+    display: block;
+    font: 700 9px/1 var(--hud-font);
+    letter-spacing: 0.02em;
+    opacity: 0.92;
+  }
+  html[data-hud].driving [data-panel="living"] [data-act="seat"] { display: none !important; }
+  html[data-hud].driving [data-panel="living"] [data-act="repair"][hidden] { display: none !important; }
+
+  /* Top-right quiet utility rail (portrait: clean row below drive-hud & Settings gear; landscape: beside Settings gear). */
+  html[data-hud].driving [data-panel="living"] .drive-util {
+    position: absolute;
+    top: calc(env(safe-area-inset-top, 0px) + 88px);
+    right: max(14px, calc(env(safe-area-inset-right, 0px) + 14px));
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    gap: 8px;
+    pointer-events: none;
+  }
+  html[data-hud].driving [data-panel="living"] .drive-util .vx-button {
+    inline-size: 44px;
+    block-size: 44px;
+  }
+  html[data-hud].driving [data-panel="living"] .drive-util [data-act="repair"] {
+    position: fixed;
+    top: calc(env(safe-area-inset-top, 0px) + 140px);
+    right: max(14px, calc(env(safe-area-inset-right, 0px) + 14px));
+  }
+  /* Keep the street name under the minimap on portrait while driving, ending in an ellipsis rather than clipped mid-glyph. */
+  @media (orientation: portrait) {
+    html:not(.first)[data-hud].driving #where {
+      display: block;
+      top: calc(env(safe-area-inset-top, 0px) + 139px) !important;
+      left: max(14px, calc(env(safe-area-inset-left, 0px) + 14px)) !important;
+      max-inline-size: calc(calc(100vw / var(--hud-scale, 1)) - 82px);
+      overflow: hidden;
+    }
+    html:not(.first)[data-hud].driving #where > div {
+      box-sizing: border-box;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      max-inline-size: 100%;
+    }
+  }
+  @media (orientation: landscape) {
+    /* (Riding a thing not driven: its keys in a block two rows high from the right edge, Up over Down by the thumb and the
+       rest beside them. Laid by a count that took the hidden Seat for a key, Get off stood alone at the bottom left, #255.) */
+    html[data-hud].riding:not(.driving) [data-panel="living"] { display: grid; grid-auto-flow: column; grid-template-rows: repeat(2, auto); direction: rtl; gap: 10px; }
+    html[data-hud].riding:not(.driving) [data-panel="living"] > * { direction: ltr; }
+    html[data-hud].riding:not(.driving) [data-panel="living"] > [data-act="up"] { order: -1; }
+    html[data-hud].driving [data-panel="living"] .drive-util {
+      top: calc(env(safe-area-inset-top, 0px) + 14px);
+      right: calc(max(14px, env(safe-area-inset-right, 0px) + 14px) + 110px);
+    }
+    html[data-hud].driving [data-panel="living"] .drive-util [data-act="repair"] {
+      top: calc(env(safe-area-inset-top, 0px) + 66px);
+      right: max(14px, calc(env(safe-area-inset-right, 0px) + 14px));
+    }
+  }
+}
+
+/* ── UI v1 by touch (#1333, the owner's refs 50, 54 and 55): chamfered octagonal lenses of frosted smoked glass ──
+   Every touch key (the thumb arc, the get-in lens, Radio, Phone and Settings, the driving clusters and the driving
+   rail) is one lens: no voxel plate behind it, a hairline rim in the player's Finish & Fittings enclosure (#1351), and
+   ~60% smoked glass that blurs the street behind it (so 9 px words over a white street keep 4.5:1, game-hud rule 24).
+   The octagon is painted on a child (.hud-lens, play-hud.ts lensUp and drive-touch.ts), never clipped on the key
+   itself: the key's whole box still takes the thumb, corners included. A press lights the rim, sinks the lens to 0.96
+   and blooms its accent inside it (Ice Cyan Boost, Vermilion Brake, Emerald Gas), seen past the thumb (game-hud rule 17). */
+html .hud-lens { display: none; }
+@keyframes rt-wave { from { transform: scaleY(0.22); } to { transform: scaleY(1); } }
+@media (pointer: coarse) {
+  html[data-hud] {
+    --m-top: calc(env(safe-area-inset-top, 0px) + 14px);
+    --m-right: calc(env(safe-area-inset-right, 0px) + 14px);
+    --m-left: calc(env(safe-area-inset-left, 0px) + 14px);
+    --m-map-w: 120px;
+    --m-map-h: 60px;
+    --lens-glass: rgb(18 24 30 / 0.6);
+    --lens-solid: rgb(22 27 33);
+    --lens-rim: rgb(206 226 238 / 0.5);
+    --lens-rim-lo: rgb(206 226 238 / 0.16);
+  }
+  html[data-hud][data-vx-enclosure="graphite-walnut"] { --lens-glass: rgb(18 18 20 / 0.62); --lens-solid: rgb(18 18 20); --lens-rim: rgb(197 166 109 / 0.58); --lens-rim-lo: rgb(197 166 109 / 0.2); }
+  html[data-hud][data-vx-enclosure="smoke-poly"] { --lens-glass: rgb(16 24 34 / 0.6); --lens-solid: rgb(16 24 34); --lens-rim: rgb(174 204 223 / 0.58); --lens-rim-lo: rgb(174 204 223 / 0.2); }
+  html[data-hud][data-vx-enclosure="walnut-bronze"] { --lens-glass: rgb(43 32 24 / 0.64); --lens-solid: rgb(43 32 24); --lens-rim: rgb(224 194 122 / 0.62); --lens-rim-lo: rgb(197 166 109 / 0.22); }
+  html[data-hud][data-vx-enclosure="forged-carbon"] { --lens-glass: rgb(24 26 29 / 0.62); --lens-solid: rgb(24 26 29); --lens-rim: rgb(195 203 208 / 0.56); --lens-rim-lo: rgb(186 193 197 / 0.18); }
+  html[data-hud][data-vx-enclosure="glazed-ceramic"] { --lens-glass: rgb(30 29 26 / 0.6); --lens-solid: rgb(30 29 26); --lens-rim: rgb(255 255 245 / 0.82); --lens-rim-lo: rgb(255 255 245 / 0.26); }
+  html[data-hud][data-vx-enclosure="jade-poly"] { --lens-glass: rgb(6 40 37 / 0.6); --lens-solid: rgb(6 40 37); --lens-rim: rgb(227 194 124 / 0.62); --lens-rim-lo: rgb(120 210 196 / 0.22); }
+  html[data-hud][data-vx-enclosure="purple-poly"] { --lens-glass: rgb(34 20 54 / 0.6); --lens-solid: rgb(34 20 54); --lens-rim: rgb(227 194 124 / 0.62); --lens-rim-lo: rgb(196 170 226 / 0.22); }
+  @media (orientation: landscape) { html[data-hud] { --m-map-w: 132px; --m-map-h: 66px; } }
+
+  /* The key: a clear box the size of its hit area, its words and picture over the lens. */
+  /* (The lens's defaults weigh nothing, so a key's own chamfer and accent below win: inside :is() the #realm selector
+     made them outweigh Gas, Brake and Boost, which all bloomed white.) */
+  :where(#realm[data-hud] .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey, .drive), html[data-hud] #realm .fold, html[data-hud] :is([data-panel="phone-trigger"], [data-panel="radio-trigger"]) .vx-button, html[data-hud].driving [data-panel="living"] .vx-button) {
+    --lens-c: 12px;
+    --lens-accent: transparent;
+    --lens-accent-on: rgb(255 255 255 / 0.2);
+  }
+  :is(#realm[data-hud] .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey, .drive), html[data-hud] #realm .fold, html[data-hud] :is([data-panel="phone-trigger"], [data-panel="radio-trigger"]) .vx-button, html[data-hud].driving [data-panel="living"] .vx-button) {
+    background: transparent;
+    box-shadow: none;
+    border: 0;
+    border-radius: 0;
+    transform: none;
+    color: #f2f6f9;
+    text-shadow: 0 1px 2px rgb(0 0 0 / 0.72);
+  }
+  :is(#realm[data-hud] .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey, .drive), html[data-hud] #realm .fold, html[data-hud] :is([data-panel="phone-trigger"], [data-panel="radio-trigger"]) .vx-button, html[data-hud].driving [data-panel="living"] .vx-button)::before { content: none; }
+  :is(#realm[data-hud] .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey, .drive), html[data-hud] #realm .fold, html[data-hud] :is([data-panel="phone-trigger"], [data-panel="radio-trigger"]) .vx-button, html[data-hud].driving [data-panel="living"] .vx-button) > .vx-canvas { display: none !important; }
+  :is(#realm[data-hud] .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey, .drive), html[data-hud] #realm .fold, html[data-hud] :is([data-panel="phone-trigger"], [data-panel="radio-trigger"]) .vx-button, html[data-hud].driving [data-panel="living"] .vx-button) > :not(.hud-lens, .ph-trig-badge, .rt-trig-dot) { position: relative; z-index: 1; }
+  html[data-hud] #realm .fold[data-vx-icon="gear"]::after { content: none; }
+  html[data-hud] .ph-trig-badge { z-index: 2; pointer-events: none; background: #e63116; color: white; }
+  html[data-hud] .hud-lens {
+    --c: var(--lens-c);
+    --r: var(--lens-rim);
+    --rl: var(--lens-rim-lo);
+    --g: var(--lens-glass);
+    --t: 1px;
+    display: block;
+    position: absolute;
+    inset: 0;
+    z-index: 0;
+    pointer-events: none;
+    clip-path: polygon(var(--c) 0, calc(100% - var(--c)) 0, 100% var(--c), 100% calc(100% - var(--c)), calc(100% - var(--c)) 100%, var(--c) 100%, 0 calc(100% - var(--c)), 0 var(--c));
+    background:
+      linear-gradient(135deg, transparent 50%, var(--r) 50% calc(50% + var(--t)), transparent 0) top left / var(--c) var(--c) no-repeat,
+      linear-gradient(225deg, transparent 50%, var(--r) 50% calc(50% + var(--t)), transparent 0) top right / var(--c) var(--c) no-repeat,
+      linear-gradient(45deg, transparent 50%, var(--rl) 50% calc(50% + var(--t)), transparent 0) bottom left / var(--c) var(--c) no-repeat,
+      linear-gradient(315deg, transparent 50%, var(--rl) 50% calc(50% + var(--t)), transparent 0) bottom right / var(--c) var(--c) no-repeat,
+      linear-gradient(var(--r), var(--r)) top / 100% var(--t) no-repeat,
+      linear-gradient(var(--rl), var(--rl)) bottom / 100% var(--t) no-repeat,
+      linear-gradient(var(--r), var(--rl)) left / var(--t) 100% no-repeat,
+      linear-gradient(var(--r), var(--rl)) right / var(--t) 100% no-repeat,
+      radial-gradient(90% 70% at 50% 100%, var(--lens-accent), transparent 72%),
+      linear-gradient(180deg, rgb(255 255 255 / 0.12), rgb(255 255 255 / 0) 46%),
+      var(--g);
+    backdrop-filter: blur(10px) saturate(1.3);
+    -webkit-backdrop-filter: blur(10px) saturate(1.3);
+    transition: transform 0.08s ease-out;
+  }
+  /* (Reduced transparency, by the OS or the Comfort switch: the same lens, opaque. The floating stick is not a lens and
+     stays hollow.) */
+  html[data-hud][data-vx-solid="1"] .hud-lens { --g: var(--lens-solid); backdrop-filter: none; -webkit-backdrop-filter: none; }
+  @media (prefers-reduced-transparency: reduce) { html[data-hud] .hud-lens { --g: var(--lens-solid); backdrop-filter: none; -webkit-backdrop-filter: none; } }
+  /* Pressed: the rim brightens, the lens sinks to 0.96, its accent blooms inside it. */
+  :is(#realm[data-hud] .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey, .drive), html[data-hud] #realm .fold, html[data-hud] :is([data-panel="phone-trigger"], [data-panel="radio-trigger"]) .vx-button, html[data-hud].driving [data-panel="living"] .vx-button):is(:active, [aria-pressed="true"], .hud-down) {
+    --lens-accent: var(--lens-accent-on);
+  }
+  :is(#realm[data-hud] .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey, .drive), html[data-hud] #realm .fold, html[data-hud] :is([data-panel="phone-trigger"], [data-panel="radio-trigger"]) .vx-button, html[data-hud].driving [data-panel="living"] .vx-button):is(:active, [aria-pressed="true"], .hud-down) > * {
+    transform: scale(0.96);
+  }
+  :is(#realm[data-hud] .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey, .drive), html[data-hud] #realm .fold, html[data-hud] :is([data-panel="phone-trigger"], [data-panel="radio-trigger"]) .vx-button, html[data-hud].driving [data-panel="living"] .vx-button):is(:active, [aria-pressed="true"], .hud-down) > .hud-lens {
+    --r: color-mix(in srgb, var(--lens-rim), #fff 40%);
+    --rl: color-mix(in srgb, var(--lens-rim-lo), #fff 30%);
+  }
+  @media (prefers-reduced-motion: reduce) { html[data-hud] .hud-lens { transition: none; } }
+
+  /* (Resting keys dim their lens and words, not the key: an opacity under 1 on the key would cut the lens off from the
+     street behind it, and its frosting with it.) */
+  #realm[data-hud]:is([data-hud="wheel"], [data-hud="quiet"]).rest .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey, .drive) { opacity: 1; }
+  #realm[data-hud="wheel"].rest .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey, .drive) > * { opacity: 0.93; }
+  #realm[data-hud="quiet"].rest .act :is(.up, .down, .walks, .toolkey, .reload, .aim) > * { opacity: 0.74; }
+  #realm[data-hud="quiet"].rest .act :is(.use, .shoot, .drive) > * { opacity: 0.93; }
+
+  /* The thumb arc's chamfers by size, and Shoot, the one primary: Vermilion glass with its glow. */
+  #realm[data-hud] .act :is(.use, .shoot) { --lens-c: 17px; }
+  #realm[data-hud] .act .drive { --lens-c: 15px; --lens-accent: rgb(75 232 255 / 0.16); --lens-accent-on: rgb(75 232 255 / 0.5); }
+  #realm[data-hud] .act .shoot { --lens-accent-on: rgb(255 214 190 / 0.5); filter: drop-shadow(0 0 7px rgb(255 79 36 / 0.5)); }
+  #realm[data-hud] .act .shoot > .hud-lens { --g: rgb(255 79 36 / 0.84); --r: rgb(255 196 176 / 0.85); --rl: rgb(140 34 12 / 0.7); }
+  html[data-hud][data-vx-solid="1"] #realm[data-hud] .act .shoot > .hud-lens { --g: rgb(232 66 28); }
+  @media (prefers-reduced-transparency: reduce) { #realm[data-hud] .act .shoot > .hud-lens { --g: rgb(232 66 28); } }
+
+  /* ── Top right on foot: Radio, Phone, Settings in one row; under them the weapon strip (while armed), then the stars ── */
+  html[data-hud] #realm .fold { top: var(--m-top); right: var(--m-right); }
+  html[data-hud] #realm .fold .hud-ic { inline-size: 20px; block-size: 20px; }
+  html[data-hud]:not(.first) [data-panel="phone-trigger"] { position: fixed; top: var(--m-top); right: calc(var(--m-right) + 52px); left: auto; bottom: auto; }
+  html[data-hud]:not(.first) [data-panel="radio-trigger"]:not(.podium-radio) { position: fixed; top: var(--m-top); right: calc(var(--m-right) + 104px); left: auto; bottom: auto; }
+  html[data-hud]:not(.first) :is([data-panel="phone-trigger"] .ph-trig, [data-panel="radio-trigger"]:not(.podium-radio) .rt-trig) { position: relative; width: 44px; height: 44px; min-width: 44px; min-height: 44px; padding: 0; justify-content: center; }
+  /* Radio is the waveform (|||): its bars move while music plays and rest dim while it is off. Driving, the rail has it. */
+  html[data-hud]:not(.first) [data-panel="radio-trigger"] .rt-trig :is(.rt-trig-ic, .rt-trig-lbl, .rt-trig-kbd, .rt-trig-dot) { display: none; }
+  html[data-hud].driving [data-panel="radio-trigger"]:not(.podium-radio) { display: none !important; }
+  html[data-hud] .rt-wave { display: inline-flex; align-items: center; gap: 2px; inline-size: auto; block-size: 18px; }
+  html[data-hud] .rt-wave i { display: block; inline-size: 2.5px; block-size: 100%; border-radius: 1px; background: currentColor; opacity: 0.55; transform: scaleY(var(--h, 0.5)); }
+  html[data-hud] .rt-wave i:nth-child(1) { --h: 0.34; animation-delay: -0.5s; }
+  html[data-hud] .rt-wave i:nth-child(2) { --h: 0.7; animation-delay: -0.15s; }
+  html[data-hud] .rt-wave i:nth-child(3) { --h: 1; animation-delay: -0.7s; }
+  html[data-hud] .rt-wave i:nth-child(4) { --h: 0.6; animation-delay: -0.3s; }
+  html[data-hud] .rt-wave i:nth-child(5) { --h: 0.3; animation-delay: -0.85s; }
+  html[data-hud] .is-radio-on .rt-wave i { opacity: 1; }
+  html[data-hud]:has([data-panel="radio-trigger"] .rt-trig.playing) .rt-wave i { opacity: 1; animation-name: rt-wave; animation-duration: 0.46s; animation-timing-function: ease-in-out; animation-iteration-count: infinite; animation-direction: alternate; }
+  @media (prefers-reduced-motion: reduce) { html[data-hud] .rt-wave i { animation: none !important; } }
+  html[data-vx-motion="reduce"] .rt-wave i { animation: none !important; }
+  /* The weapon strip (#1376's slim pod, one line) under the row, hidden while holstered; by touch it is a read-out
+     (the weapon key at the bottom right opens the wheel), so it takes no touch. The shooter's own read-out is the
+     desk's other styles' only (#1333: on its side it stood under the centred arrival banner). */
+  html:not(.first)[data-hud="wheel"] #realm .held { top: calc(var(--m-top) + 52px); right: var(--m-right); pointer-events: none; }
+  /* Upright, a person's Greet / Antagonize stands just over the thumb arc (Aim's top is 164 px over the margin) and
+     under the picture's middle third, not beside Shoot: there social.ts moved it under Shoot, onto the home indicator
+     (test/hud-popups.mjs). */
+  @media (orientation: portrait) { html[data-hud]:not(.driving) .vw-social-prompt { bottom: calc(env(safe-area-inset-bottom, 0px) + 14px + 172px); } }
+  html[data-hud="wheel"] #realm [data-panel="ammo-vitals"] { display: none !important; }
+  html[data-hud]:not(.driving) .police-hud .ph-wanted { left: auto; right: var(--m-right); top: calc(var(--m-top) + 86px); width: auto; }
+  html[data-hud]:not(.driving):is(.holstered, :not([data-hud="wheel"])) .police-hud .ph-wanted { top: calc(var(--m-top) + 52px); }
+
+  /* ── Top left: the 2:1 minimap, health right under it (a hit in the last 10 s, or below half, police-ui.ts),
+     driving the stars under that ── */
+  html[data-hud]:not(.first):not(.map-open) #minimap { top: var(--m-top); left: var(--m-left); width: var(--m-map-w); height: var(--m-map-h); }
+  html[data-hud] .police-hud .ph-health { top: calc(var(--m-top) + var(--m-map-h) + 6px); left: var(--m-left); width: var(--m-map-w); box-sizing: border-box; }
+  html[data-hud].driving .police-hud .ph-wanted { top: calc(var(--m-top) + var(--m-map-h) + 25px); left: var(--m-left); right: auto; }
+  /* Driving, the street's name is a pod in the minimap's column under the stars (ref 54), cut with an ellipsis: wider,
+     it met the camera's name and the hint under the tachometer. */
+  html:not(.first)[data-hud].driving #where { max-inline-size: var(--m-map-w) !important; overflow: hidden; }
+  html:not(.first)[data-hud].driving #where > div { box-sizing: border-box; max-inline-size: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+  /* ── Driving (refs 54, 55): the rail in the top right ──
+     A narrow screen uses two rows of three. At 375px and up the lower row fits four
+     full 44px targets next to the dial. Landscape keeps the six keys on one row. */
+  html[data-hud].driving [data-panel="living"] .drive-util { top: calc(var(--m-top) + 52px); right: var(--m-right); gap: 8px; }
+  html[data-hud].driving [data-panel="living"] .drive-util .vx-button { position: relative; inline-size: 44px; block-size: 44px; }
+  /* (After the line above, which weighs the same: placed first, Exit stayed in the row and stood on Horn.) */
+  html[data-hud].driving [data-panel="living"] .drive-util [data-act="leave"] { position: fixed; top: var(--m-top); right: calc(var(--m-right) + 104px); }
+  html[data-hud].driving [data-panel="living"] .drive-util [data-act="repair"] { position: fixed; top: calc(var(--m-top) + 104px); right: var(--m-right); }
+  html[data-hud].driving [data-panel="living"] .drive-util [data-act="repair"] { --lens-accent: rgb(255 79 36 / 0.32); color: #ffb4a2; }
+  @media (orientation: portrait) {
+    /* The station notice is itself a link to the library. Keep it below
+       both rows so tapping then holding Radio reaches the same control. */
+    html[data-hud].driving:not(.first) [data-panel="radio-toast"] { top: calc(var(--m-top) + 104px); }
+    html[data-hud].driving:has(.drive-util [data-act="repair"]:not([hidden])) [data-panel="radio-toast"] { top: calc(var(--m-top) + 156px); }
+  }
+  @media (orientation: portrait) and (min-width: 375px) {
+    html[data-hud].driving {
+      --m-left: calc(env(safe-area-inset-left, 0px) + 8px);
+      --m-map-w: clamp(90px, calc(100vw / var(--hud-scale, 1) - 292px), 124px);
+      --m-map-h: calc(var(--m-map-w) / 2);
+    }
+    html[data-hud].driving [data-panel="drive-hud"] {
+      left: calc(var(--m-left) + var(--m-map-w) + 5px);
+      --dh-size: clamp(76px, calc(100vw / var(--hud-scale, 1) - 314px), 86px);
+    }
+    html[data-hud].driving [data-panel="living"] .drive-util { top: calc(var(--m-top) + 46px); gap: 0; }
+    html[data-hud].driving [data-panel="living"] .drive-util [data-act="leave"] { position: relative; top: auto; right: auto; }
+    html[data-hud].driving .ph-trig-badge { top: 0; right: 0; }
+    html[data-hud].driving :is(.drive-util .vx-button, .ph-trig, #realm .fold) > .hud-lens {
+      inset: 4px; --lens-c: 10px;
+    }
+  }
+  @media (orientation: landscape) {
+    html[data-hud]:not(.driving):not(.in-interior) #notices { max-width: min(35vw / var(--hud-scale, 1), 284px); }
+    /* (A notice and a phone message at the wheel start just right of the tachometer, under the rail: centred, they met
+       the dial docked beside the minimap. test/hud-popups.mjs.) */
+    html[data-hud].driving:not(.in-interior) #notices { left: calc(var(--m-left) + 232px); transform: none; align-items: flex-start; }
+    html[data-hud].driving:not(.in-interior) [data-panel="phone-toast"] { left: calc(var(--m-left) + 232px); transform: translateY(-12px) scale(0.95); transform-origin: left top; }
+    html[data-hud].driving:not(.in-interior) [data-panel="phone-toast"].show { transform: none; }
+    html[data-hud].driving [data-panel="living"] .drive-util { top: var(--m-top); right: calc(var(--m-right) + 156px); }
+    html[data-hud].driving [data-panel="living"] .drive-util [data-act="repair"] { top: calc(var(--m-top) + 52px); }
+    /* The garage's goal line (garage-ui.ts) stands in the top row between the dial and Horn: centred on the screen it
+       stood on Horn. (232 px in from the left clears the dial; the rail's Horn is 304 px in from the right.) Two lines,
+       the address cut with an ellipsis where it is narrow: wrapped, it hung into the notices' band under the row. */
+    html[data-hud].driving #garage-goal { top: var(--m-top); left: calc(var(--m-left) + 232px); right: calc(var(--m-right) + 312px); inline-size: fit-content; max-inline-size: calc(100vw / var(--hud-scale, 1) - var(--m-left) - var(--m-right) - 544px); margin-inline: auto; transform: none; padding: 6px 8px 7px; }
+    html[data-hud].driving #garage-goal :is(b, span) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    html[data-hud].driving #garage-goal b { letter-spacing: 0.06em; }
+  }
+
+  /* ── Driving: the thumb clusters (drive-touch.ts lays them out): the same lenses, with their accents ── */
+  html[data-hud].driving [data-panel="living"] .dt-cluster .vx-button { --lens-c: 15px; }
+  html[data-hud].driving [data-panel="living"] .dt-cluster :is([data-act="left"], [data-act="right"]) { --lens-c: 20px; }
+  html[data-hud].driving [data-panel="living"] .dt-cluster [data-act="gas"] { --lens-c: 18px; --lens-accent: rgb(46 229 120 / 0.26); --lens-accent-on: rgb(46 229 120 / 0.62); }
+  html[data-hud].driving [data-panel="living"] .dt-cluster [data-act="gas"] .hud-ic { color: #e6fff0; }
+  html[data-hud].driving [data-panel="living"] .dt-cluster [data-act="brake"] { --lens-accent-on: rgb(255 71 38 / 0.6); }
+  html[data-hud].driving [data-panel="living"] .dt-cluster [data-act="brake"] .hud-ic { color: #f4f1ea; }
+  html[data-hud].driving [data-panel="living"] .dt-cluster [data-act="boost"] { --lens-accent: rgb(75 232 255 / 0.16); --lens-accent-on: rgb(75 232 255 / 0.62); color: #4be8ff; }
+  html[data-hud].driving [data-panel="living"] .dt-cluster [data-act="boost"] > .hud-lens { --r: rgb(75 232 255 / 0.78); --rl: rgb(75 232 255 / 0.34); }
+  html[data-hud].driving [data-panel="living"] .dt-cluster .vx-button[data-act="boost"] .hud-lbl { font: 700 14px/1 var(--hud-font); letter-spacing: 0.01em; text-shadow: 0 0 8px rgb(75 232 255 / 0.55); }
+  /* The kit can wrap a key's legend after first paint. Keep the icon and
+     text on the same axis before and after that handover. */
+  html[data-hud].driving [data-panel="living"] .dt-cluster .vx-button:is([data-act="brake"], [data-act="drift"], [data-act="gas"]) {
+    flex-direction: column; gap: 4px;
+  }
+  html[data-hud].driving [data-panel="living"] .dt-cluster .vx-button[data-act="gas"] :is(.vx-label, .hud-ic) { flex-shrink: 0; }
+  html[data-hud].driving [data-panel="living"] .dt-cluster .vx-button[data-act="gas"] .hud-ic { inline-size: 37px; block-size: 43px; }
+  html[data-hud].driving [data-panel="living"] .dt-cluster .vx-button[data-act="boost"],
+  html[data-hud].driving [data-panel="living"] .dt-cluster .vx-button[data-act="boost"] .vx-label {
+    flex-direction: row; gap: 8px; color: #6ceaff;
+  }
+  html[data-hud].driving [data-panel="living"] .dt-cluster .vx-button[data-act="boost"] :is(.hud-ic, .hud-lbl) { color: #6ceaff; }
+  html[data-hud].driving [data-panel="living"] .dt-cluster .vx-button:is([data-act="gas"], [data-act="brake"], [data-act="drift"]) .hud-lbl { font-size: 11px; }
+  html[data-hud].driving [data-panel="living"] .dt-cluster .vx-button:is([data-act="left"], [data-act="right"]) .hud-ic { inline-size: 36px; block-size: 36px; }
+}
+/* ── Quick World & Sandbox Menu (KeyK / D-pad ->): zero HUD clutter at rest, slim top-left hardware plate when open ── */
+html.quick-menu-open #over > #cues,
+html.quick-menu-open #realm .cues,
+html.quick-menu-open #aim { visibility: hidden !important; }
+#realm .quick-menu[hidden] { display: none !important; }
+#realm .quick-menu {
+  position: fixed;
+  z-index: 9;
+  left: max(14px, env(safe-area-inset-left, 0px));
+  top: max(52px, calc(env(safe-area-inset-top, 0px) + 52px));
+  inline-size: min(276px, calc(calc(100vw / var(--hud-scale, 1)) - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px) - 28px));
+  max-block-size: calc(100dvh / var(--hud-scale, 1) - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px) - 188px);
+  display: flex;
+  flex-direction: column;
+  padding: 3.5px;
+  border-radius: 8px;
+  background: var(--vx-hw-bezel, linear-gradient(180deg, #52636e 0%, #3a4a54 7%, #2e3b44 93%, #1e272e 100%));
+  border: 1px solid var(--vx-hw-rim-hi, rgb(196 222 236 / 0.34));
+  box-shadow: 0 1px 0 var(--vx-hw-rim-hi, rgb(196 222 236 / 0.28)) inset, 0 14px 32px rgb(0 0 0 / 0.56);
+  color: var(--vx-hw-ink, #e8eef2);
+  font-family: var(--hud-font);
+  pointer-events: auto;
+}
+#realm .quick-menu .qm-plate {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 9px 11px 8px;
+  min-block-size: 0;
+  flex: 1 1 auto;
+  overflow: hidden;
+  border-radius: 5.5px;
+  background-image: var(--vx-hw-face, linear-gradient(180deg, #27343d 0%, #1b242b 100%));
+  background-color: #1b242b;
+}
+#realm .quick-menu .qm-hdr {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-block-end: 6px;
+  border-block-end: 1px solid var(--vx-hw-rule, rgb(180 206 222 / 0.16));
+  flex: none;
+}
+#realm .quick-menu .qm-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-inline-size: 0;
+  font: 600 10.5px/1.15 var(--vx-mono, ui-monospace, monospace);
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+  color: var(--vx-hw-ink, #e8eef2);
+}
+#realm .quick-menu .qm-bind-pill {
+  padding: 2px 5px;
+  border-radius: 3px;
+  background: #0a0e12;
+  color: var(--vx-hw-cyan, #6ef7e6);
+  font: 700 9.5px/1.1 var(--vx-mono, ui-monospace, monospace);
+  border: 1px solid rgb(110 247 230 / 0.26);
+}
+#realm .quick-menu .qm-close {
+  inline-size: 26px;
+  block-size: 26px;
+  padding: 0;
+  flex: none;
+  border: 0;
+  border-radius: 4px;
+  background: var(--vx-hw-cap-top, #2e3942);
+  color: var(--vx-hw-cap-ink, #eef2f5);
+  font: 600 15px/1 var(--hud-font);
+  cursor: pointer;
+}
+#realm .quick-menu .qm-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  min-block-size: 0;
+  padding-inline-end: 2px;
+  scrollbar-width: thin;
+}
+#realm .quick-menu .qm-sec {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+#realm .quick-menu .qm-sec-hdr {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font: 600 9.5px/1.15 var(--vx-mono, ui-monospace, monospace);
+  letter-spacing: 0.085em;
+  text-transform: uppercase;
+  color: var(--vx-hw-ink-dim, #9eb0bc);
+}
+#realm .quick-menu .qm-clock {
+  font: 700 10px/1 var(--vx-mono, ui-monospace, monospace);
+  color: var(--vx-hw-amber, #ffbe66);
+  font-variant-numeric: tabular-nums;
+}
+#realm .quick-menu .qm-offers,
+#realm .quick-menu .qm-world-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+#realm .quick-menu .qm-row-2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px;
+}
+#realm .quick-menu .qm-btn {
+  appearance: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 7px;
+  inline-size: 100%;
+  min-block-size: 30px;
+  padding: 5px 8px;
+  border: 1px solid rgb(196 222 236 / 0.16);
+  border-radius: 4.5px;
+  background: var(--vx-hw-cap-top, linear-gradient(180deg, #323e47 0%, #242d34 100%));
+  color: var(--vx-hw-cap-ink, #eef2f5);
+  font: 600 11.5px/1.2 var(--hud-font);
+  text-align: start;
+  cursor: pointer;
+  touch-action: manipulation;
+  box-shadow: 0 1px 0 rgb(255 255 255 / 0.1) inset, 0 1.5px 0 var(--vx-hw-cap-side, #12171b);
+}
+#realm .quick-menu .qm-btn.is-on,
+#realm .quick-menu .qm-btn[aria-pressed="true"] {
+  border-color: var(--vx-hw-cyan, #6ef7e6);
+  box-shadow: 0 0 0 1px rgb(110 247 230 / 0.45), 0 1px 0 rgb(180 255 248 / 0.2) inset;
+}
+#realm .quick-menu .qm-btn:focus-visible,
+#realm .quick-menu .qm-close:focus-visible {
+  outline: 2px solid var(--vx-hw-cyan, #6ef7e6);
+  outline-offset: 2px;
+}
+@media (hover: hover) and (pointer: fine) {
+  #realm .quick-menu .qm-btn:hover,
+  #realm .quick-menu .qm-close:hover { filter: brightness(1.1); }
+}
+#realm .quick-menu .qm-btn-main {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-inline-size: 0;
+  flex: 1 1 auto;
+}
+#realm .quick-menu .qm-lbl {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+#realm .quick-menu .qm-kbd {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-inline-size: 20px;
+  block-size: 18px;
+  padding: 0 4px;
+  border-radius: 3px;
+  background: #0a0e12;
+  border: 1px solid rgb(196 222 236 / 0.22);
+  color: var(--vx-hw-cyan, #6ef7e6);
+  font: 700 10px/1 var(--vx-mono, ui-monospace, monospace);
+}
+#realm .quick-menu .qm-tag {
+  flex: none;
+  padding: 1px 5px;
+  border-radius: 3px;
+  background: rgb(255 255 255 / 0.08);
+  color: var(--vx-hw-ink-dim, #9eb0bc);
+  font: 600 9.5px/1.2 var(--vx-mono, ui-monospace, monospace);
+  text-transform: uppercase;
+}
+#realm .quick-menu .qm-empty {
+  margin: 0;
+  padding: 6px 8px;
+  border-radius: 4px;
+  background: rgb(10 14 18 / 0.45);
+  color: var(--vx-hw-ink-dim, #9eb0bc);
+  font: 500 11px/1.3 var(--hud-font);
+}
+#realm .quick-menu .qm-foot {
+  padding-block-start: 5px;
+  border-block-start: 1px solid var(--vx-hw-rule, rgb(180 206 222 / 0.16));
+  font: 500 9.5px/1.2 var(--vx-mono, ui-monospace, monospace);
+  color: var(--vx-hw-ink-dim, #9eb0bc);
+  flex: none;
+}
+@media (pointer: coarse) {
+  #realm .quick-menu .qm-btn { min-block-size: 44px; padding: 6px 10px; }
+  #realm .quick-menu .qm-close { inline-size: 36px; block-size: 36px; }
+}
+@media (max-height: 520px) {
+  #realm .quick-menu {
+    top: max(10px, env(safe-area-inset-top, 0px));
+    max-block-size: calc(calc(100dvh / var(--hud-scale, 1)) - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px) - 20px);
+  }
+}
+@media (prefers-reduced-transparency: reduce) {
+  #realm .quick-menu,
+  #realm .quick-menu .qm-plate { background: #1a232a; }
+}
+html[data-vx-solid="1"] #realm .quick-menu,
+html[data-vx-solid="1"] #realm .quick-menu .qm-plate { background: #1a232a; }

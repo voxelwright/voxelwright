@@ -8,7 +8,8 @@
 //   npm run audio
 //   node engine/sound/workbench/server.mjs [--port 5750]
 
-import { randomBytes, timingSafeEqual } from 'node:crypto'
+import { randomBytes } from 'node:crypto'
+import { readBody as readHttpBody, safeEqual as timingSafeEqualStr } from '../../http-util.mjs'
 import { createReadStream, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { stripTypeScriptTypes } from 'node:module'
@@ -100,11 +101,8 @@ function isAllowedOrigin(req, extraOrigins = []) {
 }
 
 function safeEqual(a, b) {
-  if (typeof a !== 'string' || typeof b !== 'string') return false
-  const ba = Buffer.from(a)
-  const bb = Buffer.from(b)
-  if (ba.length === 0 || ba.length !== bb.length) return false
-  return timingSafeEqual(ba, bb)
+  if (typeof a !== 'string' || typeof b !== 'string' || !a.length) return false
+  return timingSafeEqualStr(a, b)
 }
 
 function isLoopbackOnlyHost(host) {
@@ -113,15 +111,8 @@ function isLoopbackOnlyHost(host) {
   return h === '127.0.0.1' || h === 'localhost' || h === '[::1]'
 }
 
-async function readBody(req, limit = MAX_UPLOAD_BYTES) {
-  const chunks = []
-  let size = 0
-  for await (const chunk of req) {
-    size += chunk.length
-    if (size > limit) throw Object.assign(new Error('Payload too large'), { status: 413 })
-    chunks.push(chunk)
-  }
-  return Buffer.concat(chunks)
+function readBody(req, limit = MAX_UPLOAD_BYTES) {
+  return readHttpBody(req, limit)
 }
 
 async function readJson(req, limit = 8 * 1024 * 1024) {

@@ -47,7 +47,7 @@
     "engine/make/drawn.mjs": "lines:^export const ENDPOINT|^export async function falDrawer"
   },
   ".agents/skills/game-hud/SKILL.md": {
-    "engine/page/realm-ui.ts": "lines:^export function realmControls"
+    "engine/page/realm-ui/controls.ts": "lines:^export function realmControls"
   },
   ".agents/skills/game-ux/SKILL.md": {
     "engine/page/gamepad.ts": "lines:^export const (STICK_DEADZONE|TRIGGER_DEADZONE|TOUCH_DEADZONE) =",
@@ -283,7 +283,7 @@
     "engine/sf/workbench-suites.mjs": "lines:^export function resolveShotRoiCrops",
     "engine/sf/hero-vehicles.mjs": "lines:^export const REQUIRED =|^export function defineHeroVehicles",
     "engine/page/hero-limits.mjs": "lines:^export const (HERO_SUBROLES|MAX_HERO_SUBROLE|HERO_SUBROLE_WGSL) =",
-    "engine/page/hero-mesh.ts": "lines:^fn frontOptics\\(|^export const HERO_SHADER ="
+    "engine/page/hero-mesh/shaders.ts": "lines:^fn frontOptics\\(|^export const HERO_SHADER ="
   },
   ".agents/skills/village-home-stack/SKILL.md": {
     "home/package.json": [
@@ -599,8 +599,9 @@
     "engine/core/src/lib.rs": "lines:GradeReplay|FineOwners|edit_records|owners[.](row|replay)|needed[.]contains|jobs[.]|planes[.]chunk_by|cy >= side - 2|group\\[0\\][.]1|replay[.](publish|fine)|if publish|committed_neighbour|edge[.]fine_stroke|fn world_road_top|bay::road::height|if mat != kinds::ASPHALT|ground.kind_no_alloc.*top - 1",
     "engine/page/bay.ts": "lines:^export const FRAME",
     "engine/page/main/boot.ts": "lines:levels: bounded\\(query\\.get\\('levels'\\)",
-    "engine/serve.mjs": "lines:^const frame = \\(kind, seq, payload\\)|keep\\((ECHO|LOG),",
-    "engine/page/frames.ts": "lines:^export const LOG"
+    "engine/page/frames.ts": "lines:^export const LOG",
+    "engine/serve/protocol.mjs": "lines:^export const frame = \\(kind, seq, payload\\)",
+    "engine/serve/world-host.mjs": "lines:keep\\((ECHO|LOG),"
   },
   "guide/check-cli.md": {
     "scripts/check.mjs": "options"
@@ -871,7 +872,6 @@
     "engine/page/husk-street.ts": "lines:^const (crashEntryFor|occEntryFor) =",
     "engine/page/husk-view.ts": "lines:^fn (litOccRimAt|litOccRimDist|litOccStatus)\\(",
     "engine/page/oracle-glb.ts": "lines:^fn (carCrashBend|carCrashDetail|litCarvedRimAlbedo)\\(|^@fragment fn fs_aux_carved\\(",
-    "engine/page/living.ts": "lines:^const (DENTS_FROM|CRASH_FROM|HEAD_ROOM|ENGINE_SEEN) =|^repair\\(thing\\)|stripPanelsFromSkin\\(curKinds|curKinds === orig\\.kinds \\? \\(orig\\.exteriorAir",
     "engine/page/build-tools.ts": "lines:^export (const (SHAPES|SIZES)|function (stampRuns|rakeRuns|snapPlacement)|class EditUndoStack|type SnapMode)|^constructor\\(depth",
     "engine/page/wand.ts": "lines:^buildPreview\\?:",
     "engine/page/smoke-grid.ts": "lines:^(exportBitmask|rayInterval)\\(",
@@ -895,7 +895,9 @@
     "engine/page/taa-config.ts": "lines:^const UNJITTERED_TOLERANCE_PX|^export function usesNativeDemod|^if \\(!opts\\.depthHistory|^if \\(opts\\.renderW|^return Math\\.abs\\(opts\\.jitter",
     "engine/page/skin-clip.ts": "lines:^export function (stripPanelsFromSkin|growOutsideAir)\\(|outside\\[i - 1\\] \\|\\| outside\\[i \\+ 1\\] \\|\\| outside\\[i - w\\]|&& !kinds\\[j = i|^outside\\[i\\] = 1$|^q\\[tail\\+\\+\\] = i$|growOutsideAir\\(curKinds|stripPanelFromSkin\\(curKinds, size|curKinds = r\\.kinds$|\\? new Uint8Array\\(outside\\) :|filterCarvedSurface\\(surface, size, carvedMask, \\{ low",
     "engine/page/edits.ts": "lines:displayLive|finishLive|clearLiveChecks|walkInGroup|DisplayHits|displayProgress|displayCursor|displayIncomplete|this[.]size >= this[.]limit|this[.]abandon|batch[.]pop|^const grain = words|^if [(]words.*>= words|rowMask|ownershipMasks|recordEnd|mask\\[j|replayEdits|pending[?][.]|displayHit|walkInShell|holdsFiner|tag === 3|visit[(]i|end > words.length|^const end = i",
-    "engine/page/tidy.ts": "lines:holdsFiner|^const rows =|reach.some[(]fine"
+    "engine/page/tidy.ts": "lines:holdsFiner|^const rows =|reach.some[(]fine",
+    "engine/page/living/types.ts": "lines:^export const (DENTS_FROM|CRASH_FROM|HEAD_ROOM|ENGINE_SEEN) =",
+    "engine/page/living/controller.ts": "lines:^repair\\(thing\\)|stripPanelsFromSkin\\(curKinds|curKinds === orig\\.kinds \\? \\(orig\\.exteriorAir"
   },
   "guide/engine-plugins.md": {
     "engine/page/style.ts": "lines:^export type VisualStyle|^export function readVisualStyle|[.]get[(]'style'[)]|^export const STYLE(_C)?:",
@@ -946,7 +948,9 @@
     ],
     "engine/page/march.ts": "lines:^const (PANES|THROUGH) =|^fn litWindow",
     "engine/anchor-zones.mjs": "lines:^export const (POLICY|ZONES_MOST)",
-    "engine/world.mjs": "lines:startupBytes"
+    "engine/world.mjs": "lines:startupBytes",
+    "engine/http-util.mjs": "lines:^export (const MIME_TYPES|function safeEqual|function createTsStripCache)",
+    "engine/serve/world-host.mjs": "lines:^export function createWorldHost"
   },
   "guide/gameplay.md": {
     "engine/page/world-map-ui.ts": "file",
@@ -965,7 +969,6 @@
     "engine/rules/blows.mjs": "lines:pageHit",
     "engine/world.mjs": "lines:blastReach|kind: 'explosion'|blow\\.cannon",
     "engine/page/keys.ts": "lines:^Key[A-Z]: '|^export const (OWN|YIELDED|FREE)",
-    "engine/page/living.ts": "lines:^const (LEAVE|GO|TURN|DRIFT|RISE): Binding|^(drive|fly|hover|ride): \\{ name|^const headlightLevel|^const cycleLights|^const extraRows|^const boostAsk",
     "engine/page/drive-touch.ts": "lines:^export const (DEFAULTS|TILT_LOCK|WHEEL_LOCK)|^export type (Steer|Gas)|^const KEY =",
     "engine/page/drive-cam.ts": "lines:^export const DRIVE_CAM_MODES",
     "engine/page/intro/act-zero.ts": "lines:^export const (OPENING_M|OPENING_SPEED|BARRIER_M|CLEAR_S|TORO)|^export type Scene",
@@ -977,7 +980,6 @@
     "engine/page/tracks.ts": "lines:^const (MAX_SEGS|MAX_SPILLS|LIFE) =",
     "engine/page/street/types.ts": "lines:^export const (DRAWN|CYCLE|SLOW|TRAFFIC|MAX_CRASH_LIVING|CRASH_SCAN|HORN_CAR_REACH|NEAR_MISS_[A-Z_]+)\\b",
     "engine/page/gamepad.ts": "lines:^export const (STICK|TRIGGER|TOUCH)_DEADZONE|fireKey\\('Key|heldCodes\\.add\\('",
-    "engine/page/play-hud.ts": "lines:^export const HUDS|get\\('hud'\\)|aim-body|shooter-aim|^const scoped =|shooterTelemetry[?][.]raised",
     "engine/page/hud-shell.ts": "lines:AWP_ZOOM_FACTORS|scopeZoomFovDeg|/ zoomFactor",
     "engine/page/glow.ts": "lines:SCOPE|scope(Size|Depth)|lens[A-Z]|inverseMetres|^return length[(]delta|^return uv - d|edge [*] edge|^let (step|dx|dy|offset|red|blue) =|^let soft = texture|^if [(]blur|^col = mix|^return vec4f[(]col, blur",
     "engine/page/looks.ts": "lines:SCOPE|lens[A-Z]|focused[.]|^let offset = clamp[(][(]sampleUv",
@@ -995,7 +997,6 @@
     "engine/page/wand.ts": "lines:^const (MODES|AREA_LEAST)",
     "engine/page/spells.ts": "lines:ROWS_MOST =",
     "engine/page/gps.ts": "lines:snapToRoad\\(map, [sd]x|arrived:",
-    "engine/page/minimap.ts": "lines:offRouteM >|^const (BASE_SPAN|MAX_DRIVE_ZOOM) =|^targetAhead = |^targetSpeedGlow = |^targetDriftGlow = ",
     "engine/page/main.ts": "lines:query\\.(get|has)\\('",
     "engine/page/main/atmosphere.ts": "lines:query\\.(get|has)\\('",
     "engine/page/main/boot.ts": "lines:query\\.(get|has)\\('",
@@ -1035,7 +1036,12 @@
     "engine/page/sound/radio.ts": "lines:^\\{ id: '|^let remembered =|^if \\(raw === |^const TOAST_MS =",
     "engine/page/intro/chase-route.ts": "lines:^(name|release|metres|marks): |^\\{ at: ",
     "engine/sf/intro/route.mjs": "lines:^const (VIA|END|SKIP_M|MARKS) =",
-    "engine/test/sf-intro-route.mjs": "lines:^export const [A-Z_, ]+ =|^if \\(has\\('|arg\\('"
+    "engine/test/sf-intro-route.mjs": "lines:^export const [A-Z_, ]+ =|^if \\(has\\('|arg\\('",
+    "engine/page/living/types.ts": "lines:^const (LEAVE|GO|TURN|DRIFT|RISE): Binding|^(drive|fly|hover|ride): \\{ name",
+    "engine/page/living/controller.ts": "lines:^const headlightLevel|^const cycleLights|^const extraRows|^const boostAsk",
+    "engine/page/play-hud/weapons.ts": "lines:^export const HUDS",
+    "engine/page/play-hud/hud.ts": "lines:get\\('hud'\\)|aim-body|shooter-aim|^const scoped =|shooterTelemetry[?][.]raised",
+    "engine/page/minimap/system.ts": "lines:offRouteM >|^const (BASE_SPAN|MAX_DRIVE_ZOOM) =|^targetAhead = |^targetSpeedGlow = |^targetDriftGlow = "
   },
   "guide/hosting.md": {
     "engine/server.mjs": "lines:^const \\{ values: a \\}|^world: string|^master: string|^'ice-ports'|^'things-minute'|^a\\['release-cache'\\]|^a\\.reports|console\\.log\\(`(a dedicated|lobby)",
@@ -1105,7 +1111,6 @@
     "engine/mind/model.mjs": "lines:^const ENV|^const args =|if \\(init\\.tools\\?\\.length",
     "engine/mind/voice.mjs": "lines:^export function voices?\\(",
     "engine/mind/talk.rule.js": "lines:^const NEAR",
-    "engine/page/living.ts": "types:Controls",
     "engine/page/hero-vehicle.ts": "lines:^export function remapCoarseClip|const origin: \\[number, number, number\\] =|const hasCockpit =|const openCabin =|& DOOR_BITS\\) !== DOOR_BITS|opaqueGlass: coarse",
     "engine/page/person.ts": "lines:^export const (BODY|ON_FOOT)",
     "engine/page/moves.ts": "lines:^export const CHANNELS",
@@ -1113,7 +1118,8 @@
     "engine/page/street/ped-system.ts": "lines:evaluateRollingCarYield|carYield\\.action === 'step'|prefVx = carYield\\.dirX|ROLL_YIELD_MAX_SPEED",
     "engine/rules/bodies.mjs": "lines:^export const CAN",
     "engine/rules/kept.mjs": "lines:^(kart|car|broom|craft)\\(",
-    "engine/helper.mjs": "lines:^//\\s+--(voice|no-voice) "
+    "engine/helper.mjs": "lines:^//\\s+--(voice|no-voice) ",
+    "engine/page/living/types.ts": "types:Controls"
   },
   "guide/making.md": {
     "engine/page/ask.ts": "types:Ask,Done",
@@ -1153,7 +1159,6 @@
     "engine/door.mjs": "lines:^const (JOIN_WAIT|FRESH|HELLO_GRACE|MASTER_RATE|BODY_MOST|CTL_MOST|HIGH) |^const LIMITS|^thingsMinute|^waitingPerAddress|^\\{ m: '|^case '|^const youOf|^return `\\$\\{s\\[0\\]",
     "engine/page/wire.ts": "lines:^export const|setTimeout\\(end",
     "engine/page/door.ts": "lines:namedCurve|indexedDB\\.open|createDataChannel\\('|^const (OPEN_WAIT|SILENT)",
-    "engine/serve.mjs": "lines:^const (LOG_MOST|SIDE_MOST|STRANGER_RECORD_MOST|FIELD_MOST|CONTROLS_MOST|FACTS_MOST) ",
     "engine/page/local.ts": "lines:^lobbies\\?:",
     "engine/sf/realm.json": [
       "rules.lobbies"
@@ -1161,7 +1166,8 @@
     "engine/test/lobby-suite.mjs": "lines:^\\['",
     "engine/package.json": [
       "scripts.lobby"
-    ]
+    ],
+    "engine/serve/protocol.mjs": "lines:^export const (LOG_MOST|FIELD_MOST|CONTROLS_MOST|FACTS_MOST)|^const (SIDE_MOST|STRANGER_RECORD_MOST) "
   },
   "guide/plugin-types.md": {
     "engine/page/plugins.ts": "types"
@@ -1185,7 +1191,6 @@
     "world": "file",
     "scripts/world.mjs": "lines:^step|const site =|console.log\\(`Open",
     "deploy/data.mjs": "lines:^throw new Error\\('VOXELWRIGHT_DATA_URL requires",
-    "engine/page/realm-ui.ts": "lines:Your AI…",
     ".devcontainer/devcontainer.json": [
       "forwardPorts"
     ],
@@ -1193,7 +1198,8 @@
     "engine/page/street/traffic-system.ts": "lines:offerEnter\\('take', \\{ verb",
     "engine/page/hud-enter.ts": "lines:^export const ENTER_|^const LOOKING =|^return ahead\\(|^if \\(offer && touch\\)|textContent = pad \\?",
     "engine/page/connect.ts": "lines:Forget this key",
-    "engine/sf/boards.json": "lines:\"text\": \"PLAY\\\\nFREE ROAM\""
+    "engine/sf/boards.json": "lines:\"text\": \"PLAY\\\\nFREE ROAM\"",
+    "engine/page/realm-ui/controls.ts": "lines:Your AI…"
   },
   "guide/render-passes.md": {
     "engine/page/plugins.ts": "types:Pass,Passes",
@@ -1290,7 +1296,7 @@
     "deploy/studio.mjs": "lines:export const AUDIO_STUDIO|engine/page/valet/suv-Red",
     "deploy/studio-render.mjs": "file",
     "deploy/studio-optics.mjs": "file",
-    "deploy/finish-page.mjs": "lines:^\\['(podium|audio|finish)'|STUDIO HUB \u00b7 VW-00|SIGNAL DESK \u00b7 SD-01|^const (colors|mats) =|HARDWARE FINISH",
+    "deploy/finish-page.mjs": "lines:^\\['(podium|audio|finish)'|STUDIO HUB · VW-00|SIGNAL DESK · SD-01|^const (colors|mats) =|HARDWARE FINISH",
     "engine/sf/workbench.mjs": "lines:^export function parsePaint|--paint r,g,b|action: 'setPaint'|const parts = Array.isArray\\(raw\\)|const rgb = parts.map|const renderer = paint|rgb.length !== 3|if \\(paint \\|\\| renderer|hasFlag\\('paint'\\) && flag|parseLamps|buildHuskStageCore|setHuskDisplay"
   },
   "guide/village.md": {

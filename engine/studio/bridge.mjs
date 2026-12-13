@@ -10,7 +10,9 @@
 //   - Rejects foreign Host / Origin headers
 //   - Requires per-launch secret (X-Studio-Secret header or WS ?secret= query param)
 //   - Never bundled into public voxels.world deploys
-import { randomBytes, timingSafeEqual } from 'node:crypto'
+import { randomBytes } from 'node:crypto'
+import { readBody as readHttpBody, safeEqual } from '../http-util.mjs'
+export { safeEqual }
 import { existsSync, realpathSync } from 'node:fs'
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
@@ -49,24 +51,7 @@ function isLocalHost(host) {
   return LOOPBACK_HOSTS.has(hostname)
 }
 
-export function safeEqual(a, b) {
-  if (typeof a !== 'string' || typeof b !== 'string') return false
-  const ba = Buffer.from(a, 'utf8')
-  const bb = Buffer.from(b, 'utf8')
-  if (ba.length !== bb.length) return false
-  return timingSafeEqual(ba, bb)
-}
-
-async function readBody(req, limit = MAX_BODY_BYTES) {
-  const chunks = []
-  let size = 0
-  for await (const chunk of req) {
-    size += chunk.length
-    if (size > limit) throw Object.assign(new Error('Payload too large'), { status: 413 })
-    chunks.push(chunk)
-  }
-  return Buffer.concat(chunks)
-}
+const readBody = (req, limit = MAX_BODY_BYTES) => readHttpBody(req, limit)
 
 async function readJson(req, limit = MAX_BODY_BYTES) {
   const buf = await readBody(req, limit)

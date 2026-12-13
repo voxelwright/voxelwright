@@ -373,7 +373,7 @@ test('hero-mesh vertexOcclusion, markBaselineSupported, and surfaceMaskLevels ma
   }
 
   // Structural checks for paced CPU prep, synchronous error scopes, and async pipeline prewarm.
-  const heroSrc = read('page/hero-mesh.ts')
+  const heroSrc = read('page/hero-mesh/occupancy.ts') + read('page/hero-mesh/renderer.ts')
   assert.match(heroSrc, /function scheduleHeroSlice/)
   assert.match(heroSrc, /async function prepareAssetPaced/)
   assert.match(heroSrc, /device\.createRenderPipelineAsync\(desc\)/)
@@ -412,7 +412,7 @@ test('street.ts keeps prior cableBases across light updates and prunes minGap id
     assert.ok(typeof base === 'number' && Number.isFinite(base) && base >= 0)
   }
 
-  const streetSrc = read('page/street.ts')
+  const streetSrc = read('page/street/traffic-system.ts')
   const freshBlock = streetSrc.match(/const freshLights = [\s\S]*?\n  \}/)
   assert.ok(freshBlock, 'freshLights helper present')
   assert.doesNotMatch(freshBlock[0], /cableBases\.clear\(\)/, 'freshLights should retain prior cableBases while warming incrementally')
@@ -422,7 +422,7 @@ test('street.ts keeps prior cableBases across light updates and prunes minGap id
 
 test('HUD DOM queries, people sign writes, and Voxelmorphism kit retint stay throttled/scoped', () => {
   assert.match(read('page/people.ts'), /MAX_PLATE_ASKS_PER_FRAME/)
-  const hudSrc = read('page/play-hud.ts')
+  const hudSrc = read('page/play-hud/hud.ts')
   assert.match(hudSrc, /lastKitScan/, 'play-hud.ts must throttle o.ui.kit adoption scan')
   assert.match(hudSrc, /const anyCue = cueChute \|\| cueFly \|\| cueLand/)
   assert.match(read('page/drive-touch.ts'), /lastDomPoll/, 'drive-touch.ts must throttle DOM polling in read()')
@@ -880,7 +880,7 @@ test('gameplay stutter & latency guards stay wired across rendering, audio, stre
   assert.match(read('page/sound/ai.ts'), /scheduleRefreshBeds/, 'sound/ai.ts must coalesce refreshBeds() via microtask')
   assert.match(read('page/sound/world.ts'), /sinceVeh >= 0\.06/, 'sound/world.ts must throttle vehicleProbe refreshes while keeping seal live')
   // Minimap GPU/marker decoupling & layout caching + HUD cache + recorder periodic staggering.
-  const mmSrc = read('page/minimap.ts')
+  const mmSrc = read('page/minimap/system.ts')
   assert.match(mmSrc, /readMmLayout/, 'minimap.ts must cache layout/visibility reads')
   assert.match(mmSrc, /gpuUnchanged/, 'minimap.ts must decouple 4x MSAA terrain renders from 2D markers')
   assert.match(read('page/hud.ts'), /noticeClearTop/, 'hud.ts must keep obstacle rect caching for notice layout')

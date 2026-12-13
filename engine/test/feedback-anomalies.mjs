@@ -61,7 +61,7 @@ console.log('1. Standalone iOS PWA --app-h HUD safe-area audit (recorder.ts)')
 // ── 2. Portrait driving HUD clearance (`play-hud.ts`) ────────────────────────
 console.log('2. Portrait driving HUD clearance (play-hud.ts)')
 {
-  const src = await readFile(new URL('../page/play-hud.ts', import.meta.url), 'utf8')
+  const src = await readFile(new URL('../page/play-hud/play-hud.css', import.meta.url), 'utf8')
   const utilMatch = src.match(/html\[data-hud\]\.driving\s+\[data-panel="living"\]\s+\.drive-util\s*\{[^}]*top:\s*calc\(env\(safe-area-inset-top,\s*0px\)\s*\+\s*(\d+)px\)/)
   const repairMatch = src.match(/html\[data-hud\]\.driving\s+\[data-panel="living"\]\s+\.drive-util\s+\[data-act="repair"\]\s*\{[^}]*top:\s*calc\(env\(safe-area-inset-top,\s*0px\)\s*\+\s*(\d+)px\)/)
   const utilOff = utilMatch ? Number(utilMatch[1]) : -1

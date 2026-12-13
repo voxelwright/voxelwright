@@ -228,6 +228,27 @@ export async function bundlePage({ root, out, esbuild, extra = {}, landing = fal
     if (existsSync(join(root, ofl))) copyFileSync(join(root, ofl), join(out, ofl))
   }
 
+  // Extracted page stylesheets (#1500): minified and content-hashed under assets/, wired into `tokenForPath`
+  // so `new URL('./<name>.css', import.meta.url)` resolves to the hashed immutable asset in bundled builds.
+  const pageCssTokens = {}
+  const pageCssFiles = [
+    ['page/minimap/minimap.css', 'minimap'],
+    ['page/play-hud/play-hud.css', 'play-hud'],
+    ['page/realm-ui/realm-ui.css', 'realm-ui'],
+  ]
+  for (const [relCss, stem] of pageCssFiles) {
+    const absCss = join(root, relCss)
+    if (!existsSync(absCss)) continue
+    const rawCss = readFileSync(absCss, 'utf8')
+    const minCss = typeof esbuild.transform === 'function'
+      ? (await esbuild.transform(rawCss, { loader: 'css', minify: true })).code
+      : rawCss
+    const cssHash = createHash('sha256').update(minCss).digest('hex').slice(0, 8)
+    const cssAsset = `${stem}-${cssHash}.css`
+    put(`assets/${cssAsset}`, minCss)
+    pageCssTokens[relCss] = `./${cssAsset}`
+  }
+
   // AudioWorklet (sound/dsp.ts) is built as a single self-contained ES module for cross-browser addModule compatibility.
   const dspBuilt = await esbuild.build({
     absWorkingDir: root,
@@ -271,6 +292,7 @@ export async function bundlePage({ root, out, esbuild, extra = {}, landing = fal
     'kit/voxelmorphism.css': `../kit/${sheetAsset}`,
     'page/sound/dsp.ts': `./${dspAsset}`,
     'page/sound/ai/manifest.json': '../page/sound/ai/manifest.json',
+    ...pageCssTokens,
     ...Object.fromEntries(Object.entries(entries).map(([key, src]) => [src, `__VW_ASSET_${key}__`])),
   }
   const unmapped = new Set()

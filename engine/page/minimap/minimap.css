@@ -1,0 +1,1845 @@
+/* ── Surface 3: Slim Bolted Voxelmorphism 2.0 Corner Minimap (#812) ── */
+/* The desktop footprint (#1329): a 2:1 map, 216x108 in the HUD's 730 px layout, under a header bar of --mm-head-h
+   in the same machined chassis. Times --hud-scale the map is 14.8% of the window's height at 1080p, 1440p and 4K,
+   inside the 1/7 to 1/5 a map must be to read from a sofa (#1184, test/hud-scale.mjs), and the whole chassis 17.8%.
+   Touch layouts seat the header inside the existing footprint. Whatever stands on the map adds --mm-head-h to --mm-h. */
+:root { --mm-w: min(216px, calc(100vw - 250px)); --mm-h: calc(var(--mm-w) / 2); --mm-head-h: 0px; }
+@media (pointer: fine) { :root { --mm-head-h: 22px; } }
+#minimap {
+  position: fixed;
+  left: max(18px, env(safe-area-inset-left));
+  bottom: max(18px, env(safe-area-inset-bottom));
+  width: var(--mm-w);
+  height: var(--mm-h);
+  box-sizing: border-box;
+  padding: 3px;
+  border-radius: 7px;
+  background: var(--vx-hw-bezel, linear-gradient(180deg, #52636e 0%, #3a4a54 7%, #2e3b44 93%, #1e272e 100%));
+  box-shadow:
+    0 1px 0 var(--vx-hw-rim-hi, rgb(196 222 236 / 0.30)) inset,
+    0 -1px 0 var(--vx-hw-rim-lo, rgb(7 11 14 / 0.84)) inset,
+    0 8px 22px rgb(0 0 0 / 0.48),
+    0 1px 4px rgb(0 0 0 / 0.34);
+  backdrop-filter: var(--vx-hw-blur, none);
+  -webkit-backdrop-filter: var(--vx-hw-blur, none);
+  z-index: 6;
+  cursor: pointer;
+  pointer-events: auto;
+  user-select: none;
+  -webkit-user-select: none;
+  touch-action: manipulation;
+  transition: opacity 0.24s ease-out, transform 0.18s cubic-bezier(0.23, 1, 0.32, 1);
+}
+#minimap[hidden] { display: none !important; }
+html.first #minimap { display: none !important; }
+html.map-open #minimap { opacity: 0; pointer-events: none; }
+#minimap.carplay-docked { opacity: 0 !important; visibility: hidden !important; pointer-events: none !important; }
+html[data-hud="quiet"].away #minimap { opacity: 0 !important; pointer-events: none !important; }
+/* Lift the minimap on desktop when the legacy #tools bar is visible, or to seat the always-visible health bar beneath it.
+   (The bar is visible when it holds a button and realm-ui has not retired it with [hidden]. Not [style*=…]: inside a
+   :has() on html it made every inline style write on the page restyle about sixty elements, #974; nor :empty, which
+   would do the same for text. test/hud-mutations.mjs keeps both out.) */
+@media (pointer: fine) {
+  html:not([data-hud]):not(.riding):has(body:not(.wand) #tools:not([hidden]) > button) #minimap { bottom: calc(max(14px, env(safe-area-inset-bottom)) + 52px); }
+}
+
+/* One continuous housing under the map and its street header. On a
+   desktop the header extends above the map. On touch it sits inside.
+   Only this backing participates in the hardware pass. The cartography,
+   directions and hit target keep their own resolution and behaviour. */
+#minimap .mm-housing { position: absolute; inset: 0; border-radius: 7px; pointer-events: none; }
+@media (pointer: fine) {
+  html.mm-headed:not(.first):not(.scoped) #minimap .mm-housing { top: calc(-1 * var(--mm-head-h)); }
+}
+#minimap:has(> .mm-housing[data-vx-gpu]),
+#minimap:has(> .mm-housing[data-vx-gpu]) .mm-head {
+  background: transparent !important;
+  backdrop-filter: none !important; -webkit-backdrop-filter: none !important;
+}
+#minimap:has(> .mm-housing[data-vx-gpu]):not(.police-wanted, .police-searching),
+#minimap:has(> .mm-housing[data-vx-gpu]) .mm-head { box-shadow: none !important; }
+#minimap:has(> .mm-housing[data-vx-gpu])::before { content: none !important; }
+html[data-vx-enclosure="glazed-ceramic"] #minimap:has(> .mm-housing[data-vx-gpu]) .mm-head { color: #2a2824; }
+
+/* ── The header bar (#1329): the same smoked, bolted chassis carried up over the map. It says the street in general
+   and its neighbourhood, or, driving a route with the next turn under 500 ft, the turn, its distance and a mint-teal
+   arrow. On touch the header shares the existing map footprint. ── */
+#minimap .mm-head {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 100%;
+  height: var(--mm-head-h);
+  box-sizing: border-box;
+  display: none;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 8px 0;
+  border-radius: 7px 7px 0 0;
+  background: var(--vx-hw-bezel, linear-gradient(180deg, #52636e 0%, #3a4a54 7%, #2e3b44 93%, #1e272e 100%));
+  box-shadow: 0 1px 0 var(--vx-hw-rim-hi, rgb(196 222 236 / 0.30)) inset, 0 -8px 18px rgb(0 0 0 / 0.32);
+  color: var(--vx-hw-ink, #ede7dc);
+  font: 700 10.5px/1 var(--vx-font-ui, system-ui, sans-serif);
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  pointer-events: none;
+  z-index: 5;
+}
+#minimap .mm-head::before, #minimap .mm-head::after {
+  content: "";
+  position: absolute;
+  top: 3px;
+  width: 3.5px;
+  height: 3.5px;
+  border-radius: 50%;
+  background: var(--vx-hw-screw, linear-gradient(135deg, #748894, #28333a));
+}
+#minimap .mm-head::before { left: 2px; }
+#minimap .mm-head::after { right: 2px; }
+#minimap .mm-words { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; text-shadow: 0 1px 1px rgb(0 0 0 / 0.6); }
+#minimap .mm-dist { flex: none; font: 700 10.5px/1 ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--vx-nav-teal, #3ee6c4); }
+#minimap .mm-turn { flex: none; display: none; width: 16px; height: 14px; place-items: center; border-radius: 3px; background: var(--vx-nav-teal, #3ee6c4); color: #06211b; box-shadow: 0 0 6px rgb(62 230 196 / 0.45); }
+#minimap .mm-turn svg { width: 11px; height: 11px; display: block; }
+#minimap .mm-head.left .mm-turn svg { transform: scaleX(-1); }
+#minimap .mm-head:not(.uturn) .mm-turn .tu, #minimap .mm-head.uturn .mm-turn .tr { display: none; }
+#minimap .mm-head.turn .mm-turn { display: grid; }
+#minimap .mm-head:not(.turn) .mm-dist { display: none; }
+@media (pointer: fine) {
+  html.mm-headed:not(.first) #minimap { border-top-left-radius: 0; border-top-right-radius: 0; }
+  html.mm-headed:not(.first) #minimap .mm-head { display: flex; }
+  /* One housing, header and map (#1376): the street's line is seated inside the top of the frame, and the frame round
+     the map is one even thickness on its sides and foot. The seam between them goes (the map's top highlight and the
+     header's own shadow), and one shadow and one top highlight wrap the whole chassis. The M keycap goes on the desk
+     too: the map's key is said in its name and its tooltip. */
+  html.mm-headed:not(.first) #minimap { box-shadow: 0 -1px 0 var(--vx-hw-rim-lo, rgb(7 11 14 / 0.84)) inset; }
+  html.mm-headed:not(.first):not(.scoped) #minimap::before { content: ""; position: absolute; inset: calc(-1 * var(--mm-head-h)) 0 0; border-radius: 7px; box-shadow: 0 8px 22px rgb(0 0 0 / 0.48), 0 1px 4px rgb(0 0 0 / 0.34); pointer-events: none; z-index: -1; }
+  html.mm-headed:not(.first) #minimap .mm-head { padding: 2px 9px 0; box-shadow: 0 1px 0 var(--vx-hw-rim-hi, rgb(196 222 236 / 0.30)) inset; font: 600 11px/1 var(--vx-font-ui, system-ui, sans-serif); letter-spacing: 0.02em; text-transform: none; }
+  html.mm-headed:not(.first) #minimap .mm-head.turn { font-weight: 700; letter-spacing: 0.05em; text-transform: uppercase; }
+  html.mm-headed #minimap .mm-key { display: none; }
+  /* (Glazed ceramic's housing is ivory: its header reads in dark ink, with no shadow under the letters. Opaque, for
+     reduced transparency, the housing is the enclosure's dark solid, and the ink is light again.) */
+  html[data-hud][data-vx-enclosure="glazed-ceramic"]:not([data-vx-solid="1"]) #minimap .mm-head { color: #2a2824; }
+  html[data-hud][data-vx-enclosure="glazed-ceramic"]:not([data-vx-solid="1"]) #minimap .mm-words { text-shadow: none; }
+  @media (prefers-reduced-transparency: reduce) {
+    html[data-hud][data-vx-enclosure="glazed-ceramic"] #minimap .mm-head { color: var(--vx-hw-ink, #ede7dc); }
+    html[data-hud][data-vx-enclosure="glazed-ceramic"] #minimap .mm-words { text-shadow: 0 1px 1px rgb(0 0 0 / 0.6); }
+  }
+  /* (The header says the street now: the street's line over the map stays out of the way on the desk, wherever the
+     header itself shows. With no map up, as when it did not load, the line stays. The sources' credit line under it,
+     when the page puts it there, stays.) */
+  html.mm-headed:not(.first):not(.map-open):not(.carplay-docked):not([data-hud="quiet"].away):has(#minimap:not([hidden])) #where > :first-child { opacity: 0 !important; }
+}
+@media (pointer: fine) and (hover: hover) {
+  html.mm-headed:not(.first) #minimap:hover { transform: none; }
+}
+
+#minimap .mm-screw {
+  position: absolute;
+  width: 3.5px;
+  height: 3.5px;
+  border-radius: 50%;
+  background: var(--vx-hw-screw, linear-gradient(135deg, #748894, #28333a));
+  box-shadow: 0 0.5px 1px rgb(0 0 0 / 0.72) inset, 0 0.5px 0 var(--vx-hw-rim-hi, rgb(196 222 236 / 0.30));
+  pointer-events: none;
+  z-index: 3;
+}
+#minimap .mm-screw::after {
+  content: "";
+  position: absolute;
+  left: 0.7px;
+  right: 0.7px;
+  top: 1.4px;
+  height: 0.7px;
+  background: rgb(0 0 0 / 0.62);
+  transform: rotate(-32deg);
+}
+#minimap .mm-screw.tl { top: 2px; left: 2px; }
+#minimap .mm-screw.tr { top: 2px; right: 2px; }
+#minimap .mm-screw.bl { bottom: 2px; left: 2px; }
+#minimap .mm-screw.br { bottom: 2px; right: 2px; }
+
+#minimap .mm-clip {
+  position: absolute;
+  inset: 3px;
+  border-radius: 4px;
+  background: var(--vx-hw-well, #101519);
+  box-shadow: 0 1.5px 5px rgb(0 0 0 / 0.78) inset;
+}
+#minimap .mm-gpu { border-radius: inherit; }
+#minimap .mm-rim {
+  position: absolute;
+  inset: 0;
+  border-radius: 4px;
+  border: 1px solid rgb(0 0 0 / 0.45);
+  box-shadow: 0 1px 0 rgb(255 255 255 / 0.08) inset, 0 -1px 0 rgb(0 0 0 / 0.45) inset;
+  pointer-events: none;
+  transition: border-color 0.16s ease-out;
+}
+#minimap canvas, #world-map canvas {
+  position: absolute !important;
+  inset: 0 !important;
+  width: 100% !important;
+  height: 100% !important;
+  display: block;
+}
+/* Overlay extends 6 px past the slim bezel so border-gliding N and destination pips sit cleanly on the edge. */
+#minimap .mm-ov {
+  inset: -6px !important;
+  width: calc(100% + 12px) !important;
+  height: calc(100% + 12px) !important;
+  pointer-events: none;
+  z-index: 4;
+}
+#minimap .mm-key {
+  position: absolute;
+  right: 6px;
+  bottom: 6px;
+  padding: 1.5px 5px;
+  border-radius: 3.5px;
+  background: rgb(16 21 25 / 0.84);
+  border: 1px solid var(--vx-hw-rule, rgb(180 206 222 / 0.18));
+  color: #ede7dc;
+  font: 600 9.5px/1.2 ui-monospace, SFMono-Regular, Menlo, monospace;
+  letter-spacing: 0.04em;
+  pointer-events: none;
+  opacity: 0.74;
+  z-index: 5;
+  box-shadow: 0 1px 3px rgb(0 0 0 / 0.55);
+  transition: opacity 0.16s ease-out;
+}
+#minimap:focus-visible {
+  outline: 2px solid #5eead4;
+  outline-offset: 2px;
+}
+@media (hover: hover) and (pointer: fine) {
+  #minimap:hover { transform: translateY(-1px); }
+  #minimap:hover .mm-rim { border-color: rgb(237 231 220 / 0.34); }
+  #minimap:hover .mm-key { opacity: 1; }
+}
+
+/* ── The district toast (#1376): entering a neighbourhood, its name in a slim bezel top centre for a few seconds, then it
+   fades and the sky is clear again. The same machined housing as the corner strips, and their height; it wears the
+   chosen enclosure with them (play-hud.ts). Desk only; it stands aside for the intro, the arrival and its title, the
+   open map, the scope, an interior, the phone, the time-stop key, which shares its place, and any notice: the top centre
+   is the notice's. ── */
+#hood-toast {
+  position: fixed;
+  left: 50%;
+  top: var(--vx-hud-edge-top, 9px);
+  translate: -50% 0;
+  z-index: 6;
+  box-sizing: border-box;
+  block-size: var(--hud-strip-h, 28px);
+  display: none;
+  align-items: center;
+  padding: 0 18px;
+  color: var(--vx-hw-ink, #e2ebf0);
+  background: var(--vx-hw-glass, rgb(26 31 38 / 0.72));
+  backdrop-filter: var(--vx-hw-glass-blur, blur(14px));
+  -webkit-backdrop-filter: var(--vx-hw-glass-blur, blur(14px));
+  clip-path: polygon(4px 0, calc(100% - 4px) 0, 100% 4px, 100% calc(100% - 4px), calc(100% - 4px) 100%, 4px 100%, 0 calc(100% - 4px), 0 4px);
+  box-shadow: 0 0 0 1px var(--vx-hw-rule, rgb(180 206 222 / 0.14)) inset, 0 1px 0 var(--vx-hw-rim-hi, rgb(196 222 236 / 0.30)) inset, 0 -1px 0 var(--vx-hw-rim-lo, rgb(7 11 14 / 0.84)) inset;
+  font: 700 12.5px/1 var(--vx-font-ui, system-ui, sans-serif);
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.6s ease-out;
+}
+#hood-toast::before, #hood-toast::after { content: ""; position: absolute; top: 50%; width: 3.5px; height: 3.5px; margin-top: -1.75px; border-radius: 50%; background: var(--vx-hw-screw, linear-gradient(135deg, #748894, #28333a)); box-shadow: 0 0.5px 1px rgb(0 0 0 / 0.7) inset; }
+#hood-toast::before { left: 6px; }
+#hood-toast::after { right: 6px; }
+#hood-toast.on { opacity: 1; transition-duration: 0.2s; }
+@media (pointer: fine) { #hood-toast { display: flex; zoom: var(--hud-scale, 1); } }
+html:is(.first, .arriving, .map-open, .scoped, .in-interior, .phone-open, .drawer) #hood-toast,
+html:has(#realm .time-stop-pill:not([hidden]), #ask.open, #notices p, #entry-title.on, [data-panel="bay-run"]:not([hidden]), [data-panel="north-beach"]:not([hidden]), #garage-goal:not([hidden])) #hood-toast { visibility: hidden; }
+@media (prefers-reduced-motion: reduce) { #hood-toast { transition: none; } }
+html[data-vx-motion="reduce"] #hood-toast { transition: none; }
+@media (prefers-reduced-transparency: reduce) { #hood-toast { backdrop-filter: none; -webkit-backdrop-filter: none; background: rgb(22 27 33); } }
+html[data-vx-solid="1"] #hood-toast { backdrop-filter: none; -webkit-backdrop-filter: none; background: var(--dh-enc-solid, rgb(22 27 33)); }
+
+/* Touch layouts: keep bottom-left free for the hollow thumb gimbal and place slim minimap at top-left. */
+@media (pointer: coarse) {
+  #minimap .mm-key { display: none; }
+  html.mm-headed:not(.first):not(.map-open):not(.carplay-docked) #minimap {
+    --mm-head-h: 15px;
+  }
+  html.mm-headed:not(.first):not(.map-open):not(.carplay-docked) #minimap .mm-head {
+    display: flex; top: 0; bottom: auto; padding: 0 7px; gap: 3px;
+    font-size: 9px; letter-spacing: 0; text-transform: none; border-radius: 6px 6px 0 0;
+  }
+  html.mm-headed:not(.first):not(.map-open):not(.carplay-docked) #minimap .mm-clip { top: var(--mm-head-h); }
+  #minimap .mm-turn { width: 11px; height: 11px; }
+  html:where(.mm-headed:not(.first):not(.map-open):not(.carplay-docked):not([data-hud="quiet"].away):has(#minimap:not([hidden]))) #where > :first-child {
+    visibility: hidden;
+  }
+  html.drawer,
+  html:has(#realm.choosing, #realm .egg-line:not([hidden]), #ask.open, #choice:not([hidden]), #ai-line:not([hidden])) {
+    & #where > :first-child { visibility: inherit; }
+    & #minimap {
+      opacity: 0 !important;
+      visibility: hidden !important;
+      pointer-events: none !important;
+    }
+  }
+}
+@media (pointer: coarse) and (orientation: portrait) {
+  #minimap {
+    top: calc(env(safe-area-inset-top, 0px) + 14px);
+    bottom: auto;
+    left: max(14px, calc(env(safe-area-inset-left) + 14px));
+    width: 104px;
+    height: 64px;
+    padding: 2.5px;
+    border-radius: 6px;
+  }
+  #minimap .mm-clip { inset: 2.5px; border-radius: 3.5px; }
+  #minimap .mm-rim { border-radius: 3.5px; }
+  #minimap .mm-screw { width: 3px; height: 3px; }
+  #minimap .mm-screw.tl { top: 1.5px; left: 1.5px; }
+  #minimap .mm-screw.tr { top: 1.5px; right: 1.5px; }
+  #minimap .mm-screw.bl { bottom: 1.5px; left: 1.5px; }
+  #minimap .mm-screw.br { bottom: 1.5px; right: 1.5px; }
+  #minimap .mm-ov {
+    inset: -5px !important;
+    width: calc(100% + 10px) !important;
+    height: calc(100% + 10px) !important;
+  }
+}
+@media (pointer: coarse) and (orientation: landscape) {
+  #minimap {
+    top: calc(env(safe-area-inset-top, 0px) + 14px);
+    bottom: auto;
+    left: max(14px, calc(env(safe-area-inset-left) + 14px));
+    width: 110px;
+    height: 66px;
+    padding: 2.5px;
+    border-radius: 6px;
+  }
+  #minimap .mm-clip { inset: 2.5px; border-radius: 3.5px; }
+  #minimap .mm-rim { border-radius: 3.5px; }
+  #minimap .mm-screw { width: 3px; height: 3px; }
+  #minimap .mm-screw.tl { top: 1.5px; left: 1.5px; }
+  #minimap .mm-screw.tr { top: 1.5px; right: 1.5px; }
+  #minimap .mm-screw.bl { bottom: 1.5px; left: 1.5px; }
+  #minimap .mm-screw.br { bottom: 1.5px; right: 1.5px; }
+  #minimap .mm-ov {
+    inset: -5px !important;
+    width: calc(100% + 10px) !important;
+    height: calc(100% + 10px) !important;
+  }
+}
+
+/* Global modal HUD suppression (#1338, #1340): cleanly hides #minimap and live HUD chrome while full-screen World Map is open. */
+html[data-vx-modal-open="1"] :is(#minimap, #hud, #aim, #tools, #boom, #where, #lobby-tag, [data-panel="drive-hud"], [data-panel="stunts"], [data-panel="living"], [data-panel="summon"], [data-panel="phone-trigger"], [data-panel="radio-trigger"], [data-panel="radio-toast"], [data-panel="radio-yt"], [data-panel="phone-toast"], [data-panel="ammo-vitals"], [data-panel="wand-take"], [data-panel="awp-scope"], [data-panel="hitmarker"], #card, #ask, #notices, #said, #cues) {
+  opacity: 0 !important;
+  visibility: hidden !important;
+  pointer-events: none !important;
+}
+
+/* ── Full-Screen BayOS Navigation World Map (#1340) — Software Exception ── */
+#world-map {
+  --wm-bg: #121215;
+  --wm-surface: rgba(18, 18, 21, 0.88);
+  --wm-surface-hi: rgba(22, 22, 26, 0.94);
+  --wm-well: rgba(28, 28, 33, 0.90);
+  --wm-border: rgba(244, 241, 234, 0.12);
+  --wm-border-hi: rgba(244, 241, 234, 0.24);
+  --wm-ink: #F4F1EA;
+  --wm-ink-dim: #A3A09A;
+  --wm-ink-faint: rgba(163, 160, 154, 0.72);
+  --wm-accent: #FF5533;
+  --wm-accent-hi: #FF6B4A;
+  --wm-accent-lo: #E04322;
+  --wm-accent-soft: rgba(255, 85, 51, 0.16);
+  --wm-accent-border: rgba(255, 85, 51, 0.45);
+  --wm-green: #2EE578;
+  --wm-amber: #FF9F2E;
+  --wm-blur: blur(16px);
+  --wm-ease: cubic-bezier(0.23, 1, 0.32, 1);
+  --wm-sheet-ease: var(--vx-sheet-ease, cubic-bezier(0.32, 0.72, 0, 1));
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  background: var(--wm-bg);
+  opacity: 0;
+  transform: scale(0.988);
+  pointer-events: none;
+  transition: opacity 0.18s ease-out, transform 0.2s var(--wm-ease);
+  user-select: none;
+  -webkit-user-select: none;
+  font: 500 13px/1.35 -apple-system, BlinkMacSystemFont, "SF Pro Text", "IBM Plex Sans", system-ui, sans-serif;
+  color: var(--wm-ink);
+  outline: none;
+}
+#world-map * { box-sizing: border-box; }
+@keyframes wm-open {
+  from { opacity: 0.04; transform: scale(0.99); }
+  to { opacity: 1; transform: scale(1); }
+}
+#world-map[hidden] { display: none !important; }
+#world-map.open {
+  opacity: 1;
+  transform: scale(1);
+  pointer-events: auto;
+  transition: none;
+  animation: wm-open 0.16s var(--wm-ease) both;
+}
+#world-map.dive {
+  background: transparent;
+  transform: none;
+  transition: none;
+  pointer-events: none;
+}
+#world-map.dive .wm-head,
+#world-map.dive .wm-close-wrap,
+#world-map.dive .wm-tools,
+#world-map.dive .wm-route-card,
+#world-map.dive .wm-qj-pill,
+#world-map.dive .wm-dock,
+#world-map.dive .wm-search-here {
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.14s ease-out;
+}
+#world-map .wm-stage {
+  position: absolute;
+  inset: 0;
+  cursor: crosshair;
+  touch-action: none;
+}
+#world-map .wm-stage.dragging { cursor: grabbing; }
+#world-map .wm-ov { pointer-events: none; }
+
+/* Expanded invisible >=44x44px hitboxes on touch controls without visually bloating chrome. */
+@media (pointer: coarse) {
+  #world-map .vx-hit-44 { position: relative; }
+  #world-map .vx-hit-44::before {
+    content: "";
+    position: absolute;
+    inset: min(0px, calc((100% - 44px) / 2));
+    min-width: 44px;
+    min-height: 44px;
+  }
+}
+
+/* ── Top-Left BayOS Navigation Stack (Search + Filter Chips + Contextual Location Card) ── */
+#world-map .wm-head {
+  position: absolute;
+  top: max(16px, calc(env(safe-area-inset-top) + 10px));
+  left: max(16px, calc(env(safe-area-inset-left) + 10px));
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: min(378px, calc(100vw - 160px));
+  max-height: calc(100dvh - max(32px, calc(env(safe-area-inset-top) + env(safe-area-inset-bottom) + 28px)));
+  pointer-events: none;
+  z-index: 6;
+}
+#world-map .wm-search {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  pointer-events: none;
+  min-width: 0;
+  min-height: 0;
+}
+#world-map .wm-search-grab {
+  display: none;
+  width: 100%;
+  height: 18px;
+  border: 0;
+  padding: 0;
+  margin: -2px 0 -2px;
+  background: transparent;
+  cursor: grab;
+  touch-action: none;
+  place-items: center;
+  pointer-events: auto;
+}
+#world-map .wm-search-grab:active { cursor: grabbing; }
+#world-map .wm-search-grab::after {
+  content: "";
+  display: block;
+  width: 36px;
+  height: 4px;
+  border-radius: 999px;
+  background: rgba(244, 241, 234, 0.30);
+}
+#world-map .wm-search-row {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  height: 44px;
+  padding: 0 10px 0 13px;
+  border-radius: 14px;
+  background: var(--wm-surface);
+  border: 1px solid var(--wm-border);
+  backdrop-filter: var(--wm-blur);
+  -webkit-backdrop-filter: var(--wm-blur);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.42), 0 1px 0 rgba(255, 255, 255, 0.05) inset;
+  pointer-events: auto;
+  transition: background-color 0.14s ease-out, border-color 0.14s ease-out, box-shadow 0.14s ease-out;
+}
+#world-map .wm-search-row:focus-within {
+  background: var(--wm-surface-hi);
+  border-color: var(--wm-accent-border);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.48), 0 0 0 2px rgba(255, 85, 51, 0.18);
+}
+#world-map .wm-search-box {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  height: 100%;
+  background: transparent;
+  border: 0;
+  padding: 0;
+}
+#world-map .wm-search-mag {
+  flex: none;
+  color: var(--wm-ink-dim);
+  display: grid;
+  place-items: center;
+}
+/* Strictly 16px unconditionally to eliminate iOS Safari auto-zoom on focus. */
+#world-map .wm-search-input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--wm-ink);
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "IBM Plex Sans", system-ui, sans-serif;
+  font-size: 16px;
+  font-weight: 400;
+  line-height: 1.25;
+  padding: 0;
+  caret-color: var(--wm-accent);
+  user-select: text;
+  -webkit-user-select: text;
+}
+#world-map .wm-search-input::placeholder { color: var(--wm-ink-dim); opacity: 0.84; }
+#world-map .wm-search-input::-webkit-search-cancel-button { display: none; }
+#world-map .wm-search-kbd {
+  flex: none;
+  min-width: 22px;
+  height: 22px;
+  padding: 0 6px;
+  border-radius: 6px;
+  background: rgba(244, 241, 234, 0.08);
+  border: 1px solid var(--wm-border);
+  color: var(--wm-ink-dim);
+  font: 600 11px/20px ui-monospace, SFMono-Regular, Menlo, monospace;
+  text-align: center;
+  pointer-events: none;
+}
+#world-map .wm-search-row:focus-within .wm-search-kbd,
+#world-map .wm-search.has-text .wm-search-kbd { display: none; }
+#world-map .wm-search-clear {
+  flex: none;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  border: 1px solid var(--wm-border);
+  background: rgba(244, 241, 234, 0.12);
+  color: var(--wm-ink);
+  font: 600 15px/1 system-ui, sans-serif;
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  transition: background-color 0.14s ease-out, border-color 0.14s ease-out, transform 0.12s var(--wm-ease);
+}
+#world-map .wm-search-clear:active { transform: scale(0.94); }
+#world-map .wm-search-clear[hidden] { display: none; }
+/* Integrated right-aligned Close button inside unified top search bar (shown on mobile, hidden on desktop). */
+#world-map .wm-bar-sep,
+#world-map .wm-bar-close { display: none; }
+
+/* Horizontal frosted-obsidian category filter chips — touch-action: pan-x prevents map pan/scroll bleed */
+#world-map .wm-cat-strip {
+  flex: none;
+  display: flex;
+  gap: 7px;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  touch-action: pan-x;
+  scrollbar-width: none;
+  padding: 1px 18px 2px 1px;
+  margin: 0 -1px;
+  -webkit-overflow-scrolling: touch;
+  pointer-events: auto;
+  mask-image: linear-gradient(to right, #000 0%, #000 calc(100% - 18px), transparent 100%);
+  -webkit-mask-image: linear-gradient(to right, #000 0%, #000 calc(100% - 18px), transparent 100%);
+}
+#world-map .wm-cat-strip::-webkit-scrollbar { display: none; }
+#world-map .wm-cat-strip[hidden] { display: none; }
+#world-map .wm-cat-pill {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 31px;
+  padding: 0 12px 0 9px;
+  border-radius: 999px;
+  border: 1px solid var(--wm-border);
+  background: var(--wm-surface);
+  backdrop-filter: var(--wm-blur);
+  -webkit-backdrop-filter: var(--wm-blur);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.30);
+  color: var(--wm-ink);
+  font: 500 12px/1 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+  white-space: nowrap;
+  cursor: pointer;
+  touch-action: pan-x;
+  transition: background-color 0.14s ease-out, border-color 0.14s ease-out, color 0.14s ease-out, transform 0.12s var(--wm-ease);
+}
+#world-map .wm-cat-pill:active { transform: scale(0.97); }
+#world-map .wm-cat-pill.on {
+  background: var(--wm-accent);
+  border-color: transparent;
+  color: #ffffff;
+  font-weight: 600;
+  box-shadow: 0 4px 16px rgba(255, 85, 51, 0.36);
+}
+#world-map .wm-cat-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex: none;
+  background: var(--dot-col, var(--wm-ink-dim));
+  box-shadow: 0 0 6px var(--dot-col, transparent);
+}
+#world-map .wm-cat-pill.on .wm-cat-dot {
+  background: #ffffff;
+  box-shadow: none;
+}
+#world-map .wm-cat-ico {
+  width: 15px;
+  height: 15px;
+  display: none;
+  place-items: center;
+  color: var(--wm-ink);
+  flex: none;
+}
+#world-map .wm-cat-pill.on .wm-cat-ico { color: #ffffff; }
+#world-map .wm-cat-pill.wm-cat-doorsmash {
+  border-color: rgba(255, 85, 51, 0.38);
+}
+
+/* Expanded search panel dropdown */
+#world-map .wm-search-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  min-height: 0;
+  max-height: min(390px, calc(100dvh - 250px));
+  padding: 10px;
+  border-radius: 16px;
+  background: var(--wm-surface-hi);
+  border: 1px solid var(--wm-border);
+  backdrop-filter: var(--wm-blur);
+  -webkit-backdrop-filter: var(--wm-blur);
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.54), 0 1px 0 rgba(255, 255, 255, 0.06) inset;
+  pointer-events: auto;
+}
+#world-map .wm-search-body[hidden] { display: none; }
+#world-map .wm-filter-bar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  overflow-x: auto;
+  touch-action: pan-x;
+  scrollbar-width: none;
+}
+#world-map .wm-filter-bar::-webkit-scrollbar { display: none; }
+#world-map .wm-filter-bar[hidden] { display: none; }
+#world-map .wm-filter-pill {
+  flex: none;
+  height: 27px;
+  padding: 0 11px;
+  border-radius: 999px;
+  border: 1px solid var(--wm-border);
+  background: var(--wm-well);
+  color: var(--wm-ink-dim);
+  font: 600 11.5px/1 -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+  cursor: pointer;
+  white-space: nowrap;
+  touch-action: pan-x;
+  transition: background-color 0.14s ease-out, color 0.14s ease-out, border-color 0.14s ease-out;
+}
+#world-map .wm-filter-pill.on {
+  background: var(--wm-ink);
+  color: #121215;
+  border-color: transparent;
+}
+#world-map .wm-filter-count {
+  margin-left: auto;
+  font: 600 11px/1 ui-monospace, SFMono-Regular, Menlo, monospace;
+  color: var(--wm-ink-dim);
+  white-space: nowrap;
+  padding-right: 2px;
+  font-variant-numeric: tabular-nums;
+}
+
+#world-map .wm-search-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 2px 2px 8px 0;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(244, 241, 234, 0.20) transparent;
+}
+#world-map .wm-sec-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 2px 4px 0;
+}
+#world-map .wm-sec-title {
+  font: 600 11px/1.2 -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--wm-ink-dim);
+}
+#world-map .wm-sec-action {
+  border: 0;
+  background: transparent;
+  color: var(--wm-accent);
+  font: 600 11.5px/1 -apple-system, system-ui, sans-serif;
+  cursor: pointer;
+  padding: 3px 6px;
+  border-radius: 6px;
+  transition: background-color 0.14s ease-out;
+}
+#world-map .wm-list-group {
+  display: flex;
+  flex-direction: column;
+  border-radius: 12px;
+  background: rgba(28, 28, 33, 0.72);
+  border: 1px solid var(--wm-border);
+  overflow: hidden;
+}
+#world-map .wm-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 10px;
+  border: 0;
+  border-bottom: 1px solid rgba(244, 241, 234, 0.07);
+  background: transparent;
+  color: var(--wm-ink);
+  text-align: left;
+  cursor: pointer;
+  width: 100%;
+  min-width: 0;
+  font: inherit;
+  transition: background-color 0.12s ease-out;
+}
+#world-map .wm-row:last-child { border-bottom: 0; }
+#world-map .wm-row.hi { background: rgba(244, 241, 234, 0.08); }
+#world-map .wm-row.sel { background: var(--wm-accent-soft); }
+#world-map .wm-row-ico {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  flex: none;
+  background: rgba(18, 18, 21, 0.92);
+  border: 1px solid var(--wm-border-hi);
+  color: var(--wm-ink);
+}
+#world-map .wm-row.sel .wm-row-ico {
+  background: var(--wm-accent);
+  border-color: transparent;
+  color: #ffffff;
+}
+#world-map .wm-row-info {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+#world-map .wm-row-name {
+  font: 600 13px/1.2 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+  color: var(--wm-ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+#world-map .wm-row-sub {
+  font-size: 11.5px;
+  line-height: 1.25;
+  color: var(--wm-ink-dim);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+#world-map .wm-row-addr {
+  font-size: 11px;
+  line-height: 1.25;
+  color: var(--wm-ink-faint);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+#world-map .wm-row-dist {
+  flex: none;
+  font: 600 11.5px/1 ui-monospace, SFMono-Regular, Menlo, monospace;
+  color: var(--wm-ink-dim);
+  font-variant-numeric: tabular-nums;
+}
+#world-map .wm-empty {
+  padding: 16px 12px;
+  text-align: center;
+  color: var(--wm-ink-dim);
+  font-size: 12.5px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+#world-map .wm-empty-btn {
+  border: 1px solid var(--wm-border-hi);
+  background: var(--wm-well);
+  color: var(--wm-ink);
+  font: 600 12px/1 -apple-system, system-ui, sans-serif;
+  padding: 7px 12px;
+  border-radius: 999px;
+  cursor: pointer;
+  transition: background-color 0.14s ease-out;
+}
+
+/* Subtle hover status chip below search when collapsed — strict ellipsis truncation */
+#world-map .wm-hover-pill {
+  align-self: flex-start;
+  max-width: 100%;
+  min-width: 0;
+  padding: 5px 11px;
+  border-radius: 999px;
+  background: var(--wm-surface);
+  border: 1px solid var(--wm-border);
+  backdrop-filter: var(--wm-blur);
+  -webkit-backdrop-filter: var(--wm-blur);
+  color: var(--wm-ink-dim);
+  font-size: 11.5px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  pointer-events: none;
+}
+#world-map .wm-hover-pill[hidden] { display: none; }
+
+/* Floating "Search here" pill when panned away during active search */
+#world-map .wm-search-here {
+  position: absolute;
+  left: 50%;
+  top: max(16px, calc(env(safe-area-inset-top) + 10px));
+  transform: translateX(-50%);
+  z-index: 7;
+  height: 34px;
+  padding: 0 16px;
+  border-radius: 999px;
+  border: 1px solid var(--wm-accent-border);
+  background: var(--wm-surface-hi);
+  backdrop-filter: var(--wm-blur);
+  -webkit-backdrop-filter: var(--wm-blur);
+  color: var(--wm-ink);
+  font: 600 12.5px/1 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.42);
+  cursor: pointer;
+  pointer-events: auto;
+  transition: background-color 0.14s ease-out, transform 0.14s var(--wm-ease);
+}
+#world-map .wm-search-here:active { transform: translateX(-50%) scale(0.97); }
+#world-map .wm-search-here[hidden] { display: none; }
+
+/* Top-Right Compact Close Pill (Desktop: × Close [M]) */
+#world-map .wm-close-wrap {
+  position: absolute;
+  top: max(16px, calc(env(safe-area-inset-top) + 10px));
+  right: max(16px, calc(env(safe-area-inset-right) + 10px));
+  z-index: 7;
+  pointer-events: auto;
+}
+#world-map .wm-close {
+  border: 1px solid var(--wm-border);
+  border-radius: 12px;
+  height: 40px;
+  padding: 0 12px;
+  background: var(--wm-surface);
+  backdrop-filter: var(--wm-blur);
+  -webkit-backdrop-filter: var(--wm-blur);
+  color: var(--wm-ink);
+  font: 600 13px/1 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.40), 0 1px 0 rgba(255, 255, 255, 0.05) inset;
+  touch-action: manipulation;
+  transition: background-color 0.14s ease-out, border-color 0.14s ease-out;
+}
+#world-map .wm-close-x {
+  display: inline-grid;
+  place-items: center;
+  color: var(--wm-ink-dim);
+}
+#world-map .wm-close kbd {
+  min-width: 22px;
+  height: 22px;
+  padding: 0 5px;
+  border-radius: 6px;
+  background: rgba(244, 241, 234, 0.09);
+  border: 1px solid var(--wm-border);
+  font: 600 11px/20px ui-monospace, SFMono-Regular, monospace;
+  color: var(--wm-ink-dim);
+  text-align: center;
+}
+
+/* Bottom-Right Vertical Frosted-Obsidian Control Capsule (3D / 2D · Recenter · + / −) */
+#world-map .wm-tools {
+  position: absolute;
+  right: max(16px, calc(env(safe-area-inset-right) + 10px));
+  bottom: max(16px, calc(env(safe-area-inset-bottom) + 10px));
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 5px;
+  gap: 3px;
+  border-radius: 14px;
+  background: var(--wm-surface);
+  border: 1px solid var(--wm-border);
+  backdrop-filter: var(--wm-blur);
+  -webkit-backdrop-filter: var(--wm-blur);
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.44), 0 1px 0 rgba(255, 255, 255, 0.05) inset;
+  pointer-events: auto;
+  z-index: 6;
+}
+#world-map .wm-rail-sep {
+  width: 22px;
+  height: 1px;
+  background: var(--wm-border);
+  margin: 2px 0;
+  pointer-events: none;
+}
+#world-map .wm-btn {
+  border: 0;
+  border-radius: 9px;
+  width: 34px;
+  height: 32px;
+  padding: 0;
+  background: transparent;
+  color: var(--wm-ink-dim);
+  font: 600 12px/1 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  touch-action: manipulation;
+  transition: background-color 0.14s ease-out, color 0.14s ease-out, box-shadow 0.14s ease-out;
+}
+#world-map .wm-btn.wm-zoom-in,
+#world-map .wm-btn.wm-zoom-out {
+  font-size: 18px;
+  font-weight: 400;
+}
+#world-map .wm-btn.wm-center { color: var(--wm-ink); }
+#world-map .wm-btn.on {
+  background: var(--wm-accent);
+  color: #ffffff;
+  font-weight: 700;
+  box-shadow: 0 2px 10px rgba(255, 85, 51, 0.42);
+}
+
+/* Contextual Selected Location Card (Desktop: Top-Left under filter chips, stationary; Mobile: Swipeable Bottom Sheet) */
+#world-map .wm-route-card {
+  position: relative;
+  width: min(296px, 100%);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px;
+  border-radius: 16px;
+  background: var(--wm-surface);
+  border: 1px solid var(--wm-border);
+  backdrop-filter: var(--wm-blur);
+  -webkit-backdrop-filter: var(--wm-blur);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.50), 0 1px 0 rgba(255, 255, 255, 0.06) inset;
+  pointer-events: auto;
+  z-index: 7;
+  transition: opacity 180ms ease-out;
+}
+#world-map .wm-route-card[hidden] { display: none; }
+#world-map.search-open .wm-route-card:not(.entry-keep) { display: none; }
+@media (min-width: 681px) and (min-height: 461px) {
+  /* A result picked from a kept list: its card and Fast Travel stand under the list, which gives them the room. */
+  #world-map.search-open.search-results:not(.entry-pick) .wm-route-card:not([hidden]) { display: flex; flex: none; }
+  #world-map.search-open.search-results:not(.entry-pick):has(.wm-route-card:not([hidden])) .wm-search-body { max-height: max(120px, calc(100dvh - 440px)); }
+}
+#world-map .wm-sheet-grab {
+  display: none;
+  width: 100%;
+  height: 18px;
+  border: 0;
+  padding: 0;
+  margin: -6px 0 -2px;
+  background: transparent;
+  cursor: grab;
+  touch-action: none;
+  place-items: center;
+}
+#world-map .wm-sheet-grab:active { cursor: grabbing; }
+#world-map .wm-sheet-grab::after {
+  content: "";
+  display: block;
+  width: 38px;
+  height: 4px;
+  border-radius: 999px;
+  background: rgba(244, 241, 234, 0.28);
+}
+#world-map .wm-route-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  min-width: 0;
+}
+#world-map .wm-route-badge {
+  display: none;
+  width: 42px;
+  height: 42px;
+  border-radius: 50%;
+  flex: none;
+  place-items: center;
+  background: var(--badge-col, var(--wm-accent));
+  color: #ffffff;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.34);
+}
+#world-map .wm-route-info {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  flex: 1;
+}
+#world-map .wm-route-name {
+  font-weight: 600;
+  font-size: 15px;
+  line-height: 1.25;
+  letter-spacing: -0.01em;
+  color: var(--wm-ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+#world-map .wm-route-sub {
+  display: none;
+  font-size: 12.5px;
+  line-height: 1.3;
+  color: var(--wm-ink-dim);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+#world-map .wm-route-status {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+#world-map .wm-route-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex: none;
+  background: var(--wm-green);
+  box-shadow: 0 0 8px rgba(46, 229, 120, 0.72);
+}
+#world-map .wm-route-meta {
+  font-size: 12px;
+  line-height: 1.3;
+  color: var(--wm-ink-dim);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+#world-map .wm-service-tags {
+  display: none;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+#world-map .wm-service-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 11px;
+  border-radius: 999px;
+  background: rgba(244, 241, 234, 0.08);
+  border: 1px solid var(--wm-border);
+  color: var(--wm-ink);
+  font: 500 12px/1 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+  white-space: nowrap;
+}
+#world-map .wm-route-acts {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 7px;
+  margin-top: 2px;
+}
+#world-map .wm-visit {
+  height: 40px;
+  padding: 0 14px;
+  border-radius: 10px;
+  border: 0;
+  background: linear-gradient(180deg, var(--wm-accent-hi) 0%, var(--wm-accent) 100%);
+  color: #ffffff;
+  font: 700 13px/1 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+  letter-spacing: 0.04em;
+  cursor: pointer;
+  white-space: nowrap;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.22) inset, 0 4px 16px rgba(255, 85, 51, 0.36);
+  transition: filter 0.14s ease-out, transform 0.12s var(--wm-ease);
+}
+#world-map .wm-visit:active { transform: scale(0.98); }
+#world-map .wm-visit[hidden] { display: none; }
+#world-map .wm-visit-ico {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+}
+#world-map .wm-route-acts:has(.wm-visit[hidden]) { display: none; }
+#world-map .wm-clear {
+  flex: none;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  border: 1px solid var(--wm-border);
+  background: rgba(244, 241, 234, 0.09);
+  color: var(--wm-ink-dim);
+  font: 600 15px/1 system-ui, sans-serif;
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  transition: background-color 0.14s ease-out, color 0.14s ease-out, border-color 0.14s ease-out;
+}
+#world-map .wm-sheet-extra { display: none; }
+#world-map .wm-qj-head {
+  font: 600 11px/1.2 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--wm-ink-dim);
+  padding: 4px 2px 6px;
+}
+#world-map .wm-qj-list {
+  display: flex;
+  flex-direction: column;
+}
+#world-map .wm-qj-row {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  width: 100%;
+  padding: 11px 4px;
+  border: 0;
+  border-top: 1px solid rgba(244, 241, 234, 0.08);
+  background: transparent;
+  color: var(--wm-ink);
+  font: 500 14px/1.25 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 0.12s ease-out;
+}
+#world-map .wm-qj-row:first-child { border-top: 0; }
+#world-map .wm-qj-row-ico {
+  width: 22px;
+  height: 22px;
+  display: grid;
+  place-items: center;
+  color: var(--wm-ink-dim);
+  flex: none;
+}
+#world-map .wm-qj-row-name {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+#world-map .wm-qj-row-dist {
+  flex: none;
+  font: 500 13px/1 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+  color: var(--wm-ink-dim);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Mobile Dismissed Quick-Jump Peek Pill (hidden on desktop) */
+#world-map .wm-qj-pill {
+  display: none;
+  position: fixed;
+  left: 50%;
+  bottom: max(14px, calc(env(safe-area-inset-bottom) + 8px));
+  transform: translateX(-50%);
+  z-index: 7;
+  height: 36px;
+  padding: 0 16px;
+  border-radius: 999px;
+  border: 1px solid var(--wm-border);
+  background: var(--wm-surface);
+  backdrop-filter: var(--wm-blur);
+  -webkit-backdrop-filter: var(--wm-blur);
+  color: var(--wm-ink);
+  font: 600 12.5px/1 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.42);
+  cursor: pointer;
+  pointer-events: auto;
+  align-items: center;
+  gap: 6px;
+  touch-action: none;
+  transition: transform 0.14s var(--wm-ease), background-color 0.14s ease-out;
+}
+#world-map .wm-qj-pill[hidden] { display: none !important; }
+#world-map .wm-qj-chev { display: inline-grid; place-items: center; color: var(--wm-ink-dim); }
+
+/* Pre-entry starting-location picker preserves centered Play here placement & >=48px CTA */
+#world-map .wm-entry-hint { display: none; }
+#world-map.entry-pick .wm-route-card:not([hidden]) {
+  position: static;
+  width: auto;
+  display: grid;
+  gap: 10px;
+  flex: none;
+  padding: 14px;
+  border-radius: 16px;
+  background: var(--wm-surface-hi);
+}
+#world-map.entry-pick .wm-route-dot,
+#world-map.entry-pick .wm-route-badge,
+#world-map.entry-pick .wm-route-sub,
+#world-map.entry-pick .wm-service-tags,
+#world-map.entry-pick .wm-sheet-extra,
+#world-map.entry-pick .wm-sheet-grab,
+#world-map.entry-pick .wm-qj-pill,
+#world-map.entry-pick .wm-clear,
+#world-map.entry-pick .wm-hint,
+#world-map.entry-pick.search-open .wm-dock { display: none !important; }
+#world-map.entry-pick .wm-route-name {
+  font-size: 22px;
+  line-height: 1.15;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+#world-map.entry-pick .wm-route-meta {
+  margin-top: 3px;
+  color: var(--wm-ink-dim);
+  font-size: 13px;
+}
+#world-map.entry-pick .wm-route-meta:empty { display: none; }
+#world-map.entry-pick .wm-visit {
+  min-height: 48px;
+  height: auto;
+  border-radius: 11px;
+  padding: 10px 16px;
+  background: linear-gradient(180deg, var(--wm-accent-hi) 0%, var(--wm-accent-lo) 100%);
+  font-size: 17px;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  line-height: 1.2;
+  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.24) inset, 0 4px 16px rgba(255, 85, 51, 0.36);
+}
+#world-map.entry-pick .wm-entry-hint {
+  display: block;
+  margin: 0;
+  color: var(--wm-ink-dim);
+  font-size: 12.5px;
+  text-align: center;
+}
+@media (min-width: 681px) and (min-height: 481px) and (pointer: fine) {
+  #world-map.entry-pick .wm-route-card {
+    position: fixed;
+    top: calc(50% + 20px);
+    left: 50%;
+    bottom: auto;
+    transform: translateX(-50%);
+    width: 320px;
+  }
+}
+@media (681px <= width <= 1080px) and (min-height: 481px) and (pointer: fine) {
+  #world-map.entry-pick.search-open .wm-route-card {
+    left: auto;
+    right: 16px;
+    transform: none;
+    width: min(320px, calc(100vw - 404px));
+  }
+}
+
+#world-map .wm-loading {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 16px;
+  border-radius: 999px;
+  background: var(--wm-surface-hi);
+  border: 1px solid var(--wm-border);
+  backdrop-filter: var(--wm-blur);
+  -webkit-backdrop-filter: var(--wm-blur);
+  color: var(--wm-ink);
+  font: 600 13px/1.2 -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.42);
+  pointer-events: none;
+}
+#world-map .wm-loading[hidden] { display: none; }
+#world-map .wm-spin {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  border: 2px solid rgba(244, 241, 234, 0.22);
+  border-top-color: var(--wm-accent);
+  animation: wm-spin 0.75s linear infinite;
+}
+@keyframes wm-spin { to { transform: rotate(360deg); } }
+
+/* Desktop Bottom-Center Unclipped Quick-Jump Landmark Bar + Compact Interaction Hint */
+#world-map .wm-dock {
+  position: absolute;
+  left: 50%;
+  bottom: max(16px, calc(env(safe-area-inset-bottom) + 10px));
+  transform: translateX(-50%);
+  max-width: min(980px, calc(100vw - 160px));
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 7px;
+  pointer-events: none;
+  z-index: 5;
+}
+#world-map .wm-places {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 5px 8px;
+  border-radius: 14px;
+  background: var(--wm-surface);
+  border: 1px solid var(--wm-border);
+  backdrop-filter: var(--wm-blur);
+  -webkit-backdrop-filter: var(--wm-blur);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.40), 0 1px 0 rgba(255, 255, 255, 0.05) inset;
+  max-width: 100%;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  touch-action: pan-x;
+  scrollbar-width: none;
+  pointer-events: auto;
+}
+#world-map .wm-places::-webkit-scrollbar { display: none; }
+#world-map .wm-chip-sep {
+  flex: none;
+  color: rgba(244, 241, 234, 0.34);
+  font-size: 11px;
+  padding: 0 1px;
+  pointer-events: none;
+}
+#world-map .wm-chip {
+  flex: none;
+  border: 0;
+  border-radius: 9px;
+  padding: 6px 10px;
+  background: transparent;
+  color: var(--wm-ink);
+  font: 500 12.5px/1.2 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+  white-space: nowrap;
+  cursor: pointer;
+  touch-action: pan-x;
+  transition: background-color 0.14s ease-out, color 0.14s ease-out;
+}
+#world-map .wm-chip.on {
+  background: var(--wm-accent);
+  color: #ffffff;
+  font-weight: 600;
+}
+#world-map .wm-hint {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  max-width: 100%;
+  padding: 5px 13px;
+  border-radius: 10px;
+  background: rgba(18, 18, 21, 0.80);
+  border: 1px solid var(--wm-border);
+  backdrop-filter: var(--wm-blur);
+  -webkit-backdrop-filter: var(--wm-blur);
+  color: var(--wm-ink-dim);
+  font-size: 11.5px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+#world-map .wm-hint-ico {
+  display: inline-grid;
+  place-items: center;
+  color: var(--wm-ink-dim);
+  opacity: 0.82;
+  flex: none;
+}
+
+/* Multi-Stop GPS Reorderable Stop List */
+#world-map .wm-stops {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 9px 10px;
+  border-radius: 14px;
+  background: var(--wm-surface-hi);
+  border: 1px solid var(--wm-border);
+  backdrop-filter: var(--wm-blur);
+  -webkit-backdrop-filter: var(--wm-blur);
+  pointer-events: auto;
+  max-height: 210px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+#world-map .wm-stops[hidden] { display: none; }
+#world-map .wm-stops-hdr {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font: 600 10.5px/1.2 -apple-system, system-ui, sans-serif;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--wm-ink-dim);
+  padding-bottom: 2px;
+}
+#world-map .wm-stop-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 9px;
+  background: var(--wm-well);
+  border: 1px solid rgba(244, 241, 234, 0.08);
+  min-width: 0;
+}
+#world-map .wm-stop-num {
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font: 700 11px/1 ui-monospace, SFMono-Regular, monospace;
+  color: #121215;
+  flex: none;
+}
+#world-map .wm-stop-copy { min-width: 0; flex: 1; }
+#world-map .wm-stop-name {
+  font: 600 12px/1.2 -apple-system, system-ui, sans-serif;
+  color: var(--wm-ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+#world-map .wm-stop-sub {
+  font: 500 10.5px/1.2 -apple-system, system-ui, sans-serif;
+  color: var(--wm-ink-dim);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+#world-map .wm-stop-btns { display: flex; gap: 4px; flex: none; }
+#world-map .wm-stop-mv {
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+  border: 1px solid var(--wm-border);
+  background: rgba(244, 241, 234, 0.06);
+  color: var(--wm-ink);
+  font: 600 11px/1 -apple-system, system-ui, sans-serif;
+  cursor: pointer;
+  transition: background-color 0.12s ease-out;
+}
+#world-map .wm-stop-mv:disabled { opacity: 0.3; cursor: default; }
+
+/* Keyboard focus indicators (>= 3:1 contrast against worst backdrop) */
+#world-map :is(button, input):focus-visible {
+  outline: 2px solid var(--wm-ink);
+  outline-offset: 2px;
+}
+#world-map .wm-search-input:focus-visible { outline: none; }
+
+/* Fine-pointer hover states strictly gated */
+@media (hover: hover) and (pointer: fine) {
+  #world-map .wm-search-clear:hover { background: rgba(244, 241, 234, 0.22); border-color: var(--wm-border-hi); }
+  #world-map .wm-cat-pill:hover { background: rgba(34, 34, 40, 0.94); border-color: var(--wm-border-hi); }
+  #world-map .wm-cat-pill.on:hover { background: var(--wm-accent-hi); border-color: transparent; }
+  #world-map .wm-filter-pill:hover { background: rgba(40, 40, 46, 0.94); color: var(--wm-ink); }
+  #world-map .wm-filter-pill.on:hover { background: #ffffff; color: #121215; }
+  #world-map .wm-sec-action:hover { background: var(--wm-accent-soft); }
+  #world-map .wm-row:hover { background: rgba(244, 241, 234, 0.08); }
+  #world-map .wm-row.sel:hover { background: rgba(255, 85, 51, 0.24); }
+  #world-map .wm-empty-btn:hover { background: rgba(40, 40, 46, 0.94); }
+  #world-map .wm-search-here:hover { background: rgba(30, 30, 36, 0.96); transform: translateX(-50%) translateY(-1px); }
+  #world-map .wm-close:hover { background: rgba(30, 30, 36, 0.96); border-color: var(--wm-border-hi); }
+  #world-map .wm-btn:hover { background: rgba(244, 241, 234, 0.10); color: var(--wm-ink); }
+  #world-map .wm-btn.on:hover { background: var(--wm-accent-hi); color: #ffffff; }
+  #world-map .wm-visit:hover { filter: brightness(1.07); }
+  #world-map .wm-clear:hover { background: rgba(255, 85, 51, 0.24); border-color: var(--wm-accent-border); color: var(--wm-ink); }
+  #world-map .wm-chip:hover { background: rgba(244, 241, 234, 0.10); color: var(--wm-ink); }
+  #world-map .wm-chip.on:hover { background: var(--wm-accent-hi); color: #ffffff; }
+  #world-map .wm-stop-mv:hover:not(:disabled) { background: rgba(244, 241, 234, 0.16); }
+  #world-map .wm-qj-row:hover { background: rgba(244, 241, 234, 0.06); }
+}
+
+@media (pointer: coarse) {
+  #world-map .wm-search-kbd { display: none; }
+  #world-map .wm-close kbd { display: none; }
+  #world-map .wm-row { padding: 10px 12px; }
+}
+
+/* ── Mobile Portrait & Landscape Adaptive BayOS Layout (#1340) ── */
+@media (max-width: 680px), (max-height: 460px) {
+  #world-map .wm-close-wrap { display: none; }
+  #world-map .wm-dock { display: none; }
+  #world-map .wm-hover-pill { display: none; }
+
+  #world-map .wm-head {
+    top: max(12px, calc(env(safe-area-inset-top) + 8px));
+    left: max(12px, env(safe-area-inset-left));
+    right: max(12px, env(safe-area-inset-right));
+    width: auto;
+    max-height: none;
+    gap: 8px;
+  }
+  #world-map .wm-search-row {
+    height: 46px;
+    padding: 0 6px 0 13px;
+    border-radius: 14px;
+  }
+  #world-map .wm-bar-sep {
+    display: block;
+    width: 1px;
+    height: 20px;
+    background: var(--wm-border-hi);
+    flex: none;
+    margin: 0 2px;
+  }
+  #world-map .wm-bar-close {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: none;
+    height: 36px;
+    padding: 0 11px;
+    border: 0;
+    border-radius: 10px;
+    background: transparent;
+    color: var(--wm-ink);
+    font: 600 14px/1 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+    cursor: pointer;
+    touch-action: manipulation;
+  }
+  #world-map .wm-cat-pill {
+    height: 35px;
+    padding: 0 13px 0 10px;
+    border-radius: 12px;
+    font-size: 13px;
+    gap: 7px;
+  }
+  #world-map .wm-cat-dot { display: none; }
+  #world-map .wm-cat-ico { display: grid; }
+
+  /* Right-Edge Compact Control Capsule cleanly below search bar + filter chips */
+  #world-map .wm-tools {
+    top: calc(max(12px, calc(env(safe-area-inset-top) + 8px)) + 100px);
+    bottom: auto;
+    right: max(12px, env(safe-area-inset-right));
+    padding: 5px;
+    gap: 4px;
+    border-radius: 14px;
+  }
+  #world-map .wm-btn {
+    width: 38px;
+    height: 36px;
+    font-size: 12.5px;
+  }
+  #world-map .wm-btn.wm-zoom-in,
+  #world-map .wm-btn.wm-zoom-out { font-size: 19px; }
+
+  /* Mobile Dismissed Quick-Jump Peek Pill */
+  #world-map:not(.entry-pick):not(.search-open):not(.kbd-open) .wm-qj-pill {
+    display: inline-flex;
+  }
+
+  /* Swipeable Bottom Destination Sheet (Dismissed / Compact Peek / ~52% Half-Sheet) */
+  #world-map:not(.entry-pick) .wm-route-card {
+    position: fixed;
+    left: max(0px, env(safe-area-inset-left));
+    right: max(0px, env(safe-area-inset-right));
+    bottom: 0;
+    width: auto;
+    border-radius: 22px 22px 0 0;
+    border-bottom: 0;
+    padding: 10px 16px max(16px, calc(env(safe-area-inset-bottom) + 12px));
+    gap: 12px;
+    background: var(--wm-surface-hi);
+    box-shadow: 0 -10px 36px rgba(0, 0, 0, 0.56), 0 1px 0 rgba(244, 241, 234, 0.14) inset;
+    transition: transform 240ms var(--wm-sheet-ease), max-height 240ms var(--wm-sheet-ease), opacity 180ms ease-out;
+    will-change: transform;
+    z-index: 8;
+  }
+  #world-map:not(.entry-pick) .wm-sheet-grab { display: grid; }
+  #world-map:not(.entry-pick) .wm-route-badge { display: grid; }
+  #world-map:not(.entry-pick) .wm-route-name { font-size: 17px; }
+  #world-map:not(.entry-pick) .wm-route-sub:not([hidden]) { display: block; }
+  #world-map:not(.entry-pick) .wm-route-meta { font-size: 12.5px; color: var(--wm-green); }
+  #world-map:not(.entry-pick) .wm-clear { width: 32px; height: 32px; font-size: 17px; }
+  #world-map:not(.entry-pick) .wm-visit { height: 46px; border-radius: 12px; font-size: 14px; }
+
+  /* Half-Sheet (~52% viewport) reveals service tags + QUICK JUMP landmark list with live tabular distances */
+  #world-map:not(.entry-pick) .wm-route-card[data-sheet="half"] {
+    max-height: 54dvh;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+  #world-map:not(.entry-pick) .wm-route-card[data-sheet="half"] .wm-service-tags:not([hidden]) {
+    display: flex;
+  }
+  #world-map:not(.entry-pick) .wm-route-card[data-sheet="half"] .wm-sheet-extra:not([hidden]) {
+    display: block;
+  }
+  #world-map:not(.entry-pick) .wm-route-card[data-no-dest="1"] .wm-route-head,
+  #world-map:not(.entry-pick) .wm-route-card[data-no-dest="1"] .wm-service-tags,
+  #world-map:not(.entry-pick) .wm-route-card[data-no-dest="1"] .wm-route-acts {
+    display: none;
+  }
+
+  /* Entry picker on portrait phone */
+  #world-map.entry-pick:not(.search-open) .wm-cat-strip { display: none; }
+  #world-map.entry-pick .wm-route-card {
+    position: fixed;
+    left: max(10px, env(safe-area-inset-left));
+    right: max(10px, env(safe-area-inset-right));
+    bottom: max(10px, env(safe-area-inset-bottom));
+    width: auto;
+    z-index: 8;
+  }
+
+  /* Committed Search Results Bottom Sheet on Portrait Phone (keeps top half clear for pins) */
+  #world-map.search-open.search-results:not(.kbd-open) .wm-search {
+    position: fixed;
+    left: max(8px, env(safe-area-inset-left));
+    right: max(8px, env(safe-area-inset-right));
+    bottom: max(8px, env(safe-area-inset-bottom));
+    z-index: 9;
+    padding: 8px 10px 10px;
+    border-radius: 20px;
+    background: var(--wm-surface-hi);
+    border: 1px solid var(--wm-border);
+    backdrop-filter: var(--wm-blur);
+    -webkit-backdrop-filter: var(--wm-blur);
+    box-shadow: 0 -8px 34px rgba(0, 0, 0, 0.56);
+    max-height: 44dvh;
+    pointer-events: auto;
+    transition: transform 240ms var(--wm-sheet-ease), max-height 220ms var(--wm-sheet-ease);
+  }
+  #world-map.search-open.search-results.search-tall:not(.kbd-open) .wm-search { max-height: 70dvh; }
+  #world-map.search-open.search-results:not(.kbd-open) .wm-search-grab { display: grid; }
+  #world-map.search-open.search-results:not(.kbd-open) .wm-search-row {
+    background: var(--wm-well);
+    box-shadow: none;
+    height: 40px;
+  }
+  #world-map.search-open.search-results:not(.kbd-open) .wm-search-body {
+    background: transparent;
+    border: 0;
+    box-shadow: none;
+    padding: 2px 0 0;
+    max-height: calc(44dvh - 90px);
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
+  #world-map.search-open.search-results.search-tall:not(.kbd-open) .wm-search-body {
+    max-height: calc(70dvh - 96px);
+  }
+  #world-map.search-open .wm-search-here {
+    top: calc(max(12px, calc(env(safe-area-inset-top) + 8px)) + 54px);
+  }
+}
+
+/* Landscape Phone (e.g. 844x390): tight vertical spacing so right rail & sheet never clip */
+@media (max-height: 460px) and (min-width: 560px) {
+  #world-map .wm-head {
+    top: max(8px, calc(env(safe-area-inset-top) + 6px));
+    left: max(12px, env(safe-area-inset-left));
+    right: max(12px, env(safe-area-inset-right));
+    gap: 6px;
+  }
+  #world-map .wm-search-row { height: 38px; }
+  #world-map .wm-cat-pill { height: 30px; font-size: 12px; }
+  #world-map .wm-tools {
+    top: calc(max(8px, calc(env(safe-area-inset-top) + 6px)) + 80px);
+    padding: 4px;
+    gap: 2px;
+  }
+  #world-map .wm-btn { width: 32px; height: 30px; font-size: 11px; }
+  #world-map:not(.entry-pick) .wm-route-card {
+    left: max(12px, env(safe-area-inset-left));
+    right: auto;
+    width: min(360px, 52vw);
+    bottom: max(8px, env(safe-area-inset-bottom));
+    border-radius: 18px;
+    border-bottom: 1px solid var(--wm-border);
+    padding: 8px 13px 12px;
+    gap: 8px;
+  }
+  #world-map:not(.entry-pick) .wm-route-card[data-sheet="half"] { max-height: 68dvh; }
+  #world-map:not(.entry-pick) .wm-visit { height: 38px; font-size: 13px; }
+  #world-map.search-open.search-results:not(.kbd-open) .wm-search {
+    left: max(12px, env(safe-area-inset-left));
+    right: auto;
+    width: min(360px, 52vw);
+    max-height: 76dvh;
+  }
+  #world-map.search-open.search-results:not(.kbd-open) .wm-search-body { max-height: calc(76dvh - 82px); }
+}
+
+/* Compact-height / landscape mobile: hide floating "Search here" pill while search drawer is open so it never overlaps results. */
+@media (max-height: 460px) {
+  #world-map.search-open .wm-search-here { display: none; }
+}
+
+/* Portrait / full-width mobile bottom sheet: hide right-edge control capsule while half-sheet is open so safe-area insets never overlap it. */
+@media (max-width: 559px), (max-width: 680px) and (min-height: 461px) {
+  #world-map.sheet-half:not(.entry-pick) .wm-tools { display: none; }
+}
+
+/* Keyboard-Aware Mobile Search: when visualViewport shrinks on mobile search focus, hide bottom sheet & map controls */
+#world-map.kbd-open .wm-route-card,
+#world-map.kbd-open .wm-qj-pill,
+#world-map.kbd-open .wm-tools,
+#world-map.kbd-open .wm-dock,
+#world-map.kbd-open .wm-search-here {
+  display: none !important;
+}
+#world-map.kbd-open .wm-head {
+  position: fixed;
+  top: calc(var(--wm-vv-top, 0px) + max(8px, env(safe-area-inset-top)));
+  left: max(10px, env(safe-area-inset-left));
+  right: max(10px, env(safe-area-inset-right));
+  width: auto;
+  max-height: calc(var(--wm-vv-h, 100dvh) - max(16px, env(safe-area-inset-top)) - 8px);
+  z-index: 10;
+}
+#world-map.kbd-open .wm-search {
+  max-height: 100%;
+}
+#world-map.kbd-open .wm-search-body {
+  max-height: calc(var(--wm-vv-h, 100dvh) - max(16px, env(safe-area-inset-top)) - 108px);
+}
+
+/* Accessibility: reduced transparency (media query + user toggle html[data-vx-solid="1"]) */
+@media (prefers-reduced-transparency: reduce) {
+  #minimap {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+  }
+  #minimap .mm-key { background: #101519; }
+  #world-map {
+    --wm-surface: #121215;
+    --wm-surface-hi: #16161A;
+    --wm-well: #1C1C21;
+    --wm-blur: none;
+  }
+  #world-map :is(.wm-search-row, .wm-search-body, .wm-cat-pill, .wm-route-card, .wm-qj-pill, .wm-tools, .wm-close, .wm-places, .wm-hint, .wm-stops, .wm-hover-pill, .wm-search-here, .wm-loading) {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+  }
+}
+html[data-vx-solid="1"] #minimap {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+html[data-vx-solid="1"][data-vx-finish="smoke"] #minimap {
+  background: linear-gradient(180deg, #323842 0%, #1a1e24 100%);
+}
+html[data-vx-solid="1"][data-vx-finish="opal"] #minimap {
+  background: linear-gradient(180deg, #eef3f7 0%, #cbd7e0 100%);
+}
+html[data-vx-solid="1"] #minimap .mm-key { background: #101519; }
+html[data-vx-solid="1"] #world-map {
+  --wm-surface: #121215;
+  --wm-surface-hi: #16161A;
+  --wm-well: #1C1C21;
+  --wm-blur: none;
+}
+html[data-vx-solid="1"] #world-map :is(.wm-search-row, .wm-search-body, .wm-cat-pill, .wm-route-card, .wm-qj-pill, .wm-tools, .wm-close, .wm-places, .wm-hint, .wm-stops, .wm-hover-pill, .wm-search-here, .wm-loading) {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+/* Accessibility: higher contrast */
+@media (prefers-contrast: more) {
+  #minimap {
+    box-shadow: 0 0 0 1.5px rgb(255 255 255 / 0.6) inset, 0 8px 20px rgb(0 0 0 / 0.72);
+  }
+  #minimap .mm-key {
+    border-color: rgb(255 255 255 / 0.55);
+    opacity: 1;
+  }
+  #world-map {
+    --wm-border: rgba(244, 241, 234, 0.44);
+    --wm-border-hi: rgba(244, 241, 234, 0.72);
+    --wm-ink-dim: rgba(244, 241, 234, 0.88);
+    --wm-ink-faint: rgba(244, 241, 234, 0.72);
+  }
+}
+
+/* Accessibility: reduced motion (media query + user toggle html[data-vx-motion="reduce"]) */
+@media (prefers-reduced-motion: reduce) {
+  #minimap,
+  #minimap .mm-rim,
+  #minimap .mm-key,
+  #world-map,
+  #world-map .wm-search,
+  #world-map .wm-route-card,
+  #world-map .wm-qj-pill,
+  #world-map .wm-spin {
+    transition-duration: 0.001ms !important;
+    animation: none !important;
+  }
+}
+html[data-vx-motion="reduce"] #minimap,
+html[data-vx-motion="reduce"] #minimap .mm-rim,
+html[data-vx-motion="reduce"] #minimap .mm-key,
+html[data-vx-motion="reduce"] #world-map,
+html[data-vx-motion="reduce"] #world-map .wm-search,
+html[data-vx-motion="reduce"] #world-map .wm-route-card,
+html[data-vx-motion="reduce"] #world-map .wm-qj-pill,
+html[data-vx-motion="reduce"] #world-map .wm-spin {
+  transition-duration: 0.001ms !important;
+  animation: none !important;
+}

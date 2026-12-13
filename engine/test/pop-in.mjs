@@ -46,7 +46,7 @@ test('sleeping mesh cars default on for all devices (160 m unconstrained, 100 m 
 })
 
 test('non-mesh sleeping cars carve wheel wells on their finest exterior LOD on all devices and always feed 3D wheels', () => {
-  const streetSrc = read('../page/street.ts')
+  const streetSrc = read('../page/street/models-render.ts')
   const streetfacesSrc = read('../page/streetfaces.ts')
   const livingWiringSrc = read('../page/main/living-wiring.ts')
   assert.match(streetSrc, /carveSleeping\s*=\s*!m\.heroMesh\s*&&\s*ext\.length > 0/, 'street.ts carves finest sleeping non-mesh LOD on all devices')

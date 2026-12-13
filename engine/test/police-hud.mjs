@@ -26,8 +26,7 @@ const check = (ok, what) => {
 const indexHtml = readFileSync(join(import.meta.dirname, '..', 'page', 'index.html'), 'utf8')
 const indexStyles = [...indexHtml.matchAll(/<style[^>]*>([\s\S]*?)<\/style>/g)].map((m) => m[1]).join('\n')
 const hwCss = readFileSync(join(import.meta.dirname, '..', 'kit', 'css', 'hardware-v2.css'), 'utf8')
-const minimapTs = readFileSync(join(import.meta.dirname, '..', 'page', 'minimap.ts'), 'utf8')
-const minimapCss = /const STYLE = \/\* css \*\/ `([\s\S]*?)`\n/.exec(minimapTs)?.[1] ?? ''
+const minimapCss = readFileSync(join(import.meta.dirname, '..', 'page', 'minimap', 'minimap.css'), 'utf8')
 
 const HARNESS = `<!doctype html>
 <html data-hud="wheel" data-vx-finish="alloy" class="arrived"><head><meta charset="utf-8">

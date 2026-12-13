@@ -51,7 +51,7 @@ cueCache.invalidate()
 cueCache.get('1920x1080|0|0|0|0|0|2|BFly|1', 564)
 check(cueReads === 5, `explicit invalidate() forces a fresh read (${cueReads})`)
 
-const hudSrc = readFileSync(new URL('../page/play-hud.ts', import.meta.url), 'utf8')
+const hudSrc = readFileSync(new URL('../page/play-hud/hud.ts', import.meta.url), 'utf8')
 const readIdx = hudSrc.indexOf('cueGeom = cueLayout.get(')
 const aimWriteIdx = hudSrc.indexOf("html.classList.toggle('aim-body', wantAimBody)")
 const drawerWriteIdx = hudSrc.indexOf("html.classList.toggle('drawer', drawer)")

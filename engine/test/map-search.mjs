@@ -343,7 +343,7 @@ assert.equal(clustered.items[1].lead.poi.id, 'far')
   assert.deepEqual(resolveDestinationDetails({ name: 'Van Ness Auto Store', categoryLabel: 'Auto Store', isGarage: false }).tags, [], 'a store pin has no respray')
 
   // BayOS CSS & isolation contracts in engine/page/minimap.ts
-  const mmSrc = readFileSync(join(import.meta.dirname, '..', 'page', 'minimap.ts'), 'utf8')
+  const mmSrc = readFileSync(join(import.meta.dirname, '..', 'page', 'minimap', 'minimap.css'), 'utf8') + readFileSync(join(import.meta.dirname, '..', 'page', 'minimap', 'system.ts'), 'utf8')
   assert.match(mmSrc, /data-vx-surface['",\s]+software/)
   assert.match(mmSrc, /data-vx-modal-open/)
   assert.match(mmSrc, /rgba\(18, 18, 21, 0\.88\)/)
