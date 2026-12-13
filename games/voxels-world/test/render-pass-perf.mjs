@@ -15,6 +15,7 @@ import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { mock } from 'node:test'
+import { readSource } from '../../../engine/test/lib/page-source.mjs'
 
 // Polyfill WebGPU flag globals and browser location for Node headless mock-device runs.
 globalThis.location ??= { href: 'http://127.0.0.1/', search: '' }
@@ -415,8 +416,8 @@ console.log('\n5. far.ts Early-Z pipeline states & velocity MRT (#1181)')
 console.log('\n6. volumetric clouds fold & zero per-frame alloc guards (#1182)')
 {
   const vcSrc = readFileSync(new URL('../../../engine/page/volumetric-clouds.ts', import.meta.url), 'utf8')
-  const shadeSrc = readFileSync(new URL('../../../engine/page/march-shade.ts', import.meta.url), 'utf8')
-  const marchSrc = readFileSync(new URL('../../../engine/page/march.ts', import.meta.url), 'utf8')
+  const shadeSrc = readSource(new URL('../../../engine/page/march-shade.ts', import.meta.url), 'utf8')
+  const marchSrc = readSource(new URL('../../../engine/page/march.ts', import.meta.url), 'utf8')
   const wheelsSrc = readFileSync(new URL('../../../engine/page/wheels.ts', import.meta.url), 'utf8')
   const waterSrc = readFileSync(new URL('../../../engine/page/water.ts', import.meta.url), 'utf8')
   const letterSrc = readFileSync(new URL('../../../engine/page/letterlight.ts', import.meta.url), 'utf8')
@@ -862,10 +863,10 @@ console.log('\n8. per-pass GPU timestamp profiling, fallback & overhead (#1596)'
 // ── 9. cs_vis & march-shade.ts register-pressure, ALU & texture-fetch guardrails (#1597) ────────────────────────
 console.log('\n9. cs_vis & march-shade.ts occupancy, ALU & fetch guardrails (#1597)')
 {
-  const traceSrc = readFileSync(new URL('../../../engine/page/march-trace.ts', import.meta.url), 'utf8')
-  const shadeSrc = readFileSync(new URL('../../../engine/page/march-shade.ts', import.meta.url), 'utf8')
+  const traceSrc = readSource(new URL('../../../engine/page/march-trace.ts', import.meta.url), 'utf8')
+  const shadeSrc = readSource(new URL('../../../engine/page/march-shade.ts', import.meta.url), 'utf8')
   const wgslSrc = readFileSync(new URL('../../../engine/page/march-shade-wgsl.ts', import.meta.url), 'utf8')
-  const marchSrc = readFileSync(new URL('../../../engine/page/march.ts', import.meta.url), 'utf8')
+  const marchSrc = readSource(new URL('../../../engine/page/march.ts', import.meta.url), 'utf8')
 
   const tracePixelBody = traceSrc.slice(traceSrc.indexOf('fn tracePixel('), traceSrc.indexOf('@compute @workgroup_size(8, 8)\nfn cs_vis('))
   const traceCallCount = (tracePixelBody.match(/\btrace\(/g) ?? []).length

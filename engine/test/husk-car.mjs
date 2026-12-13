@@ -15,6 +15,7 @@ import { GLASS_WGSL, HUSK_WORLD_WGSL, huskChunkBytes, huskDrawPlan, huskMaskGlas
 import { CAR_REC_WORDS, LIT_INSTANCED_SHADER_WGSL, LIT_NO_WORLD_WGSL, LIT_WGSL, LIT_WORDS } from '../page/oracle-glb.ts'
 import { crashGridShown, VehicleDeformation } from '../page/crash-field.ts'
 import { manifestFloorMm, manifestWheelCells, readWheelManifest } from '../sf/wheel-manifest.mjs'
+import { readSource } from './lib/page-source.mjs'
 
 const { HUSK_UNIT, HUSK_STREET_MODELS, huskCarHasDamage, huskCarNeedsCarved, huskCarParam, huskCarsParam, huskModelMatrix, huskPackUrls, huskStreetModels, huskVariantFor, huskVisibleRanges, planHuskLevelsMulti, transformPoint } = huskCar
 const { decodeHuskPack, huskWheels } = huskPack
@@ -94,7 +95,7 @@ const manifest = { car_length_mm: 4600, wheels: { wheels: {
 // and its own wheels, and by day a whole car was dimmed at once from five rays at its roof. What a GPU frame shows
 // (the colours) is not checked here; this holds the wiring a frame depends on.
 {
-  const read = (p) => readFileSync(join(here, p), 'utf8')
+  const read = (p) => readSource(join(here, p), 'utf8')
   const view = read('page/husk-view.ts'), pass = read('page/husk-street.ts'), overlays = read('../games/voxels-world/places/sf/main/frame-overlays.ts'), boot = read('../games/voxels-world/places/sf/main/stage-boot.ts')
   const shader = LIT_INSTANCED_SHADER_WGSL + HUSK_WORLD_WGSL + GLASS_WGSL
   // The shader's group 1 and the layout's entries agree, binding for binding; materialTex lives per-part in group 0.
@@ -156,7 +157,7 @@ const manifest = { car_length_mm: 4600, wheels: { wheels: {
 // stayed sunlit. And the mesh's ambient was the overlay's flat fill alone: at night its door read a fifth of the voxel
 // car's, which also takes the night's fill, the street's bounce and the room light (march.ts \`ambientLight\`).
 {
-  const read = (p) => readFileSync(join(here, p), 'utf8')
+  const read = (p) => readSource(join(here, p), 'utf8')
   const { WHEELS_WGSL } = await import('../page/wheels.ts')
   const src = read('page/wheels.ts')
   assert.match(WHEELS_WGSL, /@group\(1\) @binding\(0\) var<uniform> g: Globals;\n@group\(1\) @binding\(1\) var sunMap: texture_2d_array<f32>;/, 'wheels: group 1 binds the march globals and sun maps')
@@ -766,7 +767,7 @@ if (process.env.VW_HUSK_RECORD && process.env.VW_HUSK_PACK) {
   assert.deepEqual(huskPackUrls('rove', 'phone'), ['husk/rove.phone.bin', '/workbench/asset/husk/rove.phone.bin'])
   assert.equal(huskPack.HUSK_PHONE_MAX_BYTES, huskCar.HUSK_PHONE_MAX_BYTES, 'single owner for HUSK_PHONE_MAX_BYTES')
 
-  const read = (p) => readFileSync(join(here, p), 'utf8')
+  const read = (p) => readSource(join(here, p), 'utf8')
   const boot = read('../games/voxels-world/places/sf/main/tier2.ts'), loop = read('../games/voxels-world/places/sf/main/frame-loop.ts'), overlays = read('../games/voxels-world/places/sf/main/frame-overlays.ts'), pass = read('page/husk-street.ts'), streetSrc = read('../kits/open-world/street/models-render.ts') + '\n' + read('../kits/open-world/street/traffic-system.ts'), piecesSrc = read('page/pieces.ts'), sceneSrc = read('../games/voxels-world/places/sf/main/frame-scene.ts')
   assert.match(piecesSrc, /if \(!piece\.cell \|\| !piece\.count \|\| piece\.ghost \|\| piece\.meshDrawn \|\| piece\.hero\) continue/, 'pieces.castShadows skips mesh-drawn HSK1 and HMS1 hero cars (zero voxel shadow fallback, #1141)')
   assert.match(sceneSrc, /heroRef\.castShadows\(dynShadows, heroShadowCastersScratch\)/, 'frame-scene wires HMS1 mesh LOD shadow casters')
@@ -910,7 +911,7 @@ if (process.env.VW_HUSK_RECORD && process.env.VW_HUSK_PACK) {
   ], 'detached DOOR_FL hides door trim and front-left door glass along with door panel')
 
   // 3. Street pass, street.ts, and living.ts wiring verification.
-  const read = (p) => readFileSync(join(here, p), 'utf8')
+  const read = (p) => readSource(join(here, p), 'utf8')
   const passSrc = read('page/husk-street.ts'), streetSrc = read('../kits/open-world/street/models-render.ts'), livingSrc = read('../kits/vehicles/living/controller.ts')
   assert.match(passSrc, /if \(!huskCarNeedsCarved\(p\.car\) && !huskCarHasHiddenRanges\(p\.car\) && !ce && !dh\) m\.batchedByLevel\[p\.level\]\+\+/, 'closed intact cars keep 1-call instanced batching')
   assert.match(passSrc, /huskDoorModelMatrix\(doorWorld, world, doorHinge, curDoorFL\)\n\s+huskDoorModelMatrix\(doorPrevWorld, prevWorld, doorHinge, prevDoorFL\)/, 'open door writes both world and prevWorld for TAA velocity')

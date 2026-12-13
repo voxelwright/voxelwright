@@ -17,6 +17,7 @@ import { test } from 'node:test'
 import { ASPHALT, ASPHALT_LOOK_WGSL, ASPHALT_WET_WGSL, asphaltCrackFade, asphaltCrackMask, asphaltLookWgsl, asphaltLum, asphaltStyleScale, asphaltWetGain, asphaltWetNight, asphaltWetWgsl } from '../page/asphalt-look.ts'
 import { palette } from '../page/palette.ts'
 import { readVisualStyle } from '../page/style.ts'
+import { readSource } from './lib/page-source.mjs'
 
 // WGSL's keywords and reserved words (W3C WGSL, sections 15.1 and 15.2) and the few the skill says to avoid besides.
 const RESERVED = new Set(`alias break case const const_assert continue continuing default diagnostic discard else enable
@@ -183,7 +184,7 @@ test('crack field produces sparse sharp fissures with zero closed contour loops 
 })
 
 test('march-shade does not micro-bevel asphalt carriageway terraces (prevents bright stepped-seam glints & crosswalk creases)', () => {
-  const marchShade = readFileSync(new URL('../page/march-shade.ts', import.meta.url), 'utf8')
+  const marchShade = readSource(new URL('../page/march-shade.ts', import.meta.url), 'utf8')
   const m = marchShade.match(/let\s+canBevel\s*=\s*([^;]+);/)
   assert.ok(m, 'canBevel definition found in march-shade.ts')
   assert.doesNotMatch(m[1], /\bstuff\s*==\s*6u\b/, `asphalt road (stuff == 6u) must not be micro-beveled: ${m[0]}`)
@@ -410,8 +411,8 @@ test('the guide gives the wet-night shader values for each launch option', () =>
 })
 
 test('every place the wet mirror roughness is worked out goes through asphWetRough (one GGX lobe, one denoiser)', () => {
-  const shade = readFileSync(new URL('../page/march-shade.ts', import.meta.url), 'utf8')
-  const trace = readFileSync(new URL('../page/march-trace.ts', import.meta.url), 'utf8')
+  const shade = readSource(new URL('../page/march-shade.ts', import.meta.url), 'utf8')
+  const trace = readSource(new URL('../page/march-trace.ts', import.meta.url), 'utf8')
   const sites = (src) => [...src.matchAll(/mix\(mix\((\w+), 0\.24, (?:wp\.)?localWet\), 0\.045, (?:wp\.)?puddle\)/g)].map((m) => src.slice(Math.max(0, m.index - 14), m.index))
   const shadeSites = sites(shade), traceSites = sites(trace)
   assert.equal(shadeSites.length, 1, 'march-shade: the inline mirror')
@@ -424,7 +425,7 @@ test('every place the wet mirror roughness is worked out goes through asphWetRou
 
 test('lamp visibility uses the traced origin, sampled direction and first hit on both reflection paths', () => {
   for (const [file, trace] of [['march-shade', 'shadeTrace'], ['march-trace', 'reflTrace']]) {
-    const src = readFileSync(new URL(`../page/${file}.ts`, import.meta.url), 'utf8')
+    const src = readSource(new URL(`../page/${file}.ts`, import.meta.url), 'utf8')
     const calls = [...src.matchAll(/wetLampHeads\((\w+), (\w+), (\w+)\.t,/g)]
     assert.equal(calls.length, 1, file)
     const [[, origin, direction, hit]] = calls

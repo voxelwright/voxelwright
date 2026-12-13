@@ -15,16 +15,21 @@
 //
 //   node engine/test/webkit-gpu-lifecycle.mjs
 import { strict as assert } from 'node:assert'
+import { spawnSync } from 'node:child_process'
 import { readdirSync, readFileSync } from 'node:fs'
 import { join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { readSource } from './lib/page-source.mjs'
 
 Object.defineProperty(globalThis, 'navigator', {
   value: { maxTouchPoints: 0, userAgent: 'Safari' },
   configurable: true,
 })
 globalThis.screen = { width: 1728, height: 924 }
-globalThis.location = { search: '?gtao=0&sun_compute=0&gi=0' }
+// Section 4 boots the marcher with no URL switches. They are read once per process (march/config.ts, #1603), so
+// that section runs in a child process of this script (`--phase2b`), which runs nothing else.
+const PHASE2B = process.argv.includes('--phase2b')
+globalThis.location = { search: PHASE2B ? '' : '?gtao=0&sun_compute=0&gi=0' }
 globalThis.GPUBufferUsage = { MAP_READ: 1, MAP_WRITE: 2, COPY_SRC: 4, COPY_DST: 8, INDEX: 16, VERTEX: 32, UNIFORM: 64, STORAGE: 128, INDIRECT: 256, QUERY_RESOLVE: 512 }
 globalThis.GPUTextureUsage = { COPY_SRC: 1, COPY_DST: 2, TEXTURE_BINDING: 4, STORAGE_BINDING: 8, RENDER_ATTACHMENT: 16 }
 globalThis.GPUShaderStage = { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 }
@@ -39,6 +44,11 @@ const failures = []
 const check = (ok, what) => {
   console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`)
   if (!ok) failures.push(what)
+}
+
+if (PHASE2B) {
+  await phase2b()
+  process.exit(failures.length ? 1 : 0)
 }
 
 function extractFn(wgsl, name) {
@@ -414,8 +424,15 @@ console.log('\n3. march.ts cold-pipeline pacing and non-overwrite cache guard')
 // ── 4. march.ts Phase 2B deferred Frame-1 critical set & USE_GTAO=1 guard (#840) ────────────────────────────────────
 console.log('\n4. march.ts Phase 2B deferred Frame-1 pipelines and USE_GTAO=1 guard')
 {
-  globalThis.location = { search: '' }
-  const { MIRRORS: M2, SHADOWS: S2, marcher: marcher2 } = await import('../page/march.ts?phase2b=1')
+  const child = spawnSync(process.execPath, ['--no-warnings', fileURLToPath(import.meta.url), '--phase2b'], { encoding: 'utf8' })
+  process.stdout.write(child.stdout)
+  if (child.stderr) process.stderr.write(child.stderr)
+  for (const line of child.stdout.split('\n')) if (line.startsWith('  FAIL ')) failures.push(line.slice(7))
+  check(child.status === 0 || /^  FAIL /m.test(child.stdout), `phase 2B child process ran (status ${child.status})`)
+}
+
+async function phase2b() {
+  const { MIRRORS: M2, SHADOWS: S2, marcher: marcher2 } = await import('../page/march.ts')
   const createdMods = []
   const asyncRender = []
   const asyncCompute = []
@@ -858,7 +875,7 @@ console.log('\n6. WebKit #1573 Metal compile-queue stall & boot-probe guards')
   check(/setPodiumActive[\s\S]{0,300}heroRenderer\?\.warmMode/.test(tier2Src),
     'main/tier2.ts warms mirrored hero variants when entering Podium')
 
-  const piecesSrc = readFileSync(join(engineRoot, 'page/pieces.ts'), 'utf8')
+  const piecesSrc = readSource(join(engineRoot, 'page/pieces.ts'), 'utf8')
   check(/if\s*\(isWebKitBrowser\)\s*\{[\s\S]{0,400}await compile\(/.test(piecesSrc),
     'pieces.ts compiles direct piece pipelines sequentially on WebKit')
   check(/if\s*\(isWebKitBrowser\)\s*\{[\s\S]{0,1200}alphaPipes = ap/.test(piecesSrc),

@@ -22,6 +22,7 @@ import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { brotliCompressSync } from 'node:zlib'
 import { installWebKitResponse } from '../../../engine/test/webkit-response.mjs'
+import { readSource } from '../../../engine/test/lib/page-source.mjs'
 
 // Mock WebGPU constants and phone-like browser globals before importing page modules.
 Object.defineProperty(globalThis, 'navigator', {
@@ -1499,7 +1500,7 @@ console.log('\n10. Wave 7B-1: phone storefront atlas rows, rewind budget, HeroHe
   const walkinSrc = readFileSync(new URL('../../../engine/page/walkin-interiors.ts', import.meta.url), 'utf8')
   const neighSrc = readFileSync(new URL('../src/neighborhood.ts', import.meta.url), 'utf8')
   const farSrc = readFileSync(new URL('../../../engine/page/far.ts', import.meta.url), 'utf8')
-  const glowSrc = readFileSync(new URL('../../../engine/page/glow.ts', import.meta.url), 'utf8')
+  const glowSrc = readSource(new URL('../../../engine/page/glow.ts', import.meta.url), 'utf8')
   check(neighSrc.includes("rows: DEVICE === 'phone' ? 8 : undefined"), 'neighborhood.ts caps phone storefront-sign-atlas to 8 rows (2 MB)')
   check(walkinSrc.includes("DEVICE === 'phone' ? { rows: 4 }") && walkinSrc.includes('signsPass.destroy()'),
     'walkin-interiors.ts caps phone atlas to 4 rows (1 MB) and destroys signsPass when leaving storefronts')
@@ -1542,7 +1543,7 @@ console.log('\n10. Wave 7B-1: phone storefront atlas rows, rewind budget, HeroHe
   const bootSrc = readFileSync(new URL('../places/sf/main/boot.ts', import.meta.url), 'utf8')
   const moverSrc = readFileSync(new URL('../../../engine/page/mover.ts', import.meta.url), 'utf8')
   const baySrc2 = readFileSync(new URL('../../../engine/page/bay.ts', import.meta.url), 'utf8')
-  const piecesSrc = readFileSync(new URL('../../../engine/page/pieces.ts', import.meta.url), 'utf8')
+  const piecesSrc = readSource(new URL('../../../engine/page/pieces.ts', import.meta.url), 'utf8')
   const streetSrc = readFileSync(new URL('../../../kits/open-world/street/models-render.ts', import.meta.url), 'utf8')
   const livingSrc = readFileSync(new URL('../../../kits/vehicles/living/controller.ts', import.meta.url), 'utf8') + '\n' + readFileSync(new URL('../../../kits/vehicles/living/skin.ts', import.meta.url), 'utf8')
   check(bootSrc.includes('need(c, x, z, x + 1, z + 1, 16)') && moverSrc.includes('need(core, target[0], target[1], target[0] + 1, target[1] + 1, 16, 8000)'),

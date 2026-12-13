@@ -225,7 +225,9 @@
     "engine/page/world.ts": "lines:^class Pool|^update\\(eye:|^private (replan|send|tidy|take|flush)\\(",
     "engine/page/worker.ts": "lines:edits_room\\(|make_sector\\(|postMessage\\(answer",
     "engine/page/mover.ts": "lines:world_budget|edits_room\\(|bodies_words\\(|postMessage\\(",
-    "engine/page/march.ts": "lines:^const (warmVis|requireVisPipeline|warmShade|requireShadePipeline) =|tend\\(encoder",
+    "engine/page/march.ts": "lines:^export function (warmVis|requireVisPipeline|warmShade|requireShadePipeline)\\(|tend\\(encoder",
+    "engine/page/march/pipelines.ts": "lines:^export function (warmVis|requireVisPipeline|warmShade|requireShadePipeline)\\(|tend\\(encoder",
+    "engine/page/march/types.ts": "lines:^export function (warmVis|requireVisPipeline|warmShade|requireShadePipeline)\\(|tend\\(encoder",
     "engine/probe/gpu.ts": "lines:^export async function (openGpu|pace|passTime)|^export function (attachGpuLedger|offscreen)",
     "engine/test/bench.mjs": "lines:^const SLOWER =",
     "engine/test/webkit-footprint.mjs": "lines:^export const (LIMIT_MB|BUDGET_MB) =",
@@ -243,17 +245,20 @@
   },
   ".agents/skills/rendering/SKILL.md": {
     "engine/probe/gpu.ts": "lines:^export const (NEAR|DEPTH|GLOWS_OVER)\\b",
-    "engine/page/glow.ts": "lines:^const (DAY_EXPOSURE|NIGHT_EXPOSURE) =|let threshold = mix\\(",
     "engine/page/taa-config.ts": "lines:^export const HALTON_COUNT",
-    "engine/page/march-trace.ts": "lines:if \\(finalD > staticD",
+    "engine/page/march-trace/gbuffer.ts": "lines:if \\(finalD > staticD",
     "engine/page/sky-lut.ts": "lines:^(planetRadiusKm|atmosphereRadiusKm|aerialMaxDistanceKm|sunIlluminance):",
     "engine/page/dynamic-shadows.ts": "lines:^export const DEFAULT_CASCADE_RADII|depthBiasSlopeScale:",
     "engine/page/gi.ts": "lines:^traceF32\\[(8|9|10)\\] = ",
     "games/voxels-world/places/sf/main/boot.ts": "lines:^const earlyFov = Number\\(",
     "engine/page/bay.ts": "lines:^(gi|restir|maxRenderScale|froxelDims): ",
     "engine/page/lights.ts": "lines:const scale = dHalf > 1 \\? dHalf \\* dHalf : 1",
-    "engine/page/march-shade.ts": "lines:let srcR = max\\(l\\.extra\\.x, 1\\.0\\);|let ripple = vec2f\\(noise2\\(p\\.xz",
-    "engine/page/march.ts": "lines:\\[.#8f959c.,"
+    "engine/page/march-shade/finish.ts": "lines:let srcR = max\\(l\\.extra\\.x, 1\\.0\\);|let ripple = vec2f\\(noise2\\(p\\.xz",
+    "engine/page/march-shade/lights.ts": "lines:let srcR = max\\(l\\.extra\\.x, 1\\.0\\);|let ripple = vec2f\\(noise2\\(p\\.xz",
+    "engine/page/march/materials.ts": "lines:\\[.#8f959c.,",
+    "engine/page/glow/bloom.ts": "lines:^export const (DAY_EXPOSURE|NIGHT_EXPOSURE) =|let threshold = mix\\(",
+    "engine/page/glow/exposure.ts": "lines:^export const (DAY_EXPOSURE|NIGHT_EXPOSURE) =|let threshold = mix\\(",
+    "engine/page/glow/tonemap.ts": "lines:^export const (DAY_EXPOSURE|NIGHT_EXPOSURE) =|let threshold = mix\\("
   },
   ".agents/skills/rigid-bodies/SKILL.md": {
     "engine/core/src/bodies/breakup.rs": "lines:^(?:pub\\(super\\) )?pub const (G|STEP):|^(?:pub\\(super\\) )?const (POINTS|LUMP_POINTS|SMALL|CONTACT_TTL|STEPS|FEW_STEPS|MANY|STILL_SPEED|STILL_SPIN|STILL_FOR|FLAT|EDGE|OLD|MOST|DEBRIS|CRASH_LUMPS|WHOLE|HARD|APART|PART|BREAKS|CHUNK|TALL_BLOCK):|^(?:pub\\(super\\) )?const (KEPT|FACES|OF_A_FACE|ROUNDS|PILE_ROUNDS|SETTLED):|if found\\.len\\(\\) <= KEPT|let rebounds: Vec<f32>|fn (keep|push_touch|carried)\\(|let loose = |let qx = \\(local_ra\\[0\\] \\* 2\\.0\\)|fn (advance|step|rest|take|shatter|turn_resist|set_budget|debris_small_limit|retire_oldest_debris|keep|contact_feature_key|squared|set_pose)\\(|pub fn new\\(id: u32, cells|for round in 0\\.\\.8|let ease = \\(\\(t\\.depth|let (bounce|rebound) = |b\\.spin = scale\\(b\\.spin, 1\\.0 - 0\\.4|0\\.03 \\} else if vehicles|has_cache && t\\.closing|let s = crate::solver::DEFAULT_WARM_START_SCALE|t\\.pushed > HARD|scale\\(unit\\(r\\), 6\\.0\\)|let parts = \\(whole\\.count / 40\\)|support_jobs\\[0\\]\\.step\\(|Tier::(Phone|Tablet|Desktop) => (32|48|72|240|320|DEBRIS),",
@@ -416,7 +421,7 @@
     "engine/page/smoke-grid.ts": "lines:^export const SMOKE_(GRID|CELL)_SIZE|^const (PRESSURE_ITERS|SOR_OMEGA)",
     "engine/page/billows.ts": "lines:^const (MAX_BLASTS|MAX_BLAST_AGE)\\b",
     "engine/page/steer.ts": "lines:const dt = Math\\.min\\(0\\.1",
-    "engine/page/march-trace.ts": "lines:if \\(finalD > staticD",
+    "engine/page/march-trace/gbuffer.ts": "lines:if \\(finalD > staticD",
     "games/voxels-world/places/sf/main/frame-overlays.ts": "lines:^export const OVERLAY_STAGES = "
   },
   ".agents/skills/voxel-world/SKILL.md": {
@@ -873,10 +878,10 @@
   },
   "guide/engine-looks.md": {
     "engine/page/looks.ts": "lines:^export (const (LOOK_THEME_IDS|LOOK_THEMES|MOTION_TILE_K)|function (getLookTheme|isLookThemeId|loadSavedLookTheme|saveLookTheme|prefersReducedMotion|isMotionBlurActive|isDofActive|isLookCompositeActive|packLookUniforms)|interface (LookThemeSpec|LookBuffers|DofSettings|GlowLookInput))",
-    "engine/page/glow.ts": "lines:^export type GlowPass =|warmLook\\(\\): Promise<boolean>",
     "engine/page/taa.ts": "lines:^export function halton64Jitter|^export interface FrameInterpInput|interpolateFrame\\(",
     "engine/page/photo.ts": "lines:^export (const (PHOTO_MIN_SAMPLES|PHOTO_MAX_SAMPLES|PHOTO_DEFAULT_SAMPLES|PHOTO_PRESETS)|async function createPhotoMode|interface (PhotoConfig|PhotoModePass))",
-    "engine/test/postfx-themes.mjs": "lines:Test [1-9] \\("
+    "engine/test/postfx-themes.mjs": "lines:Test [1-9] \\(",
+    "engine/page/glow/types.ts": "lines:^export type GlowPass =|warmLook\\(\\): Promise<boolean>"
   },
   "guide/engine-page.md": {
     "games/voxels-world/test/shop-windows.mjs": "file",
@@ -895,7 +900,6 @@
     "engine/page/main/types.ts": "lines:bay_street|world_display_cut_tag|world_edit_walk_in",
     "engine/page/pillars-loop.ts": "lines:editsFromSnapshot|applySnapshotEdits",
     "games/voxels-world/places/sf/main/play-features.ts": "lines:walkInLand|^put[(][)]|commitCells|recoverShop|shopWindows|walkInShell|recoverWalkIn|moverEdit",
-    "engine/page/glow.ts": "lines:^export const DISPLAY_TRANSFORM_WGSL|exposure: \\(\\) => lastExposure|SCOPE|scope(Size|Depth|Binds)|scope ===|warmPortalVariant|portalMaking|portalPipes|lens[A-Z]|inverseMetres|^let (blur|soft|radius|focus) =|^col = mix|^return uv - d|^return 1[.]0 - 0[.]32",
     "engine/page/looks.ts": "lines:SCOPE|lens[A-Z]|dpdx[(]outCol|outCol .*change[.]r|planeInkEdge[(]|^outCol = mix[(]outCol, (lk[.]inkCol|tube)|^outCol = retrowaveSky|skyGrid|gLine [*]",
     "engine/page/save.ts": "lines:^const (SATIN_FINISH|keepRespray)|^reconcile|^const merge = mergers|^const value = mine[.]at",
     "engine/page/workbench.ts": "lines:HUSK_PAINT_FINISHES\\.matteWrap",
@@ -915,6 +919,7 @@
     "games/voxels-world/places/sf/main/car-entry-runtime.ts": "file",
     "kits/characters/character-borrow.ts": "file",
     "kits/characters/characters.ts": "file",
+    "kits/characters/characters-wgsl.ts": "file",
     "kits/characters/character-graph.ts": "file",
     "kits/characters/character-anim.ts": "file",
     "kits/test/character-graph.mjs": "file",
@@ -931,7 +936,23 @@
     "engine/page/world.ts": "lines:supportHits|displayLive|editsFromSnapshot|walkInCutSurvives|solidCells|lastCut|newer[.]|remaining = this[.]options[.]merge|uploadBytes|editBytes|onRetireWalkIns|walkInGroup|reserved[.]|remaining = this[.]maxEditsBytes|^if [(]e[.]words[.]byteLength <= remaining|^remaining -= e[.]words|covers[?]|covers[.]push|^const wide = radius|^const (side|below) = wide|y [+] 176|ownershipMasks|rowMask|pendingDisplayHits|uncoveredDisplayCut|^if [(]b\\[0\\] < x1|recoverWalkIn|^return b\\[0\\] < x1|recovered[.]words|e[.]transient|surfaceReach|columnEdits|seamRange|pad === 1|lastFineSeq|if \\(follow|holdsFiner|history \\?|if \\((below|above)\\)|y0 - 2 [*] pad|this[.]touch\\(edit, false, at\\)|heights.*pad|^const MISSING|^class Pool|^class Level|label: '(trees|boxes)'|^private hire\\(|maxWorkerWasmBytes|coreReverted|corePending|previousCore|writeBuffer\\(this.topBuffer|sameCore|this[.]coreModule|other[.]coreModule|invalidateCoreSectors|level[.]previousCore|old[.]includes|state >= READY|^if .level[.]state.*READY|^trade[(]|world[.]moved|rejectedCore|bootCore|workerBuild|sectorBuild|peer[.]lose|coreFails|dropPendingTakes|this[.]hire|this[.]rehires|firstCoreAsk|staleCore|msg[.]failed|holdColumn|lose[(][)]",
     "engine/page/gi-world.ts": "lines:glassClassWgsl|windowGlass",
     "engine/page/march.ts": "lines:glassClassWgsl|displayPane|sunlitText|^fn sunlit[(]|var L = level|SUN_AROUND [*] SUN_TILE|g[.]sunLevel|^let tile = u32[(]at[.]x|sl[.]drawn0|word >> [(]tile|^return -1[.]0;|fineScale|nightPaint|nightRed =|^export const SHADOWS|^export interface (View|Marcher)|^reshade\\(|^farCover\\(|^export const (AUTOTILE|TERRACE_SUN_ON)|^let (fade|crisp|structural|paved|masonry) = |let SUN_LIGHT|const overcast =|0[.]8 [*] overcast|skySh|ambientLight|shBuffer|createSkyShFallback|march-skysh-fallback",
+    "engine/page/march/capture.ts": "lines:glassClassWgsl|displayPane|sunlitText|^fn sunlit[(]|var L = level|SUN_AROUND [*] SUN_TILE|g[.]sunLevel|^let tile = u32[(]at[.]x|sl[.]drawn0|word >> [(]tile|^return -1[.]0;|fineScale|nightPaint|nightRed =|^export const SHADOWS|^export interface (View|Marcher)|^reshade\\(|^farCover\\(|^export const (AUTOTILE|TERRACE_SUN_ON)|^let (fade|crisp|structural|paved|masonry) = |let SUN_LIGHT|const overcast =|0[.]8 [*] overcast|skySh|ambientLight|shBuffer|createSkyShFallback|march-skysh-fallback",
+    "engine/page/march/config.ts": "lines:glassClassWgsl|displayPane|sunlitText|^fn sunlit[(]|var L = level|SUN_AROUND [*] SUN_TILE|g[.]sunLevel|^let tile = u32[(]at[.]x|sl[.]drawn0|word >> [(]tile|^return -1[.]0;|fineScale|nightPaint|nightRed =|^export const SHADOWS|^export interface (View|Marcher)|^reshade\\(|^farCover\\(|^export const (AUTOTILE|TERRACE_SUN_ON)|^let (fade|crisp|structural|paved|masonry) = |let SUN_LIGHT|const overcast =|0[.]8 [*] overcast|skySh|ambientLight|shBuffer|createSkyShFallback|march-skysh-fallback",
+    "engine/page/march/draw.ts": "lines:glassClassWgsl|displayPane|sunlitText|^fn sunlit[(]|var L = level|SUN_AROUND [*] SUN_TILE|g[.]sunLevel|^let tile = u32[(]at[.]x|sl[.]drawn0|word >> [(]tile|^return -1[.]0;|fineScale|nightPaint|nightRed =|^export const SHADOWS|^export interface (View|Marcher)|^reshade\\(|^farCover\\(|^export const (AUTOTILE|TERRACE_SUN_ON)|^let (fade|crisp|structural|paved|masonry) = |let SUN_LIGHT|const overcast =|0[.]8 [*] overcast|skySh|ambientLight|shBuffer|createSkyShFallback|march-skysh-fallback",
+    "engine/page/march/globals.ts": "lines:glassClassWgsl|displayPane|sunlitText|^fn sunlit[(]|var L = level|SUN_AROUND [*] SUN_TILE|g[.]sunLevel|^let tile = u32[(]at[.]x|sl[.]drawn0|word >> [(]tile|^return -1[.]0;|fineScale|nightPaint|nightRed =|^export const SHADOWS|^export interface (View|Marcher)|^reshade\\(|^farCover\\(|^export const (AUTOTILE|TERRACE_SUN_ON)|^let (fade|crisp|structural|paved|masonry) = |let SUN_LIGHT|const overcast =|0[.]8 [*] overcast|skySh|ambientLight|shBuffer|createSkyShFallback|march-skysh-fallback",
+    "engine/page/march/lifecycle.ts": "lines:glassClassWgsl|displayPane|sunlitText|^fn sunlit[(]|var L = level|SUN_AROUND [*] SUN_TILE|g[.]sunLevel|^let tile = u32[(]at[.]x|sl[.]drawn0|word >> [(]tile|^return -1[.]0;|fineScale|nightPaint|nightRed =|^export const SHADOWS|^export interface (View|Marcher)|^reshade\\(|^farCover\\(|^export const (AUTOTILE|TERRACE_SUN_ON)|^let (fade|crisp|structural|paved|masonry) = |let SUN_LIGHT|const overcast =|0[.]8 [*] overcast|skySh|ambientLight|shBuffer|createSkyShFallback|march-skysh-fallback",
+    "engine/page/march/materials.ts": "lines:glassClassWgsl|displayPane|sunlitText|^fn sunlit[(]|var L = level|SUN_AROUND [*] SUN_TILE|g[.]sunLevel|^let tile = u32[(]at[.]x|sl[.]drawn0|word >> [(]tile|^return -1[.]0;|fineScale|nightPaint|nightRed =|^export const SHADOWS|^export interface (View|Marcher)|^reshade\\(|^farCover\\(|^export const (AUTOTILE|TERRACE_SUN_ON)|^let (fade|crisp|structural|paved|masonry) = |let SUN_LIGHT|const overcast =|0[.]8 [*] overcast|skySh|ambientLight|shBuffer|createSkyShFallback|march-skysh-fallback",
+    "engine/page/march/pipelines.ts": "lines:glassClassWgsl|displayPane|sunlitText|^fn sunlit[(]|var L = level|SUN_AROUND [*] SUN_TILE|g[.]sunLevel|^let tile = u32[(]at[.]x|sl[.]drawn0|word >> [(]tile|^return -1[.]0;|fineScale|nightPaint|nightRed =|^export const SHADOWS|^export interface (View|Marcher)|^reshade\\(|^farCover\\(|^export const (AUTOTILE|TERRACE_SUN_ON)|^let (fade|crisp|structural|paved|masonry) = |let SUN_LIGHT|const overcast =|0[.]8 [*] overcast|skySh|ambientLight|shBuffer|createSkyShFallback|march-skysh-fallback",
+    "engine/page/march/resources.ts": "lines:glassClassWgsl|displayPane|sunlitText|^fn sunlit[(]|var L = level|SUN_AROUND [*] SUN_TILE|g[.]sunLevel|^let tile = u32[(]at[.]x|sl[.]drawn0|word >> [(]tile|^return -1[.]0;|fineScale|nightPaint|nightRed =|^export const SHADOWS|^export interface (View|Marcher)|^reshade\\(|^farCover\\(|^export const (AUTOTILE|TERRACE_SUN_ON)|^let (fade|crisp|structural|paved|masonry) = |let SUN_LIGHT|const overcast =|0[.]8 [*] overcast|skySh|ambientLight|shBuffer|createSkyShFallback|march-skysh-fallback",
+    "engine/page/march/state.ts": "lines:glassClassWgsl|displayPane|sunlitText|^fn sunlit[(]|var L = level|SUN_AROUND [*] SUN_TILE|g[.]sunLevel|^let tile = u32[(]at[.]x|sl[.]drawn0|word >> [(]tile|^return -1[.]0;|fineScale|nightPaint|nightRed =|^export const SHADOWS|^export interface (View|Marcher)|^reshade\\(|^farCover\\(|^export const (AUTOTILE|TERRACE_SUN_ON)|^let (fade|crisp|structural|paved|masonry) = |let SUN_LIGHT|const overcast =|0[.]8 [*] overcast|skySh|ambientLight|shBuffer|createSkyShFallback|march-skysh-fallback",
+    "engine/page/march/types.ts": "lines:glassClassWgsl|displayPane|sunlitText|^fn sunlit[(]|var L = level|SUN_AROUND [*] SUN_TILE|g[.]sunLevel|^let tile = u32[(]at[.]x|sl[.]drawn0|word >> [(]tile|^return -1[.]0;|fineScale|nightPaint|nightRed =|^export const SHADOWS|^export interface (View|Marcher)|^reshade\\(|^farCover\\(|^export const (AUTOTILE|TERRACE_SUN_ON)|^let (fade|crisp|structural|paved|masonry) = |let SUN_LIGHT|const overcast =|0[.]8 [*] overcast|skySh|ambientLight|shBuffer|createSkyShFallback|march-skysh-fallback",
+    "engine/page/march/wgsl-lib.ts": "lines:glassClassWgsl|displayPane|sunlitText|^fn sunlit[(]|var L = level|SUN_AROUND [*] SUN_TILE|g[.]sunLevel|^let tile = u32[(]at[.]x|sl[.]drawn0|word >> [(]tile|^return -1[.]0;|fineScale|nightPaint|nightRed =|^export const SHADOWS|^export interface (View|Marcher)|^reshade\\(|^farCover\\(|^export const (AUTOTILE|TERRACE_SUN_ON)|^let (fade|crisp|structural|paved|masonry) = |let SUN_LIGHT|const overcast =|0[.]8 [*] overcast|skySh|ambientLight|shBuffer|createSkyShFallback|march-skysh-fallback",
     "engine/page/march-shade.ts": "lines:glassStock|windowGlass|displayPane|onScreenPane|cutGlint|kerbFace|markFinish|RETRO_PAINT|evalWetPuddle|pCi >= 254|lamp1|backlight|^let (surface|pigment|tint|display) =|^override (AUTOTILE|TERRACE_SUN)|^if \\(AUTOTILE|^fn terraceUpSun|^var<private> sunBlock|farHillW = smoothstep|waterPaleW = max|distEnd = select\\(5600|surfaceSkySH",
+    "engine/page/march-shade/common.ts": "lines:glassStock|windowGlass|displayPane|onScreenPane|cutGlint|kerbFace|markFinish|RETRO_PAINT|evalWetPuddle|pCi >= 254|lamp1|backlight|^let (surface|pigment|tint|display) =|^override (AUTOTILE|TERRACE_SUN)|^if \\(AUTOTILE|^fn terraceUpSun|^var<private> sunBlock|farHillW = smoothstep|waterPaleW = max|distEnd = select\\(5600|surfaceSkySH",
+    "engine/page/march-shade/finish.ts": "lines:glassStock|windowGlass|displayPane|onScreenPane|cutGlint|kerbFace|markFinish|RETRO_PAINT|evalWetPuddle|pCi >= 254|lamp1|backlight|^let (surface|pigment|tint|display) =|^override (AUTOTILE|TERRACE_SUN)|^if \\(AUTOTILE|^fn terraceUpSun|^var<private> sunBlock|farHillW = smoothstep|waterPaleW = max|distEnd = select\\(5600|surfaceSkySH",
+    "engine/page/march-shade/lights.ts": "lines:glassStock|windowGlass|displayPane|onScreenPane|cutGlint|kerbFace|markFinish|RETRO_PAINT|evalWetPuddle|pCi >= 254|lamp1|backlight|^let (surface|pigment|tint|display) =|^override (AUTOTILE|TERRACE_SUN)|^if \\(AUTOTILE|^fn terraceUpSun|^var<private> sunBlock|farHillW = smoothstep|waterPaleW = max|distEnd = select\\(5600|surfaceSkySH",
+    "engine/page/march-shade/lit-primary.ts": "lines:glassStock|windowGlass|displayPane|onScreenPane|cutGlint|kerbFace|markFinish|RETRO_PAINT|evalWetPuddle|pCi >= 254|lamp1|backlight|^let (surface|pigment|tint|display) =|^override (AUTOTILE|TERRACE_SUN)|^if \\(AUTOTILE|^fn terraceUpSun|^var<private> sunBlock|farHillW = smoothstep|waterPaleW = max|distEnd = select\\(5600|surfaceSkySH",
+    "engine/page/march-shade/sun-sky.ts": "lines:glassStock|windowGlass|displayPane|onScreenPane|cutGlint|kerbFace|markFinish|RETRO_PAINT|evalWetPuddle|pCi >= 254|lamp1|backlight|^let (surface|pigment|tint|display) =|^override (AUTOTILE|TERRACE_SUN)|^if \\(AUTOTILE|^fn terraceUpSun|^var<private> sunBlock|farHillW = smoothstep|waterPaleW = max|distEnd = select\\(5600|surfaceSkySH",
     "engine/page/march-shade-wgsl.ts": "lines:^fn indirectWeight|^fn kerbVisibility|^return mix[(].*, visibility, smoothstep[(]|surfaceAir|apBlend|apScatter|sampleAerialPerspective|^fn evalStyleCWater|let (distCalm|midF|chopF|fineF|microF|crestRaw|sparkRaw) =|surfaceSkySH|shRaw|shBalanced|shMix|shToned|shLum|fillRef|aboveSh|upSoft|refLum|skyExposures",
     "engine/page/asphalt-look.ts": "file",
     "engine/page/road-surface.ts": "file",
@@ -943,6 +964,11 @@
     "engine/core/src/road.rs": "lines:FINISH_WORK|FINISH_REFS|charge[(]|out\\[START\\] =|field_detail|const DETAIL:|x0 [+] 240",
     "engine/page/marks.ts": "file",
     "engine/page/march-trace.ts": "lines:glassClassWgsl|glassStock|windowGlass|displayPane|DISPLAY_PANE|^return [(]kind & 15u[)] == 11u|retention|refinedRoad|sameSash|let gap =|hit2.t <= lastLeave|v1\\.x < select\\(6000|let (distEnd|hitEnd) = select\\(|SASH_GAP_WGSL|sashGap|let step = abs|step[.]x == 1|hit2.level == pane1Level|let prior = vec3i",
+    "engine/page/march-trace/common.ts": "lines:glassClassWgsl|glassStock|windowGlass|displayPane|DISPLAY_PANE|^return [(]kind & 15u[)] == 11u|retention|refinedRoad|sameSash|let gap =|hit2.t <= lastLeave|v1\\.x < select\\(6000|let (distEnd|hitEnd) = select\\(|SASH_GAP_WGSL|sashGap|let step = abs|step[.]x == 1|hit2.level == pane1Level|let prior = vec3i",
+    "engine/page/march-trace/core.ts": "lines:glassClassWgsl|glassStock|windowGlass|displayPane|DISPLAY_PANE|^return [(]kind & 15u[)] == 11u|retention|refinedRoad|sameSash|let gap =|hit2.t <= lastLeave|v1\\.x < select\\(6000|let (distEnd|hitEnd) = select\\(|SASH_GAP_WGSL|sashGap|let step = abs|step[.]x == 1|hit2.level == pane1Level|let prior = vec3i",
+    "engine/page/march-trace/refl.ts": "lines:glassClassWgsl|glassStock|windowGlass|displayPane|DISPLAY_PANE|^return [(]kind & 15u[)] == 11u|retention|refinedRoad|sameSash|let gap =|hit2.t <= lastLeave|v1\\.x < select\\(6000|let (distEnd|hitEnd) = select\\(|SASH_GAP_WGSL|sashGap|let step = abs|step[.]x == 1|hit2.level == pane1Level|let prior = vec3i",
+    "engine/page/march-trace/sky.ts": "lines:glassClassWgsl|glassStock|windowGlass|displayPane|DISPLAY_PANE|^return [(]kind & 15u[)] == 11u|retention|refinedRoad|sameSash|let gap =|hit2.t <= lastLeave|v1\\.x < select\\(6000|let (distEnd|hitEnd) = select\\(|SASH_GAP_WGSL|sashGap|let step = abs|step[.]x == 1|hit2.level == pane1Level|let prior = vec3i",
+    "engine/page/march-trace/vis.ts": "lines:glassClassWgsl|glassStock|windowGlass|displayPane|DISPLAY_PANE|^return [(]kind & 15u[)] == 11u|retention|refinedRoad|sameSash|let gap =|hit2.t <= lastLeave|v1\\.x < select\\(6000|let (distEnd|hitEnd) = select\\(|SASH_GAP_WGSL|sashGap|let step = abs|step[.]x == 1|hit2.level == pane1Level|let prior = vec3i",
     "games/voxels-world/places/sf/main.ts": "lines:^async function main\\(\\)|bootTier2|createEngine|loadPlaceManifest",
     "games/voxels-world/places/sf/main/services.ts": "lines:^export (interface|type|function) ",
     "games/voxels-world/places/sf/main/compat-global.ts": "lines:^export (interface|function) ",
@@ -1030,7 +1056,13 @@
     "engine/page/edits.ts": "lines:displayLive|finishLive|clearLiveChecks|walkInGroup|DisplayHits|displayProgress|displayCursor|displayIncomplete|this[.]size >= this[.]limit|this[.]abandon|batch[.]pop|^const grain = words|^if [(]words.*>= words|rowMask|ownershipMasks|recordEnd|mask\\[j|replayEdits|pending[?][.]|displayHit|walkInShell|holdsFiner|tag === 3|visit[(]i|end > words.length|^const end = i",
     "engine/page/tidy.ts": "lines:holdsFiner|^const rows =|reach.some[(]fine",
     "engine/page/living/types.ts": "lines:^export const (DENTS_FROM|CRASH_FROM|HEAD_ROOM|ENGINE_SEEN) =",
-    "kits/vehicles/living/heard.ts": "lines:^repair\\(thing\\)|stripPanelsFromSkin\\(curKinds|curKinds === orig\\.kinds \\? \\(orig\\.exteriorAir"
+    "kits/vehicles/living/heard.ts": "lines:^repair\\(thing\\)|stripPanelsFromSkin\\(curKinds|curKinds === orig\\.kinds \\? \\(orig\\.exteriorAir",
+    "engine/page/glow.ts": "lines:^export const DISPLAY_TRANSFORM_WGSL|exposure: \\(\\) => gs\\.lastExposure|SCOPE|scope(Size|Depth|Binds)|scope ===|warmPortalVariant|portalMaking|portalPipes|lens[A-Z]|inverseMetres|^let (blur|soft|radius|focus) =|^col = mix|^return uv - d|^return 1[.]0 - 0[.]32",
+    "engine/page/glow/bloom.ts": "lines:^export const DISPLAY_TRANSFORM_WGSL|exposure: \\(\\) => gs\\.lastExposure|SCOPE|scope(Size|Depth|Binds)|scope ===|warmPortalVariant|portalMaking|portalPipes|lens[A-Z]|inverseMetres|^let (blur|soft|radius|focus) =|^col = mix|^return uv - d|^return 1[.]0 - 0[.]32",
+    "engine/page/glow/composite.ts": "lines:^export const DISPLAY_TRANSFORM_WGSL|exposure: \\(\\) => gs\\.lastExposure|SCOPE|scope(Size|Depth|Binds)|scope ===|warmPortalVariant|portalMaking|portalPipes|lens[A-Z]|inverseMetres|^let (blur|soft|radius|focus) =|^col = mix|^return uv - d|^return 1[.]0 - 0[.]32",
+    "engine/page/glow/lens-fx.ts": "lines:^export const DISPLAY_TRANSFORM_WGSL|exposure: \\(\\) => gs\\.lastExposure|SCOPE|scope(Size|Depth|Binds)|scope ===|warmPortalVariant|portalMaking|portalPipes|lens[A-Z]|inverseMetres|^let (blur|soft|radius|focus) =|^col = mix|^return uv - d|^return 1[.]0 - 0[.]32",
+    "engine/page/glow/state.ts": "lines:^export const DISPLAY_TRANSFORM_WGSL|exposure: \\(\\) => gs\\.lastExposure|SCOPE|scope(Size|Depth|Binds)|scope ===|warmPortalVariant|portalMaking|portalPipes|lens[A-Z]|inverseMetres|^let (blur|soft|radius|focus) =|^col = mix|^return uv - d|^return 1[.]0 - 0[.]32",
+    "engine/page/glow/tonemap.ts": "lines:^export const DISPLAY_TRANSFORM_WGSL|exposure: \\(\\) => gs\\.lastExposure|SCOPE|scope(Size|Depth|Binds)|scope ===|warmPortalVariant|portalMaking|portalPipes|lens[A-Z]|inverseMetres|^let (blur|soft|radius|focus) =|^col = mix|^return uv - d|^return 1[.]0 - 0[.]32"
   },
   "guide/engine-plugins.md": {
     "engine/page/style.ts": "lines:^export type VisualStyle|^export function readVisualStyle|[.]get[(]'style'[)]|^export const STYLE(_C)?:",
@@ -1066,7 +1098,6 @@
     "games/voxels-world/places/sf/main/boot.ts": "lines:^world\\.update\\(|openPageCore",
     "games/voxels-world/places/sf/main/camera.ts": "lines:^world\\.update\\(",
     "games/voxels-world/places/sf/main/frame-loop.ts": "lines:^const frame = |^world\\.update\\(|^if \\(paused \\|\\||^if \\(mapSys\\?\\.opaque\\)|^if \\(!off\\.has\\('|off\\.has\\('spoil'\\)|glowRcasSharp",
-    "engine/page/glow.ts": "lines:^override (RCAS|RAIN):",
     "games/voxels-world/places/sf/main/frame-overlays.ts": "lines:^if \\(!off\\.has\\('|pluginDraws\\.draw\\(encoder, to, v",
     "games/voxels-world/places/sf/main/frame-scene.ts": "lines:^march\\.draw\\(|farModel\\.draw\\(encoder|portalDraw\\?\\.\\(encoder",
     "games/voxels-world/places/sf/main/physics-bridge.ts": "lines:^if \\(!off\\.has\\('",
@@ -1079,11 +1110,12 @@
       "scripts.core",
       "scripts.check"
     ],
-    "engine/page/march.ts": "lines:^const (PANES|THROUGH) =|^fn litWindow",
+    "engine/page/march/config.ts": "lines:^export const (PANES|THROUGH) =|^fn litWindow",
     "engine/anchor-zones.mjs": "lines:^export const (POLICY|ZONES_MOST)",
     "engine/world.mjs": "lines:startupBytes",
     "engine/http-util.mjs": "lines:^export (const MIME_TYPES|function safeEqual|function createTsStripCache)",
-    "engine/serve/world-host.mjs": "lines:^export function createWorldHost"
+    "engine/serve/world-host.mjs": "lines:^export function createWorldHost",
+    "engine/page/glow/tonemap.ts": "lines:^override (RCAS|RAIN):"
   },
   "guide/gameplay.md": {
     "engine/page/world-map-ui.ts": "file",
@@ -1113,7 +1145,6 @@
     "kits/open-world/street/types.ts": "lines:^export const (DRAWN|CYCLE|SLOW|TRAFFIC|MAX_CRASH_LIVING|CRASH_SCAN|HORN_CAR_REACH|NEAR_MISS_[A-Z_]+)\\b",
     "engine/page/gamepad.ts": "lines:^export const (STICK|TRIGGER|TOUCH)_DEADZONE|fireKey\\('Key|heldCodes\\.add\\('",
     "engine/page/hud-shell.ts": "lines:AWP_ZOOM_FACTORS|scopeZoomFovDeg|/ zoomFactor",
-    "engine/page/glow.ts": "lines:SCOPE|scope(Size|Depth)|lens[A-Z]|inverseMetres|^return length[(]delta|^return uv - d|edge [*] edge|^let (step|dx|dy|offset|red|blue) =|^let soft = texture|^if [(]blur|^col = mix|^return vec4f[(]col, blur",
     "engine/page/looks.ts": "lines:SCOPE|lens[A-Z]|focused[.]|^let offset = clamp[(][(]sampleUv",
     "engine/page/weapon-pose.ts": "lines:!raised|longarm|^[?:] [{] liftR:|strafe: false",
     "kits/combat/combat-tools.ts": "lines:shoulderZoom|closeShoulder|aimHeld|^const (setAim|zoomBy) =|setScope[(]firearmStateOf",
@@ -1154,7 +1185,7 @@
     "games/voxels-world/places/sf/main/tools-api.ts": "lines:query\\.(get|has)\\('|^own\\.keys\\.set\\('",
     "engine/page/far.ts": "lines:query\\.get\\('",
     "engine/page/bay.ts": "lines:query\\.(get|has)\\('",
-    "engine/page/march.ts": "lines:\\.get\\('(through|panes|tries|walk|fine)'\\)",
+    "engine/page/march/config.ts": "lines:\\.get\\('(through|panes|tries|walk|fine)'\\)",
     "engine/sf/realm.json": [
       "rules"
     ],
@@ -1174,7 +1205,10 @@
     "kits/vehicles/living/controller.ts": "lines:^const headlightLevel|^const cycleLights|^const extraRows|^const boostAsk",
     "engine/page/play-hud/weapons.ts": "lines:^export const HUDS",
     "engine/page/play-hud/hud.ts": "lines:get\\('hud'\\)|aim-body|shooter-aim|^const scoped =|shooterTelemetry[?][.]raised",
-    "engine/page/minimap/system.ts": "lines:offRouteM >|^const (BASE_SPAN|MAX_DRIVE_ZOOM) =|^targetAhead = |^targetSpeedGlow = |^targetDriftGlow = "
+    "engine/page/minimap/system.ts": "lines:offRouteM >|^const (BASE_SPAN|MAX_DRIVE_ZOOM) =|^targetAhead = |^targetSpeedGlow = |^targetDriftGlow = ",
+    "engine/page/glow/composite.ts": "lines:SCOPE|scope(Size|Depth)|lens[A-Z]|inverseMetres|^return length[(]delta|^return uv - d|edge [*] edge|^let (step|dx|dy|offset|red|blue) =|^let soft = texture|^if [(]blur|^col = mix|^return vec4f[(]col, blur",
+    "engine/page/glow/lens-fx.ts": "lines:SCOPE|scope(Size|Depth)|lens[A-Z]|inverseMetres|^return length[(]delta|^return uv - d|edge [*] edge|^let (step|dx|dy|offset|red|blue) =|^let soft = texture|^if [(]blur|^col = mix|^return vec4f[(]col, blur",
+    "engine/page/glow/tonemap.ts": "lines:SCOPE|scope(Size|Depth)|lens[A-Z]|inverseMetres|^return length[(]delta|^return uv - d|edge [*] edge|^let (step|dx|dy|offset|red|blue) =|^let soft = texture|^if [(]blur|^col = mix|^return vec4f[(]col, blur"
   },
   "guide/hosting.md": {
     "engine/server.mjs": "lines:^const \\{ values: a \\}|^world: string|^master: string|^'ice-ports'|^'things-minute'|^a\\['release-cache'\\]|^a\\.reports|console\\.log\\(`(a dedicated|lobby)",
@@ -1345,7 +1379,7 @@
     "engine/page/hud-enter.ts": "lines:^export const ENTER_|^const LOOKING =|^return ahead\\(|^if \\(offer && touch\\)|textContent = pad \\?",
     "engine/page/connect.ts": "lines:Forget this key",
     "engine/sf/boards.json": "lines:\"text\": \"PLAY\\\\nFREE ROAM\"",
-    "engine/page/realm-ui/controls.ts": "lines:Your AI\u2026"
+    "engine/page/realm-ui/controls.ts": "lines:Your AI…"
   },
   "guide/racing.md": {
     "engine/page/racing/courses.ts": "lines:^export const (COURSES_SCHEMA|COURSES_FRAME|SF_BOUNDS|SF_WORLD_BOX|ROAD_MAX_M|GATE_RADIUS_M|MAX_LAPS) =|^export (async )?function ",
@@ -1488,7 +1522,7 @@
     "services/deploy/studio.mjs": "lines:export const AUDIO_STUDIO|engine/page/valet/suv-Red",
     "services/deploy/studio-render.mjs": "file",
     "services/deploy/studio-optics.mjs": "file",
-    "services/deploy/finish-page.mjs": "lines:^\\['(podium|audio|finish)'|STUDIO HUB \u00b7 VW-00|SIGNAL DESK \u00b7 SD-01|^const (colors|mats) =|HARDWARE FINISH",
+    "services/deploy/finish-page.mjs": "lines:^\\['(podium|audio|finish)'|STUDIO HUB · VW-00|SIGNAL DESK · SD-01|^const (colors|mats) =|HARDWARE FINISH",
     "engine/sf/workbench.mjs": "lines:^export function parsePaint|--paint r,g,b|action: 'setPaint'|const parts = Array.isArray\\(raw\\)|const rgb = parts.map|const renderer = paint|rgb.length !== 3|if \\(paint \\|\\| renderer|hasFlag\\('paint'\\) && flag|parseLamps|buildHuskStageCore|setHuskDisplay"
   },
   "guide/village.md": {

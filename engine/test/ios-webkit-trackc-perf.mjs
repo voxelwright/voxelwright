@@ -19,6 +19,7 @@ import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { readSource } from './lib/page-source.mjs'
 
 Object.defineProperty(globalThis, 'navigator', {
   value: { maxTouchPoints: 0, userAgent: 'Safari' },
@@ -33,7 +34,7 @@ globalThis.GPUMapMode = { READ: 1, WRITE: 2 }
 globalThis.GPUColorWrite = { RED: 1, GREEN: 2, BLUE: 4, ALPHA: 8, ALL: 15 }
 
 const engineRoot = fileURLToPath(new URL('..', import.meta.url))
-const readPage = (rel) => readFileSync(join(engineRoot, 'page', rel), 'utf8')
+const readPage = (rel) => readSource(join(engineRoot, 'page', rel), 'utf8')
 
 const { createCombatOptics } = await import('../page/combat-optics.ts')
 const { createDrivingOptics } = await import('../page/driving-optics.ts')
@@ -554,12 +555,12 @@ check('4. auto-detect cache invalidates stale v1 entries and phone med preset + 
 // ── 5. Dynamic import() failure latches in march.ts & pipelines.ts ───────────
 check('5. march.ts and pipelines.ts latch failed dynamic import() loaders to prevent per-frame retry storms', () => {
   const marchSrc = readPage('march.ts')
-  assert.match(marchSrc, /let voxelizerFailed = false[\s\S]{0,200}voxelizerLoading \|\| voxelizerFailed\) return/,
+  assert.match(marchSrc, /st\.voxelizerLoading \|\| st\.voxelizerFailed\) return/,
     'ensureVoxelizer checks voxelizerFailed latch')
   assert.match(marchSrc, /voxelizerFailed = true;\s*console\.error\('WorldVoxelizer lazy init failed'/,
     'ensureVoxelizer latches voxelizerFailed on rejection')
-  assert.match(marchSrc, /let gtaoFailed = false/, 'gtaoFailed declared in march.ts')
-  assert.match(marchSrc, /gtaoGrowing \|\| gtaoFailed\) return/, 'ensureGtaoSize checks gtaoFailed latch')
+  assert.match(marchSrc, /st\.gtaoFailed = false/, 'gtaoFailed starts false in marcher()')
+  assert.match(marchSrc, /st\.gtaoGrowing \|\| st\.gtaoFailed\) return/, 'ensureGtaoSize checks gtaoFailed latch')
   assert.match(marchSrc, /gtaoFailed = true;\s*console\.error\('GTAO init\/resize failed'/,
     'ensureGtaoSize latches gtaoFailed on rejection')
 
