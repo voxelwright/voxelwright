@@ -721,6 +721,10 @@ export function input(
     if (nowLocked) {
       lockFailures = 0
       dragLook = null
+    } else {
+      pressTaken = false
+      release()
+      releaseAim()
     }
   })
   hsm.onPointerUnlockCancel(() => { cancel() })

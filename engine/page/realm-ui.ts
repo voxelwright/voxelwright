@@ -2203,7 +2203,7 @@ export function realmControls(page: RealmPage) {
     if (sig === lastDynSig) return
     lastDynSig = sig
     if (listeningId?.kind === 'dynamic' && !specs.some((s) => s.id === listeningId?.id)) {
-      listeningId = null
+      cancelListening('')
       setBindStatus('')
     }
     const activeEl = document.activeElement
@@ -2301,13 +2301,13 @@ export function realmControls(page: RealmPage) {
   }
 
   const cancelListening = (say = '') => {
+    leaveRebindModal?.()
+    leaveRebindModal = null
     if (listeningId === null) return
     const prevBtn = listeningId.kind === 'static'
       ? capButtons.get(listeningId.id)
       : dynCapButtons.get(listeningId.id)
     listeningId = null
-    leaveRebindModal?.()
-    leaveRebindModal = null
     syncBindingsUi()
     if (say) setBindStatus(say)
     if (prevBtn && !panel.hidden && rail.active === 'controls') prevBtn.focus()

@@ -5334,7 +5334,7 @@ export function street(o: {
     const cars = carModels()
     if (!cars.length) return
     const now = o.clock() * 1000
-    if (filled && Math.hypot(eye[0] - parkEyeX, eye[2] - parkEyeZ) < 40 && now - parkAt < 250) return
+    if (filled && Math.hypot(eye[0] - parkEyeX, eye[2] - parkEyeZ) < 40 && now >= parkAt && now - parkAt < 250) return
     parkAt = now; parkEyeX = eye[0]; parkEyeZ = eye[2]
     const liveBoxes: { x: number; z: number; fx: number; fz: number; halfL: number; halfW: number }[] = []
     for (const th of o.alive.things) {
@@ -5550,7 +5550,7 @@ export function street(o: {
       // (Where the solver put it is not known yet, `followed`: it goes as it was pushed.)
       if (o2.push) { o.alive.kick(thing, o2.push); c.thrown = true; c.going = { x: NaN, z: NaN, vx: o2.push[0], vz: o2.push[2], dt: 0 } }
       if (o2.asked !== undefined) {
-        wakeLags.push(Math.min(0.25, Math.max(0.02, o.clock() - o2.asked)))
+        wakeLags.push(Math.min(0.25, Math.max(0.02, performance.now() / 1000 - o2.asked)))
         if (wakeLags.length > 8) wakeLags.shift()
         const sorted = [...wakeLags].sort((a, b) => a - b)
         wakeLag = sorted[Math.min(sorted.length - 1, Math.floor((sorted.length - 1) * 0.75))]
@@ -6270,7 +6270,7 @@ export function street(o: {
   const spawn = (view: View, any: boolean) => {
     const eye = view.eye
     const nowSpawn = o.clock() * 1000
-    if (!any && Math.hypot(eye[0] - spawnEyeX, eye[2] - spawnEyeZ) < 100 && nowSpawn - spawnAt < 200) return
+    if (!any && Math.hypot(eye[0] - spawnEyeX, eye[2] - spawnEyeZ) < 100 && nowSpawn >= spawnAt && nowSpawn - spawnAt < 200) return
     spawnAt = nowSpawn; spawnEyeX = eye[0]; spawnEyeZ = eye[2]
     const near: Road[] = [], seen = new Set<Road>()
     for (let gx = Math.floor((eye[0] - TRAFFIC_DRIVEN) / GRID); gx <= Math.floor((eye[0] + TRAFFIC_DRIVEN) / GRID); gx++) for (let gz = Math.floor((eye[2] - TRAFFIC_DRIVEN) / GRID); gz <= Math.floor((eye[2] + TRAFFIC_DRIVEN) / GRID); gz++) for (const r of roadGrid.get(cell(gx, gz)) ?? []) if (!seen.has(r)) { seen.add(r); near.push(r) }
@@ -9087,7 +9087,7 @@ export function street(o: {
         // so collisions never decode or draw 3.6M-cell per=8 interiors (reachable on-foot waking still loads interiors).
         if (m.thing) o.alive.hit(m.thing, hitAt, [nx, 0, nz], hitSpeed, hitSpeed * 80)
         c.hitAt = now
-        pending.set(c, { inside: false, push: [px, py, pz], asked: o.clock(), then: (thing: Thing) => o.alive.hit(thing, hitAt, [-nx, 0, -nz], hitSpeed, hitSpeed * 80) })
+        pending.set(c, { inside: false, push: [px, py, pz], asked: performance.now() / 1000, then: (thing: Thing) => o.alive.hit(thing, hitAt, [-nx, 0, -nz], hitSpeed, hitSpeed * 80) })
         void wake(c, pending.get(c)!)
         // Immediate tactile recoil on the striking vehicle.
         if (recoil > 0) shove(m, -nx * recoil, m.ridden ? Math.min(12, recoil * 0.08) : 0, -nz * recoil)
@@ -9903,7 +9903,7 @@ export function street(o: {
       if (!c || c.racer === undefined || !c.model.motor || c.toDrive || c.thing) return Promise.resolve(null)
       return new Promise<Thing | null>((done) => {
         c.toDrive = done
-        const how: Waking = { inside: false, push: [Math.cos(c.heading) * c.v, 0, Math.sin(c.heading) * c.v], asked: o.clock(), then: (thing) => done(thing) }
+        const how: Waking = { inside: false, push: [Math.cos(c.heading) * c.v, 0, Math.sin(c.heading) * c.v], asked: performance.now() / 1000, then: (thing) => done(thing) }
         pending.set(c, how)
         void wake(c, how)
       })
@@ -9920,7 +9920,7 @@ export function street(o: {
       mark(BODY_SPAWN)
       const body = new Promise<Thing | null>((done) => {
         c.toDrive = done
-        const how: Waking = { inside: false, push: [Math.cos(c.heading) * v, 0, Math.sin(c.heading) * v], asked: o.clock(), then: (thing) => done(thing) }
+        const how: Waking = { inside: false, push: [Math.cos(c.heading) * v, 0, Math.sin(c.heading) * v], asked: performance.now() / 1000, then: (thing) => done(thing) }
         pending.set(c, how)
         void wake(c, how)
       })
@@ -10216,7 +10216,7 @@ export function street(o: {
           const how: Waking = {
             inside: false,
             push: [px, pushUp, pz],
-            asked: o.clock(),
+            asked: performance.now() / 1000,
             then: (thing: Thing) => o.alive.hit(thing, hitAt, norm, hitSpeed, hitPush),
           }
           pending.set(c, how)

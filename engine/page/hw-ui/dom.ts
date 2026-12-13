@@ -591,9 +591,10 @@ export function createHwUiAdapter({ canvas, doc = canvas.ownerDocument, instrume
     if (part.el.hasAttribute('data-vx-wheel')) p.flags |= HW_FLAG.wheel
     if (part.el.hasAttribute('data-vx-mounted')) p.flags |= HW_FLAG.mounted
     if (part.el.hasAttribute('data-vx-rails')) p.flags |= HW_FLAG.rails
-    // A lamp may move to the bottom of the same key on a phone. Measure
-    // its actual local position when layout changes, then reuse it across state-only frames.
+    // A lamp may move to the bottom of the same key on a phone. Clear cached emitter geometry on layout passes
+    // (even when the LED is off) so relighting later measures the updated position once without steady-frame reads.
     p.emitterY = 0
+    if (measureEmitter) part.lastEmitter = null
     if (part.emitter && p.led > 0) {
       const tint = cssColorToLinear(part.emitter.getAttribute('data-vx-color'))
       if (tint && !p.color) {

@@ -10,6 +10,7 @@
 import assert from 'node:assert/strict'
 import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { createAppHsm } from '../page/runtime/app-hsm.ts'
 import { createSimClock, setActiveSimClock } from '../page/runtime/sim-clock.ts'
 import { createKeyGate } from '../page/key-gate.ts'
@@ -167,7 +168,7 @@ await check('runtime/app-hsm.ts and runtime/sim-clock.ts have zero SF-specific o
 })
 
 await check('zero direct document.exitPointerLock() callers remain outside runtime/app-hsm.ts', () => {
-  const pageDir = new URL('../page', import.meta.url).pathname
+  const pageDir = fileURLToPath(new URL('../page', import.meta.url))
   const offenders = []
   for (const rel of walkTs(pageDir)) {
     if (rel === 'runtime/app-hsm.ts') continue
@@ -541,6 +542,55 @@ await check('Alt-Tab / blur during pointer unlock never opens Settings, and requ
   const ok = await hsm.requestPointerLock(m.canvas)
   assert.equal(ok, false)
   assert.equal(lockErrors, 1, 'rejected requestPointerLock notifies onPointerLockError cleanly')
+  hsm.destroy()
+})
+
+await check('failed/unsupported releasePointerLock never jams releasing state, stale modal disposers ignore re-pushed modals, and Studio resume refreshes opaque-map', () => {
+  // 1. Host without exitPointerLock or throwing exitPointerLock never leaves pointerLock stuck in 'releasing'.
+  let lockedEl = { id: 'c' }
+  let throwExit = false
+  let hasExit = false
+  const listeners = new Map()
+  const host = {
+    addEventListener: (t, fn) => { listeners.set(t, fn) },
+    docAddEventListener: (t, fn) => { listeners.set(`doc:${t}`, fn) },
+    getPointerLockElement: () => lockedEl,
+    get exitPointerLock() {
+      if (!hasExit) return undefined
+      return () => { if (throwExit) throw new Error('blocked') }
+    },
+    isHidden: () => false,
+    hasFocus: () => true,
+  }
+  const hsm = createAppHsm({ host })
+  assert.equal(hsm.releasePointerLock('test'), false, 'missing exitPointerLock returns false')
+  assert.equal(hsm.pointerLock, 'locked', 'missing exitPointerLock does not mark releasing')
+  hasExit = true
+  throwExit = true
+  assert.equal(hsm.releasePointerLock('test'), false, 'throwing exitPointerLock returns false')
+  assert.equal(hsm.pointerLock, 'locked', 'throwing exitPointerLock clears releasing flag')
+
+  // 2. Stale modal disposer does not remove a newly re-pushed modal with the same id.
+  const disposeFirst = hsm.pushModal({ id: 'panel', kind: 'dialog', pausesSim: true, releasesPointerLock: false })
+  assert.equal(hsm.popModal('panel'), true)
+  const disposeSecond = hsm.pushModal({ id: 'panel', kind: 'dialog', pausesSim: true, releasesPointerLock: false })
+  disposeFirst()
+  assert.equal(hsm.hasModal('panel'), true, 'stale disposer does not remove re-pushed modal with same id')
+  disposeSecond()
+  assert.equal(hsm.hasModal('panel'), false)
+
+  // 3. Studio round-trip after closing an opaque map refreshes opaque-map pause reason cleanly.
+  hsm.setPauseReason('opaque-map', true)
+  assert.equal(hsm.audioPaused, true)
+  hsm.setPauseReason('shell', true)
+  // Map closed while suspended; on resume, refreshing opaque-map clears audioPaused unless another reason remains.
+  hsm.setPauseReason('opaque-map', false)
+  hsm.setPauseReason('shell', false)
+  assert.equal(hsm.audioPaused, false, 'audio resumes after Studio round-trip when map was closed')
+  hsm.setPauseReason('manual', true)
+  hsm.setPauseReason('shell', true)
+  hsm.setPauseReason('shell', false)
+  assert.equal(hsm.audioPaused, true, 'leaving manual pause active keeps audio paused across Studio round-trip')
   hsm.destroy()
 })
 

@@ -1534,6 +1534,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
   const setShellSuspended = (on: boolean): void => {
     const want = Boolean(on)
     if (want === hsm.hasPauseReason('shell')) return
+    hsm.setPauseReason('opaque-map', Boolean(getMapSys()?.opaque))
     hsm.setPauseReason('shell', want)
     simClock.setPaused(hsm.simPaused)
     if (want) {

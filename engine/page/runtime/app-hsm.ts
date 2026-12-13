@@ -395,16 +395,14 @@ export function createAppHsm(options: AppHsmOptions = {}): AppHsm {
 
   const releasePointerLock = (_reason?: string): boolean => {
     const locked = host?.getPointerLockElement?.() ?? null
-    if (!locked) return false
+    if (!locked || !host?.exitPointerLock) return false
     pendingProgrammaticUnlock = true
     try {
-      host?.exitPointerLock?.()
+      host.exitPointerLock()
     } catch {
-      // Browser may refuse or already have released lock.
-      if (!host?.getPointerLockElement?.()) {
-        pendingProgrammaticUnlock = false
-        wasLocked = false
-      }
+      // Browser refused or submission threw: clear pending flag so a later user unlock is never misclassified.
+      pendingProgrammaticUnlock = false
+      if (!host?.getPointerLockElement?.()) wasLocked = false
       return false
     }
     // Synchronously check if a mock/test host cleared pointerLockElement inline without firing an async event.
@@ -441,16 +439,17 @@ export function createAppHsm(options: AppHsmOptions = {}): AppHsm {
 
   const pushModal = (spec: AppModalSpec): (() => void) => {
     const existingIdx = modals.findIndex((m) => m.spec.id === spec.id)
+    const regSeq = ++modalSeq
     let savedFocus: HTMLElement | null = null
     if (existingIdx >= 0) {
       savedFocus = modals[existingIdx].savedFocus
-      modals[existingIdx] = { spec, seq: ++modalSeq, savedFocus }
+      modals[existingIdx] = { spec, seq: regSeq, savedFocus }
     } else {
       if (spec.manageFocus) {
         const active = host?.getActiveElement?.() ?? null
         if (typeof HTMLElement !== 'undefined' && active instanceof HTMLElement) savedFocus = active
       }
-      modals.push({ spec, seq: ++modalSeq, savedFocus })
+      modals.push({ spec, seq: regSeq, savedFocus })
     }
     sortModals()
     if (spec.releasesPointerLock !== false) releasePointerLock(`modal:${spec.id}`)
@@ -459,6 +458,8 @@ export function createAppHsm(options: AppHsmOptions = {}): AppHsm {
     return () => {
       if (popped) return
       popped = true
+      const current = modals.find((m) => m.spec.id === spec.id)
+      if (!current || current.seq !== regSeq) return
       popModal(spec.id)
     }
   }

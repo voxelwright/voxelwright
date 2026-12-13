@@ -1812,6 +1812,7 @@ export function createQuickRadioTuner(options: QuickRadioTunerOptions): QuickRad
     dispose: () => {
       cancelPendingKey()
       if (closeTimer !== null) window.clearTimeout(closeTimer)
+      openState = false
       popHsmModalFn?.()
       popHsmModalFn = null
       popInputMode()
