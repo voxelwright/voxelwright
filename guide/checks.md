@@ -8,6 +8,7 @@ Use a name with `npm run check -- --only NAME`. The default CI run excludes loca
 | Name | Default run | Required file |
 | --- | --- | --- |
 | `antigravity-mcp` | ci |  |
+| `arch-lint` | ci |  |
 | `babble` | ci |  |
 | `build-addroom` | local |  |
 | `build-plan` | local |  |

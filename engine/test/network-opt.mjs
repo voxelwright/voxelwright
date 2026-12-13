@@ -311,7 +311,7 @@ if (existsSync(join(dist, 'sf', 'index.html'))) {
   })
 }
 
-const distWorldHeaders = join(repo, 'deploy', 'dist-world', '_headers')
+const distWorldHeaders = join(repo, 'services', 'deploy', 'dist-world', '_headers')
 if (existsSync(distWorldHeaders)) {
   await check('deploy/dist-world/_headers sets immutable cache for /assets/* and strict SHA-256 CSP', () => {
     const h = readFileSync(distWorldHeaders, 'utf8')

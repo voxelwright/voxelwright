@@ -97,5 +97,5 @@ node landing/shots.mjs     # pictures of the page and the street (--size 390x844
   right go from sign to sign, Enter goes in, Escape comes home, F finds the face and R mends at once. Six seconds after
   the last thing stops moving, the corner is put back.
 
-This street is an earlier landing than the site's Ina Coolbrith Park view, which lives in `site/static/landing/`
+This street is an earlier landing than the site's Ina Coolbrith Park view, which lives in `services/site/static/landing/`
 ([the site guide](../../guide/site.md#the-landing)). `landing/ina/` holds that view's model pipeline.

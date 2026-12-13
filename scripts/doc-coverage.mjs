@@ -20,7 +20,7 @@ import { fileURLToPath } from 'node:url'
 export const component = path => {
   const parts = path.split('/')
   if (parts.length < 2) return null
-  return parts[0] === 'engine' && parts.length > 2 ? `engine/${parts[1]}` : parts[0]
+  return (parts[0] === 'engine' || parts[0] === 'kits' || parts[0] === 'games' || parts[0] === 'services') && parts.length > 2 ? `${parts[0]}/${parts[1]}` : parts[0]
 }
 
 // Paths whose change never asks for a documentation review.

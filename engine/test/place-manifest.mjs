@@ -1,9 +1,9 @@
 // Automated verification for Wave 3A (#1506):
-//   - `PlaceManifest` (`place.json`) schema & runtime validator (`engine/page/runtime/place-manifest.ts`):
+//   - `PlaceManifest` (`place.json`) schema & runtime validator (`engine/runtime/place-manifest.ts`):
 //     both `bbox` and `corridor` shapes, `drivingSide` (`right`/`left`), `speedUnit` (`mph`/`kmh`),
 //     composable `naturalBiome` + `builtBiome`, `activityProfile` presets & custom ranges,
 //     geo projection & IANA timezone validation, pluggable global weather adapters, safe pack URIs,
-//     invalid manifest rejection, and zero San Francisco / outer-layer leakage in `engine/page/runtime/`.
+//     invalid manifest rejection, and zero San Francisco / outer-layer leakage in `engine/runtime/`.
 //
 //   node engine/test/place-manifest.mjs
 
@@ -25,7 +25,7 @@ import {
   parsePlaceManifest,
   speedFromMps,
   validatePlaceManifest,
-} from '../page/runtime/place-manifest.ts'
+} from '../runtime/place-manifest.ts'
 
 const failures = []
 let checks = 0
@@ -530,8 +530,8 @@ await check('regression: rejects backslash/encoded traversal URIs, numeric UTC o
   assert.equal(extPaths.has('extensions.loop.self'), true)
 })
 
-await check('architectural boundary: engine/page/runtime/ has zero SF hardcoding and zero outer-layer imports', () => {
-  const runtimeDir = fileURLToPath(new URL('../page/runtime', import.meta.url))
+await check('architectural boundary: engine/runtime/ has zero SF hardcoding and zero outer-layer imports', () => {
+  const runtimeDir = fileURLToPath(new URL('../runtime', import.meta.url))
   const files = []
   const walk = (dir) => {
     for (const name of readdirSync(dir)) {

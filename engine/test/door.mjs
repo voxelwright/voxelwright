@@ -28,7 +28,7 @@ const stops = []
 const finish = (code) => { for (const s of stops.reverse()) { try { s() } catch { /* gone */ } } rmSync(scratch, { recursive: true, force: true }); process.exit(code) }
 
 // ── The master (master/README.md): limits for one address raised, since every page here is this machine ──
-const masterDir = resolve(here, '..', 'master'), binary = join(masterDir, 'target', 'release', 'village-master')
+const masterDir = resolve(here, '..', 'services', 'master'), binary = join(masterDir, 'target', 'release', 'village-master')
 if (!existsSync(binary) && spawnSync('cargo', ['build', '--release', '--quiet'], { cwd: masterDir, stdio: 'inherit' }).status !== 0) { console.error('the master did not build'); process.exit(1) }
 const master = spawn(binary, ['--listen', `127.0.0.1:${port(1)}`, '--registrations-per-minute', '100', '--joins-per-minute', '1000', '--lookups-per-minute', '5000', '--max-lobbies-per-addr', '16'], { stdio: ['ignore', 'ignore', 'pipe'] })
 stops.push(() => master.kill('SIGINT'))

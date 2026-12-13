@@ -144,7 +144,7 @@ const common = (stage) => {
 
 // ── The master ──────────────────────────────────────────────────────────
 function master(platform, version, epoch) {
-  const { rust, linker } = PLATFORMS[platform], dir = join(ROOT, 'master')
+  const { rust, linker } = PLATFORMS[platform], dir = join(ROOT, 'services', 'master')
   // Panic messages name source files: written as /cargo and /rustc, never this machine's home, so no user name is in the
   // binary and another machine builds the same bytes.
   const home = process.env.CARGO_HOME ?? join(homedir(), '.cargo'), sysroot = run('rustc', ['--print', 'sysroot'])
@@ -242,7 +242,7 @@ async function server(platform, version, epoch, files) {
 // ── Build ───────────────────────────────────────────────────────────────
 const platforms = args.platforms.split(',')
 for (const p of platforms) if (!PLATFORMS[p]) throw new Error(`no platform ${p}: ${Object.keys(PLATFORMS).join(', ')}`)
-const commit = run('git', ['rev-parse', '--short=12', 'HEAD'], { cwd: ROOT }), dirty = run('git', ['status', '--porcelain', '--', 'engine', 'master', 'guide/hosting.md', 'LICENSE', 'NOTICE'], { cwd: ROOT }) !== ''
+const commit = run('git', ['rev-parse', '--short=12', 'HEAD'], { cwd: ROOT }), dirty = run('git', ['status', '--porcelain', '--', 'engine', 'services/master', 'guide/hosting.md', 'LICENSE', 'NOTICE'], { cwd: ROOT }) !== ''
 const version = dirty ? `${commit}-dirty` : commit, epoch = Number(run('git', ['log', '-1', '--format=%ct'], { cwd: ROOT }))
 if (dirty) console.warn(`engine/, master/ or the page have changes not committed: the archives are named ${version} and are not that commit`)
 mkdirSync(OUT, { recursive: true })

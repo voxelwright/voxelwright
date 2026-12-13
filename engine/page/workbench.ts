@@ -1,5 +1,5 @@
 import type { HeroHit, HeroInstance } from './hero-mesh.ts'
-import { getActiveAppHsm } from './runtime/app-hsm.ts'
+import { getActiveAppHsm } from '../runtime/app-hsm.ts'
 import { heroFaceCovered } from './hero-vehicle.ts'
 // Generalized Asset Workbench runtime (#630): hot-swappable inspection, false-color shader views,
 // Pixel-to-Source 3D DDA picking + bake provenance join, and extensible asset-type adapters.

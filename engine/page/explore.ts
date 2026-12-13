@@ -31,7 +31,7 @@
 //
 // Fetched once the park is shown (main.ts), so none of this is in the bytes before it.
 import type { Board, Boards } from './boards.ts'
-import { getActiveAppHsm } from './runtime/app-hsm.ts'
+import { getActiveAppHsm } from '../runtime/app-hsm.ts'
 import type { First } from './first.ts'
 import type { Input } from './input.ts'
 import type { View } from './march.ts'

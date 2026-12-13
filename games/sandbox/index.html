@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Voxelwright Sandbox Canary</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #141921; color: #e8ecf1; font: 13px/1.4 ui-monospace, monospace; display: grid; place-items: center; }
+  canvas { border: 1px solid #304238; border-radius: 6px; max-width: 96vw; max-height: 86vh; }
+  p { margin: 8px 0 0; opacity: 0.8; text-align: center; }
+</style>
+</head>
+<body>
+<div>
+  <canvas id="sandbox-canvas" width="640" height="640"></canvas>
+  <p>WASD / Arrows: drive · Space: blast 10 cm voxels · R: reset</p>
+</div>
+<script type="module" src="./main.ts"></script>
+</body>
+</html>

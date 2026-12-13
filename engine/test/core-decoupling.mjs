@@ -10,7 +10,7 @@ import assert from 'node:assert/strict'
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { dirname, join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { parsePlaceManifest } from '../page/runtime/place-manifest.ts'
+import { parsePlaceManifest } from '../runtime/place-manifest.ts'
 import { loadLandmarksInto } from '../sf/landmarks.mjs'
 import { loadTunnelsInto } from '../sf/tunnels.mjs'
 import { loadPlaceRulesInto } from '../sf/place-rules.mjs'
@@ -77,10 +77,10 @@ check('zero hardcoded SF coordinates or landmark builders in non-test engine/cor
   assert.deepEqual(hits, [], `Hardcoded SF rules/coords found in engine/core/src:\n  ${hits.join('\n  ')}`)
 })
 
-// ── 2. places/sf/place.json PlaceManifest v1 validation ──
-check('places/sf/place.json validates against PlaceManifest v1 at local [0, 0, 0]', () => {
-  const manifestPath = join(REPO, 'places', 'sf', 'place.json')
-  assert.equal(existsSync(manifestPath), true, 'places/sf/place.json must exist')
+// ── 2. games/voxels-world/places/sf/place.json PlaceManifest v1 validation ──
+check('games/voxels-world/places/sf/place.json validates against PlaceManifest v1 at local [0, 0, 0]', () => {
+  const manifestPath = join(REPO, 'games', 'voxels-world', 'places', 'sf', 'place.json')
+  assert.equal(existsSync(manifestPath), true, 'games/voxels-world/places/sf/place.json must exist')
   const parsed = parsePlaceManifest(JSON.parse(readFileSync(manifestPath, 'utf8')))
   assert.equal(parsed.id, 'sf')
   assert.deepEqual([...parsed.origin.local], [0, 0, 0])

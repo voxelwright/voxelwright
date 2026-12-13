@@ -36,14 +36,14 @@ test('look up scripts, paths, and flags in the documented package', () => {
     'README.md:4: missing command file missing-entry',
     'README.md:6: missing link guide/missing-page.md',
     'README.md:7: unknown --not-an-option in engine/sf/street_sheet.py',
-    'README.md:8: unknown --not-an-option in master/src/config.rs',
+    'README.md:8: unknown --not-an-option in services/master/src/config.rs',
   ])
 })
 
 test('read parser declarations despite stale comments', () => {
   const snippets = {
     'engine/sf/street_sheet.py': '#!/usr/bin/env python3\n# parser.add_argument("--gone")\nparser.add_argument("--kept")',
-    'master/src/config.rs': '// #[arg(long = "gone")] pub gone: bool,\n#[arg(long)] pub kept: bool,',
+    'services/master/src/config.rs': '// #[arg(long = "gone")] pub gone: bool,\n#[arg(long)] pub kept: bool,',
   }
   const fs = {...workingTree, read: path => snippets[path] ?? workingTree.read(path)}
   assert.deepEqual(mentions('README.md', [
@@ -51,6 +51,6 @@ test('read parser declarations despite stale comments', () => {
     '`./target/release/village-master --gone --kept`',
   ].join('\n'), fs), [
     'README.md:1: unknown --gone in engine/sf/street_sheet.py',
-    'README.md:2: unknown --gone in master/src/config.rs',
+    'README.md:2: unknown --gone in services/master/src/config.rs',
   ])
 })

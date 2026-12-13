@@ -33,7 +33,7 @@ import type { realmControls as realmControlsFn } from '../realm-ui.ts'
 type RealmControls = ReturnType<typeof realmControlsFn>
 import type { Recorder } from '../recorder.ts'
 import type { Rewind } from '../rewind.ts'
-import type { FixedStepInfo } from '../runtime/create-engine.ts'
+import type { FixedStepInfo } from '../../runtime/create-engine.ts'
 import type { ShaderProbeBreakdown } from '../shader-probe.ts'
 import type { SocialController } from '../social.ts'
 import type { RadioState } from '../sound/radio.ts'

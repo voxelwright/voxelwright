@@ -3,8 +3,8 @@
 //   node engine/sf/ship-cars.mjs [--garage <factory garage>] [--add id1,id2] [--lib <dir>] [--husk-dir <dir>] [--portraits[=all|missing]] [--skip-portraits] [--no-valet] [--pin] [--no-fetch]
 //
 // 1. The library starts as the pinned release's own `cars/` (engine/sf/pilot/current.json, read from the paint folder).
-//    When the pinned release is not yet staged locally and `deploy/data.json` names the same pin, `ship-cars.mjs`
-//    automatically runs `node deploy/data.mjs fetch` to restore it (pass `--no-fetch` to fail instead).
+//    When the pinned release is not yet staged locally and `services/deploy/data.json` names the same pin, `ship-cars.mjs`
+//    automatically runs `node services/deploy/data.mjs fetch` to restore it (pass `--no-fetch` to fail instead).
 // 2. The retired voxel cars (`RETIRED`) leave it, with any sidecar no remaining car names.
 // 3. Each `--add` id imports its reviewed core and meshes from the Factory garage.
 // 4. `release.py --restock --cars` stages it beside the pin in the paint folder and prints the new digest.
@@ -12,7 +12,7 @@
 //    `--skip-portraits`, photographs newly added or missing mesh cars on the podium via `sf/valet-podium.mjs`.
 // 6. `--pin` verifies Valet portraits (`test/valet-portraits.mjs`), copies the manifest to
 //    engine/sf/pilot/releases/<digest>/, points current.json at it, and runs `node engine/sf/build.mjs` and
-//    `node deploy/data.mjs pack` (release.md §4). Commit the pin, manifest, data.json, and updated valet files together.
+//    `node services/deploy/data.mjs pack` (release.md §4). Commit the pin, manifest, data.json, and updated valet files together.
 //
 // Without `--add` it restocks the pinned library minus the retired cars. `--lib` keeps the library somewhere you name
 // (default: a fresh folder under ~/.cache/vw-ship-cars); a folder that already holds an index.json is used as it is.
@@ -60,8 +60,8 @@ const run = (cmd, args, opts = {}) => {
 }
 
 /**
- * Ensures the pinned release is staged under `paintDir` before restocking. When missing locally and `deploy/data.json`
- * names the same pin, automatically restores it via `node deploy/data.mjs fetch` (unless `autoFetch` is false).
+ * Ensures the pinned release is staged under `paintDir` before restocking. When missing locally and `services/deploy/data.json`
+ * names the same pin, automatically restores it via `node services/deploy/data.mjs fetch` (unless `autoFetch` is false).
  */
 export function ensureStagedRelease(
   pin,
@@ -71,23 +71,23 @@ export function ensureStagedRelease(
     autoFetch = true,
     exists = existsSync,
     readFile = readFileSync,
-    fetchFn = () => run(process.execPath, ['deploy/data.mjs', 'fetch'], { stdio: 'inherit' }),
+    fetchFn = () => run(process.execPath, ['services/deploy/data.mjs', 'fetch'], { stdio: 'inherit' }),
   } = {},
 ) {
   const from = join(paintDir, 'releases', pin, 'cars')
   if (exists(from)) return from
-  const dataRecordPath = join(repoDir, 'deploy/data.json')
+  const dataRecordPath = join(repoDir, 'services/deploy/data.json')
   if (autoFetch && exists(dataRecordPath)) {
     let recordPin = null
     try { recordPin = JSON.parse(readFile(dataRecordPath, 'utf8')).pin } catch { recordPin = null }
     if (recordPin === pin) {
-      console.log(`pinned release ${pin.slice(0, 12)} is not in ${paintDir}; restoring it with 'node deploy/data.mjs fetch'`)
+      console.log(`pinned release ${pin.slice(0, 12)} is not in ${paintDir}; restoring it with 'node services/deploy/data.mjs fetch'`)
       fetchFn()
       if (exists(from)) return from
     }
   }
   throw new Error(
-    `the pinned release ${pin} is not in ${paintDir}: run 'node deploy/data.mjs fetch' to restore the pinned release bundle, or stage it per engine/sf/release.md`,
+    `the pinned release ${pin} is not in ${paintDir}: run 'node services/deploy/data.mjs fetch' to restore the pinned release bundle, or stage it per engine/sf/release.md`,
   )
 }
 
@@ -184,8 +184,8 @@ function main(argv) {
   copyFileSync(join(PAINT, 'releases', digest, 'manifest.json'), join(dest, 'manifest.json'))
   writeFileSync(join(repo, 'engine/sf/pilot/current.json'), JSON.stringify({ version: 1, release: digest, manifest: `releases/${digest}/manifest.json` }, null, 2) + '\n')
   run(process.execPath, ['engine/sf/build.mjs', ...huskDirs.flatMap((d) => ['--husk-dir', d])], { stdio: 'inherit' })
-  run(process.execPath, ['deploy/data.mjs', 'pack'], { stdio: 'inherit' })
-  console.log(`pinned ${digest}: commit engine/sf/pilot/current.json, engine/sf/pilot/releases/${digest}/manifest.json, deploy/data.json, and engine/page/valet/ together`)
+  run(process.execPath, ['services/deploy/data.mjs', 'pack'], { stdio: 'inherit' })
+  console.log(`pinned ${digest}: commit engine/sf/pilot/current.json, engine/sf/pilot/releases/${digest}/manifest.json, services/deploy/data.json, and engine/page/valet/ together`)
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) main(process.argv.slice(2))

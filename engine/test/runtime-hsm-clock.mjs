@@ -1,8 +1,8 @@
 // Automated verification for Wave 2-2 (#1493):
-//   - Standalone `AppHsm` (`engine/page/runtime/app-hsm.ts`): independent pause reasons, Escape across
+//   - Standalone `AppHsm` (`engine/runtime/app-hsm.ts`): independent pause reasons, Escape across
 //     every modal/car-entry/phone/map/radio/rebind/Studio state, deterministic pointer-lock/Escape
 //     handshake with zero wall-clock debounce timers, focus save/restore, and zero direct exitPointerLock leaks.
-//   - Standalone `SimClock` (`engine/page/runtime/sim-clock.ts`): monotonic f64 progression, pause & slow-mo
+//   - Standalone `SimClock` (`engine/runtime/sim-clock.ts`): monotonic f64 progression, pause & slow-mo
 //     channel invariance, NaN/Inf/step-cap guards, rewind delta sync, multiplayer shared clock, and `playClock` bridge.
 //
 //   node engine/test/runtime-hsm-clock.mjs
@@ -11,8 +11,8 @@ import assert from 'node:assert/strict'
 import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { createAppHsm } from '../page/runtime/app-hsm.ts'
-import { createSimClock, setActiveSimClock } from '../page/runtime/sim-clock.ts'
+import { createAppHsm } from '../runtime/app-hsm.ts'
+import { createSimClock, setActiveSimClock } from '../runtime/sim-clock.ts'
 import { createKeyGate } from '../page/key-gate.ts'
 import { playClock } from '../page/play-clock.ts'
 
@@ -31,6 +31,7 @@ const check = async (what, fn) => {
 }
 
 const readPage = (rel) => readFileSync(new URL(`../page/${rel}`, import.meta.url), 'utf8')
+const readRuntime = (rel) => readFileSync(new URL(`../runtime/${rel}`, import.meta.url), 'utf8')
 
 /** Walks `engine/page/` returning relative paths of all `.ts` files. */
 function walkTs(dir, prefix = '') {
@@ -160,8 +161,8 @@ function makeMockHost() {
 console.log('runtime-hsm-clock: standalone module boundaries & hygiene')
 
 await check('runtime/app-hsm.ts and runtime/sim-clock.ts have zero SF-specific or main/ imports', () => {
-  for (const file of ['runtime/app-hsm.ts', 'runtime/sim-clock.ts']) {
-    const src = readPage(file)
+  for (const file of ['app-hsm.ts', 'sim-clock.ts']) {
+    const src = readRuntime(file)
     assert.doesNotMatch(src, /from\s+['"]\.\.\/(main|sf|bay|realm-ui|phone|minimap|street|delivery|living|play-hud|radio-tuner)/, `${file} imports no SF modules`)
     assert.doesNotMatch(src, /\bimport\s+/, `${file} has zero external runtime imports`)
   }

@@ -1,4 +1,4 @@
-import { getActiveSimClock } from "../runtime/sim-clock.ts"
+import { getActiveSimClock } from "../../runtime/sim-clock.ts"
 // Driving tachometer & speed readout DOM panel (#1500).
 import { createRadioWaveMarkup } from "../radio-tuner.ts"
 import { HUD_PREFS_EVENT, loadShowSpeedo, loadSpeedUnit, speedInUnit, speedUnitLabel } from "../hud-shell.ts"

@@ -149,8 +149,8 @@ export function mentions(page, content, fs = workingTree, ignores = {}) {
         if (direct && !script) script = find(direct[1], bases, fs.file)
         if (script === 'street/run.mjs' && fs.file(script) && fs.read(script).includes("ssrLoadModule('/src/server.ts')")) script = 'street/src/server.ts'
         if (/^(?:\.\/target\/(?:debug|release)\/)?village-master\b/.test(part.trim()) ||
-            (/^cargo run\b/.test(part.trim()) && find('Cargo.toml', bases) === 'master/Cargo.toml')) {
-          script = 'master/src/config.rs'
+            (/^cargo run\b/.test(part.trim()) && find('Cargo.toml', bases) === 'services/master/Cargo.toml')) {
+          script = 'services/master/src/config.rs'
         }
         if (script && inside(script) && fs.file(script) && part.includes('--')) {
           const flags = options(script, fs.read(script), fs)

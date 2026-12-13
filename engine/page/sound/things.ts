@@ -6,7 +6,7 @@
 // What a record holds was written by someone's model: it is read through the check every time it changes, and a
 // record that does not pass makes no sound and offers nothing.
 import { actions } from '../actions.ts'
-import { getActiveAppHsm } from '../runtime/app-hsm.ts'
+import { getActiveAppHsm } from '../../runtime/app-hsm.ts'
 import type { Hud } from '../hud.ts'
 import type { Input } from '../input.ts'
 import type { Thing, Things } from '../things.ts'

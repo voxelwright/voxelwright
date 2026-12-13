@@ -1,7 +1,7 @@
 // 3D Minimap HUD + Full-Screen Interactive 2D/3D Map + GPS Navigation controller (#1500).
 import { actions } from "../actions.ts"
 import { ensureStylesheet } from "../css-link.ts"
-import { getActiveAppHsm } from "../runtime/app-hsm.ts"
+import { getActiveAppHsm } from "../../runtime/app-hsm.ts"
 import { MapGpu, cameraMatrices, projectMapPoint, unprojectToGround, type MapCamera } from "../map-gpu.ts"
 import { computeMultiStopRoute, computeRoute, describeSpot, formatDistance, snapTargetRoad, snapToRoad, trackRoute, type GpsRoute, type MultiStopRoute, type RouteProgress } from "../gps.ts"
 import { MOMENTUM_DECAY, projectMomentum, rubberBand } from "../../kit/src/core/motion.js"

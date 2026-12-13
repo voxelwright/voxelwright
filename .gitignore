@@ -20,3 +20,6 @@ __pycache__/
 
 # The cf CLI caches account details here when run in the repository.
 .cloudflare/
+
+# Local canary build output
+/games/sandbox/dist/

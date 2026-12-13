@@ -32,7 +32,7 @@ import {
   readPlaceAtmosphereExt,
   readPlaceRoutesExt,
   resolvePlaceWeatherAdapter,
-} from '../page/runtime/index.ts'
+} from '../runtime/index.ts'
 import { resolveStreetPlaceConfig } from '../page/street/types.ts'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
@@ -66,7 +66,7 @@ function stripLineComments(src) {
 // ── 1. Static architectural gates ──
 await check('zero place === "sf" or LOCAL?.id === "sf" branches in engine runtime, main/, far.ts, and street/', () => {
   const files = [
-    ...walkTs(join(PAGE, 'runtime')),
+    ...walkTs(join(ENGINE, 'runtime')),
     join(PAGE, 'main.ts'),
     ...walkTs(join(PAGE, 'main')),
     join(PAGE, 'far.ts'),
@@ -121,9 +121,9 @@ await check('pipelines.ts reads marine piers from PlaceManifest instead of hardc
   assert.ok(pipeSrc.includes('readPlaceAtmosphereExt'), 'pipelines.ts must read marine piers and bayHorizon from PlaceManifest extensions')
 })
 
-// ── 2. San Francisco Place #1 (`places/sf/place.json`) full lifecycle & capabilities ──
-const sfManifestPath = join(REPO, 'places', 'sf', 'place.json')
-assert.equal(existsSync(sfManifestPath), true, 'places/sf/place.json must exist')
+// ── 2. San Francisco Place #1 (`games/voxels-world/places/sf/place.json`) full lifecycle & capabilities ──
+const sfManifestPath = join(REPO, 'games', 'voxels-world', 'places', 'sf', 'place.json')
+assert.equal(existsSync(sfManifestPath), true, 'games/voxels-world/places/sf/place.json must exist')
 const sfRaw = JSON.parse(readFileSync(sfManifestPath, 'utf8'))
 
 await check('places/sf/place.json loads via direct, inline <script id="place-manifest">, and ?place=sf', async () => {

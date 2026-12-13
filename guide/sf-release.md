@@ -5,7 +5,7 @@ description: "The contract a realm loads: a pointer, a manifest named by its own
 
 A release is San Francisco as a folder of static files that any HTTPS host can serve. One small pointer names a manifest by its SHA-256, and the manifest lists every other file with its length and hash. A realm pinned to a release always draws the same city, and a new city is a new release, never an edit to an old one.
 
-[The city pipeline](/city-pipeline) says how the files are made. [Worlds as cells](/cells) says how the core turns a tile into cells. San Francisco's Place #1 manifest lives at `places/sf/place.json` (`PlaceManifest` schema v1, anchored at local `[0, 0, 0]`, #1505/#1506): it declares SF's geo origin, timezone, `/weather` HTTP observation adapter, `drivingSide: "right"`, `speedUnit: "mph"`, `activityProfile`, spawns, intro config, and place-agnostic capability extensions (`arrival`, `atmosphere`, `routes`), alongside pointers to the streamed voxel tiles, far faces, road graph, and sidecar packs (`/bay/landmarks.bin` from `engine/sf/landmark-baker`, `/bay/tunnels.bin` from `engine/sf/tunnels.mjs`, `/bay/rules.bin` from `engine/sf/place-rules.mjs`, `/bay/kerbs.bin`, `/bay/bridges.bin`). `engine/sf/build.mjs` validates and copies `places/sf/place.json` into the built realm's `place.json` and inlines `<script type="application/json" id="place-manifest">` into its `index.html`, and `engine/serve.mjs` also serves `/places/<slug>/place.json`.
+[The city pipeline](/city-pipeline) says how the files are made. [Worlds as cells](/cells) says how the core turns a tile into cells. San Francisco's Place #1 manifest lives at `games/voxels-world/places/sf/place.json` (`PlaceManifest` schema v1, anchored at local `[0, 0, 0]`, #1505/#1506): it declares SF's geo origin, timezone, `/weather` HTTP observation adapter, `drivingSide: "right"`, `speedUnit: "mph"`, `activityProfile`, spawns, intro config, and place-agnostic capability extensions (`arrival`, `atmosphere`, `routes`), alongside pointers to the streamed voxel tiles, far faces, road graph, and sidecar packs (`/bay/landmarks.bin` from `engine/sf/landmark-baker`, `/bay/tunnels.bin` from `engine/sf/tunnels.mjs`, `/bay/rules.bin` from `engine/sf/place-rules.mjs`, `/bay/kerbs.bin`, `/bay/bridges.bin`). `engine/sf/build.mjs` validates and copies `games/voxels-world/places/sf/place.json` into the built realm's `place.json` and inlines `<script type="application/json" id="place-manifest">` into its `index.html`, and `engine/serve.mjs` also serves `/places/<slug>/place.json`.
 
 ## The shape of a release
 
@@ -49,7 +49,7 @@ There are two pointers:
 
 The committed pin is what ships. Beside it, `engine/sf/pilot/releases/<sha256>/manifest.json` keeps a copy of each manifest that has been pinned. The tiles are never in git.
 
-`build.mjs` (by default) and `deploy/data.mjs pack` (always) read the pinned release from `~/.village/engine/bay/450-city-paint/sf/releases/<sha256>/`, so a release must be staged, copied, or restored there with `node deploy/data.mjs fetch` before it can build, restock, or ship. Pass `--browser-core` to `build.mjs` to bundle the slim `--no-default-features` browser core Wasm without overwriting a local full-feature build used by offline tools and tests. When a pre-generated AI audio pack exists at `engine/page/sound/ai/manifest.json`, `build.mjs` also copies `engine/page/sound/ai/` into the static build and rewrites the bundled manifest URL to point to it.
+`build.mjs` (by default) and `deploy/data.mjs pack` (always) read the pinned release from `~/.village/engine/bay/450-city-paint/sf/releases/<sha256>/`, so a release must be staged, copied, or restored there with `node services/deploy/data.mjs fetch` before it can build, restock, or ship. Pass `--browser-core` to `build.mjs` to bundle the slim `--no-default-features` browser core Wasm without overwriting a local full-feature build used by offline tools and tests. When a pre-generated AI audio pack exists at `engine/page/sound/ai/manifest.json`, `build.mjs` also copies `engine/page/sound/ai/` into the static build and rewrites the bundled manifest URL to point to it.
 
 ## The manifest
 
@@ -304,7 +304,7 @@ For new tiles, score the 16 places at street level and at 100 m, then rerun with
 Make sure the release is under `~/.village/engine/bay/450-city-paint/sf/releases/<digest>/`. Copy its manifest to `engine/sf/pilot/releases/<digest>/manifest.json` and name it in `engine/sf/pilot/current.json`.
 </Step>
 <Step title="Build and bundle">
-Run `node engine/sf/build.mjs` (it fills the quality-11 Brotli cache), then `node deploy/data.mjs pack`.
+Run `node engine/sf/build.mjs` (it fills the quality-11 Brotli cache), then `node services/deploy/data.mjs pack`.
 </Step>
 <Step title="Commit">
 Commit the pin, its manifest copy and `deploy/data.json` together.

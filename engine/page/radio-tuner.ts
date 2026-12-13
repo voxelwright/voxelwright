@@ -5,7 +5,7 @@
 import { actions, type InputDevice } from './actions.ts'
 import type { GamepadRadioHooks } from './gamepad.ts'
 import type { Input, Mode } from './input.ts'
-import { getActiveAppHsm } from './runtime/app-hsm.ts'
+import { getActiveAppHsm } from '../runtime/app-hsm.ts'
 import {
   applyHardwareBuild,
   HARDWARE_BUILD_EVENT, HARDWARE_BUILD_KEY,

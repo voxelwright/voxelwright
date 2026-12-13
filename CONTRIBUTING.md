@@ -15,13 +15,13 @@ Run each command from the repository root.
 | Part | Command | What it runs |
 | --- | --- | --- |
 | Engine | `cd engine && npm ci && npm run core && npm run check` | The core's `cargo test`, `tsc`, then the page checks in the installed Chrome. On Linux run `npx playwright install chromium` once in `engine/`, and install `uv` for `test/judged.mjs` and `make/drawn.mjs`. `npm --prefix engine run check -- --changed` runs only the checks that cover the branch. |
-| SF realm | `cd engine && npm run sf` | Builds the realm from the pinned release, then checks its look, controls and loader. Needs the city data under `~/.village`: run `node deploy/data.mjs fetch` once. |
+| SF realm | `cd engine && npm run sf` | Builds the realm from the pinned release, then checks its look, controls and loader. Needs the city data under `~/.village`: run `node services/deploy/data.mjs fetch` once. |
 | Lobbies | `cd engine && npm run lobby` | Every check of joining someone else's server, on ports of its own. Needs the same city data. |
 | City bake | `~/.village/engine/bay/venv/bin/python -m unittest discover -s engine/bay -p 'test_*.py'` | The `test_*.py` files, with the Bay venv's Python, which has shapely and the other bake libraries. |
 | Kit | `cd engine/kit && PORT=5989 node tools/serve.mjs`, then in another terminal `cd engine/kit && PORT=5989 node tools/links.mjs` | Opens every showcase page in Playwright's Chromium and fails on an error. Playwright comes from `npm ci` in `engine/`. |
-| Master | `cd master && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test` | Formatting, lints and tests. `node master/test/e2e.mjs` runs real WebRTC joins against the release build (`cargo build --release`) after `npm ci` in `probes/lobby-transport`. |
-| Site | `cd site && npm ci && npm run check` | Builds the site, checks the output and runs the tests. |
-| Deploy | `cd deploy && npm ci && npm test` | The assembly, notice, ship, release and Worker tests. |
+| Master | `cd services/master && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test` | Formatting, lints and tests. `node services/master/test/e2e.mjs` runs real WebRTC joins against the release build (`cargo build --release`) after `npm ci` in `probes/lobby-transport`. |
+| Site | `cd services/site && npm ci && npm run check` | Builds the site, checks the output and runs the tests. |
+| Deploy | `cd services/deploy && npm ci && npm test` | The assembly, notice, ship, release and Worker tests. |
 | Docs | `node scripts/docs.mjs` | Every page against its sources, and every path, link, command and flag it mentions. |
 
 ## The root gate
@@ -35,7 +35,7 @@ Run it from the repository root and put its result line in the pull request.
 
 - **What it runs.** The checks in `scripts/checks.mjs` that are not marked local-only: the skills check (`skills`), the four documentation checks (`docs`, `docs-mentions`, `docs-coverage`, `docs-site`), the machine-hygiene and Antigravity MCP tests (`hygiene`, `antigravity-mcp`), and 13 checks of the paused Village home and host. The street's checks and most of the home's browser checks are local-only and run without `--ci`. `npm run check -- --list` shows which is which.
 - **What it does not run.** None of the engine's, the kit's, the master's, the site's or the deploy's own tests. Run those for the part you changed.
-- **What GitHub runs.** On pull requests and pushes to main (`check.yml`): the same gate, the deploy and site tests, the core's `cargo test` on Rust 1.96 and the engine's `tsc --noEmit`, with no GPU, no city data and no Playwright browser. The master's format, lint and tests on pull requests and pushes that touch `master/` (`master.yml`). The site and deploy tests again before each deploy from main (`deploy.yml`), which caches the core's wasm, the egg media and the data bundle and runs its build tracks in parallel.
+- **What GitHub runs.** On pull requests and pushes to main (`check.yml`): the same gate, the deploy and site tests, the core's `cargo test` on Rust 1.96 and the engine's `tsc --noEmit`, with no GPU, no city data and no Playwright browser. The master's format, lint and tests on pull requests and pushes that touch `services/master/` (`master.yml`). The site and deploy tests again before each deploy from main (`deploy.yml`), which caches the core's wasm, the egg media and the data bundle and runs its build tracks in parallel.
 
 See [repository checks](guide/checks.md).
 

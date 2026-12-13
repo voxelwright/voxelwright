@@ -14,7 +14,7 @@
 // system has Dark, and a light one the realm's own light (no key pressed) until a choice is made.
 import { fresh, heavens, localHour, SF, weatherOf } from './almanac.ts'
 import type { Heavens, Observed } from './almanac.ts'
-import type { PlaceManifest, WeatherAdapter, WeatherCondition } from './runtime/place-manifest.ts'
+import type { PlaceManifest, WeatherAdapter, WeatherCondition } from '../runtime/place-manifest.ts'
 import { OWN_HOUR } from './weather.ts'
 import type { Skies, Weather } from './weather.ts'
 

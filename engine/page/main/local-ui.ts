@@ -3,7 +3,7 @@
 // saved-place memory & `arriveHome`, and mobile summon / radio triggers extracted from `engine/page/main.ts`
 // (#255, #385, #450, #524, #526, #709, #711, #715).
 import { behindNames, behindSettled, headway } from './behind-loader.ts'
-import type { PlaceManifest, WeatherAdapter } from '../runtime/place-manifest.ts'
+import type { PlaceManifest, WeatherAdapter } from '../../runtime/place-manifest.ts'
 import type { CompatHarness } from './compat-global.ts'
 import type { EggsServiceHandle } from './services.ts'
 import { actions } from '../actions.ts'

@@ -26,7 +26,7 @@ function step(label, script, args, env) {
   console.log(`${label} ${((performance.now() - start) / 1000).toFixed(1)} s`)
 }
 step('Core build', 'engine/core/build.mjs', [], process.env)
-step('Data fetch and verification', 'deploy/data.mjs', ['fetch'], inputs)
+step('Data fetch and verification', 'services/deploy/data.mjs', ['fetch'], inputs)
 step('Realm build', 'engine/sf/build.mjs', [], inputs)
 try {
   const site = await plain(resolve('engine/dist-sf'), '127.0.0.1', port)

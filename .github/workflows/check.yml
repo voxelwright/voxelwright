@@ -47,8 +47,8 @@ jobs:
           printf '%s\n' "$CHANGED"
           # Here-string avoids SIGPIPE from `grep -q` under `pipefail` on large (>64 KB) diffs.
           match() { if grep -Eq "$1" <<< "$CHANGED"; then echo true; else echo false; fi; }
-          emit deploy "$(match '^(deploy/|site/|engine/kit/|engine/sound/|engine/podium/|engine/page/(hw-ui/|valet/|bay\.ts$|landing-setup\.ts$|map-gpu\.ts$|nav-data\.ts$|paint\.ts$|pedal-icons\.ts$|save\.ts$|tachometer\.ts$)|engine/test/kit\.mjs$|guide/kit\.md$|\.github/workflows/check\.yml$)')"
-          emit site "$(match '^(site/|engine/kit/|engine/page/almanac\.ts$|\.github/workflows/check\.yml$)')"
+          emit deploy "$(match '^(services/deploy/|services/site/|engine/kit/|engine/sound/|engine/podium/|engine/page/(hw-ui/|valet/|bay\.ts$|landing-setup\.ts$|map-gpu\.ts$|nav-data\.ts$|paint\.ts$|pedal-icons\.ts$|save\.ts$|tachometer\.ts$)|engine/test/kit\.mjs$|guide/kit\.md$|\.github/workflows/check\.yml$)')"
+          emit site "$(match '^(services/site/|engine/kit/|engine/page/almanac\.ts$|\.github/workflows/check\.yml$)')"
           emit legacy "$(match '^(home/|host/|scripts/check\.mjs$|scripts/checks\.mjs$|\.github/workflows/check\.yml$)')"
           emit docs_site "$(match '^(guide/|scripts/mint\.mjs$|scripts/check\.mjs$|scripts/checks\.mjs$|\.github/workflows/check\.yml$)')"
           emit core "$(match '^(engine/core/|scripts/core-tests\.|engine/test/kit\.mjs$|\.github/workflows/check\.yml$)')"
@@ -83,7 +83,7 @@ jobs:
         run: npm ci --ignore-scripts
         working-directory: home
       - if: needs.changes.outputs.legacy != 'true' && needs.changes.outputs.docs_site == 'true'
-        run: npm run check -- --ci --only skills docs docs-mentions docs-coverage docs-site hygiene antigravity-mcp --timeout 240
+        run: npm run check -- --ci --only skills docs docs-mentions docs-coverage docs-site hygiene arch-lint antigravity-mcp --timeout 240
       - if: needs.changes.outputs.legacy != 'true' && needs.changes.outputs.docs_site != 'true'
         run: npm run check -- --ci --profile=fast --timeout 240
       - if: failure()
@@ -102,14 +102,14 @@ jobs:
     timeout-minutes: 15
     defaults:
       run:
-        working-directory: deploy
+        working-directory: services/deploy
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 25
           cache: npm
-          cache-dependency-path: deploy/package-lock.json
+          cache-dependency-path: services/deploy/package-lock.json
       - run: npm ci
       - run: npm test
 
@@ -120,14 +120,14 @@ jobs:
     timeout-minutes: 20
     defaults:
       run:
-        working-directory: site
+        working-directory: services/site
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 25
           cache: npm
-          cache-dependency-path: site/package-lock.json
+          cache-dependency-path: services/site/package-lock.json
       - run: npm ci
       - run: npm test
 
@@ -309,5 +309,10 @@ jobs:
       - run: npm ci --ignore-scripts
       - run: node core/gen-abi.mjs --check
       - run: npx tsc --noEmit
+      # Enforce 3-layer one-way architectural imports (with negative tests) and both decoupling canaries (#1508, #1509).
+      - run: node ../scripts/arch-lint.mjs
+      - run: node --test ../scripts/arch-lint.test.mjs
+      - run: node --test ../games/sandbox/canary.test.mjs ../games/voxels-world/second-place.test.mjs
+      - run: node test/place-boot.mjs
       # A check script no runner runs is a check nobody runs (#783 and #801 each left one on main).
       - run: node --test --test-name-pattern="every engine/test/" test/runners.test.mjs

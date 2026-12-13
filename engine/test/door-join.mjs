@@ -22,7 +22,7 @@ const scratch = mkdtempSync(join(tmpdir(), 'engine-door-join-'))
 const file = join(scratch, 'world.log')
 const MASTER = 'http://127.0.0.1:6001', WORLD = 'http://127.0.0.1:6002'
 const stops = []
-const masterDir = resolve(here, '..', 'master'), binary = join(masterDir, 'target', 'release', 'village-master')
+const masterDir = resolve(here, '..', 'services', 'master'), binary = join(masterDir, 'target', 'release', 'village-master')
 if (!existsSync(binary) && spawnSync('cargo', ['build', '--release', '--quiet'], { cwd: masterDir, stdio: 'inherit' }).status !== 0) process.exit(1)
 const master = spawn(binary, ['--listen', '127.0.0.1:6001', '--registrations-per-minute', '100', '--joins-per-minute', '1000'], { stdio: 'ignore' })
 stops.push(() => master.kill('SIGINT'))

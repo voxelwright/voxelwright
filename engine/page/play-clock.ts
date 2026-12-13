@@ -2,7 +2,7 @@
 // The page-wide `playClock` delegates directly to the active monotonic `SimClock` (`runtime/sim-clock.ts`),
 // while `createPlayClock()` remains available for standalone unit tests.
 
-import { getActiveSimClock } from './runtime/sim-clock.ts'
+import { getActiveSimClock } from '../runtime/sim-clock.ts'
 
 export interface PlayClock {
   /** Milliseconds of play at `wall` (a `performance.now()` or frame timestamp). */

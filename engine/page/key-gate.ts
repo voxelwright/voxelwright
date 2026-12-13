@@ -9,7 +9,7 @@
 //   - What a key does by itself (typing, Tab, Enter on the control in focus, reload) is untouched, and `keyup`
 //     passes, so no key stays held.
 
-import type { AppHsm, KeyListenerFn } from './runtime/app-hsm.ts'
+import type { AppHsm, KeyListenerFn } from '../runtime/app-hsm.ts'
 
 type Listener = (e: never) => void
 type Options = boolean | { capture?: boolean }

@@ -34,8 +34,8 @@ import { arg, CHROME, has, here, launchChrome, quiet, realmShot, shotBuffer } fr
 import { plain } from '../player/serve.mjs'
 import { watch } from './gpu-watch.mjs'
 
-const ALPHA_JS = readFileSync(join(here, '..', 'deploy', 'alpha.js'), 'utf8')
-const ALPHA_SIGN = readFileSync(join(here, '..', 'deploy', 'alpha-sign.webp'))
+const ALPHA_JS = readFileSync(join(here, '..', 'services', 'deploy', 'alpha.js'), 'utf8')
+const ALPHA_SIGN = readFileSync(join(here, '..', 'services', 'deploy', 'alpha-sign.webp'))
 
 const dist = resolve(here, arg('dist', 'dist-sf')), shots = arg('shots', join(homedir(), '.village', 'engine', 'sf', 'hud-default'))
 const modes = arg('modes', 'default,context,quiet').split(','), sizes = arg('sizes', 'wide,phone,side').split(',')

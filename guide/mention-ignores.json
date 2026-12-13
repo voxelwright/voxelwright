@@ -87,7 +87,7 @@
     ".check/": "Generated directory under the build, evidence or installation root described on this page.",
     ".agents/dispatch-log.jsonl": "Local output written when an agent is dispatched."
   },
-  "deploy/README.md": {
+  "services/deploy/README.md": {
     "404.html": "Generated site response.",
     "deploy/dist-world": "Build output of deploy/assemble.mjs for the voxelwright Worker.",
     "robots.txt": "Generated deploy response."
@@ -134,17 +134,17 @@
     "voice.json": "File written in the installed home or candidate.",
     "../": "Deliberately invalid path in the notes containment test."
   },
-  "site/README.md": {
+  "services/site/README.md": {
     "photo.jpg": "Example attachment relative to a post.",
     ".dev/": "Generated directory under the build, evidence or installation root described on this page."
   },
-  "site/features/README.md": {
+  "services/site/features/README.md": {
     ".git/hooks": "Local Git metadata.",
     "CLAUDE.md": "Reserved names forbidden to feature authors.",
     "GEMINI.md": "Reserved names forbidden to feature authors.",
     "feature.mjs": "Entrypoint supplied by the feature author."
   },
-  "site/scripts/landing/README.md": {
+  "services/site/scripts/landing/README.md": {
     "engine/page/matte.ts": "Historical source from the pinned checkout named in the table.",
     "engine/landing/plane.ts": "Historical source from the pinned checkout named in the table.",
     "home/.village/engine/place/ina/index.json": "External cache input relative to INA_CACHE.",
@@ -213,7 +213,8 @@
     "tools/engine-sim/build": "CMake's build folder, made by tools/engine-sim's build commands; not in the repository."
   },
   ".agents/skills/engine-sim/SKILL.md": {
-    "tools/engine-sim/build": "CMake's build folder, made by the build commands in this skill; not in the repository."
+    "tools/engine-sim/build": "CMake's build folder, made by the build commands in this skill; not in the repository.",
+    "build/engine-sim-render": "CMake build output inside tools/engine-sim/build/ (not engine/build/)"
   },
   "guide/engine-page.md": {
     "pace-report.json": "Written by scripts/frame-pace.mjs into its --out folder.",

@@ -1,0 +1,202 @@
+# deploy
+
+Builds and ships the Cloudflare Workers. `voxelwright` serves the San Francisco realm at voxels.world. `voxelwright-dev` serves staging/dev builds of the realm at dev.voxels.world (`noindex`). `zahynailo` serves the owner's front page and blog at zahynailo.dev as static assets only. The CI workflow (`.github/workflows/deploy.yml`) auto-deploys `main` pushes to `dev.voxels.world` (when `vars.DEV_DEPLOY == 'on'`), while production deploys (`voxels.world` + `zahynailo.dev`) and GitHub Release publishing run only on manual `workflow_dispatch`. [The deploy guide](../../guide/deploy.md) explains the request routing, the Brotli handling, `/weather`, the data bundle and the CI checks.
+
+**Pushes to main deploy only to `dev.voxels.world` (`voxelwright-dev`); production deploys and GitHub Releases require manual `workflow_dispatch`.** Markdown outside `site/posts/` does not trigger a deploy.
+
+## Files
+
+| File | What it holds |
+| --- | --- |
+| `studio-optics.mjs` | Checks the hardware shader on a WebGPU host by moving an HDR light and reading the rim, contact shadow, wheel selection, unlit fittings and light spill on each side of a key. |
+| `studio-render.mjs` | Checks the five local Studio pages on a WebGPU host with the SF data installed. Pass `--shots <directory>` to save the rendered views. |
+| `assemble.mjs` | Writes `dist/` for zahynailo.dev and `dist-world/` for the public single-player realm. With `--dev`, writes the staging realm to `dist-world-dev/` and blocks indexing. With `--world-only`, skips `dist/`. Both realm builds carry the browser fallback, launch artwork, PWA shell, cache headers and CSP. |
+| `landing.mjs` | zahynailo.dev's `/` (#708): lays the realm build's `landing/` page over the front page as one document whose `<head>` picks the live view (starting `import()` of the landing bundle immediately on WebGPU visits) or the plain front page (`?view=2d`, reduced motion, no WebGPU, a failed engine), lists the landing's files and their `_headers`, and overlays them for the site's dev server. |
+| `manifest.webmanifest`, `sw.js`, `icons/`, `make-icons.mjs` | The PWA manifest (`fullscreen` / `standalone`, shortcuts, `focus-existing` launch handler), Voxelmorphism PNG icons (`192`, `512`, `maskable`, `apple-touch-icon`) and service worker (shell precache, bounded LRU `/releases/*` tile cache with old-release pruning on `/current.json`, verified-tile tagging via `MARK_VERIFIED`/`X-VW-Verified` and corrupt-entry eviction via `EVICT_RELEASE_ASSET`, `/bay/*` stale-while-revalidate and offline `/weather` fallback). |
+| `world-launch.mjs` | Starts the public realm after the browser check and provides recovery instructions when the game cannot open. |
+| `worker.mjs`, `world-worker.mjs`, `access.mjs`, `feedback-store.mjs`, `jev-classifier.mjs`, `encoding.mjs`, `hotspots.mjs` | The `voxelwright` Worker's code and triage CLI: `/weather`, `/api/feedback` (`POST` multipart + gzip trace -> D1 metadata/context keeping priority `critical`/`high` anomalies and `previousCrash` ahead of medium repeats under the 12-item cap + optional R2 blobs returning `202`, async Jev JSON classification via `@cf/ibm-granite/granite-4.0-h-micro` keyed by `(city_id, grid_cell)`), Access-gated `GET`/`PATCH` `/api/admin/hotspots`, `hotspots.mjs` CLI to promote clusters into deduplicated GitHub Issues and mark them resolved per release, each release (`.bay`, `.far`, `.pack`, JSON) and bay file sent as its stored `.br` copy, and the security headers and CSP both the Worker and `_headers` use. |
+| `logo-world.png`, `og-world.png` | The Vox Zakon wordmark and skyline share card, published at `/logo.png` and `/og.png`. Regenerate these and the icon variants with `node deploy/make-icons.mjs` using ImageMagick with FreeType. |
+| `cloudflare.config.ts`, `wrangler.config.ts` | Worker targets. `--mode world` is `voxelwright` (`voxels.world`, binding `FEEDBACK_DB` (`voxelwright-feedback`) and `AI`, while gating `FEEDBACK_R2` behind `FEEDBACK_R2=on` or `FEEDBACK_STORAGE=on`); `--mode world-dev` is `voxelwright-dev` (`dev.voxels.world`, `dist-world-dev`, binding `FEEDBACK_DB` to its own `voxelwright-feedback-dev` (`DEV_FEEDBACK_DB_ID` / `DEV_FEEDBACK_DB_NAME` override it) and `AI`, with R2 only when `FEEDBACK_R2=on` and `DEV_FEEDBACK_R2_NAME` names a dev bucket; the defaults never touch prod's D1 or R2, so keep any override pointed at dev resources); the default is `zahynailo`. |
+| `data.mjs`, `data.json` | The realm's data bundle and the release that holds it. |
+| `ship.mjs` | One-command local deploy (`--dev` ships to `dev.voxels.world`). |
+| `publish.sh` | CI's deploy, live check and rollback (`dev` for `voxelwright-dev` or `production` for `voxelwright` + `zahynailo`). Actions only. |
+| `release.mjs` | Records a verified deploy as a GitHub Release (`vYYYY.MM.DD.N`) with grouped, meaningful release notes. |
+| `*-rule*.json` | Single Redirect rules on the two zones. |
+| `studio.mjs` | `https://voxels.world/studio/`. `publish` uploads this commit's Car Podium build (`engine/podium/build.mjs`) as a `studio-<12 hex>` prerelease; `assemble` writes `dist-studio/` (hub, latest showroom, Audio Studio, Finish & Fittings, headers and redirects). |
+
+## Test
+
+```sh
+npm ci --prefix deploy
+npm --prefix deploy test
+```
+
+## Deploy by hand
+
+From a clean checkout with the pinned data present (see below), with the local `cf` CLI signed in (`cd deploy && npx cf accounts list` shows whether it is; `cf` and `wrangler` keep separate logins):
+
+```sh
+npm --prefix deploy run ship
+npm --prefix deploy run ship -- --dry-run      # print the steps only
+```
+
+It builds the core, the realm, the site and both folders, deploys `voxelwright` then `zahynailo` with `HEAD`'s SHA as the message, and checks what is live. Flags: `--dev` (build and ship only `dev.voxels.world` via `--mode world-dev`), `--world-only`, `--site-only`, `--public` (procedural eggs only), `--skip-build`, `--skip-live`, `--allow-dirty`, `--dry-run`. It does not install packages, run tests or fetch the data bundle.
+
+Or step by step:
+
+```sh
+npm ci --prefix site && npm ci --prefix deploy
+npm --prefix engine run core -- --release && node engine/sf/build.mjs
+npm --prefix site run build && node deploy/assemble.mjs
+node engine/sound/packs/game-bank.mjs deploy/dist-world/page/sound/ai
+(cd deploy && npx cf deploy --mode world)     # voxels.world from dist-world
+(cd deploy && npx cf deploy)                  # zahynailo.dev from dist
+```
+
+## When the pin or the city's data moves
+
+The release, the street graphs and the kept car live in `~/.village`, not in git. After `engine/sf/pilot/current.json` changes, or the graphs or the car change, on the machine that has `~/.village` and after a local `node engine/sf/build.mjs` (for the release's quality-11 copies):
+
+```sh
+node deploy/data.mjs pack     # uploads the bundle once; writes deploy/data.json
+git add deploy/data.json engine/sf/pilot/current.json
+```
+
+CI fails before it builds the realm, so nothing deploys, if the pin and `deploy/data.json` disagree. Don't delete old `sf-data-*` releases: rolling back to an older commit needs its bundle.
+
+When the first view changes too (a new pin, the arrival, the lens, the air or the boards), take the loader's pictures again and commit `engine/sf/loading.json`. The loader (`engine/page/loading.html`) shows that picture under fog until the realm is ready, so a stale one shows a different city first.
+
+```sh
+cd engine && node sf/loading.mjs
+```
+
+The loader has two other ways to load, picked in the realm's settings (**Loading screen**) or by `?loader=`: the podium (the Car Podium's black Richter K3 under Heat Neon, a looping film the engine renders from a Car Podium build) and the postcards (the city's best views in its looks). Render them again when the K3, the look of the night or the city's looks change, and commit `engine/sf/loaders/`. Each needs ffmpeg (libx264 for the film, libwebp for the stills and cards) and the GPU; the podium's two films take about an hour each on a handheld (every frame is drawn at twice its size), the cards a few minutes. `sf/build.mjs` writes each file beside the page under a name of its bytes (`loader-*`).
+
+```sh
+gh release download studio-<commit> -p podium.tar.gz -D "$HOME/podium" && tar -xzf "$HOME/podium/podium.tar.gz" -C "$HOME/podium"   # or node engine/podium/build.mjs
+cd engine && node sf/loading-podium.mjs --podium "$HOME/podium"   # sf/loaders/podium-*.mp4, its posters and stills
+cd engine && node sf/loading-postcards.mjs --no-build   # sf/loaders/card-*.webp
+```
+
+## The share card
+
+`og-world.png` is the city poster (`site/static/landing/ina.webp`) under a Voxelmorphism plate: VOXELWRIGHT in Vox Block, "San Francisco in 10 cm WebGPU voxels" in Vox Zakon Text and `voxelwright.world` in IBM Plex Mono, the kit's chalk, ink and signal yellow. It was drawn once as an HTML page and screenshotted at 1200 × 630 with headless Chrome. Draw it again the same way when the city's look changes, and open it at full size before committing it.
+
+## Private egg media
+
+The realm's and the landing's video eggs read clips from the folder in `VOXELWRIGHT_EGG_MEDIA`: `rick.mp4`, `bad-apple.mp4`, `matrix.m4a` and one `<id>.mp4` per entry in `engine/sf/memes.json`. A build without it ships procedural eggs only. `ship` uses `~/.village/engine/sf/eggs/media` when it exists (unless `--public` is passed). Easter eggs stay enabled in production: keep `EGG_OVERLAY_TAG` set on the repository and never disable them. The public data bundle never holds the clips.
+
+CI reads them from a private release. The repository variable `EGG_OVERLAY_TAG` names it (`eggs-overlay-<first 16 hex of the archive's SHA-256>`), `EGG_OVERLAY_REPO` picks the repository (default: this one), and the production secret `EGG_OVERLAY_TOKEN` reads another repository. Leave the tag unset for procedural eggs. When a clip changes, rebuild the archive and upload it:
+
+```sh
+work=$(mktemp -d)
+python3 - "$work/egg-media.tar" <<'PY'
+from pathlib import Path
+import sys
+import tarfile
+
+media = Path.home() / ".village/engine/sf/eggs/media"
+with tarfile.open(sys.argv[1], "w", format=tarfile.USTAR_FORMAT) as archive:
+    for clip in sorted([*media.glob("*.mp4"), *media.glob("*.m4a")]):
+        entry = tarfile.TarInfo(clip.name)  # fixed epoch mtime, owner/group 0 and mode 0644
+        with clip.open("rb") as source:
+            entry.size = clip.stat().st_size
+            archive.addfile(entry, source)
+PY
+digest=$(shasum -a 256 "$work/egg-media.tar")
+tag="eggs-overlay-$(printf '%.16s' "$digest")"
+gh release create "$tag" "$work/egg-media.tar" --repo "${PRIVATE_OVERLAY_REPO:?set the private overlay repository}" --title "Egg media overlay (private)" --notes "" --prerelease --latest=false
+```
+
+Then set `EGG_OVERLAY_TAG` to the new tag.
+
+## On-demand YouTube skyline transcoder
+
+`deploy/yt-egg-server/` holds a zero-dependency Python 3 service (`server.py` + `voxelwright-yt-egg.service`) that prepares single YouTube videos (up to 15 min) on demand via `yt-dlp` + `ffmpeg` into compact CORS-clean H.264/AAC `faststart` MP4s with a 2 GiB LRU disk cache and per-IP rate limiting. Deployed behind Caddy at `https://vps-4ac3c2b9.vps.ovh.us/vw-yt/*`, it lets user-pasted YouTube links on `voxels.world` run through the native `videoPicture()` pipeline (Ambilight, live Skyline Equalizer, and native sky-gap drones + atmospheric fog), with automatic fallback to the YouTube IFrame portal when unavailable or for livestreams/playlists. Test locally with `node deploy/yt-egg-server/server.test.mjs`.
+
+## Studio (`https://voxels.world/studio/`)
+
+`node deploy/studio.mjs assemble` writes the unified `deploy/dist-studio` tree. Install the pinned tools with `npm --prefix deploy ci`. Assemble from GitHub releases or pass `--local <folder of unpacked builds>` to use local files.
+
+| Public path | Assembled files |
+| --- | --- |
+| `/studio/` | VWS-01 Studio Hub. Keys 1–4 open Car Podium, Audio Studio, Finish & Fittings and UI Kit. |
+| `/studio/podium/` | Latest published showroom with matching car bakes and engine. The release URL under `/studio/b/<commit>/` still works. |
+| `/studio/audio/` | Audio Studio including its bundled UI, kit, fallback catalog and previews |
+| `/studio/finish/` | FF-03 Finish & Fittings. Preview seven hardware builds on the Signal Desk and save a custom build with **Apply to workspace**. The old `/studio/customize` path redirects here. |
+| `/studio/ui-kit` | Hardware UI Kit Workbench with seven finishes and a live WebGPU waterfront under the touch controls. CSS Lite uses the packaged street image. |
+
+Assembly packages the current hardware controls and switch synthesizer for the Hub and Finish & Fittings. Both pages use the kit’s nine-field `vw.hwBuild` record on the game origin. The Hub dial saves brightness immediately. Edits on the Signal Desk stay in preview until applied.
+
+Publish the podium from the machine that has the car bakes. The commit must already be on GitHub. Use `--dry-run` to build without uploading.
+
+```sh
+node deploy/studio.mjs publish --car "$bakes/suv.json" --car "$bakes/patrol.json" --car "$bakes/steiner.json"
+```
+
+Publishing requests the `dev` target of the `studio` workflow. It serves the same paths on `dev.voxels.world` with its own Worker. Both targets are manual dispatches gated by `STUDIO_SITE=on`. For production, supply the staged release tag and SHA-256. Merges leave existing Studio and Audio Worker bindings in place.
+
+`node deploy/studio-edge.mjs <studio|studio-dev|redirects> --dry-run` runs the same Wrangler build used for a deploy. The script passes the routes to Wrangler because the experimental `cloudflare.config.ts` schema accepts Custom Domains only. The Studio path Workers serve the assembled assets independently of the game release.
+
+### Audio Studio
+
+Visitors can browse music, effects and radio stations, inspect prompts and waveforms, and listen without signing in. The Studio Worker handles `api/*`, `auth/*`, `audio/*` (previews), `staging/*` and `mcp` under `/studio/audio/`. The other Studio paths serve static assets. Audio has its own content security policy.
+
+- **Sign-in and edits**. Access protects `/studio/audio/auth/login`. The Worker verifies the JWT, issues a signed host-only session cookie, and requires the Studio origin on browser writes. Staging, drafts and event streams require owner credentials.
+- **Remote MCP**. Send Streamable HTTP requests directly to `https://voxels.world/studio/audio/mcp` with an authorized Access service token or `Authorization: Bearer <AUDIO_MCP_TOKEN>`. Update clients to use this address directly since a cross-origin 301 can drop the POST body or credentials.
+- **Origin**. The Worker strips the `/studio/audio` mount when proxying to the VPS. The localhost service and Caddy's `/vw-audio/*` route keep their existing API paths. Set `AUDIO_WORKBENCH_PUBLIC_ORIGIN=https://voxels.world` on the VPS. The edge fallback serves public reads and audio when the VPS is unavailable. See [audio-server/README.md](audio-server/README.md).
+- **Local workbench**. `node engine/sound/workbench/server.mjs` still serves the UI at `/` and MCP at `/mcp`. `node deploy/assemble-audio.mjs --no-waveforms` assembles just the Studio audio asset subtree into `deploy/dist-audio`.
+
+## Redirects
+
+The `voxelwright-redirects` Worker uses nine overlay Routes and has no static assets. `node deploy/studio-edge.mjs redirects` activates the `301` redirects with their path and query intact. Run it after the save transfer window and canonical checks.
+
+| Old custom domains | Destination prefix |
+| --- | --- |
+| `voxelwright.com`, `www.voxelwright.com`, `voxelwright.world`, `www.voxelwright.world` | `https://voxels.world` |
+| `studio.voxels.world`, `studio.voxelwright.com`, `studio.voxelwright.world` | `https://voxels.world/studio` |
+| `audio.voxelwright.com`, `audio.voxelwright.world` | `https://voxels.world/studio/audio` |
+
+Cloudflare Single Redirects still send `/blog` and its descendants from `voxels.world` and `www.voxels.world` to zahynailo.dev (`world-blog-rule.json`). On zahynailo.dev, the two `zahynailo-realm-rule-*.json` rules forward old realm query links directly to `https://voxels.world/`. See the [owner cutover checklist](../../guide/deploy.md#cloudflare-cutover) for the zone, Access, custom domain and VPS changes.
+
+## Releases
+
+After `publish.sh production` confirms both production Workers are live on `main` (via manual `workflow_dispatch`), `.github/workflows/deploy.yml` runs `node release.mjs` to publish a GitHub Release tagged `vYYYY.MM.DD.N` (UTC date + daily sequence) and marked **Latest**, keeping deploy releases distinct from `sf-data-*` data bundles. Pushes to `main` deploy only `dev.voxels.world` and do not publish GitHub Releases.
+
+To preview or publish a release locally:
+
+```sh
+npm --prefix deploy run release -- --dry-run
+npm --prefix deploy run release -- --dry-run --since HEAD~3
+npm --prefix deploy run release
+npm --prefix deploy run release -- --update --notes-file notes.md
+```
+
+Flags: `--dry-run`, `--update` (refresh an already-published release in place), `--notes-file <path>` (`-` for stdin; prepends curated overview prose), `--sha <ref>`, `--since <ref>`, `--tag <tag>`, `--date <YYYY-MM-DD>`, `--offline` (with `--dry-run`). Notes group realm changes by player-facing topic (`Phone & Safari`, `Rendering, Lighting & Effects`, `Driving, Vehicles & Physics`, `San Francisco, Traffic & Crowds`, `Controls, UI, Creation & Gameplay`, `Audio & Radio`, `Engine Stability & Tooling`), track `closes` vs `refs` issue links accurately, prefer each PR's `## Release notes` prose (`none` treats internal PRs as compact bullets), and otherwise distill readable changes while stripping check logs, test bullets, raw commands, and boilerplate. Re-running without `--update` on an already-released commit is a no-op.
+
+## Roll back
+
+CI builds `voxelwright` and `zahynailo` one at a time (they share one build output folder), checks them side by side, and rolls a Worker back itself when its live check fails after the upload (see [the guide](../../guide/deploy.md#in-ci)). By hand, select the Worker by name, and add a version ID after `rollback` to pick one:
+
+```sh
+cd deploy
+npx wrangler deployments list --name voxelwright
+npx wrangler rollback --name voxelwright -m "reason"
+```
+
+## Check what is live
+
+```sh
+cd engine && node test/sf-live.mjs --url https://voxels.world/
+curl -s https://voxels.world/weather
+```
+
+`sf-live.mjs` opens the realm in Chrome with WebGPU at 25 Mbit/s and 40 ms. It checks the 10 MiB transfer budget, default arrival, credits, public branding assets and hidden developer controls.
+
+## Limits
+
+- Each request to `/releases/*`, `/bay/*`, `/weather` or `/api/*` runs Worker code and counts against the Workers Free plan's 100,000 requests a day. A new visitor in Chromium makes about 220, so about 400 visitors a day fit (Safari and Firefox read most of those files as free `.br` copies). Past it those requests fail and the city stops loading until the daily reset. Workers Paid removes the cap, which is the owner's call. `zahynailo` runs no code and never counts. [What traffic costs](../../guide/deploy.md#what-traffic-costs) has the estimate at 10,000 to 1,000,000 visits.
+- `POST /api/feedback` is limited to 5 a minute per address and 500 a day, with smaller daily limits on model calls and R2 uploads (`feedback-store.mjs`). Before turning R2 on, give its bucket a 30-day expiry: `npm --prefix deploy exec -- wrangler r2 bucket lifecycle add voxelwright-feedback expire-reports --expire-days 30`, and the same for the bucket named in `DEV_FEEDBACK_R2_NAME` if dev has one.
+- A static asset can be at most 25 MiB, and a version at most 20,000 files on the Free plan. `assemble.mjs` fails past either.
+- A static host may not serve byte ranges, so the eggs fetch each clip whole before playing it.
+- `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` are secrets of the `production` and `staging` environments. `push` to `main` targets `staging` (`dev.voxels.world`) only when `vars.DEV_DEPLOY == 'on'`; production deploys and GitHub Releases run only on `workflow_dispatch` (`target: production`) in the `production` environment.

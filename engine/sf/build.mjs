@@ -31,7 +31,7 @@ import { constants as fsConstants, copyFileSync, cpSync, existsSync, linkSync, l
 import { createHash } from 'node:crypto'
 import { availableParallelism, homedir } from 'node:os'
 import { Worker } from 'node:worker_threads'
-import { eggOverlay, landingVideos } from '../../site/lib/egg-overlay.mjs'
+import { eggOverlay, landingVideos } from '../../services/site/lib/egg-overlay.mjs'
 import { memes } from './add-egg.mjs'
 import { basename, dirname, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -366,7 +366,7 @@ if (staged) {
   if (!existsSync(pointerAt)) fail(`${pointerAt} is missing`)
   const named = JSON.parse(readFileSync(pointerAt, 'utf8'))
   const relManifest = join(staged, named.manifest)
-  if (!existsSync(relManifest)) fail(`${staged} holds no release ${named.release}: run 'node deploy/data.mjs fetch' to restore the pinned release, or stage it (sf/release.md)`)
+  if (!existsSync(relManifest)) fail(`${staged} holds no release ${named.release}: run 'node services/deploy/data.mjs fetch' to restore the pinned release, or stage it (sf/release.md)`)
   const relSrc = dirname(relManifest), relDst = join(out, 'sf', dirname(named.manifest))
   mkdirSync(dirname(join(out, 'sf', 'current.json')), { recursive: true })
   copyFileSync(pointerAt, join(out, 'sf', 'current.json'))
@@ -652,12 +652,12 @@ if (wheelPacks.length) {
   realm.wheels = [...seenWheels.values()].sort((a, b) => a.id.localeCompare(b.id)).map((w) => w.id)
   console.log(`  wheels library: ${realm.wheels.length} WHL1 packs (${realm.wheels.join(', ')})`)
 }
-// The engine's page with the PlaceManifest (`places/sf/place.json`) and realm record inlined, and its script beside it.
-const placeManifestPath = join(dirname(root), 'places', 'sf', 'place.json')
+// The engine's page with the PlaceManifest (`games/voxels-world/places/sf/place.json`) and realm record inlined, and its script beside it.
+const placeManifestPath = join(dirname(root), 'games', 'voxels-world', 'places', 'sf', 'place.json')
 let placeManifestTag = ''
 if (existsSync(placeManifestPath)) {
   const placeManifestRaw = JSON.parse(readFileSync(placeManifestPath, 'utf8'))
-  const { parsePlaceManifest } = await import('../page/runtime/place-manifest.ts')
+  const { parsePlaceManifest } = await import('../runtime/place-manifest.ts')
   const validatedPlace = parsePlaceManifest(placeManifestRaw)
   const serializedPlace = JSON.stringify(validatedPlace)
   put('sf/place.json', `${JSON.stringify(validatedPlace, null, 2)}\n`)

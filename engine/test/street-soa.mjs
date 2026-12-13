@@ -38,7 +38,7 @@ import {
   vehicleHandleGen,
   vehicleHandleIndex,
 } from '../page/street.ts'
-import { ACTIVITY_PRESETS, PLACE_MANIFEST_SCHEMA_VERSION, parsePlaceManifest } from '../page/runtime/place-manifest.ts'
+import { ACTIVITY_PRESETS, PLACE_MANIFEST_SCHEMA_VERSION, parsePlaceManifest } from '../runtime/place-manifest.ts'
 
 const failures = []
 const check = (ok, what) => {

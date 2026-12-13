@@ -1,9 +1,9 @@
 // Client-side social interaction, Smartphone OS, modular store interiors, walk-in interiors,
 // garages, Auto Stores, DoorSmash delivery, police wanted system, and intro chase extracted from `engine/page/main.ts`.
 import type { PlayerHealth } from '../player-health.ts'
-import { getActiveSimClock } from '../runtime/sim-clock.ts'
-import type { PlaceManifest } from '../runtime/place-manifest.ts'
-import { placeHasLoop } from '../runtime/place-loader.ts'
+import { getActiveSimClock } from '../../runtime/sim-clock.ts'
+import type { PlaceManifest } from '../../runtime/place-manifest.ts'
+import { placeHasLoop } from '../../runtime/place-loader.ts'
 import { hasSupportedIntroScript } from './boot.ts'
 import type { CompatHarness } from './compat-global.ts'
 import type { IntroServiceHandle } from './services.ts'

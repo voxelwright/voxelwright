@@ -9,7 +9,7 @@ import {
   type PlaceActivityProfile,
   type PlaceManifest,
   type SpeedUnit,
-} from '../runtime/place-manifest.ts'
+} from '../../runtime/place-manifest.ts'
 import type { VehicleHero } from '../hero-vehicle.ts'
 import type { StreetCarHit } from '../ray-hit.ts'
 import type { View } from '../march.ts'

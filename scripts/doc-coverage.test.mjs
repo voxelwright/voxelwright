@@ -21,8 +21,12 @@ const bindings = {
   'master/README.md': {'master/src/config.rs': 'lines:^pub'},
 }
 
-test('engine parts are components of their own', () => {
+test('engine, kits, games, and services parts are components of their own', () => {
   assert.equal(component('engine/page/march.ts'), 'engine/page')
+  assert.equal(component('engine/runtime/create-engine.ts'), 'engine/runtime')
+  assert.equal(component('kits/vehicles/index.ts'), 'kits/vehicles')
+  assert.equal(component('games/voxels-world/src/runtime.ts'), 'games/voxels-world')
+  assert.equal(component('services/master/src/lib.rs'), 'services/master')
   assert.equal(component('engine/serve.mjs'), 'engine')
   assert.equal(component('master/src/lib.rs'), 'master')
   assert.equal(component('package.json'), null)

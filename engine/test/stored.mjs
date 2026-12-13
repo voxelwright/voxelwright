@@ -157,7 +157,7 @@ console.log('the deploy sends copies as static assets')
 {
   // deploy/cloudflare.config.ts's world rules, through Cloudflare's matcher (workers-shared rules-engine.ts:
   // `*` is `.*`, anchored; a `!` rule wins over the rest).
-  const src = readFileSync(new URL('../../deploy/cloudflare.config.ts', import.meta.url), 'utf8')
+  const src = readFileSync(new URL('../../services/deploy/cloudflare.config.ts', import.meta.url), 'utf8')
   const rules = JSON.parse(/runWorkerFirst: (\[[^\]]*\]),\n\s*\},\n\s*entrypoint: "\.\/world-worker\.mjs"/.exec(src)?.[1] ?? '[]')
   const glob = (rule) => new RegExp(`^${rule.split('*').map((s) => s.replace(/[-/\\^$*+?.()|[\]{}]/g, '\\$&')).join('.*')}$`)
   const runsWorker = (path) => !rules.filter((r) => r.startsWith('!')).some((r) => glob(r.slice(1)).test(path)) && rules.filter((r) => !r.startsWith('!')).some((r) => glob(r).test(path))

@@ -118,7 +118,7 @@ function cacheHeaderFor(rel) {
 }
 
 // Inspect deploy/assemble.mjs so the test server's `/loader-*` caching reflects the actual repo rules.
-const assemblePath = resolve(new URL('../../deploy/assemble.mjs', import.meta.url).pathname)
+const assemblePath = resolve(new URL('../../services/deploy/assemble.mjs', import.meta.url).pathname)
 const LOADER_IMMUTABLE = existsSync(assemblePath) && /\/loader-\*/.test(readFileSync(assemblePath, 'utf8'))
 
 const classify = (p) => {

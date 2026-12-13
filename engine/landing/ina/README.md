@@ -10,7 +10,7 @@ Everything here makes and measures that model. Two things use it today:
 
 - **The realm's far model** (`engine/sf/far/`): its bake imports `matte.py`, `looks.py` and `names.json` from here
   (`engine/sf/far/bake.py`), so its faces and colours follow the rules fitted here.
-- **The site's 3D landing** (`site/static/landing/`): `site/scripts/landing/prepare.mjs` exports the baked `ina` place
+- **The site's 3D landing** (`services/site/static/landing/`): `site/scripts/landing/prepare.mjs` exports the baked `ina` place
   from this lane's cache.
 
 Nothing made is in the repository. Data, the photograph and pictures are under `~/.village/engine/landing/ina/`.

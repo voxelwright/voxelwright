@@ -1,5 +1,5 @@
 // Weapon wheel slots, key dispatch, aim reticle helpers, SVG glyphs, and cached layout reads (#1500).
-import type { KeyEventLike } from "../runtime/app-hsm.ts"
+import type { KeyEventLike } from "../../runtime/app-hsm.ts"
 import type { Offer } from "../link.ts"
 import { actions } from "../actions.ts"
 import { PEDAL_ICONS } from "../pedal-icons.ts"

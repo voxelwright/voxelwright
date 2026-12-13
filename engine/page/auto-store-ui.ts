@@ -6,7 +6,7 @@
 import { BUY_NOTE, STORE_CARS, dollars, type StoreView } from './auto-stores.ts'
 import { brandForCar } from './brands.ts'
 import { paintPicker, paintPickerCss, paintPickerHtml, type Respray } from './paint.ts'
-import { getActiveAppHsm } from './runtime/app-hsm.ts'
+import { getActiveAppHsm } from '../runtime/app-hsm.ts'
 
 export const AUTO_STORE_STYLE = /* css */ `
 #auto-store { position: fixed; inset: 0 max(14px, env(safe-area-inset-right, 0px)) 0 auto; margin: auto 0 auto auto; padding: 0; border: 0; background: transparent; color: inherit;

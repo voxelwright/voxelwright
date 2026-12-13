@@ -1,0 +1,75 @@
+{
+  "schemaVersion": 1,
+  "id": "synthetic-left",
+  "name": "Synthetic Left-Hand Grid",
+  "shape": "bbox",
+  "origin": {
+    "local": [0, 0, 0],
+    "geo": {
+      "lat": 35.0116,
+      "lon": 135.7681,
+      "elevationM": 12
+    },
+    "projection": {
+      "kind": "local-tangent",
+      "datum": "WGS84"
+    },
+    "cellSizeM": 0.1
+  },
+  "bounds": {
+    "minX": -60,
+    "maxX": 60,
+    "minZ": -60,
+    "maxZ": 60,
+    "minY": -5,
+    "maxY": 60
+  },
+  "timezone": "Asia/Tokyo",
+  "weather": {
+    "kind": "custom",
+    "adapterId": "synthetic-drizzle",
+    "fallback": "overcast",
+    "params": {
+      "condition": "rain",
+      "visibilityM": 3200
+    }
+  },
+  "drivingSide": "left",
+  "speedUnit": "kmh",
+  "naturalBiome": "temperate-island",
+  "builtBiome": "compact-left-grid",
+  "secondaryBiomes": {
+    "natural": ["harbor-mist"],
+    "built": ["lowrise-corner-shops"]
+  },
+  "activityProfile": {
+    "preset": "town",
+    "trafficDensity": 0.5,
+    "pedestrianDensity": 0.35,
+    "policePresence": 0,
+    "parkedVehicleDensity": 0.25,
+    "loops": ["free-roam"]
+  },
+  "packs": {
+    "world": {
+      "uri": "synthetic-left/world.json",
+      "format": "brickmap-v1"
+    },
+    "roads": {
+      "uri": "synthetic-left/road-grid.json",
+      "format": "json"
+    }
+  },
+  "spawns": [
+    {
+      "id": "grid-center",
+      "name": "South-West Corner",
+      "position": [0, 0, 0],
+      "yawRad": 0,
+      "kind": "player"
+    }
+  ],
+  "intro": {
+    "enabled": false
+  }
+}

@@ -3,7 +3,7 @@ title: The site
 description: The custom static generator behind zahynailo.dev, which writes every page as HTML for people and Markdown for agents.
 ---
 
-[site/](https://github.com/voxelwright/voxelwright/tree/main/site) builds the owner's personal site: a front page at zahynailo.dev and a blog under `/blog/`. It is a small static generator in plain Node, with no framework. Posts are Markdown folders, every page comes out twice (HTML for people and a Markdown twin for agents), and every page is drawn with the [Voxelmorphism kit](/kit).
+[site/](https://github.com/voxelwright/voxelwright/tree/main/services/site) builds the owner's personal site: a front page at zahynailo.dev and a blog under `/blog/`. It is a small static generator in plain Node, with no framework. Posts are Markdown folders, every page comes out twice (HTML for people and a Markdown twin for agents), and every page is drawn with the [Voxelmorphism kit](/kit).
 
 ```mermaid
 flowchart LR
@@ -17,14 +17,14 @@ flowchart LR
   K[kit.mjs: the kit into vendor/village] --> D
 ```
 
-[generator/build.mjs](https://github.com/voxelwright/voxelwright/blob/main/site/generator/build.mjs) runs it all. It collects every content problem first and fails the build with the whole list, so a broken embed, a bad front matter field or two pages at one address never ship.
+[generator/build.mjs](https://github.com/voxelwright/voxelwright/blob/main/services/site/generator/build.mjs) runs it all. It collects every content problem first and fails the build with the whole list, so a broken embed, a bad front matter field or two pages at one address never ship.
 
 ## Commands
 
 Node 24 or later.
 
 ```sh
-cd site
+cd services/site
 npm ci
 npm run new "Title"     # posts/<slug>/index.md with front matter and draft: true
 npm run dev             # drafts included, watched, served on port 4321 with live reload
@@ -37,11 +37,11 @@ npm run flag-proof -- main                               # a flag-off change lea
 npm run cards           # paints the share cards in static/og/ (needs Chrome and Playwright)
 ```
 
-The dev server runs through `cf dev`, the Workers runtime, and falls back to a Node server that mimics it (`npm --prefix site run dev -- --node` forces the fallback).
+The dev server runs through `cf dev`, the Workers runtime, and falls back to a Node server that mimics it (`npm --prefix services/site run dev -- --node` forces the fallback).
 
 ## What the build writes
 
-[site.config.mjs](https://github.com/voxelwright/voxelwright/blob/main/site/site.config.mjs) sets `base: "/blog/"`. The base is where the site is mounted on its origin, and [lib/paths.mjs](https://github.com/voxelwright/voxelwright/blob/main/site/lib/paths.mjs) owns that rule and the page-to-Markdown mapping. `dist/` mirrors the origin, so [deploy](/deploy) copies it unchanged.
+[site.config.mjs](https://github.com/voxelwright/voxelwright/blob/main/services/site/site.config.mjs) sets `base: "/blog/"`. The base is where the site is mounted on its origin, and [lib/paths.mjs](https://github.com/voxelwright/voxelwright/blob/main/services/site/lib/paths.mjs) owns that rule and the page-to-Markdown mapping. `dist/` mirrors the origin, so [deploy](/deploy) copies it unchanged.
 
 | Address | What it is |
 | --- | --- |
@@ -80,7 +80,7 @@ Code blocks are highlighted by Shiki at build time: one dark theme on pages and 
 
 ## AI sessions
 
-An `ai-session` block shows a conversation with a coding agent like a code block: numbered exchanges, the person's prompts, each agent's replies with its model and maker, decisions, and tool calls and subagents folded into one line each. Its file is `ai-session/1`, a small tool-neutral JSON format defined in [lib/session/format.mjs](https://github.com/voxelwright/voxelwright/blob/main/site/lib/session/format.mjs).
+An `ai-session` block shows a conversation with a coding agent like a code block: numbered exchanges, the person's prompts, each agent's replies with its model and maker, decisions, and tool calls and subagents folded into one line each. Its file is `ai-session/1`, a small tool-neutral JSON format defined in [lib/session/format.mjs](https://github.com/voxelwright/voxelwright/blob/main/services/site/lib/session/format.mjs).
 
 ```mermaid
 flowchart LR
@@ -93,23 +93,23 @@ flowchart LR
 
 A session keeps prompts, replies, decisions, tool calls by name and a one-line label, subagents and markers. It never keeps thinking, tool output, attached images or session ids. Turn ids are given at import and never renumbered, so a link to a turn survives cuts. The build validates every session file and runs the leak gate on it again.
 
-The full format, the redaction rules and the importers for each tool are in [notes/ai-session-format.md](https://github.com/voxelwright/voxelwright/blob/main/site/notes/ai-session-format.md).
+The full format, the redaction rules and the importers for each tool are in [notes/ai-session-format.md](https://github.com/voxelwright/voxelwright/blob/main/services/site/notes/ai-session-format.md).
 
 ## Feature flags
 
-A feature is a folder, `features/<name>/`, that ships only when `site.config.mjs` sets `flags: { "<name>": true }`. With the flag off the build never reads the folder, so the output is identical file for file. [lib/flags.mjs](https://github.com/voxelwright/voxelwright/blob/main/site/lib/flags.mjs) reads the flags. A dev build (`npm --prefix site run dev`) also turns on the names in `SITE_FLAGS`; a production build ignores it.
+A feature is a folder, `features/<name>/`, that ships only when `site.config.mjs` sets `flags: { "<name>": true }`. With the flag off the build never reads the folder, so the output is identical file for file. [lib/flags.mjs](https://github.com/voxelwright/voxelwright/blob/main/services/site/lib/flags.mjs) reads the flags. A dev build (`npm --prefix services/site run dev`) also turns on the names in `SITE_FLAGS`; a production build ignores it.
 
-A feature may add `head` and `bodyEnd` HTML to every page, add pages of its own, and add static files. It may never replace a page or a file. `npm --prefix site run flag-proof` proves a flag-off change leaves the site unchanged, and its `--strict` mode is how a change written by an agent is checked. Turning a flag on is the owner's step. The rules are in [features/README.md](https://github.com/voxelwright/voxelwright/blob/main/site/features/README.md).
+A feature may add `head` and `bodyEnd` HTML to every page, add pages of its own, and add static files. It may never replace a page or a file. `npm --prefix services/site run flag-proof` proves a flag-off change leaves the site unchanged, and its `--strict` mode is how a change written by an agent is checked. Turning a flag on is the owner's step. The rules are in [features/README.md](https://github.com/voxelwright/voxelwright/blob/main/services/site/features/README.md).
 
 ## The kit
 
-`voxelmorphism` is installed from `../engine/kit`. Each build copies the parts the pages use, listed in `PARTS` in [generator/kit.mjs](https://github.com/voxelwright/voxelwright/blob/main/site/generator/kit.mjs), with the kit's fonts into `/blog/vendor/village/`, and content-hashes both `voxelmorphism-<hash>.css` and `site-<hash>.css` (`generator/build.mjs`, linked by `generator/pages.mjs` with `immutable` caching in `static/_headers`). Every page is fitted as a walnut instrument (`FITTING` in `generator/pages.mjs`), and at night (the system's setting or the Lights key) the same case has its lights down.
+`voxelmorphism` is installed from `../engine/kit`. Each build copies the parts the pages use, listed in `PARTS` in [generator/kit.mjs](https://github.com/voxelwright/voxelwright/blob/main/services/site/generator/kit.mjs), with the kit's fonts into `/blog/vendor/village/`, and content-hashes both `voxelmorphism-<hash>.css` and `site-<hash>.css` (`generator/build.mjs`, linked by `generator/pages.mjs` with `immutable` caching in `static/_headers`). Every page is fitted as a walnut instrument (`FITTING` in `generator/pages.mjs`), and at night (the system's setting or the Lights key) the same case has its lights down.
 
 - The kit's stylesheet alone is the plain page, so every page reads without script.
 - `static/site.js` starts the kit. It calls `use()` with the renderer, or `use(null)` for a plain page, before the first `adopt()`, so a page never opens a second WebGPU device.
 - `?view=2d`, the footer's "Plain page" link, reduced motion or no WebGPU keep a page plain.
 - A part the site needs and the kit lacks goes into the kit, not into `static/site.css`.
-- There is no `/voxelmorphism/` page: the kit's showcase desk left the site (hardware customization is the game studio's). `npm --prefix site run check` fails if the build writes the route, its twin, its files or its share card, or links to it.
+- There is no `/voxelmorphism/` page: the kit's showcase desk left the site (hardware customization is the game studio's). `npm --prefix services/site run check` fails if the build writes the route, its twin, its files or its share card, or links to it.
 
 The design rules are in the [site-craft skill](https://github.com/voxelwright/voxelwright/blob/main/.agents/skills/site-craft/SKILL.md).
 
@@ -117,21 +117,21 @@ The design rules are in the [site-craft skill](https://github.com/voxelwright/vo
 
 On zahynailo.dev, `/` shows the realm's first view: Ina Coolbrith Park, the PLAY / FREE ROAM and BLOG signs, the lockers and their eggs (the video eggs and the YouTube skyline among them), the radio and the settings gear. It is the engine's own page, built by `engine/sf/build.mjs` as a slim bundle of its own (`landing/`, from `engine/page/landing.ts`) that leaves the game out: no street life, traffic, kept cars, people, physics, delivery, racing or map. It makes only the cells its still view can see, lets its sector makers go once the view is whole, and keeps only what it holds of the world's pool on the GPU. PLAY opens [voxels.world](https://voxels.world/) in a new tab, and the realm there opens straight on the map (`?first=1` keeps the old first view).
 
-[deploy/landing.mjs](https://github.com/voxelwright/voxelwright/blob/main/deploy/landing.mjs) lays the landing's page over the front page, so `/` is one document. A gate in its `<head>` picks one before anything is drawn: on live WebGPU visits it starts `import()` of the landing bundle immediately inside `<head>`, and `engine/page/landing-setup.ts` streams `.gz` binary decompression directly through `DecompressionStream('gzip')`. A browser without WebGPU, `?view=2d`, reduced motion, Save-Data or forced colours gets the front page on `DOMContentLoaded` exactly as `/lite/` has it, and so does a visitor whose engine fails. Only the chosen page's code is fetched, and crawlers read the front page's words either way.
+[deploy/landing.mjs](https://github.com/voxelwright/voxelwright/blob/main/services/deploy/landing.mjs) lays the landing's page over the front page, so `/` is one document. A gate in its `<head>` picks one before anything is drawn: on live WebGPU visits it starts `import()` of the landing bundle immediately inside `<head>`, and `engine/page/landing-setup.ts` streams `.gz` binary decompression directly through `DecompressionStream('gzip')`. A browser without WebGPU, `?view=2d`, reduced motion, Save-Data or forced colours gets the front page on `DOMContentLoaded` exactly as `/lite/` has it, and so does a visitor whose engine fails. Only the chosen page's code is fetched, and crawlers read the front page's words either way.
 
 The dev server lays it over `/` too when `engine/dist-sf/landing/` exists (`SITE_LANDING=<folder>` names another build, `SITE_LANDING=0` turns it off).
 
 ## The older landing
 
-The older landing is a full-screen 3D view of San Francisco from Ina Coolbrith Park, with the site's menu as signs on real roofs. Its files are in `site/static/landing/`. The city model is an export of the [Ina place](https://github.com/voxelwright/voxelwright/tree/main/engine/landing/ina), refreshed by `site/scripts/landing/prepare.mjs`.
+The older landing is a full-screen 3D view of San Francisco from Ina Coolbrith Park, with the site's menu as signs on real roofs. Its files are in `services/site/static/landing/`. The city model is an export of the [Ina place](https://github.com/voxelwright/voxelwright/tree/main/engine/landing/ina), refreshed by `site/scripts/landing/prepare.mjs`.
 
 It is built only with `base: "/"`. The shipped site is mounted at `/blog/`, so this landing is not on zahynailo.dev; the realm's first view (above) is. Its files are still published: the 404 page reuses its poster (`ina.webp`), and the share cards are painted from the poster and its sign painter.
 
-It carries easter eggs: break the B off BLOG to leave LOG, IDDQD, the moon that changes size, the Konami code on the tow banner, "do a barrel roll", the Matrix ("neo" or a tap on a red tower light), and the Rickroll and Bad Apple!! on the city's windows. The two videos come from private media named by `VOXELWRIGHT_EGG_MEDIA`, and a build without it ships none. Each egg and its check are in [scripts/landing/README.md](https://github.com/voxelwright/voxelwright/blob/main/site/scripts/landing/README.md).
+It carries easter eggs: break the B off BLOG to leave LOG, IDDQD, the moon that changes size, the Konami code on the tow banner, "do a barrel roll", the Matrix ("neo" or a tap on a red tower light), and the Rickroll and Bad Apple!! on the city's windows. The two videos come from private media named by `VOXELWRIGHT_EGG_MEDIA`, and a build without it ships none. Each egg and its check are in [scripts/landing/README.md](https://github.com/voxelwright/voxelwright/blob/main/services/site/scripts/landing/README.md).
 
 ## Markdown by Accept header
 
-`site/src/worker.mjs` answers `Accept: text/markdown` on page routes with the page's twin. It runs only under `npm --prefix site run dev`. The deployed zahynailo.dev is static assets with no Worker code (see [deploy](/deploy)). The `.md` addresses and alternate links work either way.
+`site/src/worker.mjs` answers `Accept: text/markdown` on page routes with the page's twin. It runs only under `npm --prefix services/site run dev`. The deployed zahynailo.dev is static assets with no Worker code (see [deploy](/deploy)). The `.md` addresses and alternate links work either way.
 
 ## Security headers
 
