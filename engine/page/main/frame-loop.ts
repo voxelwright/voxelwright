@@ -364,6 +364,8 @@ export interface FrameLoopController {
   burst(n?: number): Promise<BurstResult>
   frame(now: number, inBurst?: boolean): void
   start(): void
+  /** Stops rAF, removes visibility listeners, and destroys GPU timestamp/frame-cost buffers (#1495). */
+  destroy(): void
 }
 
 /**
@@ -779,9 +781,11 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
   const onPodiumFailed = (e: unknown) => podiumHost?.failed(e)
   const onDissolveShown = () => farModel.shown()
 
+  let loopDestroyed = false
+  let removeVisibilityListeners: (() => void) | null = null
   if (typeof document !== 'undefined') {
     const resume = () => {
-      if (document.hidden || isLost()) return
+      if (loopDestroyed || document.hidden || isLost()) return
       const now = performance.now()
       frameClock.resumed = true
       frameClock.last = now
@@ -791,12 +795,18 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
       // WebKit/iOS can invalidate the WebGPU canvas swapchain while backgrounded even when the device survives.
       try { context.configure({ device, format: gpu.format, alphaMode: getPortalAlpha() ? 'premultiplied' : 'opaque' }) } catch { /* handled on draw or device.lost */ }
     }
+    const onPageShow = (event: PageTransitionEvent) => { if (event.persisted) resume() }
     document.addEventListener('visibilitychange', resume)
-    globalThis.addEventListener?.('pageshow', (event) => { if (event.persisted) resume() })
+    globalThis.addEventListener?.('pageshow', onPageShow)
+    removeVisibilityListeners = () => {
+      document.removeEventListener('visibilitychange', resume)
+      globalThis.removeEventListener?.('pageshow', onPageShow)
+    }
   }
 
   const frame = (now: number, inBurst?: boolean) => {
     if (inBurst !== true) rafHandle = null
+    if (loopDestroyed) return
     if (isLost()) hsm.setPauseReason('lost', true)
     if (isLost() || (hsm.frameSuspended && inBurst !== true)) return
     const podiumActive = getPodiumActive ? getPodiumActive() : initialPodiumActive
@@ -1113,6 +1123,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
       const glowLook = pillars?.glowLookForFrame((now - started) / 1000) ?? null
       const overlayAuxNeeded = Boolean(isLookCompositeActive(glowLook) || isDofActive(glowLook))
       let heroFrame: HeroFrame | undefined
+      let reflectedHeroFrame: HeroFrame | undefined
       let drewPieces = false
       let froxelFogRan = false
       let deferredFroxelSkyWeight: number | null = null
@@ -1159,6 +1170,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
         overlayInputScratch.activeProbe = sceneOut.activeProbe
         const overlayOut = getOverlayRenderer().draw(overlayInputScratch as OverlayFrameInput)
         heroFrame = overlayOut.heroFrame
+        reflectedHeroFrame = overlayOut.reflectedHeroFrame
         drewPieces = overlayOut.drewPieces
         sceneRenderer.lastCatenaryActive = overlayOut.lastCatenaryActive
         froxelFogRan = overlayOut.froxelFogRan
@@ -1329,6 +1341,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
         gpuInFlight = 0
       }
       heroFrame?.submitted()
+      reflectedHeroFrame?.submitted()
       if ((podiumPicturePending === 'hero' && heroFrame) || (podiumPicturePending === 'pieces' && drewPieces)) {
         podiumPicturePending = null
         void device.queue.onSubmittedWorkDone().then(onPodiumPictured, onPodiumFailed)
@@ -1607,5 +1620,17 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
     burst,
     frame,
     start,
+    destroy() {
+      if (loopDestroyed) return
+      loopDestroyed = true
+      cancelScheduledFrame()
+      removeVisibilityListeners?.()
+      removeVisibilityListeners = null
+      if (clock) {
+        try { clock.set.destroy() } catch { /* ignore */ }
+        try { clock.resolved.destroy() } catch { /* ignore */ }
+        try { clock.read.destroy() } catch { /* ignore */ }
+      }
+    },
   }
 }

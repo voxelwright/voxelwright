@@ -1316,6 +1316,8 @@ export interface RestirDIOptions {
   readonly occlusionWgsl?: string
   /** Optional `@group(1)` bind group layout for resources used by `occlusionWgsl`. */
   readonly occlusionBindGroupLayout?: GPUBindGroupLayout
+  /** Skip full-size private scratch allocations when Render Graph supplies aliased `scratchA`/`scratchB` views in `scene` mode (#1495). */
+  readonly skipPrivateScratch?: boolean
 }
 
 export interface RestirCamera {
@@ -1368,6 +1370,10 @@ export interface RestirDispatchInput {
   readonly frameIndex?: number
   /** Seconds since the last rendered frame (not scaled by slow motion); a 60 Hz frame when left out. The temporal M cap and the denoise EMA follow it. */
   readonly dt?: number
+  /** Render Graph aliased transient scratch view A (reused across `outputTex` & `denoiseTmpTex` in `scene` mode, #1495). */
+  readonly scratchA?: GPUTextureView
+  /** Render Graph aliased transient scratch view B (reused across `specOutputTex` & `denoiseSpecTmpTex` in `scene` mode, #1495). */
+  readonly scratchB?: GPUTextureView
 }
 
 export interface RestirTimingWrites {
@@ -2048,6 +2054,9 @@ export async function createRestirDI(
   const makeOutputTex = (w: number, h: number) =>
     device.createTexture({ label: 'restir-output', size: [w, h], format: 'rgba16float', usage: OUTPUT_USAGE })
 
+  const skipPrivateScratch = sceneEval && options.skipPrivateScratch === true
+  const scratchW = skipPrivateScratch ? 1 : capW
+  const scratchH = skipPrivateScratch ? 1 : capH
   let resInitial = makeReservoirBuf('restir-res-initial', capW, capH)
   let resTemporal: [GPUBuffer, GPUBuffer] = [
     makeReservoirBuf('restir-res-temporal-0', capW, capH),
@@ -2058,11 +2067,11 @@ export async function createRestirDI(
   let geomView: [GPUTextureView, GPUTextureView] = [geomTex[0].createView(), geomTex[1].createView()]
   let surfTagTex: [GPUTexture, GPUTexture] = [makeTagTex('restir-tag-0', capW, capH), makeTagTex('restir-tag-1', capW, capH)]
   let surfTagView: [GPUTextureView, GPUTextureView] = [surfTagTex[0].createView(), surfTagTex[1].createView()]
-  let outputTex = makeOutputTex(capW, capH)
+  let outputTex = makeOutputTex(scratchW, scratchH)
   let outputView = outputTex.createView()
   const makeSpecTex = (label: string, w: number, h: number) =>
     device.createTexture({ label, size: [w, h], format: 'rgba16float', usage: OUTPUT_USAGE })
-  let specOutputTex = sceneEval ? makeSpecTex('restir-spec-output', capW, capH) : makeSpecTex('restir-spec-dummy', 1, 1)
+  let specOutputTex = sceneEval ? makeSpecTex('restir-spec-output', scratchW, scratchH) : makeSpecTex('restir-spec-dummy', 1, 1)
   let specOutputView = specOutputTex.createView()
   const makeDenoiseTex = (label: string, w: number, h: number) =>
     device.createTexture({ label, size: [w, h], format: 'rgba16float', usage: OUTPUT_USAGE })
@@ -2072,7 +2081,7 @@ export async function createRestirDI(
   let denoiseHistView: [GPUTextureView, GPUTextureView] | null = denoiseHistTex
     ? [denoiseHistTex[0].createView(), denoiseHistTex[1].createView()]
     : null
-  let denoiseTmpTex: GPUTexture | null = sceneEval ? makeDenoiseTex('restir-denoise-tmp', capW, capH) : null
+  let denoiseTmpTex: GPUTexture | null = sceneEval ? makeDenoiseTex('restir-denoise-tmp', scratchW, scratchH) : null
   let denoiseTmpView: GPUTextureView | null = denoiseTmpTex ? denoiseTmpTex.createView() : null
   let denoiseOutTex: GPUTexture | null = sceneEval ? makeDenoiseTex('restir-denoise-out', capW, capH) : null
   let denoiseOutView: GPUTextureView | null = denoiseOutTex ? denoiseOutTex.createView() : null
@@ -2082,7 +2091,7 @@ export async function createRestirDI(
   let denoiseSpecHistView: [GPUTextureView, GPUTextureView] | null = denoiseSpecHistTex
     ? [denoiseSpecHistTex[0].createView(), denoiseSpecHistTex[1].createView()]
     : null
-  let denoiseSpecTmpTex: GPUTexture | null = sceneEval ? makeDenoiseTex('restir-denoise-spec-tmp', capW, capH) : null
+  let denoiseSpecTmpTex: GPUTexture | null = sceneEval ? makeDenoiseTex('restir-denoise-spec-tmp', scratchW, scratchH) : null
   let denoiseSpecTmpView: GPUTextureView | null = denoiseSpecTmpTex ? denoiseSpecTmpTex.createView() : null
   let denoiseSpecOutTex: GPUTexture | null = sceneEval ? makeDenoiseTex('restir-denoise-spec-out', capW, capH) : null
   let denoiseSpecOutView: GPUTextureView | null = denoiseSpecOutTex ? denoiseSpecOutTex.createView() : null
@@ -2170,20 +2179,22 @@ export async function createRestirDI(
     geomView = [geomTex[0].createView(), geomTex[1].createView()]
     surfTagTex = [makeTagTex('restir-tag-0', capW, capH), makeTagTex('restir-tag-1', capW, capH)]
     surfTagView = [surfTagTex[0].createView(), surfTagTex[1].createView()]
-    outputTex = makeOutputTex(capW, capH)
+    const nextSW = skipPrivateScratch ? 1 : capW
+    const nextSH = skipPrivateScratch ? 1 : capH
+    outputTex = makeOutputTex(nextSW, nextSH)
     outputView = outputTex.createView()
     if (sceneEval) {
-      specOutputTex = makeSpecTex('restir-spec-output', capW, capH)
+      specOutputTex = makeSpecTex('restir-spec-output', nextSW, nextSH)
       specOutputView = specOutputTex.createView()
       denoiseHistTex = [makeDenoiseTex('restir-denoise-h0', capW, capH), makeDenoiseTex('restir-denoise-h1', capW, capH)]
       denoiseHistView = [denoiseHistTex[0].createView(), denoiseHistTex[1].createView()]
-      denoiseTmpTex = makeDenoiseTex('restir-denoise-tmp', capW, capH)
+      denoiseTmpTex = makeDenoiseTex('restir-denoise-tmp', nextSW, nextSH)
       denoiseTmpView = denoiseTmpTex.createView()
       denoiseOutTex = makeDenoiseTex('restir-denoise-out', capW, capH)
       denoiseOutView = denoiseOutTex.createView()
       denoiseSpecHistTex = [makeDenoiseTex('restir-denoise-spec-h0', capW, capH), makeDenoiseTex('restir-denoise-spec-h1', capW, capH)]
       denoiseSpecHistView = [denoiseSpecHistTex[0].createView(), denoiseSpecHistTex[1].createView()]
-      denoiseSpecTmpTex = makeDenoiseTex('restir-denoise-spec-tmp', capW, capH)
+      denoiseSpecTmpTex = makeDenoiseTex('restir-denoise-spec-tmp', nextSW, nextSH)
       denoiseSpecTmpView = denoiseSpecTmpTex.createView()
       denoiseSpecOutTex = makeDenoiseTex('restir-denoise-spec-out', capW, capH)
       denoiseSpecOutView = denoiseSpecOutTex.createView()
@@ -2291,22 +2302,33 @@ export async function createRestirDI(
     return cachedTemporal
   }
 
+  let cachedSpatKeyScratchA: GPUTextureView | null = null
+  let cachedSpatKeyScratchB: GPUTextureView | null = null
+  let cachedDenoiseKeyScratchA: GPUTextureView | null = null
+  let cachedDenoiseKeyScratchB: GPUTextureView | null = null
+
   const getSpatialBindGroups = (
     lightsBuf: GPUBuffer,
     albedo: GPUTextureView,
     material: GPUTextureView,
+    activeOut: GPUTextureView,
+    activeSpecOut: GPUTextureView,
   ): [GPUBindGroup, GPUBindGroup] => {
     if (
       cachedSpatial
       && cachedSpatKeyLights === lightsBuf
       && cachedSpatKeyAlbedo === albedo
       && cachedSpatKeyMat === material
+      && cachedSpatKeyScratchA === activeOut
+      && cachedSpatKeyScratchB === activeSpecOut
     ) {
       return cachedSpatial
     }
     cachedSpatKeyLights = lightsBuf
     cachedSpatKeyAlbedo = albedo
     cachedSpatKeyMat = material
+    cachedSpatKeyScratchA = activeOut
+    cachedSpatKeyScratchB = activeSpecOut
     const make = (currIdx: 0 | 1) =>
       device.createBindGroup({
         label: `restir-spatial-bg-${currIdx}`,
@@ -2319,16 +2341,30 @@ export async function createRestirDI(
           { binding: 4, resource: geomView[currIdx] },
           { binding: 5, resource: albedo },
           { binding: 6, resource: material },
-          { binding: 7, resource: outputView },
-          { binding: 8, resource: specOutputView },
+          { binding: 7, resource: activeOut },
+          { binding: 8, resource: activeSpecOut },
         ],
       })
     cachedSpatial = [make(0), make(1)]
     return cachedSpatial
   }
 
-  const getDenoiseBindGroups = (velocity: GPUTextureView) => {
+  const getDenoiseBindGroups = (
+    velocity: GPUTextureView,
+    activeOut: GPUTextureView,
+    activeSpecOut: GPUTextureView,
+    activeTmp: GPUTextureView,
+    activeSpecTmp: GPUTextureView,
+  ) => {
     if (!denoiseTempBgl || !denoiseAtrousBgl || !denoiseHistView || !denoiseTmpView || !denoiseOutView || !denoiseSpecHistView || !denoiseSpecTmpView || !denoiseSpecOutView || !denoiseCfgUbos) return null
+    const scratchChanged = cachedDenoiseKeyScratchA !== activeOut || cachedDenoiseKeyScratchB !== activeSpecOut
+    if (scratchChanged) {
+      cachedDenoiseKeyScratchA = activeOut
+      cachedDenoiseKeyScratchB = activeSpecOut
+      cachedDenoiseTemp = null
+      cachedDenoiseA1 = null
+      cachedDenoiseA2 = null
+    }
     if (!cachedDenoiseTemp || cachedDenoiseKeyVel !== velocity) {
       cachedDenoiseKeyVel = velocity
       const makeT = (currIdx: 0 | 1) => {
@@ -2338,7 +2374,7 @@ export async function createRestirDI(
           layout: denoiseTempBgl,
           entries: [
             { binding: 0, resource: { buffer: paramsBuffer } },
-            { binding: 1, resource: outputView },
+            { binding: 1, resource: activeOut },
             { binding: 2, resource: denoiseHistView![prevIdx] },
             { binding: 3, resource: geomView[currIdx] },
             { binding: 4, resource: geomView[prevIdx] },
@@ -2346,7 +2382,7 @@ export async function createRestirDI(
             { binding: 6, resource: denoiseHistView![currIdx] },
             { binding: 7, resource: surfTagView[currIdx] },
             { binding: 8, resource: surfTagView[prevIdx] },
-            { binding: 9, resource: specOutputView },
+            { binding: 9, resource: activeSpecOut },
             { binding: 10, resource: denoiseSpecHistView![prevIdx] },
             { binding: 11, resource: denoiseSpecHistView![currIdx] },
           ],
@@ -2363,10 +2399,10 @@ export async function createRestirDI(
             { binding: 0, resource: { buffer: denoiseCfgUbos[0] } },
             { binding: 1, resource: denoiseHistView![currIdx] },
             { binding: 2, resource: geomView[currIdx] },
-            { binding: 3, resource: denoiseTmpView! },
+            { binding: 3, resource: activeTmp },
             { binding: 4, resource: surfTagView[currIdx] },
             { binding: 5, resource: denoiseSpecHistView![currIdx] },
-            { binding: 6, resource: denoiseSpecTmpView! },
+            { binding: 6, resource: activeSpecTmp },
           ],
         })
       cachedDenoiseA1 = [makeA1(0), makeA1(1)]
@@ -2378,11 +2414,11 @@ export async function createRestirDI(
           layout: denoiseAtrousBgl,
           entries: [
             { binding: 0, resource: { buffer: denoiseCfgUbos[1] } },
-            { binding: 1, resource: denoiseTmpView! },
+            { binding: 1, resource: activeTmp },
             { binding: 2, resource: geomView[currIdx] },
             { binding: 3, resource: denoiseOutView! },
             { binding: 4, resource: surfTagView[currIdx] },
-            { binding: 5, resource: denoiseSpecTmpView! },
+            { binding: 5, resource: activeSpecTmp },
             { binding: 6, resource: denoiseSpecOutView! },
           ],
         })
@@ -2506,12 +2542,17 @@ export async function createRestirDI(
       const idxBuf = input.cluster?.indexBuffer ?? dummyClusterIndices
       const aliasBuf = input.aliasBuffer ?? dummyAlias
 
+      const activeOut = input.scratchA ?? outputView
+      const activeSpecOut = input.scratchB ?? specOutputView
+      const activeTmp = input.scratchA ?? denoiseTmpView ?? activeOut
+      const activeSpecTmp = input.scratchB ?? denoiseSpecTmpView ?? activeSpecOut
+
       const risBgs = getRisBindGroups(
         input.lightsBuffer, gridBuf, idxBuf, aliasBuf,
         input.depth, input.normal, input.albedo, input.material,
       )
       const tempBgs = getTemporalBindGroups(input.lightsBuffer, input.velocity, input.albedo, input.material)
-      const spatBgs = getSpatialBindGroups(input.lightsBuffer, input.albedo, input.material)
+      const spatBgs = getSpatialBindGroups(input.lightsBuffer, input.albedo, input.material, activeOut, activeSpecOut)
 
       const gx = (renderW + 7) >> 3
       const gy = (renderH + 7) >> 3
@@ -2556,7 +2597,7 @@ export async function createRestirDI(
       // edge-stopping à-trous filter (steps 1, 2) eliminating 1-spp multi-light chromatic speckle
       // while preserving crisp 64-tree voxel shadows and zero wall light bleed.
       if (runSceneDenoise && denoiseTempPipe && denoiseAtrousPipe && denoiseCfgUbos) {
-        const dbgs = getDenoiseBindGroups(input.velocity)
+        const dbgs = getDenoiseBindGroups(input.velocity, activeOut, activeSpecOut, activeTmp, activeSpecTmp)
         if (dbgs) {
           denoiseCfgI32[0] = renderW; denoiseCfgI32[1] = renderH; denoiseCfgI32[2] = 1; denoiseCfgI32[3] = 0
           device.queue.writeBuffer(denoiseCfgUbos[0], 0, denoiseCfgI32)

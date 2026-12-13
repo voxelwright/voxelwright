@@ -70,6 +70,8 @@ export interface TubeTemporal {
 
 export interface TubeLights {
   readonly buffer: GPUBuffer
+  /** Returns the ring slot uniform buffer (0 = main view, 1 = reflected podium view) so both encode in one submit (#1495). */
+  bufferFor(slot: 0 | 1): GPUBuffer
   readonly count: number
   readonly darkBackdrop: number
   readonly floorGloss: number
@@ -80,7 +82,7 @@ export interface TubeLights {
   setConfig(cfg: TubeLightsConfig): void
   setKnobOverrides(tubeIntensity: number, floorGloss: number): void
   clear(): void
-  upload(anchorX: number, anchorY: number, anchorZ: number): void
+  upload(anchorX: number, anchorY: number, anchorZ: number, slot?: 0 | 1): void
   prepare(size: readonly [number, number], view: TubeView, temporal?: TubeTemporal): boolean
   record(pass: GPURenderPassEncoder): void
   destroy(): void
@@ -509,10 +511,25 @@ export function createTubeLights(device: GPUDevice, sceneFormat: GPUTextureForma
   let floorGlossOverride = -1.0
   let stageCenter: [number, number, number] = [0, 256, 0]
   let fadeRadius = 240
-  let dirty = false
-  let lastAx = NaN
-  let lastAy = NaN
-  let lastAz = NaN
+  let reflBuffer: GPUBuffer | null = null
+  const ensureReflBuffer = (): GPUBuffer => {
+    if (!reflBuffer) {
+      reflBuffer = device.createBuffer({
+        label: 'tube-lights-refl',
+        size: TUBE_LIGHTS_BYTES,
+        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+      })
+    }
+    return reflBuffer
+  }
+  let dirty0 = false
+  let dirty1 = false
+  let lastAx0 = NaN
+  let lastAy0 = NaN
+  let lastAz0 = NaN
+  let lastAx1 = NaN
+  let lastAy1 = NaN
+  let lastAz1 = NaN
   let preparedVel = false
 
   // Lazy-compiled pipelines so non-workbench sessions pay zero shader compile time!
@@ -571,14 +588,22 @@ export function createTubeLights(device: GPUDevice, sceneFormat: GPUTextureForma
     tanHalf: 0.6,
   }
 
-  const upload = (anchorX: number, anchorY: number, anchorZ: number) => {
+  const upload = (anchorX: number, anchorY: number, anchorZ: number, slot: 0 | 1 = 0) => {
     const effFloorGloss = floorGlossOverride >= 0 ? floorGlossOverride : floorGloss
     const active = activeCount > 0 || darkBackdrop > 0.001 || effFloorGloss > 0.001 || envDim > 0.001
-    if (!dirty && (!active || (anchorX === lastAx && anchorY === lastAy && anchorZ === lastAz))) return
-    dirty = false
-    lastAx = anchorX
-    lastAy = anchorY
-    lastAz = anchorZ
+    if (slot === 0) {
+      if (!dirty0 && (!active || (anchorX === lastAx0 && anchorY === lastAy0 && anchorZ === lastAz0))) return
+      dirty0 = false
+      lastAx0 = anchorX
+      lastAy0 = anchorY
+      lastAz0 = anchorZ
+    } else {
+      if (!dirty1 && (!active || (anchorX === lastAx1 && anchorY === lastAy1 && anchorZ === lastAz1))) return
+      dirty1 = false
+      lastAx1 = anchorX
+      lastAy1 = anchorY
+      lastAz1 = anchorZ
+    }
     data.fill(0)
     data[0] = activeCount
     data[1] = darkBackdrop
@@ -609,11 +634,12 @@ export function createTubeLights(device: GPUDevice, sceneFormat: GPUTextureForma
       written++
     }
     data[0] = written
-    device.queue.writeBuffer(buffer, 0, data)
+    device.queue.writeBuffer(slot === 0 ? buffer : ensureReflBuffer(), 0, data)
   }
 
   return {
     get buffer() { return buffer },
+    bufferFor(slot: 0 | 1) { return slot === 0 ? buffer : ensureReflBuffer() },
     get count() { return activeCount },
     get darkBackdrop() { return darkBackdrop },
     get floorGloss() { return floorGlossOverride >= 0 ? floorGlossOverride : floorGloss },
@@ -627,7 +653,8 @@ export function createTubeLights(device: GPUDevice, sceneFormat: GPUTextureForma
       if (nextInt !== intensityScale || nextGloss !== floorGlossOverride) {
         intensityScale = nextInt
         floorGlossOverride = nextGloss
-        dirty = true
+        dirty0 = true
+        dirty1 = true
       }
     },
     setConfig(cfg: TubeLightsConfig) {
@@ -648,7 +675,8 @@ export function createTubeLights(device: GPUDevice, sceneFormat: GPUTextureForma
       envDim = Math.max(0, Math.min(2, cfg.envDim))
       stageCenter = [cfg.stageCenter[0], cfg.stageCenter[1], cfg.stageCenter[2]]
       fadeRadius = Math.max(40, cfg.fadeRadius ?? 240)
-      dirty = true
+      dirty0 = true
+      dirty1 = true
     },
     clear() {
       const wasActive = activeCount > 0 || darkBackdrop > 0 || floorGloss > 0 || envDim > 0
@@ -658,9 +686,11 @@ export function createTubeLights(device: GPUDevice, sceneFormat: GPUTextureForma
       floorGloss = 0
       envDim = 0
       if (wasActive) {
-        dirty = true
+        dirty0 = true
+        dirty1 = true
         data.fill(0)
         device.queue.writeBuffer(buffer, 0, data)
+        if (reflBuffer) device.queue.writeBuffer(reflBuffer, 0, data)
       }
     },
     upload,
@@ -722,6 +752,8 @@ export function createTubeLights(device: GPUDevice, sceneFormat: GPUTextureForma
     },
     destroy() {
       buffer.destroy()
+      reflBuffer?.destroy()
+      reflBuffer = null
       camBuffer.destroy()
     },
   }

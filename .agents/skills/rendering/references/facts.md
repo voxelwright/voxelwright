@@ -27,12 +27,16 @@ row) is not repeated here; read the file.
 ## The frame, in order (`main.ts` `frame`, `march.ts` `draw`)
 
 Sun-map tiles, light clusters, sky LUTs, clouds (half size, 1 pixel in 16 a frame), dynamic shadows; the march's
-beam (quarter size), visibility, GTAO (half), half-size G-buffer, GI and ReSTIR (half), compacted split reflections
-(`cs_refl_classify` -> indirect `cs_refl_trace` -> `cs_refl_denoise`, half size on desktop/tablet via `BUDGET.splitRefl`,
-off on phones), shade (render size: colour,
-velocity, normals, panes); far model, cloud composite, marine fog, water, grass, rubble; one overlay pass
-(`OVERLAY_STAGES`: under, tracks, wheels, pieces, signs, people, catenary-wires, crumbs, then glass); smoke and combat; froxel fog;
-spells; velocity patch and TAA (output at canvas size); `glow.ts` bloom, tone map, grade; rain on the swapchain.
+beam (quarter size), visibility, then `marchGraph` (`render-graph.ts`, aliasing up to 9 virtual half-res `rgba16float`
+scratch textures onto 3 physical pooled `GPUTexture`s across GTAO, half-size G-buffer, GI, ReSTIR, and compacted split
+reflections `cs_refl_classify` -> indirect `cs_refl_trace` -> `cs_refl_denoise`, off on phones), shade (render size:
+colour, velocity, normals, panes) + auto-merged `march-neon`/`march-sdf-clay`; far model, cloud composite, marine fog,
+water, grass, rubble; one overlay pass (`OVERLAY_STAGES`: under, tracks, wheels, pieces, signs, people, catenary-wires,
+crumbs, then glass — with podium reflections recorded into the same main encoder via ring/dynamic uniform offsets and
+zero mid-frame `queue.submit()`); auto-merged `runOverlayAux` and `post-overlay` (`post-puffs`, `post-combat`,
+`post-froxel`) via `overlayGraph`; spells; velocity patch and TAA (output at canvas size); `glow.ts` bloom, tone map,
+grade; rain on the swapchain. All render passes + `RenderGraph` + `World` expose unified `destroy()` so `main.ts`
+recovers in-place from `device.lost` without reloading the page (`?gpuRecover=0` opts out to the modal reload card).
 
 ## Coordinates and targets
 

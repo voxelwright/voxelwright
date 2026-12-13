@@ -1746,6 +1746,7 @@ export interface People {
   /** Records skinned character albedo-demodulation aux draws into `march.surfaceAuxView` when TSR is active. */
   recordAux(pass: GPURenderPassEncoder): void
   warm?(): Promise<void>
+  destroy?(): void
 }
 
 export async function people(device: GPUDevice, format: GPUTextureFormat, march: Marcher, options?: { defer?: boolean; painter?: SignPainter }): Promise<People> {
@@ -1798,21 +1799,24 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
   const weaponFrames = new Float32Array(64 * 12)
   const drawnWeapons: WeaponMesh[] = []
   const weaponsVbo = new WeakMap<WeaponMesh, GPUBuffer>()
+  const ownedWeaponVbos: GPUBuffer[] = []
+  let destroyed = false
   interface GpuWeaponPrim {
     readonly vbo: GPUBuffer
     readonly ibo: GPUBuffer
+    readonly matBuf: GPUBuffer
     readonly indexCount: number
     readonly bindGroup: GPUBindGroup
     readonly blended: boolean
   }
   type WeaponGlbCacheEntry =
-    | { readonly state: 'ready'; readonly opaque: readonly GpuWeaponPrim[]; readonly blended: readonly GpuWeaponPrim[] }
+    | { readonly state: 'ready'; readonly opaque: readonly GpuWeaponPrim[]; readonly blended: readonly GpuWeaponPrim[]; readonly textures: readonly GPUTexture[] }
     | { readonly state: 'loading'; readonly attempts: number }
     | { readonly state: 'retry'; readonly attempts: number; readonly retryAt: number }
     | { readonly state: 'permanent' }
   const weaponGlbCache = new Map<string, WeaponGlbCacheEntry>()
   const MAX_WEAPON_FETCH_ATTEMPTS = 4
-  let weaponMatDefaults: { srgbView: GPUTextureView; linView: GPUTextureView; sampler: GPUSampler } | null = null
+  let weaponMatDefaults: { srgbTex: GPUTexture; linTex: GPUTexture; srgbView: GPUTextureView; linView: GPUTextureView; sampler: GPUSampler } | null = null
   const getWeaponMatDefaults = () => {
     if (weaponMatDefaults) return weaponMatDefaults
     const make1x1 = (fmt: GPUTextureFormat) => {
@@ -1823,11 +1827,15 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
         usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
       })
       device.queue.writeTexture({ texture: tex }, new Uint8Array([255, 255, 255, 255]), { bytesPerRow: 4 }, [1, 1, 1])
-      return tex.createView()
+      return { tex, view: tex.createView() }
     }
+    const srgb = make1x1('rgba8unorm-srgb')
+    const lin = make1x1('rgba8unorm')
     weaponMatDefaults = {
-      srgbView: make1x1('rgba8unorm-srgb'),
-      linView: make1x1('rgba8unorm'),
+      srgbTex: srgb.tex,
+      linTex: lin.tex,
+      srgbView: srgb.view,
+      linView: lin.view,
       sampler: device.createSampler({ magFilter: 'linear', minFilter: 'linear', addressModeU: 'repeat', addressModeV: 'repeat' }),
     }
     return weaponMatDefaults
@@ -1863,6 +1871,7 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
         const defaults = getWeaponMatDefaults()
         const maxTexDim = Math.max(256, device.limits?.maxTextureDimension2D ?? 8192)
         const texViews = new Map<string, GPUTextureView>()
+        const uploadedTextures: GPUTexture[] = []
         const uploadImage = async (imgIdx: number, srgb: boolean): Promise<GPUTextureView> => {
           if (imgIdx < 0 || imgIdx >= asset.images.length) return srgb ? defaults.srgbView : defaults.linView
           const key = `${imgIdx}:${srgb ? 's' : 'l'}`
@@ -1891,6 +1900,7 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
               usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT,
             })
             device.queue.copyExternalImageToTexture({ source: bitmap }, { texture: tex }, [bitmap.width, bitmap.height])
+            uploadedTextures.push(tex)
             const view = tex.createView()
             texViews.set(key, view)
             return view
@@ -1925,11 +1935,17 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
               { binding: 3, resource: defaults.sampler },
             ],
           })
-          const gpuPrim: GpuWeaponPrim = { vbo, ibo, indexCount: prim.indices.length, bindGroup, blended: m.alphaMode === 'BLEND' }
+          const gpuPrim: GpuWeaponPrim = { vbo, ibo, matBuf, indexCount: prim.indices.length, bindGroup, blended: m.alphaMode === 'BLEND' }
           if (gpuPrim.blended) blended.push(gpuPrim)
           else opaque.push(gpuPrim)
         }
-        weaponGlbCache.set(url, { state: 'ready', opaque, blended })
+        if (destroyed) {
+          for (const prim of opaque) { prim.vbo.destroy(); prim.ibo.destroy(); prim.matBuf.destroy() }
+          for (const prim of blended) { prim.vbo.destroy(); prim.ibo.destroy(); prim.matBuf.destroy() }
+          for (const t of uploadedTextures) t.destroy()
+          return
+        }
+        weaponGlbCache.set(url, { state: 'ready', opaque, blended, textures: uploadedTextures })
       } catch (e) {
         if (stage === 'fetch' && attempts < MAX_WEAPON_FETCH_ATTEMPTS) {
           const backoffMs = 1500 * (2 ** (attempts - 1))
@@ -1951,6 +1967,7 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
       const buffer = device.createBuffer({ label: 'weapon mesh', size: mesh.vertices.byteLength, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST })
       device.queue.writeBuffer(buffer, 0, mesh.vertices)
       weaponsVbo.set(mesh, buffer)
+      ownedWeaponVbos.push(buffer)
     }
     drawnWeapons.push(mesh)
   }
@@ -2144,7 +2161,10 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
   const MAX_PLATE_ASKS_PER_FRAME = 4
   const plates = plateSheet({
     painter: options?.painter ?? signPainter(), slots: SLOTS[0] * SLOTS[1], size: [SLOT[0], SLOT[1]], asks: MAX_PLATE_ASKS_PER_FRAME,
-    upload: (bitmap, slot) => device.queue.copyExternalImageToTexture({ source: bitmap }, { texture: sheetOf(), origin: [(slot % SLOTS[0]) * SLOT[0], Math.floor(slot / SLOTS[0]) * SLOT[1]], premultipliedAlpha: true }, SLOT),
+    upload: (bitmap, slot) => {
+      if (destroyed) return
+      device.queue.copyExternalImageToTexture({ source: bitmap }, { texture: sheetOf(), origin: [(slot % SLOTS[0]) * SLOT[0], Math.floor(slot / SLOTS[0]) * SLOT[1]], premultipliedAlpha: true }, SLOT)
+    },
   })
   const drawn = { people: 0, boxes: 0, figures: 0, hidden: 0, ms: 0 }
   let preparedBoxes = 0, preparedLies = 0, preparedNamed = 0
@@ -2464,6 +2484,35 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
         }
       }
       return added
+    },
+    destroy() {
+      if (destroyed) return
+      destroyed = true
+      self.characters?.destroy?.()
+      self.characters = null
+      uniforms.destroy()
+      boxes.destroy()
+      boxPersonBuf.destroy()
+      personPrevBuf.destroy()
+      lain.destroy()
+      boards.destroy()
+      weaponInstanceBuffer.destroy()
+      sheet?.destroy(); sheet = null; signSheet = null
+      lit = null
+      for (const b of ownedWeaponVbos) b.destroy()
+      ownedWeaponVbos.length = 0
+      for (const entry of weaponGlbCache.values()) {
+        if (entry.state !== 'ready') continue
+        for (const p of entry.opaque) { p.vbo.destroy(); p.ibo.destroy(); p.matBuf.destroy() }
+        for (const p of entry.blended) { p.vbo.destroy(); p.ibo.destroy(); p.matBuf.destroy() }
+        for (const t of entry.textures) t.destroy()
+      }
+      weaponGlbCache.clear()
+      if (weaponMatDefaults) {
+        weaponMatDefaults.srgbTex.destroy()
+        weaponMatDefaults.linTex.destroy()
+        weaponMatDefaults = null
+      }
     },
   }
   return self

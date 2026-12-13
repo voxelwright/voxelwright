@@ -302,15 +302,34 @@ export interface ToolsApiController {
   recore(url: string): Promise<number>
   setEnvProbeSize(size: number): Promise<EnvProbeSize | null>
   taken(edit: Edit): boolean
+  /** Rebinds wand actions (`powers`/`oncast`) and GPU pass refs onto the replacement device after `device.lost` recovery (#1495). */
+  rebindGpu(next: {
+    readonly gpu: Gpu
+    readonly device: GPUDevice
+    readonly world: World
+    readonly march: Marcher
+    readonly blit: GlowPass
+    readonly farModel: Far
+    readonly marine: Fog | null
+    readonly falling: Pieces | null
+    readonly folk: People | null
+    readonly staff: Wand | null
+    readonly debris: Crumbs | null
+    readonly smoke: Puffs | null
+    readonly water: Flowing | null
+    readonly carWheels: Wheels | null
+  }): void
 }
 
 /** Reload the page, sector workers and foot shadow together. Loose bodies stay in the mover. */
 export function createRecore(deps: Pick<ToolsApiDeps,
   'getInner' | 'swapInner' | 'getShadowCoreReverted' | 'applyMainBudget' | 'nearMain' | 'world' | 'getPodiumActive' | 'getAhead' |
   'setRecoreState' | 'getShadow' | 'getShadowAge' | 'pose' | 'me' | 'controls' | 'march'
->, stream = STREAM, manualTimeoutMs = 12_000) {
-  const { getInner, swapInner, applyMainBudget, nearMain, world, getPodiumActive, getAhead,
-    setRecoreState, getShadow, getShadowAge, pose, me, controls, march } = deps
+> & { readonly getWorld?: () => World; readonly getMarch?: () => Marcher }, stream = STREAM, manualTimeoutMs = 12_000) {
+  const { getInner, swapInner, applyMainBudget, nearMain, getPodiumActive, getAhead,
+    setRecoreState, getShadow, getShadowAge, pose, me, controls } = deps
+  const currentWorld = () => deps.getWorld ? deps.getWorld() : deps.world
+  const currentMarch = () => deps.getMarch ? deps.getMarch() : deps.march
   let latest: AbortController | undefined, manual: AbortController | undefined, installed = bootCoreURL
   const superseded = () => new Error('Core reload superseded')
   // A Studio attempt is provisional. A failed attempt leaves the realm's
@@ -340,13 +359,15 @@ export function createRecore(deps: Pick<ToolsApiDeps,
 
   async function install(url: string, request: AbortController, signal: AbortSignal, onRetry: (() => void) | undefined, realm: boolean) {
     const began = performance.now()
+    const startWorld = currentWorld()
     const checkCurrent = () => {
       signal.throwIfAborted()
       if (realm ? request !== latest : request !== manual) throw superseded()
+      if (currentWorld() !== startWorld) throw superseded()
     }
     // A matching join notification confirms boot without remaking the world.
     // Manual reloads and recovery from a failed worker still replace the core.
-    if (realm && url === installed && !world.coreReverted && !deps.getShadowCoreReverted()) return 0
+    if (realm && url === installed && !startWorld.coreReverted && !deps.getShadowCoreReverted()) return 0
     const mod = await untilCancelled(compileCore(url), signal)
     checkCurrent()
     const next = await open<Core>(url, { module: mod, signal })
@@ -354,7 +375,7 @@ export function createRecore(deps: Pick<ToolsApiDeps,
       checkCurrent()
       // The solo mover stays on its boot module. Never leave grouped
       // shells resident on just the page when Studio rolls back the core.
-      if (world.onRetireWalkIns && !supportsDisplayCuts(next)) throw new Error('This core cannot retire streamed shop edits')
+      if (startWorld.onRetireWalkIns && !supportsDisplayCuts(next)) throw new Error('This core cannot retire streamed shop edits')
       applyMainBudget(next)
       if (stream) {
         // Only realm notifications retry. Reuse the unpublished core and follow
@@ -400,8 +421,8 @@ export function createRecore(deps: Pick<ToolsApiDeps,
       // The live core kept receiving edits while this one was loading.
       checkCurrent()
       if (getPodiumActive()) next.world_podium?.(1)
-      if (world.options.bricks) next.fine_cells(1)
-      for (const edit of world.done()) writeWorldEdit(next, edit)
+      if (startWorld.options.bricks) next.fine_cells(1)
+      for (const edit of startWorld.done()) writeWorldEdit(next, edit)
     } catch (err) {
       dropped(next)
       throw err
@@ -413,7 +434,7 @@ export function createRecore(deps: Pick<ToolsApiDeps,
     dropped(prev)
     useFineCore(next)
     setRecoreState(url, mod)
-    world.recore(url, mod)
+    startWorld.recore(url, mod)
     const shadow = getShadow()
     if (shadow) {
       const moveCodes = [
@@ -427,9 +448,9 @@ export function createRecore(deps: Pick<ToolsApiDeps,
       const on = me.on, held = on ? moveCodes.filter((code) => controls.held(code)) : []
       if (on) me.walk(false)
       shadow.postMessage({ core: url, module: mod } as never)
-      shadow.postMessage({ env: { sea: 0, rain: Math.round(march.rain * 20) / 20 } } satisfies Ask)
+      shadow.postMessage({ env: { sea: 0, rain: Math.round(currentMarch().rain * 20) / 20 } } satisfies Ask)
       if (stream) shadow.postMessage({ bay: [Math.round(pose.x * M), Math.round(pose.z * M)] } as never)
-      for (const batch of replayEdits(world.done())) shadow.postMessage({ ...batch, age: getShadowAge() } satisfies Ask)
+      for (const batch of replayEdits(startWorld.done())) shadow.postMessage({ ...batch, age: getShadowAge() } satisfies Ask)
       if (on) { me.walk(true); for (const code of held) dispatchEvent(new KeyboardEvent('keydown', { code })) }
     }
     installed = url
@@ -439,9 +460,9 @@ export function createRecore(deps: Pick<ToolsApiDeps,
 
 export async function createToolsAndApi(deps: ToolsApiDeps): Promise<ToolsApiController> {
   const {
-    query, canvas, gpu, device, core, world, getShadowCoreReverted,
-    budgetTier, hasCompute, march, blit, farModel, marine, falling, folk, folkClock, staff,
-    debris, smoke, water, carWheels, streaks, pluginDraws, shades, groundUnder, groundSample,
+    query, canvas, core, getShadowCoreReverted,
+    budgetTier, hasCompute, folkClock,
+    streaks, pluginDraws, shades, groundUnder, groundSample,
     off, overlayPasses, spent, laps, pacing, engineGraphics,
     getScale, setScale, getFlags, setFlags, getHour, setHour, getFov, getDriveFov,
     getLampPhaseOverride, setLampPhaseOverride, applyHeroSurfaceMask, getPaused, setPaused, isMenuPaused,
@@ -465,6 +486,7 @@ export async function createToolsAndApi(deps: ToolsApiDeps): Promise<ToolsApiCon
     wheelVehicles, drawAhead, fallOn, stepSpells, stepFight, drawSpells, syncWeapon, worldPace,
     shade, car, fineCar, hands, carried, block, beforeEye, thing, restedRows, rowsOf, fineRows, ball, stream,
   } = deps
+  let { gpu, device, world, march, blit, farModel, marine, falling, folk, staff, debris, smoke, water, carWheels } = deps
 
   // ── Tools ───────────────────────────────────────────────────────────────
   // Reorganized weapon wheel slots:
@@ -830,21 +852,24 @@ export async function createToolsAndApi(deps: ToolsApiDeps): Promise<ToolsApiCon
   })
   const casts = () => { staff.powers = [{ name: inHand?.name ?? 'Fireball' }, ...grip.offered.filter((o) => o.aim).map((o) => ({ name: o.word, offer: o }))] }
   grip.onchange = casts
-  casts()
   if (!LOCAL) await ensureSpellsMod()
   else if (!globalThis.VW_LANDING) void behind('spell tools', afterDissolve.then(() => ensureSpellsMod()))
   /** Casts a spell at a target, and says why not if it could not be. */
   const spell = (which: Spell, target: Aim | null) => { if (!magic) return 'spells loading'; const why = magic.cast(which, target, view()); if (why) over.notice(why); return why }
-  staff.oncast = (target) => {
-    const offer = (staff.powers[staff.power] as { offer?: (typeof grip.offered)[number] } | undefined)?.offer
-    if (!offer) {
-      if (inHand && magic) spell(inHand, target)
-      else void ensureSpellsMod().then(({ mod }) => { inHand ??= mod.LIBRARY[0]; spell(inHand, target) })
-      return
+  const bindStaffHandlers = (s: Wand) => {
+    casts()
+    s.oncast = (target) => {
+      const offer = (s.powers[s.power] as { offer?: (typeof grip.offered)[number] } | undefined)?.offer
+      if (!offer) {
+        if (inHand && magic) spell(inHand, target)
+        else void ensureSpellsMod().then(({ mod }) => { inHand ??= mod.LIBRARY[0]; spell(inHand, target) })
+        return
+      }
+      grip.do(offer)
+      if (offer.hold) grip.do(offer, 'up')
     }
-    grip.do(offer)
-    if (offer.hold) grip.do(offer, 'up')
   }
+  bindStaffHandlers(staff)
   // Words alone that call a known spell are taken before they are a wish; anything else is the making lane's wish.
   over.line.take((ask, dry) => {
     if (!staff.held) return false
@@ -1057,7 +1082,7 @@ export async function createToolsAndApi(deps: ToolsApiDeps): Promise<ToolsApiCon
   if (makesHere) Object.assign(engineObj, { unmake: () => wishes.rule('', { undo: true }), making: makingSeam })
   // A voice for what people say (#264: being tried, off unless asked for): others' words, not this page's own.
   if (far && query.has('voices')) { const shown = far.onsaid; far.onsaid = (v) => { shown?.(v); if (v.by !== far.me) getEars()?.spoke(v, query.get('voices')) } }
-  const recore = createRecore(deps)
+  const recore = createRecore({ ...deps, getWorld: () => world, getMarch: () => march })
   Object.defineProperties(engineObj, Object.getOwnPropertyDescriptors({
     recore,
     get coreReverted() { return world.coreReverted || getShadowCoreReverted() },
@@ -1288,5 +1313,25 @@ export async function createToolsAndApi(deps: ToolsApiDeps): Promise<ToolsApiCon
     recore,
     setEnvProbeSize,
     taken,
+    rebindGpu(next) {
+      gpu = next.gpu
+      device = next.device
+      world = next.world
+      march = next.march
+      blit = next.blit
+      farModel = next.farModel
+      if (next.marine) marine = next.marine
+      if (next.falling) falling = next.falling
+      if (next.folk) folk = next.folk
+      if (next.staff) {
+        staff = next.staff
+        bindStaffHandlers(staff)
+      }
+      if (next.debris) debris = next.debris
+      if (next.smoke) smoke = next.smoke
+      if (next.water) water = next.water
+      if (next.carWheels) carWheels = next.carWheels
+      Object.assign(engineObj, { world, gpu, march, wand: staff, falling, far: farModel, wheels: carWheels })
+    },
   }
 }

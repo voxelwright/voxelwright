@@ -43,6 +43,8 @@ import type { FlowingPoolBounds, WaterCausticsFeed, WaterCausticsInput } from '.
 import type { PortalJunction } from './portal.ts'
 import type { CameraDescriptor } from './screens.ts'
 import type { BufferFrame } from './buffer-qa.ts'
+import { lightBudget } from './light-budget.ts'
+import { createRenderGraph, RG_TRANSIENT_RGBA16F_USAGE, type RenderGraphStats, type RgTextureHandle } from './render-graph.ts'
 import { palette } from './palette.ts'
 import { DEFAULT_SKY_CONTROLS, DEFAULT_SKY_EXPOSURE, NIGHT_GLOW, NIGHT_GLOW_PALE, NIGHT_RAIN_GLOW, STYLE_C, getSkyControls, nightWeight, styleCWallWgsl } from './style.ts'
 import { releaseBuffer } from './wasm.ts'
@@ -1373,6 +1375,10 @@ export interface Marcher {
   readonly screen: { readonly texture: GPUTexture; readonly view: GPUTextureView; up: number; moon: number; sky: boolean; portal: boolean; rect: [number, number, number, number] }
   /** The moon (#524). */
   moon: Moon
+  /** Latest Render Graph transient VRAM aliasing & pass-merge telemetry (#1495). */
+  renderGraphStats(): RenderGraphStats
+  /** Releases all GPU buffers, textures, render graph pools, and sub-passes owned by the marcher (#1495). */
+  destroy(): void
   /** Active stylised look theme (`'natural'` default, loaded from saved preference). */
   readonly lookTheme: LookThemeId
   /** Active McGuire velocity-tile motion blur strength in `[0, 1]`. */
@@ -1618,6 +1624,13 @@ export function createAuxCache<T>(
     get size(): number { return kept.size },
     has(size: readonly [number, number]): boolean {
       return kept.has(`${Math.max(1, size[0])}x${Math.max(1, size[1])}`)
+    },
+    destroyAll(immediate?: (item: T) => void): void {
+      const fn = immediate ?? destroy
+      for (const v of kept.values()) fn(v)
+      kept.clear()
+      pins.clear()
+      active = null
     },
   }
 }
@@ -2159,7 +2172,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
       : Promise.resolve({ mod: null, cls: null, trDay: null, trNight: null, den: null, envDay: null, envNight: null }),
     bootSplitRefl ? createEnvProbe(device, envProbeOpts(requestedEnvProbeSize)) : Promise.resolve<EnvProbe | null>(null),
     bootSunCompute ? makeSunUpdater() : Promise.resolve<ComputeSunUpdater | null>(null),
-    bootGtaoPass ? import('./gtao.ts').then(({ createGtao }) => createGtao(device, gtaoMax, { halfRes: true, temporal: taaMetaOn, visInput: true })) : Promise.resolve<GtaoPass | null>(null),
+    bootGtaoPass ? import('./gtao.ts').then(({ createGtao }) => createGtao(device, gtaoMax, { halfRes: true, temporal: taaMetaOn, visInput: true, skipPrivateRaw: true })) : Promise.resolve<GtaoPass | null>(null),
     bootGi ? makeVoxelizer() : Promise.resolve<WorldVoxelizer | null>(null),
   ])
   const initMirrors = shadeInit.mirrorsPipe
@@ -2331,12 +2344,13 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
     }).finally(() => { reflNightLoading = null })
   }
   let sunUpdater: ComputeSunUpdater | null = initSunUpdater
+  let marchDestroyed = false
   let gtaoPass: GtaoPass | null = initGtao
   let gtaoGrowing: Promise<void> | null = null
   let voxelizer: WorldVoxelizer | null = initVoxelizer
   let voxelizerLoading: Promise<void> | null = null
   const ensureVoxelizer = () => {
-    if (!hasCompute || behind || voxelizer || voxelizerLoading) return
+    if (marchDestroyed || !hasCompute || behind || voxelizer || voxelizerLoading) return
     voxelizerLoading = import('./gi-world.ts').then(({ createWorldVoxelizer }) => createWorldVoxelizer(
       device,
       world,
@@ -2344,6 +2358,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
       { globals, looks, sunMap: sunMaps.all },
     )).then(
       (v) => {
+        if (marchDestroyed) { v.destroy(); return }
         voxelizer = v
         voxelizer.rebind()
         if (extGi && !behind) {
@@ -2513,10 +2528,11 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
   let vis0CoarseTex: GPUTexture | null = null, vis0CoarseView: GPUTextureView | null = null
   let vis1CoarseTex: GPUTexture | null = null, vis1CoarseView: GPUTextureView | null = null
   let halfDepthTex: GPUTexture | null = null, halfDepthView: GPUTextureView
-  let halfGeomTex: GPUTexture | null = null, halfGeomView: GPUTextureView
+  let halfGeomView: GPUTextureView | null = null
   let halfVelTex: GPUTexture | null = null, halfVelView: GPUTextureView
   let halfMatTex: GPUTexture | null = null, halfMatView: GPUTextureView
   let halfAlbedoTex: GPUTexture | null = null, halfAlbedoView: GPUTextureView
+  const marchGraph = createRenderGraph(device, { cullUnused: false, mergePasses: true })
   let beamBind1: GPUBindGroup | null = null
   let visBind1: GPUBindGroup | null = null
   let visCoarseBind1: GPUBindGroup | null = null
@@ -2546,7 +2562,8 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
   let reflListCap = 0
   let reflAllocW = 0, reflAllocH = 0
   let reflReallocs = 0, reflDispatches = 0
-  let reflRawTex: GPUTexture | null = null, reflRawView: GPUTextureView | null = null
+  let reflRawView: GPUTextureView | null = null
+  let reflBoundRawView: GPUTextureView | null = null
   let reflHistTex: [GPUTexture, GPUTexture] | null = null, reflHistView: [GPUTextureView, GPUTextureView] | null = null
   let reflMetaTex: [GPUTexture, GPUTexture] | null = null, reflMetaView: [GPUTextureView, GPUTextureView] | null = null
   let reflWorldBind0: GPUBindGroup | null = null
@@ -2582,13 +2599,14 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
   }
 
   const ensureGtaoSize = (needW: number, needH: number) => {
-    if (!gtaoWanted || !hasCompute || behind || gtaoGrowing) return
+    if (marchDestroyed || !gtaoWanted || !hasCompute || behind || gtaoGrowing) return
     if (gtaoPass && needW <= gtaoMax[0] && needH <= gtaoMax[1]) return
     const nextMax: [number, number] = [Math.max(gtaoMax[0], needW), Math.max(gtaoMax[1], needH)]
     gtaoGrowing = import('./gtao.ts')
-      .then(({ createGtao }) => createGtao(device, nextMax, { halfRes: true, temporal: taaMetaOn, visInput: true }))
+      .then(({ createGtao }) => createGtao(device, nextMax, { halfRes: true, temporal: taaMetaOn, visInput: true, skipPrivateRaw: true }))
       .then(
         (nextPass) => {
+          if (marchDestroyed) { nextPass.destroy(); return }
           const oldPass = gtaoPass
           gtaoPass = nextPass
           gtaoMax = nextMax
@@ -2606,21 +2624,18 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
   const ensureHalfGbufTextures = (w: number, h: number) => {
     const needHalfW = Math.max(1, (w + 1) >> 1)
     const needHalfH = Math.max(1, (h + 1) >> 1)
-    if (needHalfW <= halfAllocW && needHalfH <= halfAllocH && halfDepthTex && halfGeomTex && halfVelTex && halfMatTex && halfAlbedoTex) return
+    if (needHalfW <= halfAllocW && needHalfH <= halfAllocH && halfDepthTex && halfVelTex && halfMatTex && halfAlbedoTex) return
     halfAllocW = Math.max(halfAllocW, needHalfW)
     halfAllocH = Math.max(halfAllocH, needHalfH)
     halfDepthTex?.destroy()
-    halfGeomTex?.destroy()
     halfVelTex?.destroy()
     halfMatTex?.destroy()
     halfAlbedoTex?.destroy()
     halfDepthTex = device.createTexture({ label: 'march-half-depth', size: [halfAllocW, halfAllocH], format: DEPTH, usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING })
-    halfGeomTex = device.createTexture({ label: 'march-half-geom', size: [halfAllocW, halfAllocH], format: VIS_NORMAL_FORMAT, usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING })
     halfVelTex = device.createTexture({ label: 'march-half-vel', size: [halfAllocW, halfAllocH], format: VELOCITY_FORMAT, usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING })
     halfMatTex = device.createTexture({ label: 'march-half-mat', size: [halfAllocW, halfAllocH], format: 'rgba8unorm', usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING })
     halfAlbedoTex = device.createTexture({ label: 'march-half-albedo', size: [halfAllocW, halfAllocH], format: 'rgba8unorm', usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING })
     halfDepthView = halfDepthTex.createView()
-    halfGeomView = halfGeomTex.createView()
     halfVelView = halfVelTex.createView()
     halfMatView = halfMatTex.createView()
     halfAlbedoView = halfAlbedoTex.createView()
@@ -3232,7 +3247,7 @@ fn clayNormal(p: vec3f) -> vec3f {
     ],
   })
 
-  const ensureReflTextures = (w: number, h: number) => {
+  const ensureReflTextures = (w: number, h: number, activeRawView: GPUTextureView) => {
     const needW = Math.max(1, (w + 1) >> 1)
     const needH = Math.max(1, (h + 1) >> 1)
     const needTiles = needW * needH
@@ -3259,20 +3274,17 @@ fn clayNormal(p: vec3f) -> vec3f {
       reflTraceBind1 = null
       if (hadList) rebuiltTex = true
     }
-    if (!reflRawTex || !reflHistTex || !reflMetaTex || needW > reflAllocW || needH > reflAllocH) {
-      const hadTex = reflRawTex !== null
+    if (!reflHistTex || !reflMetaTex || needW > reflAllocW || needH > reflAllocH) {
+      const hadTex = reflHistTex !== null
       reflAllocW = Math.max(reflAllocW, needW)
       reflAllocH = Math.max(reflAllocH, needH)
-      reflRawTex?.destroy()
       if (reflHistTex) { reflHistTex[0].destroy(); reflHistTex[1].destroy() }
       if (reflMetaTex) { reflMetaTex[0].destroy(); reflMetaTex[1].destroy() }
       const usage = GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING
-      reflRawTex = device.createTexture({ label: 'march-refl-raw', size: [reflAllocW, reflAllocH], format: 'rgba16float', usage })
       const hist0 = device.createTexture({ label: 'march-refl-hist-0', size: [reflAllocW, reflAllocH], format: 'rgba16float', usage })
       const hist1 = device.createTexture({ label: 'march-refl-hist-1', size: [reflAllocW, reflAllocH], format: 'rgba16float', usage })
       const meta0 = device.createTexture({ label: 'march-refl-meta-0', size: [reflAllocW, reflAllocH], format: 'rgba16float', usage })
       const meta1 = device.createTexture({ label: 'march-refl-meta-1', size: [reflAllocW, reflAllocH], format: 'rgba16float', usage })
-      reflRawView = reflRawTex.createView()
       reflHistTex = [hist0, hist1]
       reflHistView = [hist0.createView(), hist1.createView()]
       reflMetaTex = [meta0, meta1]
@@ -3283,6 +3295,13 @@ fn clayNormal(p: vec3f) -> vec3f {
       reflNeedsReset = true
       rebuildShadeBind1()
       if (hadTex) rebuiltTex = true
+    }
+    reflRawView = activeRawView
+    if (reflBoundRawView !== activeRawView) {
+      reflBoundRawView = activeRawView
+      reflClassifyBind1 = null
+      reflTraceBind1 = null
+      reflDenoiseBind1 = null
     }
     if (rebuiltTex) reflReallocs++
     if (!reflWorldBind0) reflWorldBind0 = makeReflWorldBind0()
@@ -3531,7 +3550,8 @@ fn clayNormal(p: vec3f) -> vec3f {
   // One pixel to ask what is under a point (always 4-byte rgba8unorm for exact integer bit-packing readback).
   const pickFormat: GPUTextureFormat = 'rgba8unorm'
   const pointTexture = device.createTexture({ size: [1, 1], format: pickFormat, usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC })
-  const point: Target = { color: pointTexture.createView(), depth: device.createTexture({ size: [1, 1], format: DEPTH, usage: GPUTextureUsage.RENDER_ATTACHMENT }).createView(), size: [1, 1], format: pickFormat }
+  const pointDepthTex = device.createTexture({ size: [1, 1], format: DEPTH, usage: GPUTextureUsage.RENDER_ATTACHMENT })
+  const point: Target = { color: pointTexture.createView(), depth: pointDepthTex.createView(), size: [1, 1], format: pickFormat }
   const pointRead = device.createBuffer({ size: 16, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ })
   const once = async (view: View, plain: boolean) => {
     const encoder = device.createCommandEncoder()
@@ -5247,413 +5267,581 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
         }
         }
 
-        // Pass 1.5a: Half-res compute GTAO reading Pass 1 vis0/vis1 directly (no march-vis-depth render pass, #1182).
-        if (runGtao && gtaoPass && frozen?.has('gtao')) {
-          lastGtaoRan = true
-        } else if (runGtao && gtaoPass && vis0View && vis1View) {
-          gtaoPass.dispatch(encoder, {
-            vis0: vis0View,
-            vis1: vis1View,
-            normalSpace: 'world',
-            normalEncoding: 'snorm',
-            renderSize: [w, h],
-            allocSize,
-            projParams: {
-              tanHalfFovY: view.tanHalf,
-              aspect: w / h,
-              near: NEAR,
-              far: FAR,
-              right: view.right,
-              up: view.up,
-              forward: view.forward,
-            },
-            radius: 12.0,
-            power: 1.35,
-            falloffRange: 0.55,
-            maxScreenRadius: 96,
-            slices: 2,
-            steps: taaMetaOn ? 2 : 3,
-            frameIndex: extra?.gtaoFrame ?? 0,
-            halfRes: true,
-            timestampWrites: extra?.gtaoTiming,
-            prevViewProj: hasPrevView ? shadeExtraBuf.subarray(0, 16) : null,
-            eyeLocal: [view.eye[0] - anchor[0], view.eye[1] - anchor[1], view.eye[2] - anchor[2]],
-            eyeDelta: hasPrevView ? [view.eye[0] - prevEye[0], view.eye[1] - prevEye[1], view.eye[2] - prevEye[2]] : [0, 0, 0],
-            prevForward: prevFwd,
-            reset: !hasPrevView || Boolean(extra?.resetHistory),
-            jitter: [jx, jy],
-            surfTagInNormalAlpha: true,
+        // Passes 1.5a..1.6 + Pass 2 + Pass 2b/2c: Declarative Render Graph (#1495) with lifetime-aliased
+        // half-res `rgba16float` transient VRAM pool (gtao-raw, half-geom, gi-raw/atrous1, restir-scratch-a/b,
+        // refl-raw) and automatic merging of adjacent color-only overlays (march-neon + march-sdf-clay).
+        if ((runGi || runRestir) && halfGbufPipeline) ensureHalfGbufTextures(visAllocW, visAllocH)
+        const runHalfGbuf = Boolean((runGi || runRestir) && halfGbufPipeline && halfGbufBind1)
+        const runGiPass = Boolean(runHalfGbuf && runGi && extGi && voxelizer)
+        const runRestirPass = Boolean(runHalfGbuf && runRestir && extRestir && localLights.clustered)
+        const reflTracePipe = runSplitRefl && reflClassifyPipe && reflDenoisePipe
+          ? (useNight ? reflTraceNightPipe : reflTraceDayPipe)
+          : null
+        const runReflPass = Boolean(runSplitRefl && reflClassifyPipe && reflDenoisePipe && reflTracePipe)
+        const runGtaoLive = Boolean(runGtao && gtaoPass && vis0View && vis1View && !frozen?.has('gtao'))
+        const giAtrousCount = Math.max(0, Math.min(3, lightBudget().giAtrous, 3))
+        const halfPoolW = Math.max(1, (visAllocW + 1) >> 1)
+        const halfPoolH = Math.max(1, (visAllocH + 1) >> 1)
+
+        marchGraph.beginFrame()
+        // If GI is disabled this frame, drop any retained pooled GI view so trim() can never destroy a bound texture.
+        let needShadeBindRebuild = false
+        if (!runGiPass && boundGiView !== zeroHalfView) {
+          boundGiView = zeroHalfView
+          needShadeBindRebuild = true
+        }
+        // Periodically reclaim idle transient textures left behind by prior canvas/viewport resizes.
+        if (marchGraph.trim(120) > 0) {
+          halfGeomView = null
+          reflRawView = null
+          boundGiView = zeroHalfView
+          needShadeBindRebuild = true
+        }
+        if (needShadeBindRebuild) rebuildShadeBind1()
+        const sceneColorH = marchGraph.importTexture('march-scene-color', null, to.color)
+        const sceneDepthH = marchGraph.importTexture('march-scene-depth', null, to.depth)
+
+        let gtaoRawH: RgTextureHandle | null = null
+        if (runGtaoLive) {
+          gtaoRawH = marchGraph.createTransient({
+            label: 'gtao-raw-ao',
+            size: [halfPoolW, halfPoolH],
+            format: 'rgba16float',
+            usage: RG_TRANSIENT_RGBA16F_USAGE,
           })
+          const gtaoH = gtaoRawH
+          marchGraph.addPass({
+            name: 'march-gtao',
+            kind: 'custom',
+            writes: [gtaoH],
+            sideEffect: true,
+            execute({ encoder: enc, resolveView }) {
+              gtaoPass!.dispatch(enc, {
+                vis0: vis0View,
+                vis1: vis1View,
+                normalSpace: 'world',
+                normalEncoding: 'snorm',
+                renderSize: [w, h],
+                allocSize,
+                projParams: {
+                  tanHalfFovY: view.tanHalf,
+                  aspect: w / h,
+                  near: NEAR,
+                  far: FAR,
+                  right: view.right,
+                  up: view.up,
+                  forward: view.forward,
+                },
+                radius: 12.0,
+                power: 1.35,
+                falloffRange: 0.55,
+                maxScreenRadius: 96,
+                slices: 2,
+                steps: taaMetaOn ? 2 : 3,
+                frameIndex: extra?.gtaoFrame ?? 0,
+                halfRes: true,
+                timestampWrites: extra?.gtaoTiming,
+                prevViewProj: hasPrevView ? shadeExtraBuf.subarray(0, 16) : null,
+                eyeLocal: [view.eye[0] - anchor[0], view.eye[1] - anchor[1], view.eye[2] - anchor[2]],
+                eyeDelta: hasPrevView ? [view.eye[0] - prevEye[0], view.eye[1] - prevEye[1], view.eye[2] - prevEye[2]] : [0, 0, 0],
+                prevForward: prevFwd,
+                reset: !hasPrevView || Boolean(extra?.resetHistory),
+                jitter: [jx, jy],
+                surfTagInNormalAlpha: true,
+                rawView: resolveView(gtaoH),
+              })
+              lastGtaoRan = true
+            },
+          })
+        } else if (runGtao && gtaoPass && frozen?.has('gtao')) {
           lastGtaoRan = true
         } else {
           lastGtaoRan = false
         }
 
-        // Pass 1.5b: Shared half-res G-Buffer (reversed-Z depth32float, normal+linZ, velocity, rough/metal/wet) for live GI & ReSTIR-DI.
-        if ((runGi || runRestir) && halfGbufPipeline && halfGbufBind1) {
+        let halfGeomH: RgTextureHandle | null = null
+        let giAtrousOutH: RgTextureHandle | null = null
+        if (runHalfGbuf) {
           ensureHalfGbufTextures(visAllocW, visAllocH)
-          const hgPass = encoder.beginRenderPass({
-            label: 'march-half-gbuf',
-            colorAttachments: [
-              { view: halfGeomView, loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 0] },
-              { view: halfVelView, loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 0] },
-              { view: halfMatView, loadOp: 'clear', storeOp: 'store', clearValue: [0.9, 0, 0, 0] },
-              { view: halfAlbedoView, loadOp: 'clear', storeOp: 'store', clearValue: [1, 1, 1, 0] },
-            ],
-            depthStencilAttachment: { view: halfDepthView, depthLoadOp: 'clear', depthStoreOp: 'store', depthClearValue: 0 },
+          halfGeomH = marchGraph.createTransient({
+            label: 'march-half-geom',
+            size: [halfAllocW, halfAllocH],
+            format: VIS_NORMAL_FORMAT,
+            usage: RG_TRANSIENT_RGBA16F_USAGE,
           })
-          hgPass.setViewport?.(0, 0, halfW, halfH, 0, 1)
-          hgPass.setScissorRect?.(0, 0, halfW, halfH)
-          hgPass.setPipeline(halfGbufPipeline)
-          hgPass.setBindGroup(0, halfGbufBind0)
-          hgPass.setBindGroup(1, halfGbufBind1)
-          hgPass.draw(3)
-          hgPass.end()
+          const geomH = halfGeomH
+          marchGraph.addPass({
+            name: 'march-half-gbuf',
+            kind: 'custom',
+            writes: [geomH],
+            sideEffect: true,
+            execute({ encoder: enc, resolveView }) {
+              const gView = resolveView(geomH)
+              if (halfGeomView !== gView) {
+                halfGeomView = gView
+                rebuildShadeBind1()
+              }
+              const hgPass = enc.beginRenderPass({
+                label: 'march-half-gbuf',
+                colorAttachments: [
+                  { view: gView, loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 0] },
+                  { view: halfVelView, loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 0] },
+                  { view: halfMatView, loadOp: 'clear', storeOp: 'store', clearValue: [0.9, 0, 0, 0] },
+                  { view: halfAlbedoView, loadOp: 'clear', storeOp: 'store', clearValue: [1, 1, 1, 0] },
+                ],
+                depthStencilAttachment: { view: halfDepthView, depthLoadOp: 'clear', depthStoreOp: 'store', depthClearValue: 0 },
+              })
+              hgPass.setViewport?.(0, 0, halfW, halfH, 0, 1)
+              hgPass.setScissorRect?.(0, 0, halfW, halfH)
+              hgPass.setPipeline(halfGbufPipeline!)
+              hgPass.setBindGroup(0, halfGbufBind0)
+              hgPass.setBindGroup(1, halfGbufBind1!)
+              hgPass.draw(3)
+              hgPass.end()
+            },
+          })
 
-          let bind1Dirty = false
-
-          // Pass 1.5c: Live Voxel-Native 3D Clipmap Radiance Cache GI + SVGF Denoiser.
-          if (runGi && extGi && voxelizer) {
-            const lb = GLOBALS_LIGHT_SUN_F32
-            const hDay = day
-            // Physically balanced sun-to-sky cache ratio: midday open-sky GI matches ~25% of direct sun
-            // (Filament 25k/105k lx) so shaded canopies, street shadows, and windowed rooms stay lit without
-            // the old 34% outdoor+ROOM_LIGHT ambient floor, while sealed rooms stay exact 0 (#407).
-            const golden = low * hDay * (1 - Math.max(rain, cloud))
-            const sunScale = 7.2 + 4.8 * hDay
-            giSunIrrBuf[0] = f[lb] * sunScale
-            giSunIrrBuf[1] = f[lb + 1] * sunScale
-            giSunIrrBuf[2] = f[lb + 2] * sunScale
-            const skyZenDay = 1.08 + 0.92 * hDay
-            // During clear golden hour, keep GI zenith warm-neutral (avoid dusk cooling on shaded streets)
-            // without lifting direct-sunlit facade bounce into clipping (#810).
-            giSkyZenithBuf[0] = f[lb + 4] * (1 + 0.08 * golden) * skyZenDay
-            giSkyZenithBuf[1] = f[lb + 5] * (1 + 0.03 * golden) * skyZenDay
-            giSkyZenithBuf[2] = f[lb + 6] * (1 - 0.04 * golden) * skyZenDay
-            const skyHorDay = 1.04 + 1.56 * hDay
-            const horWarm = 0.28 * golden
-            const baseHorR = (f[lb + 4] * 0.62 + f[lb + 12] * 0.38 * 1.16) * hDay + f[lb + 4] * (1 - hDay)
-            const baseHorG = (f[lb + 5] * 0.62 + f[lb + 13] * 0.38 * 1.01) * hDay + f[lb + 5] * (1 - hDay)
-            const baseHorB = (f[lb + 6] * 0.62 + f[lb + 14] * 0.38 * 0.84) * hDay + f[lb + 6] * (1 - hDay)
-            giSkyHorizonBuf[0] = (baseHorR * (1 - horWarm) + f[lb + 16] * horWarm * 0.65) * skyHorDay
-            giSkyHorizonBuf[1] = (baseHorG * (1 - horWarm) + f[lb + 17] * horWarm * 0.65) * skyHorDay
-            giSkyHorizonBuf[2] = (baseHorB * (1 - horWarm) + f[lb + 18] * horWarm * 0.65) * skyHorDay
-            const gndDay = 0.28 + 0.24 * hDay
-            giSkyGroundBuf[0] = gndDay * (1.14 + 0.24 * golden) * f[lb + 7]
-            giSkyGroundBuf[1] = gndDay * (1.00 + 0.10 * golden) * f[lb + 7]
-            giSkyGroundBuf[2] = gndDay * (0.84 - 0.08 * golden) * f[lb + 7]
-            giSkyObj.sunGlow = (0.15 + 0.32 * low) * hDay * (1 - Math.max(rain, cloud))
-
-            const giForceFull = Boolean(extra?.giForceFull || extra?.giReset)
-            const giStride = giForceFull ? 1 : (extra?.giAmortizeStride ?? 8)
-            const activeSkyline = extra?.giSkylineRadiance !== undefined ? extra.giSkylineRadiance : skylineFeed
-            const sources = voxelizer.voxelize(encoder, {
-              cameraPosCells: view.eye,
-              anchor,
-              dark: lightsNow(),
-              day,
-              flames: extra?.giFlames,
-              emitters: extra?.giEmitters,
-              skylineRadiance: activeSkyline ?? undefined,
-              amortizeStride: giStride,
-              forceFull: giForceFull,
-              beginTimestamp: extra?.giTiming?.cascadeBegin,
+          if (runGiPass) {
+            const giRawH = marchGraph.createTransient({
+              label: 'gi-raw',
+              size: [halfAllocW, halfAllocH],
+              format: 'rgba16float',
+              usage: RG_TRANSIENT_RGBA16F_USAGE,
             })
-            extGi.inject(
-              encoder,
-              {
-                cameraPosCells: view.eye,
-                cascadeSources: sources,
-                sunDir: sunMaps.s,
-                sunIrradiance: giSunIrrBuf,
-                sky: giSkyObj,
-                bounceFeedback: 0.85,
-                amortizeStride: giStride,
-                gatherRays: giForceFull ? 8 : 6,
-                reset: Boolean(extra?.giReset),
-              },
-              extra?.giTiming?.cascadeEnd ? { all: extra.giTiming.cascadeEnd } : undefined,
-            )
-            const giOut = extGi.traceAndDenoise(
-              encoder,
-              {
-                depth: halfDepthView,
-                normal: halfGeomView,
-                velocity: halfVelView,
-                renderSize: [halfW, halfH],
-                allocSize: [halfAllocW, halfAllocH],
-                camera: {
-                  eye: view.eye,
-                  forward: view.forward,
-                  right: view.right,
-                  up: view.up,
-                  tanHalf: view.tanHalf,
-                  aspect: w / h,
-                  near: NEAR,
-                  far: FAR,
-                },
-                sunDir: sunMaps.s,
-                sky: giSkyObj,
-                spp: 1,
-                atrousPasses: 3,
-                surfTag: halfMatView,
-                reset: Boolean(extra?.giReset || extra?.giSvgfReset),
-              },
-              extra?.giTiming && (extra.giTiming.trace || extra.giTiming.svgfBegin || extra.giTiming.svgfEnd)
-                ? {
-                    trace: extra.giTiming.trace,
-                    temporal: extra.giTiming.svgfBegin,
-                    atrous: extra.giTiming.svgfEnd,
-                  }
-                : undefined,
-            )
-            if (giOut !== boundGiView) {
-              boundGiView = giOut
-              bind1Dirty = true
+            if (giAtrousCount === 2) {
+              giAtrousOutH = marchGraph.createTransient({
+                label: 'gi-atrous-1',
+                size: [halfAllocW, halfAllocH],
+                format: 'rgba16float',
+                usage: RG_TRANSIENT_RGBA16F_USAGE,
+              })
             }
-            paceRan(PACE_GPU_GI)
-            lastGiRan = true
+            const atrous1H = giAtrousOutH ?? giRawH
+            marchGraph.addPass({
+              name: 'march-gi',
+              kind: 'custom',
+              reads: [geomH],
+              writes: giAtrousOutH ? [giRawH, giAtrousOutH] : [giRawH],
+              sideEffect: true,
+              execute({ encoder: enc, resolveTexture, resolveView }) {
+                const lb = GLOBALS_LIGHT_SUN_F32
+                const hDay = day
+                const golden = low * hDay * (1 - Math.max(rain, cloud))
+                const sunScale = 7.2 + 4.8 * hDay
+                giSunIrrBuf[0] = f[lb] * sunScale
+                giSunIrrBuf[1] = f[lb + 1] * sunScale
+                giSunIrrBuf[2] = f[lb + 2] * sunScale
+                const skyZenDay = 1.08 + 0.92 * hDay
+                giSkyZenithBuf[0] = f[lb + 4] * (1 + 0.08 * golden) * skyZenDay
+                giSkyZenithBuf[1] = f[lb + 5] * (1 + 0.03 * golden) * skyZenDay
+                giSkyZenithBuf[2] = f[lb + 6] * (1 - 0.04 * golden) * skyZenDay
+                const skyHorDay = 1.04 + 1.56 * hDay
+                const horWarm = 0.28 * golden
+                const baseHorR = (f[lb + 4] * 0.62 + f[lb + 12] * 0.38 * 1.16) * hDay + f[lb + 4] * (1 - hDay)
+                const baseHorG = (f[lb + 5] * 0.62 + f[lb + 13] * 0.38 * 1.01) * hDay + f[lb + 5] * (1 - hDay)
+                const baseHorB = (f[lb + 6] * 0.62 + f[lb + 14] * 0.38 * 0.84) * hDay + f[lb + 6] * (1 - hDay)
+                giSkyHorizonBuf[0] = (baseHorR * (1 - horWarm) + f[lb + 16] * horWarm * 0.65) * skyHorDay
+                giSkyHorizonBuf[1] = (baseHorG * (1 - horWarm) + f[lb + 17] * horWarm * 0.65) * skyHorDay
+                giSkyHorizonBuf[2] = (baseHorB * (1 - horWarm) + f[lb + 18] * horWarm * 0.65) * skyHorDay
+                const gndDay = 0.28 + 0.24 * hDay
+                giSkyGroundBuf[0] = gndDay * (1.14 + 0.24 * golden) * f[lb + 7]
+                giSkyGroundBuf[1] = gndDay * (1.00 + 0.10 * golden) * f[lb + 7]
+                giSkyGroundBuf[2] = gndDay * (0.84 - 0.08 * golden) * f[lb + 7]
+                giSkyObj.sunGlow = (0.15 + 0.32 * low) * hDay * (1 - Math.max(rain, cloud))
+
+                const giForceFull = Boolean(extra?.giForceFull || extra?.giReset)
+                const giStride = giForceFull ? 1 : (extra?.giAmortizeStride ?? 8)
+                const activeSkyline = extra?.giSkylineRadiance !== undefined ? extra.giSkylineRadiance : skylineFeed
+                const sources = voxelizer!.voxelize(enc, {
+                  cameraPosCells: view.eye,
+                  anchor,
+                  dark: lightsNow(),
+                  day,
+                  flames: extra?.giFlames,
+                  emitters: extra?.giEmitters,
+                  skylineRadiance: activeSkyline ?? undefined,
+                  amortizeStride: giStride,
+                  forceFull: giForceFull,
+                  beginTimestamp: extra?.giTiming?.cascadeBegin,
+                })
+                extGi!.inject(
+                  enc,
+                  {
+                    cameraPosCells: view.eye,
+                    cascadeSources: sources,
+                    sunDir: sunMaps.s,
+                    sunIrradiance: giSunIrrBuf,
+                    sky: giSkyObj,
+                    bounceFeedback: 0.85,
+                    amortizeStride: giStride,
+                    gatherRays: giForceFull ? 8 : 6,
+                    reset: Boolean(extra?.giReset),
+                  },
+                  extra?.giTiming?.cascadeEnd ? { all: extra.giTiming.cascadeEnd } : undefined,
+                )
+                const giOut = extGi!.traceAndDenoise(
+                  enc,
+                  {
+                    depth: halfDepthView,
+                    normal: resolveView(geomH),
+                    velocity: halfVelView,
+                    renderSize: [halfW, halfH],
+                    allocSize: [halfAllocW, halfAllocH],
+                    camera: {
+                      eye: view.eye,
+                      forward: view.forward,
+                      right: view.right,
+                      up: view.up,
+                      tanHalf: view.tanHalf,
+                      aspect: w / h,
+                      near: NEAR,
+                      far: FAR,
+                    },
+                    sunDir: sunMaps.s,
+                    sky: giSkyObj,
+                    spp: 1,
+                    atrousPasses: 3,
+                    surfTag: halfMatView,
+                    reset: Boolean(extra?.giReset || extra?.giSvgfReset),
+                    scratchRaw: { texture: resolveTexture(giRawH), view: resolveView(giRawH) },
+                    scratchAtrous: { texture: resolveTexture(atrous1H), view: resolveView(atrous1H) },
+                  },
+                  extra?.giTiming && (extra.giTiming.trace || extra.giTiming.svgfBegin || extra.giTiming.svgfEnd)
+                    ? {
+                        trace: extra.giTiming.trace,
+                        temporal: extra.giTiming.svgfBegin,
+                        atrous: extra.giTiming.svgfEnd,
+                      }
+                    : undefined,
+                )
+                if (giOut !== boundGiView) {
+                  boundGiView = giOut
+                  rebuildShadeBind1()
+                }
+                paceRan(PACE_GPU_GI)
+                lastGiRan = true
+              },
+            })
           }
 
-          // Pass 1.5d: Live ReSTIR-DI Stochastic Local-Light Shadow Resampling with 64-tree voxel occlusion.
-          if (runRestir && extRestir && localLights.clustered) {
-            const c = localLights.clustered
-            restirJitterBuf[0] = jx * 0.5 - 0.25
-            restirJitterBuf[1] = jy * 0.5 - 0.25
-            const restirOut = extRestir.dispatch(
-              encoder,
-              {
-                depth: halfDepthView,
-                normal: halfGeomView,
-                albedo: halfAlbedoView,
-                material: halfMatView,
-                velocity: halfVelView,
-                lightsBuffer: c.lightsBuffer,
-                lightCount: clusterActiveCount,
-                cluster: {
-                  gridBuffer: c.clusterGridBuffer,
-                  indexBuffer: c.lightIndexBuffer,
-                  indexPoolCapacity: c.indexPoolCapacity,
-                },
-                occlusionBindGroup: beamBind0,
-                camera: {
-                  eye: view.eye,
-                  forward: view.forward,
-                  right: view.right,
-                  up: view.up,
-                  tanHalf: view.tanHalf,
-                  aspect: w / h,
-                  near: NEAR,
-                  far: FAR,
-                  jitter: restirJitterBuf,
-                },
-                renderSize: [halfW, halfH],
-                anchor,
-                wetness: rain,
-                shadowBias: 3.0,
-                initialCandidates: 12,
-                maxTemporalM: 20,
-                spatialNeighbors: 3,
-                spatialRadius: 10,
-                reset: Boolean(extra?.restirReset),
-                frameIndex: extra?.restirFrame,
-                dt: extra?.restirDt,
+          if (runRestirPass) {
+            const restirAH = marchGraph.createTransient({
+              label: 'restir-scratch-a',
+              size: [halfAllocW, halfAllocH],
+              format: 'rgba16float',
+              usage: RG_TRANSIENT_RGBA16F_USAGE,
+            })
+            const restirBH = marchGraph.createTransient({
+              label: 'restir-scratch-b',
+              size: [halfAllocW, halfAllocH],
+              format: 'rgba16float',
+              usage: RG_TRANSIENT_RGBA16F_USAGE,
+            })
+            marchGraph.addPass({
+              name: 'march-restir',
+              kind: 'custom',
+              reads: [geomH],
+              writes: [restirAH, restirBH],
+              sideEffect: true,
+              execute({ encoder: enc, resolveView }) {
+                const c = localLights.clustered!
+                restirJitterBuf[0] = jx * 0.5 - 0.25
+                restirJitterBuf[1] = jy * 0.5 - 0.25
+                const restirOut = extRestir!.dispatch(
+                  enc,
+                  {
+                    depth: halfDepthView,
+                    normal: resolveView(geomH),
+                    albedo: halfAlbedoView,
+                    material: halfMatView,
+                    velocity: halfVelView,
+                    lightsBuffer: c.lightsBuffer,
+                    lightCount: clusterActiveCount,
+                    cluster: {
+                      gridBuffer: c.clusterGridBuffer,
+                      indexBuffer: c.lightIndexBuffer,
+                      indexPoolCapacity: c.indexPoolCapacity,
+                    },
+                    occlusionBindGroup: beamBind0,
+                    camera: {
+                      eye: view.eye,
+                      forward: view.forward,
+                      right: view.right,
+                      up: view.up,
+                      tanHalf: view.tanHalf,
+                      aspect: w / h,
+                      near: NEAR,
+                      far: FAR,
+                      jitter: restirJitterBuf,
+                    },
+                    renderSize: [halfW, halfH],
+                    anchor,
+                    wetness: rain,
+                    shadowBias: 3.0,
+                    initialCandidates: 12,
+                    maxTemporalM: 20,
+                    spatialNeighbors: 3,
+                    spatialRadius: 10,
+                    reset: Boolean(extra?.restirReset),
+                    frameIndex: extra?.restirFrame,
+                    dt: extra?.restirDt,
+                    scratchA: resolveView(restirAH),
+                    scratchB: resolveView(restirBH),
+                  },
+                )
+                const restirSpecOut = extRestir!.specOutputView
+                if (restirOut !== boundRestirView || restirSpecOut !== boundRestirSpecView) {
+                  boundRestirView = restirOut
+                  boundRestirSpecView = restirSpecOut
+                  rebuildShadeBind1()
+                }
+                paceRan(PACE_GPU_RESTIR)
+                lastRestirRan = true
               },
-            )
-            const restirSpecOut = extRestir.specOutputView
-            if (restirOut !== boundRestirView || restirSpecOut !== boundRestirSpecView) {
-              boundRestirView = restirOut
-              boundRestirSpecView = restirSpecOut
-              bind1Dirty = true
-            }
-            paceRan(PACE_GPU_RESTIR)
-            lastRestirRan = true
+            })
           }
-
-          if (bind1Dirty) rebuildShadeBind1()
         }
 
-        // Pass 1.6: Compacted material-split reflection indirect worklist + 2x2 Bayer temporal rough GGX denoiser (#601).
-        if (runSplitRefl && reflClassifyPipe && reflDenoisePipe) {
-          const tracePipe = useNight ? reflTraceNightPipe : reflTraceDayPipe
-          if (tracePipe) {
-            ensureReflTextures(allocSize[0], allocSize[1])
-            reflParamsU32[0] = w; reflParamsU32[1] = h; reflParamsU32[2] = halfW; reflParamsU32[3] = halfH
-            reflParamsU32[4] = reflFrame; reflParamsU32[5] = reflTemporalValid; reflParamsU32[6] = (flags & SHADOWS) !== 0 ? 1 : 0; reflParamsU32[7] = 0
-            reflParamsF32[8] = prevReflW; reflParamsF32[9] = prevReflH; reflParamsF32[10] = prevFullW; reflParamsF32[11] = prevFullH
-            device.queue.writeBuffer(reflParamsBuf!, 0, reflParamsRaw)
-            encoder.copyBufferToBuffer(reflArgsResetBuf!, 0, reflArgsBuf!, 0, 16)
+        if (runReflPass) {
+          const reflRawH = marchGraph.createTransient({
+            label: 'march-refl-raw',
+            size: [halfPoolW, halfPoolH],
+            format: 'rgba16float',
+            usage: RG_TRANSIENT_RGBA16F_USAGE,
+          })
+          marchGraph.addPass({
+            name: 'march-refl',
+            kind: 'custom',
+            writes: [reflRawH],
+            sideEffect: true,
+            execute({ encoder: enc, resolveView }) {
+              ensureReflTextures(visAllocW, visAllocH, resolveView(reflRawH))
+              reflParamsU32[0] = w; reflParamsU32[1] = h; reflParamsU32[2] = halfW; reflParamsU32[3] = halfH
+              reflParamsU32[4] = reflFrame; reflParamsU32[5] = reflTemporalValid; reflParamsU32[6] = (flags & SHADOWS) !== 0 ? 1 : 0; reflParamsU32[7] = 0
+              reflParamsF32[8] = prevReflW; reflParamsF32[9] = prevReflH; reflParamsF32[10] = prevFullW; reflParamsF32[11] = prevFullH
+              device.queue.writeBuffer(reflParamsBuf!, 0, reflParamsRaw)
+              enc.copyBufferToBuffer(reflArgsResetBuf!, 0, reflArgsBuf!, 0, 16)
 
-            const clsPass = encoder.beginComputePass({ label: 'march-refl-classify' })
-            clsPass.setPipeline(reflClassifyPipe)
-            clsPass.setBindGroup(0, reflWorldBind0!)
-            clsPass.setBindGroup(1, reflClassifyBind1!)
-            clsPass.dispatchWorkgroups(Math.ceil(halfW / 8), Math.ceil(halfH / 8), 1)
-            clsPass.end()
+              const clsPass = enc.beginComputePass({ label: 'march-refl-classify' })
+              clsPass.setPipeline(reflClassifyPipe!)
+              clsPass.setBindGroup(0, reflWorldBind0!)
+              clsPass.setBindGroup(1, reflClassifyBind1!)
+              clsPass.dispatchWorkgroups(Math.ceil(halfW / 8), Math.ceil(halfH / 8), 1)
+              clsPass.end()
 
-            const trPass = encoder.beginComputePass({ label: 'march-refl-trace' })
-            trPass.setPipeline(tracePipe)
-            trPass.setBindGroup(0, reflWorldBind0!)
-            trPass.setBindGroup(1, reflTraceBind1!)
-            trPass.setBindGroup(2, reflSkyBind2!)
-            trPass.dispatchWorkgroupsIndirect(reflArgsBuf!, 0)
-            trPass.end()
+              const trPass = enc.beginComputePass({ label: 'march-refl-trace' })
+              trPass.setPipeline(reflTracePipe!)
+              trPass.setBindGroup(0, reflWorldBind0!)
+              trPass.setBindGroup(1, reflTraceBind1!)
+              trPass.setBindGroup(2, reflSkyBind2!)
+              trPass.dispatchWorkgroupsIndirect(reflArgsBuf!, 0)
+              trPass.end()
 
-            const readIdx = reflPing
-            const writeIdx = readIdx === 0 ? 1 : 0
-            const denPass = encoder.beginComputePass({ label: 'march-refl-denoise' })
-            denPass.setPipeline(reflDenoisePipe)
-            denPass.setBindGroup(0, reflWorldBind0!)
-            denPass.setBindGroup(1, reflDenoiseBind1![readIdx])
-            denPass.dispatchWorkgroups(Math.ceil(halfW / 8), Math.ceil(halfH / 8), 1)
-            denPass.end()
+              const readIdx = reflPing
+              const writeIdx = readIdx === 0 ? 1 : 0
+              const denPass = enc.beginComputePass({ label: 'march-refl-denoise' })
+              denPass.setPipeline(reflDenoisePipe!)
+              denPass.setBindGroup(0, reflWorldBind0!)
+              denPass.setBindGroup(1, reflDenoiseBind1![readIdx])
+              denPass.dispatchWorkgroups(Math.ceil(halfW / 8), Math.ceil(halfH / 8), 1)
+              denPass.end()
 
-            reflPing = writeIdx
-            prevReflW = halfW
-            prevReflH = halfH
-            prevFullW = w
-            prevFullH = h
-            lastReflTiles = halfW * halfH
-            reflNeedsReset = false
-            lastReflRan = true
-            reflDispatches++
+              reflPing = writeIdx
+              prevReflW = halfW
+              prevReflH = halfH
+              prevFullW = w
+              prevFullH = h
+              lastReflTiles = halfW * halfH
+              reflNeedsReset = false
+              lastReflRan = true
+              reflDispatches++
+            },
+          })
+        }
+
+        // Keep halfGeom (and giAtrous1 when 2-pass) live through march-shade so nothing aliases over them.
+        const shadeReads: RgTextureHandle[] = []
+        if (halfGeomH !== null) shadeReads.push(halfGeomH)
+        if (giAtrousOutH !== null) shadeReads.push(giAtrousOutH)
+        marchGraph.addPass({
+          name: 'march-shade',
+          kind: 'custom',
+          reads: shadeReads,
+          writes: [sceneColorH, sceneDepthH],
+          sideEffect: true,
+          execute({ encoder: enc }) {
+            glassReady = !wantsMirrors || mirrors
+            if (!isReadback) {
+              if (mirrors) panesWritten.add(aux.panes)
+              else if (panesWritten.has(aux.panes)) {
+                enc.beginRenderPass({ colorAttachments: [{ view: aux.panesView, loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 0] }] }).end()
+                panesWritten.delete(aux.panes)
+              }
+            }
+            const colorAttachments: GPURenderPassColorAttachment[] = isReadback
+              ? [{ view: to.color, loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 1] }]
+              : [
+                  { view: to.color, loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 1] },
+                  { view: aux.velocityView, loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 0] },
+                  { view: aux.visNormalView, loadOp: 'clear', storeOp: 'store', clearValue: [1, 1, 1, 0] },
+                  ...(mirrors ? [{ view: aux.panesView, loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 0] } as const] : []),
+                ]
+            if (!isReadback) paceRan(PACE_GPU_SHADE)
+            const passTiming: GPURenderPassTimestampWrites | undefined = timing
+              ? timing.endOfPassWriteIndex !== undefined
+                ? { querySet: timing.querySet, endOfPassWriteIndex: timing.endOfPassWriteIndex }
+                : undefined
+              : undefined
+            const pass = enc.beginRenderPass({
+              colorAttachments,
+              depthStencilAttachment: { view: to.depth, depthLoadOp: 'clear', depthStoreOp: 'store', depthClearValue: 0 },
+              ...(passTiming ? { timestampWrites: passTiming } : {}),
+            })
+            pass.setViewport?.(0, 0, w, h, 0, 1)
+            if (only) pass.setScissorRect?.(only[0], only[1], only[2], only[3])
+            else pass.setScissorRect?.(0, 0, w, h)
+            pass.setPipeline(activeShade)
+            pass.setBindGroup(0, shadeBind0)
+            const activeShadeBind1 = runSplitRefl && shadeBind1Refl ? shadeBind1Refl[reflPing] : shadeBind1
+            if (activeShadeBind1) pass.setBindGroup(1, activeShadeBind1)
+            pass.setBindGroup(2, resolveShadeBind2())
+            pass.setBindGroup(3, resolveShadeBind3())
+            if (!self.ablate?.has('shade')) pass.draw(3)
+            pass.end()
+          },
+        })
+
+        // Pass 2a: Deferred world decals projected over vis0/vis1 (blast scorches, laser scars, graffiti, posters).
+        const activeDecals = extDecals ?? ownedDecals
+        if (!isReadback && !only && vis0View && vis1View && activeDecals && activeDecals.count > 0 && (flags & (HEAT | COUNT | PICK | PLAIN)) === 0) {
+          if (extra?.dt && extra.dt > 0) activeDecals.step(extra.dt, rain)
+          if (activeDecals.count > 0) {
+            marchGraph.addPass({
+              name: 'march-decals',
+              kind: 'custom',
+              reads: [sceneColorH],
+              writes: [sceneColorH],
+              sideEffect: true,
+              execute({ encoder: enc }) {
+                activeDecals.apply(enc, {
+                  target: to.color,
+                  format: targetFormat,
+                  vis0: vis0View,
+                  vis1: vis1View,
+                  view,
+                  aspect: w / h,
+                  viewportSize: [w, h],
+                  jitterPx: [jx, jy],
+                  rainWetness: rain,
+                  worldTime: time,
+                })
+              },
+            })
           }
         }
+
+        // Pass 2b + 2c: Adjacent color-only overlays (neon wall-wash + SDF clay preview) auto-merge via RenderGraph (#1495).
+        if (wantNeon && vis0View && vis1View && (flags & (HEAT | COUNT | PICK | PLAIN)) === 0) {
+          const neonPipe = neonPipelines.get(targetFormat)
+          if (neonPipe) {
+            if (!neonBind) {
+              neonBind = device.createBindGroup({
+                layout: neonLayout,
+                entries: [
+                  { binding: 0, resource: { buffer: globals } },
+                  { binding: 1, resource: { buffer: looks } },
+                  { binding: 2, resource: vis0View },
+                  { binding: 3, resource: vis1View },
+                  { binding: 4, resource: { buffer: shadeExtra } },
+                ],
+              })
+            }
+            const nb = neonBind
+            marchGraph.addPass({
+              name: 'march-neon',
+              kind: 'render',
+              colorAttachments: [{ texture: sceneColorH, loadOp: 'load', storeOp: 'store' }],
+              viewport: [w, h],
+              scissor: only ? [only[0], only[1], only[2], only[3]] : [0, 0, w, h],
+              sideEffect: true,
+              execute({ pass: np }) {
+                np.setPipeline(neonPipe)
+                np.setBindGroup(0, nb)
+                np.draw(3)
+              },
+            })
+          } else {
+            warmMarchNeon(targetFormat)
+          }
+        }
+
+        if (!isReadback && !only && vis1View && extSdfSculpt && extSdfSculpt.count > 0 && (flags & (HEAT | COUNT | PICK | PLAIN)) === 0) {
+          const clayPipe = sdfClayPipelines.get(targetFormat)
+          if (clayPipe) {
+            if (!sdfClayBind || sdfClayBoundBuf !== extSdfSculpt.buffer) {
+              sdfClayBoundBuf = extSdfSculpt.buffer
+              sdfClayBind = device.createBindGroup({
+                label: 'march-sdf-clay-bg',
+                layout: sdfClayLayout,
+                entries: [
+                  { binding: 0, resource: { buffer: globals } },
+                  { binding: 1, resource: { buffer: shadeExtra } },
+                  { binding: 2, resource: { buffer: extSdfSculpt.buffer } },
+                  { binding: 3, resource: vis1View },
+                ],
+              })
+            }
+            const cb = sdfClayBind
+            marchGraph.addPass({
+              name: 'march-sdf-clay',
+              kind: 'render',
+              colorAttachments: [{ texture: sceneColorH, loadOp: 'load', storeOp: 'store' }],
+              viewport: [w, h],
+              scissor: [0, 0, w, h],
+              sideEffect: true,
+              execute({ pass: cp }) {
+                cp.setPipeline(clayPipe)
+                cp.setBindGroup(0, cb)
+                cp.draw(3)
+              },
+            })
+          } else {
+            warmSdfClay(targetFormat)
+          }
+        }
+
+        marchGraph.execute(encoder)
       } else {
         lastGtaoRan = false
-      }
-
-      glassReady = !wantsMirrors || mirrors
-      if (!isReadback) {
-        if (mirrors) panesWritten.add(aux.panes)
-        else if (panesWritten.has(aux.panes)) {
-          encoder.beginRenderPass({ colorAttachments: [{ view: aux.panesView, loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 0] }] }).end()
-          panesWritten.delete(aux.panes)
+        glassReady = !wantsMirrors || mirrors
+        if (!isReadback) {
+          if (mirrors) panesWritten.add(aux.panes)
+          else if (panesWritten.has(aux.panes)) {
+            encoder.beginRenderPass({ colorAttachments: [{ view: aux.panesView, loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 0] }] }).end()
+            panesWritten.delete(aux.panes)
+          }
         }
-      }
-
-      const colorAttachments: GPURenderPassColorAttachment[] = isReadback
-        ? [{ view: to.color, loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 1] }]
-        : !hasCompute
-          ? [
-              { view: to.color, loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 1] },
-              ...(mirrors ? [{ view: aux.panesView, loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 0] } as const] : []),
-            ]
+        const colorAttachments: GPURenderPassColorAttachment[] = isReadback
+          ? [{ view: to.color, loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 1] }]
           : [
               { view: to.color, loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 1] },
-              { view: aux.velocityView, loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 0] },
-              { view: aux.visNormalView, loadOp: 'clear', storeOp: 'store', clearValue: [1, 1, 1, 0] },
               ...(mirrors ? [{ view: aux.panesView, loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 0] } as const] : []),
             ]
-
-      // Pass 2: Deferred shading, reflections, sky, depth, world normals, and analytic motion vectors.
-      if (!isReadback) paceRan(PACE_GPU_SHADE)
-      const passTiming: GPURenderPassTimestampWrites | undefined = timing
-        ? runCompute
-          ? timing.endOfPassWriteIndex !== undefined
-            ? { querySet: timing.querySet, endOfPassWriteIndex: timing.endOfPassWriteIndex }
-            : undefined
-          : timing
-        : undefined
-      const pass = encoder.beginRenderPass({
-        colorAttachments,
-        depthStencilAttachment: { view: to.depth, depthLoadOp: 'clear', depthStoreOp: 'store', depthClearValue: 0 },
-        ...(passTiming ? { timestampWrites: passTiming } : {}),
-      })
-      pass.setViewport?.(0, 0, w, h, 0, 1)
-      if (only) pass.setScissorRect?.(only[0], only[1], only[2], only[3])
-      else pass.setScissorRect?.(0, 0, w, h)
-      pass.setPipeline(activeShade)
-      pass.setBindGroup(0, shadeBind0)
-      const activeShadeBind1 = runSplitRefl && shadeBind1Refl ? shadeBind1Refl[reflPing] : shadeBind1
-      if (activeShadeBind1) pass.setBindGroup(1, activeShadeBind1)
-      pass.setBindGroup(2, resolveShadeBind2())
-      pass.setBindGroup(3, resolveShadeBind3())
-      if (!self.ablate?.has('shade')) pass.draw(3)
-      pass.end()
-
-      // Pass 2a: Deferred world decals projected over vis0/vis1 (blast scorches, laser scars, graffiti, posters).
-      const activeDecals = extDecals ?? ownedDecals
-      if (!isReadback && !only && runCompute && vis0View && vis1View && activeDecals && activeDecals.count > 0 && (flags & (HEAT | COUNT | PICK | PLAIN)) === 0) {
-        if (extra?.dt && extra.dt > 0) activeDecals.step(extra.dt, rain)
-        if (activeDecals.count > 0) {
-          activeDecals.apply(encoder, {
-            target: to.color,
-            format: targetFormat,
-            vis0: vis0View,
-            vis1: vis1View,
-            view,
-            aspect: w / h,
-            viewportSize: [w, h],
-            jitterPx: [jx, jy],
-            rainWetness: rain,
-            worldTime: time,
-          })
-        }
-      }
-
-      // Pass 2b: Lazy additive neon wall-wash over marched cells (runs only when an active neon blade emitter overlaps marched cells).
-      if (wantNeon && runCompute && vis0View && vis1View && (flags & (HEAT | COUNT | PICK | PLAIN)) === 0) {
-        const neonPipe = neonPipelines.get(targetFormat)
-        if (neonPipe) {
-          if (!neonBind) {
-            neonBind = device.createBindGroup({
-              layout: neonLayout,
-              entries: [
-                { binding: 0, resource: { buffer: globals } },
-                { binding: 1, resource: { buffer: looks } },
-                { binding: 2, resource: vis0View },
-                { binding: 3, resource: vis1View },
-                { binding: 4, resource: { buffer: shadeExtra } },
-              ],
-            })
-          }
-          const np = encoder.beginRenderPass({
-            label: 'march-neon',
-            colorAttachments: [{ view: to.color, loadOp: 'load', storeOp: 'store' }],
-          })
-          np.setViewport?.(0, 0, w, h, 0, 1)
-          if (only) np.setScissorRect?.(only[0], only[1], only[2], only[3])
-          else np.setScissorRect?.(0, 0, w, h)
-          np.setPipeline(neonPipe)
-          np.setBindGroup(0, neonBind)
-          np.draw(3)
-          np.end()
-        } else {
-          warmMarchNeon(targetFormat)
-        }
-      }
-
-      // Pass 2c: Optional lazy SDF clay sculpting preview overlay (zero compile/VRAM when no sculpt is active).
-      if (!isReadback && !only && runCompute && vis1View && extSdfSculpt && extSdfSculpt.count > 0 && (flags & (HEAT | COUNT | PICK | PLAIN)) === 0) {
-        const clayPipe = sdfClayPipelines.get(targetFormat)
-        if (clayPipe) {
-          if (!sdfClayBind || sdfClayBoundBuf !== extSdfSculpt.buffer) {
-            sdfClayBoundBuf = extSdfSculpt.buffer
-            sdfClayBind = device.createBindGroup({
-              label: 'march-sdf-clay-bg',
-              layout: sdfClayLayout,
-              entries: [
-                { binding: 0, resource: { buffer: globals } },
-                { binding: 1, resource: { buffer: shadeExtra } },
-                { binding: 2, resource: { buffer: extSdfSculpt.buffer } },
-                { binding: 3, resource: vis1View },
-              ],
-            })
-          }
-          const cp = encoder.beginRenderPass({
-            label: 'march-sdf-clay',
-            colorAttachments: [{ view: to.color, loadOp: 'load', storeOp: 'store' }],
-          })
-          cp.setViewport?.(0, 0, w, h, 0, 1)
-          cp.setScissorRect?.(0, 0, w, h)
-          cp.setPipeline(clayPipe)
-          cp.setBindGroup(0, sdfClayBind)
-          cp.draw(3)
-          cp.end()
-        } else {
-          warmSdfClay(targetFormat)
-        }
+        if (!isReadback) paceRan(PACE_GPU_SHADE)
+        const pass = encoder.beginRenderPass({
+          colorAttachments,
+          depthStencilAttachment: { view: to.depth, depthLoadOp: 'clear', depthStoreOp: 'store', depthClearValue: 0 },
+          ...(timing ? { timestampWrites: timing } : {}),
+        })
+        pass.setViewport?.(0, 0, w, h, 0, 1)
+        if (only) pass.setScissorRect?.(only[0], only[1], only[2], only[3])
+        else pass.setScissorRect?.(0, 0, w, h)
+        pass.setPipeline(activeShade)
+        pass.setBindGroup(0, shadeBind0)
+        pass.setBindGroup(2, resolveShadeBind2())
+        pass.setBindGroup(3, resolveShadeBind3())
+        if (!self.ablate?.has('shade')) pass.draw(3)
+        pass.end()
       }
 
       // Pass 2d: Optional local time-bubble overlay (rewind.ts) when bubbles are active.
@@ -5674,22 +5862,68 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
         hasPrevView = true
       }
     },
+    renderGraphStats() { return marchGraph.stats() },
+    destroy() {
+      if (marchDestroyed) return
+      marchDestroyed = true
+      reshadeGen++
+      envProbeResize++
+      const safe = (fn: () => void) => { try { fn() } catch { /* already destroyed or device lost */ } }
+      safe(() => marchGraph.destroy())
+      safe(() => gtaoPass?.destroy()); gtaoPass = null
+      safe(() => voxelizer?.destroy()); voxelizer = null
+      safe(() => ownedDecals?.destroy()); ownedDecals = null
+      safe(() => envProbe?.destroy()); envProbe = null
+      safe(() => pendingEnvProbe?.destroy()); pendingEnvProbe = null
+      safe(() => photoPass?.destroy()); photoPass = null
+      safe(() => waterCausticsFeed?.destroy()); waterCausticsFeed = null
+      for (const tile of sunTiles) safe(() => tile.buffer.destroy())
+      safe(() => sunMaps.destroy?.())
+      safe(() => localLights.destroy?.())
+      safe(() => tubeLights.destroy())
+      safe(() => knobs.buffer.destroy())
+      safe(() => auxCache.destroyAll((gone) => {
+        safe(() => gone.panes.destroy())
+        safe(() => gone.velocity.destroy())
+        safe(() => gone.visNormal.destroy())
+      }))
+      for (const tex of [
+        gtaoFallbackTex, zeroHalfTex, beamTex, vis0Tex, vis1Tex,
+        vis0CoarseTex, vis1CoarseTex, halfDepthTex, halfVelTex, halfMatTex, halfAlbedoTex,
+        screenTexture, clusterFallbackGoboTex, dynShadowFallbackTex, skyViewFallbackTex,
+        skyAerialFallbackTex, wireShadowFallbackTex, volCloudsFallbackTex,
+        pointTexture, pointDepthTex, photoScratchTex, photoScratchDepth,
+        ...(reflHistTex ?? []), ...(reflMetaTex ?? []),
+      ]) {
+        if (tex) safe(() => tex.destroy())
+      }
+      for (const buf of [
+        globals, looks, traceParams, shadeExtra, roadBuffer, marksBuffer,
+        clusterFallbackParams, clusterFallbackLights, clusterFallbackGrid, clusterFallbackIndices, clusterFallbackGobos,
+        dynShadowFallbackUniform, waterCausticsFallbackBuf, wireShadowFallbackUniform, volCloudsFallbackUniform,
+        skyShFallbackBuf, edgeArgsResetBuf, edgeArgsBuf, edgeListBuf, edgeArgsReadBuf,
+        reflParamsBuf, reflArgsResetBuf, reflArgsBuf, reflListBuf, reflArgsReadBuf, pointRead,
+      ]) {
+        if (buf) safe(() => buf.destroy())
+      }
+    },
     get envProbeStats() { return (pendingEnvProbe ?? envProbe)?.stats ?? null },
     // Under ?style=c also re-reads the style's night sky and fill (#1117): `engine.style.setSky` calls this after a change.
     // Without the switch this call is main's: the probe only.
     invalidateEnvProbe() { if (STYLE_C) colours(); envProbe?.invalidate(); pendingEnvProbe?.invalidate() },
     async setEnvProbeSize(size) {
+      if (marchDestroyed) return null
       if (!isEnvProbeSize(size)) throw new Error(`env probe size must be 64, 128 or 256 (got ${String(size)})`)
       requestedEnvProbeSize = size
       if (reflLoading) await reflLoading
-      if (!envProbe || !hasCompute) return null
+      if (marchDestroyed || !envProbe || !hasCompute) return null
       // Every call takes a ticket, so an in-flight build from an earlier call never lands over a later one.
       const ticket = ++envProbeResize
       const current = pendingEnvProbe ?? envProbe
       if (current.size === size) return size
       const next = await createEnvProbe(device, envProbeOpts(size))
-      // A later resize won the race; drop this one.
-      if (ticket !== envProbeResize) { next.destroy(); return (pendingEnvProbe ?? envProbe)?.size ?? null }
+      // A later resize or destroy() won the race; drop this one.
+      if (marchDestroyed || ticket !== envProbeResize) { next.destroy(); return (pendingEnvProbe ?? envProbe)?.size ?? null }
       pendingEnvProbe?.destroy()
       pendingEnvProbe = next
       return size

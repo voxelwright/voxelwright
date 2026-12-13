@@ -210,6 +210,8 @@ export interface RacingFeature extends Feature<'racing', RacingInit> {
   /** The beacons into the frame's shared overlay pass (main.ts): prepare before the pass, record into it. */
   prepareBeacons(to: Parameters<CheckpointBeacons['prepare']>[0], view: Parameters<CheckpointBeacons['prepare']>[1], temporal?: Parameters<CheckpointBeacons['prepare']>[6]): boolean
   recordBeacons(pass: GPURenderPassEncoder): void
+  /** Drops old-device beacon GPU resources and recreates them on the recovered device (#1495). */
+  rebindGpu?(beaconsFactory: () => Promise<CheckpointBeacons>): Promise<void>
   /** The race's layer over the corner map (minimap.ts calls it after its own picture). */
   mapLayer(ctx: RaceMapContext, map: RaceMapTransform): void
 }
@@ -1040,6 +1042,16 @@ export const racingFeature: RacingFeature = {
     return beacons.prepare(to, view, looks, flares.active(seconds * 1000), o.ground, seconds, temporal)
   },
   recordBeacons(pass) { beacons?.record(pass) },
+
+  async rebindGpu(beaconsFactory) {
+    beacons = null
+    if (o) {
+      o = { ...o, beacons: beaconsFactory }
+      if (race && course && state !== 'idle') {
+        try { beacons = await beaconsFactory() } catch (e) { console.warn('racing: beacons recovery failed', e) }
+      }
+    }
+  },
 
   mapLayer(ctx, map) {
     if (!race || !course || state === 'idle' || state === 'starting') return

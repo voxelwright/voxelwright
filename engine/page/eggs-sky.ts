@@ -369,6 +369,7 @@ function quatAngle(a: Quat, b: Quat): number {
 export interface EggSky {
   /** Draws the atmospheric fog halo and animated instanced drone swarm over open sky in `to`, after `march` and `farModel`. */
   draw(encoder: GPUCommandEncoder, to: Target, faced: GPUTextureView | null, view: View, time: number, portalMask?: GPUTextureView | null, velocity?: GPUTextureView | null): void
+  destroy?(): void
 }
 
 export async function eggSky(device: GPUDevice, format: GPUTextureFormat, march: Marcher): Promise<EggSky> {
@@ -547,6 +548,10 @@ export async function eggSky(device: GPUDevice, format: GPUTextureFormat, march:
       pass.setPipeline(usePortal ? (hasVel ? dronePortalVelPipeline : dronePortalPipeline) : (hasVel ? droneVelPipeline : dronePipeline))
       pass.draw(6, cols * rows)
       pass.end()
+    },
+    destroy() {
+      try { uniforms.destroy() } catch { /* ignore */ }
+      held = null
     },
   }
 }

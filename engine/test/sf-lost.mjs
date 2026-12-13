@@ -17,7 +17,7 @@ const browser = await chrome()
 try {
   const ctx = await browser.newContext({ viewport: { width: 1280, height: 720 } })
   const page = await ctx.newPage()
-  await page.goto(`${site.url}/sf/index.html?fly=0`)
+  await page.goto(`${site.url}/sf/index.html?fly=0&gpuRecover=0`)
   await page.waitForFunction(() => globalThis.engine?.seen?.whole > 0, null, { timeout: limit })
   // Another dialog open over the page, as the drive controls or Your AI would be.
   await page.evaluate(() => { const d = document.createElement('dialog'); d.id = 'other'; d.textContent = 'Drive controls'; d.style.cssText = 'inset:0;margin:auto;width:600px;height:400px'; document.body.append(d); d.showModal() })
@@ -45,7 +45,7 @@ try {
   // the modal reload card, clear `html.arriving`, and prevent audio from waking on app resume.
   const ctx2 = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true })
   const page2 = await ctx2.newPage()
-  await page2.goto(`${site.url}/sf/index.html?fly=0&first=1`)
+  await page2.goto(`${site.url}/sf/index.html?fly=0&first=1&gpuRecover=0`)
   await page2.waitForFunction(() => globalThis.engine?.seen?.near > 0 && globalThis.engine?.gpu?.device, null, { timeout: limit })
   await page2.evaluate(() => {
     document.documentElement.classList.add('arriving')

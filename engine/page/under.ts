@@ -64,6 +64,7 @@ export interface Under {
   /** Darkens the ground under each thing; `ground(x, y, z)` is the height of what is under a place (cells), looked for down from `y`; `light` how much of the sky's light there is to keep out (0 to 1). */
   draw(encoder: GPUCommandEncoder, to: Target, view: View, shades: readonly Shade[], ground: (x: number, y: number, z: number) => number, light: number, sun: readonly [number, number, number], sharedPass?: GPURenderPassEncoder): void
   warm?(): Promise<void>
+  destroy?(): void
 }
 
 const MOST = 48, FLOATS = 6
@@ -228,6 +229,10 @@ ${SHADER_PROBE_FIND_WGSL}
       pass.setScissorRect(0, 0, to.size[0], to.size[1])
       self.record(pass)
       pass.end()
+    },
+    destroy() {
+      try { uniforms.destroy() } catch { /* ignore */ }
+      try { corners.destroy() } catch { /* ignore */ }
     },
   }
   return self

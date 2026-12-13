@@ -1914,6 +1914,45 @@ export class World {
     this.resetWatchdog(performance.now())
   }
 
+  /** Returns a copy of all live (non-retired) terrain edits for migration across `device.lost` recovery (#1495). */
+  activeEdits(): Edit[] {
+    const out: Edit[] = []
+    for (let i = 0; i < this.edits.length; i++) {
+      const e = this.edits[i]
+      if (e !== RETIRED_EDIT) out.push(e)
+    }
+    return out
+  }
+
+  /** Terminates all maker workers and destroys GPU octree/box buffers on teardown or `device.lost` (#1495). */
+  destroy(): void {
+    this.dropPendingTakes()
+    this.failTries.clear()
+    this.holdOff.clear()
+    this.lackingCols.clear()
+    this.poolFullKeys.clear()
+    this.evictedKeys.clear()
+    this.again.length = 0
+    this.tries.clear()
+    this.asks.length = 0
+    this.rehires.length = 0
+    if (this.pillarPending.size) {
+      for (const pending of this.pillarPending.values()) {
+        pending.reject(new Error('world destroyed'))
+      }
+      this.pillarPending.clear()
+    }
+    for (const w of this.workers) {
+      w.pillarIds.clear()
+      try { end(w.worker) } catch { /* ignore */ }
+      try { w.worker.terminate() } catch { /* ignore */ }
+    }
+    this.workers = []
+    this.resting = true
+    try { this.poolBuffer.destroy() } catch { /* ignore */ }
+    try { this.topBuffer.destroy() } catch { /* ignore */ }
+  }
+
   /** Called when `poolBuffer` is another buffer than it was (`fit`): whoever binds it binds it again (march.ts `rebind`). */
   onPoolBuffer: (() => void) | null = null
   /**

@@ -256,6 +256,20 @@ export interface MoverBridge {
   strike(at: readonly [number, number, number], radius?: number, spark?: boolean): void
   struck(at: readonly [number, number, number], radius: number, seen?: boolean): void
   setMoverLost(fn: () => void): void
+  /** Buffers incoming mover edits while GPU teardown/reacquisition is in flight so live physics never diverges from terrain (#1495). */
+  pauseForRecovery(): void
+  /** Rebinds GPU-backed world/render passes onto the replacement device after `device.lost` recovery (#1495). */
+  rebindGpu(next: {
+    readonly world: World
+    readonly farModel: Far
+    readonly march: Marcher
+    readonly staff: Wand | null
+    readonly falling: Pieces | null
+    readonly smoke: Puffs | null
+    readonly debris: Crumbs | null
+    readonly water: Flowing | null
+    readonly ragdolls: RagdollLiveController | null
+  }): void
 }
 
 /**
@@ -273,16 +287,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
     core,
     getInner,
     nearMain,
-    world,
     merge,
-    farModel,
-    march,
-    staff,
-    falling,
-    smoke,
-    debris,
-    water,
-    ragdolls,
     over,
     pose,
     view,
@@ -346,6 +351,10 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
     splitWideRemovals,
     strikePedestrians,
   } = deps
+  let { world, farModel, march, staff, falling, smoke, debris, water, ragdolls } = deps
+  let lastWaterWindow: Parameters<Flowing['set']>[0] | null = null
+  let recoveringEdits = false
+  const pendingRecoveryEdits: { edit: Edit; farToo: boolean }[] = []
 
   // ── Breaking ────────────────────────────────────────────────────────────
   // The sun's maps are spoiled where the world changed, once the sectors that reached have been made again.
@@ -387,7 +396,38 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
   // reply. Key by the actual crater so a replacement checks support at
   // that point in the edit log, even for repeated hits at the same spot.
   const pendingDisplayHits = new DisplayHits(shopWindows ? getInner().world_display_hit_limit!() : 0, seq => world.editAt(seq))
-  if (shopWindows) world.pendingDisplayHits = pendingDisplayHits
+  const attachWorldHooks = (w: typeof world): void => {
+    if (shopWindows) {
+      w.pendingDisplayHits = pendingDisplayHits
+      w.onRetireWalkIns = (groups, edits) => {
+        const ids = Int32Array.from(groups.sort((a, b) => a - b))
+        retireCoreEdits(getInner(), ids, ids.length)
+        mover.postMessage({ retireEdits: ids, retireGroupCount: ids.length })
+        for (const { box } of edits) {
+          spoiled.push({ box })
+          getRubble()?.refresh(box)
+        }
+        markGiEditPending()
+      }
+    }
+    if (manageTransient) {
+      w.onRetireTransient = (groups, edits) => {
+        const ids = groups.map(({ id }) => id).sort((a, b) => a - b)
+        retireCoreEdits(getInner(), Int32Array.from(ids), ids.length)
+        // A restarted mover has the replayed group IDs. Only its own serials refer to live releases.
+        const serials = groups.filter(({ age }) => age === moverAge).flatMap(({ serials }) => serials).sort((a, b) => a - b)
+        mover.postMessage({ retireEdits: Int32Array.from(ids.concat(serials)), retireGroupCount: ids.length })
+        for (const { box } of edits) {
+          spoiled.push({ box })
+          getRubble()?.refresh(box)
+          farModel.edited(box)
+        }
+        furniture.changed()
+        markGiEditPending()
+      }
+    }
+  }
+  attachWorldHooks(world)
   let nextRetirementId = 1
   let lastMoverFailure: MoverFailure | null = null
   const moverTierQuery = () => {
@@ -482,30 +522,6 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
     get onmessage() { return heed.message }, set onmessage(f) { heed.message = f },
     get onerror() { return heed.error }, set onerror(f) { heed.error = f },
   }
-  if (shopWindows) world.onRetireWalkIns = (groups, edits) => {
-    const ids = Int32Array.from(groups.sort((a, b) => a - b))
-    retireCoreEdits(getInner(), ids, ids.length)
-    mover.postMessage({ retireEdits: ids, retireGroupCount: ids.length })
-    for (const { box } of edits) {
-      spoiled.push({ box })
-      getRubble()?.refresh(box)
-    }
-    markGiEditPending()
-  }
-  if (manageTransient) world.onRetireTransient = (groups, edits) => {
-    const ids = groups.map(({ id }) => id).sort((a, b) => a - b)
-    retireCoreEdits(getInner(), Int32Array.from(ids), ids.length)
-    // A restarted mover has the replayed group IDs. Only its own serials refer to live releases.
-    const serials = groups.filter(({ age }) => age === moverAge).flatMap(({ serials }) => serials).sort((a, b) => a - b)
-    mover.postMessage({ retireEdits: Int32Array.from(ids.concat(serials)), retireGroupCount: ids.length })
-    for (const { box } of edits) {
-      spoiled.push({ box })
-      getRubble()?.refresh(box)
-      farModel.edited(box)
-    }
-    furniture.changed()
-    markGiEditPending()
-  }
   /** In a shared world: whose ask each answer that is still to come answers, in order (true for this page's own). */
   const asked: boolean[] = []
   // The Bay in tiles (#373): this page's core and the one that moves things hold what is round the eye, asked again as it moves.
@@ -592,12 +608,16 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
   /** `farToo` false: the far model keeps the tile (#450, the billboards: laid in every world, they are no reason to draw their whole tiles as cells from far off). */
   const change = (edit: Edit, farToo = true): void => {
     if (shopWindows && edit.walkInShell) edit.walkInGroup ??= nextRetirementId++
-    if (!adopted) world.edit(edit)
+    if (recoveringEdits) {
+      pendingRecoveryEdits.push({ edit, farToo })
+    } else if (!adopted) {
+      world.edit(edit)
+    }
     trackLampEdit(edit)
     furniture.changed()
     spoiled.push({ box: edit.box })
     markGiEditPending()
-    if (farToo) farModel.edited(edit.box)
+    if (farToo && !recoveringEdits) farModel.edited(edit.box)
     tellCore(edit)
     staff.changed(edit, true)
     getMe().edit(edit.words)
@@ -944,7 +964,10 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
       setBodies(answer.bodies)
       burning = answer.burning
       running = answer.flowing || answer.released
-      if (told.water) water.set(told.water)
+      if (told.water) {
+        lastWaterWindow = told.water
+        water.set(told.water)
+      }
       if (told.fire) {
         const prev = getFlames()
         setFlames(told.fire)
@@ -1146,6 +1169,59 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
     strike,
     struck,
     setMoverLost: (fn: () => void) => { moverLost = fn },
+    pauseForRecovery() {
+      recoveringEdits = true
+      pendingRecoveryEdits.length = 0
+    },
+    rebindGpu(next) {
+      world = next.world
+      farModel = next.farModel
+      march = next.march
+      if (next.staff) staff = next.staff
+      if (next.falling) {
+        const nextFalling = next.falling
+        falling = nextFalling
+        // Recreate GPU piece handles for all surviving loose bodies so pose-only mover replies render on the new device.
+        for (const [id, oldP] of moving) {
+          if (!oldP.born) continue
+          const nextP = nextFalling.add(oldP.born)
+          nextP.pos = [oldP.pos[0], oldP.pos[1], oldP.pos[2]]
+          nextP.rot = [oldP.rot[0], oldP.rot[1], oldP.rot[2], oldP.rot[3]]
+          nextP.cell = oldP.cell
+          nextP.skin = oldP.skin
+          nextP.hero = oldP.hero
+          nextP.opening = oldP.opening
+          nextP.ghost = oldP.ghost
+          nextP.meshDrawn = oldP.meshDrawn
+          nextP.unlit = oldP.unlit
+          nextP.lamps = oldP.lamps
+          nextP.parked = oldP.parked
+          nextP.strobes = oldP.strobes
+          nextP.deform = oldP.deform
+          nextP.cracks = oldP.cracks
+          nextP.lampMask = oldP.lampMask
+          const w = went.get(oldP)
+          if (w) { went.delete(oldP); went.set(nextP, w) }
+          moving.set(id, nextP)
+        }
+      }
+      if (next.smoke) smoke = next.smoke
+      if (next.debris) debris = next.debris
+      if (next.water) water = next.water
+      if (next.ragdolls) ragdolls = next.ragdolls
+      attachWorldHooks(world)
+      // Replay any edits that arrived from the mover worker while GPU acquisition/pipeline rebuild was in flight.
+      recoveringEdits = false
+      if (pendingRecoveryEdits.length > 0) {
+        const queued = pendingRecoveryEdits.splice(0)
+        for (let i = 0; i < queued.length; i++) {
+          const { edit, farToo } = queued[i]
+          if (!adopted) world.edit(edit)
+          if (farToo) farModel.edited(edit.box)
+        }
+      }
+      if (lastWaterWindow) water.set(lastWaterWindow)
+    },
   }
 }
 

@@ -840,7 +840,10 @@ export function openFurniture(o: { view: () => Promise<FurnitureView>; sparks: (
     if (over || o.lost()) { view.destroy(); return }
     over = true
     setFurnitureView(view)
-    void o.sparks().then((sparks) => { if (drawn === view) setFurnitureView(view, sparks) }, (e: unknown) => { console.error('street sparks failed to open:', e) })
+    void o.sparks().then((sparks) => {
+      if (drawn === view && !o.lost()) setFurnitureView(view, sparks)
+      else sparks.destroy()
+    }, (e: unknown) => { console.error('street sparks failed to open:', e) })
   }
   const go = async (tried: number): Promise<void> => {
     if (over || o.lost()) return

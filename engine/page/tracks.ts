@@ -53,6 +53,7 @@ export interface Tracks {
   draw(encoder: GPUCommandEncoder, to: Target, view: View, ground: (x: number, y: number, z: number) => number, sharedPass?: GPURenderPassEncoder): void
   readonly count: number
   warm?(): Promise<void>
+  destroy?(): void
 }
 
 const MAX_SEGS = 1024
@@ -278,6 +279,10 @@ export async function tracks(device: GPUDevice, format: GPUTextureFormat, option
       pass.setScissorRect(0, 0, to.size[0], to.size[1])
       self.record(pass)
       pass.end()
+    },
+    destroy() {
+      try { uniforms.destroy() } catch { /* ignore */ }
+      try { skidBuf.destroy() } catch { /* ignore */ }
     },
   }
   return self

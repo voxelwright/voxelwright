@@ -39,12 +39,30 @@ export interface DeviceLossDeps {
   getTelemetry?: (() => Pick<Recorder, 'deviceLost'> | null) | undefined
   dismissArrivalCover?: (() => void) | undefined
   silenceAudio?: (() => void) | undefined
+  /**
+   * Optional in-place recovery callback (#1495). When provided and returning `true`, the engine
+   * tears down old GPU passes via unified `destroy()` and rebuilds on a fresh `GPUDevice` without
+   * reloading the page. Returning `false` or exceeding `maxRecoveries` falls back to `failCard`.
+   */
+  onRecover?: ((info: { reason: string; message: string }, signal?: AbortSignal) => Promise<boolean>) | undefined
+  /** Invoked only after a recovery attempt is accepted (not unloading and no nested loss on the replacement device). */
+  onRecovered?: (() => void) | undefined
+  /** Maximum automatic in-place recoveries before falling back to the modal reload card (default `3`). */
+  maxRecoveries?: number | undefined
+  /** Deadline in ms for a single in-place recovery attempt before falling back to the reload card (default `30000`). */
+  recoveryTimeoutMs?: number | undefined
 }
 
 export interface DeviceLossState {
   isLost(): boolean
+  isRecovering(): boolean
+  /** True if the replacement device already reported a loss during an in-progress recovery. */
+  hasNestedLoss(): boolean
   why(): string
   isUnloading(): boolean
+  recoveryCount(): number
+  /** Attaches the loss listener to a freshly recovered `Gpu` instance. */
+  rebind(gpu: Pick<Gpu, 'onLost'>): void
 }
 
 export interface BootFailureDeps {
@@ -136,12 +154,20 @@ export async function copyLink(key: HTMLButtonElement): Promise<void> {
  */
 export function attachDeviceLoss(deps: DeviceLossDeps): DeviceLossState {
   let lost: { reason: string; message: string } | null = null
+  let lostDuringRecovery: { reason: string; message: string } | null = null
+  let recovering = false
+  let recoveries = 0
+  let recoveryAttempts = 0
+  let activeAttempt = 0
+  const maxRecoveries = Math.max(0, deps.maxRecoveries ?? 3)
+  const recoveryTimeoutMs = Math.max(0, deps.recoveryTimeoutMs ?? 30_000)
   let shown = false
   let pageUnloading = false
+  let boundGpu: Pick<Gpu, 'onLost'> | null = null
   const showLoss = () => {
-    if (!lost || shown || pageUnloading) return
+    if (!lost || recovering || shown || pageUnloading) return
     shown = true
-    document.documentElement.classList.remove('arriving', 'entry-going')
+    if (typeof document !== 'undefined') document.documentElement.classList.remove('arriving', 'entry-going')
     deps.dismissArrivalCover?.()
     deps.silenceAudio?.()
     deps.podiumHost?.failed(lost.message)
@@ -167,17 +193,97 @@ export function attachDeviceLoss(deps: DeviceLossDeps): DeviceLossState {
     // A device can be lost while this page is in the back-forward cache.
     addEventListener('pageshow', () => { pageUnloading = false; showLoss() })
   }
-  deps.gpu.onLost((info) => {
+  const handleLoss = (info: { reason: string; message: string }) => {
     if (lost) return
     lost = info
     deps.getTelemetry?.()?.deviceLost(info)
     deps.report.notes.push(`device lost: ${info.reason}`)
+    if (deps.onRecover && !pageUnloading && recoveryAttempts < maxRecoveries) {
+      recoveryAttempts++
+      const myAttempt = ++activeAttempt
+      recovering = true
+      lostDuringRecovery = null
+      let timer: ReturnType<typeof setTimeout> | null = null
+      const ac = typeof AbortController !== 'undefined' ? new AbortController() : null
+      const recoverWork = deps.onRecover(info, ac?.signal)
+      const raced = recoveryTimeoutMs > 0
+        ? Promise.race([
+            recoverWork,
+            new Promise<never>((_, reject) => {
+              timer = setTimeout(() => {
+                const err = new Error(`device recovery timed out after ${recoveryTimeoutMs} ms`)
+                ac?.abort(err)
+                reject(err)
+              }, recoveryTimeoutMs)
+            }),
+          ])
+        : recoverWork
+      void raced.then(
+        (ok) => {
+          if (timer !== null) { clearTimeout(timer); timer = null }
+          if (myAttempt !== activeAttempt) return
+          recovering = false
+          const nestedLoss = lostDuringRecovery
+          lostDuringRecovery = null
+          if (nestedLoss) {
+            // Replacement device was lost during initialization: preserve the loss instead of reporting success.
+            lost = null
+            handleLoss(nestedLoss)
+            return
+          }
+          if (ok && !pageUnloading) {
+            recoveries++
+            lost = null
+            shown = false
+            deps.report.notes.push(`device recovered (#${recoveries})`)
+            deps.onRecovered?.()
+          } else {
+            if (!lost) lost = info
+            showLoss()
+          }
+        },
+        (err) => {
+          if (timer !== null) { clearTimeout(timer); timer = null }
+          if (myAttempt !== activeAttempt) return
+          activeAttempt++
+          recovering = false
+          const nestedLoss = lostDuringRecovery
+          lostDuringRecovery = null
+          deps.report.notes.push(`device recovery failed: ${err instanceof Error ? err.message : String(err)}`)
+          if (nestedLoss) lost = nestedLoss
+          else if (!lost) lost = info
+          showLoss()
+        },
+      )
+      return
+    }
     showLoss()
-  })
+  }
+  const bind = (gpuTarget: Pick<Gpu, 'onLost'>) => {
+    boundGpu = gpuTarget
+    if (recovering) {
+      lost = null
+      shown = false
+      lostDuringRecovery = null
+    }
+    gpuTarget.onLost((info) => {
+      if (boundGpu !== gpuTarget) return
+      if (recovering) {
+        lostDuringRecovery ??= info
+        return
+      }
+      handleLoss(info)
+    })
+  }
+  bind(deps.gpu)
   return {
     isLost: () => lost !== null,
+    isRecovering: () => recovering,
+    hasNestedLoss: () => lostDuringRecovery !== null,
     why: () => lost ? `${lost.reason}: ${lost.message}` : '',
     isUnloading: () => pageUnloading,
+    recoveryCount: () => recoveries,
+    rebind: bind,
   }
 }
 

@@ -172,6 +172,10 @@ export interface InteriorSystem {
   prepareSigns(to: Target, view: View, sun: readonly [number, number, number], day: number, dull: number, temporal?: OverlayTemporal): boolean
   recordSigns(pass: GPURenderPassEncoder): void
   folk(view: View, seconds: number): readonly Person[]
+  /** Releases GPU geometry/signs during `device.lost` teardown without running gameplay exit() (#1495). */
+  suspendForGpuLoss(): void
+  /** Rebinds GPU device/format/pieces after `device.lost` recovery and rebuilds any active room (#1495). */
+  rebindGpu(next: { readonly device: GPUDevice; readonly format: GPUTextureFormat; readonly pieces: Pieces }): void
 }
 
 function hashStr(s: string): number {
@@ -1227,10 +1231,16 @@ export function createInteriorSystem(opts: InteriorSystemOptions): InteriorSyste
   const overrides = new Map<string, InteriorBlueprint>()
   let signsPass: StorefrontSigns | null = null
   let signsOpening: Promise<void> | null = null
+  let signsGen = 0
   let pendingSigns: SignSpec[] | null = null
   const ensureSignsPass = () => {
     if (signsPass || signsOpening) return
+    const gen = signsGen
     signsOpening = createStorefrontSigns(opts.device, opts.format, DEVICE === 'phone' ? { rows: 4 } : undefined).then((sp) => {
+      if (gen !== signsGen) {
+        sp.destroy()
+        return
+      }
       signsOpening = null
       if (!active && DEVICE === 'phone') {
         sp.destroy()
@@ -1241,11 +1251,12 @@ export function createInteriorSystem(opts: InteriorSystemOptions): InteriorSyste
         sp.sync(pendingSigns)
         pendingSigns = null
       }
-    }).catch(() => { signsOpening = null })
+    }).catch(() => { if (gen === signsGen) signsOpening = null })
   }
   const moduleKit = getInteriorModuleKit()
 
   let active = false
+  let gpuSuspended = false
   let currentBp: InteriorBlueprint | null = null
   let currentPlace: StorePlaceMeta | null = null
   let currentEnter: InteriorEnterOptions | null = null
@@ -1608,7 +1619,7 @@ export function createInteriorSystem(opts: InteriorSystemOptions): InteriorSyste
     localZ = Math.min(bp.room.depthM - 1.5, Math.max(0.75, bp.exitPoint[1] - 0.15))
     walkBob = 0
     enteredAt = animTime
-    buildScene(bp)
+    if (!gpuSuspended) buildScene(bp)
 
     // Place camera smoothly inside the front door looking into the store
     opts.pose.x = (roomOrigin[0] + localX * M) / M
@@ -2171,5 +2182,26 @@ export function createInteriorSystem(opts: InteriorSystemOptions): InteriorSyste
       signsPass.record(pass)
     },
     folk,
+    suspendForGpuLoss() {
+      gpuSuspended = true
+      signsGen++
+      clearScene()
+      try { signsPass?.destroy() } catch { /* old device already lost */ }
+      signsPass = null
+      signsOpening = null
+      pendingSigns = null
+    },
+    rebindGpu(next) {
+      gpuSuspended = false
+      signsGen++
+      try { signsPass?.destroy() } catch { /* old device already lost */ }
+      signsPass = null
+      signsOpening = null
+      pendingSigns = null
+      opts.device = next.device
+      opts.format = next.format
+      opts.pieces = next.pieces
+      if (active && currentBp) buildScene(currentBp)
+    },
   }
 }

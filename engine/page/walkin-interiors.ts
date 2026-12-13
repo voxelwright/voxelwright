@@ -183,6 +183,8 @@ export interface WalkInManager {
   shopStats(): ReturnType<ShopStream['snapshot']>
   /** Clears carved caches and destroys all hydrated pieces/signs (call on world reset). */
   reset(): void
+  /** Rebinds GPU device/format/pieces/world after `device.lost` recovery so walk-in shops remain usable (#1495). */
+  rebindGpu(next: { readonly device: GPUDevice; readonly format: GPUTextureFormat; readonly pieces: Pieces; readonly changes?: WalkInManagerOptions['changes'] }): void
 }
 
 function yawQuat(yaw: number): [number, number, number, number] {
@@ -1248,9 +1250,15 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
     markersPanel.hidden = true
   }
 
+  let signsGen = 0
   const ensureSignsPass = () => {
     if (signsPass || signsOpening) return
+    const gen = signsGen
     signsOpening = createStorefrontSigns(opts.device, opts.format, DEVICE === 'phone' ? { rows: 4 } : undefined).then((sp) => {
+      if (gen !== signsGen) {
+        sp.destroy()
+        return
+      }
       signsOpening = null
       if (DEVICE === 'phone' && hydrated.size === 0) {
         sp.destroy()
@@ -1258,7 +1266,7 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
       }
       signsPass = sp
       signsDirty = true
-    }).catch(() => { signsOpening = null })
+    }).catch(() => { if (gen === signsGen) signsOpening = null })
   }
 
   // The signs shown, and those of a room just made, added to them one a frame: each new sign is painted once, on
@@ -2448,6 +2456,17 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
       retiring = []
       stream = new ShopStream()
       taskBinding = null
+    },
+    rebindGpu(next) {
+      signsGen++
+      try { signsPass?.destroy() } catch { /* old device already lost */ }
+      signsPass = null
+      signsOpening = null
+      signsDirty = true
+      opts.device = next.device
+      opts.format = next.format
+      opts.pieces = next.pieces
+      if (next.changes) opts.changes = next.changes
     },
   }
 }

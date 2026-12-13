@@ -150,6 +150,8 @@ export interface LocalLights extends LocalLightSink {
   readonly stats: LocalLightsStats
   /** Active 512-light GPU compute 3D frustum clustering backend, or `null` until `initClustered()` completes. */
   readonly clustered: ClusteredLights | null
+  /** Releases GPU buffers and any active clustered-lights backend (#1495). */
+  destroy?(): void
   /** Total lights staged into the 3D clustered backend this frame (up to 512). */
   readonly clusterCount: number
   /** Fragment/compute bind group layout matching `clusterLightsBindings()` (0=params, 1=lights, 2=grid, 3=indices). */
@@ -454,6 +456,7 @@ export function createLocalLights(device: GPUDevice): LocalLights {
   // Staged into a priority-scored candidate pool and top-K selected in finishFrame() so nearby/in-view lights
   // never pop or drop out in dense neighborhoods when >512 street lamps fall within CLUSTER_REACH.
   let clustered: ClusteredLights | null = null
+  let lightsDestroyed = false
   let clusterInitPromise: Promise<ClusteredLights> | null = null
   let clusterBindGroupLayout: GPUBindGroupLayout | null = null
   let clusterBindGroup: GPUBindGroup | null = null
@@ -649,9 +652,14 @@ export function createLocalLights(device: GPUDevice): LocalLights {
     get fwdY() { return frameFwdY },
     get fwdZ() { return frameFwdZ },
     initClustered(maxLights = MAX_CLUSTER_LIGHTS) {
+      if (lightsDestroyed) return Promise.reject(new Error('local lights destroyed'))
       if (clustered !== null) return Promise.resolve(clustered)
       if (clusterInitPromise !== null) return clusterInitPromise
       clusterInitPromise = import('./lights-cluster.ts').then(({ createClusteredLights }) => createClusteredLights(device, maxLights)).then((c) => {
+        if (lightsDestroyed) {
+          c.destroy()
+          throw new Error('local lights destroyed')
+        }
         const bgl = device.createBindGroupLayout({
           label: 'local-lights-cluster-bgl',
           entries: [
@@ -706,6 +714,17 @@ export function createLocalLights(device: GPUDevice): LocalLights {
       clusterBindGroup = null
       clusterStagedCount = 0
       stats.clustered = 0
+    },
+    destroy() {
+      lightsDestroyed = true
+      clusterInitPromise = null
+      try {
+        if (clustered !== null) {
+          clustered.destroy()
+          clustered = null
+        }
+      } catch { /* ignore */ }
+      try { buffer.destroy() } catch { /* ignore */ }
     },
     clear,
     beginFrame(view, anchorX, anchorY, anchorZ, quality, dark, wet) {

@@ -272,4 +272,9 @@ export class SunMaps {
     const texel = 1 << tile.level
     return [(tile.tx * SUN_TILE + 0.5) * texel - dot(anchor, this.u), (tile.ty * SUN_TILE + 0.5) * texel - dot(anchor, this.v)]
   }
+
+  /** Releases the GPU sun shadow texture array (#1495). */
+  destroy(): void {
+    try { this.texture.destroy() } catch { /* already destroyed or device lost */ }
+  }
 }

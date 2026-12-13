@@ -16,6 +16,7 @@ import type { Pieces } from '../pieces.ts'
 import type { Passes } from '../plugins.ts'
 import type { PodiumReflection } from '../podium-refl.ts'
 import type { Puffs } from '../puffs.ts'
+import type { RenderGraph } from '../render-graph.ts'
 import type { QualityStep } from '../res-governor.ts'
 import type { ShaderProbeGpu } from '../shader-probe.ts'
 import type { SkyLut } from '../sky-lut.ts'
@@ -115,6 +116,8 @@ export interface OverlayFrameInput {
 
 export interface OverlayDrawResult {
   heroFrame: HeroFrame | undefined
+  /** Reflected podium hero frame recorded into the main encoder via ring/dynamic offsets; call `submitted()` after main `queue.submit()` (#1495). */
+  reflectedHeroFrame?: HeroFrame | undefined
   drewPieces: boolean
   lastCatenaryActive: boolean
   froxelFogRan: boolean
@@ -124,6 +127,7 @@ export interface OverlayDrawResult {
 export interface OverlayRendererDeps {
   readonly device: GPUDevice
   readonly sceneFormat: GPUTextureFormat
+  readonly renderGraph?: RenderGraph | undefined
   readonly canvas: Pick<HTMLCanvasElement, 'width' | 'height'>
   readonly phone: boolean
   readonly query: Pick<URLSearchParams, 'get'>
@@ -170,6 +174,9 @@ export interface OverlayRendererDeps {
 export interface OverlayRenderer {
   readonly overlayPasses: OverlayPasses
   readonly lastCatenaryActive: boolean
+  readonly renderGraph?: RenderGraph
+  renderGraphStats?(): ReturnType<RenderGraph['stats']>
   resetStats(): void
   draw(frame: OverlayFrameInput): OverlayDrawResult
+  destroy?(): void
 }

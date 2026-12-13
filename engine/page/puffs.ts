@@ -453,6 +453,7 @@ export interface Puffs {
   smokeGain: number
   flameGain: number
   /** Sets absolute simulation clock in seconds for Time Rewind (`age = clock - born`), rewinding both billows and puffs. */
+  destroy?(): void
   setClock(t: number): void
   /** Drops blasts, flame sites and puffs born after `t` seconds (called when Time Rewind lets go). */
   pruneAfter(t: number): void
@@ -1441,6 +1442,14 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
       pass.setScissorRect(0, 0, to.size[0], to.size[1])
       self.record(pass, useReact)
       pass.end()
+    },
+    destroy() {
+      try { billowsInst.dispose() } catch { /* ignore */ }
+      grid?.clear()
+      for (const b of [uniforms, instances, dummyGlobals, dummyLights]) {
+        try { b.destroy() } catch { /* ignore */ }
+      }
+      try { dummySun.destroy() } catch { /* ignore */ }
     },
   }
   return self

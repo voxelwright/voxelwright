@@ -82,6 +82,7 @@ export interface SourceDisplayPass {
   recordAux(pass: GPURenderPassEncoder): void
   /** Blended parts (a multi-part pack's glass, #961), recorded last in the same pass, after everything opaque. */
   recordGlass?(pass: GPURenderPassEncoder): void
+  unload?(): void
 }
 export type NormalMapMode = 'on' | 'off' | 'flip-green'
 /** A pack with no wheel triangles is a body only (a reduced copy, #947), so the engine's wheels stay drawn beside it. */

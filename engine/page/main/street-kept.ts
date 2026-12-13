@@ -179,6 +179,15 @@ export interface StreetKeptController {
   setDown(gen?: number): Promise<(Thing | null)[]>
   loadSignboards(): Promise<Signboards | null>
   signPasses(rounds?: number): Promise<SignPassesResult>
+  /** Recreates the neighborhood storefront/sign/plaza renderer on a replacement GPUDevice after `device.lost` recovery (#1495). */
+  recreateNeighborhood(next: {
+    readonly device: GPUDevice
+    readonly format: GPUTextureFormat
+    readonly pieces: Pieces
+    readonly march: Marcher
+    readonly world: World
+    readonly folk: People | null
+  }): Promise<Neighborhood | null>
 }
 
 const EMPTY_PEOPLE: readonly Person[] = []
@@ -207,6 +216,8 @@ export function createStreetAndKept(deps: StreetKeptDeps): StreetKeptController 
 
   let streetLife: Street | null = null
   let neighborhood: Neighborhood | null = null
+  let neighborhoodFolkProvider: ((v: View, s: number) => readonly Person[]) | null = null
+  let neighborhoodWanted = false
   if (folk) {
     // Per-foot ground sampler for skinned characters (#1078): resolves discrete 1-voxel road camber/kerb/terrace steps
     // across a character's stance width without snapping onto overhead awnings or dropping under bridges/interiors.
@@ -493,21 +504,43 @@ export function createStreetAndKept(deps: StreetKeptDeps): StreetKeptController 
   }
 
   let neighborhoodReady: Promise<void> = Promise.resolve()
+  const openNeighborhoodOn = (next: {
+    readonly device: GPUDevice
+    readonly format: GPUTextureFormat
+    readonly pieces: Pieces
+    readonly march: Marcher
+    readonly world: World
+    readonly folk: People | null
+  }): Promise<Neighborhood | null> => import('../neighborhood.ts').then(({ createNeighborhood }) => createNeighborhood({
+    device: next.device, format: next.format, pieces: next.pieces, land: core, march: next.march, world: next.world,
+    hour: () => deps.getHour() ?? 11, rain: () => next.march.rain, clock: () => folkClock.now(), shocks,
+    load: placesData,
+    loadPayload: ensurePlacesPayload,
+    placementFor: deps.storefrontPlacement,
+    playerFeet: () => me.feet?.at ?? null,
+    keepClear: garagesWanted ? (x, z) => isBeforeGarageDoor(x, z) : undefined,
+  })).then((n) => {
+    neighborhood = n
+    if ((deps.isLanding() && first && !first.engaged) || deps.isPodiumActive()) n.enabled = false
+    if (next.folk && !stageWorkbench && query.get('people') !== '0') {
+      if (neighborhoodFolkProvider) {
+        const idx = next.folk.from.indexOf(neighborhoodFolkProvider)
+        if (idx >= 0) next.folk.from.splice(idx, 1)
+      }
+      neighborhoodFolkProvider = observeNpcFolk(n.folk, true)
+      next.folk.from.push(neighborhoodFolkProvider)
+    }
+    return n
+  }).catch((e: unknown) => {
+    console.warn(`no neighborhood places: ${e instanceof Error ? e.message : String(e)}`)
+    return null
+  })
   if (BAY_ON && !far && query.get('neighborhood') !== '0' && !globalThis.VW_LANDING) {
+    neighborhoodWanted = true
     // (after the near picture, #412: places.json is not part of the first view's load, as bay.ts fetches it lazily)
-    neighborhoodReady = (arrivalAsked ? nearPicture : afterNearPaint).then(() => import('../neighborhood.ts')).then(({ createNeighborhood }) => createNeighborhood({
-      device, format: gpu.sceneFormat, pieces: falling, land: core, march, world,
-      hour: () => deps.getHour() ?? 11, rain: () => march.rain, clock: () => folkClock.now(), shocks,
-      load: placesData,
-      loadPayload: ensurePlacesPayload,
-      placementFor: deps.storefrontPlacement,
-      playerFeet: () => me.feet?.at ?? null,
-      keepClear: garagesWanted ? (x, z) => isBeforeGarageDoor(x, z) : undefined,
-    })).then((n) => {
-      neighborhood = n
-      if ((deps.isLanding() && first && !first.engaged) || deps.isPodiumActive()) n.enabled = false
-      if (!stageWorkbench && query.get('people') !== '0') folk.from.push(observeNpcFolk(n.folk, true))
-    }).catch((e: unknown) => { console.warn(`no neighborhood places: ${e instanceof Error ? e.message : String(e)}`) })
+    neighborhoodReady = (arrivalAsked ? nearPicture : afterNearPaint)
+      .then(() => openNeighborhoodOn({ device, format: gpu.sceneFormat, pieces: falling, march, world, folk }))
+      .then(() => undefined)
   }
 
   // The realm's billboards and the banner its plane tows (#450, boards.ts): decoupled from `loading.done()` so the
@@ -604,5 +637,9 @@ export function createStreetAndKept(deps: StreetKeptDeps): StreetKeptController 
     setDown,
     loadSignboards,
     signPasses,
+    recreateNeighborhood(next) {
+      if (!neighborhoodWanted) return Promise.resolve(null)
+      return openNeighborhoodOn(next)
+    },
   }
 }

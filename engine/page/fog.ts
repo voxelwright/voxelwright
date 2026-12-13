@@ -96,6 +96,7 @@ export interface Fog {
   /** Lays the bank over `to`: after the march (whose depth `to` holds) and the far model (whose depth is `faced`, or none). */
   draw(encoder: GPUCommandEncoder, to: Target, faced: GPUTextureView | null, view: View, time: number): void
   warm?(): Promise<void>
+  destroy?(): void
 }
 
 export async function fog(device: GPUDevice, format: GPUTextureFormat, march: Marcher, options?: { defer?: boolean }): Promise<Fog> {
@@ -140,6 +141,10 @@ export async function fog(device: GPUDevice, format: GPUTextureFormat, march: Ma
       pass.setBindGroup(0, held.bind)
       pass.draw(3)
       pass.end()
+    },
+    destroy() {
+      try { uniforms.destroy() } catch { /* ignore */ }
+      held = null
     },
   }
   return self

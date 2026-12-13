@@ -1453,8 +1453,18 @@ export interface Pieces {
    * openings or hero, by the worker that made them, #958); without it they are sorted on this thread.
    */
   refit(piece: Piece, faces: Uint32Array<ArrayBuffer>, smooth?: Uint32Array<ArrayBuffer>, sorted?: SortedFaces): void
-  /** Culls visible pieces (6-plane sphere + tight AABB, zero-GC) and writes per-piece uniform/deformed-mesh buffers before a render pass begins. Optional `minYCells` skips pieces below an elevation floor (e.g. outdoor street props while inside a sky-elevated interior). Returns true when at least one piece will draw. */
-  prepare(to: Target, view: View, sun: readonly [number, number, number], mirrors?: boolean, encoder?: GPUCommandEncoder, minYCells?: number, temporal?: OverlayTemporal, advanceHistory?: boolean): boolean
+  /** Culls visible pieces (6-plane sphere + tight AABB, zero-GC) and writes per-piece uniform/deformed-mesh buffers before a render pass begins. Optional `minYCells` skips pieces below an elevation floor (e.g. outdoor street props while inside a sky-elevated interior). Optional `ring` selects a dynamic-offset ring slot & tube-lights buffer so reflection + main passes share one submit (#1495). Returns true when at least one piece will draw. */
+  prepare(
+    to: Target,
+    view: View,
+    sun: readonly [number, number, number],
+    mirrors?: boolean,
+    encoder?: GPUCommandEncoder,
+    minYCells?: number,
+    temporal?: OverlayTemporal,
+    advanceHistory?: boolean,
+    ring?: { readonly append?: boolean; readonly tubeLights?: GPUBuffer },
+  ): boolean
   /** Records the prepared solid faces into an active `(to.color, to.depth)` render pass. */
   record(pass: GPURenderPassEncoder): void
   /** Records the prepared glass into the same pass, after everything solid that may be seen through it (people, signs, crumbs): its nearest pane's depth is written. */
@@ -1486,6 +1496,8 @@ export interface Pieces {
   debugView: PieceDebugView
   /** Diagnostic (`engine.off` `fineFar`, #957): pieces whose middle is farther than this from the eye, in world cells, are not drawn. Infinity draws all. */
   farCut: number
+  /** Releases all GPU buffers, textures, slabs, and piece resources owned by this renderer (#1495). */
+  destroy(): void
   warm?(): Promise<void>
 }
 
@@ -1727,10 +1739,32 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
   }
   if (!options?.defer) await warm()
   let preparedAlpha = false
-  let lit: { panes: GPUTextureView; group: GPUBindGroup } | null = null
-  const litFor = (panes: GPUTextureView) => {
-    if (lit?.panes !== panes) lit = { panes, group: device.createBindGroup({ layout: shared, entries: [{ binding: 0, resource: { buffer: march.globals } }, { binding: 1, resource: march.sun.all }, { binding: 2, resource: panes }, { binding: 3, resource: { buffer: march.localLights.buffer } }, { binding: 4, resource: { buffer: march.tubeLights.buffer } }, { binding: 5, resource: { buffer: march.knobs.buffer } }] }) }
-    return lit.group
+  let litMain: { panes: GPUTextureView; tubes: GPUBuffer; group: GPUBindGroup } | null = null
+  let litRefl: { panes: GPUTextureView; tubes: GPUBuffer; group: GPUBindGroup } | null = null
+  let preparedTubes: GPUBuffer = march.tubeLights.buffer
+  let uniformRingCursor = 0
+  const litFor = (panes: GPUTextureView, tubes: GPUBuffer = preparedTubes) => {
+    const isMain = tubes === march.tubeLights.buffer
+    const cached = isMain ? litMain : litRefl
+    if (cached && cached.panes === panes && cached.tubes === tubes) return cached.group
+    const next = {
+      panes,
+      tubes,
+      group: device.createBindGroup({
+        layout: shared,
+        entries: [
+          { binding: 0, resource: { buffer: march.globals } },
+          { binding: 1, resource: march.sun.all },
+          { binding: 2, resource: panes },
+          { binding: 3, resource: { buffer: march.localLights.buffer } },
+          { binding: 4, resource: { buffer: tubes } },
+          { binding: 5, resource: { buffer: march.knobs.buffer } },
+        ],
+      }),
+    }
+    if (isMain) litMain = next
+    else litRefl = next
+    return next.group
   }
 
   // Lazily initialized workbench shader probe pipelines (zero compile cost outside `workbench.pick`).
@@ -2438,8 +2472,10 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
       refitting.push({ piece, from: piece.held, look, buffer: null, at: 0 })
     },
     warm,
-    prepare(to, view, sun, mirrors = true, _encoder, minYCells, temporal, advanceHistory = true) {
+    prepare(to, view, sun, mirrors = true, _encoder, minYCells, temporal, advanceHistory = true, ring) {
       const t0 = performance.now()
+      preparedTubes = ring?.tubeLights ?? march.tubeLights.buffer
+      const ringBase = ring?.append ? uniformRingCursor : 0
       if (advanceHistory) {
         drawnFrame++
         pumpRefits(pumpBent(t0))
@@ -2507,7 +2543,7 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
       cullEye[0] = ex - anchorX; cullEye[1] = ey - anchorY; cullEye[2] = ez - anchorZ
       cullCam.forward = view.forward; cullCam.right = view.right; cullCam.up = view.up; cullCam.tanHalf = view.tanHalf
       writeFrustumPlanesFromCamera(frustumPlanes, 0, cullCam, aspect, NEAR, FAR)
-      ensureUniformCap(n)
+      ensureUniformCap(ringBase + n)
       const f = uniformF32, i32 = uniformI32
       const eye0 = cullEye[0], eye1 = cullEye[1], eye2 = cullEye[2], tanHalf = view.tanHalf
       const sun0 = sun[0], sun1 = sun[1], sun2 = sun[2]
@@ -2650,7 +2686,7 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
         drawnFaces += faces.count
         visiblePieces[visibleCount] = piece
         visibleFaces[visibleCount] = faces
-        visibleOffsets[visibleCount] = visibleCount * uniformStride
+        visibleOffsets[visibleCount] = (ringBase + visibleCount) * uniformStride
         visibleBinds[visibleCount] = crash?.bind ?? ownBind
         visibleOpaqueGlass[visibleCount] = opaqueGlass
         visibleCount++
@@ -2682,8 +2718,9 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
       }
 
       if (visibleCount > 0) {
-        device.queue.writeBuffer(uniformBuf, 0, uniformStage, 0, visibleCount * uniformStride)
+        device.queue.writeBuffer(uniformBuf, ringBase * uniformStride, uniformStage, 0, visibleCount * uniformStride)
       }
+      uniformRingCursor = ringBase + visibleCount
 
       telemetry.total = activeTotal
       telemetry.visible = visibleCount
@@ -2992,6 +3029,26 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
         if (solidCount <= 0) continue
         shadowActiveTarget.drawPieceFaces(pass, faces.faces, solidCount, piece.pos, piece.rot, piece.born.com, piece.cell, faces.first)
       }
+    },
+    destroy() {
+      cancelBentJob()
+      for (let i = liveList.length - 1; i >= 0; i--) {
+        try { liveList[i].destroy() } catch { /* already destroyed */ }
+      }
+      for (const [, entry] of pieceCrashGrids) {
+        try { entry.texture?.destroy() } catch { /* ignore */ }
+      }
+      pieceCrashGrids.clear()
+      for (const slab of slabs) {
+        try { slab.buffer.destroy() } catch { /* ignore */ }
+      }
+      slabs.length = 0
+      try { uniformBuf.destroy() } catch { /* ignore */ }
+      try { dummyCrashTex.destroy() } catch { /* ignore */ }
+      try { detailTexture.destroy() } catch { /* ignore */ }
+      litMain = null
+      litRefl = null
+      visibleCount = 0
     },
   }
   return self
