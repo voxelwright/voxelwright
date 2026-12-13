@@ -30,6 +30,14 @@ import { rehireDelay } from './worker-recovery.ts'
 
 export const SIDE = 64
 const UNIFORM = 0x80000000
+/**
+ * What the shader reads for a slot whose sector is not made yet (MISSING, QUEUED or FLYING, #1616): no tree, no kind
+ * (a made sector's word is 0, a pool offset under 2^31, or UNIFORM with a 16-bit kind, so none is this). Its mask bit
+ * is set and its column's roof is the box's top, so the march (march-trace/core.ts) always comes to read it, and falls
+ * through to the next coarser box for that sector alone. Only the march and its beam look past `whole`; every other
+ * reader keeps to `whole`, inside which every slot is made, and never meets this.
+ */
+export const UNREADY = 0xffffffff
 /** A slot: nothing wanted yet, asked for but not sent, being made, made, made but changed since (wanted again), changed and being made again. */
 const MISSING = 0, QUEUED = 1, FLYING = 2, READY = 3, STALE = 4, STALE_FLYING = 5
 /**
@@ -461,6 +469,12 @@ class Level {
   roofs = [-1e9, -1e9, -1e9, -1e9]
   /** The part of the box that is whole: low and high corners in this level's sectors (high exclusive). Empty when low equals high. */
   whole: { low: [number, number, number]; high: [number, number, number] } = { low: [0, 0, 0], high: [0, 0, 0] }
+  /**
+   * The box's low corner (sectors) as it stood when `top` was last written to the GPU, or null before it is placed
+   * (#1616): what the march's whole-box reach is told (march/globals.ts), so it never pairs one frame's origin with
+   * another frame's words.
+   */
+  topOrigin: [number, number, number] | null = null
   readonly index: number
   readonly grid: readonly [number, number, number]
   private readonly gx: number
@@ -3504,6 +3518,7 @@ export class World {
     let ready = 0, wanted = 0, flying = 0, stale = 0, wholeLevels = 0
     for (const level of this.levels) {
       if (level.dirty) {
+        this.unready(level)
         level.dirty = false
         level.statsDirty = true
         this.roofs(level)
@@ -3572,10 +3587,13 @@ export class World {
     // origin shifts never drop tall buildings ahead of the eye out of the forward roof quadrants (#1613).
     const eyeSx = this.lastEye ? Math.max(o[0], Math.min(o[0] + gx - 1, Math.floor(this.lastEye[0] / size))) : o[0] + (gx >> 1)
     const eyeSz = this.lastEye ? Math.max(o[2], Math.min(o[2] + gz - 1, Math.floor(this.lastEye[2] / size))) : o[2] + (gz >> 1)
+    // A sector not made yet may hold anything up to the box's top (#1616): a ray must not step over its column.
+    const boxTop = (o[1] + gy) * SIDE
     for (let wz = 0; wz < gz; wz++) for (let wx = 0; wx < gx; wx++) {
       let high = NONE
       for (let wy = 0; wy < gy; wy++) {
         const slot = wx + gx * (wz + gz * wy)
+        if (level.state[slot] < READY) { high = boxTop; break }
         if (level.high[slot]) high = Math.max(high, level.key[slot * 3 + 1] * SIDE + level.high[slot])
       }
       roofs[wx + gx * wz] = high
@@ -3591,13 +3609,28 @@ export class World {
     for (let q = 0; q < 4; q++) level.roofs[q] = quarters[q] === NONE ? -1e9 : quarters[q] * scale
   }
 
+  /**
+   * Gives every slot whose sector is not made the word `UNREADY` and its mask bit (#1616). A made slot's word is set by
+   * `show` as it is made; a made slot goes back to unmade only through `show(slot, 0, 0)`, which marks the level dirty,
+   * so this runs on each dirty level before its upload and the two never disagree on the GPU.
+   */
+  private unready(level: Level) {
+    const state = level.state, top = level.top, slots = state.length
+    for (let slot = 0; slot < slots; slot++) {
+      if (state[slot] >= READY || top[slot] === UNREADY) continue
+      level.show(slot, UNREADY, 0)
+    }
+  }
+
   /** The biggest box round the eye's sector in which every sector is made: from the eye's sector, a face at a time, while the layer it would take in is all made. */
   private grow(level: Level) {
     const g = level.grid, o = level.origin
     if (Number.isNaN(o[0]) || Number.isNaN(o[1]) || Number.isNaN(o[2])) {
       level.whole = { low: [0, 0, 0], high: [0, 0, 0] }
+      level.topOrigin = null
       return
     }
+    level.topOrigin = [o[0], o[1], o[2]]
     const made = (sx: number, sy: number, sz: number) => level.state[level.slot(sx, sy, sz)] >= READY
     const size = SIDE << level.index
     // Seed from the eye's actual sector (clamped inside the box) so forward-shifted boxes still keep

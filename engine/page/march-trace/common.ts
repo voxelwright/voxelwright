@@ -127,6 +127,14 @@ fn sameVoxelPlane(a: vec4u, b: vec4u) -> f32 {
  * as wide as two. The same things are met (test/skips.mjs asks with and without). `?octskip=0` steps a child at a time.
  */
 export const OCTANT_SKIP = new URLSearchParams(globalThis.location?.search ?? '').get('octskip') !== '0'
+/**
+ * How deep the band is, in a box's own cells, over which a look from the eye leaves the box at its sides for the next
+ * coarser one (#1616): a sector and a half, by a 4 x 4 Bayer screen-door. `?cascadeband=0` gives the hard edge back.
+ */
+export const CASCADE_BAND = (() => {
+  const said = Number(new URLSearchParams(globalThis.location?.search ?? '').get('cascadeband') ?? NaN)
+  return Number.isFinite(said) ? Math.max(0, Math.min(128, Math.round(said))) : 96
+})()
 export const TRACE_PARAMS_WGSL = /* wgsl */ `
 struct TraceParams {
   // Active full-res pixel rect: x=ox, y=oy, z=ow, w=oh
@@ -157,6 +165,9 @@ const UNIFORM = 0x80000000u;
 struct Hit { t: f32, kind: u32, n: vec3f, level: u32, cell: vec3i, left: bool, out: f32 }
 var<private> work: u32;
 var<private> visPx: vec2f = vec2f(0.0);
+// Where the box-exit band's Bayer threshold is read (#1616): the pixel moved by TAA's own jitter, so the threshold a
+// pixel takes changes from frame to frame and TAA's history blends the two boxes; with no jitter it holds still.
+var<private> cascadePx: vec2f = vec2f(0.0);
 var<private> ditherOn: bool = false;
 
 fn has(lo: u32, hi: u32, i: u32) -> bool {
@@ -173,15 +184,40 @@ fn meet(lo: vec3f, hi: vec3f, q0: vec3f, k: vec3f) -> Met {
   let far = max(a, b);
   return Met(min(a, b), min(far.x, min(far.y, far.z)));
 }
+// The whole of box L, its unmade slots too (#1616): the march and its beam walk this, meet an unmade sector by its word
+// (UNREADY, world.ts) and go on in the next coarser box from there. Every other reader keeps to \`whole\` (boxMin,
+// boxSize), where every slot is made. With no reach told (a box not placed yet) it is \`whole\` itself.
+const UNREADY = 0xffffffffu;
+// A 4 x 4 Bayer threshold for the pixel, in (0, 1): the bits of x ^ y and y interleaved, reversed.
+fn cascadeDither(px: vec2f) -> f32 {
+  let p = vec2u(floor(px)) & vec2u(3u);
+  let a = p.x ^ p.y;
+  return (f32(((a & 1u) << 3u) | ((p.y & 1u) << 2u) | (a & 2u) | ((p.y & 2u) >> 1u)) + 0.5) * (1.0 / 16.0);
+}
+struct Reach { boxMin: vec3f, boxSize: vec3f, wrap: vec3u, cells: vec3i }
+fn reachOf(L: u32) -> Reach {
+  let lv = g.level[L];
+  if ((lv.reach & 0x80000000u) == 0u) { return Reach(lv.boxMin, lv.boxSize, lv.wrap, lv.cells); }
+  let off = (vec3u(lv.reach) >> vec3u(0u, 8u, 16u)) & vec3u(255u);
+  let back = vec3i(off) * 64;
+  return Reach(lv.boxMin - vec3f(back) / lv.scale, vec3f(GRID) * 64.0, (lv.wrap + GRID - off) & (GRID - 1u), lv.cells - back);
+}
+// \`c\` is counted from \`whole\`'s corner. A hit the march found past \`whole\` (#1616) is asked about in the whole box:
+// the slot is the same either way (the box's wrap is \`whole\`'s less the same offset), only the bounds differ, and an
+// unmade sector reads as air.
 fn sectorOf(c: vec3i, L: u32) -> u32 {
   let lv = g.level[L];
-  if (any(c < vec3i(0)) || any(c >= vec3i(lv.boxSize))) { return 0u; }
+  let told = (lv.reach & 0x80000000u) != 0u;
+  let back = select(vec3i(0), vec3i((vec3u(lv.reach) >> vec3u(0u, 8u, 16u)) & vec3u(255u)) * 64, told);
+  let size = select(vec3i(lv.boxSize), vec3i(GRID) * 64, told);
+  if (any(c < -back) || any(c >= size - back)) { return 0u; }
   let w = (vec3u(c >> vec3u(6u)) + lv.wrap) & (GRID - 1u);
   let base = L * STRIDE;
   let sup = w >> vec3u(2u);
   let at = base + SLOTS + 2u * (sup.x + (GRID.x >> 2u) * (sup.z + (GRID.z >> 2u) * sup.y));
   if (!has(top[at], top[at + 1u], (w.x & 3u) + 4u * (w.z & 3u) + 16u * (w.y & 3u))) { return 0u; }
-  return top[base + w.x + GRID.x * (w.z + GRID.z * w.y)];
+  let entry = top[base + w.x + GRID.x * (w.z + GRID.z * w.y)];
+  return select(entry, 0u, entry == UNREADY);
 }
 fn midOf(entry: u32, rootLo: u32, rootHi: u32, rootChild: u32, c: vec3i) -> u32 {
   let cm = vec3u(c >> vec3u(4u)) & vec3u(3u);

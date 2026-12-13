@@ -75,13 +75,15 @@ test('pole/road visual-collision lockstep gates poles until GPU upload and prior
   assert.match(occSrc, /Keep semantic surface mask uncompressed/, 'hero-mesh/occupancy.ts keeps semantic surface mask uncompressed')
 })
 
-test('zero-cost 4x4 Bayer screen-door cross-fade (~0.25 s / ~20 m band) covers far handover and prop entrances (#1613)', () => {
-  const marchSrc = read('../page/march.ts')
+test('zero-cost 4x4 Bayer screen-door cross-fade (~0.25 s entrance, 450 to 550 m handover band) covers far handover and prop entrances (#1613, #1616)', () => {
+  // HANDOVER moved into march/wgsl-lib.ts when march.ts was split (#1603).
+  const marchSrc = read('../page/march/wgsl-lib.ts')
   const farSrc = read('../page/far.ts')
   const furnViewSrc = read('../page/street-furniture-view.ts')
   const signsSrc = read('../page/storefront-signs.ts')
   assert.match(marchSrc, /fn bayer4x4\(px: vec2f\) -> f32/, 'march.ts HANDOVER defines 4x4 Bayer matrix')
   assert.match(marchSrc, /fn ditherReach\(reach: f32, px: vec2f\) -> f32/, 'march.ts preserves ditherReach signature')
+  assert.match(marchSrc, /min\(500\.0, reach \* 0\.1\)/, 'the far handover band is a tenth of the reach each way, at most 50 m (#1616)')
   assert.match(farSrc, /\(v\.light\.w - b\.born\) \/ 0\.25/, 'far.ts uses 0.25 s Bayer entrance dissolve')
   assert.match(furnViewSrc, /fn bayer4x4\(px: vec2f\) -> f32/, 'street-furniture-view.ts uses 4x4 Bayer screen-door cross-fade')
   assert.match(furnViewSrc, /in\.fade < 0\.999 && dither > in\.fade/, 'street-furniture-view.ts fades newly-heard props in over 0.25 s')

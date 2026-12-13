@@ -103,6 +103,7 @@ export function tell(st: MarchState, view: View, size: readonly [number, number]
       st.i32[at + 12 + a] = low[a] * SIDE
     }
     st.f[at + 3] = 1 / cell
+    st.u[at + 11] = reachWord(level.whole.low, level.topOrigin)
     st.f[at + 7] = level.roof - anchor[1]
     for (let q = 0; q < 4; q++) st.f[at + 16 + q] = level.roofs[q] - anchor[1]
   })
@@ -146,3 +147,15 @@ export function tell(st: MarchState, view: View, size: readonly [number, number]
 }
 
 export function wrap2048(st: MarchState, x: number) { const m = ((x % 2048) + 2048) % 2048; return m >= 1024 ? m - 2048 : m }
+
+/**
+ * How far the box's own low corner lies behind the low corner of its whole part, in sectors each way, for the march's
+ * reach (#1616): the march walks the whole box and meets an unmade sector by its word (world.ts `UNREADY`), where every
+ * other reader keeps to `whole`. Bit 31 says it is given; 0 (no box placed yet) has the march keep to `whole` too.
+ */
+export function reachWord(low: readonly number[], origin: readonly number[] | null): number {
+  if (!origin) return 0
+  const off = [low[0] - origin[0], low[1] - origin[1], low[2] - origin[2]]
+  if (off.some((d) => !(d >= 0 && d < 256))) return 0
+  return (0x80000000 | off[0] | (off[1] << 8) | (off[2] << 16)) >>> 0
+}

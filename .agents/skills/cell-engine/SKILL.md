@@ -37,8 +37,10 @@ earlier street of cells learned is in `voxel-world`.
   drops sectors at the edges only. Every box is whole: it also holds what the finer boxes
   inside it hold, coarser.
 - Workers make sectors a column at a time, nearest first, the far boxes a little sooner. The
-  shader is told only the part of each box in which every sector is made, so the world comes
-  in coarse and sharpens, with no holes.
+  world comes in coarse and sharpens, with no holes: a sector not made yet has the word
+  `UNREADY` (`world.ts`), and the march meets it and goes on in the next coarser box for that
+  sector alone (#1616). Every other reader of the boxes is told only `whole`, the part of each
+  box in which every sector is made (see "One sector unmade beside the eye", below).
 - One shader sends a ray a pixel through the boxes and trees (`page/march.ts` `trace`), a
   second towards the sun, a third off glass and water. A ray never goes back to a finer box.
 - The picture is marched at fewer pixels when the GPU is slow and stretched to the screen
@@ -3363,3 +3365,31 @@ Time-boxed prototype on a 1-block cross-sector SF showcase (`4 × 2 × 4 = 32` s
 - **Area-averaged mips vs discrete `most()`:** **+3.81 dB** (`19.31` vs `15.51 dB`) mid-range and **+4.13 dB** (`23.86` vs `19.73 dB`) far-range PSNR against 4× SSAA ground truth.
 - **Raymarch (interleaved paced `1280 × 720`):** `19.86 / 19.38 / 18.62 ms/MP` vs legacy `20.33 / 20.48 / 19.70 ms/MP` (**0.95–0.98×**, 2–5% faster than legacy 64-tree).
 - **Go / No-Go for #1505 (`VoxelWorldSource`):** **GO on `brickmap-v1` wire/pack schema** with lazy mutable `brickTable` allocation for active/editable sectors and popcount-compact cold sectors.
+
+## One sector unmade beside the eye (#1616, December 13)
+
+`whole` is the biggest box round the eye's sector in which every sector is made (`world.ts` `grow`, a face at a
+time). Until #1616 the march was clipped to it. One column diagonally beside and ahead of the eye still being made
+stopped `whole` growing forward at the eye's own sector, so at speed the finest cells ended a few metres past the
+bumper, though every sector down the road was made (`engine/test/stream-reach.mjs`: with the column at (1, 1) or
+(-1, 1) from the eye's, `whole` reached 0 sectors ahead where the box reaches 7).
+
+- **A word for unmade, a box for the march alone.** Each flush gives every slot whose sector is MISSING, QUEUED or
+  FLYING the word `UNREADY` (0xffffffff) and its mask bit (`World.unready`), and its column's roof is the box's top
+  (`roofs`), so no roof or empty-mask skip steps over it. `globals.ts` `reachWord` tells the march how far the box's
+  own corner lies behind `whole`'s, in the `Level` struct's spare word (`reach`), against the origin `top` was last
+  uploaded with (`Level.topOrigin`). The march (`march-trace/core.ts`) and the beam that gives it a head start
+  (`march-trace/vis.ts`) walk that whole box (`reachOf`) and, meeting `UNREADY`, go on in the next coarser box from
+  where the ray is. A ray still never goes back to a finer box: a look that crosses an unmade sector is coarser
+  from there on.
+- **Everything else keeps to `whole`.** Reflections, the G-buffer's trace, the sky's, sun tiles' plan
+  (`wholeFrom`), GI, particles and smoke read `boxMin` and `boxSize`, which are `whole` as before, so none of them
+  can meet the word. Shading's neighbour probes (`sectorOf`) are counted from `whole`'s corner but take the whole
+  box's bounds and read `UNREADY` as air, so a face the march met past `whole` still has its corners and trims.
+- **What it costs**: a column with an unmade sector loses its roof skip, and a box with any loses its level roof
+  (`Level.roof`, `roofs`) until it is made, in every reader. At speed the finest box always has some.
+- **The box's edge is a band** (`CASCADE_BAND`, a sector and a half; `?cascadeband=0` for the hard edge). A look
+  from the eye leaves a box at its sides by a 4 x 4 Bayer threshold read at the pixel moved by TAA's jitter
+  (`cascadePx`), so the threshold changes from frame to frame and TAA's history blends the two boxes. A still
+  pattern was tried in #898 and left fine windows speckled against coarse bricks at about 50 m. Not for the sun's
+  lines, rays that go through things, readbacks (no jitter) or the coarsest box.
