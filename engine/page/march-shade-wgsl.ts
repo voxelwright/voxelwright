@@ -63,7 +63,10 @@ fn wetLightSheen(back: vec3f, side: vec2f, L: vec3f, ndh: f32, wet: f32) -> f32 
   // 2. Broader damp-asphalt sheen halo wrapping around the ribbon so it reads as wet road film.
   let wideSheen = exp(-across2 * 185.0 - along2 * mix(9.2, 3.8, wet));
   let wetCurve = wet * (0.42 + 0.58 * wet);
-  let lobe = pow(ndh, 24.0) * 0.20 + wideSheen * (0.34 + 0.36 * wet) + coreRibbon * (0.58 + 0.78 * wet);
+  let ndh2 = ndh * ndh;
+  let ndh4 = ndh2 * ndh2;
+  let ndh8 = ndh4 * ndh4;
+  let lobe = (ndh8 * ndh8 * ndh8) * 0.20 + wideSheen * (0.34 + 0.36 * wet) + coreRibbon * (0.58 + 0.78 * wet);
   return lobe * wetCurve * 0.72;
 }
 fn retroReturn(L: vec3f, rd: vec3f, n: vec3f) -> f32 {
@@ -324,14 +327,30 @@ fn surfaceSkySH(n: vec3f) -> vec4f {
 // distance and low-sun glare curve before the separate volumetric composite.
 export const SURFACE_AIR_WGSL = /* wgsl */ `
 fn surfaceAir(col: vec3f, airColour: vec3f, rd: vec3f, dist: f32, uv: vec2f) -> vec3f {
-  let hazed = mix(col, airColour, haze(rd, dist));
   let apBlend = shadeExtra.atmoInfo.x * shadeExtra.skyOvercast.y;
+  if (apBlend >= 0.999) {
+    let ap = sampleAerialPerspective(uv, dist * 0.0001);
+    var apScatter = ap.rgb * shadeExtra.skyExposures.w * shadeExtra.skyOvercast.w;
+    apScatter = apScatter / (vec3f(1.0) + apScatter * (0.45 + 1.35 * g.low));
+    return col * clamp(ap.a, 0.0, 1.0) + apScatter;
+  }
+  let hazed = mix(col, airColour, haze(rd, dist));
   if (apBlend <= 0.001) { return hazed; }
   let ap = sampleAerialPerspective(uv, dist * 0.0001);
   var apScatter = ap.rgb * shadeExtra.skyExposures.w * shadeExtra.skyOvercast.w;
   apScatter = apScatter / (vec3f(1.0) + apScatter * (0.45 + 1.35 * g.low));
   let phys = col * clamp(ap.a, 0.0, 1.0) + apScatter;
   return mix(hazed, phys, apBlend);
+}
+fn surfaceAirLazy(col: vec3f, rd: vec3f, dist: f32, uv: vec2f) -> vec3f {
+  let apBlend = shadeExtra.atmoInfo.x * shadeExtra.skyOvercast.y;
+  if (apBlend >= 0.999) {
+    let ap = sampleAerialPerspective(uv, dist * 0.0001);
+    var apScatter = ap.rgb * shadeExtra.skyExposures.w * shadeExtra.skyOvercast.w;
+    apScatter = apScatter / (vec3f(1.0) + apScatter * (0.45 + 1.35 * g.low));
+    return col * clamp(ap.a, 0.0, 1.0) + apScatter;
+  }
+  return surfaceAir(col, hazeColour(rd), rd, dist, uv);
 }
 `
 
@@ -414,39 +433,34 @@ fn sampleDynamicSunShadow(worldPos: vec3f, worldNormal: vec3f) -> f32 {
   if (dynShadow.params.x < 0.5 || dynShadow.sunPcf.y <= 0.005) {
     return 1.0;
   }
-  let c0 = dynShadow.cascades[0];
-  let rel0 = worldPos - c0.originInvR.xyz;
-  let ext0 = max(abs(dot(rel0, c0.axisUTexel.xyz)), abs(dot(rel0, c0.axisVInvDepth.xyz))) * c0.originInvR.w;
-
-  let c1 = dynShadow.cascades[1];
-  let rel1 = worldPos - c1.originInvR.xyz;
-  let ext1 = max(abs(dot(rel1, c1.axisUTexel.xyz)), abs(dot(rel1, c1.axisVInvDepth.xyz))) * c1.originInvR.w;
-
   let margin = max(dynShadow.sunPcf.w + 1.0, 2.0) * dynShadow.params.z;
-  let edge1 = 1.0 - margin;
-  if (ext1 >= edge1) {
+  let edge = 1.0 - margin;
+  let blendStart = max(0.0, edge - dynShadow.params.w);
+
+  let rel0 = worldPos - dynShadow.cascades[0].originInvR.xyz;
+  let ext0 = max(abs(dot(rel0, dynShadow.cascades[0].axisUTexel.xyz)), abs(dot(rel0, dynShadow.cascades[0].axisVInvDepth.xyz))) * dynShadow.cascades[0].originInvR.w;
+  if (ext0 <= blendStart) {
+    return dynShadowSampleCascade(0, worldPos, worldNormal);
+  }
+
+  let rel1 = worldPos - dynShadow.cascades[1].originInvR.xyz;
+  let ext1 = max(abs(dot(rel1, dynShadow.cascades[1].axisUTexel.xyz)), abs(dot(rel1, dynShadow.cascades[1].axisVInvDepth.xyz))) * dynShadow.cascades[1].originInvR.w;
+  if (ext1 >= edge) {
     return 1.0;
   }
 
-  let edge0 = 1.0 - margin;
-  let blendStart = max(0.0, edge0 - dynShadow.params.w);
-
   var vis = 1.0;
-  if (ext0 <= blendStart) {
-    vis = dynShadowSampleCascade(0, worldPos, worldNormal);
-  } else if (ext0 < edge0) {
+  if (ext0 < edge) {
     let s0 = dynShadowSampleCascade(0, worldPos, worldNormal);
     let s1 = dynShadowSampleCascade(1, worldPos, worldNormal);
-    let blend = smoothstep(blendStart, edge0, ext0);
-    vis = mix(s0, s1, blend);
+    vis = mix(s0, s1, smoothstep(blendStart, edge, ext0));
   } else {
     vis = dynShadowSampleCascade(1, worldPos, worldNormal);
   }
 
-  let fadeStart = max(0.0, edge1 - dynShadow.biasParams.w);
+  let fadeStart = max(0.0, edge - dynShadow.biasParams.w);
   if (ext1 > fadeStart) {
-    let fade = smoothstep(fadeStart, edge1, ext1);
-    vis = mix(vis, 1.0, fade);
+    vis = mix(vis, 1.0, smoothstep(fadeStart, edge, ext1));
   }
   return vis;
 }
@@ -681,30 +695,28 @@ fn wireShadowSampleCascade(layer: i32, posRel: vec3f, worldNormal: vec3f) -> f32
 fn sampleCatenaryWireShadow(posRel: vec3f, worldNormal: vec3f) -> f32 {
   var vis = 1.0;
   if (wireShadow.params.x > 0.001 && wireShadow.sunInfo.y > 0.03) {
-    let c0 = wireShadow.cascades[0];
-    let rel0 = posRel - c0.originInvR.xyz;
-    let ext0 = max(abs(dot(rel0, c0.axisUTexel.xyz)), abs(dot(rel0, c0.axisVInvDepth.xyz))) * c0.originInvR.w;
-
-    let c1 = wireShadow.cascades[1];
-    let rel1 = posRel - c1.originInvR.xyz;
-    let ext1 = max(abs(dot(rel1, c1.axisUTexel.xyz)), abs(dot(rel1, c1.axisVInvDepth.xyz))) * c1.originInvR.w;
-
     let margin = max(wireShadow.filterParams.x + 1.0, 2.5) * wireShadow.params.z;
     let edge = 1.0 - margin;
-    if (ext1 < edge) {
-      let blendStart = max(0.0, edge - wireShadow.params.w);
-      if (ext0 <= blendStart) {
-        vis = wireShadowSampleCascade(0, posRel, worldNormal);
-      } else if (ext0 < edge) {
-        let s0 = wireShadowSampleCascade(0, posRel, worldNormal);
-        let s1 = wireShadowSampleCascade(1, posRel, worldNormal);
-        vis = mix(s0, s1, smoothstep(blendStart, edge, ext0));
-      } else {
-        vis = wireShadowSampleCascade(1, posRel, worldNormal);
-      }
-      let fadeStart = max(0.0, edge - wireShadow.filterParams.y);
-      if (ext1 > fadeStart) {
-        vis = mix(vis, 1.0, smoothstep(fadeStart, edge, ext1));
+    let blendStart = max(0.0, edge - wireShadow.params.w);
+    let rel0 = posRel - wireShadow.cascades[0].originInvR.xyz;
+    let ext0 = max(abs(dot(rel0, wireShadow.cascades[0].axisUTexel.xyz)), abs(dot(rel0, wireShadow.cascades[0].axisVInvDepth.xyz))) * wireShadow.cascades[0].originInvR.w;
+    if (ext0 <= blendStart) {
+      vis = wireShadowSampleCascade(0, posRel, worldNormal);
+    } else {
+      let rel1 = posRel - wireShadow.cascades[1].originInvR.xyz;
+      let ext1 = max(abs(dot(rel1, wireShadow.cascades[1].axisUTexel.xyz)), abs(dot(rel1, wireShadow.cascades[1].axisVInvDepth.xyz))) * wireShadow.cascades[1].originInvR.w;
+      if (ext1 < edge) {
+        if (ext0 < edge) {
+          let s0 = wireShadowSampleCascade(0, posRel, worldNormal);
+          let s1 = wireShadowSampleCascade(1, posRel, worldNormal);
+          vis = mix(s0, s1, smoothstep(blendStart, edge, ext0));
+        } else {
+          vis = wireShadowSampleCascade(1, posRel, worldNormal);
+        }
+        let fadeStart = max(0.0, edge - wireShadow.filterParams.y);
+        if (ext1 > fadeStart) {
+          vis = mix(vis, 1.0, smoothstep(fadeStart, edge, ext1));
+        }
       }
     }
   }
@@ -1265,6 +1277,14 @@ fn styleCNoiseGrad(p: vec2f) -> vec3f {
   return vec3f(val, gx, gy);
 }
 
+fn styleCNoiseVal(p: vec2f) -> f32 {
+  let i0 = vec2i(floor(p)) & vec2i(2047);
+  let i1 = (i0 + vec2i(1)) & vec2i(2047);
+  let f = fract(p);
+  let u = f * f * (3.0 - 2.0 * f);
+  return mix(mix(hash2i(i0), hash2i(vec2i(i1.x, i0.y)), u.x), mix(hash2i(vec2i(i0.x, i1.y)), hash2i(i1), u.x), u.y);
+}
+
 fn evalStyleCWater(p: vec3f, baseN: vec3f, dist: f32) -> StyleCWaterSurface {
   // Style C (#1159): fine-scale cross-rotated broadband chop spectrum (0.19 m to 1.5 m across 6 integer-rotated
   // mod-2048-preserving analytic noise octaves on CPU f64-wrapped anchor lattices). Stays strictly in crisp fine
@@ -1284,12 +1304,23 @@ fn evalStyleCWater(p: vec3f, baseN: vec3f, dist: f32) -> StyleCWaterSurface {
   let q3 = p.xz * 0.37 + shadeExtra.patWater1.xy;
 
   // Six cross-rotated fine octaves (1.51 m, 0.95 m, 0.95 m cross-angled, 0.41 m, 0.37 m, 0.19 m) with gentle domain warp.
-  let n0 = styleCNoiseGrad(vec2f(q0.x + q0.y, q0.x - q0.y) + vec2f(1.3, 4.7));
-  let n1 = styleCNoiseGrad(vec2f(q0.x * 2.0 + q0.y, -q0.x + q0.y * 2.0) + vec2f(6.1, 2.3) + n0.yz * (0.28 * midF));
-  let n2 = styleCNoiseGrad(vec2f(q0.x - q0.y * 2.0, q0.x * 2.0 + q0.y) + vec2f(3.7, 8.2) + n1.yz * (0.26 * chopF));
-  let n3 = styleCNoiseGrad(vec2f(q1.x * 2.0 - q1.y, q1.x + q1.y * 2.0) + vec2f(5.4, 1.9) + n2.yz * (0.24 * fineF));
-  let n4 = styleCNoiseGrad(vec2f(q2.x + q2.y, q2.x - q2.y) + vec2f(2.9, 7.1) + n3.yz * (0.20 * fineF));
-  let n5 = styleCNoiseGrad(vec2f(q3.x + q3.y, q3.x - q3.y) + vec2f(4.2, 6.5));
+  // Skip high-frequency octaves cleanly once their screen-footprint fade hits zero (bit-exact on mid/far Bay water).
+  var n0 = vec3f(0.5, 0.0, 0.0);
+  var n1 = vec3f(0.5, 0.0, 0.0);
+  if (midF > 0.0 || chopF > 0.0 || fineF > 0.0) {
+    n0 = styleCNoiseGrad(vec2f(q0.x + q0.y, q0.x - q0.y) + vec2f(1.3, 4.7));
+    n1 = styleCNoiseGrad(vec2f(q0.x * 2.0 + q0.y, -q0.x + q0.y * 2.0) + vec2f(6.1, 2.3) + n0.yz * (0.28 * midF));
+  }
+  var n2 = vec3f(0.5, 0.0, 0.0);
+  if (chopF > 0.0 || fineF > 0.0) {
+    n2 = styleCNoiseGrad(vec2f(q0.x - q0.y * 2.0, q0.x * 2.0 + q0.y) + vec2f(3.7, 8.2) + n1.yz * (0.26 * chopF));
+  }
+  var n3 = vec3f(0.5, 0.0, 0.0);
+  var n4 = vec3f(0.5, 0.0, 0.0);
+  if (fineF > 0.0 || microF > 0.0) {
+    n3 = styleCNoiseGrad(vec2f(q1.x * 2.0 - q1.y, q1.x + q1.y * 2.0) + vec2f(5.4, 1.9) + n2.yz * (0.24 * fineF));
+    n4 = styleCNoiseGrad(vec2f(q2.x + q2.y, q2.x - q2.y) + vec2f(2.9, 7.1) + n3.yz * (0.20 * fineF));
+  }
 
   // Un-rotate each octave's analytic gradient back to world xz (exact transpose M^T).
   let g0 = vec2f(n0.y + n0.z, n0.y - n0.z) * (0.075 * midF);
@@ -1307,29 +1338,27 @@ fn evalStyleCWater(p: vec3f, baseN: vec3f, dist: f32) -> StyleCWaterSurface {
   let v4 = (n4.x - 0.5) * fineF;
   let crestRaw = v0 * 0.76 + v1 * 0.72 + v2 * 0.68 + v3 * 0.62 + v4 * 0.45;
 
-  // Tight, crisp, separated pinpoint sparkles on sunlit fine ripple peaks (#1288). The sparkle reads its own unwarped
-  // octaves: the domain-warped n2..n4 bent their peaks into broad white hooks and loops beside the piers. Each octave is
-  // built from a lattice phase the CPU already wraps (patDeep0.zw 0.047, patWater0.xy 0.11, patDeep2.zw 0.19,
-  // patWater1.xy 0.37, all on p.xz) through an integer rotation, so it stays seamless across anchor hops, and each is
-  // settled to its mean before it is half a wavelength a pixel (pxSpan, cells a pixel spans), so it cannot alias into
-  // shimmer as the camera pans. Wavelengths: 0.95 m (mid), 0.37 m, 0.29 m, 0.19 m (near).
-  let nearSlope = length(g2 + g3 + g4);
-  let sM = styleCNoiseGrad(vec2f(q0.x - q0.y * 2.0, q0.x * 2.0 + q0.y) + vec2f(9.1, 0.6)).x;
-  let sA = styleCNoiseGrad(vec2f(q2.x + q2.y, q2.x - q2.y) + vec2f(6.3, 2.2)).x;
-  let sB = styleCNoiseGrad(vec2f(q1.x * 3.0 - q1.y, q1.x + q1.y * 3.0) + vec2f(0.8, 5.6)).x;
-  // Wavelengths in cells: sM 9.5, sA 3.7, sB 2.9, n5 1.9; each is gone by half of it.
+  // Tight, crisp, separated pinpoint sparkles on sunlit fine ripple peaks (#1288).
   let wM = (1.0 - smoothstep(2.8, 4.75, pxSpan)) * distCalm;
   let wA = 1.0 - smoothstep(1.0, 1.86, pxSpan);
   let wB = 1.0 - smoothstep(0.8, 1.43, pxSpan);
   let wC = 1.0 - smoothstep(0.5, 0.95, pxSpan);
-  let pMidSpark = mix(0.5, sM, wM);
-  let pNearSpark = mix(0.5, sA, wA) * 0.40 + mix(0.5, sB, wB) * 0.34 + mix(0.5, n5.x, wC) * 0.26;
-  // Peaks only, squared so a glint has a hard core and no soft halo: about 3% of near water sparkles (the warped
-  // fields lit about 9% in broad hooks), measured by a CPU Monte Carlo of this function.
-  let glintMid = pow(smoothstep(0.65, 0.81, pMidSpark), 2.0) * wM;
-  let glintNear = pow(smoothstep(0.59, 0.73, pNearSpark), 2.0) * max(wA, wB);
-  let crestTip = smoothstep(0.05, 0.34, v1 * 0.45 + v2 * 0.60 + v3 * 0.70 + v4 * 0.60);
-  let sparkRaw = max(glintNear, glintMid * 0.85) * (0.35 + 0.65 * smoothstep(0.03, 0.16, nearSlope)) * (0.25 + 0.75 * crestTip);
+  var sparkRaw = 0.0;
+  if (wM > 0.0 || wA > 0.0 || wB > 0.0) {
+    let nearSlope = length(g2 + g3 + g4);
+    let sM = select(0.5, styleCNoiseVal(vec2f(q0.x - q0.y * 2.0, q0.x * 2.0 + q0.y) + vec2f(9.1, 0.6)), wM > 0.0);
+    let sA = select(0.5, styleCNoiseVal(vec2f(q2.x + q2.y, q2.x - q2.y) + vec2f(6.3, 2.2)), wA > 0.0);
+    let sB = select(0.5, styleCNoiseVal(vec2f(q1.x * 3.0 - q1.y, q1.x + q1.y * 3.0) + vec2f(0.8, 5.6)), wB > 0.0);
+    let n5x = select(0.5, styleCNoiseVal(vec2f(q3.x + q3.y, q3.x - q3.y) + vec2f(4.2, 6.5)), wC > 0.0);
+    let pMidSpark = mix(0.5, sM, wM);
+    let pNearSpark = mix(0.5, sA, wA) * 0.40 + mix(0.5, sB, wB) * 0.34 + mix(0.5, n5x, wC) * 0.26;
+    let gm = smoothstep(0.65, 0.81, pMidSpark);
+    let gn = smoothstep(0.59, 0.73, pNearSpark);
+    let glintMid = gm * gm * wM;
+    let glintNear = gn * gn * max(wA, wB);
+    let crestTip = smoothstep(0.05, 0.34, v1 * 0.45 + v2 * 0.60 + v3 * 0.70 + v4 * 0.60);
+    sparkRaw = max(glintNear, glintMid * 0.85) * (0.35 + 0.65 * smoothstep(0.03, 0.16, nearSlope)) * (0.25 + 0.75 * crestTip);
+  }
 
   var out: StyleCWaterSurface;
   out.normal = normalize(baseN + vec3f(-grad.x, 0.0, -grad.y));
@@ -1358,6 +1387,17 @@ fn leafHash3(c: vec3i) -> f32 {
   h = (h ^ (h >> 15u)) * 0x2c1b3c6du;
   h = (h ^ (h >> 12u)) * 0x297a2d39u;
   return f32((h ^ (h >> 15u)) >> 8u) / 16777216.0;
+}
+
+fn leafSmooth3Val(p: vec3f) -> f32 {
+  let i = vec3i(floor(p));
+  let f = fract(p);
+  let u = f * f * (3.0 - 2.0 * f);
+  let n00 = mix(leafHash3(i), leafHash3(i + vec3i(1, 0, 0)), u.x);
+  let n10 = mix(leafHash3(i + vec3i(0, 1, 0)), leafHash3(i + vec3i(1, 1, 0)), u.x);
+  let n01 = mix(leafHash3(i + vec3i(0, 0, 1)), leafHash3(i + vec3i(1, 0, 1)), u.x);
+  let n11 = mix(leafHash3(i + vec3i(0, 1, 1)), leafHash3(i + vec3i(1, 1, 1)), u.x);
+  return mix(mix(n00, n10, u.y), mix(n01, n11, u.y), u.z);
 }
 
 fn leafSmooth3Grad(p: vec3f) -> vec4f {
@@ -1419,7 +1459,7 @@ fn evalLeafClusterDetail(
     // Multi-scale dappled leaf-cluster waves (coarse 45 cm bough lobes + fine 14 cm leaf tufts with analytic gradient).
     let pCoarse = wrapped * 0.24 + vec3f(windInfo.x * shimmer, 0.0, windInfo.y * shimmer);
     let pFine = wrapped * 0.72 + vec3f(0.0, shimmer * 0.6, 0.0);
-    let c0 = leafSmooth3Grad(pCoarse).x;
+    let c0 = leafSmooth3Val(pCoarse);
     let fg = leafSmooth3Grad(pFine);
     let f0 = fg.x;
     let fx = fg.y * 0.35;

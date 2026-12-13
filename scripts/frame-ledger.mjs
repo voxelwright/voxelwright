@@ -1,10 +1,10 @@
 #!/usr/bin/env node
 // The frame-cost ledger's runner (#704): where a race frame's milliseconds go, measured in the running SF page.
 //
-//   node scripts/frame-ledger.mjs --dist DIR [--out DIR] [--only calibrate,sweep,chain,ablate,cars,race,speed,sizes] [--reps 3]
+//   node scripts/frame-ledger.mjs --dist DIR [--overlay] [--out DIR] [--only calibrate,sweep,chain,ablate,cars,race,speed,sizes] [--reps 3]
 //        [--size 1920x1080] [--sizes 1280x720,3440x1440] [--scales 0.35,0.5,0.7,1] [--stations start,embarcadero,tunnel,broadway]
 //        [--ablate-at embarcadero,tunnel] [--ablate-scale 0.5] [--names gi,restir,...] [--quiet-within 900] [--lock 31]
-//        [--shared] [--paired giOff,restirOff --pairs 6]
+//        [--shared] [--paired giOff,restirOff --pairs 6] [--budget-vis-per-mp 16] [--budget-shade-per-mp 18]
 //        [--query tsr=legacy]   (more of the page's own query, for paired runs of one build: #704 times TSR's two resolves)
 //
 // The GPU is shared (engine/test/kit.mjs): the runner first waits up to --quiet-within seconds for every GPU turn
@@ -90,18 +90,36 @@ const { installRacePilot } = await import(join(root, 'scripts', 'race-pilot.mjs'
 
 const { values: opt } = parseArgs({
   options: {
-    dist: { type: 'string' }, out: { type: 'string', default: 'frame-ledger-out' }, only: { type: 'string', default: 'calibrate,sweep,chain,ablate,cars,race,speed,sizes' },
+    dist: { type: 'string' }, overlay: { type: 'boolean' }, out: { type: 'string', default: 'frame-ledger-out' }, only: { type: 'string', default: 'calibrate,sweep,chain,ablate,cars,race,speed,sizes' },
     size: { type: 'string', default: '1920x1080' }, sizes: { type: 'string', default: '1280x720,2560x1440,3440x1440' },
     scales: { type: 'string', default: '0.35,0.5,0.7,1' }, stations: { type: 'string', default: 'start,embarcadero,tunnel,broadway' },
     'ablate-at': { type: 'string', default: 'embarcadero,tunnel' }, 'quiet-within': { type: 'string', default: '1200' }, 'hold-min': { type: 'string', default: '15' }, 'rest-min': { type: 'string', default: '5' }, 'ablate-scale': { type: 'string', default: '0.5' }, names: { type: 'string' }, shared: { type: 'boolean' }, paired: { type: 'string' }, pairs: { type: 'string', default: '6' }, chain: { type: 'string', default: 'taa,froxelFog,far,pieces,people+signs+under+wheels+puffs+water+grass,lights,gi,shade' },
     reps: { type: 'string', default: '3' }, lock: { type: 'string', default: '31' },
     'march-at': { type: 'string', default: 'embarcadero' }, 'march-scales': { type: 'string', default: '0.5,0.8' }, 'march-parts': { type: 'string' },
+    'budget-vis-per-mp': { type: 'string' }, 'budget-shade-per-mp': { type: 'string' },
     query: { type: 'string', default: '' }, course: { type: 'string', default: 'bay-to-broadway' }, hour: { type: 'string', default: '22' }, fog: { type: 'string', default: '0.1' }, rain: { type: 'string', default: '0' }, report: { type: 'string' }, 'race-seconds': { type: 'string', default: '60' }, 'paired-burst': { type: 'string', default: '30' }, help: { type: 'boolean', short: 'h' },
   },
 })
 if (opt.help) { console.log(readFileSync(fileURLToPath(import.meta.url), 'utf8').split('\n').filter((l) => l.startsWith('//')).map((l) => l.slice(3)).join('\n')); process.exit(0) }
 const say = (s) => console.log(`frame-ledger: ${s}`)
 const only = new Set(opt.paired ? ['paired', ...(opt.only.includes('census') && opt.only !== 'calibrate,sweep,chain,ablate,cars,race,speed,sizes' ? ['census'] : [])] : opt.only.split(',').filter(Boolean))
+const requestedBudgets = [
+  ['vis', opt['budget-vis-per-mp']],
+  ['shade', opt['budget-shade-per-mp']],
+].filter(([, v]) => v !== undefined)
+if (requestedBudgets.length && !opt.report) {
+  for (const [partName, rawCeiling] of requestedBudgets) {
+    const ceiling = Number(rawCeiling)
+    if (!Number.isFinite(ceiling) || ceiling <= 0) {
+      say(`FAIL: invalid --budget-${partName}-per-mp value ${JSON.stringify(rawCeiling)} (expected positive ms/MP number)`)
+      process.exit(1)
+    }
+  }
+  if (!only.has('march')) {
+    say(`FAIL: ${requestedBudgets.map(([p]) => `--budget-${p}-per-mp`).join(', ')} requested without --only march; refusing to pass unmeasured`)
+    process.exit(1)
+  }
+}
 const REPS = Number(opt.reps), LOCK = Number(opt.lock)
 /** The short and the long burst of a measurement, frames. */
 const BURST = [6, 30]
@@ -348,9 +366,10 @@ try {
   ledger.quiet = opt.shared ? 'not asked for (--shared): one ordinary turn, beside whoever else drew; only paired differences mean anything' : quietBack ? `every GPU turn was held while measuring, in stretches of at most ${opt['hold-min']} min with ${opt['rest-min']} min between` : `not had${within > 0 ? ` in ${opt['quiet-within']} s` : ' (not asked for)'}`
   say(`quiet: ${ledger.quiet}`)
   const { resolveSfDist } = await import(join(engine, 'studio', 'game-hub.mjs'))
-  const { plain } = await import(join(engine, 'player', 'serve.mjs'))
   const dist = await resolveSfDist(opt.dist, engine)
-  const site = await plain(dist, '127.0.0.1', 0)
+  const site = opt.overlay
+    ? await (await import(join(engine, 'test', 'sf-overlay.mjs'))).overlay(dist, engine)
+    : await (await import(join(engine, 'player', 'serve.mjs'))).plain(dist, '127.0.0.1', 0)
   stopServer = site.stop
   const [vw, vh] = opt.size.split('x').map(Number)
   browser = await kit.launchChrome({ ...kit.CHROME, headless: false })
@@ -702,6 +721,19 @@ try {
     })
     ledger.experiments.march = { at: station, scales: sc, shadeKey: baseKey, baseline, baselineFit: sc.length > 1 ? fit(mp, baseline.map((b) => b.burstMs)) : { fixedMs: null, perMP: r2(baseline[0].burstMs / mp[0]) }, look: base[0][0].look, active: base[0][0].active, parts: result }
     for (const p of result) say(`  march without ${p.part}: saves ${p.saved.join(' / ')} ms at ${sc.join(' / ')} = ${p.fit.fixedMs} + ${p.fit.perMP} x MP${p.contended ? ' CONTENDED' : ''}${p.wrongPipeline ? ' ANOTHER PIPELINE DREW' : ''}${p.unsettled ? ` UNSETTLED x${p.unsettled}` : ''}`)
+    const budgetChecks = []
+    for (const [partName, rawCeiling] of requestedBudgets) {
+      const ceiling = Number(rawCeiling)
+      const entry = result.find((p) => p.part === partName)
+      const measured = entry?.fit?.perMP
+      const ok = Boolean(entry) && Number.isFinite(measured) && measured <= ceiling
+      budgetChecks.push({ part: partName, perMP: Number.isFinite(measured) ? measured : null, ceilingPerMP: ceiling, ok, reason: !entry ? 'part-missing' : !Number.isFinite(measured) ? 'non-finite-fit' : undefined })
+      say(`  budget ${partName}: ${Number.isFinite(measured) ? `${measured} ms/MP` : 'UNMEASURED'} <= ${ceiling} ms/MP -> ${ok ? 'PASS' : 'FAIL'}`)
+    }
+    if (budgetChecks.length) {
+      ledger.experiments.march.budgets = budgetChecks
+      if (budgetChecks.some((b) => !b.ok)) process.exitCode = 1
+    }
   })
 
   /** The race as a player starts it (scripts/frame-pace.mjs `driveRace`): F6, the course, Enter. Returns in the countdown. */

@@ -68,6 +68,27 @@ export const NEAR_PROBES = new URLSearchParams(globalThis.location?.search ?? ''
  */
 export const LAZY_MIRROR_SKY = new URLSearchParams(globalThis.location?.search ?? '').get('lazysky') !== '0'
 
+// Precomputed WGSL constant tables (eliminates per-pixel transcendental/normalize ops & local var arrays on Metal, #1597).
+const SUN_VOGEL_8_WGSL = `const SUN_VOGEL_8 = array<vec2f, 8>(${Array.from({ length: 8 }, (_, k) => {
+  const rad = Math.sqrt((k + 0.5) * 0.125)
+  const ang = k * 2.3999632 + 0.35
+  return `vec2f(${(Math.cos(ang) * rad).toFixed(7)}, ${(Math.sin(ang) * rad).toFixed(7)})`
+}).join(', ')});`
+const KRING_OFF_LIST = [[2, 0], [2, 2], [0, 2], [-2, 2], [-2, 0], [-2, -2], [0, -2], [2, -2]] as const
+const KRING_WGSL = `const KRING_OFF = array<vec2i, 8>(${KRING_OFF_LIST.map(([x, z]) => `vec2i(${x}, ${z})`).join(', ')});
+const KRING_DIR = array<vec2f, 8>(${KRING_OFF_LIST.map(([x, z]) => {
+  const inv = 1 / Math.hypot(x, z)
+  return `vec2f(${(x * inv).toFixed(7)}, ${(z * inv).toFixed(7)})`
+}).join(', ')});`
+const RING_OFF_LIST = [[5, 0], [4, 2], [3, 3], [2, 4], [0, 5], [-2, 4], [-3, 3], [-4, 2]] as const
+const RING_WGSL = `const RING_OFF = array<vec2i, 8>(${RING_OFF_LIST.map(([x, z]) => `vec2i(${x}, ${z})`).join(', ')});
+const RING_DIR = array<vec2f, 8>(${RING_OFF_LIST.map(([x, z]) => {
+  const inv = 1 / Math.hypot(x, z)
+  return `vec2f(${(x * inv).toFixed(7)}, ${(z * inv).toFixed(7)})`
+}).join(', ')});`
+const BESIDE4_WGSL = `const BESIDE4 = array<vec3i, 4>(vec3i(1, 0, 0), vec3i(-1, 0, 0), vec3i(0, 0, 1), vec3i(0, 0, -1));`
+const AROUND13_WGSL = `const AROUND13 = array<vec3i, 13>(vec3i(3,0,0), vec3i(0,3,0), vec3i(0,0,3), vec3i(2,2,0), vec3i(2,-2,0), vec3i(2,0,2), vec3i(2,0,-2), vec3i(0,2,2), vec3i(0,2,-2), vec3i(2,2,2), vec3i(2,2,-2), vec3i(2,-2,2), vec3i(2,-2,-2));`
+
 // A stepped sash can cross the active image edge inside a larger allocation.
 export const DISPLAY_CUT_WGSL = /* wgsl */ `
 fn onScreenPane(p: vec2i, res: vec2i) -> bool {
@@ -196,6 +217,7 @@ override USE_BRICK_SURFACE: bool = false;
 override USE_GROUND_TRAILS: bool = false;
 override USE_FOLIAGE_SHADE: bool = false;
 override USE_LAYERED_ASPHALT: bool = true;
+override USE_STUDIO_PODIUM: bool = false;
 override AUTOTILE: bool = true;
 override TERRACE_SUN: bool = true;
 // Debug only (#704, scripts/frame-ledger.mjs \`march\`): parts of shading left out for costing them, as bits. The
@@ -243,6 +265,9 @@ var<private> nearLevel: u32;
 var<private> nearBlock: vec3i;
 var<private> nearEntry: u32;
 var<private> nearMid: u32;
+var<private> nearMidLo: u32;
+var<private> nearMidHi: u32;
+var<private> nearMidChild: u32;
 fn nearSeek(c: vec3i, L: u32) {
   let block = c >> vec3u(4u);
   if (!nearHeld || L != nearLevel || any(block != nearBlock)) {
@@ -252,13 +277,29 @@ fn nearSeek(c: vec3i, L: u32) {
     nearEntry = entry;
     if (entry == 0u) { nearMid = 0u; }
     else if ((entry & UNIFORM) != 0u) { nearMid = select(0u, 1u, (entry & 0xffffu) != 0u); }
-    else { nearMid = midOf(entry, pool[entry], pool[entry + 1u], pool[entry + 2u], c); }
+    else {
+      let mid = midOf(entry, pool[entry], pool[entry + 1u], pool[entry + 2u], c);
+      nearMid = mid;
+      if (mid >= 2u) {
+        nearMidLo = pool[mid];
+        nearMidHi = pool[mid + 1u];
+        nearMidChild = entry + (pool[mid + 2u] & 0xfffffu);
+      }
+    }
   }
 }
 fn solidNear(c: vec3i, L: u32) -> bool {
   if (!NEAR_PROBES) { if ((SHADE_CUT & 4096u) != 0u) { tally += 1u; } return solidAt(c, L); }
   nearSeek(c, L);
-  return solidInMid(nearEntry, nearMid, c);
+  if (nearMid < 2u) { return nearMid == 1u; }
+  let cl = vec3u(c >> vec3u(2u)) & vec3u(3u);
+  let bit = cl.x + 4u * cl.z + 16u * cl.y;
+  if (!has(nearMidLo, nearMidHi, bit)) { return false; }
+  let leaf = nearMidChild + 4u * before(nearMidLo, nearMidHi, bit);
+  let lInfo = pool[leaf + 3u];
+  if ((lInfo & UNIFORM) != 0u) { return (lInfo & 0xffffu) != 0u; }
+  let cc = vec3u(c) & vec3u(3u);
+  return has(pool[leaf], pool[leaf + 1u], cc.x + 4u * cc.z + 16u * cc.y);
 }
 // \`kindAt\`'s answer the same way (a block all of one kind answers 1, as it does there).
 fn kindNear(c: vec3i, L: u32) -> u32 {
@@ -267,14 +308,13 @@ fn kindNear(c: vec3i, L: u32) -> u32 {
   let entry = nearEntry;
   if (entry == 0u) { return 0u; }
   if ((entry & UNIFORM) != 0u) { return entry & 0xffffu; }
-  let mid = nearMid;
-  if (mid < 2u) { return mid; }
+  if (nearMid < 2u) { return nearMid; }
   let cl = vec3u(c >> vec3u(2u)) & vec3u(3u);
-  let midLo = pool[mid]; let midHi = pool[mid + 1u];
   let bit = cl.x + 4u * cl.z + 16u * cl.y;
-  if (!has(midLo, midHi, bit)) { return 0u; }
-  let leaf = entry + (pool[mid + 2u] & 0xfffffu) + 4u * before(midLo, midHi, bit);
-  if ((pool[leaf + 3u] & UNIFORM) != 0u) { return pool[leaf + 3u] & 0xffffu; }
+  if (!has(nearMidLo, nearMidHi, bit)) { return 0u; }
+  let leaf = nearMidChild + 4u * before(nearMidLo, nearMidHi, bit);
+  let lInfo = pool[leaf + 3u];
+  if ((lInfo & UNIFORM) != 0u) { return lInfo & 0xffffu; }
   let leafLo = pool[leaf]; let leafHi = pool[leaf + 1u];
   let cc = vec3u(c) & vec3u(3u);
   let cell = cc.x + 4u * cc.z + 16u * cc.y;
@@ -282,16 +322,22 @@ fn kindNear(c: vec3i, L: u32) -> u32 {
   let nth = before(leafLo, leafHi, cell);
   return (pool[entry + pool[leaf + 2u] + (nth >> 1u)] >> (16u * (nth & 1u))) & 0xffffu;
 }
+${SUN_VOGEL_8_WGSL}
+${KRING_WGSL}
+${RING_WGSL}
+${BESIDE4_WGSL}
+${AROUND13_WGSL}
 ${VIS_PACK_WGSL}
 ${VIS_SURF_TAG_WGSL}
 ${HOVER_HIGHLIGHT_WGSL}
 
 // Lean octree ray-march used ONLY by shadow fallback (sunMap miss / K mode) and MIRRORS reflection rays.
-// Strips FAR_MODEL, through, and plain checks so Pass 2 stays tiny and fast to compile on Metal.
+// Strips FAR_MODEL, through, plain checks, and 20-VGPR Level copy so Pass 2 stays low-register on Apple Silicon (#1597).
 fn shadeMarch(ro: vec3f, rd: vec3f, t0: f32, level0: u32, most: u32, wide: f32, spread: f32, rough: bool, eyed: bool) -> Hit {
   var hit: Hit;
   hit.t = -1.0;
   let inv = 1.0 / rd;
+  let negSign = -sign(rd);
   let ahead = max(sign(rd), vec3f(0.0));
   let toward = vec3i(sign(rd));
   var t = t0;
@@ -303,9 +349,11 @@ fn shadeMarch(ro: vec3f, rd: vec3f, t0: f32, level0: u32, most: u32, wide: f32, 
   var supLo = 0u; var supHi = 0u;
   var entry = 0u; var rootLo = 0u; var rootHi = 0u; var rootChild = 0u;
   var midLo = 0u; var midHi = 0u; var midChild = 0u;
-  var leafLo = 0u; var leafHi = 0u; var leafChild = 0u;
-  var lv: Level;
+  var lvScale = 1.0;
+  var lvCellY = 0;
+  var lvWrap = vec3u(0u);
   var q0 = vec3f(0.0);
+  var rdS = vec3f(0.0);
   var k = vec3f(0.0);
   var eps = 0.0;
   var leaveAt = 0.0;
@@ -315,10 +363,14 @@ fn shadeMarch(ro: vec3f, rd: vec3f, t0: f32, level0: u32, most: u32, wide: f32, 
     work++;
     if (fresh) {
       if (L >= g.levels) { break; }
-      lv = g.level[L];
-      q0 = (ro - lv.boxMin) * lv.scale;
-      k = inv / lv.scale;
-      eps = 0.002 / lv.scale;
+      let lv = g.level[L];
+      lvScale = lv.scale;
+      lvCellY = lv.cells.y;
+      lvWrap = lv.wrap;
+      q0 = (ro - lv.boxMin) * lvScale;
+      rdS = rd * lvScale;
+      k = inv / lvScale;
+      eps = 0.002 / lvScale;
       last = vec3i(lv.boxSize) - 1;
       let a = -q0 * k;
       let b = (lv.boxSize - q0) * k;
@@ -341,36 +393,34 @@ fn shadeMarch(ro: vec3f, rd: vec3f, t0: f32, level0: u32, most: u32, wide: f32, 
       }
     }
     if (t >= leaveAt) { L += select(1u, 2u, rough && L > level0); fresh = true; continue; }
-    let q = q0 + rd * (t * lv.scale);
+    let q = q0 + rdS * t;
     let c = clamp(vec3i(floor(q)), vec3i(0), last);
     let moved = c ^ held;
     let apart = u32(moved.x | moved.y | moved.z);
     if (apart >= 64u) { have = 0u; } else if (apart >= 16u) { have = min(have, 1u); } else if (apart >= 4u) { have = min(have, 2u); }
     held = c;
-    let width = (wide + spread * t) * lv.scale;
+    let width = (wide + spread * t) * lvScale;
     var size = 0;
     var low = c;
     var kind = 0u;
-    var skip = -1.0;
-    var face = vec3f(0.0);
     if (have == 0u) {
       let kSec = c >> vec3u(6u);
-      let w = (vec3u(kSec) + lv.wrap) & (GRID - 1u);
+      let w = (vec3u(kSec) + lvWrap) & (GRID - 1u);
       let base = L * STRIDE;
       let sup = w >> vec3u(2u);
-      var roofTop = f32(bitcast<i32>(top[base + BLOCK_ROOFS + sup.x + (GRID.x >> 2u) * sup.z]) - lv.cells.y);
+      var roofTop = f32(bitcast<i32>(top[base + BLOCK_ROOFS + sup.x + (GRID.x >> 2u) * sup.z]) - lvCellY);
       var across = 256.0;
       var corner = vec2f((kSec.xz - vec2i(w.xz & vec2u(3u))) * 64);
       if (q.y <= roofTop) {
-        roofTop = f32(bitcast<i32>(top[base + ROOFS + w.x + GRID.x * w.z]) - lv.cells.y);
+        roofTop = f32(bitcast<i32>(top[base + ROOFS + w.x + GRID.x * w.z]) - lvCellY);
         across = 64.0;
         corner = vec2f(kSec.xz * 64);
       }
       if (q.y > roofTop) {
         let o = ((corner + ahead.xz * across) - q0.xz) * k.xz;
         let leave = min(o.x, o.y);
-        if (q0.y + rd.y * (leave * lv.scale) > roofTop) {
-          n = -sign(rd) * vec3f(f32(o.x <= leave), 0.0, f32(o.y <= leave));
+        if (q0.y + rdS.y * leave > roofTop) {
+          n = negSign * vec3f(f32(o.x <= leave), 0.0, f32(o.y <= leave));
           t = min(max(leave, t), leaveAt) + eps;
           continue;
         }
@@ -410,12 +460,16 @@ fn shadeMarch(ro: vec3f, rd: vec3f, t0: f32, level0: u32, most: u32, wide: f32, 
           } else {
             rootLo = pool[entry]; rootHi = pool[entry + 1u]; rootChild = entry + (child & 0xfffffu);
             have = 1u;
-            if (enter > t) { skip = enter; face = vec3f(m.near >= vec3f(enter)); }
+            if (enter > t) {
+              n = negSign * vec3f(m.near >= vec3f(enter));
+              t = enter + eps;
+              continue;
+            }
           }
         }
       }
     }
-    if (have == 1u && skip < 0.0) {
+    if (have == 1u) {
       let kMid = c >> vec3u(4u);
       let cc = vec3u(kMid) & vec3u(3u);
       let bit = cc.x + 4u * cc.z + 16u * cc.y;
@@ -438,11 +492,16 @@ fn shadeMarch(ro: vec3f, rd: vec3f, t0: f32, level0: u32, most: u32, wide: f32, 
         } else {
           midLo = pool[node]; midHi = pool[node + 1u]; midChild = entry + (child & 0xfffffu);
           have = 2u;
-          if (enter > t) { skip = enter; face = vec3f(m.near >= vec3f(enter)); }
+          if (enter > t) {
+            n = negSign * vec3f(m.near >= vec3f(enter));
+            t = enter + eps;
+            continue;
+          }
         }
       }
     }
-    if (have == 2u && skip < 0.0 && size == 0 && kind == 0u) {
+    var cell = c;
+    if (have == 2u && size == 0 && kind == 0u) {
       let kLeaf = c >> vec3u(2u);
       let cc = vec3u(kLeaf) & vec3u(3u);
       let bit = cc.x + 4u * cc.z + 16u * cc.y;
@@ -462,57 +521,56 @@ fn shadeMarch(ro: vec3f, rd: vec3f, t0: f32, level0: u32, most: u32, wide: f32, 
           size = 4;
           low = kLeaf * 4;
         } else {
-          leafLo = pool[node]; leafHi = pool[node + 1u]; leafChild = entry + pool[node + 2u];
-          have = 3u;
-          if (enter > t) { skip = enter; face = vec3f(m.near >= vec3f(enter)); }
+          if (enter > t) {
+            n = negSign * vec3f(m.near >= vec3f(enter));
+            t = enter + eps;
+            if (t >= leaveAt) { continue; }
+            cell = clamp(vec3i(floor(q0 + rdS * t)), kLeaf * 4, kLeaf * 4 + 3);
+          }
+          let leafLo = pool[node];
+          let leafHi = pool[node + 1u];
+          let leafChild = entry + pool[node + 2u];
+          var side = ((vec3f(cell) + ahead) - q0) * k;
+          let each = abs(k);
+          loop {
+            let lcc = vec3u(cell) & vec3u(3u);
+            let lbit = lcc.x + 4u * lcc.z + 16u * lcc.y;
+            if (has(leafLo, leafHi, lbit)) {
+              let nth = before(leafLo, leafHi, lbit);
+              kind = ((pool[leafChild + (nth >> 1u)] >> (16u * (nth & 1u))) & 0xffffu) | 0x10000u;
+              ${world.options.bricks && deps.INLOOP ? fine.BLOCK : 'break;'}
+            }
+            if (side.x <= side.y && side.x <= side.z) {
+              t = side.x; side.x += each.x; cell.x += toward.x; n = vec3f(-f32(toward.x), 0.0, 0.0);
+            } else if (side.y <= side.z) {
+              t = side.y; side.y += each.y; cell.y += toward.y; n = vec3f(0.0, -f32(toward.y), 0.0);
+            } else {
+              t = side.z; side.z += each.z; cell.z += toward.z; n = vec3f(0.0, 0.0, -f32(toward.z));
+            }
+            if (any((cell >> vec3u(2u)) != kLeaf)) { break; }
+            work++;
+          }
+          if (kind == 0u) { t += eps; continue; }
         }
       }
-    }
-    if (skip >= 0.0) {
-      n = -sign(rd) * face;
-      t = skip + eps;
-      continue;
-    }
-    var cell = c;
-    if (have == 3u && size == 0 && kind == 0u) {
-      let leaf = c >> vec3u(2u);
-      var side = ((vec3f(cell) + ahead) - q0) * k;
-      let each = abs(k);
-      loop {
-        let cc = vec3u(cell) & vec3u(3u);
-        let bit = cc.x + 4u * cc.z + 16u * cc.y;
-        if (has(leafLo, leafHi, bit)) {
-          let nth = before(leafLo, leafHi, bit);
-          kind = ((pool[leafChild + (nth >> 1u)] >> (16u * (nth & 1u))) & 0xffffu) | 0x10000u;
-          ${world.options.bricks && deps.INLOOP ? fine.BLOCK : 'break;'}
-        }
-        if (side.x <= side.y && side.x <= side.z) {
-          t = side.x; side.x += each.x; cell.x += toward.x; n = vec3f(-f32(toward.x), 0.0, 0.0);
-        } else if (side.y <= side.z) {
-          t = side.y; side.y += each.y; cell.y += toward.y; n = vec3f(0.0, -f32(toward.y), 0.0);
-        } else {
-          t = side.z; side.z += each.z; cell.z += toward.z; n = vec3f(0.0, 0.0, -f32(toward.z));
-        }
-        if (any((cell >> vec3u(2u)) != leaf)) { break; }
-        work++;
-      }
-      if (kind == 0u) { t += eps; continue; }
     }
     if (kind != 0u) {
       hit.t = t;
       hit.kind = kind & 0xffffu;
       hit.n = n;
       hit.level = L;
-      hit.cell = cell + lv.cells;
-      return hit;
+      hit.cell = cell + g.level[L].cells;
+      break;
     }
     let out = ((vec3f(low) + ahead * f32(size)) - q0) * k;
     let next = min(out.x, min(out.y, out.z));
-    n = -sign(rd) * vec3f(out <= vec3f(next));
+    n = negSign * vec3f(out <= vec3f(next));
     t = min(max(next, t), leaveAt) + eps;
   }
-  hit.level = min(L, g.levels - 1u);
-  hit.left = L >= g.levels;
+  if (hit.t < 0.0) {
+    hit.level = min(L, g.levels - 1u);
+    hit.left = L >= g.levels;
+  }
   return hit;
 }
 ${world.options.bricks ? fine.FINER + (deps.INLOOP ? '' : fine.REFINE.replace('march(ro, rd, leave, hit.level, most, wide, spread, rough, false, eyed)', 'shadeMarch(ro, rd, leave, hit.level, most, wide, spread, rough, eyed)')) : ''}
@@ -554,89 +612,126 @@ ${deps.sunlitText(!!world.options.fineSun)}
 ${deps.FOG}
 ${GTAO_WGSL}
 
-fn sampleGtao(px: vec2i, linearZ: f32, v0Center: vec4u) -> f32 {
+fn pow6(x: f32) -> f32 {
+  let x2 = x * x;
+  return x2 * x2 * x2;
+}
+
+struct GtaoSample {
+  ao: f32,
+  p: vec4f,
+  b0: vec2i,
+  b1: vec2i,
+  frac: vec2f,
+  hasHalf: bool,
+}
+
+// Single-exit branchless 4-tap bilateral GTAO upsample; exports its 4 vis0Tex voxel-plane weights
+// so half-res GI & ReSTIR reuse them with zero extra vis0Tex loads and zero SIMD parity divergence (#1597).
+fn sampleGtaoWithPlanes(px: vec2i, linearZ: f32, v0Center: vec4u) -> GtaoSample {
+  var out = GtaoSample(1.0, vec4f(1.0), vec2i(0), vec2i(0), vec2f(0.0), false);
   let aoDim = vec2i(shadeExtra.gtaoInfo.xy);
   let maxAo = max(aoDim - vec2i(1), vec2i(0));
   if (shadeExtra.gtaoInfo.z < 0.5) {
-    return clamp(textureLoad(gtaoTex, clamp(px, vec2i(0), maxAo), 0).r, 0.0, 1.0);
+    out.ao = clamp(textureLoad(gtaoTex, clamp(px, vec2i(0), maxAo), 0).r, 0.0, 1.0);
+  } else {
+    let maxFull = max(vec2i(g.res) - vec2i(1), vec2i(0));
+    let f = vec2f(px) * 0.5;
+    let b0 = clamp(vec2i(floor(f)), vec2i(0), maxAo);
+    let b1 = min(b0 + vec2i(1), maxAo);
+    let frac = clamp(f - vec2f(b0), vec2f(0.0), vec2f(1.0));
+    let c10 = vec2i(b1.x, b0.y);
+    let c01 = vec2i(b0.x, b1.y);
+    let t00 = textureLoad(gtaoTex, b0, 0);
+    let t10 = textureLoad(gtaoTex, c10, 0);
+    let t01 = textureLoad(gtaoTex, c01, 0);
+    let t11 = textureLoad(gtaoTex, b1, 0);
+    let p00 = sameVoxelPlane(v0Center, textureLoad(vis0Tex, min(b0 * 2, maxFull), 0));
+    let p10 = sameVoxelPlane(v0Center, textureLoad(vis0Tex, min(c10 * 2, maxFull), 0));
+    let p01 = sameVoxelPlane(v0Center, textureLoad(vis0Tex, min(c01 * 2, maxFull), 0));
+    let p11 = sameVoxelPlane(v0Center, textureLoad(vis0Tex, min(b1 * 2, maxFull), 0));
+    let invSig = 1.0 / max(linearZ * 0.06, 0.5);
+    let omx = 1.0 - frac.x;
+    let omy = 1.0 - frac.y;
+    let w00 = omx * omy * exp(-abs(t00.g - linearZ) * invSig) * p00;
+    let w10 = frac.x * omy * exp(-abs(t10.g - linearZ) * invSig) * p10;
+    let w01 = omx * frac.y * exp(-abs(t01.g - linearZ) * invSig) * p01;
+    let w11 = frac.x * frac.y * exp(-abs(t11.g - linearZ) * invSig) * p11;
+    let wSum = w00 + w10 + w01 + w11;
+    let aoVal = select(t00.r, (t00.r * w00 + t10.r * w10 + t01.r * w01 + t11.r * w11) / max(wSum, 1e-5), wSum > 1e-5);
+    out = GtaoSample(clamp(aoVal, 0.0, 1.0), vec4f(p00, p10, p01, p11), b0, b1, frac, true);
   }
-  // Half-res texel (ax, ay) sits at full-res pixel (2*ax, 2*ay); 4-tap depth + voxel plane-ID bilateral upsample.
-  let maxFull = max(vec2i(g.res) - vec2i(1), vec2i(0));
-  let f = vec2f(px) * 0.5;
-  let b0 = clamp(vec2i(floor(f)), vec2i(0), maxAo);
-  let b1 = min(b0 + vec2i(1), maxAo);
-  let frac = clamp(f - vec2f(b0), vec2f(0.0), vec2f(1.0));
-  let c00 = b0;
-  let c10 = vec2i(b1.x, b0.y);
-  let c01 = vec2i(b0.x, b1.y);
-  let c11 = b1;
-  let t00 = textureLoad(gtaoTex, c00, 0);
-  let t10 = textureLoad(gtaoTex, c10, 0);
-  let t01 = textureLoad(gtaoTex, c01, 0);
-  let t11 = textureLoad(gtaoTex, c11, 0);
-  let p00 = sameVoxelPlane(v0Center, textureLoad(vis0Tex, min(c00 * 2, maxFull), 0));
-  let p10 = sameVoxelPlane(v0Center, textureLoad(vis0Tex, min(c10 * 2, maxFull), 0));
-  let p01 = sameVoxelPlane(v0Center, textureLoad(vis0Tex, min(c01 * 2, maxFull), 0));
-  let p11 = sameVoxelPlane(v0Center, textureLoad(vis0Tex, min(c11 * 2, maxFull), 0));
-  let invSig = 1.0 / max(linearZ * 0.06, 0.5);
-  let w00 = (1.0 - frac.x) * (1.0 - frac.y) * exp(-abs(t00.g - linearZ) * invSig) * p00;
-  let w10 = frac.x * (1.0 - frac.y) * exp(-abs(t10.g - linearZ) * invSig) * p10;
-  let w01 = (1.0 - frac.x) * frac.y * exp(-abs(t01.g - linearZ) * invSig) * p01;
-  let w11 = frac.x * frac.y * exp(-abs(t11.g - linearZ) * invSig) * p11;
-  let wSum = w00 + w10 + w01 + w11;
-  if (wSum <= 1e-5) { return clamp(t00.r, 0.0, 1.0); }
-  return clamp((t00.r * w00 + t10.r * w10 + t01.r * w01 + t11.r * w11) / wSum, 0.0, 1.0);
+  return out;
 }
 
-// 4-tap depth + normal + voxel plane-ID bilateral upsample from half-res GI / ReSTIR-DI targets.
-fn sampleHalfBilateral(tex: texture_2d<f32>, px: vec2i, n: vec3f, linearZ: f32, v0Center: vec4u) -> vec4f {
+fn sampleGtao(px: vec2i, linearZ: f32, v0Center: vec4u) -> f32 {
+  return sampleGtaoWithPlanes(px, linearZ, v0Center).ao;
+}
+
+struct HalfBilateral {
+  b0: vec2i,
+  b1: vec2i,
+  w: vec4f,
+}
+
+// Single-exit branchless 4-tap depth + normal + voxel plane-ID bilateral weight solver (#1597).
+// Reuses vis0Tex plane weights from sampleGtaoWithPlanes when half-res dimensions match (0 extra vis0Tex loads)
+// and executes straight-line with zero SIMD parity divergence across 8x4 pixel quads.
+fn computeHalfBilateral(px: vec2i, n: vec3f, linearZ: f32, v0Center: vec4u, gtaoCache: GtaoSample) -> HalfBilateral {
   let hDim = vec2i(shadeExtra.moonshotInfo.xy);
   let maxH = max(hDim - vec2i(1), vec2i(0));
-  let maxFull = max(vec2i(g.res) - vec2i(1), vec2i(0));
-  let f = vec2f(px) * 0.5;
-  let b0 = clamp(vec2i(floor(f)), vec2i(0), maxH);
-  let b1 = min(b0 + vec2i(1), maxH);
-  let frac = clamp(f - vec2f(b0), vec2f(0.0), vec2f(1.0));
-  let c00 = b0;
+  var b0 = gtaoCache.b0;
+  var b1 = gtaoCache.b1;
+  var frac = gtaoCache.frac;
+  var p4 = gtaoCache.p;
+  if (!gtaoCache.hasHalf || any(vec2i(shadeExtra.gtaoInfo.xy) != hDim)) {
+    let maxFull = max(vec2i(g.res) - vec2i(1), vec2i(0));
+    let f = vec2f(px) * 0.5;
+    b0 = clamp(vec2i(floor(f)), vec2i(0), maxH);
+    b1 = min(b0 + vec2i(1), maxH);
+    frac = clamp(f - vec2f(b0), vec2f(0.0), vec2f(1.0));
+    p4 = vec4f(
+      sameVoxelPlane(v0Center, textureLoad(vis0Tex, min(b0 * 2, maxFull), 0)),
+      sameVoxelPlane(v0Center, textureLoad(vis0Tex, min(vec2i(b1.x, b0.y) * 2, maxFull), 0)),
+      sameVoxelPlane(v0Center, textureLoad(vis0Tex, min(vec2i(b0.x, b1.y) * 2, maxFull), 0)),
+      sameVoxelPlane(v0Center, textureLoad(vis0Tex, min(b1 * 2, maxFull), 0)),
+    );
+  }
   let c10 = vec2i(b1.x, b0.y);
   let c01 = vec2i(b0.x, b1.y);
-  let c11 = b1;
-  let g00 = textureLoad(halfGeomTex, c00, 0);
+  let g00 = textureLoad(halfGeomTex, b0, 0);
   let g10 = textureLoad(halfGeomTex, c10, 0);
   let g01 = textureLoad(halfGeomTex, c01, 0);
-  let g11 = textureLoad(halfGeomTex, c11, 0);
-  let p00 = sameVoxelPlane(v0Center, textureLoad(vis0Tex, min(c00 * 2, maxFull), 0));
-  let p10 = sameVoxelPlane(v0Center, textureLoad(vis0Tex, min(c10 * 2, maxFull), 0));
-  let p01 = sameVoxelPlane(v0Center, textureLoad(vis0Tex, min(c01 * 2, maxFull), 0));
-  let p11 = sameVoxelPlane(v0Center, textureLoad(vis0Tex, min(c11 * 2, maxFull), 0));
+  let g11 = textureLoad(halfGeomTex, b1, 0);
   let invSig = 1.0 / max(linearZ * 0.08, 1.0);
-  let n00 = pow(max(dot(g00.xyz, n), 0.0), 6.0);
-  let n10 = pow(max(dot(g10.xyz, n), 0.0), 6.0);
-  let n01 = pow(max(dot(g01.xyz, n), 0.0), 6.0);
-  let n11 = pow(max(dot(g11.xyz, n), 0.0), 6.0);
-  let w00 = select(0.0, (1.0 - frac.x) * (1.0 - frac.y) * exp(-abs(g00.w - linearZ) * invSig) * n00 * p00, g00.w > 0.0);
-  let w10 = select(0.0, frac.x * (1.0 - frac.y) * exp(-abs(g10.w - linearZ) * invSig) * n10 * p10, g10.w > 0.0);
-  let w01 = select(0.0, (1.0 - frac.x) * frac.y * exp(-abs(g01.w - linearZ) * invSig) * n01 * p01, g01.w > 0.0);
-  let w11 = select(0.0, frac.x * frac.y * exp(-abs(g11.w - linearZ) * invSig) * n11 * p11, g11.w > 0.0);
+  let omx = 1.0 - frac.x;
+  let omy = 1.0 - frac.y;
+  let w00 = select(0.0, omx * omy * exp(-abs(g00.w - linearZ) * invSig) * pow6(max(dot(g00.xyz, n), 0.0)) * p4.x, g00.w > 0.0);
+  let w10 = select(0.0, frac.x * omy * exp(-abs(g10.w - linearZ) * invSig) * pow6(max(dot(g10.xyz, n), 0.0)) * p4.y, g10.w > 0.0);
+  let w01 = select(0.0, omx * frac.y * exp(-abs(g01.w - linearZ) * invSig) * pow6(max(dot(g01.xyz, n), 0.0)) * p4.z, g01.w > 0.0);
+  let w11 = select(0.0, frac.x * frac.y * exp(-abs(g11.w - linearZ) * invSig) * pow6(max(dot(g11.xyz, n), 0.0)) * p4.w, g11.w > 0.0);
   let wSum = w00 + w10 + w01 + w11;
-  let v00 = textureLoad(tex, c00, 0);
-  let v10 = textureLoad(tex, c10, 0);
-  let v01 = textureLoad(tex, c01, 0);
-  let v11 = textureLoad(tex, c11, 0);
-  if (wSum > 1e-5) {
-    return (v00 * w00 + v10 * w10 + v01 * w01 + v11 * w11) / wSum;
+  var outW = vec4f(w00, w10, w01, w11) / max(wSum, 1e-5);
+  if (wSum <= 1e-5) {
+    let d00 = select(1e9, abs(g00.w - linearZ) + select(50.0, 0.0, p4.x > 0.5), g00.w > 0.0);
+    let d10 = select(1e9, abs(g10.w - linearZ) + select(50.0, 0.0, p4.y > 0.5), g10.w > 0.0);
+    let d01 = select(1e9, abs(g01.w - linearZ) + select(50.0, 0.0, p4.z > 0.5), g01.w > 0.0);
+    let d11 = select(1e9, abs(g11.w - linearZ) + select(50.0, 0.0, p4.w > 0.5), g11.w > 0.0);
+    var bestD = d00;
+    outW = vec4f(1.0, 0.0, 0.0, 0.0);
+    if (d10 < bestD) { bestD = d10; outW = vec4f(0.0, 1.0, 0.0, 0.0); }
+    if (d01 < bestD) { bestD = d01; outW = vec4f(0.0, 0.0, 1.0, 0.0); }
+    if (d11 < bestD) { outW = vec4f(0.0, 0.0, 0.0, 1.0); }
   }
-  // Fallback to nearest valid-depth half-res tap so silhouettes never pull black sky texels.
-  let d00 = select(1e9, abs(g00.w - linearZ) + select(50.0, 0.0, p00 > 0.5), g00.w > 0.0);
-  let d10 = select(1e9, abs(g10.w - linearZ) + select(50.0, 0.0, p10 > 0.5), g10.w > 0.0);
-  let d01 = select(1e9, abs(g01.w - linearZ) + select(50.0, 0.0, p01 > 0.5), g01.w > 0.0);
-  let d11 = select(1e9, abs(g11.w - linearZ) + select(50.0, 0.0, p11 > 0.5), g11.w > 0.0);
-  var best = v00;
-  var bestD = d00;
-  if (d10 < bestD) { best = v10; bestD = d10; }
-  if (d01 < bestD) { best = v01; bestD = d01; }
-  if (d11 < bestD) { best = v11; }
-  return best;
+  return HalfBilateral(b0, b1, outW);
+}
+
+fn sampleHalfWithWeights(tex: texture_2d<f32>, hb: HalfBilateral) -> vec4f {
+  let v00 = textureLoad(tex, hb.b0, 0);
+  let v10 = textureLoad(tex, vec2i(hb.b1.x, hb.b0.y), 0);
+  let v01 = textureLoad(tex, vec2i(hb.b0.x, hb.b1.y), 0);
+  let v11 = textureLoad(tex, hb.b1, 0);
+  return v00 * hb.w.x + v10 * hb.w.y + v01 * hb.w.z + v11 * hb.w.w;
 }
 
 struct HalfPair {
@@ -644,63 +739,26 @@ struct HalfPair {
   b: vec4f,
 }
 
-// Joint 4-tap depth + normal + voxel plane-ID bilateral upsample for ReSTIR diffuse (layer 0) + RGB specular (layer 1) (#1492, #1559),
-// reusing one set of geometry weights across both layers of the 2-layer half-res array (stays <= 16 sampled textures/stage).
-fn sampleHalfBilateralPair(texArr: texture_2d_array<f32>, px: vec2i, n: vec3f, linearZ: f32, v0Center: vec4u) -> HalfPair {
-  let hDim = vec2i(shadeExtra.moonshotInfo.xy);
-  let maxH = max(hDim - vec2i(1), vec2i(0));
-  let maxFull = max(vec2i(g.res) - vec2i(1), vec2i(0));
-  let f = vec2f(px) * 0.5;
-  let b0 = clamp(vec2i(floor(f)), vec2i(0), maxH);
-  let b1 = min(b0 + vec2i(1), maxH);
-  let frac = clamp(f - vec2f(b0), vec2f(0.0), vec2f(1.0));
-  let c00 = b0;
-  let c10 = vec2i(b1.x, b0.y);
-  let c01 = vec2i(b0.x, b1.y);
-  let c11 = b1;
-  let g00 = textureLoad(halfGeomTex, c00, 0);
-  let g10 = textureLoad(halfGeomTex, c10, 0);
-  let g01 = textureLoad(halfGeomTex, c01, 0);
-  let g11 = textureLoad(halfGeomTex, c11, 0);
-  let p00 = sameVoxelPlane(v0Center, textureLoad(vis0Tex, min(c00 * 2, maxFull), 0));
-  let p10 = sameVoxelPlane(v0Center, textureLoad(vis0Tex, min(c10 * 2, maxFull), 0));
-  let p01 = sameVoxelPlane(v0Center, textureLoad(vis0Tex, min(c01 * 2, maxFull), 0));
-  let p11 = sameVoxelPlane(v0Center, textureLoad(vis0Tex, min(c11 * 2, maxFull), 0));
-  let invSig = 1.0 / max(linearZ * 0.08, 1.0);
-  let n00 = pow(max(dot(g00.xyz, n), 0.0), 6.0);
-  let n10 = pow(max(dot(g10.xyz, n), 0.0), 6.0);
-  let n01 = pow(max(dot(g01.xyz, n), 0.0), 6.0);
-  let n11 = pow(max(dot(g11.xyz, n), 0.0), 6.0);
-  let w00 = select(0.0, (1.0 - frac.x) * (1.0 - frac.y) * exp(-abs(g00.w - linearZ) * invSig) * n00 * p00, g00.w > 0.0);
-  let w10 = select(0.0, frac.x * (1.0 - frac.y) * exp(-abs(g10.w - linearZ) * invSig) * n10 * p10, g10.w > 0.0);
-  let w01 = select(0.0, (1.0 - frac.x) * frac.y * exp(-abs(g01.w - linearZ) * invSig) * n01 * p01, g01.w > 0.0);
-  let w11 = select(0.0, frac.x * frac.y * exp(-abs(g11.w - linearZ) * invSig) * n11 * p11, g11.w > 0.0);
-  let wSum = w00 + w10 + w01 + w11;
-  let a00 = textureLoad(texArr, c00, 0, 0);
+fn sampleHalfPairWithWeights(texArr: texture_2d_array<f32>, hb: HalfBilateral) -> HalfPair {
+  let c10 = vec2i(hb.b1.x, hb.b0.y);
+  let c01 = vec2i(hb.b0.x, hb.b1.y);
+  let a00 = textureLoad(texArr, hb.b0, 0, 0);
   let a10 = textureLoad(texArr, c10, 0, 0);
   let a01 = textureLoad(texArr, c01, 0, 0);
-  let a11 = textureLoad(texArr, c11, 0, 0);
-  let b00 = textureLoad(texArr, c00, 1, 0);
+  let a11 = textureLoad(texArr, hb.b1, 0, 0);
+  let b00 = textureLoad(texArr, hb.b0, 1, 0);
   let b10 = textureLoad(texArr, c10, 1, 0);
   let b01 = textureLoad(texArr, c01, 1, 0);
-  let b11 = textureLoad(texArr, c11, 1, 0);
-  var outA = a00;
-  var outB = b00;
-  if (wSum > 1e-5) {
-    let invW = 1.0 / wSum;
-    outA = (a00 * w00 + a10 * w10 + a01 * w01 + a11 * w11) * invW;
-    outB = (b00 * w00 + b10 * w10 + b01 * w01 + b11 * w11) * invW;
-  } else {
-    let d00 = select(1e9, abs(g00.w - linearZ) + select(50.0, 0.0, p00 > 0.5), g00.w > 0.0);
-    let d10 = select(1e9, abs(g10.w - linearZ) + select(50.0, 0.0, p10 > 0.5), g10.w > 0.0);
-    let d01 = select(1e9, abs(g01.w - linearZ) + select(50.0, 0.0, p01 > 0.5), g01.w > 0.0);
-    let d11 = select(1e9, abs(g11.w - linearZ) + select(50.0, 0.0, p11 > 0.5), g11.w > 0.0);
-    var bestD = d00;
-    if (d10 < bestD) { outA = a10; outB = b10; bestD = d10; }
-    if (d01 < bestD) { outA = a01; outB = b01; bestD = d01; }
-    if (d11 < bestD) { outA = a11; outB = b11; }
-  }
-  return HalfPair(outA, outB);
+  let b11 = textureLoad(texArr, hb.b1, 1, 0);
+  return HalfPair(
+    a00 * hb.w.x + a10 * hb.w.y + a01 * hb.w.z + a11 * hb.w.w,
+    b00 * hb.w.x + b10 * hb.w.y + b01 * hb.w.z + b11 * hb.w.w,
+  );
+}
+
+// 4-tap depth + normal + voxel plane-ID bilateral upsample from half-res GI / ReSTIR-DI targets.
+fn sampleHalfBilateral(tex: texture_2d<f32>, px: vec2i, n: vec3f, linearZ: f32, v0Center: vec4u, gtaoCache: GtaoSample) -> vec4f {
+  return sampleHalfWithWeights(tex, computeHalfBilateral(px, n, linearZ, v0Center, gtaoCache));
 }
 
 // 4-tap depth + visSurfTag voxel plane-ID bilateral upsample from compacted half-res reflTex (#601).
@@ -728,14 +786,18 @@ fn sampleReflBilateral(px: vec2i, hitT: f32, v0Center: vec4u) -> vec4f {
   let r10 = textureLoad(reflTex, c10, 0);
   let r01 = textureLoad(reflTex, c01, 0);
   let r11 = textureLoad(reflTex, c11, 0);
-  let p00 = sameVoxelPlane(v0Center, textureLoad(vis0Tex, min(c00 * 2 + bOff, maxFull), 0));
-  let p10 = sameVoxelPlane(v0Center, textureLoad(vis0Tex, min(c10 * 2 + bOff, maxFull), 0));
-  let p01 = sameVoxelPlane(v0Center, textureLoad(vis0Tex, min(c01 * 2 + bOff, maxFull), 0));
-  let p11 = sameVoxelPlane(v0Center, textureLoad(vis0Tex, min(c11 * 2 + bOff, maxFull), 0));
-  let t00 = textureLoad(vis1Tex, min(c00 * 2 + bOff, maxFull), 0).x;
-  let t10 = textureLoad(vis1Tex, min(c10 * 2 + bOff, maxFull), 0).x;
-  let t01 = textureLoad(vis1Tex, min(c01 * 2 + bOff, maxFull), 0).x;
-  let t11 = textureLoad(vis1Tex, min(c11 * 2 + bOff, maxFull), 0).x;
+  let fc00 = min(c00 * 2 + bOff, maxFull);
+  let fc10 = min(c10 * 2 + bOff, maxFull);
+  let fc01 = min(c01 * 2 + bOff, maxFull);
+  let fc11 = min(c11 * 2 + bOff, maxFull);
+  let p00 = sameVoxelPlane(v0Center, textureLoad(vis0Tex, fc00, 0));
+  let p10 = sameVoxelPlane(v0Center, textureLoad(vis0Tex, fc10, 0));
+  let p01 = sameVoxelPlane(v0Center, textureLoad(vis0Tex, fc01, 0));
+  let p11 = sameVoxelPlane(v0Center, textureLoad(vis0Tex, fc11, 0));
+  let t00 = textureLoad(vis1Tex, fc00, 0).x;
+  let t10 = textureLoad(vis1Tex, fc10, 0).x;
+  let t01 = textureLoad(vis1Tex, fc01, 0).x;
+  let t11 = textureLoad(vis1Tex, fc11, 0).x;
   let invSig = 1.0 / max(hitT * 0.08, 1.5);
   let w00 = select(0.0, (1.0 - frac.x) * (1.0 - frac.y) * p00 * exp(-abs(t00 - hitT) * invSig), r00.a >= 0.0 && t00 >= 0.0);
   let w10 = select(0.0, frac.x * (1.0 - frac.y) * p10 * exp(-abs(t10 - hitT) * invSig), r10.a >= 0.0 && t10 >= 0.0);
@@ -767,14 +829,17 @@ fn sampleReflBilateral(px: vec2i, hitT: f32, v0Center: vec4u) -> vec4f {
 //   3. On shadow edges, estimates blocker distance (r - d) from sunMap depths, scales an 8-tap golden-angle
 //      Vogel PCF kernel proportionally to blocker distance, and clamps radius along visSurfTag plane edges
 //      so penumbras soften cleanly without leaking across distinct voxel planes or thin walls.
-fn sunMapTap(sl: SunLevel, L: u32, uvCenter: vec2f, dBase: f32, slopeU: f32, slopeV: f32, texel: f32, off: vec2f) -> vec2f {
+fn sunMapTap(L: u32, uvCenter: vec2f, atCenter: vec2i, centerTile: u32, dBase: f32, slopeTexel: vec2f, maxDd: f32, off: vec2f) -> vec2f {
   let wrap = vec2i(${deps.SUN_SIDE - 1});
   let at = (vec2i(floor(uvCenter + off)) + ${deps.SUN_SIDE}) & wrap;
   let tile = u32(at.x >> ${Math.log2(deps.SUN_TILE)}u) + ${deps.SUN_SIDE / deps.SUN_TILE}u * u32(at.y >> ${Math.log2(deps.SUN_TILE)}u);
-  let word = select(sl.drawn0, sl.drawn1, (tile >> 5u) >= 4u)[(tile >> 5u) & 3u];
-  let useAt = select((vec2i(floor(uvCenter)) + ${deps.SUN_SIDE}) & wrap, at, ((word >> (tile & 31u)) & 1u) != 0u);
+  var useAt = at;
+  if (tile != centerTile) {
+    let word = select(g.sunLevel[L].drawn0, g.sunLevel[L].drawn1, (tile >> 5u) >= 4u)[(tile >> 5u) & 3u];
+    if (((word >> (tile & 31u)) & 1u) == 0u) { useAt = atCenter; }
+  }
   let r = textureLoad(sunMap, useAt, L, 0).r;
-  let dd = clamp((off.x * slopeU + off.y * slopeV) * texel, -6.0 * texel, 6.0 * texel);
+  let dd = clamp(dot(off, slopeTexel), -maxDd, maxDd);
   let dTap = dBase + dd;
   let lit = step(r, dTap);
   let bDist = select(0.0, max(r - dTap, 0.0), r > dTap);
@@ -798,9 +863,9 @@ fn terraceUpSun(c: vec3i, level: u32, stuff: u32) -> bool {
   for (var k = 1.0; k <= reach; k += 1.0) {
     let o = vec2i(round(way * k));
     let next = c + vec3i(o.x, 1, o.y);
-    let kind = kindAt(next, level);
+    let kind = kindNear(next, level);
     if (kind == 0u) { continue; }
-    return (kind & 15u) == stuff && !solidAt(next + vec3i(0, 1, 0), level);
+    return (kind & 15u) == stuff && !solidNear(next + vec3i(0, 1, 0), level);
   }
   return false;
 }
@@ -812,19 +877,26 @@ var<private> sunBlock: f32 = 1e9;
 
 fn sunlitSoft(p: vec3f, nFace: vec3f, level: u32, px: vec2i, v0Center: vec4u) -> f32 {
   let wrap = vec2i(${deps.SUN_SIDE - 1});
+  let pU = dot(p, g.sunU);
+  let pV = dot(p, g.sunV);
+  let pS = dot(p, g.sun) + g.sunFar;
+  let nU = dot(nFace, g.sunU);
+  let nV = dot(nFace, g.sunV);
+  let nS = dot(nFace, g.sun);
+  let eU = dot(g.eye, g.sunU);
+  let eV = dot(g.eye, g.sunV);
   for (var L = level; L < g.levels; L++) {
-    let texel = 1.0 / g.level[L].scale;
-    let q = p + nFace * (0.6 * texel);
-    let uv = vec2f(dot(q, g.sunU), dot(q, g.sunV)) / texel;
-    let eye = vec2f(dot(g.eye, g.sunU), dot(g.eye, g.sunV)) / texel;
+    let scale = g.level[L].scale;
+    let uv = vec2f(pU * scale + 0.6 * nU, pV * scale + 0.6 * nV);
+    let eye = vec2f(eU * scale, eV * scale);
     if (any(abs(uv - eye) > vec2f(${deps.SUN_AROUND * deps.SUN_TILE - 2}.0))) { continue; }
-    let sl = g.sunLevel[L];
-    let uvBase = uv + sl.base;
+    let uvBase = uv + g.sunLevel[L].base;
     let at = (vec2i(floor(uvBase)) + ${deps.SUN_SIDE}) & wrap;
     let tile = u32(at.x >> ${Math.log2(deps.SUN_TILE)}u) + ${deps.SUN_SIDE / deps.SUN_TILE}u * u32(at.y >> ${Math.log2(deps.SUN_TILE)}u);
-    let word = select(sl.drawn0, sl.drawn1, (tile >> 5u) >= 4u)[(tile >> 5u) & 3u];
+    let word = select(g.sunLevel[L].drawn0, g.sunLevel[L].drawn1, (tile >> 5u) >= 4u)[(tile >> 5u) & 3u];
     if (((word >> (tile & 31u)) & 1u) == 0u) { continue; }
-    let d = dot(q, g.sun) + g.sunFar + 0.35 * texel;
+    let texel = 1.0 / scale;
+    let d = pS + (0.6 * nS + 0.35) * texel;
     let between = uvBase - 0.5;
     let low = vec2i(floor(between)) + ${deps.SUN_SIDE};
     let f = fract(between);
@@ -842,15 +914,15 @@ ${world.options.fineSun ? `    if (((((bitcast<u32>(r00) & u32(d < r00)) | (bitc
     if (L > 2u || (SHADE_CUT & 256u) != 0u) { return baseVis; }
 
     if ((SHADE_CUT & 8192u) != 0u) { tally += 4u; }
-    let nds = max(dot(nFace, g.sun), 0.18);
-    let slopeU = -dot(g.sunU, nFace) / nds;
-    let slopeV = -dot(g.sunV, nFace) / nds;
+    let invNds = -texel / max(nS, 0.18);
+    let slopeTexel = vec2f(nU * invNds, nV * invNds);
+    let maxDd = 6.0 * texel;
 
     // Coarse diamond probe at +-3.0 texels detects penumbra zones while fast-exiting deep lit/umbra regions.
-    let c0 = sunMapTap(sl, L, uvBase, d, slopeU, slopeV, texel, vec2f(3.0, 0.0));
-    let c1 = sunMapTap(sl, L, uvBase, d, slopeU, slopeV, texel, vec2f(-3.0, 0.0));
-    let c2 = sunMapTap(sl, L, uvBase, d, slopeU, slopeV, texel, vec2f(0.0, 3.0));
-    let c3 = sunMapTap(sl, L, uvBase, d, slopeU, slopeV, texel, vec2f(0.0, -3.0));
+    let c0 = sunMapTap(L, uvBase, at, tile, d, slopeTexel, maxDd, vec2f(3.0, 0.0));
+    let c1 = sunMapTap(L, uvBase, at, tile, d, slopeTexel, maxDd, vec2f(-3.0, 0.0));
+    let c2 = sunMapTap(L, uvBase, at, tile, d, slopeTexel, maxDd, vec2f(0.0, 3.0));
+    let c3 = sunMapTap(L, uvBase, at, tile, d, slopeTexel, maxDd, vec2f(0.0, -3.0));
     let coarseLit = c0.x + c1.x + c2.x + c3.x;
     if (baseVis >= 0.999 && coarseLit >= 3.99) { return 1.0; }
     if (baseVis <= 0.001 && coarseLit <= 0.01) { return 0.0; }
@@ -863,7 +935,7 @@ ${world.options.fineSun ? `    if (((((bitcast<u32>(r00) & u32(d < r00)) | (bitc
     if (r01 > d) { bSum += r01 - d; bCnt += 1.0; }
     if (r11 > d) { bSum += r11 - d; bCnt += 1.0; }
     let avgBlocker = bSum / max(bCnt, 1.0);
-    var penR = clamp(avgBlocker * 0.024 / texel, 0.65, 5.2);
+    var penR = clamp(avgBlocker * 0.024 * scale, 0.65, 5.2);
 
     // visSurfTag edge-aware clamp: keep penumbras crisp along plane boundaries & thin walls so shadows never bleed across.
     let maxFull = max(vec2i(g.res) - vec2i(1), vec2i(0));
@@ -880,11 +952,8 @@ ${world.options.fineSun ? `    if (((((bitcast<u32>(r00) & u32(d < r00)) | (bitc
     var sumLit = baseVis * wBase;
     var sumW = wBase;
     for (var k = 0; k < 8; k++) {
-      let fk = f32(k);
-      let rad = sqrt((fk + 0.5) * 0.125) * penR;
-      let ang = fk * 2.3999632 + 0.35;
-      let off = vec2f(cos(ang), sin(ang)) * rad;
-      let tap = sunMapTap(sl, L, uvBase, d, slopeU, slopeV, texel, off);
+      let off = SUN_VOGEL_8[k] * penR;
+      let tap = sunMapTap(L, uvBase, at, tile, d, slopeTexel, maxDd, off);
       // Downweight shallow self-shadow taps on offset probes when center is lit to prevent thin-wall leak.
       let thinGuard = select(1.0, 0.25, tap.x < 0.5 && baseVis > 0.75 && tap.y < 1.2 * texel);
       sumLit += tap.x * thinGuard;
@@ -968,7 +1037,7 @@ fn cellThickness(cellLocal: vec3i, dir: vec3f, level: u32, wantStuff: u32, maxSt
   var thick = -1.0;
   for (var step = 1; step <= maxSteps; step++) {
     let probe = cellLocal + vec3i(round(dir * f32(step)));
-    let kv = kindAt(probe, level);
+    let kv = kindNear(probe, level);
     if (kv == 0u) {
       thick = f32(step);
       break;
@@ -1098,7 +1167,7 @@ fn sky(rd: vec3f, cloudWeight: f32) -> vec3f {
     let starAdd = vec3f(0.9, 0.93, 1.0) * smoothstep(0.9965, 1.0, star) * (1.0 - g.day) * smoothstep(0.02, 0.3, rd.y) * 0.9 * clamp(1.0 - (g.skyZenith.g - 0.012) * 40.0, 0.0, 1.0);
     ${useF16 ? 'col += vec3<f16>(starAdd);' : 'col += starAdd;'}
   }
-  if (cloudWeight > 0.001 && rd.y > 0.015) {
+  if (g.air.y > 0.001 && cloudWeight > 0.001 && rd.y > 0.015) {
     // The 2D cloud deck is fixed to the world, not the march's 64-cell corner (#407).
     let eye = shadeExtra.anchorInfo.xyz + g.eye;
     let far = (15000.0 - eye.y) / rd.y;
@@ -1115,12 +1184,14 @@ fn sky(rd: vec3f, cloudWeight: f32) -> vec3f {
       ${useF16 ? 'col = mix(col, vec3<f16>(cloudCol), f16(cover * 0.92 * cloudWeight));' : 'col = mix(col, cloudCol, cover * 0.92 * cloudWeight);'}
     }
   }
-  let studioDark = tubeLights.header.y;
-  if (studioDark > 0.001) {
-    var darkSky = vec3f(0.0002, 0.0003, 0.0005);
-    let vw = evalNeonVWall(g.eye, rd, 1e9);
-    darkSky += vw.rgb;
-    return mix(vec3f(col), darkSky, studioDark);
+  if (USE_STUDIO_PODIUM) {
+    let studioDark = tubeLights.header.y;
+    if (studioDark > 0.001) {
+      var darkSky = vec3f(0.0002, 0.0003, 0.0005);
+      let vw = evalNeonVWall(g.eye, rd, 1e9);
+      darkSky += vw.rgb;
+      return mix(vec3f(col), darkSky, studioDark);
+    }
   }
   return vec3f(col);
 }
@@ -1135,46 +1206,31 @@ fn stepWall(c: vec3i, n: vec3i, L: u32) -> vec3i {
   let t = vec3i(n.z, 0, n.x);
   let a = c + t;
   let b = c - t;
-  var openA = false;
-  var openB = false;
-  // (Whether the wall steps out beside the cell: what is before each neighbour, asked only where both are solid.)
+  let openA = !solidNear(a, L);
+  let openB = !solidNear(b, L);
   var outA = false;
   var outB = false;
-  // (Four cells in five have the cells beside and before them in their own block of sixteen: one walk down the
-  // sector's tree finds them all. Every far wall's pixel asks, so the walk is what this costs.)
-  let block = c >> vec3u(4u);
-  if (all((a >> vec3u(4u)) == block) && all((b >> vec3u(4u)) == block) && all(((c + n) >> vec3u(4u)) == block)) {
-    let entry = sectorOf(c, L);
-    if (entry == 0u || (entry & UNIFORM) != 0u) { return n; }
-    let mid = midOf(entry, pool[entry], pool[entry + 1u], pool[entry + 2u], c);
-    openA = !solidInMid(entry, mid, a);
-    openB = !solidInMid(entry, mid, b);
-    if (!openA && !openB) { outA = solidInMid(entry, mid, a + n); outB = solidInMid(entry, mid, b + n); }
-  } else {
-    openA = !solidAt(a, L);
-    openB = !solidAt(b, L);
-    if (!openA && !openB) { outA = solidAt(a + n, L); outB = solidAt(b + n, L); }
-  }
+  if (!openA && !openB) { outA = solidNear(a + n, L); outB = solidNear(b + n, L); }
   // The riser's cell at its open end, the way that end looks, and how wide the riser is.
   var end = c;
   var n2 = t;
   var wide = 1;
   if (openA != openB) {
     n2 = select(-t, t, openA);
-    if (solidAt(c - n2, L) && !solidAt(c - n2 + n, L)) {
-      if (solidAt(c - n2 * 2, L) && !solidAt(c - n2 * 2 + n, L)) { return n; }
+    if (solidNear(c - n2, L) && !solidNear(c - n2 + n, L)) {
+      if (solidNear(c - n2 * 2, L) && !solidNear(c - n2 * 2 + n, L)) { return n; }
       wide = 2;
     }
   } else {
     // The inner cell of a riser two wide: the wall steps out on one side of it, and two cells the other way is open.
     if (openA || outA == outB) { return n; }
     n2 = select(t, -t, outA);
-    if (solidAt(c + n2 * 2, L)) { return n; }
+    if (solidNear(c + n2 * 2, L)) { return n; }
     end = c + n2;
     wide = 2;
   }
   for (var k = 1; k <= wide; k++) {
-    if (!solidAt(end - n * k, L) || solidAt(end - n * k + n2, L)) { return n; }
+    if (!solidNear(end - n * k, L) || solidNear(end - n * k + n2, L)) { return n; }
   }
   return n2;
 }
@@ -1226,8 +1282,7 @@ fn evalClusteredLocalLights(
   let wet = localLights.grid.w * wetSurface;
   let back = reflect(rd, vec3f(0.0, 1.0, 0.0));
   let side = normalize(vec2f(-rd.z, rd.x) + vec2f(0.00001, 0.0));
-  var diffSum = vec3f(0.0);
-  var specSum = vec3f(0.0);
+  ${useF16 ? 'var diffSum = vec3<f16>(0.0h);\n  var specSum = vec3<f16>(0.0h);' : 'var diffSum = vec3f(0.0);\n  var specSum = vec3f(0.0);'}
   let lim = min(cell.count, clusterParams.counts.y);
   let poolCap = clusterParams.counts.z;
   for (var i = 0u; i < lim; i = i + 1u) {
@@ -1259,20 +1314,21 @@ fn evalClusteredLocalLights(
     }
     if (!FAST_SHADE && quality >= 1u) {
       let brdf = evalLocalGgxBrdf(n, V, L, albedo, rough, metallic, clearcoat);
-      diffSum += albedo * rad * brdf.diffFactor;
+      ${useF16 ? 'diffSum = vec3<f16>(min(vec3f(diffSum) + max(albedo * rad * brdf.diffFactor, vec3f(0.0)), vec3f(60000.0)));' : 'diffSum += albedo * rad * brdf.diffFactor;'}
       if (ndl > 0.0) {
         let specBoost = localLightSpecBoost(l.extra.w);
-        specSum += rad * (brdf.specFactor * specBoost);
+        var sAdd = rad * (brdf.specFactor * specBoost);
         if (wet > 0.02) {
-          specSum += rad * (wetLightSheen(back, side, L, brdf.ndh, wet) * specBoost);
+          sAdd += rad * (wetLightSheen(back, side, L, brdf.ndh, wet) * specBoost);
         }
+        ${useF16 ? 'specSum = vec3<f16>(min(vec3f(specSum) + max(sAdd, vec3f(0.0)), vec3f(60000.0)));' : 'specSum += sAdd;'}
       }
     } else {
       let diff = select(pow(max(ndl, 0.0), 0.72), max(ndl, 0.0), FAST_SHADE);
-      diffSum += albedo * rad * diff;
+      ${useF16 ? 'diffSum = vec3<f16>(min(vec3f(diffSum) + max(albedo * rad * diff, vec3f(0.0)), vec3f(60000.0)));' : 'diffSum += albedo * rad * diff;'}
     }
   }
-  return compressLocalLightHdr(diffSum, specSum);
+  return compressLocalLightHdr(vec3f(diffSum), vec3f(specSum));
 }
 
 // Light the clustered local lights send back along -rd off a retroreflective surface (lane paint, sign sheeting):
@@ -1479,19 +1535,21 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
   var n = hit.n;
   let faced = dot(n, n) >= 0.5;
   if (!faced) { n = -rd; }
-  let lvh = g.level[hit.level];
-  let qc = clamp((p - lvh.boxMin) * lvh.scale - vec3f(hit.cell - lvh.cells), vec3f(0.0), vec3f(0.999));
+  let lvScale = g.level[hit.level].scale;
+  let lvInvScale = 1.0 / lvScale;
+  let lvCells = g.level[hit.level].cells;
+  let qc = clamp((p - g.level[hit.level].boxMin) * lvScale - vec3f(hit.cell - lvCells), vec3f(0.0), vec3f(0.999));
   var face = n;
   // Drawn on the wall's own plane (wall-surface.ts): nothing below may read a step's face, terrace or bevel into it.
   let onWall = ${world.options.surveyedWalls ? 'refinedWall(v0Center.w, roadMeta)' : 'false'};
   let ground = !onWall && (rawStuff == 1u || rawStuff == 3u || rawStuff == 4u || rawStuff == 6u || rawStuff == 7u);
   var slope = onWall;
-  if (onWall) { at = p + n * (0.95 / lvh.scale); }
+  if (onWall) { at = p + n * (0.95 * lvInvScale); }
   var kerbFace = false;
   // A ground tread (or a riser lit as one, below) whose shade may be only the next terrace's (terraceUpSun).
   var tread = ground && faced && hit.n.y > 0.5 && hit.level <= 2u;
   if ((SHADE_CUT & 2u) == 0u && ground && faced && shadows == 1u && abs(n.y) < 0.5) {
-    let c = hit.cell - lvh.cells;
+    let c = hit.cell - lvCells;
     let kerb = ${world.options.surveyedWalls ? 'stuff == 7u && ((kindNear(c + vec3i(n) - vec3i(0, 1, 0), hit.level) & 15u) == 6u || (kindNear(c + vec3i(n) * 2 - vec3i(0, 1, 0), hit.level) & 15u) == 6u)' : 'false'};
     // (In far cells the ground before a step is three cells deep at least: a hill of one in three. A tower that
     // draws in as it rises is a ledge a cell or two deep every few storeys: lit as ground, each was a bright line
@@ -1501,7 +1559,7 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
     // On a fine-carved curb or graded road column, the cell above holds the fine curb/road top, not a wall over the road (#1114).
     let clearAbove = aboveK == 0u || ((hit.kind & 64u) != 0u && stuff == 6u && (aboveK & 64u) != 0u && ((aboveK & 15u) == 6u || (aboveK & 15u) == 7u));
     if (!kerb && !ledge && clearAbove && solidNear(c + vec3i(n) - vec3i(0, 1, 0), hit.level)) {
-      at = select((vec3f(c) + vec3f(0.5, 1.0, 0.5)) / lvh.scale + lvh.boxMin, p + vec3f(0.0, 0.15 / lvh.scale, 0.0), (hit.kind & 64u) != 0u && stuff == 6u);
+      at = select((vec3f(c) + vec3f(0.5, 1.0, 0.5)) * lvInvScale + g.level[hit.level].boxMin, p + vec3f(0.0, 0.15 * lvInvScale, 0.0), (hit.kind & 64u) != 0u && stuff == 6u);
       n = vec3f(0.0, 1.0, 0.0);
       face = n;
       slope = true;
@@ -1510,14 +1568,13 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
     ${world.options.surveyedWalls ? `if (!slope && stuff == 7u && hit.level <= 1u && (kerb || (hit.kind & 64u) != 0u)) {
       kerbFace = kerb;
       // Smooth curved/diagonal kerb normal from the road/sidewalk ground band two cells below, immune to street slope (#1114).
-      let kRing = array<vec2i, 8>(vec2i(2,0), vec2i(2,2), vec2i(0,2), vec2i(-2,2), vec2i(-2,0), vec2i(-2,-2), vec2i(0,-2), vec2i(2,-2));
       var kOut = vec2f(0.0);
       var kRoad = false;
       var kPave = false;
       for (var i = 0u; i < 8u; i++) {
-        let mk = kindNear(c + vec3i(kRing[i].x, -2, kRing[i].y), hit.level) & 15u;
-        if (mk == 6u) { kOut += normalize(vec2f(kRing[i])); kRoad = true; }
-        else if (mk == 7u) { kOut -= normalize(vec2f(kRing[i])); kPave = true; }
+        let mk = kindNear(c + vec3i(KRING_OFF[i].x, -2, KRING_OFF[i].y), hit.level) & 15u;
+        if (mk == 6u) { kOut += KRING_DIR[i]; kRoad = true; }
+        else if (mk == 7u) { kOut -= KRING_DIR[i]; kPave = true; }
       }
       let atEdge = kRoad && kPave && length(kOut) > 1.2;
       kerbFace = kerbFace || atEdge;
@@ -1525,62 +1582,57 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
         let kn = normalize(kOut);
         n = vec3f(kn.x, 0.0, kn.y);
         face = n;
-        at = p + n * (0.25 / lvh.scale);
+        at = p + n * (0.25 * lvInvScale);
         slope = true;
       }
     }` : ''}
   }
   ${world.options.surveyedWalls ? `if ((SHADE_CUT & 2u) == 0u && ground && faced && hit.level <= 1u && (hit.kind & 64u) == 0u && !refinedRoad(v0Center.w, roadMeta)) {
-    let c = hit.cell - lvh.cells;
+    let c = hit.cell - lvCells;
     let up = vec3i(0, 1, 0);
     var step = false;
     if (abs(hit.n.y) < 0.5) {
       let back = -vec3i(hit.n);
       step = solidNear(c + back + up, hit.level) && solidNear(c + back * 2 + up * 2, hit.level);
     } else if (!solidNear(c + up, hit.level)) {
-      let beside = array<vec3i, 4>(vec3i(1, 0, 0), vec3i(-1, 0, 0), vec3i(0, 0, 1), vec3i(0, 0, -1));
       for (var i = 0u; i < 4u && !step; i++) {
-        step = solidNear(c + beside[i] + up, hit.level) && solidNear(c + beside[i] * 2 + up * 2, hit.level)
-          && !solidNear(c + beside[i] + up * 4, hit.level);
+        step = solidNear(c + BESIDE4[i] + up, hit.level) && solidNear(c + BESIDE4[i] * 2 + up * 2, hit.level)
+          && !solidNear(c + BESIDE4[i] + up * 4, hit.level);
       }
     }
     if (step) {
-      let around = array<vec3i, 13>(vec3i(3,0,0), vec3i(0,3,0), vec3i(0,0,3), vec3i(2,2,0), vec3i(2,-2,0), vec3i(2,0,2),
-        vec3i(2,0,-2), vec3i(0,2,2), vec3i(0,2,-2), vec3i(2,2,2), vec3i(2,2,-2), vec3i(2,-2,2), vec3i(2,-2,-2));
       // (One side of the cell, then the other: neighbours in one block of sixteen are asked one after another.)
       var rear = 0u;
       var fore = 0u;
-      for (var i = 0u; i < 13u; i++) { rear |= u32(solidNear(c - around[i], hit.level)) << i; }
-      for (var i = 0u; i < 13u; i++) { fore |= u32(solidNear(c + around[i], hit.level)) << i; }
+      for (var i = 0u; i < 13u; i++) { rear |= u32(solidNear(c - AROUND13[i], hit.level)) << i; }
+      for (var i = 0u; i < 13u; i++) { fore |= u32(solidNear(c + AROUND13[i], hit.level)) << i; }
       var grad = vec3f(0.0);
       for (var i = 0u; i < 13u; i++) {
-        grad += vec3f(around[i]) * (f32((rear >> i) & 1u) - f32((fore >> i) & 1u));
+        grad += vec3f(AROUND13[i]) * (f32((rear >> i) & 1u) - f32((fore >> i) & 1u));
       }
       if (grad.y > 0.0) {
         n = normalize(grad);
-        at = p + n * (1.0 / lvh.scale);
+        at = p + n * lvInvScale;
         slope = true;
       }
     }
   }` : ''}
   ${world.options.surveyedWalls ? `if ((SHADE_CUT & 2u) == 0u && !onWall && faced && abs(n.y) < 0.5 && (stuff == 8u || stuff == 9u || (stuff == 7u && !slope)) && hit.level <= 2u) {
-    let c = hit.cell - lvh.cells;
-    let ring = array<vec2i, 8>(vec2i(5,0),vec2i(4,2),vec2i(3,3),vec2i(2,4),
-                                vec2i(0,5),vec2i(-2,4),vec2i(-3,3),vec2i(-4,2));
+    let c = hit.cell - lvCells;
     var inward = 0u;
     var outside = 0u;
-    for (var i = 0u; i < 8u; i++) { inward |= u32(solidNear(c - vec3i(ring[i].x, 0, ring[i].y), hit.level)) << i; }
-    for (var i = 0u; i < 8u; i++) { outside |= u32(solidNear(c + vec3i(ring[i].x, 0, ring[i].y), hit.level)) << i; }
+    for (var i = 0u; i < 8u; i++) { inward |= u32(solidNear(c - vec3i(RING_OFF[i].x, 0, RING_OFF[i].y), hit.level)) << i; }
+    for (var i = 0u; i < 8u; i++) { outside |= u32(solidNear(c + vec3i(RING_OFF[i].x, 0, RING_OFF[i].y), hit.level)) << i; }
     var outward = vec2f(0.0);
     for (var i = 0u; i < 8u; i++) {
       let delta = i32((inward >> i) & 1u) - i32((outside >> i) & 1u);
-      outward += normalize(vec2f(ring[i])) * f32(delta);
+      outward += RING_DIR[i] * f32(delta);
     }
     if (length(outward) > 3.3 && dot(outward,n.xz) > 0.0) {
       let plan = normalize(outward);
       n = vec3f(plan.x,0.0,plan.y);
       face = n;
-      at += n * (0.85/lvh.scale);
+      at += n * (0.85 * lvInvScale);
       slope = true;
     }
   }` : ''}
@@ -1592,16 +1644,16 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
   // By day only: it is the sun that tells the faces apart. Not at a level's very edge, past which a cell reads as air.
   var stepped = false;
   ${world.options.surveyedWalls && STEP_WALLS ? `if ((SHADE_CUT & 2u) == 0u && !slope && hit.level > 2u && g.sun.y > 0.0 && (hit.kind & 64u) == 0u && (stuff == 7u || stuff == 8u || stuff == 9u || stuff == 10u || stuff == 12u || stuff == 14u) && (!faced || abs(hit.n.y) < 0.5)) {
-    let c = hit.cell - lvh.cells;
-    if (all(c >= vec3i(1)) && all(c < vec3i(lvh.boxSize) - vec3i(1))) {
+    let c = hit.cell - lvCells;
+    if (all(c >= vec3i(1)) && all(c < vec3i(g.level[hit.level].boxSize) - vec3i(1))) {
       var met = vec3i(hit.n);
       if (!faced) {
         let ax = vec3i(select(1, -1, rd.x > 0.0), 0, 0);
         let az = vec3i(0, 0, select(1, -1, rd.z > 0.0));
         let nearer = abs(rd.x) >= abs(rd.z);
-        if (-rd.y > max(abs(rd.x), abs(rd.z)) && !solidAt(c + vec3i(0, 1, 0), hit.level)) { met = vec3i(0, 1, 0); }
-        else if (!solidAt(c + select(az, ax, nearer), hit.level)) { met = select(az, ax, nearer); }
-        else if (!solidAt(c + select(ax, az, nearer), hit.level)) { met = select(ax, az, nearer); }
+        if (-rd.y > max(abs(rd.x), abs(rd.z)) && !solidNear(c + vec3i(0, 1, 0), hit.level)) { met = vec3i(0, 1, 0); }
+        else if (!solidNear(c + select(az, ax, nearer), hit.level)) { met = select(az, ax, nearer); }
+        else if (!solidNear(c + select(ax, az, nearer), hit.level)) { met = select(ax, az, nearer); }
       }
       if (met.y == 0 && any(met != vec3i(0))) { met = stepWall(c, met, hit.level); }
       if (any(met != vec3i(hit.n)) && any(met != vec3i(0))) {
@@ -1611,20 +1663,21 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
       }
     }
   }` : ''}
-  var albedo = paint(paintKind, hit.cell * i32(1u << hit.level), face, select(0.0, 1.0, hit.level == 0u && faced), qc, select(0.0, 1.0 / (max(hit.t, 1.0) * g.pixel), hit.level == 0u && faced));
+  var albedo = vec3f(0.0);
   ${world.options.surveyedWalls ? `if (onWall && !FAST_SHADE) {
     let tint = (paintKind >> 8u) & 255u;
     let plain = select(m.colour, looks.palette[tint].rgb${STYLE_C ? ` * ${styleCWallWgsl('stuff', 'tint')}` : ''}, tint != 0u);
     let pixel = hit.t * g.pixel / ROAD_UNIT;
     let lean = vec2f(abs(dot(rd, n)), sqrt(max(1.0 - rd.y * rd.y, 0.0)));
     albedo = wallFinish(paintKind, plain, vec3f(p.x, p.y - g.sea, p.z) / ROAD_UNIT, n, vec2f(pixel) / max(lean, vec2f(0.12)));
-  }` : ''}
-  // The old colour varied by whole block and re-seeded whenever the road
-  // climbed a cell. Keep the material tint and get wear from continuous XZ.
-  ${world.options.surveyedWalls ? `if (stuff == 6u && n.y > 0.5 && (paintKind & 16u) == 0u && !FAST_SHADE) {
+  } else if (stuff == 6u && n.y > 0.5 && (paintKind & 16u) == 0u && !FAST_SHADE) {
+    // The old colour varied by whole block and re-seeded whenever the road
+    // climbed a cell. Keep the material tint and get wear from continuous XZ.
     let tint = (paintKind >> 8u) & 255u;
     albedo = select(m.colour, looks.palette[tint].rgb, tint != 0u);
-  }` : ''}
+  } else {
+    albedo = paint(paintKind, hit.cell * i32(1u << hit.level), face, select(0.0, 1.0, hit.level == 0u && faced), qc, select(0.0, 1.0 / (max(hit.t, 1.0) * g.pixel), hit.level == 0u && faced));
+  }` : `albedo = paint(paintKind, hit.cell * i32(1u << hit.level), face, select(0.0, 1.0, hit.level == 0u && faced), qc, select(0.0, 1.0 / (max(hit.t, 1.0) * g.pixel), hit.level == 0u && faced));`}
   // Style C (#1159, #1288): distant hillside terrain is shaded by broad world-space macro folds instead of coarse voxel
   // faces, their 16.7 m albedo patches (warmA) and their sun-map self-shadow speckle (W-01, C-03). Two bands, combined
   // by max: by day from 3.2 km (Angel Island at ~6 km, unchanged), and at every hour from ${STYLE_C_HILL.midFrom / 10} m to
@@ -1699,16 +1752,21 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
   var bwAo = 1.0;
   var bwEmit = 0.0;
   // The binder, beads, local lights and mirror share one exposure.
+  // Compute rainSkyVisibility at this single site for all wettable top faces so fs() never inlines a second verticalSkyColumn (#1597).
   primaryWater = vec2f(g.weather.y, 0.0);
-  if ((stuff == 6u || stuff == 7u) && g.weather.y > 0.01 && n.y > 0.5) {
-    primaryWater = surfaceWater(roadRayPoint(p, v0Center.w, roadMeta, ROAD_UNIT), hit.level, v0Center.w, true);
+  if (g.weather.y > 0.01) {
+    if ((stuff == 6u || stuff == 7u) && n.y > 0.5) {
+      primaryWater = surfaceWater(roadRayPoint(p, v0Center.w, roadMeta, ROAD_UNIT), hit.level, v0Center.w, true);
+    } else if (hit.n.y > 0.5 && USE_LAYERED_ASPHALT && !FAST_SHADE && shadeExtra.skyReflect.w >= 0.0 && (stuff == 2u || stuff == 8u || stuff == 9u || stuff == 10u || stuff == 12u || stuff == 14u)) {
+      primaryWater.x *= rainSkyVisibility(roadRayPoint(p, v0Center.w, roadMeta, ROAD_UNIT), hit.level, v0Center.w);
+    }
   }
   // Retroreflection share (see retroLocalLights): 1 for sign sheeting, RETRO_PAINT for beaded lane paint.
   var retro = 0.0;
   ${world.options.surveyedWalls ? `if ((SHADE_CUT & 32u) == 0u) {
   let bw = bwSurface(albedo, n, stuff, ro, rd, hit.t, p.y - g.sea, hit.level);
   albedo = bw.albedo;
-  if (bw.smoothed) { n = bw.n; face = n; slope = true; at = p + n * (1.5 / lvh.scale); bwSmooth = true; bwAo = bw.ao; }
+  if (bw.smoothed) { n = bw.n; face = n; slope = true; at = p + n * (1.5 * lvInvScale); bwSmooth = true; bwAo = bw.ao; }
   bwRough = bw.rough;
   bwEmit = bw.emit;
   // The Broadway Tunnel's sign legend is sheeting; its own glow (bw.emit) is only the night floor under the lobe.
@@ -1735,7 +1793,7 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
     }
   }
   }` : ''}
-  let wide = 1.0 / (lvh.scale * max(hit.t, 1.0) * g.pixel);
+  let wide = lvInvScale / (max(hit.t, 1.0) * g.pixel);
   let geomN = face;
   // Brickmap-v2 smooth/bent normals, incremental crevice AO, micro-bevels, triplanar PBR detail, and weathering (#1560).
   // All #1560 shading additions are gated cleanly by the brick-surface enable flag (?bricksurf=0 / off.has('brickSurface')).
@@ -1769,7 +1827,7 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
   let canBevel = stuff == 2u || stuff == 7u || stuff == 8u || stuff == 9u || stuff == 10u || stuff == 12u || stuff == 14u;
   let bevelMinWide = select(2.0, 1.6, brickSurfOn);
   if (!FAST_SHADE && (SHADE_CUT & 4u) == 0u && faced && !slope && !bwSmooth && !refinedRoad(v0Center.w, roadMeta) && hit.level == 0u && canBevel && wide > bevelMinWide) {
-    n = microBevelNormal(n, rd, hit.cell - lvh.cells, hit.level, qc, wide, stuff, brickSurfOn);
+    n = microBevelNormal(n, rd, hit.cell - lvCells, hit.level, qc, wide, stuff, brickSurfOn);
   }
   // Sub-cm triplanar PBR surface detail keyed on wrapped integer cell coordinates (#1560).
   var archRoughDelta = 0.0;
@@ -1814,8 +1872,8 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
   // Wind-rippled normal perturbation on thin overhead storefront awnings (#1561): gated strictly to downward-facing
   // awning undersides within 22 m so vertical plaster walls pay zero extra tree lookups.
   if (USE_FOLIAGE_SHADE && !FAST_SHADE && stuff == 9u && hit.level == 0u && hit.t < 220.0 && geomN.y < -0.5 && (g.flags & 32u) == 0u && !onWall && shadeExtra.windInfo.z > 0.2) {
-    let cAwn = hit.cell - lvh.cells;
-    if (!solidAt(cAwn + vec3i(0, 2, 0), 0u)) {
+    let cAwn = hit.cell - lvCells;
+    if (!solidNear(cAwn + vec3i(0, 2, 0), 0u)) {
       n = evalAwningWindNormal(hit.cell, qc, n, rd, hit.t, shadeExtra.windInfo, shadeExtra.windState);
     }
   }
@@ -1837,7 +1895,7 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
         let lCorner = hit.cell * i32(lScale);
         let lCell = roadCorner(lCorner, i32(ROAD_UNIT));
         let lResidual = lCorner - lCell * i32(ROAD_UNIT);
-        let lq = ((p - lvh.boxMin) - vec3f(hit.cell - lvh.cells) * f32(lScale) + vec3f(lResidual)) / ROAD_UNIT;
+        let lq = ((p - g.level[hit.level].boxMin) - vec3f(hit.cell - lvCells) * f32(lScale) + vec3f(lResidual)) / ROAD_UNIT;
         leanAlbedo = exposedCourse(leanAlbedo, -roadMeta, lCell, lq);
         leanRough = 0.94;
       }
@@ -1882,7 +1940,7 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
     }
     if ((SHADE_CUT & 512u) != 0u && sunny < 0.0) { sunny = 1.0; }
     if (sunny < 0.0 && (shadows == 1u || g.sunMaps == 0u)) {
-      let o = roadRayPoint(at, v0Center.w, roadMeta, ROAD_UNIT) + geomN * (0.05 / lvh.scale);
+      let o = roadRayPoint(at, v0Center.w, roadMeta, ROAD_UNIT) + geomN * (0.05 * lvInvScale);
       var past = 0.0;
       var level = hit.level;
       sunny = 1.0;
@@ -1896,7 +1954,7 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
     }
     // A ground tread whose shade rises no more than two cells and a half over it, from what the sun map says, and whose
     // next terrace towards the sun is all that is there (terraceUpSun), is lit. No second query: nothing to unroll.
-    if (TERRACE_SUN && tread && sunny >= 0.0 && sunny < 0.999 && sunBlock * g.sun.y <= 2.5 / lvh.scale && terraceUpSun(hit.cell - lvh.cells, hit.level, rawStuff)) { sunny = 1.0; }
+    if (TERRACE_SUN && tread && sunny >= 0.0 && sunny < 0.999 && sunBlock * g.sun.y <= 2.5 * lvInvScale && terraceUpSun(hit.cell - lvCells, hit.level, rawStuff)) { sunny = 1.0; }
     var sunVis = max(sunny, 0.0);
     if (sunVis > 0.001 && shadeExtra.atmoInfo.z > 0.5) {
       let dynVis = sampleDynamicSunShadow(select(p, at, bwSmooth) + shadeExtra.anchorInfo.xyz, geomN);
@@ -1921,6 +1979,8 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
     sunVisOut *= shade.y;
     direct *= shade.y;
   }
+  let linZPrimary = max(hit.t * dot(rd, g.forward), NEAR);
+  var gtaoCache = GtaoSample(1.0, vec4f(1.0), vec2i(0), vec2i(0), vec2f(0.0), false);
   var directOpen = 1.0;
   var ambientAo = vec3f(1.0);
   var specAo = 1.0;
@@ -1928,8 +1988,11 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
   if (farHillW < 0.999) {
     if (USE_GTAO) {
       if (shadows == 1u && (g.flags & 32u) == 0u && stuff != 5u && stuff != 15u) {
-        let linZ = max(hit.t * dot(rd, g.forward), NEAR);
-        var ao = select(sampleGtao(px, linZ, v0Center), bwAo, bwSmooth);
+        var ao = bwAo;
+        if (!bwSmooth) {
+          gtaoCache = sampleGtaoWithPlanes(px, linZPrimary, v0Center);
+          ao = gtaoCache.ao;
+        }
         if (kerbFace && !bwSmooth) { ao = kerbVisibility(ao, abs(dot(rd, n))); }
         // Compose incremental brickmap crevice AO via soft-min so 10 cm voxel corners stay crisp
         // without double-darkening seams alongside GTAO or #1557 screen-space contact shadows (#1560).
@@ -1988,22 +2051,33 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
     surfRough = weathered.a;
   }
   let surfMet = select(m.metallic, max(m.metallic, 0.65), stuff == 12u && (((hit.kind & 128u) != 0u) || ci == 0u));
-  let linZPrimary = max(hit.t * dot(rd, g.forward), NEAR);
-  if (USE_GI && !bwSmooth && shadows > 0u && (g.flags & 32u) == 0u && stuff != 5u && stuff != 15u && shadeExtra.moonshotInfo.z > 0.001) {
-    let giMix = indirectWeight(hit.t, kerbFace);
-    if (giMix > 0.001) {
-      let giRaw = sampleHalfBilateral(giTex, px, n, linZPrimary, v0Center);
+  // Single-site half-res bilateral solve shared by GI and ReSTIR-DI (#1597):
+  // kills gtaoCache's 12-VGPR live range before shadePbrAo and avoids a second inlined computeHalfBilateral at night.
+  ${useF16 ? 'var restirPreAdd = vec3<f16>(0.0h);' : 'var restirPreAdd = vec3f(0.0);'}
+  let giMix = select(0.0, indirectWeight(hit.t, kerbFace), USE_GI && !bwSmooth && shadows > 0u && (g.flags & 32u) == 0u && stuff != 5u && stuff != 15u && shadeExtra.moonshotInfo.z > 0.001);
+  let wantGi = USE_GI && giMix > 0.001;
+  let wantRestir = NIGHT && USE_RESTIR && !bwSmooth && stuff != 5u && shadeExtra.anchorInfo.w < 0.5 && shadeExtra.moonshotInfo.w > 0.5 && hit.t < 4000.0;
+  if (wantGi || wantRestir) {
+    let hb = computeHalfBilateral(px, n, linZPrimary, v0Center, gtaoCache);
+    if (wantGi) {
+      let giRaw = sampleHalfWithWeights(giTex, hb);
       var giIrr = max(giRaw.rgb, vec3f(0.0)) * shadeExtra.moonshotInfo.z;
       ${world.options.surveyedWalls && STYLE_C ? 'if (onWall) { giIrr = wallLight(giIrr); }' : ''}
       giOverride = vec4f(min(giIrr, vec3f(60000.0)), giMix);
       // Soften GTAO slightly when combined with 80 cm voxel GI so fine contact creases stay crisp without double-darkening corners.
       ambientAo = mix(ambientAo, mix(vec3f(1.0), ambientAo, 0.76), giMix);
     }
+    if (wantRestir) {
+      let rs = sampleHalfPairWithWeights(restirTex, hb);
+      let ptGainPre = select(1.0, wbKnobs.lighting1.x, USE_STUDIO_PODIUM && wbKnobs.fx1.y > 0.5);
+      let localPre = compressLocalLightHdr(albedo * max(rs.a.rgb, vec3f(0.0)), max(rs.b.rgb, vec3f(0.0))) * ptGainPre;
+      ${useF16 ? 'restirPreAdd = vec3<f16>(min(max(localPre, vec3f(0.0)), vec3f(60000.0)));' : 'restirPreAdd = localPre;'}
+    }
   }
   var effDirect = direct;
   var effAmbientAo = ambientAo;
   var effSpecAo = specAo;
-  if (wbKnobs.fx1.y > 0.5) {
+  if (USE_STUDIO_PODIUM && wbKnobs.fx1.y > 0.5) {
     effDirect = direct * wbKnobs.lighting0.y;
     effAmbientAo = mix(vec3f(1.0), ambientAo, wbKnobs.paint1.w) * wbKnobs.lighting0.z;
     effSpecAo = mix(1.0, specAo, wbKnobs.paint1.w) * wbKnobs.lighting0.z;
@@ -2035,18 +2109,19 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
   }
   // Cell-thickness backlit subsurface scattering glow on foliage canopies and thin fabric awnings (#601).
   if (!FAST_SHADE && g.day > 0.05 && g.sun.y > 0.04) {
-    let cLocal = hit.cell - lvh.cells;
+    let cLocal = hit.cell - lvCells;
     if (stuff == 13u && hit.level <= 2u) {
       let thick = cellThickness(cLocal, g.sun, hit.level, 13u, 5);
       if (thick > 0.0) {
-        let exitP = p + g.sun * ((thick + 0.6) / lvh.scale);
+        let exitP = p + g.sun * ((thick + 0.6) * lvInvScale);
         var exitSun = 1.0;
         if (shadows > 0u && g.sunMaps != 0u) {
           let es = sunlit(exitP, g.sun, hit.level);
           if (es >= 0.0) { exitSun = es; }
         }
         let trans = exp(-thick * 0.42) * exitSun;
-        let viewBack = pow(clamp(dot(rd, g.sun), 0.0, 1.0), 3.0);
+        let vds = clamp(dot(rd, g.sun), 0.0, 1.0);
+        let viewBack = vds * vds * vds;
         let backLobe = viewBack * 1.38 + 0.30 + 0.28 * max(-dot(geomN, g.sun), 0.0);
         // Dappled sunlit chlorophyll glow peaks on thin outer leaf clusters when backlit by the sun (#1561).
         let dappleGlow = 0.78 + 0.48 * leafDapple;
@@ -2063,12 +2138,12 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
         }
       }
     } else if (stuff == 9u && hit.level <= 1u && dot(geomN, g.sun) < 0.15 && geomN.y < 0.5) {
-      let openBelow = geomN.y < -0.5 || !solidAt(cLocal - vec3i(0, 1, 0), hit.level);
-      let thinOverhead = !solidAt(cLocal + vec3i(0, 2, 0), hit.level);
+      let openBelow = geomN.y < -0.5 || !solidNear(cLocal - vec3i(0, 1, 0), hit.level);
+      let thinOverhead = !solidNear(cLocal + vec3i(0, 2, 0), hit.level);
       if (openBelow && thinOverhead) {
         let thick = cellThickness(cLocal, g.sun, hit.level, 9u, 3);
         if (thick > 0.0 && thick <= 2.5) {
-          let exitP = p + g.sun * ((thick + 0.6) / lvh.scale);
+          let exitP = p + g.sun * ((thick + 0.6) * lvInvScale);
           var exitSun = 1.0;
           if (shadows > 0u && g.sunMaps != 0u) {
             let es = sunlit(exitP, g.sun, hit.level);
@@ -2182,39 +2257,36 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
     nightAdd += landmarkLamp(p) * clamp(dark * 3.0, 0.0, 1.0);
     ${useF16 ? 'col += vec3<f16>(min(max(nightAdd, vec3f(0.0)), vec3f(60000.0)));' : 'col += nightAdd;'}
   }
-  let studioDark = tubeLights.header.y;
-  let studioGloss = tubeLights.header.z;
-  if (studioDark <= 0.001 && studioGloss > 0.04 && studioGloss < 0.45 && n.y > 0.5) {
-    // Sleek outdoor architectural poured-concrete turntable plinth (replaces sterile 1m debug-grid tiles on sunlight/golden-hour/overcast podium!).
-    // Applied BEFORE NIGHT/localLights so car headlights & brake lights still illuminate the plinth cleanly at twilight/night (#262, #630).
-    let wxz = p.xz + shadeExtra.anchorInfo.xz;
-    let dStage = length((p - tubeLights.stage.xyz).xz);
-    let g0 = noise2(wxz * 0.08) * 0.55 + noise2(wxz * 0.35 + vec2f(13.7, 7.2)) * 0.45;
-    let grain = noise2(wxz * 1.45 + vec2f(51.3, 29.1));
-    let innerDeck = 1.0 - smoothstep(46.0, 96.0, dStage);
-    let deckTone = mix(vec3f(0.25, 0.26, 0.28), vec3f(0.32, 0.33, 0.35), g0 * 0.7 + grain * 0.3);
-    let outerTone = mix(vec3f(0.19, 0.20, 0.22), vec3f(0.26, 0.27, 0.29), g0 * 0.7 + grain * 0.3);
-    let archAlbedo = mix(outerTone, deckTone, innerDeck);
-    let litDeck = shadePbrAo(archAlbedo, n, rd, g.sun, effDirect, directOpen, effAmbientAo, effSpecAo, mix(0.66, 0.48, innerDeck), 0.0, 0.0);
-    ${useF16 ? 'col = vec3<f16>(min(max(litDeck, vec3f(0.0)), vec3f(60000.0)));' : 'col = litDeck;'}
-    ${probe ? 'probeDiffuse = litDeck; probeRoughVal = mix(0.66, 0.48, innerDeck);' : ''}
+  if (USE_STUDIO_PODIUM) {
+    let studioDark = tubeLights.header.y;
+    let studioGloss = tubeLights.header.z;
+    if (studioDark <= 0.001 && studioGloss > 0.04 && studioGloss < 0.45 && n.y > 0.5) {
+      // Sleek outdoor architectural poured-concrete turntable plinth (replaces sterile 1m debug-grid tiles on sunlight/golden-hour/overcast podium!).
+      // Applied BEFORE NIGHT/localLights so car headlights & brake lights still illuminate the plinth cleanly at twilight/night (#262, #630).
+      let wxz = p.xz + shadeExtra.anchorInfo.xz;
+      let dStage = length((p - tubeLights.stage.xyz).xz);
+      let g0 = noise2(wxz * 0.08) * 0.55 + noise2(wxz * 0.35 + vec2f(13.7, 7.2)) * 0.45;
+      let grain = noise2(wxz * 1.45 + vec2f(51.3, 29.1));
+      let innerDeck = 1.0 - smoothstep(46.0, 96.0, dStage);
+      let deckTone = mix(vec3f(0.25, 0.26, 0.28), vec3f(0.32, 0.33, 0.35), g0 * 0.7 + grain * 0.3);
+      let outerTone = mix(vec3f(0.19, 0.20, 0.22), vec3f(0.26, 0.27, 0.29), g0 * 0.7 + grain * 0.3);
+      let archAlbedo = mix(outerTone, deckTone, innerDeck);
+      let litDeck = shadePbrAo(archAlbedo, n, rd, g.sun, effDirect, directOpen, effAmbientAo, effSpecAo, mix(0.66, 0.48, innerDeck), 0.0, 0.0);
+      ${useF16 ? 'col = vec3<f16>(min(max(litDeck, vec3f(0.0)), vec3f(60000.0)));' : 'col = litDeck;'}
+      ${probe ? 'probeDiffuse = litDeck; probeRoughVal = mix(0.66, 0.48, innerDeck);' : ''}
+    }
   }
   if (NIGHT && stuff != 5u) {
     let wetSurf = max(select(0.0, primaryWater.x, (stuff == 6u || stuff == 7u) && n.y > 0.5), trailWet);
-    let ptGain = select(1.0, wbKnobs.lighting1.x, wbKnobs.fx1.y > 0.5);
+    let ptGain = select(1.0, wbKnobs.lighting1.x, USE_STUDIO_PODIUM && wbKnobs.fx1.y > 0.5);
     if (USE_RESTIR && !bwSmooth) {
-      if (shadeExtra.anchorInfo.w < 0.5 && shadeExtra.moonshotInfo.w > 0.5 && hit.t < 4000.0) {
-        let rs = sampleHalfBilateralPair(restirTex, px, n, linZPrimary, v0Center);
-        let diffIrr = max(rs.a.rgb, vec3f(0.0));
-        let specRgb = max(rs.b.rgb, vec3f(0.0));
-        let localAdd = compressLocalLightHdr(albedo * diffIrr, specRgb) * ptGain;
-        ${useF16 ? 'col += vec3<f16>(min(max(localAdd, vec3f(0.0)), vec3f(60000.0)));' : 'col += localAdd;'}
-        ${probe ? 'probeDiffuse += localAdd;' : ''}
+      if (wantRestir) {
+        ${useF16 ? 'col += restirPreAdd;' : 'col += restirPreAdd;'}
+        ${probe ? 'probeDiffuse += vec3f(restirPreAdd);' : ''}
       }
     } else if (USE_CLUSTER_LIGHTS) {
       if (shadeExtra.anchorInfo.w < 0.5 && clusterParams.counts.x > 0u && hit.t < 4000.0) {
-        let linZ = max(hit.t * dot(rd, g.forward), NEAR);
-        let localAdd = evalClusteredLocalLights(select(p, at, bwSmooth), n, rd, albedo, surfRough, surfMet, 0.0, wetSurf, shadows == 1u && !bwSmooth, hit.t, screenUv, linZ) * ptGain;
+        let localAdd = evalClusteredLocalLights(select(p, at, bwSmooth), n, rd, albedo, surfRough, surfMet, 0.0, wetSurf, shadows == 1u && !bwSmooth, hit.t, screenUv, linZPrimary) * ptGain;
         ${useF16 ? 'col += vec3<f16>(min(max(localAdd, vec3f(0.0)), vec3f(60000.0)));' : 'col += localAdd;'}
         ${probe ? 'probeDiffuse += localAdd;' : ''}
       }
@@ -2224,65 +2296,78 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
       ${probe ? 'probeDiffuse += localAdd;' : ''}
     }
   }
-  if (studioDark > 0.001 || studioGloss > 0.001 || tubeLights.header.x > 0.5) {
-    if (studioDark > 0.001) {
-      // In darkroom studio presets, suppress world ambient & 1m floor tick marks cleanly so wet concrete reflects ONLY the studio tubes.
-      let floorDarkKeep = select(1.0 - studioDark * 0.92, 1.0 - studioDark * 0.992, n.y > 0.5);
-      ${useF16 ? 'col *= f16(floorDarkKeep);' : 'col *= floorDarkKeep;'}
-    }
-    if (studioDark > 0.5 && n.y > 0.5) {
-      // If the camera ray hits the physical backlit nfs-neon V-wall BEFORE the floor behind it, draw the glowing
-      // cyclorama wall cleanly all the way down to y = 0.0 with zero mid-air horizon cutoff (garage ref B)!
-      let wallHit = evalNeonVWall(g.eye, rd, hit.t);
-      if (wallHit.a > 0.5) {
-        return PrimaryLit(wallHit.rgb, vec3f(-1.0, 0.0, 0.0), 0.9, outAlpha, wallHit.rgb, 0.0, 0.0);
+  var neonVWallHit = false;
+  var outLit = PrimaryLit(vec3f(0.0), n, surfRough, outAlpha, albedo, surfMet, trailMirror);
+  if (USE_STUDIO_PODIUM) {
+    let studioDark = tubeLights.header.y;
+    let studioGloss = tubeLights.header.z;
+    if (studioDark > 0.001 || studioGloss > 0.001 || tubeLights.header.x > 0.5) {
+      if (studioDark > 0.001) {
+        // In darkroom studio presets, suppress world ambient & 1m floor tick marks cleanly so wet concrete reflects ONLY the studio tubes.
+        let floorDarkKeep = select(1.0 - studioDark * 0.92, 1.0 - studioDark * 0.992, n.y > 0.5);
+        ${useF16 ? 'col *= f16(floorDarkKeep);' : 'col *= floorDarkKeep;'}
       }
-    }
-    var tubeN = n;
-    var tubeAlbedo = albedo;
-    var tubeRough = surfRough;
-    var tubeMet = surfMet;
-    var tubeCoat = 0.0;
-    if (studioGloss > 0.001 && n.y > 0.5) {
-      let wxz = p.xz + shadeExtra.anchorInfo.xz;
-      let m0 = noise2(wxz * 0.032);
-      let m1 = noise2(wxz * 0.095 + vec2f(17.3, 9.1));
-      let m2 = noise2(wxz * 0.32 + vec2f(41.7, 23.4));
-      let puddle = smoothstep(0.26, 0.74, m0 * 0.62 + m1 * 0.38);
-      let mottle = clamp(puddle * 0.74 + m2 * 0.26, 0.0, 1.0);
-      // Damp troweled dark concrete matching garage refs A & B: organic wet streaks alternating with satin damp concrete.
-      let epTone = mix(vec3f(0.012, 0.013, 0.016), vec3f(0.040, 0.043, 0.050), m2 * 0.65 + m1 * 0.35);
-      let baseFloor = select(albedo, vec3f(0.11, 0.115, 0.13), studioDark > 0.5);
-      tubeAlbedo = mix(baseFloor, baseFloor * epTone, studioDark * 0.96);
-      let rFloorMin = select(0.045, wbKnobs.floorVoid.x, wbKnobs.floorVoid.x >= 0.0);
-      let rFloorMax = select(0.42, wbKnobs.floorVoid.y, wbKnobs.floorVoid.y >= 0.0);
-      tubeRough = mix(surfRough, mix(rFloorMin, rFloorMax, mottle), studioGloss);
-      tubeCoat = studioGloss * mix(0.88, 0.16, mottle);
-      ${probe ? 'probeRoughVal = tubeRough; probeCoatFactor = tubeCoat;' : ''}
-      tubeMet = select(max(surfMet, select(0.0, 0.25, stuff == 12u)), 0.0, studioDark > 0.5);
-      // Keep the studio floor normal perfectly flat (no normal-bump squiggles); modulate wet/dry sheen via smooth roughness mottle only.
-      tubeN = n;
-    }
-    if (tubeLights.header.x > 0.5) {
-      var tubeAdd = evalTubeLights(p, tubeN, rd, tubeAlbedo, tubeRough, tubeMet, tubeCoat, 0.0);
       if (studioDark > 0.5 && n.y > 0.5) {
-        // Reflect the backlit nfs-neon V-wall softly across the wet concrete floor in front of it!
-        let rWall = evalNeonVWall(p, reflect(rd, tubeN), 1e9);
-        if (rWall.a > 0.5) {
-          let fresFloor = 0.16 + 0.68 * pow(1.0 - clamp(-rd.y, 0.0, 1.0), 3.0);
-          tubeAdd += rWall.rgb * (fresFloor * tubeCoat * 0.42);
+        // If the camera ray hits the physical backlit nfs-neon V-wall BEFORE the floor behind it, draw the glowing
+        // cyclorama wall cleanly all the way down to y = 0.0 with zero mid-air horizon cutoff (garage ref B)!
+        let wallHit = evalNeonVWall(g.eye, rd, hit.t);
+        if (wallHit.a > 0.5) {
+          outLit = PrimaryLit(wallHit.rgb, vec3f(-1.0, 0.0, 0.0), 0.9, outAlpha, wallHit.rgb, 0.0, 0.0);
+          neonVWallHit = true;
         }
       }
-      ${useF16 ? 'col += vec3<f16>(min(max(tubeAdd, vec3f(0.0)), vec3f(60000.0)));' : 'col += tubeAdd;'}
-      ${probe ? 'probeEnv += tubeAdd; probeClearcoat += tubeAdd * tubeCoat;' : ''}
+      if (!neonVWallHit) {
+        var tubeN = n;
+        var tubeAlbedo = albedo;
+        var tubeRough = surfRough;
+        var tubeMet = surfMet;
+        var tubeCoat = 0.0;
+        if (studioGloss > 0.001 && n.y > 0.5) {
+          let wxz = p.xz + shadeExtra.anchorInfo.xz;
+          let m0 = noise2(wxz * 0.032);
+          let m1 = noise2(wxz * 0.095 + vec2f(17.3, 9.1));
+          let m2 = noise2(wxz * 0.32 + vec2f(41.7, 23.4));
+          let puddle = smoothstep(0.26, 0.74, m0 * 0.62 + m1 * 0.38);
+          let mottle = clamp(puddle * 0.74 + m2 * 0.26, 0.0, 1.0);
+          // Damp troweled dark concrete matching garage refs A & B: organic wet streaks alternating with satin damp concrete.
+          let epTone = mix(vec3f(0.012, 0.013, 0.016), vec3f(0.040, 0.043, 0.050), m2 * 0.65 + m1 * 0.35);
+          let baseFloor = select(albedo, vec3f(0.11, 0.115, 0.13), studioDark > 0.5);
+          tubeAlbedo = mix(baseFloor, baseFloor * epTone, studioDark * 0.96);
+          let rFloorMin = select(0.045, wbKnobs.floorVoid.x, wbKnobs.floorVoid.x >= 0.0);
+          let rFloorMax = select(0.42, wbKnobs.floorVoid.y, wbKnobs.floorVoid.y >= 0.0);
+          tubeRough = mix(surfRough, mix(rFloorMin, rFloorMax, mottle), studioGloss);
+          tubeCoat = studioGloss * mix(0.88, 0.16, mottle);
+          ${probe ? 'probeRoughVal = tubeRough; probeCoatFactor = tubeCoat;' : ''}
+          tubeMet = select(max(surfMet, select(0.0, 0.25, stuff == 12u)), 0.0, studioDark > 0.5);
+          // Keep the studio floor normal perfectly flat (no normal-bump squiggles); modulate wet/dry sheen via smooth roughness mottle only.
+          tubeN = n;
+        }
+        if (tubeLights.header.x > 0.5) {
+          var tubeAdd = evalTubeLights(p, tubeN, rd, tubeAlbedo, tubeRough, tubeMet, tubeCoat, 0.0);
+          if (studioDark > 0.5 && n.y > 0.5) {
+            // Reflect the backlit nfs-neon V-wall softly across the wet concrete floor in front of it!
+            let rWall = evalNeonVWall(p, reflect(rd, tubeN), 1e9);
+            if (rWall.a > 0.5) {
+              let omR = 1.0 - clamp(-rd.y, 0.0, 1.0);
+              let fresFloor = 0.16 + 0.68 * (omR * omR * omR);
+              tubeAdd += rWall.rgb * (fresFloor * tubeCoat * 0.42);
+            }
+          }
+          ${useF16 ? 'col += vec3<f16>(min(max(tubeAdd, vec3f(0.0)), vec3f(60000.0)));' : 'col += tubeAdd;'}
+          ${probe ? 'probeEnv += tubeAdd; probeClearcoat += tubeAdd * tubeCoat;' : ''}
+        }
+      }
     }
   }
-  // One call site for both the ReSTIR and the clustered paths (both keep the cluster lists current).
-  if (USE_CLUSTER_LIGHTS && retro > 0.004 && shadeExtra.anchorInfo.w < 0.5 && hit.t < 4000.0) {
-    let retroAdd = retroLocalLights(select(p, at, bwSmooth), n, rd, albedo, retro, screenUv, max(hit.t * dot(rd, g.forward), NEAR));
-    ${useF16 ? 'col += vec3<f16>(min(max(retroAdd, vec3f(0.0)), vec3f(60000.0)));' : 'col += retroAdd;'}
+  if (!neonVWallHit) {
+    // One call site for both the ReSTIR and the clustered paths (both keep the cluster lists current).
+    if (USE_CLUSTER_LIGHTS && retro > 0.004 && shadeExtra.anchorInfo.w < 0.5 && hit.t < 4000.0) {
+      let retroAdd = retroLocalLights(select(p, at, bwSmooth), n, rd, albedo, retro, screenUv, linZPrimary);
+      ${useF16 ? 'col += vec3<f16>(min(max(retroAdd, vec3f(0.0)), vec3f(60000.0)));' : 'col += retroAdd;'}
+    }
+    outLit = PrimaryLit(vec3f(col), n, surfRough, outAlpha, albedo, surfMet, trailMirror);
   }
-  return PrimaryLit(vec3f(col), n, surfRough, outAlpha, albedo, surfMet, trailMirror);
+  return outLit;
 }
 
 // Lightweight glass-pane own-light evaluator (avoids duplicating litPrimary for the front pane of transparent glass).
@@ -2563,7 +2648,6 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
     return Drawn(vec4f(max(col, vec3f(0.0)), 1.0), vel, skyAux, vec4f(0.0), 0.0);`}
   }
 
-  let airColour = hazeColour(rd);
   var col = vec3f(0.0);
   var outAlpha = 1.0;
   var keep = vec3f(1.0);
@@ -2710,7 +2794,7 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
       // Style C night on wet streets. Zero by day or with the style off.
       var wetNight = 0.0;
       var effRough = lp.rough;
-      let onPodiumFloor = !glass && !isWater && hit.n.y > 0.5 && (tubeLights.header.y > 0.001 || (tubeLights.header.z > 0.04 && tubeLights.header.z < 0.45));
+      let onPodiumFloor = USE_STUDIO_PODIUM && !glass && !isWater && hit.n.y > 0.5 && (tubeLights.header.y > 0.001 || (tubeLights.header.z > 0.04 && tubeLights.header.z < 0.45));
       let isRoughSpec = !glass && !isWater && !onPodiumFloor && (polished || (stuff == 12u && hit.t < 2400.0)) && across >= 2.0;
       let waterStyle = select(0.0, shadeExtra.skyReflect.y, isWater);
       let waterDay = waterStyle * clamp(g.day * 1.4, 0.0, 1.0);
@@ -2744,8 +2828,7 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
         if (!isWater && shadeExtra.skyReflect.w >= 0.0 && g.weather.y > 0.01 && hit.n.y > 0.5) {
           if (USE_LAYERED_ASPHALT && !FAST_SHADE) {
             let rainPoint = roadRayPoint(p, packed, v1.z, ROAD_UNIT);
-            var filmWet = primaryWater.x;
-            if (stuff != 6u && stuff != 7u && filmWet > 0.01) { filmWet *= rainSkyVisibility(rainPoint, hit.level, packed); }
+            let filmWet = primaryWater.x;
             wp = evalWetPuddle(rainPoint, n, packed, stuff, filmWet, across, select(0.0, 1.0 + v1.y, refinedRoad(packed, v1.z)));
             if (wp.localWet > 0.01) {
               n = wp.rippleN;
@@ -2783,7 +2866,9 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
             effRough = 0.06;
           }
         }
-        let fresnel = 0.04 + 0.96 * pow(1.0 - max(dot(-rd, n), 0.0), 5.0);
+        let omV = 1.0 - max(dot(-rd, n), 0.0);
+        let omV2 = omV * omV;
+        let fresnel = 0.04 + 0.96 * (omV2 * omV2 * omV);
         mirror = clamp(mirror * (0.25 + 0.75 * fresnel), 0.0, 1.0);
         if (waterDay > 0.001) {
           // Painterly coastal turquoise-to-azure depth/angle gradient (C-02/DR-03/W-01: calm turquoise water, zero mottling).
@@ -2885,7 +2970,8 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
             // A pixel with no traced hit (reflT < 0) shows sky, whichever sky function drew it (the split pass's
             // reflSky is whitened and on the reflected exposure), so it is its own reference: always the sky's share.
             let lumWet = vec3f(0.2126, 0.7152, 0.0722);
-            let wetSkyLum = select(dot(sky(safe, reflectCloud), lumWet), dot(seen, lumWet), reflT < 0.0);
+            var wetSkyLum = dot(seen, lumWet);
+            if (reflT >= 0.0) { wetSkyLum = dot(sky(safe, reflectCloud), lumWet); }
             seen = asphWetSeen(seen, wetSkyLum, wetNight);
             add = own * asphWetOwn(mirror, wp.puddle, wetNight) + seen * waveMod * mirror;
           } else {
@@ -2897,7 +2983,10 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
             // reflT >= 0 edge). Soft within ~30 m (the shed's edge at the eye), strong past ~120 m of the water's or the
             // reflected thing's distance (a Bay Bridge tower 2 km off, seen in water near the eye), gone where traces end.
             let lumW = vec3f(0.2126, 0.7152, 0.0722);
-            let openSky = max(dot(max(skyWaterBasePhys(safe), vec3f(0.0)), lumW), 1e-4);
+            var openSky = max(dot(seen, lumW), 1e-4);
+            if (!(skyShown && waterDay >= 0.999)) {
+              openSky = max(dot(max(skyWaterBasePhys(safe), vec3f(0.0)), lumW), 1e-4);
+            }
             let occluded = clamp(1.0 - dot(seen, lumW) / openSky, 0.0, 1.0);
             let occDist = max(hit.t, reflT);
             let occW = mix(${wgslF32(STYLE_C_WATER_REFL.occludedNear)}, ${wgslF32(STYLE_C_WATER_REFL.occludedFar)}, smoothstep(${wgslF32(STYLE_C_WATER_REFL.occludedFrom)}, ${wgslF32(STYLE_C_WATER_REFL.occludedTo)}, occDist))
@@ -2962,7 +3051,7 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
         probeTransOut = vec4f(through2, clamp(1.0 - max(through2.r, max(through2.g, through2.b)), 0.0, 1.0));
       }
       if (hasPane) {
-        add = mix(add, airColour, 1.0 - (1.0 - haze(rd, hit.t)) / max(1.0 - haze(rd, first), 0.0001));
+        add = mix(add, hazeColour(rd), 1.0 - (1.0 - haze(rd, hit.t)) / max(1.0 - haze(rd, first), 0.0001));
       }
       col += keep * add;
       visT = hit.t;
@@ -2981,7 +3070,7 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
       }
 
       let isMetal = !onPodiumFloor && stuff == 12u && (((hit.kind & 128u) != 0u) || ((hit.kind >> 8u) & 255u) == 0u);
-      if (!onPodiumFloor && !hasPane && !glass && !isWater && !isMetal && stuff != 15u && lamp < 0.05 && mirror < 0.22) {
+      if (!onPodiumFloor && !hasPane && !glass && !isWater && !isMetal && stuff != 15u && lamp < 0.05 && mirror < 0.22 && first < 16000.0) {
         var atmT = haze(rd, first);
         if (FOGGY) { atmT = clamp(atmT + fogged(rd, first).x, 0.0, 1.0); }
         let distFade = 1.0 - smoothstep(8000.0, 16000.0, first);
@@ -2991,9 +3080,9 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
     }
   }
 
-  let studioDarkFs = tubeLights.header.y;
+  let studioDarkFs = select(0.0, tubeLights.header.y, USE_STUDIO_PODIUM);
   if ((SHADE_CUT & 128u) == 0u && first >= 0.0) {
-    if (studioDarkFs > 0.001) {
+    if (USE_STUDIO_PODIUM && studioDarkFs > 0.001) {
       let pFirst = g.eye + rd * first;
       let dStage = length((pFirst - tubeLights.stage.xyz).xz);
       let rOut = max(tubeLights.stage.w, 80.0);
@@ -3005,7 +3094,7 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
       let voidCol = vec3f(0.0002, 0.0003, 0.0005);
       let atmoScale = 1.0 - studioDarkFs;
       if (atmoScale > 0.001) {
-        col = mix(col, airColour, haze(rd, first) * atmoScale);
+        col = mix(col, hazeColour(rd), haze(rd, first) * atmoScale);
       }
       col = mix(col, voidCol, voidFade);
       // Composite physical backlit nfs-neon V-wall cyclorama AFTER voidFade so it stands seamlessly on the podium floor
@@ -3015,7 +3104,7 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
         col = wallHitFs.rgb;
       }
     } else {
-      col = surfaceAir(col, airColour, rd, first, jitUV);
+      col = surfaceAirLazy(col, rd, first, jitUV);
       if (waterPaleW > 0.0) {
         let paleL = dot(col, vec3f(0.2126, 0.7152, 0.0722));
         let mistTarget = mix(vec3f(paleL), col, 0.44) * 1.05 + vec3f(0.006, 0.012, 0.018);
