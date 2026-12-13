@@ -41,10 +41,13 @@ Checked against `main` at `f6c6b401`. The code wins over this page; when they di
 
 | Job | Runs |
 |---|---|
-| `check` | `npm ci` in `home` and `host`, then `npm run check -- --ci --webgl --timeout 240` at the root |
-| `deploy`, `site` | `npm test` in each |
-| `engine-core (1/10)`…`(10/10)` | `cargo test --locked --lib --no-run` in `engine/core`, then `node scripts/core-tests.mjs --shard i/10`: every lib test as is and under `PROBE_SHIFT=37,-23`, each pair in one shard, `CORE_TIMING_TESTS` alone, one at a time. All shards skip when the core's sources, the toolchain and `check.yml` match a run that passed (the `engine-core-passed` job saves that marker in the Actions cache) |
-| `engine-types` | `npx tsc --noEmit` in `engine` |
+| `changes` | Path filter on `pull_request` (`git diff --name-only HEAD^1 HEAD` with `fetch-depth: 2`); `push` to `main` sets all outputs to `true` |
+| `check` | Required check (always runs). On `push` to `main` or PRs touching `home/`/`host/`, runs `npm ci` in `home` and `host` then `npm run check -- --ci --webgl --timeout 240`; otherwise runs only the active root gates (`--profile=fast`, plus `docs-site` when `guide/` changes) |
+| `deploy`, `site` | `npm test` in each (path-filtered on PRs to their own and imported files; always runs on `push` to `main`) |
+| `engine-core-build` | Compiles `engine/core`'s lib test binary once (`cargo test --locked --lib --no-run`) with Cargo target caching (restored on PRs, saved on `main`), runs `scripts/core-tests.test.mjs` and `engine/core/brotli` tests, and uploads the binary artifact (path-filtered on PRs, skipped when `engine-core-passed` matches) |
+| `engine-core (1/12)`…`(12/12)` | Downloads the pre-built binary and runs `node scripts/core-tests.mjs --bin ... --shard i/12`: every lib test as is and under `PROBE_SHIFT=37,-23`, each pair in one shard, `CORE_TIMING_TESTS` alone, one at a time |
+| `engine-core-clippy` | Runs `cargo clippy --locked --all-targets -- -D warnings` and `--no-default-features --lib -- -D warnings` with cached target artifacts (path-filtered on PRs, skipped when `engine-core-passed` matches) |
+| `engine-types` | `node core/gen-abi.mjs --check`, `npx tsc --noEmit`, and `test/runners.test.mjs` in `engine` |
 
 None of `engine/test/all.mjs`'s scripts runs in CI, nor `npm run sf` or `npm run lobby`. `master.yml` runs `cargo fmt --check`, clippy with `-D warnings`
 and tests for `master/`.

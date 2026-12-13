@@ -21,6 +21,17 @@ test('heavy tests are spread before light ones fill in', () => {
   assert.deepEqual(heavy, [1, 1, 1, 1])
 })
 
+test('shifted-skip tests do not charge their unshifted weight against a shard', () => {
+  // Without shiftedSkip, shard 1 gets shifted house (phantom 20) while shard 0 gets unshifted house (20);
+  // then heavy1 (10) lands on shard 0 alongside unshifted house (real load 30 vs 10).
+  // With shiftedSkip, shifted house has weight 0.1 so both heavy1 runs (10+10=20) fill shard 1 instead.
+  const weights = { house: 20, heavy1: 10 }
+  const shards = split(['house', 'heavy1'], 2, weights, new Set(['house']))
+  const heavyInShard0 = shards[0].filter((u) => u.name === 'heavy1').length
+  const heavyInShard1 = shards[1].filter((u) => u.name === 'heavy1').length
+  assert.deepEqual([heavyInShard0, heavyInShard1], [0, 2])
+})
+
 test('a bad shard count is refused', () => {
   assert.throws(() => split(names, 0))
   assert.throws(() => split(names, 1.5))
