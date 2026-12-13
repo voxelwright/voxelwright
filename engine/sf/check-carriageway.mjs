@@ -129,6 +129,9 @@ const give = (bytes, call, what) => {
 }
 api.bay_begin()
 const bay = join(dist, 'bay')
+for (const [file, call] of [['landmarks.bin', api.world_landmark_load], ['tunnels.bin', api.world_tunnel_load], ['rules.bin', api.world_rules_load]]) {
+  if (call && existsSync(join(bay, file))) give(readFileSync(join(bay, file)), call, file)
+}
 for (const h of existsSync(join(bay, 'heroes.json')) ? JSON.parse(readFileSync(join(bay, 'heroes.json'), 'utf8')) : []) {
   if (h.only === 'night') continue
   const at = place(h.at[0], h.at[1]), toward = place(h.toward[0], h.toward[1])

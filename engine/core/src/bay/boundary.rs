@@ -13,7 +13,7 @@ pub(super) fn grade_rows(c: &Column, x: i32, z: i32, low_y: i32, rows: &mut Vec<
     // Do not carve or pad raw terrain grade over a landscape hero's pond, plaza or floral parterre (#60).
     for slot in 0..c.hero_n as usize {
         if let Some((h, u, w)) = c.heroes[slot] {
-            if heroes::surface_at(h.sort, u, w, c.g as f32 * 0.1, 0.1).is_some() {
+            if landmarks::surface_at(h.sort, u, w).is_some() {
                 return;
             }
         }
@@ -169,6 +169,7 @@ impl EditBoundary {
             let d = w - bb.centre[axis];
             d.saturating_mul(d)
         };
+        let [ox, oy, oz] = crate::world_source::origin().origin_cells;
         STATE.with(|st| state_with_ref(&st.packs, |packs| STATE.with(|st| state_with_ref(&st.sector_cols, |cache| {
             for (y, plane) in [(-2, &mut self.deeper), (-1, &mut self.below), (SIDE as i64, &mut self.above)] {
                 let wy = mid(1, y);
@@ -189,7 +190,14 @@ impl EditBoundary {
                                 // The ceiling guard only needs to undo a previous
                                 // fill. The generator already tests native headroom.
                                 if y >= 0 { continue; }
-                                was = Self::original_neighbour(&cache.cols[i], packs, wx as i32, (wy - half) as i32, wz as i32, size);
+                                was = Self::original_neighbour(
+                                    &cache.cols[i],
+                                    packs,
+                                    (wx as i32).saturating_add(ox),
+                                    ((wy - half) as i32).saturating_add(oy),
+                                    (wz as i32).saturating_add(oz),
+                                    size,
+                                );
                             }
                             if was == 0 || !bb.hits(wx, wy, wz, d2, was) { continue; }
                         }
@@ -222,7 +230,7 @@ pub(super) fn coarse_grade_rows(
 ) {
     for slot in 0..c.hero_n as usize {
         if let Some((h, u, w)) = c.heroes[slot] {
-            if heroes::surface_at(h.sort, u, w, c.g as f32 * 0.1, size as f32 * 0.1).is_some() {
+            if landmarks::surface_at(h.sort, u, w).is_some() {
                 return;
             }
         }
@@ -349,7 +357,7 @@ pub(super) fn curb_rows(
     }
     for slot in 0..c.hero_n as usize {
         if let Some((h, u, w)) = c.heroes[slot] {
-            if heroes::surface_at(h.sort, u, w, c.g as f32 * 0.1, 0.1).is_some() {
+            if landmarks::surface_at(h.sort, u, w).is_some() {
                 return CurbOutcome::None;
             }
         }
@@ -498,12 +506,14 @@ pub fn make_base(s: &mut Scratch) {
     let mut tunnel_road = Vec::new();
     let mut tunnel_curbs = Vec::new();
     let epoch = STATE.with(|st| st.pack_gen.get());
-    let x_min = (s.low[0] << k) + size / 2;
-    let z_min = (s.low[2] << k) + size / 2;
-    let x_max = ((s.low[0] + side - 1) << k) + size / 2;
-    let z_max = ((s.low[2] + side - 1) << k) + size / 2;
+    let origin = crate::world_source::origin().origin_cells;
+    let [ox, oy, oz] = origin;
+    let x_min = (s.low[0] << k) + size / 2 + ox;
+    let z_min = (s.low[2] << k) + size / 2 + oz;
+    let x_max = ((s.low[0] + side - 1) << k) + size / 2 + ox;
+    let z_max = ((s.low[2] + side - 1) << k) + size / 2 + oz;
     let least = least_step(size);
-    let low_y = s.low[1] << k;
+    let low_y = (s.low[1] << k) + oy;
     let fine_l0 = s.finer && s.fine_detail && k == 0;
     let fine_cables = s.finer && s.fine_detail && k <= 2;
     // Never rasterize thin cables into coarse solid voxels (at L1/L2 they use fine blocks when `s.finer`, or are omitted).
@@ -516,7 +526,7 @@ pub fn make_base(s: &mut Scratch) {
                     let wide = (p.gw - 1) * p.gstep;
                     (x_max >= p.gx0 && z_max >= p.gz0 && x_min < p.gx0 + wide && z_min < p.gz0 + wide).then_some(i)
                 }).collect();
-                let sector_heroes: Vec<Hero> = if size <= heroes::REALM_MOST && STATE.with(|st| st.landmarks.get()) {
+                let sector_heroes: Vec<Hero> = if size <= landmarks::REALM_MOST && STATE.with(|st| st.landmarks.get()) {
                     STATE.with(|st| state_with_ref(&st.heroes, |all| {
                         all.iter().copied().filter(|h| x_max >= h.low[0] && z_max >= h.low[1] && x_min <= h.high[0] && z_min <= h.high[1]).collect()
                     }))
@@ -537,9 +547,9 @@ pub fn make_base(s: &mut Scratch) {
                 cache.cols.clear();
                 cache.cols.reserve(SIDE * SIDE);
                 for cz in 0..side {
-                    let z = ((s.low[2] + cz) << k) + size / 2;
+                    let z = ((s.low[2] + cz) << k) + size / 2 + oz;
                     for cx in 0..side {
-                        let x = ((s.low[0] + cx) << k) + size / 2;
+                        let x = ((s.low[0] + cx) << k) + size / 2 + ox;
                         let mut oc = owned_column(packs, &sector_packs, &sector_heroes, &sector_marks, &cache.kerbs, &cache.bridges, &cache.piers, near_mw, x, z, size, least);
                         oc.g = under_the_sea(oc.g, size);
                         cache.cols.push(oc);
@@ -553,23 +563,26 @@ pub fn make_base(s: &mut Scratch) {
 
             let half = size / 2;
             let ground_band = 3 * size.max(2);
-            let sector_tunnel = sector_near_broadway_tunnel(x_min, z_min, x_max, z_max);
+            let sector_tunnel = STATE.with(|st| st.tunnels.borrow().sector_near(x_min, z_min, x_max, z_max));
             for cz in 0..side {
-                let z = ((s.low[2] + cz) << k) + half;
+                let z = ((s.low[2] + cz) << k) + half + oz;
                 let row_base = (cz as usize) * SIDE;
                 for cx in 0..side {
-                    let x = ((s.low[0] + cx) << k) + half;
+                    let x = ((s.low[0] + cx) << k) + half + ox;
                     let oc = &cache.cols[row_base + cx as usize];
                     let has_fixtures = !oc.fixtures.is_empty();
                     if fine_l0 && sector_tunnel {
                         let oc_gf = oc.road_top4.map(|t4| (t4 - oc.kerb * 4) as f32 * 0.25 - 1.0).unwrap_or(oc.g as f32);
-                        tunnel_fine_rows(x, z, s.low[1], oc_gf, &mut tunnel_road);
-                        tunnel_rail_rows(x, z, s.low[1], &mut tunnel_curbs);
+                        STATE.with(|st| {
+                            let t = st.tunnels.borrow();
+                            t.fine_rows(x, z, low_y, oc_gf, &mut tunnel_road);
+                            t.rail_rows(x, z, low_y, &mut tunnel_curbs);
+                        });
                     }
                     if fine_cables && has_fixtures {
                         for fixture in &oc.fixtures {
                             if fixture.rod[6] <= 3 {
-                                fixture.cable_rows_lod(s.low[0] + cx, s.low[2] + cz, s.low[1], k, &mut cables);
+                                fixture.cable_rows_lod(s.low[0] + cx, s.low[2] + cz, s.low[1], k, origin, &mut cables);
                             }
                         }
                     }
@@ -634,6 +647,20 @@ pub fn make_base(s: &mut Scratch) {
             }
         }));
     }));
+    if origin != [0, 0, 0] {
+        for r in &mut tunnel_road {
+            r.x0 -= ox << 2;
+            r.x1 -= ox << 2;
+            r.y -= oy << 2;
+            r.z -= oz << 2;
+        }
+        for r in &mut tunnel_curbs {
+            r.x0 -= ox << 3;
+            r.x1 -= ox << 3;
+            r.y -= oy << 3;
+            r.z -= oz << 3;
+        }
+    }
     if !tunnel_road.is_empty() { s.fine_runs(&tunnel_road, 2); }
     if !tunnel_curbs.is_empty() { s.fine_runs(&tunnel_curbs, 3); }
     if !cables.is_empty() { s.sector_fine_runs(&cables, if k == 0 { 2 } else { 3 }); }
@@ -705,12 +732,14 @@ pub(super) fn grade_columns(s: &mut Scratch, boundary: Option<&EditBoundary>, co
     }
     let side = SIDE as i32;
     let epoch = STATE.with(|st| st.pack_gen.get());
-    let x_min = (s.low[0] << k) + size / 2;
-    let z_min = (s.low[2] << k) + size / 2;
-    let x_max = ((s.low[0] + side - 1) << k) + size / 2;
-    let z_max = ((s.low[2] + side - 1) << k) + size / 2;
+    let origin = crate::world_source::origin().origin_cells;
+    let [ox, oy, oz] = origin;
+    let x_min = (s.low[0] << k) + size / 2 + ox;
+    let z_min = (s.low[2] << k) + size / 2 + oz;
+    let x_max = ((s.low[0] + side - 1) << k) + size / 2 + ox;
+    let z_max = ((s.low[2] + side - 1) << k) + size / 2 + oz;
     let half = size / 2;
-    let low_y = s.low[1];
+    let low_y = s.low[1] + (oy >> k);
     let edited = boundary.is_some();
     let mut slabs = Vec::new();
     let mut curbs = Vec::new();
@@ -722,24 +751,21 @@ pub(super) fn grade_columns(s: &mut Scratch, boundary: Option<&EditBoundary>, co
             if cache.epoch != epoch || cache.low_x != s.low[0] || cache.low_z != s.low[2] || cache.lod != k || cache.cols.len() != SIDE * SIDE {
                 return;
             }
-            let sector_tunnel = fine_l0 && sector_near_broadway_tunnel(x_min, z_min, x_max, z_max);
+            let sector_tunnel = fine_l0 && STATE.with(|st| st.tunnels.borrow().sector_near(x_min, z_min, x_max, z_max));
             for cz in 0..side {
                 let row = columns.map_or(u64::MAX, |c| c[cz as usize]);
                 if row == 0 { continue; }
-                let z = ((s.low[2] + cz) << k) + half;
+                let z = ((s.low[2] + cz) << k) + half + oz;
                 let row_base = (cz as usize) * SIDE;
                 let ucz = cz as usize;
                 for cx in 0..side {
                     if row & (1 << cx) == 0 { continue; }
-                    let x = ((s.low[0] + cx) << k) + half;
+                    let x = ((s.low[0] + cx) << k) + half + ox;
                     let ucx = cx as usize;
                     let oc = &cache.cols[row_base + ucx];
                     let has_fixtures = !oc.fixtures.is_empty();
                     if fine_l0 {
-                        let on_tunnel_surf = sector_tunnel && {
-                            let (td, tw) = broadway_local(x, z);
-                            (-205.0..=BW_LEN + 250.0).contains(&td) && tw.abs() <= 112.0
-                        };
+                        let on_tunnel_surf = sector_tunnel && STATE.with(|st| st.tunnels.borrow().on_surface(x, z));
                         let mut curb_outcome = CurbOutcome::None;
                         if !on_tunnel_surf {
                             if let Some(curb) = oc.curb {
@@ -760,7 +786,7 @@ pub(super) fn grade_columns(s: &mut Scratch, boundary: Option<&EditBoundary>, co
                                         let mut hero_blocks = false;
                                         for slot in 0..oc.hero_n as usize {
                                             if let Some((h, u, w)) = oc.heroes[slot] {
-                                                if heroes::surface_at(h.sort, u, w, oc.g as f32 * 0.1, 0.1).is_some() {
+                                                if landmarks::surface_at(h.sort, u, w).is_some() {
                                                     hero_blocks = true;
                                                     break;
                                                 }
@@ -843,9 +869,23 @@ pub(super) fn grade_columns(s: &mut Scratch, boundary: Option<&EditBoundary>, co
             let i = slab.cell as usize;
             if b.owns(i) { return false; }
             if s.cells[i] != 0 || b.blasts.is_empty() { return true; }
-            !b.cap_hit(s.low[0] + (i % SIDE) as i32, low_y + (i / (SIDE * SIDE)) as i32,
+            !b.cap_hit(s.low[0] + (i % SIDE) as i32, s.low[1] + (i / (SIDE * SIDE)) as i32,
                 s.low[2] + (i / SIDE % SIDE) as i32, slab.kind)
         });
+    }
+    if origin != [0, 0, 0] {
+        for r in &mut curbs {
+            r.x0 -= ox << 3;
+            r.x1 -= ox << 3;
+            r.y -= oy << 3;
+            r.z -= oz << 3;
+        }
+        if oy != 0 {
+            let y_shift = (oy >> k) * 4;
+            for r in &mut graded_rows {
+                r.y -= y_shift;
+            }
+        }
     }
     if !slabs.is_empty() { s.fine_slabs(&slabs); }
     if !curbs.is_empty() { s.fine_runs(&curbs, 3); }

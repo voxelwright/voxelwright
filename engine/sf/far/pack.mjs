@@ -88,6 +88,7 @@ for (const d of squares) read(join(squaresDir, d), 'squares')
 const heroes = existsSync(join(heroesDir, 'index.json')) ? JSON.parse(readFileSync(join(heroesDir, 'index.json'), 'utf8')) : null
 if (heroes) read(heroesDir, 'hero')
 const core = heroes ? (await WebAssembly.instantiate(readFileSync(new URL('../../page/core.wasm', import.meta.url)), {})).instance.exports : null
+if (core) { const { loadLandmarksInto } = await import('../landmarks.mjs'); loadLandmarksInto(core) }
 const stands = (heroes?.stands ?? []).map((h) => {
   const [u0, , w0, u1, , w1] = h.reach, c = Math.cos(h.turn), sn = Math.sin(h.turn), xs = [], zs = []
   for (const u of [u0, u1]) for (const w of [w0, w1]) { xs.push(h.at[0] + (u * c - w * sn) * 10); zs.push(h.at[1] + (u * sn + w * c) * 10) }

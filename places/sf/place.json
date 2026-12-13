@@ -1,0 +1,124 @@
+{
+  "schemaVersion": 1,
+  "id": "sf",
+  "name": "San Francisco",
+  "shape": "bbox",
+  "origin": {
+    "local": [0, 0, 0],
+    "geo": {
+      "lat": 37.789776,
+      "lon": -122.396929,
+      "elevationM": 0
+    },
+    "projection": {
+      "kind": "utm",
+      "zone": 10,
+      "hemisphere": "N",
+      "offsetM": [552700, 4182500],
+      "datum": "WGS84"
+    },
+    "cellSizeM": 0.1
+  },
+  "bounds": {
+    "minX": -14000,
+    "maxX": 14000,
+    "minZ": -14000,
+    "maxZ": 14000,
+    "minY": -50,
+    "maxY": 500
+  },
+  "timezone": "America/Los_Angeles",
+  "weather": {
+    "kind": "http-observation",
+    "endpoint": "/weather",
+    "pollIntervalSec": 600,
+    "stationId": "KSFO",
+    "fallback": "clear"
+  },
+  "drivingSide": "right",
+  "speedUnit": "mph",
+  "naturalBiome": "coastal-california",
+  "builtBiome": "sf-victorian-urban",
+  "secondaryBiomes": {
+    "natural": ["pacific-fog", "bay-shoreline"],
+    "built": ["downtown-highrise", "marina-waterfront"]
+  },
+  "activityProfile": {
+    "preset": "metropolis",
+    "trafficDensity": 1.0,
+    "pedestrianDensity": 1.0,
+    "policePresence": 1.0,
+    "parkedVehicleDensity": 0.85,
+    "loops": [
+      "free-roam",
+      "deliveries",
+      "police-pursuit",
+      "garages",
+      "auto-stores",
+      "street-dares"
+    ]
+  },
+  "packs": {
+    "world": {
+      "uri": "sf/current.json",
+      "format": "voxel-tiles-v1"
+    },
+    "far": {
+      "uri": "bay/far.json",
+      "format": "far-rings-v1"
+    },
+    "roads": {
+      "uri": "bay/roads.bin",
+      "format": "road-graph-v1"
+    },
+    "landmarks": {
+      "uri": "bay/landmarks.bin",
+      "format": "lndb-v1"
+    },
+    "extra": {
+      "tunnels": {
+        "uri": "bay/tunnels.bin",
+        "format": "tun1-v1"
+      },
+      "rules": {
+        "uri": "bay/rules.bin",
+        "format": "wrl1-v1"
+      },
+      "kerbs": {
+        "uri": "bay/kerbs.bin",
+        "format": "krb1-v1"
+      },
+      "bridges": {
+        "uri": "bay/bridges.bin",
+        "format": "brg1-v1"
+      },
+      "heroes": {
+        "uri": "bay/heroes.json",
+        "format": "json"
+      }
+    }
+  },
+  "spawns": [
+    {
+      "id": "downtown-default",
+      "name": "Market & Embarcadero",
+      "position": [0, 4.1, 0],
+      "yawRad": 0,
+      "kind": "player"
+    }
+  ],
+  "intro": {
+    "enabled": true,
+    "scriptId": "sf-bay-bridge-chase",
+    "spawnId": "downtown-default",
+    "startHour": 17.5,
+    "weather": "clear"
+  },
+  "extensions": {
+    "voxelWorldSource": {
+      "legacyFrame": "10n4250",
+      "legacyOriginCells": [552700, 0, 675000],
+      "supportedPackFormats": ["voxel-tiles-v1", "brickmap-v1", "bmd1-delta"]
+    }
+  }
+}

@@ -507,8 +507,30 @@ fn conservatory_replaces_the_whole_surveyed_crown_of_a_matched_trunk() {
         leaves
     };
     assert!(rim() > 0, "fixture must emit a raw crown at its rim");
-    hero(heroes::CONSERVATORY, 624, 153, 200, 0);
+    let owns_all = landmarks::OwnsCell { mode: landmarks::OWNS_ALL, a_dm: 0, b_dm: 0 }.pack();
+    let lnd = landmarks::LandmarkPack {
+        id: 9001,
+        flags: 0,
+        reach: [-50.0, 50.0, 0.0, 25.0, -50.0, 50.0],
+        night: [0.0; 12],
+        volumes: Vec::new(),
+        owns_grid: Some(landmarks::Grid2D {
+            u0_dm: -200,
+            w0_dm: -100,
+            step_dm: 10,
+            nu: 40,
+            nw: 60,
+            data: vec![owns_all; 40 * 60],
+        }),
+        surface_grid: None,
+        tread_grid: None,
+        mask_grid: None,
+        decks: Vec::new(),
+    };
+    assert_eq!(landmarks::load(&lnd.encode_lnd1()), 1);
+    hero(9001, 624, 153, 200, 0);
     assert_eq!(rim(), 0, "the displaced lidar stem still has a second crown");
+    landmarks::drop_pack(9001);
     clear();
 }
 
@@ -3179,21 +3201,63 @@ fn hero_bridge_y_matches_golden_gate_deck_and_viaduct_clears_raw_lidar_mass() {
     assert!(!solid_single(180, 140, 200), "raw LiDAR Mass curtain beneath viaduct deck must be open air");
     assert!(solid_single(180, 200, 200), "elevated viaduct driving deck stays solid");
 
-    // Place Golden Gate Bridge centered at (10000, 10000), foot=0, heading +x (turn=0):
-    // at u = -1260 m (curved south approach, centerline w = +33.9 m, driving lane at w = +38.5 m off the 0.78 m zipper median)
+    // Place a streamed suspension-bridge landmark centered at (10000, 10000), foot=0, heading +x (turn=0):
+    // at u = -1260 m (curved south approach, centerline w = +33.9 m, driving lane at w = +38.5 m off the median)
     STATE.with(|st| state_with_mut(&st.heroes, |h| h.clear()));
-    assert_eq!(hero(heroes::GOLDEN_GATE, 10000, 10000, 0, 0), 1);
+    let mut raw_bricks: std::collections::HashMap<[i32; 3], [Kind; 64]> = std::collections::HashMap::new();
+    // Place solid deck at u = -1260 m (vu = -12600), top surface at y = 60.0 m (occupying vy = 598..599, top = 600)
+    for vu in -12608i32..=-12592 {
+        for vw in 376i32..=396 {
+            for (vy, k) in [(598i32, kind(CONCRETE, grey(5))), (599i32, kind(ASPHALT, grey(4)))] {
+                let bkey = [vu.div_euclid(4), vy.div_euclid(4), vw.div_euclid(4)];
+                let lx = vu.rem_euclid(4) as usize;
+                let ly = vy.rem_euclid(4) as usize;
+                let lz = vw.rem_euclid(4) as usize;
+                raw_bricks.entry(bkey).or_insert([0; 64])[lx + 4 * lz + 16 * ly] = k;
+            }
+        }
+    }
+    let vol = landmarks::LandmarkVolume::from_bricks(1, raw_bricks);
+    // Uniform 20 m knots from u = -1320 m to u = -1240 m
+    let knots = vec![
+        landmarks::DeckKnot { center_w: 65.0, half_w: 14.0, y_m: 55.5 }, // u = -1320
+        landmarks::DeckKnot { center_w: 56.3, half_w: 14.0, y_m: 56.0 }, // u = -1300
+        landmarks::DeckKnot { center_w: 45.0, half_w: 14.0, y_m: 58.0 }, // u = -1280
+        landmarks::DeckKnot { center_w: 33.9, half_w: 14.0, y_m: 60.0 }, // u = -1260
+        landmarks::DeckKnot { center_w: 22.0, half_w: 14.0, y_m: 62.0 }, // u = -1240
+    ];
+    let bridge_pack = landmarks::LandmarkPack {
+        id: 9002,
+        flags: 0,
+        reach: [-1500.0, 1500.0, 0.0, 250.0, -100.0, 100.0],
+        night: [0.0; 12],
+        volumes: vec![vol],
+        owns_grid: None,
+        surface_grid: None,
+        tread_grid: None,
+        mask_grid: None,
+        decks: vec![landmarks::DeckStrip {
+            layer: 1,
+            layer0_u_max: -1290.0,
+            u0: -1320.0,
+            du: 20.0,
+            knots,
+        }],
+    };
+    assert_eq!(landmarks::load(&bridge_pack.encode_lnd1()), 1);
+    assert_eq!(hero(9002, 10000, 10000, 0, 0), 1);
     let gx = 10000 - 12600; // u = -1260 m
     let gz = 10000 + 385;   // driving lane ~4 m east of curved centerline (clear of center median barrier)
     let by = bridge_y(gx, gz, 1);
-    assert!(by > 550 && by < 650, "Golden Gate curved south approach returns elevated deck cell, got {by}");
-    assert_eq!(bridge_y(gx, gz, 0), i32::MIN, "ground layer 0 under Golden Gate does not snap up to bridge");
-    assert_eq!(under(gx, by + 15, gz, 30), by, "wheel ray onto Golden Gate south approach lane matches bridge_y exactly");
+    assert!(by > 550 && by < 650, "Curved south approach returns elevated deck cell, got {by}");
+    assert_eq!(bridge_y(gx, gz, 0), i32::MIN, "ground layer 0 under bridge does not snap up to bridge");
+    assert_eq!(under(gx, by + 15, gz, 30), by, "wheel ray onto bridge south approach lane matches bridge_y exactly");
     assert_eq!(bridge_y(gx, 10000, 1), i32::MIN, "old straight south axis w=0 has no deck");
-    // At the Toll Plaza abutment (u = -1300 m, centerline w = +56.3 m), layer 0 highway stubs join the south landing cleanly.
+    // At the abutment (u = -1300 m, centerline w = +56.3 m), layer 0 highway stubs join the south landing cleanly.
     let abut_by = bridge_y(10000 - 13000, 10000 + 563, 0);
-    assert!(abut_by > 540 && abut_by < 580, "Toll Plaza layer 0 abutment snaps to south landing deck, got {abut_by}");
+    assert!(abut_by > 540 && abut_by < 580, "Abutment layer 0 snaps to south landing deck, got {abut_by}");
     STATE.with(|st| state_with_mut(&st.heroes, |h| h.clear()));
+    landmarks::drop_pack(9002);
     clear();
 }
 
@@ -3529,48 +3593,87 @@ fn procedural_window_panes_keep_coherent_night_lighting_across_every_cell_of_eac
 }
 
 #[test]
-fn broadway_tunnel_is_continuous_drivable_and_architecturally_detailed() {
-    let at_world = |d: f32, w: f32, dy: i32| {
-        let x = BW_PX_I + (BW_PX_F + d * BW_UX + w * BW_VX).floor() as i32;
-        let z = BW_PZ_I + (BW_PZ_F + d * BW_UZ + w * BW_VZ).floor() as i32;
-        let floor_g = (broadway_floor_y(d) + 0.5).floor() as i32;
-        broadway_tunnel_at(x, floor_g + dy, z, 1, None)
+fn streamed_twin_bore_tunnel_is_continuous_drivable_and_architecturally_detailed() {
+    use crate::tunnels::{ProfileKnot, TunnelSpec};
+    let mut spec = TunnelSpec {
+        px_i: 50_000,
+        pz_i: 50_000,
+        px_f: 0.0,
+        pz_f: 0.6,
+        ux: -0.985_988_7,
+        uz: 0.166_812_2,
+        vx: 0.166_812_2,
+        vz: 0.985_988_7,
+        len: 5838.302,
+        crown: 48,
+        entry_portal_h: 69,
+        exit_portal_h: 87,
+        entry_bore_off: 48.0,
+        exit_bore_off: 47.0,
+        entry_bore_half: 40.0,
+        exit_bore_half: 39.0,
+        approach_entry: 205.0,
+        approach_exit: 250.0,
+        knots: vec![
+            ProfileKnot { d: 0.0, y: 395.0, slope: 0.0 },
+            ProfileKnot { d: 550.0, y: 393.0, slope: 0.0 },
+            ProfileKnot { d: 1100.0, y: 405.0, slope: 0.0315 },
+            ProfileKnot { d: 5250.0, y: 535.725, slope: 0.0315 },
+            ProfileKnot { d: 5838.302, y: 545.0, slope: 0.0 },
+        ],
+        x0: 0,
+        x1: 0,
+        z0: 0,
+        z1: 0,
     };
-    // Smooth C1 Hermite grade: flush at both portals, <= 3.3% grade, and strictly below Mason St (y = 452) at d = 450..800.
-    assert!((broadway_floor_y(0.0) - 395.0).abs() < 1e-4);
-    assert!((broadway_floor_y(BW_LEN) - 545.0).abs() < 1e-4);
-    let mut prev_y = broadway_floor_y(0.0);
+    spec.recompute_bounds();
+    let tun_bytes = Tunnels { specs: vec![spec] }.encode_tun1();
+    let tunnels = Tunnels::decode_tun1(&tun_bytes).expect("TUN1 round-trip");
+    let t = &tunnels.specs[0];
+    let to_xz = |d: f32, w: f32| {
+        let x = t.px_i + (t.px_f + d * t.ux + w * t.vx).floor() as i32;
+        let z = t.pz_i + (t.pz_f + d * t.uz + w * t.vz).floor() as i32;
+        (x, z)
+    };
+    let at_world = |d: f32, w: f32, dy: i32| {
+        let (x, z) = to_xz(d, w);
+        let floor_g = (t.floor_y(d) + 0.5).floor() as i32;
+        t.kind_at(x, floor_g + dy, z, 1, None)
+    };
+    // Smooth C1 Hermite grade: flush at both portals, <= 3.3% grade, and strictly below overburden at d = 450..800.
+    assert!((t.floor_y(0.0) - 395.0).abs() < 1e-4);
+    assert!((t.floor_y(t.len) - 545.0).abs() < 1e-4);
+    let mut prev_y = t.floor_y(0.0);
     for d in (10..=5830).step_by(10) {
-        let y = broadway_floor_y(d as f32);
+        let y = t.floor_y(d as f32);
         let grade = (y - prev_y).abs() / 10.0;
         assert!(grade <= 0.033, "grade {grade:.4} too steep at d={d}");
         if (450..=800).contains(&d) {
-            assert!(y + (BW_CROWN + 3) as f32 <= 451.5, "tunnel shell breaches Mason St at d={d}: y={y}");
+            assert!(y + (t.crown + 3) as f32 <= 451.5, "tunnel shell breaches overburden at d={d}: y={y}");
         }
         prev_y = y;
     }
-    // Continuous end-to-end drivable cavity across all 583.8 m in both North and South bores.
+    // Continuous end-to-end drivable cavity across all 583.8 m in both bores.
     for d in (15..=5820).step_by(60) {
         let df = d as f32;
-        let (bore_off, _) = broadway_bore_dims(df);
+        let (bore_off, _) = t.bore_dims(df);
         for &w_bore in &[-bore_off, bore_off] {
             assert_eq!(at_world(df, w_bore, 0).map(material), Some(CONCRETE), "roadbed must be dark concrete at d={d}");
             for dy in [8, 22, 42] {
                 assert_eq!(at_world(df, w_bore, dy), Some(0), "bore must stay open at d={d} dy={dy}");
             }
         }
-        // Central dividing pier separates the two bores along the full length.
         assert_eq!(at_world(df, 0.0, 20).map(material), Some(CONCRETE), "central pier must be solid at d={d}");
     }
-    // Interior lifelike details: warm cream ceramic tile dado, outer walkway + steel handrail, ceiling beam, overhead lamp, cross-passage.
+    // Interior details: ceramic tile dado, outer walkway, ceiling beam, overhead lamp, cross-passage.
     let mid_d = 2700.0f32;
-    let (mid_off, mid_half) = broadway_bore_dims(mid_d);
+    let (mid_off, mid_half) = t.bore_dims(mid_d);
     let dado = at_world(mid_d + 25.0, mid_off + mid_half + 1.0, 16).expect("tile dado");
     assert_eq!(material(dado), PLASTER);
     assert_eq!(dado & POLISHED, 0, "ceramic tile dado stays matte/satin without mirror sky-bleed");
     assert_eq!(at_world(mid_d + 25.0, mid_off + mid_half - 3.0, 5).map(material), Some(CONCRETE), "raised outer walkway");
-    assert_eq!(at_world(mid_d + 1.0, mid_off, BW_CROWN - 1).map(material), Some(CONCRETE), "6 m concrete ceiling beam");
-    assert_eq!(at_world(mid_d + 28.0, mid_off, BW_CROWN - 1), Some(kind(LAMP, 46)), "overhead linear luminaire");
+    assert_eq!(at_world(mid_d + 1.0, mid_off, t.crown - 1).map(material), Some(CONCRETE), "6 m concrete ceiling beam");
+    assert_eq!(at_world(mid_d + 28.0, mid_off, t.crown - 1), Some(kind(LAMP, 46)), "overhead linear luminaire");
     assert_eq!(at_world(2700.0, mid_off - mid_half - 0.5, 26), Some(kind(LAMP, colour(8, 3))), "green EXIT sign at 90 m cross-passage");
     assert_eq!(at_world(2710.0, mid_off - mid_half - 0.5, 14).map(material), Some(STEEL), "single red fire cabinet beside cross-passage");
     assert_eq!(at_world(2690.0, mid_off - mid_half - 0.5, 14).map(material), Some(PLASTER), "opposite side of cross-passage stays cream tile");
@@ -3580,68 +3683,61 @@ fn broadway_tunnel_is_continuous_drivable_and_architecturally_detailed() {
     let mut rails = Vec::new();
     for dd in 0..24 {
         let d = 2500.0 + dd as f32;
-        let (off, half) = broadway_bore_dims(d);
-        let low_y = (broadway_floor_y(d).floor() as i32).div_euclid(SIDE as i32) * SIDE as i32;
+        let (off, half) = t.bore_dims(d);
+        let low_y = (t.floor_y(d).floor() as i32).div_euclid(SIDE as i32) * SIDE as i32;
         for w in [off, off + half, off + half - 6.45] {
-            let x = BW_PX_I + (BW_PX_F + d * BW_UX + w * BW_VX).floor() as i32;
-            let z = BW_PZ_I + (BW_PZ_F + d * BW_UZ + w * BW_VZ).floor() as i32;
-            let g = broadway_floor_y(d);
-            tunnel_fine_rows(x, z, low_y, g, &mut fine);
-            tunnel_rail_rows(x, z, low_y, &mut rails);
+            let (x, z) = to_xz(d, w);
+            let g = t.floor_y(d);
+            t.fine_rows(x, z, low_y, g, &mut fine);
+            t.rail_rows(x, z, low_y, &mut rails);
         }
     }
     assert!(!fine.is_empty(), "expected 2.5 cm fine runs on tunnel slope/walls/curbs");
     assert!(!rails.is_empty(), "expected 1.25 cm galvanized handrail runs on outer walkway");
-    // bay::top() reports asphalt on West Portal approach (suppressing stray grass tufts on the road).
-    let wx_p = BW_PX_I + (BW_PX_F + (BW_LEN + 100.0) * BW_UX).floor() as i32;
-    let wz_p = BW_PZ_I + (BW_PZ_F + (BW_LEN + 100.0) * BW_UZ).floor() as i32;
-    assert_eq!(material(top(wx_p, wz_p)), ASPHALT, "West Portal approach top() must report asphalt");
 
-    // Portals & approach layout: raised central medians, wing-walls, retaining walls, cornice, green sign, bronze frieze, louvers.
-    assert_eq!(at_world(-60.0, 0.0, 2).map(material), Some(CONCRETE), "East portal raised central median island");
-    assert_eq!(at_world(-50.0, 100.0, 8).map(material), Some(CONCRETE), "East portal stepped concrete wing-wall");
-    assert_eq!(at_world(-60.0, 48.0, 0).map(material), Some(ASPHALT), "East portal clean asphalt approach lane");
-    assert_eq!(at_world(BW_LEN + 60.0, 0.0, 2).map(material), Some(CONCRETE), "West portal raised central median island");
-    assert_eq!(at_world(BW_LEN + 80.0, 46.0, 0).map(material), Some(ASPHALT), "West portal full-width asphalt approach");
-    assert_eq!(at_world(BW_LEN + 80.0, 95.0, 40).map(material), Some(CONCRETE), "West portal 1952 concrete cut retaining wall");
-    assert_eq!(at_world(2.0, 0.0, BW_EAST_H - 2).map(material), Some(CONCRETE));
-    assert_eq!(at_world(-2.0, 0.0, BW_EAST_H - 2).map(material), Some(CONCRETE));
-    assert_eq!(at_world(-1.0, 0.0, 56).map(material), Some(STEEL), "centered green highway sign on East portal");
-    assert_eq!(at_world(-1.0, 54.0, 57).map(material), Some(CONCRETE), "East portal bronze relief frieze band");
-    assert_eq!(at_world(4.0, 0.0, BW_EAST_H + 5), None, "upper floors of 1490 Mason St stay untouched");
-    assert_eq!(at_world(BW_LEN - 2.0, 0.0, BW_WEST_H - 2).map(material), Some(CONCRETE));
-    assert_eq!(at_world(BW_LEN + 1.0, 41.0, 20), Some(0), "West portal arch mouth clears any protruding building bay");
-    assert_eq!(at_world(BW_LEN - 1.5, 50.0, 66).map(material), Some(STEEL), "West portal ventilation louver slot");
-    assert_eq!(at_world(BW_LEN - 4.0, 0.0, BW_WEST_H + 5), None, "upper floors of 1200 Broadway stay untouched");
+    // Portals & approach layout.
+    assert_eq!(at_world(-60.0, 0.0, 2).map(material), Some(CONCRETE), "Entry portal raised central median island");
+    assert_eq!(at_world(-50.0, 100.0, 8).map(material), Some(CONCRETE), "Entry portal stepped concrete wing-wall");
+    assert_eq!(at_world(-60.0, 48.0, 0).map(material), Some(ASPHALT), "Entry portal clean asphalt approach lane");
+    assert_eq!(at_world(t.len + 60.0, 0.0, 2).map(material), Some(CONCRETE), "Exit portal raised central median island");
+    assert_eq!(at_world(t.len + 80.0, 46.0, 0).map(material), Some(ASPHALT), "Exit portal full-width asphalt approach");
+    assert_eq!(at_world(t.len + 80.0, 95.0, 40).map(material), Some(CONCRETE), "Exit portal concrete cut retaining wall");
+    assert_eq!(at_world(2.0, 0.0, t.entry_portal_h - 2).map(material), Some(CONCRETE));
+    assert_eq!(at_world(-2.0, 0.0, t.entry_portal_h - 2).map(material), Some(CONCRETE));
+    assert_eq!(at_world(-1.0, 0.0, 56).map(material), Some(STEEL), "centered green highway sign on entry portal");
+    assert_eq!(at_world(-1.0, 54.0, 57).map(material), Some(CONCRETE), "Entry portal relief frieze band");
+    assert_eq!(at_world(4.0, 0.0, t.entry_portal_h + 5), None, "overburden above entry portal stays untouched");
+    assert_eq!(at_world(t.len - 2.0, 0.0, t.exit_portal_h - 2).map(material), Some(CONCRETE));
+    assert_eq!(at_world(t.len + 1.0, 41.0, 20), Some(0), "Exit portal arch mouth clears protruding facade");
+    assert_eq!(at_world(t.len - 1.5, 50.0, 66).map(material), Some(STEEL), "Exit portal ventilation louver slot");
+    assert_eq!(at_world(t.len - 4.0, 0.0, t.exit_portal_h + 5), None, "overburden above exit portal stays untouched");
 
-    // bay::tunnel_y reports exact bore road surface when Bay mode is active and i32::MIN outside.
+    // bay::tunnel_y reports exact bore road surface when streamed TUN1 is loaded and Bay mode is active.
     clear();
-    let mx = BW_PX_I + (BW_PX_F + mid_d * BW_UX - mid_off * BW_VX).floor() as i32;
-    let mz = BW_PZ_I + (BW_PZ_F + mid_d * BW_UZ - mid_off * BW_VZ).floor() as i32;
+    let (mx, mz) = to_xz(mid_d, -mid_off);
     assert_eq!(tunnel_y(mx, mz), i32::MIN, "tunnel_y disabled when Bay mode is off");
     begin();
-    let expected_y = (broadway_floor_y(mid_d) + 0.5).floor() as i32 + 1;
-    assert!((tunnel_y(mx, mz) - expected_y).abs() <= 1, "tunnel_y must match North bore surface");
+    unsafe { std::ptr::copy_nonoverlapping(tun_bytes.as_ptr(), room(tun_bytes.len()), tun_bytes.len()) };
+    assert_eq!(load_tunnels(), 1);
+    let (wx_p, wz_p) = to_xz(t.len + 100.0, 0.0);
+    assert_eq!(material(top(wx_p, wz_p)), ASPHALT, "Exit portal approach top() must report asphalt");
+    let expected_y = (t.floor_y(mid_d) + 0.5).floor() as i32 + 1;
+    assert!((tunnel_y(mx, mz) - expected_y).abs() <= 1, "tunnel_y must match bore surface");
     assert_eq!(tunnel_y(mx, mz + 500), i32::MIN, "tunnel_y must return i32::MIN outside bores");
-    // solid_single / kind_single see open bore air even underground (never fooled by surface ground cache).
     assert!(!solid_single(mx, expected_y + 15, mz), "bore interior must be non-solid in solid_single");
     assert_eq!(kind_single(mx, expected_y + 15, mz), 0, "bore interior must be air in kind_single");
     assert!(solid_single(mx, expected_y - 1, mz), "bore roadbed must be solid in solid_single");
-    // span() includes underground tunnel sectors across Russian Hill.
     let (sy_lo, sy_hi) = span(mx.div_euclid(SIDE as i32), mz.div_euclid(SIDE as i32), 0);
     let floor_sy = (expected_y - 1).div_euclid(SIDE as i32);
-    let ceil_sy = (expected_y + BW_CROWN).div_euclid(SIDE as i32);
+    let ceil_sy = (expected_y + t.crown).div_euclid(SIDE as i32);
     assert!(sy_lo <= floor_sy && sy_hi >= ceil_sy, "span ({sy_lo}..={sy_hi}) must cover tunnel ({floor_sy}..={ceil_sy})");
-    // Sector fine budget check: East Portal, mid-tunnel, West Portal, and West Cut L0 sectors accept every 2.5 cm and 1.25 cm run with zero refusals.
     let mut s = Scratch::new();
     s.finer = true;
-    let wx_cut = BW_PX_I + (BW_PX_F + (BW_LEN + 90.0) * BW_UX + 86.0 * BW_VX).floor() as i32;
-    let wz_cut = BW_PZ_I + (BW_PZ_F + (BW_LEN + 90.0) * BW_UZ + 86.0 * BW_VZ).floor() as i32;
-    let wx_port = BW_PX_I + (BW_PX_F + BW_LEN * BW_UX).floor() as i32;
-    let wz_port = BW_PZ_I + (BW_PZ_F + BW_LEN * BW_UZ).floor() as i32;
+    let (wx_cut, wz_cut) = to_xz(t.len + 90.0, 86.0);
+    let (wx_port, wz_port) = to_xz(t.len, 0.0);
     for (sx, sy, sz) in [
         (mx.div_euclid(SIDE as i32), floor_sy, mz.div_euclid(SIDE as i32)),
-        (BW_PX_I.div_euclid(SIDE as i32), 395i32.div_euclid(SIDE as i32), BW_PZ_I.div_euclid(SIDE as i32)),
+        (t.px_i.div_euclid(SIDE as i32), 395i32.div_euclid(SIDE as i32), t.pz_i.div_euclid(SIDE as i32)),
         (wx_port.div_euclid(SIDE as i32), 545i32.div_euclid(SIDE as i32), wz_port.div_euclid(SIDE as i32)),
         (wx_cut.div_euclid(SIDE as i32), 545i32.div_euclid(SIDE as i32), wz_cut.div_euclid(SIDE as i32)),
         (wx_cut.div_euclid(SIDE as i32), 609i32.div_euclid(SIDE as i32), wz_cut.div_euclid(SIDE as i32)),
@@ -5799,21 +5895,43 @@ fn broadleaf_trees_stay_grounded_at_l0_and_l1_and_never_float_at_landmark_edges(
             _ => panic!("size={size}: broadleaf trunk missing when canopy is offset"),
         }
     }
-    // Now place a Painted Ladies hero whose owned box covers (100, 100) (e.g. u=0, w=5), while the crown extends outside.
-    let _ = hero(heroes::PAINTED_LADIES, 100, 50, 100, 0);
-    // At (100, 50) with turn=0, u=(x-100)*0.1=0, w=(z-50)*0.1=+5.0 -> inside owns(PAINTED_LADIES)!
-    // Crown at (110, 100) (u=1, w=5 -> also check crown at z=170 -> w=12.0, outside owns!) must be suppressed.
-    p.trunks = vec![[100, 150, 155, 1 | (25 << 8)]]; // w = +10.0 (owned by PAINTED_LADIES!)
+    // Now place a streamed landmark whose owned box covers (100, 100) (u=0, w=5..10), while the crown extends outside.
+    let owns_all = landmarks::OwnsCell { mode: landmarks::OWNS_ALL, a_dm: 0, b_dm: 0 }.pack();
+    let owned_pack = landmarks::LandmarkPack {
+        id: 9003,
+        flags: 0,
+        reach: [-25.0, 25.0, 0.0, 25.0, -25.0, 25.0],
+        night: [0.0; 12],
+        volumes: Vec::new(),
+        owns_grid: Some(landmarks::Grid2D {
+            u0_dm: -100,
+            w0_dm: -100,
+            step_dm: 10,
+            nu: 20,
+            nw: 21, // w in [-10.0, +11.0)
+            data: vec![owns_all; 20 * 21],
+        }),
+        surface_grid: None,
+        tread_grid: None,
+        mask_grid: None,
+        decks: Vec::new(),
+    };
+    assert_eq!(landmarks::load(&owned_pack.encode_lnd1()), 1);
+    let _ = hero(9003, 100, 50, 100, 0);
+    // At (100, 50) with turn=0, u=(x-100)*0.1=0, w=(z-50)*0.1=+5.0 -> inside owns!
+    // Crown at (100, 175) -> w = +12.5 (outside owns!) must be suppressed because trunk is inside owns.
+    p.trunks = vec![[100, 150, 155, 1 | (25 << 8)]]; // w = +10.0 (owned!)
     for j in 32..=36usize {
         for i in 18..=22usize {
             p.class[j * 64 + i] = PAVEMENT | CANOPY;
             p.top[j * 64 + i] = 155;
         }
     }
-    // Sample at (100, 175) -> w = +12.5 (outside PAINTED_LADIES), linked to erased trunk at w = +10.0:
+    // Sample at (100, 175) -> w = +12.5 (outside landmark), linked to erased trunk at w = +10.0:
     let orphan = p.tree_what(&[None, None], 100, 175, 100, 1, PAVEMENT | CANOPY, colour(7, 5));
     assert!(orphan.is_none(), "crown from landmark-erased trunk must not float outside landmark edge");
     STATE.with(|st| state_with_mut(&st.heroes, |h| h.clear()));
+    landmarks::drop_pack(9003);
 }
 
 #[test]
@@ -6303,4 +6421,85 @@ fn clean_sidewalks_restores_unkerbed_wide_street_sidewalks_and_keeps_kerbs_and_a
     assert_eq!(p.surface_with_kerbs(140, 100, Some(-0.4)).0 & 7, ROAD, "surveyed kerb must override restored sidewalk");
     // Narrow 5 m alley (z = 220..270) is preserved as ROAD.
     assert_eq!(p.surface_with_kerbs(80, 227, None).0 & 7, ROAD, "narrow alley must not be paved over");
+}
+
+#[test]
+fn place_local_origin_matches_pack_coordinates_cell_for_cell() {
+    use crate::world_source::{self, StreamedPackSource, VoxelWorldSource};
+    reset();
+    world_source::reset();
+    // Build a minimal BAY1 pack spanning x=[0..640], z=[0..640] with varying terrain slope and road.
+    let (gw, tw) = (33i32, 64i32); // 320x320 cells at x=[128..448], z=[256..576]
+    let mut b = Vec::new();
+    for w in [0x3159_4142i32, 128, 256, 320, 10, gw, 128, 256, 5, tw, 0, 0, 0, 0, 0, 0] {
+        b.extend(w.to_le_bytes());
+    }
+    for j in 0..gw {
+        for i in 0..gw {
+            let h = 20i16 + (i / 4) as i16 + (j / 6) as i16;
+            b.extend(h.to_le_bytes());
+        }
+    }
+    for _ in 0..(tw * tw) { b.extend(NONE.to_le_bytes()); }
+    for j in 0..tw {
+        for i in 0..tw {
+            let cls = if (20..40).contains(&i) { ROAD } else if j % 4 == 0 { PAVEMENT } else { GRASS_HERE };
+            b.push(cls);
+        }
+    }
+    b.extend(std::iter::repeat_n(grey(6), (tw * tw) as usize));
+    unsafe { std::ptr::copy_nonoverlapping(b.as_ptr(), room(b.len()), b.len()) };
+    assert_eq!(load(), 1);
+
+    // Sample sector (2, 0, 4) at zero origin (covering pack cells [128..192, 0..64, 256..320]).
+    let mut s_pack = Scratch::new();
+    s_pack.finer = true;
+    s_pack.start(2, 0, 4, 0);
+    StreamedPackSource.make_sector(&mut s_pack);
+    let expected_solid = solid_single(138, 10, 266);
+    let expected_air = solid_single(138, 45, 266);
+
+    // Anchor Place local (0, 0, 0) at pack cell (128, 0, 256) and build local sector (0, 0, 0).
+    world_source::set_origin(128, 0, 256);
+    let mut s_local = Scratch::new();
+    s_local.finer = true;
+    s_local.start(0, 0, 0, 0);
+    StreamedPackSource.make_sector(&mut s_local);
+
+    assert_eq!(s_local.cells, s_pack.cells, "Place-local (0,0,0) sector must match pack sector cell-for-cell");
+    assert_eq!(StreamedPackSource.ground(10, 10), ground(138, 266));
+    assert_eq!(StreamedPackSource.footing(10, 10), footing(138, 266));
+    assert_eq!(StreamedPackSource.top(10, 10), top(138, 266));
+    assert_eq!(StreamedPackSource.solid_single(10, 10, 10), expected_solid);
+    assert_eq!(solid_single(10, 10, 10), expected_solid);
+    assert_eq!(solid_single(10, 45, 10), expected_air);
+
+    world_source::reset();
+    reset();
+}
+
+#[test]
+fn wrl1_wall_override_applies_streamed_facade_colour() {
+    use crate::place_rules::{PlaceRules, WallOverride};
+    reset();
+    let mut rules = PlaceRules::default();
+    rules.wall_overrides.push(WallOverride {
+        min_x: 1000,
+        max_x: 1100,
+        min_z: 2000,
+        max_z: 2100,
+        min_y: 220,
+        min_roof: 270,
+        bldg_low: [950, 1950],
+        bldg_high: [1150, 2150],
+        colour: grey(4),
+    });
+    let bytes = rules.encode_wrl1();
+    unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), room(bytes.len()), bytes.len()) };
+    assert_eq!(load_rules(), 1);
+    let wall = STATE.with(|st| st.rules.borrow().apply_wall_override(kind(PLASTER, WHITE), 1050, 240, 2050, 290, [950, 1950], [1150, 2150]));
+    assert_eq!(wall, kind(PLASTER, grey(4)));
+    let untouched = STATE.with(|st| st.rules.borrow().apply_wall_override(kind(PLASTER, WHITE), 500, 240, 500, 290, [400, 400], [600, 600]));
+    assert_eq!(untouched, kind(PLASTER, WHITE));
+    reset();
 }

@@ -54,6 +54,7 @@ let checks = [
   ['acoustics', 'node', ['test/acoustics.mjs'], false],
   ['wasm-pillars-ffi', 'node', ['test/wasm-pillars-ffi.mjs'], false],
   ['ffi-abi', 'node', ['test/ffi-abi.mjs'], false],
+  ['core-decoupling', 'node', ['test/core-decoupling.mjs'], false],
   ['style-flag', 'node', ['test/style-flag.mjs'], false],
   ['wasm-parity', 'node', ['test/wasm-parity.mjs'], false],
   ['buffer-qa', 'node', ['--test', 'test/buffer-qa.mjs'], false, here, { noCore: true }],

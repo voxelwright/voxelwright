@@ -40,6 +40,9 @@ import { brotliCompressSync, constants } from 'node:zlib'
 import { coreDecks, marksBytes, marksIn, said, squaresBytes, underDecks } from './marks.mjs'
 import { kerbsBytes, kerbsIn, said as kerbsSaid } from './kerbs.mjs'
 import { bridgesBin, said as bridgesSaid } from './bridges.mjs'
+import { landmarksBin } from './landmarks.mjs'
+import { tunnelsBin } from './tunnels.mjs'
+import { placeRulesBin } from './place-rules.mjs'
 import { said as wiresSaid, wiresForRelease } from './wires.mjs'
 import { buildMap } from './map.mjs'
 import { buildPlaces } from './places.mjs'
@@ -434,6 +437,13 @@ writeFileSync(join(out, 'bay/kerbs.bin'), kerbs)
 console.log(`  surveyed kerbs: ${kerbsSaid(kerbs)}`)
 writeFileSync(join(out, 'bay/bridges.bin'), bridges)
 console.log(`  elevated bridges: ${bridgesSaid(bridges)}`)
+const landmarksPack = landmarksBin()
+writeFileSync(join(out, 'bay/landmarks.bin'), landmarksPack)
+const tunnelsPack = tunnelsBin()
+writeFileSync(join(out, 'bay/tunnels.bin'), tunnelsPack)
+const rulesPack = placeRulesBin()
+writeFileSync(join(out, 'bay/rules.bin'), rulesPack)
+console.log(`  streamed place packs: landmarks ${landmarksPack.length}B, tunnels ${tunnelsPack.length}B, rules ${rulesPack.length}B`)
 // Compact pole-to-pole catenary wire metadata (#836, sf/wires.mjs): exported beside tiles so future wire-free packs
 // and tools share one SFWR binary format; in `--fast --reuse` mode reuse the cached file when the release matches.
 const reusedWires = reuse && existsSync(join(reuse, 'bay/wires.bin')) && existsSync(join(reuse, 'sf', pointer.manifest))

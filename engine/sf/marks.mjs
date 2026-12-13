@@ -273,8 +273,10 @@ export function underDecks({ covers, segs }, deckTop) {
  */
 export async function coreDecks({ wasm, bridges, heroes }) {
   const { place } = await import('../page/bay.ts')
+  const { loadLandmarksInto } = await import('./landmarks.mjs')
   const api = (await WebAssembly.instantiate(await WebAssembly.compile(wasm))).exports
   api.bay_begin()
+  loadLandmarksInto(api)
   for (const h of heroes) {
     if (h.only === 'night') continue
     const p = place(h.at[0], h.at[1]), toward = place(h.toward[0], h.toward[1])

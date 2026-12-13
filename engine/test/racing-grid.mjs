@@ -60,6 +60,9 @@ const give = (bytes, call, what) => {
   if (call() < 0) throw Error(`${what}: this core does not read it (npm run core)`)
 }
 api.bay_begin()
+for (const [file, call] of [['landmarks.bin', api.world_landmark_load], ['tunnels.bin', api.world_tunnel_load], ['rules.bin', api.world_rules_load]]) {
+  if (call && existsSync(join(dist, 'bay', file))) give(readFileSync(join(dist, 'bay', file)), call, file)
+}
 for (const h of existsSync(join(dist, 'bay', 'heroes.json')) ? JSON.parse(readFileSync(join(dist, 'bay', 'heroes.json'), 'utf8')) : []) {
   if (h.only === 'night') continue
   const at = place(h.at[0], h.at[1]), toward = place(h.toward[0], h.toward[1])

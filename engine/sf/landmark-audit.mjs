@@ -8,6 +8,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import { landmarkTiles } from './landmark-tiles.mjs'
+import { loadLandmarksInto } from './landmarks.mjs'
 import { roofAt } from './roof-profile.mjs'
 import { place } from '../page/bay.ts'
 
@@ -17,6 +18,7 @@ const { values: { manifest, core: corePath } } = parseArgs({ options: { manifest
 
 const wasm = readFileSync(corePath ?? join(ENGINE, 'page', 'core.wasm'))
 const core = (await WebAssembly.instantiate(wasm, {})).instance.exports
+loadLandmarksInto(core)
 const heroes = JSON.parse(readFileSync(join(HERE, 'heroes.json'), 'utf8'))
 const cameras = JSON.parse(readFileSync(join(HERE, 'landmark-views.json'), 'utf8'))
 

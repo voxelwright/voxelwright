@@ -69,6 +69,10 @@ const T = (name) => { if (!streams[name]) { failures++; console.error(`FAIL the 
   const browserSet = new Set(browserExports.map((e) => e.name))
   for (const required of [
     'make_sector', 'bodies_advance', 'bay_load', 'bay_street_face_count',
+    'world_set_origin', 'world_origin_axis', 'world_source_kind', 'world_source_caps',
+    'world_brickmap_load', 'world_brickmap_drop', 'world_brickmap_apply_bmd1', 'world_brickmap_count',
+    'world_landmark_load', 'world_landmark_drop', 'world_landmark_count',
+    'world_tunnel_load', 'world_tunnel_count', 'world_rules_load',
     'fine_faces', 'fine_faces_smooth', 'fine_coarser', 'fine_sculpt_coupe', 'fine_sculpt_kart', 'fine_sculpt_ojai',
     'living_spawn', 'living_drive', 'nav_find_path', 'sports_step', 'acoustics_probe_room',
   ]) {
@@ -356,6 +360,31 @@ eq('restir ClusterLight WGSL size vs lights-cluster', restir.size, cluster.size)
 eq('restir ClusterLight WGSL offsets vs lights-cluster', JSON.stringify(restir.offsets), JSON.stringify(cluster.offsets))
 // Constants with no Rust mirror still have to match the text they are uploaded as.
 eq('BvhParams WGSL size vs BVH_PARAMS_BYTES', wgslStruct(VOXEL_BVH_WGSL, 'BvhParams').size, BVH_PARAMS_BYTES)
+
+// ── brickmap-v1 (#1498 GO / #1505 VoxelWorldSource): hot 16B BrickTopo, 32B MidNode, 16B BMD1 delta record ──
+const brickTopo = S('BrickTopo')
+eq('BrickTopo size (16B hot topo)', brickTopo.size, 16)
+eq('BrickTopo.occ_lo offset', brickTopo.offsets.occ_lo, 0)
+eq('BrickTopo.occ_hi offset', brickTopo.offsets.occ_hi, 4)
+eq('BrickTopo.attr_ref offset', brickTopo.offsets.attr_ref, 8)
+eq('BrickTopo.mip_attr offset', brickTopo.offsets.mip_attr, 12)
+
+const midNode = S('MidNode')
+eq('MidNode size (32B mid-grid)', midNode.size, 32)
+eq('MidNode.mask_lo offset', midNode.offsets.mask_lo, 0)
+eq('MidNode.mask_hi offset', midNode.offsets.mask_hi, 4)
+eq('MidNode.brick_table_off offset', midNode.offsets.brick_table_off, 8)
+eq('MidNode.solid_count offset', midNode.offsets.solid_count, 12)
+eq('MidNode.mip_rgba8 offset', midNode.offsets.mip_rgba8, 16)
+eq('MidNode.mip_mat_pbr offset', midNode.offsets.mip_mat_pbr, 20)
+eq('MidNode.flags offset', midNode.offsets.flags, 24)
+
+const bmd1 = S('Bmd1Record')
+eq('Bmd1Record size (16B BMD1 delta)', bmd1.size, 16)
+eq('Bmd1Record.brick_id offset', bmd1.offsets.brick_id, 0)
+eq('Bmd1Record.occ_lo offset', bmd1.offsets.occ_lo, 4)
+eq('Bmd1Record.occ_hi offset', bmd1.offsets.occ_hi, 8)
+eq('Bmd1Record.mip_attr offset', bmd1.offsets.mip_attr, 12)
 
 const shop = S('StreetFace')
 eq('StreetFace stride', shop.floats, RUN_FLOATS)

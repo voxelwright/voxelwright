@@ -100,7 +100,7 @@ export function writeLanding({ out, page, realm, script, pointer, manifest, grap
   } finally {
     rmSync(near, { recursive: true, force: true })
   }
-  for (const f of ['heroes.json', 'bridges.bin']) copy(join(out, 'bay', f), `bay/${f}`)
+  for (const f of ['heroes.json', 'bridges.bin', 'landmarks.bin', 'tunnels.bin', 'rules.bin']) copy(join(out, 'bay', f), `bay/${f}`)
 
   // ── The city: the pointer, the manifest, the tiles and names round the arrival, the far model's landing cut ──
   const rel = dirname(pointer.manifest), from = join(out, 'sf', rel)

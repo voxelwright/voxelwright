@@ -546,25 +546,21 @@ pub fn bridge_y(x: i32, z: i32, layer: i32) -> i32 {
     let (heroes, hero_n) = heroes_at(x, z, 1);
     for slot in 0..hero_n as usize {
         if let Some((h, u, w)) = heroes[slot] {
-            // Elevated roads (layer >= 1) ride on Golden Gate & Bay Bridge decks; on the Golden Gate Toll Plaza
-            // landing (u < -1285 m, well south of Fort Point/Marine Drive), layer 0 highway stubs join the deck too (#249).
-            if layer >= 1 || (layer == 0 && h.sort == heroes::GOLDEN_GATE && u < -1285.0) {
-                if let Some(deck_m) = heroes::bridge_deck_m(h.sort, u, w, layer) {
-                    return h.at[1] + (deck_m * 10.0 + 0.5).floor() as i32;
-                }
+            if let Some(deck_m) = landmarks::bridge_deck_m(h.sort, u, w, layer) {
+                return h.at[1] + (deck_m * 10.0 + 0.5).floor() as i32;
             }
         }
     }
     surveyed.map_or(i32::MIN, |(by, _)| by)
 }
 
-/// Excavated Broadway Tunnel driving-surface top cell (`floor_g + 1`, matching `feet_at` & `bridge_y`)
-/// when `(x, z)` lies inside either drivable tunnel bore, or `i32::MIN` outside (#352).
+/// Streamed tunnel driving-surface top cell (`floor_g + 1`, matching `feet_at` & `bridge_y`)
+/// when `(x, z)` lies inside a loaded `TUN1` tunnel bore, or `i32::MIN` outside (#352, #1505).
 pub fn tunnel_y(x: i32, z: i32) -> i32 {
     if !STATE.with(|st| st.on.get()) {
         return i32::MIN;
     }
-    broadway_tunnel_surface_y(x, z)
+    STATE.with(|st| st.tunnels.borrow().surface_y(x, z))
 }
 
 /// A landmark (#423, heroes.rs) standing in the world: which rule, where its frame's middle and foot are in cells,
@@ -589,7 +585,7 @@ impl Hero {
 /// A landmark stands at (x, z) in cells, its foot at height `foot`, its `u` turned `turn` millionths of a radian from
 /// the world's x towards z. 0 where no rule has that sort.
 pub fn hero(sort: u32, x: i32, z: i32, foot: i32, turn: i32) -> i32 {
-    let Some(r) = heroes::reach(sort) else { return 0 };
+    let Some(r) = landmarks::reach(sort) else { return 0 };
     let t = turn as f32 * 1e-6;
     let along = [t.cos(), t.sin()];
     let (mut low, mut high) = ([i32::MAX; 2], [i32::MIN; 2]);

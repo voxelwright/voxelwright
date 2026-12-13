@@ -1,0 +1,122 @@
+// San Francisco streamed world rules & facade override pack (`WRL1`, #1505).
+// Moved out of `engine/core/src/bay/` so `core.wasm` carries zero hardcoded SF
+// palette overrides or building coordinates. Loaded at runtime via `world_rules_load`.
+
+const MAGIC_WRL1 = 0x314c5257 // 'WRL1'
+const WRL1_VERSION = 1
+
+const grey = (step) => 1 + Math.min(step, 14)
+const colour = (hue, tone) => 16 + (hue % 24) * 10 + (tone % 10)
+const bitmask = (indices) => indices.reduce((m, i) => (m | (1 << i)) >>> 0, 0)
+
+/** San Francisco Style C palette & facade overrides (`WRL1`). */
+export const SF_PLACE_RULES = {
+  roofPairs: [
+    [grey(8), grey(7)],
+    [grey(10), grey(7)],
+    [grey(10), grey(8)],
+    [colour(3, 8), colour(3, 7)],
+    [grey(9), grey(7)],
+    [colour(1, 8), colour(1, 7)],
+    [grey(10), grey(8)],
+    [colour(2, 8), colour(2, 7)],
+    [grey(9), grey(7)],
+    [colour(2, 9), colour(2, 8)],
+    [grey(10), grey(7)],
+    [colour(1, 9), colour(1, 8)],
+  ],
+  loudHueMask: bitmask([4, 5, 6, 7, 8, 9, 10, 11, 17, 18, 19]),
+  offPlateMask: bitmask([4, 5, 15, 16, 17, 18, 19, 20, 21, 22]),
+  guessHueMask: bitmask([1, 2, 3, 4, 5, 9, 14, 16, 22]),
+  guessToneMask: bitmask([0, 1, 7]),
+  hueRemap: Array.from({ length: 24 }, (_, h) => {
+    if (h === 4) return 13
+    if (h === 5 || h === 20 || h === 21 || h === 22) return 23
+    if (h === 16) return 12
+    return h
+  }),
+  splitHue: 3,
+  splitTone: 7,
+  splitTarget: 1,
+  wallOverrides: [
+    // Vallejo St at Prescott Court (#1505: extracted from core query.rs).
+    {
+      minX: 525578,
+      maxX: 525640,
+      minZ: 662950,
+      maxZ: 663000,
+      minY: 226,
+      minRoof: 280,
+      bldgLow: [525578, 662858],
+      bldgHigh: [526063, 663342],
+      colour: grey(4),
+    },
+  ],
+}
+
+/** Encodes a place rules object into compact little-endian `WRL1` binary bytes. */
+export function encodePlaceRules(rules = SF_PLACE_RULES) {
+  const roofN = rules.roofPairs.length
+  const ovN = rules.wallOverrides.length
+  const roofBytes = roofN * 2
+  const paddedRoofBytes = (roofBytes + 3) & ~3
+  const totalBytes = 32 + 24 + paddedRoofBytes + ovN * 44
+  const buf = new ArrayBuffer(totalBytes)
+  const u8 = new Uint8Array(buf)
+  const dv = new DataView(buf)
+
+  dv.setUint32(0, MAGIC_WRL1, true)
+  dv.setUint32(4, WRL1_VERSION, true)
+  dv.setUint32(8, rules.loudHueMask >>> 0, true)
+  dv.setUint32(12, rules.offPlateMask >>> 0, true)
+  dv.setUint32(16, rules.guessHueMask >>> 0, true)
+  dv.setUint32(
+    20,
+    ((rules.guessToneMask & 0xffff) | ((rules.splitHue & 0xff) << 16) | ((rules.splitTone & 0xff) << 24)) >>> 0,
+    true,
+  )
+  dv.setUint32(24, ((rules.splitTarget & 0xff) | ((roofN & 0xffff) << 8)) >>> 0, true)
+  dv.setUint32(28, ovN >>> 0, true)
+
+  for (let i = 0; i < 24; i++) u8[32 + i] = rules.hueRemap[i] & 0xff
+  let off = 56
+  for (const [deck, lip] of rules.roofPairs) {
+    u8[off++] = deck & 0xff
+    u8[off++] = lip & 0xff
+  }
+  off = 56 + paddedRoofBytes
+  for (const ov of rules.wallOverrides) {
+    dv.setInt32(off + 0, ov.minX, true)
+    dv.setInt32(off + 4, ov.maxX, true)
+    dv.setInt32(off + 8, ov.minZ, true)
+    dv.setInt32(off + 12, ov.maxZ, true)
+    dv.setInt32(off + 16, ov.minY, true)
+    dv.setInt32(off + 20, ov.minRoof, true)
+    dv.setInt32(off + 24, ov.bldgLow[0], true)
+    dv.setInt32(off + 28, ov.bldgLow[1], true)
+    dv.setInt32(off + 32, ov.bldgHigh[0], true)
+    dv.setInt32(off + 36, ov.bldgHigh[1], true)
+    dv.setInt32(off + 40, ov.colour & 0xff, true)
+    off += 44
+  }
+  return u8
+}
+
+let cached = null
+
+/** Returns cached `WRL1` bytes for San Francisco. */
+export function placeRulesBin() {
+  if (!cached) cached = encodePlaceRules(SF_PLACE_RULES)
+  return cached
+}
+
+/** Stages and loads SF's streamed `WRL1` rules into a Wasm core instance. */
+export function loadPlaceRulesInto(core) {
+  if (typeof core.world_rules_load !== 'function') return 0
+  const bytes = placeRulesBin()
+  const ptr = core.bay_room(bytes.length)
+  new Uint8Array(core.memory.buffer, ptr, bytes.length).set(bytes)
+  const n = core.world_rules_load()
+  if (n < 0) throw new Error('world_rules_load rejected SF WRL1 pack')
+  return n
+}

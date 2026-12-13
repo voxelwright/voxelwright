@@ -26,6 +26,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { place } from '../page/bay.ts'
+import { ggProbe } from '../sf/golden-gate-spec.mjs'
 
 const ENGINE = dirname(dirname(fileURLToPath(import.meta.url)))
 const arg = (name, fallback) => { const at = process.argv.indexOf(`--${name}`); return at > 0 ? process.argv[at + 1] : fallback }
@@ -43,12 +44,10 @@ const release = join(dist, 'sf', dirname(pointer.manifest))
 const level0 = JSON.parse(readFileSync(join(release, 'manifest.json'), 'utf8')).levels.find((l) => l.level === 0)
 
 const load = async (path) => (await WebAssembly.instantiate(await WebAssembly.compile(readFileSync(path)))).exports
-const geo = await load(join(ENGINE, 'page', 'core.wasm'))
-if (!geo.hero_gg) { console.error('golden-gate: page/core.wasm has no hero_gg: npm run core'); process.exit(1) }
 const worldPath = resolve(ENGINE, arg('world', join(ENGINE, 'page', 'core.wasm')))
-const api = worldPath === join(ENGINE, 'page', 'core.wasm') ? geo : await load(worldPath)
-console.log(`golden-gate: ${dist}${api === geo ? '' : `, cells from ${worldPath}`}`)
-const gg = (which, u = 0, w = 0) => geo.hero_gg(which, u, w)
+const api = await load(worldPath)
+console.log(`golden-gate: ${dist}, cells from ${worldPath}`)
+const gg = (which, u = 0, w = 0) => ggProbe(which, u, w)
 const [SOUTH, NORTH, PLANE, BAY_D, BAY_RO, BAY_RI, BAR_TOP, MOUTH_OUT, ABUT, MOUTH_U] = [8, 9, 10, 11, 12, 13, 14, 15, 16, 17].map((k) => gg(k))
 
 // ── The world, as the page makes it.
@@ -58,6 +57,9 @@ const give = (bytes, call, what) => {
   if (call() < 0) throw Error(`${what}: this core does not read it (npm run core)`)
 }
 api.bay_begin()
+for (const [file, call] of [['landmarks.bin', api.world_landmark_load], ['tunnels.bin', api.world_tunnel_load], ['rules.bin', api.world_rules_load]]) {
+  if (call && existsSync(join(dist, 'bay', file))) give(readFileSync(join(dist, 'bay', file)), call, file)
+}
 let frame = null
 for (const h of JSON.parse(readFileSync(join(dist, 'bay', 'heroes.json'), 'utf8'))) {
   if (h.only === 'night') continue

@@ -70,6 +70,8 @@ pub(super) struct BayState {
     pub(super) kerbs: RefCell<Kerbs>,
     pub(super) bridges: RefCell<Bridges>,
     pub(super) bridges_loaded: Cell<bool>,
+    pub(super) tunnels: RefCell<Tunnels>,
+    pub(super) rules: RefCell<PlaceRules>,
     pub(super) sector_cols: RefCell<SectorColCache>,
     pub(super) solid_cache: RefCell<Box<[SolidEntry; 2048]>>,
     pub(super) footing_cache: RefCell<Box<[FootingEntry; 1024]>>,
@@ -94,6 +96,8 @@ impl BayState {
             kerbs: RefCell::new(Kerbs::default()),
             bridges: RefCell::new(Bridges::default()),
             bridges_loaded: Cell::new(false),
+            tunnels: RefCell::new(Tunnels::default()),
+            rules: RefCell::new(PlaceRules::default()),
             sector_cols: RefCell::new(SectorColCache::default()),
             solid_cache: RefCell::new(Box::new([SolidEntry::EMPTY; 2048])),
             footing_cache: RefCell::new(Box::new([FootingEntry::EMPTY; 1024])),
@@ -114,6 +118,7 @@ impl BayState {
         *self.kerbs.borrow_mut() = Kerbs::default();
         *self.bridges.borrow_mut() = Bridges::default();
         self.bridges_loaded.set(false);
+        *self.tunnels.borrow_mut() = Tunnels::default();
         self.came.set(None);
         {
             let mut sc = self.sector_cols.borrow_mut();
@@ -131,6 +136,7 @@ impl BayState {
     pub(super) fn reset(&self) {
         self.clear();
         self.heroes.borrow_mut().clear();
+        *self.rules.borrow_mut() = PlaceRules::default();
         self.room.borrow_mut().clear();
         self.cooked.borrow_mut().clear();
         self.reuse_packs.set(false);
@@ -162,10 +168,49 @@ pub(super) fn bump_gen() {
     STATE.with(BayState::bump_gen);
 }
 
-/// Monotonic Bay pack / overlay generation counter (`PACK_GEN`), bumped whenever packs or overlays change (#307).
+/// Monotonic pack / overlay generation counter (`PACK_GEN`), bumped whenever packs or overlays change (#307).
 #[inline]
 pub(crate) fn pack_gen() -> u32 {
     STATE.with(|s| s.pack_gen.get())
+}
+
+#[inline]
+pub(crate) fn bump_public_gen() {
+    bump_gen();
+}
+
+/// Takes ownership of the staged byte buffer (`bay::room`) without reallocating on empty.
+pub(crate) fn take_staged_room() -> Vec<u8> {
+    STATE.with(|st| std::mem::take(&mut *st.room.borrow_mut()))
+}
+
+/// Takes streamed twin-bore tunnels (`TUN1`) in the staging room (`room`). Returns tunnel count, or `-1`.
+pub fn load_tunnels() -> i32 {
+    let bytes = STATE.with(|st| std::mem::take(&mut *st.room.borrow_mut()));
+    let Some(parsed) = Tunnels::decode_tun1(&bytes) else {
+        return -1;
+    };
+    let n = parsed.specs.len() as i32;
+    STATE.with(|st| state_with_mut(&st.tunnels, |held| *held = parsed));
+    bump_gen();
+    n
+}
+
+pub fn tunnels_count() -> usize {
+    STATE.with(|st| st.tunnels.borrow().specs.len())
+}
+
+/// Takes streamed place palette & facade override rules (`WRL1`) in the staging room (`room`).
+/// Returns total wall overrides loaded, or `-1` on invalid bytes.
+pub fn load_rules() -> i32 {
+    let bytes = STATE.with(|st| std::mem::take(&mut *st.room.borrow_mut()));
+    let Some(parsed) = PlaceRules::decode_wrl1(&bytes) else {
+        return -1;
+    };
+    let n = parsed.wall_overrides.len() as i32;
+    STATE.with(|st| state_with_mut(&st.rules, |held| *held = parsed));
+    bump_gen();
+    n
 }
 
 /// Turns the Bay's named landmarks (heroes.rs) on or off. On by default.
@@ -255,7 +300,8 @@ pub fn extra_mem_bytes() -> usize {
         };
         let caches = 2048 * std::mem::size_of::<SolidEntry>() + 1024 * std::mem::size_of::<FootingEntry>();
         let spare: usize = s.spare_packs.borrow().iter().map(Pack::heap_bytes).sum();
-        room + cooked + heroes + marks + kerbs + sector_cols + caches + spare
+        let tunnels = s.tunnels.borrow().heap_bytes();
+        room + cooked + heroes + marks + kerbs + sector_cols + caches + spare + tunnels + landmarks::heap_bytes()
     })
 }
 

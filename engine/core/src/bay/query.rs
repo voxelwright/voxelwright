@@ -1039,10 +1039,8 @@ impl Pack {
         };
         if let Some(stem) = nearest {
             if heroes.iter().flatten().any(|(h, _, _)| {
-                h.sort == heroes::CONSERVATORY && {
-                    let (u, w) = h.local(stem[0], stem[1], 0.0);
-                    heroes::valley_palm_stem(u, w)
-                }
+                let (u, w) = h.local(stem[0], stem[1], 0.0);
+                landmarks::erases_tree(h.sort, u, w)
             }) {
                 return None;
             }
@@ -1079,7 +1077,7 @@ impl Pack {
             let (th, th_n) = heroes_at(tr[0], tr[1], size);
             th[..th_n as usize].iter().flatten().any(|&(h, u, w)| {
                 let up = (self.ground(tr[0], tr[1]) + 15 - h.at[1]) as f32 * 0.1;
-                heroes::owns_world(h.sort, u, up, 1.5, w)
+                landmarks::owns_world(h.sort, u, up, 1.5, w)
             })
         };
         if best_broad.is_some_and(|(_, tr)| erased(tr)) {
@@ -1426,13 +1424,13 @@ impl FixtureSpan {
     // Rasterize a cable at 2.5 cm inside one L0 column (thin wrapper over `cable_rows_lod`).
     #[cfg(test)]
     pub(super) fn cable_rows(&self, x: i32, z: i32, floor: i32, rows: &mut Vec<Run>) {
-        self.cable_rows_lod(x, z, floor, 0, rows);
+        self.cable_rows_lod(x, z, floor, 0, [0, 0, 0], rows);
     }
 
     // Rasterize a cable into fine subcell runs in sector-cell coordinates for LOD `k` (0..=2):
     // L0 uses 4^3 subcells (2.5 cm), L1 uses 8^3 subcells (2.5 cm), and L2 uses 8^3 subcells (5.0 cm).
     // Relative coordinates retain sub-centimetre precision far from the engine origin (#129, #154).
-    pub(super) fn cable_rows_lod(&self, cell_x: i32, cell_z: i32, sector_low_y: i32, k: u32, rows: &mut Vec<Run>) {
+    pub(super) fn cable_rows_lod(&self, cell_x: i32, cell_z: i32, sector_low_y: i32, k: u32, origin: [i32; 3], rows: &mut Vec<Run>) {
         let r = self.rod;
         let dx = (r[3] - r[0]) as f32;
         let dy = (r[4] - r[1]) as f32;
@@ -1453,13 +1451,13 @@ impl FixtureSpan {
         let reach = half / d[main].abs();
         let seg_y_min = r[1].min(r[4]) as f32 - step;
         let seg_y_max = r[1].max(r[4]) as f32 + step;
-        let cy_start = ((self.low >> k) - sector_low_y).max(0);
-        let cy_end = ((self.high >> k) - sector_low_y).min(SIDE as i32 - 1);
-        let wx = cell_x << k;
-        let wz = cell_z << k;
+        let cy_start = (((self.low - origin[1]) >> k) - sector_low_y).max(0);
+        let cy_end = (((self.high - origin[1]) >> k) - sector_low_y).min(SIDE as i32 - 1);
+        let wx = (cell_x << k) + origin[0];
+        let wz = (cell_z << k) + origin[2];
         for cy in cy_start..=cy_end {
             let cell_y = sector_low_y + cy;
-            let wy = cell_y << k;
+            let wy = (cell_y << k) + origin[1];
             for sy in 0..per {
                 let wy_s = wy as f32 + (sy as f32 + 0.5) * step;
                 if wy_s < seg_y_min || wy_s > seg_y_max {
@@ -1663,7 +1661,7 @@ pub(super) fn heroes_from_slice(heroes: &[Hero], x: i32, z: i32, size: i32) -> (
             continue;
         }
         let (u, w) = h.local(x, z, half);
-        let Some(r) = heroes::reach(h.sort) else { continue };
+        let Some(r) = landmarks::reach(h.sort) else { continue };
         if u >= r[0] && u < r[3] && w >= r[2] && w < r[5] {
             out[n as usize] = Some((*h, u, w));
             n += 1;
@@ -1764,7 +1762,7 @@ pub(super) fn owned_column(packs: &[Pack], pack_indices: &[usize], heroes_slice:
     let raw_sdf = p.resolve_kerb_slice(kerbs, x, z);
     let (mut class, tint, kerb_sdf) = p.surface_with_kerbs(x, z, raw_sdf);
     if class & 7 == ROAD && heroes[..hero_n as usize].iter().flatten().any(|(h, u, w)| {
-        h.sort == heroes::GOLDEN_GATE && heroes::draped_north_highway(*u, *w, ground_height * 0.1)
+        landmarks::draped_road(h.sort, *u, *w)
     }) {
         class = GRASS_HERE;
     }
@@ -1898,7 +1896,7 @@ pub(super) fn owned_column(packs: &[Pack], pack_indices: &[usize], heroes_slice:
 /// - Returns `None` on hero/bridge columns or in the thin surface/wall band where full `column()` detail is required.
 #[inline]
 pub(super) fn fast_solid_check(packs: &[Pack], x: i32, y: i32, z: i32) -> Option<bool> {
-    if near_broadway_tunnel(x, z) {
+    if STATE.with(|st| st.tunnels.borrow().near(x, z)) {
         return None;
     }
     let (_, hero_n) = heroes_at(x, z, 1);
@@ -1965,10 +1963,14 @@ pub(super) fn fast_solid_check(packs: &[Pack], x: i32, y: i32, z: i32) -> Option
 /// Fast single-cell kind query for unedited Bay columns (#73). Uses a 2048-entry direct-mapped cache for open columns
 /// and upper-air bounds across non-bridge columns, skips kerb SDF above ground+kerb, and fast-checks open air above roofs/fixtures.
 pub fn kind_single(x: i32, y: i32, z: i32) -> Kind {
-    let in_tunnel = near_broadway_tunnel(x, z);
+    if let Some(k) = crate::world_source::brickmap_kind_single(x, y, z) {
+        return k;
+    }
+    let [x, y, z] = crate::world_source::origin().local_to_pack(x, y, z);
+    let in_tunnel = STATE.with(|st| st.tunnels.borrow().near(x, z));
     if in_tunnel {
         let g = STATE.with(|st| state_with_ref(&st.packs, |packs| pick(packs, x, z, 1).map(|p| p.ground_height(x, z))));
-        if let Some(tk) = broadway_tunnel_at(x, y, z, 1, g) {
+        if let Some(tk) = STATE.with(|st| st.tunnels.borrow().kind_at(x, y, z, 1, g)) {
             return tk;
         }
     }
@@ -2032,7 +2034,7 @@ pub(crate) fn nav_barrier_column(x: i32, z: i32, y_hi: i32) -> u8 {
     let y_head = y_hi + AGENT_TALL - 1;
     let epoch = STATE.with(|st| st.pack_gen.get());
     let idx = ((x.wrapping_mul(73856093) ^ z.wrapping_mul(19349663)) as usize) & 2047;
-    let in_tunnel = near_broadway_tunnel(x, z);
+    let in_tunnel = STATE.with(|st| st.tunnels.borrow().near(x, z));
     let cached = if in_tunnel {
         None
     } else {
@@ -2086,10 +2088,14 @@ pub(crate) fn nav_barrier_column(x: i32, z: i32, y_hi: i32) -> u8 {
 /// debris never build 262k-cell sectors or pay full `column()` cost in open air or underground.
 #[inline]
 pub fn solid_single(x: i32, y: i32, z: i32) -> bool {
-    let in_tunnel = near_broadway_tunnel(x, z);
+    if let Some(s) = crate::world_source::brickmap_solid_single(x, y, z) {
+        return s;
+    }
+    let [x, y, z] = crate::world_source::origin().local_to_pack(x, y, z);
+    let in_tunnel = STATE.with(|st| st.tunnels.borrow().near(x, z));
     if in_tunnel {
         let g = STATE.with(|st| state_with_ref(&st.packs, |packs| pick(packs, x, z, 1).map(|p| p.ground_height(x, z))));
-        if let Some(tk) = broadway_tunnel_at(x, y, z, 1, g) {
+        if let Some(tk) = STATE.with(|st| st.tunnels.borrow().kind_at(x, y, z, 1, g)) {
             return tk != 0;
         }
     }
@@ -2125,7 +2131,7 @@ pub fn solid_single(x: i32, y: i32, z: i32) -> bool {
 /// answered from the column cache without building the column; only a cell in what stands on it asks what it is.
 #[inline]
 pub fn yields_single(x: i32, y: i32, z: i32) -> f32 {
-    if !near_broadway_tunnel(x, z) {
+    if !STATE.with(|st| st.tunnels.borrow().near(x, z)) {
         let epoch = STATE.with(|st| st.pack_gen.get());
         let idx = ((x.wrapping_mul(73856093) ^ z.wrapping_mul(19349663)) as usize) & 2047;
         let cached = STATE.with(|st| state_with_ref(&st.solid_cache, |cache| {
@@ -2145,7 +2151,7 @@ pub fn yields_single(x: i32, y: i32, z: i32) -> f32 {
 pub fn under(x: i32, y: i32, z: i32, depth: i32) -> i32 {
     let epoch = STATE.with(|st| st.pack_gen.get());
     let idx = ((x.wrapping_mul(73856093) ^ z.wrapping_mul(19349663)) as usize) & 2047;
-    let in_tunnel = near_broadway_tunnel(x, z);
+    let in_tunnel = STATE.with(|st| st.tunnels.borrow().near(x, z));
     let cached = if in_tunnel {
         None
     } else {
@@ -2239,7 +2245,7 @@ pub(super) enum What<'a> {
 
 /// The landmarks a column is in (up to two overlapping), where the world's cells are fine enough to show them.
 pub(super) fn heroes_at(x: i32, z: i32, size: i32) -> ([Option<(Hero, f32, f32)>; 2], u8) {
-    if size > heroes::REALM_MOST || !STATE.with(|st| st.landmarks.get()) {
+    if size > landmarks::REALM_MOST || !STATE.with(|st| st.landmarks.get()) {
         return ([None, None], 0);
     }
     STATE.with(|st| state_with_ref(&st.heroes, |all| {
@@ -2248,7 +2254,7 @@ pub(super) fn heroes_at(x: i32, z: i32, size: i32) -> ([Option<(Hero, f32, f32)>
         let half = if size == 1 { 0.5 } else { size as f32 * 0.5 };
         for h in all.iter().filter(|h| x >= h.low[0] && z >= h.low[1] && x <= h.high[0] && z <= h.high[1]) {
             let (u, w) = h.local(x, z, half);
-            if let Some(r) = heroes::reach(h.sort) {
+            if let Some(r) = landmarks::reach(h.sort) {
                 if u >= r[0] && u < r[3] && w >= r[2] && w < r[5] {
                     out[n as usize] = Some((*h, u, w));
                     n += 1;
@@ -2265,8 +2271,7 @@ pub(super) fn heroes_at(x: i32, z: i32, size: i32) -> ([Option<(Hero, f32, f32)>
 /// The top solid cell of a measured stair tread. Its upper face is the walking height.
 pub(super) fn tread_ground(places: &[Option<(Hero, f32, f32)>]) -> Option<f32> {
     places.iter().flatten().find_map(|(h, u, w)| {
-        if h.sort != heroes::CONSERVATORY { return None; }
-        heroes::conservatory_stairs(*u, *w).map(|height| h.at[1] as f32 + height * 10.0 - 1.0)
+        landmarks::tread_at(h.sort, *u, *w).map(|height| h.at[1] as f32 + height * 10.0 - 1.0)
     })
 }
 
@@ -2299,7 +2304,7 @@ pub(super) fn column_for_min_y<'a>(packs: &'a [Pack], x: i32, z: i32, size: i32,
     };
     let (mut class, tint, kerb_sdf) = p.surface_with_kerbs(x, z, raw_sdf);
     if class & 7 == ROAD && heroes[..hero_n as usize].iter().flatten().any(|(h, u, w)| {
-        h.sort == heroes::GOLDEN_GATE && heroes::draped_north_highway(*u, *w, ground_height * 0.1)
+        landmarks::draped_road(h.sort, *u, *w)
     }) {
         class = GRASS_HERE;
     }
@@ -2420,7 +2425,7 @@ pub(super) fn kind_at(c: &Column, x: i32, y: i32, z: i32, size: i32) -> Kind {
     // A coarse cell is what its middle is.
     let mid = y + size / 2;
     let gf = c.road_top4.map(|t4| (t4 - c.kerb * 4) as f32 * 0.25 - 1.0).unwrap_or(c.g as f32);
-    if let Some(tunnel) = broadway_tunnel_at(x, mid, z, size, Some(gf)) {
+    if let Some(tunnel) = STATE.with(|st| st.tunnels.borrow().kind_at(x, mid, z, size, Some(gf))) {
         return tunnel;
     }
     let s_m = size as f32 * 0.1;
@@ -2428,7 +2433,7 @@ pub(super) fn kind_at(c: &Column, x: i32, y: i32, z: i32, size: i32) -> Kind {
         if mid >= c.g - 3 * size.max(2) {
             for slot in 0..c.hero_n as usize {
                 if let Some((h, u, w)) = c.heroes[slot] {
-                    if let Some(surf) = heroes::surface_at(h.sort, u, w, c.g as f32 * 0.1, s_m) {
+                    if let Some(surf) = landmarks::surface_at(h.sort, u, w) {
                         return surf;
                     }
                 }
@@ -2437,18 +2442,18 @@ pub(super) fn kind_at(c: &Column, x: i32, y: i32, z: i32, size: i32) -> Kind {
         }
         return kind(EARTH, OWN);
     }
-    // Landmarks (#423, #450, #60): check all overlapping rules; what a rule says wins, and where a rule owns its
+    // Streamed landmarks (`LND1`): check all overlapping packs; what a pack says wins, and where a pack owns its
     // place, its air clears underlying lidar clutter.
     let over_g = (y - c.g) as f32 * 0.1 + size as f32 * 0.05;
     let mut owned_air = false;
     for slot in 0..c.hero_n as usize {
         if let Some((h, u, w)) = c.heroes[slot] {
             let up = (y - h.at[1]) as f32 * 0.1 + size as f32 * 0.05;
-            let made = heroes::kind_at_world_on(h.sort, u, up, over_g, w, s_m, h.along[0].abs().max(h.along[1].abs()));
+            let made = landmarks::kind_at_world(h.sort, u, up, over_g, w, s_m);
             if made != 0 {
                 return made;
             }
-            if heroes::owns_world(h.sort, u, up, over_g, w) {
+            if landmarks::owns_world(h.sort, u, up, over_g, w) {
                 owned_air = true;
             }
         }
@@ -2531,15 +2536,16 @@ pub(super) fn kind_at(c: &Column, x: i32, y: i32, z: i32, size: i32) -> Kind {
             } else {
                 b.wall
             };
-            // Vallejo at Prescott Court (#1186): the exposed wall above the lower podium
-            // carries the podium's green siding. Keep the upper wall neutral at this setback.
-            if cell == b.wall && mid > 226 && *roof >= 280
-                && (525_578..525_640).contains(&x) && (662_950..663_000).contains(&z)
-                && b.low == [525_578, 662_858] && b.high == [526_063, 663_342]
-            {
-                kind(material(cell), grey(4))
-            } else if cell == b.wall && p.far < 5.0 && p.long >= 235.0 && is_style_c() {
-                frontage::paint(b, p)
+            // Place-supplied coordinate wall overrides (streamed `WRL1` rules pack; empty by default).
+            if cell == b.wall {
+                let overridden = STATE.with(|st| st.rules.borrow().apply_wall_override(cell, x, mid, z, *roof, b.low, b.high));
+                if overridden != cell {
+                    overridden
+                } else if p.far < 5.0 && p.long >= 235.0 && is_style_c() {
+                    frontage::paint(b, p)
+                } else {
+                    cell
+                }
             } else {
                 cell
             }
@@ -2793,7 +2799,7 @@ pub(super) fn footing_uncached(packs: &[Pack], x: i32, z: i32) -> (i32, bool) {
     };
     let (mut class, _, kerb_sdf) = p.surface_with_kerbs(x, z, raw_sdf);
     if class & 7 == ROAD && heroes[..hero_n as usize].iter().flatten().any(|(h, u, w)| {
-        h.sort == heroes::GOLDEN_GATE && heroes::draped_north_highway(*u, *w, ground_height * 0.1)
+        landmarks::draped_road(h.sort, *u, *w)
     }) {
         class = GRASS_HERE;
     }
@@ -2838,7 +2844,7 @@ pub(crate) fn extract_nav_spans(
                 let wx = col_center(tx, cx);
                 let cidx = col_index(cx, cz);
                 let c = column(packs, wx, wz, 1);
-                if c.hero_n == 0 && c.fixtures.is_empty() && c.bridges.is_empty() && !near_broadway_tunnel(wx, wz) {
+                if c.hero_n == 0 && c.fixtures.is_empty() && c.bridges.is_empty() && !STATE.with(|st| st.tunnels.borrow().near(wx, wz)) {
                     let solid_top: Option<(i32, Kind)> = match &c.what {
                         What::Open => Some((c.g + c.kerb, c.ground)),
                         What::In(b, p, roof, _, _, _, step_below, _, false)
@@ -2973,11 +2979,8 @@ pub(crate) fn extract_nav_spans(
 
 /// What the ground's top is made of at a column.
 pub fn top(x: i32, z: i32) -> Kind {
-    if near_broadway_tunnel(x, z) {
-        let (d, w) = broadway_local(x, z);
-        if (-205.0..=BW_LEN + 250.0).contains(&d) && w.abs() <= 112.0 {
-            return kind(ASPHALT, OWN);
-        }
+    if STATE.with(|st| st.tunnels.borrow().on_surface(x, z)) {
+        return kind(ASPHALT, OWN);
     }
     STATE.with(|st| state_with_ref(&st.packs, |packs| column(packs, x, z, 1).ground))
 }
@@ -3096,7 +3099,7 @@ pub fn column_built(x: i32, z: i32) -> (i32, i32, Kind) {
         };
         if hero_n > 0 {
             for (h, _, _) in heroes.iter().take(hero_n as usize).flatten() {
-                if let Some(r) = heroes::reach(h.sort) {
+                if let Some(r) = landmarks::reach(h.sort) {
                     let hi = h.at[1] + (r[4] * 10.0) as i32;
                     if hi > top {
                         top = hi;
@@ -3215,7 +3218,7 @@ pub(crate) fn rubble_tile_cols(x0: i32, z0: i32, step: i32, n: usize, out: &mut 
                                 col.ground_top = (tg + 0.5).floor() as i32 + 1;
                             }
                             for (h, _, _) in heroes.iter().take(hero_n as usize).flatten() {
-                                if let Some(r) = heroes::reach(h.sort) {
+                                if let Some(r) = landmarks::reach(h.sort) {
                                     let hi = h.at[1] + (r[4] * 10.0) as i32 + 1;
                                     let lo = h.at[1] + (r[1] * 10.0) as i32;
                                     if hi > col.build_hi {
@@ -3256,7 +3259,7 @@ pub fn span(sx: i32, sz: i32, lod: u32) -> (i32, i32) {
         // A landmark stands higher than what the map has under it: its sectors are worth making too.
         STATE.with(|st| state_with_ref(&st.heroes, |all| {
             for h in all.iter().filter(|h| x1 > h.low[0] && z1 > h.low[1] && x0 <= h.high[0] && z0 <= h.high[1]) {
-                if let Some(r) = heroes::reach(h.sort) {
+                if let Some(r) = landmarks::reach(h.sort) {
                     lo = lo.min(h.at[1] + (r[1] * 10.0) as i32);
                     hi = hi.max(h.at[1] + (r[4] * 10.0) as i32);
                 }
@@ -3269,31 +3272,9 @@ pub fn span(sx: i32, sz: i32, lod: u32) -> (i32, i32) {
                 hi = b_hi;
             }
         }));
-        if sector_near_broadway_tunnel(x0, z0, x1 - 1, z1 - 1) {
-            let (mut d_lo, mut d_hi) = (f32::INFINITY, f32::NEG_INFINITY);
-            for (cx, cz) in [(x0, z0), (x1 - 1, z0), (x0, z1 - 1), (x1 - 1, z1 - 1)] {
-                let (d, _) = broadway_local(cx, cz);
-                d_lo = d_lo.min(d);
-                d_hi = d_hi.max(d);
-            }
-            let d0 = d_lo.clamp(0.0, BW_LEN);
-            let d1 = d_hi.clamp(0.0, BW_LEN);
-            let mut y_lo = broadway_floor_y(d0).min(broadway_floor_y(d1));
-            let y_hi = broadway_floor_y(d0).max(broadway_floor_y(d1));
-            if d0 <= 550.0 && d1 >= 550.0 {
-                y_lo = y_lo.min(393.0);
-            }
-            let top_add = if d_hi >= BW_LEN + 2.0 {
-                112
-            } else if d_hi >= BW_LEN - 14.0 {
-                BW_WEST_H
-            } else if d_lo <= 14.0 {
-                BW_EAST_H
-            } else {
-                BW_CROWN + 4
-            };
-            lo = lo.min(y_lo.floor() as i32 - 4);
-            hi = hi.max(y_hi.ceil() as i32 + top_add);
+        if let Some((t_lo, t_hi)) = STATE.with(|st| st.tunnels.borrow().span_y_range(x0, z0, x1, z1)) {
+            lo = lo.min(t_lo);
+            hi = hi.max(t_hi);
         }
         (lo, hi)
     }));

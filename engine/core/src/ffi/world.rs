@@ -397,17 +397,19 @@ pub extern "C" fn bay_bridges() -> i32 {
 }
 
 /// Elevated bridge deck driving-surface top cell (`top_g + 1`, matching `feet_at`) at `(x, z)` for OSM `layer`,
-/// or `i32::MIN` when no bridge deck at that layer covers `(x, z)` (#228).
+/// or `i32::MIN` when no bridge deck at that layer covers `(x, z)` (#228, #1505).
 #[unsafe(no_mangle)]
 pub extern "C" fn bay_bridge_y(x: i32, z: i32, layer: i32) -> i32 {
-    bay::bridge_y(x, z, layer)
+    use crate::world_source::{StreamedPackSource, VoxelWorldSource};
+    StreamedPackSource.bridge_y(x, z, layer)
 }
 
-/// Excavated Broadway Tunnel driving-surface top cell (`floor_g + 1`, matching `feet_at` & `bay_bridge_y`)
-/// when `(x, z)` lies inside either drivable tunnel bore, or `i32::MIN` outside (#352).
+/// Streamed tunnel driving-surface top cell (`floor_g + 1`, matching `feet_at` & `bay_bridge_y`)
+/// when `(x, z)` lies inside a loaded `TUN1` tunnel bore, or `i32::MIN` outside (#352, #1505).
 #[unsafe(no_mangle)]
 pub extern "C" fn bay_tunnel_y(x: i32, z: i32) -> i32 {
-    bay::tunnel_y(x, z)
+    use crate::world_source::{StreamedPackSource, VoxelWorldSource};
+    StreamedPackSource.tunnel_y(x, z)
 }
 
 /// Lets go of one pack, named by where its ground starts and how far apart its samples are. Returns how many are held.
@@ -499,7 +501,7 @@ pub extern "C" fn bay_roof_boxes(pack_idx: i32) -> i32 {
 #[cfg(feature = "offline-tools")]
 const MAX_HERO_FACE_CELLS: usize = 1 << 26;
 
-/// The outside faces of a block of a landmark (#423, heroes.rs `faces`) in cells `step` wide, for its far model:
+/// The outside faces of a block of a streamed landmark (`LND1`, #423, #1505) in cells `step` wide, for its far model:
 /// returns how many words, which are at `hero_faces_at`.
 #[cfg(feature = "offline-tools")]
 #[unsafe(no_mangle)]
@@ -516,48 +518,177 @@ pub extern "C" fn hero_faces(sort: u32, step: i32, u: i32, y: i32, w: i32, nu: i
     if cells > MAX_HERO_FACE_CELLS {
         return 0;
     }
-    heroes::faces(sort, step, [u, y, w], [nu, ny, nw])
+    landmarks::faces(sort, step, [u, y, w], [nu, ny, nw])
 }
 
 #[cfg(feature = "offline-tools")]
 #[unsafe(no_mangle)]
 pub extern "C" fn hero_faces_at() -> *const u32 {
-    heroes::faces_at()
+    landmarks::faces_at()
 }
 
-/// One number of the box a landmark keeps within, in its own metres (heroes.rs `reach`): 0 to 2 its low corner
-/// (u, y, w), 3 to 5 its high. Not a number where there is no such landmark.
+/// One number of the box a streamed landmark keeps within, in its own metres (`landmarks::reach`): 0 to 2 its low corner
+/// (u, y, w), 3 to 5 its high. NaN where no landmark pack with `sort` is loaded.
 #[unsafe(no_mangle)]
 pub extern "C" fn hero_reach(sort: u32, which: usize) -> f32 {
-    heroes::reach(sort).and_then(|r| r.get(which).copied()).unwrap_or(f32::NAN)
+    landmarks::reach(sort).and_then(|r| r.get(which).copied()).unwrap_or(f32::NAN)
 }
 
-/// One number of a landmark's own light by night (heroes.rs `night`). Not a number where it has none.
+/// One number of a streamed landmark's own light by night (`landmarks::night`). NaN where it has none.
 #[unsafe(no_mangle)]
 pub extern "C" fn hero_night(sort: u32, which: usize) -> f32 {
-    heroes::night(sort).and_then(|r| r.get(which).copied()).unwrap_or(f32::NAN)
+    landmarks::night(sort).and_then(|r| r.get(which).copied()).unwrap_or(f32::NAN)
 }
 
-/// Whether a landmark's rule is all there is at (u, w) in its frame, metres (heroes.rs `owns`): 1, or 0.
+/// Whether a streamed landmark pack owns `(u, w)` in its local frame, metres (`landmarks::owns`): 1, or 0.
 #[cfg(feature = "offline-tools")]
 #[unsafe(no_mangle)]
 pub extern "C" fn hero_owns(sort: u32, u: f32, w: f32) -> i32 {
-    heroes::owns(sort, u, 0.0, w) as i32
+    landmarks::owns(sort, u, 0.0, w) as i32
 }
 
-/// The Golden Gate's own geometry for its drive check (heroes.rs `gg_probe`, test/golden-gate.mjs, #1120): what
-/// `which` names, at (u, w) in its frame, metres.
-#[cfg(feature = "test-ffi")]
-#[unsafe(no_mangle)]
-pub extern "C" fn hero_gg(which: u32, u: f32, w: f32) -> f32 {
-    heroes::gg_probe(which, u, w)
-}
-
-/// Only tree faces inside a measured Conservatory palm crown are replaced by its fronds.
+/// Whether a streamed landmark pack erases surveyed trees at `(u, w)` (`MASK_ERASE_TREE`).
 #[cfg(feature = "offline-tools")]
 #[unsafe(no_mangle)]
 pub extern "C" fn hero_owns_tree(sort: u32, u: f32, w: f32) -> i32 {
-    (sort == heroes::CONSERVATORY && heroes::valley_palm_return(u, w)) as i32
+    landmarks::erases_tree(sort, u, w) as i32
+}
+
+// ── VoxelWorldSource & streamed pack FFI (#1505) ────────────────────────────
+
+/// Anchors the active Place's local `(0, 0, 0)` voxel origin against legacy geo-projected pack coordinates.
+#[inline]
+fn invalidate_world_caches() {
+    INSTANCE.with_borrow_mut(|i| {
+        i.finer_of = None;
+        if let Some(b) = i.bodies.as_mut() {
+            b.ground.forget_all();
+        }
+    });
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn world_set_origin(ox: i32, oy: i32, oz: i32) {
+    world_source::set_origin(ox, oy, oz);
+    invalidate_world_caches();
+}
+
+/// Returns the active Place origin offset in cells for axis `0=x, 1=y, 2=z` (0 for out-of-range axis).
+#[unsafe(no_mangle)]
+pub extern "C" fn world_origin_axis(axis: u32) -> i32 {
+    let o = world_source::origin().origin_cells;
+    match axis {
+        0 => o[0],
+        1 => o[1],
+        2 => o[2],
+        _ => 0,
+    }
+}
+
+/// Returns the active `WorldSourceKind` (`0 = ProceduralTown`, `1 = Podium`, `2 = StreamedPacks`).
+#[unsafe(no_mangle)]
+pub extern "C" fn world_source_kind() -> u32 {
+    world_source::active_kind() as u32
+}
+
+/// Returns capability bitflags supported by `VoxelWorldSource` (`WorldSourceCaps`).
+#[unsafe(no_mangle)]
+pub extern "C" fn world_source_caps() -> u32 {
+    world_source::WorldSourceCaps::ALL_STREAMED.0
+}
+
+/// Loads a `BRK1` (`brickmap-v1`) binary sector pack staged in `bay_room`. Returns total loaded brickmap sectors, or `-1`.
+#[unsafe(no_mangle)]
+pub extern "C" fn world_brickmap_load() -> i32 {
+    let bytes = bay::take_staged_room();
+    let n = world_source::load_brickmap(&bytes);
+    if n >= 0 {
+        invalidate_world_caches();
+    }
+    n
+}
+
+/// Drops one loaded `BRK1` (`brickmap-v1`) sector. Returns 1 if removed, 0 if absent.
+#[unsafe(no_mangle)]
+pub extern "C" fn world_brickmap_drop(sx: i32, sy: i32, sz: i32, lod: u32) -> i32 {
+    let n = world_source::drop_brickmap(sx, sy, sz, lod);
+    if n > 0 {
+        invalidate_world_caches();
+    }
+    n
+}
+
+/// Applies a `BMD1` dirty-brick delta packet staged in `bay_room` onto a loaded `brickmap-v1` sector.
+/// Returns dirty bricks updated, or `-1` on missing sector or invalid packet.
+#[unsafe(no_mangle)]
+pub extern "C" fn world_brickmap_apply_bmd1(sx: i32, sy: i32, sz: i32, lod: u32) -> i32 {
+    let bytes = bay::take_staged_room();
+    let n = world_source::apply_brickmap_bmd1(sx, sy, sz, lod, &bytes);
+    if n >= 0 {
+        invalidate_world_caches();
+    }
+    n
+}
+
+/// Returns how many `BRK1` (`brickmap-v1`) sectors are currently loaded.
+#[unsafe(no_mangle)]
+pub extern "C" fn world_brickmap_count() -> usize {
+    world_source::brickmap_count()
+}
+
+/// Loads an `LND1` streamed landmark pack or `LNDB` bundle staged in `bay_room`. Returns loaded count, or `-1`.
+#[unsafe(no_mangle)]
+pub extern "C" fn world_landmark_load() -> i32 {
+    let bytes = bay::take_staged_room();
+    let n = landmarks::load(&bytes);
+    if n >= 0 {
+        bay::bump_public_gen();
+        invalidate_world_caches();
+    }
+    n
+}
+
+/// Drops one streamed landmark pack by ID. Returns 1 if removed, 0 if absent.
+#[unsafe(no_mangle)]
+pub extern "C" fn world_landmark_drop(id: u32) -> i32 {
+    let n = landmarks::drop_pack(id);
+    if n > 0 {
+        bay::bump_public_gen();
+        invalidate_world_caches();
+    }
+    n
+}
+
+/// Returns how many streamed `LND1` landmark packs are currently registered.
+#[unsafe(no_mangle)]
+pub extern "C" fn world_landmark_count() -> usize {
+    landmarks::count()
+}
+
+/// Loads a `TUN1` streamed twin-bore tunnel pack staged in `bay_room`. Returns tunnel count, or `-1`.
+#[unsafe(no_mangle)]
+pub extern "C" fn world_tunnel_load() -> i32 {
+    let n = bay::load_tunnels();
+    if n >= 0 {
+        invalidate_world_caches();
+    }
+    n
+}
+
+/// Returns how many streamed `TUN1` tunnels are currently loaded.
+#[unsafe(no_mangle)]
+pub extern "C" fn world_tunnel_count() -> usize {
+    bay::tunnels_count()
+}
+
+/// Loads a `WRL1` streamed place rules / palette / facade-override pack staged in `bay_room`. Returns override count, or `-1`.
+#[unsafe(no_mangle)]
+pub extern "C" fn world_rules_load() -> i32 {
+    let n = bay::load_rules();
+    if n >= 0 {
+        invalidate_world_caches();
+    }
+    n
 }
 
 /// Switches this instance into or out of pure Studio Podium mode (#630): an infinite flat studio floor at
@@ -603,10 +734,11 @@ pub extern "C" fn feet_at(x: i32, z: i32) -> i32 {
 /// (bay.rs `surface4`). On the podium or in the town, the top of its top cell.
 #[unsafe(no_mangle)]
 pub extern "C" fn surface4_at(x: i32, z: i32) -> i32 {
+    use crate::world_source::{StreamedPackSource, VoxelWorldSource};
     if podium::on() {
         (podium::FLOOR_Y + 1) * 4
-    } else if bay::on() {
-        bay::surface4(x, z)
+    } else if bay::on() || world_source::has_brickmaps() {
+        StreamedPackSource.surface4(x, z)
     } else {
         city::footing(x, z).0 * 4
     }
