@@ -532,7 +532,7 @@ console.log('\n7. portal.ts TAA velocity MRT & frame-scene.ts wiring (#1181)')
   )
 }
 
-// ── 8. Per-pass GPU timestamp profiling, breakdown conservation & < 0.05 ms overhead (#1596) ────────────────────
+  // ── 8. Per-pass GPU timestamp profiling, breakdown conservation & < 0.05 ms overhead (#1596) ────────────────────
 console.log('\n8. per-pass GPU timestamp profiling, fallback & overhead (#1596)')
 {
   const {
@@ -856,6 +856,113 @@ console.log('\n8. per-pass GPU timestamp profiling, fallback & overhead (#1596)'
     && /gpuPassMs,\s*\n\s*cpuMs:/.test(bridgeSrc)
     && /Per-pass GPU breakdown/.test(ledgerSrc),
     'per-pass GPU timings are wired end-to-end across telemetry, recorder, feedback context_json, game_perf MCP, and frame-ledger.mjs',
+  )
+}
+
+// ── 9. cs_vis & march-shade.ts register-pressure, ALU & texture-fetch guardrails (#1597) ────────────────────────
+console.log('\n9. cs_vis & march-shade.ts occupancy, ALU & fetch guardrails (#1597)')
+{
+  const traceSrc = readFileSync(new URL('../page/march-trace.ts', import.meta.url), 'utf8')
+  const shadeSrc = readFileSync(new URL('../page/march-shade.ts', import.meta.url), 'utf8')
+  const wgslSrc = readFileSync(new URL('../page/march-shade-wgsl.ts', import.meta.url), 'utf8')
+  const marchSrc = readFileSync(new URL('../page/march.ts', import.meta.url), 'utf8')
+
+  const tracePixelBody = traceSrc.slice(traceSrc.indexOf('fn tracePixel('), traceSrc.indexOf('@compute @workgroup_size(8, 8)\nfn cs_vis('))
+  const traceCallCount = (tracePixelBody.match(/\btrace\(/g) ?? []).length
+  check(
+    traceCallCount === 1,
+    `tracePixel() has strictly 1 trace() call site so cs_vis* never duplicates march/refine/foliage (got ${traceCallCount})`,
+  )
+
+  const marchLoopFns = [
+    ['beamMarch', traceSrc.slice(traceSrc.indexOf('fn beamMarch('), traceSrc.indexOf('fn cs_beam('))],
+    ['march', traceSrc.slice(traceSrc.indexOf('fn march('), traceSrc.indexOf('fn trace('))],
+    ['reflMarch', traceSrc.slice(traceSrc.indexOf('fn reflMarch('), traceSrc.indexOf('fn reflTrace('))],
+    ['shadeMarch', shadeSrc.slice(shadeSrc.indexOf('fn shadeMarch('), shadeSrc.indexOf('fn shadeTrace('))],
+  ]
+  const vscBody = traceSrc.slice(traceSrc.indexOf('fn verticalSkyColumn('), traceSrc.indexOf('export const RAIN_PUDDLE_WGSL'))
+  const lvHolders = [
+    ...marchLoopFns
+      .filter(([, body]) => /\bvar\s+lv\s*:\s*Level\b/.test(body) || !/\bvar\s+lvScale\b/.test(body) || !/\bvar\s+rdS\b/.test(body))
+      .map(([name]) => name),
+    ...(/\bvar\s+lv\s*:\s*Level\b|\blet\s+lv\s*=\s*g\.level\[L\]/.test(vscBody) ? ['verticalSkyColumn'] : []),
+  ]
+  check(
+    lvHolders.length === 0,
+    `octree/column traversal loops hold scalar lvScale/rdS instead of a live 20-VGPR Level struct (failed: ${lvHolders.join(', ') || 'none'})`,
+  )
+
+  const visFlatBody = traceSrc.slice(traceSrc.indexOf('fn cs_vis_flat('), traceSrc.indexOf('var localSlot = 0u;'))
+  check(
+    visFlatBody.indexOf('shVis0[idx00]') < visFlatBody.indexOf('beamMinAt(px)')
+    && !/allFoliageL0[\s\S]{0,1400}storeOpaque\(/.test(visFlatBody),
+    'cs_vis_flat defers beamMinAt(px) until after shVis0 check and uses direct textureStore for interior foliage quads',
+  )
+
+  const classifyBody = traceSrc.slice(traceSrc.indexOf('fn classifyPixel('), traceSrc.indexOf('fn cs_refl_classify('))
+  check(
+    classifyBody.indexOf('maybeGlass') < classifyBody.indexOf('reflRayAt(fpx)')
+    || classifyBody.indexOf('maybeSpec') < classifyBody.indexOf('reflRayAt(fpx)'),
+    'classifyPixel() rejects non-reflective matte materials before computing reflRayAt(fpx)',
+  )
+
+  check(
+    /override USE_STUDIO_PODIUM: bool = false;/.test(shadeSrc)
+    && /USE_STUDIO_PODIUM:\s*useStudioPodium\s*&&\s*!isUnder\s*&&\s*!readback\s*\?\s*1\s*:\s*0/.test(marchSrc)
+    && /USE_STUDIO_PODIUM\s*\?\s*1\s*:\s*0|USE_STUDIO_PODIUM:\s*s\.useStudioPodium/.test(marchSrc)
+    && /\(useStudioPodium && !isUnder && !readback \? 32768 : 0\)/.test(marchSrc),
+    'march.ts & march-shade.ts gate studio podium/workbench/tube-light shading behind USE_STUDIO_PODIUM override (0 in SF)',
+  )
+
+  const litPrimaryBody = shadeSrc.slice(shadeSrc.indexOf('fn litPrimary('), shadeSrc.indexOf('fn litPane('))
+  const fsBody = shadeSrc.slice(shadeSrc.indexOf('fn fs('))
+  check(
+    !/let lvh = g\.level\[hit\.level\]/.test(litPrimaryBody)
+    && !/let airColour = hazeColour\(rd\)/.test(fsBody)
+    && /surfaceAirLazy\(/.test(fsBody),
+    'litPrimary() drops 20-VGPR lvh copy and fs() drops top-of-shader airColour live range via surfaceAirLazy()',
+  )
+
+  const nearSeekBody = shadeSrc.slice(shadeSrc.indexOf('fn nearSeek('), shadeSrc.indexOf('fn solidNear('))
+  check(
+    /nearMidLo/.test(nearSeekBody) && /nearMidHi/.test(nearSeekBody) && /nearMidChild/.test(nearSeekBody)
+    && /const SUN_VOGEL_8 =/.test(shadeSrc)
+    && !/fn sunMapTap\(sl: SunLevel/.test(shadeSrc),
+    'nearSeek() caches mid node words, sunlitSoft() uses precomputed SUN_VOGEL_8, and sunMapTap() avoids SunLevel by-value copy',
+  )
+
+  const halfBilateralCount = (litPrimaryBody.match(/\bcomputeHalfBilateral\(/g) ?? []).length
+  const rainSkyInFs = (fsBody.match(/\brainSkyVisibility\(/g) ?? []).length
+  check(
+    /fn sampleGtaoWithPlanes\(/.test(shadeSrc)
+    && halfBilateralCount === 1
+    && rainSkyInFs === 0
+    && !/select\(dot\(sky\(safe/.test(fsBody),
+    `half-res bilateral weights share GTAO vis0Tex planes at 1 site (got ${halfBilateralCount}), rainSkyVisibility is unified in litPrimary (fs count=${rainSkyInFs}), and wetNight avoids eager select(sky(...))`,
+  )
+
+  check(
+    /if \(direct > 0\.0\)/.test(marchSrc.slice(marchSrc.indexOf('fn shadePbrAo('), marchSrc.indexOf('fn shadePbr(')))
+    && /if \(onWall && !FAST_SHADE\)[\s\S]*?else if \(stuff == 6u[\s\S]*?else \{\s*albedo = paint\(/.test(litPrimaryBody)
+    && !/pow\(ndh,\s*24\.0\)/.test(wgslSrc)
+    && /fn styleCNoiseVal\(/.test(wgslSrc)
+    && /fn leafSmooth3Val\(/.test(wgslSrc),
+    'shadePbrAo gates direct GGX on direct > 0, litPrimary skips dead paint() on onWall/roads, and march-shade-wgsl uses value-only noise & multiply chains',
+  )
+
+  // WGSL reserved-keyword hygiene guard (#1597): catches reserved identifiers like `var pass` in WGSL templates before Dawn/Metal compile.
+  const wgslReserved = /\b(?:var|let)\s+(?:pass|self|super|target|ref|yield|match|macro|type|trait|impl|enum|mod|pub|use|as|in|of|where|async|await|try|catch|throw|new|delete|class|interface|namespace|package|private|protected|public|static|virtual|override)\b/
+  const reservedHits = [
+    ['march-trace.ts', traceSrc],
+    ['march-shade.ts', shadeSrc],
+    ['march-shade-wgsl.ts', wgslSrc],
+  ].filter(([, src]) => {
+    const blocks = src.match(/\/\* wgsl \*\/\s*`[\s\S]*?`/g) ?? []
+    return blocks.some((b) => wgslReserved.test(b))
+  }).map(([name]) => name)
+  check(
+    reservedHits.length === 0,
+    `WGSL shader templates in march-trace/march-shade/march-shade-wgsl contain no reserved WGSL variable names (found: ${reservedHits.join(', ') || 'none'})`,
   )
 }
 

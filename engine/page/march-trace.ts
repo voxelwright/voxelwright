@@ -448,9 +448,12 @@ fn beamMarch(ro: vec3f, rd: vec3f, t0: f32, most: u32) -> f32 {
   var supLo = 0u; var supHi = 0u;
   var entry = 0u; var rootLo = 0u; var rootHi = 0u; var rootChild = 0u;
   var midLo = 0u; var midHi = 0u; var midChild = 0u;
-  var leafLo = 0u; var leafHi = 0u;
-  var lv: Level;
+  var lvScale = 1.0;
+  var lvInvScale = 1.0;
+  var lvCellY = 0;
+  var lvWrap = vec3u(0u);
   var q0 = vec3f(0.0);
+  var rdS = vec3f(0.0);
   var k = vec3f(0.0);
   var eps = 0.0;
   var leaveAt = 0.0;
@@ -459,10 +462,15 @@ fn beamMarch(ro: vec3f, rd: vec3f, t0: f32, most: u32) -> f32 {
   for (var i = 0u; i < most; i++) {
     if (fresh) {
       if (L >= g.levels) { break; }
-      lv = g.level[L];
-      q0 = (ro - lv.boxMin) * lv.scale;
-      k = inv / lv.scale;
-      eps = 0.002 / lv.scale;
+      let lv = g.level[L];
+      lvScale = lv.scale;
+      lvInvScale = 1.0 / lvScale;
+      lvCellY = lv.cells.y;
+      lvWrap = lv.wrap;
+      q0 = (ro - lv.boxMin) * lvScale;
+      rdS = rd * lvScale;
+      k = inv * lvInvScale;
+      eps = 0.002 * lvInvScale;
       last = vec3i(lv.boxSize) - 1;
       let a = -q0 * k;
       let b = (lv.boxSize - q0) * k;
@@ -473,7 +481,7 @@ fn beamMarch(ro: vec3f, rd: vec3f, t0: f32, most: u32) -> f32 {
       let roof = lv.roofs[u32(rd.x > 0.0) + 2u * u32(rd.z > 0.0)];
       if (rd.y > 0.0) {
         let tRoof = (roof - ro.y) * inv.y;
-        let rPad = max(2.0 / lv.scale, beamSpread * max(tRoof, 0.0) * 1.25);
+        let rPad = max(2.0 * lvInvScale, beamSpread * max(tRoof, 0.0) * 1.25);
         leaveAt = min(leaveAt, (roof + rPad - ro.y) * inv.y);
       }
       if (rd.y < 0.0 && ro.y > g.sea) { leaveAt = min(leaveAt, (g.sea - ro.y) * inv.y); }
@@ -483,7 +491,7 @@ fn beamMarch(ro: vec3f, rd: vec3f, t0: f32, most: u32) -> f32 {
       if (comeAt > t || leaveAt <= t) { L += 1u; fresh = true; continue; }
       if (rd.y < 0.0) {
         let tRoof = (roof - ro.y) * inv.y;
-        let rPad = max(2.0 / lv.scale, beamSpread * max(tRoof, 0.0) * 1.25);
+        let rPad = max(2.0 * lvInvScale, beamSpread * max(tRoof, 0.0) * 1.25);
         if (ro.y + rd.y * t > roof + rPad) {
           let drop = min((roof + rPad - ro.y) * inv.y, leaveAt);
           if (drop > t) { t = drop + eps; }
@@ -491,29 +499,28 @@ fn beamMarch(ro: vec3f, rd: vec3f, t0: f32, most: u32) -> f32 {
       }
     }
     if (t >= leaveAt) { L += 1u; fresh = true; continue; }
-    let q = q0 + rd * (t * lv.scale);
+    let q = q0 + rdS * t;
     let c = clamp(vec3i(floor(q)), vec3i(0), last);
     let moved = c ^ held;
     let apart = u32(moved.x | moved.y | moved.z);
     if (apart >= 64u) { have = 0u; } else if (apart >= 16u) { have = min(have, 1u); } else if (apart >= 4u) { have = min(have, 2u); }
     held = c;
     // Conservative beam spacing in level-L cells (1.25x safety margin covers diagonal pixel offsets).
-    let cw = beamSpread * t * lv.scale * 1.25;
+    let cw = beamSpread * t * lvScale * 1.25;
     var size = 0;
     var low = c;
-    var skip = -1.0;
     if (have == 0u) {
       let kSec = c >> vec3u(6u);
-      let w = (vec3u(kSec) + lv.wrap) & (GRID - 1u);
+      let w = (vec3u(kSec) + lvWrap) & (GRID - 1u);
       let base = L * STRIDE;
       let sup = w >> vec3u(2u);
       // Cone-conservative column/block roof skip: keep cone strictly above roofTop + cw.
-      var roofTop = f32(bitcast<i32>(top[base + BLOCK_ROOFS + sup.x + (GRID.x >> 2u) * sup.z]) - lv.cells.y);
+      var roofTop = f32(bitcast<i32>(top[base + BLOCK_ROOFS + sup.x + (GRID.x >> 2u) * sup.z]) - lvCellY);
       var across = 256.0;
       var corner = vec2f((kSec.xz - vec2i(w.xz & vec2u(3u))) * 64);
       var roofOk = cw < 48.0;
       if (!roofOk || q.y <= roofTop + cw) {
-        roofTop = f32(bitcast<i32>(top[base + ROOFS + w.x + GRID.x * w.z]) - lv.cells.y);
+        roofTop = f32(bitcast<i32>(top[base + ROOFS + w.x + GRID.x * w.z]) - lvCellY);
         across = 64.0;
         corner = vec2f(kSec.xz * 64);
         roofOk = cw < 12.0;
@@ -521,7 +528,7 @@ fn beamMarch(ro: vec3f, rd: vec3f, t0: f32, most: u32) -> f32 {
       if (roofOk && q.y > roofTop + cw) {
         let o = ((corner + ahead.xz * across) - q0.xz) * k.xz;
         let leave = min(o.x, o.y);
-        if (q0.y + rd.y * (leave * lv.scale) > roofTop + cw) {
+        if (q0.y + rdS.y * leave > roofTop + cw) {
           t = min(max(leave, t), leaveAt) + eps;
           continue;
         }
@@ -537,14 +544,14 @@ fn beamMarch(ro: vec3f, rd: vec3f, t0: f32, most: u32) -> f32 {
         size = 256;
         low = (kSec - vec3i(w & vec3u(3u))) * 64;
       } else if (cw >= 48.0) {
-        return max(t0, t - max(2.0 / lv.scale, beamSpread * t * 1.5));
+        return max(t0, t - max(2.0 * lvInvScale, beamSpread * t * 1.5));
       } else if (!has(supLo, supHi, (w.x & 3u) + 4u * (w.z & 3u) + 16u * (w.y & 3u))) {
         size = 64;
         low = kSec * 64;
       } else {
         entry = top[base + w.x + GRID.x * (w.z + GRID.z * w.y)];
         if ((entry & UNIFORM) != 0u || cw >= 12.0) {
-          return max(t0, t - max(2.0 / lv.scale, beamSpread * t * 1.5));
+          return max(t0, t - max(2.0 * lvInvScale, beamSpread * t * 1.5));
         } else {
           let info = pool[entry + 3u];
           let child = pool[entry + 2u];
@@ -561,12 +568,12 @@ fn beamMarch(ro: vec3f, rd: vec3f, t0: f32, most: u32) -> f32 {
           } else {
             rootLo = pool[entry]; rootHi = pool[entry + 1u]; rootChild = entry + (child & 0xfffffu);
             have = 1u;
-            if (enter > t) { skip = enter; }
+            if (enter > t) { t = enter + eps; continue; }
           }
         }
       }
     }
-    if (have == 1u && skip < 0.0) {
+    if (have == 1u) {
       let kMid = c >> vec3u(4u);
       let cc = vec3u(kMid) & vec3u(3u);
       let bit = cc.x + 4u * cc.z + 16u * cc.y;
@@ -577,7 +584,7 @@ fn beamMarch(ro: vec3f, rd: vec3f, t0: f32, most: u32) -> f32 {
         let node = rootChild + 4u * before(rootLo, rootHi, bit);
         let info = pool[node + 3u];
         if ((info & UNIFORM) != 0u || cw >= 3.0) {
-          return max(t0, t - max(2.0 / lv.scale, beamSpread * t * 1.5));
+          return max(t0, t - max(2.0 * lvInvScale, beamSpread * t * 1.5));
         }
         let child = pool[node + 2u];
         let pad = vec3f(max(cw, select(0.0, 4.0, cw >= 0.75)));
@@ -593,11 +600,11 @@ fn beamMarch(ro: vec3f, rd: vec3f, t0: f32, most: u32) -> f32 {
         } else {
           midLo = pool[node]; midHi = pool[node + 1u]; midChild = entry + (child & 0xfffffu);
           have = 2u;
-          if (enter > t) { skip = enter; }
+          if (enter > t) { t = enter + eps; continue; }
         }
       }
     }
-    if (have == 2u && skip < 0.0 && size == 0) {
+    if (have == 2u && size == 0) {
       let kLeaf = c >> vec3u(2u);
       let cc = vec3u(kLeaf) & vec3u(3u);
       let bit = cc.x + 4u * cc.z + 16u * cc.y;
@@ -608,7 +615,7 @@ fn beamMarch(ro: vec3f, rd: vec3f, t0: f32, most: u32) -> f32 {
         let node = midChild + 4u * before(midLo, midHi, bit);
         let info = pool[node + 3u];
         if ((info & UNIFORM) != 0u || cw >= 0.75) {
-          return max(t0, t - max(2.0 / lv.scale, beamSpread * t * 1.5));
+          return max(t0, t - max(2.0 * lvInvScale, beamSpread * t * 1.5));
         }
         let pad = vec3f(cw);
         let lMin = vec3f(kLeaf * 4);
@@ -621,38 +628,35 @@ fn beamMarch(ro: vec3f, rd: vec3f, t0: f32, most: u32) -> f32 {
           size = 4;
           low = kLeaf * 4;
         } else {
-          leafLo = pool[node]; leafHi = pool[node + 1u];
-          have = 3u;
-          if (enter > t) { skip = enter; }
+          var cell = c;
+          if (enter > t) {
+            t = enter + eps;
+            if (t >= leaveAt) { continue; }
+            cell = clamp(vec3i(floor(q0 + rdS * t)), kLeaf * 4, kLeaf * 4 + 3);
+          }
+          let leafLo = pool[node];
+          let leafHi = pool[node + 1u];
+          var side = ((vec3f(cell) + ahead) - q0) * k;
+          let each = abs(k);
+          loop {
+            let lcc = vec3u(cell) & vec3u(3u);
+            let lbit = lcc.x + 4u * lcc.z + 16u * lcc.y;
+            if (has(leafLo, leafHi, lbit)) {
+              return max(t0, t - max(2.0 * lvInvScale, beamSpread * t * 1.5));
+            }
+            if (side.x <= side.y && side.x <= side.z) {
+              t = side.x; side.x += each.x; cell.x += toward.x;
+            } else if (side.y <= side.z) {
+              t = side.y; side.y += each.y; cell.y += toward.y;
+            } else {
+              t = side.z; side.z += each.z; cell.z += toward.z;
+            }
+            if (any((cell >> vec3u(2u)) != kLeaf)) { break; }
+          }
+          t += eps;
+          continue;
         }
       }
-    }
-    if (skip >= 0.0) {
-      t = skip + eps;
-      continue;
-    }
-    if (have == 3u && size == 0) {
-      var cell = c;
-      let leaf = c >> vec3u(2u);
-      var side = ((vec3f(cell) + ahead) - q0) * k;
-      let each = abs(k);
-      loop {
-        let cc = vec3u(cell) & vec3u(3u);
-        let bit = cc.x + 4u * cc.z + 16u * cc.y;
-        if (has(leafLo, leafHi, bit)) {
-          return max(t0, t - max(2.0 / lv.scale, beamSpread * t * 1.5));
-        }
-        if (side.x <= side.y && side.x <= side.z) {
-          t = side.x; side.x += each.x; cell.x += toward.x;
-        } else if (side.y <= side.z) {
-          t = side.y; side.y += each.y; cell.y += toward.y;
-        } else {
-          t = side.z; side.z += each.z; cell.z += toward.z;
-        }
-        if (any((cell >> vec3u(2u)) != leaf)) { break; }
-      }
-      t += eps;
-      continue;
     }
     let out = ((vec3f(low) + ahead * f32(size)) - q0) * k;
     let next = min(out.x, min(out.y, out.z));
@@ -723,21 +727,25 @@ fn fastWave(x: f32) -> f32 {
   return u * (1.0 - abs(u)) * 4.0;
 }
 
-fn evalFoliageDisp(w: vec4f, hFlex: f32, wp: vec3f, tSec: f32) -> vec4f {
+fn initRayFoliageWind(w: vec4f, hFlex: f32, wp: vec3f, tNow: f32, tPrev: f32, warpScale: f32) {
   let flex = hFlex * hFlex * (0.35 + 0.65 * hFlex);
-  let ph = tSec * 2.25 + wp.x * 0.14 + wp.z * 0.11;
-  let s1 = fastWave(ph);
-  let c1 = fastWave(ph + wp.y * 0.17 + 1.5707963);
   let amp = 0.15 + 0.16 * w.a;
-  let rawX = (w.x * 0.068 + s1 * amp) * flex;
-  let rawY = (w.y * 0.032 + c1 * (0.06 + 0.06 * w.a)) * flex;
-  let rawZ = (w.z * 0.068 + c1 * amp) * flex;
-  return vec4f(
-    softClampFoliage(rawX, ${FOLIAGE_WARP_MAX_XZ.toFixed(3)}),
-    softClampFoliage(rawY, ${FOLIAGE_WARP_MAX_Y.toFixed(3)}),
-    softClampFoliage(rawZ, ${FOLIAGE_WARP_MAX_XZ.toFixed(3)}),
-    amp * flex * 2.25,
-  );
+  let basePhase = wp.x * 0.14 + wp.z * 0.11;
+  let yPhase = wp.y * 0.17 + 1.5707963;
+  let wx = w.x * 0.068;
+  let wz = w.z * 0.068;
+  let ph0 = tNow * 2.25 + basePhase;
+  let s0 = fastWave(ph0);
+  let c0 = fastWave(ph0 + yPhase);
+  let dx0 = softClampFoliage((wx + s0 * amp) * flex, ${FOLIAGE_WARP_MAX_XZ.toFixed(3)});
+  let dy0 = softClampFoliage((w.y * 0.032 + c0 * (0.06 + 0.06 * w.a)) * flex, ${FOLIAGE_WARP_MAX_Y.toFixed(3)});
+  let dz0 = softClampFoliage((wz + c0 * amp) * flex, ${FOLIAGE_WARP_MAX_XZ.toFixed(3)});
+  let ph1 = tPrev * 2.25 + basePhase;
+  let dx1 = softClampFoliage((wx + fastWave(ph1) * amp) * flex, ${FOLIAGE_WARP_MAX_XZ.toFixed(3)});
+  let dz1 = softClampFoliage((wz + fastWave(ph1 + yPhase) * amp) * flex, ${FOLIAGE_WARP_MAX_XZ.toFixed(3)});
+  rayDisp = vec3f(dx0, dy0, dz0) * warpScale;
+  raySwayXZ = vec2f(dx0 - dx1, dz0 - dz1) * warpScale;
+  rayWindValid = true;
 }
 
 fn fastClusterNormalRaw(qW: vec3f, enterFace: vec3f, rd: vec3f) -> vec3f {
@@ -775,15 +783,7 @@ fn traceFoliageBrick(
     let hGnd = max(pMid.y - windU.foliageParams.w, 0.0);
     var hFlex = smoothstep(14.0, 52.0, hGnd);
     if (hGnd > 10.0) { hFlex = max(hFlex, 0.22); }
-    let w = sampleWindField(pMid);
-    let wp = pMid + windU.phaseBurst.xyz;
-    let warpScale = windU.foliageParams.x;
-    let disp4 = evalFoliageDisp(w, hFlex, wp, windU.invSpanTime.w);
-    let prevDisp4 = evalFoliageDisp(w, hFlex, wp, windU.foliageParams.z);
-    rayDisp = disp4.xyz * warpScale;
-    // Exact signed per-frame sway displacement delta in cells so TAA reprojects both sway half-cycles accurately.
-    raySwayXZ = (disp4.xz - prevDisp4.xz) * warpScale;
-    rayWindValid = true;
+    initRayFoliageWind(sampleWindField(pMid), hFlex, pMid + windU.phaseBurst.xyz, windU.invSpanTime.w, windU.foliageParams.z, windU.foliageParams.x);
   }
   let disp = rayDisp;
   let swayDeltaXZ = raySwayXZ;
@@ -803,73 +803,74 @@ fn traceFoliageBrick(
     res.n = enterFace;
     res.packed = packFoliageMeta(clusterN, swayDeltaXZ);
     work++;
-    return res;
-  }
-
-  // Exact shifted-origin 4x4x4 integer DDA in warped brick space (max 4+3+3=10 diagonal steps, 1 pool[] read on leaf hit).
-  var tCur = tEnter;
-  var face = enterFace;
-  var cell = clamp(vec3i(floor(q0w + rd * (tEnter * lvScale))), bMin, bMax);
-  var side = ((vec3f(cell) + ahead) - q0w) * k;
-  let each = abs(k);
-  for (var step = 0u; step < 10u; step++) {
-    let cc = vec3u(cell - bMin);
-    let bit = cc.x + 4u * cc.z + 16u * cc.y;
-    if (has(leafLo, leafHi, bit)) {
-      let nth = before(leafLo, leafHi, bit);
-      let kW = (pool[leafChild + (nth >> 1u)] >> (16u * (nth & 1u))) & 0xffffu;
-      if ((kW & 15u) == 13u) {
-        let qW = q0w + rd * (tCur * lvScale);
-        let clusterN = fastClusterNormalRaw(qW, face, rd);
-        res.hit = true;
-        res.t = tCur;
-        res.kind = kW;
-        res.cell = cell;
-        res.n = face;
-        res.packed = packFoliageMeta(clusterN, swayDeltaXZ);
-        return res;
+  } else {
+    // Exact shifted-origin 4x4x4 integer DDA in warped brick space (max 4+3+3=10 diagonal steps, 1 pool[] read on leaf hit).
+    var tCur = tEnter;
+    var face = enterFace;
+    var cell = clamp(vec3i(floor(q0w + rd * (tEnter * lvScale))), bMin, bMax);
+    var side = ((vec3f(cell) + ahead) - q0w) * k;
+    let each = abs(k);
+    for (var step = 0u; step < 10u; step++) {
+      let cc = vec3u(cell - bMin);
+      let bit = cc.x + 4u * cc.z + 16u * cc.y;
+      if (has(leafLo, leafHi, bit)) {
+        let nth = before(leafLo, leafHi, bit);
+        let kW = (pool[leafChild + (nth >> 1u)] >> (16u * (nth & 1u))) & 0xffffu;
+        if ((kW & 15u) == 13u) {
+          let qW = q0w + rd * (tCur * lvScale);
+          let clusterN = fastClusterNormalRaw(qW, face, rd);
+          res.hit = true;
+          res.t = tCur;
+          res.kind = kW;
+          res.cell = cell;
+          res.n = face;
+          res.packed = packFoliageMeta(clusterN, swayDeltaXZ);
+          break;
+        }
+      }
+      if (side.x <= side.y && side.x <= side.z) {
+        tCur = side.x; side.x += each.x; cell.x += toward.x; face = vec3f(-f32(toward.x), 0.0, 0.0);
+      } else if (side.y <= side.z) {
+        tCur = side.y; side.y += each.y; cell.y += toward.y; face = vec3f(0.0, -f32(toward.y), 0.0);
+      } else {
+        tCur = side.z; side.z += each.z; cell.z += toward.z; face = vec3f(0.0, 0.0, -f32(toward.z));
+      }
+      work++;
+      if (tCur >= tExit || any((cell >> vec3u(2u)) != kLeaf)) { break; }
+    }
+    if (!res.hit) {
+      // Exact unwarped rigid-voxel fallback DDA reusing tCur/face/cell/side VGPRs so thin branches inside mixed bricks never get holes (#1597).
+      tCur = tEnter;
+      face = enterFace;
+      cell = clamp(vec3i(floor(q0 + rd * (tEnter * lvScale))), bMin, bMax);
+      side = ((vec3f(cell) + ahead) - q0) * k;
+      for (var stepR = 0u; stepR < 10u; stepR++) {
+        let ccR = vec3u(cell - bMin);
+        let bitR = ccR.x + 4u * ccR.z + 16u * ccR.y;
+        if (has(leafLo, leafHi, bitR)) {
+          let nthR = before(leafLo, leafHi, bitR);
+          let rawKind = (pool[leafChild + (nthR >> 1u)] >> (16u * (nthR & 1u))) & 0xffffu;
+          if ((rawKind & 15u) != 13u) {
+            res.hit = true;
+            res.t = tCur;
+            res.kind = rawKind;
+            res.cell = cell;
+            res.n = face;
+            res.packed = 0.0;
+            break;
+          }
+        }
+        if (side.x <= side.y && side.x <= side.z) {
+          tCur = side.x; side.x += each.x; cell.x += toward.x; face = vec3f(-f32(toward.x), 0.0, 0.0);
+        } else if (side.y <= side.z) {
+          tCur = side.y; side.y += each.y; cell.y += toward.y; face = vec3f(0.0, -f32(toward.y), 0.0);
+        } else {
+          tCur = side.z; side.z += each.z; cell.z += toward.z; face = vec3f(0.0, 0.0, -f32(toward.z));
+        }
+        work++;
+        if (tCur >= tExit || any((cell >> vec3u(2u)) != kLeaf)) { break; }
       }
     }
-    if (side.x <= side.y && side.x <= side.z) {
-      tCur = side.x; side.x += each.x; cell.x += toward.x; face = vec3f(-f32(toward.x), 0.0, 0.0);
-    } else if (side.y <= side.z) {
-      tCur = side.y; side.y += each.y; cell.y += toward.y; face = vec3f(0.0, -f32(toward.y), 0.0);
-    } else {
-      tCur = side.z; side.z += each.z; cell.z += toward.z; face = vec3f(0.0, 0.0, -f32(toward.z));
-    }
-    work++;
-    if (tCur >= tExit || any((cell >> vec3u(2u)) != kLeaf)) { break; }
-  }
-  // Exact unwarped rigid-voxel fallback DDA on warped-leaf miss so thin diagonal wood branches/trunks inside mixed bricks never get holes.
-  var tRaw = tEnter;
-  var faceRaw = enterFace;
-  var cRaw = clamp(vec3i(floor(q0 + rd * (tEnter * lvScale))), bMin, bMax);
-  var sideRaw = ((vec3f(cRaw) + ahead) - q0) * k;
-  for (var stepR = 0u; stepR < 10u; stepR++) {
-    let ccR = vec3u(cRaw - bMin);
-    let bitR = ccR.x + 4u * ccR.z + 16u * ccR.y;
-    if (has(leafLo, leafHi, bitR)) {
-      let nthR = before(leafLo, leafHi, bitR);
-      let rawKind = (pool[leafChild + (nthR >> 1u)] >> (16u * (nthR & 1u))) & 0xffffu;
-      if ((rawKind & 15u) != 13u) {
-        res.hit = true;
-        res.t = tRaw;
-        res.kind = rawKind;
-        res.cell = cRaw;
-        res.n = faceRaw;
-        res.packed = 0.0;
-        return res;
-      }
-    }
-    if (sideRaw.x <= sideRaw.y && sideRaw.x <= sideRaw.z) {
-      tRaw = sideRaw.x; sideRaw.x += each.x; cRaw.x += toward.x; faceRaw = vec3f(-f32(toward.x), 0.0, 0.0);
-    } else if (sideRaw.y <= sideRaw.z) {
-      tRaw = sideRaw.y; sideRaw.y += each.y; cRaw.y += toward.y; faceRaw = vec3f(0.0, -f32(toward.y), 0.0);
-    } else {
-      tRaw = sideRaw.z; sideRaw.z += each.z; cRaw.z += toward.z; faceRaw = vec3f(0.0, 0.0, -f32(toward.z));
-    }
-    work++;
-    if (tRaw >= tExit || any((cRaw >> vec3u(2u)) != kLeaf)) { break; }
   }
   return res;
 }
@@ -931,6 +932,7 @@ fn march(ro: vec3f, rd: vec3f, t0: f32, level0: u32, most: u32, wide: f32, sprea
   var hit: Hit;
   hit.t = -1.0;
   let inv = 1.0 / rd;
+  let negSign = -sign(rd);
   let ahead = max(sign(rd), vec3f(0.0));
   let toward = vec3i(sign(rd));
   var t = t0;
@@ -943,10 +945,12 @@ fn march(ro: vec3f, rd: vec3f, t0: f32, level0: u32, most: u32, wide: f32, sprea
   var supLo = 0u; var supHi = 0u;
   var entry = 0u; var rootLo = 0u; var rootHi = 0u; var rootChild = 0u;
   var midLo = 0u; var midHi = 0u; var midChild = 0u;
-  var leafLo = 0u; var leafHi = 0u; var leafChild = 0u;
   ${withWindFoliage ? 'hitFoliageMeta = 0.0; rayWindValid = false;' : ''}
-  var lv: Level;
+  var lvScale = 1.0;
+  var lvCellY = 0;
+  var lvWrap = vec3u(0u);
   var q0 = vec3f(0.0);
+  var rdS = vec3f(0.0);
   var k = vec3f(0.0);
   var eps = 0.0;
   var leaveAt = 0.0;
@@ -957,10 +961,14 @@ fn march(ro: vec3f, rd: vec3f, t0: f32, level0: u32, most: u32, wide: f32, sprea
     work++;
     if (fresh) {
       if (L >= g.levels) { break; }
-      lv = g.level[L];
-      q0 = (ro - lv.boxMin) * lv.scale;
-      k = inv / lv.scale;
-      eps = 0.002 / lv.scale;
+      let lv = g.level[L];
+      lvScale = lv.scale;
+      lvCellY = lv.cells.y;
+      lvWrap = lv.wrap;
+      q0 = (ro - lv.boxMin) * lvScale;
+      rdS = rd * lvScale;
+      k = inv / lvScale;
+      eps = 0.002 / lvScale;
       last = vec3i(lv.boxSize) - 1;
       let a = -q0 * k;
       let b = (lv.boxSize - q0) * k;
@@ -991,42 +999,42 @@ fn march(ro: vec3f, rd: vec3f, t0: f32, level0: u32, most: u32, wide: f32, sprea
     var kind = 0u;
     var cell = vec3i(0);
     ${withFarModel ? 'if (!FAR_MODEL || !skipping) {' : ''}
-    let q = q0 + rd * (t * lv.scale);
+    let q = q0 + rdS * t;
     let c = clamp(vec3i(floor(q)), vec3i(0), last);
     let moved = c ^ held;
     let apart = u32(moved.x | moved.y | moved.z);
     if (apart >= 64u) { have = 0u; } else if (apart >= 16u) { have = min(have, 1u); } else if (apart >= 4u) { have = min(have, 2u); }
     held = c;
-    let width = (wide + spread * t) * lv.scale;
+    let width = (wide + spread * t) * lvScale;
     low = c;
-    var skip = -1.0;
-    var face = vec3f(0.0);
     if (have == 0u) {
       let kSec = c >> vec3u(6u);
-      let w = (vec3u(kSec) + lv.wrap) & (GRID - 1u);
+      let w = (vec3u(kSec) + lvWrap) & (GRID - 1u);
       let base = L * STRIDE;
       let sup = w >> vec3u(2u);
-      var roofTop = f32(bitcast<i32>(top[base + BLOCK_ROOFS + sup.x + (GRID.x >> 2u) * sup.z]) - lv.cells.y);
-      var across = 256.0;
-      var corner = vec2f((kSec.xz - vec2i(w.xz & vec2u(3u))) * 64);
-      if (q.y <= roofTop) {
-        roofTop = f32(bitcast<i32>(top[base + ROOFS + w.x + GRID.x * w.z]) - lv.cells.y);
-        across = 64.0;
-        corner = vec2f(kSec.xz * 64);
-      }
-      if (q.y > roofTop && !plain) {
-        let o = ((corner + ahead.xz * across) - q0.xz) * k.xz;
-        let leave = min(o.x, o.y);
-        if (q0.y + rd.y * (leave * lv.scale) > roofTop) {
-          n = -sign(rd) * vec3f(f32(o.x <= leave), 0.0, f32(o.y <= leave));
-          t = min(max(leave, t), leaveAt) + eps;
-          continue;
+      if (!plain) {
+        var roofTop = f32(bitcast<i32>(top[base + BLOCK_ROOFS + sup.x + (GRID.x >> 2u) * sup.z]) - lvCellY);
+        var across = 256.0;
+        var corner = vec2f((kSec.xz - vec2i(w.xz & vec2u(3u))) * 64);
+        if (q.y <= roofTop) {
+          roofTop = f32(bitcast<i32>(top[base + ROOFS + w.x + GRID.x * w.z]) - lvCellY);
+          across = 64.0;
+          corner = vec2f(kSec.xz * 64);
         }
-        let down = (roofTop - q0.y) * k.y;
-        if (down > t) {
-          n = vec3f(0.0, 1.0, 0.0);
-          t = down + eps;
-          continue;
+        if (q.y > roofTop) {
+          let o = ((corner + ahead.xz * across) - q0.xz) * k.xz;
+          let leave = min(o.x, o.y);
+          if (q0.y + rdS.y * leave > roofTop) {
+            n = negSign * vec3f(f32(o.x <= leave), 0.0, f32(o.y <= leave));
+            t = min(max(leave, t), leaveAt) + eps;
+            continue;
+          }
+          let down = (roofTop - q0.y) * k.y;
+          if (down > t) {
+            n = vec3f(0.0, 1.0, 0.0);
+            t = down + eps;
+            continue;
+          }
         }
       }
       let at = base + SLOTS + 2u * (sup.x + (GRID.x >> 2u) * (sup.z + (GRID.z >> 2u) * sup.y));
@@ -1059,12 +1067,16 @@ fn march(ro: vec3f, rd: vec3f, t0: f32, level0: u32, most: u32, wide: f32, sprea
           } else {
             rootLo = pool[entry]; rootHi = pool[entry + 1u]; rootChild = entry + (child & 0xfffffu);
             have = 1u;
-            if (enter > t) { skip = enter; face = vec3f(m.near >= vec3f(enter)); }
+            if (enter > t) {
+              n = negSign * vec3f(m.near >= vec3f(enter));
+              t = enter + eps;
+              continue;
+            }
           }
         }
       }
     }
-    if (have == 1u && skip < 0.0) {
+    if (have == 1u) {
       let kMid = c >> vec3u(4u);
       let cc = vec3u(kMid) & vec3u(3u);
       let bit = cc.x + 4u * cc.z + 16u * cc.y;
@@ -1088,11 +1100,16 @@ fn march(ro: vec3f, rd: vec3f, t0: f32, level0: u32, most: u32, wide: f32, sprea
         } else {
           midLo = pool[node]; midHi = pool[node + 1u]; midChild = entry + (child & 0xfffffu);
           have = 2u;
-          if (enter > t) { skip = enter; face = vec3f(m.near >= vec3f(enter)); }
+          if (enter > t) {
+            n = negSign * vec3f(m.near >= vec3f(enter));
+            t = enter + eps;
+            continue;
+          }
         }
       }
     }
-    if (have == 2u && skip < 0.0 && size == 0 && kind == 0u) {
+    cell = c;
+    if (have == 2u && size == 0 && kind == 0u) {
       let kLeaf = c >> vec3u(2u);
       let cc = vec3u(kLeaf) & vec3u(3u);
       let bit = cc.x + 4u * cc.z + 16u * cc.y;
@@ -1119,7 +1136,7 @@ fn march(ro: vec3f, rd: vec3f, t0: f32, level0: u32, most: u32, wide: f32, sprea
             bmNear = bm.near;
           }
           if (bExit > bEnter + 1e-4) {
-            let enterF = select(n, -sign(rd) * vec3f(bmNear >= vec3f(bEnter - 1e-4)), bEnter > t + 1e-4);
+            let enterF = select(n, negSign * vec3f(bmNear >= vec3f(bEnter - 1e-4)), bEnter > t + 1e-4);
             var fLo = 0xffffffffu;
             var fHi = 0xffffffffu;
             var fCh = 0u;
@@ -1128,15 +1145,15 @@ fn march(ro: vec3f, rd: vec3f, t0: f32, level0: u32, most: u32, wide: f32, sprea
               fHi = pool[node + 1u];
               fCh = entry + pool[node + 2u];
             }
-            let fh = traceFoliageBrick(ro, rd, q0, k, ahead, toward, lv.scale, bEnter, bExit, kLeaf, fLo, fHi, fCh, isUni, info & 0xffffu, enterF);
+            let fh = traceFoliageBrick(ro, rd, q0, k, ahead, toward, lvScale, bEnter, bExit, kLeaf, fLo, fHi, fCh, isUni, info & 0xffffu, enterF);
             if (fh.hit) {
               hitFoliageMeta = fh.packed;
               hit.t = fh.t;
               hit.kind = fh.kind;
               hit.n = fh.n;
               hit.level = L;
-              hit.cell = fh.cell + lv.cells;
-              return hit;
+              hit.cell = fh.cell + g.level[L].cells;
+              break;
             }
           }
           size = 4;
@@ -1149,47 +1166,44 @@ fn march(ro: vec3f, rd: vec3f, t0: f32, level0: u32, most: u32, wide: f32, sprea
           size = 4;
           low = kLeaf * 4;
         } else {
-          leafLo = pool[node]; leafHi = pool[node + 1u]; leafChild = entry + pool[node + 2u];
-          have = 3u;
-          if (enter > t) { skip = enter; face = vec3f(m.near >= vec3f(enter)); }
+          if (enter > t) {
+            n = negSign * vec3f(m.near >= vec3f(enter));
+            t = enter + eps;
+            if (t >= leaveAt) { continue; }
+            cell = clamp(vec3i(floor(q0 + rdS * t)), kLeaf * 4, kLeaf * 4 + 3);
+          }
+          let leafLo = pool[node];
+          let leafHi = pool[node + 1u];
+          let leafChild = entry + pool[node + 2u];
+          var side = ((vec3f(cell) + ahead) - q0) * k;
+          let each = abs(k);
+          loop {
+            let lcc = vec3u(cell) & vec3u(3u);
+            let lbit = lcc.x + 4u * lcc.z + 16u * lcc.y;
+            let full = has(leafLo, leafHi, lbit);
+            if (full && !through) {
+              let nth = before(leafLo, leafHi, lbit);
+              kind = ((pool[leafChild + (nth >> 1u)] >> (16u * (nth & 1u))) & 0xffffu) | 0x10000u;
+              ${world.options.bricks && deps.INLOOP ? fine.BLOCK : 'break;'}
+            }
+            if (side.x <= side.y && side.x <= side.z) {
+              t = side.x; side.x += each.x; cell.x += toward.x; n = vec3f(-f32(toward.x), 0.0, 0.0);
+            } else if (side.y <= side.z) {
+              t = side.y; side.y += each.y; cell.y += toward.y; n = vec3f(0.0, -f32(toward.y), 0.0);
+            } else {
+              t = side.z; side.z += each.z; cell.z += toward.z; n = vec3f(0.0, 0.0, -f32(toward.z));
+            }
+            ${withThrough ? `if (full${world.options.bricks && deps.INLOOP ? ' && through' : ''}) {
+              let nth = before(leafLo, leafHi, lbit);
+              let kv = (pool[leafChild + (nth >> 1u)] >> (16u * (nth & 1u))) & 0xffffu;
+              if (((kv & 15u) != 11u || L > 1u) && ((kv & 79u) != 76u || L > 2u)) { hit.t = t; hit.kind = 1u; }
+            }` : ''}
+            if (any((cell >> vec3u(2u)) != kLeaf)) { break; }
+            work++;
+          }
+          if (kind == 0u) { t += eps; continue; }
         }
       }
-    }
-    if (skip >= 0.0) {
-      n = -sign(rd) * face;
-      t = skip + eps;
-      continue;
-    }
-    cell = c;
-    if (have == 3u && size == 0 && kind == 0u) {
-      let leaf = c >> vec3u(2u);
-      var side = ((vec3f(cell) + ahead) - q0) * k;
-      let each = abs(k);
-      loop {
-        let cc = vec3u(cell) & vec3u(3u);
-        let bit = cc.x + 4u * cc.z + 16u * cc.y;
-        let full = has(leafLo, leafHi, bit);
-        if (full && !through) {
-          let nth = before(leafLo, leafHi, bit);
-          kind = ((pool[leafChild + (nth >> 1u)] >> (16u * (nth & 1u))) & 0xffffu) | 0x10000u;
-          ${world.options.bricks && deps.INLOOP ? fine.BLOCK : 'break;'}
-        }
-        if (side.x <= side.y && side.x <= side.z) {
-          t = side.x; side.x += each.x; cell.x += toward.x; n = vec3f(-f32(toward.x), 0.0, 0.0);
-        } else if (side.y <= side.z) {
-          t = side.y; side.y += each.y; cell.y += toward.y; n = vec3f(0.0, -f32(toward.y), 0.0);
-        } else {
-          t = side.z; side.z += each.z; cell.z += toward.z; n = vec3f(0.0, 0.0, -f32(toward.z));
-        }
-        ${withThrough ? `if (full${world.options.bricks && deps.INLOOP ? ' && through' : ''}) {
-          let nth = before(leafLo, leafHi, bit);
-          let kv = (pool[leafChild + (nth >> 1u)] >> (16u * (nth & 1u))) & 0xffffu;
-          if (((kv & 15u) != 11u || L > 1u) && ((kv & 79u) != 76u || L > 2u)) { hit.t = t; hit.kind = 1u; }
-        }` : ''}
-        if (any((cell >> vec3u(2u)) != leaf)) { break; }
-        work++;
-      }
-      if (kind == 0u) { t += eps; continue; }
     }
     ${withFarModel ? '}' : ''}
     if (${withFarModel ? '((FAR_MODEL && skipping) || kind != 0u)' : 'kind != 0u'} && !through) {
@@ -1199,7 +1213,7 @@ fn march(ro: vec3f, rd: vec3f, t0: f32, level0: u32, most: u32, wide: f32, sprea
         let reach = select(baseReach, ditherReach(baseReach, visPx), !plain && (g.flags & 256u) == 0u && ditherOn);
         if (t > reach && farHeld(p) && !edited(p)) {
           let next = farExit(ro, rd, inv, p, t);
-          if (next <= t) { hit.t = -1.0; hit.left = true; return hit; }
+          if (next <= t) { hit.t = -1.0; hit.left = true; break; }
           t = next + eps;
           skipping = true;
           have = 0u;
@@ -1211,17 +1225,19 @@ fn march(ro: vec3f, rd: vec3f, t0: f32, level0: u32, most: u32, wide: f32, sprea
       hit.kind = kind & 0xffffu;
       hit.n = n;
       hit.level = L;
-      hit.cell = cell + lv.cells;
-      return hit;
+      hit.cell = cell + g.level[L].cells;
+      break;
     }
     let out = ((vec3f(low) + ahead * f32(size)) - q0) * k;
     let next = min(out.x, min(out.y, out.z));
     ${withThrough ? `if (kind != 0u && (((kind & 15u) != 11u || L > 1u) && ((kind & 79u) != 76u || L > 2u))) { hit.t = max(next, t); hit.kind = kind & 0xffffu; }` : ''}
-    n = -sign(rd) * vec3f(out <= vec3f(next));
+    n = negSign * vec3f(out <= vec3f(next));
     t = min(max(next, t), leaveAt) + eps;
   }
-  hit.level = min(L, g.levels - 1u);
-  hit.left = L >= g.levels;
+  if (hit.t < 0.0 && !hit.left) {
+    hit.level = min(L, g.levels - 1u);
+    hit.left = L >= g.levels;
+  }
   return hit;
 }
 ${world.options.bricks || world.options.fineSun ? fine.FINER + (world.options.bricks && !deps.INLOOP ? fine.REFINE : '') : ''}
@@ -1366,28 +1382,35 @@ fn roadKind(cell: vec3i) -> u32 {
 }
 ` : ''}
 fn storeOpaque(dest: vec2i, rd: vec3f, cell: vec3i, level: u32, kind: u32, face: u32, t: f32, foliageMeta: f32) {
+  let stuff = kind & 15u;
   var hit = vec3f(t, 0.0, 0.0);
-  ${world.options.surveyedWalls ? `if (level == 0u && ((kind & 15u) == 6u || (kind & 0xff1fu) == 0x0607u) && t < 480.0 * ROAD_UNIT) {
-    hit = roadHit(rd, t, cell, face, kind);
-  }` : ''}
-  let side = select(face, 3u, hit.y > 0.0);
   var bits = 0u;
-  ${world.options.surveyedWalls ? `// A pick (flag 16) places damage and edits: it needs the cell that was met, not the plane drawn over it.
-  if (level == 0u && hit.y == 0.0 && (g.flags & 16u) == 0u) {
-    let wall = wallHit(rd, t, cell, kind, face);
-    if (wall.y > 0.0) { hit = vec3f(wall, 0.0); bits = wallBits(wall.y); }
-  }` : ''}
-  if (hit.y == 0.0 && foliageMeta > 0.0 && (kind & 15u) == 13u) {
-    hit.y = foliageMeta;
+  var visY = -1.0;
+  var visZ = 0.0;
+  if (stuff == 13u) {
+    visZ = select(0.0, foliageMeta, foliageMeta > 0.0);
+  } else {
+    ${world.options.surveyedWalls ? `if (level == 0u) {
+      if ((stuff == 6u || (kind & 0xff1fu) == 0x0607u) && t < 480.0 * ROAD_UNIT) {
+        hit = roadHit(rd, t, cell, face, kind);
+      }
+      if (hit.y == 0.0 && (g.flags & 16u) == 0u) {
+        if (isSealedUpperWindow(kind)) {
+          let up = upperWindowPlane(rd, t, cell, kind);
+          visY = up.x;
+          visZ = up.y;
+        } else if ((kind & 80u) == 0u && face != 0u && face != 3u && face != 4u && (stuff == 7u || stuff == 8u || stuff == 9u || stuff == 10u || stuff == 14u)) {
+          let wall = wallHit(rd, t, cell, kind, face);
+          if (wall.y > 0.0) { hit = vec3f(wall, 0.0); bits = wallBits(wall.y); }
+        }
+      }
+    }` : ''}
+    if (visZ == 0.0 && visY == -1.0) {
+      visY = hit.z - 1.0;
+      visZ = hit.y;
+    }
   }
-  var visY = hit.z - 1.0;
-  var visZ = hit.y;
-  ${world.options.surveyedWalls ? `// Sealed upper-story glass (#1562): pack surveyed building (u, v, yaw) and roomSeed23 into vis1.yz.
-  if (level == 0u && (g.flags & 16u) == 0u && isSealedUpperWindow(kind)) {
-    let up = upperWindowPlane(rd, t, cell, kind);
-    visY = up.x;
-    visZ = up.y;
-  }` : ''}
+  let side = select(face, 3u, hit.y > 0.0);
   textureStore(vis0Out, dest, vec4u(bitcast<vec3u>(cell), packVis0W(kind, level, side, true, false, 0u) | bits));
   // Opaque hits leave pane distance negative, carrying a signed water bias (or packed upper-window parallax frame).
   textureStore(vis1Out, dest, vec4f(hit.x, visY, visZ, visWVal(hit.x, rd)));
@@ -1414,6 +1437,7 @@ fn beamMinAt(px: vec2u) -> f32 {
   return min(min(d00, d10), min(d01, d11));
 }
 
+// Single-call-site trace() loop: primary hit + up to 4 glass-pane follow-throughs share ONE inlined march/refine/foliage body (#1597).
 fn tracePixel(px: vec2u, storeCoord: vec2i) {
   work = 0u;
   visPx = vec2f(px);
@@ -1421,7 +1445,7 @@ fn tracePixel(px: vec2u, storeCoord: vec2i) {
   let rd = visRay(px);
   ${behind ? `let toward = dot(rd, g.starts.xyz);
   let begins = select(0.0, max(0.0, (g.starts.w - dot(g.eye, g.starts.xyz)) / toward), toward != 0.0);` : 'let begins = 0.0;'}
-  var t0 = begins;
+  var tCur = begins;
   if (tp.beamFull.z != 0u) {
     let bMin = beamMinAt(px);
     if (bMin >= 1e29) {
@@ -1429,80 +1453,97 @@ fn tracePixel(px: vec2u, storeCoord: vec2i) {
       textureStore(vis1Out, storeCoord, vec4f(-1.0, -1.0, 0.0, visWVal(-1.0, rd)));
       return;
     }
-    t0 = max(begins, bMin);
+    tCur = max(begins, bMin);
   }
-  var hit = trace(g.eye, rd, t0, 0u, g.most, 0.0, g.pixel * g.detail, false, false, true);
-  if (UNDERWATER && (g.flags & 128u) != 0u && rd.y > 0.0 && hit.t > (g.sea - g.eye.y) / rd.y) {
-    hit.t = -1.0;
-  }
-  if (hit.t < 0.0) {
-    textureStore(vis0Out, storeCoord, vec4u(0u, 0u, 0u, 0u));
-    textureStore(vis1Out, storeCoord, vec4f(-1.0, -1.0, 0.0, visWVal(-1.0, rd)));
-    return;
-  }
-  // When MIRRORS is active and the primary ray meets face-on glass at L0..L1, walk past the pane and trace
-  // the surface behind it so Pass 2 shades both layers with zero primary ray-march registers.
-  if (MIRRORS && (!UNDERWATER || (g.flags & 128u) == 0u) && (g.flags & 16u) == 0u && windowGlass(hit.kind) && !isSealedUpperWindow(hit.kind) && hit.level <= 1u) {
-    let scale = g.level[hit.level].scale;
-    let across = 1.0 / (scale * max(hit.t, 1.0) * g.pixel);
-    var n1 = hit.n;
-    if (dot(n1, n1) < 0.5) { n1 = -rd; }
-    let polished = (hit.kind & 128u) != 0u && !displayPane(hit.kind);
-    var mir1 = sashMirror(hit.kind, rd, n1);
-    if (polished) { mir1 = max(mir1, 0.62); }
-    let goes = across >= ${deps.THROUGH} && ${deps.PANES}u > 1u && mir1 < 0.33;
-    if (goes) {
-      let whole = (hit.kind & 64u) != 0u && hit.t * g.pixel * max(g.detail, 2.0) * 2.0 * scale >= 1.0;
-      var leave = leaving(g.eye, rd, hit, whole);
-      if ((hit.kind & 64u) == 0u || whole) { leave = paneEnd(rd, hit, leave); }
-      let pane1T = hit.t;
-      let pane1Kind = hit.kind;
-      let pane1Face = packFace(hit.n);
-      let pane1Level = hit.level;
-      var totalThick = max(leave - pane1T, 0.0);
-      var tNext = leave;
-      var lvlNext = hit.level;
-      var lastLeave = leave;
-      let spread2 = g.pixel * max(g.detail, 2.0);
-      let most2 = min(g.most, 128u);
-      var hit2: Hit;
-      hit2.t = -1.0;
-      for (var k = 0u; k < 4u; k++) {
-        hit2 = trace(g.eye, rd, tNext, lvlNext, most2, tNext * spread2, spread2, false, false, true);
-        if (hit2.t < 0.0) { break; }
-        let sc2 = g.level[hit2.level].scale;
-        ${STYLE_C ? `var gap = 0.01;
-        if (hit2.level == pane1Level && hit2.kind == pane1Kind) {
-          // Sample just inside the exit, undoing paneEnd's epsilon. The
-          // first hit may be several cells back along a thick pane.
-          let lv = g.level[pane1Level];
-          let prior = vec3i(floor((g.eye - lv.boxMin) * sc2 + rd * (lastLeave * sc2 - 0.004)));
-          // A look back through the open glass door can also cross the
-          // display beside its hinge. Trace through both within the depth
-          // of the leaf instead of shading the second pane as a mirror.
-          gap = select(sashGap(pane1Kind, hit2.kind, hit2.cell - lv.cells - prior),
-                       10.0, displayPane(pane1Kind) && hit2.t - pane1T <= 10.0 / sc2);
-        }
-        ` : ''}if (windowGlass(hit2.kind) && hit2.t <= lastLeave + ${STYLE_C ? 'gap' : '0.01'} / sc2 && k < 3u) {
-          let whole2 = (hit2.kind & 64u) != 0u && hit2.t * g.pixel * max(g.detail, 2.0) * 2.0 * sc2 >= 1.0;
-          var lv2 = leaving(g.eye, rd, hit2, whole2);
-          if ((hit2.kind & 64u) == 0u || whole2) { lv2 = paneEnd(rd, hit2, lv2); }
-          totalThick += max(lv2 - hit2.t, 0.0);
-          lastLeave = lv2; tNext = lv2; lvlNext = hit2.level;
+  var lvlCur = 0u;
+  var mostCur = g.most;
+  var wideCur = 0.0;
+  var spreadCur = g.pixel * g.detail;
+  var inPane = false;
+  var pane1T = 0.0;
+  var pane1Kind = 0u;
+  var pane1Face = 0u;
+  var pane1Level = 0u;
+  var totalThick = 0.0;
+  var lastLeave = 0.0;
+  var hit2: Hit;
+  hit2.t = -1.0;
+
+  for (var seg = 0u; seg < 5u; seg++) {
+    var hit = trace(g.eye, rd, tCur, lvlCur, mostCur, wideCur, spreadCur, false, false, true);
+    if (!inPane) {
+      if (UNDERWATER && (g.flags & 128u) != 0u && rd.y > 0.0 && hit.t > (g.sea - g.eye.y) / rd.y) {
+        hit.t = -1.0;
+      }
+      if (hit.t < 0.0) {
+        textureStore(vis0Out, storeCoord, vec4u(0u, 0u, 0u, 0u));
+        textureStore(vis1Out, storeCoord, vec4f(-1.0, -1.0, 0.0, visWVal(-1.0, rd)));
+        return;
+      }
+      // When MIRRORS is active and the primary ray meets face-on glass at L0..L1, walk past the pane and trace
+      // the surface behind it so Pass 2 shades both layers with zero primary ray-march registers.
+      if (MIRRORS && (!UNDERWATER || (g.flags & 128u) == 0u) && (g.flags & 16u) == 0u && windowGlass(hit.kind) && !isSealedUpperWindow(hit.kind) && hit.level <= 1u) {
+        let scale = g.level[hit.level].scale;
+        let across = 1.0 / (scale * max(hit.t, 1.0) * g.pixel);
+        var n1 = hit.n;
+        if (dot(n1, n1) < 0.5) { n1 = -rd; }
+        let polished = (hit.kind & 128u) != 0u && !displayPane(hit.kind);
+        var mir1 = sashMirror(hit.kind, rd, n1);
+        if (polished) { mir1 = max(mir1, 0.62); }
+        let goes = across >= ${deps.THROUGH} && ${deps.PANES}u > 1u && mir1 < 0.33;
+        if (goes) {
+          let whole = (hit.kind & 64u) != 0u && hit.t * g.pixel * max(g.detail, 2.0) * 2.0 * scale >= 1.0;
+          var leave = leaving(g.eye, rd, hit, whole);
+          if ((hit.kind & 64u) == 0u || whole) { leave = paneEnd(rd, hit, leave); }
+          pane1T = hit.t;
+          pane1Kind = hit.kind;
+          pane1Face = packFace(hit.n);
+          pane1Level = hit.level;
+          totalThick = max(leave - pane1T, 0.0);
+          lastLeave = leave;
+          tCur = leave;
+          lvlCur = hit.level;
+          mostCur = min(g.most, 128u);
+          spreadCur = g.pixel * max(g.detail, 2.0);
+          wideCur = tCur * spreadCur;
+          inPane = true;
           continue;
         }
-        break;
       }
-      let valid2 = hit2.t >= 0.0;
-      let cell2 = select(vec3u(0u), bitcast<vec3u>(hit2.cell), valid2);
-      let w2 = packVis0W(select(0u, hit2.kind, valid2), select(0u, hit2.level, valid2), select(0u, packFace(hit2.n), valid2), valid2, true, pane1Level);
-      textureStore(vis0Out, storeCoord, vec4u(cell2, w2));
-      textureStore(vis1Out, storeCoord, vec4f(hit2.t, pane1T, packPaneMeta(pane1Kind, pane1Face, totalThick), visWVal(hit2.t, rd)));
+      storeOpaque(storeCoord, rd, hit.cell, hit.level, hit.kind, packFace(hit.n), hit.t, hitFoliageMeta);
       return;
+    } else {
+      hit2 = hit;
+      if (hit2.t < 0.0) { break; }
+      let sc2 = g.level[hit2.level].scale;
+      ${STYLE_C ? `var gap = 0.01;
+      if (hit2.level == pane1Level && hit2.kind == pane1Kind) {
+        // Sample just inside the exit, undoing paneEnd's epsilon. The
+        // first hit may be several cells back along a thick pane.
+        let lv = g.level[pane1Level];
+        let prior = vec3i(floor((g.eye - lv.boxMin) * sc2 + rd * (lastLeave * sc2 - 0.004)));
+        // A look back through the open glass door can also cross the
+        // display beside its hinge. Trace through both within the depth
+        // of the leaf instead of shading the second pane as a mirror.
+        gap = select(sashGap(pane1Kind, hit2.kind, hit2.cell - lv.cells - prior),
+                     10.0, displayPane(pane1Kind) && hit2.t - pane1T <= 10.0 / sc2);
+      }
+      ` : ''}if (windowGlass(hit2.kind) && hit2.t <= lastLeave + ${STYLE_C ? 'gap' : '0.01'} / sc2 && seg < 4u) {
+        let whole2 = (hit2.kind & 64u) != 0u && hit2.t * g.pixel * max(g.detail, 2.0) * 2.0 * sc2 >= 1.0;
+        var lv2 = leaving(g.eye, rd, hit2, whole2);
+        if ((hit2.kind & 64u) == 0u || whole2) { lv2 = paneEnd(rd, hit2, lv2); }
+        totalThick += max(lv2 - hit2.t, 0.0);
+        lastLeave = lv2; tCur = lv2; lvlCur = hit2.level; wideCur = tCur * spreadCur;
+        continue;
+      }
+      break;
     }
   }
-  let face = packFace(hit.n);
-  storeOpaque(storeCoord, rd, hit.cell, hit.level, hit.kind, face, hit.t, hitFoliageMeta);
+  let valid2 = hit2.t >= 0.0;
+  let cell2 = select(vec3u(0u), bitcast<vec3u>(hit2.cell), valid2);
+  let w2 = packVis0W(select(0u, hit2.kind, valid2), select(0u, hit2.level, valid2), select(0u, packFace(hit2.n), valid2), valid2, true, pane1Level);
+  textureStore(vis0Out, storeCoord, vec4u(cell2, w2));
+  textureStore(vis1Out, storeCoord, vec4f(hit2.t, pane1T, packPaneMeta(pane1Kind, pane1Face, totalThick), visWVal(hit2.t, rd)));
 }
 
 @compute @workgroup_size(8, 8)
@@ -1558,29 +1599,26 @@ fn cs_vis_flat(
       let cy = lpx.y >> 1u;
       var resolved = false;
       if (cx + 1u < cw && cy + 1u < ch) {
-        let rd = visRay(px);
-        ${behind ? `let toward = dot(rd, g.starts.xyz);
-        let begins = select(0.0, max(0.0, (g.starts.w - dot(g.eye, g.starts.xyz)) / toward), toward != 0.0);` : 'let begins = 0.0;'}
-        var bMin = 0.0;
-        if (tp.beamFull.z != 0u) {
-          bMin = beamMinAt(px);
-          if (bMin >= 1e29) {
+        let v00 = shVis0[idx00];
+        let v10 = shVis0[idx00 + 1u];
+        let v01 = shVis0[idx00 + 5u];
+        let v11 = shVis0[idx00 + 6u];
+
+        let maskAll = (v00.w & v10.w & v01.w & v11.w);
+        let maskAny = (v00.w | v10.w | v01.w | v11.w);
+        let allHit = ((maskAll >> 23u) & 1u) != 0u;
+        let anyPane = ((maskAny >> 24u) & 1u) != 0u;
+        let anyFine = (maskAny & 64u) != 0u;
+
+        // Defer beamMinAt(px) (4 beamIn textureLoads) until after checking workgroup-cached coarse vis0 (#1597).
+        if (!allHit) {
+          if (tp.beamFull.z != 0u && beamMinAt(px) >= 1e29) {
+            let rd = visRay(px);
             textureStore(vis0Out, vec2i(px), vec4u(0u, 0u, 0u, 0u));
             textureStore(vis1Out, vec2i(px), vec4f(-1.0, -1.0, 0.0, visWVal(-1.0, rd)));
             resolved = true;
           }
-        }
-        if (!resolved) {
-          let v00 = shVis0[idx00];
-          let v10 = shVis0[idx00 + 1u];
-          let v01 = shVis0[idx00 + 5u];
-          let v11 = shVis0[idx00 + 6u];
-
-          let maskAll = (v00.w & v10.w & v01.w & v11.w);
-          let maskAny = (v00.w | v10.w | v01.w | v11.w);
-          let allHit = ((maskAll >> 23u) & 1u) != 0u;
-          let anyPane = ((maskAny >> 24u) & 1u) != 0u;
-          let anyFine = (maskAny & 64u) != 0u;
+        } else if (!anyPane && !anyFine) {
           let f00 = (v00.w >> 20u) & 7u;
           let f10 = (v10.w >> 20u) & 7u;
           let f01 = (v01.w >> 20u) & 7u;
@@ -1590,7 +1628,7 @@ fn cs_vis_flat(
           let l01 = (v01.w >> 16u) & 15u;
           let l11 = (v11.w >> 16u) & 15u;
 
-          let allFoliageL0 = allHit && !anyPane && !anyFine && l00 == 0u && l10 == 0u && l01 == 0u && l11 == 0u
+          let allFoliageL0 = l00 == 0u && l10 == 0u && l01 == 0u && l11 == 0u
             && ((v00.w & 15u) == 13u) && ((v10.w & 15u) == 13u) && ((v01.w & 15u) == 13u) && ((v11.w & 15u) == 13u);
           if (USE_FOLIAGE_WARP && allFoliageL0 && windU.foliageParams.x > 0.01) {
             let t00 = shVis1[idx00].x;
@@ -1600,8 +1638,9 @@ fn cs_vis_flat(
             let minT4 = min(min(t00, t10), min(t01, t11));
             let maxT4 = max(max(t00, t10), max(t01, t11));
             // Smooth interior canopy quads within the foliage warp range interpolate depth & packed foliage metadata;
-            // silhouette edges/gaps and distant unwarped canopy (> foliageParams.y) stay exact.
+            // direct textureStore avoids duplicating roadHit/wallHit/upperWindowPlane inside cs_vis_flat (#1597).
             if (maxT4 < windU.foliageParams.y && maxT4 - minT4 < 4.5) {
+              let rd = visRay(px);
               let fx = f32(px.x & 1u) * 0.5;
               let fy = f32(px.y & 1u) * 0.5;
               let tInterp = mix(mix(t00, t10, fx), mix(t01, t11, fx), fy);
@@ -1612,11 +1651,12 @@ fn cs_vis_flat(
               let pickM1 = select(shVis1[idx00 + 5u].z, shVis1[idx00 + 6u].z, (px.x & 1u) != 0u);
               let pickMeta = select(pickM0, pickM1, (px.y & 1u) != 0u);
               work = 1u;
-              storeOpaque(vec2i(px), rd, bitcast<vec3i>(pickV0.xyz), 0u, pickV0.w & 0xffffu, (pickV0.w >> 20u) & 7u, tInterp, pickMeta);
+              textureStore(vis0Out, vec2i(px), vec4u(pickV0.xyz, packVis0W(pickV0.w & 0xffffu, 0u, (pickV0.w >> 20u) & 7u, true, false, 0u)));
+              textureStore(vis1Out, vec2i(px), vec4f(tInterp, -1.0, select(0.0, pickMeta, pickMeta > 0.0), visWVal(tInterp, rd)));
               resolved = true;
             }
           }
-          if (!resolved && allHit && !anyPane && !anyFine && f00 != 0u && f00 == f10 && f00 == f01 && f00 == f11 && l00 == l10 && l00 == l01 && l00 == l11) {
+          if (!resolved && f00 != 0u && f00 == f10 && f00 == f01 && f00 == f11 && l00 == l10 && l00 == l01 && l00 == l11) {
             let t00 = shVis1[idx00].x;
             let t10 = shVis1[idx00 + 1u].x;
             let t01 = shVis1[idx00 + 5u].x;
@@ -1633,6 +1673,9 @@ fn cs_vis_flat(
             let p11 = select(select(g11.z, g11.y, axis == 1u), g11.x, axis == 0u);
 
             if (!glassBlocked && p00 == p10 && p00 == p01 && p00 == p11) {
+              let rd = visRay(px);
+              ${behind ? `let toward = dot(rd, g.starts.xyz);
+              let begins = select(0.0, max(0.0, (g.starts.w - dot(g.eye, g.starts.xyz)) / toward), toward != 0.0);` : 'let begins = 0.0;'}
               let n = unpackFace(f00);
               let rdAx = select(select(rd.z, rd.y, axis == 1u), rd.x, axis == 0u);
               if (dot(rd, n) < -1e-4 && abs(rdAx) > 1e-4) {
@@ -1649,7 +1692,10 @@ fn cs_vis_flat(
                   let slopeSlack = 4.5 * max(maxT4 - minT4, 0.0);
                   let coneSlack = max(4.0 / lv.scale, 8.0 * g.pixel * max(g.detail, 1.0) * tPlane);
                   let width = g.pixel * g.detail * tPlane * lv.scale;
-                  var ok = width <= 3.5 && ((tp.beamFull.z == 0u) || (bMin >= minT4 - slopeSlack - coneSlack));
+                  var ok = width <= 3.5;
+                  if (ok && tp.beamFull.z != 0u) {
+                    ok = beamMinAt(px) >= minT4 - slopeSlack - coneSlack;
+                  }
                   let pHit = g.eye + rd * tPlane;
                   if (ok && l00 > 0u) {
                     let lvPrev = g.level[l00 - 1u];
@@ -2245,18 +2291,19 @@ fn verticalSkyColumn(p: vec3f, level0: u32) -> f32 {
   var yOff = 0.25 / g.level[min(level0, g.levels - 1u)].scale;
   for (var iter = 0u; iter < 28u; iter++) {
     if (L >= maxL || yOff >= 320.0) { break; }
-    let lv = g.level[L];
+    let lvScale = g.level[L].scale;
+    let lvBoxMin = g.level[L].boxMin;
     let pTest = vec3f(p.x, p.y + yOff, p.z);
-    let q = (pTest - lv.boxMin) * lv.scale;
+    let q = (pTest - lvBoxMin) * lvScale;
     let c = vec3i(floor(q));
-    if (any(c < vec3i(0)) || any(c >= vec3i(lv.boxSize))) {
+    if (any(c < vec3i(0)) || any(c >= vec3i(g.level[L].boxSize))) {
       L += 1u;
       continue;
     }
     let kSec = c >> vec3u(6u);
-    let w = (vec3u(kSec) + lv.wrap) & (GRID - 1u);
+    let w = (vec3u(kSec) + g.level[L].wrap) & (GRID - 1u);
     let base = L * STRIDE;
-    let roofTop = bitcast<i32>(top[base + ROOFS + w.x + GRID.x * w.z]) - lv.cells.y;
+    let roofTop = bitcast<i32>(top[base + ROOFS + w.x + GRID.x * w.z]) - g.level[L].cells.y;
     if (c.y >= roofTop) {
       L += 1u;
       continue;
@@ -2335,8 +2382,9 @@ fn verticalSkyColumn(p: vec3f, level0: u32) -> f32 {
         }
       }
     }
-    let jumpOff = (f32(nextCellY) / lv.scale + lv.boxMin.y) - p.y + 0.02 / lv.scale;
-    yOff = max(yOff + 1.0 / lv.scale, jumpOff);
+    let invScale = 1.0 / lvScale;
+    let jumpOff = (f32(nextCellY) * invScale + lvBoxMin.y) - p.y + 0.02 * invScale;
+    yOff = max(yOff + invScale, jumpOff);
   }
   return vis;
 }
@@ -2765,11 +2813,12 @@ fn reflNightPanePattern(p: vec3f, n: vec3f, fine: vec3i, dist: f32, ci: u32) -> 
   return mix(0.78, mullions * grad * shadeV, detail);
 }
 
-// Lean 64-tree octree march for compacted reflection worklist rays.
+// Lean 64-tree octree march for compacted reflection worklist rays (strips 20-VGPR Level copy & leaf persistent regs, #1597).
 fn reflMarch(ro: vec3f, rd: vec3f, t0: f32, level0: u32, most: u32, wide: f32, spread: f32, rough: bool, eyed: bool) -> Hit {
   var hit: Hit;
   hit.t = -1.0;
   let inv = 1.0 / rd;
+  let negSign = -sign(rd);
   let ahead = max(sign(rd), vec3f(0.0));
   let toward = vec3i(sign(rd));
   var t = t0;
@@ -2781,9 +2830,11 @@ fn reflMarch(ro: vec3f, rd: vec3f, t0: f32, level0: u32, most: u32, wide: f32, s
   var supLo = 0u; var supHi = 0u;
   var entry = 0u; var rootLo = 0u; var rootHi = 0u; var rootChild = 0u;
   var midLo = 0u; var midHi = 0u; var midChild = 0u;
-  var leafLo = 0u; var leafHi = 0u; var leafChild = 0u;
-  var lv: Level;
+  var lvScale = 1.0;
+  var lvCellY = 0;
+  var lvWrap = vec3u(0u);
   var q0 = vec3f(0.0);
+  var rdS = vec3f(0.0);
   var k = vec3f(0.0);
   var eps = 0.0;
   var leaveAt = 0.0;
@@ -2792,10 +2843,14 @@ fn reflMarch(ro: vec3f, rd: vec3f, t0: f32, level0: u32, most: u32, wide: f32, s
   for (var i = 0u; i < most; i++) {
     if (fresh) {
       if (L >= g.levels) { break; }
-      lv = g.level[L];
-      q0 = (ro - lv.boxMin) * lv.scale;
-      k = inv / lv.scale;
-      eps = 0.002 / lv.scale;
+      let lv = g.level[L];
+      lvScale = lv.scale;
+      lvCellY = lv.cells.y;
+      lvWrap = lv.wrap;
+      q0 = (ro - lv.boxMin) * lvScale;
+      rdS = rd * lvScale;
+      k = inv / lvScale;
+      eps = 0.002 / lvScale;
       last = vec3i(lv.boxSize) - 1;
       let a = -q0 * k;
       let b = (lv.boxSize - q0) * k;
@@ -2818,36 +2873,34 @@ fn reflMarch(ro: vec3f, rd: vec3f, t0: f32, level0: u32, most: u32, wide: f32, s
       }
     }
     if (t >= leaveAt) { L += select(1u, 2u, rough && L > level0); fresh = true; continue; }
-    let q = q0 + rd * (t * lv.scale);
+    let q = q0 + rdS * t;
     let c = clamp(vec3i(floor(q)), vec3i(0), last);
     let moved = c ^ held;
     let apart = u32(moved.x | moved.y | moved.z);
     if (apart >= 64u) { have = 0u; } else if (apart >= 16u) { have = min(have, 1u); } else if (apart >= 4u) { have = min(have, 2u); }
     held = c;
-    let width = (wide + spread * t) * lv.scale;
+    let width = (wide + spread * t) * lvScale;
     var size = 0;
     var low = c;
     var kind = 0u;
-    var skip = -1.0;
-    var face = vec3f(0.0);
     if (have == 0u) {
       let kSec = c >> vec3u(6u);
-      let w = (vec3u(kSec) + lv.wrap) & (GRID - 1u);
+      let w = (vec3u(kSec) + lvWrap) & (GRID - 1u);
       let base = L * STRIDE;
       let sup = w >> vec3u(2u);
-      var roofTop = f32(bitcast<i32>(top[base + BLOCK_ROOFS + sup.x + (GRID.x >> 2u) * sup.z]) - lv.cells.y);
+      var roofTop = f32(bitcast<i32>(top[base + BLOCK_ROOFS + sup.x + (GRID.x >> 2u) * sup.z]) - lvCellY);
       var across = 256.0;
       var corner = vec2f((kSec.xz - vec2i(w.xz & vec2u(3u))) * 64);
       if (q.y <= roofTop) {
-        roofTop = f32(bitcast<i32>(top[base + ROOFS + w.x + GRID.x * w.z]) - lv.cells.y);
+        roofTop = f32(bitcast<i32>(top[base + ROOFS + w.x + GRID.x * w.z]) - lvCellY);
         across = 64.0;
         corner = vec2f(kSec.xz * 64);
       }
       if (q.y > roofTop) {
         let o = ((corner + ahead.xz * across) - q0.xz) * k.xz;
         let leave = min(o.x, o.y);
-        if (q0.y + rd.y * (leave * lv.scale) > roofTop) {
-          n = -sign(rd) * vec3f(f32(o.x <= leave), 0.0, f32(o.y <= leave));
+        if (q0.y + rdS.y * leave > roofTop) {
+          n = negSign * vec3f(f32(o.x <= leave), 0.0, f32(o.y <= leave));
           t = min(max(leave, t), leaveAt) + eps;
           continue;
         }
@@ -2887,12 +2940,16 @@ fn reflMarch(ro: vec3f, rd: vec3f, t0: f32, level0: u32, most: u32, wide: f32, s
           } else {
             rootLo = pool[entry]; rootHi = pool[entry + 1u]; rootChild = entry + (child & 0xfffffu);
             have = 1u;
-            if (enter > t) { skip = enter; face = vec3f(m.near >= vec3f(enter)); }
+            if (enter > t) {
+              n = negSign * vec3f(m.near >= vec3f(enter));
+              t = enter + eps;
+              continue;
+            }
           }
         }
       }
     }
-    if (have == 1u && skip < 0.0) {
+    if (have == 1u) {
       let kMid = c >> vec3u(4u);
       let cc = vec3u(kMid) & vec3u(3u);
       let bit = cc.x + 4u * cc.z + 16u * cc.y;
@@ -2915,11 +2972,16 @@ fn reflMarch(ro: vec3f, rd: vec3f, t0: f32, level0: u32, most: u32, wide: f32, s
         } else {
           midLo = pool[node]; midHi = pool[node + 1u]; midChild = entry + (child & 0xfffffu);
           have = 2u;
-          if (enter > t) { skip = enter; face = vec3f(m.near >= vec3f(enter)); }
+          if (enter > t) {
+            n = negSign * vec3f(m.near >= vec3f(enter));
+            t = enter + eps;
+            continue;
+          }
         }
       }
     }
-    if (have == 2u && skip < 0.0 && size == 0 && kind == 0u) {
+    var cell = c;
+    if (have == 2u && size == 0 && kind == 0u) {
       let kLeaf = c >> vec3u(2u);
       let cc = vec3u(kLeaf) & vec3u(3u);
       let bit = cc.x + 4u * cc.z + 16u * cc.y;
@@ -2939,56 +3001,55 @@ fn reflMarch(ro: vec3f, rd: vec3f, t0: f32, level0: u32, most: u32, wide: f32, s
           size = 4;
           low = kLeaf * 4;
         } else {
-          leafLo = pool[node]; leafHi = pool[node + 1u]; leafChild = entry + pool[node + 2u];
-          have = 3u;
-          if (enter > t) { skip = enter; face = vec3f(m.near >= vec3f(enter)); }
+          if (enter > t) {
+            n = negSign * vec3f(m.near >= vec3f(enter));
+            t = enter + eps;
+            if (t >= leaveAt) { continue; }
+            cell = clamp(vec3i(floor(q0 + rdS * t)), kLeaf * 4, kLeaf * 4 + 3);
+          }
+          let leafLo = pool[node];
+          let leafHi = pool[node + 1u];
+          let leafChild = entry + pool[node + 2u];
+          var side = ((vec3f(cell) + ahead) - q0) * k;
+          let each = abs(k);
+          loop {
+            let lcc = vec3u(cell) & vec3u(3u);
+            let lbit = lcc.x + 4u * lcc.z + 16u * lcc.y;
+            if (has(leafLo, leafHi, lbit)) {
+              let nth = before(leafLo, leafHi, lbit);
+              kind = ((pool[leafChild + (nth >> 1u)] >> (16u * (nth & 1u))) & 0xffffu) | 0x10000u;
+              ${world.options.bricks && deps.INLOOP ? fine.BLOCK : 'break;'}
+            }
+            if (side.x <= side.y && side.x <= side.z) {
+              t = side.x; side.x += each.x; cell.x += toward.x; n = vec3f(-f32(toward.x), 0.0, 0.0);
+            } else if (side.y <= side.z) {
+              t = side.y; side.y += each.y; cell.y += toward.y; n = vec3f(0.0, -f32(toward.y), 0.0);
+            } else {
+              t = side.z; side.z += each.z; cell.z += toward.z; n = vec3f(0.0, 0.0, -f32(toward.z));
+            }
+            if (any((cell >> vec3u(2u)) != kLeaf)) { break; }
+          }
+          if (kind == 0u) { t += eps; continue; }
         }
       }
-    }
-    if (skip >= 0.0) {
-      n = -sign(rd) * face;
-      t = skip + eps;
-      continue;
-    }
-    var cell = c;
-    if (have == 3u && size == 0 && kind == 0u) {
-      let leaf = c >> vec3u(2u);
-      var side = ((vec3f(cell) + ahead) - q0) * k;
-      let each = abs(k);
-      loop {
-        let cc = vec3u(cell) & vec3u(3u);
-        let bit = cc.x + 4u * cc.z + 16u * cc.y;
-        if (has(leafLo, leafHi, bit)) {
-          let nth = before(leafLo, leafHi, bit);
-          kind = ((pool[leafChild + (nth >> 1u)] >> (16u * (nth & 1u))) & 0xffffu) | 0x10000u;
-          ${world.options.bricks && deps.INLOOP ? fine.BLOCK : 'break;'}
-        }
-        if (side.x <= side.y && side.x <= side.z) {
-          t = side.x; side.x += each.x; cell.x += toward.x; n = vec3f(-f32(toward.x), 0.0, 0.0);
-        } else if (side.y <= side.z) {
-          t = side.y; side.y += each.y; cell.y += toward.y; n = vec3f(0.0, -f32(toward.y), 0.0);
-        } else {
-          t = side.z; side.z += each.z; cell.z += toward.z; n = vec3f(0.0, 0.0, -f32(toward.z));
-        }
-        if (any((cell >> vec3u(2u)) != leaf)) { break; }
-      }
-      if (kind == 0u) { t += eps; continue; }
     }
     if (kind != 0u) {
       hit.t = t;
       hit.kind = kind & 0xffffu;
       hit.n = n;
       hit.level = L;
-      hit.cell = cell + lv.cells;
-      return hit;
+      hit.cell = cell + g.level[L].cells;
+      break;
     }
     let out = ((vec3f(low) + ahead * f32(size)) - q0) * k;
     let next = min(out.x, min(out.y, out.z));
-    n = -sign(rd) * vec3f(out <= vec3f(next));
+    n = negSign * vec3f(out <= vec3f(next));
     t = min(max(next, t), leaveAt) + eps;
   }
-  hit.level = min(L, g.levels - 1u);
-  hit.left = L >= g.levels;
+  if (hit.t < 0.0) {
+    hit.level = min(L, g.levels - 1u);
+    hit.left = L >= g.levels;
+  }
   return hit;
 }
 ${world.options.bricks ? fine.FINER + (deps.INLOOP ? '' : fine.REFINE.replace('march(ro, rd, leave, hit.level, most, wide, spread, rough, false, eyed)', 'reflMarch(ro, rd, leave, hit.level, most, wide, spread, rough, eyed)')) : ''}
@@ -3075,42 +3136,51 @@ fn classifyPixel(fpx: vec2u, v0: vec4u, v1: vec4f, checkRainSky: bool) -> ReflCl
   let packed = v0.w;
   let hitValid = ((packed >> 23u) & 1u) != 0u;
   if (hitValid && v1.x >= 0.0) {
-    let rd = reflRayAt(fpx);
-    let p = g.eye + rd * v1.x;
-    let level = (packed >> 16u) & 15u;
     let faceIdx = (packed >> 20u) & 7u;
     let rawStuff = packed & 15u;
-    let seawallWater = rawStuff == 5u && (faceIdx != 3u || (p.y > g.sea + 0.5 && p.y < g.sea + 45.0));
-    let stuff = select(rawStuff, 7u, seawallWater);
-    let scale = g.level[level].scale;
-    let across = 1.0 / (scale * max(v1.x, 1.0) * g.pixel);
     let polished = (packed & 128u) != 0u && !glassStock(packed);
-    let isWater = stuff == 5u && faceIdx == 3u && (p.y <= g.sea + 0.5 || p.y >= g.sea + 45.0);
     let isGlass = windowGlass(packed);
-    let canWet = stuff == 6u || stuff == 7u || stuff == 2u || stuff == 8u || stuff == 9u || stuff == 10u || stuff == 12u || stuff == 14u;
-    let isWetTop = shadeExtra.skyReflect.w >= 0.0 && !isGlass && !isWater && g.weather.y > 0.01 && faceIdx == 3u && canWet && across >= 1.2 && v1.x < 3200.0;
-    let isRoughSpec = !isGlass && !isWater && (polished || (stuff == 12u && v1.x < 2400.0)) && across >= 2.0;
-    if (isGlass && across >= 2.0) {
-      res = ReflClass(true, false, true, false, false, 0.045);
-    } else if (isWater && v1.x < select(6000.0, ${wgslF32(STYLE_C_WATER_REFL.askEnd)}, shadeExtra.skyReflect.y > 0.001)) {
-      res = ReflClass(true, true, false, false, false, 0.06);
-    } else if (isWetTop) {
-      let localWet = surfaceWater(roadRayPoint(p, packed, v1.z, ROAD_UNIT), level, packed, checkRainSky).x;
-      if (localWet > 0.01) {
-        let puddle = puddleCover(p, stuff, select(0.0, 1.0 + v1.y, refinedRoad(packed, v1.z)), localWet);
-        let m = looks.material[stuff];
-        let baseR = select(m.rough, min(m.rough, 0.22), polished);
-        let effR = asphWetRough(mix(mix(baseR, 0.24, localWet), 0.045, puddle), asphWetStreet(packed, stuff, localWet, g.day));
-        res = ReflClass(true, false, false, true, isRoughSpec, effR);
-      } else if (isRoughSpec) {
-        let m = looks.material[stuff];
-        let baseR = select(m.rough, min(m.rough, 0.22), polished);
-        res = ReflClass(true, false, false, false, true, baseR);
+    let maybeWater = rawStuff == 5u && faceIdx == 3u;
+    let canWetRaw = rawStuff == 6u || rawStuff == 7u || rawStuff == 2u || rawStuff == 8u || rawStuff == 9u || rawStuff == 10u || rawStuff == 12u || rawStuff == 14u || rawStuff == 5u;
+    let maybeWet = shadeExtra.skyReflect.w >= 0.0 && g.weather.y > 0.01 && faceIdx == 3u && canWetRaw && v1.x < 3200.0;
+    let maybeSpec = polished || (rawStuff == 12u && v1.x < 2400.0);
+    // Reject matte non-reflective pixels before computing reflRayAt (avoids normalize/rsqrt on ~85% of dry SF pixels, #1597).
+    if (isGlass || maybeWater || maybeWet || maybeSpec) {
+      let level = (packed >> 16u) & 15u;
+      let scale = g.level[level].scale;
+      let across = 1.0 / (scale * max(v1.x, 1.0) * g.pixel);
+      if (isGlass) {
+        if (across >= 2.0) { res = ReflClass(true, false, true, false, false, 0.045); }
+      } else {
+        let rd = reflRayAt(fpx);
+        let p = g.eye + rd * v1.x;
+        let seawallWater = rawStuff == 5u && (faceIdx != 3u || (p.y > g.sea + 0.5 && p.y < g.sea + 45.0));
+        let stuff = select(rawStuff, 7u, seawallWater);
+        let isWater = stuff == 5u && faceIdx == 3u && (p.y <= g.sea + 0.5 || p.y >= g.sea + 45.0);
+        let canWet = stuff == 6u || stuff == 7u || stuff == 2u || stuff == 8u || stuff == 9u || stuff == 10u || stuff == 12u || stuff == 14u;
+        let isWetTop = shadeExtra.skyReflect.w >= 0.0 && !isWater && g.weather.y > 0.01 && faceIdx == 3u && canWet && across >= 1.2 && v1.x < 3200.0;
+        let isRoughSpec = !isWater && (polished || (stuff == 12u && v1.x < 2400.0)) && across >= 2.0;
+        if (isWater && v1.x < select(6000.0, ${wgslF32(STYLE_C_WATER_REFL.askEnd)}, shadeExtra.skyReflect.y > 0.001)) {
+          res = ReflClass(true, true, false, false, false, 0.06);
+        } else if (isWetTop) {
+          let localWet = surfaceWater(roadRayPoint(p, packed, v1.z, ROAD_UNIT), level, packed, checkRainSky).x;
+          if (localWet > 0.01) {
+            let puddle = puddleCover(p, stuff, select(0.0, 1.0 + v1.y, refinedRoad(packed, v1.z)), localWet);
+            let m = looks.material[stuff];
+            let baseR = select(m.rough, min(m.rough, 0.22), polished);
+            let effR = asphWetRough(mix(mix(baseR, 0.24, localWet), 0.045, puddle), asphWetStreet(packed, stuff, localWet, g.day));
+            res = ReflClass(true, false, false, true, isRoughSpec, effR);
+          } else if (isRoughSpec) {
+            let m = looks.material[stuff];
+            let baseR = select(m.rough, min(m.rough, 0.22), polished);
+            res = ReflClass(true, false, false, false, true, baseR);
+          }
+        } else if (isRoughSpec) {
+          let m = looks.material[stuff];
+          let baseR = select(m.rough, min(m.rough, 0.22), polished);
+          res = ReflClass(true, false, false, false, true, baseR);
+        }
       }
-    } else if (isRoughSpec) {
-      let m = looks.material[stuff];
-      let baseR = select(m.rough, min(m.rough, 0.22), polished);
-      res = ReflClass(true, false, false, false, true, baseR);
     }
   }
   return res;

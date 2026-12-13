@@ -474,11 +474,18 @@ fn inFog(col: vec3f, rd: vec3f, dist: f32) -> vec3f {
 
 export const sunlitText = (marks: boolean) => /* wgsl */ `
 fn sunlit(p: vec3f, n: vec3f, level: u32) -> f32 {
+  let pU = dot(p, g.sunU);
+  let pV = dot(p, g.sunV);
+  let pS = dot(p, g.sun) + g.sunFar;
+  let nU = dot(n, g.sunU);
+  let nV = dot(n, g.sunV);
+  let nS = dot(n, g.sun);
+  let eU = dot(g.eye, g.sunU);
+  let eV = dot(g.eye, g.sunV);
   for (var L = level; L < g.levels; L++) {
-    let texel = 1.0 / g.level[L].scale;
-    let q = p + n * (0.6 * texel);
-    let uv = vec2f(dot(q, g.sunU), dot(q, g.sunV)) / texel;
-    let eye = vec2f(dot(g.eye, g.sunU), dot(g.eye, g.sunV)) / texel;
+    let scale = g.level[L].scale;
+    let uv = vec2f(pU * scale + 0.6 * nU, pV * scale + 0.6 * nV);
+    let eye = vec2f(eU * scale, eV * scale);
     if (any(abs(uv - eye) > vec2f(${SUN_AROUND * SUN_TILE - 2}.0))) { continue; }
     let sl = g.sunLevel[L];
     let wrap = vec2i(${SUN_SIDE - 1});
@@ -486,7 +493,7 @@ fn sunlit(p: vec3f, n: vec3f, level: u32) -> f32 {
     let tile = u32(at.x >> ${Math.log2(SUN_TILE)}u) + ${SUN_SIDE / SUN_TILE}u * u32(at.y >> ${Math.log2(SUN_TILE)}u);
     let word = select(sl.drawn0, sl.drawn1, (tile >> 5u) >= 4u)[(tile >> 5u) & 3u];
     if (((word >> (tile & 31u)) & 1u) == 0u) { continue; }
-    let d = dot(q, g.sun) + g.sunFar + 0.35 * texel;
+    let d = pS + (0.6 * nS + 0.35) / scale;
     let between = uv + sl.base - 0.5;
     let low = vec2i(floor(between)) + ${SUN_SIDE};
     let f = fract(between);
@@ -521,7 +528,8 @@ ${glassClassWgsl(STYLE_C && SHOP_WINDOWS)}${UPPER_WINDOW_SEED_WGSL}fn glassTint(
 }
 fn glassMirror(rd: vec3f, n: vec3f) -> f32 {
   let facing = 1.0 - clamp(dot(-rd, n), 0.0, 1.0);
-  return looks.material[11].mirror * (0.08 + 0.92 * pow(facing, 5.0));
+  let f2 = facing * facing;
+  return looks.material[11].mirror * (0.08 + 0.92 * f2 * f2 * facing);
 }
 // The short return faces of a stepped display pane are part of one sheet.
 // Keep them transmissive in both the visibility and shading passes.
@@ -579,7 +587,8 @@ fn skyBaseRaw(rd: vec3f) -> vec3f {
   }
   var col = mix(horizon, g.skyZenith.rgb, pow(up, g.skyZenith.a));
   let toward = max(dot(rd, g.sun), 0.0);
-  col += g.lightSun.rgb * vec3f(1.0, 0.8, 0.56) * (pow(toward, 6.0) * 0.22 + pow(toward, 3.0) * g.skyHorizon.a);
+  let t3 = toward * toward * toward;
+  col += g.lightSun.rgb * vec3f(1.0, 0.8, 0.56) * (t3 * t3 * 0.22 + t3 * g.skyHorizon.a);
   return mix(col, horizon * 0.94, clamp(-rd.y * 6.0, 0.0, 1.0));
 }
 fn skyBase(rd: vec3f) -> vec3f { return skyBaseRaw(rd) * g.skyGain.x; }
@@ -677,66 +686,71 @@ fn ambientLight(n: vec3f, ndv: f32, sun: vec3f, direct: f32) -> AmbientLight {
   let bounce = goldenBounce * bounceW;
   let room = g.lightSun.rgb * g.lightSun.a * g.weather.w * roomLit * ROOM_LIGHT * roomMask;
   let outAmb = (skylight + bounce) * skyLit;
-  let baseAmb = outAmb${STYLE_C ? ' * nightNoGiSky()' : ''} + room + nightFill(ndv);
-  let ambIrrad = select(baseAmb, mix(baseAmb, max(giOverride.rgb, max(nightFill(ndv), vec3f(GI_FLOOR))), giOverride.a), giOverride.a > 0.001);
+  let nf = nightFill(ndv);
+  let baseAmb = outAmb${STYLE_C ? ' * nightNoGiSky()' : ''} + room + nf;
+  let ambIrrad = select(baseAmb, mix(baseAmb, max(giOverride.rgb, max(nf, vec3f(GI_FLOOR))), giOverride.a), giOverride.a > 0.001);
   return AmbientLight(outAmb, ambIrrad${STYLE_C ? ' + nightLift(giOpenness(outAmb, ndv), n.y) + nightGlow(n.y)' : ''});
 }
 fn shadePbrAo(albedo: vec3f, n: vec3f, rd: vec3f, sun: vec3f, direct: f32, directOpen: f32, ambientAo: vec3f, specAo: f32, rough: f32, glow: f32, metallic: f32) -> vec3f {${STYLE_C ? '\n  nightAlbedo = dot(max(albedo, vec3f(0.0)), vec3f(0.2126, 0.7152, 0.0722)); nightRed = smoothstep(0.35, 0.6, (albedo.r - max(albedo.g, albedo.b)) / max(albedo.r, 1e-4)); nightPaint = 0.88 * nightRed * smoothstep(0.18, 0.43, albedo.r); ' : ''}
   let r = clamp(rough, 0.045, 1.0);
-  let a = r * r;
-  let a2 = a * a;
   let v = -rd;
   let ndv = max(dot(n, v), 0.001);
-  let hRaw = sun + v;
-  let hLen2 = dot(hRaw, hRaw);
-  let hv = select(vec3f(0.0), hRaw * inverseSqrt(max(hLen2, 1e-10)), hLen2 > 1e-10);
-  let ndh = max(dot(n, hv), 0.0);
-  let vdh = max(dot(v, hv), 0.0);
-  let ndl = max(dot(n, sun), 0.001);
-  // Trowbridge-Reitz GGX NDF + Height-Correlated Smith-GGX Visibility (f32 for denominator precision).
-  let dDen = ndh * ndh * (a2 - 1.0) + 1.0;
-  let D = a2 / max(3.14159265 * dDen * dDen, 1e-5);
-  let gv = ndl * sqrt(ndv * ndv * (1.0 - a2) + a2);
-  let gl = ndv * sqrt(ndl * ndl * (1.0 - a2) + a2);
-  let Vis = 0.5 / max(gv + gl, 1e-4);
-  let dv = min(D * Vis, 16.0);
-  let omVdh = 1.0 - vdh;
-  let omVdh2 = omVdh * omVdh;
-  let omVdh5 = omVdh2 * omVdh2 * omVdh;
-  let omNdv = 1.0 - ndv;
-  let omNdv2 = omNdv * omNdv;
-  let omNdv5 = omNdv2 * omNdv2 * omNdv;
-  let above = 0.5 + 0.5 * n.y;
-  let refl = reflect(rd, n);
-  let envSky = mix(g.skyHorizon.rgb, g.skyZenith.rgb, pow(max(refl.y, 0.0), max(g.skyZenith.a, 0.25))) * g.skyGain.y;
-  let envUp = smoothstep(-0.65, 0.65, refl.y);
-  let roomMask = 1.0 - smoothstep(0.0, 0.15, direct);
-  let bounceW = (0.6 - 0.4 * n.y) * (0.5 + 0.5 * max(-dot(n, sun), 0.0)) * g.lightSun.a;
   // Rough dielectrics (earth, sand, grass, brick) scatter ambient via skylight/bounce rather than mirror IBL;
   // metallics and smooth dielectrics retain full GGX specular & hemisphere environment reflection.
   let specEnergy = mix(1.0 - 0.78 * r * r, 1.0, metallic);
-  let omR = 1.0 - r;
-  let envWeight = mix(omR * omR * omR, 0.35 + 0.65 * omR, metallic) * skyLit;
   ${useF16 ? `let alb = vec3<f16>(min(max(albedo, vec3f(0.0)), vec3f(60000.0)));
   let met = f16(clamp(metallic, 0.0, 1.0));
   let f0 = mix(vec3<f16>(0.04h), alb, met);
-  let F = f0 + (vec3<f16>(1.0h) - f0) * f16(omVdh5);
-  let kD = (vec3<f16>(1.0h) - F * f16(specEnergy)) * (1.0h - met);
   let sunCol = vec3<f16>(min(max(g.lightSun.rgb, vec3f(0.0)), vec3f(60000.0)));
+  var directLit = vec3<f16>(0.0h);
+  if (direct > 0.0) {
+    let a = r * r;
+    let a2 = a * a;
+    let hRaw = sun + v;
+    let hLen2 = dot(hRaw, hRaw);
+    let hv = select(vec3f(0.0), hRaw * inverseSqrt(max(hLen2, 1e-10)), hLen2 > 1e-10);
+    let ndh = max(dot(n, hv), 0.0);
+    let vdh = max(dot(v, hv), 0.0);
+    let ndl = max(dot(n, sun), 0.001);
+    // Trowbridge-Reitz GGX NDF + Height-Correlated Smith-GGX Visibility (f32 for denominator precision).
+    let dDen = ndh * ndh * (a2 - 1.0) + 1.0;
+    let D = a2 / max(3.14159265 * dDen * dDen, 1e-5);
+    let gv = ndl * sqrt(ndv * ndv * (1.0 - a2) + a2);
+    let gl = ndv * sqrt(ndl * ndl * (1.0 - a2) + a2);
+    let Vis = 0.5 / max(gv + gl, 1e-4);
+    let dv = min(D * Vis, 16.0);
+    let omVdh = 1.0 - vdh;
+    let omVdh2 = omVdh * omVdh;
+    let omVdh5 = omVdh2 * omVdh2 * omVdh;
+    let F = f0 + (vec3<f16>(1.0h) - f0) * f16(omVdh5);
+    let kD = (vec3<f16>(1.0h) - F * f16(specEnergy)) * (1.0h - met);
+    let openH = f16(directOpen);
+    directLit = sunCol * f16(direct * 3.6) * (kD * alb * (0.75h + 0.25h * openH) + F * f16(dv * 3.14159265 * specEnergy) * (0.65h + 0.35h * openH));
+  }
   let fillCol = vec3<f16>(min(max(g.lightFill.rgb, vec3f(0.0)), vec3f(60000.0)));
-  let openH = f16(directOpen);
-  let directLit = sunCol * f16(direct * 3.6) * (kD * alb * (0.75h + 0.25h * openH) + F * f16(dv * 3.14159265 * specEnergy) * (0.65h + 0.35h * openH));
+  let above = 0.5 + 0.5 * n.y;
+  let roomMask = 1.0 - smoothstep(0.0, 0.15, direct);
+  let bounceW = (0.6 - 0.4 * n.y) * (0.5 + 0.5 * max(-dot(n, sun), 0.0)) * g.lightSun.a;
   let skylightBase = mix(vec3<f16>(0.12h, 0.118h, 0.115h) * f16(g.lightFill.a), fillCol, f16(above));
   let skylight = select(skylightBase, mix(skylightBase, vec3<f16>(min(max(skyShIrr.rgb, vec3f(0.0)), vec3f(60000.0))), f16(skyShIrr.a)), skyShIrr.a > 0.001);
   let goldenBounce = mix(vec3<f16>(0.24h, 0.20h, 0.15h), sunCol * vec3<f16>(0.34h, 0.26h, 0.17h), f16(g.low * g.day));
   let bounce = goldenBounce * f16(bounceW);
   let room = sunCol * f16(g.lightSun.a * g.weather.w * roomLit * ROOM_LIGHT * roomMask);
   let outAmb = (skylight + bounce) * f16(skyLit);
-  let baseAmb = outAmb${STYLE_C ? ' * f16(nightNoGiSky())' : ''} + room + vec3<f16>(nightFill(ndv));
+  let nf = nightFill(ndv);
+  let baseAmb = outAmb${STYLE_C ? ' * f16(nightNoGiSky())' : ''} + room + vec3<f16>(nf);
   let giRgbH = vec3<f16>(min(max(giOverride.rgb, vec3f(0.0)), vec3f(60000.0)));
-  let giFloor = vec3<f16>(max(nightFill(ndv), vec3f(GI_FLOOR)));
-  let ambIrrad = select(baseAmb, mix(baseAmb, max(giRgbH, giFloor), f16(giOverride.a)), giOverride.a > 0.001)${STYLE_C ? ' + vec3<f16>(nightLift(giOpenness(vec3f(outAmb), ndv), n.y) + nightGlow(n.y))' : ''};
+  let giFloor = vec3<f16>(max(nf, vec3f(GI_FLOOR)));
   let giOpen = giOpenness(vec3f(outAmb), ndv);
+  let ambIrrad = select(baseAmb, mix(baseAmb, max(giRgbH, giFloor), f16(giOverride.a)), giOverride.a > 0.001)${STYLE_C ? ' + vec3<f16>(nightLift(giOpen, n.y) + nightGlow(n.y))' : ''};
+  let omNdv = 1.0 - ndv;
+  let omNdv2 = omNdv * omNdv;
+  let omNdv5 = omNdv2 * omNdv2 * omNdv;
+  let omR = 1.0 - r;
+  let envWeight = mix(omR * omR * omR, 0.35 + 0.65 * omR, metallic) * skyLit;
+  let refl = reflect(rd, n);
+  let envSky = mix(g.skyHorizon.rgb, g.skyZenith.rgb, pow(max(refl.y, 0.0), max(g.skyZenith.a, 0.25))) * g.skyGain.y;
+  let envUp = smoothstep(-0.65, 0.65, refl.y);
   let fEnv = f0 + (max(vec3<f16>(f16(1.0 - r)), f0) - f0) * f16(omNdv5);
   let kDEnv = (vec3<f16>(1.0h) - fEnv * f16(mix(1.0 - r, 1.0, metallic))) * (1.0h - met);
   let envGround = fillCol * 0.55h + vec3<f16>(0.14h, 0.145h, 0.155h) * f16(g.lightFill.a * 0.35 + g.lightSun.a * 0.95);
@@ -744,13 +758,41 @@ fn shadePbrAo(albedo: vec3f, n: vec3f, rd: vec3f, sun: vec3f, direct: f32, direc
   let envSpec = mix(envGround, mix(fillCol, envSkyH, f16(1.0 - r * 0.75)), f16(envUp)) * fEnv * f16(envWeight * giOpen);
   let ambientLit = alb * kDEnv * ambIrrad * vec3<f16>(min(max(ambientAo, vec3f(0.0)), vec3f(60000.0))) + envSpec * f16(specAo);
   return vec3f(directLit + ambientLit + alb * f16(glow * 3.2));` : `let f0 = mix(vec3f(0.04), albedo, metallic);
-  let F = f0 + (vec3f(1.0) - f0) * omVdh5;
-  let kD = (vec3f(1.0) - F * specEnergy) * (1.0 - metallic);
-  let SUN_LIGHT = g.lightSun.rgb;
-  let directLit = SUN_LIGHT * direct * 3.6 * (kD * albedo * (0.75 + 0.25 * directOpen) + F * (dv * 3.14159265 * specEnergy) * (0.65 + 0.35 * directOpen));
+  var directLit = vec3f(0.0);
+  if (direct > 0.0) {
+    let a = r * r;
+    let a2 = a * a;
+    let hRaw = sun + v;
+    let hLen2 = dot(hRaw, hRaw);
+    let hv = select(vec3f(0.0), hRaw * inverseSqrt(max(hLen2, 1e-10)), hLen2 > 1e-10);
+    let ndh = max(dot(n, hv), 0.0);
+    let vdh = max(dot(v, hv), 0.0);
+    let ndl = max(dot(n, sun), 0.001);
+    let dDen = ndh * ndh * (a2 - 1.0) + 1.0;
+    let D = a2 / max(3.14159265 * dDen * dDen, 1e-5);
+    let gv = ndl * sqrt(ndv * ndv * (1.0 - a2) + a2);
+    let gl = ndv * sqrt(ndl * ndl * (1.0 - a2) + a2);
+    let Vis = 0.5 / max(gv + gl, 1e-4);
+    let dv = min(D * Vis, 16.0);
+    let omVdh = 1.0 - vdh;
+    let omVdh2 = omVdh * omVdh;
+    let omVdh5 = omVdh2 * omVdh2 * omVdh;
+    let F = f0 + (vec3f(1.0) - f0) * omVdh5;
+    let kD = (vec3f(1.0) - F * specEnergy) * (1.0 - metallic);
+    let SUN_LIGHT = g.lightSun.rgb;
+    directLit = SUN_LIGHT * direct * 3.6 * (kD * albedo * (0.75 + 0.25 * directOpen) + F * (dv * 3.14159265 * specEnergy) * (0.65 + 0.35 * directOpen));
+  }
   let amb = ambientLight(n, ndv, sun, direct);
   let ambIrrad = amb.irrad;
   let giOpen = giOpenness(amb.outdoor, ndv);
+  let omNdv = 1.0 - ndv;
+  let omNdv2 = omNdv * omNdv;
+  let omNdv5 = omNdv2 * omNdv2 * omNdv;
+  let omR = 1.0 - r;
+  let envWeight = mix(omR * omR * omR, 0.35 + 0.65 * omR, metallic) * skyLit;
+  let refl = reflect(rd, n);
+  let envSky = mix(g.skyHorizon.rgb, g.skyZenith.rgb, pow(max(refl.y, 0.0), max(g.skyZenith.a, 0.25))) * g.skyGain.y;
+  let envUp = smoothstep(-0.65, 0.65, refl.y);
   let fEnv = f0 + (max(vec3f(1.0 - r), f0) - f0) * omNdv5;
   let kDEnv = (vec3f(1.0) - fEnv * mix(1.0 - r, 1.0, metallic)) * (1.0 - metallic);
   let envGround = g.lightFill.rgb * 0.55 + vec3f(0.14, 0.145, 0.155) * (g.lightFill.a * 0.35 + g.lightSun.a * 0.95);
@@ -788,7 +830,8 @@ fn paint(kind: u32, cell: vec3i, n: vec3f, fine: f32, q: vec3f, sharp: f32) -> v
   let ci = (kind >> 8u) & 255u;
   var base = m.colour;
   if (ci != 0u && !(stuff == 11u && ci >= ${UPPER_WINDOW_CI_MIN}u)) { base = looks.palette[ci].rgb${STYLE_C ? ` * ${styleCWallWgsl('stuff', 'ci')}` : ''}; }
-  let own = hash3i(cell, 1u);
+  var own = 0.5;
+  if (fine > 0.0) { own = hash3i(cell, 1u); }
   let blot = hash3i(cell >> vec3u(2u), 2u);
   var v = 1.0 + ((own - 0.5) * 0.4 * fine + (blot - 0.5) * 0.16) * m.wander;
   let wall = abs(n.y) < 0.5;
@@ -802,14 +845,20 @@ fn paint(kind: u32, cell: vec3i, n: vec3f, fine: f32, q: vec3f, sharp: f32) -> v
   var fu = q.y;
   if (abs(n.x) > 0.5) { fa = q.z; }
   if (!wall) { fu = q.z; }
-  let on = vec2f(f32(along), f32(up)) + vec2f(fa, fu) * fine;
-  let worn = (soft(on / 16.0 + vec2f(f32(across >> 3u) * 7.3, 0.0), 3u) - 0.5) * 1.5;
   let lines = clamp((sharp - 2.0) / 4.0, 0.0, 1.0) * fine;
   let grain = clamp((sharp - 4.0) / 6.0, 0.0, 1.0) * fine;
-  let sub = vec2u(clamp(vec2f(fa, fu) * 4.0, vec2f(0.0), vec2f(3.0)));
-  let speck = hash3i(cell, 40u + sub.x + 4u * sub.y) - 0.5;
+  var speck = 0.0;
+  if (grain > 0.0) {
+    let sub = vec2u(clamp(vec2f(fa, fu) * 4.0, vec2f(0.0), vec2f(3.0)));
+    speck = hash3i(cell, 40u + sub.x + 4u * sub.y) - 0.5;
+  }
   var over = vec4f(0.0);
   if ((kind & 16u) != 0u) { return base * max(0.88 + (own - 0.5) * 0.34 * fine + (blot - 0.5) * 0.2 + speck * 0.24 * grain, 0.2); }
+  let on = vec2f(f32(along), f32(up)) + vec2f(fa, fu) * fine;
+  var worn = 0.0;
+  if (stuff == 8u || stuff == 9u || stuff == 7u || stuff == 14u || stuff == 6u || stuff == 1u || stuff == 3u) {
+    worn = (soft(on / 16.0 + vec2f(f32(across >> 3u) * 7.3, 0.0), 3u) - 0.5) * 1.5;
+  }
   if (stuff == 8u) {
     let brick = vec3i((along + (up & 1)) >> 1u, up, across);
     let shade = hash3i(brick, 4u);
@@ -2093,14 +2142,15 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
 
   // ── Deferred Shade pipeline cache (Pass 2: no FAR_MODEL permutation needed!) ──
   const defaultSplitRefl = (mirrors: boolean) => mirrors && splitReflOn && hasCompute && !behind
-  const shadeKeyOf = (mirrors: boolean, foggy: boolean, night: boolean, isUnder: boolean, occ = false, targetFormat: GPUTextureFormat = format, readback = false, useGtao = false, useCluster = false, useGi = false, useRestir = false, useSplitRefl = false, useClusterGobo = false, useCaustics = false) =>
-    `${targetFormat}:${readback ? 'rb:' : ''}${(mirrors ? 1 : 0) | (foggy ? 2 : 0) | (night ? 4 : 0) | (isUnder ? 8 : 0) | (occ ? 16 : 0) | (useGtao ? 32 : 0) | (useCluster ? 64 : 0) | (useGi ? 128 : 0) | (useRestir ? 256 : 0) | (mirrors && useSplitRefl && !isUnder && !readback ? 512 : 0) | (useCluster && useClusterGobo && night && !isUnder && !readback && !fastShadeOn ? 1024 : 0) | (useCaustics && !isUnder && !readback ? 2048 : 0) | (fastShadeOn ? 4096 : 0) | (autotileOn ? 8192 : 0) | (detailedRain && !fastShadeOn && !isUnder && !readback ? 16384 : 0)}`
-  const shadeLabel = (mirrors: boolean, foggy: boolean, night: boolean, isUnder: boolean, occ: boolean, targetFormat: GPUTextureFormat, readback: boolean, useGtao: boolean, useCluster: boolean, useGi: boolean, useRestir: boolean, useSplitRefl: boolean, useClusterGobo = false, useCaustics = false) => {
+  const shadeKeyOf = (mirrors: boolean, foggy: boolean, night: boolean, isUnder: boolean, occ = false, targetFormat: GPUTextureFormat = format, readback = false, useGtao = false, useCluster = false, useGi = false, useRestir = false, useSplitRefl = false, useClusterGobo = false, useCaustics = false, useStudioPodium = podiumBoot) =>
+    `${targetFormat}:${readback ? 'rb:' : ''}${(mirrors ? 1 : 0) | (foggy ? 2 : 0) | (night ? 4 : 0) | (isUnder ? 8 : 0) | (occ ? 16 : 0) | (useGtao ? 32 : 0) | (useCluster ? 64 : 0) | (useGi ? 128 : 0) | (useRestir ? 256 : 0) | (mirrors && useSplitRefl && !isUnder && !readback ? 512 : 0) | (useCluster && useClusterGobo && night && !isUnder && !readback && !fastShadeOn ? 1024 : 0) | (useCaustics && !isUnder && !readback ? 2048 : 0) | (fastShadeOn ? 4096 : 0) | (autotileOn ? 8192 : 0) | (detailedRain && !fastShadeOn && !isUnder && !readback ? 16384 : 0) | (useStudioPodium && !isUnder && !readback ? 32768 : 0)}`
+  const shadeLabel = (mirrors: boolean, foggy: boolean, night: boolean, isUnder: boolean, occ: boolean, targetFormat: GPUTextureFormat, readback: boolean, useGtao: boolean, useCluster: boolean, useGi: boolean, useRestir: boolean, useSplitRefl: boolean, useClusterGobo = false, useCaustics = false, useStudioPodium = podiumBoot) => {
     const sr = mirrors && useSplitRefl && !isUnder && !readback
     const cg = useCluster && useClusterGobo && night && !isUnder && !readback && !fastShadeOn
     const wc = useCaustics && !isUnder && !readback
-    if (!foggy && !night && !isUnder && !occ && !readback && !useCluster && !useGi && !useRestir && !sr && !cg && !wc && targetFormat === format) return `${mirrors ? 'march' : 'march without mirrors'}${useGtao ? ' gtao' : ''}`
-    return `march${mirrors ? '' : ' without mirrors'}${foggy ? ' in fog' : ''}${night ? ' night' : ''}${isUnder ? ' under' : ''}${occ ? ' occ' : ''}${useGtao ? ' gtao' : ''}${useCluster ? ' cluster' : ''}${cg ? ' gobo' : ''}${useGi ? ' gi' : ''}${useRestir ? ' restir' : ''}${sr ? ' split-refl' : ''}${wc ? ' caustics' : ''}${readback ? ' readback' : ''} (${targetFormat})`
+    const sp = useStudioPodium && !isUnder && !readback
+    if (!foggy && !night && !isUnder && !occ && !readback && !useCluster && !useGi && !useRestir && !sr && !cg && !wc && !sp && targetFormat === format) return `${mirrors ? 'march' : 'march without mirrors'}${useGtao ? ' gtao' : ''}`
+    return `march${mirrors ? '' : ' without mirrors'}${foggy ? ' in fog' : ''}${night ? ' night' : ''}${isUnder ? ' under' : ''}${occ ? ' occ' : ''}${useGtao ? ' gtao' : ''}${useCluster ? ' cluster' : ''}${cg ? ' gobo' : ''}${useGi ? ' gi' : ''}${useRestir ? ' restir' : ''}${sr ? ' split-refl' : ''}${wc ? ' caustics' : ''}${sp ? ' studio' : ''}${readback ? ' readback' : ''} (${targetFormat})`
   }
   const shadeTargets = (mirrors: boolean, targetFormat: GPUTextureFormat, readback: boolean): GPUColorTargetState[] => {
     if (readback) return [{ format: targetFormat }]
@@ -2109,8 +2159,8 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
       ? [{ format: targetFormat }, { format: VELOCITY_FORMAT }, { format: VIS_NORMAL_FORMAT }, { format: PANES_FORMAT }]
       : [{ format: targetFormat }, { format: VELOCITY_FORMAT }, { format: VIS_NORMAL_FORMAT }]
   }
-  const shadeDesc = (mod: GPUShaderModule, mirrors: boolean, foggy = false, night = false, isUnder = false, occ = false, targetFormat: GPUTextureFormat = format, readback = false, useGtao = false, useCluster = false, useGi = false, useRestir = false, useSplitRefl = false, useClusterGobo = false, useCaustics = false): GPURenderPipelineDescriptor => ({
-    label: shadeLabel(mirrors, foggy, night, isUnder, occ, targetFormat, readback, useGtao, useCluster, useGi, useRestir, useSplitRefl, useClusterGobo, useCaustics),
+  const shadeDesc = (mod: GPUShaderModule, mirrors: boolean, foggy = false, night = false, isUnder = false, occ = false, targetFormat: GPUTextureFormat = format, readback = false, useGtao = false, useCluster = false, useGi = false, useRestir = false, useSplitRefl = false, useClusterGobo = false, useCaustics = false, useStudioPodium = podiumBoot): GPURenderPipelineDescriptor => ({
+    label: shadeLabel(mirrors, foggy, night, isUnder, occ, targetFormat, readback, useGtao, useCluster, useGi, useRestir, useSplitRefl, useClusterGobo, useCaustics, useStudioPodium),
     layout: shadeLayout,
     vertex: { module: mod, entryPoint: 'vs' },
     fragment: {
@@ -2134,6 +2184,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
         USE_GROUND_TRAILS: canGroundTrails && groundTrailsEnabled && !isUnder && !readback && !fastShadeOn ? 1 : 0,
         USE_FOLIAGE_SHADE: foliageShadeEnabled && !isUnder && !readback && !fastShadeOn ? 1 : 0,
         USE_LAYERED_ASPHALT: detailedRain && !isUnder && !readback && !fastShadeOn ? 1 : 0,
+        USE_STUDIO_PODIUM: useStudioPodium && !isUnder && !readback ? 1 : 0,
         AUTOTILE: autotileOn ? 1 : 0,
         TERRACE_SUN: TERRACE_SUN_ON ? 1 : 0,
         FAST_SHADE: fastShadeOn ? 1 : 0,
@@ -2142,8 +2193,8 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
     },
     depthStencil: { format: DEPTH, depthWriteEnabled: true, depthCompare: 'always' },
   })
-  const shadingAs = (mod: GPUShaderModule, mirrors: boolean, foggy = false, night = false, isUnder = false, occ = false, targetFormat: GPUTextureFormat = format, readback = false, useGtao = false, useCluster = false, useGi = false, useRestir = false, useSplitRefl = false, useClusterGobo = false, useCaustics = false) =>
-    device.createRenderPipelineAsync(shadeDesc(mod, mirrors, foggy, night, isUnder, occ, targetFormat, readback, useGtao, useCluster, useGi, useRestir, useSplitRefl, useClusterGobo, useCaustics))
+  const shadingAs = (mod: GPUShaderModule, mirrors: boolean, foggy = false, night = false, isUnder = false, occ = false, targetFormat: GPUTextureFormat = format, readback = false, useGtao = false, useCluster = false, useGi = false, useRestir = false, useSplitRefl = false, useClusterGobo = false, useCaustics = false, useStudioPodium = podiumBoot) =>
+    device.createRenderPipelineAsync(shadeDesc(mod, mirrors, foggy, night, isUnder, occ, targetFormat, readback, useGtao, useCluster, useGi, useRestir, useSplitRefl, useClusterGobo, useCaustics, useStudioPodium))
   const shading = (mod: GPUShaderModule, defer = false, useGtao = gtaoWanted, useSplitRefl = defaultSplitRefl(true)) => Promise.all([defer ? null : shadingAs(mod, true, false, false, false, false, format, false, useGtao, false, false, false, useSplitRefl), shadingAs(mod, false, false, false, false, false, format, false, useGtao, false, false, false, false)])
   const sunning = (mod: GPUShaderModule) => device.createRenderPipelineAsync({
     label: 'sun map',
@@ -2496,6 +2547,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
     useFastShade: boolean
     useAutotile: boolean
     useDetailedRain: boolean
+    useStudioPodium: boolean
     format: GPUTextureFormat
   } | null = null
   let probeShadeMod: GPUShaderModule | null = null
@@ -2551,11 +2603,11 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
   }
 
   const defaultUseGtao = () => gtaoWanted && hasCompute && !behind && (deferNonCritical || gtaoPass !== null)
-  const warmShadeWith = (mirrors: boolean, foggy: boolean, night: boolean, isUnder: boolean, occ = false, onReady?: () => void, targetFormat: GPUTextureFormat = format, readback = false, useGtao = defaultUseGtao(), useCluster = false, useGi = false, useRestir = false, useSplitRefl = defaultSplitRefl(mirrors), useClusterGobo = false, useCaustics = false) => {
-    const k = shadeKeyOf(mirrors, foggy, night, isUnder, occ, targetFormat, readback, useGtao, useCluster, useGi, useRestir, useSplitRefl, useClusterGobo, useCaustics)
+  const warmShadeWith = (mirrors: boolean, foggy: boolean, night: boolean, isUnder: boolean, occ = false, onReady?: () => void, targetFormat: GPUTextureFormat = format, readback = false, useGtao = defaultUseGtao(), useCluster = false, useGi = false, useRestir = false, useSplitRefl = defaultSplitRefl(mirrors), useClusterGobo = false, useCaustics = false, useStudioPodium = podiumBoot) => {
+    const k = shadeKeyOf(mirrors, foggy, night, isUnder, occ, targetFormat, readback, useGtao, useCluster, useGi, useRestir, useSplitRefl, useClusterGobo, useCaustics, useStudioPodium)
     if (shadePipelines.has(k) || shadeMaking.has(k)) return
     const of = shadeModNow
-    const p = shadingAs(of, mirrors, foggy, night, isUnder, occ, targetFormat, readback, useGtao, useCluster, useGi, useRestir, useSplitRefl, useClusterGobo, useCaustics).then(
+    const p = shadingAs(of, mirrors, foggy, night, isUnder, occ, targetFormat, readback, useGtao, useCluster, useGi, useRestir, useSplitRefl, useClusterGobo, useCaustics, useStudioPodium).then(
       (ready) => { if (of === shadeModNow) { if (!shadePipelines.has(k)) shadePipelines.set(k, ready); onReady?.() } },
       (error: unknown) => { console.error('The march pipeline could not be compiled', error) },
     ).finally(() => { if (shadeMaking.get(k) === p) shadeMaking.delete(k) })
@@ -2569,12 +2621,12 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
     warmShadeWith(true, false, true, false, true, undefined, format, false, initUseGtao, false, false, false, initUseSplitRefl)
     if (giOn) warmShadeWith(true, false, false, false, false, undefined, format, false, initUseGtao, false, true, false, initUseSplitRefl)
   }
-  const requireShadePipelineWith = (mirrors: boolean, foggy: boolean, night: boolean, isUnder: boolean, occ = false, targetFormat: GPUTextureFormat = format, readback = false, useGtao = false, useCluster = false, useGi = false, useRestir = false, useSplitRefl = false, useClusterGobo = false, useCaustics = false) => {
-    const k = shadeKeyOf(mirrors, foggy, night, isUnder, occ, targetFormat, readback, useGtao, useCluster, useGi, useRestir, useSplitRefl, useClusterGobo, useCaustics)
+  const requireShadePipelineWith = (mirrors: boolean, foggy: boolean, night: boolean, isUnder: boolean, occ = false, targetFormat: GPUTextureFormat = format, readback = false, useGtao = false, useCluster = false, useGi = false, useRestir = false, useSplitRefl = false, useClusterGobo = false, useCaustics = false, useStudioPodium = podiumBoot) => {
+    const k = shadeKeyOf(mirrors, foggy, night, isUnder, occ, targetFormat, readback, useGtao, useCluster, useGi, useRestir, useSplitRefl, useClusterGobo, useCaustics, useStudioPodium)
     let p = shadePipelines.get(k)
     if (!p) {
       mark(SHADER_COMPILE)
-      p = device.createRenderPipeline(shadeDesc(shadeModNow, mirrors, foggy, night, isUnder, occ, targetFormat, readback, useGtao, useCluster, useGi, useRestir, useSplitRefl, useClusterGobo, useCaustics))
+      p = device.createRenderPipeline(shadeDesc(shadeModNow, mirrors, foggy, night, isUnder, occ, targetFormat, readback, useGtao, useCluster, useGi, useRestir, useSplitRefl, useClusterGobo, useCaustics, useStudioPodium))
       shadePipelines.set(k, p)
     }
     return p
@@ -4082,7 +4134,7 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
       }
       if (!probeShadeMod || !probeShadeLayout1 || !probeShadeLayout) return
       const s = lastDrawnShade
-      const key = shadeKeyOf(s.mirrors, s.foggy, s.night, s.isUnder, s.occ, s.format, false, s.useGtao, s.useCluster, s.useGi, s.useRestir, s.useSplitRefl, s.useClusterGobo, s.useCaustics)
+      const key = shadeKeyOf(s.mirrors, s.foggy, s.night, s.isUnder, s.occ, s.format, false, s.useGtao, s.useCluster, s.useGi, s.useRestir, s.useSplitRefl, s.useClusterGobo, s.useCaustics, s.useStudioPodium)
       let pipe = probeShadePipelines.get(key)
       if (!pipe) {
         pipe = device.createRenderPipeline({
@@ -4109,6 +4161,7 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
               USE_GROUND_TRAILS: canGroundTrails && groundTrailsEnabled && !s.isUnder && !fastShadeOn ? 1 : 0,
               USE_FOLIAGE_SHADE: foliageShadeEnabled && !s.isUnder && !fastShadeOn ? 1 : 0,
               USE_LAYERED_ASPHALT: detailedRain && !s.isUnder && !fastShadeOn ? 1 : 0,
+              USE_STUDIO_PODIUM: s.useStudioPodium && !s.isUnder ? 1 : 0,
               AUTOTILE: autotileOn ? 1 : 0,
               TERRACE_SUN: TERRACE_SUN_ON ? 1 : 0,
               FAST_SHADE: fastShadeOn ? 1 : 0,
@@ -5038,27 +5091,28 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
         && (flags & (HEAT | COUNT | PICK | PLAIN)) === 0,
       )
       const wantSplitRefl = canSplitRefl && reflPipesReady
+      const wantStudioPodium = !isReadback && !wantUnder && Boolean(podiumBoot || extra?.podiumActive || tubeLights.active || knobs.active)
       let useSplitRefl = wantSplitRefl
       if (wantsMirrors && !wantUnder) {
         const visMirrorsReady = !runCompute || visPipelines.has(visKeyOf(true, useFar, wantUnder))
         if (!visMirrorsReady && !deferWarmThisFrame) warmVis(true, useFar, wantUnder)
-        const wantMirrorFog = wantFog && shadePipelines.has(shadeKeyOf(true, true, wantNight, wantUnder, wantOcc, targetFormat, false, shadeUseGtao, wantClusterShade, runGi, runRestir, wantSplitRefl, wantClusterGobo, wantCaustics))
-        if (visMirrorsReady && shadePipelines.has(shadeKeyOf(true, wantMirrorFog, wantNight, wantUnder, wantOcc, targetFormat, false, shadeUseGtao, wantClusterShade, runGi, runRestir, wantSplitRefl, wantClusterGobo, wantCaustics))) {
+        const wantMirrorFog = wantFog && shadePipelines.has(shadeKeyOf(true, true, wantNight, wantUnder, wantOcc, targetFormat, false, shadeUseGtao, wantClusterShade, runGi, runRestir, wantSplitRefl, wantClusterGobo, wantCaustics, wantStudioPodium))
+        if (visMirrorsReady && shadePipelines.has(shadeKeyOf(true, wantMirrorFog, wantNight, wantUnder, wantOcc, targetFormat, false, shadeUseGtao, wantClusterShade, runGi, runRestir, wantSplitRefl, wantClusterGobo, wantCaustics, wantStudioPodium))) {
           mirrors = true
           mirrorsReady = true
-        } else if (visMirrorsReady && wantOcc && shadePipelines.has(shadeKeyOf(true, false, wantNight, wantUnder, false, targetFormat, false, shadeUseGtao, wantClusterShade, runGi, runRestir, wantSplitRefl, wantClusterGobo, wantCaustics))) {
+        } else if (visMirrorsReady && wantOcc && shadePipelines.has(shadeKeyOf(true, false, wantNight, wantUnder, false, targetFormat, false, shadeUseGtao, wantClusterShade, runGi, runRestir, wantSplitRefl, wantClusterGobo, wantCaustics, wantStudioPodium))) {
           mirrors = true
           useOcc = false
-          if (!deferWarmThisFrame) warmShadeWith(true, false, wantNight, wantUnder, true, undefined, targetFormat, false, shadeUseGtao, wantClusterShade, runGi, runRestir, wantSplitRefl, wantClusterGobo, wantCaustics)
-        } else if (visMirrorsReady && (runGi || runRestir) && shadePipelines.has(shadeKeyOf(true, false, wantNight, wantUnder, wantOcc, targetFormat, false, shadeUseGtao, wantClusterShade, false, false, wantSplitRefl, wantClusterGobo, wantCaustics))) {
+          if (!deferWarmThisFrame) warmShadeWith(true, false, wantNight, wantUnder, true, undefined, targetFormat, false, shadeUseGtao, wantClusterShade, runGi, runRestir, wantSplitRefl, wantClusterGobo, wantCaustics, wantStudioPodium)
+        } else if (visMirrorsReady && (runGi || runRestir) && shadePipelines.has(shadeKeyOf(true, false, wantNight, wantUnder, wantOcc, targetFormat, false, shadeUseGtao, wantClusterShade, false, false, wantSplitRefl, wantClusterGobo, wantCaustics, wantStudioPodium))) {
           // Keep transparent glass alive while the GI/ReSTIR mirrors permutation warms in the background.
           mirrors = true
           useGi = false
           useRestir = false
           runGi = false
           runRestir = false
-          if (!deferWarmThisFrame) warmShadeWith(true, false, wantNight, wantUnder, wantOcc, () => { mirrorsReady = true }, targetFormat, false, shadeUseGtao, wantClusterShade, wantGi, wantRestir, wantSplitRefl, wantClusterGobo, wantCaustics)
-        } else if (visMirrorsReady && wantNight && ((lightsNow() === 0 && screen.up === 0) || day > 0.5) && shadePipelines.has(shadeKeyOf(true, false, false, wantUnder, false, targetFormat, false, shadeUseGtao, false, runGi, false, wantSplitRefl, false, wantCaustics))) {
+          if (!deferWarmThisFrame) warmShadeWith(true, false, wantNight, wantUnder, wantOcc, () => { mirrorsReady = true }, targetFormat, false, shadeUseGtao, wantClusterShade, wantGi, wantRestir, wantSplitRefl, wantClusterGobo, wantCaustics, wantStudioPodium)
+        } else if (visMirrorsReady && wantNight && ((lightsNow() === 0 && screen.up === 0) || day > 0.5) && shadePipelines.has(shadeKeyOf(true, false, false, wantUnder, false, targetFormat, false, shadeUseGtao, false, runGi, false, wantSplitRefl, false, wantCaustics, wantStudioPodium))) {
           // Transient daytime local light or daytime rain onset: keep glass & split reflections alive while night+mirrors warms.
           mirrors = true
           useNight = false
@@ -5067,7 +5121,7 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
           useClusterGobo = false
           useRestir = false
           runRestir = false
-          if (!deferWarmThisFrame) warmShadeWith(true, false, true, wantUnder, wantOcc, () => { mirrorsReady = true }, targetFormat, false, shadeUseGtao, wantClusterShade, wantGi, wantRestir, wantSplitRefl, wantClusterGobo, wantCaustics)
+          if (!deferWarmThisFrame) warmShadeWith(true, false, true, wantUnder, wantOcc, () => { mirrorsReady = true }, targetFormat, false, shadeUseGtao, wantClusterShade, wantGi, wantRestir, wantSplitRefl, wantClusterGobo, wantCaustics, wantStudioPodium)
         } else if (!deferWarmThisFrame) {
           mirrorsStarted = true
           // Avoid compiling a throwaway intermediate mirrors variant while warmSecondary() is actively
@@ -5077,59 +5131,59 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
           // inline-reflection pipelines (with and without local occlusion).
           const waitingForSplit = canSplitRefl && !reflPipesReady && (reflLoading || (wantNight && reflNightLoading))
           if (!skipIntermediate && !waitingForSplit) {
-            warmShadeWith(true, false, wantNight, wantUnder, wantOcc, () => { mirrorsReady = true }, targetFormat, false, shadeUseGtao, wantClusterShade, runGi, runRestir, wantSplitRefl, wantClusterGobo, wantCaustics)
-            if (wantFog) warmShadeWith(true, true, wantNight, wantUnder, wantOcc, () => { mirrorsReady = true }, targetFormat, false, shadeUseGtao, wantClusterShade, runGi, runRestir, wantSplitRefl, wantClusterGobo, wantCaustics)
+            warmShadeWith(true, false, wantNight, wantUnder, wantOcc, () => { mirrorsReady = true }, targetFormat, false, shadeUseGtao, wantClusterShade, runGi, runRestir, wantSplitRefl, wantClusterGobo, wantCaustics, wantStudioPodium)
+            if (wantFog) warmShadeWith(true, true, wantNight, wantUnder, wantOcc, () => { mirrorsReady = true }, targetFormat, false, shadeUseGtao, wantClusterShade, runGi, runRestir, wantSplitRefl, wantClusterGobo, wantCaustics, wantStudioPodium)
           }
         }
       }
       if (!mirrors) useSplitRefl = false
-      if (!mirrors && useOcc && !shadePipelines.has(shadeKeyOf(false, false, useNight, wantUnder, true, targetFormat, false, shadeUseGtao, useCluster, useGi, useRestir, false, useClusterGobo, useCaustics))) {
-        if (!deferWarmThisFrame) warmShadeWith(false, false, useNight, wantUnder, true, undefined, targetFormat, false, shadeUseGtao, useCluster, useGi, useRestir, false, useClusterGobo, useCaustics)
-        if (shadePipelines.has(shadeKeyOf(false, false, useNight, wantUnder, false, targetFormat, false, shadeUseGtao, useCluster, useGi, useRestir, false, useClusterGobo, useCaustics))) {
+      if (!mirrors && useOcc && !shadePipelines.has(shadeKeyOf(false, false, useNight, wantUnder, true, targetFormat, false, shadeUseGtao, useCluster, useGi, useRestir, false, useClusterGobo, useCaustics, wantStudioPodium))) {
+        if (!deferWarmThisFrame) warmShadeWith(false, false, useNight, wantUnder, true, undefined, targetFormat, false, shadeUseGtao, useCluster, useGi, useRestir, false, useClusterGobo, useCaustics, wantStudioPodium)
+        if (shadePipelines.has(shadeKeyOf(false, false, useNight, wantUnder, false, targetFormat, false, shadeUseGtao, useCluster, useGi, useRestir, false, useClusterGobo, useCaustics, wantStudioPodium))) {
           useOcc = false
         }
       }
       let useFog = false
       if (wantFog) {
-        if (shadePipelines.has(shadeKeyOf(mirrors, true, useNight, wantUnder, useOcc, targetFormat, false, shadeUseGtao, useCluster, useGi, useRestir, useSplitRefl, useClusterGobo, useCaustics))) useFog = true
-        else if (!deferWarmThisFrame) warmShadeWith(mirrors, true, useNight, wantUnder, useOcc, undefined, targetFormat, false, shadeUseGtao, useCluster, useGi, useRestir, useSplitRefl, useClusterGobo, useCaustics)
+        if (shadePipelines.has(shadeKeyOf(mirrors, true, useNight, wantUnder, useOcc, targetFormat, false, shadeUseGtao, useCluster, useGi, useRestir, useSplitRefl, useClusterGobo, useCaustics, wantStudioPodium))) useFog = true
+        else if (!deferWarmThisFrame) warmShadeWith(mirrors, true, useNight, wantUnder, useOcc, undefined, targetFormat, false, shadeUseGtao, useCluster, useGi, useRestir, useSplitRefl, useClusterGobo, useCaustics, wantStudioPodium)
       }
       // On the plain fallback path, keep reusing an already-cached simpler pipeline while upgraded
       // GTAO / GI / ReSTIR / cluster / caustics (or transient daytime local-light night) permutations
       // compile asynchronously (zero sync stall in frame()).
       if (!isReadback && !wantUnder && !mirrors) {
-        const fullPlainKey = shadeKeyOf(false, useFog, useNight, false, useOcc, targetFormat, false, shadeUseGtao, useCluster, useGi, useRestir, false, useClusterGobo, useCaustics)
+        const fullPlainKey = shadeKeyOf(false, useFog, useNight, false, useOcc, targetFormat, false, shadeUseGtao, useCluster, useGi, useRestir, false, useClusterGobo, useCaustics, wantStudioPodium)
         if (!shadePipelines.has(fullPlainKey)) {
           const transientDayLight = useNight && ((lightsNow() === 0 && screen.up === 0) || day > 0.5)
           const hasUpgrades = useCluster || useClusterGobo || useGi || useRestir || useCaustics
-          const gtaoPlainKey = hasUpgrades ? shadeKeyOf(false, useFog, useNight, false, useOcc, targetFormat, false, shadeUseGtao, false, false, false, false, false, false) : ''
-          const basePlainKey = (hasUpgrades || shadeUseGtao) ? shadeKeyOf(false, useFog, useNight, false, useOcc, targetFormat, false, false, false, false, false, false, false, false) : ''
-          const dayGtaoKey = transientDayLight ? shadeKeyOf(false, useFog, false, false, false, targetFormat, false, shadeUseGtao, false, false, false, false, false, false) : ''
-          const dayBaseKey = transientDayLight ? shadeKeyOf(false, useFog, false, false, false, targetFormat, false, false, false, false, false, false, false, false) : ''
+          const gtaoPlainKey = hasUpgrades ? shadeKeyOf(false, useFog, useNight, false, useOcc, targetFormat, false, shadeUseGtao, false, false, false, false, false, false, wantStudioPodium) : ''
+          const basePlainKey = (hasUpgrades || shadeUseGtao) ? shadeKeyOf(false, useFog, useNight, false, useOcc, targetFormat, false, false, false, false, false, false, false, false, wantStudioPodium) : ''
+          const dayGtaoKey = transientDayLight ? shadeKeyOf(false, useFog, false, false, false, targetFormat, false, shadeUseGtao, false, false, false, false, false, false, wantStudioPodium) : ''
+          const dayBaseKey = transientDayLight ? shadeKeyOf(false, useFog, false, false, false, targetFormat, false, false, false, false, false, false, false, false, wantStudioPodium) : ''
           if (gtaoPlainKey && shadePipelines.has(gtaoPlainKey)) {
             if (!deferWarmThisFrame && !(wantsMirrors && secondaryWarmStarted)) {
-              warmShadeWith(false, useFog, useNight, false, useOcc, undefined, targetFormat, false, shadeUseGtao, useCluster, useGi, useRestir, false, useClusterGobo, useCaustics)
+              warmShadeWith(false, useFog, useNight, false, useOcc, undefined, targetFormat, false, shadeUseGtao, useCluster, useGi, useRestir, false, useClusterGobo, useCaustics, wantStudioPodium)
             }
             useCluster = false; useClusterGobo = false; useGi = false; useRestir = false; useCaustics = false; runGi = false; runRestir = false
           } else if (basePlainKey && shadePipelines.has(basePlainKey)) {
             if (!deferWarmThisFrame && !(wantsMirrors && secondaryWarmStarted)) {
-              warmShadeWith(false, useFog, useNight, false, useOcc, undefined, targetFormat, false, shadeUseGtao, useCluster, useGi, useRestir, false, useClusterGobo, useCaustics)
+              warmShadeWith(false, useFog, useNight, false, useOcc, undefined, targetFormat, false, shadeUseGtao, useCluster, useGi, useRestir, false, useClusterGobo, useCaustics, wantStudioPodium)
             }
             shadeUseGtao = false; runGtao = false; useCluster = false; useClusterGobo = false; useGi = false; useRestir = false; useCaustics = false; runGi = false; runRestir = false
           } else if (dayGtaoKey && shadePipelines.has(dayGtaoKey)) {
             if (!deferWarmThisFrame && !(wantsMirrors && secondaryWarmStarted)) {
-              warmShadeWith(false, useFog, true, false, useOcc, undefined, targetFormat, false, shadeUseGtao, useCluster, useGi, useRestir, false, useClusterGobo, useCaustics)
+              warmShadeWith(false, useFog, true, false, useOcc, undefined, targetFormat, false, shadeUseGtao, useCluster, useGi, useRestir, false, useClusterGobo, useCaustics, wantStudioPodium)
             }
             useNight = false; useOcc = false; useCluster = false; useClusterGobo = false; useGi = false; useRestir = false; useCaustics = false; runGi = false; runRestir = false
           } else if (dayBaseKey && shadePipelines.has(dayBaseKey)) {
             if (!deferWarmThisFrame && !(wantsMirrors && secondaryWarmStarted)) {
-              warmShadeWith(false, useFog, true, false, useOcc, undefined, targetFormat, false, shadeUseGtao, useCluster, useGi, useRestir, false, useClusterGobo, useCaustics)
+              warmShadeWith(false, useFog, true, false, useOcc, undefined, targetFormat, false, shadeUseGtao, useCluster, useGi, useRestir, false, useClusterGobo, useCaustics, wantStudioPodium)
             }
             useNight = false; useOcc = false; shadeUseGtao = false; runGtao = false; useCluster = false; useClusterGobo = false; useGi = false; useRestir = false; useCaustics = false; runGi = false; runRestir = false
           }
         }
       }
-      const wantShadeKey = shadeKeyOf(mirrors, useFog, useNight, wantUnder, useOcc, targetFormat, isReadback, shadeUseGtao, useCluster, useGi, useRestir, useSplitRefl, useClusterGobo, useCaustics)
+      const wantShadeKey = shadeKeyOf(mirrors, useFog, useNight, wantUnder, useOcc, targetFormat, isReadback, shadeUseGtao, useCluster, useGi, useRestir, useSplitRefl, useClusterGobo, useCaustics, wantStudioPodium)
       let activeShade = shadePipelines.get(wantShadeKey)
       const canReuseLast = !isReadback
         && !wantUnder
@@ -5138,13 +5192,13 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
         && (!runCompute || !lastDrawnShade.mirrors || visPipelines.has(visKeyOf(true, useFar, wantUnder)))
         && (
           !activeShade
-          || (coldShadePending && lastDrawnShade.useFastShade === fastShadeOn && lastDrawnShade.useAutotile === autotileOn && lastDrawnShade.useDetailedRain === detailedRain)
+          || (coldShadePending && lastDrawnShade.useFastShade === fastShadeOn && lastDrawnShade.useAutotile === autotileOn && lastDrawnShade.useDetailedRain === detailedRain && lastDrawnShade.useStudioPodium === wantStudioPodium)
         )
       if (canReuseLast && (!activeShade || !drawnShadePipelines.has(activeShade))) {
         // Pace cold `march-shade` Metal specialization to one pipeline per GPU drain and compile missing
         // interactive variants asynchronously while reusing the last compatible pipeline so the thread never stalls (#431, #903).
         if (!activeShade && !deferWarmThisFrame) {
-          warmShadeWith(mirrors, useFog, useNight, wantUnder, useOcc, undefined, targetFormat, false, shadeUseGtao, useCluster, useGi, useRestir, useSplitRefl, useClusterGobo, useCaustics)
+          warmShadeWith(mirrors, useFog, useNight, wantUnder, useOcc, undefined, targetFormat, false, shadeUseGtao, useCluster, useGi, useRestir, useSplitRefl, useClusterGobo, useCaustics, wantStudioPodium)
         }
         activeShade = lastDrawnShade!.pipeline
         lastShadeWanted = false
@@ -5160,7 +5214,7 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
         useSplitRefl = lastDrawnShade!.useSplitRefl
         useCaustics = lastDrawnShade!.useCaustics
       } else {
-        if (!activeShade) activeShade = requireShadePipelineWith(mirrors, useFog, useNight, wantUnder, useOcc, targetFormat, isReadback, shadeUseGtao, useCluster, useGi, useRestir, useSplitRefl, useClusterGobo, useCaustics)
+        if (!activeShade) activeShade = requireShadePipelineWith(mirrors, useFog, useNight, wantUnder, useOcc, targetFormat, isReadback, shadeUseGtao, useCluster, useGi, useRestir, useSplitRefl, useClusterGobo, useCaustics, wantStudioPodium)
         if (!isReadback && !wantUnder) {
           lastShadeKey = wantShadeKey; lastShadeWanted = true
           if (!drawnShadePipelines.has(activeShade)) {
@@ -5177,7 +5231,7 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
               })
             }
           }
-          lastDrawnShade = { pipeline: activeShade, mirrors, foggy: useFog, night: useNight, isUnder: wantUnder, occ: useOcc, useGtao: shadeUseGtao, useCluster, useClusterGobo, useGi, useRestir, useSplitRefl: mirrors && useSplitRefl, useCaustics, useFastShade: fastShadeOn, useAutotile: autotileOn, useDetailedRain: detailedRain, format: targetFormat }
+          lastDrawnShade = { pipeline: activeShade, mirrors, foggy: useFog, night: useNight, isUnder: wantUnder, occ: useOcc, useGtao: shadeUseGtao, useCluster, useClusterGobo, useGi, useRestir, useSplitRefl: mirrors && useSplitRefl, useCaustics, useFastShade: fastShadeOn, useAutotile: autotileOn, useDetailedRain: detailedRain, useStudioPodium: wantStudioPodium, format: targetFormat }
         }
       }
 
