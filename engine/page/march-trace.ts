@@ -1105,7 +1105,7 @@ fn march(ro: vec3f, rd: vec3f, t0: f32, level0: u32, most: u32, wide: f32, sprea
         let info = pool[node + 3u];
         let m = meet(vec3f(kLeaf * 4 + vec3i((vec3u(info) >> vec3u(16u, 18u, 20u)) & vec3u(3u))), vec3f(kLeaf * 4 + vec3i(((vec3u(info) >> vec3u(22u, 24u, 26u)) & vec3u(3u)) + 1u)), q0, k);
         let enter = max(m.near.x, max(m.near.y, m.near.z));
-        ${withWindFoliage ? `let isFoliageBrick = L == 0u && !through && !plain && (g.flags & 16u) == 0u && windU.foliageParams.x > 0.01 && t < windU.foliageParams.y && (info & 15u) == 13u && width <= 2.5;
+        ${withWindFoliage ? `let isFoliageBrick = USE_FOLIAGE_WARP && L == 0u && !through && !plain && (g.flags & 16u) == 0u && windU.foliageParams.x > 0.01 && t < windU.foliageParams.y && (info & 15u) == 13u && width <= 2.5;
         if (isFoliageBrick) {
           let isUni = (info & UNIFORM) != 0u;
           var bEnter = max(enter, t);
@@ -1316,6 +1316,7 @@ var<workgroup> wgBase: u32;
 override MIRRORS: bool = true;
 override FAR_MODEL: bool = false;
 override UNDERWATER: bool = false;
+override USE_FOLIAGE_WARP: bool = false;
 
 ${treeCommonWgsl(world)}
 ${VIS_PACK_WGSL}
@@ -1591,7 +1592,7 @@ fn cs_vis_flat(
 
           let allFoliageL0 = allHit && !anyPane && !anyFine && l00 == 0u && l10 == 0u && l01 == 0u && l11 == 0u
             && ((v00.w & 15u) == 13u) && ((v10.w & 15u) == 13u) && ((v01.w & 15u) == 13u) && ((v11.w & 15u) == 13u);
-          if (allFoliageL0 && windU.foliageParams.x > 0.01) {
+          if (USE_FOLIAGE_WARP && allFoliageL0 && windU.foliageParams.x > 0.01) {
             let t00 = shVis1[idx00].x;
             let t10 = shVis1[idx00 + 1u].x;
             let t01 = shVis1[idx00 + 5u].x;
@@ -1677,7 +1678,7 @@ fn cs_vis_flat(
                       let hitKind = kindExactAt(localCell, l00);
                       if (hitKind != 0u && (hitKind & 64u) == 0u && !(MIRRORS && (hitKind & 15u) == 11u && l00 <= 1u) && !solidAt(frontCell, l00)) {
                         work = 1u;
-                        let flatMeta = select(0.0, shVis1[idx00].z, (hitKind & 15u) == 13u && l00 == 0u);
+                        let flatMeta = select(0.0, shVis1[idx00].z, USE_FOLIAGE_WARP && (hitKind & 15u) == 13u && l00 == 0u);
                         storeOpaque(vec2i(px), rd, localCell + lv.cells, l00, hitKind, f00, tPlane, flatMeta);
                         resolved = true;
                       }

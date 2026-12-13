@@ -1545,6 +1545,13 @@ export interface MarcherOptions {
   readonly eagerRestir?: boolean
   /** Keep night split-reflection & env-probe pipelines awaited when starting at dusk/night. */
   readonly eagerNight?: boolean
+  /** True on phone / constrained mobile form-factors: compiles out Track C shader blocks & foliage warp (#1594). */
+  readonly phone?: boolean
+  /** Optional explicit overrides for Track C WGSL compile-time constants (#1594). */
+  readonly brickSurface?: boolean
+  readonly groundTrails?: boolean
+  readonly foliageShade?: boolean
+  readonly foliageWarp?: boolean
 }
 
 export interface Moon {
@@ -1664,6 +1671,8 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
   // Dynamic import after march.ts module init completes avoids the water.ts -> march.ts top-level TDZ cycle.
   const { WATER_CAUSTICS_WGSL, waterCausticsBinding, createWaterCausticsUniforms, WATER_CAUSTICS_BYTES } = await import('./water.ts')
 
+  const isPhone = options?.phone ?? (DEVICE === 'phone')
+  let detailedRain = !isPhone
   let gtaoWanted: boolean = options?.gtao ?? (gtaoQuery === '1' || (gtaoQuery !== '0' && BUDGET.gtao))
   const giOn = options?.gi ?? (giQuery === '1' || (giQuery !== '0' && BUDGET.gi))
   let fastShadeOn: boolean = options?.fastShade ?? (fastShadeQuery === '1' || (fastShadeQuery !== '0' && BUDGET.fastShade))
@@ -1671,6 +1680,10 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
   let taaMetaOn: boolean = options?.taaMeta ?? BUDGET.taaMeta
   const sparseVisInit: boolean = options?.sparseVis ?? BUDGET.sparseVis
   let splitReflOn: boolean = (options?.splitRefl ?? (SPLIT_REFL_ASKED && sparseVisInit && BUDGET.splitRefl)) && hasCompute && !behind
+  const brickSurfaceEnabled = (options?.brickSurface ?? !isPhone) && hasCompute
+  const groundTrailsEnabled = (options?.groundTrails ?? !isPhone) && hasCompute
+  const foliageShadeEnabled = options?.foliageShade ?? !isPhone
+  const foliageWarpEnabled = (options?.foliageWarp ?? !isPhone) && hasCompute
 
   const traceDeps: TraceCodeDeps = { GLOBALS, HANDOVER, EDITED, GLASS, LIT_LETTERS, EDITS, TRIES, THROUGH, PANES, INLOOP }
   const shadeDepsFor = (useF16: boolean): ShadeCodeDeps => ({
@@ -1965,56 +1978,56 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
   const sunLayout = device.createPipelineLayout({ bindGroupLayouts: [sunLayout0, sunLayout1] })
 
   // ── Compute pipeline caches (Pass 0 beam & Pass 1 vis) ──
-  const visKeyOf = (mirrors: boolean, far: boolean, isUnder: boolean) =>
-    `${(mirrors ? 1 : 0) | (far ? 2 : 0) | (isUnder ? 4 : 0)}`
-  const visDesc = (mod: GPUShaderModule, mirrors: boolean, far: boolean, isUnder: boolean): GPUComputePipelineDescriptor => ({
-    label: `march-vis${mirrors ? '' : ' plain'}${far ? ' far' : ''}${isUnder ? ' under' : ''}`,
+  const visKeyOf = (mirrors: boolean, far: boolean, isUnder: boolean, foliageWarp = false) =>
+    `${(mirrors ? 1 : 0) | (far ? 2 : 0) | (isUnder ? 4 : 0) | (foliageWarp ? 8 : 0)}`
+  const visDesc = (mod: GPUShaderModule, mirrors: boolean, far: boolean, isUnder: boolean, foliageWarp = false): GPUComputePipelineDescriptor => ({
+    label: `march-vis${mirrors ? '' : ' plain'}${far ? ' far' : ''}${isUnder ? ' under' : ''}${foliageWarp ? ' warp' : ''}`,
     layout: visLayout,
     compute: {
       module: mod,
       entryPoint: 'cs_vis',
-      constants: { MIRRORS: mirrors ? 1 : 0, FAR_MODEL: far ? 1 : 0, UNDERWATER: isUnder ? 1 : 0 },
+      constants: { MIRRORS: mirrors ? 1 : 0, FAR_MODEL: far ? 1 : 0, UNDERWATER: isUnder ? 1 : 0, USE_FOLIAGE_WARP: foliageWarp ? 1 : 0 },
     },
   })
-  const visCoarseDesc = (mod: GPUShaderModule, mirrors: boolean, far: boolean, isUnder: boolean): GPUComputePipelineDescriptor => ({
-    label: `march-vis-coarse${mirrors ? '' : ' plain'}${far ? ' far' : ''}${isUnder ? ' under' : ''}`,
+  const visCoarseDesc = (mod: GPUShaderModule, mirrors: boolean, far: boolean, isUnder: boolean, foliageWarp = false): GPUComputePipelineDescriptor => ({
+    label: `march-vis-coarse${mirrors ? '' : ' plain'}${far ? ' far' : ''}${isUnder ? ' under' : ''}${foliageWarp ? ' warp' : ''}`,
     layout: visLayout,
     compute: {
       module: mod,
       entryPoint: 'cs_vis_coarse',
-      constants: { MIRRORS: mirrors ? 1 : 0, FAR_MODEL: far ? 1 : 0, UNDERWATER: isUnder ? 1 : 0 },
+      constants: { MIRRORS: mirrors ? 1 : 0, FAR_MODEL: far ? 1 : 0, UNDERWATER: isUnder ? 1 : 0, USE_FOLIAGE_WARP: foliageWarp ? 1 : 0 },
     },
   })
-  const visFlatDesc = (mod: GPUShaderModule, mirrors: boolean, far: boolean, isUnder: boolean): GPUComputePipelineDescriptor => ({
-    label: `march-vis-flat${mirrors ? '' : ' plain'}${far ? ' far' : ''}${isUnder ? ' under' : ''}`,
+  const visFlatDesc = (mod: GPUShaderModule, mirrors: boolean, far: boolean, isUnder: boolean, foliageWarp = false): GPUComputePipelineDescriptor => ({
+    label: `march-vis-flat${mirrors ? '' : ' plain'}${far ? ' far' : ''}${isUnder ? ' under' : ''}${foliageWarp ? ' warp' : ''}`,
     layout: visFlatLayout,
     compute: {
       module: mod,
       entryPoint: 'cs_vis_flat',
-      constants: { MIRRORS: mirrors ? 1 : 0, FAR_MODEL: far ? 1 : 0, UNDERWATER: isUnder ? 1 : 0 },
+      constants: { MIRRORS: mirrors ? 1 : 0, FAR_MODEL: far ? 1 : 0, UNDERWATER: isUnder ? 1 : 0, USE_FOLIAGE_WARP: foliageWarp ? 1 : 0 },
     },
   })
-  const visEdgeDesc = (mod: GPUShaderModule, mirrors: boolean, far: boolean, isUnder: boolean): GPUComputePipelineDescriptor => ({
-    label: `march-vis-edges${mirrors ? '' : ' plain'}${far ? ' far' : ''}${isUnder ? ' under' : ''}`,
+  const visEdgeDesc = (mod: GPUShaderModule, mirrors: boolean, far: boolean, isUnder: boolean, foliageWarp = false): GPUComputePipelineDescriptor => ({
+    label: `march-vis-edges${mirrors ? '' : ' plain'}${far ? ' far' : ''}${isUnder ? ' under' : ''}${foliageWarp ? ' warp' : ''}`,
     layout: visEdgeLayout,
     compute: {
       module: mod,
       entryPoint: 'cs_vis_edges',
-      constants: { MIRRORS: mirrors ? 1 : 0, FAR_MODEL: far ? 1 : 0, UNDERWATER: isUnder ? 1 : 0 },
+      constants: { MIRRORS: mirrors ? 1 : 0, FAR_MODEL: far ? 1 : 0, UNDERWATER: isUnder ? 1 : 0, USE_FOLIAGE_WARP: foliageWarp ? 1 : 0 },
     },
   })
   const makeBeamPipeline = (mod: GPUShaderModule | null) =>
     mod && hasCompute ? device.createComputePipelineAsync({ label: 'march-beam', layout: beamLayout, compute: { module: mod, entryPoint: 'cs_beam' } }) : Promise.resolve(null)
   const makeVisPodiumPipeline = (mod: GPUShaderModule | null) =>
     mod && hasCompute ? device.createComputePipelineAsync({ label: 'march-vis-podium', layout: visLayout, compute: { module: mod, entryPoint: 'cs_vis_podium' } }) : Promise.resolve(null)
-  const makeVisPipeline = (mod: GPUShaderModule | null, mirrors: boolean, far = false, isUnder = false) =>
-    mod && hasCompute ? device.createComputePipelineAsync(visDesc(mod, mirrors, far, isUnder)) : Promise.resolve(null)
-  const makeVisCoarsePipeline = (mod: GPUShaderModule | null, mirrors: boolean, far = false, isUnder = false) =>
-    mod && hasCompute ? device.createComputePipelineAsync(visCoarseDesc(mod, mirrors, far, isUnder)) : Promise.resolve(null)
-  const makeVisFlatPipeline = (mod: GPUShaderModule | null, mirrors: boolean, far = false, isUnder = false) =>
-    mod && hasCompute ? device.createComputePipelineAsync(visFlatDesc(mod, mirrors, far, isUnder)) : Promise.resolve(null)
-  const makeVisEdgePipeline = (mod: GPUShaderModule | null, mirrors: boolean, far = false, isUnder = false) =>
-    mod && hasCompute ? device.createComputePipelineAsync(visEdgeDesc(mod, mirrors, far, isUnder)) : Promise.resolve(null)
+  const makeVisPipeline = (mod: GPUShaderModule | null, mirrors: boolean, far = false, isUnder = false, foliageWarp = false) =>
+    mod && hasCompute ? device.createComputePipelineAsync(visDesc(mod, mirrors, far, isUnder, foliageWarp)) : Promise.resolve(null)
+  const makeVisCoarsePipeline = (mod: GPUShaderModule | null, mirrors: boolean, far = false, isUnder = false, foliageWarp = false) =>
+    mod && hasCompute ? device.createComputePipelineAsync(visCoarseDesc(mod, mirrors, far, isUnder, foliageWarp)) : Promise.resolve(null)
+  const makeVisFlatPipeline = (mod: GPUShaderModule | null, mirrors: boolean, far = false, isUnder = false, foliageWarp = false) =>
+    mod && hasCompute ? device.createComputePipelineAsync(visFlatDesc(mod, mirrors, far, isUnder, foliageWarp)) : Promise.resolve(null)
+  const makeVisEdgePipeline = (mod: GPUShaderModule | null, mirrors: boolean, far = false, isUnder = false, foliageWarp = false) =>
+    mod && hasCompute ? device.createComputePipelineAsync(visEdgeDesc(mod, mirrors, far, isUnder, foliageWarp)) : Promise.resolve(null)
   const makeHalfGbufPipeline = (mod: GPUShaderModule | null) =>
     mod && hasCompute
       ? device.createRenderPipelineAsync({
@@ -2077,7 +2090,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
   // ── Deferred Shade pipeline cache (Pass 2: no FAR_MODEL permutation needed!) ──
   const defaultSplitRefl = (mirrors: boolean) => mirrors && splitReflOn && hasCompute && !behind
   const shadeKeyOf = (mirrors: boolean, foggy: boolean, night: boolean, isUnder: boolean, occ = false, targetFormat: GPUTextureFormat = format, readback = false, useGtao = false, useCluster = false, useGi = false, useRestir = false, useSplitRefl = false, useClusterGobo = false, useCaustics = false) =>
-    `${targetFormat}:${readback ? 'rb:' : ''}${(mirrors ? 1 : 0) | (foggy ? 2 : 0) | (night ? 4 : 0) | (isUnder ? 8 : 0) | (occ ? 16 : 0) | (useGtao ? 32 : 0) | (useCluster ? 64 : 0) | (useGi ? 128 : 0) | (useRestir ? 256 : 0) | (mirrors && useSplitRefl && !isUnder && !readback ? 512 : 0) | (useCluster && useClusterGobo && night && !isUnder && !readback && !fastShadeOn ? 1024 : 0) | (useCaustics && !isUnder && !readback ? 2048 : 0) | (fastShadeOn ? 4096 : 0) | (autotileOn ? 8192 : 0)}`
+    `${targetFormat}:${readback ? 'rb:' : ''}${(mirrors ? 1 : 0) | (foggy ? 2 : 0) | (night ? 4 : 0) | (isUnder ? 8 : 0) | (occ ? 16 : 0) | (useGtao ? 32 : 0) | (useCluster ? 64 : 0) | (useGi ? 128 : 0) | (useRestir ? 256 : 0) | (mirrors && useSplitRefl && !isUnder && !readback ? 512 : 0) | (useCluster && useClusterGobo && night && !isUnder && !readback && !fastShadeOn ? 1024 : 0) | (useCaustics && !isUnder && !readback ? 2048 : 0) | (fastShadeOn ? 4096 : 0) | (autotileOn ? 8192 : 0) | (detailedRain && !fastShadeOn && !isUnder && !readback ? 16384 : 0)}`
   const shadeLabel = (mirrors: boolean, foggy: boolean, night: boolean, isUnder: boolean, occ: boolean, targetFormat: GPUTextureFormat, readback: boolean, useGtao: boolean, useCluster: boolean, useGi: boolean, useRestir: boolean, useSplitRefl: boolean, useClusterGobo = false, useCaustics = false) => {
     const sr = mirrors && useSplitRefl && !isUnder && !readback
     const cg = useCluster && useClusterGobo && night && !isUnder && !readback && !fastShadeOn
@@ -2113,6 +2126,10 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
         USE_RESTIR: useRestir && night && !isUnder && !readback ? 1 : 0,
         USE_WATER_CAUSTICS: useCaustics && !isUnder && !readback ? 1 : 0,
         USE_VOL_CLOUDS: !isUnder && !readback && !fastShadeOn ? 1 : 0,
+        USE_BRICK_SURFACE: brickSurfaceEnabled && !isUnder && !readback && !fastShadeOn ? 1 : 0,
+        USE_GROUND_TRAILS: canGroundTrails && groundTrailsEnabled && !isUnder && !readback && !fastShadeOn ? 1 : 0,
+        USE_FOLIAGE_SHADE: foliageShadeEnabled && !isUnder && !readback && !fastShadeOn ? 1 : 0,
+        USE_LAYERED_ASPHALT: detailedRain && !isUnder && !readback && !fastShadeOn ? 1 : 0,
         AUTOTILE: autotileOn ? 1 : 0,
         TERRACE_SUN: TERRACE_SUN_ON ? 1 : 0,
         FAST_SHADE: fastShadeOn ? 1 : 0,
@@ -2375,10 +2392,12 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
   let marchDestroyed = false
   let gtaoPass: GtaoPass | null = initGtao
   let gtaoGrowing: Promise<void> | null = null
+  let gtaoFailed = false
   let voxelizer: WorldVoxelizer | null = initVoxelizer
   let voxelizerLoading: Promise<void> | null = null
+  let voxelizerFailed = false
   const ensureVoxelizer = () => {
-    if (marchDestroyed || !hasCompute || behind || voxelizer || voxelizerLoading) return
+    if (marchDestroyed || !hasCompute || behind || voxelizer || voxelizerLoading || voxelizerFailed) return
     voxelizerLoading = import('./gi-world.ts').then(({ createWorldVoxelizer }) => createWorldVoxelizer(
       device,
       world,
@@ -2393,7 +2412,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
           warmShade(true, false, false, under, false, undefined, format, false, defaultUseGtao(), false, true, false)
         }
       },
-      (error: unknown) => { console.error('WorldVoxelizer lazy init failed', error) },
+      (error: unknown) => { voxelizerFailed = true; console.error('WorldVoxelizer lazy init failed', error) },
     ).finally(() => { voxelizerLoading = null })
   }
   let lastGtaoRan = false
@@ -2472,6 +2491,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
     useCaustics: boolean
     useFastShade: boolean
     useAutotile: boolean
+    useDetailedRain: boolean
     format: GPUTextureFormat
   } | null = null
   let probeShadeMod: GPUShaderModule | null = null
@@ -2481,15 +2501,15 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
   let mirrorsStarted = bootMirrors
   let mirrorsReady = bootMirrors
 
-  const warmSparseVis = (mirrors: boolean, far: boolean, isUnder: boolean) => {
+  const warmSparseVis = (mirrors: boolean, far: boolean, isUnder: boolean, foliageWarp = false) => {
     if (!hasCompute || !visModNow || !sparseVisOn || isUnder) return
-    const k = visKeyOf(mirrors, far, isUnder)
+    const k = visKeyOf(mirrors, far, isUnder, foliageWarp)
     if ((visCoarsePipelines.has(k) && visFlatPipelines.has(k) && visEdgePipelines.has(k)) || visSparseMaking.has(k)) return
     const of = visModNow
     const p = Promise.all([
-      makeVisCoarsePipeline(of, mirrors, far, isUnder),
-      makeVisFlatPipeline(of, mirrors, far, isUnder),
-      makeVisEdgePipeline(of, mirrors, far, isUnder),
+      makeVisCoarsePipeline(of, mirrors, far, isUnder, foliageWarp),
+      makeVisFlatPipeline(of, mirrors, far, isUnder, foliageWarp),
+      makeVisEdgePipeline(of, mirrors, far, isUnder, foliageWarp),
     ]).then(
       ([coarse, flat, edge]) => {
         if (coarse && flat && edge && of === visModNow) {
@@ -2503,24 +2523,24 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
     visSparseMaking.set(k, p)
   }
 
-  const warmVis = (mirrors: boolean, far: boolean, isUnder: boolean) => {
+  const warmVis = (mirrors: boolean, far: boolean, isUnder: boolean, foliageWarp = false) => {
     if (!hasCompute || !visModNow) return
-    warmSparseVis(mirrors, far, isUnder)
-    const k = visKeyOf(mirrors, far, isUnder)
+    warmSparseVis(mirrors, far, isUnder, foliageWarp)
+    const k = visKeyOf(mirrors, far, isUnder, foliageWarp)
     if (visPipelines.has(k) || visMaking.has(k)) return
     const of = visModNow
-    const p = makeVisPipeline(of, mirrors, far, isUnder).then(
+    const p = makeVisPipeline(of, mirrors, far, isUnder, foliageWarp).then(
       (ready) => { if (ready && of === visModNow && !visPipelines.has(k)) visPipelines.set(k, ready) },
       (error: unknown) => { console.error('The vis compute pipeline could not be compiled', error) },
     ).finally(() => { if (visMaking.get(k) === p) visMaking.delete(k) })
     visMaking.set(k, p)
   }
-  const requireVisPipeline = (mirrors: boolean, far: boolean, isUnder: boolean) => {
-    const k = visKeyOf(mirrors, far, isUnder)
+  const requireVisPipeline = (mirrors: boolean, far: boolean, isUnder: boolean, foliageWarp = false) => {
+    const k = visKeyOf(mirrors, far, isUnder, foliageWarp)
     let p = visPipelines.get(k)
     if (!p && visModNow) {
       mark(SHADER_COMPILE)
-      p = device.createComputePipeline(visDesc(visModNow, mirrors, far, isUnder))
+      p = device.createComputePipeline(visDesc(visModNow, mirrors, far, isUnder, foliageWarp))
       visPipelines.set(k, p)
     }
     return p!
@@ -2647,7 +2667,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
   }
 
   const ensureGtaoSize = (needW: number, needH: number) => {
-    if (marchDestroyed || !gtaoWanted || !hasCompute || behind || gtaoGrowing) return
+    if (marchDestroyed || !gtaoWanted || !hasCompute || behind || gtaoGrowing || gtaoFailed) return
     if (gtaoPass && needW <= gtaoMax[0] && needH <= gtaoMax[1]) return
     const nextMax: [number, number] = [Math.max(gtaoMax[0], needW), Math.max(gtaoMax[1], needH)]
     gtaoGrowing = import('./gtao.ts')
@@ -2665,7 +2685,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
             else oldPass.destroy()
           }
         },
-        (error: unknown) => { console.error('GTAO init/resize failed', error) },
+        (error: unknown) => { gtaoFailed = true; console.error('GTAO init/resize failed', error) },
       ).finally(() => { gtaoGrowing = null })
   }
 
@@ -3059,11 +3079,28 @@ fn clayNormal(p: vec3f) -> vec3f {
   const screen = { texture: screenTexture, view: screenTexture.createView(), up: 0, moon: 0, sky: false, portal: false, rect: [0, 0, 1, 1] as [number, number, number, number] }
   const roadBuffer = device.createBuffer({ label: 'road survey', size: world.options.surveyedWalls ? (WALL_AT + WALL_WORDS) * 4 : 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
   const noWalk = new Float32Array(4)
-  let detailedRain = DEVICE !== 'phone'
-  const runoff = world.options.surveyedWalls && detailedRain && hasCompute && !behind
-    ? await createRoadRunoff(device, world, globals, roadBuffer, sunMaps.all, GLOBALS + treeCommonWgsl(world) + SKY_COLUMN + SUNLIT + ROAD_BASIS)
+  const fallbackWaterMap = device.createBuffer({ label: 'march-water-fallback', size: ROAD_WATER_BYTES, usage: GPUBufferUsage.UNIFORM })
+  const runoffCommon = () => GLOBALS + treeCommonWgsl(world) + SKY_COLUMN + SUNLIT + ROAD_BASIS
+  let runoff: Awaited<ReturnType<typeof createRoadRunoff>> | null = world.options.surveyedWalls && detailedRain && hasCompute && !behind && !deferNonCritical
+    ? await createRoadRunoff(device, world, globals, roadBuffer, sunMaps.all, runoffCommon())
     : null
-  const waterMap = runoff?.map ?? device.createBuffer({ size: ROAD_WATER_BYTES, usage: GPUBufferUsage.UNIFORM })
+  let runoffLoading: Promise<void> | null = null
+  let runoffFailed = false
+  let pendingRunoffParked: Parameters<Marcher['roadWeather']>[0] = undefined
+  const ensureRunoff = () => {
+    if (marchDestroyed || !world.options.surveyedWalls || !detailedRain || !hasCompute || behind || runoff || runoffLoading || runoffFailed) return
+    runoffLoading = createRoadRunoff(device, world, globals, roadBuffer, sunMaps.all, runoffCommon()).then(
+      (r) => {
+        if (marchDestroyed) { r.destroy(); return }
+        runoff = r
+        runoff.parked = pendingRunoffParked
+        shadeBind0 = makeShadeBind0()
+        if (reflWorldBind0) reflWorldBind0 = makeReflWorldBind0()
+      },
+      (err: unknown) => { runoffFailed = true; console.warn('road-runoff lazy init failed:', err) },
+    ).finally(() => { runoffLoading = null })
+  }
+  const activeWaterMap = () => runoff?.map ?? fallbackWaterMap
   let marksBuffer = device.createBuffer({ label: 'marks', size: 32, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
   const localLights = createLocalLights(device)
   const tubeLights = createTubeLights(device, format)
@@ -3336,7 +3373,7 @@ fn clayNormal(p: vec3f) -> vec3f {
       { binding: 7, resource: { buffer: localLights.buffer } },
       { binding: 8, resource: { buffer: tubeLights.buffer } },
       { binding: 9, resource: { buffer: knobs.buffer } },
-      { binding: 10, resource: { buffer: waterMap } },
+      { binding: 10, resource: { buffer: activeWaterMap() } },
     ],
   })
   const makeSunBind0 = () => device.createBindGroup({
@@ -3352,7 +3389,7 @@ fn clayNormal(p: vec3f) -> vec3f {
       { binding: 2, resource: { buffer: world.topBuffer } },
       { binding: 3, resource: { buffer: looks } },
       { binding: 4, resource: sunMaps.all },
-      { binding: 10, resource: { buffer: waterMap } },
+      { binding: 10, resource: { buffer: activeWaterMap() } },
     ],
   })
   const makeReflSkyBind2 = () => device.createBindGroup({
@@ -4064,6 +4101,10 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
               USE_GI: s.useGi && !s.isUnder ? 1 : 0,
               USE_RESTIR: s.useRestir && s.night && !s.isUnder ? 1 : 0,
               USE_WATER_CAUSTICS: s.useCaustics && !s.isUnder ? 1 : 0,
+              USE_BRICK_SURFACE: brickSurfaceEnabled && !s.isUnder && !fastShadeOn ? 1 : 0,
+              USE_GROUND_TRAILS: canGroundTrails && groundTrailsEnabled && !s.isUnder && !fastShadeOn ? 1 : 0,
+              USE_FOLIAGE_SHADE: foliageShadeEnabled && !s.isUnder && !fastShadeOn ? 1 : 0,
+              USE_LAYERED_ASPHALT: detailedRain && !s.isUnder && !fastShadeOn ? 1 : 0,
               AUTOTILE: autotileOn ? 1 : 0,
               TERRACE_SUN: TERRACE_SUN_ON ? 1 : 0,
               FAST_SHADE: fastShadeOn ? 1 : 0,
@@ -4632,6 +4673,9 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
       if (ext.windField !== undefined && ext.windField !== extWindField) {
         extWindField = ext.windField ?? null
         invalidateVisBind0()
+        if (extWindField && foliageWarpEnabled && !fastShadeOn && secondaryWarmStarted && !behind) {
+          warmVis(mirrorsReady, farMap[3] > 0, under, true)
+        }
       }
       if (changedBind3) invalidateShadeBind3()
       let changedBind1 = false
@@ -4717,7 +4761,8 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
       voxelizer?.rebind()
     },
     roadWeather(parked, detailed) {
-      detailedRain = detailed && DEVICE !== 'phone'
+      detailedRain = detailed && !isPhone
+      pendingRunoffParked = parked
       if (runoff) runoff.parked = parked
     },
     roadField(knots, walk) {
@@ -5089,7 +5134,7 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
         && (!runCompute || !lastDrawnShade.mirrors || visPipelines.has(visKeyOf(true, useFar, wantUnder)))
         && (
           !activeShade
-          || (coldShadePending && lastDrawnShade.useFastShade === fastShadeOn && lastDrawnShade.useAutotile === autotileOn)
+          || (coldShadePending && lastDrawnShade.useFastShade === fastShadeOn && lastDrawnShade.useAutotile === autotileOn && lastDrawnShade.useDetailedRain === detailedRain)
         )
       if (canReuseLast && (!activeShade || !drawnShadePipelines.has(activeShade))) {
         // Pace cold `march-shade` Metal specialization to one pipeline per GPU drain and compile missing
@@ -5128,7 +5173,7 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
               })
             }
           }
-          lastDrawnShade = { pipeline: activeShade, mirrors, foggy: useFog, night: useNight, isUnder: wantUnder, occ: useOcc, useGtao: shadeUseGtao, useCluster, useClusterGobo, useGi, useRestir, useSplitRefl: mirrors && useSplitRefl, useCaustics, useFastShade: fastShadeOn, useAutotile: autotileOn, format: targetFormat }
+          lastDrawnShade = { pipeline: activeShade, mirrors, foggy: useFog, night: useNight, isUnder: wantUnder, occ: useOcc, useGtao: shadeUseGtao, useCluster, useClusterGobo, useGi, useRestir, useSplitRefl: mirrors && useSplitRefl, useCaustics, useFastShade: fastShadeOn, useAutotile: autotileOn, useDetailedRain: detailedRain, format: targetFormat }
         }
       }
 
@@ -5390,13 +5435,29 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
         }
 
         // Pass 1: Primary geometry + glass visibility pass (vis0/vis1), 3-stage compacted sparse 2x2 + indirect edge trace when warm.
-        const visMirrors = (mirrors || (asDrawn && (flags & MIRRORS) !== 0 && visPipelines.has(visKeyOf(true, useFar, false)))) && !wantUnder
-        let activeVisKey = visKeyOf(visMirrors, useFar, wantUnder)
-        if (!visPipelines.has(activeVisKey) && useFar && !visMirrors && visPipelines.has(visKeyOf(false, false, wantUnder))) {
-          if (!deferWarmThisFrame) warmVis(false, true, wantUnder)
-          activeVisKey = visKeyOf(false, false, wantUnder)
+        const visMirrors = (mirrors || (asDrawn && (flags & MIRRORS) !== 0 && (visPipelines.has(visKeyOf(true, useFar, false, false)) || visPipelines.has(visKeyOf(true, useFar, false, true))))) && !wantUnder
+        const wantFoliageWarp = Boolean(foliageWarpEnabled && !fastShadeOn && !wantUnder && !podiumFast && extWindField && extWindField.enabled)
+        let useFoliageWarp = wantFoliageWarp
+        let activeVisKey = visKeyOf(visMirrors, useFar, wantUnder, useFoliageWarp)
+        if (!visPipelines.has(activeVisKey) && useFoliageWarp) {
+          if (!deferWarmThisFrame) warmVis(visMirrors, useFar, wantUnder, true)
+          const noWarpKey = visKeyOf(visMirrors, useFar, wantUnder, false)
+          if (visPipelines.has(noWarpKey)) {
+            useFoliageWarp = false
+            activeVisKey = noWarpKey
+          }
         }
-        if (sparseVisOn && !wantUnder && !deferWarmThisFrame) warmSparseVis(visMirrors, useFar, wantUnder)
+        if (!visPipelines.has(activeVisKey) && useFar && !visMirrors) {
+          if (visPipelines.has(visKeyOf(false, false, wantUnder, useFoliageWarp))) {
+            if (!deferWarmThisFrame) warmVis(false, true, wantUnder, useFoliageWarp)
+            activeVisKey = visKeyOf(false, false, wantUnder, useFoliageWarp)
+          } else if (useFoliageWarp && visPipelines.has(visKeyOf(false, false, wantUnder, false))) {
+            if (!deferWarmThisFrame) warmVis(false, true, wantUnder, true)
+            useFoliageWarp = false
+            activeVisKey = visKeyOf(false, false, wantUnder, false)
+          }
+        }
+        if (sparseVisOn && !wantUnder && !deferWarmThisFrame) warmSparseVis(visMirrors, useFar, wantUnder, useFoliageWarp)
         const coarsePipe = sparseVisOn && !only && w >= 32 && h >= 32 && ((flags & (PLAIN | PICK | HEAT | COUNT | UNDER)) === 0 || asDrawn) && !wantUnder
           ? visCoarsePipelines.get(activeVisKey) : undefined
         const flatPipe = coarsePipe ? visFlatPipelines.get(activeVisKey) : undefined
@@ -5439,7 +5500,7 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
             edgePass.end()
           }
         } else {
-          const activeVis = visPipelines.get(activeVisKey) ?? requireVisPipeline(visMirrors, useFar, wantUnder)
+          const activeVis = visPipelines.get(activeVisKey) ?? requireVisPipeline(visMirrors, useFar, wantUnder, useFoliageWarp)
           if (visBind1) {
             const visPass = encoder.beginComputePass({
               label: 'march-vis',
@@ -6087,8 +6148,8 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
       ]) {
         if (tex) safe(() => tex.destroy())
       }
-      if (runoff) runoff.destroy()
-      else waterMap.destroy()
+      runoff?.destroy()
+      fallbackWaterMap.destroy()
       for (const buf of [
         globals, looks, traceParams, shadeExtra, roadBuffer, marksBuffer,
         clusterFallbackParams, clusterFallbackLights, clusterFallbackGrid, clusterFallbackIndices, clusterFallbackGobos,
@@ -6149,6 +6210,9 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
       }
       const steps: (() => Promise<void>)[] = []
       if (!podiumBoot) steps.push(async () => { ensureBeam(); await wait() })
+      if (world.options.surveyedWalls && detailedRain && !podiumBoot && !behind) {
+        steps.push(async () => { ensureRunoff(); await runoffLoading })
+      }
       const targetGtao = gtaoWanted && !behind
       const targetSplit = defaultSplitRefl(true)
       if (targetGtao) steps.push(async () => { ensureGtaoSize(gtaoMax[0], gtaoMax[1]); await wait() })
@@ -6209,6 +6273,7 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
         return
       }
       if (!podiumBoot) ensureBeam()
+      if (world.options.surveyedWalls && detailedRain && !podiumBoot && !behind) ensureRunoff()
       const targetGtao = gtaoWanted && !behind
       const targetSplit = defaultSplitRefl(true)
       if (targetGtao) ensureGtaoSize(gtaoMax[0], gtaoMax[1])

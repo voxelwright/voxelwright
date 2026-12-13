@@ -409,6 +409,11 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
   const { device } = gpu
 
   const deferPass = { defer: !eagerAll }
+  const groundTrailsWanted = query.get('trails') !== '0' && hasCompute && (!phone || query.get('trails') === '1')
+  const brickSurfaceWanted = query.get('bricksurf') !== '0' && hasCompute && (!phone || query.get('bricksurf') === '1')
+  const windFieldWanted = query.get('wind') !== '0' && hasCompute && (!phone || query.get('wind') === '1')
+  const clothBannersWanted = query.get('wind') !== '0' && query.get('banners') !== '0' && hasCompute && (!phone || query.get('banners') === '1')
+  const ambientAirWanted = !stageWorkbench && query.get('ambient_air') !== '0' && (!phone || query.get('ambient_air') === '1')
   let marchRef: Marcher | null = null
   const marchPromise = marcher(device, gpu.sceneFormat, world, false, !!LOCAL?.release, renderMax, {
     envProbeSize,
@@ -425,6 +430,11 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
     eagerGi,
     eagerRestir,
     eagerNight,
+    phone,
+    brickSurface: brickSurfaceWanted,
+    groundTrails: groundTrailsWanted,
+    foliageShade: windFieldWanted,
+    foliageWarp: windFieldWanted,
   }).then((m) => {
     marchRef = m
     loading.step('engine')
@@ -521,7 +531,7 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
           .then(({ createCatenaryWires }) => createCatenaryWires(device, gpu.sceneFormat, { shadowResolution: phone ? 512 : 1024 }))
           .catch((e) => { console.warn('catenaryWires init failed:', e); return null })
       : Promise.resolve<CatenaryWires | null>(null),
-    !stageWorkbench && query.get('ambient_air') !== '0'
+    eagerAll && ambientAirWanted && !bootFastShade
       ? import('../ambient-air.ts')
           .then(({ createAmbientAir }) => createAmbientAir(device, gpu.sceneFormat, deferPass))
           .catch((e) => { console.warn('ambientAir init failed:', e); return null })
@@ -685,7 +695,6 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
       .finally(() => { catenaryOpening = null }))
   }
 
-  const groundTrailsWanted = query.get('trails') !== '0'
   let groundTrailsFailed = false
   const ensureGroundTrails = (): Promise<void> => {
     if (destroyed || !groundTrailsWanted || groundTrailsFailed || ctrl.groundTrails) return Promise.resolve()
@@ -700,7 +709,6 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
       .finally(() => { groundTrailsOpening = null }))
   }
 
-  const brickSurfaceWanted = query.get('bricksurf') !== '0' && hasCompute
   let brickSurfaceFailed = false
   const ensureBrickSurface = (): Promise<void> => {
     if (destroyed || !brickSurfaceWanted || brickSurfaceFailed || ctrl.brickSurface) return Promise.resolve()
@@ -720,7 +728,6 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
       .finally(() => { brickSurfaceOpening = null }))
   }
 
-  const windFieldWanted = query.get('wind') !== '0' && hasCompute
   let windFieldFailed = false
   const ensureWindField = (): Promise<void> => {
     if (destroyed || !windFieldWanted || windFieldFailed || ctrl.windField) return Promise.resolve()
@@ -738,7 +745,6 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
       .finally(() => { windFieldOpening = null }))
   }
 
-  const clothBannersWanted = query.get('wind') !== '0' && query.get('banners') !== '0' && hasCompute && !phone
   let clothBannersFailed = false
   const ensureClothBanners = (): Promise<void> => {
     if (destroyed || !clothBannersWanted || clothBannersFailed || ctrl.clothBanners) return Promise.resolve()
@@ -755,44 +761,48 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
       .finally(() => { clothBannersOpening = null }))
   }
 
+  let ambientAirFailed = false
   const ensureAmbientAir = (): Promise<void> => {
-    if (destroyed || stageWorkbench || query.get('ambient_air') === '0' || ctrl.ambientAir) return Promise.resolve()
+    if (destroyed || !ambientAirWanted || ambientAirFailed || ctrl.ambientAir) return Promise.resolve()
     if (ambientAirOpening) return ambientAirOpening
     return (ambientAirOpening = import('../ambient-air.ts')
       .then(({ createAmbientAir }) => createAmbientAir(device, gpu.sceneFormat))
       .then(
         (p) => { if (destroyed) { p.destroy(); return } ctrl.ambientAir = p },
-        (e: unknown) => { console.warn('ambientAir lazy init failed:', e) },
+        (e: unknown) => { ambientAirFailed = true; console.warn('ambientAir lazy init failed:', e) },
       )
       .finally(() => { ambientAirOpening = null }))
   }
 
+  let drivingVfxFailed = false
   const ensureDrivingVfx = (): Promise<void> => {
-    if (destroyed || stageWorkbench || ctrl.drivingVfx) return Promise.resolve()
+    if (destroyed || stageWorkbench || drivingVfxFailed || ctrl.drivingVfx) return Promise.resolve()
     if (drivingVfxOpening) return drivingVfxOpening
     return (drivingVfxOpening = import('../driving-vfx.ts')
       .then(({ createDrivingVfx }) => createDrivingVfx(device, gpu.sceneFormat))
       .then(
         (p) => { if (destroyed) { p.destroy(); return } ctrl.drivingVfx = p },
-        (e: unknown) => { console.warn('drivingVfx lazy init failed:', e) },
+        (e: unknown) => { drivingVfxFailed = true; console.warn('drivingVfx lazy init failed:', e) },
       )
       .finally(() => { drivingVfxOpening = null }))
   }
 
+  let racingRibbonFailed = false
   const ensureRacingRibbon = (): Promise<void> => {
-    if (destroyed || stageWorkbench || ctrl.racingRibbon) return Promise.resolve()
+    if (destroyed || stageWorkbench || racingRibbonFailed || ctrl.racingRibbon) return Promise.resolve()
     if (racingRibbonOpening) return racingRibbonOpening
     return (racingRibbonOpening = import('../racing/racing-line.ts')
       .then(({ createRacingRibbon }) => createRacingRibbon(device, gpu.sceneFormat))
       .then(
         (p) => { if (destroyed) { p.destroy(); return } ctrl.racingRibbon = p },
-        (e: unknown) => { console.warn('racingRibbon lazy init failed:', e) },
+        (e: unknown) => { racingRibbonFailed = true; console.warn('racingRibbon lazy init failed:', e) },
       )
       .finally(() => { racingRibbonOpening = null }))
   }
 
+  let roosterParticlesFailed = false
   const ensureRoosterParticles = (): Promise<void> => {
-    if (destroyed || stageWorkbench || !hasCompute || ctrl.roosterParticles) return Promise.resolve()
+    if (destroyed || stageWorkbench || !hasCompute || roosterParticlesFailed || ctrl.roosterParticles) return Promise.resolve()
     if (roosterParticlesOpening) return roosterParticlesOpening
     return (roosterParticlesOpening = import('../gpu-particles.ts')
       .then(({ createGpuParticles }) => createGpuParticles(device, {
@@ -803,7 +813,7 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
       }))
       .then(
         (p) => { if (destroyed) { p.destroy(); return } ctrl.roosterParticles = p },
-        (e: unknown) => { console.warn('roosterParticles lazy init failed:', e) },
+        (e: unknown) => { roosterParticlesFailed = true; console.warn('roosterParticles lazy init failed:', e) },
       )
       .finally(() => { roosterParticlesOpening = null }))
   }
@@ -1176,10 +1186,29 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
     if (ctrl.marine?.warm) slices.push(() => ctrl.marine?.warm?.())
     if (ctrl.staff?.warm) slices.push(() => ctrl.staff?.warm?.())
     if (BAY_ON && FURNITURE_ON && !furnitureView()) slices.unshift(() => ensureFurniture())
-    if (ctrl.ambientAir) {
-      slices.unshift(() => ctrl.ambientAir?.warm())
-    } else if (!stageWorkbench && query.get('ambient_air') !== '0') {
-      slices.unshift(() => (!ctrl.ambientAir ? ensureAmbientAir() : undefined))
+    // Route all Track C lazy pipeline builds through individual paced slices (`runPacedSlices`) rather than
+    // unpaced Frame-1 fires so WebKit's serial Metal compile queue never jams at boot (#1594).
+    // Always push a stable slice list (gating runtime state inside each callback) so resuming from `nextSliceIndex`
+    // across loader/background warmup can never shift indices or skip a slice.
+    if (!stageWorkbench) {
+      if (windFieldWanted) {
+        slices.push(() => (!getPodiumActive() && !ctrl.windField && !deps.getActiveFeatures().fastShade ? ensureWindField() : undefined))
+      }
+      if (groundTrailsWanted) {
+        slices.push(() => (!getPodiumActive() && !ctrl.groundTrails && !deps.getActiveFeatures().fastShade ? ensureGroundTrails() : undefined))
+      }
+      if (brickSurfaceWanted) {
+        slices.push(() => (!getPodiumActive() && !ctrl.brickSurface && !deps.getActiveFeatures().fastShade ? ensureBrickSurface() : undefined))
+      }
+      if (clothBannersWanted) {
+        slices.push(() => (!getPodiumActive() && !ctrl.clothBanners && !deps.getActiveFeatures().fastShade ? ensureClothBanners() : undefined))
+      }
+    }
+    if (ambientAirWanted) {
+      slices.push(() => {
+        if (deps.getActiveFeatures().fastShade) return undefined
+        return ctrl.ambientAir ? ctrl.ambientAir.warm() : ensureAmbientAir()
+      })
     }
     if (BAY_ON && CATENARY_WIRES_ON && !ctrl.catenaryWires) {
       slices.push(() => (BAY_ON && CATENARY_WIRES_ON && !ctrl.catenaryWires ? ensureCatenaryWires() : undefined))
@@ -1718,7 +1747,7 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
   })
 
   if (getPodiumActive()) ensurePodiumRefl()
-  else if (!stageWorkbench) {
+  else if (eagerAll && !stageWorkbench && !bootFastShade) {
     if (groundTrailsWanted) void ensureGroundTrails()
     if (brickSurfaceWanted) void ensureBrickSurface()
     if (windFieldWanted) void ensureWindField()

@@ -1568,7 +1568,10 @@ export async function createHeroRenderer(
           if (only && !only.has(draw.skin)) continue
           if (glass && draw.opaqueGlass) continue
           if (wholeSkipped.has(draw)) continue
-          const useCarved = kind === 'probe' || draw.carved
+          // Route camera-near dithered glass (`glass && draw.nearFade`) through `carvedPipe` (PANE_SIDE = 1|2, solid = false),
+          // which is already prewarmed in `streetVariants` / `mirroredVariants` and culls far/near panes cleanly without
+          // triggering an un-prewarmed synchronous `device.createRenderPipeline()` stall on WebKit (#1594).
+          const useCarved = kind === 'probe' || draw.carved || (glass && draw.nearFade)
           const intactPipe = draw.nearFade ? nearFadePipe : solidPipe
           let groupBound = false
           for (const [k,range] of draw.asset.draws.entries()) {

@@ -192,6 +192,10 @@ override USE_GI: bool = false;
 override USE_RESTIR: bool = false;
 override USE_WATER_CAUSTICS: bool = false;
 override USE_VOL_CLOUDS: bool = false;
+override USE_BRICK_SURFACE: bool = false;
+override USE_GROUND_TRAILS: bool = false;
+override USE_FOLIAGE_SHADE: bool = false;
+override USE_LAYERED_ASPHALT: bool = true;
 override AUTOTILE: bool = true;
 override TERRACE_SUN: bool = true;
 // Debug only (#704, scripts/frame-ledger.mjs \`march\`): parts of shading left out for costing them, as bits. The
@@ -1737,11 +1741,11 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
   // All #1560 shading additions are gated cleanly by the brick-surface enable flag (?bricksurf=0 / off.has('brickSurface')).
   // Skip ground treads, kerbs, refined roads, and sidewalk paving (0x0607) so sloped SF hill terraces never show step seams.
   var brickSurfCfg = 0u;
-  if (!FAST_SHADE) { brickSurfCfg = brickSurfaceConfig(); }
-  let brickSurfOn = brickSurfCfg != 0u;
+  if (USE_BRICK_SURFACE && !FAST_SHADE) { brickSurfCfg = brickSurfaceConfig(); }
+  let brickSurfOn = USE_BRICK_SURFACE && !FAST_SHADE && brickSurfCfg != 0u;
   let archEligible = isArchKind(paintKind) && !tread && !kerbFace && !refinedRoad(v0Center.w, roadMeta);
   var brickPacked = vec2u(0u, 0u);
-  if (brickSurfOn && hit.level == 0u && !bwSmooth && (g.flags & 32u) == 0u && archEligible) {
+  if (USE_BRICK_SURFACE && brickSurfOn && hit.level == 0u && !bwSmooth && (g.flags & 32u) == 0u && archEligible) {
     brickPacked = sampleBrickPacked(hit.cell, brickSurfCfg);
     // Smooth 3x3x3 occupancy normal softens harsh 90-degree flat shading on non-onWall/fractured voxels
     // while keeping intact wall-surface planes razor-flat.
@@ -1769,7 +1773,7 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
   }
   // Sub-cm triplanar PBR surface detail keyed on wrapped integer cell coordinates (#1560).
   var archRoughDelta = 0.0;
-  if (brickSurfOn && (SHADE_CUT & 4u) == 0u && faced && !bwSmooth && (g.flags & 32u) == 0u && hit.level <= 1u && archEligible) {
+  if (USE_BRICK_SURFACE && brickSurfOn && (SHADE_CUT & 4u) == 0u && faced && !bwSmooth && (g.flags & 32u) == 0u && hit.level <= 1u && archEligible) {
     let archScale = f32(1u << hit.level);
     let archSharp = 1.0 / (max(hit.t, 1.0) * g.pixel);
     let ciArch = select((hit.kind >> 8u) & 255u, 0u, seawallWater);
@@ -1791,7 +1795,7 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
   // Soft dappled leaf cluster normals & gentle wind shimmer (#1561): dissolves the 10 cm cube look of voxel canopies
   // while combining cleanly with Pass 1 ray-warped cluster normals packed into roadMeta.
   var leafDapple = 0.5;
-  if (stuff == 13u && hit.level <= 1u && farHillW < 0.5 && (g.flags & 32u) == 0u) {
+  if (USE_FOLIAGE_SHADE && stuff == 13u && hit.level <= 1u && farHillW < 0.5 && (g.flags & 32u) == 0u) {
     let hasWarp = isFoliageMeta(v0Center.w, roadMeta);
     let warpN = select(n, unpackFoliageNormal(roadMeta), hasWarp);
     if (!FAST_SHADE) {
@@ -1809,7 +1813,7 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
   }
   // Wind-rippled normal perturbation on thin overhead storefront awnings (#1561): gated strictly to downward-facing
   // awning undersides within 22 m so vertical plaster walls pay zero extra tree lookups.
-  if (!FAST_SHADE && stuff == 9u && hit.level == 0u && hit.t < 220.0 && geomN.y < -0.5 && (g.flags & 32u) == 0u && !onWall && shadeExtra.windInfo.z > 0.2) {
+  if (USE_FOLIAGE_SHADE && !FAST_SHADE && stuff == 9u && hit.level == 0u && hit.t < 220.0 && geomN.y < -0.5 && (g.flags & 32u) == 0u && !onWall && shadeExtra.windInfo.z > 0.2) {
     let cAwn = hit.cell - lvh.cells;
     if (!solidAt(cAwn + vec3i(0, 2, 0), 0u)) {
       n = evalAwningWindNormal(hit.cell, qc, n, rd, hit.t, shadeExtra.windInfo, shadeExtra.windState);
@@ -1818,12 +1822,28 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
   var asphRough = -1.0;
   var stoneGlint = 0.0;
   ${world.options.surveyedWalls ? `if (stuff == 6u && !bwSmooth && n.y > 0.5) {
-    let skin = finishRoad(albedo, m.rough, n, p, rd, hit, roadMeta, primaryWater, ${world.options.roadMaterial ?
-      'roadFinish(roadRayPoint(p, v0Center.w, roadMeta, ROAD_UNIT), hit.level, v0Center.w, dot(n, -rd))' : '1.0'});
-    albedo = skin.albedo;
-    n = skin.n;
-    asphRough = skin.rough;
-    stoneGlint = skin.glint;
+    if (USE_LAYERED_ASPHALT && !FAST_SHADE) {
+      let skin = finishRoad(albedo, m.rough, n, p, rd, hit, roadMeta, primaryWater, ${world.options.roadMaterial ?
+        'roadFinish(roadRayPoint(p, v0Center.w, roadMeta, ROAD_UNIT), hit.level, v0Center.w, dot(n, -rd))' : '1.0'});
+      albedo = skin.albedo;
+      n = skin.n;
+      asphRough = skin.rough;
+      stoneGlint = skin.glint;
+    } else {
+      var leanAlbedo = albedo;
+      var leanRough = mix(m.rough, markFinish.rough, markFinish.gloss);
+      if (hit.out < 0.0) {
+        let lScale = 1u << hit.level;
+        let lCorner = hit.cell * i32(lScale);
+        let lCell = roadCorner(lCorner, i32(ROAD_UNIT));
+        let lResidual = lCorner - lCell * i32(ROAD_UNIT);
+        let lq = ((p - lvh.boxMin) - vec3f(hit.cell - lvh.cells) * f32(lScale) + vec3f(lResidual)) / ROAD_UNIT;
+        leanAlbedo = exposedCourse(leanAlbedo, -roadMeta, lCell, lq);
+        leanRough = 0.94;
+      }
+      asphRough = mix(leanRough, 0.32, primaryWater.x);
+      albedo = leanAlbedo * (1.0 - 0.26 * primaryWater.x);
+    }
   }` : `if (stuff == 6u && n.y > 0.5 && shadeExtra.skyReflect.w < 0.0) {
     asphRough = mix(m.rough, 0.32, primaryWater.x);
     albedo *= 1.0 - 0.26 * primaryWater.x;
@@ -1833,7 +1853,7 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
   var trailMirror = 0.0;
   var trailSparkle = stoneGlint;
   var trailWet = 0.0;
-  ${canGroundTrails ? `if (!onWall && !bwSmooth && n.y > 0.5 && farHillW < 0.5) {
+  ${canGroundTrails ? `if (USE_GROUND_TRAILS && !FAST_SHADE && !onWall && !bwSmooth && n.y > 0.5 && farHillW < 0.5) {
     let ciTrail = select((hit.kind >> 8u) & 255u, 0u, seawallWater);
     let rSeed = select(select(select(m.rough, min(m.rough, bwRough), bwRough > 0.0), min(m.rough, 0.22), (hit.kind & 128u) != 0u), asphRough, asphRough >= 0.0);
     let gt = evalGroundTrail(p, n, rd, albedo, rSeed, stuff, ciTrail, hit.t);
@@ -1910,7 +1930,7 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
         if (kerbFace && !bwSmooth) { ao = kerbVisibility(ao, abs(dot(rd, n))); }
         // Compose incremental brickmap crevice AO via soft-min so 10 cm voxel corners stay crisp
         // without double-darkening seams alongside GTAO or #1557 screen-space contact shadows (#1560).
-        if (brickPacked.x != 0u && !bwSmooth) {
+        if (USE_BRICK_SURFACE && brickPacked.x != 0u && !bwSmooth) {
           let cAo = mix(1.0, f32((brickPacked.x >> 14u) & 63u) * (1.0 / 63.0), bitcast<f32>(brickPacked.y));
           ao = mix(min(ao, cAo), ao * cAo, ${BRICK_SURF_TUNE.creviceGtaoCouple.toFixed(3)});
         }
@@ -1924,7 +1944,7 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
         directOpen = mix(1.0, 0.1 + 0.9 * o * o, clamp(wide - 1.5, 0.0, 1.0));
       }
       var baseAo = select(directOpen, bwAo, bwSmooth);
-      if (brickPacked.x != 0u && !bwSmooth) {
+      if (USE_BRICK_SURFACE && brickPacked.x != 0u && !bwSmooth) {
         let cAo = mix(1.0, f32((brickPacked.x >> 14u) & 63u) * (1.0 / 63.0), bitcast<f32>(brickPacked.y));
         baseAo = mix(min(baseAo, cAo), baseAo * cAo, ${BRICK_SURF_TUNE.creviceGtaoCouple.toFixed(3)});
       }
@@ -1959,7 +1979,7 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
   let baseRough = select(baseRoughAsph, trailRough, trailRough >= 0.0);
   var surfRough = clamp(max(baseRough, mix(baseRough, 0.94, grimeRough)) + archRoughDelta, 0.045, 1.0);
   // Apply one-shot on-stream weathering channels (rain streaks under sills, base damp/moss, subtle SW sun-fade).
-  if (brickPacked.x != 0u && !bwSmooth) {
+  if (USE_BRICK_SURFACE && brickPacked.x != 0u && !bwSmooth) {
     let weathered = applyBrickWeatheringPacked(albedo, surfRough, brickPacked, stuff);
     albedo = weathered.rgb;
     surfRough = weathered.a;
@@ -1988,7 +2008,7 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
   // Steer directional sky SH ambient irradiance with the 3x3x3 bent normal on curved/occluded voxels (#1560).
   // Flat unoccluded walls (ao6 >= 62u) have bentN == geomN, so skipping oct decode saves EM inverseSqrt on ~75% of wall pixels.
   var ambN = n;
-  if (brickPacked.x != 0u && ((brickPacked.x >> 14u) & 63u) < 62u) {
+  if (USE_BRICK_SURFACE && brickPacked.x != 0u && ((brickPacked.x >> 14u) & 63u) < 62u) {
     let bentN = brickOctDecode(brickPacked.x & 0x3fffu);
     if (dot(bentN, n) > 0.15) {
       ambN = normalize(mix(n, bentN, ${BRICK_SURF_TUNE.bentAmbientBlend.toFixed(3)} * bitcast<f32>(brickPacked.y)));
@@ -2719,23 +2739,31 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
           if (lp.trailMirror > 0.001) { mirror = max(mirror, lp.trailMirror); }
         }
         if (!isWater && shadeExtra.skyReflect.w >= 0.0 && g.weather.y > 0.01 && hit.n.y > 0.5) {
-          let rainPoint = roadRayPoint(p, packed, v1.z, ROAD_UNIT);
-          var filmWet = primaryWater.x;
-          if (stuff != 6u && stuff != 7u && filmWet > 0.01) { filmWet *= rainSkyVisibility(rainPoint, hit.level, packed); }
-          wp = evalWetPuddle(rainPoint, n, packed, stuff, filmWet, across, select(0.0, 1.0 + v1.y, refinedRoad(packed, v1.z)));
-          if (wp.localWet > 0.01) {
-            n = wp.rippleN;
-            // The surveyed road has already absorbed its water in roadLayer.
-            ${world.options.surveyedWalls ? 'if (stuff != 6u) ' : ''}{ own *= asphWetAlbedo(packed, wp.localWet, wp.puddle); }
-            wetNight = asphWetStreet(packed, stuff, wp.localWet, g.day);
-            effRough = asphWetRough(mix(mix(effRough, 0.24, wp.localWet), 0.045, wp.puddle), wetNight);
-            let wetMirror = wp.localWet * (0.24 + 0.72 * wp.puddle) + asphWetMirrorLift(wp.localWet, wp.puddle, wetNight);
-            mirror = max(mirror, wetMirror);
-            ${world.options.surveyedWalls ? `if (stuff == 6u && markFinish.coating > 0.0) {
-              let film = coatingFilm(markFinish.coating, wp.localWet, wp.puddle);
-              own *= film.x;
-              mirror = min(1.0, mirror + film.y);
-            }` : ''}
+          if (USE_LAYERED_ASPHALT && !FAST_SHADE) {
+            let rainPoint = roadRayPoint(p, packed, v1.z, ROAD_UNIT);
+            var filmWet = primaryWater.x;
+            if (stuff != 6u && stuff != 7u && filmWet > 0.01) { filmWet *= rainSkyVisibility(rainPoint, hit.level, packed); }
+            wp = evalWetPuddle(rainPoint, n, packed, stuff, filmWet, across, select(0.0, 1.0 + v1.y, refinedRoad(packed, v1.z)));
+            if (wp.localWet > 0.01) {
+              n = wp.rippleN;
+              // The surveyed road has already absorbed its water in roadLayer.
+              ${world.options.surveyedWalls ? 'if (stuff != 6u) ' : ''}{ own *= asphWetAlbedo(packed, wp.localWet, wp.puddle); }
+              wetNight = asphWetStreet(packed, stuff, wp.localWet, g.day);
+              effRough = asphWetRough(mix(mix(effRough, 0.24, wp.localWet), 0.045, wp.puddle), wetNight);
+              let wetMirror = wp.localWet * (0.24 + 0.72 * wp.puddle) + asphWetMirrorLift(wp.localWet, wp.puddle, wetNight);
+              mirror = max(mirror, wetMirror);
+              ${world.options.surveyedWalls ? `if (stuff == 6u && markFinish.coating > 0.0) {
+                let film = coatingFilm(markFinish.coating, wp.localWet, wp.puddle);
+                own *= film.x;
+                mirror = min(1.0, mirror + film.y);
+              }` : ''}
+            }
+          } else {
+            let simpleWet = primaryWater.x;
+            if (simpleWet > 0.01) {
+              effRough = mix(effRough, 0.20, simpleWet);
+              mirror = max(mirror, simpleWet * 0.28);
+            }
           }
         }
         if (isWater) {
@@ -3005,7 +3033,7 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
   textureStore(probeWorldTex, vec2i(6, pRow), vec4f(1.0, f32(hit.kind), 0.0, 0.0));
   return vec4f(0.0);` : `let depth = depthOf(visT, rd);
   let velT = select(visT, reflVirtT, useReflVel);
-  let isSwayLeaf = !useReflVel && isFoliageMeta(packed, v1.z);
+  let isSwayLeaf = USE_FOLIAGE_SHADE && !useReflVel && isFoliageMeta(packed, v1.z);
   let swayDelta = select(vec2f(0.0), unpackFoliageDeltaXZ(v1.z), isSwayLeaf);
   let vel = motionVectorSway(rd, velT, jitUV, swayDelta);
   if (isSwayLeaf) { reactive = max(reactive, clamp(length(swayDelta) * 1.25, 0.0, 0.22)); }

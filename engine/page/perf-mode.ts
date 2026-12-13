@@ -250,19 +250,33 @@ export const qualityFeaturesOf = (tier: QualityTier): QualityFeatures => {
   return { shadows: s.shadows, mirrors: s.mirrors, volumetrics: s.volumetrics, gi: s.gi, fastShade: s.fastShade }
 }
 
-/** Resolves the effective `QualitySpec` for a tier, capping VRAM-heavy pass dimensions on phone devices. */
+/** Backing canvas pixel cap for phone `'med'` so flagship phones stay sharp at 60 fps without jumping straight to 2.07 MP (#1594). */
+export const PHONE_MED_MAX_CANVAS_PIXELS = 1_440_000
+
+/** Resolves the effective `QualitySpec` for a tier, capping VRAM- and fill-heavy pass dimensions on phone devices. */
 export function qualitySpecFor(tier: QualityTier, phone = false): QualitySpec {
   const s = QUALITY_SPECS[tier]
   if (!phone) return s
+  const phoneMed = tier === 'med'
   return {
     ...s,
-    maxCanvasPixels: Math.min(s.maxCanvasPixels, 2_073_600),
+    // All phone tiers disable `froxelFog` and `motionBlur` (plus VRAM-capped shadows/probes/taaMeta).
+    // Phone `med` additionally keeps `gtao: true` (so `USE_GTAO = 1` dead-code-eliminates `openness()`) while
+    // shedding `volClouds`, `volumetrics`, and `dynShadows` and capping canvas pixels to `PHONE_MED_MAX_CANVAS_PIXELS` (#1594).
+    volumetrics: phoneMed ? false : s.volumetrics,
+    maxCanvasPixels: Math.min(s.maxCanvasPixels, phoneMed ? PHONE_MED_MAX_CANVAS_PIXELS : 2_073_600),
+    marchDetail: phoneMed ? Math.max(s.marchDetail, 1.35) : s.marchDetail,
+    farDetail: phoneMed ? Math.max(s.farDetail, 1.75) : s.farDetail,
+    dynShadows: phoneMed ? false : s.dynShadows,
     dynShadowSize: Math.min(s.dynShadowSize, 1024),
+    volClouds: phoneMed ? false : s.volClouds,
+    froxelFog: false,
     froxelDims: s.froxelDims[0] > 120 ? [80, 48, 32] : s.froxelDims,
     taaMeta: false,
     sparseVis: false,
     splitRefl: false,
     envProbeSize: s.envProbeSize > 64 ? 64 : s.envProbeSize,
+    motionBlur: false,
     minRenderScale: Math.min(s.minRenderScale, 0.5),
     sunSide: Math.min(s.sunSide, 512),
   }
