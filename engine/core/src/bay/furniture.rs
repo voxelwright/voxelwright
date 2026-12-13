@@ -5,6 +5,7 @@ use super::{FixtureSpan, PATCH, Pack, ROAD, STATE, rod_span};
 use crate::kinds::{LAMP as LIT, STEEL, WOOD, material};
 use crate::tree::Kind;
 use std::cell::{Cell, RefCell};
+use std::collections::HashSet;
 
 /// What a thing is, as the solver tells it (`FELLED`) and the page reads it (page/street-furniture.ts).
 pub const LAMP: u32 = 1;
@@ -19,6 +20,11 @@ thread_local! {
     /// Whether this core's sectors hold the cells of what the page draws as a mesh. Off in the cores that make the
     /// drawn world, never in one that answers what is solid.
     static DRAWN: Cell<bool> = const { Cell::new(true) };
+    /// Atomic visual-collision lockstep (#1613): when enabled on the mover/physics core, street furniture rods
+    /// (poles, lamps, stop signs) remain non-solid until their L0 tile `(tx, tz)` has visually uploaded to the GPU.
+    static LOCKSTEP: Cell<bool> = const { Cell::new(false) };
+    static LOCKSTEP_TILE_SIZE: Cell<i32> = const { Cell::new(5120) };
+    static READY_TILES: RefCell<HashSet<(i32, i32)>> = RefCell::new(HashSet::new());
     static NEAR: RefCell<Vec<i32>> = const { RefCell::new(Vec::new()) };
 }
 
@@ -28,14 +34,70 @@ pub fn set_drawn(on: bool) {
     }
 }
 
-/// Whether a rod is left out of this core's cells: a part of a lamp, a stop sign or a pole the page draws itself.
+/// Enables or disables visual-collision lockstep for street furniture (#1613).
+pub fn set_lockstep(on: bool, tile_size: i32) {
+    let changed = LOCKSTEP.replace(on) != on;
+    if tile_size > 0 {
+        LOCKSTEP_TILE_SIZE.set(tile_size);
+    }
+    if !on {
+        READY_TILES.with_borrow_mut(|s| s.clear());
+    }
+    if changed {
+        super::bump_gen();
+    }
+}
+
+/// Marks an L0 furniture tile `(tx, tz)` as visually uploaded (or forgotten) for lockstep gating (#1613).
+/// Returns `true` if membership changed and returns the tile's cell bounds `(x0, z0, size)`.
+pub fn set_tile_ready(tx: i32, tz: i32, ready: bool) -> (bool, i32, i32, i32) {
+    let changed = READY_TILES.with_borrow_mut(|s| {
+        if ready { s.insert((tx, tz)) } else { s.remove(&(tx, tz)) }
+    });
+    if changed {
+        super::bump_gen();
+    }
+    let size = LOCKSTEP_TILE_SIZE.get().max(1);
+    (changed, tx.saturating_mul(size), tz.saturating_mul(size), size)
+}
+
+/// Whether street furniture at cell `(x, z)` is visually uploaded and allowed to be solid/knockable (#1613).
 #[inline]
-pub(super) fn left_out(r: &[i32; 8]) -> bool {
-    !DRAWN.get() && match r[6] {
+pub fn is_visually_ready(x: i32, z: i32) -> bool {
+    if !LOCKSTEP.get() {
+        return true;
+    }
+    let size = LOCKSTEP_TILE_SIZE.get().max(1);
+    let tx = x.div_euclid(size);
+    let tz = z.div_euclid(size);
+    READY_TILES.with_borrow(|s| s.contains(&(tx, tz)))
+}
+
+pub(super) fn reset() {
+    DRAWN.set(true);
+    LOCKSTEP.set(false);
+    LOCKSTEP_TILE_SIZE.set(5120);
+    READY_TILES.with_borrow_mut(|s| s.clear());
+}
+
+/// Whether a rod is a street-furniture part (lamp, stop sign, utility pole) that the page draws as a mesh.
+#[inline]
+fn is_furniture_rod(r: &[i32; 8]) -> bool {
+    match r[6] {
         5 | 8 | 14 | 16 => true,
         12 => matches!(material(r[7] as Kind), STEEL | LIT),
         _ => false,
     }
+}
+
+/// Whether a rod is left out of this core's cells: either drawn as a mesh (`!DRAWN`) or gated by lockstep
+/// until its visual tile uploads (`LOCKSTEP && !is_visually_ready`, #1613).
+#[inline]
+pub(super) fn left_out(r: &[i32; 8]) -> bool {
+    if !is_furniture_rod(r) {
+        return false;
+    }
+    !DRAWN.get() || !is_visually_ready(r[0], r[2])
 }
 
 /// What a rod is the foot and post of, if it is one.

@@ -1529,9 +1529,9 @@ console.log('\n10. Wave 7B-1: phone storefront atlas rows, rewind budget, HeroHe
     && heroSrc.includes("DEVICE === 'phone' && freeSlots.length >= 8"),
     'hero-mesh.ts bounds phone makeCarveCaps recursion, crashGrid retention, and freeSlots pool')
 
-  // 10d. Phone Wasm, Mover, GPU pieces, and render-scale caps + live core.wasm FineBuf/Nav regression check (#544 Wave 7C-2).
-  check(JSON.stringify(BUDGETS.phone.keep) === '[4,2,1]' && JSON.stringify(BUDGETS.phone.pageKeep) === '[4,1,0]',
-    `BUDGETS.phone pack LRU caps tightened (keep=${JSON.stringify(BUDGETS.phone.keep)}, pageKeep=${JSON.stringify(BUDGETS.phone.pageKeep)})`)
+  // 10d. Phone Wasm, Mover, GPU pieces, and render-scale caps + live core.wasm FineBuf/Nav regression check (#544, #1613).
+  check(JSON.stringify(BUDGETS.phone.keep) === '[2,1,1]' && JSON.stringify(BUDGETS.phone.pageKeep) === '[4,1,0]',
+    `BUDGETS.phone lean maker pack LRU caps tightened (keep=${JSON.stringify(BUDGETS.phone.keep)}, pageKeep=${JSON.stringify(BUDGETS.phone.pageKeep)})`)
   check(BUDGETS.phone.mainKeeps === 4 && BUDGETS.phone.moverKeeps === 10 && WARM_TILES_PHONE === 2,
     `BUDGETS.phone.mainKeeps=4, moverKeeps=10, WARM_TILES_PHONE=2 (got main=${BUDGETS.phone.mainKeeps}, mover=${BUDGETS.phone.moverKeeps}, nav=${WARM_TILES_PHONE})`)
   check(BUDGETS.phone.maxRenderScale === BUDGETS.phone.qualityRenderScale && BUDGETS.phone.maxRenderScale <= 1.0 && BUDGETS.phone.minRenderScale >= 0.90 && BUDGETS.phone.maxCanvasPixels <= 1_600_000,

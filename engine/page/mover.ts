@@ -91,6 +91,7 @@ type Core = DisplayCore & CoreSubset<
   | 'bodies_asleep_unjudged' | 'bodies_cleft_cells' | 'joints_remove'
   | 'ragdoll_enable_reflexes' | 'ragdoll_blast_cover' | 'ragdoll_try_grab'
   | 'ragdoll_release_grab' | 'ragdoll_stand_up'
+  | 'bay_furniture_lockstep' | 'bay_furniture_tile_ready'
 >
 /** The core's joint for each of the page's handles (#166): the page names a joint before the core has made it. */
 const joints = new Map<number, number>()
@@ -172,6 +173,20 @@ function displayOutcome(core: Core, ask: Ask): DisplayOutcome | undefined {
 }
 let podiumOn = false
 let roadMarks: Uint8Array | null = null
+let lockstepCfg: { on: boolean; tileSize: number } | null = null
+const readyFurnitureTiles = new Set<string>()
+function applyFurnitureLockstep(core: Core): Core {
+  if (lockstepCfg) {
+    core.bay_furniture_lockstep?.(lockstepCfg.on ? 1 : 0, lockstepCfg.tileSize)
+    if (lockstepCfg.on) {
+      for (const key of readyFurnitureTiles) {
+        const u = key.indexOf('_')
+        if (u > 0) core.bay_furniture_tile_ready?.(Number(key.slice(0, u)), Number(key.slice(u + 1)), 1)
+      }
+    }
+  }
+  return core
+}
 function loadRoadMarks(core: Core): Core {
   if (roadMarks && !installMarks(core, roadMarks)) console.warn('Mover could not load road marks')
   return core
@@ -192,6 +207,7 @@ const applyBudget = (p: Promise<Core>): Promise<Core> => p.then((core) => {
     if (core.world_budget) core.world_budget(coreBudget.tier, coreBudget.keeps, coreBudget.maxBodies, coreBudget.maxFires)
     else core.world_memory_budget?.(coreBudget.keeps)
   }
+  applyFurnitureLockstep(core)
   return reportMem(core)
 })
 /** In the Bay that comes in tiles (#373): initial/teleport tile gate (bounded so a stalled tile never deadlocks physics). */
@@ -544,16 +560,28 @@ const unsupported = (core: Core): Pick<Answer, 'asleepUnsupported'> => {
   return { asleepUnsupported: { count, id: count && at ? at(0) : 0, at: count && at ? [at(1), at(2), at(3)] : [0, 0, 0], unjudged: core.bodies_asleep_unjudged?.() ?? 0 } }
 }
 
-self.onmessage = (e: MessageEvent<Ask | { roadMarks: Uint8Array } | { prepareLanding: LandingGroundAsk } | { finishLanding: number }>) => {
+self.onmessage = (e: MessageEvent<Ask | { roadMarks: Uint8Array } | { prepareLanding: LandingGroundAsk } | { finishLanding: number } | { furnitureLockstep: { on: boolean; tileSize: number } } | { furnitureReady: { tiles: [number, number, number][] } }>) => {
   const data = e.data
   if ('prepareLanding' in data) {
     void prepareLanding(data.prepareLanding)
     return
   }
-  queue = queue.then(() => {
+  queue = queue.then(async () => {
     if ('roadMarks' in data) {
       roadMarks = data.roadMarks
       ready = watched(ready.then(loadRoadMarks))
+    } else if ('furnitureLockstep' in data) {
+      lockstepCfg = data.furnitureLockstep
+      if (!lockstepCfg.on) readyFurnitureTiles.clear()
+      const core = await ready
+      applyFurnitureLockstep(core)
+    } else if ('furnitureReady' in data) {
+      const core = await ready
+      for (const [tx, tz, on] of data.furnitureReady.tiles) {
+        const key = `${tx}_${tz}`
+        if (on) readyFurnitureTiles.add(key); else readyFurnitureTiles.delete(key)
+        core.bay_furniture_tile_ready?.(tx, tz, on ? 1 : 0)
+      }
     } else if ('finishLanding' in data) finishLanding(data.finishLanding)
     else return handle(data)
   }).catch(() => {})

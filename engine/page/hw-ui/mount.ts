@@ -78,7 +78,6 @@ export async function mountHwUi(options: HwUiMountOptions): Promise<HwUiMount | 
     else page.removeAttribute(HWUI_PAGE_ATTR)
   }
   function deactivate() {
-    overlay?.remove()
     adapter.setActive(false)
     markPage(false)
   }
@@ -94,10 +93,8 @@ export async function mountHwUi(options: HwUiMountOptions): Promise<HwUiMount | 
     deactivate()
     console.warn('hardware UI pass failed; the CSS hardware stays', error)
   }
-  // A modal lives above the game's other DOM layers. Use the same HDR texture
-  // and pipeline, but keep its chrome out of the gameplay canvas (F8 records it).
-  let overlay: HTMLCanvasElement | undefined
-  let context: GPUCanvasContext | null = null
+  // Raised modals (`#realm-sky`, feedback, radial wheel) render via CSS hardware without creating a second
+  // full-screen WebGPU canvas/swapchain (#1613), saving ~30-60 MB of swapchain/backing VRAM on iOS WebKit.
   function activeModal() {
     const doc = canvas.ownerDocument
     const report = doc.querySelector?.('[data-panel="feedback"]:not([hidden])')
@@ -105,34 +102,6 @@ export async function mountHwUi(options: HwUiMountOptions): Promise<HwUiMount | 
     const settings = !report && sky && !sky.hidden && sky.parentElement?.classList.contains('open') ? sky : null
     const wheel = !report && !settings ? doc.querySelector?.('.radial.on .pie[data-vx-gpu-ready]') : null
     return report ?? settings ?? wheel
-  }
-  const acquireOverlay = () => context!.getCurrentTexture().createView()
-  let storageOverlay: boolean | undefined
-  function overlayTarget(modal: Element | null | undefined, width: number, height: number, storage: boolean) {
-    const doc = canvas.ownerDocument
-    const report = modal?.matches('[data-panel="feedback"]')
-    const parent = modal ? (report ? modal : modal.parentElement) : storage ? canvas.parentElement : null
-    if (!parent) { overlay?.remove(); return null }
-    if (!overlay) {
-      overlay = doc.createElement('canvas')
-      overlay.setAttribute('aria-hidden', 'true')
-      overlay.setAttribute('data-hw-overlay', '')
-      overlay.style.cssText = 'position:fixed;inset:0;width:100%;height:100%;pointer-events:none'
-      context = overlay.getContext('webgpu')
-      if (!context) throw new Error('No modal WebGPU canvas')
-    }
-    if (storageOverlay !== storage) {
-      storageOverlay = storage
-      const usage = GPUTextureUsage.RENDER_ATTACHMENT | (storage ? GPUTextureUsage.STORAGE_BINDING : 0)
-      context!.configure({ device, format: storage ? renderer.storageFormat : format, usage, alphaMode: 'premultiplied' })
-    }
-    if (overlay.parentElement !== parent) {
-      overlay.style.zIndex = modal?.id === 'realm-sky' ? '2' : '0'
-      parent.insertBefore(overlay, report ? parent.firstChild : modal ?? canvas.nextSibling)
-    }
-    if (overlay.width !== width) overlay.width = width
-    if (overlay.height !== height) overlay.height = height
-    return acquireOverlay
   }
   const filters: GPUErrorFilter[] = ['validation', 'internal', 'out-of-memory']
   const onResult = (error: GPUError | null) => { if (error) fail(error) }
@@ -144,12 +113,13 @@ export async function mountHwUi(options: HwUiMountOptions): Promise<HwUiMount | 
       reason = decision.reason
       // Gated on whether the pass can draw, not on what it drew: the rail is only wholly on the canvas once this is set.
       markPage(decision.gpu)
-      if (!decision.gpu) { overlay?.remove(); adapter.setActive(false); return }
+      if (!decision.gpu) { adapter.setActive(false); return }
       let scopes = 0
       try {
         const modal = activeModal()
-        const list = adapter.sync(modal)
-        if (!list.length) { overlay?.remove(); adapter.setActive(false); return }
+        if (modal) { adapter.setActive(false); return }
+        const list = adapter.sync(null)
+        if (!list.length) { adapter.setActive(false); return }
         for (const filter of filters) { device.pushErrorScope(filter); scopes++ }
         const encoder = device.createCommandEncoder({ label: 'hardware-ui' })
         const now = performance.now()
@@ -162,21 +132,17 @@ export async function mountHwUi(options: HwUiMountOptions): Promise<HwUiMount | 
         }
         renderer.setPrimitives(list)
         // Steady-state HUD plates composite straight into the primary swapchain via scissored retained blend
-        // (zero second full-screen WebGPU canvas, #1493). Raised modals (`#realm-sky`, feedback, radial wheel)
-        // use the dedicated overlay canvas so their chrome stacks above `.esc-backdrop` and out of F8 capture,
-        // still using scissored retained rendering (hardware fast-clear + zero per-frame `createBindGroup`).
+        // (zero second full-screen WebGPU canvas, #1493, #1613).
         const canRetain = renderer.canRetain()
-        const layer = modal ? overlayTarget(modal, targetSize[0], targetSize[1], false) : (overlay?.remove(), null)
-        const drew = renderer.encode(encoder, scene, layer ?? target, targetSize, {
+        const drew = renderer.encode(encoder, scene, target, targetSize, {
           time: (now - started) / 1000,
           exposure,
           scale: adapter.scale(),
-          clear: !!layer,
+          clear: false,
           storage: false,
           retained: canRetain,
         })
         if (drew) device.queue.submit([encoder.finish()])
-        else overlay?.remove()
         adapter.setActive(drew)
       } catch (e) {
         fail(e)
@@ -188,8 +154,6 @@ export async function mountHwUi(options: HwUiMountOptions): Promise<HwUiMount | 
     stats: () => ({ ...renderer.stats(), reason, adapter: adapter.stats() }),
     destroy() {
       lost = true
-      overlay?.remove()
-      context?.unconfigure()
       query?.removeEventListener('change', onReduced)
       forcedQuery?.removeEventListener('change', onForced)
       markPage(false)

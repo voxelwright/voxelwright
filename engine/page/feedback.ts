@@ -1319,7 +1319,10 @@ export function feedbackUi(o: { hud: Hud; input: Input; recorder: Recorder }): F
     if (frozen.pick?.geo?.street) parts.push(frozen.pick.geo.street)
     if (frozen.pick?.nearVehicle) parts.push(`near ${frozen.pick.nearVehicle.name}`)
     metaPlace.title = metaPlace.textContent = parts.join(' · ')
-    const counts = `${frozen.keyframes.length} frames · ${frozen.anomalies.length} anomalies`
+    const inv = frozen.diagnostics?.workers?.invisibleHit ?? frozen.summary.invisibleHit ?? 0
+    const late = frozen.diagnostics?.workers?.lateSectorInFrustum ?? frozen.summary.lateSectorInFrustum ?? 0
+    const streamNote = inv || late ? ` · invHit ${inv} · lateSec ${late}` : ''
+    const counts = `${frozen.keyframes.length} frames · ${frozen.anomalies.length} anomalies${streamNote}`
     metaCounts.textContent = (parts.length ? ' · ' : '') + counts + (frozen.previousCrash ? ' · includes previous crash' : '')
 
     const shortParts: string[] = []

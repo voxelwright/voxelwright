@@ -80,6 +80,10 @@ export interface Gpu {
   sceneFormat: GPUTextureFormat
   /** Whether WGSL shader-f16 is enabled on this device. */
   canF16: boolean
+  /** Whether hardware ASTC 2D block texture compression (`texture-compression-astc`) is enabled (#1613). */
+  canAstc: boolean
+  /** Whether hardware BC block texture compression (`texture-compression-bc`) is enabled (#1613). */
+  canBc: boolean
   /** Whether the device can stamp the start and end of a pass with the GPU's own clock. */
   canTime: boolean
   /** Whatever went wrong on the device after it was opened, as text. */
@@ -614,10 +618,14 @@ export async function openGpu(): Promise<Gpu> {
   const canTime = adapter.features.has('timestamp-query')
   const canRg11b10 = adapter.features.has('rg11b10ufloat-renderable')
   const canF16 = adapter.features.has('shader-f16')
+  const canAstc = adapter.features.has('texture-compression-astc')
+  const canBc = adapter.features.has('texture-compression-bc')
   const requiredFeatures: GPUFeatureName[] = []
   if (canTime) requiredFeatures.push('timestamp-query')
   if (canRg11b10) requiredFeatures.push('rg11b10ufloat-renderable')
   if (canF16) requiredFeatures.push('shader-f16')
+  if (canAstc) requiredFeatures.push('texture-compression-astc')
+  if (canBc) requiredFeatures.push('texture-compression-bc')
   // The hardware overlay can write directly into the native canvas format.
   if (adapter.features.has('bgra8unorm-storage')) requiredFeatures.push('bgra8unorm-storage')
   const device = await adapter.requestDevice({ requiredLimits, requiredFeatures }).catch((cause) => {
@@ -640,7 +648,7 @@ export async function openGpu(): Promise<Gpu> {
   })
   const onLost = (each: (info: { reason: string; message: string }) => void) => { if (gone) each(gone); else hearing.add(each) }
   const sceneFormat: GPUTextureFormat = canRg11b10 ? 'rg11b10ufloat' : 'rgba16float'
-  return { adapter, device, format: navigator.gpu.getPreferredCanvasFormat(), sceneFormat, canF16, canTime, faults, ledger, pipelines, onLost }
+  return { adapter, device, format: navigator.gpu.getPreferredCanvasFormat(), sceneFormat, canF16, canAstc, canBc, canTime, faults, ledger, pipelines, onLost }
 }
 
 /** Validates a shader module's compilation info and throws formatted WGSL errors if any. */

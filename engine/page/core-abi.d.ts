@@ -282,6 +282,10 @@ export interface CoreBrowserExports {
   bay_furniture_drawn(on: number): void
   bay_furniture(x: number, z: number, size: number): number
   bay_furniture_told(): number
+  bay_furniture_lockstep(on: number, tile_size: number): void
+  bay_furniture_tile_ready(tx: number, tz: number, ready: number): void
+  bay_lean_recycle(on: number): void
+  bay_trim_lean(): void
   hero_reach(sort: number, which: number): number
   hero_night(sort: number, which: number): number
   world_set_origin(ox: number, oy: number, oz: number): void

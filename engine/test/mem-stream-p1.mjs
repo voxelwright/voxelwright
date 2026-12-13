@@ -1,0 +1,89 @@
+// Automated regression suite for #1613: iOS WebKit RAM reclamation, 2-worker lean streaming,
+// pole/road visual-collision lockstep, telemetry counters, missing destroy() coverage, and 4x4 Bayer cross-fade.
+//
+//   node engine/test/mem-stream-p1.mjs
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { test } from 'node:test'
+import { BUDGETS } from '../page/bay.ts'
+import { columnAskRank } from '../page/world.ts'
+import { createFurniture } from '../page/street-furniture.ts'
+
+const read = (rel) => readFileSync(new URL(rel, import.meta.url), 'utf8')
+
+test('BUDGETS.phone uses lean cook-and-release maker caps with 2 workers and 96 MiB pool (#1613)', () => {
+  assert.deepEqual(BUDGETS.phone.keep, [2, 1, 1], 'phone maker workers keep at most 2 L0 + 1 L1 + 1 L2 tile (zero multi-tile thrash or 4-tile duplication)')
+  assert.deepEqual(BUDGETS.phone.pageKeep, [4, 1, 0], 'phone page/mover keeps 4 L0 + 1 L1 tile')
+  assert.equal(BUDGETS.phone.workers, 2, 'flagship phones get 2 lean maker workers')
+  assert.ok(BUDGETS.phone.pool >= 96 && BUDGETS.phone.pool <= 112, `phone pool (${BUDGETS.phone.pool} MiB) stays in 96-112 MiB reinvestment band`)
+  assert.ok(BUDGETS.phone.lookaheadSeconds >= 5 && BUDGETS.phone.lookaheadMaxM >= 150, `phone lookahead (${BUDGETS.phone.lookaheadSeconds} s, ${BUDGETS.phone.lookaheadMaxM} m) leads forward streaming`)
+})
+
+test('hw-ui eliminates second full-screen WebGPU canvas and uses rg11b10ufloat for alpha-free incident guide (#1613)', () => {
+  const mountSrc = read('../page/hw-ui/mount.ts')
+  const gpuSrc = read('../page/hw-ui/gpu.ts')
+  const marchSrc = read('../page/march.ts')
+  assert.ok(!mountSrc.includes('data-hw-overlay'), 'hw-ui/mount.ts must not spawn a second full-screen WebGPU canvas')
+  assert.ok(!mountSrc.includes('overlayTarget'), 'hw-ui/mount.ts must remove overlayTarget swapchain path')
+  assert.match(gpuSrc, /guideFormat.*rg11b10ufloat-renderable/, 'hw-ui-incident uses rg11b10ufloat when renderable')
+  assert.ok(!marchSrc.includes("label: 'march-photo-scratch',\n            size: [photoScratchW, photoScratchH],\n            format: 'rgba16float'"), 'march-photo-scratch uses sceneFormat instead of hardcoded rgba16float')
+})
+
+test('missing destroy() methods exist on cleave, fleet-lod2, and racing checkpoints and are wired into teardown (#1613)', () => {
+  for (const rel of ['../page/cleave.ts', '../page/fleet-lod2.ts', '../page/racing/checkpoints.ts']) {
+    assert.match(read(rel), /destroy\s*\(\s*\)/, `${rel} exposes destroy()`)
+  }
+  const racingSrc = read('../page/features/racing.ts')
+  assert.match(racingSrc, /beacons\?\.destroy\(\)/, 'features/racing.ts destroys checkpoint beacons on rebindGpu and destroy')
+  const tier2Src = read('../../games/voxels-world/places/sf/main/tier2.ts')
+  assert.match(tier2Src, /combatSpells\?\.cleave\?\.destroy\?\.\(\)/, 'tier2.ts destroys cleave on GPU loss')
+  assert.match(tier2Src, /combatSpells\?\.pillars\?\.dispose\?\.\(\)/, 'tier2.ts disposes pillars on GPU loss')
+  const huskViewSrc = read('../page/husk-view.ts')
+  assert.match(huskViewSrc, /textures\.push\(tintTex\)/, 'husk-view.ts tracks solid glass tint textures for destruction')
+})
+
+test('pole/road visual-collision lockstep gates poles until GPU upload and prioritizes next 200 m forward cone (#1613)', () => {
+  const f = createFurniture()
+  const events = []
+  f.onUploaded = (tx, tz, ready) => events.push([tx, tz, ready])
+  assert.equal(f.isTileUploaded(500, 500, 1024), false, 'unheard tile stays gated')
+  f.hear('0_0', new Int32Array([1, 500, 100, 500, 80, 1000, 0, 1000]))
+  f.hear('1_0', new Int32Array([1, 1500, 100, 500, 80, 1000, 0, 1000]))
+  assert.equal(f.isTileUploaded(500, 500, 1024), false, 'heard but not GPU-uploaded tile stays gated')
+  f.markUploaded(new Set(['1_0']), new Set(['0_0']))
+  assert.equal(f.isTileUploaded(500, 500, 1024), true, 'markUploaded unlocks lockstep for fully uploaded tile')
+  assert.equal(f.isTileUploaded(1500, 500, 1024), false, 'truncated/out-of-reach tile stays gated until fully uploaded')
+  assert.deepEqual(events, [[0, 0, true]])
+  f.markUploaded(new Set(), new Set(['0_0', '1_0']))
+  assert.equal(f.isTileUploaded(1500, 500, 1024), true, 'previously truncated tile unlocks once fully uploaded')
+
+  const rNearL0 = columnAskRank({ far: 2, levelIndex: 0, inFrustum: true, inDriveCone: true, movingFast: true, farFrom: 5, stale: false, forwardNear200m: true })
+  const rNearL1 = columnAskRank({ far: 2, levelIndex: 1, inFrustum: true, inDriveCone: true, movingFast: true, farFrom: 5, stale: false, forwardNear200m: true })
+  const rSideL0 = columnAskRank({ far: 2, levelIndex: 0, inFrustum: true, inDriveCone: false, movingFast: true, farFrom: 5, stale: false, forwardNear200m: false })
+  assert.ok(rNearL0 < rNearL1, `L0 (${rNearL0}) beats L1 (${rNearL1}) in next-200m forward cone`)
+  assert.ok(rNearL0 < rSideL0, `forward-cone L0 (${rNearL0}) beats side L0 (${rSideL0})`)
+
+  const furnViewSrc = read('../page/street-furniture-view.ts')
+  assert.match(furnViewSrc, /from\.markUploaded\(truncatedTiles, drawnTiles\)/, 'street-furniture-view.ts notifies furniture lockstep with truncated/drawn tile sets')
+  const worldSrc = read('../page/world.ts')
+  assert.match(worldSrc, /const eyeSx = this\.lastEye/, 'world.ts roofs() centers quadrants on eye sector under forward residency shift')
+  const huskStreetSrc = read('../page/husk-street.ts')
+  assert.match(huskStreetSrc, /fleetLod2Pack\.destroy\(\)/, 'husk-street.ts calls FleetLod2GpuPack.destroy() on unload')
+  const huskViewSrc2 = read('../page/husk-view.ts')
+  assert.match(huskViewSrc2, /slot === 'mask'/, 'husk-view.ts keeps semantic reflector mask uncompressed')
+  const occSrc = read('../page/hero-mesh/occupancy.ts')
+  assert.match(occSrc, /Keep semantic surface mask uncompressed/, 'hero-mesh/occupancy.ts keeps semantic surface mask uncompressed')
+})
+
+test('zero-cost 4x4 Bayer screen-door cross-fade (~0.25 s / ~20 m band) covers far handover and prop entrances (#1613)', () => {
+  const marchSrc = read('../page/march.ts')
+  const farSrc = read('../page/far.ts')
+  const furnViewSrc = read('../page/street-furniture-view.ts')
+  const signsSrc = read('../page/storefront-signs.ts')
+  assert.match(marchSrc, /fn bayer4x4\(px: vec2f\) -> f32/, 'march.ts HANDOVER defines 4x4 Bayer matrix')
+  assert.match(marchSrc, /fn ditherReach\(reach: f32, px: vec2f\) -> f32/, 'march.ts preserves ditherReach signature')
+  assert.match(farSrc, /\(v\.light\.w - b\.born\) \/ 0\.25/, 'far.ts uses 0.25 s Bayer entrance dissolve')
+  assert.match(furnViewSrc, /fn bayer4x4\(px: vec2f\) -> f32/, 'street-furniture-view.ts uses 4x4 Bayer screen-door cross-fade')
+  assert.match(furnViewSrc, /in\.fade < 0\.999 && dither > in\.fade/, 'street-furniture-view.ts fades newly-heard props in over 0.25 s')
+  assert.match(signsSrc, /const M = array<f32, 16>/, 'storefront-signs.ts uses 4x4 Bayer matrix')
+})

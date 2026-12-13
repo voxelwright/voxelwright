@@ -792,6 +792,8 @@ export interface FleetLod2GpuPack {
   readonly totalGpuBytes: number
   readonly totalTriangles: number
   readonly uploadMs: number
+  /** Destroys all shared textures and per-archetype vertex/frame/index GPU buffers (#1613). */
+  destroy(): void
 }
 
 /**
@@ -912,5 +914,15 @@ export function uploadFleetLod2(
     totalGpuBytes,
     totalTriangles,
     uploadMs: Math.max(0, performance.now() - t0),
+    destroy() {
+      for (const s of slots.values()) {
+        s.loaded.vertex.destroy()
+        s.loaded.frame.destroy()
+        s.loaded.index.destroy()
+      }
+      slots.clear()
+      for (const t of sharedTextures) t.destroy()
+      sharedTextures.length = 0
+    },
   }
 }

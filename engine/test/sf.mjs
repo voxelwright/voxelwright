@@ -515,7 +515,7 @@ try {
   await realmShot(small, join(shots, 'phone-class.png'))
   await handheld.close()
   console.log(`  phone: ${JSON.stringify(results.phone)}`)
-  check(results.phone.device === 'phone' && results.phone.workers === 2 && results.phone.tilesHeldMB <= 24, `a phone holds less: ${results.phone.workers} workers (one maker and the mover, #303), ${results.phone.coresMB} MB in its cores, ${results.phone.tilesHeldMB} MB of tiles (cap 24)`)
+  check(results.phone.device === 'phone' && results.phone.workers >= 2 && results.phone.workers <= 3 && results.phone.tilesHeldMB <= 24, `a phone holds less: ${results.phone.workers} workers (1-2 lean makers + mover, #303, #1613), ${results.phone.coresMB} MB in its cores, ${results.phone.tilesHeldMB} MB of tiles (cap 24)`)
   results.errors = errors.filter((e) => !/failed: 503|tiles\/0\/.*503/.test(e))
   check(results.errors.length === 0, `no page errors${results.errors.length ? `: ${results.errors.slice(0, 3).join(' | ')}` : ''}`)
 } catch (e) {

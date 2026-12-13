@@ -214,7 +214,16 @@ const FAR = 100000.0;
 }
 
 fn signIgn(px: vec2f) -> f32 {
-  return fract(52.9829189 * fract(dot(floor(px), vec2f(0.06711056, 0.00583715))));
+  // Zero-cost 4x4 Bayer screen-door matrix for 0.25 s prop entrance and ~20 m distance cross-fade (#1613).
+  let p = vec2u(floor(px)) & vec2u(3u);
+  let idx = (p.y << 2u) | p.x;
+  const M = array<f32, 16>(
+     0.0,  8.0,  2.0, 10.0,
+    12.0,  4.0, 14.0,  6.0,
+     3.0, 11.0,  1.0,  9.0,
+    15.0,  7.0, 13.0,  5.0,
+  );
+  return (M[idx] + 0.5) * (1.0 / 16.0);
 }
 
 ${STYLE_C ? SHOP_SHADING : ''}

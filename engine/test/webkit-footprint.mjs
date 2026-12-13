@@ -85,7 +85,14 @@ const inPage = () => {
   const gone = new FinalizationRegistry((bytes) => { led.bytes -= bytes })
   const keep = (obj, bytes) => { sizes.set(obj, bytes); led.bytes += bytes; led.most = Math.max(led.most, led.bytes); gone.register(obj, bytes, obj) }
   const free = (obj) => { const bytes = sizes.get(obj); if (bytes === undefined) return; sizes.delete(obj); gone.unregister(obj); led.bytes -= bytes }
-  const texture = (d) => { const s = d.size, w = Array.isArray(s) ? s[0] : s.width, h = (Array.isArray(s) ? s[1] : s.height) ?? 1, deep = (Array.isArray(s) ? s[2] : s.depthOrArrayLayers) ?? 1; return w * h * deep * (BPP[d.format] ?? 4) * ((d.mipLevelCount ?? 1) > 1 ? 4 / 3 : 1) * (d.sampleCount ?? 1) }
+  const texture = (d) => {
+    const s = d.size, w = Array.isArray(s) ? s[0] : s.width, h = (Array.isArray(s) ? s[1] : s.height) ?? 1, deep = (Array.isArray(s) ? s[2] : s.depthOrArrayLayers) ?? 1
+    const mips = Math.max(1, d.mipLevelCount ?? 1), fmt = String(d.format ?? 'rgba8unorm')
+    const astc = /^astc-(\d+)x(\d+)-/.exec(fmt)
+    const blk = astc ? [Number(astc[1]), Number(astc[2]), 16] : (/^bc[23567]|^etc2-rgba|^eac-rg/.test(fmt) ? [4, 4, 16] : (/^bc[14]|^etc2-rgb|^eac-r/.test(fmt) ? [4, 4, 8] : null))
+    if (blk) { let sum = 0; for (let m = 0; m < mips; m++) sum += Math.ceil(Math.max(1, w >> m) / blk[0]) * Math.ceil(Math.max(1, h >> m) / blk[1]) * deep * blk[2]; return sum }
+    return w * h * deep * (BPP[fmt] ?? 4) * (mips > 1 ? 4 / 3 : 1) * (d.sampleCount ?? 1)
+  }
   if (globalThis.GPUDevice) {
     const P = GPUDevice.prototype, makeBuffer = P.createBuffer, makeTexture = P.createTexture, endBuffer = GPUBuffer.prototype.destroy, endTexture = GPUTexture.prototype.destroy
     P.createBuffer = function (d) { const b = makeBuffer.call(this, d); keep(b, d.size); return b }
@@ -133,11 +140,11 @@ const startDrive = async ({ route, kmh }) => {
   Object.assign(e.pose, { x: sx / 10, y: e.ground(sx / 10, sz / 10) + 3, z: sz / 10, yaw: 0, pitch: 0 })
   e.me.walk(true)
   await sleep(1500)
-  for (let i = 0; i < 120 && !e.street?.roads?.(sx, sz, 400)?.length; i++) await sleep(500)
+  for (let i = 0; i < 120 && !e.street?.roads?.(sx, sz, 1200)?.some((r) => r.open !== false && r.line.length >= 4); i++) await sleep(500)
   // The road nearest the start, and its lane.
   const lane = (r) => (r.flags & 1 ? 0 : 16.5)
   const along = (r) => { const l = r.line, pts = []; for (let i = 0; i + 3 < l.length; i += 2) { const dx = l[i + 2] - l[i], dz = l[i + 3] - l[i + 1], n = Math.hypot(dx, dz) || 1, o = lane(r); pts.push([l[i] - (dz / n) * o, l[i + 1] + (dx / n) * o]); if (i + 4 >= l.length - 1) pts.push([l[i + 2] - (dz / n) * o, l[i + 3] + (dx / n) * o]) } return pts }
-  const nearest = (x, z, r = 600) => { let best = null, bd = Infinity; for (const road of e.street.roads(x, z, r)) { if (road.open === false || road.line.length < 4) continue; for (let i = 0; i + 1 < road.line.length; i += 2) { const dd = Math.hypot(road.line[i] - x, road.line[i + 1] - z); if (dd < bd) { bd = dd; best = road } } } return best }
+  const nearest = (x, z, r = 1200) => { let best = null, bd = Infinity; for (const road of e.street.roads(x, z, r)) { if (road.open === false || road.line.length < 4) continue; for (let i = 0; i + 1 < road.line.length; i += 2) { const dd = Math.hypot(road.line[i] - x, road.line[i + 1] - z); if (dd < bd) { bd = dd; best = road } } } return best }
   let road = nearest(sx, sz)
   if (!road) { d.error = 'no road near the start'; d.done = true; return d }
   // The car: one summoned (as a player does, the G key), set down on the lane facing along it.
@@ -147,6 +154,7 @@ const startDrive = async ({ route, kmh }) => {
   d.car = car.name
   const setDown = (x, z, ux, uz) => {
     const own = [0, Math.PI, -Math.PI / 2, Math.PI / 2][car.motor.front], q = own - Math.atan2(uz, ux), w = e.alive.where(car), low = w ? Math.max(4, w.at[1] - Math.round(e.ground(w.at[0] / 10, w.at[2] / 10) * 10)) : 8
+    e.world?.noteTeleport?.(2500)
     e.alive.place(car, [Math.round(x), Math.round(e.ground(x / 10, z / 10) * 10) + low + 1, Math.round(z)], [0, Math.sin(q / 2), 0, Math.cos(q / 2)])
   }
   let path = along(road), seen = new Set([road.key])
@@ -260,7 +268,7 @@ const back = await turn()
 let page = null
 const end = (code) => { page?.close(); site.stop(); back(); setTimeout(() => process.exit(code), 300) }
 for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(signal, () => end(1))
-page = await open(`${site.url}/sf/index.html`, { script: `(${inPage})()`, ua: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/140.0.0.0 Mobile/15E148 Safari/604.1' })
+page = await open(`${site.url}/sf/index.html?intro=0`, { script: `(${inPage})()`, ua: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/140.0.0.0 Mobile/15E148 Safari/604.1' })
 console.log(`WebKit host: WebContent pid ${page.ready.content}, GPU process pid ${page.ready.gpu}; writing to ${out}`)
 
 const rows = []
@@ -275,20 +283,23 @@ const sampler = (async () => {
 })()
 const say = (r) => r && console.log(`  ${String(r.t).padStart(6)} s ${r.phase.padEnd(10)} WebContent ${mb(r.footprint).padStart(5)} MB (most ${mb(r.max)})  gpu process ${r.gpuProcess == null ? '-' : mb(r.gpuProcess)}  | counted: gpu ${mb(r.gpu ?? 0)} + wasm ${r.wasm == null ? '-' : mb(r.wasm)} = ${mb((r.gpu ?? 0) + (r.wasm ?? 0))}, unseen ${mb(r.footprint - (r.gpu ?? 0) - (r.wasm ?? 0))}${r.drive ? `  | ${(r.drive.metres / 1000).toFixed(2)} km, ${r.drive.kmh} km/h to ${r.drive.place}, ${r.drive.resets} set back` : ''}`)
 
-if (!await page.until(() => document.documentElement?.dataset?.failed === '1' || (globalThis.engine?.seen?.whole > 0 && globalThis.engine.explore), 300_000)) { console.error('the realm did not come up in WebKit'); end(1) }
-const device = await page.evaluate(() => ({ failed: document.documentElement.dataset.failed === '1', tier: globalThis.engine?.tiles?.device, size: [innerWidth, innerHeight], dpr: devicePixelRatio, body: document.body.innerText.slice(0, 200) }))
+if (!await page.until(() => document.documentElement?.dataset?.failed === '1' || (globalThis.engine?.seen?.near > 0 && ((globalThis.engine?.seen?.whole > 0 && globalThis.engine.explore) || globalThis.engine.alive?.riding || globalThis.engine.me?.feet)), 300_000)) { console.error('the realm did not come up in WebKit'); end(1) }
+const device = await page.evaluate(() => ({ failed: document.documentElement.dataset.failed === '1', tier: globalThis.engine?.tiles?.device, size: [innerWidth, innerHeight], dpr: devicePixelRatio, hasExplore: Boolean(globalThis.engine?.explore), body: document.body.innerText.slice(0, 200) }))
 if (device.failed) { console.error(`the realm failed as it started in WebKit (no WebGPU adapter?): ${device.body}`); end(1) }
 if (device.tier !== 'phone') { console.error(`the page took itself for a ${device.tier}, not a phone`); end(1) }
 console.log(`the page: ${JSON.stringify(device)}`)
 phase = 'first view'; await sleep(3000); say(rows.at(-1))
-await page.evaluate(() => void globalThis.engine.explore.go())
-if (!await page.until(() => globalThis.engine.explore.state === 'in' && globalThis.engine.me.feet, 120_000)) { console.error('did not get into the city'); end(1) }
+if (device.hasExplore) {
+  await page.evaluate(() => void globalThis.engine.explore.go())
+  if (!await page.until(() => globalThis.engine.explore.state === 'in' && globalThis.engine.me.feet, 120_000)) { console.error('did not get into the city'); end(1) }
+}
 phase = 'in'; await sleep(3000); say(rows.at(-1))
 
 phase = 'drive'
 const began = await page.evaluate(startDrive, { route: ROUTE, kmh: 50 }, 120_000)
 console.log(`driving ${began?.car ?? '?'} from ${ROUTE[0][0]}: ${JSON.stringify(began)}`)
 await page.evaluate((ms) => {
+  globalThis.engine?.world?.resetLateAudit?.(2000)
   if (globalThis.__pace) {
     globalThis.__pace.freezeMs = ms
     globalThis.__pace.lastAt = 0
@@ -354,7 +365,16 @@ if (rockets && !page.gone) {
 phase = 'settled'; await sleep(20_000); say(rows.at(-1))
 const finalPace = await page.evaluate(() => {
   const p = globalThis.__pace
-  return p ? { frames: p.frames, stallsOver100: p.stallsOver100, freezesOver250: p.freezesOver250, freezesOverMax: p.freezesOverMax, worstGapMs: Math.round(p.worstGapMs * 10) / 10 } : null
+  const e = globalThis.engine
+  const recSum = e?.recorder?.summary?.() ?? null
+  const diag = e?.recorder?.snapshotSync?.()?.diagnostics?.workers ?? null
+  const invisibleHit = diag?.invisibleHit ?? recSum?.invisibleHit ?? 0
+  const lateSectorInFrustum = e?.world?.stats?.lateSectorInFrustum ?? diag?.lateSectorInFrustum ?? recSum?.lateSectorInFrustum ?? 0
+  return {
+    ...(p ? { frames: p.frames, stallsOver100: p.stallsOver100, freezesOver250: p.freezesOver250, freezesOverMax: p.freezesOverMax, worstGapMs: Math.round(p.worstGapMs * 10) / 10 } : {}),
+    invisibleHit,
+    lateSectorInFrustum,
+  }
 }).catch(() => null)
 await page.shot(join(out, 'end.png')).catch(() => {})
 sampling = false; await sampler
@@ -378,6 +398,8 @@ const summary = {
   maxFreezeMs,
   freezesOverMax: finalPace?.freezesOverMax ?? null,
   paceFrames: finalPace?.frames ?? null,
+  invisibleHit: finalPace?.invisibleHit ?? null,
+  lateSectorInFrustum: finalPace?.lateSectorInFrustum ?? null,
   polygon: polygonBeat,
 }
 // The footprint against the distance driven: the most at each half kilometre.

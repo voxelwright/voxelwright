@@ -2,6 +2,7 @@
 // of sectors at one coarseness and answers with each sector's tree. It keeps nothing between
 // asks: the edits that reach the column come with the ask.
 
+import * as bayMod from './bay.ts'
 import { dropped, levels, need, open } from './bay.ts'
 import {
   drainPillarEvents,
@@ -130,6 +131,7 @@ type Core = PillarWasmCore & MergeCore & CoreSubset<
   | 'edits_room' | 'make_sector' | 'make_finer' | 'fine_cells' | 'fine_refused'
   | 'tree_words' | 'sector_span',
   | 'world_podium' | 'bay_furniture_drawn' | 'bay_furniture' | 'bay_furniture_told'
+  | 'bay_lean_recycle' | 'bay_trim_lean'
   | 'world_budget'
 >
 
@@ -152,7 +154,10 @@ let podiumOn = false
 let workerTier: number | null = initialTier()
 let baseWasmBytes = 0
 const applyInit = (p: Promise<Core>): Promise<Core> => p.then((core) => {
-  if (workerTier !== null) core.world_budget?.(workerTier, 4, 0, 0)
+  if (workerTier !== null) {
+    core.world_budget?.(workerTier, 4, 0, 0)
+    core.bay_lean_recycle?.(workerTier === 2 ? 1 : 0)
+  }
   if (podiumOn) core.world_podium?.(1)
   // The page draws the street's lamps, signs and poles (#1450): their cells are the solver's, not this picture's.
   if (furnitureAsked && !furnitureAsCells) core.bay_furniture_drawn?.(0)
@@ -178,9 +183,28 @@ let ready: Promise<Core> = watched(applyInit(open<Core>(new URL('./core.wasm', i
 /** Serializes incoming column asks in FIFO order so two concurrent `need()` calls never pin double the Bay packs in WASM linear memory (#544). */
 let queue: Promise<void> = Promise.resolve()
 
-/** Bounded reusable staging buffer for sector tree words so per-sector `.slice()` never piles up in `jsWorkersBacking` (#544). */
-const MAX_SCRATCH_WORDS = 262_144
+/** Bounded reusable staging buffer for sector tree words so per-sector `.slice()` never piles up in `jsWorkersBacking` (#544, #1613). */
+const MAX_SCRATCH_WORDS_DESKTOP = 262_144
+const MAX_SCRATCH_WORDS_PHONE = 65_536
+const IDLE_TRIM_MS = 1500
 let scratch = new Uint32Array(0)
+let activeAsks = 0
+let idleTrimTimer: ReturnType<typeof setTimeout> | null = null
+const maxScratchWords = () => (workerTier === 2 ? MAX_SCRATCH_WORDS_PHONE : MAX_SCRATCH_WORDS_DESKTOP)
+function scheduleLeanTrim() {
+  if (workerTier !== 2) return
+  if (idleTrimTimer !== null) clearTimeout(idleTrimTimer)
+  idleTrimTimer = setTimeout(() => {
+    idleTrimTimer = null
+    if (activeAsks > 0) return
+    scratch = new Uint32Array(0)
+    void ready.then((core) => {
+      if (activeAsks > 0) return
+      bayMod.releaseMakerTiles?.(core)
+      try { core.bay_trim_lean?.() } catch { /* ignore */ }
+    }, () => {})
+  }, IDLE_TRIM_MS)
+}
 function ensureScratch(need: number, used: number): Uint32Array<ArrayBuffer> {
   if (need <= scratch.length) return scratch
   let cap = Math.max(16_384, scratch.length)
@@ -268,6 +292,8 @@ async function handle(data: WorkerAsk): Promise<void> {
     workerTier = tierMsg
     const core = await ready
     core.world_budget?.(workerTier, 4, 0, 0)
+    core.bay_lean_recycle?.(workerTier === 2 ? 1 : 0)
+    if (workerTier === 2 && scratch.length > MAX_SCRATCH_WORDS_PHONE) scratch = new Uint32Array(0)
     return
   }
   // Pure Studio Podium world mode (#630): flat studio floor + turntable, zero buildings/roads.
@@ -302,6 +328,8 @@ async function handle(data: WorkerAsk): Promise<void> {
   if (isPillarAsk(data)) { await handlePillars(data); return }
   if ('kind' in data && data.kind === 'tidy') { await handleTidy(data); return }
   const ask = data, t0 = performance.now()
+  activeAsks++
+  if (idleTrimTimer !== null) { clearTimeout(idleTrimTimer); idleTrimTimer = null }
   try {
     const core = await ready
     const size = SIDE << ask.level
@@ -364,7 +392,7 @@ async function handle(data: WorkerAsk): Promise<void> {
       if (loadEdits) {
         try { core.edits_room(0) } catch {}
       }
-      if (scratch.length > MAX_SCRATCH_WORDS) scratch = new Uint32Array(0)
+      if (scratch.length > maxScratchWords()) scratch = new Uint32Array(0)
     }
     const pillarResults = ask.pillars?.length ? ask.pillars.map((cmd) => executePillarCommand(core, cmd)) : undefined
     const pillarEvents = ask.drainPillars ? drainPillarEvents(core) : undefined
@@ -375,16 +403,22 @@ async function handle(data: WorkerAsk): Promise<void> {
       ...(pillarEvents ? { pillarEvents } : {}),
       ...(furniture ? { furniture } : {}),
     }
-    ;(self as unknown as Worker).postMessage(answer, [sizes.buffer, words.buffer])
+    const transfer: Transferable[] = [sizes.buffer, words.buffer]
+    if (furniture) {
+      for (let fi = 0; fi < furniture.length; fi++) transfer.push(furniture[fi].words.buffer)
+    }
+    ;(self as unknown as Worker).postMessage(answer, transfer)
   } catch (failed) {
     const sizes = new Uint32Array(0), words = new Uint32Array(0)
     const stack = failed instanceof Error && failed.stack ? failed.stack.slice(0, 2048) : undefined
     const answer: Answer = { id: ask.id, level: ask.level, sx: ask.sx, sz: ask.sz, y0: ask.y0, sizes, words, ms: performance.now() - t0, refused: 0, failed: String(failed), ...(stack ? { stack } : {}) }
     ;(self as unknown as Worker).postMessage(answer, [sizes.buffer, words.buffer])
   } finally {
+    activeAsks = Math.max(0, activeAsks - 1)
     // Free transferred edit/height buffers synchronously so tiny-heap workers never accumulate dead V8 backing (#544).
     releaseBuffer(ask.edits?.buffer)
     releaseBuffer(ask.heights?.buffer)
+    scheduleLeanTrim()
   }
 }
 

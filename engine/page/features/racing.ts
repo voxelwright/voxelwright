@@ -1047,6 +1047,7 @@ export const racingFeature: RacingFeature = {
   recordBeacons(pass) { beacons?.record(pass) },
 
   async rebindGpu(beaconsFactory) {
+    beacons?.destroy()
     beacons = null
     if (o) {
       o = { ...o, beacons: beaconsFactory }
@@ -1064,6 +1065,7 @@ export const racingFeature: RacingFeature = {
   destroy() {
     racingFeature.end()
     menu?.destroy(); menu = null
+    beacons?.destroy()
     beacons = null
     o = null
   },

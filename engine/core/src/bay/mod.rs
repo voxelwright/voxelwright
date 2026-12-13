@@ -55,7 +55,8 @@ pub use query::{
 pub(crate) use state::{bump_public_gen, pack_gen, take_staged_room};
 pub use state::{
     begin, came, clear, extra_mem_bytes, is_fit_roofs, is_style_c, landmarks, load_rules,
-    load_tunnels, on, packs_mem, reset, reuse_packs, roofs, style, tunnels_count,
+    load_tunnels, on, packs_mem, reset, reuse_packs, roofs, set_lean_recycle, style, trim_lean,
+    tunnels_count,
 };
 
 // Internal re-exports so sibling submodules resolve shared types cleanly.

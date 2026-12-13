@@ -46,6 +46,10 @@ export interface Thing {
   downAt: number
   /** What its post was made of when it was last seen to stand, 0 before that. */
   post: number
+  /** Furniture clock (seconds) when this item was first heard, for 0.25 s Bayer screen-door fade-in (#1613). */
+  bornAt: number
+  /** Owning tile name (`tx_tz`) for accurate visual-collision lockstep gating (#1613). */
+  tile?: string
 }
 
 /** Something that fell: the body it goes as, and where in that body its foot was. */
@@ -228,11 +232,21 @@ export function createFurniture() {
   let walls: (x: number, y: number, z: number) => boolean = () => false
   /** Where a line lies that has come down there. */
   const lying = (x: number, z: number, by: number): number => road(x, z, by) + LIES
+  /** Tiles whose visual instances have been uploaded to the GPU (`markUploaded`, #1613). */
+  const uploadedTiles = new Set<string>()
   let forget: (tile: string) => void = () => {}
+  let onUploadedCb: (tx: number, tz: number, ready: boolean) => void = () => {}
+  let onCellsOnlyCb: () => void = () => {}
+  const parseTileCoords = (name: string): [number, number] | null => {
+    const u = name.indexOf('_')
+    if (u <= 0) return null
+    const tx = Number(name.slice(0, u)), tz = Number(name.slice(u + 1))
+    return Number.isFinite(tx) && Number.isFinite(tz) ? [tx, tz] : null
+  }
 
   const make = (w: ArrayLike<number>, o: number): Thing => {
     const x = w[o + 1], z = w[o + 3], turn = Math.atan2(-w[o + 6], w[o + 5])
-    return { what: w[o], x, y: w[o + 2], z, high: w[o + 4], top: w[o + 7] / 10, turnY: Math.sin(turn / 2), turnW: Math.cos(turn / 2), own: hash(x, z, 0), guess: false, allWay: false, blades: null, down: false, downAt: -Infinity, post: 0 }
+    return { what: w[o], x, y: w[o + 2], z, high: w[o + 4], top: w[o + 7] / 10, turnY: Math.sin(turn / 2), turnW: Math.cos(turn / 2), own: hash(x, z, 0), guess: false, allWay: false, blades: null, down: false, downAt: -Infinity, post: 0, bornAt: clock }
   }
   /** Three signs or more about one crossing: every way stops there. */
   const plaques = (near: readonly Thing[]) => {
@@ -464,7 +478,8 @@ export function createFurniture() {
           told++
           stir++
         }
-        if (known) { list.push(known); continue }
+        if (known) { known.tile = tile; list.push(known); continue }
+        t.tile = tile
         placed.set(key, t)
         list.push(t)
         if (t.what === POLE || t.what === STEEL_POLE) told++
@@ -476,6 +491,10 @@ export function createFurniture() {
         for (const name of tiles.keys()) { const [a, b] = place(name), d = Math.max(Math.abs(a - x), Math.abs(b - z)); if (d > most) { most = d; far = name } }
         for (const t of tiles.get(far)!) if (!t.down) { placed.delete(keyOf(t.x, t.z)); unasked.delete(t) }
         tiles.delete(far)
+        if (uploadedTiles.delete(far)) {
+          const coords = parseTileCoords(far)
+          if (coords) onUploadedCb(coords[0], coords[1], false)
+        }
         forget(far)
       }
       plaques(list)
@@ -547,7 +566,45 @@ export function createFurniture() {
     asCells(): void {
       cellsOnly = true
       for (const f of fallen.values()) f.piece.meshDrawn = false
+      onCellsOnlyCb()
     },
+    get isCellsOnly(): boolean { return cellsOnly },
+    /**
+     * Called by `street-furniture-view.ts` right after uploading GPU instances so collision lockstep unlocks
+     * ONLY tiles whose standing poles were actually uploaded without being clipped by `reach` or `MOST` (#1613).
+     * When `truncatedTiles` is provided, tiles in `truncatedTiles` stay locked (or are re-locked if previously ready).
+     */
+    markUploaded(truncatedTiles?: ReadonlySet<string>, activeTiles?: ReadonlySet<string>): void {
+      for (const tile of tiles.keys()) {
+        const ready = (!truncatedTiles || !truncatedTiles.has(tile)) && (!activeTiles || activeTiles.has(tile) || (tiles.get(tile)?.length ?? 0) === 0)
+        if (ready) {
+          if (uploadedTiles.has(tile)) continue
+          uploadedTiles.add(tile)
+          const coords = parseTileCoords(tile)
+          if (coords) onUploadedCb(coords[0], coords[1], true)
+        } else if (uploadedTiles.delete(tile)) {
+          const coords = parseTileCoords(tile)
+          if (coords) onUploadedCb(coords[0], coords[1], false)
+        }
+      }
+    },
+    /** Whether the L0 tile containing world cell `(x, z)` has visually uploaded its street furniture to the GPU (#1613). */
+    isTileUploaded(x: number, z: number, tileSize: number): boolean {
+      if (cellsOnly) return true
+      const tx = Math.floor(x / tileSize), tz = Math.floor(z / tileSize)
+      return uploadedTiles.has(`${tx}_${tz}`)
+    },
+    /** Coordinates `[tx, tz]` of all currently GPU-uploaded furniture tiles (for mover rehire replay, #1613). */
+    uploadedTileCoords(): [number, number][] {
+      const out: [number, number][] = []
+      for (const tile of uploadedTiles) {
+        const coords = parseTileCoords(tile)
+        if (coords) out.push(coords)
+      }
+      return out
+    },
+    set onUploaded(cb: (tx: number, tz: number, ready: boolean) => void) { onUploadedCb = cb },
+    set onCellsOnly(cb: () => void) { onCellsOnlyCb = cb },
     /** The world is as it was made: everything stands, until its cells say otherwise. */
     clear(): void {
       torn.clear()

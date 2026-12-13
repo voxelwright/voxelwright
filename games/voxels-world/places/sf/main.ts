@@ -50,6 +50,7 @@ import { createLocalLights } from './main/local-lights.ts'
 import { openPipelines } from './main/pipelines.ts'
 import { createGameServices, type GameServices } from './main/services.ts'
 import { openGpu, type Gpu } from '../../../../engine/probe/gpu.ts'
+import { getTextureCompressor } from '../../../../engine/page/tex-compress.ts'
 import { environment, reporter } from '../../../../engine/probe/tell.ts'
 
 // The landing (#708, landing.ts): zahynailo.dev's front page vs realm bundle. Keep `globalThis.VW_LANDING` spelled in full.
@@ -978,6 +979,7 @@ function buildRenderStackPlugin(): EnginePlugin<GameServices> {
           safe(() => gpuSvc.pipelines?.destroy())
           safe(() => gpuSvc.graphics?.destroy())
           safe(() => gpuSvc.world?.destroy())
+          if (gpuSvc.device) safe(() => getTextureCompressor(gpuSvc.device!).destroy())
 
           // 2. Request a fresh WebGPU adapter/device.
           let nextGpu: Gpu | null = null

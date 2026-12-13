@@ -3,7 +3,7 @@
 // anti-aliased multi-tier vector roads, real 3D extruded SF buildings with architectural shading,
 // and a glowing animated neon-pink GPS route ribbon + 3D destination beacon.
 import { palette } from './march.ts'
-import { BUDGET } from './bay.ts'
+import { BUDGET, DEVICE } from './bay.ts'
 import { releaseBuffer } from './wasm.ts'
 import type { MapData } from './nav-data.ts'
 import type { GpsRoute } from './gps.ts'
@@ -70,7 +70,7 @@ interface SurfaceState {
   h: number
 }
 
-const SAMPLE_COUNT = 4
+const mapSampleCount = () => (DEVICE === 'phone' ? 1 : 4)
 
 // ── Matrix math (column-major Float32Array, WebGPU clip depth [0, 1]) ──
 function mat4Mul(a: Float32Array, b: Float32Array): Float32Array {
@@ -735,7 +735,7 @@ export class MapGpu {
       color: { srcFactor: 'src-alpha', dstFactor: 'one-minus-src-alpha', operation: 'add' },
       alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
     }
-    const msaa = { count: SAMPLE_COUNT }
+    const msaa = { count: mapSampleCount() }
     const depthNoWrite: GPUDepthStencilState = { format: 'depth24plus', depthWriteEnabled: false, depthCompare: 'less-equal' }
     const depthWrite: GPUDepthStencilState = { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less-equal' }
     const commonPipeLayout = device.createPipelineLayout({ bindGroupLayouts: [commonLayout] })
@@ -1269,11 +1269,14 @@ export class MapGpu {
     if (canvas.width !== w || canvas.height !== h || s.w !== w || s.h !== h) {
       canvas.width = w; canvas.height = h
       s.w = w; s.h = h
+      const samples = mapSampleCount()
       s.msaaTex?.destroy(); s.depthTex?.destroy(); s.keptTex?.destroy()
-      s.keptTex = null; s.keptView = null
-      s.msaaTex = this.device.createTexture({ label: 'map-msaa', size: [w, h], sampleCount: SAMPLE_COUNT, format: this.format, usage: GPUTextureUsage.RENDER_ATTACHMENT })
-      s.msaaView = s.msaaTex.createView()
-      s.depthTex = this.device.createTexture({ label: 'map-depth', size: [w, h], sampleCount: SAMPLE_COUNT, format: 'depth24plus', usage: GPUTextureUsage.RENDER_ATTACHMENT })
+      s.msaaTex = null; s.msaaView = null; s.keptTex = null; s.keptView = null
+      if (samples > 1) {
+        s.msaaTex = this.device.createTexture({ label: 'map-msaa', size: [w, h], sampleCount: samples, format: this.format, usage: GPUTextureUsage.RENDER_ATTACHMENT })
+        s.msaaView = s.msaaTex.createView()
+      }
+      s.depthTex = this.device.createTexture({ label: 'map-depth', size: [w, h], sampleCount: samples, format: 'depth24plus', usage: GPUTextureUsage.RENDER_ATTACHMENT })
       s.depthView = s.depthTex.createView()
     }
     return s
@@ -1287,7 +1290,7 @@ export class MapGpu {
       return null
     }
     const surf = this.surface(canvas, w, h)
-    if (!surf || !surf.msaaView || !surf.depthView) return null
+    if (!surf || !surf.depthView || (mapSampleCount() > 1 && !surf.msaaView)) return null
 
     const aspect = w / h
     const { vp, eye, tx, tz } = cameraMatrices(cam, aspect)
@@ -1311,15 +1314,12 @@ export class MapGpu {
       ? { r: 0.11, g: 0.28, b: 0.34, a: 1 }
       : { r: 0.055, g: 0.34, b: 0.60, a: 1 }
     const shown = surf.context.getCurrentTexture()
+    const colorAttachment: GPURenderPassColorAttachment = surf.msaaView
+      ? { view: surf.msaaView, resolveTarget: shown.createView(), clearValue: clearCol, loadOp: 'clear', storeOp: 'discard' }
+      : { view: shown.createView(), clearValue: clearCol, loadOp: 'clear', storeOp: 'store' }
     const pass = enc.beginRenderPass({
       label: 'map-pass',
-      colorAttachments: [{
-        view: surf.msaaView,
-        resolveTarget: shown.createView(),
-        clearValue: clearCol,
-        loadOp: 'clear',
-        storeOp: 'discard',
-      }],
+      colorAttachments: [colorAttachment],
       depthStencilAttachment: {
         view: surf.depthView,
         depthClearValue: 1,

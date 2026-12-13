@@ -1,6 +1,7 @@
 // Hero mesh GPU volume/occupancy packing, surface mask decoding, and device asset cache (#1500).
 import { HERO_ALL_PARTS, HERO_FLAG_ALBEDO_ATLAS, HERO_PART_ID, MAX_HMS_BYTES, MODULAR_PART_START } from "../hero-limits.mjs"
 import { DEVICE } from "../bay.ts"
+import { compressedMipChainBytes, getTextureCompressor } from "../tex-compress.ts"
 import { releaseBuffer } from "../wasm.ts"
 import {
   HERO_BACKING_OFFSETS, HERO_COWL_BACKING, HERO_GPU_FLAG_BASELINE_SUPPORTED,
@@ -1000,17 +1001,15 @@ function uploadPreparedAsset(device: GPUDevice, prep: PreparedAsset): Asset {
   const vertex = uploadBuffer(device, 'hero-vertices', vertices, GPUBufferUsage.VERTEX)
   const index = uploadBuffer(device, 'hero-indices', mesh.indices, GPUBufferUsage.INDEX)
   const chart = uploadBuffer(device, 'hero-charts', rects, GPUBufferUsage.VERTEX)
-  const atlas = device.createTexture({ label: 'hero-atlas', size: [mesh.atlasSide, mesh.atlasSide], mipLevelCount: atlasMips.length,
-    format: 'rgba8unorm', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST })
-  let mipBytes = 0
-  for (let level = 0; level < atlasMips.length; level++) {
-    const side = mesh.atlasSide >> level
-    const data = atlasMips[level]
-    device.queue.writeTexture({ texture: atlas, mipLevel: level }, data, { bytesPerRow: side * 4 }, [side, side])
-    mipBytes += data.byteLength
-  }
+  const compressor = getTextureCompressor(device)
+  const atlasSpec = { ...compressor.choose(mesh.atlasSide, mesh.atlasSide, false, 'detail'), mipLevelCount: atlasMips.length }
+  const atlas = device.createTexture({ label: 'hero-atlas', size: [atlasSpec.width, atlasSpec.height], mipLevelCount: atlasSpec.mipLevelCount,
+    format: atlasSpec.format, usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST })
+  compressor.encodeRawLevels(atlasMips, atlas, atlasSpec)
+  const mipBytes = compressedMipChainBytes(atlasSpec)
   let surfaceMask: GPUTexture | null = null, maskBytes = 0
   if (maskData) {
+    // Keep semantic surface mask uncompressed `rgba8unorm` so gutter alpha == 0 stays exact (shaders divide by alpha > 0.001, #1613).
     const { side, levels } = maskData
     surfaceMask = device.createTexture({ label: 'hero-surface-mask', size: [side, side], mipLevelCount: levels.length,
       format: 'rgba8unorm', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST })
@@ -1020,6 +1019,7 @@ function uploadPreparedAsset(device: GPUDevice, prep: PreparedAsset): Asset {
       maskBytes += levels[i].byteLength
     }
   }
+  if (atlasSpec.compressed) compressor.trim()
   const bytes = { vertices: vertex.size, indices: index.size, atlas: mipBytes, charts: chart.size, baseline: 0, surfaceMask: maskBytes }
   return { mesh, draws, vertex, index, indexCount, chart, rects, atlas, surfaceMask, backing, solidMask, size, gridSize, gridPer, gridOrigin,
     bytes: { ...bytes, total: bytes.vertices + bytes.indices + bytes.atlas + bytes.charts + bytes.baseline + bytes.surfaceMask } }

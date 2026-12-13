@@ -114,6 +114,8 @@ export interface Cleave {
   mode(): Mode
   /** How many cuts were made, how much the last one cut (0 to 1: its caller says, before the cut lands four frames on; it is how hard the hit sounds), and the last sheet. */
   stats: { cuts: number; much: number; last: CleaveCut | null }
+  /** Releases all GPU textures and buffers owned by the Cleave pass (#1613). */
+  destroy(): void
 }
 
 const CODE = /* wgsl */ `
@@ -552,6 +554,13 @@ export async function createCleave(gpu: Gpu, format: GPUTextureFormat = gpu.scen
       const pn = seenAt(set(tmp2, mid[0] + n[0] * 0.05 * nuY, mid[1] + n[1] * 0.05 * nuY, mid[2] + n[2] * 0.05 * nuY), [0, 0])
       const lx = (b[0] - a[0]) * aspect, ly = b[1] - a[1]
       out.up = (pn[0] - pm[0]) * aspect * -ly + (pn[1] - pm[1]) * lx < 0 ? -1 : 1
+    },
+
+    destroy() {
+      runeTex.destroy()
+      block.destroy()
+      vertexBuffer.destroy()
+      indexBuffer.destroy()
     },
   }
   return api

@@ -6607,3 +6607,67 @@ fn bridge_column_solid_cache_matches_column_across_all_heights() {
     }
     reset();
 }
+
+#[test]
+fn lean_recycle_and_trim_lean_release_spare_packs_and_staging() {
+    reset();
+    reuse_packs(true);
+    set_lean_recycle(true);
+    let make_l0 = || Pack {
+        cooked: true,
+        gstep: 10,
+        gw: 251,
+        tw: 532,
+        ground: vec![0i16; 251 * 251],
+        top: vec![0i16; 532 * 532],
+        class: vec![0u8; 532 * 532],
+        tint: vec![0u8; 532 * 532],
+        under_leaf_road: vec![0u8; 532 * 532],
+        walls: vec![0u16; 532 * 532],
+        ..Pack::default()
+    };
+    recycle_pack(make_l0());
+    recycle_pack(make_l0());
+    let pooled = STATE.with(|st| state_with_ref(&st.spare_packs, |pool| pool.len()));
+    assert_eq!(pooled, 1, "lean recycle mode must cap spare_packs to 1 pack (3 MiB)");
+    let _ = room(256 * 1024);
+    trim_lean();
+    let (pooled_after, room_cap) = STATE.with(|st| (st.spare_packs.borrow().len(), st.room.borrow().capacity()));
+    assert_eq!(pooled_after, 0, "trim_lean must clear spare_packs");
+    assert_eq!(room_cap, 0, "trim_lean must shrink staging room buffer to 0");
+    reset();
+}
+
+#[test]
+fn furniture_lockstep_gates_pole_collision_until_tile_visually_uploaded() {
+    reset();
+    let lamp_post = [500, 100, 500, 500, 180, 500, 12, crate::kinds::kind(crate::kinds::STEEL, 0) as i32];
+    // Without lockstep (default), furniture rod is solid (`!left_out`) and visually ready.
+    assert!(!furniture::left_out(&lamp_post));
+    assert!(furniture::is_visually_ready(500, 500));
+
+    // Enable lockstep with tile size 1024: tile (0, 0) is NOT uploaded yet -> pole must be non-solid!
+    furniture::set_lockstep(true, 1024);
+    assert!(!furniture::is_visually_ready(500, 500));
+    assert!(furniture::left_out(&lamp_post), "pole must stay non-solid before its visual tile uploads");
+
+    // Mark a different tile (1, 0) ready -> tile (0, 0) still non-solid.
+    let (changed_other, _, _, _) = furniture::set_tile_ready(1, 0, true);
+    assert!(changed_other);
+    assert!(!furniture::is_visually_ready(500, 500));
+    assert!(furniture::left_out(&lamp_post));
+
+    // Mark tile (0, 0) visually uploaded -> pole immediately becomes solid!
+    let (changed_self, x0, z0, size) = furniture::set_tile_ready(0, 0, true);
+    assert!(changed_self);
+    assert_eq!((x0, z0, size), (0, 0, 1024));
+    assert!(furniture::is_visually_ready(500, 500));
+    assert!(!furniture::left_out(&lamp_post), "pole must become solid once its visual tile uploads");
+
+    // Unloading tile (0, 0) re-gates collision.
+    let (changed_drop, _, _, _) = furniture::set_tile_ready(0, 0, false);
+    assert!(changed_drop);
+    assert!(!furniture::is_visually_ready(500, 500));
+    assert!(furniture::left_out(&lamp_post));
+    reset();
+}

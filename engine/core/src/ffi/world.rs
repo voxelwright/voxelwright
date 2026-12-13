@@ -465,6 +465,50 @@ pub extern "C" fn bay_furniture_told() -> *const i32 {
     bay::furniture::told()
 }
 
+/// Enables/disables visual-collision lockstep for street furniture (#1613): poles/lamps/signs stay non-solid until
+/// their L0 tile `(tx, tz)` is reported visually uploaded via `bay_furniture_tile_ready`.
+#[unsafe(no_mangle)]
+pub extern "C" fn bay_furniture_lockstep(on: i32, tile_size: i32) {
+    bay::furniture::set_lockstep(on != 0, tile_size);
+    INSTANCE.with_borrow_mut(|i| {
+        i.finer_of = None;
+        if let Some(b) = i.bodies.as_mut() {
+            b.ground_came([-100_000_000, -100_000_000], [100_000_000, 100_000_000], None);
+        }
+    });
+}
+
+/// Marks L0 furniture tile `(tx, tz)` as visually uploaded (`ready != 0`) or unloaded (`ready == 0`) (#1613).
+#[unsafe(no_mangle)]
+pub extern "C" fn bay_furniture_tile_ready(tx: i32, tz: i32, ready: i32) {
+    let (changed, x0, z0, size) = bay::furniture::set_tile_ready(tx, tz, ready != 0);
+    if changed {
+        INSTANCE.with_borrow_mut(|i| {
+            i.finer_of = None;
+            if let Some(b) = i.bodies.as_mut() {
+                b.ground_came([x0 - 32, z0 - 32], [x0 + size + 32, z0 + size + 32], Some(10));
+            }
+        });
+    }
+}
+
+/// Caps recycled spare packs to 1 (3 MiB) on lean phone maker workers (#1613).
+#[unsafe(no_mangle)]
+pub extern "C" fn bay_lean_recycle(on: i32) {
+    bay::set_lean_recycle(on != 0);
+}
+
+/// Releases idle staging/spare buffers in a lean maker worker (#1613).
+#[unsafe(no_mangle)]
+pub extern "C" fn bay_trim_lean() {
+    bay::trim_lean();
+    INSTANCE.with_borrow_mut(|i| {
+        i.edits.clear();
+        i.edits.shrink_to_fit();
+        i.finer_of = None;
+    });
+}
+
 /// Whether this core fits clean parametric roofs (planes, parapets, rooftop boxes) on Bay tiles (bay.rs `roofs`, #1108).
 /// Default on (`1`); set `0` to keep the legacy cleaned lidar roof scan for A/B checks.
 #[cfg(feature = "offline-tools")]
