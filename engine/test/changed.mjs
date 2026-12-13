@@ -15,6 +15,12 @@ const REALM = ['sf', 'sf-junctions', 'sf-grid', 'sf-golden-gate', 'sf-recovery',
 /** [what a path matches, what it is, the checks that cover it: names, EVERY, or from the match]. In order. */
 export const RULES = [
   [/(^|\/)[^/]+\.mdx?$|^docs\/|^\.agents\/|^\.claude\/|^CREDITS|^DESIGN/, 'words', []],
+  [/^kits\/test\/([a-z0-9.-]+)\.mjs$/, 'gameplay integration check', (m) => m[1]],
+  [/^kits\/characters\//, 'skeletal animation and avatars', ['types', 'character-skin', 'character-motion', 'character-graph', 'car-entry-clips', 'car-entry', 'character-gpu', 'character-shadow', 'people', 'phone-streaming-lifecycle', 'wgsl-dawn-check']],
+  [/^kits\/vehicles\//, 'vehicle controller and cameras', ['types', 'drive-cam', 'seat-view', 'riding', 'car-entry', 'vehicle-damage-snapshot', 'frame-worker-fixes', 'driving-hud']],
+  [/^kits\/combat\//, 'combat and health', ['types', 'combat-tools', 'combat-aim-rig', 'combat-spells-regressions', 'player-recovery', 'police', 'weapon-roster-recoil']],
+  [/^kits\/open-world\//, 'street simulation and sky', ['types', 'place-boot', 'almanac', 'street-soa', 'street-macro', 'street', 'traffic-ai', 'traffic-drivers', 'crowd-wiring', 'sf-life']],
+  [/^games\/voxels-world\/src\/(client|gameplay|landing)\.ts$/, 'game composition', ['types', 'build-server-regressions', 'city', ...REALM]],
   [/^(?!engine\/)/, 'outside the engine', []],
   [/^engine\/test\/(kit|all|changed|sf-suite)\.mjs$/, "the checks' own kit", EVERY],
   [/^engine\/test\/plugkit\.mjs$/, "the plugins' checks' kit (plugins/*/check.mjs, which plugged runs)", ['plugkit', 'plugins', 'swap', 'plugged']],
@@ -240,13 +246,17 @@ const tests = join(here, 'test'), KIT = ['all.mjs', 'changed.mjs', 'sf-suite.mjs
 /** The scripts directly under test/ whose text names `what`, the runners and this map aside. */
 const naming = (what, but = '') => {
   const needles = Array.isArray(what) ? what : [what]
-  return readdirSync(tests).filter((f) => f.endsWith('.mjs') && f !== but && !KIT.includes(f) && needles.some((n) => readFileSync(join(tests, f), 'utf8').includes(n)))
+  return [tests, join(here, '../kits/test')].flatMap(dir => readdirSync(dir).filter(f => {
+    if (!f.endsWith('.mjs') || f === but || KIT.includes(f)) return false
+    const source = readFileSync(join(dir, f), 'utf8')
+    return needles.some(n => source.includes(n))
+  }))
 }
 /** A script under test/: the check it is; and if other scripts there import it (a helper), their checks too. */
 const script = (name, seen = new Set()) => {
   if (seen.has(name)) return []
   seen.add(name)
-  return [name, ...naming([`'./${name}.mjs'`, `"./${name}.mjs"`], `${name}.mjs`).flatMap((f) => script(f.slice(0, -4), seen))]
+  return [name, ...naming([`'./${name}.mjs'`, `"./${name}.mjs"`, `../../engine/test/${name}.mjs`], `${name}.mjs`).flatMap((f) => script(f.slice(0, -4), seen))]
 }
 /** A file under test/ that is not a script there (made-cars/hatchback.json, mind-kept.json): the checks of the scripts that name it; everything if none does. */
 const readers = (path) => { const by = naming(path); return by.length ? [...new Set(by.flatMap((f) => script(f.slice(0, -4))))] : EVERY }

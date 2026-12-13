@@ -15,7 +15,7 @@ import { CHANNELS, play, type Channel, type Move } from './moves.ts'
 import { CARRIED, OWN, WORN, named, type Extra, type Look, type Part } from './wear.ts'
 import { chance, residents, type Land, type Resident, type Shock } from './residents.ts'
 import { signPainter, type SignPainter } from './sign-paint.ts'
-import type { CharacterRenderer } from './characters.ts'
+import type { CharacterRenderer } from './character-renderer.ts'
 import type { SfSpecialistSkin } from './sf-resident-roster.ts'
 import {
   WEAPON_GLB_VERTEX_FLOATS,

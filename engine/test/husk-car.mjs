@@ -767,7 +767,7 @@ if (process.env.VW_HUSK_RECORD && process.env.VW_HUSK_PACK) {
   assert.equal(huskPack.HUSK_PHONE_MAX_BYTES, huskCar.HUSK_PHONE_MAX_BYTES, 'single owner for HUSK_PHONE_MAX_BYTES')
 
   const read = (p) => readFileSync(join(here, p), 'utf8')
-  const boot = read('page/main/tier2.ts'), loop = read('page/main/frame-loop.ts'), overlays = read('page/main/frame-overlays.ts'), pass = read('page/husk-street.ts'), streetSrc = read('page/street/models-render.ts') + '\n' + read('page/street/traffic-system.ts'), piecesSrc = read('page/pieces.ts'), sceneSrc = read('page/main/frame-scene.ts')
+  const boot = read('page/main/tier2.ts'), loop = read('page/main/frame-loop.ts'), overlays = read('page/main/frame-overlays.ts'), pass = read('page/husk-street.ts'), streetSrc = read('../kits/open-world/street/models-render.ts') + '\n' + read('../kits/open-world/street/traffic-system.ts'), piecesSrc = read('page/pieces.ts'), sceneSrc = read('page/main/frame-scene.ts')
   assert.match(piecesSrc, /if \(!piece\.cell \|\| !piece\.count \|\| piece\.ghost \|\| piece\.meshDrawn \|\| piece\.hero\) continue/, 'pieces.castShadows skips mesh-drawn HSK1 and HMS1 hero cars (zero voxel shadow fallback, #1141)')
   assert.match(sceneSrc, /heroRef\.castShadows\(dynShadows, heroShadowCastersScratch\)/, 'frame-scene wires HMS1 mesh LOD shadow casters')
   assert.match(sceneSrc, /huskActive\?\.castShadows\?\.\(dynShadows\)/, 'frame-scene wires HSK1 LOD2/L3 mesh shadow casters')
@@ -911,7 +911,7 @@ if (process.env.VW_HUSK_RECORD && process.env.VW_HUSK_PACK) {
 
   // 3. Street pass, street.ts, and living.ts wiring verification.
   const read = (p) => readFileSync(join(here, p), 'utf8')
-  const passSrc = read('page/husk-street.ts'), streetSrc = read('page/street/models-render.ts'), livingSrc = read('page/living/controller.ts')
+  const passSrc = read('page/husk-street.ts'), streetSrc = read('../kits/open-world/street/models-render.ts'), livingSrc = read('../kits/vehicles/living/controller.ts')
   assert.match(passSrc, /if \(!huskCarNeedsCarved\(p\.car\) && !huskCarHasHiddenRanges\(p\.car\) && !ce && !dh\) m\.batchedByLevel\[p\.level\]\+\+/, 'closed intact cars keep 1-call instanced batching')
   assert.match(passSrc, /huskDoorModelMatrix\(doorWorld, world, doorHinge, curDoorFL\)\n\s+huskDoorModelMatrix\(doorPrevWorld, prevWorld, doorHinge, prevDoorFL\)/, 'open door writes both world and prevWorld for TAA velocity')
   assert.match(passSrc, /huskVisibleRanges\(d\.ranges, item\.partMask, item\.shatteredGlass, rangeScratch, HUSK_ANIM_DOOR_FL\)/, 'drawSpecial renders door ranges with extra doorInstance')

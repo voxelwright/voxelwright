@@ -155,8 +155,8 @@ Each is the page's alone unless the Authority section says otherwise. Paths are 
 | Blast × support | `support.rs` after `bodies_blast` | handled | `support.rs` tests (`a_house_with_its_ground_floor_blasted_out_comes_down_and_stays_down`) | world |
 | Blast × CHARGED cells | `go_up` in `bodies.rs` | handled | `engine/test/chain.mjs` | world |
 | Thrown thing × ghost | `heed` in `blows.mjs`; rules hear `struck` | handled; each thing strikes a person once, the same pair again after `AGAIN = 400` ms | `engine/test/blows.mjs`, `ghost.mjs`, `blows-swap.mjs` | world |
-| Fall or collision × player | A landing reports descent speed; a crash reports closing speed | Local damage uses the landing, solver or ambient traffic contact. Ground contact on foot is counted by the landing alone | `engine/test/player-recovery.mjs` | page; shared ghost contacts come from the world |
-| Blast × player | Solo strike and solver bursts; shared blast reports from `world.mjs` | Damage falls with distance. At zero health the same recovery handles the move | `engine/test/player-recovery.mjs`, `blows-swap.mjs` | page for solo, world for shared contacts |
+| Fall or collision × player | A landing reports descent speed; a crash reports closing speed | Local damage uses the landing, solver or ambient traffic contact. Ground contact on foot is counted by the landing alone | `kits/test/player-recovery.mjs` | page; shared ghost contacts come from the world |
+| Blast × player | Solo strike and solver bursts; shared blast reports from `world.mjs` | Damage falls with distance. At zero health the same recovery handles the move | `kits/test/player-recovery.mjs`, `blows-swap.mjs` | page for solo, world for shared contacts |
 | Player cannon or rule hazard × ghost | `blows.mjs` reports cannon or thrown object hits to the struck page | The page's health owner handles the hit and ignores it during recovery. Scripted pushes only move the body | `engine/test/blows-swap.mjs`, `player-recovery.mjs` | world for the contact |
 | Held thing thrown × actor or seat | `heed`: `from?.thing` at `speed >= 30` puts them down 2500 ms | handled | `engine/test/hold.mjs` (thrown, landed); the knock-down: not checked | world |
 | Driven thing × ghost | ghosts meet "what drives" (`blows.mjs` header) | handled; riders have no ghost | `engine/test/blows.mjs` ("A car driven into her") | world |
@@ -174,7 +174,7 @@ Each is the page's alone unless the Authority section says otherwise. Paths are 
 | Rocket × shared world | `strike` posts `{ blast }` | crater shared, shockwave not | not checked | world for the crater |
 | Stunts, delivery × crash | `voxelwright:crash`, `alive.struck` | page only; see Page mechanics for today's units and list | `engine/test/stunts.mjs`, `delivery.mjs` | page |
 | Delivery × stunts (one car) | both read `alive.riding`, `telemetry`, `struck` | uncoupled, by design | none | page |
-| Tennis ball × world cells | `TennisCourtController` is made in `combat-tools.ts` without `useWorld`, which defaults to false | not handled | `engine/test/sports-rollback.mjs` | page |
+| Tennis ball × world cells | `TennisCourtController` is made in `combat-tools.ts` without `useWorld`, which defaults to false | not handled | `kits/test/sports-rollback.mjs` | page |
 | Wand × made things | `Target.id` in `wand.ts`: declared, never set | not wired | none | page |
 | Eggs × tools | the `eggs` input mode takes `use`, not `pointerDown` | eggs are page-local and stay | `engine/test/sf-eggs.mjs` | page |
 

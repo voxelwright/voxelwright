@@ -3181,7 +3181,7 @@ version, so San Francisco has no water edge.
 - Not built: a frame's edge (walking out of a zone), street names and addresses outside the baked squares,
   the sitting's `street` part in the Bay (it stands at the town's coordinates), packs in `world.mjs`.
 
-## Cars that strike cars (#72, `core/src/bodies/hull.rs`, `page/street.ts`; November 26)
+## Cars that strike cars (#72, `core/src/bodies/hull.rs`, `kits/open-world/street/index.ts`; November 26)
 
 A playtest on a phone left an SUV on another's roof and three cars wedged nose into tail. Reproduced before it
 was mended, three ways: `cargo test --release pileup` (5 tests, all failing on main), `node test/crash-stack.mjs`

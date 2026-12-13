@@ -6,7 +6,7 @@ import type { Living, Thing } from '../living.ts'
 import type { LandingGroundAsk } from '../mover.ts'
 import type { MapData } from '../nav-data.ts'
 import type { Me } from '../person.ts'
-import type { PlayerDeath } from '../player-health.ts'
+import type { PlayerDeath } from '../damage-events.ts'
 import {
   facilityNear, findLanding, findOpenLanding, landingAt, LANDING_REACH, LEVEL_BAND, ON_FOOT_LANDING, openHeading, SEABED_DEPTH, shoreNear, stuckDetector, tipped, WATERLINE,
   type Column, type Footprint, type Landing, type RecoveryGround,

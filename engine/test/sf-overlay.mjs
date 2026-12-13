@@ -5,11 +5,13 @@ import { execFileSync } from 'node:child_process'
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import { stripTypeScriptTypes } from 'node:module'
 import { extname, join, resolve } from 'node:path'
+import { pageImports } from '../build/page-paths.mjs'
 import { plain } from '../player/serve.mjs'
 
 const NAMED = /(\bfrom\s*|\bimport\s*\(\s*|\bimport\s*|new URL\(\s*)(['"`])(\.{1,2}\/[^'"`?$]+?)\.(ts|mjs)\b/g
 // (The last are the modules at the engine's root the page shares with the servers: test/sf-overlay-modules.mjs walks
 // every import and says which is missing.)
+const GAME_ROOT = /^(kits\/(vehicles|characters|combat|open-world)|games\/voxels-world\/src)\/[\w/-]+\.(js|ts)$/
 const OVERLAY_ROOT = /^(page|runtime|render|make|kit\/src|blocks|probe)\/|^[a-z-]+\.(js|mjs)$/
 
 function detectCommit(codeDir) {
@@ -57,16 +59,21 @@ export async function overlay(dist, code, opts = {}) {
     throw new Error(`Missing ${wasmPath}. Build core.wasm in ${codeDir} first: npm --prefix engine run core -- --release`)
   }
 
+  const client = 'games/voxels-world/src/client'
+  // Frozen comparisons keep the game and kit sources inside the renderer snapshot.
+  const repo = existsSync(join(codeDir, client + '.ts')) ? codeDir : join(codeDir, '..')
+  const entry = existsSync(join(repo, client + '.ts')) ? client : 'page/main'
   const commit = detectCommit(codeDir)
   const made = new Map()
   const source = (rel) => {
     if (rel === 'page/core.wasm') {
       return existsSync(wasmPath) ? { file: wasmPath, type: 'application/wasm', strip: false } : null
     }
+    const base = GAME_ROOT.test(rel) ? repo : codeDir
     const ext = extname(rel)
     if (ext === '.js') {
       for (const candidate of ['.ts', '.mjs', '.js']) {
-        const file = join(codeDir, rel.replace(/\.js$/, candidate))
+        const file = join(base, rel.replace(/\.js$/, candidate))
         if (existsSync(file) && statSync(file).isFile()) {
           return { file, type: 'text/javascript; charset=utf-8', strip: candidate === '.ts' }
         }
@@ -74,13 +81,13 @@ export async function overlay(dist, code, opts = {}) {
       return null
     }
     if (ext === '.ts' || ext === '.mjs') {
-      const file = join(codeDir, rel)
+      const file = join(base, rel)
       if (existsSync(file) && statSync(file).isFile()) {
         return { file, type: 'text/javascript; charset=utf-8', strip: ext === '.ts' }
       }
     }
     if (ext === '.json' && rel.startsWith('page/valet/')) {
-      const file = join(codeDir, rel)
+      const file = join(base, rel)
       if (existsSync(file) && statSync(file).isFile()) {
         return { file, type: 'application/json', strip: false }
       }
@@ -94,7 +101,7 @@ export async function overlay(dist, code, opts = {}) {
       const rel = decodeURIComponent(new URL(req.url ?? '/', 'http://x').pathname).replace(/^\/+/, '')
       const placeMatch = /^places\/([a-z0-9][a-z0-9-]{0,63})\/place\.json$/.exec(rel)
       if (placeMatch) {
-        const placeFile = join(codeDir, '..', 'games', 'voxels-world', 'places', placeMatch[1], 'place.json')
+        const placeFile = join(repo, 'games', 'voxels-world', 'places', placeMatch[1], 'place.json')
         if (!existsSync(placeFile)) return false
         const body = readFileSync(placeFile)
         res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'Content-Length': body.length })
@@ -102,8 +109,8 @@ export async function overlay(dist, code, opts = {}) {
         return true
       }
       if (rel === 'sf/index.html') {
-        let html = readFileSync(indexHtml, 'utf8').replace(/\.\.\/assets\/main-[^"]+\.js/g, '../page/main.js')
-        const sfPlaceFile = join(codeDir, '..', 'games', 'voxels-world', 'places', 'sf', 'place.json')
+        let html = readFileSync(indexHtml, 'utf8').replace(/\.\.\/(?:assets\/main-[^"]+|page\/main|games\/voxels-world\/src\/client)\.js/g, `../${entry}.js`)
+        const sfPlaceFile = join(repo, 'games', 'voxels-world', 'places', 'sf', 'place.json')
         if (!html.includes('id="place-manifest"') && existsSync(sfPlaceFile)) {
           const manifestJson = JSON.stringify(JSON.parse(readFileSync(sfPlaceFile, 'utf8'))).replace(/</g, '\\u003c')
           const tag = `<script type="application/json" id="place-manifest">${manifestJson}</script>\n`
@@ -117,7 +124,7 @@ export async function overlay(dist, code, opts = {}) {
         res.end(body)
         return true
       }
-      if (rel.includes('..') || !OVERLAY_ROOT.test(rel)) return false
+      if (rel.includes('..') || (!OVERLAY_ROOT.test(rel) && !GAME_ROOT.test(rel))) return false
       const s = source(rel)
       if (!s) return false
       const at = statSync(s.file).mtimeMs
@@ -125,7 +132,7 @@ export async function overlay(dist, code, opts = {}) {
       if (!body || body.at !== at) {
         const raw = readFileSync(s.file)
         const bytes = s.type.startsWith('text')
-          ? Buffer.from((s.strip ? stripTypeScriptTypes(String(raw)) : String(raw)).replace(NAMED, '$1$2$3.js'))
+          ? Buffer.from(pageImports(s.strip ? stripTypeScriptTypes(String(raw)) : String(raw)).replace(NAMED, '$1$2$3.js'))
           : raw
         body = { at, bytes }
         made.set(s.file, body)

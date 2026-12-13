@@ -99,7 +99,7 @@ const support = (base) => `<span id="support-dock" aria-hidden="true"></span>
 `;
 
 // The city's "SF now" sky (engine/page/modes.ts, #524) as the site's night: "dark" while the sun
-// is under San Francisco's horizon, else "light". The sun as engine/page/almanac.ts reckons it
+// is under San Francisco's horizon, else "light". The sun as kits/open-world/almanac.ts reckons it
 // (Meeus, as suncalc has it), small enough to sit in the head of every page.
 export const SF_NIGHT = `(() => { const R = Math.PI / 180, d = Date.now() / 864e5 - 10957.5, m = R * (357.5291 + 0.98560028 * d), l = m + R * (1.9148 * Math.sin(m) + 0.02 * Math.sin(2 * m) + 0.0003 * Math.sin(3 * m) + 102.9372) + Math.PI, e = R * 23.4397, dec = Math.asin(Math.sin(e) * Math.sin(l)), h = R * (280.16 + 360.9856235 * d - 122.4194) - Math.atan2(Math.sin(l) * Math.cos(e), Math.cos(l)), f = R * 37.7749; return Math.sin(f) * Math.sin(dec) + Math.cos(f) * Math.cos(dec) * Math.cos(h) < 0 ? "dark" : "light"; })()`;
 

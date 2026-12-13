@@ -494,7 +494,7 @@ node test/played.mjs    # the installed Chrome
 node test/sounded.mjs   # the real server and Chrome
 node test/drive-quiet.mjs # the real page and Chrome
 node test/radio.mjs     # Node, then the installed Chrome (--node-only for Node alone)
-node test/sound-combat.mjs # Node only: offline DSP checks for combat, lightsabers, ballistics, and tennis
+node ../kits/test/sound-combat.mjs # Node only: offline DSP checks for combat, lightsabers, ballistics, and tennis
 node test/acoustics.mjs    # Node only: compiled Wasm core voxel acoustics + Synth early reflections, RT60, breach diffraction & CEILING
 node ears/race-mix.mjs     # Node only: the racing mix, a fixed ten-second race through the ducking matrix
 node test/ai-audio.mjs  # Node + Chrome: Lyria 3 CLI/importer/slicer + real Web Audio Google AI playback & ceiling

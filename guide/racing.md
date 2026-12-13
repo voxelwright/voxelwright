@@ -135,9 +135,9 @@ A column is nearly as bright at its top as at the street, since the top is the p
 ```sh
 node engine/test/racing-core.mjs
 node engine/test/racing-feature.mjs
-node engine/test/racing-traffic.mjs
+node kits/test/racing-traffic.mjs
 node engine/test/racing-line.mjs
-node engine/test/junction-release.mjs [--dist <a built realm>]
+node kits/test/junction-release.mjs [--dist <a built realm>]
 ```
 
 `junction-release.mjs` reads a built SF realm (`engine/dist-sf` by default) as the page does. It fails when the realm record names no junction graph, when `bay/` lacks the file, or when the graph covers fewer squares than the release lists. It also fails when a course's start or any of its gates is more than 60 m from the graph (the snap rivals use), when a racer has no route from the start through every gate, or when that route misses a gate's radius (a rival off the street drives the graph's line). It measures what the page's thread pays to adopt the router the worker builds against building it there, and fails when a router made from the worker's tables routes differently. `npm --prefix engine run sf` runs it as `sf-junctions`, after the build.

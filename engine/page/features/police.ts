@@ -7,7 +7,7 @@ import type { EngineFrame, Feature } from '../feature-registry.ts'
 import { GARAGES } from '../garages.ts'
 import type { PostFx } from '../glow.ts'
 import type { Person } from '../people.ts'
-import { PLAYER_MAX_HEALTH, type PlayerHealth } from '../player-health.ts'
+import { PLAYER_MAX_HEALTH, type PlayerHealth } from '../damage-events.ts'
 import type { PhoneApp } from '../phone.ts'
 import {
   CELLS_PER_M,
@@ -22,7 +22,7 @@ import {
 } from '../police.ts'
 import { createFixerApp, createPoliceHud, drawPoliceMapLayer, type PoliceHud } from '../police-ui.ts'
 import type { RaceMapContext, RaceMapTransform } from '../racing/race-minimap.ts'
-import type { Street } from '../street.ts'
+import type { Street } from '../street-api.ts'
 
 export type PoliceStreet = Pick<
   Street,

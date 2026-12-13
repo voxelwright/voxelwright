@@ -1,5 +1,5 @@
 // Time-of-day lighting, sun/moon/sky transitions, local-realm mood easing, and night landmarks (#264, #407, #450, #524).
-import type { Heavens } from '../almanac.ts'
+import type { Heavens } from '../sky-api.ts'
 import { heroes as landmarksOf, ON as BAY_ON, place as placeOf, type Landmark } from '../bay.ts'
 import { LOCAL, type Local } from '../local.ts'
 import { WHOLE_MOON, type Marcher, type Moon } from '../march.ts'
@@ -214,7 +214,7 @@ export function createAtmosphere(deps: AtmosphereDeps): Atmosphere {
   }
 
   /**
-   * Lights the page as a real sky is (#524, almanac.ts: San Francisco's now): the hour its clocks say, its sun where it
+   * Lights the page as a real sky is (#524, sky-api.ts: San Francisco's now): the hour its clocks say, its sun where it
    * stands, and by night its moon where it stands and as much of it lit as is. A moon down leaves the night's own
    * light from its fixed place, dimmer, and no disc; a moon up but thin gives less light than a full one.
    *

@@ -201,7 +201,7 @@ node test/rules.mjs             # rules run, change while running, survive a res
 node test/rulewrite.mjs         # a rule written from words, with kept replies and no model
 node test/realms.mjs            # realms start, rest, survive a restart and stay apart
 node test/swap.mjs              # check startup, rollback and one install across three report attempts
-node test/frame-worker-fixes.mjs # retry missing tiles and supersede a pending reload
+node ../kits/test/frame-worker-fixes.mjs # retry missing tiles and supersede a pending reload
 node test/whole.mjs             # every event and want is still in the guide
 node test/ai-statetree.mjs      # StateTree, Smart Objects, affordances, stimulus bus and upgraded sight
 node test/world-living-city.mjs # live serve.mjs + world.mjs living-city API, blasts, social barks and rule wants

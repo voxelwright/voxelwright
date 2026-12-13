@@ -40,7 +40,7 @@ import type { CarKind } from '../save.ts'
 import type { Signs } from '../signs.ts'
 import type { Patch } from '../sound/patch.ts'
 import type { hearing as rawHearingFn } from '../sound/world.ts'
-import type { Street } from '../street.ts'
+import type { Street } from '../street-api.ts'
 import type { CarEntryTarget } from '../car-entry.ts'
 import type { Born } from '../told.ts'
 import { SIDE, type World } from '../world.ts'
@@ -81,6 +81,7 @@ export interface SignPassesResult {
 }
 
 export interface StreetKeptDeps {
+  loadStreet(): Promise<{ street(options: import('../street-api.ts').StreetOptions): Street }>
   readonly onPlayerCollision: (speed: number, at: readonly number[], inVehicle: boolean) => void
   readonly query: URLSearchParams
   readonly far: Link | null
@@ -426,7 +427,7 @@ export function createStreetAndKept(deps: StreetKeptDeps): StreetKeptController 
     const streetCfg = LOCAL.street
     const nearMissWhoosh: Patch = { how: 'struck', hard: 0.1, rough: 1, shape: 'lump', pitch: 95, ring: 0.04, damp: 0.95, air: { from: 1800, to: 220, for: 0.28, gain: 0.9, q: 1.1 }, gain: 0.55 }
     // Load street life and sculpt robotaxis dynamically after the loader dissolve so street.ts (~170 KB) stays out of initial boot (#840).
-    void behind('street life', afterDissolve.then(() => Promise.all([import('../street.ts'), import('../robotaxi.ts'), import('../street-mesh.ts')])).then(([{ street: streetOf }, { adoptRobotaxiModels, buildRobotaxiModel, ROBOTAXI_SERVICES }, sm]) => {
+    void behind('street life', afterDissolve.then(() => Promise.all([deps.loadStreet(), import('../robotaxi.ts'), import('../street-mesh.ts')])).then(([{ street: streetOf }, { adoptRobotaxiModels, buildRobotaxiModel, ROBOTAXI_SERVICES }, sm]) => {
       streetMeshMod = sm
       sm.setStreetMesh(streetMeshFlag)
       // On phones (`facePool`), reuse the single shared lent `streetfaces.ts` Wasm worker instead of spawning a

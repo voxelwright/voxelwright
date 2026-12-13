@@ -1,0 +1,128 @@
+// Shared avatar and rendering contracts for the page, Studio and skinned renderers.
+import type { Offscreen } from '../probe/gpu.ts'
+import type { CharacterAsset } from './character-format.ts'
+import type { DynamicShadows } from './dynamic-shadows.ts'
+import type { VoxelGIPass } from './gi.ts'
+import type { OverlayTemporal, View } from './march.ts'
+import type { Person } from './people.ts'
+import type { SfSpecialistSkin } from './sf-resident-roster.ts'
+
+export interface CharacterClipOverride {
+  /** Exact clip name or canonical key (`'idle'`, `'walk'`, `'run'`, `'sprint'`, `'jump'`, `'wave'`, `'drive'`, `'rifleAim'`, ...). */
+  clip: string | null
+  /** Playback speed multiplier (default `1`). */
+  speed?: number
+  /** Pause playback at current or fixed `time`. */
+  paused?: boolean
+  /** Fixed seek time in seconds (when defined, overrides clock advance). */
+  time?: number
+}
+
+export interface CharacterModelInfo {
+  readonly id: string
+  readonly name: string
+  readonly source: string
+  readonly vertices: number
+  readonly triangles: number
+  readonly joints: number
+  readonly clips: readonly string[]
+  readonly clipAliases: CharacterAsset['clipAliases']
+  readonly bytes: number
+  readonly uploadMs: number
+  readonly heightCells: number
+}
+
+export interface CharacterRendererStats {
+  readonly loadedModels: readonly CharacterModelInfo[]
+  readonly playerAvatar: string | null
+  readonly npcDefaultAvatar: string | null
+  readonly npcAssignments: number
+  readonly drawnInstances: number
+  readonly drawnTriangles: number
+  /** Skinned bodies drawn into the dynamic sun shadow map this frame (0 with `?charShadows=0`). */
+  readonly shadowCasters: number
+  /** Skinned bodies lit by their own GI ambient probe this frame (0 where GI did not run, or with `?charGi=0`). */
+  readonly giProbed: number
+  readonly activePlayerClip: string | null
+  readonly activePlayerUpperClip: string | null
+  readonly activePlayerTime: number
+  readonly override: CharacterClipOverride | null
+  readonly lastError: string | null
+  /**
+   * Last frame's declined claims for people who have a character (the player, the city's roster) by reason (#1059):
+   * each is a person not drawn this frame (#1097: never the voxel figure instead). `far` and `slots` are budget, the
+   * rest are faults to remove.
+   */
+  readonly declined: Readonly<Record<string, number>>
+  /** This frame's draw radius for non-player characters (cells): the least of the range, the size on screen and the crowd budget. */
+  readonly drawRadius: number
+  /** Last frame: the farthest non-player character drawn, and the nearest one with a character left out for range or slots (cells, -1 for none). */
+  readonly farthestDrawn: number
+  readonly nearestLeftOut: number
+}
+
+/** How `claim` places a person this frame: drawn skinned, not drawn at all (they have a character), or the voxel figure (they have none). */
+export type CharacterPlacement = 'skinned' | 'hidden' | 'figure'
+
+export interface CharacterRenderer {
+  /** Resolves the avatar id that should draw this `Person`, or `null` to keep the procedural voxel figure. */
+  avatarFor(p: Person): string | null
+  /** Loads (or returns cached) a character model from a URL (`.chr` or `.glb`) or manifest name. Pass `{ force: true }` to bypass cache on re-import. */
+  load(nameOrUrl: string, opts?: { force?: boolean }): Promise<CharacterModelInfo>
+  /** Loads a character model directly from raw bytes (`.chr` or `.glb`), e.g. from drag-and-drop. */
+  loadBuffer(id: string, buffer: ArrayBuffer, source?: string): Promise<CharacterModelInfo>
+  /** Sets the local player's avatar (pass `null` to return to the voxel figure). */
+  setPlayerAvatar(nameOrUrl: string | null, opts?: { force?: boolean }): Promise<CharacterModelInfo | null>
+  /** Sets an optional default avatar for all NPCs (pass `null` to revert NPCs to voxel figures). */
+  setNpcDefaultAvatar(nameOrUrl: string | null, opts?: { force?: boolean }): Promise<CharacterModelInfo | null>
+  /** Assigns a specific loaded avatar id to a single NPC seed (`null` clears). */
+  setNpcAvatar(seed: number, avatarId: string | null): void
+  /** Assigns the city's resident roster. Models load when the camera gets close enough to use them. */
+  setResidentRoster(slugs: readonly string[], specialists?: readonly SfSpecialistSkin[]): void
+  /** Forces/previews a specific animation clip on the player (or `null` for automatic gameplay locomotion). */
+  setClipOverride(override: CharacterClipOverride | null): void
+  /** Holds one NPC (by seed) in a clip, as `setClipOverride` does the player (`null` returns it to its own locomotion). */
+  setNpcClip(seed: number, override: CharacterClipOverride | null): void
+  /**
+   * Begins collecting skinned persons for the current frame (called by `people.ts` at start of `prepare`); `tanHalf` is
+   * the view's, which sets how far a body stays big enough on screen to draw.
+   */
+  beginFrame(anchor: readonly [number, number, number], seconds: number, tanHalf?: number): void
+  /**
+   * Places a `Person` for this frame (`distCells` = distance from camera eye). Someone with a character is drawn skinned
+   * or, past the draw radius or the crowd budget, not at all: never as the voxel figure (#1097). Only someone with no
+   * character, or under an open canopy (`skinnedDeclineReason`), is left to `figure()`.
+   */
+  claim(p: Person, distCells?: number): CharacterPlacement
+  /** Uploads instance & joint palettes for all claimed characters and prepares pipelines. */
+  prepare(to: Offscreen, view: View, temporal?: OverlayTemporal): boolean
+  /** Records skinned character draws into the shared TBDR overlay render pass. */
+  record(pass: GPURenderPassEncoder): void
+  /** Records albedo-demodulation aux pass for TSR (`march.surfaceAuxView`). */
+  recordAux(pass: GPURenderPassEncoder): void
+  /** Whether skinned people cast their own bodies into the dynamic sun shadow map (`?charShadows=0` turns it off). */
+  readonly castsOwnShadows: boolean
+  /**
+   * Readies this frame's skinned casters for `shadows`' cascades (after `shadows.updateView`, before `render`).
+   * Returns true when there is anything to draw with `recordShadow`.
+   */
+  castShadows(shadows: DynamicShadows): boolean
+  /** Draws this frame's skinned bodies, depth only, into one cascade pass of the dynamic sun shadow map. */
+  recordShadow(pass: GPURenderPassEncoder, cascade: 0 | 1): void
+  /** Says whether this frame's dynamic sun shadow map was drawn (so the colour pass samples it, never a stale one). */
+  setDynamicShadowLive(live: boolean): void
+  /**
+   * Traces this frame's bodies' ambient probes through the voxel GI's radiance cache (#1066). Call after the march's
+   * GI inject and before the overlay pass, with the GI pass only when it ran this frame (`march.giRan`); with `null`
+   * the bodies keep the scene-wide ambient and night fill. The probe pipeline is built on first use.
+   */
+  recordGiProbe(encoder: GPUCommandEncoder, gi: VoxelGIPass | null): void
+  /** Sets the active Track C character PBR LOD tier (`'low' | 'med' | 'high'`, #1600). */
+  setPbrLod(lod: 'low' | 'med' | 'high'): void
+  /** Current status & diagnostics. */
+  stats(): CharacterRendererStats
+  /** Unloads a cached character model by id (or all models if omitted). */
+  unload(id?: string): void
+  /** Releases all GPU buffers, textures, and cached character models for device teardown/recovery. */
+  destroy?(): void
+}

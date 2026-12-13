@@ -1,0 +1,1024 @@
+// Reactive driving, crash wakes, driver ejection, vehicle entry offers, foot push-out, and car raycast/hits.
+import { actions } from '../../../engine/page/actions.ts'
+import type { View } from '../../../engine/page/march.ts'
+import type { Thing } from '../../../engine/page/living.ts'
+import type { CarEntryTarget, CarEntryTargetPose, DriverPull } from '../../../engine/page/car-entry.ts'
+import { DRIVER_RECOVERY_SECONDS, DRIVER_RISE_SECONDS, DRIVER_STUMBLE_SECONDS, driverSlide, stumbleDistance } from '../../../engine/page/car-entry.ts'
+import { enterGap, offerEnter } from '../../../engine/page/hud-enter.ts'
+import { huskStreet } from '../../../engine/page/husk-car.ts'
+import { intersectRayObb, MAT, obbFromBottomCenter, type StreetCarHit } from '../../../engine/page/ray-hit.ts'
+import { chance } from '../../../engine/page/residents.ts'
+import { SF_SPECIALIST_SKINS } from '../../../engine/page/sf-resident-roster.ts'
+import {
+  CRASH_SCAN,
+  GRID,
+  HORN_CAR_REACH,
+  MAX_CRASH_LIVING,
+  NEAR_MISS_COOL,
+  NEAR_MISS_MAX_GAP,
+  NEAR_MISS_MIN_KMH,
+  ROLLS,
+  SKY,
+  carName,
+  cellKeyOf,
+  speedInPlaceUnit,
+  speedKmhFromCells,
+  type Car,
+  type EjectedDriver,
+  type Road,
+  type Street,
+  type VehicleHoldableLifecycle,
+  type Waking,
+} from './types.ts'
+import {
+  isDriven,
+  isEntryHeld,
+  isEvicted,
+  isLanding,
+  isThrown,
+  isWaking,
+  unwrapLifecycle,
+  vehicleCrashedAtOf,
+  vehicleThingOf,
+  vehicleToDriveOf,
+} from './vehicles.ts'
+import { trafficDriverSeed } from './geometry.ts'
+import { rotate, turnOf } from './models-render.ts'
+import { pedCarBoxPen } from './ped-system.ts'
+import { type Mover, type TrafficShared } from './traffic-state.ts'
+
+export function createTrafficReactive(tc: TrafficShared) {
+  const {
+    roads,
+    roadsFrom,
+    roadsTo,
+    slots,
+    takenSlots,
+    lines,
+    tramLines,
+    busPieces,
+    busRoutes,
+    roadGrid,
+    slotGrid,
+    squares,
+    blockedRoads,
+    markSlotTaken,
+    roadsAroundSlot,
+    roadsNearPoint,
+    junctionOf,
+    busyJunction,
+    laneOff,
+    lanePoint,
+    inLane,
+    carInTrack,
+    feetAt,
+    changedNear,
+    tunnelSurfaceAt,
+    bridgeSurfaceAt,
+    specialSurfaceAt,
+    hasLoadedGround,
+  } = tc.world
+  const {
+    ready,
+    patrolCar,
+    serviceById,
+    robotaxiModels,
+    serviceOf,
+    lods,
+    wakeParts,
+    carvedProfiles,
+    fineKept,
+    fineKeptSync,
+    askedAhead,
+    preFallbackKeys,
+    KITS_ON,
+    streetMesh,
+    isHuskModel,
+    ownWheelsOf,
+    huskWheelsOf,
+    paletteOf,
+    bodyPaletteOf,
+    wakesCoarseHero,
+    bornOf,
+    fineCells,
+    trimIdleFineKept,
+    settle,
+    show,
+    hide,
+    carLampState,
+  } = tc.models
+  const probe = () => {
+    const simTime = tc.simTimeNow()
+    for (let n = tc.looks.length - 1; n >= 0; n--) {
+      const s = tc.looks[n]
+      if (simTime < s.when) continue
+      tc.looks.splice(n, 1)
+      const reach = Math.max(s.radius * 3 + 90, 180)
+      const seen = new Set<Road>()
+      for (let gx = Math.floor((s.at[0] - reach) / GRID); gx <= Math.floor((s.at[0] + reach) / GRID); gx++) {
+        for (let gz = Math.floor((s.at[2] - reach) / GRID); gz <= Math.floor((s.at[2] + reach) / GRID); gz++) {
+          for (const r of roadGrid.get(cellKeyOf(gx, gz)) ?? []) seen.add(r)
+        }
+      }
+      let bad = 0, sx = 0, sz = 0
+      for (const r of seen) {
+        let broken = false
+        for (let lane = 0; lane < r.lanes; lane++) for (let d = 0; d <= r.len; d += 8) {
+          lanePoint(r, lane, d, tc.P)
+          if (Math.hypot(tc.P.x - s.at[0], tc.P.z - s.at[2]) > reach) continue
+          for (const side of [0, -9, 9]) {
+            const px = tc.P.x - tc.P.tz * side, pz = tc.P.z + tc.P.tx * side
+            const x = Math.round(px), z = Math.round(pz)
+            const g = tc.o.land.ground_at(x, z)
+            const f = tc.o.land.feet_at(x, z)
+            const by = bridgeSurfaceAt(r, px, pz)
+            const baseY = by > -1_000_000 ? by : (g > -25 ? g : f)
+            const hole = !tc.o.land.world_kind(x, f - 1, z) && (!tc.o.land.world_kind(x, f - 2, z) || !tc.o.land.world_kind(x, f - 3, z))
+            const heap = tc.isSolidBuildingMat(tc.o.land.world_kind(x, Math.floor(baseY + 8), z) & 15)
+              || (tc.o.land.world_kind(x, Math.floor(baseY + 4), z) !== 0 && tc.o.land.world_kind(x, Math.floor(baseY + 7), z) !== 0)
+              || (by <= -1_000_000 && g > -25 && f - g > 8)
+            if (hole || heap) { broken = true; bad++; sx += px; sz += pz }
+          }
+        }
+        if (broken) { r.blocked = true; blockedRoads.add(r.key) }
+      }
+      if (bad) {
+        const cx = sx / bad, cz = sz / bad
+        if (!tc.craters.some((h) => Math.hypot(h.x - cx, h.z - cz) < 24)) tc.craters.push({ x: cx, z: cz, r: s.radius + 10 })
+      }
+      if ((s.retries ?? 0) > 0) tc.looks.push({ at: s.at, radius: s.radius, when: simTime + 2.0, retries: s.retries! - 1 })
+      for (const c of tc.parked.values()) if (!vehicleThingOf(c.lifecycle) && Math.hypot(c.x - s.at[0], c.z - s.at[2]) < reach + c.model.long) { settle(c, true); tc.syncVehicle(c) }
+    }
+  }
+
+  const shaken = (view: View) => {
+    const simTime = tc.simTimeNow()
+    if (tc.o.cuts) { if (tc.o.cuts.length < tc.cutsHeard) tc.cutsHeard = 0; for (; tc.cutsHeard < tc.o.cuts.length; tc.cutsHeard++) tc.looks.push({ at: tc.o.cuts[tc.cutsHeard].at, radius: tc.o.cuts[tc.cutsHeard].radius, when: simTime + 1.0, retries: 4 }) }
+    if (tc.o.shocks.length < tc.heard) tc.heard = 0
+    for (; tc.heard < tc.o.shocks.length; tc.heard++) {
+      const s = tc.o.shocks[tc.heard], reach = s.radius * 3 + 40
+      if (s.kind === 'gunshot') {
+        const alertReach = Math.max(220, Math.min(520, s.radius * 10 + 180))
+        for (const c of tc.traffic) if (Math.hypot(c.x - s.at[0], c.z - s.at[2]) < alertReach) c.shaken = Math.max(c.shaken ?? -Infinity, simTime - 1.5)
+        continue
+      }
+      const inside = (c: Car) => Math.hypot(c.x - s.at[0], c.z - s.at[2]) < s.radius + c.model.long / 2 && Math.abs(c.y - s.at[1]) < s.radius + 20
+      for (const c of [...tc.traffic, ...tc.parked.values()]) {
+        if (!vehicleThingOf(c.lifecycle) && !c.model.motor && inside(c)) {
+          if (c.kind === 'traffic') { const idx = tc.traffic.indexOf(c); if (idx >= 0) tc.traffic.splice(idx, 1); tc.letGo(c) }
+          tc.releaseParkedSlot(c, true)
+          tc.freeVehicle(c)
+        }
+      }
+      const candidates = [...tc.parked.values(), ...tc.traffic]
+        .filter((c) => !vehicleThingOf(c.lifecycle) && !!c.model.motor && Math.hypot(c.x - s.at[0], c.z - s.at[2]) < reach && Math.abs(c.y - s.at[1]) < reach)
+        .sort((a, b) => Math.hypot(a.x - s.at[0], a.z - s.at[2]) - Math.hypot(b.x - s.at[0], b.z - s.at[2]))
+      const near = candidates.filter((c, i) => i < 3 || inside(c))
+      for (const c of near) {
+        const dx = c.x - s.at[0], dz = c.z - s.at[2], d = Math.hypot(dx, dz) || 1, k = 1 - d / reach
+        if (c.kind === 'traffic') { const idx = tc.traffic.indexOf(c); if (idx >= 0) tc.traffic.splice(idx, 1); tc.letGo(c); c.kind = 'parked' }
+        tc.releaseParkedSlot(c, true)
+        tc.pending.set(c, { inside: false, push: [(dx / d) * 160 * k, 60 + 80 * k, (dz / d) * 160 * k] })
+      }
+      for (const c of tc.traffic) if (Math.hypot(c.x - s.at[0], c.z - s.at[2]) < 800) c.shaken = simTime
+      tc.looks.push({ at: s.at, radius: s.radius, when: simTime + 1.5, retries: 4 })
+    }
+    void view
+  }
+
+  // ── Ejected NPC drivers & CarEntryTarget (#1279) ──
+  const ejectDriver = (car: Car, worldAt: readonly [number, number, number], outDir: readonly [number, number, number], sample: CarEntryTargetPose, pull: DriverPull): boolean => {
+    if (car.occupant === 'ejected' || car.model.kind === 'robotaxi' || car.model.kind === 'cable' || car.model.kind === 'tram') return false
+    tc.vehicles.setOccupant(car, 'ejected')
+    const thing = vehicleThingOf(car.lifecycle)
+    if (thing) {
+      tc.o.alive.unpilot?.(thing)
+      if (isDriven(car.lifecycle)) {
+        const inner = unwrapLifecycle(car.lifecycle)
+        if (inner.kind === 'driven') {
+          const next: VehicleHoldableLifecycle = { kind: 'living_idle', thing }
+          tc.vehicles.transition(car, isEntryHeld(car.lifecycle) ? { kind: 'entry_hold', prev: next } : next)
+        } else if (inner.kind === 'landing') {
+          const next: VehicleHoldableLifecycle = {
+            kind: 'landing',
+            thing,
+            forDrive: false,
+            thrown: inner.thrown,
+            crashedAt: inner.crashedAt,
+            heldSince: inner.heldSince,
+            then: inner.then,
+            toDrive: inner.toDrive,
+          }
+          tc.vehicles.transition(car, isEntryHeld(car.lifecycle) ? { kind: 'entry_hold', prev: next } : next)
+        }
+      }
+    }
+    const seed = trafficDriverSeed(car.id)
+    for (let i = tc.ejectedDrivers.length - 1; i >= 0; i--) if (tc.ejectedDrivers[i].seed === seed) tc.ejectedDrivers.splice(i, 1)
+    const ol = Math.hypot(outDir[0], outDir[2]) || 1
+    const ox = outDir[0] / ol, oz = outDir[2] / ol
+    const g = feetAt(worldAt[0], worldAt[2])
+    const y = Number.isFinite(g) && Math.abs(g - worldAt[1]) <= 25 ? g : worldAt[1]
+    const cab = tc.hooks.driverCabinOf(car.model)
+    let fall = Boolean(cab?.enclosed)
+    for (let alongDist = -4; fall && alongDist <= 14; alongDist++) {
+      for (const side of [-3, 0, 3]) {
+        const x = worldAt[0] + ox * alongDist - oz * side, z = worldAt[2] + oz * alongDist + ox * side
+        const ground = feetAt(x, z)
+        if (!Number.isFinite(ground) || Math.abs(ground - y) > 0.75 ||
+            tc.o.land.world_kind(Math.round(x), Math.round(y + 2), Math.round(z))) { fall = false; break }
+      }
+    }
+    const pedCarBoxes = tc.hooks.getPedCarBoxes()
+    for (const box of pedCarBoxes) {
+      if (!fall) break
+      for (let d = -3; d <= 10; d += 3) {
+        if (pedCarBoxPen(box, worldAt[0] + d * ox, y, worldAt[2] + d * oz, 3.5) > 0) { fall = false; break }
+      }
+    }
+    let catchAt: EjectedDriver['catchAt']
+    if (!fall) {
+      const x = worldAt[0] + 0.9 * ox + 0.25 * oz, z = worldAt[2] + 0.9 * oz - 0.25 * ox
+      const ground = feetAt(x, z)
+      catchAt = [x, Math.abs(ground - y) <= 1.5 ? ground : y, z]
+    }
+    pull.driverSeed = seed
+    tc.ejectedDrivers.push({
+      fall,
+      rise: cab?.enclosed ? { seat: sample.placeLocal(cab.seat), rot: [...sample.rot], cab, doorYaw: Math.atan2(-ox, oz), pull } : undefined,
+      seed,
+      sfSpecialist: car.emergency === 'police' ? SF_SPECIALIST_SKINS.patrol : undefined,
+      x: worldAt[0], y, z: worldAt[2],
+      yaw: Math.atan2(ox, -oz),
+      age: 0,
+      maxAge: 24,
+      fleeDirX: ox, fleeDirZ: oz,
+      struckWay: [ox, 0, oz],
+      catchAt,
+      stride: 0,
+    })
+    return true
+  }
+
+  const stepEjectedDrivers = (dt: number) => {
+    if (!(dt > 0) || !tc.ejectedDrivers.length) return
+    for (let i = tc.ejectedDrivers.length - 1; i >= 0; i--) {
+      const ed = tc.ejectedDrivers[i]
+      let elapsed = dt
+      if (ed.rise) {
+        const pull = ed.rise.pull
+        if (pull.held) continue
+        if (pull.elapsed < DRIVER_RISE_SECONDS) pull.elapsed += dt
+        if (pull.elapsed < DRIVER_RISE_SECONDS) continue
+        elapsed = pull.elapsed - DRIVER_RISE_SECONDS
+        ed.rise = undefined
+      }
+      ed.age += elapsed
+      if (ed.age >= ed.maxAge) { tc.ejectedDrivers.splice(i, 1); continue }
+      const recovery = ed.fall ? DRIVER_RECOVERY_SECONDS : DRIVER_STUMBLE_SECONDS
+      const reeling = ed.age < recovery
+      const travel = ed.fall ? driverSlide : stumbleDistance
+      const step = travel(ed.age) - travel(ed.age - elapsed) + 30 * Math.max(0, Math.min(elapsed, ed.age - recovery))
+      if (step <= 0) continue
+      let dx = reeling ? ed.struckWay[0] : ed.fleeDirX
+      let dz = reeling ? ed.struckWay[2] : ed.fleeDirZ
+      const probeDist = reeling ? 3.5 : 6.0
+      if (tc.o.land.world_kind(Math.round(ed.x + dx * probeDist), Math.round(ed.y + 8), Math.round(ed.z + dz * probeDist))) {
+        const c = Math.cos(Math.PI / 3), s = Math.sin(Math.PI / 3)
+        const r1x = dx * c - dz * s, r1z = dx * s + dz * c
+        const r2x = dx * c + dz * s, r2z = -dx * s + dz * c
+        if (!tc.o.land.world_kind(Math.round(ed.x + r1x * probeDist), Math.round(ed.y + 8), Math.round(ed.z + r1z * probeDist))) {
+          dx = r1x; dz = r1z
+        } else if (!tc.o.land.world_kind(Math.round(ed.x + r2x * probeDist), Math.round(ed.y + 8), Math.round(ed.z + r2z * probeDist))) {
+          dx = r2x; dz = r2z
+        } else {
+          dx = -dx; dz = -dz
+        }
+        if (!reeling) { ed.fleeDirX = dx; ed.fleeDirZ = dz }
+      }
+      const nx = ed.x + dx * step
+      const nz = ed.z + dz * step
+      if (!tc.o.land.world_kind(Math.round(nx), Math.round(ed.y + 8), Math.round(nz))) {
+        ed.x = nx; ed.z = nz
+        const g = feetAt(nx, nz)
+        if (Number.isFinite(g) && Math.abs(g - ed.y) <= 18) ed.y = g
+        if (!reeling) ed.stride += step / 20
+      }
+      if (!reeling) ed.yaw = Math.atan2(dx, -dz)
+    }
+  }
+
+  const makeEntryTarget = (car: Car, source: 'parked' | 'depot' | 'traffic'): CarEntryTarget => {
+    const cab = tc.hooks.driverCabinOf(car.model)
+    const m = car.model
+    const front = m.motor?.front ?? m.front
+    const hadOccupant = car.occupant !== 'ejected' && m.kind !== 'robotaxi' && m.kind !== 'cable' && m.kind !== 'tram' && (source === 'traffic' || isDriven(car.lifecycle) || car.occupant === 'seated')
+    let tookWheel = false
+    const ensureAwake = () => {
+      const th = vehicleThingOf(car.lifecycle)
+      if (isEvicted(car.lifecycle) || th?.alive || isWaking(car.lifecycle) || tc.pending.has(car)) return
+      const ti = tc.traffic.indexOf(car), di = tc.depotCars.indexOf(car)
+      if (ti >= 0) tc.traffic.splice(ti, 1)
+      if (di >= 0) tc.depotCars.splice(di, 1)
+      tc.letGo(car)
+      car.kind = 'parked'
+      if (hadOccupant && car.occupant !== 'ejected' && !isDriven(car.lifecycle)) {
+        tookWheel = true
+        const next: VehicleHoldableLifecycle = { kind: 'waking', inside: true, forDrive: true }
+        tc.vehicles.transition(car, isEntryHeld(car.lifecycle) ? { kind: 'entry_hold', prev: next } : next)
+        // Wake directly via pending so wake() handles the spawn cleanly
+        const revert: VehicleHoldableLifecycle = { kind: 'driving', queued: true, blockedByObstruction: false, resolvingBlock: false }
+        tc.vehicles.transition(car, isEntryHeld(car.lifecycle) ? { kind: 'entry_hold', prev: revert } : revert)
+        tc.vehicles.setOccupant(car, 'seated')
+      }
+      tc.pending.set(car, { inside: true })
+    }
+    return {
+      id: `street:${car.id}`,
+      spec: {
+        size: m.size,
+        front,
+        seats: m.seats,
+        door: huskStreet()?.driverDoorFor?.(m.id, m.size) ?? (vehicleThingOf(car.lifecycle) && tc.o.alive.driverDoor?.(vehicleThingOf(car.lifecycle)!)) ?? streetMesh?.driverDoor(m),
+        kind: m.kind,
+        ...(cab ? { cabin: { seat: cab.seat, enclosed: cab.enclosed, floorY: cab.seat[1], ceilY: cab.seat[1] + cab.cabinHeight, halfW: cab.cabinHalfW } } : {}),
+      },
+      powertrain: m.kind === 'robotaxi' ? 'electric' : undefined,
+      sample() {
+        if (isEvicted(car.lifecycle)) return null
+        const th = vehicleThingOf(car.lifecycle)
+        if (!isLanding(car.lifecycle) && th?.alive) {
+          const w = tc.o.alive.where(th)
+          if (!w) return null
+          const center = tc.o.alive.placeLocal?.(th, [m.size[0] * 0.5, m.size[1] * 0.5, m.size[2] * 0.5]) ?? w.at
+          const speed = th.state?.horizontalSpeed ?? Math.abs(th.state?.speed ?? 0)
+          return {
+            alive: true, center, rot: w.rot, speed,
+            placeLocal(local) {
+              const p = tc.o.alive.placeLocal?.(th, local)
+              if (p) return p
+              const com = w.com ?? [m.size[0] * 0.5, m.size[1] / 3, m.size[2] * 0.5]
+              const off = rotate(w.rot, [local[0] - com[0], local[1] - com[1], local[2] - com[2]])
+              return [w.at[0] + off[0], w.at[1] + off[1], w.at[2] + off[2]]
+            },
+          }
+        }
+        const active = tc.traffic.includes(car) || tc.depotCars.includes(car) || tc.pending.has(car) || tc.living.has(car)
+          || (car.slot !== undefined && tc.parked.get(car.slot) === car)
+        if (!active) return null
+        const q = turnOf(m, car.heading, car.pitch, car.roll ?? 0)
+        const midOff = rotate(q, [0, m.size[1] * 0.5, 0])
+        return {
+          alive: true,
+          center: [car.x + midOff[0], car.y + midOff[1], car.z + midOff[2]],
+          rot: q,
+          speed: Math.abs(car.v),
+          placeLocal(local) {
+            const off = rotate(q, [local[0] - m.size[0] * 0.5, local[1], local[2] - m.size[2] * 0.5])
+            return [car.x + off[0], car.y + off[1], car.z + off[2]]
+          },
+        }
+      },
+      hasOccupant() {
+        return car.occupant !== 'ejected' && m.kind !== 'robotaxi' && m.kind !== 'cable' && m.kind !== 'tram' && (hadOccupant || isDriven(car.lifecycle) || car.occupant === 'seated')
+      },
+      setHold(hold) {
+        tc.wrapEntryHold(car, hold)
+        if (!hold && tookWheel) {
+          tookWheel = false
+          const th = vehicleThingOf(car.lifecycle)
+          if (isDriven(car.lifecycle) && th) {
+            tc.vehicles.transition(car, { kind: 'living_idle', thing: th })
+          }
+          tc.vehicles.setOccupant(car, car.occupant === 'ejected' ? 'ejected' : 'seated')
+        }
+      },
+      setDoorAngle(rad) {
+        car.doorFL = rad > 0.001 ? rad : 0
+        const th = vehicleThingOf(car.lifecycle)
+        if (th) th.doorFL = car.doorFL
+      },
+      ejectOccupant(worldAt, outDir, sample, pull) {
+        return ejectDriver(car, worldAt, outDir, sample, pull)
+      },
+      ensureAwake,
+      completeMount() {
+        if (isEvicted(car.lifecycle)) return 'failed'
+        const th = vehicleThingOf(car.lifecycle)
+        if (th?.alive && !isLanding(car.lifecycle)) {
+          tc.wrapEntryHold(car, false)
+          car.doorFL = 0
+          th.doorFL = 0
+          tc.vehicles.setOccupant(car, 'none')
+          if (isDriven(car.lifecycle)) {
+            tc.vehicles.transition(car, { kind: 'living_idle', thing: th })
+          }
+          tc.o.alive.unpilot?.(th)
+          tc.o.alive.mount(th, { byPlayer: true })
+          return 'mounted'
+        }
+        if (isWaking(car.lifecycle) || tc.pending.has(car) || isLanding(car.lifecycle)) return 'waiting'
+        ensureAwake()
+        return 'waiting'
+      },
+    }
+  }
+
+  // ── Enter-vehicle offer prompt (spatially queried via allVehicleGrid) ──
+  const dropCue = () => { if (!tc.cue) return; tc.cue = null; tc.beside?.(); tc.beside = null; offerEnter('take', null) }
+  const gapTo = (c: Car, feet: readonly number[], look: readonly number[]) => {
+    tc.outline.x = c.x; tc.outline.y = c.y; tc.outline.z = c.z; tc.outline.fx = Math.cos(c.heading); tc.outline.fz = Math.sin(c.heading)
+    tc.outline.halfLong = c.model.long / 2; tc.outline.halfWide = c.model.wide / 2
+    return enterGap(feet, look[0], look[2], tc.outline)
+  }
+  const offer = (feet: readonly number[] | null, look: readonly number[]) => {
+    const wheelOpen = typeof document !== 'undefined' && document.documentElement.classList.contains('choosing')
+    if (tc.o.suppressEnter?.()) { dropCue(); return }
+    let best: Car | null = null, bestSource: 'none' | 'parked' | 'depot' | 'traffic' = 'none', far = Infinity
+    if (tc.hooks.isEnabled() && feet && !tc.o.alive.riding && !tc.o.alive.near && !wheelOpen) {
+      tc.ensureAllVehicleGrid()
+      const nSlots = tc.allVehicleGrid.queryRadius(feet[0], feet[2], 90, tc.vehSlotScratch)
+      for (let k = 0; k < nSlots; k++) {
+        const c = tc.vehicles.records[tc.vehSlotScratch[k]]
+        if (!c || !c.model.motor) continue
+        const inner = unwrapLifecycle(c.lifecycle)
+        if (inner.kind === 'parked') {
+          if (vehicleThingOf(c.lifecycle)) continue
+          const d = gapTo(c, feet, look)
+          if (d !== null && d < far) { far = d; best = c; bestSource = 'parked' }
+        } else if (inner.kind === 'depot') {
+          if (c.v >= 25) continue
+          const d = gapTo(c, feet, look)
+          if (d !== null && d < far) { far = d; best = c; bestSource = 'depot' }
+        } else if (inner.kind === 'driving' || inner.kind === 'uturn' || inner.kind === 'robotaxi_stuck' || inner.kind === 'retiring') {
+          if (c.v >= 25) continue
+          const d = gapTo(c, feet, look)
+          if (d !== null && d < far) { far = d; best = c; bestSource = 'traffic' }
+        }
+      }
+    }
+    if (tc.cue && tc.cue !== best) dropCue()
+    if (!best || tc.cue) return
+    const car = best, source = bestSource
+    const sit = (thing: Thing) => tc.o.alive.mount(thing, { byPlayer: true })
+    const takeIt = () => {
+      if (tc.o.onEnter && source !== 'none' && tc.o.onEnter(makeEntryTarget(car, source))) {
+        dropCue()
+        return
+      }
+      if (source === 'parked') {
+        const th = vehicleThingOf(car.lifecycle)
+        if (th?.alive) sit(th)
+        else if (isWaking(car.lifecycle)) {
+          const inner = unwrapLifecycle(car.lifecycle)
+          if (inner.kind === 'waking') inner.then = sit
+        } else tc.pending.set(car, { inside: true, then: sit })
+        dropCue()
+        return
+      }
+      const ti = tc.traffic.indexOf(car), di = tc.depotCars.indexOf(car)
+      if (ti < 0 && di < 0) return
+      if (ti >= 0) tc.traffic.splice(ti, 1)
+      if (di >= 0) tc.depotCars.splice(di, 1)
+      tc.letGo(car)
+      car.kind = 'parked'
+      tc.pending.set(car, { inside: true, then: sit })
+      dropCue()
+    }
+    tc.cue = car
+    offerEnter('take', { verb: source === 'parked' ? 'drive' : 'take', name: carName(car.model, car.paint), enter: takeIt })
+    tc.beside = tc.o.input.push({ name: 'take', keepHeld: true, key: (code) => { if (!actions.matches('vehicle', code)) return false; takeIt(); return true } })
+  }
+
+  // ── Reactive driving: crash waking, horn reactions & near-miss detection ──
+  const activeCrashLiving = () => {
+    let n = 0
+    for (const c of tc.living) if (vehicleCrashedAtOf(c.lifecycle) !== undefined) n++
+    for (const c of tc.pending.keys()) if (vehicleCrashedAtOf(c.lifecycle) !== undefined) n++
+    return n
+  }
+  const makeCrashRoom = (rx: number, rz: number, riding: Thing | null, spare: Thing | null, now: number) => {
+    while (activeCrashLiving() >= MAX_CRASH_LIVING) {
+      let victim: Car | null = null, worst = -Infinity
+      for (const c of tc.living) {
+        const crashedAt = vehicleCrashedAtOf(c.lifecycle)
+        const th = vehicleThingOf(c.lifecycle)
+        if (crashedAt === undefined || !th || th === riding || th === spare) continue
+        const w = tc.o.alive.where(th)
+        const d = w ? Math.hypot(w.at[0] - rx, w.at[2] - rz) : 9999
+        const still = !c.going || Number.isNaN(c.going.x) ? 0 : Math.hypot(c.going.vx, c.going.vz) < 5 ? 1000 : 0
+        const score = still + d * 0.05 + (now - crashedAt)
+        if (score > worst) { worst = score; victim = c }
+      }
+      if (victim) { tc.sleep(victim); tc.sentAwayStat++; continue }
+      let pendVictim: Car | null = null, oldest = Infinity
+      for (const c of tc.pending.keys()) {
+        const crashedAt = vehicleCrashedAtOf(c.lifecycle)
+        if (crashedAt !== undefined && crashedAt < oldest) { oldest = crashedAt; pendVictim = c }
+      }
+      if (pendVictim) { tc.pending.delete(pendVictim); tc.freeVehicle(pendVictim); tc.sentAwayStat++; continue }
+      return false
+    }
+    return true
+  }
+
+  const followed = (c: Car, x: number, z: number, dt: number) => {
+    const g = (c.going ??= { x, z, vx: 0, vz: 0, dt: 0 })
+    if (Number.isNaN(g.x)) { g.x = x; g.z = z; g.dt = 0; return g }
+    g.dt += dt
+    const mx = x - g.x, mz = z - g.z
+    if (Math.hypot(mx, mz) > 1e-3 && g.dt > 1e-4) { if (Math.hypot(mx, mz) / g.dt < 900) { g.vx = mx / g.dt; g.vz = mz / g.dt } g.x = x; g.z = z; g.dt = 0 }
+    else if (g.dt > 0.08) { g.vx = 0; g.vz = 0 }
+    return g
+  }
+  const reaches = (m: Mover, c: Car, cfx: number, cfz: number, cHalfL: number, cHalfW: number, ahead: number) => {
+    tc.TOUCH.gap = tc.obbOverlap(m.x, m.z, m.fx, m.fz, m.halfL, m.halfW, c.x, c.z, cfx, cfz, cHalfL, cHalfW)
+    tc.TOUCH.touches = tc.TOUCH.gap <= 1.0
+    tc.TOUCH.nx = tc.OBB.nx; tc.TOUCH.nz = tc.OBB.nz
+    if (tc.TOUCH.touches) return
+    const vx = m.vx - cfx * c.v, vz = m.vz - cfz * c.v, far = Math.hypot(vx, vz) * ahead
+    if (far <= 1 || vx * tc.OBB.nx + vz * tc.OBB.nz <= 0) return
+    const steps = Math.min(8, Math.ceil(far / 10))
+    for (let k = 1; k <= steps; k++) {
+      const t = (ahead * k) / steps
+      if (tc.obbOverlap(m.x + vx * t, m.z + vz * t, m.fx, m.fz, m.halfL, m.halfW, c.x, c.z, cfx, cfz, cHalfL, cHalfW) <= 1.0) { tc.TOUCH.touches = true; tc.TOUCH.nx = tc.OBB.nx; tc.TOUCH.nz = tc.OBB.nz; return }
+    }
+  }
+  const shove = (m: Mover, x: number, y: number, z: number) => {
+    if (m.thing) tc.o.alive.kick(m.thing, [x, y, z])
+    else if (m.how?.push) { m.how.push[0] += x; m.how.push[2] += z }
+    m.vx += x; m.vz += z
+    if (m.car?.going) { m.car.going.vx = m.vx; m.car.going.vz = m.vz }
+  }
+
+  const reactiveDrive = (dt: number) => {
+    if (dt <= 0) return
+    const now = tc.simTimeNow()
+    for (let i = tc.hornQueue.length - 1; i >= 0; i--) {
+      if (now < tc.hornQueue[i].when) continue
+      const h = tc.hornQueue.splice(i, 1)[0]
+      tc.hornResponsesStat++
+      tc.o.onHorn?.({ at: h.at, pitch: h.pitch, annoyed: h.annoyed })
+    }
+    tc.movers.length = 0
+    const riding = tc.o.alive.riding, rw = riding && tc.o.alive.where(riding)
+    if (!riding && tc.prevRideId) { tc.prevRideId = 0; tc.prevRideAt = null; tc.rideDt = 0; tc.rideVel[0] = 0; tc.rideVel[1] = 0; tc.rideVel[2] = 0; tc.hornWas = false }
+    let speedKmh = 0, speedCellsForDisplay = 0, vDirX = 1, vDirZ = 0
+    if (riding && rw) {
+      const rx = rw.at[0], ry = rw.at[1], rz = rw.at[2]
+      const rfx = rw.front[0], rfz = rw.front[2]
+      if (riding.id !== tc.prevRideId || !tc.prevRideAt) {
+        tc.prevRideId = riding.id; tc.prevRideAt = [rx, ry, rz]; tc.rideDt = 0
+        const sp = riding.state?.speed ?? 0
+        tc.rideVel[0] = rfx * sp; tc.rideVel[1] = 0; tc.rideVel[2] = rfz * sp
+      } else {
+        tc.rideDt += dt
+        const mx = rx - tc.prevRideAt[0], my = ry - tc.prevRideAt[1], mz = rz - tc.prevRideAt[2], moved = Math.hypot(mx, my, mz)
+        if (moved > 1e-3 && tc.rideDt > 1e-4) {
+          if (moved / tc.rideDt < 2500) {
+            const k = Math.min(1, tc.rideDt * 18)
+            tc.rideVel[0] += (mx / tc.rideDt - tc.rideVel[0]) * k
+            tc.rideVel[1] += (my / tc.rideDt - tc.rideVel[1]) * k
+            tc.rideVel[2] += (mz / tc.rideDt - tc.rideVel[2]) * k
+          }
+          tc.prevRideAt[0] = rx; tc.prevRideAt[1] = ry; tc.prevRideAt[2] = rz; tc.rideDt = 0
+        } else if (tc.rideDt > 0.08) {
+          const decay = Math.exp(-dt * 12)
+          tc.rideVel[0] *= decay; tc.rideVel[1] *= decay; tc.rideVel[2] *= decay
+        }
+      }
+      let rvx = tc.rideVel[0], rvz = tc.rideVel[2]
+      const stateSp = riding.state?.speed ?? 0
+      if (Math.hypot(rvx, rvz) < 5 && Math.abs(stateSp) > 5) { rvx = rfx * stateSp; rvz = rfz * stateSp }
+      const speedCells = Math.max(Math.hypot(rvx, rvz), Math.abs(stateSp))
+      speedCellsForDisplay = speedCells
+      speedKmh = Math.max(speedKmhFromCells(speedCells, tc.placeConfig.cellSizeM), tc.o.alive.telemetry?.kmh ?? 0)
+      const vLen = Math.hypot(rvx, rvz)
+      vDirX = vLen > 8 ? rvx / vLen : rfx; vDirZ = vLen > 8 ? rvz / vLen : rfz
+      const isDrive = (riding.controls ?? 'drive') === 'drive'
+      tc.movers.push({ thing: riding, car: null, how: null, ridden: true, x: rx, y: ry - riding.size[1] * 0.5, z: rz, fx: rfx, fz: rfz, halfL: (riding.motor.front < 2 ? riding.size[0] : riding.size[2]) * 0.5, halfW: (riding.motor.front < 2 ? riding.size[2] : riding.size[0]) * 0.5, vx: rvx, vz: rvz, mass: Math.max(1, riding.size[0] * riding.size[1] * riding.size[2]) })
+
+      if (isDrive) {
+        const honking = actions.held(tc.o.input, 'horn')
+        if (honking && (!tc.hornWas || now - tc.lastHornPulse >= 1.15)) {
+          tc.lastHornPulse = now
+          tc.hornPulse = { x: rx, y: ry - riding.size[1] * 0.5, z: rz, fx: rfx, fz: rfz, t: now }
+          let responder: Car | null = null, bestScore = Infinity
+          const nTr = tc.trafficGrid.queryRadius(rx, rz, HORN_CAR_REACH + 20, tc.trIdxScratch)
+          for (let k = 0; k < nTr; k++) {
+            const c = tc.vehicles.records[tc.trIdxScratch[k]]
+            if (!c || c.kind !== 'traffic' || isEvicted(c.lifecycle) || vehicleThingOf(c.lifecycle) || isWaking(c.lifecycle)) continue
+            const dx = c.x - rx, dz = c.z - rz
+            if (Math.abs(dx) > HORN_CAR_REACH || Math.abs(dz) > HORN_CAR_REACH) continue
+            const d = Math.hypot(dx, dz)
+            if (d > HORN_CAR_REACH || Math.abs(c.y - (ry - riding.size[1] * 0.5)) > 35) continue
+            const ahead = dx * rfx + dz * rfz, across = Math.abs(dx * (-rfz) + dz * rfx)
+            if (ahead > -10 && ahead < 240 && across < 50 && c.v < 22) c.honked = now
+            if (d < 185 && now - (c.honkedBack ?? -99) > 8.0) {
+              const score = d - (c.v < 12 ? 35 : 0) - (ahead > 0 && across < 45 ? 25 : 0)
+              if (score < bestScore) { bestScore = score; responder = c }
+            }
+          }
+          if (responder && now - tc.lastTrafficHorn >= 3.2) {
+            tc.lastTrafficHorn = now
+            responder.honkedBack = now
+            const heavy = responder.model.kind === 'bus' || responder.model.kind === 'trolley' || responder.model.kind === 'truck'
+            const pitch = heavy ? 235 + chance(responder.seed, 41) * 65 : 345 + chance(responder.seed, 41) * 145
+            const annoyed = responder.v < 12 || (responder.held ?? 0) > 2
+            tc.hornQueue.push({ at: [responder.x, responder.y + 8, responder.z], pitch, annoyed, when: now + 0.22 + chance(responder.seed, 42) * 0.26 })
+          }
+        }
+        tc.hornWas = honking
+      }
+    }
+
+    for (const c of tc.living) {
+      const th = vehicleThingOf(c.lifecycle)
+      if (!th || th === riding || !(isThrown(c.lifecycle) || isDriven(c.lifecycle))) continue
+      const w = tc.o.alive.where(th)
+      if (!w) continue
+      if (w.at[1] - c.y > SKY / 2) continue
+      const g = followed(c, w.at[0], w.at[2], dt)
+      if (Math.hypot(g.vx, g.vz) < 3) continue
+      tc.movers.push({ thing: th, car: c, how: null, ridden: false, x: w.at[0], y: w.at[1] - c.model.size[1] * 0.5, z: w.at[2], fx: w.front[0], fz: w.front[2], halfL: c.model.long * 0.5, halfW: c.model.wide * 0.5, vx: g.vx, vz: g.vz, mass: Math.max(1, c.model.size[0] * c.model.size[1] * c.model.size[2]) })
+    }
+    for (const [c, how] of tc.pending) {
+      if (vehicleToDriveOf(c.lifecycle) || !how.push || Math.hypot(how.push[0], how.push[2]) < 3) continue
+      tc.movers.push({ thing: null, car: null, how, ridden: false, x: c.x, y: c.y, z: c.z, fx: Math.cos(c.heading), fz: Math.sin(c.heading), halfL: c.model.long * 0.5, halfW: c.model.wide * 0.5, vx: how.push[0], vz: how.push[2], mass: Math.max(1, c.model.size[0] * c.model.size[1] * c.model.size[2]) })
+    }
+    if (!tc.movers.length) return
+
+    const nearMissEligible = speedKmh > NEAR_MISS_MIN_KMH
+    const tryNearMiss = (m: Mover, id: number, cx: number, cy: number, cz: number, cfx: number, cfz: number, cHalfL: number, cHalfW: number, gap: number) => {
+      if (!nearMissEligible || gap <= 1.0 || gap > NEAR_MISS_MAX_GAP) return
+      if (now - (tc.nearMissAt.get(id) ?? -99) < NEAR_MISS_COOL) return
+      const dx = cx - m.x, dz = cz - m.z
+      const alongDist = dx * vDirX + dz * vDirZ
+      const cAlongHalf = cHalfL * Math.abs(cfx * vDirX + cfz * vDirZ) + cHalfW * Math.abs(-cfz * vDirX + cfx * vDirZ)
+      if (alongDist > m.halfL + cAlongHalf * 0.45 || alongDist < -(m.halfL + cAlongHalf + 10)) return
+      tc.nearMissAt.set(id, now)
+      if (tc.nearMissAt.size > 128) for (const [k, atT] of tc.nearMissAt) if (now - atT > 10) tc.nearMissAt.delete(k)
+      tc.nearMissCountStat++
+      const top = m.y + (m.thing?.size[1] ?? 0) * 0.5
+      const effectiveCells = Math.max(speedCellsForDisplay, speedKmh / (tc.placeConfig.cellSizeM * 3.6))
+      tc.nearMissCb?.({
+        speedKmh: Math.round(speedKmh * 10) / 10,
+        speedDisplay: Math.round(speedInPlaceUnit(effectiveCells, tc.placeConfig) * 10) / 10,
+        speedUnit: tc.placeConfig.speedUnit,
+        clearance: Math.round((gap / 10) * 100) / 100,
+        at: [(m.x + cx) * 0.5, Math.max(top, cy + 8), (m.z + cz) * 0.5],
+      })
+    }
+
+    const checkCar = (m: Mover, c: Car) => {
+      if (isEvicted(c.lifecycle) || m.car === c || (m.how && m.how === tc.pending.get(c))) return
+      const isWakingNow = isWaking(c.lifecycle) || tc.pending.has(c)
+      let inSky = false
+      const th = vehicleThingOf(c.lifecycle)
+      if (th) {
+        if (!isLanding(c.lifecycle)) return
+        const cw = th.alive ? tc.o.alive.where(th) : null
+        if (cw && cw.at[1] - c.y <= SKY / 2) return
+        inSky = true
+      }
+      const speed = Math.hypot(m.vx, m.vz), scan = CRASH_SCAN + speed * tc.wakeLag
+      const dx = c.x - m.x, dz = c.z - m.z
+      if (Math.abs(dx) > scan || Math.abs(dz) > scan) return
+      if (Math.abs(c.y - m.y) > 35) return
+      const dist = Math.hypot(dx, dz)
+      if (dist > scan) return
+      const cfx = Math.cos(c.heading), cfz = Math.sin(c.heading)
+      const cHalfL = c.model.long * 0.5, cHalfW = c.model.wide * 0.5
+      if (isWakingNow || inSky) {
+        const gap = tc.obbOverlap(m.x, m.z, m.fx, m.fz, m.halfL, m.halfW, c.x, c.z, cfx, cfz, cHalfL, cHalfW)
+        if (gap > 1.0) return
+        const nx = tc.OBB.nx, nz = tc.OBB.nz
+        const cvx = cfx * c.v, cvz = cfz * c.v
+        const closing = (m.vx - cvx) * nx + (m.vz - cvz) * nz
+        const pen = Math.max(0, -gap)
+        if (closing > 0 || pen > 0.35) {
+          if (pen > 2.5 || now - (c.hitAt ?? -99) >= 0.015) {
+            c.hitAt = now
+            const cMass = Math.max(1, c.model.size[0] * c.model.size[1] * c.model.size[2])
+            const share = m.mass / (m.mass + cMass)
+            const bounce = closing > 0 ? closing * (m.ridden ? 0.5 + 0.4 * (1 - share) : 1.05 * (1 - share)) : 0
+            const sep = pen > 0.35 ? Math.min(160, pen * 16) : 0
+            const repel = Math.max(bounce, sep)
+            if (repel > 1) shove(m, -nx * repel, m.ridden ? Math.min(8, repel * 0.05) : 0, -nz * repel)
+          }
+        }
+        return
+      }
+      if (c.model.motor && !wakesCoarseHero(c.model) && dist < scan - 10) {
+        const ext = lods(c.model)
+        if (ext.length) bornOf(c.model, c.paint, ext[ext.length - 1].i, true)
+      }
+      const frame = dt * 1.5, far = tc.wakeLag * Math.max(0, Math.min(1, (speed - 60) / 120))
+      reaches(m, c, cfx, cfz, cHalfL, cHalfW, c.model.motor ? (m.thing ? Math.max(frame, far) : far || tc.wakeLag) : m.thing ? frame : 0)
+      const gap = tc.TOUCH.gap
+      if (!tc.TOUCH.touches) { if (m.ridden && now - (c.hitAt ?? -99) > 3.0) tryNearMiss(m, c.id, c.x, c.y, c.z, cfx, cfz, cHalfL, cHalfW, gap); return }
+      const nx = tc.TOUCH.nx, nz = tc.TOUCH.nz
+      const cvx = cfx * c.v, cvz = cfz * c.v
+      const relVx = m.vx - cvx, relVz = m.vz - cvz
+      const relSpeed = Math.hypot(relVx, relVz)
+      const closing = relVx * nx + relVz * nz
+      const cMass = Math.max(1, c.model.size[0] * c.model.size[1] * c.model.size[2])
+      const top = m.y + (m.thing?.size[1] ?? c.model.size[1]) * 0.5
+      const hitAt: [number, number, number] = [(m.x + c.x) * 0.5, Math.max(top, c.y + c.model.size[1] * 0.4), (m.z + c.z) * 0.5]
+      const force = Math.min(1, Math.max(0.18, relSpeed / 150))
+      const hitSpeed = Math.max(closing, relSpeed * 0.6)
+      if (c.model.motor && !m.ridden && closing < ROLLS && tc.TOUCH.gap > -2) {
+        if (tc.TOUCH.gap <= 1.0 && (closing > 0 || tc.TOUCH.gap < -0.15)) {
+          const pen = Math.max(0, -tc.TOUCH.gap)
+          if (pen > 0.8 || now - (c.hitAt ?? -99) >= 0.016) {
+            c.hitAt = now
+            const push = Math.max(0, closing) * 1.15 + (pen > 0.15 ? Math.min(45, pen * 18) : 0)
+            if (push > 0.5) shove(m, -nx * push, 0, -nz * push)
+          }
+        }
+        return
+      }
+      if (c.model.motor && !(tc.racing && c.racer !== undefined)) {
+        const by = tc.movers[0].ridden ? tc.movers[0] : m
+        makeCrashRoom(by.x, by.z, riding, m.thing, now)
+        if (c.kind === 'traffic') { const idx = tc.traffic.indexOf(c); if (idx >= 0) tc.traffic.splice(idx, 1); tc.letGo(c); c.kind = 'parked' }
+        const di = tc.depotCars.indexOf(c)
+        if (di >= 0) { tc.depotCars.splice(di, 1); c.kind = 'parked' }
+        tc.releaseParkedSlot(c, true)
+        const relTx = relVx - closing * nx, relTz = relVz - closing * nz
+        let jNorm: number, recoil: number, carry: number
+        if (m.ridden) {
+          const massShare = Math.max(0.24, Math.min(0.85, (m.mass / (m.mass + cMass)) * 1.4))
+          recoil = Math.max(0, closing) * (1 - massShare) * 0.5
+          if (recoil <= 4) recoil = 0
+          jNorm = Math.max(18, Math.max(closing, relSpeed * 0.45) * 1.15 * massShare, closing - recoil + 4)
+          carry = 0.35 * massShare
+        } else {
+          const share = m.mass / (m.mass + cMass), spring = 1.15
+          jNorm = Math.max(0, closing) * spring * share
+          recoil = Math.max(0, closing) * spring * (1 - share)
+          carry = 0.2 * share
+        }
+        let px = cvx + nx * jNorm + relTx * carry
+        let pz = cvz + nz * jNorm + relTz * carry
+        const ph = Math.hypot(px, pz)
+        if (ph > 420) { px = (px * 420) / ph; pz = (pz * 420) / ph }
+        const py = Math.min(12, Math.max(3, (relSpeed - 28) * 0.06))
+        if (m.thing) tc.o.alive.hit(m.thing, hitAt, [nx, 0, nz], hitSpeed, hitSpeed * 80)
+        c.hitAt = now
+        const how: Waking = { inside: false, push: [px, py, pz], asked: performance.now() / 1000, crashedAt: now, then: (thing: Thing) => tc.o.alive.hit(thing, hitAt, [-nx, 0, -nz], hitSpeed, hitSpeed * 80) }
+        tc.pending.set(c, how)
+        void tc.wake(c, how)
+        if (recoil > 0) shove(m, -nx * recoil, m.ridden ? Math.min(12, recoil * 0.08) : 0, -nz * recoil)
+        tc.crashCountStat++
+        tc.crashShocks.push({ at: hitAt, radius: 14 + force * 24, t: tc.o.clock() })
+        if (tc.crashShocks.length > 16) tc.crashShocks.shift()
+        for (const tCar of tc.traffic) if (Math.hypot(tCar.x - hitAt[0], tCar.z - hitAt[2]) < 260) tCar.shaken = now - 2.5
+        if (m.ridden || closing > 30) tc.o.onCrash?.({ at: hitAt, speed: relSpeed, force, car: carName(c.model, c.paint), carId: c.id, emergency: c.emergency, woke: true, ridden: m.ridden, thingId: m.thing?.id })
+        if (m.ridden) tc.o.onPlayerCollision?.(closing, [m.x, m.y, m.z], true)
+      } else if (m.thing && closing > 0 && now - (c.hitAt ?? -99) > 0.45) {
+        c.hitAt = now
+        const bounce = m.ridden ? Math.max(24, Math.max(closing, relSpeed * 0.5) * 1.25) : closing * 1.15
+        shove(m, -nx * bounce, m.ridden ? Math.min(18, 4 + bounce * 0.1) : 0, -nz * bounce)
+        if (m.ridden || closing > 30) {
+          tc.o.alive.hit(m.thing, hitAt, [nx, 0, nz], hitSpeed, hitSpeed * 120)
+          tc.crashShocks.push({ at: hitAt, radius: 14 + force * 20, t: tc.o.clock() })
+          if (tc.crashShocks.length > 16) tc.crashShocks.shift()
+          tc.o.onCrash?.({ at: hitAt, speed: relSpeed, force, car: carName(c.model, c.paint), carId: c.id, emergency: c.emergency, woke: false, ridden: m.ridden, thingId: m.thing?.id })
+          if (m.ridden) tc.o.onPlayerCollision?.(closing, [m.x, m.y, m.z], true)
+        }
+      }
+    }
+
+    tc.ensureAllVehicleGrid()
+    for (const m of tc.movers) {
+      const mScan = CRASH_SCAN + Math.hypot(m.vx, m.vz) * tc.wakeLag
+      const nSlots = tc.allVehicleGrid.queryRadius(m.x, m.z, mScan + 40, tc.vehSlotScratch)
+      for (let k = 0; k < nSlots; k++) {
+        const c = tc.vehicles.records[tc.vehSlotScratch[k]]
+        if (!c || c.lifecycle.kind === 'showcase') continue
+        if (Math.abs(c.x - m.x) <= mScan && Math.abs(c.z - m.z) <= mScan) checkCar(m, c)
+      }
+    }
+
+    const rider = tc.movers[0]?.ridden ? tc.movers[0] : null
+    if (rider && nearMissEligible) {
+      for (const c of tc.living) {
+        const th = vehicleThingOf(c.lifecycle)
+        if (!th || th === riding) continue
+        const cw = tc.o.alive.where(th)
+        if (!cw || Math.abs(cw.at[0] - rider.x) > CRASH_SCAN || Math.abs(cw.at[2] - rider.z) > CRASH_SCAN || Math.abs(cw.at[1] - c.model.size[1] * 0.5 - rider.y) > 35) continue
+        const gap = tc.obbOverlap(rider.x, rider.z, rider.fx, rider.fz, rider.halfL, rider.halfW, cw.at[0], cw.at[2], cw.front[0], cw.front[2], c.model.long * 0.5, c.model.wide * 0.5)
+        tryNearMiss(rider, c.id, cw.at[0], cw.at[1], cw.at[2], cw.front[0], cw.front[2], c.model.long * 0.5, c.model.wide * 0.5, gap)
+      }
+    }
+  }
+
+  // ── Square eviction hook (called from world-graph.ts) ──
+  const pushOutFoot: Street['pushOutFoot'] = (x, y, z, radius = 3.0, out) => {
+    if (!tc.hooks.isEnabled() || radius <= 0) return null
+    let px = x, pz = z, hitSpeed = 0
+    const r2 = radius * radius
+    const pushCar = (c: Car) => {
+      if (isEvicted(c.lifecycle)) return
+      const th = vehicleThingOf(c.lifecycle)
+      if (th && th.alive) {
+        if (!isLanding(c.lifecycle)) return
+        const w = tc.o.alive.where(th)
+        if (w && w.at[1] - c.y <= SKY / 2) return
+      }
+      if (y >= c.y + c.model.size[1] - 2.5 || y + 17 <= c.y + 1) return
+      const maxHalf = Math.max(c.model.long, c.model.wide) * 0.5 + radius + 2
+      const dx = px - c.x, dz = pz - c.z
+      if (Math.abs(dx) > maxHalf || Math.abs(dz) > maxHalf) return
+      const hx = Math.cos(c.heading), hz = Math.sin(c.heading)
+      const rx = -hz, rz = hx
+      const hl = c.model.long * 0.5, hw = c.model.wide * 0.5
+      const lx = dx * hx + dz * hz, lz = dx * rx + dz * rz
+      const cx = lx < -hl ? -hl : lx > hl ? hl : lx
+      const cz = lz < -hw ? -hw : lz > hw ? hw : lz
+      const ex = lx - cx, ez = lz - cz
+      const d2 = ex * ex + ez * ez
+      if (d2 >= r2) return
+      let nlx = 0, nlz = 0, pen = 0
+      if (d2 > 1e-8) {
+        const d = Math.sqrt(d2)
+        pen = radius - d
+        nlx = ex / d; nlz = ez / d
+      } else {
+        const dFront = hl - lx, dBack = lx + hl, dRight = hw - lz, dLeft = lz + hw
+        if (dFront <= dBack && dFront <= dRight && dFront <= dLeft) { nlx = 1; pen = dFront + radius }
+        else if (dBack <= dRight && dBack <= dLeft) { nlx = -1; pen = dBack + radius }
+        else if (dRight <= dLeft) { nlz = 1; pen = dRight + radius }
+        else { nlz = -1; pen = dLeft + radius }
+      }
+      px += (nlx * hx + nlz * rx) * pen
+      pz += (nlx * hz + nlz * rz) * pen
+      hitSpeed = Math.max(hitSpeed, c.v * nlx)
+    }
+    tc.ensureAllVehicleGrid()
+    const nSlots = tc.allVehicleGrid.queryRadius(x, z, radius + 90, tc.vehSlotScratch)
+    for (let k = 0; k < nSlots; k++) {
+      const c = tc.vehicles.records[tc.vehSlotScratch[k]]
+      if (c && c.lifecycle.kind !== 'showcase') pushCar(c)
+    }
+    if (hitSpeed > 0) tc.o.onPlayerCollision?.(hitSpeed, [x, y, z], false)
+    const sepX = px - x, sepZ = pz - z
+    if (sepX === 0 && sepZ === 0) return null
+    if (out) { out[0] = sepX; out[1] = 0; out[2] = sepZ; return out }
+    return [sepX, 0, sepZ]
+  }
+
+  const raycast: Street['raycast'] = (from, dir, maxDist) => {
+    if (!tc.hooks.isEnabled() || !Number.isFinite(maxDist) || maxDist <= 0) return null
+    const lenD = Math.hypot(dir[0], dir[1], dir[2])
+    if (!Number.isFinite(lenD) || lenD < 1e-12) return null
+    const dx = dir[0] / lenD, dy = dir[1] / lenD, dz = dir[2] / lenD
+    const unitDir: [number, number, number] = [dx, dy, dz]
+    let best = maxDist
+    let hit: StreetCarHit | null = null
+    const check = (c: Car) => {
+      if (isEvicted(c.lifecycle) || (vehicleThingOf(c.lifecycle) && !isLanding(c.lifecycle))) return
+      const sy = c.model.size[1]
+      const boundR = 0.5 * Math.hypot(c.model.size[0], sy, c.model.size[2]) + 1
+      const cx = c.x - from[0], cy = c.y + sy * 0.5 - from[1], cz = c.z - from[2]
+      const alongDist = cx * dx + cy * dy + cz * dz
+      if (alongDist < -boundR || alongDist > best + boundR) return
+      if (cx * cx + cy * cy + cz * cz - alongDist * alongDist > boundR * boundR) return
+      const q = turnOf(c.model, c.heading, c.pitch, c.roll ?? 0)
+      const res = intersectRayObb(from, unitDir, best, obbFromBottomCenter([c.x, c.y, c.z], q, c.model.size))
+      if (res && res.dist < best) {
+        best = res.dist
+        const glassHit = res.pos[1] > c.y + c.model.size[1] * 0.52
+        hit = {
+          id: c.id,
+          kind: c.kind,
+          living: false,
+          ...(c.emergency ? { emergency: c.emergency } : {}),
+          pos: res.pos,
+          normal: res.normal,
+          dist: res.dist,
+          material: glassHit ? MAT.GLASS : MAT.STEEL,
+        }
+      }
+    }
+    const endX = from[0] + dx * maxDist, endZ = from[2] + dz * maxDist
+    tc.ensureAllVehicleGrid()
+    const nSlots = tc.allVehicleGrid.queryAabb(
+      Math.min(from[0], endX) - 70, Math.min(from[2], endZ) - 70,
+      Math.max(from[0], endX) + 70, Math.max(from[2], endZ) + 70,
+      tc.vehSlotScratch,
+    )
+    for (let k = 0; k < nSlots; k++) {
+      const c = tc.vehicles.records[tc.vehSlotScratch[k]]
+      if (c) check(c)
+    }
+    return hit
+  }
+
+  const hitCar: Street['hitCar'] = (carId, at, dir, weapon, normal) => {
+    const simTime = tc.simTimeNow()
+    const c = tc.vehicles.getById(carId)
+    if (!c || isEvicted(c.lifecycle)) return false
+
+    const dl = Math.hypot(dir[0], dir[1], dir[2])
+    const d: [number, number, number] = dl > 1e-12 ? [dir[0] / dl, dir[1] / dl, dir[2] / dl] : [1, 0, 0]
+    const nl = normal ? Math.hypot(normal[0], normal[1], normal[2]) : 0
+    const norm: [number, number, number] = nl > 1e-12 && normal
+      ? [normal[0] / nl, normal[1] / nl, normal[2] / nl]
+      : [-d[0], 0.1, -d[2]]
+    const hitAt: [number, number, number] = [at[0], at[1], at[2]]
+
+    if (weapon === 'laser' && simTime - (c.hitAt ?? -99) < 0.16) return true
+    c.hitAt = simTime
+
+    const isHeavy = weapon === 'cannon' || weapon === 'rocket'
+    const glassHit = hitAt[1] > c.y + c.model.size[1] * 0.52
+    const pushSpeed = weapon === 'rocket' ? 165 : weapon === 'cannon' ? 150 : weapon === 'rifle' ? 0.5 : 0
+    const pushUp = weapon === 'rocket' ? 55 : weapon === 'cannon' ? 16 : 0
+    const hitSpeed = weapon === 'rocket' ? 115 : weapon === 'cannon' ? 105 : weapon === 'rifle' ? 38 : 32
+    const hitPush = weapon === 'rocket' ? 11000 : weapon === 'cannon' ? 9500 : weapon === 'rifle' ? 2400 : 1800
+    const force = weapon === 'rocket' ? 0.95 : weapon === 'cannon' ? 0.85 : weapon === 'rifle' ? 0.28 : 0.22
+    const soundSpeed = isHeavy ? 95 : glassHit ? 65 : 34
+    c.beamFlash = Math.max(c.beamFlash ?? 0, simTime + (isHeavy ? 2.0 : weapon === 'rifle' ? 1.2 : 0.6))
+
+    const th = vehicleThingOf(c.lifecycle)
+    if (th?.alive) {
+      tc.o.alive.hit(th, hitAt, norm, hitSpeed, hitPush)
+      if (isHeavy) tc.o.alive.kick(th, [d[0] * pushSpeed, pushUp, d[2] * pushSpeed])
+      const inner = unwrapLifecycle(c.lifecycle)
+      const prevCrashed = vehicleCrashedAtOf(c.lifecycle)
+      const next: VehicleHoldableLifecycle = inner.kind === 'landing'
+        ? { ...inner, thrown: true, crashedAt: prevCrashed ?? simTime }
+        : { kind: 'thrown', thing: th, crashedAt: prevCrashed ?? simTime }
+      tc.vehicles.transition(c, isEntryHeld(c.lifecycle) ? { kind: 'entry_hold', prev: next } : next)
+      if (c.slot !== undefined) tc.releaseParkedSlot(c, true)
+      tc.o.onCrash?.({ at: hitAt, speed: soundSpeed, force, car: carName(c.model, c.paint), carId: c.id, emergency: c.emergency, woke: true, ridden: false, thingId: th.id })
+      return true
+    }
+
+    if (c.model.motor && !(tc.racing && c.racer !== undefined)) {
+      const wasMoving = c.kind === 'traffic' ? c.v : 0
+      let px = Math.cos(c.heading) * wasMoving + d[0] * pushSpeed
+      let pz = Math.sin(c.heading) * wasMoving + d[2] * pushSpeed
+      const ph = Math.hypot(px, pz)
+      if (ph > 420) { px = (px * 420) / ph; pz = (pz * 420) / ph }
+      makeCrashRoom(c.x, c.z, tc.o.alive.riding, null, simTime)
+      if (c.kind === 'traffic') { const idx = tc.traffic.indexOf(c); if (idx >= 0) tc.traffic.splice(idx, 1); tc.letGo(c); c.kind = 'parked' }
+      const di = tc.depotCars.indexOf(c)
+      if (di >= 0) { tc.depotCars.splice(di, 1); c.kind = 'parked' }
+      const si = tc.showcase.indexOf(c)
+      if (si >= 0) tc.showcase.splice(si, 1)
+      tc.releaseParkedSlot(c, true)
+      if (!wakesCoarseHero(c.model)) {
+        const ext = lods(c.model)
+        if (ext.length) bornOf(c.model, c.paint, ext[ext.length - 1].i, true)
+      }
+      const existing = tc.pending.get(c)
+      if (existing) {
+        if (isHeavy) {
+          const prev = existing.push ?? [0, 0, 0]
+          let nx = prev[0] + d[0] * pushSpeed, nz = prev[2] + d[2] * pushSpeed
+          const nh = Math.hypot(nx, nz)
+          if (nh > 420) { nx = (nx * 420) / nh; nz = (nz * 420) / nh }
+          existing.push = [nx, Math.max(prev[1], pushUp), nz]
+        }
+        const prevThen = existing.then
+        existing.then = (thing: Thing) => { prevThen?.(thing); tc.o.alive.hit(thing, hitAt, norm, hitSpeed, hitPush) }
+      } else {
+        const how: Waking = {
+          inside: false,
+          push: [px, pushUp, pz],
+          asked: performance.now() / 1000,
+          crashedAt: simTime,
+          then: (thing: Thing) => tc.o.alive.hit(thing, hitAt, norm, hitSpeed, hitPush),
+        }
+        tc.pending.set(c, how)
+        void tc.wake(c, how)
+      }
+      if (isHeavy) for (const tCar of tc.traffic) if (Math.hypot(tCar.x - hitAt[0], tCar.z - hitAt[2]) < 260) tCar.shaken = simTime - 2.5
+      if ((weapon === 'rifle' || isHeavy) && simTime - (c.honkedBack ?? -99) > 6.0) {
+        c.honkedBack = simTime
+        const heavyHorn = c.model.kind === 'bus' || c.model.kind === 'trolley' || c.model.kind === 'truck'
+        const pitch = heavyHorn ? 235 + chance(c.seed, 41) * 65 : 345 + chance(c.seed, 41) * 145
+        tc.o.onHorn?.({ at: [c.x, c.y + 8, c.z], pitch, annoyed: true })
+      }
+      tc.o.onCrash?.({ at: hitAt, speed: soundSpeed, force, car: carName(c.model, c.paint), carId: c.id, emergency: c.emergency, woke: true, ridden: false, thingId: undefined })
+      return true
+    }
+
+    c.shaken = simTime
+    if (c.kind === 'traffic' && (weapon === 'rifle' || isHeavy) && simTime - (c.honkedBack ?? -99) > 6.0) {
+      c.honkedBack = simTime
+      const heavyHorn = c.model.kind === 'bus' || c.model.kind === 'trolley' || c.model.kind === 'truck'
+      tc.o.onHorn?.({ at: [c.x, c.y + 8, c.z], pitch: heavyHorn ? 235 : 380, annoyed: true })
+    }
+    tc.o.onCrash?.({ at: hitAt, speed: soundSpeed, force, car: carName(c.model, c.paint), carId: c.id, emergency: c.emergency, woke: false, ridden: false, thingId: undefined })
+    return true
+  }
+  return {
+    probe, shaken, ejectDriver, stepEjectedDrivers, makeEntryTarget,
+    dropCue, gapTo, offer, activeCrashLiving, makeCrashRoom, followed,
+    reaches, shove, reactiveDrive, pushOutFoot, raycast, hitCar,
+  }
+}

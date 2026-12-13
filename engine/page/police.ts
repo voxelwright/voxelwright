@@ -4,7 +4,7 @@
 // Units: world cells (10 cells = 1 m), speeds in cells/s (unless named `*Mps` or `*Kmh`), times in seconds
 // of world simulation time (`dt * worldRate`, capped at `MAX_DT`). Strictly erasable TypeScript with zero
 // DOM or WebGPU dependencies so Node tests exercise the complete state machine deterministically.
-import { PLAYER_MAX_HEALTH, type PlayerHealth } from './player-health.ts'
+import { PLAYER_MAX_HEALTH, type PlayerHealth } from './damage-events.ts'
 import { NAMED } from './moves.ts'
 import type { Person } from './people.ts'
 import { SF_SPECIALIST_SKINS } from './sf-resident-roster.ts'

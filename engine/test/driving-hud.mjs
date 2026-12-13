@@ -511,7 +511,7 @@ check('the needle: a matte cap, a short dark counterweight behind it, a tapered 
   assert.match(fine, /\.tc-blade \{ fill: var\(--vx-vermilion/)
   assert.ok(needleMarkup.includes('tc-core'), 'a bright warm core along the blade')
   assert.ok(html.indexOf('.dh-hub {') > 0 && tachNeedle().length > 0)
-  assert.match((read('page/living/readout.ts') + read('page/living/controller.ts')), /tachNeedle\(\) \+ '<i class="dh-hub"><\/i>/, 'the cap is laid over the needle')
+  assert.match((read('page/living/readout.ts') + read('../kits/vehicles/living/controller.ts')), /tachNeedle\(\) \+ '<i class="dh-hub"><\/i>/, 'the cap is laid over the needle')
 })
 check('the stepped digital bay: inside the face in the lower right, gear slot over a wider speed slot, on no figure or tick', () => {
   const pts = pathPoints(pathsOf(face, 'tc-bay')[0])
@@ -565,7 +565,7 @@ check('an electric motor has no fuel cut: at the top of the dial its needle hold
   const before = counts.transform
   for (let i = 0; i < 60; i++) { clock += 1000 / 60; r.update(160, 1, 1, false, 1, false, 0, true) }
   assert.equal(counts.transform, before, 'a steady electric car at full revs writes no needle')
-  assert.match((read('page/living/readout.ts') + read('page/living/frame.ts')), /updateDriveHud\(kmh, (?:ls\.)?gear, (?:ls\.)?rpm, drifting, boostFuel, boosting, burnoutCharge, pt === 'electric'\)/)
+  assert.match((read('page/living/readout.ts') + read('../kits/vehicles/living/frame.ts')), /updateDriveHud\(kmh, (?:ls\.)?gear, (?:ls\.)?rpm, drifting, boostFuel, boosting, burnoutCharge, pt === 'electric'\)/)
 })
 check('a new drive after a pause starts the needle at its revs, not swinging on from the last one (review of #1387)', () => {
   let clock = 0

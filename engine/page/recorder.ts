@@ -8,7 +8,7 @@ import type { Input } from './input.ts'
 import type { Living } from './living.ts'
 import type { Marcher, View } from './march.ts'
 import type { Me } from './person.ts'
-import type { Street } from './street.ts'
+import type { Street } from './street-api.ts'
 import { DEVICE, FRAME, latLon, ON as BAY_ON, TIER, tileOf } from './bay.ts'
 import {
   buildFeedbackFormData,

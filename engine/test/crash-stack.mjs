@@ -17,12 +17,11 @@
 //        then the street filled again and again where the F line runs, and no car in a streetcar. `--page` serves
 //        another checkout's page/ and core instead, to see it fail on the code before; `--shots` keeps a picture of
 //        each pileup as it came to rest. Without `--sf` this part says it was not run: it does not pass.
-import { existsSync, mkdirSync, readFileSync, statSync } from 'node:fs'
-import { stripTypeScriptTypes } from 'node:module'
+import { existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { chromium } from 'playwright'
 import { arg, CHROME, has, here, start, still, turn } from './kit.mjs'
-import { plain } from '../player/serve.mjs'
+import { overlay } from './sf-overlay.mjs'
 
 const LASTS = 4, DEEP = 8, FOR = 0.2
 // (The San Francisco part only where a built folder is named: a folder left in a checkout is not run by the gate.)
@@ -190,25 +189,8 @@ if (!parts.includes('sf')) {
   failures.push(`sf: no built San Francisco folder at ${dist}`)
 } else {
   // Another checkout's page and core over the built folder's, each module stripped as sf/build.mjs strips it.
-  const from = resolve(arg('page', here)), NAMED = /(\bfrom\s*|\bimport\s*\(\s*|\bimport\s*|new URL\(\s*)(['"`])(\.{1,2}\/[^'"`?$]+?)\.(ts|mjs)\b/g
-  const extra = (req, res) => {
-    const path = decodeURIComponent(new URL(req.url, 'http://x').pathname)
-    if (path === '/sf/index.html') {
-      const html = readFileSync(join(dist, 'sf/index.html'), 'utf8').replace(/\.\.\/assets\/main-[^"]+\.js/g, '../page/main.js')
-      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' })
-      res.end(html)
-      return true
-    }
-    const m = /^\/(page|make|blocks)\/([\w./-]+)\.(js|wasm)$/.exec(path)
-    if (!m || m[2].includes('..')) return false
-    const source = m[3] === 'wasm' ? join(from, m[1], `${m[2]}.wasm`) : [join(from, m[1], `${m[2]}.ts`), join(from, m[1], `${m[2]}.mjs`)].find((f) => existsSync(f) && statSync(f).isFile())
-    if (!source || !existsSync(source)) return false
-    const body = m[3] === 'wasm' ? readFileSync(source) : (source.endsWith('.ts') ? stripTypeScriptTypes(readFileSync(source, 'utf8'), { mode: 'strip' }) : readFileSync(source, 'utf8')).replace(NAMED, '$1$2$3.js')
-    res.writeHead(200, { 'Content-Type': m[3] === 'wasm' ? 'application/wasm' : 'text/javascript', 'Cache-Control': 'no-store' })
-    res.end(body)
-    return true
-  }
-  const site = await plain(dist, '127.0.0.1', 0, { extra })
+  const from = resolve(arg('page', here))
+  const site = await overlay(dist, from)
   const back = await turn()
   const browser = await chromium.launch(CHROME)
   const page = await (await browser.newContext({ viewport: { width: 1280, height: 720 } })).newPage()

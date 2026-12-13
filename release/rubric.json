@@ -68,7 +68,7 @@
         "engine/page/main.ts",
         "engine/page/march.ts",
         "engine/page/arrival.ts",
-        "engine/page/landing.ts",
+        "games/voxels-world/src/landing.ts",
         "engine/page/auto-detect.ts",
         "engine/page/auto-detect-runtime.ts",
         "engine/page/gpu-frame-cost.ts"
@@ -176,28 +176,29 @@
       "currentLevel": "L1",
       "summary": "Style C planar characters sit naturally in world light (shadows, AO, GI, materials) with grounded, expressive player and NPC movement through locomotion, combat and vehicle interactions.",
       "gates": [
-        "node engine/test/character-gpu.mjs",
-        "node engine/test/character-skin.mjs",
-        "node engine/test/character-motion.mjs",
-        "node engine/test/car-entry.mjs",
-        "node engine/test/car-collision-entry.mjs"
+        "node kits/test/character-gpu.mjs",
+        "node kits/test/character-skin.mjs",
+        "node kits/test/character-motion.mjs",
+        "node kits/test/car-entry.mjs",
+        "node kits/test/car-collision-entry.mjs"
       ],
       "watchedPaths": [
-        "engine/page/characters.ts",
-        "engine/page/character-anim.ts",
-        "engine/page/character-borrow.ts",
+        "kits/characters/characters.ts",
+        "kits/characters/character-anim.ts",
+        "kits/characters/character-borrow.ts",
         "engine/sf/characters/",
         "engine/page/person.ts",
         "engine/page/people.ts",
-        "engine/page/character-ik.ts",
+        "kits/characters/character-ik.ts",
         "engine/page/car-entry.ts",
         "engine/page/main/car-entry-runtime.ts",
         "engine/page/main/tier2.ts",
         "engine/page/main/living-wiring.ts",
         "engine/page/living.ts",
         "engine/page/living/",
-        "engine/page/street.ts",
-        "engine/page/street/",
+        "kits/vehicles/living/",
+        "kits/open-world/street/index.ts",
+        "kits/open-world/street/",
         "engine/page/hero-mesh.ts",
         "engine/page/hero-mesh/",
         "engine/page/street-mesh.ts",
@@ -205,8 +206,8 @@
         "engine/page/husk-street.ts",
         "engine/page/told.ts",
         "engine/core/src/bodies/living.rs",
-        "engine/page/character-ragdoll.ts",
-        "engine/page/avatar-ctrl.ts"
+        "kits/characters/character-ragdoll.ts",
+        "kits/characters/avatar-ctrl.ts"
       ],
       "subchecks": [
         { "id": "chars-no-voxels", "text": "Zero voxel characters at any distance/state (remove 45 m / >64-NPC voxel fallback; no voxel internals) + crowd height & phase variety (#1097)", "done": false },
@@ -225,15 +226,15 @@
       "currentLevel": "L1",
       "summary": "Enjoyable, non-frustrating combat with cover, arsenal, expected hit feedback on NPCs & cars, and proper 3D weapon assets.",
       "gates": [
-        "node engine/test/combat-tools.mjs",
-        "node engine/test/combat-aim-rig.mjs",
-        "node engine/test/character-motion.mjs",
+        "node kits/test/combat-tools.mjs",
+        "node kits/test/combat-aim-rig.mjs",
+        "node kits/test/character-motion.mjs",
         "node engine/test/postfx-themes.mjs",
         "node engine/test/shooter-hud-sens.mjs",
         "node engine/test/bullet-carve-decals.mjs"
       ],
       "watchedPaths": [
-        "engine/page/combat-tools.ts",
+        "kits/combat/combat-tools.ts",
         "engine/page/hands.ts",
         "engine/page/held.ts",
         "engine/page/decals.ts"
@@ -255,7 +256,7 @@
       "summary": "Player and world actions have passable sampled audio from the game build, alongside volume sliders, mute, tab-blur silence, iOS unlock and zero clipping.",
       "gates": [
         "node engine/test/sound.mjs",
-        "node engine/test/sound-combat.mjs",
+        "node kits/test/sound-combat.mjs",
         "node engine/test/sounded.mjs",
         "node engine/test/ai-audio.mjs --local-packs"
       ],
@@ -318,7 +319,7 @@
       "currentLevel": "L1",
       "summary": "Basic reasonable NPC, traffic, and police reactions to player driving, combat, and pursuits.",
       "gates": [
-        "node engine/test/police.mjs",
+        "node kits/test/police.mjs",
         "node engine/test/ai-statetree.mjs"
       ],
       "watchedPaths": [
@@ -380,7 +381,7 @@
         "node engine/test/sf-garage.mjs",
         "node engine/test/north-beach.mjs",
         "node engine/test/sf-north-beach.mjs",
-        "node --test engine/test/player-recovery.mjs"
+        "node --test kits/test/player-recovery.mjs"
       ],
       "watchedPaths": [
         "engine/page/garage.ts",
@@ -400,7 +401,7 @@
         "engine/page/walkin-interiors.ts",
         "engine/page/shop-joinery.ts",
         "engine/test/sf-storefronts.mjs",
-        "engine/page/player-health.ts",
+        "kits/combat/player-health.ts",
         "engine/page/main/recovery.ts",
         "engine/page/police.ts",
         "engine/page/save.ts"

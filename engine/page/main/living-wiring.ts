@@ -17,7 +17,7 @@ import { loadExperimentalDriverCam } from '../hud-shell.ts'
 import type { Input } from '../input.ts'
 import type { introPlant as introPlantFn } from '../intro/plant.ts'
 import type { Link } from '../link.ts'
-import type { Living, Thing, living as livingFn } from '../living.ts'
+import type { Living, Thing, LivingOptions } from '../living.ts'
 import type { Marcher } from '../march.ts'
 import type { Ask } from '../mover.ts'
 import type { Me } from '../person.ts'
@@ -34,7 +34,7 @@ import type { QuickRadioTuner } from '../radio-tuner.ts'
 import type { RefitPiece, refitLook as refitLookFn } from '../refit-look.ts'
 import type { ProviderId } from '../sound/radio.ts'
 import type { hearing as rawHearingFn } from '../sound/world.ts'
-import type { Street } from '../street.ts'
+import type { Street } from '../street-api.ts'
 import type { Stunts, stunts as stuntsFn } from '../stunts.ts'
 import type { Things } from '../things.ts'
 import type { Born } from '../told.ts'
@@ -105,7 +105,7 @@ export interface LivingWiringDeps {
   readonly getRacing: () => RacingFeature | null
   readonly getPillars: () => PillarsLoop | null
   readonly getEars: () => ReturnType<typeof rawHearingFn> | null
-  readonly living: typeof livingFn
+  readonly living: (options: LivingOptions) => Living
   readonly stunts: typeof stuntsFn
   readonly thing: typeof thingFn
   readonly refitLook: typeof refitLookFn

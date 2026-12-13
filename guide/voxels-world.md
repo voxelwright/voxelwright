@@ -12,6 +12,12 @@ Voxelwright is organized as a strict **3-layer monorepo** with one-way dependenc
 | **Layer 3: Games** | `games/voxels-world/`, `games/sandbox/` | Concrete games built on the engine and kits. | `engine/`, `kits/`, and own game modules (`games/voxels-world/src/` never imports `places/*`) |
 | **Services** | `services/{master,deploy,site}/` | Lobby master server (Rust), Cloudflare Workers deploy pipeline, and the personal site/blog generator. | Service and engine assets |
 
+## Gameplay at startup
+
+The browser starts in `games/voxels-world/src/client.ts`. It passes a loader to the engine so the first frame can draw before `gameplay.ts` loads. That module supplies the vehicle controller and drive cameras from `kits/vehicles`, the avatar controller and animation graph from `kits/characters`, player health from `kits/combat` and the sky calendar from `kits/open-world`. Street simulation and combat tools each load on demand.
+
+The engine defines the interfaces its renderer, Studio and network code consume. The server and browser share the engine’s vehicle wire formats. Tests that exercise kit implementations live in `kits/test/` and run through the engine’s existing check names.
+
 ## Voxels.World layout
 
 `games/voxels-world/` separates shared game logic from individual Places:

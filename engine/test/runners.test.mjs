@@ -238,15 +238,15 @@ test('sf-suite.mjs rejects unknown/empty --only, exits non-zero on empty --chang
 
 test('every engine/test/*.mjs file is in a runner or listed in OUTSIDE_RUNNERS with a reason', () => {
   const testDir = join(here, 'test')
-  const files = readdirSync(testDir).filter((f) => f.endsWith('.mjs')).sort()
+  const files = [...readdirSync(testDir), ...readdirSync(join(here, '../kits/test'))].filter((f) => f.endsWith('.mjs')).sort()
   const allSrc = readFileSync(join(testDir, 'all.mjs'), 'utf8')
   const sfSrc = readFileSync(join(testDir, 'sf-suite.mjs'), 'utf8')
   const lobbySrc = readFileSync(join(testDir, 'lobby-suite.mjs'), 'utf8')
 
   const referenced = new Set([
-    ...[...allSrc.matchAll(/['"]test\/([a-z0-9.-]+\.mjs)['"]/g)].map((m) => m[1]),
-    ...[...sfSrc.matchAll(/['"]test\/([a-z0-9.-]+\.mjs)['"]/g)].map((m) => m[1]),
-    ...[...lobbySrc.matchAll(/['"]test\/([a-z0-9.-]+\.mjs)['"]/g)].map((m) => m[1]),
+    ...[...allSrc.matchAll(/['"](?:\.\.\/kits\/)?test\/([a-z0-9.-]+\.mjs)['"]/g)].map((m) => m[1]),
+    ...[...sfSrc.matchAll(/['"](?:\.\.\/kits\/)?test\/([a-z0-9.-]+\.mjs)['"]/g)].map((m) => m[1]),
+    ...[...lobbySrc.matchAll(/['"](?:\.\.\/kits\/)?test\/([a-z0-9.-]+\.mjs)['"]/g)].map((m) => m[1]),
   ])
 
   const validKinds = new Set(['runner', 'helper', 'sf-closer', 'gpu-standalone', 'tool'])

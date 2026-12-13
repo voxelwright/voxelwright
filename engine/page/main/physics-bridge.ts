@@ -2,7 +2,7 @@
 // rubble edit clustering (`put`, `change`), per-frame physics stepping (`fallOn`),
 // blast/strike helpers, and local player body/arrival (`me`, `settle`, `seated`)
 // extracted from `engine/page/main.ts`.
-import { playerImpactSpeed } from '../player-health.ts'
+import { playerImpactSpeed } from '../damage-events.ts'
 import { actions } from '../actions.ts'
 import { getActiveSimClock } from '../../runtime/sim-clock.ts'
 import { BAY, FURNITURE_ON, ON as BAY_ON, bootCoreURL, bootCoreModule, STREAM, TIER, TIER_CODE, lists, share, silent, withGroundAt } from '../bay.ts'
@@ -44,7 +44,7 @@ import type { hearing as rawHearingFn } from '../sound/world.ts'
 import { SHOP_WINDOWS } from '../storefront-layout.ts'
 import { STYLE_C } from '../style.ts'
 import { HELD, streamHeld, streamOn } from '../stream-probe.ts'
-import type { Street } from '../street.ts'
+import type { Street } from '../street-api.ts'
 import { furniture, type Near } from '../street-furniture.ts'
 import type { createToldScratch as createToldScratchFn, extrapolatePose as extrapolatePoseFn, read as readFn, readInto as readIntoFn } from '../told.ts'
 import type { Wand } from '../wand.ts'

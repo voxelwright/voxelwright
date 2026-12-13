@@ -13,10 +13,10 @@ import { clearWay, roomAfter, standsBy } from '../eye.ts'
 import type { Input } from '../input.ts'
 import { powertrainOf, type Living, type Thing } from '../living.ts'
 import { behindAt, type Me } from '../person.ts'
-import { wrap } from '../drive-cam.ts'
-import type { PlayerHealth } from '../player-health.ts'
+import { wrap } from '../eye.ts'
+import type { PlayerHealth } from '../damage-events.ts'
 import type { Pose } from '../realms.ts'
-import type { Street } from '../street.ts'
+import type { Street } from '../street-api.ts'
 import { M } from './types.ts'
 
 const EYES_CELLS = 16.5

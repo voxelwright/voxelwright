@@ -266,7 +266,7 @@ export async function bundlePage({ root, out, esbuild, extra = {}, landing = fal
   put(`assets/${dspAsset}`, dspBytes)
 
   const entries = {
-    main: 'page/main.ts',
+    main: '../games/voxels-world/src/client.ts',
     worker: 'page/worker.ts',
     mover: 'page/mover.ts',
     streetfaces: 'page/streetfaces.ts',
@@ -387,7 +387,7 @@ async function bundleLanding({ root, out, esbuild, assetPlugin, entryFiles, fail
   const assetDir = join(out, 'assets'), apart = join(out, '.landing-build')
   const landingBuilt = await esbuild.build({
     absWorkingDir: root,
-    entryPoints: { landing: 'page/landing.ts' },
+    entryPoints: { landing: '../games/voxels-world/src/landing.ts' },
     outdir: apart,
     bundle: true,
     splitting: true,
@@ -414,7 +414,7 @@ async function bundleLanding({ root, out, esbuild, assetPlugin, entryFiles, fail
     landingTexts.set(file, text)
   }
   const { renames: landingRenames, contents: landingContents } = rehashChunks(landingTexts)
-  let landingFile = basename(Object.keys(landingBuilt.metafile.outputs).find((o) => landingBuilt.metafile.outputs[o].entryPoint === 'page/landing.ts'))
+  let landingFile = basename(Object.keys(landingBuilt.metafile.outputs).find((o) => landingBuilt.metafile.outputs[o].entryPoint === '../games/voxels-world/src/landing.ts'))
   landingFile = landingRenames.get(landingFile) ?? landingFile
   for (const [newName, text] of landingContents) {
     const to = join(assetDir, newName)

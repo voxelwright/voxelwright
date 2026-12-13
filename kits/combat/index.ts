@@ -22,7 +22,7 @@ export {
   type ToolName,
   type WeaponDef,
   type WeaponTelemetry,
-} from '../../engine/page/combat-tools.ts'
+} from './combat-tools.ts'
 
 export {
   PlayerHealth,
@@ -31,7 +31,7 @@ export {
   type ImpactKind,
   type PlayerDamage,
   type PlayerDeath,
-} from '../../engine/page/player-health.ts'
+} from './player-health.ts'
 
 export interface CombatKitServices extends Record<string, unknown> {
   combatReady?: boolean

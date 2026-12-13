@@ -3,7 +3,7 @@
 // up as they would to the worker; what comes down is the world's stream, in the world's order:
 // echoes of what anyone asked, at the moment it was done, and the core's words for what came of
 // it. Nothing here is decided by the page.
-import type { DamageOrigin, PlayerDamage } from './player-health.ts'
+import type { DamageOrigin, PlayerDamage } from './damage-events.ts'
 import type { Answer, Ask } from './mover.ts'
 import { readDirectorCommand, type DirectorCommand } from './connect.ts'
 import { readMiniGameRule, type MiniGameRule } from './realms.ts'

@@ -68,9 +68,9 @@ const distArgs = distVal ? ['--dist', distVal] : []
 const headedArgs = has('headed') ? ['--headed'] : []
 if (run.includes('sf') && node('test/sf.mjs', passed) !== 0) process.exit(1)
 // The junction graph races route rivals and police on (#704): in the build, and reaching every course's gates.
-if (run.includes('sf-junctions') && node('test/junction-release.mjs', distArgs) !== 0) process.exit(1)
+if (run.includes('sf-junctions') && node('../kits/test/junction-release.mjs', distArgs) !== 0) process.exit(1)
 // Every course's grid on the carriageway (#704): the street's grid judged by the city's own kerbs and parking.
-if (run.includes('sf-grid') && node('test/racing-grid.mjs', distArgs) !== 0) process.exit(1)
+if (run.includes('sf-grid') && node('../kits/test/racing-grid.mjs', distArgs) !== 0) process.exit(1)
 // The Golden Gate in the world's cells (#1120): its lanes plaza to Marin and back, its rails, the closed Marin end and
 // Toll Plaza mouths, the ground under its south approach.
 if (run.includes('sf-golden-gate') && node('test/golden-gate.mjs', distArgs) !== 0) process.exit(1)
