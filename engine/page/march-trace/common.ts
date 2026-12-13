@@ -198,12 +198,14 @@ fn cascadeDither(px: vec2f) -> f32 {
   return (f32(((a & 1u) << 3u) | ((p.y & 1u) << 2u) | (a & 2u) | ((p.y & 2u) >> 1u)) + 0.5) * (1.0 / 16.0);
 }
 struct Reach { boxMin: vec3f, boxSize: vec3f, wrap: vec3u, cells: vec3i }
+// No branch: with the reach not told the offset is 0 and the size is whole's (an early return here, inlined three
+// times in the march, cost the view from 130 m up 2 ms).
 fn reachOf(L: u32) -> Reach {
   let lv = g.level[L];
-  if ((lv.reach & 0x80000000u) == 0u) { return Reach(lv.boxMin, lv.boxSize, lv.wrap, lv.cells); }
-  let off = (vec3u(lv.reach) >> vec3u(0u, 8u, 16u)) & vec3u(255u);
+  let told = (lv.reach & 0x80000000u) != 0u;
+  let off = (vec3u(lv.reach) >> vec3u(0u, 8u, 16u)) & vec3u(select(0u, 255u, told));
   let back = vec3i(off) * 64;
-  return Reach(lv.boxMin - vec3f(back) / lv.scale, vec3f(GRID) * 64.0, (lv.wrap + GRID - off) & (GRID - 1u), lv.cells - back);
+  return Reach(lv.boxMin - vec3f(back) / lv.scale, select(lv.boxSize, vec3f(GRID) * 64.0, told), (lv.wrap + GRID - off) & (GRID - 1u), lv.cells - back);
 }
 // \`c\` is counted from \`whole\`'s corner. A hit the march found past \`whole\` (#1616) is asked about in the whole box:
 // the slot is the same either way (the box's wrap is \`whole\`'s less the same offset), only the bounds differ, and an

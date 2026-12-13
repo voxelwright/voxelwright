@@ -367,10 +367,13 @@ fn march(ro: vec3f, rd: vec3f, t0: f32, level0: u32, most: u32, wide: f32, sprea
         if (OCTANT_SKIP && !plain && emptyOctant(supLo, supHi, w & vec3u(3u))) { size = 128; low = (kSec - vec3i(w & vec3u(1u))) * 64; }
       } else {
         entry = top[base + w.x + GRID.x * (w.z + GRID.z * w.y)];
-        // Not made yet (#1616): this sector is the next coarser box's to draw, from where the ray is now.
-        if (entry == UNREADY) { L += 1u; fresh = true; continue; }
         if ((entry & UNIFORM) != 0u) {
-          kind = (entry & 0xffffu) | 0x10000u;
+          // Not made yet (#1616): this sector is the next coarser box's to draw, from where the ray is now. It is air
+          // here and the box ends at t, so the step below holds t and the box's own exit (above) takes the ray on. No
+          // branch of its own: a \`continue\` here made the march dearer even with every slot made.
+          let unmade = entry == UNREADY;
+          leaveAt = select(leaveAt, t, unmade);
+          kind = select((entry & 0xffffu) | 0x10000u, 0u, unmade);
           size = 64;
           low = kSec * 64;
         } else {
@@ -473,7 +476,7 @@ fn march(ro: vec3f, rd: vec3f, t0: f32, level0: u32, most: u32, wide: f32, sprea
               hit.kind = fh.kind;
               hit.n = fh.n;
               hit.level = L;
-              hit.cell = fh.cell + g.level[L].cells;
+              hit.cell = fh.cell + reachOf(L).cells;
               break;
             }
           }

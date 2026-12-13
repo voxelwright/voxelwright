@@ -148,7 +148,8 @@ fn beamMarch(ro: vec3f, rd: vec3f, t0: f32, most: u32) -> f32 {
         low = kSec * 64;
       } else {
         entry = top[base + w.x + GRID.x * (w.z + GRID.z * w.y)];
-        if (entry == UNREADY) { L += 1u; fresh = true; continue; }
+        // An unmade sector (UNREADY, #1616) has the uniform bit, so the beam stops before it here, as it should: the
+        // pixels' own march goes on into the next coarser box from there.
         if ((entry & UNIFORM) != 0u || cw >= 12.0) {
           return max(t0, t - max(2.0 * lvInvScale, beamSpread * t * 1.5));
         } else {

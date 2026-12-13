@@ -125,7 +125,10 @@ fn l0SectorEntry(c: vec3i, boxSize: vec3u, wrap: vec3u, grid: vec3u, slots: u32)
   let sup = w >> vec3u(2u);
   let at = slots + 2u * (sup.x + (grid.x >> 2u) * (sup.z + (grid.z >> 2u) * sup.y));
   if (!hasBit64(top[at], top[at + 1u], (w.x & 3u) + 4u * (w.z & 3u) + 16u * (w.y & 3u))) { return 0u; }
-  return top[w.x + grid.x * (w.z + grid.z * w.y)];
+  // This pass reads the whole L0 box, unmade slots too: one not made yet (world.ts UNREADY, #1616) is air here, not a
+  // uniform solid sector, or a wall beside it would be baked as if buried.
+  let entry = top[w.x + grid.x * (w.z + grid.z * w.y)];
+  return select(entry, 0u, entry == 0xffffffffu);
 }
 
 // Returns the exact 16-bit voxel kind at L0 box-local cell coordinate \`c\`, or 0 for air/out-of-box.
