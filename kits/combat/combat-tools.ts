@@ -18,6 +18,7 @@ import type { ZoomStage } from '../../engine/page/hud-shell.ts'
 import type { TennisCourtController, TennisCourtEvent } from '../../engine/page/sports-court.ts'
 
 export type { FirearmId }
+import { createRenderPipelineAsync } from '../../engine/page/pipeline-registry.ts'
 import type { Vec3, ToolName, MovementSample, WeaponTelemetry, MeleeExports, RayHit, BeamSegment, CableAnchor, WeaponHolder, CombatToolCallbacks as Callbacks, CombatToolsOptions, CombatToolsState, CombatHeatWake, CombatReticleTarget, CombatOpticsFeed, CombatTools } from '../../engine/page/combat-api.ts'
 export type { Vec3, ToolName, MovementSample, WeaponTelemetry, MeleeExports, RayHit, BeamSegment, CableAnchor, WeaponHolder, CombatToolsOptions, CombatToolsState, CombatHeatWake, CombatReticleTarget, CombatOpticsFeed, CombatTools }
 type V3 = [number, number, number]
@@ -3060,14 +3061,14 @@ async function createCombatRenderer(device: GPUDevice, format: GPUTextureFormat)
     }],
   }
   const [pipeline, pipelineReact] = await Promise.all([
-    device.createRenderPipelineAsync({
+    createRenderPipelineAsync(device, {
       label: 'combat-tools',
       layout: pipeLayout,
       vertex,
       fragment: { module, entryPoint: 'fs', targets: [{ format, blend: { color: blend, alpha: blend } }] },
       primitive: { topology: 'triangle-strip', cullMode: 'none' },
-    }),
-    device.createRenderPipelineAsync({
+    }, { warmPhase: 'first5m' }),
+    createRenderPipelineAsync(device, {
       label: 'combat-tools-react',
       layout: pipeLayout,
       vertex,
@@ -3079,7 +3080,7 @@ async function createCombatRenderer(device: GPUDevice, format: GPUTextureFormat)
         ],
       },
       primitive: { topology: 'triangle-strip', cullMode: 'none' },
-    }),
+    }, { warmPhase: 'first5m' }),
   ])
   const uniforms = device.createBuffer({ label: 'combat-tools uniforms', size: 64, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
   const u = new Float32Array(16)

@@ -7,6 +7,7 @@
 // that far along the ground on that bearing. Straight down is exact, so coming down from space ends where it began.
 import { DEPTH, shader, type Target } from '../probe/gpu.ts'
 import type { View } from './march.ts'
+import { createRenderPipelineAsync } from './pipeline-registry.ts'
 
 const CODE = /* wgsl */ `
 struct U {
@@ -519,10 +520,10 @@ export interface Space {
 
 export async function space(device: GPUDevice, format: GPUTextureFormat): Promise<Space> {
   const module = await shader(device, 'space', CODE)
-  const pipeline = await device.createRenderPipelineAsync({
+  const pipeline = await createRenderPipelineAsync(device, {
     label: 'space', layout: 'auto', vertex: { module, entryPoint: 'vs' }, fragment: { module, entryPoint: 'fs', targets: [{ format }] },
     depthStencil: { format: DEPTH, depthWriteEnabled: true, depthCompare: 'always' },
-  })
+  }, { warmPhase: 'idle' })
   const uniforms = device.createBuffer({ size: 96, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
   // Chance numbers, four to a point, 256 points a side and the same every time: the pass asks between them for
   // the noise of what is only looked at (a hash for each was most of its cost).

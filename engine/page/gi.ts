@@ -23,6 +23,7 @@
 //      edge-stopping wavelet filtering (step = 1, 2, 4) preserving 90-degree voxel corners.
 import { FAR, NEAR, shader } from '../probe/gpu.ts'
 import { giStride, lightBudget } from './light-budget.ts'
+import { createComputePipelineAsync } from './pipeline-registry.ts'
 
 export type Vec3 = readonly [number, number, number]
 
@@ -877,6 +878,7 @@ export const GI_CLIPMAP_DDA_WGSL = `${COMMON_GI_WGSL}\n${CLIPMAP_TRACE_WGSL}`
 // ── Pass 1: cs_inject_radiance ───────────────────────────────────────────────
 
 const INJECT_WGSL = /* wgsl */ `
+override GI_DEMAND_CAP: u32 = 8192u;
 ${COMMON_GI_WGSL}
 
 struct InjectParams {
@@ -1357,6 +1359,9 @@ const DS_PREV_WANTED: u32 = 8u;
 
 // Marked + exposed + solid voxels -> a compact per-cascade worklist, under the per-frame budget.
 const DEMAND_COMPACT_WGSL = /* wgsl */ `
+override GI_DEMAND_CAP: u32 = 8192u;
+override GI_DEMAND_BUDGET: u32 = 8192u;
+override GI_DEMAND_BACKGROUND: f32 = 0.125;
 ${COMMON_GI_WGSL}
 ${DEMAND_STATE_WGSL}
 
@@ -1446,6 +1451,7 @@ fn cs_demand_compact(@builtin(global_invocation_id) gid: vec3u) {
 
 // Turns the counters into per-cascade worklist counts (at the list's tail) and keeps the stats.
 const DEMAND_FINALIZE_WGSL = /* wgsl */ `
+override GI_DEMAND_CAP: u32 = 8192u;
 ${DEMAND_STATE_WGSL}
 
 @group(0) @binding(0) var<storage, read_write> demandState: array<atomic<u32>, ${DEMAND_STATE_WORDS}>;
@@ -2329,21 +2335,15 @@ export async function createVoxelGI(
   const demandBudget = Math.max(64, Math.min(65_536, Math.round(options.maxActiveCells ?? GI_MAX_ACTIVE_CELLS)))
   const demandCap = Math.ceil(demandBudget / 64) * 64
   const demandBackground = Math.max(0, Math.min(1, options.demandBackgroundRate ?? 0.125))
-  const demandConsts = /* wgsl */ `
-const GI_DEMAND_CAP: u32 = ${demandCap}u;
-const GI_DEMAND_BUDGET: u32 = ${demandBudget}u;
-const GI_DEMAND_BACKGROUND: f32 = ${demandBackground.toFixed(6)};
-`
-
   const [injectMod, mipMod, traceMod, temporalMod, atrousMod, markMod, compactMod, finalizeMod, clearMod] = await Promise.all([
-    shader(device, 'gi-inject', demandConsts + INJECT_WGSL),
+    shader(device, 'gi-inject', INJECT_WGSL),
     shader(device, 'gi-mip', MIP_WGSL),
     shader(device, 'gi-trace', TRACE_WGSL),
     shader(device, 'gi-svgf-temporal', TEMPORAL_WGSL),
     shader(device, 'gi-svgf-atrous', ATROUS_WGSL),
     shader(device, 'gi-demand-mark', DEMAND_MARK_WGSL),
-    shader(device, 'gi-demand-compact', demandConsts + DEMAND_COMPACT_WGSL),
-    shader(device, 'gi-demand-finalize', demandConsts + DEMAND_FINALIZE_WGSL),
+    shader(device, 'gi-demand-compact', DEMAND_COMPACT_WGSL),
+    shader(device, 'gi-demand-finalize', DEMAND_FINALIZE_WGSL),
     shader(device, 'gi-demand-clear', DEMAND_CLEAR_WGSL),
   ])
 
@@ -2456,57 +2456,62 @@ const GI_DEMAND_BACKGROUND: f32 = ${demandBackground.toFixed(6)};
     ],
   })
 
+  const giMeta = { warmPhase: 'first5m' as const, minTier: 'high' as const }
   const [injectPipe, mipPipe, tracePipe, temporalPipe, atrousPipe, worklistPipe, markPipe, compactPipe, finalizePipe, clearPipe] = await Promise.all([
-    device.createComputePipelineAsync({
+    createComputePipelineAsync(device, {
       label: 'gi-inject',
       layout: device.createPipelineLayout({ bindGroupLayouts: [injectLayout] }),
       compute: { module: injectMod, entryPoint: 'cs_inject_radiance' },
-    }),
-    device.createComputePipelineAsync({
+    }, { ...giMeta, shaderId: 'gi-inject' }),
+    createComputePipelineAsync(device, {
       label: 'gi-mip',
       layout: device.createPipelineLayout({ bindGroupLayouts: [mipLayout] }),
       compute: { module: mipMod, entryPoint: 'cs_mip_radiance' },
-    }),
-    device.createComputePipelineAsync({
+    }, { ...giMeta, shaderId: 'gi-mip' }),
+    createComputePipelineAsync(device, {
       label: 'gi-trace',
       layout: device.createPipelineLayout({ bindGroupLayouts: [traceLayout] }),
       compute: { module: traceMod, entryPoint: 'cs_trace_gi' },
-    }),
-    device.createComputePipelineAsync({
+    }, { ...giMeta, shaderId: 'gi-trace' }),
+    createComputePipelineAsync(device, {
       label: 'gi-svgf-temporal',
       layout: device.createPipelineLayout({ bindGroupLayouts: [temporalLayout] }),
       compute: { module: temporalMod, entryPoint: 'cs_svgf_temporal' },
-    }),
-    device.createComputePipelineAsync({
+    }, { ...giMeta, shaderId: 'gi-svgf-temporal' }),
+    createComputePipelineAsync(device, {
       label: 'gi-svgf-atrous',
       layout: device.createPipelineLayout({ bindGroupLayouts: [atrousLayout] }),
       compute: { module: atrousMod, entryPoint: 'cs_svgf_atrous' },
-    }),
-    device.createComputePipelineAsync({
+    }, { ...giMeta, shaderId: 'gi-svgf-atrous' }),
+    createComputePipelineAsync(device, {
       label: 'gi-inject-worklist',
       layout: device.createPipelineLayout({ bindGroupLayouts: [injectLayout] }),
-      compute: { module: injectMod, entryPoint: 'cs_inject_worklist' },
-    }),
-    device.createComputePipelineAsync({
+      compute: { module: injectMod, entryPoint: 'cs_inject_worklist', constants: { GI_DEMAND_CAP: demandCap } },
+    }, { ...giMeta, shaderId: 'gi-inject-worklist' }),
+    createComputePipelineAsync(device, {
       label: 'gi-demand-mark',
       layout: device.createPipelineLayout({ bindGroupLayouts: [markLayout] }),
       compute: { module: markMod, entryPoint: 'cs_demand_mark' },
-    }),
-    device.createComputePipelineAsync({
+    }, { ...giMeta, shaderId: 'gi-demand-mark' }),
+    createComputePipelineAsync(device, {
       label: 'gi-demand-compact',
       layout: device.createPipelineLayout({ bindGroupLayouts: [compactLayout] }),
-      compute: { module: compactMod, entryPoint: 'cs_demand_compact' },
-    }),
-    device.createComputePipelineAsync({
+      compute: {
+        module: compactMod,
+        entryPoint: 'cs_demand_compact',
+        constants: { GI_DEMAND_CAP: demandCap, GI_DEMAND_BUDGET: demandBudget, GI_DEMAND_BACKGROUND: demandBackground },
+      },
+    }, { ...giMeta, shaderId: 'gi-demand-compact' }),
+    createComputePipelineAsync(device, {
       label: 'gi-demand-finalize',
       layout: device.createPipelineLayout({ bindGroupLayouts: [finalizeLayout] }),
-      compute: { module: finalizeMod, entryPoint: 'cs_demand_finalize' },
-    }),
-    device.createComputePipelineAsync({
+      compute: { module: finalizeMod, entryPoint: 'cs_demand_finalize', constants: { GI_DEMAND_CAP: demandCap } },
+    }, { ...giMeta, shaderId: 'gi-demand-finalize' }),
+    createComputePipelineAsync(device, {
       label: 'gi-demand-clear',
       layout: device.createPipelineLayout({ bindGroupLayouts: [clearLayout] }),
       compute: { module: clearMod, entryPoint: 'cs_demand_clear' },
-    }),
+    }, { ...giMeta, shaderId: 'gi-demand-clear' }),
   ])
 
   const repeatSampler = device.createSampler({

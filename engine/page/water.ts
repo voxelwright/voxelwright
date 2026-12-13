@@ -7,6 +7,7 @@ import { DEPTH, FAR, NEAR, shader, type Target } from '../probe/gpu.ts'
 import { AIR, GLOBALS, GLOBALS_BYTES, SUNLIT, VELOCITY_FORMAT, type Marcher, type View } from './march.ts'
 import { LIGHTS_BYTES, LOCAL_LIGHTS_STRUCT, localLightsEval } from './lights.ts'
 import { REACTIVE_FORMAT } from './taa.ts'
+import { createComputePipelineAsync, createRenderPipelineAsync } from './pipeline-registry.ts'
 
 /** The march's motion vectors' target (march.ts VELOCITY_FORMAT), blended by the alpha `told` writes: the sentinel or what was there. */
 const VELOCITY_TARGET: GPUColorTargetState = {
@@ -427,27 +428,27 @@ export async function flowing(device: GPUDevice, format: GPUTextureFormat, march
     if (depthPipeline && shadePipeline && shadeVelPipeline) return Promise.resolve()
     return (warming ??= shader(device, 'water', CODE).then((module) =>
       Promise.all([
-        device.createRenderPipelineAsync({
+        createRenderPipelineAsync(device, {
           label: 'water-depth-prepass', layout: depthLayout,
           vertex: { module, entryPoint: 'vs' },
           fragment: { module, entryPoint: 'fsDepth', targets: [] },
           depthStencil: { format: DEPTH, depthWriteEnabled: true, depthCompare: 'greater' },
           primitive: { topology: 'triangle-strip', cullMode: 'none' },
-        }),
-        device.createRenderPipelineAsync({
+        }, { warmPhase: 'first5m' }),
+        createRenderPipelineAsync(device, {
           label: 'water-shade', layout: shadeLayout,
           vertex: { module, entryPoint: 'vs' },
           fragment: { module, entryPoint: 'fs', targets: [{ format, blend: { color: blend, alpha: blend } }] },
           depthStencil: { format: DEPTH, depthWriteEnabled: false, depthCompare: 'greater-equal' },
           primitive: { topology: 'triangle-strip', cullMode: 'none' },
-        }),
-        device.createRenderPipelineAsync({
+        }, { warmPhase: 'first5m' }),
+        createRenderPipelineAsync(device, {
           label: 'water-shade-velocity', layout: shadeLayout,
           vertex: { module, entryPoint: 'vs' },
           fragment: { module, entryPoint: 'fsVel', targets: [{ format, blend: { color: blend, alpha: blend } }, VELOCITY_TARGET] },
           depthStencil: { format: DEPTH, depthWriteEnabled: false, depthCompare: 'greater-equal' },
           primitive: { topology: 'triangle-strip', cullMode: 'none' },
-        }),
+        }, { warmPhase: 'first5m' }),
       ]),
     ).then(
       ([d, s, sv]) => { depthPipeline = d; shadePipeline = s; shadeVelPipeline = sv },
@@ -948,18 +949,18 @@ export async function brickForest(device: GPUDevice, format: GPUTextureFormat): 
   const blend: GPUBlendComponent = { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' }
   const brickLayout = device.createPipelineLayout({ bindGroupLayouts: [layout] })
   const [pipeline, velPipeline] = await Promise.all([
-    device.createRenderPipelineAsync({
+    createRenderPipelineAsync(device, {
       label: 'water-bricks', layout: brickLayout,
       vertex: { module, entryPoint: 'vs' },
       fragment: { module, entryPoint: 'fs', targets: [{ format, blend: { color: blend, alpha: blend } }] },
       primitive: { topology: 'triangle-list' },
-    }),
-    device.createRenderPipelineAsync({
+    }, { warmPhase: 'first5m' }),
+    createRenderPipelineAsync(device, {
       label: 'water-bricks-velocity', layout: brickLayout,
       vertex: { module, entryPoint: 'vs' },
       fragment: { module, entryPoint: 'fsVel', targets: [{ format, blend: { color: blend, alpha: blend } }, VELOCITY_TARGET] },
       primitive: { topology: 'triangle-list' },
-    }),
+    }, { warmPhase: 'first5m' }),
   ])
   const cellsIn = ROOT[0] * ROOT[1] * ROOT[2], slotsIn = ATLAS[0] * ATLAS[1] * ATLAS[2]
   const rootTex = device.createTexture({ label: 'water-brick-root', dimension: '3d', size: [ROOT[0], ROOT[1], ROOT[2]], format: 'r32uint', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST })
@@ -2152,12 +2153,12 @@ export async function createShallowWaterWakes(
   const maxBlend: GPUBlendComponent = { srcFactor: 'one', dstFactor: 'one', operation: 'max' }
 
   const [stepPipeline, surfPipeline, surfReactPipeline] = await Promise.all([
-    device.createComputePipelineAsync({
+    createComputePipelineAsync(device, {
       label: 'shallow-water-step',
       layout: device.createPipelineLayout({ bindGroupLayouts: [stepBgl] }),
       compute: { module: stepMod, entryPoint: 'cs_shallow_water_step' },
-    }),
-    device.createRenderPipelineAsync({
+    }, { warmPhase: 'first5m' }),
+    createRenderPipelineAsync(device, {
       label: 'shallow-water-surface',
       layout: device.createPipelineLayout({ bindGroupLayouts: [surfBgl] }),
       vertex: { module: surfMod, entryPoint: 'vs' },
@@ -2167,8 +2168,8 @@ export async function createShallowWaterWakes(
         targets: [{ format: options.colorFormat, blend: premulBlend }],
       },
       primitive: { topology: 'triangle-list' },
-    }),
-    device.createRenderPipelineAsync({
+    }, { warmPhase: 'first5m' }),
+    createRenderPipelineAsync(device, {
       label: 'shallow-water-surface-react',
       layout: device.createPipelineLayout({ bindGroupLayouts: [surfBgl] }),
       vertex: { module: surfMod, entryPoint: 'vs' },
@@ -2181,7 +2182,7 @@ export async function createShallowWaterWakes(
         ],
       },
       primitive: { topology: 'triangle-list' },
-    }),
+    }, { warmPhase: 'first5m' }),
   ])
 
   const fieldTexUsage =

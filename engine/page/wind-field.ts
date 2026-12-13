@@ -28,6 +28,7 @@ import {
   WIND_SPAN_Y,
   WIND_UPDATE_UNIFORM_BYTES,
 } from './wind-field-wgsl.ts'
+import { createComputePipelineAsync } from './pipeline-registry.ts'
 
 export {
   FOLIAGE_META_PACK_WGSL,
@@ -176,11 +177,11 @@ export async function createWindField(device: GPUDevice): Promise<WindFieldPass>
     label: 'wind-field-compute-layout',
     bindGroupLayouts: [computeBgl],
   })
-  const computePipeline = await device.createComputePipelineAsync({
+  const computePipeline = await createComputePipelineAsync(device, {
     label: 'wind-field-update',
     layout: computeLayout,
     compute: { module: mod, entryPoint: 'cs_wind_update' },
-  })
+  }, { warmPhase: 'idle', minTier: 'med' })
 
   const texUsage = GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.COPY_SRC
   const texA = device.createTexture({

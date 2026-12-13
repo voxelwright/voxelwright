@@ -376,7 +376,7 @@ test('hero-mesh vertexOcclusion, markBaselineSupported, and surfaceMaskLevels ma
   const heroSrc = read('page/hero-mesh/occupancy.ts') + read('page/hero-mesh/renderer.ts')
   assert.match(heroSrc, /function scheduleHeroSlice/)
   assert.match(heroSrc, /async function prepareAssetPaced/)
-  assert.match(heroSrc, /device\.createRenderPipelineAsync\(desc\)/)
+  assert.match(heroSrc, /createRenderPipelineAsync\(device,\s*desc\b/)
   const scopeBlock = heroSrc.match(/device\.pushErrorScope\('out-of-memory'\)[\s\S]*?device\.popErrorScope\(\)/)
   assert.ok(scopeBlock, 'pushErrorScope block present')
   const scopeCodeOnly = scopeBlock[0].replace(/\/\/[^\n]*/g, '')

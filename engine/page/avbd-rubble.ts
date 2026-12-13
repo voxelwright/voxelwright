@@ -25,6 +25,7 @@
 // depth-tested against `to.depth`, lit via Voxelwright's `LIGHT`/`SUNLIT` plus hot ember tint.
 import { DEPTH, FAR, NEAR, shader, type Target } from '../probe/gpu.ts'
 import { GLOBALS, GLOBALS_BYTES, LIGHT, SUNLIT, type Marcher, type View } from './march.ts'
+import { createComputePipelineAsync, createRenderPipelineAsync } from './pipeline-registry.ts'
 
 export const MAX_RUBBLE_BODIES = 4096
 /** Boxes a burst may throw: one slab of the 16. */
@@ -1321,28 +1322,28 @@ export async function createAvbdRubble(
     }],
   }
   const [predictPipe, clearPipe, insertPipe, neighPipe, solvePipe, finalizePipe, renderPipe, renderVelPipe] = await Promise.all([
-    device.createComputePipelineAsync({ label: 'avbd-predict', layout: compPipeLayout, compute: { module: compMod, entryPoint: 'predictPass' } }),
-    device.createComputePipelineAsync({ label: 'avbd-bp-clear', layout: compPipeLayout, compute: { module: compMod, entryPoint: 'broadphaseClear' } }),
-    device.createComputePipelineAsync({ label: 'avbd-bp-insert', layout: compPipeLayout, compute: { module: compMod, entryPoint: 'broadphaseInsert' } }),
-    device.createComputePipelineAsync({ label: 'avbd-neighbors', layout: compPipeLayout, compute: { module: compMod, entryPoint: 'buildNeighbors' } }),
-    device.createComputePipelineAsync({ label: 'avbd-solve', layout: compPipeLayout, compute: { module: compMod, entryPoint: 'avbdSolvePass' } }),
-    device.createComputePipelineAsync({ label: 'avbd-finalize', layout: compPipeLayout, compute: { module: compMod, entryPoint: 'finalizePass' } }),
-    device.createRenderPipelineAsync({
+    createComputePipelineAsync(device, { label: 'avbd-predict', layout: compPipeLayout, compute: { module: compMod, entryPoint: 'predictPass' } }, { warmPhase: 'lazy' }),
+    createComputePipelineAsync(device, { label: 'avbd-bp-clear', layout: compPipeLayout, compute: { module: compMod, entryPoint: 'broadphaseClear' } }, { warmPhase: 'lazy' }),
+    createComputePipelineAsync(device, { label: 'avbd-bp-insert', layout: compPipeLayout, compute: { module: compMod, entryPoint: 'broadphaseInsert' } }, { warmPhase: 'lazy' }),
+    createComputePipelineAsync(device, { label: 'avbd-neighbors', layout: compPipeLayout, compute: { module: compMod, entryPoint: 'buildNeighbors' } }, { warmPhase: 'lazy' }),
+    createComputePipelineAsync(device, { label: 'avbd-solve', layout: compPipeLayout, compute: { module: compMod, entryPoint: 'avbdSolvePass' } }, { warmPhase: 'lazy' }),
+    createComputePipelineAsync(device, { label: 'avbd-finalize', layout: compPipeLayout, compute: { module: compMod, entryPoint: 'finalizePass' } }, { warmPhase: 'lazy' }),
+    createRenderPipelineAsync(device, {
       label: 'avbd-rubble-draw',
       layout: rendPipeLayout,
       vertex: renderVertexState,
       fragment: { module: rendMod, entryPoint: 'fs', targets: [{ format }] },
       primitive: { topology: 'triangle-list', cullMode: 'back' },
       depthStencil: { format: DEPTH, depthWriteEnabled: true, depthCompare: 'greater' },
-    }),
-    device.createRenderPipelineAsync({
+    }, { warmPhase: 'lazy' }),
+    createRenderPipelineAsync(device, {
       label: 'avbd-rubble-draw-vel',
       layout: rendPipeLayout,
       vertex: renderVertexState,
       fragment: { module: rendMod, entryPoint: 'fsVel', targets: [{ format }, { format: 'rg16float' }] },
       primitive: { topology: 'triangle-list', cullMode: 'back' },
       depthStencil: { format: DEPTH, depthWriteEnabled: true, depthCompare: 'greater' },
-    }),
+    }, { warmPhase: 'lazy' }),
   ])
 
   const bodyBytes = MAX_RUBBLE_BODIES * AVBD_BODY_BYTES

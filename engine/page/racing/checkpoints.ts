@@ -15,6 +15,7 @@ import { DEPTH, shader, type Target } from '../../probe/gpu.ts'
 import { VELOCITY_FORMAT, type OverlayTemporal, type View } from '../march.ts'
 import type { Gate, XZ } from './courses.ts'
 import type { BeaconTargets, Race } from './race-core.ts'
+import { createRenderPipelineAsync } from '../pipeline-registry.ts'
 
 const CELLS_PER_M = 10
 
@@ -413,8 +414,8 @@ export async function checkpointBeacons(device: GPUDevice, format: GPUTextureFor
   const colour: GPUColorTargetState = { format, blend: { color: { srcFactor: 'one', dstFactor: 'one' }, alpha: { srcFactor: 'zero', dstFactor: 'one' } } }
   const depthStencil: GPUDepthStencilState = { format: DEPTH, depthWriteEnabled: false, depthCompare: 'greater' }
   const [pipe, pipeVel] = await Promise.all([
-    device.createRenderPipelineAsync({ label: 'race-beacons', layout, vertex, fragment: { module: mod, entryPoint: 'fs', targets: [colour] }, primitive: { topology: 'triangle-list', cullMode: 'none' }, depthStencil }),
-    device.createRenderPipelineAsync({ label: 'race-beacons-vel', layout, vertex, fragment: { module: mod, entryPoint: 'fs_vel', targets: [colour, { format: VELOCITY_FORMAT, writeMask: 0 }] }, primitive: { topology: 'triangle-list', cullMode: 'none' }, depthStencil }),
+    createRenderPipelineAsync(device, { label: 'race-beacons', layout, vertex, fragment: { module: mod, entryPoint: 'fs', targets: [colour] }, primitive: { topology: 'triangle-list', cullMode: 'none' }, depthStencil }, { warmPhase: 'first5m' }),
+    createRenderPipelineAsync(device, { label: 'race-beacons-vel', layout, vertex, fragment: { module: mod, entryPoint: 'fs_vel', targets: [colour, { format: VELOCITY_FORMAT, writeMask: 0 }] }, primitive: { topology: 'triangle-list', cullMode: 'none' }, depthStencil }, { warmPhase: 'first5m' }),
   ])
   const uniforms = device.createBuffer({ label: 'race-beacons-u', size: 64, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
   const vertices = device.createBuffer({ label: 'race-beacons-v', size: MAX_QUADS * 6 * VERTEX_FLOATS * 4, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST })

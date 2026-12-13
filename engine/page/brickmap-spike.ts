@@ -37,6 +37,7 @@ import {
   DIRTY_IDS_OFF,
   MAX_DIRTY_BRICKS,
 } from './brickmap-spike-wgsl.ts'
+import { createComputePipelineAsync, createRenderPipelineAsync } from './pipeline-registry.ts'
 
 export interface BrickmapSpikeOptions {
   readonly canvas: HTMLCanvasElement
@@ -912,18 +913,18 @@ export async function runBrickmapSpike({ canvas, query }: BrickmapSpikeOptions):
     const traceLegacyLayout = device.createPipelineLayout({ bindGroupLayouts: [traceLegacyBgl] })
 
     ;[editPipe, mipBrickPipe, mipMidPipe, mipSectorPipe, traceBrickPipe, traceLegacyPipe, blitPipe] = await Promise.all([
-      device.createComputePipelineAsync({ label: 'bm-edit', layout: editLayout, compute: { module: editMod, entryPoint: 'cs_edit_bricks' } }),
-      device.createComputePipelineAsync({ label: 'bm-mip-brick', layout: mipLayout, compute: { module: mipMod, entryPoint: 'cs_rebuild_brick_mips' } }),
-      device.createComputePipelineAsync({ label: 'bm-mip-mid', layout: mipLayout, compute: { module: mipMod, entryPoint: 'cs_rebuild_mid_mips' } }),
-      device.createComputePipelineAsync({ label: 'bm-mip-sector', layout: mipLayout, compute: { module: mipMod, entryPoint: 'cs_rebuild_sector_mips' } }),
-      device.createComputePipelineAsync({ label: 'bm-trace', layout: traceBrickLayout, compute: { module: traceMod, entryPoint: 'cs_trace_brickmap' } }),
-      device.createComputePipelineAsync({ label: 'bm-trace-legacy', layout: traceLegacyLayout, compute: { module: legacyTraceMod, entryPoint: 'cs_trace_legacy' } }),
-      device.createRenderPipelineAsync({
+      createComputePipelineAsync(device, { label: 'bm-edit', layout: editLayout, compute: { module: editMod, entryPoint: 'cs_edit_bricks' } }, { warmPhase: 'lazy' }),
+      createComputePipelineAsync(device, { label: 'bm-mip-brick', layout: mipLayout, compute: { module: mipMod, entryPoint: 'cs_rebuild_brick_mips' } }, { warmPhase: 'lazy' }),
+      createComputePipelineAsync(device, { label: 'bm-mip-mid', layout: mipLayout, compute: { module: mipMod, entryPoint: 'cs_rebuild_mid_mips' } }, { warmPhase: 'lazy' }),
+      createComputePipelineAsync(device, { label: 'bm-mip-sector', layout: mipLayout, compute: { module: mipMod, entryPoint: 'cs_rebuild_sector_mips' } }, { warmPhase: 'lazy' }),
+      createComputePipelineAsync(device, { label: 'bm-trace', layout: traceBrickLayout, compute: { module: traceMod, entryPoint: 'cs_trace_brickmap' } }, { warmPhase: 'lazy' }),
+      createComputePipelineAsync(device, { label: 'bm-trace-legacy', layout: traceLegacyLayout, compute: { module: legacyTraceMod, entryPoint: 'cs_trace_legacy' } }, { warmPhase: 'lazy' }),
+      createRenderPipelineAsync(device, {
         label: 'bm-blit',
         layout: 'auto',
         vertex: { module: blitMod, entryPoint: 'vs_blit' },
         fragment: { module: blitMod, entryPoint: 'fs_blit', targets: [{ format: gpu.format }] },
-      }),
+      }, { warmPhase: 'lazy' }),
     ])
 
     blitSampler = device.createSampler({ magFilter: 'linear', minFilter: 'linear' })

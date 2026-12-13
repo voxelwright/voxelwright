@@ -14,6 +14,7 @@ import type { HeroHeat } from './hero-mesh.ts'
 import { createBillows, type Billows } from './billows.ts'
 import { ventFace } from './vent-face.ts'
 import { REACTIVE_FORMAT } from './taa.ts'
+import { createRenderPipelineAsync } from './pipeline-registry.ts'
 
 export { SmokeGrid, SMOKE_CELL_SIZE, type SmokeBounds, type SolidBoxSampler, type SolidSampler }
 export type { Billows }
@@ -555,13 +556,13 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
           buffers: [{ arrayStride: EACH * 4, stepMode: 'instance', attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x4' }, { shaderLocation: 1, offset: 16, format: 'float32x4' }, { shaderLocation: 2, offset: 32, format: 'float32x4' }] }],
         }
         return Promise.all([
-          device.createRenderPipelineAsync({
+          createRenderPipelineAsync(device, {
             label: 'puffs', layout,
             vertex,
             fragment: { module, entryPoint: 'fs', targets: [{ format, blend: { color: blend, alpha: blend } }] },
             primitive: { topology: 'triangle-strip', cullMode: 'none' },
-          }),
-          device.createRenderPipelineAsync({
+          }, { warmPhase: 'first5m' }),
+          createRenderPipelineAsync(device, {
             label: 'puffs-react', layout,
             vertex,
             fragment: {
@@ -573,7 +574,7 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
               ],
             },
             primitive: { topology: 'triangle-strip', cullMode: 'none' },
-          }),
+          }, { warmPhase: 'first5m' }),
         ])
       }),
       billowsInst.warm?.() ?? Promise.resolve(),

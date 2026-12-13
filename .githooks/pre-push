@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+# Fast Pre-Push Shader & Late-Compile Gate (#1610).
+# Enable locally with: git config core.hooksPath .githooks
+# Skips automatically in <50 ms when no shader/render files changed in the pushed range, or when SKIP_SHADER_GATE=1.
+set -euo pipefail
+
+if [[ "${SKIP_SHADER_GATE:-0}" == "1" ]] || [[ "${CI:-}" == "true" ]]; then
+  exit 0
+fi
+
+ROOT="$(git rev-parse --show-toplevel)"
+ZERO_SHA="0000000000000000000000000000000000000000"
+BASE_REF="origin/main"
+
+# Read pushed ref updates from stdin (`<local_ref> <local_sha> <remote_ref> <remote_sha>`) so subsequent
+# pushes that did not touch shader/render files since the remote branch head skip immediately.
+while read -r _local_ref local_sha _remote_ref remote_sha; do
+  if [[ -n "${local_sha:-}" && "$local_sha" == "$ZERO_SHA" ]]; then
+    continue
+  fi
+  if [[ -n "${remote_sha:-}" && "$remote_sha" != "$ZERO_SHA" ]] && git cat-file -e "${remote_sha}^{commit}" 2>/dev/null; then
+    BASE_REF="$remote_sha"
+    break
+  fi
+done
+
+if [[ -d "$ROOT/engine/node_modules/typescript" ]]; then
+  node "$ROOT/scripts/pipeline-registry-lint.mjs"
+else
+  echo "pre-push: skipping pipeline-registry-lint (engine/node_modules/typescript not installed; run node scripts/worktree-link.mjs or npm --prefix engine ci)" >&2
+fi
+
+node "$ROOT/engine/test/pre-push-shader-gate.mjs" --base "$BASE_REF"

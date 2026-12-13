@@ -1,3 +1,4 @@
+import { createRenderPipelineAsync } from '../../page/pipeline-registry.ts'
 // Marks on the ground, on the page (#264): the rings and lines rules drew (world.mjs) laid on the picture as chalk
 // is laid on a street. One pass over the whole picture after the world and its people are drawn: each pixel's place
 // is found again from the picture's depth (as the wand finds what it lights), and a place on something level near
@@ -111,10 +112,10 @@ export default ({ engine }: { engine: Engine }) => {
   /** What is drawn, for a check: each mark's id and the heights it lies between. */
   let shown: { id: string; low: number; high: number }[] = []
   const module = device.createShaderModule({ label: 'paint', code: CODE })
-  void device.createRenderPipelineAsync({
+  void createRenderPipelineAsync(device, {
     label: 'paint', layout: 'auto', vertex: { module, entryPoint: 'vs' },
     fragment: { module, entryPoint: 'fs', targets: [{ format, blend: { color: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' }, alpha: { srcFactor: 'zero', dstFactor: 'one' } } }] },
-  }).then((p) => { pipeline = p }, (e) => { failed = String(e); console.warn(`paint: ${e}`) })
+  }, { warmPhase: 'lazy' }).then((p) => { pipeline = p }, (e) => { failed = String(e); console.warn(`paint: ${e}`) })
 
   const put = (marks: Mark[]) => {
     const floats = new Float32Array(MOST * EACH), at = new Float32Array(POINTS * 2)

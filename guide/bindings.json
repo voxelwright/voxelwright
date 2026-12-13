@@ -701,7 +701,8 @@
     "scripts/docs.mjs": "lines:^const usage =|^const schema = ",
     "scripts/doc-coverage.mjs": "lines:Docs-unchanged:\\[",
     "scripts/hygiene.sh": "lines:^REPO=|^WORKTREES=|^fold_case\\(\\)|cannot check file times|^LOG=|^STALE_DAYS=|^GRACE_S=|^MIN_FREE_GIB=|^JUNK=|feature-450|^--dry-run\\)|^--install\\)",
-    "scripts/checks.mjs": "checks"
+    "scripts/checks.mjs": "checks",
+    ".githooks/pre-push": "file"
   },
   "guide/cells.md": {
     "engine/core/src/scratch.rs": "lines:boxes_with|let below = if EDGES|let height = side|cy as i64 - below|if EDGES|sy0, sz0|sy1, sz1|let (cell_y0|under_y|sh|has) =|all_v >= full_vol|under_v [*] 2|fine_kind|paint_fine_row",
@@ -1100,7 +1101,6 @@
     "engine/world.mjs": "lines:blastReach|kind: 'explosion'|blow\\.cannon",
     "engine/page/keys.ts": "lines:^Key[A-Z]: '|^export const (OWN|YIELDED|FREE)",
     "engine/page/drive-touch.ts": "lines:^export const (DEFAULTS|TILT_LOCK|WHEEL_LOCK)|^export type (Steer|Gas)|^const KEY =",
-    "engine/page/living/types.ts": "lines:^export const DRIVE_CAM_MODES",
     "engine/page/intro/act-zero.ts": "lines:^export const (OPENING_M|OPENING_SPEED|BARRIER_M|CLEAR_S|TORO)|^export type Scene",
     "engine/page/intro/opening.ts": "lines:^export (function|const) |query[.](has|get)",
     "engine/page/street-records.ts": "lines:^const [A-Z_]+ = |^export function ",
@@ -1168,7 +1168,7 @@
     "engine/page/intro/chase-route.ts": "lines:^(name|release|metres|marks): |^\\{ at: ",
     "engine/sf/intro/route.mjs": "lines:^const (VIA|END|SKIP_M|MARKS) =",
     "engine/test/sf-intro-route.mjs": "lines:^export const [A-Z_, ]+ =|^if \\(has\\('|arg\\('",
-    "engine/page/living/types.ts": "lines:^const (LEAVE|GO|TURN|DRIFT|RISE): Binding|^(drive|fly|hover|ride): \\{ name",
+    "engine/page/living/types.ts": "lines:^export const DRIVE_CAM_MODES|^const (LEAVE|GO|TURN|DRIFT|RISE): Binding|^(drive|fly|hover|ride): \\{ name",
     "kits/vehicles/living/controller.ts": "lines:^const headlightLevel|^const cycleLights|^const extraRows|^const boostAsk",
     "engine/page/play-hud/weapons.ts": "lines:^export const HUDS",
     "engine/page/play-hud/hud.ts": "lines:get\\('hud'\\)|aim-body|shooter-aim|^const scoped =|shooterTelemetry[?][.]raised",

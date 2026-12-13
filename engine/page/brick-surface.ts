@@ -27,6 +27,7 @@ import {
   packBrickWinXZ,
   type BrickSurfPresetName,
 } from './brick-surface-wgsl.ts'
+import { createComputePipelineAsync } from './pipeline-registry.ts'
 
 export {
   ARCH_DETAIL_WRAP,
@@ -720,16 +721,16 @@ export async function createBrickSurface(
     shader(device, 'brick-surface-bake', BRICK_BAKE_WGSL),
   ])
   const [scanPipe, bakePipe] = await Promise.all([
-    device.createComputePipelineAsync({
+    createComputePipelineAsync(device, {
       label: 'brick-surface-scan-pipe',
       layout: device.createPipelineLayout({ bindGroupLayouts: [scanBgl] }),
       compute: { module: scanMod, entryPoint: 'cs_scan_sectors' },
-    }),
-    device.createComputePipelineAsync({
+    }, { warmPhase: 'idle', minTier: 'med' }),
+    createComputePipelineAsync(device, {
       label: 'brick-surface-bake-pipe',
       layout: device.createPipelineLayout({ bindGroupLayouts: [bakeBgl] }),
       compute: { module: bakeMod, entryPoint: 'cs_bake_bricks' },
-    }),
+    }, { warmPhase: 'idle', minTier: 'med' }),
   ])
 
   let boundPool: GPUBuffer | null = null

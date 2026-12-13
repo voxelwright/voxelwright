@@ -1,6 +1,7 @@
 // Fill: what a lit pixel costs (#140). Whole-screen layers of the shading every drawer would
 // do, added together so that a GPU which throws hidden layers away must still shade each one.
 import { SHADE, shader, type Draw, type Gpu } from './gpu.ts'
+import { createRenderPipelineAsync } from '../page/pipeline-registry.ts'
 
 const CODE = /* wgsl */ `
 struct U { res: vec2f, layers: f32, pad: f32 }
@@ -29,11 +30,11 @@ ${SHADE}
 export async function fill(gpu: Gpu): Promise<{ draw(layers: number): Draw }> {
   const { device } = gpu
   const module = await shader(device, 'fill', CODE)
-  const pipeline = await device.createRenderPipelineAsync({
+  const pipeline = await createRenderPipelineAsync(device, {
     label: 'fill', layout: 'auto',
     vertex: { module, entryPoint: 'vs' },
     fragment: { module, entryPoint: 'fs', targets: [{ format: gpu.format, blend: { color: { srcFactor: 'one', dstFactor: 'one' }, alpha: { srcFactor: 'one', dstFactor: 'one' } } }] },
-  })
+  }, { warmPhase: 'lazy' })
   const uniforms = device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
   const bind = device.createBindGroup({ layout: pipeline.getBindGroupLayout(0), entries: [{ binding: 0, resource: { buffer: uniforms } }] })
   return {

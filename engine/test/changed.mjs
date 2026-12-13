@@ -206,6 +206,7 @@ export const OUTSIDE_RUNNERS = {
   'podium-lamps.mjs': { kind: 'gpu-standalone', reason: 'fixed-camera paint and mirror pixel checks on a packaged Interceptor podium' },
   'podium-visit.mjs': { kind: 'gpu-standalone', reason: 'preload and switch real cars in a packaged showroom, requires its URL' },
   'player.mjs': { kind: 'gpu-standalone', reason: 'standalone static player check (needs npm run player build)' },
+  'pre-push-shader-gate.mjs': { kind: 'gpu-standalone', reason: 'fast local pre-push GPU shader timestamp diff & First-5-Min zero-late-compile gate (#1610, not run in GitHub CI)' },
   'restir.mjs': { kind: 'gpu-standalone', reason: 'standalone WebGPU check for restir.ts' },
   'sky-lut.mjs': { kind: 'gpu-standalone', reason: 'standalone WebGPU check for sky-lut.ts' },
   'stunts.mjs': { kind: 'gpu-standalone', reason: 'standalone WebGPU driving stunt & combo check' },

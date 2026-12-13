@@ -15,7 +15,24 @@ const usage = 'node scripts/docs.mjs [mentions | verify PAGE | generate PAGE]'
 const [action, target] = process.argv.slice(2)
 const read = path => readFileSync(path, 'utf8')
 const git = (...args) => execFileSync('git', args, {encoding: 'utf8'}).trimEnd()
-const bindings = JSON.parse(read('guide/bindings.json'))
+const bindingSource = read('guide/bindings.json')
+const bindings = JSON.parse(bindingSource)
+// JSON.parse silently discards earlier selectors for a repeated path. Check the original keys too.
+const bindingTree = ts.parseJsonText('guide/bindings.json', bindingSource)
+function checkBindingKeys(node) {
+  if (ts.isObjectLiteralExpression(node)) {
+    const keys = new Set()
+    for (const { name } of node.properties) {
+      if (keys.has(name.text)) {
+        const line = bindingTree.getLineAndCharacterOfPosition(name.getStart(bindingTree)).line + 1
+        throw new Error(`guide/bindings.json:${line} duplicate binding for ${name.text}`)
+      }
+      keys.add(name.text)
+    }
+  }
+  ts.forEachChild(node, checkBindingKeys)
+}
+checkBindingKeys(bindingTree)
 // One line per page. Git's line merge still conflicts on neighbouring lines, so scripts/json-merge.mjs merges this file key by key.
 const STAMPS = 'guide/stamps.json'
 const stamps = existsSync(STAMPS) ? JSON.parse(read(STAMPS)) : {}

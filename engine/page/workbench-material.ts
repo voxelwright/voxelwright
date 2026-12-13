@@ -5,6 +5,7 @@ import type { ShaderIr } from '../shader/types.ts'
 import { GLASS_WGSL, HUSK_WORLD_WGSL, type createHuskGpu } from './husk-view.ts'
 import { VIS_NORMAL_FORMAT } from './march.ts'
 import { litWgsl } from './oracle-glb.ts'
+import { createRenderPipelineAsync } from './pipeline-registry.ts'
 
 const inputs = new Map([
   ['uv', ['vec2', 'in.uv']],
@@ -57,8 +58,8 @@ export function createCarPreview(device: GPUDevice, gpu: ReturnType<typeof creat
       // reflection uses rgba16float when the podium needs alpha coverage.
       const build = (kind: 'lit' | 'lit-solid' | 'aux', fmt: GPUTextureFormat, velocity = false) => {
         const desc = gpu.describe(kind, fmt, velocity)
-        return device.createRenderPipelineAsync({ ...desc, label: 'preview-' + kind, layout,
-          fragment: { ...desc.fragment!, module } })
+        return createRenderPipelineAsync(device, { ...desc, label: 'preview-' + kind, layout,
+          fragment: { ...desc.fragment!, module } }, { warmPhase: 'studio' })
       }
       const [solid, motion, reflected, coverage, aux] = await Promise.all([
         build('lit-solid', format), build('lit-solid', format, true), build('lit', format),
@@ -68,10 +69,10 @@ export function createCarPreview(device: GPUDevice, gpu: ReturnType<typeof creat
       return {
         aux,
         inspect() {
-          return probe ??= device.createRenderPipelineAsync({
+          return probe ??= createRenderPipelineAsync(device, {
             ...gpu.describe('lit-solid', format, false), layout,
             fragment: { module, entryPoint: 'inspect_body', targets: [{ format: 'rgba32float' }, { format: 'rgba32float' }] },
-          }).catch(error => { probe = undefined; throw error })
+          }, { warmPhase: 'studio' }).catch(error => { probe = undefined; throw error })
         },
         forPass(fmt: GPUTextureFormat, velocity: boolean, clipped: boolean) {
           if (clipped && !velocity) return fmt === format ? reflected : fmt === 'rgba16float' ? coverage : null

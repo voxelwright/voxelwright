@@ -12,6 +12,7 @@
 import { shader } from '../probe/gpu.ts'
 import { save } from './save.ts'
 import { PUBLIC_RELEASE } from './local.ts'
+import { createComputePipelineAsync } from './pipeline-registry.ts'
 
 export interface ParsedYouTubeLink {
   readonly kind: 'video' | 'playlist'
@@ -1251,11 +1252,11 @@ export async function createGpuSkylineRadianceExtractor(
       { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
     ],
   })
-  const pipeline = await device.createComputePipelineAsync({
+  const pipeline = await createComputePipelineAsync(device, {
     label: 'skyline-radiance-extract',
     layout: device.createPipelineLayout({ bindGroupLayouts: [layout] }),
     compute: { module: mod, entryPoint: 'cs_extract_skyline_quadrants' },
-  })
+  }, { warmPhase: 'lazy' })
 
   const paramsBuffer = device.createBuffer({
     label: 'skyline-radiance-params',

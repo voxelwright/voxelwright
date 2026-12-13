@@ -13,6 +13,7 @@ import {
   SHADER_PROBE_SAMPLE_FLOATS,
   SHADER_PROBE_STRUCTS_WGSL,
 } from './march-shade-wgsl.ts'
+import { createComputePipeline } from './pipeline-registry.ts'
 export {
   SHADER_PROBE_FIND_WGSL,
   SHADER_PROBE_MAX_SAMPLES,
@@ -187,11 +188,11 @@ export function createShaderProbeGpu(device: GPUDevice): ShaderProbeGpu {
         { binding: 2, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'unfilterable-float' } },
       ],
     })
-    copyWorldPipe = device.createComputePipeline({
+    copyWorldPipe = createComputePipeline(device, {
       label: 'shader-probe-copy-world-pipe',
       layout: device.createPipelineLayout({ bindGroupLayouts: [copyWorldBgl] }),
       compute: { module, entryPoint: 'copyWorld' },
-    })
+    }, { warmPhase: 'studio', allowSync: true })
   }
 
   let readHdrPipe: GPUComputePipeline | null = null
@@ -207,11 +208,11 @@ export function createShaderProbeGpu(device: GPUDevice): ShaderProbeGpu {
         { binding: 2, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'unfilterable-float' } },
       ],
     })
-    readHdrPipe = device.createComputePipeline({
+    readHdrPipe = createComputePipeline(device, {
       label: 'shader-probe-hdr-pipe',
       layout: device.createPipelineLayout({ bindGroupLayouts: [readHdrBgl] }),
       compute: { module, entryPoint: 'readHdr' },
-    })
+    }, { warmPhase: 'studio', allowSync: true })
   }
 
   return {

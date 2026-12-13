@@ -35,6 +35,7 @@ import {
   type UpscalePreset,
   type UpscalePresetSpec,
 } from './taa-config.ts'
+import { createComputePipelineAsync } from './pipeline-registry.ts'
 export {
   blendTau,
   clampFrameDt,
@@ -1949,41 +1950,41 @@ export async function createTaa(
   const resolvePipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [resolveBindLayout] })
   const interpPipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [interpBindLayout] })
   const [resolvePipeline, easuPipeline, sharpenPipeline, interpDilatePipeline, interpFramePipeline, preparePipeline, accumPipeline] = await Promise.all([
-    device.createComputePipelineAsync({
+    createComputePipelineAsync(device, {
       label: 'taa-resolve',
       layout: resolvePipelineLayout,
       compute: { module: resolveModule, entryPoint: 'cs_resolve' },
-    }),
-    device.createComputePipelineAsync({
+    }, { warmPhase: 'first5m', minTier: 'med' }),
+    createComputePipelineAsync(device, {
       label: 'fsr-easu',
       layout: resolvePipelineLayout,
       compute: { module: resolveModule, entryPoint: 'cs_easu' },
-    }),
-    device.createComputePipelineAsync({
+    }, { warmPhase: 'first5m', minTier: 'med' }),
+    createComputePipelineAsync(device, {
       label: 'fsr-rcas',
       layout: device.createPipelineLayout({ bindGroupLayouts: [sharpenBindLayout] }),
       compute: { module: sharpenModule, entryPoint: 'cs_sharpen' },
-    }),
-    device.createComputePipelineAsync({
+    }, { warmPhase: 'first5m', minTier: 'med' }),
+    createComputePipelineAsync(device, {
       label: 'taa-interp-dilate',
       layout: interpPipelineLayout,
       compute: { module: interpModule, entryPoint: 'cs_interp_dilate' },
-    }),
-    device.createComputePipelineAsync({
+    }, { warmPhase: 'first5m', minTier: 'med' }),
+    createComputePipelineAsync(device, {
       label: 'taa-interp-frame',
       layout: interpPipelineLayout,
       compute: { module: interpModule, entryPoint: 'cs_interp_frame' },
-    }),
-    device.createComputePipelineAsync({
+    }, { warmPhase: 'first5m', minTier: 'med' }),
+    createComputePipelineAsync(device, {
       label: 'taa-prepare',
       layout: device.createPipelineLayout({ bindGroupLayouts: [prepareBindLayout] }),
       compute: { module: prepareModule, entryPoint: 'cs_prepare' },
-    }),
-    device.createComputePipelineAsync({
+    }, { warmPhase: 'first5m', minTier: 'med' }),
+    createComputePipelineAsync(device, {
       label: 'taa-accumulate',
       layout: device.createPipelineLayout({ bindGroupLayouts: [accumBindLayout] }),
       compute: { module: accumModule, entryPoint: 'cs_accumulate' },
-    }),
+    }, { warmPhase: 'first5m', minTier: 'med' }),
   ])
 
   const sampler = device.createSampler({

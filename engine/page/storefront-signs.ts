@@ -13,6 +13,7 @@ import { BUDGET } from './bay.ts'
 import { DYNAMIC_SHADOW_WGSL, dynamicShadowBindings, SKY_IRRADIANCE_WGSL, SURFACE_SKY_SH_WGSL, SHADE_EXTRA_WGSL, SKY_AERIAL_WGSL, SURFACE_AIR_WGSL } from './march-shade-wgsl.ts'
 import { AIR, FOG, GLOBALS, LIGHT, NOISE, SHADOWS, sunlitText, type Marcher, VELOCITY_FORMAT, type OverlayTemporal, type View } from './march.ts'
 import { signPainter, SLOT_H, SLOT_W, type SignPainter } from './sign-paint.ts'
+import { createRenderPipelineAsync } from './pipeline-registry.ts'
 
 export interface SignStyle {
   bg: string
@@ -329,22 +330,22 @@ export async function createStorefrontSigns(
     ],
   }
   const [pipeline, pipelineVel] = await Promise.all([
-    device.createRenderPipelineAsync({
+    createRenderPipelineAsync(device, {
       label: 'storefront-signs',
       layout: pipelineLayout,
       vertex: vertexState,
       fragment: { module, entryPoint: 'fs', targets: [{ format }] },
       primitive: { topology: 'triangle-list', cullMode: 'none' },
       depthStencil: { format: DEPTH, depthWriteEnabled: true, depthCompare: 'greater' },
-    }),
-    device.createRenderPipelineAsync({
+    }, { warmPhase: 'first5m' }),
+    createRenderPipelineAsync(device, {
       label: 'storefront-signs-vel',
       layout: pipelineLayout,
       vertex: vertexState,
       fragment: { module, entryPoint: 'fs_vel', targets: [{ format }, { format: VELOCITY_FORMAT }] },
       primitive: { topology: 'triangle-list', cullMode: 'none' },
       depthStencil: { format: DEPTH, depthWriteEnabled: true, depthCompare: 'greater' },
-    }),
+    }, { warmPhase: 'first5m' }),
   ])
 
   const atlas = device.createTexture({

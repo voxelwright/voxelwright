@@ -238,6 +238,10 @@ test('sf-suite.mjs rejects unknown/empty --only, exits non-zero on empty --chang
 
 test('every engine/test/*.mjs file is in a runner or listed in OUTSIDE_RUNNERS with a reason', () => {
   const testDir = join(here, 'test')
+  const workflow = readFileSync(join(here, '../.github/workflows/check.yml'), 'utf8')
+  for (const [, path] of workflow.matchAll(/- run: node ((?:\.\.\/kits\/)?test\/[\w.-]+\.mjs)\b/g)) {
+    assert.ok(existsSync(join(here, path)), `CI runs missing engine check ${path}`)
+  }
   const files = [...readdirSync(testDir), ...readdirSync(join(here, '../kits/test'))].filter((f) => f.endsWith('.mjs')).sort()
   const allSrc = readFileSync(join(testDir, 'all.mjs'), 'utf8')
   const sfSrc = readFileSync(join(testDir, 'sf-suite.mjs'), 'utf8')

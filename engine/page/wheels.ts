@@ -16,6 +16,7 @@ import { carveWheelWells, fillTyres, filterCarvedSurface, rimMetal, rollsOnCarWh
 import { getCachedWheelPack, isValidWheelId, loadWheelPack, onWheelPackLoaded, type DecodedWheelPack, type WheelPackLodData } from './wheel-pack.ts'
 import { releaseBuffer } from './wasm.ts'
 import { LIP_OVER_SEAT, TYRE_CROWN } from './wheel-spec.ts'
+import { createRenderPipeline, createRenderPipelineAsync } from './pipeline-registry.ts'
 
 export { carveWheelWells, fillTyres, filterCarvedSurface, rimMetal, rollsOnCarWheels, stripTyres, type FootProfile, type WheelProfile }
 
@@ -1816,21 +1817,21 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
       wheelMod = mod
       const vertexState: GPUVertexState = { module: mod, entryPoint: 'vs', buffers: vertexBuffers }
       return Promise.all([
-        device.createRenderPipelineAsync(wheelColour(mod, format)),
-        device.createRenderPipelineAsync({
+        createRenderPipelineAsync(device, wheelColour(mod, format), { warmPhase: 'first5m' }),
+        createRenderPipelineAsync(device, {
           label: 'wheels-vel',
           layout: pipelineLayout,
           vertex: vertexState,
           fragment: { module: mod, entryPoint: 'fs_vel', targets: [{ format }, { format: VELOCITY_FORMAT }] },
           primitive: { topology: 'triangle-list', frontFace: 'ccw', cullMode: 'back' },
           depthStencil: { format: DEPTH, depthWriteEnabled: true, depthCompare: 'greater' },
-        }),
+        }, { warmPhase: 'first5m' }),
       ])
     }).then(
       ([p, pv]) => {
         pipeline = p; pipelineVel = pv
         if (format !== 'rgba16float' && !alphaPipeline && wheelMod) {
-          void device.createRenderPipelineAsync(wheelColour(wheelMod, 'rgba16float')).then((ap) => {
+          void createRenderPipelineAsync(device, wheelColour(wheelMod, 'rgba16float'), { warmPhase: 'first5m' }).then((ap) => {
             if (!alphaPipeline) alphaPipeline = ap
           }, () => {})
         }
@@ -2242,7 +2243,7 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
         return false
       }
       preparedAlpha = format !== 'rgba16float' && to.format === 'rgba16float'
-      if (preparedAlpha) alphaPipeline ??= device.createRenderPipeline(wheelColour(wheelMod, 'rgba16float'))
+      if (preparedAlpha) alphaPipeline ??= createRenderPipeline(device, wheelColour(wheelMod, 'rgba16float'), { warmPhase: 'first5m', allowSync: true })
       preparedWriteVel = Boolean(temporal?.writeVelocity)
       const ex = view.eye[0], ey = view.eye[1], ez = view.eye[2]
       if (advanceHistory) lastEye = [ex, ey, ez]

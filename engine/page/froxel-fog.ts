@@ -17,6 +17,7 @@ import { FAR, NEAR, shader, type V3 } from '../probe/gpu.ts'
 import type { View } from './march.ts'
 import { dtBlendAlpha } from './taa-config.ts'
 import { REACTIVE_FORMAT } from './taa.ts'
+import { createComputePipelineAsync, createRenderPipeline, createRenderPipelineAsync } from './pipeline-registry.ts'
 
 /** Default froxel grid dimensions (width x height x depth slices). */
 export const DEFAULT_FROXEL_DIMS: readonly [number, number, number] = [160, 90, 64]
@@ -1283,9 +1284,9 @@ export async function createFroxelFog(
     shader(device, 'froxel-fog-composite', COMPOSITE_WGSL),
   ])
 
-  const edgePipeline = await device.createComputePipelineAsync({
+  const edgePipeline = await createComputePipelineAsync(device, {
     layout: 'auto', compute: { module: compositeModule, entryPoint: 'cs_discontinuity' },
-  })
+  }, { warmPhase: 'first5m', minTier: 'med' })
   const edgeMask = device.createBuffer({
     label: 'froxel-discontinuity', size: maskBytes, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
   })
@@ -1360,23 +1361,23 @@ export async function createFroxelFog(
   })
 
   const [injectPipeline, integratePipeline, defaultComposite, rg11Composite, defaultCompositeReact, rg11CompositeReact] = await Promise.all([
-    device.createComputePipelineAsync({
+    createComputePipelineAsync(device, {
       label: 'froxel-inject',
       layout: device.createPipelineLayout({ bindGroupLayouts: [injectLayout] }),
       compute: { module: injectModule, entryPoint: 'cs_inject' },
-    }),
-    device.createComputePipelineAsync({
+    }, { warmPhase: 'first5m', minTier: 'med' }),
+    createComputePipelineAsync(device, {
       label: 'froxel-integrate',
       layout: device.createPipelineLayout({ bindGroupLayouts: [integrateLayout] }),
       compute: { module: integrateModule, entryPoint: 'cs_integrate' },
-    }),
-    device.createRenderPipelineAsync(compositeDesc('rgba16float', false)).catch(() => null),
+    }, { warmPhase: 'first5m', minTier: 'med' }),
+    createRenderPipelineAsync(device, compositeDesc('rgba16float', false), { warmPhase: 'first5m', minTier: 'med' }).catch(() => null),
     device.features?.has('rg11b10ufloat-renderable')
-      ? device.createRenderPipelineAsync(compositeDesc('rg11b10ufloat', false)).catch(() => null)
+      ? createRenderPipelineAsync(device, compositeDesc('rg11b10ufloat', false), { warmPhase: 'first5m', minTier: 'med' }).catch(() => null)
       : Promise.resolve(null),
-    device.createRenderPipelineAsync(compositeDesc('rgba16float', true)).catch(() => null),
+    createRenderPipelineAsync(device, compositeDesc('rgba16float', true), { warmPhase: 'first5m', minTier: 'med' }).catch(() => null),
     device.features?.has('rg11b10ufloat-renderable')
-      ? device.createRenderPipelineAsync(compositeDesc('rg11b10ufloat', true)).catch(() => null)
+      ? createRenderPipelineAsync(device, compositeDesc('rg11b10ufloat', true), { warmPhase: 'first5m', minTier: 'med' }).catch(() => null)
       : Promise.resolve(null),
   ])
   if (defaultComposite) compositePipelines.set('rgba16float', defaultComposite)
@@ -1388,7 +1389,7 @@ export async function createFroxelFog(
     const key = withReactive ? `${format}:react` : format
     let pipe = compositePipelines.get(key)
     if (!pipe) {
-      pipe = device.createRenderPipeline(compositeDesc(format, withReactive))
+      pipe = createRenderPipeline(device, compositeDesc(format, withReactive), { warmPhase: 'first5m', minTier: 'med', allowSync: true })
       compositePipelines.set(key, pipe)
     }
     return pipe

@@ -15,6 +15,7 @@
 import type { GlowSource } from './glow.ts'
 import { speedOpticsScale, type SpeedOpticsLevel } from './hud-shell.ts'
 import { createRenderGraph, RG_TRANSIENT_RGBA16F_USAGE, type RenderGraph, type RgTextureHandle } from './render-graph.ts'
+import { createComputePipelineAsync } from './pipeline-registry.ts'
 
 /** Consecutive idle frames before lazily allocated driving-optics GPU targets are released. */
 export const DRIVING_OPTICS_IDLE_TRIM_FRAMES = 60
@@ -314,21 +315,21 @@ export function createDrivingOptics(device: GPUDevice): DrivingOpticsPass {
   let pipesFailed = false
   // Compile all three compute pipelines asynchronously so first high-speed/night optics activation never stalls WebKit (#1594).
   const readyPromise: Promise<void> = Promise.all([
-    device.createComputePipelineAsync({
+    createComputePipelineAsync(device, {
       label: 'driving-anamorphic-extract',
       layout: pipeLayout,
       compute: { module: mod, entryPoint: 'cs_anamorphic_extract' },
-    }),
-    device.createComputePipelineAsync({
+    }, { warmPhase: 'first5m', minTier: 'med' }),
+    createComputePipelineAsync(device, {
       label: 'driving-anamorphic-streak',
       layout: pipeLayout,
       compute: { module: mod, entryPoint: 'cs_anamorphic_streak' },
-    }),
-    device.createComputePipelineAsync({
+    }, { warmPhase: 'first5m', minTier: 'med' }),
+    createComputePipelineAsync(device, {
       label: 'driving-optics-composite',
       layout: pipeLayout,
       compute: { module: mod, entryPoint: 'cs_driving_composite' },
-    }),
+    }, { warmPhase: 'first5m', minTier: 'med' }),
   ]).then(
     ([ex, st, cm]) => {
       if (destroyed) return

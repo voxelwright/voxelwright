@@ -13,6 +13,7 @@ import { BOARD_ASPECT, consoleBoard } from './board.ts'
 import { HW_FLAG, HW_KIND, MAX_PRIMS, PRIM_BYTES, PRIM_LAYOUT, PRIM_WORDS, packPrimitives, type HwPrimitive } from './primitives.ts'
 import { THEME_BYTES, themeFromBuild, type HwTheme } from './theme.ts'
 import { COVER_TILE, DOWN_VEC4S, DOWN_WGSL, FRAME_VEC4S, MATERIALS, materialIndex, uiWgsl } from './wgsl.ts'
+import { createComputePipelineAsync, createRenderPipelineAsync } from '../pipeline-registry.ts'
 
 const meta = PRIM_LAYOUT.meta.offset / 4
 const state = PRIM_LAYOUT.state.offset / 4
@@ -238,7 +239,7 @@ export async function createHwUiRenderer(device: GPUDevice, options: HwUiOptions
     `ui:${bake ? 'bake' : 'direct'}:${translucent ? 'glass' : 'opaque'}:${family}`
   const makeUiPipe = (translucent: boolean, bake: boolean, family: number): Promise<GPURenderPipeline> => {
     const name = MATERIALS[family]
-    return device.createRenderPipelineAsync({
+    return createRenderPipelineAsync(device, {
       label: `hw-ui-${bake ? 'bake-' : ''}${translucent ? 'glass' : 'opaque'}-${name}`,
       layout: uiPipeLayout,
       vertex: {
@@ -247,32 +248,32 @@ export async function createHwUiRenderer(device: GPUDevice, options: HwUiOptions
       },
       fragment: { module: uiModule, entryPoint: (bake ? 'bake' : 'fs') + name, targets: bake ? [layer, layer] : [{ format: options.format, blend }], constants: { TRANSLUCENT: translucent ? 1 : 0 } },
       primitive: { topology: 'triangle-strip' },
-    })
+    }, { warmPhase: 'boot' })
   }
   const makeDownPipe = async (): Promise<GPUComputePipeline> => {
     const mod = downModule ?? (downModule = await compiled(device, 'hw-ui-down', DOWN_WGSL))
-    return device.createComputePipelineAsync({
+    return createComputePipelineAsync(device, {
       label: 'hw-ui-down',
       layout: downPipeLayout,
       compute: { module: mod, entryPoint: 'down' },
-    })
+    }, { warmPhase: 'boot' })
   }
-  const makeWipePipe = (): Promise<GPURenderPipeline> => device.createRenderPipelineAsync({
+  const makeWipePipe = (): Promise<GPURenderPipeline> => createRenderPipelineAsync(device, {
     label: 'hw-ui-wipe', layout: uiPipeLayout,
     vertex: { module: uiModule, entryPoint: 'vsCover' },
     fragment: { module: uiModule, entryPoint: 'wipe', targets: [{ format: layer.format }, { format: layer.format }] },
-  })
-  const makeCoverPipe = (): Promise<GPUComputePipeline> => device.createComputePipelineAsync({
+  }, { warmPhase: 'boot' })
+  const makeCoverPipe = (): Promise<GPUComputePipeline> => createComputePipelineAsync(device, {
     label: 'hw-ui-cover', layout: coverPipeLayout,
     compute: { module: uiModule, entryPoint: 'resolveCover' },
-  })
-  const makeCoverBlendPipe = (): Promise<GPURenderPipeline> => device.createRenderPipelineAsync({
+  }, { warmPhase: 'boot' })
+  const makeCoverBlendPipe = (): Promise<GPURenderPipeline> => createRenderPipelineAsync(device, {
     label: 'hw-ui-cover-blend',
     layout: coverBlendPipeLayout,
     vertex: { module: uiModule, entryPoint: 'vsCover' },
     fragment: { module: uiModule, entryPoint: 'fsCover', targets: [{ format: options.format, blend }] },
-  })
-  const makeGuidePipe = (): Promise<GPURenderPipeline> => device.createRenderPipelineAsync({
+  }, { warmPhase: 'boot' })
+  const makeGuidePipe = (): Promise<GPURenderPipeline> => createRenderPipelineAsync(device, {
     label: 'hw-ui-guides',
     layout: guidePipeLayout,
     vertex: { module: uiModule, entryPoint: 'vsGuide',
@@ -280,7 +281,7 @@ export async function createHwUiRenderer(device: GPUDevice, options: HwUiOptions
     fragment: { module: uiModule, entryPoint: 'fsGuide',
       targets: [{ format: 'rgba16float', blend: { color: add, alpha: add } }] },
     primitive: { topology: 'triangle-strip' },
-  })
+  }, { warmPhase: 'boot' })
 
   const renderPipes = new Map<string, GPURenderPipeline>()
   const computePipes = new Map<string, GPUComputePipeline>()

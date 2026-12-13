@@ -36,6 +36,7 @@
 import { FAR, NEAR, shader } from '../probe/gpu.ts'
 import { dtBlendAlpha, dtSampleCap } from './taa-config.ts'
 import { NIGHT_SURFACE_WGSL, localPbrGgxWgsl } from './march-shade-wgsl.ts'
+import { createComputePipelineAsync } from './pipeline-registry.ts'
 export { NIGHT_SURFACE_WGSL } from './march-shade-wgsl.ts'
 
 export type RestirVec3 = readonly [number, number, number]
@@ -1973,34 +1974,34 @@ export async function createRestirDI(
 
   const occBgls = options.occlusionBindGroupLayout ? [options.occlusionBindGroupLayout] : []
   const [risPipe, temporalPipe, spatialPipe, denoiseTempPipe, denoiseAtrousPipe] = await Promise.all([
-    device.createComputePipelineAsync({
+    createComputePipelineAsync(device, {
       label: 'restir-ris-initial',
       layout: device.createPipelineLayout({ bindGroupLayouts: [risBgl, ...occBgls] }),
       compute: { module: risMod, entryPoint: 'cs_ris_initial' },
-    }),
-    device.createComputePipelineAsync({
+    }, { warmPhase: 'first5m', minTier: 'high' }),
+    createComputePipelineAsync(device, {
       label: 'restir-temporal-reuse',
       layout: device.createPipelineLayout({ bindGroupLayouts: [temporalBgl, ...occBgls] }),
       compute: { module: temporalMod, entryPoint: 'cs_temporal_reuse' },
-    }),
-    device.createComputePipelineAsync({
+    }, { warmPhase: 'first5m', minTier: 'high' }),
+    createComputePipelineAsync(device, {
       label: 'restir-spatial-shade',
       layout: device.createPipelineLayout({ bindGroupLayouts: [spatialBgl, ...occBgls] }),
       compute: { module: spatialMod, entryPoint: 'cs_spatial_reuse_and_shade' },
-    }),
+    }, { warmPhase: 'first5m', minTier: 'high' }),
     sceneEval && denoiseTempBgl && denoiseTempMod
-      ? device.createComputePipelineAsync({
+      ? createComputePipelineAsync(device, {
           label: 'restir-denoise-temp',
           layout: device.createPipelineLayout({ bindGroupLayouts: [denoiseTempBgl] }),
           compute: { module: denoiseTempMod, entryPoint: 'cs_restir_denoise_temp' },
-        })
+        }, { warmPhase: 'first5m', minTier: 'high' })
       : Promise.resolve(null),
     sceneEval && denoiseAtrousBgl && denoiseAtrousMod
-      ? device.createComputePipelineAsync({
+      ? createComputePipelineAsync(device, {
           label: 'restir-denoise-atrous',
           layout: device.createPipelineLayout({ bindGroupLayouts: [denoiseAtrousBgl] }),
           compute: { module: denoiseAtrousMod, entryPoint: 'cs_restir_denoise_atrous' },
-        })
+        }, { warmPhase: 'first5m', minTier: 'high' })
       : Promise.resolve(null),
   ])
 
