@@ -685,7 +685,7 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
   const ensureBrickSurface = (): Promise<void> => {
     if (destroyed || !brickSurfaceWanted || brickSurfaceFailed || ctrl.brickSurface) return Promise.resolve()
     if (brickSurfaceOpening) return brickSurfaceOpening
-    const preset = (phone || deps.getActiveFeatures().fastShade) ? 'low' : 'high'
+    const preset = phone ? 'low' : 'high'
     return (brickSurfaceOpening = import('../brick-surface.ts')
       .then(({ createBrickSurface }) => createBrickSurface(device, { preset }))
       .then(

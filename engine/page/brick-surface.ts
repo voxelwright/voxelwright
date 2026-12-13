@@ -24,6 +24,7 @@ import {
   BRICK_WORK_DIRTY_EDIT,
   BRICK_WORK_STREAM,
   packBrickSurfConfig,
+  packBrickWinXZ,
   type BrickSurfPresetName,
 } from './brick-surface-wgsl.ts'
 
@@ -68,6 +69,9 @@ export interface BrickSurfaceStats {
   readonly sectorsScanned: number
   readonly dirtyBricksDispatched: number
   readonly skippedIdleFrames: number
+  readonly bakedSectorCount: number
+  readonly lastAllocCount: number
+  readonly poolWraps: number
 }
 
 export interface BrickSurfacePass {
@@ -79,6 +83,8 @@ export interface BrickSurfacePass {
   readonly enabled: boolean
   /** Toggles lookup enable header word (`brickSurf[0]`) live without reallocating buffers. */
   setEnabled(on: boolean): void
+  /** Temporarily suppresses lookup/updates (e.g. podium, fastShade, `engine.off.add('brickSurface')`) without clobbering `enabled`. */
+  setSuppressed(suppressed: boolean): void
   /** Notifies the cache that an L0 sector streamed in (`editBox == null`) or was mutated by an edit/blast. */
   notifySectorReady(
     sx: number,
@@ -195,7 +201,7 @@ struct ScanParams {
   boxSize: vec4u,     // xyz = level0 boxSize, w = slots
   wrapGrid: vec4u,    // xyz = level0 wrap, w = workCap
   gridInfo: vec4u,    // xyz = level0 grid, w = flags
-  sectors: array<vec4i, ${MAX_SCAN_SECTORS}>, // xyz = sector (sx, sy, sz), w = pad
+  sectors: array<vec4i, ${MAX_SCAN_SECTORS}>, // xyz = sector (sx, sy, sz), w = per-sector work flag (STREAM or DIRTY_EDIT)
 }
 
 @group(0) @binding(0) var<uniform> sp: ScanParams;
@@ -252,7 +258,7 @@ fn cs_scan_sectors(
 
   let idx = atomicAdd(&indirectArgs[0], 1u);
   if (idx < sp.wrapGrid.w) {
-    workList[idx] = vec4i(worldBrick, i32(sp.gridInfo.w));
+    workList[idx] = vec4i(worldBrick, sp.sectors[sectorIdx].w);
   } else {
     // Clamp dispatch count to capacity so indirect dispatch never overruns workList.
     atomicMin(&indirectArgs[0], sp.wrapGrid.w);
@@ -272,7 +278,7 @@ struct BakeParams {
 @group(0) @binding(1) var<storage, read> pool: array<u32>;
 @group(0) @binding(2) var<storage, read> top: array<u32>;
 @group(0) @binding(3) var<storage, read> workList: array<vec4i>;
-@group(0) @binding(4) var<storage, read_write> brickSurf: array<u32>;
+@group(0) @binding(4) var<storage, read_write> brickSurf: array<atomic<u32>>;
 @group(0) @binding(5) var<storage, read_write> brickAlloc: array<atomic<u32>, 4>;
 
 ${BRICK_SURF_CODEC_WGSL}
@@ -282,6 +288,7 @@ ${BRICK_TREE_L0_WGSL}
 var<workgroup> tileKind: array<u32, 216>;
 var<workgroup> wgSurfaceFlag: atomic<u32>;
 var<workgroup> wgPoolSlot: u32;
+var<workgroup> wgCurMatches: u32;
 
 fn tileAt(x: u32, y: u32, z: u32) -> u32 {
   return tileKind[x + 6u * (z + 6u * y)];
@@ -307,6 +314,13 @@ fn isGroundOrSidewalk(kind: u32) -> bool {
   if (kind == 0u) { return false; }
   let s = kind & 15u;
   return s == 1u || s == 3u || s == 4u || s == 6u || s == 7u;
+}
+
+// Natural ground / asphalt / surveyed sidewalk paving (0x0607) without matching building concrete slabs.
+fn isFootingGround(kind: u32) -> bool {
+  if (kind == 0u) { return false; }
+  let s = kind & 15u;
+  return s == 1u || s == 3u || s == 4u || s == 6u || (kind & 0xff1fu) == 0x0607u;
 }
 
 // Wrapped integer hash (f32-safe at SF coordinates ~516k, 664k).
@@ -354,6 +368,7 @@ fn cs_bake_bricks(
   if (lidx == 0u) {
     atomicStore(&wgSurfaceFlag, 0u);
     wgPoolSlot = 0u;
+    wgCurMatches = 0u;
   }
   workgroupBarrier();
 
@@ -389,41 +404,52 @@ fn cs_bake_bricks(
   workgroupBarrier();
 
   let hasSurface = atomicLoad(&wgSurfaceFlag) != 0u;
-  let gridX = brickSurf[1];
-  let gridY = brickSurf[2];
-  let gridZ = brickSurf[3];
-  let shiftX = brickSurf[4];
-  let shiftY = brickSurf[5];
-  let shiftZ = brickSurf[6];
-  let poolCap = brickSurf[7];
-  let dirOff = brickSurf[8];
-  let ownerOff = brickSurf[9];
-  let poolOff = brickSurf[10];
+  let gridX = atomicLoad(&brickSurf[1]);
+  let gridY = atomicLoad(&brickSurf[2]);
+  let gridZ = atomicLoad(&brickSurf[3]);
+  let shiftX = atomicLoad(&brickSurf[4]);
+  let shiftY = atomicLoad(&brickSurf[5]);
+  let shiftZ = atomicLoad(&brickSurf[6]);
+  let poolCap = atomicLoad(&brickSurf[7]);
+  let dirOff = atomicLoad(&brickSurf[8]);
+  let ownerOff = atomicLoad(&brickSurf[9]);
+  let poolOff = atomicLoad(&brickSurf[10]);
   let dIdx = brickDirIndex(b, gridX, gridY, gridZ, shiftX, shiftZ);
-  let ownerKey = brickOwnerKey(b, shiftX, shiftY, shiftZ);
   let tag16 = brickTag16(b, shiftX, shiftY, shiftZ);
 
   if (lidx == 0u) {
-    let curEntry = brickSurf[dirOff + dIdx];
+    let curEntry = atomicLoad(&brickSurf[dirOff + dIdx]);
     let curSlot = curEntry & 0xffffu;
     let curMatches = curSlot != 0u && curSlot <= poolCap
                   && (curEntry >> 16u) == tag16
-                  && brickSurf[ownerOff + (curSlot - 1u)] == ownerKey;
+                  && atomicLoad(&brickSurf[ownerOff + (curSlot - 1u)]) == dIdx + 1u;
     if (!hasSurface) {
       // Brick was blasted completely empty or buried solid: detach directory entry if it belonged to this brick.
       if (curMatches) {
-        brickSurf[dirOff + dIdx] = 0u;
+        let _cas = atomicCompareExchangeWeak(&brickSurf[dirOff + dIdx], curEntry, 0u);
       }
       wgPoolSlot = 0u;
+      wgCurMatches = 0u;
     } else if (curMatches) {
       // Reuse existing pool slot in-place for incremental blast/carve updates.
       wgPoolSlot = curSlot;
+      wgCurMatches = 1u;
       atomicAdd(&brickAlloc[select(1u, 2u, isDirtyEdit)], 1u);
     } else {
       let nextSlot = (atomicAdd(&brickAlloc[0], 1u) % poolCap) + 1u;
-      brickSurf[ownerOff + (nextSlot - 1u)] = ownerKey;
-      brickSurf[dirOff + dIdx] = (nextSlot & 0xffffu) | (tag16 << 16u);
+      // Atomically detach any previous directory entry that held nextSlot before reusing it,
+      // allowing fragment shaders to verify bricks with a 2-hop lookup (dir -> pool) with zero stale slot leaks.
+      let prevOwner = atomicExchange(&brickSurf[ownerOff + (nextSlot - 1u)], dIdx + 1u);
+      if (prevOwner != 0u && prevOwner != dIdx + 1u) {
+        let prevDir = prevOwner - 1u;
+        let prevEntry = atomicLoad(&brickSurf[dirOff + prevDir]);
+        if ((prevEntry & 0xffffu) == nextSlot) {
+          let _cas = atomicCompareExchangeWeak(&brickSurf[dirOff + prevDir], prevEntry, 0u);
+        }
+      }
+      atomicStore(&brickSurf[dirOff + dIdx], (nextSlot & 0xffffu) | (tag16 << 16u));
       wgPoolSlot = nextSlot;
+      wgCurMatches = 0u;
       atomicAdd(&brickAlloc[select(1u, 2u, isDirtyEdit)], 1u);
     }
   }
@@ -436,9 +462,11 @@ fn cs_bake_bricks(
   let outAddr = poolOff + (slot - 1u) * 64u + vIdx;
 
   if (!exposed) {
-    brickSurf[outAddr] = 0u;
+    atomicStore(&brickSurf[outAddr], 0u);
     return;
   }
+
+  let prevWord = select(0u, atomicLoad(&brickSurf[outAddr]), wgCurMatches != 0u);
 
   // ── 1. 3x3x3 Smooth Occupancy & Bent Normal + Directional Crevice AO (pure shared memory) ──
   var bentVec = vec3f(0.0);
@@ -481,13 +509,25 @@ fn cs_bake_bricks(
   // Subtle curve keeps flat walls = 1.00, 90-deg inside corners ~0.70, deep pockets ~0.35.
   let creviceAo = clamp(pow(rawAo, 1.35), 0.25, 1.0);
 
-  // ── 2. On-Stream Procedural Block Weathering (zero per-frame cost; skipped on fresh blast fractures) ──
-  var rainStreak = 0.0;
-  var baseDamp = 0.0;
-  var sunFade = 0.0;
+  // ── 2. On-Stream Procedural Block Weathering (zero per-frame cost; preserves intact wall weathering on dirty edits) ──
+  var r4 = 0u;
+  var d4 = 0u;
+  var s4 = 0u;
 
   let isWallFace = abs(bentN.y) < 0.65;
-  if (!isDirtyEdit && isWallFace) {
+  if (isDirtyEdit) {
+    // Keep existing exterior weathering on surviving intact facade voxels inside the edit AABB;
+    // newly exposed interior fracture faces (prevWord == 0u) stay clean (0, 0, 0).
+    if (prevWord != 0u) {
+      r4 = (prevWord >> 20u) & 15u;
+      d4 = (prevWord >> 24u) & 15u;
+      s4 = (prevWord >> 28u) & 15u;
+    }
+  } else if (isWallFace) {
+    var rainStreak = 0.0;
+    var baseDamp = 0.0;
+    var sunFade = 0.0;
+    let fineStep = max(i32(bp.gridInfo.w), 1);
     let worldCell = baseWorld + vec3i(lid);
     let myLocal = baseLocal + vec3i(lid);
     let outStep = vec3i(
@@ -496,39 +536,48 @@ fn cs_bake_bricks(
       select(0, select(-1, 1, bentN.z > 0.0), abs(bentN.z) > abs(bentN.x)),
     );
     let frontLocal = myLocal + outStep;
-    let dripCol = bakeSmooth2(worldCell.xz, 1u, 307u);
-    let dripFine = bakeHash2(worldCell.xz, 311u);
-    let streakRibbon = smoothstep(0.22, 0.85, dripCol * 0.65 + dripFine * 0.35);
+    // Smooth 40 cm + 80 cm horizontal rain envelope (no per-cell high-frequency jumps -> zero 10 cm vertical bars up close).
+    let dripCol = bakeSmooth2(worldCell.xz, 2u, 307u);
+    let dripBroad = bakeSmooth2(worldCell.xz, 3u, 311u);
+    let streakRibbon = 0.28 + 0.72 * smoothstep(0.18, 0.84, dripCol * 0.62 + dripBroad * 0.38);
 
-    // Channel A: Rain-streak darkening beneath window sills (glass above) and overhanging cornices/ledges.
+    // Channel A: Rain-streak darkening beneath window sills (flush or recessed glass above) and overhanging cornices/ledges.
     for (var dy = 1; dy <= 10; dy++) {
-      let aboveWall = l0KindExact(myLocal + vec3i(0, dy, 0), bp.boxSize.xyz, bp.wrapGrid.xyz, bp.gridInfo.xyz, bp.boxSize.w);
-      let aboveFront = l0KindExact(frontLocal + vec3i(0, dy, 0), bp.boxSize.xyz, bp.wrapGrid.xyz, bp.gridInfo.xyz, bp.boxSize.w);
-      let isSill = (aboveWall & 15u) == 11u;
+      let yOff = dy * fineStep;
+      let aboveWall = l0KindExact(myLocal + vec3i(0, yOff, 0), bp.boxSize.xyz, bp.wrapGrid.xyz, bp.gridInfo.xyz, bp.boxSize.w);
+      let aboveFront = l0KindExact(frontLocal + vec3i(0, yOff, 0), bp.boxSize.xyz, bp.wrapGrid.xyz, bp.gridInfo.xyz, bp.boxSize.w);
+      let isFlushSill = (aboveWall & 15u) == 11u;
+      let isRecessedSill = aboveWall == 0u && (l0KindExact(myLocal - outStep + vec3i(0, yOff, 0), bp.boxSize.xyz, bp.wrapGrid.xyz, bp.gridInfo.xyz, bp.boxSize.w) & 15u) == 11u;
+      let isSill = isFlushSill || isRecessedSill;
       let isOverhang = aboveFront != 0u && (aboveFront & 15u) != 11u && (aboveFront & 15u) != 5u;
       if (isSill || isOverhang) {
-        let reach = select(5.5, 4.2, isSill) * (0.65 + 0.70 * dripCol);
+        let reach = select(6.0, 4.8, isSill) * (0.65 + 0.70 * dripCol);
         let decay = exp(-f32(dy - 1) / max(reach, 1.0));
-        let strength = select(0.90, 0.75, isSill);
+        let strength = select(0.95, 0.82, isSill);
         rainStreak = max(rainStreak, decay * streakRibbon * strength);
         break;
       }
       if (aboveWall == 0u) {
         // Parapet / roofline coping drip right below open sky edge.
-        let decay = exp(-f32(dy - 1) / (3.2 + 2.8 * dripCol));
-        rainStreak = max(rainStreak, decay * streakRibbon * 0.55);
+        let decay = exp(-f32(dy - 1) / (3.4 + 2.8 * dripCol));
+        rainStreak = max(rainStreak, decay * streakRibbon * 0.60);
         break;
       }
     }
 
-    // Channel B: Subtle damp/moss near sidewalk & terrain bases (lowest 80 cm).
+    // Channel B: Subtle damp/moss near sidewalk & terrain bases (lowest ~80 cm).
     for (var dy = 1; dy <= 8; dy++) {
-      let belowFront = l0KindExact(frontLocal - vec3i(0, dy, 0), bp.boxSize.xyz, bp.wrapGrid.xyz, bp.gridInfo.xyz, bp.boxSize.w);
-      if (isGroundOrSidewalk(belowFront)) {
-        let gStuff = belowFront & 15u;
-        let organicBoost = select(0.72, 1.0, gStuff == 1u || gStuff == 3u || gStuff == 4u);
-        let dampNoise = 0.50 + 0.50 * bakeSmooth2(worldCell.xz, 2u, 317u);
-        baseDamp = exp(-f32(dy - 1) * 0.42) * dampNoise * organicBoost;
+      let yOff = dy * fineStep;
+      let belowFront = l0KindExact(frontLocal - vec3i(0, yOff, 0), bp.boxSize.xyz, bp.wrapGrid.xyz, bp.gridInfo.xyz, bp.boxSize.w);
+      let belowWall = l0KindExact(myLocal - vec3i(0, yOff, 0), bp.boxSize.xyz, bp.wrapGrid.xyz, bp.gridInfo.xyz, bp.boxSize.w);
+      let hitFront = isGroundOrSidewalk(belowFront);
+      let hitFoot = isFootingGround(belowWall);
+      if (hitFront || hitFoot) {
+        let gKind = select(belowWall, belowFront, hitFront);
+        let gStuff = gKind & 15u;
+        let organicBoost = select(0.78, 1.0, gStuff == 1u || gStuff == 3u || gStuff == 4u);
+        let dampNoise = 0.52 + 0.48 * bakeSmooth2(worldCell.xz, 2u, 317u);
+        baseDamp = exp(-f32(dy - 1) * 0.38) * dampNoise * organicBoost;
         break;
       }
     }
@@ -541,16 +590,16 @@ fn cs_bake_bricks(
       let fadePatch = 0.55 + 0.45 * bakeSmooth2(worldCell.xz + vec2i(worldCell.y >> 2u, 0), 3u, 331u);
       sunFade = smoothstep(0.15, 0.88, swFacing) * upperMask * fadePatch * creviceAo;
     }
+    r4 = u32(clamp(round(rainStreak * 15.0), 0.0, 15.0));
+    d4 = u32(clamp(round(baseDamp * 15.0), 0.0, 15.0));
+    s4 = u32(clamp(round(sunFade * 15.0), 0.0, 15.0));
   }
 
   let octBits = brickOctEncode(bentN);
   let ao6 = u32(clamp(round(creviceAo * 63.0), 0.0, 63.0));
-  let r4 = u32(clamp(round(rainStreak * 15.0), 0.0, 15.0));
-  let d4 = u32(clamp(round(baseDamp * 15.0), 0.0, 15.0));
-  let s4 = u32(clamp(round(sunFade * 15.0), 0.0, 15.0));
   // Ensure any written surface record is non-zero (word == 0u means no surface data).
   let packed = octBits | (ao6 << 14u) | (r4 << 20u) | (d4 << 24u) | (s4 << 28u);
-  brickSurf[outAddr] = select(packed, packed | (1u << 14u), packed == 0u);
+  atomicStore(&brickSurf[outAddr], select(packed, packed | (1u << 14u), packed == 0u));
 }
 `
 
@@ -606,6 +655,12 @@ export async function createBrickSurface(
     size: 16,
     usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC,
   })
+  const allocReadBuf = device.createBuffer({
+    label: 'brick-surface-alloc-read',
+    size: 16,
+    usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
+  })
+  const zeroAlloc4 = new Uint32Array(4)
   const workListBuf = device.createBuffer({
     label: 'brick-surface-worklist',
     size: BRICK_WORK_LIST_CAP * 16,
@@ -635,6 +690,8 @@ export async function createBrickSurface(
   const bakeU32 = new Uint32Array(bakeUniformRaw)
   const dirtyUploadScratch = new Int32Array(cfg.maxDirtyBricksPerFrame * 4)
   const enableScratch = new Uint32Array(1)
+  const winXzScratch = new Uint32Array(1)
+  let lastWinMinSecY = 0
 
   const scanBgl = device.createBindGroupLayout({
     label: 'brick-surface-scan-bgl',
@@ -709,16 +766,25 @@ export async function createBrickSurface(
     })
   }
 
-  // Pre-allocated ring queues (zero per-frame JS allocations).
+  // Pre-allocated ring queues & active baked-sector table (zero per-frame JS allocations).
   const STREAM_CAP = 512
   const streamX = new Int32Array(STREAM_CAP)
   const streamY = new Int32Array(STREAM_CAP)
   const streamZ = new Int32Array(STREAM_CAP)
+  const streamFlag = new Uint8Array(STREAM_CAP)
   let streamHead = 0
   let streamTail = 0
   let streamCount = 0
-  const streamQueued = new Set<number>()
-  const bakedSectors = new Set<number>()
+  const streamQueued = new Map<number, number>() // key -> ring slot index (allows upgrading STREAM -> DIRTY_EDIT)
+
+  // Active baked sectors inside the current toroidal window (<= 256 on high, <= 64 on low).
+  const BAKED_CAP = 1024
+  const bakedX = new Int32Array(BAKED_CAP)
+  const bakedY = new Int32Array(BAKED_CAP)
+  const bakedZ = new Int32Array(BAKED_CAP)
+  const bakedKeyArr = new Float64Array(BAKED_CAP)
+  let bakedCount = 0
+  const bakedIndex = new Map<number, number>()
 
   const DIRTY_CAP = 4096
   const dirtyX = new Int32Array(DIRTY_CAP)
@@ -737,11 +803,77 @@ export async function createBrickSurface(
   let sectorsScanned = 0
   let dirtyBricksDispatched = 0
   let skippedIdleFrames = 0
+  let lastAllocCount = 0
+  let lastWrapAlloc = 0
+  let poolWraps = 0
+  let allocReadInFlight = false
+  let dispatchesSinceAllocCheck = 0
+  let needsReseedFromWrap = false
+  let lastWrapReseedCamKey = NaN
+  let needsClearDir = false
+  let lastWasDirty = false
   let dead = false
 
-  const enqueueStreamSector = (sx: number, sy: number, sz: number) => {
+  const addBakedSector = (sx: number, sy: number, sz: number, key: number) => {
+    if (bakedIndex.has(key)) return
+    if (bakedCount >= BAKED_CAP) {
+      bakedCount = 0
+      bakedIndex.clear()
+    }
+    const idx = bakedCount++
+    bakedX[idx] = sx
+    bakedY[idx] = sy
+    bakedZ[idx] = sz
+    bakedKeyArr[idx] = key
+    bakedIndex.set(key, idx)
+  }
+
+  const removeBakedSectorKey = (key: number) => {
+    const idx = bakedIndex.get(key)
+    if (idx === undefined) return
+    bakedIndex.delete(key)
+    const last = --bakedCount
+    if (idx !== last) {
+      const movedKey = bakedKeyArr[last]
+      bakedX[idx] = bakedX[last]
+      bakedY[idx] = bakedY[last]
+      bakedZ[idx] = bakedZ[last]
+      bakedKeyArr[idx] = movedKey
+      bakedIndex.set(movedKey, idx)
+    }
+  }
+
+  const clearBakedSectors = () => {
+    bakedCount = 0
+    bakedIndex.clear()
+  }
+
+  const pruneBakedOutsideWindow = (cx: number, cy: number, cz: number) => {
+    const minX = cx - halfSecX
+    const maxX = cx + halfSecX - 1
+    const minY = cy - secBelowY
+    const maxY = cy + (secSpanY - secBelowY) - 1
+    const minZ = cz - halfSecZ
+    const maxZ = cz + halfSecZ - 1
+    let i = 0
+    while (i < bakedCount) {
+      const sx = bakedX[i], sy = bakedY[i], sz = bakedZ[i]
+      if (sx < minX || sx > maxX || sy < minY || sy > maxY || sz < minZ || sz > maxZ) {
+        removeBakedSectorKey(bakedKeyArr[i])
+      } else {
+        i++
+      }
+    }
+  }
+
+  const enqueueStreamSector = (sx: number, sy: number, sz: number, flag: number = BRICK_WORK_STREAM) => {
     const key = sectorHashKey(sx, sy, sz)
-    if (streamQueued.has(key)) return
+    const existingIdx = streamQueued.get(key)
+    if (existingIdx !== undefined) {
+      // Upgrade a pending stream scan to DIRTY_EDIT if a large blast hit the same sector.
+      if (flag === BRICK_WORK_DIRTY_EDIT) streamFlag[existingIdx] = BRICK_WORK_DIRTY_EDIT
+      return
+    }
     if (streamCount >= STREAM_CAP) {
       // Drop oldest queued sector so queue stays strictly bounded.
       const ox = streamX[streamHead], oy = streamY[streamHead], oz = streamZ[streamHead]
@@ -749,12 +881,14 @@ export async function createBrickSurface(
       streamHead = (streamHead + 1) & (STREAM_CAP - 1)
       streamCount--
     }
-    streamX[streamTail] = sx
-    streamY[streamTail] = sy
-    streamZ[streamTail] = sz
+    const slotIdx = streamTail
+    streamX[slotIdx] = sx
+    streamY[slotIdx] = sy
+    streamZ[slotIdx] = sz
+    streamFlag[slotIdx] = flag
     streamTail = (streamTail + 1) & (STREAM_CAP - 1)
     streamCount++
-    streamQueued.add(key)
+    streamQueued.set(key, slotIdx)
   }
 
   const enqueueDirtyBrick = (bx: number, by: number, bz: number) => {
@@ -778,6 +912,48 @@ export async function createBrickSurface(
   const secSpanY = cfg.gridY >> 4 // gridY / 16 (in sectors, e.g. 4 = 25.6 m)
   const secBelowY = Math.min(1, secSpanY >> 1) // Bias vertical window upward so street-level views cover 6+ storeys
   const halfSecZ = cfg.gridZ >> 5
+  const halfBX = cfg.gridX >> 1
+  const brickBelowY = secBelowY * 16
+  const brickAboveY = cfg.gridY - brickBelowY
+  const halfBZ = cfg.gridZ >> 1
+
+  const scheduleAllocReadback = (encoder: GPUCommandEncoder) => {
+    if (allocReadInFlight || dead) return
+    allocReadInFlight = true
+    dispatchesSinceAllocCheck = 0
+    encoder.copyBufferToBuffer(allocBuf, 0, allocReadBuf, 0, 16)
+    const done = device.queue.onSubmittedWorkDone?.()
+    const runMap = () => {
+      if (dead) { allocReadInFlight = false; return }
+      allocReadBuf.mapAsync(GPUMapMode.READ).then(() => {
+        if (dead) {
+          try { allocReadBuf.unmap() } catch { /* ignore */ }
+          allocReadInFlight = false
+          return
+        }
+        const view = new Uint32Array(allocReadBuf.getMappedRange(0, 16))
+        const allocNow = view[0]
+        allocReadBuf.unmap()
+        allocReadInFlight = false
+        lastAllocCount = allocNow
+        if (allocNow - lastWrapAlloc >= cfg.poolCap) {
+          lastWrapAlloc = allocNow
+          poolWraps++
+          const camKey = sectorHashKey(lastCamSecX, lastCamSecY, lastCamSecZ)
+          // At most one wrap-triggered re-seed per camera sector so a pathological ultra-dense window never loops.
+          if (camKey !== lastWrapReseedCamKey) {
+            lastWrapReseedCamKey = camKey
+            clearBakedSectors()
+            needsReseedFromWrap = true
+          }
+        }
+      }, () => {
+        allocReadInFlight = false
+      })
+    }
+    if (done) void done.then(runMap, () => { allocReadInFlight = false })
+    else runMap()
+  }
 
   const seedReadySectors = (world: World, eyeCell: readonly [number, number, number]) => {
     const lv0 = world.levels[0]
@@ -791,8 +967,6 @@ export async function createBrickSurface(
     const maxY = Math.min(lv0.origin[1] + lv0.grid[1] - 1, cy + (secSpanY - secBelowY) - 1)
     const minZ = Math.max(lv0.origin[2], cz - halfSecZ)
     const maxZ = Math.min(lv0.origin[2] + lv0.grid[2] - 1, cz + halfSecZ - 1)
-    // Trim bakedSectors if it grew beyond 4x window so memory stays O(1) across long drives.
-    if (bakedSectors.size > 4096) bakedSectors.clear()
     for (let sy = minY; sy <= maxY; sy++) {
       for (let sz = minZ; sz <= maxZ; sz++) {
         for (let sx = minX; sx <= maxX; sx++) {
@@ -800,8 +974,8 @@ export async function createBrickSurface(
           // Level READY state = 3 and non-empty (`top[slot] !== 0`).
           if (lv0.state[slot] !== 3 || lv0.top[slot] === 0) continue
           const key = sectorHashKey(sx, sy, sz)
-          if (bakedSectors.has(key)) continue
-          enqueueStreamSector(sx, sy, sz)
+          if (bakedIndex.has(key)) continue
+          enqueueStreamSector(sx, sy, sz, BRICK_WORK_STREAM)
         }
       }
     }
@@ -822,7 +996,8 @@ export async function createBrickSurface(
       const bx1 = Math.floor(editBox[3] / 4)
       const by1 = Math.floor(editBox[4] / 4)
       const bz1 = Math.floor(editBox[5] / 4)
-      // Cap single-edit expansion to avoid blowing the queue on a huge world-wide edit; fall back to sector scan.
+      // Cap single-edit expansion to avoid blowing the queue on a huge world-wide edit; fall back to sector scan
+      // tagged BRICK_WORK_DIRTY_EDIT so newly exposed fractures stay clean while intact walls keep weathering.
       const count = (bx1 - bx0 + 1) * (by1 - by0 + 1) * (bz1 - bz0 + 1)
       if (count > 0 && count <= 2048) {
         for (let by = by0; by <= by1; by++) {
@@ -834,23 +1009,44 @@ export async function createBrickSurface(
         }
         return
       }
+      removeBakedSectorKey(sectorHashKey(sx, sy, sz))
+      enqueueStreamSector(sx, sy, sz, BRICK_WORK_DIRTY_EDIT)
+      return
     }
-    bakedSectors.delete(sectorHashKey(sx, sy, sz))
-    enqueueStreamSector(sx, sy, sz)
+    removeBakedSectorKey(sectorHashKey(sx, sy, sz))
+    enqueueStreamSector(sx, sy, sz, BRICK_WORK_STREAM)
+  }
+
+  let suppressed = false
+  const syncConfigWord = () => {
+    const active = enabled && !suppressed
+    enableScratch[0] = packBrickSurfConfig(active, cfg.shiftX, cfg.shiftY, cfg.shiftZ, cfg.poolCap, lastWinMinSecY)
+    device.queue.writeBuffer(brickSurfBuf, 0, enableScratch)
   }
 
   const setEnabled = (on: boolean) => {
     if (dead || enabled === on) return
     enabled = on
-    enableScratch[0] = packBrickSurfConfig(on, cfg.shiftX, cfg.shiftY, cfg.shiftZ, cfg.poolCap)
-    device.queue.writeBuffer(brickSurfBuf, 0, enableScratch)
+    syncConfigWord()
+  }
+
+  const setSuppressed = (off: boolean) => {
+    if (dead || suppressed === off) return
+    suppressed = off
+    syncConfigWord()
   }
 
   const reset = () => {
     streamHead = 0; streamTail = 0; streamCount = 0; streamQueued.clear()
     dirtyHead = 0; dirtyTail = 0; dirtyCount = 0; dirtyQueued.clear()
-    bakedSectors.clear()
+    clearBakedSectors()
     lastCamSecX = 0x7fffffff; lastCamSecY = 0x7fffffff; lastCamSecZ = 0x7fffffff
+    lastAllocCount = 0
+    lastWrapAlloc = 0
+    needsReseedFromWrap = false
+    lastWrapReseedCamKey = NaN
+    needsClearDir = true
+    lastWasDirty = false
   }
 
   const update = (
@@ -858,7 +1054,7 @@ export async function createBrickSurface(
     world: World,
     eyeCell: readonly [number, number, number],
   ): boolean => {
-    if (dead || !enabled) {
+    if (dead || !enabled || suppressed) {
       skippedIdleFrames++
       return false
     }
@@ -870,39 +1066,55 @@ export async function createBrickSurface(
     const camSecX = Math.floor(eyeCell[0] / 64)
     const camSecY = Math.floor(eyeCell[1] / 64)
     const camSecZ = Math.floor(eyeCell[2] / 64)
+    let encoded = false
+    if (needsClearDir) {
+      needsClearDir = false
+      encoder.clearBuffer(brickSurfBuf, dirOffset * 4, (dirWords + ownerWords) * 4)
+      device.queue.writeBuffer(allocBuf, 0, zeroAlloc4)
+      encoded = true
+    }
     if (camSecX !== lastCamSecX || camSecY !== lastCamSecY || camSecZ !== lastCamSecZ) {
       lastCamSecX = camSecX
       lastCamSecY = camSecY
       lastCamSecZ = camSecZ
+      // Publish active window min-sector packed into brickSurf[0] (Y) and brickSurf[11] (X, Z) so fragment lookup
+      // reads enable + grid + poolCap + window bounds in only 2 cached u32 loads.
+      lastWinMinSecY = camSecY - secBelowY
+      syncConfigWord()
+      winXzScratch[0] = packBrickWinXZ(camSecX - halfSecX, camSecZ - halfSecZ)
+      device.queue.writeBuffer(brickSurfBuf, 11 * 4, winXzScratch)
+      pruneBakedOutsideWindow(camSecX, camSecY, camSecZ)
+      seedReadySectors(world, eyeCell)
+    }
+    if (needsReseedFromWrap) {
+      needsReseedFromWrap = false
       seedReadySectors(world, eyeCell)
     }
 
     if (dirtyCount === 0 && streamCount === 0) {
-      skippedIdleFrames++
-      return false
+      if (!encoded) skippedIdleFrames++
+      return encoded
     }
 
     // Ensure topBuffer matches any recent poolBuffer uploads before GPU compute reads the 64-tree.
     world.flush()
     ensureBindGroups(world)
-    if (!scanBg || !bakeBg) return false
+    if (!scanBg || !bakeBg) return encoded
 
     const gx = lv0.grid[0], gy = lv0.grid[1], gz = lv0.grid[2]
     const slots = gx * gy * gz
     const ox = lv0.origin[0], oy = lv0.origin[1], oz = lv0.origin[2]
     const wrapX = modPos(ox, gx), wrapY = modPos(oy, gy), wrapZ = modPos(oz, gz)
-    const camBrickX = Math.floor(eyeCell[0] / 4)
-    const camBrickY = Math.floor(eyeCell[1] / 4)
-    const camBrickZ = Math.floor(eyeCell[2] / 4)
-    const halfBX = cfg.gridX >> 1
-    const brickBelowY = secBelowY * 16
-    const brickAboveY = cfg.gridY - brickBelowY
-    const halfBZ = cfg.gridZ >> 1
+    const winCenterBx = camSecX * 16
+    const winCenterBy = camSecY * 16
+    const winCenterBz = camSecZ * 16
+    const fineStep = 1 << (world.options.fine ?? 0)
 
-    let encoded = false
+    // Fairness: continuous blasts alternate with sector streaming so streaming is never starved.
+    const preferStreamThisFrame = dirtyCount > 0 && streamCount > 0 && lastWasDirty
 
     // ── Priority 1: Incremental dirty bricks from blasts/carves (direct dispatch, zero scan) ──
-    if (dirtyCount > 0) {
+    if (dirtyCount > 0 && !preferStreamThisFrame) {
       let nDirty = 0
       while (dirtyCount > 0 && nDirty < cfg.maxDirtyBricksPerFrame) {
         const bx = dirtyX[dirtyHead]
@@ -913,10 +1125,13 @@ export async function createBrickSurface(
         dirtyQueued.delete(brickHashKey(bx, by, bz))
         // Keep strictly inside the active toroidal window to guarantee injective dirIdx mapping.
         if (
-          bx < camBrickX - halfBX || bx >= camBrickX + halfBX ||
-          by < camBrickY - brickBelowY || by >= camBrickY + brickAboveY ||
-          bz < camBrickZ - halfBZ || bz >= camBrickZ + halfBZ
-        ) continue
+          bx < winCenterBx - halfBX || bx >= winCenterBx + halfBX ||
+          by < winCenterBy - brickBelowY || by >= winCenterBy + brickAboveY ||
+          bz < winCenterBz - halfBZ || bz >= winCenterBz + halfBZ
+        ) {
+          removeBakedSectorKey(sectorHashKey(Math.floor(bx / 16), Math.floor(by / 16), Math.floor(bz / 16)))
+          continue
+        }
         // Must also lie inside L0's loaded box.
         const lx = bx * 4 - ox * 64
         const ly = by * 4 - oy * 64
@@ -934,7 +1149,7 @@ export async function createBrickSurface(
         bakeI32[0] = ox * 64; bakeI32[1] = oy * 64; bakeI32[2] = oz * 64; bakeI32[3] = BRICK_WORK_LIST_CAP
         bakeU32[4] = gx * 64; bakeU32[5] = gy * 64; bakeU32[6] = gz * 64; bakeU32[7] = slots
         bakeU32[8] = wrapX; bakeU32[9] = wrapY; bakeU32[10] = wrapZ; bakeU32[11] = nDirty
-        bakeU32[12] = gx; bakeU32[13] = gy; bakeU32[14] = gz; bakeU32[15] = 0
+        bakeU32[12] = gx; bakeU32[13] = gy; bakeU32[14] = gz; bakeU32[15] = fineStep
         device.queue.writeBuffer(bakeUniformBuf, 0, bakeUniformRaw)
 
         const pass = encoder.beginComputePass({ label: 'brick-surface-dirty-bake' })
@@ -944,6 +1159,11 @@ export async function createBrickSurface(
         pass.end()
         dirtyDispatches++
         dirtyBricksDispatched += nDirty
+        dispatchesSinceAllocCheck++
+        if (dispatchesSinceAllocCheck >= 8 || (dirtyCount === 0 && streamCount === 0)) {
+          scheduleAllocReadback(encoder)
+        }
+        lastWasDirty = true
         encoded = true
         // Defer stream-in scanning to the next frame if dirty bricks used workListBuf this submit
         // (avoids writeBuffer aliasing on workListBuf / bakeUniformBuf within one submit).
@@ -956,9 +1176,11 @@ export async function createBrickSurface(
       let nSec = 0
       const maxSectors = Math.min(cfg.maxStreamSectorsPerFrame, MAX_SCAN_SECTORS)
       while (streamCount > 0 && nSec < maxSectors) {
-        const sx = streamX[streamHead]
-        const sy = streamY[streamHead]
-        const sz = streamZ[streamHead]
+        const slotIdx = streamHead
+        const sx = streamX[slotIdx]
+        const sy = streamY[slotIdx]
+        const sz = streamZ[slotIdx]
+        const sFlag = streamFlag[slotIdx]
         streamHead = (streamHead + 1) & (STREAM_CAP - 1)
         streamCount--
         const key = sectorHashKey(sx, sy, sz)
@@ -972,12 +1194,12 @@ export async function createBrickSurface(
           sy < camSecY - secBelowY || sy >= camSecY + (secSpanY - secBelowY) ||
           sz < camSecZ - halfSecZ || sz >= camSecZ + halfSecZ
         ) continue
-        bakedSectors.add(key)
+        addBakedSector(sx, sy, sz, key)
         const off = 16 + nSec * 4
         scanI32[off] = sx
         scanI32[off + 1] = sy
         scanI32[off + 2] = sz
-        scanI32[off + 3] = 0
+        scanI32[off + 3] = sFlag
         nSec++
       }
       if (nSec > 0) {
@@ -991,7 +1213,7 @@ export async function createBrickSurface(
         bakeI32[0] = ox * 64; bakeI32[1] = oy * 64; bakeI32[2] = oz * 64; bakeI32[3] = BRICK_WORK_LIST_CAP
         bakeU32[4] = gx * 64; bakeU32[5] = gy * 64; bakeU32[6] = gz * 64; bakeU32[7] = slots
         bakeU32[8] = wrapX; bakeU32[9] = wrapY; bakeU32[10] = wrapZ; bakeU32[11] = 0
-        bakeU32[12] = gx; bakeU32[13] = gy; bakeU32[14] = gz; bakeU32[15] = 0
+        bakeU32[12] = gx; bakeU32[13] = gy; bakeU32[14] = gz; bakeU32[15] = fineStep
         device.queue.writeBuffer(bakeUniformBuf, 0, bakeUniformRaw)
 
         const scanPass = encoder.beginComputePass({ label: 'brick-surface-stream-scan' })
@@ -1008,6 +1230,11 @@ export async function createBrickSurface(
 
         streamDispatches++
         sectorsScanned += nSec
+        dispatchesSinceAllocCheck++
+        if (dispatchesSinceAllocCheck >= 8 || streamCount === 0) {
+          scheduleAllocReadback(encoder)
+        }
+        lastWasDirty = false
         encoded = true
       }
     }
@@ -1019,8 +1246,9 @@ export async function createBrickSurface(
   return {
     buffer: brickSurfBuf,
     preset: presetName,
-    get enabled() { return enabled },
+    get enabled() { return enabled && !suppressed },
     setEnabled,
+    setSuppressed,
     notifySectorReady,
     seedReadySectors,
     reset,
@@ -1037,12 +1265,15 @@ export async function createBrickSurface(
       sectorsScanned,
       dirtyBricksDispatched,
       skippedIdleFrames,
+      bakedSectorCount: bakedCount,
+      lastAllocCount,
+      poolWraps,
     }),
     destroy() {
       if (dead) return
       dead = true
       reset()
-      for (const b of [brickSurfBuf, allocBuf, workListBuf, indirectArgsBuf, scanUniformBuf, bakeUniformBuf]) {
+      for (const b of [brickSurfBuf, allocBuf, allocReadBuf, workListBuf, indirectArgsBuf, scanUniformBuf, bakeUniformBuf]) {
         try { b.destroy() } catch { /* ignore */ }
       }
     },

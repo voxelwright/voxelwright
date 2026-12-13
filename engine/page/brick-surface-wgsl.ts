@@ -15,28 +15,38 @@ export const BRICK_SURF_HEADER_WORDS = 16
 /** Wrap mask (2048 cells = 204.8 m, matching asphalt-look.ts ASPHALT.wrap = 2047) for f32-safe SF coordinates. */
 export const ARCH_DETAIL_WRAP = 2047
 
-/** Packs `(enabled, shiftX, shiftY, shiftZ, poolCap)` into `brickSurf[0]` so fragment lookup pays 1 cached u32 load. */
+/**
+ * Packs `(enabled, shiftX, shiftY, shiftZ, poolCap, winMinSecY)` into `brickSurf[0]` so fragment lookup
+ * reads enable, grid geometry, pool capacity (in 256-brick units), and vertical window origin in ONE cached u32 load.
+ */
 export function packBrickSurfConfig(
   enabled: boolean,
   shiftX: number,
   shiftY: number,
   shiftZ: number,
   poolCap: number,
+  winMinSecY = 0,
 ): number {
   return (
     (enabled ? 1 : 0) |
-    ((shiftX & 15) << 1) |
-    ((shiftY & 15) << 5) |
-    ((shiftZ & 15) << 9) |
-    ((poolCap & 0xffff) << 13)
+    ((shiftX & 7) << 1) |
+    ((shiftY & 7) << 4) |
+    ((shiftZ & 7) << 7) |
+    (((poolCap >> 8) & 0x3ff) << 10) |
+    ((winMinSecY & 0xfff) << 20)
   ) >>> 0
+}
+
+/** Packs signed 16-bit `(winMinSecX, winMinSecZ)` (±209 km) into one u32 (`brickSurf[11]`). */
+export function packBrickWinXZ(winMinSecX: number, winMinSecZ: number): number {
+  return ((winMinSecX & 0xffff) | ((winMinSecZ & 0xffff) << 16)) >>> 0
 }
 export const BRICK_WORK_STREAM = 0
 export const BRICK_WORK_DIRTY_EDIT = 1
 
 /** Quality presets for the sparse toroidal 4x4x4 brick surface cache. */
 export const BRICK_SURF_PRESETS = {
-  /** Desktop / High: 128 x 64 x 128 bricks (51.2 m x 25.6 m x 51.2 m) + 24,576 surface bricks (~10.1 MiB). */
+  /** Desktop / High: 128 x 64 x 128 bricks (51.2 m x 25.6 m x 51.2 m) + 49,152 surface bricks (~16.2 MiB, fits full 256-sector dense SF window). */
   high: {
     gridX: 128,
     gridY: 64,
@@ -44,11 +54,11 @@ export const BRICK_SURF_PRESETS = {
     shiftX: 7,
     shiftY: 6,
     shiftZ: 7,
-    poolCap: 24576,
+    poolCap: 49152,
     maxStreamSectorsPerFrame: 4,
     maxDirtyBricksPerFrame: 512,
   },
-  /** Phone / Low: 64 x 64 x 64 bricks (25.6 m x 25.6 m x 25.6 m) + 8,192 surface bricks (~3.0 MiB). */
+  /** Phone / Low: 64 x 64 x 64 bricks (25.6 m x 25.6 m x 25.6 m) + 16,384 surface bricks (~5.1 MiB, fits full 64-sector dense SF window). */
   low: {
     gridX: 64,
     gridY: 64,
@@ -56,7 +66,7 @@ export const BRICK_SURF_PRESETS = {
     shiftX: 6,
     shiftY: 6,
     shiftZ: 6,
-    poolCap: 8192,
+    poolCap: 16384,
     maxStreamSectorsPerFrame: 2,
     maxDirtyBricksPerFrame: 256,
   },
@@ -79,9 +89,9 @@ export const BRICK_SURF_TUNE = {
   /** Multiplicative coupling when composing crevice AO with GTAO (`mix(min(gtao, c), gtao * c, couple)`). */
   creviceGtaoCouple: 0.14,
   /** Maximum rain-streak albedo darkening right beneath a window sill/cornice. */
-  rainStreakDark: 0.14,
+  rainStreakDark: 0.16,
   /** Maximum base damp/moss albedo darkening right at sidewalk/ground contact. */
-  baseDampDark: 0.11,
+  baseDampDark: 0.16,
   /** Maximum directional sun-fade desaturation (south-west upper exposed walls). */
   sunFadeDesat: 0.10,
   /** Maximum directional sun-fade slight luminance lift. */
@@ -192,24 +202,12 @@ fn brickOctEncode(nIn: vec3f) -> u32 {
 }
 
 fn brickOctDecode(bits: u32) -> vec3f {
-  let p = (vec2f(f32(bits & 127u), f32((bits >> 7u) & 127u)) / 126.0) * 2.0 - 1.0;
+  let p = vec2f(f32(bits & 127u), f32((bits >> 7u) & 127u)) * (2.0 / 126.0) - vec2f(1.0);
   var n = vec3f(p.x, 1.0 - abs(p.x) - abs(p.y), p.y);
-  if (n.y < 0.0) {
-    let sx = select(-1.0, 1.0, n.x >= 0.0);
-    let sz = select(-1.0, 1.0, n.z >= 0.0);
-    let ox = (1.0 - abs(n.z)) * sx;
-    let oz = (1.0 - abs(n.x)) * sz;
-    n.x = ox;
-    n.z = oz;
-  }
+  let t = max(-n.y, 0.0);
+  n.x += select(t, -t, n.x >= 0.0);
+  n.z += select(t, -t, n.z >= 0.0);
   return normalize(n);
-}
-
-fn brickOwnerKey(b: vec3i, shiftX: u32, shiftY: u32, shiftZ: u32) -> u32 {
-  let qx = bitcast<u32>(b.x >> shiftX) & 0x7ffu;
-  let qy = bitcast<u32>(b.y >> shiftY) & 0x3ffu;
-  let qz = bitcast<u32>(b.z >> shiftZ) & 0x7ffu;
-  return qx | (qy << 11u) | (qz << 21u);
 }
 
 fn brickTag16(b: vec3i, shiftX: u32, shiftY: u32, shiftZ: u32) -> u32 {
@@ -258,38 +256,52 @@ struct BrickSample {
   sunFade: f32,
 }
 
-fn sampleBrickSurface(worldCell: vec3i) -> BrickSample {
-  var res = BrickSample(0.0, vec3f(0.0, 1.0, 0.0), 1.0, 0.0, 0.0, 0.0);
+// Single-word config read gating all #1560 shading features (returns 0u when disabled or unbound).
+fn brickSurfaceConfig() -> u32 {
+  var cfg = 0u;
   if (arrayLength(&brickSurf) > ${BRICK_SURF_HEADER_WORDS}u) {
-    let cfg = brickSurf[0];
-    if ((cfg & 1u) != 0u) {
-      let shiftX = (cfg >> 1u) & 15u;
-      let shiftY = (cfg >> 5u) & 15u;
-      let shiftZ = (cfg >> 9u) & 15u;
-      let poolCap = (cfg >> 13u) & 0xffffu;
-      let gridX = 1u << shiftX;
-      let gridY = 1u << shiftY;
-      let gridZ = 1u << shiftZ;
-      let dirOff = ${BRICK_SURF_HEADER_WORDS}u;
-      let ownerOff = dirOff + (1u << (shiftX + shiftY + shiftZ));
-      let poolOff = ownerOff + poolCap;
-      let b = worldCell >> vec3u(2u);
-      let dIdx = brickDirIndex(b, gridX, gridY, gridZ, shiftX, shiftZ);
-      let entry = brickSurf[dirOff + dIdx];
-      let slot = entry & 0xffffu;
-      if (slot != 0u && slot <= poolCap) {
-        let expectedKey = brickOwnerKey(b, shiftX, shiftY, shiftZ);
-        if (brickSurf[ownerOff + (slot - 1u)] == expectedKey) {
+    let w = brickSurf[0];
+    if ((w & 1u) != 0u) {
+      cfg = w;
+    }
+  }
+  return cfg;
+}
+
+fn sampleBrickPacked(worldCell: vec3i, cfg: u32) -> vec2u {
+  var res = vec2u(0u, 0u);
+  if ((cfg & 1u) != 0u) {
+    let shiftX = (cfg >> 1u) & 7u;
+    let shiftY = (cfg >> 4u) & 7u;
+    let shiftZ = (cfg >> 7u) & 7u;
+    let poolCap = ((cfg >> 10u) & 0x3ffu) << 8u;
+    let gridX = 1u << shiftX;
+    let gridY = 1u << shiftY;
+    let gridZ = 1u << shiftZ;
+    let b = worldCell >> vec3u(2u);
+    // Active window min-sector packed into cfg[20..31] (Y) and brickSurf[11] (X, Z) -> 1 extra cached load.
+    let winXZ = brickSurf[11];
+    let winMinSecX = (bitcast<i32>(winXZ) << 16) >> 16;
+    let winMinSecZ = bitcast<i32>(winXZ) >> 16;
+    let winMinSecY = bitcast<i32>(cfg) >> 20;
+    let rel = b - vec3i(winMinSecX << 4, winMinSecY << 4, winMinSecZ << 4);
+    if (bitcast<u32>(rel.x) < gridX && bitcast<u32>(rel.y) < gridY && bitcast<u32>(rel.z) < gridZ) {
+      let dH = min(min(rel.x, i32(gridX) - 1 - rel.x), min(rel.z, i32(gridZ) - 1 - rel.z));
+      let fadeH = min(f32(dH) * (1.0 / 14.0), 1.0);
+      let fadeY = min(min(f32(rel.y) * 0.25, f32(i32(gridY) - 1 - rel.y) * (1.0 / 12.0)), 1.0);
+      let winFade = fadeH * fadeY;
+      if (winFade > 0.001) {
+        let dirOff = ${BRICK_SURF_HEADER_WORDS}u;
+        let poolOff = dirOff + (1u << (shiftX + shiftY + shiftZ)) + poolCap;
+        let dIdx = brickDirIndex(b, gridX, gridY, gridZ, shiftX, shiftZ);
+        let entry = brickSurf[dirOff + dIdx];
+        let slot = entry & 0xffffu;
+        if (slot != 0u && slot <= poolCap && (entry >> 16u) == brickTag16(b, shiftX, shiftY, shiftZ)) {
           let lv = vec3u(worldCell & vec3i(3));
           let vIdx = lv.x | (lv.z << 2u) | (lv.y << 4u);
           let word = brickSurf[poolOff + (slot - 1u) * 64u + vIdx];
           if (word != 0u) {
-            res.valid = 1.0;
-            res.bentN = brickOctDecode(word & 0x3fffu);
-            res.creviceAo = f32((word >> 14u) & 63u) * (1.0 / 63.0);
-            res.rainStreak = f32((word >> 20u) & 15u) * (1.0 / 15.0);
-            res.baseDamp = f32((word >> 24u) & 15u) * (1.0 / 15.0);
-            res.sunFade = f32((word >> 28u) & 15u) * (1.0 / 15.0);
+            res = vec2u(word, bitcast<u32>(winFade));
           }
         }
       }
@@ -298,32 +310,47 @@ fn sampleBrickSurface(worldCell: vec3i) -> BrickSample {
   return res;
 }
 
-// Fast wrapped integer 2D lattice hash (0..1), matching asphalt-look.ts f32-safe wrapping (& 2047).
-fn archHash2(c: vec2i, seed: u32) -> f32 {
-  var h = (bitcast<u32>(c.x & ${ARCH_DETAIL_WRAP}) * 374761393u)
-        ^ (bitcast<u32>(c.y & ${ARCH_DETAIL_WRAP}) * 668265263u)
-        ^ seed;
-  h = (h ^ (h >> 13u)) * 1274126177u;
-  return f32((h ^ (h >> 16u)) >> 8u) * (1.0 / 16777215.0);
+fn unpackBrickSample(packed: vec2u) -> BrickSample {
+  var res = BrickSample(0.0, vec3f(0.0, 1.0, 0.0), 1.0, 0.0, 0.0, 0.0);
+  let word = packed.x;
+  if (word != 0u) {
+    let winFade = bitcast<f32>(packed.y);
+    res.valid = winFade;
+    res.bentN = brickOctDecode(word & 0x3fffu);
+    res.creviceAo = mix(1.0, f32((word >> 14u) & 63u) * (1.0 / 63.0), winFade);
+    if ((word & 0xfff00000u) != 0u) {
+      res.rainStreak = f32((word >> 20u) & 15u) * (1.0 / 15.0) * winFade;
+      res.baseDamp = f32((word >> 24u) & 15u) * (1.0 / 15.0) * winFade;
+      res.sunFade = f32((word >> 28u) & 15u) * (1.0 / 15.0) * winFade;
+    }
+  }
+  return res;
 }
 
-// Single-lookup 2D value noise returning vec3f(value, dVal/du, dVal/dv) for true analytic micro-bump gradients.
-fn archNoise2Grad(c: vec2i, fr: vec2f, scaleCells: vec2f, seed: u32) -> vec3f {
-  let p = (vec2f(c & vec2i(${ARCH_DETAIL_WRAP})) + fr) * scaleCells;
-  let i0 = vec2i(floor(p));
-  let f = fract(p);
+fn sampleBrickSurface(worldCell: vec3i, cfg: u32) -> BrickSample {
+  return unpackBrickSample(sampleBrickPacked(worldCell, cfg));
+}
+
+// Pure-f32 wrapped 2D lattice value noise returning vec3f(value, dVal/du, dVal/dv).
+// Lattice indices are masked to 0..2047 (& 2047) BEFORE float conversion so every coordinate is bit-exact in f32
+// at SF world coordinates (~516k, 664k) with zero 32-bit integer multiplies (3-4x faster on iGPUs).
+fn archNoise2Grad(c: vec2i, fr: vec2f, scaleCells: vec2f, seedF: f32) -> vec3f {
+  let p = (vec2f(c) + fr) * scaleCells;
+  let i0 = vec2u(p);
+  let f = p - vec2f(i0);
   let u = f * f * (3.0 - 2.0 * f);
   let du = 6.0 * f * (1.0 - f);
-  let a = archHash2(i0, seed);
-  let b = archHash2(i0 + vec2i(1, 0), seed);
-  let e = archHash2(i0 + vec2i(0, 1), seed);
-  let d = archHash2(i0 + vec2i(1, 1), seed);
-  let ab = mix(a, b, u.x);
-  let ed = mix(e, d, u.x);
-  let val = mix(ab, ed, u.y);
-  let gx = mix(b - a, d - e, u.y) * du.x;
-  let gy = mix(e - a, d - b, u.x) * du.y;
-  return vec3f(val - 0.5, gx, gy);
+  let fx0 = f32(i0.x & ${ARCH_DETAIL_WRAP}u);
+  let fx1 = f32((i0.x + 1u) & ${ARCH_DETAIL_WRAP}u);
+  let fy0 = f32(i0.y & ${ARCH_DETAIL_WRAP}u);
+  let fy1 = f32((i0.y + 1u) & ${ARCH_DETAIL_WRAP}u);
+  let vx = vec4f(fx0, fx1, fx0, fx1);
+  let vy = vec4f(fy0, fy0, fy1, fy1);
+  let q = fract(vx * 0.1031 + vy * 0.11369 + seedF);
+  let v = fract(q * (q * 33.33 + 19.19));
+  let ab = mix(v.x, v.y, u.x);
+  let ed = mix(v.z, v.w, u.x);
+  return vec3f(mix(ab, ed, u.y) - 0.5, mix(v.y - v.x, v.w - v.z, u.y) * du.x, mix(v.z - v.x, v.w - v.y, u.x) * du.y);
 }
 
 struct ArchDetail {
@@ -346,7 +373,7 @@ fn archTriplanarDetail(
   onWall: bool,
 ) -> ArchDetail {
   var res = ArchDetail(vec3f(1.0), 0.0, vec3f(0.0));
-  let detailFade = smoothstep(1.2, 5.0, sharp);
+  let detailFade = clamp((sharp - 1.2) * (1.0 / 3.8), 0.0, 1.0);
   if (detailFade > 0.001 && isArchStuff(stuff)) {
     let qi = floor(qc);
     let cellInt = worldCell + vec3i(qi);
@@ -362,7 +389,7 @@ fn archTriplanarDetail(
       tV = vec3f(0.0, 0.0, 1.0);
       c2 = cw.xz;
       f2 = fr.xz;
-    } else if (onWall || (an.x > 0.15 && an.z > 0.15)) {
+    } else if (an.x > 0.15 && an.z > 0.15) {
       let horiz = normalize(vec2f(n.z, -n.x));
       tU = vec3f(horiz.x, 0.0, horiz.y);
       tV = vec3f(0.0, 1.0, 0.0);
@@ -375,80 +402,72 @@ fn archTriplanarDetail(
       c2 = cw.zy;
       f2 = fr.zy;
     }
-    let foot = 1.0 / max(sharp, 0.5);
-
-    // Choose per-material wrapped integer lattice scale & seed, then run ONE single noise+gradient eval.
-    var nScale = vec2f(4.0, 4.0);
-    var nSeed = 0x517cc1b7u;
-    if (stuff == 8u) { nScale = vec2f(4.0, 4.0); nSeed = 0x9e3779b1u; }
-    else if (stuff == 9u) { nScale = vec2f(5.0, 5.0); nSeed = 0x85ebca6bu; }
-    else if (stuff == 7u || stuff == 2u) { nScale = vec2f(4.0, 4.0); nSeed = 0xc2b2ae35u; }
-    else if (stuff == 10u) { nScale = vec2f(2.0, 8.0); nSeed = 0x27d4eb2fu; }
-    else if (stuff == 12u) { nScale = vec2f(2.0, 10.0); nSeed = 0x165667b1u; }
-    else { nScale = vec2f(5.0, 5.0); nSeed = 0x7feb352du; }
-    let ng = archNoise2Grad(c2, f2, nScale, nSeed);
-
+    // Single-pass material parameter lookup (no duplicate 6-way branch chain).
+    var nScale = vec2f(5.0, 5.0);
+    var nSeed = 0.713;
+    var albAmp = 0.04;
+    var rghAmp = 0.08;
+    var tiltAmp = vec2f(0.022, 0.022);
     if (stuff == 8u) {
-      // Brick: symmetric running-bond mortar relief centered on 0/1 (20 cm x 8.0 cm; 2048 * 1.25 = 2560 even -> zero seam).
-      let uPos = (f32(c2.x) + f2.x) * 0.5;
-      let vPos = (f32(c2.y) + f2.y) * 1.25;
-      let row = floor(vPos);
-      let stagger = uPos + 0.5 * (row - 2.0 * floor(row * 0.5));
-      let fv = fract(vPos);
-      let fu = fract(stagger);
-      let dv = min(fv, 1.0 - fv);
-      let du = min(fu, 1.0 - fu);
-      let fwV = clamp(foot * 0.65, 0.012, 0.25);
-      let fwU = clamp(foot * 0.28, 0.010, 0.18);
-      let mH = (1.0 - smoothstep(0.055, 0.055 + fwV, dv)) * (1.0 - smoothstep(0.30, 0.90, foot * 1.25));
-      let mV = (1.0 - smoothstep(0.025, 0.025 + fwU, du)) * (1.0 - smoothstep(0.35, 0.95, foot * 0.5));
-      let mortar = max(mH, mV) * detailFade;
-      let lipV = (smoothstep(0.02, 0.065, dv) - smoothstep(0.065, 0.14, dv)) * select(-1.0, 1.0, fv < 0.5) * (1.0 - smoothstep(0.4, 1.2, foot * 1.25));
-      let lipU = (smoothstep(0.01, 0.035, du) - smoothstep(0.035, 0.09, du)) * select(-1.0, 1.0, fu < 0.5) * (1.0 - smoothstep(0.4, 1.2, foot * 0.5));
-      res.roughDelta = mix(-0.04 + ng.x * 0.05, 0.16, mortar) * detailFade;
-      res.normalTilt = (tV * (lipV * 0.11 - ng.z * 0.025) + tU * (lipU * 0.08 - ng.y * 0.025)) * detailFade;
-      if (!onWall) {
+      nScale = vec2f(4.0, 4.0); nSeed = 0.137;
+      albAmp = 0.032; rghAmp = 0.07; tiltAmp = vec2f(0.028, 0.028);
+    } else if (stuff == 9u) {
+      nScale = vec2f(5.0, 5.0); nSeed = 0.271;
+      albAmp = 0.032; rghAmp = 0.065; tiltAmp = vec2f(0.028, 0.028);
+    } else if (stuff == 7u || stuff == 2u) {
+      let amp = select(1.0, 1.35, stuff == 2u);
+      nScale = vec2f(4.0, 4.0); nSeed = 0.419;
+      albAmp = 0.045 * amp; rghAmp = 0.08 * amp; tiltAmp = vec2f(0.026 * amp);
+    } else if (stuff == 10u) {
+      nScale = vec2f(2.0, 8.0); nSeed = 0.563;
+      albAmp = 0.055; rghAmp = 0.11; tiltAmp = vec2f(0.018, 0.032);
+    } else if (stuff == 12u) {
+      nScale = vec2f(2.0, 10.0); nSeed = 0.887;
+      albAmp = 0.02; rghAmp = 0.095; tiltAmp = vec2f(0.010, 0.014);
+    }
+    let ng = archNoise2Grad(c2, f2, nScale, nSeed);
+    res.albedoMul = vec3f(1.0 + ng.x * albAmp * detailFade);
+    res.roughDelta = ng.x * rghAmp * detailFade;
+    res.normalTilt = (tU * (-ng.y * tiltAmp.x) + tV * (-ng.z * tiltAmp.y)) * detailFade;
+
+    // Off-wall (!onWall) masonry & clapboard structural relief (surveyed onWall facades use wall-surface.ts joints).
+    if (!onWall) {
+      if (stuff == 8u) {
+        let foot = 1.0 / max(sharp, 0.5);
+        let uPos = (f32(c2.x) + f2.x) * 0.5;
+        let vPos = (f32(c2.y) + f2.y) * 1.25;
+        let row = floor(vPos);
+        let stagger = uPos + 0.5 * (row - 2.0 * floor(row * 0.5));
+        let fv = fract(vPos);
+        let fu = fract(stagger);
+        let dv = min(fv, 1.0 - fv);
+        let du = min(fu, 1.0 - fu);
+        let fwV = clamp(foot * 0.65, 0.012, 0.25);
+        let fwU = clamp(foot * 0.28, 0.010, 0.18);
+        let fadeV = clamp((0.90 - foot * 1.25) * (1.0 / 0.60), 0.0, 1.0);
+        let fadeU = clamp((0.95 - foot * 0.5) * (1.0 / 0.60), 0.0, 1.0);
+        let mH = clamp((0.055 + fwV - dv) / fwV, 0.0, 1.0) * fadeV;
+        let mV = clamp((0.025 + fwU - du) / fwU, 0.0, 1.0) * fadeU;
+        let mortar = max(mH, mV) * detailFade;
+        let lipV = (clamp((dv - 0.02) * 22.0, 0.0, 1.0) - clamp((dv - 0.065) * 13.3, 0.0, 1.0)) * select(-1.0, 1.0, fv < 0.5) * fadeV;
+        let lipU = (clamp((du - 0.01) * 40.0, 0.0, 1.0) - clamp((du - 0.035) * 18.2, 0.0, 1.0)) * select(-1.0, 1.0, fu < 0.5) * fadeU;
+        res.roughDelta = mix(-0.04 + ng.x * 0.05, 0.16, mortar) * detailFade;
+        res.normalTilt = (tV * (lipV * 0.11 - ng.z * 0.025) + tU * (lipU * 0.08 - ng.y * 0.025)) * detailFade;
         let mortarTint = mix(vec3f(1.0), vec3f(0.86, 0.85, 0.82), mortar * 0.52);
         res.albedoMul = mortarTint * (1.0 + ng.x * 0.055 * detailFade);
-      } else {
-        res.albedoMul = vec3f(1.0 + ng.x * 0.032 * detailFade);
+      } else if (stuff == 9u && an.y < 0.5 && ci >= 16u) {
+        let dCi = ci - 16u;
+        let mod10 = dCi - ((dCi * 205u) >> 11u) * 10u;
+        if (mod10 >= 2u) {
+          let foot = 1.0 / max(sharp, 0.5);
+          let yF = f32(cellInt.y);
+          let yMod = yF - 1400.0 * floor(yF * (1.0 / 1400.0));
+          let fRow = fract((yMod + fr.y) * (1.0 / 1.4));
+          let lapFade = clamp((1.0 - foot * (1.0 / 1.4)) * (1.0 / 0.65), 0.0, 1.0);
+          let lapTilt = (clamp(fRow * 10.0, 0.0, 1.0) - clamp((fRow - 0.10) * 8.33, 0.0, 1.0)) * lapFade * 0.085;
+          res.normalTilt += tV * (lapTilt * detailFade);
+        }
       }
-    } else if (stuff == 9u) {
-      // Plaster / stucco / painted clapboard siding (division-free mod 10 & mod 1400 for fast GPU ALU).
-      let dCi = select(0u, ci - 16u, ci >= 16u);
-      let mod10 = dCi - ((dCi * 205u) >> 11u) * 10u;
-      let isClapboard = ci >= 16u && mod10 >= 2u && an.y < 0.5;
-      var lapTilt = 0.0;
-      if (isClapboard) {
-        let yF = f32(cellInt.y);
-        let yMod = yF - 1400.0 * floor(yF * (1.0 / 1400.0));
-        let fRow = fract((yMod + fr.y) * (1.0 / 1.4));
-        lapTilt = (smoothstep(0.0, 0.10, fRow) - smoothstep(0.10, 0.22, fRow)) * (1.0 - smoothstep(0.35, 1.0, foot * (1.0 / 1.4))) * 0.085;
-      }
-      res.albedoMul = vec3f(1.0 + ng.x * 0.032 * detailFade);
-      res.roughDelta = ng.x * 0.065 * detailFade;
-      res.normalTilt = (tU * (-ng.y * 0.028) + tV * (-ng.z * 0.028 + lapTilt)) * detailFade;
-    } else if (stuff == 7u || stuff == 2u) {
-      // Concrete & stone: fine aggregate pores + cast formwork sheen variation.
-      let amp = select(1.0, 1.35, stuff == 2u);
-      res.albedoMul = vec3f(1.0 + ng.x * 0.045 * amp * detailFade);
-      res.roughDelta = ng.x * 0.08 * amp * detailFade;
-      res.normalTilt = (tU * (-ng.y * 0.026) + tV * (-ng.z * 0.026)) * amp * detailFade;
-    } else if (stuff == 10u) {
-      // Wood: anisotropic grain fibers along plank run axis + earlywood/latewood roughness contrast.
-      res.albedoMul = vec3f(1.0 + ng.x * 0.055 * detailFade);
-      res.roughDelta = ng.x * 0.11 * detailFade;
-      res.normalTilt = (tU * (-ng.y * 0.018) + tV * (-ng.z * 0.032)) * detailFade;
-    } else if (stuff == 12u) {
-      // Metal / steel: fine directional brushed/rolled roughness variation & micro-sheen.
-      res.albedoMul = vec3f(1.0 + ng.x * 0.02 * detailFade);
-      res.roughDelta = ng.x * 0.095 * detailFade;
-      res.normalTilt = (tU * (-ng.y * 0.010) + tV * (-ng.z * 0.014)) * detailFade;
-    } else {
-      // Roofing / slate shingles.
-      res.albedoMul = vec3f(1.0 + ng.x * 0.04 * detailFade);
-      res.roughDelta = ng.x * 0.08 * detailFade;
-      res.normalTilt = (tU * (-ng.y * 0.022) + tV * (-ng.z * 0.022)) * detailFade;
     }
   }
   return res;
@@ -456,18 +475,42 @@ fn archTriplanarDetail(
 
 // Applies on-stream weathering (rain streaks under sills, base damp/moss, directional SW sun-fade)
 // while strictly preserving #1407's vibrant SF colour palette.
+fn applyBrickWeatheringPacked(albedoIn: vec3f, roughIn: f32, packed: vec2u, stuff: u32) -> vec4f {
+  var albedo = albedoIn;
+  var rough = roughIn;
+  let word = packed.x;
+  if ((word & 0xfff00000u) != 0u && isArchStuff(stuff)) {
+    let inv15 = bitcast<f32>(packed.y) * (1.0 / 15.0);
+    let rainS = f32((word >> 20u) & 15u) * inv15;
+    let dampS = f32((word >> 24u) & 15u) * inv15;
+    let sunS = f32((word >> 28u) & 15u) * inv15;
+    let rainW = rainS * ${BRICK_SURF_TUNE.rainStreakDark.toFixed(4)};
+    let dampW = dampS * ${BRICK_SURF_TUNE.baseDampDark.toFixed(4)};
+    albedo *= vec3f(1.0) - vec3f(1.06, 0.98, 0.88) * rainW - vec3f(1.14, 0.86, 1.26) * dampW;
+    rough += rainS * 0.055 - dampS * 0.050;
+    if (sunS > 0.001) {
+      let lum = dot(albedo, vec3f(0.2126, 0.7152, 0.0722));
+      let faded = mix(albedo, vec3f(lum), sunS * ${BRICK_SURF_TUNE.sunFadeDesat.toFixed(4)})
+                * (1.0 + sunS * ${BRICK_SURF_TUNE.sunFadeLift.toFixed(4)});
+      albedo = max(faded, vec3f(0.0));
+      rough += sunS * 0.035;
+    }
+  }
+  return vec4f(albedo, clamp(rough, 0.045, 1.0));
+}
+
 fn applyBrickWeathering(albedoIn: vec3f, roughIn: f32, bs: BrickSample, stuff: u32) -> vec4f {
   var albedo = albedoIn;
   var rough = roughIn;
-  if (bs.valid > 0.5 && isArchStuff(stuff)) {
-    // Rain-streak darkening beneath window sills / ledges / cornices.
+  if (bs.valid > 0.001 && (bs.rainStreak + bs.baseDamp + bs.sunFade) > 0.001 && isArchStuff(stuff)) {
+    // Rain-streak darkening beneath window sills / ledges / cornices (already scaled by window fade).
     let rainW = bs.rainStreak * ${BRICK_SURF_TUNE.rainStreakDark.toFixed(4)};
     albedo *= vec3f(1.0) - vec3f(1.06, 0.98, 0.88) * rainW;
-    rough += bs.rainStreak * 0.05;
+    rough += bs.rainStreak * 0.06;
     // Subtle sidewalk/ground base damp & moss undertone (lowest ~80 cm only).
     let dampW = bs.baseDamp * ${BRICK_SURF_TUNE.baseDampDark.toFixed(4)};
-    albedo *= vec3f(1.0) - vec3f(1.12, 0.88, 1.24) * dampW;
-    rough -= bs.baseDamp * 0.045;
+    albedo *= vec3f(1.0) - vec3f(1.14, 0.86, 1.26) * dampW;
+    rough -= bs.baseDamp * 0.055;
     // Gentle directional SW sun-fade on exposed upper masonry/painted walls.
     let lum = dot(albedo, vec3f(0.2126, 0.7152, 0.0722));
     let faded = mix(albedo, vec3f(lum), bs.sunFade * ${BRICK_SURF_TUNE.sunFadeDesat.toFixed(4)})

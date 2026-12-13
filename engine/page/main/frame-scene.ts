@@ -1300,7 +1300,7 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
       const suppressBrickSurf = podiumActive || activeFeatures.fastShade || off.has('brickSurface')
       if (!brickSurface && !podiumActive && !activeFeatures.fastShade && !off.has('brickSurface')) ensureBrickSurface?.()
       if (brickSurface) {
-        brickSurface.setEnabled(!suppressBrickSurf)
+        brickSurface.setSuppressed(suppressBrickSurf)
         if (!suppressBrickSurf) brickSurface.update(encoder, world, extView.eye)
       }
       // (ReSTIR is not timed, #255: with timestamps written on its passes, a Mac busy with other work lost the
