@@ -1,0 +1,12 @@
+[
+  {
+    "answer": "mix(albedo, mix(tint_color, mix(color(0.001, 0.065, 0.138), color(0.01, 0.497, 0.694), invert(ndotv)), smoothstep(0.02, 0.55, invert(ndotv))) * detail, blend)",
+    "alternative": "mix(albedo, mix(tint_color, mix(color(0.001, 0.065, 0.138), color(0.01, 0.497, 0.694), smoothstep(0.12, 0.52, invert(ndotv))), smoothstep(0.03, 0.26, invert(ndotv))) * detail, blend)",
+    "explanation": "A fades gradually into deep teal with a cyan rim. B carries the blue farther across the panel and reaches cyan sooner."
+  },
+  {
+    "answer": "mix(albedo, mix(tint_color, 0.5 * mix(color(0.001, 0.065, 0.138), color(0.01, 0.497, 0.694), invert(ndotv)), smoothstep(0.02, 0.55, invert(ndotv))) * detail, blend)",
+    "alternative": "mix(albedo, mix(tint_color, mix(color(0.001, 0.065, 0.138), color(0.01, 0.497, 0.694), invert(ndotv)), saturate(0.5 * smoothstep(0.02, 0.55, invert(ndotv)))) * detail, blend)",
+    "explanation": "A halves the linear blue and cyan brightness. B halves the blend strength, keeping more of the original red at the edges."
+  }
+]

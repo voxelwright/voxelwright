@@ -123,12 +123,13 @@ const isLogicalOp = (op: string): boolean => op === '&&' || op === '||'
 const isRelationalOrEqOp = (op: string): boolean =>
   op === '==' || op === '!=' || op === '<' || op === '<=' || op === '>' || op === '>='
 
-export function emitWgsl(ir: ShaderIr): string {
-  const pascal = toPascal(ir.name)
-  const inStruct = `${pascal}In`
-  const paramStruct = `${pascal}Params`
-  const outStruct = `${pascal}Out`
-  const evalFn = safeEvalName(ir.name)
+export function wgslNames(ir: ShaderIr) {
+  const prefix = toPascal(ir.name)
+  return { input: prefix + 'In', params: prefix + 'Params', output: prefix + 'Out', evaluate: safeEvalName(ir.name) }
+}
+
+export function emitWgsl(ir: ShaderIr, textureGroup?: number): string {
+  const { input: inStruct, params: paramStruct, output: outStruct, evaluate: evalFn } = wgslNames(ir)
   let needsSrgbHelper = false
 
   const emitExpr = (expr: TypedExpr, parentPrec = 0): string => {
@@ -329,8 +330,8 @@ export function emitWgsl(ir: ShaderIr): string {
   ]
 
   for (const map of ir.textures) {
-    sections.push(`@group(${map.group}) @binding(${map.binding}) var tex_${map.binding}: texture_2d<f32>;
-@group(${map.group}) @binding(${map.samplerBinding}) var smp_${map.samplerBinding}: sampler;`)
+    sections.push(`@group(${textureGroup ?? map.group}) @binding(${map.binding}) var tex_${map.binding}: texture_2d<f32>;
+@group(${textureGroup ?? map.group}) @binding(${map.samplerBinding}) var smp_${map.samplerBinding}: sampler;`)
   }
 
   if (needsSrgbHelper) {

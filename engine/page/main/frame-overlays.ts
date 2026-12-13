@@ -36,6 +36,7 @@ import type { PodiumReflection } from '../podium-refl.ts'
 import type { Puffs } from '../puffs.ts'
 import { createRenderGraph } from '../render-graph.ts'
 import { createHiZPyramid, type HiZSnapshot } from '../hiz-cull.ts'
+import { createContactShadowPass } from '../gtao.ts'
 import type { QualityStep } from '../res-governor.ts'
 import type { ShaderProbeGpu } from '../shader-probe.ts'
 import type { SkyLut } from '../sky-lut.ts'
@@ -607,6 +608,26 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
   }
   const overlayGraph = createRenderGraph(device, { cullUnused: false, mergePasses: true })
   const hizPyramid = createHiZPyramid(device, { maxWidth: phone ? 256 : 512, maxHeight: phone ? 128 : 256 })
+  const contactShadows = createContactShadowPass(device, sceneFormat)
+  const contactQuery = query.get('contact')
+  const contactProjScratch = {
+    tanHalfFovY: 0.7,
+    aspect: 1,
+    near: NEAR,
+    far: FAR,
+    right: ZERO_V3 as readonly [number, number, number],
+    up: ZERO_V3 as readonly [number, number, number],
+    forward: ZERO_V3 as readonly [number, number, number],
+  }
+  const contactPrepScratch = {
+    depth: null as unknown as GPUTextureView,
+    vis1: null as GPUTextureView | null,
+    renderSize: ZERO_V3 as unknown as readonly [number, number],
+    projParams: contactProjScratch,
+    sunDir: ZERO_V3 as readonly [number, number, number],
+    strength: 1,
+    jitter: ZERO_V3 as unknown as readonly [number, number],
+  }
   const overlayFrameStats = {
     declaredPassCount: 0,
     compiledPassCount: 0,
@@ -1692,12 +1713,47 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
       }
 
       const drawCombat = Boolean(combat && !off.has('combat') && combat.prepare(to, v, seconds))
-      if (drawPuffs || drawCombat || drawFroxel) {
-        // Declarative Render Graph preserves puffs -> combat -> froxel order while auto-merging adjacent passes sharing attachments (#1182, #1492, #1495).
+      const wantContactShadows = contactQuery === '1'
+        ? true
+        : contactQuery === '0'
+          ? false
+          : (frameInput.contactShadowsActive ?? !phone)
+      let drawContact = false
+      // Sun-directed multiplicative contact grounding over unified refined `to.depth` (#1557):
+      // smoothly fades out well before dusk (`march.day <= 0.18`) so streetlamp/headlight-lit dusk & night curbs stay untouched.
+      const contactDayWeight = Math.max(0, Math.min(1, (march.day - 0.18) / 0.35))
+      if (wantContactShadows && !indoors && !podiumActive && !off.has('contact') && contactShadows.ready && to.depth && contactDayWeight > 0.01 && shownDirect > 0.05) {
+        contactProjScratch.tanHalfFovY = v.tanHalf
+        contactProjScratch.aspect = aspect
+        contactProjScratch.right = v.right
+        contactProjScratch.up = v.up
+        contactProjScratch.forward = v.forward
+        contactPrepScratch.depth = to.depth
+        // Single unified contact-shadow pass over exact refined scene + overlay depth (`to.depth`, #1557):
+        // grounds curbs, tires, character shoes, and props without unrefined-vis1 stair-step self-occlusion.
+        contactPrepScratch.vis1 = null
+        contactPrepScratch.renderSize = to.size
+        contactPrepScratch.sunDir = march.sun.s
+        contactPrepScratch.strength = Math.max(0, Math.min(1, shownDirect * contactDayWeight * (1 - overcast * 0.75)))
+        contactPrepScratch.jitter = jitter
+        drawContact = contactShadows.prepare(contactPrepScratch)
+      }
+      if (drawContact || drawPuffs || drawCombat || drawFroxel) {
+        // Declarative Render Graph preserves contact -> puffs -> combat -> froxel order while auto-merging adjacent passes sharing attachments (#1182, #1492, #1495, #1557).
         overlayGraph.beginFrame()
         const colH = overlayGraph.importTexture('scene-color', null, to.color)
         const reactH = reactiveView ? overlayGraph.importTexture('taa-reactive', null, reactiveView) : null
         const useReact = Boolean(reactH)
+        if (drawContact) {
+          overlayGraph.addPass({
+            name: 'post-contact-shadows',
+            kind: 'render',
+            colorAttachments: [{ texture: colH, loadOp: 'load', storeOp: 'store' }],
+            viewport: to.size,
+            sideEffect: true,
+            execute: ({ pass }) => contactShadows.record(pass),
+          })
+        }
         if (drawPuffs && smoke) {
           const loadReact: GPULoadOp = reactiveWritten ? 'load' : 'clear'
           overlayGraph.addPass({
@@ -1758,6 +1814,7 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
     renderGraph: overlayGraph,
     renderGraphStats: () => ({ ...overlayFrameStats }),
     destroy() {
+      contactShadows.destroy()
       hizPyramid.destroy()
       overlayGraph.destroy()
     },

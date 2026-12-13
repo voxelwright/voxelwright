@@ -12,6 +12,7 @@ export async function bindTextures(
   device: GPUDevice,
   maps: readonly TextureBinding[],
   inputs: Readonly<Record<string, GPUTexture>>,
+  groupIndex?: number,
 ): Promise<BoundTextures | undefined> {
   for (const name of Object.keys(inputs)) {
     if (!maps.some(map => map.name === name)) throw new Error(`Unexpected texture '${name}'`)
@@ -44,7 +45,7 @@ export async function bindTextures(
       entries.push({ binding, resource: textures[i].createView() }, { binding: samplerBinding, resource: sampler })
     }
     const layout = device.createBindGroupLayout({ entries: slots })
-    return { index: maps[0].group, layout, group: device.createBindGroup({ layout, entries }) }
+    return { index: groupIndex ?? maps[0].group, layout, group: device.createBindGroup({ layout, entries }) }
   } finally {
     const error = await device.popErrorScope()
     if (error) throw new Error(error.message)

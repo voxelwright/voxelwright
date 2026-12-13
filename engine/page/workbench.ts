@@ -336,6 +336,11 @@ export interface AssetWorkbench {
   getHuskName?(): string
   /** `name` picks `<workbench dir>/husk/<name>.bin`; absent keeps the loaded one (or `?husk=`). */
   setHuskDisplay?(on: boolean, name?: string, reload?: boolean): Promise<boolean>
+  previewMaterial?(edit: import('../shader/preview.ts').PreviewEdit): Promise<import('../shader/preview.ts').PreviewResult>
+  cancelMaterial?(clear?: boolean): void
+  shaderEditor?(ctx: import('./studio/types.ts').StudioCtx): Promise<HTMLElement>
+  inspectMaterial?: import('./husk-view.ts').HuskView['inspectMaterial']
+  materialRevision?(): string | null
   setHuskPaint?(paint: HuskPaintOverride | null): boolean
   setHuskLamps?(head: number, brake: number): boolean
 }

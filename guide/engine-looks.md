@@ -11,8 +11,10 @@ Voxelwright's post-processing stack (`engine/page/looks.ts`, `engine/page/glow.t
 flowchart LR
   SRC["Linear HDR Scene / Photo Source"] --> MB["McGuire Velocity-Tile Motion Blur"]
   MB --> DOF["Halo-Free DoF + Anamorphic Bokeh"]
-  DOF --> BLOOM["Albedo-Preserving Bloom Pyramid"]
-  DOF --> LOOK["Surface-Locked Look Theme + AgX"]
+  DOF --> HIST["64-Bin Compute HDR Auto-Exposure"]
+  DOF --> BLOOM["Shared-Memory Bloom SPD Pyramid"]
+  HIST --> BLOOM
+  HIST --> LOOK["Surface-Locked Look Theme + GT7 / AgX"]
   BLOOM --> LOOK
   LOOK --> OUT["Swapchain (bgra8unorm / rgba8unorm)"]
 ```
@@ -68,11 +70,19 @@ For Cinema Photo Mode (and optional live DoF via `GlowLookInput.dof`), `DOF_BOKE
 - Accumulates 32 to 64 Halton(2, 3) sub-pixel jittered renders (`PHOTO_MIN_SAMPLES = 32`, `PHOTO_MAX_SAMPLES = 64`) into ping-pong `rgba32float` running sums (zero half-float drift across 64 samples) and writes a normalized `rgba16float` `GlowSource` (`photo.source`) every sample.
 - `photo.buildLookOptions(buffers)` produces a `GlowLookInput` with Photo Mode's active theme, halo-free DoF, anamorphic bokeh, EV offset, optional `2.39` widescreen letterbox, and `motionBlur: 0`. Once converged, themes, exposure, and DoF can be adjusted interactively without discarding the 64x linear HDR buffer.
 
+## Compute HDR auto-exposure and shared-memory Bloom SPD (`#1557`)
+
+`engine/page/glow.ts` runs two compute passes before the final composite with zero steady-state bind-group allocations:
+
+- **64-bin HDR log-luminance histogram (`HIST_EXPOSURE_WGSL`, `?adapt=0` disables):** `cs_hist_build` (`@workgroup_size(16, 16)`) accumulates center-weighted linear HDR luminance into a workgroup-shared 64-bin atomic histogram (`[-8, +4]` log2 EV), rejecting non-finite pixels. `cs_hist_reduce` (`@workgroup_size(64)`) computes the `[10%, 90%]` trimmed mean, clears the bins in place, and applies asymmetric eye adaptation (`tauDark = 1.15 s` entering tunnels/interiors up to `1.85×`, `tauBright = 0.45 s` exiting to daylight, glare clamp `>= 0.78`). A neutral daylight deadband locks sunlit San Francisco strictly to `adaptGain = 1.000` so the `#1407` tone curve and daylight calibration stay untouched; camera cuts and teleports call `resetAutoExposure()` (leaving smooth adaptation intact when walking out of interiors), and static `time <= 0` tool/screenshot blits skip the histogram without disturbing live eye state.
+- **Shared-memory Bloom SPD (`BLOOM_SPD_WGSL`):** folds 5–9 sequential bloom downsample/blur fragment passes into **1 compute pass (2 dispatches)**: `cs_bloom_spd` (or `cs_bloom_spd_mip0` after `brightAlbedo` extraction) builds a 4-mip `rgba16float` pyramid (`pyrTex`) in `@workgroup_size(8, 8)` shared memory, followed by `cs_bloom_upsample` combining all 4 mips with a bilinear tent filter into `spreadTex`.
+
 ## Verification
 
-Run the standalone headless Chrome WebGPU verification suite and existing TAA checks:
+Run the standalone headless Chrome WebGPU verification suites and existing TAA checks:
 
 ```sh
 node engine/test/postfx-themes.mjs
+node engine/test/visual-v1-core.mjs
 node engine/test/taa.mjs
 ```

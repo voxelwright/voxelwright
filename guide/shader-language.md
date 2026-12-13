@@ -45,6 +45,45 @@ Three example shaders live in `engine/shader/examples/`.
 2. **`wet-surface.vxshader`** — expresses wet porous surface darkening (`wet_absorption`) and grazing sky sheen (`wet_sheen`) while strictly preserving dry areas and painted markings, using pure helper functions (`wet_coverage`, `grazing_curve`) and multi-channel outputs (`albedo`, `roughness`).
 3. **`printed-tile.vxshader`** prints a colour map on a slab through a numeric stencil.
 
+## Share a curve between materials
+
+Paint and wet stone use the same view-angle response. In `curves.vxshader` the helper takes both inputs explicitly.
+
+```text
+module curves {
+  fn grazing_curve(ndotv: unit, power: float) -> unit {
+    let fresnel: float = pow(saturate(1.0 - ndotv), power)
+    return saturate(fresnel)
+  }
+}
+```
+
+Inside each `shader` block, declare `import grazing_curve from "curves.vxshader"`. Paint calls `grazing_curve(ndotv, flop_power)`. Wet stone passes `sheen_power` instead. To narrow both highlights, change the exponent to `power * 1.2` in one place. Each material keeps its own controls.
+
+Give `shaderBundle` from `engine/shader/index.ts` a map of approved paths to source strings. With the example files loaded into strings, build the coat offline.
+
+```ts
+const files = new Map([
+  ['body-coat.vxshader', coatSource],
+  ['curves.vxshader', curvesSource],
+])
+const bundle = shaderBundle(files)
+const result = bundle.compile('body-coat.vxshader')
+if (result.ok) {
+  const curve = result.graph.nodes.find(n => n.id === 'fn:grazing_curve')
+  console.log(curve?.span, result.dependencies)
+  const editor = openShaderEditor(result.standalone)
+} else {
+  for (const d of result.diagnostics) console.log(formatDiagnostic(files, d))
+}
+```
+
+- Use canonical bundle keys with forward slashes. Resolve imports relative to the declaring file. A parent step (`..`) must stay inside the bundle. The compiler only reads map entries. It rejects URLs, absolute paths, escapes and backslashes.
+- A module can declare pure functions and named imports. Each file must import its own dependencies. Only functions defined in that file can be imported from it. Keep names unique among linked functions. Recursive calls and cyclic module dependencies fail at the offending call or import.
+- The compiler follows calls from layers. It checks syntax in each reached file and links only the functions it needs. Unused imports add no files to `dependencies`. Update the same map and compile again. Each entry and stage reuses its last successful result while the exact text of all reached files stays unchanged.
+- Function nodes carry declaration spans. Each call edge has a `callSite` span on the caller's identifier. Use `span.file` and the half-open offsets in that file, or its one-based line and column.
+- Use `result.standalone` for single-document editing and saving. This snapshot includes the selected functions and has no remaining imports. It stays fixed until you build a new snapshot. `loadExampleShader` supplies this form to the example tools. Existing single-file sources still use `compileShader(source)`.
+
 ## Sample a colour map through a mask
 
 In `printed-tile.vxshader`, the ink blends between texels and the stencil keeps a sharp edge. A zero stencil leaves the incoming colour and roughness untouched.
@@ -121,7 +160,7 @@ Supply just the replacement, without surrounding whitespace. Retain any comments
    npm --prefix engine run check -- --only shader-compiler
    npm --prefix engine run typecheck
    ```
-   A comment-only edit produces byte-identical WGSL; an edit inside one layer changes only that layer's block in the generated WGSL while updating source spans in the IR (`compileShader(source)`).
+   A comment-only edit produces byte-identical WGSL; an edit inside one layer changes only that layer's block in the generated WGSL while updating source spans in the IR.
 3. **Verify WebGPU output parity and paired warm cost:**
    ```bash
    node engine/test/shader-gpu-parity.mjs
@@ -207,9 +246,53 @@ Keep the revision from selection for draft, undo, redo and save. Applying after 
 
 Use `coat.serialize()` and `library.import('copy', json)` to move a versioned document with undo and redo. Supply a resource path for each declared texture by name. Include referenced files separately at their relative paths. Reopening validates the resource list and replays accepted edits offline. Run `npm --prefix engine run check -- --only shader-material` for both examples and recovery checks.
 
+## Preview one instance on a Workbench car
+
+Open the local [Asset Workbench](/studio) with a mesh pack selected. In the page, pass the Workbench a snapshot from the material library. For example, use the body coat source and the `left` instance from the previous example.
+
+```ts
+const wb = engine.workbench
+const material = coat.current
+const result = await wb.previewMaterial({ material, instance: 'left', revision: coat.revision })
+if (result.status === 'error') {
+  console.log(formatDiagnostic(material.source, result.diagnostics[0]))
+}
+```
+
+The mesh supplies `uv: vec2`, linear `albedo: color` and four `unit` inputs named `paint_mask`, `ndotv`, `metallic` and `roughness`. Declare the ones you use. The shader supplies albedo or roughness or both. It takes over the view-angle paint response on pixels where it changes the albedo. Unchanged pixels keep the stock metallic response. The normal for `ndotv` comes from the mesh. Guard paint edits with the mask to preserve glass, wheels and trim.
+
+For textures, pass `assets` alongside `material`. Each package path maps to `{ width, height, data }` with tightly packed `Uint8Array` bytes, four per colour texel or one per mask texel. The preview accepts one mip level and up to 32 MiB of texels per edit. Keep the same assets object for parameter changes. Supply a new object to replace a map.
+
+A newer request supersedes any pending build. Call `wb.cancelMaterial()` to abandon a pending edit or `wb.cancelMaterial(true)` to return to the original mesh. `wb.materialRevision()` reports the last applied revision or null. A rejected edit leaves that revision visible. Device recovery reloads the selected local mesh pack and rebuilds the accepted material from memory. Saving remains a separate step.
+
+Run `SHADER_FRAMES=/tmp/shader-preview node engine/test/shader-preview.mjs` from the repository root. Compare the left car against its paint mask and the unchanged car on the right. The deliberately broken version also colours the windows and wheels. The check reports first module and pipeline creation separately from warm GPU timestamps for the whole two-car pass.
+
+## Edit body paint in Shader Studio
+
+Open the local Asset Workbench with a mesh pack in its `husk` directory and `?stage=workbench&studio=1&husk=<name>`. Show the mesh with **Husk car**. In **IDE Lab → Shader Studio**, choose **Select body**. The first selection starts from the bundled body coat. No agent connection is needed for edits.
+
+- Choose **Paint tint** or **View flop**. **Controls** shows the parameters that layer reads. Drag a range or focus it and use the arrow keys. **Reset** removes that instance's override.
+- **Graph** shows contributors and the next consumer. **Bypass** wraps the layer guard in a false condition. **Enable** unwraps it. **Apply guard** checks a replacement condition.
+- **Source** edits the selected named layer. Keep its name and existing comments. For example, change `tint_color * detail` to `color(0.03, 0.62, 0.94) * detail` and choose **Apply source**. The graph and controls drop the unused tint colour. **Inspect program** shows the full shared source. Layer and guard changes affect every instance of that material.
+- **Pick pixel** samples the opaque mesh under the pointer. **Inspect centre** uses the middle of the view. Compare the paint mask, view cosine and colour before and after the shader. This sample excludes scene lighting, separate glass and post-processing.
+- **Undo** and **Redo** follow accepted edits across views. **Save** writes the material and history to this browser under the mesh name. **Reopen** replaces the draft with that save. A missing save leaves the preview in place. If a saved document is unreadable on selection, the editor opens a separate recovery copy and preserves the original. **Clear preview** restores stock paint and keeps the draft for reselection.
+
+Run `SHADER_FRAMES=/tmp/coat node engine/test/shader-editor.mjs` for the interactive drawer at 1280 × 800 and 1600 × 1000. The check uses the local Studio Bridge and a synthetic mesh, with temporal jitter off for exact fragment comparisons.
+
+## Compare paint variations
+
+Select an existing agent conversation in **Threads** on the same local Bridge. In **Tools**, choose **Let Agent Drive** if you want to grant the agent control of the session. Taking control back cancels an outstanding proposal. Manual editing and saved materials still work offline.
+
+1. In Shader Studio, select the body and **Paint tint → Compare**. The curved panel shows the current shader and instance controls under a fixed light. Its camera stays still and the panel has no animation.
+2. Drag a box across the centre to protect those samples. Trim is always protected. Optionally choose a synthetic PNG or JPEG up to 4 MiB. Choose **Remove** to continue without it. **Compare looks** sends the selected shader and brief to the current thread with a PNG copy of the reference at up to 512 pixels on its longest side.
+3. Try “Fade to teal at grazing angles. Keep the centre.” Each proposal replaces only the selected layer’s albedo expression. The editor checks the trim and box against the previous panel’s linear output before lighting. It rejects a changed protected pixel or two visually identical results. The box protects samples on the panel. It does not paint a spatial mask onto the mesh.
+4. Choose A or B. Try “Halve the edge intensity” and **Refine**. Both new options start from the chosen source. **Apply** previews your final choice on the mesh and records the whole refinement as one undo step. **Discard** leaves the mesh unchanged. **Save** and **Reopen** restore accepted edits offline. The box stays with the open document until cleared or reopened.
+
+Each card reports module and pipeline build time separately from the median of three warm 896 × 512 panel draws. GPU time uses timestamp queries when available. Wall time includes queue waiting. Pixel counts cover displayed colours that differ by more than two byte levels in any channel.
+
 ## Ask a Studio agent for a shader
 
-A trusted local Studio host can offer one selected material to an existing conversation with the `voxelwright-game` MCP tools. The host and the agent must use the same Bridge. Start with its `createStudioBridge` return value, the selected session's `control`, a material library and a checked surface template such as `wet-surface.vxshader`.
+A trusted local Studio host can offer one selected material to an existing conversation with the `voxelwright-game` MCP tools. The host and the agent must use the same Bridge. Start with its `createStudioBridge` return value, the selected session's `control`, a material library and a checked standalone surface template such as `loadExampleShader('wetSurface')`.
 
 ```js
 const selection = {

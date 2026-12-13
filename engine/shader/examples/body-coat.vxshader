@@ -35,11 +35,13 @@ shader body_coat {
     albedo = mix(albedo, tint_color * detail, blend)
   }
 
+  import grazing_curve from "./curves.vxshader"
+
   // Layer 2: Deepen and cool metallic / flake paint toward grazing view angles.
   layer view_flop {
     let strength: unit = saturate(max(metallic * 0.70, flake_gain)) * step(0.5, paint_mask)
     when (strength > 0.001) {
-      let flop: unit = pow(saturate(1.0 - ndotv), flop_power)
+      let flop: unit = grazing_curve(ndotv, flop_power)
       let grazing_color: color = albedo * flop_color
       albedo = mix(albedo, grazing_color, flop * strength * flop_strength)
     }

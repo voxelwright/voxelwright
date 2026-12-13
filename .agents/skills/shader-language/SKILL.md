@@ -19,6 +19,12 @@ Version 1, 2026-12-13 (#1527, vision #1525). Zero-dependency strict TypeScript c
 - `engine/shader/examples/` — `body-coat.vxshader` (automotive paint tint + metallic flop), `wet-surface.vxshader` (non-car wet darkening + sheen preserving markings), `printed-tile.vxshader` (sampled ink and stencil), and `regressions.ts` (`NEGATIVE_CASES` replay corpus).
 - `engine/shader/material.ts` — `materialLibrary(storage, assets)` stores a versioned seed, scoped edits and history cursor per material. Replay checks protected targets through `openShaderEditor` and controls through `packParams`. Run `npm --prefix engine run check -- --only shader-material` for offline reload, competing writers and interrupted saves.
 
+## Offline function imports (#1542)
+
+- Use `shaderBundle(files).compile(entry, stage)` for named imports. Keep the bundle and update its map of canonical paths to source strings between builds. Never resolve shader-supplied paths on disk or via network. The linker in `engine/shader/bundle.ts` follows calls from layers and checks visibility separately in each file before combining helpers.
+- Inspect `dependencies`, function node spans and edge `callSite` spans on that build. Pass the map to `formatDiagnostic`. Use the checked `standalone` snapshot to seed the editor, Studio and saved material. A snapshot has its own single-file offsets.
+- Run `node --test --test-name-pattern=bundle engine/test/shader-compiler.mjs`. The paint and wet stone examples share `curves.vxshader`. Narrowing the response changes one generated line in each and reuses the printed tile. Test stage changes, deletions, transitive edits and graph locations separately from WGSL equality.
+
 ## Load-bearing language & WGSL rules
 
 1. **Semantic types cost zero at runtime and catch real shader bugs at compile time:**
@@ -57,6 +63,11 @@ Version 1, 2026-12-13 (#1527, vision #1525). Zero-dependency strict TypeScript c
 - Only fragment layers can sample. Use `sample(map, uv)` before a varying guard and `sample_level(map, uv, level)` inside. Check short-circuit operands as well as nested guards. The WGSL `select` behind conditional expressions evaluates both arms.
 - Run `node engine/test/shader-fragment.mjs` for the 2 × 2 clamp, filter, mip and mask comparisons. Its analytic reference interpolates decoded texels without a sampler. The double-decode control must fail. Compare whole-pass timestamps separately from pipeline compilation.
 
+## Live mesh preview (#1538)
+
+- On a local Workbench mesh car use `engine.workbench.previewMaterial({ material: coat.current, revision: coat.revision, instance: 'left' })`. The adapter in `engine/page/workbench-material.ts` uses the existing overlay, reflection and auxiliary paths. Mesh and world occupy groups 0 and 1. The runtime in `engine/shader/preview.ts` binds packed controls at 2 and relocates sampled pairs to 3 in both emission and binding. Keep the assets dictionary immutable and replace it to change a texture.
+- Run `SHADER_FRAMES=/tmp/shader-preview node engine/test/shader-preview.mjs`. Inspect the matched pair and broken control, check the sweep against actual device allocations, and verify a replacement device shows the last accepted paint. Preserve draft diagnostics on authored spans and keep every variant behind one successful swap.
+
 ## Studio proposals (#1539)
 
 - Use `bridge.shaders.request` with the selected session control and a checked template or an exact document revision and target. See [the host example](../../../guide/shader-language.md#ask-a-studio-agent-for-a-shader). Only the host can approve and save. The connected agent gets `game_shader_inspect` and `game_shader_propose`. Send raw source or a replacement, and repair once only if offered.
@@ -64,6 +75,16 @@ Version 1, 2026-12-13 (#1527, vision #1525). Zero-dependency strict TypeScript c
 
 ## Known limits & refresh triggers
 
-- **Still outside the fixture:** general-purpose stage IO, live renderer integration (`engine/page/*` untouched), Studio graph UI and comparative model accuracy measurements.
+- **Still outside the fixture:** general-purpose stage IO, Studio graph UI and comparative model accuracy measurements.
 - **Unverified hardware:** Apple Silicon / WebKit Metal and mobile GPUs have not yet been benchmarked on `shader-gpu-parity.mjs` (single-exit codegen and reserved-word protection follow `raw-webgpu` rules, but Safari Metal compile times remain unmeasured).
 - **Refresh when:** adding texture/sampler types, fragment stage emission, live renderer integration, or measuring new hardware or model edit benchmarks.
+
+## Workbench editor (#1540)
+
+- The local Workbench loads `engine/page/workbench-shader.ts` on demand. Keep compiler imports out of the release Studio module host. Use `doc.program` for graph and source spans. Instance drafts reuse the checked program. Pass one gesture symbol per slider drag so each accepted value is savable and one undo rolls back the whole drag. Preview `draft.after` with `draft.revision` before applying a change or `historyDraft`.
+- Run `SHADER_FRAMES=/tmp/coat node engine/test/shader-editor.mjs` for the actual IDE Lab drawer. Keep temporal jitter off for pixel equality. The opaque body inspector replays the main mesh slot on demand before lighting. It does not sample the final composite.
+
+## Compare and refine (#1541)
+
+- In the editor, bind a comparison to the current document, layer, Studio session and selected conversation. Request two expressions together via the authenticated Bridge. For a comparison only, return both `answer` and `alternative` plus a short `explanation`. The browser validates both against its own document and checks the fixed panel before offering Apply.
+- Run `SHADER_FRAMES=/tmp/coat node engine/test/shader-editor.mjs` for matched candidates, the lock-breaking control, ten edits, resource counts and offline restore. The fixture replays two Astra answers with a synthetic gradient. It substitutes thread dispatch. For a live trial use an existing connected conversation and deliberately selected synthetic data. Report build time and warm draws separately.

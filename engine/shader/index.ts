@@ -6,12 +6,16 @@ import type { Diagnostic } from './types.ts'
 
 export * from './types.ts'
 export { compileShader } from './compile.ts'
+export * from './bundle.ts'
 export * from './edit.ts'
 export * from './textures.ts'
 export { computeStructLayout, toGraph, emitWgsl, emitComputeHarness, formatWgslFloat, packParams, packInputs, unpackOutputs }
 
 /** Formats a diagnostic with file-like line:col location, source line, caret underline, and optional hint. */
-export function formatDiagnostic(source: string, diag: Diagnostic, label = '<shader>'): string {
+export function formatDiagnostic(
+  sources: string | ReadonlyMap<string, string>, diag: Diagnostic, label = diag.span.file ?? '<shader>',
+): string {
+  const source = typeof sources === 'string' ? sources : sources.get(diag.span.file ?? '') ?? ''
   const lines = source.split('\n')
   const lineIdx = Math.max(0, Math.min(lines.length - 1, diag.span.start.line - 1))
   const lineText = lines[lineIdx] ?? ''

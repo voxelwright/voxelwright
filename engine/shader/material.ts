@@ -56,8 +56,11 @@ function editorFor(material: Material) {
   return editor
 }
 
-function checkControls(material: Material) {
-  const { ir } = editorFor(material).current
+// Validated states are private and immutable. Instance edits reuse the program.
+const programs = new WeakMap<Material, import('./edit.ts').ShaderRevision>()
+function checkControls(material: Material, program = editorFor(material).current) {
+  programs.set(material, program)
+  const { ir } = program
   for (const texture of ir.textures) {
     if (!Object.hasOwn(material.resources, texture.name)) throw new Error(`Missing texture reference '${texture.name}'`)
   }
@@ -105,7 +108,9 @@ function edit(material: Material, change: MaterialChange): Material {
     const editor = editorFor(material)
     const result = editor.apply({ base: editor.current, ...change })
     if (!result.ok) throw new Error(result.diagnostics[0].message)
-    return { ...material, source: result.revision.source }
+    const next = { ...material, source: result.revision.source }
+    checkControls(next, result.revision)
+    return next
   }
   const { instances } = material
   const { instance, param, value } = change
@@ -118,7 +123,7 @@ function edit(material: Material, change: MaterialChange): Material {
     controls[param] = value
   }
   const next = { ...material, instances: { ...instances, [instance]: controls } }
-  checkControls(next)
+  checkControls(next, programs.get(material))
   return next
 }
 
@@ -130,6 +135,7 @@ export function materialLibrary(storage: StoragePort, assets: ReadonlySet<string
 
   function session(id: string, seed: Material, changes: MaterialChange[], cursor: number, revision: string, saved: string | null) {
     const slot = key(id)
+    let lastGesture: symbol | undefined
     const states = [seed]
     for (const change of changes) states.push(edit(states.at(-1)!, change))
 
@@ -137,10 +143,11 @@ export function materialLibrary(storage: StoragePort, assets: ReadonlySet<string
       if (base !== revision) throw new Error('Stale material revision')
     }
 
-    function move(to: number) {
+    function move(to: number, id = crypto.randomUUID()) {
       if (!states[to]) throw new Error('No material edit in that direction')
+      lastGesture = undefined
       cursor = to
-      revision = crypto.randomUUID()
+      revision = id
       return revision
     }
 
@@ -151,20 +158,40 @@ export function materialLibrary(storage: StoragePort, assets: ReadonlySet<string
     return {
       get revision() { return revision },
       get current() { return structuredClone(states[cursor]) },
+      get program() { return structuredClone(programs.get(states[cursor])!) },
       serialize,
-      draft(base: string, input: MaterialChange) {
+      get canUndo() { return cursor > 0 },
+      get canRedo() { return cursor < changes.length },
+      historyDraft(base: string, direction: -1 | 1) {
+        checkBase(base)
+        const to = cursor + direction
+        if (!states[to]) throw new Error('No material edit in that direction')
+        const id = crypto.randomUUID()
+        return { revision: id, after: structuredClone(states[to]), apply() { checkBase(base); return move(to, id) } }
+      },
+      draft(base: string, input: MaterialChange, gesture?: symbol) {
         checkBase(base)
         const change = readChange(input)
         const before = states[cursor]
         const after = edit(before, change)
+        const id = crypto.randomUUID()
         return {
+          revision: id,
           before: structuredClone(before),
           after: structuredClone(after),
           apply() {
             checkBase(base)
-            changes.splice(cursor, Infinity, change)
-            states.splice(cursor + 1, Infinity, after)
-            return move(cursor + 1)
+            // A drag commits each visible value but occupies one undo step.
+            const prior = changes[cursor - 1]
+            const replace = gesture && gesture === lastGesture && prior?.scope === 'instance' &&
+              change.scope === 'instance' && change.value !== null && prior.value !== null &&
+              prior.instance === change.instance && prior.param === change.param
+            const at = replace ? cursor - 1 : cursor
+            changes.splice(at, Infinity, change)
+            states.splice(at + 1, Infinity, after)
+            move(at + 1, id)
+            lastGesture = gesture
+            return revision
           },
         }
       },
@@ -184,6 +211,7 @@ export function materialLibrary(storage: StoragePort, assets: ReadonlySet<string
           const next = serialize()
           storage.setItem(slot, next)
           saved = next
+          lastGesture = undefined
         })
       },
     }
@@ -200,6 +228,7 @@ export function materialLibrary(storage: StoragePort, assets: ReadonlySet<string
   }
 
   return {
+    has(id: string) { return storage.getItem(key(id)) !== null },
     create(id: string, material: Material) {
       return session(id, readMaterial(material, assets), [], 0, crypto.randomUUID(), null)
     },

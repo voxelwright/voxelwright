@@ -1133,6 +1133,7 @@ export async function bootTier2(ctx: EngineContext<GameServices>): Promise<void>
   }
   bootWorkbenchAndStudio({
     stageWorkbench, studioWanted, podiumHost, query, canvas, device, core, getInner, world, nearLevels,
+    sceneFormat: gpu.sceneFormat, addLifecycleHook: (hook) => gpuSvc.addLifecycleHook(hook),
     nearMain, march, marine, falling, alive, pose, view: () => camera.view(), controls,
     watchers: frameLoop.watchers, graphics: graphics.graphics, firstPicture: pipelines.firstPicture,
     roadTracks, carWheels, smoke, debris, moving, asked: moverBridge.asked, shocks, cuts, shotFolkSeeds,
@@ -1151,7 +1152,7 @@ export async function bootTier2(ctx: EngineContext<GameServices>): Promise<void>
     setWorkbenchLights: (fn) => localLights.setWorkbenchLights(fn),
     setPodiumPicturePending: (p) => { frameLoop.podiumPicturePending = p },
     setSourceDisplay: (pass) => { worldUi.sourceDisplay = pass },
-    ensurePodiumRefl: () => pipelines.ensurePodiumRefl(), resetTaa: () => pipelines.resetTaa(),
+    ensurePodiumRefl: () => pipelines.ensurePodiumRefl(), resetTaa: () => gpuSvc.pipelines?.resetTaa(),
     applyKnobsToSubsystems, probePixels, smoothen, loadHeroRenderer: () => pipelines.loadHeroRenderer(),
     setWeather: (w) => {
       const sky = worldUi.realmControls?.sky as { set?(s: string): void } | undefined

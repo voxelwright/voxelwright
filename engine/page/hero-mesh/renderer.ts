@@ -24,6 +24,7 @@ import { ALPINE_WHITE, OEM_MATERIALS, HAS_PAINT_MATERIAL, PAINT_MATERIAL_SHIFT, 
 import { HERO_SHADER, HERO_SHADOW_WGSL } from "./shaders.ts"
 import { buildCarvedOccupancy, capThickness, checkCrop, makeCaps, makeCarveCaps, normalizePlanes, pickAsset, type HeroHit } from "./carve.ts"
 import { BURN_SLABS, HEAT_UNSEEN, HeroHeat, settleHeroHeat } from "./heat.ts"
+import { VEHICLE_NEAR_FADE_START } from "../husk-materials.ts"
 
 export interface HeroSkin {
   driverDoor?(front: number, low: V3, per: number): DriverDoor | undefined
@@ -200,6 +201,8 @@ interface Draw {
   readonly opaqueGlass: boolean
   /** True when this instance needs fragment discard (active live carve, analytic cut planes, or reflection clip plane). */
   readonly carved: boolean
+  /** True when camera approaches within camera-near dither fade band (#1557): enables blue-noise stipple while keeping backface culling. */
+  readonly nearFade: boolean
   readonly ejected: boolean
   readonly crashActive: boolean
   /** True when a coarse-core mesh car has detached body panels (`cullMode: 'none'` keeps primed inner steel visible). */
@@ -1456,10 +1459,30 @@ export async function createHeroRenderer(
           )
           const hasClipPlane = (view.clipBelowY ?? -1e9) > -1e8
           const carved = Boolean(live || allPlanes.length > 0 || hasClipPlane)
+          let nearFade = false
+          if (!carved && (view.vp[0] !== 0 || view.vp[5] !== 0)) {
+            // Exact OBB distance from camera eye to the car's [0..asset.size] local box so chase-cam (~5 m) keeps Early-Z solid.
+            const m = instance.worldMat
+            const hx = asset.size[0] * 0.5, hy = asset.size[1] * 0.5, hz = asset.size[2] * 0.5
+            const sx = Math.hypot(m[0], m[1], m[2]) || 1
+            const sy = Math.hypot(m[4], m[5], m[6]) || 1
+            const sz = Math.hypot(m[8], m[9], m[10]) || 1
+            const cx = m[12] + m[0] * hx + m[4] * hy + m[8] * hz
+            const cy = m[13] + m[1] * hx + m[5] * hy + m[9] * hz
+            const cz = m[14] + m[2] * hx + m[6] * hy + m[10] * hz
+            const ex = view.eye[0] - cx, ey = view.eye[1] - cy, ez = view.eye[2] - cz
+            const lx = (m[0] * ex + m[1] * ey + m[2] * ez) / sx
+            const ly = (m[4] * ex + m[5] * ey + m[6] * ez) / sy
+            const lz = (m[8] * ex + m[9] * ey + m[10] * ez) / sz
+            const dx = Math.max(0, Math.abs(lx) - hx * sx)
+            const dy = Math.max(0, Math.abs(ly) - hy * sy)
+            const dz = Math.max(0, Math.abs(lz) - hz * sz)
+            nearFade = dx * dx + dy * dy + dz * dz < VEHICLE_NEAR_FADE_START * VEHICLE_NEAR_FADE_START
+          }
           const shellOpened = (asset.gridPer > 1 && ((parts[0] & HERO_BODY_PANEL_MASK) !== HERO_BODY_PANEL_MASK)) || Boolean(doorHinge)
           draws.push({ asset, skin: instance.skin, assetGroup: assetGroup(asset),
             objectGroup, offset, cap: cap?.value ?? null, opaqueGlass: !!instance.opaqueGlass,
-            carved, ejected: !!instance.ejected, crashActive: Boolean(crash?.gpu), shellOpened })
+            carved, nearFade, ejected: !!instance.ejected, crashActive: Boolean(crash?.gpu), shellOpened })
         }
         if (draws.length) device.queue.writeBuffer(slot.instances,0,words,0,required/4)
       } catch (error) {
@@ -1482,6 +1505,8 @@ export async function createHeroRenderer(
         // A skin whose panes draw opaque has every range in this pass: with each vertex's chart bound it is one call,
         // not one a range (#957). Intact/crumpled cars use Early-Z solid (`cullMode: 'back'`, zero discard, #1141).
         const wholeSolid = !glass && kind !== 'probe' ? mergedPipe(kind,format,mirrored,debug,sceneLight,detailOn,true,'back') : undefined
+        const wholeNearFade = !glass && kind !== 'probe' && draws.some(d => d.nearFade && d.opaqueGlass)
+          ? mergedPipe(kind,format,mirrored,debug,sceneLight,detailOn,false,'back') : undefined
         const wholeCarved = !glass && kind !== 'probe' ? mergedPipe(kind,format,mirrored,debug,sceneLight,detailOn,false,'none') : undefined
         let boundPipe: GPURenderPipeline | null = null
         let viewBound = false
@@ -1493,12 +1518,12 @@ export async function createHeroRenderer(
           }
         }
         const wholeSkipped = new Set<Draw>()
-        if (wholeSolid || wholeCarved) {
+        if (wholeSolid || wholeCarved || wholeNearFade) {
           for (const draw of draws) {
             if (!draw.opaqueGlass || (only && !only.has(draw.skin))) continue
             // Solid merged draw uses hardware backface culling; fall back to per-range when ejected, crash-opened, panel-detached, or carrying exposed double-sided liners.
             if (!draw.carved && (draw.ejected || draw.crashActive || draw.shellOpened || draw.asset.draws.some(r => r.hasLiner))) continue
-            const p = draw.carved ? wholeCarved : wholeSolid
+            const p = draw.carved ? wholeCarved : (draw.nearFade ? wholeNearFade : wholeSolid)
             if (!p) continue
             const charts = vertexChartsOf(draw.asset)
             if (!charts) continue
@@ -1520,9 +1545,12 @@ export async function createHeroRenderer(
         const blended = glass && (kind === 'colour' || kind === 'colourVel')
         const firstStage: GlassStage = blended ? 1 : 0
         const solidPipes: Partial<Record<string, GPURenderPipeline>> = {}
+        const nearFadePipes: Partial<Record<string, GPURenderPipeline>> = {}
         const carvedPipes: (GPURenderPipeline | undefined)[] = []
         const solidPipe = (cull: GPUCullMode, stage: GlassStage = 0) =>
           solidPipes[cull + stage] ??= pipe(kind,format,mirrored,false,debug,sceneLight,0,detailOn,true,cull,stage)
+        const nearFadePipe = (cull: GPUCullMode, stage: GlassStage = 0) =>
+          nearFadePipes[cull + stage] ??= pipe(kind,format,mirrored,false,debug,sceneLight,0,detailOn,false,cull,stage)
         const carvedPipe = (stage: GlassStage = 0) =>
           carvedPipes[stage] ??= pipe(kind,format,mirrored,false,debug,sceneLight,side,detailOn,false,'none',stage)
         // Far-side panes (side 1) are the back faces, so front faces are culled; near-side panes (side 2) the reverse.
@@ -1532,6 +1560,7 @@ export async function createHeroRenderer(
           if (glass && draw.opaqueGlass) continue
           if (wholeSkipped.has(draw)) continue
           const useCarved = kind === 'probe' || draw.carved
+          const intactPipe = draw.nearFade ? nearFadePipe : solidPipe
           let groupBound = false
           for (const [k,range] of draw.asset.draws.entries()) {
             if ((range.layer === 1 && !draw.opaqueGlass) !== glass) continue
@@ -1540,14 +1569,14 @@ export async function createHeroRenderer(
             if (useCarved) {
               targetPipe = carvedPipe(firstStage)
             } else if (glass) {
-              targetPipe = solidPipe(paneCull,firstStage)
+              targetPipe = intactPipe(paneCull,firstStage)
             } else {
               const allDouble = Boolean(range.allDoubleSided || draw.ejected || draw.shellOpened || (draw.crashActive && range.allCrashOpenable))
               const anyDouble = Boolean(range.doubleSided || draw.ejected || draw.shellOpened || (draw.crashActive && range.hasCrashOpenable))
               if (allDouble) {
-                targetPipe = solidPipe('none')
+                targetPipe = intactPipe('none')
               } else if (!anyDouble) {
-                targetPipe = solidPipe('back')
+                targetPipe = intactPipe('back')
               } else {
                 // Mixed range (single-sided exterior + double-sided liner/crash-opened triangles): use per-fragment face test.
                 targetPipe = carvedPipe()
@@ -1568,7 +1597,7 @@ export async function createHeroRenderer(
             if (rangeCarved) drawn.carvedCalls++; else drawn.solidCalls++
             if (blended) {
               // Bind groups and vertex buffers outlive a pipeline change: the add reuses them.
-              bindPipe(useCarved ? carvedPipe(2) : solidPipe(paneCull,2))
+              bindPipe(useCarved ? carvedPipe(2) : intactPipe(paneCull,2))
               pass.drawIndexed(range.count,1,range.first)
               drawn.calls++; drawn.triangles += range.count / 3
               if (rangeCarved) drawn.carvedCalls++; else drawn.solidCalls++

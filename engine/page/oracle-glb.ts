@@ -12,7 +12,7 @@ import { VELOCITY_FORMAT, VIS_NORMAL_FORMAT, type OverlayTemporal, type View } f
 import type { Piece } from './pieces.ts'
 import { VEHICLE_LAMP_GLOW_WGSL } from './lights.ts'
 import { CRASH_SHADING_WGSL } from './crash-field.ts'
-import { HUSK_MIN_ROUGHNESS, HUSK_PBR_WGSL } from './husk-materials.ts'
+import { HUSK_MIN_ROUGHNESS, HUSK_PBR_WGSL, VEHICLE_NEAR_FADE_END, VEHICLE_NEAR_FADE_START } from './husk-materials.ts'
 import { TUBE_LIGHTS_EVAL_WGSL, TUBE_LIGHTS_STRUCT } from './tube-lights.ts'
 import { WORKBENCH_KNOBS_STRUCT } from './workbench-knobs.ts'
 import { createNormalOctGpu, NORMAL_OCT_WGSL, normalSourceSize } from './normal-oct.ts'
@@ -271,7 +271,7 @@ export const CAR_REC_PLANES_OFFSET = 52
 export const CAR_REC_OCC_OFFSET = 68
 export const CAR_REC_CRASH_OFFSET = 72
 
-export const litWgsl = (instanced: boolean) => /* wgsl */ `
+export const litWgsl = (instanced: boolean, preview = false) => /* wgsl */ `
 const PI = 3.14159265;
 const HUSK_MIN_ROUGH = ${HUSK_MIN_ROUGHNESS};
 override ROLE_DEBUG: bool = false;
@@ -469,7 +469,8 @@ fn litShade(in: LitV, front: bool, rimStatus: u32) -> vec3f {
   let isWheel = wheel > 0.5 && wheel < 1.5;
   let isCabin = wheel > 1.5;
   let paintMask = select(mat.r * (1.0 - smooth_), 0.0, isWheel || isCabin);
-  var baseCol0 = litBaseAlbedo(in, mask, mat);
+  ${preview ? `let surface = workbenchSurface(in, mask, mat);
+  var baseCol0 = surface.albedo;` : 'var baseCol0 = litBaseAlbedo(in, mask, mat);'}
   // Every layer below (diffuse, base specular, coat, softboxes, tubes) reads this one normal, so with a normal map the
   // coat follows the baked surface rather than the low mesh's triangle-sized kinks.
   let tn = nrmOctSample(normalTex, in.uv) * vec3f(1.0, u.material.y, 1.0);
@@ -496,7 +497,7 @@ fn litShade(in: LitV, front: bool, rimStatus: u32) -> vec3f {
 
   // Per-pixel PBR material (litMaterial: R paintMask, G rough, B metal, A coat) + optional per-instance finish override.
   let finishOn = in.paintFinish.w > 0.5 && paintMask > 0.5;
-  let rawRough = select(mat.g, in.paintFinish.x, finishOn);
+  let rawRough = select(${preview ? 'surface.roughness' : 'mat.g'}, in.paintFinish.x, finishOn);
   let rawMetal = select(mat.b, in.paintFinish.y, finishOn);
   let rawCoat = select(mat.a, in.paintFinish.z, finishOn);
   let flakeGain = select(0.0, clamp(in.paintFinish.w - 1.0, 0.0, 1.0), finishOn);
@@ -580,7 +581,7 @@ fn litShade(in: LitV, front: bool, rimStatus: u32) -> vec3f {
   let vh = max(dot(v, h), 0.0);
 
   // Calibrated automotive metallic view-angle flop + true metallic Fresnel F0 = mix(0.04, baseCol, metal).
-  let baseCol = huskMetallicFlop(baseCol0, nv, metal, paintMask, flakeGain);
+  let baseCol = huskMetallicFlop(baseCol0, nv, metal, ${preview ? 'select(paintMask, 0.0, surface.recoloured)' : 'paintMask'}, flakeGain);
   let f0 = mix(dielectricCoat, baseCol, metal);
   let flakeGlint = huskMetallicFlakeSparkle(in.localPos, localFw, nh, metal, paintMask, flakeGain);
 
@@ -677,16 +678,16 @@ fn litCarveStatus(in: LitV) -> u32 {
   return LitVelOut(vec4f(litShade(in, front, 0u), 1.0), litMotion(in));
 }
 
-// Carved/cleaved/reflected entry points with clip plane, analytic Cleave planes, and coarse 10 cm occupancy culling.
+// Carved/cleaved/reflected entry points with clip plane, analytic Cleave planes, coarse 10 cm occupancy culling, and camera-near dither fade.
 @fragment fn fs_lit(in: LitV, @builtin(front_facing) front: bool) -> @location(0) vec4f {
   let status = litCarveStatus(in);
-  if (status == 0u) { discard; }
+  if (status == 0u || cameraNearDitherDiscard(in.position.xy, length(in.world - u.eye.xyz), ${VEHICLE_NEAR_FADE_END.toFixed(1)}, ${VEHICLE_NEAR_FADE_START.toFixed(1)})) { discard; }
   return vec4f(litShade(in, front, status), 1.0);
 }
 
 @fragment fn fs_lit_vel(in: LitV, @builtin(front_facing) front: bool) -> LitVelOut {
   let status = litCarveStatus(in);
-  if (status == 0u) { discard; }
+  if (status == 0u || cameraNearDitherDiscard(in.position.xy, length(in.world - u.eye.xyz), ${VEHICLE_NEAR_FADE_END.toFixed(1)}, ${VEHICLE_NEAR_FADE_START.toFixed(1)})) { discard; }
   return LitVelOut(vec4f(litShade(in, front, status), 1.0), litMotion(in));
 }
 
@@ -711,13 +712,13 @@ fn litCarvedRimAlbedo(in: LitV, baseCol: vec3f, rimStatus: u32, isGlass: bool) -
 }
 
 @fragment fn fs_aux(in: LitV) -> @location(0) vec4f {
-  let albedo = litBaseAlbedo(in, litMask(in.uv), litMaterial(in.uv));
+  let albedo = ${preview ? 'workbenchSurface(in, litMask(in.uv), litMaterial(in.uv)).albedo' : 'litBaseAlbedo(in, litMask(in.uv), litMaterial(in.uv))'};
   return vec4f(clamp(albedo, vec3f(0.25), vec3f(1.0)), 0.0);
 }
 
 @fragment fn fs_aux_carved(in: LitV) -> @location(0) vec4f {
   let status = litCarveStatus(in);
-  if (status == 0u) { discard; }
+  if (status == 0u || cameraNearDitherDiscard(in.position.xy, length(in.world - u.eye.xyz), ${VEHICLE_NEAR_FADE_END.toFixed(1)}, ${VEHICLE_NEAR_FADE_START.toFixed(1)})) { discard; }
   let mask = litMask(in.uv);
   let baseAlbedo = litBaseAlbedo(in, mask, litMaterial(in.uv));
   let albedo = litCarvedRimAlbedo(in, baseAlbedo, status, mask.r >= 0.5);
