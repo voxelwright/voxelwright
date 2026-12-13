@@ -34,6 +34,11 @@ import {
 import type { VehicleLampAt } from './lights.ts'
 import type { Piece } from './pieces.ts'
 import type { DynamicShadows } from './dynamic-shadows.ts'
+import type { HiZSnapshot } from './hiz-cull.ts'
+import {
+  createHuskIndirectCuller, createHuskMegaSlabs, extractHuskFrustumPlanes,
+  HUSK_BATCH_META_WORDS, HUSK_CULL_INST_WORDS, HUSK_DRAW_TEMPLATE_WORDS, HUSK_MAT_WORDS,
+} from './husk-cull.ts'
 import { FAR, NEAR } from '../probe/gpu.ts'
 
 type V3 = readonly [number, number, number]
@@ -62,6 +67,10 @@ export interface HuskStreet extends HuskStreetPass {
   /** Pre-warms lit, glass, and aux pipelines one per turn at boot so neither boot nor first visible mesh draw stalls mid-frame. */
   warm(format: GPUTextureFormat): Promise<void>
   prepare(input: HuskStreetInput): boolean
+  /** Dispatches GPU frustum + Reversed-Z Hi-Z culling and mega-slab sync before `record` (#1495). */
+  dispatchCull(encoder: GPUCommandEncoder, hiz?: HiZSnapshot | null): boolean
+  /** Enables or disables GPU-driven culling + `drawIndexedIndirect` (default true when supported; false forces legacy direct path for A/B benchmarks). */
+  gpuIndirectEnabled: boolean
   record(pass: GPURenderPassEncoder): void
   recordGlass(pass: GPURenderPassEncoder): void
   recordAux(pass: GPURenderPassEncoder): void
@@ -155,6 +164,8 @@ interface ModelSlot {
   cars: GPUBuffer | null
   carCap: number
   recs: Float32Array
+  /** Packed anchor-relative bounds per batched car slot (`[cx, cy, cz, rad, minX, minY, minZ, maxX, maxY, maxZ]`) for GPU culling (#1495). */
+  bounds: Float32Array
   readonly groups: Map<HuskTextureSet, { group: GPUBindGroup; version: number }>
   specialGroups: WeakMap<GPUTextureView, WeakMap<GPUTextureView, Map<HuskTextureSet, { group: GPUBindGroup; version: number }>>>
   shadowCars: GPUBuffer | null
@@ -237,6 +248,7 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
       cars: null,
       carCap: 0,
       recs: new Float32Array(0),
+      bounds: new Float32Array(0),
       groups: new Map(),
       specialGroups: new WeakMap(),
       shadowCars: null,
@@ -267,19 +279,48 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
   let occEpoch = 0
   let velocity = false, auxFrames = 0
   let drawsNow = 0, solidDrawsNow = 0, carvedDrawsNow = 0, trianglesNow = 0, queueBytes = 0
+  let indirectDrawsNow = 0, directDrawsNow = 0, hizActiveNow = false
   let shadowCastersNow = 0, shadowDrawsNow = 0
   let shadowCascadeGroupsNow: readonly [GPUBindGroup, GPUBindGroup] | null = null
   const shadowAnchor: [number, number, number] = [0, 0, 0]
   let uploadCursor = 0
   let unloaded = false
+  let gpuIndirectEnabled = true
+  let indirectDispatched = false
   let active: {
     litSolid: GPURenderPipeline
+    litSolidIndirect: GPURenderPipeline
     litCarved: GPURenderPipeline
     glassSolid: GPURenderPipeline
+    glassSolidIndirect: GPURenderPipeline
     glassCarved: GPURenderPipeline
     world: GPUBindGroup
   } | null = null
   let drawInput: HuskStreetInput | null = null
+
+  const megaSlabs = createHuskMegaSlabs(device)
+  const culler = createHuskIndirectCuller(device)
+  const visAlignSlots = Math.max(256, device.limits?.minStorageBufferOffsetAlignment ?? 256) >>> 3
+  let megaCars: GPUBuffer | null = null
+  let megaCarLimit = 0
+  let megaCarsVersion = 0
+  let megaRecs = new Float32Array(0)
+  let cullInstF32 = new Float32Array(64 * HUSK_CULL_INST_WORDS)
+  let cullInstU32 = new Uint32Array(cullInstF32.buffer)
+  let cullBatchU32 = new Uint32Array(32 * HUSK_BATCH_META_WORDS)
+  let cullTmplU32 = new Uint32Array(64 * HUSK_DRAW_TEMPLATE_WORDS)
+  let cullTmplI32 = new Int32Array(cullTmplU32.buffer)
+  let cullMatF32 = new Float32Array(32 * HUSK_MAT_WORDS)
+  const frustumPlanes = new Float32Array(24)
+  const scheduledOpaqueDraws: { drawSlot: number; visByteOffset: number; set: HuskTextureSet }[] = []
+  let scheduledOpaqueCount = 0
+  let scheduledGlassSlots = new Uint32Array(64)
+  let scheduledGlassOffsets = new Uint32Array(64)
+  let scheduledGlassCount = 0
+  const dynOffsetScratch: [number] = [0]
+  const zeroDynOffset: readonly [number] = [0]
+  const megaOpaqueGroups = new Map<HuskTextureSet, { group: GPUBindGroup; setVer: number; bufVer: number; carsVer: number }>()
+  let megaGlassGroup: { group: GPUBindGroup; bufVer: number; carsVer: number } | null = null
 
   const words = new Float32Array(LIT_WORDS)
   const vp = new Float32Array(16), prevVp = new Float32Array(16), world = new Float32Array(16), prevWorld = new Float32Array(16)
@@ -317,8 +358,65 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
       { binding: 9, resource: occView ?? gpu.dummyOccView },
       { binding: 10, resource: crashView ?? gpu.dummyCrashView },
       { binding: 11, resource: gpu.crashSampler },
+      { binding: 12, resource: { buffer: gpu.dummyVisibleIds } },
+      { binding: 13, resource: { buffer: gpu.dummyMaterials } },
     ] })
     cache.set(set, { group, version: set.version })
+    return group
+  }
+
+  const megaOpaqueGroupFor = (set: HuskTextureSet, input: HuskStreetInput): GPUBindGroup => {
+    const bufVer = culler.bufferVersion
+    const hit = megaOpaqueGroups.get(set)
+    if (hit && hit.setVer === set.version && hit.bufVer === bufVer && hit.carsVer === megaCarsVersion) return hit.group
+    const group = device.createBindGroup({
+      label: 'husk-mega-opaque-bg',
+      layout: gpu.bindLayout,
+      entries: [
+        { binding: 0, resource: { buffer: uniform } },
+        { binding: 1, resource: set.colour },
+        { binding: 2, resource: gpu.sampler },
+        { binding: 3, resource: { buffer: input.tubeLights } },
+        { binding: 4, resource: { buffer: input.knobs } },
+        { binding: 5, resource: set.normal },
+        { binding: 6, resource: set.mask },
+        { binding: 7, resource: { buffer: megaCars! } },
+        { binding: 8, resource: set.material },
+        { binding: 9, resource: gpu.dummyOccView },
+        { binding: 10, resource: gpu.dummyCrashView },
+        { binding: 11, resource: gpu.crashSampler },
+        { binding: 12, resource: { buffer: culler.visibleCarIdsBuffer!, offset: 0, size: culler.visibleSliceBytes } },
+        { binding: 13, resource: { buffer: culler.materialsBuffer! } },
+      ],
+    })
+    megaOpaqueGroups.set(set, { group, setVer: set.version, bufVer, carsVer: megaCarsVersion })
+    return group
+  }
+
+  const megaGlassGroupFor = (input: HuskStreetInput): GPUBindGroup => {
+    const bufVer = culler.bufferVersion
+    if (megaGlassGroup && megaGlassGroup.bufVer === bufVer && megaGlassGroup.carsVer === megaCarsVersion) return megaGlassGroup.group
+    const group = device.createBindGroup({
+      label: 'husk-mega-glass-bg',
+      layout: gpu.bindLayout,
+      entries: [
+        { binding: 0, resource: { buffer: uniform } },
+        { binding: 1, resource: gpu.noMaskView },
+        { binding: 2, resource: gpu.sampler },
+        { binding: 3, resource: { buffer: input.tubeLights } },
+        { binding: 4, resource: { buffer: input.knobs } },
+        { binding: 5, resource: gpu.flatView },
+        { binding: 6, resource: gpu.noMaskView },
+        { binding: 7, resource: { buffer: megaCars! } },
+        { binding: 8, resource: gpu.defaultMatView },
+        { binding: 9, resource: gpu.dummyOccView },
+        { binding: 10, resource: gpu.dummyCrashView },
+        { binding: 11, resource: gpu.crashSampler },
+        { binding: 12, resource: { buffer: culler.visibleCarIdsBuffer!, offset: 0, size: culler.visibleSliceBytes } },
+        { binding: 13, resource: { buffer: culler.materialsBuffer! } },
+      ],
+    })
+    megaGlassGroup = { group, bufVer, carsVer: megaCarsVersion }
     return group
   }
 
@@ -914,6 +1012,10 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
 
   function prepare(input: HuskStreetInput): boolean {
     active = null
+    indirectDispatched = false
+    indirectDrawsNow = 0
+    directDrawsNow = 0
+    hizActiveNow = false
     // Upload at most one slice per frame across all models (before early return so loads with no cars in view finish).
     sweepExpiredOcc()
     stepUploads()
@@ -934,7 +1036,11 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
     } else prevVp.set(vp)
 
     const globalsChanged = tube !== input.tubeLights || knobs !== input.knobs
-    if (globalsChanged) { tube = input.tubeLights; knobs = input.knobs }
+    if (globalsChanged) {
+      tube = input.tubeLights; knobs = input.knobs
+      megaOpaqueGroups.clear()
+      megaGlassGroup = null
+    }
 
     drawsNow = 0; solidDrawsNow = 0; carvedDrawsNow = 0; trianglesNow = 0
     for (let mi = 0; mi < models.length; mi++) {
@@ -971,6 +1077,7 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
         m.carCap = Math.max(64, 1 << Math.ceil(Math.log2(totalSlots)))
         m.cars = device.createBuffer({ label: `husk-street-cars-${m.name}`, size: m.carCap * CAR_REC_WORDS * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
         m.recs = new Float32Array(m.carCap * CAR_REC_WORDS)
+        m.bounds = new Float32Array(m.carCap * 10)
         m.groups.clear()
         m.specialGroups = new WeakMap()
       }
@@ -1072,6 +1179,24 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
         if (!needsCarved && !hasHidden && !crashEntry && !doorHinge) {
           const slotIdx = m.cursor[p.level]++
           writeRec(slotIdx, car, false, null)
+          // Anchor-relative world AABB + bounding sphere for GPU frustum & Hi-Z occlusion culling (#1495).
+          const [qx, qy, qz, qw] = car.rot
+          const r00 = 1 - 2 * (qy * qy + qz * qz), r10 = 2 * (qx * qy + qz * qw), r20 = 2 * (qx * qz - qy * qw)
+          const r01 = 2 * (qx * qy - qz * qw), r11 = 1 - 2 * (qx * qx + qz * qz), r21 = 2 * (qy * qz + qx * qw)
+          const r02 = 2 * (qx * qz + qy * qw), r12 = 2 * (qy * qz - qx * qw), r22 = 1 - 2 * (qx * qx + qy * qy)
+          const hx = car.size[0] * 0.5, hy = car.size[1] * 0.5, hz = car.size[2] * 0.5
+          const lx = hx - car.off[0], ly = hy - car.off[1], lz = hz - car.off[2]
+          const cx = car.pos[0] - origin[0] + r00 * lx + r01 * ly + r02 * lz
+          const cy = car.pos[1] - origin[1] + r10 * lx + r11 * ly + r12 * lz
+          const cz = car.pos[2] - origin[2] + r20 * lx + r21 * ly + r22 * lz
+          const ex = Math.abs(r00) * hx + Math.abs(r01) * hy + Math.abs(r02) * hz + 0.5
+          const ey = Math.abs(r10) * hx + Math.abs(r11) * hy + Math.abs(r12) * hz + 0.5
+          const ez = Math.abs(r20) * hx + Math.abs(r21) * hy + Math.abs(r22) * hz + 0.5
+          const bo = slotIdx * 10
+          m.bounds[bo] = cx; m.bounds[bo + 1] = cy; m.bounds[bo + 2] = cz
+          m.bounds[bo + 3] = Math.hypot(hx + 0.5, hy + 0.5, hz + 0.5)
+          m.bounds[bo + 4] = cx - ex; m.bounds[bo + 5] = cy - ey; m.bounds[bo + 6] = cz - ez
+          m.bounds[bo + 7] = cx + ex; m.bounds[bo + 8] = cy + ey; m.bounds[bo + 9] = cz + ez
         } else {
           const slotIdx = specialCursor++
           const doorSlotIdx = doorHinge ? specialCursor++ : -1
@@ -1135,8 +1260,10 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
     velocity = input.writeVelocity
     active = {
       litSolid: gpu.pipelineFor('lit-solid', input.format, input.writeVelocity),
+      litSolidIndirect: gpu.pipelineFor('lit-solid', input.format, input.writeVelocity, false, true),
       litCarved: gpu.pipelineFor('lit', input.format, input.writeVelocity),
       glassSolid: gpu.pipelineFor('glass-solid', input.format, input.writeVelocity),
+      glassSolidIndirect: gpu.pipelineFor('glass-solid', input.format, input.writeVelocity, false, true),
       glassCarved: gpu.pipelineFor('glass', input.format, input.writeVelocity),
       world: gpu.worldGroup(input.world),
     }
@@ -1144,9 +1271,215 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
     return true
   }
 
+  /**
+   * Consolidates ready model geometry into `HuskMegaSlabs`, packs batched intact street cars into one
+   * unified `megaCars` storage buffer + `huskMaterials` table, and dispatches GPU frustum + Reversed-Z
+   * Hi-Z culling (`cs_cull_husk` -> `cs_finalize_husk_indirect`) before `record` / `recordGlass` (#1495).
+   */
+  function dispatchCull(encoder: GPUCommandEncoder, hiz: HiZSnapshot | null = null): boolean {
+    indirectDispatched = false
+    indirectDrawsNow = 0
+    hizActiveNow = false
+    if (unloaded || !active || !drawInput || !gpuIndirectEnabled || !culler.ready) return false
+
+    let totalBatchedCars = 0
+    for (let mi = 0; mi < models.length; mi++) {
+      const m = models[mi]
+      if (!m.loaded || !m.shown.length) continue
+      for (let l = 0; l < HUSK_LEVEL_COUNT; l++) totalBatchedCars += m.countOf[l]
+    }
+    if (totalBatchedCars <= 0) return false
+
+    if (totalBatchedCars > megaCarLimit || !megaCars) {
+      if (megaCars) {
+        const old = megaCars
+        void device.queue.onSubmittedWorkDone().then(() => old.destroy(), () => old.destroy())
+      }
+      let nextLimit = 64
+      while (nextLimit < totalBatchedCars) nextLimit <<= 1
+      megaCarLimit = nextLimit
+      megaCars = device.createBuffer({
+        label: 'husk-mega-cars',
+        size: megaCarLimit * CAR_REC_WORDS * 4,
+        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+      })
+      megaRecs = new Float32Array(megaCarLimit * CAR_REC_WORDS)
+      megaCarsVersion++
+    }
+    if (cullInstF32.length < totalBatchedCars * HUSK_CULL_INST_WORDS) {
+      cullInstF32 = new Float32Array(megaCarLimit * HUSK_CULL_INST_WORDS)
+      cullInstU32 = new Uint32Array(cullInstF32.buffer)
+    }
+
+    // Material index 0: opaque textured draws (`useStorageTint = 0`).
+    cullMatF32[0] = 0; cullMatF32[1] = 0; cullMatF32[2] = 0; cullMatF32[3] = 0
+    cullMatF32[4] = 1; cullMatF32[5] = 1; cullMatF32[6] = 1; cullMatF32[7] = 0
+    let matCount = 1
+    const internGlassMat = (tint: readonly number[] | null | undefined): number => {
+      const r = tint?.[0] ?? 0.02, g = tint?.[1] ?? 0.025, b = tint?.[2] ?? 0.03, a = tint?.[3] ?? 0.75
+      for (let i = 1; i < matCount; i++) {
+        const mo = i * HUSK_MAT_WORDS
+        if (Math.abs(cullMatF32[mo] - r) < 1e-5 && Math.abs(cullMatF32[mo + 1] - g) < 1e-5 && Math.abs(cullMatF32[mo + 2] - b) < 1e-5 && Math.abs(cullMatF32[mo + 3] - a) < 1e-5) {
+          return i
+        }
+      }
+      const idx = matCount++
+      if (idx * HUSK_MAT_WORDS >= cullMatF32.length) {
+        const next = new Float32Array(cullMatF32.length * 2)
+        next.set(cullMatF32)
+        cullMatF32 = next
+      }
+      const mo = idx * HUSK_MAT_WORDS
+      cullMatF32[mo] = r; cullMatF32[mo + 1] = g; cullMatF32[mo + 2] = b; cullMatF32[mo + 3] = a
+      cullMatF32[mo + 4] = 1; cullMatF32[mo + 5] = 1; cullMatF32[mo + 6] = 1; cullMatF32[mo + 7] = 1
+      return idx
+    }
+
+    let megaCarCursor = 0
+    let instCursor = 0
+    let batchCount = 0
+    let drawCount = 0
+    let visSlotCursor = 0
+    let maxSliceSlots = visAlignSlots
+    scheduledOpaqueCount = 0
+    scheduledGlassCount = 0
+
+    for (let mi = 0; mi < models.length; mi++) {
+      const m = models[mi]
+      if (!m.loaded || !m.shown.length) continue
+      let readyMask = 0
+      for (let l = 0; l < HUSK_LEVEL_COUNT; l++) {
+        if (m.slice?.ready(l)) readyMask |= 1 << l
+      }
+      const alloc = megaSlabs.syncModel(
+        encoder,
+        m.name,
+        m.loaded.vertex,
+        m.loaded.frame,
+        m.loaded.index,
+        m.loaded.levelRanges,
+        readyMask,
+      )
+      if (!alloc) return false
+
+      for (let li = 0; li < m.loaded.levels.length; li++) {
+        const L = m.loaded.levels[li]
+        const n = m.countOf[L.level]
+        if (!n) continue
+        const firstSrc = m.firstOf[L.level]
+        const batchId = batchCount++
+        if (batchCount * HUSK_BATCH_META_WORDS > cullBatchU32.length) {
+          const next = new Uint32Array(cullBatchU32.length * 2)
+          next.set(cullBatchU32)
+          cullBatchU32 = next
+        }
+        const batchBase = visSlotCursor
+        const batchStrideSlots = Math.ceil(n / visAlignSlots) * visAlignSlots
+        if (batchStrideSlots > maxSliceSlots) maxSliceSlots = batchStrideSlots
+        visSlotCursor += batchStrideSlots
+        const bo = batchId * HUSK_BATCH_META_WORDS
+        cullBatchU32[bo] = batchBase
+        cullBatchU32[bo + 1] = n
+        cullBatchU32[bo + 2] = 0
+        cullBatchU32[bo + 3] = 0
+
+        megaRecs.set(
+          m.recs.subarray(firstSrc * CAR_REC_WORDS, (firstSrc + n) * CAR_REC_WORDS),
+          megaCarCursor * CAR_REC_WORDS,
+        )
+        for (let k = 0; k < n; k++) {
+          const srcSlot = firstSrc + k
+          const sb = srcSlot * 10
+          const io = (instCursor++) * HUSK_CULL_INST_WORDS
+          cullInstF32[io] = m.bounds[sb]; cullInstF32[io + 1] = m.bounds[sb + 1]; cullInstF32[io + 2] = m.bounds[sb + 2]; cullInstF32[io + 3] = m.bounds[sb + 3]
+          cullInstF32[io + 4] = m.bounds[sb + 4]; cullInstF32[io + 5] = m.bounds[sb + 5]; cullInstF32[io + 6] = m.bounds[sb + 6]; cullInstF32[io + 7] = 0
+          cullInstF32[io + 8] = m.bounds[sb + 7]; cullInstF32[io + 9] = m.bounds[sb + 8]; cullInstF32[io + 10] = m.bounds[sb + 9]; cullInstF32[io + 11] = 0
+          cullInstU32[io + 12] = (megaCarCursor + k) >>> 0
+          cullInstU32[io + 13] = batchId >>> 0
+          cullInstU32[io + 14] = 0
+          cullInstU32[io + 15] = 0
+        }
+        megaCarCursor += n
+
+        for (let di = 0; di < L.draws.length; di++) {
+          const d = L.draws[di]
+          const drawSlot = drawCount++
+          if (drawCount * HUSK_DRAW_TEMPLATE_WORDS > cullTmplU32.length) {
+            const next = new Uint32Array(cullTmplU32.length * 2)
+            next.set(cullTmplU32)
+            cullTmplU32 = next
+            cullTmplI32 = new Int32Array(cullTmplU32.buffer)
+          }
+          let firstInstBase = batchBase
+          let matIdx = 0
+          if (d.glass) {
+            matIdx = internGlassMat(d.tint)
+            firstInstBase = visSlotCursor
+            visSlotCursor += batchStrideSlots
+            if (scheduledGlassCount >= scheduledGlassSlots.length) {
+              const nextSlots = new Uint32Array(scheduledGlassSlots.length * 2)
+              nextSlots.set(scheduledGlassSlots)
+              scheduledGlassSlots = nextSlots
+              const nextOffsets = new Uint32Array(scheduledGlassOffsets.length * 2)
+              nextOffsets.set(scheduledGlassOffsets)
+              scheduledGlassOffsets = nextOffsets
+            }
+            scheduledGlassSlots[scheduledGlassCount] = drawSlot
+            scheduledGlassOffsets[scheduledGlassCount] = (firstInstBase * 8) >>> 0
+            scheduledGlassCount++
+          } else {
+            const recIdx = scheduledOpaqueCount++
+            const byteOff = (firstInstBase * 8) >>> 0
+            if (recIdx < scheduledOpaqueDraws.length) {
+              scheduledOpaqueDraws[recIdx].drawSlot = drawSlot
+              scheduledOpaqueDraws[recIdx].visByteOffset = byteOff
+              scheduledOpaqueDraws[recIdx].set = d.set
+            } else {
+              scheduledOpaqueDraws.push({ drawSlot, visByteOffset: byteOff, set: d.set })
+            }
+          }
+          const to = drawSlot * HUSK_DRAW_TEMPLATE_WORDS
+          cullTmplU32[to] = d.indexCount >>> 0
+          cullTmplU32[to + 1] = (alloc.firstIndex + d.firstIndex) >>> 0
+          cullTmplI32[to + 2] = alloc.baseVertex | 0
+          cullTmplU32[to + 3] = batchId >>> 0
+          cullTmplU32[to + 4] = firstInstBase >>> 0
+          cullTmplU32[to + 5] = matIdx >>> 0
+          cullTmplU32[to + 6] = 0
+          cullTmplU32[to + 7] = 0
+        }
+      }
+    }
+
+    if (drawCount <= 0 || instCursor <= 0) return false
+    device.queue.writeBuffer(megaCars, 0, megaRecs.buffer, 0, megaCarCursor * CAR_REC_WORDS * 4)
+    extractHuskFrustumPlanes(frustumPlanes, vp)
+    culler.upload(
+      vp,
+      frustumPlanes,
+      cullInstF32,
+      instCursor,
+      cullBatchU32,
+      batchCount,
+      cullTmplU32,
+      drawCount,
+      visSlotCursor,
+      maxSliceSlots,
+      cullMatF32,
+      matCount,
+      hiz,
+    )
+    indirectDispatched = culler.dispatch(encoder, hiz)
+    if (indirectDispatched) {
+      indirectDrawsNow = drawCount
+      hizActiveNow = Boolean(hiz)
+    }
+    return indirectDispatched
+  }
+
   /** Draws one special (crumpled, range-skipped, open-door, or carved) car using v3 `(part, pane, anim?)` ranges. */
   function drawSpecial(pass: GPURenderPassEncoder, m: ModelSlot, item: SpecialDraw, d: HuskDraw) {
-    pass.setBindGroup(0, groupFor(m, d.set, drawInput!, item.occEntry?.view ?? null, item.crashEntry?.view ?? null))
+    pass.setBindGroup(0, groupFor(m, d.set, drawInput!, item.occEntry?.view ?? null, item.crashEntry?.view ?? null), zeroDynOffset)
     if (item.doorInstance >= 0 && d.hasDoorFL && d.ranges && d.ranges.length > 0) {
       const bodySpans = huskVisibleRanges(d.ranges, item.partMask, item.shatteredGlass, rangeScratch, HUSK_ANIM_BODY)
       for (let s = 0; s < bodySpans.length; s++) {
@@ -1174,6 +1507,74 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
     pass.setBindGroup(1, active.world)
     let bound: GPURenderPipeline | null = null
     const usePipe = (p: GPURenderPipeline) => { if (bound !== p) { pass.setPipeline(p); bound = p } }
+    const useIndirect = indirectDispatched && megaSlabs.vertex !== null && megaSlabs.frame !== null && megaSlabs.index !== null && culler.indirectBuffer !== null
+    if (useIndirect) {
+      // GPU-driven mega-slab + drawIndexedIndirect path (#1495): ONE vertex/frame/index bind across all models & LODs.
+      const indirectPipe = glass
+        ? active.glassSolidIndirect
+        : (solidPipe === active.litSolid ? active.litSolidIndirect : gpu.pipelineFor('aux', VIS_NORMAL_FORMAT, false, false, true))
+      pass.setVertexBuffer(0, megaSlabs.vertex!)
+      pass.setVertexBuffer(1, megaSlabs.frame!)
+      pass.setIndexBuffer(megaSlabs.index!, 'uint32')
+      if (glass) {
+        if (scheduledGlassCount > 0) {
+          usePipe(indirectPipe)
+          const glassBg = megaGlassGroupFor(drawInput)
+          for (let di = 0; di < scheduledGlassCount; di++) {
+            dynOffsetScratch[0] = scheduledGlassOffsets[di]
+            pass.setBindGroup(0, glassBg, dynOffsetScratch)
+            pass.drawIndexedIndirect(culler.indirectBuffer!, scheduledGlassSlots[di] * 20)
+          }
+        }
+      } else if (scheduledOpaqueCount > 0) {
+        usePipe(indirectPipe)
+        let lastSet: HuskTextureSet | null = null
+        let lastOff = -1
+        for (let di = 0; di < scheduledOpaqueCount; di++) {
+          const item = scheduledOpaqueDraws[di]
+          if (item.set !== lastSet || item.visByteOffset !== lastOff) {
+            dynOffsetScratch[0] = item.visByteOffset
+            pass.setBindGroup(0, megaOpaqueGroupFor(item.set, drawInput), dynOffsetScratch)
+            lastSet = item.set
+            lastOff = item.visByteOffset
+          }
+          pass.drawIndexedIndirect(culler.indirectBuffer!, item.drawSlot * 20)
+        }
+      }
+      // Special per-car draws (detached breakaway panels, open doors, crumpled crash grids, cleaved/carved) only when present.
+      for (let mi = 0; mi < models.length; mi++) {
+        const m = models[mi]
+        if (!m.loaded || (!m.solidRangeDraws.length && !m.carvedDrawsList.length)) continue
+        pass.setVertexBuffer(0, m.loaded.vertex)
+        pass.setVertexBuffer(1, m.loaded.frame)
+        pass.setIndexBuffer(m.loaded.index, 'uint32')
+        for (let si = 0; si < m.solidRangeDraws.length; si++) {
+          const item = m.solidRangeDraws[si]
+          const L = m.loaded.levels.find((x) => x.level === item.level)
+          if (!L) continue
+          usePipe(solidPipe)
+          for (let di = 0; di < L.draws.length; di++) {
+            const d = L.draws[di]
+            if (d.glass !== glass) continue
+            drawSpecial(pass, m, item, d)
+            directDrawsNow++
+          }
+        }
+        for (let ci = 0; ci < m.carvedDrawsList.length; ci++) {
+          const item = m.carvedDrawsList[ci]
+          const L = m.loaded.levels.find((x) => x.level === item.level)
+          if (!L) continue
+          usePipe(carvedPipe)
+          for (let di = 0; di < L.draws.length; di++) {
+            const d = L.draws[di]
+            if (d.glass !== glass) continue
+            drawSpecial(pass, m, item, d)
+            directDrawsNow++
+          }
+        }
+      }
+      return
+    }
     for (let mi = 0; mi < models.length; mi++) {
       const m = models[mi]
       if (!m.loaded || !m.shown.length) continue
@@ -1189,8 +1590,9 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
         for (let di = 0; di < L.draws.length; di++) {
           const d = L.draws[di]
           if (d.glass !== glass) continue
-          pass.setBindGroup(0, groupFor(m, d.set, drawInput))
+          pass.setBindGroup(0, groupFor(m, d.set, drawInput), zeroDynOffset)
           pass.drawIndexed(d.indexCount, n, d.firstIndex, 0, m.firstOf[L.level])
+          directDrawsNow++
         }
       }
       // 2. Early-Z solid per-range draws (detached breakaway panels & shattered windows, still zero discard).
@@ -1203,6 +1605,7 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
           const d = L.draws[di]
           if (d.glass !== glass) continue
           drawSpecial(pass, m, item, d)
+          directDrawsNow++
         }
       }
       // 3. Carved/cleaved draws (analytic Cleave planes + optional coarse 10 cm occupancy).
@@ -1215,6 +1618,7 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
           const d = L.draws[di]
           if (d.glass !== glass) continue
           drawSpecial(pass, m, item, d)
+          directDrawsNow++
         }
       }
     }
@@ -1238,7 +1642,11 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
       throw new Error(`husk pack ${modelName} (${chosenUrl}) allocates ${(gpuBytes / 1e6).toFixed(2)} MB GPU, over ${(HUSK_PHONE_MAX_BYTES / 1e6).toFixed(0)} MB phone budget`)
     }
     const slot = byName.get(modelName) ?? makeSlot(modelName)
-    if (slot.loaded) gpu.destroy(slot.loaded)
+    if (slot.loaded) {
+      gpu.destroy(slot.loaded)
+      megaOpaqueGroups.clear()
+    }
+    megaSlabs.releaseModel(modelName)
     slot.shown.length = 0
     slot.activeCars.length = 0
     slot.planned.length = 0
@@ -1308,6 +1716,11 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
       m.gpuBytes = 0
     }
     gpu.destroyShadow()
+    megaSlabs.destroy()
+    culler.destroy()
+    megaCars?.destroy(); megaCars = null; megaCarLimit = 0
+    megaOpaqueGroups.clear()
+    megaGlassGroup = null
     shadowCascadeGroupsNow = null
     uniform.destroy()
     queueBytes = 0
@@ -1370,12 +1783,30 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
       await new Promise<void>((r) => setTimeout(r, 0))
       if (unloaded) return
       gpu.shadowPipelineFor('carved')
+      await culler.warm()
+      if (unloaded) return
+      gpu.pipelineFor('lit-solid', format, true, false, true)
+      await new Promise<void>((r) => setTimeout(r, 0))
+      if (unloaded) return
+      gpu.pipelineFor('lit-solid', format, false, false, true)
+      await new Promise<void>((r) => setTimeout(r, 0))
+      if (unloaded) return
+      gpu.pipelineFor('glass-solid', format, true, false, true)
+      await new Promise<void>((r) => setTimeout(r, 0))
+      if (unloaded) return
+      gpu.pipelineFor('glass-solid', format, false, false, true)
+      await new Promise<void>((r) => setTimeout(r, 0))
+      if (unloaded) return
+      gpu.pipelineFor('aux', VIS_NORMAL_FORMAT, false, false, true)
     },
     collect,
     collectAll,
     castShadows,
     recordShadow,
     prepare,
+    dispatchCull,
+    get gpuIndirectEnabled() { return gpuIndirectEnabled },
+    set gpuIndirectEnabled(v: boolean) { gpuIndirectEnabled = Boolean(v) },
     record(pass) {
       if (!active) return
       draw(pass, false, active.litSolid, active.litCarved)
@@ -1434,6 +1865,12 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
         draws: drawsNow,
         solidDraws: solidDrawsNow,
         carvedDraws: carvedDrawsNow,
+        indirectDraws: indirectDrawsNow,
+        directDraws: directDrawsNow,
+        megaSlabBytes: megaSlabs.bytes,
+        hizActive: hizActiveNow,
+        cullReady: culler.ready,
+        cullError: culler.error,
         shadowCasters: shadowCastersNow,
         shadowDraws: shadowDrawsNow,
         pipelines: gpu.pipelines.size,

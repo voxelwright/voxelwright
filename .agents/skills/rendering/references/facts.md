@@ -31,7 +31,7 @@ beam (quarter size), visibility, then `marchGraph` (`render-graph.ts`, aliasing 
 scratch textures onto 3 physical pooled `GPUTexture`s across GTAO, half-size G-buffer, GI, ReSTIR, and compacted split
 reflections `cs_refl_classify` -> indirect `cs_refl_trace` -> `cs_refl_denoise`, off on phones), shade (render size:
 colour, velocity, normals, panes) + auto-merged `march-neon`/`march-sdf-clay`; far model, cloud composite, marine fog,
-water, grass, rubble; one overlay pass (`OVERLAY_STAGES`: under, tracks, wheels, pieces, signs, people, catenary-wires,
+water, grass, rubble; pre-overlay `overlayGraph` GPU culling (`hiz-build` conservative Reversed-Z `r32float` min-depth pyramid from `to.depth` -> `pieces-gpu-cull` mega-slab `drawIndirect` + `husk-gpu-cull` mega-slab `drawIndexedIndirect` with storage-buffer material tables and baseline-safe `firstInstance = 0` + dynamic storage offsets); one overlay pass (`OVERLAY_STAGES`: under, tracks, wheels, pieces, signs, people, catenary-wires,
 crumbs, then glass — with podium reflections recorded into the same main encoder via ring/dynamic uniform offsets and
 zero mid-frame `queue.submit()`); auto-merged `runOverlayAux` and `post-overlay` (`post-puffs`, `post-combat`,
 `post-froxel`) via `overlayGraph`; spells; velocity patch and TAA (output at canvas size); `glow.ts` bloom, tone map,

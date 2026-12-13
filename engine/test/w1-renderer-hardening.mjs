@@ -2,7 +2,7 @@
 //   1. `march.ts` `createAuxCache`: true LRU eviction & active/pinned MRT protection on phones (`max = 2`).
 //   2. `glow.ts`: 8-state composite mask arrays (`0..7`), `destroy()` releasing `runeTex` + `fxPass.block`,
 //      and non-exclusive Look Theme + transient FX + skyscraper portal composition.
-//   3. `pieces.ts` & `pillars-loop.ts`: zero write-only GPU indirect culler compute passes and no live BVH loop.
+//   3. `pieces.ts` & `pillars-loop.ts`: GPU culler is genuinely consumed by `drawIndirect` (never write-only) and no live BVH loop.
 //   4. Shader/numerics hardening (`fog.ts`, `crumbs.ts`, `march.ts`, `lights.ts`, `water.ts`) and `tier2.ts` cloning guard.
 //
 //   node engine/test/w1-renderer-hardening.mjs
@@ -245,11 +245,13 @@ console.log('2. glow.ts 8-state mask pipes, destroy() cleanup & non-exclusive co
   check(Boolean(runeTex?.destroyed) && Boolean(fxBlock?.destroyed), `glow.destroy() releases runeTex (destroyed=${runeTex?.destroyed}) and fxPass.block (destroyed=${fxBlock?.destroyed})`)
 }
 
-// ── 3. pieces.ts removes write-only GPU indirect culler compute pass ──
-console.log('3. pieces.ts removes write-only GPU indirect culler compute pass')
+// ── 3. pieces.ts GPU culler is genuinely consumed by drawIndirect (#1495, never write-only #1491) ──
+console.log('3. pieces.ts GPU indirect culler is consumed by drawIndirect (never write-only)')
 {
   let computePipesCreated = 0
   let computePassesBegun = 0
+  let indirectDraws = 0
+  let directDraws = 0
   const mockBuf = () => ({ destroy: () => {} })
   const mockTex = () => ({ createView: () => ({}), destroy: () => {} })
   const device = {
@@ -283,20 +285,35 @@ console.log('3. pieces.ts removes write-only GPU indirect culler compute pass')
     panes: () => ({}),
   }
   const pSys = await pieces(device, 'rg11b10ufloat', mockMarch)
+  await new Promise((r) => setTimeout(r, 0))
   const faces = new Uint32Array([0, 1])
   for (let i = 0; i < 32; i++) {
     const piece = pSys.add({ faces, size: [4, 4, 4], com: [2, 2, 2], low: [0, 0, 0] }, true)
     piece.pos = [i * 10, 5, -50]
   }
   const encoder = {
-    beginComputePass: () => { computePassesBegun++; return { setPipeline() {}, setBindGroup() {}, dispatchWorkgroups() {}, end() {} } },
-    beginRenderPass: () => ({ setViewport() {}, setScissorRect() {}, setPipeline() {}, setBindGroup() {}, setVertexBuffer() {}, draw() {}, end() {} }),
+    copyBufferToBuffer: () => {},
+    beginComputePass: () => {
+      computePassesBegun++
+      return { setPipeline() {}, setBindGroup() {}, dispatchWorkgroups() {}, dispatchWorkgroupsIndirect() {}, end() {} }
+    },
+    beginRenderPass: () => ({
+      setViewport() {}, setScissorRect() {}, setPipeline() {}, setBindGroup() {}, setVertexBuffer() {},
+      draw() { directDraws++ },
+      drawIndirect() { indirectDraws++ },
+      end() {},
+    }),
   }
   const target = { size: [1280, 720], allocSize: [1280, 720], color: {}, depth: {}, format: 'rg11b10ufloat' }
   const view = { eye: [0, 5, 0], forward: [0, 0, -1], right: [1, 0, 0], up: [0, 1, 0], tanHalf: 0.7 }
   pSys.draw(encoder, target, view, [0, 1, 0])
-  check(computePipesCreated === 0, `pieces.ts creates 0 indirect-culler compute pipelines (got ${computePipesCreated})`)
-  check(computePassesBegun === 0, `pieces.ts dispatches 0 GPU compute cull passes for 32 pieces (got ${computePassesBegun})`)
+  check(computePipesCreated === 2, `pieces.ts creates 2 async GPU culler compute pipelines (cull + expand, got ${computePipesCreated})`)
+  check(computePassesBegun === 2 && indirectDraws === 1 && directDraws === 0, `pieces.ts GPU cull dispatches (${computePassesBegun}) are consumed by 1 drawIndirect call for 32 pieces (indirect=${indirectDraws}, direct=${directDraws})`)
+  computePassesBegun = 0; indirectDraws = 0; directDraws = 0
+  pSys.gpuIndirectEnabled = false
+  pSys.draw(encoder, target, view, [0, 1, 0])
+  check(computePassesBegun === 0 && indirectDraws === 0 && directDraws > 0, `disabling gpuIndirectEnabled runs 0 compute passes and falls back to direct draws (compute=${computePassesBegun}, direct=${directDraws})`)
+  pSys.destroy()
 }
 
 // ── 4. Source hardening guards (pillars-loop, march GTAO, fog, crumbs, lights, water, tier2) ──

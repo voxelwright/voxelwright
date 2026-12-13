@@ -15,14 +15,23 @@ import { createHeroFaceCoverer, hasHeroCockpit, hasHeroEngineBay, releaseWornHer
 // overlaps an active dent sphere or torn opening are split into 1-cell unit faces so bent faces meet without exploding
 // undamaged regions; pieces are frustum- and backface-culled so off-screen and back-facing quads pay nothing.
 import type { CrashOpening } from './crash-opening.ts'
-import { DEPTH, FAR, NEAR, shader, viewProjection, type Target } from '../probe/gpu.ts'
+import { DEPTH, FAR, NEAR, shader, type Target } from '../probe/gpu.ts'
+import { writeLitViewProj } from './oracle-glb.ts'
 import {
   buildCrashField, CRASH_SHADING_WGSL, crashGridShown, crashSettings, crashSettingsRevision, hideCrashGrid, showCrashGrid,
   type CrashGridShown, type DeformState,
 } from './crash-field.ts'
 import { writeFrustumPlanesFromCamera, type GpuCamera } from './gpu-particles.ts'
 import type { DynamicShadows } from './dynamic-shadows.ts'
-import { GLASS, GLOBALS, LIGHT, PAINT, SUNLIT, VELOCITY_FORMAT, palette, type Marcher, type OverlayTemporal, type View } from './march.ts'
+import { GLASS, GLOBALS, LIGHT, PAINT, SUNLIT, VELOCITY_FORMAT, materials, palette, type Marcher, type OverlayTemporal, type View } from './march.ts'
+import type { HiZSnapshot } from './hiz-cull.ts'
+import {
+  createPieceIndirectCuller, PIECE_FRAME_BYTES, PIECE_INDIRECT_STRUCTS_WGSL, PIECE_REC_WORDS,
+  PREC_AABB_MAX, PREC_AABB_MIN, PREC_C0_REV, PREC_C1_HEAD, PREC_C2_AXIS, PREC_CELLS_GHOST, PREC_CENTER_RADIUS,
+  PREC_COM_BRAKE, PREC_CRACKS, PREC_DETAIL_SPAN, PREC_FACE_SPAN, PREC_FLAG_OPAQUE_GLASS, PREC_FLAG_SKIP_ANG_CULL,
+  PREC_LAMP_MASK, PREC_MID_FRONT, PREC_POS_CELL, PREC_PREV_C0, PREC_PREV_C1, PREC_PREV_C2, PREC_PREV_POS_HAS,
+  PREC_SMOOTH_DETAIL, PREC_TEX_OFF_CHAR, type PieceIndirectCuller,
+} from './pieces-indirect.ts'
 import { DEVICE } from './bay.ts'
 import { LIGHT_EXTRA, LOCAL_LIGHTS_STRUCT, VEHICLE_LAMP_GLOW_WGSL, localLightsEval, type LocalLightSink } from './lights.ts'
 import { TUBE_LIGHTS_EVAL_WGSL, TUBE_LIGHTS_STRUCT } from './tube-lights.ts'
@@ -34,7 +43,7 @@ import { sortFaces, sortFacesJob, type SortFacesJob, type SortFacesScratch, type
 
 export { sortFaces, type SortFacesScratch, type SortedFaces }
 
-const pieceCode = (probe: boolean) => /* wgsl */ `
+const pieceCode = (probe: boolean, indirect = false) => /* wgsl */ `
 struct U {
   eye: vec3f, tanHalf: f32,
   right: vec3f, aspect: f32,
@@ -76,12 +85,50 @@ struct U {
 }
 struct Material { colour: vec3f, wander: f32, rough: f32, mirror: f32, glow: f32, pad: f32 }
 struct Looks { palette: array<vec4f, 256>, material: array<Material, 16> }
-@group(0) @binding(0) var<uniform> u: U;
+${indirect ? `${PIECE_INDIRECT_STRUCTS_WGSL}
+@group(0) @binding(0) var<uniform> frameU: PieceFrameU;
+@group(0) @binding(1) var<storage, read> looks: Looks;
+@group(0) @binding(2) var detailTex: texture_2d_array<f32>;
+@group(0) @binding(3) var detailSamp: sampler;
+@group(0) @binding(4) var<storage, read> pieceRecs: array<PieceRec>;
+@group(0) @binding(5) var<storage, read> megaFaces: array<u32>;
+@group(0) @binding(6) var<storage, read> visibleFaces: array<vec2u>;
+var<private> u: U;
+fn loadPieceU(pieceIdx: u32, forVertex: bool) {
+  let pr = pieceRecs[pieceIdx];
+  u.eye = frameU.eyeTanHalf.xyz; u.tanHalf = frameU.eyeTanHalf.w;
+  u.right = frameU.rightAspect.xyz; u.aspect = frameU.rightAspect.w;
+  u.up = frameU.upMirrors.xyz; u.midX = pr.midFront.x;
+  u.forward = frameU.forwardHasPrevCam.xyz; u.midY = pr.midFront.y;
+  u.sun = frameU.sunPad.xyz; u.midZ = pr.midFront.z;
+  u.pos = pr.posCell.xyz; u.cell = pr.posCell.w;
+  u.cells = pr.cellsGhost.xyz; u.ghost = pr.cellsGhost.w;
+  u.com = pr.comLampBrake.xyz; u.lampBrake = pr.comLampBrake.w;
+  u.c0 = pr.c0LampRev.xyz; u.lampRev = pr.c0LampRev.w;
+  u.c1 = pr.c1LampHead.xyz; u.lampHead = pr.c1LampHead.w;
+  u.c2 = pr.c2LampAxis.xyz; u.lampAxis = pr.c2LampAxis.w;
+  u.smoothOn = pr.smoothDetail.x; u.mirrors = frameU.upMirrors.w; u.frontZ = pr.midFront.w; u.detail = pr.smoothDetail.y;
+  u.crashInfo = vec4f(1.0, 0.0, pr.smoothDetail.z, pr.smoothDetail.w);
+  u.lampMask = pr.lampMask;
+  u.texOffChar = pr.texOffChar;
+  u.detailSpan = pr.detailSpan;
+  u.hasPrevObj = pr.prevPosHas.w;
+  u.hasPrevCam = frameU.forwardHasPrevCam.w;
+  if (forVertex) {
+    u.prevPos = pr.prevPosHas.xyz;
+    u.prevC0 = pr.prevC0.xyz; u.jitterX = frameU.jitterDebug.x;
+    u.prevC1 = pr.prevC1.xyz; u.jitterY = frameU.jitterDebug.y;
+    u.prevC2 = pr.prevC2.xyz;
+    u.prevViewProj = frameU.prevViewProj;
+  } else {
+    u.cracks = pr.cracks;
+  }
+}` : `@group(0) @binding(0) var<uniform> u: U;
 @group(0) @binding(1) var<uniform> looks: Looks;
 @group(0) @binding(2) var detailTex: texture_2d_array<f32>;
 @group(0) @binding(3) var detailSamp: sampler;
 @group(0) @binding(4) var crashGrid: texture_3d<f32>;
-@group(0) @binding(5) var crashSampler: sampler;
+@group(0) @binding(5) var crashSampler: sampler;`}
 ${GLOBALS}
 ${LOCAL_LIGHTS_STRUCT}
 ${TUBE_LIGHTS_STRUCT}
@@ -124,7 +171,8 @@ fn pieceTownLamps(at: vec3f, n: vec3f) -> f32 {
 }
 ${GLASS}
 ${CRASH_SHADING_WGSL}
-fn pieceCrashActive() -> bool {
+${indirect ? `fn pieceCrashActive() -> bool { return false; }
+fn pieceCrashBend(p: vec3f, n: vec3f) -> DeformResult { return DeformResult(p, n, 0.0, 0.0); }` : `fn pieceCrashActive() -> bool {
   return u.crashInfo.y > 0.5 && textureDimensions(crashGrid).x > 1u;
 }
 fn pieceCrashAt(q: vec3f) -> vec4f {
@@ -146,7 +194,7 @@ fn pieceCrashBend(p: vec3f, n: vec3f) -> DeformResult {
   let norm = select(n, normalize(raw), dot(raw, raw) > 1e-8);
   let strain = clamp(here.w, 0.0, 1.0);
   return DeformResult(p + here.xyz, norm, strain, strain);
-}
+}`}
 // Specialize ghost stipple discard out of normal solid pipelines (#957) so Apple Silicon TBDR keeps hardware Early-Z,
 // and early-reject rigid back-facing solid quads before projection/prevClip work (off for double-sided glass passes).
 override GHOST: bool = false;
@@ -175,6 +223,7 @@ struct Out {
   @location(11) @interpolate(flat) inner: u32,
   @location(12) curClip: vec4f,
   @location(13) prevClip: vec4f,
+  ${indirect ? '@location(14) @interpolate(flat) pieceIdx: u32,' : ''}
 }
 const NEAR = 1.0;
 const FAR = 100000.0;
@@ -189,7 +238,15 @@ fn unfold(word: u32) -> vec3f {
 }
 // A face is six words: where its row starts in the piece; how long it is, which way it looks and its kind; and its
 // four corners' smooth words (along its row and across it: 0 0, 1 0, 0 1, 1 1; 0: none, lit by its square normal).
-@vertex fn vs(@builtin(vertex_index) v: u32, @location(0) a: u32, @location(1) b: u32, @location(2) words: vec4u) -> Out {
+${indirect
+  ? `@vertex fn vs(@builtin(vertex_index) v: u32, @builtin(instance_index) inst: u32) -> Out {
+  let entry = visibleFaces[inst];
+  let fb = entry.x * 6u;
+  let a = megaFaces[fb];
+  let b = megaFaces[fb + 1u];
+  let words = vec4u(megaFaces[fb + 2u], megaFaces[fb + 3u], megaFaces[fb + 4u], megaFaces[fb + 5u]);
+  loadPieceU(entry.y, true);`
+  : `@vertex fn vs(@builtin(vertex_index) v: u32, @location(0) a: u32, @location(1) b: u32, @location(2) words: vec4u) -> Out {`}
   let start = vec3f(f32(a & 1023u), f32((a >> 10u) & 1023u), f32((a >> 20u) & 1023u));
   let long = f32(b & 255u);
   let axis = (b >> 8u) & 3u;
@@ -260,6 +317,7 @@ fn unfold(word: u32) -> vec3f {
   // A face lit by its square normal is lit by it bent.
   out.facing = select(out.lit, turned * n, out.hasSmooth != 0u);
   out.wear = vec2f(bent.scuff, bent.crease);
+  ${indirect ? 'out.pieceIdx = entry.y;' : ''}
   return out;
 }
 // Whether a face is lit smooth: it has smooth words, and its smooth normal looks at the eye. On smooth exterior
@@ -1029,9 +1087,11 @@ fn evalSolid(in: Out) -> vec4f {
   return vec4f(finalHdr, 1.0);
 }
 @fragment fn fs(in: Out) -> @location(0) vec4f {
+  ${indirect ? 'loadPieceU(in.pieceIdx, false);' : ''}
   return evalSolid(in);
 }
 @fragment fn fs_vel(in: Out) -> PieceVelOut {
+  ${indirect ? 'loadPieceU(in.pieceIdx, false);' : ''}
   return PieceVelOut(evalSolid(in), pieceVel(in));
 }
 // A pane of a body's glass, the face of it that looks at the eye (one face a pane, from inside or out). Two passes,
@@ -1072,10 +1132,12 @@ fn pane(in: Out) -> bool {
 // piece: a pane's depth in front of the world tells the TAA (march patchVelocity) a moving thing is there, which keeps
 // no history, and from the seat the whole street through the windscreen shimmered.
 @fragment fn fs_near(in: Out, @builtin(front_facing) front: bool) -> @location(0) vec4f {
+  ${indirect ? 'loadPieceU(in.pieceIdx, false);' : ''}
   if (!pane(in) || glassCulled(in, front) || eyeInsidePiece()) { discard; }
   return vec4f(0.0);
 }
 @fragment fn fs_near_vel(in: Out, @builtin(front_facing) front: bool) -> PieceVelOut {
+  ${indirect ? 'loadPieceU(in.pieceIdx, false);' : ''}
   if (!pane(in) || glassCulled(in, front) || eyeInsidePiece()) { discard; }
   return PieceVelOut(vec4f(0.0), pieceVel(in));
 }
@@ -1258,9 +1320,11 @@ fn evalTint(in: Out, front: bool) -> vec4f {
   return vec4f(tintCol, 1.0);
 }
 @fragment fn fs_tint(in: Out, @builtin(front_facing) front: bool) -> @location(0) vec4f {
+  ${indirect ? 'loadPieceU(in.pieceIdx, false);' : ''}
   return evalTint(in, front);
 }
 @fragment fn fs_tint_vel(in: Out, @builtin(front_facing) front: bool) -> PieceVelOut {
+  ${indirect ? 'loadPieceU(in.pieceIdx, false);' : ''}
   return PieceVelOut(evalTint(in, front), vec2f(0.0));
 }
 fn evalGlint(in: Out, front: bool) -> vec4f {
@@ -1325,9 +1389,11 @@ fn evalGlint(in: Out, front: bool) -> vec4f {
   return vec4f(max(add, vec3f(0.0)), 0.0);
 }
 @fragment fn fs_glint(in: Out, @builtin(front_facing) front: bool) -> @location(0) vec4f {
+  ${indirect ? 'loadPieceU(in.pieceIdx, false);' : ''}
   return evalGlint(in, front);
 }
 @fragment fn fs_glint_vel(in: Out, @builtin(front_facing) front: bool) -> PieceVelOut {
+  ${indirect ? 'loadPieceU(in.pieceIdx, false);' : ''}
   return PieceVelOut(evalGlint(in, front), vec2f(0.0));
 }
 ${probe ? `fn evalProbeGlass(in: Out, front: bool) -> vec4f {
@@ -1356,7 +1422,9 @@ ${probe ? `fn evalProbeGlass(in: Out, front: bool) -> vec4f {
   return evalProbeGlass(in, front);
 }
 ` : ''}`
-const CODE = pieceCode(false)
+const CODE = pieceCode(false, false)
+/** GPU-driven mega-slab + storage-buffer material table indirect render shader (#1495). */
+export const PIECE_INDIRECT_WGSL = pieceCode(false, true)
 
 /** One body as the GPU holds it. */
 /**
@@ -1419,7 +1487,7 @@ export interface Piece {
   destroy(): void
 }
 
-/** Per-frame culling telemetry for `pieces.ts` (#165). */
+/** Per-frame culling telemetry for `pieces.ts` (#165, #1495). */
 export interface PiecesStats {
   total: number
   visible: number
@@ -1427,6 +1495,12 @@ export interface PiecesStats {
   faces: number
   glassPieces: number
   lastPrepareMs: number
+  indirectCandidates: number
+  indirectDraws: number
+  directDraws: number
+  hizActive: boolean
+  megaSlabFaces: number
+  megaSlabCap: number
 }
 
 export type PieceDebugView = 'beauty' | 'role' | 'material' | 'atlas' | 'normal' | 'deform'
@@ -1465,12 +1539,16 @@ export interface Pieces {
     advanceHistory?: boolean,
     ring?: { readonly append?: boolean; readonly tubeLights?: GPUBuffer },
   ): boolean
+  /** Dispatches GPU compute frustum + angular + Reversed-Z Hi-Z occlusion culling and visible-face compaction for prepared mega-slab pieces (#1495). */
+  dispatchCull(encoder: GPUCommandEncoder, hiz?: HiZSnapshot | null): boolean
   /** Records the prepared solid faces into an active `(to.color, to.depth)` render pass. */
   record(pass: GPURenderPassEncoder): void
   /** Records the prepared glass into the same pass, after everything solid that may be seen through it (people, signs, crumbs): its nearest pane's depth is written. */
   recordGlass(pass: GPURenderPassEncoder): void
   /** True when at least one visible piece requires transparent multi-pass voxel glass in `recordGlass` (#957). */
   readonly hasGlass: boolean
+  /** Diagnostic toggle for A/B benchmarking direct vs GPU-driven indirect culling (default true). */
+  gpuIndirectEnabled: boolean
   /** Workbench-only lazy shader probe for solid piece faces matching `depthView`. */
   probeSolid(pass: GPURenderPassEncoder, queryBuf: GPUBuffer, outBuf: GPUBuffer, depthView: GPUTextureView): void
   /** Workbench-only lazy shader probe for nearest glass panes matching `depthView`. */
@@ -1661,6 +1739,53 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
   const detailView = () => detailTexture.createView({ dimension: '2d-array' })
   const shared = device.createBindGroupLayout({ entries: [{ binding: 0, visibility: both, buffer: {} }, { binding: 1, visibility: both, texture: { sampleType: 'unfilterable-float', viewDimension: '2d-array' } }, { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'unfilterable-float' } }, { binding: 3, visibility: GPUShaderStage.FRAGMENT, buffer: {} }, { binding: 4, visibility: GPUShaderStage.FRAGMENT, buffer: {} }, { binding: 5, visibility: GPUShaderStage.FRAGMENT, buffer: {} }] })
   const layout = device.createPipelineLayout({ bindGroupLayouts: [own, shared] })
+  // Storage-buffer material table (`palette[256]` + `material[16]`, 4,608 B) and GPU-driven indirect layout (#1495).
+  const PIECE_MATERIALS_BYTES = 256 * 16 + 16 * 32
+  const pieceMaterialsBuf = device.createBuffer({
+    label: 'pieces-material-table',
+    size: PIECE_MATERIALS_BYTES,
+    usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+  })
+  {
+    const pal = palette()
+    const mats = materials()
+    device.queue.writeBuffer(pieceMaterialsBuf, 0, pal, 0, pal.length)
+    device.queue.writeBuffer(pieceMaterialsBuf, 256 * 16, mats, 0, mats.length)
+  }
+  const indirectOwn = device.createBindGroupLayout({
+    label: 'pieces-indirect-own-bgl',
+    entries: [
+      { binding: 0, visibility: both, buffer: { type: 'uniform', minBindingSize: PIECE_FRAME_BYTES } },
+      { binding: 1, visibility: both, buffer: { type: 'read-only-storage' } },
+      { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: { viewDimension: '2d-array' } },
+      { binding: 3, visibility: GPUShaderStage.FRAGMENT, sampler: {} },
+      { binding: 4, visibility: both, buffer: { type: 'read-only-storage' } },
+      { binding: 5, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } },
+      { binding: 6, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } },
+    ],
+  })
+  const indirectLayout = device.createPipelineLayout({ label: 'pieces-indirect-layout', bindGroupLayouts: [indirectOwn, shared] })
+  const indirectCuller: PieceIndirectCuller = createPieceIndirectCuller(device)
+  const drawnIndirect = (mod: GPUShaderModule, entryPoint: string, glass?: GPUBlendComponent, near = false, writeVel = false, velWriteMask = true, targetFormat = format): GPURenderPipelineDescriptor => ({
+    label: `pieces-indirect ${entryPoint}`,
+    layout: indirectLayout,
+    vertex: {
+      module: mod,
+      entryPoint: 'vs',
+      ...(glass || near ? { constants: { SOLID_CULL: 0 } } : {}),
+      buffers: [],
+    },
+    fragment: {
+      module: mod,
+      entryPoint,
+      targets: [
+        { format: targetFormat, ...(near ? { writeMask: 0 } : glass ? { blend: { color: glass, alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' } } } : {}) },
+        ...(writeVel ? [{ format: VELOCITY_FORMAT, ...(velWriteMask ? {} : { writeMask: 0 }) }] : []),
+      ],
+    },
+    primitive: { topology: 'triangle-strip', cullMode: glass || near ? 'none' : 'back' },
+    depthStencil: { format: DEPTH, depthWriteEnabled: !glass || near, depthCompare: glass && !near ? 'greater-equal' : 'greater' },
+  })
   const drawn = (mod: GPUShaderModule, entryPoint: string, glass?: GPUBlendComponent, near = false, writeVel = false, velWriteMask = true, targetFormat = format, ghost = false): GPURenderPipelineDescriptor => ({
     label: `pieces ${entryPoint}${ghost ? ' ghost' : ''}`, layout,
     vertex: {
@@ -1700,11 +1825,53 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
   let nearestVel: GPURenderPipeline | null = null
   let tintVel: GPURenderPipeline | null = null
   let glintVel: GPURenderPipeline | null = null
+  let indPipeline: GPURenderPipeline | null = null
+  let indNearest: GPURenderPipeline | null = null
+  let indTint: GPURenderPipeline | null = null
+  let indGlint: GPURenderPipeline | null = null
+  let indPipelineVel: GPURenderPipeline | null = null
+  let indNearestVel: GPURenderPipeline | null = null
+  let indTintVel: GPURenderPipeline | null = null
+  let indGlintVel: GPURenderPipeline | null = null
   let alphaPipes: readonly GPURenderPipeline[] | undefined
   let warming: Promise<void> | null = null
+  let indirectWarming: Promise<void> | null = null
+  let indirectFailed = false
+  const warmIndirect = (): Promise<void> => {
+    if (indPipeline && indirectCuller.ready) return Promise.resolve()
+    if (indirectFailed) return Promise.resolve()
+    return (indirectWarming ??= Promise.all([
+      shader(device, 'pieces-indirect', PIECE_INDIRECT_WGSL),
+      indirectCuller.warm(),
+    ]).then(([indMod]) => {
+      const compileInd = (entryPoint: string, glass?: GPUBlendComponent, near = false, writeVel = false, velWriteMask = true) =>
+        device.createRenderPipelineAsync(drawnIndirect(indMod, entryPoint, glass, near, writeVel, velWriteMask, format))
+      return Promise.all([
+        compileInd('fs'),
+        compileInd('fs_near', undefined, true),
+        compileInd('fs_tint', { srcFactor: 'zero', dstFactor: 'src', operation: 'add' }),
+        compileInd('fs_glint', { srcFactor: 'one', dstFactor: 'one', operation: 'add' }),
+        compileInd('fs_vel', undefined, false, true, true),
+        compileInd('fs_near_vel', undefined, true, true, true),
+        compileInd('fs_tint_vel', { srcFactor: 'zero', dstFactor: 'src', operation: 'add' }, false, true, false),
+        compileInd('fs_glint_vel', { srcFactor: 'one', dstFactor: 'one', operation: 'add' }, false, true, false),
+      ])
+    }).then(
+      ([ip, inr, itn, igl, ipv, inrv, itnv, iglv]) => {
+        indPipeline = ip; indNearest = inr; indTint = itn; indGlint = igl
+        indPipelineVel = ipv; indNearestVel = inrv; indTintVel = itnv; indGlintVel = iglv
+      },
+      (e) => {
+        indirectFailed = true
+        indirectWarming = null
+        console.warn('pieces indirect pipeline failed, keeping direct fallback', e)
+      },
+    ))
+  }
   const warm = (): Promise<void> => {
-    if (pipeline && nearest && tint && glint && pipelineVel && nearestVel && tintVel && glintVel) return Promise.resolve()
-    return (warming ??= shader(device, 'pieces', CODE).then((mod) => {
+    const directReady = Boolean(pipeline && nearest && tint && glint && pipelineVel && nearestVel && tintVel && glintVel)
+    if (directReady && ((indPipeline && indirectCuller.ready) || indirectFailed)) return Promise.resolve()
+    const directP = directReady ? Promise.resolve() : (warming ??= shader(device, 'pieces', CODE).then((mod) => {
       piecesMod = mod
       const compile = (entryPoint: string, glass?: GPUBlendComponent, near = false, writeVel = false, velWriteMask = true, targetFormat = format) =>
         device.createRenderPipelineAsync(drawn(mod, entryPoint, glass, near, writeVel, velWriteMask, targetFormat))
@@ -1717,7 +1884,7 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
         compile('fs_near_vel', undefined, true, true, true),
         compile('fs_tint_vel', { srcFactor: 'zero', dstFactor: 'src', operation: 'add' }, false, true, false),
         compile('fs_glint_vel', { srcFactor: 'one', dstFactor: 'one', operation: 'add' }, false, true, false),
-      ]).then((mainPipes) => {
+      ]).then((pipes) => {
         // Pre-warm rgba16float reflection/alpha pipelines off the main frame loop when sceneFormat is rg11b10ufloat.
         if (format !== 'rgba16float' && !alphaPipes) {
           void Promise.all([
@@ -1727,7 +1894,7 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
             compile('fs_glint', { srcFactor: 'one', dstFactor: 'one', operation: 'add' }, false, false, true, 'rgba16float'),
           ]).then((ap) => { if (!alphaPipes) alphaPipes = ap }, () => {})
         }
-        return mainPipes
+        return pipes
       })
     }).then(
       ([p, nr, tn, gl, pv, nrv, tnv, glv]) => {
@@ -1736,6 +1903,8 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
       },
       (e) => { warming = null; console.error('pieces pipeline failed', e) },
     ))
+    // Warm direct and indirect sets independently so an indirect/compute compile failure never prevents direct pieces from drawing.
+    return Promise.all([directP, warmIndirect()]).then(() => undefined)
   }
   if (!options?.defer) await warm()
   let preparedAlpha = false
@@ -1954,36 +2123,84 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
     deferDestroy(oldBuf)
   }
 
-  // Pooled vertex-buffer slabs for transient small/medium debris faces (24 bytes/face): avoids creating/destroying
-  // hundreds of GPUBuffers per blast and collapses per-piece `setVertexBuffer` state changes in `record()`.
-  // Smaller slabs on phones + excluding large long-lived pieces (`> SLAB_MAX_PIECE`) prevent vehicles/billboards from pinning whole slabs (#255).
-  const SLAB_FACES = DEVICE === 'phone' ? 16_384 : 65_536
-  const SLAB_MAX_PIECE = 8_192
-  interface FaceSlab { buffer: GPUBuffer; free: { at: number; size: number }[]; used: number; cap: number }
-  const slabs: FaceSlab[] = []
-  const allocSlab = (count: number): { slab: FaceSlab; first: number; size: number } | null => {
-    const size = (count + 3) & ~3
-    if (size <= 0 || size > SLAB_FACES) return null
-    for (let s = 0; s < slabs.length; s++) {
-      const slab = slabs[s]
-      for (let i = 0; i < slab.free.length; i++) {
-        const run = slab.free[i]
-        if (run.size < size) continue
-        const first = run.at
-        if (run.size === size) slab.free.splice(i, 1)
-        else { run.at += size; run.size -= size }
-        slab.used += size
-        return { slab, first, size }
+  // Consolidated growable Mega Face Slab (24 bytes/face, VERTEX | STORAGE | COPY_DST | COPY_SRC, #1495):
+  // holds all transient debris AND shared pieces <= SLAB_MAX_PIECE in one GPU buffer so compute-culled
+  // `drawIndirect` renders every standard piece in a single draw call with zero per-piece vertex-buffer switches.
+  // Oversized refitted meshes (> SLAB_MAX_PIECE, e.g. 60-90K smooth car refits) keep dedicated sliced buffers (#958).
+  const SLAB_INITIAL_FACES = DEVICE === 'phone' ? 16_384 : 65_536
+  const SLAB_MAX_FACES = DEVICE === 'phone' ? 131_072 : 524_288
+  const SLAB_MAX_PIECE = 32_768
+  interface FaceSlab { buffer: GPUBuffer; free: { at: number; size: number }[]; used: number; cap: number; isMega: boolean }
+  const megaSlab: FaceSlab = {
+    buffer: device.createBuffer({
+      label: 'piece mega face slab',
+      size: SLAB_INITIAL_FACES * 24,
+      usage: GPUBufferUsage.VERTEX | GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC,
+    }),
+    free: [{ at: 0, size: SLAB_INITIAL_FACES }],
+    used: 0,
+    cap: SLAB_INITIAL_FACES,
+    isMega: true,
+  }
+  let megaSlabVersion = 1
+  const slabs: FaceSlab[] = [megaSlab]
+  const growMegaSlab = (needExtra: number): boolean => {
+    const canCopy = typeof device.createCommandEncoder === 'function' && typeof device.queue.submit === 'function'
+    if (!canCopy) return false
+    const minCap = megaSlab.cap + needExtra
+    if (minCap > SLAB_MAX_FACES) return false
+    let nextCap = megaSlab.cap
+    while (nextCap < minCap) nextCap = Math.min(SLAB_MAX_FACES, nextCap * 2)
+    if (nextCap <= megaSlab.cap) return false
+    const oldBuf = megaSlab.buffer
+    const oldCap = megaSlab.cap
+    const newBuf = device.createBuffer({
+      label: 'piece mega face slab',
+      size: nextCap * 24,
+      usage: GPUBufferUsage.VERTEX | GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC,
+    })
+    const enc = device.createCommandEncoder({ label: 'piece-mega-slab-grow' })
+    enc.copyBufferToBuffer(oldBuf, 0, newBuf, 0, oldCap * 24)
+    device.queue.submit([enc.finish()])
+    megaSlab.buffer = newBuf
+    megaSlab.cap = nextCap
+    megaSlabVersion++
+    // Append newly grown free tail and coalesce with any trailing free run.
+    const added = { at: oldCap, size: nextCap - oldCap }
+    const tail = megaSlab.free.length ? megaSlab.free[megaSlab.free.length - 1] : null
+    if (tail && tail.at + tail.size === added.at) tail.size += added.size
+    else megaSlab.free.push(added)
+    // Refresh buffer pointers on all live pieces referencing the mega slab.
+    for (let i = 0; i < liveList.length; i++) {
+      const p = liveList[i]
+      if (p.held.slab === megaSlab) {
+        p.held.faces = newBuf
+        p.faces = newBuf
+      }
+      if (p.bent && p.bent.mesh.slab === megaSlab) {
+        p.bent.mesh.faces = newBuf
       }
     }
-    const slab: FaceSlab = {
-      buffer: device.createBuffer({ label: 'piece faces slab', size: SLAB_FACES * 24, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST }),
-      free: size < SLAB_FACES ? [{ at: size, size: SLAB_FACES - size }] : [],
-      used: size,
-      cap: SLAB_FACES,
+    deferDestroy(oldBuf)
+    return true
+  }
+  const allocSlab = (count: number): { slab: FaceSlab; first: number; size: number } | null => {
+    const size = (count + 3) & ~3
+    if (size <= 0 || size > SLAB_MAX_PIECE) return null
+    for (let attempt = 0; attempt < 2; attempt++) {
+      for (let i = 0; i < megaSlab.free.length; i++) {
+        const run = megaSlab.free[i]
+        if (run.size < size) continue
+        const first = run.at
+        if (run.size === size) megaSlab.free.splice(i, 1)
+        else { run.at += size; run.size -= size }
+        megaSlab.used += size
+        return { slab: megaSlab, first, size }
+      }
+      if (attempt === 0 && growMegaSlab(size)) continue
+      break
     }
-    slabs.push(slab)
-    return { slab, first: 0, size }
+    return null
   }
   const freeSlab = (slab: FaceSlab, at: number, size: number) => {
     slab.used -= size
@@ -1993,10 +2210,6 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
     const here = slab.free[i], next = slab.free[i + 1], before = slab.free[i - 1]
     if (next && here.at + here.size === next.at) { here.size += next.size; slab.free.splice(i + 1, 1) }
     if (before && before.at + before.size === here.at) { before.size += here.size; slab.free.splice(i, 1) }
-    if (slab.used === 0 && slabs.length > 1) {
-      const idx = slabs.indexOf(slab)
-      if (idx >= 0) { slabs.splice(idx, 1); deferDestroy(slab.buffer) }
-    }
   }
 
   /** count: all its faces; first: base instance offset in `faces`; glass: how many of them, the last ones, are glass. */
@@ -2325,6 +2538,8 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
   let shadowActiveTarget: DynamicShadows | null = null
   // Pre-allocated 6-plane frustum buffer + anchor-relative camera wrapper (shared math with `createIndirectCuller`).
   const frustumPlanes = new Float32Array(new ArrayBuffer(24 * 4))
+  const curVpScratch = new Float32Array(16)
+  const prevVpScratch = new Float32Array(16)
   const cullEye: [number, number, number] = [0, 0, 0]
   const cullCam: GpuCamera = {
     eye: cullEye,
@@ -2340,6 +2555,61 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
     faces: 0,
     glassPieces: 0,
     lastPrepareMs: 0,
+    indirectCandidates: 0,
+    indirectDraws: 0,
+    directDraws: 0,
+    hizActive: false,
+    megaSlabFaces: 0,
+    megaSlabCap: SLAB_INITIAL_FACES,
+  }
+  let gpuIndirectEnabled = true
+  let indirectPrepared = false
+  let indirectDispatched = false
+  let indirectCandidateCount = 0
+  let indirectSolidFaces = 0
+  let indirectGlassFaces = 0
+  let indirectSolidBg: GPUBindGroup | null = null
+  let indirectGlassBg: GPUBindGroup | null = null
+  let indirectBgVersion = -1
+  let indirectBgDetailGen = -1
+  let indirectBgSlabVersion = -1
+  const ensureIndirectBinds = () => {
+    if (
+      indirectSolidBg && indirectGlassBg
+      && indirectBgVersion === indirectCuller.bufferVersion
+      && indirectBgDetailGen === ownBindGen
+      && indirectBgSlabVersion === megaSlabVersion
+    ) return
+    indirectBgVersion = indirectCuller.bufferVersion
+    indirectBgDetailGen = ownBindGen
+    indirectBgSlabVersion = megaSlabVersion
+    const dv = detailView()
+    indirectSolidBg = device.createBindGroup({
+      label: 'pieces-indirect-solid-bg',
+      layout: indirectOwn,
+      entries: [
+        { binding: 0, resource: { buffer: indirectCuller.frameBuffer, offset: 0, size: PIECE_FRAME_BYTES } },
+        { binding: 1, resource: { buffer: pieceMaterialsBuf } },
+        { binding: 2, resource: dv },
+        { binding: 3, resource: detailSampler },
+        { binding: 4, resource: { buffer: indirectCuller.pieceRecsBuffer } },
+        { binding: 5, resource: { buffer: megaSlab.buffer } },
+        { binding: 6, resource: { buffer: indirectCuller.visibleSolidFacesBuffer } },
+      ],
+    })
+    indirectGlassBg = device.createBindGroup({
+      label: 'pieces-indirect-glass-bg',
+      layout: indirectOwn,
+      entries: [
+        { binding: 0, resource: { buffer: indirectCuller.frameBuffer, offset: 0, size: PIECE_FRAME_BYTES } },
+        { binding: 1, resource: { buffer: pieceMaterialsBuf } },
+        { binding: 2, resource: dv },
+        { binding: 3, resource: detailSampler },
+        { binding: 4, resource: { buffer: indirectCuller.pieceRecsBuffer } },
+        { binding: 5, resource: { buffer: megaSlab.buffer } },
+        { binding: 6, resource: { buffer: indirectCuller.visibleGlassFacesBuffer } },
+      ],
+    })
   }
 
   /** Exact 6-plane sphere + tight world AABB frustum test matching `gpu-particles.ts` `testFrustumSphereAabb`. */
@@ -2404,6 +2674,8 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
     set debugView(mode: PieceDebugView) { debugView = mode in DEBUG_VIEW_CODES ? mode : 'beauty' },
     get farCut() { return farCut },
     set farCut(cells: number) { farCut = cells > 0 ? cells : Infinity },
+    get gpuIndirectEnabled() { return gpuIndirectEnabled },
+    set gpuIndirectEnabled(on: boolean) { gpuIndirectEnabled = Boolean(on) },
     list() { return liveList },
     get count() { return liveList.length },
     get faces() { let n = 0; for (let i = 0; i < liveList.length; i++) n += facesOf(liveList[i], false).count; return n },
@@ -2411,7 +2683,8 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
     add(born, share = false) {
       let made = share ? common.get(born.faces) : undefined
       if (!made) {
-        made = { ...upload(born, undefined, [], !share), users: 0 }
+        // Pack BOTH transient debris and shared pieces (<= SLAB_MAX_PIECE) into the consolidated Mega Face Slab (#1495).
+        made = { ...upload(born, undefined, [], true), users: 0 }
         if (share) common.set(born.faces, made)
       }
       made.users++
@@ -2472,10 +2745,15 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
       refitting.push({ piece, from: piece.held, look, buffer: null, at: 0 })
     },
     warm,
-    prepare(to, view, sun, mirrors = true, _encoder, minYCells, temporal, advanceHistory = true, ring) {
+    prepare(to, view, sun, mirrors = true, encoder, minYCells, temporal, advanceHistory = true, ring) {
       const t0 = performance.now()
       preparedTubes = ring?.tubeLights ?? march.tubeLights.buffer
       const ringBase = ring?.append ? uniformRingCursor : 0
+      indirectPrepared = false
+      indirectDispatched = false
+      indirectCandidateCount = 0
+      indirectSolidFaces = 0
+      indirectGlassFaces = 0
       if (advanceHistory) {
         drawnFrame++
         pumpRefits(pumpBent(t0))
@@ -2502,6 +2780,8 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
         if (visiblePieces.length) { visiblePieces.length = 0; visibleFaces.length = 0; visibleOffsets.length = 0; visibleBinds.length = 0 }
         telemetry.total = n; telemetry.visible = 0; telemetry.culled = 0
         telemetry.faces = 0; telemetry.glassPieces = 0
+        telemetry.indirectCandidates = 0; telemetry.indirectDraws = 0; telemetry.directDraws = 0
+        telemetry.hizActive = false; telemetry.megaSlabFaces = megaSlab.used; telemetry.megaSlabCap = megaSlab.cap
         telemetry.lastPrepareMs = performance.now() - t0
         if (n) void warm()
         return false
@@ -2516,6 +2796,11 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
       visibleCount = 0
       preparedGlass = false
       preparedWriteVel = Boolean(temporal?.writeVelocity)
+      const useGpuIndirect = Boolean(
+        gpuIndirectEnabled && encoder && !preparedAlpha && advanceHistory && !ring?.append
+        && indirectCuller.ready && indPipeline && indPipelineVel && indNearest && indTint && indGlint
+        && indNearestVel && indTintVel && indGlintVel,
+      )
       const jx = temporal?.ndcJitter[0] ?? 0
       const jy = temporal?.ndcJitter[1] ?? 0
       const aspect = to.size[0] / to.size[1]
@@ -2536,19 +2821,41 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
         prevCamWrap.right = prevView.right
         prevCamWrap.up = prevView.up
         prevCamWrap.tanHalf = prevView.tanHalf
-        prevVP = viewProjection(prevCamWrap, temporal!.prevAspect, NEAR, FAR)
+        prevVP = writeLitViewProj(prevVpScratch, prevCamWrap.eye, prevCamWrap, temporal!.prevAspect, NEAR, FAR)
       }
 
-      // Extract 6 inward-pointing frustum planes in anchor-relative space (exact match with `createIndirectCuller`, zero GC).
+      // Extract 6 inward-pointing frustum planes in anchor-relative space (zero GC).
       cullEye[0] = ex - anchorX; cullEye[1] = ey - anchorY; cullEye[2] = ez - anchorZ
       cullCam.forward = view.forward; cullCam.right = view.right; cullCam.up = view.up; cullCam.tanHalf = view.tanHalf
       writeFrustumPlanesFromCamera(frustumPlanes, 0, cullCam, aspect, NEAR, FAR)
-      ensureUniformCap(ringBase + n)
-      const f = uniformF32, i32 = uniformI32
       const eye0 = cullEye[0], eye1 = cullEye[1], eye2 = cullEye[2], tanHalf = view.tanHalf
       const sun0 = sun[0], sun1 = sun[1], sun2 = sun[2]
       const smoothF = smooth ? (shaped ? 2 : 1) : 0, mirrorsF = mirrors ? 1 : 0
       const debugCode = DEBUG_VIEW_CODES[debugView] ?? 0
+
+      if (useGpuIndirect) {
+        indirectCuller.ensureCapacity(n, 0, 0)
+        const ff = indirectCuller.frameF32
+        const fu = indirectCuller.frameU32
+        ff[0] = eye0; ff[1] = eye1; ff[2] = eye2; ff[3] = tanHalf
+        ff[4] = rx; ff[5] = ry; ff[6] = rz; ff[7] = aspect
+        ff[8] = ux; ff[9] = uy; ff[10] = uz; ff[11] = mirrorsF
+        ff[12] = fx; ff[13] = fy; ff[14] = fz; ff[15] = hasPrevCam ? 1 : 0
+        ff[16] = sun0; ff[17] = sun1; ff[18] = sun2; ff[19] = 0
+        ff[20] = jx; ff[21] = jy; ff[22] = debugCode; ff[23] = 0 // hizEnabled set in dispatchCull
+        fu[24] = 1; fu[25] = 1; fu[26] = 0; fu[27] = 0 // hizDims + candidateCount
+        const curVP = writeLitViewProj(curVpScratch, cullEye, cullCam, aspect, NEAR, FAR)
+        ff.set(curVP, 28)
+        if (prevVP) ff.set(prevVP, 44)
+        else ff.fill(0, 44, 60)
+        ff.set(frustumPlanes, 60)
+      }
+
+      ensureUniformCap(ringBase + n)
+      const f = uniformF32, i32 = uniformI32
+      const rf = useGpuIndirect ? indirectCuller.pieceRecsF32() : uniformF32
+      const ri = useGpuIndirect ? indirectCuller.pieceRecsI32() : uniformI32
+      const ru = useGpuIndirect ? indirectCuller.pieceRecsU32() : null
 
       let activeTotal = 0
       let culled = 0
@@ -2581,7 +2888,7 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
         const m00 = 1 - 2 * (y * y + z * z), m10 = 2 * (x * y + z * w), m20 = 2 * (x * z - y * w)
         const m01 = 2 * (x * y - z * w), m11 = 1 - 2 * (x * x + z * z), m21 = 2 * (y * z + x * w)
         const m02 = 2 * (x * z + y * w), m12 = 2 * (y * z - x * w), m22 = 1 - 2 * (x * x + y * y)
-        // Anchor-relative bounding sphere + tight rotated-OBB AABB bounds (matches `createIndirectCuller`).
+        // Anchor-relative bounding sphere + tight rotated-OBB AABB bounds.
         const midX = b.size[0] * 0.5, midY = b.size[1] * 0.5, midZ = b.size[2] * 0.5
         const deformPad = piece.deform?.impactCount ? 2.0 : 0.0
         const hx = midX * cell + deformPad, hy = midY * cell + deformPad, hz = midZ * cell + deformPad
@@ -2613,6 +2920,87 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
           }
         }
 
+        const crash = piece.deform?.impactCount ? pieceCrashFor(piece.deform, !piece.hero) : null
+        const faces = facesOf(piece, advanceHistory, t0)
+        const inMegaSlab = (faces === piece ? piece.held.slab : faces.slab) === megaSlab
+
+        // GPU-driven indirect path (#1495): mega-slab standard pieces batch into `PieceRec` and are Hi-Z occluded +
+        // expanded on GPU into 1 `drawIndirect` call (capped at 65,535 pieces to stay within WebGPU's 1D workgroup limit).
+        if (useGpuIndirect && ru && inMegaSlab && !crash && !piece.ghost && faces.count > 0 && indirectCandidateCount < 65_535) {
+          const distSq = (cx - eye0) * (cx - eye0) + (cy - eye1) * (cy - eye1) + (cz - eye2) * (cz - eye2)
+          const opaqueCut = 260 + rad
+          const opaqueGlass = mirrors && faces.glass > 0 && cell >= 1 && distSq > opaqueCut * opaqueCut
+          const solidCnt = opaqueGlass ? faces.count : faces.count - faces.glass
+          const glassCnt = opaqueGlass ? 0 : faces.glass
+          if (glassCnt > 0) { preparedGlass = true; glassPieces++ }
+          indirectSolidFaces += solidCnt
+          indirectGlassFaces += glassCnt
+          drawnFaces += faces.count
+
+          const o = indirectCandidateCount * PIECE_REC_WORDS
+          const lamps = piece.lamps
+          rf[o + PREC_POS_CELL] = piece.pos[0] - anchorX
+          rf[o + PREC_POS_CELL + 1] = piece.pos[1] - anchorY
+          rf[o + PREC_POS_CELL + 2] = piece.pos[2] - anchorZ
+          rf[o + PREC_POS_CELL + 3] = cell
+          rf[o + PREC_COM_BRAKE] = b.com[0]; rf[o + PREC_COM_BRAKE + 1] = b.com[1]; rf[o + PREC_COM_BRAKE + 2] = b.com[2]
+          rf[o + PREC_COM_BRAKE + 3] = lamps ? lamps[0] : 0
+          rf[o + PREC_C0_REV] = m00; rf[o + PREC_C0_REV + 1] = m10; rf[o + PREC_C0_REV + 2] = m20
+          rf[o + PREC_C0_REV + 3] = lamps ? lamps[1] : 0
+          rf[o + PREC_C1_HEAD] = m01; rf[o + PREC_C1_HEAD + 1] = m11; rf[o + PREC_C1_HEAD + 2] = m21
+          rf[o + PREC_C1_HEAD + 3] = lamps ? lamps[2] : 0
+          rf[o + PREC_C2_AXIS] = m02; rf[o + PREC_C2_AXIS + 1] = m12; rf[o + PREC_C2_AXIS + 2] = m22
+          rf[o + PREC_C2_AXIS + 3] = lamps ? lamps[3] : 0
+          ri[o + PREC_CELLS_GHOST] = b.low[0]; ri[o + PREC_CELLS_GHOST + 1] = b.low[1]; ri[o + PREC_CELLS_GHOST + 2] = b.low[2]
+          ri[o + PREC_CELLS_GHOST + 3] = debugCode << 1
+          rf[o + PREC_MID_FRONT] = midX; rf[o + PREC_MID_FRONT + 1] = midY; rf[o + PREC_MID_FRONT + 2] = midZ
+          rf[o + PREC_MID_FRONT + 3] = (piece.deform?.front ?? 0) >= 2 ? 1 : 0
+          const gc = piece.deform?.glassCrack
+          const maxGlassCrack = gc ? Math.max(gc[0], gc[1], gc[2], gc[3]) : 0
+          rf[o + PREC_SMOOTH_DETAIL] = piece.born.smooth ? smoothF || -1 : 0
+          rf[o + PREC_SMOOTH_DETAIL + 1] = piece.detail ?? 0
+          rf[o + PREC_SMOOTH_DETAIL + 2] = piece.deform?.health ?? 1
+          rf[o + PREC_SMOOTH_DETAIL + 3] = maxGlassCrack
+          const lm = piece.lampMask
+          if (lm) { rf[o + PREC_LAMP_MASK] = lm[0]; rf[o + PREC_LAMP_MASK + 1] = lm[1]; rf[o + PREC_LAMP_MASK + 2] = lm[2]; rf[o + PREC_LAMP_MASK + 3] = lm[3] }
+          else { rf[o + PREC_LAMP_MASK] = 1; rf[o + PREC_LAMP_MASK + 1] = 1; rf[o + PREC_LAMP_MASK + 2] = 1; rf[o + PREC_LAMP_MASK + 3] = 1 }
+          const toOff = piece.texOffset
+          if (toOff) { rf[o + PREC_TEX_OFF_CHAR] = toOff[0]; rf[o + PREC_TEX_OFF_CHAR + 1] = toOff[1]; rf[o + PREC_TEX_OFF_CHAR + 2] = toOff[2] }
+          else { rf[o + PREC_TEX_OFF_CHAR] = 0; rf[o + PREC_TEX_OFF_CHAR + 1] = 0; rf[o + PREC_TEX_OFF_CHAR + 2] = 0 }
+          rf[o + PREC_TEX_OFF_CHAR + 3] = piece.charred ?? 0
+          const ds = piece.detailSpan
+          if (ds) { rf[o + PREC_DETAIL_SPAN] = ds[0]; rf[o + PREC_DETAIL_SPAN + 1] = ds[1]; rf[o + PREC_DETAIL_SPAN + 2] = ds[2] }
+          else { rf[o + PREC_DETAIL_SPAN] = 0; rf[o + PREC_DETAIL_SPAN + 1] = 0; rf[o + PREC_DETAIL_SPAN + 2] = 0 }
+          rf[o + PREC_DETAIL_SPAN + 3] = piece.croppedDetail ? 1 : 0
+          const cracks = piece.cracks
+          for (let k = 0; k < 4; k++) {
+            const c = cracks?.[k], strength = gc ? gc[k] : 0, co = o + PREC_CRACKS + k * 4
+            if (c && strength > 0) { rf[co] = c[0]; rf[co + 1] = c[1]; rf[co + 2] = c[2]; rf[co + 3] = strength }
+            else { rf[co] = 0; rf[co + 1] = 0; rf[co + 2] = 0; rf[co + 3] = 0 }
+          }
+          const pdx = piece.pos[0] - piece.prevPos[0], pdy = piece.pos[1] - piece.prevPos[1], pdz = piece.pos[2] - piece.prevPos[2]
+          const objValid = piece.hasPrev && (pdx * pdx + pdy * pdy + pdz * pdz) <= 200 * 200
+          const [pxq, pyq, pzq, pwq] = piece.prevRot
+          const objMoved = objValid && (pdx !== 0 || pdy !== 0 || pdz !== 0 || x !== pxq || y !== pyq || z !== pzq || w !== pwq)
+          rf[o + PREC_PREV_POS_HAS] = piece.prevPos[0] - anchorX
+          rf[o + PREC_PREV_POS_HAS + 1] = piece.prevPos[1] - anchorY
+          rf[o + PREC_PREV_POS_HAS + 2] = piece.prevPos[2] - anchorZ
+          rf[o + PREC_PREV_POS_HAS + 3] = objValid ? (objMoved ? 2 : 1) : 0
+          rf[o + PREC_PREV_C0] = 1 - 2 * (pyq * pyq + pzq * pzq); rf[o + PREC_PREV_C0 + 1] = 2 * (pxq * pyq + pzq * pwq); rf[o + PREC_PREV_C0 + 2] = 2 * (pxq * pzq - pyq * pwq); rf[o + PREC_PREV_C0 + 3] = 0
+          rf[o + PREC_PREV_C1] = 2 * (pxq * pyq - pzq * pwq); rf[o + PREC_PREV_C1 + 1] = 1 - 2 * (pxq * pxq + pzq * pzq); rf[o + PREC_PREV_C1 + 2] = 2 * (pyq * pzq + pxq * pwq); rf[o + PREC_PREV_C1 + 3] = 0
+          rf[o + PREC_PREV_C2] = 2 * (pxq * pzq + pyq * pwq); rf[o + PREC_PREV_C2 + 1] = 2 * (pyq * pzq - pxq * pwq); rf[o + PREC_PREV_C2 + 2] = 1 - 2 * (pxq * pxq + pyq * pyq); rf[o + PREC_PREV_C2 + 3] = 0
+          rf[o + PREC_CENTER_RADIUS] = cx; rf[o + PREC_CENTER_RADIUS + 1] = cy; rf[o + PREC_CENTER_RADIUS + 2] = cz; rf[o + PREC_CENTER_RADIUS + 3] = rad
+          rf[o + PREC_AABB_MIN] = minX; rf[o + PREC_AABB_MIN + 1] = minY; rf[o + PREC_AABB_MIN + 2] = minZ; rf[o + PREC_AABB_MIN + 3] = 0
+          rf[o + PREC_AABB_MAX] = maxX; rf[o + PREC_AABB_MAX + 1] = maxY; rf[o + PREC_AABB_MAX + 2] = maxZ; rf[o + PREC_AABB_MAX + 3] = 0
+          const skipAng = piece.hasLamp || (lamps !== undefined && lamps.length > 0)
+          ru[o + PREC_FACE_SPAN] = faces.first >>> 0
+          ru[o + PREC_FACE_SPAN + 1] = (faces.count - faces.glass) >>> 0
+          ru[o + PREC_FACE_SPAN + 2] = faces.glass >>> 0
+          ru[o + PREC_FACE_SPAN + 3] = (opaqueGlass ? PREC_FLAG_OPAQUE_GLASS : 0) | (skipAng ? PREC_FLAG_SKIP_ANG_CULL : 0)
+          indirectCandidateCount++
+          continue
+        }
+
         const base = visibleCount * uniformFloats
         const lamps = piece.lamps
         f[base + 0] = eye0; f[base + 1] = eye1; f[base + 2] = eye2; f[base + 3] = tanHalf
@@ -2637,7 +3025,6 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
         f[base + 45] = mirrorsF
         f[base + 46] = (piece.deform?.front ?? 0) >= 2 ? 1 : 0
         f[base + 47] = piece.detail ?? 0
-        const crash = pieceCrashFor(piece.deform, !piece.hero)
         const gc = piece.deform?.glassCrack
         const maxGlassCrack = gc ? Math.max(gc[0], gc[1], gc[2], gc[3]) : 0
         f[base + CRASH_INFO_AT] = crash?.texel ?? 1
@@ -2653,8 +3040,8 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
         const lm = piece.lampMask, lo = base + LAMP_MASK_AT
         if (lm) { f[lo] = lm[0]; f[lo + 1] = lm[1]; f[lo + 2] = lm[2]; f[lo + 3] = lm[3] }
         else { f[lo] = 1; f[lo + 1] = 1; f[lo + 2] = 1; f[lo + 3] = 1 }
-        const to = piece.texOffset, xo = base + TEX_OFF_CHAR_AT
-        if (to) { f[xo] = to[0]; f[xo + 1] = to[1]; f[xo + 2] = to[2] }
+        const toOff = piece.texOffset, xo = base + TEX_OFF_CHAR_AT
+        if (toOff) { f[xo] = toOff[0]; f[xo + 1] = toOff[1]; f[xo + 2] = toOff[2] }
         else { f[xo] = 0; f[xo + 1] = 0; f[xo + 2] = 0 }
         f[xo + 3] = piece.charred ?? 0
         const ds = piece.detailSpan, so = base + DETAIL_SPAN_AT
@@ -2675,7 +3062,6 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
         f[tOff + 12] = pm02; f[tOff + 13] = pm12; f[tOff + 14] = pm22; f[tOff + 15] = hasPrevCam ? 1 : 0
         if (prevVP) f.set(prevVP, tOff + 16)
         else f.fill(0, tOff + 16, tOff + 32)
-        const faces = facesOf(piece, advanceHistory, t0)
         // Far coarse voxel pieces (near edge > 26 m, matching HERO_LOD1_DIST = 260, cell >= 1, non-ghost) draw glass
         // faces opaque in the single solid pass (#957) instead of 3 separate transparent glass passes, matching distant
         // hero cars' `opaqueGlass` rule while keeping smooth curved fine windows (#262) on the unculled glass pipeline.
@@ -2722,11 +3108,23 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
       }
       uniformRingCursor = ringBase + visibleCount
 
+      if (useGpuIndirect && indirectCandidateCount > 0) {
+        indirectCuller.ensureCapacity(indirectCandidateCount, indirectSolidFaces, indirectGlassFaces)
+        indirectCuller.frameU32[27] = indirectCandidateCount >>> 0
+        indirectPrepared = true
+      }
+
       telemetry.total = activeTotal
-      telemetry.visible = visibleCount
+      telemetry.visible = visibleCount + indirectCandidateCount
       telemetry.culled = culled
       telemetry.faces = drawnFaces
       telemetry.glassPieces = glassPieces
+      telemetry.indirectCandidates = indirectCandidateCount
+      telemetry.indirectDraws = 0
+      telemetry.directDraws = visibleCount
+      telemetry.hizActive = false
+      telemetry.megaSlabFaces = megaSlab.used
+      telemetry.megaSlabCap = megaSlab.cap
       telemetry.lastPrepareMs = performance.now() - t0
 
       if (advanceHistory) for (let idx = 0; idx < n; idx++) {
@@ -2737,57 +3135,106 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
         piece.hasPrev = true
       }
 
-      if (!visibleCount) return false
+      if (!visibleCount && !indirectCandidateCount) return false
       preparedPanes = march.panes(to.allocSize ?? to.size)
       preparedMirrors = mirrors
       return true
     },
+    dispatchCull(encoder, hiz = null) {
+      if (!indirectPrepared || indirectCandidateCount <= 0) return false
+      const ff = indirectCuller.frameF32
+      const fu = indirectCuller.frameU32
+      if (hiz) {
+        ff[23] = 1
+        fu[24] = hiz.width >>> 0
+        fu[25] = hiz.height >>> 0
+        fu[26] = hiz.maxMip >>> 0
+      } else {
+        ff[23] = 0
+        fu[24] = 1; fu[25] = 1; fu[26] = 0
+      }
+      fu[27] = indirectCandidateCount >>> 0
+      indirectCuller.upload(indirectCandidateCount)
+      const ran = indirectCuller.dispatch(encoder, indirectCandidateCount, indirectGlassFaces > 0, hiz)
+      indirectDispatched = ran
+      telemetry.hizActive = Boolean(ran && hiz)
+      if (ran) ensureIndirectBinds()
+      return ran
+    },
     get hasGlass() { return preparedGlass },
     record(pass) {
-      if (!visibleCount || !preparedPanes) return
+      if ((!visibleCount && !indirectDispatched) || !preparedPanes) return
       if (!pipeline || !pipelineVel) return
-      const solidPipe = preparedAlpha && alphaPipes ? alphaPipes[0] : preparedWriteVel ? pipelineVel : pipeline
-      let activePipe: GPURenderPipeline = solidPipe
-      pass.setPipeline(activePipe)
-      pass.setBindGroup(1, litFor(preparedPanes))
-      let boundVbo: GPUBuffer | null = null
-      for (let i = 0; i < visibleCount; i++) {
-        const faces = visibleFaces[i], opaqueGlass = visibleOpaqueGlass[i]
-        const count = opaqueGlass ? faces.count : faces.count - faces.glass
-        if (count > 0) {
-          const wantPipe = visiblePieces[i].ghost ? (ensureGhostPipe(preparedWriteVel, preparedAlpha) ?? solidPipe) : solidPipe
-          if (wantPipe !== activePipe) { pass.setPipeline(wantPipe); activePipe = wantPipe }
-          pass.setBindGroup(0, visibleBinds[i], [visibleOffsets[i]])
-          if (faces.faces !== boundVbo) {
-            pass.setVertexBuffer(0, faces.faces)
-            boundVbo = faces.faces
-          }
-          pass.draw(4, count, 0, faces.first)
-        }
+      let indDraws = 0
+      let dirDraws = 0
+      const litBg = litFor(preparedPanes)
+      pass.setBindGroup(1, litBg)
+      if (indirectDispatched && indirectSolidFaces > 0 && indirectSolidBg && indPipeline && indPipelineVel) {
+        pass.setPipeline(preparedWriteVel ? indPipelineVel : indPipeline)
+        pass.setBindGroup(0, indirectSolidBg)
+        pass.drawIndirect(indirectCuller.solidDrawArgsBuffer, 0)
+        indDraws++
       }
-    },
-    recordGlass(pass) {
-      if (!visibleCount || !preparedPanes) return
-      // The glass of those that have any: its nearest pane's depth, what is behind it tinted, then what it adds of
-      // itself. With mirrors off it is still seen through (#74): a pale face there was a car's every window opaque
-      // from its own seat.
-      if (preparedGlass && nearest && tint && glint && nearestVel && tintVel && glintVel) {
-        pass.setBindGroup(1, litFor(preparedPanes))
-        const pipes = preparedAlpha && alphaPipes ? alphaPipes.slice(1, preparedMirrors ? 4 : 3) : preparedWriteVel
-          ? (preparedMirrors ? [nearestVel, tintVel, glintVel] : [nearestVel, tintVel])
-          : (preparedMirrors ? [nearest, tint, glint] : [nearest, tint])
-        for (const panes of pipes) {
-          pass.setPipeline(panes)
-          let boundVbo: GPUBuffer | null = null
-          for (let i = 0; i < visibleCount; i++) {
-            const faces = visibleFaces[i]
-            if (!faces.glass || visibleOpaqueGlass[i]) continue
+      if (visibleCount > 0) {
+        const solidPipe = preparedAlpha && alphaPipes ? alphaPipes[0] : preparedWriteVel ? pipelineVel : pipeline
+        let activePipe: GPURenderPipeline = solidPipe
+        pass.setPipeline(activePipe)
+        let boundVbo: GPUBuffer | null = null
+        for (let i = 0; i < visibleCount; i++) {
+          const faces = visibleFaces[i], opaqueGlass = visibleOpaqueGlass[i]
+          const count = opaqueGlass ? faces.count : faces.count - faces.glass
+          if (count > 0) {
+            const wantPipe = visiblePieces[i].ghost ? (ensureGhostPipe(preparedWriteVel, preparedAlpha) ?? solidPipe) : solidPipe
+            if (wantPipe !== activePipe) { pass.setPipeline(wantPipe); activePipe = wantPipe }
             pass.setBindGroup(0, visibleBinds[i], [visibleOffsets[i]])
             if (faces.faces !== boundVbo) {
               pass.setVertexBuffer(0, faces.faces)
               boundVbo = faces.faces
             }
-            pass.draw(4, faces.glass, 0, faces.first + faces.count - faces.glass)
+            pass.draw(4, count, 0, faces.first)
+            dirDraws++
+          }
+        }
+      }
+      telemetry.indirectDraws = indDraws
+      telemetry.directDraws = dirDraws
+    },
+    recordGlass(pass) {
+      if ((!visibleCount && !indirectDispatched) || !preparedPanes) return
+      // The glass of those that have any: its nearest pane's depth, what is behind it tinted, then what it adds of
+      // itself. With mirrors off it is still seen through (#74): a pale face there was a car's every window opaque
+      // from its own seat.
+      if (preparedGlass && nearest && tint && glint && nearestVel && tintVel && glintVel) {
+        pass.setBindGroup(1, litFor(preparedPanes))
+        if (indirectDispatched && indirectGlassFaces > 0 && indirectGlassBg && indNearest && indTint && indGlint && indNearestVel && indTintVel && indGlintVel) {
+          const indPipes = preparedWriteVel
+            ? (preparedMirrors ? [indNearestVel, indTintVel, indGlintVel] : [indNearestVel, indTintVel])
+            : (preparedMirrors ? [indNearest, indTint, indGlint] : [indNearest, indTint])
+          pass.setBindGroup(0, indirectGlassBg)
+          for (let pi = 0; pi < indPipes.length; pi++) {
+            pass.setPipeline(indPipes[pi])
+            pass.drawIndirect(indirectCuller.glassDrawArgsBuffer, 0)
+            telemetry.indirectDraws++
+          }
+        }
+        if (visibleCount > 0) {
+          const pipes = preparedAlpha && alphaPipes ? alphaPipes.slice(1, preparedMirrors ? 4 : 3) : preparedWriteVel
+            ? (preparedMirrors ? [nearestVel, tintVel, glintVel] : [nearestVel, tintVel])
+            : (preparedMirrors ? [nearest, tint, glint] : [nearest, tint])
+          for (const panes of pipes) {
+            pass.setPipeline(panes)
+            let boundVbo: GPUBuffer | null = null
+            for (let i = 0; i < visibleCount; i++) {
+              const faces = visibleFaces[i]
+              if (!faces.glass || visibleOpaqueGlass[i]) continue
+              pass.setBindGroup(0, visibleBinds[i], [visibleOffsets[i]])
+              if (faces.faces !== boundVbo) {
+                pass.setVertexBuffer(0, faces.faces)
+                boundVbo = faces.faces
+              }
+              pass.draw(4, faces.glass, 0, faces.first + faces.count - faces.glass)
+              telemetry.directDraws++
+            }
           }
         }
       }
@@ -2848,8 +3295,11 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
       }
     },
     draw(encoder, to, view, sun, timing, mirrors = true, sharedPass) {
-      const ready = self.prepare(to, view, sun, mirrors)
+      const ready = self.prepare(to, view, sun, mirrors, sharedPass ? undefined : encoder)
       if (!ready && !(timing && liveList.length)) return
+      if (ready && !sharedPass && indirectPrepared && !indirectDispatched) {
+        self.dispatchCull(encoder, null)
+      }
       if (sharedPass && !timing) { if (ready) { self.record(sharedPass); self.recordGlass(sharedPass) } return }
       const pass = encoder.beginRenderPass({
         colorAttachments: [{ view: to.color, loadOp: 'load', storeOp: 'store' }],
@@ -3043,12 +3493,19 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
         try { slab.buffer.destroy() } catch { /* ignore */ }
       }
       slabs.length = 0
+      indirectCuller.destroy()
+      try { pieceMaterialsBuf.destroy() } catch { /* ignore */ }
       try { uniformBuf.destroy() } catch { /* ignore */ }
       try { dummyCrashTex.destroy() } catch { /* ignore */ }
       try { detailTexture.destroy() } catch { /* ignore */ }
+      indirectSolidBg = null
+      indirectGlassBg = null
       litMain = null
       litRefl = null
       visibleCount = 0
+      indirectCandidateCount = 0
+      indirectPrepared = false
+      indirectDispatched = false
     },
   }
   return self

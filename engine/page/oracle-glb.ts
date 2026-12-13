@@ -175,6 +175,8 @@ fn litOccRimDist(restPos: vec3f, n: vec3f, inst: u32, status: u32) -> vec4f { re
  * call, each reading its own record from a storage buffer by `instance_index` (group 0, binding 7).
  */
 export const LIT_ONE_CAR_WGSL = /* wgsl */ `
+fn resolveCarIdx(i: u32) -> u32 { return i; }
+fn resolveGlassTint(i: u32, fallback: vec4f) -> vec4f { return fallback; }
 fn carWorld(i: u32) -> mat4x4f { return u.world; }
 fn carPrevWorld(i: u32) -> mat4x4f { return u.prevWorld; }
 fn carLamps(i: u32) -> vec2f { return u.material.zw; }
@@ -206,30 +208,46 @@ struct CarRec {
 }
 `
 export const LIT_INSTANCED_WGSL = /* wgsl */ `
+override USE_INDIRECT_IDS: bool = false;
 ${CAR_REC_STRUCT_WGSL}
+struct HuskMaterialRec {
+  tint: vec4f,
+  params: vec4f, // x: roughScale, y: metalScale, z: coatScale, w: useStorageTint
+}
 @group(0) @binding(7) var<storage, read> cars: array<CarRec>;
 @group(0) @binding(10) var crashGrid: texture_3d<f32>;
 @group(0) @binding(11) var crashSampler: sampler;
-fn carWorld(i: u32) -> mat4x4f { return cars[i].world; }
-fn carPrevWorld(i: u32) -> mat4x4f { return cars[i].prevWorld; }
-fn carLamps(i: u32) -> vec2f { return cars[i].lamps.xy; }
-fn carRefLum(i: u32) -> f32 { return cars[i].lamps.z; }
-fn carHasOcc(i: u32) -> f32 { return cars[i].lamps.w; }
-fn carPaint(i: u32) -> vec4f { return cars[i].paint; }
-fn carFinish(i: u32) -> vec4f { return cars[i].finish; }
-fn carDamage(i: u32) -> vec4f { return cars[i].damage; }
-fn carBoxOffset(i: u32) -> vec4f { return cars[i].boxOffset; }
-fn carPlane(i: u32, k: i32) -> vec4f { return cars[i].planes[k]; }
-fn carOccOrigin(i: u32) -> vec4f { return cars[i].occOrigin; }
-fn carHasDeform(i: u32) -> bool { return cars[i].crashInfo.y > 0.5 && textureDimensions(crashGrid).x > 1u; }
-fn carCrashDetail(i: u32) -> f32 { return cars[i].crashInfo.z; }
-fn carTrim(i: u32) -> u32 { return u32(cars[i].crashInfo.w); }
+@group(0) @binding(12) var<storage, read> visibleCarIds: array<vec2u>;
+@group(0) @binding(13) var<storage, read> huskMaterials: array<HuskMaterialRec>;
+fn resolveCarIdx(i: u32) -> u32 {
+  if (USE_INDIRECT_IDS) { return visibleCarIds[i].x; }
+  return i;
+}
+fn resolveGlassTint(i: u32, fallback: vec4f) -> vec4f {
+  if (!USE_INDIRECT_IDS) { return fallback; }
+  let mat = huskMaterials[visibleCarIds[i].y];
+  return select(fallback, mat.tint, mat.params.w > 0.5);
+}
+fn carWorld(i: u32) -> mat4x4f { return cars[resolveCarIdx(i)].world; }
+fn carPrevWorld(i: u32) -> mat4x4f { return cars[resolveCarIdx(i)].prevWorld; }
+fn carLamps(i: u32) -> vec2f { return cars[resolveCarIdx(i)].lamps.xy; }
+fn carRefLum(i: u32) -> f32 { return cars[resolveCarIdx(i)].lamps.z; }
+fn carHasOcc(i: u32) -> f32 { return cars[resolveCarIdx(i)].lamps.w; }
+fn carPaint(i: u32) -> vec4f { return cars[resolveCarIdx(i)].paint; }
+fn carFinish(i: u32) -> vec4f { return cars[resolveCarIdx(i)].finish; }
+fn carDamage(i: u32) -> vec4f { return cars[resolveCarIdx(i)].damage; }
+fn carBoxOffset(i: u32) -> vec4f { return cars[resolveCarIdx(i)].boxOffset; }
+fn carPlane(i: u32, k: i32) -> vec4f { return cars[resolveCarIdx(i)].planes[k]; }
+fn carOccOrigin(i: u32) -> vec4f { return cars[resolveCarIdx(i)].occOrigin; }
+fn carHasDeform(i: u32) -> bool { return cars[resolveCarIdx(i)].crashInfo.y > 0.5 && textureDimensions(crashGrid).x > 1u; }
+fn carCrashDetail(i: u32) -> f32 { return cars[resolveCarIdx(i)].crashInfo.z; }
+fn carTrim(i: u32) -> u32 { return u32(cars[resolveCarIdx(i)].crashInfo.w); }
 fn carCrashAt(q: vec3f, texel: f32) -> vec4f {
   let dim = vec3f(textureDimensions(crashGrid));
   return textureSampleLevel(crashGrid, crashSampler, q / (dim * texel), 0.0);
 }
 fn carCrashBend(p: vec3f, n: vec3f, i: u32) -> DeformResult {
-  let texel = cars[i].crashInfo.x;
+  let texel = cars[resolveCarIdx(i)].crashInfo.x;
   let here = carCrashAt(p, texel);
   let h = max(texel * 0.5, 0.5);
   let dx = (carCrashAt(p + vec3f(h, 0.0, 0.0), texel).xyz - carCrashAt(p - vec3f(h, 0.0, 0.0), texel).xyz) / (2.0 * h);
