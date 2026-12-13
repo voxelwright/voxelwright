@@ -6,7 +6,7 @@
 // works out the same split. The wall-clock tests in CORE_TIMING_TESTS run alone afterwards, one at a time.
 // Build first with `cargo test --locked --lib --no-run` in engine/core, using the same profile settings.
 import { execFileSync, spawnSync } from 'node:child_process'
-import { dirname, join } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import { CORE_TIMING_TESTS } from '../engine/test/kit.mjs'
@@ -15,8 +15,7 @@ export const SHIFT = '37,-23'
 
 // Seconds each test of a second or more took alone on four cores (December 4, 2026, --report-time with
 // --test-threads=1 under taskset -c 0-3). Only the balance between shards depends on these; a test not named
-// here counts as DEFAULT_WEIGHT. The two house tests return at once under PROBE_SHIFT, so their shifted runs are
-// counted the same as their unshifted ones: a little more than they take.
+// here counts as DEFAULT_WEIGHT.
 export const WEIGHTS = {
   'bodies::tests::cleaving::cleave_cuts_through_a_filled_building_on_a_tablet': 21.9,
   'bodies::tests::resting::a_masonry_house_with_its_walls_charged_comes_down_and_the_one_two_doors_off_stands': 19.8,
@@ -42,6 +41,12 @@ export const WEIGHTS = {
 
 }
 export const DEFAULT_WEIGHT = 0.1
+// Tests that return immediately under PROBE_SHIFT (engine/core/src/bodies/tests/resting.rs): their shifted
+// runs take ~0 s, so do not charge their unshifted weight against a shard.
+export const SHIFTED_SKIP = new Set([
+  'bodies::tests::resting::a_masonry_house_with_its_walls_charged_comes_down_and_the_one_two_doors_off_stands',
+  'bodies::tests::resting::a_wood_house_with_its_walls_charged_comes_down_and_the_one_two_doors_off_stands',
+])
 
 /** Test names from `<binary> --list --format terse` output ("name: test" lines). */
 export function parseList(out) {
@@ -58,9 +63,10 @@ export function parseList(out) {
  * far, ties to the lower shard. Same names in, same split out, whatever order the names came in.
  * Returns one array per shard of { name, shifted }.
  */
-export function split(names, count, weights = WEIGHTS) {
+export function split(names, count, weights = WEIGHTS, shiftedSkip = SHIFTED_SKIP) {
   if (!Number.isInteger(count) || count < 1) throw new Error(`shard count must be a positive integer, not ${count}`)
-  const units = [...new Set(names)].sort().flatMap((name) => [false, true].map((shifted) => ({ name, shifted, w: weights[name] ?? DEFAULT_WEIGHT })))
+  const weight = (name, shifted) => (shifted && shiftedSkip.has(name) ? DEFAULT_WEIGHT : weights[name] ?? DEFAULT_WEIGHT)
+  const units = [...new Set(names)].sort().flatMap((name) => [false, true].map((shifted) => ({ name, shifted, w: weight(name, shifted) })))
   units.sort((a, b) => b.w - a.w || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0) || Number(a.shifted) - Number(b.shifted))
   const shards = Array.from({ length: count }, () => ({ load: 0, units: [] }))
   for (const u of units) {
@@ -113,12 +119,12 @@ function run(bin, core, names, { shifted, alone }) {
 }
 
 function main() {
-  const { values } = parseArgs({ options: { shard: { type: 'string', default: '1/1' }, list: { type: 'boolean', default: false } } })
+  const { values } = parseArgs({ options: { shard: { type: 'string', default: '1/1' }, list: { type: 'boolean', default: false }, bin: { type: 'string' } } })
   const m = /^(\d+)\/(\d+)$/.exec(values.shard)
   if (!m || +m[1] < 1 || +m[1] > +m[2]) throw new Error(`--shard wants i/n with 1 <= i <= n, not ${values.shard}`)
   const [index, count] = [+m[1], +m[2]]
   const core = join(dirname(fileURLToPath(import.meta.url)), '..', 'engine', 'core')
-  const bin = testBinary(core)
+  const bin = values.bin ? resolve(values.bin) : testBinary(core)
   const names = parseList(execFileSync(bin, ['--list', '--format', 'terse'], { cwd: core, encoding: 'utf8' }))
   if (names.length === 0) throw new Error('the test binary listed no tests')
   const mine = split(names, count)[index - 1]

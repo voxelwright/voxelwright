@@ -18,7 +18,45 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Path filter for pull requests (push to main always runs everything).
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      deploy: ${{ steps.filter.outputs.deploy }}
+      site: ${{ steps.filter.outputs.site }}
+      legacy: ${{ steps.filter.outputs.legacy }}
+      docs_site: ${{ steps.filter.outputs.docs_site }}
+      core: ${{ steps.filter.outputs.core }}
+    steps:
+      - if: github.event_name == 'pull_request'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+      - id: filter
+        shell: bash
+        run: |
+          set -euo pipefail
+          emit() { printf '%s=%s\n' "$1" "$2" >> "$GITHUB_OUTPUT"; }
+          if [ "${{ github.event_name }}" != "pull_request" ] || ! git rev-parse --verify HEAD^1 >/dev/null 2>&1; then
+            for k in deploy site legacy docs_site core; do emit "$k" true; done
+            exit 0
+          fi
+          CHANGED=$(git diff --name-only HEAD^1 HEAD)
+          echo "Changed files:"
+          printf '%s\n' "$CHANGED"
+          # Here-string avoids SIGPIPE from `grep -q` under `pipefail` on large (>64 KB) diffs.
+          match() { if grep -Eq "$1" <<< "$CHANGED"; then echo true; else echo false; fi; }
+          emit deploy "$(match '^(deploy/|site/|engine/kit/|engine/sound/|engine/podium/|engine/page/(hw-ui/|valet/|bay\.ts$|landing-setup\.ts$|map-gpu\.ts$|nav-data\.ts$|paint\.ts$|pedal-icons\.ts$|save\.ts$|tachometer\.ts$)|engine/test/kit\.mjs$|guide/kit\.md$|\.github/workflows/check\.yml$)')"
+          emit site "$(match '^(site/|engine/kit/|engine/page/almanac\.ts$|\.github/workflows/check\.yml$)')"
+          emit legacy "$(match '^(home/|host/|scripts/check\.mjs$|scripts/checks\.mjs$|\.github/workflows/check\.yml$)')"
+          emit docs_site "$(match '^(guide/|scripts/mint\.mjs$|scripts/check\.mjs$|scripts/checks\.mjs$|\.github/workflows/check\.yml$)')"
+          emit core "$(match '^(engine/core/|scripts/core-tests\.|engine/test/kit\.mjs$|\.github/workflows/check\.yml$)')"
+
+  # Required status check: always runs. On PRs that do not touch paused home/ or host/,
+  # runs only the active root gates (skipping host/ npm ci and home/host checks).
   check:
+    needs: changes
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -30,11 +68,24 @@ jobs:
           cache-dependency-path: |
             home/package-lock.json
             host/package-lock.json
-      - run: npm ci
+      - if: needs.changes.outputs.legacy == 'true'
+        run: npm ci
         working-directory: home
-      - run: npm ci
+      - if: needs.changes.outputs.legacy == 'true'
+        run: npm ci
         working-directory: host
-      - run: npm run check -- --ci --webgl --timeout 240
+      - if: needs.changes.outputs.legacy == 'true'
+        run: npm run check -- --ci --webgl --timeout 240
+      # scripts/docs.mjs loads TypeScript from home/node_modules; --ignore-scripts skips Playwright.
+      - if: needs.changes.outputs.legacy != 'true'
+        env:
+          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
+        run: npm ci --ignore-scripts
+        working-directory: home
+      - if: needs.changes.outputs.legacy != 'true' && needs.changes.outputs.docs_site == 'true'
+        run: npm run check -- --ci --only skills docs docs-mentions docs-coverage docs-site hygiene antigravity-mcp --timeout 240
+      - if: needs.changes.outputs.legacy != 'true' && needs.changes.outputs.docs_site != 'true'
+        run: npm run check -- --ci --profile=fast --timeout 240
       - if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -45,6 +96,8 @@ jobs:
 
   # The active stack's own tests that need no GPU and no city data.
   deploy:
+    needs: changes
+    if: needs.changes.outputs.deploy == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     defaults:
@@ -61,6 +114,8 @@ jobs:
       - run: npm test
 
   site:
+    needs: changes
+    if: needs.changes.outputs.site == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     defaults:
@@ -76,19 +131,20 @@ jobs:
       - run: npm ci
       - run: npm test
 
-  # engine/core's unit tests, as is and with every origin shifted (PROBE_SHIFT, #350), split over shards by
-  # scripts/core-tests.mjs. A run whose core sources, toolchain and this workflow match a run that passed
-  # (the marker engine-core-passed saves) skips the build and the tests.
-  engine-core:
-    name: engine-core (${{ matrix.shard }}/10)
+  # Compiles engine/core's unit test binary once with cached Cargo target/incremental artifacts
+  # (restored on PRs, saved on push to main to stay within the 10 GB cache limit) and shares the
+  # ~11 MB binary across the 12 test shards. When engine/core, its toolchain and this workflow
+  # match a run that passed (engine-core-passed), skips the build and tests.
+  engine-core-build:
+    needs: changes
+    if: needs.changes.outputs.core == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+    timeout-minutes: 20
+    outputs:
+      passed: ${{ steps.passed.outputs.cache-hit }}
+      core-key: ${{ steps.key.outputs.key }}
     env:
-      CARGO_INCREMENTAL: '0'
+      CARGO_INCREMENTAL: '1'
       CARGO_PROFILE_TEST_DEBUG: '0'
       CARGO_PROFILE_TEST_LTO: 'off'
     steps:
@@ -97,49 +153,142 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .engine-core-passed
-          key: &core-key engine-core-passed-${{ env.RUST }}-${{ hashFiles('engine/core/Cargo.toml', 'engine/core/Cargo.lock', 'engine/core/.cargo/**', 'engine/core/src/**', 'engine/core/tests/**', 'engine/core/brotli/**', '.github/workflows/check.yml', 'scripts/core-tests.mjs') }}
+          key: &core-key engine-core-passed-${{ env.RUST }}-${{ hashFiles('engine/core/Cargo.toml', 'engine/core/Cargo.lock', 'engine/core/.cargo/**', 'engine/core/src/**', 'engine/core/tests/**', 'engine/core/brotli/**', 'engine/test/kit.mjs', '.github/workflows/check.yml', 'scripts/core-tests.mjs') }}
           lookup-only: true
+      - id: key
+        shell: bash
+        env:
+          CORE_KEY: *core-key
+        run: printf 'key=%s\n' "$CORE_KEY" >> "$GITHUB_OUTPUT"
       - if: steps.passed.outputs.cache-hit == 'true'
         run: echo "engine/core, its toolchain and this workflow are as they were in a run that passed; not built or tested again."
+      - id: cargo-cache
+        if: steps.passed.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: &core-target-paths |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            engine/core/target
+            engine/core/brotli/target
+          key: &core-target-key engine-core-target-${{ env.RUST }}-${{ hashFiles('engine/core/Cargo.toml', 'engine/core/Cargo.lock', 'engine/core/.cargo/**', 'engine/core/src/**', 'engine/core/brotli/Cargo.toml', 'engine/core/brotli/Cargo.lock', 'engine/core/brotli/src/**') }}
+          restore-keys: |
+            engine-core-target-${{ env.RUST }}-
       - if: steps.passed.outputs.cache-hit != 'true'
         run: rustup toolchain install "$RUST" --profile minimal && rustup default "$RUST"
       - if: steps.passed.outputs.cache-hit != 'true'
         working-directory: engine/core
-        run: cargo test --locked --lib --no-run
-      - if: steps.passed.outputs.cache-hit != 'true' && matrix.shard == 1
+        shell: bash
+        run: |
+          set -euo pipefail
+          BIN=$(cargo test --locked --lib --no-run --message-format=json | node -e '
+            const fs = require("fs");
+            const exes = fs.readFileSync(0, "utf8").split("\n").filter(Boolean)
+              .map((l) => JSON.parse(l))
+              .filter((m) => m.reason === "compiler-artifact" && m.profile?.test && m.executable)
+              .map((m) => m.executable);
+            if (exes.length !== 1) throw new Error(`expected 1 lib test binary, found ${exes.length}`);
+            process.stdout.write(exes[0]);
+          ')
+          mkdir -p ../../.engine-core-bin
+          cp "$BIN" ../../.engine-core-bin/village_core_test
+          # Prune older test binaries so the cached target directory stays bounded.
+          find target/debug/deps -maxdepth 1 -name 'village_core-*' ! -name "$(basename "$BIN")*" -delete || true
+      - if: steps.passed.outputs.cache-hit != 'true'
         run: node --test scripts/core-tests.test.mjs
       # The page's Brotli decoder (#1113): its own small crate beside the core.
-      - if: steps.passed.outputs.cache-hit != 'true' && matrix.shard == 1
+      - if: steps.passed.outputs.cache-hit != 'true'
         working-directory: engine/core/brotli
         run: cargo test --locked
+      - if: steps.passed.outputs.cache-hit != 'true' && steps.cargo-cache.outputs.cache-hit != 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        continue-on-error: true
+        with:
+          path: *core-target-paths
+          key: *core-target-key
       - if: steps.passed.outputs.cache-hit != 'true'
-        run: node scripts/core-tests.mjs --shard ${{ matrix.shard }}/10
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: engine-core-test-bin
+          path: .engine-core-bin/village_core_test
+          retention-days: 1
+
+  # engine/core's unit tests, as is and with every origin shifted (PROBE_SHIFT, #350), split over
+  # 12 shards by scripts/core-tests.mjs using the pre-built binary from engine-core-build.
+  engine-core:
+    name: engine-core (${{ matrix.shard }}/12)
+    needs: [changes, engine-core-build]
+    if: needs.changes.outputs.core == 'true' && needs.engine-core-build.outputs.passed != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: engine-core-test-bin
+          path: .engine-core-bin
+      - run: chmod +x .engine-core-bin/village_core_test && node scripts/core-tests.mjs --bin .engine-core-bin/village_core_test --shard ${{ matrix.shard }}/12
 
   engine-core-clippy:
+    needs: changes
+    if: needs.changes.outputs.core == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
-      CARGO_INCREMENTAL: '0'
+      CARGO_INCREMENTAL: '1'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - run: rustup toolchain install "$RUST" --profile minimal -c clippy && rustup default "$RUST"
-      - working-directory: engine/core
+      - id: passed
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .engine-core-passed
+          key: *core-key
+          lookup-only: true
+      - if: steps.passed.outputs.cache-hit == 'true'
+        run: echo "engine/core, its toolchain and this workflow are as they were in a run that passed; clippy skipped."
+      - id: clippy-cache
+        if: steps.passed.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: &clippy-target-paths |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            engine/core/target
+          key: &clippy-target-key engine-core-clippy-${{ env.RUST }}-${{ hashFiles('engine/core/Cargo.toml', 'engine/core/Cargo.lock', 'engine/core/.cargo/**', 'engine/core/src/**') }}
+          restore-keys: |
+            engine-core-clippy-${{ env.RUST }}-
+      - if: steps.passed.outputs.cache-hit != 'true'
+        run: rustup toolchain install "$RUST" --profile minimal -c clippy && rustup default "$RUST"
+      - if: steps.passed.outputs.cache-hit != 'true'
+        working-directory: engine/core
         run: |
           cargo clippy --locked --all-targets -- -D warnings
           cargo clippy --locked --no-default-features --lib -- -D warnings
+      - if: steps.passed.outputs.cache-hit != 'true' && steps.clippy-cache.outputs.cache-hit != 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        continue-on-error: true
+        with:
+          path: *clippy-target-paths
+          key: *clippy-target-key
 
   engine-core-passed:
-    needs: engine-core
+    needs: [engine-core-build, engine-core, engine-core-clippy]
+    if: needs.engine-core-build.result == 'success' && needs.engine-core-build.outputs.passed != 'true' && needs.engine-core.result == 'success' && needs.engine-core-clippy.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - run: mkdir -p .engine-core-passed && git rev-parse HEAD > .engine-core-passed/commit
+      - run: mkdir -p .engine-core-passed && printf '%s\n' "$GITHUB_SHA" > .engine-core-passed/commit
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         continue-on-error: true
         with:
           path: .engine-core-passed
-          key: *core-key
+          key: ${{ needs.engine-core-build.outputs.core-key }}
 
   # TypeScript only: no install scripts and no Playwright browser download.
   engine-types:
