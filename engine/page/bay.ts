@@ -3,7 +3,7 @@
 // that makes or asks about the world (this page's, each maker of sectors, the mover) must hold the same packs
 // before it is asked anything, so each opens its core through `open`.
 import { createVelocityTracker, detectQualityTier, lookahead, parseTier, perfProfile, readTier, type BudgetTier, type Lookahead, type LookaheadParams, type PerfMode, type QualityTier, type VelocityTracker } from './perf-mode.ts'
-import { CONSTRAINED_MAX_CANVAS_PIXELS, isTouchOnlyInput, memoryTierOf, memoryTierToBudgetTier, type MemoryTier } from './auto-detect.ts'
+import { isTouchOnlyInput, memoryTierOf, memoryTierToBudgetTier, type MemoryTier } from './auto-detect.ts'
 import { releaseCredits } from './release-credits.ts'
 import { LOCAL } from './local.ts'
 import { PACKS_ENABLED, readPackedJson, setPackBudget, squarePackName } from './pack.ts'
@@ -436,17 +436,17 @@ export const BUDGETS = {
     pool: 64,
     workers: 1,
     faces: 1_500_000,
-    // The dynamic resolution governor's range (res-governor.ts, #704), per axis: Performance drives between min and max;
-    // Quality rests at qualityRenderScale (the TSR Quality preset) and lowers only while its lock is missed. max sizes the targets.
-    // On phones, cap maxRenderScale at 0.67 (matching qualityRenderScale) so idle/parked settling never scales above
-    // baseline or inflates render-target VRAM past the jetsam budget (#544).
-    maxRenderScale: 0.67,
-    minRenderScale: 0.5,
-    driveMinRenderScale: 0.5,
-    qualityRenderScale: 0.67,
-    // Cap constrained-memory backing canvas to 1080p pixel area (2,073,600 px) so 13" iPad Pro G-buffers
-    // never blow WebKit's 2048 MB per-process jetsam ceiling.
-    maxCanvasPixels: CONSTRAINED_MAX_CANVAS_PIXELS,
+    // The dynamic resolution governor's range (res-governor.ts, #704, #1598), per axis:
+    // Crisp Resolution First: phones render sharp ~2x Retina (~1.3-1.6M px via dpr=2 + PHONE_MED_MAX_CANVAS_PIXELS) + RCAS
+    // and shed optional passes first before scaling down to 0.90-0.95x — never blurry 0.5x mush.
+    // Keep maxRenderScale === qualityRenderScale so idle settling never grows render targets past baseline (#544).
+    maxRenderScale: 1.0,
+    minRenderScale: 0.9,
+    driveMinRenderScale: 0.9,
+    qualityRenderScale: 1.0,
+    // Cap phone backing canvas + render target allocation to 1.60M px (~2x Retina on 3x DPR phones, ~23% under 1080p)
+    // so phone high/ultra stays inside the ~1.3-1.6M px sharp envelope and WebKit's jetsam budget (#544, #1598).
+    maxCanvasPixels: 1_600_000,
     sunSide: 512,
     dynShadowSize: 512,
     gi: false,
@@ -497,9 +497,9 @@ export const BUDGETS = {
     workers: 3,
     faces: 5_000_000,
     maxRenderScale: 0.85,
-    minRenderScale: 0.5,
-    driveMinRenderScale: 0.5,
-    qualityRenderScale: 0.67,
+    minRenderScale: 0.8,
+    driveMinRenderScale: 0.8,
+    qualityRenderScale: 0.8,
     maxCanvasPixels: Infinity,
     sunSide: 1024,
     dynShadowSize: 1024,
@@ -557,9 +557,10 @@ export const BUDGETS = {
     workers: 4,
     faces: 6_000_000,
     maxRenderScale: 1.0,
-    minRenderScale: 0.50,
-    // Integrated GPUs may drop to 0.35 as an emergency floor when 0.50 still misses the frame (#941).
-    driveMinRenderScale: 0.35,
+    minRenderScale: 0.8,
+    // Crisp Resolution First (#1598): igpu caps backing canvas to 720p (921,600 px) / min to 480k px and sheds passes
+    // first rather than dropping internal scale to blurry 0.35-0.50x mush.
+    driveMinRenderScale: 0.8,
     qualityRenderScale: 0.80,
     maxCanvasPixels: 921_600,
     sunSide: 512,
@@ -614,11 +615,10 @@ export const BUDGETS = {
     workers: 6,
     faces: 12_000_000,
     maxRenderScale: 1.0,
-    minRenderScale: 0.5,
-    // Performance with TSR goes lower (#704): the prepared resolve keeps the output-size cost small, and 0.35 is
-    // the Ultra Performance preset. Quality, Spatial and Off keep minRenderScale.
-    driveMinRenderScale: 0.35,
-    qualityRenderScale: 0.67,
+    minRenderScale: 0.8,
+    // Crisp Resolution First (#1598): shed optional passes first and clamp desktop scale >= 0.80x (never 0.35-0.50x mush).
+    driveMinRenderScale: 0.8,
+    qualityRenderScale: 0.85,
     maxCanvasPixels: Infinity,
     sunSide: 1024,
     dynShadowSize: 1024,
@@ -671,11 +671,10 @@ export const BUDGETS = {
     workers: 12,
     faces: 24_000_000,
     maxRenderScale: 1.0,
-    minRenderScale: 0.5,
-    // Performance with TSR goes lower (#704): the prepared resolve keeps the output-size cost small, and 0.35 is
-    // the Ultra Performance preset. Quality, Spatial and Off keep minRenderScale.
-    driveMinRenderScale: 0.35,
-    qualityRenderScale: 0.67,
+    minRenderScale: 0.8,
+    // Crisp Resolution First (#1598): shed optional passes first and clamp desktop scale >= 0.80x (never 0.35-0.50x mush).
+    driveMinRenderScale: 0.8,
+    qualityRenderScale: 0.85,
     maxCanvasPixels: Infinity,
     sunSide: 2048,
     dynShadowSize: 2048,
@@ -732,8 +731,8 @@ export const BUDGETS = {
     workers: 4,
     faces: 8_000_000,
     maxRenderScale: 1.0,
-    minRenderScale: 0.6,
-    driveMinRenderScale: 0.6,
+    minRenderScale: 0.8,
+    driveMinRenderScale: 0.8,
     qualityRenderScale: 1.0,
     maxCanvasPixels: Infinity,
     sunSide: 1024,

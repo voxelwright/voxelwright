@@ -54,6 +54,8 @@ import { BAY_DAWN_HOUR, highwayTest } from '../intro/opening.ts'
 import type { PlaceManifest } from '../../runtime/place-manifest.ts'
 import { readPlaceArrivalExt, readPlaceRoutesExt } from '../../runtime/place-loader.ts'
 import { setSunSide } from '../sun.ts'
+import { activeStepMask } from '../graphics-setup.ts'
+import type { GovernorRange } from '../res-governor.ts'
 import { UPSCALE_MODES, type UpscaleMode } from '../taa-config.ts'
 import { mergeRows } from '../tidy.ts'
 import { furniture } from '../street-furniture.ts'
@@ -79,20 +81,46 @@ export const legacyFeaturesOf = (s: string | null): Partial<QualityFeatures> | u
         ? { shadows: true, mirrors: true, volumetrics: true, gi: true }
         : undefined
 
-/** The governor's range for an upscaler and quality tier: Performance goes below `min` with TSR (#704), and `min`/`fastShade` (on desktop, iGPU, and phone, never XR) allows an emergency 0.35 floor (#941). */
-export function scaleRangeFor(mode: UpscaleMode, tier: QualityTier, fastShade: boolean, phone = DEVICE === 'phone') {
-  const ultraFloor = tier === 'ultra' && !fastShade && !phone
-  const baseMin = ultraFloor ? Math.max(BUDGET.minRenderScale, QUALITY_SPECS[tier].minRenderScale) : BUDGET.minRenderScale
-  const canFastFloor = fastShade && BUDGET.minRenderScale <= 0.5
-  const fastFloor = canFastFloor ? Math.min(BUDGET.driveMinRenderScale, 0.35) : BUDGET.driveMinRenderScale
-  const min = canFastFloor ? Math.min(baseMin, fastFloor) : baseMin
-  const lowFloor = !ultraFloor && (mode === 'tsr' || canFastFloor)
-  const driveMin = lowFloor ? Math.min(min, fastFloor) : min
+/** Minimum dynamic resolution floor on desktop/tablet/iGPU/XR (#1598: Crisp Resolution First — never 0.5x blurry mush). */
+export const CRISP_DESKTOP_MIN_SCALE = 0.8
+/** Minimum dynamic resolution floor on phone `high`/`ultra` (~1.36–1.68M px on 3x DPR phones capped to 2x Retina, #1598). */
+export const CRISP_PHONE_MIN_SCALE = 0.9
+/** Minimum dynamic resolution floor on phone `med` (1.44M px backing canvas -> 1.30–1.44M px rendered + RCAS, #1598). */
+export const CRISP_PHONE_MED_MIN_SCALE = 0.95
+
+/**
+ * The governor's range for an upscaler, quality tier, and optional upscaler preset ceiling (#704, #1598).
+ * Enforces Crisp Resolution First floors (`>= 0.80x` desktop; `0.90–0.95x` on 2x-Retina-capped phones for ~1.3–1.6M px)
+ * while letting an active upscaler preset act as a ceiling without ever dropping below the floor or disabling the governor.
+ */
+export function scaleRangeFor(
+  _mode: UpscaleMode,
+  tier: QualityTier,
+  fastShade: boolean,
+  phone = DEVICE === 'phone',
+  presetScale: number | null = null,
+  stepMask?: number,
+): GovernorRange {
+  const spec = qualitySpecFor(tier, phone)
+  const crispMin = phone
+    ? (tier === 'med' && !fastShade ? CRISP_PHONE_MED_MIN_SCALE : CRISP_PHONE_MIN_SCALE)
+    : CRISP_DESKTOP_MIN_SCALE
+  const baseMin = Math.max(crispMin, BUDGET.minRenderScale, spec.minRenderScale)
+  const baseDriveMin = Math.max(crispMin, BUDGET.driveMinRenderScale, baseMin)
+  const max = presetScale !== null && Number.isFinite(presetScale)
+    ? Math.max(0.3, Math.min(BUDGET.maxRenderScale, presetScale))
+    : BUDGET.maxRenderScale
+  // If an explicit upscaler preset ceiling sits below the default crisp floor (e.g. Quality 0.67), clamp the floor to
+  // that preset ceiling so the governor stays active to shed optional passes without dropping below the preset into 0.5x mush.
+  const min = Math.min(baseMin, max)
+  const driveMin = Math.min(baseDriveMin, max)
+  const quality = Math.max(min, Math.min(max, BUDGET.qualityRenderScale))
   return {
     min,
-    max: BUDGET.maxRenderScale,
-    quality: BUDGET.qualityRenderScale,
+    max,
+    quality,
     driveMin,
+    ...(stepMask !== undefined ? { stepMask } : {}),
   }
 }
 
@@ -429,7 +457,7 @@ export interface BootWorldResult {
   autoTier: QualityTier
   readonly savedResPrefs: ReturnType<typeof readResolutionPrefs>
   readonly savedLegacyGfx: string | null
-  readonly savedUpPrefs: { mode?: unknown; sharpness?: unknown } | null
+  readonly savedUpPrefs: { mode?: unknown; sharpness?: unknown; preset?: unknown } | null
   readonly savedBlurPref: string | null
   readonly tierPinned: boolean
   readonly bootTier: QualityTier
@@ -473,7 +501,9 @@ export interface BootWorldResult {
     mode: UpscaleMode,
     tier?: QualityTier,
     fastShade?: boolean,
-  ) => { readonly min: number; readonly max: number; readonly quality: number; readonly driveMin: number }
+    presetScale?: number | null,
+    stepMask?: number,
+  ) => GovernorRange
   taaEnabled: boolean
   readonly sharpPinned: boolean
   taaSharpness: number
@@ -617,12 +647,12 @@ export async function bootWorldAndConfig(deps: BootWorldDeps): Promise<BootWorld
   const autoTier: QualityTier = hasExplicitTier || hasSavedTier ? detectQualityTier(budgetTier) : bootAuto.qualityTier
   let savedResPrefs: ReturnType<typeof readResolutionPrefs> = null
   let savedLegacyGfx: string | null = null
-  let savedUpPrefs: { mode?: unknown; sharpness?: unknown } | null = null
+  let savedUpPrefs: { mode?: unknown; sharpness?: unknown; preset?: unknown } | null = null
   let savedBlurPref: string | null = null
   if (LOCAL || podiumHost) {
     try {
       savedLegacyGfx = save.prefs.getItem('village.graphics')
-      savedUpPrefs = JSON.parse(save.prefs.getItem('village.upscaler') ?? 'null') as { mode?: unknown; sharpness?: unknown } | null
+      savedUpPrefs = JSON.parse(save.prefs.getItem('village.upscaler') ?? 'null') as { mode?: unknown; sharpness?: unknown; preset?: unknown } | null
       savedResPrefs = readResolutionPrefs(JSON.parse(save.prefs.getItem('village.resolution') ?? 'null'))
       savedBlurPref = save.prefs.getItem('vw.motionblur')
     } catch {
@@ -811,7 +841,7 @@ export async function bootWorldAndConfig(deps: BootWorldDeps): Promise<BootWorld
   }
   // Build ONLY the critical Frame-1 GPU pipelines in one concurrent Promise.all (#83, #840 Phase 2B);
   // non-Frame-1 passes warm asynchronously after `firstPicture` unless explicitly forced by query flags.
-  const activeMaxCanvasPixels = Math.min(BUDGET.maxCanvasPixels, bootFeatures.fastShade ? QUALITY_SPECS.min.maxCanvasPixels : Infinity)
+  const activeMaxCanvasPixels = Math.min(BUDGET.maxCanvasPixels, bootFeatures.fastShade ? QUALITY_SPECS.min.maxCanvasPixels : bootSpec.maxCanvasPixels)
   const initMax: [number, number] = capCanvasSize(
     (laid.w || innerWidth || 1280) * initDpr,
     (laid.h || innerHeight || 720) * initDpr,
@@ -830,9 +860,14 @@ export async function bootWorldAndConfig(deps: BootWorldDeps): Promise<BootWorld
   const taaAsked = query.has('taa') ? query.get('taa') !== '0' : savedUpMode !== null ? savedUpMode !== 'off' : bootSpec.upscale !== 'off'
   const upscalePinned = query.has('taa')
   const upscaleMode: UpscaleMode = hasCompute && taaAsked ? (savedUpMode && savedUpMode !== 'off' && !upscalePinned ? savedUpMode : 'tsr') : 'off'
-  /** The governor's range for an upscaler and quality tier: Performance goes below the tier's minimum only with TSR (#704). */
-  const scaleRangeForBound = (mode: UpscaleMode, tier: QualityTier = bootTier, fastShade = bootFeatures.fastShade) =>
-    scaleRangeFor(mode, tier, fastShade, phone)
+  /** The governor's range for an upscaler, quality tier, and optional preset ceiling (#704, #1598). */
+  const scaleRangeForBound = (
+    mode: UpscaleMode,
+    tier: QualityTier = bootTier,
+    fastShade = bootFeatures.fastShade,
+    presetScale: number | null = null,
+    stepMask: number = activeStepMask(bootFeatures, tier, phone),
+  ) => scaleRangeFor(mode, tier, fastShade, phone, presetScale, stepMask)
   const taaEnabled = upscaleMode !== 'off' && hasCompute
   const sharpPinned = query.has('taa_sharp')
   const taaSharpness = sharpPinned ? bounded(query.get('taa_sharp'), 0.34, 0, 1) : savedSharpness ?? (bootSpec.taaSharp && !bootFeatures.fastShade ? 0.34 : 0)

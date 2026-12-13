@@ -10,7 +10,7 @@ import type { PacingFeature } from '../features/pacing.ts'
 import type { FroxelFogPass } from '../froxel-fog.ts'
 import type { VoxelGIPass } from '../gi.ts'
 import { probeGpuCapacity } from '../gpu-probe.ts'
-import { createGraphicsSetup, featuresShed, type GraphicsSetupChoice } from '../graphics-setup.ts'
+import { activeStepMask, createGraphicsSetup, featuresShed, type GraphicsSetupChoice } from '../graphics-setup.ts'
 import type { Hud } from '../hud.ts'
 import { LOCAL } from '../local.ts'
 import { MIRRORS, SHADOWS, bounded, type Marcher } from '../march.ts'
@@ -162,7 +162,7 @@ export interface GraphicsSettingsDeps {
   readonly hasSavedTier: boolean
   readonly savedResPrefs: ResolutionPrefs | null
   readonly savedLegacyGfx: string | null
-  readonly savedUpPrefs: { mode?: unknown; sharpness?: unknown } | null
+  readonly savedUpPrefs: { mode?: unknown; sharpness?: unknown; preset?: unknown } | null
   readonly initialActiveMaxCanvasPixels: number
   readonly initialUpscaleMode: UpscaleMode
   readonly initialTaaEnabled: boolean
@@ -330,12 +330,21 @@ export function createGraphicsSettings(deps: GraphicsSettingsDeps): GraphicsSett
   let autoTier: QualityTier = deps.initialAutoTier
   let upscaleMode: UpscaleMode = deps.initialUpscaleMode
   let pendingUpscaleMode: UpscaleMode = upscaleMode
+  /** Active upscaler preset ceiling while Dynamic Resolution is ON (`null` = full dynamic range `'auto'`, #1598). */
+  let upscalePreset: UpscalePreset | null = null
   let taaEnabled = deps.initialTaaEnabled
   let taaSharpness = deps.initialTaaSharpness
   let userSetUpscale = deps.initialUserSetUpscale
   let userSetSharpness = deps.initialUserSetSharpness
   let userSetMotionBlur = deps.initialUserSetMotionBlur
   let fastestMs = deps.initialFastestMs ?? (1000 / 60)
+
+  const upscalePresetScale = (id: UpscalePreset | null): number | null => {
+    if (!id || id === 'auto') return null
+    return UPSCALE_PRESETS.find((p) => p.id === id)?.scale ?? null
+  }
+  const rangeFor = (mode: UpscaleMode, tier: QualityTier, features: QualityFeatures) =>
+    scaleRangeFor(mode, tier, features.fastShade, phone, upscalePresetScale(upscalePreset), activeStepMask(features, tier, phone))
 
   /** Whether a quality step is shed (res-governor.ts `QUALITY_STEPS`) by the governor or by the active graphics tier/features (`featuresShed`): the hooks below apply each. (`shedAll` in `engine.off` sheds them all, and a step's own name sheds that one, for costing them: scripts/frame-ledger.mjs.) */
   const shedding = (step: QualityStep) =>
@@ -443,7 +452,13 @@ export function createGraphicsSettings(deps: GraphicsSettingsDeps): GraphicsSett
   const keepUpscaler = () => {
     // The mode is kept only where the player set it: a tier lowered for the session (#941) may run without the upscaler,
     // and a Sharpness edit then must not save that as theirs (boot reads a kept mode as the player's choice).
-    try { storage.setItem?.('village.upscaler', JSON.stringify({ ...(userSetUpscale ? { mode: upscaleMode } : {}), sharpness: taaSharpness })) } catch { /* this visit only */ }
+    try {
+      storage.setItem?.('village.upscaler', JSON.stringify({
+        ...(userSetUpscale ? { mode: upscaleMode } : {}),
+        ...(upscalePreset && steered() ? { preset: upscalePreset } : {}),
+        sharpness: taaSharpness,
+      }))
+    } catch { /* this visit only */ }
   }
 
   let settingsApplying = false
@@ -581,7 +596,8 @@ export function createGraphicsSettings(deps: GraphicsSettingsDeps): GraphicsSett
     taaEnabled = actual !== 'off' && !!taaPass
     if (prev !== actual) {
       resetTaa()
-      pacing.governor.setRange(scaleRangeFor(actual, activeTier, activeFeatures.fastShade))
+      pacing.governor.setRange(rangeFor(actual, activeTier, activeFeatures))
+      if (steered()) scale = pacing.governor.scale
       getTelemetry()?.event('upscaler_changed', { from: prev, to: actual })
     }
     if (keep) keepUpscaler()
@@ -595,7 +611,7 @@ export function createGraphicsSettings(deps: GraphicsSettingsDeps): GraphicsSett
   }
 
   const currentUpscalePreset = (): UpscalePreset | 'custom' => {
-    if (steered()) return 'auto'
+    if (steered()) return upscalePreset ?? 'auto'
     for (const p of UPSCALE_PRESETS) {
       if (p.scale !== null && Math.abs(scale - p.scale) < 0.015) return p.id
     }
@@ -605,8 +621,34 @@ export function createGraphicsSettings(deps: GraphicsSettingsDeps): GraphicsSett
   const setUpscalePreset = (id: UpscalePreset, keep = true) => {
     const spec = UPSCALE_PRESETS.find((p) => p.id === id)
     if (!spec) return
-    if (spec.auto) resolve({ auto: true }, keep)
-    else if (spec.scale !== null) resolve({ auto: false, scale: spec.scale }, keep)
+    if (spec.auto) {
+      upscalePreset = null
+      pacing.governor.setRange(rangeFor(upscaleMode, activeTier, activeFeatures))
+      resolve({ auto: true }, keep)
+      if (keep) keepUpscaler()
+      return
+    }
+    if (spec.scale === null) return
+    // Strictly honor Dynamic Resolution OFF (#1598): only when Dynamic Resolution is already ON does an upscaler
+    // preset act as a governor ceiling/target instead of pinning the governor off.
+    if (!steered()) {
+      upscalePreset = null
+      resolve({ auto: false, scale: spec.scale }, keep)
+      if (keep) keepUpscaler()
+      return
+    }
+    const prevScale = scale
+    const prevPreset = upscalePreset
+    upscalePreset = id
+    pacing.governor.setRange(rangeFor(upscaleMode, activeTier, activeFeatures))
+    scale = pacing.governor.scale
+    if (scale !== prevScale || upscalePreset !== prevPreset) {
+      getTelemetry()?.event('scale_changed', { scale: Math.round(scale * 100) / 100, auto: true, target: pacing.rate, preset: id, manual: true })
+    }
+    if (keep) {
+      keepUpscaler()
+      keepResolution()
+    }
   }
 
   let bootingGraphics = false
@@ -625,7 +667,7 @@ export function createGraphicsSettings(deps: GraphicsSettingsDeps): GraphicsSett
     const spec = qualitySpecFor(tier, phone)
     const painted = LOCAL && !stageWorkbench ? getNearPainted() : getFirstDrawn()
     const canWarmNow = painted || eagerAll
-    activeMaxCanvasPixels = Math.min(BUDGET.maxCanvasPixels, features.fastShade ? QUALITY_SPECS.min.maxCanvasPixels : Infinity)
+    activeMaxCanvasPixels = Math.min(BUDGET.maxCanvasPixels, features.fastShade ? QUALITY_SPECS.min.maxCanvasPixels : spec.maxCanvasPixels)
     const wantShadows = features.shadows && query.get('shadows') !== '0'
     const wantMirrors = features.mirrors && query.get('mirrors') !== '0'
     setFlags((getFlags() & ~(SHADOWS | MIRRORS)) | (wantShadows ? SHADOWS : 0) | (wantMirrors ? MIRRORS : 0))
@@ -638,7 +680,8 @@ export function createGraphicsSettings(deps: GraphicsSettingsDeps): GraphicsSett
     setVolCloudsEnabled(nextVolCloudsEnabled)
     setFroxelFogEnabled(nextFroxelFogEnabled)
     if (!sharpPinned && !userSetSharpness) taaSharpness = spec.taaSharp && !features.fastShade ? 0.34 : 0
-    pacing.governor.setRange(scaleRangeFor(upscaleMode, tier, features.fastShade, phone), prev !== tier)
+    pacing.governor.setRange(rangeFor(upscaleMode, tier, features), prev !== tier)
+    if (steered()) scale = pacing.governor.scale
     if (prev !== tier) {
       getTelemetry()?.event('graphics_changed', { from: prev, to: tier })
       deps.onTierChanged?.(tier)
@@ -755,14 +798,32 @@ export function createGraphicsSettings(deps: GraphicsSettingsDeps): GraphicsSett
     if (to.features !== undefined) choice.setFeatures(to.features, keep)
     if (to.target !== undefined && (RATES as readonly number[]).includes(to.target)) choice.setEngineerRate(to.target as 0 | 30 | 60)
     if (to.limit !== undefined) choice.setLimit(to.limit, keep)
+    let presetCleared = false
     if (!fixed) {
-      if (to.auto === true) { pacing.governor.unpin(); scale = pacing.governor.scale }
-      else if (to.auto === false || to.scale !== undefined) { scale = Math.round(Math.max(0.3, Math.min(1, to.scale ?? scale)) * 100) / 100; pacing.governor.pin(scale) }
+      if (to.auto === true) {
+        if (upscalePreset !== null) {
+          upscalePreset = null
+          presetCleared = true
+        }
+        pacing.governor.setRange(rangeFor(upscaleMode, activeTier, activeFeatures))
+        pacing.governor.unpin()
+        scale = pacing.governor.scale
+      } else if (to.auto === false || to.scale !== undefined) {
+        if (upscalePreset !== null) {
+          upscalePreset = null
+          presetCleared = true
+        }
+        scale = Math.round(Math.max(0.3, Math.min(1, to.scale ?? scale)) * 100) / 100
+        pacing.governor.pin(scale)
+      }
     }
     if (scale !== prevScale || steered() !== prevAuto || pacing.rate !== prevRate) {
       getTelemetry()?.event('scale_changed', { scale: Math.round(scale * 100) / 100, auto: steered(), target: pacing.rate, manual: true })
     }
-    if (keep) keepResolution()
+    if (keep) {
+      keepResolution()
+      if (presetCleared) keepUpscaler()
+    }
   }
 
   // (Taken up again only where the Sky panel is, which can change it: the realm's page, below.)
@@ -785,6 +846,10 @@ export function createGraphicsSettings(deps: GraphicsSettingsDeps): GraphicsSett
         if (prefs.scale !== undefined) next.scale = prefs.scale
         resolve(next, false)
       }
+      if (savedUpPrefs && typeof savedUpPrefs === 'object' && steered() && typeof savedUpPrefs.preset === 'string') {
+        const savedPreset = UPSCALE_PRESETS.find((p) => p.id === savedUpPrefs.preset && !p.auto)
+        if (savedPreset) setUpscalePreset(savedPreset.id, false)
+      }
       const migratedPrefs = prefs?.setup === 'custom' && !prefs.features && savedLegacyGfx
         ? { ...prefs, features: legacyFeaturesOf(savedLegacyGfx) }
         : prefs
@@ -795,7 +860,8 @@ export function createGraphicsSettings(deps: GraphicsSettingsDeps): GraphicsSett
   // Apply the landing defaults and saved choices before the first frame is queued, coalescing `keptGraphics()`
   // and `choice.address(query)` so `?quality=high` never bounces `high -> min -> high` on boot.
   bootingGraphics = true
-  if (podiumHost) setUpscalePreset('quality', false)
+  // Hosted Car Podium pins TSR Quality at 0.67 with the governor off so showroom lighting never sheds mid-inspection.
+  if (podiumHost) resolve({ auto: false, scale: 0.67 }, false)
   if (LOCAL || podiumHost) keptGraphics()
   // (`?quality=min|med|high|ultra` overrides for this visit; `?mode=quality|performance` and `?fps=max` remain for benchmarks.)
   choice.address(query)

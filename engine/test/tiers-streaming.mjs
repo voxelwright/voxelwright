@@ -93,9 +93,9 @@ check('igpu: caps backing canvas, disables heavy desktop passes and sparseVis, e
   assert.equal(g.gi, false); assert.equal(g.restir, false); assert.equal(g.gtao, false)
   assert.equal(g.volClouds, false); assert.equal(g.froxelFog, false); assert.equal(g.dynShadows, false)
   assert.equal(g.mirrors, true); assert.equal(g.taa, false); assert.equal(g.sparseVis, false); assert.equal(g.splitRefl, false)
-  assert.equal(g.fastShade, true); assert.ok(g.marchDetail > 1); assert.equal(g.qualityRenderScale, 0.80); assert.equal(g.minRenderScale, 0.50)
+  assert.equal(g.fastShade, true); assert.ok(g.marchDetail > 1); assert.equal(g.qualityRenderScale, 0.80); assert.equal(g.minRenderScale, 0.80)
   assert.equal(g.maxCanvasPixels, 921_600)
-  assert.equal(BUDGETS.phone.maxCanvasPixels, 2_073_600, 'phone/constrained caps backing canvas to 1080p for WebKit jetsam safety')
+  assert.equal(BUDGETS.phone.maxCanvasPixels, 1_600_000, 'phone caps backing canvas to 1.60M px (~2x Retina) for WebKit jetsam safety (#544, #1598)')
   for (const t of ['tablet', 'desktop', 'ultra', 'xr']) assert.equal(BUDGETS[t].maxCanvasPixels, Infinity, t)
 })
 check('capCanvasSize: caps backing pixels while preserving aspect ratio and even dimensions (#811)', () => {

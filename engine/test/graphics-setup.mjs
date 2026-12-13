@@ -10,11 +10,11 @@
 import assert from 'node:assert/strict'
 
 const { pacingFeature: pacing } = await import('../page/features/pacing.ts')
-const { createGraphicsSetup, LEVEL_SHED, featuresShed, levelSheds } = await import('../page/graphics-setup.ts')
-const { QUALITY_SPECS, detectQualityTier, qualityFeaturesOf, readResolutionPrefs } = await import('../page/perf-mode.ts')
+const { activeStepMask, createGraphicsSetup, LEVEL_SHED, featuresShed, levelSheds } = await import('../page/graphics-setup.ts')
+const { PHONE_MED_MAX_CANVAS_PIXELS, QUALITY_SPECS, detectQualityTier, qualityFeaturesOf, readResolutionPrefs } = await import('../page/perf-mode.ts')
 const { QUALITY_STEPS } = await import('../page/res-governor.ts')
 const { BUDGETS, setBudgetTier } = await import('../page/bay.ts')
-const { createCoreHandle, scaleRangeFor } = await import('../page/main/boot.ts')
+const { CRISP_DESKTOP_MIN_SCALE, CRISP_PHONE_MED_MIN_SCALE, CRISP_PHONE_MIN_SCALE, createCoreHandle, scaleRangeFor } = await import('../page/main/boot.ts')
 
 let n = 0
 const ok = (name, fn) => { fn(); n++; console.log(`ok ${n} ${name}`) }
@@ -408,28 +408,39 @@ ok('locked-30 boot default, session-only lowerRate, and min emergency floor (#94
   assert.equal(savedUltra.choice.loweredRate, null)
   assert.equal(pacing.rate, 60)
 
-  // Min tier emergency scale floor & far detail cutoff: min/fastShade reaches 0.35 on igpu/desktop/phone/tablet (never XR), while non-min phone stays 0.5 (#941).
+  // Crisp Resolution First floors (#1598): desktop/igpu/tablet/xr clamp >= 0.80x (never 0.35-0.50x mush),
+  // phone med clamps >= 0.95x (~1.30-1.44M px), and phone high/ultra/min clamps >= 0.90x (~1.36-1.68M px).
   assert.equal(QUALITY_SPECS.min.farDetail, 2.0)
   assert.equal(QUALITY_SPECS.min.marchDetail, 2.25)
   assert.equal(QUALITY_SPECS.min.maxCanvasPixels, 480_000)
   assert.equal(QUALITY_SPECS.med.farDetail, 1.5)
-  assert.equal(BUDGETS.igpu.driveMinRenderScale, 0.35)
+  assert.equal(BUDGETS.igpu.driveMinRenderScale, CRISP_DESKTOP_MIN_SCALE)
   setBudgetTier('igpu')
-  assert.equal(scaleRangeFor('off', 'min', true, false).min, 0.35)
-  assert.equal(scaleRangeFor('off', 'min', true, false).driveMin, 0.35)
-  assert.equal(scaleRangeFor('off', 'med', false, false).driveMin, 0.5)
+  assert.equal(scaleRangeFor('off', 'min', true, false).min, CRISP_DESKTOP_MIN_SCALE)
+  assert.equal(scaleRangeFor('off', 'min', true, false).driveMin, CRISP_DESKTOP_MIN_SCALE)
+  assert.equal(scaleRangeFor('off', 'med', false, false).driveMin, CRISP_DESKTOP_MIN_SCALE)
   setBudgetTier('phone')
-  assert.equal(scaleRangeFor('off', 'min', true, true).min, 0.35)
-  assert.equal(scaleRangeFor('off', 'min', true, true).driveMin, 0.35)
-  assert.equal(scaleRangeFor('tsr', 'med', false, true).driveMin, 0.5)
-  assert.equal(scaleRangeFor('tsr', 'ultra', false, true).driveMin, 0.5)
+  assert.equal(scaleRangeFor('off', 'min', true, true).min, CRISP_PHONE_MIN_SCALE)
+  assert.equal(scaleRangeFor('off', 'min', true, true).driveMin, CRISP_PHONE_MIN_SCALE)
+  assert.equal(scaleRangeFor('tsr', 'med', false, true).min, CRISP_PHONE_MED_MIN_SCALE)
+  assert.equal(scaleRangeFor('tsr', 'med', false, true).driveMin, CRISP_PHONE_MED_MIN_SCALE)
+  assert.equal(scaleRangeFor('tsr', 'ultra', false, true).driveMin, CRISP_PHONE_MIN_SCALE)
   setBudgetTier('tablet')
-  assert.equal(scaleRangeFor('off', 'min', true, false).driveMin, 0.35)
-  assert.equal(scaleRangeFor('off', 'med', false, false).driveMin, 0.5)
+  assert.equal(scaleRangeFor('off', 'min', true, false).driveMin, CRISP_DESKTOP_MIN_SCALE)
+  assert.equal(scaleRangeFor('off', 'med', false, false).driveMin, CRISP_DESKTOP_MIN_SCALE)
   setBudgetTier('xr')
-  assert.equal(scaleRangeFor('off', 'min', true, false).min, 0.6)
-  assert.equal(scaleRangeFor('off', 'min', true, false).driveMin, 0.6)
+  assert.equal(scaleRangeFor('off', 'min', true, false).min, CRISP_DESKTOP_MIN_SCALE)
+  assert.equal(scaleRangeFor('off', 'min', true, false).driveMin, CRISP_DESKTOP_MIN_SCALE)
   setBudgetTier('desktop')
+  assert.equal(scaleRangeFor('tsr', 'high', false, false).driveMin, CRISP_DESKTOP_MIN_SCALE)
+  assert.equal(scaleRangeFor('tsr', 'high', false, false, 1.0).driveMin, CRISP_DESKTOP_MIN_SCALE)
+  assert.equal(scaleRangeFor('tsr', 'high', false, false, 0.67).max, 0.67)
+  assert.equal(scaleRangeFor('tsr', 'high', false, false, 0.67).driveMin, 0.67)
+  // activeStepMask skips already-disabled steps on med/phone/min so shedding hits real passes immediately (#1598).
+  assert.equal(activeStepMask(qualityFeaturesOf('high'), 'high', false), (1 << QUALITY_STEPS.length) - 1)
+  assert.equal(activeStepMask(qualityFeaturesOf('med'), 'med', false), (1 << QUALITY_STEPS.indexOf('sunTilesHalfShare')) | (1 << QUALITY_STEPS.indexOf('lightsBudget')))
+  assert.equal(activeStepMask(qualityFeaturesOf('high'), 'high', true), ((1 << QUALITY_STEPS.length) - 1) & ~(1 << QUALITY_STEPS.indexOf('fogHalfRate')))
+  assert.equal(activeStepMask(qualityFeaturesOf('min'), 'min', false), 0)
 })
 
 const { createGraphicsSettings } = await import('../page/main/graphics-settings.ts')
@@ -615,6 +626,266 @@ await okAsync('createGraphicsSettings (#1272, #1273): switching med -> min clear
       await new Promise((r) => setTimeout(r, 20))
     }
     assert.equal(ctrl.settingsApplying, false, 'rejected whenWarm() still exits applying state cleanly')
+  } finally {
+    setBudgetTier('desktop')
+    if (prevDoc === undefined) delete globalThis.document; else globalThis.document = prevDoc
+    if (prevWin === undefined) delete globalThis.window; else globalThis.window = prevWin
+    if (prevRaf === undefined) delete globalThis.requestAnimationFrame; else globalThis.requestAnimationFrame = prevRaf
+    if (prevInnerW === undefined) delete globalThis.innerWidth; else globalThis.innerWidth = prevInnerW
+    if (prevInnerH === undefined) delete globalThis.innerHeight; else globalThis.innerHeight = prevInnerH
+    if (prevDpr === undefined) delete globalThis.devicePixelRatio; else globalThis.devicePixelRatio = prevDpr
+  }
+})
+
+await okAsync('createGraphicsSettings (#1598): upscaler presets keep governor active when Dynamic Resolution ON, strictly honor Dynamic Resolution OFF, and enforce crisp floors', async () => {
+  const prevDoc = globalThis.document
+  const prevWin = globalThis.window
+  const prevRaf = globalThis.requestAnimationFrame
+  const prevInnerW = globalThis.innerWidth
+  const prevInnerH = globalThis.innerHeight
+  const prevDpr = globalThis.devicePixelRatio
+  globalThis.document = { hidden: false }
+  globalThis.window = { setTimeout: globalThis.setTimeout, clearTimeout: globalThis.clearTimeout }
+  globalThis.requestAnimationFrame = (fn) => setTimeout(fn, 0)
+  try {
+    const makeCtrl = ({ phone, budgetTier, tier, dpr, cssW, cssH, savedRes = null, savedUp = null, canTime = !phone, podiumHost = false }) => {
+      globalThis.innerWidth = cssW
+      globalThis.innerHeight = cssH
+      globalThis.devicePixelRatio = dpr
+      setBudgetTier(budgetTier)
+      pacing.destroy()
+      const features = qualityFeaturesOf(tier)
+      const initRange = scaleRangeFor('tsr', tier, features.fastShade, phone, null, activeStepMask(features, tier, phone))
+      pacing.init({ tier: budgetTier, blur: () => {}, storage: null, display: {}, scaleRange: initRange })
+      frames(60, 2)
+      const storeMap = new Map()
+      const storage = {
+        getItem: (k) => storeMap.get(k) ?? null,
+        setItem: (k, v) => { storeMap.set(k, String(v)) },
+        removeItem: (k) => { storeMap.delete(k) },
+      }
+      const device = { lost: new Promise(() => {}), queue: { onSubmittedWorkDone: async () => {} } }
+      let flags = 0, dynShadowsOn = false, volCloudsOn = false, froxelFogOn = false
+      const march = {
+        detail: 1, taaMeta: true, fastShade: features.fastShade, autotile: !features.fastShade, gtao: features.volumetrics,
+        sparseVis: features.gi && !phone, splitRefl: features.gi && features.mirrors && !phone,
+        envProbeStats: { size: phone ? 64 : 256 },
+        whenWarm: () => Promise.resolve(),
+        setEnvProbeSize: () => Promise.resolve(),
+      }
+      const ctrl = createGraphicsSettings({
+        query: new URLSearchParams(''),
+        canvas: { width: cssW * Math.min(dpr, 2), height: cssH * Math.min(dpr, 2) },
+        laid: { w: cssW, h: cssH },
+        gpu: { device, canTime },
+        device,
+        march,
+        over: { notice: () => () => {} },
+        pacing,
+        off: new Set(),
+        phone,
+        budgetTier,
+        hasCompute: true,
+        stageWorkbench: false,
+        podiumHost,
+        eagerAll: false,
+        adapterHints: { vendor: phone ? 'apple' : 'amd', architecture: '', description: '', canF16: true, hasCompute: true, isAppleMobileWebKit: phone },
+        bootAuto: { memoryTier: phone ? 'constrained' : 'standard', fingerprint: 'test-1598', rates: { marchMpMs: 0.85, bwMpMs: 0.45, source: 'probe' }, probed: true },
+        bootDisplay: { cssWidth: cssW, cssHeight: cssH, dpr: Math.min(dpr, 2), refreshHz: 60 },
+        bootTier: tier,
+        bootFeatures: features,
+        initialAutoTier: tier,
+        hasExplicitTier: false,
+        hasSavedTier: false,
+        savedResPrefs: savedRes,
+        savedLegacyGfx: null,
+        savedUpPrefs: savedUp,
+        initialActiveMaxCanvasPixels: phone && tier === 'med' ? PHONE_MED_MAX_CANVAS_PIXELS : BUDGETS[budgetTier].maxCanvasPixels,
+        initialUpscaleMode: 'tsr',
+        initialTaaEnabled: true,
+        initialTaaSharpness: 0.34,
+        initialUserSetUpscale: false,
+        initialUserSetSharpness: false,
+        initialUserSetMotionBlur: false,
+        storage,
+        getTelemetry: () => null,
+        getSettingsOpen: () => false,
+        getNearPainted: () => true,
+        getFirstDrawn: () => true,
+        isLost: () => false,
+        setPaused: () => {},
+        getWorkCpuMs: () => 4,
+        getFlags: () => flags,
+        setFlags: (f) => { flags = f },
+        getGiOverride: () => null,
+        getRestirOverride: () => null,
+        getTaaPass: () => ({}),
+        getTaaFailed: () => false,
+        ensureTaa: () => {},
+        resetTaa: () => {},
+        getDynShadowsEnabled: () => dynShadowsOn,
+        setDynShadowsEnabled: (v) => { dynShadowsOn = v },
+        getDynShadows: () => null,
+        getDynShadowsSize: () => 0,
+        ensureDynShadows: () => {},
+        getVolCloudsEnabled: () => volCloudsOn,
+        setVolCloudsEnabled: (v) => { volCloudsOn = v },
+        getVolClouds: () => null,
+        ensureVolClouds: () => {},
+        getFroxelFogEnabled: () => froxelFogOn,
+        setFroxelFogEnabled: (v) => { froxelFogOn = v },
+        getFroxelFog: () => null,
+        ensureFroxelFog: () => {},
+        getGiPass: () => null,
+        ensureGiPass: () => {},
+        getRestirPass: () => null,
+        ensureRestirPass: () => {},
+        getOpeningPasses: () => [],
+        getTaaMs: () => 1,
+        getLastFroxelFogActive: () => false,
+        getFroxelFogMs: () => 0,
+        getLastDynShadowActive: () => false,
+        getDynShadowsMs: () => 0,
+        getLastVolCloudsActive: () => false,
+        getVolCloudsMs: () => 0,
+      })
+      return { ctrl, storeMap }
+    }
+
+    // 1. Desktop with Dynamic Resolution OFF: strictly honored across all upscaler presets, upscaler modes, load, and reload.
+    {
+      const { ctrl, storeMap } = makeCtrl({ phone: false, budgetTier: 'desktop', tier: 'high', dpr: 1, cssW: 1920, cssH: 1080 })
+      ctrl.graphics.resolution.set({ auto: false })
+      assert.equal(ctrl.graphics.resolution.get().auto, false)
+      assert.equal(pacing.governor.role, 'off')
+      assert.equal(pacing.governor.pinned, true)
+      for (const [preset, expectedScale] of [['native', 1.0], ['quality', 0.67], ['balanced', 0.59], ['performance', 0.5]]) {
+        ctrl.graphics.upscaler.setPreset(preset)
+        assert.equal(ctrl.graphics.resolution.get().auto, false, `Dynamic Resolution OFF must remain OFF after setPreset(${preset})`)
+        assert.equal(pacing.governor.role, 'off', `governor.role stays off after setPreset(${preset})`)
+        assert.equal(pacing.governor.pinned, true)
+        assert.equal(ctrl.graphics.resolution.get().scale, expectedScale)
+        assert.equal(ctrl.graphics.upscaler.get().preset, preset)
+      }
+      ctrl.graphics.upscaler.setMode('easu')
+      assert.equal(ctrl.graphics.resolution.get().auto, false, 'Dynamic Resolution OFF survives upscaler mode change')
+      assert.equal(pacing.governor.role, 'off')
+      // Sustained heavy GPU load does NOT wake the governor when Dynamic Resolution is OFF.
+      for (let i = 0; i < 300; i++) {
+        if (i % 3 === 0) pacing.governor.sample(ctrl.scale, 30, 8, 38)
+        ctrl.steer(16.67, 50, false, 4, false, 4)
+      }
+      assert.equal(pacing.governor.role, 'off')
+      assert.equal(pacing.governor.shed, 0, 'governor sheds nothing when Dynamic Resolution is OFF')
+      assert.equal(ctrl.scale, 0.5)
+
+      // Reload with saved prefs strictly preserves Dynamic Resolution OFF.
+      const savedRes = readResolutionPrefs(JSON.parse(storeMap.get('village.resolution')))
+      const savedUp = JSON.parse(storeMap.get('village.upscaler') ?? 'null')
+      const reloaded = makeCtrl({ phone: false, budgetTier: 'desktop', tier: 'high', dpr: 1, cssW: 1920, cssH: 1080, savedRes, savedUp })
+      reloaded.ctrl.keptGraphics()
+      assert.equal(reloaded.ctrl.graphics.resolution.get().auto, false, 'reload honors saved Dynamic Resolution OFF')
+      assert.equal(pacing.governor.role, 'off')
+      assert.equal(reloaded.ctrl.scale, 0.5)
+    }
+
+    // 2. Desktop with Dynamic Resolution ON + upscaler preset: governor stays active, sheds passes FIRST, clamps at crisp >= 0.80 floor.
+    {
+      const { ctrl, storeMap } = makeCtrl({ phone: false, budgetTier: 'desktop', tier: 'high', dpr: 1, cssW: 1920, cssH: 1080 })
+      assert.equal(ctrl.graphics.resolution.get().auto, true)
+      assert.equal(pacing.governor.role, 'drive')
+
+      // Selecting 'native' preset while Dynamic Resolution is ON keeps governor active and allows [0.80, 1.00].
+      ctrl.graphics.upscaler.setPreset('native')
+      assert.equal(ctrl.graphics.resolution.get().auto, true, 'Dynamic Resolution ON stays ON after setPreset(native)')
+      assert.equal(pacing.governor.role, 'drive')
+      assert.equal(pacing.governor.pinned, false)
+      assert.equal(ctrl.graphics.upscaler.get().preset, 'native')
+      // Drive scale to 1.0 first under light load.
+      for (let i = 0; i < 180; i++) {
+        if (i % 3 === 0) pacing.governor.sample(ctrl.scale, 5 * ctrl.scale * ctrl.scale, 3, 5 * ctrl.scale * ctrl.scale + 3)
+        ctrl.steer(16.67, 16.67, false, 4, false, 4)
+      }
+      assert.equal(ctrl.scale, 1.0, 'light load climbs to native 1.0')
+      // Now apply sustained heavy load (26 ms at 1.0) so all 7 optional passes shed FIRST, then scale clamps at 0.80 (never 0.50!).
+      let firstShedScale = null
+      let minScaleSeen = 1.0
+      for (let i = 0; i < 240; i++) {
+        const s = ctrl.scale
+        const ms = 6 + 22 * s * s - 0.5 * pacing.governor.shed
+        if (i % 3 !== 0) pacing.governor.sample(s, 22 * s * s, 6, ms)
+        ctrl.steer(16.67, Math.max(16.67, ms), false, 4, false, 4)
+        if (firstShedScale === null && pacing.governor.shed > 0) firstShedScale = ctrl.scale
+        minScaleSeen = Math.min(minScaleSeen, ctrl.scale)
+      }
+      assert.equal(firstShedScale, 1.0, `optional passes shed FIRST before scaling down (scale at first shed: ${firstShedScale})`)
+      assert.equal(pacing.governor.shed, QUALITY_STEPS.length, 'all optional passes shed under sustained heavy load')
+      assert.ok(minScaleSeen >= CRISP_DESKTOP_MIN_SCALE - 1e-6, `desktop scale never drops below crisp floor ${CRISP_DESKTOP_MIN_SCALE} (saw ${minScaleSeen})`)
+
+      // Selecting 'quality' (0.67) while Dynamic Resolution is ON keeps governor active (never 'off') and caps ceiling at 0.67.
+      ctrl.graphics.upscaler.setPreset('quality')
+      assert.equal(ctrl.graphics.resolution.get().auto, true, 'setPreset(quality) keeps Dynamic Resolution ON')
+      assert.equal(pacing.governor.role, 'drive', 'setPreset(quality) does NOT disable governor')
+      assert.equal(ctrl.graphics.upscaler.get().preset, 'quality')
+      assert.equal(ctrl.scale, 0.67)
+      // Reload preserves auto: true + preset: 'quality' with active governor.
+      const savedRes = readResolutionPrefs(JSON.parse(storeMap.get('village.resolution')))
+      const savedUp = JSON.parse(storeMap.get('village.upscaler'))
+      const reloaded = makeCtrl({ phone: false, budgetTier: 'desktop', tier: 'high', dpr: 1, cssW: 1920, cssH: 1080, savedRes, savedUp })
+      reloaded.ctrl.keptGraphics()
+      assert.equal(reloaded.ctrl.graphics.resolution.get().auto, true, 'reload preserves Dynamic Resolution ON with preset ceiling')
+      assert.equal(pacing.governor.role, 'drive')
+      assert.equal(reloaded.ctrl.graphics.upscaler.get().preset, 'quality')
+      assert.equal(reloaded.ctrl.scale, 0.67)
+    }
+
+    // 3. 3x DPR Phone (iPhone 17 Pro Max 440x956 @ 3x DPR, med tier): crisp ~1.30-1.44M px + RCAS, sheds active passes first, never 0.5x mush.
+    {
+      const { ctrl } = makeCtrl({ phone: true, budgetTier: 'phone', tier: 'med', dpr: 3, cssW: 440, cssH: 956, canTime: false })
+      assert.equal(ctrl.activeMaxCanvasPixels, PHONE_MED_MAX_CANVAS_PIXELS, 'phone med caps backing canvas at 1.44M px')
+      assert.ok(ctrl.taaSharpness > 0, `phone med keeps RCAS sharpening active (got ${ctrl.taaSharpness})`)
+      assert.equal(pacing.governor.role, 'drive')
+      assert.equal(pacing.governor.floor, CRISP_PHONE_MED_MIN_SCALE, 'phone med floor stays at 0.95 (~1.30M px)')
+
+      // 3a. Dynamic ('auto'): under heavy 20 fps load, sheds active passes FIRST while holding 1.0, then clamps at 0.95 (~1.30M px, never 0.5x!).
+      let shedBeforeScaleDrop = false
+      let minPhoneScale = 1.0
+      for (let i = 0; i < 180; i++) {
+        ctrl.steer(16.67, 50, false, 4, false, 4)
+        if (pacing.governor.shed > 0 && ctrl.scale >= 1.0 - 1e-6) shedBeforeScaleDrop = true
+        minPhoneScale = Math.min(minPhoneScale, ctrl.scale)
+      }
+      assert.equal(shedBeforeScaleDrop, true, 'phone sheds active optional passes FIRST before scaling down')
+      assert.ok(ctrl.shedding('sunTilesHalfShare') && ctrl.shedding('lightsBudget'), 'phone med sheds real active passes (sunTilesHalfShare, lightsBudget)')
+      assert.ok(minPhoneScale >= CRISP_PHONE_MED_MIN_SCALE - 1e-6, `phone floor never drops below ${CRISP_PHONE_MED_MIN_SCALE} (saw ${minPhoneScale})`)
+      const renderedPx = Math.round(PHONE_MED_MAX_CANVAS_PIXELS * minPhoneScale * minPhoneScale)
+      assert.ok(renderedPx >= 1_290_000 && renderedPx <= 1_600_000, `3x DPR phone rendered pixels stay sharp (~1.3-1.6M px, got ${renderedPx})`)
+
+      // 3b. Selecting 'quality' preset on phone while Dynamic Resolution ON keeps governor active and actively sheds under 20 fps load.
+      const phonePreset = makeCtrl({ phone: true, budgetTier: 'phone', tier: 'med', dpr: 3, cssW: 440, cssH: 956, canTime: false })
+      phonePreset.ctrl.graphics.upscaler.setPreset('quality')
+      assert.equal(phonePreset.ctrl.graphics.resolution.get().auto, true)
+      assert.equal(pacing.governor.role, 'drive')
+      for (let i = 0; i < 120; i++) phonePreset.ctrl.steer(16.67, 50, false, 4, false, 4)
+      assert.ok(pacing.governor.shed > 0, `phone with quality preset actively sheds passes under 20 fps load (got shed=${pacing.governor.shed})`)
+      assert.ok(phonePreset.ctrl.shedding('sunTilesHalfShare') && phonePreset.ctrl.shedding('lightsBudget'), 'phone with quality preset sheds real active passes')
+    }
+
+    // 4. Hosted Car Podium (`podiumHost: true`): boots pinned at 0.67 ('quality') with governor OFF so showroom lighting never sheds.
+    {
+      const { ctrl } = makeCtrl({ phone: false, budgetTier: 'desktop', tier: 'high', dpr: 1, cssW: 1920, cssH: 1080, podiumHost: true })
+      assert.equal(ctrl.graphics.resolution.get().auto, false, 'podiumHost keeps Dynamic Resolution OFF')
+      assert.equal(pacing.governor.role, 'off', 'podiumHost keeps governor pinned off')
+      assert.equal(ctrl.graphics.upscaler.get().preset, 'quality', 'podiumHost reports quality preset')
+      assert.equal(ctrl.scale, 0.67, 'podiumHost pins scale at 0.67')
+      for (let i = 0; i < 240; i++) {
+        pacing.governor.sample(28, 16.67, 16)
+        ctrl.steer(16.67, 28, false, 4, false, 4)
+      }
+      assert.equal(pacing.governor.role, 'off', 'podiumHost governor stays off under load')
+      assert.equal(pacing.governor.shed, 0, 'podiumHost never sheds showroom lighting passes')
+      assert.equal(ctrl.scale, 0.67, 'podiumHost scale stays pinned at 0.67 under load')
+    }
   } finally {
     setBudgetTier('desktop')
     if (prevDoc === undefined) delete globalThis.document; else globalThis.document = prevDoc

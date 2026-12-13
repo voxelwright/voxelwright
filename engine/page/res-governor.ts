@@ -112,17 +112,18 @@ export const QUALITY_STEPS = [
 export type QualityStep = (typeof QUALITY_STEPS)[number]
 
 export interface GovernorRange {
-  /** The lowest scale the governor drives to (per axis; 0.5 is a quarter of the pixels). */
+  /** The lowest scale the governor drives to (per axis; crisp floor: >= 0.80 desktop, >= 0.90 phone, #1598). */
   readonly min: number
   /**
-   * Performance's (`drive`) floor when it is below `min` (#704): with a temporal upscaler the output-size passes cost
-   * little, so the scale may go further down (0.35 is TSR Ultra Performance). Quality (`guard`) keeps `min`. Unset: `min`.
+   * Performance's (`drive`) floor when it is below `min` (#704). Unset: `min`.
    */
   readonly driveMin?: number
-  /** The highest: the tier's `maxRenderScale`, what the targets are allocated for. */
+  /** The highest: the tier's `maxRenderScale` (or active upscaler preset ceiling, #1598), what the targets are allocated for. */
   readonly max: number
   /** Where Quality mode rests (capped at `max`). */
   readonly quality: number
+  /** Optional bitmask of `QUALITY_STEPS` that are actually enabled on the current tier/features (default: all steps active, #1598). */
+  readonly stepMask?: number
 }
 
 export interface GovernorConfig {
@@ -221,6 +222,10 @@ export interface GovernorConfig {
   readonly fitReadings: number
   readonly fitWeight: number
   readonly fitSpan: number
+  /** Crisp Resolution First (#1598): shed active optional render passes (`QUALITY_STEPS`) BEFORE lowering render scale, and restore scale to ceiling BEFORE restoring shed passes. */
+  readonly shedFirst: boolean
+  /** Steering on intervals with `shedFirst`: mode-frames between shedding consecutive optional passes under sustained GPU load (restoring still waits `stepHold`). */
+  readonly shedStepHold: number
 }
 
 export const GOVERNOR_DEFAULTS: GovernorConfig = {
@@ -269,6 +274,8 @@ export const GOVERNOR_DEFAULTS: GovernorConfig = {
   fitReadings: 3,
   fitWeight: 0.3,
   fitSpan: 0.05,
+  shedFirst: true,
+  shedStepHold: 45,
 }
 
 /** One frame's signals (see the header). */
@@ -404,14 +411,39 @@ export const REFRESH_SLACK = 0.15
 export function createGovernor(range: GovernorRange, config: Partial<GovernorConfig> = {}): Governor {
   const c: GovernorConfig = { ...GOVERNOR_DEFAULTS, ...config }
   const ALL = QUALITY_STEPS.length
+  const ALL_STEPS_MASK = (1 << ALL) - 1
   let r = range
   let role: GovernorRole = 'drive', wantRole: 'drive' | 'guard' = 'drive', pinned = false
   const ceiling = () => (wantRole === 'guard' ? Math.min(r.max, r.quality) : r.max)
   const floor = () => (wantRole === 'drive' ? Math.min(r.min, r.driveMin ?? r.min) : r.min)
+  const stepMask = () => (r.stepMask === undefined ? ALL_STEPS_MASK : r.stepMask & ALL_STEPS_MASK)
+  const nextShed = (cur: number): number => {
+    const m = stepMask()
+    for (let i = cur; i < ALL; i++) if (m & (1 << i)) return i + 1
+    return ALL
+  }
+  const activeShedIndex = (cur: number): number => {
+    const m = stepMask()
+    for (let i = Math.min(cur, ALL) - 1; i >= 0; i--) if (m & (1 << i)) return i
+    return -1
+  }
+  const prevShed = (cur: number): number => {
+    const hit = activeShedIndex(cur)
+    if (hit < 0) return 0
+    const m = stepMask()
+    for (let i = hit - 1; i >= 0; i--) if (m & (1 << i)) return i + 1
+    return 0
+  }
+  const hasMoreSteps = (cur: number): boolean => {
+    const m = stepMask()
+    for (let i = cur; i < ALL; i++) if (m & (1 << i)) return true
+    return false
+  }
+  const hasShedSteps = (cur: number): boolean => activeShedIndex(cur) >= 0
   const snap = (v: number) => Math.round(Math.floor(v / c.quantum + 1e-6) * c.quantum * 1e4) / 1e4
   const bound = (v: number) => clamp(snap(v), floor(), ceiling())
-  // A page opens at the Quality scale (capped at the max) and climbs: a phone without a clock would need several backoffs to come down.
-  let scale = Math.min(ceiling(), r.quality), shed = 0, clocked = false, whole = false, changes = 0
+  // A page opens at the Quality scale (clamped to [floor, ceiling]) and climbs: a phone without a clock would need several backoffs to come down.
+  let scale = clamp(Math.min(ceiling(), r.quality), floor(), ceiling()), shed = 0, clocked = false, whole = false, changes = 0
   // The GPU model: cost = fixed + k * scale^2.
   let k = 0, fixed = 0
   // A reading waiting for the next frame: the scale it was drawn at, the march's span, the clock's fixed passes (partial) and the frame's whole cost (whole).
@@ -420,12 +452,18 @@ export function createGovernor(range: GovernorRange, config: Partial<GovernorCon
   let newK = 0, newFixed = 0, newAge = 1e6
   let overRun = 0, outliers = 0, panic = false
   let sinceChange = 1e6, raiseRun = 0
-  let late = 0, calmRun = 0, backoffs = 0, hold = 0, sinceDrop = 1e6, lastRaise = false
+  let late = 0, calmRun = 0, backoffs = 0, hold = 0, sinceDrop = 1e6, lastRaise = false, missRun = 0
   // Steering on intervals: whether it is coming back up after coming down (quick until a probe fails), whether the last
   // probe gave a step back, whether it has held its second, drops in a row, and frames since a step was shed or given back.
-  let climbing = true, lastRaiseStep = false, heldASecond = false, descents = 0, sinceStep = 1e6
-  let overMinRun = 0, restoreRun = 0, measureIn = 0, before = 0
+  let climbing = true, lastRaiseStep = false, heldASecond = false, descents = 0, sinceStep = 1e6, scaleFailedAt = Infinity, stepBackoffs = 0
+  let overMinRun = 0, shedRun = 0, restoreRun = 0, measureIn = 0, before = 0, beforeScale = scale, measuredStep = -1
   const savings = new Float64Array(ALL)
+  const savedAtCost = new Float64Array(ALL)
+  const estSaving = (idx: number, curCost: number): number => {
+    const s = savings[idx]
+    const ref = savedAtCost[idx]
+    return ref > 0 ? s * Math.min(1, curCost / ref) : s
+  }
   // This frame, in frames of the mode's rate (an interval of two of them counts two) and in milliseconds (the holds
   // are times: a lock is kept 10 s on any display), and what `lateness` found of it.
   let tk = 1, dt = 0, lateNow = false, cpuBound = false, taught = false
@@ -480,7 +518,7 @@ export function createGovernor(range: GovernorRange, config: Partial<GovernorCon
    */
   const lateOver = (f: GovernorFrame, ms: number) => Math.min(ms * c.lateFactor, ms + refreshOf(f) * 0.5)
   const slowestOf = (f: GovernorFrame) => (f.slowestMs !== undefined && f.slowestMs > 0 ? f.slowestMs : Infinity)
-  const settle = () => { given = false; paceMs = 0; fitRun = 0; refCost = 0; baseLate = 1; visiting = 0; trial = false; asking = false; kept = false; visits = 0; visitIn = 0; trialRun = 0 }
+  const settle = () => { given = false; paceMs = 0; fitRun = 0; refCost = 0; baseLate = 1; visiting = 0; trial = false; asking = false; kept = false; visits = 0; visitIn = 0; trialRun = 0; scaleFailedAt = Infinity; stepBackoffs = 0 }
   const lock = () => (visiting > 0 ? (whole ? savedPace : 0) : paceMs)
   const visitFramesOf = () => (whole ? c.visitFrames : trial ? c.visitPacedFrames : c.releaseFrames)
   /**
@@ -568,6 +606,11 @@ export function createGovernor(range: GovernorRange, config: Partial<GovernorCon
     // A reading that says a raise would not fit starts the raise's dwell again (a load that flips is judged by its dear half).
     const up = scale + c.deadband
     if (fixedS + kS * up * up > aim(budget)) raiseRun = 0
+    if (c.shedFirst && hasShedSteps(shed)) {
+      const idx = activeShedIndex(shed)
+      const raw = fixedS + kS * scale * scale
+      if (idx >= 0 && raw + estSaving(idx, raw) > aim(budget)) restoreRun = 0
+    }
     if (k === 0) { k = kS; fixed = fixedS; return }
     if (overRun >= c.panicConfirm) {
       // Over budget twice in a row: believe it now and forget the history (UE's panic drop).
@@ -582,10 +625,11 @@ export function createGovernor(range: GovernorRange, config: Partial<GovernorCon
     fixed += (fixedS - fixed) * c.history
   }
 
-  /** The floor's cost with every step shed, by the model: what is drawn now less the measured savings of the steps not shed. */
+  /** The floor's cost with every active step shed, by the model: what is drawn now less the measured savings of the active steps not yet shed. */
   const floorCost = () => {
     let cost = costAt(floor())
-    for (let i = shed; i < ALL; i++) cost -= savings[i]
+    const m = stepMask()
+    for (let i = shed; i < ALL; i++) if (m & (1 << i)) cost -= savings[i]
     return Math.max(0, cost)
   }
 
@@ -607,9 +651,9 @@ export function createGovernor(range: GovernorRange, config: Partial<GovernorCon
   const startVisit = (first: boolean): boolean => {
     savedScale = scale; savedShed = shed; savedPace = paceMs; savedK = k; savedFixed = fixed
     trial = first; missAt = miss
-    asking = first && !whole && shed < ALL
+    asking = first && !whole && hasMoreSteps(shed)
     paceMs = 0
-    if (!asking) { shed = ALL; visitsMade++ }
+    if (!asking) { shed = stepMask() === 0 ? 0 : ALL; visitsMade++ }
     // (On intervals the visit's own frames are the evidence; a whole cost's is the passes read, and the averages run on.)
     if (!whole) { late = 0; miss = 0 }
     visiting = visitFramesOf(); vN = 0; vLate = 0; vSum = 0; vReads = 0
@@ -638,7 +682,7 @@ export function createGovernor(range: GovernorRange, config: Partial<GovernorCon
     if (first) firstHold(); else { visitIn = holdNow(); sinceVisit = 0 }
     // Every step back at once: they bought nothing. The scale then climbs while the frames stay the lock's.
     kept = false
-    shed = 0; late = 0; miss = 0; backoffs = 0; climbing = true; lastRaise = false; calmRun = 0; hold = c.descendHold; sinceChange = 0; sinceStep = 0; gapN = 0
+    shed = 0; late = 0; miss = 0; missRun = 0; backoffs = 0; climbing = true; lastRaise = false; calmRun = 0; hold = c.descendHold; sinceChange = 0; sinceStep = 0; gapN = 0
     return true
   }
 
@@ -671,7 +715,7 @@ export function createGovernor(range: GovernorRange, config: Partial<GovernorCon
       asking = false
       // The floor as it is does not hold the rate either: now with every step shed, the visit proper.
       if (vN >= 8 && share >= c.takeShare) {
-        shed = ALL; visitsMade++
+        shed = stepMask() === 0 ? 0 : ALL; visitsMade++
         visiting = visitFramesOf(); vN = 0; vLate = 0; gapN = 0; sinceChange = 0; sinceStep = 0
         return true
       }
@@ -699,7 +743,7 @@ export function createGovernor(range: GovernorRange, config: Partial<GovernorCon
       }
       if (vN >= 8 && share >= c.takeShare && decide(f)) return true
       visits++
-      late = share; miss = share; backoffs = 0; lastRaise = false; calmRun = 0; hold = 0; sinceStep = 0
+      late = share; miss = share; missRun = 0; backoffs = 0; lastRaise = false; calmRun = 0; hold = 0; sinceStep = 0
       // The floor as it was did not hold the rate and with every step shed it does, or nearer: the steps bought
       // that and stay shed (`kept`), given back one at a time while the frames stay on time. (Too few frames to say,
       // a crash in the middle of it: they go back as they were.)
@@ -717,7 +761,7 @@ export function createGovernor(range: GovernorRange, config: Partial<GovernorCon
       settle()
       if (whole) shed = savedShed; else { kept = true; keptShed = savedShed }
       sinceStep = 0
-      late = 0; miss = 0; backoffs = 0; climbing = true; lastRaise = false; calmRun = 0; hold = 0
+      late = 0; miss = 0; missRun = 0; backoffs = 0; climbing = true; lastRaise = false; calmRun = 0; hold = 0
       overMinRun = 0; restoreRun = 0; raiseRun = 0
       return back
     }
@@ -788,7 +832,7 @@ export function createGovernor(range: GovernorRange, config: Partial<GovernorCon
     // At the floor and still over the whole frame (not only its headroom): it cannot be had with the steps as they are.
     const top = fitted(f)
     if (!(scale <= floor() + 1e-6 && costAt(floor()) > top)) { trialRun = 0; return false }
-    if (shed < ALL) {
+    if (hasMoreSteps(shed)) {
       // (`raiseDwell`: sooner than the first step would be shed by itself, `shedDwell`.)
       if (given || sinceVisit < holdNow() || ++trialRun < c.raiseDwell) return false
       trialRun = 0
@@ -800,6 +844,9 @@ export function createGovernor(range: GovernorRange, config: Partial<GovernorCon
     if (next > top + 1e-3) {
       if (!given) firstHold()
       given = true; paceMs = next; fitRun = 0; refCost = costAt(floor())
+      // Every step back at once when taking the lock (matching `decide` on intervals): they bought nothing at the mode's rate,
+      // and the picture now fits the longer locked frame cleanly.
+      shed = 0; overMinRun = 0; shedRun = 0; restoreRun = 0; measureIn = 0; measuredStep = -1
       return true
     }
     return false
@@ -812,12 +859,81 @@ export function createGovernor(range: GovernorRange, config: Partial<GovernorCon
     if (visiting > 0) return changed
     const budget = fitted(f)
     const w = want(budget)
+    if (measureIn > 0 && --measureIn === 0) {
+      const idx = measuredStep >= 0 ? measuredStep : shed - 1
+      if (idx >= 0 && idx < ALL) {
+        savings[idx] = Math.max(0.25, before - costAt(beforeScale))
+        savedAtCost[idx] = before
+      }
+      measuredStep = -1
+    }
+    const overAim = costAt(scale) > aim(budget) * (1 + c.dropBand)
+    if (c.shedFirst) {
+      // Crisp Resolution First (#1598): shed active optional render passes FIRST before scaling resolution down,
+      // and when GPU headroom returns, restore resolution back to ceiling FIRST before restoring shed passes.
+      if (hasMoreSteps(shed) && (panic || overAim)) {
+        raiseRun = 0
+        restoreRun = 0
+        const urgent = panic || costAt(scale) > aim(budget) * c.panicRatio
+        const dwell = urgent ? c.minChangeFrames : c.shedDwell
+        if (measureIn === 0 && sinceStep >= dwell && (urgent || ++shedRun >= c.shedDwell)) {
+          const next = nextShed(shed)
+          panic = false
+          fitS = 0
+          before = costAt(scale)
+          beforeScale = scale
+          measuredStep = next - 1
+          shed = next
+          sinceStep = 0
+          measureIn = dwell
+          shedRun = 0
+          changed = true
+        }
+        return changed
+      }
+      shedRun = 0
+      const canFinishCeiling = scale < ceiling() - 1e-6 && w >= ceiling() - 1e-6 && costAt(ceiling()) <= aim(budget)
+      const wantsScaleRaise = scale < ceiling() - 1e-6 && (w > scale + c.deadband || canFinishCeiling)
+      if (panic) {
+        panic = false
+        changed = setScale(bound(Math.min(w, scale))) || changed
+        fitS = 0
+      } else if (w < scale - c.quantum * 0.5 && overAim) {
+        raiseRun = 0
+        if (sinceChange >= c.minChangeFrames) changed = setScale(bound(w)) || changed
+      } else if (wantsScaleRaise && sinceDrop >= c.minChangeFrames) {
+        if (++raiseRun >= c.raiseDwell && sinceChange >= c.minChangeFrames) {
+          const next = canFinishCeiling && w <= scale + c.deadband
+            ? ceiling()
+            : scale + Math.min(c.maxRaise, (w - scale) * c.raiseShare)
+          changed = setScale(bound(next)) || changed
+          raiseRun = 0
+        }
+      } else raiseRun = 0
+
+      // Restore shed passes in reverse order once resolution is at ceiling (or cannot fit even one more quantum step)
+      // and GPU headroom covers the estimated cost of restoring the pass.
+      const hasResolutionRoom = scale < ceiling() - 1e-6 && w > scale + c.quantum * 0.5
+      if (hasShedSteps(shed) && measureIn === 0 && !wantsScaleRaise && !hasResolutionRoom && !overAim) {
+        const idx = activeShedIndex(shed)
+        const curCost = costAt(scale)
+        if (idx >= 0 && aim(budget) - curCost - estSaving(idx, curCost) >= 0) {
+          if (++restoreRun >= c.restoreDwell) {
+            shed = prevShed(shed)
+            restoreRun = 0
+            sinceStep = 0
+            changed = true
+          }
+        } else restoreRun = 0
+      } else restoreRun = 0
+      return changed
+    }
     if (panic) {
       panic = false
       changed = setScale(bound(Math.min(w, scale))) || changed
       // (No fit across a panic drop: the scene has just changed, and a burst that passes would read as pixels saved.)
       fitS = 0
-    } else if (w < scale - c.quantum * 0.5 && costAt(scale) > aim(budget) * (1 + c.dropBand)) {
+    } else if (w < scale - c.quantum * 0.5 && overAim) {
       raiseRun = 0
       if (sinceChange >= c.minChangeFrames) changed = setScale(bound(w)) || changed
     } else if (w > scale + c.deadband && sinceDrop >= c.minChangeFrames) {
@@ -827,22 +943,25 @@ export function createGovernor(range: GovernorRange, config: Partial<GovernorCon
       }
     } else raiseRun = 0
     // Quality steps: at the minimum and still over, shed the next; give the last back when its saving fits.
-    if (measureIn > 0 && --measureIn === 0) savings[shed - 1] = Math.max(0.25, before - costAt(floor()))
     if (scale <= floor() + 1e-6 && w < floor() - 1e-6) {
       restoreRun = 0
-      if (shed < ALL && ++overMinRun >= c.shedDwell && measureIn === 0) {
+      if (hasMoreSteps(shed) && ++overMinRun >= c.shedDwell && measureIn === 0) {
+        const next = nextShed(shed)
         before = costAt(floor())
-        shed++
+        beforeScale = floor()
+        measuredStep = next - 1
+        shed = next
         measureIn = c.shedDwell
         overMinRun = 0
         changed = true
       }
     } else {
       overMinRun = 0
-      if (shed > 0 && measureIn === 0) {
+      if (hasShedSteps(shed) && measureIn === 0) {
+        const idx = activeShedIndex(shed)
         const lift = Math.min(ceiling(), floor() + c.restoreMargin)
-        if (aim(budget) - costAt(lift) - savings[shed - 1] >= 0) {
-          if (++restoreRun >= c.restoreDwell) { shed--; restoreRun = 0; changed = true }
+        if (idx >= 0 && aim(budget) - costAt(lift) - savings[idx] >= 0) {
+          if (++restoreRun >= c.restoreDwell) { shed = prevShed(shed); restoreRun = 0; changed = true }
         } else restoreRun = 0
       }
     }
@@ -855,12 +974,15 @@ export function createGovernor(range: GovernorRange, config: Partial<GovernorCon
     lateness(f, budget)
     if (taught) { gaps[gapN % gaps.length] = f.intervalMs; gapN++ }
     // A probing raise that held for ten seconds was right: the next drop starts the backoff afresh.
-    if (lastRaise && sinceChange > 600) backoffs = 0
+    if (lastRaise && sinceChange > 600) {
+      if (lastRaiseStep) stepBackoffs = 0
+      else backoffs = 0
+    }
     // One that held for a second found room (the load went): the next come as quickly as it came down, until one fails.
     // (Not under a lock: there the way up past a probe that failed stays slow, one probe a `probeDwell` and more. The
     // quick climb found the edge by overshooting it, and at 30 each frame of that is three refreshes long: the
     // MacBook's picture went from 0.57 to 0.82 in three seconds and drew seven such frames coming back.)
-    if (lastRaise && !climbing && !heldASecond && sinceChange >= 2 * c.raiseDwell && late <= c.lateShare && !(paceMs > 0 && Number.isFinite(c.lockLate))) { heldASecond = true; climbing = true; hold = 0 }
+    if (lastRaise && (!climbing || (c.shedFirst && lastRaiseStep)) && !heldASecond && sinceChange >= 2 * c.raiseDwell && late <= c.lateShare && !(paceMs > 0 && Number.isFinite(c.lockLate))) { heldASecond = true; climbing = true; hold = 0 }
     if (f.calm) return false
     if (given) {
       // Let go when frames come at the mode's rate by themselves; else the floor is asked again when that is due.
@@ -880,9 +1002,10 @@ export function createGovernor(range: GovernorRange, config: Partial<GovernorCon
     // (With a clock: over one frame in ten late on the slow average is a rate not held, the mode's or the lock's,
     // though no second of it passes `lateShare`. A phone keeps `lateShare` alone.)
     const missed = clocked && miss > (headroom ? c.lockLate : c.missShare)
-    // (A step a visit left shed, given back: judged as any picture is, by `lateShare` and the slow average. Its visit
-    // found the floor's own late frames with it shed, and one of those inside ten seconds says nothing of the step.)
-    const strict = probing && !(kept && lastRaiseStep)
+    if (clocked && !headroom && miss > c.missShare && !cpuBound) missRun += tk; else missRun = 0
+    // A restored quality step under `shedFirst` (or a kept visit step) is judged by `lateShare` and the slow average
+    // rather than `probeShare` so stray 3-9% late frames do not immediately re-shed it (#1014, #1598).
+    const strict = probing && (c.shedFirst ? !lastRaiseStep : !(kept && lastRaiseStep))
     const quick = late > (strict ? Math.min(c.lateShare, c.probeShare) : c.lateShare) || (headroom && probing && lateNow && taught && Number.isFinite(c.lockLate))
     if ((missed || quick) && !cpuBound) {
       calmRun = 0
@@ -892,11 +1015,23 @@ export function createGovernor(range: GovernorRange, config: Partial<GovernorCon
         if (sinceChange < c.minChangeFrames) return false
         lastRaise = false
         late = 0; miss *= headroom ? 0 : 0.75
+        if (lastRaiseStep) {
+          if (c.shedFirst) {
+            stepBackoffs++
+            hold = c.dropHolds[Math.min(stepBackoffs - 1, c.dropHolds.length - 1)]
+          } else {
+            backoffs++
+            climbing = false
+            descents = 0
+            hold = c.dropHolds[Math.min(backoffs - 1, c.dropHolds.length - 1)]
+          }
+          shed = nextShed(shed); sinceChange = 0; sinceStep = 0; gapN = 0; return true
+        }
         backoffs++
         climbing = false
         descents = 0
         hold = c.dropHolds[Math.min(backoffs - 1, c.dropHolds.length - 1)]
-        if (lastRaiseStep) { shed++; sinceChange = 0; sinceStep = 0; gapN = 0; return true }
+        scaleFailedAt = scale
         return setScale(bound(scale - 2 * c.quantum))
       }
       // (The slow average over the bound is a second of evidence: it waits a drop's own hold, not the longer one a
@@ -904,12 +1039,27 @@ export function createGovernor(range: GovernorRange, config: Partial<GovernorCon
       // (Under a lock's headroom, a change's own period: every late frame there is 50 ms on screen.)
       if (sinceChange < (headroom ? c.minChangeFrames : missed ? Math.min(hold, c.descendHold) : hold)) return false
       lastRaise = false
+      if (c.shedFirst && !headroom && hasMoreSteps(shed)) {
+        // Crisp Resolution First (#1598): shed active optional render passes FIRST before scaling resolution down.
+        // On partial-clock GPUs, shed immediately once `miss > takeShare` (15%), or after ~2 s (`missRun >= 120`) of
+        // sustained 10-15% lateness (`miss > missShare`), so rare 3-9% stray bursts never ratchet lighting off (#1014)
+        // while sustained 10-15% lateness still sheds passes cleanly instead of stalling.
+        if (clocked && miss <= c.takeShare && missRun < 120) return false
+        const stepWait = clocked ? Math.min(c.stepHold, c.descendHold) : Math.min(c.stepHold, c.shedStepHold)
+        if (sinceStep < stepWait) return false
+        const next = nextShed(shed)
+        late = 0; if (hasMoreSteps(next) || !atFloor) miss *= 0.75
+        missRun = 0
+        hold = c.descendHold
+        shed = next; sinceChange = 0; sinceStep = 0; gapN = 0
+        return true
+      }
       if (!atFloor) {
         // Down by a tenth at a time, quickly. Two drops running are a load that grew: what earlier probes found was for
         // the load that was, so the way back is quick once it has gone. One drop alone is the level's own wander, and
         // keeps the wait its failed probes earned.
         descents = sinceDrop <= 3 * c.descendHold ? descents + 1 : 1
-        if (descents >= 2 && !headroom) { climbing = true; backoffs = 0 }
+        if (descents >= 2 && !headroom) { climbing = true; backoffs = 0; scaleFailedAt = Infinity }
         const next = bound(scale * 0.9)
         // (The slow average starts from three quarters of what it was: a tenth off the scale is evidence to gather
         // again, a third of a second of it where one frame in five is late. Not at the floor: the visit there is its
@@ -927,12 +1077,12 @@ export function createGovernor(range: GovernorRange, config: Partial<GovernorCon
         return false
       }
       // Under a lock with every step shed, the floor gives the next frame, if there is one (`slowestMs`).
-      if (paceMs > 0 && shed >= ALL) return budget + 1e-3 < slowestOf(f) ? decide(f) : false
+      if (paceMs > 0 && !hasMoreSteps(shed)) return budget + 1e-3 < slowestOf(f) ? decide(f) : false
       // Else the steps go one at a time, slowly: nothing says what a step saves, and each changes the lighting.
-      if (shed >= ALL || sinceStep < c.stepHold) return false
+      if (!hasMoreSteps(shed) || sinceStep < c.stepHold) return false
       late = 0; miss = 0
       hold = c.descendHold
-      shed++; sinceChange = 0; sinceStep = 0; gapN = 0
+      shed = nextShed(shed); sinceChange = 0; sinceStep = 0; gapN = 0
       return true
     }
     // Probe up only on frames that are on time (not merely not late) with the main thread comfortably inside the frame
@@ -942,13 +1092,39 @@ export function createGovernor(range: GovernorRange, config: Partial<GovernorCon
       // (Under a lock, quick only while the clock leaves room: `lockLate`.)
       const up = bound(scale + 2 * c.quantum)
       const room = !(headroom || paceMs > 0) || !(clocked && k > 0 && lockFloorCost > 0 && Number.isFinite(c.lockLate)) || costAt(up) * lockFloorMs / lockFloorCost <= aim(paceMs)
-      const dwell = climbing && room ? Math.min(c.probeDwell, c.raiseDwell) : c.probeDwell * (1 << Math.min(3, Math.max(0, backoffs - 1)))
+      const wantScaleFirst = c.shedFirst && scale < ceiling() - 1e-6 && (up < scaleFailedAt - 1e-6 || !hasShedSteps(shed))
+      const wantStepNow = c.shedFirst && !wantScaleFirst && hasShedSteps(shed)
+      const dwell = wantStepNow
+        ? (stepBackoffs === 0 ? Math.min(c.probeDwell, c.raiseDwell) : c.probeDwell * (1 << Math.min(3, stepBackoffs - 1)))
+        : (climbing && room ? Math.min(c.probeDwell, c.raiseDwell) : c.probeDwell * (1 << Math.min(3, Math.max(0, backoffs - 1))))
       calmRun += tk
       if (calmRun < dwell || sinceChange < hold) return false
-      if (shed > 0) {
+      if (c.shedFirst) {
+        // Crisp Resolution First: climb resolution back up FIRST while below any scale that already failed a probe;
+        // once at ceiling or at the sustainable scale ceiling, restore shed optional passes cleanly before re-probing scale.
+        if (wantScaleFirst) {
+          calmRun = 0
+          if (!given) visits = 0
+          lastRaise = true; lastRaiseStep = false; heldASecond = false
+          return setScale(up)
+        }
+        if (hasShedSteps(shed)) {
+          if (sinceStep < c.stepHold) return false
+          calmRun = 0
+          shed = prevShed(shed); sinceChange = 0; sinceStep = 0; gapN = 0; lastRaise = true; lastRaiseStep = true; heldASecond = false
+          if (shed <= keptShed) kept = false
+          return true
+        }
+        calmRun = 0
+        if (scale >= ceiling() - 1e-6) return false
+        if (!given) visits = 0
+        lastRaise = true; lastRaiseStep = false; heldASecond = false
+        return setScale(up)
+      }
+      if (hasShedSteps(shed)) {
         if (sinceStep < c.stepHold) return false
         calmRun = 0
-        shed--; sinceChange = 0; sinceStep = 0; gapN = 0; lastRaise = true; lastRaiseStep = true; heldASecond = false
+        shed = prevShed(shed); sinceChange = 0; sinceStep = 0; gapN = 0; lastRaise = true; lastRaiseStep = true; heldASecond = false
         if (shed <= keptShed) kept = false
         return true
       }
@@ -957,7 +1133,7 @@ export function createGovernor(range: GovernorRange, config: Partial<GovernorCon
       // (Leaving the floor with the frames on time: what its last visits found is the past's.)
       if (!given) visits = 0
       lastRaise = true; lastRaiseStep = false; heldASecond = false
-      return setScale(bound(scale + 2 * c.quantum))
+      return setScale(up)
     }
     calmRun = 0
     return false
@@ -1032,7 +1208,7 @@ export function createGovernor(range: GovernorRange, config: Partial<GovernorCon
       if (visiting > 0) goBack()
       whole = false; clocked = false; k = 0; fixed = 0; overRun = 0; outliers = 0; panic = false; measureIn = 0; fitS = 0; recentN = 0; sinceRead = 0
       if (paceMs > 0) { refCost = 0; fitRun = 0; visitIn = Math.max(visitIn, c.visitHolds[0]) } else settle()
-      late = 0; miss = 0; backoffs = 0; climbing = true; lastRaise = false; calmRun = 0; hold = 0
+      late = 0; miss = 0; missRun = 0; backoffs = 0; climbing = true; lastRaise = false; calmRun = 0; hold = 0
     }
     if (pending) take(fitted(f))
     const paced = role === 'drive' && !whole
@@ -1075,7 +1251,8 @@ export function createGovernor(range: GovernorRange, config: Partial<GovernorCon
         sinceVisit = 1e9
       }
       // (Another tier: a reading still waiting was the old picture's, and so were the late frames averaged.)
-      if (fresh) { pending = false; late = 0; miss = 0 }
+      if (fresh) { pending = false; late = 0; miss = 0; measureIn = 0; measuredStep = -1; shedRun = 0 }
+      if (stepMask() === 0) shed = 0
       if (!pinned) scale = clamp(scale, floor(), ceiling())
     },
     setRole(next: 'drive' | 'guard', startAtFloor = false) {
@@ -1083,7 +1260,7 @@ export function createGovernor(range: GovernorRange, config: Partial<GovernorCon
       wantRole = next
       if (pinned) return
       role = next
-      shed = 0; late = 0; miss = 0; calmRun = 0; raiseRun = 0; overMinRun = 0; restoreRun = 0; measureIn = 0
+      shed = 0; late = 0; miss = 0; missRun = 0; calmRun = 0; raiseRun = 0; overMinRun = 0; shedRun = 0; restoreRun = 0; measureIn = 0; measuredStep = -1
       settle()
       // Quality rests at its ceiling; Performance starts from where it was (or its floor on an exhausted fallback lock) and finds its level.
       scale = next === 'guard' ? ceiling() : startAtFloor ? floor() : clamp(scale, floor(), ceiling())
