@@ -76,15 +76,19 @@ const scanDir = (dir, prefix = '') => {
   for (const ent of readdirSync(dir, { withFileTypes: true })) {
     const rel = prefix ? `${prefix}/${ent.name}` : ent.name
     if (ent.isDirectory()) hits.push(...scanDir(new URL(`${ent.name}/`, dir), rel))
-    else if (ent.name.endsWith('.ts') && rel !== 'map-gpu.ts') {
+    else if (ent.name.endsWith('.ts') && rel !== 'page/map-gpu.ts') {
       const src = readFileSync(new URL(ent.name, dir), 'utf8')
-      if (/'depth24plus'|"depth24plus"/.test(src)) hits.push(rel)
+      if (/'depth24plus'|"depth24plus"|FAR\s*-\s*NEAR/.test(src)) hits.push(rel)
     }
   }
   return hits
 }
-const staleDepth24 = scanDir(pageDir)
-check(staleDepth24.length === 0, `no scene/overlay file in engine/page/ binds depth24plus (found: ${staleDepth24.join(', ') || 'none'})`)
+const staleDepth24 = [
+  ...scanDir(pageDir, 'page'),
+  ...scanDir(new URL('../landing/', import.meta.url), 'landing'),
+  ...scanDir(new URL('../plugins/', import.meta.url), 'plugins'),
+]
+check(staleDepth24.length === 0, `no scene/overlay/landing/plugin file binds depth24plus or standard-Z FAR-NEAR (found: ${staleDepth24.join(', ') || 'none'})`)
 
 const retiredDualDepth = [
   ['fog.ts', /var faced:\s*texture_depth_2d/],

@@ -628,8 +628,8 @@ export function captureFields(capture, opts = {}) {
   const bCov = new Uint8Array(N), rCov = new Uint8Array(N), wheel = new Uint8Array(N)
   const bDist = new Float32Array(N), rDist = new Float32Array(N)
   for (let p = 0; p < N; p++) {
-    bCov[p] = capture.bakedDepth[p] < 1 && capture.bakedLayer[p] !== NO_LAYER ? 1 : 0
-    rCov[p] = capture.rawDepth[p] < 1 ? 1 : 0
+    bCov[p] = capture.bakedDepth[p] > 0 && capture.bakedLayer[p] !== NO_LAYER ? 1 : 0
+    rCov[p] = capture.rawDepth[p] > 0 ? 1 : 0
     wheel[p] = rCov[p] && capture.rawWheel[p] ? 1 : 0
     if (bCov[p]) bDist[p] = linearDepth(capture.bakedDepth[p], near, far) / cellScale
     if (rCov[p]) rDist[p] = linearDepth(capture.rawDepth[p], near, far) / cellScale

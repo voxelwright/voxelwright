@@ -43,8 +43,8 @@ function blankCapture() {
   const c = {
     header: { width: W, height: H, ss: 1, near: NEAR, far: FAR, cellScale: 1, vp: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1] },
     bakedLayer: new Uint8Array(N).fill(NO_LAYER), bakedAlbedo: new Uint8Array(N * 3), bakedNormal: new Int8Array(N * 3),
-    bakedDepth: new Float32Array(N).fill(1), rawAlbedo: new Uint8Array(N * 3), rawNormal: new Int8Array(N * 3),
-    rawWheel: new Uint8Array(N), rawDepth: new Float32Array(N).fill(1), bakedTags: new Uint8Array(N * 4).fill(255),
+    bakedDepth: new Float32Array(N), rawAlbedo: new Uint8Array(N * 3), rawNormal: new Int8Array(N * 3),
+    rawWheel: new Uint8Array(N), rawDepth: new Float32Array(N), bakedTags: new Uint8Array(N * 4).fill(255),
   }
   return c
 }
@@ -240,7 +240,7 @@ function scene() {
   const tilt = [0, Math.round(127 * Math.sin(0.7)), Math.round(127 * Math.cos(0.7))]
   for (let y = 20; y < 26; y++) for (let x = 40; x < 50; x++) set3(c.bakedNormal, y * W + x, tilt)
   // 4. Baked coverage the source lacks (a flange past the shell).
-  for (let y = 36; y < 38; y++) for (let x = 10; x < 30; x++) { paintPixel(c, x, y); c.rawDepth[y * W + x] = 1 }
+  for (let y = 36; y < 38; y++) for (let x = 10; x < 30; x++) { paintPixel(c, x, y); c.rawDepth[y * W + x] = 0 }
   const a = analyzeCapture(c, { shot: 'synthetic', top: 2 })
   const by = (ch) => a.blobs.filter((b) => b.channel === ch)
   const albedo = by('albedo')

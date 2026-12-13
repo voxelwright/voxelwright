@@ -47,11 +47,11 @@ fn toSegment(p: vec2f, a: vec2f, b: vec2f) -> f32 {
   let uv = (at.xy / u.res) * 2.0 - 1.0;
   let rd = normalize(u.forward + u.right * (uv.x * u.tanHalf * u.aspect) - u.up * (uv.y * u.tanHalf));
   let depth = textureLoad(depths, vec2i(at.xy), 0);
-  let t = (NEAR / max(1.0e-7, 1.0 - depth * (FAR - NEAR) / FAR)) / dot(rd, u.forward);
+  let t = min(NEAR / max(depth, 1.0e-7), FAR) / dot(rd, u.forward);
   let pos = (u.eye + rd * t) / u.fine;
   // Which way what is there faces: a mark lies only on what is level (a road, a pavement, a step), not on a wall.
   let n = cross(dpdx(pos), dpdy(pos));
-  if (depth >= 0.999999 || abs(n.y) < 0.85 * length(n)) { discard; }
+  if (depth <= 1.0e-7 || abs(n.y) < 0.85 * length(n)) { discard; }
   // How wide a pixel is there, in cells: a line far off is kept a pixel wide.
   let px = max(t / u.fine * u.tanHalf * 2.0 / u.res.y, 0.02);
   let p = pos.xz;
