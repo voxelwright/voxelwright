@@ -95,4 +95,30 @@ test('flags non-deterministic WGSL string interpolations (random, clock, URL, ru
     }
   `
   assert.equal(lintSource('engine/page/good.ts', staticConstWgsl).length, 0)
+
+  // M5 negative cases: property reads, option-derived consts, and imported URL-derived constants.
+  const propReadWgsl = `
+    export function makeShade(deps: { THROUGH: number }) {
+      return /* wgsl */ \`@fragment fn fs() -> @location(0) vec4f { let f = smoothstep(\${deps.THROUGH}, 4.0, 2.0); return vec4f(f); }\`
+    }
+  `
+  assert.equal(lintSource('engine/page/prop.ts', propReadWgsl)[0]?.rule, 'deterministic-wgsl')
+
+  const optDerivedWgsl = `
+    export function makeSun(options: { maxSteps?: number }) {
+      const maxSteps = options.maxSteps ?? 768
+      return /* wgsl */ \`@compute @workgroup_size(8) fn cs() { for (var i = 0u; i < \${maxSteps}u; i++) {} }\`
+    }
+  `
+  assert.equal(lintSource('engine/page/opt.ts', optDerivedWgsl)[0]?.rule, 'deterministic-wgsl')
+
+  const importedNonDetWgsl = `
+    import { TRIES } from './march.ts'
+    export const SRC = /* wgsl */ \`@compute @workgroup_size(8) fn cs() { for (var i = 0u; i < \${TRIES}u; i++) {} }\`
+  `
+  const extExports = new Map([['engine/page/march.ts', new Set(['TRIES'])]])
+  assert.equal(
+    lintSource('engine/page/imp.ts', importedNonDetWgsl, { externalNonDetExports: extExports })[0]?.rule,
+    'deterministic-wgsl',
+  )
 })

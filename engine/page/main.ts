@@ -23,7 +23,7 @@ import { FLAT, HEAT, MIRRORS, SHADOWS } from './march.ts'
 import { paceExtension, paceProbe, paceReset, paceStatus } from './pace-probe.ts'
 import type { Person } from './people.ts'
 import { QUALITY_SPECS } from './perf-mode.ts'
-import { getPipelineRegistrySnapshot } from './pipeline-registry.ts'
+import { getPipelineRegistrySnapshot, initPipelineRegistry, setPipelineRegistryMode } from './pipeline-registry.ts'
 import { passes as pluginPasses } from './plugins.ts'
 import type { PodiumHost } from './podium.ts'
 import { initPwa } from './pwa.ts'
@@ -294,6 +294,7 @@ async function openGpuPipelinesFor(
     onFroxelFogReset: () => { if (gpuSvc.sceneRenderer) gpuSvc.sceneRenderer.froxelFogNeedsReset = true },
     onVolCloudsReset: () => { if (gpuSvc.sceneRenderer) gpuSvc.sceneRenderer.volCloudsNeedsReset = true },
     skipSound: opts?.skipSound,
+    recover: opts?.recover,
     existingQuickTuner: opts?.existingQuickTuner,
     getLiveMarch: () => gpuSvc.pipelines!.march,
     getLiveWater: () => gpuSvc.pipelines!.water,
@@ -727,6 +728,7 @@ function buildRenderStackPlugin(): EnginePlugin<GameServices> {
       isResetInProgress: () => worldUi.resetInProgress,
       getResetWarmFrames: () => worldUi.resetWarmFrames,
       decResetWarmFrames: () => worldUi.decResetWarmFrames(),
+      onIdlePrewarmDrained: () => { gpuSvc.pipelines?.markShadersReady() },
       getTicking: () => sim.ticking,
       getTickSentAt: () => sim.tickSentAt,
       setTickSentAt: (at) => { sim.tickSentAt = at },
@@ -996,6 +998,10 @@ function buildRenderStackPlugin(): EnginePlugin<GameServices> {
           })
 
           // 3. Swap active GPU handles and rebuild World + Pipelines + Renderers in-place.
+          initPipelineRegistry(nextGpu.device, {
+            activeTier: gpuSvc.graphics?.activeTier ?? shell.bootTier,
+            mode: 'recovery',
+          })
           gpuSvc.gpu = nextGpu
           gpuSvc.device = nextGpu.device
           gpuSvc.context = nextCtx
@@ -1019,6 +1025,9 @@ function buildRenderStackPlugin(): EnginePlugin<GameServices> {
           stagedPipelines.firstPictured()
           stagedPipelines.nearPictured()
           stagedPipelines.finishLoading()
+          if (env.stageWorkbench || globalThis.VW_LANDING || env.query.get('shader_warm') === '0') {
+            setPipelineRegistryMode(nextGpu.device, 'play')
+          }
           if (!camera.landing) stagedPipelines.farModel.left()
 
           if (gpuSvc.worldChunksReleased) {

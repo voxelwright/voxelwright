@@ -315,6 +315,7 @@ export interface FrameLoopDeps {
   readonly isResetInProgress: () => boolean
   readonly getResetWarmFrames: () => number
   readonly decResetWarmFrames: () => void
+  readonly onIdlePrewarmDrained?: () => void
   readonly getTicking: () => boolean
   readonly getTickSentAt: () => number
   readonly setTickSentAt: (at: number) => void
@@ -1819,8 +1820,9 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
       paceProbe.notePeakInFlightPostBoot(gpu.pipelines.peakInFlightPostBoot)
       paceProbe.frameEnd(laps, engineFrame, drawnScale)
       streamProbe.frameEnd(device.queue, engineFrame.eye, sunRoom.drew)
-      // Softly drain at most 1 background `'idle'` pipeline compile per 200 ms when frame < 10 ms (#1610).
-      tickIdlePrewarm(device, { nowMs: now, frameMs, isStopped: isLost })
+      // Softly drain at most 1 background `'idle'` pipeline compile per 200 ms when frame CPU work < 10 ms (#1610).
+      // Use `workCpuMs` (CPU frame work time) rather than rAF interval `frameMs` (~16.7 ms at 60 Hz) so 60 Hz displays drain cleanly.
+      tickIdlePrewarm(device, { nowMs: now, frameMs: workCpuMs, isStopped: isLost, onDrained: deps.onIdlePrewarmDrained })
     } catch (err) {
       handleFrameError(err)
     }

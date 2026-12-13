@@ -1155,6 +1155,7 @@ export async function bootTier2(ctx: EngineContext<GameServices>): Promise<void>
       paused: frameLoop.paused, asleepUnsupported: moverBridge.asleepUnsupported,
     }),
     getGpuPassMs: () => frameLoop.gpuPassMs,
+    getDevice: () => gpuSvc.device ?? gpu.device,
     getMoverState: () => ({
       ticking: sim.ticking, tickSentAt: sim.tickSentAt,
       waiting: moverBridge.waiting, wasmBytes: moverBridge.moverWasmBytes,
@@ -1162,6 +1163,9 @@ export async function bootTier2(ctx: EngineContext<GameServices>): Promise<void>
     ensureBodyCount: (min) => { sim.bodies = Math.max(sim.bodies, min) },
     onTelemetryReady: (recorder, feedback) => { worldUi.telemetry = recorder; worldUi.feedback = feedback },
     compat,
+  })
+  gpuSvc.addLifecycleHook({
+    rebind: (next) => { telemetrySys.rebindDevice(next.device) },
   })
   await playFeat.ready
   await telemetrySys.ready

@@ -17,7 +17,7 @@ import type { First } from '../first.ts'
 import type { Fog } from '../fog.ts'
 import type { FroxelFogPass } from '../froxel-fog.ts'
 import type { VoxelGIPass } from '../gi.ts'
-import { glow, type GlowPass } from '../glow.ts'
+import { glow, postFx, type GlowPass } from '../glow.ts'
 import type { GroundTrails } from '../ground-trails.ts'
 import type { BrickSurfacePass } from '../brick-surface.ts'
 import type { WindFieldPass } from '../wind-field.ts'
@@ -31,7 +31,7 @@ import { loading } from '../loading.ts'
 import { LOCAL } from '../local.ts'
 import type { PlaceManifest } from '../../runtime/place-manifest.ts'
 import { readPlaceAtmosphereExt } from '../../runtime/place-loader.ts'
-import { marcher, type Marcher } from '../march.ts'
+import { marcher, MIRRORS, SHADOWS, type Marcher } from '../march.ts'
 import type { People } from '../people.ts'
 import { qualitySpecFor, QUALITY_SPECS, type BudgetTier, type QualityFeatures, type QualitySpec, type QualityTier } from '../perf-mode.ts'
 import type { Pieces } from '../pieces.ts'
@@ -73,6 +73,7 @@ import {
   getPipelineRegistrySnapshot,
   markLoaderDismissed,
   runHiddenWarmupFrames,
+  setPipelineRegistryMode,
   startOverlappedPrewarm,
   tierAllows,
   type HiddenWarmupEffect,
@@ -173,6 +174,8 @@ export interface PipelinesDeps {
   readonly onVolCloudsReset?: () => void
   /** Skip initializing audio / radio controls (used during in-place GPU device recovery). */
   readonly skipSound?: boolean
+  /** True when rebuilding pipelines in-place after `device.lost` (paces overlapped prewarm to avoid stalls). */
+  readonly recover?: boolean
   /** Existing quick-radio tuner preserved across in-place GPU recovery (#1495). */
   readonly existingQuickTuner?: QuickRadioTuner | null
   /** Live marcher getter so preserved hearing (`ears`) reads post-recovery weather/underwater state (#1495). */
@@ -321,6 +324,7 @@ export interface PipelinesController {
   runHiddenWarmup(): Promise<HiddenWarmupResult>
   markTier2OverlaysExpected(): void
   setTier2OverlaysWarm(p: Promise<unknown>): void
+  markShadersReady(): void
   startSecondaryWarmup(): void
 
   ensurePlanet(): void
@@ -1421,19 +1425,16 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
       return hiddenWarmupPromise
     }
     hiddenWarmupPromise = (async () => {
-      // Wait for overlapped t=0 first-5m pipeline compilations (bounded so a failing optional pass never stalls boot).
+      // Wait for overlapped t=0 first-5m pipeline compilations, bounded as a whole so a slow or failing optional pass never stalls loader dismissal (#1610).
       const activeTier = deps.getActiveTier()
       const activeFeats = deps.getActiveFeatures()
       const wantOptics = hasCompute && !activeFeats.fastShade && tierAllows(activeTier, 'med')
       const waitTier2Overlays = tier2OverlaysWarmPromise
         ? tier2OverlaysWarmPromise
         : tier2OverlaysExpected
-          ? Promise.race([
-              tier2OverlaysReady.then((p) => p),
-              new Promise<void>((r) => setTimeout(r, 8000)),
-            ])
+          ? tier2OverlaysReady.then((p) => p)
           : Promise.resolve()
-      await Promise.allSettled([
+      const allWarmups = Promise.allSettled([
         overlappedPrewarmPromise ?? Promise.resolve(),
         waitTier2Overlays,
         blit.warmFirst5m?.({ optics: wantOptics, scope: true }),
@@ -1442,6 +1443,12 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
         ctrl.debris?.warm?.(),
         ctrl.drivingVfx ? Promise.resolve() : ensureDrivingVfx(),
       ])
+      let warmupTimeoutId: ReturnType<typeof setTimeout> | null = null
+      await Promise.race([
+        allWarmups,
+        new Promise<void>((resolve) => { warmupTimeoutId = setTimeout(resolve, 8000) }),
+      ])
+      if (warmupTimeoutId !== null) clearTimeout(warmupTimeoutId)
       if (isStopped()) {
         return { frames: 0, coveredEffects: [], durationMs: 0, workDoneMs: 0, skipped: true }
       }
@@ -1458,6 +1465,14 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
         size: [64, 64] as [number, number],
         allocSize: [64, 64] as [number, number],
       }
+      const explosionFx = postFx()
+      explosionFx.view = warmView
+      explosionFx.aspect = 1
+      explosionFx.shock = {
+        at: [warmView.eye[0] + warmView.forward[0] * 30, warmView.eye[1] + warmView.forward[1] * 30, warmView.eye[2] + warmView.forward[2] * 30],
+        radius: 0.2,
+        power: 0.35,
+      }
       return runHiddenWarmupFrames(device, {
         sceneFormat: gpu.sceneFormat,
         displayFormat: gpu.format,
@@ -1467,50 +1482,47 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
         isStopped,
         effects: {
           boost: (ctx) => {
-            hiddenSrc.texture = ctx.colorTex
-            hiddenSrc.color = ctx.colorView
-            if (ctrl.drivingVfx) {
-              const ready = ctrl.drivingVfx.prepare({
-                view: warmView,
-                target: {
-                  color: ctx.colorView,
-                  depth: ctx.depthView,
-                  size: [ctx.width, ctx.height],
-                },
-                dt: 0.016,
-                worldRate: 1,
-                time: ctx.frameIndex * 0.016,
-                day: 1,
-                rain: 0,
-                fog: 0,
-                speedKmh: 220,
-                exhausts: [{
-                  pos: [warmView.eye[0] + warmView.forward[0] * 30, warmView.eye[1] + warmView.forward[1] * 30, warmView.eye[2] + warmView.forward[2] * 30],
-                  dir: [warmView.forward[0], warmView.forward[1], warmView.forward[2]],
-                  boost: true,
-                  strength: 0.8,
-                }],
-              })
-              if (ready) {
-                const pass = ctx.encoder.beginRenderPass({
-                  label: `warmup-boost-${ctx.frameIndex}`,
-                  colorAttachments: [{ view: ctx.colorView, loadOp: 'load', storeOp: 'store' }],
-                })
-                ctrl.drivingVfx.record(pass, false)
-                pass.end()
-              }
-            }
+            if (!ctrl.drivingVfx) return false
+            const ready = ctrl.drivingVfx.prepare({
+              view: warmView,
+              target: {
+                color: ctx.colorView,
+                depth: ctx.depthView,
+                size: [ctx.width, ctx.height],
+              },
+              dt: 0.016,
+              worldRate: 1,
+              time: 0,
+              day: 1,
+              rain: 0,
+              fog: 0,
+              speedKmh: 220,
+              exhausts: [{
+                pos: [warmView.eye[0] + warmView.forward[0] * 30, warmView.eye[1] + warmView.forward[1] * 30, warmView.eye[2] + warmView.forward[2] * 30],
+                dir: [warmView.forward[0], warmView.forward[1], warmView.forward[2]],
+                boost: true,
+                strength: 0.8,
+              }],
+            })
+            if (!ready) return false
+            const pass = ctx.encoder.beginRenderPass({
+              label: `warmup-boost-${ctx.frameIndex}`,
+              colorAttachments: [{ view: ctx.colorView, loadOp: 'load', storeOp: 'store' }],
+            })
+            ctrl.drivingVfx.record(pass, false)
+            pass.end()
+            return true
           },
           tracers: (ctx) => {
             hiddenSrc.texture = ctx.colorTex
             hiddenSrc.color = ctx.colorView
-            // Exercise glow fx/scope overlay composite pipeline path on hidden offscreen target.
+            // Pass time=0 so auto-exposure never consumes resetEyeNext or perturbs lastEyeTime on hidden frames (#1610).
             blit(
               ctx.encoder,
               hiddenSrc,
               ctx.displayView,
               0,
-              ctx.frameIndex * 0.016,
+              0,
               [1, 1],
               0,
               [1, 1, 1],
@@ -1526,35 +1538,45 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
               0,
               [ctx.width, ctx.height],
             )
+            return true
           },
           explosions: (ctx) => {
-            // Exercise explosion billows/puffs/crumbs attachment compatibility pass on hidden target.
-            const pass = ctx.encoder.beginRenderPass({
-              label: `warmup-explosions-${ctx.frameIndex}`,
-              colorAttachments: [
-                { view: ctx.colorView, loadOp: 'load', storeOp: 'store' },
-                { view: ctx.velocityView, loadOp: 'load', storeOp: 'store' },
-              ],
-              depthStencilAttachment: {
-                view: ctx.depthView,
-                depthLoadOp: 'load',
-                depthStoreOp: 'store',
-              },
-            })
-            pass.end()
+            hiddenSrc.texture = ctx.colorTex
+            hiddenSrc.color = ctx.colorView
+            // Exercise glow lastFx (blast shockwave + FX composite) with time=0 so eye adaptation is untouched.
+            blit(
+              ctx.encoder,
+              hiddenSrc,
+              ctx.displayView,
+              0,
+              0,
+              [1, 1],
+              0,
+              [1, 1, 1],
+              0,
+              0,
+              explosionFx,
+              ctx.depthView,
+              null,
+              null,
+              1,
+              1,
+              0,
+              0,
+            )
+            return true
           },
           glass: (ctx) => {
-            // Ensure march mirrors/glass shade variant is touched on hidden pass.
-            const pass = ctx.encoder.beginRenderPass({
-              label: `warmup-glass-${ctx.frameIndex}`,
-              colorAttachments: [{ view: ctx.colorView, loadOp: 'load', storeOp: 'store' }],
-              depthStencilAttachment: {
-                view: ctx.depthView,
-                depthLoadOp: 'load',
-                depthStoreOp: 'store',
-              },
-            })
-            pass.end()
+            if (typeof march.renderAuxView !== 'function') return false
+            // Exercise march-vis + march-shade mirrors/glass pipelines on the hidden 64x64 target without touching main history.
+            march.renderAuxView(
+              ctx.encoder,
+              { color: ctx.colorView, depth: ctx.depthView, size: [ctx.width, ctx.height], format: gpu.sceneFormat },
+              warmView,
+              SHADOWS | MIRRORS,
+              0,
+            )
+            return true
           },
           rain: (ctx) => {
             hiddenSrc.texture = ctx.colorTex
@@ -1565,7 +1587,7 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
               hiddenSrc,
               ctx.displayView,
               sharp,
-              ctx.frameIndex * 0.016,
+              0,
               [1, 1],
               0,
               [1, 1, 1],
@@ -1580,6 +1602,7 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
               0,
               0.7,
             )
+            return true
           },
         },
       })
@@ -1954,6 +1977,7 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
     runHiddenWarmup,
     markTier2OverlaysExpected,
     setTier2OverlaysWarm,
+    markShadersReady,
     startSecondaryWarmup,
 
     ensurePlanet,
@@ -2182,10 +2206,10 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
     if (ctrl.froxelFogEnabled && !ctrl.froxelFog && !phone && !bootFeatsNow.fastShade && hasCompute) {
       first5mTasks.push({ id: 'froxel-fog', warmPhase: 'first5m', minTier: 'med', run: () => ensureFroxelFog(bootSpec.froxelDims) })
     }
-    if ((ctrl.giOverride ?? wantGiBoot) && !ctrl.giPass && hasCompute && giParam !== '0') {
+    if ((ctrl.giOverride ?? (wantGiBoot && (!phone || bootSpec.gi))) && !ctrl.giPass && hasCompute && giParam !== '0') {
       first5mTasks.push({ id: 'gi', warmPhase: 'first5m', minTier: 'high', run: () => ensureGiPass() })
     }
-    if ((ctrl.restirOverride ?? (wantGiBoot && budgetTier !== 'xr')) && !ctrl.restirPass && hasCompute && restirParam !== '0') {
+    if ((ctrl.restirOverride ?? (wantGiBoot && budgetTier !== 'xr' && (!phone || bootSpec.restir))) && !ctrl.restirPass && hasCompute && restirParam !== '0') {
       first5mTasks.push({ id: 'restir', warmPhase: 'first5m', minTier: 'high', run: () => ensureRestirPass() })
     }
     if (BAY_ON && FURNITURE_ON && !furnitureView()) {
@@ -2197,9 +2221,16 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
     overlappedPrewarmPromise = startOverlappedPrewarm(device, first5mTasks, {
       activeTier: bootTierNow,
       isStopped,
+      maxConcurrency: isWebKitUa || deps.recover ? 2 : undefined,
     })
+    if (deps.recover) {
+      void overlappedPrewarmPromise.finally(() => {
+        if (!isStopped()) setPipelineRegistryMode(device, 'play')
+      })
+    }
 
-    // Soft background `'idle'` queue (drained at most 1 per 200 ms when frame < 10 ms in `frame-loop.ts`).
+    // Soft background `'idle'` queue (drained at most 1 per 200 ms when CPU frame work < 10 ms in `frame-loop.ts`).
+    // Each Track C idle task reuses the exact #1600 `qualitySpecFor` predicate so disabled tiers never allocate it.
     const idleTasks: PrewarmTask[] = [
       { id: 'planet', warmPhase: 'idle', minTier: 'min', run: () => (!ctrl.planet ? ensurePlanet() : undefined) },
       { id: 'sky-eggs', warmPhase: 'idle', minTier: 'min', run: () => (!ctrl.skyEggs ? ensureSkyEggs() : undefined) },
@@ -2208,19 +2239,44 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
       idleTasks.push({ id: 'glow-look', warmPhase: 'idle', minTier: 'med', run: () => blit.warmLook() })
     }
     if (windFieldWanted) {
-      idleTasks.push({ id: 'wind-field', warmPhase: 'idle', minTier: 'med', run: () => (!getPodiumActive() && !ctrl.windField && !deps.getActiveFeatures().fastShade ? ensureWindField() : undefined) })
+      idleTasks.push({
+        id: 'wind-field',
+        warmPhase: 'idle',
+        minTier: 'med',
+        run: () => (!getPodiumActive() && !ctrl.windField && !deps.getActiveFeatures().fastShade && (query.get('wind') === '1' || qualitySpecFor(deps.getActiveTier(), phone).windField) ? ensureWindField() : undefined),
+      })
     }
     if (groundTrailsWanted) {
-      idleTasks.push({ id: 'ground-trails', warmPhase: 'idle', minTier: 'med', run: () => (!getPodiumActive() && !ctrl.groundTrails && !deps.getActiveFeatures().fastShade ? ensureGroundTrails() : undefined) })
+      idleTasks.push({
+        id: 'ground-trails',
+        warmPhase: 'idle',
+        minTier: 'med',
+        run: () => (!getPodiumActive() && !ctrl.groundTrails && !deps.getActiveFeatures().fastShade && (query.get('trails') === '1' || qualitySpecFor(deps.getActiveTier(), phone).groundTrails !== 'off') ? ensureGroundTrails() : undefined),
+      })
     }
     if (brickSurfaceWanted) {
-      idleTasks.push({ id: 'brick-surface', warmPhase: 'idle', minTier: 'med', run: () => (!getPodiumActive() && !ctrl.brickSurface && !deps.getActiveFeatures().fastShade ? ensureBrickSurface() : undefined) })
+      idleTasks.push({
+        id: 'brick-surface',
+        warmPhase: 'idle',
+        minTier: 'med',
+        run: () => (!getPodiumActive() && !ctrl.brickSurface && !deps.getActiveFeatures().fastShade && (query.get('bricksurf') === '1' || qualitySpecFor(deps.getActiveTier(), phone).brickSurface !== 'off') ? ensureBrickSurface() : undefined),
+      })
     }
     if (clothBannersWanted) {
-      idleTasks.push({ id: 'cloth-banners', warmPhase: 'idle', minTier: 'med', run: () => (!getPodiumActive() && !ctrl.clothBanners && !deps.getActiveFeatures().fastShade ? ensureClothBanners() : undefined) })
+      idleTasks.push({
+        id: 'cloth-banners',
+        warmPhase: 'idle',
+        minTier: 'med',
+        run: () => (!getPodiumActive() && !ctrl.clothBanners && !deps.getActiveFeatures().fastShade && (query.get('banners') === '1' || qualitySpecFor(deps.getActiveTier(), phone).windField) ? ensureClothBanners() : undefined),
+      })
     }
     if (ambientAirWanted) {
-      idleTasks.push({ id: 'ambient-air', warmPhase: 'idle', minTier: 'med', run: () => (!deps.getActiveFeatures().fastShade ? (ctrl.ambientAir ? ctrl.ambientAir.warm() : ensureAmbientAir()) : undefined) })
+      idleTasks.push({
+        id: 'ambient-air',
+        warmPhase: 'idle',
+        minTier: 'med',
+        run: () => (!deps.getActiveFeatures().fastShade && (query.get('ambient_air') === '1' || qualitySpecFor(deps.getActiveTier(), phone).ambientAir) ? (ctrl.ambientAir ? ctrl.ambientAir.warm() : ensureAmbientAir()) : undefined),
+      })
     }
     enqueueIdlePrewarm(device, idleTasks, { activeTier: bootTierNow })
   }

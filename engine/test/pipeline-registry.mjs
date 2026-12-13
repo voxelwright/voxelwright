@@ -243,11 +243,15 @@ test('latePipelineCompile emits structured events after loaderDismissed outside 
   markLoaderDismissed(dev)
   assert.equal(isLoaderDismissed(dev), true)
 
-  // Studio shader compiles after dismiss must NOT count as late.
+  // Studio, planned idle, and recovery compiles after dismiss must NOT count as late.
   await createRenderPipelineAsync(dev, { label: 'workbench-preview', fragment: {} }, { warmPhase: 'studio', shaderId: 'car-preview' })
+  await createRenderPipelineAsync(dev, { label: 'space-idle', fragment: {} }, { warmPhase: 'idle', shaderId: 'space' })
+  setPipelineRegistryMode(dev, 'recovery')
+  await createComputePipelineAsync(dev, { label: 'recovery-rebuild', compute: {} }, { warmPhase: 'first5m' })
+  setPipelineRegistryMode(dev, 'play')
   assert.equal(events.length, 0)
 
-  // Non-studio pipelines compiled after dismiss MUST emit structured events.
+  // Non-studio/non-idle pipelines compiled after dismiss MUST emit structured events.
   await createRenderPipelineAsync(
     dev,
     { label: 'march night', fragment: { constants: { NIGHT: 1, FAST_SHADE: 0 } } },
@@ -262,7 +266,7 @@ test('latePipelineCompile emits structured events after loaderDismissed outside 
   await createComputePipelineAsync(dev, { label: 'studio-mode-compile', compute: {} }, { warmPhase: 'lazy' })
   unsub()
 
-  assert.equal(events.length, 2, 'only non-studio compiles in non-studio mode emit latePipelineCompile')
+  assert.equal(events.length, 2, 'only non-studio/non-idle compiles in play mode emit latePipelineCompile')
   assert.equal(events[0].label, 'march night')
   assert.equal(events[0].shaderId, 'march-shade')
   assert.equal(events[0].overrideMask, 'FAST_SHADE=0,NIGHT=1')
@@ -272,4 +276,77 @@ test('latePipelineCompile emits structured events after loaderDismissed outside 
   assert.equal(events[1].label, 'cleave-sync')
   assert.equal(events[1].sync, true)
   assert.equal(getPipelineRegistrySnapshot(dev).latePipelineCompiles, 2)
+})
+
+test('tickIdlePrewarm drains at simulated 60 Hz CPU work (< 10 ms), calls onDrained, and preserves higher-tier tasks across tier upgrades', async () => {
+  const dev = makeMockDevice()
+  initPipelineRegistry(dev, { activeTier: 'high', mode: 'play' })
+  const executed = []
+  let drainedCount = 0
+
+  // Enqueue mixed tiers while activeTier is high, then lower tier to min before draining.
+  enqueueIdlePrewarm(dev, [
+    { id: 'idle-high-only', warmPhase: 'idle', minTier: 'high', run: () => { executed.push('high') } },
+    { id: 'idle-min', warmPhase: 'idle', minTier: 'min', run: () => { executed.push('min') } },
+  ], { activeTier: 'high' })
+  setPipelineRegistryTier(dev, 'min')
+
+  // Simulate 60 Hz display ticks (16.67 ms apart) with 4.2 ms CPU work time (< 10 ms).
+  let now = 20_000
+  for (let frame = 0; frame < 20; frame++) {
+    tickIdlePrewarm(dev, {
+      nowMs: now,
+      frameMs: 4.2,
+      startDelayMs: 0,
+      onDrained: () => { drainedCount++ },
+    })
+    await new Promise((r) => setTimeout(r, 2))
+    now += 16.67
+  }
+  assert.deepEqual(executed, ['min'], 'min-tier idle task drained at simulated 60 Hz CPU work')
+  assert.ok(drainedCount >= 1, 'onDrained fired once eligible active-tier idle tasks completed')
+  assert.equal(getPipelineRegistrySnapshot(dev).idleQueuePending, 1, 'higher-tier task was preserved, not dropped')
+
+  // Raise activeTier back to high -> preserved higher-tier task now drains.
+  setPipelineRegistryTier(dev, 'high')
+  assert.equal(tickIdlePrewarm(dev, { nowMs: now + 300, frameMs: 4.0, startDelayMs: 0 }), true)
+  await new Promise((r) => setTimeout(r, 5))
+  assert.deepEqual(executed, ['min', 'high'])
+  assert.equal(getPipelineRegistrySnapshot(dev).idleQueuePending, 0)
+})
+
+test('startOverlappedPrewarm honors maxConcurrency cap and runHiddenWarmupFrames excludes hooks returning false', async () => {
+  const dev = makeMockDevice()
+  let active = 0
+  let peak = 0
+  const makeTask = (id) => ({
+    id,
+    warmPhase: 'first5m',
+    minTier: 'min',
+    async run() {
+      active++
+      if (active > peak) peak = active
+      await new Promise((r) => setTimeout(r, 10))
+      active--
+    },
+  })
+  const res = await startOverlappedPrewarm(
+    dev,
+    [makeTask('a'), makeTask('b'), makeTask('c'), makeTask('d'), makeTask('e')],
+    { activeTier: 'med', maxConcurrency: 2 },
+  )
+  assert.equal(res.succeeded, 5)
+  assert.equal(peak, 2, 'maxConcurrency: 2 caps simultaneous compiles for WebKit/recovery safety')
+
+  const warm = await runHiddenWarmupFrames(dev, {
+    sceneFormat: 'rgba16float',
+    displayFormat: 'bgra8unorm',
+    frames: 2,
+    effects: {
+      boost: () => true,
+      tracers: () => false,
+      explosions: () => {},
+    },
+  })
+  assert.deepEqual(warm.coveredEffects, ['boost', 'explosions'], 'hooks returning false are not reported as covered')
 })

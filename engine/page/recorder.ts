@@ -387,8 +387,10 @@ export interface SessionTrace {
     resolution?: ResolutionFacts | null
     /** Per-pass GPU timestamp breakdown at snapshot time (`engine.gpuPassMs`, #1596). */
     gpuPassMs?: GpuPassBreakdown | null
-    /** Pipelines compiled after `loaderDismissed` outside `'studio'` (`engine.pipelines.lateCompiles`, #1610). */
+    /** Pipelines compiled after `loaderDismissed` outside `'studio'`/`'idle'` (`engine.pipelines.lateCompiles`, #1610). */
     latePipelineCompiles?: readonly LatePipelineCompileEvent[]
+    /** Uncapped total count of late pipeline compiles (may exceed the bounded `latePipelineCompiles` event window, #1610). */
+    latePipelineCompileCount?: number
     /** Optional metadata attached by automated soak runners (seed, route, GPU quietness, etc.). */
     soak?: Record<string, unknown>
   }
@@ -943,8 +945,10 @@ export interface RecorderDeps {
   resolution?: () => ResolutionFacts | null
   /** Per-pass GPU timing breakdown (`engine.gpuPassMs`, #1596), read lazily for snapshots and feedback reports. */
   gpuPassMs?: () => GpuPassBreakdown | null
-  /** Non-studio pipelines compiled after `loaderDismissed` (`pipeline-registry.ts`, #1610). */
+  /** Non-studio/non-idle pipelines compiled after `loaderDismissed` (`pipeline-registry.ts`, #1610). */
   latePipelineCompiles?: () => readonly LatePipelineCompileEvent[]
+  /** Uncapped total count of late pipeline compiles (`pipeline-registry.ts`, #1610). */
+  latePipelineCompileCount?: () => number
   clock: () => number
   groundAt: (x: number, z: number) => number
   tunnelY?: (x: number, z: number) => number
@@ -3258,7 +3262,11 @@ export function createRecorder(deps: RecorderDeps): Recorder {
         criticalCount: lifetimeCriticalCount,
         highCount: lifetimeHighCount,
         ...(Object.keys(unreplayableEdits).length ? { unreplayableEdits: { ...unreplayableEdits } } : {}),
-        ...(deps.latePipelineCompiles ? { latePipelineCompiles: deps.latePipelineCompiles().length } : {}),
+        ...(deps.latePipelineCompileCount
+          ? { latePipelineCompiles: deps.latePipelineCompileCount() }
+          : deps.latePipelineCompiles
+            ? { latePipelineCompiles: deps.latePipelineCompiles().length }
+            : {}),
       }
     },
 
@@ -3314,6 +3322,7 @@ export function createRecorder(deps: RecorderDeps): Recorder {
           resolution: resolutionOf(deps.resolution?.()),
           ...(deps.gpuPassMs ? { gpuPassMs: deps.gpuPassMs() } : {}),
           ...(deps.latePipelineCompiles ? { latePipelineCompiles: deps.latePipelineCompiles() } : {}),
+          ...(deps.latePipelineCompileCount ? { latePipelineCompileCount: deps.latePipelineCompileCount() } : {}),
         },
         summary: self.summary(),
         pick: options.pick ?? null,

@@ -34,6 +34,10 @@ const WGSL_TEMPLATE_RE = /\b(?:@vertex|@fragment|@compute|@workgroup_size|var<un
 const NONDET_EXPR_RE = /\b(?:Math\.random|Date\.now|performance\.now|crypto\b|URLSearchParams|innerWidth|innerHeight|devicePixelRatio)\b|\bnew\s+Date\b|\b(?:window|globalThis|self)\.location\b|\blocation\.search\b/
 const ALWAYS_NONDET_RE = /\b(?:Math\.random|Date\.now|performance\.now|crypto\b|innerWidth|innerHeight|devicePixelRatio)\b|\bnew\s+Date\b/
 const WGSL_SLOT_ATTR_RE = /@(?:group|binding|location|workgroup_size)\s*\([^)]*$/
+const WGSL_ARRAY_LEN_RE = /\barray\s*<[^<>]*,\s*[^<>]*$/
+const WGSL_NUM_BEFORE_RE = /(?:(?:<=|>=|<|>|\+|-|\*|\/)\s*|\b(?:smoothstep|clamp|mix)\s*\([^)]*)$/
+const WGSL_NUM_AFTER_RE = /^(?:[uif]\b|\s*(?:<=|>=|<|>|\+|-|\*|\/))/
+const STATIC_STRUCT_PROPS = new Set(['length', 'LIT_LETTERS', 'EDITS', 'LEVELS', 'MAX_LIGHTS', 'MAX_LEVELS', 'SHADOW_CASCADES', 'SUN_SIDE', 'PANE_LIGHT', 'stride'])
 
 function loadTypeScript() {
   for (const candidate of [
@@ -173,29 +177,118 @@ function isNumericParam(param) {
   return false
 }
 
+function isStaticNumericExpr(node, staticNums) {
+  const u = unwrapExpr(node)
+  if (!u) return false
+  if (ts.isNumericLiteral(u)) return true
+  if (ts.isPrefixUnaryExpression(u)) return isStaticNumericExpr(u.operand, staticNums)
+  if (ts.isIdentifier(u)) return staticNums.has(u.text)
+  if (ts.isBinaryExpression(u)) {
+    return isStaticNumericExpr(u.left, staticNums) && isStaticNumericExpr(u.right, staticNums)
+  }
+  if (ts.isCallExpression(u) && ts.isPropertyAccessExpression(u.expression) && ts.isIdentifier(u.expression.expression) && u.expression.expression.text === 'Math') {
+    return u.arguments.every((a) => isStaticNumericExpr(a, staticNums))
+  }
+  return false
+}
+
+function isRuntimeNumericInit(node, runtimeNames, staticNums) {
+  const u = unwrapExpr(node)
+  if (!u) return false
+  if (ts.isBinaryExpression(u)) {
+    const op = u.operatorToken.kind
+    if (op === ts.SyntaxKind.QuestionQuestionToken || op === ts.SyntaxKind.BarBarToken) {
+      if (isStaticNumericExpr(u.right, staticNums) && !isStaticNumericExpr(u.left, staticNums)) {
+        return true
+      }
+    }
+    if (
+      op === ts.SyntaxKind.PlusToken ||
+      op === ts.SyntaxKind.MinusToken ||
+      op === ts.SyntaxKind.AsteriskToken ||
+      op === ts.SyntaxKind.SlashToken ||
+      op === ts.SyntaxKind.PercentToken
+    ) {
+      return isRuntimeNumericInit(u.left, runtimeNames, staticNums) || isRuntimeNumericInit(u.right, runtimeNames, staticNums)
+    }
+  }
+  if (ts.isCallExpression(u)) {
+    if (ts.isIdentifier(u.expression) && (u.expression.text === 'Number' || u.expression.text === 'parseInt' || u.expression.text === 'parseFloat')) {
+      return !u.arguments.every((a) => isStaticNumericExpr(a, staticNums))
+    }
+    if (ts.isPropertyAccessExpression(u.expression) && ts.isIdentifier(u.expression.expression) && u.expression.expression.text === 'Math') {
+      const m = u.expression.name.text
+      if (['max', 'min', 'floor', 'ceil', 'round', 'trunc', 'abs', 'pow', 'sqrt'].includes(m)) {
+        return !u.arguments.every((a) => isStaticNumericExpr(a, staticNums))
+      }
+    }
+    if (ts.isPropertyAccessExpression(u.expression) && u.expression.name.text === 'toFixed') {
+      return !isStaticNumericExpr(u.expression.expression, staticNums)
+    }
+  }
+  if (ts.isIdentifier(u) && runtimeNames.has(u.text)) return true
+  if (ts.isConditionalExpression(u)) {
+    if (isStaticNumericExpr(u.whenTrue, staticNums) && isStaticNumericExpr(u.whenFalse, staticNums)) {
+      return !isStaticNumericExpr(u.condition, staticNums)
+    }
+  }
+  return false
+}
+
+function collectExportedNonDetConsts(sourceText) {
+  const out = new Set()
+  if (!NONDET_EXPR_RE.test(sourceText) || !/\bexport\s+(?:const|let)\b/.test(sourceText)) return out
+  // Fast line scan for exported non-deterministic non-boolean constants (keeps workspace lint < 550 ms).
+  const re = /^\s*export\s+(?:const|let)\s+([A-Za-z_$][\w$]*)\s*=\s*([^\n;]+)/gm
+  let m
+  while ((m = re.exec(sourceText)) !== null) {
+    const [, name, rhs] = m
+    if (!NONDET_EXPR_RE.test(rhs)) continue
+    if (ALWAYS_NONDET_RE.test(rhs)) {
+      out.add(name)
+      continue
+    }
+    // Exclude pure boolean feature toggles (`=== '1'`, `!== '0'`, `.has(...)`) while catching numeric URL reads.
+    const isBoolToggle = /(?:===|!==)\s*['"][^'"]*['"]/.test(rhs) || /\.has\s*\(/.test(rhs)
+    if (!isBoolToggle) out.add(name)
+  }
+  return out
+}
+
+function resolveImportTarget(fromRelFile, specifier) {
+  if (!specifier.startsWith('.')) return null
+  const base = toPosix(join(dirname(fromRelFile), specifier))
+  return base
+}
+
 /**
  * Lints a single source file for pipeline registry compliance and WGSL determinism.
  * @param {string} relFile
  * @param {string} sourceText
+ * @param {{ externalNonDetExports?: Map<string, Set<string>> }} [opts]
  */
-export function lintSource(relFile, sourceText) {
+export function lintSource(relFile, sourceText, opts = {}) {
   const violations = []
   if (!PREFILTER_RE.test(sourceText)) return violations
 
   const sf = ts.createSourceFile(relFile, sourceText, ts.ScriptTarget.Latest, true, scriptKindFor(relFile))
   const isRegistry = relFile === REGISTRY_REL
+  const externalNonDetExports = opts.externalNonDetExports ?? null
 
   // Collect imported names from pipeline-registry.ts and const initializers for static analysis.
   const registryImports = new Set()
   const constInits = new Map()
   const nonDetConsts = new Set()
   const urlBoolConsts = new Set()
+  const staticNumericConsts = new Set()
+  const runtimeNumericConsts = new Set()
+  const allVarDecls = []
 
   const collectDecls = (node) => {
     if (ts.isImportDeclaration(node) && node.moduleSpecifier && ts.isStringLiteral(node.moduleSpecifier)) {
       const spec = node.moduleSpecifier.text
+      const bindings = node.importClause?.namedBindings
       if (spec.endsWith('pipeline-registry.ts') || spec.endsWith('pipeline-registry')) {
-        const bindings = node.importClause?.namedBindings
         if (bindings && ts.isNamedImports(bindings)) {
           for (const el of bindings.elements) {
             const orig = el.propertyName ? el.propertyName.text : el.name.text
@@ -203,7 +296,20 @@ export function lintSource(relFile, sourceText) {
           }
         }
       }
+      if (externalNonDetExports && bindings && ts.isNamedImports(bindings)) {
+        const target = resolveImportTarget(relFile, spec)
+        const exported = target
+          ? (externalNonDetExports.get(target) ?? externalNonDetExports.get(`${target}.ts`) ?? externalNonDetExports.get(`${target}.mjs`))
+          : null
+        if (exported && exported.size > 0) {
+          for (const el of bindings.elements) {
+            const orig = el.propertyName ? el.propertyName.text : el.name.text
+            if (exported.has(orig)) nonDetConsts.add(el.name.text)
+          }
+        }
+      }
     } else if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer) {
+      allVarDecls.push(node)
       const declList = node.parent
       const isConst = ts.isVariableDeclarationList(declList) && Boolean(declList.flags & ts.NodeFlags.Const)
       if (isConst) {
@@ -221,12 +327,28 @@ export function lintSource(relFile, sourceText) {
               unwrapped.operatorToken.kind === ts.SyntaxKind.BarBarToken)
           if (isBoolCheck) urlBoolConsts.add(node.name.text)
           else nonDetConsts.add(node.name.text)
+        } else if (isStaticNumericExpr(node.initializer, staticNumericConsts)) {
+          staticNumericConsts.add(node.name.text)
         }
       }
     }
     ts.forEachChild(node, collectDecls)
   }
   collectDecls(sf)
+
+  // Two-pass fixpoint to catch option/runtime-derived numeric consts (`const maxSteps = options.maxSteps ?? 768`).
+  for (let pass = 0; pass < 2; pass++) {
+    for (const decl of allVarDecls) {
+      if (!ts.isIdentifier(decl.name) || !decl.initializer) continue
+      const name = decl.name.text
+      if (nonDetConsts.has(name) || urlBoolConsts.has(name) || staticNumericConsts.has(name)) continue
+      if (isStaticNumericExpr(decl.initializer, staticNumericConsts)) {
+        staticNumericConsts.add(name)
+      } else if (isRuntimeNumericInit(decl.initializer, runtimeNumericConsts, staticNumericConsts)) {
+        runtimeNumericConsts.add(name)
+      }
+    }
+  }
 
   const record = (node, rule, detail, help) => {
     const pos = sf.getLineAndCharacterOfPosition(node.getStart(sf))
@@ -320,8 +442,12 @@ export function lintSource(relFile, sourceText) {
         for (const span of node.templateSpans) {
           const expr = span.expression
           const exprText = expr.getText(sf)
-          const inWgslSlotAttr = WGSL_SLOT_ATTR_RE.test(prevText.slice(-64))
-          prevText = span.literal.rawText ?? span.literal.text
+          const tailPrev = prevText.slice(-64)
+          const nextText = span.literal.rawText ?? span.literal.text
+          const inWgslSlotAttr = WGSL_SLOT_ATTR_RE.test(tailPrev)
+          const inWgslArrayLen = WGSL_ARRAY_LEN_RE.test(tailPrev)
+          const inNumericContext = !inWgslSlotAttr && !inWgslArrayLen && (WGSL_NUM_AFTER_RE.test(nextText) || WGSL_NUM_BEFORE_RE.test(tailPrev))
+          prevText = nextText
           if (NONDET_EXPR_RE.test(exprText)) {
             record(
               expr,
@@ -348,18 +474,47 @@ export function lintSource(relFile, sourceText) {
             ts.isStringLiteralLike(unwrapExpr(unwrappedExpr.whenFalse))
           if (isFiniteBoolTernary) continue
 
-          // Check identifiers referencing non-deterministic consts or numeric function parameters.
+          // Check property reads in numeric WGSL contexts (e.g. `${deps.THROUGH}`, `${opts.maxSteps}u`, `${cfg.val.toFixed(2)}`).
+          if (inNumericContext && !isStaticNumericExpr(unwrappedExpr, staticNumericConsts)) {
+            const propTarget = ts.isCallExpression(unwrappedExpr) && ts.isPropertyAccessExpression(unwrappedExpr.expression) && unwrappedExpr.expression.name.text === 'toFixed'
+              ? unwrapExpr(unwrappedExpr.expression.expression)
+              : unwrappedExpr
+            if (ts.isPropertyAccessExpression(propTarget) && !STATIC_STRUCT_PROPS.has(propTarget.name.text)) {
+              const rootName = ts.isIdentifier(propTarget.expression) ? propTarget.expression.text : ''
+              const isStaticConstObj = /^[A-Z0-9_]+$/.test(rootName) && !nonDetConsts.has(rootName)
+              if (!isStaticConstObj) {
+                record(
+                  expr,
+                  'deterministic-wgsl',
+                  `Runtime property "\${${exprText}}" interpolated into numeric WGSL context`,
+                  `Replace "\${${exprText}}" with a WGSL override constant or uniform buffer so Safari/WebKit's Metal pipeline cache stays deterministic.`,
+                )
+                continue
+              }
+            }
+          }
+
+          // Check identifiers referencing non-deterministic consts, option-derived runtime numbers, or numeric function parameters.
           let flagged = false
-          const scanExpr = (sub) => {
+          const scanExpr = (sub, shadowed = new Set()) => {
             if (flagged) return
             // Nested template expressions are checked with their own slot-attribute context by the outer visitor.
             if (sub !== expr && ts.isTemplateExpression(sub)) return
+            let nextShadowed = shadowed
+            if (ts.isFunctionLike(sub)) {
+              nextShadowed = new Set(shadowed)
+              for (const p of sub.parameters) {
+                if (ts.isIdentifier(p.name)) nextShadowed.add(p.name.text)
+              }
+            }
             if (ts.isIdentifier(sub)) {
               const parent = sub.parent
-              // Ignore property names (e.g. `obj.prop`) and type references.
+              // Ignore property names (e.g. `obj.prop`), parameter declarations, and shadowed local arrow params.
               if (
                 (ts.isPropertyAccessExpression(parent) && parent.name === sub) ||
-                (ts.isPropertyAssignment(parent) && parent.name === sub)
+                (ts.isPropertyAssignment(parent) && parent.name === sub) ||
+                ts.isParameter(parent) ||
+                nextShadowed.has(sub.text)
               ) {
                 return
               }
@@ -370,6 +525,16 @@ export function lintSource(relFile, sourceText) {
                   'deterministic-wgsl',
                   `Runtime/URL-derived constant "${sub.text}" interpolated into WGSL`,
                   `Replace "\${${exprText}}" with a WGSL override constant or uniform so the WGSL text stays byte-identical across runs.`,
+                )
+                return
+              }
+              if (!inWgslSlotAttr && !inWgslArrayLen && runtimeNumericConsts.has(sub.text)) {
+                flagged = true
+                record(
+                  expr,
+                  'deterministic-wgsl',
+                  `Runtime-derived numeric constant "${sub.text}" interpolated into WGSL ("\${${exprText}}")`,
+                  `Replace numeric WGSL interpolation with a WGSL override constant or uniform buffer so Safari/WebKit's Metal pipeline cache stays deterministic.`,
                 )
                 return
               }
@@ -384,7 +549,7 @@ export function lintSource(relFile, sourceText) {
                 return
               }
             }
-            ts.forEachChild(sub, scanExpr)
+            ts.forEachChild(sub, (c) => scanExpr(c, nextShadowed))
           }
           scanExpr(expr)
         }
@@ -409,13 +574,20 @@ export function lintWorkspace(rootDir = REPO_ROOT) {
     ...walkSources(absRoot, 'games'),
   ].sort()
 
-  const violations = []
-  let parsedFiles = 0
+  const fileTexts = new Map()
+  const externalNonDetExports = new Map()
   for (const relFile of files) {
     const sourceText = readFileSync(join(absRoot, relFile), 'utf8')
-    if (!PREFILTER_RE.test(sourceText)) continue
+    const exported = collectExportedNonDetConsts(sourceText)
+    if (exported.size > 0) externalNonDetExports.set(relFile, exported)
+    if (PREFILTER_RE.test(sourceText)) fileTexts.set(relFile, sourceText)
+  }
+
+  const violations = []
+  let parsedFiles = 0
+  for (const [relFile, sourceText] of fileTexts) {
     parsedFiles++
-    const fileViolations = lintSource(relFile, sourceText)
+    const fileViolations = lintSource(relFile, sourceText, { externalNonDetExports })
     for (const v of fileViolations) violations.push(v)
   }
 

@@ -635,7 +635,10 @@ function compactClient(rawMeta) {
       })
     }
     if (items.length) {
-      out.latePipelineCompileCount = rawMeta.latePipelineCompiles.length
+      const explicitCount = finiteNum(rawMeta.latePipelineCompileCount)
+      out.latePipelineCompileCount = explicitCount !== undefined && explicitCount >= items.length
+        ? Math.floor(explicitCount)
+        : rawMeta.latePipelineCompiles.length
       out.latePipelineCompiles = items
     }
   }

@@ -2071,7 +2071,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
     compute: {
       module: mod,
       entryPoint: 'cs_vis_coarse',
-      constants: { MIRRORS: mirrors ? 1 : 0, FAR_MODEL: far ? 1 : 0, UNDERWATER: isUnder ? 1 : 0, USE_FOLIAGE_WARP: foliageWarp ? 1 : 0 },
+      constants: { MIRRORS: mirrors ? 1 : 0, FAR_MODEL: far ? 1 : 0, UNDERWATER: isUnder ? 1 : 0, USE_FOLIAGE_WARP: foliageWarp ? 1 : 0, ...visExtraConstants },
     },
   })
   const visFlatDesc = (mod: GPUShaderModule, mirrors: boolean, far: boolean, isUnder: boolean, foliageWarp = false): GPUComputePipelineDescriptor => ({
@@ -2080,7 +2080,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
     compute: {
       module: mod,
       entryPoint: 'cs_vis_flat',
-      constants: { MIRRORS: mirrors ? 1 : 0, FAR_MODEL: far ? 1 : 0, UNDERWATER: isUnder ? 1 : 0, USE_FOLIAGE_WARP: foliageWarp ? 1 : 0 },
+      constants: { MIRRORS: mirrors ? 1 : 0, FAR_MODEL: far ? 1 : 0, UNDERWATER: isUnder ? 1 : 0, USE_FOLIAGE_WARP: foliageWarp ? 1 : 0, ...visExtraConstants },
     },
   })
   const visEdgeDesc = (mod: GPUShaderModule, mirrors: boolean, far: boolean, isUnder: boolean, foliageWarp = false): GPUComputePipelineDescriptor => ({
@@ -2089,7 +2089,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
     compute: {
       module: mod,
       entryPoint: 'cs_vis_edges',
-      constants: { MIRRORS: mirrors ? 1 : 0, FAR_MODEL: far ? 1 : 0, UNDERWATER: isUnder ? 1 : 0, USE_FOLIAGE_WARP: foliageWarp ? 1 : 0 },
+      constants: { MIRRORS: mirrors ? 1 : 0, FAR_MODEL: far ? 1 : 0, UNDERWATER: isUnder ? 1 : 0, USE_FOLIAGE_WARP: foliageWarp ? 1 : 0, ...visExtraConstants },
     },
   })
   const makeBeamPipeline = (mod: GPUShaderModule | null) =>
@@ -2127,9 +2127,12 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
     mod && hasCompute
       ? createComputePipelineAsync(device, { label: 'march-refl-classify', layout: reflClassifyLayout, compute: { module: mod, entryPoint: 'cs_refl_classify' } }, { warmPhase: 'boot' })
       : Promise.resolve(null)
+  const reflExtraConstants: Record<string, number> = {
+    ...(TRIES !== 16 && world.options.bricks && !INLOOP ? { FINE_TRIES: TRIES } : {}),
+  }
   const makeReflTracePipeline = (mod: GPUShaderModule | null, night: boolean) =>
     mod && hasCompute
-      ? createComputePipelineAsync(device, { label: `march-refl-trace${night ? ' night' : ''}`, layout: reflTraceLayout, compute: { module: mod, entryPoint: 'cs_refl_trace', constants: { NIGHT: night ? 1 : 0 } } }, { warmPhase: 'boot' })
+      ? createComputePipelineAsync(device, { label: `march-refl-trace${night ? ' night' : ''}`, layout: reflTraceLayout, compute: { module: mod, entryPoint: 'cs_refl_trace', constants: { NIGHT: night ? 1 : 0, ...reflExtraConstants } } }, { warmPhase: 'boot' })
       : Promise.resolve(null)
   const makeReflDenoisePipeline = (mod: GPUShaderModule | null) =>
     mod && hasCompute
@@ -2137,7 +2140,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
       : Promise.resolve(null)
   const makeEnvProbePipeline = (mod: GPUShaderModule | null, night: boolean) =>
     mod && hasCompute
-      ? createComputePipelineAsync(device, { label: `march-env-probe${night ? ' night' : ''}`, layout: envProbeLayout, compute: { module: mod, entryPoint: 'cs_env_probe', constants: { NIGHT: night ? 1 : 0 } } }, { warmPhase: 'boot' })
+      ? createComputePipelineAsync(device, { label: `march-env-probe${night ? ' night' : ''}`, layout: envProbeLayout, compute: { module: mod, entryPoint: 'cs_env_probe', constants: { NIGHT: night ? 1 : 0, ...reflExtraConstants } } }, { warmPhase: 'boot' })
       : Promise.resolve(null)
   const makeSunUpdater = () =>
     hasCompute && SUN_COMPUTE_ON

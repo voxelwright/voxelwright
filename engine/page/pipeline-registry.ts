@@ -90,8 +90,8 @@ export interface HiddenWarmupOptions {
   readonly height?: number
   readonly frames?: number
   readonly isStopped?: () => boolean
-  /** Optional per-effect warmup hooks invoked inside each hidden frame encoder. */
-  readonly effects?: Partial<Record<HiddenWarmupEffect, (ctx: HiddenWarmupFrameContext) => void>>
+  /** Optional per-effect warmup hooks invoked inside each hidden frame encoder. Return `false` if no real pass executed. */
+  readonly effects?: Partial<Record<HiddenWarmupEffect, (ctx: HiddenWarmupFrameContext) => boolean | void>>
 }
 
 export interface HiddenWarmupResult {
@@ -317,7 +317,7 @@ function recordPipelineComplete(
   st.totalCompiled++
   st.byPhase[phase] = (st.byPhase[phase] ?? 0) + 1
   const mode = meta.mode ?? st.mode
-  if (initiatedAfterDismiss && phase !== 'studio' && mode !== 'studio') {
+  if (initiatedAfterDismiss && phase !== 'studio' && phase !== 'idle' && mode !== 'studio' && mode !== 'recovery') {
     const now = perfNow()
     const compileMs = round2(Math.max(0, now - startedAtMs))
     const elapsedSec = st.loaderDismissedAtMs !== null
@@ -441,7 +441,12 @@ export function createComputePipeline(
 export async function startOverlappedPrewarm(
   device: GPUDevice,
   tasks: readonly PrewarmTask[],
-  opts?: { readonly activeTier?: QualityTier; readonly isStopped?: () => boolean },
+  opts?: {
+    readonly activeTier?: QualityTier
+    readonly isStopped?: () => boolean
+    /** Optional concurrency cap (e.g. `2` on WebKit/Safari or in-place GPU recovery so serial Metal queues never stall). */
+    readonly maxConcurrency?: number
+  },
 ): Promise<PrewarmBatchResult> {
   const st = stateFor(device)
   const activeTier = opts?.activeTier ?? st.activeTier
@@ -481,27 +486,39 @@ export async function startOverlappedPrewarm(
   let succeeded = 0
   let failed = 0
   const ids = selected.map((t) => t.id)
+  const runOne = (task: PrewarmTask): Promise<void> =>
+    Promise.resolve()
+      .then(() => {
+        if (opts?.isStopped?.()) return
+        return task.run()
+      })
+      .then(
+        () => {
+          succeeded++
+          st.prewarmCompleted++
+        },
+        (err: unknown) => {
+          failed++
+          st.prewarmCompleted++
+          console.warn(`pipeline-registry prewarm "${task.id}" failed:`, err)
+        },
+      )
 
-  await Promise.all(
-    selected.map((task) =>
-      Promise.resolve()
-        .then(() => {
-          if (opts?.isStopped?.()) return
-          return task.run()
-        })
-        .then(
-          () => {
-            succeeded++
-            st.prewarmCompleted++
-          },
-          (err: unknown) => {
-            failed++
-            st.prewarmCompleted++
-            console.warn(`pipeline-registry prewarm "${task.id}" failed:`, err)
-          },
-        ),
-    ),
-  )
+  const cap = opts?.maxConcurrency
+  if (cap !== undefined && Number.isFinite(cap) && cap > 0 && cap < selected.length) {
+    let cursor = 0
+    const workers = Math.max(1, Math.floor(cap))
+    await Promise.all(
+      Array.from({ length: workers }, async () => {
+        while (cursor < selected.length && !opts?.isStopped?.()) {
+          const task = selected[cursor++]
+          await runOne(task)
+        }
+      }),
+    )
+  } else {
+    await Promise.all(selected.map(runOne))
+  }
 
   return {
     launched: selected.length,
@@ -553,10 +570,11 @@ export function tickIdlePrewarm(
     readonly minIntervalMs?: number
     readonly maxFrameMs?: number
     readonly startDelayMs?: number
+    readonly onDrained?: () => void
   },
 ): boolean {
   const st = stateFor(device)
-  if (st.idleQueue.length === 0 || st.idleInFlight || opts.isStopped?.()) return false
+  if (st.idleInFlight || opts.isStopped?.()) return false
   const minIntervalMs = opts.minIntervalMs ?? DEFAULT_IDLE_INTERVAL_MS
   const maxFrameMs = opts.maxFrameMs ?? DEFAULT_IDLE_MAX_FRAME_MS
   const startDelayMs = opts.startDelayMs ?? DEFAULT_IDLE_START_DELAY_MS
@@ -567,20 +585,16 @@ export function tickIdlePrewarm(
   }
   if (opts.nowMs - st.lastIdleCompileAtMs < minIntervalMs) return false
 
-  // Pop next task compatible with the current active tier.
-  let next: IdleQueueEntry | undefined
-  while (st.idleQueue.length > 0) {
-    const candidate = st.idleQueue.shift()!
-    if (tierAllows(st.activeTier, candidate.minTier)) {
-      next = candidate
-      break
-    }
+  // Pick the first task eligible for the current tier without dropping higher-tier tasks (L3: raising tier later warms them).
+  const idx = st.idleQueue.findIndex((c) => tierAllows(st.activeTier, c.minTier))
+  if (idx < 0) {
+    opts.onDrained?.()
+    return false
   }
-  if (!next) return false
+  const [task] = st.idleQueue.splice(idx, 1)
 
   st.idleInFlight = true
   st.lastIdleCompileAtMs = opts.nowMs
-  const task = next
   void Promise.resolve()
     .then(() => {
       if (opts.isStopped?.()) return
@@ -592,6 +606,9 @@ export function tickIdlePrewarm(
     .finally(() => {
       st.idleInFlight = false
       st.idleCompiled++
+      if (!st.idleQueue.some((c) => tierAllows(st.activeTier, c.minTier))) {
+        opts.onDrained?.()
+      }
     })
   return true
 }
@@ -691,8 +708,8 @@ export async function runHiddenWarmupFrames(
         const hook = opts.effects?.[effect]
         if (!hook) continue
         try {
-          hook(ctx)
-          covered.add(effect)
+          const ran = hook(ctx)
+          if (ran !== false) covered.add(effect)
         } catch (err) {
           console.warn(`pipeline-registry hidden warmup effect "${effect}" failed:`, err)
         }
