@@ -2428,30 +2428,34 @@ const placePackFileOnce = async (name: string, without: string): Promise<{ ok: b
     return { ok: false, buf: null }
   }
 }
-const placePackFile = async (name: string, without: string): Promise<TileBuffer | null> => {
+const placePackFile = async (name: string, without: string, onTransientFail: () => void): Promise<TileBuffer | null> => {
   for (let tries = 3; ; tries--) {
     const res = await placePackFileOnce(name, tries > 1 ? 'retrying' : without)
-    if (res.ok || tries <= 1 || !(ON && FRAME === '10n4250')) return toShared(res.buf)
+    if (res.ok || !(ON && FRAME === '10n4250')) return toShared(res.buf)
+    if (tries <= 1) {
+      onTransientFail()
+      return null
+    }
     await new Promise((r) => setTimeout(r, 1000))
   }
 }
 let landmarksPack: Promise<TileBuffer | null> | null = null
 const streamedLandmarks = () => (landmarksPack ??= (
   !(ON && FRAME === '10n4250') ? Promise.resolve(null)
-    : !owns ? portReady.then(() => (toldLandmarks !== undefined ? toldLandmarks : placePackFile('landmarks.bin', 'streamed landmarks are unavailable')))
-      : placePackFile('landmarks.bin', 'streamed landmarks are unavailable')
+    : !owns ? portReady.then(() => (toldLandmarks !== undefined ? toldLandmarks : placePackFile('landmarks.bin', 'streamed landmarks are unavailable', () => { landmarksPack = null })))
+      : placePackFile('landmarks.bin', 'streamed landmarks are unavailable', () => { landmarksPack = null })
 ))
 let tunnelsPack: Promise<TileBuffer | null> | null = null
 const streamedTunnels = () => (tunnelsPack ??= (
   !(ON && FRAME === '10n4250') ? Promise.resolve(null)
-    : !owns ? portReady.then(() => (toldTunnels !== undefined ? toldTunnels : placePackFile('tunnels.bin', 'streamed tunnels are unavailable')))
-      : placePackFile('tunnels.bin', 'streamed tunnels are unavailable')
+    : !owns ? portReady.then(() => (toldTunnels !== undefined ? toldTunnels : placePackFile('tunnels.bin', 'streamed tunnels are unavailable', () => { tunnelsPack = null })))
+      : placePackFile('tunnels.bin', 'streamed tunnels are unavailable', () => { tunnelsPack = null })
 ))
 let rulesPack: Promise<TileBuffer | null> | null = null
 const streamedRules = () => (rulesPack ??= (
   !(ON && FRAME === '10n4250') ? Promise.resolve(null)
-    : !owns ? portReady.then(() => (toldRules !== undefined ? toldRules : placePackFile('rules.bin', 'streamed place rules are unavailable')))
-      : placePackFile('rules.bin', 'streamed place rules are unavailable')
+    : !owns ? portReady.then(() => (toldRules !== undefined ? toldRules : placePackFile('rules.bin', 'streamed place rules are unavailable', () => { rulesPack = null })))
+      : placePackFile('rules.bin', 'streamed place rules are unavailable', () => { rulesPack = null })
 ))
 /**
  * The marks themselves (marks.bin, 1.5 MB, 0.4 MB as Brotli), for the march (marks.ts): asked for once the place is

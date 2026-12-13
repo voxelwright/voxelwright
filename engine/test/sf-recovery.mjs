@@ -1,6 +1,6 @@
 // Checks recovery landings against the shipped map and actual SF collision geometry.
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { place } from '../page/bay.ts'
 import { Route, START_M } from '../page/intro/chase.ts'
