@@ -83,7 +83,7 @@ $PY engine/sf/release.py --restock --landing LANDING_DIR --base DIGEST - OUT
 
 Restock `--far` first, then cut the first view (`landing.mjs`) from that release and restock `--landing` with `--base` set to it, because a cut holds faces of the tiles it was made from.
 
-To restock the cars with mesh cars, `engine/sf/ship-cars.mjs` does the whole of this section and the next for them: it starts from the pinned release's `cars/` (running `node deploy/data.mjs fetch` automatically if the pinned release is not yet staged locally and `deploy/data.json` names it; pass `--no-fetch` to fail instead), drops the retired voxel cars (its `RETIRED` list, the one place they are named), imports each reviewed `--add` car from the Car Factory garage (override the folder with `--garage DIR`), restocks, updates Valet (`valet-fleet.mjs`) and photographs newly added or missing mesh cars on the podium (`valet-podium.mjs`, unless `--skip-portraits` / `--no-valet`), and with `--pin` verifies `node engine/test/valet-portraits.mjs`, pins, builds and bundles. One car is one command:
+To restock the cars with mesh cars, `engine/sf/ship-cars.mjs` does the whole of this section and the next for them: it starts from the pinned release's `cars/` (running `node services/deploy/data.mjs fetch` automatically if the pinned release is not yet staged locally and `deploy/data.json` names it; pass `--no-fetch` to fail instead), drops the retired voxel cars (its `RETIRED` list, the one place they are named), imports each reviewed `--add` car from the Car Factory garage (override the folder with `--garage DIR`), restocks, updates Valet (`valet-fleet.mjs`) and photographs newly added or missing mesh cars on the podium (`valet-podium.mjs`, unless `--skip-portraits` / `--no-valet`), and with `--pin` verifies `node engine/test/valet-portraits.mjs`, pins, builds and bundles. One car is one command:
 
 ```sh
 flock ~/.village/heavy.lock node engine/sf/ship-cars.mjs --add hoshi_wrt --pin
@@ -97,13 +97,13 @@ A `--cars` restock carries each hero car's sidecars (the `<sha256>.hms` and `.pn
 
 ## 4. Pin, build and bundle
 
-1. Make sure the release is under `~/.village/engine/bay/450-city-paint/sf/releases/<digest>/`. `build.mjs` reads it there by default and `data.mjs pack` reads it nowhere else. On any host that does not have the currently pinned release staged yet, run `node deploy/data.mjs fetch` to restore it (and its quality-11 Brotli cache) from the GitHub Release bundle in `deploy/data.json`. The city job stages into `~/.village/engine/bay/sf-450-city/sf`, so restock into the paint folder or copy the release folder across.
+1. Make sure the release is under `~/.village/engine/bay/450-city-paint/sf/releases/<digest>/`. `build.mjs` reads it there by default and `data.mjs pack` reads it nowhere else. On any host that does not have the currently pinned release staged yet, run `node services/deploy/data.mjs fetch` to restore it (and its quality-11 Brotli cache) from the GitHub Release bundle in `deploy/data.json`. The city job stages into `~/.village/engine/bay/sf-450-city/sf`, so restock into the paint folder or copy the release folder across.
 2. Copy the release's `manifest.json` to `engine/sf/pilot/releases/<digest>/manifest.json`.
 3. Put the digest in `engine/sf/pilot/current.json` (`version`, `release`, `manifest`).
 4. Run `node engine/sf/build.mjs`. It builds the pinned release from the paint folder and fails if that folder does not hold it. `--staged DIR` builds whatever another staging folder's pointer names. The build fills the quality-11 Brotli cache the bundle needs.
 
 The build embeds the processed Sonniss world recordings when the recording inputs are available. Local builds pick up the private output of the [recording pack builder](../sound/packs/README.md). CI supplies the input directory through `VOXELWRIGHT_RECORDED_SOUND`. Public deployment verifies the assembled audio bundle.
-5. Run `node deploy/data.mjs pack` and commit the pin, the manifest copy and `deploy/data.json` together.
+5. Run `node services/deploy/data.mjs pack` and commit the pin, the manifest copy and `deploy/data.json` together.
 
 Other checkouts keep their own pin, because `build.mjs` takes the release this checkout names.
 

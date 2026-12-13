@@ -3,7 +3,7 @@
 // `stepFight`, and `shooterApi` extracted from `engine/page/main.ts` (#166, #226, #859, #863, #865).
 import { behind } from './behind-loader.ts'
 import { actions } from '../actions.ts'
-import { getActiveSimClock } from '../runtime/sim-clock.ts'
+import { getActiveSimClock } from '../../runtime/sim-clock.ts'
 import type { Gpu, Offscreen } from '../../probe/gpu.ts'
 import type { Report } from '../../probe/tell.ts'
 import { rubbleBurstColor, sampleStruckKind, type AvbdRubble } from '../avbd-rubble.ts'

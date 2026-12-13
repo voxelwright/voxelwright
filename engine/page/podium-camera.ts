@@ -1,7 +1,7 @@
 // A showroom shot travels round the car. Its aim and field of view travel with it, including
 // the close-ups whose subject is offset from the car's centre.
 import type { Input } from './input.ts'
-import { getActiveAppHsm } from './runtime/app-hsm.ts'
+import { getActiveAppHsm } from '../runtime/app-hsm.ts'
 import { attachOrbitControls, type AssetWorkbench, type AssetWorkbenchHost } from './workbench.ts'
 
 type Pose = AssetWorkbenchHost['pose']

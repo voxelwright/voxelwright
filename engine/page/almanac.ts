@@ -6,7 +6,7 @@
 // which is a third of the disc the sky draws. Directions are the world's: x east, y up, z south (bay.ts `utm`, whose
 // grid at San Francisco is a third of a degree off true north: not corrected).
 import type { Weather } from './weather.ts'
-import { classifyMetarWeather, isFreshMetarObservation, type MetarObservation } from './runtime/place-loader.ts'
+import { classifyMetarWeather, isFreshMetarObservation, type MetarObservation } from '../runtime/place-loader.ts'
 
 export type Vec3 = readonly [number, number, number]
 

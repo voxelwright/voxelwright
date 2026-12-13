@@ -2,7 +2,7 @@
   "$schema": "https://mintlify.com/docs.json",
   "theme": "mint",
   "name": "Voxelwright",
-  "description": "A stack for worlds that people make by talking: the engine, its kit, its servers and how agents build it.",
+  "description": "A stack for worlds that people make by talking: the engine, its kits, Voxels.World, its services and how agents build it.",
   "colors": {
     "primary": "#52745C"
   },
@@ -18,13 +18,15 @@
   "navigation": {
     "groups": [
       { "group": "Start here", "pages": ["index", "quickstart", "project", "building"] },
-      { "group": "Play", "pages": ["gameplay", "sound"] },
       {
-        "group": "World and engine",
-        "pages": ["engine", "engine-core", "engine-page", "engine-looks", "shader-language", "cells", "city-pipeline", "sf-release", "making", "living", "macro-routing", "racing", "engine-plugins", "render-passes", "plugin-types", "studio"]
+        "group": "Voxelwright Engine",
+        "pages": ["engine", "engine-core", "engine-page", "engine-looks", "shader-language", "cells", "engine-plugins", "render-passes", "plugin-types", "studio", "kit", "blocks-and-fonts", "sound"]
       },
-      { "group": "Look", "pages": ["kit", "blocks-and-fonts"] },
-      { "group": "Servers and the web", "pages": ["multiplayer", "master", "hosting", "deploy", "site"] },
+      {
+        "group": "Voxels.World",
+        "pages": ["voxels-world", "gameplay", "city-pipeline", "sf-release", "making", "living", "macro-routing", "racing"]
+      },
+      { "group": "Services", "pages": ["multiplayer", "master", "hosting", "deploy", "site"] },
       { "group": "Contributing", "pages": ["documentation", "checks", "check-cli"] },
       { "group": "History", "pages": ["village"] }
     ]

@@ -3,7 +3,7 @@ title: Deploy
 description: How San Francisco reaches voxels.world and the blog reaches zahynailo.dev, from assembly to rollback.
 ---
 
-Cloudflare Workers serve the game at `voxels.world`, the Studio at `https://voxels.world/studio/`, and the owner’s site at `zahynailo.dev`. Staging runs at `dev.voxels.world`. **`voxelwright`** serves the San Francisco realm at voxels.world. **`zahynailo`** serves the owner's front page and blog at zahynailo.dev. The Workers are built from one checkout by [deploy/](https://github.com/voxelwright/voxelwright/tree/main/deploy): pushes to `main` auto-deploy to `dev.voxels.world` (when `vars.DEV_DEPLOY == 'on'`), while production deploys (`voxels.world` + `zahynailo.dev`) and GitHub Releases run only on manual `workflow_dispatch`.
+Cloudflare Workers serve the game at `voxels.world`, the Studio at `https://voxels.world/studio/`, and the owner’s site at `zahynailo.dev`. Staging runs at `dev.voxels.world`. **`voxelwright`** serves the San Francisco realm at voxels.world. **`zahynailo`** serves the owner's front page and blog at zahynailo.dev. The Workers are built from one checkout by [deploy/](https://github.com/voxelwright/voxelwright/tree/main/services/deploy): pushes to `main` auto-deploy to `dev.voxels.world` (when `vars.DEV_DEPLOY == 'on'`), while production deploys (`voxels.world` + `zahynailo.dev`) and GitHub Releases run only on manual `workflow_dispatch`.
 
 | Worker | Domains | Assets folder | Worker code |
 | --- | --- | --- | --- |
@@ -13,7 +13,7 @@ Cloudflare Workers serve the game at `voxels.world`, the Studio at `https://voxe
 | `voxelwright-studio-paths`, `voxelwright-studio-dev` | `voxels.world/studio/*`, `dev.voxels.world/studio/*` | `deploy/dist-studio` | `studio-worker.mjs` serves mounted Audio endpoints and Studio assets. |
 | `voxelwright-redirects` | Nine legacy game, Studio and Audio Studio hostname routes | — | `legacy-worker.mjs` redirects by hostname. |
 
-One [cloudflare.config.ts](https://github.com/voxelwright/voxelwright/blob/main/deploy/cloudflare.config.ts) describes all targets. `cf deploy --mode world` picks `voxelwright`, `cf deploy --mode world-dev` picks `voxelwright-dev`, Plain `cf deploy` picks `zahynailo`. Run `node deploy/studio-edge.mjs studio`, `studio-dev` or `redirects` to pass the zone routes from `public-routes.mjs` to Wrangler. [wrangler.config.ts](https://github.com/voxelwright/voxelwright/blob/main/deploy/wrangler.config.ts) points each mode at its folder. None of the Workers has a `workers.dev` address (`workersDev: false`), so nothing reaches them without the zones' rules in front.
+One [cloudflare.config.ts](https://github.com/voxelwright/voxelwright/blob/main/services/deploy/cloudflare.config.ts) describes all targets. `cf deploy --mode world` picks `voxelwright`, `cf deploy --mode world-dev` picks `voxelwright-dev`, Plain `cf deploy` picks `zahynailo`. Run `node services/deploy/studio-edge.mjs studio`, `studio-dev` or `redirects` to pass the zone routes from `public-routes.mjs` to Wrangler. [wrangler.config.ts](https://github.com/voxelwright/voxelwright/blob/main/services/deploy/wrangler.config.ts) points each mode at its folder. None of the Workers has a `workers.dev` address (`workersDev: false`), so nothing reaches them without the zones' rules in front.
 
 ## How a request is answered
 
@@ -41,9 +41,9 @@ Cloudflare runs a zone's Single Redirect rules before either Worker. Then each W
 
 ## Assembly
 
-[assemble.mjs](https://github.com/voxelwright/voxelwright/blob/main/deploy/assemble.mjs) turns one realm build and one site build into the two folders. It refuses to run unless `engine/dist-sf/sf/index.html`, `site/dist/index.html` and `site/dist/blog/index.html` exist.
+[assemble.mjs](https://github.com/voxelwright/voxelwright/blob/main/services/deploy/assemble.mjs) turns one realm build and one site build into the two folders. It refuses to run unless `engine/dist-sf/sf/index.html`, `site/dist/index.html` and `site/dist/blog/index.html` exist.
 
-- **`deploy/dist`** is `site/dist` (the front page at `/` and `/lite/`, the blog under `/blog/`, `/robots.txt`, `/404.html` and the site's `_headers`) with the realm's first view laid over `/`. [landing.mjs](https://github.com/voxelwright/voxelwright/blob/main/deploy/landing.mjs) takes the realm build's `landing/` folder (`engine/sf/build.mjs`: the slim landing bundle, the release objects its still view reads, gzipped as `<file>.gz` because this Worker runs no code), puts its files beside the site's, lays its page over the front page and adds their caching to `_headers`. A browser without WebGPU, `?view=2d`, reduced motion or a failed engine gets the front page as `/lite/` has it. A realm built without a `landing/` folder leaves `/` as the plain front page. See [the site](/site#the-realm%E2%80%99s-first-view-at-%2F).
+- **`deploy/dist`** is `site/dist` (the front page at `/` and `/lite/`, the blog under `/blog/`, `/robots.txt`, `/404.html` and the site's `_headers`) with the realm's first view laid over `/`. [landing.mjs](https://github.com/voxelwright/voxelwright/blob/main/services/deploy/landing.mjs) takes the realm build's `landing/` folder (`engine/sf/build.mjs`: the slim landing bundle, the release objects its still view reads, gzipped as `<file>.gz` because this Worker runs no code), puts its files beside the site's, lays its page over the front page and adds their caching to `_headers`. A browser without WebGPU, `?view=2d`, reduced motion or a failed engine gets the front page as `/lite/` has it. A realm built without a `landing/` folder leaves `/` as the plain front page. See [the site](/site#the-realm%E2%80%99s-first-view-at-%2F).
 - **`deploy/dist-world`** is the production realm. `--dev` writes the staging realm to **`deploy/dist-world-dev`**, and `--world-only` skips writing `deploy/dist`. Both lift the realm build’s `sf/` folder to the root. Assembly then:
   - enables the single-player launch rules on production and omits street race courses there. Staging keeps developer controls and race data for testing;
   - marks `index.html` `data-opens="map"`, so the realm opens straight on the map (the first view is zahynailo.dev's now; `?first=1` keeps it), gives it the title `voxels.world — San Francisco`, a description, the voxel globe favicon, its canonical and Open Graph and X tags, and points its `/blog/` links at zahynailo.dev;
@@ -54,9 +54,9 @@ Cloudflare runs a zone's Single Redirect rules before either Worker. Then each W
   - drops the plain copy of a `.bay`, `.far`, `.bin` or `.pack` file under those folders when its `.br` copy exists;
   - leaves out the release's street graphs (`releases/<pin>/graph/`), which no page code reads.
 
-[world-launch.mjs](https://github.com/voxelwright/voxelwright/blob/main/deploy/world-launch.mjs) adds the inline browser check. A supported browser preloads the engine and loader assets in the document head. Visitors in a recognized social app browser or a browser without WebGPU get instructions and a copyable link. The fallback and metadata are part of the static HTML.
+[world-launch.mjs](https://github.com/voxelwright/voxelwright/blob/main/services/deploy/world-launch.mjs) adds the inline browser check. A supported browser preloads the engine and loader assets in the document head. Visitors in a recognized social app browser or a browser without WebGPU get instructions and a copyable link. The fallback and metadata are part of the static HTML.
 
-To regenerate the wordmark, favicon, app icons and social card from the approved globe, run `node deploy/make-icons.mjs` with ImageMagick and FreeType installed. The generator uses `deploy/icons/icon-512.png`, Vox Zakon Text and the engine's Ina Coolbrith Park skyline still.
+To regenerate the wordmark, favicon, app icons and social card from the approved globe, run `node services/deploy/make-icons.mjs` with ImageMagick and FreeType installed. The generator uses `deploy/icons/icon-512.png`, Vox Zakon Text and the engine's Ina Coolbrith Park skyline still.
 
 ### Headers on voxels.world
 
@@ -73,7 +73,7 @@ To regenerate the wordmark, favicon, app icons and social card from the approved
 | `/kit/fonts/*`, `/page/sound/ai/*` | `public, max-age=604800, stale-while-revalidate=2592000` |
 | `/husk/*` | `public, max-age=86400, stale-while-revalidate=604800`: shipped `HSK1` street mesh packs served directly from static assets without invoking the Worker |
 
-[worker.mjs](https://github.com/voxelwright/voxelwright/blob/main/deploy/worker.mjs) holds the security headers once (`securityHeaders`, `worldCsp`). Assembly writes them into `_headers` and the Worker sets them on every answer it makes. The CSP allows scripts from the realm itself, WebAssembly (`'wasm-unsafe-eval'`) and YouTube's player (the car radio). It allows no inline script except the page's own: assembly hashes each inline `<script>` of the published pages, after every rewrite, and lists each `'sha256-…'` in `script-src`. Styles may be inline. Images, media and workers may come from `blob:`; frames from YouTube; connections from the realm, the AI providers, any `https:` and `wss:` (a player's own provider and the lobbies). It forbids plugins and `<base>`, and only the realm and zahynailo.dev may frame it. A page that gains an inline script gets its hash at the next assembly; a script added to the page at run time is refused.
+[worker.mjs](https://github.com/voxelwright/voxelwright/blob/main/services/deploy/worker.mjs) holds the security headers once (`securityHeaders`, `worldCsp`). Assembly writes them into `_headers` and the Worker sets them on every answer it makes. The CSP allows scripts from the realm itself, WebAssembly (`'wasm-unsafe-eval'`) and YouTube's player (the car radio). It allows no inline script except the page's own: assembly hashes each inline `<script>` of the published pages, after every rewrite, and lists each `'sha256-…'` in `script-src`. Styles may be inline. Images, media and workers may come from `blob:`; frames from YouTube; connections from the realm, the AI providers, any `https:` and `wss:` (a player's own provider and the lobbies). It forbids plugins and `<base>`, and only the realm and zahynailo.dev may frame it. A page that gains an inline script gets its hash at the next assembly; a script added to the page at run time is refused.
 
 Assembly fails when two sources would write the same path, when a `_headers` line reaches 2,000 characters, when a folder holds more than 20,000 files, or when one file is over 25 MiB. Those are the Workers static assets and Free plan limits for one version.
 
@@ -83,11 +83,11 @@ Factory car records pin both desktop and phone meshes and any reusable wheel by 
 
 The realm build writes a quality-11 Brotli copy (`<file>.br`) beside each release file. The Worker sends that copy byte for byte, so what crosses the wire is what the realm's checks measured. Static assets alone can't do this: an asset given `Content-Encoding: br` in `_headers` gets compressed a second time, and the edge sends `.bay`, `.far`, `.bin` and `.pack` files uncompressed.
 
-For a `GET` or `HEAD` under `/releases/` or `/bay/`, [worker.mjs](https://github.com/voxelwright/voxelwright/blob/main/deploy/worker.mjs) does this:
+For a `GET` or `HEAD` under `/releases/` or `/bay/`, [worker.mjs](https://github.com/voxelwright/voxelwright/blob/main/services/deploy/worker.mjs) does this:
 
 | Request | Answer |
 | --- | --- |
-| Accepts `br` (`takesBrotli` in [encoding.mjs](https://github.com/voxelwright/voxelwright/blob/main/deploy/encoding.mjs): `br` with no `q`, or `q` above 0) and `<path>.br` exists | The `.br` bytes with `Content-Encoding: br`, `Vary: Accept-Encoding` and a type from the extension, sent with `encodeBody: "manual"` |
+| Accepts `br` (`takesBrotli` in [encoding.mjs](https://github.com/voxelwright/voxelwright/blob/main/services/deploy/encoding.mjs): `br` with no `q`, or `q` above 0) and `<path>.br` exists | The `.br` bytes with `Content-Encoding: br`, `Vary: Accept-Encoding` and a type from the extension, sent with `encodeBody: "manual"` |
 | No `.br` copy, or a client without `br`, and the plain file exists | The plain file |
 | No `br`, and only `<path>.br` exists (a Brotli-only binary) | `406` with `Vary: Accept-Encoding` |
 | Anything under `/releases/` that is sent | `Cache-Control: public, max-age=31536000, immutable`, because a release is named by its hash |
@@ -99,7 +99,7 @@ Every WebGPU browser sends `Accept-Encoding: br`, so dropping the plain binaries
 
 ### Reading the copies without the Worker
 
-The `.br` copies are also static assets: `runWorkerFirst` in [cloudflare.config.ts](https://github.com/voxelwright/voxelwright/blob/main/deploy/cloudflare.config.ts) leaves out `!/releases/*.br` and `!/bay/*.br` (a `!` rule wins, and `*` matches across folders), so asking for one directly is free and runs no Worker. The edge sends their bytes as they are, without `Content-Encoding`, and `_headers` gives them the same `Cache-Control` as the table above.
+The `.br` copies are also static assets: `runWorkerFirst` in [cloudflare.config.ts](https://github.com/voxelwright/voxelwright/blob/main/services/deploy/cloudflare.config.ts) leaves out `!/releases/*.br` and `!/bay/*.br` (a `!` rule wins, and `*` matches across folders), so asking for one directly is free and runs no Worker. The edge sends their bytes as they are, without `Content-Encoding`, and `_headers` gives them the same `Cache-Control` as the table above.
 
 [stored.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/stored.ts) asks for the `.br` copy of each release and bay file and decodes it. Release car assets (car JSONs, `.hms` hero meshes, `.png` surface masks, and Valet mesh fleet records) are read first from the already-downloaded `cars.pack` via `carsPackFetch` in [pack.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/pack.ts) (#1112), falling back to `stored.ts` only when packing is off, a member is absent, or a memory-constrained device has already evicted `cars.pack` from its LRU cache (avoiding re-fetching a multi-megabyte pack for a single lazy mesh); `engine/test/sf-live.mjs` and `engine/test/sf.mjs` verify against every downloaded pack's VXPK index that no packed member is also requested individually. `stored.ts` uses `DecompressionStream('brotli')` where the browser has it (Safari 18.4 and later, Firefox 147 and later). Elsewhere (Chromium) it uses a Brotli decoder built as wasm from `engine/core/brotli`, 59 KB on the wire and fetched only by browsers that need it. A decoded file, like a member read from a pack, is handed back as `new Response(bytes)` and its bytes are never detached afterwards: WebKit keeps the buffer rather than copying it, so detaching it gave iPhones empty files and a loader that never finished (#1401; `engine/test/webkit-response.mjs` makes the Node checks read as WebKit does). The page's files are decoded in a worker, never on the page's thread (the [brotli-decoder skill](https://github.com/voxelwright/voxelwright/blob/main/.agents/skills/brotli-decoder/SKILL.md) has the measurements). A file without a copy (Brotli did not make it smaller), a copy that will not decode, a decoder that will not load, or a failed ask falls back to the plain address and the Worker. stored.ts stops asking for copies only on a host that has none (the page server): after three missing copies in a row whose plain files answer, and none ever found.
 
@@ -131,13 +131,13 @@ A D1 write that is refused (a daily quota used up, or a full database) answers `
 Before turning R2 on, give the bucket a 30-day expiry, or its storage and bill only grow:
 
 ```sh
-cd deploy
+cd services/deploy
 npx wrangler r2 bucket lifecycle add voxelwright-feedback expire-reports --expire-days 30
 ```
 
 Run it again with the dev bucket's name when `DEV_FEEDBACK_R2_NAME` gives `dev.voxels.world` one.
 
-All report text and classifier outputs are tagged `untrusted` (`trust_policy.never_feed_to_coding_agents: true`). `GET /api/admin/hotspots` and `PATCH /api/admin/hotspots` are gated by Cloudflare Zero Trust Access (`deploy/access.mjs`, Access application covering `voxels.world/api/admin/*`) with `Cache-Control: no-store` and `X-Robots-Tag: noindex`. Instead of opening one raw GitHub issue per player click, [hotspots.mjs](https://github.com/voxelwright/voxelwright/blob/main/deploy/hotspots.mjs) lets the owner review clustered `(city_id, grid_cell)` hotspots (`list`), promote verified clusters into one deduplicated GitHub issue (`promote`, wrapping untrusted player text for human triage), and mark them resolved for a release (`resolve` — automatically re-opening to `open` if a new report arrives in that grid cell later).
+All report text and classifier outputs are tagged `untrusted` (`trust_policy.never_feed_to_coding_agents: true`). `GET /api/admin/hotspots` and `PATCH /api/admin/hotspots` are gated by Cloudflare Zero Trust Access (`deploy/access.mjs`, Access application covering `voxels.world/api/admin/*`) with `Cache-Control: no-store` and `X-Robots-Tag: noindex`. Instead of opening one raw GitHub issue per player click, [hotspots.mjs](https://github.com/voxelwright/voxelwright/blob/main/services/deploy/hotspots.mjs) lets the owner review clustered `(city_id, grid_cell)` hotspots (`list`), promote verified clusters into one deduplicated GitHub issue (`promote`, wrapping untrusted player text for human triage), and mark them resolved for a release (`resolve` — automatically re-opening to `open` if a new report arrives in that grid cell later).
 
 ## What traffic costs
 
@@ -179,14 +179,14 @@ A request that reaches the Worker counts even when the answer is `429`. A flood 
 
 ## The data bundle
 
-The release, the street graphs and the kept car live in `~/.village`, not in git. [data.mjs](https://github.com/voxelwright/voxelwright/blob/main/deploy/data.mjs) carries them to CI and to a fresh clone running `./world` as one GitHub Release asset, and [data.json](https://github.com/voxelwright/voxelwright/blob/main/deploy/data.json) names which one. The archive holds every file as Brotli beside an `index.json` that lists each file's `path`, `bytes` and `sha256`.
+The release, the street graphs and the kept car live in `~/.village`, not in git. [data.mjs](https://github.com/voxelwright/voxelwright/blob/main/services/deploy/data.mjs) carries them to CI and to a fresh clone running `./world` as one GitHub Release asset, and [data.json](https://github.com/voxelwright/voxelwright/blob/main/services/deploy/data.json) names which one. The archive holds every file as Brotli beside an `index.json` that lists each file's `path`, `bytes` and `sha256`.
 
 | Command | Where | What it does |
 | --- | --- | --- |
-| `node deploy/data.mjs pack` | The machine with `~/.village`, after the pin moves | Bundles the pinned release (its quality-11 copies from the realm build's cache), the street graphs and the kept car as Brotli in one `data.tar`. Uploads it as release `sf-data-<first 16 hex of the index digest>` unless that release exists, and writes `deploy/data.json` (`pin`, `digest`, `tag`). |
-| `node deploy/data.mjs pack-local PIN DIRECTORY` | Anywhere with the staged release | Writes the archive and `data.json` into `DIRECTORY` instead of uploading. |
-| `node deploy/data.mjs fetch` | CI and local builds | Restores the pinned bundle to `~/.village/engine`, checking the index digest and each file’s length and SHA-256. A matching stamp, manifest digest and file sizes let later builds reuse the restore. Pass `--force` to download and verify again. |
-| `node deploy/data.mjs fetch /path/to/data.tar` | Bake machine | Restores a local copy of the bundle with the same pin, index and file checks. |
+| `node services/deploy/data.mjs pack` | The machine with `~/.village`, after the pin moves | Bundles the pinned release (its quality-11 copies from the realm build's cache), the street graphs and the kept car as Brotli in one `data.tar`. Uploads it as release `sf-data-<first 16 hex of the index digest>` unless that release exists, and writes `deploy/data.json` (`pin`, `digest`, `tag`). |
+| `node services/deploy/data.mjs pack-local PIN DIRECTORY` | Anywhere with the staged release | Writes the archive and `data.json` into `DIRECTORY` instead of uploading. |
+| `node services/deploy/data.mjs fetch` | CI and local builds | Restores the pinned bundle to `~/.village/engine`, checking the index digest and each file’s length and SHA-256. A matching stamp, manifest digest and file sizes let later builds reuse the restore. Pass `--force` to download and verify again. |
+| `node services/deploy/data.mjs fetch /path/to/data.tar` | Bake machine | Restores a local copy of the bundle with the same pin, index and file checks. |
 
 `fetch` downloads from GitHub, or from `VOXELWRIGHT_DATA_URL` when it is set (HTTPS, or HTTP on a loopback address: `127.0.0.1`, `localhost` or `[::1]`). A mirror serves `<tag>/data.tar` under that address, the layout `pack-local` writes. If the pin and `data.json` disagree, CI fails before it builds the realm, so nothing deploys. Commit `data.json` with the pin.
 
@@ -197,17 +197,17 @@ The release, the street graphs and the kept car live in `~/.village`, not in git
 From a clean checkout with the pinned data present:
 
 ```sh
-npm --prefix deploy run ship
+npm --prefix services/deploy run ship
 ```
 
-[ship.mjs](https://github.com/voxelwright/voxelwright/blob/main/deploy/ship.mjs) runs these steps in order:
+[ship.mjs](https://github.com/voxelwright/voxelwright/blob/main/services/deploy/ship.mjs) runs these steps in order:
 
 <Steps>
   <Step title="Check">
     Refuses a dirty working tree (unless `--allow-dirty`). Fails fast if `npx cf accounts list` fails, which means the local `cf` CLI is not signed in.
   </Step>
   <Step title="Build">
-    `npm --prefix engine run core` with `--release` (the full-LTO build, not the fast local one), `node engine/sf/build.mjs`, `npm --prefix site run build` and `node deploy/assemble.mjs`. It uses `VOXELWRIGHT_EGG_MEDIA`, or `~/.village/engine/sf/eggs/media` when that folder exists, unless `--public` is passed.
+    `npm --prefix engine run core` with `--release` (the full-LTO build, not the fast local one), `node engine/sf/build.mjs`, `npm --prefix services/site run build` and `node services/deploy/assemble.mjs`. It uses `VOXELWRIGHT_EGG_MEDIA`, or `~/.village/engine/sf/eggs/media` when that folder exists, unless `--public` is passed.
   </Step>
   <Step title="Deploy">
     The public world deploy checks that the assembled game has every required Sonniss recording. Local builds read the private output of the [recording pack builder](https://github.com/voxelwright/voxelwright/blob/main/engine/sound/packs/README.md) or the directory set in `VOXELWRIGHT_RECORDED_SOUND`.
@@ -245,14 +245,14 @@ Changing the workflow, the environment or the redirects changes what the public 
 
 The production workflow reads `SOUND_OVERLAY_TAG` to fetch the pinned recording inputs from the existing private media repository. The realm build embeds those recordings inside the game and production verifies the assembled bundle before publishing. CI staging builds use the bundled sounds in the checkout.
 
-To refresh the recording input, run `node engine/sound/packs/build-world.mjs --local` and verify it with `node engine/sound/packs/build-world.mjs --local --verify`. The processed bank is in `engine/.recorded-sound/`. Archive its manifest and clips as `recorded-sound.tar` with `manifest.json` at the root and its clip paths unchanged. Upload it to a release in the private media repository. Use a tag starting with `sound-overlay-` followed by the first 16 hexadecimal characters of the archive's SHA-256 digest. Point the `SOUND_OVERLAY_TAG` repository variable at that release. `EGG_OVERLAY_REPO` names the private repository, and the production `EGG_OVERLAY_TOKEN` secret gives the workflow read access. Both settings are shared with the [egg media overlay](https://github.com/voxelwright/voxelwright/blob/main/deploy/README.md#private-egg-media).
+To refresh the recording input, run `node engine/sound/packs/build-world.mjs --local` and verify it with `node engine/sound/packs/build-world.mjs --local --verify`. The processed bank is in `engine/.recorded-sound/`. Archive its manifest and clips as `recorded-sound.tar` with `manifest.json` at the root and its clip paths unchanged. Upload it to a release in the private media repository. Use a tag starting with `sound-overlay-` followed by the first 16 hexadecimal characters of the archive's SHA-256 digest. Point the `SOUND_OVERLAY_TAG` repository variable at that release. `EGG_OVERLAY_REPO` names the private repository, and the production `EGG_OVERLAY_TOKEN` secret gives the workflow read access. Both settings are shared with the [egg media overlay](https://github.com/voxelwright/voxelwright/blob/main/services/deploy/README.md#private-egg-media).
 
-- **Push to `main`** (when `vars.DEV_DEPLOY == 'on'`) or **`workflow_dispatch` with `target: dev`** runs in the `staging` environment, assembles with `node deploy/assemble.mjs --dev`, and calls `bash deploy/publish.sh dev` to deploy `voxelwright-dev` (`https://dev.voxels.world`) with live checks and rollback. It does not touch `voxels.world`, `zahynailo.dev`, or GitHub Releases.
-- **Manual `workflow_dispatch` with `target: production`** (the default) runs in the `production` environment, assembles both `dist/` and `dist-world/`, and calls `bash deploy/publish.sh production` to deploy `voxelwright` and `zahynailo` side by side, followed by the `release` job (`node deploy/release.mjs`, optionally passing `inputs.notes` via `--notes-file -`).
+- **Push to `main`** (when `vars.DEV_DEPLOY == 'on'`) or **`workflow_dispatch` with `target: dev`** runs in the `staging` environment, assembles with `node services/deploy/assemble.mjs --dev`, and calls `bash deploy/publish.sh dev` to deploy `voxelwright-dev` (`https://dev.voxels.world`) with live checks and rollback. It does not touch `voxels.world`, `zahynailo.dev`, or GitHub Releases.
+- **Manual `workflow_dispatch` with `target: production`** (the default) runs in the `production` environment, assembles both `dist/` and `dist-world/`, and calls `bash deploy/publish.sh production` to deploy `voxelwright` and `zahynailo` side by side, followed by the `release` job (`node services/deploy/release.mjs`, optionally passing `inputs.notes` via `--notes-file -`).
 
-Both paths share the same cached build pipeline. It fetches the private egg media when the `EGG_OVERLAY_TAG` variable names a release. Three things are cached between runs: the unpacked egg media (keyed by the release tag), the built core wasm (keyed by the `engine/core/**` hash and the Rust version, so a merge that leaves the core alone skips the Rust install and the release build) and the data bundle under `~/.village/engine` (keyed by the pin; `data.mjs fetch` checks its stamp and files and downloads again on any mismatch). The checkout is shallow; only the `release` job fetches history. Four tracks then run side by side, each with its own log printed afterwards: the site (install, test, build), `deploy/` (install, test), the data fetch and, on a cache miss, the core's release build. A failure in any one fails the step. The realm build follows with `--br-only releases/,bay/`, because only those folders keep their Brotli copies and assembly drops the rest. The workflow's token is read-only, except in the `release` job that runs `release.mjs` after manual production verification passes.
+Both paths share the same cached build pipeline. It fetches the private egg media when the `EGG_OVERLAY_TAG` variable names a release. Three things are cached between runs: the unpacked egg media (keyed by the release tag), the built core wasm (keyed by the `engine/core/**` hash and the Rust version, so a merge that leaves the core alone skips the Rust install and the release build) and the data bundle under `~/.village/engine` (keyed by the pin; `data.mjs fetch` checks its stamp and files and downloads again on any mismatch). The checkout is shallow; only the `release` job fetches history. Four tracks then run side by side, each with its own log printed afterwards: the site (install, test, build), `services/deploy/` (install, test), the data fetch and, on a cache miss, the core's release build. A failure in any one fails the step. The realm build follows with `--br-only releases/,bay/`, because only those folders keep their Brotli copies and assembly drops the rest. The workflow's token is read-only, except in the `release` job that runs `release.mjs` after manual production verification passes.
 
-[publish.sh](https://github.com/voxelwright/voxelwright/blob/main/deploy/publish.sh) deploys either `voxelwright-dev` (`dev`) or `voxelwright` and `zahynailo` side by side (`production`), each with its own scratch files. Their builds take turns under a lock, because `cf deploy` writes into the same build output folder and two at once wipe each other's output. Each build and upload holds the lock; the live checks overlap. Each Worker is checked:
+[publish.sh](https://github.com/voxelwright/voxelwright/blob/main/services/deploy/publish.sh) deploys either `voxelwright-dev` (`dev`) or `voxelwright` and `zahynailo` side by side (`production`), each with its own scratch files. Their builds take turns under a lock, because `cf deploy` writes into the same build output folder and two at once wipe each other's output. Each build and upload holds the lock; the live checks overlap. Each Worker is checked:
 
 1. `wrangler deployments status` shows the new commit on 100% of traffic.
 2. Pages answer `200`, retrying briefly while Cloudflare propagates the new Worker version: `/`, `/current.json` (matching the pinned release) and the pinned manifest for `voxels.world` / `dev.voxels.world`, and `/`, `/blog/` and `/blog/feed.xml` for `zahynailo.dev` (passing `CF-Access-Client-Id` / `CF-Access-Client-Secret` when configured).
@@ -263,21 +263,21 @@ If a check fails after the upload, the script runs `wrangler rollback` for that 
 
 ## Releases
 
-Once `publish.sh production` succeeds for both production Workers on a manual `workflow_dispatch`, the workflow runs [release.mjs](https://github.com/voxelwright/voxelwright/blob/main/deploy/release.mjs) to record the deploy as a GitHub Release. A failed or rolled-back deploy never publishes a release, and staging deploys to `dev.voxels.world` never publish one either.
+Once `publish.sh production` succeeds for both production Workers on a manual `workflow_dispatch`, the workflow runs [release.mjs](https://github.com/voxelwright/voxelwright/blob/main/services/deploy/release.mjs) to record the deploy as a GitHub Release. A failed or rolled-back deploy never publishes a release, and staging deploys to `dev.voxels.world` never publish one either.
 
 - **Tagging.** Deploy releases use `vYYYY.MM.DD.N` in UTC (for example `v2026.11.26.1`, incrementing `N` for multiple deploys in one day) and set `make_latest: "true"`. This keeps live deploy releases clearly separated from `sf-data-*` data bundles and `eggs-overlay-*` media overlays.
 - **Change range.** Each release covers every first-parent change on `main` since the previous deploy release tag. If a docs-only PR landed between deploys, or an earlier deploy failed before a fix merged, all newly live changes appear in the next release's notes.
 - **Release notes.** Realm changes are grouped into player-facing topics (`Phone & Safari`, `Rendering, Lighting & Effects`, `Driving, Vehicles & Physics`, `San Francisco, Traffic & Crowds`, `Controls, UI, Creation & Gameplay`, `Audio & Radio`, `Engine Stability & Tooling`), alongside `Site & Blog`, `Deploy`, `Master Server`, `Documentation` and `Other`, with honest `closes` vs `refs` PR/issue badges. Multi-item releases with six or more changes use compact bullets so big batches stay scannable. When a pull request includes a `## Release notes` section (prompted by [the PR template](https://github.com/voxelwright/voxelwright/blob/main/.github/pull_request_template.md)), that prose is used verbatim (`none` collapses internal PRs to a compact bullet); otherwise `release.mjs` distills readable changes while stripping check logs, raw shell commands, test bullets, boilerplate refs, bot footers and local paths. `--notes-file <path>` (`-` for stdin) prepends curated release notes and `--update` updates an existing deploy release in place. Each release ends with live URLs, commit link, pinned SF city release and data bundle tag, changed areas, workflow run link and a full compare link.
 - **Idempotency.** Re-running the workflow on a commit that already has a deploy release logs the existing release and exits cleanly without creating a duplicate.
 
-Preview release notes locally before merging with `npm --prefix deploy run release -- --dry-run`.
+Preview release notes locally before merging with `npm --prefix services/deploy run release -- --dry-run`.
 
 ## Roll back by hand
 
 Select the Worker by name. Add a version ID after `rollback` to pick one.
 
 ```sh
-cd deploy
+cd services/deploy
 npx wrangler deployments list --name voxelwright
 npx wrangler rollback --name voxelwright -m "reason"
 ```
@@ -303,7 +303,7 @@ Cloudflare evaluates Single Redirects before the Worker. Install `world-blog-rul
 - Run the `studio` workflow on `main` with `STUDIO_SITE=on` and target `dev`. Check `dev.voxels.world/studio/*`. Staging can use the packaged public audio or its own Access audience, session key and backend. Keep production Audio credentials and backend writes out of staging.
 - Provision `ACCESS_TEAM_DOMAIN`, `ACCESS_AUD`, `OWNER_EMAIL`, `SESSION_SECRET`, `AUDIO_ORIGIN_URL` and `AUDIO_ORIGIN_SECRET` on `voxelwright-studio-paths`, plus `ACCESS_SERVICE_TOKEN_CN` or `AUDIO_MCP_TOKEN` if used. Configure Access within `voxels.world/studio/audio/*` with owner protection on `/studio/audio/auth/login`. Keep listening pages, assets and public API reads reachable. If using service-token MCP, add `/studio/audio/mcp` to the same Access application with a Service Auth policy. If using bearer MCP, let the Worker authenticate it directly. [Cloudflare Access application paths](https://developers.cloudflare.com/cloudflare-one/access-controls/policies/app-paths/)
 - Set the VPS service's public origin to `https://voxels.world` and restart it. Dispatch the `studio` workflow with target `production`, the verified `studio-<12 hex>` release tag and archive SHA-256 from staging. Game and Studio scripts share browser authority, including signed-in Audio access. Promote builds from trusted publishers only. Set `AUDIO_MCP_TOKEN` or the pair `AUDIO_ACCESS_CLIENT_ID` and `AUDIO_ACCESS_CLIENT_SECRET` in the GitHub production environment when MCP is in use so the live check exercises it.
-- Confirm anonymous listening, owner sign-in and a protected read, and MCP at `https://voxels.world/studio/audio/mcp` before updating clients. Review the blog and old realm-query Single Redirects. After the save transfer window, run `node deploy/studio-edge.mjs redirects` and remove superseded Single Redirects or Access rules that intercept those hosts. Check deep paths and queries on all nine hosts. To roll back, remove the overlay Routes and restore the previous Access and DNS rules.
+- Confirm anonymous listening, owner sign-in and a protected read, and MCP at `https://voxels.world/studio/audio/mcp` before updating clients. Review the blog and old realm-query Single Redirects. After the save transfer window, run `node services/deploy/studio-edge.mjs redirects` and remove superseded Single Redirects or Access rules that intercept those hosts. Check deep paths and queries on all nine hosts. To roll back, remove the overlay Routes and restore the previous Access and DNS rules.
 
 ## Studio
 
@@ -320,13 +320,13 @@ The Studio Worker answers cold visits and reloads of `/studio/*` from the Studio
 Publish from a machine with the car bakes and their sidecars. Repeat `--car` in the order the models should appear.
 
 ```sh
-node deploy/studio.mjs publish --car "$bakes/suv.json" --car "$bakes/patrol.json" --car "$bakes/steiner.json"
+node services/deploy/studio.mjs publish --car "$bakes/suv.json" --car "$bakes/patrol.json" --car "$bakes/steiner.json"
 ```
 
-Publishing checks the commit and uploads the `studio-<12 hex>` prerelease. By default it requests the staging deploy. The `studio` workflow runs on explicit dispatch with `STUDIO_SITE=on`. A merge cannot start it. Production requires the staged archive tag and digest, then checks the Hub, Podium, Finish & Fittings, public Audio, live VPS and configured MCP. Deploys can roll back the Worker version if those checks fail. Use `node deploy/studio.mjs assemble --local <folder of builds>` to assemble from disk.
+Publishing checks the commit and uploads the `studio-<12 hex>` prerelease. By default it requests the staging deploy. The `studio` workflow runs on explicit dispatch with `STUDIO_SITE=on`. A merge cannot start it. Production requires the staged archive tag and digest, then checks the Hub, Podium, Finish & Fittings, public Audio, live VPS and configured MCP. Deploys can roll back the Worker version if those checks fail. Use `node services/deploy/studio.mjs assemble --local <folder of builds>` to assemble from disk.
 
 ## Related
 
-- [deploy/README.md](https://github.com/voxelwright/voxelwright/blob/main/deploy/README.md): commands for the egg media, the data bundle, redirects and checking what is live.
+- [deploy/README.md](https://github.com/voxelwright/voxelwright/blob/main/services/deploy/README.md): commands for the egg media, the data bundle, redirects and checking what is live.
 - [The site](/site): what `site/dist` holds.
 - [The San Francisco release](/sf-release): what the pin names.

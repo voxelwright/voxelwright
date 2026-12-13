@@ -1,6 +1,6 @@
 // Pure geometry, OBB collision, road-lane, driving-side, race-line, streaming-budget,
 // and macro-routing helpers extracted from the street.ts monolith (#1497 Unit 2).
-import { drivingSideSign, type DrivingSide } from '../runtime/place-manifest.ts'
+import { drivingSideSign, type DrivingSide } from '../../runtime/place-manifest.ts'
 import { fitCabin } from '../living.ts'
 import { unrun } from '../runs.ts'
 import { chance } from '../residents.ts'

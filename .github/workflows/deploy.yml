@@ -7,7 +7,7 @@ on:
     branches: [main]
     # What the deployed folder is made from; a merge that changes none of it leaves the site as it is. Markdown
     # outside the blog's posts is documentation, so a docs-only merge does not redeploy.
-    paths: [engine/**, site/**, deploy/**, .github/workflows/deploy.yml, '!**/*.md', site/posts/**]
+    paths: [engine/**, kits/**, games/**, services/site/**, services/deploy/**, .github/workflows/deploy.yml, '!**/*.md', services/site/posts/**]
   workflow_dispatch:
     inputs:
       target:
@@ -52,8 +52,8 @@ jobs:
           node-version: 25
           cache: npm
           cache-dependency-path: |
-            site/package-lock.json
-            deploy/package-lock.json
+            services/site/package-lock.json
+            services/deploy/package-lock.json
 
       # The private repo opts in before either build. The release tag pins the bytes we unpack, so it keys the cache.
       - name: cache egg media
@@ -126,7 +126,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.village/engine
-          key: sf-data-${{ runner.os }}-${{ hashFiles('deploy/data.json', 'engine/sf/pilot/current.json') }}
+          key: sf-data-${{ runner.os }}-${{ hashFiles('services/deploy/data.json', 'engine/sf/pilot/current.json') }}
       - name: install rust toolchain
         if: steps.core-wasm.outputs.cache-hit != 'true'
         run: rustup toolchain install "$RUST" --profile minimal -t wasm32-unknown-unknown && rustup default "$RUST"
@@ -143,10 +143,10 @@ jobs:
           logs=$(mktemp -d "$RUNNER_TEMP/tracks.XXXXXX")
           names=() pids=()
           track() { local name=$1; shift; names+=("$name"); ("$@") >"$logs/$name.log" 2>&1 & pids+=($!); }
-          track site bash -c 'cd site && npm ci && npm test && npm run build'
-          track deploy bash -c 'cd deploy && npm ci && npm test'
+          track site bash -c 'cd services/site && npm ci && npm test && npm run build'
+          track deploy bash -c 'cd services/deploy && npm ci && npm test'
           track engine bash -c 'cd engine && npm ci --ignore-scripts'
-          track data node deploy/data.mjs fetch
+          track data node services/deploy/data.mjs fetch
           if [[ "$CORE_HIT" != "true" ]]; then track core bash -c 'cd engine && npm run core -- --release'; fi
           rc=0
           for i in "${!pids[@]}"; do
@@ -169,12 +169,12 @@ jobs:
             node assemble.mjs --dev
           else
             node assemble.mjs
-            node ../engine/sound/packs/game-bank.mjs dist-world/page/sound/ai
+            node ../../engine/sound/packs/game-bank.mjs dist-world/page/sound/ai
           fi
-        working-directory: deploy
+        working-directory: services/deploy
       - name: deploy and check Workers
         run: bash publish.sh "$DEPLOY_TARGET"
-        working-directory: deploy
+        working-directory: services/deploy
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
@@ -211,7 +211,7 @@ jobs:
           else
             node release.mjs
           fi
-        working-directory: deploy
+        working-directory: services/deploy
         env:
           GH_TOKEN: ${{ github.token }}
           DEPLOY_BEFORE_SHA: ${{ github.event.before }}

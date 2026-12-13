@@ -5,7 +5,7 @@
 import type { Hud } from './hud.ts'
 import type { Input } from './input.ts'
 import type { Listed, Realms } from './realms.ts'
-import { getActiveAppHsm } from './runtime/app-hsm.ts'
+import { getActiveAppHsm } from '../runtime/app-hsm.ts'
 
 export interface Wheel {
   readonly open: boolean

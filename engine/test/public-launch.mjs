@@ -225,7 +225,7 @@ test('failed loader cancels the scheduled film and ignores late boot stages', ()
 })
 
 test('favicon edge contains no fully saturated sharpening speckles', () => {
-  const { rgb } = decodePng(readFileSync(new URL('../../deploy/icons/favicon.png', import.meta.url)))
+  const { rgb } = decodePng(readFileSync(new URL('../../services/deploy/icons/favicon.png', import.meta.url)))
   for (let at = 0; at < rgb.length; at += 3) {
     const [r, g, b] = rgb.subarray(at, at + 3)
     assert.ok(Math.max(r, g, b) < 255 || Math.min(r, g, b) > 8, `pixel ${at / 3} is clipped to a saturated color`)

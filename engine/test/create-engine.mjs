@@ -1,5 +1,5 @@
 // Automated verification for Wave 3A (#1506):
-//   - `createEngine(config)` + `engine.use(...)` plugin lifecycle (`engine/page/runtime/create-engine.ts`):
+//   - `createEngine(config)` + `engine.use(...)` plugin lifecycle (`engine/runtime/create-engine.ts`):
 //     topological + priority plugin ordering, reverse teardown, async boot rollback, mid-boot teardown,
 //     AppHsm pause/modal/opaque/suspended integration, SimClock fixed-timestep accumulator & slow-mo,
 //     pluggable weather adapter resolution, scheduler auto-suspend/resume, and barrel exports (`index.ts`).
@@ -19,7 +19,7 @@ import {
   getActiveSimClock,
   setActiveAppHsm,
   setActiveSimClock,
-} from '../page/runtime/index.ts'
+} from '../runtime/index.ts'
 
 const failures = []
 let checks = 0

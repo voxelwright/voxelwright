@@ -19,7 +19,7 @@
 // another lane's with it, since that lane would go on thinking its mode is there and its keys would do nothing.
 
 import { gamepad, radialDeadzone, TOUCH_DEADZONE, type DriveAxes, type GamepadRadioHooks, type PadNav, type RumbleImpact, type RumbleTelemetry } from './gamepad.ts'
-import { getActiveAppHsm, type AppHsm, type KeyEventLike } from './runtime/app-hsm.ts'
+import { getActiveAppHsm, type AppHsm, type KeyEventLike } from '../runtime/app-hsm.ts'
 import { save, type StorageLike } from './save.ts'
 
 export type { DriveAxes, PadNav, RumbleImpact, RumbleTelemetry }

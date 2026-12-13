@@ -42,6 +42,7 @@ const STEPS = [
   ['sf-play', 'play-gate'],
   ['sf-tier', 'tier-repeat'],
   ['sf-loader', 'sf-loader'],
+  ['second-place', 'second-place'],
 ]
 let selected = [...STEPS]
 const only = parseOnly(STEPS.map(([name]) => name), has('only'), arg('only', null))
@@ -114,6 +115,8 @@ if (run.includes('sf-play')) {
 // A first visit gets the same graphics tier every boot (#943, test/tier-repeat.mjs): 8 first-visit boots alone, 4 with a second page drawing beside.
 if (run.includes('sf-tier') && node('test/tier-repeat.mjs', ['--boots', '8', '--beside', '4', ...distArgs, ...headedArgs]) !== 0) process.exit(1)
 if (run.includes('sf-loader') && node('test/sf-loader.mjs', [...(built || run.includes('sf-look') ? ['--no-build'] : []), ...distArgs, ...headedArgs]) !== 0) process.exit(1)
+// Synthetic 2nd-Place decoupling canary (#1509): proves Voxels.World boots and simulates a non-SF Place beside SF.
+if (run.includes('second-place') && node('--test', ['../games/voxels-world/second-place.test.mjs']) !== 0) process.exit(1)
 if (unsmooth.length) console.error(`FAILED: sf-play (test/play-gate.mjs): the realm was not smooth (${unsmooth.join(', ')})`)
 if (voided.length) console.error(`FAILED: sf-play (test/play-gate.mjs): void, nothing was judged (${voided.join(', ')}): run it again alone`)
 if (broke.length) console.error(`FAILED: sf-play (test/play-gate.mjs): the page crashed or could not be played, nothing was judged (${broke.join(', ')})`)

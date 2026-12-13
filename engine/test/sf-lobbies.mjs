@@ -64,7 +64,7 @@ for (const ev of ['unhandledRejection', 'uncaughtException']) process.on(ev, (e)
 setTimeout(() => { console.error('  FAIL the check ran over 50 minutes'); finish(1) }, 50 * 60_000).unref()
 
 // ── The master ──
-const masterDir = resolve(here, '..', 'master'), binary = join(masterDir, 'target', 'release', 'village-master')
+const masterDir = resolve(here, '..', 'services', 'master'), binary = join(masterDir, 'target', 'release', 'village-master')
 if (!existsSync(binary) && spawnSync('cargo', ['build', '--release', '--quiet'], { cwd: masterDir, stdio: 'inherit' }).status !== 0) { console.error('the master did not build'); process.exit(1) }
 let master = null
 const startMaster = async () => {

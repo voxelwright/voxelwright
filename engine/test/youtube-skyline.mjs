@@ -404,7 +404,7 @@ with open(info, "w", encoding="utf-8") as f:
   chmodSync(eggStub, 0o755)
   const eggPort = 18895 + Math.floor(Math.random() * 400)
   const eggBase = `http://127.0.0.1:${eggPort}`
-  const eggServer = spawn('python3', [join(here, '../deploy/yt-egg-server/server.py')], {
+  const eggServer = spawn('python3', [join(here, '../services/deploy/yt-egg-server/server.py')], {
     env: {
       ...process.env,
       YT_EGG_HOST: '127.0.0.1',

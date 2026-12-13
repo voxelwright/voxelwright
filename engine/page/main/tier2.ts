@@ -2,7 +2,7 @@
 // so gameplay, vehicles, spells, combat, UI panels, streaming residents, telemetry, racing, Studio,
 // and portal/flight modules stay completely off the Frame 1 bundle & critical path.
 import { PlayerHealth } from '../player-health.ts'
-import type { EngineContext } from '../runtime/create-engine.ts'
+import type { EngineContext } from '../../runtime/create-engine.ts'
 import { behind } from './behind-loader.ts'
 import { huskPackUrls, huskStreet, huskStreetModels, huskVariantFor, setHuskStreet } from '../husk-car.ts'
 import { createAvatarController } from '../avatar-ctrl.ts'

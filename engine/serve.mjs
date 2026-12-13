@@ -51,7 +51,9 @@ const inboxDir = arg('inbox', DEFAULT_INBOX)
  * What the page may ask for: the folders of pages and the kit they import (../kit/src/index.js), plus the blocks
  * renderer's TypeScript the kit imports (blocks/*.ts, not its serve.mjs), never the server or its tests.
  */
-const OPEN = ['probe', 'page', 'kit']
+const OPEN = ['probe', 'page', 'kit', 'runtime', 'render', 'shader']
+const OPEN_REPO = ['kits', 'games']
+const OPEN_REPO_EXTS = new Set(['.ts', '.html', '.json', '.css'])
 const TYPES = MIME_TYPES
 /** A page that is its own origin's only reader may share memory with its workers and read a fine clock. */
 const HEADERS = { 'Cache-Control': 'no-store', 'Pragma': 'no-cache', 'Expires': '0', 'Cross-Origin-Opener-Policy': 'same-origin', 'Cross-Origin-Embedder-Policy': 'credentialless' }
@@ -230,8 +232,26 @@ function anchorsFor(wf) {
 // ── Static page & kit serving ────────────────────────────────────────────
 async function file(res, path, host = '', allowRecorded = false, realmId = null) {
   const rel = normalize(path).replace(/^[/\\]+/, '')
-  if (rel.startsWith('..') || !(OPEN.includes(rel.split(sep)[0]) || /^blocks[/\\][a-z-]+\.ts$/.test(rel) || rel === 'sf-walks.mjs' || /^plugins[/\\][a-z0-9-]+[/\\]page\.ts$/.test(rel)) || !(extname(rel) in TYPES)) return send(res, 404, 'not here')
-  const fullPath = rel.startsWith('plugins') ? join(pluginsDir, rel.slice(8)) : join(root, rel)
+  const parts = rel.split(sep)
+  const top = parts[0]
+  const isEnginePrefixed = top === 'engine' && parts.length > 1 && OPEN.includes(parts[1])
+  const isRepoLayer = OPEN_REPO.includes(top)
+  const repoFileOk =
+    isRepoLayer &&
+    OPEN_REPO_EXTS.has(extname(rel)) &&
+    !/(?:^|[/\\])(?:build\.mjs|[^/\\]+\.test\.[cm]?[jt]s)$/.test(rel)
+  if (
+    rel.startsWith('..') ||
+    !(OPEN.includes(top) || isEnginePrefixed || repoFileOk || /^blocks[/\\][a-z-]+\.ts$/.test(rel) || rel === 'sf-walks.mjs' || /^plugins[/\\][a-z0-9-]+[/\\]page\.ts$/.test(rel)) ||
+    !(extname(rel) in TYPES)
+  ) return send(res, 404, 'not here')
+  const fullPath = rel.startsWith('plugins')
+    ? join(pluginsDir, rel.slice(8))
+    : isEnginePrefixed
+      ? join(root, rel.slice(7))
+      : isRepoLayer
+        ? join(root, '..', rel)
+        : join(root, rel)
   if (extname(rel) === '.ts') {
     let code
     try { code = await readStrippedTs(fullPath) } catch (e) {
@@ -574,7 +594,7 @@ const server = createServer((req, res) => {
   if (req.method !== 'GET') return send(res, 405, 'GET or POST /report')
   const placeMatch = /^\/places\/([a-z0-9][a-z0-9-]{0,63})\/place\.json$/.exec(url.pathname)
   if (placeMatch) {
-    return void done(readFile(join(root, '..', 'places', placeMatch[1], 'place.json')).then(
+    return void done(readFile(join(root, '..', 'games', 'voxels-world', 'places', placeMatch[1], 'place.json')).then(
       (bytes) => send(res, 200, bytes, TYPES['.json']),
       () => send(res, 404, 'no such place manifest'),
     ))
@@ -592,7 +612,7 @@ const server = createServer((req, res) => {
   }
   if (url.pathname === '/favicon.ico') return send(res, 204, '')
   if (url.pathname === '/icons/icon-192.png' || url.pathname === '/icons/icon-512.png') {
-    return void done(readFile(join(root, '..', 'deploy', url.pathname)).then(
+    return void done(readFile(join(root, '..', 'services', 'deploy', url.pathname)).then(
       bytes => send(res, 200, bytes, 'image/png'),
       () => send(res, 404, 'missing radio artwork'),
     ))
@@ -603,7 +623,15 @@ const server = createServer((req, res) => {
       (!isStudioSpaRoute || studioFrame || req.headers['x-vw-studio-page'] === '1')) {
     return void done(studioAsset(res, url))
   }
-  const path = url.pathname === '/' || url.pathname === '/city' || isStudioSpaRoute ? 'page/index.html' : url.pathname
+  if (url.pathname === '/games/sandbox') {
+    res.writeHead(302, { ...HEADERS, Location: `/games/sandbox/${url.search}` })
+    return res.end()
+  }
+  const path = url.pathname === '/' || url.pathname === '/city' || isStudioSpaRoute
+    ? 'page/index.html'
+    : url.pathname === '/games/sandbox/'
+      ? 'games/sandbox/index.html'
+      : url.pathname
   done(file(res, path, String(req.headers.host ?? '').replace(/:\d+$/, ''), allowRecorded, url.searchParams.get('realm')))
 })
 server.listen(port, '127.0.0.1', () => {

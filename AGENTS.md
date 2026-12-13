@@ -7,7 +7,7 @@ multiplayer world that people make by talking, where their own agents live as
 characters. Its places so far are San Francisco, a shared street (`street/`)
 and Village, a private home for a family (`home/`, `host/`). The active stack
 is the engine (`engine/`), its kit (`engine/kit`), the master server
-(`master/`), the site generator (`site/`) and the deploy (`deploy/`); Village
+(`services/master/`), the site generator (`services/site/`) and the deploy (`services/deploy/`); Village
 and the street (`home/`, `host/`, `street/`) are paused. The project began
 as Village; the [names](guide/project.md#names) note says what each name means
 now. The bar is PlayStation's Dreams and Spawn (spawn.co), done better: take
@@ -116,8 +116,8 @@ shape comes from (#262).
     then run `npm --prefix engine run check` (or the relevant named checks on
     a GPU host) on the head you report; add `npm --prefix engine run sf` when
     the SF realm is touched.
-  - Site, deploy, master: `npm --prefix site run check`,
-    `npm --prefix deploy test`, or `cargo test` in `master/`.
+  - Site, deploy, master: `npm --prefix services/site run check`,
+    `npm --prefix services/deploy test`, or `cargo test` in `services/master/`.
   - Root docs/skills/hygiene gate: `npm run check -- --ci --webgl` from the
     repository root (this covers docs, skills, hygiene, and the paused
     `home/`/`host/` — it runs **no** engine code, so never cite it alone as
@@ -138,7 +138,7 @@ shape comes from (#262).
 - Keep evidence short: the command, the result and the measurements that matter.
   Routine changes need no receipt archives.
 - Keep README commands current. Maintain the public guide in `guide/` alongside its source.
-- For PRs touching `engine/`, `site/`, `deploy/`, or `master/`, write a short plain-English `## Release notes` section in the PR body describing what changed for players or visitors (no file paths, symbol dumps, or check logs; `deploy/release.mjs` uses it verbatim and adds PR/issue links automatically). Use `none` for internal-only test or tooling PRs.
+- For PRs touching `engine/`, `services/site/`, `services/deploy/`, or `services/master/`, write a short plain-English `## Release notes` section in the PR body describing what changed for players or visitors (no file paths, symbol dumps, or check logs; `deploy/release.mjs` uses it verbatim and adds PR/issue links automatically). Use `none` for internal-only test or tooling PRs.
 - Easter eggs stay in production: keep `EGG_OVERLAY_TAG` set on the repository and keep `deploy/ship.mjs` including local egg media by default. Never unset, remove, or disable production Easter eggs.
 - Bring the owner results and things to try, not permission questions. Ask
   only when something below is his to decide, with a recommendation.

@@ -1,7 +1,7 @@
 // Regression checks for missing-release ergonomics across SF tooling (#1214):
-// - ship-cars.mjs automatically fetches the pinned release when deploy/data.json matches it,
-//   and otherwise gives an actionable error pointing at `node deploy/data.mjs fetch`.
-// - sf/build.mjs and sf/intro/route.mjs also point to `node deploy/data.mjs fetch` when the
+// - ship-cars.mjs automatically fetches the pinned release when services/deploy/data.json matches it,
+//   and otherwise gives an actionable error pointing at `node services/deploy/data.mjs fetch`.
+// - sf/build.mjs and sf/intro/route.mjs also point to `node services/deploy/data.mjs fetch` when the
 //   pinned release is not yet staged under ~/.village.
 import test from 'node:test'
 import assert from 'node:assert/strict'
@@ -28,14 +28,14 @@ test('ensureStagedRelease returns existing cars folder without fetching', () => 
   assert.equal(fetched, 0)
 })
 
-test('ensureStagedRelease auto-fetches when missing and deploy/data.json matches pin', () => {
+test('ensureStagedRelease auto-fetches when missing and services/deploy/data.json matches pin', () => {
   const pin = 'b'.repeat(64)
   let staged = false
   let fetched = 0
   const from = ensureStagedRelease(pin, {
     paintDir: '/paint',
     repoDir: '/repo',
-    exists: (p) => p === '/repo/deploy/data.json' || (staged && p === `/paint/releases/${pin}/cars`),
+    exists: (p) => p === '/repo/services/services/deploy/data.json' || (staged && p === `/paint/releases/${pin}/cars`),
     readFile: () => JSON.stringify({ pin }),
     fetchFn: () => { fetched++; staged = true },
   })
@@ -43,7 +43,7 @@ test('ensureStagedRelease auto-fetches when missing and deploy/data.json matches
   assert.equal(from, `/paint/releases/${pin}/cars`)
 })
 
-test('ensureStagedRelease refuses auto-fetch when disabled or pin differs, and tells caller to run deploy/data.mjs fetch', () => {
+test('ensureStagedRelease refuses auto-fetch when disabled or pin differs, and tells caller to run services/deploy/data.mjs fetch', () => {
   const pin = 'c'.repeat(64)
   let fetched = 0
   assert.throws(
@@ -51,7 +51,7 @@ test('ensureStagedRelease refuses auto-fetch when disabled or pin differs, and t
       paintDir: '/paint',
       repoDir: '/repo',
       autoFetch: false,
-      exists: (p) => p === '/repo/deploy/data.json',
+      exists: (p) => p === '/repo/services/services/deploy/data.json',
       readFile: () => JSON.stringify({ pin }),
       fetchFn: () => { fetched++ },
     }),
@@ -63,7 +63,7 @@ test('ensureStagedRelease refuses auto-fetch when disabled or pin differs, and t
     () => ensureStagedRelease(pin, {
       paintDir: '/paint',
       repoDir: '/repo',
-      exists: (p) => p === '/repo/deploy/data.json',
+      exists: (p) => p === '/repo/services/services/deploy/data.json',
       readFile: () => JSON.stringify({ pin: 'd'.repeat(64) }),
       fetchFn: () => { fetched++ },
     }),
@@ -72,7 +72,7 @@ test('ensureStagedRelease refuses auto-fetch when disabled or pin differs, and t
   assert.equal(fetched, 0)
 })
 
-test('sf/build.mjs and sf/intro/route.mjs tell callers to run node deploy/data.mjs fetch when the pinned release is missing', () => {
+test('sf/build.mjs and sf/intro/route.mjs tell callers to run node services/deploy/data.mjs fetch when the pinned release is missing', () => {
   const fakeHome = mkdtempSync(join(tmpdir(), 'vw-missing-release-'))
   const outDir = join(fakeHome, 'dist-out')
   try {

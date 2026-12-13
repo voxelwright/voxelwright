@@ -10,7 +10,7 @@ import { plain } from '../player/serve.mjs'
 const NAMED = /(\bfrom\s*|\bimport\s*\(\s*|\bimport\s*|new URL\(\s*)(['"`])(\.{1,2}\/[^'"`?$]+?)\.(ts|mjs)\b/g
 // (The last are the modules at the engine's root the page shares with the servers: test/sf-overlay-modules.mjs walks
 // every import and says which is missing.)
-const OVERLAY_ROOT = /^(page|make|kit\/src|blocks|probe)\/|^[a-z-]+\.(js|mjs)$/
+const OVERLAY_ROOT = /^(page|runtime|render|make|kit\/src|blocks|probe)\/|^[a-z-]+\.(js|mjs)$/
 
 function detectCommit(codeDir) {
   try {
@@ -94,7 +94,7 @@ export async function overlay(dist, code, opts = {}) {
       const rel = decodeURIComponent(new URL(req.url ?? '/', 'http://x').pathname).replace(/^\/+/, '')
       const placeMatch = /^places\/([a-z0-9][a-z0-9-]{0,63})\/place\.json$/.exec(rel)
       if (placeMatch) {
-        const placeFile = join(codeDir, '..', 'places', placeMatch[1], 'place.json')
+        const placeFile = join(codeDir, '..', 'games', 'voxels-world', 'places', placeMatch[1], 'place.json')
         if (!existsSync(placeFile)) return false
         const body = readFileSync(placeFile)
         res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'Content-Length': body.length })
@@ -103,7 +103,7 @@ export async function overlay(dist, code, opts = {}) {
       }
       if (rel === 'sf/index.html') {
         let html = readFileSync(indexHtml, 'utf8').replace(/\.\.\/assets\/main-[^"]+\.js/g, '../page/main.js')
-        const sfPlaceFile = join(codeDir, '..', 'places', 'sf', 'place.json')
+        const sfPlaceFile = join(codeDir, '..', 'games', 'voxels-world', 'places', 'sf', 'place.json')
         if (!html.includes('id="place-manifest"') && existsSync(sfPlaceFile)) {
           const manifestJson = JSON.stringify(JSON.parse(readFileSync(sfPlaceFile, 'utf8'))).replace(/</g, '\\u003c')
           const tag = `<script type="application/json" id="place-manifest">${manifestJson}</script>\n`

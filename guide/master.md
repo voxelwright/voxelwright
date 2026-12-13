@@ -3,7 +3,7 @@ title: The master server
 description: village-master lists lobbies and passes one WebRTC offer and one answer for each join. Its protocol, limits, flags and how to run it behind TLS.
 ---
 
-The master server ([master/](https://github.com/voxelwright/voxelwright/tree/main/master), binary `village-master`) is a small Rust server that introduces pages to dedicated servers. A server holds a WebSocket to it and is listed as a lobby. A page reads the list and sends one offer to join; the master passes it to the server and brings back the server's answer. After that the page and the server talk directly ([Playing together](/multiplayer)). The master carries no game traffic, sees no password or key, and keeps nothing on disk. When it stops, every lobby is gone, and servers say hello again when it is back.
+The master server ([master/](https://github.com/voxelwright/voxelwright/tree/main/services/master), binary `village-master`) is a small Rust server that introduces pages to dedicated servers. A server holds a WebSocket to it and is listed as a lobby. A page reads the list and sends one offer to join; the master passes it to the server and brings back the server's answer. After that the page and the server talk directly ([Playing together](/multiplayer)). The master carries no game traffic, sees no password or key, and keeps nothing on disk. When it stops, every lobby is gone, and servers say hello again when it is back.
 
 | It holds | For |
 | --- | --- |
@@ -18,7 +18,7 @@ Protocol version 1. Everything is JSON. Names, abouts and refusals are text some
 
 ### A server's socket
 
-A dedicated server opens a WebSocket at `GET /host` ([master/src/host.rs](https://github.com/voxelwright/voxelwright/blob/main/master/src/host.rs)).
+A dedicated server opens a WebSocket at `GET /host` ([master/src/host.rs](https://github.com/voxelwright/voxelwright/blob/main/services/master/src/host.rs)).
 
 | Direction | Message | Rules |
 | --- | --- | --- |
@@ -42,7 +42,7 @@ The hello must arrive within the first 16 messages, including Ping and Pong. Ord
 
 ### A page's requests
 
-[master/src/api.rs](https://github.com/voxelwright/voxelwright/blob/main/master/src/api.rs):
+[master/src/api.rs](https://github.com/voxelwright/voxelwright/blob/main/services/master/src/api.rs):
 
 | Request | Answer |
 | --- | --- |
@@ -90,7 +90,7 @@ Each limit has a flag (below). These are the defaults.
 
 Minutes are fixed windows. A client has 10 s to send a request's headers, a request has 15 s in all, and a connection whose writes make no progress for 10 s (a client that stopped reading) is dropped. A connection over a connection limit is closed at once.
 
-**How addresses are counted** ([master/src/text.rs](https://github.com/voxelwright/voxelwright/blob/main/master/src/text.rs) `addr_key`): an IPv4 address is itself, an IPv4-mapped IPv6 address is its IPv4, and any other IPv6 address is its **/64**. A whole **/48** may also hold at most 16 lobbies and 64 connections at once. The dedicated server's door retains its /56 buckets for saved bans.
+**How addresses are counted** ([master/src/text.rs](https://github.com/voxelwright/voxelwright/blob/main/services/master/src/text.rs) `addr_key`): an IPv4 address is itself, an IPv4-mapped IPv6 address is its IPv4, and any other IPv6 address is its **/64**. A whole **/48** may also hold at most 16 lobbies and 64 connections at once. The dedicated server's door retains its /56 buckets for saved bans.
 
 **Guessing a code.** A code is 20 characters of a 32-letter alphabet (100 bits) from the operating system's randomness. One address gets at most 150 guesses a minute (lookups and joins together). With 5,000 lobbies live, one guess hits with odds of 5,000 in 2^100, about 3.9 × 10^-27. Ids (60 bits) find only listed lobbies, so guessing them gains nothing.
 
@@ -102,13 +102,13 @@ Use `cf-connecting-ip` with a trusted Cloudflare Tunnel connector that supplies 
 
 `GET /ice` hands out the URLs given with `--stun stun:host:port` (repeatable). There is no default. With none, the list is empty, the master says so at start, and players reach each other only on one network.
 
-`--stun-port 3478` makes the master answer STUN Binding requests itself ([master/src/stun.rs](https://github.com/voxelwright/voxelwright/blob/main/master/src/stun.rs), RFC 8489), so no third party sees a player's address. It answers Binding requests only, with 32 bytes (IPv4) or 44 (IPv6), at most 300 a minute for an address. It drops everything else and doesn't answer banned addresses. STUN is UDP and doesn't pass through an HTTP proxy: bind it with `--stun-ip` on an address players can reach, and list its public name with `--stun`. When full, it tries to reclaim expired entries at most once a second. It counts addresses in a table of its own, so a flood of forged UDP sources can stop STUN answering new addresses for a minute but never touches HTTP.
+`--stun-port 3478` makes the master answer STUN Binding requests itself ([master/src/stun.rs](https://github.com/voxelwright/voxelwright/blob/main/services/master/src/stun.rs), RFC 8489), so no third party sees a player's address. It answers Binding requests only, with 32 bytes (IPv4) or 44 (IPv6), at most 300 a minute for an address. It drops everything else and doesn't answer banned addresses. STUN is UDP and doesn't pass through an HTTP proxy: bind it with `--stun-ip` on an address players can reach, and list its public name with `--stun`. When full, it tries to reclaim expired entries at most once a second. It counts addresses in a table of its own, so a flood of forged UDP sources can stop STUN answering new addresses for a minute but never touches HTTP.
 
 There is no TURN relay. A player whose network maps each destination to a new port (common on mobile carriers) may not reach a server at all.
 
 ## Configuration
 
-Every flag, from [master/src/config.rs](https://github.com/voxelwright/voxelwright/blob/main/master/src/config.rs). `village-master --help` prints the same list. Times are seconds and may be fractions.
+Every flag, from [master/src/config.rs](https://github.com/voxelwright/voxelwright/blob/main/services/master/src/config.rs). `village-master --help` prints the same list. Times are seconds and may be fractions.
 
 | Flag | Default | What |
 | --- | --- | --- |
@@ -151,7 +151,7 @@ Each server socket holds a file descriptor apart from the TCP connection count, 
 ## Running it
 
 ```sh
-cd master
+cd services/master
 cargo build --release
 ./target/release/village-master --listen 127.0.0.1:8790
 ```
@@ -187,4 +187,4 @@ ingress:
 
 Run `cloudflared tunnel run village-master` and the master with `--behind-proxy cf-connecting-ip`. A tunnel carries HTTP and WebSockets only, so `--stun-port` needs its own reachable UDP port.
 
-The master's tests and end-to-end checks are in [master/README.md](https://github.com/voxelwright/voxelwright/blob/main/master/README.md). The crates and what was verified about them are in [the master-server skill](https://github.com/voxelwright/voxelwright/blob/main/.agents/skills/master-server/SKILL.md).
+The master's tests and end-to-end checks are in [master/README.md](https://github.com/voxelwright/voxelwright/blob/main/services/master/README.md). The crates and what was verified about them are in [the master-server skill](https://github.com/voxelwright/voxelwright/blob/main/.agents/skills/master-server/SKILL.md).

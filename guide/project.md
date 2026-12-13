@@ -20,11 +20,13 @@ flowchart LR
 
 | Part | Folder | What it is | Start with |
 | --- | --- | --- | --- |
-| Engine | `engine/` | The world as 10 cm cells: a Rust core built to WebAssembly, a TypeScript page on raw WebGPU, a world server for shared worlds and the San Francisco build. | [README](https://github.com/voxelwright/voxelwright/blob/main/engine/README.md), [the engine](/engine) |
-| Kit | `engine/kit/` | Voxelmorphism: controls drawn as small voxel solids, with their fonts and sounds. The npm package `voxelmorphism`. | [README](https://github.com/voxelwright/voxelwright/blob/main/engine/kit/README.md), [the kit](/kit) |
-| Master | `master/` | A Rust server that lists player-hosted lobbies and passes one WebRTC offer and one answer per join. It never carries game traffic. | [README](https://github.com/voxelwright/voxelwright/blob/main/master/README.md), [the master server](/master) |
-| Site | `site/` | A static generator for the owner's front page and blog. Every page is written as HTML and as Markdown. | [README](https://github.com/voxelwright/voxelwright/blob/main/site/README.md), [the site](/site) |
-| Deploy | `deploy/` | Cloudflare Workers serve the realm and Studio on voxels.world and the blog on zahynailo.dev, with separate staging and legacy redirects. | [README](https://github.com/voxelwright/voxelwright/blob/main/deploy/README.md), [deploy](/deploy) |
+| Engine | `engine/` | Layer 1 — reusable 10 cm voxel engine: Rust core (`engine/core`), WebGPU renderer (`engine/render`, `engine/page`), `createEngine` runtime (`engine/runtime`), bundler (`engine/build`), Studio (`engine/studio`), and shader compiler (`engine/shader`). | [README](https://github.com/voxelwright/voxelwright/blob/main/engine/README.md), [the engine](/engine) |
+| Kits | `kits/` | Layer 2 — opt-in reusable engine kits (`vehicles`, `characters`, `combat`, `open-world`, `geo-bake`). | [Voxels.World & 3-layer architecture](/voxels-world) |
+| Games | `games/` | Layer 3 — `games/voxels-world/` (place-agnostic runtime, catalog, biomes, `games/voxels-world/places/sf/`) and `games/sandbox/` (standalone canary). | [Voxels.World & 3-layer architecture](/voxels-world) |
+| UI Kit | `engine/kit/` | Voxelmorphism: controls drawn as small voxel solids, with their fonts and sounds. The npm package `voxelmorphism`. | [README](https://github.com/voxelwright/voxelwright/blob/main/engine/kit/README.md), [the kit](/kit) |
+| Master | `services/master/` | A Rust server that lists player-hosted lobbies and passes one WebRTC offer and one answer per join. It never carries game traffic. | [README](https://github.com/voxelwright/voxelwright/blob/main/services/master/README.md), [the master server](/master) |
+| Site | `services/site/` | A static generator for the owner's front page and blog. Every page is written as HTML and as Markdown. | [README](https://github.com/voxelwright/voxelwright/blob/main/services/site/README.md), [the site](/site) |
+| Deploy | `services/deploy/` | Cloudflare Workers serve the realm and Studio on voxels.world and the blog on zahynailo.dev, with separate staging and legacy redirects. | [README](https://github.com/voxelwright/voxelwright/blob/main/services/deploy/README.md), [deploy](/deploy) |
 | Guide | `guide/` | These pages, published with Mintlify at [voxelwright.mintlify.app](https://voxelwright.mintlify.app/), and the bindings that keep them true. | [Keeping a page current](/documentation) |
 | Village (paused) | `home/`, `host/`, `street/` | The first prototype: a three.js family home with villagers and the Elder, and a shared street. Some of its checks still run in the root gate. | [Village](/village) |
 

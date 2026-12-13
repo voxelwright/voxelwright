@@ -10,7 +10,7 @@
 // (site/scripts/landing/encode-eggs.mjs): 120 px tall at the clip's own shape, H.264 Main, HE-AAC, index first, the
 // loudness two-pass to -16 LUFS (single-pass loudnorm drifts on a 5 s clip). Sources stay in
 // ~/.village/engine/sf/eggs/src/memes, the encoded clips in ~/.village/engine/sf/eggs/media, never in git.
-import { eggOverlay } from '../../site/lib/egg-overlay.mjs'
+import { eggOverlay } from '../../services/site/lib/egg-overlay.mjs'
 import { spawnSync } from 'node:child_process'
 import { mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'

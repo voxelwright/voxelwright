@@ -5,7 +5,7 @@
 
 Voxelwright is one systemic, multiplayer world that people make by talking, and the stack that builds it: its own engine (10 cm cells drawn with raw WebGPU, its core in Rust), UI kit (Voxelmorphism), fonts, sound, servers and site generator. Today the world is San Francisco, live at [voxels.world](https://voxels.world). Pavlo Zahynailo builds it with AI agents.
 
-![San Francisco in voxels, seen from Ina Coolbrith Park](site/static/landing/ina.webp)
+![San Francisco in voxels, seen from Ina Coolbrith Park](services/site/static/landing/ina.webp)
 
 *The first view: San Francisco in voxels from Ina Coolbrith Park, rebuilt from Frank Schulenburg's photograph ([CC BY-SA 4.0](CREDITS.md#ina-coolbrith-park-landing)).*
 
@@ -30,11 +30,13 @@ It builds the core, downloads and verifies the pinned city data, builds the real
 
 | Folder | What it is |
 | --- | --- |
-| [engine/](engine/README.md) | The engine: the Rust core (`engine/core`), the WebGPU page (`engine/page`), the world server and the San Francisco build (`engine/sf`, `engine/bay`). |
+| [engine/](engine/README.md) | Layer 1 — the reusable Voxelwright engine: Rust core (`engine/core`), WebGPU renderer (`engine/render`, `engine/page`), `createEngine`/`PlaceManifest` runtime (`engine/runtime`), standalone bundler (`engine/build`), Studio (`engine/studio`), and shader compiler (`engine/shader`). |
+| `kits/` | Layer 2 — opt-in reusable kits: `vehicles`, `characters`, `combat`, `open-world`, and `geo-bake`. |
+| `games/` | Layer 3 — `games/voxels-world/` (place-agnostic runtime, fleet catalog, biomes, and `games/voxels-world/places/sf/`) and `games/sandbox/` (standalone decoupling canary). |
 | [engine/kit/](engine/kit/README.md) | Voxelmorphism, the UI kit the realm and the site share. |
-| [master/](master/README.md) | The master server, which lists player-hosted lobbies and passes one WebRTC offer and one answer per join. |
-| [site/](site/README.md) | The site generator for the owner's front page and blog at zahynailo.dev. |
-| [deploy/](deploy/README.md) | The two Cloudflare Workers: the realm at voxels.world and the site at zahynailo.dev. |
+| [services/master/](services/master/README.md) | The master server, which lists player-hosted lobbies and passes one WebRTC offer and one answer per join. |
+| [services/site/](services/site/README.md) | The site generator for the owner's front page and blog at zahynailo.dev. |
+| [services/deploy/](services/deploy/README.md) | The two Cloudflare Workers: the realm at voxels.world and the site at zahynailo.dev. |
 | `guide/` | The documentation, published with Mintlify at [voxelwright.mintlify.app](https://voxelwright.mintlify.app/). |
 | `.agents/` | Skills for the agents that build the project. [AGENTS.md](AGENTS.md) holds the working rules. |
 
@@ -63,6 +65,6 @@ Run the last command before merging. See the [runner options](guide/check-cli.md
 
 ## Licences
 
-Copyright 2026 Pavlo Zahynailo. Project code carries the [Apache License 2.0](LICENSE). Project documentation and prose carry [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), except for the owner's personal writing in [site/posts](site/posts/NOTICE) and [site/writing](site/writing/NOTICE), which is all rights reserved. The project's Vox fonts carry the SIL Open Font License 1.1 with reserved names. Third-party works and baked data retain their source terms. See [credits](CREDITS.md), [data licences](DATA-LICENSES.md) and [NOTICE](NOTICE).
+Copyright 2026 Pavlo Zahynailo. Project code carries the [Apache License 2.0](LICENSE). Project documentation and prose carry [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), except for the owner's personal writing in [site/posts](services/site/posts/NOTICE) and [site/writing](services/site/writing/NOTICE), which is all rights reserved. The project's Vox fonts carry the SIL Open Font License 1.1 with reserved names. Third-party works and baked data retain their source terms. See [credits](CREDITS.md), [data licences](DATA-LICENSES.md) and [NOTICE](NOTICE).
 
 Voxelwright and Voxelmorphism are names belonging to Pavlo Zahynailo. Please choose another name for your fork.

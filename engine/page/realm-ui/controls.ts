@@ -1,7 +1,7 @@
 // In-game Settings Console (`Esc`) & realm controls runtime (#1500).
 import { clockFace } from "../hw-ui/clock.ts"
 import { ensureStylesheet } from "../css-link.ts"
-import { getActiveAppHsm, type KeyEventLike } from "../runtime/app-hsm.ts"
+import { getActiveAppHsm, type KeyEventLike } from "../../runtime/app-hsm.ts"
 import { OWN_HOUR, skies, UNSET, WEATHERS, type Weather } from "../weather.ts"
 import { modes, MODES, type Mode } from "../modes.ts"
 import { bindUseButton, clampMouseSensitivity, clampZoomSensitivity, DEFAULT_MOUSE_SENSITIVITY, DEFAULT_ZOOM_SENSITIVITY } from "../input.ts"

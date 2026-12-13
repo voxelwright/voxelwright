@@ -36,7 +36,7 @@ export function copyRadioIcons(out) {
   const dir = join(out, 'icons')
   mkdirSync(dir, { recursive: true })
   for (const icon of ['icon-192.png', 'icon-512.png']) {
-    copyFileSync(join(root, '..', 'deploy', 'icons', icon), join(dir, icon))
+    copyFileSync(join(root, '..', 'services', 'deploy', 'icons', icon), join(dir, icon))
   }
 }
 

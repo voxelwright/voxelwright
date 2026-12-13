@@ -18,7 +18,7 @@ flowchart LR
     Core["engine/core<br/>Rust, built to core.wasm"]
     Kit["engine/kit<br/>Voxelmorphism controls"]
   end
-  subgraph Cloudflare["deploy/: Cloudflare Workers"]
+  subgraph Cloudflare["services/deploy/: Cloudflare Workers"]
     Realm["voxelwright<br/>static realm, /releases, /bay, /weather, /api/feedback"]
     StudioW["voxelwright-studio-paths<br/>/studio hub, podium, audio and hardware"]
     RedirectW["voxelwright-redirects<br/>legacy host redirects"]
@@ -27,10 +27,10 @@ flowchart LR
   subgraph Host["Someone's machine"]
     Server["engine/server.mjs<br/>dedicated server and door"]
   end
-  Master["master/<br/>lobby list"]
+  Master["services/master/<br/>lobby list"]
   AI["Your AI provider"]
   NWS["National Weather Service"]
-  Site["site/<br/>generator"]
+  Site["services/site/<br/>generator"]
 
   Page <--> Core
   Kit --> Page

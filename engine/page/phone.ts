@@ -9,7 +9,7 @@ import type { Input } from './input.ts'
 import { playDeliverySfx, type DeliverySfx } from './delivery-sound.ts'
 import type { Sound } from './sound/sound.ts'
 import { hudZoom } from './hud-shell.ts'
-import { getActiveAppHsm, type KeyEventLike } from './runtime/app-hsm.ts'
+import { getActiveAppHsm, type KeyEventLike } from '../runtime/app-hsm.ts'
 
 export interface PhoneNotification {
   id?: string

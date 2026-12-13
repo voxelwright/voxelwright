@@ -63,7 +63,7 @@ import type { Street } from './street.ts'
 import { STRUCK_ROAD_LOAD, type Born, type Struck } from './told.ts'
 import { save } from './save.ts'
 import { hasStoreInterior, storefrontId } from './storefront-layout.ts'
-import { getActiveSimClock, type SimClock } from './runtime/sim-clock.ts'
+import { getActiveSimClock, type SimClock } from '../runtime/sim-clock.ts'
 
 const M = 10 // 10 world cells per metre
 const STORAGE_KEY = 'vw.doorsmash.v1'

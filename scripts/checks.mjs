@@ -31,6 +31,7 @@ export const CHECKS = [
   { name: 'docs-coverage', cwd: 'home', run: ['node', '../scripts/doc-coverage.mjs'], profiles: ['fast'], seconds: 2 },
   { name: 'docs-site', cwd: 'home', run: ['node', '../scripts/mint.mjs'], seconds: 30 },
   { name: 'hygiene', cwd: 'home', run: ['node', '--test', '../scripts/hygiene.test.mjs'], profiles: ['fast'], seconds: 5 },
+  { name: 'arch-lint', cwd: 'home', run: ['node', '--test', '../scripts/arch-lint.test.mjs'], profiles: ['fast'], seconds: 4 },
   { name: 'antigravity-mcp', cwd: 'home', run: ['node', '--test', '../scripts/antigravity-mcp.test.mjs'], profiles: ['fast'], seconds: 1 },
   { name: 'host-typecheck', cwd: 'host', run: ['npm', 'run', 'typecheck'], seconds: 10 },
   { name: 'home-typecheck', cwd: 'home', run: ['npm', 'run', 'typecheck'], seconds: 10 },

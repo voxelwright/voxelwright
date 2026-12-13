@@ -15,9 +15,9 @@ import { existsSync, mkdirSync, readFileSync, statSync } from 'node:fs'
 import { extname, join, normalize, resolve, sep } from 'node:path'
 import { arg, CHROME, launchChrome, turn } from './kit.mjs'
 
-const site = resolve(arg('site', '../deploy/dist')), realmDir = arg('realm', null) && resolve(arg('realm', null)), shots = arg('shots', null)
+const site = resolve(arg('site', '../services/deploy/dist')), realmDir = arg('realm', null) && resolve(arg('realm', null)), shots = arg('shots', null)
 if (!existsSync(join(site, 'index.html')) || !readFileSync(join(site, 'index.html'), 'utf8').includes('landing-live')) {
-  console.error(`${site} has no landing at "/": node deploy/assemble.mjs (or the site's dev server with the engine's landing/)`)
+  console.error(`${site} has no landing at "/": node services/deploy/assemble.mjs (or the site's dev server with the engine's landing/)`)
   process.exit(1)
 }
 if (shots) mkdirSync(shots, { recursive: true })

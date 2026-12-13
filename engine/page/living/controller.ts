@@ -1,7 +1,7 @@
 // Living vehicles runtime controller: physics bridge, mesh car bridge, mount/dismount, damage/repair, touch UI (#1500).
 import type { PanelCrumbHeat } from "../crumbs.ts"
 import { actions, type ActionId } from "../actions.ts"
-import { getActiveSimClock } from "../runtime/sim-clock.ts"
+import { getActiveSimClock } from "../../runtime/sim-clock.ts"
 import { enterGap, enteredVehicle, offerEnter, type Footprint } from "../hud-enter.ts"
 import { brandForVehicle } from "../brands.ts"
 import { HERO_ALL_PARTS, HERO_PART_ID, isWornLook } from "../hero-limits.mjs"

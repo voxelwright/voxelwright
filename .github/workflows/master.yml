@@ -9,11 +9,11 @@ name: master
 on:
   push:
     paths:
-      - 'master/**'
+      - 'services/master/**'
       - '.github/workflows/master.yml'
   pull_request:
     paths:
-      - 'master/**'
+      - 'services/master/**'
       - '.github/workflows/master.yml'
   workflow_dispatch:
 
@@ -29,7 +29,7 @@ jobs:
     runs-on: ubuntu-latest
     defaults:
       run:
-        working-directory: master
+        working-directory: services/master
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: rustup toolchain install "$RUST" --profile minimal -c clippy,rustfmt && rustup default "$RUST"
@@ -52,7 +52,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     defaults:
       run:
-        working-directory: master
+        working-directory: services/master
         shell: bash
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -69,7 +69,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: village-master-${{ matrix.target }}
-          path: master/target/${{ matrix.target }}/release/village-master${{ matrix.exe }}
+          path: services/master/target/${{ matrix.target }}/release/village-master${{ matrix.exe }}
           if-no-files-found: error
           retention-days: 30
 
@@ -79,6 +79,6 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - run: docker build -t village-master:ci master
+      - run: docker build -t village-master:ci services/master
       - run: docker run --rm village-master:ci --version
       - run: docker image ls village-master:ci

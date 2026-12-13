@@ -2,7 +2,7 @@
 import { PEDAL_ICONS } from "../pedal-icons.ts"
 import { actions, formatKeyCode } from "../actions.ts"
 import { ensureStylesheet } from "../css-link.ts"
-import { getActiveAppHsm, type KeyEventLike } from "../runtime/app-hsm.ts"
+import { getActiveAppHsm, type KeyEventLike } from "../../runtime/app-hsm.ts"
 import type { Hands } from "../hands.ts"
 import { activeHudMode, hudZoom, loadExperimentalTools, watchHudScale, loadShooterPrefs, scopeZoomFactor, spreadToCrosshairGapPx, type HudModeId, type ShooterTelemetry, type ZoomStage } from "../hud-shell.ts"
 import { PAD, type Input } from "../input.ts"

@@ -105,13 +105,13 @@ Two small files tie a checkout to its data:
 
 `./world` (the [quickstart](/quickstart)) runs `engine/core/build.mjs`, `deploy/data.mjs fetch` and `engine/sf/build.mjs` in that order, with `HOME` set to `.voxelwright` in the checkout so the realm uses only its pinned inputs. Then it serves `engine/dist-sf` on port 5760.
 
-To build a staged candidate before it is pinned, run `node engine/sf/build.mjs --staged STAGE`, where `STAGE` is the folder holding its `current.json`. To bundle it without uploading, run `node deploy/data.mjs pack-local PIN DIRECTORY`.
+To build a staged candidate before it is pinned, run `node engine/sf/build.mjs --staged STAGE`, where `STAGE` is the folder holding its `current.json`. To bundle it without uploading, run `node services/deploy/data.mjs pack-local PIN DIRECTORY`.
 
 Use `npm --prefix engine run sf -- --dist DIRECTORY` to build a test copy in a new directory. Add `--no-build` to run the checks against an existing SF build. Relative `--dist` paths start from `engine/`. An absolute path works from any checkout.
 
 Run `npm --prefix engine run sf -- --only sf-recovery --dist DIRECTORY` to build a fresh distribution and check the recovery landings. Add `--no-build` to check an existing, completed build. A failed or interrupted fresh build clears the output it created so the same command can retry.
 
-A bake machine that already has the pinned bundle can restore its street graphs, vehicles and other shared inputs with `node deploy/data.mjs fetch /path/to/data.tar`. An explicit archive is verified even when a previous restore is available.
+A bake machine that already has the pinned bundle can restore its street graphs, vehicles and other shared inputs with `node services/deploy/data.mjs fetch /path/to/data.tar`. An explicit archive is verified even when a previous restore is available.
 
 ## Check the buildings at street level
 

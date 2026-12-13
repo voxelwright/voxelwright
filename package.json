@@ -8,6 +8,8 @@
   "scripts": {
     "dev": "npm --prefix engine run dev",
     "audio": "npm --prefix engine run audio",
-    "check": "node scripts/check.mjs"
+    "check": "node scripts/check.mjs",
+    "lint:arch": "node scripts/arch-lint.mjs",
+    "test:canaries": "node --test games/sandbox/canary.test.mjs games/voxels-world/second-place.test.mjs"
   }
 }

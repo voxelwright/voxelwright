@@ -2,7 +2,7 @@
 import { tell } from '../host.ts'
 import type { Hud } from '../hud.ts'
 import type { Input } from '../input.ts'
-import { getActiveAppHsm } from '../runtime/app-hsm.ts'
+import { getActiveAppHsm } from '../../runtime/app-hsm.ts'
 import { loading } from '../loading.ts'
 import { LOCAL } from '../local.ts'
 import type { PodiumHost } from '../podium.ts'

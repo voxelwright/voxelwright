@@ -2,7 +2,7 @@
 // starts tyre rubber and racing mix, lazily loads the Race Tuner (F9), and in Bay free-roam
 // wires the Quick Race feature (F6 menu, grid/reset placement, checkpoint beacons, and race always-keys).
 import { actions } from '../actions.ts'
-import { getActiveAppHsm } from '../runtime/app-hsm.ts'
+import { getActiveAppHsm } from '../../runtime/app-hsm.ts'
 import { ON as BAY_ON, withGroundAt } from '../bay.ts'
 import { boxes as boxEdit, type Edit } from '../edits.ts'
 import type { Feature } from '../feature-registry.ts'
