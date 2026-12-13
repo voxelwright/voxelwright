@@ -141,8 +141,8 @@ fn onEdge(p: vec3f, lo: vec3f, hi: vec3f, wide: f32) -> f32 {
   let depth = textureLoad(depths, vec2i(at.xy), 0);
   // The depth is of what is behind a pane the march looked through (#163): the wand stops at the pane, as a pick does.
   let pane = textureLoad(panes, vec2i(at.xy), 0).a;
-  let sky = depth >= 0.999999 && pane <= 0.0;
-  var t = (NEAR / max(1.0e-7, 1.0 - depth * (FAR - NEAR) / FAR)) / dot(rd, u.forward);
+  let sky = depth <= 0.0 && pane <= 0.0;
+  var t = select(FAR, NEAR / max(depth, 1.0e-7), depth > 0.0) / dot(rd, u.forward);
   if (pane > 0.0) { t = pane; }
   let pos = u.eye + rd * t;
   // How wide a pixel is where the picture is, in cells: lines are kept a pixel or two wide however far off.

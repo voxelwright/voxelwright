@@ -131,8 +131,8 @@ struct QuadOut {
 }
 
 fn normDepth(z: f32) -> f32 {
-  if (z >= 1.0e5) { return 1.0; }
-  return clamp(100000.0 / 99999.0 * (1.0 - 1.0 / max(z, 1.0)), 0.0, 1.0);
+  if (z >= 1.0e5) { return 0.0; }
+  return clamp(1.0 / max(z, 1.0), 0.0, 1.0);
 }
 
 struct Sample {
@@ -399,7 +399,7 @@ struct DvOut {
         layout: device.createPipelineLayout({ bindGroupLayouts: [genDvLayout] }),
         vertex: { module: genMod, entryPoint: 'vs' },
         fragment: { module: genMod, entryPoint: 'fs_dv', targets: [{ format: 'rg16float' }] },
-        depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'always' },
+        depthStencil: { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'always' },
       }),
     ])
 
@@ -412,8 +412,8 @@ struct DvOut {
     const vis1Tex = makeTex('gen-vis1', 'rgba32float', RW_TEX)
     const surfTex = makeTex('gen-surf', 'rgba16float', RW_TEX)
     const velTex = makeTex('gen-vel', 'rg16float', GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING)
-    const depthTex = makeTex('gen-depth', 'depth24plus', GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING)
-    const prevDepthTex = makeTex('gen-prev-depth', 'depth24plus', GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING)
+    const depthTex = makeTex('gen-depth', 'depth32float', GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING)
+    const prevDepthTex = makeTex('gen-prev-depth', 'depth32float', GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING)
     const outTex = makeTex('glow-out', gpu.format, GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC)
 
     const colorView = colorTex.createView()
@@ -454,7 +454,7 @@ struct DvOut {
       cp.end()
       const rp = enc.beginRenderPass({
         colorAttachments: [{ view: velView, loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 0] }],
-        depthStencilAttachment: { view: depthTarget, depthLoadOp: 'clear', depthStoreOp: 'store', depthClearValue: 1 },
+        depthStencilAttachment: { view: depthTarget, depthLoadOp: 'clear', depthStoreOp: 'store', depthClearValue: 0 },
       })
       rp.setViewport(0, 0, rw, rh, 0, 1)
       rp.setScissorRect(0, 0, rw, rh)

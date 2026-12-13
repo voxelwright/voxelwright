@@ -2,13 +2,13 @@
 // Draws up to 64 active nearby shop fascia signboards, double-sided projecting blade signs,
 // and neighborhood plaza archway plaques in ONE GPU instanced pass using a 2048x2048
 // texture atlas (4 cols x 16 rows of crisp 512x128 sign slots).
-// Tested against both the raymarched world depth24plus buffer and farModel.depth, realistically
+// Hardware depth-tested against the unified reversed-Z depth32float buffer (containing both marched and far depth), realistically
 // shaded by sun & sky in daylight, and warmly self-illuminated at dusk/night.
 import { WALLS_ON } from './wall-surface.ts'
 import { STYLE_C } from './style.ts'
 import { MAX_PANELS, type StreetPanels } from './shop-joinery.ts'
 import { SHOP_SHADING } from './shop-shading.ts'
-import { FAR, NEAR, shader, viewProjection, type Target } from '../probe/gpu.ts'
+import { DEPTH, FAR, NEAR, shader, viewProjection, type Target } from '../probe/gpu.ts'
 import { BUDGET } from './bay.ts'
 import { DYNAMIC_SHADOW_WGSL, dynamicShadowBindings, SKY_IRRADIANCE_WGSL, SURFACE_SKY_SH_WGSL, SHADE_EXTRA_WGSL, SKY_AERIAL_WGSL, SURFACE_AIR_WGSL } from './march-shade-wgsl.ts'
 import { AIR, FOG, GLOBALS, LIGHT, NOISE, SHADOWS, sunlitText, type Marcher, VELOCITY_FORMAT, type OverlayTemporal, type View } from './march.ts'
@@ -143,7 +143,6 @@ struct U {
 @group(0) @binding(0) var<uniform> u: U;
 @group(0) @binding(1) var atlas: texture_2d<f32>;
 @group(0) @binding(2) var samp: sampler;
-@group(0) @binding(3) var faced: texture_depth_2d;
 
 struct Out {
   @builtin(position) pos: vec4f,
@@ -194,8 +193,8 @@ const FAR = 100000.0;
   let clip = vec4f(
     dot(p, u.right) / (u.tanHalf * u.aspect),
     dot(p, u.up) / u.tanHalf,
-    // Keep w in world cells for reprojection. The march encodes depth at d * fineScale.
-    FAR / (FAR - NEAR) * (d - NEAR / u.fineScale),
+    // Keep w in world cells for reprojection. The march encodes reversed-Z depth at NEAR / (d * fineScale).
+    NEAR / u.fineScale,
     d,
   );
   out.curClip = clip;
@@ -228,11 +227,6 @@ fn evalFs(in: Out) -> vec4f {
   // on a one-pixel casing looks like broken white and black stitching.
   let vis = ${STYLE_C ? 'select(distFade * bornFade, 1.0, in.glow < 0.0)' : 'distFade * bornFade'};
   if (vis < 0.999 && (vis <= 0.001 || signIgn(in.pos.xy) > vis)) { discard; }
-  let fsize = textureDimensions(faced);
-  if (fsize.x > 1u) {
-    let behind = textureLoad(faced, min(vec2u(in.pos.xy), fsize - 1u), 0);
-    if (behind > in.pos.w * 1.004) { discard; }
-  }
   var ndl = max(dot(normalize(in.norm), normalize(u.sun)), 0.0);
   ${atmosphere ? `// Only the march can trace a shadow ray through the world. In this
   // mode leave its voxel surface visible. Atlas lettering is independent.
@@ -303,7 +297,6 @@ export async function createStorefrontSigns(
       { binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: {} },
       { binding: 1, visibility: GPUShaderStage.FRAGMENT, texture: {} },
       { binding: 2, visibility: GPUShaderStage.FRAGMENT, sampler: {} },
-      { binding: 3, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'depth' } },
       ...(march ? [
         { binding: 4, visibility: GPUShaderStage.FRAGMENT, buffer: {} },
         { binding: 5, visibility: GPUShaderStage.FRAGMENT, buffer: {} },
@@ -342,7 +335,7 @@ export async function createStorefrontSigns(
       vertex: vertexState,
       fragment: { module, entryPoint: 'fs', targets: [{ format }] },
       primitive: { topology: 'triangle-list', cullMode: 'none' },
-      depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' },
+      depthStencil: { format: DEPTH, depthWriteEnabled: true, depthCompare: 'greater' },
     }),
     device.createRenderPipelineAsync({
       label: 'storefront-signs-vel',
@@ -350,7 +343,7 @@ export async function createStorefrontSigns(
       vertex: vertexState,
       fragment: { module, entryPoint: 'fs_vel', targets: [{ format }, { format: VELOCITY_FORMAT }] },
       primitive: { topology: 'triangle-list', cullMode: 'none' },
-      depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' },
+      depthStencil: { format: DEPTH, depthWriteEnabled: true, depthCompare: 'greater' },
     }),
   ])
 
@@ -369,35 +362,18 @@ export async function createStorefrontSigns(
     usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
   })
 
-  // Fallback 1x1 depth32float when farModel is absent.
-  const nothing = device.createTexture({
-    size: [1, 1],
-    format: 'depth32float',
-    usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT,
-  })
-  {
-    const enc = device.createCommandEncoder()
-    enc.beginRenderPass({
-      colorAttachments: [],
-      depthStencilAttachment: { view: nothing.createView(), depthClearValue: 0, depthLoadOp: 'clear', depthStoreOp: 'store' },
-    }).end()
-    device.queue.submit([enc.finish()])
-  }
-  const none = nothing.createView()
-
-  let bound: { faced: GPUTextureView; aerial?: GPUTextureView; skySh?: GPUBuffer; dyn?: ReturnType<Marcher['dynShadowSource']>; group: GPUBindGroup } | null = null
-  const bindFor = (faced: GPUTextureView) => {
+  let bound: { aerial?: GPUTextureView; skySh?: GPUBuffer; dyn?: ReturnType<Marcher['dynShadowSource']>; group: GPUBindGroup } | null = null
+  const bindFor = () => {
     const aerial = march?.aerialView, skySh = march?.skySh, dyn = march?.dynShadowSource()
-    if (!bound || bound.faced !== faced || bound.aerial !== aerial || bound.skySh !== skySh || bound.dyn !== dyn) {
+    if (!bound || bound.aerial !== aerial || bound.skySh !== skySh || bound.dyn !== dyn) {
       bound = {
-        faced, aerial, skySh, dyn,
+        aerial, skySh, dyn,
         group: device.createBindGroup({
           layout: bgl,
           entries: [
             { binding: 0, resource: { buffer: uniforms } },
             { binding: 1, resource: atlasView },
             { binding: 2, resource: sampler },
-            { binding: 3, resource: faced },
             ...(march && aerial && dyn ? [
               { binding: 4, resource: { buffer: march.globals } },
               { binding: 5, resource: { buffer: march.shadeExtra } },
@@ -555,7 +531,6 @@ export async function createStorefrontSigns(
     destroy() {
       self.clear()
       atlas.destroy()
-      nothing.destroy()
       uniforms.destroy()
       instances.destroy()
       bound = null
@@ -638,7 +613,7 @@ export async function createStorefrontSigns(
       uData[26] = march?.direct ?? day; uData[27] = march?.fineScale ?? 1
       hasDrawnFrame = true
       device.queue.writeBuffer(uniforms, 0, uData)
-      preparedBind = bindFor(faced ?? none)
+      preparedBind = bindFor()
       preparedCount = activeCount
       return true
     },

@@ -9,7 +9,7 @@
 //   drawn inside the shared `overlay-tbdr` pass before glass so bars behind the car refract cleanly through
 //   tinted windows while bars in front occlude via depth. Zero GPU work when `count === 0`.
 
-import { viewProjection } from '../probe/gpu.ts'
+import { DEPTH, viewProjection } from '../probe/gpu.ts'
 
 export const MAX_TUBE_LIGHTS = 24
 /** 32-byte header+stage + 24 * 48-byte TubeLight records = 1184 bytes (296 float32s). */
@@ -436,7 +436,7 @@ struct Out {
   let clip = vec4f(
     dot(rel, cam.right) / (cam.tanHalf * cam.aspect),
     dot(rel, cam.up) / cam.tanHalf,
-    FAR / (FAR - NEAR) * (d - NEAR),
+    NEAR,
     d,
   );
   out.curClip = clip;
@@ -552,7 +552,7 @@ export function createTubeLights(device: GPUDevice, sceneFormat: GPUTextureForma
           targets: vel ? [{ format: sceneFormat }, { format: VELOCITY_FORMAT }] : [{ format: sceneFormat }],
         },
         primitive: { topology: 'triangle-strip', cullMode: 'none' },
-        depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' },
+        depthStencil: { format: DEPTH, depthWriteEnabled: true, depthCompare: 'greater' },
       })
       pipeColor = makePipe(false)
       pipeVel = makePipe(true)

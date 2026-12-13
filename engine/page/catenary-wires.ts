@@ -4,7 +4,7 @@
 // shared `overlay-tbdr` pass (before froxel fog, TAA, and bloom), with anchor-relative f64->f32 precision,
 // minimum pixel half-width floor (Phone Wire AA), sunlit golden-hour cylindrical rim, atmospheric haze
 // attenuation, and exact camera motion vectors for ghost-free TSR/TAA accumulation.
-import { FAR, NEAR, shader, viewProjection, type Target } from '../probe/gpu.ts'
+import { DEPTH, FAR, NEAR, shader, viewProjection, type Target } from '../probe/gpu.ts'
 import { VELOCITY_FORMAT, type OverlayTemporal, type View } from './march.ts'
 
 /** Subdivisions along each pole-to-pole / hanger-to-hanger catenary span (`2 * (N + 1)` strip verts/span). */
@@ -267,7 +267,6 @@ struct CatenaryU {
   prevViewProj: mat4x4f,
 }
 @group(0) @binding(0) var<uniform> u: CatenaryU;
-@group(0) @binding(1) var faced: texture_depth_2d;
 
 struct Out {
   @builtin(position) pos: vec4f,
@@ -336,7 +335,7 @@ const SEGMENTS = ${CATENARY_SEGMENTS}u;
   let clip = vec4f(
     dot(relCorner, u.right) / (u.tanHalf * u.aspect),
     dot(relCorner, u.up) / u.tanHalf,
-    FAR_Z / (FAR_Z - NEAR_Z) * (d - NEAR_Z),
+    NEAR_Z,
     d,
   );
 
@@ -356,12 +355,6 @@ const SEGMENTS = ${CATENARY_SEGMENTS}u;
 }
 
 fn evalWireFs(in: Out) -> vec4f {
-  // Respect reversed-Z farModel depth when a distant skyline tower occludes the wire.
-  let fsize = textureDimensions(faced);
-  if (fsize.x > 1u) {
-    let behind = textureLoad(faced, min(vec2u(in.pos.xy), fsize - 1u), 0);
-    if (behind > in.pos.w * 1.004) { discard; }
-  }
   let distPx = abs(in.edgePx);
   // Crisp hairline AA: keep centerline fully opaque while tapering cleanly to zero across the fringe.
   let aaEdge = 1.0 - smoothstep(max(0.0, in.coreHalfPx - 0.10), in.coreHalfPx + 0.50, distPx);
@@ -438,7 +431,6 @@ export async function createCatenaryWires(
     label: 'catenary-wires-bgl',
     entries: [
       { binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: {} },
-      { binding: 1, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'depth' } },
     ],
   })
   const pipelineLayout = device.createPipelineLayout({ label: 'catenary-wires-layout', bindGroupLayouts: [bgl] })
@@ -463,9 +455,9 @@ export async function createCatenaryWires(
     },
   }
   const depthStencil: GPUDepthStencilState = {
-    format: 'depth24plus',
+    format: DEPTH,
     depthWriteEnabled: false,
-    depthCompare: 'less',
+    depthCompare: 'greater',
   }
 
   const shadowBgl = device.createBindGroupLayout({
@@ -523,14 +515,6 @@ export async function createCatenaryWires(
     size: MAX_CATENARY_SPANS * INSTANCE_FLOATS * 4,
     usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
   })
-  const dummyDepthTex = device.createTexture({
-    label: 'catenary-wires-dummy-depth',
-    size: [1, 1],
-    format: 'depth32float',
-    usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT,
-  })
-  const dummyDepthView = dummyDepthTex.createView()
-
   // 2-cascade light-space analytic wire shadow map (`rg16float`: R = cov, G = cov * wireSunOffsetCells).
   const shadowTex = device.createTexture({
     label: 'catenary-wire-shadows-tex',
@@ -622,22 +606,13 @@ export async function createCatenaryWires(
   }
   device.queue.writeBuffer(shadowRecvUniformBuf, 0, shadowRecvData)
 
-  const bindCache = new WeakMap<GPUTextureView, GPUBindGroup>()
-  const getBindGroup = (depthView: GPUTextureView): GPUBindGroup => {
-    let bg = bindCache.get(depthView)
-    if (!bg) {
-      bg = device.createBindGroup({
-        label: 'catenary-wires-bg',
-        layout: bgl,
-        entries: [
-          { binding: 0, resource: { buffer: uniformBuf } },
-          { binding: 1, resource: depthView },
-        ],
-      })
-      bindCache.set(depthView, bg)
-    }
-    return bg
-  }
+  const wireBindGroup = device.createBindGroup({
+    label: 'catenary-wires-bg',
+    layout: bgl,
+    entries: [
+      { binding: 0, resource: { buffer: uniformBuf } },
+    ],
+  })
 
   let spanAnchor: [number, number, number] = [0, 0, 0]
   let spanCount = 0
@@ -841,7 +816,7 @@ export async function createCatenaryWires(
 
     device.queue.writeBuffer(uniformBuf, 0, uData)
     preparedWriteVel = Boolean(temporal?.writeVelocity)
-    preparedBg = getBindGroup(faced ?? dummyDepthView)
+    preparedBg = wireBindGroup
     prepared = true
     return true
   }
@@ -941,7 +916,6 @@ export async function createCatenaryWires(
     destroy() {
       uniformBuf.destroy()
       instanceBuf.destroy()
-      dummyDepthTex.destroy()
       shadowTex.destroy()
       shadowCasterUniformBuf.destroy()
       shadowRecvUniformBuf.destroy()

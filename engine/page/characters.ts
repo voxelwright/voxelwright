@@ -1427,7 +1427,7 @@ export function createCharacterRenderer(
         targets,
       },
       primitive: { topology: 'triangle-list', frontFace: 'ccw', cullMode: doubleSided ? 'none' : 'back' },
-      depthStencil: { format: DEPTH, depthWriteEnabled: kind !== 'aux', depthCompare: kind === 'aux' ? 'less-equal' : 'less' },
+      depthStencil: { format: DEPTH, depthWriteEnabled: kind !== 'aux', depthCompare: kind === 'aux' ? 'greater-equal' : 'greater' },
     })
     g.pipelines.set(key, p)
     return p

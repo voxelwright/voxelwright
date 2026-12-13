@@ -287,9 +287,9 @@ try {
     const { TUBE_LIGHTS_BYTES } = await import('/page/tube-lights.ts')
     const tubeLights = device.createBuffer({ size: TUBE_LIGHTS_BYTES, usage: GPUBufferUsage.UNIFORM })
     const identity = [1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]
-    const vp = [2/30,0,0,0,0,2/18,0,0,0,0,1/20,0,-1,-1,0,1]
-    const sideVP = [0,0,1/35,0,0,2/18,0,0,2/17,0,0,0,-1,-1,0,1]
-    const backVP = [-2/30,0,0,0,0,2/18,0,0,0,0,-1/20,0,1,-1,1,1]
+    const vp = [2/30,0,0,0,0,2/18,0,0,0,0,-1/20,0,-1,-1,1,1]
+    const sideVP = [0,0,-1/35,0,0,2/18,0,0,2/17,0,0,0,-1,-1,1,1]
+    const backVP = [-2/30,0,0,0,0,2/18,0,0,0,0,1/20,0,1,-1,0,1]
     const baseView = { vp, eye: [15,9,-30], sun: [0,0,-1,0], sunColour: [1,1,1,1],
       ambient: [.42,.42,.42,1], tubeAnchor: [0,0,0], mirrored: true, tubeLights, knobs: knobs.buffer }
     const pose = (owner,more = {}) => ({ skin: owner, worldMat: identity, ...more })
@@ -319,7 +319,7 @@ try {
       const aux = make('surface-aux','rgba16float',attachment|copied)
       const scratch = make('probe-target','rgba16float',attachment)
       const velocity = make('velocity','rg16float',attachment|copied)
-      const depth = make('depth','depth24plus',attachment|GPUTextureUsage.TEXTURE_BINDING)
+      const depth = make('depth','depth32float',attachment|GPUTextureUsage.TEXTURE_BINDING)
       const depthView = depth.createView()
       const coords = points.map(([x,y]) => px(x,y,w,h,options.span))
       const frame = gpu.prepare(view,{ width:w,height:h,format:'rgba16float' },
@@ -329,7 +329,7 @@ try {
       const colorAttachment = (tex,op,value=[0,0,0,0]) => ({ view:tex.createView(), loadOp:op,storeOp:'store',clearValue:value })
       const scenePass = (op,clear) => encoder.beginRenderPass({
         colorAttachments: [colorAttachment(colour,op,bg),...(options.colourOnly ? [] : [colorAttachment(velocity,op)])],
-        depthStencilAttachment: { view:depthView,depthClearValue:1,depthLoadOp:clear?'clear':'load',depthStoreOp:'store' },
+        depthStencilAttachment: { view:depthView,depthClearValue:0,depthLoadOp:clear?'clear':'load',depthStoreOp:'store' },
       })
       let pass = scenePass('clear',true)
       frame.recordOpaque(pass); pass.end()
@@ -659,7 +659,7 @@ try {
     const fragmentGrid = crop([9,2,2],[8,9,11],(x,y,z)=>x>=9&&x<17&&y<10&&carved(x,y,z),1)
     r = await draw([pose(fragment,{ live:fragmentGrid,ejected:true })],[door,[15,7],[7,7],[15,11]])
     expect('secondary split retains child carve with independent ejected coverage',
-      (r.probe[0].hero?.depth ?? 1)>.4 && hit(r.probe[1])&&!hit(r.probe[2])&&!hit(r.probe[3]),r.probe.map(p=>p.hero))
+      (r.probe[0].hero?.depth ?? 0)<.6 && hit(r.probe[1])&&!hit(r.probe[2])&&!hit(r.probe[3]),r.probe.map(p=>p.hero))
     const planes = [[1,0,0,-8],[0,1,0,-4],[-1,0,0,24],[0,-1,0,14],[0,1,0,-5]]
     const five = crop([2,2,2],[25,14,12],(x,y)=>x>=8&&x<24&&y>=5&&y<14,3)
     r = await draw([pose(skin,{ live:five,planes })],[[6,7],[9,7],[18,4.4]])
@@ -678,12 +678,12 @@ try {
       !heroFaceCovered(shell(otherCut),9,8,6,0,1,12))
     const cutGrid = crop([12,2,2],[15,14,12],x=>x>=12,4)
     const otherGrid = crop([2,2,2],[8,14,12],x=>x<10,4)
-    const otherSideVP = [0,0,-1/35,0,0,2/18,0,0,-2/17,0,0,0,1,-1,1,1]
+    const otherSideVP = [0,0,1/35,0,0,2/18,0,0,-2/17,0,0,0,1,-1,0,1]
     const rearCut = await draw([pose(right,{live:otherGrid,planes:otherCut,ejected:true})],
       [[17-3.5,7],[17-6,7],[17-11.6,7]],
       {span:17,view:{vp:otherSideVP,mirrored:false,eye:[44,9,7]},debug:'material'})
     expect('detached side of the positive kerf has CUT_CORE ribbons and an open bay',
-      rearCut.probe[0].hero?.layer===7 && rearCut.probe[1].hero?.depth > .9 &&
+      rearCut.probe[0].hero?.layer===7 && rearCut.probe[1].hero?.depth < .1 &&
       rearCut.probe[2].hero?.layer===7,rearCut.probe.map(p=>p.hero))
     r = await draw([pose(skin,{live:cutGrid,planes:cut})],[[3.5,7],[6,7],[11.6,7]],
       {span:17,view:{vp:sideVP,mirrored:false,eye:[-20,9,7]},debug:'material'})
@@ -762,12 +762,12 @@ try {
     const paneLuma = (c) => .2126*c[0] + .7152*c[1] + .0722*c[2]
     const guardThrows = (more) => {
       const tex = device.createTexture({ size:[8,8],format:'rgba16float',usage:GPUTextureUsage.RENDER_ATTACHMENT })
-      const dep = device.createTexture({ size:[8,8],format:'depth24plus',usage:GPUTextureUsage.RENDER_ATTACHMENT })
+      const dep = device.createTexture({ size:[8,8],format:'depth32float',usage:GPUTextureUsage.RENDER_ATTACHMENT })
       const frame = gpu.prepare(baseView,{ width:8,height:8,format:'rgba16float' },{ ndcJitter:[0,0],writeVelocity:false,main:false },
         [pose(repaired,more)],'beauty')
       const enc = device.createCommandEncoder()
       const pass = enc.beginRenderPass({ colorAttachments:[{ view:tex.createView(),loadOp:'clear',storeOp:'store' }],
-        depthStencilAttachment:{ view:dep.createView(),depthClearValue:1,depthLoadOp:'clear',depthStoreOp:'store' } })
+        depthStencilAttachment:{ view:dep.createView(),depthClearValue:0,depthLoadOp:'clear',depthStoreOp:'store' } })
       let threw = false
       try { frame.recordGlass(pass) } catch { threw = true }
       pass.end()
@@ -808,7 +808,7 @@ try {
       const polyView = { eye, vp: polyVP, mirrored: false }
       const make = (label, format, usage) => device.createTexture({ label, size: [128, 96], format, usage })
       const colTex = make('ws-col', 'rgba16float', GPUTextureUsage.RENDER_ATTACHMENT)
-      const depTex = make('ws-dep', 'depth24plus', GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING)
+      const depTex = make('ws-dep', 'depth32float', GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING)
       const scratchTex = make('ws-scratch', 'rgba16float', GPUTextureUsage.RENDER_ATTACHMENT)
       const depView = depTex.createView()
       const pts = [projPx([141, 66.7, 48]), projPx([131.2, 69.9, 48]), projPx([160, 58, 82])]
@@ -816,7 +816,7 @@ try {
         { ndcJitter: [0, 0], prevVP: polyVP, writeVelocity: false, main: true }, [pose(polySkin)], 'beauty')
       const enc = device.createCommandEncoder()
       let p = enc.beginRenderPass({ colorAttachments: [{ view: colTex.createView(), loadOp: 'clear', storeOp: 'store', clearValue: bg }],
-        depthStencilAttachment: { view: depView, depthClearValue: 1, depthLoadOp: 'clear', depthStoreOp: 'store' } })
+        depthStencilAttachment: { view: depView, depthClearValue: 0, depthLoadOp: 'clear', depthStoreOp: 'store' } })
       fr.recordOpaque(p); fr.recordGlass(p); p.end()
       const sc = query.prepare(pts, [128, 96])
       p = enc.beginRenderPass({ colorAttachments: [{ view: scratchTex.createView(), loadOp: 'clear', storeOp: 'store' }] })
@@ -971,7 +971,7 @@ try {
     // must still close the full perimeter with a recessed CUT_CORE backwall so road never shows through the windshield.
     const coarseGlassCutSkin = await gpu.loadSkin('coarse-cleave-glass', 1, { descriptor: desc, baseline: coarseBaseline, charts: input.charts })
     const coarseUpperGrid = { size: [8, 3, 4], origin: [0, 2, 0], kinds: new Uint16Array(8 * 3 * 4).fill(1), revision: 1, scale: 0.25 }
-    const upVP = [2 / 30, 0, 0, 0, 0, 0, 1 / 20, 0, 0, 2 / 18, 0, 0, -1, -1, 0, 1]
+    const upVP = [2 / 30, 0, 0, 0, 0, 0, -1 / 20, 0, 0, 2 / 18, 0, 0, -1, -1, 1, 1]
     const coarseUpper = await draw([pose(coarseGlassCutSkin, { live: coarseUpperGrid, planes: [[0, 1, 0, -10]], ejected: true })],
       [[20, 6]], { view: { vp: upVP, mirrored: false, eye: [15, -20, 7] }, debug: 'material' })
     expect('coarse-core ejected half cut through glass closes the underside with CUT_CORE backwall (no see-through windshield)',
@@ -1028,7 +1028,7 @@ try {
         }
         const pts = worldPts.map(proj)
         const colTex = device.createTexture({ size: [W, H], format: 'rgba16float', usage: GPUTextureUsage.RENDER_ATTACHMENT })
-        const depTex = device.createTexture({ size: [W, H], format: 'depth24plus', usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING })
+        const depTex = device.createTexture({ size: [W, H], format: 'depth32float', usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING })
         const scratchTex = device.createTexture({ size: [W, H], format: 'rgba16float', usage: GPUTextureUsage.RENDER_ATTACHMENT })
         const depView = depTex.createView()
         const fr = gpu.prepare(
@@ -1040,7 +1040,7 @@ try {
         )
         const enc = device.createCommandEncoder()
         let p = enc.beginRenderPass({ colorAttachments: [{ view: colTex.createView(), loadOp: 'clear', storeOp: 'store', clearValue: bg }],
-          depthStencilAttachment: { view: depView, depthClearValue: 1, depthLoadOp: 'clear', depthStoreOp: 'store' } })
+          depthStencilAttachment: { view: depView, depthClearValue: 0, depthLoadOp: 'clear', depthStoreOp: 'store' } })
         fr.recordOpaque(p); p.end()
         const sc = query.prepare(pts, [W, H])
         p = enc.beginRenderPass({ colorAttachments: [{ view: scratchTex.createView(), loadOp: 'clear', storeOp: 'store' }] })

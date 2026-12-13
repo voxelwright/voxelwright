@@ -59,7 +59,8 @@ struct VOut { @builtin(position) pos: vec4f, @location(0) uv: vec2f }
 struct FOut { @location(0) normal: vec4f, @builtin(frag_depth) depth: f32 }
 
 fn encodeDepth(linearZ: f32) -> f32 {
-  return clamp(s.farZ / (s.farZ - s.nearZ) * (1.0 - s.nearZ / max(linearZ, s.nearZ)), 0.0, 1.0);
+  if (linearZ >= s.farZ) { return 0.0; }
+  return clamp(s.nearZ / max(linearZ, s.nearZ), 0.0, 1.0);
 }
 
 fn worldToViewN(nw: vec3f) -> vec3f {
@@ -69,7 +70,7 @@ fn worldToViewN(nw: vec3f) -> vec3f {
 @fragment fn fs(in: VOut) -> FOut {
   let px = in.pos.xy;
   if (px.x >= s.renderSize.x || px.y >= s.renderSize.y) {
-    return FOut(vec4f(0.0, 0.0, 1.0, 1.0), 1.0);
+    return FOut(vec4f(0.0, 0.0, 1.0, 1.0), 0.0);
   }
   let uv = px / s.renderSize;
   let ndc = vec2f(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
@@ -156,7 +157,7 @@ fn worldToViewN(nw: vec3f) -> vec3f {
   }
 
   if (bestT > 1e8) {
-    return FOut(vec4f(0.0, 0.0, 1.0, 0.0), 1.0);
+    return FOut(vec4f(0.0, 0.0, 1.0, 0.0), 0.0);
   }
   let linearZ = bestT * dot(rd, s.camForward.xyz);
   let vn = worldToViewN(bestN);
@@ -281,7 +282,7 @@ fn testMb() {
 
       const rp = encoder.beginRenderPass({
         colorAttachments: [{ view: normalView, loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 1, 1] }],
-        depthStencilAttachment: { view: depthView, depthLoadOp: 'clear', depthStoreOp: 'store', depthClearValue: 1 },
+        depthStencilAttachment: { view: depthView, depthLoadOp: 'clear', depthStoreOp: 'store', depthClearValue: 0 },
       })
       rp.setViewport(0, 0, rw, rh, 0, 1)
       rp.setPipeline(scenePipe)

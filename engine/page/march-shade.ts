@@ -2252,8 +2252,8 @@ struct Drawn {
 }
 
 fn depthOf(t: f32, rd: vec3f) -> f32 {
-  if (t < 0.0) { return 1.0; }
-  return clamp(FAR / (FAR - NEAR) * (1.0 - NEAR / max(t * dot(rd, g.forward), NEAR)), 0.0, 1.0);
+  if (t < 0.0) { return 0.0; }
+  return clamp(NEAR / max(t * dot(rd, g.forward), NEAR), 0.0, 1.0);
 }
 
 @fragment fn fs(@builtin(position) at: vec4f) -> ${probe ? '@location(0) vec4f' : 'Drawn'} {
@@ -2314,7 +2314,7 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
 
   ${probe ? '' : `if ((SHADE_CUT & 1u) != 0u) {
     let kc = vec3f(f32(hit.kind & 15u) / 15.0, f32((hit.kind >> 8u) & 255u) / 255.0, select(0.0, 0.5, hitValid));
-    return Drawn(vec4f(kc, 1.0), motionVector(rd, hit.t, jitUV), vec4f(1.0, 1.0, 1.0, 0.0), vec4f(0.0), select(1.0, depthOf(max(hit.t, 0.0), rd), hitValid));
+    return Drawn(vec4f(kc, 1.0), motionVector(rd, hit.t, jitUV), vec4f(1.0, 1.0, 1.0, 0.0), vec4f(0.0), select(0.0, depthOf(max(hit.t, 0.0), rd), hitValid));
   }`}
   ${probe ? '' : `if ((SHADE_CUT & 1024u) != 0u) {
     // The near probes' audit (test/march-cuts.mjs): every cell within five of the one met (four down to four up) is
@@ -2329,7 +2329,7 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
       } } }
     }
     let shown = select(vec3f(0.0, select(0.0, 0.3, hitValid), 0.0), vec3f(0.3, 0.0, 0.0), differ > 0u);
-    return Drawn(vec4f(shown, 1.0), vec2f(0.0), vec4f(1.0, 1.0, 1.0, 0.0), vec4f(0.0), select(1.0, depthOf(max(hit.t, 0.0), rd), hitValid));
+    return Drawn(vec4f(shown, 1.0), vec2f(0.0), vec4f(1.0, 1.0, 1.0, 0.0), vec4f(0.0), select(0.0, depthOf(max(hit.t, 0.0), rd), hitValid));
   }`}
   // Fast pure-sky early exit (zero material/lighting/reflection work; folds volumetric clouds inline behind USE_VOL_CLOUDS, #1182).
   if (!hasPane && hit.t < 0.0) {
@@ -2352,10 +2352,10 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
     let skyAux = vec4f(1.0, 1.0, 1.0, 0.0);
     if ((g.flags & 4u) != 0u) {
       let h = f32(work) / 128.0;
-      return Drawn(vec4f(h * 2.0, h * h * 2.0, pow(h, 4.0) * 2.0, 1.0), vel, skyAux, vec4f(0.0), 1.0);
+      return Drawn(vec4f(h * 2.0, h * h * 2.0, pow(h, 4.0) * 2.0, 1.0), vel, skyAux, vec4f(0.0), 0.0);
     }
-    if ((g.flags & 8u) != 0u) { return Drawn(vec4f(f32(work & 255u) / 255.0, f32(work >> 8u) / 255.0, 0.0, 1.0), vel, skyAux, vec4f(0.0), 1.0); }
-    return Drawn(vec4f(max(col, vec3f(0.0)), 1.0), vel, skyAux, vec4f(0.0), 1.0);`}
+    if ((g.flags & 8u) != 0u) { return Drawn(vec4f(f32(work & 255u) / 255.0, f32(work >> 8u) / 255.0, 0.0, 1.0), vel, skyAux, vec4f(0.0), 0.0); }
+    return Drawn(vec4f(max(col, vec3f(0.0)), 1.0), vel, skyAux, vec4f(0.0), 0.0);`}
   }
 
   let airColour = hazeColour(rd);

@@ -66,7 +66,7 @@ const FAR_Z = ${FAR.toFixed(1)};
 @vertex fn vs(@location(0) at: vec3f, @location(1) col: vec3f) -> Out {
   let d = dot(at, u.forward);
   var out: Out;
-  out.pos = vec4f(dot(at, u.right) / (u.tanHalf * u.aspect), dot(at, u.up) / u.tanHalf, FAR_Z / (FAR_Z - NEAR_Z) * (d - NEAR_Z), d);
+  out.pos = vec4f(dot(at, u.right) / (u.tanHalf * u.aspect), dot(at, u.up) / u.tanHalf, NEAR_Z, d);
   out.col = col;
   return out;
 }
@@ -78,7 +78,7 @@ const FAR_Z = ${FAR.toFixed(1)};
       vertex: { module: backMod, entryPoint: 'vs', buffers: [{ arrayStride: 24, attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x3' }, { shaderLocation: 1, offset: 12, format: 'float32x3' }] }] },
       fragment: { module: backMod, entryPoint: 'fs', targets: [{ format: FORMAT }] },
       primitive: { topology: 'triangle-list', cullMode: 'none' },
-      depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' },
+      depthStencil: { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'greater' },
     })
     const backU = device.createBuffer({ size: 48, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
     const backBind = device.createBindGroup({ layout: backPipe.getBindGroupLayout(0), entries: [{ binding: 0, resource: { buffer: backU } }] })
@@ -97,7 +97,7 @@ const FAR_Z = ${FAR.toFixed(1)};
       device.queue.writeBuffer(backU, 0, new Float32Array([...view.right, view.tanHalf, ...view.up, rect[0] / rect[1], ...view.forward, 0]))
       const pass = encoder.beginRenderPass({
         colorAttachments: [{ view: to.color, loadOp: 'clear', clearValue: [...sky, 1], storeOp: 'store' }],
-        depthStencilAttachment: { view: to.depth, depthLoadOp: 'clear', depthClearValue: 1, depthStoreOp: 'store' },
+        depthStencilAttachment: { view: to.depth, depthLoadOp: 'clear', depthClearValue: 0, depthStoreOp: 'store' },
       })
       pass.setViewport(0, 0, rect[0], rect[1], 0, 1)
       pass.setScissorRect(0, 0, rect[0], rect[1])

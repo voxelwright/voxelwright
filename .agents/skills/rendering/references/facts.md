@@ -55,9 +55,10 @@ spells; velocity patch and TAA (output at canvas size); `glow.ts` bloom, tone ma
   (`engine/probe/gpu.ts` `Target`: `size` inside `allocSize`, `uvScale = size / allocSize`). Anything that samples
   `to.color` or `to.depth` by screen position must use `uvScale` or the active size; `textureDimensions` gives the
   allocation (`crumbs.ts` gets this wrong, #414).
-- Depth: `to.depth` is `depth24plus`, standard Z, `NEAR = 1`, `FAR = 100000` (`engine/probe/gpu.ts`), decoded as
-  `NEAR / max(1 - z * (FAR - NEAR) / FAR, 1e-9)`. Only `far.ts` keeps a reversed-Z `depth32float` (`1 / w`). Field
-  of view 70° vertical by default (`main.ts` `fov`).
+- Depth: `to.depth` (and half-res G-buffer depth) is unified infinite reversed-Z `depth32float`, `NEAR = 1` cell,
+  clear `0.0` (`engine/probe/gpu.ts` `DEPTH`, `DEPTH_CLEAR`), encoded as `NEAR / d` (1 at near, 0 at sky/infinity) and
+  decoded as `z <= 1e-7 ? FAR : min(NEAR / z, FAR)`. `far.ts` shares the exact same encoding and merges directly into
+  `to.depth` with `depthCompare: 'greater'`. Field of view 70° vertical by default (`main.ts` `fov`).
 
 ## Light scale and colour
 

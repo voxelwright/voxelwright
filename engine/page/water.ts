@@ -55,7 +55,7 @@ fn word(c: vec2i) -> u32 {
   return textureLoad(heights, c, 0).r;
 }
 fn linearDepth(d: f32) -> f32 {
-  return select(FAR, NEAR / max(1.0 - d * ((FAR - NEAR) / FAR), 1e-6), d < 1.0);
+  return select(FAR, min(NEAR / max(d, 1e-7), FAR), d > 0.0);
 }
 @vertex fn vs(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> Out {
   let column = vec2i(i32(u.box.x + i % u.box.z), i32(u.box.y + i / u.box.z));
@@ -124,7 +124,7 @@ fn linearDepth(d: f32) -> f32 {
   // Drawn a little over where it is: thin water an inch over a road would fight the road for each pixel.
   let world = u.origin + vec3f(at.x, top + 0.25, at.y) - u.eye;
   let d = dot(world, u.forward);
-  out.pos = vec4f(dot(world, u.right) / (u.tanHalf * u.aspect), dot(world, u.up) / u.tanHalf, FAR / (FAR - NEAR) * (d - NEAR), d);
+  out.pos = vec4f(dot(world, u.right) / (u.tanHalf * u.aspect), dot(world, u.up) / u.tanHalf, NEAR, d);
   out.seen = world;
   out.plan = at;
   out.more = vec4f(deep, fast / n, edge, wetCov);
@@ -177,7 +177,7 @@ fn ggxLobe(NdotH: f32, NdotV: f32, NdotL: f32, VdotH: f32, rough: f32) -> f32 {
   let maxCoord = vec2i(max(i32(u.resX) - 1, 0), max(i32(u.resY) - 1, 0));
   let px = clamp(vec2i(in.pos.xy), vec2i(0), maxCoord);
   let sceneD = textureLoad(depthTex, px, 0);
-  if (in.pos.z >= sceneD) { discard; }
+  if (in.pos.z <= sceneD) { discard; }
 }
 
 // Pass 2 (front-most water shade pass): @invariant position + depthCompare == 'less-equal' against
@@ -187,7 +187,7 @@ fn shadeWater(in: Out) -> vec4f {
   let maxCoord = vec2i(max(i32(u.resX) - 1, 0), max(i32(u.resY) - 1, 0));
   let px = clamp(vec2i(in.pos.xy), vec2i(0), maxCoord);
   let sceneD = textureLoad(depthTex, px, 0);
-  if (in.pos.z >= sceneD) { discard; }
+  if (in.pos.z <= sceneD) { discard; }
   let sceneLinearZ = linearDepth(sceneD);
   let waterLinearZ = dot(in.seen, u.forward);
 
@@ -429,21 +429,21 @@ export async function flowing(device: GPUDevice, format: GPUTextureFormat, march
           label: 'water-depth-prepass', layout: depthLayout,
           vertex: { module, entryPoint: 'vs' },
           fragment: { module, entryPoint: 'fsDepth', targets: [] },
-          depthStencil: { format: DEPTH, depthWriteEnabled: true, depthCompare: 'less' },
+          depthStencil: { format: DEPTH, depthWriteEnabled: true, depthCompare: 'greater' },
           primitive: { topology: 'triangle-strip', cullMode: 'none' },
         }),
         device.createRenderPipelineAsync({
           label: 'water-shade', layout: shadeLayout,
           vertex: { module, entryPoint: 'vs' },
           fragment: { module, entryPoint: 'fs', targets: [{ format, blend: { color: blend, alpha: blend } }] },
-          depthStencil: { format: DEPTH, depthWriteEnabled: false, depthCompare: 'less-equal' },
+          depthStencil: { format: DEPTH, depthWriteEnabled: false, depthCompare: 'greater-equal' },
           primitive: { topology: 'triangle-strip', cullMode: 'none' },
         }),
         device.createRenderPipelineAsync({
           label: 'water-shade-velocity', layout: shadeLayout,
           vertex: { module, entryPoint: 'vs' },
           fragment: { module, entryPoint: 'fsVel', targets: [{ format, blend: { color: blend, alpha: blend } }, VELOCITY_TARGET] },
-          depthStencil: { format: DEPTH, depthWriteEnabled: false, depthCompare: 'less-equal' },
+          depthStencil: { format: DEPTH, depthWriteEnabled: false, depthCompare: 'greater-equal' },
           primitive: { topology: 'triangle-strip', cullMode: 'none' },
         }),
       ]),
@@ -614,7 +614,7 @@ export async function flowing(device: GPUDevice, format: GPUTextureFormat, march
         colorAttachments: [],
         depthStencilAttachment: {
           view: wDepth,
-          depthClearValue: 1.0,
+          depthClearValue: 0.0,
           depthLoadOp: 'clear',
           depthStoreOp: 'store',
         },
@@ -712,7 +712,7 @@ struct VOut { @builtin(position) pos: vec4f, @location(0) ndc: vec2f }
   return VOut(vec4f(p, 0.0, 1.0), p);
 }
 fn linearDepth(d: f32) -> f32 {
-  return select(FAR, NEAR / max(1.0 - d * ((FAR - NEAR) / FAR), 1e-6), d < 1.0);
+  return select(FAR, min(NEAR / max(d, 1e-7), FAR), d > 0.0);
 }
 // The field at a place in the root (its cells), from the brick an entry names: cells of the world, under zero in water.
 fn field(entry: u32, at: vec3i, p: vec3f) -> f32 {

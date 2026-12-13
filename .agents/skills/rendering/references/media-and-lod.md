@@ -58,8 +58,9 @@ Numbers come from opened sources in [../sources.md](../sources.md); our code is 
   The rays switch between voxel boxes cleanly (note: static screen-space dithering on L0→L1 `leaveAt` slices axis-aligned facades at ~50 m and speckles thin recessed windows against coarser bricks, so voxel box exits stay crisp). At the voxel-to-far handover, `march-trace.ts` and `far.ts` share `ditherReach` (`march.ts` `HANDOVER`) across a ±5% (up to ±25 m) screen-space IGN band (exact on `PICK`/`PLAIN`/sun rays), while newly streamed far bands dissolve in over 0.35 s.
 - What also softens it: footprint filtering of paint and `AUTOTILE` detail between 2.5 and 6.5 pixels, and
   `STEP_WALLS`.
-- The far model takes over at 500 m (`farreach`), where a 24-bit standard depth step is about 1.5 cells. Any raster
-  pass tested against `to.depth` near that distance needs its own margin or the far model's reversed-Z depth.
+- The far model takes over at 500 m (`farreach`) and merges losslessly into the unified infinite reversed-Z
+  `depth32float` `to.depth` buffer (~0.06 mm step at 500 m, ~0.6 cm at 5 km), eliminating mid/far z-fighting and
+  retiring separate `farDepth` decode branches in downstream passes.
 - Voxel averaging and light. Crassin's warning about averaged voxels applies to our coarse levels too: when a
   coarse cell stands for a mix of wall and air, its colour, opacity and shadow are the average of things that never
   appear together. Expect thin things (railings, wires, poles) to vanish or thicken at the first switch.

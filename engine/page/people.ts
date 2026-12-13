@@ -5,7 +5,7 @@
 // is lit (the sun through the sun's maps, the sky, the street lamps by the town's rule) and each
 // with its shadow laid on the ground under it. `figure` is the one place that says what a person
 // looks like and how one moves.
-import { FAR, NEAR, shader, viewProjection, type Target } from '../probe/gpu.ts'
+import { DEPTH, FAR, NEAR, shader, viewProjection, type Target } from '../probe/gpu.ts'
 import { BUDGET } from './bay.ts'
 import { BONE, type RagdollRenderPose } from './ragdoll-bridge.ts'
 import type { DynamicShadows } from './dynamic-shadows.ts'
@@ -386,7 +386,7 @@ const NEAR = 1.0;
 const FAR = 100000.0;
 fn project(world: vec3f) -> vec4f {
   let d = dot(world, u.forward);
-  return vec4f(dot(world, u.right) / (u.tanHalf * u.aspect), dot(world, u.up) / u.tanHalf, FAR / (FAR - NEAR) * (d - NEAR), d);
+  return vec4f(dot(world, u.right) / (u.tanHalf * u.aspect), dot(world, u.up) / u.tanHalf, NEAR, d);
 }
 @vertex fn vs(@builtin(vertex_index) v: u32, @location(0) mid: vec4f, @location(1) half: vec4f, @location(2) c0: vec4f, @location(3) c1: vec4f, @location(4) colour: vec4f, @location(5) form: vec4f, @location(6) personIdx: u32) -> Out {
   let face = v / 6u;
@@ -555,7 +555,7 @@ fn evalBody(in: Out) -> BodyEval {
   let pane = textureLoad(panes, vec2i(in.pos.xy), 0);
   lit.colour = vec4f(max(col, vec3f(0.0)) * select(vec3f(1.0), pane.rgb, pane.a > 0.0 && length(seen) > pane.a), 1.0);
   let deep = max(dot(seen, u.forward), NEAR);
-  lit.depth = FAR / (FAR - NEAR) * (1.0 - NEAR / deep);
+  lit.depth = clamp(NEAR / deep, 0.0, 1.0);
   return BodyEval(lit, seen);
 }
 @fragment fn fs(in: Out) -> Lit {
@@ -735,7 +735,7 @@ const NEAR = 1.0;
 const FAR = 100000.0;
 fn project(world: vec3f) -> vec4f {
   let d = dot(world, u.forward);
-  return vec4f(dot(world, u.right) / (u.tanHalf * u.aspect), dot(world, u.up) / u.tanHalf, FAR / (FAR - NEAR) * (d - NEAR), d);
+  return vec4f(dot(world, u.right) / (u.tanHalf * u.aspect), dot(world, u.up) / u.tanHalf, NEAR, d);
 }
 const PEOPLE_NIGHT_FILL = vec3f(0.62, 0.64, 0.74);
 const PEOPLE_NIGHT_EDGE = vec3f(0.040, 0.048, 0.066);
@@ -819,7 +819,7 @@ const FAR = 100000.0;
   let d = dot(world, u.forward);
   // Depth-bias speech/name pills forward by 2.8 m (28 cells) without altering screen position or scale so awnings & trees beside the speaker never slice text!
   let dz = max(NEAR + 0.5, d - 28.0);
-  let clip = vec4f(dot(world, u.right) / (u.tanHalf * u.aspect), dot(world, u.up) / u.tanHalf, FAR / (FAR - NEAR) * (1.0 - NEAR / dz) * d, d);
+  let clip = vec4f(dot(world, u.right) / (u.tanHalf * u.aspect), dot(world, u.up) / u.tanHalf, NEAR * d / dz, d);
   var out: Out;
   out.pos = vec4f(clip.x - u.ndcJitter.x * clip.w, clip.y - u.ndcJitter.y * clip.w, clip.z, clip.w);
   out.uv = mix(uv.xy, uv.zw, vec2f(corner.x, 1.0 - corner.y));
@@ -1992,42 +1992,42 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
             vertex: bodyVertex,
             fragment: { module, entryPoint: 'fs', targets: [{ format }] },
             primitive: { topology: 'triangle-list', cullMode: 'back' },
-            depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' },
+            depthStencil: { format: DEPTH, depthWriteEnabled: true, depthCompare: 'greater' },
           }),
           device.createRenderPipelineAsync({
             label: 'people-vel', layout,
             vertex: bodyVertex,
             fragment: { module, entryPoint: 'fs_vel', targets: [{ format }, { format: VELOCITY_FORMAT }] },
             primitive: { topology: 'triangle-list', cullMode: 'back' },
-            depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' },
+            depthStencil: { format: DEPTH, depthWriteEnabled: true, depthCompare: 'greater' },
           }),
           weaponPipeline({
             label: 'held weapon meshes', layout,
             vertex: weaponVertex,
             fragment: { module, entryPoint: 'weaponFs', targets: [{ format }] },
             primitive: { topology: 'triangle-list', cullMode: 'back' },
-            depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' },
+            depthStencil: { format: DEPTH, depthWriteEnabled: true, depthCompare: 'greater' },
           }),
           weaponPipeline({
             label: 'held weapon meshes-vel', layout,
             vertex: weaponVertex,
             fragment: { module, entryPoint: 'weaponFsVel', targets: [{ format }, { format: VELOCITY_FORMAT }] },
             primitive: { topology: 'triangle-list', cullMode: 'back' },
-            depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' },
+            depthStencil: { format: DEPTH, depthWriteEnabled: true, depthCompare: 'greater' },
           }),
           device.createRenderPipelineAsync({
             label: 'people shadows', layout,
             vertex: shadowVertex,
             fragment: { module, entryPoint: 'shadowFs', targets: [{ format, blend: shadowBlend }] },
             primitive: { topology: 'triangle-list', cullMode: 'none' },
-            depthStencil: { format: 'depth24plus', depthWriteEnabled: false, depthCompare: 'less' },
+            depthStencil: { format: DEPTH, depthWriteEnabled: false, depthCompare: 'greater' },
           }),
           device.createRenderPipelineAsync({
             label: 'people shadows-vel', layout,
             vertex: shadowVertex,
             fragment: { module, entryPoint: 'shadowFs_vel', targets: [{ format, blend: shadowBlend }, { format: VELOCITY_FORMAT, writeMask: 0 }] },
             primitive: { topology: 'triangle-list', cullMode: 'none' },
-            depthStencil: { format: 'depth24plus', depthWriteEnabled: false, depthCompare: 'less' },
+            depthStencil: { format: DEPTH, depthWriteEnabled: false, depthCompare: 'greater' },
           }),
         ])
       }),
@@ -2039,14 +2039,14 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
             vertex: signVertex,
             fragment: { module: signs, entryPoint: 'fs', targets: [{ format, blend: signBlend }] },
             primitive: { topology: 'triangle-list', cullMode: 'none' },
-            depthStencil: { format: 'depth24plus', depthWriteEnabled: false, depthCompare: 'less' },
+            depthStencil: { format: DEPTH, depthWriteEnabled: false, depthCompare: 'greater' },
           }),
           device.createRenderPipelineAsync({
             label: 'people signs-vel', layout: signLayout,
             vertex: signVertex,
             fragment: { module: signs, entryPoint: 'fs_vel', targets: [{ format, blend: signBlend }, { format: VELOCITY_FORMAT, writeMask: 0 }] },
             primitive: { topology: 'triangle-list', cullMode: 'none' },
-            depthStencil: { format: 'depth24plus', depthWriteEnabled: false, depthCompare: 'less' },
+            depthStencil: { format: DEPTH, depthWriteEnabled: false, depthCompare: 'greater' },
           }),
         ])
       }),
@@ -2062,28 +2062,28 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
             vertex: glbVertex,
             fragment: { module: glbMod, entryPoint: 'weaponGlbFs', targets: [{ format }] },
             primitive: { topology: 'triangle-list', cullMode: 'none' },
-            depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' },
+            depthStencil: { format: DEPTH, depthWriteEnabled: true, depthCompare: 'greater' },
           }),
           weaponPipeline({
             label: 'held weapon glb-vel', layout: weaponGlbLayout,
             vertex: glbVertex,
             fragment: { module: glbMod, entryPoint: 'weaponGlbFsVel', targets: [{ format }, { format: VELOCITY_FORMAT }] },
             primitive: { topology: 'triangle-list', cullMode: 'none' },
-            depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' },
+            depthStencil: { format: DEPTH, depthWriteEnabled: true, depthCompare: 'greater' },
           }),
           weaponPipeline({
             label: 'held weapon glb blend', layout: weaponGlbLayout,
             vertex: glbVertex,
             fragment: { module: glbMod, entryPoint: 'weaponGlbFs', targets: [{ format, blend: glbBlend }] },
             primitive: { topology: 'triangle-list', cullMode: 'none' },
-            depthStencil: { format: 'depth24plus', depthWriteEnabled: false, depthCompare: 'less' },
+            depthStencil: { format: DEPTH, depthWriteEnabled: false, depthCompare: 'greater' },
           }),
           weaponPipeline({
             label: 'held weapon glb blend-vel', layout: weaponGlbLayout,
             vertex: glbVertex,
             fragment: { module: glbMod, entryPoint: 'weaponGlbFsVel', targets: [{ format, blend: glbBlend }, { format: VELOCITY_FORMAT, writeMask: 0 }] },
             primitive: { topology: 'triangle-list', cullMode: 'none' },
-            depthStencil: { format: 'depth24plus', depthWriteEnabled: false, depthCompare: 'less' },
+            depthStencil: { format: DEPTH, depthWriteEnabled: false, depthCompare: 'greater' },
           }),
         ])
       }).catch((e) => { console.error('weapon glb shader failed; people draw without GLB weapons', e); return [null, null, null, null] as [null, null, null, null] }),

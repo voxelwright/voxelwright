@@ -200,7 +200,7 @@ const NDC_ZERO: readonly [number, number] = [0, 0]
 const vpViewScratch = new Float32Array(16)
 const vpProjScratch = new Float32Array(16)
 
-function writeViewProjection(out: Float32Array, c: View, aspect: number, near: number, far: number): Float32Array {
+function writeViewProjection(out: Float32Array, c: View, aspect: number, near: number, _far: number): Float32Array {
   const f = 1 / c.tanHalf
   const bx = -c.forward[0], by = -c.forward[1], bz = -c.forward[2]
   const rx = c.right[0], ry = c.right[1], rz = c.right[2]
@@ -217,8 +217,8 @@ function writeViewProjection(out: Float32Array, c: View, aspect: number, near: n
 
   vpProjScratch[0] = f / aspect; vpProjScratch[1] = 0; vpProjScratch[2] = 0; vpProjScratch[3] = 0
   vpProjScratch[4] = 0; vpProjScratch[5] = f; vpProjScratch[6] = 0; vpProjScratch[7] = 0
-  vpProjScratch[8] = 0; vpProjScratch[9] = 0; vpProjScratch[10] = far / (near - far); vpProjScratch[11] = -1
-  vpProjScratch[12] = 0; vpProjScratch[13] = 0; vpProjScratch[14] = (far * near) / (near - far); vpProjScratch[15] = 0
+  vpProjScratch[8] = 0; vpProjScratch[9] = 0; vpProjScratch[10] = 0; vpProjScratch[11] = -1
+  vpProjScratch[12] = 0; vpProjScratch[13] = 0; vpProjScratch[14] = near; vpProjScratch[15] = 0
 
   for (let col = 0; col < 4; col++) {
     for (let row = 0; row < 4; row++) {
@@ -484,7 +484,7 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
   const reflDepthAttach: GPURenderPassDepthStencilAttachment = {
     view: null as unknown as GPUTextureView,
     depthLoadOp: 'clear',
-    depthClearValue: 1,
+    depthClearValue: 0,
     depthStoreOp: 'store',
   }
   const reflPassDesc: GPURenderPassDescriptor = {

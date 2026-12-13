@@ -148,7 +148,7 @@
     "engine/probe/gpu.ts": "lines:^export const (NEAR|DEPTH|GLOWS_OVER)\\b",
     "engine/page/glow.ts": "lines:^const (DAY_EXPOSURE|NIGHT_EXPOSURE) =|let threshold = mix\\(",
     "engine/page/taa-config.ts": "lines:^export const HALTON_COUNT",
-    "engine/page/march-trace.ts": "lines:if \\(finalD < staticD",
+    "engine/page/march-trace.ts": "lines:if \\(finalD > staticD",
     "engine/page/sky-lut.ts": "lines:^(planetRadiusKm|atmosphereRadiusKm|aerialMaxDistanceKm|sunIlluminance):",
     "engine/page/dynamic-shadows.ts": "lines:^export const DEFAULT_CASCADE_RADII|depthBiasSlopeScale:",
     "engine/page/gi.ts": "lines:^traceF32\\[(8|9|10)\\] = ",
@@ -265,7 +265,7 @@
     "engine/page/smoke-grid.ts": "lines:^export const SMOKE_(GRID|CELL)_SIZE|^const (PRESSURE_ITERS|SOR_OMEGA)",
     "engine/page/billows.ts": "lines:^const (MAX_BLASTS|MAX_BLAST_AGE)\\b",
     "engine/page/steer.ts": "lines:const dt = Math\\.min\\(0\\.1",
-    "engine/page/march-trace.ts": "lines:if \\(finalD < staticD",
+    "engine/page/march-trace.ts": "lines:if \\(finalD > staticD",
     "engine/page/main/frame-overlays.ts": "lines:^export const OVERLAY_STAGES = "
   },
   ".agents/skills/webkit-footprint/SKILL.md": {

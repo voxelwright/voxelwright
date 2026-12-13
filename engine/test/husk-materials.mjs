@@ -339,7 +339,7 @@ try {
         const enc = device.createCommandEncoder()
         const pass = enc.beginRenderPass({
           colorAttachments: [{ view: colorTex.createView(), clearValue: [0, 0, 0, 0], loadOp: 'clear', storeOp: 'store' }],
-          depthStencilAttachment: { view: depthTex.createView(), depthClearValue: 1, depthLoadOp: 'clear', depthStoreOp: 'store' },
+          depthStencilAttachment: { view: depthTex.createView(), depthClearValue: 0, depthLoadOp: 'clear', depthStoreOp: 'store' },
         })
         pass.setViewport(0, 0, W, H, 0, 1)
         pass.setPipeline(pipe)

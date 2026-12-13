@@ -102,7 +102,7 @@ fn evalScene(screenUV: vec2f) -> EvalOut {
 
   // Background slate gradient (strictly > 0.16 so any dark halo ring is immediately detectable).
   var col = mix(vec3f(0.18, 0.21, 0.26), vec3f(0.25, 0.28, 0.33), clamp(worldUV.y, 0.0, 1.0));
-  var depth = 0.85;
+  var depth = 0.005;
   var vel = u.cam.xy - u.cam.zw;
 
   // High-frequency ~1-px slanted grid lines tilted ~18 deg (tough aliasing & shimmer stress test).
@@ -144,7 +144,7 @@ fn evalScene(screenUV: vec2f) -> EvalOut {
     col = vec3f(8.0, 2.0, 0.5);
   }
 
-  // Moving opaque foreground box (depth 0.25, much nearer than background 0.85).
+  // Moving opaque foreground box (reversed-Z depth 0.25, much nearer than background 0.005).
   let rel = worldUV - u.boxPos.xy;
   let halfSize = vec2f(0.085, 0.115);
   if (abs(rel.x) < halfSize.x && abs(rel.y) < halfSize.y) {
@@ -237,7 +237,7 @@ struct VsOut {
         entryPoint: 'fs_scene',
         targets: [{ format: 'rgba16float' }, { format: 'rg16float' }],
       },
-      depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'always' },
+      depthStencil: { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'always' },
     })
 
     const refPipe = await device.createRenderPipelineAsync({
@@ -277,7 +277,7 @@ struct VsOut {
     const depthTex = device.createTexture({
       label: 'scene-depth',
       size: [OUT_W, OUT_H],
-      format: 'depth24plus',
+      format: 'depth32float',
       usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
     })
     const refTex = device.createTexture({
@@ -414,7 +414,7 @@ struct VsOut {
           { view: colorView, loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 1] },
           { view: velView, loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 0] },
         ],
-        depthStencilAttachment: { view: depthView, depthLoadOp: 'clear', depthStoreOp: 'store', depthClearValue: 1 },
+        depthStencilAttachment: { view: depthView, depthLoadOp: 'clear', depthStoreOp: 'store', depthClearValue: 0 },
       })
       p.setPipeline(scenePipe)
       p.setBindGroup(0, sceneBind)
@@ -987,8 +987,8 @@ struct QuadOut {
 }
 
 fn normDepth(z: f32) -> f32 {
-  if (z >= 1e6) { return 1.0; }
-  return clamp(100000.0 / 99999.0 * (1.0 - 1.0 / max(z, 1.0)), 0.0, 1.0);
+  if (z >= 1e6) { return 0.0; }
+  return clamp(1.0 / max(z, 1.0), 0.0, 1.0);
 }
 
 struct FragData {
@@ -1152,7 +1152,7 @@ struct DvOut {
         layout: device.createPipelineLayout({ bindGroupLayouts: [pDvBgl] }),
         vertex: { module: pillarMod, entryPoint: 'vs_quad' },
         fragment: { module: pillarMod, entryPoint: 'fs_dv', targets: [{ format: 'rg16float' }] },
-        depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'always' },
+        depthStencil: { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'always' },
       }),
     ])
     const pColorTex = device.createTexture({ size: [OUT_W, OUT_H], format: 'rgba16float', usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING })
@@ -1185,7 +1185,7 @@ struct DvOut {
       cp.end()
       const rp = enc.beginRenderPass({
         colorAttachments: [{ view: velView, loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 0] }],
-        depthStencilAttachment: { view: depthView, depthLoadOp: 'clear', depthStoreOp: 'store', depthClearValue: 1 },
+        depthStencilAttachment: { view: depthView, depthLoadOp: 'clear', depthStoreOp: 'store', depthClearValue: 0 },
       })
       rp.setViewport(0, 0, rw, rh, 0, 1)
       rp.setScissorRect(0, 0, rw, rh)

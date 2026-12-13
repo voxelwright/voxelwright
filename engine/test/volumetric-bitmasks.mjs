@@ -83,7 +83,7 @@ try {
       }
       @vertex fn vs(@builtin(vertex_index) i:u32) -> @builtin(position) vec4f {
         let p = vec2f(f32((i<<1u)&2u), f32(i&2u));
-        return vec4f(p*2.0-1.0,0.99,1.0);
+        return vec4f(p*2.0-1.0,0.01,1.0);
       }` })
     const fill = device.createComputePipeline({layout: 'auto', compute: {module, entryPoint: 'fill'}})
     const building = device.createRenderPipeline({
@@ -120,7 +120,7 @@ try {
     async function edgeFrame(buildingWidth) {
       const enc = device.createCommandEncoder()
       const d = enc.beginRenderPass({ colorAttachments: [], depthStencilAttachment: {
-        view: depthView, depthClearValue: 1, depthLoadOp: 'clear', depthStoreOp: 'store',
+        view: depthView, depthClearValue: 0, depthLoadOp: 'clear', depthStoreOp: 'store',
       } })
       d.setPipeline(building)
       d.setScissorRect(0, 0, buildingWidth, 1)

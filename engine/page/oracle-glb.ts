@@ -711,7 +711,7 @@ export const LIT_INSTANCED_SHADER_WGSL = litWgsl(true)
 
 const litVpViewScratch = new Float32Array(16)
 const litVpProjScratch = new Float32Array(16)
-export function writeLitViewProj(out: Float32Array, eye: readonly [number, number, number], c: View, aspect: number, near: number, far: number): Float32Array {
+export function writeLitViewProj(out: Float32Array, eye: readonly [number, number, number], c: View, aspect: number, near: number, _far: number): Float32Array {
   const f = 1 / c.tanHalf
   const bx = -c.forward[0], by = -c.forward[1], bz = -c.forward[2]
   const rx = c.right[0], ry = c.right[1], rz = c.right[2]
@@ -726,8 +726,8 @@ export function writeLitViewProj(out: Float32Array, eye: readonly [number, numbe
   litVpViewScratch[15] = 1
   litVpProjScratch[0] = f / aspect; litVpProjScratch[1] = 0; litVpProjScratch[2] = 0; litVpProjScratch[3] = 0
   litVpProjScratch[4] = 0; litVpProjScratch[5] = f; litVpProjScratch[6] = 0; litVpProjScratch[7] = 0
-  litVpProjScratch[8] = 0; litVpProjScratch[9] = 0; litVpProjScratch[10] = far / (near - far); litVpProjScratch[11] = -1
-  litVpProjScratch[12] = 0; litVpProjScratch[13] = 0; litVpProjScratch[14] = (far * near) / (near - far); litVpProjScratch[15] = 0
+  litVpProjScratch[8] = 0; litVpProjScratch[9] = 0; litVpProjScratch[10] = 0; litVpProjScratch[11] = -1
+  litVpProjScratch[12] = 0; litVpProjScratch[13] = 0; litVpProjScratch[14] = near; litVpProjScratch[15] = 0
   for (let col = 0; col < 4; col++) {
     for (let row = 0; row < 4; row++) {
       let sum = 0
@@ -852,7 +852,7 @@ export function createDiffOracle(host: OracleHost): DiffOracle {
     ] }] },
     fragment: { module: rawModule, entryPoint: 'fs', targets: [{ format: COLOUR }, { format: COLOUR }] },
     primitive: { topology: 'triangle-list', frontFace: 'ccw', cullMode: 'none' },
-    depthStencil: { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'less' },
+    depthStencil: { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'greater' },
   })
   const resolveModule = device.createShaderModule({ label: 'oracle-depth-resolve', code: RESOLVE_WGSL })
   const resolvePipeline = device.createRenderPipeline({
@@ -869,7 +869,7 @@ export function createDiffOracle(host: OracleHost): DiffOracle {
     ] }] },
     fragment: { module: tagModule, entryPoint: 'fs', targets: [{ format: 'rgba8uint' }] },
     primitive: { topology: 'triangle-list', frontFace: 'ccw', cullMode: 'none' },
-    depthStencil: { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'less' },
+    depthStencil: { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'greater' },
   })
   let tagMesh: { url: string; vertex: GPUBuffer; index: GPUBuffer; count: number } | null = null
   async function heroTagMesh(url: string) {
@@ -953,7 +953,7 @@ export function createDiffOracle(host: OracleHost): DiffOracle {
       vertex: vertexState,
       fragment: { module, entryPoint: 'fs_aux', targets: [{ format: VIS_NORMAL_FORMAT }] },
       primitive: { topology: 'triangle-list', frontFace: 'ccw', cullMode: 'none' },
-      depthStencil: { format: DEPTH, depthWriteEnabled: false, depthCompare: 'less-equal' },
+      depthStencil: { format: DEPTH, depthWriteEnabled: false, depthCompare: 'greater-equal' },
     })
     const makeSlot = (name: string): LitSlot => ({
       uniform: device.createBuffer({ label: `oracle-lit-u-${name}`, size: litWords.byteLength, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST }),
@@ -980,7 +980,7 @@ export function createDiffOracle(host: OracleHost): DiffOracle {
         targets: writeVelocity ? [{ format }, { format: VELOCITY_FORMAT }] : [{ format }],
       },
       primitive: { topology: 'triangle-list', frontFace: 'ccw', cullMode: 'none' },
-      depthStencil: { format: DEPTH, depthWriteEnabled: true, depthCompare: 'less' },
+      depthStencil: { format: DEPTH, depthWriteEnabled: true, depthCompare: 'greater' },
     })
     gpuState.pipelines.set(key, pipe)
     return pipe
@@ -1130,7 +1130,7 @@ export function createDiffOracle(host: OracleHost): DiffOracle {
         const encoder = device.createCommandEncoder({ label: `oracle-baked-${debug}` })
         const pass = encoder.beginRenderPass({ label: `oracle-baked-${debug}`,
           colorAttachments: [{ view: colour.createView(), clearValue: [0, 0, 0, 0], loadOp: 'clear', storeOp: 'store' }],
-          depthStencilAttachment: { view: depth.createView(), depthClearValue: 1, depthLoadOp: 'clear', depthStoreOp: 'store' } })
+          depthStencilAttachment: { view: depth.createView(), depthClearValue: 0, depthLoadOp: 'clear', depthStoreOp: 'store' } })
         pass.setViewport(0, 0, W, H, 0, 1)
         try { frame.recordOpaque(pass) } catch (error) { pass.end(); frame.discard(); throw error }
         pass.end()
@@ -1151,7 +1151,7 @@ export function createDiffOracle(host: OracleHost): DiffOracle {
       const encoder = device.createCommandEncoder({ label: 'oracle-raw' })
       const pass = encoder.beginRenderPass({ label: 'oracle-raw',
         colorAttachments: [albedo, normal].map((t) => ({ view: t.createView(), clearValue: [0, 0, 0, 0], loadOp: 'clear' as const, storeOp: 'store' as const })),
-        depthStencilAttachment: { view: rawDepth.createView(), depthClearValue: 1, depthLoadOp: 'clear', depthStoreOp: 'store' } })
+        depthStencilAttachment: { view: rawDepth.createView(), depthClearValue: 0, depthLoadOp: 'clear', depthStoreOp: 'store' } })
       pass.setViewport(0, 0, W, H, 0, 1)
       pass.setPipeline(rawPipeline)
       pass.setBindGroup(0, loaded.bind)
@@ -1167,7 +1167,7 @@ export function createDiffOracle(host: OracleHost): DiffOracle {
         const tagDepth = tex('oracle-tags-depth', 'depth32float', RT)
         const tpass = encoder.beginRenderPass({ label: 'oracle-tags',
           colorAttachments: [{ view: tagTex.createView(), clearValue: [255, 0, 0, 0], loadOp: 'clear', storeOp: 'store' }],
-          depthStencilAttachment: { view: tagDepth.createView(), depthClearValue: 1, depthLoadOp: 'clear', depthStoreOp: 'store' } })
+          depthStencilAttachment: { view: tagDepth.createView(), depthClearValue: 0, depthLoadOp: 'clear', depthStoreOp: 'store' } })
         tpass.setViewport(0, 0, W, H, 0, 1)
         tpass.setPipeline(tagPipeline)
         tpass.setBindGroup(0, device.createBindGroup({ layout: tagPipeline.getBindGroupLayout(0), entries: [{ binding: 0, resource: { buffer: loaded.uniform } }] }))
@@ -1226,7 +1226,7 @@ export function createDiffOracle(host: OracleHost): DiffOracle {
       }
       const header = {
         version: 1, width: W, height: H, ss, canvas: [cw, ch], vp: Array.from(vp), worldMat: Array.from(worldMat),
-        origin, eye: [...local.eye], near: NEAR, far: FAR, cellScale: Math.hypot(worldMat[0], worldMat[1], worldMat[2]),
+        origin, eye: [...local.eye], near: NEAR, far: FAR, reversedZ: true, cellScale: Math.hypot(worldMat[0], worldMat[1], worldMat[2]),
         roleCounts, at: new Date().toISOString(),
       }
       const body = writeContainer('ORCC', header, planes)

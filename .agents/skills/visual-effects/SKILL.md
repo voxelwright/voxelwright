@@ -95,7 +95,7 @@ the cost of shading a pixel many times, units, and a person's eyes (flash thresh
 7. **Soft where it meets the world, and depth read the way it was written.** Flat sprites "produce artifacts –
    unnaturally sharp edges – where they intersect" geometry; fade by the depth difference, and keep the fade curve
    continuous (Lorach 2007). *Broken:* hard lines where smoke meets a wall or the road; a fade computed from the
-   wrong depth buffer (the far model's is reversed-Z) leaves halos against towers; depth read across the whole
+   wrong depth convention (standard-Z formula on the unified reversed-Z `depth32float` buffer) leaves halos against towers; depth read across the whole
    allocated texture instead of the active sub-rectangle (`uvScale`) puts every bounce in the wrong place (crumbs
    until #467). *Spot:* a blended effect that neither fades nor writes depth (billows); a new reader of `to.depth` (rule 4
    of `rendering`); `textureDimensions` on a render target. *Does not apply:*

@@ -54,7 +54,7 @@ Checked against the code at `f6c6b401` (2026-12-01). The code wins if it has mov
   `sports.rs`, `beams.rs`, `fire.rs`, `melee.rs`, `water.rs`), and vector helpers (`cross`, `dot`, `unit`, …) in
   eleven.
 - **Matrices to the GPU.** `engine/probe/gpu.ts` `viewProjection`: 16 floats **column by column**, a
-  right-handed view looking down −z, clip depth **0 at near to 1 at far** (`NEAR = 1`, `FAR = 100000`).
+  right-handed view looking down −z, infinite reversed-Z clip depth **1 at near to 0 at infinity** (`NEAR = 1`, `depth32float`).
   `camera()` builds `right = cross(forward, +y)`, which is zero when looking straight up or down.
 - **Voxel traversal** (Amanatides and Woo's grid walk) is written separately in at least `ballistics.rs`
   (`dda_ray_ex`), `perception.rs`, `beams.rs`, `broadphase.rs`, and on the page in `march-trace.ts`, `gi.ts`

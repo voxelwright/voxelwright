@@ -33,9 +33,8 @@ Numbers come from opened sources in [../sources.md](../sources.md); our code is 
 
 - Lorach (2007): fade by `saturate((Zscene − Zparticle) × scale)`, then a contrast curve, because the plain ramp
   shows "artifacts related to discontinuities caused by the saturate() function". Cantlay uses the same fade.
-- Ours: puffs and combat read `to.depth` and fade by hand (puffs over `clamp(radius × 1.4, 1.2, 18) + frontSpan`
-  cells); billows neither fade nor write depth. Effects that also must sit behind the far model need its reversed-Z
-  depth, decoded as `1 / w`.
+- Ours: puffs and combat read the unified reversed-Z `depth32float` `to.depth` (which includes merged far-model depth,
+  decoded as `NEAR / z`) and fade by hand (puffs over `clamp(radius × 1.4, 1.2, 18) + frontSpan` cells); billows neither fade nor write depth.
 - Depth-buffer collision (crumbs) only knows what is on screen: Thomas, "Only collides against geometry in the depth
   buffer". Off-screen or hidden floors let debris fall through; the 16 × 16 floor patch in `crumbs.ts` is the
   fallback. A camera cut changes what debris can land on.

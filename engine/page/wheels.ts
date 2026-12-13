@@ -3,7 +3,7 @@
 // vehicle's own style, fixed brake calipers, and rotating brake rotors that glow orange-red under sustained hard braking.
 // Zero GPU work when no drivable wheeled vehicle is visible.
 import { DEVICE } from './bay.ts'
-import { FAR, NEAR, shader, viewProjection, type Target } from '../probe/gpu.ts'
+import { DEPTH, FAR, NEAR, shader, viewProjection, type Target } from '../probe/gpu.ts'
 import { crashGridShown, crashPointCpu, type CrashGridShown, type DeformState } from './crash-field.ts'
 import { HUSK_ENV_STRUCT_WGSL, HUSK_ENV_WORDS, HUSK_PBR_WGSL, type HuskEnvProbe, type HuskSkySh } from './husk-materials.ts'
 import type { Foot, Motor, WheelLook } from './living.ts'
@@ -127,7 +127,7 @@ const TAU = 6.2831853;
   let clip = vec4f(
     dot(world, u.right) / (u.tanHalf * u.aspect),
     dot(world, u.up) / u.tanHalf,
-    FAR / (FAR - NEAR) * (d - NEAR),
+    NEAR,
     d,
   );
   var out: Out;
@@ -1783,7 +1783,7 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
     vertex: { module: mod, entryPoint: 'vs', buffers: vertexBuffers },
     fragment: { module: mod, entryPoint: 'fs', targets: [{ format: targetFormat }] },
     primitive: { topology: 'triangle-list', frontFace: 'ccw', cullMode: 'back' },
-    depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' },
+    depthStencil: { format: DEPTH, depthWriteEnabled: true, depthCompare: 'greater' },
   })
   let wheelMod: GPUShaderModule | null = null
   let pipeline: GPURenderPipeline | null = null
@@ -1803,7 +1803,7 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
           vertex: vertexState,
           fragment: { module: mod, entryPoint: 'fs_vel', targets: [{ format }, { format: VELOCITY_FORMAT }] },
           primitive: { topology: 'triangle-list', frontFace: 'ccw', cullMode: 'back' },
-          depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' },
+          depthStencil: { format: DEPTH, depthWriteEnabled: true, depthCompare: 'greater' },
         }),
       ])
     }).then(

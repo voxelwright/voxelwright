@@ -636,10 +636,12 @@ export interface Offscreen extends Target {
   destroy(): void
 }
 
-/** What a Target's depth tells apart, cells: nearer than NEAR is 0, further than FAR is 1. (Each pass of the world still writes the pair itself in its shader: #430 says which.) */
+/** What a Target's depth tells apart, cells: infinite reversed-Z (`NEAR / d`), 1 at NEAR, 0 at infinity/sky. */
 export const NEAR = 1, FAR = 100000
-/** What a Target's depth is kept as. */
-export const DEPTH: GPUTextureFormat = 'depth24plus'
+/** What a Target's depth is kept as: unified reversed-Z float depth (`depthClearValue = 0`, `depthCompare = 'greater'`). */
+export const DEPTH: GPUTextureFormat = 'depth32float'
+/** Clear value for unified reversed-Z depth targets (0 = infinity / sky). */
+export const DEPTH_CLEAR = 0
 /** Exposed linear HDR luminance threshold above which the bloom pass extracts glow (glow.ts). */
 export const GLOWS_OVER = 1.0
 /**
@@ -783,11 +785,11 @@ export function camera(eye: V3, target: V3, fovY = 60): Camera {
   const up = cross(right, forward)
   return { eye, forward, right, up, tanHalf: Math.tan((fovY * Math.PI) / 360) }
 }
-/** World to clip space, 16 numbers column by column, depth 0 (near) to 1 (far). */
-export function viewProjection(c: Camera, aspect: number, near: number, far: number): Float32Array {
+/** World to clip space, 16 numbers column by column, infinite reversed-Z depth 1 (near) to 0 (infinity). */
+export function viewProjection(c: Camera, aspect: number, near: number, _far: number): Float32Array {
   const f = 1 / c.tanHalf, back: V3 = [-c.forward[0], -c.forward[1], -c.forward[2]]
   const view = [c.right[0], c.up[0], back[0], 0, c.right[1], c.up[1], back[1], 0, c.right[2], c.up[2], back[2], 0, -dot(c.right, c.eye), -dot(c.up, c.eye), -dot(back, c.eye), 1]
-  const proj = [f / aspect, 0, 0, 0, 0, f, 0, 0, 0, 0, far / (near - far), -1, 0, 0, (far * near) / (near - far), 0]
+  const proj = [f / aspect, 0, 0, 0, 0, f, 0, 0, 0, 0, 0, -1, 0, 0, near, 0]
   const out = new Float32Array(16)
   for (let col = 0; col < 4; col++) for (let row = 0; row < 4; row++) {
     let sum = 0

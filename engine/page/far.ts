@@ -502,9 +502,9 @@ fn ours(in: Out) -> bool {
   let baseReach = reachAt(in.seen, v.reach, v.wedge, v.bear, v.keep0, v.keep1);
   let reach = select(baseReach, ditherReach(baseReach, in.pos.xy), v.light.w > 0.0);
   let z = textureLoad(marched, vec2i(in.pos.xy), 0);
-  if (z >= 1.0) { return dist >= reach; }
+  if (z <= 0.0) { return dist >= reach; }
   let along = dot(in.seen, v.forward);
-  let met = NEAR / max(1.0 - z * (FAR - NEAR) / FAR, 1e-9);
+  let met = NEAR / z;
   // Nearer than the reach, only a tenth short of it, and only on a look the march met nothing on before the reach where
   // it met something (a look it hands over meets the sea, kilometres off). Nearer, what the cells lack is not the far
   // model's to add: up Grant Ave, past where the far model begins 100 m off, the march had handed the street over and
@@ -739,8 +739,8 @@ fn shadeFar(in: Out) -> vec4f {
 }
 // Seeds ownDepth from the marched depth buffer inside the far pass (#957, #1181) so hardware Early-Z rejects
 // far geometry behind foreground marched buildings and lets fsOpaque run with full Apple TBDR HSR (no discard).
-// Offset 0.3% behind met so MERGE (depthCompare: 'less') and march-patch-vel never mistake seeded pixels for far hits
-// (depth32float near 1.0 has ~6e-8 ULP, so 0.3% covers >1 ULP out to ~5e4 cells; non-grounded/shoreline tiles where
+// Offset 0.3% behind met so MERGE (depthCompare: 'greater') and march-patch-vel never mistake seeded pixels for far hits
+// (depth32float near 0.0 keeps full 24-bit mantissa precision out past 1e5 cells; non-grounded/shoreline tiles where
 // marched ground/sea remains past reach stay on fs/ours() via t.owned).
 struct SeedOut { @location(0) colour: vec4f, @builtin(frag_depth) depth: f32 }
 struct SeedVelOut { @location(0) colour: vec4f, @location(1) vel: vec2f, @builtin(frag_depth) depth: f32 }
@@ -748,9 +748,8 @@ struct SeedPortalOut { @location(0) colour: vec4f, @location(1) mask: f32, @buil
 struct SeedPortalVelOut { @location(0) colour: vec4f, @location(1) mask: f32, @location(2) vel: vec2f, @builtin(frag_depth) depth: f32 }
 fn seedDepth(at: vec4f) -> f32 {
   let z = textureLoad(marched, vec2i(at.xy), 0);
-  if (z >= 1.0) { return 0.0; }
-  let met = NEAR / max(1.0 - z * (FAR - NEAR) / FAR, 1e-9);
-  return clamp(1.0 / (met * 1.003 + 0.02), 0.0, 1.0);
+  if (z <= 0.0) { return 0.0; }
+  return clamp(z / (1.003 + 0.02 * z), 0.0, 1.0);
 }
 // Color outputs are masked off (writeMask: 0) but still declared in the return struct: WebKit's pipeline validator
 // rejects a bare scalar @builtin(frag_depth) fragment return whenever fragment.targets is non-empty (#1267).
@@ -896,7 +895,7 @@ struct HorizonOut {
 }
 struct HorizonSample { colour: vec4f, depth: f32, seen: vec3f }
 fn horizon(in: HorizonOut) -> HorizonSample {
-  if (textureLoad(marched, vec2i(in.pos.xy), 0) < 1.0) { discard; }
+  if (textureLoad(marched, vec2i(in.pos.xy), 0) > 0.0) { discard; }
   var seen = in.seen;
   var depth = in.pos.z;
   var rd = vec3f(0.0);
@@ -949,9 +948,8 @@ fn horizon(in: HorizonOut) -> HorizonSample {
 
 `
 
-// What the far model drew, into the picture's depth as the march writes it (one over the distance along the look,
-// to the march's 0 to 1): what is drawn among the cells after it (cars, people, crumbs) is hidden by its faces. Its
-// faces begin 100 m off in the wedge, where the street's cars had shown through them.
+// What the far model drew, merged losslessly into the unified reversed-Z depth32float buffer (`NEAR / d`):
+// every overlay and post pass (cars, people, signs, fog, froxels, clouds, crumbs) then sees both marched and far depth in one buffer.
 const MERGE = /* wgsl */ `
 @group(0) @binding(0) var faces: texture_depth_2d;
 @vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
@@ -961,7 +959,7 @@ const MERGE = /* wgsl */ `
 @fragment fn fs(@builtin(position) at: vec4f) -> @builtin(frag_depth) f32 {
   let z = textureLoad(faces, vec2i(at.xy), 0);
   if (z <= 0.0) { discard; }
-  return clamp(${FAR.toFixed(1)} / (${FAR.toFixed(1)} - ${NEAR.toFixed(1)}) * (1.0 - ${NEAR.toFixed(1)} * z), 0.0, 1.0);
+  return z;
 }
 `
 
@@ -1638,7 +1636,7 @@ export async function far(device: GPUDevice, format: GPUTextureFormat, march: Ma
     }),
     withShader(device, 'far depth', MERGE, (mergeModule) => device.createRenderPipelineAsync({
       label: 'far depth', layout: 'auto', vertex: { module: mergeModule, entryPoint: 'vs' }, fragment: { module: mergeModule, entryPoint: 'fs', targets: [] },
-      depthStencil: { format: DEPTH, depthWriteEnabled: true, depthCompare: 'less' },
+      depthStencil: { format: DEPTH, depthWriteEnabled: true, depthCompare: 'greater' },
     })),
   ])
   const vertexNeon: GPUVertexState = { module, entryPoint: 'vsNeon', buffers: vertexBuffers }

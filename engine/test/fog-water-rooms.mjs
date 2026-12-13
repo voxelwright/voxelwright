@@ -74,7 +74,7 @@ try {
       const read = device.createBuffer({ size: row * size[1], usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ })
       const encoder = device.createCommandEncoder()
       // Nothing marched in front of it: the far model reads the march's depth (far.ts `ours`), cleared to the far plane.
-      encoder.beginRenderPass({ colorAttachments: [], depthStencilAttachment: { view: to.depth, depthClearValue: 1, depthLoadOp: 'clear', depthStoreOp: 'store' } }).end()
+      encoder.beginRenderPass({ colorAttachments: [], depthStencilAttachment: { view: to.depth, depthClearValue: 0, depthLoadOp: 'clear', depthStoreOp: 'store' } }).end()
       e.far.draw(encoder, to, e.view())
       encoder.copyTextureToBuffer({ texture: to.texture }, { buffer: read, bytesPerRow: row }, size)
       device.queue.submit([encoder.finish()])

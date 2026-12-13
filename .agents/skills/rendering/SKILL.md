@@ -37,9 +37,7 @@ our code where it is wrong and change this file. What does not bend: float spaci
 - **Units.** 1 cell = 10 cm. San Francisco is near x 516,000, z 664,000 cells, where an f32 is up to 0.0625 cells apart.
   The march is anchor-relative (`floor(eye / 64) * 64` subtracted in f64); `gi.ts` subtracts a whole-period trace base in f64 and marches its clipmap DDA relative to each cascade origin (#397/#407); `fog.ts`, `froxel-fog.ts`,
   `storefront-signs.ts` and `dynamic-shadows.ts` still send absolute f32 positions.
-- **Depth.** `depth24plus`, standard (not reversed) Z, `NEAR = 1`, `FAR = 100000` cells. Only `far.ts` keeps a
-  reversed-Z `depth32float`. A 24-bit step at distance d is about d² × 6e-8 cells: 0.06 cells at 100 m, 1.5 cells at
-  500 m (where the far model takes over), 6 cells at 1 km. That is arithmetic, not a measurement.
+- **Depth.** Unified infinite reversed-Z `depth32float` across all scene, overlay, and post passes (`engine/probe/gpu.ts` `DEPTH = 'depth32float'`, `DEPTH_CLEAR = 0`, `NEAR = 1` cell, `ndc.z = NEAR / d` with 1 at near and 0 at sky/infinity, `depthCompare: 'greater'` / `'greater-equal'`). `far.ts` merges directly into `to.depth` losslessly (`return z;`), retiring dual-depth (`farDepth`) branches in downstream passes. Full 24-bit float32 mantissa precision holds from 0.1 m out to the 160 km Bay horizon (~0.06 mm step at 500 m, ~0.6 cm at 5 km). Orthographic shadow maps (`dynamic-shadows.ts`, car/character shadow passes) and standalone 2D UI maps (`map-gpu.ts`) keep standard-Z (`depthClearValue = 1`, `'less'`/`'less-equal'`).
 - **Light scale.** No physical units. Static exposure is the default; `?adapt=1` enables bounded eye adaptation. Base exposure: `DAY_EXPOSURE = 1.08`,
   `NIGHT_EXPOSURE = 0.65`. The march scales the direct sun by 3.6, the sky LUT has `sunIlluminance` 20 and its own
   `skyExposure`, GI injects sun at `7.2 + 4.8 * day` and replaces the 34 % `ROOM_LIGHT` + outdoor floor with `nightFill + GI_FLOOR` (`0.042`) while scaling `envSpec` by `giOpenness` (#407), and lamps and headlights are numbers tuned by eye.
@@ -91,10 +89,12 @@ our code where it is wrong and change this file. What does not bend: float spaci
    `grass.ts` uses `% 1024`.
 
 4. **One depth convention per buffer, decoded by its own function.** Standard Z loses precision with the square
-   of the distance; reversed-Z with a float buffer does not. *Broken:* a raster pass depth-tested against
-   `to.depth` past a few hundred metres z-fights; a pass that decodes the far model's `1/w` with the march's formula
-   puts fog or water at the wrong distance. *Spot:* a new reader of `to.depth` or `farModel.depth`; hard-coded
-   `NEAR`/`FAR`; comparing raw depths from two buffers. *Does not apply:* the march itself, which knows its own t.
+   of the distance; our scene buffer uses unified infinite reversed-Z `depth32float` (`NEAR / d`, clear `0`, `'greater'`)
+   across both near voxel/raster passes and `far.ts`. *Broken:* a pass that clears a scene depth attachment to `1`,
+   uses `depthCompare: 'less'`, or decodes `to.depth` with a standard-Z `FAR - NEAR` formula puts geometry, fog, or
+   water at the wrong distance. *Spot:* a new scene pass using `depth24plus`, `depthClearValue: 1`, `'less'`, or
+   hard-coded `FAR - NEAR`. *Does not apply:* orthographic shadow maps (`dynamic-shadows.ts`) and 2D UI passes
+   (`map-gpu.ts`, 2D `blocks/pass.ts`), which keep standard-Z; and the march itself, which knows its own t.
 
 5. **Every pixel in a temporal pass has a true motion vector, or says it has none.** Karis: "Need velocity (motion
    vectors) for everything – Motion without correct velocity will smear". Ours: camera-only vectors, a sentinel

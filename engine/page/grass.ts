@@ -385,7 +385,7 @@ struct BladeOut {
   let clip = vec4f(
     dot(rel, u.right) / (u.tanHalf * u.aspect),
     dot(rel, u.up) / u.tanHalf,
-    FAR_Z / (FAR_Z - NEAR_Z) * (depthZ - NEAR_Z),
+    NEAR_Z,
     depthZ
   );
   out.curClip = clip;
@@ -493,7 +493,7 @@ struct StemOut {
   let clip = vec4f(
     dot(rel, u.right) / (u.tanHalf * u.aspect),
     dot(rel, u.up) / u.tanHalf,
-    FAR_Z / (FAR_Z - NEAR_Z) * (depthZ - NEAR_Z),
+    NEAR_Z,
     depthZ
   );
   out.curClip = clip;
@@ -608,7 +608,7 @@ fn petalPalette(k: u32) -> vec3f {
   let clip = vec4f(
     dot(rel, u.right) / (u.tanHalf * u.aspect),
     dot(rel, u.up) / u.tanHalf,
-    FAR_Z / (FAR_Z - NEAR_Z) * (depthZ - NEAR_Z),
+    NEAR_Z,
     depthZ
   );
   out.curClip = clip;
@@ -781,7 +781,7 @@ export async function createGrass(device: GPUDevice, format: GPUTextureFormat, m
         targets: writeVel ? [{ format }, { format: VELOCITY_FORMAT }] : [{ format }],
       },
       primitive: { topology: 'triangle-list', cullMode: 'none' },
-      depthStencil: { format: DEPTH, depthWriteEnabled: true, depthCompare: 'less' },
+      depthStencil: { format: DEPTH, depthWriteEnabled: true, depthCompare: 'greater' },
     })
 
   const [bladePipe, bladePipeVel, stemPipe, stemPipeVel, headPipe, headPipeVel] = await Promise.all([

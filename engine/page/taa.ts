@@ -81,7 +81,7 @@ export interface TaaOptions {
 export interface TaaInput {
   /** Linear HDR current frame color (may occupy the top-left `renderSize` sub-rect of `allocSize`). */
   color: GPUTextureView
-  /** Current frame depth (`depth24plus`, 0 = near, 1 = far; same active sub-rect as `color`). */
+  /** Current frame depth (reversed-Z `depth32float`, 1 = near, 0 = sky/infinity; same active sub-rect as `color`). */
   depth: GPUTextureView
   /** Screen-space UV motion vectors (`rg16float`, `prevUV - curUV`; same active sub-rect as `color`). */
   velocity: GPUTextureView
@@ -145,9 +145,9 @@ export interface FrameInterpInput {
   currColor: GPUTextureView
   /** Current frame screen-space velocity (`rg16float`, `prevUV - curUV`; active `renderSize` inside `allocSize`). */
   velocity: GPUTextureView
-  /** Current frame depth (`depth24plus`, 0 = near, 1 = far; active `renderSize` inside `allocSize`). */
+  /** Current frame depth (reversed-Z `depth32float`, 1 = near, 0 = sky/infinity; active `renderSize` inside `allocSize`). */
   depth: GPUTextureView
-  /** Optional previous frame depth (`depth24plus`) for symmetric disocclusion detection. */
+  /** Optional previous frame depth (reversed-Z `depth32float`) for symmetric disocclusion detection. */
   prevDepth?: GPUTextureView | null
   /** Active rendered pixels `[width, height]` inside `velocity` / `depth`. */
   renderSize: readonly [number, number]
@@ -261,9 +261,10 @@ fn yCoCgToRgb(ycc: vec3f) -> vec3f {
   return max(vec3f(tmp + ycc.y, ycc.x + ycc.z, tmp - ycc.y), vec3f(0.0));
 }
 
-// Matches engine/probe/gpu.ts NEAR = 1.0, FAR = 100000.0 (standard Z: 0 = near, 1 = far).
+// Matches engine/probe/gpu.ts NEAR = 1.0 (infinite reversed-Z depth32float: 1 = near, 0 = infinity/sky).
 fn linearizeDepth(z: f32) -> f32 {
-  return 1.0 / max(1.0 - clamp(z, 0.0, 0.999999) * 0.99999, 1e-6);
+  if (z <= 1e-7) { return 100000.0; }
+  return min(1.0 / z, 100000.0);
 }
 
 // 16-bit normalized log2 linear depth packed into two rgba8unorm channels (~0.02% precision across 0.5..131072).
@@ -294,8 +295,8 @@ fn lanczos2Fast(d2: f32, lob: f32, clp: f32) -> f32 {
 
 // True when scene depth matches Pass 1 marched voxel depth (rejects rasterized foreground overlays).
 fn isMarchedDepth(dScene: f32, dMarch: f32) -> bool {
-  if (dMarch >= 0.99999) { return false; }
-  return abs(dScene - dMarch) <= 5e-7;
+  if (dMarch <= 1e-7) { return false; }
+  return abs(dScene - dMarch) <= max(5e-7, dMarch * 1e-4);
 }
 
 ${VIS_SURF_TAG_WGSL}
@@ -733,8 +734,8 @@ fn cs_resolve(@builtin(global_invocation_id) gid: vec3u) {
   //   - Closest & farthest raw depth search (converted to linear Z only twice outside the loop).
   //   - 90-degree voxel face anti-leak weighting & albedo demodulation (native 1:1).
   //   - Strictly-positive output Gaussian accumulation + full 3x3 YCoCg moments/bounds.
-  var closestDepth = 2.0;
-  var farthestDepth = -1.0;
+  var closestDepth = -1.0;
+  var farthestDepth = 2.0;
   var closestCoord = centerI;
   var centerDepth = centerDepthRaw;
 
@@ -767,11 +768,11 @@ fn cs_resolve(@builtin(global_invocation_id) gid: vec3u) {
       if (hasReactive) {
         maxNbrVfxReact = max(maxNbrVfxReact, clamp(textureLoad(reactiveTex, tc, 0).r, 0.0, 1.0));
       }
-      if (d < closestDepth) {
+      if (d > closestDepth) {
         closestDepth = d;
         closestCoord = tc;
       }
-      farthestDepth = max(farthestDepth, d);
+      farthestDepth = min(farthestDepth, d);
 
       var tapMarched = false;
       var tapFace = 0u;
@@ -940,7 +941,7 @@ fn cs_resolve(@builtin(global_invocation_id) gid: vec3u) {
   } else {
     // Lightweight velocity-discontinuity fallback on phones when metaTex is disabled.
     let velDiffPx = length((vel - select(vec2f(0.0), centerVel, abs(centerVel) < vec2f(10.0))) * outSizeF);
-    disocc = select(0.0, smoothstep(1.2, 4.0, velDiffPx) * 0.55, centerDepth > closestDepth + 1e-4);
+    disocc = select(0.0, smoothstep(1.2, 4.0, velDiffPx) * 0.55, depthToLogNorm(linearizeDepth(centerDepth)) > minDepthNorm + 1e-4);
   }
 
   // Rounded (3x3 + 5-tap cross) YCoCg variance clipping:
@@ -1698,13 +1699,13 @@ fn cs_interp_dilate(@builtin(global_invocation_id) gid: vec3u) {
   let uv = (vec2f(px) + 0.5) * ip.cfg.xy;
   let centerR = clamp(vec2i(floor(uv * renderSize)), vec2i(0), renderMaxI);
 
-  var bestD = 2.0;
+  var bestD = -1.0;
   var bestCoord = centerR;
   for (var dy = -1; dy <= 1; dy++) {
     for (var dx = -1; dx <= 1; dx++) {
       let tc = clamp(centerR + vec2i(dx, dy), vec2i(0), renderMaxI);
       let d = textureLoad(depthTex, tc, 0);
-      if (d < bestD) {
+      if (d > bestD) {
         bestD = d;
         bestCoord = tc;
       }

@@ -9,8 +9,9 @@ import {
   fitAffine, vertexTangentFrames,
   albedoChannel, analyzeCapture, captureFields, compareWithBaseline, decodeCapture, encodeCapture, extractBlobs, GRILLE_INTAKE_SUBROLE, isListed, LAYER,
   linearDepth, NO_LAYER, normalizePaintTrim, paintTrimLevels, PROMOTE_MIN_SCORE, promoteChanged, readContainer,
-  reflectionStraightness, SMOOTHNESS_DEFAULTS, smoothnessChannel, surfaceSmoothness, tolerantDifference, writeContainer,
+  reflectionStraightness, SMOOTHNESS_DEFAULTS, smoothnessChannel, surfaceSmoothness, tolerantDifference, writeContainer, zebraImage,
 } from '../sf/oracle-diff.mjs'
+import { camera, viewProjection } from '../probe/gpu.ts'
 import { existsSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
@@ -36,15 +37,15 @@ const ok = (name) => console.log(`  ok   ${name}`)
 // ── Synthetic capture ──
 // A 64x40 frame (ss 1): a paint panel with a trim band, a lamp, a glass pane, a wheel, and an engine-bay patch.
 const W = 64, H = 40, N = W * H, NEAR = 1, FAR = 100000
-const depthAt = (dist) => (FAR - (FAR * NEAR) / dist) / (FAR - NEAR) // inverse of linearDepth
+const depthAt = (dist) => NEAR / dist // inverse of linearDepth (infinite reversed-Z)
 const PAINT_SRC = 210, TRIM_SRC = 40, TINT = 12 // the source is 12 sRGB darker overall, as richter-k3-lci.glb is
 
 function blankCapture() {
   const c = {
-    header: { width: W, height: H, ss: 1, near: NEAR, far: FAR, cellScale: 1, vp: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1] },
+    header: { width: W, height: H, ss: 1, near: NEAR, far: FAR, reversedZ: true, cellScale: 1, vp: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1] },
     bakedLayer: new Uint8Array(N).fill(NO_LAYER), bakedAlbedo: new Uint8Array(N * 3), bakedNormal: new Int8Array(N * 3),
-    bakedDepth: new Float32Array(N).fill(1), rawAlbedo: new Uint8Array(N * 3), rawNormal: new Int8Array(N * 3),
-    rawWheel: new Uint8Array(N), rawDepth: new Float32Array(N).fill(1), bakedTags: new Uint8Array(N * 4).fill(255),
+    bakedDepth: new Float32Array(N), rawAlbedo: new Uint8Array(N * 3), rawNormal: new Int8Array(N * 3),
+    rawWheel: new Uint8Array(N), rawDepth: new Float32Array(N), bakedTags: new Uint8Array(N * 4).fill(255),
   }
   return c
 }
@@ -240,7 +241,7 @@ function scene() {
   const tilt = [0, Math.round(127 * Math.sin(0.7)), Math.round(127 * Math.cos(0.7))]
   for (let y = 20; y < 26; y++) for (let x = 40; x < 50; x++) set3(c.bakedNormal, y * W + x, tilt)
   // 4. Baked coverage the source lacks (a flange past the shell).
-  for (let y = 36; y < 38; y++) for (let x = 10; x < 30; x++) { paintPixel(c, x, y); c.rawDepth[y * W + x] = 1 }
+  for (let y = 36; y < 38; y++) for (let x = 10; x < 30; x++) { paintPixel(c, x, y); c.rawDepth[y * W + x] = 0 }
   const a = analyzeCapture(c, { shot: 'synthetic', top: 2 })
   const by = (ch) => a.blobs.filter((b) => b.channel === ch)
   const albedo = by('albedo')
@@ -261,6 +262,18 @@ function scene() {
   // top marks the listed blobs; keep returns the rest.
   const one = analyzeCapture(c, { shot: 'synthetic', top: 1 })
   assert.deepEqual(one.blobs.filter((b) => b.channel === 'albedo').map((b) => b.listed), [true, false])
+  // Unmarked legacy standard-Z captures (background depth 1, no reversedZ flag) remain readable without false silhouettes.
+  {
+    const legacy = structuredClone(c)
+    delete legacy.header.reversedZ
+    const stdDepth = (d) => (FAR / (FAR - NEAR)) * (1 - NEAR / d)
+    for (let p = 0; p < N; p++) {
+      legacy.bakedDepth[p] = c.bakedDepth[p] > 0 ? stdDepth(NEAR / c.bakedDepth[p]) : 1
+      legacy.rawDepth[p] = c.rawDepth[p] > 0 ? stdDepth(NEAR / c.rawDepth[p]) : 1
+    }
+    const legA = analyzeCapture(legacy, { shot: 'synthetic', top: 2 })
+    assert.deepEqual(legA.blobs.map((b) => [b.channel, b.bbox]), a.blobs.map((b) => [b.channel, b.bbox]), 'legacy standard-Z capture matches reversed-Z analysis')
+  }
   ok('channels: tint, glass, lamp outline, grille, intake, engine bay and wheels quiet; dash, lamp-side trim, crease, flange flagged')
 }
 
@@ -400,4 +413,33 @@ function scene() {
 }
 
 assert.ok(Math.abs(linearDepth(depthAt(123), NEAR, FAR) - 123) < 1e-6)
+{
+  // zebraImage reconstructs finite rays under both infinite reversed-Z and legacy standard-Z projections.
+  const cam = camera([0, 10, 40], [0, 10, 0], 0.5)
+  const revVp = viewProjection(cam, W / H, NEAR, FAR)
+  const stdVp = Array.from(revVp)
+  // Replace infinite reversed-Z projection row 2 with legacy standard-Z (far/(near-far), far*near/(near-far)).
+  const c2 = FAR / (NEAR - FAR), c3 = (FAR * NEAR) / (NEAR - FAR)
+  for (let col = 0; col < 4; col++) {
+    const viewZ = -revVp[col * 4 + 3]
+    const isTrans = col === 3 ? 1 : 0
+    stdVp[col * 4 + 2] = c2 * viewZ + c3 * isTrans
+  }
+  const normals = new Float32Array(N * 3), cover = new Uint8Array(N).fill(1)
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    const p = y * W + x
+    const ny = (y / (H - 1)) * 0.8 - 0.4, nz = Math.sqrt(Math.max(0.01, 1 - ny * ny))
+    normals[p * 3] = 0; normals[p * 3 + 1] = ny; normals[p * 3 + 2] = nz
+  }
+  const zRev = zebraImage(normals, cover, { width: W, height: H, ss: 1, vp: revVp, reversedZ: true })
+  const zStd = zebraImage(normals, cover, { width: W, height: H, ss: 1, vp: stdVp })
+  let brightRev = 0, darkRev = 0, same = 0
+  for (let p = 0; p < N; p++) {
+    if (zRev.data[p * 4] === 235) brightRev++; else if (zRev.data[p * 4] === 30) darkRev++
+    if (zRev.data[p * 4] === zStd.data[p * 4]) same++
+  }
+  assert.ok(brightRev > N * 0.25 && darkRev > N * 0.25, `reversed-Z zebra stripes rendered (bright=${brightRev}, dark=${darkRev})`)
+  assert.ok(same > N * 0.99, `reversed-Z and legacy standard-Z zebra images agree (${same}/${N})`)
+  ok(`zebraImage finite ray reconstruction matches across reversed-Z and legacy standard-Z (${same}/${N})`)
+}
 console.log('oracle-diff: ok')

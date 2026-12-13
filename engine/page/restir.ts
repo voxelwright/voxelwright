@@ -6,7 +6,7 @@
 // buffers across dynamic resolution scaling:
 //
 //   Pass 1 (`cs_ris_initial`, @workgroup_size(8, 8)):
-//     - Reconstructs world position, normal, and linear depth from the G-Buffer (`depth24plus`,
+//     - Reconstructs world position, normal, and linear depth from the G-Buffer (reversed-Z `depth32float`,
 //       world/view normal, albedo, roughness/metallic) and snapshots `(worldNormal, linearDepth)`
 //       into an internal ping-pong `rgba32float` geometry buffer for temporal/spatial validation.
 //     - Draws `M_candidates` (default 16) candidate lights from either an optional 3D frustum
@@ -436,8 +436,8 @@ fn ignBlueNoise(coord: vec2f, frameIdx: u32) -> f32 {
 }
 
 fn linearizeDepth(d: f32, zNear: f32, zFar: f32) -> f32 {
-  let denom = max(1.0 - d * ((zFar - zNear) / zFar), 1e-7);
-  return zNear / denom;
+  if (d <= 0.0) { return zFar; }
+  return min(zNear / d, zFar);
 }
 
 fn reconstructWorldPos(
@@ -550,7 +550,7 @@ fn cs_ris_initial(@builtin(global_invocation_id) gid: vec3u) {
   let idx = gid.y * params.sizeU.x + gid.x;
 
   let rawDepth = textureLoad(depthTex, px, 0);
-  if (rawDepth >= 0.99999) {
+  if (rawDepth <= 1e-7) {
     textureStore(geomOut, px, vec4f(0.0, 0.0, 0.0, 0.0));
     textureStore(surfTagOut, px, vec4f(0.0));
     reservoirOut[idx] = Reservoir(RESTIR_INVALID_LIGHT, bitcast<u32>(0.0), 0u, 0u);
@@ -1325,9 +1325,9 @@ export interface RestirCamera {
   readonly up: RestirVec3
   readonly tanHalf: number
   readonly aspect: number
-  /** Depth near plane in cells matching `depth24plus` (default `NEAR = 1`). */
+  /** Depth near plane in cells matching reversed-Z `depth32float` (default `NEAR = 1`). */
   readonly near?: number
-  /** Depth far plane in cells matching `depth24plus` (default `FAR = 100000`). */
+  /** Depth far clamp in cells matching reversed-Z `depth32float` (default `FAR = 100000`). */
   readonly far?: number
   /** Optional sub-pixel jitter `[jx, jy]` in render pixels (default `[0, 0]`). */
   readonly jitter?: readonly [number, number]

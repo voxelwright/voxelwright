@@ -467,9 +467,10 @@ const srgbToLinear = (() => {
   return t
 })()
 
-/** Linear distance along the view (world cells) from a 0..1 depth-buffer value of `viewProjection` (depth 1 = far). */
-export function linearDepth(depth, near, far) {
-  return (far * near) / (far - depth * (far - near))
+/** Linear distance along the view (world cells) from a 0..1 depth-buffer value (`reversedZ = true`: infinite reversed-Z `near / d`; `false`: legacy standard-Z). */
+export function linearDepth(depth, near, far, reversedZ = true) {
+  if (reversedZ) return depth > 0 ? Math.min(near / depth, far) : far
+  return (near * far) / (far - depth * (far - near))
 }
 
 /** Luminance (0..1, of sRGB-encoded bytes) of an RGB plane. */
@@ -627,12 +628,13 @@ export function captureFields(capture, opts = {}) {
   const N = W * H, tol = Math.max(0, Math.round(o.tolerancePx * ss))
   const bCov = new Uint8Array(N), rCov = new Uint8Array(N), wheel = new Uint8Array(N)
   const bDist = new Float32Array(N), rDist = new Float32Array(N)
+  const revZ = capture.header.reversedZ === true
   for (let p = 0; p < N; p++) {
-    bCov[p] = capture.bakedDepth[p] < 1 && capture.bakedLayer[p] !== NO_LAYER ? 1 : 0
-    rCov[p] = capture.rawDepth[p] < 1 ? 1 : 0
+    bCov[p] = (revZ ? capture.bakedDepth[p] > 0 : capture.bakedDepth[p] < 1) && capture.bakedLayer[p] !== NO_LAYER ? 1 : 0
+    rCov[p] = (revZ ? capture.rawDepth[p] > 0 : capture.rawDepth[p] < 1) ? 1 : 0
     wheel[p] = rCov[p] && capture.rawWheel[p] ? 1 : 0
-    if (bCov[p]) bDist[p] = linearDepth(capture.bakedDepth[p], near, far) / cellScale
-    if (rCov[p]) rDist[p] = linearDepth(capture.rawDepth[p], near, far) / cellScale
+    if (bCov[p]) bDist[p] = linearDepth(capture.bakedDepth[p], near, far, revZ) / cellScale
+    if (rCov[p]) rDist[p] = linearDepth(capture.rawDepth[p], near, far, revZ) / cellScale
   }
   const wheelGrown = dilate(wheel, W, H, Math.round(o.wheelGrowPx * ss))
   const layer = capture.bakedLayer, tags = capture.bakedTags
@@ -1047,12 +1049,14 @@ export function errorMapImage(err, W, H, ss, colour, amplify = 4) {
 export function zebraImage(normals, cover, header, stripes = 9) {
   const { width: W, height: H, ss = 1, vp } = header
   const inv = invert4(vp)
+  const revZ = header.reversedZ === true
+  const zNear = revZ ? 1 : 0, zFar = revZ ? 0.5 : 1
   const w = Math.round(W / ss), h = Math.round(H / ss), data = new Uint8Array(w * h * 4)
   for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
     const p = (y * ss + (ss >> 1)) * W + x * ss + (ss >> 1), o = (y * w + x) * 4
     if (!cover[p]) { data[o] = 14; data[o + 1] = 16; data[o + 2] = 22; data[o + 3] = 255; continue }
     const ndcX = ((x + 0.5) / w) * 2 - 1, ndcY = 1 - ((y + 0.5) / h) * 2
-    const a = mulPoint(inv, [ndcX, ndcY, 0, 1]), b = mulPoint(inv, [ndcX, ndcY, 1, 1])
+    const a = mulPoint(inv, [ndcX, ndcY, zNear, 1]), b = mulPoint(inv, [ndcX, ndcY, zFar, 1])
     let d = [b[0] / b[3] - a[0] / a[3], b[1] / b[3] - a[1] / a[3], b[2] / b[3] - a[2] / a[3]]
     const l = Math.hypot(...d) || 1
     d = d.map((v) => v / l)

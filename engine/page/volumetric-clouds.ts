@@ -142,7 +142,7 @@ export interface VolumetricCloudsStats {
 export interface VolumetricCloudsCompositeParams {
   target: GPUTextureView
   format: GPUTextureFormat
-  /** Primary marched scene depth texture (`depth24plus`, 1.0 = open sky). */
+  /** Unified scene depth texture (reversed-Z `depth32float`, 0.0 = open sky). */
   depth: GPUTextureView
   /** Optional far-model reciprocal-depth texture (`depth32float`, 0.0 = open sky). */
   farDepth?: GPUTextureView | null
@@ -1409,7 +1409,6 @@ struct CloudSkyCompositeUniforms {
 @group(0) @binding(1) var volCloudsSampler: sampler;
 @group(0) @binding(2) var<uniform> volCloudsParams: VolumetricCloudsParams;
 @group(0) @binding(3) var sceneDepth: texture_depth_2d;
-@group(0) @binding(4) var farDepthTex: texture_depth_2d;
 @group(0) @binding(5) var panesTex: texture_2d<f32>;
 @group(0) @binding(6) var<uniform> skyComp: CloudSkyCompositeUniforms;
 
@@ -1421,15 +1420,8 @@ struct CloudSkyCompositeUniforms {
 @fragment fn fs(@builtin(position) pos: vec4f) -> @location(0) vec4f {
   let dDims = vec2i(textureDimensions(sceneDepth));
   let px = clamp(vec2i(pos.xy), vec2i(0), max(dDims - vec2i(1), vec2i(0)));
-  if (textureLoad(sceneDepth, px, 0) < 0.999999) {
+  if (textureLoad(sceneDepth, px, 0) > 0.0) {
     discard;
-  }
-  if (skyComp.viewportFlags.z > 0.5) {
-    let fDims = vec2i(textureDimensions(farDepthTex));
-    let fpx = clamp(px, vec2i(0), max(fDims - vec2i(1), vec2i(0)));
-    if (textureLoad(farDepthTex, fpx, 0) > 0.0) {
-      discard;
-    }
   }
   if (skyComp.viewportFlags.w > 0.5) {
     let pDims = vec2i(textureDimensions(panesTex));
@@ -1916,7 +1908,6 @@ export async function createVolumetricClouds(
       { binding: 1, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } },
       { binding: 2, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
       { binding: 3, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'depth', viewDimension: '2d' } },
-      { binding: 4, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'depth', viewDimension: '2d' } },
       { binding: 5, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'unfilterable-float', viewDimension: '2d' } },
       { binding: 6, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
     ],
@@ -1926,12 +1917,9 @@ export async function createVolumetricClouds(
   const compSkyPending = new Set<GPUTextureFormat>()
   let compSkyUniformBuf: GPUBuffer | null = null
   const compSkyStaging = new Float32Array(new ArrayBuffer(COMPOSITE_SKY_UNIFORM_BYTES))
-  let dummyFarDepthTex: GPUTexture | null = null
-  let dummyFarDepthView: GPUTextureView | null = null
   let dummyPanesTex: GPUTexture | null = null
   let dummyPanesView: GPUTextureView | null = null
   let compCachedDepth: GPUTextureView | null = null
-  let compCachedFarDepth: GPUTextureView | null = null
   let compCachedPanes: GPUTextureView | null = null
   const compSkyBinds: [GPUBindGroup | null, GPUBindGroup | null] = [null, null]
 
@@ -1942,21 +1930,6 @@ export async function createVolumetricClouds(
         size: COMPOSITE_SKY_UNIFORM_BYTES,
         usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
       })
-    }
-    if (!dummyFarDepthTex) {
-      dummyFarDepthTex = device.createTexture({
-        label: 'vol-clouds-dummy-fardepth',
-        size: [1, 1, 1],
-        format: 'depth32float',
-        usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT,
-      })
-      dummyFarDepthView = dummyFarDepthTex.createView()
-      const enc = device.createCommandEncoder({ label: 'vol-clouds-clear-dummy-fardepth' })
-      enc.beginRenderPass({
-        colorAttachments: [],
-        depthStencilAttachment: { view: dummyFarDepthView, depthClearValue: 0, depthLoadOp: 'clear', depthStoreOp: 'store' },
-      }).end()
-      device.queue.submit([enc.finish()])
     }
     if (!dummyPanesTex) {
       dummyPanesTex = device.createTexture({
@@ -2249,11 +2222,9 @@ export async function createVolumetricClouds(
       const vh = Math.max(1, Math.floor(params.viewportSize[1]))
       ensureCompSkyResources()
 
-      const farView = params.farDepth ?? dummyFarDepthView!
       const panesView = params.panes ?? dummyPanesView!
-      if (compCachedDepth !== params.depth || compCachedFarDepth !== farView || compCachedPanes !== panesView) {
+      if (compCachedDepth !== params.depth || compCachedPanes !== panesView) {
         compCachedDepth = params.depth
-        compCachedFarDepth = farView
         compCachedPanes = panesView
         compSkyBinds[0] = null
         compSkyBinds[1] = null
@@ -2268,7 +2239,6 @@ export async function createVolumetricClouds(
             { binding: 1, resource: clampSampler },
             { binding: 2, resource: { buffer: compositeUniforms } },
             { binding: 3, resource: params.depth },
-            { binding: 4, resource: farView },
             { binding: 5, resource: panesView },
             { binding: 6, resource: { buffer: compSkyUniformBuf! } },
           ],
@@ -2284,7 +2254,7 @@ export async function createVolumetricClouds(
 
       compSkyStaging[0] = vw
       compSkyStaging[1] = vh
-      compSkyStaging[2] = params.farDepth ? 1 : 0
+      compSkyStaging[2] = 0
       compSkyStaging[3] = params.panes ? 1 : 0
       compSkyStaging[4] = fwd[0]; compSkyStaging[5] = fwd[1]; compSkyStaging[6] = fwd[2]
       compSkyStaging[7] = Math.max(params.camAltKm ?? 0.05, 0)
@@ -2350,7 +2320,6 @@ export async function createVolumetricClouds(
       uniformBuffer.destroy()
       compositeUniforms.destroy()
       compSkyUniformBuf?.destroy()
-      dummyFarDepthTex?.destroy()
       dummyPanesTex?.destroy()
     },
   }

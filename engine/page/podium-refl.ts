@@ -4,7 +4,7 @@
 // inside the shared `overlay-tbdr` pass using roughness-matched multi-tap blur, Fresnel, and puddle mottling.
 // Zero GPU cost and zero allocations outside glossy Studio Podium mode (`floorGloss > 0.2`).
 
-import { offscreen, type Gpu, type Offscreen } from '../probe/gpu.ts'
+import { DEPTH, offscreen, type Gpu, type Offscreen } from '../probe/gpu.ts'
 import type { OverlayTemporal, View } from './march.ts'
 
 const NEAR = 1.0
@@ -65,7 +65,7 @@ fn noise2(p: vec2f) -> f32 {
   let clip = vec4f(
     dot(rel, u.right) / (u.tanHalf * u.aspect),
     dot(rel, u.up) / u.tanHalf,
-    FAR / (FAR - NEAR) * (d - NEAR),
+    NEAR,
     d,
   );
   var out: Out;
@@ -192,7 +192,7 @@ export function createPodiumReflection(gpu: Gpu, sceneFormat: GPUTextureFormat):
             : [{ format: sceneFormat, blend: additive }],
         },
         primitive: { topology: 'triangle-strip', cullMode: 'none' },
-        depthStencil: { format: 'depth24plus', depthWriteEnabled: false, depthCompare: 'less-equal' },
+        depthStencil: { format: DEPTH, depthWriteEnabled: false, depthCompare: 'greater-equal' },
       })
       pipeColor = makePipe(false)
       pipeVel = makePipe(true)

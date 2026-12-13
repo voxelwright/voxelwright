@@ -5,7 +5,7 @@
 // THE SLOT. What is drawn on it now is plainly a stand-in: a checked sheet in the owner's two colours with dots for
 // eyes. Nobody's likeness is in it. `photo` is where a picture goes later: an image whose middle is the middle of a
 // face, drawn over the head in place of the checks (clear where the picture is clear).
-import { shader, type Target } from '../probe/gpu.ts'
+import { DEPTH, shader, type Target } from '../probe/gpu.ts'
 import { GLOBALS, LIGHT, SUNLIT, type Marcher, type View } from '../page/march.ts'
 
 type V3 = readonly [number, number, number]
@@ -49,7 +49,7 @@ const FAR = 100000.0;
   let world = u.origin + at - u.eye;
   let d = dot(world, u.forward);
   var out: Out;
-  out.pos = vec4f(dot(world, u.right) / (u.tanHalf * u.aspect), dot(world, u.up) / u.tanHalf, FAR / (FAR - NEAR) * (d - NEAR), d);
+  out.pos = vec4f(dot(world, u.right) / (u.tanHalf * u.aspect), dot(world, u.up) / u.tanHalf, NEAR, d);
   out.uv = uv;
   out.n = n;
   out.seen = world;
@@ -124,7 +124,7 @@ export async function face(device: GPUDevice, format: GPUTextureFormat, march: M
     vertex: { module, entryPoint: 'vs', buffers: [{ arrayStride: 36, attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x3' }, { shaderLocation: 1, offset: 12, format: 'float32x3' }, { shaderLocation: 2, offset: 24, format: 'float32x2' }, { shaderLocation: 3, offset: 32, format: 'float32' }] }] },
     fragment: { module, entryPoint: 'fs', targets: [{ format }] },
     primitive: { topology: 'triangle-list', cullMode: 'none' },
-    depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' },
+    depthStencil: { format: DEPTH, depthWriteEnabled: true, depthCompare: 'greater' },
   })
   const picture = device.createTexture({ size: photo ? [photo.width, photo.height] : [1, 1], format: 'rgba8unorm', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT })
   if (photo) device.queue.copyExternalImageToTexture({ source: photo }, { texture: picture }, [photo.width, photo.height])

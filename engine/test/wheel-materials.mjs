@@ -242,7 +242,7 @@ try {
       const enc = device.createCommandEncoder()
       const pass = enc.beginRenderPass({
         colorAttachments: [{ view: target.color, loadOp: 'clear', clearValue: { r: 0.04, g: 0.045, b: 0.055, a: 1 }, storeOp: 'store' }],
-        depthStencilAttachment: { view: target.depth, depthLoadOp: 'clear', depthClearValue: 1, depthStoreOp: 'store' },
+        depthStencilAttachment: { view: target.depth, depthLoadOp: 'clear', depthClearValue: 0, depthStoreOp: 'store' },
       })
       wheelSys.record(pass)
       pass.end()

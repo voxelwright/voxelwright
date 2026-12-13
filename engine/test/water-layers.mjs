@@ -144,7 +144,7 @@ try {
     const wallModule = await shader(device, 'test-wall', /* wgsl */ `
       @group(0) @binding(0) var<uniform> w: vec4f;
       @vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f { return vec4f(vec2f(f32((i << 1u) & 2u), f32(i & 2u)) * 2.0 - 1.0, 0.5, 1.0); }
-      @fragment fn fs() -> @builtin(frag_depth) f32 { return clamp(w.z / (w.z - w.y) * (1.0 - w.y / max(w.x, w.y)), 0.0, 1.0); }`)
+      @fragment fn fs() -> @builtin(frag_depth) f32 { return select(0.0, clamp(w.y / max(w.x, w.y), 0.0, 1.0), w.x < w.z); }`)
     const wallPipe = await device.createRenderPipelineAsync({ layout: 'auto', vertex: { module: wallModule, entryPoint: 'vs' }, fragment: { module: wallModule, entryPoint: 'fs', targets: [] }, depthStencil: { format: DEPTH, depthWriteEnabled: true, depthCompare: 'always' } })
     const wallU = device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
     const wallBind = device.createBindGroup({ layout: wallPipe.getBindGroupLayout(0), entries: [{ binding: 0, resource: { buffer: wallU } }] })
@@ -160,7 +160,7 @@ try {
     const frame = async (draw, wall = 0) => {
       device.queue.writeBuffer(wallU, 0, new Float32Array([wall || FAR, NEAR, FAR, 0]))
       const encoder = device.createCommandEncoder()
-      const world = encoder.beginRenderPass({ colorAttachments: [], depthStencilAttachment: { view: to.depth, depthClearValue: 1, depthLoadOp: 'clear', depthStoreOp: 'store' } })
+      const world = encoder.beginRenderPass({ colorAttachments: [], depthStencilAttachment: { view: to.depth, depthClearValue: 0, depthLoadOp: 'clear', depthStoreOp: 'store' } })
       if (wall) { world.setPipeline(wallPipe); world.setBindGroup(0, wallBind); world.draw(3) }
       world.end()
       encoder.beginRenderPass({ colorAttachments: [{ view: to.color, loadOp: 'clear', clearValue: [0, 0, 0, 0], storeOp: 'store' }] }).end()

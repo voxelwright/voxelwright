@@ -68,7 +68,7 @@ export async function stand(on: Stage, kit: string, where: Standing): Promise<HT
       ambientTint: a.ambientTint.map((n, i) => mix(n, b.ambientTint[i], day)), highlight: a.highlight.map((n, i) => mix(n, b.highlight[i], day)),
       shadow: a.shadow.map((n, i) => (i === 3 && !facing ? 0 : mix(n, b.shadow[i], day))), seam: mix(a.seam, b.seam, day), glow: mix(a.glow, b.glow, day),
     }
-    const box = panel.getBoundingClientRect(), [W, H] = to.size, k = FAR / (FAR - NEAR), t = v.tanHalf, aspect = W / H
+    const box = panel.getBoundingClientRect(), [W, H] = to.size, t = v.tanHalf, aspect = W / H
     pass.reserve([...stage.lives.values()].reduce((n, live) => n + (kept.get(live.canvas)?.count ?? 0), 0))
     for (const live of stage.lives.values()) {
       const frame = kept.get(live.canvas)
@@ -80,9 +80,9 @@ export async function stand(on: Stage, kit: string, where: Standing): Promise<HT
       const rem = [(r.width - Math.floor(r.width / vx + 0.01) * vx) / 2, (r.height - Math.floor(r.height / vx + 0.01) * vx) / 2]
       const off = [(r.left - box.left + rem[0]) / vx, (r.top - box.top + rem[1]) / vx, lift]
       const o = [0, 1, 2].map((i) => where.at[i] + (where.right[i] * off[0] + where.down[i] * off[1] + where.out[i] * off[2]) * where.cube - v.eye[i]) as unknown as V3
-      const column = (b: V3, scale: number) => { const d = dot(b, v.forward) * scale; return [(dot(b, v.right) * scale) / (t * aspect), (dot(b, v.up) * scale) / t, k * d, d] }
+      const column = (b: V3, scale: number) => { const d = dot(b, v.forward) * scale; return [(dot(b, v.right) * scale) / (t * aspect), (dot(b, v.up) * scale) / t, 0, d] }
       const d0 = dot(o, v.forward)
-      const clip = new Float32Array([...column(where.right, where.cube), ...column(where.down, where.cube), ...column(where.out, where.cube), dot(o, v.right) / (t * aspect), dot(o, v.up) / t, k * (d0 - NEAR), d0])
+      const clip = new Float32Array([...column(where.right, where.cube), ...column(where.down, where.cube), ...column(where.out, where.cube), dot(o, v.right) / (t * aspect), dot(o, v.up) / t, NEAR, d0])
       // What takes the part's shadow is the part of the page its picture would have been.
       const { ox, oy, s } = frame, area = [-ox / s, -oy / s, (frame.wpx - ox) / s, (frame.hpx - oy) / s] as const
       // All of a panel is drawn in one lot: what is laid is written to the device at once, and the world's commands

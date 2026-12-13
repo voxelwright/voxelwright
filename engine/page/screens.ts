@@ -9,7 +9,7 @@
 // last pass spreads into a glow (glow.ts). A banner is cloth: lit by the day and dulled by cloud, as a wall is, and by night by a lamp of its own (`least`).
 // A screen is in tiles: one whose cells behind it are gone shows nothing, so a board broken by any tool has a hole in
 // its picture where the hole in it is (boards.ts says which).
-import { offscreen, shader, type Gpu, type Offscreen, type Target } from '../probe/gpu.ts'
+import { DEPTH, offscreen, shader, type Gpu, type Offscreen, type Target } from '../probe/gpu.ts'
 import { VELOCITY_FORMAT, type OverlayTemporal, type View } from './march.ts'
 import type { Content } from './signs.ts'
 import { paintGround, signPainter, type SignPainter, type SignWork } from './sign-paint.ts'
@@ -36,9 +36,6 @@ struct U {
 @group(0) @binding(0) var<uniform> u: U;
 @group(0) @binding(1) var picture: texture_2d<f32>;
 @group(0) @binding(2) var smooth_: sampler;
-// The far model's own depth (far.ts): one over the distance along the look, 0 where it drew nothing. A face past
-// the cells' reach is behind a far building or before it by this, as it is among the cells by the picture's depth.
-@group(0) @binding(3) var faced: texture_depth_2d;
 struct Out { @builtin(position) pos: vec4f, @location(0) uv: vec2f, @location(1) @interpolate(flat) front: f32 }
 const NEAR = 1.0;
 const FAR = 100000.0;
@@ -57,7 +54,7 @@ const FAR = 100000.0;
   // Keep x, y and w at the true point so screen alignment and far-model depth occlusion stay exact.
   let d = dot(p, u.forward);
   let dz = max(NEAR + 0.01, d - u.push);
-  let clip = vec4f(dot(p, u.right) / (u.tanHalf * u.aspect), dot(p, u.up) / u.tanHalf, FAR / (FAR - NEAR) * (1.0 - NEAR / dz) * d, d);
+  let clip = vec4f(dot(p, u.right) / (u.tanHalf * u.aspect), dot(p, u.up) / u.tanHalf, NEAR * d / dz, d);
   var out: Out;
   out.pos = vec4f(clip.x - u.ndcJitter.x * clip.w, clip.y - u.ndcJitter.y * clip.w, clip.z, clip.w);
   out.uv = vec2f(s, t);
@@ -71,12 +68,6 @@ fn evalFs(in: Out) -> vec4f {
   let dAtX = dpdx(at);
   let dAtY = dpdy(at);
   if (in.front < 0.5 && u.both == 0u) { discard; }
-  let size = textureDimensions(faced);
-  if (size.x > 1u) {
-    let behind = textureLoad(faced, min(vec2u(in.pos.xy), size - 1u), 0);
-    // (A fragment's own w is one over its distance along the look, as that depth is.)
-    if (behind > in.pos.w * 1.004) { discard; }
-  }
   let tile = min(vec2u(in.uv * vec2f(f32(u.cols), f32(u.rows))), vec2u(u.cols - 1u, u.rows - 1u));
   if (((u.mask >> (tile.y * u.cols + tile.x)) & 1u) == 0u) { discard; }
   if (u.feedMode != 0u) {
@@ -325,7 +316,6 @@ export async function screens(device: GPUDevice, format: GPUTextureFormat, paint
       { binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: {} },
       { binding: 1, visibility: GPUShaderStage.FRAGMENT, texture: {} },
       { binding: 2, visibility: GPUShaderStage.FRAGMENT, sampler: {} },
-      { binding: 3, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'depth' } },
     ],
   })
   const mipBgl = device.createBindGroupLayout({
@@ -339,14 +329,14 @@ export async function screens(device: GPUDevice, format: GPUTextureFormat, paint
       vertex: { module, entryPoint: 'vs' },
       fragment: { module, entryPoint: 'fs', targets: [{ format }] },
       primitive: { topology: 'triangle-strip', cullMode: 'none' },
-      depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' },
+      depthStencil: { format: DEPTH, depthWriteEnabled: true, depthCompare: 'greater' },
     }),
     device.createRenderPipelineAsync({
       label: 'screens-vel', layout: pipelineLayout,
       vertex: { module, entryPoint: 'vs' },
       fragment: { module, entryPoint: 'fs_vel', targets: [{ format }, { format: VELOCITY_FORMAT }] },
       primitive: { topology: 'triangle-strip', cullMode: 'none' },
-      depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' },
+      depthStencil: { format: DEPTH, depthWriteEnabled: true, depthCompare: 'greater' },
     }),
     device.createRenderPipelineAsync({
       label: 'screens-mip', layout: mipPipelineLayout,
@@ -367,12 +357,8 @@ export async function screens(device: GPUDevice, format: GPUTextureFormat, paint
   const underBinds = new WeakMap<GPUTextureView, GPUBindGroup>()
   const sampler = device.createSampler({ magFilter: 'linear', minFilter: 'linear', mipmapFilter: 'linear', maxAnisotropy: 8 })
   const nearest = device.createSampler({ magFilter: 'nearest', minFilter: 'nearest' })
-  // Where there is no far model: a depth that says nothing was drawn.
-  const nothing = device.createTexture({ size: [1, 1], format: 'depth32float', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT })
-  { const enc = device.createCommandEncoder(); enc.beginRenderPass({ colorAttachments: [], depthStencilAttachment: { view: nothing.createView(), depthClearValue: 0, depthLoadOp: 'clear', depthStoreOp: 'store' } }).end(); device.queue.submit([enc.finish()]) }
-  const none = nothing.createView()
   interface MipStep { bind: GPUBindGroup; dst: GPUTextureView }
-  interface Held extends Screen { uniforms: GPUBuffer; bind(faced: GPUTextureView, crisp: boolean): GPUBindGroup; tiles: [number, number]; both: boolean; leds: [number, number]; style: Style; tick(): void; mipsDirty: boolean; mipSteps: MipStep[] }
+  interface Held extends Screen { uniforms: GPUBuffer; bind(crisp: boolean): GPUBindGroup; tiles: [number, number]; both: boolean; leds: [number, number]; style: Style; tick(): void; mipsDirty: boolean; mipSteps: MipStep[] }
   const live = new Set<Held>()
   const block = new ArrayBuffer(176), f = new Float32Array(block), u = new Uint32Array(block)
   const recordInto = (
@@ -428,7 +414,7 @@ export async function screens(device: GPUDevice, format: GPUTextureFormat, paint
       u[38] = feed ? (feed.projection === 'scene' ? 2 : 1) : 0
       if (feed) { f[40] = feed.uvScale[0] * (feed.mirrorX ? -1 : 1); f[41] = feed.uvScale[1]; f[42] = to.size[0]; f[43] = to.size[1] }
       device.queue.writeBuffer(s.uniforms, 0, block)
-      pass.setBindGroup(0, s.bind(faced ?? none, s.crisp))
+      pass.setBindGroup(0, s.bind(s.crisp))
       pass.draw((SEGMENTS + 1) * 2)
     }
     return bound
@@ -447,12 +433,12 @@ export async function screens(device: GPUDevice, format: GPUTextureFormat, paint
         const dstView = texture.createView({ baseMipLevel: lvl, mipLevelCount: 1 })
         mipSteps.push({ bind: device.createBindGroup({ layout: mipBgl, entries: [{ binding: 0, resource: srcView }] }), dst: dstView })
       }
-      let bound: { faced: GPUTextureView; source: GPUTextureView; crisp: boolean; group: GPUBindGroup } | null = null
-      const bind = (faced: GPUTextureView, crisp: boolean) => {
+      let bound: { source: GPUTextureView; crisp: boolean; group: GPUBindGroup } | null = null
+      const bind = (crisp: boolean) => {
         const source = held.feed?.view ?? pictured
-        if (bound?.faced === faced && bound.source === source && bound.crisp === crisp) return bound.group
-        const group = device.createBindGroup({ layout: bgl, entries: [{ binding: 0, resource: { buffer: uniforms } }, { binding: 1, resource: source }, { binding: 2, resource: crisp ? nearest : sampler }, { binding: 3, resource: faced }] })
-        bound = { faced, source, crisp, group }
+        if (bound?.source === source && bound.crisp === crisp) return bound.group
+        const group = device.createBindGroup({ layout: bgl, entries: [{ binding: 0, resource: { buffer: uniforms } }, { binding: 1, resource: source }, { binding: 2, resource: crisp ? nearest : sampler }] })
+        bound = { source, crisp, group }
         return group
       }
       // The paper is kept in memory (`willReadFrequently: true`): `copyExternalImageToTexture` is then a plain copy of

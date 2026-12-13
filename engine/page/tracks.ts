@@ -1,6 +1,6 @@
 // Tire skidmarks drawn over the marched ground. Depth-tested against the scene without writing depth, with zero GPU
 // work when no marks are active. (The vehicle light pools it once had were never called, #414: removed.)
-import { shader, type Target } from '../probe/gpu.ts'
+import { DEPTH, shader, type Target } from '../probe/gpu.ts'
 import { VELOCITY_FORMAT, type OverlayTemporal, type View } from './march.ts'
 
 const SKID_CODE = /* wgsl */ `
@@ -11,7 +11,7 @@ const NEAR = 1.0;
 const FAR = 100000.0;
 @vertex fn vs(@location(0) at: vec3f, @location(1) uv: vec2f, @location(2) col: vec4f) -> Out {
   let d = dot(at, u.forward);
-  let clip = vec4f(dot(at, u.right) / (u.tanHalf * u.aspect), dot(at, u.up) / u.tanHalf, FAR / (FAR - NEAR) * (d - NEAR), d);
+  let clip = vec4f(dot(at, u.right) / (u.tanHalf * u.aspect), dot(at, u.up) / u.tanHalf, NEAR, d);
   var out: Out;
   out.pos = vec4f(clip.x - u.ndcJitter.x * clip.w, clip.y - u.ndcJitter.y * clip.w, clip.z, clip.w);
   out.uv = uv;
@@ -95,14 +95,14 @@ export async function tracks(device: GPUDevice, format: GPUTextureFormat, option
           vertex: vertexState,
           fragment: { module: skidMod, entryPoint: 'fs', targets: [colorTarget] },
           primitive: { topology: 'triangle-list', cullMode: 'none' },
-          depthStencil: { format: 'depth24plus', depthWriteEnabled: false, depthCompare: 'less' },
+          depthStencil: { format: DEPTH, depthWriteEnabled: false, depthCompare: 'greater' },
         }),
         device.createRenderPipelineAsync({
           label: 'tracks-skid-vel', layout: pipelineLayout,
           vertex: vertexState,
           fragment: { module: skidMod, entryPoint: 'fs_vel', targets: [colorTarget, { format: VELOCITY_FORMAT, writeMask: 0 }] },
           primitive: { topology: 'triangle-list', cullMode: 'none' },
-          depthStencil: { format: 'depth24plus', depthWriteEnabled: false, depthCompare: 'less' },
+          depthStencil: { format: DEPTH, depthWriteEnabled: false, depthCompare: 'greater' },
         }),
       ])
     }).then(

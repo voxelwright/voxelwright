@@ -11,7 +11,7 @@
 // smoke, never a dark shape.
 //
 // Gates are in world metres ([x, z], courses.ts); the drawing is in the renderer's 10 cm cells, relative to the eye.
-import { shader, type Target } from '../../probe/gpu.ts'
+import { DEPTH, shader, type Target } from '../../probe/gpu.ts'
 import { VELOCITY_FORMAT, type OverlayTemporal, type View } from '../march.ts'
 import type { Gate, XZ } from './courses.ts'
 import type { BeaconTargets, Race } from './race-core.ts'
@@ -270,7 +270,7 @@ const NEAR = 1.0;
 const FAR = 100000.0;
 @vertex fn vs(@location(0) at: vec3f, @location(1) uv: vec2f, @location(2) col: vec4f, @location(3) kind: f32) -> Out {
   let d = dot(at, u.forward);
-  let clip = vec4f(dot(at, u.right) / (u.tanHalf * u.aspect), dot(at, u.up) / u.tanHalf, FAR / (FAR - NEAR) * (d - NEAR), d);
+  let clip = vec4f(dot(at, u.right) / (u.tanHalf * u.aspect), dot(at, u.up) / u.tanHalf, NEAR, d);
   var out: Out;
   out.pos = vec4f(clip.x - u.ndcJitter.x * clip.w, clip.y - u.ndcJitter.y * clip.w, clip.z, clip.w);
   out.uv = uv;
@@ -349,7 +349,7 @@ export async function checkpointBeacons(device: GPUDevice, format: GPUTextureFor
   const vertex: GPUVertexState = { module: mod, entryPoint: 'vs', buffers: [{ arrayStride: VERTEX_FLOATS * 4, attributes: attrs }] }
   // Added light: colour adds to what is there; the scene's alpha is left alone.
   const colour: GPUColorTargetState = { format, blend: { color: { srcFactor: 'one', dstFactor: 'one' }, alpha: { srcFactor: 'zero', dstFactor: 'one' } } }
-  const depthStencil: GPUDepthStencilState = { format: 'depth24plus', depthWriteEnabled: false, depthCompare: 'less' }
+  const depthStencil: GPUDepthStencilState = { format: DEPTH, depthWriteEnabled: false, depthCompare: 'greater' }
   const [pipe, pipeVel] = await Promise.all([
     device.createRenderPipelineAsync({ label: 'race-beacons', layout, vertex, fragment: { module: mod, entryPoint: 'fs', targets: [colour] }, primitive: { topology: 'triangle-list', cullMode: 'none' }, depthStencil }),
     device.createRenderPipelineAsync({ label: 'race-beacons-vel', layout, vertex, fragment: { module: mod, entryPoint: 'fs_vel', targets: [colour, { format: VELOCITY_FORMAT, writeMask: 0 }] }, primitive: { topology: 'triangle-list', cullMode: 'none' }, depthStencil }),

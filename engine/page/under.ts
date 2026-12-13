@@ -4,7 +4,7 @@
 // fading as it rises off the ground and at night. One quad a thing, laid on the ground at its corners, tested
 // against the depth of what is marched, darkening what is drawn there. Its shadow cast across the street by a low sun
 // is not this: that is the body's cells in the sun's maps.
-import { shader, type Target } from '../probe/gpu.ts'
+import { DEPTH, shader, type Target } from '../probe/gpu.ts'
 import { VELOCITY_FORMAT, type OverlayTemporal, type View } from './march.ts'
 import { SHADER_PROBE_FIND_WGSL, SHADER_PROBE_STRUCTS_WGSL } from './shader-probe.ts'
 
@@ -17,7 +17,7 @@ const FAR = 100000.0;
 // A corner: where it is from the eye (the world's cells), where it is across the quad (-1 to 1), and how dark the middle is.
 @vertex fn vs(@location(0) at: vec3f, @location(1) uv: vec2f, @location(2) dark: f32) -> Out {
   let d = dot(at, u.forward);
-  let clip = vec4f(dot(at, u.right) / (u.tanHalf * u.aspect), dot(at, u.up) / u.tanHalf, FAR / (FAR - NEAR) * (d - NEAR), d);
+  let clip = vec4f(dot(at, u.right) / (u.tanHalf * u.aspect), dot(at, u.up) / u.tanHalf, NEAR, d);
   var out: Out;
   out.pos = vec4f(clip.x - u.ndcJitter.x * clip.w, clip.y - u.ndcJitter.y * clip.w, clip.z, clip.w);
   out.uv = uv;
@@ -86,14 +86,14 @@ export async function under(device: GPUDevice, format: GPUTextureFormat, options
           vertex: vertexState,
           fragment: { module, entryPoint: 'fs', targets: [colorTarget] },
           primitive: { topology: 'triangle-list' },
-          depthStencil: { format: 'depth24plus', depthWriteEnabled: false, depthCompare: 'less' },
+          depthStencil: { format: DEPTH, depthWriteEnabled: false, depthCompare: 'greater' },
         }),
         device.createRenderPipelineAsync({
           label: 'under-vel', layout: pipelineLayout,
           vertex: vertexState,
           fragment: { module, entryPoint: 'fs_vel', targets: [colorTarget, { format: VELOCITY_FORMAT, writeMask: 0 }] },
           primitive: { topology: 'triangle-list' },
-          depthStencil: { format: 'depth24plus', depthWriteEnabled: false, depthCompare: 'less' },
+          depthStencil: { format: DEPTH, depthWriteEnabled: false, depthCompare: 'greater' },
         }),
       ])
     }).then(
@@ -124,7 +124,7 @@ ${SHADER_PROBE_FIND_WGSL}
   let slot = findProbeSlot(in.pos.xy);
   if (slot < 0) { discard; }
   let zBuf = textureLoad(probeDepthTex, vec2i(in.pos.xy), 0);
-  if (in.pos.z > zBuf + 1e-3) { discard; }
+  if (in.pos.z < zBuf - max(1e-5, zBuf * 2e-2)) { discard; }
   let c = evalFs(in);
   let i = u32(slot);
   if (probeOut[i].diffuseSource.w < 1.5) {

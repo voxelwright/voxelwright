@@ -98,7 +98,8 @@ struct WallU { wallZ: f32, nearZ: f32, farZ: f32, pad: f32 }
 }
 
 @fragment fn fs() -> @builtin(frag_depth) f32 {
-  return clamp(w.farZ / (w.farZ - w.nearZ) * (1.0 - w.nearZ / max(w.wallZ, w.nearZ)), 0.0, 1.0);
+  if (w.wallZ >= w.farZ) { return 0.0; }
+  return clamp(w.nearZ / max(w.wallZ, w.nearZ), 0.0, 1.0);
 }
 `
     // Helper: decode rgba16float texture into f32 buffer on GPU (avoids JS float16 decoding errors).
@@ -334,7 +335,7 @@ fn copyHdr(@builtin(global_invocation_id) gid: vec3u) {
       // 1. Render test depth wall into depthTex.
       const wp = enc.beginRenderPass({
         colorAttachments: [],
-        depthStencilAttachment: { view: depthView, depthLoadOp: 'clear', depthStoreOp: 'store', depthClearValue: 1.0 },
+        depthStencilAttachment: { view: depthView, depthLoadOp: 'clear', depthStoreOp: 'store', depthClearValue: 0.0 },
       })
       wp.setPipeline(wallPipe); wp.setBindGroup(0, wallBG); wp.draw(3); wp.end()
 

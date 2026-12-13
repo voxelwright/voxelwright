@@ -15,7 +15,7 @@ import { createHeroFaceCoverer, hasHeroCockpit, hasHeroEngineBay, releaseWornHer
 // overlaps an active dent sphere or torn opening are split into 1-cell unit faces so bent faces meet without exploding
 // undamaged regions; pieces are frustum- and backface-culled so off-screen and back-facing quads pay nothing.
 import type { CrashOpening } from './crash-opening.ts'
-import { FAR, NEAR, shader, viewProjection, type Target } from '../probe/gpu.ts'
+import { DEPTH, FAR, NEAR, shader, viewProjection, type Target } from '../probe/gpu.ts'
 import {
   buildCrashField, CRASH_SHADING_WGSL, crashGridShown, crashSettings, crashSettingsRevision, hideCrashGrid, showCrashGrid,
   type CrashGridShown, type DeformState,
@@ -241,7 +241,7 @@ fn unfold(word: u32) -> vec3f {
   let bent = pieceCrashBend(shaped, lit);
   let world = u.pos + turned * ((bent.pos - u.com) * u.cell) - u.eye;
   let d = dot(world, u.forward);
-  let clip = vec4f(dot(world, u.right) / (u.tanHalf * u.aspect), dot(world, u.up) / u.tanHalf, FAR / (FAR - NEAR) * (d - NEAR), d);
+  let clip = vec4f(dot(world, u.right) / (u.tanHalf * u.aspect), dot(world, u.up) / u.tanHalf, NEAR, d);
   out.curClip = clip;
   out.pos = vec4f(clip.x - u.jitterX * clip.w, clip.y - u.jitterY * clip.w, clip.z, clip.w);
   let prevWorld = select(
@@ -1015,7 +1015,7 @@ fn evalSolid(in: Out) -> vec4f {
   ${probe ? `let pSlot = findProbeSlot(in.pos.xy);
   if (pSlot >= 0) {
     let zBuf = textureLoad(probeDepthTex, vec2i(in.pos.xy), 0);
-    if (abs(in.pos.z - zBuf) <= 2e-4) {
+    if (abs(in.pos.z - zBuf) <= max(1e-6, zBuf * 2e-3)) {
       let ps = u32(pSlot);
       probeOut[ps].albedoRough = vec4f(albedo, rough);
       probeOut[ps].diffuseSource = vec4f(pDiffuse, 3.0);
@@ -1336,7 +1336,7 @@ ${probe ? `fn evalProbeGlass(in: Out, front: bool) -> vec4f {
   let pSlot = findProbeSlot(in.pos.xy);
   if (pSlot >= 0) {
     let zBuf = textureLoad(probeDepthTex, vec2i(in.pos.xy), 0);
-    if (abs(in.pos.z - zBuf) <= 2e-4) {
+    if (abs(in.pos.z - zBuf) <= max(1e-6, zBuf * 2e-3)) {
       let ps = u32(pSlot);
       let m = looks.material[11];
       let prevHdr = probeOut[ps].hdrVoid.xyz;
@@ -1668,7 +1668,7 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
     },
     primitive: { topology: 'triangle-strip', cullMode: glass || near ? 'none' : 'back' },
     // The glass after everything solid: its nearest pane's depth laid (near), then tinted and lit at that depth only.
-    depthStencil: { format: 'depth24plus', depthWriteEnabled: !glass || near, depthCompare: glass && !near ? 'less-equal' : 'less' },
+    depthStencil: { format: DEPTH, depthWriteEnabled: !glass || near, depthCompare: glass && !near ? 'greater-equal' : 'greater' },
   })
   let piecesMod: GPUShaderModule | null = null
   let pipeline: GPURenderPipeline | null = null
