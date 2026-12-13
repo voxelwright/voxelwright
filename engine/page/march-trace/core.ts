@@ -1,0 +1,599 @@
+// The march through the world's cells that the visibility and reflection traces share, and the glass classes (#1603: split from march-trace.ts).
+import type { World } from '../world.ts'
+import { type TraceCodeDeps, fineCellWgsl, OCTANT_SKIP } from './common.ts'
+import { FOLIAGE_WARP_MAX_XZ, FOLIAGE_WARP_MAX_Y } from '../wind-field-wgsl.ts'
+import { DISPLAY_PANE } from '../storefront-layout.ts'
+import { UPPER_WINDOW_CI_MIN } from '../upper-window.ts'
+
+/** Shared core octree `march()` + `trace()` WGSL used by both Pass 1 (`cs_vis`) and `fs_sun`. */
+export function marchTraceCoreWgsl(world: World, deps: TraceCodeDeps, withFarModel: boolean, withThrough: boolean, withWindFoliage = false): string {
+  const fine = fineCellWgsl(deps.TRIES)
+  const marched = `var hit = march(ro, rd, t0, level0, most, wide, spread, rough, through, eyed);${
+    world.options.bricks && !deps.INLOOP ? `\n  if ((hit.kind & 64u) != 0u && !through) { hit = refine(ro, rd, hit, most, wide, spread, rough, eyed); }` : ''
+  }`
+  const windFoliageHelpers = withWindFoliage ? /* wgsl */ `
+var<private> hitFoliageMeta: f32 = 0.0;
+var<private> rayWindValid: bool = false;
+var<private> rayDisp: vec3f = vec3f(0.0);
+var<private> raySwayXZ: vec2f = vec2f(0.0);
+
+struct FoliageBrickHit {
+  hit: bool,
+  t: f32,
+  kind: u32,
+  cell: vec3i,
+  n: vec3f,
+  packed: f32,
+}
+
+fn softClampFoliage(x: f32, lim: f32) -> f32 {
+  return x / (1.0 + abs(x) / lim);
+}
+
+fn fastWave(x: f32) -> f32 {
+  let u = fract(x * 0.15915494) * 2.0 - 1.0;
+  return u * (1.0 - abs(u)) * 4.0;
+}
+
+fn initRayFoliageWind(w: vec4f, hFlex: f32, wp: vec3f, tNow: f32, tPrev: f32, warpScale: f32) {
+  let flex = hFlex * hFlex * (0.35 + 0.65 * hFlex);
+  let amp = 0.15 + 0.16 * w.a;
+  let basePhase = wp.x * 0.14 + wp.z * 0.11;
+  let yPhase = wp.y * 0.17 + 1.5707963;
+  let wx = w.x * 0.068;
+  let wz = w.z * 0.068;
+  let ph0 = tNow * 2.25 + basePhase;
+  let s0 = fastWave(ph0);
+  let c0 = fastWave(ph0 + yPhase);
+  let dx0 = softClampFoliage((wx + s0 * amp) * flex, ${FOLIAGE_WARP_MAX_XZ.toFixed(3)});
+  let dy0 = softClampFoliage((w.y * 0.032 + c0 * (0.06 + 0.06 * w.a)) * flex, ${FOLIAGE_WARP_MAX_Y.toFixed(3)});
+  let dz0 = softClampFoliage((wz + c0 * amp) * flex, ${FOLIAGE_WARP_MAX_XZ.toFixed(3)});
+  let ph1 = tPrev * 2.25 + basePhase;
+  let dx1 = softClampFoliage((wx + fastWave(ph1) * amp) * flex, ${FOLIAGE_WARP_MAX_XZ.toFixed(3)});
+  let dz1 = softClampFoliage((wz + fastWave(ph1 + yPhase) * amp) * flex, ${FOLIAGE_WARP_MAX_XZ.toFixed(3)});
+  rayDisp = vec3f(dx0, dy0, dz0) * warpScale;
+  raySwayXZ = vec2f(dx0 - dx1, dz0 - dz1) * warpScale;
+  rayWindValid = true;
+}
+
+fn fastClusterNormalRaw(qW: vec3f, enterFace: vec3f, rd: vec3f) -> vec3f {
+  let f = fract(qW) - vec3f(0.5);
+  let baseN = select(vec3f(0.0, 1.0, 0.0), enterFace, dot(enterFace, enterFace) > 0.5);
+  let raw = baseN * 0.68 + f * 0.88 + vec3f(0.0, 0.22, 0.0);
+  // Octahedral encoding is scale-invariant (n / L1(n)), avoiding SFU rsqrt entirely.
+  return raw + max(0.18 - dot(raw, -rd), 0.0) * (-rd);
+}
+
+fn traceFoliageBrick(
+  ro: vec3f,
+  rd: vec3f,
+  q0: vec3f,
+  k: vec3f,
+  ahead: vec3f,
+  toward: vec3i,
+  lvScale: f32,
+  tEnter: f32,
+  tExit: f32,
+  kLeaf: vec3i,
+  leafLo: u32,
+  leafHi: u32,
+  leafChild: u32,
+  isUniform: bool,
+  uniformKind: u32,
+  enterFace: vec3f,
+) -> FoliageBrickHit {
+  var res: FoliageBrickHit;
+  res.hit = false;
+  res.packed = 0.0;
+  // Compute 3D wind lookup + displacement ONCE per ray (wind grid cells are 2.5 m vs 0.4 m leaf bricks).
+  if (!rayWindValid) {
+    let pMid = ro + rd * (tEnter + max(tExit - tEnter, 0.02) * 0.5);
+    let hGnd = max(pMid.y - windU.foliageParams.w, 0.0);
+    var hFlex = smoothstep(14.0, 52.0, hGnd);
+    if (hGnd > 10.0) { hFlex = max(hFlex, 0.22); }
+    initRayFoliageWind(sampleWindField(pMid), hFlex, pMid + windU.phaseBurst.xyz, windU.invSpanTime.w, windU.foliageParams.z, windU.foliageParams.x);
+  }
+  let disp = rayDisp;
+  let swayDeltaXZ = raySwayXZ;
+
+  let bMin = kLeaf * 4;
+  let bMax = bMin + vec3i(3);
+  let q0w = q0 - disp;
+  if (isUniform) {
+    // Solid interior 4x4x4 foliage brick: exact sub-millimeter warped hit in O(1), zero loop.
+    let qW = q0w + rd * (tEnter * lvScale);
+    let cW = clamp(vec3i(floor(qW)), bMin, bMax);
+    let clusterN = fastClusterNormalRaw(qW, enterFace, rd);
+    res.hit = true;
+    res.t = tEnter;
+    res.kind = uniformKind;
+    res.cell = cW;
+    res.n = enterFace;
+    res.packed = packFoliageMeta(clusterN, swayDeltaXZ);
+    work++;
+  } else {
+    // Exact shifted-origin 4x4x4 integer DDA in warped brick space (max 4+3+3=10 diagonal steps, 1 pool[] read on leaf hit).
+    var tCur = tEnter;
+    var face = enterFace;
+    var cell = clamp(vec3i(floor(q0w + rd * (tEnter * lvScale))), bMin, bMax);
+    var side = ((vec3f(cell) + ahead) - q0w) * k;
+    let each = abs(k);
+    for (var step = 0u; step < 10u; step++) {
+      let cc = vec3u(cell - bMin);
+      let bit = cc.x + 4u * cc.z + 16u * cc.y;
+      if (has(leafLo, leafHi, bit)) {
+        let nth = before(leafLo, leafHi, bit);
+        let kW = (pool[leafChild + (nth >> 1u)] >> (16u * (nth & 1u))) & 0xffffu;
+        if ((kW & 15u) == 13u) {
+          let qW = q0w + rd * (tCur * lvScale);
+          let clusterN = fastClusterNormalRaw(qW, face, rd);
+          res.hit = true;
+          res.t = tCur;
+          res.kind = kW;
+          res.cell = cell;
+          res.n = face;
+          res.packed = packFoliageMeta(clusterN, swayDeltaXZ);
+          break;
+        }
+      }
+      if (side.x <= side.y && side.x <= side.z) {
+        tCur = side.x; side.x += each.x; cell.x += toward.x; face = vec3f(-f32(toward.x), 0.0, 0.0);
+      } else if (side.y <= side.z) {
+        tCur = side.y; side.y += each.y; cell.y += toward.y; face = vec3f(0.0, -f32(toward.y), 0.0);
+      } else {
+        tCur = side.z; side.z += each.z; cell.z += toward.z; face = vec3f(0.0, 0.0, -f32(toward.z));
+      }
+      work++;
+      if (tCur >= tExit || any((cell >> vec3u(2u)) != kLeaf)) { break; }
+    }
+    if (!res.hit) {
+      // Exact unwarped rigid-voxel fallback DDA reusing tCur/face/cell/side VGPRs so thin branches inside mixed bricks never get holes (#1597).
+      tCur = tEnter;
+      face = enterFace;
+      cell = clamp(vec3i(floor(q0 + rd * (tEnter * lvScale))), bMin, bMax);
+      side = ((vec3f(cell) + ahead) - q0) * k;
+      for (var stepR = 0u; stepR < 10u; stepR++) {
+        let ccR = vec3u(cell - bMin);
+        let bitR = ccR.x + 4u * ccR.z + 16u * ccR.y;
+        if (has(leafLo, leafHi, bitR)) {
+          let nthR = before(leafLo, leafHi, bitR);
+          let rawKind = (pool[leafChild + (nthR >> 1u)] >> (16u * (nthR & 1u))) & 0xffffu;
+          if ((rawKind & 15u) != 13u) {
+            res.hit = true;
+            res.t = tCur;
+            res.kind = rawKind;
+            res.cell = cell;
+            res.n = face;
+            res.packed = 0.0;
+            break;
+          }
+        }
+        if (side.x <= side.y && side.x <= side.z) {
+          tCur = side.x; side.x += each.x; cell.x += toward.x; face = vec3f(-f32(toward.x), 0.0, 0.0);
+        } else if (side.y <= side.z) {
+          tCur = side.y; side.y += each.y; cell.y += toward.y; face = vec3f(0.0, -f32(toward.y), 0.0);
+        } else {
+          tCur = side.z; side.z += each.z; cell.z += toward.z; face = vec3f(0.0, 0.0, -f32(toward.z));
+        }
+        work++;
+        if (tCur >= tExit || any((cell >> vec3u(2u)) != kLeaf)) { break; }
+      }
+    }
+  }
+  return res;
+}
+` : ''
+  return /* wgsl */ `${windFoliageHelpers}
+${withFarModel ? `
+${deps.HANDOVER}
+${deps.EDITED('looks.edits')}
+fn farHeld(p: vec3f) -> bool {
+  let t = vec2i(floor((p.xz - looks.far.xy) / looks.far.z));
+  if (any(t < vec2i(0)) || any(t >= vec2i(64))) { return false; }
+  let bit = u32(t.y * 64 + t.x);
+  let word = bit >> 5u;
+  return ((looks.cover[word >> 2u][word & 3u] >> (bit & 31u)) & 1u) != 0u;
+}
+fn beforeBox(next: f32, lo: vec4f, hi: vec4f, ro: vec3f, inv: vec3f, t: f32) -> f32 {
+  if (hi.w <= 0.0) { return next; }
+  let m = meet(lo.xyz, hi.xyz, ro, inv);
+  let enter = max(m.near.x, max(m.near.y, m.near.z));
+  return select(next, enter, enter > t && enter < min(next, m.leave));
+}
+fn farExit(ro: vec3f, rd: vec3f, inv: vec3f, p: vec3f, t: f32) -> f32 {
+  let tile = floor((p.xz - looks.far.xy) / looks.far.z);
+  let sides = looks.far.xy + (tile + vec2f(rd.xz > vec2f(0.0))) * looks.far.z;
+  let ends = (sides - ro.xz) * inv.xz;
+  var next = min(ends.x, ends.y);
+  for (var i = 0u; i < ${deps.EDITS}u; i++) {
+    next = beforeBox(next, looks.edits[2u * i], looks.edits[2u * i + 1u], ro, inv, t);
+  }
+  if (t < looks.far.w) {
+    let d = ro.xz - looks.wedge.xy;
+    for (var i = 0u; i < 2u; i++) {
+      let normal = vec2f(cos(looks.bear[i]), sin(looks.bear[i]));
+      let along = dot(rd.xz, normal);
+      if (abs(along) > 1e-8) {
+        let cross = -dot(d, normal) / along;
+        if (cross > t) { next = min(next, cross); }
+      }
+    }
+    let a = dot(rd.xz, rd.xz);
+    let b = dot(d, rd.xz);
+    let c = dot(d, d) - looks.wedge.z * looks.wedge.z;
+    let leave = (-b + sqrt(max(0.0, b * b - a * c))) / a;
+    next = min(next, max(t, leave));
+    next = beforeBox(next, looks.keep0, looks.keep1, ro, inv, t);
+  }
+  return next;
+}
+` : ''}
+// (#704) Whether the 2 x 2 x 2 of a node's children that child \`cc\` (0 to 3 each way) is in holds nothing: its
+// eight bits are one pattern in one word of the mask (a child's bit is x + 4z + 16y), so a ray in an empty child
+// steps over two at once where it would have met the same nothing in two or three steps.
+const OCTANT_SKIP: bool = ${OCTANT_SKIP ? 'true' : 'false'};
+fn emptyOctant(lo: u32, hi: u32, cc: vec3u) -> bool {
+  let at = (cc.x & 2u) + 4u * (cc.z & 2u) + 16u * (cc.y & 2u);
+  return (select(lo, hi, at >= 32u) & (0x00330033u << (at & 31u))) == 0u;
+}
+fn march(ro: vec3f, rd: vec3f, t0: f32, level0: u32, most: u32, wide: f32, spread: f32, rough: bool, through: bool, eyed: bool) -> Hit {
+  var hit: Hit;
+  hit.t = -1.0;
+  let inv = 1.0 / rd;
+  let negSign = -sign(rd);
+  let ahead = max(sign(rd), vec3f(0.0));
+  let toward = vec3i(sign(rd));
+  var t = t0;
+  var n = vec3f(0.0);
+  var L = level0;
+  let plain = (g.flags & 64u) != 0u;
+  var have = 0u;
+  var held = vec3i(0);
+  var supAt = 0xffffffffu;
+  var supLo = 0u; var supHi = 0u;
+  var entry = 0u; var rootLo = 0u; var rootHi = 0u; var rootChild = 0u;
+  var midLo = 0u; var midHi = 0u; var midChild = 0u;
+  ${withWindFoliage ? 'hitFoliageMeta = 0.0; rayWindValid = false;' : ''}
+  var lvScale = 1.0;
+  var lvCellY = 0;
+  var lvWrap = vec3u(0u);
+  var q0 = vec3f(0.0);
+  var rdS = vec3f(0.0);
+  var k = vec3f(0.0);
+  var eps = 0.0;
+  var leaveAt = 0.0;
+  var last = vec3i(0);
+  var fresh = true;
+  ${withFarModel ? 'var skipping = false;' : ''}
+  for (var i = 0u; i < most; i++) {
+    work++;
+    if (fresh) {
+      if (L >= g.levels) { break; }
+      let lv = g.level[L];
+      lvScale = lv.scale;
+      lvCellY = lv.cells.y;
+      lvWrap = lv.wrap;
+      q0 = (ro - lv.boxMin) * lvScale;
+      rdS = rd * lvScale;
+      k = inv / lvScale;
+      eps = 0.002 / lvScale;
+      last = vec3i(lv.boxSize) - 1;
+      let a = -q0 * k;
+      let b = (lv.boxSize - q0) * k;
+      let near = min(a, b);
+      let far = max(a, b);
+      let comeAt = max(near.x, max(near.y, near.z));
+      leaveAt = min(far.x, min(far.y, far.z));
+      var roof = lv.roof;
+      if (eyed) { roof = lv.roofs[u32(rd.x > 0.0) + 2u * u32(rd.z > 0.0)]; }
+      let seaOut = select(1e30, (g.sea - ro.y) * inv.y, rd.y > 0.0 && ro.y < g.sea && !through);
+      if (t >= seaOut) { break; }
+      if (rd.y > 0.0 && !plain) { leaveAt = min(leaveAt, (roof - ro.y) * inv.y); }
+      if (rd.y < 0.0 && ro.y > g.sea && !through) { leaveAt = min(leaveAt, (g.sea - ro.y) * inv.y); }
+      if (rd.y > 0.0 && ro.y < g.sea && !through) { leaveAt = min(leaveAt, seaOut); }
+      have = 0u;
+      supAt = 0xffffffffu;
+      fresh = false;
+      if (comeAt > t || leaveAt <= t) { if (t >= seaOut) { break; } L += select(1u, 2u, rough && L > level0); fresh = true; continue; }
+      if (rd.y < 0.0 && ro.y + rd.y * t > roof && !plain) {
+        let roofT = (roof - ro.y) * inv.y;
+        if (roofT < leaveAt) { n = vec3f(0.0, 1.0, 0.0); }
+        t = min(roofT, leaveAt) + eps;
+      }
+    }
+    if (t >= leaveAt) { if (rd.y > 0.0 && ro.y < g.sea && !through && t >= (g.sea - ro.y) * inv.y) { break; } L += select(1u, 2u, rough && L > level0); fresh = true; continue; }
+    var size = 0;
+    var low = vec3i(0);
+    var kind = 0u;
+    var cell = vec3i(0);
+    ${withFarModel ? 'if (!FAR_MODEL || !skipping) {' : ''}
+    let q = q0 + rdS * t;
+    let c = clamp(vec3i(floor(q)), vec3i(0), last);
+    let moved = c ^ held;
+    let apart = u32(moved.x | moved.y | moved.z);
+    if (apart >= 64u) { have = 0u; } else if (apart >= 16u) { have = min(have, 1u); } else if (apart >= 4u) { have = min(have, 2u); }
+    held = c;
+    let width = (wide + spread * t) * lvScale;
+    low = c;
+    if (have == 0u) {
+      let kSec = c >> vec3u(6u);
+      let w = (vec3u(kSec) + lvWrap) & (GRID - 1u);
+      let base = L * STRIDE;
+      let sup = w >> vec3u(2u);
+      if (!plain) {
+        var roofTop = f32(bitcast<i32>(top[base + BLOCK_ROOFS + sup.x + (GRID.x >> 2u) * sup.z]) - lvCellY);
+        var across = 256.0;
+        var corner = vec2f((kSec.xz - vec2i(w.xz & vec2u(3u))) * 64);
+        if (q.y <= roofTop) {
+          roofTop = f32(bitcast<i32>(top[base + ROOFS + w.x + GRID.x * w.z]) - lvCellY);
+          across = 64.0;
+          corner = vec2f(kSec.xz * 64);
+        }
+        if (q.y > roofTop) {
+          let o = ((corner + ahead.xz * across) - q0.xz) * k.xz;
+          let leave = min(o.x, o.y);
+          if (q0.y + rdS.y * leave > roofTop) {
+            n = negSign * vec3f(f32(o.x <= leave), 0.0, f32(o.y <= leave));
+            t = min(max(leave, t), leaveAt) + eps;
+            continue;
+          }
+          let down = (roofTop - q0.y) * k.y;
+          if (down > t) {
+            n = vec3f(0.0, 1.0, 0.0);
+            t = down + eps;
+            continue;
+          }
+        }
+      }
+      let at = base + SLOTS + 2u * (sup.x + (GRID.x >> 2u) * (sup.z + (GRID.z >> 2u) * sup.y));
+      if (at != supAt) { supAt = at; supLo = top[at]; supHi = top[at + 1u]; }
+      if ((supLo | supHi) == 0u && !plain) {
+        size = 256;
+        low = (kSec - vec3i(w & vec3u(3u))) * 64;
+      } else if (!has(supLo, supHi, (w.x & 3u) + 4u * (w.z & 3u) + 16u * (w.y & 3u))) {
+        size = 64;
+        low = kSec * 64;
+        if (OCTANT_SKIP && !plain && emptyOctant(supLo, supHi, w & vec3u(3u))) { size = 128; low = (kSec - vec3i(w & vec3u(1u))) * 64; }
+      } else {
+        entry = top[base + w.x + GRID.x * (w.z + GRID.z * w.y)];
+        if ((entry & UNIFORM) != 0u) {
+          kind = (entry & 0xffffu) | 0x10000u;
+          size = 64;
+          low = kSec * 64;
+        } else {
+          let info = pool[entry + 3u];
+          let child = pool[entry + 2u];
+          let m = meet(vec3f(kSec * 64 + vec3i((vec3u(info) >> vec3u(16u, 20u, 24u)) & vec3u(15u)) * 4), vec3f(kSec * 64 + vec3i(((vec3u(child) >> vec3u(20u, 24u, 28u)) & vec3u(15u)) + 1u) * 4), q0, k);
+          let enter = max(m.near.x, max(m.near.y, m.near.z));
+          if (m.leave <= max(enter, t)) {
+            size = 64;
+            low = kSec * 64;
+          } else if (width > 64.0) {
+            kind = (info & 0xffffu) | 0x10000u;
+            size = 64;
+            low = kSec * 64;
+          } else {
+            rootLo = pool[entry]; rootHi = pool[entry + 1u]; rootChild = entry + (child & 0xfffffu);
+            have = 1u;
+            if (enter > t) {
+              n = negSign * vec3f(m.near >= vec3f(enter));
+              t = enter + eps;
+              continue;
+            }
+          }
+        }
+      }
+    }
+    if (have == 1u) {
+      let kMid = c >> vec3u(4u);
+      let cc = vec3u(kMid) & vec3u(3u);
+      let bit = cc.x + 4u * cc.z + 16u * cc.y;
+      if (!has(rootLo, rootHi, bit)) {
+        size = 16;
+        low = kMid * 16;
+        if (OCTANT_SKIP && !plain && emptyOctant(rootLo, rootHi, cc)) { size = 32; low = (kMid & vec3i(-2)) * 16; }
+      } else {
+        let node = rootChild + 4u * before(rootLo, rootHi, bit);
+        let info = pool[node + 3u];
+        let child = pool[node + 2u];
+        let m = meet(vec3f(kMid * 16 + vec3i((vec3u(info) >> vec3u(16u, 20u, 24u)) & vec3u(15u))), vec3f(kMid * 16 + vec3i(((vec3u(child) >> vec3u(20u, 24u, 28u)) & vec3u(15u)) + 1u)), q0, k);
+        let enter = max(m.near.x, max(m.near.y, m.near.z));
+        if (m.leave <= max(enter, t)) {
+          size = 16;
+          low = kMid * 16;
+        } else if ((info & UNIFORM) != 0u || width > 16.0) {
+          kind = (info & 0xffffu) | 0x10000u;
+          size = 16;
+          low = kMid * 16;
+        } else {
+          midLo = pool[node]; midHi = pool[node + 1u]; midChild = entry + (child & 0xfffffu);
+          have = 2u;
+          if (enter > t) {
+            n = negSign * vec3f(m.near >= vec3f(enter));
+            t = enter + eps;
+            continue;
+          }
+        }
+      }
+    }
+    cell = c;
+    if (have == 2u && size == 0 && kind == 0u) {
+      let kLeaf = c >> vec3u(2u);
+      let cc = vec3u(kLeaf) & vec3u(3u);
+      let bit = cc.x + 4u * cc.z + 16u * cc.y;
+      if (!has(midLo, midHi, bit)) {
+        size = 4;
+        low = kLeaf * 4;
+        if (OCTANT_SKIP && !plain && emptyOctant(midLo, midHi, cc)) { size = 8; low = (kLeaf & vec3i(-2)) * 4; }
+      } else {
+        let node = midChild + 4u * before(midLo, midHi, bit);
+        let info = pool[node + 3u];
+        let m = meet(vec3f(kLeaf * 4 + vec3i((vec3u(info) >> vec3u(16u, 18u, 20u)) & vec3u(3u))), vec3f(kLeaf * 4 + vec3i(((vec3u(info) >> vec3u(22u, 24u, 26u)) & vec3u(3u)) + 1u)), q0, k);
+        let enter = max(m.near.x, max(m.near.y, m.near.z));
+        ${withWindFoliage ? `let isFoliageBrick = USE_FOLIAGE_WARP && L == 0u && !through && !plain && (g.flags & 16u) == 0u && windU.foliageParams.x > 0.01 && t < windU.foliageParams.y && (info & 15u) == 13u && width <= 2.5;
+        if (isFoliageBrick) {
+          let isUni = (info & UNIFORM) != 0u;
+          var bEnter = max(enter, t);
+          var bExit = min(m.leave, leaveAt);
+          var bmNear = m.near;
+          if (!isUni && bExit <= bEnter + 1e-4) {
+            let bMin4 = vec3f(kLeaf * 4);
+            let bm = meet(bMin4, bMin4 + vec3f(4.0), q0, k);
+            bEnter = max(max(bm.near.x, max(bm.near.y, bm.near.z)), t);
+            bExit = min(bm.leave, leaveAt);
+            bmNear = bm.near;
+          }
+          if (bExit > bEnter + 1e-4) {
+            let enterF = select(n, negSign * vec3f(bmNear >= vec3f(bEnter - 1e-4)), bEnter > t + 1e-4);
+            var fLo = 0xffffffffu;
+            var fHi = 0xffffffffu;
+            var fCh = 0u;
+            if (!isUni) {
+              fLo = pool[node];
+              fHi = pool[node + 1u];
+              fCh = entry + pool[node + 2u];
+            }
+            let fh = traceFoliageBrick(ro, rd, q0, k, ahead, toward, lvScale, bEnter, bExit, kLeaf, fLo, fHi, fCh, isUni, info & 0xffffu, enterF);
+            if (fh.hit) {
+              hitFoliageMeta = fh.packed;
+              hit.t = fh.t;
+              hit.kind = fh.kind;
+              hit.n = fh.n;
+              hit.level = L;
+              hit.cell = fh.cell + g.level[L].cells;
+              break;
+            }
+          }
+          size = 4;
+          low = kLeaf * 4;
+        } else ` : ''}if (m.leave <= max(enter, t)) {
+          size = 4;
+          low = kLeaf * 4;
+        } else if ((info & UNIFORM) != 0u || width > 4.0) {
+          kind = (info & 0xffffu) | 0x10000u;
+          size = 4;
+          low = kLeaf * 4;
+        } else {
+          if (enter > t) {
+            n = negSign * vec3f(m.near >= vec3f(enter));
+            t = enter + eps;
+            if (t >= leaveAt) { continue; }
+            cell = clamp(vec3i(floor(q0 + rdS * t)), kLeaf * 4, kLeaf * 4 + 3);
+          }
+          let leafLo = pool[node];
+          let leafHi = pool[node + 1u];
+          let leafChild = entry + pool[node + 2u];
+          var side = ((vec3f(cell) + ahead) - q0) * k;
+          let each = abs(k);
+          loop {
+            let lcc = vec3u(cell) & vec3u(3u);
+            let lbit = lcc.x + 4u * lcc.z + 16u * lcc.y;
+            let full = has(leafLo, leafHi, lbit);
+            if (full && !through) {
+              let nth = before(leafLo, leafHi, lbit);
+              kind = ((pool[leafChild + (nth >> 1u)] >> (16u * (nth & 1u))) & 0xffffu) | 0x10000u;
+              ${world.options.bricks && deps.INLOOP ? fine.BLOCK : 'break;'}
+            }
+            if (side.x <= side.y && side.x <= side.z) {
+              t = side.x; side.x += each.x; cell.x += toward.x; n = vec3f(-f32(toward.x), 0.0, 0.0);
+            } else if (side.y <= side.z) {
+              t = side.y; side.y += each.y; cell.y += toward.y; n = vec3f(0.0, -f32(toward.y), 0.0);
+            } else {
+              t = side.z; side.z += each.z; cell.z += toward.z; n = vec3f(0.0, 0.0, -f32(toward.z));
+            }
+            ${withThrough ? `if (full${world.options.bricks && deps.INLOOP ? ' && through' : ''}) {
+              let nth = before(leafLo, leafHi, lbit);
+              let kv = (pool[leafChild + (nth >> 1u)] >> (16u * (nth & 1u))) & 0xffffu;
+              if (((kv & 15u) != 11u || L > 1u) && ((kv & 79u) != 76u || L > 2u)) { hit.t = t; hit.kind = 1u; }
+            }` : ''}
+            if (any((cell >> vec3u(2u)) != kLeaf)) { break; }
+            work++;
+          }
+          if (kind == 0u) { t += eps; continue; }
+        }
+      }
+    }
+    ${withFarModel ? '}' : ''}
+    if (${withFarModel ? '((FAR_MODEL && skipping) || kind != 0u)' : 'kind != 0u'} && !through) {
+      ${withFarModel ? `if (FAR_MODEL && eyed && looks.far.w > 0.0 && all(ro == g.eye)) {
+        let p = ro + rd * (t + 0.25 * eps);
+        let baseReach = select(reachAt(p, looks.far.w, looks.wedge, looks.bear, looks.keep0, looks.keep1), looks.far.w, (g.flags & 256u) != 0u);
+        let reach = select(baseReach, ditherReach(baseReach, visPx), !plain && (g.flags & 256u) == 0u && ditherOn);
+        if (t > reach && farHeld(p) && !edited(p)) {
+          let next = farExit(ro, rd, inv, p, t);
+          if (next <= t) { hit.t = -1.0; hit.left = true; break; }
+          t = next + eps;
+          skipping = true;
+          have = 0u;
+          continue;
+        }
+      }
+      if (FAR_MODEL && skipping) { skipping = false; continue; }` : ''}
+      hit.t = t;
+      hit.kind = kind & 0xffffu;
+      hit.n = n;
+      hit.level = L;
+      hit.cell = cell + g.level[L].cells;
+      break;
+    }
+    let out = ((vec3f(low) + ahead * f32(size)) - q0) * k;
+    let next = min(out.x, min(out.y, out.z));
+    ${withThrough ? `if (kind != 0u && (((kind & 15u) != 11u || L > 1u) && ((kind & 79u) != 76u || L > 2u))) { hit.t = max(next, t); hit.kind = kind & 0xffffu; }` : ''}
+    n = negSign * vec3f(out <= vec3f(next));
+    t = min(max(next, t), leaveAt) + eps;
+  }
+  if (hit.t < 0.0 && !hit.left) {
+    hit.level = min(L, g.levels - 1u);
+    hit.left = L >= g.levels;
+  }
+  return hit;
+}
+${world.options.bricks || world.options.fineSun ? fine.FINER + (world.options.bricks && !deps.INLOOP ? fine.REFINE : '') : ''}
+fn trace(ro: vec3f, rd: vec3f, t0: f32, level0: u32, most: u32, wide: f32, spread: f32, rough: bool, through: bool, eyed: bool) -> Hit {
+  ${marched}
+  if (through || rd.y >= 0.0 || ro.y <= g.sea) { return hit; }
+  let t = (g.sea - ro.y) / rd.y;
+  if (hit.t >= 0.0 && hit.t <= t) { return hit; }
+  let p = ro + rd * t;
+  var L = g.levels;
+  for (var k = level0; k < g.levels; k++) {
+    let q = (p.xz - g.level[k].boxMin.xz) * g.level[k].scale;
+    if (all(q >= vec2f(0.0)) && all(q < g.level[k].boxSize.xz)) { L = k; break; }
+  }
+  if (L == g.levels || (hit.t < 0.0 && !hit.left)) { return hit; }
+  let lv = g.level[L];
+  hit.t = t;
+  hit.kind = 5u;
+  hit.n = vec3f(0.0, 1.0, 0.0);
+  hit.level = L;
+  hit.cell = vec3i(floor((p - lv.boxMin) * lv.scale - vec3f(0.0, 0.5, 0.0))) + lv.cells;
+  return hit;
+}
+`
+}
+// Used by visibility, primary and both reflection passes. Packed visibility
+// also carries face and level above the low 16 bits of the cell.
+export function glassClassWgsl(stock: boolean): string {
+  return /* wgsl */ `
+fn displayPane(kind: u32) -> bool {
+  return ${stock ? `(kind & 65535u) == ${DISPLAY_PANE}u` : 'false'};
+}
+fn glassStock(kind: u32) -> bool {
+  ${stock ? `let ci = (kind >> 8u) & 255u;
+  return (kind & 15u) == 11u && (kind & 128u) != 0u && ci >= 16u && ci < 248u;` : 'return false;'}
+}
+fn windowGlass(kind: u32) -> bool {
+  return (kind & 15u) == 11u && !glassStock(kind);
+}
+`
+}
+export const SASH_GAP_WGSL = /* wgsl */ `
+fn sashGap(first: u32, second: u32, delta: vec3i) -> f32 {
+  // Diagonal steps share an edge or corner. Separate parallel sheets
+  // with a cell of air between them are at least two cells apart.
+  let step = abs(delta);
+  let sameSash = ((first >> 8u) & 255u) >= ${UPPER_WINDOW_CI_MIN}u && second == first
+    && step.x == 1 && step.z == 1 && step.y <= 1;
+  return select(0.01, 1.5, sameSash);
+}
+`

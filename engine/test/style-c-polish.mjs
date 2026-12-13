@@ -16,8 +16,9 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import { SHADE_EXTRA_WGSL, STYLE_C_WATER_NORMAL_WGSL, STYLE_C_WATER_REFL } from '../page/march-shade-wgsl.ts'
+import { readSource } from './lib/page-source.mjs'
 
-const read = (p) => readFileSync(new URL(p, import.meta.url), 'utf8')
+const read = (p) => readSource(new URL(p, import.meta.url), 'utf8')
 const water = STYLE_C_WATER_NORMAL_WGSL.replace(/\/\/[^\n]*/g, '')
 const shadeSrc = read('../page/march-shade.ts')
 const traceSrc = read('../page/march-trace.ts')

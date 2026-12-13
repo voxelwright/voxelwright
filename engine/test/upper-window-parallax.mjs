@@ -18,6 +18,7 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { start } from './kit.mjs'
+import { readSource } from './lib/page-source.mjs'
 
 const capIdx = process.argv.indexOf('--capture')
 const captureDir = capIdx >= 0 ? process.argv[capIdx + 1] : null
@@ -27,9 +28,9 @@ const { url, page: openPage, check, failures, finish } = await start()
 
 try {
   // ── 1. Static single-site, WALL_PLANE parity & WebGPU core-minimum binding guards ──
-  const marchShadeSrc = readFileSync(new URL('../page/march-shade.ts', import.meta.url), 'utf8')
-  const marchTraceSrc = readFileSync(new URL('../page/march-trace.ts', import.meta.url), 'utf8')
-  const marchSrc = readFileSync(new URL('../page/march.ts', import.meta.url), 'utf8')
+  const marchShadeSrc = readSource(new URL('../page/march-shade.ts', import.meta.url), 'utf8')
+  const marchTraceSrc = readSource(new URL('../page/march-trace.ts', import.meta.url), 'utf8')
+  const marchSrc = readSource(new URL('../page/march.ts', import.meta.url), 'utf8')
   const wallSurfSrc = readFileSync(new URL('../page/wall-surface.ts', import.meta.url), 'utf8')
   const wallRustSrc = readFileSync(new URL('../core/src/bay/wall_planes.rs', import.meta.url), 'utf8')
 
@@ -48,7 +49,7 @@ try {
   const countFragLayoutBindings = () => {
     let textures = 0, storages = 0, uniforms = 0
     for (const name of ['shadeLayout0', 'shadeLayout1', 'shadeLayout2', 'shadeLayout3']) {
-      const m = marchSrc.match(new RegExp(`const\\s+${name}\\s*=\\s*device\\.createBindGroupLayout\\(\\{([\\s\\S]*?)\\n\\s*\\}\\)`))
+      const m = marchSrc.match(new RegExp(`(?:const\\s+|st\\.)${name}\\s*=\\s*(?:st\\.)?device\\.createBindGroupLayout\\(\\{([\\s\\S]*?)\\n\\s*\\}\\)`))
       check(Boolean(m), `found ${name} bindGroupLayout in march.ts`)
       if (!m) continue
       for (const line of m[1].split('\n')) {

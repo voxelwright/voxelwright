@@ -7,8 +7,9 @@ import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import { SIDE, World } from '../page/world.ts'
 import { setStreetMesh, STREET_MESH_CONSTRAINED_DIST, STREET_MESH_DIST, STREET_MESH_HYSTERESIS, streetMeshWanted } from '../page/street-mesh.ts'
+import { readSource } from './lib/page-source.mjs'
 
-const read = (rel) => readFileSync(new URL(rel, import.meta.url), 'utf8')
+const read = (rel) => readSource(new URL(rel, import.meta.url), 'utf8')
 
 test('sleeping mesh cars default on for all devices (160 m unconstrained, 100 m constrained iOS/iPadOS/mobile) with hysteresis', () => {
   const mainSrc = read('../../games/voxels-world/places/sf/main.ts')

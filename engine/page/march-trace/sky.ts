@@ -1,0 +1,239 @@
+// The sky column and rain puddles the traces read (#1603: split from march-trace.ts).
+import { ROAD_WATER } from '../road-runoff.ts'
+
+/**
+ * Shared WGSL helpers for physically dry rain shadows (vertical 64-tree sky visibility),
+ * world-locked rainwater puddles + animated concentric raindrop ripples on upward horizontal faces (`faceIdx == 3`),
+ * and 2x2 Bayer / R2-rotated GGX microfacet reflection lobe sampling (#601).
+ * Shared between `reflCode` (`march-trace.ts`) and `shadeCode` (`march-shade.ts`) so one rule owns both paths.
+ */
+export const SKY_COLUMN = /* wgsl */ `
+fn verticalSkyColumn(p: vec3f, level0: u32) -> f32 {
+  var vis = 1.0;
+  var L = level0;
+  let maxL = min(g.levels, 3u);
+  var yOff = 0.25 / g.level[min(level0, g.levels - 1u)].scale;
+  for (var iter = 0u; iter < 28u; iter++) {
+    if (L >= maxL || yOff >= 320.0) { break; }
+    let lvScale = g.level[L].scale;
+    let lvBoxMin = g.level[L].boxMin;
+    let pTest = vec3f(p.x, p.y + yOff, p.z);
+    let q = (pTest - lvBoxMin) * lvScale;
+    let c = vec3i(floor(q));
+    if (any(c < vec3i(0)) || any(c >= vec3i(g.level[L].boxSize))) {
+      L += 1u;
+      continue;
+    }
+    let kSec = c >> vec3u(6u);
+    let w = (vec3u(kSec) + g.level[L].wrap) & (GRID - 1u);
+    let base = L * STRIDE;
+    let roofTop = bitcast<i32>(top[base + ROOFS + w.x + GRID.x * w.z]) - g.level[L].cells.y;
+    if (c.y >= roofTop) {
+      L += 1u;
+      continue;
+    }
+    let sup = w >> vec3u(2u);
+    let at = base + SLOTS + 2u * (sup.x + (GRID.x >> 2u) * (sup.z + (GRID.z >> 2u) * sup.y));
+    let supLo = top[at];
+    let supHi = top[at + 1u];
+    var nextCellY = (kSec.y + 1) * 64;
+    if ((supLo | supHi) == 0u) {
+      let supY = (kSec.y - i32(w.y & 3u) + 4) * 64;
+      nextCellY = max(nextCellY, supY);
+    } else if (has(supLo, supHi, (w.x & 3u) + 4u * (w.z & 3u) + 16u * (w.y & 3u))) {
+      let entry = top[base + w.x + GRID.x * (w.z + GRID.z * w.y)];
+      if ((entry & UNIFORM) != 0u) {
+        let st = entry & 15u;
+        if (st != 0u) {
+          if (st == 13u) { vis = min(vis, 0.18); }
+          else { vis = 0.0; break; }
+        }
+      } else {
+        let rootLo = pool[entry];
+        let rootHi = pool[entry + 1u];
+        let rootChild = entry + (pool[entry + 2u] & 0xfffffu);
+        let kMid = c >> vec3u(4u);
+        let cm = vec3u(kMid) & vec3u(3u);
+        let mbit = cm.x + 4u * cm.z + 16u * cm.y;
+        nextCellY = (kMid.y + 1) * 16;
+        if (has(rootLo, rootHi, mbit)) {
+          let mNode = rootChild + 4u * before(rootLo, rootHi, mbit);
+          let mInfo = pool[mNode + 3u];
+          if ((mInfo & UNIFORM) != 0u) {
+            let st = mInfo & 15u;
+            if (st != 0u) {
+              if (st == 13u) { vis = min(vis, 0.18); }
+              else { vis = 0.0; break; }
+            }
+          } else {
+            let midLo = pool[mNode];
+            let midHi = pool[mNode + 1u];
+            let midChild = entry + (pool[mNode + 2u] & 0xfffffu);
+            let kLeaf = c >> vec3u(2u);
+            let cl = vec3u(kLeaf) & vec3u(3u);
+            let lbit = cl.x + 4u * cl.z + 16u * cl.y;
+            nextCellY = (kLeaf.y + 1) * 4;
+            if (has(midLo, midHi, lbit)) {
+              let lNode = midChild + 4u * before(midLo, midHi, lbit);
+              let lInfo = pool[lNode + 3u];
+              if ((lInfo & UNIFORM) != 0u) {
+                let st = lInfo & 15u;
+                if (st != 0u) {
+                  if (st == 13u) { vis = min(vis, 0.18); }
+                  else { vis = 0.0; break; }
+                }
+              } else {
+                let leafLo = pool[lNode];
+                let leafHi = pool[lNode + 1u];
+                let leafKinds = entry + pool[lNode + 2u];
+                let ccx = u32(c.x) & 3u;
+                let ccz = u32(c.z) & 3u;
+                var hitSolid = false;
+                for (var cy = u32(c.y) & 3u; cy < 4u; cy++) {
+                  let cbit = ccx + 4u * ccz + 16u * cy;
+                  if (has(leafLo, leafHi, cbit)) {
+                    let nth = before(leafLo, leafHi, cbit);
+                    let kv = (pool[leafKinds + (nth >> 1u)] >> (16u * (nth & 1u))) & 0xffffu;
+                    let st = kv & 15u;
+                    if (st == 13u) { vis = min(vis, 0.18); }
+                    else if (st != 0u) { vis = 0.0; hitSolid = true; break; }
+                  }
+                }
+                if (hitSolid) { break; }
+              }
+            }
+          }
+        }
+      }
+    }
+    let invScale = 1.0 / lvScale;
+    let jumpOff = (f32(nextCellY) * invScale + lvBoxMin.y) - p.y + 0.02 * invScale;
+    yOff = max(yOff + invScale, jumpOff);
+  }
+  return vis;
+}
+
+`
+export const RAIN_PUDDLE_WGSL = SKY_COLUMN + ROAD_WATER + /* wgsl */ `
+// Vertical sky openness with 15 cm inward rain-splash edge feather under overhang lips (fast O(1) exit on open streets).
+fn rainSkyVisibility(p: vec3f, level: u32, packed: u32) -> f32 {
+  // At an awning, a hard 10 cm shadow cuts square holes into a continuous
+  // reflection. Interpolate four sky columns on a world-aligned splash
+  // footprint. The 40 cm spacing divides a sector, including after a rebase.
+  if (asphWetPaving(packed)) {
+    let spacing = 4.0 * ROAD_UNIT;
+    let uv = p.xz / spacing - 0.5;
+    let f = fract(uv);
+    var visibility = 0.0;
+    for (var i = 0u; i < 4u; i++) {
+      let corner = vec2f(f32(i & 1u), f32(i >> 1u));
+      let w = mix(1.0 - f, f, corner);
+      let d = (corner - f) * spacing;
+      visibility += w.x * w.y * verticalSkyColumn(p + vec3f(d.x, 0.0, d.y), level);
+    }
+    return visibility;
+  }
+  let center = verticalSkyColumn(p, level);
+  if ((packed & 15u) == 6u) { return center; }
+  if (center >= 0.99) { return 1.0; }
+  let stepXZ = 1.6 / g.level[min(level, g.levels - 1u)].scale;
+  let sx = max(verticalSkyColumn(p + vec3f(stepXZ, 0.0, 0.0), level), verticalSkyColumn(p - vec3f(stepXZ, 0.0, 0.0), level));
+  let sz = max(verticalSkyColumn(p + vec3f(0.0, 0.0, stepXZ), level), verticalSkyColumn(p - vec3f(0.0, 0.0, stepXZ), level));
+  return clamp(center * 0.72 + max(sx, sz) * 0.28, 0.0, 1.0);
+}
+
+fn surfaceWater(p: vec3f, level: u32, packed: u32, checkRainSky: bool) -> vec2f {
+  var water = vec2f(g.weather.y, 0.0);
+  if ((packed & 15u) == 6u && shadeExtra.skyReflect.w > 0.0) { water = roadWaterAt(p); }
+  if (checkRainSky && water.x > 0.01) { water.x *= rainSkyVisibility(p, level, packed); }
+  return water;
+}
+
+// The trace and its roughness classifier must agree on pool edges.
+// Leave exposed binder between the deep spots in a soaked street.
+fn puddleCover(p: vec3f, stuff: u32, retention: f32, wet: f32) -> f32 {
+  let low = noise2(p.xz * 0.023 + shadeExtra.patPuddle.xy);
+  let mid = noise2(p.xz * 0.071 + shadeExtra.patPuddle.zw);
+  let field = low * 0.68 + mid * 0.32 + retention;
+  let bias = select(0.0, 0.12, stuff == 6u && shadeExtra.skyReflect.w > 0.0);
+  let depth = smoothstep(0.52 - 0.16 * wet, 0.64 - 0.12 * wet, field - bias);
+  return depth * smoothstep(0.04, 0.26, wet) * select(0.58, 1.0, stuff == 6u || stuff == 7u);
+}
+
+struct WetPuddle { localWet: f32, puddle: f32, rippleN: vec3f }
+
+// Evaluates physically dry rain shadows, world-locked puddles, and animated concentric raindrop ripples on faceIdx == 3.
+fn evalWetPuddle(p: vec3f, n: vec3f, packed: u32, stuff: u32, localWet: f32, wide: f32, retention: f32) -> WetPuddle {
+  var res = WetPuddle(0.0, 0.0, n);
+  let canWet = stuff == 6u || stuff == 7u || stuff == 2u || stuff == 8u || stuff == 9u || stuff == 10u || stuff == 12u || stuff == 14u;
+  if (g.weather.y > 0.01 && n.y > 0.5 && canWet) {
+    if (localWet > 0.01) {
+      let puddle = puddleCover(p, stuff, retention, localWet);
+      var outN = n;
+      let microWet = (vec2f(noise2(p.xz * 0.23 + shadeExtra.patWet.xy), noise2(p.zx * 0.29 + shadeExtra.patWet.zw)) - vec2f(0.5))
+        * (0.024 * localWet * (1.0 - puddle * 0.85));
+      outN = vec3f(outN.x + microWet.x, outN.y, outN.z + microWet.y);
+      if (shadeExtra.skyReflect.w >= 0.0 && g.weather.x > 0.01 && puddle > 0.04 && localWet > 0.08 && wide > 0.65) {
+        let ripFade = smoothstep(0.65, 2.2, wide) * puddle * min(g.weather.x, localWet);
+        let r0 = p.xz * 0.25 + shadeExtra.patRipple.xy;
+        let ci0 = vec2i(floor(r0)) & vec2i(2047);
+        let cf0 = fract(r0);
+        let h0a = hash2i(ci0);
+        let h0b = hash2i((ci0 + vec2i(137, 293)) & vec2i(2047));
+        let h0c = hash2i((ci0 + vec2i(521, 71)) & vec2i(2047));
+        let age0 = fract(g.time * 1.15 + h0a);
+        let off0 = cf0 - vec2f(0.32 + 0.36 * h0b, 0.32 + 0.36 * h0c);
+        let dist0 = length(off0);
+        let wave0 = sin((dist0 - age0 * 0.42) * 38.0) * exp(-abs(dist0 - age0 * 0.42) * 14.0)
+          * (1.0 - age0) * smoothstep(0.0, 0.08, age0) * (1.0 - smoothstep(0.14, 0.32, dist0));
+
+        let r1 = p.xz * 0.37 + shadeExtra.patRipple.zw;
+        let ci1 = vec2i(floor(r1)) & vec2i(2047);
+        let cf1 = fract(r1);
+        let h1a = hash2i((ci1 + vec2i(409, 613)) & vec2i(2047));
+        let h1b = hash2i((ci1 + vec2i(733, 191)) & vec2i(2047));
+        let h1c = hash2i((ci1 + vec2i(89, 887)) & vec2i(2047));
+        let age1 = fract(g.time * 1.45 + h1a);
+        let off1 = cf1 - vec2f(0.32 + 0.36 * h1b, 0.32 + 0.36 * h1c);
+        let dist1 = length(off1);
+        let wave1 = sin((dist1 - age1 * 0.40) * 42.0) * exp(-abs(dist1 - age1 * 0.40) * 15.0)
+          * (1.0 - age1) * smoothstep(0.0, 0.08, age1) * (1.0 - smoothstep(0.14, 0.32, dist1));
+
+        let ripGrad = (off0 / max(dist0, 1e-4)) * wave0 + (off1 / max(dist1, 1e-4)) * wave1 * 0.75;
+        outN = vec3f(outN.x + ripGrad.x * 0.068 * ripFade, outN.y, outN.z + ripGrad.y * 0.068 * ripFade);
+      }
+      res = WetPuddle(localWet, puddle, normalize(outN));
+    }
+  }
+  return res;
+}
+
+// Spatio-temporal R2 + spatial-hash low-discrepancy GGX microfacet reflection ray sampler.
+fn ggxSampleDir(rd: vec3f, n: vec3f, rough: f32, coord: vec2u, frameIdx: u32) -> vec3f {
+  if (rough < 0.08) { return reflect(rd, n); }
+  var h0 = (coord.x * 374761393u) ^ (coord.y * 668265263u) ^ 0x9e3779b9u;
+  h0 = (h0 ^ (h0 >> 15u)) * 0x2c1b3c6du;
+  let seed0 = f32((h0 ^ (h0 >> 13u)) >> 8u) / 16777216.0;
+  var h1 = (coord.x * 2246822519u) ^ (coord.y * 3266489917u) ^ 0x85ebca6bu;
+  h1 = (h1 ^ (h1 >> 15u)) * 0x297a2d39u;
+  let seed1 = f32((h1 ^ (h1 >> 13u)) >> 8u) / 16777216.0;
+  let fi = f32(frameIdx & 63u);
+  let u1 = fract(seed0 + fi * 0.7548776662) * 0.80;
+  let u2 = fract(seed1 + fi * 0.5698402910);
+  let a = clamp(rough * rough, 0.004, 0.45);
+  let a2 = a * a;
+  let cosT = sqrt(clamp((1.0 - u1) / max(1.0 + (a2 - 1.0) * u1, 1e-4), 0.0, 1.0));
+  let sinT = sqrt(max(1.0 - cosT * cosT, 0.0));
+  let phi = 6.2831853 * u2;
+  let upRef = select(vec3f(0.0, 1.0, 0.0), vec3f(1.0, 0.0, 0.0), abs(n.y) > 0.9);
+  let tanX = normalize(cross(upRef, n));
+  let tanY = cross(n, tanX);
+  let halfVec = normalize(tanX * (cos(phi) * sinT) + tanY * (sin(phi) * sinT) + n * cosT);
+  var dir = reflect(rd, halfVec);
+  let dn = dot(dir, n);
+  if (dn < 0.04) {
+    dir = normalize(dir + n * (0.04 - dn));
+  }
+  return dir;
+}
+`

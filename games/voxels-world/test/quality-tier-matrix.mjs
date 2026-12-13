@@ -16,6 +16,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { readSource } from '../../../engine/test/lib/page-source.mjs'
 
 Object.defineProperty(globalThis, 'navigator', {
   value: { maxTouchPoints: 0, userAgent: 'Chrome/130' },
@@ -30,7 +31,7 @@ globalThis.GPUMapMode = { READ: 1, WRITE: 2 }
 globalThis.GPUColorWrite = { RED: 1, GREEN: 2, BLUE: 4, ALPHA: 8, ALL: 15 }
 
 const engineRoot = fileURLToPath(new URL('../../../engine/', import.meta.url))
-const readPage = (rel) => readFileSync(join(engineRoot, rel.startsWith('main') ? '../games/voxels-world/places/sf' : 'page', rel), 'utf8')
+const readPage = (rel) => readSource(join(engineRoot, rel.startsWith('main') ? '../games/voxels-world/places/sf' : 'page', rel), 'utf8')
 
 const {
   DESKTOP_MED_MAX_CANVAS_PIXELS,

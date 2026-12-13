@@ -7,6 +7,7 @@
 //
 //   node engine/test/w1-renderer-hardening.mjs
 import { readFileSync } from 'node:fs'
+import { readSource } from './lib/page-source.mjs'
 
 globalThis.GPUBufferUsage ??= { MAP_READ: 1, MAP_WRITE: 2, COPY_SRC: 4, COPY_DST: 8, INDEX: 16, VERTEX: 32, UNIFORM: 64, STORAGE: 128, INDIRECT: 256, QUERY_RESOLVE: 512 }
 globalThis.GPUTextureUsage ??= { COPY_SRC: 1, COPY_DST: 2, TEXTURE_BINDING: 4, STORAGE_BINDING: 8, RENDER_ATTACHMENT: 16 }
@@ -319,13 +320,13 @@ console.log('3. pieces.ts GPU indirect culler is consumed by drawIndirect (never
 // ── 4. Source hardening guards (pillars-loop, march GTAO, fog, crumbs, lights, water, tier2) ──
 console.log('4. Source hardening & dead-work guards')
 {
-  const read = (rel) => readFileSync(new URL(`../page/${rel}`, import.meta.url), 'utf8')
+  const read = (rel) => readSource(new URL(`../page/${rel}`, import.meta.url), 'utf8')
   const pillarsSrc = read('pillars-loop.ts')
   check(!/\binitVoxelBvh\s*\(/.test(pillarsSrc) && !/\bbuildAndUpload\s*\(/.test(pillarsSrc), 'pillars-loop.ts has no live write-only voxel-bvh build/upload loop')
 
   const marchSrc = read('march.ts')
-  const gtaoBlock = marchSrc.slice(marchSrc.indexOf('const ensureGtaoSize'), marchSrc.indexOf('const ensureHalfGbufTextures'))
-  check(gtaoBlock.includes('onSubmittedWorkDone') && !gtaoBlock.includes('gtaoPass?.destroy()'), 'march.ts defers old gtaoPass.destroy() past queue.onSubmittedWorkDone()')
+  const gtaoBlock = marchSrc.slice(marchSrc.indexOf('function ensureGtaoSize('), marchSrc.indexOf('function ensureHalfGbufTextures('))
+  check(gtaoBlock.includes('onSubmittedWorkDone') && gtaoBlock.length > 0 && !/\bgtaoPass\?\.destroy\(\)/.test(gtaoBlock), 'march.ts defers old gtaoPass.destroy() past queue.onSubmittedWorkDone()')
   check(!marchSrc.includes('let hv = normalize(sun + v)'), 'march.ts shadePbrAo guards normalize(sun + v)')
   check(marchSrc.includes('let g2 = dot(grad, grad)'), 'march.ts clayNormal guards zero-gradient normalize')
 

@@ -13,6 +13,7 @@
 //   node ../games/voxels-world/test/overlay-pass.mjs
 import { readFileSync } from 'node:fs'
 import { createOverlayPass } from '../places/sf/main/overlay-pass.ts'
+import { readSource } from '../../../engine/test/lib/page-source.mjs'
 
 const failures = []
 const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }
@@ -99,14 +100,14 @@ console.log('a frame through the stand-in')
 console.log('fixed-cost overlay & shader guards (#957, #1155, #1181, #1182)')
 {
   const loopSrc = readFileSync(new URL('../places/sf/main/frame-loop.ts', import.meta.url), 'utf8')
-  const piecesSrc = readFileSync(new URL('../../../engine/page/pieces.ts', import.meta.url), 'utf8')
+  const piecesSrc = readSource(new URL('../../../engine/page/pieces.ts', import.meta.url), 'utf8')
   const screensSrc = readFileSync(new URL('../../../engine/page/screens.ts', import.meta.url), 'utf8')
   const farSrc = readFileSync(new URL('../../../engine/page/far.ts', import.meta.url), 'utf8')
   const heroSrc = readFileSync(new URL('../../../engine/page/hero-mesh/shaders.ts', import.meta.url), 'utf8') + readFileSync(new URL('../../../engine/page/hero-mesh/renderer.ts', import.meta.url), 'utf8')
   const envProbeSrc = readFileSync(new URL('../../../engine/page/env-probe.ts', import.meta.url), 'utf8')
-  const glowSrc = readFileSync(new URL('../../../engine/page/glow.ts', import.meta.url), 'utf8')
-  const marchSrc = readFileSync(new URL('../../../engine/page/march.ts', import.meta.url), 'utf8')
-  const marchShadeSrc = readFileSync(new URL('../../../engine/page/march-shade.ts', import.meta.url), 'utf8')
+  const glowSrc = readSource(new URL('../../../engine/page/glow.ts', import.meta.url), 'utf8')
+  const marchSrc = readSource(new URL('../../../engine/page/march.ts', import.meta.url), 'utf8')
+  const marchShadeSrc = readSource(new URL('../../../engine/page/march-shade.ts', import.meta.url), 'utf8')
   const sceneSrc = readFileSync(new URL('../places/sf/main/frame-scene.ts', import.meta.url), 'utf8')
   const gtaoSrc = readFileSync(new URL('../../../engine/page/gtao.ts', import.meta.url), 'utf8')
   const streetSrc = readFileSync(new URL('../../../kits/open-world/street/types.ts', import.meta.url), 'utf8')

@@ -13,6 +13,7 @@ import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { once } from 'node:events'
 import { Worker, parentPort, workerData } from 'node:worker_threads'
+import { readSource } from './lib/page-source.mjs'
 
 // The style and all its shader consumers are cached at import. Each launch needs a fresh module graph.
 if (parentPort) {
@@ -97,7 +98,7 @@ check('a Style C insert that is empty with the switch off leaves no blank line i
   // shader is no longer byte-identical to main's. Put the newline inside the insert instead. far.ts:368 predates this and is
   // not this check's to change.
   for (const file of ['march.ts', 'march-shade.ts', 'march-trace.ts', 'lights.ts', 'style.ts', 'hero-mesh.ts']) {
-    const src = readFileSync(join(here, 'page', file), 'utf8'), lines = src.split('\n')
+    const src = readSource(join(here, 'page', file), 'utf8'), lines = src.split('\n')
     let at = 0
     for (let i = 0; i < lines.length; i++) {
       const line = lines[i], start = at
@@ -112,13 +113,13 @@ check('a Style C insert that is empty with the switch off leaves no blank line i
 })
 
 check('march-shade water fallback matches cs_refl_trace skyWaterBasePhys under Style C (#1159, #1160)', () => {
-  const shadeSrc = readFileSync(join(here, 'page/march-shade.ts'), 'utf8')
+  const shadeSrc = readSource(join(here, 'page/march-shade.ts'), 'utf8')
   assert.match(shadeSrc, /skyWaterBasePhys\(safe\)/, 'march-shade must evaluate skyWaterBasePhys past water reflection trace cutoff so no seam crosses the bay')
 })
 
 check('night-only looks are gated on the night weight, so dusk keeps today\'s lamps and sky (#1117)', () => {
   assert.deepEqual([0, 0.35, 0.5, 1].map(styleMod.nightWeight), [1, 0, 0, 0])
-  const march = readFileSync(join(here, 'page/march.ts'), 'utf8')
+  const march = readSource(join(here, 'page/march.ts'), 'utf8')
   assert.doesNotMatch(march, /hour\(sc\.night|= sc\.nightHorizon/, 'the style\'s night sky must be blended in by nightW, not by day alone')
   assert.match(readFileSync(join(here, '../games/voxels-world/places/sf/main/local-lights.ts'), 'utf8'), /addStreetLamps\(.*nightWeight\(march\.day\)\)/, 'the lamps\' night gain follows daylight, not lamp activation')
   // Round 4: the night fill's tint, grey-out and fog colour are blended in by nightW, and the default controls leave the
@@ -129,7 +130,7 @@ check('night-only looks are gated on the night weight, so dusk keeps today\'s la
 })
 
 check('the rain night\'s wall terms follow the rain amount and the car\'s GI-off fill follows the frame\'s GI, so the clear night keeps round 4 (#1117 round 5)', () => {
-  const march = readFileSync(join(here, 'page/march.ts'), 'utf8')
+  const march = readSource(join(here, 'page/march.ts'), 'utf8')
   assert.match(march, /let rain = clamp\(g\.weather\.x, 0\.0, 1\.0\); return .*\(nightGlowW\.x \* \(1\.0 \+ \$\{NIGHT_RAIN_GLOW\.toFixed\(2\)\} \* rain \* nightRed\) \+ nightGlowW\.y \* rain \* nightRed\)/, 'the rain gain and the rain floor and spill are both multiplied by the rain amount and kept to red-dominant paint')
   assert.match(march, /nightRed = smoothstep\(0\.35, 0\.6, \(albedo\.r - max\(albedo\.g, albedo\.b\)\) \/ max\(albedo\.r, 1e-4\)\)/, 'grey walls (concrete, stone, steel) take none of the rain terms')
   for (const k of ['NIGHT_RAIN_GLOW', 'NIGHT_RAIN_FLOOR', 'NIGHT_RAIN_SPILL', 'HERO_NIGHT_NO_GI']) assert.ok(Number.isFinite(styleMod[k]) && styleMod[k] > 0, `${k} is a positive number`)

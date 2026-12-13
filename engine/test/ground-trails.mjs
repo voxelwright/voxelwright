@@ -11,13 +11,14 @@
 //   node engine/test/ground-trails.mjs
 import { readFileSync } from 'node:fs'
 import { start } from './kit.mjs'
+import { readSource } from './lib/page-source.mjs'
 
 const { url, page: openPage, check, failures, finish } = await start()
 
 try {
   // Static regression detector (#1559): ensure march-shade.ts invokes evalGroundTrail exactly once
   // so trail darkening, normal perturbation, and texture fetches can never silently double-apply.
-  const marchShadeSrc = readFileSync(new URL('../page/march-shade.ts', import.meta.url), 'utf8')
+  const marchShadeSrc = readSource(new URL('../page/march-shade.ts', import.meta.url), 'utf8')
   const evalCalls = marchShadeSrc.match(/\bevalGroundTrail\s*\(/g) ?? []
   check(
     evalCalls.length === 1,

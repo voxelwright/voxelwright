@@ -15,15 +15,16 @@
 //   node engine/test/wind-living-world.mjs
 import { readFileSync } from 'node:fs'
 import { start } from './kit.mjs'
+import { readSource } from './lib/page-source.mjs'
 
 const { url, page: openPage, check, failures, finish } = await start()
 
 try {
   // ── 1. Static binding-ceiling guard ─────────────────────────────────────────
-  const marchSrc = readFileSync(new URL('../page/march.ts', import.meta.url), 'utf8')
+  const marchSrc = readSource(new URL('../page/march.ts', import.meta.url), 'utf8')
   let textures = 0, storages = 0, uniforms = 0
   for (const name of ['shadeLayout0', 'shadeLayout1', 'shadeLayout2', 'shadeLayout3']) {
-    const m = marchSrc.match(new RegExp(`const\\s+${name}\\s*=\\s*device\\.createBindGroupLayout\\(\\{([\\s\\S]*?)\\n\\s*\\}\\)`))
+    const m = marchSrc.match(new RegExp(`(?:const\\s+|st\\.)${name}\\s*=\\s*(?:st\\.)?device\\.createBindGroupLayout\\(\\{([\\s\\S]*?)\\n\\s*\\}\\)`))
     check(Boolean(m), `found ${name} bindGroupLayout in march.ts`)
     if (!m) continue
     for (const line of m[1].split('\n')) {

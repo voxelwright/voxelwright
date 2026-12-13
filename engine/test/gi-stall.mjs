@@ -8,10 +8,11 @@
 //   TMPDIR=/tmp node engine/test/gi-stall.mjs
 import { readFileSync } from 'node:fs'
 import { start } from './kit.mjs'
+import { readSource } from './lib/page-source.mjs'
 
 /** Extract the exact COMMON_GI_WGSL + CLIPMAP_TRACE_WGSL literals from engine/page/gi.ts (for pre-export checkouts). */
 function extractDdaWgslFromSource() {
-  const src = readFileSync(new URL('../page/gi.ts', import.meta.url), 'utf8')
+  const src = readSource(new URL('../page/gi.ts', import.meta.url), 'utf8')
   const pull = (name) => {
     const re = new RegExp(`const\\s+${name}\\s*=\\s*/\\*\\s*wgsl\\s*\\*/\\s*\`([\\s\\S]*?)\``)
     const m = re.exec(src)

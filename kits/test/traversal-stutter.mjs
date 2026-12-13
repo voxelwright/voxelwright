@@ -13,9 +13,10 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { performance } from 'node:perf_hooks'
 import { fileURLToPath } from 'node:url'
+import { readSource } from '../../engine/test/lib/page-source.mjs'
 
 const engineDir = fileURLToPath(new URL('../../engine', import.meta.url))
-const read = (rel) => readFileSync(join(engineDir, rel), 'utf8')
+const read = (rel) => readSource(join(engineDir, rel), 'utf8')
 
 const toHalf = (value) => {
   const f32 = new Float32Array(1)

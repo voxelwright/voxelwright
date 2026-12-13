@@ -14,6 +14,7 @@ import { join, resolve } from 'node:path'
 import { CHROME, launchChrome } from './kit.mjs'
 import { decodePng } from './sf-towers.mjs'
 import { WALL_AT, WALL_BIN, WALL_PLANE, WALL_SIDE, WALL_SLOTS, WALL_SURFACE, WALL_WORDS, wallFieldUpdater } from '../page/wall-surface.ts'
+import { readSource } from './lib/page-source.mjs'
 
 const args = process.argv.slice(2)
 const failures = []
@@ -307,7 +308,7 @@ check(results.every((r) => { for (let i = 0; i < r.length; i += 12) if (r[i + 5]
   check(seen.join() === '1,0,0,1,0,1,0', `indoors the planes are sent again for a new pack and a new core, and only then (${seen.join()})`)
 }
 // Rules of the pass around the function, read from its text.
-const trace = readFileSync(new URL('../page/march-trace.ts', import.meta.url), 'utf8')
+const trace = readSource(new URL('../page/march-trace.ts', import.meta.url), 'utf8')
 check(/hit\.y == 0\.0 && \(g\.flags & 16u\) == 0u\) \{\n\s*let wall = wallHit/.test(trace), 'a pick keeps the cell it met, so damage and edits land on it')
 check((0x20000607 & 0x210f000f) !== 6 && (0x20000607 & 0x210fff1f) !== 0x0607 && /0x210f000fu\) == 6u \|\| \(packed & 0x210fff1fu\) == 0x0607u/.test(trace), 'a smooth concrete wall is never a road')
 

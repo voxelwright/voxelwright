@@ -1,0 +1,216 @@
+import type { MarchState } from './state.ts'
+import { NEAR, FAR } from '../../probe/gpu.ts'
+import type { View, MarcherDrawExtra } from './types.ts'
+import { lightsNow } from './globals.ts'
+import { GLOBALS_LIGHT_SUN_F32 } from './config.ts'
+import { rebuildShadeBind1, ensureRestirPacked } from './resources.ts'
+import { paceRan, PACE_GPU_GI, PACE_GPU_RESTIR } from '../pace-probe.ts'
+import { type RgTextureHandle, RG_TRANSIENT_RGBA16F_USAGE } from '../render-graph.ts'
+
+/**
+ * The march's half-resolution lighting passes, added to the frame's render graph by `drawMarch` (#1603): the voxel
+ * GI trace with its temporal and a-trous filters, and ReSTIR direct light from the clustered local lights. Both read
+ * the half-res G-buffer `geomH` that `drawMarch` writes first.
+ */
+export function addGiPasses(st: MarchState, geomH: RgTextureHandle, giAtrousCount: number, extra: MarcherDrawExtra | undefined, view: View, anchor: [number, number, number], w: number, h: number, halfW: number, halfH: number): RgTextureHandle | null {
+  let outH: RgTextureHandle | null = null
+  const giRawH = st.marchGraph.createTransient({
+    label: 'gi-raw',
+    size: [st.halfAllocW, st.halfAllocH],
+    format: 'rgba16float',
+    usage: RG_TRANSIENT_RGBA16F_USAGE,
+  })
+  if (giAtrousCount === 2) {
+    outH = st.marchGraph.createTransient({
+      label: 'gi-atrous-1',
+      size: [st.halfAllocW, st.halfAllocH],
+      format: 'rgba16float',
+      usage: RG_TRANSIENT_RGBA16F_USAGE,
+    })
+  }
+  const atrous1H = outH ?? giRawH
+  st.marchGraph.addPass({
+    name: 'march-gi',
+    kind: 'custom',
+    reads: [geomH],
+    writes: outH ? [giRawH, outH] : [giRawH],
+    sideEffect: true,
+    execute({ encoder: enc, resolveTexture, resolveView }) {
+      const lb = GLOBALS_LIGHT_SUN_F32
+      const hDay = st.day
+      const golden = st.low * hDay * (1 - Math.max(st.rain, st.cloud))
+      const sunScale = 7.2 + 4.8 * hDay
+      st.giSunIrrBuf[0] = st.f[lb] * sunScale
+      st.giSunIrrBuf[1] = st.f[lb + 1] * sunScale
+      st.giSunIrrBuf[2] = st.f[lb + 2] * sunScale
+      const skyZenDay = 1.08 + 0.92 * hDay
+      st.giSkyZenithBuf[0] = st.f[lb + 4] * (1 + 0.08 * golden) * skyZenDay
+      st.giSkyZenithBuf[1] = st.f[lb + 5] * (1 + 0.03 * golden) * skyZenDay
+      st.giSkyZenithBuf[2] = st.f[lb + 6] * (1 - 0.04 * golden) * skyZenDay
+      const skyHorDay = 1.04 + 1.56 * hDay
+      const horWarm = 0.28 * golden
+      const baseHorR = (st.f[lb + 4] * 0.62 + st.f[lb + 12] * 0.38 * 1.16) * hDay + st.f[lb + 4] * (1 - hDay)
+      const baseHorG = (st.f[lb + 5] * 0.62 + st.f[lb + 13] * 0.38 * 1.01) * hDay + st.f[lb + 5] * (1 - hDay)
+      const baseHorB = (st.f[lb + 6] * 0.62 + st.f[lb + 14] * 0.38 * 0.84) * hDay + st.f[lb + 6] * (1 - hDay)
+      st.giSkyHorizonBuf[0] = (baseHorR * (1 - horWarm) + st.f[lb + 16] * horWarm * 0.65) * skyHorDay
+      st.giSkyHorizonBuf[1] = (baseHorG * (1 - horWarm) + st.f[lb + 17] * horWarm * 0.65) * skyHorDay
+      st.giSkyHorizonBuf[2] = (baseHorB * (1 - horWarm) + st.f[lb + 18] * horWarm * 0.65) * skyHorDay
+      const gndDay = 0.28 + 0.24 * hDay
+      st.giSkyGroundBuf[0] = gndDay * (1.14 + 0.24 * golden) * st.f[lb + 7]
+      st.giSkyGroundBuf[1] = gndDay * (1.00 + 0.10 * golden) * st.f[lb + 7]
+      st.giSkyGroundBuf[2] = gndDay * (0.84 - 0.08 * golden) * st.f[lb + 7]
+      st.giSkyObj.sunGlow = (0.15 + 0.32 * st.low) * hDay * (1 - Math.max(st.rain, st.cloud))
+
+      const giForceFull = Boolean(extra?.giForceFull || extra?.giReset)
+      const giStride = giForceFull ? 1 : (extra?.giAmortizeStride ?? 8)
+      const activeSkyline = extra?.giSkylineRadiance !== undefined ? extra.giSkylineRadiance : st.skylineFeed
+      const sources = st.voxelizer!.voxelize(enc, {
+        cameraPosCells: view.eye,
+        anchor,
+        dark: lightsNow(st),
+        day: st.day,
+        flames: extra?.giFlames,
+        emitters: extra?.giEmitters,
+        skylineRadiance: activeSkyline ?? undefined,
+        amortizeStride: giStride,
+        forceFull: giForceFull,
+        beginTimestamp: extra?.giTiming?.cascadeBegin,
+      })
+      st.extGi!.inject(
+        enc,
+        {
+          cameraPosCells: view.eye,
+          cascadeSources: sources,
+          sunDir: st.sunMaps.s,
+          sunIrradiance: st.giSunIrrBuf,
+          sky: st.giSkyObj,
+          bounceFeedback: 0.85,
+          amortizeStride: giStride,
+          gatherRays: giForceFull ? 8 : 6,
+          reset: Boolean(extra?.giReset),
+        },
+        extra?.giTiming?.cascadeEnd ? { all: extra.giTiming.cascadeEnd } : undefined,
+      )
+      const giOut = st.extGi!.traceAndDenoise(
+        enc,
+        {
+          depth: st.halfDepthView,
+          normal: resolveView(geomH),
+          velocity: st.halfVelView,
+          renderSize: [halfW, halfH],
+          allocSize: [st.halfAllocW, st.halfAllocH],
+          camera: {
+            eye: view.eye,
+            forward: view.forward,
+            right: view.right,
+            up: view.up,
+            tanHalf: view.tanHalf,
+            aspect: w / h,
+            near: NEAR,
+            far: FAR,
+          },
+          sunDir: st.sunMaps.s,
+          sky: st.giSkyObj,
+          spp: 1,
+          atrousPasses: 3,
+          surfTag: st.halfMatView,
+          reset: Boolean(extra?.giReset || extra?.giSvgfReset),
+          scratchRaw: { texture: resolveTexture(giRawH), view: resolveView(giRawH) },
+          scratchAtrous: { texture: resolveTexture(atrous1H), view: resolveView(atrous1H) },
+        },
+        extra?.giTiming && (extra.giTiming.trace || extra.giTiming.svgfBegin || extra.giTiming.svgfEnd)
+          ? {
+              trace: extra.giTiming.trace,
+              temporal: extra.giTiming.svgfBegin,
+              atrous: extra.giTiming.svgfEnd,
+            }
+          : undefined,
+      )
+      if (giOut !== st.boundGiView) {
+        st.boundGiView = giOut
+        rebuildShadeBind1(st)
+      }
+      paceRan(PACE_GPU_GI)
+      st.lastGiRan = true
+    },
+  })
+  return outH
+}
+
+export function addRestirPasses(st: MarchState, geomH: RgTextureHandle, extra: MarcherDrawExtra | undefined, view: View, anchor: [number, number, number], w: number, h: number, halfW: number, halfH: number, jx: number, jy: number, clusterActiveCount: number): void {
+  const restirAH = st.marchGraph.createTransient({
+    label: 'restir-scratch-a',
+    size: [st.halfAllocW, st.halfAllocH],
+    format: 'rgba16float',
+    usage: RG_TRANSIENT_RGBA16F_USAGE,
+  })
+  const restirBH = st.marchGraph.createTransient({
+    label: 'restir-scratch-b',
+    size: [st.halfAllocW, st.halfAllocH],
+    format: 'rgba16float',
+    usage: RG_TRANSIENT_RGBA16F_USAGE,
+  })
+  st.marchGraph.addPass({
+    name: 'march-restir',
+    kind: 'custom',
+    reads: [geomH],
+    writes: [restirAH, restirBH],
+    sideEffect: true,
+    execute({ encoder: enc, resolveView }) {
+      const c = st.localLights.clustered!
+      st.restirJitterBuf[0] = jx * 0.5 - 0.25
+      st.restirJitterBuf[1] = jy * 0.5 - 0.25
+      const restirOut = st.extRestir!.dispatch(
+        enc,
+        {
+          depth: st.halfDepthView,
+          normal: resolveView(geomH),
+          albedo: st.halfAlbedoView,
+          material: st.halfMatView,
+          velocity: st.halfVelView,
+          lightsBuffer: c.lightsBuffer,
+          lightCount: clusterActiveCount,
+          cluster: {
+            gridBuffer: c.clusterGridBuffer,
+            indexBuffer: c.lightIndexBuffer,
+            indexPoolCapacity: c.indexPoolCapacity,
+          },
+          occlusionBindGroup: st.beamBind0,
+          camera: {
+            eye: view.eye,
+            forward: view.forward,
+            right: view.right,
+            up: view.up,
+            tanHalf: view.tanHalf,
+            aspect: w / h,
+            near: NEAR,
+            far: FAR,
+            jitter: st.restirJitterBuf,
+          },
+          renderSize: [halfW, halfH],
+          anchor,
+          wetness: st.rain,
+          shadowBias: 3.0,
+          initialCandidates: 12,
+          maxTemporalM: 20,
+          spatialNeighbors: 3,
+          spatialRadius: 10,
+          reset: Boolean(extra?.restirReset),
+          frameIndex: extra?.restirFrame,
+          dt: extra?.restirDt,
+          scratchA: resolveView(restirAH),
+          scratchB: resolveView(restirBH),
+        },
+      )
+      const packed = ensureRestirPacked(st, halfW, halfH)
+      enc.copyTextureToTexture({ texture: st.extRestir!.outputTexture }, { texture: packed, origin: [0, 0, 0] }, [halfW, halfH, 1])
+      enc.copyTextureToTexture({ texture: st.extRestir!.specOutputTexture }, { texture: packed, origin: [0, 0, 1] }, [halfW, halfH, 1])
+      if (st.restirPackedView && st.restirPackedView !== st.boundRestirView) {
+        st.boundRestirView = st.restirPackedView
+        rebuildShadeBind1(st)
+      }
+      paceRan(PACE_GPU_RESTIR)
+      st.lastRestirRan = true
+    },
+  })
+}

@@ -1,0 +1,387 @@
+// What every trace shares: the deps it is built from, visibility packing, trace params, trees and fine cells (#1603: split from march-trace.ts).
+import { WALL_PACK_WGSL } from '../wall-surface.ts'
+import type { World } from '../world.ts'
+
+export interface TraceCodeDeps {
+  GLOBALS: string
+  HANDOVER: string
+  EDITED: (boxes: string) => string
+  GLASS: string
+  LIT_LETTERS: number
+  EDITS: number
+  TRIES: number
+  THROUGH: string
+  PANES: number
+  INLOOP: boolean
+}
+/** Shared WGSL helpers for packing/unpacking cardinal face normals and visibility-buffer metadata. */
+export const VIS_PACK_WGSL = /* wgsl */ `
+fn packFace(n: vec3f) -> u32 {
+  let a = abs(n);
+  if (a.x + a.y + a.z < 0.5) { return 0u; }
+  if (a.x >= a.y && a.x >= a.z) { return select(2u, 1u, n.x > 0.0); }
+  if (a.y >= a.z) { return select(4u, 3u, n.y > 0.0); }
+  return select(6u, 5u, n.z > 0.0);
+}
+fn unpackFace(idx: u32) -> vec3f {
+  switch idx {
+    case 1u: { return vec3f(1.0, 0.0, 0.0); }
+    case 2u: { return vec3f(-1.0, 0.0, 0.0); }
+    case 3u: { return vec3f(0.0, 1.0, 0.0); }
+    case 4u: { return vec3f(0.0, -1.0, 0.0); }
+    case 5u: { return vec3f(0.0, 0.0, 1.0); }
+    case 6u: { return vec3f(0.0, 0.0, -1.0); }
+    default: { return vec3f(0.0); }
+  }
+}
+// Shared by shading, the normal prepass and wet reflections. Panes retain
+// exclusive use of the third floating-point channel when present. A smooth
+// wall (bit 29, wall-surface.ts) uses it too and is never a road.
+fn refinedRoad(packed: u32, metaValue: f32) -> bool {
+  return metaValue > 0.0 && ((packed & 0x210f000fu) == 6u || (packed & 0x210fff1fu) == 0x0607u);
+}
+// The primary surface is continuous but secondary rays traverse full cells.
+// Start above the containing block (including a partially filled cap). A
+// constant vertical lift keeps the ray origin continuous across cell edges.
+// Leave cuts, glass, non-roads and the actual puddle coordinates alone.
+fn roadRayPoint(p: vec3f, packed: u32, metaValue: f32, unit: f32) -> vec3f {
+  return p + vec3f(0.0, select(0.0, 1.25 * unit, refinedRoad(packed, metaValue)), 0.0);
+}
+// Both sun map samplers already lift the receiver by 0.6 texels along
+// the normal. Budget that into the clearance over a refined road so a
+// low curb still casts a shadow. Only L0 road hits carry a slope.
+fn roadSunPoint(p: vec3f, packed: u32, metaValue: f32, n: vec3f, top: f32, unit: f32) -> vec3f {
+  let lift = clamp(top - p.y + 0.025 * unit, 0.8 * unit, 1.025 * unit);
+  return p + vec3f(0.0, select(0.0, lift - 0.6 * n.y, refinedRoad(packed, metaValue)), 0.0);
+}
+${WALL_PACK_WGSL}fn surfaceNormal(packed: u32, metaValue: f32) -> vec3f {
+  if (refinedWall(packed, metaValue)) { return wallNormal(metaValue); }
+  if (refinedRoad(packed, metaValue)) {
+    let code = u32(metaValue) - 1u;
+    let grade = (vec2f(f32(code & 2047u), f32(code >> 11u)) - 1024.0) / 1800.0;
+    return normalize(vec3f(-grade.x, 1.0, -grade.y));
+  }
+  return unpackFace((packed >> 20u) & 7u);
+}
+fn packVis0W(kind: u32, level: u32, faceIdx: u32, hitValid: bool, hasPane: bool, paneLevel: u32) -> u32 {
+  return (kind & 0xffffu)
+    | ((level & 15u) << 16u)
+    | ((faceIdx & 7u) << 20u)
+    | (u32(hitValid) << 23u)
+    | (u32(hasPane) << 24u)
+    | ((paneLevel & 15u) << 25u);
+}
+// Packs first-pane metadata into 23 exact integer bits stored safely in f32 (never NaN/Inf).
+fn packPaneMeta(kind: u32, faceIdx: u32, thickCells: f32) -> f32 {
+  let ci = (kind >> 8u) & 255u;
+  let kf = (kind >> 4u) & 15u;
+  let th = u32(clamp(round(thickCells * 8.0), 0.0, 255.0));
+  return f32(ci | (kf << 8u) | ((faceIdx & 7u) << 12u) | (th << 15u));
+}
+`
+/** Shared 8-bit voxel plane/face identifier (1..255, 0 = sky/unmarched/overlay) and single-exit coplanarity weight. */
+export const VIS_SURF_TAG_WGSL = /* wgsl */ `
+// Compact 8-bit voxel plane hash (1..255, 0 = sky/unmarched/overlay) from (face, level, planeCoord).
+fn visSurfTag(v0: vec4u, marched: bool) -> u32 {
+  if (!marched || ((v0.w >> 23u) & 1u) == 0u) { return 0u; }
+  let face = (v0.w >> 20u) & 7u;
+  if (face == 0u) { return 0u; }
+  // Every step of a wall drawn on its plane (wall-surface.ts) is one surface.
+  if ((v0.w & 0x20000000u) != 0u) { return 201u + 13u * (v0.w >> 30u); }
+  let level = (v0.w >> 16u) & 15u;
+  let cell = bitcast<vec3i>(v0.xyz);
+  let planeCoord = select(select(cell.z, cell.y, face == 3u || face == 4u), cell.x, face == 1u || face == 2u);
+  var h = (u32(planeCoord) * 73856093u) ^ (face * 19349663u) ^ (level * 83492791u);
+  h = (h ^ (h >> 15u)) * 0x2c1b3c6du;
+  h = (h ^ (h >> 12u)) * 0x297a2d39u;
+  h = h ^ (h >> 15u);
+  return (h % 255u) + 1u;
+}
+
+fn sameVoxelPlane(a: vec4u, b: vec4u) -> f32 {
+  var w = 1.0;
+  let aHit = ((a.w >> 23u) & 1u) != 0u;
+  let bHit = ((b.w >> 23u) & 1u) != 0u;
+  if (aHit && bHit) {
+    if ((a.w & b.w & 0x20000000u) != 0u) { return select(0.0, 1.0, (a.w >> 30u) == (b.w >> 30u)); }
+    let fA = (a.w >> 20u) & 7u;
+    let fB = (b.w >> 20u) & 7u;
+    let lA = (a.w >> 16u) & 15u;
+    let lB = (b.w >> 16u) & 15u;
+    if (fA == fB && lA == lB && fA != 0u) {
+      let cA = bitcast<vec3i>(a.xyz);
+      let cB = bitcast<vec3i>(b.xyz);
+      let pA = select(select(cA.z, cA.y, fA == 3u || fA == 4u), cA.x, fA == 1u || fA == 2u);
+      let pB = select(select(cB.z, cB.y, fA == 3u || fA == 4u), cB.x, fA == 1u || fA == 2u);
+      if (abs(pA - pB) >= 2) { w = 0.02; }
+    } else if (fA != 0u && fB != 0u) {
+      w = 0.0;
+    }
+  }
+  return w;
+}
+`
+/**
+ * Whether the primary march and the sun's lines step over an empty 2 x 2 x 2 of a node's children in one step
+ * (#704): a node's mask says in one test that the eight children round the ray hold nothing, and the step is then
+ * as wide as two. The same things are met (test/skips.mjs asks with and without). `?octskip=0` steps a child at a time.
+ */
+export const OCTANT_SKIP = new URLSearchParams(globalThis.location?.search ?? '').get('octskip') !== '0'
+export const TRACE_PARAMS_WGSL = /* wgsl */ `
+struct TraceParams {
+  // Active full-res pixel rect: x=ox, y=oy, z=ow, w=oh
+  onlyRect: vec4u,
+  // Active 1/4-res beam rect: x=bx0, y=by0, z=bx1, w=by1
+  beamRect: vec4u,
+  // x=beamW, y=beamH, z=useBeam (0 or 1), w=pad
+  beamFull: vec4u,
+  // xy: Halton(2, 3) sub-pixel jitter in render-res pixels ([-0.5, 0.5]), zw: pad
+  jitter: vec4f,
+}
+`
+/** Shared 64-tree constants, bit helpers, and node lookup routines (used by trace, beam, sun, and shade). */
+export const treeCommonWgsl = (world: World) => {
+  const grid = world.options.grid
+  const slots = grid[0] * grid[1] * grid[2]
+  const roofs = slots + (slots / 64) * 2
+  const blockRoofs = roofs + grid[0] * grid[2]
+  return /* wgsl */ `
+const GRID = vec3u(${grid[0]}u, ${grid[1]}u, ${grid[2]}u);
+const ROAD_UNIT = ${1 << (world.options.fine ?? 0)}.0;
+const SLOTS = ${slots}u;
+const STRIDE = ${world.stride}u;
+const ROOFS = ${roofs}u;
+const BLOCK_ROOFS = ${blockRoofs}u;
+const UNIFORM = 0x80000000u;
+
+struct Hit { t: f32, kind: u32, n: vec3f, level: u32, cell: vec3i, left: bool, out: f32 }
+var<private> work: u32;
+var<private> visPx: vec2f = vec2f(0.0);
+var<private> ditherOn: bool = false;
+
+fn has(lo: u32, hi: u32, i: u32) -> bool {
+  return ((select(lo, hi, i >= 32u) >> (i & 31u)) & 1u) != 0u;
+}
+fn before(lo: u32, hi: u32, i: u32) -> u32 {
+  if (i >= 32u) { return countOneBits(lo) + countOneBits(hi & ((1u << (i - 32u)) - 1u)); }
+  return countOneBits(lo & ((1u << i) - 1u));
+}
+struct Met { near: vec3f, leave: f32 }
+fn meet(lo: vec3f, hi: vec3f, q0: vec3f, k: vec3f) -> Met {
+  let a = (lo - q0) * k;
+  let b = (hi - q0) * k;
+  let far = max(a, b);
+  return Met(min(a, b), min(far.x, min(far.y, far.z)));
+}
+fn sectorOf(c: vec3i, L: u32) -> u32 {
+  let lv = g.level[L];
+  if (any(c < vec3i(0)) || any(c >= vec3i(lv.boxSize))) { return 0u; }
+  let w = (vec3u(c >> vec3u(6u)) + lv.wrap) & (GRID - 1u);
+  let base = L * STRIDE;
+  let sup = w >> vec3u(2u);
+  let at = base + SLOTS + 2u * (sup.x + (GRID.x >> 2u) * (sup.z + (GRID.z >> 2u) * sup.y));
+  if (!has(top[at], top[at + 1u], (w.x & 3u) + 4u * (w.z & 3u) + 16u * (w.y & 3u))) { return 0u; }
+  return top[base + w.x + GRID.x * (w.z + GRID.z * w.y)];
+}
+fn midOf(entry: u32, rootLo: u32, rootHi: u32, rootChild: u32, c: vec3i) -> u32 {
+  let cm = vec3u(c >> vec3u(4u)) & vec3u(3u);
+  let bit = cm.x + 4u * cm.z + 16u * cm.y;
+  if (!has(rootLo, rootHi, bit)) { return 0u; }
+  let mid = entry + (rootChild & 0xfffffu) + 4u * before(rootLo, rootHi, bit);
+  let info = pool[mid + 3u];
+  if ((info & UNIFORM) != 0u) { return select(0u, 1u, (info & 0xffffu) != 0u); }
+  return mid;
+}
+fn solidInMid(entry: u32, mid: u32, c: vec3i) -> bool {
+  if (mid < 2u) { return mid == 1u; }
+  let cl = vec3u(c >> vec3u(2u)) & vec3u(3u);
+  let bit = cl.x + 4u * cl.z + 16u * cl.y;
+  let midLo = pool[mid]; let midHi = pool[mid + 1u];
+  if (!has(midLo, midHi, bit)) { return false; }
+  let leaf = entry + (pool[mid + 2u] & 0xfffffu) + 4u * before(midLo, midHi, bit);
+  if ((pool[leaf + 3u] & UNIFORM) != 0u) { return (pool[leaf + 3u] & 0xffffu) != 0u; }
+  let cc = vec3u(c) & vec3u(3u);
+  return has(pool[leaf], pool[leaf + 1u], cc.x + 4u * cc.z + 16u * cc.y);
+}
+fn solidIn(entry: u32, rootLo: u32, rootHi: u32, rootChild: u32, c: vec3i) -> bool {
+  if ((entry & UNIFORM) != 0u) { return (entry & 0xffffu) != 0u; }
+  return solidInMid(entry, midOf(entry, rootLo, rootHi, rootChild, c), c);
+}
+fn solidAt(c: vec3i, L: u32) -> bool {
+  let entry = sectorOf(c, L);
+  if (entry == 0u) { return false; }
+  if ((entry & UNIFORM) != 0u) { return (entry & 0xffffu) != 0u; }
+  return solidIn(entry, pool[entry], pool[entry + 1u], pool[entry + 2u], c);
+}
+fn kindAt(c: vec3i, L: u32) -> u32 {
+  let entry = sectorOf(c, L);
+  if (entry == 0u) { return 0u; }
+  if ((entry & UNIFORM) != 0u) { return entry & 0xffffu; }
+  let mid = midOf(entry, pool[entry], pool[entry + 1u], pool[entry + 2u], c);
+  if (mid < 2u) { return mid; }
+  let cl = vec3u(c >> vec3u(2u)) & vec3u(3u);
+  let midLo = pool[mid]; let midHi = pool[mid + 1u];
+  let bit = cl.x + 4u * cl.z + 16u * cl.y;
+  if (!has(midLo, midHi, bit)) { return 0u; }
+  let leaf = entry + (pool[mid + 2u] & 0xfffffu) + 4u * before(midLo, midHi, bit);
+  if ((pool[leaf + 3u] & UNIFORM) != 0u) { return pool[leaf + 3u] & 0xffffu; }
+  let leafLo = pool[leaf]; let leafHi = pool[leaf + 1u];
+  let cc = vec3u(c) & vec3u(3u);
+  let cell = cc.x + 4u * cc.z + 16u * cc.y;
+  if (!has(leafLo, leafHi, cell)) { return 0u; }
+  let nth = before(leafLo, leafHi, cell);
+  return (pool[entry + pool[leaf + 2u] + (nth >> 1u)] >> (16u * (nth & 1u))) & 0xffffu;
+}
+fn kindExactAt(c: vec3i, L: u32) -> u32 {
+  let entry = sectorOf(c, L);
+  if (entry == 0u) { return 0u; }
+  if ((entry & UNIFORM) != 0u) { return entry & 0xffffu; }
+  let rootLo = pool[entry]; let rootHi = pool[entry + 1u];
+  let cm = vec3u(c >> vec3u(4u)) & vec3u(3u);
+  let rbit = cm.x + 4u * cm.z + 16u * cm.y;
+  if (!has(rootLo, rootHi, rbit)) { return 0u; }
+  let mid = entry + (pool[entry + 2u] & 0xfffffu) + 4u * before(rootLo, rootHi, rbit);
+  let mInfo = pool[mid + 3u];
+  if ((mInfo & UNIFORM) != 0u) { return mInfo & 0xffffu; }
+  let cl = vec3u(c >> vec3u(2u)) & vec3u(3u);
+  let midLo = pool[mid]; let midHi = pool[mid + 1u];
+  let mbit = cl.x + 4u * cl.z + 16u * cl.y;
+  if (!has(midLo, midHi, mbit)) { return 0u; }
+  let leaf = entry + (pool[mid + 2u] & 0xfffffu) + 4u * before(midLo, midHi, mbit);
+  let lInfo = pool[leaf + 3u];
+  if ((lInfo & UNIFORM) != 0u) { return lInfo & 0xffffu; }
+  let leafLo = pool[leaf]; let leafHi = pool[leaf + 1u];
+  let cc = vec3u(c) & vec3u(3u);
+  let cell = cc.x + 4u * cc.z + 16u * cc.y;
+  if (!has(leafLo, leafHi, cell)) { return 0u; }
+  let nth = before(leafLo, leafHi, cell);
+  return (pool[entry + pool[leaf + 2u] + (nth >> 1u)] >> (16u * (nth & 1u))) & 0xffffu;
+}
+`
+}
+/** Fine-cell (4x4x4 / 8x8x8 sub-cell) traversal WGSL shared between primary trace, sun maps, and shadow/reflection trace. */
+export const fineCellWgsl = (tries: number) => ({
+  FINER: /* wgsl */ `
+fn fineWord(entry: u32, c: vec3i) -> u32 {
+  if (entry == 0u || (entry & UNIFORM) != 0u) { return 0u; }
+  let mid = midOf(entry, pool[entry], pool[entry + 1u], pool[entry + 2u], c);
+  if (mid < 2u) { return 0u; }
+  let cl = vec3u(c >> vec3u(2u)) & vec3u(3u);
+  let midLo = pool[mid]; let midHi = pool[mid + 1u];
+  let bit = cl.x + 4u * cl.z + 16u * cl.y;
+  if (!has(midLo, midHi, bit)) { return 0u; }
+  let leaf = entry + (pool[mid + 2u] & 0xfffffu) + 4u * before(midLo, midHi, bit);
+  if ((pool[leaf + 3u] & UNIFORM) != 0u) { return 0u; }
+  let leafLo = pool[leaf]; let leafHi = pool[leaf + 1u];
+  let cc = vec3u(c) & vec3u(3u);
+  let cell = cc.x + 4u * cc.z + 16u * cc.y;
+  if (!has(leafLo, leafHi, cell)) { return 0u; }
+  let nth = before(leafLo, leafHi, cell);
+  let kinds = entry + pool[leaf + 2u];
+  if (((pool[kinds + (nth >> 1u)] >> (16u * (nth & 1u))) & 64u) == 0u) { return 0u; }
+  return pool[kinds + ((countOneBits(leafLo) + countOneBits(leafHi) + 1u) >> 1u) + nth];
+}
+`,
+  REFINE: /* wgsl */ `
+override FINE_TRIES: u32 = 16u;
+struct Fine { t: f32, kind: u32, n: vec3f, leave: f32, out: f32, side: vec3f }
+fn finer(ro: vec3f, rd: vec3f, hit: Hit) -> Fine {
+  let lv = g.level[hit.level];
+  let c = hit.cell - lv.cells;
+  let q0 = (ro - lv.boxMin) * lv.scale;
+  let k = (1.0 / rd) / lv.scale;
+  let ahead = max(sign(rd), vec3f(0.0));
+  let toward = vec3i(sign(rd));
+  let out = ((vec3f(c) + ahead) - q0) * k;
+  var r: Fine;
+  r.kind = 0u;
+  r.leave = min(out.x, min(out.y, out.z)) + 0.002 / lv.scale;
+  r.side = select(select(vec3f(0.0, 0.0, -f32(toward.z)), vec3f(0.0, -f32(toward.y), 0.0), out.y <= out.z), vec3f(-f32(toward.x), 0.0, 0.0), out.x <= out.y && out.x <= out.z);
+  let entry = sectorOf(c, hit.level);
+  let word = fineWord(entry, c);
+  if (word == 0u) { return r; }
+  let block = entry + (word & 0x7fffffffu);
+  let side = select(4, 8, (word >> 31u) != 0u);
+  let fs = f32(side);
+  let words = u32(side * side * side) >> 5u;
+  var sub = clamp(vec3i(floor((q0 + rd * (hit.t * lv.scale) - vec3f(c)) * fs)), vec3i(0), vec3i(side - 1));
+  var next = ((vec3f(c) + (vec3f(sub) + ahead) / fs) - q0) * k;
+  let each = abs(k) / fs;
+  r.t = hit.t;
+  r.n = hit.n;
+  for (var j = 0; j < 24; j++) {
+    let bit = u32(sub.x + side * (sub.z + side * sub.y));
+    if (((pool[block + (bit >> 5u)] >> (bit & 31u)) & 1u) != 0u) {
+      r.out = min(next.x, min(next.y, next.z));
+      let one = pool[block + words];
+      if ((one & UNIFORM) != 0u) { r.kind = (one & 0xffffu) | 64u; return r; }
+      var i = countOneBits(pool[block + (bit >> 5u)] & ((1u << (bit & 31u)) - 1u));
+      for (var w = 0u; w < (bit >> 5u); w++) { i += countOneBits(pool[block + w]); }
+      r.kind = ((pool[block + words + 1u + (i >> 1u)] >> (16u * (i & 1u))) & 0xffffu) | 64u;
+      return r;
+    }
+    if (next.x <= next.y && next.x <= next.z) {
+      r.t = next.x; next.x += each.x; sub.x += toward.x; r.n = vec3f(-f32(toward.x), 0.0, 0.0);
+    } else if (next.y <= next.z) {
+      r.t = next.y; next.y += each.y; sub.y += toward.y; r.n = vec3f(0.0, -f32(toward.y), 0.0);
+    } else {
+      r.t = next.z; next.z += each.z; sub.z += toward.z; r.n = vec3f(0.0, 0.0, -f32(toward.z));
+    }
+    if (any(sub < vec3i(0)) || any(sub >= vec3i(side))) { break; }
+    work++;
+  }
+  return r;
+}
+fn refine(ro: vec3f, rd: vec3f, met: Hit, most: u32, wide: f32, spread: f32, rough: bool, eyed: bool) -> Hit {
+  var hit = met;
+  for (var tries = 0u; tries < FINE_TRIES; tries++) {
+    if ((wide + spread * hit.t) * g.level[hit.level].scale >= 1.0) { break; }
+    let f = finer(ro, rd, hit);
+    if (f.kind != 0u) { hit.t = f.t; hit.kind = f.kind; hit.n = f.n; hit.out = f.out; break; }
+    let leave = f.leave;
+    hit = march(ro, rd, leave, hit.level, most, wide, spread, rough, false, eyed);
+    if (hit.t >= 0.0 && hit.t <= leave + 0.5 / g.level[hit.level].scale && dot(hit.n, hit.n) < 0.5) { hit.n = f.side; }
+    if ((hit.kind & 64u) == 0u) { break; }
+  }
+  return hit;
+}
+`,
+  BLOCK: /* wgsl */ `
+          if ((kind & 64u) == 0u || width >= 1.0) { break; }
+          let word = pool[leafChild + ((countOneBits(leafLo) + countOneBits(leafHi) + 1u) >> 1u) + nth];
+          let block = entry + (word & 0x7fffffffu);
+          let fside = select(4, 8, (word >> 31u) != 0u);
+          let ff = f32(fside);
+          let fwords = u32(fside * fside * fside) >> 5u;
+          var sub = clamp(vec3i(floor((q0 + rdS * t - vec3f(cell)) * ff)), vec3i(0), vec3i(fside - 1));
+          var fnext = ((vec3f(cell) + (vec3f(sub) + ahead) / ff) - q0) * k;
+          var ft = t;
+          var fnorm = n;
+          var found = false;
+          var fbit = 0u;
+          for (var j = 0; j < 24; j++) {
+            fbit = u32(sub.x + fside * (sub.z + fside * sub.y));
+            if (((pool[block + (fbit >> 5u)] >> (fbit & 31u)) & 1u) != 0u) { found = true; break; }
+            if (fnext.x <= fnext.y && fnext.x <= fnext.z) {
+              ft = fnext.x; fnext.x += each.x / ff; sub.x += toward.x; fnorm = vec3f(-f32(toward.x), 0.0, 0.0);
+            } else if (fnext.y <= fnext.z) {
+              ft = fnext.y; fnext.y += each.y / ff; sub.y += toward.y; fnorm = vec3f(0.0, -f32(toward.y), 0.0);
+            } else {
+              ft = fnext.z; fnext.z += each.z / ff; sub.z += toward.z; fnorm = vec3f(0.0, 0.0, -f32(toward.z));
+            }
+            if (any(sub < vec3i(0)) || any(sub >= vec3i(fside))) { break; }
+            work++;
+          }
+          if (found) {
+            let one = pool[block + fwords];
+            if ((one & UNIFORM) != 0u) { kind = (one & 0xffffu) | 0x10040u; } else {
+              var fi = countOneBits(pool[block + (fbit >> 5u)] & ((1u << (fbit & 31u)) - 1u));
+              for (var w = 0u; w < (fbit >> 5u); w++) { fi += countOneBits(pool[block + w]); }
+              kind = ((pool[block + fwords + 1u + (fi >> 1u)] >> (16u * (fi & 1u))) & 0xffffu) | 0x10040u;
+            }
+            t = ft;
+            n = fnorm;
+            break;
+          }
+          kind = 0u;`,
+})
