@@ -19,6 +19,7 @@
 // another lane's with it, since that lane would go on thinking its mode is there and its keys would do nothing.
 
 import { gamepad, radialDeadzone, TOUCH_DEADZONE, type DriveAxes, type GamepadRadioHooks, type PadNav, type RumbleImpact, type RumbleTelemetry } from './gamepad.ts'
+import { getActiveAppHsm, type AppHsm, type KeyEventLike } from './runtime/app-hsm.ts'
 import { save, type StorageLike } from './save.ts'
 
 export type { DriveAxes, PadNav, RumbleImpact, RumbleTelemetry }
@@ -447,8 +448,9 @@ function enableMultiTouchClicks(canvas: HTMLCanvasElement) {
 
 export function input(
   canvas: HTMLCanvasElement,
-  { phone = false, useButton = null as Element | null, storage = save.prefs as StorageLike | null } = {},
+  { phone = false, useButton = null as Element | null, storage = save.prefs as StorageLike | null, hsm = getActiveAppHsm() as AppHsm } = {},
 ): Input {
+  hsm.setDefaultLockTarget(canvas)
   type AlwaysHandler = (e: KeyboardEvent) => boolean | void
   const stack: Mode[] = [], down = new Set<string>(), everywhere = new Map<string, Set<AlwaysHandler>>()
   const runAlways = (code: string, e: KeyboardEvent): boolean => {
@@ -649,12 +651,13 @@ export function input(
     touched: () => used('pad'),
   })
 
-  addEventListener('keydown', (e) => { if (e.isTrusted) used('keys') }, true)
+  hsm.onKeyActivity((e) => { if (e.isTrusted) used('keys') })
   addEventListener('pointerdown', (e) => { if (e.isTrusted) used(e.pointerType === 'touch' ? 'touch' : 'mouse') }, true)
   // (Not the mouse events a browser makes up after a touch.)
   addEventListener('mousemove', (e) => { if (e.isTrusted && (e.movementX || e.movementY) && !(e as MouseEvent & { sourceCapabilities?: { firesTouchEvents?: boolean } }).sourceCapabilities?.firesTouchEvents) used('mouse') }, true)
-  addEventListener('keydown', (e) => {
-    if (written(e.target) || top()?.text) return
+  hsm.setPlayKeyDispatcher((ev: KeyEventLike) => {
+    const e = ev as unknown as KeyboardEvent
+    if (written(e.target) || top()?.text) return false
     // Enter or Space with a key, a link or a toggle in focus presses it: it does not open the Make bar, jump, or stay held (#383).
     // (A key that only has the focus because the mouse pressed it is let go of instead, in play, so Space jumps as it did.)
     if (PRESSES.has(e.code) && pressable(e.target)) {
@@ -663,7 +666,7 @@ export function input(
       // the focus comes back to the held key after a choice by the keys, and the next Space is a jump. Enter still presses
       // it. #13)
       const playKey = e.code === 'Space' && !inDialog(el) && !!el.closest('[data-play-key]')
-      if (inDialog(el) || (el !== pointed && !playKey)) return
+      if (inDialog(el) || (el !== pointed && !playKey)) return false
       el.blur()
       e.preventDefault()
     }
@@ -675,21 +678,18 @@ export function input(
       cancel()
       if (stack.length < beforeCount || top() !== beforeTop) {
         e.preventDefault()
-        lastEscapeHandledAt = performance.now()
-        return
+        return true
       }
     }
     if (!top()?.every && !still() && !inDialog(e.target) && runAlways(e.code, e)) {
-      if (e.code === 'Escape') {
-        e.preventDefault()
-        lastEscapeHandledAt = performance.now()
-      }
-      return
+      if (e.code === 'Escape') e.preventDefault()
+      return true
     }
-    if (each((m) => m.key?.(e.code, e)) && e.code === 'Escape') {
-      e.preventDefault()
-      lastEscapeHandledAt = performance.now()
+    if (each((m) => m.key?.(e.code, e))) {
+      if (e.code === 'Escape') e.preventDefault()
+      return true
     }
+    return false
   })
   // The control the pointer last pressed, while it keeps the focus that press gave it (any other focus forgets it).
   // (Not `:focus-visible`: a key pressed on it makes it so before the keydown is heard.)
@@ -704,67 +704,26 @@ export function input(
   // A window that is left never hears the keys or touches come up.
   let dragLook: { startX: number; startY: number; x: number; y: number; moved: boolean } | null = null
   let lockFailures = 0
-  let lastEscapeHandledAt = -1e9
   const clearAll = () => { down.clear(); touch.move = null; touch.turn = null; dragLook = null; cancel() }
   addEventListener('blur', clearAll)
   document.addEventListener('visibilitychange', () => { if (document.hidden) clearAll() })
-  // Escape with the pointer held lets the pointer go, and a browser may not say the key was pressed: the pointer let go calls off the same.
-  let wasLocked = document.pointerLockElement === canvas
-  let programmaticUnlock = false
-  const escapeHearers = new Set<() => boolean | void>()
-  const nativeExitPointerLock = typeof document.exitPointerLock === 'function' ? document.exitPointerLock.bind(document) : null
-  if (nativeExitPointerLock) {
-    document.exitPointerLock = () => {
-      if (document.pointerLockElement) programmaticUnlock = true
-      nativeExitPointerLock()
-    }
-  }
+  // Pointer lock & Escape coordination live in AppHsm (#1493): zero exitPointerLock monkey-patching or wall-clock debounces.
   const onPointerLockError = () => {
-    wasLocked = document.pointerLockElement === canvas
-    programmaticUnlock = false
     pressTaken = false
     dragLook = null
     lockFailures++
     release()
     releaseAim()
   }
-  const requestLock = () => {
-    try {
-      const res = canvas.requestPointerLock?.() as Promise<unknown> | void
-      if (res && typeof res.then === 'function') res.then(undefined, onPointerLockError)
-    } catch {
-      onPointerLockError()
-    }
-  }
-  document.addEventListener('pointerlockerror', onPointerLockError)
-  document.addEventListener('pointerlockchange', () => {
-    const nowLocked = document.pointerLockElement === canvas
+  const requestLock = () => { void hsm.requestPointerLock(canvas) }
+  hsm.onPointerLockError(onPointerLockError)
+  hsm.onPointerLockChange((nowLocked) => {
     if (nowLocked) {
-      wasLocked = true
-      programmaticUnlock = false
       lockFailures = 0
       dragLook = null
-      return
     }
-    if (!wasLocked) return
-    wasLocked = false
-    const wasProgrammatic = programmaticUnlock
-    programmaticUnlock = false
-    cancel()
-    // Active play modes like `mounted` (driving) and `interior` use `solid: true` to shadow
-    // lower movement keys; only `still`, `text`, and `every` modes are modals/overlays that
-    // should suppress opening Settings when Escape releases pointer lock.
-    if (wasProgrammatic || still() || top()?.text || top()?.every) return
-    // Defer one tick so blur / visibilitychange / focus state has settled (e.g. Alt-Tab)
-    // and any synchronous Escape keydown in the same turn runs first.
-    setTimeout(() => {
-      if (document.hidden || !document.hasFocus()) return
-      if (document.pointerLockElement === canvas) return
-      if (performance.now() - lastEscapeHandledAt < 50) return
-      const list = [...escapeHearers]
-      for (let i = list.length - 1; i >= 0; i--) if (list[i]() === true) return
-    }, 0)
   })
+  hsm.onPointerUnlockCancel(() => { cancel() })
   canvas.addEventListener('mousedown', (e) => {
     pressTaken = false
     if (phone || still()) return
@@ -895,7 +854,7 @@ export function input(
     },
     get device() { return device },
     onDevice(hear) { hearers.add(hear); return () => { hearers.delete(hear) } },
-    onPointerEscape(hear) { escapeHearers.add(hear); return () => { escapeHearers.delete(hear) } },
+    onPointerEscape(hear) { return hsm.onPointerEscape(hear) },
     rumble(telemetry: RumbleTelemetry | null) { pad.rumble(telemetry) },
     pulse(kind: RumbleImpact, intensity?: number) { pad.pulse(kind, intensity) },
     push(mode) {
@@ -907,7 +866,7 @@ export function input(
       else stack.push(mode)
       if (mode.neutralMovement) movementLocks++
       resetForMode(mode)
-      if (mode.text) { document.exitPointerLock?.(); pad.stopRumble() }
+      if (mode.text) { hsm.releasePointerLock(`mode:${mode.name}`); pad.stopRumble() }
       return () => {
         const at = stack.indexOf(mode)
         if (at < 0) return

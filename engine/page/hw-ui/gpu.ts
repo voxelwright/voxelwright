@@ -50,6 +50,8 @@ export interface HwUiFrame {
   clear?: boolean
   /** Dedicated overlay in the renderer’s storageFormat. Requires canRetain() and replaces every pixel. */
   storage?: boolean
+  /** Retain baked surfaces and composite directly onto the main swapchain via scissored blend (#1493). */
+  retained?: boolean
 }
 
 export interface HwUiStats {
@@ -171,6 +173,22 @@ export async function createHwUiRenderer(device: GPUDevice, options: HwUiOptions
     label: 'hw-ui-cover', layout: device.createPipelineLayout({ bindGroupLayouts: [coverLayout] }),
     compute: { module: uiModule, entryPoint: 'resolveCover' },
   })
+  // Main-swapchain retained composite (#1493): shares baked surfaces without needing a storage overlay canvas.
+  const frag = GPUShaderStage.FRAGMENT
+  const coverBlendLayout = device.createBindGroupLayout({ label: 'hw-ui-cover-blend', entries: [
+    { binding: 0, visibility: frag, buffer: { type: 'uniform' } },
+    { binding: 1, visibility: frag, buffer: { type: 'uniform' } },
+    { binding: 2, visibility: frag, texture: { sampleType: 'float' } },
+    { binding: 4, visibility: frag, sampler: { type: 'filtering' } },
+    { binding: 5, visibility: frag, texture: { sampleType: 'float' } },
+    { binding: 6, visibility: frag, texture: { sampleType: 'float' } },
+  ] })
+  const coverBlend = device.createRenderPipelineAsync({
+    label: 'hw-ui-cover-blend',
+    layout: device.createPipelineLayout({ bindGroupLayouts: [coverBlendLayout] }),
+    vertex: { module: uiModule, entryPoint: 'vsCover' },
+    fragment: { module: uiModule, entryPoint: 'fsCover', targets: [{ format: options.format, blend }] },
+  })
   // Sum only incident light here. Each material samples it before its
   // own shading, so a dark gasket, metal fastener or solid key can mask it.
   const guideLayout = device.createBindGroupLayout({ entries: [
@@ -187,8 +205,8 @@ export async function createHwUiRenderer(device: GPUDevice, options: HwUiOptions
       targets: [{ format: 'rgba16float', blend: { color: add, alpha: add } }] },
     primitive: { topology: 'triangle-strip' },
   })
-  const [opaque, glass, bakeOpaque, bakeGlass, wipePipe, coverPipe, guidePipe] = await Promise.all([
-    uiPipes(false, false), uiPipes(true, false), uiPipes(false, true), uiPipes(true, true), wipe, cover, guide,
+  const [opaque, glass, bakeOpaque, bakeGlass, wipePipe, coverPipe, coverBlendPipe, guidePipe] = await Promise.all([
+    uiPipes(false, false), uiPipes(true, false), uiPipes(false, true), uiPipes(true, true), wipe, cover, coverBlend, guide,
   ])
 
   const instances = device.createBuffer({ label: 'hw-ui-prims', size: MAX_PRIMS * PRIM_BYTES, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST })
@@ -227,6 +245,10 @@ export async function createHwUiRenderer(device: GPUDevice, options: HwUiOptions
     key: string
     direct?: Pyramid
     uiGroups: WeakMap<GPUTextureView, GPUBindGroup>
+    /** Cached `coverLayout` bind groups keyed by `(scene.color, outputView)` (#1493). */
+    coverGroups: WeakMap<GPUTextureView, WeakMap<GPUTextureView, GPUBindGroup>>
+    /** Cached `coverBlendLayout` bind groups keyed by `scene.color` (#1493). */
+    coverBlendGroups: WeakMap<GPUTextureView, GPUBindGroup>
     retained?: RetainedHardware
     guides?: GPUTexture
     guideView?: GPUTextureView
@@ -320,7 +342,7 @@ export async function createHwUiRenderer(device: GPUDevice, options: HwUiOptions
       const key = `${targetSize[0]}x${targetSize[1]}`
       if (surfaces?.key !== key) {
         releaseSurfaces()
-        surfaces = { key, uiGroups: new WeakMap(), illuminated: false }
+        surfaces = { key, uiGroups: new WeakMap(), coverGroups: new WeakMap(), coverBlendGroups: new WeakMap(), illuminated: false }
       }
       const layers = surfaces
       const housing = theme.translucent && list.find(wideHousing)
@@ -331,11 +353,13 @@ export async function createHwUiRenderer(device: GPUDevice, options: HwUiOptions
         if (boardView) layers.uiGroups = new WeakMap()
       }
 
-      const retain = frame.storage
+      const retain = Boolean(frame.storage || frame.retained)
       if (retain && !canRetain()) throw new Error('Live hardware requires a render target')
       if (!retain && layers.retained) {
         layers.retained.destroy()
         layers.retained = undefined
+        layers.coverGroups = new WeakMap()
+        layers.coverBlendGroups = new WeakMap()
       }
       const cache = retain ? (layers.retained ??= new RetainedHardware(device, targetSize)) : undefined
       const dirty = !cache || cache.update(u32, f32, count)
@@ -430,19 +454,58 @@ export async function createHwUiRenderer(device: GPUDevice, options: HwUiOptions
         drawParts(bake, ug, theme.translucent ? bakeGlass : bakeOpaque)
         bake.end()
       }
-      if (cache) {
-        // A fresh swapchain view arrives each frame. Write it once without
-        // reopening the scene attachment or building a lighting pyramid.
-        const group = device.createBindGroup({ layout: coverLayout, entries: [
-          { binding: 0, resource: { buffer: frameBuf } }, { binding: 1, resource: { buffer: themeBuf } },
-          { binding: 2, resource: scene.color }, { binding: 4, resource: sampler },
-          { binding: 5, resource: cache.colorView }, { binding: 6, resource: cache.opticsView },
-          { binding: 7, resource: view },
-        ] })
+      if (cache && frame.storage) {
+        // Cache `coverLayout` bind groups by `(scene.color, view)` so reused swapchain views avoid per-frame allocations (#1493).
+        let byView = layers.coverGroups.get(scene.color)
+        if (!byView) {
+          byView = new WeakMap()
+          layers.coverGroups.set(scene.color, byView)
+        }
+        let group = byView.get(view)
+        if (!group) {
+          group = device.createBindGroup({ layout: coverLayout, entries: [
+            { binding: 0, resource: { buffer: frameBuf } }, { binding: 1, resource: { buffer: themeBuf } },
+            { binding: 2, resource: scene.color }, { binding: 4, resource: sampler },
+            { binding: 5, resource: cache.colorView }, { binding: 6, resource: cache.opticsView },
+            { binding: 7, resource: view },
+          ] })
+          byView.set(view, group)
+        }
         const pass = encoder.beginComputePass({ label: 'hw-ui' })
         pass.setPipeline(coverPipe)
         pass.setBindGroup(0, group)
         pass.dispatchWorkgroups(Math.ceil(targetSize[0] / COVER_TILE), Math.ceil(targetSize[1] / COVER_TILE))
+        pass.end()
+      } else if (cache) {
+        // Main-swapchain retained composite (#1493): blends only the scissored HUD cover boxes straight onto `target`,
+        // avoiding a second full-screen WebGPU canvas and caching the bind group by `scene.color` alone.
+        let group = layers.coverBlendGroups.get(scene.color)
+        if (!group) {
+          group = device.createBindGroup({ layout: coverBlendLayout, entries: [
+            { binding: 0, resource: { buffer: frameBuf } }, { binding: 1, resource: { buffer: themeBuf } },
+            { binding: 2, resource: scene.color }, { binding: 4, resource: sampler },
+            { binding: 5, resource: cache.colorView }, { binding: 6, resource: cache.opticsView },
+          ] })
+          layers.coverBlendGroups.set(scene.color, group)
+        }
+        uiAttachment.view = view
+        uiAttachment.loadOp = frame.clear ? 'clear' : 'load'
+        const pass = encoder.beginRenderPass(uiPass)
+        pass.setViewport(0, 0, targetSize[0], targetSize[1], 0, 1)
+        pass.setPipeline(coverBlendPipe)
+        pass.setBindGroup(0, group)
+        const b = cache.cover
+        for (let k = 0; k < 8; k += 4) {
+          if (!(b[k + 2] > b[k] && b[k + 3] > b[k + 1])) continue
+          const sx = Math.max(0, Math.floor(b[k] * COVER_TILE))
+          const sy = Math.max(0, Math.floor(b[k + 1] * COVER_TILE))
+          const ex = Math.min(targetSize[0], Math.ceil(b[k + 2] * COVER_TILE))
+          const ey = Math.min(targetSize[1], Math.ceil(b[k + 3] * COVER_TILE))
+          if (ex > sx && ey > sy) {
+            pass.setScissorRect(sx, sy, ex - sx, ey - sy)
+            pass.draw(3)
+          }
+        }
         pass.end()
       } else {
         uiAttachment.view = view

@@ -6,6 +6,7 @@
 // saved on this origin. Kit rules (DESIGN.md, game-ux): one primary Vermilion action, keyboard/touch/gamepad parity,
 // no low-contrast labels, safe-area fit. Headless checks: test/garage-craft.mjs.
 import { actions } from './actions.ts'
+import { getActiveAppHsm } from './runtime/app-hsm.ts'
 import { brandForVehicle, setBrandMark } from './brands.ts'
 import type { Making } from './living.ts'
 import { paintBayCss, paintPicker, paintPickerCss, paintPickerHtml, type Respray } from './paint.ts'
@@ -740,7 +741,7 @@ export function garageUi(n: GarageUiNeeds, doc: Document = document): GarageUi {
       }
       if (shown) {
         card.dataset.padMenu = ''
-        if (doc.pointerLockElement) { try { doc.exitPointerLock?.() } catch { /* ignore */ } }
+        getActiveAppHsm().releasePointerLock('garage')
       } else {
         delete card.dataset.padMenu
       }

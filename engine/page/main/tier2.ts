@@ -2,6 +2,7 @@
 // so gameplay, vehicles, spells, combat, UI panels, streaming residents, telemetry, racing, Studio,
 // and portal/flight modules stay completely off the Frame 1 bundle & critical path.
 import { PlayerHealth } from '../player-health.ts'
+import { getActiveSimClock } from '../runtime/sim-clock.ts'
 import { behind } from './behind-loader.ts'
 import { huskPackUrls, huskStreetModels, huskVariantFor, setHuskStreet } from '../husk-car.ts'
 import { createAvatarController } from '../avatar-ctrl.ts'
@@ -174,8 +175,8 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
   const { march, blit, farModel, released, nearLevels } = pipelines
   const { pose, street, first, own, scenarioAsked, deliveryAsked, introAsked, garagesWanted, arrivalAsked } = camera
 
-  const soloClockEpoch = Date.now() / 1000
-  const folkClock = { now: () => soloClockEpoch + frameLoop.soloSimTime }
+  const simClock = getActiveSimClock()
+  const folkClock = { now: () => simClock.now() }
   const shocks: Shock[] = []
   const cuts: { at: [number, number, number]; radius: number }[] = []
   const takenOff = new Set<number>()

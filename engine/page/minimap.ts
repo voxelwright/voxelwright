@@ -3,6 +3,7 @@
 // overlay for border-gliding compass & destination pips, directional player arrow, street/landmark labels,
 // and interactive click-to-route GPS navigation.
 import { actions } from './actions.ts'
+import { getActiveAppHsm } from './runtime/app-hsm.ts'
 import { MapGpu, cameraMatrices, projectMapPoint, unprojectToGround, type MapCamera } from './map-gpu.ts'
 import { computeMultiStopRoute, computeRoute, describeSpot, formatDistance, snapTargetRoad, snapToRoad, trackRoute, type GpsRoute, type GpsStop, type MultiStopRoute, type RouteProgress } from './gps.ts'
 import { MOMENTUM_DECAY, projectMomentum, rubberBand } from '../kit/src/core/motion.js'
@@ -2614,7 +2615,23 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
 
   const isMobileLayout = () => (typeof innerWidth === 'number' && innerWidth <= 680) || (typeof innerHeight === 'number' && innerHeight <= 460)
 
+  let leaveMapModal: (() => void) | null = null
   const setModalOpen = (on: boolean) => {
+    const hsm = getActiveAppHsm()
+    if (on) {
+      leaveMapModal ??= hsm.pushModal({
+        id: 'map',
+        kind: 'map',
+        priority: 10,
+        pausesSim: false,
+        opaque: true,
+        releasesPointerLock: true,
+        blocksSettingsEscape: true,
+      })
+    } else {
+      leaveMapModal?.()
+      leaveMapModal = null
+    }
     if (on) {
       if (html.getAttribute('data-vx-modal-open') !== '1') {
         html.setAttribute('data-vx-modal-open', '1')
@@ -3308,7 +3325,7 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
     isOpen = true
     openedAt = performance.now()
     pinDropAt = time
-    document.exitPointerLock?.()
+    getActiveAppHsm().releasePointerLock('map-entry')
     html.classList.add('map-open')
     setModalOpen(true)
     wmRoot.classList.add('entry-pick')
@@ -3363,7 +3380,7 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
       wmRoot.style.removeProperty('opacity')
       wmLoading.hidden = !!map
       openedAt = performance.now()
-      document.exitPointerLock?.()
+      getActiveAppHsm().releasePointerLock('map')
       html.classList.add('map-open')
       setModalOpen(true)
       wmRoot.hidden = false

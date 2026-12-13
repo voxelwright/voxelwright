@@ -1,5 +1,6 @@
-// The game page's key gate (#1367). The game hears keys on `window`, much of it in the capture phase, so a listener
-// added later cannot keep a key from it. This one is added before any of them (main.ts, ahead of `input()`).
+// The game page's key gate (#1367, #1493). When wired to `AppHsm`, delegates directly to the HSM's single
+// capture-phase `keydown` dispatcher (zero duplicate window listeners); when used standalone in headless
+// unit tests (`node test/app-shell.mjs`), installs a self-contained capture listener on `page`.
 //
 //   - The listeners added to the gate itself (the app shell's strip and the Studio's modes) hear every `keydown`
 //     first, whether the gate is shut or not.
@@ -7,8 +8,8 @@
 //     and the game's other shortcuts never hear it.
 //   - What a key does by itself (typing, Tab, Enter on the control in focus, reload) is untouched, and `keyup`
 //     passes, so no key stays held.
-//
-// No imports and nothing at import time. Strictly erasable TypeScript, so `node test/app-shell.mjs` drives it.
+
+import type { AppHsm, KeyListenerFn } from './runtime/app-hsm.ts'
 
 type Listener = (e: never) => void
 type Options = boolean | { capture?: boolean }
@@ -23,11 +24,24 @@ export interface KeyGate extends Target {
   setShut(shut: boolean): void
 }
 
-export function createKeyGate(page: EventTarget): KeyGate {
+export function createKeyGate(page: EventTarget, hsm?: AppHsm): KeyGate {
   const win = page as unknown as Target
+  const captures = (o?: Options) => (typeof o === 'object' ? !!o.capture : !!o)
+  if (hsm) {
+    return {
+      addEventListener(type, fn, opts) {
+        if (type !== 'keydown') { win.addEventListener(type, fn, opts); return }
+        hsm.addShellKeyListener(fn as unknown as KeyListenerFn, captures(opts))
+      },
+      removeEventListener(type, fn, opts) {
+        if (type !== 'keydown') { win.removeEventListener(type, fn, opts); return }
+        hsm.removeShellKeyListener(fn as unknown as KeyListenerFn, captures(opts))
+      },
+      setShut(on) { hsm.setKeysShut(on) },
+    }
+  }
   const own: { fn: Listener; capture: boolean }[] = []
   let shut = false
-  const captures = (o?: Options) => (typeof o === 'object' ? !!o.capture : !!o)
   const find = (fn: Listener, capture: boolean) => own.findIndex(l => l.fn === fn && l.capture === capture)
   const onKey = (e: { cancelBubble?: boolean; stopImmediatePropagation(): void }) => {
     const wasShut = shut

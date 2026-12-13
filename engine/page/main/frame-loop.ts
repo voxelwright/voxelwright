@@ -57,6 +57,8 @@ import type { Tracks } from '../tracks.ts'
 import type { WalkInManager } from '../walkin-interiors.ts'
 import type { Wand } from '../wand.ts'
 import { playClock } from '../play-clock.ts'
+import { getActiveAppHsm, type AppHsm } from '../runtime/app-hsm.ts'
+import { getActiveSimClock, type SimClock } from '../runtime/sim-clock.ts'
 import type { Wheels } from '../wheels.ts'
 import type { World } from '../world.ts'
 import type { RealmLook, ShownLight } from './atmosphere.ts'
@@ -196,6 +198,8 @@ export interface FrameLoopDeps {
   readonly context: GPUCanvasContext
   readonly gpu: Pick<Gpu, 'adapter' | 'format' | 'sceneFormat' | 'canTime' | 'faults' | 'pipelines'>
   readonly device: GPUDevice
+  readonly hsm?: AppHsm
+  readonly simClock?: SimClock
   readonly isLost: () => boolean
   readonly getLostWhy: () => string
   readonly getPortalAlpha: () => boolean
@@ -509,9 +513,15 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
   }
 
   const watchers = new Set<(gap: number) => void>()
-  let paused = false, shellSuspended = false, rafHandle: number | null = null, saying = '', wasMenuPaused = false
+  const hsm = deps.hsm ?? getActiveAppHsm()
+  const simClock = deps.simClock ?? getActiveSimClock()
+  hsm.setShared(Boolean(joined))
+  hsm.setExternalMenuPauseCheck(() => Boolean(getSettingsOpen()) || hasMenuMode(controls))
+  simClock.setShared(Boolean(joined))
+
+  let rafHandle: number | null = null, saying = '', wasMenuPaused = false
   const scheduleFrame = () => {
-    if (rafHandle !== null || isLost() || bursting || shellSuspended) return
+    if (rafHandle !== null || isLost() || bursting || hsm.frameSuspended) return
     rafHandle = requestAnimationFrame(frame)
   }
   const cancelScheduledFrame = () => {
@@ -520,9 +530,11 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
       rafHandle = null
     }
   }
-  const isMenuPaused = () => !joined && (!first || first.engaged) && (Boolean(getSettingsOpen()) || hasMenuMode(controls))
+  const isMenuPaused = () => {
+    hsm.setEngaged(!first || first.engaged)
+    return hsm.menuPaused
+  }
 
-  let soloSimTime = 0
   let rewindPrevClock: number | null = null
   let rainTime = 0
   let giEditPending = false
@@ -781,7 +793,8 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
 
   const frame = (now: number, inBurst?: boolean) => {
     if (inBurst !== true) rafHandle = null
-    if (isLost() || (shellSuspended && inBurst !== true)) return
+    if (isLost()) hsm.setPauseReason('lost', true)
+    if (isLost() || (hsm.frameSuspended && inBurst !== true)) return
     const podiumActive = getPodiumActive ? getPodiumActive() : initialPodiumActive
     // (While a burst draws, the screen's own frames wait: the burst's frames are all the GPU is given.)
     if ((bursting || document.hidden) && inBurst !== true) { scheduleFrame(); return }
@@ -809,8 +822,12 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
       }
       const telemetry = getTelemetry()
       const mapSys = getMapSys()
+      hsm.setEngaged(!first || first.engaged)
+      hsm.setPauseReason('settings-apply', isPendingSettingsApply())
+      hsm.setPauseReason('opaque-map', Boolean(mapSys?.opaque))
       rawPerfScratch.rawCpuMs = lastRawCpuMs
-      if (paused || isPendingSettingsApply()) {
+      if (hsm.renderPaused) {
+        simClock.setPaused(true, now)
         getEars()?.setPaused(true)
         const dtPaused = Math.min(0.1, rawGap / 1000)
         for (const each of watchers) each(rawGap)
@@ -818,7 +835,8 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
         frameClock.last = now
         return
       }
-      if (mapSys?.opaque) {
+      if (hsm.opaqueCover) {
+        simClock.setPaused(true, now)
         getEars()?.setPaused(true)
         const dtMap = Math.min(0.1, rawGap / 1000)
         // A pad still steers the map's keys (#382: input.ts's menu layer); what its stick turned is the map's, not the eye's.
@@ -854,8 +872,11 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
       if (!headlessSession) controls.poll?.(dt)
       const menuPaused = isMenuPaused()
       // Never on a server's line (`?shared`, `?realm=`, which `isMenuPaused` counts as alone): its world goes on, so others' clips and a knockdown's end must too.
-      playClock.hold(menuPaused && !ph?.getFar(), now)
-      getEars()?.setPaused(menuPaused)
+      const farLink = ph?.getFar() ?? null
+      simClock.setShared(Boolean(farLink ?? joined), farLink?.clock ?? null, now)
+      simClock.setPaused(menuPaused, now)
+      playClock.hold(menuPaused && !farLink, now)
+      getEars()?.setPaused(hsm.audioPaused)
       if (wasMenuPaused && !menuPaused && getTicking() && getTickSentAt() > 0) setTickSentAt(began)
       wasMenuPaused = menuPaused
       const budget = governorBudgetMs(pacing)
@@ -881,8 +902,8 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
       } else {
         controls.turn()
       }
-      /** How fast the world goes this frame (`worldPace`). */
-      const worldRate = menuPaused ? 0 : (ph ? ph.worldPace() : tempo.rate)
+      /** How fast the world goes this frame (`SimClock` single source of truth). */
+      const worldRate = ph ? ph.worldPace() : simClock.rate
       const indoors = Boolean(interiorSys?.active)
       // The features' frame (feature-registry.ts): written in place, then each feature's fixed steps and tick.
       {
@@ -898,10 +919,10 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
       }
       const rewind = getRewind()
       if (rewind) {
-        if (rewindPrevClock !== null) soloSimTime += rewind.clock - rewindPrevClock
+        if (rewindPrevClock !== null) simClock.applyRewindDelta(rewind.clock - rewindPrevClock)
         rewindPrevClock = rewind.clock
       } else {
-        soloSimTime += dt * worldRate
+        simClock.step(dt, now)
       }
       rainTime += dt * worldRate
       const smokeRef = getSmoke()
@@ -1415,8 +1436,8 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
         settlerSample.eligible = Boolean(
           choice.setup !== 'custom' && !hasExplicitTier && !hasSavedTier && !fixed && !query.has('quality')
           && !navigator.webdriver && !document.hidden
-          && (!first || first.engaged) && !mapSys?.opaque && !globalThis.VW_LANDING && !podiumActive
-          && !interiorSys?.active && !paused && !menuPaused && !resetInProgress && getResetWarmFrames() === 0
+          && (!first || first.engaged) && !hsm.opaqueCover && !globalThis.VW_LANDING && !podiumActive
+          && !interiorSys?.active && !hsm.simPaused && !resetInProgress && getResetWarmFrames() === 0
           // (Streaming frames count once past the opening 3 s arrival window or where the governor reads the frame's whole
           // GPU cost: in a chase sectors arrive ahead of the car continually, and gating phones on `stale === 0` wiped
           // `floorMs` to zero during active driving, #941. Menus, landing, cold shaders and resets still clear on phones.)
@@ -1455,7 +1476,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
         over.notice(`A frame error occurred: ${msg.slice(0, 140)}`, 6000)
       }
     } finally {
-      if (!isLost() && !bursting && !shellSuspended) scheduleFrame()
+      if (!isLost() && !bursting && !hsm.frameSuspended) scheduleFrame()
     }
   }
 
@@ -1507,14 +1528,15 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
   }
   const setShellSuspended = (on: boolean): void => {
     const want = Boolean(on)
-    if (want === shellSuspended) return
-    shellSuspended = want
+    if (want === hsm.hasPauseReason('shell')) return
+    hsm.setPauseReason('shell', want)
+    simClock.setPaused(hsm.simPaused)
     if (want) {
       cancelScheduledFrame()
       getEars()?.setPaused(true)
     } else if (startedLoop) {
       frameClock.last = performance.now()
-      if (!paused && !isMenuPaused() && !getMapSys()?.opaque) getEars()?.setPaused(false)
+      if (!hsm.audioPaused) getEars()?.setPaused(false)
       scheduleFrame()
     }
   }
@@ -1556,11 +1578,11 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
     get giCascadeMs() { return getSceneRenderer().giCascadeMs },
     get giTraceMs() { return getSceneRenderer().giTraceMs },
     get giSvgfMs() { return getSceneRenderer().giSvgfMs },
-    get soloSimTime() { return soloSimTime },
+    get soloSimTime() { return simClock.simTime },
     get rainTime() { return rainTime },
-    get paused() { return paused },
-    set paused(v: boolean) { paused = v },
-    get shellSuspended() { return shellSuspended },
+    get paused() { return hsm.hasPauseReason('manual') },
+    set paused(v: boolean) { hsm.setPauseReason('manual', Boolean(v)); simClock.setPaused(hsm.simPaused) },
+    get shellSuspended() { return hsm.hasPauseReason('shell') },
     setShellSuspended,
     get saying() { return saying },
     set saying(v: string) { saying = v },

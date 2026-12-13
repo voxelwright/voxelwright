@@ -1,4 +1,5 @@
 import type { HeroHit, HeroInstance } from './hero-mesh.ts'
+import { getActiveAppHsm } from './runtime/app-hsm.ts'
 import { heroFaceCovered } from './hero-vehicle.ts'
 // Generalized Asset Workbench runtime (#630): hot-swappable inspection, false-color shader views,
 // Pixel-to-Source 3D DDA picking + bake provenance join, and extensible asset-type adapters.
@@ -2024,7 +2025,7 @@ export function attachOrbitControls(canvas: HTMLCanvasElement, workbench: Pick<A
   const down = (e: PointerEvent) => {
     if (!onCanvas(e) || e.button !== 0) return
     swallow(e)
-    if (document.pointerLockElement) document.exitPointerLock()
+    getActiveAppHsm().releasePointerLock('workbench')
     try { canvas.setPointerCapture(e.pointerId) } catch { /* a pointer the browser no longer tracks */ }
     touches.set(e.pointerId, [e.clientX, e.clientY])
     last = [e.clientX, e.clientY]

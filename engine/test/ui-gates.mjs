@@ -871,8 +871,8 @@ check('slow motion while the wheel is open: 0.15x alone, 1x shared, closed, paus
 })
 check('the world pace multiplies in the wheel, and every way out closes it', () => {
   const spells = read('page/main/combat-spells.ts')
-  assert.match(spells, /const wheelPace = \(\) => wheelTimeScale\(\{ open: Boolean\(getPlayedHud\(\)\?\.choosing\), shared: far !== null, dead: deps\.isPlayerDead\?\.\(\) \}\)/, 'the wheel is told of a death')
-  assert.match(spells, /const worldPace = \(\) => \(isMenuPaused\(\) \? 0 : [^\n]*\* wheelPace\(\)\)/)
+  assert.match(spells, /simClock\.setRate\('wheel', wheelTimeScale\(\{ open: Boolean\(getPlayedHud\(\)\?\.choosing\), shared: far !== null, dead: deps\.isPlayerDead\?\.\(\) \}\)\)/, 'the wheel is told of a death')
+  assert.match(spells, /const worldPace = \(\) => \{\s*syncPaceChannels\(\)\s*return isMenuPaused\(\) \? 0 : simClock\.unpausedRate\s*\}/)
   assert.match(read('page/main/tier2.ts'), /isPlayerDead: \(\) => playerHealth\.health === 0/)
   assert.match(read('page/main/tier2.ts'), /new PlayerHealth\(\(death\) => \{[^}]*playedHud\?\.choose\(false\)[^}]*recovery\?\.onDeath\(death\)/, 'death closes the wheel')
   const play = read('page/play-hud.ts')
@@ -882,8 +882,8 @@ check('the world pace multiplies in the wheel, and every way out closes it', () 
 })
 check('every clock stepSpells keeps slows with the wheel too (rewind\'s is the folk\'s and the ragdolls\')', () => {
   const spells = read('page/main/combat-spells.ts')
-  assert.match(spells, /rewind\.record\(dt \* tempo\.rate \* rate \* wheelPace\(\),/)
-  assert.match(spells, /const simStep = dt \* tempo\.rate \* rate \* wheelPace\(\)/)
+  assert.match(spells, /rewind\.record\(dt \* simClock\.unpausedRate,/)
+  assert.match(spells, /const simStep = dt \* simClock\.unpausedRate/)
 })
 check('the wheel offers the Wand only with experimental tools on, Fists is no wand without one, and a pad\'s d-pad goes through a slot', () => {
   const play = read('page/play-hud.ts')
@@ -938,7 +938,7 @@ check('Escape closing the open radial wheel marks the event handled so Settings 
   const play = read('page/play-hud.ts')
   assert.match(play, /name:\s*'choosing'[\s\S]*?key:\s*\(code,\s*e\)\s*=>\s*handleWheelKey\(code,\s*e,/)
   const rui = read('page/realm-ui.ts')
-  assert.match(rui, /\(e\.key === 'Escape' \|\| e\.code === 'Escape'\) && !e\.repeat && !e\.defaultPrevented/)
+  assert.match(rui, /setSettingsEscapeHandler\(\(source, ev\) => \{[\s\S]*?!e \|\| e\.repeat \|\| e\.defaultPrevented/)
 })
 check('the street line over the map goes only while the map and its header are up', () => {
   assert.match(stripCssComments(read('page/minimap.ts')), /html\.mm-headed[^{]*:has\(#minimap:not\(\[hidden\]\)\) #where > :first-child \{ opacity: 0/)

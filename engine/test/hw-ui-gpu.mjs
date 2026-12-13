@@ -1122,5 +1122,122 @@ await check('mounted: a shader that fails to compile resolves null and never mar
   assert.equal(rail.getAttribute('data-vx-gpu'), null)
 })
 
+console.log('hw-ui-gpu: Wave 2-2 retained dirty-layout, bind-group cache & main-swapchain composite (#1493)')
+
+await check('retained dirty-layout adapter performs zero getComputedStyle and zero layout reads during steady play', () => {
+  const { doc, canvas, rail, key } = scenePage()
+  const unrelated = new El('div', { id: 'speedo' }, [20, 20, 100, 30])
+  doc.body.append(unrelated)
+  let styleReads = 0
+  let rectReads = 0
+  const origRect = El.prototype.getBoundingClientRect
+  El.prototype.getBoundingClientRect = function () { rectReads++; return origRect.call(this) }
+  let mutCb = null
+  let resizeCb = null
+  class FakeMutationObserver {
+    constructor(cb) { mutCb = cb }
+    observe() {}
+    disconnect() {}
+  }
+  class FakeResizeObserver {
+    constructor(cb) { resizeCb = cb }
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  }
+  globalThis.getComputedStyle = () => { styleReads++; return { overflowX: 'visible', overflowY: 'visible', borderTopLeftRadius: '4px', backgroundColor: '', getPropertyValue: () => '' } }
+  globalThis.MutationObserver = FakeMutationObserver
+  globalThis.ResizeObserver = FakeResizeObserver
+  const adapter = createHwUiAdapter({ canvas, doc })
+  try {
+    adapter.sync()
+    const stylesAfterBoot = styleReads
+    const rectsAfterBoot = rectReads
+    assert.ok(stylesAfterBoot > 0 && rectsAfterBoot > 0, 'initial collect measures once')
+
+    // 120 steady frames + unrelated DOM class mutations (speedometer / non-hardware HUD): ZERO reads!
+    for (let i = 0; i < 120; i++) {
+      mutCb([{ type: 'attributes', target: unrelated, attributeName: 'class', addedNodes: [], removedNodes: [] }])
+      adapter.sync()
+    }
+    assert.equal(styleReads, stylesAfterBoot, 'zero per-frame getComputedStyle during steady play')
+    assert.equal(rectReads, rectsAfterBoot, 'zero per-frame getBoundingClientRect during steady play')
+    assert.equal(adapter.stats().cacheHits, 120)
+
+    // State mutation on a hardware key updates live state with ZERO layout or style reads.
+    key.setAttribute('aria-pressed', 'false')
+    mutCb([{ type: 'attributes', target: key, attributeName: 'aria-pressed', addedNodes: [], removedNodes: [] }])
+    const afterState = adapter.sync()
+    assert.equal(afterState[3].flags & HW_FLAG.active, 0, 'state mutation reflected')
+    assert.equal(styleReads, stylesAfterBoot, 'state mutation triggers zero getComputedStyle')
+    assert.equal(rectReads, rectsAfterBoot, 'state mutation triggers zero getBoundingClientRect')
+
+    // ResizeObserver invalidates layout without calling getComputedStyle.
+    rail.rect = [580, 20, 320, 480]
+    resizeCb()
+    const afterResize = adapter.sync()
+    assert.equal(afterResize[0].x, 580 * 2, 'ResizeObserver updates layout rect')
+    assert.equal(styleReads, stylesAfterBoot, 'ResizeObserver triggers zero getComputedStyle')
+    assert.ok(rectReads > rectsAfterBoot, 'ResizeObserver re-reads layout')
+  } finally {
+    adapter.destroy()
+    El.prototype.getBoundingClientRect = origRect
+    delete globalThis.getComputedStyle
+    delete globalThis.MutationObserver
+    delete globalThis.ResizeObserver
+  }
+})
+
+await check('coverLayout and coverBlendLayout GPUBindGroups are cached by GPUTextureView across steady frames', async () => {
+  const device = fakeDevice()
+  let coverCreates = 0
+  let blendCreates = 0
+  const origCreateBG = device.createBindGroup
+  device.createBindGroup = (d) => {
+    if (d.layout?.label === 'hw-ui-cover') coverCreates++
+    if (d.layout?.label === 'hw-ui-cover-blend') blendCreates++
+    return origCreateBG(d)
+  }
+  const r = await createHwUiRenderer(device, { format: 'bgra8unorm' })
+  r.setTheme(HARDWARE_PRESETS['atomic-jade'].build)
+  r.setPrimitives([{ kind: 'panel', x: 12, y: 880, w: 320, h: 180 }])
+
+  // Storage path: 2 rotating swapchain views across 10 frames -> only 2 bind groups created.
+  const viewA = { label: 'swap-a' }
+  const viewB = { label: 'swap-b' }
+  for (let i = 0; i < 10; i++) {
+    r.encode(fakeEncoder(), scene, i % 2 === 0 ? viewA : viewB, [1920, 1080], { ...frame, storage: true })
+  }
+  assert.equal(coverCreates, 2, `expected 2 cached coverLayout bind groups, got ${coverCreates}`)
+
+  // Main-swapchain retained composite path: 10 frames -> 1 bind group total, scissored to HUD cover box, no pyramid!
+  const enc = fakeEncoder()
+  for (let i = 0; i < 10; i++) {
+    r.encode(i === 9 ? enc : fakeEncoder(), scene, i % 2 === 0 ? viewA : viewB, [1920, 1080], { ...frame, retained: true })
+  }
+  assert.equal(blendCreates, 1, `expected 1 cached coverBlendLayout bind group, got ${blendCreates}`)
+  assert.deepEqual(enc.passes.map(p => p.label), ['hw-ui'])
+  assert.equal(enc.passes[0].ops.find(o => o[0] === 'pipeline')[1].label, 'hw-ui-cover-blend')
+  assert.ok(enc.passes[0].ops.some(o => o[0] === 'scissor'), 'main-swapchain composite is scissored to HUD cover rects')
+  assert.ok(!device.log.textures.some(t => t.label === 'hw-ui-pyramid'), 'retained main-swapchain path builds no pyramid')
+  r.destroy()
+})
+
+await check('mounted steady HUD composites onto main swapchain without spawning a second WebGPU canvas', async () => {
+  const { doc, body, canvas } = makeDoc()
+  const hudPlate = new El('div', { 'data-vx-surface': 'hardware', 'data-vx-gpu-ready': '', class: 'vx-machined' }, [10, 400, 180, 120])
+  body.append(hudPlate)
+  let overlayCreated = 0
+  doc.createElement = (tag) => { if (tag === 'canvas') overlayCreated++; return new El(tag) }
+  const device = fakeDevice()
+  const m = await mountHwUi({ device, format: 'bgra8unorm', canvas })
+  m.submit(scene, target, [1920, 1080], 1)
+  m.submit(scene, target, [1920, 1080], 1)
+  assert.equal(overlayCreated, 0, 'steady HUD spawns no second full-screen WebGPU canvas')
+  assert.equal(device.log.submitted[1].passes.map(p => p.label).join(','), 'hw-ui', 'steady frame runs only the scissored composite pass')
+  assert.equal(device.log.submitted[1].passes[0].view, target, 'steady HUD composites directly onto primary swapchain target')
+  m.destroy()
+})
+
 console.log(failures.length ? `hw-ui-gpu: ${failures.length} of ${checks} failed: ${failures.join('; ')}` : `hw-ui-gpu: ${checks} checks passed${nagaPath ? '' : ' (naga skipped)'}`)
 process.exit(failures.length ? 1 : 0)
