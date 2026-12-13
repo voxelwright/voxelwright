@@ -86,6 +86,7 @@ export const RULES = [
   [/^engine\/bay\/junction_graph\.py$/, 'the junction graph races route on, folded by the SF build', ['junction-graph', 'street-macro', 'sf-junctions']],
   [/^engine\/bay\/[^/]+\.py$/, "the Bay's bake, run outside the checks", []],
   [/^engine\/page\/brickmap-spike(-scene|-wgsl)?\.ts$/, 'the #1498 ?brickmap=1 R&D spike (decoupled brickmap, GPU edits, area-averaged mips)', ['types', 'wgsl-dawn-check', 'brickmap-spike']],
+  [/^engine\/shader\//, 'the bespoke shader language compiler, examples, and regression corpus (#1527)', ['types', 'shader-compiler', 'shader-gpu-parity']],
   [/^engine\/page\/(street-furniture(-mesh|-view)?|street-names|street-sparks|wire-ties)\.ts$/, 'street lamps, stop signs, poles, the names on the corners and the sparks of a fallen one (#1450; driven into in the realm: sf-knock)', ['types', 'street-furniture', 'catenary-wires', 'wgsl-dawn-check', 'sf-knock']],
   [/^engine\/page\//, 'the page, which every check that opens it runs', EVERY],
   [/^engine\/(package(-lock)?|tsconfig)\.json$/, "the engine's packages and settings", EVERY],

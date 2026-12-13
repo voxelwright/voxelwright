@@ -1,0 +1,49 @@
+---
+name: shader-language
+description: "Voxelwright's bespoke textual shader language and deterministic WGSL compiler in engine/shader/ (#1527): semantic types (color vs vec3, unit 0..1), bounded params, guarded layers, single-exit WGSL codegen, host struct packing, regression corpus, and offscreen WebGPU parity/timing. Load before editing engine/shader/, authoring .vxshader examples, adding shader language diagnostics, or running shader-gpu-parity."
+---
+
+# Voxelwright shader language
+
+Version 1, 2026-12-13 (#1527, vision #1525). Zero-dependency strict TypeScript compiler under `engine/shader/`, executed directly by Node's native TS stripper (`Node >= 24`, verified on Node 26.13.1) and checked by `engine/tsconfig.json` (`strict`, `erasableSyntaxOnly`, `verbatimModuleSyntax`). Primary references: the WGSL specification (struct alignment §13.3.1, reserved words §15.2), `engine/page/husk-materials.ts`, and `raw-webgpu` / `code-craft`.
+
+## Compiler modules (one owner per stage)
+
+- `engine/shader/types.ts` — `Span`, `Diagnostic`, `ShaderType`, AST, `ShaderIr`, `ShaderGraph`, `StructLayout`, `CompileResult`.
+- `engine/shader/lexer.ts` — deterministic tokenizer with exact line/col/offset spans; explicitly rejects `@group`/`@binding` (`E004`) and WGSL numeric suffixes like `1.0f` (`E003`).
+- `engine/shader/parser.ts` — recursive-descent parser for `shader`, `input`, `param`, `output`, `fn`, `layer ... [when ...]`, `when`, `let`, output assignment, `if ... then ... else ...`; rejects raw WGSL top-level declarations (`struct`, `var`, `override`, `E109`) and gives hints on raw WGSL types (`f32`, `vec3f`, `E103`).
+- `engine/shader/check.ts` — static type & semantic domain checker, definite-initialization checker, WGSL std140/storage layout planner (`computeStructLayout`), and dataflow graph builder (`toGraph`).
+- `engine/shader/emit-wgsl.ts` — deterministic single-exit WGSL emitter (`emitWgsl`), compute benchmark/parity wrapper (`emitComputeHarness`), and layout-driven CPU buffer packers (`packParams`, `packInputs`, `unpackOutputs`).
+- `engine/shader/index.ts` — public API (`compileShader`, `formatDiagnostic`, packing & emission exports).
+- `engine/shader/examples/` — `body-coat.vxshader` (automotive paint tint + metallic flop), `wet-surface.vxshader` (non-car wet darkening + sheen preserving markings), and `regressions.ts` (`NEGATIVE_CASES` replay corpus).
+
+## Load-bearing language & WGSL rules
+
+1. **Semantic types cost zero at runtime and catch real shader bugs at compile time:**
+   - `color` and `vec3` both lower to `vec3f`, but cannot be mixed or combined without explicit conversion (`E211`). `color` exposes `.r`, `.g`, `.b`; `vec3` exposes `.x`, `.y`, `.z`.
+   - `unit` lowers to `f32`, is assignable to `float`, and is required by `mix(..., weight)` and `invert(u)` (`E210`). `saturate`, `smoothstep`, `step`, `unit * unit`, and `pow(unit, positive)` produce `unit`.
+   - `smoothstep(lo, hi, x)` rejects constant `lo >= hi` (`E209`) because WGSL `smoothstep` is undefined when `edge0 >= edge1`.
+   - `if cond then a else b` lowers to WGSL `select(b, a, cond)`, eliminating the reversed-argument `select` footgun (`E219` redirects authors who write `select(...)`).
+2. **Cache-stable, single-exit WGSL:**
+   - Never embed volatile source line numbers inside emitted WGSL comments; keep `Span`s on `ShaderIr` and `ShaderGraph` so comment edits produce byte-identical WGSL.
+   - Keep generated `fn` helpers and `<name>_eval` single-exit (one trailing `return`) to avoid WebKit Metal AGX multi-exit compile cliffs (`raw-webgpu`).
+   - Disjoint emitter prefixes (`l_` locals, `a_` fn params, `fn_` helper functions, `out_` output vars) plus `_v` suffixing on struct fields colliding with WGSL reserved words and rejecting leading `__` (`E006`) prevent shadowing WGSL builtins (`dot`, `clamp`, `select`), types (`f32`, `vec3f`), or harness globals (`main`, `u_params`).
+   - Parenthesize mixed `&&`/`||`, chained relational/equality ops, and nested unary ops (`-(-x)`), and reduce vector/color `==`/`!=` with `all(...)`/`any(...)` so every type-checked shader emits grammar-valid WGSL.
+3. **One owner of GPU struct layouts:**
+   - `computeStructLayout` follows WGSL spec §13.3.1 (`offset = roundUp(align, prevEnd)`, `structSize = roundUp(maxAlign, end)`), encoding `bool` as `u32` (`4` bytes). `packParams` enforces `unit` `[0, 1]` and declared `in min..max` range bounds at the host boundary and pads uniform buffers to a 16-byte multiple; `packInputs`/`unpackOutputs` use the exact storage array stride `layout.byteSize`.
+
+## Verified probes & measurements (Steam Deck, 2026-12-13)
+
+- **Checks:**
+  - Pure Node compiler + 20 negative/domain regressions + grammar probes + scoped-edit diff: `npm --prefix engine run check -- --only shader-compiler` (25/25 passing, ~0.1 s).
+  - Real WebGPU parity + broken control + scoped edit + non-default flop params + 5 WGSL grammar/namespace probes + paired timing: `node engine/test/shader-gpu-parity.mjs` (24/24 passing; acquires GPU turn lease via `engine/test/kit.mjs`).
+- **Hardware measured:** AMD Phoenix1 (`vendor=amd`, `architecture=rdna-3`, `fallback=false`, `timestampQuery=true`, Playwright Chromium 1.65 Vulkan).
+- **Parity:** `body-coat.vxshader` vs verbatim `HUSK_PBR_WGSL` (`huskApplyPaintTint` + `huskMetallicFlop`) across 5 parameter profiles × 1,152 surface combinations (5,760 GPU evaluations covering mask boundaries `0.499/0.5/0.501/0.575/0.65`, oblique angles, dark/light albedos, `refLum` fallback): max abs error `1.192e-7` (1 float32 ULP), unmasked (`paint_mask < 0.5`) drift `0`.
+- **Cold compile (separate from warm):** TS compiler `~3.4 ms`; WebGPU shader module + compute pipeline `~4.2 ms` (generated) vs `~3.8 ms` (reference).
+- **Warm execution (16 alternating AB/BA paired rounds × 2,097,152 pixel evals/sample, 4 warmup):** GPU timestamp median `1.725 ms` (generated) vs `1.724 ms` (reference), ratio `1.001x` (paced wall median `2.287 ms` vs `2.283 ms`, `1.002x`). Note: this compute kernel is memory-bandwidth-bound, so `~1.00x` confirms generated WGSL adds no measurable overhead over hand-written WGSL on this workload rather than isolating ALU throughput.
+
+## Known limits & refresh triggers
+
+- **Not yet built (intentional scope of #1527):** texture sampling, fragment/vertex stage IO, live renderer integration (`engine/page/*` untouched), Studio graph UI, natural-language edit driver, and model accuracy benchmarks.
+- **Unverified hardware:** Apple Silicon / WebKit Metal and mobile GPUs have not yet been benchmarked on `shader-gpu-parity.mjs` (single-exit codegen and reserved-word protection follow `raw-webgpu` rules, but Safari Metal compile times remain unmeasured).
+- **Refresh when:** adding texture/sampler types, fragment stage emission, live renderer integration, or measuring new hardware or model edit benchmarks.
