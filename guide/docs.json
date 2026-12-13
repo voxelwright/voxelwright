@@ -20,7 +20,7 @@
       { "group": "Start here", "pages": ["index", "quickstart", "project", "building"] },
       {
         "group": "Voxelwright Engine",
-        "pages": ["engine", "engine-core", "engine-page", "engine-looks", "shader-language", "cells", "engine-plugins", "render-passes", "plugin-types", "studio", "kit", "blocks-and-fonts", "sound"]
+        "pages": ["engine", "engine-core", "engine-page", "engine-looks", "shader-language", "visual-shaders-compute", "cells", "engine-plugins", "render-passes", "plugin-types", "studio", "kit", "blocks-and-fonts", "sound"]
       },
       {
         "group": "Voxels.World",

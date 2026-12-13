@@ -1,0 +1,96 @@
+---
+title: Visual shaders & GPU compute
+description: "Decision rules, GPU cost tiers, and the four-wave Track C roadmap (#1569) for realistic voxel architecture, layered surfaces, characters, combat, racing, ambient air, ground trails, and GPU compute."
+---
+
+Voxelwright builds visual richness on top of a 10 cm destructible voxel world and WebGPU compute/render pipelines without trading away physical destruction, frame rate, or `Public Release 1` focus. This page captures the engineering decision rules, existing building blocks, GPU frame-budget tiers, and the phased **Track C** plan tracked in `#1569` (`#1557`–`#1568`).
+
+## When to use a shader vs data vs geometry
+
+Every visual effect sits in one of four owners. Picking the right layer keeps pipeline counts low and destruction honest:
+
+| Owner | Use it for | Avoid it for |
+| --- | --- | --- |
+| **Material data parameters** (~90% of surfaces) | Paint colours, roughness, metallic, clearcoat weight, dye/wear palette shifts on a shared PBR ubershader — zero pipeline switches or batch breaks. | New optical lighting models or multi-pass effects. |
+| **Custom shaders & `.vxshader`** (`engine/shader/`) | Genuinely new optical or spatial math: clearcoat/flake/pearlescent lobes, skin subsurface scattering, cloth fuzz, parallax depth, animated ripples, toroidal ambient air, ray-warped canopy sway, and screen-space post optics. Parameter-only `.vxshader` edits compile down to data. | Physical hitboxes, collision truth, or close-up silhouettes that must stay destructible. |
+| **Geometry & voxels** | Physical structure, breakable shop interiors (`#1443`), close-up silhouettes, curbs, and structural deformation. | Sub-centimetre micro-detail (mortar grain, rain ripples, brake heat glow, dust motes). |
+| **Rust/Wasm core** (`engine/core/`) | Deterministic gameplay physics, vehicle handling, destruction topology, and current 32–64 ray voxel acoustics (`engine/page/sound/acoustics.ts`). | Purely visual high-density simulations (thousands of visual debris shards, rain runoff, shallow-water ripples, canopy sway). |
+
+**Canonical example — glowing brake rotors (`engine/page/wheels.ts`):** CPU physics tracks one scalar thermal float (`0..1`) per wheel from braking energy and cooling. The wheel fragment shader reads that float, masks strictly to the metallic rotor disc, and maps temperature through a blackbody glow ramp (dark red → orange → bright yellow) into linear HDR bloom. Zero extra meshes, zero texture swaps, zero draw calls — and the exact same pattern drives heat-blued exhausts and scorch (`heatGrid` in `engine/page/hero-mesh.ts`).
+
+## GPU frame budget & quality tiers
+
+Adding every planned effect at once would cost roughly **1.5–3.0 ms** on Desktop / Steam Deck High if budgeted together. Track C enforces strict per-pass ceilings and three scaling tiers (pairing with Track B's cost-aware shader variations in `#1547`):
+
+1. **Tier 1 — Nearly free ALU (always on, including Phones / Low):** smooth/bent normals, micro-bevels, layered asphalt wear, clearcoat/flake/pearlescent paint, 1D-LUT skin SSS, per-NPC shader palette variation, camera-near blue-noise dither fade, clamped HDR exposure, and lightweight toroidal dust/leaf air volumes.
+2. **Tier 2 — Moderate (Desktop / Steam Deck High; halved or simplified on Low):** screen-space micro contact shadows, rolling 2D ground trails (lower texel density on Low), ray-warped tree canopy sway, rain ripples, combat forward-scattering smoke, and half-res ADS bokeh.
+3. **Tier 3 — Heavy compute & post (Desktop / Deck High; opt-in or gated on Low; 0 ms when idle):** 2D downhill rain runoff, shallow-water puddle/bay wakes, GPU 3D buoyant smoke advection, velocity-buffer motion blur, spring-mass overhead wire physics, and 120 fps GPU SDF sculpting.
+
+## Owner invariants
+
+- **Real breakable shop displays (`#1443`):** Never put fake parallax window shaders on street-level storefronts or enterable walk-in interiors (`engine/page/shop-display.ts`, `engine/page/walkin-interiors.ts`). Parallax depth is permitted strictly on sealed upper-story tower windows where shooting or breaching materializes the exact matching breakable voxel room from the same deterministic `(buildingId, floor, bay)` seed (`#1562`).
+- **No voxel characters ever (`#1097`):** Player characters and NPCs remain pure skeletal meshes (`engine/page/characters.ts`) at every distance and state.
+- **Vibrant SF daylight palette (`#1407`):** Weathering, contact shadows, and compute auto-exposure must preserve the locked tone curve and vibrant San Francisco daylight calibration.
+- **Naming hygiene:** Never put real-world vehicle brand names or commercial game titles in code, shaders, issues, or docs.
+
+## Complete shader & GPU compute catalogue
+
+### 1. Destructible voxel buildings & skyline
+- **Already on `main`:** `engine/page/wall-surface.ts` (`#1440`) projects intact off-grid stepped voxel walls onto exact architectural planes while keeping holes, windows, glass, and rubble as real voxels; `engine/page/shop-display.ts` and `engine/page/walkin-interiors.ts` (`#1443`) stream real breakable voxel interiors.
+- **Track C (`#1560`, `#1562`):** Precomputed smooth occupancy & bent normals + dirty-brick incremental crevice AO on `brickmap-v1`, sub-cell micro-beveled voxel edges, f32-safe sub-cm triplanar PBR detail (brick mortar, stucco grain), one-shot on-stream procedural weathering compute (rain streaks under sills, base damp/moss, sun-fade at zero per-frame cost), and `#1443`-compliant seeded lazy materialization for sealed upper-story skyscraper windows.
+
+### 2. Asphalt & wet roads
+- **Already on `main`:** `engine/page/road-surface.ts` (`#1406`) refines continuous spline road depth/slope over destructible voxels; `engine/page/asphalt-look.ts` (`#810`) provides f32-safe dry matte-satin grain, tyre polish, and hairline cracks; `engine/page/marks.ts`, `engine/page/tracks.ts`, and `engine/page/decals.ts` render road paint, skidmarks, and scorch decals.
+- **Track C (`#1563`, authored via `.vxshader` after `#1544`):** Multi-scale aggregate sparkle, distinct wheel-rut polish, tar-sealed cracks and utility patches, height-masked worn road paint (chips off gravel peaks first), crater rim transitions into exposed sub-base, porous wet darkening, height-masked puddles with animated rain ripples strictly masked dry under awnings/overpasses/cars, thin-film iridescent oil slicks, and a 2D compute downhill rain-runoff and sun/shadow drying map for San Francisco hills.
+
+### 3. Hero & traffic vehicles
+- **Already on `main`:** `engine/page/husk-materials.ts` (`#961`), `engine/page/hero-mesh.ts` (3D `heatGrid` scorch), and `engine/page/wheels.ts` (1-float thermal brake rotor glow).
+- **Track C (`#1564`, authored via `.vxshader` after `#1538`, `#1542`):** Dual-lobe clearcoat with subtle micro orange-peel, micro-Voronoi metallic flake sparkle, view-angle pearlescent flip-flop paint, anisotropic carbon fiber and radially brushed alloy wheels, heat-blued exhaust tips, damage-edge layered paint peeling (clearcoat → basecoat → grey primer → scratched bare steel) + blistered scorch, speed-stretched rain beads/streaks + wheel-well road grime, multi-layer parallax headlights/taillights, automotive glass frit dot-matrix borders, and spiderweb crack normals.
+
+### 4. Third-person combat & tactical optics
+- **Already on `main`:** `engine/page/combat-tools.ts`, `engine/page/decals.ts`, `engine/page/glow.ts`.
+- **Track C (`#1557`, `#1566`, gated on `#1543` Render Graph):** Camera-near blue-noise dither fade, HDR velocity-stretched bullet tracers and heat-refraction wakes, barrel heat shimmer + 2-frame muzzle-flash bounce light, material-aware impact decals (concrete spall, cooling metal slag, wood splinters), soft depth-faded forward-scattering combat smoke, fresh-fracture voxel edge contrast, subtle dark-alley character rim light, world-surface-conforming projected laser/reticle, bounded directional hit/suppression pulse, half-res ADS bokeh, and a thermal/breach-scanner optic reading `heatGrid` and character heat signatures.
+
+### 5. High-speed driving & street racing
+- **Already on `main`:** `engine/page/glow.ts`, `engine/page/froxel-fog.ts`, `engine/page/gpu-particles.ts`.
+- **Track C (`#1557`, `#1567`, gated on `#1543` and `#1563`):** Compute HDR log-luminance auto-exposure histogram for tunnel transitions, per-object velocity-buffer motion blur (environment/wheels streak while player car stays crisp), >160 km/h airflow condensation vortices, subtle boost chromatic fringe, anamorphic headlight/taillight streaks, stretched wet-road light ribbons, taillight-lit volumetric drift smoke, Mach-diamond nitrous/shift flames, rain tire rooster-tails, and post-v1 asphalt-conforming dynamic braking-zone ribbons + volumetric checkpoint light gates.
+
+### 6. Player characters & NPCs (`#1097`)
+- **Already on `main`:** `engine/page/characters.ts` (skinned mesh crowds with world lighting, GI probes, skeletal TAA velocity).
+- **Track C (`#1565`, authored via `.vxshader` after `#1538`, `#1542`):** Fast 1D-LUT pre-integrated skin SSS, anisotropic hair highlights, wet cornea catchlight + upper-eyelid shadow, Charlie BRDF cloth fuzz/sheen + procedural micro-weave, per-NPC shader dye/wear palette variation (zero extra texture VRAM), rain-soaked fabric darkening + lower-leg grime masked dry under umbrellas/awnings/cars, distance crowd shader LOD, and GPU compute crowd skinning.
+
+### 7. Atmosphere, coastal weather & "spacious air"
+- **Already on `main`:** `engine/page/froxel-fog.ts` (`#165` marine fog + local light cones), `engine/page/volumetric-clouds.ts` (`#165` quarter-res 3D cumulus/stratus), `engine/page/water.ts` (Beer-Lambert absorption, shoreline foam, GGX sun glints).
+- **Track C (`#1558`, `#1568`):** 1-draw-call camera-wrapped toroidal GPU ambient-life volumes (shadow-map-sampled sunlit dust/pollen motes, night streetlamp moths, 2-triangle vertex-shader flapping butterflies/flies/distant Bay seagulls, wind-blown leaves/petals/manhole steam), plus advected coastal marine-layer drift, rolling volumetric cloud ground shadows, coloured neon/taillight fog bleed, night light-pollution dome, distant rain curtains, asphalt heat mirage, underwater caustics, and sea-spray mist.
+
+### 8. Footsteps & rolling 2D ground trails
+- **Track C (`#1559`):** Camera-centered toroidal 64 m × 64 m trail render target (~3–5 cm/texel, matching `engine/page/grass.ts`'s toroidal discipline) driving sand/mud/dirt/snow indented normals + parallax, snow sparkle suppression inside prints, and step-fading & drying wet, muddy, and blood footprints and tire ruts across sidewalks and roads.
+
+### 9. GPU compute world simulations
+- **Already on `main`:** GPU Hi-Z culling (`engine/page/hiz-cull.ts`), GPU compute particles (`engine/page/gpu-particles.ts`), brickmap GPU destruction spike (`#1498`), and Rust/Wasm 32–64 ray voxel acoustics (`engine/page/sound/acoustics.ts`).
+- **Track C (`#1557`, `#1560`, `#1561`, `#1563`, `#1565`, `#1568`):**
+  - **Shared-memory SPD downsampler & 64-bin HDR exposure histogram (`#1557`).**
+  - **Screen-space micro contact shadows (`#1557`).**
+  - **Incremental brickmap crevice AO/bent normals & one-shot on-stream weathering (`#1560`).**
+  - **3D wind/shockwave field + ray-warped swaying soft voxel trees** (warping ray samples inside foliage bricks at sub-millimetre precision with leaf translucency, dappled cluster normals, and canopy leaf-shedding — soft, living trees with 100% voxel destruction) + **GPU spring-mass overhead trolley wires/awnings/banners** extending `engine/page/catenary-wires.ts` and `engine/page/grass.ts` (`#1561`).
+  - **2D downhill rain runoff & sun/shadow drying (`#1563`).**
+  - **GPU crowd skinning (`#1565`).**
+  - **2D shallow-water puddle/bay wakes, depth/voxel-colliding GPU visual debris shards, GPU 3D buoyant smoke/fire advection** (upgrading `engine/page/smoke-grid.ts`), and **120 fps GPU SDF sculpting** upgrading `engine/page/sdf-sculpt.ts` (`#1568`). *(A GPU compute acoustics port stays deferred until `brickmap-v1` supersedes the CPU world tree.)*
+
+## Wave schedule & integration with Track B (`#1532`)
+
+```mermaid
+flowchart LR
+  V1["Wave V1: Core GPU & Air (#1557–#1559)"] --> V2["Wave V2: Living Voxels & Skyline (#1560–#1562)"]
+  TB["Track B: Shader S2–S4 (#1538, #1542, #1543, #1544)"] --> V3["Wave V3: .vxshader Surfaces (#1563–#1565)"]
+  V1 --> V3
+  V2 --> V4["Wave V4: Combat, Racing & GPU Fluids (#1566–#1568)"]
+  TB --> V4
+  V3 --> V4
+```
+
+- **Wave V1 (`#1557`, `#1558`, `#1559`)** has zero dependencies on Track B (`#1532`) and can start immediately on idle `knz-omarchy` and MacBook Pro GPU slots while Steam Deck runs Track B.
+- **Wave V2 (`#1560`, `#1561`, `#1562`)** chains cleanly off V1 on `knz-omarchy` / MacBook Pro without blocking or colliding with Track B.
+- **Wave V3 (`#1563`, `#1564`, `#1565`)** waits automatically via native GitHub `blocked_by` links on Track B's `#1538`, `#1542`, and `#1544` so surface packs author cleanly in `.vxshader`.
+- **Wave V4 (`#1566`, `#1567`, `#1568`)** waits automatically on Track B's `#1543` (two-pass Render Graph) and V1–V3 prerequisites.
+- All Track C coordination, machine slots, candidate queries, and cross-provider review routing live in `#1569`.
