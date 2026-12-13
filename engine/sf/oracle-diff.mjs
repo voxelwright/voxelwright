@@ -1049,12 +1049,14 @@ export function errorMapImage(err, W, H, ss, colour, amplify = 4) {
 export function zebraImage(normals, cover, header, stripes = 9) {
   const { width: W, height: H, ss = 1, vp } = header
   const inv = invert4(vp)
+  const revZ = header.reversedZ === true
+  const zNear = revZ ? 1 : 0, zFar = revZ ? 0.5 : 1
   const w = Math.round(W / ss), h = Math.round(H / ss), data = new Uint8Array(w * h * 4)
   for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
     const p = (y * ss + (ss >> 1)) * W + x * ss + (ss >> 1), o = (y * w + x) * 4
     if (!cover[p]) { data[o] = 14; data[o + 1] = 16; data[o + 2] = 22; data[o + 3] = 255; continue }
     const ndcX = ((x + 0.5) / w) * 2 - 1, ndcY = 1 - ((y + 0.5) / h) * 2
-    const a = mulPoint(inv, [ndcX, ndcY, 0, 1]), b = mulPoint(inv, [ndcX, ndcY, 1, 1])
+    const a = mulPoint(inv, [ndcX, ndcY, zNear, 1]), b = mulPoint(inv, [ndcX, ndcY, zFar, 1])
     let d = [b[0] / b[3] - a[0] / a[3], b[1] / b[3] - a[1] / a[3], b[2] / b[3] - a[2] / a[3]]
     const l = Math.hypot(...d) || 1
     d = d.map((v) => v / l)

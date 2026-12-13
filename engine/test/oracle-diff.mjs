@@ -9,8 +9,9 @@ import {
   fitAffine, vertexTangentFrames,
   albedoChannel, analyzeCapture, captureFields, compareWithBaseline, decodeCapture, encodeCapture, extractBlobs, GRILLE_INTAKE_SUBROLE, isListed, LAYER,
   linearDepth, NO_LAYER, normalizePaintTrim, paintTrimLevels, PROMOTE_MIN_SCORE, promoteChanged, readContainer,
-  reflectionStraightness, SMOOTHNESS_DEFAULTS, smoothnessChannel, surfaceSmoothness, tolerantDifference, writeContainer,
+  reflectionStraightness, SMOOTHNESS_DEFAULTS, smoothnessChannel, surfaceSmoothness, tolerantDifference, writeContainer, zebraImage,
 } from '../sf/oracle-diff.mjs'
+import { camera, viewProjection } from '../probe/gpu.ts'
 import { existsSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
@@ -412,4 +413,33 @@ function scene() {
 }
 
 assert.ok(Math.abs(linearDepth(depthAt(123), NEAR, FAR) - 123) < 1e-6)
+{
+  // zebraImage reconstructs finite rays under both infinite reversed-Z and legacy standard-Z projections.
+  const cam = camera([0, 10, 40], [0, 10, 0], 0.5)
+  const revVp = viewProjection(cam, W / H, NEAR, FAR)
+  const stdVp = Array.from(revVp)
+  // Replace infinite reversed-Z projection row 2 with legacy standard-Z (far/(near-far), far*near/(near-far)).
+  const c2 = FAR / (NEAR - FAR), c3 = (FAR * NEAR) / (NEAR - FAR)
+  for (let col = 0; col < 4; col++) {
+    const viewZ = -revVp[col * 4 + 3]
+    const isTrans = col === 3 ? 1 : 0
+    stdVp[col * 4 + 2] = c2 * viewZ + c3 * isTrans
+  }
+  const normals = new Float32Array(N * 3), cover = new Uint8Array(N).fill(1)
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    const p = y * W + x
+    const ny = (y / (H - 1)) * 0.8 - 0.4, nz = Math.sqrt(Math.max(0.01, 1 - ny * ny))
+    normals[p * 3] = 0; normals[p * 3 + 1] = ny; normals[p * 3 + 2] = nz
+  }
+  const zRev = zebraImage(normals, cover, { width: W, height: H, ss: 1, vp: revVp, reversedZ: true })
+  const zStd = zebraImage(normals, cover, { width: W, height: H, ss: 1, vp: stdVp })
+  let brightRev = 0, darkRev = 0, same = 0
+  for (let p = 0; p < N; p++) {
+    if (zRev.data[p * 4] === 235) brightRev++; else if (zRev.data[p * 4] === 30) darkRev++
+    if (zRev.data[p * 4] === zStd.data[p * 4]) same++
+  }
+  assert.ok(brightRev > N * 0.25 && darkRev > N * 0.25, `reversed-Z zebra stripes rendered (bright=${brightRev}, dark=${darkRev})`)
+  assert.ok(same > N * 0.99, `reversed-Z and legacy standard-Z zebra images agree (${same}/${N})`)
+  ok(`zebraImage finite ray reconstruction matches across reversed-Z and legacy standard-Z (${same}/${N})`)
+}
 console.log('oracle-diff: ok')
