@@ -19,7 +19,7 @@ import type { CarPlayFeature } from '../features/carplay.ts'
 import type { PacingFeature } from '../features/pacing.ts'
 import type { FroxelFogApplyParams, FroxelFogPass } from '../froxel-fog.ts'
 import { isDofActive, isLookCompositeActive, type GlowLookInput, type HeroChassisMask } from '../looks.ts'
-import type { AtmosphereOpticsInput, DrivingOpticsInput, GlowPass, GlowSource, PortalMask } from '../glow.ts'
+import type { AtmosphereOpticsInput, CombatOpticsInput, DrivingOpticsInput, GlowPass, GlowSource, PortalMask } from '../glow.ts'
 import type { SpeedOpticsLevel } from '../hud-shell.ts'
 import type { HwUiMount } from '../hw-ui/mount.ts'
 import { createFrameCost, createGpuPassBreakdown, passesInOrder, type FrameCost, type GpuPassBreakdown } from '../gpu-frame-cost.ts'
@@ -34,7 +34,7 @@ import { COUNT, HEAT, PICK, PLAIN, SUN_TILES_A_FRAME, bounded, type Marcher, typ
 import type { MapSystem } from '../minimap.ts'
 import type { Neighborhood } from '../neighborhood.ts'
 import { PACE_CLOCK_PHASE, PACE_GPU_POST_FX, paceClockWords, paceOn, paceProbe, paceRan } from '../pace-probe.ts'
-import { REFRESH_MIN_MS, type QualityTier } from '../perf-mode.ts'
+import { qualitySpecFor, REFRESH_MIN_MS, type QualitySpec, type QualityTier } from '../perf-mode.ts'
 import type { PhoneOS } from '../phone.ts'
 import type { PillarsLoop } from '../pillars-loop.ts'
 import type { PodiumHost } from '../podium.ts'
@@ -153,6 +153,7 @@ interface MutableOverlayFrameInput {
   dt: number
   worldRate: number
   qualityTier: QualityTier
+  qualitySpec: QualitySpec | undefined
   groundY: number | undefined
   groundSlope: number
   aspect: number
@@ -239,6 +240,8 @@ export interface FrameLoopDeps {
   readonly hasExplicitTier: boolean
   readonly hasSavedTier: boolean
   readonly getActiveTier: () => QualityTier
+  readonly getActiveSpec?: () => QualitySpec
+  readonly getUserSetMotionBlur?: () => boolean
   readonly getScale: () => number
   readonly getFlags: () => number
   readonly fit: () => Offscreen
@@ -398,7 +401,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
     getSceneRenderer, getOverlayRenderer, blit, getHwUi, taaGlowSrc,
     getTaaPass, getTaaSharpness, getUpscaleMode, getFroxelFog, getShaderProbeGpu,
     pacing, choice, fixed, clocked, hasExplicitTier, hasSavedTier,
-    getActiveTier, getScale, getFlags, fit, steer, shedding, fixedGpuMs,
+    getActiveTier, getActiveSpec, getUserSetMotionBlur, getScale, getFlags, fit, steer, shedding, fixedGpuMs,
     drawnScale, autoDetectCtrl, isPendingSettingsApply,
     pose, view, eyeFine, project, walk, getSpeed, controls, over,
     first, joined, headlessSession, podiumActive: initialPodiumActive, getPodiumActive, podiumHost, arrivalAsked,
@@ -716,6 +719,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
     dt: 0,
     worldRate: 1,
     qualityTier: 'high',
+    qualitySpec: undefined,
     groundY: undefined,
     groundSlope: 0,
     aspect: 1,
@@ -753,6 +757,27 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
     timedPace: false,
     streetMeshCars: EMPTY_STREET_MESH_CARS,
     activeProbe: null,
+  }
+  const combatOpticsPacedScratch: { -readonly [K in keyof CombatOpticsInput]: CombatOpticsInput[K] } = {
+    view: null as unknown as View,
+    time: 0,
+    depth: null,
+    depthSize: undefined,
+    night: 0,
+    exposure: undefined,
+    adsBokeh: 0,
+    adsFocusDepth: 0,
+    thermalMode: 'off',
+    reticle: null,
+    ambientRim: 0,
+    hitPulse: 0,
+    hitAngleRad: 0,
+    suppression: 0,
+    reducedFlash: false,
+    wakes: undefined,
+    wakeCount: 0,
+    emitters: undefined,
+    emitterCount: 0,
   }
   const taaInputScratch: TaaInput = {
     color: null as unknown as GPUTextureView,
@@ -1249,7 +1274,9 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
         nearbyProfiles = roadProfiles(v.eye[0], v.eye[2])
         installRoadFinish(core, now)
       }
-      march.roadWeather(surveyActive ? getStreetLife()?.parkedCars : undefined, pacing.tier !== 'phone' && getActiveTier() !== 'min')
+      const activeTierNow = getActiveTier()
+      const activeSpecNow = getActiveSpec?.() ?? qualitySpecFor(activeTierNow, pacing.tier === 'phone')
+      march.roadWeather(surveyActive ? getStreetLife()?.parkedCars : undefined, pacing.tier !== 'phone' && activeTierNow !== 'min' && activeSpecNow.roadSurface === 'full')
       updateRoadField(core, march, v.eye[0], v.eye[2], now, surveyActive)
       updateWallField(core, march, v.eye[0], v.eye[2], surveyActive)
       for (const level of world.moved) march.sun.age(level)
@@ -1294,14 +1321,14 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
 
       const upscaleMode = getUpscaleMode()
       const pillars = getPillars()
-      const activeTierNow = getActiveTier()
       const lowTierNow = pacing.tier === 'phone' || activeTierNow === 'min'
       const rawGlowLook = pillars?.glowLookForFrame((now - started) / 1000) ?? null
       // Attach tracked hero vehicle chassis OBB so velocity blur keeps the player car razor-crisp while wheels & world streak (#1567).
-      // Mobile / Low skips velocity blur cleanly.
+      // Mobile / Low and tiers with `motionBlur: false` skip velocity blur cleanly unless explicitly enabled by the player (#1600).
       const dvNow = ph?.alive.drivingVisuals ?? null
+      const suppressMotionBlur = lowTierNow || (!activeSpecNow.motionBlur && !getUserSetMotionBlur?.())
       let glowLook = rawGlowLook
-      if (rawGlowLook && ((lowTierNow && (rawGlowLook.motionBlur ?? 0) > 0) || (dvNow && !ph?.alive.inside && (rawGlowLook.motionBlur ?? 0) > 0.001))) {
+      if (rawGlowLook && ((suppressMotionBlur && (rawGlowLook.motionBlur ?? 0) > 0) || (dvNow && !ph?.alive.inside && (rawGlowLook.motionBlur ?? 0) > 0.001))) {
         glowLookScratch.theme = rawGlowLook.theme
         glowLookScratch.buffers = rawGlowLook.buffers
         glowLookScratch.worldAnchor = rawGlowLook.worldAnchor
@@ -1315,7 +1342,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
         glowLookScratch.letterbox = rawGlowLook.letterbox
         glowLookScratch.time = rawGlowLook.time
         glowLookScratch.cityLamps = rawGlowLook.cityLamps
-        if (lowTierNow) {
+        if (suppressMotionBlur) {
           glowLookScratch.motionBlur = 0
           glowLookScratch.view = rawGlowLook.view
           glowLookScratch.aspect = rawGlowLook.aspect
@@ -1348,7 +1375,8 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
         overlayInputScratch.seconds = sceneOut.seconds
         overlayInputScratch.dt = dt
         overlayInputScratch.worldRate = worldRate
-        overlayInputScratch.qualityTier = getActiveTier()
+        overlayInputScratch.qualityTier = activeTierNow
+        overlayInputScratch.qualitySpec = activeSpecNow
         const gx = v.eye[0], gz = v.eye[2]
         const hasGroundAtEye = !indoors && heldAt(gx, gz)
         overlayInputScratch.groundY = hasGroundAtEye ? groundAtFloor(gx, gz) : undefined
@@ -1505,11 +1533,34 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
         // Reset eye adaptation strictly on real camera cuts/teleports (never on taaReset so walking out of interiors adapts smoothly).
         if (cameraCut) blit.resetAutoExposure()
         const glowNight = march.under || pose.y > spaceY ? 0 : 1 - march.day
-        const combatOpticsNow = ph?.combatOptics && !off.has('combatOptics')
+        const rawCombatOptics = activeSpecNow.combatOptics !== 'off' && ph?.combatOptics && !off.has('combatOptics')
           ? ph.combatOptics(to, v, rainTime, glowNight)
           : null
+        let combatOpticsNow: CombatOpticsInput | null = rawCombatOptics
+        if (rawCombatOptics && activeSpecNow.combatOptics === 'paced' && (rawCombatOptics.adsBokeh ?? 0) > 0) {
+          combatOpticsPacedScratch.view = rawCombatOptics.view
+          combatOpticsPacedScratch.time = rawCombatOptics.time
+          combatOpticsPacedScratch.depth = rawCombatOptics.depth
+          combatOpticsPacedScratch.depthSize = rawCombatOptics.depthSize
+          combatOpticsPacedScratch.night = rawCombatOptics.night
+          combatOpticsPacedScratch.exposure = rawCombatOptics.exposure
+          combatOpticsPacedScratch.adsBokeh = 0
+          combatOpticsPacedScratch.adsFocusDepth = rawCombatOptics.adsFocusDepth
+          combatOpticsPacedScratch.thermalMode = rawCombatOptics.thermalMode
+          combatOpticsPacedScratch.reticle = rawCombatOptics.reticle
+          combatOpticsPacedScratch.ambientRim = rawCombatOptics.ambientRim
+          combatOpticsPacedScratch.hitPulse = rawCombatOptics.hitPulse
+          combatOpticsPacedScratch.hitAngleRad = rawCombatOptics.hitAngleRad
+          combatOpticsPacedScratch.suppression = rawCombatOptics.suppression
+          combatOpticsPacedScratch.reducedFlash = rawCombatOptics.reducedFlash
+          combatOpticsPacedScratch.wakes = rawCombatOptics.wakes
+          combatOpticsPacedScratch.wakeCount = rawCombatOptics.wakeCount
+          combatOpticsPacedScratch.emitters = rawCombatOptics.emitters
+          combatOpticsPacedScratch.emitterCount = rawCombatOptics.emitterCount
+          combatOpticsNow = combatOpticsPacedScratch
+        }
         let drivingOpticsNow: DrivingOpticsInput | null = null
-        if (dvNow && !indoors && !podiumActive && !march.under && pose.y <= spaceY && !off.has('drivingOptics')) {
+        if (activeSpecNow.drivingOptics !== 'off' && dvNow && !indoors && !podiumActive && !march.under && pose.y <= spaceY && !off.has('drivingOptics')) {
           const ds = typeof document !== 'undefined' ? document.documentElement.dataset : null
           const chromaRaw = ds?.vxChromatic
           const chromaticLevel: SpeedOpticsLevel = chromaRaw === 'off' || chromaRaw === 'low' || chromaRaw === 'high' ? chromaRaw : 'high'
@@ -1521,15 +1572,15 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
           drivingOpticsScratch.chromaticLevel = chromaticLevel
           drivingOpticsScratch.reducedMotion = reducedMotion
           drivingOpticsScratch.surfaceAux = march.surfaceAuxView
-          drivingOpticsScratch.lowTier = lowTierNow
+          drivingOpticsScratch.lowTier = lowTierNow || activeSpecNow.drivingOptics !== 'full'
           drivingOpticsNow = drivingOpticsScratch
         }
-        // Hot-asphalt heat mirage (#1568): activates on hot dry sun-baked roads while driving (or `?mirage=1`),
-        // keeping default standing `#1407` SF daylight frames and Mobile/Low/reducedMotion at strictly 0 ms.
+        // Hot-asphalt heat mirage (#1568, #1600): Ultra `'full'` gpuFluids while driving (or `?mirage=1`),
+        // keeping default standing `#1407` SF daylight frames and non-Ultra/Mobile/Low/reducedMotion at strictly 0 ms.
         let atmosphereOpticsNow: AtmosphereOpticsInput | null = null
         const reducedMotionAtmo = isReducedMotion()
         const forceMirage = query.get('mirage') === '1'
-        const fastRoadHeat = dvNow && dvNow.kmh > 35 && march.day > 0.85 && shown.direct > 0.65 && march.rain < 0.01 && march.cloud < 0.15
+        const fastRoadHeat = activeSpecNow.gpuFluids === 'full' && dvNow && dvNow.kmh > 35 && march.day > 0.85 && shown.direct > 0.65 && march.rain < 0.01 && march.cloud < 0.15
         const mirageAllowed = !indoors && !podiumActive && !march.under && !lowTierNow && !reducedMotionAtmo && !off.has('mirage')
           && pose.y <= spaceY && (forceMirage || fastRoadHeat)
         if (mirageAllowed) {

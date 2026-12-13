@@ -39,7 +39,7 @@ import {
   type View,
 } from '../march.ts'
 import type { People, Person } from '../people.ts'
-import type { BudgetTier, QualityFeatures } from '../perf-mode.ts'
+import { qualitySpecFor, type BudgetTier, type QualityFeatures, type QualitySpec } from '../perf-mode.ts'
 import type { Piece, Pieces } from '../pieces.ts'
 import type { PillarsLoop } from '../pillars-loop.ts'
 import type { Pose } from '../realms.ts'
@@ -81,6 +81,7 @@ export interface SceneOverlayPasses {
 }
 
 export interface SceneRendererDeps {
+  readonly query?: URLSearchParams
   readonly gpu: Pick<Gpu, 'sceneFormat'>
   readonly canvas: Pick<HTMLCanvasElement, 'width'>
   readonly world: World
@@ -109,6 +110,7 @@ export interface SceneRendererDeps {
   readonly clearPendingShaderProbe: () => void
   readonly getLost: () => boolean
   readonly getActiveFeatures: () => QualityFeatures
+  readonly getActiveSpec?: () => QualitySpec
   readonly getBudgetTier: () => BudgetTier
   readonly getUpscaleMode: () => UpscaleMode
   readonly getTaaEnabled: () => boolean
@@ -339,10 +341,10 @@ interface MutableMarchExtra {
  */
 export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
   const {
-    gpu, canvas, world, march, farModel, pose, shown, seen, off, started, phone, eagerAll,
+    query, gpu, canvas, world, march, farModel, pose, shown, seen, off, started, phone, eagerAll,
     spaceY, clock, overlayPasses, folkSeen, carplay, shedding, updateLocalLights,
     ensurePlanet, ensureFroxelFog, ensureVolCloudsSize, resetTaa,
-    getPendingShaderProbe, clearPendingShaderProbe, getLost, getActiveFeatures,
+    getPendingShaderProbe, clearPendingShaderProbe, getLost, getActiveFeatures, getActiveSpec,
     getBudgetTier, getUpscaleMode, getTaaEnabled, getTaaPass, getClusterLightsEnabled,
     getDynShadowsEnabled, getDynShadows, getSkyLutEnabled, getSkyLut,
     getVolCloudsEnabled, getVolClouds, getVolCloudsMax, getFroxelFogEnabled,
@@ -353,6 +355,11 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
     getWindField, ensureWindField, getClothBanners, ensureClothBanners, getShallowWaterWakes, ensureShallowWaterWakes, getFolk, getFalling, getHeroRenderer, getShaderProbeGpu,
     getPortalDraw, getPillars, getPlayHooks,
   } = deps
+
+  const windForced = query?.get('wind') === '1'
+  const trailsForced = query?.get('trails') === '1'
+  const brickSurfForced = query?.get('bricksurf') === '1'
+  const bannersForced = query?.get('banners') === '1'
 
   const prevOverlayEye: [number, number, number] = [0, 0, 0]
   const prevOverlayFwd: [number, number, number] = [0, 0, 1]
@@ -1075,6 +1082,7 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
       }
 
       const activeFeatures = getActiveFeatures()
+      const activeSpec = getActiveSpec?.() ?? qualitySpecFor(activeFeatures.fastShade ? 'min' : activeFeatures.gi ? 'high' : 'med', phone)
       const budgetTier = getBudgetTier()
       const marineRef = getMarine()
       const dynShadows = getDynShadows()
@@ -1123,7 +1131,7 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
       if (!indoors && !podiumDarkroom && froxelFogEnabled && !getFroxelFog() && activeFeatures.volumetrics && !activeFeatures.fastShade && !isDebugOrPlain && !off.has('froxelFog') && pose.y <= 2500 && weatherFogActive) ensureFroxelFog()
       const froxelFogActive = Boolean(!indoors && !podiumDarkroom && froxelFogEnabled && getFroxelFog() && activeFeatures.volumetrics && !activeFeatures.fastShade && !isDebugOrPlain && !off.has('froxelFog') && pose.y <= 2500 && weatherFogActive)
       const giOverride = getGiOverride()
-      const giWanted = giOverride !== null ? giOverride : (activeFeatures.gi && !activeFeatures.fastShade)
+      const giWanted = giOverride !== null ? giOverride : (phone ? (activeFeatures.gi && !activeFeatures.fastShade && activeSpec.gi) : (activeFeatures.gi && !activeFeatures.fastShade))
       // Quality steps `giFarLean`, `lightsBudget`, `restirOff`, `giOff` (res-governor.ts): the lighting budget this frame draws with.
       lightStepsScratch.giFarLean = shedding('giFarLean')
       lightStepsScratch.lightsBudget = shedding('lightsBudget')
@@ -1145,7 +1153,9 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
       const lampPhases = getLampPhaseOverride() ?? patrolPulseMask(seconds)
       updateLocalLights(v, lampPhases)
       const restirOverride = getRestirOverride()
-      const restirWanted = restirOverride !== null ? restirOverride : (activeFeatures.gi && !activeFeatures.fastShade && budgetTier !== 'xr')
+      const restirWanted = restirOverride !== null
+        ? restirOverride
+        : (giWanted && (phone ? activeSpec.restir : (activeFeatures.gi === activeSpec.gi ? activeSpec.restir : true)) && budgetTier !== 'xr')
       const restirActive = Boolean(!podiumActive && restirPass && restirWanted && clusterActive && march.localLights.clusterCount > 0 && lit.restir && !off.has('restir') && !isDebugOrPlain)
       if (!restirActive) state.restirNeedsReset = true
       if (clusterActive && (march.localLights.clusterCount > 0 || state.clusterHadLights)) {
@@ -1385,7 +1395,7 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
       const windField = getWindField?.() ?? null
       // On phones `windField` is only created when explicitly opted in (`?wind=1`), so gating `ensureWindField` on `!phone`
       // keeps normal phone play at 0 ms while allowing explicit `?wind=1` profiling on phones (#1594).
-      const suppressWind = activeFeatures.fastShade || podiumActive || indoors || isDebugOrPlain || off.has('wind')
+      const suppressWind = (!activeSpec.windField && !windForced) || activeFeatures.fastShade || podiumActive || indoors || isDebugOrPlain || off.has('wind')
       if (!windField && !phone && !suppressWind) ensureWindField?.()
       const simDt = Math.min(dt * worldRate, 1 / 20)
       if (windField) {
@@ -1416,7 +1426,7 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
           windField.update(encoder, windParamsScratch)
           // #1568: Only vehicles/boats whose actual base Y (`slot.y - 9`) sits at/in Bay water emit Kelvin wakes;
           // dry street traffic above sea level never wakes up shallow-water compute.
-          if (vehCount > 0 && !phone && !activeFeatures.fastShade && !off.has('wakes')) {
+          if (vehCount > 0 && activeSpec.gpuFluids !== 'off' && !phone && !activeFeatures.fastShade && !off.has('wakes')) {
             const sw = getShallowWaterWakes?.() ?? null
             for (let vi = 0; vi < vehCount; vi++) {
               const slot = windVehScratch[vi]
@@ -1438,7 +1448,7 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
 
       // 5d. GPU spring-mass overhead wire dynamics & shadow map (#1561): skipped on Mobile/Low (`0 ms`).
       if (catenaryWires) {
-        const wirePhysicsOn = catenaryWanted && !phone && !activeFeatures.fastShade && !off.has('wind')
+        const wirePhysicsOn = catenaryWanted && (activeSpec.windField || windForced) && !phone && !activeFeatures.fastShade && !off.has('wind')
         catenaryWires.setPhysicsEnabled(wirePhysicsOn)
         if (wirePhysicsOn && catenaryWires.count > 0) {
           catenaryWires.stepPhysics(encoder, simDt, seconds, windField)
@@ -1461,7 +1471,7 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
       //     completely skipped (`0 ms`) on Mobile/Low or when `?wind=0` / `?banners=0`.
       const clothBanners = getClothBanners?.() ?? null
       const bannersWanted = Boolean(
-        !phone && !activeFeatures.fastShade && !podiumActive && !indoors && !isDebugOrPlain
+        (activeSpec.windField || windForced || bannersForced) && !phone && !activeFeatures.fastShade && !podiumActive && !indoors && !isDebugOrPlain
         && march.tubeLights.darkBackdrop <= 0.01 && !off.has('wind') && !off.has('banners'),
       )
       if (!clothBanners && bannersWanted) ensureClothBanners?.()
@@ -1613,26 +1623,26 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
           : timedPhase === 3
             ? giTimingPhase3Scratch
             : undefined
-      const contactShadowsActive = !phone && !activeFeatures.fastShade && activeFeatures.shadows && activeFeatures.volumetrics && (flags & SHADOWS) !== 0 && !podiumActive && !off.has('contact')
+      const contactShadowsActive = activeSpec.contactShadows && !phone && !activeFeatures.fastShade && activeFeatures.shadows && (flags & SHADOWS) !== 0 && !podiumActive && !off.has('contact')
       out.contactShadowsActive = contactShadowsActive
       marchExtraScratch.restirActive = restirActive
       marchExtraScratch.restirReset = restirDoReset
       marchExtraScratch.restirFrame = state.restirFrame
       marchExtraScratch.restirDt = dt
       const groundTrails = getGroundTrails?.() ?? null
-      const suppressTrails = activeFeatures.fastShade || podiumActive || indoors || off.has('trails')
+      const suppressTrails = (activeSpec.groundTrails === 'off' && !trailsForced) || activeFeatures.fastShade || podiumActive || indoors || off.has('trails')
       if (!groundTrails && !phone && !suppressTrails) ensureGroundTrails?.()
       if (groundTrails) {
         groundTrails.setSuppressed(suppressTrails)
         if (!suppressTrails) {
-          const wantTrailDim = (phone || activeFeatures.fastShade) ? GROUND_TRAIL_LOW_DIM : GROUND_TRAIL_HIGH_DIM
+          const wantTrailDim = (phone || activeFeatures.fastShade || activeSpec.groundTrails === 'low') ? GROUND_TRAIL_LOW_DIM : GROUND_TRAIL_HIGH_DIM
           if (groundTrails.dim !== wantTrailDim) groundTrails.setResolution(wantTrailDim)
           if (ph && worldRate > 0) stepTrailActors(groundTrails, extView.eye, ph.groundSample, ph.wheelVehicles, march.rain)
           groundTrails.update(encoder, extView.eye, dt * worldRate)
         }
       }
       const brickSurface = getBrickSurface?.() ?? null
-      const suppressBrickSurf = podiumActive || activeFeatures.fastShade || off.has('brickSurface')
+      const suppressBrickSurf = (activeSpec.brickSurface === 'off' && !brickSurfForced) || podiumActive || activeFeatures.fastShade || off.has('brickSurface')
       if (!brickSurface && !phone && !suppressBrickSurf) ensureBrickSurface?.()
       if (brickSurface) {
         brickSurface.setSuppressed(suppressBrickSurf)

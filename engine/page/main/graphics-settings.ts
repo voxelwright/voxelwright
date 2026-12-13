@@ -20,9 +20,11 @@ import {
   parseSetup,
   qualitySpecFor,
   type BudgetTier,
+  type CharPbrLod,
   type FpsLimit,
   type GraphicsSetup,
   type QualityFeatures,
+  type QualitySpec,
   type QualityTier,
   type ResolutionPrefs,
 } from '../perf-mode.ts'
@@ -141,7 +143,7 @@ export interface GraphicsSettingsDeps {
   readonly march: Pick<
     Marcher,
     'whenWarm' | 'fastShade' | 'autotile' | 'gtao' | 'detail' | 'taaMeta' | 'sparseVis' | 'splitRefl' | 'envProbeStats' | 'setEnvProbeSize'
-  >
+  > & Partial<Pick<Marcher, 'brickSurface' | 'groundTrails' | 'foliageShade' | 'foliageWarp' | 'upperWindow' | 'layeredAsphalt'>>
   readonly farModel?: { detail: number; fineDetail?: boolean }
   readonly over: Pick<Hud, 'notice'>
   readonly pacing: PacingFeature
@@ -215,13 +217,16 @@ export interface GraphicsSettingsDeps {
   readonly getVolCloudsMs: () => number
   readonly onWakeEggsAudio?: () => void
   /** Called whenever the active graphics quality tier settles or changes (e.g. to lazy-mount `hw-ui` when leaving `min`, #1573). */
-  readonly onTierChanged?: (tier: QualityTier) => void
+  readonly onTierChanged?: (tier: QualityTier, spec: QualitySpec) => void
+  /** Propagates Track C character PBR LOD tier (`'low' | 'med' | 'high'`) to `characters.ts` (#1600). */
+  readonly onCharPbrLod?: (lod: CharPbrLod) => void
 }
 
 export interface GraphicsSettingsController {
   scale: number
   readonly activeTier: QualityTier
   readonly activeFeatures: QualityFeatures
+  readonly activeSpec: QualitySpec
   readonly activeMaxCanvasPixels: number
   readonly autoTier: QualityTier
   upscaleMode: UpscaleMode
@@ -326,6 +331,7 @@ export function createGraphicsSettings(deps: GraphicsSettingsDeps): GraphicsSett
 
   let activeTier: QualityTier = bootTier
   let activeFeatures: QualityFeatures = bootFeatures
+  let activeSpec: QualitySpec = qualitySpecFor(bootTier, phone)
   let activeMaxCanvasPixels = deps.initialActiveMaxCanvasPixels
   let autoTier: QualityTier = deps.initialAutoTier
   let upscaleMode: UpscaleMode = deps.initialUpscaleMode
@@ -665,6 +671,7 @@ export function createGraphicsSettings(deps: GraphicsSettingsDeps): GraphicsSett
     activeTier = tier
     activeFeatures = features
     const spec = qualitySpecFor(tier, phone)
+    activeSpec = spec
     const painted = LOCAL && !stageWorkbench ? getNearPainted() : getFirstDrawn()
     const canWarmNow = painted || eagerAll
     activeMaxCanvasPixels = Math.min(BUDGET.maxCanvasPixels, features.fastShade ? QUALITY_SPECS.min.maxCanvasPixels : spec.maxCanvasPixels)
@@ -672,29 +679,39 @@ export function createGraphicsSettings(deps: GraphicsSettingsDeps): GraphicsSett
     const wantMirrors = features.mirrors && query.get('mirrors') !== '0'
     setFlags((getFlags() & ~(SHADOWS | MIRRORS)) | (wantShadows ? SHADOWS : 0) | (wantMirrors ? MIRRORS : 0))
     const wantVol = features.volumetrics && !features.fastShade
-    const wantGi = features.gi && !features.fastShade
+    const volForced = !phone && wantVol && !spec.volumetrics
+    const wantGi = phone ? (features.gi && !features.fastShade && spec.gi) : (features.gi && !features.fastShade)
+    const wantRestir = wantGi && (phone ? spec.restir : (features.gi === spec.gi ? spec.restir : true))
+    const gtaoFromFeatures = phone ? spec.gtao : (features.volumetrics === spec.volumetrics ? spec.gtao : features.volumetrics)
+    const wantGtao = !features.fastShade && gtaoFromFeatures
     const nextDynShadowsEnabled = dynShadowsParam !== null ? dynShadowsParam !== '0' : (features.shadows && !features.fastShade && spec.dynShadows)
-    const nextVolCloudsEnabled = hasCompute && (volCloudsParam !== null ? volCloudsParam !== '0' : (wantVol && spec.volClouds))
-    const nextFroxelFogEnabled = hasCompute && (froxelFogParam !== null ? froxelFogParam !== '0' : (wantVol && spec.froxelFog))
+    const nextVolCloudsEnabled = hasCompute && (volCloudsParam !== null ? volCloudsParam !== '0' : (wantVol && (spec.volClouds || volForced)))
+    const nextFroxelFogEnabled = hasCompute && (froxelFogParam !== null ? froxelFogParam !== '0' : (wantVol && (spec.froxelFog || volForced)))
     setDynShadowsEnabled(nextDynShadowsEnabled)
     setVolCloudsEnabled(nextVolCloudsEnabled)
     setFroxelFogEnabled(nextFroxelFogEnabled)
     if (!sharpPinned && !userSetSharpness) taaSharpness = spec.taaSharp && !features.fastShade ? 0.34 : 0
     pacing.governor.setRange(rangeFor(upscaleMode, tier, features), prev !== tier)
     if (steered()) scale = pacing.governor.scale
+    deps.onCharPbrLod?.(features.fastShade ? 'low' : spec.charPbrLod)
     if (prev !== tier) {
       getTelemetry()?.event('graphics_changed', { from: prev, to: tier })
-      deps.onTierChanged?.(tier)
+      deps.onTierChanged?.(tier, spec)
     }
     if (keep) try { storage.setItem?.('village.graphics', tier) } catch { /* this visit only */ }
 
     const nextFastShade = fastShadeParam === null ? features.fastShade : march.fastShade
     const nextAutotile = autotileParam === null ? !features.fastShade : march.autotile
-    const nextGtao = gtaoParam === null ? wantVol : march.gtao
-    const nextSparseVis = wantGi && !phone
-    const nextSplitRefl = splitReflParam !== '0' ? (wantGi && features.mirrors && !phone) : march.splitRefl
+    const nextGtao = gtaoParam === null ? wantGtao : march.gtao
+    const nextSparseVis = spec.sparseVis && (!features.fastShade || phone)
+    const nextSplitRefl = splitReflParam !== '0' ? (spec.splitRefl && features.mirrors && !features.fastShade) : march.splitRefl
+    const nextBrickSurface = !phone && !features.fastShade && query.get('bricksurf') !== '0' && (query.get('bricksurf') === '1' || spec.brickSurface !== 'off')
+    const nextGroundTrails = !phone && !features.fastShade && query.get('trails') !== '0' && (query.get('trails') === '1' || spec.groundTrails !== 'off')
+    const nextWind = !phone && !features.fastShade && query.get('wind') !== '0' && (query.get('wind') === '1' || spec.windField)
+    const nextUpperWindow = !features.fastShade && query.get('upperparallax') !== '0' && (query.get('upperparallax') === '1' || spec.upperWindow)
+    const nextLayeredAsphalt = !phone && !features.fastShade && spec.roadSurface !== 'basic'
     const nextGi = (getGiOverride() ?? wantGi) && hasCompute && giParam !== '0'
-    const nextRestir = (getRestirOverride() ?? (wantGi && budgetTier !== 'xr')) && hasCompute && restirParam !== '0'
+    const nextRestir = (getRestirOverride() ?? (wantRestir && budgetTier !== 'xr')) && hasCompute && restirParam !== '0'
     const froxelFog = getFroxelFog()
     const volClouds = getVolClouds()
     const dynShadows = getDynShadows()
@@ -708,6 +725,12 @@ export function createGraphicsSettings(deps: GraphicsSettingsDeps): GraphicsSett
       || nextGtao !== march.gtao
       || nextSparseVis !== march.sparseVis
       || nextSplitRefl !== march.splitRefl
+      || (march.brickSurface !== undefined && nextBrickSurface !== march.brickSurface)
+      || (march.groundTrails !== undefined && nextGroundTrails !== march.groundTrails)
+      || (march.foliageShade !== undefined && nextWind !== march.foliageShade)
+      || (march.foliageWarp !== undefined && nextWind !== march.foliageWarp)
+      || (march.upperWindow !== undefined && nextUpperWindow !== march.upperWindow)
+      || (march.layeredAsphalt !== undefined && nextLayeredAsphalt !== march.layeredAsphalt)
       || (nextDynShadowsEnabled && (!dynShadows || getDynShadowsSize() !== spec.dynShadowSize))
       || (nextVolCloudsEnabled && !volClouds)
       || (nextFroxelFogEnabled && !phone && !globalThis.VW_LANDING && (!froxelFog || froxelFog.dims[0] !== spec.froxelDims[0] || froxelFog.dims[1] !== spec.froxelDims[1] || froxelFog.dims[2] !== spec.froxelDims[2]))
@@ -725,17 +748,22 @@ export function createGraphicsSettings(deps: GraphicsSettingsDeps): GraphicsSett
     )
 
     const applyGpu = (): Promise<unknown> | null => {
-      if (!query.has('detail')) march.detail = features.fastShade ? QUALITY_SPECS.min.marchDetail : 1
+      if (!query.has('detail')) march.detail = features.fastShade ? QUALITY_SPECS.min.marchDetail : (spec.fastShade ? 1 : spec.marchDetail)
       if (farModel) farModel.fineDetail = tier === 'high' || tier === 'ultra'
-      if (farModel && !query.has('fardetail')) farModel.detail = features.fastShade ? QUALITY_SPECS.min.farDetail : spec.farDetail
-      // Set `gtao`, `autotile`, `sparseVis`, and `splitRefl` BEFORE `fastShade` (#1272): `set fastShade` immediately
-      // warms `march-shade` using the current `gtao` state, so switching `med -> min` must clear `gtao` first instead
-      // of compiling wasted `FAST_SHADE=1, USE_GTAO=1` pipelines on WebKit's serial Metal queue.
-      if (gtaoParam === null) march.gtao = wantVol
+      if (farModel && !query.has('fardetail')) farModel.detail = features.fastShade ? QUALITY_SPECS.min.farDetail : (spec.fastShade ? 0.75 : spec.farDetail)
+      // Set `gtao`, `autotile`, `sparseVis`, `splitRefl`, and Track C shader toggles BEFORE `fastShade` (#1272, #1600):
+      // `set fastShade` immediately warms `march-shade` using current state, so switching tiers never compiles wasted pipelines.
+      if (gtaoParam === null) march.gtao = wantGtao
       if (autotileParam === null) march.autotile = !features.fastShade
       march.taaMeta = spec.taaMeta && !features.fastShade
-      march.sparseVis = wantGi && !phone
-      if (splitReflParam !== '0') march.splitRefl = wantGi && features.mirrors && !phone
+      march.sparseVis = nextSparseVis
+      if (splitReflParam !== '0') march.splitRefl = nextSplitRefl
+      if (march.brickSurface !== undefined) march.brickSurface = nextBrickSurface
+      if (march.groundTrails !== undefined) march.groundTrails = nextGroundTrails
+      if (march.foliageShade !== undefined) march.foliageShade = nextWind
+      if (march.foliageWarp !== undefined) march.foliageWarp = nextWind
+      if (march.upperWindow !== undefined) march.upperWindow = nextUpperWindow
+      if (march.layeredAsphalt !== undefined) march.layeredAsphalt = nextLayeredAsphalt
       if (fastShadeParam === null) march.fastShade = features.fastShade
       if (getDynShadowsEnabled() && canWarmNow) ensureDynShadows(spec.dynShadowSize)
       if (getVolCloudsEnabled() && !getVolClouds() && canWarmNow) ensureVolClouds()
@@ -1006,6 +1034,7 @@ export function createGraphicsSettings(deps: GraphicsSettingsDeps): GraphicsSett
     set scale(v: number) { scale = v },
     get activeTier() { return activeTier },
     get activeFeatures() { return activeFeatures },
+    get activeSpec() { return activeSpec },
     get activeMaxCanvasPixels() { return activeMaxCanvasPixels },
     get autoTier() { return autoTier },
     get upscaleMode() { return upscaleMode },

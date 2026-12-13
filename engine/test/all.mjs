@@ -74,6 +74,7 @@ let checks = [
   ['auto-detect', 'node', ['test/auto-detect.mjs'], false, here, { noCore: true }],
   ['gpu-probe', 'node', ['test/gpu-probe.mjs'], true, here, { noCore: true }],
   ['graphics-setup', 'node', ['test/graphics-setup.mjs'], false, here, { noCore: true }],
+  ['quality-tier-matrix', 'node', ['test/quality-tier-matrix.mjs'], false, here, { noCore: true }],
   ['light-budget', 'node', ['test/light-budget.mjs'], false, here, { noCore: true }],
   ['frame-pace', 'node', ['test/frame-pace.mjs'], false, here, { noCore: true }],
   ['pipeline-chokepoint', 'node', ['test/pipeline-chokepoint.mjs'], false, here, { noCore: true }],
