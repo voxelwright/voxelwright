@@ -120,6 +120,22 @@ if (result.ok) {
 - Function nodes carry declaration spans. Each call edge has a `callSite` span on the caller's identifier. Use `span.file` and the half-open offsets in that file, or its one-based line and column.
 - Use `result.standalone` for single-document editing and saving. This snapshot includes the selected functions and has no remaining imports. It stays fixed until you build a new snapshot. `loadExampleShader` supplies this form to the example tools. Existing single-file sources still use `compileShader(source)`.
 
+## Character surfaces
+
+The character shader imports dye, Charlie cloth sheen and a strand highlight from `engine/shader/character/fibres.vxshader`. Edit `surface.vxshader` beside it to change how cloth wears, picks up dust at the hem or darkens in rain. Rebuild the checked-in WGSL from the repository root.
+
+```sh
+node engine/shader/character/build.mjs
+node engine/test/character-skin.mjs
+node engine/test/character-gpu.mjs
+```
+
+The renderer supplies the pixel footprint for the weave and a position on the undeformed mesh so stripes and dust follow a moving sleeve or leg. Joint weights and measured cuff heights protect exposed skin on the painted packs. The material keeps each pack's painted eye centres in the same coordinates. Check those landmarks when replacing a pack. Closed eyes, opaque glasses and unrecognised faces skip the cornea highlight. Authored materials with their own roughness maps keep those maps.
+
+One shared 64-sample lookup integrates the red, green and blue skin response across the edge of a shadow. A resident's seed sets dye and wear in the instance buffer. Player choices and work uniforms keep their original palette. Umbrellas, street shelter flags and car cabins block wetting. With character GI enabled, the upward probe also estimates cover above untagged people, including the player. With GI off, only the explicit flags apply.
+
+To compare against an earlier renderer, run `CHARACTER_BASE=<revision> node engine/test/character-gpu.mjs` with a local commit that predates the change. The GPU must support timestamp queries. The test rotates the order of three passes on the same 96 animated bodies, discards four warm-up cycles and checks the median paired cost across twenty cycles. It includes the dispatch in the compute path. Separate pixel checks cover motion, dry fabric, the quality switch, LOD transitions and eight seed variations.
+
 ## Vehicle finishes
 
 The hero and traffic shaders share the pure curves in `engine/shader/vehicle/finishes.vxshader`. The importing `swatch.vxshader` declares their inputs and outputs. The fragment shaders supply the pixel footprint and the panel coordinates, plus the nearest flake site, light direction and car state. The player uses the generated functions without loading the compiler.

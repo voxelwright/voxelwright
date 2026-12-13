@@ -1,0 +1,46 @@
+shader character {
+  import dye from "./fibres.vxshader"
+  import charlie from "./fibres.vxshader"
+  import ribbon from "./fibres.vxshader"
+
+  input surface {
+    albedo: color
+    roughness: unit
+    cloth: unit
+    turn: float
+    wear: unit
+    pattern: float
+    height: float
+    rain: unit
+    detail: unit
+    nh: unit
+    nv: unit
+    nl: unit
+    th: float
+    hair: unit
+  }
+  output {
+    albedo: color
+    roughness: unit
+    sheen: float
+  }
+
+  layer fabric when (cloth > 0.0) {
+    let pigment = dye(albedo, turn, wear) * (1.0 + pattern)
+    let dust = invert(smoothstep(0.6, 5.8, height)) * (0.06 + 0.15 * wear)
+    let worn = mix(pigment, color(0.12, 0.091, 0.067), saturate(dust))
+    albedo = mix(albedo, worn * (1.0 - 0.34 * rain), cloth)
+    roughness = mix(roughness, 0.41, rain * cloth)
+  }
+  layer fibres {
+    sheen = 0.0
+    when detail > 0.0 {
+      when cloth > 0.0 {
+        sheen = detail * cloth * invert(rain) * charlie(nh, nv, nl, roughness) * 0.32
+      }
+      when hair > 0.0 {
+        sheen = sheen + detail * hair * nl * ribbon(th, nh) * 0.11
+      }
+    }
+  }
+}
