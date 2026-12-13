@@ -10,6 +10,7 @@ import { WET_LAMP_WGSL } from './lamp-reflections.ts'
 import { DISPLAY_PANE } from './storefront-layout.ts'
 import { STYLE_C, nightGlowAtWgsl, styleCWallWgsl, warmWindowWgsl } from './style.ts'
 import { CUBE_FACE_DIR_WGSL, ENV_PROBE_SIZE } from './env-probe.ts'
+import { ROAD_WATER } from './road-runoff.ts'
 import { ROAD_SURFACE } from './road-surface.ts'
 import { WALL_PACK_WGSL, WALL_SURFACE } from './wall-surface.ts'
 import { ASPHALT_WET_WGSL } from './asphalt-look.ts'
@@ -1974,7 +1975,7 @@ const FAR = 100000.0;
  * and 2x2 Bayer / R2-rotated GGX microfacet reflection lobe sampling (#601).
  * Shared between `reflCode` (`march-trace.ts`) and `shadeCode` (`march-shade.ts`) so one rule owns both paths.
  */
-export const RAIN_PUDDLE_WGSL = /* wgsl */ `
+export const SKY_COLUMN = /* wgsl */ `
 fn verticalSkyColumn(p: vec3f, level0: u32) -> f32 {
   var vis = 1.0;
   var L = level0;
@@ -2078,6 +2079,9 @@ fn verticalSkyColumn(p: vec3f, level0: u32) -> f32 {
   return vis;
 }
 
+`
+
+export const RAIN_PUDDLE_WGSL = SKY_COLUMN + ROAD_WATER + /* wgsl */ `
 // Vertical sky openness with 15 cm inward rain-splash edge feather under overhang lips (fast O(1) exit on open streets).
 fn rainSkyVisibility(p: vec3f, level: u32, packed: u32) -> f32 {
   // At an awning, a hard 10 cm shadow cuts square holes into a continuous
@@ -2097,6 +2101,7 @@ fn rainSkyVisibility(p: vec3f, level: u32, packed: u32) -> f32 {
     return visibility;
   }
   let center = verticalSkyColumn(p, level);
+  if ((packed & 15u) == 6u) { return center; }
   if (center >= 0.99) { return 1.0; }
   let stepXZ = 1.6 / g.level[min(level, g.levels - 1u)].scale;
   let sx = max(verticalSkyColumn(p + vec3f(stepXZ, 0.0, 0.0), level), verticalSkyColumn(p - vec3f(stepXZ, 0.0, 0.0), level));
@@ -2104,27 +2109,39 @@ fn rainSkyVisibility(p: vec3f, level: u32, packed: u32) -> f32 {
   return clamp(center * 0.72 + max(sx, sz) * 0.28, 0.0, 1.0);
 }
 
+fn surfaceWater(p: vec3f, level: u32, packed: u32, checkRainSky: bool) -> vec2f {
+  var water = vec2f(g.weather.x, 0.0);
+  if ((packed & 15u) == 6u && shadeExtra.skyReflect.w > 0.0) { water = roadWaterAt(p); }
+  if (checkRainSky && water.x > 0.01) { water.x *= rainSkyVisibility(p, level, packed); }
+  return water;
+}
+
+// The trace and its roughness classifier must agree on pool edges.
+// Leave exposed binder between the deep spots in a soaked street.
+fn puddleCover(p: vec3f, stuff: u32, retention: f32, wet: f32) -> f32 {
+  let low = noise2(p.xz * 0.023 + shadeExtra.patPuddle.xy);
+  let mid = noise2(p.xz * 0.071 + shadeExtra.patPuddle.zw);
+  let field = low * 0.68 + mid * 0.32 + retention;
+  let bias = select(0.0, 0.12, stuff == 6u && shadeExtra.skyReflect.w > 0.0);
+  let depth = smoothstep(0.52 - 0.16 * wet, 0.64 - 0.12 * wet, field - bias);
+  return depth * smoothstep(0.04, 0.26, wet) * select(0.58, 1.0, stuff == 6u || stuff == 7u);
+}
+
 struct WetPuddle { localWet: f32, puddle: f32, rippleN: vec3f }
 
 // Evaluates physically dry rain shadows, world-locked puddles, and animated concentric raindrop ripples on faceIdx == 3.
-fn evalWetPuddle(p: vec3f, n: vec3f, packed: u32, stuff: u32, level: u32, wide: f32, retention: f32) -> WetPuddle {
+fn evalWetPuddle(p: vec3f, n: vec3f, packed: u32, stuff: u32, localWet: f32, wide: f32, retention: f32) -> WetPuddle {
   var res = WetPuddle(0.0, 0.0, n);
   let canWet = stuff == 6u || stuff == 7u || stuff == 2u || stuff == 8u || stuff == 9u || stuff == 10u || stuff == 12u || stuff == 14u;
   if (g.weather.y > 0.01 && n.y > 0.5 && canWet) {
-    let rainVis = rainSkyVisibility(p, level, packed);
-    let localWet = g.weather.y * rainVis;
     if (localWet > 0.01) {
-      let pLow = noise2(p.xz * 0.023 + shadeExtra.patPuddle.xy);
-      let pMid = noise2(p.xz * 0.071 + shadeExtra.patPuddle.zw);
-      let pField = pLow * 0.68 + pMid * 0.32 + retention;
-      let roadScale = select(0.58, 1.0, stuff == 6u || stuff == 7u);
-      let puddle = smoothstep(0.52 - 0.16 * localWet, 0.64 - 0.12 * localWet, pField) * smoothstep(0.04, 0.26, localWet) * roadScale;
+      let puddle = puddleCover(p, stuff, retention, localWet);
       var outN = n;
       let microWet = (vec2f(noise2(p.xz * 0.23 + shadeExtra.patWet.xy), noise2(p.zx * 0.29 + shadeExtra.patWet.zw)) - vec2f(0.5))
         * (0.024 * localWet * (1.0 - puddle * 0.85));
       outN = vec3f(outN.x + microWet.x, outN.y, outN.z + microWet.y);
-      if (puddle > 0.04 && localWet > 0.08 && wide > 0.65) {
-        let ripFade = smoothstep(0.65, 2.2, wide) * puddle * localWet;
+      if (shadeExtra.skyReflect.w >= 0.0 && g.weather.x > 0.01 && puddle > 0.04 && localWet > 0.08 && wide > 0.65) {
+        let ripFade = smoothstep(0.65, 2.2, wide) * puddle * min(g.weather.x, localWet);
         let r0 = p.xz * 0.25 + shadeExtra.patRipple.xy;
         let ci0 = vec2i(floor(r0)) & vec2i(2047);
         let cf0 = fract(r0);
@@ -2132,10 +2149,10 @@ fn evalWetPuddle(p: vec3f, n: vec3f, packed: u32, stuff: u32, level: u32, wide: 
         let h0b = hash2i((ci0 + vec2i(137, 293)) & vec2i(2047));
         let h0c = hash2i((ci0 + vec2i(521, 71)) & vec2i(2047));
         let age0 = fract(g.time * 1.15 + h0a);
-        let off0 = cf0 - vec2f(0.24 + 0.52 * h0b, 0.24 + 0.52 * h0c);
+        let off0 = cf0 - vec2f(0.32 + 0.36 * h0b, 0.32 + 0.36 * h0c);
         let dist0 = length(off0);
         let wave0 = sin((dist0 - age0 * 0.42) * 38.0) * exp(-abs(dist0 - age0 * 0.42) * 14.0)
-          * (1.0 - age0) * smoothstep(0.0, 0.08, age0) * smoothstep(0.46, 0.04, dist0);
+          * (1.0 - age0) * smoothstep(0.0, 0.08, age0) * (1.0 - smoothstep(0.14, 0.32, dist0));
 
         let r1 = p.xz * 0.37 + shadeExtra.patRipple.zw;
         let ci1 = vec2i(floor(r1)) & vec2i(2047);
@@ -2144,10 +2161,10 @@ fn evalWetPuddle(p: vec3f, n: vec3f, packed: u32, stuff: u32, level: u32, wide: 
         let h1b = hash2i((ci1 + vec2i(733, 191)) & vec2i(2047));
         let h1c = hash2i((ci1 + vec2i(89, 887)) & vec2i(2047));
         let age1 = fract(g.time * 1.45 + h1a);
-        let off1 = cf1 - vec2f(0.24 + 0.52 * h1b, 0.24 + 0.52 * h1c);
+        let off1 = cf1 - vec2f(0.32 + 0.36 * h1b, 0.32 + 0.36 * h1c);
         let dist1 = length(off1);
         let wave1 = sin((dist1 - age1 * 0.40) * 42.0) * exp(-abs(dist1 - age1 * 0.40) * 15.0)
-          * (1.0 - age1) * smoothstep(0.0, 0.08, age1) * smoothstep(0.46, 0.04, dist1);
+          * (1.0 - age1) * smoothstep(0.0, 0.08, age1) * (1.0 - smoothstep(0.14, 0.32, dist1));
 
         let ripGrad = (off0 / max(dist0, 1e-4)) * wave0 + (off1 / max(dist1, 1e-4)) * wave1 * 0.75;
         outN = vec3f(outN.x + ripGrad.x * 0.068 * ripFade, outN.y, outN.z + ripGrad.y * 0.068 * ripFade);
@@ -2246,7 +2263,7 @@ struct ShadeExtra {
   patRipple: vec4f,
   hover: vec4u,
   skyExposures: vec4f,
-  // x: reflected-sky whitening (0 = off), y: Style C Bay water (0 = off), z: Style C foliage clean (0 = off), w: unused (#1051, #1159).
+  // x: reflected-sky whitening (0 = off), y: Style C Bay water (0 = off), z: Style C foliage clean (0 = off), w: rain mode (-1 simple, 0 global, 1 local film).
   skyReflect: vec4f,
   trailOrigin: vec4f,
   trailParams: vec4f,
@@ -2808,20 +2825,16 @@ fn classifyPixel(fpx: vec2u, v0: vec4u, v1: vec4f, checkRainSky: bool) -> ReflCl
     let isWater = stuff == 5u && faceIdx == 3u && (p.y <= g.sea + 0.5 || p.y >= g.sea + 45.0);
     let isGlass = windowGlass(packed);
     let canWet = stuff == 6u || stuff == 7u || stuff == 2u || stuff == 8u || stuff == 9u || stuff == 10u || stuff == 12u || stuff == 14u;
-    let isWetTop = !isGlass && !isWater && g.weather.y > 0.01 && faceIdx == 3u && canWet && across >= 1.2 && v1.x < 3200.0;
+    let isWetTop = shadeExtra.skyReflect.w >= 0.0 && !isGlass && !isWater && g.weather.y > 0.01 && faceIdx == 3u && canWet && across >= 1.2 && v1.x < 3200.0;
     let isRoughSpec = !isGlass && !isWater && (polished || (stuff == 12u && v1.x < 2400.0)) && across >= 2.0;
     if (isGlass && across >= 2.0) {
       res = ReflClass(true, false, true, false, false, 0.045);
     } else if (isWater && v1.x < select(6000.0, ${wgslF32(STYLE_C_WATER_REFL.askEnd)}, shadeExtra.skyReflect.y > 0.001)) {
       res = ReflClass(true, true, false, false, false, 0.06);
     } else if (isWetTop) {
-      let skyVis = select(1.0, rainSkyVisibility(roadRayPoint(p, packed, v1.z, ROAD_UNIT), level, packed), checkRainSky);
-      if (skyVis > 0.05) {
-        let localWet = g.weather.y * skyVis;
-        let pField = noise2(p.xz * 0.023 + shadeExtra.patPuddle.xy) * 0.68 + noise2(p.xz * 0.071 + shadeExtra.patPuddle.zw) * 0.32
-          + select(0.0, 1.0 + v1.y, refinedRoad(packed, v1.z));
-        let roadScale = select(0.58, 1.0, stuff == 6u || stuff == 7u);
-        let puddle = smoothstep(0.52 - 0.16 * localWet, 0.64 - 0.12 * localWet, pField) * smoothstep(0.04, 0.26, localWet) * roadScale;
+      let localWet = surfaceWater(roadRayPoint(p, packed, v1.z, ROAD_UNIT), level, packed, checkRainSky).x;
+      if (localWet > 0.01) {
+        let puddle = puddleCover(p, stuff, select(0.0, 1.0 + v1.y, refinedRoad(packed, v1.z)), localWet);
         let m = looks.material[stuff];
         let baseR = select(m.rough, min(m.rough, 0.22), polished);
         let effR = asphWetRough(mix(mix(baseR, 0.24, localWet), 0.045, puddle), asphWetStreet(packed, stuff, localWet, g.day));
@@ -2953,7 +2966,8 @@ fn cs_refl_trace(@builtin(global_invocation_id) gid: vec3u) {
       n = normalize(n + vec3f(ripple.x, 0.0, ripple.y) * 0.16 * clamp(600.0 / max(v1.x, 1.0), 0.0, 1.0));
     }
   } else if (g.weather.y > 0.01 && faceIdx == 3u) {
-    let wp = evalWetPuddle(roadRayPoint(p, packed, v1.z, ROAD_UNIT), n, packed, stuff, level, wide, select(0.0, 1.0 + v1.y, refinedRoad(packed, v1.z)));
+    let rainPoint = roadRayPoint(p, packed, v1.z, ROAD_UNIT);
+    let wp = evalWetPuddle(rainPoint, n, packed, stuff, surfaceWater(rainPoint, level, packed, true).x, wide, select(0.0, 1.0 + v1.y, refinedRoad(packed, v1.z)));
     if (wp.localWet > 0.01) {
       n = wp.rippleN;
       wetNight = asphWetStreet(packed, stuff, wp.localWet, g.day);

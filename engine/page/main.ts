@@ -693,6 +693,7 @@ function buildRenderStackPlugin(): EnginePlugin<GameServices> {
       tempo: env.tempo,
       carplay: env.carplay,
       roomedBy: localLights.roomedBy,
+      rainSheltered: localLights.rainSheltered,
       spoiled: env.spoiled,
       getPlayHooks: () => sim.playHooks,
       getInteriorSys: () => worldUi.interiors,

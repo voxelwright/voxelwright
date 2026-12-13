@@ -118,7 +118,7 @@ try {
       CHAR_SHADOW: CHAR_SHADOW_WGSL,
       CHAR_GI_PROBE: CHAR_GI_PROBE_WGSL,
       // The road's marks with stand-ins for the march's uniforms they read (g: the frame, looks: the palette).
-      MARKS: 'const SHADE_CUT: u32 = 0u;\nconst ROAD_UNIT = 1.0;\nvar<private> tally: u32 = 0u;\n'
+      MARKS: ASPHALT_LOOK_WGSL + 'const SHADE_CUT: u32 = 0u;\nconst ROAD_UNIT = 1.0;\nvar<private> tally: u32 = 0u;\n'
         + 'struct MarkG { fog: vec4f, fogTint: vec4f, sea: f32, pixel: f32 }\n@group(0) @binding(0) var<uniform> g: MarkG;\n'
         + 'struct MarkLooks { palette: array<vec4f, 64> }\n@group(0) @binding(1) var<uniform> looks: MarkLooks;\n' + MARKS,
     }
@@ -240,7 +240,7 @@ try {
         var<private> g: Frame;
         @group(0) @binding(0) var<storage, read_write> result: array<vec4f>;
         @group(0) @binding(1) var<storage, read> probes: array<vec4f>;
-      ` + MARKS + `
+      ` + ASPHALT_LOOK_WGSL + MARKS + `
         @compute @workgroup_size(64)
         fn main(@builtin(global_invocation_id) id: vec3u) {
           if (id.x * 2u < arrayLength(&probes)) {

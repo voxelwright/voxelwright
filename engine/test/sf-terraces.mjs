@@ -11,10 +11,10 @@
 // it reads two strips of sunlit carriageway, clear of the centre line, the kerbs and the keys over the picture, for
 // streaks: a pixel is dark when it is under 0.8 of the same column's rows 3 to 8 away on either side, and a row with
 // 5% of its strip dark is a streak row; runs of streak rows are lines. The same folder is opened twice,
-// `?terraceSun=0` (the shading before: it must show at least MIN_BEFORE lines in each strip, or the strip is not
+// `?terraceSun=0` on unrefined hills (the control must show at least MIN_BEFORE lines in each strip, or the strip is not
 // measuring what it claims) and as it ships (at most MOST_LINES). The level Embarcadero must not come out darker.
 // (Read off the Ally's frames of PR 792: before 4 and 6 on Broadway and 8 and 9 on Chestnut, after 0 in every strip.)
-import { mkdirSync } from 'node:fs'
+import { mkdirSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { spawnSync } from 'node:child_process'
@@ -22,6 +22,7 @@ import { chromium } from 'playwright'
 import { arg, CHROME, has, here, turn } from './kit.mjs'
 import { plain } from '../player/serve.mjs'
 import { decodePng } from '../sf/corridor-shots.mjs'
+import { ROAD_WORDS } from '../page/road-surface.ts'
 
 const dist = resolve(here, arg('dist', 'dist-sf')), shots = arg('shots', join(homedir(), '.village', 'engine', 'sf', 'terraces'))
 const failures = []
@@ -120,15 +121,14 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     const page = await context.newPage()
     const errors = []
     page.on('pageerror', (e) => errors.push(e.message))
-    await page.goto(`${site.url}/sf/index.html?people=0&street=0${query}`)
+    await page.goto(`${site.url}/sf/index.html?first=0&intro=0&boards=0&people=0&street=0&workers=1&pool=160&grid=8,8,8&levels=6${query}`)
     await page.waitForFunction(() => globalThis.engine?.seen?.whole > 0, null, { timeout: 180_000 })
-    await page.evaluate(() => globalThis.engine.first?.engage())
     page.errors = errors
     return page
   }
   const settle = (page) => page.waitForFunction(() => { const e = globalThis.engine, s = e.world.stats; return s.wanted === 0 && s.stale === 0 && e.march.sun.undrawn === 0 && e.march.sun.spoiled === 0 }, null, { timeout: 90_000, polling: 250 }).catch(() => null)
   const shoot = async (page, at, name) => {
-    // Set twice: the visitor's way in (first.ts) is still moving the eye for a while after `engage`.
+    // Refresh the height after the destination survey streams in.
     const place = () => page.evaluate(({ x, z, heading, hour }) => {
       const e = globalThis.engine
       if (e.me?.on) e.me.walk(false) // flying: on foot the body takes the eye where it stands
@@ -143,10 +143,35 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     await page.waitForTimeout(500)
     await settle(page)
     await place()
+    // The #1406 spline can hide the original risers even with terrace
+    // lighting off. Expose the raw voxel road for the positive control.
+    // Moving to the next site uploads its own survey, including on the flat.
+    if (at !== LEVEL && name.endsWith('-before')) {
+      await page.evaluate(words => globalThis.engine.march.roadField(new Float32Array(words).fill(-32768)), ROAD_WORDS)
+    }
     await page.waitForTimeout(2500) // the shadows' filters and TAA settle over frames after the world stops changing
     const pose = await page.evaluate(() => { const p = globalThis.engine.pose; return [p.x, p.z] })
     if (Math.hypot(pose[0] - at.x, pose[1] - at.z) > 1) check(false, `${name}: the eye is at ${pose.map((v) => v.toFixed(1)).join(', ')}, not where it was sent`)
-    return decodePng(await page.locator('canvas').first().screenshot({ path: join(shots, `${name}.png`) }))
+    // A camera can move while the arrival sequence still streams another
+    // neighbourhood. A coarse fallback shows steps even on a refined road.
+    const streamed = await page.evaluate(() => {
+      const e = globalThis.engine, target = e.view().eyeFine
+      return e.world.lastEye.every((cell, i) => Math.abs(cell - target[i]) < 2)
+    })
+    check(streamed, name + ' streams the camera position')
+    // The DOM settings panel can cover the entire measurement strip.
+    // Read the game canvas on a presented frame, before it is discarded.
+    const png = await page.locator('canvas').first().evaluate(async canvas => {
+      for (let frame = 0; frame < 10; frame++) {
+        await new Promise(requestAnimationFrame)
+        const data = canvas.toDataURL()
+        if (data.length > 35000) return data.split(',')[1]
+      }
+      throw new Error('No rendered game frame')
+    })
+    const bytes = Buffer.from(png, 'base64')
+    writeFileSync(join(shots, `${name}.png`), bytes)
+    return decodePng(bytes)
   }
   try {
     // One page at a time: a second page brought up beside one drawing did not come up in three minutes.

@@ -205,6 +205,22 @@ fn asphHash(c: vec2i, seed: u32) -> f32 {
   return f32(h >> 8u) * (1.0 / 16777215.0);
 }
 
+// The two-centimetre stones drive paint loss, colour, normals and glints.
+// Both integer rotations advance by whole periods at the 2048-cell wrap.
+// Return the local offset, coverage and height seed.
+fn asphStone(c: vec2i, fr: vec2f) -> vec4f {
+  let plane = vec2f(c) + fr;
+  let uv = vec2f(dot(plane, vec2f(4.0, 3.0)), dot(plane, vec2f(-3.0, 4.0)));
+  let pebble = vec2i(floor(uv)) & vec2i(2047);
+  let tone = asphHash(pebble, 57u);
+  let jitter = asphHash(pebble, 58u);
+  let r = fract(uv) - 0.5 + (vec2f(jitter, fract(jitter * 31.0)) - 0.5) * 0.46;
+  return vec4f(r, 1.0 - smoothstep(0.02, 0.15, dot(r, r)), tone);
+}
+
+// Resolved peak and fine inclusion for the direct-light pass.
+var<private> asphPeaks: vec2f;
+
 // 2D value noise on a lattice of 2^k cells over the wrapped plane (0..${ASPHALT.wrap}).
 fn asphNoise(c: vec2i, fr: vec2f, k: u32, seed: u32) -> f32 {
   let s = f32(1u << k);
@@ -306,15 +322,13 @@ fn asphaltLook(worldCell: vec3i, q: vec3f, n: vec3f, sharp: f32, wetness: f32, b
       // Rotate two different grain sizes away from the world grid. Vary
       // chip centres and the sign of their contrast to hide the lattice.
       let plane = vec2f(c) + fr;
-      let twist = vec2f(grain * 5.0, w1 * 9.0);
-      let uv = vec2f(dot(plane, vec2f(4.0, 3.0)), dot(plane, vec2f(-3.0, 4.0))) + twist;
-      let pebble = vec2i(floor(uv));
-      let tone = asphHash(pebble, 57u);
-      let jitter = asphHash(pebble, 58u);
-      let r = fract(uv) - 0.5 + (vec2f(jitter, fract(jitter * 31.0)) - 0.5) * 0.59;
-      let chip = 1.0 - smoothstep(0.025, 0.185, dot(r, r));
+      let gravel = asphStone(c, fr);
+      let r = gravel.xy;
+      let chip = gravel.z;
+      let tone = gravel.w;
       let fleckUV = vec2f(dot(plane, vec2f(7.0, -11.0)), dot(plane, vec2f(11.0, 7.0)));
-      let fleck = (asphHash(vec2i(floor(fleckUV)), 59u) - 0.5) * smoothstep(8.0, 23.0, sharp);
+      let fleck = (asphHash(vec2i(floor(fleckUV)) & vec2i(2047), 59u) - 0.5) * smoothstep(8.0, 23.0, sharp);
+      asphPeaks = vec2f(tone * chip * gravelOn, fleck + 0.5);
       let stone = (tone - 0.5) * chip * 0.50 + fleck * 0.33;
       albedo *= 1.0 + stone * gravelOn * (0.35 + 0.65 * asphaltOnly);
       tilt = (r * chip * (tone - 0.5) + vec2f(fleck, -fleck) * 0.4) * (0.10 * gravelOn * dry);
@@ -431,3 +445,31 @@ fn asphWetOwn(m: f32, puddle: f32, wn: f32) -> f32 {
 
 /** The wet-night helpers as this page builds them (march-shade.ts and march-trace.ts include it). */
 export const ASPHALT_WET_WGSL = asphaltWetWgsl(STYLE_C)
+
+// The player links the generated material with MARKS. Reflected light
+// keeps its own trace, this is the coloured film on the binder beneath it.
+export const ASPHALT_FINISH = /* wgsl */ `
+fn roadLayer(base: vec3f, rough: f32, water: vec2f, p: vec3f, nv: f32, lowSun: f32) -> AsphaltOut {
+  let marking = max(markProtected, markFinish.beads);
+  var tint = vec3f(1.0);
+  var oil = 0.0;
+  let waiting = max(markStop, water.y);
+  if (waiting > 0.0 && water.x > 0.01 && marking == 0.0) {
+    let pool = noise2(p.xz * 0.071 + shadeExtra.patPuddle.zw);
+    let fringe = noise2(p.xz * 0.23 + shadeExtra.patWet.xy);
+    let thickness = pool + 0.21 * fringe;
+    oil = waiting * smoothstep(0.67, 0.82, thickness);
+    tint += 0.26 * cos(vec3f(0.0,2.1,4.2) + (thickness * 23.0 + nv * 5.0));
+  }
+  return asphalt_eval(AsphaltIn(base, rough, water.x, marking, nv, markFinish.water,
+    asphPeaks.x, asphPeaks.y, 0.0, lowSun, tint, oil), AsphaltParams());
+}
+
+fn exposedCourse(base: vec3f, depth: f32, cell: vec3i, q: vec3f) -> vec3f {
+  let c = (cell.xz + vec2i(floor(q.xz))) & vec2i(2047);
+  let grit = asphNoise(c, fract(q.xz), 0u, 81u);
+  let aggregate = asphStone(c, fract(q.xz));
+  let concrete = vec3f(0.22, 0.205, 0.18) * (0.65 + 0.55 * grit + 0.36 * aggregate.z * aggregate.w);
+  return mix(base, concrete, smoothstep(0.35, 2.7, depth + grit - 0.5));
+}
+`

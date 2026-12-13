@@ -282,6 +282,7 @@ export interface FrameLoopDeps {
   readonly features: { tick(): void; overlay(): void }
   readonly tempo: { rate: number }
   readonly carplay: Pick<CarPlayFeature, 'unit'>
+  readonly rainSheltered: () => boolean
   readonly roomedBy: (dt: number, speed: number) => number
   readonly spoiled: Pick<Edit, 'box'>[]
   readonly getPlayHooks: () => PlayHooks | null
@@ -401,7 +402,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
     getResting, setResting, restful, leaveLanding,
     getAhead, getShot, getDriveEnergy, getDriveDrift, getPlayedHud,
     shown, realmLook, getGrade, easeMood,
-    engineFrame, features, tempo, carplay, roomedBy, spoiled,
+    engineFrame, features, tempo, carplay, roomedBy, rainSheltered, spoiled,
     getPlayHooks, getInteriorSys, getWalkInSys, getPhoneOs, getRewind,
     getSmoke, getDebris, getRoadTracks, getCarWheels, getStaff, getEars,
     getStreetLife, getNeighborhood, getSocial, getPillars, getMapSys,
@@ -1184,6 +1185,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
         nearbyProfiles = roadProfiles(v.eye[0], v.eye[2])
         installRoadFinish(core, now)
       }
+      march.roadWeather(surveyActive ? getStreetLife()?.parkedCars : undefined, getActiveTier() !== 'min')
       updateRoadField(core, march, v.eye[0], v.eye[2], now, surveyActive)
       updateWallField(core, march, v.eye[0], v.eye[2], surveyActive)
       for (const level of world.moved) march.sun.age(level)
@@ -1405,7 +1407,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
           backbufferView,
           // Walk-ins stay in the street world. Shelter the player from the
           // screen-space streaks without switching off rain on the street.
-          indoors || getWalkInSys()?.inside || march.under || pose.y > spaceY ? 0 : march.rain * (0.35 + 0.65 * march.day) * (ph?.alive.inside ? 0.45 : 1),
+          indoors || getWalkInSys()?.inside || march.under || pose.y > spaceY || rainSheltered() ? 0 : march.rain * (0.35 + 0.65 * march.day) * (ph?.alive.inside ? 0.45 : 1),
           rainTime,
           march.under ? UNDER_GRADE : realmLook.grade ?? getGrade(),
           march.under || pose.y > spaceY ? 0 : 1 - march.day,

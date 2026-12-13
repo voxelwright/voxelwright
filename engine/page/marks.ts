@@ -8,6 +8,7 @@
 // footprint is a pixel wide across the look and longer along it by how glancing the look is, as a texture's mip
 // level filters it. Near, the edge is a pixel's blur; far, a line fades into the road as its share of it.
 
+import { ASPHALT_MATERIAL } from './asphalt-material.ts'
 import { SIDEWALKS } from './sidewalks.ts'
 import { ROAD_STRIDE } from './road-surface.ts'
 import { ROAD_MARKINGS, ROAD_PAYLOAD_SHIFT, ROAD_RUT, ROAD_STYLES, ROAD_WIDTHS } from './road-markings.ts'
@@ -178,6 +179,8 @@ export const MARKS = /* wgsl */ `
 @group(0) @binding(6) var<storage, read> marks: array<u32>;
 ${SIDEWALKS}
 ${ROAD_MARKINGS}
+${ASPHALT_MATERIAL}
+var<private> markStop: f32;
 // Untested faces keep the stock finish. A successful walk also protects
 // anti-aliased reflector rims and housings, independently of lens retroreflection.
 var<private> markProtected: f32 = 1.0;
@@ -207,16 +210,13 @@ fn markWear(at: vec2i, fr: vec2f, across: f32) -> f32 {
   var chips = 0.0;
   let close = 1.0 - smoothstep(0.05, 0.18, across);
   if (close > 0.0) {
-    let g0 = vec2f(c) + fr;
-    let uv = vec2f(dot(g0, vec2f(4.0, 3.0)), dot(g0, vec2f(-3.0, 4.0)));
-    let chip = markHash(vec2i(floor(uv)) + vec2i(0, 32768));
-    let turn = fract(uv) - 0.5 + (vec2f(fract(chip * 61.0), fract(chip * 977.0)) - 0.5) * 0.5;
-    chips = smoothstep(0.80 - 0.30 * patches, 1.0, chip) * (1.0 - smoothstep(0.03, 0.17 + across, dot(turn, turn)));
+    let gravel = asphStone(c, fr);
+    chips = fn_road_chip(gravel.z * gravel.w, patches);
   }
   let flecks = markHash(c + vec2i(4096, 0));
   let worn = 0.07 + 0.03 * (patches - 0.5) * clamp((3.0 - across) / 2.0, 0.0, 1.0)
     + 0.09 * (flecks - 0.5) * clamp((0.8 - across) / 0.5, 0.0, 1.0)
-    + 0.57 * chips * close;
+    + chips * close;
   return 1.0 - worn;
 }
 // How much a lane's tyres run over a point this far from its middle: two paths, each the width drivers wander over.
@@ -263,6 +263,7 @@ fn markLines(col: vec4f, skin: ptr<function, vec3f>, slot: u32, d: f32, w: f32, 
 // straight road's lanes) have none, and most asphalt was walking its square twice to learn so. The same picture.
 const MARK_CROSSINGS_LAZY: bool = ${MARK_CROSSINGS_LAZY ? 'true' : 'false'};
 fn marked(col: vec3f, eye: vec3f, rd: vec3f, distanceToHit: f32, railsOnly: bool) -> vec4f {
+  markStop = 0.0;
   markProtected = 0.0;
   markFinish = MarkFinish(0.0, 1.0, 0.8, 0.0, 0.0, 0.0);
   let ro = eye / ROAD_UNIT;
@@ -370,6 +371,9 @@ fn marked(col: vec3f, eye: vec3f, rd: vec3f, distanceToHit: f32, railsOnly: bool
     }
     let colour = (style >> 4u) & 3u;
     let payload = style >> ${ROAD_PAYLOAD_SHIFT}u;
+    if (kind == 4u || kind == 5u || kind == ${ROAD_STYLES.stopBar}u) {
+      markStop = max(markStop, 1.0 - smoothstep(5.0, 20.0, max(abs(side), max(-tt, tt - l))));
+    }
     var cover = 0.0;
     switch kind {
       // A dash of 3 m in every 9 m, 10 cm wide.
@@ -489,7 +493,7 @@ fn marked(col: vec3f, eye: vec3f, rd: vec3f, distanceToHit: f32, railsOnly: bool
       let hand = markField(at + select(vec2i(0), vec2i(701, 389), laneSide > 0.0), fr, 5u);
       let local = markField(at, fr, 2u);
       let snake = markBoth(abs(laneSide) - 12.3 - 4.4 * (hand - 0.5) - 1.1 * (local - 0.5), 0.0, 0.09 + 0.26 * local, laneWide);
-      tar = 0.65 * snake * smoothstep(0.57, 0.72, mix(blot, hand, 0.5)) * smoothstep(0.2, 0.6, broken);
+      tar = 0.84 * snake * smoothstep(0.57, 0.72, mix(blot, hand, 0.5)) * smoothstep(0.2, 0.6, broken);
       // Crazing where a tired wheel path gave way: blocks near, their mean dirt once a pixel is wider than a crack.
       // A block's PCI controls how often local failures appear. A tyre
       // track is polished along its length, but cracks branch in short,
@@ -511,7 +515,7 @@ fn marked(col: vec3f, eye: vec3f, rd: vec3f, distanceToHit: f32, railsOnly: bool
   }
   var c = vec4f(col * tone, 0.0);
   // skin: a roughness times its weight, the weight, and the share of it that is dark coating.
-  let polish = clamp(rut, 0.0, 1.0) * (0.12 + 0.34 * age);
+  let polish = clamp(rut, 0.0, 1.0) * (0.22 + 0.38 * age);
   var skin = vec3f(0.62 * polish, polish, 0.0);
   var repaired = 0.0;
   if (cutIn > -1.0 - cutWide) {
@@ -521,7 +525,7 @@ fn marked(col: vec3f, eye: vec3f, rd: vec3f, distanceToHit: f32, railsOnly: bool
     repaired = inside;
     let fill = 0.46 + 0.20 * (markField(at, fr, 3u) - 0.5);
     c = mix(c, vec4f(col * fill, 0.0), inside);
-    skin = mix(skin, vec3f(0.0), inside);
+    skin = mix(skin, vec3f(0.22, 0.28, 0.0), inside);
     rut *= 1.0 - inside;
     tar = max(tar, markBoth(hand, 0.0, 0.38 + 0.23 * blot, cutWide));
   }

@@ -11,7 +11,7 @@ import type { World } from './world.ts'
 import { SHOP_WINDOWS } from './storefront-layout.ts'
 import { MARKS } from './marks.ts'
 import { STYLE_C, LIT_PANE_SURFACE, nightGlowAtWgsl, styleCWallWgsl, warmWindowWgsl } from './style.ts'
-import { asphaltLookWgsl, ASPHALT_WET_WGSL } from './asphalt-look.ts'
+import { ASPHALT_FINISH, asphaltLookWgsl, ASPHALT_WET_WGSL } from './asphalt-look.ts'
 import { BROADWAY_WGSL } from './broadway-wgsl.ts'
 import { CLUSTER_LIGHTS_WGSL, LOCAL_LIGHTS_STRUCT, clusterLightsBindings, localLightsEval } from './lights.ts'
 import { WET_LAMP_WGSL } from './lamp-reflections.ts'
@@ -536,6 +536,8 @@ ${world.options.surveyedWalls ? WALL_FINISH_WGSL : ''}
 ${deps.AIR}
 ${deps.NOISE}
 ${RAIN_PUDDLE_WGSL}
+${world.options.surveyedWalls ? ASPHALT_FINISH : ''}
+var<private> primaryWater: vec2f;
 ${deps.NIGHT_WALL}
 ${deps.LANDMARK_LIGHT}
 ${deps.LEAF_NIGHT}
@@ -1685,6 +1687,11 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
   var bwSmooth = false;
   var bwAo = 1.0;
   var bwEmit = 0.0;
+  // The binder, beads, local lights and mirror share one exposure.
+  primaryWater = vec2f(g.weather.x, 0.0);
+  if (stuff == 6u && g.weather.y > 0.01 && n.y > 0.5) {
+    primaryWater = surfaceWater(roadRayPoint(p, v0Center.w, roadMeta, ROAD_UNIT), hit.level, v0Center.w, true);
+  }
   // Retroreflection share (see retroLocalLights): 1 for sign sheeting, RETRO_PAINT for beaded lane paint.
   var retro = 0.0;
   ${world.options.surveyedWalls ? `if ((SHADE_CUT & 32u) == 0u) {
@@ -1710,7 +1717,7 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
       // Paint is the beads' light against the pixel's own, so a thin far line returns its share and steel returns none;
       // beads flooded by rain return less.
       let paint = markFinish.beads;
-      retro = RETRO_PAINT * paint * (1.0 - 0.6 * g.weather.y);
+      retro = RETRO_PAINT * paint * (1.0 - 0.6 * primaryWater.x);
       // The inset lenses stand above the water film and return headlights
       // like sign sheeting. Without an aligned light they stay dark.
       retro = max(retro, markings.a);
@@ -1775,23 +1782,34 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
     }
   }
   var asphRough = -1.0;
-  ${world.options.surveyedWalls ? `if (!FAST_SHADE && stuff == 6u && !bwSmooth && n.y > 0.5) {
+  var stoneGlint = 0.0;
+  if (stuff == 6u && n.y > 0.5 && shadeExtra.skyReflect.w < 0.0) {
+    asphRough = mix(m.rough, 0.32, primaryWater.x);
+    albedo *= 1.0 - 0.26 * primaryWater.x;
+  }
+  ${world.options.surveyedWalls ? `if (!FAST_SHADE && stuff == 6u && !bwSmooth && n.y > 0.5 && shadeExtra.skyReflect.w >= 0.0) {
     let asphScale = f32(1u << hit.level);
-    let surfaceQ = (p - lvh.boxMin) - vec3f(hit.cell - lvh.cells) * asphScale;
-    let asph = asphaltLook(hit.cell * i32(1u << hit.level), surfaceQ, n, 1.0 / (max(hit.t, 1.0) * g.pixel), g.weather.y, albedo * markFinish.lift, m.rough${world.options.roadMaterial ?
+    let corner = hit.cell * i32(1u << hit.level);
+    let worldCell = corner / i32(ROAD_UNIT);
+    let surfaceQ = ((p - lvh.boxMin) - vec3f(hit.cell - lvh.cells) * asphScale + vec3f(corner % i32(ROAD_UNIT))) / ROAD_UNIT;
+    let asph = asphaltLook(worldCell, surfaceQ, n, ROAD_UNIT / (max(hit.t, 1.0) * g.pixel), primaryWater.x, albedo * markFinish.lift, m.rough${world.options.roadMaterial ?
       ', roadFinish(roadRayPoint(p, v0Center.w, roadMeta, ROAD_UNIT), hit.level, v0Center.w, dot(n, -rd))' : ''});
     albedo = asph.albedo / markFinish.lift;
     n = asph.n;
     asphRough = mix(asph.rough, markFinish.rough, markFinish.gloss);
-    // A wheel path holds its film: darker than the crown beside it and nearer a mirror, where paint keeps its value.
-    let film = smoothstep(0.05, 0.6, clamp(g.weather.y, 0.0, 1.0)) * markFinish.water;
-    albedo *= 1.0 - 0.22 * film;
-    asphRough = mix(asphRough, 0.3, 0.6 * film);
+    let layer = roadLayer(albedo, asphRough, primaryWater, p, saturate(dot(n, -rd)), 1.0 - smoothstep(0.12, 0.55, dot(n, g.sun)));
+    albedo = layer.albedo;
+    asphRough = layer.roughness;
+    stoneGlint = layer.glint;
+    if (hit.out < 0.0) {
+      albedo = exposedCourse(albedo, -roadMeta, worldCell, surfaceQ);
+      asphRough = 0.94;
+    }
   }` : ''}
   var trailAo = 1.0;
   var trailRough = -1.0;
   var trailMirror = 0.0;
-  var trailSparkle = 0.0;
+  var trailSparkle = stoneGlint;
   var trailWet = 0.0;
   ${canGroundTrails ? `if (!onWall && !bwSmooth && n.y > 0.5 && farHillW < 0.5) {
     let ciTrail = select((hit.kind >> 8u) & 255u, 0u, seawallWater);
@@ -1802,7 +1820,7 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
     trailAo = gt.ao;
     trailRough = gt.rough;
     trailMirror = gt.mirror;
-    trailSparkle = gt.sparkle;
+    trailSparkle += gt.sparkle;
     trailWet = gt.wet;
   }` : ''}
   if (farHillW > 0.0) {
@@ -2070,7 +2088,7 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
     let out = (floor(vec2f(fine.xz) / vec2f(1280.0, 800.0)) + 0.5) * vec2f(1280.0, 800.0) - vec2f(700.0, 4070.0);
     let lamps = stuff != 5u && fine.y >= 0 && dot(out, out) < 35000.0 * 35000.0;
     var poolL = 0.0;
-    let wet = select(0.0, g.weather.y, (stuff == 6u || stuff == 7u) && n.y > 0.5);
+    let wet = select(0.0, primaryWater.x, (stuff == 6u || stuff == 7u) && n.y > 0.5);
     let back = reflect(rd, vec3f(0.0, 1.0, 0.0));
     let side = normalize(vec2f(-rd.z, rd.x) + vec2f(0.00001, 0.0));
     var streak = 0.0;
@@ -2138,14 +2156,14 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
       }
     } else if (USE_CLUSTER_LIGHTS) {
       if (shadeExtra.anchorInfo.w < 0.5 && clusterParams.counts.x > 0u && hit.t < 4000.0) {
-        let wetSurf = max(select(0.0, 1.0, (stuff == 6u || stuff == 7u) && n.y > 0.5), trailWet);
+        let wetSurf = max(select(0.0, 1.0, (stuff == 7u || (stuff == 6u && primaryWater.x > 0.01)) && n.y > 0.5), trailWet);
         let linZ = max(hit.t * dot(rd, g.forward), NEAR);
         let localAdd = evalClusteredLocalLights(select(p, at, bwSmooth), n, rd, albedo, surfRough, surfMet, 0.0, wetSurf, shadows == 1u && !bwSmooth, hit.t, screenUv, linZ) * ptGain;
         ${useF16 ? 'col += vec3<f16>(min(max(localAdd, vec3f(0.0)), vec3f(60000.0)));' : 'col += localAdd;'}
         ${probe ? 'probeDiffuse += localAdd;' : ''}
       }
     } else if (shadeExtra.anchorInfo.w < 0.5 && localLights.info.x > 0u && hit.t < 1600.0) {
-      let wetSurf = max(select(0.0, 1.0, (stuff == 6u || stuff == 7u) && n.y > 0.5), trailWet);
+      let wetSurf = max(select(0.0, 1.0, (stuff == 7u || (stuff == 6u && primaryWater.x > 0.01)) && n.y > 0.5), trailWet);
       let localAdd = evalLocalLights(select(p, at, bwSmooth), n, rd, albedo, surfRough, 0.0, wetSurf, shadows == 1u && !bwSmooth, hit.t) * ptGain;
       ${useF16 ? 'col += vec3<f16>(min(max(localAdd, vec3f(0.0)), vec3f(60000.0)));' : 'col += localAdd;'}
       ${probe ? 'probeDiffuse += localAdd;' : ''}
@@ -2656,8 +2674,11 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
           if (polished) { mirror = max(mirror, 0.62); }
           if (lp.trailMirror > 0.001) { mirror = max(mirror, lp.trailMirror); }
         }
-        if (!isWater && g.weather.y > 0.01 && hit.n.y > 0.5) {
-          wp = evalWetPuddle(roadRayPoint(p, packed, v1.z, ROAD_UNIT), n, packed, stuff, hit.level, across, select(0.0, 1.0 + v1.y, refinedRoad(packed, v1.z)));
+        if (!isWater && shadeExtra.skyReflect.w >= 0.0 && g.weather.y > 0.01 && hit.n.y > 0.5) {
+          let rainPoint = roadRayPoint(p, packed, v1.z, ROAD_UNIT);
+          var filmWet = primaryWater.x;
+          if (stuff != 6u && filmWet > 0.01) { filmWet *= rainSkyVisibility(rainPoint, hit.level, packed); }
+          wp = evalWetPuddle(rainPoint, n, packed, stuff, filmWet, across, select(0.0, 1.0 + v1.y, refinedRoad(packed, v1.z)));
           if (wp.localWet > 0.01) {
             n = wp.rippleN;
             own *= asphWetAlbedo(packed, wp.localWet, wp.puddle);
