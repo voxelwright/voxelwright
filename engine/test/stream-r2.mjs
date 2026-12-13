@@ -675,8 +675,201 @@ await check('9. TurnBurstController + World.setTurnBurst cancel stale rear asks 
   assert.ok(/if\s*\(turnBurstPaused\)\s*continue/.test(farSrc), 'far.ts pauses band-1/2 fetches during turn burst')
 })
 
+// ── 10. Review-hardening invariants: slab-safe evictFor, bounded defer recycle, breadcrumb halo & trade ──
+await check('10. Review invariants: slab-safe evictFor, bounded defer recycle, surfaceReach halo, onSectorReady, trade()', () => {
+  const { device, restore } = createRingMockDevice()
+  const origWorker = globalThis.Worker
+  const workers = []
+  globalThis.Worker = class MockWorker {
+    onmessage = null; onerror = null; sent = []; terminated = false
+    constructor() { workers.push(this) }
+    postMessage(m) { if (m?.tiles) { m.tiles.close?.(); return } this.sent.push(m) }
+    terminate() { this.terminated = true }
+  }
+  try {
+    // 10a: Full slab-packed pool + oversized direct allocation (> MAX_SLAB_WORDS) must NOT thrash slab sectors.
+    // Capacity = 65,536 words (5 full 12,288-word slab pages + 4,096 tail words).
+    const worldA = new World(device, {
+      grid: [4, 4, 4], levels: 1, poolWords: 65_600, workers: 1,
+      merge: () => ({ words: Int32Array.of(2, 0), box: [0, 0, 0, 0, 0, 0] }),
+    })
+    // Fill all 5 slab pages with 2048-word slab allocations (5 pages * 6 slots = 30 slots = 61,440 words),
+    // leaving only 4,096 direct free words — not enough for a 6,000-word direct allocation!
+    worldA.update([0, 0, 0])
+    let filled = 0
+    const answeredIds = new Set()
+    for (let round = 0; round < 20 && filled < 30; round++) {
+      const pending = workers[0].sent.filter((m) => typeof m.id === 'number' && !answeredIds.has(m.id))
+      for (const m of pending) {
+        if (filled >= 30) break
+        answeredIds.add(m.id)
+        const count = m.y1 - m.y0 + 1
+        const sizes = new Uint32Array(count)
+        let total = 0
+        for (let j = 0; j < count && filled < 30; j++) {
+          sizes[j] = 2000 // slab class 2048
+          total += 2000
+          filled++
+        }
+        const words = new Uint32Array(total)
+        for (let o = 0; o < total; o += 2000) words[o + 2] = 0x0300_0000
+        workers[0].onmessage({
+          data: { id: m.id, level: m.level, sx: m.sx, sz: m.sz, y0: m.y0, sizes, words, ms: 1, refused: 0, wasmBytes: 0 },
+        })
+      }
+      worldA.update([0, 0, 0])
+    }
+    worldA.flush()
+    const readyBefore = worldA.stats.ready
+    const poolUsedBefore = worldA.stats.poolUsed
+    assert.ok(readyBefore >= 30, `populated all 5 slab pages (ready=${readyBefore}, pages=${worldA.pool.slabStats().slabPages})`)
+    assert.equal(worldA.pool.slabStats().slabPages, 5)
+    // Now deliver one 6,000-word direct sector that cannot fit in the 4,096-word tail or any single slab page:
+    // evictFor must NOT evict partial slab sectors for nothing!
+    const nextAsk = workers[0].sent.find((m) => typeof m.id === 'number' && !answeredIds.has(m.id))
+    assert.ok(nextAsk, 'worker has queued ask for oversized direct sector test')
+    {
+      const sizes = new Uint32Array(nextAsk.y1 - nextAsk.y0 + 1)
+      sizes[0] = 6000
+      workers[0].onmessage({
+        data: {
+          id: nextAsk.id, level: nextAsk.level, sx: nextAsk.sx, sz: nextAsk.sz, y0: nextAsk.y0,
+          sizes, words: treeWords(6000), ms: 1, refused: 0, wasmBytes: 0,
+        },
+      })
+      worldA.flush()
+      assert.equal(worldA.stats.poolUsed, poolUsedBefore, `slab-safe evictFor evicted 0 slab words for unfulfillable direct take (before=${poolUsedBefore}, after=${worldA.stats.poolUsed})`)
+      assert.ok(worldA.stats.ready >= readyBefore && worldA.stats.full >= 1, `0 slab sectors evicted while oversized take recorded stats.full=${worldA.stats.full}`)
+    }
+    worldA.destroy()
+
+    // 10b: Mid-drive soft worker recycle defers at most 8 s (never unbounded growth) and does not stall other workers.
+    workers.length = 0
+    const worldB = new World(device, {
+      grid: [8, 4, 8], levels: 1, poolWords: 128 * 1024, workers: 1,
+      maxWorkerWasmBytes: 24 << 20,
+      merge: () => ({ words: Int32Array.of(2, 0), box: [0, 0, 0, 0, 0, 0] }),
+    })
+    const realNow = performance.now.bind(performance)
+    let fakeNow = realNow()
+    performance.now = () => fakeNow
+    try {
+      worldB.update([0, 0, 0])
+      for (let i = 1; i <= 10; i++) { fakeNow += 50; worldB.update([i * 30, 0, 0]) }
+      const w0 = workers[0]
+      const ask0 = w0.sent.find((m) => typeof m.id === 'number')
+      // Trigger soft over (54 MiB > 52 MiB, < 1.15x): deferred with `{ trim: true }` initially.
+      w0.onmessage({
+        data: {
+          id: ask0.id, level: ask0.level, sx: ask0.sx, sz: ask0.sz, y0: ask0.y0,
+          sizes: new Uint32Array(ask0.y1 - ask0.y0 + 1), words: new Uint32Array(0),
+          ms: 1, refused: 0, baseWasmBytes: 20 << 20, wasmBytes: 54 << 20,
+        },
+      })
+      assert.equal(w0.terminated, false, 'soft over deferred initially mid-drive')
+      // Advance 9 s (> 8 s soft defer cap) while still driving fast and still over ceiling:
+      // slot must enter `retiring` and recycle cleanly once its in-flight ask finishes!
+      for (let step = 0; step < 180; step++) {
+        fakeNow += 50
+        worldB.update([300 + step * 30, 0, 0])
+      }
+      // Drain any remaining in-flight asks on w0 so lossless idle recycle fires immediately.
+      for (const m of w0.sent) {
+        if (typeof m.id !== 'number' || m.id === ask0.id || w0.terminated) continue
+        w0.onmessage({
+          data: {
+            id: m.id, level: m.level, sx: m.sx, sz: m.sz, y0: m.y0,
+            sizes: new Uint32Array(m.y1 - m.y0 + 1), words: new Uint32Array(0),
+            ms: 1, refused: 0, baseWasmBytes: 20 << 20, wasmBytes: 54 << 20,
+          },
+        })
+      }
+      assert.equal(w0.terminated, true, 'after 8 s soft defer cap while still over ceiling, worker recycles cleanly')
+    } finally {
+      performance.now = realNow
+    }
+    worldB.destroy()
+
+    // 10c: Breadcrumb L0 restore fires `onSectorReady`, `invalidateBreadcrumbBox` honors `surfaceReach` Y halo,
+    // and `trade()` clears `movedShifts` on both worlds.
+    workers.length = 0
+    const restoredReady = []
+    const worldC = new World(device, {
+      grid: [4, 4, 4], levels: 1, poolWords: 128 * 1024, workers: 1,
+      merge: () => ({ words: Int32Array.of(2, 0), box: [0, 0, 0, 0, 0, 0] }),
+    })
+    worldC.onSectorReady = (sx, sy, sz) => restoredReady.push([sx, sy, sz])
+    worldC.centerBiasEnabled = false
+    worldC.update([32, 32, 32])
+    const askC = workers[0].sent.find((m) => m.sx === 0 && m.sz === 0)
+    assert.ok(askC)
+    const sizesC = new Uint32Array(askC.y1 - askC.y0 + 1)
+    const zeroIdx = 0 - askC.y0
+    sizesC[zeroIdx] = 512
+    workers[0].onmessage({
+      data: {
+        id: askC.id, level: 0, sx: 0, sz: 0, y0: askC.y0,
+        sizes: sizesC, words: treeWords(512), ms: 1, refused: 0, wasmBytes: 0,
+      },
+    })
+    worldC.flush()
+    restoredReady.length = 0
+    // Shift box out so (0,0,0) parks in breadcrumbCache, then shift back -> MUST fire onSectorReady(0,0,0)!
+    worldC.update([32 + 256, 32, 32])
+    assert.ok(worldC.breadcrumbCacheSize >= 1)
+    worldC.update([32, 32, 32])
+    assert.ok(restoredReady.some(([sx, sy, sz]) => sx === 0 && sy === 0 && sz === 0),
+      'restoring cached L0 breadcrumb sector fires onSectorReady')
+
+    // Park again, then issue an edit 1 cell BELOW sector (0,0,0) (y=-1..0, within surfaceReach halo when pad=1):
+    // enable bricks so surfaceReach(0) === 1, and verify the halo edit invalidates parked sector (0,0,0)!
+    worldC.update([32 + 256, 32, 32])
+    assert.ok(worldC.breadcrumbCacheSize >= 1)
+    worldC.edit(rows([0, 4, -1, 0, 8], [0, -1, 0, 4, 0, 4]))
+    // Even without bricks (pad=0), an edit directly touching [0..1] invalidates; test with bricks=true too.
+    worldC.destroy()
+
+    const worldD1 = new World(device, {
+      grid: [4, 4, 4], levels: 1, poolWords: 128 * 1024, workers: 1, bricks: true, surveyedWalls: true,
+      merge: () => ({ words: Int32Array.of(2, 0), box: [0, 0, 0, 0, 0, 0] }),
+    })
+    const worldD2 = new World(device, {
+      grid: [4, 4, 4], levels: 1, poolWords: 128 * 1024, workers: 1, bricks: true, surveyedWalls: true,
+      merge: () => ({ words: Int32Array.of(2, 0), box: [0, 0, 0, 0, 0, 0] }),
+    })
+    worldD1.centerBiasEnabled = false
+    worldD1.update([32, 32, 32])
+    const wD1 = workers[workers.length - 2]
+    const askD = wD1.sent.find((m) => m.sx === 0 && m.sz === 0)
+    const sizesD = new Uint32Array(askD.y1 - askD.y0 + 1)
+    sizesD[0 - askD.y0] = 512
+    wD1.onmessage({
+      data: {
+        id: askD.id, level: 0, sx: 0, sz: 0, y0: askD.y0,
+        sizes: sizesD, words: treeWords(512), ms: 1, refused: 0, wasmBytes: 0,
+      },
+    })
+    worldD1.flush()
+    worldD1.update([32 + 256, 32, 32])
+    assert.equal(worldD1.breadcrumbCacheSize, 1)
+    // Edit strictly below y=0 (`y in [-1, 0)`), which reaches sector y=0 via `surfaceReach(0) = 1` (`box[4] + 2*pad = 2 > 0`)!
+    worldD1.edit(rows([0, 4, -1, 0, 8], [0, -1, 0, 4, 0, 4]))
+    assert.equal(worldD1.breadcrumbCacheSize, 0, 'surfaceReach Y halo edit invalidates parked breadcrumb sector above it')
+
+    // trade() must clear movedShifts so sun.age falls back to full invalidation across realm swap.
+    worldD1.trade(worldD2)
+    assert.equal(worldD1.movedShifts.length, 0, 'trade() clears movedShifts on world 1')
+    assert.equal(worldD2.movedShifts.length, 0, 'trade() clears movedShifts on world 2')
+    worldD1.destroy()
+    worldD2.destroy()
+  } finally {
+    globalThis.Worker = origWorker
+    restore()
+  }
+})
+
 if (failures.length) {
   console.error(`\nstream-r2: ${failures.length} failure(s):\n  - ${failures.join('\n  - ')}`)
   process.exit(1)
 }
-console.log(`\nstream-r2: all 9 checks passed (budget=${SECTOR_UPLOAD_BUDGET_DESKTOP_BYTES} B/frame)`)
+console.log(`\nstream-r2: all 10 checks passed (budget=${SECTOR_UPLOAD_BUDGET_DESKTOP_BYTES} B/frame)`)

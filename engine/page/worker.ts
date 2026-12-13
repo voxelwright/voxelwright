@@ -193,6 +193,7 @@ const PROACTIVE_TRIM_GROWTH_BYTES = 12 << 20
 let scratch = new Uint32Array(0)
 let touchedScratch = new Uint8Array(64)
 let activeAsks = 0
+let pendingTrim = false
 let columnsSinceTrim = 0
 let idleTrimTimer: ReturnType<typeof setTimeout> | null = null
 const maxScratchWords = () => (workerTier === 2 ? MAX_SCRATCH_WORDS_PHONE : MAX_SCRATCH_WORDS_DESKTOP)
@@ -330,7 +331,12 @@ async function handle(data: WorkerAsk): Promise<void> {
   const trimMsg = (data as unknown as { trim?: boolean }).trim
   if (trimMsg === true) {
     const core = await ready
-    if (activeAsks === 0) trimArenaInPlace(core, workerTier === 2)
+    if (activeAsks === 0) {
+      pendingTrim = false
+      trimArenaInPlace(core, workerTier === 2)
+    } else {
+      pendingTrim = true
+    }
     return
   }
   // The core built again (#264, world.ts `recore`): what is asked for from here on is made by the new one.
@@ -444,6 +450,10 @@ async function handle(data: WorkerAsk): Promise<void> {
     ;(self as unknown as Worker).postMessage(answer, [sizes.buffer, words.buffer])
   } finally {
     activeAsks = Math.max(0, activeAsks - 1)
+    if (activeAsks === 0 && pendingTrim) {
+      pendingTrim = false
+      void ready.then((core) => trimArenaInPlace(core, workerTier === 2), () => {})
+    }
     // Free transferred edit/height buffers synchronously so tiny-heap workers never accumulate dead V8 backing (#544).
     releaseBuffer(ask.edits?.buffer)
     releaseBuffer(ask.heights?.buffer)

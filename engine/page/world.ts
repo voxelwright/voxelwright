@@ -211,6 +211,12 @@ export class Pool {
     const p = this.findSlabPage(at)
     return p ? p.cls : -1
   }
+  /** True if freeing the single allocation at `at` would empty its entire slab page and return `SLAB_PAGE_WORDS` to `free` (#1617). */
+  wouldEmptySlabPage(at: number): boolean {
+    if (!this.slabEnabled || !this.pages.length) return false
+    const p = this.findSlabPage(at)
+    return p !== null && p.usedCount <= 1
+  }
   /** Actual words charged to `this.used` for an allocation at `at` of logical size `size`. */
   allocatedWords(at: number, size: number): number {
     if (this.slabEnabled && this.pages.length) {
@@ -601,7 +607,7 @@ function seamRange(edits: readonly Edit[], start: number, x0: number, x1: number
 }
 
 /** A maker of sectors as the world keeps it: how many asks it has in hand, which, when each was sent, its last reported WASM bytes, whether it is draining to recycle, and how to let it go. */
-interface Maker { worker: Worker; busy: number; asked: Set<number>; askedAt: Map<number, number>; askedInfo: Map<number, { level: number; sx: number; sz: number }>; pillarIds: Set<number>; wasmBytes: number; baseWasmBytes: number; consecutiveHardRecycles: number; retiring: boolean; lose: (failure?: MakerFailure, wait?: number) => void }
+interface Maker { worker: Worker; busy: number; asked: Set<number>; askedAt: Map<number, number>; askedInfo: Map<number, { level: number; sx: number; sz: number }>; pillarIds: Set<number>; wasmBytes: number; baseWasmBytes: number; consecutiveHardRecycles: number; retiring: boolean; lastTrimAt: number; softDeferStartAt: number; lose: (failure?: MakerFailure, wait?: number) => void }
 
 // Even a small hit can be structural. Keep the whole support volume
 // until the mover classifies it. The wide pass snaps to 64-cell sectors
@@ -813,7 +819,7 @@ export class World {
     this.maxEditsBytes = options.maxEditsBytes ?? (DEVICE === 'phone' ? 3 << 20 : Infinity)
     this.maxReachBytes = options.maxReachBytes ?? (DEVICE === 'phone' ? 4 << 20 : 64 << 20)
     this.maxWorkerWasmBytes = options.maxWorkerWasmBytes ?? (DEVICE === 'phone' ? 24 << 20 : Infinity)
-    this.workerGrowthHeadroomBytes = 32 << 20
+    this.workerGrowthHeadroomBytes = DEVICE === 'phone' ? 20 << 20 : 32 << 20
     this.recycleCooldownMs = options.recycleCooldownMs ?? (DEVICE === 'phone' ? 10_000 : 20_000)
     this.uploadBudgetBytes = DEVICE === 'phone' ? SECTOR_UPLOAD_BUDGET_PHONE_BYTES : SECTOR_UPLOAD_BUDGET_DESKTOP_BYTES
     this.maxBreadcrumbCache = DEVICE === 'phone' ? 48 : 128
@@ -843,7 +849,7 @@ export class World {
     const worker = share(new Worker(new URL(`./worker.ts${BAY}${tierQuery}${furnitureQuery}`, import.meta.url), { type: 'module' }), false, {
       rejected: this.rejectedCore, url: this.core, module: this.coreModule,
     })
-    const slot: Maker = { worker, busy: 0, asked: new Set<number>(), askedAt: new Map<number, number>(), askedInfo: new Map(), pillarIds: new Set<number>(), wasmBytes: 0, baseWasmBytes: 0, consecutiveHardRecycles, retiring: false, lose: () => {} }
+    const slot: Maker = { worker, busy: 0, asked: new Set<number>(), askedAt: new Map<number, number>(), askedInfo: new Map(), pillarIds: new Set<number>(), wasmBytes: 0, baseWasmBytes: 0, consecutiveHardRecycles, retiring: false, lastTrimAt: -Infinity, softDeferStartAt: NaN, lose: () => {} }
     if (this.core && !this.coreModule) worker.postMessage({ core: this.core })
     if (this.podium) worker.postMessage({ podium: true })
     if (this.furnitureAsCells) worker.postMessage({ furnitureAsCells: true })
@@ -1026,21 +1032,26 @@ export class World {
     const recycleNow = performance.now()
     if (slot.wasmBytes > 0 && slot.wasmBytes <= effectiveMax) {
       slot.consecutiveHardRecycles = 0
+      slot.softDeferStartAt = NaN
     } else if (!slot.retiring && slot.wasmBytes > effectiveMax) {
       const anyRetiring = this.workers.some((w) => w.retiring)
-      const hardOver = !anyRetiring && slot.wasmBytes > effectiveMax * 1.15 && slot.consecutiveHardRecycles < 2
-      // Mid-drive with active streaming backlog, trim the worker's fixed scratch arenas in-place instead of
-      // tearing down and respawning a worker unless it crosses the emergency hard ceiling (#1617).
+      const emergencyOver = !anyRetiring && slot.wasmBytes > effectiveMax * 1.35
+      const hardOver = emergencyOver || (!anyRetiring && slot.wasmBytes > effectiveMax * 1.15 && slot.consecutiveHardRecycles < 2)
+      // Mid-drive with active streaming backlog, request an in-place scratch trim and defer soft recycling
+      // for at most 8 s (tracked per-worker without delaying other workers' `lastRecycleAt`). If linear memory
+      // stays over ceiling past the defer window (Wasm memory never shrinks), proceed to lossless idle recycle (#1617).
       if (!hardOver && this.isDrivingFast && this.asks.length > 0 && slot.baseWasmBytes > 0) {
-        if (recycleNow - this.lastRecycleAt >= 2000) {
-          this.lastRecycleAt = recycleNow
+        if (!Number.isFinite(slot.softDeferStartAt)) slot.softDeferStartAt = recycleNow
+        if (recycleNow - slot.lastTrimAt >= 2000) {
+          slot.lastTrimAt = recycleNow
           slot.worker.postMessage({ trim: true })
         }
-        return
+        if (recycleNow - slot.softDeferStartAt < 8000) return
       }
       const cooldown = hardOver ? 0 : this.recycleCooldownMs
       if (recycleNow - this.lastRecycleAt >= cooldown) {
         slot.retiring = true
+        slot.softDeferStartAt = NaN
         this.lastRecycleAt = recycleNow
         slot.consecutiveHardRecycles = hardOver ? slot.consecutiveHardRecycles + 1 : 0
       }
@@ -1276,6 +1287,7 @@ export class World {
       world.pendingL0EditBoxes.clear()
       world.plan = true
       world.moved = world.levels.map((l) => l.index)
+      world.movedShifts.length = 0
     }
   }
 
@@ -2100,10 +2112,15 @@ export class World {
     const f = this.fineScale
     for (const [key, entry] of this.breadcrumbCache) {
       const size = SIDE << entry.level
+      const pad = this.surfaceReach(entry.level)
       const x0 = entry.sx * size, x1 = x0 + size
       const y0 = entry.sy * size, y1 = y0 + size
       const z0 = entry.sz * size, z1 = z0 + size
-      if (box[0] * f < x1 && box[3] * f > x0 && box[1] * f < y1 && box[4] * f > y0 && box[2] * f < z1 && box[5] * f > z0) {
+      if (
+        box[0] * f < x1 && box[3] * f > x0 &&
+        (box[1] - pad) * f < y1 && (box[4] + 2 * pad) * f > y0 &&
+        box[2] * f < z1 && box[5] * f > z0
+      ) {
         this.breadcrumbCache.delete(key)
         this.freeCachedEntry(entry)
       }
@@ -2179,8 +2196,29 @@ export class World {
   /** Reclaims parked out-of-box breadcrumb GPU sectors before evicting any active in-box sector (#1617). */
   private evictBreadcrumbCacheFor(n: number): number {
     if (!this.breadcrumbCache.size) return -1
+    const wantCls = this.pool.slabEnabled ? this.pool.classOf(n) : -1
+    // Fast path: under slab bucketing, release a single oldest cached sector of the exact needed size class.
+    if (wantCls >= 0) {
+      for (const [key, entry] of this.breadcrumbCache) {
+        if (this.pool.slabClassAt(entry.at) !== wantCls) continue
+        this.breadcrumbCache.delete(key)
+        if (entry.flushEpoch < this.flushEpoch) {
+          this.pool.give(entry.at, entry.size)
+        } else {
+          this.deferFree(entry.at, entry.size)
+          this.flushInternal(false)
+        }
+        const room = this.pool.take(n)
+        if (room >= 0) return room
+      }
+    }
+    // Fallback for direct allocations (`> MAX_SLAB_WORDS`) or new slab pages: release only entries that
+    // actually return words to `pool.free` (direct allocations or last-slot slab pages), never wiping
+    // unrelated partial slab entries that cannot satisfy `take(n)`.
     let needFlush = false
     for (const [key, entry] of this.breadcrumbCache) {
+      const cls = this.pool.slabClassAt(entry.at)
+      if (cls >= 0 && !this.pool.wouldEmptySlabPage(entry.at)) continue
       this.breadcrumbCache.delete(key)
       if (entry.flushEpoch < this.flushEpoch) {
         this.pool.give(entry.at, entry.size)
@@ -2308,6 +2346,9 @@ export class World {
           level.asked[slot] = 0
           level.show(slot, cached.word, cached.high)
           this.stats.breadcrumbHits++
+          if (level.index === 0 && this.onSectorReady) {
+            this.onSectorReady(sx, sy, sz, null)
+          }
         }
       }
       // Evict cached/merged `reach` arrays for columns left behind by this box shift; `null` keeps them lazily restorable (#544).
@@ -3148,9 +3189,16 @@ export class World {
     if (!cands.length || (cands.length === 1 && cands[0].own)) return -1
     interface Span { at: number; size: number; cand: Cand | null }
     const free = this.pool.freeRuns()
-    const spans: Span[] = new Array(free.length + cands.length)
-    for (let i = 0; i < free.length; i++) spans[i] = { at: free[i].at, size: free[i].size, cand: null }
-    for (let i = 0; i < cands.length; i++) spans[free.length + i] = { at: cands[i].at, size: cands[i].size, cand: cands[i] }
+    // Chain eviction only includes direct allocations (`slabClassAt < 0`) alongside `freeRuns()`:
+    // freeing individual slots inside a multi-slot slab page returns them to that page's `freeStack`,
+    // never to `pool.free`, so chaining partial slab slots would evict sectors without freeing contiguous room (#1617).
+    const spans: Span[] = []
+    for (let i = 0; i < free.length; i++) spans.push({ at: free[i].at, size: free[i].size, cand: null })
+    for (let i = 0; i < cands.length; i++) {
+      const c = cands[i]
+      if (this.pool.slabClassAt(c.at) < 0) spans.push({ at: c.at, size: c.size, cand: c })
+    }
+    if (spans.length === free.length) return -1
     spans.sort((a, b) => a.at - b.at)
 
     const MAX_VICTIMS = 16

@@ -812,6 +812,7 @@ export async function bootWorldAndConfig(deps: BootWorldDeps): Promise<BootWorld
     }
     w.tidyOnMakers = tidyOnMakers
     w.leadAsks = query.get('nearlead') !== '0'
+    w.centerBiasEnabled = query.get('nearlead') !== '0'
     w.askOnAnswer = askNowDefault
     setTileArrived((_lvl, x0, z0, size) => w.wakeLacking(x0, z0, x0 + size, z0 + size))
     return w
