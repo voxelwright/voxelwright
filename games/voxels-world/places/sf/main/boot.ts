@@ -702,7 +702,9 @@ export async function bootWorldAndConfig(deps: BootWorldDeps): Promise<BootWorld
   setPipelineRegistryTier(device, bootTier)
   setSunSide(phone ? 512 : bootSpec.sunSide)
   const POOL_MB = globalThis.VW_LANDING ? Math.min(BUDGET.pool, 160) : BUDGET.pool
-  const WORKERS = phone ? BUDGET.workers : Math.max(2, Math.min(BUDGET.workers, (navigator.hardwareConcurrency || 4) - 2))
+  // Flagship phones (>= 4 cores) get 2 lean cook-and-release maker workers (#1613); 2-core devices stay on 1.
+  const phoneWorkers = Math.min(BUDGET.workers, (navigator.hardwareConcurrency || 4) >= 4 ? 2 : 1)
+  const WORKERS = phone ? phoneWorkers : Math.max(2, Math.min(BUDGET.workers, (navigator.hardwareConcurrency || 4) - 2))
 
   // Bound main-thread and mover WASM sector caches and play caps explicitly by device tier (#255).
   const MAIN_KEEPS = BUDGET.mainKeeps

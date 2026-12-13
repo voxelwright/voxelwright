@@ -213,6 +213,9 @@ impl Bodies {
                 continue;
             }
             for f in furniture::standing(lo, hi) {
+                if !furniture::is_visually_ready(f.at[0], f.at[2]) {
+                    continue;
+                }
                 let Some((energy, weight)) = takes(f.what) else { continue };
                 let Some(k) = self.knocks(i, &f, h) else { continue };
                 // How heavy the car is to a push there: all of it through its middle, less at a corner, which turns it.
@@ -259,6 +262,9 @@ impl Bodies {
         let lo = [(pos[0] - reach).floor() as i32, (pos[2] - reach).floor() as i32];
         let hi = [(pos[0] + reach).ceil() as i32, (pos[2] + reach).ceil() as i32];
         for (at, high, thick) in furniture::posts(lo, hi) {
+            if !furniture::is_visually_ready(at[0], at[2]) {
+                continue;
+            }
             if self.ground.kind(at[0], at[1] + 10, at[2]) == 0 {
                 continue;
             }

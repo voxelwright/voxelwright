@@ -136,6 +136,7 @@ export interface TelemetryDeps {
   getGpuPassMs?: () => GpuPassBreakdown
   getDevice?: () => GPUDevice
   getMoverState: () => TelemetryMoverState
+  getInvisibleHit?: () => number
   ensureBodyCount: (min: number) => void
   onTelemetryReady?: (recorder: Recorder, feedback: FeedbackUi) => void
   getPlayHudMode?: () => string | null
@@ -272,7 +273,14 @@ export function createTelemetrySystem(deps: TelemetryDeps): TelemetrySystem {
             waiting: m.waiting,
             wasmBytes: m.wasmBytes,
           },
-          workers: { ...world.workerHealth(), crashed: world.stats.crashed, lacking: world.stats.lacking, lastFailure: world.stats.lastFailure },
+          workers: {
+            ...world.workerHealth(),
+            crashed: world.stats.crashed,
+            lacking: world.stats.lacking,
+            lateSectorInFrustum: world.stats.lateSectorInFrustum,
+            invisibleHit: deps.getInvisibleHit?.() ?? 0,
+            lastFailure: world.stats.lastFailure,
+          },
           gpu: gpu.ledger.snapshot(),
           fineCore: fineCoreStatus(),
           spent: Object.fromEntries(Object.entries(spent).map(([k, v]) => [k, Math.round(v * 10) / 10])),

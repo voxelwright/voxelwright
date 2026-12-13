@@ -5,7 +5,7 @@
 import { playerImpactSpeed } from '../../../../../engine/page/damage-events.ts'
 import { actions } from '../../../../../engine/page/actions.ts'
 import { getActiveSimClock } from '../../../../../engine/runtime/sim-clock.ts'
-import { BAY, FURNITURE_ON, ON as BAY_ON, bootCoreURL, bootCoreModule, STREAM, TIER, TIER_CODE, lists, share, silent, withGroundAt } from '../../../../../engine/page/bay.ts'
+import { BAY, FURNITURE_ON, ON as BAY_ON, bootCoreURL, bootCoreModule, STREAM, TIER, TIER_CODE, levels, lists, share, silent, withGroundAt } from '../../../../../engine/page/bay.ts'
 import type { Cleave } from '../../../../../engine/page/cleave.ts'
 import type { Crumbs } from '../../../../../engine/page/crumbs.ts'
 import type { Door } from '../../../../../engine/page/door.ts'
@@ -139,7 +139,7 @@ export interface MoverBridgeDeps {
   readonly core: Pick<Core, 'memory' | 'edits_room' | 'world_edit' | 'world_kind'>
   readonly getInner: () => Core
   readonly nearMain: (core: object, x: number, z: number, velocity?: readonly [number, number], follow?: boolean) => Promise<boolean>
-  readonly world: Pick<World, 'edit' | 'stats' | 'setEditFocus' | 'pruneTransientEdits' | 'onRetireTransient' | 'onRetireWalkIns' | 'pendingDisplayHits' | 'editAt' | 'uncoveredDisplayCut' | 'editCount'>
+  readonly world: Pick<World, 'edit' | 'stats' | 'setEditFocus' | 'pruneTransientEdits' | 'onRetireTransient' | 'onRetireWalkIns' | 'pendingDisplayHits' | 'editAt' | 'uncoveredDisplayCut' | 'editCount' | 'isSectorReady'>
   readonly merge: (edits: readonly Edit[], lod: number, x0: number, x1: number, z0: number, z1: number) => Edit
   readonly farModel: Pick<Far, 'edited'>
   readonly march: Pick<Marcher, 'rain' | 'pick'>
@@ -198,7 +198,7 @@ export interface MoverBridgeDeps {
   readonly getPoliceFeat: () => Pick<PoliceFeature, 'onVehicleHit'> | null
   readonly getLocalRagdolls: () => boolean
   readonly getKnockByVehicle: () => (p: Person, impulse: V3) => void
-  readonly getTelemetry: () => Pick<Recorder, 'edit'> | null
+  readonly getTelemetry: () => Pick<Recorder, 'edit' | 'recordInvisibleHit'> | null
   readonly blasted: (at: readonly [number, number, number], radius: number, color?: readonly [number, number, number]) => void
   readonly shots: typeof shotsFn
   readonly createToldScratch: typeof createToldScratchFn
@@ -242,6 +242,8 @@ export interface MoverBridge {
   asleepUnsupported: NonNullable<Answer['asleepUnsupported']> | null
   readonly fell: FellStats
   readonly stale: { answers: number }
+  /** Count of collisions against un-uploaded street furniture or L0 sectors (#1613). */
+  readonly invisibleHit: number
   readonly wheelsOff: Map<number, number>
   readonly ragdollMade: ((id: number) => void)[]
   readonly cleftWaiters: (() => void)[]
@@ -452,6 +454,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
   }
   // The worker posts each receipt immediately before its matching reply
   // on the same FIFO channel. Only worker loss uses this copy.
+  let invisibleHitCount = 0
   let receipt: DisplayReceipt | undefined
   let nextBayReadyId = 1
   const bayReadyWaiters = new Map<number, (ok: boolean) => void>()
@@ -459,10 +462,19 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
     for (const resolve of bayReadyWaiters.values()) resolve(ok)
     bayReadyWaiters.clear()
   }
+  const furnitureTileSize = () => levels()[0]?.size ?? 5120
+  const syncMoverFurnitureLockstep = (w: Worker) => {
+    if (!FURNITURE_ON) return
+    const tileSize = furnitureTileSize()
+    w.postMessage({ furnitureLockstep: { on: !furniture.isCellsOnly, tileSize } })
+    const uploaded = furniture.uploadedTileCoords()
+    if (uploaded.length) w.postMessage({ furnitureReady: { tiles: uploaded.map(([tx, tz]) => [tx, tz, 1]) } })
+  }
   const hireMover = (): Worker => {
     const w = share(new Worker(new URL(`../../../../../engine/page/mover.ts${BAY}${moverTierQuery()}`, import.meta.url), { type: 'module' }), true)
     w.postMessage({ budget: { ...moverBudget, pageRetiresEdits: manageTransient, shopWindows } })
     if (getPodiumActive()) w.postMessage({ podium: true })
+    syncMoverFurnitureLockstep(w)
     w.onmessage = (e: MessageEvent<Answer | DisplayReceipt | { wasmOnly: number } | { bayReady: number; ok: boolean }>) => {
       if (w !== moverWorker) return
       if (e.data && 'wasmOnly' in e.data) { moverWasmBytes = e.data.wasmOnly; return }
@@ -521,6 +533,14 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
   }
   // (The landing moves nothing, #708: no mover, and what is asked of it is let go, as while one is rehired.)
   if (!far && !globalThis.VW_LANDING) moverWorker = hireMover()
+  if (FURNITURE_ON && !far) {
+    furniture.onUploaded = (tx, tz, ready) => {
+      moverWorker?.postMessage({ furnitureReady: { tiles: [[tx, tz, ready ? 1 : 0]] } })
+    }
+    furniture.onCellsOnly = () => {
+      moverWorker?.postMessage({ furnitureLockstep: { on: false, tileSize: furnitureTileSize() } })
+    }
+  }
   const repositioned = new Set<number>()
   const mover: MoverProxy = far ? (far as never) : {
     shopWindows,
@@ -805,6 +825,33 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
       if (speed > 0) {
         const at = rideAt ?? me.feet?.at
         if (at) deps.onCollision(speed, at, Boolean(rideBefore))
+      }
+      // Invisible-hit detector (#1613): log if the player/driven car strikes a world voxel or fells a pole
+      // whose visual L0 sector or furniture tile has not uploaded to the GPU yet.
+      if (!far && !getResetInProgress() && world.stats.made > 0) {
+        const rideId = rideBefore?.id ?? 0
+        const tileSize = furnitureTileSize()
+        for (const s of told.struck) {
+          if (s.b !== 0 || s.speed < 15) continue
+          if (s.a !== rideId && s.a !== me.id) continue
+          if ((s.flags & 4) !== 0 && FURNITURE_ON && !furniture.isTileUploaded(s.at[0], s.at[2], tileSize)) {
+            invisibleHitCount++
+            const tx = Math.floor(s.at[0] / tileSize), tz = Math.floor(s.at[2] / tileSize)
+            getTelemetry()?.recordInvisibleHit(s.at, { kind: 'pole', speed: s.speed, tile: `${tx}_${tz}` })
+          } else if (!world.isSectorReady(0, s.at[0], s.at[1], s.at[2])) {
+            invisibleHitCount++
+            getTelemetry()?.recordInvisibleHit(s.at, { kind: 'sector', speed: s.speed })
+          }
+        }
+        if (FURNITURE_ON) {
+          for (const f of told.felled) {
+            if (!furniture.isTileUploaded(f.at[0], f.at[2], tileSize)) {
+              invisibleHitCount++
+              const tx = Math.floor(f.at[0] / tileSize), tz = Math.floor(f.at[2] / tileSize)
+              getTelemetry()?.recordInvisibleHit(f.at, { kind: 'pole', tile: `${tx}_${tz}` })
+            }
+          }
+        }
       }
       const lapEdits = told.edits.length && streamOn() ? performance.now() : 0
       for (const { runs, box, boxes: isBoxes, displayCut } of told.edits) {
@@ -1238,6 +1285,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
     set asleepUnsupported(v) { asleepUnsupported = v },
     fell,
     stale,
+    get invisibleHit() { return invisibleHitCount },
     wheelsOff,
     ragdollMade,
     cleftWaiters,

@@ -273,13 +273,14 @@ export async function createHwUiRenderer(device: GPUDevice, options: HwUiOptions
     vertex: { module: uiModule, entryPoint: 'vsCover' },
     fragment: { module: uiModule, entryPoint: 'fsCover', targets: [{ format: options.format, blend }] },
   }, { warmPhase: 'boot' })
+  const guideFormat: GPUTextureFormat = device.features?.has?.('rg11b10ufloat-renderable') ? 'rg11b10ufloat' : 'rgba16float'
   const makeGuidePipe = (): Promise<GPURenderPipeline> => createRenderPipelineAsync(device, {
     label: 'hw-ui-guides',
     layout: guidePipeLayout,
     vertex: { module: uiModule, entryPoint: 'vsGuide',
       buffers: [{ arrayStride: PRIM_BYTES, stepMode: 'instance', attributes: PRIM_ATTRIBUTES }] },
     fragment: { module: uiModule, entryPoint: 'fsGuide',
-      targets: [{ format: 'rgba16float', blend: { color: add, alpha: add } }] },
+      targets: [{ format: guideFormat, blend: { color: add, alpha: add } }] },
     primitive: { topology: 'triangle-strip' },
   }, { warmPhase: 'boot' })
 
@@ -620,7 +621,7 @@ export async function createHwUiRenderer(device: GPUDevice, options: HwUiOptions
           if (!layers.guides) {
             const { width, height } = pyramidSize(targetSize)
             layers.guides = device.createTexture({
-              label: 'hw-ui-incident', size: [width, height], format: 'rgba16float',
+              label: 'hw-ui-incident', size: [width, height], format: guideFormat,
               usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
             })
             layers.guideView = layers.guides.createView()

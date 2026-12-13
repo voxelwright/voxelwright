@@ -280,7 +280,7 @@ export function createMapOverlays(s: MapShared) {
   const drawFullscreenOverlay = (vp: Float32Array, cam: MapCamera, playerYaw: number) => {
     const cssW = s.wmStage.clientWidth, cssH = s.wmStage.clientHeight
     if (cssW < 10 || cssH < 10 || !s.map) return
-    const dpr = Math.min(2, devicePixelRatio || 1)
+    const dpr = Math.min(s.coarse.matches ? 1.5 : 2, devicePixelRatio || 1)
     const pw = Math.round(cssW * dpr), ph = Math.round(cssH * dpr)
     if (s.wmOv.width !== pw || s.wmOv.height !== ph) { s.wmOv.width = pw; s.wmOv.height = ph }
 
@@ -831,7 +831,7 @@ export function createMapOverlays(s: MapShared) {
   const drawDiveOverlay = (vp: Float32Array, state: MapDiveState) => {
     const cssW = s.wmStage.clientWidth, cssH = s.wmStage.clientHeight
     if (cssW < 10 || cssH < 10) return
-    const dpr = Math.min(2, devicePixelRatio || 1)
+    const dpr = Math.min(s.coarse.matches ? 1.5 : 2, devicePixelRatio || 1)
     const pw = Math.round(cssW * dpr), ph = Math.round(cssH * dpr)
     if (s.wmOv.width !== pw || s.wmOv.height !== ph) { s.wmOv.width = pw; s.wmOv.height = ph }
     const ctx = s.wmCtx

@@ -403,14 +403,14 @@ export let DEVICE: 'phone' | 'desktop' = TIER === 'phone' ? 'phone' : 'desktop'
  */
 export const BUDGETS = {
   phone: {
-    keep: [4, 2, 1],
+    keep: [2, 1, 1],
     pageKeep: [4, 1, 0],
     bytes: 16 << 20,
     packCache: 8,
     packBytes: 16 << 20,
     audioCacheBytes: 16 << 20,
-    pool: 64,
-    workers: 1,
+    pool: 96,
+    workers: 2,
     faces: 1_500_000,
     // The dynamic resolution governor's range (res-governor.ts, #704, #1598), per axis:
     // Crisp Resolution First: phones render sharp ~2x Retina (~1.3-1.6M px via dpr=2 + PHONE_MED_MAX_CANVAS_PIXELS) + RCAS
@@ -458,7 +458,7 @@ export const BUDGETS = {
     namesKept: 8,
     eyes: 1,
     taaHistory: 0.92,
-    lookaheadSeconds: 4,
+    lookaheadSeconds: 5,
     lookaheadMaxM: 150,
     lighting: { indirect: 'lite', bounce: 0.5, mood: 1, hemisphere: true },
   },
@@ -2745,6 +2745,19 @@ export async function withGroundAt<T>(
       trimCoreTiles(core, mine, 0, (owns ? HOLD.pageKeep : toldKeep)[0], oldestPin)
     }
   }
+}
+
+/** Drops every unpinned non-owned tile from a lean maker worker core when idle (#1613). */
+export function releaseMakerTiles(core: object): number {
+  const mine = held.get(core)
+  if (!mine || !mine.size) return 0
+  let droppedCount = 0
+  for (const [key, tile] of [...mine]) {
+    if (!free(core, key, tile)) continue
+    evict(core, mine, key, tile)
+    droppedCount++
+  }
+  return droppedCount
 }
 
 /** Let go of the oldest unpinned tiles over the budget. After an ordinary load, keep its own and newer tiles. */

@@ -23,7 +23,7 @@ import {
 import { upholsteryFor, VEHICLE_NEAR_FADE_START, writeCarPaintRec, type HuskPaintOverride } from './husk-materials.ts'
 import { VIS_NORMAL_FORMAT } from './march.ts'
 import { createHuskGpu, type HuskDraw, type HuskLoaded, type HuskSlices, type HuskTextureSet, type HuskWorld } from './husk-view.ts'
-import { mipChainBytes } from './normal-oct.ts'
+import { estimateTextureBytes } from '../probe/gpu.ts'
 import {
   fleetLod2SlotName, HUSK_ANIM_BODY, HUSK_ANIM_DOOR_FL, HUSK_LEVEL_COUNT, HUSK_MAX_L0, HUSK_PHONE_MAX_BYTES,
   huskCarHasDamage, huskCarHasHiddenRanges, huskCarHasOpenDoor, huskCarNeedsCarved, huskDoorModelMatrix, huskLampAt,
@@ -190,24 +190,19 @@ interface ModelSlot {
   readonly planGroup: HuskPlanGroup
 }
 
-/** Exact GPU allocation of a loaded pack's buffers, mipped RGBA8 textures, and 1x1 glass tint textures (bytes, matching sf/husk-pack.mjs `huskGpuBytes`). */
+/** Exact GPU allocation of a loaded pack's buffers and textures (compressed ASTC/BC7 or uncompressed RGBA8, #1613). */
 function loadedGpuBytes(loaded: HuskLoaded): number {
   let total = loaded.vertex.size + loaded.frame.size + loaded.index.size
   for (let i = 0; i < loaded.textures.length; i++) {
     const t = loaded.textures[i]
-    total += mipChainBytes(t.width, t.height, 4)
+    total += estimateTextureBytes({
+      size: [t.width, t.height, t.depthOrArrayLayers],
+      format: t.format,
+      mipLevelCount: t.mipLevelCount,
+      dimension: t.dimension,
+      usage: t.usage,
+    })
   }
-  // `husk-view.ts` `solid()` allocates a 1x1 (4 B) texture per unique glass tint outside `loaded.textures`.
-  const tints = new Set<string>()
-  const parts = loaded.header.parts
-  for (let i = 0; i < parts.length; i++) {
-    const p = parts[i]
-    if (p.kind !== 'glass') continue
-    if (loaded.levels.some((L) => L.triangles > 0 && loaded.header.levels?.find((hl) => hl.level === L.level)?.parts.some((lp) => lp.name === p.name))) {
-      tints.add(JSON.stringify(p.tint ?? null))
-    }
-  }
-  total += tints.size * 4
   return total
 }
 

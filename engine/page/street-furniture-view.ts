@@ -9,11 +9,12 @@ import { LOCAL_LIGHTS_STRUCT, localLightsEval } from './lights.ts'
 import type { DynamicShadows } from './dynamic-shadows.ts'
 import { LAMP, POLE, rotate, STOP, times, type Fallen, type Furniture, type Thing } from './street-furniture.ts'
 import { armDrop, BLADES_AT, furnitureMesh, LAMP_LIGHT, LENS_DEPTH, MATTER, NOMINAL, paintAtlas, paintName, PLATE, plateLength, SHAPES, SIGN_HALF, VERTEX_WORDS, type Shape } from './street-furniture-mesh.ts'
+import { getTextureCompressor } from './tex-compress.ts'
 import type { Blade } from './street-names.ts'
 import { createRenderPipelineAsync } from './pipeline-registry.ts'
 
-/** An instance: foot and height; turn; the frame before's foot and lamp glow; its turn; how it is (fallen, plaque, crossarm's drop, its own number; of a street's name: fallen, its slot and what it has, its length, its own number). */
-const INSTANCE_FLOATS = 20
+/** An instance: foot and height; turn; the frame before's foot and lamp glow; its turn; how it is (fallen, plaque, crossarm's drop, its own number; of a street's name: fallen, its slot and what it has, its length, its own number); bornAt (s) for 0.25 s Bayer entrance fade (#1613). */
+const INSTANCE_FLOATS = 21
 const MOST = 2048
 /** Room kept among them for what lies about (the solver keeps 48, core/src/bodies/knock.rs `lie_about`), each with two streets' names. */
 const FALLEN = 64
@@ -49,7 +50,7 @@ struct U {
   shift: vec3f, lit: f32,
   tint: vec3f, hasPrev: f32,
   jitter: vec2f, pixel: f32, fadeTo: f32,
-  eye: vec3f, pad: f32,
+  eye: vec3f, clock: f32,
 }
 @group(0) @binding(0) var<uniform> u: U;
 @group(0) @binding(1) var atlas: texture_2d<f32>;
@@ -75,6 +76,7 @@ struct In {
   @location(8) footWas: vec4f,
   @location(9) turnWas: vec4f,
   @location(10) how: vec4f,
+  @location(11) bornAt: f32,
 }
 struct Out {
   @builtin(position) pos: vec4f,
@@ -87,6 +89,7 @@ struct Out {
   @location(6) @interpolate(flat) how: vec4f,
   @location(7) cur: vec3f,
   @location(8) was: vec3f,
+  @location(9) @interpolate(flat) fade: f32,
 }
 fn turned(q: vec4f, v: vec3f) -> vec3f { return v + 2.0 * cross(q.xyz, cross(q.xyz, v) + q.w * v); }
 
@@ -130,6 +133,7 @@ fn turned(q: vec4f, v: vec3f) -> vec3f { return v + 2.0 * cross(q.xyz, cross(q.x
   out.uv = in.uv;
   out.matter = in.matter;
   out.how = vec4f(in.how.xy, in.footWas.w, in.how.w);
+  out.fade = select(1.0, clamp((u.clock - in.bornAt) * 4.0, 0.0, 1.0), in.bornAt > 0.0 && u.clock > 0.0);
   return out;
 }
 
@@ -172,14 +176,28 @@ fn returned(p: vec3f, n: vec3f, rd: vec3f) -> vec3f {
   return sum;
 }
 
+fn bayer4x4(px: vec2f) -> f32 {
+  let p = vec2u(floor(px)) & vec2u(3u);
+  let idx = (p.y << 2u) | p.x;
+  const M = array<f32, 16>(
+     0.0,  8.0,  2.0, 10.0,
+    12.0,  4.0, 14.0,  6.0,
+     3.0, 11.0,  1.0,  9.0,
+    15.0,  7.0, 13.0,  5.0,
+  );
+  return (M[idx] + 0.5) * (1.0 / 16.0);
+}
+
 fn lit(in: Out) -> vec4f {
   let uvX = dpdx(in.uv);
   let uvY = dpdy(in.uv);
   let to = in.seen - u.eye;
   let dist = length(to);
   let rd = to / max(dist, 1e-3);
-  let dither = fract(52.9829189 * fract(dot(floor(in.pos.xy), vec2f(0.06711056, 0.00583715))));
-  if (dist > u.fadeTo * (0.88 + 0.12 * dither)) { discard; }
+  let dither = bayer4x4(in.pos.xy);
+  // Zero-cost 4x4 Bayer screen-door cross-fade: 0.25 s prop entrance + ~20 m (200 cells) outer dissolve (#1613).
+  if (in.fade < 0.999 && dither > in.fade) { discard; }
+  if (dist > u.fadeTo - 200.0 * dither) { discard; }
   let n = normalize(in.normal);
   let mat = in.matter.y;
   var albedo = in.colour.rgb;
@@ -262,20 +280,36 @@ struct Moving { @location(0) colour: vec4f, @location(1) velocity: vec2f }
 `
 
 const mipmapped = (device: GPUDevice, w: number, h: number): GPUTexture => {
-  const levels = Math.floor(Math.log2(Math.max(w, h))) + 1
-  const tex = device.createTexture({ label: 'street-furniture-atlas', size: [w, h], format: 'rgba8unorm-srgb', mipLevelCount: levels, usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT })
+  const compressor = getTextureCompressor(device)
+  // Sharp lettering/sign plates use 4x4 block compression (ASTC 4x4 on Apple Silicon, BC7 on desktop) for 4x VRAM savings.
+  const spec = compressor.choose(w, h, true, 'detail')
+  const levels = spec.mipLevelCount
+  const tex = device.createTexture({
+    label: 'street-furniture-atlas',
+    size: [spec.width, spec.height],
+    format: spec.format,
+    mipLevelCount: levels,
+    usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | (spec.compressed ? 0 : GPUTextureUsage.RENDER_ATTACHMENT),
+  })
   const canvas = new OffscreenCanvas(w, h), ink = canvas.getContext('2d', { alpha: false })!
   ink.imageSmoothingQuality = 'high'
   paintAtlas(ink, w, h)
   // Each level is painted anew, not shrunk: letters stay letters a level further.
   for (let level = 0; level < levels; level++) {
-    const lw = Math.max(1, w >> level), lh = Math.max(1, h >> level)
+    const lw = Math.max(1, spec.width >> level), lh = Math.max(1, spec.height >> level)
     if (level) {
       canvas.width = lw; canvas.height = lh
       const small = canvas.getContext('2d', { alpha: false })!
       paintAtlas(small, lw, lh)
     }
-    device.queue.copyExternalImageToTexture({ source: canvas }, { texture: tex, mipLevel: level }, [lw, lh])
+    if (spec.compressed) {
+      const band = Math.max(spec.blockH, Math.floor(Math.max(spec.blockH, Math.floor(131_072 / Math.max(1, lw))) / spec.blockH) * spec.blockH)
+      for (let y = 0; y < lh; y += band) {
+        compressor.encodeBand(canvas, tex, spec, level, y, Math.min(band, lh - y))
+      }
+    } else {
+      device.queue.copyExternalImageToTexture({ source: canvas }, { texture: tex, mipLevel: level }, [lw, lh])
+    }
   }
   return tex
 }
@@ -350,7 +384,14 @@ export async function createFurnitureView(device: GPUDevice, format: GPUTextureF
         { shaderLocation: 4, offset: 24, format: 'uint8x4' }, { shaderLocation: 5, offset: 28, format: 'unorm16x2' },
       ],
     },
-    { arrayStride: INSTANCE_FLOATS * 4, stepMode: 'instance', attributes: [0, 1, 2, 3, 4].map((k) => ({ shaderLocation: 6 + k, offset: 16 * k, format: 'float32x4' as const })) },
+    {
+      arrayStride: INSTANCE_FLOATS * 4,
+      stepMode: 'instance',
+      attributes: [
+        ...[0, 1, 2, 3, 4].map((k) => ({ shaderLocation: 6 + k, offset: 16 * k, format: 'float32x4' as const })),
+        { shaderLocation: 11, offset: 80, format: 'float32' as const },
+      ],
+    },
   ]
   const pipelineOf = (moving: boolean) => createRenderPipelineAsync(device, {
     label: moving ? 'street-furniture-vel' : 'street-furniture', layout, vertex: { module, entryPoint: 'vs', buffers },
@@ -423,6 +464,7 @@ export async function createFurnitureView(device: GPUDevice, format: GPUTextureF
     data[at + 17] = (thing.allWay ? 1 : 0) | (wood && thing.own > 0.68 && thing.high > 84 ? 2 : 0)
     data[at + 18] = armDrop(thing.high)
     data[at + 19] = thing.own
+    data[at + 20] = down ? 0 : thing.bornAt
   }
   /** A street's name: along its street, at its height up the post. */
   const writeBlade = (i: number, thing: Thing, k: number, foot: readonly number[], turn: readonly number[], was: readonly number[], turnWas: readonly number[], down: boolean) => {
@@ -432,6 +474,7 @@ export async function createFurnitureView(device: GPUDevice, format: GPUTextureF
     data[at + 17] = prints.slot(b) * 4 + (k === thing.blades!.length - 1 ? 1 : 0) + (b.block ? 2 : 0)
     data[at + 18] = plateLength(b.name)
     data[at + 19] = thing.own
+    data[at + 20] = down ? 0 : thing.bornAt
   }
   const shapeOf = (thing: Thing): Shape => (thing.what === LAMP ? 'lamp' : thing.what === STOP ? 'stop' : thing.what === POLE ? 'pole' : 'steelPole')
 
@@ -454,6 +497,7 @@ export async function createFurnitureView(device: GPUDevice, format: GPUTextureF
           } else write(i, foot, turn, foot, turn, thing, glow, false)
         }
         if (standing.length) device.queue.writeBuffer(instances, 0, data, 0, standing.length * INSTANCE_FLOATS)
+        from.markUploaded()
         stats.uploads++
         glowWas = glow
       }
@@ -500,7 +544,7 @@ export async function createFurnitureView(device: GPUDevice, format: GPUTextureF
       u[32] = corner[0] - anchor[0]; u[33] = corner[1] - anchor[1]; u[34] = corner[2] - anchor[2]; u[35] = light.lit
       u[36] = light.tint[0]; u[37] = light.tint[1]; u[38] = light.tint[2]; u[39] = temporal?.prevView ? 1 : 0
       u[40] = temporal?.ndcJitter[0] ?? 0; u[41] = temporal?.ndcJitter[1] ?? 0; u[42] = (2 * view.tanHalf) / Math.max(1, to.size[1]); u[43] = reach
-      u[44] = eye[0] - anchor[0]; u[45] = eye[1] - anchor[1]; u[46] = eye[2] - anchor[2]
+      u[44] = eye[0] - anchor[0]; u[45] = eye[1] - anchor[1]; u[46] = eye[2] - anchor[2]; u[47] = from.clock
       device.queue.writeBuffer(uniform, 0, u)
       group = ownBindGroup
       lightGroup = worldGroup(w)

@@ -48,6 +48,8 @@ export type AnomalyKind =
   | 'memory_pressure'
   | 'asleep_unsupported'
   | 'unclean_exit'
+  | 'invisible_hit'
+  | 'late_sector_in_frustum'
 
 export interface HudRect {
   name: string
@@ -246,6 +248,10 @@ export interface SessionSummary {
   unreplayableEdits?: Record<string, number>
   /** Number of non-studio GPU pipelines compiled after `loaderDismissed` (#1610). */
   latePipelineCompiles?: number
+  /** Collisions with un-uploaded poles/sectors (#1613). */
+  invisibleHit: number
+  /** Near-frustum L0 columns encountered un-uploaded after `seen.near` (#1613). */
+  lateSectorInFrustum: number
 }
 
 export interface CrashEvent {
@@ -412,7 +418,7 @@ export interface SessionTrace {
   diagnostics?: {
     tiles?: { fetched: number; failed: number; retried: number; timedOut: number; shared: number; water: number; held: number; bytes: number; lastError?: string }
     mover?: { ticking: boolean; waitMs: number; bodies: number; waiting: number; wasmBytes?: number }
-    workers?: { busy: number[]; maxAskMs: number; crashed: number; lacking: number; wasmBytes?: number[]; lastFailure?: WorkerFailureInfo | null }
+    workers?: { busy: number[]; maxAskMs: number; crashed: number; lacking: number; lateSectorInFrustum?: number; invisibleHit?: number; wasmBytes?: number[]; lastFailure?: WorkerFailureInfo | null }
     gpu?: { bufferBytes: number; textureBytes: number; totalBytes: number; buffers: number; textures: number; peakBufferBytes: number; peakTextureBytes: number; peakBytes: number }
     fineCore?: { mode: 'wasm' | 'ts'; error: string | null }
     spent?: Record<string, number>
@@ -1036,6 +1042,10 @@ export interface Recorder {
   noteUnreplayableEdit(kind: string): void
   /** Records a structured checkpoint/annotation (used by automated & AI playtesters). */
   mark(name: string, data?: Record<string, unknown>): void
+  /** Records a collision against an un-uploaded pole or L0 sector (`invisibleHit`, #1613). */
+  recordInvisibleHit(at: readonly [number, number, number], detail: { kind: 'pole' | 'sector'; speed?: number; tile?: string }): void
+  /** Records near-frustum L0 columns encountered un-uploaded after `seen.near` (`lateSectorInFrustum`, #1613). */
+  recordLateSectorInFrustum(count: number, at: readonly [number, number, number]): void
   /** Resets jump/teleport baselines (for physics_explosion) on deliberate moves (place, summon, mount, teleport, district jump). */
   noteTeleport(info?: { thingId?: number; target?: readonly [number, number, number] | null; reason?: string }): void
   /**
@@ -1348,6 +1358,8 @@ export function createRecorder(deps: RecorderDeps): Recorder {
   let blasts = 0
   let crashes = 0
   let nearMisses = 0
+  let invisibleHit = 0
+  let lateSectorInFrustum = 0
   const drivenIds = new Set<number>()
   let lastRidingId = 0
 
@@ -3110,6 +3122,38 @@ export function createRecorder(deps: RecorderDeps): Recorder {
 
     noteTeleport,
 
+    recordInvisibleHit(at, detail) {
+      if (!enabled) return
+      invisibleHit++
+      const cell: [number, number, number] = [Math.round(at[0]), Math.round(at[1]), Math.round(at[2])]
+      pushEvent('invisible_hit', { ...detail, at: cell })
+      pushAnomaly(
+        'invisible_hit',
+        'high',
+        `Collision with un-uploaded ${detail.kind} at (${cell.join(', ')})`,
+        { ...detail, total: invisibleHit },
+        cell,
+        `invisible_hit:${detail.kind}`,
+        2000,
+      )
+    },
+
+    recordLateSectorInFrustum(count, at) {
+      if (!enabled || count <= 0) return
+      lateSectorInFrustum += count
+      const cell: [number, number, number] = [Math.round(at[0]), Math.round(at[1]), Math.round(at[2])]
+      pushEvent('late_sector_in_frustum', { count, total: lateSectorInFrustum, at: cell })
+      pushAnomaly(
+        'late_sector_in_frustum',
+        'medium',
+        `${count} near-frustum L0 sector(s) arrived late (total ${lateSectorInFrustum})`,
+        { count, total: lateSectorInFrustum },
+        cell,
+        'late_sector_in_frustum',
+        4000,
+      )
+    },
+
     edit(e) {
       if (!enabled) return
       if (e.op === 'strike') {
@@ -3261,6 +3305,8 @@ export function createRecorder(deps: RecorderDeps): Recorder {
           : deps.latePipelineCompiles
             ? { latePipelineCompiles: deps.latePipelineCompiles().length }
             : {}),
+        invisibleHit,
+        lateSectorInFrustum,
       }
     },
 
@@ -3449,6 +3495,8 @@ export function createRecorder(deps: RecorderDeps): Recorder {
       blasts = 0
       crashes = 0
       nearMisses = 0
+      invisibleHit = 0
+      lateSectorInFrustum = 0
       drivenIds.clear()
       stuck.origin = null
       stuck.elapsed = 0

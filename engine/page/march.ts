@@ -542,12 +542,24 @@ fn sashMirror(kind: u32, rd: vec3f, n: vec3f) -> f32 {
 
 /** Where the far model takes over from the cells at a point p (far.ts), the same for both. */
 export const HANDOVER = /* wgsl */ `
+fn bayer4x4(px: vec2f) -> f32 {
+  let p = vec2u(floor(px)) & vec2u(3u);
+  let idx = (p.y << 2u) | p.x;
+  const M = array<f32, 16>(
+     0.0,  8.0,  2.0, 10.0,
+    12.0,  4.0, 14.0,  6.0,
+     3.0, 11.0,  1.0,  9.0,
+    15.0,  7.0, 13.0,  5.0,
+  );
+  return (M[idx] + 0.5) * (1.0 / 16.0);
+}
 fn handoverIgn(px: vec2f) -> f32 {
-  return fract(52.9829189 * fract(dot(floor(px), vec2f(0.06711056, 0.00583715))));
+  return bayer4x4(px);
 }
 fn ditherReach(reach: f32, px: vec2f) -> f32 {
-  let band = select(0.0, min(250.0, reach * 0.05), reach >= 500.0);
-  return reach + (handoverIgn(px) - 0.5) * 2.0 * band;
+  // Zero-cost 4x4 Bayer screen-door cross-fade over a ~20 m (200 cells total: +/-100 cells) band (#1613).
+  let band = select(0.0, min(100.0, reach * 0.05), reach >= 500.0);
+  return reach + (bayer4x4(px) - 0.5) * 2.0 * band;
 }
 fn inWedge(p: vec3f, wedge: vec4f, bear: vec4f) -> bool {
   let d = p.xz - wedge.xy;
@@ -4510,7 +4522,7 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
           photoScratchTex = device.createTexture({
             label: 'march-photo-scratch',
             size: [photoScratchW, photoScratchH],
-            format: 'rgba16float',
+            format,
             usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_SRC,
           })
           photoScratchDepth = device.createTexture({
@@ -4525,7 +4537,7 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
           depth: photoScratchDepth.createView(),
           size: [reqW, reqH],
           allocSize: [photoScratchW, photoScratchH],
-          format: 'rgba16float',
+          format,
         }
       }
       const saved = saveMainState()

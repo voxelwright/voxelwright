@@ -46,6 +46,7 @@ import { DEVICE } from '../../engine/page/bay.ts'
 import { CHARACTER_LIGHTING, eyeCentres, skinLut } from '../../engine/page/character-lighting.ts'
 import { mulMat4Into } from './character-ik.ts'
 import { releaseBuffer } from '../../engine/page/wasm.ts'
+import { getTextureCompressor } from '../../engine/page/tex-compress.ts'
 import { createComputePipelineAsync, createRenderPipeline, createRenderPipelineAsync } from '../../engine/page/pipeline-registry.ts'
 
 /** Maximum decoded character texture dimension on phones (512 px = 2.8 MB RGBA8+mips vs 11.2 MB at 1024 px, #544). */
@@ -1682,16 +1683,23 @@ export function createCharacterRenderer(
   }
 
   function uploadMippedBitmaps(decoded: { width: number; height: number; bitmaps: ImageBitmap[] }, label: string, fmt: GPUTextureFormat): GPUTexture {
+    const srgb = fmt === 'rgba8unorm-srgb'
+    const compressor = getTextureCompressor(device)
+    const spec = compressor.choose(decoded.width, decoded.height, srgb, srgb ? 'albedo' : 'detail')
     const tex = device.createTexture({
       label,
-      size: [decoded.width, decoded.height],
-      format: fmt,
-      mipLevelCount: decoded.bitmaps.length,
-      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT,
+      size: [spec.width, spec.height],
+      format: spec.format,
+      mipLevelCount: Math.min(decoded.bitmaps.length, spec.mipLevelCount),
+      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | (spec.compressed ? 0 : GPUTextureUsage.RENDER_ATTACHMENT),
     })
-    for (let level = 0; level < decoded.bitmaps.length; level++) {
-      const bmp = decoded.bitmaps[level]
-      device.queue.copyExternalImageToTexture({ source: bmp }, { texture: tex, mipLevel: level }, [bmp.width, bmp.height])
+    if (spec.compressed) {
+      compressor.encodeMipChain(decoded.bitmaps, tex, { ...spec, mipLevelCount: Math.min(decoded.bitmaps.length, spec.mipLevelCount) })
+    } else {
+      for (let level = 0; level < decoded.bitmaps.length; level++) {
+        const bmp = decoded.bitmaps[level]
+        device.queue.copyExternalImageToTexture({ source: bmp }, { texture: tex, mipLevel: level }, [bmp.width, bmp.height])
+      }
     }
     return tex
   }
@@ -1814,8 +1822,8 @@ export function createCharacterRenderer(
       skinInterleaved[dst + 7] = asset.skinWeights[src + 3]
     }
 
-    // Decode all referenced images into ImageBitmaps BEFORE opening a WebGPU validation scope,
-    // so decode failures never leave an unpopped error scope or leaked GPU buffers.
+    // Collect unique texture slots; decode, upload (ASTC/BC7), and immediately close each image's
+    // ImageBitmap mip chain one at a time so ImageIO never holds all decoded materials simultaneously (#1613).
     const neededImageSlots = new Map<string, { imgIdx: number; srgb: boolean }>()
     for (let mi = 0; mi < asset.materials.length; mi++) {
       const m = asset.materials[mi]
@@ -1828,23 +1836,11 @@ export function createCharacterRenderer(
       queueImg(m.normalImage, false)
       queueImg(m.metallicRoughnessImage, false)
     }
-    const decodedImages = new Map<string, { width: number; height: number; bitmaps: ImageBitmap[] }>()
-    const closeAllBitmaps = () => {
-      for (const dec of decodedImages.values()) for (const b of dec.bitmaps) b.close()
-      decodedImages.clear()
-    }
-    try {
-      for (const [key, spec] of neededImageSlots) {
-        const img = asset.images[spec.imgIdx]
-        decodedImages.set(key, await decodeMippedBitmaps(img.bytes, img.mimeType, texCap))
-      }
-    } catch (e) {
-      closeAllBitmaps()
-      throw e
-    }
 
     const createdBuffers: GPUBuffer[] = []
     const createdTextures: GPUTexture[] = []
+    const imgViews = new Map<string, GPUTextureView>()
+    const textures: GPUTexture[] = []
     let scopeOpen = false
     let staticBuf: GPUBuffer
     let skinBuf: GPUBuffer
@@ -1852,10 +1848,23 @@ export function createCharacterRenderer(
     let lodIndexBuf: GPUBuffer | null = null
     let meshLod: SkeletalMeshLod | null = null
     let aoBuf: GPUBuffer
-    const textures: GPUTexture[] = []
     const materials: GpuMaterial[] = []
 
     try {
+      for (const [key, spec] of neededImageSlots) {
+        const img = asset.images[spec.imgIdx]
+        const dec = await decodeMippedBitmaps(img.bytes, img.mimeType, texCap)
+        try {
+          const tex = uploadMippedBitmaps(dec, `char-tex-${id}-${spec.imgIdx}`, spec.srgb ? 'rgba8unorm-srgb' : 'rgba8unorm')
+          createdTextures.push(tex)
+          textures.push(tex)
+          imgViews.set(key, tex.createView())
+        } finally {
+          for (const b of dec.bitmaps) b.close()
+        }
+      }
+      if (neededImageSlots.size > 0) getTextureCompressor(device).trim()
+
       device.pushErrorScope('validation')
       scopeOpen = true
 
@@ -1892,16 +1901,6 @@ export function createCharacterRenderer(
       })
       createdBuffers.push(indexBuf)
       device.queue.writeBuffer(indexBuf, 0, asset.indices)
-
-      const imgViews = new Map<string, GPUTextureView>()
-      for (const [key, spec] of neededImageSlots) {
-        const dec = decodedImages.get(key)
-        if (!dec) continue
-        const tex = uploadMippedBitmaps(dec, `char-tex-${id}-${spec.imgIdx}`, spec.srgb ? 'rgba8unorm-srgb' : 'rgba8unorm')
-        createdTextures.push(tex)
-        textures.push(tex)
-        imgViews.set(key, tex.createView())
-      }
 
       for (let mi = 0; mi < asset.materials.length; mi++) {
         const m: CharacterMaterial = asset.materials[mi]
@@ -1955,8 +1954,6 @@ export function createCharacterRenderer(
       for (const b of createdBuffers) b.destroy()
       for (const t of createdTextures) t.destroy()
       throw e
-    } finally {
-      closeAllBitmaps()
     }
 
     // Build candidate LOD indices while CPU buffers are still present (errors isolated to fallback to full mesh).

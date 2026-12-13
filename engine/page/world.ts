@@ -57,19 +57,27 @@ export interface ColumnAskRankInput {
   readonly movingFast: boolean
   readonly farFrom: number
   readonly stale: boolean
+  /** True when inside the next 200 m (2000 cells) forward driving cone at L0..L2 (#1613). */
+  readonly forwardNear200m?: boolean
 }
 
 /**
  * Priority rank for a sector column ask (lower ranks are popped and sent first).
  * When moving fast, columns inside the forward frustum/driving cone invert level bias so finer
  * L0/L1/L2 levels finish ahead of rear/side coarse columns rather than lagging behind the bumper.
+ * Inside the next 200 m forward cone (`forwardNear200m`), L0 road + buildings + furniture poles are
+ * prioritized atomically ahead of peripheral and far columns (#1613).
  */
 export function columnAskRank(input: ColumnAskRankInput): number {
   if (input.stale) return -1
   const inForward = input.movingFast && input.inFrustum && input.inDriveCone
   const levelBias = inForward ? input.levelIndex * 0.15 : -input.levelIndex * 0.05
+  // Keep all non-stale ranks >= 0 so `stale` (-1) always wins, while prioritizing L0/L1/L2 inside the next 200 m forward cone (#1613).
+  const near200Penalty = input.forwardNear200m
+    ? (input.levelIndex === 0 ? 0 : input.levelIndex === 1 ? 1.5 : 2.5)
+    : 6.0
   const conePenalty = input.movingFast && !input.inDriveCone ? 6 : 0
-  return input.far + levelBias + conePenalty + (input.inFrustum ? 0 : 25) + (input.levelIndex >= input.farFrom ? 100 : 0)
+  return Math.max(0, input.far + levelBias) + near200Penalty + conePenalty + (input.inFrustum ? 0 : 25) + (input.levelIndex >= input.farFrom ? 100 : 0)
 }
 
 export const columnKey = (level: number, sx: number, sz: number) => level * 4294967296 + (sx & 0xffff) * 65536 + (sz & 0xffff)
@@ -353,6 +361,8 @@ export interface WorldStats {
   tidiesAway: number
   tidiesKept: number
   tidiesDropped: number
+  /** Count of near-frustum L0 columns encountered un-uploaded after `seen.near` (#1613). */
+  lateSectorInFrustum: number
 }
 
 /**
@@ -539,6 +549,14 @@ export class World {
   /** The lead as of the last update, cells (0, 0: none). */
   private leadX = 0
   private leadZ = 0
+  /** Deduplicated near-frustum L0 column keys already counted as late until uploaded or evicted (#1613). */
+  private readonly lateSeen = new Set<number>()
+  /** Last eye position audited by `auditFrustumLateness` to detect teleports/jumps automatically (#1613). */
+  private lastAuditEye: [number, number, number] | null = null
+  /** `performance.now()` deadline until which teleport/spawn grace suppresses `lateSectorInFrustum` (#1613). */
+  private teleportGraceUntil = 0
+  /** True once the initial L0 near-eye ring settles after boot/teleport so initial loading is not flagged (#1613). */
+  private l0AuditSettled = false
   /** The boxes that moved in the last update. */
   moved: number[] = []
   stats: WorldStats
@@ -560,7 +578,7 @@ export class World {
     this.pool = new Pool(poolWords)
     this.poolBuffer = device.createBuffer({ label: 'trees', size: poolWords * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC })
     this.topBuffer = device.createBuffer({ label: 'boxes', size: this.stride * levels * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
-    this.stats = { ready: 0, wanted: 0, stale: 0, flying: 0, poolUsed: 0, poolWords, made: 0, makeMs: 0, full: 0, refused: 0, wholeLevels: 0, crashed: 0, lastFailure: null, lacking: 0, boxes: Array.from({ length: levels }, () => ({ made: 0, ms: 0, words: 0 })), tidiesAway: 0, tidiesKept: 0, tidiesDropped: 0 }
+    this.stats = { ready: 0, wanted: 0, stale: 0, flying: 0, poolUsed: 0, poolWords, made: 0, makeMs: 0, full: 0, refused: 0, wholeLevels: 0, crashed: 0, lastFailure: null, lacking: 0, boxes: Array.from({ length: levels }, () => ({ made: 0, ms: 0, words: 0 })), tidiesAway: 0, tidiesKept: 0, tidiesDropped: 0, lateSectorInFrustum: 0 }
     this.podium = !!options.podium
     this.furnitureAsCells = !!options.furnitureAsCells
     for (let i = 0; i < options.workers; i++) this.workers.push(this.hire())
@@ -1773,11 +1791,25 @@ export class World {
     this.lastEye = [ex, ey, ez]
     const v = this.eyeTracker.update(ex, ez, performance.now())
     if (this.leadAsks) { const ahead = lookahead(v[0], v[1], this.leadParams); this.leadX = ahead.dx; this.leadZ = ahead.dz } else { this.leadX = 0; this.leadZ = 0 }
+    const leadMag = Math.hypot(this.leadX, this.leadZ)
+    // Forward-frustum residency shift (#1613): when moving at driving speed, bias L0..L4 box origins up to
+    // g/4 sectors ahead along travel direction so 2-3 street blocks (~300-400 m) stay resident in front of the eye
+    // while keeping at least g/4 sectors behind the eye.
+    const shiftOn = this.leadAsks && leadMag >= 60
+    const dirX = shiftOn ? this.leadX / leadMag : 0
+    const dirZ = shiftOn ? this.leadZ / leadMag : 0
+    const shiftFrac = shiftOn ? Math.min(1, (leadMag - 60) / 140) : 0
     for (const level of this.levels) {
       const size = SIDE << level.index, g = level.grid, o = level.origin
-      const ox = Math.floor(ex / size) - (g[0] >> 1)
+      // Cap L0 forward shift to 1 sector (32 m ahead, 19.2 m sides/rear) so sharp 90-deg turns never
+      // expose a 2-row gap inside 20 m; keep full g/4 shift on L1..L4 for 300-600 m forward residency (#1613).
+      const maxShiftX = level.index === 0 ? Math.min(1, g[0] >> 2) : (level.index <= 4 ? (g[0] >> 2) : 0)
+      const maxShiftZ = level.index === 0 ? Math.min(1, g[2] >> 2) : (level.index <= 4 ? (g[2] >> 2) : 0)
+      const leadOffX = shiftOn && maxShiftX > 0 ? Math.round(dirX * maxShiftX * shiftFrac) : 0
+      const leadOffZ = shiftOn && maxShiftZ > 0 ? Math.round(dirZ * maxShiftZ * shiftFrac) : 0
+      const ox = Math.floor(ex / size) - (g[0] >> 1) + leadOffX
       const oy = Math.floor(ey / size) - (g[1] >> 1)
-      const oz = Math.floor(ez / size) - (g[2] >> 1)
+      const oz = Math.floor(ez / size) - (g[2] >> 1) + leadOffZ
       if (ox === o[0] && oy === o[1] && oz === o[2]) continue
       o[0] = ox; o[1] = oy; o[2] = oz
       level.dirty = true
@@ -2195,6 +2227,102 @@ export class World {
     return { ready, total, share: total > 0 ? ready / total : 1, done: total > 0 && ready === total }
   }
 
+  /** Whether the voxel sector containing world cell `(cx, cy, cz)` at `levelIndex` is uploaded (`READY` or `STALE`, #1613). */
+  isSectorReady(levelIndex: number, cx: number, cy: number, cz: number): boolean {
+    const level = this.levels[levelIndex]
+    if (!level || !Number.isFinite(level.origin[0])) return false
+    const f = this.fineScale
+    const size = SIDE << level.index
+    const sx = Math.floor((cx * f) / size)
+    const sy = Math.floor((cy * f) / size)
+    const sz = Math.floor((cz * f) / size)
+    if (!level.holds(sx, sy, sz)) return false
+    const st = level.state[level.slot(sx, sy, sz)]
+    return st === READY || st === STALE || st === STALE_FLYING
+  }
+
+  /** Grants a streaming grace window after a deliberate teleport/spawn jump so new L0 boxes aren't counted as late (#1613). */
+  noteTeleport(graceMs = 3500): void {
+    this.teleportGraceUntil = Math.max(this.teleportGraceUntil, performance.now() + graceMs)
+    this.lateSeen.clear()
+    this.l0AuditSettled = false
+    this.lastAuditEye = null
+  }
+
+  /** Resets the near-frustum lateness counter and starts a fresh grace window (used at drive start in checks, #1613). */
+  resetLateAudit(graceMs = 1500): void {
+    this.stats.lateSectorInFrustum = 0
+    this.noteTeleport(graceMs)
+  }
+
+  /**
+   * Audits near-frustum L0 columns ahead of the eye after `seen.near` and outside teleport grace (#1613).
+   * Increments `stats.lateSectorInFrustum` once per newly-entered un-uploaded L0 column within `maxDistCells`
+   * (default 20 m = 200 cells, where missing L0 sectors risk driving into invisible road/walls).
+   */
+  auditFrustumLateness(eye: readonly [number, number, number], maxDistCells = 200): number {
+    const level = this.levels[0]
+    if (!level || !Number.isFinite(level.origin[0]) || !this.hasFrustum) return 0
+    const now = performance.now()
+    if (this.lastAuditEye) {
+      const jump = Math.hypot(eye[0] - this.lastAuditEye[0], eye[1] - this.lastAuditEye[1], eye[2] - this.lastAuditEye[2])
+      if (jump > 100) {
+        this.noteTeleport(3500)
+        this.lastAuditEye = [eye[0], eye[1], eye[2]]
+        return 0
+      }
+    }
+    this.lastAuditEye = [eye[0], eye[1], eye[2]]
+    if (now < this.teleportGraceUntil) return 0
+    const g = level.grid, o = level.origin, size = SIDE << level.index
+    const eyeSy = Math.floor(eye[1] / size)
+    const syLo = Math.max(o[1], eyeSy - 1)
+    const syHi = Math.min(o[1] + g[1] - 1, eyeSy)
+    if (!this.l0AuditSettled) {
+      for (let sz = o[2]; sz < o[2] + g[2]; sz++) {
+        for (let sx = o[0]; sx < o[0] + g[0]; sx++) {
+          const cx = (sx + 0.5) * size, cz = (sz + 0.5) * size
+          if (Math.hypot(cx - eye[0], cz - eye[2]) > maxDistCells || !this.columnInFrustum(level, sx, sz)) continue
+          for (let sy = syLo; sy <= syHi; sy++) {
+            const st = level.state[level.slot(sx, sy, sz)]
+            if (st === MISSING || st === QUEUED || st === FLYING) return 0
+          }
+        }
+      }
+      this.l0AuditSettled = true
+      return 0
+    }
+    let newlyLate = 0
+    for (let sz = o[2]; sz < o[2] + g[2]; sz++) {
+      for (let sx = o[0]; sx < o[0] + g[0]; sx++) {
+        const key = columnKey(0, sx, sz)
+        const cx = (sx + 0.5) * size, cz = (sz + 0.5) * size
+        const dx = cx - eye[0], dz = cz - eye[2]
+        const dist = Math.hypot(dx, dz)
+        if (dist > maxDistCells || !this.columnInFrustum(level, sx, sz)) {
+          this.lateSeen.delete(key)
+          continue
+        }
+        let missing = false
+        for (let sy = syLo; sy <= syHi; sy++) {
+          const st = level.state[level.slot(sx, sy, sz)]
+          if (st === MISSING || st === QUEUED || st === FLYING) { missing = true; break }
+        }
+        if (missing) {
+          if (!this.lateSeen.has(key)) {
+            this.lateSeen.add(key)
+            this.stats.lateSectorInFrustum++
+            newlyLate++
+          }
+        } else {
+          this.lateSeen.delete(key)
+        }
+      }
+    }
+    if (this.lateSeen.size > 128) this.lateSeen.clear()
+    return newlyLate
+  }
+
   /** Lists what to ask for, nearest first within each box, the changed before the new. */
   private replan(eye: readonly [number, number, number]) {
     this.plan = false
@@ -2236,7 +2364,8 @@ export class World {
         const far = askAway(cx, cz, eye[0], eye[2], lx, lz, size)
         const dx = cx - eye[0], dz = cz - eye[2], dist = Math.hypot(dx, dz)
         const inDriveCone = movingFast && (dist <= size * 1.5 || dx * hx + dz * hz >= dist * 0.5)
-        const rank = columnAskRank({ far, levelIndex: level.index, inFrustum: inF, inDriveCone, movingFast, farFrom: this.farFrom, stale })
+        const forwardNear200m = level.index <= 2 && inF && dist <= 2000 && (!movingFast || inDriveCone)
+        const rank = columnAskRank({ far, levelIndex: level.index, inFrustum: inF, inDriveCone, movingFast, farFrom: this.farFrom, stale, forwardNear200m })
         this.asks.push({ level: level.index, sx, sz, y0, y1, rank })
         for (let sy = y0; sy <= y1; sy++) {
           const slot = level.slot(sx, sy, sz)

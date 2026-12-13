@@ -729,6 +729,8 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
       safe(() => combatSpells?.rubble?.dispose())
       safe(() => combatSpells?.grass?.dispose())
       safe(() => combatSpells?.rewind?.destroy?.())
+      safe(() => combatSpells?.cleave?.destroy?.())
+      safe(() => combatSpells?.pillars?.dispose?.())
       safe(() => worldUi.sourceDisplay?.unload?.())
       worldUi.sourceDisplay = null
       worldUi.portalDraw = null
@@ -1111,6 +1113,7 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
       onRelocate() {
         jumped()
         pipelines.resetTaa()
+        world.noteTeleport()
         worldUi.telemetry?.noteTeleport({ reason: 'teleport' })
       },
     })
@@ -1299,6 +1302,7 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
       ticking: sim.ticking, tickSentAt: sim.tickSentAt,
       waiting: moverBridge.waiting, wasmBytes: moverBridge.moverWasmBytes,
     }),
+    getInvisibleHit: () => moverBridge.invisibleHit,
     ensureBodyCount: (min) => { sim.bodies = Math.max(sim.bodies, min) },
     onTelemetryReady: (recorder, feedback) => { worldUi.telemetry = recorder; worldUi.feedback = feedback },
     compat,

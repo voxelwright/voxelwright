@@ -3,7 +3,7 @@ title: The core
 description: The Rust core compiled to WebAssembly. It decides what every cell is, applies edits and moves what comes loose.
 ---
 
-The core is the crate in `engine/core`. It decides what every cell of the world is, applies edits, and moves what comes loose. The page's workers, the mover and the shared world process all load the same build of it, `engine/page/core.wasm`. Read [the engine](/engine) first for where it sits.
+The core is the crate in `engine/core`. It decides what every cell of the world is, applies edits, and moves what comes loose. The page's workers, the mover and the shared world process all load the same build of it, `engine/page/core.wasm`. Read [the engine](/engine) first for where it sits. For mobile streaming and visual-collision lockstep (#1613), `bay::set_lean_recycle` / `bay_lean_recycle` caps phone maker `spare_packs` to 1 slot (3 MiB), `bay::trim_lean` / `bay_trim_lean` releases idle staging/spare buffers, and `bay::furniture::set_lockstep` / `bay_furniture_lockstep` + `bay_furniture_tile_ready` keep street-furniture poles, lamps, and stop signs non-solid and un-knockable until their L0 visual tile uploads to the GPU.
 
 The generated town exposes ground-floor shop entrances through `town_shop_front`. Each shop type occupies distinct house lots. The page uses the returned frontage, depth and floor elevation to place its room and route couriers to the same door.
 

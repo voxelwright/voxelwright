@@ -56,6 +56,7 @@ pub(super) struct BayState {
     pub(super) on: Cell<bool>,
     pub(super) packs: RefCell<Vec<Pack>>,
     pub(super) reuse_packs: Cell<bool>,
+    pub(super) lean_recycle: Cell<bool>,
     pub(super) spare_packs: RefCell<Vec<Pack>>,
     pub(super) pack_gen: Cell<u32>,
     pub(super) room: RefCell<Vec<u8>>,
@@ -83,6 +84,7 @@ impl BayState {
             on: Cell::new(false),
             packs: RefCell::new(Vec::new()),
             reuse_packs: Cell::new(false),
+            lean_recycle: Cell::new(false),
             spare_packs: RefCell::new(Vec::new()),
             pack_gen: Cell::new(1),
             room: RefCell::new(Vec::new()),
@@ -142,6 +144,8 @@ impl BayState {
         self.room.borrow_mut().clear();
         self.cooked.borrow_mut().clear();
         self.reuse_packs.set(false);
+        self.lean_recycle.set(false);
+        super::furniture::reset();
         self.landmarks.set(true);
         self.style_c.set(true);
         self.fit_roofs.set(true);
@@ -271,6 +275,53 @@ pub fn reuse_packs(on: bool) {
         s.reuse_packs.set(on);
         if !on {
             s.spare_packs.borrow_mut().clear();
+        }
+    });
+}
+
+/// Lean maker-worker recycle mode (#1613): caps `spare_packs` to 1 pack (3 MiB) so 2 phone maker workers
+/// reuse their single active raster slot without hoarding 6 MiB of idle spare packs each.
+pub fn set_lean_recycle(on: bool) {
+    STATE.with(|s| {
+        s.lean_recycle.set(on);
+        if on {
+            let mut pool = s.spare_packs.borrow_mut();
+            while pool.len() > 1 {
+                pool.remove(0);
+            }
+        }
+    });
+}
+
+/// Drops idle scratch buffers and pooled spare packs in a lean maker worker (#1613).
+pub fn trim_lean() {
+    STATE.with(|s| {
+        {
+            let mut pool = s.spare_packs.borrow_mut();
+            pool.clear();
+            pool.shrink_to_fit();
+        }
+        {
+            let mut room = s.room.borrow_mut();
+            room.clear();
+            room.shrink_to_fit();
+        }
+        {
+            let mut cooked = s.cooked.borrow_mut();
+            cooked.clear();
+            cooked.shrink_to_fit();
+        }
+        {
+            let mut sc = s.sector_cols.borrow_mut();
+            sc.cols.clear();
+            sc.cols.shrink_to_fit();
+            sc.kerbs.clear();
+            sc.kerbs.shrink_to_fit();
+            sc.bridges.clear();
+            sc.bridges.shrink_to_fit();
+            sc.piers.clear();
+            sc.piers.shrink_to_fit();
+            sc.epoch = 0;
         }
     });
 }

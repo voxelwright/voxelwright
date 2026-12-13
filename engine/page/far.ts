@@ -496,10 +496,10 @@ fn ours(in: Out) -> bool {
   let stepAlong = fwidth(dot(in.seen, v.forward));
   // Where the world was changed, the cells hold the change, however far off.
   if (edited(in.seen)) { return false; }
-  // Smooth 0.35 s screen-space IGN dissolve-in when a newly streamed far-model tile or finer detail band arrives.
+  // Smooth 0.25 s 4x4 Bayer screen-door dissolve-in when a newly streamed far-model tile or finer detail band arrives (#1613).
   if (b.born > 0.0 && v.light.w > 0.0) {
-    let age = (v.light.w - b.born) / 0.35;
-    if (age < 1.0 && handoverIgn(in.pos.xy + vec2f(f32((in.id ^ b.nth) & 31u) * 7.0, 0.0)) > max(age, 0.0)) { return false; }
+    let age = (v.light.w - b.born) / 0.25;
+    if (age < 1.0 && bayer4x4(in.pos.xy + vec2f(f32((in.id ^ b.nth) & 3u), f32(((in.id ^ b.nth) >> 2u) & 3u))) > max(age, 0.0)) { return false; }
   }
   let dist = length(in.seen);
   let baseReach = reachAt(in.seen, v.reach, v.wedge, v.bear, v.keep0, v.keep1);

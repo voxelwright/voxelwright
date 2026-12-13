@@ -397,6 +397,8 @@ export interface CheckpointBeacons {
   record(pass: GPURenderPassEncoder): void
   /** Prepares and draws in a pass of its own (or `sharedPass`). */
   draw(encoder: GPUCommandEncoder, to: Target, view: View, looks: readonly BeaconLook[], flares: readonly Flare[], ground: GroundAt, timeS: number, sharedPass?: GPURenderPassEncoder): void
+  /** Destroys GPU uniform and vertex buffers owned by the checkpoint beacon pass (#1613). */
+  destroy(): void
 }
 
 export async function checkpointBeacons(device: GPUDevice, format: GPUTextureFormat): Promise<CheckpointBeacons> {
@@ -453,6 +455,10 @@ export async function checkpointBeacons(device: GPUDevice, format: GPUTextureFor
       pass.setScissorRect(0, 0, to.size[0], to.size[1])
       self.record(pass)
       pass.end()
+    },
+    destroy() {
+      uniforms.destroy()
+      vertices.destroy()
     },
   }
   return self

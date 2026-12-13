@@ -23,7 +23,9 @@ import type { DriverDoor } from './car-entry.ts'
 import { HUSK_ANIM_DOOR_FL, type HuskPartRange } from './husk-car.ts'
 import { wheels as createWheels, type WheelVehicle, type Wheels } from './wheels.ts'
 import { DEPTH, FAR, NEAR } from '../probe/gpu.ts'
+import { DEVICE } from './bay.ts'
 import { createNormalOctGpu, mipChainBytes, normalSourceSize, type NormalOctMeta, type NormalSource, type NormalUpload } from './normal-oct.ts'
+import { compressedMipChainBytes, getTextureCompressor, type CompressedSpec } from './tex-compress.ts'
 import type { HuskDecodeAsk, HuskDecodeReply } from './husk-decode.ts'
 import { decodeHuskMips } from './husk-mips.ts'
 import { createRenderPipeline } from './pipeline-registry.ts'
@@ -747,6 +749,8 @@ export const HUSK_COPY_PIXELS = 1 << 20
 
 interface TexJob {
   label: string; bytes: Uint8Array; fmt: GPUTextureFormat; w: number; h: number; mips: number; tex: GPUTexture
+  /** Compressed texture spec when encoded via `tex-compress.ts` (null for normal maps). */
+  spec: CompressedSpec | null
   /** A normal map (#976): its source, and its upload once begun (a band of rows a step, the chain built on the GPU at the end). */
   normal: { source: NormalSource; upload: NormalUpload | null } | null
   cancelled: boolean
@@ -893,6 +897,7 @@ export function createHuskGpu(device: GPUDevice) {
 
   // Normal maps are octahedral rg16float (#976, page/normal-oct.ts); the flat one is (u, v) = (0, 0).
   const normalGpu = createNormalOctGpu(device)
+  const compressor = getTextureCompressor(device)
   const flatView = normalGpu.flat('husk-flat-normal').createView()
   // No mask: nothing is glass or lamp (alpha is stored inverted, so 255 is no reflector).
   const noMask = device.createTexture({ label: 'husk-no-mask', size: [1, 1], format: 'rgba8unorm', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST })
@@ -913,6 +918,17 @@ export function createHuskGpu(device: GPUDevice) {
   const decoding = new Map<number, TexJob>()
   const decodes = { worker: 0, thread: 0, fellBack: 0 }
   const live = new Set<TexJob>()
+  // Serialize concurrent PNG/mip decodes on phone (1 active texture at a time; 2 on desktop) so multi-car
+  // street loads never stack 10-20 full 2K ImageBitmap mip chains (~250 MB ImageIO spike) in WebKit (#1613).
+  const activeTexDecodes = () => {
+    let n = 0
+    for (const j of live) {
+      if (j.dropped || j.cancelled || j.state === 'done' || j.error) continue
+      if (j.state === 'decoding' || j.queue.length > 0 || (j.state === 'copying' && j.normal?.upload)) n++
+    }
+    return n
+  }
+  const maxActiveTexDecodes = () => (DEVICE === 'phone' ? 1 : 2)
   const closeQueue = (job: TexJob) => { for (const m of job.queue) m.bitmap.close(); job.queue.length = 0 }
   const onDecoded = (m: HuskDecodeReply) => {
     const job = decoding.get(m.id)
@@ -994,15 +1010,32 @@ export function createHuskGpu(device: GPUDevice) {
       return
     }
     const m = job.queue[0]
-    const w = Math.max(1, job.w >> m.level), h = Math.max(1, job.h >> m.level)
-    const y = m.y ?? 0, rows = Math.min(h - y, Math.max(1, Math.floor(HUSK_COPY_PIXELS / w)))
-    device.queue.copyExternalImageToTexture({ source: m.bitmap, origin: [0, y] }, { texture: job.tex, mipLevel: m.level, origin: [0, y] }, [w, rows])
-    job.left -= w * rows * 4
-    if (y + rows < h) { m.y = y + rows; return }
+    const spec = job.spec
+    const mipW = Math.max(1, (spec ? spec.width : job.w) >> m.level)
+    const mipH = Math.max(1, (spec ? spec.height : job.h) >> m.level)
+    const y = m.y ?? 0
+    // Cap compressed staging bands to <= 262K texels (~1 MiB) and align rows to blockH (#1613).
+    const maxPx = spec?.compressed ? Math.min(HUSK_COPY_PIXELS, 262_144) : HUSK_COPY_PIXELS
+    const rawRows = Math.max(1, Math.floor(maxPx / mipW))
+    const stepRows = spec?.compressed
+      ? Math.max(spec.blockH, Math.floor(rawRows / spec.blockH) * spec.blockH)
+      : rawRows
+    const rows = Math.min(mipH - y, stepRows)
+    if (spec?.compressed) {
+      compressor.encodeBand(m.bitmap, job.tex, spec, m.level, y, rows)
+      job.left = Math.max(0, job.left - Math.ceil(mipW / spec.blockW) * Math.ceil(rows / spec.blockH) * spec.bytesPerBlock)
+    } else {
+      device.queue.copyExternalImageToTexture({ source: m.bitmap, origin: [0, y] }, { texture: job.tex, mipLevel: m.level, origin: [0, y] }, [mipW, rows])
+      job.left = Math.max(0, job.left - mipW * rows * 4)
+    }
+    if (y + rows < mipH) { m.y = y + rows; return }
     job.queue.shift()
     m.bitmap.close()
     if (m.level === job.lowBase && job.lowBase > 0) { show(job.tex.createView({ baseMipLevel: job.lowBase })); job.low = true }
-    if (m.level === 0) { show(job.tex.createView()); job.low = job.full = true; job.state = 'done'; job.left = 0 }
+    if (m.level === 0) {
+      show(job.tex.createView()); job.low = job.full = true; job.state = 'done'; job.left = 0
+      if (activeTexDecodes() === 0) compressor.trim()
+    }
   }
 
   /**
@@ -1049,11 +1082,19 @@ export function createHuskGpu(device: GPUDevice) {
           : nm ? { kind: 'oct', bytes, width: nm.width, height: nm.height } : { kind: 'png', bytes }
         const size = source ? normalSourceSize(source) : null
         const w = size ? size.width : pngSize(bytes).w, h = size ? size.height : pngSize(bytes).h
-        const mips = Math.floor(Math.log2(Math.max(w, h))) + 1
+        const spec = source ? null : compressor.choose(w, h, fmt === 'rgba8unorm-srgb', slot === 'colour' ? 'albedo' : 'detail')
+        const mips = spec ? spec.mipLevelCount : Math.floor(Math.log2(Math.max(w, h))) + 1
         const tex = source ? normalGpu.texture(`husk-${slot}-${name}`, w, h)
-          : device.createTexture({ label: `husk-${slot}-${name}`, size: [w, h], format: fmt, mipLevelCount: mips, usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT })
+          : device.createTexture({
+              label: `husk-${slot}-${name}`,
+              size: [spec!.width, spec!.height],
+              format: spec!.format,
+              mipLevelCount: mips,
+              usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | (spec!.compressed ? 0 : GPUTextureUsage.RENDER_ATTACHMENT),
+            })
         textures.push(tex)
-        j = { label: name, bytes, fmt: tex.format, w, h, mips, tex, normal: source ? { source, upload: null } : null, cancelled: false, lowBase: Math.min(2, mips - 1), state: 'idle', queue: [], low: false, full: false, sets: new Set(), slot, left: mipChainBytes(w, h, 4), error: null }
+        const totalBytes = spec ? compressedMipChainBytes(spec) : mipChainBytes(w, h, 4)
+        j = { label: name, bytes, fmt: tex.format, w, h, mips, tex, spec, normal: source ? { source, upload: null } : null, cancelled: false, lowBase: Math.min(2, mips - 1), state: 'idle', queue: [], low: false, full: false, sets: new Set(), slot, left: totalBytes, error: null }
         jobs.set(`${slot}:${name}`, j)
       }
       j.sets.add(set)
@@ -1071,8 +1112,11 @@ export function createHuskGpu(device: GPUDevice) {
         if (!set) {
           set = { colour: noMaskView, normal: flatView, mask: noMaskView, material: matDefaults.defaultMatView, version: 0 }
           sets.set(setKey, set)
-          if (d.glass || d.opaque) set.colour = solid(d.tint ?? [0.02, 0.025, 0.03, 0.75], `husk-tint-${d.parts[0]}`).createView()
-          else job(d.colour!, 'colour', 'rgba8unorm-srgb', set)
+          if (d.glass || d.opaque) {
+            const tintTex = solid(d.tint ?? [0.02, 0.025, 0.03, 0.75], `husk-tint-${d.parts[0]}`)
+            textures.push(tintTex)
+            set.colour = tintTex.createView()
+          } else job(d.colour!, 'colour', 'rgba8unorm-srgb', set)
           if (d.normal) job(d.normal, 'normal', 'rg16float', set, d.normalMap)
           if (d.mask) job(d.mask, 'mask', 'rgba8unorm', set)
           if (d.material) job(d.material, 'material', 'rgba8unorm', set)
@@ -1185,12 +1229,13 @@ export function createHuskGpu(device: GPUDevice) {
         }
         u.geometryDone = true
         let copied = false
+        let startedDecode = false
         for (const j of u.jobs) {
           if (j.error) { failed = `${j.label}: ${j.error}`; break }
           // Level 2 and below take the 512 px mips and go on; levels 0 and 1 wait for the whole chain.
           if (u.lowOnly ? j.low : j.full) continue
-          if (j.state === 'idle') decode(j)
-          else if (j.queue.length || (j.state === 'copying' && j.normal?.upload)) { copyOne(j); copied = true; break }
+          if (j.queue.length || (j.state === 'copying' && j.normal?.upload)) { copyOne(j); copied = true; break }
+          if (j.state === 'idle' && !startedDecode && activeTexDecodes() < maxActiveTexDecodes()) { decode(j); startedDecode = true }
         }
         if (copied) { worked = true; break }
         if (failed) break
@@ -1207,7 +1252,7 @@ export function createHuskGpu(device: GPUDevice) {
         n += u.assembled ? u.chunks.reduce((a, c) => a + c.data.byteLength, 0) : (u.plan.vertices * (VERTEX_FLOATS + 9) + u.plan.indices) * 4
       }
       for (const j of jobs.values()) n += j.left
-      return Math.max(0, Math.min(n, geometryBytes + [...jobs.values()].reduce((a, j) => a + mipChainBytes(j.w, j.h, 4), 0)))
+      return Math.max(0, Math.min(n, geometryBytes + [...jobs.values()].reduce((a, j) => a + (j.spec ? compressedMipChainBytes(j.spec) : mipChainBytes(j.w, j.h, 4)), 0)))
     }
     return {
       loaded, bytes: packByteLength, queueBytes, step, failed: () => failed, whenReady: () => readyPromise,
@@ -1342,6 +1387,7 @@ export function createHuskGpu(device: GPUDevice) {
     shadowCascadeCache = null
     dummyVisibleIds.destroy()
     dummyMaterials.destroy()
+    compressor.trim()
   }
 
   const destroy = (l: HuskLoaded) => {

@@ -1183,6 +1183,10 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
       const loaderUp = isLoaderDismissed ? !isLoaderDismissed() : false
       if (seen.near > 0) world.takeBudgetMs = loaderUp ? (pacing.tier === 'phone' ? 8 : Infinity) : worldTakeBudgetMs(eyeSpeed, world.stats.wanted)
       world.update(worldEye)
+      if (!podiumActive && seen.near > 0 && now - seen.near >= 3000 && !resetInProgress && getResetWarmFrames() === 0) {
+        const newlyLate = world.auditFrustumLateness(worldEye)
+        if (newlyLate > 0) telemetry?.recordLateSectorInFrustum(newlyLate, worldEye)
+      }
       lap('update')
       // While the opaque loading overlay covers the canvas before `seen.near`, keep feeding sector workers every rAF
       // but throttle invisible WebGPU raymarching to ~4 Hz so the GPU & compositor stay free for the podium video and

@@ -980,20 +980,20 @@ impl Pack {
 
 
 pub(super) fn recycle_pack(pack: Pack) {
-    if !STATE.with(|st| st.reuse_packs.get()) || !pack.cooked {
+    let (reuse, lean) = STATE.with(|st| (st.reuse_packs.get(), st.lean_recycle.get()));
+    if !reuse || !pack.cooked {
         return;
     }
-    // Keep up to two recycled packs (6 MiB total) so two ~2.1 MiB downtown SF L0 tiles dropped on a diagonal
-    // crossing both stay pooled and reuse their rasters in place instead of fragmenting dlmalloc (#544).
-    const MAX_PACKS: usize = 2;
-    const MAX_BYTES: usize = 6 << 20;
+    // Keep up to two recycled packs (6 MiB total) on page/mover cores so diagonal tile crossings reuse rasters
+    // in place instead of fragmenting dlmalloc (#544); lean phone makers cap to 1 pack / 3 MiB (#1613).
+    let max_packs: usize = if lean { 1 } else { 2 };
+    let max_bytes: usize = if lean { 3 << 20 } else { 6 << 20 };
     STATE.with(|st| state_with_mut(&st.spare_packs, |pool| {
-        // A burst on a diagonal crosses two tile edges. Keep the most recent chunks within a fixed allowance.
         let bytes = pack.heap_bytes();
-        if bytes > MAX_BYTES {
+        if bytes > max_bytes {
             return;
         }
-        while pool.len() == MAX_PACKS || pool.iter().map(Pack::heap_bytes).sum::<usize>() + bytes > MAX_BYTES {
+        while pool.len() >= max_packs || pool.iter().map(Pack::heap_bytes).sum::<usize>() + bytes > max_bytes {
             pool.remove(0);
         }
         pool.push(pack);
