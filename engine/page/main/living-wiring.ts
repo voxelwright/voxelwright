@@ -61,7 +61,7 @@ export interface PlayerSirenInfo {
 
 export interface LivingWiringDeps {
   readonly query: URLSearchParams
-  readonly core: Pick<Core, 'world_kind' | 'ground_at' | 'top_at' | 'world_under' | 'world_road_top'>
+  readonly core: Pick<Core, 'world_kind' | 'world_clear_way' | 'ground_at' | 'top_at' | 'world_under' | 'world_road_top'>
   readonly mover: { postMessage(ask: Ask): void }
   readonly far: Link | null
   readonly controls: Input
@@ -227,6 +227,10 @@ export function createLivingWiring(deps: LivingWiringDeps): LivingWiringControll
     onExit: (thing) => wasAfoot && Boolean(deps.onExitThing?.(thing)),
     suppressEnter,
     kind: (x, y, z) => core.world_kind(x, y, z),
+    clearWay: (hx, hy, hz, ox, oy, oz) => {
+      const fn = core.world_clear_way
+      return fn ? fn(hx, hy, hz, ox, oy, oz) : -1
+    },
     send: (ask) => { if (!far) mover.postMessage(ask) },
     wake,
     piece: (id) => moving.get(id),

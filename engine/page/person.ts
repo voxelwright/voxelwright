@@ -174,6 +174,8 @@ export function person(o: {
   own: boolean
   /** What a cell of the world is made of (0: nothing), as this page has it: for keeping the eye out of what stands. */
   kind?: (x: number, y: number, z: number) => number
+  /** Single-call Wasm camera clearance ray (`core.world_clear_way`), returning `< 0` when unavailable to fall back to `kind`. */
+  clearWay?: (hx: number, hy: number, hz: number, ox: number, oy: number, oz: number) => number
   input: Input
   hud: Hud
   /** The eye: metres, and which way it looks. */
@@ -213,7 +215,7 @@ export function person(o: {
   // The eye behind: how far back it is of what it would be (0 to 1). Something in the way brings it in at once; it
   // goes out again slowly, so that passing a lamp post is not a lurch there and back.
   let room = 1, backNow = 0
-  const stands = standsBy(o.kind)
+  const stands = standsBy(o.kind, o.clearWay)
   // Which way it faces (the core's heading: its front at cos, 0, sin), a jump still to ask, and its walk for the drawing.
   let heading = 0, sentHeading: number | null = null, jump = false, stride = 0, speed = 0, moveSpeed = 0, walking = 0
   let crouching = false, crouchBlend = 0, weaponSpeed: number | null = null

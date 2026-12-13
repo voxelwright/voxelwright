@@ -883,19 +883,21 @@ export function createTrafficSystem(
     return Math.min(1, (s.mapped ? 0.8 : 0.6) * (hour < 7 || hour > 20 ? 1.15 : 1) * dens)
   }
   let parkAt = -Infinity, parkEyeX = 0, parkEyeZ = 0, parkedTrackGen = -1
+  const parkLiveBoxes: { x: number; z: number; fx: number; fz: number; halfL: number; halfW: number }[] = []
+  const parkSeen = new Set<number>()
   const park = (eye: readonly number[], hour: number) => {
     const cars = carModels()
     if (!cars.length) return
     const now = o.clock() * 1000
     if (filled && Math.hypot(eye[0] - parkEyeX, eye[2] - parkEyeZ) < 40 && now >= parkAt && now - parkAt < 250) return
     parkAt = now; parkEyeX = eye[0]; parkEyeZ = eye[2]
-    const liveBoxes: { x: number; z: number; fx: number; fz: number; halfL: number; halfW: number }[] = []
+    parkLiveBoxes.length = 0
     for (const th of o.alive.things) {
       if (!th.alive) continue
       const w = o.alive.where(th)
       if (!w) continue
       const fl = Math.hypot(w.front[0], w.front[2]) || 1
-      liveBoxes.push({
+      parkLiveBoxes.push({
         x: w.at[0],
         z: w.at[2],
         fx: w.front[0] / fl,
@@ -904,9 +906,11 @@ export function createTrafficSystem(
         halfW: Math.min(th.size[0], th.size[2]) * 0.5,
       })
     }
-    const seen = new Set<number>()
+    parkSeen.clear()
     const parkedKeep = PARKED + 300
     let fineSettleBudget = filled ? 12 : Infinity
+    let spawnBudget = filled ? 6 : Infinity
+    let spawnCapped = false
     if (placeConfig.parkedVehicleDensity > 0) {
       for (let gx = Math.floor((eye[0] - parkedKeep) / GRID); gx <= Math.floor((eye[0] + parkedKeep) / GRID); gx++) {
         for (let gz = Math.floor((eye[2] - parkedKeep) / GRID); gz <= Math.floor((eye[2] + parkedKeep) / GRID); gz++) {
@@ -916,7 +920,7 @@ export function createTrafficSystem(
             const existing = parked.get(i)
             const dSlot = Math.hypot(s.x - eye[0], s.z - eye[2])
             if (dSlot > (existing ? parkedKeep : PARKED)) continue
-            seen.add(i)
+            parkSeen.add(i)
             const isFine = o.fine ? o.fine(s.x, s.z) : true
             if (existing) {
               const exThing = vehicleThingOf(existing.lifecycle)
@@ -936,6 +940,7 @@ export function createTrafficSystem(
               }
               continue
             }
+            if (spawnBudget <= 0) { spawnCapped = true; continue }
             if (chance(s.seed, 3) >= parkedFill(s, hour)) continue
             if (!s.aligned) {
               s.aligned = true
@@ -948,8 +953,9 @@ export function createTrafficSystem(
             const van = o.onlyModel ? undefined : ready.get('van')
             const m = van && chance(s.seed, 8) < 0.08 ? van : cars[Math.floor(chance(s.seed, 4) * cars.length)]
             const paint = pickCivilianPaint(m, () => chance(s.seed, 5), () => chance(s.seed, 6))
-            if (liveBoxes.length && overlapsLiveVehicle({ x: s.x, z: s.z, yaw: s.yaw, long: m.long, wide: m.wide }, liveBoxes)) continue
+            if (parkLiveBoxes.length && overlapsLiveVehicle({ x: s.x, z: s.z, yaw: s.yaw, long: m.long, wide: m.wide }, parkLiveBoxes)) continue
             if (inLane(s.x, s.z, m.wide / 2) || carInTrack(s.x, s.z, s.yaw, m.long, m.wide)) { gone.add(i); inLanes++; continue }
+            spawnBudget--
             const c = vehicles.alloc({
               id: ids++, model: m, paint, kind: 'parked', seed: s.seed,
               lifecycle: { kind: 'parked', slot: i, slotKey: s.key, fineGround: isFine },
@@ -971,6 +977,7 @@ export function createTrafficSystem(
         }
       }
     }
+    if (spawnCapped) parkAt = -Infinity
     if (parkedTrackGen !== world.trackGen) {
       parkedTrackGen = world.trackGen
       for (const [i, c] of parked) {
@@ -983,7 +990,7 @@ export function createTrafficSystem(
       }
     }
     for (const [i, c] of parked) {
-      if (!seen.has(i) && !vehicleThingOf(c.lifecycle)) {
+      if (!parkSeen.has(i) && !vehicleThingOf(c.lifecycle)) {
         pending.delete(c)
         parked.delete(i)
         freeVehicle(c)
@@ -1364,20 +1371,21 @@ export function createTrafficSystem(
 
   // ── Traffic spawning (PlaceManifest density + policePresence scaling) ──
   let spawnAt = -Infinity, spawnEyeX = Infinity, spawnEyeZ = Infinity
+  const spawnNear: Road[] = [], spawnSeen = new Set<Road>(), spawnShares: number[] = []
   const spawn = (view: View, any: boolean) => {
     if (placeConfig.trafficDensity <= 0) return
     const eye = view.eye
     const nowSpawn = o.clock() * 1000
     if (!any && Math.hypot(eye[0] - spawnEyeX, eye[2] - spawnEyeZ) < 100 && nowSpawn >= spawnAt && nowSpawn - spawnAt < 200) return
     spawnAt = nowSpawn; spawnEyeX = eye[0]; spawnEyeZ = eye[2]
-    const near: Road[] = [], seen = new Set<Road>()
+    spawnNear.length = 0; spawnSeen.clear(); spawnShares.length = 0
+    const near = spawnNear, seen = spawnSeen, shares = spawnShares
     for (let gx = Math.floor((eye[0] - TRAFFIC_DRIVEN) / GRID); gx <= Math.floor((eye[0] + TRAFFIC_DRIVEN) / GRID); gx++) {
       for (let gz = Math.floor((eye[2] - TRAFFIC_DRIVEN) / GRID); gz <= Math.floor((eye[2] + TRAFFIC_DRIVEN) / GRID); gz++) {
         for (const r of roadGrid.get(cellKeyOf(gx, gz)) ?? []) if (!seen.has(r)) { seen.add(r); near.push(r) }
       }
     }
     let want = 0
-    const shares: number[] = []
     for (const r of near) { const w = Math.hypot(r.mx - eye[0], r.mz - eye[2]) < TRAFFIC_DRIVEN ? r.len * r.weight : 0; want += w; shares.push(want) }
     const total = want
     const stationBoost = maxStationFactor(eye[0], eye[2])
@@ -1501,11 +1509,12 @@ export function createTrafficSystem(
       for (let at = moved; at < s0; at += p.apart) {
         while (onAt + 1 < here.length && here[onAt + 1].s0 <= at) onAt++
         const on = here[onAt].s0 <= at ? here[onAt] : null
-        if (!on || at - on.s0 > on.r.len || roadHeld(on.r.key) || !open(on.r)) continue
+        if (!on || at - on.s0 > on.r.len || roadHeld(on.r.key)) continue
         const s = at - on.s0, lane = on.r.lanes - 1
         lanePoint(on.r, lane, s, P)
         const d = Math.hypot(P.x - eye[0], P.z - eye[2])
         if (d > TRAFFIC_DRIVEN || (!any && (d < 1200 || !unseen(P.x, P.z, view)))) continue
+        if (!open(on.r)) continue
         if (traffic.some((c) => c.route?.piece === p && Math.hypot(c.x - P.x, c.z - P.z) < p.apart / 2)) continue
         if (traffic.some((c) => c.road === on.r && Math.abs(c.s! - s) < 150)) continue
         const bsg = o.land.ground_at(Math.round(P.x), Math.round(P.z))

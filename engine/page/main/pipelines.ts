@@ -76,7 +76,7 @@ export interface PipelinesDeps {
   readonly world: World
   readonly core: Pick<
     Core,
-    'memory' | 'ground_at' | 'top_at' | 'paving_at' | 'world_road_step' | 'feet_at' | 'edits_room' | 'world_edit' | 'world_kind' | 'world_solid' | 'world_solid_box'
+    'memory' | 'ground_at' | 'top_at' | 'paving_at' | 'world_road_step' | 'feet_at' | 'edits_room' | 'world_edit' | 'world_kind' | 'world_solid' | 'world_solid_box' | 'world_axis_hit'
   >
   readonly controls: Input
   readonly over: Hud
@@ -1512,6 +1512,10 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
           hour: () => deps.getHour() ?? 12,
           making: () => (deps.getPlayHooks()?.getWishes().busy ?? 0) > 0,
           kind: core.world_kind,
+          axisHit: (sx, sy, sz, axis, step, maxCells) => {
+            const fn = core.world_axis_hit
+            return fn ? fn(sx, sy, sz, axis, step, maxCells) : -1
+          },
           riding: () => !!deps.getPlayHooks()?.alive.riding,
           inside: () => !!deps.getPlayHooks()?.alive.inside,
           cabinSeal,

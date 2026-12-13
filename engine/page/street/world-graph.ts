@@ -139,6 +139,7 @@ export interface StreetWorldGraph {
   specialSurfaceAt(r: Road | null | undefined, x: number, z: number): number
   roadSurfaceAt(r: Road | null | undefined, x: number, z: number): number
   wheelAt(x: number, z: number, r?: Road | null, r2?: Road | null): number
+  wheelSurfaceAt(x: number, z: number, r?: Road | null, r2?: Road | null): number
   roadAt(x: number, z: number, fromY?: number, r?: Road | null): number
   hasLoadedGround(x: number, z: number, r?: Road | null, r2?: Road | null): boolean
 }
@@ -776,6 +777,37 @@ export function createWorldGraph(
     const g = o.land.ground_at(Math.round(x), Math.round(z))
     return Number.isFinite(g) && g > -25
   }
+  /** Combined `hasLoadedGround` + `wheelAt` in a single pass, avoiding duplicate `ground_at` and bridge/tunnel lookups per wheel. Returns `-1_000_000_000` if unloaded. */
+  const wheelSurfaceAt = (x: number, z: number, r?: Road | null, r2?: Road | null): number => {
+    const sy = specialSurfaceAt(r, x, z)
+    const ix = Math.round(x), iz = Math.round(z)
+    let f: number
+    if (sy > -1_000_000) {
+      f = sy
+      if (r2 && r2 !== r) {
+        const s2 = specialSurfaceAt(r2, x, z)
+        if (s2 > -1_000_000 && (r2.excavatedTunnel || s2 > f)) f = s2
+      }
+    } else {
+      const s2 = r2 && r2 !== r ? specialSurfaceAt(r2, x, z) : -1_000_000_000
+      if (s2 > -1_000_000) {
+        if (r2!.excavatedTunnel) {
+          f = s2
+        } else {
+          const g = o.land.ground_at(ix, iz)
+          f = Number.isFinite(g) && g > -25 ? Math.max(surfaceFoot(o.land.feet_at(ix, iz), g), s2) : s2
+        }
+      } else {
+        const g = o.land.ground_at(ix, iz)
+        if (!Number.isFinite(g) || g <= -25) return -1_000_000_000
+        f = surfaceFoot(o.land.feet_at(ix, iz), g)
+      }
+    }
+    if (!changedNear(x, z)) return f
+    if (o.land.world_kind(ix, f - 1, iz)) return f
+    for (let y = f - 2; y >= f - 30; y--) if (o.land.world_kind(ix, y, iz)) return y + 1
+    return f
+  }
 
   // ── Signal Heads ───────────────────────────────────────────────────────────
   const HEAD_PER = 4
@@ -996,6 +1028,7 @@ export function createWorldGraph(
     specialSurfaceAt,
     roadSurfaceAt,
     wheelAt,
+    wheelSurfaceAt,
     roadAt,
     hasLoadedGround,
   }

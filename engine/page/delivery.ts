@@ -89,6 +89,59 @@ export const rawShopToMeta = (s: RawShop, payload: PlacesPayload): StorePlaceMet
   }
 }
 
+const SHOP_GRID_CELL = 128
+const shopGridKey = (gx: number, gz: number) => (gx + 32768) * 65536 + (gz + 32768)
+
+export interface ShopGridEntry {
+  readonly shop: RawShop
+  readonly walkable: boolean
+  meta: StorePlaceMeta | null
+}
+
+export interface ShopSpatialGrid {
+  readonly payload: PlacesPayload
+  readonly buckets: Map<number, ShopGridEntry[]>
+  query(x: number, z: number, radiusM: number, includeNonWalkable: boolean, walkInOut: StorePlaceMeta[], frontageOut: StorePlaceMeta[] | null): void
+}
+
+/** Spatial index over PlacesPayload.shops (128 m buckets, lazy cached StorePlaceMeta) to avoid scanning all ~14k shops on every 4 m move. */
+export function buildShopSpatialGrid(payload: PlacesPayload): ShopSpatialGrid {
+  const buckets = new Map<number, ShopGridEntry[]>()
+  for (const shop of payload.shops) {
+    const k = shopGridKey(Math.floor(shop.x / SHOP_GRID_CELL), Math.floor(shop.z / SHOP_GRID_CELL))
+    let bucket = buckets.get(k)
+    if (!bucket) { bucket = []; buckets.set(k, bucket) }
+    bucket.push({ shop, walkable: hasStoreInterior(shop.c), meta: null })
+  }
+  return {
+    payload,
+    buckets,
+    query(x, z, radiusM, includeNonWalkable, walkInOut, frontageOut) {
+      walkInOut.length = 0
+      if (frontageOut) frontageOut.length = 0
+      const minGx = Math.floor((x - radiusM) / SHOP_GRID_CELL)
+      const maxGx = Math.floor((x + radiusM) / SHOP_GRID_CELL)
+      const minGz = Math.floor((z - radiusM) / SHOP_GRID_CELL)
+      const maxGz = Math.floor((z + radiusM) / SHOP_GRID_CELL)
+      for (let gx = minGx; gx <= maxGx; gx++) {
+        for (let gz = minGz; gz <= maxGz; gz++) {
+          const bucket = buckets.get(shopGridKey(gx, gz))
+          if (!bucket) continue
+          for (let i = 0; i < bucket.length; i++) {
+            const entry = bucket[i]
+            if (!entry.walkable && !includeNonWalkable) continue
+            const shop = entry.shop
+            if (Math.abs(shop.x - x) > radiusM || Math.abs(shop.z - z) > radiusM) continue
+            const place = entry.meta ?? (entry.meta = rawShopToMeta(shop, payload))
+            if (entry.walkable) walkInOut.push(place)
+            if (frontageOut) frontageOut.push(place)
+          }
+        }
+      }
+    },
+  }
+}
+
 export type CustomerPersonality = 'chill' | 'generous' | 'obnoxious' | 'picky' | 'hangry' | 'techbro'
 export type RestaurantPersonality = 'fast' | 'busy' | 'obnoxious'
 export type OrderStatus = 'offered' | 'accepted' | 'shopping' | 'waiting_delay' | 'in_transit' | 'delivered' | 'cancelled'
@@ -2225,9 +2278,11 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
   // Frame loop: offer dispatch, restaurant delays, customer texts, cargo physics, impacts, beacons, and world cues!
   let scannedX = Infinity, scannedZ = Infinity
   let scannedPlaces: PlacesPayload | null = null
+  let shopGrid: ShopSpatialGrid | null = null
   let walkInCandidates: StorePlaceMeta[] = []
   // Window-only businesses must never become delivery or entry targets.
   let frontages: StorePlaceMeta[] = []
+  const activeDropIds = new Set<string>()
   let walkInSyncedOrderId = ''
 
   const northBeach = opts.northBeach ? createNorthBeach(opts, opts.northBeach, {
@@ -2274,20 +2329,20 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
     if (payload !== scannedPlaces || Math.hypot(p.x - scannedX, p.z - scannedZ) >= 4) {
       scannedX = p.x
       scannedZ = p.z
-      scannedPlaces = payload
-      walkInCandidates = []
-      frontages = []
-      if (payload?.shops.length) {
-        for (const shop of payload.shops) {
-          if (Math.abs(shop.x - p.x) > 110 || Math.abs(shop.z - p.z) > 110) continue
-          const walkable = hasStoreInterior(shop.c)
-          if (!walkable && !opts.walkIn?.shopWindows) continue
-          const place = rawShopToMeta(shop, payload)
-          if (walkable) walkInCandidates.push(place)
-          if (opts.walkIn?.shopWindows) frontages.push(place)
+      if (payload !== scannedPlaces) {
+        scannedPlaces = payload
+        shopGrid = payload?.shops.length ? buildShopSpatialGrid(payload) : null
+      }
+      if (shopGrid) {
+        const wantWindows = !!opts.walkIn?.shopWindows
+        shopGrid.query(p.x, p.z, 110, wantWindows, walkInCandidates, wantWindows ? frontages : null)
+        if (!wantWindows) frontages.length = 0
+      } else {
+        walkInCandidates.length = 0
+        frontages.length = 0
+        if (opts.townFront) {
+          walkInCandidates = fallbackStoresNear(p.x, p.z, true).filter(place => place.lot)
         }
-      } else if (opts.townFront) {
-        walkInCandidates = fallbackStoresNear(p.x, p.z, true).filter(place => place.lot)
       }
     }
 
@@ -2452,21 +2507,23 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
     northBeach?.frame(stepDt)
 
     // 5. Manage 3D dropoff beacons & hangout parked mopeds outside
-    const activeDropIds = new Set<string>()
-    for (const ord of activeOrders) {
-      if (ord.status !== 'in_transit') continue
-      activeDropIds.add(ord.id)
-      if (!beaconPieces.has(ord.id)) {
-        const pc = opts.pieces.add(dropoffBeaconBorn(), true)
-        const gy = opts.land.ground_at(Math.round(ord.dropoff.x * M), Math.round(ord.dropoff.z * M))
-        pc.pos = [ord.dropoff.x * M, gy, ord.dropoff.z * M]
-        pc.rot = [0, 0, 0, 1]
-        pc.cell = 1
-        beaconPieces.set(ord.id, pc)
+    if (activeOrders.length || beaconPieces.size) {
+      activeDropIds.clear()
+      for (const ord of activeOrders) {
+        if (ord.status !== 'in_transit') continue
+        activeDropIds.add(ord.id)
+        if (!beaconPieces.has(ord.id)) {
+          const pc = opts.pieces.add(dropoffBeaconBorn(), true)
+          const gy = opts.land.ground_at(Math.round(ord.dropoff.x * M), Math.round(ord.dropoff.z * M))
+          pc.pos = [ord.dropoff.x * M, gy, ord.dropoff.z * M]
+          pc.rot = [0, 0, 0, 1]
+          pc.cell = 1
+          beaconPieces.set(ord.id, pc)
+        }
       }
-    }
-    for (const [id, pc] of beaconPieces) {
-      if (!activeDropIds.has(id)) { pc.destroy(); beaconPieces.delete(id) }
+      for (const [id, pc] of beaconPieces) {
+        if (!activeDropIds.has(id)) { pc.destroy(); beaconPieces.delete(id) }
+      }
     }
 
     // Stream parked courier scooters at nearby hangout spots

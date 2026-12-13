@@ -1369,7 +1369,7 @@ export function playHud(o: {
   } catch { /* unreadable pref starts fresh */ }
   const saveDid = () => { try { save.prefs.setItem(CUES_PREF, JSON.stringify(did)) } catch { /* not kept */ } }
   let wasOn = true, wasCanopy = false, flyingSince = 0, afootMs = 0, offSince = 0
-  let lastKitScan = -Infinity, wasRiding = false, wasDriving = false, wasShooter = false, wasReloadVis = false, kitPending = false, touchDecorated = false
+  let lastKitScan = -Infinity, lastElProbe = -Infinity, wasRiding = false, wasDriving = false, wasShooter = false, wasReloadVis = false, kitPending = false, touchDecorated = false
   let lastHeldKey = ''
   let askEl: HTMLElement | null = null
   let reloadEl: HTMLElement | null = null
@@ -1438,16 +1438,21 @@ export function playHud(o: {
     // Scan immediately on state transitions or while a batched vehicle mount is draining; otherwise poll at ~0.7 Hz
     // so steady-state traversal avoids frequent querySelectorAll + offsetWidth layout reads.
     if (o.ui.kit) {
-      if (!askEl || !askEl.isConnected) askEl = document.getElementById('ask')
-      if (!reloadEl || !reloadEl.isConnected) reloadEl = root.querySelector<HTMLElement>('.act .reload')
-      const askOpen = !!askEl?.classList.contains('open')
       const riding = html.classList.contains('riding')
       const driving = riding && html.classList.contains('driving')
       const shooterActive = html.classList.contains('shooter-hud')
-      const reloadVis = Boolean(reloadEl && !reloadEl.hidden)
-      if (!driveEl || !driveEl.isConnected) driveEl = root.querySelector<HTMLElement>('.act .drive')
-      const driveVis = Boolean(driveEl && !driveEl.hidden)
-      const stateChanged = askOpen !== askWasOpen || riding !== wasRiding || driving !== wasDriving || shooterActive !== wasShooter || reloadVis !== wasReloadVis || driveVis !== wasDriveVis || touch !== lastTouch
+      const modeChanged = riding !== wasRiding || driving !== wasDriving || shooterActive !== wasShooter || touch !== lastTouch
+      const probeMissing = modeChanged || now - lastElProbe >= 400
+      if (probeMissing) {
+        lastElProbe = now
+        if (!askEl || !askEl.isConnected) askEl = document.getElementById('ask')
+        if (!reloadEl || !reloadEl.isConnected) reloadEl = root.querySelector<HTMLElement>('.act .reload')
+        if (!driveEl || !driveEl.isConnected) driveEl = root.querySelector<HTMLElement>('.act .drive')
+      }
+      const askOpen = !!askEl?.classList.contains('open')
+      const reloadVis = Boolean(reloadEl && reloadEl.isConnected && !reloadEl.hidden)
+      const driveVis = Boolean(driveEl && driveEl.isConnected && !driveEl.hidden)
+      const stateChanged = askOpen !== askWasOpen || modeChanged || reloadVis !== wasReloadVis || driveVis !== wasDriveVis
       if (stateChanged || kitPending || now - lastKitScan >= 1500) {
         lastKitScan = now
         kitPending = false

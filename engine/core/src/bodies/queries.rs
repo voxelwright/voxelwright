@@ -1542,7 +1542,73 @@ impl Ground {
                 }
             }
 
-            if !bay_on && !self.sector_edits.contains_key(&key) {
+            if bay_on {
+                if let Some(kept) = self.kept.get_mut(&key) {
+                    self.asked = self.asked.wrapping_add(1);
+                    kept.1 = self.asked;
+                    match &kept.0 {
+                        Kept::Same(k) => {
+                            if !matches!(material(*k), 0 | WATER | GLASS | LEAVES) {
+                                return false;
+                            }
+                            if (ex >> 6) == key[0] && (ey >> 6) == key[1] && (ez >> 6) == key[2] {
+                                return true;
+                            }
+                            while steps < max_steps && (ix >> 6) == key[0] && (iy >> 6) == key[1] && (iz >> 6) == key[2] {
+                                if step_dda(
+                                    &mut ix, &mut iy, &mut iz,
+                                    ex, ey, ez,
+                                    step_x, step_y, step_z,
+                                    t_delta_x, t_delta_y, t_delta_z,
+                                    &mut t_max_x, &mut t_max_y, &mut t_max_z,
+                                ) {
+                                    return true;
+                                }
+                                steps += 1;
+                            }
+                            continue;
+                        }
+                        Kept::Cells(cells) => {
+                            while steps < max_steps && (ix >> 6) == key[0] && (iy >> 6) == key[1] && (iz >> 6) == key[2] {
+                                let k = cells[at((ix & 63) as usize, (iy & 63) as usize, (iz & 63) as usize)];
+                                if !matches!(material(k), 0 | WATER | GLASS | LEAVES) {
+                                    return false;
+                                }
+                                if step_dda(
+                                    &mut ix, &mut iy, &mut iz,
+                                    ex, ey, ez,
+                                    step_x, step_y, step_z,
+                                    t_delta_x, t_delta_y, t_delta_z,
+                                    &mut t_max_x, &mut t_max_y, &mut t_max_z,
+                                ) {
+                                    return true;
+                                }
+                                steps += 1;
+                            }
+                            continue;
+                        }
+                    }
+                }
+                if !self.sector_edits.contains_key(&key) {
+                    while steps < max_steps && (ix >> 6) == key[0] && (iy >> 6) == key[1] && (iz >> 6) == key[2] {
+                        let k = crate::bay::kind_single(ix, iy, iz);
+                        if !matches!(material(k), 0 | WATER | GLASS | LEAVES) {
+                            return false;
+                        }
+                        if step_dda(
+                            &mut ix, &mut iy, &mut iz,
+                            ex, ey, ez,
+                            step_x, step_y, step_z,
+                            t_delta_x, t_delta_y, t_delta_z,
+                            &mut t_max_x, &mut t_max_y, &mut t_max_z,
+                        ) {
+                            return true;
+                        }
+                        steps += 1;
+                    }
+                    continue;
+                }
+            } else if !self.sector_edits.contains_key(&key) {
                 let (first, last) = city::span(key[0], key[2], 0);
                 if key[1] > last {
                     if (ex >> 6) == key[0] && (ey >> 6) == key[1] && (ez >> 6) == key[2] {
@@ -1568,7 +1634,12 @@ impl Ground {
             }
 
             while steps < max_steps && (ix >> 6) == key[0] && (iy >> 6) == key[1] && (iz >> 6) == key[2] {
-                if self.solid_no_alloc(ix, iy, iz) {
+                if bay_on {
+                    let k = self.kind_no_alloc(ix, iy, iz);
+                    if !matches!(material(k), 0 | WATER | GLASS | LEAVES) {
+                        return false;
+                    }
+                } else if self.solid_no_alloc(ix, iy, iz) {
                     let k = self.kind_no_alloc(ix, iy, iz);
                     if !matches!(material(k), 0 | WATER | GLASS | LEAVES) {
                         return false;
@@ -1588,12 +1659,237 @@ impl Ground {
         }
         true
     }
+
+    #[inline]
+    fn eye_stands(&mut self, x: i32, y: i32, z: i32) -> bool {
+        let m = material(self.kind_no_alloc(x, y, z));
+        m != 0 && m != WATER && m != LEAVES
+    }
+
+    /// Single-call camera clearance ray matching `engine/page/eye.ts` `clearWay`:
+    /// marches from `head` along `off` (`CLEAR = 3`, step `0.85` cells, deduplicating integer cells),
+    /// then pulls back until all 6 axis neighbors at ±2 cells are clear (treating air, water, and leaves as passable).
+    pub fn world_clear_way(&mut self, head: [f64; 3], off: [f64; 3]) -> f64 {
+        let [hx, hy, hz] = head;
+        let [ox, oy, oz] = off;
+        if !hx.is_finite()
+            || !hy.is_finite()
+            || !hz.is_finite()
+            || !ox.is_finite()
+            || !oy.is_finite()
+            || !oz.is_finite()
+        {
+            return 1.0;
+        }
+        const CLEAR: f64 = 3.0;
+        let far = (ox * ox + oy * oy + oz * oz).sqrt();
+        let mut free = 1.0f64;
+        if far > 0.0 {
+            let inv_far = 1.0 / far;
+            let (ux, uy, uz) = (ox * inv_far, oy * inv_far, oz * inv_far);
+            let mut last_x = i32::MAX;
+            let mut last_y = i32::MAX;
+            let mut last_z = i32::MAX;
+            let mut s = 1.0f64;
+            let end = (far + CLEAR).min(4096.0);
+            while s <= end {
+                let ix = (hx + ux * s).floor() as i32;
+                let iy = (hy + uy * s).floor() as i32;
+                let iz = (hz + uz * s).floor() as i32;
+                if ix != last_x || iy != last_y || iz != last_z {
+                    last_x = ix;
+                    last_y = iy;
+                    last_z = iz;
+                    if self.eye_stands(ix, iy, iz) {
+                        free = (s - CLEAR).max(0.0) * inv_far;
+                        break;
+                    }
+                }
+                s += 0.85;
+            }
+            let mut guard = 0i32;
+            while free > 0.0 && guard < 4096 {
+                guard += 1;
+                let x = hx + ox * free;
+                let y = hy + oy * free;
+                let z = hz + oz * free;
+                let fx = x.floor() as i32;
+                let fy = y.floor() as i32;
+                let fz = z.floor() as i32;
+                let blocked = self.eye_stands(fx + 2, fy, fz)
+                    || self.eye_stands(fx - 2, fy, fz)
+                    || self.eye_stands(fx, fy + 2, fz)
+                    || self.eye_stands(fx, fy - 2, fz)
+                    || self.eye_stands(fx, fy, fz + 2)
+                    || self.eye_stands(fx, fy, fz - 2);
+                if !blocked {
+                    break;
+                }
+                free = (free - inv_far).max(0.0);
+            }
+        }
+        free
+    }
+
+    /// Single-call axis-aligned voxel raycast for vehicle acoustics (`engine/page/sound/vehicle-probe.ts`).
+    /// Marches from `(sx, sy, sz)` along `axis` (`0=x, 1=y, 2=z`) by `step` (`±1`) for `1..=max_cells` cells.
+    /// Returns `(material << 16) | cell` for the first non-air cell (`material = kind & 15 != 0`), or `0` if clear.
+    pub fn world_axis_hit(&mut self, sx: i32, sy: i32, sz: i32, axis: i32, step: i32, max_cells: i32) -> u32 {
+        if (step != 1 && step != -1) || max_cells <= 0 || !(0..=2).contains(&axis) {
+            return 0;
+        }
+        let max_cells = max_cells.min(512);
+        let bay_on = crate::bay::on();
+        let (mut x, mut y, mut z) = (sx, sy, sz);
+        match axis {
+            0 => x += step,
+            1 => y += step,
+            _ => z += step,
+        }
+        let mut cell = 1i32;
+        while cell <= max_cells {
+            let key = [x >> 6, y >> 6, z >> 6];
+            let local = match axis {
+                0 => x & 63,
+                1 => y & 63,
+                _ => z & 63,
+            };
+            let rem_in_sector = if step > 0 { 64 - local } else { local + 1 };
+            let span = rem_in_sector.min(max_cells - cell + 1);
+            let cached_slot = if key == self.last.0 {
+                Some(self.last.1 as usize)
+            } else if let Some(&s) = self.sectors.get(&key) {
+                self.asked = self.asked.wrapping_add(1);
+                self.sector_stamps[s as usize] = self.asked;
+                self.last = (key, s);
+                Some(s as usize)
+            } else {
+                None
+            };
+            if let Some(slot) = cached_slot {
+                match &self.slots[slot] {
+                    Sector::Air => {
+                        cell += span;
+                        match axis {
+                            0 => x += step * span,
+                            1 => y += step * span,
+                            _ => z += step * span,
+                        }
+                        continue;
+                    }
+                    Sector::Solid => {
+                        for _ in 0..span {
+                            let m = material(self.kind_no_alloc(x, y, z));
+                            if m != 0 {
+                                return ((m as u32) << 16) | (cell as u32);
+                            }
+                            cell += 1;
+                            match axis {
+                                0 => x += step,
+                                1 => y += step,
+                                _ => z += step,
+                            }
+                        }
+                        continue;
+                    }
+                    Sector::Bits(..) => {
+                        for _ in 0..span {
+                            let is_solid = match &self.slots[slot] {
+                                Sector::Bits(bits, _, _) => {
+                                    let i = at((x & 63) as usize, (y & 63) as usize, (z & 63) as usize);
+                                    bits[i >> 6] >> (i & 63) & 1 != 0
+                                }
+                                _ => false,
+                            };
+                            if is_solid {
+                                let m = material(self.kind_no_alloc(x, y, z));
+                                if m != 0 {
+                                    return ((m as u32) << 16) | (cell as u32);
+                                }
+                            }
+                            cell += 1;
+                            match axis {
+                                0 => x += step,
+                                1 => y += step,
+                                _ => z += step,
+                            }
+                        }
+                        continue;
+                    }
+                }
+            }
+            if bay_on {
+                if let Some(kept) = self.kept.get_mut(&key) {
+                    self.asked = self.asked.wrapping_add(1);
+                    kept.1 = self.asked;
+                    match &kept.0 {
+                        Kept::Same(k) => {
+                            let m = material(*k);
+                            if m != 0 {
+                                return ((m as u32) << 16) | (cell as u32);
+                            }
+                            cell += span;
+                            match axis {
+                                0 => x += step * span,
+                                1 => y += step * span,
+                                _ => z += step * span,
+                            }
+                            continue;
+                        }
+                        Kept::Cells(cells) => {
+                            for _ in 0..span {
+                                let m = material(cells[at((x & 63) as usize, (y & 63) as usize, (z & 63) as usize)]);
+                                if m != 0 {
+                                    return ((m as u32) << 16) | (cell as u32);
+                                }
+                                cell += 1;
+                                match axis {
+                                    0 => x += step,
+                                    1 => y += step,
+                                    _ => z += step,
+                                }
+                            }
+                            continue;
+                        }
+                    }
+                }
+                if !self.sector_edits.contains_key(&key) {
+                    for _ in 0..span {
+                        let m = material(crate::bay::kind_single(x, y, z));
+                        if m != 0 {
+                            return ((m as u32) << 16) | (cell as u32);
+                        }
+                        cell += 1;
+                        match axis {
+                            0 => x += step,
+                            1 => y += step,
+                            _ => z += step,
+                        }
+                    }
+                    continue;
+                }
+            }
+            for _ in 0..span {
+                let m = material(self.kind_no_alloc(x, y, z));
+                if m != 0 {
+                    return ((m as u32) << 16) | (cell as u32);
+                }
+                cell += 1;
+                match axis {
+                    0 => x += step,
+                    1 => y += step,
+                    _ => z += step,
+                }
+            }
+        }
+        0
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::kinds::{CONCRETE, GLASS, LEAVES, OWN, WATER, kind};
+    use crate::kinds::{BRICK, CONCRETE, GLASS, LEAVES, OWN, WATER, kind};
 
     #[test]
     fn world_los_distinguishes_clear_transparent_and_opaque_walls() {
@@ -1616,5 +1912,103 @@ mod tests {
             !ground.world_los([100.5, y as f32 + 0.5, 100.5], [140.5, y as f32 + 0.5, 100.5]),
             "concrete wall must block world_los"
         );
+    }
+
+    #[test]
+    fn world_clear_way_matches_eye_clearance_rules() {
+        let mut ground = Ground::new();
+        let gy = city::ground(100, 100);
+        let y = gy + 40;
+        // Open sky: full clearance.
+        assert_eq!(ground.world_clear_way([100.5, y as f64 + 0.5, 100.5], [40.0, 0.0, 0.0]), 1.0);
+        // Water and leaves do not block the eye.
+        ground.push(Edit::Runs(vec![Run { x0: 112, x1: 114, y, z: 100, kind: kind(WATER, OWN) }]), false, None);
+        ground.push(Edit::Runs(vec![Run { x0: 118, x1: 120, y, z: 100, kind: kind(LEAVES, OWN) }]), false, None);
+        assert_eq!(ground.world_clear_way([100.5, y as f64 + 0.5, 100.5], [40.0, 0.0, 0.0]), 1.0);
+        // Solid concrete wall at x=120 pulls the eye back before x=118 (CLEAR=3 and ±2 neighbor clearance).
+        ground.push(Edit::Runs(vec![Run { x0: 120, x1: 121, y, z: 100, kind: kind(CONCRETE, OWN) }]), false, None);
+        let free = ground.world_clear_way([100.5, y as f64 + 0.5, 100.5], [40.0, 0.0, 0.0]);
+        assert!(free > 0.35 && free < 0.46, "expected pullback before wall at x=120, got {free}");
+        // Non-finite inputs return 1.0 cleanly.
+        assert_eq!(ground.world_clear_way([f64::NAN, y as f64, 100.0], [40.0, 0.0, 0.0]), 1.0);
+    }
+
+    #[test]
+    fn world_axis_hit_finds_first_non_air_material_and_distance() {
+        let mut ground = Ground::new();
+        let gy = city::ground(100, 100);
+        let y = gy + 40;
+        assert_eq!(ground.world_axis_hit(100, y, 100, 0, 1, 60), 0);
+        ground.push(Edit::Runs(vec![Run { x0: 135, x1: 136, y, z: 100, kind: kind(BRICK, OWN) }]), false, None);
+        let hit = ground.world_axis_hit(100, y, 100, 0, 1, 60);
+        assert_eq!(hit >> 16, BRICK as u32);
+        assert_eq!(hit & 0xffff, 35);
+        // Negative axis direction also matches exact cell distance.
+        let rev = ground.world_axis_hit(150, y, 100, 0, -1, 60);
+        assert_eq!(rev >> 16, BRICK as u32);
+        assert_eq!(rev & 0xffff, 15);
+    }
+
+    #[test]
+    fn bay_mode_world_los_and_axis_hit_cover_kept_unedited_and_edited_sectors() {
+        struct BayGuard;
+        impl Drop for BayGuard {
+            fn drop(&mut self) {
+                crate::bay::clear();
+            }
+        }
+        crate::bay::clear();
+        let _guard = BayGuard;
+        let mut bytes = Vec::new();
+        for w in [
+            0x3159_4142i32, 0, 0, 1000, 10, 101, 0, 0, 5, 201, 0, 0, 0, 0, 0, 0,
+        ] {
+            bytes.extend(w.to_le_bytes());
+        }
+        for size in [101usize, 201usize] {
+            for _ in 0..size * size {
+                bytes.extend(20i16.to_le_bytes());
+            }
+        }
+        bytes.resize(bytes.len() + 2 * 201 * 201, 0);
+        let ptr = crate::bay::room(bytes.len());
+        // SAFETY: `bay::room` reserves `bytes.len()` writable bytes in the thread-local staging buffer.
+        unsafe {
+            std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr, bytes.len());
+        }
+        assert!(crate::bay::load() > 0, "synthetic Bay pack must load");
+        assert!(crate::bay::on());
+
+        let mut ground = Ground::new();
+        let y = 70; // sector y=1 (64..127), open air well above ground at y=20.
+
+        // 1. Unedited Bay sectors (bay::kind_single path): open air is clear, downward ray hits ground at y=20.
+        assert!(ground.world_los([10.5, y as f32 + 0.5, 10.5], [180.5, y as f32 + 0.5, 10.5]));
+        assert_eq!(ground.world_axis_hit(10, y, 10, 0, 1, 170), 0);
+        let hit_down = ground.world_axis_hit(10, 35, 10, 1, -1, 30);
+        assert_eq!(hit_down & 0xffff, 15, "downward ray from y=35 hits Bay ground at y=20 (distance 15)");
+
+        // 2. Kept::Same(0) sector ([0, 1, 0]) + Kept::Cells sector ([1, 1, 0] with glass) + unkept edited sector ([2, 1, 0] with brick).
+        ground.keep([0, 1, 0]);
+        ground.push(Edit::Runs(vec![Run { x0: 80, x1: 81, y, z: 10, kind: kind(GLASS, OWN) }]), false, None);
+        ground.keep([1, 1, 0]);
+        ground.push(Edit::Runs(vec![Run { x0: 150, x1: 151, y, z: 10, kind: kind(BRICK, OWN) }]), false, None);
+
+        // LOS passes Kept::Same(0) -> Kept::Cells(glass) -> stops at unkept edited brick wall at x=150.
+        assert!(ground.world_los([10.5, y as f32 + 0.5, 10.5], [140.5, y as f32 + 0.5, 10.5]));
+        assert!(!ground.world_los([10.5, y as f32 + 0.5, 10.5], [160.5, y as f32 + 0.5, 10.5]));
+
+        // world_axis_hit skips Kept::Same(0) and hits glass at x=80 (dist=70) going +x.
+        let hit_glass = ground.world_axis_hit(10, y, 10, 0, 1, 120);
+        assert_eq!(hit_glass >> 16, GLASS as u32);
+        assert_eq!(hit_glass & 0xffff, 70);
+
+        // Starting past glass at x=100, hits unkept edited brick at x=150 (dist=50), and from x=170 going -x hits at dist=20.
+        let hit_brick = ground.world_axis_hit(100, y, 10, 0, 1, 80);
+        assert_eq!(hit_brick >> 16, BRICK as u32);
+        assert_eq!(hit_brick & 0xffff, 50);
+        let hit_brick_rev = ground.world_axis_hit(170, y, 10, 0, -1, 80);
+        assert_eq!(hit_brick_rev >> 16, BRICK as u32);
+        assert_eq!(hit_brick_rev & 0xffff, 20);
     }
 }

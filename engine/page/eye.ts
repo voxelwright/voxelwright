@@ -3,8 +3,25 @@
 /** How near what stands the eye comes (cells). */
 const CLEAR = 3
 
+/** Fast single-call camera clearance ray (`core.world_clear_way`), matching `clearWay` in one Wasm call. */
+export type ClearWayFast = (hx: number, hy: number, hz: number, ox: number, oy: number, oz: number) => number
+
+export type StandsFn = ((x: number, y: number, z: number) => boolean) & {
+  readonly clearWayFast?: ClearWayFast
+}
+
 /** What the eye cannot be in or see through: all that stands but water and leaves. */
-export const standsBy = (kind: ((x: number, y: number, z: number) => number) | undefined) => (x: number, y: number, z: number) => { const k = (kind?.(Math.floor(x), Math.floor(y), Math.floor(z)) ?? 0) & 15; return k !== 0 && k !== 5 && k !== 13 }
+export const standsBy = (
+  kind: ((x: number, y: number, z: number) => number) | undefined,
+  clearWayFast?: ClearWayFast,
+): StandsFn => {
+  const fn = ((x: number, y: number, z: number) => {
+    const k = (kind?.(Math.floor(x), Math.floor(y), Math.floor(z)) ?? 0) & 15
+    return k !== 0 && k !== 5 && k !== 13
+  }) as StandsFn & { clearWayFast?: ClearWayFast }
+  if (clearWayFast) fn.clearWayFast = clearWayFast
+  return fn
+}
 /**
  * How much of the way from a head out to where the eye would ride is clear (0 to 1): the eye on foot and the eye
  * that rides are both kept out of what stands by this. From the head out to where the eye would be (and a little
@@ -12,7 +29,12 @@ export const standsBy = (kind: ((x: number, y: number, z: number) => number) | u
  * nothing stands close beside where that leaves it (a wall met at a slant was a cell from the eye, and the
  * picture's near edge cut into it). With no room at all it is 0: the eye is at the head.
  */
-export function clearWay(stands: (x: number, y: number, z: number) => boolean, head: readonly number[], off: readonly number[]): number {
+export function clearWay(stands: StandsFn, head: readonly number[], off: readonly number[]): number {
+  const fast = stands.clearWayFast
+  if (fast) {
+    const res = fast(head[0], head[1], head[2], off[0], off[1], off[2])
+    if (res >= 0) return res
+  }
   const hx = head[0], hy = head[1], hz = head[2]
   const ox = off[0], oy = off[1], oz = off[2]
   const far = Math.hypot(ox, oy, oz)

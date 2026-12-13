@@ -51,7 +51,7 @@ export type Core = DisplayCore & CoreSubset<
   | 'world_road_step' | 'world_road_top' | 'surface4_at' | 'bay_bridge_y' | 'bay_tunnel_y'
   | 'world_edit_transient' | 'world_retire_edits' | 'world_set_focus' | 'world_podium'
   | 'world_memory_budget' | 'world_budget' | 'world_regrow' | 'core_mem_stat'
-  | 'world_solid' | 'world_stops' | 'world_solid_box' | 'world_under' | 'rubble_tile'
+  | 'world_solid' | 'world_stops' | 'world_solid_box' | 'world_under' | 'world_clear_way' | 'world_axis_hit' | 'rubble_tile'
 >
 
 /** Live Tier 2 simulation hooks wired into `frame()`, `updateLocalLights()`, and `startSound()` once loaded. */

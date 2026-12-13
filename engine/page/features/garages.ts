@@ -122,13 +122,62 @@ let leaveInput: (() => void) | null = null
 let ui: GarageUi | null = null
 let work: Service<Thing> | null = null
 let sites: GarageSite[] = []
-/** The walk-in shops (delivery.ts `hasStoreInterior`) a bay keeps out of, once the places data is in, and when it was last asked for (seconds). */
+/** The walk-in shops (delivery.ts `hasStoreInterior`) a bay keeps out of, indexed into 64 m buckets once places data arrives. */
 let walkIns: StorePlaceMeta[] | null = null
+const WALKIN_BUCKET = 64
+let walkInGrid: Map<number, StorePlaceMeta[]> | null = null
 let placesAsked = -Infinity
-/** Each open garage's bay once measured (null: its building cannot hold one), and the edit that cut it. */
+/** Each open garage's bay once measured (null: its building cannot hold one), cached bayEdit, and the edit seq that cut it. */
 const fitted = new Map<string, Bay | null>()
+const cachedBayEdits = new Map<string, { mack: boolean; edit: Edit }>()
 const cut = new Map<string, number>()
 let bays: Bay[] = []
+let baysDirty = true
+let lastCutScanX = -1e9, lastCutScanZ = -1e9, lastCutScanS = -Infinity, cutWorkPending = false
+const walkInNeighborsScratch: StorePlaceMeta[] = []
+
+function walkInBucketKey(gx: number, gz: number): number {
+  return gx * 131072 + gz
+}
+function buildWalkInGrid(list: readonly StorePlaceMeta[]): Map<number, StorePlaceMeta[]> {
+  const grid = new Map<number, StorePlaceMeta[]>()
+  for (let i = 0; i < list.length; i++) {
+    const w = list[i]
+    const k = walkInBucketKey(Math.floor(w.x / WALKIN_BUCKET), Math.floor(w.z / WALKIN_BUCKET))
+    let bucket = grid.get(k)
+    if (!bucket) grid.set(k, (bucket = []))
+    bucket.push(w)
+  }
+  return grid
+}
+function walkInsNear(xM: number, zM: number, radiusM = 52): readonly StorePlaceMeta[] {
+  walkInNeighborsScratch.length = 0
+  if (!walkInGrid) return walkInNeighborsScratch
+  const gx0 = Math.floor((xM - radiusM) / WALKIN_BUCKET), gx1 = Math.floor((xM + radiusM) / WALKIN_BUCKET)
+  const gz0 = Math.floor((zM - radiusM) / WALKIN_BUCKET), gz1 = Math.floor((zM + radiusM) / WALKIN_BUCKET)
+  const r2 = radiusM * radiusM
+  for (let gx = gx0; gx <= gx1; gx++) {
+    for (let gz = gz0; gz <= gz1; gz++) {
+      const bucket = walkInGrid.get(walkInBucketKey(gx, gz))
+      if (!bucket) continue
+      for (let i = 0; i < bucket.length; i++) {
+        const w = bucket[i]
+        const dx = w.x - xM, dz = w.z - zM
+        if (dx * dx + dz * dz < r2) walkInNeighborsScratch.push(w)
+      }
+    }
+  }
+  return walkInNeighborsScratch
+}
+function syncBaysList(): void {
+  if (!baysDirty) return
+  baysDirty = false
+  bays.length = 0
+  for (let i = 0; i < sites.length; i++) {
+    const b = fitted.get(sites[i].id)
+    if (b && cut.has(b.site.id)) bays.push(b)
+  }
+}
 let delivery: 'none' | 'going' | 'done' = 'none'
 let deliveredNow = false
 let toro: Thing | null = null
@@ -175,26 +224,89 @@ function onFlank(at: readonly number[], front: readonly number[], along: number,
 const site = (id: string) => GARAGES.find((g) => g.id === id) ?? null
 
 function cutBays(o: GaragesInit, at: readonly number[] | null, seconds: number) {
-  for (const s of sites) {
-    if (at && Math.hypot(s.x - at[0] / M, s.z - at[2] / M) > CUT_NEAR) continue
-    let bay = fitted.get(s.id)
+  const atX = at ? at[0] / M : null
+  const atZ = at ? at[2] / M : null
+  // Skip scanning all 82 sites on steady frames where the eye barely moved and no garage work is queued.
+  if (atX !== null && atZ !== null && !cutWorkPending && !baysDirty && seconds - lastCutScanS < 0.25 && Math.hypot(atX - lastCutScanX, atZ - lastCutScanZ) < 6) {
+    return
+  }
+  if (atX !== null && atZ !== null) { lastCutScanX = atX; lastCutScanZ = atZ }
+  lastCutScanS = seconds
+  // Amortize garage fitting/cutting to at most 1 heavy operation per frame (nearest first),
+  // eliminating multi-garage 100+ ms laps.steer spikes when entering dense Mission/SoMa corridors (#1599).
+  let bestSite: GarageSite | null = null
+  let bestDist2 = Infinity
+  let bestKind: 'fit' | 'lay' | null = null
+  let pendingCount = 0
+  const nearR2 = CUT_NEAR * CUT_NEAR
+  for (let i = 0; i < sites.length; i++) {
+    const s = sites[i]
+    let d2 = 0
+    if (atX !== null && atZ !== null) {
+      const dx = s.x - atX, dz = s.z - atZ
+      d2 = dx * dx + dz * dz
+      if (d2 > nearR2) continue
+    }
+    const bay = fitted.get(s.id)
     if (bay === undefined) {
       if (!walkIns) {
         // (Asked again every few seconds until the places data is in: it is fetched once, after the first picture.)
-        if (seconds - placesAsked > 4) { placesAsked = seconds; void o.places().then((p) => { if (p && !walkIns) walkIns = p.shops.filter((shop) => hasStoreInterior(shop.c)).map((shop) => rawShopToMeta(shop, p)) }) }
+        if (seconds - placesAsked > 4) {
+          placesAsked = seconds
+          void o.places().then((p) => {
+            if (p && !walkIns) {
+              walkIns = p.shops.filter((shop) => hasStoreInterior(shop.c)).map((shop) => rawShopToMeta(shop, p))
+              walkInGrid = buildWalkInGrid(walkIns)
+              cutWorkPending = true
+            }
+          })
+        }
+        syncBaysList()
         return
       }
       if (!o.ready(s.x, s.z)) continue
-      bay = fitBay(s, o.land, walkIns.filter((w) => Math.hypot(w.x - s.x, w.z - s.z) < 52))
-      fitted.set(s.id, bay)
-      // (test/sf-garage-doors.mjs finds a bay for every garage in the release's tiles: one that is not found here is not pinned.)
-      if (!bay) { console.warn(`garage ${s.id} (${s.name}): its building holds no bay`); markers = markers.filter((m) => m.name !== s.name || m.x !== s.x) }
+      pendingCount++
+      if (d2 < bestDist2) { bestDist2 = d2; bestSite = s; bestKind = 'fit' }
+      continue
     }
     if (!bay) continue
     const was = cut.get(s.id)
-    if (was === undefined || !o.retained(was)) cut.set(s.id, o.lay(bayEdit(bay, !!toro && s.id === DELIVERY_GARAGE)))
+    if (was === undefined || !o.retained(was)) {
+      pendingCount++
+      if (d2 < bestDist2) { bestDist2 = d2; bestSite = s; bestKind = 'lay' }
+    }
   }
-  bays = sites.map((s) => fitted.get(s.id)).filter((b): b is Bay => !!b && cut.has(b.site.id))
+  if (bestSite && bestKind === 'fit') {
+    const bay = fitBay(bestSite, o.land, walkInsNear(bestSite.x, bestSite.z, 52))
+    fitted.set(bestSite.id, bay)
+    if (!bay) {
+      console.warn(`garage ${bestSite.id} (${bestSite.name}): its building holds no bay`)
+      markers = markers.filter((m) => m.name !== bestSite!.name || m.x !== bestSite!.x)
+    } else {
+      const mack = !!toro && bestSite.id === DELIVERY_GARAGE
+      let cached = cachedBayEdits.get(bestSite.id)
+      if (!cached || cached.mack !== mack) {
+        cached = { mack, edit: bayEdit(bay, mack) }
+        cachedBayEdits.set(bestSite.id, cached)
+      }
+      cut.set(bestSite.id, o.lay(cached.edit))
+      baysDirty = true
+    }
+  } else if (bestSite && bestKind === 'lay') {
+    const bay = fitted.get(bestSite.id)
+    if (bay) {
+      const mack = !!toro && bestSite.id === DELIVERY_GARAGE
+      let cached = cachedBayEdits.get(bestSite.id)
+      if (!cached || cached.mack !== mack) {
+        cached = { mack, edit: bayEdit(bay, mack) }
+        cachedBayEdits.set(bestSite.id, cached)
+      }
+      cut.set(bestSite.id, o.lay(cached.edit))
+      baysDirty = true
+    }
+  }
+  cutWorkPending = pendingCount > 1
+  syncBaysList()
 }
 
 function takeEye(o: GaragesInit, on: boolean) {
@@ -334,7 +446,7 @@ export const garagesFeature: GaragesFeature = {
     deliveryId++
     delivery = 'going'
     toro = car ?? null
-    if (toro) cut.delete(DELIVERY_GARAGE)
+    if (toro) { cut.delete(DELIVERY_GARAGE); cachedBayEdits.delete(DELIVERY_GARAGE); baysDirty = true; cutWorkPending = true }
     routed = false
     routeAsked = -Infinity
     ui?.goal(toro ? null : { title: 'Deliver the K3', sub: `${s.name}, ${s.street}` })
@@ -366,7 +478,11 @@ export const garagesFeature: GaragesFeature = {
   reset() {
     work?.cancel()
     cut.clear()
-    bays = []
+    cachedBayEdits.clear()
+    bays.length = 0
+    baysDirty = true
+    cutWorkPending = true
+    lastCutScanS = -Infinity
   },
   onTick(dt, frame) {
     const o = init
@@ -428,7 +544,7 @@ export const garagesFeature: GaragesFeature = {
     ui?.destroy()
     if (shotOn && init) { lensBack(init); init.shot(null) }
     ui = null; work = null; init = null; shotOn = false
-    fitted.clear(); cut.clear(); bays = []; sites = []; markers = []; walkIns = null; placesAsked = -Infinity
+    fitted.clear(); cachedBayEdits.clear(); cut.clear(); bays = []; baysDirty = true; cutWorkPending = false; lastCutScanS = -Infinity; lastCutScanX = -1e9; lastCutScanZ = -1e9; sites = []; markers = []; walkIns = null; walkInGrid = null; placesAsked = -Infinity
     delivery = 'none'; toro = null; deliveredNow = false; routed = false; lastPhase = 'idle'; mechanic = null
   },
 }

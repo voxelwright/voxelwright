@@ -56,6 +56,8 @@ export interface Scene {
   entered?(): boolean
   /** What a cell is (the core's `world_kind`). */
   kind(x: number, y: number, z: number): number
+  /** Single-call Wasm axis raycast (`core.world_axis_hit`), optional fallback to `kind` loop. */
+  axisHit?: (sx: number, sy: number, sz: number, axis: number, step: number, maxCells: number) => number
   /** Whether the person at this page is currently riding a vehicle (suppresses walking footsteps). */
   riding?(): boolean
   /** Whether the listener is sitting inside an enclosed vehicle cabin (warms cabin acoustics and softens exterior weather). */
@@ -113,7 +115,7 @@ function listenRacing(mx: Mixer | undefined) {
 export function hearing(voice: Sound, scene: Scene, { music: withMusic, query, defaultStation }: { music: boolean; query?: URLSearchParams; defaultStation?: string }) {
   const music = withMusic ? conductor(voice) : null
   const radio = createRadio(voice, { ambient: music, query, defaultStation })
-  const probeVehicle = voice.vehicleAcoustics ? vehicleProbe(scene.kind) : null
+  const probeVehicle = voice.vehicleAcoustics ? vehicleProbe(scene.kind, scene.axisHit) : null
   let wasDriving = false, vehLooked = -9, vehYaw = NaN, vehCarYaw = NaN
   const vehSrc = [NaN, NaN, NaN], vehEye = [NaN, NaN, NaN]
   let vehPacket: Float32Array | null = null
