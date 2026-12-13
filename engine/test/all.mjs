@@ -107,6 +107,7 @@ let checks = [
   ['world-pillars', 'node', ['--test', 'test/world-pillars.mjs'], false, here, { noCore: true }],
   ['realm-looks-ui', 'node', ['--test', 'test/realm-looks-ui.mjs'], false, here, { noCore: true }],
   ['wgsl-dawn-check', 'node', ['test/wgsl-dawn-check.mjs'], true],
+  ['brickmap-spike', 'node', ['test/brickmap-spike.mjs'], true, here, { noCore: true }],
   ['reversed-z-depth', 'node', ['test/reversed-z-depth.mjs'], true],
   ['catenary-wires', 'node', ['test/catenary-wires.mjs'], true],
   ['sf-overlay-modules', 'node', ['--test', 'test/sf-overlay-modules.mjs'], false, here, { noCore: true }],

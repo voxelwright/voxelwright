@@ -3352,3 +3352,14 @@ not on the eye, done again for every pixel every frame.
   shadow), done again for every pixel every frame; shading it once in the surface's own space is a project
   (`performance/references/per-pixel-cost.md`). Fewer pixels is the upscaler's question. The edge rays (5.5 ms a
   megapixel) are the largest part untouched.
+
+## Brickmap R&D spike (#1498, `?brickmap=1`)
+
+Time-boxed prototype on a 1-block cross-sector SF showcase (`4 × 2 × 4 = 32` sectors, 25 active, 1,094,175 solid cells, 24,136 `4³` bricks; `engine/page/brickmap-spike.ts`, `brickmap-spike-wgsl.ts`, `brickmap-spike-scene.ts`, `engine/test/brickmap-spike.mjs`) comparing decoupled brickmaps against the `tree.rs` 64-tree layout on Intel Gen-12LP WebGPU (`1280 × 720`, interleaved paced A/B):
+
+- **Decoupled topology & 32-bit `SurfaceAttr`:** 16-byte `BrickTopo` (`occLo`, `occHi`, `attrRef`, `mipAttr`) with tiered `UNIFORM`/`PALETTE4`/`PALETTE16`/`DIRECT` attribute pool (RGB565 + 4b mat + 4b roughness + 3b metallic + 3b emissive + rubble/translucent). Brick modes: 13,500 uniform (56%), 5,766 pal4 (24%), 4,870 pal16 (20%), 0 direct. Facade colour RMSE: `0.00798` vs `0.05973` for 256-colour palette (**7.48× lower error**).
+- **VRAM / active sector:** `48.5 KiB` (`1,213.5 KiB` total: `1.5K` headers, `50.0K` mids, `192.5K` mutable brickTable, `377.1K` topo, `592.4K` deduped attrs) vs `32.8 KiB` (`820.0 KiB`, with mid leaf-sequence & kind dedup) for legacy 64-tree (`1.48×`). Cold/read-only sectors without the mutable `brickTable` drop to `40.8 KiB` (`1.24×`).
+- **Cross-sector GPU blast + incremental mip rebuild:** `r = 18` cells on 6-sector seam carved 4,633 voxels across 329 dirty bricks in **2.77 ms** GPU (+ `2.46 ms` readback) — verified bit-for-bit against CPU across all 24,136 bricks' 64-bit occupancy masks and exact dirty brick ID set — vs **28.92 ms** CPU full-sector rebuild (**10.5× faster**); `BMD1` delta packet (**5.16 KiB** vs **246.5 KiB** full-sector upload, **47.8× smaller**) applies end-to-end onto receiver `BrickTopo` with exact post-blast match.
+- **Area-averaged mips vs discrete `most()`:** **+3.81 dB** (`19.31` vs `15.51 dB`) mid-range and **+4.13 dB** (`23.86` vs `19.73 dB`) far-range PSNR against 4× SSAA ground truth.
+- **Raymarch (interleaved paced `1280 × 720`):** `19.86 / 19.38 / 18.62 ms/MP` vs legacy `20.33 / 20.48 / 19.70 ms/MP` (**0.95–0.98×**, 2–5% faster than legacy 64-tree).
+- **Go / No-Go for #1505 (`VoxelWorldSource`):** **GO on `brickmap-v1` wire/pack schema** with lazy mutable `brickTable` allocation for active/editable sectors and popcount-compact cold sectors.

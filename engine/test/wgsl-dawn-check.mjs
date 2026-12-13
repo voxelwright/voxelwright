@@ -65,7 +65,14 @@ try {
       import('/page/characters.ts'),
     ])
     const { STREET_FURNITURE_WGSL } = await import('/page/street-furniture-view.ts'), { STREET_SPARKS_WGSL } = await import('/page/street-sparks.ts')
+    const { BRICKMAP_EDIT_WGSL, BRICKMAP_MIP_WGSL, BRICKMAP_TRACE_WGSL, BRICKMAP_LEGACY_TRACE_WGSL, BRICKMAP_BLIT_WGSL } = await import('/page/brickmap-spike-wgsl.ts')
     const snippets = {
+      // #1498 Brickmap R&D spike shaders (compute edit, incremental mip rebuild, decoupled raymarch, legacy A/B trace, blit).
+      BRICKMAP_EDIT_WGSL,
+      BRICKMAP_MIP_WGSL,
+      BRICKMAP_TRACE_WGSL,
+      BRICKMAP_LEGACY_TRACE_WGSL,
+      BRICKMAP_BLIT_WGSL,
       // Street lamps, stop signs, poles and the sparks of a fallen one (#1450).
       STREET_FURNITURE_WGSL,
       STREET_SPARKS_WGSL,
