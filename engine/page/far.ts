@@ -38,7 +38,7 @@ import { mark, FAR_UPLOAD } from './pace-probe.ts'
 import { streamFar } from './stream-probe.ts'
 import { uploadFaces } from './far-upload.ts'
 import { LOCKERS, SLOTS } from './lockers.ts'
-import { DriveDetail, wantsFarDetail } from './far-stream.ts'
+import { DriveDetail, drivePackDistance, wantsFarDetail } from './far-stream.ts'
 import { streamPackName } from './stream-packs.ts'
 import { PACKS_ENABLED } from './pack.ts'
 import { farFetcher } from './far-fetch.ts'
@@ -1007,6 +1007,7 @@ export function prefetchAway(d: number, ex: number, ey: number, ez: number, dx: 
 }
 
 export interface FarWantSortItem {
+  driveDistance?: number
   band: number
   d: number
   seen: number
@@ -1035,6 +1036,7 @@ export function sortFarWants<T extends FarWantSortItem>(want: T[]): T[] {
     const visDiff = (a.seen > 0 ? 0 : 1) - (b.seen > 0 ? 0 : 1)
     if (visDiff) return visDiff
     if (a.band !== b.band) return a.band - b.band
+    if (a.band === 1 && a.driveDistance !== b.driveDistance) return (a.driveDistance ?? Infinity) - (b.driveDistance ?? Infinity)
     if (a.band === 0) {
       const hotDiff = b.packHot - a.packHot
       if (hotDiff) return hotDiff
@@ -2140,7 +2142,7 @@ export async function far(
     const shaded = sunBaked && activeMarch.sun.s ? sunBaked[0] * activeMarch.sun.s[0] + sunBaked[1] * activeMarch.sun.s[1] + sunBaked[2] * activeMarch.sun.s[2] > 0.999 : false
     const there = !!landing && Math.hypot(ex - landing.eye[0], ey - landing.eye[1], ez - landing.eye[2]) < LANDED
     const exact = there && Math.hypot(ex - landing!.eye[0], ey - landing!.eye[1], ez - landing!.eye[2]) < 10 && (self.cutAlone || (!!cutLook && sz[1] <= cutTall && view.tanHalf <= cutTan.y && view.tanHalf * aspect <= cutTan.x && view.forward[0] * cutLook[0] + view.forward[1] * cutLook[1] + view.forward[2] * cutLook[2] > 0.99999))
-    const want: { t: Tile; band: number; d: number; seen: number; bytes: number; packUrl: string | null; packHot: number }[] = []
+    const want: (FarWantSortItem & { t: Tile; bytes: number })[] = []
     cover.fill(0)
     let short = false
     let held = 0, heldBytes = 0, comingFaces = 0
@@ -2231,7 +2233,10 @@ export async function far(
         if (canFetch) {
           const pInfo = k <= 1 || k === C ? packUrlOf(t, k, t.recs[k]!) : null
           const packUrl = pInfo?.packUrl ?? null
-          want.push({ t, band: k === C ? -1 : k, d: dPre, seen, bytes: t.recs[k]?.bytes ?? 0, packUrl, packHot: packUrl && fetcher.hot(packUrl) ? 1 : 0 })
+          const driveDistance = driving && k === 1 && packs?.far1
+            ? drivePackDistance(t.x, t.z, packs.far1, size, ex, ez, view.forward[0], view.forward[2], reach)
+            : undefined
+          want.push({ t, driveDistance, band: k === C ? -1 : k, d: dPre, seen, bytes: t.recs[k]?.bytes ?? 0, packUrl, packHot: packUrl && fetcher.hot(packUrl) ? 1 : 0 })
         }
         if (k === C && first && (h === 'coming' || !t.fails[k])) short = true
       }

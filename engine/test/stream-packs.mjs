@@ -2,9 +2,12 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { spawnSync } from 'node:child_process'
-import { makePack, streamPacks } from '../sf/stream-packs.mjs'
+import { bundleHorizon, makePack, streamPacks } from '../sf/stream-packs.mjs'
 import { DriveDetail, wantsFarDetail } from '../page/far-stream.ts'
 import { streamGroups } from '../page/stream-packs.ts'
+
+const malformed = { levels: [], far: { tiles: { '0_0': [{ path: 'bad.far' }] } } }
+assert.throws(() => bundleHorizon(streamPacks(malformed), malformed), /Invalid horizon size/)
 
 const loose = process.argv.includes('--loose')
 const origin = 'https://example.test/'

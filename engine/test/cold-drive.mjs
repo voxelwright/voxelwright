@@ -1,8 +1,11 @@
-// Release object demand along a 60 mph drive. Hold an ideal immutable HTTP cache across both passes.
+// Replay the tile demand of a 60 mph drive through the release readers and service worker in Node.
 // No GPU, latency, upload stalls, or eviction discounts. Count whole packs including unrequested neighbours.
-import { DriveDetail, wantsFarDetail } from '../page/far-stream.ts'
+import { DriveDetail, drivePackDistance, wantsFarDetail } from '../page/far-stream.ts'
 import { boxAway, farVisibility, prefetchAway, sortFarWants } from '../page/far.ts'
-import { lookaheadOf } from '../page/bay.ts'
+import { loadSw } from '../../services/deploy/sw-fixture.mjs'
+import { decodesBrotli, fetchStored } from '../page/stored.ts'
+import { brotliDecoder } from '../page/brotli.ts'
+import { BUDGETS, lookaheadOf } from '../page/bay.ts'
 import { lookahead, qualitySpecFor } from '../page/perf-mode.ts'
 import assert from 'node:assert/strict'
 import { dirname, join } from 'node:path'
@@ -20,12 +23,12 @@ const manifest = read(join(root, pin.manifest))
 const dir = join(root, dirname(pin.manifest))
 const packs = streamPacks(manifest)
 const redirects = bundleHorizon(packs, manifest)
-const size = path => statSync(join(dir, path + '.br'), { throwIfNoEntry: false })?.size
+if (!decodesBrotli) await brotliDecoder(readFileSync(new URL('../page/brotli.wasm', import.meta.url)))
 function wire(path) {
-  const stored = size(path)
-  if (stored) return stored
+  const stored = join(dir, path + '.br')
+  if (statSync(stored, { throwIfNoEntry: false })) return readFileSync(stored)
   const members = packs.get(path.slice(6))
-  if (!members) return statSync(join(dir, path)).size
+  assert.ok(members, `missing release object ${path}`)
   const raw = makePack([...members].sort().map(p => [p, readFileSync(join(dir, p))]))
   const file = join(tmpdir(), 'vxpk-' + createHash('sha256').update(raw).digest('hex') + '.br')
   if (!statSync(file, { throwIfNoEntry: false })) {
@@ -38,25 +41,21 @@ function wire(path) {
   }
   const br = readFileSync(file)
   assert.ok(brotliDecompressSync(br).equals(raw), path)
-  return br.length
+  return br
 }
 
 // Metres in release frame. Approximate 24th & Castro, east on 24th, north, then northeast to the tower.
 const route = [[50060, 71585], [51160, 71585], [51160, 69845], [53152, 67346]]
-function drive(phone, cache, tilesHeld) {
-  const counts = {}, totals = {}, pace = new DriveDetail(), held = new Set()
+function drive(phone) {
+  const trace = new Map(), pace = new DriveDetail(), held = new Set()
   const detail = qualitySpecFor(phone ? 'med' : 'high', phone).farDetail
   const focal = (phone ? 1680 : 1080) / (2 * Math.tan(35 * Math.PI / 180))
   function ask(kind, i, j, rec) {
-    if (!rec || tilesHeld.has(rec.path)) return
-    if (kind === 'bay0') tilesHeld.add(rec.path)
+    if (!rec || trace.has(rec.path)) return
     const group = streamGroups[kind]
     const name = group && streamPackName(kind, i, j, group)
     const path = name ? 'packs/' + (redirects[name] ?? name) : rec.path
-    if (cache.has(path)) return
-    cache.add(path)
-    counts[kind] = (counts[kind] ?? 0) + 1
-    totals[kind] = (totals[kind] ?? 0) + wire(path)
+    trace.set(rec.path, { path, rec, kind })
   }
   const { setPlanes, inView, coverage } = farVisibility()
   const aspect = phone ? 9 / 19.5 : 16 / 9
@@ -64,7 +63,7 @@ function drive(phone, cache, tilesHeld) {
     const [i, j] = key.split('_').map(Number), size = manifest.far.size
     return { i, j, key, recs, lo: [i * size, -2000, j * size], hi: [(i + 1) * size, 6000, (j + 1) * size] }
   })
-  let metres = 0
+  let metres = 0, samples = 0, detailed = 0
   for (let leg = 1; leg < route.length; leg++) {
     const [x0, z0] = route[leg - 1], [x1, z1] = route[leg]
     const length = Math.hypot(x1 - x0, z1 - z0), fx = (x1 - x0) / length, fz = (z1 - z0) / length
@@ -83,6 +82,8 @@ function drive(phone, cache, tilesHeld) {
       }
       const now = (metres + offset) / 26.8224 * 1000
       const wants = []
+      samples++
+      let visibleDetail = false
       const eye = [x * 10, 500, z * 10]
       const view = { eye, forward: [fx, 0, fz], right: [-fz, 0, fx], up: [0, 1, 0], tanHalf: Math.tan(35 * Math.PI / 180) }
       setPlanes(view, aspect)
@@ -96,13 +97,19 @@ function drive(phone, cache, tilesHeld) {
           + Math.max(Math.abs(lo[2] - eye[2]), Math.abs(hi[2] - eye[2])) ** 2
         for (const band of [1, 2]) {
           const rec = recs[band]
-          if (!rec || held.has(rec.path)) continue
+          if (!rec) continue
           if (!wantsFarDetail(band, phone, !phone, seen > 0, d, maxD2, 5000, detail, manifest.far.bands[band - 1] * focal)) continue
+          if (held.has(rec.path)) {
+            if (band === 1 && maxD2 >= 5000 ** 2) visibleDetail = true
+            continue
+          }
           assert.ok(maxD2 >= 4600 ** 2)
           const packUrl = band === 1 ? streamPackName('far1', i, j, streamGroups.far1) : null
-          wants.push({ key, band, i, j, d, seen, rec, packUrl, packHot: 0 })
+          const driveDistance = drivePackDistance(i, j, streamGroups.far1, manifest.far.size, eye[0], eye[2], fx, fz, 5000)
+          wants.push({ key, driveDistance: band === 1 ? driveDistance : undefined, band, i, j, d, seen, rec, packUrl, packHot: 0 })
         }
       }
+      if (visibleDetail) detailed++
       for (const w of sortFarWants(wants)) {
         const key = w.packUrl ?? w.key
         if (!pace.allowed(w.band, key, now, true)) continue
@@ -114,17 +121,53 @@ function drive(phone, cache, tilesHeld) {
     metres += length
   }
   assert.equal((metres / 1000).toFixed(2), '6.04')
-  assert.ok(held.size > 0)
-  if (phone) assert.equal(counts.far2 ?? 0, 0)
-  if (Object.keys(counts).length) console.log(phone ? 'Phone' : 'Desktop', counts, totals)
-  return [Object.values(counts).reduce((a, b) => a + b, 0), Object.values(totals).reduce((a, b) => a + b, 0)]
+  // At least one visible first-detail mesh beyond the handover for most of the drive.
+  assert.ok(detailed / samples >= 0.75, `detail available at only ${detailed}/${samples} samples`)
+  console.log(`visible detail available at ${detailed}/${samples} samples`)
+  assert.equal([...trace.values()].some(item => item.kind === 'far2'), !phone)
+  return trace
 }
+
+// Only Cache Storage and the network are fixtures. The service worker owns cache hits,
+// size accounting and eviction. The second pass can reuse cooked L0s by member path.
 for (const phone of [true, false]) {
-  const cache = new Set(), tilesHeld = new Set()
-  const [requests, bytes] = drive(phone, cache, tilesHeld)
-  console.log(`cold: ${requests} requests, ${bytes} bytes`)
-  assert.ok(requests <= (phone ? 75 : 110))
-  assert.ok(bytes <= (phone ? 45 : 65) * 1e6)
-  assert.deepEqual(drive(phone, cache, tilesHeld), [0, 0])
-  console.log('warm: 0 requests, 0 bytes')
+  const trace = drive(phone)
+  const budget = phone ? BUDGETS.phone : BUDGETS.desktop
+  // Page and far worker own distinct LRUs. Start both cold for each profile.
+  const page = await import(`../page/pack.ts?page=${phone}`)
+  const worker = await import(`../page/pack.ts?worker=${phone}`)
+  for (const reader of [page, worker]) reader.setPackBudget(budget.packCache, budget.packBytes)
+  const base = `https://voxels.world/releases/${pin.release}/`
+  let requests = 0, bytes = 0
+  const sw = loadSw({ fetchImpl: async request => {
+    assert.ok(request.url.startsWith(base) && request.url.endsWith('.br'), request.url)
+    const body = wire(request.url.slice(base.length, -3))
+    requests++
+    bytes += body.length
+    return new Response(body, { headers: { 'content-length': String(body.length) } })
+  } })
+  globalThis.fetch = async (url, init) => {
+    const result = await sw.dispatchFetch(url, init)
+    assert.ok(result.handled)
+    return result.response
+  }
+  const tilesHeld = new Set()
+  for (const warm of [false, true]) {
+    requests = bytes = 0
+    for (const { path, rec, kind } of trace.values()) {
+      if (tilesHeld.has(rec.path)) continue
+      const member = path === rec.path
+        ? new Uint8Array(await (await fetchStored(base + path)).arrayBuffer())
+        : await (kind === 'bay0' ? page : worker).readPackedBytes(base + path, rec.path)
+      assert.equal(member?.length, rec.bytes, rec.path)
+      assert.equal(createHash('sha256').update(member).digest('hex'), rec.sha256, rec.path)
+      if (kind === 'bay0') tilesHeld.add(rec.path)
+    }
+    console.log(phone ? 'Phone' : 'Desktop', warm ? 'warm' : 'cold', requests, 'requests,', bytes, 'bytes')
+    if (warm) assert.deepEqual([requests, bytes], [0, 0])
+    else {
+      assert.ok(requests > 0 && requests <= (phone ? 75 : 110))
+      assert.ok(bytes > 0 && bytes <= (phone ? 45 : 65) * 1e6)
+    }
+  }
 }

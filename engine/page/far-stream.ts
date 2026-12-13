@@ -21,3 +21,13 @@ export class DriveDetail {
     this.next[band] = now + 90_000
   }
 }
+
+// Aim a pack width beyond the handover while moving. A pack centred on the eye
+// spends much of its useful lifetime behind the camera or inside voxel coverage.
+export function drivePackDistance(x: number, z: number, side: number, size: number,
+  ex: number, ez: number, fx: number, fz: number, reach: number): number {
+  const width = side * size
+  const dx = (Math.floor(x / side) + 0.5) * width - ex - fx * (reach + width)
+  const dz = (Math.floor(z / side) + 0.5) * width - ez - fz * (reach + width)
+  return dx * dx + dz * dz
+}

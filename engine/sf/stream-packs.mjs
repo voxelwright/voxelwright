@@ -35,8 +35,9 @@ export function bundleHorizon(packs, manifest) {
   for (const [name, members] of [...packs]) {
     if (!name.startsWith('far0-')) continue
     const size = members.reduce((sum, path) => sum + sizes.get(path), 0)
+    if (!Number.isSafeInteger(size) || size < 0) throw new Error(`Invalid horizon size for ${name}`)
     if (size > 500_000) continue
-    if (bytes + size > 12 << 20) { index++; bytes = 0 }
+    if (bytes + size > 5 << 20) { index++; bytes = 0 }
     const target = `horizon-${index}.pack`
     if (!packs.has(target)) packs.set(target, [])
     packs.get(target).push(...members)
