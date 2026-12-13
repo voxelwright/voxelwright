@@ -389,8 +389,10 @@ check('realm-ui wires it: build binding resynced on open, S after the rebind gua
   assert.match(rui.slice(s, s + 400), /dialog\[open\], \[popover\]:popover-open[\s\S]*navigateSettings\(STUDIO_ROUTE\)/)
   assert.match(rui, /studioKey\.addEventListener\('click', \(\) => \{ if \(studioReachable\(\)\) navigateSettings\(STUDIO_ROUTE\) \}\)/)
   assert.match(rui, /badgeKey\.addEventListener\('click', \(\) => \{ if \(studioReachable\(\)\) navigateSettings\(FINISH_ROUTE\) \}\)/)
-  assert.match(rui, /k\.adopt\(root\)[\s\S]{0,300}k\.release\?\.\(panel\)/)
-  assert.match(rui, /hasAttribute\('data-vx-live'\)\) k\.release\?\.\(r\.target\)[\s\S]{0,40}\}\)\.observe\(panel, \{ subtree: true, attributes: true, attributeFilter: \['data-vx-live'\] \}\)/, 'keys adopted later (Back to the view) go back to the sheet')
+  assert.doesNotMatch(rui, /kit\/src\/index\.js/, 'realm-ui does not import legacy kit/src/index.js WebGPU stage (#1490)')
+  assert.match(rui, /\.\.\/kit\/src\/core\/sound\.js/, 'realm-ui imports lightweight switch-click audio directly')
+  const lobbies = readFileSync(join(here, 'page/lobbies.ts'), 'utf8')
+  assert.doesNotMatch(lobbies, /kit\/src\/index\.js/, 'lobbies does not import legacy kit/src/index.js WebGPU stage (#1490)')
 })
 
 // ── 5. Footer and the phone ──
@@ -518,7 +520,7 @@ check('radio banks keep their click cues once released from voxels: press on poi
   radio.disabled = true
   root.fire('pointerdown', { button: 0, target: radio })
   assert.deepEqual(heard, [], 'other buttons, repeats, switches and disabled keys are silent')
-  assert.match(readFileSync(join(here, 'page', 'realm-ui.ts'), 'utf8'), /k\.release\?\.\(panel\)[\s\S]{0,200}bindBankCues\(panel,/, 'bound where the console is released')
+  assert.match(readFileSync(join(here, 'page', 'realm-ui.ts'), 'utf8'), /if \(!plainOnly\) \{\s*bindBankCues\(panel, \(name, opts\) => kitCue\(name, opts\)\)/, 'bound directly to lightweight kit/src/core/sound.js')
 })
 
 // ── 6. #1331: one lit tab, and it is the focused one ──

@@ -23,6 +23,7 @@
 //   node test/app-shell.mjs
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
+import { createGameBoot } from '../page/app-shell-boot.ts'
 import { createKeyGate } from '../page/key-gate.ts'
 import {
   appShellAsked, appShellSlow, closeGameOverlays, createPackLoader, gamePageMode, installAppShell, coldBootPacks, slowLoader, connectSettings, createAppShell, createGpuLedger, createTransitionStrip, MODE_PACKS, normalisePath,
@@ -987,6 +988,52 @@ await check('main.ts wires default-on app shell, cold Studio skip, real SF relea
   const assets = serve.slice(serve.indexOf('async function studioAsset('), serve.indexOf('async function file('))
   const invalid = assets.indexOf('return send(res, 404')
   assert.ok(invalid >= 0 && assets.indexOf('studioUi') > invalid, 'reject invalid assets before starting a shared Studio build')
+})
+
+await check('#1490 createGameBoot clears activeGameBoot on async rejection and sync throw so retries succeed cleanly', async () => {
+  let attempts = 0
+  const fakeRuntime = {
+    device: {},
+    setRunning() {},
+    releaseWorldCore: () => true,
+    releaseWorldChunks: () => true,
+    resumeWorldChunks() {},
+    getMap: () => null,
+    getPhone: () => null,
+  }
+  const gb = createGameBoot(null, async () => {
+    attempts++
+    if (attempts === 1) throw new Error('transient WebGPU init failure')
+    return fakeRuntime
+  })
+  const p1 = []
+  await assert.rejects(() => gb.ensure((f) => p1.push(f)), /transient WebGPU init failure/)
+  assert.equal(gb.current(), null, 'failed boot leaves current runtime null')
+  const p2 = []
+  const runtime = await gb.ensure((f) => p2.push(f))
+  assert.equal(runtime, fakeRuntime, 'second attempt retries boot() instead of returning poisoned rejection')
+  assert.equal(attempts, 2)
+  assert.equal(gb.current(), fakeRuntime)
+  assert.deepEqual(p2, [0.25, 1])
+
+  // Sync throw in boot() is also retriable
+  let syncAttempts = 0
+  const gbSync = createGameBoot(null, () => {
+    syncAttempts++
+    if (syncAttempts === 1) throw new Error('sync boot failure')
+    return Promise.resolve(fakeRuntime)
+  })
+  await assert.rejects(() => gbSync.ensure(() => {}), /sync boot failure/)
+  assert.equal(await gbSync.ensure(() => {}), fakeRuntime)
+  assert.equal(syncAttempts, 2)
+})
+
+await check('#1490 pause-gate: frame-loop checks full input stack membership and respects menu/map pause in setShellSuspended(false)', async () => {
+  const frameLoopSrc = readFileSync(new URL('../page/main/frame-loop.ts', import.meta.url), 'utf8')
+  assert.match(frameLoopSrc, /export function hasMenuMode\(/, 'frame-loop exports hasMenuMode')
+  assert.match(frameLoopSrc, /for \(const name of MENU_MODES\) if \(controls\.has\(name\)\) return true/, 'hasMenuMode checks full stack membership via controls.has')
+  assert.match(frameLoopSrc, /isMenuPaused = \(\) => .*hasMenuMode\(controls\)/, 'isMenuPaused uses hasMenuMode instead of only controls.top')
+  assert.match(frameLoopSrc, /if \(!paused && !isMenuPaused\(\) && !getMapSys\(\)\?\.opaque\) getEars\(\)\?\.setPaused\(false\)/, 'setShellSuspended(false) respects isMenuPaused() and mapSys?.opaque')
 })
 
 if (failures.length) {

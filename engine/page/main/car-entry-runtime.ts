@@ -91,12 +91,13 @@ export function createCarEntryRuntime(deps: CarEntryRuntimeDeps): CarEntryRuntim
     chaseBlend = 0
     jumpWas = actions.held(input, 'jump')
     // A browser may release the pointer on Escape without ever sending the key.
-    escapeLeave = input.onPointerEscape?.(() => { cancelPressed = true }) ?? null
+    escapeLeave = input.onPointerEscape?.(() => { cancelPressed = true; return true }) ?? null
     modeLeave = input.push({
       name: 'car-entry',
       keepHeld: true,
       key: (code, e) => {
         if (code === 'Escape' || actions.matches('jump', code)) {
+          if (code === 'Escape') e?.preventDefault()
           cancelPressed = true
           return true
         }
@@ -263,13 +264,16 @@ export function createCarEntryRuntime(deps: CarEntryRuntimeDeps): CarEntryRuntim
     pose.tilt = undefined
 
     // Mounting aligns the view with the car. Share that turn across the climb
-    // instead of cutting from a side view to the chase view on the last frame.
-    if (ctrl.phase === 'enter' && sample && ctrl.anchors) {
+    // instead of cutting from a side view to the chase view on the last frame,
+    // without snapping over user orbit or fighting the final 5% once aligned.
+    if (!userOrbited && ctrl.phase === 'enter' && sample && ctrl.anchors) {
       const f = rotateQuat(sample.rot, ctrl.anchors.frontLocal)
       const u = Math.min(1, ctrl.phaseTime / (0.95 * ctrl.phaseDuration))
       const weight = u * u * (3 - 2 * u)
-      const delta = wrap(Math.atan2(f[0], -f[2]) - pose.yaw)
-      pose.yaw += delta * (chaseBlend < 1 ? (weight - chaseBlend) / (1 - chaseBlend) : 1)
+      if (weight > chaseBlend && chaseBlend < 1) {
+        const delta = wrap(Math.atan2(f[0], -f[2]) - pose.yaw)
+        pose.yaw += delta * ((weight - chaseBlend) / (1 - chaseBlend))
+      }
       chaseBlend = weight
     }
     let fx = p.at[0]

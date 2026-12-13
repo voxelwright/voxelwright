@@ -22,9 +22,38 @@ interface ShellStart {
   boot(): Promise<GameRuntime>
 }
 
-export async function installGameShell({ game: activeGame, keys, query, canvas, boot }: ShellStart): Promise<void> {
-  const coldStudio = !activeGame
+export interface GameBootState {
+  current(): GameRuntime | null
+  ensure(progress: (f: number) => void): Promise<GameRuntime>
+}
+
+export function createGameBoot(initial: GameRuntime | null, boot: () => Promise<GameRuntime>): GameBootState {
+  let activeGame = initial
   let activeGameBoot: Promise<GameRuntime> | null = null
+  return {
+    current: () => activeGame,
+    async ensure(progress) {
+      if (activeGame) {
+        progress(1)
+        return activeGame
+      }
+      progress(0.25)
+      const pending = activeGameBoot ?? (activeGameBoot = Promise.resolve().then(() => boot()))
+      try {
+        activeGame = await pending
+      } catch (err) {
+        if (activeGameBoot === pending) activeGameBoot = null
+        throw err
+      }
+      progress(1)
+      return activeGame
+    },
+  }
+}
+
+export async function installGameShell({ game, keys, query, canvas, boot }: ShellStart): Promise<void> {
+  const coldStudio = !game
+  const gameBoot = createGameBoot(game, boot)
   let store: Storage | null = null
   try { store = localStorage } catch { store = null }
   const [shellMod, studioMod, { setSettingsNavigator }] = await Promise.all([
@@ -35,20 +64,9 @@ export async function installGameShell({ game: activeGame, keys, query, canvas, 
   if (!shellMod.appShellAsked(location.search, store)) return
 
   const visuals = studioMod.createTransitionVisuals({ doc: document, win: window })
-  const ensureGame = async (progress: (f: number) => void): Promise<GameRuntime> => {
-    if (activeGame) {
-      progress(1)
-      return activeGame
-    }
-    progress(0.25)
-    activeGameBoot ??= boot()
-    activeGame = await activeGameBoot
-    progress(1)
-    return activeGame
-  }
   const loader = shellMod.createPackLoader({
     loadWorldCore: async ({ signal, progress }) => {
-      const runtime = await ensureGame(progress)
+      const runtime = await gameBoot.ensure(progress)
       if (signal.aborted) {
         runtime.setRunning(false)
         runtime.releaseWorldChunks()
@@ -58,18 +76,18 @@ export async function installGameShell({ game: activeGame, keys, query, canvas, 
     loadWorldChunks: async ({ signal, progress }) => {
       progress(0.35)
       if (signal.aborted) return
-      activeGame?.resumeWorldChunks()
+      gameBoot.current()?.resumeWorldChunks()
       progress(1)
     },
-    releaseWorldCore: () => activeGame?.releaseWorldCore() ?? true,
-    releaseWorldChunks: () => activeGame?.releaseWorldChunks() ?? true,
+    releaseWorldCore: () => gameBoot.current()?.releaseWorldCore() ?? true,
+    releaseWorldChunks: () => gameBoot.current()?.releaseWorldChunks() ?? true,
   })
   const modes = studioMod.createStudioModes({
     doc: document,
     win: window,
     keys,
     visuals,
-    getDevice: () => activeGame?.device ?? null,
+    getDevice: () => gameBoot.current()?.device ?? null,
   })
   shellMod.installAppShell({
     win: window,
@@ -84,10 +102,10 @@ export async function installGameShell({ game: activeGame, keys, query, canvas, 
     onStatus: (s) => visuals.update(s),
     game: shellMod.gamePageMode({
       doc: document,
-      map: () => activeGame?.getMap() ?? null,
-      phone: () => activeGame?.getPhone() ?? null,
+      map: () => gameBoot.current()?.getMap() ?? null,
+      phone: () => gameBoot.current()?.getPhone() ?? null,
       run(running) {
-        activeGame?.setRunning(running)
+        gameBoot.current()?.setRunning(running)
         if (running) {
           document.documentElement.removeAttribute('data-vx-studio-active')
           canvas.style.removeProperty('visibility')

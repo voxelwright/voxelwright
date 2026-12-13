@@ -21,6 +21,7 @@ import { bindApertureScrollbar, bindBankCues, bindDrivingHudPrefs, bindHardwareB
 import { applyHudEnclosure, applyUiAccess, hudZoom, loadExperimentalDriverCam, loadExperimentalTools, loadShooterPrefs, loadShowSpeedo, loadSpeedUnit, loadUiAccess, saveExperimentalDriverCam, saveExperimentalTools, saveShooterPrefs, saveUiAccess, type ColorVisionMode, type ShooterPrefs, type UiAccessPrefs } from './hud-shell.ts'
 import { save } from './save.ts'
 import { loadAudioPrefs, saveAudioPrefs, sanitizeAudioPrefs, type AudioPrefs, type AudioPrefsPatch } from './sound/audio-prefs.ts'
+import { cue as kitCue, sound as kitSound, volume as soundVolume } from '../kit/src/core/sound.js'
 
 export interface RealmLookOptions {
   onLookTheme?(theme: LookThemeId): void
@@ -2031,8 +2032,8 @@ export function realmControls(page: RealmPage) {
   syncRailOrientation()
   narrowMedia.addEventListener('change', syncRailOrientation)
 
-  // The kit's voxels, once the world is drawing: the page is plain until they come, and stays so with ?kit=plain.
-  let kit: KitApi | null = null
+  // Settings and realm controls stay on machined CSS without booting the legacy kit WebGPU stage (#1490).
+  const kit: KitApi | null = null
 
   // ── 6-tab rail (settings-console.ts): one tab selected, and it is the focused one, however the focus moved ──
   panel.dataset.activeTab = 'world'
@@ -2051,10 +2052,6 @@ export function realmControls(page: RealmPage) {
       panel.dataset.activeTab = id
       panesScroll.scrollTop = 0
       aperture.sync()
-      if (panel.hidden || !kit) return
-      for (const el of tabPanes.get(id)?.querySelectorAll('.vx-toggle-group, .vx-button') ?? []) {
-        if (!el.closest('[hidden]')) kit.refresh?.(el)
-      }
     },
   })
   const selectTab = (id: TabId, focusTab = false) => rail.select(id, focusTab)
@@ -2403,10 +2400,6 @@ export function realmControls(page: RealmPage) {
     html.dataset.vxFinish = fin
     for (const chip of finishChips) chip.setAttribute('aria-pressed', String(chip.dataset.finish === fin))
     try { save.prefs.setItem(UI_FINISH_PREF, fin) } catch { /* private mode */ }
-    if (kit) {
-      kit.applySlimFinish?.(fin, html)
-      for (const el of root.querySelectorAll('[data-vx-live]')) kit.refresh?.(el)
-    }
   }
   for (const chip of finishChips) {
     chip.addEventListener('click', () => {
@@ -2426,9 +2419,9 @@ export function realmControls(page: RealmPage) {
   syncSliderVisual(scaleIn)
 
   const syncKitSound = (a: AudioPrefs = audioApi.get()) => {
-    if (!kit) return
-    kit.sound?.(uiAccess.clickSfx && !a.muted)
-    kit.soundVolume?.(a.muted ? 0 : a.master * a.sfx)
+    if (plainOnly) return
+    kitSound(uiAccess.clickSfx && !a.muted)
+    soundVolume(a.muted ? 0 : a.master * a.sfx)
   }
   const syncAudioControls = (a: AudioPrefs) => {
     audioMuteIn.checked = a.muted
@@ -2617,7 +2610,6 @@ export function realmControls(page: RealmPage) {
       const show = !!page.install?.available()
       if (installBtn.hidden !== !show) {
         installBtn.hidden = !show
-        if (show && !panel.hidden && kit) { kit.refresh?.(installBtn); kit.refresh?.(panel) }
       }
     }
     syncInstall()
@@ -2718,19 +2710,11 @@ export function realmControls(page: RealmPage) {
       syncSliderVisual(resIn)
       for (const el of upPresets) el.checked = u?.preset === el.value
       for (const el of [resAuto, resIn, ...upPresets]) el.disabled = r.fixed
-      if (!panel.hidden && kit) {
-        if (toggled) for (const el of resManual.querySelectorAll('.res-presets')) kit.refresh?.(el)
-        kit.refresh?.(panel)
-      }
     }
     // Quality tiers show no more than the preset; Custom opens Graphics features toggles.
     if (custom !== shownCustom) {
       shownCustom = custom
       if (customBox) customBox.hidden = !custom
-      if (custom && !panel.hidden && kit) {
-        for (const el of customBox?.querySelectorAll('.vx-toggle-group') ?? []) if (!el.closest('[hidden]')) kit.refresh?.(el)
-        kit.refresh?.(panel)
-      }
     }
     if (u) {
       const uKey = `${u.mode},${u.available},${Math.round(u.sharpness * 100)}`
@@ -2812,8 +2796,6 @@ export function realmControls(page: RealmPage) {
   root.querySelector('.say')?.addEventListener('click', () => {
     if (coarse.matches || root.classList.contains('folds') || !panel.hidden) folded(true)
     page.say?.()
-    const line = root.querySelector('.egg-line:not([hidden])')
-    if (line && !line.hasAttribute('data-vx-live')) kit?.adopt(line)
   })
 
   // ── Open / Close with critically damped single entrance, focus trap & focus restore ──
@@ -2857,10 +2839,6 @@ export function realmControls(page: RealmPage) {
       craft.sync()
       aperture.sync()
     }
-    if (!on && kit) {
-      for (const el of panel.querySelectorAll('.vx-toggle-group')) if (!el.closest('[hidden]')) kit.refresh?.(el)
-      kit.refresh?.(panel)
-    }
   }
 
   const focusablesInPanel = (): HTMLElement[] =>
@@ -2887,11 +2865,22 @@ export function realmControls(page: RealmPage) {
   backdrop.addEventListener('click', () => putAway())
 
   // Escape opens the console on desktop when nothing else took it, and closes it when open (unless listening for a key rebind or a top-layer popover is open); Tab traps focus.
+  const MODAL_ESCAPE_MODES = [
+    'car-entry', 'recovery', 'choosing', 'wheel', 'map', 'radio-tuner', 'quick-menu',
+    'lost', 'typing', 'saying', 'boards', 'studio', 'garage', 'auto-store',
+    'landing', 'first', 'playing', 'race-menu', 'lobbies', 'feedback', 'connect', 'radio-picker',
+  ] as const
+  const canOpenSettingsOnEscape = (): boolean => {
+    if (!panel.hidden) return false
+    if (html.hasAttribute('data-vx-studio-active')) return false
+    if (document.querySelector('dialog[open], [popover]:popover-open, [data-panel="radio-tuner"]:not([hidden])')) return false
+    if (html.classList.contains('phone-open') || html.classList.contains('map-open') || html.classList.contains('choosing') || html.classList.contains('quick-menu-open')) return false
+    for (const name of MODAL_ESCAPE_MODES) if (page.controls.live(name)) return false
+    return true
+  }
   let openedByUnlockAt = 0
   page.controls.onPointerEscape?.(() => {
-    if (!panel.hidden) return
-    if (document.querySelector('dialog[open], [popover]:popover-open')) return
-    if (document.documentElement.classList.contains('phone-open')) return
+    if (!canOpenSettingsOnEscape()) return
     const active = document.activeElement
     if (active instanceof HTMLTextAreaElement || active instanceof HTMLSelectElement) return
     if (active instanceof HTMLInputElement && !['button', 'checkbox', 'radio', 'range', 'submit', 'reset'].includes(active.type)) return
@@ -2902,7 +2891,8 @@ export function realmControls(page: RealmPage) {
   addEventListener('keydown', (e) => {
     if (panel.hidden) {
       if ((e.key === 'Escape' || e.code === 'Escape') && !e.repeat && !e.defaultPrevented && !coarse.matches) {
-        if (document.querySelector('dialog[open], [popover]:popover-open')) return
+        if (!e.isTrusted) return
+        if (!canOpenSettingsOnEscape()) return
         if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLSelectElement) return
         e.preventDefault()
         opened()
@@ -2961,7 +2951,7 @@ export function realmControls(page: RealmPage) {
   // Tools bar orientation & touch controls
   const lay = () => { $<HTMLElement>('.tools').dataset.vxWay = coarse.matches ? 'down' : ''; if (!coarse.matches) delete $<HTMLElement>('.tools').dataset.vxWay }
   lay()
-  coarse.addEventListener('change', () => { lay(); folded(coarse.matches || root.classList.contains('folds')); kit?.refresh?.($<HTMLElement>('.tools')) })
+  coarse.addEventListener('change', () => { lay(); folded(coarse.matches || root.classList.contains('folds')) })
 
   const holding = (el: HTMLElement, actionId: ActionId) => {
     const pointers = new Set<number>()
@@ -3076,23 +3066,11 @@ export function realmControls(page: RealmPage) {
     }
   })
 
+  // The Settings console and HUD chrome stay machined CSS (#1372, #1490): wire the lightweight switch-click audio
+  // directly from `kit/src/core/sound.js` without booting the legacy kit WebGPU voxel stage.
   if (!plainOnly) {
-    const at = new URL('../kit/src/index.js', import.meta.url).href
-    void import(at).then((k: KitApi) => {
-      kit = k
-      k.applySlimFinish?.(currentFinish, html)
-      k.adopt(root)
-      // The console stays machined CSS (#1372): its grooves, cavities and the build's materials are drawn by the sheet,
-      // and voxels would cover them.
-      k.release?.(panel)
-      // The released radio banks lose the kit's click cues with their voxels.
-      bindBankCues(panel, (name, opts) => k.cue?.(name, opts))
-      // entry.ts and explore.ts adopt the "Back to the view" key they put in the footer: give it back to the sheet too.
-      new MutationObserver((records) => {
-        for (const r of records) if (r.target instanceof Element && r.target.hasAttribute('data-vx-live')) k.release?.(r.target)
-      }).observe(panel, { subtree: true, attributes: true, attributeFilter: ['data-vx-live'] })
-      syncKitSound()
-    }).catch(() => {})
+    bindBankCues(panel, (name, opts) => kitCue(name, opts))
+    syncKitSound()
   }
   return {
     sky, root, get kit() { return kit },

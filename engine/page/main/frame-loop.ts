@@ -95,7 +95,16 @@ export function worldTakeBudgetMs(eyeSpeed: number, wanted: number): number {
 const DEFAULT_SPACE_Y = 6_000
 const UNDER_GRADE: readonly [number, number] = [1.25, 0.35]
 const EMPTY_STREET_MESH_CARS: readonly StreetMeshCar[] = []
-const MENU_MODES = new Set(['settings', 'race-menu', 'lobbies', 'feedback', 'connect', 'radio-picker'])
+export const MENU_MODES: ReadonlySet<string> = new Set(['settings', 'race-menu', 'lobbies', 'feedback', 'connect', 'radio-picker'])
+
+/** Whether any pause-gating menu mode is present anywhere in the input stack. */
+export function hasMenuMode(controls: Pick<Input, 'top' | 'has'>): boolean {
+  if (controls.has) {
+    for (const name of MENU_MODES) if (controls.has(name)) return true
+    return false
+  }
+  return MENU_MODES.has(controls.top)
+}
 
 /** GPU timestamp query set and double-buffered readback buffers shared by frame-loop, scene, and overlays. */
 export interface FrameTimestampClock {
@@ -511,7 +520,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
       rafHandle = null
     }
   }
-  const isMenuPaused = () => !joined && (!first || first.engaged) && (Boolean(getSettingsOpen()) || MENU_MODES.has(controls.top))
+  const isMenuPaused = () => !joined && (!first || first.engaged) && (Boolean(getSettingsOpen()) || hasMenuMode(controls))
 
   let soloSimTime = 0
   let rewindPrevClock: number | null = null
@@ -1505,7 +1514,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
       getEars()?.setPaused(true)
     } else if (startedLoop) {
       frameClock.last = performance.now()
-      if (!paused) getEars()?.setPaused(false)
+      if (!paused && !isMenuPaused() && !getMapSys()?.opaque) getEars()?.setPaused(false)
       scheduleFrame()
     }
   }

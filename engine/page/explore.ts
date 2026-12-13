@@ -442,7 +442,7 @@ export function explore(o: Needs): Explore {
       // A line being written is put away as its Esc does (the ask bar's, the eggs'): its mode would stay over the first
       // view's, and over the realm's keys on the next way in.
       const line = document.activeElement
-      if (line instanceof HTMLInputElement || line instanceof HTMLTextAreaElement) { line.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true })); line.blur() }
+      if (line instanceof HTMLInputElement || line instanceof HTMLTextAreaElement) { line.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true, cancelable: true })); line.blur() }
       // Off a ride first: its seat would have the eye and the keys under the first view's.
       o.alight()
       // The controls go at once, and a click is a click again (no pointer is taken): the first view's.
@@ -577,8 +577,7 @@ export function explore(o: Needs): Explore {
     up?.before(walks)
     // (On its feet that key is Space as a key pressed is, not only held: the body's own mode jumps and opens the canopy by it.)
     up?.addEventListener('pointerdown', () => { if (o.me.on) dispatchEvent(new KeyboardEvent('keydown', { code: 'Space' })) })
-    const adopt = () => { if (!ui.kit) return false; ui.kit.adopt(card); ui.kit.adopt(walks); ui.kit.adopt(leave); return true }
-    if (!adopt()) { const wait = setInterval(() => { if (adopt()) clearInterval(wait) }, 200) }
+    if (ui.kit) { ui.kit.adopt(card); ui.kit.adopt(walks); ui.kit.adopt(leave) }
     requestAnimationFrame(() => requestAnimationFrame(() => card.classList.add('on')))
     const said = { up: '', walks: '' }, did = { chute: false, flies: false }
     const legend = (el: HTMLElement | null, key: 'up' | 'walks', text: string) => {

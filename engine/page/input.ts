@@ -180,6 +180,8 @@ export interface Input {
   push(mode: Mode): () => void
   /** Whether a mode of that name is in the stack with no solid mode over it. */
   live(name: string): boolean
+  /** Whether a mode of that name is currently anywhere in the stack (even under another solid mode). */
+  has?(name: string): boolean
   /** The name of the top mode. */
   readonly top: string
   /** Whether the picture holds the pointer. */
@@ -213,8 +215,8 @@ export interface Input {
   readonly device?: Device
   /** Hears the device used last change. Returns what stops it. */
   onDevice?(hear: (device: Device) => void): () => void
-  /** Hears the pointer lock released by the browser (Escape in play), not by our own exitPointerLock or focus loss. Returns what stops it. */
-  onPointerEscape?(hear: () => void): () => void
+  /** Hears the pointer lock released by the browser (Escape in play), not by our own exitPointerLock or focus loss. Return true to consume the event. Returns what stops it. */
+  onPointerEscape?(hear: () => boolean | void): () => void
   /** Continuous dual-motor haptic feedback while driving; pass null to silence motors. */
   rumble?(telemetry: RumbleTelemetry | null): void
   /** One-shot strong-motor haptic pulse for hill landings, gear upshifts, and crash impacts. */
@@ -469,14 +471,17 @@ export function input(
     right = 0; up = 0
   }
   const top = () => stack[stack.length - 1]
-  /** From the top down, until one takes it or a solid one has been asked. */
-  const each = (ask: (mode: Mode) => boolean | void) => {
+  /** From the top down, until one takes it or a solid one has been asked. Returns whether any mode took it. */
+  const each = (ask: (mode: Mode) => boolean | void): boolean => {
     // Escape can dismiss a modal synchronously. The mode that received
     // the event still decides whether it may propagate to the world.
     for (let i = stack.length - 1; i >= 0; i--) {
       const mode = stack[i]
-      if (!mode || ask(mode) === true || mode.solid) return
+      if (!mode) continue
+      if (ask(mode) === true) return true
+      if (mode.solid) return false
     }
+    return false
   }
   const use = () => each((m) => m.use?.())
   /** The head turned by so much: a live mode may take it for itself (`move`), else the view turns. */
@@ -664,9 +669,27 @@ export function input(
     }
     // (With ⌘ down a Mac sends no keyup for the letter: it is not held, or it would walk on for good. #383)
     if (!e.metaKey || !/^(Key|Digit)/.test(e.code)) down.add(e.code)
-    if (e.code === 'Escape') cancel()
-    if (!top()?.every && !still() && !inDialog(e.target) && runAlways(e.code, e)) return
-    each((m) => m.key?.(e.code, e))
+    if (e.code === 'Escape') {
+      const beforeCount = stack.length
+      const beforeTop = top()
+      cancel()
+      if (stack.length < beforeCount || top() !== beforeTop) {
+        e.preventDefault()
+        lastEscapeHandledAt = performance.now()
+        return
+      }
+    }
+    if (!top()?.every && !still() && !inDialog(e.target) && runAlways(e.code, e)) {
+      if (e.code === 'Escape') {
+        e.preventDefault()
+        lastEscapeHandledAt = performance.now()
+      }
+      return
+    }
+    if (each((m) => m.key?.(e.code, e)) && e.code === 'Escape') {
+      e.preventDefault()
+      lastEscapeHandledAt = performance.now()
+    }
   })
   // The control the pointer last pressed, while it keeps the focus that press gave it (any other focus forgets it).
   // (Not `:focus-visible`: a key pressed on it makes it so before the keydown is heard.)
@@ -679,13 +702,16 @@ export function input(
     if (e.code === 'MetaLeft' || e.code === 'MetaRight') for (const c of down) if (/^(Key|Digit)/.test(c)) down.delete(c)
   })
   // A window that is left never hears the keys or touches come up.
-  const clearAll = () => { down.clear(); touch.move = null; touch.turn = null; cancel() }
+  let dragLook: { startX: number; startY: number; x: number; y: number; moved: boolean } | null = null
+  let lockFailures = 0
+  let lastEscapeHandledAt = -1e9
+  const clearAll = () => { down.clear(); touch.move = null; touch.turn = null; dragLook = null; cancel() }
   addEventListener('blur', clearAll)
   document.addEventListener('visibilitychange', () => { if (document.hidden) clearAll() })
   // Escape with the pointer held lets the pointer go, and a browser may not say the key was pressed: the pointer let go calls off the same.
   let wasLocked = document.pointerLockElement === canvas
   let programmaticUnlock = false
-  const escapeHearers = new Set<() => void>()
+  const escapeHearers = new Set<() => boolean | void>()
   const nativeExitPointerLock = typeof document.exitPointerLock === 'function' ? document.exitPointerLock.bind(document) : null
   if (nativeExitPointerLock) {
     document.exitPointerLock = () => {
@@ -693,11 +719,31 @@ export function input(
       nativeExitPointerLock()
     }
   }
+  const onPointerLockError = () => {
+    wasLocked = document.pointerLockElement === canvas
+    programmaticUnlock = false
+    pressTaken = false
+    dragLook = null
+    lockFailures++
+    release()
+    releaseAim()
+  }
+  const requestLock = () => {
+    try {
+      const res = canvas.requestPointerLock?.() as Promise<unknown> | void
+      if (res && typeof res.then === 'function') res.then(undefined, onPointerLockError)
+    } catch {
+      onPointerLockError()
+    }
+  }
+  document.addEventListener('pointerlockerror', onPointerLockError)
   document.addEventListener('pointerlockchange', () => {
     const nowLocked = document.pointerLockElement === canvas
     if (nowLocked) {
       wasLocked = true
       programmaticUnlock = false
+      lockFailures = 0
+      dragLook = null
       return
     }
     if (!wasLocked) return
@@ -714,22 +760,37 @@ export function input(
     setTimeout(() => {
       if (document.hidden || !document.hasFocus()) return
       if (document.pointerLockElement === canvas) return
-      for (const h of escapeHearers) h()
+      if (performance.now() - lastEscapeHandledAt < 50) return
+      const list = [...escapeHearers]
+      for (let i = list.length - 1; i >= 0; i--) if (list[i]() === true) return
     }, 0)
   })
   canvas.addEventListener('mousedown', (e) => {
     pressTaken = false
-    if (phone || still() || document.pointerLockElement !== canvas) return
+    if (phone || still()) return
+    if (document.pointerLockElement !== canvas) {
+      if (e.button === 0 && lockFailures > 0) dragLook = { startX: e.clientX, startY: e.clientY, x: e.clientX, y: e.clientY, moved: false }
+      return
+    }
     if (e.button === 0) press(true)
     // (with the pointer held a browser says `click` for the second button too: one a mode took is that mode's, as a press is)
     else if (e.button === 2) pressTaken = holdSecondary()
   })
   // The button comes up wherever the pointer is: a press a mode took must always end.
-  addEventListener('mouseup', (e) => { if (e.button === 0 && !phone) press(false); if (e.button === 2 && !phone) releaseAim() })
+  let suppressClickAfterDrag = false
+  addEventListener('mouseup', (e) => {
+    if (e.button === 0 && dragLook) {
+      suppressClickAfterDrag = dragLook.moved
+      dragLook = null
+    }
+    if (e.button === 0 && !phone) press(false)
+    if (e.button === 2 && !phone) releaseAim()
+  })
   canvas.addEventListener('click', () => {
     if (phone || still()) return
+    if (suppressClickAfterDrag) { suppressClickAfterDrag = false; return }
     if (document.pointerLockElement === canvas) { if (pressTaken) pressTaken = false; else use() }
-    else void Promise.resolve(canvas.requestPointerLock()).catch(() => {})
+    else requestLock()
   })
   if (useButton) bindUseButton(useButton, { use, press })
   enableMultiTouchClicks(canvas)
@@ -764,7 +825,15 @@ export function input(
     }, { passive: true })
   }
   addEventListener('mousemove', (e) => {
-    if (document.pointerLockElement !== canvas) return
+    if (document.pointerLockElement !== canvas) {
+      if (dragLook && !phone && !still()) {
+        const dx = e.clientX - dragLook.x, dy = e.clientY - dragLook.y
+        dragLook.x = e.clientX; dragLook.y = e.clientY
+        if (Math.hypot(e.clientX - dragLook.startX, e.clientY - dragLook.startY) > 3) dragLook.moved = true
+        applyMouseDelta(dx, dy)
+      }
+      return
+    }
     if (e.isTrusted && performance.now() - lastRawPointerAt < 100) return
     applyMouseDelta(e.movementX, e.movementY)
   }, { passive: true })
@@ -850,6 +919,7 @@ export function input(
       }
     },
     live,
+    has: (name) => stack.some((m) => m.name === name),
     get top() { return top()?.name ?? '' },
     get locked() { return document.pointerLockElement === canvas },
     always(code, act) {

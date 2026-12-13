@@ -1974,4 +1974,100 @@ for (const [phase, progress] of [['open', 0.55], ['enter', 0.95]]) {
   ok('#1405 landing matches normalized and unweighted GPU skinning')
 }
 
+// ── #1490: Escape during car-entry consumes event (no Settings collision) & enter yaw does not hard-snap over user orbit ──
+{
+  const M = 10
+  const carEsc = makeMockTarget({ occupied: false })
+  const ancEsc = computeCarEntryAnchors(carEsc.spec)
+  const doorEsc = carEsc.sample().placeLocal(ancEsc.doorStandLocal)
+  const pose = { x: doorEsc[0] / M, y: (doorEsc[1] + 16.5) / M, z: doorEsc[2] / M, yaw: Math.PI, pitch: 0 }
+  const me = { on: true, feet: { at: [...doorEsc], yaw: Math.PI, speed: 0 }, isDown: false, carEntryPose: null, walk() {} }
+  let pushedMode = null
+  let pointerEscapeFn = null
+  const mockInput = {
+    held: () => false,
+    stick: [0, 0],
+    turn: () => [0, 0],
+    push: (m) => { pushedMode = m; return () => { if (pushedMode === m) pushedMode = null } },
+    onPointerEscape: (fn) => { pointerEscapeFn = fn; return () => { if (pointerEscapeFn === fn) pointerEscapeFn = null } },
+  }
+  const rt = createCarEntryRuntime({
+    getMe: () => me,
+    getAlive: () => ({ riding: null }),
+    getStreetLife: () => null,
+    input: mockInput,
+    pose,
+    playerHealth: { health: 100 },
+    kind: (_x, y, _z) => (y < 40 ? 1 : 0),
+    groundUnder: () => 40,
+  })
+  assert.ok(rt.startForStreet(carEsc))
+  assert.ok(typeof pointerEscapeFn === 'function', 'car-entry registers onPointerEscape')
+  assert.equal(pointerEscapeFn(), true, 'car-entry onPointerEscape returns true to consume event before Settings')
+  rt.frame(1 / 60)
+  assert.equal(rt.active, false, 'pointer Escape cancels car-entry')
+
+  // Keydown Escape calls preventDefault() so realm-ui.ts does not open Settings
+  const carEsc2 = makeMockTarget({ occupied: false })
+  assert.ok(rt.startForStreet(carEsc2))
+  let prevented = false
+  const took = pushedMode.key('Escape', { preventDefault: () => { prevented = true } })
+  assert.equal(took, true, 'car-entry key handler consumes Escape')
+  assert.equal(prevented, true, 'car-entry key handler calls preventDefault() on Escape')
+  rt.frame(1 / 60)
+  assert.equal(rt.active, false, 'keydown Escape cancels car-entry')
+  ok('#1490 Escape during car-entry consumes both pointer-lock and keydown Escape without letting Settings open')
+}
+
+{
+  const M = 10
+  // During the final 5% of `enter`, user orbit must not be hard-snapped back to vehicle forward yaw.
+  const carYaw = makeMockTarget({ occupied: false })
+  const ancYaw = computeCarEntryAnchors(carYaw.spec)
+  const doorYaw = carYaw.sample().placeLocal(ancYaw.doorStandLocal)
+  const pose = { x: doorYaw[0] / M, y: (doorYaw[1] + 16.5) / M, z: doorYaw[2] / M, yaw: Math.PI, pitch: 0 }
+  const me = { on: true, feet: { at: [...doorYaw], yaw: Math.PI, speed: 0 }, isDown: false, carEntryPose: null, walk() {} }
+  let pendingTurn = [0, 0]
+  const mockInput = {
+    held: () => false,
+    stick: [0, 0],
+    turn: () => { const t = pendingTurn; pendingTurn = [0, 0]; return t },
+    push: () => () => {},
+    onPointerEscape: () => () => {},
+  }
+  const rt = createCarEntryRuntime({
+    getMe: () => me,
+    getAlive: () => ({ riding: null }),
+    getStreetLife: () => null,
+    input: mockInput,
+    pose,
+    playerHealth: { health: 100 },
+    kind: (_x, y, _z) => (y < 40 ? 1 : 0),
+    groundUnder: () => 40,
+  })
+  assert.ok(rt.startForStreet(carYaw))
+  let orbitedAtYaw = null
+  let checkedFinal = false
+  for (let i = 0; i < 600 && rt.active; i++) {
+    if (rt.controller.phase === 'enter' && rt.controller.phaseTime >= 0.95 * rt.controller.phaseDuration) {
+      if (orbitedAtYaw === null) {
+        pendingTurn = [0.35, 0]
+        rt.frame(1 / 60)
+        orbitedAtYaw = pose.yaw
+        continue
+      } else {
+        rt.frame(1 / 60)
+        if (rt.active) {
+          assert.ok(Math.abs(pose.yaw - orbitedAtYaw) < 1e-6, `final 5% of enter must not hard-snap yaw over user orbit (got ${pose.yaw}, expected ${orbitedAtYaw})`)
+          checkedFinal = true
+        }
+        continue
+      }
+    }
+    rt.frame(1 / 60)
+  }
+  assert.ok(checkedFinal, 'exercised final 5% of enter with user orbit')
+  ok('#1490 final 5% of enter does not hard-snap yaw over user orbit')
+}
+
 console.log(`\ncar-entry: ${passed} checks passed`)

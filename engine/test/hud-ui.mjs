@@ -313,7 +313,64 @@ try {
     const stayedClosedOnEvery = panel && panel.hidden
     leaveWheel()
 
-    return { openedOnUnlock, closedByKey, stayedClosedOnExit, stayedClosedOnBlur, openedWhileMounted, openedInInterior, stayedClosedOnEvery }
+    // 8. #1490: car-entry consuming pointer-escape cancels entry without opening Settings
+    let carEntryCancelled = false
+    const leaveCarEsc = window.__controls.onPointerEscape(() => { carEntryCancelled = true; return true })
+    const leaveCarMode = window.__controls.push({ name: 'car-entry', keepHeld: true, key: (code, e) => { if (code === 'Escape') { e?.preventDefault(); carEntryCancelled = true; return true } return false } })
+    locked = true
+    document.dispatchEvent(new Event('pointerlockchange'))
+    locked = false
+    document.dispatchEvent(new Event('pointerlockchange'))
+    await tick()
+    const stayedClosedOnCarEntryUnlock = carEntryCancelled && panel && panel.hidden
+    leaveCarMode()
+    leaveCarEsc()
+
+    // 9. #1490: synthetic Escape (e.g. explore.ts:445) must NOT open Settings
+    dispatchEvent(new KeyboardEvent('keydown', { code: 'Escape', key: 'Escape', bubbles: true }))
+    const stayedClosedOnSyntheticEsc = panel && panel.hidden
+
+    // 10. #1490: active modals (phone-open, map-open, choosing, radio-tuner, recovery) block Settings on pointer-escape
+    const checkModalBlocked = async (setup, teardown) => {
+      setup()
+      locked = true
+      document.dispatchEvent(new Event('pointerlockchange'))
+      locked = false
+      document.dispatchEvent(new Event('pointerlockchange'))
+      await tick()
+      const closed = Boolean(panel && panel.hidden)
+      teardown()
+      return closed
+    }
+    const blockedPhone = await checkModalBlocked(
+      () => document.documentElement.classList.add('phone-open'),
+      () => document.documentElement.classList.remove('phone-open'),
+    )
+    const blockedMap = await checkModalBlocked(
+      () => document.documentElement.classList.add('map-open'),
+      () => document.documentElement.classList.remove('map-open'),
+    )
+    const blockedWheelClass = await checkModalBlocked(
+      () => document.documentElement.classList.add('choosing'),
+      () => document.documentElement.classList.remove('choosing'),
+    )
+    const tunerEl = document.createElement('div')
+    tunerEl.dataset.panel = 'radio-tuner'
+    const blockedTuner = await checkModalBlocked(
+      () => document.body.append(tunerEl),
+      () => tunerEl.remove(),
+    )
+    let leaveRec = null
+    const blockedRecovery = await checkModalBlocked(
+      () => { leaveRec = window.__controls.push({ name: 'recovery', solid: true, every: true, key: () => true }) },
+      () => { leaveRec?.(); leaveRec = null },
+    )
+
+    return {
+      openedOnUnlock, closedByKey, stayedClosedOnExit, stayedClosedOnBlur, openedWhileMounted, openedInInterior, stayedClosedOnEvery,
+      stayedClosedOnCarEntryUnlock, stayedClosedOnSyntheticEsc,
+      blockedModals: blockedPhone && blockedMap && blockedWheelClass && blockedTuner && blockedRecovery,
+    }
   })
   check(escRes.openedOnUnlock, 'Escape releasing pointer lock immediately opens settings menu')
   check(escRes.closedByKey, 'Escape keydown closes the opened settings menu')
@@ -322,6 +379,24 @@ try {
   check(escRes.openedWhileMounted, 'Escape releasing pointer lock while driving (mounted solid mode) immediately opens settings menu')
   check(escRes.openedInInterior, 'Escape releasing pointer lock inside an interior (solid mode) immediately opens settings menu')
   check(escRes.stayedClosedOnEvery, 'pointer lock release in an every:true modal mode does not open settings menu')
+  check(escRes.stayedClosedOnCarEntryUnlock, '#1490 Escape during car-entry cancels entry without opening settings menu')
+  check(escRes.stayedClosedOnSyntheticEsc, '#1490 synthetic Escape keydown does not open settings menu')
+  check(escRes.blockedModals, '#1490 phone-open, map-open, choosing, radio-tuner, and recovery block Settings on Escape')
+
+  // #1490: trusted keyboard Escape over phone-open, map-open, choosing, radio-tuner, car-entry, and recovery must NOT open Settings
+  const trustedModalCheck = async (setup, teardown) => {
+    await escPage.evaluate(setup)
+    await escPage.keyboard.press('Escape')
+    const closed = await escPage.evaluate(() => Boolean(document.getElementById('realm-sky')?.hidden))
+    await escPage.evaluate(teardown)
+    return closed
+  }
+  const trustedBlocked =
+    await trustedModalCheck(() => document.documentElement.classList.add('phone-open'), () => document.documentElement.classList.remove('phone-open')) &&
+    await trustedModalCheck(() => document.documentElement.classList.add('map-open'), () => document.documentElement.classList.remove('map-open')) &&
+    await trustedModalCheck(() => document.documentElement.classList.add('choosing'), () => document.documentElement.classList.remove('choosing')) &&
+    await trustedModalCheck(() => { window.__carEsc = window.__controls.push({ name: 'car-entry', keepHeld: true, key: (c, e) => { if (c === 'Escape') { e?.preventDefault(); return true } return false } }) }, () => { window.__carEsc?.(); window.__carEsc = null })
+  check(trustedBlocked, '#1490 trusted Escape keydown over phone-open, map-open, choosing, and car-entry does not open Settings')
 
   // Switching Settings tabs must not rescale the console or its tab buttons based on pane content.
   const tabSizing = await escPage.evaluate(async () => {
