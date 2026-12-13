@@ -134,6 +134,8 @@ export interface PooledTexture {
 
 export interface TransientTexturePool {
   beginFrame(): void
+  /** Clears current-frame interval reservations and stats without advancing frameIndex (for recompiling an unexecuted plan). */
+  resetReservations(): void
   allocateInterval(desc: RgTransientDesc, firstPass: number, lastPass: number): PooledTexture
   trim(maxIdleFrames?: number): number
   stats(): TransientPoolStats
@@ -326,6 +328,19 @@ export function createTransientTexturePool(
     beginFrame() {
       if (dead) throw new Error('render-graph: TransientTexturePool used after destroy()')
       frameIndex++
+      virtualCount = 0
+      virtualBytes = 0
+      physicalCount = 0
+      physicalBytes = 0
+      for (const list of buckets.values()) {
+        for (let i = 0; i < list.length; i++) {
+          list[i].busyUntil = -1
+          list[i].usedThisFrame = false
+        }
+      }
+    },
+    resetReservations() {
+      if (dead) throw new Error('render-graph: TransientTexturePool used after destroy()')
       virtualCount = 0
       virtualBytes = 0
       physicalCount = 0
@@ -751,10 +766,15 @@ export function createRenderGraph(device: GPUDevice, options: RenderGraphOptions
         if (prevW !== undefined) {
           addEdge(prevW, i)
         } else if (!textures[r]?.imported) {
+          // Bind out-of-order transient reads to the first (initializing) writer only so a later overwrite
+          // gets a WAR edge (reader -> overwrite) instead of creating a false cycle.
           const allW = texWriters.get(r)
           if (allW) {
             for (let k = 0; k < allW.length; k++) {
-              if (allW[k] !== i) addEdge(allW[k], i)
+              if (allW[k] !== i) {
+                addEdge(allW[k], i)
+                break
+              }
             }
           }
         }
@@ -899,6 +919,8 @@ export function createRenderGraph(device: GPUDevice, options: RenderGraphOptions
       }
     }
 
+    // Reset any prior unexecuted plan reservations before allocating intervals for this plan.
+    pool.resetReservations()
     // Allocate transient textures in deterministic ascending firstPass order so interval aliasing is optimal & stable.
     const liveTransients: TextureRecord[] = []
     for (let t = 0; t < textures.length; t++) {

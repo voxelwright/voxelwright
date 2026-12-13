@@ -557,6 +557,12 @@ export async function wand(device: GPUDevice, format: GPUTextureFormat, march: M
       },
       tell() { const text = `${powers[power] ? `${powers[power].name} · ` : ''}${says()}`; if (text !== last) told.textContent = last = text },
       syncKey() { q.textContent = actions.glyph('wand', 'keyboard') },
+      destroy() {
+        document.body.classList.remove('wand')
+        told.remove()
+        row.remove()
+        take.remove()
+      },
     }
   })()
   /** An area made bigger or smaller, all three ways together; `only` picks one way (0 across, 1 deep, 2 high). */
@@ -599,9 +605,11 @@ export async function wand(device: GPUDevice, format: GPUTextureFormat, march: M
     unbindWand = keys.always(boundWandCode, onWandKey)
   })
   self.destroy = () => {
+    held = false
     if (leave) { leave(); leave = null }
     unbindWand?.(); unbindWand = undefined
     unbindActions?.()
+    panel.destroy()
     forget()
     bound = null
     uniforms.destroy()

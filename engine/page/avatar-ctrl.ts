@@ -67,6 +67,8 @@ export interface AvatarController {
   status(): CharacterRendererStats
   /** Unloads one or all cached GPU character models. */
   unload(id?: string): void
+  /** Recreates the GPU character renderer on the replacement device and replays active player/resident avatars (#1495). */
+  rebindGpu(next: { readonly device: GPUDevice; readonly march: Marcher; readonly folk: People }): Promise<void>
 }
 
 export interface AvatarControllerDeps {
@@ -121,17 +123,31 @@ function safeQuerySlug(query: URLSearchParams, paramName: string): string | null
 }
 
 export function createAvatarController(deps: AvatarControllerDeps): AvatarController {
-  const { device, march, folk, me, hud, canvas, query, resetTaa } = deps
+  const { me, hud, canvas, query, resetTaa } = deps
+  let { device, march, folk } = deps
   let renderer: CharacterRenderer | null = null
   let rendererPromise: Promise<CharacterRenderer> | null = null
+  let savedPlayerAvatar: { nameOrUrl: string; opts?: { force?: boolean } } | null = null
+  let savedNpcDefault: string | null = null
+  const savedNpcOverrides = new Map<number, string>()
+  let savedRoster: { residents: readonly string[]; specialists: Parameters<CharacterRenderer['setResidentRoster']>[1] } | null = null
+  let rebindGen = 0
 
   const ensureRenderer = async (): Promise<CharacterRenderer> => {
     if (renderer) return renderer
     if (!rendererPromise) {
+      const gen = rebindGen
+      const curDev = device
+      const curMarch = march
+      const curFolk = folk
       rendererPromise = import('./characters.ts').then((m) => {
-        const r = m.createCharacterRenderer(device, march)
+        const r = m.createCharacterRenderer(curDev, curMarch)
+        if (gen !== rebindGen) {
+          r.destroy?.()
+          throw new Error('avatar renderer superseded by GPU recovery')
+        }
         renderer = r
-        folk.characters = r
+        curFolk.characters = r
         return r
       })
     }
@@ -144,6 +160,7 @@ export function createAvatarController(deps: AvatarControllerDeps): AvatarContro
 
   const ctrl: AvatarController = {
     async use(nameOrUrl, opts) {
+      savedPlayerAvatar = { nameOrUrl, opts }
       const r = await ensureRenderer()
       const info = await r.setPlayerAvatar(nameOrUrl, opts)
       syncVaultAbility(info)
@@ -152,6 +169,7 @@ export function createAvatarController(deps: AvatarControllerDeps): AvatarContro
       return info
     },
     clear() {
+      savedPlayerAvatar = null
       syncVaultAbility(null)
       if (!renderer) return
       void renderer.setPlayerAvatar(null)
@@ -210,6 +228,7 @@ export function createAvatarController(deps: AvatarControllerDeps): AvatarContro
       return info
     },
     async setNpcDefault(nameOrUrl) {
+      savedNpcDefault = nameOrUrl
       if (!nameOrUrl) {
         if (renderer) void renderer.setNpcDefaultAvatar(null)
         resetTaa()
@@ -222,10 +241,12 @@ export function createAvatarController(deps: AvatarControllerDeps): AvatarContro
     },
     async setNpc(seed, nameOrUrl) {
       if (!nameOrUrl) {
+        savedNpcOverrides.delete(seed)
         renderer?.setNpcAvatar(seed, null)
         resetTaa()
         return
       }
+      savedNpcOverrides.set(seed, nameOrUrl)
       const r = await ensureRenderer()
       const info = await r.load(nameOrUrl)
       r.setNpcAvatar(seed, info.id)
@@ -298,8 +319,35 @@ export function createAvatarController(deps: AvatarControllerDeps): AvatarContro
       return renderer ? renderer.stats() : EMPTY_STATS
     },
     unload(id) {
-      if (!id || renderer?.stats().playerAvatar === id) syncVaultAbility(null)
+      if (!id || renderer?.stats().playerAvatar === id) {
+        savedPlayerAvatar = null
+        syncVaultAbility(null)
+      }
       renderer?.unload(id)
+      resetTaa()
+    },
+    async rebindGpu(next) {
+      rebindGen++
+      try { renderer?.destroy?.() } catch { /* old device already lost */ }
+      renderer = null
+      rendererPromise = null
+      device = next.device
+      march = next.march
+      folk = next.folk
+      if (!savedPlayerAvatar && !savedNpcDefault && savedNpcOverrides.size === 0 && !savedRoster) return
+      const r = await ensureRenderer()
+      if (savedRoster) r.setResidentRoster(savedRoster.residents, savedRoster.specialists)
+      if (savedNpcDefault) await r.setNpcDefaultAvatar(savedNpcDefault).catch(() => {})
+      for (const [seed, nameOrUrl] of savedNpcOverrides) {
+        try {
+          const info = await r.load(nameOrUrl)
+          r.setNpcAvatar(seed, info.id)
+        } catch { /* ignore individual NPC reload failure */ }
+      }
+      if (savedPlayerAvatar) {
+        const info = await r.setPlayerAvatar(savedPlayerAvatar.nameOrUrl, savedPlayerAvatar.opts).catch(() => null)
+        syncVaultAbility(info)
+      }
       resetTaa()
     },
   }
@@ -334,7 +382,8 @@ export function createAvatarController(deps: AvatarControllerDeps): AvatarContro
       const { residents, specialists } = sfPackedRoster(await response.json())
       const enabledResidents = residentSkins === '1' || sfResidentRosterComplete(residents) ? residents : []
       if (enabledResidents.length > 0 || specialists.length > 0) {
-        (await ensureRenderer()).setResidentRoster(enabledResidents, specialists)
+        savedRoster = { residents: enabledResidents, specialists }
+        ;(await ensureRenderer()).setResidentRoster(enabledResidents, specialists)
       }
     }).catch((e: unknown) => {
       console.warn('SF resident skins:', e instanceof Error ? e.message : String(e))

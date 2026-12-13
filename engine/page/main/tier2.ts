@@ -116,7 +116,9 @@ export interface Tier2Slots {
   rebindTier2Gpu?: (next: {
     readonly gpu: BootShell['gpu']
     readonly device: GPUDevice
+    readonly world: BootShell['world']
     readonly march: PipelinesController['march']
+    readonly farModel: PipelinesController['farModel']
     readonly pipelines: PipelinesController
   }) => Promise<void>
   /** Re-attaches Render Graph & recovery telemetry onto `globalThis.engine` after Tier 2 replaces it (#1495). */
@@ -147,6 +149,10 @@ export interface Tier1State {
   readonly scene: SceneRenderer
   readonly overlays: OverlayRenderer
   readonly frameLoop: FrameLoopController
+  readonly gpu: BootShell['gpu']
+  readonly device: GPUDevice
+  readonly world: BootShell['world']
+  readonly getGpuGeneration: () => number
   readonly pluginDraws: Passes
   readonly seen: SeenTimestamps
   readonly off: Set<string>
@@ -170,19 +176,21 @@ export interface Tier1State {
 
 /** Boots Tier 2 deferred imports, physics/mover workers, living things, tools, local UI, racing, Studio, portal, and flight. */
 export async function bootTier2(tier1: Tier1State): Promise<void> {
+  const bootGen = tier1.getGpuGeneration()
   const {
     query, canvas, laid, phone, podiumHost, stageWorkbench, flying, controls, over, pwa,
     report, post, deviceLoss, shell, pipelines, camera, atmos, localLights, graphics,
-    frameLoop, pluginDraws, seen, off, spoiled, tempo, getFlags, setFlags, folkSeen,
+    frameLoop, gpu, device, world, pluginDraws, seen, off, spoiled, tempo, getFlags, setFlags, folkSeen,
     features, pacing, carplay, tireRubber, racingMix, engineFrame, probePixels,
     getPodiumActive, setPodiumActive, slots,
   } = tier1
 
   const {
-    device, gpu, core, getInner, swapInner, world, grid, merge, nearMain, applyMainBudget,
-    MAIN_BUDGET, MOVER_BUDGET, joined, agreed, farAsked, directLL, budgetTier, hasCompute,
+    core, getInner, swapInner, grid, merge, nearMain, applyMainBudget,
+    MAIN_BUDGET, MOVER_BUDGET, joined, agreed, farAsked, directLL, budgetTier,
     deferPass, eagerAll, eagerFog,
   } = shell
+  const hasCompute = typeof device.createComputePipelineAsync === 'function'
   const { march, blit, farModel, released, nearLevels } = pipelines
   const { pose, street, first, own, scenarioAsked, deliveryAsked, introAsked, garagesWanted, arrivalAsked } = camera
 
@@ -206,6 +214,7 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
   let recovery: ReturnType<typeof createRecovery> | null = null
   let localUi: LocalRealmUiController | null = null
   let racingBoot: RacingBootHandle | null = null
+  let avatarCtrl: ReturnType<typeof createAvatarController> | null = null
 
   const policeOutcome = () => playFeat?.police?.phase === 'busted'
   const recoveryBusy = () => Boolean(recovery?.busy || recovery?.facilityPending)
@@ -321,6 +330,7 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
     import('../car-sculpt.ts'), import('../summon.ts'), import('../valet-models.ts'), import('../arrival.ts'),
     import('../refit-look.ts'), import('../intro/plant.ts'), import('../paint.ts'), import('../remember.ts'),
   ])
+  if (tier1.getGpuGeneration() !== bootGen) return bootTier2(tier1)
 
   // 2. Instantiate deferred overlay GPU passes & push them back onto `pipelines` refs.
   const [debris, smoke, water, shade, roadTracks, falling, marine, folk, staff, carWheels] = await Promise.all([
@@ -335,6 +345,12 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
     pipelines.staff ? Promise.resolve(pipelines.staff) : wand(device, gpu.sceneFormat, march, core, controls, over, deferPass),
     pipelines.carWheels ? Promise.resolve(pipelines.carWheels) : wheels(device, gpu.sceneFormat, march.localLights.buffer, march.tubeLights.buffer, { ...deferPass, world: () => ({ globals: march.globals, sunMap: march.sun.all }) }),
   ])
+  if (tier1.getGpuGeneration() !== bootGen) {
+    for (const p of [debris, smoke, water, shade, roadTracks, falling, marine, folk, staff, carWheels]) {
+      try { (p as { destroy?: () => void })?.destroy?.() } catch { /* old device already lost */ }
+    }
+    return bootTier2(tier1)
+  }
   Object.assign(pipelines, { debris, smoke, water, shade, roadTracks, falling, marine, folk, staff, carWheels })
 
   debris.steam = (at, amount) => smoke.steam(at, amount)
@@ -679,11 +695,12 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
   let recoveredRewind: Rewind | null = null
   slots.destroyTier2Gpu = () => {
     const safe = (fn?: () => void) => { try { fn?.() } catch { /* old device already lost */ } }
-    // Snapshot CPU gameplay providers attached to `folk` before the old GPU People renderer is destroyed.
-    if (pipelines.folk) {
-      retainedFolkFrom = [...pipelines.folk.from]
-      retainedFolkFootGround = pipelines.folk.footGround ?? null
-      retainedFolkViewWeapon = pipelines.folk.viewWeapon
+    // Snapshot CPU gameplay providers attached to live `folk` before the old GPU People renderer is destroyed.
+    const curFolk = tier1.pipelines.folk
+    if (curFolk) {
+      retainedFolkFrom = [...curFolk.from]
+      retainedFolkFootGround = curFolk.footGround ?? null
+      retainedFolkViewWeapon = curFolk.viewWeapon
     }
     safe(() => combatSpells?.combat?.destroy())
     safe(() => (recoveredRubble ?? combatSpells?.rubble)?.dispose())
@@ -715,16 +732,28 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
     slots.getCleave = () => null
     slots.getPillars = () => null
   }
-  slots.rebindTier2Gpu = async ({ gpu: nextGpu, device: nextDevice, march: nextMarch, pipelines: nextPipelines }) => {
+  slots.rebindTier2Gpu = async ({ gpu: nextGpu, device: nextDevice, world: nextWorld, march: nextMarch, farModel: nextFarModel, pipelines: nextPipelines }) => {
+    // Rebind mover bridge so solo terrain edits and water heightfield windows target the replacement GPU stack.
+    moverBridge.rebindGpu({
+      world: nextWorld,
+      farModel: nextFarModel,
+      march: nextMarch,
+      staff: nextPipelines.staff,
+      falling: nextPipelines.falling,
+      smoke: nextPipelines.smoke,
+      debris: nextPipelines.debris,
+      water: nextPipelines.water,
+      ragdolls: nextPipelines.ragdolls,
+    })
     // Reconnect retained pedestrian/player providers onto the recovered People pass.
     if (nextPipelines.folk) {
       for (const provider of retainedFolkFrom) nextPipelines.folk.from.push(provider)
       nextPipelines.folk.footGround = retainedFolkFootGround
       nextPipelines.folk.viewWeapon = retainedFolkViewWeapon
     }
-    // Re-create Tier 2 GPU effects on the recovered device so gameplay visuals resume cleanly.
+    // Re-create Tier 2 GPU effects, neighborhood storefronts, and character renderer on the recovered device.
     const nextHasCompute = typeof nextDevice.createComputePipelineAsync === 'function'
-    const [nextGrass, nextRubble, nextRewind] = await Promise.all([
+    const [nextGrass, nextRubble, nextRewind, nextNeighborhood] = await Promise.all([
       query.get('grass') === '0' || off.has('grass')
         ? Promise.resolve(null)
         : import('../grass.ts').then(({ createGrass }) => createGrass(nextDevice, nextGpu.sceneFormat, nextMarch)).catch(() => null),
@@ -732,14 +761,42 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
         ? Promise.resolve(null)
         : import('../avbd-rubble.ts').then(({ createAvbdRubble }) => createAvbdRubble(nextDevice, nextGpu.sceneFormat, nextMarch, groundUnder)).catch(() => null),
       import('../rewind.ts').then(({ createRewind }) => createRewind(nextGpu, nextGpu.sceneFormat)).catch(() => null),
+      streetKept && nextPipelines.falling
+        ? streetKept.recreateNeighborhood({
+            device: nextDevice,
+            format: nextGpu.sceneFormat,
+            pieces: nextPipelines.falling,
+            march: nextMarch,
+            world: nextWorld,
+            folk: nextPipelines.folk,
+          })
+        : Promise.resolve(null),
     ])
     recoveredGrass = nextGrass
     recoveredRubble = nextRubble
     recoveredRewind = nextRewind
+    // Reconnect combatSpells to the replacement rewind/grass/rubble BEFORE publishing `slots.getRewind`.
+    combatSpells?.rebindGpu({
+      gpu: nextGpu,
+      world: nextWorld,
+      march: nextMarch,
+      staff: nextPipelines.staff,
+      smoke: nextPipelines.smoke,
+      debris: nextPipelines.debris,
+      water: nextPipelines.water,
+      ragdolls: nextPipelines.ragdolls,
+      grass: recoveredGrass,
+      rubble: recoveredRubble,
+      rewind: recoveredRewind,
+    })
     slots.getGrass = () => recoveredGrass
     slots.getRubble = () => recoveredRubble
     slots.getRewind = () => recoveredRewind
+    if (nextNeighborhood) slots.getNeighborhood = () => streetKept?.neighborhood ?? null
     if (recoveredGrass) tier1.scene.grassNeedsRefresh = true
+    if (avatarCtrl && nextPipelines.folk) {
+      await avatarCtrl.rebindGpu({ device: nextDevice, march: nextMarch, folk: nextPipelines.folk }).catch(() => {})
+    }
   }
 
   const cs = combatSpells
@@ -991,7 +1048,8 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
     const controller = recovery
     localUi.resetting.add(() => { controller.reset(); playerHealth.restore() })
     frameLoop.watchers.add((gap) => {
-      const dt = frameLoop.renderPaused || frameLoop.isMenuPaused() || mapNav.mapSys?.open ? 0 : Math.min(0.1, gap / 1000)
+      const fl = tier1.frameLoop
+      const dt = fl.renderPaused || fl.isMenuPaused() || mapNav.mapSys?.open ? 0 : Math.min(0.1, gap / 1000)
       controller.frame(dt)
       playerHealth.step(dt * cs.worldPace())
     })
@@ -1097,7 +1155,7 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
   })
   slots.getRacing = () => racingBoot?.racing ?? null
   Object.defineProperty((globalThis as unknown as { engine: object }).engine, 'raceTuner', { get: () => racingBoot?.raceTuner ?? null, configurable: true, enumerable: true })
-  const avatar = createAvatarController({
+  const avatar = avatarCtrl = createAvatarController({
     device,
     march,
     folk,
@@ -1109,7 +1167,7 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
     defaultResidentSkins: LOCAL ? LOCAL.residentSkins === true : Boolean(WORLD?.release),
     afterNearPaint: pipelines.afterNearPaint,
     defaultPlayerAvatar: stageWorkbench ? undefined : LOCAL ? LOCAL.playerAvatar : WORLD?.release ? SF_PLAYER_SKIN : undefined,
-    resetTaa: () => pipelines.resetTaa(),
+    resetTaa: () => tier1.pipelines.resetTaa(),
   })
   Object.assign((globalThis as unknown as { engine: object }).engine, {
     avatar,

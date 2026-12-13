@@ -173,6 +173,28 @@ console.log('1. topological ordering, WAW/WAR chains, and cycle detection')
   rg.execute(dev.makeEncoder())
   check(bufPlan.names.join(' -> ') === 'consume -> replace' && bufOrder.join(' -> ') === 'consume -> replace',
     `imported buffer WAR order preserves [consume -> replace] (${bufPlan.names.join(' -> ')})`)
+
+  // 1d. Forward transient read with later overwrite: [reader(A->B), init(A), overwrite(B->A)] -> init -> reader -> overwrite.
+  rg.beginFrame()
+  const tA = rg.createTransient({ label: 'fwd-A', size: [128, 128], format: 'rgba16float', usage: RG_TRANSIENT_RGBA16F_USAGE })
+  const tB = rg.createTransient({ label: 'fwd-B', size: [128, 128], format: 'rgba16float', usage: RG_TRANSIENT_RGBA16F_USAGE })
+  rg.addPass({ name: 'reader', kind: 'compute', reads: [tA], writes: [tB], execute: () => {} })
+  rg.addPass({ name: 'init', kind: 'compute', writes: [tA], execute: () => {} })
+  rg.addPass({ name: 'overwrite', kind: 'compute', reads: [tB], writes: [tA], sideEffect: true, execute: () => {} })
+  const fwdPlan = rg.compile()
+  check(fwdPlan.names.join(' -> ') === 'init -> reader -> overwrite',
+    `forward transient read binds to initializer and orders overwrite after reader (${fwdPlan.names.join(' -> ')})`)
+
+  // 1e. Recompiling an unexecuted plan resets prior reservations instead of double-allocating pool slots.
+  rg.beginFrame()
+  const rT = rg.createTransient({ label: 'recomp-tex', size: [128, 128], format: 'rgba16float', usage: RG_TRANSIENT_RGBA16F_USAGE })
+  rg.addPass({ name: 'prod', kind: 'compute', writes: [rT], sideEffect: true, execute: () => {} })
+  rg.compile()
+  rg.addPass({ name: 'extra', kind: 'compute', sideEffect: true, execute: () => {} })
+  const recompStats = rg.execute(dev.makeEncoder())
+  check(recompStats.virtualCount === 1 && recompStats.physicalCount === 1,
+    `recompiling unexecuted plan resets pool reservations (virtual=${recompStats.virtualCount}, physical=${recompStats.physicalCount})`)
+
   rg.destroy()
 }
 
@@ -326,35 +348,48 @@ console.log('4. adjacent render-pass auto-merging (runOverlayAux, post-overlay, 
     `runOverlayAux merges 3 passes into 1 GPU render pass (passes=${encAux.renderPasses.length}, merged=${statsAux.mergedRenderPassCount})`)
   check(encAux.renderPasses[0].depth?.depthReadOnly === true, 'merged aux render pass preserves depthReadOnly: true')
 
-  // 4b. Non-merge guards: loadOp 'clear', allowMerge: false, and read-after-attachment barrier.
-  rg.beginFrame()
-  const c1 = rg.importTexture('aux', auxTex, auxView)
-  rg.addPass({
-    name: 'p1', kind: 'render',
-    colorAttachments: [{ texture: c1, loadOp: 'load', storeOp: 'store' }],
-    execute: ({ pass }) => pass.draw(3),
-  })
-  rg.addPass({
-    name: 'p2-clear', kind: 'render',
-    colorAttachments: [{ texture: c1, loadOp: 'clear', storeOp: 'store' }],
-    execute: ({ pass }) => pass.draw(3),
-  })
-  rg.addPass({
-    name: 'p3-no-merge', kind: 'render',
-    colorAttachments: [{ texture: c1, loadOp: 'load', storeOp: 'store' }],
-    allowMerge: false,
-    execute: ({ pass }) => pass.draw(3),
-  })
-  rg.addPass({
-    name: 'p4-reads-c1', kind: 'render',
-    reads: [c1],
-    colorAttachments: [{ texture: c1, loadOp: 'load', storeOp: 'store' }],
-    execute: ({ pass }) => pass.draw(3),
-  })
-  const encGuard = dev.makeEncoder()
-  const statsGuard = rg.execute(encGuard)
-  check(encGuard.renderPasses.length === 4 && statsGuard.mergedRenderPassCount === 0,
-    `non-merge guards prevent merging across clear / allowMerge:false / read-after-write (${encGuard.renderPasses.length} passes)`)
+  // 4b. Independent 2-pass non-merge guard fixtures (plus positive merge baseline).
+  {
+    // Positive baseline: identical loadOp:'load' attachments merge into 1 pass.
+    rg.beginFrame()
+    const c = rg.importTexture('aux', auxTex, auxView)
+    rg.addPass({ name: 'a', kind: 'render', colorAttachments: [{ texture: c, loadOp: 'load', storeOp: 'store' }], execute: ({ pass }) => pass.draw(3) })
+    rg.addPass({ name: 'b', kind: 'render', colorAttachments: [{ texture: c, loadOp: 'load', storeOp: 'store' }], execute: ({ pass }) => pass.draw(3) })
+    const enc = dev.makeEncoder()
+    const st = rg.execute(enc)
+    check(enc.renderPasses.length === 1 && st.mergedRenderPassCount === 1,
+      `positive baseline merges compatible 2-pass pair (passes=${enc.renderPasses.length}, merged=${st.mergedRenderPassCount})`)
+
+    // Guard 1: loadOp:'clear' prevents merging.
+    rg.beginFrame()
+    const cClear = rg.importTexture('aux', auxTex, auxView)
+    rg.addPass({ name: 'a', kind: 'render', colorAttachments: [{ texture: cClear, loadOp: 'load', storeOp: 'store' }], execute: ({ pass }) => pass.draw(3) })
+    rg.addPass({ name: 'b-clear', kind: 'render', colorAttachments: [{ texture: cClear, loadOp: 'clear', storeOp: 'store' }], execute: ({ pass }) => pass.draw(3) })
+    const encClear = dev.makeEncoder()
+    const stClear = rg.execute(encClear)
+    check(encClear.renderPasses.length === 2 && stClear.mergedRenderPassCount === 0,
+      `loadOp:clear guard prevents merge (passes=${encClear.renderPasses.length})`)
+
+    // Guard 2: allowMerge:false prevents merging.
+    rg.beginFrame()
+    const cNo = rg.importTexture('aux', auxTex, auxView)
+    rg.addPass({ name: 'a', kind: 'render', colorAttachments: [{ texture: cNo, loadOp: 'load', storeOp: 'store' }], execute: ({ pass }) => pass.draw(3) })
+    rg.addPass({ name: 'b-no', kind: 'render', allowMerge: false, colorAttachments: [{ texture: cNo, loadOp: 'load', storeOp: 'store' }], execute: ({ pass }) => pass.draw(3) })
+    const encNo = dev.makeEncoder()
+    const stNo = rg.execute(encNo)
+    check(encNo.renderPasses.length === 2 && stNo.mergedRenderPassCount === 0,
+      `allowMerge:false guard prevents merge (passes=${encNo.renderPasses.length})`)
+
+    // Guard 3: RAW attachment read (`reads: [cRaw]`) prevents merging independently of allowMerge.
+    rg.beginFrame()
+    const cRaw = rg.importTexture('aux', auxTex, auxView)
+    rg.addPass({ name: 'a-writes', kind: 'render', colorAttachments: [{ texture: cRaw, loadOp: 'load', storeOp: 'store' }], execute: ({ pass }) => pass.draw(3) })
+    rg.addPass({ name: 'b-reads', kind: 'render', reads: [cRaw], colorAttachments: [{ texture: cRaw, loadOp: 'load', storeOp: 'store' }], execute: ({ pass }) => pass.draw(3) })
+    const encRaw = dev.makeEncoder()
+    const stRaw = rg.execute(encRaw)
+    check(encRaw.renderPasses.length === 2 && stRaw.mergedRenderPassCount === 0,
+      `RAW attachment read guard prevents merge independently (passes=${encRaw.renderPasses.length})`)
+  }
 
   // 4c. Group-wide storage buffer hazard, mixed timestamp querySets, and viewport/scissor inheritance guards.
   rg.beginFrame()

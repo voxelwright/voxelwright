@@ -76,6 +76,8 @@ export interface FarFetcher<H> {
   read(ask: FarAsk, signal?: AbortSignal): Promise<FarTile<H>>
   /** Whether a pack is held or being fetched (the planner batches tiles of a hot pack together, #544). */
   hot(packUrl: string): boolean
+  /** Terminates the unpack worker and rejects pending tile reads on teardown (#1495). */
+  destroy?(): void
 }
 
 /**
@@ -135,5 +137,14 @@ export function farFetcher<H extends { grouped?: boolean }>(budget: () => { pack
       }, { once: true })
     }),
     hot: (packUrl) => hot.has(packUrl),
+    destroy() {
+      for (const job of jobs.values()) job.reject(new Error('far fetcher destroyed'))
+      jobs.clear()
+      hot.clear()
+      if (worker) {
+        worker.terminate()
+        worker = null
+      }
+    },
   }
 }

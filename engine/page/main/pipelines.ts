@@ -148,6 +148,8 @@ export interface PipelinesDeps {
   readonly onVolCloudsReset?: () => void
   /** Skip initializing audio / radio controls (used during in-place GPU device recovery). */
   readonly skipSound?: boolean
+  /** Existing quick-radio tuner preserved across in-place GPU recovery (#1495). */
+  readonly existingQuickTuner?: QuickRadioTuner | null
 }
 
 export interface ShaderWarmupStatus {
@@ -1273,7 +1275,7 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
     else void startSound().then(run)
   }
 
-  const quickTuner: QuickRadioTuner | null = soundEnabled && !deps.skipSound ? createQuickRadioTuner({
+  const quickTuner: QuickRadioTuner | null = deps.existingQuickTuner ?? (soundEnabled && !deps.skipSound ? createQuickRadioTuner({
     input: controls,
     getRadio: () => ctrl.ears?.radio ?? null,
     ensureRadio: async () => (await startSound())?.radio ?? null,
@@ -1281,8 +1283,8 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
     isDriving: () => radioDriving,
     mount: () => document.body,
     getPointerLockTarget: () => canvas,
-  }) : null
-  if (quickTuner) controls.setRadio?.(quickTuner.gamepadHooks())
+  }) : null)
+  if (quickTuner && !deps.existingQuickTuner) controls.setRadio?.(quickTuner.gamepadHooks())
 
   const nearLevels = farModel.listing && farModel.reach > 0
     ? world.levels.filter((l) => l.index === 0 || ((l.grid[0] * SIDE) << (l.index - 1)) / 2 < farModel.reach * M)

@@ -260,6 +260,14 @@ export interface GraphicsSettingsController {
   currentDisplayHints(): DisplayHints
   onSettingsOpenChanged(open: boolean): void
   onViewportChanged(): void
+  /** Rebinds GPU handles and re-applies active quality/upscale/window-effect state after `device.lost` recovery (#1495). */
+  rebindGpu(next: {
+    readonly gpu: Gpu
+    readonly device: GPUDevice
+    readonly march: GraphicsSettingsDeps['march']
+    readonly farModel?: { detail: number }
+    readonly hasCompute: boolean
+  }): void
   /** Destroys the offscreen scene target and clears pending UI timers for device teardown/recovery. */
   destroy(): void
 }
@@ -267,8 +275,8 @@ export interface GraphicsSettingsController {
 /** Coordinates dynamic resolution, render-target allocation, quality tiers, upscaler state, persistence, and Settings/auto-detect APIs. */
 export function createGraphicsSettings(deps: GraphicsSettingsDeps): GraphicsSettingsController {
   const {
-    query, canvas, laid, gpu, device, march, farModel, over, pacing, off, phone,
-    budgetTier, hasCompute, stageWorkbench, podiumHost, eagerAll,
+    query, canvas, laid, over, pacing, off, phone,
+    budgetTier, stageWorkbench, podiumHost, eagerAll,
     adapterHints, bootAuto, bootDisplay, bootTier, bootFeatures,
     hasExplicitTier, hasSavedTier, savedResPrefs, savedLegacyGfx, savedUpPrefs,
     getTelemetry, getSettingsOpen, getNearPainted, getFirstDrawn, isLost, setPaused,
@@ -281,6 +289,7 @@ export function createGraphicsSettings(deps: GraphicsSettingsDeps): GraphicsSett
     getTaaMs, getLastFroxelFogActive, getFroxelFogMs, getLastDynShadowActive, getDynShadowsMs,
     getLastVolCloudsActive, getVolCloudsMs,
   } = deps
+  let { gpu, device, march, farModel, hasCompute } = deps
   const storage = deps.storage ?? save.prefs
 
   const dynShadowsParam = query.get('dyn_shadows')
@@ -801,7 +810,7 @@ export function createGraphicsSettings(deps: GraphicsSettingsDeps): GraphicsSett
     budgetMaxRenderScale: BUDGET.maxRenderScale,
   })
 
-  const autoDetectCtrl: AutoDetectController = createAutoDetectController({
+  const makeAutoDetectCtrl = (): AutoDetectController => createAutoDetectController({
     gpu,
     adapterHints,
     memoryTier: bootAuto.memoryTier,
@@ -831,6 +840,7 @@ export function createGraphicsSettings(deps: GraphicsSettingsDeps): GraphicsSett
     notify: (msg) => over.notice(msg, 4500),
     telemetry: (event, data) => getTelemetry()?.event(event, data),
   })
+  let autoDetectCtrl: AutoDetectController = makeAutoDetectCtrl()
   autoDetectCtrlRef = autoDetectCtrl
 
   const autoDetectApi = (() => choice.autoDetect()) as AutoDetectApi
@@ -949,7 +959,7 @@ export function createGraphicsSettings(deps: GraphicsSettingsDeps): GraphicsSett
     choice,
     get settingsApplying() { return settingsApplying },
     get pendingSettingsApply() { return pendingSettingsApply },
-    autoDetectCtrl,
+    get autoDetectCtrl() { return autoDetectCtrl },
     autoDetectApi,
     graphics,
     engineGraphics,
@@ -972,6 +982,19 @@ export function createGraphicsSettings(deps: GraphicsSettingsDeps): GraphicsSett
     currentDisplayHints,
     onSettingsOpenChanged,
     onViewportChanged: () => { autoDetectCtrl.onViewportChanged(currentDisplayHints()) },
+    rebindGpu(next) {
+      target?.destroy()
+      target = null
+      gpu = next.gpu
+      device = next.device
+      march = next.march
+      farModel = next.farModel
+      hasCompute = next.hasCompute
+      autoDetectCtrl = makeAutoDetectCtrl()
+      autoDetectCtrlRef = autoDetectCtrl
+      applyTier(activeTier, activeFeatures, false)
+      setWindowEffect(windowEffect, false)
+    },
     destroy() {
       settingsNoticeClear?.()
       settingsNoticeClear = undefined

@@ -1426,7 +1426,7 @@ export function createHuskView(device: GPUDevice, world: () => HuskWorld, tubeLi
         lastStep = now
         wheels.light(input.sun, 1, 1, input.sunColour, input.ambient)
       }
-      drawWheels = wheels.prepare(input.target, v, input.temporal, input.main)
+      drawWheels = wheels.prepare(input.target, v, input.temporal, input.main, si, input.tubeLights)
     }
     const clipped = input.clipBelowY > -1e8
     const role = input.debug === 'role'

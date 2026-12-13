@@ -256,6 +256,18 @@ export interface MoverBridge {
   strike(at: readonly [number, number, number], radius?: number, spark?: boolean): void
   struck(at: readonly [number, number, number], radius: number, seen?: boolean): void
   setMoverLost(fn: () => void): void
+  /** Rebinds GPU-backed world/render passes onto the replacement device after `device.lost` recovery (#1495). */
+  rebindGpu(next: {
+    readonly world: World
+    readonly farModel: Far
+    readonly march: Marcher
+    readonly staff: Wand | null
+    readonly falling: Pieces | null
+    readonly smoke: Puffs | null
+    readonly debris: Crumbs | null
+    readonly water: Flowing | null
+    readonly ragdolls: RagdollLiveController | null
+  }): void
 }
 
 /**
@@ -273,16 +285,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
     core,
     getInner,
     nearMain,
-    world,
     merge,
-    farModel,
-    march,
-    staff,
-    falling,
-    smoke,
-    debris,
-    water,
-    ragdolls,
     over,
     pose,
     view,
@@ -346,6 +349,8 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
     splitWideRemovals,
     strikePedestrians,
   } = deps
+  let { world, farModel, march, staff, falling, smoke, debris, water, ragdolls } = deps
+  let lastWaterWindow: Parameters<Flowing['set']>[0] | null = null
 
   // ── Breaking ────────────────────────────────────────────────────────────
   // The sun's maps are spoiled where the world changed, once the sectors that reached have been made again.
@@ -944,7 +949,10 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
       setBodies(answer.bodies)
       burning = answer.burning
       running = answer.flowing || answer.released
-      if (told.water) water.set(told.water)
+      if (told.water) {
+        lastWaterWindow = told.water
+        water.set(told.water)
+      }
       if (told.fire) {
         const prev = getFlames()
         setFlames(told.fire)
@@ -1146,6 +1154,18 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
     strike,
     struck,
     setMoverLost: (fn: () => void) => { moverLost = fn },
+    rebindGpu(next) {
+      world = next.world
+      farModel = next.farModel
+      march = next.march
+      if (next.staff) staff = next.staff
+      if (next.falling) falling = next.falling
+      if (next.smoke) smoke = next.smoke
+      if (next.debris) debris = next.debris
+      if (next.water) water = next.water
+      if (next.ragdolls) ragdolls = next.ragdolls
+      if (lastWaterWindow) water.set(lastWaterWindow)
+    },
   }
 }
 

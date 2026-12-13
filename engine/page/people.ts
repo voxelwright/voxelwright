@@ -2161,7 +2161,10 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
   const MAX_PLATE_ASKS_PER_FRAME = 4
   const plates = plateSheet({
     painter: options?.painter ?? signPainter(), slots: SLOTS[0] * SLOTS[1], size: [SLOT[0], SLOT[1]], asks: MAX_PLATE_ASKS_PER_FRAME,
-    upload: (bitmap, slot) => device.queue.copyExternalImageToTexture({ source: bitmap }, { texture: sheetOf(), origin: [(slot % SLOTS[0]) * SLOT[0], Math.floor(slot / SLOTS[0]) * SLOT[1]], premultipliedAlpha: true }, SLOT),
+    upload: (bitmap, slot) => {
+      if (destroyed) return
+      device.queue.copyExternalImageToTexture({ source: bitmap }, { texture: sheetOf(), origin: [(slot % SLOTS[0]) * SLOT[0], Math.floor(slot / SLOTS[0]) * SLOT[1]], premultipliedAlpha: true }, SLOT)
+    },
   })
   const drawn = { people: 0, boxes: 0, figures: 0, hidden: 0, ms: 0 }
   let preparedBoxes = 0, preparedLies = 0, preparedNamed = 0

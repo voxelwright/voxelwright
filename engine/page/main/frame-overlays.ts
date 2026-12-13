@@ -436,13 +436,21 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
     height: 0,
     format: sceneFormat,
   }
-  const heroTemporalScratch: MutableHeroTemporal = {
+  const heroTemporalMainScratch: MutableHeroTemporal = {
     ndcJitter: NDC_ZERO,
     prevVP: undefined,
     previousOrigin: heroOriginScratch,
     writeVelocity: false,
     cameraCut: false,
     main: true,
+  }
+  const heroTemporalReflScratch: MutableHeroTemporal = {
+    ndcJitter: NDC_ZERO,
+    prevVP: undefined,
+    previousOrigin: heroOriginScratch,
+    writeVelocity: false,
+    cameraCut: false,
+    main: false,
   }
   const heroPrepScratch: HeroPrepResult = {
     frame: null as unknown as HeroFrame,
@@ -1053,16 +1061,17 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
         heroTargetScratch.height = target.size[1]
         heroTargetScratch.format = target.format
 
-        heroTemporalScratch.ndcJitter = temporal?.ndcJitter ?? NDC_ZERO
-        heroTemporalScratch.writeVelocity = temporal?.writeVelocity ?? false
-        heroTemporalScratch.prevVP = prevVP
-        heroTemporalScratch.cameraCut = taaReset
-        heroTemporalScratch.main = !reflected
+        const heroTemporal = reflected ? heroTemporalReflScratch : heroTemporalMainScratch
+        heroTemporal.ndcJitter = temporal?.ndcJitter ?? NDC_ZERO
+        heroTemporal.writeVelocity = temporal?.writeVelocity ?? false
+        heroTemporal.prevVP = prevVP
+        heroTemporal.cameraCut = taaReset
+        heroTemporal.main = !reflected
 
         const heroFrame = heroRenderer.prepare(
           heroViewScratch as unknown as HeroView,
           heroTargetScratch as HeroTarget,
-          heroTemporalScratch as HeroTemporal,
+          heroTemporal as HeroTemporal,
           heroFlatInstancesScratch,
           falling?.debugView ?? 'beauty',
         )

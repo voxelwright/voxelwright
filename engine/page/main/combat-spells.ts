@@ -266,6 +266,20 @@ export interface CombatSpellsController {
   stepFight(dt: number, v: View, rate: number): void
   drawSpells(encoder: GPUCommandEncoder, to: Offscreen, v: View, t: number): ReturnType<typeof postFx> | null
   readonly shooterApi: ShooterApi
+  /** Rebinds GPU-backed passes and rebuilt rewind/grass/rubble after `device.lost` recovery (#1495). */
+  rebindGpu(next: {
+    readonly gpu: Gpu
+    readonly world: World
+    readonly march: Marcher
+    readonly staff: Wand | null
+    readonly smoke: Puffs | null
+    readonly debris: Crumbs | null
+    readonly water: Flowing | null
+    readonly ragdolls: RagdollLiveController | null
+    readonly grass: Grass | null
+    readonly rubble: AvbdRubble | null
+    readonly rewind: Rewind | null
+  }): void
 }
 
 const unitV = (a: readonly number[]): V3 => {
@@ -288,8 +302,8 @@ const turnV = (q: readonly number[], v: readonly number[]): V3 => {
 /** Creates the combat, ballistics, ragdoll knockback, Small Magic, cleave, rewind, grass, AVBD rubble, and shooter HUD controller. */
 export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsController {
   const {
-    gpu, world, march, core, over, staff, alive, me, moving, went, smoke, debris, water,
-    ragdolls, folkSeen, shotFolkSeeds, shocks, cuts, pose, tempo, query, canvas, controls,
+    core, over, alive, me, moving, went,
+    folkSeen, shotFolkSeeds, shocks, cuts, pose, tempo, query, canvas, controls,
     phone, far, first, stageWorkbench, eagerAll, hasCompute, afterDissolve, firstPicture,
     report, off, mover, folkClock, groundUnder, view, baseAimForward, hue,
     getShown, getEars, getCarPlay, getFlames, getPortalToggle, getStreetLife, getPoliceFeat,
@@ -301,7 +315,8 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
     getShooterZoomBlend, setShooterZoomBlend, recoilKickRad,
     traceWorldRay, raycastFolkBones, resolveShotImpact, rows, BONE, RAGDOLL_MODE,
   } = deps
-  const { device } = gpu
+  let { gpu, world, march, staff, smoke, debris, water, ragdolls } = deps
+  let { device } = gpu
 
   let cleave: Cleave | null = null
   let rewind: Rewind | null = null
@@ -1358,5 +1373,20 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
     stepFight,
     drawSpells,
     shooterApi,
+    rebindGpu(next) {
+      gpu = next.gpu
+      device = next.gpu.device
+      world = next.world
+      march = next.march
+      if (next.staff) staff = next.staff
+      if (next.smoke) smoke = next.smoke
+      if (next.debris) debris = next.debris
+      if (next.water) water = next.water
+      if (next.ragdolls) ragdolls = next.ragdolls
+      grass = next.grass
+      rubble = next.rubble
+      rewind = next.rewind
+      if (pillars && next.rewind) pillars.attachRewind(next.rewind)
+    },
   }
 }

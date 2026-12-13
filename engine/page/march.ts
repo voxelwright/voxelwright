@@ -2344,12 +2344,13 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
     }).finally(() => { reflNightLoading = null })
   }
   let sunUpdater: ComputeSunUpdater | null = initSunUpdater
+  let marchDestroyed = false
   let gtaoPass: GtaoPass | null = initGtao
   let gtaoGrowing: Promise<void> | null = null
   let voxelizer: WorldVoxelizer | null = initVoxelizer
   let voxelizerLoading: Promise<void> | null = null
   const ensureVoxelizer = () => {
-    if (!hasCompute || behind || voxelizer || voxelizerLoading) return
+    if (marchDestroyed || !hasCompute || behind || voxelizer || voxelizerLoading) return
     voxelizerLoading = import('./gi-world.ts').then(({ createWorldVoxelizer }) => createWorldVoxelizer(
       device,
       world,
@@ -2357,6 +2358,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
       { globals, looks, sunMap: sunMaps.all },
     )).then(
       (v) => {
+        if (marchDestroyed) { v.destroy(); return }
         voxelizer = v
         voxelizer.rebind()
         if (extGi && !behind) {
@@ -2597,13 +2599,14 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
   }
 
   const ensureGtaoSize = (needW: number, needH: number) => {
-    if (!gtaoWanted || !hasCompute || behind || gtaoGrowing) return
+    if (marchDestroyed || !gtaoWanted || !hasCompute || behind || gtaoGrowing) return
     if (gtaoPass && needW <= gtaoMax[0] && needH <= gtaoMax[1]) return
     const nextMax: [number, number] = [Math.max(gtaoMax[0], needW), Math.max(gtaoMax[1], needH)]
     gtaoGrowing = import('./gtao.ts')
       .then(({ createGtao }) => createGtao(device, nextMax, { halfRes: true, temporal: taaMetaOn, visInput: true, skipPrivateRaw: true }))
       .then(
         (nextPass) => {
+          if (marchDestroyed) { nextPass.destroy(); return }
           const oldPass = gtaoPass
           gtaoPass = nextPass
           gtaoMax = nextMax
@@ -5281,12 +5284,20 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
         const halfPoolH = Math.max(1, (visAllocH + 1) >> 1)
 
         marchGraph.beginFrame()
+        // If GI is disabled this frame, drop any retained pooled GI view so trim() can never destroy a bound texture.
+        let needShadeBindRebuild = false
+        if (!runGiPass && boundGiView !== zeroHalfView) {
+          boundGiView = zeroHalfView
+          needShadeBindRebuild = true
+        }
         // Periodically reclaim idle transient textures left behind by prior canvas/viewport resizes.
         if (marchGraph.trim(120) > 0) {
           halfGeomView = null
           reflRawView = null
-          rebuildShadeBind1()
+          boundGiView = zeroHalfView
+          needShadeBindRebuild = true
         }
+        if (needShadeBindRebuild) rebuildShadeBind1()
         const sceneColorH = marchGraph.importTexture('march-scene-color', null, to.color)
         const sceneDepthH = marchGraph.importTexture('march-scene-depth', null, to.depth)
 
@@ -5853,6 +5864,10 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
     },
     renderGraphStats() { return marchGraph.stats() },
     destroy() {
+      if (marchDestroyed) return
+      marchDestroyed = true
+      reshadeGen++
+      envProbeResize++
       const safe = (fn: () => void) => { try { fn() } catch { /* already destroyed or device lost */ } }
       safe(() => marchGraph.destroy())
       safe(() => gtaoPass?.destroy()); gtaoPass = null
@@ -5860,6 +5875,9 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
       safe(() => ownedDecals?.destroy()); ownedDecals = null
       safe(() => envProbe?.destroy()); envProbe = null
       safe(() => pendingEnvProbe?.destroy()); pendingEnvProbe = null
+      safe(() => photoPass?.destroy()); photoPass = null
+      safe(() => waterCausticsFeed?.destroy()); waterCausticsFeed = null
+      for (const tile of sunTiles) safe(() => tile.buffer.destroy())
       safe(() => sunMaps.destroy?.())
       safe(() => localLights.destroy?.())
       safe(() => tubeLights.destroy())
@@ -5894,17 +5912,18 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
     // Without the switch this call is main's: the probe only.
     invalidateEnvProbe() { if (STYLE_C) colours(); envProbe?.invalidate(); pendingEnvProbe?.invalidate() },
     async setEnvProbeSize(size) {
+      if (marchDestroyed) return null
       if (!isEnvProbeSize(size)) throw new Error(`env probe size must be 64, 128 or 256 (got ${String(size)})`)
       requestedEnvProbeSize = size
       if (reflLoading) await reflLoading
-      if (!envProbe || !hasCompute) return null
+      if (marchDestroyed || !envProbe || !hasCompute) return null
       // Every call takes a ticket, so an in-flight build from an earlier call never lands over a later one.
       const ticket = ++envProbeResize
       const current = pendingEnvProbe ?? envProbe
       if (current.size === size) return size
       const next = await createEnvProbe(device, envProbeOpts(size))
-      // A later resize won the race; drop this one.
-      if (ticket !== envProbeResize) { next.destroy(); return (pendingEnvProbe ?? envProbe)?.size ?? null }
+      // A later resize or destroy() won the race; drop this one.
+      if (marchDestroyed || ticket !== envProbeResize) { next.destroy(); return (pendingEnvProbe ?? envProbe)?.size ?? null }
       pendingEnvProbe?.destroy()
       pendingEnvProbe = next
       return size

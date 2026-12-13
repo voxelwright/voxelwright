@@ -382,6 +382,8 @@ export interface BootWorldResult {
   readonly context: GPUCanvasContext
   readonly setPortal: (on: boolean) => void
   readonly getPortalAlpha: () => boolean
+  /** Updates the active GPU handle used by `setPortal()` after in-place `device.lost` recovery (#1495). */
+  readonly setGpu: (next: Gpu) => void
   readonly core: Core
   getInner(): Core
   swapInner(next: Core): void
@@ -422,7 +424,7 @@ export interface BootWorldResult {
   readonly merge: (edits: readonly Edit[], lod: number, x0: number, x1: number, z0: number, z1: number) => Edit
   readonly world: World
   /** Factory that builds a fresh `World` on a newly opened `GPUDevice` during in-place `device.lost` recovery (#1495). */
-  readonly createWorld: (device: GPUDevice) => World
+  readonly createWorld: (device: GPUDevice, podiumOverride?: boolean) => World
   readonly farAsked: string | null
   readonly expectFar: boolean
   readonly askNowDefault: boolean
@@ -514,12 +516,14 @@ export async function bootWorldAndConfig(deps: BootWorldDeps): Promise<BootWorld
   )
   report.faults = gpu.faults
   const context = canvas.getContext('webgpu')!
+  let activeGpu = gpu
   let portalAlpha = false
   const setPortal = (on: boolean) => {
     if (portalAlpha === on) return
     portalAlpha = on
-    context.configure({ device, format: gpu.format, alphaMode: on ? 'premultiplied' : 'opaque' })
+    context.configure({ device: activeGpu.device, format: activeGpu.format, alphaMode: on ? 'premultiplied' : 'opaque' })
   }
+  const setGpu = (next: Gpu) => { activeGpu = next }
   context.configure({ device, format: gpu.format, alphaMode: 'opaque' })
 
   const { core, getInner, swapInner } = createCoreHandle(innerInit)
@@ -688,7 +692,7 @@ export async function bootWorldAndConfig(deps: BootWorldDeps): Promise<BootWorld
   const expectFar = farAsked !== '' && (farAsked !== null || !!LOCAL?.far || !!LOCAL?.release) && earlyFarReach > 0
   const tidyOnMakers = query.get('tidyhere') !== '1' && !phone
   const askNowDefault = query.has('asknow') ? query.get('asknow') === '1' : tidyOnMakers
-  const createWorld = (dev: GPUDevice): World => {
+  const createWorld = (dev: GPUDevice, podiumOverride = podiumActive): World => {
     const devRoom = Math.min(dev.limits.maxStorageBufferBindingSize, dev.limits.maxBufferSize)
     const devPoolMb = Math.min(bounded(query.get('pool'), POOL_MB, 16, 2048, true), Math.floor(devRoom / (1 << 20)))
     const w = new World(dev, {
@@ -707,7 +711,7 @@ export async function bootWorldAndConfig(deps: BootWorldDeps): Promise<BootWorld
       bricksLater: !BAY_ON && query.get('bricks') === null ? { fineSun: query.get('finesun') === '1' } : undefined,
       // Each maker holds its own core and the tiles round what it makes (bay.ts `HOLD`): a phone has two (#450).
       workers: bounded(query.get('workers'), WORKERS, 1, 8, true),
-      podium: podiumActive,
+      podium: podiumOverride,
     })
     w.onFurniture = (tiles) => { for (const { tile, words } of tiles) furniture.hear(tile, words) }
     furniture.onForget = (tile) => w.forgetFurniture(tile)
@@ -857,6 +861,7 @@ export async function bootWorldAndConfig(deps: BootWorldDeps): Promise<BootWorld
     context,
     setPortal,
     getPortalAlpha: () => portalAlpha,
+    setGpu,
     core,
     getInner,
     swapInner,

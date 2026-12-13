@@ -45,6 +45,8 @@ export interface DeviceLossDeps {
    * reloading the page. Returning `false` or exceeding `maxRecoveries` falls back to `failCard`.
    */
   onRecover?: ((info: { reason: string; message: string }) => Promise<boolean>) | undefined
+  /** Invoked only after a recovery attempt is accepted (not unloading and no nested loss on the replacement device). */
+  onRecovered?: (() => void) | undefined
   /** Maximum automatic in-place recoveries before falling back to the modal reload card (default `3`). */
   maxRecoveries?: number | undefined
 }
@@ -52,6 +54,8 @@ export interface DeviceLossDeps {
 export interface DeviceLossState {
   isLost(): boolean
   isRecovering(): boolean
+  /** True if the replacement device already reported a loss during an in-progress recovery. */
+  hasNestedLoss(): boolean
   why(): string
   isUnloading(): boolean
   recoveryCount(): number
@@ -210,6 +214,7 @@ export function attachDeviceLoss(deps: DeviceLossDeps): DeviceLossState {
             lost = null
             shown = false
             deps.report.notes.push(`device recovered (#${recoveries})`)
+            deps.onRecovered?.()
           } else {
             if (!lost) lost = info
             showLoss()
@@ -249,6 +254,7 @@ export function attachDeviceLoss(deps: DeviceLossDeps): DeviceLossState {
   return {
     isLost: () => lost !== null,
     isRecovering: () => recovering,
+    hasNestedLoss: () => lostDuringRecovery !== null,
     why: () => lost ? `${lost.reason}: ${lost.message}` : '',
     isUnloading: () => pageUnloading,
     recoveryCount: () => recoveries,

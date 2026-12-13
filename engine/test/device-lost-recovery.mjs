@@ -50,6 +50,7 @@ try {
     `live march RenderGraph aliases transient VRAM textures (virtual=${mStats?.virtualCount}, physical=${mStats?.physicalCount}, saved=${((mStats?.savedBytes ?? 0) / 1048576).toFixed(2)} MB)`)
 
   // Trigger real WebGPU device loss!
+  const errorsBeforeRecovery = consoleErrors.length
   await page.evaluate(() => { globalThis.engine.gpu.device.destroy() })
   try {
     await page.waitForFunction(() => (globalThis.engine?.recoveryCount?.() ?? 0) >= 1, null, { timeout: 20_000 })
@@ -67,7 +68,13 @@ try {
     console.error('  [diag on timeout]', JSON.stringify(diag))
     throw err
   }
-  await page.waitForFunction(() => (globalThis.engine?.drawnFrames?.() ?? 0) >= 6, null, { timeout: 30_000 })
+  const errorsAfterRecoveryStart = consoleErrors.length
+  await page.waitForFunction(() => {
+    const e = globalThis.engine
+    if ((e?.drawnFrames?.() ?? 0) < 6) return false
+    const m = e.renderGraphStats?.()?.march
+    return Boolean(m && m.virtualCount >= 2)
+  }, null, { timeout: 30_000 })
 
   const after = await page.evaluate(() => ({
     token: window.__vwNoReloadToken,
@@ -76,12 +83,17 @@ try {
     frames: globalThis.engine.drawnFrames(),
     hasFailCard: Boolean(document.querySelector('.vw-fail')),
     rg: globalThis.engine.renderGraphStats(),
+    faults: globalThis.engine.gpu.faults?.count ?? 0,
   }))
+  const postFrameErrors = consoleErrors.slice(errorsAfterRecoveryStart).filter((m) => m.startsWith('[error]'))
+  const shot = await page.screenshot({ type: 'png' })
 
   check(after.token === before.token, `no page reload occurred (token preserved: ${after.token === before.token})`)
   check(after.deviceChanged && after.recoveries >= 1, `fresh GPUDevice acquired in-place (deviceChanged=${after.deviceChanged}, recoveries=${after.recoveries})`)
-  check(after.frames >= 6 && !after.hasFailCard, `rendering resumed smoothly on recovered device (frames=${after.frames}, failCard=${after.hasFailCard})`)
-  check(pageErrors.length === 0, `zero uncaught page errors during recovery (${pageErrors.join('; ') || 'none'})`)
+  check(after.frames >= 6 && !after.hasFailCard && (after.rg?.march?.virtualCount ?? 0) >= 2 && shot.byteLength > 8_000,
+    `rendering resumed with live march RenderGraph output on recovered device (frames=${after.frames}, virtual=${after.rg?.march?.virtualCount}, pngBytes=${shot.byteLength}, failCard=${after.hasFailCard})`)
+  check(after.faults === 0 && postFrameErrors.length === 0 && pageErrors.length === 0,
+    `zero GPU faults, caught frame errors, or page errors after recovery (faults=${after.faults}, frameErrors=${postFrameErrors.length}, pageErrors=${pageErrors.length}, before=${errorsBeforeRecovery})`)
   await ctx.close()
 
   // ── 2. Opt-out fallback (?gpuRecover=0) preserves legacy modal/status failure path ───────────────────────────

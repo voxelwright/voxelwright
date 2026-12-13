@@ -2070,6 +2070,7 @@ export async function far(device: GPUDevice, format: GPUTextureFormat, march: Ma
     },
     destroy() {
       try { self.releaseHeld() } catch { /* ignore */ }
+      try { fetcher.destroy?.() } catch { /* ignore */ }
       for (const b of [uniforms, windows, fallbackMotion, lockerTable, blockBuf]) {
         try { b.destroy() } catch { /* ignore */ }
       }

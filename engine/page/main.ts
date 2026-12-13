@@ -155,7 +155,7 @@ async function bootGame(fromColdStudio = false): Promise<GameRuntime> {
     getStreetMeshOn: () => streetMeshFlag,
     sourceDisplay: null as SourceDisplayPass | null,
     destroyTier2Gpu: undefined as (() => void) | undefined,
-    rebindTier2Gpu: undefined as ((next: { readonly gpu: Gpu; readonly device: GPUDevice; readonly march: typeof pipelines.march; readonly pipelines: typeof pipelines }) => Promise<void>) | undefined,
+    rebindTier2Gpu: undefined as ((next: { readonly gpu: Gpu; readonly device: GPUDevice; readonly world: typeof world; readonly march: typeof pipelines.march; readonly farModel: typeof pipelines.farModel; readonly pipelines: typeof pipelines }) => Promise<void>) | undefined,
     syncEngineGlobals: undefined as (() => void) | undefined,
   }
 
@@ -175,6 +175,7 @@ async function bootGame(fromColdStudio = false): Promise<GameRuntime> {
         dismissArrivalCover: () => dismissArrivalCover?.(),
         silenceAudio: () => silenceAudioFn?.(),
         onRecover: gpuRecoverEnabled ? (info) => (recoverGpuFn ? recoverGpuFn(info) : Promise.resolve(false)) : undefined,
+        onRecovered: () => { over.notice('Graphics recovered.', 2500) },
       })
     },
   })
@@ -190,6 +191,7 @@ async function bootGame(fromColdStudio = false): Promise<GameRuntime> {
   let context: GPUCanvasContext = shell.context
   let world = shell.world
   let hasCompute = shell.hasCompute
+  let gpuGeneration = 0
   if (deviceLoss?.isLost()) throw new Error('WebGPU device lost during boot')
 
   let flags =
@@ -233,7 +235,13 @@ async function bootGame(fromColdStudio = false): Promise<GameRuntime> {
   let farModel!: typeof pipelines.farModel
   let nearLevels!: typeof pipelines.nearLevels
 
-  const openGpuPipelines = async (opts?: { skipSound?: boolean; recover?: boolean; upscaleMode?: typeof shell.upscaleMode; taaEnabled?: boolean }) => {
+  const openGpuPipelines = async (opts?: {
+    skipSound?: boolean
+    recover?: boolean
+    upscaleMode?: typeof shell.upscaleMode
+    taaEnabled?: boolean
+    existingQuickTuner?: typeof pipelines.quickTuner
+  }) => {
     const p = await openPipelines({
       gpu, world, core, controls, over, query, canvas, pwa, phone, stageWorkbench, podiumHost, hasCompute, budgetTier,
       renderMax: shell.renderMax, initMax: shell.initMax, halfInitMax: shell.halfInitMax, envProbeSize: shell.envProbeSize,
@@ -270,6 +278,7 @@ async function bootGame(fromColdStudio = false): Promise<GameRuntime> {
       onFroxelFogReset: () => { if (sceneRenderer) sceneRenderer.froxelFogNeedsReset = true },
       onVolCloudsReset: () => { if (sceneRenderer) sceneRenderer.volCloudsNeedsReset = true },
       skipSound: opts?.skipSound,
+      existingQuickTuner: opts?.existingQuickTuner,
     })
     pipelines = p
     march = p.march
@@ -322,14 +331,26 @@ async function bootGame(fromColdStudio = false): Promise<GameRuntime> {
   const probePixels = (uvs: readonly (readonly [number, number])[]) =>
     new Promise<ShaderProbeBreakdown[]>((resolveProbe, rejectProbe) => {
       if (deviceLoss?.isLost()) { rejectProbe(new Error('WebGPU device lost')); return }
+      const gen = gpuGeneration
+      const curDev = device
       const enqueue = () => {
+        if (gen !== gpuGeneration || deviceLoss?.isLost()) {
+          rejectProbe(new Error('WebGPU device lost'))
+          return
+        }
         if (pendingShaderProbe) pendingShaderProbe.reject(new Error('superseded by newer shader probe'))
         pendingShaderProbe = { uvs, resolve: resolveProbe, reject: rejectProbe }
       }
       if (shaderProbeGpu) { enqueue(); return }
       shaderProbeLoading ??= import('./shader-probe.ts').then(({ createShaderProbeGpu }) => {
-        shaderProbeGpu = createShaderProbeGpu(device)
-        return shaderProbeGpu
+        if (gen !== gpuGeneration) throw new Error('WebGPU device lost')
+        const created = createShaderProbeGpu(curDev)
+        if (gen !== gpuGeneration) {
+          created.destroy()
+          throw new Error('WebGPU device lost')
+        }
+        shaderProbeGpu = created
+        return created
       })
       void shaderProbeLoading.then(enqueue, rejectProbe)
     })
@@ -350,9 +371,9 @@ async function bootGame(fromColdStudio = false): Promise<GameRuntime> {
   }
 
   // 5–7. Sun/moon atmosphere, local lights, dynamic resolution governor, scene/overlay renderers & main rAF loop.
-  const buildGpuRenderStack = (opts?: { hour?: number | null; scale?: number; upscaleMode?: typeof shell.upscaleMode; taaEnabled?: boolean; taaSharpness?: number }) => {
+  const buildGpuRenderStack = (opts?: { hour?: number | null }) => {
     atmos = createAtmosphere({
-      march, core, query, resetTaa: pipelines.resetTaa, stageWorkbench,
+      march, core, query, resetTaa: () => pipelines.resetTaa(), stageWorkbench,
       getSmoke: () => pipelines.smoke, getDebris: () => pipelines.debris, getWater: () => pipelines.water,
       getCarWheels: () => pipelines.carWheels, getGrass: () => slots.getGrass(), getRubble: () => slots.getRubble(),
     })
@@ -367,40 +388,43 @@ async function bootGame(fromColdStudio = false): Promise<GameRuntime> {
       getClusterLightsEnabled: () => pipelines.clusterLightsEnabled,
     })
 
-    graphics = createGraphicsSettings({
-      query, canvas, laid, gpu, device, march, farModel, over, pacing, off, phone, budgetTier, hasCompute, stageWorkbench,
-      podiumHost: !!podiumHost, eagerAll: shell.eagerAll, adapterHints: shell.adapterHints,
-      bootAuto: shell.bootAuto, bootDisplay: shell.bootDisplay, bootTier: shell.bootTier, bootFeatures: shell.bootFeatures,
-      initialAutoTier: shell.autoTier, hasExplicitTier: shell.hasExplicitTier, hasSavedTier: shell.hasSavedTier,
-      savedResPrefs: shell.savedResPrefs, savedLegacyGfx: shell.savedLegacyGfx, savedUpPrefs: shell.savedUpPrefs,
-      initialActiveMaxCanvasPixels: shell.activeMaxCanvasPixels, initialUpscaleMode: opts?.upscaleMode ?? shell.upscaleMode,
-      initialTaaEnabled: opts?.taaEnabled ?? shell.taaEnabled, initialTaaSharpness: opts?.taaSharpness ?? shell.taaSharpness,
-      initialUserSetUpscale: shell.userSetUpscale, initialUserSetSharpness: shell.userSetSharpness,
-      initialUserSetMotionBlur: shell.userSetMotionBlur,
-      getFastestMs: () => frameLoop?.fastestMs ?? (1000 / 60),
-      getTelemetry: () => slots.telemetry, getSettingsOpen: () => slots.isSettingsOpen(),
-      getNearPainted: () => pipelines.nearPainted, getFirstDrawn: () => pipelines.firstDrawn,
-      isLost: () => deviceLoss?.isLost() ?? false, setPaused: (v) => { appHsm.setPauseReason('graphics-probe', Boolean(v)); simClock.setPaused(appHsm.simPaused) },
-      getWorkCpuMs: () => frameLoop?.workCpuMs ?? 0, getFlags: () => flags, setFlags: (v) => { flags = v },
-      getGiOverride: () => pipelines.giOverride, getRestirOverride: () => pipelines.restirOverride,
-      getTaaPass: () => pipelines.taaPass, getTaaFailed: () => pipelines.taaFailed,
-      ensureTaa: pipelines.ensureTaa, resetTaa: pipelines.resetTaa,
-      getDynShadowsEnabled: () => pipelines.dynShadowsEnabled, setDynShadowsEnabled: (v) => { pipelines.dynShadowsEnabled = v },
-      getDynShadows: () => pipelines.dynShadows, getDynShadowsSize: () => pipelines.dynShadowsSize,
-      ensureDynShadows: pipelines.ensureDynShadows,
-      getVolCloudsEnabled: () => pipelines.volCloudsEnabled, setVolCloudsEnabled: (v) => { pipelines.volCloudsEnabled = v },
-      getVolClouds: () => pipelines.volClouds, ensureVolClouds: pipelines.ensureVolClouds,
-      getFroxelFogEnabled: () => pipelines.froxelFogEnabled, setFroxelFogEnabled: (v) => { pipelines.froxelFogEnabled = v },
-      getFroxelFog: () => pipelines.froxelFog, ensureFroxelFog: pipelines.ensureFroxelFog,
-      getGiPass: () => pipelines.giPass, ensureGiPass: pipelines.ensureGiPass,
-      getRestirPass: () => pipelines.restirPass, ensureRestirPass: pipelines.ensureRestirPass,
-      getOpeningPasses: () => pipelines.pendingOpenings(),
-      getTaaMs: () => frameLoop?.taaMs ?? 0,
-      getLastFroxelFogActive: () => sceneRenderer?.lastFroxelFogActive ?? false, getFroxelFogMs: () => frameLoop?.froxelFogMs ?? 0,
-      getLastDynShadowActive: () => sceneRenderer?.lastDynShadowActive ?? false, getDynShadowsMs: () => frameLoop?.dynShadowsMs ?? 0,
-      getLastVolCloudsActive: () => sceneRenderer?.lastVolCloudsActive ?? false, getVolCloudsMs: () => frameLoop?.volCloudsMs ?? 0,
-    })
-    if (opts?.scale !== undefined) graphics.scale = opts.scale
+    if (!graphics) {
+      graphics = createGraphicsSettings({
+        query, canvas, laid, gpu, device, march, farModel, over, pacing, off, phone, budgetTier, hasCompute, stageWorkbench,
+        podiumHost: !!podiumHost, eagerAll: shell.eagerAll, adapterHints: shell.adapterHints,
+        bootAuto: shell.bootAuto, bootDisplay: shell.bootDisplay, bootTier: shell.bootTier, bootFeatures: shell.bootFeatures,
+        initialAutoTier: shell.autoTier, hasExplicitTier: shell.hasExplicitTier, hasSavedTier: shell.hasSavedTier,
+        savedResPrefs: shell.savedResPrefs, savedLegacyGfx: shell.savedLegacyGfx, savedUpPrefs: shell.savedUpPrefs,
+        initialActiveMaxCanvasPixels: shell.activeMaxCanvasPixels, initialUpscaleMode: shell.upscaleMode,
+        initialTaaEnabled: shell.taaEnabled, initialTaaSharpness: shell.taaSharpness,
+        initialUserSetUpscale: shell.userSetUpscale, initialUserSetSharpness: shell.userSetSharpness,
+        initialUserSetMotionBlur: shell.userSetMotionBlur,
+        getFastestMs: () => frameLoop?.fastestMs ?? (1000 / 60),
+        getTelemetry: () => slots.telemetry, getSettingsOpen: () => slots.isSettingsOpen(),
+        getNearPainted: () => pipelines.nearPainted, getFirstDrawn: () => pipelines.firstDrawn,
+        isLost: () => deviceLoss?.isLost() ?? false, setPaused: (v) => { appHsm.setPauseReason('graphics-probe', Boolean(v)); simClock.setPaused(appHsm.simPaused) },
+        getWorkCpuMs: () => frameLoop?.workCpuMs ?? 0, getFlags: () => flags, setFlags: (v) => { flags = v },
+        getGiOverride: () => pipelines.giOverride, getRestirOverride: () => pipelines.restirOverride,
+        getTaaPass: () => pipelines.taaPass, getTaaFailed: () => pipelines.taaFailed,
+        ensureTaa: (want) => pipelines.ensureTaa(want), resetTaa: () => pipelines.resetTaa(),
+        getDynShadowsEnabled: () => pipelines.dynShadowsEnabled, setDynShadowsEnabled: (v) => { pipelines.dynShadowsEnabled = v },
+        getDynShadows: () => pipelines.dynShadows, getDynShadowsSize: () => pipelines.dynShadowsSize,
+        ensureDynShadows: (sz) => pipelines.ensureDynShadows(sz),
+        getVolCloudsEnabled: () => pipelines.volCloudsEnabled, setVolCloudsEnabled: (v) => { pipelines.volCloudsEnabled = v },
+        getVolClouds: () => pipelines.volClouds, ensureVolClouds: () => pipelines.ensureVolClouds(),
+        getFroxelFogEnabled: () => pipelines.froxelFogEnabled, setFroxelFogEnabled: (v) => { pipelines.froxelFogEnabled = v },
+        getFroxelFog: () => pipelines.froxelFog, ensureFroxelFog: () => pipelines.ensureFroxelFog(),
+        getGiPass: () => pipelines.giPass, ensureGiPass: () => pipelines.ensureGiPass(),
+        getRestirPass: () => pipelines.restirPass, ensureRestirPass: () => pipelines.ensureRestirPass(),
+        getOpeningPasses: () => pipelines.pendingOpenings(),
+        getTaaMs: () => frameLoop?.taaMs ?? 0,
+        getLastFroxelFogActive: () => sceneRenderer?.lastFroxelFogActive ?? false, getFroxelFogMs: () => frameLoop?.froxelFogMs ?? 0,
+        getLastDynShadowActive: () => sceneRenderer?.lastDynShadowActive ?? false, getDynShadowsMs: () => frameLoop?.dynShadowsMs ?? 0,
+        getLastVolCloudsActive: () => sceneRenderer?.lastVolCloudsActive ?? false, getVolCloudsMs: () => frameLoop?.volCloudsMs ?? 0,
+      })
+    } else {
+      graphics.rebindGpu({ gpu, device, march, farModel, hasCompute })
+    }
     onCanvasResize = () => { graphics.onViewportChanged() }
 
     // Create `frameLoop` first so `sceneRenderer` receives the live GPU timestamp `clock`.
@@ -516,20 +540,43 @@ async function bootGame(fromColdStudio = false): Promise<GameRuntime> {
   slots.syncEngineGlobals = syncEngineGlobals
 
   // Unified GPU teardown + in-place `device.lost` recovery without page reload (#1495).
+  let worldChunksReleased = false
+  let worldCoreReleased = false
+  let shellSuspended = false
   let recoveringGpu = false
   const recoverGpu = async (_info: { reason: string; message: string }): Promise<boolean> => {
     if (recoveringGpu) return false
     recoveringGpu = true
+    let stagedGpu: Gpu | null = null
+    let stagedWorld: typeof world | null = null
+    let stagedPipelines: typeof pipelines | null = null
+    let stagedFrameLoop: FrameLoopController | null = null
+    let stagedOverlay: typeof overlayRenderer | null = null
+    const cleanupStaged = () => {
+      const safe = (fn?: () => void) => { try { fn?.() } catch { /* ignore */ } }
+      safe(() => stagedFrameLoop?.destroy())
+      safe(() => stagedOverlay?.destroy?.())
+      safe(() => stagedPipelines?.destroy())
+      safe(() => stagedWorld?.destroy())
+      safe(() => stagedGpu?.device.destroy())
+      stagedFrameLoop = null
+      stagedOverlay = null
+      stagedPipelines = null
+      stagedWorld = null
+      stagedGpu = null
+    }
     try {
       const prevHour = atmos.hour
-      const prevScale = graphics.scale
       const prevUpscaleMode = graphics.upscaleMode
       const prevTaaEnabled = graphics.taaEnabled
-      const prevTaaSharpness = graphics.taaSharpness
+      const savedEdits = world.activeEdits()
+      const savedWatchers = [...frameLoop.watchers]
       const keptEars = pipelines.ears
       const keptSoundVoice = pipelines.soundVoice
+      const keptQuickTuner = pipelines.quickTuner
 
       // 1. Unified destroy() across every active GPU render pass, RenderGraph, target, and World.
+      gpuGeneration++
       const safe = (fn?: () => void) => { try { fn?.() } catch { /* old device already lost */ } }
       safe(() => frameLoop.destroy())
       safe(() => overlayRenderer.destroy?.())
@@ -561,8 +608,9 @@ async function bootGame(fromColdStudio = false): Promise<GameRuntime> {
         }
       }
       if (!nextGpu) return false
+      stagedGpu = nextGpu
       const nextCtx = canvas.getContext('webgpu')
-      if (!nextCtx) return false
+      if (!nextCtx) { cleanupStaged(); return false }
       nextCtx.configure({
         device: nextGpu.device,
         format: nextGpu.format,
@@ -573,39 +621,59 @@ async function bootGame(fromColdStudio = false): Promise<GameRuntime> {
       gpu = nextGpu
       device = nextGpu.device
       context = nextCtx
+      shell.setGpu(nextGpu)
       hasCompute = typeof device.createComputePipelineAsync === 'function'
-      world = shell.createWorld(device)
+      world = shell.createWorld(device, podiumActive)
+      stagedWorld = world
       world.restsWhenWhole = !!globalThis.VW_LANDING
       world.onPoolBuffer = () => march.rebind()
+      if (savedEdits.length > 0) world.swap(savedEdits)
 
-      await openGpuPipelines({ skipSound: true, recover: true, upscaleMode: prevUpscaleMode, taaEnabled: prevTaaEnabled })
+      stagedPipelines = await openGpuPipelines({
+        skipSound: true,
+        recover: true,
+        upscaleMode: prevUpscaleMode,
+        taaEnabled: prevTaaEnabled,
+        existingQuickTuner: keptQuickTuner,
+      })
       pipelines.ears = keptEars
       pipelines.soundVoice = keptSoundVoice
       pipelines.firstPictured()
       pipelines.nearPictured()
       pipelines.finishLoading()
+      if (!camera.landing) farModel.left()
 
-      // Seed sectors around the preserved camera pose immediately and rebuild Tier 2 GPU effects.
-      const v = camera.view()
-      world.update(v.eyeFine ?? v.eye)
-      buildGpuRenderStack({
-        hour: prevHour,
-        scale: prevScale,
-        upscaleMode: prevUpscaleMode,
-        taaEnabled: prevTaaEnabled,
-        taaSharpness: prevTaaSharpness,
-      })
-      await slots.rebindTier2Gpu?.({ gpu, device, march, pipelines })
-      mountHwUiIfWanted()
+      // Seed sectors around the preserved camera pose (unless App Shell released world chunks for Studio).
+      if (worldChunksReleased) {
+        world.releaseForStudio()
+        farModel.releaseHeld()
+      } else {
+        const v = camera.view()
+        world.update(v.eyeFine ?? v.eye)
+      }
+      buildGpuRenderStack({ hour: prevHour })
+      stagedFrameLoop = frameLoop
+      stagedOverlay = overlayRenderer
+      for (const fn of savedWatchers) frameLoop.watchers.add(fn)
+      if (shellSuspended) frameLoop.setShellSuspended(true)
+
+      await slots.rebindTier2Gpu?.({ gpu, device, world, march, farModel, pipelines })
       deviceLoss?.rebind(gpu)
+      if (deviceLoss?.hasNestedLoss() || deviceLoss?.isUnloading()) {
+        cleanupStaged()
+        return false
+      }
+      // Accepted: replacement GPU stack is live.
+      stagedGpu = null; stagedWorld = null; stagedPipelines = null; stagedFrameLoop = null; stagedOverlay = null
+      mountHwUiIfWanted()
       appHsm.setPauseReason('lost', false)
       simClock.setPaused(appHsm.simPaused)
       syncEngineGlobals()
       pipelines.startSecondaryWarmup()
       frameLoop.start()
-      over.notice('Graphics recovered.', 2500)
       return true
     } catch (err) {
+      cleanupStaged()
       console.warn('GPU device recovery failed:', err)
       return false
     } finally {
@@ -614,12 +682,11 @@ async function bootGame(fromColdStudio = false): Promise<GameRuntime> {
   }
   recoverGpuFn = recoverGpu
 
-  let worldChunksReleased = false
-  let worldCoreReleased = false
   const runtime: GameRuntime = {
     get device() { return device },
     setRunning(running) {
-      frameLoop.setShellSuspended(!running)
+      shellSuspended = !running
+      frameLoop.setShellSuspended(shellSuspended)
       if (running) {
         sceneRenderer.taaNeedsReset = true
         sceneRenderer.prevOverlayValid = false
@@ -719,8 +786,20 @@ async function bootGame(fromColdStudio = false): Promise<GameRuntime> {
     const { bootTier2 } = await import('./main/tier2.ts')
     await bootTier2({
       query, canvas, laid, phone, podiumHost, stageWorkbench, headlessSession, flying, controls, over, pwa,
-      report, post, deviceLoss: deviceLoss!, shell, pipelines, camera, atmos, localLights, graphics,
-      scene: sceneRenderer, overlays: overlayRenderer, frameLoop, pluginDraws, seen, off, spoiled, tempo, started,
+      report, post, deviceLoss: deviceLoss!, shell,
+      get pipelines() { return pipelines },
+      camera,
+      get atmos() { return atmos },
+      get localLights() { return localLights },
+      graphics,
+      get scene() { return sceneRenderer },
+      get overlays() { return overlayRenderer },
+      get frameLoop() { return frameLoop },
+      get gpu() { return gpu },
+      get device() { return device },
+      get world() { return world },
+      getGpuGeneration: () => gpuGeneration,
+      pluginDraws, seen, off, spoiled, tempo, started,
       getFlags: () => flags, setFlags: (v) => { flags = v },
       folkSeen, features, pacing, carplay, tireRubber, racingMix, engineFrame, probePixels,
       getPodiumActive: () => podiumActive, setPodiumActive: (active) => { podiumActive = active },
