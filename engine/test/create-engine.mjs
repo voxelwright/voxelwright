@@ -732,6 +732,170 @@ await check('regression: mid-tick teardown stops subsequent hooks, mid-fixed sus
   await eThrow.teardown()
 })
 
+await check('regression (CodeRabbit): live HSM reconcile, out-of-order globals stack, late async boot cleanup, throwing hook getter rollback, per-hook suspend guard, and reentrant teardown', async () => {
+  // 1. Earlier HSM subscriber clearing `shell` synchronously must not leave stale suspended state
+  const sharedHsm = createAppHsm({ host: null, attach: false })
+  let autoCleared = false
+  const preUnsub = sharedHsm.subscribe((snap) => {
+    if (snap.pause.reasons.includes('shell') && !autoCleared) {
+      autoCleared = true
+      sharedHsm.setPauseReason('shell', false)
+    }
+  })
+  const mockSched = makeMockScheduler()
+  const eReconcile = createEngine({ hsm: sharedHsm, scheduler: mockSched.scheduler })
+  await eReconcile.boot()
+  eReconcile.start()
+  assert.equal(mockSched.pendingCount, 1)
+  sharedHsm.setPauseReason('shell', true)
+  assert.equal(sharedHsm.frameSuspended, false)
+  assert.equal(eReconcile.clock.paused, false)
+  assert.equal(mockSched.pendingCount, 1)
+  await eReconcile.teardown()
+  preUnsub()
+  sharedHsm.destroy()
+
+  // 2. Out-of-order teardown of overlapping `registerActiveGlobals` engines never restores a stopped engine
+  const baseHsm = getActiveAppHsm()
+  const baseClock = getActiveSimClock()
+  try {
+    const eA = createEngine({ hsm: { host: null, attach: false }, registerActiveGlobals: true })
+    const eB = createEngine({ hsm: { host: null, attach: false }, registerActiveGlobals: true })
+    await eA.boot()
+    await eB.boot()
+    assert.equal(getActiveAppHsm(), eB.hsm)
+    await eA.teardown()
+    assert.equal(getActiveAppHsm(), eB.hsm)
+    await eB.teardown()
+    assert.equal(getActiveAppHsm(), baseHsm)
+    assert.equal(getActiveSimClock(), baseClock)
+  } finally {
+    setActiveAppHsm(baseHsm)
+    setActiveSimClock(baseClock)
+  }
+
+  // 3. Cancelled async boot hook receives AbortSignal and late resource acquisition is cleaned up
+  const extHsm = createAppHsm({ host: null, attach: false })
+  let lateUnsubCalls = 0
+  let releaseLateBoot
+  const lateGate = new Promise((resolve) => { releaseLateBoot = resolve })
+  let observedAbort = false
+  let unsubLate = null
+  const eLate = createEngine({ hsm: extHsm })
+  eLate.use({
+    id: 'late-subscriber',
+    boot: async (ctx) => {
+      await lateGate
+      observedAbort = ctx.signal.aborted
+      // Simulate a hook that still subscribes to caller-owned HSM after cancellation
+      unsubLate = ctx.hsm.subscribe(() => {})
+    },
+    teardown: () => {
+      if (unsubLate) {
+        unsubLate()
+        unsubLate = null
+        lateUnsubCalls++
+      }
+    },
+  })
+  const lateBootP = eLate.boot()
+  await Promise.resolve()
+  await eLate.teardown()
+  await assert.rejects(() => lateBootP, /teardown\(\) was called during boot/)
+  releaseLateBoot()
+  await new Promise((r) => setTimeout(r, 10))
+  assert.equal(observedAbort, true)
+  assert.equal(lateUnsubCalls, 1)
+  extHsm.destroy()
+
+  // 4. Throwing plugin hook getter during boot rolls back completed plugins and reaches terminal state
+  const getterLog = []
+  const eGetter = createEngine({ hsm: { host: null, attach: false } })
+  eGetter
+    .use({
+      id: 'ok-plugin',
+      boot: () => { getterLog.push('boot:ok') },
+      teardown: () => { getterLog.push('teardown:ok') },
+    })
+    .use({
+      id: 'bad-getter',
+      boot: () => { getterLog.push('boot:bad-getter') },
+      get frame() { throw new Error('getter boom') },
+      teardown: () => { getterLog.push('teardown:bad-getter') },
+    })
+  await assert.rejects(() => eGetter.boot(), /getter boom/)
+  assert.equal(eGetter.state, 'failed')
+  assert.deepEqual(getterLog, ['boot:ok', 'boot:bad-getter', 'teardown:bad-getter', 'teardown:ok'])
+  await eGetter.teardown()
+  assert.equal(eGetter.state, 'stopped')
+
+  // 5. Mid-render and mid-frame GPU loss stops subsequent hooks immediately
+  const hookOrder = []
+  const eLost = createEngine({ hsm: { host: null, attach: false } })
+  eLost
+    .use({
+      id: 'first-render-loses',
+      render: (ctx) => {
+        hookOrder.push('render:1')
+        ctx.hsm.setPauseReason('lost', true)
+      },
+    })
+    .use({
+      id: 'second-render-skipped',
+      render: () => { hookOrder.push('render:2') },
+    })
+  await eLost.boot()
+  eLost.tick(0.016)
+  assert.deepEqual(hookOrder, ['render:1'])
+  await eLost.teardown()
+
+  const frameOrder = []
+  const eFrameLost = createEngine({ hsm: { host: null, attach: false } })
+  eFrameLost
+    .use({
+      id: 'first-frame-loses',
+      frame: (ctx) => {
+        frameOrder.push('frame:1')
+        ctx.hsm.setPauseReason('shell', true)
+      },
+    })
+    .use({
+      id: 'second-frame-skipped',
+      frame: () => { frameOrder.push('frame:2') },
+    })
+  await eFrameLost.boot()
+  eFrameLost.tick(0.016)
+  assert.deepEqual(frameOrder, ['frame:1'])
+  await eFrameLost.teardown()
+
+  // 6. Reentrant teardown() from inside the last plugin's teardown hook does not cut short earlier plugins
+  const reentrantLog = []
+  const eReentrant = createEngine({ hsm: { host: null, attach: false } })
+  eReentrant
+    .use({
+      id: 'early',
+      teardown: () => {
+        reentrantLog.push(`teardown:early:${eReentrant.state}`)
+      },
+    })
+    .use({
+      id: 'last',
+      teardown: async (ctx) => {
+        reentrantLog.push(`teardown:last:start:${ctx.engine.state}`)
+        await ctx.engine.teardown()
+        reentrantLog.push(`teardown:last:end:${ctx.engine.state}`)
+      },
+    })
+  await eReentrant.boot()
+  await eReentrant.teardown()
+  assert.equal(eReentrant.state, 'stopped')
+  assert.deepEqual(reentrantLog, [
+    'teardown:last:start:stopping',
+    'teardown:last:end:stopping',
+    'teardown:early:stopping',
+  ])
+})
+
 console.log(`\ncreate-engine: ${checks - failures.length}/${checks} passed`)
 if (failures.length) {
   console.error(`FAILURES: ${failures.join(', ')}`)

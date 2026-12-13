@@ -108,6 +108,8 @@ export interface EngineContext<TServices extends Record<string, unknown> = Recor
   readonly weather: WeatherAdapter | null
   /** Typed shared services bag supplied via `config.services`. */
   readonly services: TServices
+  /** Cancellation signal aborted when `engine.teardown()` starts or `engine.boot()` fails. */
+  readonly signal: AbortSignal
   readonly fixedDt: number
   readonly maxFixedSubsteps: number
 }
@@ -215,6 +217,15 @@ export interface Engine<TServices extends Record<string, unknown> = Record<strin
 
 const DEFAULT_FIXED_DT = 1 / 60
 const DEFAULT_MAX_FIXED_SUBSTEPS = 4
+
+interface ActiveGlobalRegistration {
+  readonly hsm: AppHsm
+  readonly clock: SimClock
+}
+
+/** Live stack of engines that opted into `registerActiveGlobals`, preventing out-of-order teardown from restoring a stopped engine. */
+const activeGlobalStack: ActiveGlobalRegistration[] = []
+let baseActiveGlobals: ActiveGlobalRegistration | null = null
 
 function isAppHsm(value: unknown): value is AppHsm {
   if (typeof value !== 'object' || value === null) return false
@@ -418,15 +429,15 @@ export function createEngine<TServices extends Record<string, unknown> = Record<
   let lastLoopNowMs: number | null = null
 
   let teardownPromise: Promise<void> | null = null
+  let teardownHookDepth = 0
   let bootCancelRequested = false
   let resolveBootCancel: (() => void) | null = null
   let bootRollbackPromise: Promise<void> | null = null
   let resolveBootRollback: (() => void) | null = null
   let rejectBootRollback: ((err: unknown) => void) | null = null
+  const lifecycleAbort = new AbortController()
 
-  let prevActiveAppHsm: AppHsm | null = null
-  let prevActiveSimClock: SimClock | null = null
-  let registeredGlobals = false
+  let globalRegistration: ActiveGlobalRegistration | null = null
   let cleanedUpResources = false
 
   if (ownsHsm && clock.shared && !hsm.shared) {
@@ -477,11 +488,12 @@ export function createEngine<TServices extends Record<string, unknown> = Record<
     scheduleNextFrame()
   }
 
-  const hsmUnsub = hsm.subscribe((snap) => {
-    if (clock.paused !== snap.pause.simPaused) clock.setPaused(snap.pause.simPaused)
-    if (clock.shared !== snap.pause.shared) clock.setShared(snap.pause.shared)
+  const hsmUnsub = hsm.subscribe(() => {
+    // Always reconcile from live HSM state rather than the notification snapshot, which may be stale
+    // if an earlier subscriber mutated pause reasons synchronously.
+    syncClockFromHsm()
     if (loopActive) {
-      if (snap.pause.frameSuspended) cancelScheduledFrame()
+      if (hsm.frameSuspended) cancelScheduledFrame()
       else scheduleNextFrame()
     }
   })
@@ -498,12 +510,17 @@ export function createEngine<TServices extends Record<string, unknown> = Record<
     fixedHooks = []
     frameHooks = []
     renderHooks = []
-    if (registeredGlobals) {
-      registeredGlobals = false
-      if (prevActiveAppHsm && getActiveAppHsm() === hsm) setActiveAppHsm(prevActiveAppHsm)
-      if (prevActiveSimClock && getActiveSimClock() === clock) setActiveSimClock(prevActiveSimClock)
-      prevActiveAppHsm = null
-      prevActiveSimClock = null
+    if (globalRegistration) {
+      const reg = globalRegistration
+      globalRegistration = null
+      const idx = activeGlobalStack.indexOf(reg)
+      if (idx >= 0) activeGlobalStack.splice(idx, 1)
+      const fallback = activeGlobalStack[activeGlobalStack.length - 1] ?? baseActiveGlobals
+      if (fallback) {
+        if (getActiveAppHsm() === hsm) setActiveAppHsm(fallback.hsm)
+        if (getActiveSimClock() === clock) setActiveSimClock(fallback.clock)
+      }
+      if (activeGlobalStack.length === 0) baseActiveGlobals = null
     }
     if (ownsHsm) hsm.destroy()
   }
@@ -515,7 +532,14 @@ export function createEngine<TServices extends Record<string, unknown> = Record<
       const plugin = toTearDown[i]
       if (!plugin.teardown) continue
       try {
-        await plugin.teardown(ctx)
+        teardownHookDepth++
+        let maybePromise: void | Promise<void>
+        try {
+          maybePromise = plugin.teardown(ctx)
+        } finally {
+          teardownHookDepth--
+        }
+        await maybePromise
       } catch (err) {
         errors.push(err)
       }
@@ -593,6 +617,7 @@ export function createEngine<TServices extends Record<string, unknown> = Record<
     })
 
     const abortBoot = async (): Promise<never> => {
+      if (!lifecycleAbort.signal.aborted) lifecycleAbort.abort()
       const rollbackErrors = await runReverseTeardown()
       state = 'stopped'
       releaseEngineResources()
@@ -600,11 +625,27 @@ export function createEngine<TServices extends Record<string, unknown> = Record<
       throw new Error('Engine boot aborted: teardown() was called during boot')
     }
 
+    const failBoot = async (bootErr: unknown, contextLabel: string): Promise<never> => {
+      if (!lifecycleAbort.signal.aborted) lifecycleAbort.abort()
+      const rollbackErrors = await runReverseTeardown()
+      state = bootCancelRequested ? 'stopped' : 'failed'
+      releaseEngineResources()
+      settleBootRollback(rollbackErrors)
+      if (rollbackErrors.length > 0) {
+        throw new AggregateError(
+          [bootErr, ...rollbackErrors],
+          `Engine boot failed in ${contextLabel} and encountered ${rollbackErrors.length} rollback teardown error(s)`,
+        )
+      }
+      throw bootErr
+    }
+
     try {
       let ordered: RegisteredPlugin<TServices>[]
       try {
         ordered = resolvePluginOrder(registered)
       } catch (err) {
+        if (!lifecycleAbort.signal.aborted) lifecycleAbort.abort()
         state = 'failed'
         releaseEngineResources()
         settleBootRollback([])
@@ -612,11 +653,13 @@ export function createEngine<TServices extends Record<string, unknown> = Record<
       }
 
       if (registerActiveGlobals) {
-        prevActiveAppHsm = getActiveAppHsm()
-        prevActiveSimClock = getActiveSimClock()
+        if (activeGlobalStack.length === 0) {
+          baseActiveGlobals = { hsm: getActiveAppHsm(), clock: getActiveSimClock() }
+        }
+        globalRegistration = { hsm, clock }
+        activeGlobalStack.push(globalRegistration)
         setActiveAppHsm(hsm)
         setActiveSimClock(clock)
-        registeredGlobals = true
       }
 
       syncClockFromHsm()
@@ -633,8 +676,21 @@ export function createEngine<TServices extends Record<string, unknown> = Record<
               const hookPromise = Promise.resolve(maybePromise).then(() => 'done' as const)
               const outcome = await Promise.race([hookPromise, bootCancelSignal])
               if (outcome === 'cancelled' || bootCancelRequested) {
-                // Intentionally ignore late rejections from an abandoned boot hook after explicit teardown().
-                hookPromise.catch(() => {})
+                // If an async boot hook completes after cancellation and acquired external resources,
+                // invoke its teardown hook once so nothing leaks after engine shutdown.
+                hookPromise.then(
+                  () => {
+                    if (!plugin.teardown) return
+                    Promise.resolve()
+                      .then(() => plugin.teardown!(ctx))
+                      .catch((err) => {
+                        console.warn(`create-engine: late teardown for cancelled plugin "${plugin.id}" failed`, err)
+                      })
+                  },
+                  () => {
+                    // Late rejection from an already-cancelled boot hook is intentionally discarded.
+                  },
+                )
                 return await abortBoot()
               }
             } else if (bootCancelRequested) {
@@ -645,31 +701,30 @@ export function createEngine<TServices extends Record<string, unknown> = Record<
           }
           bootedPlugins.push(plugin)
         } catch (bootErr) {
-          const rollbackErrors = await runReverseTeardown()
-          state = bootCancelRequested ? 'stopped' : 'failed'
-          releaseEngineResources()
-          settleBootRollback(rollbackErrors)
-          if (rollbackErrors.length > 0) {
-            throw new AggregateError(
-              [bootErr, ...rollbackErrors],
-              `Engine boot failed in plugin "${plugin.id}" and encountered ${rollbackErrors.length} rollback teardown error(s)`,
-            )
-          }
-          throw bootErr
+          return await failBoot(bootErr, `plugin "${plugin.id}"`)
         }
       }
 
       if (bootCancelRequested) return await abortBoot()
 
-      fixedHooks = []
-      frameHooks = []
-      renderHooks = []
-      for (let i = 0; i < ordered.length; i++) {
-        const p = ordered[i].plugin
-        if (p.fixedUpdate) fixedHooks.push(p.fixedUpdate.bind(p))
-        if (p.frame) frameHooks.push(p.frame.bind(p))
-        if (p.render) renderHooks.push(p.render.bind(p))
+      try {
+        fixedHooks = []
+        frameHooks = []
+        renderHooks = []
+        for (let i = 0; i < ordered.length; i++) {
+          const p = ordered[i].plugin
+          const fixedFn = p.fixedUpdate
+          const frameFn = p.frame
+          const renderFn = p.render
+          if (fixedFn) fixedHooks.push(fixedFn.bind(p))
+          if (frameFn) frameHooks.push(frameFn.bind(p))
+          if (renderFn) renderHooks.push(renderFn.bind(p))
+        }
+      } catch (hookErr) {
+        return await failBoot(hookErr, 'hook binding')
       }
+
+      if (bootCancelRequested) return await abortBoot()
 
       state = 'running'
     } finally {
@@ -724,10 +779,10 @@ export function createEngine<TServices extends Record<string, unknown> = Record<
             fixedStepView.stepIndex = s
             executedSubsteps++
             for (let i = 0; i < fixedHooks.length; i++) {
-              if (state !== 'running') break
+              if (state !== 'running' || hsm.frameSuspended) break
               fixedHooks[i](ctx, fixedStepView)
             }
-            if (state !== 'running') break
+            if (state !== 'running' || hsm.frameSuspended) break
           }
         } catch (err) {
           // Drop unconsumed accumulated time when a fixed hook throws so subsequent ticks never replay an interrupted burst.
@@ -768,7 +823,7 @@ export function createEngine<TServices extends Record<string, unknown> = Record<
     frameStepView.renderPaused = renderPaused
     frameStepView.opaqueCover = opaqueCover
     for (let i = 0; i < frameHooks.length; i++) {
-      if (state !== 'running') break
+      if (state !== 'running' || hsm.frameSuspended) break
       frameHooks[i](ctx, frameStepView)
     }
 
@@ -780,7 +835,7 @@ export function createEngine<TServices extends Record<string, unknown> = Record<
       renderStepView.dt = dt
       renderStepView.frameIndex = frameIndex
       for (let i = 0; i < renderHooks.length; i++) {
-        if (state !== 'running') break
+        if (state !== 'running' || hsm.frameSuspended) break
         renderHooks[i](ctx, renderStepView)
       }
     }
@@ -833,10 +888,14 @@ export function createEngine<TServices extends Record<string, unknown> = Record<
 
   const teardown = (): Promise<void> => {
     if (state === 'stopped') return Promise.resolve()
+    // Re-entrant teardown() called synchronously from inside an active plugin teardown hook
+    // returns immediately without deadlocking or prematurely releasing remaining plugins.
+    if (teardownHookDepth > 0) return Promise.resolve()
     if (teardownPromise) return teardownPromise
 
     loopActive = false
     cancelScheduledFrame()
+    if (!lifecycleAbort.signal.aborted) lifecycleAbort.abort()
 
     if (state === 'booting') {
       bootCancelRequested = true
@@ -853,7 +912,17 @@ export function createEngine<TServices extends Record<string, unknown> = Record<
     }
 
     state = 'stopping'
-    teardownPromise = (async () => {
+    // Publish `teardownPromise` before invoking any plugin teardown hook so concurrent callers
+    // always observe the same in-flight shutdown.
+    let resolveTd!: () => void
+    let rejectTd!: (err: unknown) => void
+    const shared = new Promise<void>((resolve, reject) => {
+      resolveTd = resolve
+      rejectTd = reject
+    })
+    teardownPromise = shared
+
+    void (async () => {
       let errors: unknown[] = []
       try {
         errors = await runReverseTeardown()
@@ -862,13 +931,15 @@ export function createEngine<TServices extends Record<string, unknown> = Record<
         releaseEngineResources()
         teardownPromise = null
       }
-      if (errors.length === 1) throw errors[0]
-      if (errors.length > 1) {
-        throw new AggregateError(errors, `Engine teardown encountered ${errors.length} plugin error(s)`)
+      if (errors.length === 1) rejectTd(errors[0])
+      else if (errors.length > 1) {
+        rejectTd(new AggregateError(errors, `Engine teardown encountered ${errors.length} plugin error(s)`))
+      } else {
+        resolveTd()
       }
     })()
 
-    return teardownPromise
+    return shared
   }
 
   const snapshot = (): EngineSnapshot => ({
@@ -911,6 +982,7 @@ export function createEngine<TServices extends Record<string, unknown> = Record<
     clock,
     weather,
     services,
+    signal: lifecycleAbort.signal,
     fixedDt,
     maxFixedSubsteps,
   }
