@@ -474,23 +474,98 @@ interface BufferRecord {
   buffer: GPUBuffer
 }
 
-function sameTimestampCompatible(
-  a: GPURenderPassTimestampWrites | undefined,
-  b: GPURenderPassTimestampWrites | undefined,
+function collectRenderGroupHazards(
+  group: readonly RgRenderPassDesc[],
+  next: RgRenderPassDesc,
+  resolveView: (h: RgTextureHandle) => GPUTextureView,
+  resolveBuffer: (h: RgBufferHandle) => GPUBuffer,
 ): boolean {
-  if (!a && !b) return true
-  if (a && !b) return a.endOfPassWriteIndex === undefined
-  if (!a && b) return b.beginningOfPassWriteIndex === undefined
+  // Check storage/buffer hazards and non-attachment texture hazards across the ENTIRE merged group,
+  // using physical resolved handles so transient aliases cannot hide a pass boundary.
+  const nextReadViews = new Set<GPUTextureView>()
+  if (next.reads) for (let i = 0; i < next.reads.length; i++) nextReadViews.add(resolveView(next.reads[i]))
+  const nextWriteViews = new Set<GPUTextureView>()
+  if (next.writes) for (let i = 0; i < next.writes.length; i++) nextWriteViews.add(resolveView(next.writes[i]))
+  const nextReadBufs = new Set<GPUBuffer>()
+  if (next.readBuffers) for (let i = 0; i < next.readBuffers.length; i++) nextReadBufs.add(resolveBuffer(next.readBuffers[i]))
+  const nextWriteBufs = new Set<GPUBuffer>()
+  if (next.writeBuffers) for (let i = 0; i < next.writeBuffers.length; i++) nextWriteBufs.add(resolveBuffer(next.writeBuffers[i]))
+
+  for (let g = 0; g < group.length; g++) {
+    const prev = group[g]
+    // Attachment writes vs next reads
+    if (nextReadViews.size > 0) {
+      for (let c = 0; c < prev.colorAttachments.length; c++) {
+        if (nextReadViews.has(resolveView(prev.colorAttachments[c].texture))) return true
+      }
+      const da = prev.depthStencilAttachment ?? null
+      if (da && !da.depthReadOnly && nextReadViews.has(resolveView(da.texture))) return true
+    }
+    // Non-attachment texture writes vs reads/writes
+    if (prev.writes) {
+      for (let w = 0; w < prev.writes.length; w++) {
+        const wv = resolveView(prev.writes[w])
+        if (nextReadViews.has(wv) || nextWriteViews.has(wv)) return true
+      }
+    }
+    if (prev.reads && nextWriteViews.size > 0) {
+      for (let r = 0; r < prev.reads.length; r++) {
+        if (nextWriteViews.has(resolveView(prev.reads[r]))) return true
+      }
+    }
+    // Storage/buffer RAW, WAW, and WAR hazards require a pass boundary
+    if (prev.writeBuffers) {
+      for (let w = 0; w < prev.writeBuffers.length; w++) {
+        const wb = resolveBuffer(prev.writeBuffers[w])
+        if (nextReadBufs.has(wb) || nextWriteBufs.has(wb)) return true
+      }
+    }
+    if (prev.readBuffers && nextWriteBufs.size > 0) {
+      for (let r = 0; r < prev.readBuffers.length; r++) {
+        if (nextWriteBufs.has(resolveBuffer(prev.readBuffers[r]))) return true
+      }
+    }
+  }
   return false
 }
 
-function sameRenderAttachments(
-  a: RgRenderPassDesc,
+function canMergeIntoRenderGroup(
+  group: readonly RgRenderPassDesc[],
   b: RgRenderPassDesc,
   resolveView: (h: RgTextureHandle) => GPUTextureView,
+  resolveBuffer: (h: RgBufferHandle) => GPUBuffer,
 ): boolean {
+  const a = group[group.length - 1]
   if (a.allowMerge === false || b.allowMerge === false) return false
-  if (!sameTimestampCompatible(a.timestampWrites, b.timestampWrites)) return false
+
+  // Timestamp compatibility across the COMPLETE group:
+  // - Once any pass in the group writes endOfPassWriteIndex, no further pass may merge.
+  // - No merged successor may write beginningOfPassWriteIndex (the GPU pass already began).
+  // - If both the group and `b` carry timestampWrites, they must target the same GPUQuerySet.
+  let groupQuerySet: GPUQuerySet | null = null
+  for (let g = 0; g < group.length; g++) {
+    const ts = group[g].timestampWrites
+    if (!ts) continue
+    if (ts.endOfPassWriteIndex !== undefined) return false
+    if (groupQuerySet && groupQuerySet !== ts.querySet) return false
+    groupQuerySet = ts.querySet
+  }
+  if (b.timestampWrites) {
+    if (b.timestampWrites.beginningOfPassWriteIndex !== undefined) return false
+    if (groupQuerySet && groupQuerySet !== b.timestampWrites.querySet) return false
+  }
+
+  // Viewport / scissor inheritance guard: if any earlier pass in the group set a custom viewport or scissor,
+  // a successor that omits it would inherit the narrowed rect instead of full-attachment defaults.
+  let groupHasViewport = false
+  let groupHasScissor = false
+  for (let g = 0; g < group.length; g++) {
+    if (group[g].viewport) groupHasViewport = true
+    if (group[g].scissor || (group[g].viewport && group[g].viewport!.length === 2)) groupHasScissor = true
+  }
+  if (groupHasViewport && !b.viewport) return false
+  if (groupHasScissor && !b.scissor && !(b.viewport && b.viewport.length === 2)) return false
+
   if (a.colorAttachments.length !== b.colorAttachments.length) return false
   for (let i = 0; i < a.colorAttachments.length; i++) {
     const ca = a.colorAttachments[i]
@@ -508,16 +583,7 @@ function sameRenderAttachments(
       if (da.depthStoreOp === 'discard' || db.depthLoadOp === 'clear') return false
     }
   }
-  // Never merge if pass `b` samples/reads an attachment that pass `a` wrote (needs pass end / barrier).
-  if (b.reads && b.reads.length > 0) {
-    for (let r = 0; r < b.reads.length; r++) {
-      const readView = resolveView(b.reads[r])
-      for (let c = 0; c < a.colorAttachments.length; c++) {
-        if (resolveView(a.colorAttachments[c].texture) === readView) return false
-      }
-      if (da && !da.depthReadOnly && resolveView(da.texture) === readView) return false
-    }
-  }
+  if (collectRenderGroupHazards(group, b, resolveView, resolveBuffer)) return false
   return true
 }
 
@@ -709,21 +775,13 @@ export function createRenderGraph(device: GPUDevice, options: RenderGraphOptions
         }
         lastTexWriter.set(w, i)
       }
-      // Buffer RAW / WAW / WAR edges
+      // Buffer RAW / WAW / WAR edges (all buffers are imported, so reads before any write in this
+      // frame consume pre-existing contents and must NOT depend on a later writer in declaration order).
       if (p.readBuffers) {
         for (let j = 0; j < p.readBuffers.length; j++) {
           const b = p.readBuffers[j]
           const prevW = lastBufWriter.get(b)
-          if (prevW !== undefined) {
-            addEdge(prevW, i)
-          } else {
-            const allW = bufWriters.get(b)
-            if (allW) {
-              for (let k = 0; k < allW.length; k++) {
-                if (allW[k] !== i) addEdge(allW[k], i)
-              }
-            }
-          }
+          if (prevW !== undefined) addEdge(prevW, i)
           let readers = bufReadersSinceWrite.get(b)
           if (!readers) { readers = []; bufReadersSinceWrite.set(b, readers) }
           readers.push(i)
@@ -859,23 +917,32 @@ export function createRenderGraph(device: GPUDevice, options: RenderGraphOptions
     }
 
     // Compute adjacent render-pass auto-merging groups.
+    const resolveBuffer = (handle: RgBufferHandle): GPUBuffer => {
+      const rec = buffers[handle]
+      if (!rec) throw new Error(`render-graph: buffer handle ${handle} is out of range`)
+      return rec.buffer
+    }
     mergedScratch.length = orderScratch.length
     let renderPassCount = 0
     let openedRenderPassCount = 0
     let mergedRenderPassCount = 0
+    const activeGroup: RgRenderPassDesc[] = []
     for (let i = 0; i < orderScratch.length; i++) {
       const p = passes[orderScratch[i]]
       mergedScratch[i] = false
-      if (p.kind !== 'render') continue
-      renderPassCount++
-      if (mergePasses && i > 0) {
-        const prev = passes[orderScratch[i - 1]]
-        if (prev.kind === 'render' && sameRenderAttachments(prev, p, resolveView)) {
-          mergedScratch[i] = true
-          mergedRenderPassCount++
-          continue
-        }
+      if (p.kind !== 'render') {
+        activeGroup.length = 0
+        continue
       }
+      renderPassCount++
+      if (mergePasses && activeGroup.length > 0 && canMergeIntoRenderGroup(activeGroup, p, resolveView, resolveBuffer)) {
+        mergedScratch[i] = true
+        activeGroup.push(p)
+        mergedRenderPassCount++
+        continue
+      }
+      activeGroup.length = 0
+      activeGroup.push(p)
       openedRenderPassCount++
     }
 

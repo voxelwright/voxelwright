@@ -155,6 +155,7 @@ async function bootGame(fromColdStudio = false): Promise<GameRuntime> {
     getStreetMeshOn: () => streetMeshFlag,
     sourceDisplay: null as SourceDisplayPass | null,
     destroyTier2Gpu: undefined as (() => void) | undefined,
+    rebindTier2Gpu: undefined as ((next: { readonly gpu: Gpu; readonly device: GPUDevice; readonly march: typeof pipelines.march; readonly pipelines: typeof pipelines }) => Promise<void>) | undefined,
     syncEngineGlobals: undefined as (() => void) | undefined,
   }
 
@@ -232,7 +233,7 @@ async function bootGame(fromColdStudio = false): Promise<GameRuntime> {
   let farModel!: typeof pipelines.farModel
   let nearLevels!: typeof pipelines.nearLevels
 
-  const openGpuPipelines = async (opts?: { skipSound?: boolean; upscaleMode?: typeof shell.upscaleMode; taaEnabled?: boolean }) => {
+  const openGpuPipelines = async (opts?: { skipSound?: boolean; recover?: boolean; upscaleMode?: typeof shell.upscaleMode; taaEnabled?: boolean }) => {
     const p = await openPipelines({
       gpu, world, core, controls, over, query, canvas, pwa, phone, stageWorkbench, podiumHost, hasCompute, budgetTier,
       renderMax: shell.renderMax, initMax: shell.initMax, halfInitMax: shell.halfInitMax, envProbeSize: shell.envProbeSize,
@@ -246,7 +247,7 @@ async function bootGame(fromColdStudio = false): Promise<GameRuntime> {
       initialSkyLutEnabled: shell.skyLutEnabled, initialVolCloudsEnabled: shell.volCloudsEnabled,
       initialFroxelFogEnabled: shell.froxelFogEnabled,
       initialGiOverride: shell.giOverride, initialRestirOverride: shell.restirOverride,
-      eagerAll: shell.eagerAll, eagerTaa: shell.eagerTaa, eagerDynShadows: shell.eagerDynShadows,
+      eagerAll: opts?.recover ? true : shell.eagerAll, eagerTaa: shell.eagerTaa, eagerDynShadows: shell.eagerDynShadows,
       eagerSkyLut: shell.eagerSkyLut, eagerVolClouds: shell.eagerVolClouds, eagerFroxelFog: shell.eagerFroxelFog,
       eagerGi: shell.eagerGi, eagerRestir: shell.eagerRestir, eagerCluster: shell.eagerCluster,
       eagerGtao: shell.eagerGtao, eagerFog: shell.eagerFog, eagerSpace: shell.eagerSpace, eagerNight: shell.eagerNight,
@@ -577,14 +578,14 @@ async function bootGame(fromColdStudio = false): Promise<GameRuntime> {
       world.restsWhenWhole = !!globalThis.VW_LANDING
       world.onPoolBuffer = () => march.rebind()
 
-      await openGpuPipelines({ skipSound: true, upscaleMode: prevUpscaleMode, taaEnabled: prevTaaEnabled })
+      await openGpuPipelines({ skipSound: true, recover: true, upscaleMode: prevUpscaleMode, taaEnabled: prevTaaEnabled })
       pipelines.ears = keptEars
       pipelines.soundVoice = keptSoundVoice
       pipelines.firstPictured()
       pipelines.nearPictured()
       pipelines.finishLoading()
 
-      // Seed sectors around the preserved camera pose immediately.
+      // Seed sectors around the preserved camera pose immediately and rebuild Tier 2 GPU effects.
       const v = camera.view()
       world.update(v.eyeFine ?? v.eye)
       buildGpuRenderStack({
@@ -594,11 +595,13 @@ async function bootGame(fromColdStudio = false): Promise<GameRuntime> {
         taaEnabled: prevTaaEnabled,
         taaSharpness: prevTaaSharpness,
       })
+      await slots.rebindTier2Gpu?.({ gpu, device, march, pipelines })
       mountHwUiIfWanted()
       deviceLoss?.rebind(gpu)
       appHsm.setPauseReason('lost', false)
       simClock.setPaused(appHsm.simPaused)
       syncEngineGlobals()
+      pipelines.startSecondaryWarmup()
       frameLoop.start()
       over.notice('Graphics recovered.', 2500)
       return true

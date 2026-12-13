@@ -161,6 +161,18 @@ console.log('1. topological ordering, WAW/WAR chains, and cycle detection')
   let threwCycle = false
   try { rg.compile() } catch (e) { threwCycle = /cycle/i.test(String(e)) }
   check(threwCycle, 'cycle detection rejects cyclic pass dependency graph')
+
+  // Imported buffer WAR order: [consume, replace] must NOT invert to [replace, consume].
+  rg.beginFrame()
+  const impBuf = dev.createBuffer({ label: 'prev-frame-buf', size: 64, usage: GPUBufferUsage.STORAGE })
+  const bufH = rg.importBuffer('prev-frame-buf', impBuf)
+  const bufOrder = []
+  rg.addPass({ name: 'consume', kind: 'compute', readBuffers: [bufH], sideEffect: true, execute: () => { bufOrder.push('consume') } })
+  rg.addPass({ name: 'replace', kind: 'compute', writeBuffers: [bufH], sideEffect: true, execute: () => { bufOrder.push('replace') } })
+  const bufPlan = rg.compile()
+  rg.execute(dev.makeEncoder())
+  check(bufPlan.names.join(' -> ') === 'consume -> replace' && bufOrder.join(' -> ') === 'consume -> replace',
+    `imported buffer WAR order preserves [consume -> replace] (${bufPlan.names.join(' -> ')})`)
   rg.destroy()
 }
 
@@ -343,6 +355,58 @@ console.log('4. adjacent render-pass auto-merging (runOverlayAux, post-overlay, 
   const statsGuard = rg.execute(encGuard)
   check(encGuard.renderPasses.length === 4 && statsGuard.mergedRenderPassCount === 0,
     `non-merge guards prevent merging across clear / allowMerge:false / read-after-write (${encGuard.renderPasses.length} passes)`)
+
+  // 4c. Group-wide storage buffer hazard, mixed timestamp querySets, and viewport/scissor inheritance guards.
+  rg.beginFrame()
+  const c2 = rg.importTexture('aux', auxTex, auxView)
+  const sb = rg.importBuffer('storage', dev.createBuffer({ label: 'sb', size: 64, usage: GPUBufferUsage.STORAGE }))
+  const qsA = { label: 'qs-a' }
+  const qsB = { label: 'qs-b' }
+  rg.addPass({
+    name: 'sb-write', kind: 'render',
+    writeBuffers: [sb],
+    colorAttachments: [{ texture: c2, loadOp: 'load', storeOp: 'store' }],
+    execute: ({ pass }) => pass.draw(3),
+  })
+  rg.addPass({
+    name: 'sb-read', kind: 'render',
+    readBuffers: [sb],
+    colorAttachments: [{ texture: c2, loadOp: 'load', storeOp: 'store' }],
+    execute: ({ pass }) => pass.draw(3),
+  })
+  rg.addPass({
+    name: 'ts-begin', kind: 'render',
+    timestampWrites: { querySet: qsA, beginningOfPassWriteIndex: 0 },
+    colorAttachments: [{ texture: c2, loadOp: 'load', storeOp: 'store' }],
+    execute: ({ pass }) => pass.draw(3),
+  })
+  rg.addPass({
+    name: 'ts-mid', kind: 'render',
+    colorAttachments: [{ texture: c2, loadOp: 'load', storeOp: 'store' }],
+    execute: ({ pass }) => pass.draw(3),
+  })
+  rg.addPass({
+    name: 'ts-end-other-qs', kind: 'render',
+    timestampWrites: { querySet: qsB, endOfPassWriteIndex: 1 },
+    colorAttachments: [{ texture: c2, loadOp: 'load', storeOp: 'store' }],
+    execute: ({ pass }) => pass.draw(3),
+  })
+  rg.addPass({
+    name: 'vp-narrow', kind: 'render',
+    viewport: [100, 100],
+    colorAttachments: [{ texture: c2, loadOp: 'load', storeOp: 'store' }],
+    execute: ({ pass }) => pass.draw(3),
+  })
+  rg.addPass({
+    name: 'vp-default', kind: 'render',
+    colorAttachments: [{ texture: c2, loadOp: 'load', storeOp: 'store' }],
+    execute: ({ pass }) => pass.draw(3),
+  })
+  const encAdv = dev.makeEncoder()
+  const statsAdv = rg.execute(encAdv)
+  // Expected groups: [sb-write], [sb-read], [ts-begin, ts-mid], [ts-end-other-qs], [vp-narrow], [vp-default] -> 6 passes, 1 merge
+  check(encAdv.renderPasses.length === 6 && statsAdv.mergedRenderPassCount === 1,
+    `group-wide storage-buffer, mixed-querySet timestamp, and viewport inheritance guards isolate hazards (passes=${encAdv.renderPasses.length}, merged=${statsAdv.mergedRenderPassCount})`)
   rg.destroy()
 }
 
@@ -439,6 +503,52 @@ console.log('6. attachDeviceLoss in-place recovery & retry cap fallback')
   gpu.trigger('unknown', 'third loss exceeds cap')
   await new Promise((r) => setTimeout(r, 10))
   check(loss.isLost() && recoverCalls === 2 && modalPushed, `third device.lost hits maxRecoveries cap and falls back to modal card (recoverCalls=${recoverCalls}, modal=${modalPushed})`)
+
+  // 6b. Replacement device already lost during rebind() must NOT be silently ignored.
+  let nestedModal = false
+  let nestedAttempts = 0
+  const alreadyLostGpu = {
+    onLost(fn) { fn({ reason: 'destroyed', message: 'replacement died during init' }) },
+  }
+  let initialCb = null
+  const loss2 = attachDeviceLoss({
+    gpu: { onLost(fn) { initialCb = fn } },
+    report: { notes: [] },
+    controls: { push: () => { nestedModal = true } },
+    over: { status: () => {} },
+    maxRecoveries: 1,
+    onRecover: async () => {
+      nestedAttempts++
+      loss2.rebind(alreadyLostGpu)
+      return true
+    },
+  })
+  initialCb({ reason: 'unknown', message: 'initial loss' })
+  await new Promise((r) => setTimeout(r, 10))
+  check(loss2.isLost() && nestedModal && nestedAttempts === 1 && loss2.recoveryCount() === 0,
+    `replacement device lost synchronously during rebind() is preserved and triggers fallback (attempts=${nestedAttempts}, modal=${nestedModal}, count=${loss2.recoveryCount()})`)
+
+  // 6c. Replacement device lost synchronously during rebind() retries when budget allows and succeeds on attempt 2.
+  let retryModal = false
+  let retryAttempts = 0
+  let initialCb3 = null
+  const healthyGpu = makeFakeGpu()
+  const loss3 = attachDeviceLoss({
+    gpu: { onLost(fn) { initialCb3 = fn } },
+    report: { notes: [] },
+    controls: { push: () => { retryModal = true } },
+    over: { status: () => {} },
+    maxRecoveries: 2,
+    onRecover: async () => {
+      retryAttempts++
+      loss3.rebind(retryAttempts === 1 ? alreadyLostGpu : healthyGpu)
+      return true
+    },
+  })
+  initialCb3({ reason: 'unknown', message: 'initial loss' })
+  await new Promise((r) => setTimeout(r, 10))
+  check(!loss3.isLost() && !retryModal && retryAttempts === 2 && loss3.recoveryCount() === 1,
+    `replacement device lost during rebind() retries under budget and recovers cleanly (attempts=${retryAttempts}, modal=${retryModal}, count=${loss3.recoveryCount()})`)
 }
 
 if (failures.length) {

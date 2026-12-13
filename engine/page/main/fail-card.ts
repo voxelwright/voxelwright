@@ -148,8 +148,10 @@ export async function copyLink(key: HTMLButtonElement): Promise<void> {
  */
 export function attachDeviceLoss(deps: DeviceLossDeps): DeviceLossState {
   let lost: { reason: string; message: string } | null = null
+  let lostDuringRecovery: { reason: string; message: string } | null = null
   let recovering = false
   let recoveries = 0
+  let recoveryAttempts = 0
   const maxRecoveries = Math.max(0, deps.maxRecoveries ?? 3)
   let shown = false
   let pageUnloading = false
@@ -183,41 +185,64 @@ export function attachDeviceLoss(deps: DeviceLossDeps): DeviceLossState {
     // A device can be lost while this page is in the back-forward cache.
     addEventListener('pageshow', () => { pageUnloading = false; showLoss() })
   }
+  const handleLoss = (info: { reason: string; message: string }) => {
+    if (lost) return
+    lost = info
+    deps.getTelemetry?.()?.deviceLost(info)
+    deps.report.notes.push(`device lost: ${info.reason}`)
+    if (deps.onRecover && !pageUnloading && recoveryAttempts < maxRecoveries) {
+      recoveryAttempts++
+      recovering = true
+      lostDuringRecovery = null
+      void deps.onRecover(info).then(
+        (ok) => {
+          recovering = false
+          const nestedLoss = lostDuringRecovery
+          lostDuringRecovery = null
+          if (nestedLoss) {
+            // Replacement device was lost during initialization: preserve the loss instead of reporting success.
+            lost = null
+            handleLoss(nestedLoss)
+            return
+          }
+          if (ok && !pageUnloading) {
+            recoveries++
+            lost = null
+            shown = false
+            deps.report.notes.push(`device recovered (#${recoveries})`)
+          } else {
+            if (!lost) lost = info
+            showLoss()
+          }
+        },
+        (err) => {
+          recovering = false
+          const nestedLoss = lostDuringRecovery
+          lostDuringRecovery = null
+          deps.report.notes.push(`device recovery failed: ${err instanceof Error ? err.message : String(err)}`)
+          if (nestedLoss) lost = nestedLoss
+          else if (!lost) lost = info
+          showLoss()
+        },
+      )
+      return
+    }
+    showLoss()
+  }
   const bind = (gpuTarget: Pick<Gpu, 'onLost'>) => {
     boundGpu = gpuTarget
     if (recovering) {
       lost = null
       shown = false
+      lostDuringRecovery = null
     }
     gpuTarget.onLost((info) => {
       if (boundGpu !== gpuTarget) return
-      if (lost || recovering) return
-      lost = info
-      deps.getTelemetry?.()?.deviceLost(info)
-      deps.report.notes.push(`device lost: ${info.reason}`)
-      if (deps.onRecover && !pageUnloading && recoveries < maxRecoveries) {
-        recovering = true
-        void deps.onRecover(info).then(
-          (ok) => {
-            recovering = false
-            if (ok && !pageUnloading) {
-              recoveries++
-              lost = null
-              shown = false
-              deps.report.notes.push(`device recovered (#${recoveries})`)
-            } else {
-              showLoss()
-            }
-          },
-          (err) => {
-            recovering = false
-            deps.report.notes.push(`device recovery failed: ${err instanceof Error ? err.message : String(err)}`)
-            showLoss()
-          },
-        )
+      if (recovering) {
+        lostDuringRecovery ??= info
         return
       }
-      showLoss()
+      handleLoss(info)
     })
   }
   bind(deps.gpu)

@@ -673,6 +673,7 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
   }
 
   const ensureTaa = (want: UpscaleMode): Promise<void> => {
+    if (destroyed) return Promise.resolve()
     ctrl.pendingUpscaleMode = want
     if (ctrl.taaPass || taaFailed || !hasCompute) return Promise.resolve()
     if (taaOpening) return taaOpening
@@ -685,6 +686,7 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
         }))
       .then(
         (pass) => {
+          if (destroyed) { pass.destroy(); return }
           ctrl.taaPass = pass
           march.setExternalPasses({ taa: pass })
           ctrl.upscaleMode = ctrl.pendingUpscaleMode
@@ -693,6 +695,7 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
           resetTaa()
         },
         (e: unknown) => {
+          if (destroyed) return
           console.warn('taa lazy init failed:', e)
           taaFailed = true
           ctrl.upscaleMode = 'off'
@@ -704,44 +707,46 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
   }
 
   const ensureDynShadows = (size = qualitySpecFor(deps.getActiveTier(), phone).dynShadowSize): Promise<void> => {
-    if (!ctrl.dynShadowsEnabled) return Promise.resolve()
+    if (destroyed || !ctrl.dynShadowsEnabled) return Promise.resolve()
     if (ctrl.dynShadows && ctrl.dynShadowsSize === size) return Promise.resolve()
     if (dynShadowsOpening) return dynShadowsOpening
     return (dynShadowsOpening = import('../dynamic-shadows.ts')
       .then(({ createDynamicShadows }) => createDynamicShadows(device, size, dynShadowOpts))
       .then(
         (pass) => {
+          if (destroyed) { pass.destroy(); return }
           const prev = ctrl.dynShadows
           ctrl.dynShadows = pass
           ctrl.dynShadowsSize = size
           march.setExternalPasses({ dynShadows: pass })
           prev?.destroy()
         },
-        (e: unknown) => { console.warn('dynShadows lazy init failed:', e); ctrl.dynShadowsEnabled = false },
+        (e: unknown) => { if (destroyed) return; console.warn('dynShadows lazy init failed:', e); ctrl.dynShadowsEnabled = false },
       )
       .finally(() => { dynShadowsOpening = null }))
   }
 
   const ensureGiPass = (): Promise<void> => {
-    if (ctrl.giPass || !hasCompute) return Promise.resolve()
+    if (destroyed || ctrl.giPass || !hasCompute) return Promise.resolve()
     if (giOpening) return giOpening
     return (giOpening = import('../gi.ts')
       .then(({ createVoxelGI }) => createVoxelGI(device, giOptions(currentHalfSize())))
       .then(
-        (pass) => { ctrl.giPass = pass; march.setExternalPasses({ gi: pass }); resetGi() },
-        (e: unknown) => { console.warn('gi lazy init failed:', e) },
+        (pass) => { if (destroyed) { pass.destroy(); return } ctrl.giPass = pass; march.setExternalPasses({ gi: pass }); resetGi() },
+        (e: unknown) => { if (!destroyed) console.warn('gi lazy init failed:', e) },
       )
       .finally(() => { giOpening = null }))
   }
 
   const ensureFroxelFog = (dims: readonly [number, number, number] = qualitySpecFor(deps.getActiveTier(), phone).froxelDims): Promise<void> => {
-    if (!ctrl.froxelFogEnabled || !hasCompute) return Promise.resolve()
+    if (destroyed || !ctrl.froxelFogEnabled || !hasCompute) return Promise.resolve()
     if (ctrl.froxelFog && ctrl.froxelFog.dims[0] === dims[0] && ctrl.froxelFog.dims[1] === dims[1] && ctrl.froxelFog.dims[2] === dims[2]) return Promise.resolve()
     if (froxelFogOpening) return froxelFogOpening
     return (froxelFogOpening = import('../froxel-fog.ts')
       .then(({ createFroxelFog }) => createFroxelFog(device, dims))
       .then(
         (pass) => {
+          if (destroyed) { pass.destroy(); return }
           const prev = ctrl.froxelFog
           ctrl.froxelFog = pass
           ctrl.froxelFogNeedsReset = true
@@ -749,13 +754,13 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
           march.setExternalPasses({ froxelFog: pass })
           prev?.destroy()
         },
-        (e: unknown) => { console.warn('froxelFog lazy init failed:', e); ctrl.froxelFogEnabled = false },
+        (e: unknown) => { if (destroyed) return; console.warn('froxelFog lazy init failed:', e); ctrl.froxelFogEnabled = false },
       )
       .finally(() => { froxelFogOpening = null }))
   }
 
   const ensureVolClouds = (): Promise<void> => {
-    if (ctrl.volClouds || !ctrl.volCloudsEnabled || !hasCompute) return Promise.resolve()
+    if (destroyed || ctrl.volClouds || !ctrl.volCloudsEnabled || !hasCompute) return Promise.resolve()
     if (volCloudsGrowing) return volCloudsGrowing
     const scale = deps.getScale()
     const needW = Math.max(renderMax[0], Math.round((canvas.width || 1280) * scale))
@@ -764,43 +769,45 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
       .then(({ createVolumetricClouds }) => createVolumetricClouds(device, [needW, needH]))
       .then(
         (pass) => {
+          if (destroyed) { pass.destroy(); return }
           ctrl.volClouds = pass
           ctrl.volCloudsMax = [needW, needH]
           ctrl.volCloudsNeedsReset = true
           march.setExternalPasses({ volClouds: pass })
           deps.onVolCloudsReset?.()
         },
-        (e: unknown) => { console.warn('volClouds lazy init failed:', e); ctrl.volCloudsEnabled = false },
+        (e: unknown) => { if (destroyed) return; console.warn('volClouds lazy init failed:', e); ctrl.volCloudsEnabled = false },
       )
       .finally(() => { volCloudsGrowing = null }))
   }
 
   const ensureVolCloudsSize = (needW: number, needH: number) => {
-    if (!ctrl.volCloudsEnabled || !hasCompute || volCloudsGrowing || (needW <= ctrl.volCloudsMax[0] && needH <= ctrl.volCloudsMax[1])) return
+    if (destroyed || !ctrl.volCloudsEnabled || !hasCompute || volCloudsGrowing || (needW <= ctrl.volCloudsMax[0] && needH <= ctrl.volCloudsMax[1])) return
     const nextMax: [number, number] = [Math.max(ctrl.volCloudsMax[0], needW), Math.max(ctrl.volCloudsMax[1], needH)]
     volCloudsGrowing = import('../volumetric-clouds.ts')
       .then(({ createVolumetricClouds }) => createVolumetricClouds(device, nextMax))
       .then(
         (nextPass) => {
+          if (destroyed) { nextPass.destroy(); return }
           const oldPass = ctrl.volClouds
           ctrl.volClouds = nextPass
           ctrl.volCloudsMax = nextMax
           march.setExternalPasses({ volClouds: nextPass })
           oldPass?.destroy()
         },
-        (e: unknown) => { console.warn('volClouds resize failed:', e) },
+        (e: unknown) => { if (!destroyed) console.warn('volClouds resize failed:', e) },
       )
       .finally(() => { volCloudsGrowing = null })
   }
 
   const ensureRestirPass = (): Promise<void> => {
-    if (ctrl.restirPass || !hasCompute) return Promise.resolve()
+    if (destroyed || ctrl.restirPass || !hasCompute) return Promise.resolve()
     if (restirOpening) return restirOpening
     return (restirOpening = import('../restir.ts')
       .then(({ createRestirDI }) => createRestirDI(device, restirOptions(currentHalfSize(), march)))
       .then(
-        (pass) => { ctrl.restirPass = pass; march.setExternalPasses({ restir: pass }); resetRestir() },
-        (e: unknown) => { console.warn('restir lazy init failed:', e) },
+        (pass) => { if (destroyed) { pass.destroy(); return } ctrl.restirPass = pass; march.setExternalPasses({ restir: pass }); resetRestir() },
+        (e: unknown) => { if (!destroyed) console.warn('restir lazy init failed:', e) },
       )
       .finally(() => { restirOpening = null }))
   }
@@ -816,7 +823,10 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
         // A release's cars (`.hms`, LODs, masks) come from `cars.pack` when packed (#1112), else stored Brotli copies (#1113).
         return hm.createHeroRenderer(device, fetchCarAsset, gpu.sceneFormat)
       })
-      .then((renderer) => (ctrl.heroRenderer = renderer))
+      .then((renderer) => {
+        if (destroyed) { renderer.destroy(); return renderer }
+        return (ctrl.heroRenderer = renderer)
+      })
   const loadHeroRenderer = (mode?: 'warm'): Promise<HeroRenderer> => {
     if (heroLoading) return heroLoading
     if (mode === 'warm') return (heroWarming ??= startHeroRenderer())
@@ -827,9 +837,9 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
   }
 
   const ensurePodiumRefl = () => {
-    if (!getPodiumActive() || ctrl.podiumRefl) return
+    if (destroyed || !getPodiumActive() || ctrl.podiumRefl) return
     void import('../podium-refl.ts').then(({ createPodiumReflection }) => {
-      if (!ctrl.podiumRefl) ctrl.podiumRefl = createPodiumReflection(gpu, gpu.sceneFormat)
+      if (!destroyed && !ctrl.podiumRefl) ctrl.podiumRefl = createPodiumReflection(gpu, gpu.sceneFormat)
     })
   }
 

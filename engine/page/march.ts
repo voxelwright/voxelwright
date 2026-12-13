@@ -5281,6 +5281,12 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
         const halfPoolH = Math.max(1, (visAllocH + 1) >> 1)
 
         marchGraph.beginFrame()
+        // Periodically reclaim idle transient textures left behind by prior canvas/viewport resizes.
+        if (marchGraph.trim(120) > 0) {
+          halfGeomView = null
+          reflRawView = null
+          rebuildShadeBind1()
+        }
         const sceneColorH = marchGraph.importTexture('march-scene-color', null, to.color)
         const sceneDepthH = marchGraph.importTexture('march-scene-depth', null, to.depth)
 

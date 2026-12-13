@@ -181,6 +181,8 @@ export interface Neighborhood {
   ): void
   /** Provider function to push into `folk.from` for seated & gathering neighborhood crowds. */
   folk(view: View, seconds: number): readonly Person[]
+  /** Releases storefront/plaza pieces and GPU sign pass resources for device teardown/recovery (#1495). */
+  destroy?(): void
   /** The people the last `folk` call gave, who stay where they are: street.ts walkers keep clear of them (#255). */
   settled(): readonly Person[]
   /** Horizontal separation from streamed storefront furniture, in world cells. */
@@ -1671,6 +1673,12 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
     reset() {
       claimed = null
       clearAll()
+    },
+    destroy() {
+      claimed = null
+      clearAll()
+      signsPass.destroy()
+      enabled = false
     },
   }
 }

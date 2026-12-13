@@ -31,7 +31,7 @@ import type { MapSystem } from '../minimap.ts'
 import type { Ask } from '../mover.ts'
 import type { Neighborhood } from '../neighborhood.ts'
 import type { SourceDisplayPass } from '../oracle-glb.ts'
-import type { Person } from '../people.ts'
+import type { People, Person } from '../people.ts'
 import type { PhoneOS } from '../phone.ts'
 import type { PillarsLoop } from '../pillars-loop.ts'
 import type { PlayHud } from '../play-hud.ts'
@@ -112,6 +112,13 @@ export interface Tier2Slots {
   sourceDisplay: SourceDisplayPass | null
   /** Releases Tier 2 GPU-bound passes on `device.lost` so the recovered device never submits dead resources (#1495). */
   destroyTier2Gpu?: () => void
+  /** Rebuilds Tier 2 GPU effects and reconnects retained gameplay providers onto the recovered device (#1495). */
+  rebindTier2Gpu?: (next: {
+    readonly gpu: BootShell['gpu']
+    readonly device: GPUDevice
+    readonly march: PipelinesController['march']
+    readonly pipelines: PipelinesController
+  }) => Promise<void>
   /** Re-attaches Render Graph & recovery telemetry onto `globalThis.engine` after Tier 2 replaces it (#1495). */
   syncEngineGlobals?: () => void
 }
@@ -664,26 +671,75 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
   slots.getGrass = () => combatSpells?.grass ?? null
   slots.getCleave = () => combatSpells?.cleave ?? null
   slots.getPillars = () => combatSpells?.pillars ?? null
+  let retainedFolkFrom: People['from'] = []
+  let retainedFolkFootGround: People['footGround'] = null
+  let retainedFolkViewWeapon: People['viewWeapon'] = undefined
+  let recoveredGrass: Grass | null = null
+  let recoveredRubble: AvbdRubble | null = null
+  let recoveredRewind: Rewind | null = null
   slots.destroyTier2Gpu = () => {
     const safe = (fn?: () => void) => { try { fn?.() } catch { /* old device already lost */ } }
+    // Snapshot CPU gameplay providers attached to `folk` before the old GPU People renderer is destroyed.
+    if (pipelines.folk) {
+      retainedFolkFrom = [...pipelines.folk.from]
+      retainedFolkFootGround = pipelines.folk.footGround ?? null
+      retainedFolkViewWeapon = pipelines.folk.viewWeapon
+    }
     safe(() => combatSpells?.combat?.destroy())
-    safe(() => combatSpells?.rubble?.dispose())
-    safe(() => combatSpells?.grass?.dispose())
-    safe(() => combatSpells?.rewind?.destroy?.())
+    safe(() => (recoveredRubble ?? combatSpells?.rubble)?.dispose())
+    safe(() => (recoveredGrass ?? combatSpells?.grass)?.dispose())
+    safe(() => (recoveredRewind ?? combatSpells?.rewind)?.destroy?.())
+    recoveredGrass = null
+    recoveredRubble = null
+    recoveredRewind = null
     safe(() => slots.sourceDisplay?.unload?.())
     slots.sourceDisplay = null
     slots.portalDraw = null
+    safe(() => slots.getNeighborhood()?.destroy?.())
+    safe(() => slots.getWalkInSys()?.reset?.())
+    safe(() => slots.getInteriorSys()?.exit?.())
+    safe(() => carplay.unit?.destroy?.())
     const hs = huskStreet()
     if (hs) {
       setHuskStreet(null)
       safe(() => hs.unload?.())
     }
+    slots.getNeighborhood = () => null
+    slots.getWalkInSys = () => null
+    slots.getInteriorSys = () => null
+    slots.getRacing = () => null
     slots.getRewind = () => null
     slots.getCombat = () => null
     slots.getRubble = () => null
     slots.getGrass = () => null
     slots.getCleave = () => null
     slots.getPillars = () => null
+  }
+  slots.rebindTier2Gpu = async ({ gpu: nextGpu, device: nextDevice, march: nextMarch, pipelines: nextPipelines }) => {
+    // Reconnect retained pedestrian/player providers onto the recovered People pass.
+    if (nextPipelines.folk) {
+      for (const provider of retainedFolkFrom) nextPipelines.folk.from.push(provider)
+      nextPipelines.folk.footGround = retainedFolkFootGround
+      nextPipelines.folk.viewWeapon = retainedFolkViewWeapon
+    }
+    // Re-create Tier 2 GPU effects on the recovered device so gameplay visuals resume cleanly.
+    const nextHasCompute = typeof nextDevice.createComputePipelineAsync === 'function'
+    const [nextGrass, nextRubble, nextRewind] = await Promise.all([
+      query.get('grass') === '0' || off.has('grass')
+        ? Promise.resolve(null)
+        : import('../grass.ts').then(({ createGrass }) => createGrass(nextDevice, nextGpu.sceneFormat, nextMarch)).catch(() => null),
+      query.get('avbd') === '0' || off.has('avbd') || !nextHasCompute
+        ? Promise.resolve(null)
+        : import('../avbd-rubble.ts').then(({ createAvbdRubble }) => createAvbdRubble(nextDevice, nextGpu.sceneFormat, nextMarch, groundUnder)).catch(() => null),
+      import('../rewind.ts').then(({ createRewind }) => createRewind(nextGpu, nextGpu.sceneFormat)).catch(() => null),
+    ])
+    recoveredGrass = nextGrass
+    recoveredRubble = nextRubble
+    recoveredRewind = nextRewind
+    slots.getGrass = () => recoveredGrass
+    slots.getRubble = () => recoveredRubble
+    slots.getRewind = () => recoveredRewind
+    if (recoveredGrass) tier1.scene.grassNeedsRefresh = true
   }
 
   const cs = combatSpells
