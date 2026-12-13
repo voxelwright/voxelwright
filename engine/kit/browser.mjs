@@ -14,8 +14,8 @@ export function copyModules(out) {
   }
   const kit = path.join(out, 'kit');
   fs.cpSync(path.join(root, 'src'), path.join(kit, 'src'), { recursive: true });
-  // The same four modules the engine serves, with browser .js addresses.
-  for (const file of ['kit/src/engine.js', 'blocks/renderer.ts', 'blocks/stage.ts', 'blocks/pass.ts', 'probe/gpu.ts']) {
+  // The same modules the engine serves, with browser .js addresses.
+  for (const file of ['kit/src/engine.js', 'blocks/renderer.ts', 'blocks/stage.ts', 'blocks/pass.ts', 'probe/gpu.ts', 'page/pipeline-registry.ts']) {
     const source = fs.readFileSync(path.resolve(root, '..', file), 'utf8');
     const js = file.endsWith('.ts') ? stripTypeScriptTypes(source) : source;
     const dest = path.join(out, file.replace(/\.ts$/, '.js'));

@@ -30,6 +30,13 @@ const PIPELINE_FNS = new Set([
 export const VALID_WARM_PHASES = new Set(['boot', 'first5m', 'idle', 'lazy', 'studio'])
 
 const PREFILTER_RE = /create(?:Render|Compute)Pipeline|pipeline-registry|\/\*\s*wgsl\s*\*\/|@(?:vertex|fragment|compute|workgroup_size)|var<(?:uniform|storage)/
+const PIPELINE_CALL_RE = /create(?:Render|Compute)Pipeline/
+const INTERP_WGSL_RE = /\$\{/
+function needsAstParse(sourceText) {
+  if (PIPELINE_CALL_RE.test(sourceText)) return true
+  if (PREFILTER_RE.test(sourceText) && INTERP_WGSL_RE.test(sourceText)) return true
+  return false
+}
 const WGSL_TEMPLATE_RE = /\b(?:@vertex|@fragment|@compute|@workgroup_size|var<uniform>|var<storage)\b|@(?:vertex|fragment|compute|workgroup_size)\b/
 const NONDET_EXPR_RE = /\b(?:Math\.random|Date\.now|performance\.now|crypto\b|URLSearchParams|innerWidth|innerHeight|devicePixelRatio)\b|\bnew\s+Date\b|\b(?:window|globalThis|self)\.location\b|\blocation\.search\b/
 const ALWAYS_NONDET_RE = /\b(?:Math\.random|Date\.now|performance\.now|crypto\b|innerWidth|innerHeight|devicePixelRatio)\b|\bnew\s+Date\b/
@@ -269,7 +276,7 @@ function resolveImportTarget(fromRelFile, specifier) {
  */
 export function lintSource(relFile, sourceText, opts = {}) {
   const violations = []
-  if (!PREFILTER_RE.test(sourceText)) return violations
+  if (!needsAstParse(sourceText)) return violations
 
   const sf = ts.createSourceFile(relFile, sourceText, ts.ScriptTarget.Latest, true, scriptKindFor(relFile))
   const isRegistry = relFile === REGISTRY_REL
@@ -580,7 +587,7 @@ export function lintWorkspace(rootDir = REPO_ROOT) {
     const sourceText = readFileSync(join(absRoot, relFile), 'utf8')
     const exported = collectExportedNonDetConsts(sourceText)
     if (exported.size > 0) externalNonDetExports.set(relFile, exported)
-    if (PREFILTER_RE.test(sourceText)) fileTexts.set(relFile, sourceText)
+    if (needsAstParse(sourceText)) fileTexts.set(relFile, sourceText)
   }
 
   const violations = []
