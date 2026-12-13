@@ -3,6 +3,7 @@
 // `stepFight`, and `shooterApi` extracted from `engine/page/main.ts` (#166, #226, #859, #863, #865).
 import { behind } from './behind-loader.ts'
 import { actions } from '../actions.ts'
+import { getActiveSimClock } from '../runtime/sim-clock.ts'
 import type { Gpu, Offscreen } from '../../probe/gpu.ts'
 import type { Report } from '../../probe/tell.ts'
 import { rubbleBurstColor, sampleStruckKind, type AvbdRubble } from '../avbd-rubble.ts'
@@ -328,18 +329,25 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
     getPoliceFeat()?.reportCrime('gunfire', [at[0], at[1], at[2]])
   }
 
-  /** How fast the world goes for the spells this frame (the Cleave's slowing times time's stopping), and the wall's seconds owed to what the Cleave holds up. */
-  let spellRate = 1
+  /** Single monotonic simulation clock (#1493): owns spell, racing, wheel, and tempo rate channels. */
+  const simClock = getActiveSimClock()
   let hangOwed = 0
   let moverHanging = 0
   /**
    * How fast the world goes: its own pace (a shared world's), times the spells', times a race's Zone (features/racing.ts
    * `timeScale`), times the weapon wheel's slow motion while it is open alone (radial.ts `wheelTimeScale`, #1330: read
-   * from the wheel's state each frame, so every way it closes is back at 1x at once; a shared world never slows). The
-   * one product every clock of the world reads; the racing mix hears the Zone from it alone.
+   * from the wheel's state each frame, so every way it closes is back at 1x at once; a shared world never slows).
+   * Synced into `SimClock` channels so every subsystem reads one authoritative product.
    */
-  const wheelPace = () => wheelTimeScale({ open: Boolean(getPlayedHud()?.choosing), shared: far !== null, dead: deps.isPlayerDead?.() })
-  const worldPace = () => (isMenuPaused() ? 0 : tempo.rate * spellRate * (getRacing()?.timeScale ?? 1) * wheelPace())
+  const syncPaceChannels = () => {
+    simClock.setRate('tempo', tempo.rate)
+    simClock.setRate('racing', getRacing()?.timeScale ?? 1)
+    simClock.setRate('wheel', wheelTimeScale({ open: Boolean(getPlayedHud()?.choosing), shared: far !== null, dead: deps.isPlayerDead?.() }))
+  }
+  const worldPace = () => {
+    syncPaceChannels()
+    return isMenuPaused() ? 0 : simClock.unpausedRate
+  }
   /** T went down for time while the hands held nothing to throw (hands.ts takes T then): held, time is wound back. */
   let timeKey = false
   /** Whoever waits for a ragdoll's id, and for a cut's answer, in the order asked. */
@@ -372,7 +380,7 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
     traceFirearmImpact(from, dir, reach, rayInput(), folkSeen.values(), (seed) => ragdolls.poseFor(seed))
 
   let combatHitmarkers = loadShooterPrefs().combatHitmarkers
-  let lastLaserHitmarkerAt = 0
+  let lastLaserHitmarkerAt = -1000
   const triggerHitmarker = (headshot = false) => {
     if (!combatHitmarkers) return
     getPlayedHud()?.flashHitmarker(headshot)
@@ -385,8 +393,8 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
       const isPoliceCar = hit.car.emergency === 'police' || (streetLife?.snapshot(hit.pos[0], hit.pos[2], 90).some((c) => c.id === hit.car!.id && c.emergency === 'police') ?? false)
       streetLife?.hitCar(hit.car.id, hit.pos, dir, weapon, hit.normal)
       policeFeat?.onVehicleHit(hit.car.id, isPoliceCar, weapon, hit.pos)
-      if (weapon !== 'laser' || performance.now() - lastLaserHitmarkerAt > 360) {
-        lastLaserHitmarkerAt = performance.now()
+      if (weapon !== 'laser' || simClock.nowMs() - lastLaserHitmarkerAt > 360) {
+        lastLaserHitmarkerAt = simClock.nowMs()
         triggerHitmarker(false)
       }
       return true
@@ -395,7 +403,7 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
     const th = alive.things.find((t) => t.id === hit.bodyId)
     if (!th || (th.controls ?? 'drive') !== 'drive') return false
     if (weapon === 'laser') {
-      const tNow = performance.now()
+      const tNow = simClock.nowMs()
       if (tNow - (livingLaserAt.get(th) ?? -9999) < 160) return true
       livingLaserAt.set(th, tNow)
       if (tNow - lastLaserHitmarkerAt > 360) { lastLaserHitmarkerAt = tNow; triggerHitmarker(false) }
@@ -616,8 +624,8 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
     } else {
       policeFeat?.reportCrime('assault_civilian', hit.pos)
     }
-    if (weapon !== 'laser' || performance.now() - lastLaserHitmarkerAt > 360) {
-      lastLaserHitmarkerAt = performance.now()
+    if (weapon !== 'laser' || simClock.nowMs() - lastLaserHitmarkerAt > 360) {
+      lastLaserHitmarkerAt = simClock.nowMs()
       triggerHitmarker(hit.bone === BONE.Head)
     }
     if (hit.dist > 80) emitGunshotShock(hit.pos, weapon === 'cannon' ? 28 : weapon === 'laser' ? 14 : 20)
@@ -945,7 +953,7 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
           knock(b, 10, 20, 300)
         },
         igniteCell: (cell) => {
-          const now = performance.now()
+          const now = simClock.nowMs()
           if (far || isResetInProgress() || blockIfShielded() || now - litAt < 200) return
           litAt = now
           mover.postMessage({ ignite: [cell[0], cell[1], cell[2]], radius: 2, tick: 0 } satisfies Ask)
@@ -1216,12 +1224,16 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
         }
         rewindBuf.length = ri
         // (The wheel's slow motion too: this clock is the folk's and the ragdolls' (frame-loop.ts `soloSimTime`).)
-        rewind.record(dt * tempo.rate * rate * wheelPace(), rewindBuf, getHeard())
+        simClock.setRate('spell', rate)
+        syncPaceChannels()
+        rewind.record(dt * simClock.unpausedRate, rewindBuf, getHeard())
       }
     }
+    simClock.setRate('spell', rate)
+    syncPaceChannels()
     if (lastBlast) { lastBlast.t += dt; if (lastBlast.t > 0.7) lastBlast = null }
     if (limp.size) {
-      const simStep = dt * tempo.rate * rate * wheelPace()
+      const simStep = dt * simClock.unpausedRate
       const eye = view().eye
       for (const [seed, entry] of limp) {
         if (simStep > 0) entry.age += simStep
@@ -1234,7 +1246,6 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
         ragdolls.forget(seed)
       }
     }
-    spellRate = rate
   }
 
   /** The weapons moved on, by the world's time, with the eye where it is. */
@@ -1313,7 +1324,7 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
     get pillars() { return pillars },
     get pillarsResetHook() { return pillarsResetHook },
     spellsReady,
-    get spellRate() { return spellRate },
+    get spellRate() { return simClock.getRate('spell') },
     get hangOwed() { return deps.getHangOwed ? deps.getHangOwed() : hangOwed },
     set hangOwed(v: number) { if (deps.setHangOwed) deps.setHangOwed(v); else hangOwed = v },
     get moverHanging() { return deps.getMoverHanging ? deps.getMoverHanging() : moverHanging },

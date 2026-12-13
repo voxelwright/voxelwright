@@ -50,6 +50,8 @@ export interface HwUiFrame {
   clear?: boolean
   /** Dedicated overlay in the renderer’s storageFormat. Requires canRetain() and replaces every pixel. */
   storage?: boolean
+  /** Retain baked surfaces and composite directly onto the main swapchain via scissored blend (#1493). */
+  retained?: boolean
 }
 
 export interface HwUiStats {
@@ -83,6 +85,56 @@ export interface HwUiOptions {
 export const PRIM_ATTRIBUTES: GPUVertexAttribute[] = Object.values(PRIM_LAYOUT).map(a => ({
   shaderLocation: a.location, offset: a.offset, format: a.format,
 }))
+
+/**
+ * Converts `RetainedHardware.cover` (up to two tile-space AABBs) into pairwise-disjoint pixel scissor rects
+ * `[sx, sy, sw, sh]` whose exact union covers the same pixels without double-blending overlapping translucent regions.
+ */
+export function disjointCoverRects(cover: ArrayLike<number>, targetW: number, targetH: number): [number, number, number, number][] {
+  const rects: [number, number, number, number][] = []
+  let r0x0 = 0, r0y0 = 0, r0x1 = 0, r0y1 = 0, has0 = false
+  let r1x0 = 0, r1y0 = 0, r1x1 = 0, r1y1 = 0, has1 = false
+  if (cover[2] > cover[0] && cover[3] > cover[1]) {
+    r0x0 = Math.max(0, Math.floor(cover[0] * COVER_TILE))
+    r0y0 = Math.max(0, Math.floor(cover[1] * COVER_TILE))
+    r0x1 = Math.min(targetW, Math.ceil(cover[2] * COVER_TILE))
+    r0y1 = Math.min(targetH, Math.ceil(cover[3] * COVER_TILE))
+    has0 = r0x1 > r0x0 && r0y1 > r0y0
+  }
+  if (cover[6] > cover[4] && cover[7] > cover[5]) {
+    r1x0 = Math.max(0, Math.floor(cover[4] * COVER_TILE))
+    r1y0 = Math.max(0, Math.floor(cover[5] * COVER_TILE))
+    r1x1 = Math.min(targetW, Math.ceil(cover[6] * COVER_TILE))
+    r1y1 = Math.min(targetH, Math.ceil(cover[7] * COVER_TILE))
+    has1 = r1x1 > r1x0 && r1y1 > r1y0
+  }
+  if (!has0 && !has1) return rects
+  if (has0 && !has1) { rects.push([r0x0, r0y0, r0x1 - r0x0, r0y1 - r0y0]); return rects }
+  if (!has0 && has1) { rects.push([r1x0, r1y0, r1x1 - r1x0, r1y1 - r1y0]); return rects }
+
+  // Disjoint fast path: emit both as-is.
+  if (r0x1 <= r1x0 || r1x1 <= r0x0 || r0y1 <= r1y0 || r1y1 <= r0y0) {
+    rects.push([r0x0, r0y0, r0x1 - r0x0, r0y1 - r0y0])
+    rects.push([r1x0, r1y0, r1x1 - r1x0, r1y1 - r1y0])
+    return rects
+  }
+
+  // Keep the larger rect whole and subtract its overlap from the smaller rect (0..4 strictly disjoint strips).
+  const area0 = (r0x1 - r0x0) * (r0y1 - r0y0)
+  const area1 = (r1x1 - r1x0) * (r1y1 - r1y0)
+  const [ax0, ay0, ax1, ay1, bx0, by0, bx1, by1] = area0 >= area1
+    ? [r0x0, r0y0, r0x1, r0y1, r1x0, r1y0, r1x1, r1y1]
+    : [r1x0, r1y0, r1x1, r1y1, r0x0, r0y0, r0x1, r0y1]
+
+  rects.push([ax0, ay0, ax1 - ax0, ay1 - ay0])
+  const ix0 = Math.max(ax0, bx0), iy0 = Math.max(ay0, by0)
+  const ix1 = Math.min(ax1, bx1), iy1 = Math.min(ay1, by1)
+  if (by0 < iy0) rects.push([bx0, by0, bx1 - bx0, iy0 - by0])
+  if (iy1 < by1) rects.push([bx0, iy1, bx1 - bx0, by1 - iy1])
+  if (bx0 < ix0 && iy1 > iy0) rects.push([bx0, iy0, ix0 - bx0, iy1 - iy0])
+  if (ix1 < bx1 && iy1 > iy0) rects.push([ix1, iy0, bx1 - ix1, iy1 - iy0])
+  return rects
+}
 
 /** Pyramid levels for a target: a quarter of it, halved until a side would drop under 2 px, six at most. */
 export function pyramidSize(target: readonly [number, number]): { width: number; height: number; levels: number } {
@@ -171,6 +223,22 @@ export async function createHwUiRenderer(device: GPUDevice, options: HwUiOptions
     label: 'hw-ui-cover', layout: device.createPipelineLayout({ bindGroupLayouts: [coverLayout] }),
     compute: { module: uiModule, entryPoint: 'resolveCover' },
   })
+  // Main-swapchain retained composite (#1493): shares baked surfaces without needing a storage overlay canvas.
+  const frag = GPUShaderStage.FRAGMENT
+  const coverBlendLayout = device.createBindGroupLayout({ label: 'hw-ui-cover-blend', entries: [
+    { binding: 0, visibility: frag, buffer: { type: 'uniform' } },
+    { binding: 1, visibility: frag, buffer: { type: 'uniform' } },
+    { binding: 2, visibility: frag, texture: { sampleType: 'float' } },
+    { binding: 4, visibility: frag, sampler: { type: 'filtering' } },
+    { binding: 5, visibility: frag, texture: { sampleType: 'float' } },
+    { binding: 6, visibility: frag, texture: { sampleType: 'float' } },
+  ] })
+  const coverBlend = device.createRenderPipelineAsync({
+    label: 'hw-ui-cover-blend',
+    layout: device.createPipelineLayout({ bindGroupLayouts: [coverBlendLayout] }),
+    vertex: { module: uiModule, entryPoint: 'vsCover' },
+    fragment: { module: uiModule, entryPoint: 'fsCover', targets: [{ format: options.format, blend }] },
+  })
   // Sum only incident light here. Each material samples it before its
   // own shading, so a dark gasket, metal fastener or solid key can mask it.
   const guideLayout = device.createBindGroupLayout({ entries: [
@@ -187,8 +255,8 @@ export async function createHwUiRenderer(device: GPUDevice, options: HwUiOptions
       targets: [{ format: 'rgba16float', blend: { color: add, alpha: add } }] },
     primitive: { topology: 'triangle-strip' },
   })
-  const [opaque, glass, bakeOpaque, bakeGlass, wipePipe, coverPipe, guidePipe] = await Promise.all([
-    uiPipes(false, false), uiPipes(true, false), uiPipes(false, true), uiPipes(true, true), wipe, cover, guide,
+  const [opaque, glass, bakeOpaque, bakeGlass, wipePipe, coverPipe, coverBlendPipe, guidePipe] = await Promise.all([
+    uiPipes(false, false), uiPipes(true, false), uiPipes(false, true), uiPipes(true, true), wipe, cover, coverBlend, guide,
   ])
 
   const instances = device.createBuffer({ label: 'hw-ui-prims', size: MAX_PRIMS * PRIM_BYTES, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST })
@@ -227,6 +295,10 @@ export async function createHwUiRenderer(device: GPUDevice, options: HwUiOptions
     key: string
     direct?: Pyramid
     uiGroups: WeakMap<GPUTextureView, GPUBindGroup>
+    /** Cached `coverLayout` bind groups keyed by `(scene.color, outputView)` (#1493). */
+    coverGroups: WeakMap<GPUTextureView, WeakMap<GPUTextureView, GPUBindGroup>>
+    /** Cached `coverBlendLayout` bind groups keyed by `scene.color` (#1493). */
+    coverBlendGroups: WeakMap<GPUTextureView, GPUBindGroup>
     retained?: RetainedHardware
     guides?: GPUTexture
     guideView?: GPUTextureView
@@ -320,7 +392,7 @@ export async function createHwUiRenderer(device: GPUDevice, options: HwUiOptions
       const key = `${targetSize[0]}x${targetSize[1]}`
       if (surfaces?.key !== key) {
         releaseSurfaces()
-        surfaces = { key, uiGroups: new WeakMap(), illuminated: false }
+        surfaces = { key, uiGroups: new WeakMap(), coverGroups: new WeakMap(), coverBlendGroups: new WeakMap(), illuminated: false }
       }
       const layers = surfaces
       const housing = theme.translucent && list.find(wideHousing)
@@ -331,11 +403,13 @@ export async function createHwUiRenderer(device: GPUDevice, options: HwUiOptions
         if (boardView) layers.uiGroups = new WeakMap()
       }
 
-      const retain = frame.storage
+      const retain = Boolean(frame.storage || frame.retained)
       if (retain && !canRetain()) throw new Error('Live hardware requires a render target')
       if (!retain && layers.retained) {
         layers.retained.destroy()
         layers.retained = undefined
+        layers.coverGroups = new WeakMap()
+        layers.coverBlendGroups = new WeakMap()
       }
       const cache = retain ? (layers.retained ??= new RetainedHardware(device, targetSize)) : undefined
       const dirty = !cache || cache.update(u32, f32, count)
@@ -430,19 +504,52 @@ export async function createHwUiRenderer(device: GPUDevice, options: HwUiOptions
         drawParts(bake, ug, theme.translucent ? bakeGlass : bakeOpaque)
         bake.end()
       }
-      if (cache) {
-        // A fresh swapchain view arrives each frame. Write it once without
-        // reopening the scene attachment or building a lighting pyramid.
-        const group = device.createBindGroup({ layout: coverLayout, entries: [
-          { binding: 0, resource: { buffer: frameBuf } }, { binding: 1, resource: { buffer: themeBuf } },
-          { binding: 2, resource: scene.color }, { binding: 4, resource: sampler },
-          { binding: 5, resource: cache.colorView }, { binding: 6, resource: cache.opticsView },
-          { binding: 7, resource: view },
-        ] })
+      if (cache && frame.storage) {
+        // Cache `coverLayout` bind groups by `(scene.color, view)` so reused swapchain views avoid per-frame allocations (#1493).
+        let byView = layers.coverGroups.get(scene.color)
+        if (!byView) {
+          byView = new WeakMap()
+          layers.coverGroups.set(scene.color, byView)
+        }
+        let group = byView.get(view)
+        if (!group) {
+          group = device.createBindGroup({ layout: coverLayout, entries: [
+            { binding: 0, resource: { buffer: frameBuf } }, { binding: 1, resource: { buffer: themeBuf } },
+            { binding: 2, resource: scene.color }, { binding: 4, resource: sampler },
+            { binding: 5, resource: cache.colorView }, { binding: 6, resource: cache.opticsView },
+            { binding: 7, resource: view },
+          ] })
+          byView.set(view, group)
+        }
         const pass = encoder.beginComputePass({ label: 'hw-ui' })
         pass.setPipeline(coverPipe)
         pass.setBindGroup(0, group)
         pass.dispatchWorkgroups(Math.ceil(targetSize[0] / COVER_TILE), Math.ceil(targetSize[1] / COVER_TILE))
+        pass.end()
+      } else if (cache) {
+        // Main-swapchain retained composite (#1493): blends only the scissored HUD cover boxes straight onto `target`,
+        // avoiding a second full-screen WebGPU canvas and caching the bind group by `scene.color` alone.
+        let group = layers.coverBlendGroups.get(scene.color)
+        if (!group) {
+          group = device.createBindGroup({ layout: coverBlendLayout, entries: [
+            { binding: 0, resource: { buffer: frameBuf } }, { binding: 1, resource: { buffer: themeBuf } },
+            { binding: 2, resource: scene.color }, { binding: 4, resource: sampler },
+            { binding: 5, resource: cache.colorView }, { binding: 6, resource: cache.opticsView },
+          ] })
+          layers.coverBlendGroups.set(scene.color, group)
+        }
+        uiAttachment.view = view
+        uiAttachment.loadOp = frame.clear ? 'clear' : 'load'
+        const pass = encoder.beginRenderPass(uiPass)
+        pass.setViewport(0, 0, targetSize[0], targetSize[1], 0, 1)
+        pass.setPipeline(coverBlendPipe)
+        pass.setBindGroup(0, group)
+        const scissors = disjointCoverRects(cache.cover, targetSize[0], targetSize[1])
+        for (let i = 0; i < scissors.length; i++) {
+          const [sx, sy, sw, sh] = scissors[i]
+          pass.setScissorRect(sx, sy, sw, sh)
+          pass.draw(3)
+        }
         pass.end()
       } else {
         uiAttachment.view = view

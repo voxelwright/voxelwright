@@ -80,18 +80,22 @@ const STATE_HOLDER = '[data-vx-hw="keycap"], .vx-craft-key, .vx-craft-row, .vx-c
 export const CLIP_HOLDER = '[data-vx-hw-clip], [data-vx-hw="roller"], .vx-craft-aperture, .vx-scroll, .paint-chips, [data-paint-grid], .paint-grid, .paint-families'
 
 /** Whether an element's computed overflow cuts its content on either axis. */
-function clipsOverflow(el: Element): boolean {
+function clipsOverflow(el: Element, cache?: WeakMap<Element, boolean>, onRead?: () => void): boolean {
+  if (cache?.has(el)) return cache.get(el)!
   if (typeof getComputedStyle !== 'function') return false
+  onRead?.()
   const s = getComputedStyle(el)
-  return s.overflowX !== 'visible' || s.overflowY !== 'visible'
+  const clips = s.overflowX !== 'visible' || s.overflowY !== 'visible'
+  cache?.set(el, clips)
+  return clips
 }
 
 /** Every ancestor of a part, up to and including its root, that cuts it: the nearest first. */
-export function clipChain(el: Element, root: Element): Element[] {
+export function clipChain(el: Element, root: Element, overflowCache?: WeakMap<Element, boolean>, onStyleRead?: () => void): Element[] {
   const chain: Element[] = []
   if (el === root || !root.contains(el)) return chain
   for (let a = el.parentElement; a; a = a.parentElement) {
-    if (a.matches(CLIP_HOLDER) || clipsOverflow(a)) chain.push(a)
+    if (a.matches(CLIP_HOLDER) || clipsOverflow(a, overflowCache, onStyleRead)) chain.push(a)
     if (a === root) break
   }
   return chain
@@ -190,9 +194,13 @@ export function buildOf(root: Element | null, search = typeof location === 'unde
 }
 
 /** A swatch's paint: `--paint` (the shared paint selector), `--vx-chip`, or its background colour. */
-function chipColor(el: Element, style: CSSStyleDeclaration | null): [number, number, number] | null {
+function chipColor(el: Element, style: CSSStyleDeclaration | null, onStyleRead?: () => void): [number, number, number] | null {
   const inner = el.querySelector('i')
-  const innerStyle = inner && typeof getComputedStyle === 'function' ? getComputedStyle(inner) : null
+  let innerStyle: CSSStyleDeclaration | null = null
+  if (inner && typeof getComputedStyle === 'function') {
+    onStyleRead?.()
+    innerStyle = getComputedStyle(inner)
+  }
   return cssColorToLinear(style?.getPropertyValue('--paint'))
     ?? cssColorToLinear(innerStyle?.getPropertyValue('--paint'))
     ?? cssColorToLinear(style?.getPropertyValue('--vx-chip'))
@@ -203,6 +211,8 @@ interface Part {
   el: Element
   root: Element
   kind: HwKind
+  /** True when `.vx-craft-led` has no explicit `data-vx-hw` so its orientation can be refined when first measured non-zero. */
+  dynamicLed: boolean
   stateEl: Element | null
   input: HTMLInputElement | null
   /** The nearest clip holder (a roller's scroller). */
@@ -218,6 +228,11 @@ interface Part {
   finish: HwFinish
   primary: boolean
   vertical: boolean
+  /** Cached layout rect & clip from the last layout pass (used by state-only updates). */
+  lastRect: { x: number; y: number; w: number; h: number } | null
+  lastRawRect: { x: number; y: number; w: number; h: number } | null
+  lastClip: [number, number, number, number] | undefined
+  lastEmitter: { vx: number; vy: number; upright: boolean } | null
 }
 
 const EMPTY: ReadonlySet<Element> = new Set()
@@ -278,9 +293,20 @@ function pressOf(part: Part): number {
   return 0
 }
 
+export interface HwAdapterStats {
+  readonly computedStyleReads: number
+  readonly layoutReads: number
+  readonly syncCalls: number
+  readonly cacheHits: number
+}
+
 export interface HwAdapter {
-  /** Measures every part and returns this frame's list (reused between calls). */
+  /** Measures dirty parts (or returns retained primitives on steady frames) and returns this frame's list (reused between calls). */
   sync(overlayRoot?: Element | null): HwPrimitive[]
+  /** Explicitly marks structure, layout, or state dirty. */
+  invalidate(what?: 'all' | 'layout' | 'state'): void
+  /** Counters for verifying zero steady-state `getComputedStyle` / rect scraping (#1493). */
+  stats(): HwAdapterStats
   /** The build of the first drawn root. */
   build(): HwBuild
   /** Marks (or unmarks) the drawn roots with `data-vx-gpu="1"`; off on every root otherwise. */
@@ -298,14 +324,39 @@ export interface HwAdapterOptions {
   instrument?: HTMLElement
 }
 
+const STRUCTURE_ATTRS = new Set([
+  'data-vx-hw', 'data-vx-surface', GPU_READY_ATTR, 'data-vx-color', 'data-vx-kind',
+  'data-vx-chamfer', 'data-vx-depth', 'data-vx-paint-finish', 'data-vx-zone',
+  'data-vx-ring', 'data-vx-hw-clip', 'aria-orientation',
+])
+/** Attributes whose mutation can alter roles, radii, colors, chamfers, or overflow clip chains. */
+const STYLE_STRUCTURE_ATTRS = new Set(['class', 'style'])
+const LAYOUT_ATTRS = new Set(['hidden', 'open', 'data-open', 'data-vx-modal-open'])
+const STATE_ATTRS = new Set([
+  'aria-selected', 'aria-pressed', 'aria-checked', 'aria-current', 'aria-valuenow',
+  'data-on', 'data-vx-led', 'data-vx-value', 'data-vx-press',
+  'data-vx-flush', 'data-vx-low', 'data-vx-wings', 'data-vx-wheel', 'data-vx-mounted', 'data-vx-rails',
+])
+
 export function createHwUiAdapter({ canvas, doc = canvas.ownerDocument, instrument }: HwAdapterOptions): HwAdapter {
   let parts: Part[] = []
   let roots: Element[] = []
-  let dirty = true
-  /** A class or state attribute changed somewhere: looked at again at most every `STALE_MS`. */
-  let stale = false
-  let collectedAt = -Infinity
+  let visibleParts: Part[] = []
+  let structureDirty = true
+  let layoutDirty = true
+  let stateDirty = true
+  /** Per-element active CSS transition counts; disconnected elements are pruned on `sync()` so removed nodes never jam the cache. */
+  const activeTransitions = new Map<Element, number>()
   let lastScale = 1
+  let lastCanvasW = -1
+  let lastCanvasH = -1
+  let lastOverlayRoot: Element | null | undefined = undefined
+  let lastZoom = -1
+  let computedStyleReads = 0
+  let layoutReads = 0
+  let syncCalls = 0
+  let cacheHits = 0
+
   const out: HwPrimitive[] = []
   const pool: HwPrimitive[] = []
   /** Roots that put at least one part in this frame's list, and roots with a part the canvas does not wholly hold. */
@@ -315,36 +366,167 @@ export function createHwUiAdapter({ canvas, doc = canvas.ownerDocument, instrume
   let markedRoots = new Set<Element>()
   /** A swatch's last readable paint: once its chrome is stripped, its computed background is transparent. */
   const lastColor = new WeakMap<Element, [number, number, number]>()
-  const STALE_MS = 250
+  /** Cached overflow clipping checks per element; replaced on `collect()` when styles/classes/structure change (#1493). */
+  let overflowCache = new WeakMap<Element, boolean>()
+  const noteStyleRead = () => { computedStyleReads++ }
 
-  // Parts coming and going, or a surface changing sides, are read at once. A class toggled on some HUD element is
-  // common (every frame on some screens), so those are read again a few times a second, not every frame.
-  const observer = typeof MutationObserver === 'undefined' ? null : new MutationObserver((records) => {
+  const hasObservers = typeof MutationObserver === 'function' && typeof ResizeObserver === 'function'
+
+  const touchesHardware = (node: Node | null): boolean => {
+    if (!node || typeof (node as Element).matches !== 'function') return false
+    const el = node as Element
+    if (instrument) return el === instrument || instrument.contains(el) || el.contains(instrument)
+    if (el.closest?.('[data-vx-surface="software"]')) return false
+    if (el.closest?.('[data-vx-surface="hardware"]')) return true
+    for (let i = 0; i < roots.length; i++) if (el.contains(roots[i])) return true
+    return false
+  }
+
+  const nodeHasHardware = (node: Node): boolean => {
+    if (typeof (node as Element).matches !== 'function') return false
+    const el = node as Element
+    if (el.matches('[data-vx-surface="hardware"]') || el.matches(PART_SELECTOR)) return true
+    return Boolean(el.querySelector?.('[data-vx-surface="hardware"], [data-vx-hw]'))
+  }
+
+  const observeRoot = instrument ?? doc.documentElement ?? doc.body
+  // Retained dirty-invalidation (#1493): ignore mutations outside hardware roots so per-frame HUD text/class
+  // updates never trigger `collect()` or `getComputedStyle`.
+  const observer = typeof MutationObserver === 'undefined' || !observeRoot ? null : new MutationObserver((records) => {
     for (const r of records) {
-      if (r.type === 'childList' || r.attributeName === 'data-vx-hw' || r.attributeName === 'data-vx-surface') { dirty = true; return }
+      if (r.type === 'characterData') {
+        if (touchesHardware(r.target.parentNode)) {
+          layoutDirty = true
+        }
+        continue
+      }
+      if (r.type === 'childList') {
+        if (touchesHardware(r.target)) {
+          structureDirty = true; layoutDirty = true; stateDirty = true
+          return
+        }
+        for (const n of r.addedNodes) {
+          if (nodeHasHardware(n)) { structureDirty = true; layoutDirty = true; stateDirty = true; return }
+        }
+        for (const n of r.removedNodes) {
+          if (nodeHasHardware(n)) { structureDirty = true; layoutDirty = true; stateDirty = true; return }
+        }
+        continue
+      }
+      const attr = r.attributeName
+      if (!attr) continue
+      if (STRUCTURE_ATTRS.has(attr)) {
+        if (attr === 'data-vx-surface' || attr === GPU_READY_ATTR || attr === 'data-vx-hw' || touchesHardware(r.target)) {
+          structureDirty = true; layoutDirty = true; stateDirty = true
+          return
+        }
+        continue
+      }
+      const isDocRoot = !instrument && r.target === doc.documentElement
+      if (!isDocRoot && !touchesHardware(r.target)) continue
+      if (STYLE_STRUCTURE_ATTRS.has(attr)) {
+        // Skip no-op attribute writes (e.g. repeated `classList.add('ammo')` every frame when the class is already set).
+        const curVal = (r.target as Element).getAttribute?.(attr) ?? null
+        if (r.oldValue !== null && r.oldValue === curVal) continue
+        // Class or inline-style changes on hardware nodes/ancestors can alter roles, radii, colors, or clip chains.
+        structureDirty = true
+        layoutDirty = true
+        stateDirty = true
+        return
+      }
+      if (LAYOUT_ATTRS.has(attr)) {
+        layoutDirty = true
+        stateDirty = true
+      } else if (STATE_ATTRS.has(attr)) {
+        stateDirty = true
+      }
     }
-    stale = true
   })
-  observer?.observe(instrument ?? doc.body ?? doc.documentElement, {
-    subtree: true, childList: true, attributes: true,
-    attributeFilter: ['data-vx-hw', 'data-vx-surface', 'class', 'hidden', 'data-vx-color', 'data-vx-kind', 'data-vx-chamfer', 'data-vx-depth', 'data-vx-paint-finish'],
+  observer?.observe(observeRoot, {
+    subtree: true, childList: true, attributes: true, attributeOldValue: true, characterData: true,
+    attributeFilter: [...STRUCTURE_ATTRS, ...STYLE_STRUCTURE_ATTRS, ...LAYOUT_ATTRS, ...STATE_ATTRS],
   })
+
+  const observedResize = new Set<Element>()
+  const resizeObserver = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(() => {
+    layoutDirty = true
+  })
+  const syncResizeTargets = () => {
+    if (!resizeObserver) return
+    const next = new Set<Element>()
+    next.add(canvas)
+    for (const r of roots) next.add(r)
+    for (const p of parts) {
+      next.add(p.el)
+      for (const c of p.clips) next.add(c)
+    }
+    for (const el of observedResize) {
+      if (!next.has(el)) { resizeObserver.unobserve(el); observedResize.delete(el) }
+    }
+    for (const el of next) {
+      if (!observedResize.has(el)) { resizeObserver.observe(el); observedResize.add(el) }
+    }
+  }
+
+  const onScroll = () => { layoutDirty = true }
+  const onResize = () => { layoutDirty = true }
+  const onStateEvent = () => { stateDirty = true }
+  const onTransitionStart = (e: Event) => {
+    const target = e.target as Element | null
+    if (target && typeof target.matches === 'function' && touchesHardware(target)) {
+      activeTransitions.set(target, (activeTransitions.get(target) ?? 0) + 1)
+      layoutDirty = true
+    }
+  }
+  const onTransitionEnd = (e: Event) => {
+    const target = e.target as Element | null
+    if (target && activeTransitions.has(target)) {
+      const next = (activeTransitions.get(target) ?? 1) - 1
+      if (next <= 0) activeTransitions.delete(target)
+      else activeTransitions.set(target, next)
+      layoutDirty = true
+    }
+  }
+  const hasActiveTransitions = (): boolean => {
+    if (activeTransitions.size === 0) return false
+    for (const el of activeTransitions.keys()) {
+      if (el.isConnected === false) activeTransitions.delete(el)
+    }
+    return activeTransitions.size > 0
+  }
+  const win = doc.defaultView
+  const eventTarget = instrument ?? doc
+  const hasEvents = typeof (eventTarget as EventTarget | undefined)?.addEventListener === 'function'
+  if (hasEvents) {
+    eventTarget.addEventListener('scroll', onScroll, { capture: true, passive: true })
+    eventTarget.addEventListener('pointerdown', onStateEvent, { capture: true, passive: true })
+    eventTarget.addEventListener('pointerup', onStateEvent, { capture: true, passive: true })
+    eventTarget.addEventListener('pointercancel', onStateEvent, { capture: true, passive: true })
+    eventTarget.addEventListener('input', onStateEvent, { capture: true, passive: true })
+    eventTarget.addEventListener('change', onStateEvent, { capture: true, passive: true })
+    eventTarget.addEventListener('keydown', onStateEvent, { capture: true, passive: true })
+    eventTarget.addEventListener('keyup', onStateEvent, { capture: true, passive: true })
+    eventTarget.addEventListener('transitionrun', onTransitionStart, { capture: true, passive: true })
+    eventTarget.addEventListener('transitionend', onTransitionEnd, { capture: true, passive: true })
+    eventTarget.addEventListener('transitioncancel', onTransitionEnd, { capture: true, passive: true })
+  }
+  win?.addEventListener?.('resize', onResize, { passive: true })
 
   const colorOf = (el: Element, kind: HwKind, style: CSSStyleDeclaration | null) => {
     const zone = el.hasAttribute('data-vx-zone') ? style?.getPropertyValue('--vx-craft-light') : null
     const touch = kind === 'touchGlass' ? el.parentElement?.getAttribute('data-act') ?? el.getAttribute('data-touch') : null
     const accent = touch === 'gas' ? '#2ee578' : touch === 'brake' || touch === 'radio' ? '#ff4726' : touch === 'boost' ? '#4be8ff' : null
-    const found = cssColorToLinear(zone ?? el.getAttribute('data-vx-color') ?? accent) ?? (kind === 'paintChip' ? chipColor(el, style) : null)
+    const found = cssColorToLinear(zone ?? el.getAttribute('data-vx-color') ?? accent) ?? (kind === 'paintChip' ? chipColor(el, style, noteStyleRead) : null)
     if (found) lastColor.set(el, found)
     return found ?? lastColor.get(el) ?? null
   }
 
   const collect = () => {
-    dirty = false
-    stale = false
-    collectedAt = performance.now()
+    structureDirty = false
+    overflowCache = new WeakMap<Element, boolean>()
     const seen = new Set<Element>()
     parts = []
+    visibleParts = []
     roots = instrument ? [instrument] : [...doc.querySelectorAll('[data-vx-surface="hardware"]')].filter(r => r.hasAttribute(GPU_READY_ATTR) && !inSoftware(r))
     for (const root of roots) {
       const candidates = [root, ...root.querySelectorAll(PART_SELECTOR)]
@@ -354,14 +536,20 @@ export function createHwUiAdapter({ canvas, doc = canvas.ownerDocument, instrume
         if (!el.matches(PART_SELECTOR)) continue
         // A part belongs to its nearest hardware root.
         if (!instrument && el.closest('[data-vx-surface="hardware"]') !== root && el !== root) continue
+        layoutReads++
         const r = el.getBoundingClientRect()
         const kind = roleOf(el, r.height > 0 ? r.width / r.height : 1)
         if (!kind) continue
         seen.add(el)
-        const style = typeof getComputedStyle === 'function' ? getComputedStyle(el) : null
-        const clips = clipChain(el, root)
+        let style: CSSStyleDeclaration | null = null
+        if (typeof getComputedStyle === 'function') {
+          computedStyleReads++
+          style = getComputedStyle(el)
+        }
+        const clips = clipChain(el, root, overflowCache, noteStyleRead)
+        const dynamicLed = el.getAttribute('data-vx-hw') === null && el.matches('.vx-craft-led')
         parts.push({
-          el, root, kind,
+          el, root, kind, dynamicLed,
           stateEl: el.closest(STATE_HOLDER),
           input: el.closest('.pod-fader, .vx-craft-range, .vx-craft-toggle, label')?.querySelector('input') ?? (el.querySelector('input') as HTMLInputElement | null),
           clipEl: clips.find(c => c.matches(CLIP_HOLDER)) ?? null,
@@ -377,7 +565,65 @@ export function createHwUiAdapter({ canvas, doc = canvas.ownerDocument, instrume
           primary: el.getAttribute('data-vx-kind') === 'main',
           vertical: el.getAttribute('aria-orientation') === 'vertical' || el.closest('[aria-orientation="vertical"]') !== null
             || Boolean(el.closest('label')?.querySelector('input[aria-orientation="vertical"]')),
+          lastRect: null,
+          lastRawRect: null,
+          lastClip: undefined,
+          lastEmitter: null,
         })
+      }
+    }
+    syncResizeTargets()
+    layoutDirty = true
+    stateDirty = true
+  }
+
+  const fillState = (part: Part, p: HwPrimitive, measureEmitter: boolean) => {
+    p.press = pressOf(part)
+    p.value = valueOf(part)
+    p.led = ledOf(part)
+    p.color = part.color ?? undefined
+    p.finish = part.finish
+    const on = isOn(part.stateEl ?? part.el)
+    // The focused HTML control owns its outline, including forced colours.
+    // A second additive halo here washes the edge of a clear cap to white.
+    p.flags = (part.primary ? HW_FLAG.primary : 0) | (on ? HW_FLAG.active : 0) | (part.vertical ? HW_FLAG.vertical : 0)
+      | (part.ring ? HW_FLAG.ring : 0)
+    if (part.el.hasAttribute('data-vx-flush')) p.flags |= HW_FLAG.flush
+    if (part.el.hasAttribute('data-vx-low')) p.flags |= HW_FLAG.low
+    if (part.el.hasAttribute('data-vx-wings')) p.flags |= HW_FLAG.wings
+    if (part.el.hasAttribute('data-vx-wheel')) p.flags |= HW_FLAG.wheel
+    if (part.el.hasAttribute('data-vx-mounted')) p.flags |= HW_FLAG.mounted
+    if (part.el.hasAttribute('data-vx-rails')) p.flags |= HW_FLAG.rails
+    // A lamp may move to the bottom of the same key on a phone. Clear cached emitter geometry on layout passes
+    // (even when the LED is off) so relighting later measures the updated position once without steady-frame reads.
+    p.emitterY = 0
+    if (measureEmitter) part.lastEmitter = null
+    if (part.emitter && p.led > 0) {
+      const tint = cssColorToLinear(part.emitter.getAttribute('data-vx-color'))
+      if (tint && !p.color) {
+        p.flags |= HW_FLAG.lampTint
+        p.color = tint
+      }
+      if (measureEmitter || !part.lastEmitter) {
+        const raw = part.lastRawRect
+        if (raw && raw.w > 0 && raw.h > 0) {
+          layoutReads++
+          const lamp = part.emitter.getBoundingClientRect()
+          if (lamp.width && lamp.height) {
+            part.lastEmitter = {
+              vx: (lamp.x + lamp.width * 0.5 - raw.x) / raw.w,
+              vy: (lamp.y + lamp.height * 0.5 - raw.y) / raw.h,
+              upright: lamp.height > lamp.width,
+            }
+          } else {
+            part.lastEmitter = null
+          }
+        }
+      }
+      if (part.lastEmitter) {
+        p.flags |= HW_FLAG.emitter | (part.lastEmitter.upright ? HW_FLAG.upright : 0)
+        p.value = part.lastEmitter.vx
+        p.emitterY = part.lastEmitter.vy
       }
     }
   }
@@ -387,14 +633,47 @@ export function createHwUiAdapter({ canvas, doc = canvas.ownerDocument, instrume
 
   return {
     sync(overlayRoot) {
-      if (dirty || (stale && performance.now() - collectedAt > STALE_MS)) collect()
+      syncCalls++
+      const zoom = (overlayRoot ?? canvas).currentCSSZoom || 1
+      if (
+        canvas.width !== lastCanvasW ||
+        canvas.height !== lastCanvasH ||
+        overlayRoot !== lastOverlayRoot ||
+        zoom !== lastZoom ||
+        hasActiveTransitions()
+      ) {
+        layoutDirty = true
+        lastCanvasW = canvas.width
+        lastCanvasH = canvas.height
+        lastOverlayRoot = overlayRoot
+        lastZoom = zoom
+      }
+      if (structureDirty) collect()
+
+      // Steady-state fast path when observers are active: zero `getComputedStyle` AND zero `getBoundingClientRect`!
+      if (hasObservers && !layoutDirty) {
+        if (!stateDirty) {
+          cacheHits++
+          return out
+        }
+        stateDirty = false
+        for (let i = 0; i < visibleParts.length; i++) {
+          fillState(visibleParts[i], out[i], false)
+        }
+        return out
+      }
+
+      layoutDirty = false
+      stateDirty = false
       out.length = 0
+      visibleParts.length = 0
+      layoutReads++
       const box = canvas.getBoundingClientRect()
       if (!(box.width > 0 && box.height > 0)) return out
       const sx = canvas.width / box.width, sy = canvas.height / box.height
       // Rects already include CSS zoom. Corner radii, bevel depths and LED
       // falloff are in local CSS pixels and have to follow that same zoom.
-      lastScale = (sx + sy) * 0.5 * ((overlayRoot ?? canvas).currentCSSZoom || 1)
+      lastScale = (sx + sy) * 0.5 * zoom
       // A root is drawn only when the canvas holds all of its box: a rail beside the canvas (the podium's, on a
       // desktop) or one cut by its edge keeps its CSS whole rather than half of each.
       drawnRoots.clear(); partialRoots.clear()
@@ -406,15 +685,22 @@ export function createHwUiAdapter({ canvas, doc = canvas.ownerDocument, instrume
           partialRoots.add(root)
           continue
         }
+        layoutReads++
         const r = root.getBoundingClientRect()
         if (!instrument && r.width > 0 && r.height > 0 && (r.left < box.left - 0.5 || r.top < box.top - 0.5 || r.right > box.right + 0.5 || r.bottom > box.bottom + 0.5)) partialRoots.add(root)
       }
       let i = 0
       for (const part of parts) {
-        if (!part.el.isConnected) { dirty = true; continue }
+        if (!part.el.isConnected) { structureDirty = true; layoutDirty = true; continue }
         if (partialRoots.has(part.root)) continue
+        layoutReads++
         const r = part.el.getBoundingClientRect()
         if (!(r.width > 0 && r.height > 0)) continue
+        // Refine dynamic `.vx-craft-led` shape when first measured non-zero without re-calling `getComputedStyle`.
+        if (part.dynamicLed) {
+          const aspect = r.width / r.height
+          part.kind = aspect > 2.5 || aspect < 0.4 ? 'grooveLed' : 'pinholeLed'
+        }
         // A part moved off the canvas (a closed drawer, a hidden popover) is skipped; its root still draws.
         if (r.right < box.left || r.bottom < box.top || r.left > box.right || r.top > box.bottom) continue
         // The intersection of every clipping box it sits in: a swatch in a sideways grid in a scrolling rail.
@@ -422,6 +708,7 @@ export function createHwUiAdapter({ canvas, doc = canvas.ownerDocument, instrume
         if (part.clips.length) {
           let x0 = -Infinity, y0 = -Infinity, x1 = Infinity, y1 = Infinity
           for (const c of part.clips) {
+            layoutReads++
             const cr = c.getBoundingClientRect()
             x0 = Math.max(x0, cr.left); y0 = Math.max(y0, cr.top); x1 = Math.min(x1, cr.right); y1 = Math.min(y1, cr.bottom)
           }
@@ -431,6 +718,9 @@ export function createHwUiAdapter({ canvas, doc = canvas.ownerDocument, instrume
         }
         drawnRoots.add(part.root)
         const [x, y, w, h] = map(r, box, sx, sy)
+        part.lastRect = { x, y, w, h }
+        part.lastRawRect = { x: r.x, y: r.y, w: r.width, h: r.height }
+        part.lastClip = clip
         const p = pool[i] ?? (pool[i] = { kind: part.kind, x: 0, y: 0, w: 0, h: 0 })
         i++
         p.kind = part.kind; p.x = x; p.y = y; p.w = w; p.h = h
@@ -438,43 +728,19 @@ export function createHwUiAdapter({ canvas, doc = canvas.ownerDocument, instrume
         // A regular octagon's apothem is half the responsive box.
         p.chamfer = part.chamfer < 0 ? Math.min(w, h) * (1 - Math.SQRT1_2) : part.chamfer * lastScale
         p.depth = part.depth
-        p.press = pressOf(part)
-        p.value = valueOf(part)
-        p.led = ledOf(part)
-        p.color = part.color ?? undefined
-        p.finish = part.finish
-        const on = isOn(part.stateEl ?? part.el)
-        // The focused HTML control owns its outline, including forced colours.
-        // A second additive halo here washes the edge of a clear cap to white.
-        p.flags = (part.primary ? HW_FLAG.primary : 0) | (on ? HW_FLAG.active : 0) | (part.vertical ? HW_FLAG.vertical : 0)
-          | (part.ring ? HW_FLAG.ring : 0)
-        if (part.el.hasAttribute('data-vx-flush')) p.flags |= HW_FLAG.flush
-        if (part.el.hasAttribute('data-vx-low')) p.flags |= HW_FLAG.low
-        if (part.el.hasAttribute('data-vx-wings')) p.flags |= HW_FLAG.wings
-        if (part.el.hasAttribute('data-vx-wheel')) p.flags |= HW_FLAG.wheel
-        if (part.el.hasAttribute('data-vx-mounted')) p.flags |= HW_FLAG.mounted
-        if (part.el.hasAttribute('data-vx-rails')) p.flags |= HW_FLAG.rails
-        // A lamp may move to the bottom of the same key on a phone. Measure
-        // its actual local position before shading the walls of its socket.
-        p.emitterY = 0
-        if (part.emitter && p.led > 0) {
-          const tint = cssColorToLinear(part.emitter.getAttribute('data-vx-color'))
-          if (tint && !p.color) {
-            p.flags |= HW_FLAG.lampTint
-            p.color = tint
-          }
-          const lamp = part.emitter.getBoundingClientRect()
-          if (lamp.width && lamp.height) {
-            p.flags |= HW_FLAG.emitter | (lamp.height > lamp.width ? HW_FLAG.upright : 0)
-            p.value = (lamp.x + lamp.width * 0.5 - r.x) / r.width
-            p.emitterY = (lamp.y + lamp.height * 0.5 - r.y) / r.height
-          }
-        }
         p.clip = clip
+        fillState(part, p, true)
         out.push(p)
+        visibleParts.push(part)
       }
       return out
     },
+    invalidate(what = 'all') {
+      if (what === 'all') { structureDirty = true; layoutDirty = true; stateDirty = true }
+      else if (what === 'layout') { layoutDirty = true; stateDirty = true }
+      else { stateDirty = true }
+    },
+    stats: () => ({ computedStyleReads, layoutReads, syncCalls, cacheHits }),
     build: () => buildOf(drawnRoots.values().next().value ?? roots[0] ?? null),
     setActive(on) {
       const want = on ? drawnRoots : EMPTY
@@ -488,9 +754,27 @@ export function createHwUiAdapter({ canvas, doc = canvas.ownerDocument, instrume
     scale: () => lastScale,
     destroy() {
       observer?.disconnect()
+      resizeObserver?.disconnect()
+      observedResize.clear()
+      activeTransitions.clear()
+      if (hasEvents) {
+        eventTarget.removeEventListener('scroll', onScroll, true)
+        eventTarget.removeEventListener('pointerdown', onStateEvent, true)
+        eventTarget.removeEventListener('pointerup', onStateEvent, true)
+        eventTarget.removeEventListener('pointercancel', onStateEvent, true)
+        eventTarget.removeEventListener('input', onStateEvent, true)
+        eventTarget.removeEventListener('change', onStateEvent, true)
+        eventTarget.removeEventListener('keydown', onStateEvent, true)
+        eventTarget.removeEventListener('keyup', onStateEvent, true)
+        eventTarget.removeEventListener('transitionrun', onTransitionStart, true)
+        eventTarget.removeEventListener('transitionend', onTransitionEnd, true)
+        eventTarget.removeEventListener('transitioncancel', onTransitionEnd, true)
+      }
+      win?.removeEventListener?.('resize', onResize)
       for (const root of markedRoots) root.removeAttribute('data-vx-gpu')
       markedRoots = new Set()
       parts = []
+      visibleParts = []
       roots = []
     },
   }

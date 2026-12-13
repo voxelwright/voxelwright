@@ -27,6 +27,7 @@
 // ever laid over the body's parts (`parts()`, which test/sf-hud.mjs reads against every element of the page).
 import { PEDAL_ICONS } from './pedal-icons.ts'
 import { actions, formatKeyCode } from './actions.ts'
+import { getActiveAppHsm, type KeyEventLike } from './runtime/app-hsm.ts'
 import type { Hands } from './hands.ts'
 import { activeHudMode, hudZoom, loadExperimentalTools, watchHudScale, loadShooterPrefs, scopeZoomFactor, spreadToCrosshairGapPx, type HudModeId, type ShooterTelemetry, type ZoomStage } from './hud-shell.ts'
 import { PAD, type Input } from './input.ts'
@@ -2417,6 +2418,7 @@ export function playHud(o: {
   let quickOpen = false
   let quickPrevFocus: HTMLElement | null = null
   let leaveQuick: (() => void) | null = null
+  let leaveQuickModal: (() => void) | null = null
   let quickHold: { hands: Hands; offer: Offer; timer?: ReturnType<typeof setTimeout>; unbindPointer?: () => void } | null = null
   let lastQuickOffersSig = ''
   let lastQuickWorldSig = ''
@@ -2675,12 +2677,24 @@ export function playHud(o: {
     if (on) {
       if (!o.engaged()) return
       if (open || root.classList.contains('open') || hasOtherQuickModal()) return
-      if (document.pointerLockElement) document.exitPointerLock?.()
+      const hsm = getActiveAppHsm()
+      hsm.releasePointerLock('quick-menu')
       quickPrevFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null
       quickOpen = true
       quickEl.hidden = false
       quickEl.dataset.padMenu = ''
       html.classList.add('quick-menu-open')
+      leaveQuickModal ??= hsm.pushModal({
+        id: 'quick-menu',
+        kind: 'quick-menu',
+        priority: 10,
+        pausesSim: false,
+        releasesPointerLock: false,
+        blocksSettingsEscape: true,
+        captureKeys: true,
+        onKeyDown: (ev) => handleQuickMenuKeyDown(ev),
+        onEscape: () => { setQuickMenu(false); return true },
+      })
       leaveQuick = o.input.push({
         name: 'quick-menu',
         solid: true,
@@ -2699,6 +2713,8 @@ export function playHud(o: {
     quickEl.hidden = true
     delete quickEl.dataset.padMenu
     html.classList.remove('quick-menu-open')
+    leaveQuickModal?.()
+    leaveQuickModal = null
     leaveQuick?.()
     leaveQuick = null
     const restore = quickPrevFocus
@@ -2749,33 +2765,36 @@ export function playHud(o: {
     else getGlobalEngine()?.realmControls?.fold?.(false)
   })
 
-  // Capture-phase keyboard handling while Quick Menu is open: prevents Escape from falling through to Settings
-  // and ArrowUp from leaking through to Phone.
-  addEventListener('keydown', (e) => {
-    if (!quickOpen) return
+  // Capture-phase keyboard handling while Quick Menu is open, routed via AppHsm (#1493):
+  // prevents Escape from falling through to Settings and ArrowUp from leaking through to Phone.
+  const handleQuickMenuKeyDown = (ev: KeyEventLike): boolean => {
+    if (!quickOpen) return false
+    const e = ev as unknown as KeyboardEvent
     if (e.code === 'Escape' || e.key === 'Escape') {
       e.preventDefault()
       e.stopImmediatePropagation()
       setQuickMenu(false)
-      return
+      return true
     }
     if (!e.repeat && !e.altKey && !e.ctrlKey && !e.metaKey && actions.matches('quickMenu', e.code)) {
       e.preventDefault()
       e.stopImmediatePropagation()
       setQuickMenu(false)
-      return
+      return true
     }
     if (e.code === 'Tab' || e.code === 'ArrowDown' || e.code === 'ArrowUp') {
       const items = quickFocusables()
-      if (!items.length) return
+      if (!items.length) return false
       e.preventDefault()
       e.stopImmediatePropagation()
       const cur = document.activeElement instanceof HTMLElement ? items.indexOf(document.activeElement) : -1
       const stepBy = (e.code === 'ArrowUp' || (e.code === 'Tab' && e.shiftKey)) ? -1 : 1
       const nextIdx = cur < 0 ? (stepBy < 0 ? items.length - 1 : 0) : (cur + stepBy + items.length) % items.length
       items[nextIdx]?.focus({ focusVisible: true } as FocusOptions)
+      return true
     }
-  }, true)
+    return false
+  }
 
   addEventListener('pointerdown', (e) => {
     if (!quickOpen) return

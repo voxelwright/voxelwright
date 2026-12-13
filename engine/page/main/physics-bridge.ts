@@ -4,6 +4,7 @@
 // extracted from `engine/page/main.ts`.
 import { playerImpactSpeed } from '../player-health.ts'
 import { actions } from '../actions.ts'
+import { getActiveSimClock } from '../runtime/sim-clock.ts'
 import { BAY, FURNITURE_ON, ON as BAY_ON, bootCoreURL, bootCoreModule, STREAM, TIER, TIER_CODE, lists, share, silent, withGroundAt } from '../bay.ts'
 import type { Cleave } from '../cleave.ts'
 import type { Crumbs } from '../crumbs.ts'
@@ -651,6 +652,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
   const fell: FellStats = { asks: 0, pieces: 0, cells: 0, dust: 0, ms: 0, stepMs: 0, worstMs: 0, steps: 0, worstSteps: 0, tried: 0, most: 0, bursts: 0 }
   const hue = (kind: number): Float32Array => (kind >> 8 ? colours.subarray((kind >> 8) * 4, (kind >> 8) * 4 + 3) : stuff.subarray((kind & 15) * 8, (kind & 15) * 8 + 3))
   const stale = { answers: 0 }
+  const simClock = getActiveSimClock()
   const moverTold = createToldScratch()
   const ballCarHits = new WeakMap<Piece, Map<number, number>>()
   mover.onmessage = (e: MessageEvent<Answer>) => {
@@ -816,7 +818,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
       const streetLife = getStreetLife()
       if (step && streetLife && stepDt > 0) {
         const minStepSq = (150 * stepDt) ** 2
-        const nowMs = performance.now()
+        const nowMs = simClock.nowMs()
         const policeFeat = getPoliceFeat()
         livingIdsScratch.clear()
         for (let i = 0; i < alive.things.length; i++) livingIdsScratch.add(alive.things[i].id)
@@ -1025,7 +1027,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
   let shieldToldAt = -Infinity
   const blockIfShielded = (): boolean => {
     if (!(globalThis as unknown as { engine?: { eggs?: { shielded?(): boolean } } }).engine?.eggs?.shielded?.()) return false
-    const now = performance.now()
+    const now = simClock.nowMs()
     if (now - shieldToldAt > 1500) {
       shieldToldAt = now
       over.notice('IDDQD: the city cannot be broken. Say iddqd again to let it.', 3000)

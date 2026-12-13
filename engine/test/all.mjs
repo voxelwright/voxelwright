@@ -151,6 +151,7 @@ let checks = [
   ['settings-console', 'node', ['test/settings-console.mjs'], false, here, { noCore: true }],
   ['settings-craft', 'node', ['test/settings-craft.mjs'], false, here, { noCore: true }],
   ['app-shell', 'node', ['test/app-shell.mjs'], false, here, { noCore: true }],
+  ['runtime-hsm-clock', 'node', ['test/runtime-hsm-clock.mjs'], false, here, { noCore: true }],
   ['ambience-gate', 'node', ['test/ambience-gate.mjs'], false, here, { noCore: true }],
   ['input-stack', 'node', ['test/input-stack.mjs'], false, here, { ciSkip: 'launches Playwright Chromium (CI skips browser download)' }],
   ['hud-ui', 'node', ['test/hud-ui.mjs'], false, here, { ciSkip: 'launches Playwright Chromium (CI skips browser download)' }],

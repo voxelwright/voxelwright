@@ -1,5 +1,6 @@
 // Realms, making, wishes, kept ghost, portal window, realm wheel, and measurement flight extracted from `engine/page/main.ts` (#140, #220, #243, #244, #264, #526).
 import type { DamageOrigin, PlayerDamage } from '../player-health.ts'
+import { getActiveSimClock } from '../runtime/sim-clock.ts'
 import { actions } from '../actions.ts'
 import type { Gpu, Offscreen } from '../../probe/gpu.ts'
 import { cadence, type Report } from '../../probe/tell.ts'
@@ -178,7 +179,7 @@ export function createRealmsAndMaking(deps: RealmsMakingDeps): RealmsMakingContr
   /** The living thing a rule has seated this page's person on (its record's id), as last told. */
   let seatedOn: string | null = null
   if (query.get('walk') === '1') me.walk(true)
-  if (far) folkClock.now = far.clock
+  if (far) getActiveSimClock().setShared(true, far.clock)
   if (far) setWorldHour(() => far.realm.look?.hour ?? 11)
   /** How this page has a thing made (ask.ts): the ask bar, the wand and the checks all ask through this. */
   /** Where this page's eye is and looks, in whole cells: what an ask is asked from. */

@@ -970,7 +970,7 @@ await check('main.ts wires default-on app shell, cold Studio skip, real SF relea
   const main = readFileSync(new URL('../page/main.ts', import.meta.url), 'utf8')
   const launch = readFileSync(new URL('../page/app-shell-boot.ts', import.meta.url), 'utf8')
   const serve = readFileSync(new URL('../serve.mjs', import.meta.url), 'utf8')
-  const gate = main.indexOf('createKeyGate(window)'), controls = main.indexOf('= input(canvas')
+  const gate = main.indexOf('createKeyGate(window'), controls = main.indexOf('= input(canvas')
   assert.ok(gate > 0 && controls > gate, 'the gate is the first keydown listener')
   assert.match(main, /COLD_STUDIO_PATH/)
   assert.match(main, /frameLoop\.setShellSuspended\(!running\)/)
@@ -1032,8 +1032,8 @@ await check('#1490 pause-gate: frame-loop checks full input stack membership and
   const frameLoopSrc = readFileSync(new URL('../page/main/frame-loop.ts', import.meta.url), 'utf8')
   assert.match(frameLoopSrc, /export function hasMenuMode\(/, 'frame-loop exports hasMenuMode')
   assert.match(frameLoopSrc, /for \(const name of MENU_MODES\) if \(controls\.has\(name\)\) return true/, 'hasMenuMode checks full stack membership via controls.has')
-  assert.match(frameLoopSrc, /isMenuPaused = \(\) => .*hasMenuMode\(controls\)/, 'isMenuPaused uses hasMenuMode instead of only controls.top')
-  assert.match(frameLoopSrc, /if \(!paused && !isMenuPaused\(\) && !getMapSys\(\)\?\.opaque\) getEars\(\)\?\.setPaused\(false\)/, 'setShellSuspended(false) respects isMenuPaused() and mapSys?.opaque')
+  assert.match(frameLoopSrc, /hsm\.setExternalMenuPauseCheck\(\(\) => Boolean\(getSettingsOpen\(\)\) \|\| hasMenuMode\(controls\)\)/, 'AppHsm checks hasMenuMode instead of only controls.top')
+  assert.match(frameLoopSrc, /if \(!hsm\.audioPaused\) getEars\(\)\?\.setPaused\(false\)/, 'setShellSuspended(false) respects unified HSM audioPaused state (manual, menu, and opaque map)')
 })
 
 if (failures.length) {

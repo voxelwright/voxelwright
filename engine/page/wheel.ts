@@ -5,6 +5,7 @@
 import type { Hud } from './hud.ts'
 import type { Input } from './input.ts'
 import type { Listed, Realms } from './realms.ts'
+import { getActiveAppHsm } from './runtime/app-hsm.ts'
 
 export interface Wheel {
   readonly open: boolean
@@ -142,7 +143,7 @@ export function wheel(o: {
     mark()
     open = true
     panel.classList.add('on')
-    document.exitPointerLock?.()
+    getActiveAppHsm().releasePointerLock('wheel')
     // Its keys: a number picks, the arrows go round, Enter picks what is marked, Escape or Tab puts it away.
     // The key that picks is not also typed: picking the new one opens a line to type on, at once, so that what is typed next goes into it.
     leave = o.input.push({ name: 'wheel', solid: true, every: true, key: (code, e) => {

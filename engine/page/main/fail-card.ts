@@ -2,6 +2,7 @@
 import { tell } from '../host.ts'
 import type { Hud } from '../hud.ts'
 import type { Input } from '../input.ts'
+import { getActiveAppHsm } from '../runtime/app-hsm.ts'
 import { loading } from '../loading.ts'
 import { LOCAL } from '../local.ts'
 import type { PodiumHost } from '../podium.ts'
@@ -146,7 +147,10 @@ export function attachDeviceLoss(deps: DeviceLossDeps): DeviceLossState {
     deps.podiumHost?.failed(lost.message)
     // The mouse is given back and the keys are the card's (#385): with the pointer held, the card could be read but not
     // pressed, and keys went on to a world that had stopped.
-    try { document.exitPointerLock?.() } catch { /* nothing held */ }
+    const hsm = getActiveAppHsm()
+    hsm.setPauseReason('lost', true)
+    hsm.releasePointerLock('device-lost')
+    hsm.pushModal({ id: 'lost', kind: 'lost', priority: 100, pausesSim: true, releasesPointerLock: false, blocksSettingsEscape: true })
     deps.controls.push({ name: 'lost', solid: true, text: true, terminal: true })
     const name = LOCAL?.name ?? 'The world'
     if (!LOCAL) { deps.over.status(`The GPU was lost (${lost.reason}). Reload to go on.`); return }

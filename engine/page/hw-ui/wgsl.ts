@@ -1838,6 +1838,63 @@ ${MATERIALS.map((name, n) => {
   return Baked(vec4f(0.0), vec4f(0.0));
 }
 
+fn shadeRetained(id: vec2u, surface: vec4f, diffuseLight: vec3f) -> vec4f {
+  var rgb = surface.rgb;
+  let optics = textureLoad(incident, id, 0);
+  // Signed offsets span two wall thicknesses, premultiplied by coverage.
+  let dir = (optics.xy - (128.0 / 255.0) * optics.ww) / 0.249;
+  let slope = saturate(dot(dir, dir) * 8.0);
+  let px = vec2f(id) + 0.5;
+  let offset = dir * (28.0 * F.scale);
+  var light = vec3f(0.0);
+  if (optics.z > 0.0) {
+    let energy = hwLuma(diffuseLight);
+    // Strong daylight displaces the studio fill on the translucent
+    // backing. The opaque legends, board, lamps and screws keep theirs.
+    let sunlight = smoothstep(STUDIO_AMB, 0.34, energy * F.live.x);
+    rgb *= 1.0 - 0.24 * sunlight * optics.z * (1.0 - slope);
+    light = diffuseLight * (optics.z / (F.live.y + energy)) * (vec3f(0.038) + 0.24 * T.plate.rgb);
+  }
+  if (slope > 0.025) {
+    let r = max(sceneAt(px - offset * 2.0), vec3f(0.0));
+    light += r * (slope * 0.12 / (F.live.y + hwLuma(r)));
+  }
+  // Approximate linear mixing on the display-referred studio layer.
+  rgb = sqrt(rgb * rgb + light * surface.a * (surface.a - min(rgb, vec3f(surface.a))));
+  return vec4f(rgb, surface.a);
+}
+
+// Main-swapchain retained composite (#1493): blends baked HUD plates straight into the
+// primary swapchain over scissored cover boxes, avoiding a second full-screen WebGPU canvas.
+@fragment fn fsCover(@builtin(position) pos: vec4f) -> @location(0) vec4f {
+  let id = vec2u(pos.xy);
+  let dims = textureDimensions(boardMap);
+  if (any(id >= dims)) { return vec4f(0.0); }
+  let surface = textureLoad(boardMap, id, 0);
+  if (surface.a <= 0.0) { return surface; }
+  let optics = textureLoad(incident, id, 0);
+  var rgb = surface.rgb;
+  let dir = (optics.xy - (128.0 / 255.0) * optics.ww) / 0.249;
+  let slope = saturate(dot(dir, dir) * 8.0);
+  var light = vec3f(0.0);
+  if (optics.z > 0.0) {
+    let s = ${f(PROBE_STEP * 0.25)};
+    let diffuseLight = max((sceneAt(pos.xy + vec2f(-s, -s)) + sceneAt(pos.xy + vec2f(s, s))) * 0.5, vec3f(0.0));
+    let energy = hwLuma(diffuseLight);
+    let sunlight = smoothstep(STUDIO_AMB, 0.34, energy * F.live.x);
+    rgb *= 1.0 - 0.24 * sunlight * optics.z * (1.0 - slope);
+    light = diffuseLight * (optics.z / (F.live.y + energy)) * (vec3f(0.038) + 0.24 * T.plate.rgb);
+  }
+  if (slope > 0.025) {
+    let px = vec2f(id) + 0.5;
+    let offset = dir * (28.0 * F.scale);
+    let r = max(sceneAt(px - offset * 2.0), vec3f(0.0));
+    light += r * (slope * 0.12 / (F.live.y + hwLuma(r)));
+  }
+  rgb = sqrt(rgb * rgb + light * surface.a * (surface.a - min(rgb, vec3f(surface.a))));
+  return vec4f(rgb, surface.a);
+}
+
 // Bindings 5/6 are the two retained textures here. Work directly in
 // native pixels so a lit groove and a thin shoulder stay registered.
 @group(0) @binding(7) var outputImage: texture_storage_2d<${output}, write>;
@@ -1852,28 +1909,9 @@ fn resolvePixel(id: vec2u, uv: vec2f, first: u32) {
   let surface = textureLoad(boardMap, id, 0);
   var rgb = surface.rgb;
   if (surface.a > 0.0) {
-    let optics = textureLoad(incident, id, 0);
-    // Signed offsets span two wall thicknesses, premultiplied by coverage.
-    let dir = (optics.xy - (128.0 / 255.0) * optics.ww) / 0.249;
-    let slope = saturate(dot(dir, dir) * 8.0);
-    let px = vec2f(id) + 0.5;
-    let offset = dir * (28.0 * F.scale);
-    var light = vec3f(0.0);
-    if (optics.z > 0.0) {
-      let t = mix(mix(diffuse[first], diffuse[first + 1u], uv.x), mix(diffuse[first + 3u], diffuse[first + 4u], uv.x), uv.y);
-      let energy = hwLuma(t);
-      // Strong daylight displaces the studio fill on the translucent
-      // backing. The opaque legends, board, lamps and screws keep theirs.
-      let sunlight = smoothstep(STUDIO_AMB, 0.34, energy * F.live.x);
-      rgb *= 1.0 - 0.24 * sunlight * optics.z * (1.0 - slope);
-      light = t * (optics.z / (F.live.y + energy)) * (vec3f(0.038) + 0.24 * T.plate.rgb);
-    }
-    if (slope > 0.025) {
-      let r = max(sceneAt(px - offset * 2.0), vec3f(0.0));
-      light += r * (slope * 0.12 / (F.live.y + hwLuma(r)));
-    }
-    // Approximate linear mixing on the display-referred studio layer.
-    rgb = sqrt(rgb * rgb + light * surface.a * (surface.a - min(rgb, vec3f(surface.a))));
+    let t = mix(mix(diffuse[first], diffuse[first + 1u], uv.x), mix(diffuse[first + 3u], diffuse[first + 4u], uv.x), uv.y);
+    let outColor = shadeRetained(id, surface, t);
+    rgb = outColor.rgb;
   }
   textureStore(outputImage, id, vec4f(rgb, surface.a));
 }
@@ -1908,9 +1946,8 @@ fn resolveCover(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_i
   let tile = ${f(PROBE_STEP)};
   if (lane < 9u) {
     let corner = vec2f(origin) + vec2f(f32(lane % 3u), f32(lane / 3u)) * tile;
-    let d = vec2f(0.25, 0.25) * tile;
-    let e = vec2f(d.x, -d.y);
-    let value = (sceneAt(corner - d) + sceneAt(corner + d) + sceneAt(corner - e) + sceneAt(corner + e)) * 0.25;
+    let s = ${f(PROBE_STEP * 0.25)};
+    let value = (sceneAt(corner + vec2f(-s, -s)) + sceneAt(corner + vec2f(s, s)) + sceneAt(corner + vec2f(-s, s)) + sceneAt(corner + vec2f(s, -s))) * 0.25;
     diffuse[lane] = max(value, vec3f(0.0));
   }
   workgroupBarrier();

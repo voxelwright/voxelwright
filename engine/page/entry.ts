@@ -16,6 +16,7 @@
 //
 // Fetched lazily after `seen.near`, adding zero bytes to cold load and zero `/bay/map.bin` fetches before EXPLORE click.
 import type { Explore, Needs as ExploreNeeds } from './explore.ts'
+import { getActiveAppHsm } from './runtime/app-hsm.ts'
 import { LENS, footing, stand as findStand, type Ground } from './arrival.ts'
 import { bezier3, clearEye, DISSOLVE, drops, swoopBend, type Cam, type Drop } from './homecoming.ts'
 import { behindAt } from './person.ts'
@@ -1130,7 +1131,7 @@ export function createEntry(o: EntryNeeds): EntryController {
     state = 'leaving'
     o.alight()
     o.first.back()
-    if (document.pointerLockElement) document.exitPointerLock()
+    getActiveAppHsm().releasePointerLock('entry')
     if (o.me.on) o.me.walk(false)
     o.me.standOff = 0
 

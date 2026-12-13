@@ -20,6 +20,8 @@ import { hud } from './hud.ts'
 import { input } from './input.ts'
 import type { GameRuntime } from './app-shell-boot.ts'
 import { createKeyGate } from './key-gate.ts'
+import { createAppHsm, setActiveAppHsm } from './runtime/app-hsm.ts'
+import { createSimClock, setActiveSimClock } from './runtime/sim-clock.ts'
 import type { InteriorSystem } from './interiors.ts'
 import { loading } from './loading.ts'
 import { behind } from './main/behind-loader.ts'
@@ -82,9 +84,12 @@ setCrashTier(phone)
 const HERO_GLASS_MAX = Math.max(0, Number(query.get('heroGlassMax') ?? (phone ? 3 : 6)) || 0)
 try { if (query.has('crashMode')) setCrashMode(query.get('crashMode') ?? 'field') } catch (error) { console.warn(String(error)) }
 
+// Single unified App/Input/Pause HSM & monotonic SimClock (#1493), owned at runtime level before any UI or input attaches.
+const appHsm = setActiveAppHsm(createAppHsm({ defaultLockTarget: canvas }))
+const simClock = setActiveSimClock(createSimClock({ epochSec: Date.now() / 1000 }))
 // The window's first key listener, ahead of the controls', so the app shell can keep keys from the game (#1367).
-const keys = createKeyGate(window)
-const controls = input(canvas, { phone: TOUCH_ONLY, useButton: document.querySelector('#boom') })
+const keys = createKeyGate(window, appHsm)
+const controls = input(canvas, { phone: TOUCH_ONLY, useButton: document.querySelector('#boom'), hsm: appHsm })
 const over = hud(controls)
 const pwa = initPwa({ notice: (text, ms) => over.notice(text, ms), deferSw: true })
 
@@ -184,7 +189,10 @@ async function bootGame(fromColdStudio = false): Promise<GameRuntime> {
   const started = performance.now()
   const off = new Set<string>()
   const spoiled: Pick<Edit, 'box'>[] = []
-  const tempo = { rate: 1 }
+  const tempo = {
+    get rate() { return simClock.getRate('tempo') },
+    set rate(v: number) { simClock.setRate('tempo', v) },
+  }
   const folkSeen = new Map<number, Person>()
   const seen: SeenTimestamps = { first: 0, near: 0, whole: 0 }
   const pluginDraws = pluginPasses()
@@ -307,7 +315,7 @@ async function bootGame(fromColdStudio = false): Promise<GameRuntime> {
     getFastestMs: () => frameLoop?.fastestMs ?? (1000 / 60),
     getTelemetry: () => slots.telemetry, getSettingsOpen: () => slots.isSettingsOpen(),
     getNearPainted: () => pipelines.nearPainted, getFirstDrawn: () => pipelines.firstDrawn,
-    isLost: () => deviceLoss?.isLost() ?? false, setPaused: (v) => { if (frameLoop) frameLoop.paused = v },
+    isLost: () => deviceLoss?.isLost() ?? false, setPaused: (v) => { appHsm.setPauseReason('graphics-probe', Boolean(v)); simClock.setPaused(appHsm.simPaused) },
     getWorkCpuMs: () => frameLoop?.workCpuMs ?? 0, getFlags: () => flags, setFlags: (v) => { flags = v },
     getGiOverride: () => pipelines.giOverride, getRestirOverride: () => pipelines.restirOverride,
     getTaaPass: () => pipelines.taaPass, getTaaFailed: () => pipelines.taaFailed,
@@ -364,7 +372,7 @@ async function bootGame(fromColdStudio = false): Promise<GameRuntime> {
       .then((mounted) => { hwUi = mounted }, (e) => console.warn('hardware UI pass did not start', e))
   }
   frameLoop = createFrameLoop({
-    query, canvas, context, gpu, device,
+    query, canvas, context, gpu, device, hsm: appHsm, simClock,
     isLost: () => deviceLoss?.isLost() ?? false, getLostWhy: () => deviceLoss?.why() ?? '',
     getPortalAlpha: shell.getPortalAlpha, core, getInner, world, march, farModel, nearLevels, askNowDefault,
     getSceneRenderer: () => sceneRenderer, getOverlayRenderer: () => overlayRenderer,

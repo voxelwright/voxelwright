@@ -1,5 +1,6 @@
 import type { PanelCrumbHeat } from './crumbs.ts'
 import { actions, type ActionId } from './actions.ts'
+import { getActiveSimClock } from './runtime/sim-clock.ts'
 import { enterGap, enteredVehicle, offerEnter, type Footprint } from './hud-enter.ts'
 import { brandForVehicle } from './brands.ts'
 import { HERO_ALL_PARTS, HERO_PART_ID, isWornLook } from './hero-limits.mjs'
@@ -872,7 +873,7 @@ export function driveReadout(panel: HTMLElement, prefs: { storage?: Parameters<t
   const n2o = panel.querySelector<HTMLElement>('.dh-n2o')!
   let lastSpd = -1, lastGear = '', lastBars = -1, lastDrift = false, lastBoost = -1, lastBoosting = false, lastBurn = false, lastDeg = -1, lastOffset = -1, lastShift = false
   let unit = loadSpeedUnit(prefs.storage), lastKmh = 0
-  const now = prefs.now ?? (() => (typeof performance === 'object' ? performance.now() : Date.now()))
+  const now = prefs.now ?? (() => getActiveSimClock().nowMs())
   const reduceQuery = typeof matchMedia === 'function' ? matchMedia('(prefers-reduced-motion: reduce)') : null
   const still = prefs.still ?? (() => reduceQuery?.matches === true || globalThis.document?.documentElement?.dataset?.vxMotion === 'reduce')
   let hand = needleAt(0), lastAt = Number.NaN, limiter = true
@@ -3029,7 +3030,7 @@ export function living(o: {
     seat?.setAttribute('aria-pressed', String(inside))
     const isDrive = !!riding && (riding.controls ?? 'drive') === 'drive'
     if (!silent && isDrive && riding) {
-      const now = performance.now()
+      const now = getActiveSimClock().nowMs()
       const pt = powertrainOf(riding)
       if (pt !== 'scooter' && now - lastWindowAt >= 800) {
         lastWindowAt = now

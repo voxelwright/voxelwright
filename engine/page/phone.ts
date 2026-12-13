@@ -9,6 +9,7 @@ import type { Input } from './input.ts'
 import { playDeliverySfx, type DeliverySfx } from './delivery-sound.ts'
 import type { Sound } from './sound/sound.ts'
 import { hudZoom } from './hud-shell.ts'
+import { getActiveAppHsm, type KeyEventLike } from './runtime/app-hsm.ts'
 
 export interface PhoneNotification {
   id?: string
@@ -1601,9 +1602,23 @@ export function createPhone(opts: PhoneOptions): PhoneOS {
     panel.classList.toggle('driving-hand', lastDriving)
     syncMobileDriveDock()
     // Release pointer lock gently so user can click/tap the phone while WASD driving remains 100% live!
-    if (typeof document !== 'undefined' && document.pointerLockElement) {
-      try { document.exitPointerLock() } catch { /* ignore */ }
-    }
+    const hsm = getActiveAppHsm()
+    hsm.releasePointerLock('phone')
+    leavePhoneModal ??= hsm.pushModal({
+      id: 'phone',
+      kind: 'phone',
+      priority: 10,
+      pausesSim: false,
+      releasesPointerLock: false,
+      blocksSettingsEscape: true,
+      captureKeys: true,
+      onKeyDown: (ev) => onKeyDown(ev),
+      onEscape: () => {
+        if (!isOpen) return false
+        closePhone()
+        return true
+      },
+    })
     if (appId && apps.has(appId)) openApp(appId)
     else if (activeAppId && apps.has(activeAppId)) openApp(activeAppId)
     else {
@@ -1619,6 +1634,8 @@ export function createPhone(opts: PhoneOptions): PhoneOS {
 
   const closePhone = (distance?: number) => {
     if (!isOpen) return
+    leavePhoneModal?.()
+    leavePhoneModal = null
     if (distance !== undefined) panel.style.setProperty('--ph-stow', `${distance}px`)
     isOpen = false
     if (CSS.supports('selector(:open)')) {
@@ -1753,10 +1770,12 @@ export function createPhone(opts: PhoneOptions): PhoneOS {
   })
   btnClose.addEventListener('click', () => closePhone())
 
+  let leavePhoneModal: (() => void) | null = null
   // Keyboard shortcuts: ArrowUp opens phone; when open, arrows/Tab/Enter/Backspace/Escape navigate all phone menus.
   // Non-blocking while driving so WASD / Space / Shift still drive smoothly in first-person!
-  const onKeyDown = (e: KeyboardEvent) => {
-    if (!opts.engaged() || opts.blocked()) return
+  const onKeyDown = (ev: KeyEventLike): boolean => {
+    const e = ev as unknown as KeyboardEvent
+    if (!opts.engaged() || opts.blocked()) return false
     const target = e.target as HTMLElement | null
     const select = target?.closest?.('select')
     const isRadioOrRange = target instanceof HTMLInputElement && (target.type === 'radio' || target.type === 'range')
@@ -1770,18 +1789,19 @@ export function createPhone(opts: PhoneOptions): PhoneOS {
       if (isOpen && e.code === 'Escape') {
         e.stopImmediatePropagation()
         // Let the browser close an open customizable picker and return focus to the select.
-        if (select && CSS.supports('selector(:open)') && select.matches(':open')) return
+        if (select && CSS.supports('selector(:open)') && select.matches(':open')) return true
         target.blur()
         e.preventDefault()
+        return true
       }
-      return
+      return false
     }
-    if (!isOpen) return
+    if (!isOpen) return false
     if (e.code === 'Escape') {
       e.preventDefault()
       e.stopImmediatePropagation()
       closePhone()
-      return
+      return true
     }
     if (e.code === 'Tab' && !e.ctrlKey && !e.metaKey && !e.altKey) {
       const list = phoneFocusables(panel)
@@ -1793,14 +1813,14 @@ export function createPhone(opts: PhoneOptions): PhoneOS {
           focusControl(e.shiftKey ? list[list.length - 1] : list[0])
         }
       }
-      return
+      return true
     }
     if (activeAppId) {
       const handled = mounted.get(activeAppId)?.inst.onKey?.(e.code)
       if (handled) {
         e.preventDefault()
         e.stopImmediatePropagation()
-        return
+        return true
       }
     }
     if (e.code === 'Backspace' && !e.repeat && !e.ctrlKey && !e.metaKey && !e.altKey) {
@@ -1812,15 +1832,15 @@ export function createPhone(opts: PhoneOptions): PhoneOS {
       } else {
         const relock = heldPointer
         closePhone()
-        if (relock) void Promise.resolve(document.querySelector<HTMLCanvasElement>('canvas')?.requestPointerLock()).catch(() => {})
+        if (relock) void getActiveAppHsm().requestPointerLock()
       }
-      return
+      return true
     }
     if (!e.ctrlKey && !e.metaKey && !e.altKey) {
-      if (e.code === 'ArrowUp') { e.preventDefault(); e.stopImmediatePropagation(); moveFocus('up'); return }
-      if (e.code === 'ArrowDown') { e.preventDefault(); e.stopImmediatePropagation(); moveFocus('down'); return }
-      if (e.code === 'ArrowLeft' && !isRadioOrRange) { e.preventDefault(); e.stopImmediatePropagation(); moveFocus('left'); return }
-      if (e.code === 'ArrowRight' && !isRadioOrRange) { e.preventDefault(); e.stopImmediatePropagation(); moveFocus('right'); return }
+      if (e.code === 'ArrowUp') { e.preventDefault(); e.stopImmediatePropagation(); moveFocus('up'); return true }
+      if (e.code === 'ArrowDown') { e.preventDefault(); e.stopImmediatePropagation(); moveFocus('down'); return true }
+      if (e.code === 'ArrowLeft' && !isRadioOrRange) { e.preventDefault(); e.stopImmediatePropagation(); moveFocus('left'); return true }
+      if (e.code === 'ArrowRight' && !isRadioOrRange) { e.preventDefault(); e.stopImmediatePropagation(); moveFocus('right'); return true }
     }
     if ((e.code === 'Enter' || e.code === 'NumpadEnter' || e.code === 'Space') && !isRadioOrRange) {
       const list = phoneFocusables(panel)
@@ -1829,8 +1849,10 @@ export function createPhone(opts: PhoneOptions): PhoneOS {
         e.preventDefault()
         e.stopImmediatePropagation()
         if (list[0]) focusControl(list[0])
+        return true
       }
     }
+    return false
   }
   const onPhoneAlways = (e: KeyboardEvent) => {
     if (e.defaultPrevented || e.repeat || e.ctrlKey || e.metaKey || e.altKey) return false
@@ -1853,7 +1875,6 @@ export function createPhone(opts: PhoneOptions): PhoneOS {
   }
   syncPhoneBinding()
   syncForm()
-  addEventListener('keydown', onKeyDown, true)
   const unsubPhoneActions = actions.onChange(syncPhoneBinding)
 
   const frame = (dt: number) => {
@@ -1929,7 +1950,8 @@ export function createPhone(opts: PhoneOptions): PhoneOS {
       unsubPhoneActions()
       unbindPhoneKey?.()
       unbindPhoneKey = null
-      removeEventListener('keydown', onKeyDown, true)
+      leavePhoneModal?.()
+      leavePhoneModal = null
       removeEventListener('pointerdown', onSkyDown, true)
       removeEventListener('pointermove', onSkyMove, true)
       removeEventListener('pointerup', onSkyUp, true)

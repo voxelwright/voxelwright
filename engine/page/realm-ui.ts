@@ -6,6 +6,7 @@
 // Plain HTML and Voxelmorphism 2.0 CSS fallback (`.vx-deck`, `.vx-hw-key`) render razor-sharp with zero layout shift
 // when live WebGPU voxels adopt the `.vx-*` hooks (`?kit=plain` keeps it plain).
 import { clockFace } from './hw-ui/clock.ts'
+import { getActiveAppHsm, type KeyEventLike } from './runtime/app-hsm.ts'
 import { OWN_HOUR, skies, UNSET, WEATHERS, type Weather } from './weather.ts'
 import { modes, MODES, type Mode, type ModesPage } from './modes.ts'
 import { bindUseButton, clampMouseSensitivity, clampZoomSensitivity, DEFAULT_MOUSE_SENSITIVITY, DEFAULT_ZOOM_SENSITIVITY, type Input } from './input.ts'
@@ -2202,7 +2203,7 @@ export function realmControls(page: RealmPage) {
     if (sig === lastDynSig) return
     lastDynSig = sig
     if (listeningId?.kind === 'dynamic' && !specs.some((s) => s.id === listeningId?.id)) {
-      listeningId = null
+      cancelListening('')
       setBindStatus('')
     }
     const activeEl = document.activeElement
@@ -2230,9 +2231,7 @@ export function realmControls(page: RealmPage) {
           cancelListening('Rebind canceled')
           return
         }
-        listeningId = { kind: 'dynamic', id: spec.id }
-        syncBindingsUi()
-        setBindStatus(`Press a key for ${spec.label} · Esc to cancel`)
+        startListening({ kind: 'dynamic', id: spec.id }, spec.label)
       },
       onReset: () => {
         cancelListening()
@@ -2283,7 +2282,27 @@ export function realmControls(page: RealmPage) {
     }
   }
 
+  let leaveRebindModal: (() => void) | null = null
+
+  const startListening = (next: { kind: 'static'; id: ActionId } | { kind: 'dynamic'; id: string }, label: string) => {
+    listeningId = next
+    leaveRebindModal ??= getActiveAppHsm().pushModal({
+      id: 'settings-rebind',
+      kind: 'settings-rebind',
+      priority: 30,
+      pausesSim: false,
+      releasesPointerLock: false,
+      blocksSettingsEscape: true,
+      captureKeys: true,
+      onKeyDown: (ev) => handleRebindKeyDown(ev),
+    })
+    syncBindingsUi()
+    setBindStatus(`Press a key for ${label} · Esc to cancel`)
+  }
+
   const cancelListening = (say = '') => {
+    leaveRebindModal?.()
+    leaveRebindModal = null
     if (listeningId === null) return
     const prevBtn = listeningId.kind === 'static'
       ? capButtons.get(listeningId.id)
@@ -2317,9 +2336,7 @@ export function realmControls(page: RealmPage) {
             cancelListening('Rebind canceled')
             return
           }
-          listeningId = { kind: 'static', id: spec.id }
-          syncBindingsUi()
-          setBindStatus(`Press a key for ${spec.label} · Esc to cancel`)
+          startListening({ kind: 'static', id: spec.id }, spec.label)
         },
         onReset: () => {
           cancelListening()
@@ -2343,15 +2360,16 @@ export function realmControls(page: RealmPage) {
   actions.onChange(syncBindingsUi)
   syncBindingsUi()
 
-  // Capture-phase keydown for live key rebinding: Esc cancels listening WITHOUT closing Settings.
-  addEventListener('keydown', (e) => {
-    if (listeningId === null || panel.hidden) return
+  // Capture-phase keydown for live key rebinding routed via AppHsm (#1493): Esc cancels listening WITHOUT closing Settings.
+  const handleRebindKeyDown = (ev: KeyEventLike): boolean => {
+    const e = ev as unknown as KeyboardEvent
+    if (listeningId === null || panel.hidden) return false
     e.preventDefault()
     e.stopPropagation()
     e.stopImmediatePropagation()
     if (e.code === 'Escape' || e.key === 'Escape') {
       cancelListening('Rebind canceled')
-      return
+      return true
     }
     const target = listeningId
     if (target.kind === 'static') {
@@ -2360,6 +2378,8 @@ export function realmControls(page: RealmPage) {
         const targetSpec = actions.spec(target.id)
         const capBtn = capButtons.get(target.id)
         listeningId = null
+        leaveRebindModal?.()
+        leaveRebindModal = null
         syncBindingsUi()
         if (resRebind.swappedWith) {
           const swappedSpec = actions.spec(resRebind.swappedWith)
@@ -2371,7 +2391,7 @@ export function realmControls(page: RealmPage) {
       } else {
         setBindStatus(resRebind.reason ?? 'That key cannot be bound', true)
       }
-      return
+      return true
     }
     const dynSpecs = actions.dynamicList()
     const targetSpec = dynSpecs.find((s) => s.id === target.id)
@@ -2379,6 +2399,8 @@ export function realmControls(page: RealmPage) {
     if (resRebind.ok) {
       const capBtn = dynCapButtons.get(target.id)
       listeningId = null
+      leaveRebindModal?.()
+      leaveRebindModal = null
       syncBindingsUi()
       if (resRebind.swappedWith) {
         const swappedSpec = dynSpecs.find((s) => s.id === resRebind.swappedWith)
@@ -2390,7 +2412,8 @@ export function realmControls(page: RealmPage) {
     } else {
       setBindStatus(resRebind.reason ?? 'That key cannot be bound', true)
     }
-  }, true)
+    return true
+  }
   addEventListener('blur', () => { if (listeningId !== null) cancelListening() })
 
   // ── Live Hardware UI Finish switcher & Comfort accessibility prefs (COMFORT tab) ──
@@ -2801,6 +2824,7 @@ export function realmControls(page: RealmPage) {
   // ── Open / Close with critically damped single entrance, focus trap & focus restore ──
   let previousFocus: HTMLElement | null = null
   let leaveSettings: (() => void) | null = null
+  let leaveSettingsModal: (() => void) | null = null
   const unstuck = root.querySelector<HTMLButtonElement>('.esc-unstuck')
   const folded = (on: boolean) => {
     const wasOpen = !panel.hidden
@@ -2821,6 +2845,28 @@ export function realmControls(page: RealmPage) {
     root.classList.toggle('open', !on)
     const isOpen = !panel.hidden
     if (unstuck) unstuck.hidden = !isOpen || !page.recovery?.available()
+    const hsm = getActiveAppHsm()
+    if (isOpen) {
+      leaveSettingsModal ??= hsm.pushModal({
+        id: 'settings',
+        kind: 'settings',
+        priority: 5,
+        pausesSim: !html.classList.contains('first'),
+        releasesPointerLock: true,
+        blocksSettingsEscape: true,
+        captureKeys: false,
+        onKeyDown: (ev) => handleSettingsOpenKeyDown(ev),
+        onEscape: () => {
+          if (listeningId !== null) return true
+          if (document.querySelector('#first-credits:popover-open')) return false
+          putAway()
+          return true
+        },
+      })
+    } else {
+      leaveSettingsModal?.()
+      leaveSettingsModal = null
+    }
     if (isOpen && !html.classList.contains('first')) {
       leaveSettings ??= page.controls.push({ name: 'settings', solid: true, text: true, still: true })
     } else if (!isOpen) {
@@ -2865,77 +2911,73 @@ export function realmControls(page: RealmPage) {
   backdrop.addEventListener('click', () => putAway())
 
   // Escape opens the console on desktop when nothing else took it, and closes it when open (unless listening for a key rebind or a top-layer popover is open); Tab traps focus.
+  // All Escape & pointer-unlock arbitration lives in AppHsm (#1493), with zero wall-clock debounce hacks.
   const MODAL_ESCAPE_MODES = [
     'car-entry', 'recovery', 'choosing', 'wheel', 'map', 'radio-tuner', 'quick-menu',
     'lost', 'typing', 'saying', 'boards', 'studio', 'garage', 'auto-store',
     'landing', 'first', 'playing', 'race-menu', 'lobbies', 'feedback', 'connect', 'radio-picker',
   ] as const
-  const canOpenSettingsOnEscape = (): boolean => {
-    if (!panel.hidden) return false
-    if (html.hasAttribute('data-vx-studio-active')) return false
-    if (document.querySelector('dialog[open], [popover]:popover-open, [data-panel="radio-tuner"]:not([hidden])')) return false
-    if (html.classList.contains('phone-open') || html.classList.contains('map-open') || html.classList.contains('choosing') || html.classList.contains('quick-menu-open')) return false
-    for (const name of MODAL_ESCAPE_MODES) if (page.controls.live(name)) return false
-    return true
+  const hasExternalSettingsEscapeBlock = (): boolean => {
+    if (!panel.hidden) return true
+    if (html.hasAttribute('data-vx-studio-active')) return true
+    if (document.querySelector('dialog[open], [popover]:popover-open, [data-panel="radio-tuner"]:not([hidden])')) return true
+    if (html.classList.contains('phone-open') || html.classList.contains('map-open') || html.classList.contains('choosing') || html.classList.contains('quick-menu-open')) return true
+    for (const name of MODAL_ESCAPE_MODES) if (page.controls.live(name)) return true
+    return false
   }
-  let openedByUnlockAt = 0
-  page.controls.onPointerEscape?.(() => {
-    if (!canOpenSettingsOnEscape()) return
-    const active = document.activeElement
-    if (active instanceof HTMLTextAreaElement || active instanceof HTMLSelectElement) return
-    if (active instanceof HTMLInputElement && !['button', 'checkbox', 'radio', 'range', 'submit', 'reset'].includes(active.type)) return
-    openedByUnlockAt = performance.now()
-    opened()
-  })
-
-  addEventListener('keydown', (e) => {
-    if (panel.hidden) {
-      if ((e.key === 'Escape' || e.code === 'Escape') && !e.repeat && !e.defaultPrevented && !coarse.matches) {
-        if (!e.isTrusted) return
-        if (!canOpenSettingsOnEscape()) return
-        if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLSelectElement) return
-        e.preventDefault()
-        opened()
-      }
-      return
-    }
-    if (listeningId !== null) return
+  const handleSettingsOpenKeyDown = (ev: KeyEventLike): boolean => {
+    if (panel.hidden || listeningId !== null) return false
+    const e = ev as unknown as KeyboardEvent
     // S opens the Studio while Settings is open, unless the key is going into a text field (#1372).
     if (isStudioShortcut(e, document.activeElement as HTMLElement | null) && studioReachable() && !document.querySelector('dialog[open], [popover]:popover-open')) {
       e.preventDefault()
       e.stopPropagation()
       navigateSettings(STUDIO_ROUTE)
-      return
+      return true
     }
     if (e.key === 'Escape' || e.code === 'Escape') {
-      if (performance.now() - openedByUnlockAt < 50) {
-        e.preventDefault()
-        e.stopPropagation()
-        return
-      }
-      if (document.querySelector('#first-credits:popover-open')) return
+      if (document.querySelector('#first-credits:popover-open')) return false
       e.preventDefault()
       e.stopPropagation()
       putAway()
-      return
+      return true
     }
     if (e.key === 'Tab') {
       const items = focusablesInPanel()
-      if (!items.length) return
+      if (!items.length) return false
       const first = items[0], last = items[items.length - 1]
       const cur = document.activeElement as HTMLElement | null
       if (e.shiftKey) {
         if (!cur || !panel.contains(cur) || cur === first) {
           e.preventDefault()
           last.focus()
+          return true
         }
       } else {
         if (!cur || !panel.contains(cur) || cur === last) {
           e.preventDefault()
           first.focus()
+          return true
         }
       }
     }
+    return false
+  }
+  const realmHsm = getActiveAppHsm()
+  realmHsm.setExternalSettingsEscapeBlock(hasExternalSettingsEscapeBlock)
+  realmHsm.setSettingsEscapeHandler((source, ev) => {
+    if (source === 'keydown') {
+      const e = ev as unknown as KeyboardEvent | undefined
+      if (!e || e.repeat || e.defaultPrevented || coarse.matches || !e.isTrusted) return false
+      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLSelectElement) return false
+      opened()
+      return true
+    }
+    const active = document.activeElement
+    if (active instanceof HTMLTextAreaElement || active instanceof HTMLSelectElement) return false
+    if (active instanceof HTMLInputElement && !['button', 'checkbox', 'radio', 'range', 'submit', 'reset'].includes(active.type)) return false
+    opened()
+    return true
   })
 
   // Gamepad Menu opens as pad-steered menu, and closes again.

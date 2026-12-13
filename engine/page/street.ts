@@ -5333,8 +5333,8 @@ export function street(o: {
   const park = (eye: readonly number[], hour: number) => {
     const cars = carModels()
     if (!cars.length) return
-    const now = performance.now()
-    if (filled && Math.hypot(eye[0] - parkEyeX, eye[2] - parkEyeZ) < 40 && now - parkAt < 250) return
+    const now = o.clock() * 1000
+    if (filled && Math.hypot(eye[0] - parkEyeX, eye[2] - parkEyeZ) < 40 && now >= parkAt && now - parkAt < 250) return
     parkAt = now; parkEyeX = eye[0]; parkEyeZ = eye[2]
     const liveBoxes: { x: number; z: number; fx: number; fz: number; halfL: number; halfW: number }[] = []
     for (const th of o.alive.things) {
@@ -6269,8 +6269,8 @@ export function street(o: {
   let spawnAt = -Infinity, spawnEyeX = Infinity, spawnEyeZ = Infinity
   const spawn = (view: View, any: boolean) => {
     const eye = view.eye
-    const nowSpawn = performance.now()
-    if (!any && Math.hypot(eye[0] - spawnEyeX, eye[2] - spawnEyeZ) < 100 && nowSpawn - spawnAt < 200) return
+    const nowSpawn = o.clock() * 1000
+    if (!any && Math.hypot(eye[0] - spawnEyeX, eye[2] - spawnEyeZ) < 100 && nowSpawn >= spawnAt && nowSpawn - spawnAt < 200) return
     spawnAt = nowSpawn; spawnEyeX = eye[0]; spawnEyeZ = eye[2]
     const near: Road[] = [], seen = new Set<Road>()
     for (let gx = Math.floor((eye[0] - TRAFFIC_DRIVEN) / GRID); gx <= Math.floor((eye[0] + TRAFFIC_DRIVEN) / GRID); gx++) for (let gz = Math.floor((eye[2] - TRAFFIC_DRIVEN) / GRID); gz <= Math.floor((eye[2] + TRAFFIC_DRIVEN) / GRID); gz++) for (const r of roadGrid.get(cell(gx, gz)) ?? []) if (!seen.has(r)) { seen.add(r); near.push(r) }

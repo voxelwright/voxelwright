@@ -4,7 +4,7 @@
 // together. Whenever the pass cannot draw (switched off, reduced transparency, a failed pipeline, a lost device) it
 // takes `data-vx-gpu` off every root and the CSS fallback shows, as it does before WebGPU starts.
 
-import { createHwUiAdapter, hwGpuDecision, hwUiSwitch, type HwAdapter } from './dom.ts'
+import { createHwUiAdapter, hwGpuDecision, hwUiSwitch, type HwAdapter, type HwAdapterStats } from './dom.ts'
 
 /**
  * Set on `<html>` while the pass can draw. A page that shrinks the canvas beside a hardware rail (the Car Podium's
@@ -19,7 +19,7 @@ export interface HwUiMount {
   /** Draws the hardware over `target` from `scene`; does nothing (and restores the CSS) when it cannot. */
   submit(scene: HwSceneSource, target: GPUTextureView, targetSize: readonly [number, number], exposure: number): void
   deactivate(): void
-  stats(): HwUiStats & { reason: string }
+  stats(): HwUiStats & { reason: string; adapter: HwAdapterStats }
   destroy(): void
 }
 
@@ -155,16 +155,19 @@ export async function mountHwUi(options: HwUiMountOptions): Promise<HwUiMount | 
           if (key !== themeKey) { themeKey = key; renderer.setTheme(build) }
         }
         renderer.setPrimitives(list)
-        // A full-screen HUD can share the transparent overlay. Embedded
-        // canvases keep their original position and render target.
-        const win = canvas.ownerDocument.defaultView
-        const rect = !modal && win && canvas.parentElement === canvas.ownerDocument.body && canvas.getBoundingClientRect()
-        const hud = rect && rect.x === 0 && rect.y === 0 && rect.width === win.innerWidth && rect.height === win.innerHeight &&
-          list.every(p => p.kind === 'panel')
-        const storage = (!!modal || !!hud) && renderer.canRetain()
-        const layer = overlayTarget(modal, targetSize[0], targetSize[1], storage)
+        // Steady-state HUD plates composite straight into the primary swapchain via scissored retained blend
+        // (zero second full-screen WebGPU canvas, #1493). Raised modals (`#realm-sky`, feedback, radial wheel)
+        // use the dedicated overlay canvas so their chrome stacks above `.esc-backdrop` and out of F8 capture,
+        // still using scissored retained rendering (hardware fast-clear + zero per-frame `createBindGroup`).
+        const canRetain = renderer.canRetain()
+        const layer = modal ? overlayTarget(modal, targetSize[0], targetSize[1], false) : (overlay?.remove(), null)
         const drew = renderer.encode(encoder, scene, layer ?? target, targetSize, {
-          time: (now - started) / 1000, exposure, scale: adapter.scale(), clear: !!layer, storage: !!layer && storage,
+          time: (now - started) / 1000,
+          exposure,
+          scale: adapter.scale(),
+          clear: !!layer,
+          storage: false,
+          retained: canRetain,
         })
         if (drew) device.queue.submit([encoder.finish()])
         else overlay?.remove()
@@ -176,7 +179,7 @@ export async function mountHwUi(options: HwUiMountOptions): Promise<HwUiMount | 
         while (scopes-- > 0) void device.popErrorScope().then(onResult, fail)
       }
     },
-    stats: () => ({ ...renderer.stats(), reason }),
+    stats: () => ({ ...renderer.stats(), reason, adapter: adapter.stats() }),
     destroy() {
       lost = true
       overlay?.remove()

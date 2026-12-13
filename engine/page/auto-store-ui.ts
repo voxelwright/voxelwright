@@ -6,6 +6,7 @@
 import { BUY_NOTE, STORE_CARS, dollars, type StoreView } from './auto-stores.ts'
 import { brandForCar } from './brands.ts'
 import { paintPicker, paintPickerCss, paintPickerHtml, type Respray } from './paint.ts'
+import { getActiveAppHsm } from './runtime/app-hsm.ts'
 
 export const AUTO_STORE_STYLE = /* css */ `
 #auto-store { position: fixed; inset: 0 max(14px, env(safe-area-inset-right, 0px)) 0 auto; margin: auto 0 auto auto; padding: 0; border: 0; background: transparent; color: inherit;
@@ -195,7 +196,7 @@ export function autoStoreUi(n: AutoStoreUiNeeds, doc: Document = document): Auto
       if (!expected) {
         expected = true
         doc.documentElement.classList.add('auto-store-open')
-        if (doc.pointerLockElement) { try { doc.exitPointerLock?.() } catch { /* the browser keeps it */ } }
+        getActiveAppHsm().releasePointerLock('auto-store')
         if (!dialog.open) dialog.showModal()
         adoptDialog()
         models.find((m) => m.checked)?.focus()

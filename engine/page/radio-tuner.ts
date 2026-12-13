@@ -5,6 +5,7 @@
 import { actions, type InputDevice } from './actions.ts'
 import type { GamepadRadioHooks } from './gamepad.ts'
 import type { Input, Mode } from './input.ts'
+import { getActiveAppHsm } from './runtime/app-hsm.ts'
 import {
   applyHardwareBuild,
   HARDWARE_BUILD_EVENT, HARDWARE_BUILD_KEY,
@@ -829,8 +830,8 @@ export function createQuickRadioTuner(options: QuickRadioTunerOptions): QuickRad
   let padStickYCooldown = 0
   let padConfirmedInsideHold = false
   let popInputModeFn: (() => void) | null = null
+  let popHsmModalFn: (() => void) | null = null
   let unlockedFromPointerLock: HTMLElement | null = null
-  let ignoringPointerUnlockCancel = false
   let pendingKeyPress: { readonly code: string; readonly timer: number; held: boolean; readonly isDriveKey: boolean } | null = null
   let closeTimer: number | null = null
   const boundOctagons = new Set<{ el: HTMLElement; sync: (st: RadioState | null, held?: boolean) => void; compact?: boolean }>()
@@ -1198,13 +1199,8 @@ export function createQuickRadioTuner(options: QuickRadioTunerOptions): QuickRad
   const restorePointerLockIfNeeded = (): void => {
     const target = unlockedFromPointerLock
     unlockedFromPointerLock = null
-    if (!target || typeof target.requestPointerLock !== 'function') return
-    try {
-      const p = target.requestPointerLock() as unknown
-      if (p && typeof (p as Promise<unknown>).catch === 'function') {
-        (p as Promise<unknown>).catch(() => {})
-      }
-    } catch { /* ignore headless / denied lock restore */ }
+    if (!target) return
+    void getActiveAppHsm().requestPointerLock(target)
   }
 
   const exitPointerLockForDeck = (): void => {
@@ -1212,11 +1208,8 @@ export function createQuickRadioTuner(options: QuickRadioTunerOptions): QuickRad
     const locked = document.pointerLockElement as HTMLElement | null
     if (!locked) return
     unlockedFromPointerLock = options.getPointerLockTarget?.() ?? locked
-    ignoringPointerUnlockCancel = true
-    try {
-      document.exitPointerLock()
-    } catch { /* ignore */ }
-    setTimeout(() => { ignoringPointerUnlockCancel = false }, 80)
+    // Programmatic unlock is tracked synchronously by AppHsm (#1493), so no 80 ms debounce timer is needed.
+    getActiveAppHsm().releasePointerLock('radio-tuner')
   }
 
   const pushInputMode = (): void => {
@@ -1254,7 +1247,6 @@ export function createQuickRadioTuner(options: QuickRadioTunerOptions): QuickRad
         void stepStation(dy > 0 ? 1 : -1, { highlightOnly: openMode === 'hold-key' })
       },
       cancel: () => {
-        if (ignoringPointerUnlockCancel) return
         close({ commit: false, restorePointerLock: false })
       },
     }
@@ -1299,6 +1291,19 @@ export function createQuickRadioTuner(options: QuickRadioTunerOptions): QuickRad
     } else if (mode === 'manual' || mode === 'touch-open') {
       pushInputMode()
     }
+    popHsmModalFn ??= getActiveAppHsm().pushModal({
+      id: 'radio-tuner',
+      kind: 'radio-tuner',
+      priority: 10,
+      pausesSim: false,
+      releasesPointerLock: false,
+      blocksSettingsEscape: true,
+      onEscape: () => {
+        if (!openState) return false
+        close({ commit: false, restorePointerLock: true })
+        return true
+      },
+    })
     if (!getActiveRadio()) {
       void ensureActiveRadio().then((r) => {
         if (r) syncState(r.state)
@@ -1313,6 +1318,8 @@ export function createQuickRadioTuner(options: QuickRadioTunerOptions): QuickRad
     openState = false
     holdKeyCode = null
     padFocus = 'station'
+    popHsmModalFn?.()
+    popHsmModalFn = null
     popInputMode()
     for (const entry of boundOctagons) entry.sync(lastState, false)
     if (shouldCommit) void commitHighlighted(false)
@@ -1805,6 +1812,9 @@ export function createQuickRadioTuner(options: QuickRadioTunerOptions): QuickRad
     dispose: () => {
       cancelPendingKey()
       if (closeTimer !== null) window.clearTimeout(closeTimer)
+      openState = false
+      popHsmModalFn?.()
+      popHsmModalFn = null
       popInputMode()
       unsubActions()
       window.removeEventListener('keyup', onWindowKeyUp, true)

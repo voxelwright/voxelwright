@@ -6,6 +6,7 @@
 // What a record holds was written by someone's model: it is read through the check every time it changes, and a
 // record that does not pass makes no sound and offers nothing.
 import { actions } from '../actions.ts'
+import { getActiveAppHsm } from '../runtime/app-hsm.ts'
 import type { Hud } from '../hud.ts'
 import type { Input } from '../input.ts'
 import type { Thing, Things } from '../things.ts'
@@ -42,7 +43,7 @@ export function played(voice: Sound, made: Things, hud: Hud, input: Input) {
   const take = (t: Thing) => {
     const s = of(t)
     if (!s?.play || !s.surface || out) return
-    document.exitPointerLock?.()
+    getActiveAppHsm().releasePointerLock('sound-thing')
     stage.style.display = 'block'
     stage.style.aspectRatio = `${s.surface.size[0]} / ${s.surface.size[1]}`
     const it = playable(stage, voice, s.play, s.surface), downs = new Set<string>()

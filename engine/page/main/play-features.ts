@@ -1,6 +1,7 @@
 // Client-side social interaction, Smartphone OS, modular store interiors, walk-in interiors,
 // garages, Auto Stores, DoorSmash delivery, police wanted system, and intro chase extracted from `engine/page/main.ts`.
 import type { PlayerHealth } from '../player-health.ts'
+import { getActiveSimClock } from '../runtime/sim-clock.ts'
 import { behind } from './behind-loader.ts'
 import { actions } from '../actions.ts'
 import { ON as BAY_ON, STREAM, ground, holds, nameRoad, underfoot, unpin } from '../bay.ts'
@@ -359,6 +360,7 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
       }
     }
     const del = features.registerAndStart(deliveryFeature, {
+      clock: getActiveSimClock(),
       northBeach: BAY_ON && !far && !stageWorkbench ? {
         engine: deps.stunts,
         lay: layCells,

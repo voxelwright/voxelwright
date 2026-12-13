@@ -1,6 +1,7 @@
 // A showroom shot travels round the car. Its aim and field of view travel with it, including
 // the close-ups whose subject is offset from the car's centre.
 import type { Input } from './input.ts'
+import { getActiveAppHsm } from './runtime/app-hsm.ts'
 import { attachOrbitControls, type AssetWorkbench, type AssetWorkbenchHost } from './workbench.ts'
 
 type Pose = AssetWorkbenchHost['pose']
@@ -59,7 +60,7 @@ export function podiumCamera(canvas: HTMLCanvasElement, wb: AssetWorkbench, inpu
     leaveMode?.()
     detach = leaveMode = undefined
     if (on) return
-    if (document.pointerLockElement === canvas) document.exitPointerLock()
+    if (document.pointerLockElement === canvas) getActiveAppHsm().releasePointerLock('podium-orbit')
     leaveMode = input.push({ name: 'podium-orbit', solid: true, still: true })
     detach = attachOrbitControls(canvas, { orbit }, true)
   }

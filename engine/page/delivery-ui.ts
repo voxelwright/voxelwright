@@ -541,17 +541,17 @@ export function createDoorSmashApp(ctrl: DeliveryController): PhoneApp {
       }
       const shiftLine = (secs: number, earnings: number) => `ON SHIFT · ${formatDur(secs)} · $${earnings.toFixed(2)}`
 
-      // Track shift, summary, and receipt timestamps on the controller's play clock so UI freezes when play is paused.
+      // Track shift, summary, and receipt timestamps directly on the controller's SimClock domain (`ctrl.playNowMs`).
       let shiftStartPlayMs: number | null = ctrl.onShift
-        ? ctrl.playNowMs - Math.max(0, performance.now() - ctrl.shift.startedAt)
+        ? Math.min(ctrl.playNowMs, ctrl.shift.startedAt)
         : null
       let seenShiftSummary = ctrl.lastShiftSummary
       let seenShiftSummaryPlayMs = ctrl.lastShiftSummary
-        ? ctrl.playNowMs - Math.max(0, performance.now() - ctrl.lastShiftSummary.endedAt)
+        ? Math.min(ctrl.playNowMs, ctrl.lastShiftSummary.endedAt)
         : ctrl.playNowMs
       let seenReceipt = ctrl.lastReceipt
       let seenReceiptPlayMs = ctrl.lastReceipt
-        ? ctrl.playNowMs - Math.max(0, performance.now() - ctrl.lastReceipt.atMs)
+        ? Math.min(ctrl.playNowMs, ctrl.lastReceipt.atMs)
         : ctrl.playNowMs
 
       const syncPlayClocks = () => {

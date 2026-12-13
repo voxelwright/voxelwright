@@ -63,6 +63,7 @@ import type { Street } from './street.ts'
 import { STRUCK_ROAD_LOAD, type Born, type Struck } from './told.ts'
 import { save } from './save.ts'
 import { hasStoreInterior, storefrontId } from './storefront-layout.ts'
+import { getActiveSimClock, type SimClock } from './runtime/sim-clock.ts'
 
 const M = 10 // 10 world cells per metre
 const STORAGE_KEY = 'vw.doorsmash.v1'
@@ -278,6 +279,8 @@ export interface DeliveryEngineOptions {
   summonScooter?: () => Promise<Thing | null>
   /** Injectable money wallet for tests (defaults to the page's shared `wallet` over `save.ts`). */
   wallet?: Wallet
+  /** Injectable simulation clock (defaults to the page's active `SimClock`, #1493). */
+  clock?: Pick<SimClock, 'nowMs'>
 }
 
 export interface DeliveryController {
@@ -915,7 +918,21 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
   let doubleParked = false
   let wasRiding = false
   let lastStruck: Struck | null = opts.alive.struck[opts.alive.struck.length - 1] ?? null
-  let playMs = 0
+  let playMs = (opts.clock ?? getActiveSimClock()).nowMs()
+  let lastClockMs = playMs
+  let lastFramePlayMs = playMs
+  const syncPlayMs = (): number => {
+    const clk = opts.clock ?? getActiveSimClock()
+    const clkNow = clk.nowMs()
+    if (opts.clock) {
+      playMs = clkNow
+      lastClockMs = clkNow
+    } else if (clkNow > lastClockMs) {
+      playMs += clkNow - lastClockMs
+      lastClockMs = clkNow
+    }
+    return playMs
+  }
   let shiftStartedPlayMs = 0
   let lastImpactAt = -1000
   let nearbyStore: StorePlaceMeta | null = null
@@ -1282,7 +1299,7 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
       ? OBNOXIOUS_FOLLOWUPS[Math.floor(rand() * OBNOXIOUS_FOLLOWUPS.length)]
       : CHILL_FOLLOWUPS[Math.floor(rand() * CHILL_FOLLOWUPS.length)]
 
-    const wallNow = performance.now()
+    const simNow = syncPlayMs()
     const etaSeconds = Math.max(75, Math.round(totalDist / 7.2 + (shoppingList.length ? 45 : 22) + delaySeconds))
 
     const order: DeliveryOrder = {
@@ -1309,7 +1326,7 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
       acceptedAt: 0,
       pickedUpAt: 0,
       deadlineAt: 0,
-      offerExpiresAt: wallNow + 55_000,
+      offerExpiresAt: simNow + 55_000,
       chat: [],
       unreadChat: 0,
       followUpSent: false,
@@ -1337,7 +1354,7 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
       order.restaurantTrait = 'fast'
       order.followUpText = run.greeting
       order.followUpSent = true
-      order.chat.push({ id: 'june-' + id, from: 'customer', text: run.greeting, atMs: wallNow })
+      order.chat.push({ id: 'june-' + id, from: 'customer', text: run.greeting, atMs: simNow })
       offers.push(order)
       return order
     }
@@ -1369,12 +1386,13 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
       if (shift.focus !== focus) { shift = { ...shift, focus }; emit() }
       return true
     }
-    shiftStartedPlayMs = playMs
+    const startNow = syncPlayMs()
+    shiftStartedPlayMs = startNow
     hangoutPaidThisShift.clear()
     shift = {
       active: true,
       focus,
-      startedAt: performance.now(),
+      startedAt: startNow,
       endedAt: 0,
       completed: 0,
       earnings: 0,
@@ -1393,7 +1411,7 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
 
   const endShift = (): ShiftSummary | null => {
     if (!shift.active) return null
-    const now = performance.now()
+    const now = syncPlayMs()
     const summary: ShiftSummary = {
       focus: shift.focus,
       durationS: Math.max(1, Math.round((playMs - shiftStartedPlayMs) / 1000)),
@@ -1423,7 +1441,7 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
     const idx = offers.findIndex((o) => o.id === orderId)
     if (idx < 0 || activeOrders.length >= MAX_ACTIVE_ORDERS) return false
     const [order] = offers.splice(idx, 1)
-    const now = performance.now()
+    const now = syncPlayMs()
     order.status = order.isSupermarket ? 'shopping' : 'accepted'
     order.acceptedAt = now
     order.deadlineAt = now + order.etaSeconds * 1000
@@ -1570,7 +1588,7 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
       return false
     }
     order.status = 'in_transit'
-    order.pickedUpAt = performance.now()
+    order.pickedUpAt = (opts.clock ?? getActiveSimClock()).nowMs()
     const clk = orderClocks.get(order.id)
     if (clk) clk.pickedUpPlayMs = playMs
     // Load physical CargoItems into the player's CargoBay (liquids start unsealed — player must seal them!)
@@ -1711,7 +1729,7 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
     const anyContam = items.some((i) => i.contaminated)
     const anyEaten = order.ateCustomerFood || items.some((i) => i.eaten > 0)
 
-    const now = performance.now()
+    const now = syncPlayMs()
     const clk = orderClocks.get(order.id)
     const secEarly = clk && clk.deadlinePlayMs > 0
       ? (clk.deadlinePlayMs - playMs) / 1000
@@ -1837,7 +1855,7 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
     const order = activeOrders.find((o) => o.id === orderId)
     const clean = text.trim()
     if (!order || !clean) return false
-    const now = performance.now()
+    const now = syncPlayMs()
     order.chat.push({ id: `d-${now}`, from: 'driver', text: clean, atMs: now })
     order.unreadChat = 0
     order.repliedCount++
@@ -1856,7 +1874,7 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
   const sendMiddleFinger = (orderId: string): boolean => {
     const order = activeOrders.find((o) => o.id === orderId)
     if (!order) return false
-    const now = performance.now()
+    const now = syncPlayMs()
     order.middleFingerSent = true
     order.unreadChat = 0
     profile.middleFingersSent++
@@ -1886,7 +1904,7 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
     sfx('eat')
     if (order) {
       order.ateCustomerFood = true
-      const now = performance.now()
+      const now = syncPlayMs()
       order.chat.push({
         id: `eat-${now}`,
         from: 'customer',
@@ -2089,7 +2107,8 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
       const ci = cargo.getItem(d.id)
       const ord = ci ? activeOrders.find((o) => o.id === ci.orderId) : undefined
       if (ord && ord.chat.length < 6) {
-        ord.chat.push({ id: `imp-${performance.now()}`, from: 'customer', text: 'Did you just crash?! Please tell me my food survived 😭', atMs: performance.now() })
+        const impNow = syncPlayMs()
+        ord.chat.push({ id: `imp-${impNow}`, from: 'customer', text: 'Did you just crash?! Please tell me my food survived 😭', atMs: impNow })
         ord.unreadChat++
       }
     }
@@ -2232,9 +2251,21 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
   const frame = (dt: number, seconds: number) => {
     if (!opts.engaged()) { clearWorldCue(); return }
     ensureLocalHangout()
+    const activeClk = getActiveSimClock()
+    const clkNow = (opts.clock ?? activeClk).nowMs()
     const stepDt = Math.max(0, Math.min(0.1, Number.isFinite(dt) ? dt : 0))
-    playMs += stepDt * 1000
-    const now = performance.now()
+    if (opts.clock) {
+      playMs = clkNow
+      lastClockMs = clkNow
+    } else if (clkNow > lastClockMs) {
+      playMs += clkNow - lastClockMs
+      lastClockMs = clkNow
+    } else if (!activeClk.paused) {
+      playMs += stepDt * activeClk.rate * 1000
+    }
+    const simDt = Math.max(0, Math.min(0.1, (playMs - lastFramePlayMs) / 1000))
+    lastFramePlayMs = playMs
+    const now = playMs
     const p = opts.player()
 
     // Include tenants around every room we may fit (52 m search radius + 52 m lot neighbours).
@@ -2269,7 +2300,7 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
         else orderClocks.delete(o.id)
       }
       offers = keptOffers
-      offerSpawnTimer -= stepDt
+      offerSpawnTimer -= simDt
       if (offerSpawnTimer <= 0 && offers.length < 3) {
         const focusOpts = shift.focus === 'supermarkets' ? { supermarket: true } : shift.focus === 'restaurants' ? { supermarket: false } : undefined
         generateOffer(focusOpts)
@@ -2313,7 +2344,7 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
           ? opts.interiors.currentPlace?.id === ord.store.id
           : Math.hypot(ord.store.x - p.x, ord.store.z - p.z) < 28
         if (nearStore) {
-          ord.delayRemaining = Math.max(0, ord.delayRemaining - dt)
+          ord.delayRemaining = Math.max(0, ord.delayRemaining - simDt)
           if (ord.delayRemaining <= 0) {
             ord.status = 'accepted'
             opts.hud.notice(`${ord.store.name}: Order ${ord.code} is finally ready!`, 3200)
@@ -2810,7 +2841,7 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
     get doubleParked() { return doubleParked },
     get nearbyStore() { return nearbyStore },
     get lastReceipt() { return lastReceipt },
-    get playNowMs() { return playMs },
+    get playNowMs() { return syncPlayMs() },
     orderRemainingSeconds,
     subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn) },
     startShift,

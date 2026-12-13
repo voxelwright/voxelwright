@@ -31,6 +31,7 @@
 //
 // Fetched once the park is shown (main.ts), so none of this is in the bytes before it.
 import type { Board, Boards } from './boards.ts'
+import { getActiveAppHsm } from './runtime/app-hsm.ts'
 import type { First } from './first.ts'
 import type { Input } from './input.ts'
 import type { View } from './march.ts'
@@ -447,7 +448,7 @@ export function explore(o: Needs): Explore {
       o.alight()
       // The controls go at once, and a click is a click again (no pointer is taken): the first view's.
       o.first.back()
-      if (document.pointerLockElement) document.exitPointerLock()
+      getActiveAppHsm().releasePointerLock('explore')
       const set = (at: readonly number[], yaw: number, pitch: number) => jump({ x: at[0] / M, y: at[1] / M, z: at[2] / M, yaw, pitch })
       // Up and out: behind the body as it faces, where the round came down from, high over it and looking at it.
       const f = o.me.feet, foot = f ? f.at[1] : from.at[1] - EYES, body = f ? f.at : from.at
