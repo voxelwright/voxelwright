@@ -231,7 +231,7 @@ const prebuiltBrowserCorePath = join(root, 'page/core.browser.wasm')
 let coreWasmBytes = null
 if (browserCore) {
   slimPath = join(root, `page/.core-browser.${process.pid}.wasm`)
-  if (existsSync(prebuiltBrowserCorePath)) {
+  if (process.env.CI && existsSync(prebuiltBrowserCorePath)) {
     copyFileSync(prebuiltBrowserCorePath, slimPath)
   } else {
     const built = spawnSync(process.execPath, [join(root, 'core/build.mjs'), '--release', '--browser', '--out', slimPath], { cwd: root, stdio: 'inherit' })
