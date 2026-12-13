@@ -4,6 +4,7 @@ import hashlib
 import json
 from pathlib import Path
 import struct
+import subprocess
 import sys
 
 import numpy as np
@@ -56,7 +57,10 @@ def ground_faces(blob, x, z):
     length = struct.unpack_from("<I", blob, 4)[0]
     head = json.loads(blob[8:8 + length])
     data = np.frombuffer(blob, "u1", offset=8 + length)
-    if head.get("grouped"):
+    if "delta" in head:
+        codec = Path(__file__).parent / "far" / "codec.mjs"
+        data = np.frombuffer(subprocess.check_output(["node", codec], input=blob), "u1")
+    elif head.get("grouped"):
         data = data.reshape(20, -1).T.copy()
     words = data.view("<u4").reshape(-1, 5)
     for section in head["sections"]:

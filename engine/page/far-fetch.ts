@@ -4,6 +4,8 @@
 // tile and transfers its faces back. No far response body is received on the page's thread: a Chrome trace of a night
 // chase on the Ally had 39 ms a second of `ResponseBodyLoader::DidFinishLoadingBody` there, up to 14 ms in one frame.
 
+import { brotliDecoder } from './brotli.ts'
+import { farFaces, farHeader } from './far-faces.ts'
 import { isPackCached, readPackedBytes } from './pack.ts'
 import { fetchStored } from './stored.ts'
 import { releaseBuffer } from './wasm.ts'
@@ -26,22 +28,14 @@ export interface FarJob extends FarAsk { id: number; packs: number; packBytes: n
 /** The worker's reply: a tile or an error, and the pack URLs its cache holds or is fetching now. */
 export interface FarReply<H> { id: number; head?: H; buf?: ArrayBuffer; offset?: number; length?: number; wire?: number; error?: string; hot: string[] }
 
-const decoder = new TextDecoder()
 const aborted = (signal: AbortSignal) => signal.reason ?? new DOMException('far read aborted', 'AbortError')
 
 /** Decodes a `.far` header and transposes grouped 20-byte face columns into interleaved vertices (#83). Takes `buf`. */
-export function unpackFar<H extends { grouped?: boolean }>(buf: ArrayBuffer): Omit<FarRead<H>, 'wire'> {
-  const bytes = new Uint8Array(buf)
-  const length = new DataView(buf).getUint32(4, true)
-  const head = JSON.parse(decoder.decode(bytes.subarray(8, 8 + length))) as H
-  const raw = bytes.subarray(8 + length)
-  if (!head.grouped) return { head, buf, offset: 8 + length, length: raw.byteLength }
-  const n = raw.length / 20
-  const flat = new Uint8Array(raw.length)
-  for (let j = 0; j < 20; j++) {
-    const from = j * n
-    for (let i = 0; i < n; i++) flat[i * 20 + j] = raw[from + i]
-  }
+export async function unpackFar<H extends { grouped?: boolean }>(buf: ArrayBuffer): Promise<Omit<FarRead<H>, 'wire'>> {
+  const { head, offset } = farHeader<H>(new Uint8Array(buf))
+  const raw = new Uint8Array(buf, offset)
+  if (!head.grouped) return { head, buf, offset, length: raw.byteLength }
+  const flat = farFaces(raw, head.delta ? await brotliDecoder() : undefined)
   // The grouped input is dead once transposed: free it now rather than at the next GC (#544).
   releaseBuffer(buf)
   return { head, buf: flat.buffer, offset: 0, length: flat.byteLength }
@@ -67,7 +61,7 @@ export async function readFar<H extends { grouped?: boolean }>(ask: FarAsk, sign
     buf = await answer.arrayBuffer()
   }
   const wire = buf.byteLength
-  return { ...unpackFar<H>(buf), wire }
+  return { ...await unpackFar<H>(buf), wire }
 }
 
 /** A tile on the page: its header and its faces, viewed in the buffer the worker transferred. */

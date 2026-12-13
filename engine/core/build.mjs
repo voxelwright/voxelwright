@@ -103,8 +103,8 @@ if (kept && existsSync(kept)) {
   }
 }
 
-// The page's Brotli decoder (#1113, core/brotli): page/brotli.wasm, loaded only where the browser has no
-// DecompressionStream('brotli'). Its own crate under core/, so the same key keeps it, CI's core.wasm cache (keyed by
+// The page's Brotli decoder (#1113) and FAR1 delta codec (#1626) share page/brotli.wasm.
+// Its own crate under core/, so the same key keeps it, CI's core.wasm cache (keyed by
 // engine/core/**) covers it, and the core stays its size. 3 s to build; always the release profile.
 {
   const crate = join(core, 'brotli'), wasm = join(engine, 'page', 'brotli.wasm')

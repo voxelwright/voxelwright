@@ -4,6 +4,7 @@
 //! The caller writes the input at `input(n)`, calls `decode(n)` and reads the result at `output()`, of the length it
 //! returned. One buffer each, reused: a context decodes one file at a time.
 use std::io::Read;
+mod far;
 
 /// The most one file may decode to: about 20 times the largest release file (13 MB), so a corrupt or hostile stream
 /// is refused with -1 instead of growing memory until the instance traps.

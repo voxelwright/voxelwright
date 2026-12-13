@@ -7,6 +7,7 @@
 //   strike([x, y, z], [dx, dy, dz])   // cells and a unit vector -> { t, at, normal, id, top } or null
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { readFaces } from './codec.mjs'
 
 export function striker(release) {
   const far = JSON.parse(readFileSync(join(release, 'manifest.json'), 'utf8')).far
@@ -17,11 +18,7 @@ export function striker(release) {
     const objects = []
     for (const rec of far.tiles[key] ?? []) {
       if (!rec) continue
-      const b = readFileSync(join(release, rec.path)), length = b.readUInt32LE(4), head = JSON.parse(b.subarray(8, 8 + length).toString())
-      const g = b.subarray(8 + length), n = g.length / 20, flat = Buffer.alloc(g.length)
-      if (head.grouped) for (let j = 0; j < 20; j++) for (let i = 0; i < n; i++) flat[i * 20 + j] = g[j * n + i]
-      else g.copy(flat)
-      objects.push({ head, words: new Uint32Array(flat.buffer, flat.byteOffset, flat.length / 4) })
+      objects.push(readFaces(readFileSync(join(release, rec.path))))
     }
     held.set(key, objects)
     return objects

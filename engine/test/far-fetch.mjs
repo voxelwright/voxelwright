@@ -9,9 +9,10 @@
 //   (d) a failed request is reported failed, with its status;
 //   (e) the worker's pack cache keeps the phone's 16 MiB bound, and the planner's mirror of it follows evictions.
 //
-//   node test/far-fetch.mjs
+//   npm run core && node test/far-fetch.mjs
 import { readFileSync } from 'node:fs'
 import { Worker as NodeWorker } from 'node:worker_threads'
+import { packFaces } from '../sf/far/codec.mjs'
 
 const failures = []
 const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }
@@ -75,7 +76,14 @@ const objects = {
 // `e` is in the pack at another size than listed: the pack's copy is not trusted and its own object is fetched.
 const eStale = farObject(6, 410, true)
 const pack0 = `${BASE}packs/far0-0_0.pack`
+const codecUrl = new URL('../page/brotli.wasm', import.meta.url)
+const member = 'far/1/0_0.far', pack1 = BASE + 'packs/far1-0_0.pack'
+const vertices = new Uint32Array([3, 9 << 16, 1, 2, 8, 1, 15 << 16, 1, 3, 4])
+const delta = packFaces({ grouped: true, sections: [{ runs: [{ start: 0, count: 2, lods: [0, 2] }] }] }, new Uint8Array(vertices.buffer), true)
 const served = {
+  [codecUrl.href]: readFileSync(codecUrl),
+  [pack1]: vxpk({ [member]: delta }),
+  [BASE + member]: delta,
   [pack0]: vxpk({ 'far/0/0_0.far': objects.a, 'far/0/1_0.far': objects.b, 'far/0/4_0.far': eStale }),
   ...Object.fromEntries(Object.entries({ a: '0_0', b: '1_0', c: '2_0', d: '3_0', e: '4_0' }).map(([k, key]) => [`${BASE}far/0/${key}.far`, objects[k]])),
   [`${BASE}far/0/9_9.far`]: 500,
@@ -207,6 +215,14 @@ for (const k of Object.keys(asks)) {
   check(log.fetches.includes(asks.d.url) && log.fetches.includes(asks.e.url), 'a missing pack and a member of another size fall back to the tile\'s own object')
   check(log.copied === 0, 'every buffer the worker posted was transferred, not copied')
   check(fetcher.hot(pack0) && !fetcher.hot(asks.d.pack), 'the planner sees the held pack hot and the missing one not')
+}
+
+{
+  const ask = { url: BASE + member, pack: pack1, member, size: delta.length }
+  const expect = new Uint8Array(new Uint32Array([...vertices.subarray(5), ...vertices.subarray(0, 5)]).buffer)
+  const both = await Promise.all([fetcher.read(ask), fetcher.read({ ...ask, pack: null })])
+  check(both.every(t => same(t.faces, expect)), 'packed and loose delta faces arrive interleaved, each starting from zero')
+  check((await worker.probe('log')).fetches.filter(u => u === codecUrl.href).length === 1, 'one shared codec load in the worker')
 }
 
 console.log('\na failed request is reported failed')

@@ -5,7 +5,7 @@
 // march leaves what its cells met in a tile this holds (march.ts `farCover`): cells near, faces far, never both.
 //
 // A tile comes in three bands by the size of its faces (4 m and over, 1 to 4 m, under 1 m): a far tile needs only
-// the first, and the rest are fetched as the eye comes near. Inside a band a section's faces are biggest first, so
+// the first, and the rest are fetched as the eye comes near. Each run is in descending LOD slices, so
 // each frame draws a prefix of them: those at least `detail` pixels across at that distance. A face that looks away
 // from the eye is dropped in the vertex shader. Faces are #423's (page/matte.ts on PR 433): 20 bytes each.
 //

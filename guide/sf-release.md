@@ -232,10 +232,10 @@ A `.far` file holds one band of one far tile, or one tile of the first-view cut.
 | --- | --- | --- |
 | 0 | 4 bytes | `FAR1` |
 | 4 | `u32` | Length L of the JSON head, padded with spaces to a multiple of 4 |
-| 8 | L bytes | JSON: `version`, `sections`, `styles`, `sun`, `grouped` |
+| 8 | L bytes | JSON: `version`, `sections`, `styles`, `sun`, `grouped`, optional `delta` |
 | 8 + L | n × 20 bytes | The faces. With `grouped`, byte j of face i is at `j * n + i`, which Brotli packs better. |
 
-Each section places a run of faces: its frame (`pos`, `cell`, the axes `c0` and `c2`), `start` and `count`, bounds `lo` and `hi` in world cells, and `runs` by which way the faces look (1 up, 2 to 5 the walls), biggest first, each with how many faces reach each of `lods`.
+Each section places a run of faces: its frame (`pos`, `cell`, the axes `c0` and `c2`), `start` and `count`, bounds `lo` and `hi` in world cells, and `runs` by which way the faces look (1 up, 2 to 5 the walls), ordered by decreasing size threshold. The cumulative counts in `lods` give the number of faces reaching each threshold.
 
 A face is five `u32` words, as the vertex shader in `far.ts` reads them:
 
@@ -250,6 +250,27 @@ A face is five `u32` words, as the vertex shader in `far.ts` reads them:
 | | 29 | Surveyed Transamerica Pyramid cladding. The realm lights quartz and the aluminium spire under its sky. The fitted Ina colour fades in near the calibrated eye and lens in fair weather. |
 | 3 | 0 to 23, 24 to 31 | Colour as 8-bit red, green, blue (red highest), and a window style |
 | 4 | all | The building's id |
+
+### First-detail tile encoding
+
+New `far/1` tiles set `grouped` and `delta: 1`. The packer splits each direction run at its cumulative LOD counts, including the final slice through `count`. It stably sorts each slice by unsigned building ID, then by the 22-bit Morton code of x and z (x in the even bits). Every drawable prefix keeps the same faces. The order within a slice can change.
+
+Before grouping the bytes, the writer replaces the low 22 bits of word 0 with the difference from the previous Morton code. Word 1 holds the difference from the previous low y, then the current high y minus the current low y. Word 4 holds the difference from the previous building ID. Fields wrap independently at 22, 16, 16 and 32 bits. Predictors start at zero once per tile and continue across runs and sections. All other bits stay unchanged.
+
+The far worker reverses the transform in 8,192-face chunks using the Rust codec in `engine/page/brotli.wasm`. Browsers with native Brotli keep using native decompression and load the module on the first delta tile. Older interleaved and grouped tiles, the other bands and the landing cut need no delta decoder. The GPU still receives the five words above. Restock the release with newly packed tiles to get the savings. Existing pins and their cached objects stay immutable.
+
+Run `npm --prefix engine run core` and `node engine/test/far-delta.mjs` to compare the worker output with independently ordered vertices and check the 25% wire savings floor. Append `--release <directory>` for every band-1 tile in a pre-delta release containing `manifest.json`. Add `--wire` to compress both versions of the tiles and their 1 km packs at quality 11, window 24, with the input size hint used by the release builder.
+
+### Shared dictionary experiment
+
+On December 13, 2026, the SF release pinned at `97b6418b9d4b` showed no wire savings from a shared Brotli dictionary. For each family we sampled 24 evenly spaced groups in filename order, using the first tile per group for bay L0 and whole packs for far. We trained a separate 96 KiB dictionary on the first 16 objects by ranking aligned 64-byte strings by the number of distinct objects containing them, excluding strings with fewer than four distinct bytes. The remaining eight objects per family were held out. Both encodes used Brotli quality 11 and window 24.
+
+| Held-out objects | Plain Brotli bytes | With dictionary, excluding dictionary download | Native stream / Wasm / dictionary Wasm, decoded MB/s |
+| --- | ---: | ---: | ---: |
+| 8 bay L0 tiles | 1,012,976 | 1,013,853 | 313 / 396 / 394 |
+| 8 delta far packs | 5,520,807 | 5,527,418 | 278 / 315 / 313 |
+
+The prototype used the pinned Rust decoder’s `new_with_custom_dict` and verified decoded bytes against the originals. Rates are medians of seven warm passes in a Node 25 worker on the Mac while compression ran, excluding download and compilation. They do not predict iPhone performance. Both samples grew before paying for a dictionary, so the release keeps ordinary Brotli and native stream support. No dictionary field or custom decoder is required for decompression.
 
 ## Beside the release
 

@@ -213,7 +213,7 @@ export async function bundlePage({ root, out, esbuild, extra = {}, landing = fal
   put(`assets/${coreAsset}`, coreBytes)
   // The kit resolves the two switch strokes relative to its bundled module.
   for (const file of ['press.wav', 'release.wav', 'LICENSE']) put(`assets/audio/${file}`, readFileSync(join(root, 'kit/src/core/audio', file)))
-  // The Brotli decoder (#1113, page/brotli.ts): fetched only where the browser has no DecompressionStream('brotli').
+  // The Brotli decoder (#1113) also reconstructs FAR1 delta tiles (#1626) on browsers with native Brotli.
   const brotliBytes = readFileSync(join(root, 'page/brotli.wasm'))
   const brotliAsset = `brotli-${createHash('sha256').update(brotliBytes).digest('hex').slice(0, 8)}.wasm`
   put(`assets/${brotliAsset}`, brotliBytes)
