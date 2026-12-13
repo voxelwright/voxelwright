@@ -1,0 +1,6 @@
+module curves {
+  fn grazing_curve(ndotv: unit, power: float) -> unit {
+    let fresnel: float = pow(saturate(1.0 - ndotv), power)
+    return saturate(fresnel)
+  }
+}

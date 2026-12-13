@@ -1,12 +1,11 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { loadExampleShader as example } from '../shader/examples/index.ts'
 import { compileShader, packParams } from '../shader/index.ts'
 import { materialLibrary } from '../shader/material.ts'
 
-const example = id => readFileSync(new URL(`../shader/examples/${id}.vxshader`, import.meta.url), 'utf8')
 const seed = {
-  source: example('body-coat'),
+  source: example('bodyCoat'),
   instances: { left: {}, right: {} },
   protectedTargets: [{ kind: 'layer', name: 'paint_tint' }],
   resources: { mask: 'textures/mask.png' },
@@ -24,8 +23,8 @@ const shared = (name, replacement) => ({ scope: 'shared', target: { kind: 'param
 const apply = (doc, change) => doc.draft(doc.revision, change).apply()
 
 for (const [id, layer, param, original] of [
-  ['body-coat', 'paint_tint', 'flake_gain', '0.75'],
-  ['wet-surface', 'wet_absorption', 'sheen_gain', '0.32'],
+  ['bodyCoat', 'paint_tint', 'flake_gain', '0.75'],
+  ['wetSurface', 'wet_absorption', 'sheen_gain', '0.32'],
 ]) {
   test(`${id} saves two instances, reopens offline and undoes local and shared changes`, async () => {
     const storage = memory()
@@ -159,7 +158,7 @@ test('interruption at the write boundary leaves the last complete revision and u
 test('printed tile requires both declared texture references and reopens without a device', async () => {
   const resources = { ink: 'maps/ink.png', stencil: 'maps/stencil.png' }
   const library = materialLibrary(memory(), new Set(Object.values(resources)))
-  const tile = { source: example('printed-tile'), instances: { wall: {} }, protectedTargets: [], resources }
+  const tile = { source: example('printedTile'), instances: { wall: {} }, protectedTargets: [], resources }
   assert.throws(() => library.create('tile', { ...tile, resources: { ink: resources.ink } }), /Missing.*stencil/)
   const doc = library.create('tile', tile)
   await doc.save(doc.revision)

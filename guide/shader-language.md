@@ -45,6 +45,45 @@ Three example shaders live in `engine/shader/examples/`.
 2. **`wet-surface.vxshader`** — expresses wet porous surface darkening (`wet_absorption`) and grazing sky sheen (`wet_sheen`) while strictly preserving dry areas and painted markings, using pure helper functions (`wet_coverage`, `grazing_curve`) and multi-channel outputs (`albedo`, `roughness`).
 3. **`printed-tile.vxshader`** prints a colour map on a slab through a numeric stencil.
 
+## Share a curve between materials
+
+Paint and wet stone use the same view-angle response. In `curves.vxshader` the helper takes both inputs explicitly.
+
+```text
+module curves {
+  fn grazing_curve(ndotv: unit, power: float) -> unit {
+    let fresnel: float = pow(saturate(1.0 - ndotv), power)
+    return saturate(fresnel)
+  }
+}
+```
+
+Inside each `shader` block, declare `import grazing_curve from "curves.vxshader"`. Paint calls `grazing_curve(ndotv, flop_power)`. Wet stone passes `sheen_power` instead. To narrow both highlights, change the exponent to `power * 1.2` in one place. Each material keeps its own controls.
+
+Give `shaderBundle` from `engine/shader/index.ts` a map of approved paths to source strings. With the example files loaded into strings, build the coat offline.
+
+```ts
+const files = new Map([
+  ['body-coat.vxshader', coatSource],
+  ['curves.vxshader', curvesSource],
+])
+const bundle = shaderBundle(files)
+const result = bundle.compile('body-coat.vxshader')
+if (result.ok) {
+  const curve = result.graph.nodes.find(n => n.id === 'fn:grazing_curve')
+  console.log(curve?.span, result.dependencies)
+  const editor = openShaderEditor(result.standalone)
+} else {
+  for (const d of result.diagnostics) console.log(formatDiagnostic(files, d))
+}
+```
+
+- Use canonical bundle keys with forward slashes. Resolve imports relative to the declaring file. A parent step (`..`) must stay inside the bundle. The compiler only reads map entries. It rejects URLs, absolute paths, escapes and backslashes.
+- A module can declare pure functions and named imports. Each file must import its own dependencies. Only functions defined in that file can be imported from it. Keep names unique among linked functions. Recursive calls and cyclic module dependencies fail at the offending call or import.
+- The compiler follows calls from layers. It checks syntax in each reached file and links only the functions it needs. Unused imports add no files to `dependencies`. Update the same map and compile again. Each entry and stage reuses its last successful result while the exact text of all reached files stays unchanged.
+- Function nodes carry declaration spans. Each call edge has a `callSite` span on the caller's identifier. Use `span.file` and the half-open offsets in that file, or its one-based line and column.
+- Use `result.standalone` for single-document editing and saving. This snapshot includes the selected functions and has no remaining imports. It stays fixed until you build a new snapshot. `loadExampleShader` supplies this form to the example tools. Existing single-file sources still use `compileShader(source)`.
+
 ## Sample a colour map through a mask
 
 In `printed-tile.vxshader`, the ink blends between texels and the stencil keeps a sharp edge. A zero stencil leaves the incoming colour and roughness untouched.
@@ -121,7 +160,7 @@ Supply just the replacement, without surrounding whitespace. Retain any comments
    npm --prefix engine run check -- --only shader-compiler
    npm --prefix engine run typecheck
    ```
-   A comment-only edit produces byte-identical WGSL; an edit inside one layer changes only that layer's block in the generated WGSL while updating source spans in the IR (`compileShader(source)`).
+   A comment-only edit produces byte-identical WGSL; an edit inside one layer changes only that layer's block in the generated WGSL while updating source spans in the IR.
 3. **Verify WebGPU output parity and paired warm cost:**
    ```bash
    node engine/test/shader-gpu-parity.mjs
@@ -230,7 +269,7 @@ Run `SHADER_FRAMES=/tmp/shader-preview node engine/test/shader-preview.mjs` from
 
 ## Ask a Studio agent for a shader
 
-A trusted local Studio host can offer one selected material to an existing conversation with the `voxelwright-game` MCP tools. The host and the agent must use the same Bridge. Start with its `createStudioBridge` return value, the selected session's `control`, a material library and a checked surface template such as `wet-surface.vxshader`.
+A trusted local Studio host can offer one selected material to an existing conversation with the `voxelwright-game` MCP tools. The host and the agent must use the same Bridge. Start with its `createStudioBridge` return value, the selected session's `control`, a material library and a checked standalone surface template such as `loadExampleShader('wetSurface')`.
 
 ```js
 const selection = {

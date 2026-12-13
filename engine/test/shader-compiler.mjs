@@ -2,9 +2,12 @@
 // Pure Node (no GPU required). Run with: node --test engine/test/shader-compiler.mjs
 
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import {
   compileShader,
+  shaderBundle,
+  toGraph,
   bindTextures,
   emitComputeHarness,
   emitWgsl,
@@ -516,4 +519,182 @@ test('nested invert emits its operand once at subtraction precedence', () => {
   Object.defineProperty(operand, 'name', { get() { visits++; return 'x' } })
   assert.equal(emitWgsl(ir), wgsl)
   assert.equal(visits, 1)
+})
+
+const curveFile = 'curves.vxshader'
+const materials = ['body-coat.vxshader', 'wet-surface.vxshader', 'printed-tile.vxshader']
+function exampleFiles() {
+  return new Map([...materials, curveFile].map(file => [
+    file, readFileSync(new URL('../shader/examples/' + file, import.meta.url), 'utf8'),
+  ]))
+}
+
+test('bundle edit narrows both grazing effects in one line and reuses the independent tile', () => {
+  const files = exampleFiles()
+  const bundle = shaderBundle(files)
+  const before = materials.map(file => bundle.compile(file))
+  files.set(curveFile, files.get(curveFile).replace('ndotv), power)', 'ndotv), power * 1.2)'))
+  const after = materials.map(file => bundle.compile(file))
+  for (const i of [0, 1]) {
+    const a = before[i], b = after[i]
+    assert.equal(a.ok && b.ok, true)
+    assert.deepEqual(b.dependencies, [materials[i], curveFile])
+    assert.deepEqual(a.ir.paramLayout, b.ir.paramLayout)
+    assert.deepEqual(packParams(a.ir), packParams(b.ir))
+    assert.equal(b.ir.params.length, i === 0 ? 7 : 5)
+    assert.match(a.wgsl, /, a_power\);/)
+    assert.equal(b.wgsl, a.wgsl.replace(', a_power);', ', a_power * 1.2);'))
+    assert.equal(compileShader(b.standalone).wgsl, b.wgsl)
+    assert.equal(b.graph.edges.find(e => e.from === 'fn:grazing_curve').to,
+      i === 0 ? 'layer:view_flop' : 'layer:wet_sheen')
+  }
+  assert.equal(after[2].ok, true)
+  assert.deepEqual(after[2].dependencies, [materials[2]])
+  assert.strictEqual(after[2], before[2])
+  assert.deepEqual(shaderBundle(files).compile(materials[2]), before[2])
+  assert.equal(bundle.compile(materials[2], 'compute').diagnostics[0].code, 'E230')
+  assert.strictEqual(bundle.compile(materials[2]), before[2])
+})
+
+const entry = 'materials/a.vxshader'
+const useCurve = 'import curve from "../lib/curve"'
+const surface = (declarations = useCurve, expr = 'curve(x)') =>
+  `shader a { input { x: unit } output { x: unit } ${declarations} layer shine { x = ${expr} } }`
+const curve = (body, declarations = '') =>
+  `module curves {\n  ${declarations}\n  fn curve(x: unit) -> unit { return ${body} }\n}`
+const base = 'module base {\n  fn rim(x: unit) -> unit { return invert(x) }\n}'
+const sourceAt = (files, span) => files.get(span.file).slice(span.start.offset, span.end.offset)
+
+test('bundle follows transitive calls and refreshes file spans without linking unused variants', () => {
+  const files = new Map([
+    [entry, surface(useCurve + ' import spare from "./spare"', 'curve(curve(x))') + ' // }'],
+    ['lib/curve', curve('rim(x)', 'import rim from "./base" import other from "./other" fn unused() -> unit { return other() }')],
+    ['lib/base', base],
+    ['lib/other', 'invalid unused module'],
+  ])
+  const bundle = shaderBundle(files)
+  const first = bundle.compile(entry)
+  assert.equal(first.ok, true)
+  assert.deepEqual(first.dependencies, [entry, 'lib/curve', 'lib/base'])
+  assert.deepEqual(first.ir.functions.map(fn => fn.name), ['curve', 'rim'])
+  assert.equal(first.ir.params.length, 0)
+  assert.doesNotMatch(first.wgsl, /unused|other|spare/)
+  assert.equal(compileShader(first.standalone).wgsl, first.wgsl)
+  assert.deepEqual(toGraph(first.ir), first.graph)
+  const edge = first.graph.edges.find(e => e.from === 'fn:rim')
+  assert.equal(edge.to, 'fn:curve')
+  assert.equal(edge.callSite.file, 'lib/curve')
+  assert.equal(sourceAt(files, edge.callSite), 'rim')
+  files.set('lib/other', 'edited unused module')
+  assert.strictEqual(bundle.compile(entry), first)
+  files.set('lib/base', '// moved\r\n' + base)
+  const moved = bundle.compile(entry)
+  assert.equal(moved.wgsl, first.wgsl)
+  const node = moved.graph.nodes.find(n => n.id === 'fn:rim')
+  assert.equal(node.span.file, 'lib/base')
+  assert.deepEqual(node.span.start, { line: 3, col: 3, offset: files.get('lib/base').indexOf('fn rim') })
+  assert.equal(sourceAt(files, node.span), 'fn rim(x: unit) -> unit { return invert(x) }')
+  files.set('lib/base', base.replace('invert(x)', 'x'))
+  assert.notEqual(bundle.compile(entry).wgsl, first.wgsl)
+  files.delete('lib/base')
+  assert.equal(bundle.compile(entry).diagnostics[0].code, 'E402')
+  files.set('lib/base', base)
+  assert.equal(bundle.compile(entry).wgsl, first.wgsl)
+})
+
+test('bundle diagnostics underline the original module text at every compiler stage', () => {
+  for (const [body, code] of [['1.0f', 'E003'], ['+', 'E105'], ['true', 'E227'], ['gain', 'E203']]) {
+    const files = new Map([
+      [entry, surface(useCurve + ' param { gain: unit = 0.5 }')],
+      ['lib/curve', curve(body)],
+    ])
+    const result = shaderBundle(files).compile(entry)
+    assert.equal(result.ok, false)
+    const d = result.diagnostics[0]
+    assert.equal(d.code, code)
+    assert.equal(sourceAt(files, d.span), body)
+    assert.equal(d.span.file, 'lib/curve')
+    assert.equal(d.span.start.line, 3)
+    assert.equal(d.span.start.col, 38)
+    const formatted = formatDiagnostic(files, d)
+    assert.match(formatted, /lib\/curve:3:38/)
+    assert.ok(formatted.includes('return ' + body))
+  }
+  assert.equal(compileShader(surface()).diagnostics[0].code, 'E113')
+})
+
+test('bundle rejects cycles, collisions, missing exports and undeclared cross-file calls', () => {
+  for (const [root, module, code, file, bad] of [
+    [surface(), undefined, 'E402', entry, '"../lib/curve"'],
+    [surface(), 'module m {}', 'E405', entry, 'curve'],
+    [surface(useCurve + ' fn curve() -> unit { return 1 }'), curve('x'), 'E201', entry, 'curve'],
+    [surface(useCurve + ' ' + useCurve), curve('x'), 'E201', entry, 'curve'],
+    [surface(), curve('x', 'param { gain: unit = 1 }'), 'E114', 'lib/curve', 'param'],
+    [surface(), curve('curve(x)'), 'E404', 'lib/curve', 'curve'],
+    [surface(), curve('rim(x)', 'import rim from "./base"'), 'E404', 'lib/base', '"./curve"'],
+    [surface(useCurve + ' fn local(x: unit) -> unit { return x }', 'local(curve(x))'), curve('local(x)'), 'E219', 'lib/curve', 'local'],
+    [surface(useCurve, 'local(curve(x))'), curve('local(x)', 'fn local(x: unit) -> unit { return x }'), 'E219', entry, 'local'],
+  ]) {
+    const files = new Map([[entry, root], ['lib/base', 'module b { import curve from "./curve" fn rim(x: unit) -> unit { return curve(x) } }']])
+    if (module) files.set('lib/curve', module)
+    const result = shaderBundle(files).compile(entry)
+    assert.equal(result.ok, false)
+    const d = result.diagnostics[0]
+    assert.equal(d.code, code)
+    assert.equal(d.span.file, file)
+    assert.equal(sourceAt(files, d.span), bad)
+  }
+})
+
+test('bundle rejects directory, absolute, remote, escaping and encoded paths even when supplied', () => {
+  const invalid = [
+    '../../escape', '/abs', 'file:///tmp/x', 'https://example.test/a', 'C:\\dir', '..%2fescape', '//host/path',
+    '', '.', '..', 'sub/..', 'sub/.',
+  ]
+  for (const path of invalid) {
+    const files = new Map([[entry, surface(`import curve from "${path}"`)], [path, curve('x')], ['materials', curve('x')]])
+    const result = shaderBundle(files).compile(entry)
+    assert.equal(result.ok, false, path)
+    const d = result.diagnostics[0]
+    assert.equal(d.code, 'E403', path)
+    assert.equal(sourceAt(files, d.span), `"${path}"`)
+  }
+})
+
+test('bundle rejects a module cycle even when the calls are in disjoint branches', () => {
+  const files = new Map([
+    [entry, surface('import f from "./a" import g from "./b"', 'f() * g()')],
+    ['materials/a', 'module a { import k from "./b" fn f() -> unit { return k() } fn l() -> unit { return 1 } }'],
+    ['materials/b', 'module b { import l from "./a" fn g() -> unit { return l() } fn k() -> unit { return 1 } }'],
+  ])
+  const d = shaderBundle(files).compile(entry).diagnostics[0]
+  assert.equal(d.code, 'E404')
+  assert.equal(d.span.file, 'materials/b')
+  assert.equal(sourceAt(files, d.span), '"./a"')
+})
+
+test('bundle shares a common helper once and rejects a different definition with its name', () => {
+  const files = new Map([
+    [entry, surface(useCurve + ' import rim from "../lib/base"', 'curve(rim(x))')],
+    ['lib/curve', curve('rim(x)', 'import rim from "./base"')],
+    ['lib/base', base],
+  ])
+  const bundle = shaderBundle(files)
+  const shared = bundle.compile(entry)
+  assert.equal(shared.ok, true)
+  assert.equal(shared.wgsl.match(/fn fn_rim\(/g).length, 1)
+  assert.deepEqual(shared.graph.edges.filter(e => e.from === 'fn:rim').map(e => e.to), ['fn:curve', 'layer:shine'])
+  files.set('lib/curve', curve('rim(x)', 'fn rim(x: unit) -> unit { return x }'))
+  const conflict = bundle.compile(entry)
+  assert.equal(conflict.ok, false)
+  assert.equal(conflict.diagnostics[0].code, 'E201')
+  assert.equal(sourceAt(files, conflict.diagnostics[0].span), 'rim')
+})
+
+test('bundle snapshot preserves the Workbench paint guard diagnostic on line 29', () => {
+  const source = loadExampleShader('bodyCoat')
+  const bad = compileShader(source.replace('tint_weight >', 'missing >'))
+  assert.equal(bad.diagnostics[0].span.start.line, 29)
+  const paint = compileShader(source).ir.layers.find(layer => layer.name === 'paint_tint')
+  assert.equal(paint.span.start.line, 29)
 })

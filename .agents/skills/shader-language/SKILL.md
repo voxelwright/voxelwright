@@ -19,6 +19,12 @@ Version 1, 2026-12-13 (#1527, vision #1525). Zero-dependency strict TypeScript c
 - `engine/shader/examples/` — `body-coat.vxshader` (automotive paint tint + metallic flop), `wet-surface.vxshader` (non-car wet darkening + sheen preserving markings), `printed-tile.vxshader` (sampled ink and stencil), and `regressions.ts` (`NEGATIVE_CASES` replay corpus).
 - `engine/shader/material.ts` — `materialLibrary(storage, assets)` stores a versioned seed, scoped edits and history cursor per material. Replay checks protected targets through `openShaderEditor` and controls through `packParams`. Run `npm --prefix engine run check -- --only shader-material` for offline reload, competing writers and interrupted saves.
 
+## Offline function imports (#1542)
+
+- Use `shaderBundle(files).compile(entry, stage)` for named imports. Keep the bundle and update its map of canonical paths to source strings between builds. Never resolve shader-supplied paths on disk or via network. The linker in `engine/shader/bundle.ts` follows calls from layers and checks visibility separately in each file before combining helpers.
+- Inspect `dependencies`, function node spans and edge `callSite` spans on that build. Pass the map to `formatDiagnostic`. Use the checked `standalone` snapshot to seed the editor, Studio and saved material. A snapshot has its own single-file offsets.
+- Run `node --test --test-name-pattern=bundle engine/test/shader-compiler.mjs`. The paint and wet stone examples share `curves.vxshader`. Narrowing the response changes one generated line in each and reuses the printed tile. Test stage changes, deletions, transitive edits and graph locations separately from WGSL equality.
+
 ## Load-bearing language & WGSL rules
 
 1. **Semantic types cost zero at runtime and catch real shader bugs at compile time:**
