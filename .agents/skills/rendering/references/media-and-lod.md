@@ -65,7 +65,9 @@ Numbers come from opened sources in [../sources.md](../sources.md); our code is 
   `HANDOVER`): a still 4 x 4 Bayer band a tenth of the reach each way, at most 50 m, so 450 to 550 m at the default
   `farreach` (#1616; ±10 m before), ±5 % up to 10 m for a nearer reach such as the landing's wedge (exact on
   `PICK`/`PLAIN`/sun rays). The cells are made out to 819 m and the far model's opaque draw starts past 1.15 reach,
-  so both sides hold the band. Newly streamed far bands dissolve in over 0.35 s.
+  so both sides hold the band. Both sides are in the same air there: `far.ts` calls the march's `surfaceAir`
+  (`march-shade-wgsl.ts`) with the march's `ShadeExtra` and aerial table bound, where it had the height haze alone
+  while the cells blended the aerial table by day (#1616). Newly streamed far bands dissolve in over 0.35 s.
 - What also softens it: footprint filtering of paint and `AUTOTILE` detail between 2.5 and 6.5 pixels, and
   `STEP_WALLS`.
 - The far model takes over at 500 m (`farreach`) and merges losslessly into the unified infinite reversed-Z
