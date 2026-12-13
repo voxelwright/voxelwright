@@ -56,7 +56,7 @@ export function spanOf(start: SourcePos, end: SourcePos): Span {
   return { start, end }
 }
 
-export function tokenize(source: string): LexResult {
+export function tokenize(source: string, comments?: string[]): LexResult {
   const tokens: Token[] = []
   const diagnostics: Diagnostic[] = []
   const len = source.length
@@ -89,7 +89,9 @@ export function tokenize(source: string): LexResult {
     }
     // Line comment
     if (ch === '/' && peek(1) === '/') {
+      const start = offset
       while (offset < len && peek() !== '\n') advance()
+      comments?.push(source.slice(start, offset))
       continue
     }
     // Block comment
@@ -105,6 +107,7 @@ export function tokenize(source: string): LexResult {
         }
         advance()
       }
+      comments?.push(source.slice(start.offset, offset))
       if (!closed) {
         diagnostics.push({
           severity: 'error',

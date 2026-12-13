@@ -183,6 +183,7 @@ export function checkShader(ast: ShaderAst): CheckResult {
     readonly readsInputs?: Set<string>
     readonly readsParams?: Set<string>
     readonly readsOutputs?: Set<string>
+    readonly writtenHere?: ReadonlySet<string>
   }
 
   const outputMap = new Map<string, OutputFieldIr>()
@@ -219,7 +220,7 @@ export function checkShader(ast: ShaderAst): CheckResult {
         // Layer scope: outputs shadow inputs of the same name (live mutable channel state).
         const outIr = outputMap.get(name)
         if (outIr) {
-          if (scope.initializedOutputs && !scope.initializedOutputs.has(name)) {
+          if (scope.initializedOutputs && !scope.initializedOutputs.has(name) && !scope.writtenHere?.has(name)) {
             error(
               'E229',
               `output '${name}' is read before it is initialized`,
@@ -228,7 +229,7 @@ export function checkShader(ast: ShaderAst): CheckResult {
             )
             return null
           }
-          scope.readsOutputs?.add(name)
+          if (!scope.writtenHere?.has(name)) scope.readsOutputs?.add(name)
           return { kind: 'var', name, scope: 'output', type: outIr.type, span: expr.span }
         }
         const inIr = inputMap.get(name)
@@ -856,10 +857,10 @@ export function checkShader(ast: ShaderAst): CheckResult {
     readsParams: Set<string>,
     readsOutputs: Set<string>,
     writesOutputs: Set<string>,
-    initializedOutputs: Set<string>,
-    unconditionalWrites: Set<string> | null,
+    writtenHere: Set<string>,
   ): TypedLayerStmt[] => {
     const locals = new Map(outerLocals)
+    const scope: Scope = { mode: 'layer', locals, initializedOutputs: definitelyInitialized, readsInputs, readsParams, readsOutputs, writtenHere }
     const out: TypedLayerStmt[] = []
     for (const stmt of stmts) {
       if (stmt.kind === 'let') {
@@ -871,7 +872,7 @@ export function checkShader(ast: ShaderAst): CheckResult {
           error('E201', `local '${stmt.name.name}' cannot shadow shader field of the same name`, stmt.name.span)
           continue
         }
-        const init = checkExpr(stmt.init, { mode: 'layer', locals, initializedOutputs, readsInputs, readsParams, readsOutputs })
+        const init = checkExpr(stmt.init, scope)
         if (!init) continue
         const declTy = stmt.type ?? init.type
         if (stmt.type && !canAssign(stmt.type, init.type)) {
@@ -900,7 +901,7 @@ export function checkShader(ast: ShaderAst): CheckResult {
           }
           continue
         }
-        const val = checkExpr(stmt.value, { mode: 'layer', locals, initializedOutputs, readsInputs, readsParams, readsOutputs })
+        const val = checkExpr(stmt.value, scope)
         if (!val) continue
         if (!canAssign(targetOut.type, val.type)) {
           error(
@@ -916,18 +917,14 @@ export function checkShader(ast: ShaderAst): CheckResult {
           continue
         }
         writesOutputs.add(targetName)
-        if (unconditionalWrites) {
-          unconditionalWrites.add(targetName)
-          initializedOutputs.add(targetName)
-        }
+        writtenHere.add(targetName)
         out.push({ kind: 'assign', target: targetName, type: targetOut.type, value: val, span: stmt.span })
       } else {
-        const cond = checkExpr(stmt.cond, { mode: 'layer', locals, initializedOutputs, readsInputs, readsParams, readsOutputs })
+        const cond = checkExpr(stmt.cond, scope)
         if (cond && cond.type !== 'bool') {
           error('E217', `'when' condition must be 'bool', got '${cond.type}'`, stmt.cond.span)
         }
-        const branchInit = new Set(initializedOutputs)
-        const inner = checkLayerStmts(stmt.body, locals, readsInputs, readsParams, readsOutputs, writesOutputs, branchInit, null)
+        const inner = checkLayerStmts(stmt.body, locals, readsInputs, readsParams, readsOutputs, writesOutputs, new Set(writtenHere))
         if (cond && cond.type === 'bool') {
           out.push({ kind: 'when', cond, body: inner, span: stmt.span })
         }
@@ -946,7 +943,7 @@ export function checkShader(ast: ShaderAst): CheckResult {
     const readsParams = new Set<string>()
     const readsOutputs = new Set<string>()
     const writesOutputs = new Set<string>()
-    const unconditionalWrites = layer.guard ? null : new Set<string>()
+    const topLevelWrites = new Set<string>()
 
     let typedGuard: TypedExpr | null = null
     if (layer.guard) {
@@ -960,7 +957,6 @@ export function checkShader(ast: ShaderAst): CheckResult {
       }
     }
 
-    const layerInit = new Set(definitelyInitialized)
     const typedBody = checkLayerStmts(
       layer.body,
       new Map(),
@@ -968,12 +964,14 @@ export function checkShader(ast: ShaderAst): CheckResult {
       readsParams,
       readsOutputs,
       writesOutputs,
-      layerInit,
-      unconditionalWrites,
+      topLevelWrites,
     )
 
-    if (unconditionalWrites) {
-      for (const w of unconditionalWrites) definitelyInitialized.add(w)
+    // A skipped write passes through the value at layer entry. A top-level
+    // assignment kills that fallback only when the layer itself always runs.
+    for (const w of writesOutputs) {
+      if (layer.guard || !topLevelWrites.has(w)) readsOutputs.add(w)
+      else definitelyInitialized.add(w)
     }
 
     typedLayers.push({

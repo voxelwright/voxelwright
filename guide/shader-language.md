@@ -44,6 +44,37 @@ Two domain-independent example shaders live in `engine/shader/examples/`:
 1. **`body-coat.vxshader`** — expresses masked body paint tinting (`paint_tint`) and view-angle metallic colour flop (`view_flop`), matching `huskApplyPaintTint` and `huskMetallicFlop` in `engine/page/husk-materials.ts`.
 2. **`wet-surface.vxshader`** — expresses wet porous surface darkening (`wet_absorption`) and grazing sky sheen (`wet_sheen`) while strictly preserving dry areas and painted markings, using pure helper functions (`wet_coverage`, `grazing_curve`) and multi-channel outputs (`albedo`, `roughness`).
 
+## Editing a revision
+
+A masked assignment such as `layer bright when (mask > 0.5) { value = 1.0 }` depends on the old `value` wherever the mask is false. The graph connects the previous writer (or the matching input) to `bright`, including for nested `when` blocks. An unconditional constant assignment cuts that dependency.
+
+Use `openShaderEditor` from `engine/shader/index.ts` to edit a compiled source string. For example, on the body coat, protect the tint layer and change one expression in the other layer.
+
+```ts
+const editor = openShaderEditor(source, [{ kind: 'layer', name: 'paint_tint' }])
+if (editor.ok) {
+  const base = editor.current
+  const result = editor.apply({
+    base,
+    target: { kind: 'expression', layer: 'view_flop', name: 'grazing_color' },
+    replacement: 'albedo * (flop_color * color(1.15, 0.95, 0.80))',
+  })
+  if (result.ok) editor.undo(result.revision)
+  else console.log(formatDiagnostic(base.source, result.diagnostics[0]))
+}
+```
+
+Keep the revision object from selection time. Each successful edit gives all views one new `source`, `ir`, `graph` and `wgsl` from the same compilation. Applying or undoing against a different revision fails. Undo restores the exact previous object. An invalid edit leaves history untouched and reports locations in the current source.
+
+| Target | Replacement |
+|---|---|
+| `{ kind: 'param', name: 'flake_gain' }` | A default expression within the declared bounds |
+| `{ kind: 'expression', layer: 'view_flop', name: 'albedo' }` | The right side of a unique assignment or local binding, including inside nested guards |
+| `{ kind: 'guard', layer: 'paint_tint' }` | The existing layer condition |
+| `{ kind: 'layer', name: 'view_flop' }` | One complete layer with the same name |
+
+Supply just the replacement, without surrounding whitespace. Retain any comments inside it in order. Everything outside the selected span stays byte-identical. The optional list of protected targets locks their source regions, including against replacements of a containing layer. These locks protect text. Use pixel checks separately to verify the effect of changing upstream inputs.
+
 ## Authoring, running, and reviewing one change
 
 1. **Edit a single `param` or `layer`** in a `.vxshader` file (for example, adjusting `grazing_color` inside `layer view_flop` in `engine/shader/examples/body-coat.vxshader`).

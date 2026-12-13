@@ -14,6 +14,7 @@ Version 1, 2026-12-13 (#1527, vision #1525). Zero-dependency strict TypeScript c
 - `engine/shader/parser.ts` — recursive-descent parser for `shader`, `input`, `param`, `output`, `fn`, `layer ... [when ...]`, `when`, `let`, output assignment, `if ... then ... else ...`; rejects raw WGSL top-level declarations (`struct`, `var`, `override`, `E109`) and gives hints on raw WGSL types (`f32`, `vec3f`, `E103`).
 - `engine/shader/check.ts` — static type & semantic domain checker, definite-initialization checker, WGSL std140/storage layout planner (`computeStructLayout`), and dataflow graph builder (`toGraph`).
 - `engine/shader/emit-wgsl.ts` — deterministic single-exit WGSL emitter (`emitWgsl`), compute benchmark/parity wrapper (`emitComputeHarness`), and layout-driven CPU buffer packers (`packParams`, `packInputs`, `unpackOutputs`).
+- `engine/shader/compile.ts` — one compilation path for all views. `engine/shader/edit.ts` exposes `openShaderEditor(source, protectedTargets)`. Capture `editor.current` at selection time as the base for `apply({ base, target, replacement })` or `undo(base)`. Target a param default, named layer, guard or unique layer expression. Keep embedded comments in order and report failed edits against the unchanged source. See the shader language guide for examples.
 - `engine/shader/index.ts` — public API (`compileShader`, `formatDiagnostic`, packing & emission exports).
 - `engine/shader/examples/` — `body-coat.vxshader` (automotive paint tint + metallic flop), `wet-surface.vxshader` (non-car wet darkening + sheen preserving markings), and `regressions.ts` (`NEGATIVE_CASES` replay corpus).
 
@@ -25,6 +26,7 @@ Version 1, 2026-12-13 (#1527, vision #1525). Zero-dependency strict TypeScript c
    - `smoothstep(lo, hi, x)` rejects constant `lo >= hi` (`E209`) because WGSL `smoothstep` is undefined when `edge0 >= edge1`.
    - `if cond then a else b` lowers to WGSL `select(b, a, cond)`, eliminating the reversed-argument `select` footgun (`E219` redirects authors who write `select(...)`).
 2. **Cache-stable, single-exit WGSL:**
+   - A masked write implicitly reads the incoming channel. Track assignments along each path so a total overwrite cuts this edge and later local reads do not revive it.
    - Never embed volatile source line numbers inside emitted WGSL comments; keep `Span`s on `ShaderIr` and `ShaderGraph` so comment edits produce byte-identical WGSL.
    - Keep generated `fn` helpers and `<name>_eval` single-exit (one trailing `return`) to avoid WebKit Metal AGX multi-exit compile cliffs (`raw-webgpu`).
    - Disjoint emitter prefixes (`l_` locals, `a_` fn params, `fn_` helper functions, `out_` output vars) plus `_v` suffixing on struct fields colliding with WGSL reserved words and rejecting leading `__` (`E006`) prevent shadowing WGSL builtins (`dot`, `clamp`, `select`), types (`f32`, `vec3f`), or harness globals (`main`, `u_params`).
@@ -35,7 +37,7 @@ Version 1, 2026-12-13 (#1527, vision #1525). Zero-dependency strict TypeScript c
 ## Verified probes & measurements (Steam Deck, 2026-12-13)
 
 - **Checks:**
-  - Pure Node compiler + 20 negative/domain regressions + grammar probes + scoped-edit diff: `npm --prefix engine run check -- --only shader-compiler` (25/25 passing, ~0.1 s).
+  - Pure Node compiler + 20 negative/domain regressions + grammar probes + graph dependencies and revision edits: `npm --prefix engine run check -- --only shader-compiler` (37/37 passing, ~0.1 s).
   - Real WebGPU parity + broken control + scoped edit + non-default flop params + 5 WGSL grammar/namespace probes + paired timing: `node engine/test/shader-gpu-parity.mjs` (24/24 passing; acquires GPU turn lease via `engine/test/kit.mjs`).
 - **Hardware measured:** AMD Phoenix1 (`vendor=amd`, `architecture=rdna-3`, `fallback=false`, `timestampQuery=true`, Playwright Chromium 1.65 Vulkan).
 - **Parity:** `body-coat.vxshader` vs verbatim `HUSK_PBR_WGSL` (`huskApplyPaintTint` + `huskMetallicFlop`) across 5 parameter profiles × 1,152 surface combinations (5,760 GPU evaluations covering mask boundaries `0.499/0.5/0.501/0.575/0.65`, oblique angles, dark/light albedos, `refLum` fallback): max abs error `1.192e-7` (1 float32 ULP), unmasked (`paint_mask < 0.5`) drift `0`.
