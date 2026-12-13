@@ -16,6 +16,7 @@
 import { FAR, NEAR, shader, type V3 } from '../probe/gpu.ts'
 import type { View } from './march.ts'
 import { dtBlendAlpha } from './taa-config.ts'
+import { REACTIVE_FORMAT } from './taa.ts'
 
 /** Default froxel grid dimensions (width x height x depth slices). */
 export const DEFAULT_FROXEL_DIMS: readonly [number, number, number] = [160, 90, 64]
@@ -790,7 +791,7 @@ fn cs_discontinuity(@builtin(global_invocation_id) gid: vec3u) {
   return vec4f(uv * 2.0 - 1.0, 0.0, 1.0);
 }
 
-@fragment fn fs(@builtin(position) pos: vec4f) -> @location(0) vec4f {
+fn evalCompositeFog(pos: vec4f) -> vec4f {
   let depthDims = vec2f(textureDimensions(sceneDepth));
   let activeDims = select(depthDims, compView.viewport.xy, compView.viewport.x > 0.5 && compView.viewport.y > 0.5);
   let uv = pos.xy / max(activeDims, vec2f(1.0));
@@ -838,6 +839,24 @@ fn cs_discontinuity(@builtin(global_invocation_id) gid: vec3u) {
   }
   // Blended with srcFactor: 'one', dstFactor: 'src-alpha' -> dst = dst * fog.a + fog.rgb.
   return vec4f(fog.rgb, fog.a);
+}
+
+@fragment fn fs(@builtin(position) pos: vec4f) -> @location(0) vec4f {
+  return evalCompositeFog(pos);
+}
+
+struct FroxelReactOut {
+  @location(0) colour: vec4f,
+  @location(1) reactive: vec4f,
+}
+
+@fragment fn fs_react(@builtin(position) pos: vec4f) -> FroxelReactOut {
+  let fog = evalCompositeFog(pos);
+  let fogOpac = clamp(1.0 - fog.a, 0.0, 1.0);
+  let scatterL = dot(max(fog.rgb, vec3f(0.0)), vec3f(0.2126, 0.7152, 0.0722));
+  let beamReact = clamp(scatterL / (0.45 + scatterL), 0.0, 0.85);
+  let fogReact = clamp(max(fogOpac * fogOpac * 0.55, beamReact * 0.75), 0.0, 0.85);
+  return FroxelReactOut(fog, vec4f(fogReact, 0.0, 0.0, 1.0));
 }
 `
 
@@ -1039,6 +1058,8 @@ export interface FroxelFogApplyParams {
   view?: View
   /** Optional current-frame viewport aspect ratio paired with `view`. */
   aspect?: number
+  /** When true, prepares the 2-target composite pipeline outputting continuous TAA reactive weight at `@location(1)` (`r8unorm`, max-blended). */
+  withReactive?: boolean
   timestampWrites?: GPURenderPassTimestampWrites
 }
 
@@ -1231,26 +1252,39 @@ export async function createFroxelFog(
   })
 
   const compositePipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [compositeLayout] })
-  const compositePipelines = new Map<GPUTextureFormat, GPURenderPipeline>()
-  const compositeDesc = (format: GPUTextureFormat): GPURenderPipelineDescriptor => ({
-    label: `froxel-composite-${format}`,
+  const compositePipelines = new Map<string, GPURenderPipeline>()
+  const reactiveBlend: GPUBlendComponent = { srcFactor: 'one', dstFactor: 'one', operation: 'max' }
+  const compositeDesc = (format: GPUTextureFormat, withReactive = false): GPURenderPipelineDescriptor => ({
+    label: `froxel-composite-${format}${withReactive ? '-react' : ''}`,
     layout: compositePipelineLayout,
     vertex: { module: compositeModule, entryPoint: 'vs' },
     fragment: {
       module: compositeModule,
-      entryPoint: 'fs',
-      targets: [{
-        format,
-        blend: {
-          // Linear HDR blend: dst = dst * transmittance + inScatter (preserving dst alpha).
-          color: { srcFactor: 'one', dstFactor: 'src-alpha', operation: 'add' },
-          alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
-        },
-      }],
+      entryPoint: withReactive ? 'fs_react' : 'fs',
+      targets: withReactive
+        ? [
+            {
+              format,
+              blend: {
+                // Linear HDR blend: dst = dst * transmittance + inScatter (preserving dst alpha).
+                color: { srcFactor: 'one', dstFactor: 'src-alpha', operation: 'add' },
+                alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
+              },
+            },
+            { format: REACTIVE_FORMAT, blend: { color: reactiveBlend, alpha: reactiveBlend } },
+          ]
+        : [{
+            format,
+            blend: {
+              // Linear HDR blend: dst = dst * transmittance + inScatter (preserving dst alpha).
+              color: { srcFactor: 'one', dstFactor: 'src-alpha', operation: 'add' },
+              alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
+            },
+          }],
     },
   })
 
-  const [injectPipeline, integratePipeline, defaultComposite, rg11Composite] = await Promise.all([
+  const [injectPipeline, integratePipeline, defaultComposite, rg11Composite, defaultCompositeReact, rg11CompositeReact] = await Promise.all([
     device.createComputePipelineAsync({
       label: 'froxel-inject',
       layout: device.createPipelineLayout({ bindGroupLayouts: [injectLayout] }),
@@ -1261,19 +1295,26 @@ export async function createFroxelFog(
       layout: device.createPipelineLayout({ bindGroupLayouts: [integrateLayout] }),
       compute: { module: integrateModule, entryPoint: 'cs_integrate' },
     }),
-    device.createRenderPipelineAsync(compositeDesc('rgba16float')).catch(() => null),
+    device.createRenderPipelineAsync(compositeDesc('rgba16float', false)).catch(() => null),
     device.features?.has('rg11b10ufloat-renderable')
-      ? device.createRenderPipelineAsync(compositeDesc('rg11b10ufloat')).catch(() => null)
+      ? device.createRenderPipelineAsync(compositeDesc('rg11b10ufloat', false)).catch(() => null)
+      : Promise.resolve(null),
+    device.createRenderPipelineAsync(compositeDesc('rgba16float', true)).catch(() => null),
+    device.features?.has('rg11b10ufloat-renderable')
+      ? device.createRenderPipelineAsync(compositeDesc('rg11b10ufloat', true)).catch(() => null)
       : Promise.resolve(null),
   ])
   if (defaultComposite) compositePipelines.set('rgba16float', defaultComposite)
   if (rg11Composite) compositePipelines.set('rg11b10ufloat', rg11Composite)
+  if (defaultCompositeReact) compositePipelines.set('rgba16float:react', defaultCompositeReact)
+  if (rg11CompositeReact) compositePipelines.set('rg11b10ufloat:react', rg11CompositeReact)
 
-  const getCompositePipeline = (format: GPUTextureFormat): GPURenderPipeline => {
-    let pipe = compositePipelines.get(format)
+  const getCompositePipeline = (format: GPUTextureFormat, withReactive = false): GPURenderPipeline => {
+    const key = withReactive ? `${format}:react` : format
+    let pipe = compositePipelines.get(key)
     if (!pipe) {
-      pipe = device.createRenderPipeline(compositeDesc(format))
-      compositePipelines.set(format, pipe)
+      pipe = device.createRenderPipeline(compositeDesc(format, withReactive))
+      compositePipelines.set(key, pipe)
     }
     return pipe
   }
@@ -2160,7 +2201,7 @@ export async function createFroxelFog(
           ],
         })
       }
-      preparedCompositePipe = getCompositePipeline(params.format)
+      preparedCompositePipe = getCompositePipeline(params.format, Boolean(params.withReactive))
       return true
     },
 
@@ -2172,7 +2213,9 @@ export async function createFroxelFog(
     },
 
     apply(encoder, params) {
-      if (!self.prepareApply(encoder, params)) return
+      // Standalone `apply` opens a single color attachment pass; force color-only pipeline even if `withReactive` was set.
+      const colorOnlyParams = params.withReactive ? { ...params, withReactive: false } : params
+      if (!self.prepareApply(encoder, colorOnlyParams)) return
       const vw = params.viewportSize ? Math.max(1, params.viewportSize[0]) : 0
       const vh = params.viewportSize ? Math.max(1, params.viewportSize[1]) : 0
       const renderPass = encoder.beginRenderPass({

@@ -13,6 +13,7 @@ import { SmokeGrid, SMOKE_CELL_SIZE, SMOKE_GRID_SIZE, type SmokeBounds, type Sol
 import type { HeroHeat } from './hero-mesh.ts'
 import { createBillows, type Billows } from './billows.ts'
 import { ventFace } from './vent-face.ts'
+import { REACTIVE_FORMAT } from './taa.ts'
 
 export { SmokeGrid, SMOKE_CELL_SIZE, type SmokeBounds, type SolidBoxSampler, type SolidSampler }
 export type { Billows }
@@ -248,7 +249,12 @@ fn billowAt(uv: vec2f, drift: vec2f, seed: u32) -> f32 {
   let p3 = rot * 7.8 + warp * 1.9 - drift * 1.2;
   return w0 * 0.46 + cloud(p2, seed + 7u) * 0.35 + cloud(p3, seed + 19u) * 0.19;
 }
-@fragment fn fs(in: Out) -> @location(0) vec4f {
+struct PuffShade {
+  colour: vec4f,
+  reactive: f32,
+}
+
+fn evalPuffFs(in: Out) -> PuffShade {
   // Manual scene depth comparison + soft-particle fade (reads to.depth without depth-attachment conflict).
   let maxCoord = vec2i(max(i32(u.resX) - 1, 0), max(i32(u.resY) - 1, 0));
   let px = clamp(vec2i(in.pos.xy), vec2i(0), maxCoord);
@@ -288,7 +294,8 @@ fn billowAt(uv: vec2f, drift: vec2f, seed: u32) -> f32 {
     let coreCol = vec3f(6.4, 3.6, 0.95);
     let colour = mix(mix(tipCol, midCol, smoothstep(0.14, 0.54, temp)), coreCol, smoothstep(0.56, 0.94, temp));
     let flameFade = saturate((sceneLinearZ - fragLinearZ) / max(in.radius * 0.45, 0.5));
-    return vec4f(colour * (fireDensity * flameFade * u.flameGain), clamp((lickMask * 0.68 + ember * 0.35) * u.flameGain, 0.0, 0.84) * flameFade);
+    let flameReact = clamp((fireDensity * 0.95 + ember * 0.85) * flameFade * u.flameGain, 0.0, 0.96);
+    return PuffShade(vec4f(colour * (fireDensity * flameFade * u.flameGain), clamp((lickMask * 0.68 + ember * 0.35) * u.flameGain, 0.0, 0.84) * flameFade), flameReact);
   }
   // A puff is a sculpted curling billow lit with warm sunlight on its sunward folds, world sun-map
   // shadow reception, cool sky fill in shadowed undersides, and nearby local fire/lamp lights.
@@ -383,7 +390,21 @@ fn billowAt(uv: vec2f, drift: vec2f, seed: u32) -> f32 {
   // A covered puff emits in proportion to its optical thickness; dense stacks converge to flame colour.
   let additive = body * fade * softFade * (0.95 + pureJet * 0.85);
   let glow = flame * smoothstep(0.0, 0.22, heat) * (0.35 + billow * 1.15) * mix(additive, fireOpac, hasBody) * u.flameGain;
-  return vec4f(smoke * cover + glow, outAlpha);
+  let emitLuma = dot(max(glow, vec3f(0.0)), vec3f(0.2126, 0.7152, 0.0722));
+  let emitReact = clamp(emitLuma / (0.35 + emitLuma), 0.0, 0.95);
+  let smokeReact = clamp(outAlpha * 1.15, 0.0, 0.92);
+  let reactive = max(smokeReact, emitReact);
+  return PuffShade(vec4f(smoke * cover + glow, outAlpha), reactive);
+}
+
+struct PuffReactOut {
+  @location(0) colour: vec4f,
+  @location(1) reactive: vec4f,
+}
+@fragment fn fs(in: Out) -> @location(0) vec4f { return evalPuffFs(in).colour; }
+@fragment fn fs_react(in: Out) -> PuffReactOut {
+  let s = evalPuffFs(in);
+  return PuffReactOut(s.colour, vec4f(s.reactive, 0.0, 0.0, 1.0));
 }
 `
 
@@ -442,11 +463,13 @@ export interface Puffs {
   /** Current simulation clock in seconds. */
   readonly clock: number
   step(dt: number): void
+  /** True when the most recent `prepare()` drew billows/tongues into `reactiveView`. */
+  readonly billowsWroteReactive: boolean
   /** Uploads instance/uniform data and draws solid billows; returns true when billboard puffs are ready for `record(pass)`. */
-  prepare(encoder: GPUCommandEncoder, to: Target, view: View, velocityView?: GPUTextureView | null, temporal?: OverlayTemporal): boolean
-  /** Records prepared billboard puffs into an active colour-only render pass (viewport/scissor already set). */
-  record(pass: GPURenderPassEncoder): void
-  draw(encoder: GPUCommandEncoder, to: Target, view: View, velocityView?: GPUTextureView | null, temporal?: OverlayTemporal): void
+  prepare(encoder: GPUCommandEncoder, to: Target, view: View, velocityView?: GPUTextureView | null, temporal?: OverlayTemporal, reactiveView?: GPUTextureView | null, reactiveClear?: boolean): boolean
+  /** Records prepared billboard puffs into an active colour-only (or colour + reactive) render pass (viewport/scissor already set). */
+  record(pass: GPURenderPassEncoder, withReactive?: boolean): void
+  draw(encoder: GPUCommandEncoder, to: Target, view: View, velocityView?: GPUTextureView | null, temporal?: OverlayTemporal, reactiveView?: GPUTextureView | null, reactiveClear?: boolean): void
   /** Where the light comes from and how much of the day it is: smoke is lit by it. */
   light(sun: readonly number[], day: number): void
   /** Emits flickering warm firelight from active blasts, burning buildings, crash engine flames, and fireballs. */
@@ -477,20 +500,45 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
   })
   const layout = device.createPipelineLayout({ bindGroupLayouts: [ownLayout, worldLayout] })
   const blend: GPUBlendComponent = { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' }
+  const reactiveBlend: GPUBlendComponent = { srcFactor: 'one', dstFactor: 'one', operation: 'max' }
   let pipeline: GPURenderPipeline | null = null
+  let pipelineReact: GPURenderPipeline | null = null
+  let lastBillowsWroteReactive = false
   let warming: Promise<void> | null = null
   const warm = (): Promise<void> => {
-    if (pipeline) return billowsInst.warm?.() ?? Promise.resolve()
+    if (pipeline && pipelineReact) return billowsInst.warm?.() ?? Promise.resolve()
     return (warming ??= Promise.all([
-      shader(device, 'puffs', CODE).then((module) => device.createRenderPipelineAsync({
-        label: 'puffs', layout,
-        vertex: { module, entryPoint: 'vs', buffers: [{ arrayStride: EACH * 4, stepMode: 'instance', attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x4' }, { shaderLocation: 1, offset: 16, format: 'float32x4' }, { shaderLocation: 2, offset: 32, format: 'float32x4' }] }] },
-        fragment: { module, entryPoint: 'fs', targets: [{ format, blend: { color: blend, alpha: blend } }] },
-        primitive: { topology: 'triangle-strip', cullMode: 'none' },
-      })),
+      shader(device, 'puffs', CODE).then((module) => {
+        const vertex: GPUVertexState = {
+          module,
+          entryPoint: 'vs',
+          buffers: [{ arrayStride: EACH * 4, stepMode: 'instance', attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x4' }, { shaderLocation: 1, offset: 16, format: 'float32x4' }, { shaderLocation: 2, offset: 32, format: 'float32x4' }] }],
+        }
+        return Promise.all([
+          device.createRenderPipelineAsync({
+            label: 'puffs', layout,
+            vertex,
+            fragment: { module, entryPoint: 'fs', targets: [{ format, blend: { color: blend, alpha: blend } }] },
+            primitive: { topology: 'triangle-strip', cullMode: 'none' },
+          }),
+          device.createRenderPipelineAsync({
+            label: 'puffs-react', layout,
+            vertex,
+            fragment: {
+              module,
+              entryPoint: 'fs_react',
+              targets: [
+                { format, blend: { color: blend, alpha: blend } },
+                { format: REACTIVE_FORMAT, blend: { color: reactiveBlend, alpha: reactiveBlend } },
+              ],
+            },
+            primitive: { topology: 'triangle-strip', cullMode: 'none' },
+          }),
+        ])
+      }),
       billowsInst.warm?.() ?? Promise.resolve(),
     ]).then(
-      ([p]) => { pipeline = p },
+      ([[p, pr]]) => { pipeline = p; pipelineReact = pr },
       (e) => { warming = null; console.error('puffs pipeline failed', e) },
     ))
   }
@@ -1260,14 +1308,16 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
       }
       syncPuffs(billowsInst.clock, h > 0)
     },
-    prepare(encoder, to, view, velocityView = null, temporal) {
+    get billowsWroteReactive() { return lastBillowsWroteReactive },
+    prepare(encoder, to, view, velocityView = null, temporal, reactiveView = null, reactiveClear = false) {
       preparedCount = 0
+      lastBillowsWroteReactive = false
       if (dirty) syncPuffs(billowsInst.clock, false)
       lastEye[0] = view.eye[0]; lastEye[1] = view.eye[1]; lastEye[2] = view.eye[2]
       hasEye = true
       // Solid depth-tested explosion billows & close-range 3D flame tongues render before transparent puffs.
       if (billowsEnabled && billowsInst.hasWork(view.eye)) {
-        billowsInst.draw(encoder, to, view, sun, day, velocityView, temporal)
+        lastBillowsWroteReactive = billowsInst.draw(encoder, to, view, sun, day, velocityView, temporal, reactiveView, reactiveClear)
       }
       if (grid && grid.isInitialized && grid.activeCount > 0) {
         const cx = grid.originX + GRID_HALF, cy = grid.originY + GRID_HALF, cz = grid.originZ + GRID_HALF
@@ -1353,7 +1403,7 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
       }
 
       if (!n) return false
-      if (!pipeline) { void warm(); return false }
+      if (!pipeline || !pipelineReact) { void warm(); return false }
       const { group: wGroup, hasWorld } = worldFor()
       uF32[0] = view.eye[0] - ax; uF32[1] = view.eye[1] - ay; uF32[2] = view.eye[2] - az; uF32[3] = view.tanHalf
       uF32[4] = view.right[0]; uF32[5] = view.right[1]; uF32[6] = view.right[2]; uF32[7] = to.size[0] / to.size[1]
@@ -1367,23 +1417,29 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
       preparedCount = n
       return true
     },
-    record(pass) {
-      if (!preparedCount || !pipeline || !preparedOwnBind || !preparedWorldBind) return
-      pass.setPipeline(pipeline)
+    record(pass, withReactive = false) {
+      const pipe = withReactive ? pipelineReact : pipeline
+      if (!preparedCount || !pipe || !preparedOwnBind || !preparedWorldBind) return
+      pass.setPipeline(pipe)
       pass.setBindGroup(0, preparedOwnBind)
       pass.setBindGroup(1, preparedWorldBind)
       pass.setVertexBuffer(0, instances)
       pass.draw(4, preparedCount)
     },
-    draw(encoder, to, view, velocityView = null, temporal) {
-      if (!self.prepare(encoder, to, view, velocityView, temporal)) return
+    draw(encoder, to, view, velocityView = null, temporal, reactiveView = null, reactiveClear = false) {
+      if (!self.prepare(encoder, to, view, velocityView, temporal, reactiveView, reactiveClear)) return
+      const useReact = Boolean(reactiveView && pipelineReact)
       // No depthStencilAttachment: to.depth is bound as texture_depth_2d for soft-particle fade.
-      const pass = encoder.beginRenderPass({
-        colorAttachments: [{ view: to.color, loadOp: 'load', storeOp: 'store' }],
-      })
+      const colorAttachments: GPURenderPassColorAttachment[] = useReact
+        ? [
+            { view: to.color, loadOp: 'load', storeOp: 'store' },
+            { view: reactiveView!, loadOp: (reactiveClear && !lastBillowsWroteReactive) ? 'clear' : 'load', storeOp: 'store', clearValue: { r: 0, g: 0, b: 0, a: 0 } },
+          ]
+        : [{ view: to.color, loadOp: 'load', storeOp: 'store' }]
+      const pass = encoder.beginRenderPass({ colorAttachments })
       pass.setViewport(0, 0, to.size[0], to.size[1], 0, 1)
       pass.setScissorRect(0, 0, to.size[0], to.size[1])
-      self.record(pass)
+      self.record(pass, useReact)
       pass.end()
     },
   }

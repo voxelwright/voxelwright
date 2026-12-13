@@ -127,7 +127,7 @@ try {
       { min: [42, 0, -46], max: [54, 60, -34], albedo: [0.60, 0.50, 0.48], rough: 0.45, metal: 0.12 },
     ]
     const BOX_FLOATS = 12 // 3 x vec4f = 48 bytes per box
-    const sceneRaw = new ArrayBuffer(16 + SCENE_BOXES.length * BOX_FLOATS * 4)
+    const sceneRaw = new ArrayBuffer(16 + (SCENE_BOXES.length + 1) * BOX_FLOATS * 4)
     const sceneU32 = new Uint32Array(sceneRaw)
     const sceneF32 = new Float32Array(sceneRaw)
     sceneU32[0] = SCENE_BOXES.length
@@ -959,6 +959,67 @@ fn cs_bruteforce_ref(@builtin(global_invocation_id) gid: vec3u) {
     const restirSeamUniform = measureStep(edgeUniformOut.data)
     const restirSeamSplit = measureStep(edgeSplitOut.data)
 
+    // Test 1E (#1492): Scene-mode RGB specular chromaticity preservation on wet asphalt.
+    // Place a bright blue-cool overhead diffuse fill light + a saturated crimson grazing taillight at the mirror angle.
+    // Diffuse on the floor should stay cool-blue/neutral, while `specOutputTexture` must preserve crimson RGB hue (R >> B, G)
+    // instead of collapsing specular to a single scalar borrowed from the diffuse tint.
+    const specCam = makeCam([40, 12, 35], [40, 0, -25], W1 / H1)
+    {
+      const enc = device.createCommandEncoder()
+      renderGBuffer(enc, specCam, specCam, W1, H1)
+      device.queue.submit([enc.finish()])
+    }
+    await device.queue.onSubmittedWorkDone()
+    lightStore.beginFrame()
+    // Cool overhead diffuse fill (high N.L, far from mirror reflection angle)
+    lightStore.addPoint(40, 36, -22, 1200, 4200, 9500, 260)
+    // Saturated crimson taillight at grazing mirror reflection angle across the wet floor
+    lightStore.addPoint(40, 11, -82, 16000, 350, 350, 260)
+    lightStore.upload()
+    // Wet glossy asphalt material: roughness = 0.14 (36/255), metallic = 0, wetness = 0.90 (230/255), tag = 15.
+    const matWetSpec = makeSplitRgba8Tex(W1, [36, 0, 230, 15], [36, 0, 230, 15])
+    for (let f = 0; f < 10; f++) {
+      const enc = device.createCommandEncoder()
+      restirScene.dispatch(enc, {
+        depth: gDepthView,
+        normal: gNormView,
+        albedo: whiteAlb.view,
+        material: matWetSpec.view,
+        velocity: gVelView,
+        lightsBuffer: lightStore.lightsBuffer,
+        aliasBuffer: lightStore.aliasBuffer,
+        lightCount: lightStore.count,
+        occlusionBindGroup: occBg,
+        camera: specCam,
+        renderSize: [W1, H1],
+        wetness: 0.90,
+        enableTemporal: true,
+        enableSpatial: true,
+        reset: f === 0,
+        frameIndex: 340 + f,
+      })
+      device.queue.submit([enc.finish()])
+    }
+    await device.queue.onSubmittedWorkDone()
+    const specDiffOut = await readRgba16(restirScene.outputTexture, W1, H1)
+    const specRgbOut = await readRgba16(restirScene.specOutputTexture, W1, H1)
+    let specR = 0, specG = 0, specB = 0, diffR = 0, diffG = 0, diffB = 0, specPx = 0
+    for (let y = (H1 * 0.42) | 0; y < (H1 * 0.68) | 0; y++) {
+      for (let x = (W1 * 0.42) | 0; x < (W1 * 0.58) | 0; x++) {
+        const o = (y * W1 + x) * 4
+        specR += specRgbOut.data[o]
+        specG += specRgbOut.data[o + 1]
+        specB += specRgbOut.data[o + 2]
+        diffR += specDiffOut.data[o]
+        diffG += specDiffOut.data[o + 1]
+        diffB += specDiffOut.data[o + 2]
+        specPx++
+      }
+    }
+    const specMeanRgb = [specR / specPx, specG / specPx, specB / specPx]
+    const diffMeanRgb = [diffR / specPx, diffG / specPx, diffB / specPx]
+    matWetSpec.tex.destroy()
+
     whiteAlb.tex.destroy(); vividAlb.tex.destroy()
     matUniform.tex.destroy(); matSplitTag.tex.destroy()
     restirScene.destroy()
@@ -1181,6 +1242,241 @@ fn cs_bruteforce_ref(@builtin(global_invocation_id) gid: vec3u) {
     }
     const resetsAfter = restir.stats().resets
 
+    // ── Test 2D (#1492): Temporal visibility re-validation when an occluder newly blocks a reused light ──
+    // Accumulate 6 temporal frames of an unobstructed light shining onto the right-chamber floor,
+    // then insert a solid dividing shutter box between the light and the viewed floor patch without moving
+    // the camera, G-buffer, or light. Without temporal visibility re-validation, `rPrev` wins and leaks
+    // full radiance through the new wall; with re-validation, the occluded patch drops to ~0 immediately.
+    const occCam = makeCam([20, 26, 20], [20, 0, -40], W1 / H1)
+    lightStore.beginFrame()
+    lightStore.addPoint(95, 20, -40, 26000, 20000, 14000, 260)
+    lightStore.upload()
+    {
+      const enc = device.createCommandEncoder()
+      renderGBuffer(enc, occCam, occCam, W1, H1)
+      device.queue.submit([enc.finish()])
+    }
+    await device.queue.onSubmittedWorkDone()
+    for (let f = 0; f < 6; f++) {
+      const enc = device.createCommandEncoder()
+      restir.dispatch(enc, {
+        depth: gDepthView,
+        normal: gNormView,
+        albedo: gAlbView,
+        material: gMatView,
+        velocity: gVelView,
+        lightsBuffer: lightStore.lightsBuffer,
+        aliasBuffer: lightStore.aliasBuffer,
+        lightCount: lightStore.count,
+        occlusionBindGroup: occBg,
+        camera: occCam,
+        renderSize: [W1, H1],
+        enableTemporal: true,
+        enableSpatial: false,
+        reset: f === 0,
+        frameIndex: 620 + f,
+      })
+      device.queue.submit([enc.finish()])
+    }
+    await device.queue.onSubmittedWorkDone()
+    const tempVisBefore = await readRgba16(restir.outputTexture, W1, H1)
+    // Now drop a solid occluding wall at x in [58, 66], y in [0, 70], z in [-120, 40] blocking the light from the viewed patch.
+    sceneU32[0] = SCENE_BOXES.length + 1
+    {
+      const o = 4 + SCENE_BOXES.length * BOX_FLOATS
+      sceneF32[o + 0] = 58; sceneF32[o + 1] = 0; sceneF32[o + 2] = -120; sceneF32[o + 3] = 0.65
+      sceneF32[o + 4] = 66; sceneF32[o + 5] = 70; sceneF32[o + 6] = 40; sceneF32[o + 7] = 0.0
+      sceneF32[o + 8] = 0.5; sceneF32[o + 9] = 0.5; sceneF32[o + 10] = 0.5; sceneF32[o + 11] = 0
+    }
+    device.queue.writeBuffer(sceneBoxBuf, 0, sceneRaw)
+    {
+      const enc = device.createCommandEncoder()
+      restir.dispatch(enc, {
+        depth: gDepthView,
+        normal: gNormView,
+        albedo: gAlbView,
+        material: gMatView,
+        velocity: gVelView,
+        lightsBuffer: lightStore.lightsBuffer,
+        aliasBuffer: lightStore.aliasBuffer,
+        lightCount: lightStore.count,
+        occlusionBindGroup: occBg,
+        camera: occCam,
+        renderSize: [W1, H1],
+        enableTemporal: true,
+        enableSpatial: false,
+        reset: false,
+        frameIndex: 626,
+      })
+      device.queue.submit([enc.finish()])
+    }
+    await device.queue.onSubmittedWorkDone()
+    const tempVisAfter = await readRgba16(restir.outputTexture, W1, H1)
+    // Reopen the shutter (restore 5-box scene) and verify immediate recovery instead of 1/(1+prevM) lag (#1492).
+    sceneU32[0] = SCENE_BOXES.length
+    device.queue.writeBuffer(sceneBoxBuf, 0, sceneRaw)
+    {
+      const enc = device.createCommandEncoder()
+      restir.dispatch(enc, {
+        depth: gDepthView,
+        normal: gNormView,
+        albedo: gAlbView,
+        material: gMatView,
+        velocity: gVelView,
+        lightsBuffer: lightStore.lightsBuffer,
+        aliasBuffer: lightStore.aliasBuffer,
+        lightCount: lightStore.count,
+        occlusionBindGroup: occBg,
+        camera: occCam,
+        renderSize: [W1, H1],
+        enableTemporal: true,
+        enableSpatial: false,
+        reset: false,
+        frameIndex: 627,
+      })
+      device.queue.submit([enc.finish()])
+    }
+    await device.queue.onSubmittedWorkDone()
+    const tempVisReopen = await readRgba16(restir.outputTexture, W1, H1)
+
+    // Repeat shutter close + reopen in denoised scene mode (evalMode: 'scene', denoise: true),
+    // verifying BOTH denoised diffuse AND denoised specular drop immediately on occlusion and recover on reopen (#1492).
+    const restirSceneShutter = await createRestirDI(device, {
+      maxSize: [W1, H1],
+      initialCandidates: 16,
+      maxTemporalM: 20,
+      spatialNeighbors: 4,
+      spatialRadius: 18,
+      shadowBias: 0.15,
+      evalMode: 'scene',
+      denoise: true,
+      occlusionWgsl: OCCLUSION_WGSL,
+      occlusionBindGroupLayout: occBgl,
+    })
+    for (let f = 0; f < 6; f++) {
+      const enc = device.createCommandEncoder()
+      restirSceneShutter.dispatch(enc, {
+        depth: gDepthView,
+        normal: gNormView,
+        albedo: gAlbView,
+        material: gMatView,
+        velocity: gVelView,
+        lightsBuffer: lightStore.lightsBuffer,
+        aliasBuffer: lightStore.aliasBuffer,
+        lightCount: lightStore.count,
+        occlusionBindGroup: occBg,
+        camera: occCam,
+        renderSize: [W1, H1],
+        wetness: 0.65,
+        enableTemporal: true,
+        enableSpatial: false,
+        reset: f === 0,
+        frameIndex: 640 + f,
+      })
+      device.queue.submit([enc.finish()])
+    }
+    await device.queue.onSubmittedWorkDone()
+    const sceneShutterLitDiff = await readRgba16(restirSceneShutter.outputTexture, W1, H1)
+    const sceneShutterLitSpec = await readRgba16(restirSceneShutter.specOutputTexture, W1, H1)
+    // Close shutter
+    sceneU32[0] = SCENE_BOXES.length + 1
+    device.queue.writeBuffer(sceneBoxBuf, 0, sceneRaw)
+    {
+      const enc = device.createCommandEncoder()
+      restirSceneShutter.dispatch(enc, {
+        depth: gDepthView,
+        normal: gNormView,
+        albedo: gAlbView,
+        material: gMatView,
+        velocity: gVelView,
+        lightsBuffer: lightStore.lightsBuffer,
+        aliasBuffer: lightStore.aliasBuffer,
+        lightCount: lightStore.count,
+        occlusionBindGroup: occBg,
+        camera: occCam,
+        renderSize: [W1, H1],
+        wetness: 0.65,
+        enableTemporal: true,
+        enableSpatial: false,
+        reset: false,
+        frameIndex: 646,
+      })
+      device.queue.submit([enc.finish()])
+    }
+    await device.queue.onSubmittedWorkDone()
+    const sceneShutterClosedDiff = await readRgba16(restirSceneShutter.outputTexture, W1, H1)
+    const sceneShutterClosedSpec = await readRgba16(restirSceneShutter.specOutputTexture, W1, H1)
+    // Reopen shutter
+    sceneU32[0] = SCENE_BOXES.length
+    device.queue.writeBuffer(sceneBoxBuf, 0, sceneRaw)
+    {
+      const enc = device.createCommandEncoder()
+      restirSceneShutter.dispatch(enc, {
+        depth: gDepthView,
+        normal: gNormView,
+        albedo: gAlbView,
+        material: gMatView,
+        velocity: gVelView,
+        lightsBuffer: lightStore.lightsBuffer,
+        aliasBuffer: lightStore.aliasBuffer,
+        lightCount: lightStore.count,
+        occlusionBindGroup: occBg,
+        camera: occCam,
+        renderSize: [W1, H1],
+        wetness: 0.65,
+        enableTemporal: true,
+        enableSpatial: false,
+        reset: false,
+        frameIndex: 647,
+      })
+      device.queue.submit([enc.finish()])
+    }
+    await device.queue.onSubmittedWorkDone()
+    const sceneShutterReopenDiff = await readRgba16(restirSceneShutter.outputTexture, W1, H1)
+    const sceneShutterReopenSpec = await readRgba16(restirSceneShutter.specOutputTexture, W1, H1)
+    restirSceneShutter.destroy()
+
+    let tempVisLitSum = 0, tempVisOccSum = 0, tempVisReopenSum = 0, tempVisMaxBleed = 0, tempVisPx = 0
+    let sceneDiffLit = 0, sceneDiffClosed = 0, sceneDiffReopen = 0, sceneSpecLit = 0, sceneSpecClosed = 0, sceneSpecReopen = 0, sceneShutterPx = 0
+    for (let y = (H1 * 0.45) | 0; y < (H1 * 0.72) | 0; y++) {
+      for (let x = (W1 * 0.35) | 0; x < (W1 * 0.65) | 0; x++) {
+        const o = (y * W1 + x) * 4
+        const lBefore = tempVisBefore.data[o] * 0.2126 + tempVisBefore.data[o + 1] * 0.7152 + tempVisBefore.data[o + 2] * 0.0722
+        const lAfter = tempVisAfter.data[o] * 0.2126 + tempVisAfter.data[o + 1] * 0.7152 + tempVisAfter.data[o + 2] * 0.0722
+        const lReopen = tempVisReopen.data[o] * 0.2126 + tempVisReopen.data[o + 1] * 0.7152 + tempVisReopen.data[o + 2] * 0.0722
+        if (lBefore > 0.05) {
+          tempVisLitSum += lBefore
+          tempVisOccSum += lAfter
+          tempVisReopenSum += lReopen
+          if (lAfter > tempVisMaxBleed) tempVisMaxBleed = lAfter
+          tempVisPx++
+        }
+        const sLitD = sceneShutterLitDiff.data[o] * 0.2126 + sceneShutterLitDiff.data[o + 1] * 0.7152 + sceneShutterLitDiff.data[o + 2] * 0.0722
+        if (sLitD > 0.05) {
+          sceneDiffLit += sLitD
+          sceneDiffClosed += sceneShutterClosedDiff.data[o] * 0.2126 + sceneShutterClosedDiff.data[o + 1] * 0.7152 + sceneShutterClosedDiff.data[o + 2] * 0.0722
+          sceneDiffReopen += sceneShutterReopenDiff.data[o] * 0.2126 + sceneShutterReopenDiff.data[o + 1] * 0.7152 + sceneShutterReopenDiff.data[o + 2] * 0.0722
+          sceneSpecLit += sceneShutterLitSpec.data[o] * 0.2126 + sceneShutterLitSpec.data[o + 1] * 0.7152 + sceneShutterLitSpec.data[o + 2] * 0.0722
+          sceneSpecClosed += sceneShutterClosedSpec.data[o] * 0.2126 + sceneShutterClosedSpec.data[o + 1] * 0.7152 + sceneShutterClosedSpec.data[o + 2] * 0.0722
+          sceneSpecReopen += sceneShutterReopenSpec.data[o] * 0.2126 + sceneShutterReopenSpec.data[o + 1] * 0.7152 + sceneShutterReopenSpec.data[o + 2] * 0.0722
+          sceneShutterPx++
+        }
+      }
+    }
+    const tempVisLitMean = tempVisLitSum / Math.max(tempVisPx, 1)
+    const tempVisOccMean = tempVisOccSum / Math.max(tempVisPx, 1)
+    const tempVisReopenMean = tempVisReopenSum / Math.max(tempVisPx, 1)
+    const sceneShutter = {
+      nonFinite: sceneShutterLitDiff.nonFinite + sceneShutterLitSpec.nonFinite + sceneShutterClosedDiff.nonFinite + sceneShutterClosedSpec.nonFinite + sceneShutterReopenDiff.nonFinite + sceneShutterReopenSpec.nonFinite,
+      px: sceneShutterPx,
+      diffLit: sceneDiffLit / Math.max(sceneShutterPx, 1),
+      diffClosed: sceneDiffClosed / Math.max(sceneShutterPx, 1),
+      diffReopen: sceneDiffReopen / Math.max(sceneShutterPx, 1),
+      specLit: sceneSpecLit / Math.max(sceneShutterPx, 1),
+      specClosed: sceneSpecClosed / Math.max(sceneShutterPx, 1),
+      specReopen: sceneSpecReopen / Math.max(sceneShutterPx, 1),
+    }
+
     // ── Test 3: Dynamic Resolution (0.50x, 0.75x, 1.00x -> 0 reallocs) & GPU Timing ──
     // Repopulate 128 lights for realistic dynamic-res & GPU perf benchmarking.
     lightStore.beginFrame()
@@ -1367,6 +1663,9 @@ fn cs_bruteforce_ref(@builtin(global_invocation_id) gid: vec3u) {
         shadowEdgeX,
         restirSeamUniform,
         restirSeamSplit,
+        specNonFinite: specDiffOut.nonFinite + specRgbOut.nonFinite,
+        specMeanRgb,
+        diffMeanRgb,
       },
       test2: {
         penNonFinite: penOut.nonFinite,
@@ -1380,6 +1679,13 @@ fn cs_bruteforce_ref(@builtin(global_invocation_id) gid: vec3u) {
         resetNonFinite: resetOut.nonFinite,
         resetMaxVal,
         resetsDelta: resetsAfter - resetsBefore,
+        tempVisNonFinite: tempVisBefore.nonFinite + tempVisAfter.nonFinite + tempVisReopen.nonFinite,
+        tempVisPx,
+        tempVisLitMean,
+        tempVisOccMean,
+        tempVisReopenMean,
+        tempVisMaxBleed,
+        sceneShutter,
       },
       test3: {
         dynNonFinite,
@@ -1436,6 +1742,13 @@ fn cs_bruteforce_ref(@builtin(global_invocation_id) gid: vec3u) {
     t1d.shadowEdgeX > 0 && t1d.restirSeamSplit.jump > t1d.restirSeamUniform.jump && t1d.restirSeamSplit.dark <= t1d.restirSeamUniform.dark,
     `Test 1D material.a plane-ID denoise anti-bleed (x=${t1d.shadowEdgeX}): split step=${t1d.restirSeamSplit.jump.toFixed(4)} (dark=${t1d.restirSeamSplit.dark.toFixed(4)}) vs uniform=${t1d.restirSeamUniform.jump.toFixed(4)} (dark=${t1d.restirSeamUniform.dark.toFixed(4)})`,
   )
+  const specRG = t1d.specMeanRgb[0] / Math.max(t1d.specMeanRgb[1], 1e-5)
+  const specRB = t1d.specMeanRgb[0] / Math.max(t1d.specMeanRgb[2], 1e-5)
+  const diffRB = t1d.diffMeanRgb[0] / Math.max(t1d.diffMeanRgb[2], 1e-5)
+  check(
+    t1d.specNonFinite === 0 && t1d.specMeanRgb[0] > 0.05 && specRG > 3.0 && specRB > 2.5 && specRB > diffRB * 2.0,
+    `Test 1E scene-mode RGB specular chromaticity (#1492): spec=(${t1d.specMeanRgb.map((v) => v.toFixed(3)).join(',')}) [R/G=${specRG.toFixed(2)}, R/B=${specRB.toFixed(2)}] vs cool diff=(${t1d.diffMeanRgb.map((v) => v.toFixed(3)).join(',')}) [R/B=${diffRB.toFixed(2)}]`,
+  )
 
   // Test 2: Soft penumbra, moving lights + camera motion vectors, reset: true
   const t2 = result.test2
@@ -1450,6 +1763,17 @@ fn cs_bruteforce_ref(@builtin(global_invocation_id) gid: vec3u) {
   check(
     t2.resetNonFinite === 0 && t2.resetMaxVal === 0 && t2.resetsDelta === 1,
     `Test 2C reset: true clears temporal reservoirs immediately (maxVal=${t2.resetMaxVal}, resetsDelta=${t2.resetsDelta})`,
+  )
+  check(
+    t2.tempVisNonFinite === 0 && t2.tempVisPx > 1000 && t2.tempVisLitMean > 0.1 && t2.tempVisMaxBleed < 1e-3 && t2.tempVisReopenMean > t2.tempVisLitMean * 0.75,
+    `Test 2D physical temporal visibility shutter close+reopen (#1492): lit=${t2.tempVisLitMean.toFixed(3)} -> closed maxBleed=${t2.tempVisMaxBleed.toExponential(2)} (< 1e-3) -> reopen=${t2.tempVisReopenMean.toFixed(3)} (${((t2.tempVisReopenMean / Math.max(t2.tempVisLitMean, 1e-6)) * 100).toFixed(1)}%)`,
+  )
+  const ss = t2.sceneShutter
+  check(
+    ss.nonFinite === 0 && ss.px > 1000 && ss.diffLit > 0.1 && ss.specLit > 0.005
+      && ss.diffClosed < ss.diffLit * 0.02 && ss.specClosed < ss.specLit * 0.02
+      && ss.diffReopen > ss.diffLit * 0.75 && ss.specReopen > ss.specLit * 0.75,
+    `Test 2E denoised scene shutter close+reopen (#1492): diff ${ss.diffLit.toFixed(3)} -> ${ss.diffClosed.toFixed(4)} -> ${ss.diffReopen.toFixed(3)}; spec ${ss.specLit.toFixed(3)} -> ${ss.specClosed.toFixed(4)} -> ${ss.specReopen.toFixed(3)}`,
   )
 
   // Test 3: Dynamic resolution zero reallocs & GPU perf

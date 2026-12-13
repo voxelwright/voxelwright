@@ -49,6 +49,7 @@ try {
       depthToClusterZ,
       clusterZToDepth,
     } = await import('/page/lights-cluster.ts')
+    const { localPbrGgxWgsl } = await import('/page/march-shade-wgsl.ts')
 
     const gpu = await openGpu()
     const { device } = gpu
@@ -624,6 +625,91 @@ fn fs(vIn: VsOut) -> FragOut {
       setLightBudget(FULL_LIGHT_BUDGET)
     }
 
+    // ── Test 6 (#1492): White-furnace GGX multiscattering energy conservation & separated HDR ceiling ──
+    const pbrCheckWgsl = /* wgsl */ `
+${localPbrGgxWgsl('')}
+@group(0) @binding(0) var<storage, read_write> outVals: array<vec4f, 4>;
+
+// Integrate white-metal (metallic=1, albedo=1) evalLocalGgxBrdf over the upper hemisphere at normal incidence
+// (N = V = +Y) via stratified polar quadrature concentrated near the specular peak so smooth r=0.045 is exact.
+fn integrateWhiteFurnace(roughness: f32) -> f32 {
+  let N = vec3f(0.0, 1.0, 0.0);
+  let V = N;
+  let steps = 512u;
+  var sum = 0.0;
+  for (var i = 0u; i < steps; i++) {
+    let u0 = f32(i) / f32(steps);
+    let u1 = f32(i + 1u) / f32(steps);
+    // Cubic warp resolves smooth peaks (r=0.045 -> theta~0.002 rad) cleanly.
+    let t0 = u0 * u0 * u0 * (LOCAL_PBR_PI * 0.5);
+    let t1 = u1 * u1 * u1 * (LOCAL_PBR_PI * 0.5);
+    let th = 0.5 * (t0 + t1);
+    let dTh = t1 - t0;
+    let L = vec3f(sin(th), cos(th), 0.0);
+    let brdf = evalLocalGgxBrdf(N, V, L, vec3f(1.0), roughness, 1.0, 0.0);
+    // specFactor is scaled by PI (matching irradiance/PI); divide by PI to recover physical f_s * N.L,
+    // then integrate over dOmega = 2*PI * sin(th) dTh -> 2 * sin(th) * dTh * specFactor.r.
+    sum += (2.0 * sin(th) * dTh) * brdf.specFactor.r;
+  }
+  return sum;
+}
+
+@compute @workgroup_size(1)
+fn main() {
+  let wf0045 = integrateWhiteFurnace(0.045);
+  let wf0080 = integrateWhiteFurnace(0.08);
+  let wf0140 = integrateWhiteFurnace(0.14);
+  let wf0400 = integrateWhiteFurnace(0.40);
+  let wf0700 = integrateWhiteFurnace(0.70);
+  let wf0850 = integrateWhiteFurnace(0.85);
+  let wf1000 = integrateWhiteFurnace(1.00);
+  let compDiffOnly = compressLocalLightHdr(vec3f(8.0, 4.0, 2.0), vec3f(0.0));
+  let compSpecRed = compressLocalLightHdr(vec3f(0.0), vec3f(4.0, 0.2, 0.2));
+  outVals[0] = vec4f(wf0045, wf0080, wf0140, wf0400);
+  outVals[1] = vec4f(wf0700, wf0850, wf1000, 0.0);
+  outVals[2] = vec4f(compDiffOnly, 0.0);
+  outVals[3] = vec4f(compSpecRed, 0.0);
+}
+`
+    const pbrOutBuf = device.createBuffer({
+      size: 64,
+      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC,
+    })
+    const pbrReadBuf = device.createBuffer({
+      size: 64,
+      usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+    })
+    const pbrMod = await shader(device, 'lights-cluster-pbr-check', pbrCheckWgsl)
+    const pbrPipe = await device.createComputePipelineAsync({
+      layout: 'auto',
+      compute: { module: pbrMod, entryPoint: 'main' },
+    })
+    const pbrBg = device.createBindGroup({
+      layout: pbrPipe.getBindGroupLayout(0),
+      entries: [{ binding: 0, resource: { buffer: pbrOutBuf } }],
+    })
+    {
+      const enc = device.createCommandEncoder()
+      const cp = enc.beginComputePass()
+      cp.setPipeline(pbrPipe)
+      cp.setBindGroup(0, pbrBg)
+      cp.dispatchWorkgroups(1)
+      cp.end()
+      enc.copyBufferToBuffer(pbrOutBuf, 0, pbrReadBuf, 0, 64)
+      device.queue.submit([enc.finish()])
+      await pbrReadBuf.mapAsync(GPUMapMode.READ)
+    }
+    const pbrF32 = new Float32Array(pbrReadBuf.getMappedRange().slice(0))
+    pbrReadBuf.unmap()
+    pbrOutBuf.destroy()
+    pbrReadBuf.destroy()
+    const pbrStats = {
+      wf: [pbrF32[0], pbrF32[1], pbrF32[2], pbrF32[3], pbrF32[4], pbrF32[5], pbrF32[6]],
+      compDiffPeak: pbrF32[8],
+      compSpecRed: [pbrF32[12], pbrF32[13], pbrF32[14]],
+      allFinite: Array.from(pbrF32).every(Number.isFinite),
+    }
+
     clustered.destroy()
 
     return {
@@ -677,6 +763,7 @@ fn fs(vIn: VsOut) -> FragOut {
         cullGpuMaxMs,
       },
       test5: budgetStats,
+      test6: pbrStats,
     }
   })
 
@@ -741,6 +828,20 @@ fn fs(vIn: VsOut) -> FragOut {
   check(
     t5 !== null && t5.overflows === 0 && t5.maxAbsErr < 1e-4,
     `Test 5 lightsBudget dense overlap (16 street lights): overflows=${t5?.overflows}, maxPerCluster=${t5?.maxPerCluster}, maxAbsErr=${t5?.maxAbsErr.toExponential(2)} (< 1e-4)`,
+  )
+
+  // Test 6: White-furnace GGX multiscattering energy conservation & separated HDR ceiling (#1492)
+  const t6 = result.test6
+  const specHueRatio = t6.compSpecRed[0] / Math.max(t6.compSpecRed[1], 1e-6)
+  const wfMin = Math.min(...t6.wf)
+  const wfMax = Math.max(...t6.wf)
+  check(
+    t6.allFinite && wfMin > 0.90 && wfMax < 1.05,
+    `Test 6A white-furnace multiscattering GGX sweep r=[0.045..1.0] (#1492): [${t6.wf.map((v) => v.toFixed(3)).join(', ')}] (range ${wfMin.toFixed(3)}..${wfMax.toFixed(3)} in [0.90, 1.05])`,
+  )
+  check(
+    t6.compDiffPeak > 0.85 && t6.compDiffPeak < 1.20 && t6.compSpecRed[0] > 2.5 && Math.abs(specHueRatio - 20.0) < 1e-3,
+    `Test 6B separated local-light HDR ceiling (#1492): diffuse bound=${t6.compDiffPeak.toFixed(3)} (< 1.20), crimson spec=(${t6.compSpecRed.map((v) => v.toFixed(3)).join(',')}) [R=${t6.compSpecRed[0].toFixed(2)} > 1.69 bloom threshold, R/G=${specHueRatio.toFixed(2)}]`,
   )
 } catch (e) {
   failures.push(String(e))

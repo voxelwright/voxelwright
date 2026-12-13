@@ -572,8 +572,169 @@ struct ClusterCell {
 }
 `
 
+/**
+ * Shared energy-conserving GGX + multiscattering local-light BRDF, unified attenuation, dual-lobe
+ * spot cone, and separated diffuse/specular HDR soft-shoulder compression (#1492).
+ *
+ * Parameterized by `prefix` so `CLUSTER_LIGHTS_WGSL` / `restir.ts` (`prefix = ''`) and `lights.ts`
+ * `localLightsEval()` (`prefix = 'll_'`) share one single source of truth without WGSL symbol
+ * collisions when combined in the same shader module (`march-shade.ts`, `lights-cluster-live.mjs`).
+ *
+ * Light scale matches `shadePbrAo` (`march.ts`): irradiance/PI units so diffuse uses `kD * diffPow`
+ * and specular uses `F * (D * Vis) * PI * specEnergy * msComp * ndl`, with highlight soft-shoulder
+ * limiting kept strictly outside the BRDF in `compressLocalLightHdr`.
+ */
+export function localPbrGgxWgsl(prefix = ''): string {
+  const p = prefix
+  return /* wgsl */ `
+const ${p}LOCAL_PBR_PI: f32 = 3.14159265359;
+
+// Analytic Turquin multiscattering energy compensation fitted directly to height-correlated Smith GGX
+// directional albedo E_ss(NdotV, roughness) across r in [0.045, 1.0], NdotV in [0.1, 1.0] (max white-furnace
+// error 4.1%, zero LUT). Returns 1 + f0 * k_ms where k_ms = max(0, (1 - E_ss) / E_ss).
+fn ${p}ggxMultiScatterComp(NdotV: f32, roughness: f32, f0: vec3f) -> vec3f {
+  let r = clamp(roughness, 0.045, 1.0);
+  let a = r * r;
+  let a2 = a * a;
+  let m = clamp(NdotV, 0.05, 1.0);
+  let m2 = m * m;
+  let om = 1.0 - m;
+  let kms = max(0.0,
+    -0.20457 * a
+    - 0.06374 * a2
+    + 2.46716 * a * m
+    + 0.80472 * a2 * m
+    - 2.69148 * a * m2
+    + 1.91704 * a2 * m2
+    + 0.36474 * r * om * om * om);
+  return vec3f(1.0) + f0 * kms;
+}
+
+// Unified wet-asphalt / focused-beam specular boost shared across uniform, clustered, and ReSTIR paths (#1492).
+fn ${p}localLightSpecBoost(focus: f32) -> f32 {
+  return mix(1.0, 1.25, clamp(focus, 0.0, 1.0));
+}
+
+// Unified smooth windowed inverse-square attenuation matching lights.ts dHalf^2 radiance calibration:
+//   att = saturate(1 - (d / range)^4)^2 / (max(dHalf, 1)^2 + d^2)
+fn ${p}localLightAttenuation(d2: f32, r2: f32, dHalf: f32) -> f32 {
+  let norm2 = d2 / max(r2, 1e-4);
+  if (norm2 >= 1.0) { return 0.0; }
+  let win = 1.0 - norm2 * norm2;
+  let dh = max(dHalf, 1.0);
+  return (win * win) / (dh * dh + d2);
+}
+
+// Unified smooth dual-lobe spotlight cone (focus = 0 smooth cone, focus = 1 automotive dual-lobe headlight).
+fn ${p}localLightSpot(L: vec3f, spotDir: vec3f, cosOuter: f32, cosInner: f32, focus: f32) -> f32 {
+  if (cosOuter <= -1.5) { return 1.0; }
+  let cosA = dot(-L, spotDir);
+  if (cosA <= cosOuter) { return 0.0; }
+  let u = clamp((cosA - cosOuter) / max(cosInner - cosOuter, 0.001), 0.0, 1.0);
+  let cone = u * u * (3.0 - 2.0 * u);
+  return mix(cone, cone * (0.38 + 0.62 * cone * cone), focus);
+}
+
+struct ${p}LocalGgxBrdf {
+  // Albedo-demodulated diffuse transfer factor (multiply by albedo * rad).
+  diffFactor: vec3f,
+  // Full RGB specular + optional clearcoat transfer factor (multiply by rad).
+  specFactor: vec3f,
+  // Half-vector dot product N.H for wetLightSheen reuse.
+  ndh: f32,
+}
+
+// Energy-conserving Trowbridge-Reitz GGX + height-correlated Smith visibility + Schlick Fresnel
+// + analytic multiscattering compensation, aligned to shadePbrAo's light scale (#1492; single-exit for Metal).
+fn ${p}evalLocalGgxBrdf(
+  N: vec3f,
+  V: vec3f,
+  L: vec3f,
+  albedo: vec3f,
+  roughness: f32,
+  metallic: f32,
+  clearcoat: f32,
+) -> ${p}LocalGgxBrdf {
+  var diffF = vec3f(0.0);
+  var specF = vec3f(0.0);
+  var ndhOut = 0.0;
+  let ndlRaw = dot(N, L);
+  if (ndlRaw > -0.04) {
+    let ndl = max(ndlRaw, 0.0);
+    // Grazing retro-scatter exponent (0.72) preserves calibrated low-mounted headlight pools on flat asphalt.
+    let diffPow = pow(ndl, 0.72);
+    let m = clamp(metallic, 0.0, 1.0);
+    let r = clamp(roughness, 0.045, 1.0);
+    let specEnergy = mix(1.0 - 0.78 * r * r, 1.0, m);
+    if (ndl <= 0.0) {
+      diffF = vec3f((1.0 - m) * diffPow);
+    } else {
+      let ndv = max(dot(N, V), 1e-3);
+      let hRaw = L + V;
+      let hLen2 = dot(hRaw, hRaw);
+      let H = select(N, hRaw * inverseSqrt(max(hLen2, 1e-10)), hLen2 > 1e-10);
+      let ndh = max(dot(N, H), 0.0);
+      let vdh = max(dot(V, H), 0.0);
+      ndhOut = ndh;
+
+      let a = r * r;
+      let a2 = a * a;
+      let dDen = ndh * ndh * (a2 - 1.0) + 1.0;
+      let D = a2 / max(${p}LOCAL_PBR_PI * dDen * dDen, 1e-12);
+      let gv = ndl * sqrt(ndv * ndv * (1.0 - a2) + a2);
+      let gl = ndv * sqrt(ndl * ndl * (1.0 - a2) + a2);
+      let Vis = 0.5 / max(gv + gl, 1e-7);
+      let dv = min(D * Vis, 1e6);
+
+      let f0 = mix(vec3f(0.04), albedo, m);
+      let omV = 1.0 - vdh;
+      let omV2 = omV * omV;
+      let omV5 = omV2 * omV2 * omV;
+      let F = f0 + (vec3f(1.0) - f0) * omV5;
+      let kD = (vec3f(1.0) - F * specEnergy) * (1.0 - m);
+      let msComp = ${p}ggxMultiScatterComp(ndv, r, f0);
+      diffF = kD * diffPow;
+      specF = F * (dv * ${p}LOCAL_PBR_PI * specEnergy * ndl) * msComp;
+
+      if (clearcoat > 0.05) {
+        // Automotive clearcoat GGX lobe (roughness 0.08, dielectric F0 = 0.04).
+        let ac2 = 0.00004096;
+        let cdDen = ndh * ndh * (ac2 - 1.0) + 1.0;
+        let cD = ac2 / max(${p}LOCAL_PBR_PI * cdDen * cdDen, 1e-12);
+        let cGv = ndl * sqrt(ndv * ndv * (1.0 - ac2) + ac2);
+        let cGl = ndv * sqrt(ndl * ndl * (1.0 - ac2) + ac2);
+        let cVis = 0.5 / max(cGv + cGl, 1e-7);
+        let cDv = min(cD * cVis, 1e6);
+        let cF = 0.04 + 0.96 * omV5;
+        specF += vec3f(cF * cDv * ${p}LOCAL_PBR_PI * ndl * clearcoat * 0.55);
+      }
+    }
+  }
+  return ${p}LocalGgxBrdf(diffF, specF, ndhOut);
+}
+
+// Separated diffuse & specular HDR soft-shoulder compression (#1492):
+//   - Replaces the old 0.645 hard ceiling (rawSum / (1 + max(peak - 0.12, 0) * 1.55)) that crushed
+//     headlight/taillight/neon speculars far below the night bloom threshold (1.10 / 0.65 = 1.69 linear).
+//   - Diffuse stays lossless up to 0.26 linear and rolls off gently toward 1.14 linear (~1.8x the old
+//     ceiling) so warm streetlamp pools stand out while pale walls and white car doors stay below lit windows.
+//   - Specular stays lossless up to 1.80 linear and rolls off softly toward 7.14 linear so colored
+//     taillight, emergency-light, headlight, and neon reflections drive crisp wet-asphalt sheen & HDR bloom.
+fn ${p}compressLocalLightHdr(diffRgb: vec3f, specRgb: vec3f) -> vec3f {
+  let d = max(diffRgb, vec3f(0.0));
+  let s = max(specRgb, vec3f(0.0));
+  let dPeak = max(d.r, max(d.g, d.b));
+  let sPeak = max(s.r, max(s.g, s.b));
+  let dOut = d / (1.0 + max(dPeak - 0.26, 0.0) * 0.88);
+  let sOut = s / (1.0 + max(sPeak - 1.80, 0.0) * 0.14);
+  return dOut + sOut;
+}
+`
+}
+
 export const CLUSTER_LIGHTS_WGSL = /* wgsl */ `
 ${CLUSTER_SHARED_STRUCTS_WGSL}
+${localPbrGgxWgsl('')}
 
 const CLUSTER_PI: f32 = 3.14159265359;
 const CLUSTER_INV_PI: f32 = 0.31830988618;
@@ -609,8 +770,8 @@ fn clusterIndexFor(uv: vec2f, linearDepth: f32) -> u32 {
   return (c.z * clusterParams.dims.y + c.y) * clusterParams.dims.x + c.x;
 }
 
-// Single-light energy-conserving GGX + Schlick Fresnel + smooth distance windowing:
-//   att = pow(saturate(1 - (d/r)^4), 2) / (d^2 + 1)
+// Single-light energy-conserving multiscattering GGX + Schlick Fresnel + unified distance windowing:
+//   att = pow(saturate(1 - (d/r)^4), 2) / (max(dHalf, 1)^2 + d^2)
 fn evalClusterLightGGX(
   light: ClusterLight,
   worldPos: vec3f,
@@ -631,20 +792,10 @@ fn evalClusterLightGGX(
   let NdotL = max(dot(N, L), 0.0);
   if (NdotL <= 0.0) { return vec3f(0.0); }
 
-  var spot = 1.0;
-  let cosOuter = light.colorType.w;
-  if (cosOuter > -1.5) {
-    let cosAngle = dot(-L, light.dirInner.xyz);
-    if (cosAngle <= cosOuter) { return vec3f(0.0); }
-    let cosInner = max(light.dirInner.w, cosOuter + 1e-4);
-    let t = clamp((cosAngle - cosOuter) / (cosInner - cosOuter), 0.0, 1.0);
-    spot = t * t * (3.0 - 2.0 * t);
-  }
+  let spot = localLightSpot(L, light.dirInner.xyz, light.colorType.w, light.dirInner.w, light.extra.w);
+  if (spot <= 0.0) { return vec3f(0.0); }
 
-  // Smooth windowed inverse-square falloff: pow(saturate(1 - (d/r)^4), 2) / (d^2 + 1)
-  let norm2 = d2 / r2;
-  let win = clamp(1.0 - norm2 * norm2, 0.0, 1.0);
-  let att = (win * win) / (d2 + 1.0);
+  let att = localLightAttenuation(d2, r2, light.extra.x);
 
   let NdotV = max(dot(N, V), 1e-4);
   let hRaw = L + V;
@@ -659,24 +810,25 @@ fn evalClusterLightGGX(
 
   // Trowbridge-Reitz GGX normal distribution
   let denomD = NdotH * NdotH * (a2 - 1.0) + 1.0;
-  let D = a2 / max(CLUSTER_PI * denomD * denomD, 1e-7);
+  let D = a2 / max(CLUSTER_PI * denomD * denomD, 1e-12);
 
   // Height-correlated Smith-GGX visibility (G / (4 * NdotV * NdotL))
   let visV = NdotL * sqrt(NdotV * NdotV * (1.0 - a2) + a2);
   let visL = NdotV * sqrt(NdotL * NdotL * (1.0 - a2) + a2);
-  let Vis = 0.5 / max(visV + visL, 1e-5);
+  let Vis = 0.5 / max(visV + visL, 1e-7);
 
-  // Schlick Fresnel with dielectric F0 = 0.04
+  // Schlick Fresnel with dielectric F0 = 0.04 + analytic multiscattering compensation
   let m = clamp(metallic, 0.0, 1.0);
   let f0 = mix(vec3f(0.04), albedo, m);
   let oneMinusVH = 1.0 - VdotH;
   let f2 = oneMinusVH * oneMinusVH;
   let F = f0 + (vec3f(1.0) - f0) * (f2 * f2 * oneMinusVH);
+  let msComp = ggxMultiScatterComp(NdotV, r, f0);
 
-  // Energy-conserving Lambertian diffuse + microfacet specular
+  // Energy-conserving Lambertian diffuse + multiscattering microfacet specular
   let kD = (vec3f(1.0) - F) * (1.0 - m);
   let diffuse = kD * albedo * CLUSTER_INV_PI;
-  let specular = (D * Vis) * F;
+  let specular = (D * Vis) * F * msComp;
 
   let radiance = light.colorType.rgb * (att * spot);
   return (diffuse + specular) * radiance * NdotL;

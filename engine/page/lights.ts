@@ -34,6 +34,7 @@ import {
   clusterLightsBindings,
   clusterZToDepth,
   depthToClusterZ,
+  localPbrGgxWgsl,
 } from './march-shade-wgsl.ts'
 import type {
   ClusterCameraParams,
@@ -251,6 +252,8 @@ struct LocalLights {
  * caller must also include `NIGHT_SURFACE_WGSL` (march-shade.ts does).
  */
 export const localLightsEval = (opts: { withOcclusion?: boolean; withWet?: boolean } = {}) => /* wgsl */ `
+${localPbrGgxWgsl('ll_')}
+
 fn localLightMask(p: vec3f) -> vec2u {
   let gxy = vec2i(floor((p.xz - localLights.grid.xy) * localLights.grid.z));
   if (gxy.x < 0 || gxy.x >= ${GRID_DIM} || gxy.y < 0 || gxy.y >= ${GRID_DIM}) { return vec2u(0u, 0u); }
@@ -260,20 +263,16 @@ fn localLightMask(p: vec3f) -> vec2u {
 }
 
 // Evaluates all local lights (vehicles, spinning LiDAR domes, traffic signals, depots, fire, portals, street lamps)
-// overlapping the spatial tile containing anchor-relative point \`p\`.
-// \`clearcoat\`: 0 for matte world/people, 1 for glossy car paint (adds sharp Blinn-Phong + Fresnel clearcoat sheen).
+// overlapping the spatial tile containing anchor-relative point \`p\`, using shared energy-conserving GGX + clearcoat
+// PBR and separated diffuse/specular HDR compression (#1492).
+// \`clearcoat\`: 0 for matte world/people, 1 for glossy car paint (adds sharp GGX clearcoat lobe).
 // \`wetGround\`: 0..1 on horizontal asphalt/paving in rain (adds shimmering specular road reflections).
 fn evalLocalLights(p: vec3f, n: vec3f, rd: vec3f, albedo: vec3f, rough: f32, clearcoat: f32, wetGround: f32${opts.withOcclusion ? ', allowOcc: bool, hitDist: f32' : ''}) -> vec3f {
   if (localLights.info.x == 0u) { return vec3f(0.0); }
   let masks = localLightMask(p);
   if ((masks.x | masks.y) == 0u) { return vec3f(0.0); }
   let quality = localLights.info.y;
-  let omv = 1.0 - clamp(dot(-rd, n), 0.0, 1.0);
-  let omv2 = omv * omv;
-  let coatFres = (0.35 + 0.85 * (0.06 + 0.94 * (omv2 * omv2))) * clearcoat;
-  let smoothness = max(1.0 - rough, 0.0);
-  let shininess = mix(8.0, 64.0, smoothness);
-  let specScale = smoothness * smoothness * 0.38;
+  let V = -rd;
   ${opts.withOcclusion ? 'let occOn = LOCAL_OCCLUDE && allowOcc && hitDist < 600.0 && (localLights.info.z & 1u) != 0u;' : ''}
   var diffSum = vec3f(0.0);
   var specSum = vec3f(0.0);
@@ -290,8 +289,8 @@ fn evalLocalLights(p: vec3f, n: vec3f, rd: vec3f, albedo: vec3f, rough: f32, cle
       let toL = l.posRange.xyz - p;
       let d2 = dot(toL, toL);
       let norm2 = d2 * l.posRange.w;
-      if (norm2 >= 1.0) { continue; }
-      let invD = inverseSqrt(max(d2, 4.0));
+      if (norm2 >= 1.0 || d2 <= 1e-6) { continue; }
+      let invD = inverseSqrt(d2);
       let L = toL * invD;
       var spot = 1.0;
       if (l.dirCone.w > -1.5) {
@@ -307,50 +306,29 @@ fn evalLocalLights(p: vec3f, n: vec3f, rd: vec3f, albedo: vec3f, rough: f32, cle
       let att = (win * win) / (1.0 + d2 * l.shape.x);
       let ndl = dot(n, L);
       if (ndl <= -0.04) { continue; }
-      // Slight grazing retro-scatter exponent (0.72) so headlights 0.75 m above flat asphalt realistically light
-      // aggregate road texture and crosswalk paint 10-30 m ahead while back-facing surfaces remain cleanly unlit.
-      let diff = pow(max(ndl, 0.0), 0.72);
       var rad = l.colSpot.rgb * (att * spot);
-      ${opts.withOcclusion ? `if (occOn && l.shape.z > 0.5 && (abs(n.y) < 0.5 || d2 > 10000.0) && d2 > 900.0 && (rad.r + rad.g + rad.b) * max(diff, 0.12) > 0.10) {
+      ${opts.withOcclusion ? `if (occOn && l.shape.z > 0.5 && (abs(n.y) < 0.5 || d2 > 10000.0) && d2 > 900.0 && (rad.r + rad.g + rad.b) * max(pow(max(ndl, 0.0), 0.72), 0.12) > 0.10) {
         let vis = worldClear(p, n, l.posRange.xyz);
         if (vis <= 0.01) { continue; }
         rad *= vis;
       }` : ''}
-      diffSum += albedo * rad * diff;
-      // Specular & clearcoat reflections on Medium/High: car paint, wet asphalt, metallic rims, leather.
-      if (quality >= 1u && ndl > 0.0) {
-        let hRaw = L - rd;
-        let hLen2 = dot(hRaw, hRaw);
-        let hv = select(vec3f(0.0), hRaw * inverseSqrt(max(hLen2, 1e-10)), hLen2 > 1e-10);
-        let ndh = max(dot(n, hv), 0.0);
-        if (clearcoat > 0.05) {
-          let n2 = ndh * ndh;
-          let n4 = n2 * n2;
-          let n8 = n4 * n4;
-          let n16 = n8 * n8;
-          let n32 = n16 * n16;
-          let n64 = n32 * n32;
-          let sharp = (n64 * n32) * 0.55 + (n16 * n4) * 0.09;
-          specSum += rad * sharp * coatFres * l.shape.w;
-        } else {
-          let spec = pow(ndh, shininess) * specScale;
-          diffSum += rad * spec * l.shape.w;
+      if (quality >= 1u) {
+        let brdf = ll_evalLocalGgxBrdf(n, V, L, albedo, rough, 0.0, clearcoat);
+        diffSum += albedo * rad * brdf.diffFactor;
+        if (ndl > 0.0) {
+          let specBoost = ll_localLightSpecBoost(l.shape.y);
+          specSum += rad * (brdf.specFactor * specBoost);
+          ${opts.withWet ? `if (wet > 0.02) {
+            // Elongated wet-asphalt reflection streak toward the eye for car lights, signals, and street lamps.
+            specSum += rad * (wetLightSheen(back, side, L, brdf.ndh, wet) * specBoost);
+          }` : ''}
         }
-        ${opts.withWet ? `if (wet > 0.02) {
-          // Elongated wet-asphalt reflection streak toward the eye for car lights, signals, and street lamps.
-          specSum += rad * (wetLightSheen(back, side, L, ndh, wet) * l.shape.w);
-        }` : ''}
+      } else {
+        diffSum += albedo * rad * pow(max(ndl, 0.0), 0.72);
       }
     }
   }
-  // Separate diffuse and specular shoulders: diffuse compresses overlapping close-range beams on bright paint
-  // above 0.12 linear (keeping dark asphalt & taillight pools lossless), while clearcoat/specular glints preserve
-  // crisp streetlamp & headlight highlights up to 0.65 linear before gentle compression.
-  let diffPeak = max(diffSum.r, max(diffSum.g, diffSum.b));
-  let specPeak = max(specSum.r, max(specSum.g, specSum.b));
-  let diffOut = diffSum / (1.0 + max(diffPeak - 0.12, 0.0) * 1.55);
-  let specOut = specSum / (1.0 + max(specPeak - 0.65, 0.0) * 0.55);
-  return diffOut + specOut;
+  return ll_compressLocalLightHdr(diffSum, specSum);
 }
 `
 
