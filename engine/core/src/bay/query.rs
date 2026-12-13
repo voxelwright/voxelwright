@@ -1970,6 +1970,36 @@ pub fn kind_single(x: i32, y: i32, z: i32) -> Kind {
     kind_single_pack(px, py, pz)
 }
 
+/// Evaluates a cache-missed single-cell kind query after `in_tunnel`, `solid_cache`, and `fast_solid_check`
+/// have already been checked, and caches the resulting column bounds when safe (#73, #1595).
+fn kind_single_miss(x: i32, y: i32, z: i32, in_tunnel: bool, epoch: u32, idx: usize) -> Kind {
+    STATE.with(|st| state_with_ref(&st.packs, |packs| {
+        let (c, skipped_kerbs) = column_for_min_y(packs, x, z, 1, Some(y));
+        if !skipped_kerbs && !in_tunnel && c.hero_n == 0 {
+            let max_fix = c.fixtures.iter().map(|f| f.high).max().unwrap_or(i32::MIN);
+            let (base_ceil, col_top) = match c.what {
+                What::Open => (c.fixtures.iter().map(|f| f.low).min().unwrap_or(i32::MAX), c.g + c.kerb),
+                What::By(_, _, roof, _, Some(t)) => (i32::MIN, t.top().max(roof + 4).max(c.g + c.kerb)),
+                What::In(_, _, roof, ..) | What::By(_, _, roof, ..) | What::Mass(roof, ..) => (i32::MIN, (roof + 4).max(c.g + c.kerb)),
+                What::Crown { top, trunk, .. } => (i32::MIN, crown_top(top, trunk).max(c.g + c.kerb)),
+                What::Palm(PalmColumn { top, .. }) => (i32::MIN, top.max(c.g + c.kerb)),
+            };
+            // On elevated bridge columns, keep `ceil = i32::MIN` so queries below the deck never bypass
+            // bridge/pier checks, while still caching `air_above` so rays marching in open air over
+            // the Bay Bridge and viaducts resolve in O(1) without rebuilding the column (#1595).
+            let (ceil, air_above) = if c.bridges.is_empty() {
+                (base_ceil, col_top.max(max_fix))
+            } else {
+                (i32::MIN, col_top.max(max_fix).max(c.bridges.max_y(c.g)))
+            };
+            STATE.with(|st| state_with_mut(&st.solid_cache, |cache| {
+                cache[idx] = SolidEntry { x, z, epoch, top: c.g + c.kerb, g: c.g, ground: c.ground, ceil, air_above };
+            }));
+        }
+        kind_at(&c, x, y, z, 1)
+    }))
+}
+
 /// Inner pack-coordinate single-cell kind query (caller has already translated local→pack).
 fn kind_single_pack(x: i32, y: i32, z: i32) -> Kind {
     let in_tunnel = STATE.with(|st| st.tunnels.borrow().near(x, z));
@@ -2003,27 +2033,10 @@ fn kind_single_pack(x: i32, y: i32, z: i32) -> Kind {
             };
         }
     }
-    STATE.with(|st| state_with_ref(&st.packs, |packs| {
-        if matches!(fast_solid_check(packs, x, y, z), Some(false)) {
-            return 0;
-        }
-        let (c, skipped_kerbs) = column_for_min_y(packs, x, z, 1, Some(y));
-        if !skipped_kerbs && !in_tunnel && c.hero_n == 0 && c.bridges.is_empty() {
-            let max_fix = c.fixtures.iter().map(|f| f.high).max().unwrap_or(i32::MIN);
-            let (ceil, col_top) = match c.what {
-                What::Open => (c.fixtures.iter().map(|f| f.low).min().unwrap_or(i32::MAX), c.g + c.kerb),
-                What::By(_, _, roof, _, Some(t)) => (i32::MIN, t.top().max(roof + 4).max(c.g + c.kerb)),
-                What::In(_, _, roof, ..) | What::By(_, _, roof, ..) | What::Mass(roof, ..) => (i32::MIN, (roof + 4).max(c.g + c.kerb)),
-                What::Crown { top, trunk, .. } => (i32::MIN, crown_top(top, trunk).max(c.g + c.kerb)),
-                What::Palm(PalmColumn { top, .. }) => (i32::MIN, top.max(c.g + c.kerb)),
-            };
-            let air_above = col_top.max(max_fix);
-            STATE.with(|st| state_with_mut(&st.solid_cache, |cache| {
-                cache[idx] = SolidEntry { x, z, epoch, top: c.g + c.kerb, g: c.g, ground: c.ground, ceil, air_above };
-            }));
-        }
-        kind_at(&c, x, y, z, 1)
-    }))
+    if matches!(STATE.with(|st| state_with_ref(&st.packs, |packs| fast_solid_check(packs, x, y, z))), Some(false)) {
+        return 0;
+    }
+    kind_single_miss(x, y, z, in_tunnel, epoch, idx)
 }
 
 /// Fast single-column intermediate barrier classifier for `nav::heightfield::classify_transition`.
@@ -2129,7 +2142,7 @@ pub fn solid_single(x: i32, y: i32, z: i32) -> bool {
     if let Some(hit) = STATE.with(|st| state_with_ref(&st.packs, |packs| fast_solid_check(packs, x, y, z))) {
         return hit;
     }
-    kind_single_pack(x, y, z) != 0
+    kind_single_miss(x, y, z, in_tunnel, epoch, idx) != 0
 }
 
 /// How an unedited Bay cell gives way to a body in it (kinds.rs `gives_way`, `Ground::yields`): 0 for air and for

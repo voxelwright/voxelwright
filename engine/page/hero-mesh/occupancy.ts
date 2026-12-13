@@ -220,22 +220,21 @@ const OCC_COS_TILT = Math.cos(OCC_TILT)
 const OCC_RIM_X = Float64Array.from({ length: 6 }, (_, i) => Math.sin(OCC_TILT) * Math.cos(i * Math.PI / 3))
 const OCC_RIM_Y = Float64Array.from({ length: 6 }, (_, i) => Math.sin(OCC_TILT) * Math.sin(i * Math.PI / 3))
 
-// Bake coarse hemisphere visibility from the intact shell at upload. The GPU
-// copy uses position.w for AO; the validated HMS1 bytes stay intact.
-// Zero per-vertex heap allocations so streaming a new hero vehicle archetype never triggers GC hitches.
-export function vertexOcclusion(
-  vertices: Uint8Array<ArrayBuffer>,
+function vertexOcclusionRange(
+  v: DataView<ArrayBuffer>,
   backing: Uint8Array,
-  size: V3,
-  per = 1,
-  gridOrigin: V3 = [0, 0, 0],
+  w: number,
+  h: number,
+  d: number,
+  invPer: number,
+  gox: number,
+  goy: number,
+  goz: number,
+  startByte: number,
+  endByte: number,
 ) {
-  const result = vertices.slice()
-  const v = new DataView(result.buffer)
-  const w = size[0], h = size[1], d = size[2], slice = d * w
-  const invPer = 1 / (per || 1)
-  const gox = gridOrigin[0], goy = gridOrigin[1], goz = gridOrigin[2]
-  for (let i = 0; i < result.length; i += VERTEX_BYTES) {
+  const slice = d * w
+  for (let i = startByte; i < endByte; i += VERTEX_BYTES) {
     const px = readHalf(v.getUint16(i, true))
     const py = readHalf(v.getUint16(i + 2, true))
     const pz = readHalf(v.getUint16(i + 4, true))
@@ -290,7 +289,55 @@ export function vertexOcclusion(
     // Half-floats on [.5,1] have a uniform step of 1/2048.
     v.setUint16(i + 6, 0x3800 + Math.round((ao - 0.5) * 2048), true)
   }
+}
+
+// Bake coarse hemisphere visibility from the intact shell at upload. The GPU
+// copy uses position.w for AO; the validated HMS1 bytes stay intact.
+// Zero per-vertex heap allocations so streaming a new hero vehicle archetype never triggers GC hitches.
+export function vertexOcclusion(
+  vertices: Uint8Array<ArrayBuffer>,
+  backing: Uint8Array,
+  size: V3,
+  per = 1,
+  gridOrigin: V3 = [0, 0, 0],
+) {
+  const result = vertices.slice()
+  const v = new DataView(result.buffer)
+  vertexOcclusionRange(v, backing, size[0], size[1], size[2], 1 / (per || 1), gridOrigin[0], gridOrigin[1], gridOrigin[2], 0, result.length)
   return result
+}
+
+const HERO_OCC_CHUNK_BYTES = 2048 * VERTEX_BYTES
+
+async function vertexOcclusionPaced(
+  vertices: Uint8Array<ArrayBuffer>,
+  backing: Uint8Array,
+  size: V3,
+  per: number,
+  gridOrigin: V3,
+  checkLive: () => void,
+): Promise<Uint8Array<ArrayBuffer>> {
+  const result = await scheduleHeroSlice(() => {
+    checkLive()
+    return vertices.slice()
+  })
+  const v = new DataView(result.buffer)
+  const w = size[0], h = size[1], d = size[2]
+  const invPer = 1 / (per || 1)
+  const gox = gridOrigin[0], goy = gridOrigin[1], goz = gridOrigin[2]
+  try {
+    for (let start = 0; start < result.length; start += HERO_OCC_CHUNK_BYTES) {
+      const end = Math.min(result.length, start + HERO_OCC_CHUNK_BYTES)
+      await scheduleHeroSlice(() => {
+        checkLive()
+        vertexOcclusionRange(v, backing, w, h, d, invPer, gox, goy, goz, start, end)
+      })
+    }
+    return result
+  } catch (err) {
+    releaseBuffer(result.buffer)
+    throw err
+  }
 }
 
 /**
@@ -652,23 +699,29 @@ export function markBaselineSupported(
   }
   return vertices
 }
+/** Box-filtered mip step for a row slice `[y0..y1)` of a square RGBA8 mask. */
+function maskMipRows(from: Uint8Array<ArrayBuffer>, to: Uint8Array<ArrayBuffer>, size: number, y0: number, y1: number) {
+  const half = size >> 1
+  const rowStride = size * 4
+  for (let y = y0; y < y1; y++) {
+    let p0 = (y * 2) * rowStride
+    let p1 = p0 + rowStride
+    let dst = y * half * 4
+    for (let x = 0; x < half; x++, p0 += 8, p1 += 8, dst += 4) {
+      to[dst]     = (from[p0]     + from[p0 + 4] + from[p1]     + from[p1 + 4] + 2) >> 2
+      to[dst + 1] = (from[p0 + 1] + from[p0 + 5] + from[p1 + 1] + from[p1 + 5] + 2) >> 2
+      to[dst + 2] = (from[p0 + 2] + from[p0 + 6] + from[p1 + 2] + from[p1 + 6] + 2) >> 2
+      to[dst + 3] = (from[p0 + 3] + from[p0 + 7] + from[p1 + 3] + from[p1 + 7] + 2) >> 2
+    }
+  }
+}
+
 /** Box-filtered mip chain of a square RGBA8 mask, level 0 first. */
 function maskMips(pixels: Uint8Array<ArrayBuffer>, side: number) {
   const levels = [pixels]
   for (let size = side; size > 1; size >>= 1) {
     const from = levels[levels.length - 1], half = size >> 1, to = new Uint8Array(half * half * 4)
-    const rowStride = size * 4
-    for (let y = 0; y < half; y++) {
-      let p0 = (y * 2) * rowStride
-      let p1 = p0 + rowStride
-      let dst = y * half * 4
-      for (let x = 0; x < half; x++, p0 += 8, p1 += 8, dst += 4) {
-        to[dst]     = (from[p0]     + from[p0 + 4] + from[p1]     + from[p1 + 4] + 2) >> 2
-        to[dst + 1] = (from[p0 + 1] + from[p0 + 5] + from[p1 + 1] + from[p1 + 5] + 2) >> 2
-        to[dst + 2] = (from[p0 + 2] + from[p0 + 6] + from[p1 + 2] + from[p1 + 6] + 2) >> 2
-        to[dst + 3] = (from[p0 + 3] + from[p0 + 7] + from[p1 + 3] + from[p1 + 7] + 2) >> 2
-      }
-    }
+    maskMipRows(from, to, size, 0, half)
     levels.push(to)
   }
   return levels
@@ -682,6 +735,41 @@ export function surfaceMaskLevels(pixels: Uint8Array<ArrayBuffer>, side: number,
     if (levels[i] !== pixels) releaseBuffer(levels[i].buffer)
   }
   return { side: side >> first, levels: levels.slice(first) }
+}
+
+const MASK_MIP_ROW_CHUNK = 128
+
+async function surfaceMaskLevelsPaced(
+  pixels: Uint8Array<ArrayBuffer>,
+  side: number,
+  maxSide: number,
+  checkLive: () => void,
+) {
+  const levels: Uint8Array<ArrayBuffer>[] = [pixels]
+  try {
+    for (let size = side; size > 1; size >>= 1) {
+      const from = levels[levels.length - 1], half = size >> 1
+      const to = new Uint8Array(half * half * 4)
+      levels.push(to)
+      if (half <= MASK_MIP_ROW_CHUNK) {
+        await scheduleHeroSlice(() => { checkLive(); maskMipRows(from, to, size, 0, half) })
+      } else {
+        for (let y0 = 0; y0 < half; y0 += MASK_MIP_ROW_CHUNK) {
+          const y1 = Math.min(half, y0 + MASK_MIP_ROW_CHUNK)
+          await scheduleHeroSlice(() => { checkLive(); maskMipRows(from, to, size, y0, y1) })
+        }
+      }
+    }
+    let first = 0
+    while ((side >> first) > maxSide && first < levels.length - 1) first++
+    for (let i = 0; i < first; i++) {
+      if (levels[i] !== pixels) releaseBuffer(levels[i].buffer)
+    }
+    return { side: side >> first, levels: levels.slice(first) }
+  } catch (err) {
+    for (let i = 1; i < levels.length; i++) releaseBuffer(levels[i].buffer)
+    throw err
+  }
 }
 /**
  * Fetches, verifies and decodes a hero surface mask. Any failure but an abort warns once and returns null: the skin
@@ -843,10 +931,7 @@ async function prepareAssetPaced(
       crashRigOf(step1.mesh)
       windscreenFritOf(step1.mesh, restSize, false, false)
     })
-    const occluded = await scheduleHeroSlice(() => {
-      checkLive()
-      return vertexOcclusion(step1.mesh.vertices, step1.backing, gridSize, gridPer, gridOrigin)
-    })
+    const occluded = await vertexOcclusionPaced(step1.mesh.vertices, step1.backing, gridSize, gridPer, gridOrigin, checkLive)
     vertices = occluded
     // `encodeBackingDepth` mutates `occluded` in place and returns the same `Uint8Array`; keep its buffer intact
     // until `releasePreparedStaging` runs right after `uploadPreparedAsset` (#544).
@@ -856,14 +941,13 @@ async function prepareAssetPaced(
       return encodeBackingDepth(occluded, step1.backing, gridSize, gridPer, gridOrigin)
     })
     const maskSide = mask ? Math.round(Math.sqrt(mask.byteLength / 4)) : 0
-    maskData = mask && input.surfaceMask && maskSide > 0
-      ? await scheduleHeroSlice(() => {
-        checkLive()
-        const res = surfaceMaskLevels(mask, maskSide, surfaceMaskSide)
-        if (!res.levels.includes(mask)) releaseBuffer(mask.buffer)
-        return res
-      })
-      : null
+    if (mask && input.surfaceMask && maskSide > 0) {
+      const res = await surfaceMaskLevelsPaced(mask, maskSide, surfaceMaskSide, checkLive)
+      if (!res.levels.includes(mask)) releaseBuffer(mask.buffer)
+      maskData = res
+    } else {
+      maskData = null
+    }
     if (mask && !maskData) releaseBuffer(mask.buffer)
     atlasMips = await scheduleHeroSlice(() => {
       checkLive()

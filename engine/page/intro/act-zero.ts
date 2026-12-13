@@ -48,11 +48,17 @@ export interface Sight { x: number; y: number; z: number; heading: number }
 
 /** A nearby cruiser can see alongside itself. Farther out the target must
  * be ahead and visible through the actual world, including opened gaps. */
-export function seesCar(c: Sight, at: readonly number[], solid: (x: number, y: number, z: number) => boolean): boolean {
+export function seesCar(
+  c: Sight,
+  at: readonly number[],
+  solid: (x: number, y: number, z: number) => boolean,
+  los?: (ax: number, ay: number, az: number, bx: number, by: number, bz: number) => boolean,
+): boolean {
   const dx = at[0] - c.x, dz = at[2] - c.z, d = Math.hypot(dx, dz)
   if (d > 180 * M || (d > 24 * M && dx * Math.cos(c.heading) + dz * Math.sin(c.heading) < 0.48 * d)) return false
   const y0 = c.y + 8, dy = at[1] + 5 - y0
   if (Math.abs(dy) > Math.max(45, d * 0.45)) return false
+  if (los) return los(c.x, y0, c.z, at[0], at[1] + 5, at[2])
   const n = Math.ceil(d / 2) // Two-cell outer walls must not fall between samples.
   for (let i = 1; i < n; i++) {
     const t = i / n

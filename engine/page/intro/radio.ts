@@ -48,9 +48,49 @@ const click: Patch = { how: 'struck', shape: 'bar', hard: 0.9, rough: 0.98, pitc
  * (including browsers without speech) has no effect on play or captions. */
 export function localSpeech(stationVolume?: () => number) {
   let speaking: SpeechSynthesisUtterance | null = null
-  function stop() {
-    if (speaking) { speaking = null; window.speechSynthesis.cancel() }
+  let pendingTimer: ReturnType<typeof setTimeout> | null = null
+  let token = 0
+  let cachedVoices: SpeechSynthesisVoice[] | null = null
+  let watchedSynth: SpeechSynthesis | null = null
+  const inBrowser = typeof requestAnimationFrame === 'function'
+
+  function englishLocalVoices(synth: SpeechSynthesis): SpeechSynthesisVoice[] {
+    if (watchedSynth !== synth) {
+      watchedSynth = synth
+      cachedVoices = null
+      if (typeof synth.addEventListener === 'function') {
+        synth.addEventListener('voiceschanged', () => { cachedVoices = null })
+      }
+    }
+    if (cachedVoices && cachedVoices.length > 0) return cachedVoices
+    const found = synth.getVoices().filter(v => v.localService && /^en(-|_)/i.test(v.lang))
+    if (found.length > 0) cachedVoices = found
+    return found
   }
+
+  function clearPending() {
+    if (pendingTimer !== null) {
+      clearTimeout(pendingTimer)
+      pendingTimer = null
+    }
+  }
+
+  function stop() {
+    token++
+    clearPending()
+    if (!speaking) return
+    speaking = null
+    const synth = window.speechSynthesis
+    if (!synth) return
+    if (inBrowser) {
+      setTimeout(() => {
+        try { synth.cancel() } catch {}
+      }, 0)
+    } else {
+      synth.cancel()
+    }
+  }
+
   function volume(sound: Sound | null) {
     if (!sound?.running || document.hidden) return 0
     const prefs = sound.getVolume?.()
@@ -58,27 +98,43 @@ export function localSpeech(stationVolume?: () => number) {
     const gain = stationVolume ? (prefs?.music ?? 1) * stationVolume() : prefs?.sfx ?? 1
     return Math.min(1, (prefs?.master ?? 1) * gain)
   }
+
+  function dispatchSpeak(myToken: number, synth: SpeechSynthesis, name: string, text: string, level: number) {
+    if (myToken !== token) return
+    if (synth.speaking || typeof SpeechSynthesisUtterance === 'undefined') return
+    const voices = englishLocalVoices(synth)
+    if (!voices.length) return
+    const voice = new SpeechSynthesisUtterance(text)
+    voice.voice = voices[(name === 'Mack' ? 1 : name === 'Unit 14' ? 2 : name === 'Unit 22' ? 3 : 0) % voices.length]
+    voice.volume = level * 0.84
+    voice.pitch = name === 'Mack' ? 0.8 : name === 'Dispatch' ? 1 : 0.92
+    voice.rate = name === 'Mack' ? 1.04 : 1.14
+    voice.onend = voice.onerror = () => { if (speaking === voice) speaking = null }
+    speaking = voice
+    synth.speak(voice)
+  }
+
   return {
     stop,
-    get speaking() { return speaking !== null },
-    check(sound: Sound | null) { if (speaking && !volume(sound)) stop() },
+    get speaking() { return speaking !== null || pendingTimer !== null },
+    check(sound: Sound | null) { if ((speaking || pendingTimer !== null) && !volume(sound)) stop() },
     say(sound: Sound | null, name: string, text: string) {
       stop()
       const level = volume(sound)
       if (!level || !sound) return
       if (!stationVolume) sound.play(click, { bus: BUS.play, gain: 0.3, pitch: name === 'Mack' ? 720 : 1290 })
       const synth = window.speechSynthesis
-      if (!synth || synth.speaking || typeof SpeechSynthesisUtterance === 'undefined') return
-      const voices = synth.getVoices().filter(v => v.localService && /^en(-|_)/i.test(v.lang))
-      if (!voices.length) return
-      const voice = new SpeechSynthesisUtterance(text)
-      voice.voice = voices[(name === 'Mack' ? 1 : name === 'Unit 14' ? 2 : name === 'Unit 22' ? 3 : 0) % voices.length]
-      voice.volume = level * 0.84
-      voice.pitch = name === 'Mack' ? 0.8 : name === 'Dispatch' ? 1 : 0.92
-      voice.rate = name === 'Mack' ? 1.04 : 1.14
-      voice.onend = voice.onerror = () => { if (speaking === voice) speaking = null }
-      speaking = voice
-      synth.speak(voice)
+      if (!synth || typeof SpeechSynthesisUtterance === 'undefined') return
+      const myToken = token
+      if (inBrowser) {
+        // Defer WebKit SpeechServices XPC (`getVoices` / `speak` / `cancel`) off the rAF `steer` critical path (#1595).
+        pendingTimer = setTimeout(() => {
+          pendingTimer = null
+          dispatchSpeak(myToken, synth, name, text, level)
+        }, 0)
+      } else {
+        dispatchSpeak(myToken, synth, name, text, level)
+      }
     },
   }
 }

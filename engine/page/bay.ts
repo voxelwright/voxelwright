@@ -2232,11 +2232,52 @@ function applyBridges(core: Core, bridges: TileBuffer | null): void {
   if (core.bay_bridges() < 0) throw new Error('bridges this core does not read')
 }
 
-function applyLandmarksPack(core: Core, bytes: TileBuffer | null): void {
-  if (!opened.includes(core) || !bytes || !core.world_landmark_load) return
-  const at = core.bay_room(bytes.byteLength)
-  wasmView(Uint8Array, core.memory, at, bytes.byteLength).set(new Uint8Array(bytes))
+const LNDB_MAGIC = 0x42444e4c
+const LNDB_VERSION = 1
+const LNDB_MAX_PACKS = 256
+
+export function streamLandmarksInto(core: Pick<Core, 'memory' | 'bay_room' | 'world_landmark_load'>, bytes: TileBuffer | null): void {
+  if (!bytes || !core.world_landmark_load) return
+  const total = bytes.byteLength
+  // Stream LNDB bundles one LND1 pack at a time, largest-first, so `bay_room` only ever stages one
+  // pack (~7 MiB max) while decoded Rust structures grow, avoiding a 2x (~55 MiB) Wasm linear-memory peak (#1595).
+  if (total >= 16) {
+    const view = new DataView(bytes)
+    const magic = view.getUint32(0, true)
+    const version = view.getUint32(4, true)
+    const count = view.getUint32(8, true)
+    if (magic === LNDB_MAGIC && version === LNDB_VERSION && count > 1 && count <= LNDB_MAX_PACKS) {
+      let cursor = 16
+      const slices: { offset: number; len: number }[] = []
+      let valid = true
+      for (let i = 0; i < count; i++) {
+        if (cursor + 4 > total) { valid = false; break }
+        const len = view.getUint32(cursor, true)
+        cursor += 4
+        if (len === 0 || cursor + len > total) { valid = false; break }
+        slices.push({ offset: cursor, len })
+        cursor += len
+      }
+      if (valid && cursor === total) {
+        slices.sort((a, b) => b.len - a.len)
+        for (let i = 0; i < slices.length; i++) {
+          const { offset, len } = slices[i]
+          const at = core.bay_room(len)
+          wasmView(Uint8Array, core.memory, at, len).set(new Uint8Array(bytes, offset, len))
+          if (core.world_landmark_load() < 0) console.warn('streamed landmarks pack rejected by core')
+        }
+        return
+      }
+    }
+  }
+  const at = core.bay_room(total)
+  wasmView(Uint8Array, core.memory, at, total).set(new Uint8Array(bytes))
   if (core.world_landmark_load() < 0) console.warn('streamed landmarks pack rejected by core')
+}
+
+function applyLandmarksPack(core: Core, bytes: TileBuffer | null): void {
+  if (!opened.includes(core)) return
+  streamLandmarksInto(core, bytes)
 }
 
 function applyTunnelsPack(core: Core, bytes: TileBuffer | null): void {
@@ -2410,7 +2451,7 @@ export async function applyPlacePacks(core: unknown): Promise<void> {
   }
   stage(rulBytes, c.world_rules_load, 'place rules')
   stage(tunBytes, c.world_tunnel_load, 'tunnels')
-  stage(lndBytes, c.world_landmark_load, 'landmarks')
+  streamLandmarksInto({ memory: c.memory, bay_room: c.bay_room, world_landmark_load: c.world_landmark_load }, lndBytes)
 }
 
 /** Streamed Place data pack (`landmarks.bin`, `tunnels.bin`, `rules.bin`, #1505). Retries 3× on transient errors, fast-null on 404. */

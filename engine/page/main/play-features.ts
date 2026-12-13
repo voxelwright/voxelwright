@@ -834,6 +834,10 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
     }
     me.walk(false)
     const solid = (x: number, y: number, z: number) => { const k = core.world_kind(x, y, z) & 15; return k !== 0 && k !== 5 }
+    const losCore = core as typeof core & { world_los?: (ax: number, ay: number, az: number, bx: number, by: number, bz: number) => number }
+    const los = losCore.world_los
+      ? (ax: number, ay: number, az: number, bx: number, by: number, bz: number) => losCore.world_los!(ax, ay, az, bx, by, bz) !== 0
+      : undefined
     // (The drive check's plant of the old phone layout: the minimap at its desk size over the speed.)
     if (introPlant('hud')) document.documentElement.style.setProperty('--mm-w', '244px')
     intro = features.registerAndStart(introFeature, {
@@ -871,6 +875,7 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
         return guess
       },
       solid,
+      ...(los ? { los } : {}),
       reach,
       makeK3: async (at) => {
         const gx = Math.round(at.x), gz = Math.round(at.z)

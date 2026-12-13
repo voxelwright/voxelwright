@@ -1553,8 +1553,8 @@ console.log('\n10. Wave 7B-1: phone storefront atlas rows, rewind budget, HeroHe
     'pieces.ts caps phone piece.bent GPU buffers at 4 and sweeps farCut/idle bent buffers after 1.5 s')
   check(streetSrc.includes("const heavyFaceCap = () => (DEVICE === 'phone' ? 2 : Math.floor(BUDGET.maxStreetFaces / 3))") && streetSrc.includes("DEVICE === 'phone' && heavyCount > heavyCap"),
     'street.ts caps phone heavy smooth street car face buffers at 2 and actively downgrades oldest excess to coarse lod[0]')
-  check(livingSrc.includes('const subConfigs = phoneTier && thing.ambient && thing !== riding') && livingSrc.includes('const lod1Config = phoneTier ? undefined : config.lod1'),
-    'living.ts skips lod1 and ambient non-ridden subMeshes on phone to bound hero-vertices/hero-atlas')
+  check(livingSrc.includes("return !thing.ambient && sub.slot === 'boltOn'") && livingSrc.includes('const lod1Config = phoneTier ? undefined : config.lod1'),
+    'living.ts skips lod1 and non-ridden interior/ambient subMeshes on phone to bound hero-vertices/hero-atlas')
 
   const coreWasmBytes = readFileSync(new URL('../page/core.wasm', import.meta.url))
   const { instance } = await WebAssembly.instantiate(coreWasmBytes, {})

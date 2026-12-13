@@ -699,12 +699,14 @@ export function living(o: {
     const generation = ++heroGeneration
     orig.heroGeneration = generation
     // Rims draw through the wheel mesh (`WheelLook.rimMesh`), not as HMS1 sub-skins.
-    // On phones, omit sub-meshes on ambient non-ridden traffic/crash cars and omit duplicate lod1 skins so
-    // awake pile-ups stay within the phone hero-vertices + hero-atlas GPU budget (#544).
+    // On phones, omit all sub-meshes on ambient traffic and omit interior/bay sub-meshes (`cockpit`/`engineBay`)
+    // on non-ridden police/racer cars while preserving exterior `boltOn` assemblies (lightbars/pushbars); mounting loads the rest (#544, #1595).
     const phoneTier = DEVICE === 'phone'
-    const subConfigs = phoneTier && thing.ambient && thing !== riding
-      ? []
-      : (config.subMeshes ?? []).filter(sub => sub.slot !== 'rim')
+    const subConfigs = (config.subMeshes ?? []).filter((sub) => {
+      if (sub.slot === 'rim') return false
+      if (!phoneTier || thing === riding) return true
+      return !thing.ambient && sub.slot === 'boltOn'
+    })
     orig.heroSubIds = subConfigs.map((_, i) => subRootId(thing.id, i))
     heroStatus.set(thing, { status: 'loading' })
     const current = () => origSkins.get(thing.id) === orig && orig.heroGeneration === generation
@@ -2368,6 +2370,13 @@ export function living(o: {
       roadPulse = 0
       o.input.rumble?.(null)
       clearEntryNotice?.(); clearEntryNotice = undefined
+      if (DEVICE === 'phone' && riding) {
+        const wantSubs = (riding.hero?.subMeshes ?? []).filter((sub) => sub.slot !== 'rim').length
+        if (wantSubs > 0) {
+          const orig = origSkins.get(riding.id)
+          if (orig && (!orig.hero || orig.hero.subs.length < wantSubs)) loadHero(riding, orig)
+        }
+      }
     }
     if (riding && (riding.controls ?? 'drive') === 'drive') {
       riding.parked = false

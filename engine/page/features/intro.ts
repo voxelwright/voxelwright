@@ -38,6 +38,8 @@ export interface IntroInit {
   roadTop(x: number, z: number, layer: number): number
   /** Whether a cell is solid (for reading the barriers either side of the road). */
   solid(x: number, y: number, z: number): boolean
+  /** Optional single-call Wasm DDA line-of-sight query (`core.world_los`) avoiding per-step JS→Wasm loops (#1595). */
+  los?(ax: number, ay: number, az: number, bx: number, by: number, bz: number): boolean
   /** Brings the world round a place (cells) in, for the page and the physics, so that a car put there stands on it. */
   reach(x: number, z: number): Promise<void>
   /** Makes the K3, black, standing at a place (cells; yaw 0 north, clockwise), the player at its wheel. */
@@ -135,7 +137,7 @@ let since = 0, clock = 0
 const events: IntroEvent[] = []
 /** The K3 on the route: its fix (segment), cells along, cells right, cells off; its speed (cells a second). */
 const fix = { s: 0, right: 0, d: 0, i: 1 }
-let k3Speed = 0, offsetTold = NaN, prevAt: [number, number] | null = null
+let k3Speed = 0, offsetTold = NaN, prevAt: [number, number] | null = null, lastWarmX = NaN, lastWarmZ = NaN
 /**
  * Each pack car: its street id (-1 when not on the street), its body once the street made it one (`street.drive`; the
  * core's pilot drives it from then, held at its gap behind the K3), when that was asked, the lane offset its pilot
@@ -522,7 +524,7 @@ function stepOpening(init: IntroInit, open: NonNullable<IntroInit['opening']>, s
         if (!street.where(id, pose)) continue
         const [x, y, z, heading] = pose
         const distance = Math.hypot(at[0] - x, at[2] - z) / M
-        const alert = seesCar({ x, y, z, heading }, at, init.solid)
+        const alert = seesCar({ x, y, z, heading }, at, init.solid, init.los)
         if (alert) nearest = Math.min(nearest, distance)
         dots.push({ x: x / M, z: z / M, yaw: heading + Math.PI / 2, range: 180, fov: 2 * Math.acos(0.48), alert })
       }
@@ -587,7 +589,7 @@ export const introFeature: IntroFeature = {
     radar.route = init.opening ? Array.from(route.x, (x, i) => ({ x: x / M, z: route.z[i] / M })) : []
     run = null; recovering = false; left = false; lost = 0; wreckAt = -1
     state = 'waiting'
-    since = 0; clock = 0; starting = false; roadTold = ''; heldAt = -Infinity
+    since = 0; clock = 0; starting = false; roadTold = ''; heldAt = -Infinity; lastWarmX = NaN; lastWarmZ = NaN
     events.length = 0
     clearPack(null)
     log('waiting')
@@ -660,7 +662,10 @@ export const introFeature: IntroFeature = {
       if (solved !== undefined && Number.isFinite(solved)) k3Speed = Math.abs(solved)
       else if (prevAt && world > 0) k3Speed += (Math.hypot(w.at[0] - prevAt[0], w.at[2] - prevAt[1]) / world - k3Speed) * Math.min(1, world * 8)
       prevAt = [w.at[0], w.at[2]]
-      street.warmAt(w.at[0], w.at[2])
+      if (!Number.isFinite(lastWarmX) || Math.hypot(w.at[0] - lastWarmX, w.at[2] - lastWarmZ) >= 64) {
+        lastWarmX = w.at[0]; lastWarmZ = w.at[2]
+        street.warmAt(w.at[0], w.at[2])
+      }
     }
     if (init.opening && run) {
       stepOpening(init, init.opening, street, run, w, world)

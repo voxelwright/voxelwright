@@ -743,8 +743,8 @@ export class MapGpu {
     const bMod = device.createShaderModule({ label: 'map-bldgs', code: BLDG_WGSL })
     const rtMod = device.createShaderModule({ label: 'map-route', code: ROUTE_WGSL })
     const bcMod = device.createShaderModule({ label: 'map-beacon', code: BEACON_WGSL })
-    this.pipeWarming = Promise.all([
-      device.createRenderPipelineAsync({
+    const descs: readonly GPURenderPipelineDescriptor[] = [
+      {
         label: 'map-terrain',
         layout: device.createPipelineLayout({ bindGroupLayouts: [terrainLayout] }),
         vertex: { module: tMod, entryPoint: 'vs' },
@@ -752,8 +752,8 @@ export class MapGpu {
         primitive: { topology: 'triangle-list' },
         depthStencil: depthNoWrite,
         multisample: msaa,
-      }),
-      device.createRenderPipelineAsync({
+      },
+      {
         label: 'map-roads',
         layout: commonPipeLayout,
         vertex: {
@@ -773,8 +773,8 @@ export class MapGpu {
         primitive: { topology: 'triangle-list' },
         depthStencil: depthNoWrite,
         multisample: msaa,
-      }),
-      device.createRenderPipelineAsync({
+      },
+      {
         label: 'map-bldgs',
         layout: commonPipeLayout,
         vertex: {
@@ -794,8 +794,8 @@ export class MapGpu {
         primitive: { topology: 'triangle-list', cullMode: 'none' },
         depthStencil: depthWrite,
         multisample: msaa,
-      }),
-      device.createRenderPipelineAsync({
+      },
+      {
         label: 'map-route',
         layout: commonPipeLayout,
         vertex: {
@@ -814,8 +814,8 @@ export class MapGpu {
         primitive: { topology: 'triangle-list' },
         depthStencil: depthNoWrite,
         multisample: msaa,
-      }),
-      device.createRenderPipelineAsync({
+      },
+      {
         label: 'map-beacon',
         layout: commonPipeLayout,
         vertex: { module: bcMod, entryPoint: 'vs' },
@@ -823,8 +823,25 @@ export class MapGpu {
         primitive: { topology: 'triangle-list' },
         depthStencil: depthNoWrite,
         multisample: msaa,
-      }),
-    ]).then(
+      },
+    ]
+    const inBrowser = typeof requestAnimationFrame === 'function'
+    const ua = typeof navigator !== 'undefined' ? (navigator.userAgent ?? '') : ''
+    const isWebKitBrowser = inBrowser && /AppleWebKit/i.test(ua) && !/(?:Chrome|Chromium|Edg|OPR|Firefox)\//i.test(ua)
+    const compileAll = isWebKitBrowser
+      ? (async () => {
+        // Pace the 5 MSAA pipelines sequentially on WebKit so `ensureMap()` at intro boot never floods Metal's serial queue (#1595).
+        const out: GPURenderPipeline[] = []
+        for (let i = 0; i < descs.length; i++) {
+          out.push(await device.createRenderPipelineAsync(descs[i]))
+          if (i + 1 < descs.length) {
+            await new Promise<void>((r) => requestAnimationFrame(() => setTimeout(r, 16)))
+          }
+        }
+        return out
+      })()
+      : Promise.all(descs.map((d) => device.createRenderPipelineAsync(d)))
+    this.pipeWarming = compileAll.then(
       ([t, r, b, rt, bc]) => {
         this.terrainPipe = t; this.roadPipe = r; this.bldgPipe = b; this.routePipe = rt; this.beaconPipe = bc
       },

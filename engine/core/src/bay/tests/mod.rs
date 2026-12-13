@@ -6550,3 +6550,60 @@ fn wrl1_wall_override_applies_streamed_facade_colour() {
     assert_eq!(untouched, kind(PLASTER, WHITE));
     reset();
 }
+
+#[test]
+fn bridge_column_solid_cache_matches_column_across_all_heights() {
+    let mut bytes = Vec::new();
+    let (gw, tw, gstep, tstep) = (65i32, 128i32, 10i32, 5i32);
+    for v in [0x3159_4142i32, 0, 0, 640, gstep, gw, 0, 0, tstep, tw, 0, 0, 0, 0, 0, 0] {
+        bytes.extend(v.to_le_bytes());
+    }
+    bytes.extend(vec![100i16; (gw * gw) as usize].into_iter().flat_map(|v| v.to_le_bytes()));
+    bytes.extend(vec![NONE; (tw * tw) as usize].into_iter().flat_map(|v| v.to_le_bytes()));
+    bytes.extend(vec![ROAD; (tw * tw) as usize]);
+    bytes.extend(vec![8u8; (tw * tw) as usize]);
+    reset();
+    unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), room(bytes.len()), bytes.len()) };
+    assert_eq!(load(), 1);
+
+    // 1-span elevated motorway viaduct along x=[80..360], z=200 at y=200 (10 m above ground y=100), with barrier + pier.
+    let flags: u16 = bridges::FLAG_MOTORWAY | bridges::FLAG_BARRIER_L | bridges::FLAG_BARRIER_R | (3 << 6) | (3 << 9);
+    let mut br = Vec::new();
+    for w in [0x4744_5242i32, 1, 1, 2, 1] { br.extend(w.to_le_bytes()); }
+    br.extend(flags.to_le_bytes());
+    br.push(14); br.push(0);
+    br.extend(2u16.to_le_bytes()); br.extend(0u16.to_le_bytes());
+    for w in [80i32, 200, 800] { br.extend(w.to_le_bytes()); }
+    br.extend([50u8, 50, 0, 0]);
+    for w in [280i16, 0, 0] { br.extend(w.to_le_bytes()); }
+    br.extend([50u8, 50, 0, 0]);
+    for w in [260i32, 200] { br.extend(w.to_le_bytes()); }
+    for w in [187i16, 90] { br.extend(w.to_le_bytes()); }
+    br.extend([9u8, 0, 127, 0, 35, 35, 0, 0]);
+    unsafe { std::ptr::copy_nonoverlapping(br.as_ptr(), room(br.len()), br.len()) };
+    assert_eq!(bridges(), 1);
+
+    // Test deck center (180, 200), barrier edge (180, 248), and pier column (260, 200) across cold & warm cache passes.
+    for (x, z) in [(180, 200), (180, 248), (260, 200)] {
+        let expected: Vec<(i32, Kind)> = STATE.with(|st| state_with_ref(&st.packs, |packs| {
+            let c = column(packs, x, z, 1);
+            (92..=225).map(|y| (y, kind_at(&c, x, y, z, 1))).collect()
+        }));
+        for pass in 0..2 {
+            for &(y, want) in &expected {
+                assert_eq!(kind_single(x, y, z), want, "kind_single mismatch at ({x},{y},{z}) pass {pass}");
+                assert_eq!(solid_single(x, y, z), want != 0, "solid_single mismatch at ({x},{y},{z}) pass {pass}");
+                assert_eq!(yields_single(x, y, z), crate::kinds::gives_way(material(want)), "yields_single mismatch at ({x},{y},{z}) pass {pass}");
+            }
+        }
+        // Verify solid_cache populated this bridge column with air_above >= deck/barrier top and ceil == i32::MIN.
+        let epoch = STATE.with(|st| st.pack_gen.get());
+        let idx = ((x.wrapping_mul(73856093) ^ z.wrapping_mul(19349663)) as usize) & 2047;
+        let entry = STATE.with(|st| st.solid_cache.borrow()[idx]);
+        assert_eq!(entry.epoch, epoch, "bridge column ({x},{z}) must populate solid_cache");
+        assert_eq!((entry.x, entry.z), (x, z));
+        assert_eq!(entry.ceil, i32::MIN, "bridge column solid_cache must keep ceil=i32::MIN");
+        assert!(entry.air_above >= 200 && entry.air_above <= 215, "bridge column air_above={} out of bounds", entry.air_above);
+    }
+    reset();
+}

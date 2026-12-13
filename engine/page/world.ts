@@ -388,7 +388,7 @@ function seamRange(edits: readonly Edit[], start: number, x0: number, x1: number
 }
 
 /** A maker of sectors as the world keeps it: how many asks it has in hand, which, when each was sent, its last reported WASM bytes, whether it is draining to recycle, and how to let it go. */
-interface Maker { worker: Worker; busy: number; asked: Set<number>; askedAt: Map<number, number>; askedInfo: Map<number, { level: number; sx: number; sz: number }>; pillarIds: Set<number>; wasmBytes: number; retiring: boolean; lose: (failure?: MakerFailure, wait?: number) => void }
+interface Maker { worker: Worker; busy: number; asked: Set<number>; askedAt: Map<number, number>; askedInfo: Map<number, { level: number; sx: number; sz: number }>; pillarIds: Set<number>; wasmBytes: number; baseWasmBytes: number; consecutiveHardRecycles: number; retiring: boolean; lose: (failure?: MakerFailure, wait?: number) => void }
 
 // Even a small hit can be structural. Keep the whole support volume
 // until the mover classifies it. The wide pass snaps to 64-cell sectors
@@ -483,6 +483,7 @@ export class World {
   private readonly maxEditsBytes: number
   private readonly maxReachBytes: number
   private readonly maxWorkerWasmBytes: number
+  private readonly workerGrowthHeadroomBytes: number
   private readonly recycleCooldownMs: number
   private plan = true
   /** Active camera frustum for frustum-first column prioritization, and whether to defer back-hemisphere & coarse levels until `seen.near` (#840). */
@@ -550,6 +551,7 @@ export class World {
     this.maxEditsBytes = options.maxEditsBytes ?? (DEVICE === 'phone' ? 3 << 20 : Infinity)
     this.maxReachBytes = options.maxReachBytes ?? (DEVICE === 'phone' ? 4 << 20 : 64 << 20)
     this.maxWorkerWasmBytes = options.maxWorkerWasmBytes ?? (DEVICE === 'phone' ? 24 << 20 : Infinity)
+    this.workerGrowthHeadroomBytes = DEVICE === 'phone' ? 20 << 20 : 32 << 20
     this.recycleCooldownMs = options.recycleCooldownMs ?? (DEVICE === 'phone' ? 10_000 : 20_000)
     const { grid, levels, poolWords } = options
     if (grid.some((g) => g < 4 || (g & (g - 1)))) throw new Error('a box is 4, 8, 16 or 32 sectors a side')
@@ -565,7 +567,7 @@ export class World {
   }
 
   /** A maker of sectors (worker.ts). One that fails is let go and another hired: what it was making is asked again. */
-  private hire(): Maker {
+  private hire(consecutiveHardRecycles = 0): Maker {
     // The tier the page resolved (`?tier=`, the saved choice or the hardware): `TIER` alone only knows the hardware.
     const tier = TIER_CODE === 2 ? 'phone' : TIER_CODE === 1 ? 'tablet' : TIER === 'phone' ? 'desktop' : ''
     const tierQuery = tier ? `&tier=${tier}` : ''
@@ -573,7 +575,7 @@ export class World {
     const worker = share(new Worker(new URL(`./worker.ts${BAY}${tierQuery}${furnitureQuery}`, import.meta.url), { type: 'module' }), false, {
       rejected: this.rejectedCore, url: this.core, module: this.coreModule,
     })
-    const slot: Maker = { worker, busy: 0, asked: new Set<number>(), askedAt: new Map<number, number>(), askedInfo: new Map(), pillarIds: new Set<number>(), wasmBytes: 0, retiring: false, lose: () => {} }
+    const slot: Maker = { worker, busy: 0, asked: new Set<number>(), askedAt: new Map<number, number>(), askedInfo: new Map(), pillarIds: new Set<number>(), wasmBytes: 0, baseWasmBytes: 0, consecutiveHardRecycles, retiring: false, lose: () => {} }
     if (this.core && !this.coreModule) worker.postMessage({ core: this.core })
     if (this.podium) worker.postMessage({ podium: true })
     if (this.furnitureAsCells) worker.postMessage({ furnitureAsCells: true })
@@ -584,6 +586,7 @@ export class World {
       if ('kind' in e.data && e.data.kind === 'tidy') {
         slot.pillarIds.delete(e.data.id)
         if (typeof e.data.wasmBytes === 'number') slot.wasmBytes = e.data.wasmBytes
+        if (typeof e.data.baseWasmBytes === 'number' && e.data.baseWasmBytes > 0) slot.baseWasmBytes = e.data.baseWasmBytes
         this.tidied(e.data)
         // A merge that failed left a core that may have trapped: the maker is let go, as one that failed a column is.
         if (e.data.failed) { lose({ cause: 'failed', message: `merge: ${String(e.data.failed).slice(0, 380)}` }); return }
@@ -594,6 +597,7 @@ export class World {
         const reply = e.data
         slot.pillarIds.delete(reply.id)
         if (typeof reply.wasmBytes === 'number') slot.wasmBytes = reply.wasmBytes
+        if (typeof reply.baseWasmBytes === 'number' && reply.baseWasmBytes > 0) slot.baseWasmBytes = reply.baseWasmBytes
         const pending = this.pillarPending.get(reply.id)
         if (pending) {
           this.pillarPending.delete(reply.id)
@@ -638,6 +642,7 @@ export class World {
         return
       }
       if (typeof msg.wasmBytes === 'number') slot.wasmBytes = msg.wasmBytes
+      if (typeof msg.baseWasmBytes === 'number' && msg.baseWasmBytes > 0) slot.baseWasmBytes = msg.baseWasmBytes
       slot.busy = Math.max(0, slot.busy - 1)
       slot.asked.delete(msg.id)
       slot.askedAt.delete(msg.id)
@@ -742,17 +747,25 @@ export class World {
     }
     if (woke) this.plan = true
   }
-  /** Checks whether `slot` crossed `maxWorkerWasmBytes` and recycles it once drained (#544). */
+  /** Checks whether `slot` crossed its effective Wasm ceiling and recycles it once drained (#544, #1595). */
   private maybeRecycle(slot: Maker) {
     if (!Number.isFinite(this.maxWorkerWasmBytes)) return
+    // Static Place packs (e.g. streamed `landmarks.bin`, `kerbs.bin`, `bridges.bin`) raise every fresh worker's
+    // post-init `baseWasmBytes` floor; recycling cannot reclaim that floor, only dynamic growth above it (#1595).
+    const effectiveMax = slot.baseWasmBytes > 0
+      ? Math.max(this.maxWorkerWasmBytes, slot.baseWasmBytes + this.workerGrowthHeadroomBytes)
+      : this.maxWorkerWasmBytes
     const recycleNow = performance.now()
-    if (!slot.retiring && slot.wasmBytes > this.maxWorkerWasmBytes) {
+    if (slot.wasmBytes > 0 && slot.wasmBytes <= effectiveMax) {
+      slot.consecutiveHardRecycles = 0
+    } else if (!slot.retiring && slot.wasmBytes > effectiveMax) {
       const anyRetiring = this.workers.some((w) => w.retiring)
-      const hardOver = !anyRetiring && slot.wasmBytes > this.maxWorkerWasmBytes * 1.15
+      const hardOver = !anyRetiring && slot.wasmBytes > effectiveMax * 1.15 && slot.consecutiveHardRecycles < 2
       const cooldown = hardOver ? 0 : this.recycleCooldownMs
       if (recycleNow - this.lastRecycleAt >= cooldown) {
         slot.retiring = true
         this.lastRecycleAt = recycleNow
+        slot.consecutiveHardRecycles = hardOver ? slot.consecutiveHardRecycles + 1 : 0
       }
     }
     if (slot.retiring && slot.busy === 0 && slot.pillarIds.size === 0) {
@@ -765,7 +778,7 @@ export class World {
     if (at < 0) return
     this.lastRecycleAt = performance.now()
     slot.worker.terminate()
-    this.workers[at] = this.hire()
+    this.workers[at] = this.hire(slot.consecutiveHardRecycles)
     this.plan = true
   }
   /** Resets in-flight column ask timestamps after a tab resume or system sleep so healthy workers are not falsely killed (#330). */
