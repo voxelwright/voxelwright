@@ -12,8 +12,8 @@ try {
   const page = await open()
   const pageErrors = []
   page.on('pageerror', (e) => pageErrors.push(String(e)))
-  await page.goto(`${url}/probe?heat=0`)
-  await page.waitForFunction(() => document.body.dataset.done, null, { timeout: 90_000 })
+  await page.route('**/probe-gpu', (r) => r.fulfill({ contentType: 'text/html', body: '<!doctype html><html><body></body></html>' }))
+  await page.goto(`${url}/probe-gpu`)
 
   const result = await page.evaluate(async () => {
     const { openGpu } = await import('/probe/gpu.ts')

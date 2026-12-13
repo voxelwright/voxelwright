@@ -18,7 +18,7 @@ import {
   WHEEL_LOD_COUNT, WHEEL_PACK_MAGIC, WHEEL_VERT_FLOATS,
 } from '../page/wheel-pack.ts'
 import { buildWheelMeshIndexed, decodeRimMesh } from '../page/wheels.ts'
-import { bakeHeroRimCenter } from './hero-modules.mjs'
+import { bakeHeroRimCenter } from './wheel-rim.mjs'
 
 /** Hard disk ceiling for one reusable wheel pack (2 MiB uncompressed; typical pack is ~100–250 KiB). */
 export const WHEEL_PACK_MAX_BYTES = 2 * 1024 * 1024

@@ -23,7 +23,7 @@
 // No dependencies: PNGs are read and written here with node:zlib.
 import { deflateSync, inflateSync } from 'node:zlib'
 import { loadBadge, stampAtlasBadge } from './badges.mjs'
-import { standingOut } from './sculpt-cars.mjs'
+import { standingOut } from './standing-out.mjs'
 
 /** Texels to a cell of the finest outside look. */
 const T = 4

@@ -26,7 +26,7 @@
 //
 // Modules are written as player/build.mjs writes them: Node's own stripper over each module the page reaches, with
 // `.ts` addresses written `.js`, nothing bundled. The tiles, the car and this folder never go in git.
-import { createRequire, stripTypeScriptTypes } from 'node:module'
+import { stripTypeScriptTypes } from 'node:module'
 import { constants as fsConstants, copyFileSync, cpSync, existsSync, linkSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { availableParallelism, homedir } from 'node:os'
@@ -144,25 +144,8 @@ if (streetManifest) {
 // ── The page and every module it reaches ──
 const noBundle = process.argv.includes('--no-bundle')
 const noPacks = process.argv.includes('--no-packs')
-const repoRoot = dirname(root)
-function loadEsbuild() {
-  for (const dir of [root, join(repoRoot, 'site'), join(repoRoot, 'deploy')]) {
-    const pkg = join(dir, 'node_modules/esbuild/package.json')
-    if (existsSync(pkg)) return createRequire(join(dir, 'package.json'))('esbuild')
-  }
-  return null
-}
-const esbuild = noBundle ? null : loadEsbuild()
-const modules = new Set(), todo = []
-const reachOf = (from, text) => { for (const [, , , path, ext] of text.matchAll(NAMED)) { const to = relative(root, resolve(root, dirname(from), `${path}.${ext}`)); if (!modules.has(to)) { modules.add(to); todo.push(to) } } }
-modules.add('page/main.ts'); todo.push('page/main.ts')
-while (todo.length) {
-  const path = todo.pop(), source = readFileSync(join(root, path), 'utf8'), text = path.endsWith('.ts') ? stripTypeScriptTypes(source) : source
-  reachOf(path, text)
-  if (!esbuild) put(path.replace(/\.(ts|mjs)$/, '.js'), js(text))
-}
-// The maker in the page (page/maker.ts) must reach nothing of Node: a module that imports it would not load there.
-for (const path of modules) if (path.endsWith('.mjs') && /\bfrom\s*['"]node:|\bimport\s*['"]node:/.test(readFileSync(join(root, path), 'utf8'))) fail(`${path} imports Node at its top, and the page reaches it`)
+const esbuild = noBundle ? null : await import('esbuild')
+let moduleCount = 0
 const missingPortraits = findMissingValetPortraits({
   models: Object.keys(carModels),
   mesh: meshFleet,
@@ -269,13 +252,24 @@ if (esbuild) {
   // `landing` adds the landing's bundle (#708, page/landing.ts, sf/landing.mjs) beside the realm's.
   let coreAsset = ''
   const failClean = (why) => { restoreCore(); fail(why) }
-  ;({ mainScriptHref, coreAsset, bundleCount, landingScript } = await bundlePage({ root, out, esbuild, fail: failClean, landing: true }))
+  ;({ mainScriptHref, coreAsset, bundleCount, moduleCount, landingScript } = await bundlePage({ root, out, esbuild, fail: failClean, landing: true }))
   if (browserCore) {
     const wantHash = createHash('sha256').update(coreWasmBytes).digest('hex').slice(0, 8)
     if (coreAsset !== `core-${wantHash}.wasm`) failClean(`expected bundled core-${wantHash}.wasm, got ${coreAsset} (page/core.wasm changed mid-build)`)
   }
   coreAssetHref = `../assets/${coreAsset}`
 } else {
+  const modules = new Set(), todo = []
+  const reachOf = (from, text) => { for (const [, , , path, ext] of text.matchAll(NAMED)) { const to = relative(root, resolve(root, dirname(from), `${path}.${ext}`)); if (!modules.has(to)) { modules.add(to); todo.push(to) } } }
+  modules.add('page/main.ts'); todo.push('page/main.ts')
+  while (todo.length) {
+    const path = todo.pop(), source = readFileSync(join(root, path), 'utf8'), text = path.endsWith('.ts') ? stripTypeScriptTypes(source) : source
+    reachOf(path, text)
+    put(path.replace(/\.(ts|mjs)$/, '.js'), js(text))
+  }
+  // The maker in the page (page/maker.ts) must reach nothing of Node: a module that imports it would not load there.
+  for (const path of modules) if (path.endsWith('.mjs') && /\bfrom\s*['"]node:|\bimport\s*['"]node:/.test(readFileSync(join(root, path), 'utf8'))) fail(`${path} imports Node at its top, and the page reaches it`)
+  moduleCount = modules.size
   put('page/core.wasm', coreWasmBytes)
   cpSync(join(root, 'page/brotli.wasm'), join(out, 'page/brotli.wasm'))
   // ── The realm's controls (page/realm-ui.ts): the Voxelmorphism kit beside the page ──
@@ -777,7 +771,7 @@ if (fast) {
     }
   }
   walk(out)
-  console.log(`${relative(process.cwd(), out)} (--fast, not for release): ${esbuild ? `${bundleCount} bundled chunks (from ${modules.size} modules)` : `${modules.size} modules`}, ${own} files written (${(ownBytes / 1048576).toFixed(1)} MB), ${linked} release folders linked, no Brotli`)
+  console.log(`${relative(process.cwd(), out)} (--fast, not for release): ${esbuild ? `${bundleCount} bundled chunks (from ${moduleCount} modules)` : `${moduleCount} modules`}, ${own} files written (${(ownBytes / 1048576).toFixed(1)} MB), ${linked} release folders linked, no Brotli`)
   console.log(`  release ${pointer.release.slice(0, 12)}${pointer.release === pinned.release ? ' (the pin)' : ''}: ${tiles} tiles, ${sea} sea keys, ${Object.keys(manifest.names).length} names`)
   console.log(`  open sf/index.html from any host of plain files (node player/serve.mjs --dir ${relative(root, out)})`)
   process.exit(0)
@@ -874,7 +868,7 @@ for (const { file, size, cached, media } of entries) {
 }
 
 const mb = (n) => `${(n / 1048576).toFixed(1)} MB`
-console.log(`${relative(process.cwd(), out)}: ${esbuild ? `${bundleCount} bundled chunks (from ${modules.size} modules)` : `${modules.size} modules`}, ${mb(raw)} in all, ${mb(br)} as Brotli (${compressed} compressed now)`)
+console.log(`${relative(process.cwd(), out)}: ${esbuild ? `${bundleCount} bundled chunks (from ${moduleCount} modules)` : `${moduleCount} modules`}, ${mb(raw)} in all, ${mb(br)} as Brotli (${compressed} compressed now)`)
 console.log(`  page, code and kept things: ${mb(code)} (${mb(codeBr)} brotli)`)
 console.log(`  release ${pointer.release.slice(0, 12)}${pointer.release === pinned.release ? ' (the pin)' : ''}: ${tiles} tiles, ${sea} sea keys, ${Object.keys(manifest.names).length} names, ${Object.keys(manifest.graph ?? {}).length} graphs, ${Object.keys(manifest.far?.tiles ?? {}).length} far keys; ${mb(raw - code)} (${mb(br - codeBr)} brotli)`)
 console.log(`  open sf/index.html from any host of plain files (node player/serve.mjs --dir ${relative(root, out)})`)

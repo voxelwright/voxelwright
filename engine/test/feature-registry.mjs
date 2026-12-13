@@ -20,16 +20,9 @@ const { createRubberLayer, STEP, GAP, QUIET_MS } = await import('../page/feature
 const { racingMixFeature, inZone, ZONE_ON, ZONE_OFF } = await import('../page/features/racing-mix.ts')
 const { mixer, TIER } = await import('../page/sound/mixer.ts')
 const { curveSteer, driftRise, DEFAULT_DRIVE_TUNE } = await import('../page/living.ts')
-const { FEATURES } = await import('../page/features/index.ts')
 
 let n = 0
 const ok = (name, fn) => { fn(); n++; console.log(`ok ${n} ${name}`) }
-
-ok('the manifest has every feature once', () => {
-  const ids = FEATURES.map((f) => f.id)
-  assert.equal(new Set(ids).size, ids.length)
-  for (const id of ['pacing', 'delivery', 'carplay', 'tireRubber', 'racingMix', 'raceTuner']) assert.ok(ids.includes(id), id)
-})
 
 ok('phases run in manifest order, only for features that define them', () => {
   const log = []

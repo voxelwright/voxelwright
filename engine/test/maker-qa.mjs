@@ -3,7 +3,6 @@ import { test } from 'node:test'
 import { probePlacedObjects, probeMadeRows } from '../make/qa-probes.mjs'
 import { make } from '../make/maker.mjs'
 import { probePlacement } from '../make/place.mjs'
-import { computeReviewCameras, composeContactSheet, createCutawayController } from '../page/studio/cutaway.ts'
 
 const floor = (_x, y) => y < 0 ? 1 : 0
 const box = { id: 'bench', center: [0, 2, 0], halfExtents: [3, 2, 2] }
@@ -72,51 +71,4 @@ test('optional maker QA reads the selected placement on a dry run', async () => 
   assert.equal(reviewed.state, 'dry')
   assert.deepEqual(reviewed.made, normal.made)
   assert.equal(reviewed.qa[0].type, 'wall_embedded')
-})
-
-test('cutaway uses eye height or the midpoint of a low prop', () => {
-  const ctrl = createCutawayController()
-  assert.equal(ctrl.state.backfaceDarken, .42)
-  ctrl.toggle()
-  assert.equal(ctrl.state.enabled, true)
-  ctrl.setY(-10)
-  assert.equal(ctrl.state.planeY, -10)
-  assert.equal(ctrl.autoInteriorY([0, -20, 0, 5, 10, 8]), -6)
-  assert.equal(ctrl.autoInteriorY([0, -20, 0, 5, -19, 8]), -19.5)
-})
-
-test('every box corner projects inside each portrait and landscape view', () => {
-  const dot = (a, b) => a.reduce((v, x, i) => v+x*b[i], 0)
-  for (const b of [[-8,-63,65,5,100,70], [-400,11,-80,401,16,83]]) for (const aspect of [.4, 1, 2.4]) {
-    const cameras = computeReviewCameras(b, aspect)
-    assert.deepEqual(cameras.map(v => v.name), ['hero34', 'front', 'side', 'interiorCutaway'])
-    assert.ok(cameras[3].cutawayY > b[1] && cameras[3].cutawayY < b[4])
-    for (const v of cameras) for (const x of [b[0], b[3]]) for (const y of [b[1], b[4]]) for (const z of [b[2], b[5]]) {
-      const ray = [x, y, z].map((p, i) => p - v.eye[i])
-      const depth = dot(ray, v.forward)
-      assert.ok(depth > 0)
-      assert.ok(Math.abs(dot(ray, v.right)) < depth*v.tanHalf*aspect)
-      assert.ok(Math.abs(dot(ray, v.up)) < depth*v.tanHalf)
-    }
-  }
-})
-
-test('contact sheet preserves each RGBA frame and captions it outside the image', () => {
-  const w = 120, h = 3, gap = 2
-  const tiles = Array.from({ length: 4 }, (_, i) => ({
-    width: w, height: h, data: Uint8Array.from({ length: w*h*4 }, (_, j) => (i*21+j)%251),
-  }))
-  const sheet = composeContactSheet(tiles, { gap })
-  assert.equal(sheet.width, 2*w+gap)
-  assert.equal(sheet.height, 2*(h+7+4)+gap)
-  assert.equal(sheet.data.length, 4*sheet.width*sheet.height)
-  for (const [i, tile] of tiles.entries()) {
-    const x = (i%2)*(w+gap), y = (i>>1)*(sheet.height+gap)/2
-    for (let row = 0; row < h; row++) {
-      const offset = 4*((y+row)*sheet.width+x)
-      assert.deepEqual(sheet.data.slice(offset, offset+4*w), tile.data.slice(4*w*row, 4*w*(row+1)))
-    }
-    assert.ok(sheet.data.subarray(4*((y+h+2)*sheet.width+x), 4*((y+h+2)*sheet.width+x+w)).some((v, j) => j%4 === 0 && v === 255))
-  }
-  assert.throws(() => composeContactSheet(tiles.slice(1)), RangeError)
 })

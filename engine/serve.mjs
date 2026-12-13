@@ -29,8 +29,8 @@ import { gzip } from 'node:zlib'
 import { promisify } from 'node:util'
 import { createServer } from 'node:http'
 import { spawn } from 'node:child_process'
-import { mkdtempSync, rmSync, appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, unlinkSync, statSync, writeFileSync } from 'node:fs'
-import { appendFile, mkdir, readFile, writeFile } from 'node:fs/promises'
+import { createReadStream, mkdtempSync, rmSync, appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, unlinkSync, statSync, writeFileSync } from 'node:fs'
+import { appendFile, mkdir, readFile, stat, writeFile } from 'node:fs/promises'
 import { Worker } from 'node:worker_threads'
 import { stripTypeScriptTypes } from 'node:module'
 import { homedir, tmpdir } from 'node:os'
@@ -171,17 +171,71 @@ async function studioAsset(res, url) {
   catch { send(res, 404, 'not here') }
 }
 
+/** Bounded cache of `stripTypeScriptTypes` output keyed by full path, invalidated by `(mtimeMs, size)`. */
+const TS_STRIP_CACHE_MAX = 1024
+const tsStripCache = new Map()
+
+async function readStrippedTs(fullPath) {
+  const st = await stat(fullPath)
+  const hit = tsStripCache.get(fullPath)
+  if (hit && hit.mtimeMs === st.mtimeMs && hit.size === st.size) {
+    // Refresh insertion order for simple LRU eviction.
+    tsStripCache.delete(fullPath)
+    tsStripCache.set(fullPath, hit)
+    return hit.code
+  }
+  const source = await readFile(fullPath, 'utf8')
+  const code = stripTypeScriptTypes(source)
+  if (tsStripCache.size >= TS_STRIP_CACHE_MAX) {
+    tsStripCache.delete(tsStripCache.keys().next().value)
+  }
+  tsStripCache.set(fullPath, { mtimeMs: st.mtimeMs, size: st.size, code })
+  return code
+}
+
+async function streamFile(res, fullPath, contentType, { empty204 = false, onMissing } = {}) {
+  let st
+  try { st = await stat(fullPath) } catch (err) { return onMissing ? onMissing(err) : send(res, 404, 'not here') }
+  if (empty204 && st.size === 0) return send(res, 204, '')
+  res.writeHead(200, { ...HEADERS, 'Content-Type': contentType, 'Content-Length': String(st.size) })
+  await new Promise((resolveDone) => {
+    const stream = createReadStream(fullPath)
+    const finish = () => resolveDone()
+    stream.on('error', (err) => {
+      if (!res.headersSent) {
+        if (onMissing) onMissing(err)
+        else send(res, 404, 'not here')
+      } else {
+        res.destroy(err)
+      }
+      finish()
+    })
+    res.on('close', () => {
+      if (!res.writableEnded) stream.destroy()
+      finish()
+    })
+    res.on('finish', finish)
+    stream.pipe(res)
+  })
+}
+
 async function file(res, path, host = '', allowRecorded = false, realmId = null) {
   const rel = normalize(path).replace(/^[/\\]+/, '')
   // Of a plugin (plugins.mjs) a page may have its page side, and no more.
   if (rel.startsWith('..') || !(OPEN.includes(rel.split(sep)[0]) || /^blocks[/\\][a-z-]+\.ts$/.test(rel) || rel === 'sf-walks.mjs' || /^plugins[/\\][a-z0-9-]+[/\\]page\.ts$/.test(rel)) || !(extname(rel) in TYPES)) return send(res, 404, 'not here')
+  const fullPath = rel.startsWith('plugins') ? join(pluginsDir, rel.slice(8)) : join(root, rel)
+  if (extname(rel) === '.ts') {
+    let code
+    try { code = await readStrippedTs(fullPath) } catch (e) {
+      if (e?.code === 'ENOENT' || e?.code === 'EISDIR' || e?.code === 'ENOTDIR') return send(res, 404, 'not here')
+      return send(res, 500, `${rel}: ${e.message}`)
+    }
+    return send(res, 200, code, TYPES['.ts'])
+  }
   let body
-  try { body = await readFile(rel.startsWith('plugins') ? join(pluginsDir, rel.slice(8)) : join(root, rel)) } catch { return send(res, 404, 'not here') }
+  try { body = await readFile(fullPath) } catch { return send(res, 404, 'not here') }
   if (allowRecorded && rel === join('page', 'sound', 'ai', 'manifest.json')) {
     body = JSON.stringify(withRecordedOverlay(JSON.parse(body)))
-  }
-  if (extname(rel) === '.ts') {
-    try { body = stripTypeScriptTypes(body.toString('utf8')) } catch (e) { return send(res, 500, `${rel}: ${e.message}`) }
   }
   // A page talks to this server and to a helper on this machine or on the host it came from, and to nothing else:
   // a wish and a picture cannot be sent anywhere a made-up address says.
@@ -2255,10 +2309,17 @@ const server = createServer((req, res) => {
     if (Date.now() - earthSince >= 60_000) { earthSince = Date.now(); earthRequests = 0 }
     if (++earthRequests > 240) return send(res, 429, 'too many Earth tiles requested this minute')
     const [, frame, level, tx, tz] = earthly, path = join(homedir(), '.village', 'engine', 'bay', 'earth', 'tiles', frame, level, `${tx}_${tz}.bay`)
-    const answer = () => { const bytes = readFileSync(path); return bytes.length ? send(res, 200, bytes, 'application/octet-stream') : send(res, 204, '') }
     const none = (e) => send(res, 503, `no tile: ${String(e?.message ?? e).slice(0, 200)}`)
-    if (existsSync(path)) { try { return answer() } catch (e) { return none(e) } }
-    return void earth(`${frame} ${level} ${tx} ${tz}`).then(answer).catch(none)
+    const answer = () => streamFile(res, path, 'application/octet-stream', { empty204: true, onMissing: none })
+    return void done((async () => {
+      try {
+        await stat(path)
+      } catch (e) {
+        if (e?.code !== 'ENOENT') return none(e)
+        try { await earth(`${frame} ${level} ${tx} ${tz}`) } catch (err) { return none(err) }
+      }
+      await answer()
+    })())
   }
   // The release every world here stands on (#526): its pointer and its own objects, the bytes its worlds' processes hold.
   if (ground && url.pathname.startsWith('/release/')) return done(Promise.resolve().then(() => ground.object(decodeURIComponent(url.pathname.slice(9)))).then((bytes) => (bytes ? send(res, 200, bytes, url.pathname.endsWith('.json') ? TYPES['.json'] : 'application/octet-stream') : send(res, 404, 'not of the release this world holds'))))
@@ -2305,7 +2366,10 @@ const server = createServer((req, res) => {
   if (url.pathname.startsWith('/bay/')) {
     // Whole squares, and the tiles cut from them that come as the eye moves (bay/tiles.py): tiles/<level>/<x>_<z>.bay, tiles/index.json.
     const named = /^\/bay\/([0-9._]+|tiles\/[0-2]\/-?[0-9]+_-?[0-9]+|tiles\/index)\.(bay|json)$/.exec(url.pathname)
-    try { return send(res, 200, readFileSync(join(process.env.VILLAGE_BAY_ROOT ?? join(homedir(), '.village', 'engine', 'bay'), 'packs', `${named[1]}.${named[2]}`)), named[2] === 'json' ? TYPES['.json'] : 'application/octet-stream') } catch { return send(res, 404, 'no such square of the Bay') }
+    if (!named) return send(res, 404, 'no such square of the Bay')
+    const bayPath = join(process.env.VILLAGE_BAY_ROOT ?? join(homedir(), '.village', 'engine', 'bay'), 'packs', `${named[1]}.${named[2]}`)
+    const contentType = named[2] === 'json' ? TYPES['.json'] : 'application/octet-stream'
+    return void done(streamFile(res, bayPath, contentType, { onMissing: () => send(res, 404, 'no such square of the Bay') }))
   }
   const allowRecorded = recordedSound && req.method === 'GET' && isLoopbackReq(req)
   if (allowRecorded && url.pathname.startsWith('/page/sound/ai/')) {
@@ -2334,7 +2398,7 @@ const server = createServer((req, res) => {
       (!isStudioSpaRoute || studioFrame || req.headers['x-vw-studio-page'] === '1')) {
     return void done(studioAsset(res, url))
   }
-  const path = url.pathname === '/' || url.pathname === '/city' || isStudioSpaRoute ? 'page/index.html' : url.pathname === '/probe' ? 'probe/index.html' : url.pathname
+  const path = url.pathname === '/' || url.pathname === '/city' || isStudioSpaRoute ? 'page/index.html' : url.pathname
   done(file(res, path, String(req.headers.host ?? '').replace(/:\d+$/, ''), allowRecorded, url.searchParams.get('realm')))
 })
 server.listen(port, '127.0.0.1', () => {
