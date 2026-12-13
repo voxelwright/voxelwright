@@ -113,8 +113,12 @@ export const SHADE_EXTRA_VOL_CLOUDS_F32 = SHADE_EXTRA_TRAIL_PARAMS_F32 + 4
 export const SHADE_EXTRA_WIND_INFO_F32 = SHADE_EXTRA_VOL_CLOUDS_F32 + 12
 /** Float32 index of `ShadeExtra.windState` (`vec4f`: time, prevTime, burstEnergy, foliageWarpScale, #1561). */
 export const SHADE_EXTRA_WIND_STATE_F32 = SHADE_EXTRA_WIND_INFO_F32 + 4
+/** Float32 index of `ShadeExtra.cloudShadow0` (`vec4f`: phaseX, phaseZ, strength, coverage, #1568). */
+export const SHADE_EXTRA_CLOUD_SHADOW0_F32 = SHADE_EXTRA_WIND_STATE_F32 + 4
+/** Float32 index of `ShadeExtra.cloudShadow1` (`vec4f`: invPatchCells, sunProjX, sunProjZ, cloudAltCells, #1568). */
+export const SHADE_EXTRA_CLOUD_SHADOW1_F32 = SHADE_EXTRA_CLOUD_SHADOW0_F32 + 4
 /** Byte size of `ShadeExtra` uniform buffer shared by `march-shade.ts` and `march-trace.ts`. */
-export const SHADE_EXTRA_BYTES = (SHADE_EXTRA_WIND_STATE_F32 + 4) * 4
+export const SHADE_EXTRA_BYTES = (SHADE_EXTRA_CLOUD_SHADOW1_F32 + 4) * 4
 /** Where `Looks.edits` begins in the looks buffer, bytes: after the palette, materials, far, cover, wedge, bear, keep and letters. */
 const EDITS_AT = 256 * 16 + 16 * 32 + 16 + 512 + 64 + (2 + 2 * LIT_LETTERS) * 16
 /**
@@ -5347,6 +5351,32 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
         shadeExtraBuf[SHADE_EXTRA_WIND_STATE_F32 + 1] = time
         shadeExtraBuf[SHADE_EXTRA_WIND_STATE_F32 + 2] = 0
         shadeExtraBuf[SHADE_EXTRA_WIND_STATE_F32 + 3] = 0
+      }
+      if (extVolClouds && extVolClouds.cloudShadowActive && !isReadback) {
+        const cs = extVolClouds.cloudShadowParams
+        // Wrap anchor XZ in f64 onto the same 256-cell cloud shadow lattice so camera hops never shift cloud shadows.
+        const invPatch = cs[4]
+        const axCloud = (((anchor[0] * invPatch) % 256) + 256) % 256
+        const azCloud = (((anchor[2] * invPatch) % 256) + 256) % 256
+        const driftX = (cs[0] + axCloud) % 256
+        const driftZ = (cs[1] + azCloud) % 256
+        shadeExtraBuf[SHADE_EXTRA_CLOUD_SHADOW0_F32] = driftX
+        shadeExtraBuf[SHADE_EXTRA_CLOUD_SHADOW0_F32 + 1] = driftZ
+        shadeExtraBuf[SHADE_EXTRA_CLOUD_SHADOW0_F32 + 2] = cs[2]
+        shadeExtraBuf[SHADE_EXTRA_CLOUD_SHADOW0_F32 + 3] = cs[3]
+        shadeExtraBuf[SHADE_EXTRA_CLOUD_SHADOW1_F32] = invPatch
+        shadeExtraBuf[SHADE_EXTRA_CLOUD_SHADOW1_F32 + 1] = cs[5]
+        shadeExtraBuf[SHADE_EXTRA_CLOUD_SHADOW1_F32 + 2] = cs[6]
+        shadeExtraBuf[SHADE_EXTRA_CLOUD_SHADOW1_F32 + 3] = cs[7] - anchor[1]
+      } else {
+        shadeExtraBuf[SHADE_EXTRA_CLOUD_SHADOW0_F32] = 0
+        shadeExtraBuf[SHADE_EXTRA_CLOUD_SHADOW0_F32 + 1] = 0
+        shadeExtraBuf[SHADE_EXTRA_CLOUD_SHADOW0_F32 + 2] = 0
+        shadeExtraBuf[SHADE_EXTRA_CLOUD_SHADOW0_F32 + 3] = 0
+        shadeExtraBuf[SHADE_EXTRA_CLOUD_SHADOW1_F32] = 0
+        shadeExtraBuf[SHADE_EXTRA_CLOUD_SHADOW1_F32 + 1] = 0
+        shadeExtraBuf[SHADE_EXTRA_CLOUD_SHADOW1_F32 + 2] = 0
+        shadeExtraBuf[SHADE_EXTRA_CLOUD_SHADOW1_F32 + 3] = 0
       }
       device.queue.writeBuffer(shadeExtra, 0, shadeExtraRaw)
       if (useCaustics && waterCausticsFeed) {

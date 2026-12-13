@@ -40,9 +40,17 @@ import {
   type DrivingOpticsPass,
   type DrivingOpticsStats,
 } from './driving-optics.ts'
+import {
+  createAtmosphereOptics,
+  isAtmosphereOpticsActive,
+  type AtmosphereOpticsInput,
+  type AtmosphereOpticsPass,
+  type AtmosphereOpticsStats,
+} from './atmosphere-optics.ts'
 export type { DofSettings, GlowLookInput, HeroChassisMask, LookBuffers, LookThemeId, LookThemeSpec } from './looks.ts'
 export type { CombatOpticsInput, CombatOpticsStats } from './combat-optics.ts'
 export type { DrivingOpticsInput, DrivingOpticsStats } from './driving-optics.ts'
+export type { AtmosphereOpticsInput, AtmosphereOpticsStats } from './atmosphere-optics.ts'
 
 const query = typeof location === 'undefined' ? null : new URLSearchParams(location.search)
 const tonemap = query?.get('tonemap')
@@ -1730,6 +1738,8 @@ type GlowDraw = (
   shelteredSize?: readonly [number, number],
   /** Optional high-speed driving & street-racing optics (anamorphic night/wet flares + boost chromatic fringe, #1567). */
   drivingOptics?: DrivingOpticsInput | null,
+  /** Optional hot-asphalt heat mirage optics (lazy pre-bloom HDR pass, 0 ms when idle/wet/night/Low, #1568). */
+  atmosphereOptics?: AtmosphereOpticsInput | null,
 ) => void
 /** The last pass, plus async pre-warm hooks for spells (`warmFx`) and stylised looks/motion-blur/DoF (`warmLook`). */
 export type GlowPass = GlowDraw & {
@@ -1750,6 +1760,8 @@ export type GlowPass = GlowDraw & {
   combatOpticsStats(): CombatOpticsStats | null
   /** Stats from the lazy Render Graph driving optics pass (`null` until first active driving optics frame, #1567). */
   drivingOpticsStats(): DrivingOpticsStats | null
+  /** Stats from the lazy Render Graph atmosphere optics pass (`null` until first active mirage frame, #1568). */
+  atmosphereOpticsStats(): AtmosphereOpticsStats | null
   destroy(): void
 }
 
@@ -2635,13 +2647,14 @@ export async function glow(gpu: Gpu, opts?: { readonly autoExposure?: boolean })
   let lastExposure = DAY_EXPOSURE
   let combatOpticsPass: CombatOpticsPass | null = null
   let drivingOpticsPass: DrivingOpticsPass | null = null
+  let atmosphereOpticsPass: AtmosphereOpticsPass | null = null
   const setExposureScale = (scale: number) => {
     exposureScale = Number.isFinite(scale) ? Math.max(0.05, Math.min(8.0, scale)) : 1.0
   }
 
   const draw: GlowDraw = (
     encoder, from, to, rain = 0, time = 0, grade = [1.25, 0.35], night = 0, tint = [1, 1, 1],
-    drive = 0, drift = 0, fx = null, depth = null, portal = null, look = null, skyDay = 1 - night, gameRate = 1, lowSun = 0, rcas = 0, scope, combatOptics = null, shelteredSize, drivingOptics = null,
+    drive = 0, drift = 0, fx = null, depth = null, portal = null, look = null, skyDay = 1 - night, gameRate = 1, lowSun = 0, rcas = 0, scope, combatOptics = null, shelteredSize, drivingOptics = null, atmosphereOptics = null,
   ) => {
     const scopeSize = scope === 'warm' ? undefined : scope
     const depthSize = scopeSize ?? shelteredSize
@@ -2850,6 +2863,14 @@ export async function glow(gpu: Gpu, opts?: { readonly autoExposure?: boolean })
       workSrc = drivingOpticsPass.apply(encoder, workSrc, drivingOptics, exposure)
     } else if (drivingOpticsPass) {
       drivingOpticsPass.apply(encoder, workSrc, null, exposure)
+    }
+
+    // Optional hot-asphalt heat mirage Render Graph pass (0 passes / 0 ms when idle/wet/night/Low, #1568).
+    if (isAtmosphereOpticsActive(atmosphereOptics)) {
+      atmosphereOpticsPass ??= createAtmosphereOptics(device)
+      workSrc = atmosphereOpticsPass.apply(encoder, workSrc, atmosphereOptics)
+    } else if (atmosphereOpticsPass) {
+      atmosphereOpticsPass.apply(encoder, workSrc, null)
     }
 
     const { k, binds, spdBaseBg } = keep(workSrc)
@@ -3177,6 +3198,10 @@ export async function glow(gpu: Gpu, opts?: { readonly autoExposure?: boolean })
       drivingOpticsPass.destroy()
       drivingOpticsPass = null
     }
+    if (atmosphereOpticsPass) {
+      atmosphereOpticsPass.destroy()
+      atmosphereOpticsPass = null
+    }
     if (lookState) {
       lookState.lookUbo.destroy()
       lookState.brightAuxUbo.destroy()
@@ -3211,6 +3236,7 @@ export async function glow(gpu: Gpu, opts?: { readonly autoExposure?: boolean })
     exposure: () => lastExposure,
     combatOpticsStats: () => combatOpticsPass?.stats() ?? null,
     drivingOpticsStats: () => drivingOpticsPass?.stats() ?? null,
+    atmosphereOpticsStats: () => atmosphereOpticsPass?.stats() ?? null,
     destroy,
   })
 }

@@ -61,7 +61,7 @@ import {
 } from './realms.ts'
 import type { Rewind, TimeBubbleMode, TimeCloneInput, TimeClonePose } from './rewind.ts'
 import { cameraFeeds, type CameraDescriptor, type CameraFeed, type Screen } from './screens.ts'
-import { bakeSdfToCellRuns, SdfSculpt, type ClayStroke } from './sdf-sculpt.ts'
+import { bakeSdfToCellRuns, SdfSculpt, type ClayStroke, type GpuSdfSculpt } from './sdf-sculpt.ts'
 import { createWasmAcoustics, type AcousticProbe, type AcousticsCore } from './sound/acoustics.ts'
 import type { Patch } from './sound/patch.ts'
 import type { CityBulletin, Radio } from './sound/radio.ts'
@@ -164,6 +164,8 @@ export interface PillarsLoopDeps {
   readonly getCarPlay: () => CarPlay | null
   readonly getFlames: () => Float32Array
   readonly getPortalToggle: () => (() => void) | null
+  readonly getGpuSdfSculpt?: () => GpuSdfSculpt | null
+  readonly ensureGpuSdfSculpt?: () => void
   readonly jumpEye: (to: Partial<{ x: number; y: number; z: number; yaw: number; pitch: number }>) => void
   readonly make: (edit: Edit, at: [number, number, number]) => void
   readonly applySnapshotEdits: (edits: readonly Edit[]) => void
@@ -969,6 +971,13 @@ export function createPillarsLoop(deps: PillarsLoopDeps): PillarsLoop {
       latestClayStroke = stroke
       sculpt.set(0, stroke)
       march.setSdfSculpt(sculpt)
+      // Mirror live stroke into 120 fps GPU compute SDF brickmap sculptor (#1568).
+      const gSdf = deps.getGpuSdfSculpt?.() ?? null
+      if (!gSdf) deps.ensureGpuSdfSculpt?.()
+      else {
+        gSdf.setStroke(0, stroke)
+        gSdf.setPreviewBrush(stroke)
+      }
     },
     bake(settings) {
       const center = latestClayStroke
@@ -992,6 +1001,12 @@ export function createPillarsLoop(deps: PillarsLoopDeps): PillarsLoop {
           hud.notice('Clay baked into voxels.', 2500)
         }
         sdfSculpt?.truncate(0)
+        const gSdf = deps.getGpuSdfSculpt?.() ?? null
+        if (gSdf) {
+          gSdf.truncate(0)
+          gSdf.setPreviewBrush(null)
+          gSdf.markWorldDirty()
+        }
         latestClayStroke = null
       } catch (err) {
         console.warn('pillars: bakeSdfToCellRuns failed:', err)

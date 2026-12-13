@@ -225,6 +225,46 @@ struct ShadeExtra {
   windInfo: vec4f,
   // Shared 3D wind state (#1561): x = time (s), y = prevTime (s), z = burstEnergy (0..2), w = foliageWarpScale (0..1).
   windState: vec4f,
+  // Rolling volumetric cloud ground shadows (#1568): xy = f64-wrapped cloud drift phase (mod 256), z = shadowStrength (0..0.56), w = coverage (0..1).
+  cloudShadow0: vec4f,
+  // Rolling volumetric cloud ground shadows (#1568): x = invPatchCells, y = sunProjX, z = sunProjZ, w = cloudAltCells.
+  cloudShadow1: vec4f,
+}
+
+fn cloudHash21(cell: vec2i) -> f32 {
+  let w = vec2u(cell & vec2i(255));
+  var h = (w.x * 73856093u) ^ (w.y * 83492791u) ^ 0x9e3779b9u;
+  h = (h ^ (h >> 15u)) * 0x2c1b3c6du;
+  return f32((h ^ (h >> 13u)) >> 8u) * (1.0 / 16777216.0);
+}
+
+fn cloudNoise2(p: vec2f) -> f32 {
+  let i = vec2i(floor(p));
+  let f = fract(p);
+  let s = f * f * (3.0 - 2.0 * f);
+  let a = cloudHash21(i);
+  let b = cloudHash21(i + vec2i(1, 0));
+  let c = cloudHash21(i + vec2i(0, 1));
+  let d = cloudHash21(i + vec2i(1, 1));
+  return mix(mix(a, b, s.x), mix(c, d, s.x), s.y);
+}
+
+// Synchronized rolling volumetric cloud ground shadow transmittance (strictly 1.0 in clear #1407 daylight or Mobile/Low).
+fn evalRollingCloudGroundShadow(worldPosRel: vec3f) -> f32 {
+  let strength = shadeExtra.cloudShadow0.z;
+  if (strength <= 0.001) {
+    return 1.0;
+  }
+  let invPatch = shadeExtra.cloudShadow1.x;
+  let projXZ = worldPosRel.xz + shadeExtra.cloudShadow1.yz * max(shadeExtra.cloudShadow1.w - worldPosRel.y, 0.0);
+  let uv = projXZ * invPatch + shadeExtra.cloudShadow0.xy;
+  let n0 = cloudNoise2(uv * 2.4);
+  let n1 = cloudNoise2(uv * 5.2 + vec2f(11.3, 7.7));
+  let n = n0 * 0.68 + n1 * 0.32;
+  let cov = shadeExtra.cloudShadow0.w;
+  let thresh = mix(0.84, 0.24, cov);
+  let mask = smoothstep(thresh - 0.14, thresh + 0.22, n);
+  return clamp(1.0 - mask * strength, 0.35, 1.0);
 }
 `
 

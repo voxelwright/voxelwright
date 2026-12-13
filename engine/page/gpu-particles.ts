@@ -56,7 +56,45 @@ export const CULL_FLAG_DISABLED = 0x80000000
 
 const PARTICLE_STRIDE_FLOATS = 16
 const PARTICLE_STRIDE_BYTES = 64
-const PARTICLE_UNIFORM_BYTES = 240
+const PARTICLE_UNIFORM_BYTES = 320
+
+/** Visual debris shard subtypes encoded in `props.y` when `kind == PARTICLE_CRUMB` (2). */
+export const SHARD_GENERIC = 0 as const
+export const SHARD_GLASS = 1 as const
+export const SHARD_BRICK = 2 as const
+export const SHARD_CONCRETE = 3 as const
+export const SHARD_METAL = 4 as const
+export type DebrisMaterial = 'glass' | 'brick' | 'concrete' | 'spark' | 'metal' | 'mixed'
+
+export interface VoxelCollisionWorld {
+  readonly poolBuffer: GPUBuffer
+  readonly topBuffer: GPUBuffer
+  /** L0 box origin in world cells (`world.levels[0].origin`). */
+  readonly origin: readonly [number, number, number]
+  /** L0 toroidal sector wrap (`world.levels[0].wrap`). */
+  readonly wrap: readonly [number, number, number]
+  /** L0 grid dimensions in sectors (`world.options.grid`). */
+  readonly grid: readonly [number, number, number]
+  /** Number of sector slots (`grid[0] * grid[1] * grid[2]`). */
+  readonly slots: number
+}
+
+export interface DebrisBurstOptions {
+  /** World-space blast/impact center in 10 cm cells. */
+  readonly center: Vec3
+  /** Blast/impact radius in 10 cm cells (scales spread & speed). */
+  readonly radius: number
+  /** Total shards + sparks to spawn (capped by `maxSpawnsPerFrame`). */
+  readonly count: number
+  /** Shard material mix (default `'mixed'` = brick + concrete + glass + HDR sparks). */
+  readonly material?: DebrisMaterial
+  /** Optional directional outward bias (e.g. surface hit normal). */
+  readonly normal?: Vec3
+  /** Base ejection speed in cells/s (default scaled by radius). */
+  readonly speed?: number
+  /** Approximate local ground elevation in world cells (for fallback floor). */
+  readonly groundY?: number
+}
 
 const CULL_INSTANCE_STRIDE_WORDS = 16
 const CULL_INSTANCE_STRIDE_BYTES = 64
@@ -233,6 +271,10 @@ export interface GpuParticlesStepOptions {
   collisionDepth?: GPUTextureView
   /** Enable screen-space depth collision bounce when `collisionDepth` is provided (default `false`). */
   screenBounce?: boolean
+  /** Optional L0 voxel octree (`world.poolBuffer` + `world.topBuffer`) for exact GPU voxel collision bounce (#1568). */
+  voxelWorld?: VoxelCollisionWorld | null
+  /** Optional 64-cell world anchor (`floor(eye/64)*64`) for jitter-free SF coordinates; omit for origin-space tests. */
+  anchor?: Vec3
   /** World wind velocity `[wx, wy, wz]` in cells/s (default `[4, 0, 1]`). */
   wind?: Vec3
   /** 3D curl-like wind turbulence strength in cells/s² (default `12`). */
@@ -294,6 +336,12 @@ export interface GpuParticles {
     night: number,
     count?: number,
   ): number
+  /** Emits a high-density burst of tumbling glass/brick/concrete/metal debris shards & HDR sparks (#1568). */
+  emitDebrisBurst(opts: DebrisBurstOptions): number
+  /** Synchronizes the CPU emission anchor before emitting particles at SF world coordinates. */
+  setAnchor(anchor: Vec3): void
+  /** Monotonic count of GPU compute step dispatches executed (for zero-idle verification). */
+  readonly dispatches: number
   /** Upload staged spawns, reset `indirectBuffer`, and encode compute spawn + step + frustum cull + compaction. */
   step(encoder: GPUCommandEncoder, options: GpuParticlesStepOptions): void
   /** Encode `pass.drawIndirect(indirectBuffer, 0)` with soft-particle depth fade and linear HDR shading. */
@@ -313,16 +361,21 @@ struct Particle {
 }
 
 struct ParticleUniforms {
-  eyeDt: vec4f,        // xyz = eye, w = dt
+  eyeDt: vec4f,        // xyz = eye (anchor-relative), w = dt
   rightAspect: vec4f,  // xyz = right, w = aspect
   upTanHalf: vec4f,    // xyz = up, w = tanHalfY
   forwardNear: vec4f,  // xyz = forward, w = clipNear
   windFar: vec4f,      // xyz = wind, w = clipFar
   sunDay: vec4f,       // xyz = sunDir, w = day
-  simParams: vec4f,    // x = gravity, y = groundY, z = turbulence, w = time
+  simParams: vec4f,    // x = gravity, y = groundY (anchor-relative), z = turbulence, w = time
   renderParams: vec4f, // x = softDepthRange, y = smokeGrowRate, z = viewportW, w = viewportH
-  counts: vec4u,       // x = capacity, y = capacityMask, z = spawnCount, w = flags
+  counts: vec4u,       // x = capacity, y = capacityMask, z = spawnCount, w = flags (1:ground,2:screen,4:cull,8:voxel)
   planes: array<vec4f, 6>,
+  anchorShift: vec4f,  // xyz = prevAnchor - curAnchor (world cells), w = 0
+  voxelOrigin: vec4i,  // xyz = l0Origin - curAnchor (cells), w = slots
+  voxelBox: vec4u,     // xyz = grid * 64 (box size in cells), w = 0
+  voxelWrap: vec4u,    // xyz = l0Wrap, w = 0
+  voxelGrid: vec4u,    // xyz = l0Grid, w = 0
 }
 
 fn linearizeParticleDepth(rawD: f32, nearZ: f32, farZ: f32) -> f32 {
@@ -406,7 +459,72 @@ struct DrawIndirectArgs {
 @group(0) @binding(4) var<storage, read_write> visibleIndices: array<u32>;
 @group(0) @binding(5) var<storage, read_write> drawArgs: DrawIndirectArgs;
 @group(0) @binding(6) var depthTex: texture_depth_2d;
+@group(0) @binding(7) var<storage, read> voxelPool: array<u32>;
+@group(0) @binding(8) var<storage, read> voxelTop: array<u32>;
 ${sharedDecl}
+
+const VOX_UNIFORM_BIT: u32 = 0x80000000u;
+
+fn voxHasBit64(lo: u32, hi: u32, i: u32) -> bool {
+  return ((select(lo, hi, i >= 32u) >> (i & 31u)) & 1u) != 0u;
+}
+
+fn voxBeforeBit64(lo: u32, hi: u32, i: u32) -> u32 {
+  if (i >= 32u) { return countOneBits(lo) + countOneBits(hi & ((1u << (i - 32u)) - 1u)); }
+  return countOneBits(lo & ((1u << i) - 1u));
+}
+
+fn voxIsSolid(relPos: vec3f) -> bool {
+  let c = vec3i(floor(relPos)) - u.voxelOrigin.xyz;
+  let boxSize = u.voxelBox.xyz;
+  if (any(c < vec3i(0)) || any(c >= vec3i(boxSize))) { return false; }
+  let grid = u.voxelGrid.xyz;
+  let wrap = u.voxelWrap.xyz;
+  let slots = u32(u.voxelOrigin.w);
+  let w = (vec3u(c >> vec3u(6u)) + wrap) & (grid - vec3u(1u));
+  let sup = w >> vec3u(2u);
+  let at = slots + 2u * (sup.x + (grid.x >> 2u) * (sup.z + (grid.z >> 2u) * sup.y));
+  if (!voxHasBit64(voxelTop[at], voxelTop[at + 1u], (w.x & 3u) + 4u * (w.z & 3u) + 16u * (w.y & 3u))) { return false; }
+  let entry = voxelTop[w.x + grid.x * (w.z + grid.z * w.y)];
+  if (entry == 0u) { return false; }
+  var kind = 0u;
+  if ((entry & VOX_UNIFORM_BIT) != 0u) {
+    kind = entry & 0xffffu;
+  } else {
+    let rootLo = voxelPool[entry];
+    let rootHi = voxelPool[entry + 1u];
+    let cm = vec3u(c >> vec3u(4u)) & vec3u(3u);
+    let rbit = cm.x + 4u * cm.z + 16u * cm.y;
+    if (!voxHasBit64(rootLo, rootHi, rbit)) { return false; }
+    let mid = entry + (voxelPool[entry + 2u] & 0xfffffu) + 4u * voxBeforeBit64(rootLo, rootHi, rbit);
+    let mInfo = voxelPool[mid + 3u];
+    if ((mInfo & VOX_UNIFORM_BIT) != 0u) {
+      kind = mInfo & 0xffffu;
+    } else {
+      let cl = vec3u(c >> vec3u(2u)) & vec3u(3u);
+      let midLo = voxelPool[mid];
+      let midHi = voxelPool[mid + 1u];
+      let mbit = cl.x + 4u * cl.z + 16u * cl.y;
+      if (!voxHasBit64(midLo, midHi, mbit)) { return false; }
+      let leaf = entry + (voxelPool[mid + 2u] & 0xfffffu) + 4u * voxBeforeBit64(midLo, midHi, mbit);
+      let lInfo = voxelPool[leaf + 3u];
+      if ((lInfo & VOX_UNIFORM_BIT) != 0u) {
+        kind = lInfo & 0xffffu;
+      } else {
+        let leafLo = voxelPool[leaf];
+        let leafHi = voxelPool[leaf + 1u];
+        let cc = vec3u(c) & vec3u(3u);
+        let cell = cc.x + 4u * cc.z + 16u * cc.y;
+        if (!voxHasBit64(leafLo, leafHi, cell)) { return false; }
+        let nth = voxBeforeBit64(leafLo, leafHi, cell);
+        kind = (voxelPool[entry + voxelPool[leaf + 2u] + (nth >> 1u)] >> (16u * (nth & 1u))) & 0xffffu;
+      }
+    }
+  }
+  let mat = kind & 15u;
+  // Air (0) and Bay/flowing water (5) are non-colliding for solid debris shards.
+  return kind != 0u && mat != 5u;
+}
 
 // Smooth, divergence-free-like 3D trigonometric curl turbulence (zero texture reads, bounded).
 fn curlTurbulence(p: vec3f, t: f32, seedPhase: f32) -> vec3f {
@@ -445,10 +563,12 @@ fn cs_spawn_and_step(
 
   if (idx < u.counts.x) {
     var p = particles[idx];
-    let life = p.velLife.w;
+    var life = p.velLife.w;
     if (life > 0.0) {
       let dt = max(u.eyeDt.w, 0.0);
-      let newAge = p.posAge.w + dt;
+      let isFresh = p.posAge.w < 0.0;
+      let curAge = max(p.posAge.w, 0.0);
+      let newAge = curAge + dt;
       if (newAge >= life) {
         // Expire cleanly.
         p.posAge.w = life;
@@ -460,7 +580,7 @@ fn cs_spawn_and_step(
         let restitution = f32((packed >> 10u) & 63u) / 63.0;
         let seedPhase = f32((packed >> 16u) & 255u) * 0.02454369;
 
-        let oldPos = p.posAge.xyz;
+        let oldPos = p.posAge.xyz + select(u.anchorShift.xyz, vec3f(0.0), isFresh);
         var pos = oldPos;
         var vel = p.velLife.xyz;
         var size = p.colorSize.w;
@@ -472,19 +592,21 @@ fn cs_spawn_and_step(
         // Drag + forces by archetype:
         //   0 = smoke (thermal buoyancy + wind + curl turbulence, no heavy gravity)
         //   1 = fire  (strong thermal rise + turbulence, cools over life)
-        //   2 = crumb (full gravity + ground/screen bounce)
-        //   3 = ember (gravity + updraft buoyancy + turbulence + bounce)
-        let isSpray = heat < -0.01;
-        let slow = max(0.0, 1.0 - drag * dt);
+        //   2 = crumb / tumbling shard (full gravity + ground/voxel/screen bounce; props.y holds shard subtype)
+        //   3 = ember / HDR spark (gravity + updraft buoyancy + turbulence + voxel/screen bounce)
+        let isSpray = kind == 0u && heat < -0.01;
+        let isSpark = kind == 3u && heat > 1.5;
+        let slow = exp(-drag * dt);
         vel *= slow;
 
-        let gravScale = select(select(select(0.0, 0.35, kind == 3u), 0.55, isSpray), 1.0, kind == 2u);
-        vel.y += (gravity * gravScale + buoyancy) * dt;
+        let gravScale = select(select(select(select(0.0, 0.35, kind == 3u), 0.72, isSpark), 0.55, isSpray), 1.0, kind == 2u);
+        let buoyTerm = select(buoyancy, 0.0, kind == 2u);
+        vel.y += (gravity * gravScale + buoyTerm) * dt;
 
         if (kind != 2u) {
           let windWeight = select(0.55, 1.0, kind == 0u);
           vel += (u.windFar.xyz * windWeight) * (min(drag, 1.5) * 0.35 + 0.15) * dt;
-          if (u.simParams.z > 0.0) {
+          if (u.simParams.z > 0.0 && !isSpark) {
             let turb = curlTurbulence(pos, u.simParams.w, seedPhase);
             vel += turb * (u.simParams.z * windWeight) * dt;
           }
@@ -497,24 +619,54 @@ fn cs_spawn_and_step(
           let growMul = select(1.0, 2.2, isSpray);
           size = max(0.05, size + u.renderParams.y * growMul * dt);
         }
-        if (heat > 0.0) {
-          let coolRate = select(1.4, 0.85, kind == 3u);
-          heat = max(0.0, heat * max(0.0, 1.0 - coolRate * (dt / max(life, 0.05))));
+        if (heat > 0.0 && kind != 2u) {
+          let coolRate = select(1.4, select(0.85, 1.85, isSpark), kind == 3u);
+          heat = max(0.0, heat * exp(-coolRate * (dt / max(life, 0.05))));
+        }
+
+        // Optional exact L0 voxel octree collision bounce (zero Wasm physics overhead, #1568).
+        var collidedVoxel = false;
+        if ((u.counts.w & 8u) != 0u && dt > 0.0 && (kind == 2u || kind == 3u)) {
+          if (voxIsSolid(pos)) {
+            collidedVoxel = true;
+            var nrm = vec3f(
+              select(0.0, 1.0, !voxIsSolid(pos + vec3f(1.0, 0.0, 0.0))) - select(0.0, 1.0, !voxIsSolid(pos - vec3f(1.0, 0.0, 0.0))),
+              select(0.0, 1.0, !voxIsSolid(pos + vec3f(0.0, 1.0, 0.0))) - select(0.0, 1.0, !voxIsSolid(pos - vec3f(0.0, 1.0, 0.0))),
+              select(0.0, 1.0, !voxIsSolid(pos + vec3f(0.0, 0.0, 1.0))) - select(0.0, 1.0, !voxIsSolid(pos - vec3f(0.0, 0.0, 1.0))),
+            );
+            let nLen = length(nrm);
+            if (nLen > 0.1) {
+              nrm = nrm / nLen;
+            } else {
+              let vLen = length(vel);
+              nrm = select(vec3f(0.0, 1.0, 0.0), -vel / vLen, vLen > 1e-3);
+            }
+            let vn = dot(vel, nrm);
+            if (vn < 0.0) {
+              let vTan = vel - vn * nrm;
+              vel = vTan * 0.70 - vn * restitution * nrm;
+            }
+            pos = oldPos + nrm * max(size * 0.25, 0.15);
+            if (kind == 2u) {
+              heat *= 0.72;
+            }
+          }
         }
 
         // Ground height collision bounce.
-        if ((u.counts.w & 1u) != 0u) {
+        if ((u.counts.w & 1u) != 0u && !collidedVoxel) {
           let floorY = u.simParams.y + max(size * 0.5, 0.05);
           if (pos.y < floorY && vel.y < 0.0) {
             pos.y = floorY;
             vel.y = abs(vel.y) * restitution;
             vel.x *= 0.65;
             vel.z *= 0.65;
+            if (kind == 2u) { heat *= 0.65; }
           }
         }
 
-        // Optional screen-space depth collision bounce.
-        if ((u.counts.w & 2u) != 0u && dt > 0.0) {
+        // Optional screen-space depth collision bounce (clamped to active viewport for dynamic resolution).
+        if ((u.counts.w & 2u) != 0u && dt > 0.0 && !collidedVoxel) {
           let relOld = oldPos - u.eyeDt.xyz;
           let relNew = pos - u.eyeDt.xyz;
           let oldZ = dot(relOld, u.forwardNear.xyz);
@@ -525,7 +677,9 @@ fn cs_spawn_and_step(
             let ndcX = dot(relNew, u.rightAspect.xyz) / (newZ * u.upTanHalf.w * u.rightAspect.w);
             let ndcY = dot(relNew, u.upTanHalf.xyz) / (newZ * u.upTanHalf.w);
             if (abs(ndcX) <= 1.0 && abs(ndcY) <= 1.0) {
-              let dims = vec2i(textureDimensions(depthTex));
+              let texDims = vec2i(textureDimensions(depthTex));
+              let vpDims = max(vec2i(i32(u.renderParams.z), i32(u.renderParams.w)), vec2i(1));
+              let dims = min(texDims, vpDims);
               let px = clamp(
                 vec2i(i32((ndcX * 0.5 + 0.5) * f32(dims.x)), i32((0.5 - ndcY * 0.5) * f32(dims.y))),
                 vec2i(0),
@@ -534,7 +688,6 @@ fn cs_spawn_and_step(
               let sceneZ = linearizeParticleDepth(textureLoad(depthTex, px, 0), clipNear, clipFar);
               let thickness = max(size, 1.5);
               if (oldZ <= sceneZ + thickness && newZ > sceneZ && newZ < sceneZ + thickness * 4.0) {
-                // Reconstruct approximate surface normal from adjacent depth pixels.
                 let pxR = min(px + vec2i(1, 0), dims - vec2i(1));
                 let pxD = min(px + vec2i(0, 1), dims - vec2i(1));
                 let zR = linearizeParticleDepth(textureLoad(depthTex, pxR, 0), clipNear, clipFar);
@@ -543,7 +696,9 @@ fn cs_spawn_and_step(
                 let stepY = (2.0 * sceneZ * u.upTanHalf.w) / max(f32(dims.y), 1.0);
                 let dPx = u.rightAspect.xyz * stepX + u.forwardNear.xyz * (zR - sceneZ);
                 let dPy = -u.upTanHalf.xyz * stepY + u.forwardNear.xyz * (zD - sceneZ);
-                var nrm = normalize(cross(dPy, dPx));
+                let cr = cross(dPy, dPx);
+                let crLen = length(cr);
+                var nrm = select(vec3f(0.0, 1.0, 0.0), cr / crLen, crLen > 1e-5);
                 if (dot(nrm, u.forwardNear.xyz) > 0.0) { nrm = -nrm; }
                 let vn = dot(vel, nrm);
                 if (vn < 0.0) {
@@ -555,6 +710,13 @@ fn cs_spawn_and_step(
             }
           }
         }
+
+        if (!(pos.x == pos.x && pos.y == pos.y && pos.z == pos.z)) {
+          pos = oldPos;
+          vel = vec3f(0.0);
+          life = 0.0;
+        }
+        vel = clamp(vel, vec3f(-1200.0), vec3f(1200.0));
 
         p.posAge = vec4f(pos, newAge);
         p.velLife = vec4f(vel, life);
@@ -585,8 +747,9 @@ struct VOut {
   @builtin(position) pos: vec4f,
   @location(0) uv: vec2f,
   @location(1) @interpolate(flat) color: vec4f, // rgb = linear color, a = alpha
-  @location(2) @interpolate(flat) info: vec4f,  // x = heat, y = ageFrac, z = kindF, w = seedF
+  @location(2) @interpolate(flat) info: vec4f,  // x = heat/spin, y = ageFrac, z = kindF, w = seedF
   @location(3) @interpolate(flat) linearZ: f32,
+  @location(4) @interpolate(flat) extra: vec2f, // x = shardSubtype (kind==2), y = age (s)
 }
 
 const QUAD_CORNERS = array<vec2f, 6>(
@@ -615,24 +778,28 @@ fn vs(
     out.color = vec4f(0.0);
     out.info = vec4f(0.0);
     out.linearZ = clipFar;
+    out.extra = vec2f(0.0);
     return out;
   }
 
   let corner = QUAD_CORNERS[vIdx];
-  let ageFrac = clamp(p.posAge.w / max(life, 1e-4), 0.0, 1.0);
+  let age = p.posAge.w;
+  let ageFrac = clamp(age / max(life, 1e-4), 0.0, 1.0);
   let packed = u32(max(p.props.w, 0.0));
   let kind = packed & 3u;
   let alpha = f32((packed >> 2u) & 255u) / 255.0;
   let seed = f32((packed >> 16u) & 255u);
+  let shardType = select(0.0, p.props.y, kind == 2u);
 
   // Shrink crumbs smoothly in the final 25% of life.
   let shrink = select(1.0, clamp((1.0 - ageFrac) * 4.0, 0.0, 1.0), kind == 2u);
   let effSize = size * shrink;
 
-  // Velocity-stretched rain tire rooster-tail plumes (encoded via negative heat = -stretchFactor, #1567).
+  // Velocity-stretched rain tire rooster-tail plumes (heat < -0.01, #1567) and HDR impact sparks (kind==3, heat > 1.5, #1568).
   var world = centerWorld + (u.rightAspect.xyz * corner.x + u.upTanHalf.xyz * corner.y) * effSize;
-  if (p.props.x < -0.01) {
-    let stretch = clamp(-p.props.x, 0.25, 3.8);
+  let isSpray = kind == 0u && p.props.x < -0.01;
+  let isSpark = kind == 3u && p.props.x > 1.5;
+  if (isSpray || isSpark) {
     let vel = p.velLife.xyz;
     let vRight = dot(vel, u.rightAspect.xyz);
     let vUp = dot(vel, u.upTanHalf.xyz);
@@ -642,10 +809,27 @@ fn vs(
       let perp2 = vec2f(-axis2.y, axis2.x);
       let alongAxis = u.rightAspect.xyz * axis2.x + u.upTanHalf.xyz * axis2.y;
       let acrossAxis = u.rightAspect.xyz * perp2.x + u.upTanHalf.xyz * perp2.y;
-      let longExt = effSize * (1.0 + stretch * (1.0 - ageFrac * 0.55));
-      let shortExt = effSize * (0.62 + ageFrac * 0.55);
-      world = centerWorld + alongAxis * (corner.x * longExt) + acrossAxis * (corner.y * shortExt);
+      if (isSpray) {
+        let stretch = clamp(-p.props.x, 0.25, 3.8);
+        let longExt = effSize * (1.0 + stretch * (1.0 - ageFrac * 0.55));
+        let shortExt = effSize * (0.62 + ageFrac * 0.55);
+        world = centerWorld + alongAxis * (corner.x * longExt) + acrossAxis * (corner.y * shortExt);
+      } else {
+        let speedStretch = clamp(projLen * 0.045, 1.2, 6.5);
+        let longExt = effSize * speedStretch;
+        let shortExt = effSize * 0.32;
+        world = centerWorld + alongAxis * (corner.x * longExt) + acrossAxis * (corner.y * shortExt);
+      }
     }
+  } else if (kind == 2u && shardType >= 0.5) {
+    // Rotating tumbling glass/brick/concrete/metal debris shard billboard (#1568).
+    let spinRate = clamp(p.props.x, -18.0, 18.0);
+    let ang = seed * 0.2454 + spinRate * age;
+    let ca = cos(ang);
+    let sa = sin(ang);
+    let aspectShard = select(select(1.35, 1.65, shardType > 0.5 && shardType < 1.5), 1.15, shardType > 2.5 && shardType < 3.5);
+    let rot = vec2f(corner.x * ca - corner.y * sa, corner.x * sa + corner.y * ca);
+    world = centerWorld + (u.rightAspect.xyz * rot.x * aspectShard + u.upTanHalf.xyz * rot.y) * effSize;
   }
   let d = dot(world, u.forwardNear.xyz);
   let clipZ = clipNear;
@@ -660,6 +844,7 @@ fn vs(
   out.color = vec4f(p.colorSize.rgb, alpha);
   out.info = vec4f(p.props.x, ageFrac, f32(kind), seed);
   out.linearZ = centerD;
+  out.extra = vec2f(shardType, age);
   return out;
 }
 
@@ -694,7 +879,8 @@ fn evalParticleFs(in: VOut) -> vec4f {
   if (softFade <= 0.001) { discard; }
 
   let rawHeat = in.info.x;
-  let isSpray = rawHeat < -0.01;
+  let isSpray = kind == 0u && rawHeat < -0.01;
+  let isSpark = kind == 3u && rawHeat > 1.5;
   let heat = max(rawHeat, 0.0);
   let ageFrac = in.info.y;
   let seed = u32(in.info.w + 0.5);
@@ -702,6 +888,21 @@ fn evalParticleFs(in: VOut) -> vec4f {
   // Ensure fresh frames (ageFrac == 0 on spawn frame) stay visible immediately.
   let envFade = max(lifeFade, 1.0 - smoothstep(0.0, 0.12, ageFrac));
   let fade = envFade * (1.0 - smoothstep(0.70, 1.0, ageFrac));
+
+  // Velocity-stretched linear HDR impact sparks (#1568).
+  if (isSpark) {
+    let core = exp(-in.uv.y * in.uv.y * 5.2 - in.uv.x * in.uv.x * 1.45);
+    if (core <= 0.01) { discard; }
+    let hot = clamp((1.0 - ageFrac * 0.78) * (0.55 + 0.45 * core), 0.0, 1.0);
+    let blackbody = mix(
+      mix(vec3f(1.25, 0.22, 0.03), vec3f(3.4, 1.35, 0.16), smoothstep(0.08, 0.55, hot)),
+      vec3f(7.5, 6.2, 3.8),
+      smoothstep(0.62, 0.96, hot),
+    );
+    let sparkRgb = blackbody * core * (1.0 - ageFrac * 0.65) * softFade;
+    let sparkA = clamp(core * 0.35 * (1.0 - ageFrac) * softFade, 0.0, 0.55);
+    return vec4f(sparkRgb, sparkA);
+  }
 
   // Velocity-scaled rain tire rooster-tail mist & spray streaks (#1567).
   if (isSpray) {
@@ -718,13 +919,53 @@ fn evalParticleFs(in: VOut) -> vec4f {
     return vec4f(litSpray * sprayAlpha, sprayAlpha);
   }
 
-  // Solid debris crumb archetype (kind == 2).
+  // Solid debris crumb & tumbling material shard archetype (kind == 2, #1568).
   if (kind == 2u) {
+    let shardType = u32(in.extra.x + 0.5);
+    let sunDir = normalize(u.sunDay.xyz);
+    let sunView = vec3f(dot(sunDir, u.rightAspect.xyz), dot(sunDir, u.upTanHalf.xyz), -dot(sunDir, u.forwardNear.xyz));
+    let dayScale = mix(0.14, 1.0, u.sunDay.w);
+
+    if (shardType == 1u) {
+      // Jagged glass shard: beveled triangular/diamond silhouette + bright Fresnel sky/sun glint.
+      let slant = 0.28 * (f32(seed & 7u) - 3.5) * 0.2;
+      let poly = abs(in.uv.x + in.uv.y * slant) * 1.18 + abs(in.uv.y) * 0.86;
+      if (poly > 0.94 || in.uv.y < -0.78) { discard; }
+      let tumbleTilt = sin(in.extra.y * 7.0 + f32(seed) * 0.4);
+      let n = normalize(vec3f(in.uv.x * 0.55 + tumbleTilt * 0.35, in.uv.y * 0.45, 0.82));
+      let ndl = max(dot(n, sunView), 0.0);
+      let hVec = normalize(sunView + vec3f(0.0, 0.0, 1.0));
+      let spec = pow(max(dot(n, hVec), 0.0), 48.0) * 2.4;
+      let edgeBevel = smoothstep(0.68, 0.92, poly);
+      let skyRefl = vec3f(0.55, 0.76, 0.95) * (0.35 + 0.45 * edgeBevel);
+      let lit = (in.color.rgb * (0.28 + ndl * 0.85) + skyRefl + vec3f(1.25, 1.22, 1.18) * spec) * dayScale;
+      let cov = clamp(in.color.a * (0.58 + 0.38 * edgeBevel) * softFade, 0.0, 0.95);
+      return vec4f(lit * cov, cov);
+    }
+
+    if (shardType >= 2u) {
+      // Angular brick (2), concrete (3), or metal splinter (4) with faceted 3D bevel shading.
+      let bevel = select(0.90, 0.82, shardType == 3u);
+      let chip = abs(in.uv.x) * 0.88 + abs(in.uv.y) * 0.32;
+      if (abs(in.uv.x) > bevel || abs(in.uv.y) > 0.88 || chip > 1.08) { discard; }
+      let facet = select(vec3f(0.0, 0.0, 1.0), vec3f(sign(in.uv.x) * 0.45, sign(in.uv.y) * 0.45, 0.78), abs(in.uv.x) > 0.52 || abs(in.uv.y) > 0.52);
+      let n = normalize(facet + vec3f(in.uv.x * 0.25, in.uv.y * 0.25, 0.0));
+      let ndl = max(dot(n, sunView), 0.0);
+      let grain = 0.86 + 0.26 * hash21(vec2i(floor((in.uv + vec2f(2.0)) * 5.0)), seed);
+      var spec = 0.0;
+      if (shardType == 4u) {
+        let hVec = normalize(sunView + vec3f(0.0, 0.0, 1.0));
+        spec = pow(max(dot(n, hVec), 0.0), 28.0) * 1.65;
+      }
+      let lit = (in.color.rgb * grain * (0.26 + ndl * 1.42) + vec3f(1.0) * spec) * dayScale;
+      let cov = in.color.a * softFade;
+      return vec4f(lit * cov, cov);
+    }
+
+    // Legacy generic crumb (shardType == 0).
     let boxDist = max(abs(in.uv.x), abs(in.uv.y));
     if (boxDist > 0.92) { discard; }
     let n = normalize(vec3f(in.uv.x * 0.6, in.uv.y * 0.6, 0.8));
-    let sunDir = normalize(u.sunDay.xyz);
-    let sunView = vec3f(dot(sunDir, u.rightAspect.xyz), dot(sunDir, u.upTanHalf.xyz), -dot(sunDir, u.forwardNear.xyz));
     let ndl = max(dot(n, sunView), 0.0);
     let lit = in.color.rgb * (0.28 + ndl * 1.45) * mix(0.12, 1.0, u.sunDay.w);
     let cov = in.color.a * softFade;
@@ -798,7 +1039,7 @@ export async function createGpuParticles(
     shader(device, 'gpu-particles-render', PARTICLE_RENDER_WGSL),
   ])
 
-  // Explicit compute bind group layout shared by cs_spawn and cs_spawn_and_step.
+  // Explicit compute bind group layout shared by cs_spawn and cs_spawn_and_step (7 storage buffers <= 8 WebGPU limit).
   const computeBGL = device.createBindGroupLayout({
     label: 'gpu-particles-compute-bgl',
     entries: [
@@ -809,6 +1050,8 @@ export async function createGpuParticles(
       { binding: 4, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
       { binding: 5, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
       { binding: 6, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'depth' } },
+      { binding: 7, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+      { binding: 8, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
     ],
   })
   const computeLayout = device.createPipelineLayout({
@@ -918,7 +1161,7 @@ export async function createGpuParticles(
   device.queue.writeBuffer(indirectResetBuffer, 0, new Uint32Array([6, 0, 0, 0]))
   device.queue.writeBuffer(indirectBuffer, 0, new Uint32Array([6, 0, 0, 0]))
 
-  // 1x1 dummy depth texture for compute when caller does not supply collisionDepth.
+  // 1x1 dummy depth texture & 16-byte dummy voxel buffers for compute when depth/voxel collision is off.
   const dummyDepthTex = device.createTexture({
     label: 'gpu-particles-dummy-depth',
     size: [1, 1],
@@ -926,26 +1169,52 @@ export async function createGpuParticles(
     usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT,
   })
   const dummyDepthView = dummyDepthTex.createView()
+  const dummyVoxelBuf = device.createBuffer({
+    label: 'gpu-particles-dummy-voxel',
+    size: 16,
+    usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+  })
 
   // Pre-allocated CPU staging arrays (zero GC).
   const uniformAb = new ArrayBuffer(PARTICLE_UNIFORM_BYTES)
   const uniformF32 = new Float32Array(uniformAb)
   const uniformU32 = new Uint32Array(uniformAb)
+  const uniformI32 = new Int32Array(uniformAb)
   const spawnStagingAb = new ArrayBuffer(maxSpawnsPerFrame * PARTICLE_STRIDE_BYTES)
   const spawnStagingF32 = new Float32Array(spawnStagingAb)
 
   let pendingSpawns = 0
   let simTime = 0
   let liveUntil = 0
+  let dispatches = 0
   let spraySeed = 17
+  let debrisSeed = 0x51f15e3d
+  let anchorX = 0
+  let anchorY = 0
+  let anchorZ = 0
+  let prevAnchorX = 0
+  let prevAnchorY = 0
+  let prevAnchorZ = 0
+  let anchorInitialized = false
   let cachedComputeDepth: GPUTextureView | null = null
+  let cachedVoxelPool: GPUBuffer | null = null
+  let cachedVoxelTop: GPUBuffer | null = null
   let cachedComputeBG: GPUBindGroup | null = null
   let cachedRenderDepth: GPUTextureView | null = null
   let cachedRenderBG: GPUBindGroup | null = null
 
-  function getComputeBG(depthView: GPUTextureView): GPUBindGroup {
-    if (cachedComputeBG && cachedComputeDepth === depthView) return cachedComputeBG
+  function getComputeBG(depthView: GPUTextureView, vPool: GPUBuffer, vTop: GPUBuffer): GPUBindGroup {
+    if (
+      cachedComputeBG &&
+      cachedComputeDepth === depthView &&
+      cachedVoxelPool === vPool &&
+      cachedVoxelTop === vTop
+    ) {
+      return cachedComputeBG
+    }
     cachedComputeDepth = depthView
+    cachedVoxelPool = vPool
+    cachedVoxelTop = vTop
     cachedComputeBG = device.createBindGroup({
       label: 'gpu-particles-compute-bg',
       layout: computeBGL,
@@ -957,6 +1226,8 @@ export async function createGpuParticles(
         { binding: 4, resource: { buffer: visibleIndicesBuffer } },
         { binding: 5, resource: { buffer: indirectBuffer } },
         { binding: 6, resource: depthView },
+        { binding: 7, resource: { buffer: vPool } },
+        { binding: 8, resource: { buffer: vTop } },
       ],
     })
     return cachedComputeBG
@@ -989,10 +1260,10 @@ export async function createGpuParticles(
   ): boolean {
     if (pendingSpawns >= maxSpawnsPerFrame || life <= 0) return false
     const o = pendingSpawns * PARTICLE_STRIDE_FLOATS
-    spawnStagingF32[o + 0] = px
-    spawnStagingF32[o + 1] = py
-    spawnStagingF32[o + 2] = pz
-    spawnStagingF32[o + 3] = 0 // age
+    spawnStagingF32[o + 0] = px - anchorX
+    spawnStagingF32[o + 1] = py - anchorY
+    spawnStagingF32[o + 2] = pz - anchorZ
+    spawnStagingF32[o + 3] = -1 // fresh spawn marker (shifted to step anchor on upload)
     spawnStagingF32[o + 4] = vx
     spawnStagingF32[o + 5] = vy
     spawnStagingF32[o + 6] = vz
@@ -1056,6 +1327,112 @@ export async function createGpuParticles(
     return emitted
   }
 
+  function setAnchor(anchor: Vec3): void {
+    anchorX = anchor[0]
+    anchorY = anchor[1]
+    anchorZ = anchor[2]
+    if (!anchorInitialized) {
+      prevAnchorX = anchorX
+      prevAnchorY = anchorY
+      prevAnchorZ = anchorZ
+      anchorInitialized = true
+    }
+  }
+
+  function emitDebrisBurst(opts: DebrisBurstOptions): number {
+    const count = Math.max(0, Math.min(opts.count | 0, maxSpawnsPerFrame - pendingSpawns))
+    if (count <= 0) return 0
+    const rad = Math.max(2, opts.radius)
+    const baseSpeed = opts.speed ?? (48 + Math.min(rad * 4.2, 165))
+    const mat = opts.material ?? 'mixed'
+    const nx = opts.normal ? opts.normal[0] : 0
+    const ny = opts.normal ? opts.normal[1] : 0.42
+    const nz = opts.normal ? opts.normal[2] : 0
+    const hasNormal = Boolean(opts.normal)
+    let emitted = 0
+    for (let i = 0; i < count; i++) {
+      debrisSeed = (debrisSeed * 1664525 + 1013904223) >>> 0
+      const u0 = (debrisSeed & 0xffff) / 65535
+      const u1 = ((debrisSeed >>> 16) & 0xffff) / 65535
+      debrisSeed = (debrisSeed * 1664525 + 1013904223) >>> 0
+      const u2 = (debrisSeed & 0xffff) / 65535
+      const u3 = ((debrisSeed >>> 16) & 0xffff) / 65535
+
+      const theta = u0 * Math.PI * 2
+      const zSphere = u1 * 2 - 1
+      const rPlane = Math.sqrt(Math.max(0, 1 - zSphere * zSphere))
+      let dx = Math.cos(theta) * rPlane
+      let dy = zSphere
+      let dz = Math.sin(theta) * rPlane
+      if (hasNormal) {
+        dx = dx * 0.65 + nx * 0.95
+        dy = dy * 0.65 + ny * 0.95
+        dz = dz * 0.65 + nz * 0.95
+      } else {
+        dy = dy * 0.72 + 0.48
+      }
+      const dLen = Math.hypot(dx, dy, dz) || 1
+      dx /= dLen; dy /= dLen; dz /= dLen
+
+      const spawnR = rad * (0.12 + 0.65 * Math.cbrt(u2))
+      const px = opts.center[0] + dx * spawnR
+      const py = opts.center[1] + dy * spawnR
+      const pz = opts.center[2] + dz * spawnR
+
+      let pick = mat
+      if (mat === 'mixed') {
+        if (u3 < 0.22) pick = 'spark'
+        else if (u3 < 0.44) pick = 'glass'
+        else if (u3 < 0.72) pick = 'brick'
+        else pick = 'concrete'
+      }
+
+      const spd = baseSpeed * (0.42 + 1.08 * u2)
+      const seedByte = (debrisSeed >>> 8) & 255
+      if (pick === 'spark') {
+        const sSpd = spd * (1.25 + 0.55 * u0)
+        const life = 0.42 + 0.68 * u1
+        const size = 0.55 + 0.45 * u2
+        if (emitRaw(px, py, pz, dx * sSpd, dy * sSpd + 16, dz * sSpd, life, 1.0, 0.62, 0.18, size, 3.8, 0, 0.45, PARTICLE_EMBER, 0.95, 0.62, seedByte)) {
+          emitted++
+        }
+      } else if (pick === 'glass') {
+        const life = 1.6 + 1.8 * u1
+        const size = 0.75 + 0.85 * u2
+        const spin = (u0 > 0.5 ? 1 : -1) * (6.5 + 9.0 * u1)
+        const tint = 0.74 + 0.22 * u0
+        if (emitRaw(px, py, pz, dx * spd * 1.15, dy * spd + 10, dz * spd * 1.15, life, tint * 0.88, tint * 0.96, tint, size, spin, SHARD_GLASS, 0.32, PARTICLE_CRUMB, 0.82, 0.48, seedByte)) {
+          emitted++
+        }
+      } else if (pick === 'brick') {
+        const life = 2.0 + 2.2 * u1
+        const size = 0.90 + 0.95 * u2
+        const spin = (u0 > 0.5 ? 1 : -1) * (4.0 + 7.5 * u1)
+        const shade = 0.76 + 0.34 * u0
+        if (emitRaw(px, py, pz, dx * spd * 0.88, dy * spd + 8, dz * spd * 0.88, life, 0.56 * shade, 0.22 * shade, 0.14 * shade, size, spin, SHARD_BRICK, 0.22, PARTICLE_CRUMB, 0.98, 0.34, seedByte)) {
+          emitted++
+        }
+      } else if (pick === 'metal') {
+        const life = 1.8 + 2.0 * u1
+        const size = 0.85 + 0.85 * u2
+        const spin = (u0 > 0.5 ? 1 : -1) * (5.5 + 8.5 * u1)
+        const shade = 0.55 + 0.35 * u0
+        if (emitRaw(px, py, pz, dx * spd, dy * spd + 10, dz * spd, life, shade * 0.86, shade * 0.90, shade * 0.95, size, spin, SHARD_METAL, 0.20, PARTICLE_CRUMB, 0.98, 0.52, seedByte)) {
+          emitted++
+        }
+      } else {
+        const life = 2.1 + 2.4 * u1
+        const size = 0.95 + 1.05 * u2
+        const spin = (u0 > 0.5 ? 1 : -1) * (3.5 + 6.5 * u1)
+        const shade = 0.48 + 0.26 * u0
+        if (emitRaw(px, py, pz, dx * spd * 0.82, dy * spd + 6, dz * spd * 0.82, life, shade, shade * 0.98, shade * 0.94, size, spin, SHARD_CONCRETE, 0.18, PARTICLE_CRUMB, 0.98, 0.28, seedByte)) {
+          emitted++
+        }
+      }
+    }
+    return emitted
+  }
+
   function emit(opts: ParticleEmitOptions): boolean {
     const v = opts.vel
     const c = opts.color
@@ -1079,6 +1456,30 @@ export async function createGpuParticles(
     const dt = Math.max(0, opts.dt)
     simTime += dt
 
+    const emitAnchorX = anchorX
+    const emitAnchorY = anchorY
+    const emitAnchorZ = anchorZ
+    if (opts.anchor) {
+      setAnchor(opts.anchor)
+    }
+    const shiftX = prevAnchorX - anchorX
+    const shiftY = prevAnchorY - anchorY
+    const shiftZ = prevAnchorZ - anchorZ
+    prevAnchorX = anchorX
+    prevAnchorY = anchorY
+    prevAnchorZ = anchorZ
+    const stagedShiftX = emitAnchorX - anchorX
+    const stagedShiftY = emitAnchorY - anchorY
+    const stagedShiftZ = emitAnchorZ - anchorZ
+    if (pendingSpawns > 0 && (stagedShiftX !== 0 || stagedShiftY !== 0 || stagedShiftZ !== 0)) {
+      for (let i = 0; i < pendingSpawns; i++) {
+        const o = i * PARTICLE_STRIDE_FLOATS
+        spawnStagingF32[o + 0] += stagedShiftX
+        spawnStagingF32[o + 1] += stagedShiftY
+        spawnStagingF32[o + 2] += stagedShiftZ
+      }
+    }
+
     const vw = Math.max(1, opts.viewport[0])
     const vh = Math.max(1, opts.viewport[1])
     const aspect = vw / vh
@@ -1098,17 +1499,23 @@ export async function createGpuParticles(
     const groundBounce = opts.groundBounce !== false
     const screenBounce = Boolean(opts.screenBounce && opts.collisionDepth)
     const frustumCull = opts.frustumCull !== false
-    const flags = (groundBounce ? 1 : 0) | (screenBounce ? 2 : 0) | (frustumCull ? 4 : 0)
+    const vox = opts.voxelWorld ?? null
+    const voxelCollide = Boolean(vox)
+    const flags = (groundBounce ? 1 : 0) | (screenBounce ? 2 : 0) | (frustumCull ? 4 : 0) | (voxelCollide ? 8 : 0)
 
-    // Pack uniforms (240 bytes, 16-byte aligned vec4 fields).
-    uniformF32[0] = cam.eye[0]; uniformF32[1] = cam.eye[1]; uniformF32[2] = cam.eye[2]; uniformF32[3] = dt
+    const relEyeX = cam.eye[0] - anchorX
+    const relEyeY = cam.eye[1] - anchorY
+    const relEyeZ = cam.eye[2] - anchorZ
+
+    // Pack uniforms (320 bytes, 16-byte aligned vec4 fields).
+    uniformF32[0] = relEyeX; uniformF32[1] = relEyeY; uniformF32[2] = relEyeZ; uniformF32[3] = dt
     uniformF32[4] = cam.right[0]; uniformF32[5] = cam.right[1]; uniformF32[6] = cam.right[2]; uniformF32[7] = aspect
     uniformF32[8] = cam.up[0]; uniformF32[9] = cam.up[1]; uniformF32[10] = cam.up[2]; uniformF32[11] = cam.tanHalf
     uniformF32[12] = cam.forward[0]; uniformF32[13] = cam.forward[1]; uniformF32[14] = cam.forward[2]; uniformF32[15] = near
     uniformF32[16] = wind[0]; uniformF32[17] = wind[1]; uniformF32[18] = wind[2]; uniformF32[19] = far
     uniformF32[20] = sun[0] / sunLen; uniformF32[21] = sun[1] / sunLen; uniformF32[22] = sun[2] / sunLen; uniformF32[23] = opts.day ?? 1
     uniformF32[24] = opts.gravity ?? -98
-    uniformF32[25] = opts.groundY ?? 0
+    uniformF32[25] = (opts.groundY ?? 0) - anchorY
     uniformF32[26] = opts.turbulence ?? 12
     uniformF32[27] = simTime
     uniformF32[28] = opts.softDepthRange ?? 6
@@ -1119,7 +1526,38 @@ export async function createGpuParticles(
     uniformU32[33] = capacityMask
     uniformU32[34] = spawnCount
     uniformU32[35] = flags
-    writeFrustumPlanesFromCamera(uniformF32, 36, cam, aspect, near, far)
+    relCamScratch.eye[0] = relEyeX
+    relCamScratch.eye[1] = relEyeY
+    relCamScratch.eye[2] = relEyeZ
+    relCamScratch.forward = cam.forward
+    relCamScratch.right = cam.right
+    relCamScratch.up = cam.up
+    relCamScratch.tanHalf = cam.tanHalf
+    writeFrustumPlanesFromCamera(uniformF32, 36, relCamScratch, aspect, near, far)
+    uniformF32[60] = shiftX; uniformF32[61] = shiftY; uniformF32[62] = shiftZ; uniformF32[63] = 0
+    if (vox) {
+      uniformI32[64] = Math.round(vox.origin[0] - anchorX)
+      uniformI32[65] = Math.round(vox.origin[1] - anchorY)
+      uniformI32[66] = Math.round(vox.origin[2] - anchorZ)
+      uniformI32[67] = vox.slots
+      uniformU32[68] = vox.grid[0] * 64
+      uniformU32[69] = vox.grid[1] * 64
+      uniformU32[70] = vox.grid[2] * 64
+      uniformU32[71] = 0
+      uniformU32[72] = vox.wrap[0]
+      uniformU32[73] = vox.wrap[1]
+      uniformU32[74] = vox.wrap[2]
+      uniformU32[75] = 0
+      uniformU32[76] = vox.grid[0]
+      uniformU32[77] = vox.grid[1]
+      uniformU32[78] = vox.grid[2]
+      uniformU32[79] = 0
+    } else {
+      uniformI32[64] = 0; uniformI32[65] = 0; uniformI32[66] = 0; uniformI32[67] = 0
+      uniformU32[68] = 0; uniformU32[69] = 0; uniformU32[70] = 0; uniformU32[71] = 0
+      uniformU32[72] = 0; uniformU32[73] = 0; uniformU32[74] = 0; uniformU32[75] = 0
+      uniformU32[76] = 0; uniformU32[77] = 0; uniformU32[78] = 0; uniformU32[79] = 0
+    }
 
     device.queue.writeBuffer(uniformBuffer, 0, uniformU32)
 
@@ -1127,7 +1565,9 @@ export async function createGpuParticles(
     encoder.copyBufferToBuffer(indirectResetBuffer, 0, indirectBuffer, 0, DRAW_INDIRECT_BYTES)
 
     const depthView = screenBounce && opts.collisionDepth ? opts.collisionDepth : dummyDepthView
-    const computeBG = getComputeBG(depthView)
+    const vPool = vox ? vox.poolBuffer : dummyVoxelBuf
+    const vTop = vox ? vox.topBuffer : dummyVoxelBuf
+    const computeBG = getComputeBG(depthView, vPool, vTop)
 
     const pass = encoder.beginComputePass(
       opts.timestampWrites ? { label: 'gpu-particles-step', timestampWrites: opts.timestampWrites } : { label: 'gpu-particles-step' },
@@ -1140,6 +1580,7 @@ export async function createGpuParticles(
     pass.setPipeline(stepPipe)
     pass.dispatchWorkgroups(capacity >>> 6)
     pass.end()
+    dispatches++
   }
 
   function draw(renderPass: GPURenderPassEncoder, opts: GpuParticlesDrawOptions): void {
@@ -1166,10 +1607,21 @@ export async function createGpuParticles(
     indirectBuffer.destroy()
     indirectResetBuffer.destroy()
     dummyDepthTex.destroy()
+    dummyVoxelBuf.destroy()
     cachedComputeBG = null
     cachedComputeDepth = null
+    cachedVoxelPool = null
+    cachedVoxelTop = null
     cachedRenderBG = null
     cachedRenderDepth = null
+  }
+
+  const relCamScratch: { eye: [number, number, number]; forward: Vec3; right: Vec3; up: Vec3; tanHalf: number } = {
+    eye: [0, 0, 0],
+    forward: [0, 0, -1],
+    right: [1, 0, 0],
+    up: [0, 1, 0],
+    tanHalf: 0.7,
   }
 
   return {
@@ -1181,9 +1633,12 @@ export async function createGpuParticles(
     indirectBuffer,
     get pendingSpawns() { return pendingSpawns },
     get active() { return pendingSpawns > 0 || liveUntil > simTime },
+    get dispatches() { return dispatches },
     emit,
     emitRaw,
     emitRoosterTail,
+    emitDebrisBurst,
+    setAnchor,
     step,
     draw,
     clear,

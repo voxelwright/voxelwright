@@ -53,7 +53,7 @@ import type { Space } from '../space.ts'
 import type { TaaPass } from '../taa.ts'
 import { upscaleJitter, type UpscaleMode } from '../taa-config.ts'
 import type { VolumetricClouds, VolumetricCloudsParams } from '../volumetric-clouds.ts'
-import type { Flowing } from '../water.ts'
+import type { Flowing, ShallowWaterWakes } from '../water.ts'
 import type { ShownLight } from './atmosphere.ts'
 import { M, type PlayHooks } from './types.ts'
 
@@ -146,6 +146,8 @@ export interface SceneRendererDeps {
   readonly ensureWindField?: () => void
   readonly getClothBanners?: () => ClothBanners | null
   readonly ensureClothBanners?: () => void
+  readonly getShallowWaterWakes?: () => ShallowWaterWakes | null
+  readonly ensureShallowWaterWakes?: () => void
   readonly getFolk: () => People | null
   readonly getFalling: () => Pieces | null
   readonly getHeroRenderer: () => HeroRenderer | undefined
@@ -348,7 +350,7 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
     getCatenaryWires, getCatenaryEnabled, getCatenaryShadowsEnabled,
     getLampPhaseOverride, getFlames, getPlanet, getSkyEggs, getMarine, getWater,
     getRubble, getGrass, getGroundTrails, ensureGroundTrails, getBrickSurface, ensureBrickSurface,
-    getWindField, ensureWindField, getClothBanners, ensureClothBanners, getFolk, getFalling, getHeroRenderer, getShaderProbeGpu,
+    getWindField, ensureWindField, getClothBanners, ensureClothBanners, getShallowWaterWakes, ensureShallowWaterWakes, getFolk, getFalling, getHeroRenderer, getShaderProbeGpu,
     getPortalDraw, getPillars, getPlayHooks,
   } = deps
 
@@ -1412,6 +1414,17 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
           windParamsScratch.reset = cameraCut || Boolean(input.resetInProgress)
           windParamsScratch.vehicleCount = vehCount
           windField.update(encoder, windParamsScratch)
+          // #1568: Moving vehicles/boats near Bay sea level emit interactive shallow-water Kelvin wakes.
+          if (vehCount > 0 && !phone && !activeFeatures.fastShade && !off.has('wakes')) {
+            const sw = getShallowWaterWakes?.() ?? null
+            for (let vi = 0; vi < vehCount; vi++) {
+              const slot = windVehScratch[vi]
+              if (slot.y <= 30 && slot.y >= -20) {
+                if (!sw) { ensureShallowWaterWakes?.(); break }
+                sw.addBoatWake(slot.x, slot.y, slot.z, slot.vx, slot.vz, 16, 1.35)
+              }
+            }
+          }
         }
       }
 

@@ -32,7 +32,7 @@ export const MAX_FROXEL_WAKES = 32
 const METERS_PER_CELL = 0.1
 const INV_4PI = 1 / (4 * Math.PI)
 const GOLDEN_RATIO_CONJ = 0.6180339887498949
-const INJECT_UNIFORM_BYTES = 464
+const INJECT_UNIFORM_BYTES = 496
 /** The history blend inside a vehicle or blast wake, as the share of the new frame taken each 60 Hz frame. */
 export const WAKE_ALPHA_60HZ = 0.35
 const SAMPLING_UNIFORM_BYTES = 32
@@ -169,6 +169,10 @@ struct InjectUniforms {
   oroAdvect: vec4f,
   // 28: x=wake history alpha (dt-normalized), y=bankBreakup (0..1, Style C broken fog banks), zw=pad
   timing: vec4f,
+  // 29: x=rainCurtainStrength (0..1), y=nightUrbanDome (0..1, 0 in daylight), z=neonBleedGain (0..2), w=coastalDriftAmp (0..1) (#1568)
+  coastalAtmo: vec4f,
+  // 30: x=hasCloudShadow (0/1), y=invCloudShadowSpanCells (1 / 40000), z=cloudShadowStrength (0..1), w=pad (#1568)
+  cloudShadowMeta: vec4f,
 }
 `
 
@@ -216,6 +220,7 @@ struct FroxelWakeBuffer {
 @group(0) @binding(6) var<storage, read> wakes: FroxelWakeBuffer;
 @group(0) @binding(7) var terrainHeightTex: texture_2d<f32>;
 @group(0) @binding(8) var sunMapTex: texture_2d<f32>;
+@group(0) @binding(9) var cloudShadowTex: texture_2d<f32>;
 
 fn sliceToDepthLocal(sliceIdx: f32, invSlices: f32, nearDist: f32, log2Ratio: f32) -> f32 {
   return nearDist * exp2(clamp(sliceIdx * invSlices, 0.0, 1.0) * log2Ratio);
@@ -460,8 +465,8 @@ fn cs_inject(@builtin(global_invocation_id) gid: vec3u) {
       // Zero (the default) leaves the bank whole.
       var bankMod = 1.0;
       let breakup = u.timing.y;
+      let p0 = u.counts.yzw + advectedRelPos * u.windScale.w;
       if (breakup > 0.0) {
-        let p0 = u.counts.yzw + advectedRelPos * u.windScale.w;
         // Domain-warped coastal drift tongues: alternating billowing fog banks and clear water openings across near, mid, and far bay.
         let warp = vec2f(
           valueNoise3(p0 * vec3f(0.65, 0.12, 0.65) + vec3f(3.7, 0.0, 11.3)) - 0.5,
@@ -481,17 +486,43 @@ fn cs_inject(@builtin(global_invocation_id) gid: vec3u) {
       }
       let belowCeiling = 1.0 - smoothstep(topMod - span, topMod, y);
       let expDecay = exp(-max(y - yBase, 0.0) * invFalloff * 0.45);
+      // Advected coastal marine-layer drift (#1568): low onshore curls rolling faster near crest and shearing over streets.
+      var coastalMod = 1.0;
+      if (u.coastalAtmo.w > 0.01) {
+        let shearPos = p0 + vec3f(u.windScale.x * 0.0022 * max(y - yBase, 0.0), 0.0, u.windScale.z * 0.0022 * max(y - yBase, 0.0));
+        let curlRoll = valueNoise3(vec3f(shearPos.x * 1.15, shearPos.y * 0.35 + 1.7, shearPos.z * 1.15));
+        coastalMod = mix(1.0, 0.62 + 0.78 * curlRoll, u.coastalAtmo.w * clamp(belowCeiling, 0.0, 1.0));
+      }
       let wispMod = mix(1.0, 0.35 + 1.3 * wisp, noiseAmt);
-      sigmaT += hDens * belowCeiling * expDecay * wispMod * oro.y * bankMod;
+      sigmaT += hDens * belowCeiling * expDecay * wispMod * oro.y * bankMod * coastalMod;
       crestFactor = smoothstep(topMod - span * 1.4, topMod, y);
     } else {
       crestFactor = 1.0;
     }
   }
+  // Distant volumetric rain curtains (22 m .. 600 m, #1568): wind-slanted rain-shaft sheets naturally occluded by buildings.
+  var rainCurtainSigma = 0.0;
+  if (u.coastalAtmo.x > 0.01 && dSample > 220.0) {
+    let rainStr = u.coastalAtmo.x;
+    let distRamp = smoothstep(220.0, 900.0, dSample) * (1.0 - smoothstep(4200.0, 6200.0, dSample));
+    if (distRamp > 0.005) {
+      let slant = vec2f(u.windScale.x, u.windScale.z) * 0.012;
+      let rCoord = vec3f(
+        u.counts.y * 1.6 + (relPos.x + relPos.y * slant.x) * 0.0018,
+        relPos.y * 0.00028 + u.upTime.w * 0.14,
+        u.counts.w * 1.6 + (relPos.z + relPos.y * slant.y) * 0.0018,
+      );
+      let sheet0 = valueNoise3(rCoord);
+      let sheet1 = valueNoise3(rCoord * vec3f(2.4, 0.65, 2.4) + vec3f(5.3, 1.1, 8.7));
+      let shaft = smoothstep(0.42, 0.84, sheet0 * 0.62 + sheet1 * 0.38);
+      let altFade = 1.0 - smoothstep(900.0, 2600.0, worldPos.y);
+      rainCurtainSigma = rainStr * distRamp * shaft * altFade * 0.0038;
+    }
+  }
   if (sigmaT > 0.0) {
     sigmaT = sigmaT * wakeCarve + (hDens + u.depthBase.w) * wakeRimBoost * 0.45;
   }
-  sigmaT = sigmaT * max(u.fwdScale.w, 0.0) + driftSmokeSigmaT;
+  sigmaT = sigmaT * max(u.fwdScale.w, 0.0) + driftSmokeSigmaT + rainCurtainSigma;
 
   // 2. In-scattering from directional sun/moon, ambient sky/city glow, and local volumetric lights.
   var inScatter = vec3f(0.0);
@@ -548,16 +579,34 @@ fn cs_inject(@builtin(global_invocation_id) gid: vec3u) {
           }
         }
       }
+      // Rolling volumetric cloud ground-shadow transmittance (#1568) carving moving light shafts through marine fog.
+      if (u.cloudShadowMeta.x > 0.5 && sunVis > 0.005) {
+        let csUv = relPos.xz * u.cloudShadowMeta.y + vec2f(0.5);
+        if (all(csUv >= vec2f(0.01)) && all(csUv <= vec2f(0.99))) {
+          let csTrans = textureSampleLevel(cloudShadowTex, linearSamp, csUv, 0.0).r;
+          sunVis *= mix(1.0, clamp(csTrans, 0.25, 1.0), u.cloudShadowMeta.z);
+        }
+      }
       let cosSun = dot(rd, u.sunDirG.xyz);
       let sunPhase = dualPhase(cosSun, u.sunDirG.w);
       lightAccum += u.sunColVis.xyz * (sunVis * sunPhase);
     }
 
-    // Ambient sky overhead + warm city/ground under-glow.
+    // Ambient sky overhead + warm city/ground under-glow + night urban light-pollution dome (#1568).
     let amb = mix(u.ambGroundBias.xyz, u.ambSkyMode.xyz, clamp(crestFactor, 0.0, 1.0));
     lightAccum += amb * INV_4PI;
+    if (u.coastalAtmo.y > 0.001) {
+      let elev = clamp(rd.y, -0.05, 1.0);
+      let horizonBand = exp(-max(elev, 0.0) * 5.2) * smoothstep(-0.08, 0.06, elev);
+      let distWeight = smoothstep(140.0, 1800.0, dSample);
+      let warmDome = vec3f(0.36, 0.21, 0.11);
+      let civicCyan = vec3f(0.09, 0.17, 0.26);
+      let domeRgb = mix(warmDome, civicCyan, smoothstep(0.06, 0.34, elev));
+      lightAccum += domeRgb * (u.coastalAtmo.y * horizonBand * distWeight * 0.52);
+    }
 
-    // Local point & spot lights (car headlights, SF street lamps, fires).
+    // Local point & spot lights (car headlights, SF street lamps, neon signs, taillights, fires).
+    let neonGain = u.coastalAtmo.z;
     let lightCount = min(lights.info.x, ${MAX_FROXEL_LIGHTS}u);
     for (var i = 0u; i < lightCount; i++) {
       let l = lights.items[i];
@@ -582,10 +631,16 @@ fn cs_inject(@builtin(global_invocation_id) gid: vec3u) {
         }
       }
 
+      // Coloured neon & taillight fog bleed (#1568): saturated red/cyan/amber lights gain a velvety chromatic halo.
+      let cMax = max(l.colSpot.r, max(l.colSpot.g, l.colSpot.b));
+      let cMin = min(l.colSpot.r, min(l.colSpot.g, l.colSpot.b));
+      let sat = select(0.0, (cMax - cMin) / cMax, cMax > 1e-4);
+      let bleedBoost = 1.0 + sat * sat * neonGain * (0.45 + 0.55 * (1.0 - rNorm));
+
       // Incoming photon direction is lightToFroxel; scattered direction to eye is -rd.
       let cosLight = dot(lightToFroxel, -rd);
       let lPhase = dualPhase(cosLight, l.params.y);
-      lightAccum += l.colSpot.xyz * (falloff * cone * lPhase * l.params.z);
+      lightAccum += l.colSpot.xyz * (falloff * cone * lPhase * l.params.z * bleedBoost);
     }
 
     inScatter = albedo * lightAccum * sigmaT * (1.0 + wakeScatterBoost * 0.65);
@@ -1021,6 +1076,20 @@ export interface FroxelFogUpdateParams {
   wakes?: readonly FroxelWakeInput[]
   /** 0..1: how far the height fog splits into separate banks with clear air between them (default `0` = one whole bank). Style C dawn (#1160). */
   bankBreakup?: number
+  /** 0..1: distant wind-slanted volumetric rain curtain strength (`0` when dry, #1568). */
+  rainCurtains?: number
+  /** 0..1: night urban light-pollution dome skyglow (`0` in daylight, #1568). */
+  nightUrbanDome?: number
+  /** 0..2: chromatic fog bleed halo multiplier for saturated neon signs & car taillights (default `0.75`, #1568). */
+  neonBleedGain?: number
+  /** 0..1: advected coastal marine-layer shear/curl roll amplitude (default `0.55` when heightDensity > 0, #1568). */
+  coastalDrift?: number
+  /** Optional 2D rolling volumetric cloud ground-shadow map (`volumetricClouds.cloudShadowView`, #1568). */
+  cloudShadowMap?: GPUTextureView | null
+  /** World span in cells of `cloudShadowMap` (default `40000` = 4.0 km). */
+  cloudShadowSpanCells?: number
+  /** Cloud shadow modulation strength in `[0, 1]` (default `1.0` when `cloudShadowMap` is bound). */
+  cloudShadowStrength?: number
   /** Temporal EMA blend factor at 60 Hz (default `0.10`); each frame takes `1 - exp(-dt / tau)` for the matching `tau`. */
   temporalAlpha?: number
   /** Seconds since the last rendered frame (not scaled by slow motion); a 60 Hz frame when left out. */
@@ -1232,6 +1301,7 @@ export async function createFroxelFog(
       { binding: 6, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
       { binding: 7, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float', viewDimension: '2d' } },
       { binding: 8, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'unfilterable-float', viewDimension: '2d' } },
+      { binding: 9, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float', viewDimension: '2d' } },
     ],
   })
 
@@ -1383,6 +1453,21 @@ export async function createFroxelFog(
   )
   const dummyTerrainView = dummyTerrainTex.createView()
 
+  // Default 1x1 white cloud shadow map (transmittance = 1.0) when volumetric cloud shadows are inactive.
+  const dummyCloudShadowTex = device.createTexture({
+    label: 'froxel-cloud-shadow-dummy',
+    size: [1, 1],
+    format: 'rgba8unorm',
+    usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+  })
+  device.queue.writeTexture(
+    { texture: dummyCloudShadowTex },
+    new Uint8Array([255, 0, 0, 255]),
+    { bytesPerRow: 4 },
+    [1, 1],
+  )
+  const dummyCloudShadowView = dummyCloudShadowTex.createView()
+
   const compViewUniforms = device.createBuffer({
     label: 'froxel-composite-view-u',
     size: 32,
@@ -1472,6 +1557,7 @@ export async function createFroxelFog(
     shadowView: GPUTextureView,
     terrainView: GPUTextureView,
     sunMapView: GPUTextureView,
+    cloudShadowView: GPUTextureView,
   ): readonly [GPUBindGroup, GPUBindGroup] => [
     device.createBindGroup({
       label: 'froxel-inject-bg-0',
@@ -1486,6 +1572,7 @@ export async function createFroxelFog(
         { binding: 6, resource: { buffer: wakesBuffer } },
         { binding: 7, resource: terrainView },
         { binding: 8, resource: sunMapView },
+        { binding: 9, resource: cloudShadowView },
       ],
     }),
     device.createBindGroup({
@@ -1501,6 +1588,7 @@ export async function createFroxelFog(
         { binding: 6, resource: { buffer: wakesBuffer } },
         { binding: 7, resource: terrainView },
         { binding: 8, resource: sunMapView },
+        { binding: 9, resource: cloudShadowView },
       ],
     }),
   ]
@@ -1508,7 +1596,13 @@ export async function createFroxelFog(
   let cachedShadowView: GPUTextureView = dummyShadowView
   let cachedTerrainView: GPUTextureView = dummyTerrainView
   let cachedSunMapView: GPUTextureView = dummySunMapView
-  let injectBinds: readonly [GPUBindGroup, GPUBindGroup] = makeInjectBinds(dummyShadowView, dummyTerrainView, dummySunMapView)
+  let cachedCloudShadowView: GPUTextureView = dummyCloudShadowView
+  let injectBinds: readonly [GPUBindGroup, GPUBindGroup] = makeInjectBinds(
+    dummyShadowView,
+    dummyTerrainView,
+    dummySunMapView,
+    dummyCloudShadowView,
+  )
 
   const integrateBinds: readonly [GPUBindGroup, GPUBindGroup] = [
     device.createBindGroup({
@@ -1883,11 +1977,18 @@ export async function createFroxelFog(
       const terrainView = oro?.terrainHeightMap ?? dummyTerrainView
       const sunMap = params.sunMap ?? null
       const sunMapView = sunMap?.view ?? dummySunMapView
-      if (shadowView !== cachedShadowView || terrainView !== cachedTerrainView || sunMapView !== cachedSunMapView) {
+      const cloudShadowView = params.cloudShadowMap ?? dummyCloudShadowView
+      if (
+        shadowView !== cachedShadowView ||
+        terrainView !== cachedTerrainView ||
+        sunMapView !== cachedSunMapView ||
+        cloudShadowView !== cachedCloudShadowView
+      ) {
         cachedShadowView = shadowView
         cachedTerrainView = terrainView
         cachedSunMapView = sunMapView
-        injectBinds = makeInjectBinds(shadowView, terrainView, sunMapView)
+        cachedCloudShadowView = cloudShadowView
+        injectBinds = makeInjectBinds(shadowView, terrainView, sunMapView, cloudShadowView)
       }
       let shadowModeNum = 0
       if (sunMap && params.sunShadowMode !== 'none') {
@@ -2078,6 +2179,17 @@ export async function createFroxelFog(
       injectF32[111] = windShear
       const bankBreakup = Math.max(0, Math.min(1, params.bankBreakup ?? 0))
       injectF32[112] = dtBlendAlpha(WAKE_ALPHA_60HZ, dt); injectF32[113] = bankBreakup; injectF32[114] = 0; injectF32[115] = 0
+      // Coastal atmosphere polish (#1568): rain curtains, night urban dome, neon/taillight fog bleed, coastal drift, cloud shadows.
+      injectF32[116] = Math.max(0, Math.min(1, params.rainCurtains ?? 0))
+      injectF32[117] = Math.max(0, Math.min(1, params.nightUrbanDome ?? 0))
+      injectF32[118] = Math.max(0, Math.min(2, params.neonBleedGain ?? 0.75))
+      injectF32[119] = Math.max(0, Math.min(1, params.coastalDrift ?? (heightDensity > 0 ? 0.55 : 0)))
+      const hasCloudShadow = Boolean(params.cloudShadowMap)
+      const csSpan = Math.max(1000, params.cloudShadowSpanCells ?? 40000)
+      injectF32[120] = hasCloudShadow ? 1 : 0
+      injectF32[121] = 1 / csSpan
+      injectF32[122] = hasCloudShadow ? Math.max(0, Math.min(1, params.cloudShadowStrength ?? 1.0)) : 0
+      injectF32[123] = 0
       device.queue.writeBuffer(injectUniforms, 0, injectBuf)
       lastBankBreakup = bankBreakup
       lastHeightBase = heightBase
@@ -2259,6 +2371,7 @@ export async function createFroxelFog(
       dummyShadowTex.destroy()
       dummySunMapTex.destroy()
       dummyTerrainTex.destroy()
+      dummyCloudShadowTex.destroy()
       injectUniforms.destroy()
       lightsBuffer.destroy()
       wakesBuffer.destroy()

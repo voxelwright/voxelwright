@@ -6,6 +6,7 @@
 import { DEPTH, FAR, NEAR, shader, type Target } from '../probe/gpu.ts'
 import { AIR, GLOBALS, GLOBALS_BYTES, SUNLIT, VELOCITY_FORMAT, type Marcher, type View } from './march.ts'
 import { LIGHTS_BYTES, LOCAL_LIGHTS_STRUCT, localLightsEval } from './lights.ts'
+import { REACTIVE_FORMAT } from './taa.ts'
 
 /** The march's motion vectors' target (march.ts VELOCITY_FORMAT), blended by the alpha `told` writes: the sentinel or what was there. */
 const VELOCITY_TARGET: GPUColorTargetState = {
@@ -1381,9 +1382,12 @@ fn evalWaterCausticsAtLevel(
         let shallowRamp = smoothstep(0.0, 2.2, subDepth);
         let depthFade = exp(-subDepth * (2.6 / subReach)) * (1.0 - smoothstep(subReach * 0.75, subReach, subDepth));
         let facing = clamp(dot(n, refrSun) * 0.85 + 0.15, 0.0, 1.0);
-        let sharp = mix(7.6, 4.4, clamp(subDepth / subReach, 0.0, 1.0));
+        // Tighter optical focusing in shallow water (0.5-3.0 m) transitioning to softer caustic pools deeper down.
+        let depthT = clamp(subDepth / subReach, 0.0, 1.0);
+        let sharp = mix(8.2, 4.2, depthT);
+        let focusBoost = mix(1.22, 0.88, smoothstep(0.0, 0.42, depthT));
 
-        let disp = waterCaustics.wallAndDisp.y * clamp(subDepth * 0.015, 0.0, 0.35) * nyquist;
+        let disp = waterCaustics.wallAndDisp.y * clamp(subDepth * 0.016, 0.0, 0.36) * nyquist;
         var patRgb = vec3f(0.0);
         if (disp > 0.015) {
           let shift = normalize(vec2f(refrSun.x, refrSun.z) + vec2f(0.001, 0.0)) * disp;
@@ -1395,8 +1399,8 @@ fn evalWaterCausticsAtLevel(
           patRgb = vec3f(waterCausticWeb(uv0, uv1, tAnim, sharp));
         }
 
-        let waterTint = mix(vec3f(0.86, 0.98, 1.02), vec3f(0.42, 0.86, 0.96), clamp(subDepth / (subReach * 0.65), 0.0, 1.0));
-        let weight = shallowRamp * depthFade * facing * waterCaustics.sunColorGain.w * baseFade;
+        let waterTint = mix(vec3f(0.88, 0.99, 1.04), vec3f(0.38, 0.85, 0.97), clamp(subDepth / (subReach * 0.65), 0.0, 1.0));
+        let weight = shallowRamp * depthFade * facing * focusBoost * waterCaustics.sunColorGain.w * baseFade;
         outIrr = waterCaustics.sunColorGain.rgb * waterTint * patRgb * weight;
       } else {
         // Adjacent vertical stone seawalls, pier pilings, and pier undersides: reflected wave shimmer.
@@ -1559,6 +1563,1023 @@ export function createWaterCausticsUniforms(device: GPUDevice): WaterCausticsFee
       if (destroyed) return
       destroyed = true
       buffer.destroy()
+    },
+  }
+}
+
+// ── 2D Shallow-Water Compute Wakes, Puddle Splashes, Shoreline Foam & Sea-Spray Mist (#1568) ──────────────
+//
+// Camera-centered 128x128 ping-pong `rgba16float` wave heightfield (0.5 m / cell = 64 m x 64 m window).
+//   R = height displacement h (cells), G = vertical velocity dh/dt, B = wake/breaking foam (0..1),
+//   A = splash/spray energy (0..1).
+//
+// Design invariants:
+//   - Strict CFL clamp (`waveK <= 0.38 < 0.50`) + NaN/Inf sanitization + absorbing 8-cell sponge border.
+//   - Zero-idle self-gating: 0 compute passes & 0 draw calls (0 ms) when no wakes/splashes are active
+//     and the camera is not viewing an active Bay shoreline.
+//   - Mobile / Low tier skips shallow-water compute (`enabled = false`, 0 ms).
+//   - Calm open mid-Bay pixels without wakes or adjacent shoreline steps receive strictly zero blend,
+//     preserving `#1407` daylight & `style-c-surface.mjs` Bay calibration.
+
+export const SHALLOW_WATER_GRID = 128
+/** World cells per heightfield texel (5 cells = 0.5 m). */
+export const SHALLOW_WATER_CELL = 5
+/** World span covered by the camera window (640 cells = 64 m). */
+export const SHALLOW_WATER_SPAN = SHALLOW_WATER_GRID * SHALLOW_WATER_CELL
+export const MAX_WATER_IMPULSES = 32
+const SW_STEP_UNIFORM_BYTES = 80
+const SW_SURFACE_UNIFORM_BYTES = 176
+const SW_IMPULSE_STRIDE = 8 // 2 x vec4f = 32 bytes
+
+export const WATER_IMPULSE_WAKE = 0
+export const WATER_IMPULSE_PUDDLE = 1
+export const WATER_IMPULSE_BLAST = 2
+
+export interface ShallowWaterImpulse {
+  readonly x: number
+  readonly y: number
+  readonly z: number
+  /** World velocity XZ in cells/s (used for directional Kelvin V-wake bow/stern shaping). */
+  readonly vx?: number
+  readonly vz?: number
+  /** Impulse radius in world cells (default 10 = 1.0 m). */
+  readonly radius?: number
+  /** Height/velocity impulse strength (default 1.0). */
+  readonly strength?: number
+  /** Foam deposit 0..1 (default 0.65). */
+  readonly foam?: number
+  /** Splash/spray energy 0..1 (default 0.45). */
+  readonly splash?: number
+  /** 0 = Bay boat/car wake, 1 = tire puddle splash, 2 = blast ring. */
+  readonly kind?: number
+}
+
+export interface ShallowWaterStepParams {
+  readonly eye: readonly [number, number, number]
+  /** World-clock frame delta in seconds (0 when paused). */
+  readonly dt: number
+  readonly time: number
+  /** Bay sea level in world cells (default 0). */
+  readonly seaLevel?: number
+  /** Active rain intensity 0..1 (keeps puddle wake layer responsive). */
+  readonly rain?: number
+  /** True on teleport / realm reset to clear wave history immediately. */
+  readonly reset?: boolean
+  readonly timestampWrites?: GPUComputePassTimestampWrites
+}
+
+export interface ShallowWaterDrawParams {
+  readonly view: View
+  readonly size: readonly [number, number]
+  readonly depthView: GPUTextureView
+  readonly time: number
+  readonly sunDir: readonly [number, number, number]
+  readonly day: number
+  readonly seaLevel?: number
+  readonly rain?: number
+  /** Approximate ground elevation under puddles (world cells) when raining. */
+  readonly puddleY?: number
+  /** Horizontal wind vector XZ (m/s) for drifting shoreline sea-spray mist. */
+  readonly windXZ?: readonly [number, number]
+  /** True when Bay ocean is present in the current realm (enables shoreline surf foam + mist). */
+  readonly bayOn?: boolean
+  /** True when rendering into `(scene-color, taa-reactive)` merged pass. */
+  readonly withReactive?: boolean
+}
+
+export interface ShallowWaterStats {
+  readonly active: boolean
+  readonly enabled: boolean
+  readonly wakeEnergyActive: boolean
+  readonly shorelineActive: boolean
+  readonly pendingImpulses: number
+  readonly dispatches: number
+  readonly draws: number
+  readonly originXZ: readonly [number, number]
+}
+
+export interface ShallowWaterWakes {
+  /** Queue a generic water wake/splash/blast impulse (zero-GC, clamped to MAX_WATER_IMPULSES/frame). */
+  addImpulse(imp: ShallowWaterImpulse): void
+  /** Convenience: emit directional Kelvin V-wake from a car/boat hull moving over water. */
+  addBoatWake(
+    x: number,
+    y: number,
+    z: number,
+    vx: number,
+    vz: number,
+    hullWidthCells?: number,
+    strength?: number,
+  ): void
+  /** Convenience: emit tight radial tire puddle splash ripple + mist energy. */
+  addTirePuddleSplash(
+    x: number,
+    y: number,
+    z: number,
+    vx: number,
+    vz: number,
+    rainWet?: number,
+  ): void
+  /** Convenience: emit high-energy radial blast/impact wave ring. */
+  addBlastRing(x: number, y: number, z: number, radiusCells: number): void
+  /** Runs the 128x128 CFL-clamped shallow-water compute pass. Returns true if a compute pass ran (0 ms when idle). */
+  step(encoder: GPUCommandEncoder, params: ShallowWaterStepParams): boolean
+  /** Records the wake/foam/sea-spray surface pass into an active render pass (auto-merges with post-overlays). */
+  record(pass: GPURenderPassEncoder, params: ShallowWaterDrawParams): boolean
+  /** True when wave energy or pending impulses require compute/surface work. */
+  readonly active: boolean
+  /** True when enabled for the active quality tier (false on Mobile/Low). */
+  readonly enabled: boolean
+  /** Enable/disable dynamically on live quality-tier switch or opt-out (`?wakes=0`). */
+  setEnabled(enabled: boolean): void
+  /** Clears wave heightfield and impulse queue (called on world/realm reset). */
+  reset(): void
+  /** Active `rgba16float` 128x128 heightfield view (for inspection/tests). */
+  readonly fieldView: GPUTextureView
+  /** Active `rgba16float` 128x128 heightfield texture (for GPU readback checks). */
+  readonly fieldTexture: GPUTexture
+  stats(): ShallowWaterStats
+  destroy(): void
+}
+
+export const SHALLOW_WATER_COMPUTE_WGSL = /* wgsl */ `
+struct SwStepU {
+  // x: dtEff (clamped s), y: waveK (CFL-clamped c^2*dt^2/dx^2 <= 0.38), z: velDamp, w: foamDecay
+  stepCfg: vec4f,
+  // x: splashDecay, y: time, z: cellSize (cells), w: rain
+  extraCfg: vec4f,
+  // x: originX (f32 local to impulse coords), y: originZ, z: seaLevel, w: resetFlag (1 = clear)
+  gridOrigin: vec4f,
+  // x: shiftX (integer cell shift), y: shiftZ, z: impulseCount, w: gridSize
+  shiftCount: vec4i,
+  // x: waveSpeed, y: maxHeight, z: maxVel, w: pad
+  limits: vec4f,
+}
+
+struct SwImpulse {
+  // xy: local grid coords (texel space 0..128), z: radiusTexels, w: strength
+  posRadStr: vec4f,
+  // xy: unit dir XZ, z: foam, w: packed (splash + floor(kind)*4.0)
+  dirFoamKind: vec4f,
+}
+
+@group(0) @binding(0) var<uniform> u: SwStepU;
+@group(0) @binding(1) var prevField: texture_2d<f32>;
+@group(0) @binding(2) var nextField: texture_storage_2d<rgba16float, write>;
+@group(0) @binding(3) var<storage, read> impulses: array<SwImpulse>;
+
+fn swFinite(v: f32) -> f32 {
+  return select(0.0, v, v == v && abs(v) < 1e6);
+}
+
+fn swSanitize(s: vec4f) -> vec4f {
+  return vec4f(
+    clamp(swFinite(s.x), -u.limits.y, u.limits.y),
+    clamp(swFinite(s.y), -u.limits.z, u.limits.z),
+    clamp(swFinite(s.z), 0.0, 1.0),
+    clamp(swFinite(s.w), 0.0, 1.0),
+  );
+}
+
+fn swLoad(coord: vec2i, dim: i32) -> vec4f {
+  if (coord.x < 0 || coord.y < 0 || coord.x >= dim || coord.y >= dim) {
+    return vec4f(0.0);
+  }
+  return swSanitize(textureLoad(prevField, coord, 0));
+}
+
+@compute @workgroup_size(8, 8, 1)
+fn cs_shallow_water_step(@builtin(global_invocation_id) gid: vec3u) {
+  let dim = u.shiftCount.w;
+  if (i32(gid.x) >= dim || i32(gid.y) >= dim) {
+    return;
+  }
+  let p = vec2i(i32(gid.x), i32(gid.y));
+
+  if (u.gridOrigin.w > 0.5) {
+    textureStore(nextField, p, vec4f(0.0));
+    return;
+  }
+
+  // Reproject previous grid cell across integer-snapped camera shift.
+  let src = p + u.shiftCount.xy;
+  let c = swLoad(src, dim);
+  let l = swLoad(src + vec2i(-1, 0), dim);
+  let r = swLoad(src + vec2i(1, 0), dim);
+  let d = swLoad(src + vec2i(0, -1), dim);
+  let up = swLoad(src + vec2i(0, 1), dim);
+
+  // 5-point Laplacian (40% fewer texture loads while remaining isotropic at 128x128).
+  let lap = (l.x + r.x + d.x + up.x) - 4.0 * c.x;
+
+  let dt = max(u.stepCfg.x, 1e-4);
+  let waveK = clamp(u.stepCfg.y, 0.0, 0.38);
+  let accel = (waveK / (dt * dt)) * lap;
+  var vel = (c.y + accel * dt) * u.stepCfg.z;
+  var h = c.x + vel * dt;
+
+  // Diffuse & advect foam + splash energy gently along neighboring wave crests.
+  let avgFoam = (c.z * 4.0 + l.z + r.z + d.z + up.z) * 0.125;
+  let avgSplash = (c.w * 4.0 + l.w + r.w + d.w + up.w) * 0.125;
+  var foam = avgFoam * u.stepCfg.w;
+  var splash = avgSplash * u.extraCfg.x;
+  // Steep wave crests generate subtle whitewater foam automatically.
+  let slopeSq = (r.x - l.x) * (r.x - l.x) + (up.x - d.x) * (up.x - d.x);
+  foam = min(1.0, foam + smoothstep(0.18, 0.72, slopeSq) * dt * 0.55);
+
+  // Inject interactive impulses (boat/car Kelvin wakes, tire puddle splashes, blast rings).
+  let pf = vec2f(f32(p.x) + 0.5, f32(p.y) + 0.5);
+  let impCount = u.shiftCount.z;
+  for (var i = 0; i < impCount; i++) {
+    let imp = impulses[i];
+    let delta = pf - imp.posRadStr.xy;
+    let rad = max(imp.posRadStr.z, 0.65);
+    let dist2 = dot(delta, delta);
+    let maxR = rad * 2.4;
+    if (dist2 < maxR * maxR) {
+      let dist = sqrt(dist2);
+      let rn = dist / rad;
+      let str = imp.posRadStr.w;
+      let packed = imp.dirFoamKind.w;
+      let kind = i32(floor(packed * 0.25 + 0.001));
+      let splAmt = clamp(packed - f32(kind) * 4.0, 0.0, 1.0);
+      if (kind == 0) {
+        // Kelvin V-wake: bow depression ahead, twin flanking crests + trailing stern foam.
+        let fwd = imp.dirFoamKind.xy;
+        let lat = vec2f(-fwd.y, fwd.x);
+        let along = dot(delta, fwd) / rad;
+        let across = dot(delta, lat) / rad;
+        let bow = exp(-rn * rn * 1.45);
+        let sideCrest = exp(-((abs(across) - 0.92) * (abs(across) - 0.92)) * 2.4) * exp(-along * along * 0.95);
+        vel += (-bow * 1.55 + sideCrest * 1.15) * str;
+        let stern = exp(-((along + 0.85) * (along + 0.85)) * 1.1 - across * across * 1.9);
+        foam = max(foam, clamp((sideCrest * 0.65 + stern) * imp.dirFoamKind.z, 0.0, 1.0));
+        splash = max(splash, clamp((bow * 0.7 + sideCrest * 0.55) * splAmt, 0.0, 1.0));
+      } else if (kind == 1) {
+        // Tire puddle splash: sharp hollow center + outward crest ring + spray mist energy.
+        let centerDip = exp(-rn * rn * 3.0);
+        let ring = exp(-((rn - 1.05) * (rn - 1.05)) * 4.5);
+        vel += (-centerDip * 1.9 + ring * 1.45) * str;
+        foam = max(foam, clamp(ring * imp.dirFoamKind.z, 0.0, 1.0));
+        splash = max(splash, clamp((centerDip * 0.8 + ring * 0.9) * splAmt, 0.0, 1.0));
+      } else {
+        // Blast / impact ring: deep displacement crater + tall expanding whitewater crest.
+        let core = exp(-rn * rn * 1.8);
+        let ring = exp(-((rn - 1.18) * (rn - 1.18)) * 3.2);
+        vel += (-core * 2.6 + ring * 2.2) * str;
+        foam = max(foam, clamp((core * 0.45 + ring) * imp.dirFoamKind.z, 0.0, 1.0));
+        splash = max(splash, clamp((core * 0.9 + ring * 0.85) * splAmt, 0.0, 1.0));
+      }
+    }
+  }
+
+  // Absorbing sponge boundary along outer 8 cells so waves exit cleanly without bouncing back.
+  let edgeDist = min(min(p.x, p.y), min(dim - 1 - p.x, dim - 1 - p.y));
+  let sponge = smoothstep(0.0, 8.0, f32(edgeDist));
+  let dampBorder = mix(0.68, 1.0, sponge);
+  h = clamp(swFinite(h * dampBorder), -u.limits.y, u.limits.y);
+  vel = clamp(swFinite(vel * dampBorder), -u.limits.z, u.limits.z);
+  foam = clamp(swFinite(foam * sponge), 0.0, 1.0);
+  splash = clamp(swFinite(splash * sponge), 0.0, 1.0);
+
+  textureStore(nextField, p, vec4f(h, vel, foam, splash));
+}
+`
+
+export const SHALLOW_WATER_SURFACE_WGSL = /* wgsl */ `
+struct SwSurfaceU {
+  // xyz: eye relative to anchor, w: tanHalf
+  eyeTan: vec4f,
+  // xyz: camera right, w: aspect
+  rightAspect: vec4f,
+  // xyz: camera up, w: time
+  upTime: vec4f,
+  // xyz: camera forward, w: day (0..1)
+  fwdDay: vec4f,
+  // xyz: unit sunDir, w: seaLevelRel (seaLevel - anchor.y)
+  sunSea: vec4f,
+  // xy: windowOriginRel XZ (origin - anchor.xz), z: invSpan (1 / 640), w: cellSize (5)
+  winInfo: vec4f,
+  // xy: viewport size (to.size), z: rain (0..1), w: puddleYRel (puddleY - anchor.y)
+  viewRain: vec4f,
+  // xy: windXZ (m/s), z: wakeActive (0..1), w: shorelineActive (0..1)
+  windFlags: vec4f,
+  // xy: f64-wrapped world origin XZ mod 256 for foam noise, z: nearPlane, w: pad
+  phaseNear: vec4f,
+  // rgb: linear sky tint, w: pad
+  skyTint: vec4f,
+  // rgb: linear sun tint, w: pad
+  sunTint: vec4f,
+}
+
+@group(0) @binding(0) var<uniform> u: SwSurfaceU;
+@group(0) @binding(1) var depthTex: texture_depth_2d;
+@group(0) @binding(2) var wakeTex: texture_2d<f32>;
+@group(0) @binding(3) var linSamp: sampler;
+
+struct VsOut {
+  @builtin(position) pos: vec4f,
+  @location(0) uv: vec2f,
+}
+
+@vertex
+fn vs(@builtin(vertex_index) vid: u32) -> VsOut {
+  let xy = vec2f(f32((vid << 1u) & 2u), f32(vid & 2u));
+  var out: VsOut;
+  out.pos = vec4f(xy * 2.0 - 1.0, 0.0, 1.0);
+  out.uv = vec2f(xy.x, 1.0 - xy.y);
+  return out;
+}
+
+fn swHash21(p: vec2f) -> f32 {
+  let q = fract(p * vec2f(0.1031, 0.1030));
+  let r = q + dot(q, q.yx + 33.33);
+  return fract((r.x + r.y) * r.x);
+}
+
+fn swNoise2(p: vec2f) -> f32 {
+  let i = floor(p);
+  let f = fract(p);
+  let s = f * f * (3.0 - 2.0 * f);
+  let a = swHash21(i);
+  let b = swHash21(i + vec2f(1.0, 0.0));
+  let c = swHash21(i + vec2f(0.0, 1.0));
+  let d = swHash21(i + vec2f(1.0, 1.0));
+  return mix(mix(a, b, s.x), mix(c, d, s.x), s.y);
+}
+
+fn swRayDir(uv: vec2f) -> vec3f {
+  let ndc = vec2f(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
+  return normalize(
+    u.fwdDay.xyz +
+    u.rightAspect.xyz * (ndc.x * u.rightAspect.w * u.eyeTan.w) +
+    u.upTime.xyz * (ndc.y * u.eyeTan.w)
+  );
+}
+
+fn swLinearDist(px: vec2i, maxPx: vec2i) -> f32 {
+  let c = clamp(px, vec2i(0), maxPx);
+  let raw = textureLoad(depthTex, c, 0);
+  if (raw <= 1e-6) {
+    return 1e6;
+  }
+  return u.phaseNear.z / raw;
+}
+
+fn evalShallowWater(in: VsOut) -> vec4f {
+  var result = vec4f(0.0);
+  let maxPx = vec2i(max(i32(u.viewRain.x) - 1, 0), max(i32(u.viewRain.y) - 1, 0));
+  let px = clamp(vec2i(in.pos.xy), vec2i(0), maxPx);
+  let fwdDist = swLinearDist(px, maxPx);
+  let rd = swRayDir(in.uv);
+  let denom = max(dot(rd, u.fwdDay.xyz), 0.15);
+  let rayT = min(fwdDist, 2401.0) / denom;
+  let worldPos = u.eyeTan.xyz + rd * rayT;
+  let surfCross = cross(dpdx(worldPos), dpdy(worldPos));
+  let surfLen2 = dot(surfCross, surfCross);
+  let surfUp = select(1.0, abs(surfCross.y) * inverseSqrt(max(surfLen2, 1e-10)), surfLen2 > 1e-8);
+  if (fwdDist > 2400.0) {
+    return result;
+  }
+  let seaY = u.sunSea.w;
+  let dySea = worldPos.y - seaY;
+
+  let winUV = (worldPos.xz - u.winInfo.xy) * u.winInfo.z;
+  let inWin = winUV.x > 0.02 && winUV.x < 0.98 && winUV.y > 0.02 && winUV.y < 0.98;
+  let edgeFade = smoothstep(0.02, 0.12, min(min(winUV.x, 1.0 - winUV.x), min(winUV.y, 1.0 - winUV.y)));
+
+  let day = u.fwdDay.w;
+  let sunDir = u.sunSea.xyz;
+  let viewDir = -rd;
+  let foamCol = mix(vec3f(0.24, 0.30, 0.38), vec3f(0.92, 0.96, 1.00), day);
+  let mistCol = mix(vec3f(0.18, 0.24, 0.32), vec3f(0.84, 0.92, 0.98), day);
+
+  var addRgb = vec3f(0.0);
+  var outAlpha = 0.0;
+
+  // 1. Active shallow-water wave heightfield wakes & puddle splashes.
+  if (u.windFlags.z > 0.5 && inWin) {
+    let isSea = abs(dySea) < 2.2 && surfUp > 0.55;
+    let isPuddle = u.viewRain.z > 0.04 && abs(worldPos.y - u.viewRain.w) < 6.5 && surfUp > 0.72 && !isSea;
+    if (isSea || isPuddle) {
+      let texel = 1.0 / f32(${SHALLOW_WATER_GRID});
+      let sC = textureSampleLevel(wakeTex, linSamp, winUV, 0.0);
+      let sL = textureSampleLevel(wakeTex, linSamp, winUV + vec2f(-texel, 0.0), 0.0).x;
+      let sR = textureSampleLevel(wakeTex, linSamp, winUV + vec2f(texel, 0.0), 0.0).x;
+      let sD = textureSampleLevel(wakeTex, linSamp, winUV + vec2f(0.0, -texel), 0.0).x;
+      let sU = textureSampleLevel(wakeTex, linSamp, winUV + vec2f(0.0, texel), 0.0).x;
+
+      let gradX = (sR - sL) * 1.45;
+      let gradZ = (sU - sD) * 1.45;
+      let waveMag = abs(sC.x) + length(vec2f(gradX, gradZ)) * 0.55;
+      let wakeEnergy = max(waveMag, max(sC.z, sC.w));
+
+      if (wakeEnergy > 0.015) {
+        let n = normalize(vec3f(-gradX, 1.0, -gradZ));
+        let halfVec = sunDir + viewDir;
+        let hLen = length(halfVec);
+        let hDir = select(vec3f(0.0, 1.0, 0.0), halfVec / hLen, hLen > 1e-4);
+        let ndh = max(dot(n, hDir), 0.0);
+        let ndv = max(dot(n, viewDir), 0.05);
+        let fresnel = 0.02 + 0.98 * pow(1.0 - ndv, 5.0);
+        let spec = pow(ndh, select(64.0, 96.0, isPuddle)) * (0.65 + 1.35 * day) * clamp(waveMag * 1.6, 0.0, 1.0);
+        let crestTint = mix(u.skyTint.rgb * fresnel * 0.55, u.sunTint.rgb * 1.15, clamp(spec, 0.0, 1.0));
+        let rippleAlpha = clamp(waveMag * select(0.42, 0.34, isPuddle), 0.0, 0.55) * edgeFade;
+
+        let fNoise = swNoise2((worldPos.xz * 0.22) + u.phaseNear.xy + vec2f(u.upTime.w * 0.35, -u.upTime.w * 0.22));
+        let laceNoise = swNoise2((worldPos.xz * 0.52) + u.phaseNear.xy * 1.7 - vec2f(u.upTime.w * 0.45, u.upTime.w * 0.28));
+        let foamMask = smoothstep(0.24, 0.78, sC.z * (0.58 + 0.55 * fNoise) * (0.65 + 0.50 * laceNoise)) * edgeFade;
+        let splashMask = smoothstep(0.18, 0.72, sC.w * (0.55 + 0.65 * laceNoise)) * edgeFade;
+
+        let litFoam = foamCol * (0.45 + 0.65 * max(sunDir.y, 0.15) * day);
+        addRgb += crestTint * rippleAlpha + litFoam * foamMask * 0.76 + mistCol * splashMask * 0.36;
+        outAlpha = clamp(outAlpha + rippleAlpha * 0.45 + foamMask * 0.70 + splashMask * 0.28, 0.0, 0.84);
+      }
+    }
+  }
+
+  // 2. Shoreline breaking-wave foam & coastal sea-spray mist (strictly zero on calm open Bay).
+  if (u.windFlags.w > 0.5 && abs(dySea) < 18.0 && rayT < 1400.0) {
+    let shoreDistFade = 1.0 - smoothstep(650.0, 1400.0, rayT);
+    // Probe 4 neighbor pixels to detect an adjacent above-water shore/seawall/pier boundary.
+    let stridePx = clamp(i32(round(280.0 / max(rayT, 25.0))), 2, 10);
+    var nearShore = 0.0;
+    let offs = array<vec2i, 4>(
+      vec2i(stridePx, 0),
+      vec2i(-stridePx, 0),
+      vec2i(0, stridePx),
+      vec2i(0, -stridePx),
+    );
+    for (var k = 0; k < 4; k++) {
+      let nPx = clamp(px + offs[k], vec2i(0), maxPx);
+      let nUv = (vec2f(nPx) + vec2f(0.5)) / max(u.viewRain.xy, vec2f(1.0));
+      let nRd = swRayDir(nUv);
+      let nFwd = swLinearDist(nPx, maxPx);
+      let nT = nFwd / max(dot(nRd, u.fwdDay.xyz), 0.15);
+      let nPos = u.eyeTan.xyz + nRd * nT;
+      let horizDist = length(nPos.xz - worldPos.xz);
+      let nDy = nPos.y - seaY;
+      // Water pixel next to raised shore/pier/seawall within 3.2 m horizontally.
+      if (abs(dySea) < 1.6 && nDy > 1.2 && nDy < 95.0 && horizDist < 32.0) {
+        nearShore = max(nearShore, 1.0 - smoothstep(4.0, 32.0, horizDist));
+      }
+      // Lower seawall / pier base immediately above breaking Bay water (spray mist rises 0..15 cells).
+      if (dySea >= 0.8 && dySea < 15.0 && abs(nDy) < 1.6 && horizDist < 28.0) {
+        nearShore = max(nearShore, (1.0 - smoothstep(1.0, 15.0, dySea)) * 0.72);
+      }
+    }
+
+    if (nearShore > 0.02) {
+      let t = u.upTime.w;
+      let windOff = u.windFlags.xy * t * 0.35;
+      let surfNoise = swNoise2(worldPos.xz * 0.11 + u.phaseNear.xy + vec2f(t * 0.42, -t * 0.28));
+      let fineNoise = swNoise2(worldPos.xz * 0.29 + u.phaseNear.xy - windOff * 0.5);
+      let wavePhase = 0.5 + 0.5 * sin(t * 2.15 + surfNoise * 5.2);
+
+      if (abs(dySea) < 1.6) {
+        // Animated breaking surf lace along the shoreline contact.
+        let surfBand = smoothstep(0.18, 0.85, nearShore * (0.55 + 0.45 * wavePhase) * (0.55 + 0.65 * fineNoise));
+        let foamA = surfBand * 0.62 * shoreDistFade;
+        addRgb += foamCol * (0.48 + 0.62 * day) * foamA;
+        outAlpha = clamp(outAlpha + foamA, 0.0, 0.85);
+      } else {
+        // Wind-drifted sea-spray mist veil curling up from breaking waves against seawalls/piers.
+        let mistNoise = swNoise2(worldPos.xz * 0.065 + vec2f(worldPos.y * 0.08) + u.phaseNear.xy - windOff);
+        let sprayA = nearShore * smoothstep(0.28, 0.82, mistNoise) * 0.24 * shoreDistFade;
+        addRgb += mistCol * (0.55 + 0.55 * day) * sprayA;
+        outAlpha = clamp(outAlpha + sprayA, 0.0, 0.65);
+      }
+    }
+  }
+
+  result = vec4f(addRgb, outAlpha);
+  return result;
+}
+
+@fragment
+fn fs(in: VsOut) -> @location(0) vec4f {
+  return evalShallowWater(in);
+}
+
+struct FsReactOut {
+  @location(0) color: vec4f,
+  @location(1) reactive: f32,
+}
+
+@fragment
+fn fs_react(in: VsOut) -> FsReactOut {
+  let c = evalShallowWater(in);
+  var out: FsReactOut;
+  out.color = c;
+  out.reactive = clamp(c.a * 1.15, 0.0, 0.88);
+  return out;
+}
+`
+
+export interface ShallowWaterOptions {
+  readonly colorFormat: GPUTextureFormat
+  readonly enabled?: boolean
+}
+
+/**
+ * Creates the 2D shallow-water GPU compute wake & shoreline sea-spray pass (#1568).
+ * Self-idles at 0 ms when no impulses are active and camera is away from Bay shoreline.
+ */
+export async function createShallowWaterWakes(
+  device: GPUDevice,
+  options: ShallowWaterOptions,
+): Promise<ShallowWaterWakes> {
+  const [stepMod, surfMod] = await Promise.all([
+    shader(device, 'shallow-water-compute', SHALLOW_WATER_COMPUTE_WGSL),
+    shader(device, 'shallow-water-surface', SHALLOW_WATER_SURFACE_WGSL),
+  ])
+
+  const stepBgl = device.createBindGroupLayout({
+    label: 'shallow-water-step-bgl',
+    entries: [
+      { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+      { binding: 1, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
+      { binding: 2, visibility: GPUShaderStage.COMPUTE, storageTexture: { access: 'write-only', format: 'rgba16float' } },
+      { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+    ],
+  })
+
+  const surfBgl = device.createBindGroupLayout({
+    label: 'shallow-water-surface-bgl',
+    entries: [
+      { binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
+      { binding: 1, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'depth' } },
+      { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
+      { binding: 3, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } },
+    ],
+  })
+
+  const premulBlend: GPUBlendState = {
+    color: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
+    alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
+  }
+  const maxBlend: GPUBlendComponent = { srcFactor: 'one', dstFactor: 'one', operation: 'max' }
+
+  const [stepPipeline, surfPipeline, surfReactPipeline] = await Promise.all([
+    device.createComputePipelineAsync({
+      label: 'shallow-water-step',
+      layout: device.createPipelineLayout({ bindGroupLayouts: [stepBgl] }),
+      compute: { module: stepMod, entryPoint: 'cs_shallow_water_step' },
+    }),
+    device.createRenderPipelineAsync({
+      label: 'shallow-water-surface',
+      layout: device.createPipelineLayout({ bindGroupLayouts: [surfBgl] }),
+      vertex: { module: surfMod, entryPoint: 'vs' },
+      fragment: {
+        module: surfMod,
+        entryPoint: 'fs',
+        targets: [{ format: options.colorFormat, blend: premulBlend }],
+      },
+      primitive: { topology: 'triangle-list' },
+    }),
+    device.createRenderPipelineAsync({
+      label: 'shallow-water-surface-react',
+      layout: device.createPipelineLayout({ bindGroupLayouts: [surfBgl] }),
+      vertex: { module: surfMod, entryPoint: 'vs' },
+      fragment: {
+        module: surfMod,
+        entryPoint: 'fs_react',
+        targets: [
+          { format: options.colorFormat, blend: premulBlend },
+          { format: REACTIVE_FORMAT, blend: { color: maxBlend, alpha: maxBlend } },
+        ],
+      },
+      primitive: { topology: 'triangle-list' },
+    }),
+  ])
+
+  const fieldTexUsage =
+    GPUTextureUsage.TEXTURE_BINDING |
+    GPUTextureUsage.STORAGE_BINDING |
+    GPUTextureUsage.COPY_SRC |
+    GPUTextureUsage.COPY_DST
+  const fieldTex: [GPUTexture, GPUTexture] = [
+    device.createTexture({
+      label: 'shallow-water-field-a',
+      size: [SHALLOW_WATER_GRID, SHALLOW_WATER_GRID],
+      format: 'rgba16float',
+      usage: fieldTexUsage,
+    }),
+    device.createTexture({
+      label: 'shallow-water-field-b',
+      size: [SHALLOW_WATER_GRID, SHALLOW_WATER_GRID],
+      format: 'rgba16float',
+      usage: fieldTexUsage,
+    }),
+  ]
+  const fieldViews: [GPUTextureView, GPUTextureView] = [fieldTex[0].createView(), fieldTex[1].createView()]
+  const linSamp = device.createSampler({
+    label: 'shallow-water-lin',
+    magFilter: 'linear',
+    minFilter: 'linear',
+    addressModeU: 'clamp-to-edge',
+    addressModeV: 'clamp-to-edge',
+  })
+
+  const stepUniformBuf = device.createBuffer({
+    label: 'shallow-water-step-u',
+    size: SW_STEP_UNIFORM_BYTES,
+    usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+  })
+  const surfUniformBuf = device.createBuffer({
+    label: 'shallow-water-surf-u',
+    size: SW_SURFACE_UNIFORM_BYTES,
+    usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+  })
+  const impulseBuf = device.createBuffer({
+    label: 'shallow-water-impulses',
+    size: MAX_WATER_IMPULSES * SW_IMPULSE_STRIDE * 4,
+    usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+  })
+
+  const stepBg: [GPUBindGroup, GPUBindGroup] = [
+    device.createBindGroup({
+      label: 'shallow-water-step-bg-0',
+      layout: stepBgl,
+      entries: [
+        { binding: 0, resource: { buffer: stepUniformBuf } },
+        { binding: 1, resource: fieldViews[0] },
+        { binding: 2, resource: fieldViews[1] },
+        { binding: 3, resource: { buffer: impulseBuf } },
+      ],
+    }),
+    device.createBindGroup({
+      label: 'shallow-water-step-bg-1',
+      layout: stepBgl,
+      entries: [
+        { binding: 0, resource: { buffer: stepUniformBuf } },
+        { binding: 1, resource: fieldViews[1] },
+        { binding: 2, resource: fieldViews[0] },
+        { binding: 3, resource: { buffer: impulseBuf } },
+      ],
+    }),
+  ]
+
+  let enabled = options.enabled ?? true
+  let destroyed = false
+  let ping = 0
+  let initialized = false
+  let originX = 0
+  let originZ = 0
+  let simTime = 0
+  let activeUntil = -1
+  let pendingReset = false
+  let dispatches = 0
+  let draws = 0
+  let lastShorelineActive = false
+
+  // Zero-GC pre-allocated staging buffers.
+  const stepRaw = new ArrayBuffer(SW_STEP_UNIFORM_BYTES)
+  const stepF32 = new Float32Array(stepRaw)
+  const stepI32 = new Int32Array(stepRaw)
+  const surfRaw = new ArrayBuffer(SW_SURFACE_UNIFORM_BYTES)
+  const surfF32 = new Float32Array(surfRaw)
+
+  // Raw world-space impulse queue converted to current texel space inside step().
+  const impWorldX = new Float64Array(MAX_WATER_IMPULSES)
+  const impWorldZ = new Float64Array(MAX_WATER_IMPULSES)
+  const impDirX = new Float32Array(MAX_WATER_IMPULSES)
+  const impDirZ = new Float32Array(MAX_WATER_IMPULSES)
+  const impRad = new Float32Array(MAX_WATER_IMPULSES)
+  const impStr = new Float32Array(MAX_WATER_IMPULSES)
+  const impFoam = new Float32Array(MAX_WATER_IMPULSES)
+  const impSplash = new Float32Array(MAX_WATER_IMPULSES)
+  const impKind = new Uint8Array(MAX_WATER_IMPULSES)
+  let pendingImpulses = 0
+  const impUpload = new Float32Array(new ArrayBuffer(MAX_WATER_IMPULSES * SW_IMPULSE_STRIDE * 4))
+
+  let surfBgCache: { depth: GPUTextureView; wake: GPUTextureView; group: GPUBindGroup } | null = null
+  const surfBgFor = (depthView: GPUTextureView, wakeView: GPUTextureView) => {
+    if (!surfBgCache || surfBgCache.depth !== depthView || surfBgCache.wake !== wakeView) {
+      surfBgCache = {
+        depth: depthView,
+        wake: wakeView,
+        group: device.createBindGroup({
+          label: 'shallow-water-surf-bg',
+          layout: surfBgl,
+          entries: [
+            { binding: 0, resource: { buffer: surfUniformBuf } },
+            { binding: 1, resource: depthView },
+            { binding: 2, resource: wakeView },
+            { binding: 3, resource: linSamp },
+          ],
+        }),
+      }
+    }
+    return surfBgCache.group
+  }
+
+  const pushImpulse = (
+    x: number,
+    z: number,
+    vx: number,
+    vz: number,
+    radius: number,
+    strength: number,
+    foam: number,
+    splash: number,
+    kind: number,
+  ) => {
+    if (!enabled || destroyed || pendingImpulses >= MAX_WATER_IMPULSES) return
+    if (!Number.isFinite(x) || !Number.isFinite(z) || !Number.isFinite(strength)) return
+    const idx = pendingImpulses++
+    impWorldX[idx] = x
+    impWorldZ[idx] = z
+    const spd = Math.hypot(vx, vz)
+    impDirX[idx] = spd > 1e-3 ? vx / spd : 1
+    impDirZ[idx] = spd > 1e-3 ? vz / spd : 0
+    impRad[idx] = Math.max(SHALLOW_WATER_CELL * 0.7, Math.min(radius, 90))
+    impStr[idx] = Math.max(-6, Math.min(strength, 6))
+    impFoam[idx] = Math.max(0, Math.min(foam, 1))
+    impSplash[idx] = Math.max(0, Math.min(splash, 1))
+    impKind[idx] = kind === WATER_IMPULSE_PUDDLE ? 1 : kind === WATER_IMPULSE_BLAST ? 2 : 0
+    activeUntil = Math.max(activeUntil, simTime + 6.5)
+  }
+
+  const originOut: [number, number] = [0, 0]
+
+  return {
+    addImpulse(imp) {
+      pushImpulse(
+        imp.x,
+        imp.z,
+        imp.vx ?? 0,
+        imp.vz ?? 0,
+        imp.radius ?? 10,
+        imp.strength ?? 1.0,
+        imp.foam ?? 0.65,
+        imp.splash ?? 0.45,
+        imp.kind ?? WATER_IMPULSE_WAKE,
+      )
+    },
+    addBoatWake(x, _y, z, vx, vz, hullWidthCells = 14, strength = 1.25) {
+      const speed = Math.hypot(vx, vz)
+      if (speed < 8) return
+      const speedNorm = Math.min(speed / 120, 1.5)
+      pushImpulse(
+        x,
+        z,
+        vx,
+        vz,
+        Math.max(8, hullWidthCells * 0.75),
+        strength * (0.45 + 0.75 * speedNorm),
+        Math.min(1, 0.35 + 0.55 * speedNorm),
+        Math.min(1, 0.25 + 0.60 * speedNorm),
+        WATER_IMPULSE_WAKE,
+      )
+    },
+    addTirePuddleSplash(x, _y, z, vx, vz, rainWet = 0.6) {
+      const speed = Math.hypot(vx, vz)
+      if (speed < 18 || rainWet < 0.05) return
+      const speedNorm = Math.min(speed / 140, 1.3)
+      pushImpulse(
+        x,
+        z,
+        vx,
+        vz,
+        5.5 + 2.5 * speedNorm,
+        (0.55 + 0.85 * speedNorm) * Math.min(1, rainWet * 1.4),
+        0.28 * rainWet,
+        Math.min(1, (0.35 + 0.65 * speedNorm) * rainWet),
+        WATER_IMPULSE_PUDDLE,
+      )
+    },
+    addBlastRing(x, _y, z, radiusCells) {
+      const rad = Math.max(10, Math.min(radiusCells * 0.85, 55))
+      pushImpulse(x, z, 0, 0, rad, Math.min(4.2, 1.4 + radiusCells * 0.06), 0.95, 0.95, WATER_IMPULSE_BLAST)
+    },
+    get active() {
+      return enabled && !destroyed && (pendingImpulses > 0 || activeUntil > simTime)
+    },
+    get enabled() {
+      return enabled
+    },
+    setEnabled(next) {
+      enabled = Boolean(next)
+      if (!enabled) {
+        pendingImpulses = 0
+        activeUntil = -1
+        pendingReset = true
+      }
+    },
+    reset() {
+      pendingImpulses = 0
+      activeUntil = -1
+      pendingReset = true
+      initialized = false
+    },
+    get fieldView() {
+      return fieldViews[ping]
+    },
+    get fieldTexture() {
+      return fieldTex[ping]
+    },
+    step(encoder, params) {
+      if (!enabled || destroyed) {
+        pendingImpulses = 0
+        return false
+      }
+      if (params.reset) {
+        pendingReset = true
+        pendingImpulses = 0
+        activeUntil = -1
+        initialized = false
+      }
+      const wakeLive = pendingImpulses > 0 || activeUntil > simTime
+      if (!wakeLive && !pendingReset) {
+        return false
+      }
+
+      const rawDt = Number.isFinite(params.dt) ? Math.max(0, params.dt) : 0
+      // When paused (dt === 0) and no reset/impulse arrived, skip GPU compute cleanly.
+      if (rawDt <= 0 && !pendingReset && pendingImpulses === 0) {
+        return false
+      }
+      const dtEff = Math.max(1 / 240, Math.min(rawDt > 0 ? rawDt : 1 / 60, 0.05))
+      simTime += rawDt
+
+      // Integer cell-snapped f64 camera window origin.
+      const halfSpan = SHALLOW_WATER_SPAN * 0.5
+      const snappedX = Math.floor(params.eye[0] / SHALLOW_WATER_CELL) * SHALLOW_WATER_CELL - halfSpan
+      const snappedZ = Math.floor(params.eye[2] / SHALLOW_WATER_CELL) * SHALLOW_WATER_CELL - halfSpan
+      let shiftX = 0
+      let shiftZ = 0
+      if (!initialized || pendingReset) {
+        originX = snappedX
+        originZ = snappedZ
+        initialized = true
+      } else {
+        shiftX = Math.round((snappedX - originX) / SHALLOW_WATER_CELL)
+        shiftZ = Math.round((snappedZ - originZ) / SHALLOW_WATER_CELL)
+        if (Math.abs(shiftX) >= SHALLOW_WATER_GRID || Math.abs(shiftZ) >= SHALLOW_WATER_GRID) {
+          pendingReset = true
+          shiftX = 0
+          shiftZ = 0
+        }
+        originX = snappedX
+        originZ = snappedZ
+      }
+
+      // Pack impulses into local grid coordinates using f64 subtraction first.
+      const impCount = pendingReset ? 0 : pendingImpulses
+      for (let i = 0; i < impCount; i++) {
+        const baseOff = i * SW_IMPULSE_STRIDE
+        impUpload[baseOff + 0] = (impWorldX[i] - originX) / SHALLOW_WATER_CELL
+        impUpload[baseOff + 1] = (impWorldZ[i] - originZ) / SHALLOW_WATER_CELL
+        impUpload[baseOff + 2] = impRad[i] / SHALLOW_WATER_CELL
+        impUpload[baseOff + 3] = impStr[i]
+        impUpload[baseOff + 4] = impDirX[i]
+        impUpload[baseOff + 5] = impDirZ[i]
+        impUpload[baseOff + 6] = impFoam[i]
+        impUpload[baseOff + 7] = impKind[i] * 4.0 + impSplash[i] * 0.99
+      }
+      if (impCount > 0) {
+        device.queue.writeBuffer(impulseBuf, 0, impUpload, 0, impCount * SW_IMPULSE_STRIDE)
+      }
+      pendingImpulses = 0
+
+      // CFL-clamped 2D shallow-water wave constant: c = 6.2 grid cells/s (~3.1 m/s).
+      const waveSpeed = 6.2
+      const waveK = Math.min(waveSpeed * waveSpeed * dtEff * dtEff, 0.38)
+      const velDamp = Math.exp(-1.15 * dtEff)
+      const foamDecay = Math.exp(-0.52 * dtEff)
+      const splashDecay = Math.exp(-1.65 * dtEff)
+
+      stepF32[0] = dtEff
+      stepF32[1] = waveK
+      stepF32[2] = velDamp
+      stepF32[3] = foamDecay
+      stepF32[4] = splashDecay
+      stepF32[5] = params.time
+      stepF32[6] = SHALLOW_WATER_CELL
+      stepF32[7] = params.rain ?? 0
+      stepF32[8] = 0
+      stepF32[9] = 0
+      stepF32[10] = params.seaLevel ?? 0
+      stepF32[11] = pendingReset ? 1 : 0
+      stepI32[12] = shiftX
+      stepI32[13] = shiftZ
+      stepI32[14] = impCount
+      stepI32[15] = SHALLOW_WATER_GRID
+      stepF32[16] = waveSpeed
+      stepF32[17] = 3.0 // maxHeight (cells)
+      stepF32[18] = 10.0 // maxVel (cells/s)
+      stepF32[19] = 0
+
+      device.queue.writeBuffer(stepUniformBuf, 0, stepRaw)
+      const cp = encoder.beginComputePass(
+        params.timestampWrites
+          ? { label: 'shallow-water-step', timestampWrites: params.timestampWrites }
+          : { label: 'shallow-water-step' },
+      )
+      cp.setPipeline(stepPipeline)
+      cp.setBindGroup(0, stepBg[ping])
+      cp.dispatchWorkgroups(SHALLOW_WATER_GRID / 8, SHALLOW_WATER_GRID / 8, 1)
+      cp.end()
+
+      ping = 1 - ping
+      pendingReset = false
+      dispatches++
+      return true
+    },
+    record(pass, params) {
+      if (!enabled || destroyed) return false
+      const seaLevel = params.seaLevel ?? 0
+      const wakeLive = activeUntil > simTime
+      const eyeAboveSea = params.view.eye[1] - seaLevel
+      const shorelineActive = Boolean(params.bayOn) && eyeAboveSea > -30 && eyeAboveSea < 420
+      lastShorelineActive = shorelineActive
+      if (!wakeLive && !shorelineActive) return false
+
+      const ax = Math.floor(params.view.eye[0] / 64) * 64
+      const ay = Math.floor(params.view.eye[1] / 64) * 64
+      const az = Math.floor(params.view.eye[2] / 64) * 64
+      const sl = Math.hypot(params.sunDir[0], params.sunDir[1], params.sunDir[2]) || 1
+      const day = Math.max(0, Math.min(1, params.day))
+      const windX = params.windXZ?.[0] ?? 4.5
+      const windZ = params.windXZ?.[1] ?? 2.8
+
+      surfF32[0] = params.view.eye[0] - ax
+      surfF32[1] = params.view.eye[1] - ay
+      surfF32[2] = params.view.eye[2] - az
+      surfF32[3] = params.view.tanHalf
+      surfF32[4] = params.view.right[0]
+      surfF32[5] = params.view.right[1]
+      surfF32[6] = params.view.right[2]
+      surfF32[7] = params.size[0] / Math.max(1, params.size[1])
+      surfF32[8] = params.view.up[0]
+      surfF32[9] = params.view.up[1]
+      surfF32[10] = params.view.up[2]
+      surfF32[11] = params.time
+      surfF32[12] = params.view.forward[0]
+      surfF32[13] = params.view.forward[1]
+      surfF32[14] = params.view.forward[2]
+      surfF32[15] = day
+      surfF32[16] = params.sunDir[0] / sl
+      surfF32[17] = params.sunDir[1] / sl
+      surfF32[18] = params.sunDir[2] / sl
+      surfF32[19] = seaLevel - ay
+      surfF32[20] = originX - ax
+      surfF32[21] = originZ - az
+      surfF32[22] = 1 / SHALLOW_WATER_SPAN
+      surfF32[23] = SHALLOW_WATER_CELL
+      surfF32[24] = params.size[0]
+      surfF32[25] = params.size[1]
+      surfF32[26] = params.rain ?? 0
+      surfF32[27] = (params.puddleY ?? seaLevel) - ay
+      surfF32[28] = windX
+      surfF32[29] = windZ
+      surfF32[30] = wakeLive ? 1 : 0
+      surfF32[31] = shorelineActive ? 1 : 0
+      surfF32[32] = wrapPositiveMod(ax * 0.14, 256)
+      surfF32[33] = wrapPositiveMod(az * 0.14, 256)
+      surfF32[34] = NEAR
+      surfF32[35] = 0
+      // Linear sky & sun tints aligned with `#1407` SF daylight / night palette.
+      surfF32[36] = 0.08 + 0.34 * day
+      surfF32[37] = 0.12 + 0.46 * day
+      surfF32[38] = 0.22 + 0.64 * day
+      surfF32[39] = 0
+      surfF32[40] = 0.25 + 1.55 * day
+      surfF32[41] = 0.28 + 1.42 * day
+      surfF32[42] = 0.38 + 1.15 * day
+      surfF32[43] = 0
+
+      device.queue.writeBuffer(surfUniformBuf, 0, surfRaw)
+      pass.setPipeline(params.withReactive ? surfReactPipeline : surfPipeline)
+      pass.setBindGroup(0, surfBgFor(params.depthView, fieldViews[ping]))
+      pass.draw(3)
+      draws++
+      return true
+    },
+    stats() {
+      originOut[0] = originX
+      originOut[1] = originZ
+      return {
+        active: enabled && !destroyed && (pendingImpulses > 0 || activeUntil > simTime),
+        enabled,
+        wakeEnergyActive: enabled && !destroyed && activeUntil > simTime,
+        shorelineActive: lastShorelineActive,
+        pendingImpulses,
+        dispatches,
+        draws,
+        originXZ: originOut,
+      }
+    },
+    destroy() {
+      if (destroyed) return
+      destroyed = true
+      fieldTex[0].destroy()
+      fieldTex[1].destroy()
+      stepUniformBuf.destroy()
+      surfUniformBuf.destroy()
+      impulseBuf.destroy()
+      surfBgCache = null
     },
   }
 }
