@@ -1189,6 +1189,12 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
     shopRevalidateCursor = 0
   }
 
+  const wantedPlazasScratch = new Set<string>()
+  const wantedShopsScratch = new Set<string>()
+  const nearShopsScratch: { s: RawShop; d: number }[] = []
+  const signCandidatesScratch: { spec: SignSpec; prio: number }[] = []
+  let deferredJoinery = false
+
   const refreshAround = (eyeXM: number, eyeZM: number) => {
     if (!enabled || !ready) return
     const hr = o.hour()
@@ -1202,10 +1208,11 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
     // failures. Drop fitted geometry until they share the page's build again.
     const streetMemory = STYLE_C && !o.world?.coreReverted && !o.world?.corePending ? o.land.memory : undefined
     const replaced = streetMemory !== lastStreetMemory
-    if (!replaced && !shocked && moved < 8.0 && marketOpen === lastMarketOn && now - lastRefreshMs < 450) return
+    if (!replaced && !shocked && !deferredJoinery && moved < 8.0 && marketOpen === lastMarketOn && now - lastRefreshMs < 450) return
     lastShockCount = o.shocks.length
     lastRefreshMs = now
-    let dirty = replaced || moved >= 8.0
+    const budgetDeadline = now + 2.5
+    let dirty = replaced || moved >= 8.0 || deferredJoinery
     if (moved >= 8.0) {
       lastSyncX = eyeXM
       lastSyncZ = eyeZM
@@ -1220,10 +1227,11 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
     }
 
     // 1. Stream nearby Plazas & automatically re-seat if L0 tiles refine ground elevation!
-    // Budget plaza/shop builds per frame (including post-reset hydration) so dense retail districts never stall a frame (#255).
+    // Budget plaza/shop builds by both count and wall-clock time (<= 2.5 ms/frame) so dense retail districts never stall a frame (#255, #1599).
     let buildBudget = 4
     let morePending = false
-    const wantedPlazas = new Set<string>()
+    let builtThisFrame = false
+    wantedPlazasScratch.clear()
     const pgx0 = Math.floor((eyeXM - PLAZA_KEEP_RADIUS) / GRID_CELL), pgx1 = Math.floor((eyeXM + PLAZA_KEEP_RADIUS) / GRID_CELL)
     const pgz0 = Math.floor((eyeZM - PLAZA_KEEP_RADIUS) / GRID_CELL), pgz1 = Math.floor((eyeZM + PLAZA_KEEP_RADIUS) / GRID_CELL)
     for (let gz = pgz0; gz <= pgz1; gz++) {
@@ -1232,14 +1240,15 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
           const existing = activePlazas.get(p.id)
           const d = Math.hypot(p.x - eyeXM, p.z - eyeZM)
           if (d > (existing ? PLAZA_KEEP_RADIUS : PLAZA_RADIUS)) continue
-          wantedPlazas.add(p.id)
+          wantedPlazasScratch.add(p.id)
           const curSig = plazaSig(p)
           if (curSig === null) continue
           if (!existing || existing.sig !== curSig) {
-            if (buildBudget <= 0) { morePending = true; continue }
+            if (buildBudget <= 0 || (builtThisFrame && performance.now() >= budgetDeadline)) { morePending = true; continue }
             if (existing) destroyPlaza(existing)
             const built = buildPlaza(p, marketOpen)
             buildBudget -= 2
+            builtThisFrame = true
             if (built) {
               activePlazas.set(p.id, built)
               dirty = true
@@ -1249,7 +1258,7 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
       }
     }
     for (const [id, b] of activePlazas) {
-      if (!wantedPlazas.has(id)) {
+      if (!wantedPlazasScratch.has(id)) {
         destroyPlaza(b)
         activePlazas.delete(id)
         dirty = true
@@ -1257,34 +1266,35 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
     }
 
     // 2. Stream nearby Storefronts (sorted closest first) & automatically re-mount if L0 facades/awnings stream in!
-    const nearShops: { s: RawShop; d: number }[] = []
+    nearShopsScratch.length = 0
     const sgx0 = Math.floor((eyeXM - SHOP_KEEP_RADIUS) / GRID_CELL), sgx1 = Math.floor((eyeXM + SHOP_KEEP_RADIUS) / GRID_CELL)
     const sgz0 = Math.floor((eyeZM - SHOP_KEEP_RADIUS) / GRID_CELL), sgz1 = Math.floor((eyeZM + SHOP_KEEP_RADIUS) / GRID_CELL)
     for (let gz = sgz0; gz <= sgz1; gz++) {
       for (let gx = sgx0; gx <= sgx1; gx++) {
         for (const s of shopGrid.get(bucketKey(gx, gz)) ?? []) {
           const d = Math.hypot(s.x - eyeXM, s.z - eyeZM)
-          if (d <= (activeShops.has(shopKey(s)) ? SHOP_KEEP_RADIUS : SHOP_RADIUS)) nearShops.push({ s, d })
+          if (d <= (activeShops.has(shopKey(s)) ? SHOP_KEEP_RADIUS : SHOP_RADIUS)) nearShopsScratch.push({ s, d })
         }
       }
     }
-    nearShops.sort((a, b) => a.d - b.d)
-    const wantedShops = new Set<string>()
-    const topShops = nearShops.slice(0, 56)
-    const revalidateStart = topShops.length > 0 ? shopRevalidateCursor % topShops.length : 0
+    nearShopsScratch.sort((a, b) => a.d - b.d)
+    wantedShopsScratch.clear()
+    const topLen = Math.min(56, nearShopsScratch.length)
+    const revalidateStart = topLen > 0 ? shopRevalidateCursor % topLen : 0
     let revalidated = 0
-    for (let i = 0; i < topShops.length; i++) {
-      const { s } = topShops[i]
+    for (let i = 0; i < topLen; i++) {
+      const { s } = nearShopsScratch[i]
       const k = shopKey(s)
-      wantedShops.add(k)
+      wantedShopsScratch.add(k)
       const existing = activeShops.get(k)
       if (!existing) {
-        if (buildBudget <= 0) { morePending = true; continue }
+        if (buildBudget <= 0 || (builtThisFrame && performance.now() >= budgetDeadline)) { morePending = true; continue }
         const curSig = shopSig(s)
         if (curSig === null) continue
         const doors = propDoors(s)
         const built = buildShop(s, doors, fittedDoors(doors))
         buildBudget--
+        builtThisFrame = true
         if (built) {
           activeShops.set(k, built)
           dirty = true
@@ -1293,30 +1303,29 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
       }
       // Re-check already-built shops on shocks or in a small rotating batch so L0 tile refinement
       // re-seats signage without running `shopSig` on all 56 storefronts every refresh while driving.
-      const offset = (i - revalidateStart + topShops.length) % topShops.length
+      const offset = (i - revalidateStart + topLen) % topLen
       if (!shocked && offset >= REVALIDATE_SHOPS_PER_REFRESH) continue
       revalidated++
       const curSig = shopSig(s)
       if (curSig === null) continue
       const doors = propDoors(s), fitted = fittedDoors(doors)
       if (existing.sig === curSig && existing.ownFit === o.placementFor?.(storefrontId(s)) &&
-        fitted.length === existing.fittedDoors.length && fitted.every((fit, i) => fit === existing.fittedDoors[i])) continue
-      if (buildBudget <= 0) { morePending = true; continue }
+        fitted.length === existing.fittedDoors.length && fitted.every((fit, idx) => fit === existing.fittedDoors[idx])) continue
+      if (buildBudget <= 0 || (builtThisFrame && performance.now() >= budgetDeadline)) { morePending = true; continue }
       destroyShop(existing)
       const built = buildShop(s, doors, fitted)
       buildBudget--
+      builtThisFrame = true
       if (built) {
         activeShops.set(k, built)
         dirty = true
       }
     }
-    if (topShops.length > 0 && !shocked) {
-      shopRevalidateCursor = (revalidateStart + Math.max(revalidated, REVALIDATE_SHOPS_PER_REFRESH)) % topShops.length
+    if (topLen > 0 && !shocked) {
+      shopRevalidateCursor = (revalidateStart + Math.max(revalidated, REVALIDATE_SHOPS_PER_REFRESH)) % topLen
     }
-    if (morePending) lastRefreshMs = now - 390
-    pending = morePending
     for (const [k, b] of activeShops) {
-      if (!wantedShops.has(k)) {
+      if (!wantedShopsScratch.has(k)) {
         destroyShop(b)
         activeShops.delete(k)
         dirty = true
@@ -1324,26 +1333,39 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
     }
 
     const revision = streetMemory ? o.land.bay_street_revision?.() : undefined
-    if (!dirty && revision === lastStreetRevision) return
+    const needSync = dirty || revision !== lastStreetRevision
+    // Defer shopJoinery + signsPass.sync by 1 frame when plaza/shop builds already consumed >= 2.0 ms this frame,
+    // so building storefronts and fitting joinery never stack into a single-frame spike (#1599).
+    if (needSync && builtThisFrame && !deferredJoinery && performance.now() - now >= 2.0) {
+      deferredJoinery = true
+      morePending = true
+      lastRefreshMs = now - 440
+      pending = true
+      return
+    }
+    if (morePending) lastRefreshMs = now - 390
+    pending = morePending
+    if (!needSync) return
+    deferredJoinery = false
 
     // 3. Fit only the prioritized signs the atlas can actually draw.
-    const signCandidates: { spec: SignSpec; prio: number }[] = []
+    signCandidatesScratch.length = 0
     for (const b of activePlazas.values()) {
       const d = Math.hypot(b.plaza.x - eyeXM, b.plaza.z - eyeZM)
-      for (const spec of b.signs) signCandidates.push({ spec: { ...spec, maxDistCells: PLAZA_KEEP_RADIUS * M }, prio: d * 0.4 - 40 })
+      for (const spec of b.signs) signCandidatesScratch.push({ spec: { ...spec, maxDistCells: PLAZA_KEEP_RADIUS * M }, prio: d * 0.4 - 40 })
     }
     for (const b of activeShops.values()) {
       const d = Math.hypot(b.shop.x - eyeXM, b.shop.z - eyeZM)
       for (const spec of b.signs) {
         // Prioritize fascia signs slightly over blade signs when near the atlas limit
-        signCandidates.push({ spec: { ...spec, maxDistCells: SHOP_KEEP_RADIUS * M }, prio: d + (spec.kind === 'blade' ? 16 : 0) })
+        signCandidatesScratch.push({ spec: { ...spec, maxDistCells: SHOP_KEEP_RADIUS * M }, prio: d + (spec.kind === 'blade' ? 16 : 0) })
       }
     }
-    signCandidates.sort((a, b) => a.prio - b.prio)
-    activeSignSpecs = signCandidates.slice(0, signsPass.capacity).map((c) => c.spec)
+    signCandidatesScratch.sort((a, b) => a.prio - b.prio)
+    activeSignSpecs = signCandidatesScratch.slice(0, signsPass.capacity).map((c) => c.spec)
     // Retained signs still need the eye's local origin while the walls reload.
     const panels = STYLE_C ? shopJoinery(streetMemory ? o.land : undefined, eyeXM * M, eyeZM * M, activeSignSpecs,
-      streetMemory ? fittedDoors(nearShops.map(({ s }) => s)) : [], o.keepClear) : undefined
+      streetMemory ? fittedDoors(nearShopsScratch.map(({ s }) => s)) : [], o.keepClear) : undefined
     signsPass.sync(activeSignSpecs, panels)
     lastStreetRevision = revision
     lastStreetMemory = streetMemory

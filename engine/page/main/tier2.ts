@@ -531,6 +531,10 @@ export async function bootTier2(ctx: EngineContext<GameServices>): Promise<void>
     pose,
     playerHealth,
     kind: (x, y, z) => core.world_kind(x, y, z),
+    clearWay: (hx, hy, hz, ox, oy, oz) => {
+      const fn = core.world_clear_way
+      return fn ? fn(hx, hy, hz, ox, oy, oz) : -1
+    },
     groundUnder,
     onDoorOpenSound: (pt) => {
       const p = pt === 'electric' || pt === 'scooter' ? pt : 'combustion'

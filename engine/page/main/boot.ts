@@ -176,6 +176,7 @@ export function createCoreHandle(innerInit: Core): CoreHandle {
     world_road_step: 4,
     world_road_top: 3,
     ground_at: 2,
+    surface4_at: 2,
     top_at: 2,
     feet_at: 2,
     paving_at: 2,
@@ -191,13 +192,20 @@ export function createCoreHandle(innerInit: Core): CoreHandle {
     world_budget: 4,
     world_regrow: 4,
     make_sector: 4,
+    nav_upkeep: 4,
+    world_los: 6,
+    world_clear_way: 6,
+    world_axis_hit: 6,
+    world_trim_edited: 6,
+    acoustics_probe_room: 6,
+    acoustics_probe_path: 7,
   }
   // A live rollback may predate the survey. Keep optional calls guarded
   // even if the page was first opened on a core with the opposite ABI.
   const optionalQueries = new Set([
     'bay_road_epoch', 'bay_road_field', 'bay_road_field_words', 'bay_wall_field', 'bay_wall_field_words', 'bay_upper_window_at', 'bay_upper_window_ptr', 'bay_sidewalks', 'bay_sidewalk_words', 'bay_road_finish', 'bay_marks_room', 'world_road_top', 'world_road_step',
     'bay_street_revision', 'bay_street_faces_local', 'bay_street_face_count', 'bay_street_blade_edited', 'world_edit_walk_in',
-    'world_stops', 'world_trim_edited', 'world_display_cut_tag', 'surface4_at',
+    'world_stops', 'world_trim_edited', 'world_display_cut_tag', 'surface4_at', 'world_clear_way', 'world_axis_hit',
   ])
   const core = Object.defineProperties(
     {},
@@ -222,7 +230,16 @@ export function createCoreHandle(innerInit: Core): CoreHandle {
                   : arity === 4
                     ? (a: number, b: number, c: number, d: number) =>
                         (fn as (a: number, b: number, c: number, d: number) => number)(a, b, c, d)
-                    : (...a: number[]) => fn(...a)
+                    : arity === 5
+                      ? (a: number, b: number, c: number, d: number, e: number) =>
+                          (fn as (a: number, b: number, c: number, d: number, e: number) => number)(a, b, c, d, e)
+                      : arity === 6
+                        ? (a: number, b: number, c: number, d: number, e: number, f: number) =>
+                            (fn as (a: number, b: number, c: number, d: number, e: number, f: number) => number)(a, b, c, d, e, f)
+                        : arity === 7
+                          ? (a: number, b: number, c: number, d: number, e: number, f: number, g: number) =>
+                              (fn as (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => number)(a, b, c, d, e, f, g)
+                          : (...a: number[]) => fn(...a)
         // Keep the native arity visible across rollback. Older shell
         // writers could not place a room before unacknowledged edits.
         if (k === 'world_edit_walk_in') return [k, { get: () => fn }]

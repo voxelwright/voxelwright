@@ -679,9 +679,16 @@ ${seg('size', 'Key size', [['0.85', 'Small'], ['1', 'Medium'], ['1.2', 'Large']]
     html.classList.toggle('steer-slide', shown && steerNow() === 'slide')
   }
 
+  const ZERO_READ = Object.freeze({ go: 0, turn: 0, rise: 0, boost: false })
+  const finePointer = typeof window !== 'undefined' && typeof window.matchMedia === 'function' ? window.matchMedia('(pointer: fine)') : null
   let lastFrame = 0
   let lastDomPoll = -1e9
+  let lastYtProbe = -1e9
   let cachedOver = false
+  let ytEl: HTMLElement | null = null
+  let askEl: HTMLElement | null = null
+  let radioPickerEl: HTMLElement | null = null
+  let realmEl: HTMLElement | null = null
   return {
     get settings() { return settings },
     set,
@@ -698,7 +705,6 @@ ${seg('size', 'Key size', [['0.85', 'Small'], ['1', 'Medium'], ['1.2', 'Large']]
       return build()
     },
     read() {
-      const zero = { go: 0, turn: 0, rise: 0, boost: false }
       const now = performance.now(), dt = lastFrame ? Math.min(0.1, (now - lastFrame) / 1000) : 0
       lastFrame = now
       // The wheel comes back to the middle when let go, at a hand's pace.
@@ -708,18 +714,35 @@ ${seg('size', 'Key size', [['0.85', 'Small'], ['1', 'Medium'], ['1.2', 'Large']]
         drawWheel()
         if (wheelTurnNow === 0) wheelBack = false
       }
-      if (!shown || !cluster) return zero
-      // Poll DOM overlay/YouTube visibility at ~10 Hz instead of forcing querySelector + checkVisibility every frame.
+      if (!shown || !cluster) return ZERO_READ
+      // On desktop (@media (pointer: fine)), CSS hides .dt-cluster with display: none; skip forced layout
+      // checkVisibility() / querySelector() polling completely unless an inline display style overrides it.
+      if (finePointer?.matches && !cluster.style.display) {
+        if (held.size || autoGo) { releaseAll(); autoGo = false }
+        return ZERO_READ
+      }
+      // Poll DOM overlay/YouTube visibility at ~10 Hz using cached element refs instead of repeated querySelector.
       if (now - lastDomPoll >= 100) {
         lastDomPoll = now
-        const yt = document.querySelector<HTMLElement>('[data-panel="radio-yt"]')
-        const ytNow = yt && yt.checkVisibility() ? Math.round(yt.getBoundingClientRect().bottom / 8) * 8 : 0
+        if (!ytEl || !ytEl.isConnected) {
+          if (now - lastYtProbe >= 500) {
+            lastYtProbe = now
+            ytEl = document.querySelector<HTMLElement>('[data-panel="radio-yt"]')
+          }
+        }
+        const ytNow = ytEl && ytEl.checkVisibility() ? Math.round(ytEl.getBoundingClientRect().bottom / 8) * 8 : 0
         if (ytNow !== ytBelow) { ytBelow = ytNow; relay() }
-        cachedOver = !!document.querySelector('#ask.open, #radio-picker[open], #realm.open') || !cluster.checkVisibility()
+        if (!askEl || !askEl.isConnected) askEl = document.getElementById('ask')
+        if (!radioPickerEl || !radioPickerEl.isConnected) radioPickerEl = document.getElementById('radio-picker')
+        if (!realmEl || !realmEl.isConnected) realmEl = document.getElementById('realm')
+        const modalOpen = !!(askEl?.classList.contains('open') || radioPickerEl?.hasAttribute('open') || realmEl?.classList.contains('open'))
+        cachedOver = modalOpen || !cluster.checkVisibility()
       }
       // Nothing under the thumbs while something is over the keys, or the page is away: auto gas stops too, until touched again.
-      const over = document.hidden || !!sheet?.open || !cluster.isConnected || html.matches('.map-open, .drawer, .choosing') || cachedOver
-      if (over) { if (held.size || autoGo) { releaseAll(); autoGo = false } return zero }
+      const over = document.hidden || !!sheet?.open || !cluster.isConnected
+        || html.classList.contains('map-open') || html.classList.contains('drawer') || html.classList.contains('choosing')
+        || cachedOver
+      if (over) { if (held.size || autoGo) { releaseAll(); autoGo = false } return ZERO_READ }
       const steer = steerNow()
       let turn = 0
       if (steer === 'arrows') turn = (held.has('right') ? 1 : 0) - (held.has('left') ? 1 : 0)

@@ -39,6 +39,7 @@ export interface CarEntryRuntimeDeps {
   readonly pose: Pose & { tilt?: [number, number, number, number] }
   readonly playerHealth: PlayerHealth
   readonly kind: (x: number, y: number, z: number) => number
+  readonly clearWay?: (hx: number, hy: number, hz: number, ox: number, oy: number, oz: number) => number
   readonly groundUnder: (x: number, y: number, z: number) => number
   readonly onDoorOpenSound?: (powertrain?: string) => void
 }
@@ -55,8 +56,8 @@ export interface CarEntryRuntime {
 }
 
 export function createCarEntryRuntime(deps: CarEntryRuntimeDeps): CarEntryRuntime {
-  const { getMe, getAlive, getStreetLife, input, pose, playerHealth, kind, groundUnder, onDoorOpenSound } = deps
-  const stands = standsBy(kind)
+  const { getMe, getAlive, getStreetLife, input, pose, playerHealth, kind, clearWay: clearWayFast, groundUnder, onDoorOpenSound } = deps
+  const stands = standsBy(kind, clearWayFast)
   const ctrl = createCarEntryController({ solidAt: stands })
 
   let modeLeave: (() => void) | null = null

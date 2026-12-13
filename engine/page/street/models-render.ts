@@ -790,12 +790,13 @@ export function createModelsRender(
       const hl = c.model.long * 0.32
       const fx0 = c.x + fx * hl, fz0 = c.z + fz * hl
       const bx0 = c.x - fx * hl, bz0 = c.z - fz * hl
-      if (!graph.hasLoadedGround(fx0, fz0, cr, cAlt) || !graph.hasLoadedGround(bx0, bz0, cr, cAlt)) {
+      const front = graph.wheelSurfaceAt(fx0, fz0, cr, cAlt)
+      if (!Number.isFinite(front) || front <= -25) {
         markGroundUnsettled(c)
         return
       }
-      const front = graph.wheelAt(fx0, fz0, cr, cAlt), back = graph.wheelAt(bx0, bz0, cr, cAlt)
-      if (!Number.isFinite(front) || !Number.isFinite(back) || front <= -25 || back <= -25) {
+      const back = graph.wheelSurfaceAt(bx0, bz0, cr, cAlt)
+      if (!Number.isFinite(back) || back <= -25) {
         markGroundUnsettled(c)
         return
       }
@@ -815,11 +816,16 @@ export function createModelsRender(
     for (let i = 0; i < st.feet.length; i++) {
       const f = st.feet[i]
       const wx = c.x + fx * f.along + rx * f.right, wz = c.z + fz * f.along + rz * f.right
-      if (!graph.hasLoadedGround(wx, wz, cr, cAlt)) {
-        markGroundUnsettled(c)
-        return
+      let gi: number
+      if (exact) {
+        if (!graph.hasLoadedGround(wx, wz, cr, cAlt)) {
+          markGroundUnsettled(c)
+          return
+        }
+        gi = graph.roadAt(wx, wz, undefined, cr)
+      } else {
+        gi = graph.wheelSurfaceAt(wx, wz, cr, cAlt)
       }
-      const gi = exact ? graph.roadAt(wx, wz, undefined, cr) : graph.wheelAt(wx, wz, cr, cAlt)
       if (!Number.isFinite(gi) || gi <= -25) {
         markGroundUnsettled(c)
         return

@@ -81,6 +81,8 @@ export function living(o: {
   suppressEnter?: () => boolean
   /** What a cell of the world is made of (0: nothing), as this page has it: for keeping the eye that rides out of what stands. */
   kind?: (x: number, y: number, z: number) => number
+  /** Single-call Wasm camera clearance ray (`core.world_clear_way`), returning `< 0` when unavailable to fall back to `kind`. */
+  clearWay?: (hx: number, hy: number, hz: number, ox: number, oy: number, oz: number) => number
   /** In a shared world: the page's line to it, and the made things it knows. The world's own process moves every living thing; this page only says what a rider asks. */
   world?: Link | null
   /** The page's person gets on a thing (true) or is set down off it (false): a body on foot is taken up and put down. */
@@ -140,7 +142,7 @@ export function living(o: {
   let riding: Thing | null = null, near: Thing | null = null
   // The eye that rides: how much of the way back it is (0 to 1), and what it is kept out of.
   let room = 1, was: number[] | null = null
-  const stands = standsBy(o.kind)
+  const stands = standsBy(o.kind, o.clearWay)
   const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)')
   // Cinematic driving camera suite (drive-cam.ts), 6-speed gearbox, drift & audio/FX telemetry state.
   let roadPulse = 0

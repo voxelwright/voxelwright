@@ -85,11 +85,67 @@ export const openGarages = (): string[] => GARAGES.map((g) => g.id)
  * stand in the way in) and no car is parked there (street.ts), as at a driveway. `inside` and `reach` (metres) widen
  * it into the building and out into the street: the way a car comes in (main.ts: its engine quiet on the way in).
  */
-export function beforeDoor(open: readonly string[], xM: number, zM: number, inside = 1, reach = 8): boolean {
+const GARAGE_GRID_CELL = 32
+const GARAGE_MAX_HALF_W = GARAGES.reduce((m, g) => Math.max(m, g.widthM / 2 + 1), 8)
+const garageGridKey = (gx: number, gz: number) => gx * 131072 + gz
+const GARAGE_GRID = (() => {
+  const grid = new Map<number, GarageSite[]>()
   for (const g of GARAGES) {
-    if (!open.includes(g.id)) continue
-    const dx = xM - g.x, dz = zM - g.z, out = dx * g.nx + dz * g.nz, along = dz * g.nx - dx * g.nz
-    if (out > -inside && out < reach && Math.abs(along) < g.widthM / 2 + 1) return true
+    const k = garageGridKey(Math.floor(g.x / GARAGE_GRID_CELL), Math.floor(g.z / GARAGE_GRID_CELL))
+    let bucket = grid.get(k)
+    if (!bucket) grid.set(k, (bucket = []))
+    bucket.push(g)
+  }
+  return grid
+})()
+const OPEN_GARAGE_SET_CACHE = new WeakMap<readonly string[], { len: number; first: string | undefined; last: string | undefined; set: Set<string> }>()
+function openGarageSet(open: readonly string[]): Set<string> {
+  const len = open.length
+  const first = len > 0 ? open[0] : undefined
+  const last = len > 0 ? open[len - 1] : undefined
+  const hit = OPEN_GARAGE_SET_CACHE.get(open)
+  if (hit && hit.len === len && hit.first === first && hit.last === last) return hit.set
+  const set = new Set(open)
+  OPEN_GARAGE_SET_CACHE.set(open, { len, first, last, set })
+  return set
+}
+
+export function beforeDoor(open: readonly string[], xM: number, zM: number, inside = 1, reach = 8): boolean {
+  if (!open.length) return false
+  const margin = Math.max(inside, reach, 0) + GARAGE_MAX_HALF_W
+  if (!Number.isFinite(margin) || !Number.isFinite(xM) || !Number.isFinite(zM)) {
+    const openSet = openGarageSet(open)
+    for (let i = 0; i < GARAGES.length; i++) {
+      const g = GARAGES[i]
+      if (!openSet.has(g.id)) continue
+      const dx = xM - g.x, dz = zM - g.z
+      const out = dx * g.nx + dz * g.nz
+      if (out <= -inside || out >= reach) continue
+      const along = dz * g.nx - dx * g.nz
+      if (Math.abs(along) < g.widthM / 2 + 1) return true
+    }
+    return false
+  }
+  const gx0 = Math.floor((xM - margin) / GARAGE_GRID_CELL)
+  const gx1 = Math.floor((xM + margin) / GARAGE_GRID_CELL)
+  const gz0 = Math.floor((zM - margin) / GARAGE_GRID_CELL)
+  const gz1 = Math.floor((zM + margin) / GARAGE_GRID_CELL)
+  let openSet: Set<string> | null = null
+  for (let gx = gx0; gx <= gx1; gx++) {
+    for (let gz = gz0; gz <= gz1; gz++) {
+      const bucket = GARAGE_GRID.get(garageGridKey(gx, gz))
+      if (!bucket) continue
+      for (let i = 0; i < bucket.length; i++) {
+        const g = bucket[i]
+        const dx = xM - g.x, dz = zM - g.z
+        const out = dx * g.nx + dz * g.nz
+        if (out <= -inside || out >= reach) continue
+        const along = dz * g.nx - dx * g.nz
+        if (Math.abs(along) >= g.widthM / 2 + 1) continue
+        if (!openSet) openSet = openGarageSet(open)
+        if (openSet.has(g.id)) return true
+      }
+    }
   }
   return false
 }
@@ -131,12 +187,52 @@ export function fitBay(site: GarageSite, land: InteriorLand & { feet_at?(x: numb
   const box = [Math.min(...xs), fit.floorYCells - 4, Math.min(...zs), Math.max(...xs) + 1, fit.floorYCells + H + 1, Math.max(...zs) + 1] as const
   // The door in the middle of the front, or as near it as the street before it is clear (a tree or a lamp on the
   // pavement is not where a shop's driveway is): the way in up to what the cut clears before the front (its trim).
+  // Memoize per-(x,z) ground/clearance across candidate lane shifts since adjacent shifts overlap heavily.
   const solid = land.world_kind ? (x: number, y: number, z: number) => land.world_kind!(x, y, z) !== 0 : null
+  const colCache = solid ? new Map<number, number>() : null
+  const y0 = fit.floorYCells
+  const wayInCached = (bay: Bay): boolean => {
+    if (!solid || !colCache) return false
+    const midLane = bay.lane
+    const doorX10 = fit.doorX * M, doorZ10 = fit.doorZ * M, doorLocalX10 = fit.doorLocalX * M
+    const nx = fit.nx, nz = fit.nz
+    const width = WAY_HALF * 2 + 1
+    const lastGround = new Int32Array(width)
+    lastGround.fill(WAY_NO_LAST)
+    for (let lz = -WAY_OUT; lz < -ENTRY_CLEAR; lz++) {
+      const zOffX = lz * -nx, zOffZ = lz * -nz
+      for (let li = 0; li < width; li++) {
+        const lx = midLane - WAY_HALF + li
+        const dl = lx - doorLocalX10
+        const x = Math.round(doorX10 + dl * -nz + zOffX)
+        const z = Math.round(doorZ10 + dl * nx + zOffZ)
+        const key = (x + 1_000_000) * 2_097_152 + (z + 1_000_000)
+        let ground = colCache.get(key)
+        if (ground === undefined) {
+          ground = WAY_HOLE
+          for (let y = y0 + 12; y >= y0 - 30; y--) {
+            if (solid(x, y, z)) { ground = y; break }
+          }
+          if (ground !== WAY_HOLE) {
+            for (let y = ground + 2; y <= ground + WAY_HIGH; y++) {
+              if (solid(x, y, z)) { ground = WAY_BLOCKED; break }
+            }
+          }
+          colCache.set(key, ground)
+        }
+        if (ground <= WAY_BLOCKED) return true
+        const was = lastGround[li]
+        if (was !== WAY_NO_LAST && Math.abs(ground - was) > WAY_STEP) return true
+        lastGround[li] = ground
+      }
+    }
+    return false
+  }
   for (const shift of [0, 5, -5, 10, -10, 15, -15, 20, -20, 25, -25, 30, -30]) {
     const lane = mid + shift
     if (lane - half < 3 || lane + half > W - 3) continue
     const bay: Bay = { site, fit, door: { left: lane - half, right: lane + half, high }, lane, box }
-    if (!solid || !wayIn(bay, solid, -ENTRY_CLEAR)) return bay
+    if (!wayInCached(bay)) return bay
   }
   return null
 }
@@ -275,32 +371,84 @@ function squareCells(bay: Bay, parts: readonly number[]): Edit {
 /**
  * Slice each angled part into boxes between the same X edges over consecutive Z rows. Test the cell
  * centres in room coordinates and keep the part order so later parts can overwrite earlier ones.
+ * Uses exact analytical scanline clipping in O(1) per Z row (zero per-cell allocations, verified
+ * against the exact `toRoom` boundary predicates for bit-identical boxes).
  * Boxes survive phone edit pruning in both the renderer and the mover (#763).
  */
 function angledBoxes(bay: Bay, parts: readonly number[]): Edit {
   const { fit, box } = bay, [x0, , z0, x1, , z1] = box, y0 = fit.floorYCells
+  const doorX10 = fit.doorX * M, doorZ10 = fit.doorZ * M, doorLocalX10 = fit.doorLocalX * M
+  const nx = fit.nx, nz = fit.nz
+  const a1 = -nz, b1 = -nx
+  const eps = 1e-12
   const out: number[] = []
   for (let i = 0; i < parts.length; i += 7) {
-    const [lx0, lx1, ly0, ly1, lz0, lz1, kind] = parts.slice(i, i + 7)
+    const lx0 = parts[i], lx1 = parts[i + 1], ly0 = parts[i + 2], ly1 = parts[i + 3]
+    const lz0 = parts[i + 4], lz1 = parts[i + 5], kind = parts[i + 6]
+    // Tight world-Z bounds from the 4 corners of the local rectangle (with ±1 cell margin for rounding).
+    const dl0 = lx0 - doorLocalX10, dl1 = lx1 - doorLocalX10
+    const cz00 = doorZ10 + dl0 * nx + lz0 * -nz
+    const cz01 = doorZ10 + dl0 * nx + lz1 * -nz
+    const cz10 = doorZ10 + dl1 * nx + lz0 * -nz
+    const cz11 = doorZ10 + dl1 * nx + lz1 * -nz
+    const zMin = Math.max(z0, Math.floor(Math.min(cz00, cz01, cz10, cz11)) - 1)
+    const zMax = Math.min(z1, Math.ceil(Math.max(cz00, cz01, cz10, cz11)) + 1)
     let last = -1
-    for (let z = z0; z < z1; z++) {
-      let from = x0
-      let to = x0
-      for (let x = x0; x < x1; x++) {
-        const [lx, lz] = toRoom(fit, x + 0.5, z + 0.5)
-        if (lx >= lx0 && lx < lx1 && lz >= lz0 && lz < lz1) {
-          if (from === to) from = x
-          to = x + 1
-        } else if (from < to) {
-          break
-        }
+    for (let z = zMin; z < zMax; z++) {
+      const dz = z + 0.5 - doorZ10
+      // lx(x) = doorLocalX10 + (x + 0.5 - doorX10) * (-nz) + dz * nx = cA + a1 * x
+      // lz(x) = (x + 0.5 - doorX10) * (-nx) + dz * (-nz)             = cB + b1 * x
+      const xShift = 0.5 - doorX10
+      const cA = doorLocalX10 + xShift * a1 + dz * nx
+      const cB = xShift * b1 + dz * (-nz)
+      let xLo = x0
+      let xHi = x1 - 1
+      if (Math.abs(a1) > eps) {
+        const t0 = (lx0 - cA) / a1
+        const t1 = (lx1 - cA) / a1
+        const lo = a1 > 0 ? Math.floor(t0) - 1 : Math.floor(t1) - 1
+        const hi = a1 > 0 ? Math.ceil(t1) + 1 : Math.ceil(t0) + 1
+        if (lo > xLo) xLo = lo
+        if (hi < xHi) xHi = hi
+      } else if (cA < lx0 || cA >= lx1) {
+        continue
       }
-      if (from === to) continue
-      if (last >= 0 && out[last] === from && out[last + 1] === to && out[last + 5] === z) {
+      if (Math.abs(b1) > eps) {
+        const t0 = (lz0 - cB) / b1
+        const t1 = (lz1 - cB) / b1
+        const lo = b1 > 0 ? Math.floor(t0) - 1 : Math.floor(t1) - 1
+        const hi = b1 > 0 ? Math.ceil(t1) + 1 : Math.ceil(t0) + 1
+        if (lo > xLo) xLo = lo
+        if (hi < xHi) xHi = hi
+      } else if (cB < lz0 || cB >= lz1) {
+        continue
+      }
+      if (xLo > xHi) continue
+      // Exact trim at the two ends using the identical scalar `toRoom` expression so floating-point
+      // boundary ties match cell-by-cell evaluation bit-for-bit.
+      let from = xLo
+      while (from <= xHi) {
+        const dx = from + 0.5 - doorX10
+        const lx = doorLocalX10 + dx * -nz + dz * nx
+        const lz = dx * -nx + dz * -nz
+        if (lx >= lx0 && lx < lx1 && lz >= lz0 && lz < lz1) break
+        from++
+      }
+      if (from > xHi) continue
+      let to = xHi
+      while (to >= from) {
+        const dx = to + 0.5 - doorX10
+        const lx = doorLocalX10 + dx * -nz + dz * nx
+        const lz = dx * -nx + dz * -nz
+        if (lx >= lx0 && lx < lx1 && lz >= lz0 && lz < lz1) break
+        to--
+      }
+      const endX = to + 1
+      if (last >= 0 && out[last] === from && out[last + 1] === endX && out[last + 5] === z) {
         out[last + 5] = z + 1
       } else {
         last = out.length
-        out.push(from, to, y0 + ly0, y0 + ly1, z, z + 1, kind)
+        out.push(from, endX, y0 + ly0, y0 + ly1, z, z + 1, kind)
       }
     }
   }
@@ -311,6 +459,9 @@ function angledBoxes(bay: Bay, parts: readonly number[]): Edit {
 export const WAY_OUT = 60
 /** The way a car drives in, half as wide as it is (cells: a K3 is 19 wide, with room to be off the middle), how high it needs (a K3 is 17), and the most the ground steps under it (a kerb is 2). */
 const WAY_HALF = 12, WAY_HIGH = 18, WAY_STEP = 4
+const WAY_NO_LAST = -2_147_483_648
+const WAY_BLOCKED = -1_000_000_000
+const WAY_HOLE = -1_000_000_001
 
 /**
  * Where a car cannot drive into a bay once it is cut, or null: along its way in, from `WAY_OUT` cells out in the
@@ -320,17 +471,25 @@ const WAY_HALF = 12, WAY_HIGH = 18, WAY_STEP = 4
  */
 export function wayIn(bay: Bay, solid: (x: number, y: number, z: number) => boolean, upTo = Math.round(bay.fit.depthM * M) - 10): { at: [number, number, number]; why: 'blocked' | 'hole' | 'step' } | null {
   const { fit } = bay, mid = bay.lane, y0 = fit.floorYCells
-  const last = new Map<number, number>()
+  const doorX10 = fit.doorX * M, doorZ10 = fit.doorZ * M, doorLocalX10 = fit.doorLocalX * M
+  const nx = fit.nx, nz = fit.nz
+  const width = WAY_HALF * 2 + 1
+  const last = new Int32Array(width)
+  last.fill(WAY_NO_LAST)
   for (let lz = -WAY_OUT; lz < upTo; lz++) {
-    for (let lx = mid - WAY_HALF; lx <= mid + WAY_HALF; lx++) {
-      const [x, z] = toWorld(fit, lx, lz)
-      let ground = lz >= 0 ? y0 : null
-      if (ground === null) for (let y = y0 + 12; y >= y0 - 30; y--) if (solid(x, y, z)) { ground = y; break }
-      if (ground === null) return { at: [x, y0 - 30, z], why: 'hole' }
+    const zOffX = lz * -nx, zOffZ = lz * -nz
+    for (let li = 0; li < width; li++) {
+      const lx = mid - WAY_HALF + li
+      const dl = lx - doorLocalX10
+      const x = Math.round(doorX10 + dl * -nz + zOffX)
+      const z = Math.round(doorZ10 + dl * nx + zOffZ)
+      let ground = lz >= 0 ? y0 : WAY_NO_LAST
+      if (ground === WAY_NO_LAST) for (let y = y0 + 12; y >= y0 - 30; y--) if (solid(x, y, z)) { ground = y; break }
+      if (ground === WAY_NO_LAST) return { at: [x, y0 - 30, z], why: 'hole' }
       for (let y = ground + 2; y <= ground + WAY_HIGH; y++) if (solid(x, y, z)) return { at: [x, y, z], why: 'blocked' }
-      const was = last.get(lx)
-      if (was !== undefined && Math.abs(ground - was) > WAY_STEP) return { at: [x, ground, z], why: 'step' }
-      last.set(lx, ground)
+      const was = last[li]
+      if (was !== WAY_NO_LAST && Math.abs(ground - was) > WAY_STEP) return { at: [x, ground, z], why: 'step' }
+      last[li] = ground
     }
   }
   return null

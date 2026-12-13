@@ -429,6 +429,30 @@ pub extern "C" fn world_los(ax: f32, ay: f32, az: f32, bx: f32, by: f32, bz: f32
     })
 }
 
+/// Fast single-call camera clearance ray matching `engine/page/eye.ts` `clearWay`.
+/// Returns how much of `off` from `head` is clear (`0.0..=1.0`).
+#[unsafe(no_mangle)]
+pub extern "C" fn world_clear_way(hx: f64, hy: f64, hz: f64, ox: f64, oy: f64, oz: f64) -> f64 {
+    INSTANCE.with_borrow_mut(|i| {
+        if i.last_focus_xz.is_none() && hx.is_finite() && hz.is_finite() {
+            i.last_focus_xz = Some([hx.floor() as i32, hz.floor() as i32]);
+        }
+        moving(i).ground.world_clear_way([hx, hy, hz], [ox, oy, oz])
+    })
+}
+
+/// Fast single-call axis-aligned voxel probe matching `engine/page/sound/vehicle-probe.ts`.
+/// Returns `(material << 16) | cell` for the first non-air voxel along `axis` (`0=x, 1=y, 2=z`) by `step` (`±1`), or `0`.
+#[unsafe(no_mangle)]
+pub extern "C" fn world_axis_hit(sx: i32, sy: i32, sz: i32, axis: i32, step: i32, max_cells: i32) -> u32 {
+    INSTANCE.with_borrow_mut(|i| {
+        if i.last_focus_xz.is_none() {
+            i.last_focus_xz = Some([sx, sz]);
+        }
+        moving(i).ground.world_axis_hit(sx, sy, sz, axis, step, max_cells)
+    })
+}
+
 /// Samples a 3D strided grid of solidity flags (`0`/`1`) at `(ox + ix * step, oy + iy * step, oz + iz * step)`
 /// laid out as `ix + nx * (iz + nz * iy)`, returning the byte pointer (or null on invalid/empty bounds).
 #[unsafe(no_mangle)]
