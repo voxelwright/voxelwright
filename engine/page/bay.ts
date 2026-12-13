@@ -6,7 +6,8 @@ import { createVelocityTracker, detectQualityTier, lookahead, parseTier, perfPro
 import { isTouchOnlyInput, memoryTierOf, memoryTierToBudgetTier, type MemoryTier } from './auto-detect.ts'
 import { releaseCredits } from './release-credits.ts'
 import { LOCAL } from './local.ts'
-import { PACKS_ENABLED, readPackedJson, setPackBudget, squarePackName } from './pack.ts'
+import { streamPackName } from './stream-packs.ts'
+import { PACKS_ENABLED, readPackedBytes, readPackedJson, setPackBudget, squarePackName } from './pack.ts'
 import { installMarks, MAX_MARK_BYTES, releaseBuffer, wasmView } from './wasm.ts'
 import { HELD, streamHeld } from './stream-probe.ts'
 import { save } from './save.ts'
@@ -232,7 +233,7 @@ interface Manifest { version: number; frame: string; far?: object; levels: (Leve
 export interface Source {
   levels: Level[]
   /** A tile's address and what it must be, or null where it is water and nothing is asked. */
-  find(level: number, key: string): { url: string; bytes?: number; sha256?: string; listed: boolean } | null
+  find(level: number, key: string): { url: string; level?: number; pack?: string; member?: string; bytes?: number; sha256?: string; listed: boolean } | null
   names: { square: string; url: string; bytes?: number; sha256?: string }[]
   credits: string[] | null
   /** The release this page is pinned to, and its manifest's address (far.ts reads its `far` from it), or null under the page server. */
@@ -329,7 +330,21 @@ async function released(pointer: URL, inlined?: { version: number; release: stri
     levels: levels.map(({ size, gstep }) => ({ size, gstep })),
     // Water, in the sea list or past what the release holds: nothing is asked.
     lists: (level, key) => !!levels[level]?.tiles[key],
-    find: (level, key) => { const r = levels[level]?.tiles[key]; if (r) return { url: new URL(r.path, where).href, bytes: r.bytes, sha256: r.sha256, listed: true }; if (sea[level]?.has(key)) seaKeys++; else unlisted++; return null },
+    find: (level, key) => {
+      const r = levels[level]?.tiles[key]
+      if (!r) {
+        if (sea[level]?.has(key)) seaKeys++
+        else unlisted++
+        return null
+      }
+      const packs = LOCAL?.packs
+      let pack: string | undefined
+      if (level === 0 && PACKS_ENABLED && packs?.bay0 && get === fetchStored) {
+        const [x, z] = key.split('_').map(Number)
+        pack = new URL((packs.dir ?? 'packs/') + streamPackName('bay0', x, z, packs.bay0), where).href
+      }
+      return { level, pack, member: r.path, url: new URL(r.path, where).href, bytes: r.bytes, sha256: r.sha256, listed: true }
+    },
     names: Object.entries(manifest.names).map(([square, r]) => ({ square, url: new URL(r.path, where).href, bytes: r.bytes, sha256: r.sha256 })),
     credits: releaseCredits(at.release, manifest.credits),
     release: at.release,
@@ -356,7 +371,7 @@ async function served(): Promise<Source> {
   return {
     levels: i.levels,
     lists: () => false,
-    find: (level, key) => ({ url: has[level].has(key) ? `${BASE}tiles/${level}/${key}.bay` : `${BASE}earth/${FRAME}/${level}/${key}.bay`, listed: false }),
+    find: (level, key) => ({ level, url: has[level].has(key) ? `${BASE}tiles/${level}/${key}.bay` : `${BASE}earth/${FRAME}/${level}/${key}.bay`, listed: false }),
     names: (BAKED ? i.squares : []).map((square) => ({ square, url: `${BASE}${square}.json` })),
     credits: null,
     release: null,
@@ -1785,7 +1800,17 @@ async function fetchTile(found: NonNullable<ReturnType<Source['find']>>): Promis
     let answer: Response | null = null
     let mismatch = ''
     try {
-      const req = get(found.url, ac ? { signal: ac.signal } : undefined)
+      const priority = (found.level ?? 2) < 2 ? 'high' : 'auto'
+      // A corrupt member retries loose and still passes through the release digest check below.
+      let fromPack = false
+      const req = again === 0 && found.pack && found.member
+        ? readPackedBytes(found.pack, found.member, priority).then(bytes => {
+          ac?.signal.throwIfAborted()
+          if (!bytes || bytes.byteLength !== found.bytes) return get(found.url, { signal: ac?.signal, priority })
+          fromPack = true
+          return new Response(bytes)
+        })
+        : get(found.url, { signal: ac?.signal, priority })
       answer = await (ac
         ? Promise.race([req, new Promise<never>((_, rej) => { onAbort = () => rej(new Error('tile fetch timeout')); ac.signal.addEventListener('abort', onAbort, { once: true }) })])
         : req)
@@ -1801,7 +1826,7 @@ async function fetchTile(found: NonNullable<ReturnType<Source['find']>>): Promis
         if (found.bytes === undefined) { tally.bytes += body.byteLength; return body }
         if (body.byteLength !== found.bytes) {
           mismatch = `size mismatch (got ${body.byteLength}, expected ${found.bytes})`
-          evictCorruptAsset(wireOf(answer, found.url))
+          if (!fromPack) evictCorruptAsset(wireOf(answer, found.url))
         } else if (!found.sha256) {
           tally.bytes += body.byteLength
           return body
@@ -1822,13 +1847,13 @@ async function fetchTile(found: NonNullable<ReturnType<Source['find']>>): Promis
           if ((sum ?? found.sha256) === found.sha256) {
             tally.bytes += body.byteLength
             if (sum) {
-              markVerified(found.url, found.bytes, found.sha256, wireOf(answer, found.url))
+              if (!fromPack) markVerified(found.url, found.bytes, found.sha256, wireOf(answer, found.url))
               passed(found.url, body)
             }
             return body
           }
           mismatch = `sha256 mismatch (got ${String(sum).slice(0, 12)}, expected ${found.sha256.slice(0, 12)})`
-          evictCorruptAsset(wireOf(answer, found.url))
+          if (!fromPack) evictCorruptAsset(wireOf(answer, found.url))
         }
       }
     } catch {

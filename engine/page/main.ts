@@ -302,6 +302,7 @@ async function openGpuPipelinesFor(
     if (!offender.allowed) paceProbe.noteSyncCompile(offender.afterReady)
   })
   p.march.detail = Number(env.query.get('detail') ?? (shell.bootFeatures.fastShade ? QUALITY_SPECS.min.marchDetail : BUDGET.marchDetail))
+  p.farModel.fineDetail = shell.bootTier === 'high' || shell.bootTier === 'ultra'
   if (!env.query.has('fardetail')) p.farModel.detail = shell.bootFeatures.fastShade ? QUALITY_SPECS.min.farDetail : shell.bootSpec.farDetail
   p.march.maps = env.podiumActive ? false : env.query.get('maps') !== '0'
   return p

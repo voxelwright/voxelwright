@@ -17,6 +17,7 @@ export interface FarAsk {
   member: string | null
   /** The listed byte size (-1 when unlisted): a pack member of another size is not trusted, and the `.far` is fetched. */
   size: number
+  priority?: RequestPriority
 }
 /** A tile as the worker hands it over: its header, its faces as interleaved 20-byte vertices, and its bytes on the wire. */
 export interface FarRead<H> { head: H; buf: ArrayBuffer; offset: number; length: number; wire: number }
@@ -55,13 +56,13 @@ export async function readFar<H extends { grouped?: boolean }>(ask: FarAsk, sign
   let buf: ArrayBuffer | null = null
   if (ask.pack && ask.member) {
     // `readPackedBytes` copies the member, so its buffer is ours alone: transfer it, never the cached pack (#544).
-    const bytes = await readPackedBytes(ask.pack, ask.member)
+    const bytes = await readPackedBytes(ask.pack, ask.member, ask.priority)
     if (bytes && (ask.size < 0 || bytes.byteLength === ask.size)) buf = bytes.buffer
     else if (bytes) releaseBuffer(bytes.buffer)
   }
   if (signal?.aborted) { releaseBuffer(buf); throw aborted(signal) }
   if (!buf) {
-    const answer = await fetchStored(ask.url, signal ? { signal } : undefined)
+    const answer = await fetchStored(ask.url, { signal, priority: ask.priority })
     if (!answer.ok) throw new Error(`${answer.status}`)
     buf = await answer.arrayBuffer()
   }

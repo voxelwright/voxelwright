@@ -47,6 +47,8 @@ import { said as wiresSaid, wiresForRelease } from './wires.mjs'
 import { buildMap } from './map.mjs'
 import { buildPlaces } from './places.mjs'
 import { releaseCredits } from '../page/release-credits.ts'
+import { bundleHorizon, makePack, streamPacks } from './stream-packs.mjs'
+import { streamGroups } from '../page/stream-packs.ts'
 import { SF_PLAYER_SKIN, sfPackedRoster, sfResidentRosterComplete } from '../page/sf-resident-roster.ts'
 import { wornLooks } from '../page/hero-limits.mjs'
 import { seated } from './boards.mjs'
@@ -509,14 +511,6 @@ function addExtraCars(relDst, linkFrom) {
 if (!noPacks) {
   const relDir = join(out, 'sf', dirname(pointer.manifest))
   const packsDir = join(relDir, 'packs')
-  const makePack = (entries) => {
-    const dir = {}
-    let at = 0
-    for (const [name, bytes] of entries) { dir[name] = [at, bytes.length]; at += bytes.length }
-    const head = Buffer.from(JSON.stringify(dir)), lead = Buffer.alloc(8)
-    lead.write('VXPK', 0, 'latin1'); lead.writeUInt32LE(head.length, 4)
-    return Buffer.concat([lead, head, ...entries.map(([, b]) => b)])
-  }
   const writePack = (name, paths) => {
     const entries = [...paths].sort().map((p) => [p, readFileSync(join(relDir, p))])
     mkdirSync(packsDir, { recursive: true })
@@ -531,18 +525,13 @@ if (!noPacks) {
     packedFiles += writePack('landing.pack', landingPaths); packCount++
     packsMeta.landing = 'packs/landing.pack'
   }
-  // 2. Band-0 far tiles: 2 km squares (4x4 tiles of 500 m).
-  const far0Sets = new Map()
-  for (const [key, recs] of Object.entries(manifest.far?.tiles ?? {})) {
-    if (!recs?.[0]) continue
-    const [x, z] = key.split('_').map(Number)
-    const name = `far0-${Math.floor(x / 4)}_${Math.floor(z / 4)}.pack`
-    if (!far0Sets.has(name)) far0Sets.set(name, [])
-    far0Sets.get(name).push(recs[0].path)
-  }
-  if (far0Sets.size) {
-    for (const [name, paths] of far0Sets) { packedFiles += writePack(name, paths); packCount++ }
-    packsMeta.far0 = 4
+  const groups = streamPacks(manifest)
+  packsMeta.horizon = bundleHorizon(groups, manifest)
+  for (const [name, paths] of groups) {
+    packedFiles += writePack(name, paths)
+    packCount++
+    const kind = name.startsWith('horizon-') ? 'far0' : name.split('-')[0]
+    packsMeta[kind] = streamGroups[kind]
   }
   // 3. Cars: index + all vehicle JSONs in one pack.
   if (manifest.cars?.index && manifest.cars?.objects && !streetManifest) {
