@@ -79,29 +79,35 @@ seconds and kilograms.
 
 - **The step.** `Bodies::advance` keeps an accumulator (`owed`) and runs `Bodies::step` at `STEP`, at most
   `STEPS = 3` steps a call with more than `MANY = 48` bodies awake, `FEW_STEPS = 5` for vehicles or more than two awake bodies (`8` for up to two non-vehicle bodies), while `world_dt` caps at `0.1` s; time beyond
-  that is dropped and the world slows. In `step`: motors (`living.rs`), gravity and spin damping
-  `1.0 - 0.4 * h`, buoyancy, world touches (each body point inside a solid cell, pushed out by `ride_slope_contact` on sloped terrain for rolling vehicles, then `way_back`, `way_deep` up to 8 cells for fast vehicles, and a pinch-free velocity/axis fallback), body
-  pairs from `broadphase.rs` (cell points against the other's cells, `hull::meet` for two vehicles with guaranteed OBB overlap fallback, or `hull::meet_body` for non-hulled living figures against a vehicle's solid `Hull`),
-  `keep` keeps all of a body's world touches or a pair's touches up to 16 (`KEPT`); of more it sorts them into
-  faces by the way they push and keeps each face's deepest touch and its corners (9 a face, 5 with more than two
-  faces), then 8 rounds (`ROUNDS`) of sequential impulses with
-  accumulated, clamped normal and friction impulses (`push_touch`), up to 56 more (`PILE_ROUNDS`) for vehicles that
-  met and every touch of their pile, within `PILE_WORK = 1024` pushes a step, then a position ease that moves bodies without making speed, then breaking, then joints, then integration
-  (position, quaternion with renormalising), rest and sleep.
+  that is dropped and the world slows. In `step`: motors (`living.rs`), buoyancy, incremental `DynamicBvh`
+  broadphase sync (`broadphase.rs`, zero cost for sleeping bodies), world touches (each body point inside a
+  solid cell, pushed out by `ride_slope_contact` on sloped terrain for rolling vehicles, then `way_back`,
+  `way_deep` up to 8 cells for fast vehicles, plus 3D Amanatides-Woo DDA swept TOI speculative contacts in
+  `vehicle.rs` `sweep_world_point` for fast points so cars/debris at 150 km/h never tunnel 10 cm walls,
+  fences, or glass), body pairs from `DynamicBvh::query_active_pairs` (cell points + fast `Body::ray_cell`
+  speculative CCD, `hull::meet` / `hull::meet_speculative` for vehicles, `hull::meet_body` for figures),
+  `keep` keeps all of a body's world touches or a pair's touches up to 16 (`KEPT`; filtering each face to real
+  touches whenever present), then `IslandSolver` partitions awake bodies, contacts, and `JointSet` constraints
+  into connected islands solved together per island with adaptive substepped TGS-Soft/XPBD (retiring the
+  legacy 56-round `PILE_ROUNDS` / `PILE_WORK` pass, #1496): per substep, external gravity + spin damping
+  `1.0 - 0.4 * h_sub`, contact + joint warm-starting (`ManifoldCache`), interleaved contact (`push_touch_tgs`)
+  + `JointSet` velocity iterations under a hard 4,096 per-island push ceiling, substep position + quaternion
+  integration, unified XPBD position projection (joints + grounded shock-conditioned contacts, or face-grouped
+  easing on single-step islands), joint zero-bias velocity relaxation and break checks, followed by breaking,
+  rest, and per-island sleep (`sleep.rs`).
 - **Which solver runs where.**
 
   | What | Where | Step | Method |
   |---|---|---|---|
-  | Debris, props, cars, people (bodies) | `Bodies::step`, `bodies/solver_step.rs` | `STEP`, fixed | Sequential impulses, 8 rounds (up to 56 more for a pile of vehicles, within `PILE_WORK`), warm start for non-living pairs |
-  | Joints, ropes, winches, welds | `joints.rs` `solve_velocities` after contacts, `solve_positions` after integration | `STEP` | Soft-step coefficients (Catto) and XPBD-style projection |
+  | Debris, props, cars, people & joints (unified islands) | `Bodies::step`, `bodies/solver_step.rs` + `joints/solver.rs` | `STEP`, fixed (1–6 adaptive substeps per island) | Unified per-island substepped TGS-Soft/XPBD solving contacts (`push_touch_tgs`) and `JointSet` interleaved, incremental `DynamicBvh`, swept TOI CCD, warm start for non-living pairs (`ManifoldCache`), 4,096 per-island push ceiling (#1496) |
   | Ragdolls | `ragdoll.rs`, from `step_ragdolls` | fixed 240 Hz accumulator (`RAGDOLL_STEP = 1/240 s`); inter-ragdoll collisions and sleep checks every 4th substep (60 Hz) | Its own XPBD solver |
   | Projectiles | `ballistics.rs`, from `step_ballistics` | shared capped `world_dt`, substeps | Swept rays |
   | Eye-candy rubble | `engine/page/avbd-rubble.ts`, GPU | world time owed, stepped once 1/240 s is owed, at most 1/30 s; none while time is stopped | Penalty Jacobi, AVBD-inspired; never read back; a 64 x 64 floor tile per burst |
   | What stands | `support/mod.rs`, `SupportJob` (wired from `release_box_below` for blasts, fuses and crushes; small `<= 250 000`-cell impact boxes run synchronously only when non-overlapping with every queued `SupportJob`, never gated on `kept` cache warmth, and explicit `bodies_release` stays synchronous) | Per 60 Hz tick (`QUEUE_TICK = 1/60 s`) via fractional `support_owed` accumulator fed by `dt.min(STEP * FEW_STEPS)` (ceiling `6` desktop / `4` phone / `3` Bay slices per call, reset to `0` when idle): deferred column-major gather (`1` cold Bay sector per slice — `2` under queue pressure, capped at `1..2` / `<= 3` per call with no solve stacked after cold Bay work — or `6` desktop / `4` phone generic-city sectors; `24` fast sectors; skips `kept` eviction while later jobs are queued; repairs sectors overlapped by mid-gather `is_fill` mutations before `Gather -> Solve`) + bounding-box-pruned solve (`550 000` desktop town / `800 000` desktop Bay / `250 000` phone ops, `<= 2` Bay solve slices/call), volume-checked overlapping unstarted box merging up to `192×224×192` desktop / `80×112×80` phone keeping the wider `shove` radius and larger `max_bodies` with hard queue cap `8` desktop / `4` phone, `Ground::edit_gen` + bounded `recent_mutations` revalidation (covering middle-inserted edits and `forget_columns`/`world_regrow`) via `revalidate_loose` on solidity with live cell kind and forwarded `shove`/`max_bodies` (#259, #332) | Integer reach, load and topple rule (with below-hinge reachability re-check) |
 
-  `solver.rs` holds only what the step keeps between steps: `ManifoldCache`, `ManifoldKey`, `WORLD_BODY_ID` and
-  `DEFAULT_WARM_START_SCALE`. (The soft-step contact solver it once held was never called, and was deleted in
-  #335.) Judge the code that runs.
+  `solver.rs` holds what the step keeps between steps (`ManifoldCache`, `ManifoldKey`, `WORLD_BODY_ID`,
+  `DEFAULT_WARM_START_SCALE`, `RESTING_WARM_START_SCALE`) and `ContactSoftCoeffs` (`CONTACT_SOFT_HZ`,
+  `CONTACT_SOFT_ZETA`). Judge the code that runs.
 - **Who owns what.** `Body::new` (and again `carve::rebuild_physics`) owns mass, centre of mass, inverse inertia
   in the body's own axes and contact points; `Body::turn_resist` turns it into the world frame each use.
   `support/mod.rs` decides what falls; `Bodies::take` and `shatter` turn cells into bodies; `Bodies::rest` turns them
@@ -203,24 +209,24 @@ seconds and kilograms.
    apply:* `rubs` values (0.7 masonry, 0.24 vehicles, 0.03 people) are tuning, not physics; tyres are in
    `living.rs`. *Check:* the tangent clamp's `most` is `rub * now`, the push after this round's change to it.
 
-10. **Iterations must match the mass ratios that touch.** Catto 2014: iterations for 95 % convergence ≈
-    3·ratio + 2, so our 8 rounds cover about 2:1. A car weighs what its cells weigh: the pileup test's steel
-    SUV shell is about 2 600 cells, some 20 t, against a 95 kg brick lump of 50 cells. Equal masses in a row are
-    slow too: a car struck between two others kept a turn of 0.2 rad/s after 8 rounds, half that after 16, none
-    after 64, so vehicles that met get up to `PILE_ROUNDS` more, until a round changes no speed by `SETTLED`.
-    Rounds over part of the touches must take every touch of the bodies they move: pushed without the wall's
-    touches, a crate between a struck car and a wall was left going into the wall at 74 cells/s. So the pile is
-    closed over touches, the world's included, and bounded by work: `PILE_WORK` pushes a step, in whole rounds.
-    *Broken:* heavy things sink into light ones, stacks squash and jitter, joints stretch. *Spot:* new pairings across
+10. **Iterations and substeps must match the mass ratios that touch.** Catto 2014: iterations for 95 % convergence ≈
+    3·ratio + 2. Our unified per-island solver (`bodies/solver_step.rs`, #1496) retires the old 56-round `PILE_ROUNDS`
+    hack and instead runs 2–6 adaptive TGS-Soft/XPBD substeps per coupled multi-body/jointed/hull/CCD island (with
+    grounded shock-propagation conditioning for heavy-over-light stacks and interleaved `JointSet` rows), bounded
+    by a hard 4,096 per-island push ceiling so dense 32-car pileups stay O(1)-bounded while 200:1 stacks and
+    pinched car-crate-wall chains converge cleanly.
+    *Broken:* heavy things sink into light ones, stacks squash and jitter, joints stretch or fight contacts. *Spot:* new pairings across
     classes (`is_big`, `lump`, `live`). *Does not apply:* lumps never meet lumps (`SMALL`, `lump`), which is our
     main defence. Remedies, cheapest first: keep classes apart, substeps (Müller 2020), soft step, AVBD.
 
-11. **A point sampled at 120 Hz tunnels at 120 cells/s.** Our contacts are discrete samples of cell corners; a
-    point crosses a one-cell wall in one step at 43 km/h, and cars reach 278 cells/s (100 km/h). There is no
-    sweep or speculative contact in `Bodies::step`. *Broken:* fast debris and cars pass thin walls, glass and
-    fences, or `way_back` pushes them out the far side. Speculative contacts fix it at the price of "ghost
-    collisions where an object may appear to hit an invisible wall" (Catto 2013). *Does not apply:* slow
-    debris; projectiles, which march swept rays and spheres (`dda_ray_ex`, `swept_sphere_dda`). *Check:* speed × `STEP` against the thinnest wall it can meet.
+11. **A point sampled at 120 Hz tunnels at 120 cells/s without swept CCD.** A point crosses a one-cell (10 cm) wall
+    in one step at 43 km/h, and cars reach 417 cells/s (150 km/h = 3.47 cells/step). `Bodies::step` now pairs discrete
+    contacts with 3D Amanatides-Woo DDA swept TOI speculative contacts (`vehicle.rs` `sweep_world_point` for thin
+    walls, fences, glass, and high-speed impacts; `hull::meet_speculative` and `Body::ray_cell` for fast body pairs)
+    and drops un-triggered speculative candidates after the solve so they never pollute holds, footing, or breaking
+    (#1496). *Broken:* fast debris and cars pass thin walls, glass and fences, or `way_back` pushes them out the far
+    side. *Does not apply:* slow debris (`< 1.05` cells/step); projectiles, which march swept rays and spheres
+    (`dda_ray_ex`, `swept_sphere_dda`). *Check:* speed × `STEP` against the thinnest wall it can meet.
 
 12. **Nothing sleeps without support, anything that loses its support wakes, and one file decides both.** Box2D:
     "Sleeping must be done per island, not per body." `bodies/sleep.rs` owns it (#370, #477). A body is held by the

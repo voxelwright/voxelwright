@@ -1,18 +1,63 @@
-//! What the contact solver remembers from one step to the next (#166): the push each lasting touch ended a step
-//! with, kept by which two bodies and where on them, so that the next step starts from it (a warm start).
+//! Persistent contact warm-start cache and TGS-Soft contact compliance parameters (#166, #1496).
 //!
-//! The solver itself is `Bodies::step` in `bodies.rs`: sequential impulses, `bodies::ROUNDS` rounds a step, with
-//! pushes kept as totals and held within their bounds. This file once also held a soft-step ("TGS-Soft") contact
-//! solver, SIMD kernels and a bit-packed voxel probe that nothing called (#335); they are in the history before
-//! this note, and what runs is described here and in `guide/engine-core.md`.
+//! `Bodies::step` in `bodies/solver_step.rs` runs a unified per-island substepped TGS-Soft / XPBD
+//! solver (contacts and `JointSet` constraints solved together per island, with speculative
+//! contacts + swept TOI CCD and zero-bias velocity relaxation). This module holds the persistent
+//! contact manifold cache (`ManifoldCache`) and Erin Catto TGS-Soft contact compliance coefficients
+//! (`ContactSoftCoeffs`).
 //!
-//! Units follow `bodies.rs`: cells (0.1 m), seconds, kilograms.
+//! Units follow `bodies/mod.rs`: cells (0.1 m), seconds, kilograms.
+
+use std::f32::consts::TAU;
 
 /// Static world ground body ID used in [`ManifoldKey::body_b_id`].
 pub const WORLD_BODY_ID: u32 = 0;
 
-/// How much of the push a touch ended the last step with it starts the next with.
+/// How much of the push a touch ended the last step with it starts the next with (default scale).
 pub const DEFAULT_WARM_START_SCALE: f32 = 0.85;
+
+/// Warm-start retention scale for quiet resting contacts so high mass-ratio stacks (up to 200:1)
+/// converge rapidly without shedding 15% of accumulated support impulse every step (#1496).
+pub const RESTING_WARM_START_SCALE: f32 = 0.96;
+
+/// Default TGS-Soft contact natural frequency (Hz) at substepped 240–480 Hz (#1496).
+pub const CONTACT_SOFT_HZ: f32 = 60.0;
+/// Default TGS-Soft contact damping ratio (`1.0` = critically damped).
+pub const CONTACT_SOFT_ZETA: f32 = 1.0;
+
+/// Precomputed Erin Catto TGS-Soft coefficients for one substep `h`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ContactSoftCoeffs {
+    pub bias_rate: f32,
+    pub mass_coeff: f32,
+    pub impulse_coeff: f32,
+}
+
+impl ContactSoftCoeffs {
+    pub const HARD: Self = Self {
+        bias_rate: 0.0,
+        mass_coeff: 1.0,
+        impulse_coeff: 0.0,
+    };
+
+    /// Computes unconditionally stable TGS-Soft coefficients `(bias_rate, mass_coeff, impulse_coeff)`
+    /// for frequency `hz`, damping ratio `zeta`, and substep `h`.
+    #[inline]
+    pub fn from_hz_zeta(hz: f32, zeta: f32, h: f32) -> Self {
+        if !hz.is_finite() || hz <= 0.0 || !h.is_finite() || h <= 0.0 {
+            return Self::HARD;
+        }
+        let omega = TAU * hz;
+        let a1 = 2.0 * zeta.max(0.0) + h * omega;
+        let a2 = h * omega * a1;
+        let a3 = 1.0 / (1.0 + a2);
+        Self {
+            bias_rate: omega / a1,
+            mass_coeff: a2 * a3,
+            impulse_coeff: a3,
+        }
+    }
+}
 
 // ── Fast deterministic hasher (no SipHash overhead in WASM) ─────────────────
 

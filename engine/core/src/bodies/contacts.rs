@@ -1005,3 +1005,256 @@ fn vehicle_substep_cap_bounds_advance_catchup_to_few_steps() {
     bodies.advance(0.1);
     assert!(bodies.steps <= FEW_STEPS as u32 && bodies.steps <= 5, "expected <= 5 substeps, got {}", bodies.steps);
 }
+
+/// Swept TOI CCD (#1496): a fast rigid body and a fast vehicle at 150 km/h (417 cells/s = 3.47 cells/step at 120 Hz)
+/// must never tunnel through a 1-cell-thick (10 cm) steel wall, wooden fence, or glass pane, nor tunnel through a
+/// thin rigid body target.
+#[test]
+fn fast_body_and_vehicle_at_150kmh_never_tunnel_10cm_wall_fence_or_glass() {
+    const V_150KMH: f32 = 417.0; // 41.7 m/s = 150 km/h in 10 cm cells/s
+
+    // Part A: fast 3x3x3 steel projectile (27 cells < 60 so world `crush()` leaves the 1-cell barrier intact)
+    // fired at 150 km/h directly into a 1-cell-thick wall/fence/glass pane across multiple fractional starting phases.
+    for (label, mat, height) in [
+        ("10 cm steel wall", STEEL, 24),
+        ("10 cm wood fence", WOOD, 14),
+        ("10 cm glass pane", GLASS, 20),
+    ] {
+        for phase in [0.0f32, 0.35, 0.7] {
+            let mut bodies = Bodies::new();
+            let low = level(&mut bodies);
+            let wall_x = low[0] + 60;
+            let wall: Vec<Run> = (ROAD..ROAD + height)
+                .flat_map(|y| (low[2] - 20..low[2] + 40).map(move |z| Run { x0: wall_x, x1: wall_x + 1, y, z, kind: kind(mat, OWN) }))
+                .collect();
+            bodies.ground.push(Edit::Runs(wall), false, None);
+
+            let proj = body(&mut bodies, [3, 3, 3], STEEL, [wall_x - 10, ROAD + 4, low[2] + 8]);
+            {
+                let b = of(&mut bodies, proj);
+                b.persist_sleep = true;
+                b.broken = 10; // test pure CCD containment without shattering the projectile into shards
+                b.pos[0] += phase;
+                b.vel = [V_150KMH, 0.0, 0.0];
+            }
+            let mut max_front_x = f32::NEG_INFINITY;
+            for _ in 0..20 {
+                steps(&mut bodies, 1);
+                let b = the(&bodies, proj);
+                assert!(b.pos.iter().all(|v| v.is_finite()) && b.vel.iter().all(|v| v.is_finite()));
+                let front_x = bodies.origin.told(b.pos)[0] + 1.5;
+                max_front_x = max_front_x.max(front_x);
+            }
+            assert!(
+                max_front_x < wall_x as f32 + 1.0,
+                "{label} (phase={phase}): fast steel block tunneled past 1-cell barrier at x={wall_x} (max front_x={max_front_x:.2})"
+            );
+            assert!(
+                the(&bodies, proj).vel[0] < V_150KMH * 0.25,
+                "{label} (phase={phase}): fast steel block was not stopped by 1-cell barrier (vel_x={:.1})",
+                the(&bodies, proj).vel[0]
+            );
+        }
+    }
+
+    // Part B: full living vehicle driven at 150 km/h straight into a 1-cell steel wall, 1-cell wood fence, and 1-cell glass pane.
+    for (label, mat, height, must_halt) in [
+        ("vehicle vs 10 cm steel wall", STEEL, 24, true),
+        ("vehicle vs 10 cm wood fence", WOOD, 14, false),
+        ("vehicle vs 10 cm glass pane", GLASS, 20, false),
+    ] {
+        let mut bodies = Bodies::new();
+        let low = level(&mut bodies);
+        let wall_x = low[0] + 90;
+        let wall: Vec<Run> = (ROAD..ROAD + height)
+            .flat_map(|y| (low[2] - 20..low[2] + 50).map(move |z| Run { x0: wall_x, x1: wall_x + 1, y, z, kind: kind(mat, OWN) }))
+            .collect();
+        bodies.ground.push(Edit::Runs(wall), false, None);
+
+        let veh = car(&mut bodies, [low[0], ROAD + 2, low[2] + 4]);
+        if let Some(live) = of(&mut bodies, veh).live.as_mut() {
+            live.tough = 2000.0; // keep chassis intact on 150 km/h wall slam so nose position is tracked
+        }
+        steps(&mut bodies, 90);
+        assert!(bodies.kick(veh, [V_150KMH, 0.0, 0.0]));
+
+        let mut max_nose_x = f32::NEG_INFINITY;
+        let mut min_vel_x = V_150KMH;
+        for _ in 0..25 {
+            steps(&mut bodies, 1);
+            let b = the(&bodies, veh);
+            assert!(b.pos.iter().all(|v| v.is_finite()) && b.vel.iter().all(|v| v.is_finite()));
+            let aabb = b.aabb();
+            let nose_x = bodies.origin.told(aabb.max)[0];
+            max_nose_x = max_nose_x.max(nose_x);
+            min_vel_x = min_vel_x.min(b.vel[0]);
+        }
+        if must_halt {
+            assert!(
+                max_nose_x < wall_x as f32 + 2.0,
+                "{label}: 150 km/h vehicle tunneled past 1-cell steel wall at x={wall_x} (max nose_x={max_nose_x:.2})"
+            );
+        }
+        assert!(
+            min_vel_x < V_150KMH * 0.85,
+            "{label}: 150 km/h vehicle passed through 1-cell barrier without swept CCD impact (min vel_x={min_vel_x:.1})"
+        );
+    }
+
+    // Part C: fast 150 km/h body-body swept CCD against a thin 2-cell sleeping steel slab.
+    {
+        let mut bodies = Bodies::new();
+        let low = level(&mut bodies);
+        let target_x = low[0] + 60;
+        let target = body(&mut bodies, [2, 12, 12], STEEL, [target_x, ROAD, low[2] + 4]);
+        of(&mut bodies, target).persist_sleep = true;
+        steps(&mut bodies, 180);
+        assert!(the(&bodies, target).asleep, "target slab should sleep before impact");
+
+        let proj = body(&mut bodies, [3, 3, 3], STEEL, [target_x - 10, ROAD + 4, low[2] + 8]);
+        {
+            let b = of(&mut bodies, proj);
+            b.persist_sleep = true;
+            b.broken = 10;
+            b.vel = [V_150KMH, 0.0, 0.0];
+        }
+        of(&mut bodies, target).broken = 10;
+        let mut hit = false;
+        for _ in 0..12 {
+            steps(&mut bodies, 1);
+            let t = the(&bodies, target);
+            if !t.asleep && t.vel[0] > 5.0 {
+                hit = true;
+            }
+        }
+        assert!(
+            hit,
+            "150 km/h projectile tunneled past thin 2-cell sleeping steel slab without waking/transferring momentum"
+        );
+    }
+}
+
+/// 200:1 mass-ratio stacking (#1496): a steel slab 200x heavier than a light wooden base resting on static ground
+/// stays stable with minimal compression, zero floor tunneling, and sleeps cleanly together as one supported island.
+#[test]
+fn high_mass_ratio_200_to_1_stack_is_stable_and_sleeps_supported() {
+    let mut bodies = Bodies::new();
+    let low = level(&mut bodies);
+    let base = body(&mut bodies, [10, 4, 10], STEEL, [low[0] + 20, ROAD, low[2] + 20]);
+    let heavy = body(&mut bodies, [10, 4, 10], STEEL, [low[0] + 20, ROAD + 4, low[2] + 20]);
+    {
+        let b = of(&mut bodies, base);
+        b.persist_sleep = true;
+        b.broken = 10; // test pure 200:1 solver stability without crushing the base block
+    }
+    let base_inv_m = the(&bodies, base).inv_mass;
+    {
+        let h = of(&mut bodies, heavy);
+        h.persist_sleep = true;
+        h.broken = 10;
+        let scale_inv = (base_inv_m / 200.0) / h.inv_mass;
+        h.inv_mass = base_inv_m / 200.0;
+        for row in &mut h.inv_inertia {
+            for v in row {
+                *v *= scale_inv;
+            }
+        }
+    }
+
+    let mut min_base_bottom = f32::INFINITY;
+    let mut max_overlap = 0.0f32;
+    for _ in 0..300 {
+        steps(&mut bodies, 1);
+        let b = the(&bodies, base);
+        let h = the(&bodies, heavy);
+        let base_bottom = b.pos[1] - 2.0;
+        let base_top = b.pos[1] + 2.0;
+        let heavy_bottom = h.pos[1] - 2.0;
+        min_base_bottom = min_base_bottom.min(base_bottom);
+        max_overlap = max_overlap.max(base_top - heavy_bottom);
+        assert!(b.pos.iter().all(|v| v.is_finite()) && h.pos.iter().all(|v| v.is_finite()));
+    }
+    assert!(
+        min_base_bottom >= ROAD as f32 - 0.35,
+        "200:1 stack drove light base into floor (min base bottom={min_base_bottom:.3}, road={ROAD})"
+    );
+    assert!(
+        max_overlap < 0.5,
+        "200:1 stack compressed excessively (max overlap={max_overlap:.3} cells)"
+    );
+    assert!(
+        the(&bodies, base).asleep && the(&bodies, heavy).asleep,
+        "200:1 stack must settle and sleep cleanly (base asleep={}, heavy asleep={})",
+        the(&bodies, base).asleep,
+        the(&bodies, heavy).asleep
+    );
+    assert_eq!(bodies.asleep_unsupported(), 0, "sleeping 200:1 stack must be fully supported");
+}
+
+/// Unified contacts + joints (#1496): a multi-body welded/hinged contraption resting on static ground solves
+/// contacts and `JointSet` constraints together per island without floor sinking, anchor separation, or jitter.
+#[test]
+fn unified_joint_and_contact_contraption_settles_without_fighting() {
+    use crate::joints::{FixedJoint, HingeJoint, Joint, Limits1D};
+
+    let mut bodies = Bodies::new();
+    let low = level(&mut bodies);
+    let chassis = body(&mut bodies, [16, 4, 12], STEEL, [low[0] + 20, ROAD, low[2] + 20]);
+    let mast = body(&mut bodies, [6, 10, 6], STEEL, [low[0] + 25, ROAD + 4, low[2] + 23]);
+    let arm = body(&mut bodies, [10, 3, 4], WOOD, [low[0] + 31, ROAD + 10, low[2] + 24]);
+    for id in [chassis, mast, arm] {
+        of(&mut bodies, id).persist_sleep = true;
+    }
+
+    // Weld mast onto chassis top center; hinge arm onto mast side with angular limits so it rests cleanly.
+    let weld_id = bodies.joints.add(Joint::fixed(
+        chassis,
+        mast,
+        [0.0, 2.0, 0.0],
+        [0.0, -5.0, 0.0],
+        FixedJoint::default(),
+    ));
+    let mut hinge_cfg = HingeJoint::new([0.0, 0.0, 1.0], [0.0, 0.0, 1.0]);
+    hinge_cfg.limits = Some(Limits1D::new(-0.35, 0.35));
+    let hinge_id = bodies.joints.add(Joint::hinge(
+        mast,
+        arm,
+        [3.0, 2.5, 0.0],
+        [-5.0, 0.0, 0.0],
+        hinge_cfg,
+    ));
+    assert!(weld_id > 0 && hinge_id > 0);
+
+    let mut min_chassis_bottom = f32::INFINITY;
+    let mut max_weld_err = 0.0f32;
+    let mut max_hinge_err = 0.0f32;
+    for _ in 0..360 {
+        steps(&mut bodies, 1);
+        let c = the(&bodies, chassis);
+        let m = the(&bodies, mast);
+        let a = the(&bodies, arm);
+        min_chassis_bottom = min_chassis_bottom.min(c.pos[1] - 2.0);
+        let wa = add(c.pos, turn(c.rot, [0.0, 2.0, 0.0]));
+        let wb = add(m.pos, turn(m.rot, [0.0, -5.0, 0.0]));
+        let dw = sub(wa, wb);
+        max_weld_err = max_weld_err.max(dot(dw, dw).sqrt());
+
+        let ha = add(m.pos, turn(m.rot, [3.0, 2.5, 0.0]));
+        let hb = add(a.pos, turn(a.rot, [-5.0, 0.0, 0.0]));
+        let dh = sub(ha, hb);
+        max_hinge_err = max_hinge_err.max(dot(dh, dh).sqrt());
+    }
+    assert!(
+        min_chassis_bottom >= ROAD as f32 - 0.25,
+        "jointed contraption sank into floor (min chassis bottom={min_chassis_bottom:.3}, road={ROAD})"
+    );
+    assert!(max_weld_err < 0.20, "weld anchor drifted under contact+joint solve: {max_weld_err:.3} cells");
+    assert!(max_hinge_err < 0.25, "hinge anchor drifted under contact+joint solve: {max_hinge_err:.3} cells");
+    for id in [chassis, mast, arm] {
+        let b = the(&bodies, id);
+        let speed = dot(b.vel, b.vel).sqrt();
+        assert!(speed < 0.5, "contraption body {id} still jittering after 6 s (speed={speed:.3})");
+        assert!(b.asleep, "contraption body {id} failed to sleep cleanly");
+    }
+    assert_eq!(bodies.asleep_unsupported(), 0, "sleeping contraption must be fully supported");
+}

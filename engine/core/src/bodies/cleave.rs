@@ -30,14 +30,23 @@ impl Bodies {
         ids.sort_unstable();
         let mut held = Vec::new();
         let mut kept = Vec::with_capacity(self.list.len());
-        for (i, b) in std::mem::take(&mut self.list).into_iter().enumerate() {
+        for (i, mut b) in std::mem::take(&mut self.list).into_iter().enumerate() {
             if ids.binary_search(&b.id).is_ok() {
+                if b.bvh_proxy != crate::broadphase::NO_PROXY {
+                    self.broadphase.bvh.destroy_proxy(b.bvh_proxy);
+                    b.bvh_proxy = crate::broadphase::NO_PROXY;
+                }
                 held.push((i, b));
             } else {
                 kept.push(b);
             }
         }
         self.list = kept;
+        for (i, b) in self.list.iter().enumerate() {
+            if b.bvh_proxy != crate::broadphase::NO_PROXY {
+                self.broadphase.bvh.update_user_index(b.bvh_proxy, i);
+            }
+        }
         let mut found: Vec<u32> = held.iter().map(|(_, b)| b.id).collect();
         found.sort_unstable();
         let there = |id: &u32| found.binary_search(id).is_ok();

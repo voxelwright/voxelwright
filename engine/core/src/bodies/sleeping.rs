@@ -2595,3 +2595,63 @@ fn phone_cap_retirement_never_retires_awake_persist_sleep_props() {
     );
     assert!(has(&bodies, prop));
 }
+
+/// Incremental `DynamicBvh` broadphase (#1496): sleeping islands incur zero BVH proxy moves, leaf reinsertions, or
+/// pair queries, and one awake body moving elsewhere only pays O(awake) broadphase work instead of scanning sleepers.
+#[test]
+fn sleeping_islands_incur_zero_broadphase_cost() {
+    let mut bodies = Bodies::new();
+    let low = level(&mut bodies);
+    bodies.set_budget(Tier::Desktop, 512, 1024, 100_000);
+
+    // Spawn 100 separate 2-block stacks (200 persistent bodies across 100 independent islands).
+    let mut sleepers = Vec::with_capacity(200);
+    for gx in 0..10 {
+        for gz in 0..10 {
+            let x = low[0] + gx * 12;
+            let z = low[2] + gz * 12;
+            let b0 = body(&mut bodies, [4, 4, 4], STEEL, [x, ROAD, z]);
+            let b1 = body(&mut bodies, [4, 4, 4], STEEL, [x, ROAD + 4, z]);
+            of(&mut bodies, b0).persist_sleep = true;
+            of(&mut bodies, b1).persist_sleep = true;
+            sleepers.push(b0);
+            sleepers.push(b1);
+        }
+    }
+    steps(&mut bodies, 240);
+    assert_eq!(bodies.busy(), 0, "all 200 stacked blocks should be asleep");
+    assert_eq!(bodies.asleep_unsupported(), 0);
+
+    // Phase 1: all 200 bodies asleep -> strictly 0 BVH updates, reinsertions, or queries.
+    bodies.reset_bvh_stats();
+    steps(&mut bodies, 60);
+    let quiet = bodies.bvh_stats();
+    assert_eq!(quiet.proxy_moves, 0, "sleeping bodies must not move BVH proxies: {quiet:?}");
+    assert_eq!(quiet.leaf_reinsertions, 0, "sleeping bodies must not reinsert BVH leaves: {quiet:?}");
+    assert_eq!(quiet.active_queries, 0, "all-asleep world must run 0 BVH queries: {quiet:?}");
+
+    // Phase 2: 1 awake moving body sliding far away from the 200 sleepers -> O(1) BVH work, 0 sleepers woken.
+    let mover = body(&mut bodies, [4, 4, 4], STEEL, [low[0] + 180, ROAD, low[2] + 180]);
+    {
+        let m = of(&mut bodies, mover);
+        m.persist_sleep = true;
+        m.vel = [25.0, 0.0, 0.0];
+    }
+    // Sync the newly spawned proxy once, then measure 30 frames (60 physics steps).
+    steps(&mut bodies, 1);
+    bodies.reset_bvh_stats();
+    steps(&mut bodies, 30);
+    let active = bodies.bvh_stats();
+    assert!(
+        sleepers.iter().all(|&id| the(&bodies, id).asleep),
+        "distant awake mover must not wake any of the 200 sleeping bodies"
+    );
+    assert!(
+        active.proxy_moves <= 60 && active.active_queries <= 60,
+        "BVH work must scale with the 1 awake body (<= 60 over 60 steps), not the 200 sleepers: {active:?}"
+    );
+    assert!(
+        active.leaf_reinsertions <= 8 && active.tree_rotations <= 16,
+        "fat-AABB incremental BVH should keep leaf reinsertions and rotations O(1) for 1 mover: {active:?}"
+    );
+}

@@ -69,6 +69,53 @@ impl Aabb {
         ]
     }
 
+    #[inline]
+    pub fn contains(&self, other: &Aabb) -> bool {
+        self.min[0] <= other.min[0]
+            && self.min[1] <= other.min[1]
+            && self.min[2] <= other.min[2]
+            && self.max[0] >= other.max[0]
+            && self.max[1] >= other.max[1]
+            && self.max[2] >= other.max[2]
+    }
+
+    /// Half surface area (`dx*dy + dy*dz + dz*dx`), proportional to surface area for SAH costs.
+    #[inline]
+    pub fn surface_area(&self) -> f32 {
+        let dx = (self.max[0] - self.min[0]).max(0.0);
+        let dy = (self.max[1] - self.min[1]).max(0.0);
+        let dz = (self.max[2] - self.min[2]).max(0.0);
+        dx * dy + dy * dz + dz * dx
+    }
+
+    #[inline]
+    pub fn shift_xz(&mut self, dx: f32, dz: f32) {
+        self.min[0] += dx;
+        self.max[0] += dx;
+        self.min[2] += dz;
+        self.max[2] += dz;
+    }
+
+    /// Expands this AABB by `margin` plus clamped motion prediction along `disp`.
+    #[inline]
+    pub fn fat(&self, margin: f32, disp: [f32; 3], predict: f32, max_ext: f32) -> Aabb {
+        let mut min = [self.min[0] - margin, self.min[1] - margin, self.min[2] - margin];
+        let mut max = [self.max[0] + margin, self.max[1] + margin, self.max[2] + margin];
+        for a in 0..3 {
+            let d = if disp[a].is_finite() {
+                (disp[a] * predict).clamp(-max_ext, max_ext)
+            } else {
+                0.0
+            };
+            if d > 0.0 {
+                max[a] += d;
+            } else {
+                min[a] += d;
+            }
+        }
+        Aabb { min, max }
+    }
+
     /// Slab-method ray-AABB intersection test.
     ///
     /// `inv_dir` is `[1.0 / dir[0], 1.0 / dir[1], 1.0 / dir[2]]`; non-finite components (rays
@@ -501,164 +548,612 @@ impl SpatialHash {
     }
 }
 
-/// Flat array-backed bounding volume hierarchy (pre-order binary AABB tree).
-///
-/// Built top-down with median splits along the longest centroid axis so tree depth stays strictly
-/// bounded by `ceil(log2(N)) + 1`, allowing fixed-stack traversal with zero heap allocations.
-#[derive(Clone, Copy, Debug)]
-struct BvhNode {
-    aabb: Aabb,
-    /// For internal nodes: index of the right child (the left child is always `node_idx + 1`).
-    /// For leaf nodes: slot index into `DynamicBvh::items`.
-    right_or_item: u32,
-    is_leaf: u8,
+/// Sentinel for an unassigned or null `DynamicBvh` proxy/node handle.
+pub const NO_PROXY: u32 = u32::MAX;
+
+/// Fat AABB margin in cells (10 cm) around dynamic leaves so jitter and slow steps avoid reinsertion.
+const BVH_FAT_MARGIN: f32 = 1.0;
+/// Velocity displacement lookahead multiplier for fat AABB expansion.
+const BVH_DISP_PREDICT: f32 = 2.0;
+/// Maximum velocity-prediction expansion along any single axis (cells).
+const BVH_MAX_PREDICT: f32 = 16.0;
+
+/// Observable counters on `DynamicBvh` for performance verification and zero-cost sleeping tests (#1496).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BvhStats {
+    pub proxy_moves: u64,
+    pub leaf_reinsertions: u64,
+    pub tree_rotations: u64,
+    pub active_queries: u64,
 }
 
-#[derive(Default)]
+/// Incremental fat-AABB SAH dynamic binary tree (Box2D `b2DynamicTree` / Bullet `btDbvt` style, #1496).
+///
+/// Supports O(log N) incremental `create_proxy`, `destroy_proxy`, and `move_proxy` (O(1) no-op
+/// while a body stays inside its fat AABB), AVL-style bottom-up height balancing, in-place origin
+/// shifts, and zero-cost sleeping bodies via `query_active_pairs` (only awake bodies traverse the
+/// tree). All nodes live in a flat `Vec` with a free list for zero-allocation steady-state steps.
+#[derive(Clone, Copy, Debug)]
+struct BvhNode {
+    /// Fat AABB for leaves (with margin & motion prediction); union of children for internals.
+    aabb: Aabb,
+    /// Exact tight AABB for leaves (used by exact `query_aabb`, `raycast`, and batch `query_pairs`).
+    tight_aabb: Aabb,
+    /// Parent node index, or next free node index when `height < 0`.
+    parent: u32,
+    left: u32,
+    right: u32,
+    /// `0` for a live leaf, `> 0` for a live internal node, `-1` for a freed slot.
+    height: i32,
+    /// Current body index in `Bodies::list` (leaves only).
+    user_index: usize,
+    /// Stable body ID for sync validation (leaves only).
+    body_id: u32,
+}
+
+impl BvhNode {
+    #[inline]
+    fn is_leaf(&self) -> bool {
+        self.left == NO_PROXY
+    }
+}
+
 pub struct DynamicBvh {
-    items: Vec<Item>,
-    order: Vec<u32>,
     nodes: Vec<BvhNode>,
+    root: u32,
+    free_list: u32,
+    leaf_count: usize,
+    /// Dense list of live leaf node indices for O(N_leaves) full sweeps and origin shifts.
+    leaves: Vec<u32>,
+    /// Reverse index mapping `node_idx -> slot in leaves` (`NO_PROXY` for non-leaves).
+    leaf_pos: Vec<u32>,
+    stats: BvhStats,
+}
+
+impl Default for DynamicBvh {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl DynamicBvh {
     pub fn new() -> Self {
-        Self::default()
+        Self {
+            nodes: Vec::new(),
+            root: NO_PROXY,
+            free_list: NO_PROXY,
+            leaf_count: 0,
+            leaves: Vec::new(),
+            leaf_pos: Vec::new(),
+            stats: BvhStats::default(),
+        }
     }
 
     #[inline]
     pub fn len(&self) -> usize {
-        self.items.len()
+        self.leaf_count
     }
 
     #[inline]
     pub fn is_empty(&self) -> bool {
-        self.items.is_empty()
+        self.leaf_count == 0
+    }
+
+    #[inline]
+    pub fn stats(&self) -> BvhStats {
+        self.stats
+    }
+
+    #[inline]
+    pub fn reset_stats(&mut self) {
+        self.stats = BvhStats::default();
     }
 
     pub fn clear(&mut self) {
-        self.items.clear();
-        self.order.clear();
         self.nodes.clear();
+        self.root = NO_PROXY;
+        self.free_list = NO_PROXY;
+        self.leaf_count = 0;
+        self.leaves.clear();
+        self.leaf_pos.clear();
     }
 
+    /// Legacy batch insert helper (uses exact tight bounds with zero fat margin for unit-test parity).
     pub fn insert(&mut self, index: usize, aabb: Aabb) {
-        self.items.push(Item { index, aabb });
+        let _ = self.create_proxy_with_margin(index, index as u32, aabb, [0.0; 3], 0.0);
     }
 
-    /// Rebuilds the flat pre-order AABB tree over all inserted items, reusing internal buffers.
-    pub fn rebuild(&mut self) {
-        self.nodes.clear();
-        self.order.clear();
-        let n = self.items.len();
-        if n == 0 {
+    /// No-op for incremental `DynamicBvh` (the tree is always balanced and query-ready on insert).
+    pub fn rebuild(&mut self) {}
+
+    fn alloc_node(&mut self) -> u32 {
+        if self.free_list != NO_PROXY {
+            let idx = self.free_list;
+            self.free_list = self.nodes[idx as usize].parent;
+            self.nodes[idx as usize].parent = NO_PROXY;
+            self.nodes[idx as usize].left = NO_PROXY;
+            self.nodes[idx as usize].right = NO_PROXY;
+            self.nodes[idx as usize].height = 0;
+            idx
+        } else {
+            let idx = self.nodes.len() as u32;
+            let zero = Aabb::new([0.0; 3], [0.0; 3]);
+            self.nodes.push(BvhNode {
+                aabb: zero,
+                tight_aabb: zero,
+                parent: NO_PROXY,
+                left: NO_PROXY,
+                right: NO_PROXY,
+                height: 0,
+                user_index: 0,
+                body_id: 0,
+            });
+            self.leaf_pos.push(NO_PROXY);
+            idx
+        }
+    }
+
+    fn free_node(&mut self, idx: u32) {
+        let n = &mut self.nodes[idx as usize];
+        n.parent = self.free_list;
+        n.left = NO_PROXY;
+        n.right = NO_PROXY;
+        n.height = -1;
+        n.body_id = 0;
+        self.free_list = idx;
+    }
+
+    /// Inserts a body proxy into the tree with fat AABB expansion and returns its stable `proxy_id`.
+    pub fn create_proxy(
+        &mut self,
+        user_index: usize,
+        body_id: u32,
+        tight_aabb: Aabb,
+        displacement: [f32; 3],
+    ) -> u32 {
+        self.create_proxy_with_margin(user_index, body_id, tight_aabb, displacement, BVH_FAT_MARGIN)
+    }
+
+    fn create_proxy_with_margin(
+        &mut self,
+        user_index: usize,
+        body_id: u32,
+        tight_aabb: Aabb,
+        displacement: [f32; 3],
+        margin: f32,
+    ) -> u32 {
+        let proxy = self.alloc_node();
+        let fat = if margin > 0.0 {
+            tight_aabb.fat(margin, displacement, BVH_DISP_PREDICT, BVH_MAX_PREDICT)
+        } else {
+            tight_aabb
+        };
+        let node = &mut self.nodes[proxy as usize];
+        node.aabb = fat;
+        node.tight_aabb = tight_aabb;
+        node.user_index = user_index;
+        node.body_id = body_id;
+        node.height = 0;
+        node.left = NO_PROXY;
+        node.right = NO_PROXY;
+        node.parent = NO_PROXY;
+
+        let slot = self.leaves.len() as u32;
+        self.leaves.push(proxy);
+        self.leaf_pos[proxy as usize] = slot;
+        self.leaf_count += 1;
+
+        self.insert_leaf(proxy);
+        proxy
+    }
+
+    /// Removes `proxy` from the tree in O(log N) and returns its node slots to the free list.
+    pub fn destroy_proxy(&mut self, proxy: u32) {
+        if !self.is_live_leaf(proxy) {
             return;
         }
-        self.order.extend(0..n as u32);
-        let needed = 2 * n - 1;
-        if self.nodes.capacity() < needed {
-            self.nodes.reserve(needed - self.nodes.len());
+        self.remove_leaf(proxy);
+        let pos = self.leaf_pos[proxy as usize];
+        if pos != NO_PROXY {
+            let last_leaf = self.leaves.pop().unwrap();
+            if (pos as usize) < self.leaves.len() {
+                self.leaves[pos as usize] = last_leaf;
+                self.leaf_pos[last_leaf as usize] = pos;
+            }
+            self.leaf_pos[proxy as usize] = NO_PROXY;
         }
-        self.build_range(0, n);
+        self.leaf_count = self.leaf_count.saturating_sub(1);
+        self.free_node(proxy);
     }
 
-    fn build_range(&mut self, start: usize, end: usize) -> usize {
-        let mut bounds = self.items[self.order[start] as usize].aabb;
-        let first_c = bounds.centroid();
-        let (mut cmin, mut cmax) = (first_c, first_c);
-        for &slot in &self.order[start + 1..end] {
-            let aabb = self.items[slot as usize].aabb;
-            bounds = bounds.union(&aabb);
-            let c = aabb.centroid();
-            for a in 0..3 {
-                cmin[a] = cmin[a].min(c[a]);
-                cmax[a] = cmax[a].max(c[a]);
+    /// Incrementally updates a moving body's proxy. Returns `false` in O(1) if `tight_aabb` still
+    /// lies inside the leaf's non-bloated fat AABB; otherwise reinserts the leaf in O(log N).
+    pub fn move_proxy(
+        &mut self,
+        proxy: u32,
+        tight_aabb: Aabb,
+        displacement: [f32; 3],
+    ) -> bool {
+        if !self.is_live_leaf(proxy) {
+            return false;
+        }
+        self.stats.proxy_moves += 1;
+        let node = &mut self.nodes[proxy as usize];
+        node.tight_aabb = tight_aabb;
+        let fat = tight_aabb.fat(BVH_FAT_MARGIN, displacement, BVH_DISP_PREDICT, BVH_MAX_PREDICT);
+        // Fast O(1) path: stay in place while tight bounds remain inside the fat box without excess bloat.
+        if node.aabb.contains(&tight_aabb) {
+            let huge = fat.expand(BVH_FAT_MARGIN * 3.0);
+            if huge.contains(&node.aabb) {
+                return false;
             }
         }
-        let node_idx = self.nodes.len();
-        if end - start == 1 {
-            self.nodes.push(BvhNode {
-                aabb: bounds,
-                right_or_item: self.order[start],
-                is_leaf: 1,
-            });
-            return node_idx;
-        }
-        let ext = [cmax[0] - cmin[0], cmax[1] - cmin[1], cmax[2] - cmin[2]];
-        let axis = if ext[0] >= ext[1] && ext[0] >= ext[2] {
-            0
-        } else if ext[1] >= ext[2] {
-            1
-        } else {
-            2
-        };
-        let mid = start + (end - start) / 2;
-        let items = &self.items;
-        self.order[start..end].select_nth_unstable_by(mid - start, |&a, &b| {
-            let ca = items[a as usize].aabb.min[axis] + items[a as usize].aabb.max[axis];
-            let cb = items[b as usize].aabb.min[axis] + items[b as usize].aabb.max[axis];
-            ca.total_cmp(&cb).then_with(|| a.cmp(&b))
-        });
-        // Reserve internal node slot; left child is placed immediately at `node_idx + 1`.
-        self.nodes.push(BvhNode { aabb: bounds, right_or_item: 0, is_leaf: 0 });
-        self.build_range(start, mid);
-        let right = self.build_range(mid, end);
-        self.nodes[node_idx].right_or_item = right as u32;
-        node_idx
+        self.remove_leaf(proxy);
+        self.nodes[proxy as usize].aabb = fat;
+        self.insert_leaf(proxy);
+        self.stats.leaf_reinsertions += 1;
+        true
     }
 
-    pub fn query_pairs(&self, out: &mut Vec<(usize, usize)>) {
-        out.clear();
-        if self.items.len() < 2 {
+    #[inline]
+    pub fn is_live_leaf(&self, proxy: u32) -> bool {
+        (proxy as usize) < self.nodes.len() && self.nodes[proxy as usize].height == 0 && self.nodes[proxy as usize].is_leaf()
+    }
+
+    #[inline]
+    pub fn leaf_body_id(&self, proxy: u32) -> Option<u32> {
+        self.is_live_leaf(proxy).then(|| self.nodes[proxy as usize].body_id)
+    }
+
+    #[inline]
+    pub fn leaf_tight_aabb(&self, proxy: u32) -> Option<Aabb> {
+        self.is_live_leaf(proxy).then(|| self.nodes[proxy as usize].tight_aabb)
+    }
+
+    #[inline]
+    pub fn update_user_index(&mut self, proxy: u32, user_index: usize) {
+        if self.is_live_leaf(proxy) {
+            self.nodes[proxy as usize].user_index = user_index;
+        }
+    }
+
+    /// Shifts every live node in-place along X and Z (used by `Bodies::recentre_on` without rebuilding).
+    pub fn shift_xz(&mut self, dx: f32, dz: f32) {
+        if dx == 0.0 && dz == 0.0 {
             return;
         }
-        if self.nodes.is_empty() {
-            for i in 0..self.items.len() {
-                for j in i + 1..self.items.len() {
-                    if self.items[i].aabb.intersects(&self.items[j].aabb) {
-                        let (a, b) = (self.items[i].index, self.items[j].index);
-                        out.push(if a < b { (a, b) } else { (b, a) });
-                    }
+        for node in &mut self.nodes {
+            if node.height >= 0 {
+                node.aabb.shift_xz(dx, dz);
+                if node.is_leaf() {
+                    node.tight_aabb.shift_xz(dx, dz);
                 }
             }
-            out.sort_unstable();
-            out.dedup();
+        }
+    }
+
+    fn insert_leaf(&mut self, leaf: u32) {
+        if self.root == NO_PROXY {
+            self.root = leaf;
+            self.nodes[leaf as usize].parent = NO_PROXY;
             return;
         }
-        let mut stack = [0usize; 64];
-        for slot in 0..self.items.len() {
-            let a = self.items[slot];
-            if !self.nodes[0].aabb.intersects(&a.aabb) {
+        let leaf_aabb = self.nodes[leaf as usize].aabb;
+        // Greedy SAH best-sibling search.
+        let mut index = self.root;
+        while !self.nodes[index as usize].is_leaf() {
+            let n = self.nodes[index as usize];
+            let area = n.aabb.surface_area();
+            let combined_area = n.aabb.union(&leaf_aabb).surface_area();
+            let cost = 2.0 * combined_area;
+            let inheritance_cost = 2.0 * (combined_area - area);
+
+            let left = n.left;
+            let right = n.right;
+            let cost_left = {
+                let ln = &self.nodes[left as usize];
+                let a = leaf_aabb.union(&ln.aabb).surface_area();
+                if ln.is_leaf() {
+                    a + inheritance_cost
+                } else {
+                    (a - ln.aabb.surface_area()) + inheritance_cost
+                }
+            };
+            let cost_right = {
+                let rn = &self.nodes[right as usize];
+                let a = leaf_aabb.union(&rn.aabb).surface_area();
+                if rn.is_leaf() {
+                    a + inheritance_cost
+                } else {
+                    (a - rn.aabb.surface_area()) + inheritance_cost
+                }
+            };
+
+            if cost < cost_left && cost < cost_right {
+                break;
+            }
+            index = if cost_left < cost_right { left } else { right };
+        }
+
+        let sibling = index;
+        let old_parent = self.nodes[sibling as usize].parent;
+        let new_parent = self.alloc_node();
+        self.nodes[new_parent as usize].parent = old_parent;
+        self.nodes[new_parent as usize].aabb = leaf_aabb.union(&self.nodes[sibling as usize].aabb);
+        self.nodes[new_parent as usize].height = self.nodes[sibling as usize].height + 1;
+        self.nodes[new_parent as usize].left = sibling;
+        self.nodes[new_parent as usize].right = leaf;
+        self.nodes[sibling as usize].parent = new_parent;
+        self.nodes[leaf as usize].parent = new_parent;
+
+        if old_parent != NO_PROXY {
+            if self.nodes[old_parent as usize].left == sibling {
+                self.nodes[old_parent as usize].left = new_parent;
+            } else {
+                self.nodes[old_parent as usize].right = new_parent;
+            }
+        } else {
+            self.root = new_parent;
+        }
+
+        self.refit_ancestors(self.nodes[leaf as usize].parent);
+    }
+
+    fn remove_leaf(&mut self, leaf: u32) {
+        if leaf == self.root {
+            self.root = NO_PROXY;
+            return;
+        }
+        let parent = self.nodes[leaf as usize].parent;
+        let grand_parent = self.nodes[parent as usize].parent;
+        let sibling = if self.nodes[parent as usize].left == leaf {
+            self.nodes[parent as usize].right
+        } else {
+            self.nodes[parent as usize].left
+        };
+
+        if grand_parent != NO_PROXY {
+            if self.nodes[grand_parent as usize].left == parent {
+                self.nodes[grand_parent as usize].left = sibling;
+            } else {
+                self.nodes[grand_parent as usize].right = sibling;
+            }
+            self.nodes[sibling as usize].parent = grand_parent;
+            self.free_node(parent);
+            self.refit_ancestors(grand_parent);
+        } else {
+            self.root = sibling;
+            self.nodes[sibling as usize].parent = NO_PROXY;
+            self.free_node(parent);
+        }
+        self.nodes[leaf as usize].parent = NO_PROXY;
+    }
+
+    fn refit_ancestors(&mut self, mut index: u32) {
+        while index != NO_PROXY {
+            index = self.balance(index);
+            let left = self.nodes[index as usize].left;
+            let right = self.nodes[index as usize].right;
+            self.nodes[index as usize].height =
+                1 + self.nodes[left as usize].height.max(self.nodes[right as usize].height);
+            self.nodes[index as usize].aabb =
+                self.nodes[left as usize].aabb.union(&self.nodes[right as usize].aabb);
+            index = self.nodes[index as usize].parent;
+        }
+    }
+
+    /// Performs an AVL-style left or right rotation if `i_a` is height-imbalanced by > 1.
+    fn balance(&mut self, i_a: u32) -> u32 {
+        let a = self.nodes[i_a as usize];
+        if a.is_leaf() || a.height < 2 {
+            return i_a;
+        }
+        let i_b = a.left;
+        let i_c = a.right;
+        let b = self.nodes[i_b as usize];
+        let c = self.nodes[i_c as usize];
+        let balance = c.height - b.height;
+
+        if balance > 1 {
+            // Rotate C up.
+            let i_f = c.left;
+            let i_g = c.right;
+            let f = self.nodes[i_f as usize];
+            let g = self.nodes[i_g as usize];
+
+            self.nodes[i_c as usize].left = i_a;
+            self.nodes[i_c as usize].parent = a.parent;
+            self.nodes[i_a as usize].parent = i_c;
+
+            if a.parent != NO_PROXY {
+                if self.nodes[a.parent as usize].left == i_a {
+                    self.nodes[a.parent as usize].left = i_c;
+                } else {
+                    self.nodes[a.parent as usize].right = i_c;
+                }
+            } else {
+                self.root = i_c;
+            }
+
+            if f.height > g.height {
+                self.nodes[i_c as usize].right = i_f;
+                self.nodes[i_a as usize].right = i_g;
+                self.nodes[i_g as usize].parent = i_a;
+                self.nodes[i_a as usize].aabb = b.aabb.union(&g.aabb);
+                self.nodes[i_c as usize].aabb = self.nodes[i_a as usize].aabb.union(&f.aabb);
+                self.nodes[i_a as usize].height = 1 + b.height.max(g.height);
+                self.nodes[i_c as usize].height = 1 + self.nodes[i_a as usize].height.max(f.height);
+            } else {
+                self.nodes[i_c as usize].right = i_g;
+                self.nodes[i_a as usize].right = i_f;
+                self.nodes[i_f as usize].parent = i_a;
+                self.nodes[i_a as usize].aabb = b.aabb.union(&f.aabb);
+                self.nodes[i_c as usize].aabb = self.nodes[i_a as usize].aabb.union(&g.aabb);
+                self.nodes[i_a as usize].height = 1 + b.height.max(f.height);
+                self.nodes[i_c as usize].height = 1 + self.nodes[i_a as usize].height.max(g.height);
+            }
+            self.stats.tree_rotations += 1;
+            return i_c;
+        }
+
+        if balance < -1 {
+            // Rotate B up.
+            let i_d = b.left;
+            let i_e = b.right;
+            let d = self.nodes[i_d as usize];
+            let e = self.nodes[i_e as usize];
+
+            self.nodes[i_b as usize].left = i_a;
+            self.nodes[i_b as usize].parent = a.parent;
+            self.nodes[i_a as usize].parent = i_b;
+
+            if a.parent != NO_PROXY {
+                if self.nodes[a.parent as usize].left == i_a {
+                    self.nodes[a.parent as usize].left = i_b;
+                } else {
+                    self.nodes[a.parent as usize].right = i_b;
+                }
+            } else {
+                self.root = i_b;
+            }
+
+            if d.height > e.height {
+                self.nodes[i_b as usize].right = i_d;
+                self.nodes[i_a as usize].left = i_e;
+                self.nodes[i_e as usize].parent = i_a;
+                self.nodes[i_a as usize].aabb = c.aabb.union(&e.aabb);
+                self.nodes[i_b as usize].aabb = self.nodes[i_a as usize].aabb.union(&d.aabb);
+                self.nodes[i_a as usize].height = 1 + c.height.max(e.height);
+                self.nodes[i_b as usize].height = 1 + self.nodes[i_a as usize].height.max(d.height);
+            } else {
+                self.nodes[i_b as usize].right = i_e;
+                self.nodes[i_a as usize].left = i_d;
+                self.nodes[i_d as usize].parent = i_a;
+                self.nodes[i_a as usize].aabb = c.aabb.union(&d.aabb);
+                self.nodes[i_b as usize].aabb = self.nodes[i_a as usize].aabb.union(&e.aabb);
+                self.nodes[i_a as usize].height = 1 + c.height.max(d.height);
+                self.nodes[i_b as usize].height = 1 + self.nodes[i_a as usize].height.max(e.height);
+            }
+            self.stats.tree_rotations += 1;
+            return i_b;
+        }
+
+        i_a
+    }
+
+    /// Queries overlapping pairs ONLY for the supplied active `(body_index, query_aabb)` entries.
+    /// Sleeping bodies never enter `queries` and pay zero broadphase cost; active bodies still find
+    /// any sleeping body they overlap so wake cascades trigger immediately (#1496).
+    pub fn query_active_pairs(
+        &mut self,
+        queries: &[(usize, Aabb)],
+        out: &mut Vec<(usize, usize)>,
+    ) {
+        out.clear();
+        if self.root == NO_PROXY || self.leaf_count < 2 || queries.is_empty() {
+            return;
+        }
+        self.stats.active_queries += queries.len() as u64;
+        let mut stack = [0u32; 128];
+        let mut overflow: Vec<u32> = Vec::new();
+        for &(body_idx, qaabb) in queries {
+            if !self.nodes[self.root as usize].aabb.intersects(&qaabb) {
                 continue;
             }
             let mut sp = 1usize;
-            stack[0] = 0;
-            while sp > 0 {
-                sp -= 1;
-                let idx = stack[sp];
-                let node = self.nodes[idx];
-                if node.is_leaf != 0 {
-                    let other_slot = node.right_or_item as usize;
-                    if other_slot > slot {
-                        let b = self.items[other_slot];
-                        if a.aabb.intersects(&b.aabb) {
-                            out.push(if a.index < b.index {
-                                (a.index, b.index)
-                            } else {
-                                (b.index, a.index)
-                            });
-                        }
+            stack[0] = self.root;
+            while sp > 0 || !overflow.is_empty() {
+                let idx = if let Some(v) = overflow.pop() {
+                    v
+                } else {
+                    sp -= 1;
+                    stack[sp]
+                };
+                let node = self.nodes[idx as usize];
+                if node.is_leaf() {
+                    let other = node.user_index;
+                    if other != body_idx {
+                        out.push(if body_idx < other {
+                            (body_idx, other)
+                        } else {
+                            (other, body_idx)
+                        });
                     }
                 } else {
-                    let left = idx + 1;
-                    let right = node.right_or_item as usize;
-                    if self.nodes[right].aabb.intersects(&a.aabb) && sp < stack.len() {
-                        stack[sp] = right;
-                        sp += 1;
+                    let right = node.right;
+                    let left = node.left;
+                    if self.nodes[right as usize].aabb.intersects(&qaabb) {
+                        if sp < stack.len() {
+                            stack[sp] = right;
+                            sp += 1;
+                        } else {
+                            overflow.push(right);
+                        }
                     }
-                    if self.nodes[left].aabb.intersects(&a.aabb) && sp < stack.len() {
-                        stack[sp] = left;
-                        sp += 1;
+                    if self.nodes[left as usize].aabb.intersects(&qaabb) {
+                        if sp < stack.len() {
+                            stack[sp] = left;
+                            sp += 1;
+                        } else {
+                            overflow.push(left);
+                        }
+                    }
+                }
+            }
+        }
+        out.sort_unstable();
+        out.dedup();
+    }
+
+    /// Emits all overlapping tight-AABB `(i, j)` pairs (`i < j`), sorted and deduplicated.
+    pub fn query_pairs(&self, out: &mut Vec<(usize, usize)>) {
+        out.clear();
+        if self.root == NO_PROXY || self.leaf_count < 2 {
+            return;
+        }
+        let mut stack = [0u32; 128];
+        let mut overflow: Vec<u32> = Vec::new();
+        for &leaf in &self.leaves {
+            let a = self.nodes[leaf as usize];
+            if !self.nodes[self.root as usize].aabb.intersects(&a.tight_aabb) {
+                continue;
+            }
+            let mut sp = 1usize;
+            stack[0] = self.root;
+            while sp > 0 || !overflow.is_empty() {
+                let idx = if let Some(v) = overflow.pop() {
+                    v
+                } else {
+                    sp -= 1;
+                    stack[sp]
+                };
+                let node = self.nodes[idx as usize];
+                if node.is_leaf() {
+                    if idx > leaf && a.tight_aabb.intersects(&node.tight_aabb) {
+                        out.push(if a.user_index < node.user_index {
+                            (a.user_index, node.user_index)
+                        } else {
+                            (node.user_index, a.user_index)
+                        });
+                    }
+                } else {
+                    let right = node.right;
+                    let left = node.left;
+                    if self.nodes[right as usize].aabb.intersects(&a.tight_aabb) {
+                        if sp < stack.len() {
+                            stack[sp] = right;
+                            sp += 1;
+                        } else {
+                            overflow.push(right);
+                        }
+                    }
+                    if self.nodes[left as usize].aabb.intersects(&a.tight_aabb) {
+                        if sp < stack.len() {
+                            stack[sp] = left;
+                            sp += 1;
+                        } else {
+                            overflow.push(left);
+                        }
                     }
                 }
             }
@@ -669,41 +1164,46 @@ impl DynamicBvh {
 
     pub fn query_aabb(&self, aabb: Aabb, out: &mut Vec<usize>) {
         out.clear();
-        if self.items.is_empty() {
+        if self.root == NO_PROXY || self.leaf_count == 0 {
             return;
         }
-        if self.nodes.is_empty() {
-            for item in &self.items {
-                if item.aabb.intersects(&aabb) {
-                    out.push(item.index);
-                }
-            }
-            out.sort_unstable();
-            out.dedup();
+        if !self.nodes[self.root as usize].aabb.intersects(&aabb) {
             return;
         }
-        if !self.nodes[0].aabb.intersects(&aabb) {
-            return;
-        }
-        let mut stack = [0usize; 64];
+        let mut stack = [0u32; 128];
+        let mut overflow: Vec<u32> = Vec::new();
         let mut sp = 1usize;
-        stack[0] = 0;
-        while sp > 0 {
-            sp -= 1;
-            let idx = stack[sp];
-            let node = self.nodes[idx];
-            if node.is_leaf != 0 {
-                out.push(self.items[node.right_or_item as usize].index);
+        stack[0] = self.root;
+        while sp > 0 || !overflow.is_empty() {
+            let idx = if let Some(v) = overflow.pop() {
+                v
             } else {
-                let left = idx + 1;
-                let right = node.right_or_item as usize;
-                if self.nodes[right].aabb.intersects(&aabb) && sp < stack.len() {
-                    stack[sp] = right;
-                    sp += 1;
+                sp -= 1;
+                stack[sp]
+            };
+            let node = self.nodes[idx as usize];
+            if node.is_leaf() {
+                if node.tight_aabb.intersects(&aabb) {
+                    out.push(node.user_index);
                 }
-                if self.nodes[left].aabb.intersects(&aabb) && sp < stack.len() {
-                    stack[sp] = left;
-                    sp += 1;
+            } else {
+                let right = node.right;
+                let left = node.left;
+                if self.nodes[right as usize].aabb.intersects(&aabb) {
+                    if sp < stack.len() {
+                        stack[sp] = right;
+                        sp += 1;
+                    } else {
+                        overflow.push(right);
+                    }
+                }
+                if self.nodes[left as usize].aabb.intersects(&aabb) {
+                    if sp < stack.len() {
+                        stack[sp] = left;
+                        sp += 1;
+                    } else {
+                        overflow.push(left);
+                    }
                 }
             }
         }
@@ -713,45 +1213,46 @@ impl DynamicBvh {
 
     pub fn raycast(&self, origin: [f32; 3], inv_dir: [f32; 3], max_t: f32, out: &mut Vec<usize>) {
         out.clear();
-        if self.items.is_empty() || max_t < 0.0 {
+        if self.root == NO_PROXY || self.leaf_count == 0 || max_t < 0.0 {
             return;
         }
-        if self.nodes.is_empty() {
-            for item in &self.items {
-                if item.aabb.ray_hit(origin, inv_dir, max_t).is_some() {
-                    out.push(item.index);
-                }
-            }
-            out.sort_unstable();
-            out.dedup();
+        if self.nodes[self.root as usize].aabb.ray_hit(origin, inv_dir, max_t).is_none() {
             return;
         }
-        if self.nodes[0].aabb.ray_hit(origin, inv_dir, max_t).is_none() {
-            return;
-        }
-        let mut stack = [0usize; 64];
+        let mut stack = [0u32; 128];
+        let mut overflow: Vec<u32> = Vec::new();
         let mut sp = 1usize;
-        stack[0] = 0;
-        while sp > 0 {
-            sp -= 1;
-            let idx = stack[sp];
-            let node = self.nodes[idx];
-            if node.is_leaf != 0 {
-                out.push(self.items[node.right_or_item as usize].index);
+        stack[0] = self.root;
+        while sp > 0 || !overflow.is_empty() {
+            let idx = if let Some(v) = overflow.pop() {
+                v
             } else {
-                let left = idx + 1;
-                let right = node.right_or_item as usize;
-                if self.nodes[right].aabb.ray_hit(origin, inv_dir, max_t).is_some()
-                    && sp < stack.len()
-                {
-                    stack[sp] = right;
-                    sp += 1;
+                sp -= 1;
+                stack[sp]
+            };
+            let node = self.nodes[idx as usize];
+            if node.is_leaf() {
+                if node.tight_aabb.ray_hit(origin, inv_dir, max_t).is_some() {
+                    out.push(node.user_index);
                 }
-                if self.nodes[left].aabb.ray_hit(origin, inv_dir, max_t).is_some()
-                    && sp < stack.len()
-                {
-                    stack[sp] = left;
-                    sp += 1;
+            } else {
+                let right = node.right;
+                let left = node.left;
+                if self.nodes[right as usize].aabb.ray_hit(origin, inv_dir, max_t).is_some() {
+                    if sp < stack.len() {
+                        stack[sp] = right;
+                        sp += 1;
+                    } else {
+                        overflow.push(right);
+                    }
+                }
+                if self.nodes[left as usize].aabb.ray_hit(origin, inv_dir, max_t).is_some() {
+                    if sp < stack.len() {
+                        stack[sp] = left;
+                        sp += 1;
+                    } else {
+                        overflow.push(left);
+                    }
                 }
             }
         }
@@ -760,8 +1261,9 @@ impl DynamicBvh {
     }
 }
 
-/// Combined broadphase owning a `SpatialHash` (fast O(N) substep pair queries & local AABB queries)
-/// and a `DynamicBvh` (O(log N) unbounded raycasts and wide AABB queries).
+/// Combined broadphase owning an incremental `DynamicBvh` (primary broadphase for active pair queries,
+/// O(log N) AABB queries, and unbounded raycasts with zero cost for sleeping bodies, #1496) alongside
+/// `SpatialHash` (retained for legacy batch callers and parity benchmarks).
 #[derive(Default)]
 pub struct Broadphase {
     pub hash: SpatialHash,
@@ -779,28 +1281,33 @@ impl Broadphase {
 
     #[inline]
     pub fn len(&self) -> usize {
-        self.hash.len()
+        if self.bvh_behind {
+            self.hash.len()
+        } else {
+            self.bvh.len()
+        }
     }
 
     #[inline]
     pub fn is_empty(&self) -> bool {
-        self.hash.is_empty()
+        self.len() == 0
     }
 
     pub fn clear(&mut self) {
         self.hash.clear();
         self.bvh.clear();
-        self.bvh_ready = false;
+        self.bvh_ready = true;
         self.bvh_behind = false;
     }
 
     pub fn insert(&mut self, index: usize, aabb: Aabb) {
         self.hash.insert(index, aabb);
         self.bvh.insert(index, aabb);
-        self.bvh_ready = false;
+        self.bvh_ready = true;
+        self.bvh_behind = false;
     }
 
-    /// Populates only the spatial hash (fast path for 120 Hz physics substeps).
+    /// Populates only the spatial hash (legacy batch path).
     pub fn clear_hash_only(&mut self) {
         self.hash.clear();
         self.bvh_ready = false;
@@ -821,34 +1328,41 @@ impl Broadphase {
         self.hash.rebuild();
     }
 
-    /// Rebuilds both the spatial hash (if needed) and the flat BVH. After `clear_hash_only` the tree is filled from
-    /// the hash first: built from what it still held, it answered rays with where things had been.
+    /// Rebuilds the BVH from the hash if `clear_hash_only`/`insert_hash_only` was used; otherwise
+    /// the incremental `DynamicBvh` is already current.
     pub fn rebuild(&mut self) {
-        self.hash.rebuild();
         if self.bvh_behind {
+            self.hash.rebuild();
             self.bvh.clear();
             for item in &self.hash.items {
                 self.bvh.insert(item.index, item.aabb);
             }
             self.bvh_behind = false;
         }
-        self.bvh.rebuild();
         self.bvh_ready = true;
     }
 
     #[inline]
     pub fn query_pairs(&self, out: &mut Vec<(usize, usize)>) {
-        self.hash.query_pairs(out);
+        if self.bvh_behind {
+            self.hash.query_pairs(out);
+        } else {
+            self.bvh.query_pairs(out);
+        }
     }
 
     #[inline]
     pub fn query_aabb(&self, aabb: Aabb, out: &mut Vec<usize>) {
-        self.hash.query_aabb(aabb, out);
+        if self.bvh_behind {
+            self.hash.query_aabb(aabb, out);
+        } else {
+            self.bvh.query_aabb(aabb, out);
+        }
     }
 
     #[inline]
     pub fn raycast(&self, origin: [f32; 3], inv_dir: [f32; 3], max_t: f32, out: &mut Vec<usize>) {
-        if self.bvh_ready {
+        if self.bvh_ready && !self.bvh_behind {
             self.bvh.raycast(origin, inv_dir, max_t, out);
         } else {
             self.hash.raycast(origin, inv_dir, max_t, out);
