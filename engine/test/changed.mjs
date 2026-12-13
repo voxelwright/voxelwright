@@ -72,7 +72,7 @@ export const RULES = [
   [/^engine\/studio\//, 'the in-game T3 Studio Bridge & Game-Use MCP server', ['studio', 'build-server-regressions', 'asset-workbench', 'buffer-qa']],
   [/^engine\/(podium\/|page\/podium(-ui)?\.ts$)/, 'the hosted Car Podium (voxels.world/studio)', ['types', 'podium']],
   [/^engine\/page\/workbench(-vehicle|-camera)?\.ts$/, 'generalized Asset Workbench & vehicle adapter', ['types', 'asset-workbench', 'studio', 'workbench-determinism']],
-  [/^engine\/page\/runtime\//, 'the standalone App/Input/Pause HSM and monotonic SimClock (#1493)', ['types', 'runtime-hsm-clock', 'app-shell', 'input-stack', ...REALM]],
+  [/^engine\/page\/runtime\//, 'the standalone App/Input/Pause HSM, SimClock, PlaceManifest and createEngine runtime (#1493, #1506)', ['types', 'runtime-hsm-clock', 'place-manifest', 'create-engine', 'app-shell', 'input-stack', ...REALM]],
   [/^engine\/page\/(app-shell|key-gate|studio-modes)\.ts$/, 'the Game ↔ Studio app shell (#1367), live Studio modes and key gate', ['types', 'app-shell', 'runtime-hsm-clock', 'settings-craft']],
   [/^engine\/page\/studio\//, 'the in-game T3 Studio client runtime & IDE', ['types', 'studio', 'asset-workbench']],
   [/^engine\/rules\//, 'world rules and NPC simulation logic', ['world-pillars', 'whole', 'ghost', 'sees', 'brings', 'tough', 'course', 'rules', 'host-timing', 'blows-swap', 'able', 'mind', 'keys', 'sculpt-cars', 'ai-statetree', 'living-city-hybrid', 'witness-dispatch', 'world-living-city', 'sf-residents', 'social-ui', 'server-security', 'shared']],

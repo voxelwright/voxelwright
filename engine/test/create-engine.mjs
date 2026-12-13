@@ -1,0 +1,560 @@
+// Automated verification for Wave 3A (#1506):
+//   - `createEngine(config)` + `engine.use(...)` plugin lifecycle (`engine/page/runtime/create-engine.ts`):
+//     topological + priority plugin ordering, reverse teardown, async boot rollback, mid-boot teardown,
+//     AppHsm pause/modal/opaque/suspended integration, SimClock fixed-timestep accumulator & slow-mo,
+//     pluggable weather adapter resolution, scheduler auto-suspend/resume, and barrel exports (`index.ts`).
+//
+//   node engine/test/create-engine.mjs
+
+import assert from 'node:assert/strict'
+import {
+  ACTIVITY_PRESETS,
+  PLACE_MANIFEST_SCHEMA_VERSION,
+  PlaceManifestError,
+  createAppHsm,
+  createEngine,
+  createSimClock,
+  createWeatherAdapterRegistry,
+  getActiveAppHsm,
+  getActiveSimClock,
+  setActiveAppHsm,
+  setActiveSimClock,
+} from '../page/runtime/index.ts'
+
+const failures = []
+let checks = 0
+const check = async (what, fn) => {
+  checks++
+  try {
+    await fn()
+    console.log(`  ok   ${what}`)
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err)
+    console.log(`  FAIL ${what}: ${msg}`)
+    failures.push(what)
+  }
+}
+
+function makePlace(overrides = {}) {
+  return {
+    schemaVersion: PLACE_MANIFEST_SCHEMA_VERSION,
+    id: 'test-corridor',
+    name: 'Test Corridor',
+    shape: 'corridor',
+    corridor: {
+      centerline: [[0, 0], [1000, 0]],
+      playableHalfWidthM: 120,
+      vistaRadiusM: 10_000,
+    },
+    origin: {
+      local: [0, 0, 0],
+      geo: { lat: 47.3769, lon: 8.5417, elevationM: 408 },
+      projection: { kind: 'local-tangent', datum: 'WGS84' },
+      cellSizeM: 0.1,
+    },
+    timezone: 'Europe/Zurich',
+    weather: { kind: 'static', condition: 'clear', hour: 11 },
+    drivingSide: 'right',
+    speedUnit: 'kmh',
+    naturalBiome: 'alpine-valley',
+    builtBiome: 'alpine-town',
+    activityProfile: { ...ACTIVITY_PRESETS.town, loops: [...ACTIVITY_PRESETS.town.loops] },
+    packs: {
+      world: { uri: 'packs/world.bin' },
+    },
+    ...overrides,
+  }
+}
+
+function makeMockScheduler() {
+  let nextId = 1
+  let now = 0
+  const pending = new Map()
+  return {
+    scheduler: {
+      requestFrame(cb) {
+        const id = nextId++
+        pending.set(id, cb)
+        return id
+      },
+      cancelFrame(handle) {
+        pending.delete(handle)
+      },
+      nowMs: () => now,
+    },
+    get pendingCount() {
+      return pending.size
+    },
+    stepMs(deltaMs) {
+      now += deltaMs
+      const entries = [...pending.entries()]
+      pending.clear()
+      for (const [, cb] of entries) cb(now)
+    },
+  }
+}
+
+await check('executes boot -> fixedUpdate -> frame -> render -> teardown in deterministic topological + priority order', async () => {
+  const events = []
+  const engine = createEngine({
+    place: makePlace(),
+    hsm: { host: null, attach: false },
+    fixedDt: 0.02,
+    services: { label: 'typed-svc' },
+  })
+
+  // `render-ui` has lower `order` (-10) than `world` (10), but explicitly requires `world`:
+  // topological sort must boot `world` before `render-ui`, and tear down in exact reverse order.
+  const chained = engine
+    .use({
+      id: 'render-ui',
+      order: -10,
+      requires: ['world'],
+      boot: (ctx) => {
+        assert.equal(ctx.services.label, 'typed-svc')
+        assert.equal(ctx.place?.id, 'test-corridor')
+        events.push('boot:render-ui')
+      },
+      fixedUpdate: (_ctx, s) => events.push(`fixed:render-ui:${s.stepIndex}/${s.stepCount}`),
+      frame: (_ctx, f) => events.push(`frame:render-ui:${f.frameIndex}`),
+      render: (_ctx, r) => events.push(`render:render-ui:${r.frameIndex}`),
+      teardown: () => { events.push('teardown:render-ui') },
+    })
+    .use({
+      id: 'input',
+      order: -20,
+      boot: () => { events.push('boot:input') },
+      fixedUpdate: (_ctx, s) => events.push(`fixed:input:${s.stepIndex}/${s.stepCount}`),
+      frame: (_ctx, f) => events.push(`frame:input:${f.frameIndex}`),
+      render: (_ctx, r) => events.push(`render:input:${r.frameIndex}`),
+      teardown: () => { events.push('teardown:input') },
+    })
+    .use({
+      id: 'world',
+      order: 10,
+      boot: async () => {
+        await Promise.resolve()
+        events.push('boot:world')
+      },
+      fixedUpdate: (_ctx, s) => events.push(`fixed:world:${s.stepIndex}/${s.stepCount}`),
+      frame: (_ctx, f) => events.push(`frame:world:${f.frameIndex}`),
+      render: (_ctx, r) => events.push(`render:world:${r.frameIndex}`),
+      teardown: async () => {
+        await Promise.resolve()
+        events.push('teardown:world')
+      },
+    })
+
+  assert.equal(chained, engine)
+  assert.equal(engine.state, 'idle')
+  assert.equal(engine.hasPlugin('world'), true)
+  assert.equal(engine.hasPlugin('missing'), false)
+
+  await engine.boot()
+  assert.equal(engine.state, 'running')
+
+  const res = engine.tick(0.04) // exactly 2 fixed steps of 0.02 s
+  assert.equal(res.executed, true)
+  assert.equal(res.fixedSteps, 2)
+  assert.equal(res.rendered, true)
+  assert.equal(res.frameIndex, 1)
+
+  await engine.teardown()
+  assert.equal(engine.state, 'stopped')
+
+  // Expected topological + order sequence: input (-20), world (10), render-ui (requires world)
+  assert.deepEqual(events, [
+    'boot:input',
+    'boot:world',
+    'boot:render-ui',
+    'fixed:input:0/2',
+    'fixed:world:0/2',
+    'fixed:render-ui:0/2',
+    'fixed:input:1/2',
+    'fixed:world:1/2',
+    'fixed:render-ui:1/2',
+    'frame:input:1',
+    'frame:world:1',
+    'frame:render-ui:1',
+    'render:input:1',
+    'render:world:1',
+    'render:render-ui:1',
+    'teardown:render-ui',
+    'teardown:world',
+    'teardown:input',
+  ])
+})
+
+await check('supports place-free sandbox engines and resolves static/custom/explicit weather adapters', async () => {
+  // Place-free (Canary 1 sandbox pattern)
+  const sandbox = createEngine({ hsm: { host: null, attach: false } })
+  assert.equal(sandbox.place, null)
+  assert.equal(sandbox.weather, null)
+  await sandbox.boot()
+  assert.equal(sandbox.tick(0.016).executed, true)
+  await sandbox.teardown()
+
+  // Static weather auto-resolved from PlaceManifest
+  const staticEngine = createEngine({
+    place: makePlace({ weather: { kind: 'static', condition: 'snow', temperatureC: -3 } }),
+    hsm: { host: null, attach: false },
+  })
+  assert.ok(staticEngine.weather)
+  const obs1 = await staticEngine.weather.fetch({
+    placeId: 'test-corridor',
+    lat: 47.37,
+    lon: 8.54,
+    timezone: 'Europe/Zurich',
+    nowMs: 1000,
+  })
+  assert.equal(obs1.condition, 'snow')
+  assert.equal(obs1.temperatureC, -3)
+  await staticEngine.teardown()
+
+  // Custom weather resolved from WeatherAdapterRegistry
+  const customAdapter = {
+    id: 'met-office',
+    async fetch(q) {
+      return { condition: 'rain', observedAtMs: q.nowMs, source: 'met-office' }
+    },
+  }
+  const registry = createWeatherAdapterRegistry([customAdapter])
+  const customEngine = createEngine({
+    place: makePlace({ weather: { kind: 'custom', adapterId: 'met-office', fallback: 'overcast' } }),
+    weatherRegistry: registry,
+    hsm: { host: null, attach: false },
+  })
+  assert.equal(customEngine.weather, customAdapter)
+  await customEngine.teardown()
+
+  // Missing custom adapter in explicit registry throws immediately
+  assert.throws(
+    () => createEngine({
+      place: makePlace({ weather: { kind: 'custom', adapterId: 'unknown-provider', fallback: 'clear' } }),
+      weatherRegistry: registry,
+      hsm: { host: null, attach: false },
+    }),
+    /unknown-provider/,
+  )
+})
+
+await check('rejects invalid engine config, bad plugin specs, duplicate/post-boot use, missing deps, and cycles', async () => {
+  assert.throws(() => createEngine({ place: { invalid: true } }), PlaceManifestError)
+  assert.throws(() => createEngine({ fixedDt: 0 }), /fixedDt/)
+  assert.throws(() => createEngine({ fixedDt: Number.NaN }), /fixedDt/)
+  assert.throws(() => createEngine({ maxFixedSubsteps: 0 }), /maxFixedSubsteps/)
+  assert.throws(() => createEngine({ maxFixedSubsteps: 1.5 }), /maxFixedSubsteps/)
+
+  const e1 = createEngine({ hsm: { host: null, attach: false } })
+  assert.throws(() => e1.use({ id: '' }), /non-empty/)
+  assert.throws(() => e1.use({ id: 'a', order: Number.NaN }), /finite/)
+  assert.throws(() => e1.use({ id: 'self', requires: ['self'] }), /require itself/)
+  e1.use({ id: 'dup' })
+  assert.throws(() => e1.use({ id: 'dup' }), /duplicate/)
+  assert.throws(() => e1.tick(0.016), /state "running"/)
+  await e1.boot()
+  assert.throws(() => e1.use({ id: 'late' }), /state is "running"/)
+  await assert.rejects(() => e1.boot(), /state "running"/)
+  await e1.teardown()
+
+  // Missing dependency
+  const eMissing = createEngine({ hsm: { host: null, attach: false } })
+  eMissing.use({ id: 'needs-physics', requires: ['physics'] })
+  await assert.rejects(() => eMissing.boot(), /missing plugin "physics"/)
+  assert.equal(eMissing.state, 'failed')
+
+  // Circular dependency
+  const eCycle = createEngine({ hsm: { host: null, attach: false } })
+  eCycle.use({ id: 'alpha', requires: ['beta'] }).use({ id: 'beta', requires: ['alpha'] })
+  await assert.rejects(() => eCycle.boot(), /circular plugin dependency/)
+  assert.equal(eCycle.state, 'failed')
+})
+
+await check('rolls back already-booted plugins in reverse order when async boot fails or teardown interrupts boot', async () => {
+  const log = []
+  const engine = createEngine({ hsm: { host: null, attach: false } })
+  engine
+    .use({
+      id: 'first',
+      boot: () => { log.push('boot:first') },
+      teardown: () => { log.push('teardown:first') },
+    })
+    .use({
+      id: 'second',
+      boot: async () => {
+        await Promise.resolve()
+        log.push('boot:second')
+      },
+      teardown: () => { log.push('teardown:second') },
+    })
+    .use({
+      id: 'third',
+      boot: async () => {
+        await Promise.resolve()
+        log.push('boot:third:throw')
+        throw new Error('third boom')
+      },
+      teardown: () => { log.push('teardown:third') },
+    })
+
+  await assert.rejects(() => engine.boot(), /third boom/)
+  assert.equal(engine.state, 'failed')
+  assert.deepEqual(log, ['boot:first', 'boot:second', 'boot:third:throw', 'teardown:second', 'teardown:first'])
+
+  // Mid-boot teardown cancels remaining plugins and tears down already-booted plugins
+  const midLog = []
+  let releaseSecond
+  const secondGate = new Promise((resolve) => { releaseSecond = resolve })
+  const e2 = createEngine({ hsm: { host: null, attach: false } })
+  e2.use({
+    id: 'one',
+    boot: () => { midLog.push('boot:one') },
+    teardown: () => { midLog.push('teardown:one') },
+  })
+    .use({
+      id: 'two',
+      boot: async () => {
+        midLog.push('boot:two:start')
+        await secondGate
+        midLog.push('boot:two:end')
+      },
+      teardown: () => { midLog.push('teardown:two') },
+    })
+    .use({
+      id: 'three',
+      boot: () => { midLog.push('boot:three') },
+      teardown: () => { midLog.push('teardown:three') },
+    })
+
+  const bootP = e2.boot()
+  await Promise.resolve()
+  const tdP = e2.teardown()
+  releaseSecond()
+  await assert.rejects(() => bootP, /teardown\(\) was called during boot/)
+  await tdP
+  assert.equal(e2.state, 'stopped')
+  assert.deepEqual(midLog, ['boot:one', 'boot:two:start', 'boot:two:end', 'teardown:two', 'teardown:one'])
+})
+
+await check('composes AppHsm pause/opaque/suspended states with SimClock accumulator and slow-mo channels', async () => {
+  let fixedCount = 0
+  let frameCount = 0
+  let renderCount = 0
+  let lastFixedSimTime = 0
+  let openOpaqueOnNextFrame = false
+
+  const hsm = createAppHsm({ host: null, attach: false })
+  const clock = createSimClock({ maxDt: 0.1, epochSec: 1000 })
+  const engine = createEngine({
+    hsm,
+    clock,
+    fixedDt: 0.02,
+    maxFixedSubsteps: 3,
+  })
+
+  engine.use({
+    id: 'probe',
+    fixedUpdate: (_ctx, s) => {
+      fixedCount++
+      assert.ok(s.simTime > lastFixedSimTime)
+      lastFixedSimTime = s.simTime
+    },
+    frame: (ctx) => {
+      frameCount++
+      if (openOpaqueOnNextFrame) {
+        openOpaqueOnNextFrame = false
+        ctx.hsm.pushModal({ id: 'map', kind: 'overlay', opaque: true })
+      }
+    },
+    render: () => {
+      renderCount++
+    },
+  })
+
+  await engine.boot()
+
+  // Accumulator partial step: 0.01 < 0.02 => 0 fixed steps, alpha = 0.5
+  let r = engine.tick(0.01)
+  assert.equal(r.fixedSteps, 0)
+  assert.ok(Math.abs(r.alpha - 0.5) < 1e-9)
+  assert.equal(fixedCount, 0)
+  assert.equal(frameCount, 1)
+  assert.equal(renderCount, 1)
+
+  // Another 0.015 => 0.025 total => 1 fixed step, alpha = 0.25
+  r = engine.tick(0.015)
+  assert.equal(r.fixedSteps, 1)
+  assert.ok(Math.abs(r.alpha - 0.25) < 1e-9)
+  assert.equal(fixedCount, 1)
+
+  // Spiral-of-death cap: rawDt = 0.5 clamps via SimClock maxDt=0.1, then caps at maxFixedSubsteps=3
+  r = engine.tick(0.5)
+  assert.equal(r.rawDt, 0.1)
+  assert.equal(r.fixedSteps, 3)
+  assert.equal(fixedCount, 4)
+
+  // Slow-mo rate channel (0.25x): rawDt=0.04 => dt=0.01 => 0 fixed steps (accumulator goes 0 -> 0.01)
+  clock.setRate('spell', 0.25)
+  r = engine.tick(0.04)
+  assert.equal(r.rawDt, 0.04)
+  assert.ok(Math.abs(r.dt - 0.01) < 1e-9)
+  assert.equal(r.fixedSteps, 0)
+  clock.setRate('spell', 1)
+
+  // Menu pause modal: sim pauses (dt=0, 0 fixed steps, accumulator preserved), frame & render still run
+  const simBeforePause = clock.simTime
+  const popSettings = hsm.pushModal({ id: 'settings', kind: 'settings', pausesSim: true })
+  assert.equal(clock.paused, true)
+  r = engine.tick(0.05)
+  assert.equal(r.executed, true)
+  assert.equal(r.simPaused, true)
+  assert.equal(r.dt, 0)
+  assert.equal(r.fixedSteps, 0)
+  assert.equal(r.rendered, true)
+  assert.equal(clock.simTime, simBeforePause)
+  popSettings()
+  assert.equal(clock.paused, false)
+
+  // Mid-frame opaque modal skips render on the exact same tick
+  openOpaqueOnNextFrame = true
+  const rendersBefore = renderCount
+  r = engine.tick(0.01)
+  assert.equal(r.executed, true)
+  assert.equal(r.rendered, false)
+  assert.equal(r.renderPaused, true)
+  assert.equal(renderCount, rendersBefore)
+  hsm.popModal('map')
+
+  // Frame-suspended (App Shell suspended or GPU lost): skips fixed, frame, and render completely
+  hsm.setPauseReason('shell', true)
+  const framesBeforeSuspend = frameCount
+  r = engine.tick(0.05)
+  assert.equal(r.executed, false)
+  assert.equal(r.skipReason, 'frame-suspended')
+  assert.equal(frameCount, framesBeforeSuspend)
+  hsm.setPauseReason('shell', false)
+
+  // Caller-owned HSM is NOT destroyed when engine tears down
+  await engine.teardown()
+  hsm.setPauseReason('manual', true)
+  assert.equal(hsm.renderPaused, true)
+  hsm.destroy()
+})
+
+await check('scheduler start/stop auto-suspends on frameSuspended and reports loop errors via onError', async () => {
+  const mock = makeMockScheduler()
+  const ticks = []
+  let shouldThrow = false
+  const caught = []
+
+  const engine = createEngine({
+    hsm: { host: null, attach: false },
+    scheduler: mock.scheduler,
+    fixedDt: 0.02,
+    onError: (err, phase) => caught.push({ err, phase }),
+  })
+  engine.use({
+    id: 'counter',
+    frame: (_ctx, f) => {
+      if (shouldThrow) throw new Error('render-loop crash')
+      ticks.push({ frameIndex: f.frameIndex, rawDt: f.rawDt })
+    },
+  })
+
+  await engine.boot()
+  engine.start()
+  assert.equal(engine.loopActive, true)
+  assert.equal(mock.pendingCount, 1)
+
+  mock.stepMs(100) // first frame initializes baseline -> rawDt = 0
+  mock.stepMs(20)  // second frame -> rawDt = 0.02
+  assert.equal(ticks.length, 2)
+  assert.equal(ticks[0].rawDt, 0)
+  assert.ok(Math.abs(ticks[1].rawDt - 0.02) < 1e-9)
+
+  // Suspending frame cancels pending rAF; resuming schedules again without a huge dt spike
+  engine.hsm.setPauseReason('shell', true)
+  assert.equal(mock.pendingCount, 0)
+  mock.stepMs(5000)
+  assert.equal(ticks.length, 2)
+
+  engine.hsm.setPauseReason('shell', false)
+  assert.equal(mock.pendingCount, 1)
+  mock.stepMs(16) // first frame after resume resets baseline -> rawDt = 0 (not 5.016 s!)
+  assert.equal(ticks.length, 3)
+  assert.equal(ticks[2].rawDt, 0)
+
+  // Frame-loop exception stops loop and invokes onError instead of silently swallowing
+  shouldThrow = true
+  mock.stepMs(16)
+  assert.equal(caught.length, 1)
+  assert.equal(caught[0].phase, 'frame-loop')
+  assert.equal(engine.loopActive, false)
+  assert.equal(mock.pendingCount, 0)
+
+  await engine.teardown()
+})
+
+await check('teardown is idempotent, runs every remaining plugin on error, and preserves shared external clock & optional globals', async () => {
+  let externalSec = 500
+  const sharedClock = createSimClock()
+  sharedClock.setShared(true, () => externalSec)
+
+  const torn = []
+  const prevHsm = getActiveAppHsm()
+  const prevClock = getActiveSimClock()
+  try {
+    const engine = createEngine({
+      hsm: { host: null, attach: false },
+      clock: sharedClock,
+      registerActiveGlobals: true,
+    })
+    engine
+      .use({
+        id: 'p1',
+        teardown: () => {
+          torn.push('p1')
+          throw new Error('err-p1')
+        },
+      })
+      .use({
+        id: 'p2',
+        teardown: () => {
+          torn.push('p2')
+          throw new Error('err-p2')
+        },
+      })
+
+    await engine.boot()
+    assert.equal(getActiveAppHsm(), engine.hsm)
+    assert.equal(getActiveSimClock(), sharedClock)
+    assert.equal(engine.hsm.shared, true)
+    assert.equal(engine.clock.worldTime, 500)
+    externalSec = 512.5
+    assert.equal(engine.clock.worldTime, 512.5)
+
+    const snap = engine.snapshot()
+    assert.equal(snap.state, 'running')
+    assert.deepEqual(snap.bootedPlugins, ['p1', 'p2'])
+
+    await assert.rejects(
+      () => engine.teardown(),
+      (err) => err instanceof AggregateError && err.errors.length === 2,
+    )
+    assert.deepEqual(torn, ['p2', 'p1'])
+    assert.equal(engine.state, 'stopped')
+
+    // Second teardown is idempotent no-op
+    await engine.teardown()
+    assert.deepEqual(torn, ['p2', 'p1'])
+  } finally {
+    setActiveAppHsm(prevHsm)
+    setActiveSimClock(prevClock)
+  }
+})
+
+console.log(`\ncreate-engine: ${checks - failures.length}/${checks} passed`)
+if (failures.length) {
+  console.error(`FAILURES: ${failures.join(', ')}`)
+  process.exit(1)
+}
