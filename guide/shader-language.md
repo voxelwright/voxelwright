@@ -116,3 +116,25 @@ For another comparison, pass the successful compiler result to `fragmentShader` 
 - `lit` holds opaque sRGB bytes. The check requires exact protected material values and allows one display step for rounding.
 
 Await each capture or measurement before starting another, then call `destroy()`. The test reports first shader-module and pipeline creation separately from 16 alternating pairs of warm render passes after four warm-up pairs. It uses GPU timestamps when available and queue completion wall time otherwise. The timings include geometry, lighting and all three attachments. Compare them on the same adapter.
+
+## Replay an authoring attempt offline
+
+The v1 benchmark pairs five tasks in each language. Create a rim, narrow it, then reduce its peak without losing the approved width. Two independent wet stone tasks cover markings and a type repair. Each follow-up starts from a fixed approved answer so a failed first turn cannot change the next comparison. The baseline commit identifies the compiler and surface fixture. The revision hashes the synthetic task input. Tests pin both sets including reference answers.
+
+From the repository root, try a first answer that does nothing followed by a repair.
+
+```sh
+runner=engine/test/fixtures/shader/run.mjs
+node "$runner" list | node --input-type=module -e '
+  import { readFileSync } from "node:fs"
+  const { revision, source } = JSON.parse(readFileSync(0)).find(t => t.id === "shrink")
+  console.log(JSON.stringify({ revision, attempts: [{ source }, { source: source.replace("2.0", "6.0") }] }))
+' | node "$runner" score > /tmp/shader-trial.json
+npm --prefix engine run check -- --only shader-authoring
+```
+
+Give the author only the current task's request, context and source. Later turns reveal earlier answers. Keep `list reserved` out of tuning and pass `"split":"reserved"` when scoring those variations. The split is public and intended for fresh sessions without repository access.
+
+Submit complete sources in order or `{"timeout":true}` for a missed deadline. Include per-attempt `elapsedMs`, provider-reported `tokens` and observed human `reviewMs` only when measured. Missing values remain null. The runner keeps the first answer separate from repairs and compares each against the original single-line selection. A reference match means exact source equality. Other in-scope changes remain unverified unless rejected by the compiler. Handwritten WGSL diagnostics await WebGPU.
+
+For GPU replay use the saved input pose with `fixture.pose(tilt, light)` and each non-null replay with `fixture.compile(replay.code, Uint8Array.from(replay.params).buffer)`. Compare target pixels against the saved reference and protected pixels against the untreated surface. Keep pipeline diagnostics, maximum target error, exact protected drift, cold compilation and paired warm timings unknown until measured. The offline runner accepts no candidate-supplied GPU verdict.
