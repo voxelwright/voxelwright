@@ -41,7 +41,7 @@ const PAINT_SRC = 210, TRIM_SRC = 40, TINT = 12 // the source is 12 sRGB darker 
 
 function blankCapture() {
   const c = {
-    header: { width: W, height: H, ss: 1, near: NEAR, far: FAR, cellScale: 1, vp: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1] },
+    header: { width: W, height: H, ss: 1, near: NEAR, far: FAR, reversedZ: true, cellScale: 1, vp: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1] },
     bakedLayer: new Uint8Array(N).fill(NO_LAYER), bakedAlbedo: new Uint8Array(N * 3), bakedNormal: new Int8Array(N * 3),
     bakedDepth: new Float32Array(N), rawAlbedo: new Uint8Array(N * 3), rawNormal: new Int8Array(N * 3),
     rawWheel: new Uint8Array(N), rawDepth: new Float32Array(N), bakedTags: new Uint8Array(N * 4).fill(255),
@@ -261,6 +261,18 @@ function scene() {
   // top marks the listed blobs; keep returns the rest.
   const one = analyzeCapture(c, { shot: 'synthetic', top: 1 })
   assert.deepEqual(one.blobs.filter((b) => b.channel === 'albedo').map((b) => b.listed), [true, false])
+  // Unmarked legacy standard-Z captures (background depth 1, no reversedZ flag) remain readable without false silhouettes.
+  {
+    const legacy = structuredClone(c)
+    delete legacy.header.reversedZ
+    const stdDepth = (d) => (FAR / (FAR - NEAR)) * (1 - NEAR / d)
+    for (let p = 0; p < N; p++) {
+      legacy.bakedDepth[p] = c.bakedDepth[p] > 0 ? stdDepth(NEAR / c.bakedDepth[p]) : 1
+      legacy.rawDepth[p] = c.rawDepth[p] > 0 ? stdDepth(NEAR / c.rawDepth[p]) : 1
+    }
+    const legA = analyzeCapture(legacy, { shot: 'synthetic', top: 2 })
+    assert.deepEqual(legA.blobs.map((b) => [b.channel, b.bbox]), a.blobs.map((b) => [b.channel, b.bbox]), 'legacy standard-Z capture matches reversed-Z analysis')
+  }
   ok('channels: tint, glass, lamp outline, grille, intake, engine bay and wheels quiet; dash, lamp-side trim, crease, flange flagged')
 }
 

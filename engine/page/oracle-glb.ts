@@ -1226,7 +1226,7 @@ export function createDiffOracle(host: OracleHost): DiffOracle {
       }
       const header = {
         version: 1, width: W, height: H, ss, canvas: [cw, ch], vp: Array.from(vp), worldMat: Array.from(worldMat),
-        origin, eye: [...local.eye], near: NEAR, far: FAR, cellScale: Math.hypot(worldMat[0], worldMat[1], worldMat[2]),
+        origin, eye: [...local.eye], near: NEAR, far: FAR, reversedZ: true, cellScale: Math.hypot(worldMat[0], worldMat[1], worldMat[2]),
         roleCounts, at: new Date().toISOString(),
       }
       const body = writeContainer('ORCC', header, planes)

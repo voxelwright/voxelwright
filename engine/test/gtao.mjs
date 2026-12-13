@@ -157,7 +157,7 @@ fn worldToViewN(nw: vec3f) -> vec3f {
   }
 
   if (bestT > 1e8) {
-    return FOut(vec4f(0.0, 0.0, 1.0, 0.0), 1.0);
+    return FOut(vec4f(0.0, 0.0, 1.0, 0.0), 0.0);
   }
   let linearZ = bestT * dot(rd, s.camForward.xyz);
   let vn = worldToViewN(bestN);

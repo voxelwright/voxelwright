@@ -30,9 +30,9 @@ function drawInWorld(pass, device, format, part, scale, eye) {
   context.configure({ device, format })
   const depth = depthFor(device, size), view = depth.createView(), color = context.getCurrentTexture().createView()
   const encoder = device.createCommandEncoder()
-  encoder.beginRenderPass({ colorAttachments: [{ view: color, loadOp: 'clear', storeOp: 'store' }], depthStencilAttachment: { view, depthClearValue: 1, depthLoadOp: 'clear', depthStoreOp: 'store' } }).end()
+  encoder.beginRenderPass({ colorAttachments: [{ view: color, loadOp: 'clear', storeOp: 'store' }], depthStencilAttachment: { view, depthClearValue: 0, depthLoadOp: 'clear', depthStoreOp: 'store' } }).end()
   const area = [-2, -2, 8, 6], dx = 2 * scale / width, dy = -2 * scale / height
-  const clip = new Float32Array([dx, 0, 0, 0, 0, dy, 0, 0, 0, 0, -0.01, 0, -1 - area[0] * dx, 1 - area[1] * dy, 0.5, 1])
+  const clip = new Float32Array([dx, 0, 0, 0, 0, dy, 0, 0, 0, 0, 0.01, 0, -1 - area[0] * dx, 1 - area[1] * dy, 0.5, 1])
   pass.lay(part, { clip, area, eye })
   pass.draw(encoder, color, size, { depth: view })
   device.queue.submit([encoder.finish()])

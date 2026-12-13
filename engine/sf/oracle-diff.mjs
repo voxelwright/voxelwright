@@ -467,9 +467,10 @@ const srgbToLinear = (() => {
   return t
 })()
 
-/** Linear distance along the view (world cells) from a reversed-Z 0..1 depth-buffer value of `viewProjection` (`near / d`, depth 0 = infinity). */
-export function linearDepth(depth, near, far) {
-  return depth > 0 ? near / depth : far
+/** Linear distance along the view (world cells) from a 0..1 depth-buffer value (`reversedZ = true`: infinite reversed-Z `near / d`; `false`: legacy standard-Z). */
+export function linearDepth(depth, near, far, reversedZ = true) {
+  if (reversedZ) return depth > 0 ? Math.min(near / depth, far) : far
+  return (near * far) / (far - depth * (far - near))
 }
 
 /** Luminance (0..1, of sRGB-encoded bytes) of an RGB plane. */
@@ -627,12 +628,13 @@ export function captureFields(capture, opts = {}) {
   const N = W * H, tol = Math.max(0, Math.round(o.tolerancePx * ss))
   const bCov = new Uint8Array(N), rCov = new Uint8Array(N), wheel = new Uint8Array(N)
   const bDist = new Float32Array(N), rDist = new Float32Array(N)
+  const revZ = capture.header.reversedZ === true
   for (let p = 0; p < N; p++) {
-    bCov[p] = capture.bakedDepth[p] > 0 && capture.bakedLayer[p] !== NO_LAYER ? 1 : 0
-    rCov[p] = capture.rawDepth[p] > 0 ? 1 : 0
+    bCov[p] = (revZ ? capture.bakedDepth[p] > 0 : capture.bakedDepth[p] < 1) && capture.bakedLayer[p] !== NO_LAYER ? 1 : 0
+    rCov[p] = (revZ ? capture.rawDepth[p] > 0 : capture.rawDepth[p] < 1) ? 1 : 0
     wheel[p] = rCov[p] && capture.rawWheel[p] ? 1 : 0
-    if (bCov[p]) bDist[p] = linearDepth(capture.bakedDepth[p], near, far) / cellScale
-    if (rCov[p]) rDist[p] = linearDepth(capture.rawDepth[p], near, far) / cellScale
+    if (bCov[p]) bDist[p] = linearDepth(capture.bakedDepth[p], near, far, revZ) / cellScale
+    if (rCov[p]) rDist[p] = linearDepth(capture.rawDepth[p], near, far, revZ) / cellScale
   }
   const wheelGrown = dilate(wheel, W, H, Math.round(o.wheelGrowPx * ss))
   const layer = capture.bakedLayer, tags = capture.bakedTags
