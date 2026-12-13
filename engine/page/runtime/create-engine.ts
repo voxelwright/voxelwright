@@ -530,12 +530,13 @@ export function createEngine<TServices extends Record<string, unknown> = Record<
     const toTearDown = bootedPlugins.splice(0, bootedPlugins.length)
     for (let i = toTearDown.length - 1; i >= 0; i--) {
       const plugin = toTearDown[i]
-      if (!plugin.teardown) continue
       try {
+        const teardownFn = plugin.teardown
+        if (!teardownFn) continue
         teardownHookDepth++
         let maybePromise: void | Promise<void>
         try {
-          maybePromise = plugin.teardown(ctx)
+          maybePromise = teardownFn.call(plugin, ctx)
         } finally {
           teardownHookDepth--
         }
@@ -620,7 +621,11 @@ export function createEngine<TServices extends Record<string, unknown> = Record<
       if (!lifecycleAbort.signal.aborted) lifecycleAbort.abort()
       const rollbackErrors = await runReverseTeardown()
       state = 'stopped'
-      releaseEngineResources()
+      try {
+        releaseEngineResources()
+      } catch (err) {
+        rollbackErrors.push(err)
+      }
       settleBootRollback(rollbackErrors)
       throw new Error('Engine boot aborted: teardown() was called during boot')
     }
@@ -629,7 +634,11 @@ export function createEngine<TServices extends Record<string, unknown> = Record<
       if (!lifecycleAbort.signal.aborted) lifecycleAbort.abort()
       const rollbackErrors = await runReverseTeardown()
       state = bootCancelRequested ? 'stopped' : 'failed'
-      releaseEngineResources()
+      try {
+        releaseEngineResources()
+      } catch (err) {
+        rollbackErrors.push(err)
+      }
       settleBootRollback(rollbackErrors)
       if (rollbackErrors.length > 0) {
         throw new AggregateError(
@@ -680,9 +689,11 @@ export function createEngine<TServices extends Record<string, unknown> = Record<
                 // invoke its teardown hook once so nothing leaks after engine shutdown.
                 hookPromise.then(
                   () => {
-                    if (!plugin.teardown) return
                     Promise.resolve()
-                      .then(() => plugin.teardown!(ctx))
+                      .then(() => {
+                        const teardownFn = plugin.teardown
+                        return teardownFn ? teardownFn.call(plugin, ctx) : undefined
+                      })
                       .catch((err) => {
                         console.warn(`create-engine: late teardown for cancelled plugin "${plugin.id}" failed`, err)
                       })
@@ -895,25 +906,26 @@ export function createEngine<TServices extends Record<string, unknown> = Record<
 
     loopActive = false
     cancelScheduledFrame()
-    if (!lifecycleAbort.signal.aborted) lifecycleAbort.abort()
 
     if (state === 'booting') {
       bootCancelRequested = true
       const shared = ensureBootRollbackPromise()
       teardownPromise = shared
+      if (!lifecycleAbort.signal.aborted) lifecycleAbort.abort()
       resolveBootCancel?.()
       return shared
     }
 
     if (state === 'idle' || state === 'failed') {
       state = 'stopped'
+      if (!lifecycleAbort.signal.aborted) lifecycleAbort.abort()
       releaseEngineResources()
       return Promise.resolve()
     }
 
     state = 'stopping'
-    // Publish `teardownPromise` before invoking any plugin teardown hook so concurrent callers
-    // always observe the same in-flight shutdown.
+    // Publish `teardownPromise` before aborting `ctx.signal` or invoking plugin cleanup so
+    // abort listeners and concurrent callers always observe the same in-flight shutdown.
     let resolveTd!: () => void
     let rejectTd!: (err: unknown) => void
     const shared = new Promise<void>((resolve, reject) => {
@@ -921,19 +933,26 @@ export function createEngine<TServices extends Record<string, unknown> = Record<
       rejectTd = reject
     })
     teardownPromise = shared
+    if (!lifecycleAbort.signal.aborted) lifecycleAbort.abort()
 
     void (async () => {
       let errors: unknown[] = []
       try {
         errors = await runReverseTeardown()
-      } finally {
-        state = 'stopped'
+      } catch (err) {
+        errors.push(err)
+      }
+      state = 'stopped'
+      try {
         releaseEngineResources()
+      } catch (err) {
+        errors.push(err)
+      } finally {
         teardownPromise = null
       }
       if (errors.length === 1) rejectTd(errors[0])
       else if (errors.length > 1) {
-        rejectTd(new AggregateError(errors, `Engine teardown encountered ${errors.length} plugin error(s)`))
+        rejectTd(new AggregateError(errors, `Engine teardown encountered ${errors.length} error(s)`))
       } else {
         resolveTd()
       }

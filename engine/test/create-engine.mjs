@@ -894,6 +894,55 @@ await check('regression (CodeRabbit): live HSM reconcile, out-of-order globals s
     'teardown:last:end:stopping',
     'teardown:early:stopping',
   ])
+
+  // 7. Throwing `get teardown()` still cleans up earlier plugins and rejects teardown() cleanly
+  const getterTdLog = []
+  const eGetterTd = createEngine({ hsm: { host: null, attach: false } })
+  eGetterTd
+    .use({
+      id: 'earlier-clean',
+      teardown: () => { getterTdLog.push('teardown:earlier-clean') },
+    })
+    .use({
+      id: 'throwing-td-getter',
+      get teardown() { throw new Error('teardown getter boom') },
+    })
+  await eGetterTd.boot()
+  await assert.rejects(() => eGetterTd.teardown(), /teardown getter boom/)
+  assert.equal(eGetterTd.state, 'stopped')
+  assert.deepEqual(getterTdLog, ['teardown:earlier-clean'])
+
+  // 8. Throwing host.removeEventListener during owned HSM destroy() rejects teardown() instead of hanging
+  const throwingHost = {
+    addEventListener() {},
+    removeEventListener() { throw new Error('host remove boom') },
+    docAddEventListener() {},
+    docRemoveEventListener() {},
+  }
+  const eHostErr = createEngine({ hsm: { host: throwingHost, attach: true } })
+  await eHostErr.boot()
+  await assert.rejects(() => eHostErr.teardown(), /host remove boom/)
+  assert.equal(eHostErr.state, 'stopped')
+  await eHostErr.teardown()
+
+  // 9. Abort listener on ctx.signal calling teardown() synchronously receives the published promise
+  let abortListenerPromise = null
+  let abortCleanups = 0
+  const eAbortOrder = createEngine({ hsm: { host: null, attach: false } })
+  eAbortOrder.use({
+    id: 'abort-watcher',
+    boot: (ctx) => {
+      ctx.signal.addEventListener('abort', () => {
+        abortListenerPromise = ctx.engine.teardown()
+      })
+    },
+    teardown: () => { abortCleanups++ },
+  })
+  await eAbortOrder.boot()
+  const outerTdP = eAbortOrder.teardown()
+  assert.equal(abortListenerPromise, outerTdP)
+  await outerTdP
+  assert.equal(abortCleanups, 1)
 })
 
 console.log(`\ncreate-engine: ${checks - failures.length}/${checks} passed`)
