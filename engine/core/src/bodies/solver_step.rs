@@ -288,7 +288,7 @@ impl Bodies {
         self.stir_about_moved();
         let max_steps = most as u32;
         let mut rest_budget = self.rest_budget;
-        let has_cables_or_sensors = !self.joints.cables().is_empty() || !self.joints.sensors().is_empty();
+        let has_cables_or_sensors = !self.joints.cables().is_empty() || self.has_enabled_sensor();
         while self.owed >= STEP && self.steps < max_steps && (has_cables_or_sensors || self.list.iter().any(|b| !b.asleep)) {
             self.owed -= STEP;
             self.step(STEP, &mut rest_budget);
@@ -886,6 +886,89 @@ impl Bodies {
         // Each body's are an edit of their own (`torn_ends`): one edit round two cars far apart woke all that slept between.
         let (mut torn, mut torn_ends, mut tear_left): (Vec<[i32; 3]>, Vec<usize>, usize) = (Vec::new(), Vec::new(), TORN);
         let origin = self.origin;
+        // Evaluate contraption sensors & thrusters BEFORE broadphase/collision gathering so any body woken
+        // by a sensor (`BreakJoint`) or accelerated by a thruster's first powered impulse participates in
+        // BVH sweeps, discrete contacts, and swept TOI CCD on the very same step (#1496).
+        let joint_cfg = crate::joints::SolverConfig::default();
+        let mut joint_bodies = std::mem::take(&mut self.joint_bodies_buf);
+        joint_bodies.clear();
+        let has_thrusters = !self.joints.thrusters().is_empty();
+        let has_sensors = self.has_enabled_sensor();
+        let has_cables = !self.joints.cables().is_empty();
+        if self.joints.active_count() > 0 || has_thrusters || has_sensors || has_cables {
+            self.invalidate_joint_world_anchors();
+        }
+        self.index();
+        if has_sensors || has_thrusters {
+            sc.island_joint_slots.clear();
+            sc.list_to_joint_slot.clear();
+            sc.list_to_joint_slot.resize(self.list.len(), usize::MAX);
+            if has_sensors {
+                // Proximity sensors can detect any body in the world (including jointed bodies and cable endpoints),
+                // so pack all bodies when enabled sensors are present; scenes without enabled sensors pay zero cost.
+                for (idx, b) in self.list.iter().enumerate() {
+                    sc.list_to_joint_slot[idx] = sc.island_joint_slots.len();
+                    sc.island_joint_slots.push(idx);
+                    joint_bodies.push(crate::joints::SolverBody::from_local_inertia(
+                        b.id, b.pos, b.rot, b.vel, b.spin, b.inv_mass, b.inv_inertia, b.asleep,
+                    ));
+                }
+            } else {
+                for t in self.joints.thrusters() {
+                    if t.body_id == 0 {
+                        continue;
+                    }
+                    if let Some(&idx) = self.id_to_idx.get(&t.body_id) {
+                        if sc.list_to_joint_slot[idx] == usize::MAX {
+                            sc.list_to_joint_slot[idx] = sc.island_joint_slots.len();
+                            sc.island_joint_slots.push(idx);
+                            let b = &self.list[idx];
+                            joint_bodies.push(crate::joints::SolverBody::from_local_inertia(
+                                b.id, b.pos, b.rot, b.vel, b.spin, b.inv_mass, b.inv_inertia, b.asleep,
+                            ));
+                        }
+                    }
+                }
+            }
+            if has_sensors && !joint_bodies.is_empty() {
+                let ground = &mut self.ground;
+                let _ = self.joints.evaluate_sensors(&joint_bodies, |ray_o, ray_d, max_r| {
+                    let steps = (max_r * 2.0).ceil().clamp(1.0, 256.0) as i32;
+                    for k in 1..=steps {
+                        let s = (k as f32 * 0.5).min(max_r);
+                        let c = origin.cell(add(ray_o, scale(ray_d, s)));
+                        if ground.solid(c[0], c[1], c[2]) {
+                            return Some(s);
+                        }
+                    }
+                    None
+                });
+                let sensor_broken = self.joints.take_sensor_broken_joints();
+                if !sensor_broken.is_empty() {
+                    self.wake_joint_bodies(&sensor_broken);
+                    for (slot, &idx) in sc.island_joint_slots.iter().enumerate() {
+                        joint_bodies[slot].asleep = self.list[idx].asleep;
+                    }
+                }
+            }
+            if has_thrusters && !joint_bodies.is_empty() {
+                self.joints.step_thrusters(&mut joint_bodies, h);
+                let mut thruster_woken = Vec::new();
+                for (slot, &idx) in sc.island_joint_slots.iter().enumerate() {
+                    let sb = &joint_bodies[slot];
+                    if self.list[idx].asleep && !sb.asleep {
+                        thruster_woken.push(sb.id);
+                    }
+                    self.list[idx].vel = sb.vel;
+                    self.list[idx].spin = sb.spin;
+                }
+                for bid in thruster_woken {
+                    self.wake_body_id(bid);
+                }
+            }
+            joint_bodies.clear();
+        }
+        let has_joints = self.joints.active_count() > 0;
         // Body against body via incremental `DynamicBvh` broadphase (#166, #1496):
         // Sleeping bodies perform 0 AABB computations, 0 proxy moves, and 0 BVH queries.
         let is_big = |b: &Body| ((b.count >= SMALL || b.persist_sleep) && !b.lump) || b.live.is_some();
@@ -1440,80 +1523,6 @@ impl Bodies {
         self.pairs = pairs;
         #[cfg(test)]
         mark(1);
-        // Evaluate contraption sensors & thrusters (external forces) before the unified island solve (#1496).
-        let joint_cfg = crate::joints::SolverConfig::default();
-        let mut joint_bodies = std::mem::take(&mut self.joint_bodies_buf);
-        joint_bodies.clear();
-        let has_joints = self.joints.active_count() > 0;
-        let has_thrusters = !self.joints.thrusters().is_empty();
-        let has_sensors = !self.joints.sensors().is_empty();
-        let has_cables = !self.joints.cables().is_empty();
-        if has_joints || has_thrusters || has_sensors || has_cables {
-            self.invalidate_joint_world_anchors();
-        }
-        self.index();
-        if has_sensors || has_thrusters {
-            sc.island_joint_slots.clear();
-            sc.list_to_joint_slot.clear();
-            sc.list_to_joint_slot.resize(self.list.len(), usize::MAX);
-            if has_sensors {
-                // Proximity sensors can detect any body in the world (including jointed bodies and cable endpoints),
-                // so pack all bodies when sensors are present; normal scenes without sensors pay zero cost.
-                for (idx, b) in self.list.iter().enumerate() {
-                    sc.list_to_joint_slot[idx] = sc.island_joint_slots.len();
-                    sc.island_joint_slots.push(idx);
-                    joint_bodies.push(crate::joints::SolverBody::from_local_inertia(
-                        b.id, b.pos, b.rot, b.vel, b.spin, b.inv_mass, b.inv_inertia, b.asleep,
-                    ));
-                }
-            } else {
-                for t in self.joints.thrusters() {
-                    if t.body_id == 0 {
-                        continue;
-                    }
-                    if let Some(&idx) = self.id_to_idx.get(&t.body_id) {
-                        if sc.list_to_joint_slot[idx] == usize::MAX {
-                            sc.list_to_joint_slot[idx] = sc.island_joint_slots.len();
-                            sc.island_joint_slots.push(idx);
-                            let b = &self.list[idx];
-                            joint_bodies.push(crate::joints::SolverBody::from_local_inertia(
-                                b.id, b.pos, b.rot, b.vel, b.spin, b.inv_mass, b.inv_inertia, b.asleep,
-                            ));
-                        }
-                    }
-                }
-            }
-            if has_sensors && !joint_bodies.is_empty() {
-                let ground = &mut self.ground;
-                let _ = self.joints.evaluate_sensors(&joint_bodies, |ray_o, ray_d, max_r| {
-                    let steps = (max_r * 2.0).ceil().clamp(1.0, 256.0) as i32;
-                    for k in 1..=steps {
-                        let s = (k as f32 * 0.5).min(max_r);
-                        let c = origin.cell(add(ray_o, scale(ray_d, s)));
-                        if ground.solid(c[0], c[1], c[2]) {
-                            return Some(s);
-                        }
-                    }
-                    None
-                });
-            }
-            if has_thrusters && !joint_bodies.is_empty() {
-                self.joints.step_thrusters(&mut joint_bodies, h);
-                let mut thruster_woken = Vec::new();
-                for (slot, &idx) in sc.island_joint_slots.iter().enumerate() {
-                    let sb = &joint_bodies[slot];
-                    if self.list[idx].asleep && !sb.asleep {
-                        thruster_woken.push(sb.id);
-                    }
-                    self.list[idx].vel = sb.vel;
-                    self.list[idx].spin = sb.spin;
-                }
-                for bid in thruster_woken {
-                    self.wake_body_id(bid);
-                }
-            }
-            joint_bodies.clear();
-        }
         // Pre-solve contact metadata (approach speed, restitution, friction, effective mass).
         // Legs handle figures' traction (0.03 body friction); tyres handle rolling vehicles' traction.
         // Metal bodywork glances at 0.24, while masonry/debris keeps 0.7.
@@ -2166,6 +2175,19 @@ impl Bodies {
                         b.pos = add(b.pos, scale(b.vel, h));
                         b.rot = integrate_rot(b.rot, b.spin, h);
                     }
+                    for &pi in isl_parted {
+                        let (a, b, n, deep) = self.parted[pi];
+                        let ma = if still_body(&self.list[a]) { 0.0 } else { self.list[a].inv_mass };
+                        let mb = if still_body(&self.list[b]) { 0.0 } else { self.list[b].inv_mass };
+                        if ma + mb <= 0.0 {
+                            continue;
+                        }
+                        let ease = hull::ease(deep);
+                        let sa = scale(n, ease * ma / (ma + mb));
+                        let sb = scale(n, ease * mb / (ma + mb));
+                        self.list[a].pos = add(self.list[a].pos, sa);
+                        self.list[b].pos = sub(self.list[b].pos, sb);
+                    }
                 } else {
                 for &ti in isl_touches.iter() {
                     if sc.hulls[ti] {
@@ -2239,17 +2261,8 @@ impl Bodies {
                         sc.body_dp[t.b] = sub(sc.body_dp[t.b], sb);
                     }
                 }
-                }
-                if substeps > 1 {
-                    for &ti in isl_touches.iter() {
-                        let t = &self.touches[ti];
-                        let dp_a = sc.body_dp[t.a];
-                        let dp_b = if t.b == NONE { [0.0; 3] } else { sc.body_dp[t.b] };
-                        sc.sub_touches[ti].sep += dot(sub(dp_a, dp_b), t.n);
-                    }
-                }
-
-                // Hull-hull pair positional separation (`hull::ease`), distributed smoothly across substeps.
+                // Hull-hull pair positional separation (`hull::ease`), distributed smoothly across substeps
+                // and folded into `body_dp` before updating `st.sep` so shifts toward walls are seen on the next substep.
                 for &pi in isl_parted {
                     let (a, b, n, deep) = self.parted[pi];
                     let ma = if still_body(&self.list[a]) { 0.0 } else { self.list[a].inv_mass };
@@ -2264,6 +2277,17 @@ impl Bodies {
                     sc.accum_dp[b] = sub(sc.accum_dp[b], sb);
                     self.list[a].pos = add(sc.pos_start[a], sc.accum_dp[a]);
                     self.list[b].pos = add(sc.pos_start[b], sc.accum_dp[b]);
+                    sc.body_dp[a] = add(sc.body_dp[a], sa);
+                    sc.body_dp[b] = sub(sc.body_dp[b], sb);
+                }
+                }
+                if substeps > 1 {
+                    for &ti in isl_touches.iter() {
+                        let t = &self.touches[ti];
+                        let dp_a = sc.body_dp[t.a];
+                        let dp_b = if t.b == NONE { [0.0; 3] } else { sc.body_dp[t.b] };
+                        sc.sub_touches[ti].sep += dot(sub(dp_a, dp_b), t.n);
+                    }
                 }
 
                 // 7. Zero-bias velocity relaxation for TGS-Soft joints (contacts already solve with zero bias

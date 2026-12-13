@@ -80,6 +80,8 @@ pub struct JointSet {
     yield_events: Vec<PlasticYieldEvent>,
     creak_events: Vec<JointCreakEvent>,
     cable_snaps: Vec<CableSnapEvent>,
+    /// Joint IDs broken by `SensorAction::BreakJoint` during the most recent `evaluate_sensors` call.
+    sensor_broken_joints: Vec<u32>,
 }
 
 impl Default for JointSet {
@@ -109,7 +111,13 @@ impl JointSet {
             yield_events: Vec::new(),
             creak_events: Vec::new(),
             cable_snaps: Vec::new(),
+            sensor_broken_joints: Vec::new(),
         }
+    }
+
+    /// Drains joint IDs broken by `SensorAction::BreakJoint` on the latest `evaluate_sensors` call.
+    pub fn take_sensor_broken_joints(&mut self) -> Vec<u32> {
+        std::mem::take(&mut self.sensor_broken_joints)
     }
 
     /// Adds a joint, assigns a unique non-zero ID, and returns that ID.

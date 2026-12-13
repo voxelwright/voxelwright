@@ -1102,47 +1102,85 @@ fn keep(found: &mut Vec<(V, V, V, f32)>, a: usize, b: usize, frame: Q, out: &mut
         let any_real = (0..found.len()).any(|i| of[i] == k as u8 && found[i].3 >= 0.0);
         let mine = |i: usize| of[i] == k as u8 && (!any_real || found[i].3 >= 0.0);
         let real_many = if any_real { (0..found.len()).filter(|&i| mine(i)).count() } else { many };
+        let mut kept_real = [usize::MAX; 9];
+        let mut kept_real_n = 0usize;
         if real_many <= most {
-            (0..found.len()).filter(|&i| mine(i)).for_each(|i| push(&found[i]));
-            continue;
-        }
-        let mid = if any_real && real_many != many {
-            let s = (0..found.len()).filter(|&i| mine(i)).fold([0.0f32; 3], |acc, i| add(acc, found[i].0));
-            scale(s, 1.0 / real_many as f32)
-        } else {
-            scale(sum, 1.0 / many as f32)
-        };
-        // Two ways across the face: the body's own axis that lies most across it, and the one square to both.
-        let flat = |v: V| sub(v, scale(n, dot(v, n)));
-        let t1 = axes.iter().map(|&v| flat(v)).max_by(|x, y| dot(*x, *x).total_cmp(&dot(*y, *y))).unwrap();
-        let t1 = unit(t1);
-        let t2 = cross(n, t1);
-        let mut picked = [usize::MAX; 9];
-        let mut picks = 0;
-        let mut pick = |i: usize| { if !picked[..picks].contains(&i) && picks < most { picked[picks] = i; picks += 1; } };
-        // The deepest: it is what the pair is eased apart by. (Two vehicles' touches are all as deep, hull.rs.)
-        let (mut deep, mut off) = (usize::MAX, f32::MAX);
-        for i in (0..found.len()).filter(|&i| mine(i)) {
-            let r = sub(found[i].0, mid);
-            let aside = dot(r, r);
-            if deep == usize::MAX || found[i].3 > found[deep].3 + 1e-4 || (found[i].3 > found[deep].3 - 1e-4 && aside < off) {
-                (deep, off) = (i, aside);
-            }
-        }
-        pick(deep);
-        for (u, v) in [(1.0, 1.0), (-1.0, 1.0), (1.0, -1.0), (-1.0, -1.0), (1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)] {
-            let (w, side) = (add(scale(t1, u), scale(t2, v)), sub(scale(t2, u), scale(t1, v)));
-            let (mut best, mut far, mut off) = (usize::MAX, f32::MIN, f32::MAX);
             for i in (0..found.len()).filter(|&i| mine(i)) {
-                let r = sub(found[i].0, mid);
-                let (along, aside) = (dot(r, w), dot(r, side).abs());
-                if along > far + 0.01 || (along > far - 0.01 && aside < off) {
-                    (best, far, off) = (i, far.max(along), aside);
+                push(&found[i]);
+                if any_real && kept_real_n < kept_real.len() {
+                    kept_real[kept_real_n] = i;
+                    kept_real_n += 1;
                 }
             }
-            pick(best);
+        } else {
+            let mid = if any_real && real_many != many {
+                let s = (0..found.len()).filter(|&i| mine(i)).fold([0.0f32; 3], |acc, i| add(acc, found[i].0));
+                scale(s, 1.0 / real_many as f32)
+            } else {
+                scale(sum, 1.0 / many as f32)
+            };
+            // Two ways across the face: the body's own axis that lies most across it, and the one square to both.
+            let flat = |v: V| sub(v, scale(n, dot(v, n)));
+            let t1 = axes.iter().map(|&v| flat(v)).max_by(|x, y| dot(*x, *x).total_cmp(&dot(*y, *y))).unwrap();
+            let t1 = unit(t1);
+            let t2 = cross(n, t1);
+            let mut picked = [usize::MAX; 9];
+            let mut picks = 0;
+            let mut pick = |i: usize| { if !picked[..picks].contains(&i) && picks < most { picked[picks] = i; picks += 1; } };
+            // The deepest: it is what the pair is eased apart by. (Two vehicles' touches are all as deep, hull.rs.)
+            let (mut deep, mut off) = (usize::MAX, f32::MAX);
+            for i in (0..found.len()).filter(|&i| mine(i)) {
+                let r = sub(found[i].0, mid);
+                let aside = dot(r, r);
+                if deep == usize::MAX || found[i].3 > found[deep].3 + 1e-4 || (found[i].3 > found[deep].3 - 1e-4 && aside < off) {
+                    (deep, off) = (i, aside);
+                }
+            }
+            pick(deep);
+            for (u, v) in [(1.0, 1.0), (-1.0, 1.0), (1.0, -1.0), (-1.0, -1.0), (1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)] {
+                let (w, side) = (add(scale(t1, u), scale(t2, v)), sub(scale(t2, u), scale(t1, v)));
+                let (mut best, mut far, mut off) = (usize::MAX, f32::MIN, f32::MAX);
+                for i in (0..found.len()).filter(|&i| mine(i)) {
+                    let r = sub(found[i].0, mid);
+                    let (along, aside) = (dot(r, w), dot(r, side).abs());
+                    if along > far + 0.01 || (along > far - 0.01 && aside < off) {
+                        (best, far, off) = (i, far.max(along), aside);
+                    }
+                }
+                pick(best);
+            }
+            for &i in &picked[..picks] {
+                push(&found[i]);
+                if any_real && kept_real_n < kept_real.len() {
+                    kept_real[kept_real_n] = i;
+                    kept_real_n += 1;
+                }
+            }
         }
-        picked[..picks].iter().for_each(|&i| push(&found[i]));
+        // When a face mixes real touches (e.g. rear wheels on a flat floor) with speculative swept touches
+        // at the far end of the body (e.g. a diving nose), retain the most-imminent far-end speculative
+        // touch (> 2 cells from every kept real contact) without ever displacing real corner support.
+        if any_real && real_many < many {
+            let mut best_spec = usize::MAX;
+            let mut best_depth = f32::NEG_INFINITY;
+            for i in 0..found.len() {
+                if of[i] != k as u8 || found[i].3 >= 0.0 {
+                    continue;
+                }
+                let p = found[i].0;
+                let far_from_real = kept_real[..kept_real_n].iter().all(|&j| {
+                    let d = sub(p, found[j].0);
+                    dot(d, d) > 4.0
+                });
+                if far_from_real && found[i].3 > best_depth {
+                    best_depth = found[i].3;
+                    best_spec = i;
+                }
+            }
+            if best_spec != usize::MAX {
+                push(&found[best_spec]);
+            }
+        }
     }
     found.clear();
 }
@@ -2241,7 +2279,7 @@ impl Bodies {
                 } else {
                     self.broadphase.bvh.update_user_index(b.bvh_proxy, i);
                     let aabb = b.aabb();
-                    if self.broadphase.bvh.leaf_tight_aabb(b.bvh_proxy) != Some(aabb) {
+                    if !b.asleep || self.broadphase.bvh.leaf_tight_aabb(b.bvh_proxy) != Some(aabb) {
                         let disp = if b.asleep { [0.0; 3] } else { scale(b.vel, h) };
                         self.broadphase.bvh.move_proxy(b.bvh_proxy, aabb, disp);
                     }
@@ -2391,6 +2429,14 @@ impl Bodies {
         }
     }
 
+    /// Whether any enabled contraption sensor is mounted on a live body in this world.
+    pub(super) fn has_enabled_sensor(&self) -> bool {
+        self.joints
+            .sensors()
+            .iter()
+            .any(|s| s.enabled && self.list.iter().any(|b| b.id == s.body_id))
+    }
+
     /// How many bodies move, and wide boxes/jobs/ragdolls/projectiles still active: while it is not nothing the solver
     /// is to be called on, for what a charge left standing may yet come loose.
     pub fn busy(&self) -> usize {
@@ -2399,6 +2445,7 @@ impl Bodies {
         // counted for itself, `busy_now` in sleep.rs.)
         self.list.iter().filter(|b| !b.asleep).count()
             + usize::from(!self.spilt.is_empty())
+            + usize::from(self.has_enabled_sensor())
             + self.fire.dynamic.len()
             + self.beams.warm()
             + self.far.len()

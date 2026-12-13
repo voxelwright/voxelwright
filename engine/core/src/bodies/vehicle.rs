@@ -327,10 +327,10 @@ pub(super) fn sweep_world_point(
             return None;
         }
         // A 1-cell-high ground curb/stair riser (`at - y` solid, `at + y` open air) is handled by discrete
-        // contacts / `ride_slope_contact` rather than swept thin-wall CCD; real walls, fences, and glass
-        // panes are >= 2 cells tall so their body rows have solid cells above them.
+        // contacts / `ride_slope_contact` rather than swept thin-wall CCD; continue the DDA so a tall wall
+        // behind the curb in the same step is still caught.
         if a != 1 && !ground.stops(at[0], at[1] + 1, at[2]) && (rides || ground.stops(at[0], at[1] - 1, at[2])) {
-            return None;
+            continue;
         }
         // Rolling vehicles ride on wheel suspension and traverse steep SF hills (-32% grade = ~-0.9 cells/step
         // vertical motion at 60 km/h); only sweep downward into the floor when plunging vertically.

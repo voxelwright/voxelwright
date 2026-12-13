@@ -752,6 +752,15 @@ impl JointSet {
         &self.sensors
     }
 
+    pub fn set_sensor_enabled(&mut self, id: u32, enabled: bool) -> bool {
+        if let Some(s) = self.sensors.iter_mut().find(|s| s.id == id) {
+            s.enabled = enabled;
+            true
+        } else {
+            false
+        }
+    }
+
     /// Evaluates all enabled contraption sensors against `bodies` and an optional static-world ray probe
     /// `world_ray(origin, unit_dir, max_range) -> Option<hit_distance>`, then drives bound thrusters/motors/decouplers.
     pub fn evaluate_sensors(
@@ -760,6 +769,7 @@ impl JointSet {
         mut world_ray: impl FnMut([f32; 3], [f32; 3], f32) -> Option<f32>,
     ) -> Vec<SensorReading> {
         let mut readings = Vec::new();
+        self.sensor_broken_joints.clear();
         if self.sensors.is_empty() {
             return readings;
         }
@@ -873,6 +883,7 @@ impl JointSet {
                             if !j.broken {
                                 j.broken = true;
                                 j.cache.zero_impulses();
+                                self.sensor_broken_joints.push(joint_id);
                             }
                         }
                     }
