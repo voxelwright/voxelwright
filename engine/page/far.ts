@@ -1524,6 +1524,8 @@ export interface Far {
   held(): string[]
   /** Destroys all resident far-band GPU face buffers and depth/mask textures when leaving SF for Studio (#1367). */
   releaseHeld(): void
+  /** Pauses band-1/2 fetches and GPU uploads during sharp turn bursts so 100% of upload bandwidth goes to the newly swung forward frustum (#1617). */
+  setTurnBurst?(active: boolean): void
   /** Releases all GPU buffers, textures, and held tile geometry owned by the far model (#1495). */
   destroy?(): void
   /**
@@ -1827,6 +1829,7 @@ export async function far(
   let uploadFrameStart = -1000
   let uploadFrameMs = 0
   let uploadFrameBytes = 0
+  let turnBurstPaused = false
   const UPLOAD_BUDGET_MS = 3
   const UPLOAD_BUDGET_BYTES = 1_500_000
   const waitUploadFrame = () => new Promise<void>((done) => {
@@ -1835,29 +1838,40 @@ export async function far(
     if (typeof requestAnimationFrame === 'function') requestAnimationFrame(finish)
     setTimeout(finish, 20)
   })
-  const withUploadSlot = <T>(bytes: number, work: () => T): Promise<T> => {
-    const run = uploadGate.then(async () => {
-      const now = performance.now()
-      if (now - uploadFrameStart >= 12) {
-        uploadFrameStart = now
-        uploadFrameMs = 0
-        uploadFrameBytes = 0
-      } else if (uploadFrameMs >= UPLOAD_BUDGET_MS || (uploadFrameBytes > 0 && uploadFrameBytes + bytes > UPLOAD_BUDGET_BYTES)) {
-        await waitUploadFrame()
-        uploadFrameStart = performance.now()
-        uploadFrameMs = 0
-        uploadFrameBytes = 0
-      }
-      const t0 = performance.now()
-      const res = work()
-      const ms = performance.now() - t0
-      uploadFrameMs += ms
-      uploadFrameBytes += bytes
-      streamFar(ms, bytes)
-      return res
-    })
-    uploadGate = run.then(() => {}, () => {})
-    return run
+  const withUploadSlot = <T>(bytes: number, work: () => T, band = 0): Promise<T> => {
+    const enqueue = (): Promise<T> => {
+      const run = uploadGate.then(async () => {
+        const now = performance.now()
+        if (now - uploadFrameStart >= 12) {
+          uploadFrameStart = now
+          uploadFrameMs = 0
+          uploadFrameBytes = 0
+        } else if (uploadFrameMs >= UPLOAD_BUDGET_MS || (uploadFrameBytes > 0 && uploadFrameBytes + bytes > UPLOAD_BUDGET_BYTES)) {
+          await waitUploadFrame()
+          uploadFrameStart = performance.now()
+          uploadFrameMs = 0
+          uploadFrameBytes = 0
+        }
+        const t0 = performance.now()
+        const res = work()
+        const ms = performance.now() - t0
+        uploadFrameMs += ms
+        uploadFrameBytes += bytes
+        streamFar(ms, bytes)
+        return res
+      })
+      uploadGate = run.then(() => {}, () => {})
+      return run
+    }
+    // During a sharp turn burst (#1617), pause band-1/2 uploads BEFORE entering `uploadGate`
+    // so band-0 horizon tiles are never head-of-line blocked while 100% bandwidth goes forward.
+    if (turnBurstPaused && band > 0 && band < C) {
+      return (async () => {
+        while (turnBurstPaused) await waitUploadFrame()
+        return enqueue()
+      })()
+    }
+    return enqueue()
   }
 
   const pace = new DriveDetail()
@@ -1883,7 +1897,8 @@ export async function far(
       }
       try {
         // A slice a call (far-upload.ts, #958): the tile is held once its last slice is in, never before.
-        await uploadFaces(device, `far ${t.key}/${band}`, faces, withUploadSlot, (buffer) => {
+        const bandSlot = <T>(bytes: number, work: () => T) => withUploadSlot(bytes, work, band)
+        await uploadFaces(device, `far ${t.key}/${band}`, faces, bandSlot, (buffer) => {
           if (epoch !== releaseEpoch) {
             buffer.destroy()
             return
@@ -1990,6 +2005,7 @@ export async function far(
     get ready() { return ready },
     shown() { first = false },
     left() { first = false; landed = false },
+    setTurnBurst(active: boolean) { turnBurstPaused = active },
     edited(box) {
       const b = [box[0] - PAD, box[1] - PAD, box[2] - PAD, box[3] + PAD, box[4] + PAD, box[5] + PAD]
       const gap = (e: readonly number[]) => Math.max(0, ...[0, 1, 2].map((a) => Math.max(e[a] - b[a + 3], b[a] - e[a + 3])))
@@ -2032,6 +2048,7 @@ export async function far(
     held: () => tiles.flatMap((t) => t.held.flatMap((h, k) => (h && h !== 'coming' ? [t.recs[k]!.path] : []))),
     releaseHeld() {
       releaseEpoch++
+      turnBurstPaused = false
       for (const t of tiles) {
         for (let b = 0; b < t.held.length; b++) {
           const h = t.held[b]
@@ -2331,6 +2348,8 @@ export async function far(
     const plan = planFarFetches(fetchWant, held, comingFaces, stats.coming, BUDGET, effMissingBase, seenComing, minMissingFiner, maxComing, unseenBudget)
     for (const w of plan.admit) {
       if (w.band > 0) {
+        // Pause band-1/2 fetches while a sharp turn burst funnels bandwidth into the newly swung forward frustum (#1617).
+        if (turnBurstPaused) continue
         // Leave slots for near terrain even if its first request starts mid-flight.
         const key = w.packUrl ?? w.t.key
         if (finerComing >= 2 || !pace.allowed(w.band, key, nowPerf, driving)) continue

@@ -10,6 +10,9 @@ import { mark, BOX_SHIFT, POOL_EVICT, TILE_SWAP } from './pace-probe.ts'
 import { streamAhead, streamAsk, streamMoved, streamOn, streamTake, streamUpdate } from './stream-probe.ts'
 import { createVelocityTracker, lookahead, type LookaheadParams } from './perf-mode.ts'
 import { releaseBuffer } from './wasm.ts'
+import type { SunBoxShift } from './sun.ts'
+import { SECTOR_UPLOAD_BUDGET_DESKTOP_BYTES, SECTOR_UPLOAD_BUDGET_PHONE_BYTES, SectorUploadRing } from './sector-upload.ts'
+import { BREADCRUMB_TTL_MS, BreadcrumbTrail, ClipmapCenterBias } from './stream-traversal.ts'
 import type { Answer, Ask, DrainedPillarEvents, PillarAnswer, PillarAsk, PillarCommand, TidyAnswer, TidyAsk, WorkerAnswer } from './worker.ts'
 import { cableKindToCode } from './contraptions-cable.ts'
 import type {
@@ -22,7 +25,7 @@ import type {
   StressCreakRecord,
   ThrusterPartSpec,
 } from './contraptions.ts'
-import { BAY, bootCoreModule, bootCoreURL, workerBuild, DEVICE, end, FURNITURE_ON, lookaheadOf, ON as BAY_ON, share, silent, TIER, TIER_CODE } from './bay.ts'
+import { BAY, bootCoreModule, bootCoreURL, workerBuild, DEVICE, end, FURNITURE_ON, lookaheadOf, ON as BAY_ON, recordBreadcrumb, share, silent, TIER, TIER_CODE } from './bay.ts'
 import { rehireDelay } from './worker-recovery.ts'
 
 export const SIDE = 64
@@ -132,14 +135,115 @@ export interface WorldOptions {
 /** A run of the pool that is free. */
 interface Run { at: number; size: number }
 
-/** The pool of words every sector's tree lives in: best fit, neighbours joined when freed. */
+/** Exact-dividing slab size classes (words, multiples of 64). Every class divides `SLAB_PAGE_WORDS` (12,288) with zero remainder (#1617). */
+export const SLAB_PAGE_WORDS = 12_288
+export const SLAB_MIN_POOL_WORDS = 65_536
+export const SLAB_CLASSES: readonly number[] = [64, 128, 192, 256, 384, 512, 768, 1024, 1536, 2048, 3072, 4096]
+export const MAX_SLAB_WORDS = SLAB_CLASSES[SLAB_CLASSES.length - 1]
+
+interface SlabPage {
+  readonly base: number
+  readonly cls: number
+  readonly slotWords: number
+  readonly totalSlots: number
+  usedCount: number
+  /** Stack of free slot indices `[0 .. totalSlots - 1]`. */
+  readonly freeStack: Int32Array
+  freeTop: number
+}
+
+export interface PoolSlabStats {
+  readonly slabEnabled: boolean
+  readonly slabPages: number
+  readonly slabUsedWords: number
+  readonly slabFreeWords: number
+  readonly directFreeRuns: number
+  readonly largestFreeWords: number
+  readonly freeWords: number
+  readonly usedWords: number
+  readonly capacityWords: number
+}
+
+/**
+ * The pool of words every sector's tree lives in (#140, #1617):
+ * fixed-size slab/page buckets (`SLAB_CLASSES` carved from `SLAB_PAGE_WORDS` pages) for small/medium
+ * sectors (`<= 4096` words) on city-scale pools (`>= 65,536` words), backed by a coalescing best-fit
+ * page free-list for large allocations, empty-page reclamation, and tiny test pools.
+ */
 export class Pool {
   private free: Run[]
+  /** Active slab pages sorted strictly ascending by `base` for O(log P) `give()` / `slabClassAt()` lookup. */
+  private pages: SlabPage[] = []
+  /** Non-full slab pages per size class; pops from the fullest partial page so nearly-empty pages drain and return to `free`. */
+  private partial: SlabPage[][] = SLAB_CLASSES.map(() => [])
+  readonly slabEnabled: boolean
   capacity: number
   used = 0
   constructor(words: number) {
     this.capacity = Math.max(0, words - 64)
+    this.slabEnabled = this.capacity >= SLAB_MIN_POOL_WORDS
     this.free = this.capacity > 0 ? [{ at: 64, size: this.capacity }] : []
+  }
+  /** Maps a word count `<= MAX_SLAB_WORDS` to its slab size-class index, or -1 for large direct allocations. */
+  classOf(size: number): number {
+    const aligned = (size + 63) & ~63
+    if (aligned <= 0 || aligned > MAX_SLAB_WORDS) return -1
+    for (let i = 0; i < SLAB_CLASSES.length; i++) {
+      if (aligned <= SLAB_CLASSES[i]) return i
+    }
+    return -1
+  }
+  private findSlabPage(at: number): SlabPage | null {
+    const pages = this.pages
+    let lo = 0, hi = pages.length - 1
+    while (lo <= hi) {
+      const mid = (lo + hi) >>> 1
+      const p = pages[mid]
+      if (at < p.base) hi = mid - 1
+      else if (at >= p.base + SLAB_PAGE_WORDS) lo = mid + 1
+      else return p
+    }
+    return null
+  }
+  /** Slab size-class index owning pool offset `at`, or -1 if `at` is a direct free-list allocation. */
+  slabClassAt(at: number): number {
+    if (!this.slabEnabled || !this.pages.length) return -1
+    const p = this.findSlabPage(at)
+    return p ? p.cls : -1
+  }
+  /** True if freeing the single allocation at `at` would empty its entire slab page and return `SLAB_PAGE_WORDS` to `free` (#1617). */
+  wouldEmptySlabPage(at: number): boolean {
+    if (!this.slabEnabled || !this.pages.length) return false
+    const p = this.findSlabPage(at)
+    return p !== null && p.usedCount <= 1
+  }
+  /** Actual words charged to `this.used` for an allocation at `at` of logical size `size`. */
+  allocatedWords(at: number, size: number): number {
+    if (this.slabEnabled && this.pages.length) {
+      const p = this.findSlabPage(at)
+      if (p) return p.slotWords
+    }
+    return (size + 63) & ~63
+  }
+  /** Diagnostic snapshot for fragmentation & slab-bucket regression checks (#1617). */
+  slabStats(): PoolSlabStats {
+    let slabUsedWords = 0, slabFreeWords = 0
+    for (let i = 0; i < this.pages.length; i++) {
+      const p = this.pages[i]
+      slabUsedWords += p.usedCount * p.slotWords
+      slabFreeWords += p.freeTop * p.slotWords
+    }
+    return {
+      slabEnabled: this.slabEnabled,
+      slabPages: this.pages.length,
+      slabUsedWords,
+      slabFreeWords,
+      directFreeRuns: this.free.length,
+      largestFreeWords: this.largestFree(),
+      freeWords: this.freeWords(),
+      usedWords: this.used,
+      capacityWords: this.capacity,
+    }
   }
   /** One past the last word held: what the pool must keep to keep everything it holds (#708, World `fit`). */
   end(): number {
@@ -155,33 +259,113 @@ export class Pool {
     if (this.free.at(-1)?.size === 0) this.free.pop()
     this.capacity = words - 64
   }
-  /** Number of free runs currently tracked (diagnostic for fragmentation). */
+  /** Number of free runs currently tracked in the main free-list (diagnostic for fragmentation). */
   get runs(): number { return this.free.length }
-  /** Total free words across all runs. */
+  /** Total free words across all runs and unused slab slots. */
   freeWords(): number { return this.capacity - this.used }
-  /** Size of the largest contiguous free run, in words. */
+  /** Size of the largest contiguous free run (or largest available slab slot), in words. */
   largestFree(): number {
     let best = 0
     for (let i = 0; i < this.free.length; i++) if (this.free[i].size > best) best = this.free[i].size
+    if (this.slabEnabled) {
+      for (let c = SLAB_CLASSES.length - 1; c >= 0; c--) {
+        if (SLAB_CLASSES[c] <= best) break
+        if (this.partial[c].length > 0) { best = SLAB_CLASSES[c]; break }
+      }
+    }
     return best
   }
-  /** Current sorted free runs (read-only view for coalescing eviction planning). */
+  /** Current sorted main free runs (read-only view for coalescing eviction planning). */
   freeRuns(): readonly Run[] { return this.free }
-  /** Room for `size` words (best fit to curb external fragmentation), or -1. */
-  take(size: number): number {
-    size = (size + 63) & ~63
+  private takeDirect(aligned: number): number {
     let bestIdx = -1, bestSize = Infinity
     for (let i = 0; i < this.free.length; i++) {
       const run = this.free[i]
-      if (run.size < size) continue
-      if (run.size === size) { bestIdx = i; break }
+      if (run.size < aligned) continue
+      if (run.size === aligned) { bestIdx = i; break }
       if (run.size < bestSize) { bestSize = run.size; bestIdx = i }
     }
     if (bestIdx < 0) return -1
     const run = this.free[bestIdx], at = run.at
-    if (run.size === size) this.free.splice(bestIdx, 1)
-    else { run.at += size; run.size -= size }
-    this.used += size
+    if (run.size === aligned) this.free.splice(bestIdx, 1)
+    else { run.at += aligned; run.size -= aligned }
+    return at
+  }
+  private giveDirect(at: number, aligned: number): void {
+    let lo = 0, hi = this.free.length
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1
+      if (this.free[mid].at < at) lo = mid + 1
+      else hi = mid
+    }
+    this.free.splice(lo, 0, { at, size: aligned })
+    const here = this.free[lo], next = this.free[lo + 1], before = this.free[lo - 1]
+    if (next && here.at + here.size === next.at) { here.size += next.size; this.free.splice(lo + 1, 1) }
+    if (before && before.at + before.size === here.at) { before.size += here.size; this.free.splice(lo, 1) }
+  }
+  private insertPage(page: SlabPage): void {
+    const pages = this.pages
+    let lo = 0, hi = pages.length
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1
+      if (pages[mid].base < page.base) lo = mid + 1
+      else hi = mid
+    }
+    pages.splice(lo, 0, page)
+  }
+  private removePage(page: SlabPage): void {
+    const pages = this.pages
+    let lo = 0, hi = pages.length - 1
+    while (lo <= hi) {
+      const mid = (lo + hi) >>> 1
+      if (pages[mid].base < page.base) lo = mid + 1
+      else if (pages[mid].base > page.base) hi = mid - 1
+      else { pages.splice(mid, 1); return }
+    }
+  }
+  /** Room for `size` words (O(1) slab bucket on city pools for `<= 4096` words, coalescing best-fit otherwise), or -1. */
+  take(size: number): number {
+    const aligned = (size + 63) & ~63
+    if (aligned <= 0) return -1
+    if (this.slabEnabled && aligned <= MAX_SLAB_WORDS) {
+      const cls = this.classOf(aligned)
+      const list = this.partial[cls]
+      let page: SlabPage | undefined
+      if (list.length > 0) {
+        // Pick the fullest partial page so nearly-empty pages drain and return cleanly to the main free-list.
+        let bestIdx = 0
+        let bestUsed = list[0].usedCount
+        for (let i = 1; i < list.length; i++) {
+          if (list[i].usedCount > bestUsed) { bestUsed = list[i].usedCount; bestIdx = i }
+        }
+        page = list[bestIdx]
+        if (page.freeTop === 1) {
+          list[bestIdx] = list[list.length - 1]
+          list.pop()
+        }
+      } else {
+        const base = this.takeDirect(SLAB_PAGE_WORDS)
+        if (base >= 0) {
+          const slotWords = SLAB_CLASSES[cls]
+          const totalSlots = SLAB_PAGE_WORDS / slotWords
+          const freeStack = new Int32Array(totalSlots)
+          for (let i = 0; i < totalSlots; i++) freeStack[i] = totalSlots - 1 - i
+          page = { base, cls, slotWords, totalSlots, usedCount: 0, freeStack, freeTop: totalSlots }
+          this.insertPage(page)
+          if (totalSlots > 1) list.push(page)
+        }
+      }
+      if (page) {
+        const slotIdx = page.freeStack[--page.freeTop]
+        page.usedCount++
+        this.used += page.slotWords
+        return page.base + slotIdx * page.slotWords
+      }
+      // Pool near 100% full with no full 12,288-word page left: fall back to direct free-list so tail space is usable.
+    }
+    const at = this.takeDirect(aligned)
+    if (at < 0) return -1
+    this.used += aligned
     return at
   }
   /** Size of the contiguous free run formed if `[at, at + aligned(oldSize))` were freed right now, without mutating. */
@@ -199,24 +383,45 @@ export class Pool {
     if (next && at + aligned === next.at) span += next.size
     return span
   }
-  /** Whether freeing `[at, at + aligned(oldSize))` would create a contiguous run of at least `size` words. */
+  /** Whether freeing `[at, at + oldSize)` would immediately satisfy a `take(size)` call. */
   canTakeAfterGiving(size: number, at: number, oldSize: number): boolean {
     const need = (size + 63) & ~63
+    if (this.slabEnabled && this.pages.length) {
+      const p = this.findSlabPage(at)
+      if (p) {
+        if (need <= MAX_SLAB_WORDS && this.classOf(need) === p.cls) return true
+        if (p.usedCount === 1) return this.coalescedSize(p.base, SLAB_PAGE_WORDS) >= need
+        return false
+      }
+    }
     return this.coalescedSize(at, oldSize) >= need
   }
   give(at: number, size: number) {
-    size = (size + 63) & ~63
-    this.used -= size
-    let lo = 0, hi = this.free.length
-    while (lo < hi) {
-      const mid = (lo + hi) >>> 1
-      if (this.free[mid].at < at) lo = mid + 1
-      else hi = mid
+    if (this.slabEnabled && this.pages.length) {
+      const p = this.findSlabPage(at)
+      if (p) {
+        const wasFull = p.freeTop === 0
+        const slotIdx = (at - p.base) / p.slotWords
+        p.freeStack[p.freeTop++] = slotIdx
+        p.usedCount--
+        this.used -= p.slotWords
+        const list = this.partial[p.cls]
+        if (p.usedCount === 0) {
+          if (!wasFull) {
+            const idx = list.indexOf(p)
+            if (idx >= 0) { list[idx] = list[list.length - 1]; list.pop() }
+          }
+          this.removePage(p)
+          this.giveDirect(p.base, SLAB_PAGE_WORDS)
+        } else if (wasFull) {
+          list.push(p)
+        }
+        return
+      }
     }
-    this.free.splice(lo, 0, { at, size })
-    const here = this.free[lo], next = this.free[lo + 1], before = this.free[lo - 1]
-    if (next && here.at + here.size === next.at) { here.size += next.size; this.free.splice(lo + 1, 1) }
-    if (before && before.at + before.size === here.at) { before.size += here.size; this.free.splice(lo, 1) }
+    const aligned = (size + 63) & ~63
+    this.used -= aligned
+    this.giveDirect(at, aligned)
   }
 }
 
@@ -363,6 +568,10 @@ export interface WorldStats {
   tidiesDropped: number
   /** Count of near-frustum L0 columns encountered un-uploaded after `seen.near` (#1613). */
   lateSectorInFrustum: number
+  /** Hot GPU sectors restored directly from the 10-15 s breadcrumb cache on U-turn with zero re-baking (#1617). */
+  breadcrumbHits: number
+  /** Stale queued asks cancelled when they swung behind the camera during a turn burst (#1617). */
+  turnBurstCancelled: number
 }
 
 /**
@@ -398,7 +607,7 @@ function seamRange(edits: readonly Edit[], start: number, x0: number, x1: number
 }
 
 /** A maker of sectors as the world keeps it: how many asks it has in hand, which, when each was sent, its last reported WASM bytes, whether it is draining to recycle, and how to let it go. */
-interface Maker { worker: Worker; busy: number; asked: Set<number>; askedAt: Map<number, number>; askedInfo: Map<number, { level: number; sx: number; sz: number }>; pillarIds: Set<number>; wasmBytes: number; baseWasmBytes: number; consecutiveHardRecycles: number; retiring: boolean; lose: (failure?: MakerFailure, wait?: number) => void }
+interface Maker { worker: Worker; busy: number; asked: Set<number>; askedAt: Map<number, number>; askedInfo: Map<number, { level: number; sx: number; sz: number }>; pillarIds: Set<number>; wasmBytes: number; baseWasmBytes: number; consecutiveHardRecycles: number; retiring: boolean; lastTrimAt: number; softDeferStartAt: number; lose: (failure?: MakerFailure, wait?: number) => void }
 
 // Even a small hit can be structural. Keep the whole support volume
 // until the mover classifies it. The wide pass snaps to 64-cell sectors
@@ -444,11 +653,33 @@ const releaseMerged = (list: readonly Edit[] | null | undefined, keep?: Set<Edit
   }
 }
 
+/** A recently traversed L0/L1 GPU sector parked in `Pool` for up to 14 s so a 180-deg J-turn reuses it with zero re-baking (#1617). */
+interface CachedBreadcrumbSector {
+  readonly level: number
+  readonly sx: number
+  readonly sy: number
+  readonly sz: number
+  readonly at: number
+  readonly size: number
+  readonly word: number
+  readonly high: number
+  readonly touchedAt: number
+  readonly flushEpoch: number
+}
+
+const breadcrumbSectorKey = (level: number, sx: number, sy: number, sz: number): string => `${level}:${sx},${sy},${sz}`
+
 export class World {
   levels: Level[]
   pool: Pool
   poolBuffer: GPUBuffer
   topBuffer: GPUBuffer
+  /** Coalesced ring-buffered staging uploader for sector tree words (#1617). */
+  readonly uploadRing: SectorUploadRing
+  /** Strict per-frame sector GPU upload byte budget during live play (`takeBudgetMs > 0`, #1617). */
+  uploadBudgetBytes: number
+  private frameUploadBytes = 0
+  private flushEpoch = 0
   /** Words a level takes in the top buffer. */
   readonly stride: number
   private workers: Maker[] = []
@@ -559,6 +790,25 @@ export class World {
   private l0AuditSettled = false
   /** The boxes that moved in the last update. */
   moved: number[] = []
+  /** Pre-allocated toroidal shift descriptors for each level in `moved` (`sun.age(level, shift)`, #1617). */
+  movedShifts: SunBoxShift[] = []
+  private readonly shiftPool: { oldOrigin: [number, number, number]; newOrigin: [number, number, number]; grid: readonly [number, number, number] }[] = []
+  /** Smooth asymmetric velocity-biased clipmap centering controller with braking/turn-burst re-centering (#1617). */
+  centerBiasEnabled = true
+  private readonly centerBias = new ClipmapCenterBias()
+  private readonly biasOffScratch: [number, number] = [0, 0]
+  /** 14 s breadcrumb trail tagging traversed sector columns as low eviction priority (#1617). */
+  private readonly breadcrumbs = new BreadcrumbTrail<number>(BREADCRUMB_TTL_MS, 512)
+  private readonly breadcrumbCache = new Map<string, CachedBreadcrumbSector>()
+  private readonly maxBreadcrumbCache: number
+  private lastBreadcrumbX = NaN
+  private lastBreadcrumbZ = NaN
+  private lastBreadcrumbAt = -Infinity
+  private lastBreadcrumbPruneAt = -Infinity
+  /** True while yaw-rate spike turn-burst pauses rear-hemisphere baking and funnels bandwidth forward (#1617). */
+  private turnBurstActive = false
+  /** True while moving >= 10 m/s so soft worker recycles defer and trim in-place instead of stalling mid-drive (#1617). */
+  private isDrivingFast = false
   stats: WorldStats
   private device: GPUDevice
   readonly options: WorldOptions
@@ -571,14 +821,20 @@ export class World {
     this.maxWorkerWasmBytes = options.maxWorkerWasmBytes ?? (DEVICE === 'phone' ? 24 << 20 : Infinity)
     this.workerGrowthHeadroomBytes = DEVICE === 'phone' ? 20 << 20 : 32 << 20
     this.recycleCooldownMs = options.recycleCooldownMs ?? (DEVICE === 'phone' ? 10_000 : 20_000)
+    this.uploadBudgetBytes = DEVICE === 'phone' ? SECTOR_UPLOAD_BUDGET_PHONE_BYTES : SECTOR_UPLOAD_BUDGET_DESKTOP_BYTES
+    this.maxBreadcrumbCache = DEVICE === 'phone' ? 48 : 128
     const { grid, levels, poolWords } = options
     if (grid.some((g) => g < 4 || (g & (g - 1)))) throw new Error('a box is 4, 8, 16 or 32 sectors a side')
     this.levels = Array.from({ length: levels }, (_, i) => new Level(i, grid))
+    for (let i = 0; i < levels; i++) {
+      this.shiftPool.push({ oldOrigin: [NaN, NaN, NaN], newOrigin: [NaN, NaN, NaN], grid })
+    }
     this.stride = this.levels[0].top.length
     this.pool = new Pool(poolWords)
+    this.uploadRing = new SectorUploadRing(device, DEVICE === 'phone')
     this.poolBuffer = device.createBuffer({ label: 'trees', size: poolWords * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC })
     this.topBuffer = device.createBuffer({ label: 'boxes', size: this.stride * levels * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
-    this.stats = { ready: 0, wanted: 0, stale: 0, flying: 0, poolUsed: 0, poolWords, made: 0, makeMs: 0, full: 0, refused: 0, wholeLevels: 0, crashed: 0, lastFailure: null, lacking: 0, boxes: Array.from({ length: levels }, () => ({ made: 0, ms: 0, words: 0 })), tidiesAway: 0, tidiesKept: 0, tidiesDropped: 0, lateSectorInFrustum: 0 }
+    this.stats = { ready: 0, wanted: 0, stale: 0, flying: 0, poolUsed: 0, poolWords, made: 0, makeMs: 0, full: 0, refused: 0, wholeLevels: 0, crashed: 0, lastFailure: null, lacking: 0, boxes: Array.from({ length: levels }, () => ({ made: 0, ms: 0, words: 0 })), tidiesAway: 0, tidiesKept: 0, tidiesDropped: 0, lateSectorInFrustum: 0, breadcrumbHits: 0, turnBurstCancelled: 0 }
     this.podium = !!options.podium
     this.furnitureAsCells = !!options.furnitureAsCells
     for (let i = 0; i < options.workers; i++) this.workers.push(this.hire())
@@ -593,7 +849,7 @@ export class World {
     const worker = share(new Worker(new URL(`./worker.ts${BAY}${tierQuery}${furnitureQuery}`, import.meta.url), { type: 'module' }), false, {
       rejected: this.rejectedCore, url: this.core, module: this.coreModule,
     })
-    const slot: Maker = { worker, busy: 0, asked: new Set<number>(), askedAt: new Map<number, number>(), askedInfo: new Map(), pillarIds: new Set<number>(), wasmBytes: 0, baseWasmBytes: 0, consecutiveHardRecycles, retiring: false, lose: () => {} }
+    const slot: Maker = { worker, busy: 0, asked: new Set<number>(), askedAt: new Map<number, number>(), askedInfo: new Map(), pillarIds: new Set<number>(), wasmBytes: 0, baseWasmBytes: 0, consecutiveHardRecycles, retiring: false, lastTrimAt: -Infinity, softDeferStartAt: NaN, lose: () => {} }
     if (this.core && !this.coreModule) worker.postMessage({ core: this.core })
     if (this.podium) worker.postMessage({ podium: true })
     if (this.furnitureAsCells) worker.postMessage({ furnitureAsCells: true })
@@ -685,7 +941,7 @@ export class World {
       const allowRefill = this.takeBudgetMs <= 0
         || (this.pendingTakeCount < World.MAX_PENDING_TAKES && this.answerSendsThisFrame < Math.max(2, this.workers.length * 2))
       if (!slot.retiring && this.askOnAnswer && allowRefill && this.asks.length && !this.resting) {
-        const sent = this.takeBudgetMs > 0 ? this.sendTo(slot, 1) : (this.send(), 1)
+        const sent = this.takeBudgetMs > 0 ? this.sendTo(slot, 1, true) : (this.send(true), 1)
         this.answerSendsThisFrame += sent
         // What this send spent on columns' edits is this interval's, said now (said at the next `update` it landed a row late).
         if (began && (this.sentReachMs > 0 || this.sentTidyMs > 0)) { streamUpdate(0, 0, 0, 0, this.sentReachMs, this.sentTidyMs); this.sentReachMs = 0; this.sentTidyMs = 0 }
@@ -765,7 +1021,7 @@ export class World {
     }
     if (woke) this.plan = true
   }
-  /** Checks whether `slot` crossed its effective Wasm ceiling and recycles it once drained (#544, #1595). */
+  /** Checks whether `slot` crossed its effective Wasm ceiling and recycles it once drained (#544, #1595, #1617). */
   private maybeRecycle(slot: Maker) {
     if (!Number.isFinite(this.maxWorkerWasmBytes)) return
     // Static Place packs (e.g. streamed `landmarks.bin`, `kerbs.bin`, `bridges.bin`) raise every fresh worker's
@@ -776,12 +1032,26 @@ export class World {
     const recycleNow = performance.now()
     if (slot.wasmBytes > 0 && slot.wasmBytes <= effectiveMax) {
       slot.consecutiveHardRecycles = 0
+      slot.softDeferStartAt = NaN
     } else if (!slot.retiring && slot.wasmBytes > effectiveMax) {
       const anyRetiring = this.workers.some((w) => w.retiring)
-      const hardOver = !anyRetiring && slot.wasmBytes > effectiveMax * 1.15 && slot.consecutiveHardRecycles < 2
+      const emergencyOver = !anyRetiring && slot.wasmBytes > effectiveMax * 1.35
+      const hardOver = emergencyOver || (!anyRetiring && slot.wasmBytes > effectiveMax * 1.15 && slot.consecutiveHardRecycles < 2)
+      // Mid-drive with active streaming backlog, request an in-place scratch trim and defer soft recycling
+      // for at most 8 s (tracked per-worker without delaying other workers' `lastRecycleAt`). If linear memory
+      // stays over ceiling past the defer window (Wasm memory never shrinks), proceed to lossless idle recycle (#1617).
+      if (!hardOver && this.isDrivingFast && this.asks.length > 0 && slot.baseWasmBytes > 0) {
+        if (!Number.isFinite(slot.softDeferStartAt)) slot.softDeferStartAt = recycleNow
+        if (recycleNow - slot.lastTrimAt >= 2000) {
+          slot.lastTrimAt = recycleNow
+          slot.worker.postMessage({ trim: true })
+        }
+        if (recycleNow - slot.softDeferStartAt < 8000) return
+      }
       const cooldown = hardOver ? 0 : this.recycleCooldownMs
       if (recycleNow - this.lastRecycleAt >= cooldown) {
         slot.retiring = true
+        slot.softDeferStartAt = NaN
         this.lastRecycleAt = recycleNow
         slot.consecutiveHardRecycles = hardOver ? slot.consecutiveHardRecycles + 1 : 0
       }
@@ -954,6 +1224,8 @@ export class World {
    */
   swap(edits: readonly Edit[]): readonly Edit[] {
     const old = this.edits
+    this.clearBreadcrumbCache()
+    this.breadcrumbs.clear()
     for (const columns of this.reach) if (columns) for (const list of columns.values()) releaseMerged(list)
     this.edits = []
     this.editSeqs = []
@@ -986,6 +1258,12 @@ export class World {
   trade(other: World) {
     this.dropPendingTakes()
     other.dropPendingTakes()
+    this.clearBreadcrumbCache()
+    other.clearBreadcrumbCache()
+    this.breadcrumbs.clear()
+    other.breadcrumbs.clear()
+    this.centerBias.reset()
+    other.centerBias.reset()
     this.flush()
     other.flush()
     // Pool buffers travel through the portal, their makers do not. A preview
@@ -1009,6 +1287,7 @@ export class World {
       world.pendingL0EditBoxes.clear()
       world.plan = true
       world.moved = world.levels.map((l) => l.index)
+      world.movedShifts.length = 0
     }
   }
 
@@ -1018,6 +1297,7 @@ export class World {
    */
   recore(url: string, module?: WebAssembly.Module) {
     this.dropPendingTakes()
+    this.clearBreadcrumbCache()
     this.firstCoreAsk = this.nextId
     this.rejectedCore = undefined
     this.core = url
@@ -1073,6 +1353,10 @@ export class World {
     if (this.podium === want) return
     this.podium = want
     this.dropPendingTakes()
+    this.clearBreadcrumbCache()
+    this.breadcrumbs.clear()
+    this.centerBias.reset()
+    this.uploadRing.clear()
     this.failTries.clear()
     this.holdOff.clear()
     this.lackingCols.clear()
@@ -1463,6 +1747,7 @@ export class World {
       }
       if (changed) level.statsDirty = true
     }
+    if (this.breadcrumbCache.size) this.invalidateBreadcrumbBox(e.box)
     if (keep && this.reachBytes > this.maxReachBytes) this.trimReach()
     this.plan = true
   }
@@ -1779,53 +2064,292 @@ export class World {
     if (level.top[slot] || level.previousCore?.[slot]) level.show(slot, 0, 0)
   }
 
+  /** True if column `(levelIndex, sx, sz)` is inside the 10-15 s breadcrumb hysteresis window (#1617). */
+  isBreadcrumbColumn(levelIndex: number, sx: number, sz: number, now = performance.now()): boolean {
+    return this.breadcrumbs.has(columnKey(levelIndex, sx, sz), now)
+  }
+
+  /** Number of hot out-of-box GPU sectors currently parked in the breadcrumb cache (diagnostic, #1617). */
+  get breadcrumbCacheSize(): number { return this.breadcrumbCache.size }
+
+  /** Tags traversed L0..L2 columns and Bay tiles so a sudden 180-deg J-turn reuses hot GPU sectors & tiles (#1617). */
+  private recordEyeBreadcrumbs(ex: number, ez: number, now: number): void {
+    if (Number.isFinite(this.lastBreadcrumbX) && Math.hypot(ex - this.lastBreadcrumbX, ez - this.lastBreadcrumbZ) < 32 && now - this.lastBreadcrumbAt < 150) {
+      return
+    }
+    this.lastBreadcrumbX = ex
+    this.lastBreadcrumbZ = ez
+    this.lastBreadcrumbAt = now
+    const maxLvl = Math.min(2, this.levels.length - 1)
+    for (let lvl = 0; lvl <= maxLvl; lvl++) {
+      const size = SIDE << lvl
+      const cx = Math.floor(ex / size), cz = Math.floor(ez / size)
+      for (let dz = -1; dz <= 1; dz++) {
+        for (let dx = -1; dx <= 1; dx++) {
+          this.breadcrumbs.mark(columnKey(lvl, cx + dx, cz + dz), now)
+        }
+      }
+    }
+    const f = this.fineScale
+    recordBreadcrumb(ex / f, ez / f, now)
+  }
+
+  private freeCachedEntry(entry: CachedBreadcrumbSector): void {
+    if (entry.flushEpoch < this.flushEpoch) {
+      this.pool.give(entry.at, entry.size)
+    } else {
+      this.deferFree(entry.at, entry.size)
+    }
+  }
+
+  private clearBreadcrumbCache(): void {
+    if (!this.breadcrumbCache.size) return
+    for (const entry of this.breadcrumbCache.values()) this.freeCachedEntry(entry)
+    this.breadcrumbCache.clear()
+  }
+
+  private invalidateBreadcrumbBox(box: readonly [number, number, number, number, number, number]): void {
+    const f = this.fineScale
+    for (const [key, entry] of this.breadcrumbCache) {
+      const size = SIDE << entry.level
+      const pad = this.surfaceReach(entry.level)
+      const x0 = entry.sx * size, x1 = x0 + size
+      const y0 = entry.sy * size, y1 = y0 + size
+      const z0 = entry.sz * size, z1 = z0 + size
+      if (
+        box[0] * f < x1 && box[3] * f > x0 &&
+        (box[1] - pad) * f < y1 && (box[4] + 2 * pad) * f > y0 &&
+        box[2] * f < z1 && box[5] * f > z0
+      ) {
+        this.breadcrumbCache.delete(key)
+        this.freeCachedEntry(entry)
+      }
+    }
+  }
+
+  private pruneBreadcrumbCache(now: number): void {
+    if (!this.breadcrumbCache.size || now - this.lastBreadcrumbPruneAt < 1000) return
+    this.lastBreadcrumbPruneAt = now
+    const cutoff = now - BREADCRUMB_TTL_MS
+    for (const [key, entry] of this.breadcrumbCache) {
+      if (entry.touchedAt < cutoff) {
+        this.breadcrumbCache.delete(key)
+        this.freeCachedEntry(entry)
+      } else {
+        break
+      }
+    }
+  }
+
+  private parkBreadcrumb(level: Level, slot: number, sx: number, sy: number, sz: number, now: number): boolean {
+    if (level.index > 1 || this.maxBreadcrumbCache <= 0) return false
+    if (level.state[slot] !== READY || level.at[slot] < 0 || level.previousCore?.[slot]) return false
+    if (!this.isBreadcrumbColumn(level.index, sx, sz, now)) return false
+    if (this.pool.used > this.pool.capacity * 0.85) return false
+    const key = breadcrumbSectorKey(level.index, sx, sy, sz)
+    const prev = this.breadcrumbCache.get(key)
+    if (prev) {
+      this.breadcrumbCache.delete(key)
+      this.freeCachedEntry(prev)
+    }
+    const entry: CachedBreadcrumbSector = {
+      level: level.index,
+      sx,
+      sy,
+      sz,
+      at: level.at[slot],
+      size: level.size[slot],
+      word: level.top[slot],
+      high: level.high[slot],
+      touchedAt: now,
+      flushEpoch: this.flushEpoch,
+    }
+    this.breadcrumbCache.set(key, entry)
+    level.at[slot] = -1
+    level.size[slot] = 0
+    level.state[slot] = MISSING
+    level.statsDirty = true
+    if (level.top[slot]) level.show(slot, 0, 0)
+    while (this.breadcrumbCache.size > this.maxBreadcrumbCache) {
+      const oldestKey = this.breadcrumbCache.keys().next().value
+      if (oldestKey === undefined) break
+      const oldest = this.breadcrumbCache.get(oldestKey)!
+      this.breadcrumbCache.delete(oldestKey)
+      this.freeCachedEntry(oldest)
+    }
+    return true
+  }
+
+  private takeBreadcrumbCache(levelIndex: number, sx: number, sy: number, sz: number, now: number): CachedBreadcrumbSector | null {
+    if (!this.breadcrumbCache.size || levelIndex > 1) return null
+    const key = breadcrumbSectorKey(levelIndex, sx, sy, sz)
+    const entry = this.breadcrumbCache.get(key)
+    if (!entry) return null
+    this.breadcrumbCache.delete(key)
+    if (now - entry.touchedAt > BREADCRUMB_TTL_MS) {
+      this.freeCachedEntry(entry)
+      return null
+    }
+    return entry
+  }
+
+  /** Reclaims parked out-of-box breadcrumb GPU sectors before evicting any active in-box sector (#1617). */
+  private evictBreadcrumbCacheFor(n: number): number {
+    if (!this.breadcrumbCache.size) return -1
+    const wantCls = this.pool.slabEnabled ? this.pool.classOf(n) : -1
+    // Fast path: under slab bucketing, release a single oldest cached sector of the exact needed size class.
+    if (wantCls >= 0) {
+      for (const [key, entry] of this.breadcrumbCache) {
+        if (this.pool.slabClassAt(entry.at) !== wantCls) continue
+        this.breadcrumbCache.delete(key)
+        if (entry.flushEpoch < this.flushEpoch) {
+          this.pool.give(entry.at, entry.size)
+        } else {
+          this.deferFree(entry.at, entry.size)
+          this.flushInternal(false)
+        }
+        const room = this.pool.take(n)
+        if (room >= 0) return room
+      }
+    }
+    // Fallback for direct allocations (`> MAX_SLAB_WORDS`) or new slab pages: release only entries that
+    // actually return words to `pool.free` (direct allocations or last-slot slab pages), never wiping
+    // unrelated partial slab entries that cannot satisfy `take(n)`.
+    let needFlush = false
+    for (const [key, entry] of this.breadcrumbCache) {
+      const cls = this.pool.slabClassAt(entry.at)
+      if (cls >= 0 && !this.pool.wouldEmptySlabPage(entry.at)) continue
+      this.breadcrumbCache.delete(key)
+      if (entry.flushEpoch < this.flushEpoch) {
+        this.pool.give(entry.at, entry.size)
+        const room = this.pool.take(n)
+        if (room >= 0) return room
+      } else {
+        this.deferFree(entry.at, entry.size)
+        needFlush = true
+      }
+    }
+    if (needFlush) {
+      this.flushInternal(false)
+      return this.pool.take(n)
+    }
+    return -1
+  }
+
+  /**
+   * Enables or disables Turn-Burst Bandwidth Reallocation during sharp yaw-rate spikes (#1617).
+   * When active, cancels stale queued asks that just swung behind the camera, pauses rear-hemisphere
+   * baking, and funnels 100% of worker + GPU upload byte budget into the newly swung forward frustum.
+   */
+  setTurnBurst(active: boolean): void {
+    const next = !!active
+    if (next === this.turnBurstActive) {
+      if (next && this.hasFrustum && this.asks.length > 0) this.cancelRearQueuedAsks()
+      return
+    }
+    this.turnBurstActive = next
+    if (next) {
+      if (this.hasFrustum) this.cancelRearQueuedAsks()
+      this.plan = true
+    } else {
+      this.plan = true
+    }
+  }
+
+  /** Whether turn-burst bandwidth reallocation is currently active (#1617). */
+  get isTurnBurstActive(): boolean { return this.turnBurstActive }
+
+  /** Drops stale queued asks that swung behind the camera during a sharp turn burst (#1617). */
+  private cancelRearQueuedAsks(): number {
+    if (!this.hasFrustum || !this.asks.length) return 0
+    let keep = 0, cancelled = 0
+    for (let i = 0; i < this.asks.length; i++) {
+      const ask = this.asks[i]
+      const level = this.levels[ask.level]
+      if (this.columnInFrustum(level, ask.sx, ask.sz)) {
+        this.asks[keep++] = ask
+      } else {
+        cancelled++
+        let changed = false
+        for (let sy = ask.y0; sy <= ask.y1; sy++) {
+          if (!level.holds(ask.sx, sy, ask.sz)) continue
+          const slot = level.slot(ask.sx, sy, ask.sz)
+          if (level.state[slot] === QUEUED) { level.state[slot] = MISSING; changed = true }
+        }
+        if (changed) level.statsDirty = true
+      }
+    }
+    if (cancelled > 0) {
+      this.asks.length = keep
+      this.stats.turnBurstCancelled += cancelled
+    }
+    return cancelled
+  }
+
   /** Moves the boxes to be round `eye` (in the finest cells), asks for what is missing, and writes what changed to the GPU. */
   /** `send`'s ms gathering columns' edits (`getReach`, `streamForColumn`) and merging them (`tidy`), for stream-probe.ts. */
   private sentReachMs = 0
   private sentTidyMs = 0
   update(eye: readonly [number, number, number]) {
-    const timed = streamOn(), t0 = timed ? performance.now() : 0
+    const now = performance.now()
+    const timed = streamOn(), t0 = timed ? now : 0
     this.answerSendsThisFrame = 0
+    this.frameUploadBytes = 0
     this.moved.length = 0
+    this.movedShifts.length = 0
     const ex = eye[0], ey = eye[1], ez = eye[2]
     this.lastEye = [ex, ey, ez]
-    const v = this.eyeTracker.update(ex, ez, performance.now())
+    const v = this.eyeTracker.update(ex, ez, now)
     if (this.leadAsks) { const ahead = lookahead(v[0], v[1], this.leadParams); this.leadX = ahead.dx; this.leadZ = ahead.dz } else { this.leadX = 0; this.leadZ = 0 }
-    const leadMag = Math.hypot(this.leadX, this.leadZ)
-    // Forward-frustum residency shift (#1613): when moving at driving speed, bias L0..L4 box origins up to
-    // g/4 sectors ahead along travel direction so 2-3 street blocks (~300-400 m) stay resident in front of the eye
-    // while keeping at least g/4 sectors behind the eye.
-    const shiftOn = this.leadAsks && leadMag >= 60
-    const dirX = shiftOn ? this.leadX / leadMag : 0
-    const dirZ = shiftOn ? this.leadZ / leadMag : 0
-    const shiftFrac = shiftOn ? Math.min(1, (leadMag - 60) / 140) : 0
+    // Asymmetric velocity-biased clipmap centering (#1617): smoothly shifts L0..L1 box origin forward
+    // by ~25-30% along heading at speed (+50-60% forward L0 reach, 20-25% behind) and smoothly
+    // re-centers to 50/50 under hard braking, low speed, or turn-burst J-turns.
+    const bias = this.centerBias.update(v[0], v[1], now, this.centerBiasEnabled, this.turnBurstActive)
+    this.isDrivingFast = bias.speedMps >= 10
+    this.recordEyeBreadcrumbs(ex, ez, now)
+    this.pruneBreadcrumbCache(now)
     for (const level of this.levels) {
       const size = SIDE << level.index, g = level.grid, o = level.origin
-      // Cap L0 forward shift to 1 sector (32 m ahead, 19.2 m sides/rear) so sharp 90-deg turns never
-      // expose a 2-row gap inside 20 m; keep full g/4 shift on L1..L4 for 300-600 m forward residency (#1613).
-      const maxShiftX = level.index === 0 ? Math.min(1, g[0] >> 2) : (level.index <= 4 ? (g[0] >> 2) : 0)
-      const maxShiftZ = level.index === 0 ? Math.min(1, g[2] >> 2) : (level.index <= 4 ? (g[2] >> 2) : 0)
-      const leadOffX = shiftOn && maxShiftX > 0 ? Math.round(dirX * maxShiftX * shiftFrac) : 0
-      const leadOffZ = shiftOn && maxShiftZ > 0 ? Math.round(dirZ * maxShiftZ * shiftFrac) : 0
-      const ox = Math.floor(ex / size) - (g[0] >> 1) + leadOffX
+      this.centerBias.sectorOffset(level.index, g[0], g[2], this.biasOffScratch)
+      const ox = Math.floor(ex / size) - (g[0] >> 1) + this.biasOffScratch[0]
       const oy = Math.floor(ey / size) - (g[1] >> 1)
-      const oz = Math.floor(ez / size) - (g[2] >> 1) + leadOffZ
+      const oz = Math.floor(ez / size) - (g[2] >> 1) + this.biasOffScratch[1]
       if (ox === o[0] && oy === o[1] && oz === o[2]) continue
+      const shiftRec = this.shiftPool[level.index]
+      shiftRec.oldOrigin[0] = o[0]; shiftRec.oldOrigin[1] = o[1]; shiftRec.oldOrigin[2] = o[2]
+      shiftRec.newOrigin[0] = ox; shiftRec.newOrigin[1] = oy; shiftRec.newOrigin[2] = oz
       o[0] = ox; o[1] = oy; o[2] = oz
       level.dirty = true
       level.statsDirty = true
       this.moved.push(level.index)
+      this.movedShifts.push(shiftRec)
       mark(BOX_SHIFT)
       streamMoved(level.index)
       this.plan = true
-      // Each slot now belongs to one sector of the new box: drop what it held if that was another.
+      // Each slot now belongs to one sector of the new box: park breadcrumb sectors into the hot GPU cache
+      // instead of freeing them, and instantly restore cached breadcrumb sectors on a 180-deg J-turn (#1617).
       for (let wy = 0; wy < g[1]; wy++) for (let wz = 0; wz < g[2]; wz++) for (let wx = 0; wx < g[0]; wx++) {
         const slot = wx + g[0] * (wz + g[2] * wy)
         const sx = ox + mod(wx - ox, g[0]), sy = oy + mod(wy - oy, g[1]), sz = oz + mod(wz - oz, g[2])
         const k = slot * 3
-        if (level.key[k] === sx && level.key[k + 1] === sy && level.key[k + 2] === sz && level.state[slot] !== MISSING) continue
-        this.release(level, slot)
+        const oldSx = level.key[k], oldSy = level.key[k + 1], oldSz = level.key[k + 2]
+        if (oldSx === sx && oldSy === sy && oldSz === sz && level.state[slot] !== MISSING) continue
+        if (!this.parkBreadcrumb(level, slot, oldSx, oldSy, oldSz, now)) {
+          this.release(level, slot)
+        }
         level.key[k] = sx; level.key[k + 1] = sy; level.key[k + 2] = sz
+        const cached = this.takeBreadcrumbCache(level.index, sx, sy, sz, now)
+        if (cached) {
+          level.at[slot] = cached.at
+          level.size[slot] = cached.size
+          level.state[slot] = READY
+          level.asked[slot] = 0
+          level.show(slot, cached.word, cached.high)
+          this.stats.breadcrumbHits++
+          if (level.index === 0 && this.onSectorReady) {
+            this.onSectorReady(sx, sy, sz, null)
+          }
+        }
       }
       // Evict cached/merged `reach` arrays for columns left behind by this box shift; `null` keeps them lazily restorable (#544).
       const columns = this.reach[level.index]
@@ -1842,7 +2366,6 @@ export class World {
     for (const w of this.workers) {
       this.maybeRecycle(w)
     }
-    const now = performance.now()
     if (this.again.length) this.retry()
     if (this.holdOff.size) {
       let woke = false
@@ -1851,7 +2374,7 @@ export class World {
       }
       if (this.moved.length > 0 && this.evictedKeys.size) {
         let pendingFree = 0
-        for (let i = 0; i < this.freed.length; i++) pendingFree += (this.freed[i].size + 63) & ~63
+        for (let i = 0; i < this.freed.length; i++) pendingFree += this.pool.allocatedWords(this.freed[i].at, this.freed[i].size)
         if (this.pool.used - pendingFree < this.pool.capacity * 0.85) {
           for (const k of this.evictedKeys) this.holdOff.delete(k)
           this.evictedKeys.clear()
@@ -1925,7 +2448,9 @@ export class World {
     this.workers = []
     this.resting = true
     this.wholeSince = 0
-    // Nothing more is made while it rests: the pool's buffer keeps what it holds and gives back the rest.
+    // Nothing more is made while it rests: release parked breadcrumbs and shrink the pool buffer to what is live.
+    this.clearBreadcrumbCache()
+    this.drainFreed(false)
     this.fit(this.pool.end())
   }
   /** Hires the makers again after they rested: what they held is fetched again from the page's held tiles. */
@@ -1943,6 +2468,10 @@ export class World {
    */
   releaseForStudio(): void {
     this.dropPendingTakes()
+    this.clearBreadcrumbCache()
+    this.breadcrumbs.clear()
+    this.centerBias.reset()
+    this.uploadRing.clear()
     this.failTries.clear()
     this.holdOff.clear()
     this.lackingCols.clear()
@@ -1998,6 +2527,10 @@ export class World {
   /** Terminates all maker workers and destroys GPU octree/box buffers on teardown or `device.lost` (#1495). */
   destroy(): void {
     this.dropPendingTakes()
+    this.clearBreadcrumbCache()
+    this.breadcrumbs.clear()
+    this.centerBias.reset()
+    this.uploadRing.destroy()
     this.failTries.clear()
     this.holdOff.clear()
     this.lackingCols.clear()
@@ -2106,6 +2639,7 @@ export class World {
     this.fPlanes[0] = f0 * tx + r0; this.fPlanes[1] = f1 * tx + r1; this.fPlanes[2] = f2 * tx + r2
     this.fPlanes[3] = f0 * tx - r0; this.fPlanes[4] = f1 * tx - r1; this.fPlanes[5] = f2 * tx - r2
     this.fPlanes[6] = f0; this.fPlanes[7] = f1; this.fPlanes[8] = f2
+    if (this.turnBurstActive) this.cancelRearQueuedAsks()
     this.plan = true
   }
 
@@ -2247,6 +2781,7 @@ export class World {
     this.lateSeen.clear()
     this.l0AuditSettled = false
     this.lastAuditEye = null
+    this.centerBias.reset()
   }
 
   /** Resets the near-frustum lateness counter and starts a fresh grace window (used at drive start in checks, #1613). */
@@ -2352,6 +2887,8 @@ export class World {
       const [sx0, sx1, sz0, sz1] = this.frustumOnly ? this.frustumHalfBox(level) : [o[0], o[0] + g[0], o[2], o[2] + g[2]]
       for (let sz = sz0; sz < sz1; sz++) for (let sx = sx0; sx < sx1; sx++) {
         const inF = !this.hasFrustum || this.columnInFrustum(level, sx, sz)
+        // Turn-burst bandwidth reallocation (#1617): pause rear-hemisphere baking while |yawRate| spikes.
+        if (this.turnBurstActive && this.hasFrustum && !inF) continue
         if (this.holdOff.size) {
           const due = this.holdOff.get(columnKey(level.index, sx, sz))
           if (due !== undefined && due > now) continue
@@ -2383,12 +2920,13 @@ export class World {
     this.asks.sort((a, b) => b.rank - a.rank)
   }
 
-  private send() {
-    for (const w of this.workers) this.sendTo(w, 2)
+  private send(fromAnswer = false) {
+    for (const w of this.workers) this.sendTo(w, 2, fromAnswer)
   }
 
-  private sendTo(w: Maker, maxPerCall: number): number {
+  private sendTo(w: Maker, maxPerCall: number, fromAnswer = false): number {
     if (w.retiring) return 0
+    if (this.takeBudgetMs > 0 && this.pendingTakeCount >= World.MAX_PENDING_TAKES) return 0
     let dispatched = 0
     while (w.busy < 2 && dispatched < maxPerCall && this.asks.length) {
         const ask = this.asks.pop()!
@@ -2431,7 +2969,7 @@ export class World {
         if (reach.length > 0 && this.shouldTidy(reach)) {
           const m0 = timed ? performance.now() : 0
           if (this.tidyOnMakers) this.tidyAway(reach, ask.level, ask.sx, ask.sz, w)
-          else this.tidy(reach, ask.level, ask.sx, ask.sz)
+          else if (!fromAnswer) this.tidy(reach, ask.level, ask.sx, ask.sz)
           if (timed) this.sentTidyMs += performance.now() - m0
         }
         // Filter edits and individual runs/boxes to this column box before transferring to workers (#544).
@@ -2584,17 +3122,22 @@ export class World {
       const o = lvl.origin, g = lvl.grid
       return x === o[0] || x === o[0] + g[0] - 1 || y === o[1] || y === o[1] + g[1] - 1 || z === o[2] || z === o[2] + g[2] - 1
     }
+    const now = performance.now()
     const incomingDist = distOf(incomingLevel, sx, sy, sz)
     const incomingRim = isRim(incomingLevel, sx, sy, sz)
-    interface Cand { level: Level; slot: number; sx: number; sz: number; at: number; size: number; dist: number; rim: boolean; stale: boolean; own: boolean }
+    interface Cand { level: Level; slot: number; sx: number; sz: number; at: number; size: number; dist: number; rim: boolean; stale: boolean; own: boolean; breadcrumb: boolean }
     const cands: Cand[] = []
     if (incomingLevel.at[incomingSlot] >= 0) {
       cands.push({
         level: incomingLevel, slot: incomingSlot, sx, sz,
-        at: incomingLevel.at[incomingSlot], size: (incomingLevel.size[incomingSlot] + 63) & ~63,
-        dist: Infinity, rim: true, stale: false, own: true,
+        at: incomingLevel.at[incomingSlot], size: this.pool.allocatedWords(incomingLevel.at[incomingSlot], incomingLevel.size[incomingSlot]),
+        dist: Infinity, rim: true, stale: false, own: true, breadcrumb: false,
       })
     }
+    const targetSlabClass = this.pool.slabEnabled && need <= MAX_SLAB_WORDS ? this.pool.classOf(need) : -1
+    let bestSlabVictim: Cand | null = null
+    let bestSlabScore = Infinity
+    const maxLevelForSlab = Math.max(0, this.levels.length - 1)
     for (const lvl of this.levels) {
       // Never evict a finer level on behalf of a coarser level, and keep the coarsest fallback box whole when multiple levels exist.
       if (lvl.index < incomingLevel.index) continue
@@ -2613,15 +3156,49 @@ export class World {
           (vRim && !incomingRim) ||
           (incomingStale && vRim && st === READY)
         if (!eligible) continue
-        cands.push({ level: lvl, slot: s, sx: vx, sz: vz, at: atArr[s], size: (sizeArr[s] + 63) & ~63, dist: vDist, rim: vRim, stale: st === STALE, own: false })
+        const isCrumb = this.isBreadcrumbColumn(lvl.index, vx, vz, now)
+        const allocWords = this.pool.allocatedWords(atArr[s], sizeArr[s])
+        const cand: Cand = { level: lvl, slot: s, sx: vx, sz: vz, at: atArr[s], size: allocWords, dist: vDist, rim: vRim, stale: st === STALE, own: false, breadcrumb: isCrumb }
+        if (targetSlabClass >= 0 && this.pool.slabClassAt(atArr[s]) === targetSlabClass) {
+          const score = (isCrumb ? 5000 : 0) + (vRim ? 0 : 1000) + (st === STALE ? 500 : 0) + (maxLevelForSlab - lvl.index) * 200 - vDist * 100
+          if (score < bestSlabScore) { bestSlabScore = score; bestSlabVictim = cand }
+        }
+        cands.push(cand)
+      }
+    }
+    // O(1) single-slot slab eviction fast path: evict 1 lowest-priority same-class victim instead of searching contiguous chains (#1617).
+    if (bestSlabVictim) {
+      const c = bestSlabVictim
+      const oldAt = c.level.at[c.slot], oldSize = c.level.size[c.slot]
+      c.level.at[c.slot] = -1
+      c.level.size[c.slot] = 0
+      c.level.show(c.slot, 0, 0)
+      this.deferFree(oldAt, oldSize)
+      c.level.state[c.slot] = MISSING
+      c.level.statsDirty = true
+      this.flushInternal(false)
+      const room = this.pool.take(n)
+      if (room >= 0) {
+        const key = columnKey(c.level.index, c.sx, c.sz)
+        this.poolFullKeys.delete(key)
+        this.evictedKeys.add(key)
+        this.holdOff.set(key, now + 2000)
+        return room
       }
     }
     if (!cands.length || (cands.length === 1 && cands[0].own)) return -1
     interface Span { at: number; size: number; cand: Cand | null }
     const free = this.pool.freeRuns()
-    const spans: Span[] = new Array(free.length + cands.length)
-    for (let i = 0; i < free.length; i++) spans[i] = { at: free[i].at, size: free[i].size, cand: null }
-    for (let i = 0; i < cands.length; i++) spans[free.length + i] = { at: cands[i].at, size: cands[i].size, cand: cands[i] }
+    // Chain eviction only includes direct allocations (`slabClassAt < 0`) alongside `freeRuns()`:
+    // freeing individual slots inside a multi-slot slab page returns them to that page's `freeStack`,
+    // never to `pool.free`, so chaining partial slab slots would evict sectors without freeing contiguous room (#1617).
+    const spans: Span[] = []
+    for (let i = 0; i < free.length; i++) spans.push({ at: free[i].at, size: free[i].size, cand: null })
+    for (let i = 0; i < cands.length; i++) {
+      const c = cands[i]
+      if (this.pool.slabClassAt(c.at) < 0) spans.push({ at: c.at, size: c.size, cand: c })
+    }
+    if (spans.length === free.length) return -1
     spans.sort((a, b) => a.at - b.at)
 
     const MAX_VICTIMS = 16
@@ -2637,15 +3214,15 @@ export class World {
       }
       if (chainEnd - spans[start].at >= need) {
         // Minimal sliding window inside this contiguous chain.
-        let l = start, sum = 0, victims = 0, nonRim = 0, stale = 0
+        let l = start, sum = 0, victims = 0, nonRim = 0, stale = 0, crumbs = 0
         for (let r = start; r < end; r++) {
           sum += spans[r].size
           const rc = spans[r].cand
-          if (rc && !rc.own) { victims++; if (!rc.rim) nonRim++; if (rc.stale) stale++ }
+          if (rc && !rc.own) { victims++; if (!rc.rim) nonRim++; if (rc.stale) stale++; if (rc.breadcrumb) crumbs++ }
           while (l <= r && sum - spans[l].size >= need) {
             sum -= spans[l].size
             const lc = spans[l].cand
-            if (lc && !lc.own) { victims--; if (!lc.rim) nonRim--; if (lc.stale) stale-- }
+            if (lc && !lc.own) { victims--; if (!lc.rim) nonRim--; if (lc.stale) stale--; if (lc.breadcrumb) crumbs-- }
             l++
           }
           if (sum >= need && victims > 0 && victims <= MAX_VICTIMS) {
@@ -2657,7 +3234,7 @@ export class World {
                 if (c.level.index < minLevel) minLevel = c.level.index
               }
             }
-            const score = nonRim * 1000 + stale * 500 + (maxLevel - minLevel) * 200 + victims * 10 - (Number.isFinite(minDist) ? minDist * 100 : 0)
+            const score = crumbs * 5000 + nonRim * 1000 + stale * 500 + (maxLevel - minLevel) * 200 + victims * 10 - (Number.isFinite(minDist) ? minDist * 100 : 0)
             if (score < bestScore) { bestScore = score; bestL = l; bestR = r }
           }
         }
@@ -2736,16 +3313,38 @@ export class World {
   drainPendingTakes(budgetMs = this.takeBudgetMs): number {
     const len = this.pendingTakes.length
     if (this.pendingTakeHead >= len) return 0
-    const unlimited = budgetMs <= 0
+    const unlimited = budgetMs <= 0 || !Number.isFinite(budgetMs)
+    const byteCap = unlimited || !(this.uploadBudgetBytes > 0) ? Infinity : this.uploadBudgetBytes
+    // During turn-burst (#1617), partition queued answers so newly swung forward-frustum answers
+    // consume 100% of this frame's GPU upload byte budget ahead of stale rear-hemisphere answers.
+    if (this.turnBurstActive && this.hasFrustum && len - this.pendingTakeHead > 1) {
+      let write = this.pendingTakeHead
+      for (let i = this.pendingTakeHead; i < len; i++) {
+        const msg = this.pendingTakes[i]
+        const lvl = this.levels[msg.level]
+        if (lvl && this.columnInFrustum(lvl, msg.sx, msg.sz)) {
+          if (i !== write) {
+            const tmp = this.pendingTakes[write]
+            this.pendingTakes[write] = msg
+            this.pendingTakes[i] = tmp
+          }
+          write++
+        }
+      }
+    }
     const start = performance.now()
     const timed = streamOn()
     let drained = 0
     while (this.pendingTakeHead < len) {
-      const backlog = len - this.pendingTakeHead
-      if (!unlimited && drained > 0 && backlog <= World.MAX_PENDING_TAKES && performance.now() - start >= budgetMs) break
-      const msg = this.pendingTakes[this.pendingTakeHead++]
+      const nextMsg = this.pendingTakes[this.pendingTakeHead]
+      const nextBytes = nextMsg.words?.byteLength ?? 0
+      if (!unlimited && drained > 0) {
+        if (performance.now() - start >= budgetMs) break
+        if (this.frameUploadBytes >= byteCap || (this.frameUploadBytes > 0 && this.frameUploadBytes + nextBytes > byteCap)) break
+      }
+      this.pendingTakeHead++
       const t0 = timed ? performance.now() : 0
-      this.applyAnswer(msg, t0)
+      this.applyAnswer(nextMsg, t0)
       drained++
     }
     if (this.pendingTakeHead >= len) {
@@ -2827,6 +3426,9 @@ export class World {
         continue
       }
       let room = this.pool.take(n)
+      if (room < 0 && this.breadcrumbCache.size > 0) {
+        room = this.evictBreadcrumbCacheFor(n)
+      }
       if (room < 0 && this.freed.length > 0) {
         level.dirty = true
         this.flush()
@@ -2859,8 +3461,9 @@ export class World {
       level.at[slot] = room
       level.size[slot] = n
       level.state[slot] = READY
-      this.device.queue.writeBuffer(this.poolBuffer, room * 4, answer.words, from, n)
-      this.uploadBytes += n * 4
+      const uploaded = this.uploadRing.stage(this.poolBuffer, room, answer.words, from, n)
+      this.uploadBytes += uploaded
+      this.frameUploadBytes += uploaded
       this.tookWords += n
       // The root says which is the highest leaf that holds anything (tree.rs).
       level.show(slot, room, (((answer.words[from + 2] >>> 24) & 15) + 1) * 4)
@@ -2896,6 +3499,8 @@ export class World {
   flush() { this.flushInternal(true) }
 
   private flushInternal(wakePoolFull: boolean) {
+    // Submit coalesced staging ring copies into `poolBuffer` BEFORE `topBuffer` publishes new offsets (#1617).
+    this.uploadRing.flush(this.poolBuffer)
     let ready = 0, wanted = 0, flying = 0, stale = 0, wholeLevels = 0
     for (const level of this.levels) {
       if (level.dirty) {
@@ -2928,6 +3533,7 @@ export class World {
       ready += level.ready; wanted += level.wanted; flying += level.flying; stale += level.stale
       if (level.isWhole) wholeLevels++
     }
+    this.flushEpoch++
     this.drainFreed(wakePoolFull)
     this.stats.ready = ready
     this.stats.wanted = wanted

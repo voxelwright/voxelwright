@@ -133,12 +133,63 @@ export interface WorldVoxelizer {
   ): number
   /** Number of dynamic GI emitters staged for the current frame. */
   readonly emitterCount: number
+  /** Diagnostic counters for toroidal 3D slab shifts vs full re-voxelizations (#1617). */
+  readonly stats: { readonly slabShifts: number; readonly fullVoxelizes: number }
   /** Rebinds `@group(0)` after `world.trade()` swaps `poolBuffer` / `topBuffer`. */
   rebind(): void
   /** Forces full re-voxelization on the next frame (e.g. on reset/realm swap). */
   reset(): void
   /** Destroys owned GPU textures and buffers. */
   destroy(): void
+}
+
+/** Pure 3D toroidal slab-shift plan for a GI voxelizer cascade (#1617). */
+export interface GiSlabShiftPlan {
+  readonly mode: 'full' | 'steady' | 'slab'
+  readonly srcOrigin: readonly [number, number, number]
+  readonly dstOrigin: readonly [number, number, number]
+  readonly copySize: readonly [number, number, number]
+  readonly newSlabVoxels: number
+  readonly totalVoxels: number
+}
+
+/**
+ * Computes the hardware 3D overlap copy and newly entered voxel slab count when a GI cascade's snapped
+ * origin moves from `prevOrigin` to `curOrigin` (#1617). Smooth translation shifts the overlap interior
+ * via `copyTextureToTexture` and voxelizes only the newly entered boundary slab(s), eliminating full-volume
+ * re-voxelization spikes on every 3.2 m Cascade 0 shift.
+ */
+export function planGiSlabShift(
+  prevOrigin: readonly [number, number, number],
+  curOrigin: readonly [number, number, number],
+  dims: readonly [number, number, number],
+  prevValid: boolean,
+  forceFull: boolean,
+): GiSlabShiftPlan {
+  const [dimX, dimY, dimZ] = dims
+  const totalVoxels = dimX * dimY * dimZ
+  if (!prevValid || forceFull) {
+    return { mode: 'full', srcOrigin: [0, 0, 0], dstOrigin: [0, 0, 0], copySize: [0, 0, 0], newSlabVoxels: totalVoxels, totalVoxels }
+  }
+  const dx = curOrigin[0] - prevOrigin[0]
+  const dy = curOrigin[1] - prevOrigin[1]
+  const dz = curOrigin[2] - prevOrigin[2]
+  if (dx === 0 && dy === 0 && dz === 0) {
+    return { mode: 'steady', srcOrigin: [0, 0, 0], dstOrigin: [0, 0, 0], copySize: [dimX, dimY, dimZ], newSlabVoxels: 0, totalVoxels }
+  }
+  const ax = Math.abs(dx), ay = Math.abs(dy), az = Math.abs(dz)
+  if (ax >= dimX || ay >= dimY || az >= dimZ) {
+    return { mode: 'full', srcOrigin: [0, 0, 0], dstOrigin: [0, 0, 0], copySize: [0, 0, 0], newSlabVoxels: totalVoxels, totalVoxels }
+  }
+  const cx = dimX - ax, cy = dimY - ay, cz = dimZ - az
+  return {
+    mode: 'slab',
+    srcOrigin: [dx > 0 ? dx : 0, dy > 0 ? dy : 0, dz > 0 ? dz : 0],
+    dstOrigin: [dx < 0 ? -dx : 0, dy < 0 ? -dy : 0, dz < 0 ? -dz : 0],
+    copySize: [cx, cy, cz],
+    newSlabVoxels: totalVoxels - cx * cy * cz,
+    totalVoxels,
+  }
 }
 
 /** Matches `gi.ts`'s `snapAnchor()` identically so source voxel `(0,0,0)` aligns 1:1 with `gi.ts` `curOrigin`. */
@@ -289,13 +340,19 @@ fn cs_voxelize_world(@builtin(global_invocation_id) gid: vec3u) {
   let stride = max(u32(vp.misc.z), 1u);
   let frameIdx = u32(vp.misc.w);
 
-  // When the cascade origin did not move and no edit/reset occurred, only re-voxelize the active
-  // amortized Z-slices that cs_inject_radiance will read this frame; other slices remain valid in-place.
-  let originSame = prevValid && all(curOrigin == prevOrigin);
+  // On smooth translation, the surviving overlap interior was preserved in-place by the 3D slab copy:
+  // voxelize only the newly entered boundary slab(s) plus the steady-state amortized Z-slices (#1617).
+  let dimI = vec3i(dimU);
   let w = curOrigin + vec3i(gid);
-  if (!forceFull && originSame && stride > 1u) {
-    let sliceIdx = u32(bitcast<u32>(w.z) + frameIdx) % stride;
-    if (sliceIdx != 0u) { return; }
+  let isNewSlab = !prevValid || any(w < prevOrigin) || any(w >= prevOrigin + dimI);
+  let originShifted = prevValid && !all(curOrigin == prevOrigin);
+  if (!forceFull && !isNewSlab) {
+    if (stride > 1u) {
+      let sliceIdx = u32(bitcast<u32>(w.z) + frameIdx) % stride;
+      if (sliceIdx != 0u) { return; }
+    } else if (originShifted) {
+      return;
+    }
   }
 
   let casVoxel = vp.originVox.w;
@@ -701,7 +758,22 @@ export async function createWorldVoxelizer(
   })
   let bind0 = makeBind0()
 
-  const texUsage = GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING
+  const texUsage = GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_SRC | GPUTextureUsage.COPY_DST
+  const copyUsage = GPUTextureUsage.COPY_SRC | GPUTextureUsage.COPY_DST
+  const scratchAlbedo = device.createTexture({
+    label: 'gi-vox-albedo-scratch',
+    dimension: '3d',
+    size: [dimX, dimY, dimZ],
+    format: 'rgba8unorm',
+    usage: copyUsage,
+  })
+  const scratchEmissive = device.createTexture({
+    label: 'gi-vox-emissive-scratch',
+    dimension: '3d',
+    size: [dimX, dimY, dimZ],
+    format: 'rgba16float',
+    usage: copyUsage,
+  })
   const albedoTex: GPUTexture[] = []
   const albedoView: GPUTextureView[] = []
   const emissiveTex: GPUTexture[] = []
@@ -855,6 +927,11 @@ export async function createWorldVoxelizer(
   let prevValid = false
   let frameCount = 0
   let destroyed = false
+  let slabShifts = 0
+  let fullVoxelizes = 0
+  const copySrcOrigin: [number, number, number] = [0, 0, 0]
+  const copyDstOrigin: [number, number, number] = [0, 0, 0]
+  const copyExtents: [number, number, number] = [0, 0, 0]
 
   const gx = (dimX + 3) >> 2
   const gy = (dimY + 3) >> 2
@@ -862,6 +939,7 @@ export async function createWorldVoxelizer(
 
   return {
     get emitterCount() { return stagedEmitters },
+    get stats() { return { slabShifts, fullVoxelizes } },
 
     clearEmitters() {
       stagedEmitters = 0
@@ -1001,6 +1079,29 @@ export async function createWorldVoxelizer(
         originsMut[c][1] = oy * vox
         originsMut[c][2] = oz * vox
 
+        const po = prevOrigins[c]
+        const dx = ox - po[0], dy = oy - po[1], dz = oz - po[2]
+        const absDx = Math.abs(dx), absDy = Math.abs(dy), absDz = Math.abs(dz)
+        const canSlabShift = prevValid && !forceFull && (dx !== 0 || dy !== 0 || dz !== 0) && absDx < dimX && absDy < dimY && absDz < dimZ
+        if (canSlabShift) {
+          copySrcOrigin[0] = dx > 0 ? dx : 0
+          copySrcOrigin[1] = dy > 0 ? dy : 0
+          copySrcOrigin[2] = dz > 0 ? dz : 0
+          copyDstOrigin[0] = dx < 0 ? -dx : 0
+          copyDstOrigin[1] = dy < 0 ? -dy : 0
+          copyDstOrigin[2] = dz < 0 ? -dz : 0
+          copyExtents[0] = dimX - absDx
+          copyExtents[1] = dimY - absDy
+          copyExtents[2] = dimZ - absDz
+          encoder.copyTextureToTexture({ texture: albedoTex[c], origin: copySrcOrigin }, { texture: scratchAlbedo }, copyExtents)
+          encoder.copyTextureToTexture({ texture: scratchAlbedo }, { texture: albedoTex[c], origin: copyDstOrigin }, copyExtents)
+          encoder.copyTextureToTexture({ texture: emissiveTex[c], origin: copySrcOrigin }, { texture: scratchEmissive }, copyExtents)
+          encoder.copyTextureToTexture({ texture: scratchEmissive }, { texture: emissiveTex[c], origin: copyDstOrigin }, copyExtents)
+          slabShifts++
+        } else if (!prevValid || forceFull || absDx >= dimX || absDy >= dimY || absDz >= dimZ) {
+          fullVoxelizes++
+        }
+
         paramsI32[0] = ox
         paramsI32[1] = oy
         paramsI32[2] = oz
@@ -1067,6 +1168,8 @@ export async function createWorldVoxelizer(
       if (destroyed) return
       destroyed = true
       emittersBuffer.destroy()
+      scratchAlbedo.destroy()
+      scratchEmissive.destroy()
       for (let c = 0; c < GI_CASCADE_COUNT; c++) {
         albedoTex[c].destroy()
         emissiveTex[c].destroy()
