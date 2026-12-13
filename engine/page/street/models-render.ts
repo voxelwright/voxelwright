@@ -11,7 +11,7 @@ import {
   isFleetLod2SlotName,
   type HuskCarPose,
 } from '../husk-car.ts'
-import { archetypeForModel, carPaintOverrideFor } from '../fleet-lod2.ts'
+import { archetypeForModel, carPaintOverrideFor, type FleetArchetypeId } from '../fleet-lod2.ts'
 import type { HuskPaintOverride } from '../husk-materials.ts'
 import type { Piece } from '../pieces.ts'
 import {
@@ -943,6 +943,15 @@ export function createModelsRender(
 
   const EMPTY_HIDE: readonly Piece[] = Object.freeze([])
   const FLEET_FRONT_ZERO = { front: 0 as const }
+  const archetypeCache = new WeakMap<Model, FleetArchetypeId>()
+  const archetypeOf = (m: Model): FleetArchetypeId => {
+    let arch = archetypeCache.get(m)
+    if (!arch) {
+      arch = archetypeForModel(m.id, m.kind)
+      archetypeCache.set(m, arch)
+    }
+    return arch
+  }
   const paintOverrideCache = new Map<string, HuskPaintOverride | null>()
   const paintOverrideOf = (m: Model, paint: number): HuskPaintOverride | null => {
     const key = `${m.id}/${paint}`
@@ -952,6 +961,14 @@ export function createModelsRender(
     paintOverrideCache.set(key, hit)
     return hit
   }
+  // Precomputed front-axis yaw quaternion (`+x`-forward -> model's `front`) and its inverse for living fleet cars with `front !== 0`.
+  const FRONT_Q: readonly (readonly [number, number, number, number])[] = [
+    turnOf({ front: 0 }, 0, 0, 0),
+    turnOf({ front: 1 }, 0, 0, 0),
+    turnOf({ front: 2 }, 0, 0, 0),
+    turnOf({ front: 3 }, 0, 0, 0),
+  ]
+  const FRONT_Q_INV: readonly (readonly [number, number, number, number])[] = FRONT_Q.map(([x, y, z, w]) => [-x, -y, -z, w])
 
   const meshShown: StreetMeshCar[] = []
   const meshWheelList: WheelVehicle[] = []
@@ -980,12 +997,13 @@ export function createModelsRender(
       if (husk && husk.names.includes(m.id)) {
         if (mesh) mesh.release(c.id)
         c.meshDrawn = false
-        if (motor && (husk.hasFullPackReady ? husk.hasFullPackReady(m.id) : true)) {
+        const fullReady = husk.hasFullPackReady ? husk.hasFullPackReady(m.id) : true
+        if (motor && (fullReady || husk.fleetLod2Ready)) {
           const profile = huskWheelsOf(m)
           meshWheelList.push({
             id: STREET_WHEEL_ID + c.id, pos: [c.x, c.y, c.z], rot, size: m.size, low: [0, 0, 0], bornLow: [0, 0, 0],
             bornCom: [m.size[0] / 2, 0, m.size[2] / 2], front: motor.front, steerLimit: motor.steer, topSpeed: motor.top, feet: motor.feet,
-            look: streetHuskWheelLook(m, motor, husk), hasFine: true, ...(profile ? { profile } : {}),
+            look: fullReady ? streetHuskWheelLook(m, motor, husk) : motor.wheels, hasFine: true, ...(profile ? { profile } : {}),
           })
         }
         continue
@@ -1028,50 +1046,81 @@ export function createModelsRender(
     return meshShown
   }
 
+  // Per-frame fleet LOD2 bucket cache: populated in ONE scan of `living` + `drawn` on the first `fleet:*` call
+  // per `collectAll` pass (invalidated on `fleet:saloon` or when the bucket map is cleared), avoiding 12x scans.
+  const fleetBuckets = new Map<string, HuskCarPose[]>()
+  let fleetBucketsEpoch = -1
+  let fleetBucketsSeen = new Set<string>()
+  const fillFleetBuckets = (husk: ReturnType<typeof huskStreet>) => {
+    for (const list of fleetBuckets.values()) list.length = 0
+    fleetBucketsSeen.clear()
+    const bucketFor = (arch: string): HuskCarPose[] => {
+      let b = fleetBuckets.get(arch)
+      if (!b) { b = []; fleetBuckets.set(arch, b) }
+      return b
+    }
+    for (const c of hooks.getLivingCars()) {
+      const t = vehicleThingOf(c.lifecycle)
+      if (!t?.alive) continue
+      if (husk?.hasFullPackReady?.(c.model.id)) continue
+      const { body, worn, partMask, shatteredGlass, planes, coarseLive, carved } = o.alive.pieces(t)
+      if (!body || body.hero) continue
+      if (carved && !coarseLive && !(planes?.length)) continue
+      const b = body.born
+      const hideList = worn.length ? (worn.includes(body) ? worn : [...worn, body]) : [body]
+      const doorFL = t.doorFL ?? c.doorFL ?? 0
+      const fIdx = c.model.front & 3
+      const rawOff: [number, number, number] = [b.low[0] - t.low[0] + b.com[0], b.low[1] - t.low[1] + b.com[1], b.low[2] - t.low[2] + b.com[2]]
+      let rot = body.rot
+      let off: [number, number, number] = rawOff
+      if (fIdx !== 0) {
+        // Fleet LOD2 meshes always face +x (`front === 0`): strip model front yaw from `body.rot` and remap `off` into +x frame.
+        rot = mulQ(body.rot, FRONT_Q_INV[fIdx])
+        const delta = rotate(FRONT_Q[fIdx], [c.model.size[0] / 2 - rawOff[0], -rawOff[1], c.model.size[2] / 2 - rawOff[2]])
+        off = [c.model.size[0] / 2 - delta[0], -delta[1], c.model.size[2] / 2 - delta[2]]
+      }
+      bucketFor(archetypeOf(c.model)).push({
+        key: t.id, cabinSeed: c.seed, pos: body.pos, rot, size: c.model.size, hide: hideList, lamps: body.lamps,
+        off,
+        paint: paintOverrideOf(c.model, c.paint),
+        ...(partMask !== undefined ? { partMask } : {}),
+        ...(shatteredGlass ? { shatteredGlass } : {}),
+        ...(planes?.length ? { planes } : {}),
+        ...(coarseLive ? { coarseLive } : {}),
+        ...(carved ? { carved } : {}),
+        ...(doorFL > 0 ? { doorFL } : {}),
+      })
+    }
+    for (const c of drawn) {
+      const thing = vehicleThingOf(c.lifecycle)
+      if (thing?.alive || c.meshDrawn) continue
+      if (husk?.hasFullPackReady?.(c.model.id)) continue
+      // Preloaded fleet LOD2/LOD3 meshes always face +x (`front === 0`).
+      const rot = c.model.front === 0
+        ? (c.rot ?? turnOf(FLEET_FRONT_ZERO, c.heading, c.pitch, c.roll ?? 0))
+        : turnOf(FLEET_FRONT_ZERO, c.heading, c.pitch, c.roll ?? 0)
+      bucketFor(archetypeOf(c.model)).push({
+        key: -1 - c.id, cabinSeed: c.seed, pos: [c.x, c.y, c.z], rot, size: c.model.size, hide: EMPTY_HIDE, lamps: c.lamps,
+        off: [c.model.size[0] / 2, 0, c.model.size[2] / 2],
+        paint: paintOverrideOf(c.model, c.paint),
+        ...(c.doorFL && c.doorFL > 0 ? { doorFL: c.doorFL } : {}),
+      })
+    }
+  }
+
   const huskCars = (id: string, out: HuskCarPose[]): HuskCarPose[] => {
     out.length = 0
     const husk = huskStreet()
     if (isFleetLod2SlotName(id)) {
       const arch = id.slice(FLEET_LOD2_SLOT_PREFIX.length)
-      for (const c of hooks.getLivingCars()) {
-        const t = vehicleThingOf(c.lifecycle)
-        if (!t?.alive) continue
-        if (husk?.hasFullPackReady?.(c.model.id)) continue
-        if (archetypeForModel(c.model.id, c.model.kind) !== arch) continue
-        const { body, worn, partMask, shatteredGlass, planes, coarseLive, carved } = o.alive.pieces(t)
-        if (!body || body.hero) continue
-        if (carved && !coarseLive && !(planes?.length)) continue
-        const b = body.born
-        const hideList = worn.length ? (worn.includes(body) ? worn : [...worn, body]) : [body]
-        const doorFL = t.doorFL ?? c.doorFL ?? 0
-        out.push({
-          key: t.id, cabinSeed: c.seed, pos: body.pos, rot: body.rot, size: c.model.size, hide: hideList, lamps: body.lamps,
-          off: [b.low[0] - t.low[0] + b.com[0], b.low[1] - t.low[1] + b.com[1], b.low[2] - t.low[2] + b.com[2]],
-          paint: paintOverrideOf(c.model, c.paint),
-          ...(partMask !== undefined ? { partMask } : {}),
-          ...(shatteredGlass ? { shatteredGlass } : {}),
-          ...(planes?.length ? { planes } : {}),
-          ...(coarseLive ? { coarseLive } : {}),
-          ...(carved ? { carved } : {}),
-          ...(doorFL > 0 ? { doorFL } : {}),
-        })
+      // Rebuild buckets once per collectAll pass (whenever the first/repeated archetype is queried).
+      if (fleetBucketsEpoch < 0 || fleetBucketsSeen.has(arch)) {
+        fleetBucketsEpoch++
+        fillFleetBuckets(husk)
       }
-      for (const c of drawn) {
-        const thing = vehicleThingOf(c.lifecycle)
-        if (thing?.alive || c.meshDrawn) continue
-        if (husk?.hasFullPackReady?.(c.model.id)) continue
-        if (archetypeForModel(c.model.id, c.model.kind) !== arch) continue
-        // Preloaded fleet LOD2/LOD3 meshes always face +x (`front === 0`).
-        const rot = c.model.front === 0
-          ? (c.rot ?? turnOf(FLEET_FRONT_ZERO, c.heading, c.pitch, c.roll ?? 0))
-          : turnOf(FLEET_FRONT_ZERO, c.heading, c.pitch, c.roll ?? 0)
-        out.push({
-          key: -1 - c.id, cabinSeed: c.seed, pos: [c.x, c.y, c.z], rot, size: c.model.size, hide: EMPTY_HIDE, lamps: c.lamps,
-          off: [c.model.size[0] / 2, 0, c.model.size[2] / 2],
-          paint: paintOverrideOf(c.model, c.paint),
-          ...(c.doorFL && c.doorFL > 0 ? { doorFL: c.doorFL } : {}),
-        })
-      }
+      fleetBucketsSeen.add(arch)
+      const list = fleetBuckets.get(arch)
+      if (list) for (let i = 0; i < list.length; i++) out.push(list[i])
       return out
     }
     if (husk?.hasFullPackReady && !husk.hasFullPackReady(id)) return out

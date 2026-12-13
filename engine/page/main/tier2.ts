@@ -290,7 +290,11 @@ export async function bootTier2(ctx: EngineContext<GameServices>): Promise<void>
       // Pre-warm husk render pipelines one per turn during Tier-2 boot (before `?huskHold=1` / gameplay) so
       // neither boot nor the first visible mesh car stalls synchronously mid-frame (#961).
       await hs.warm(gpu.sceneFormat)
-      if (gpuSvc.gpuGeneration !== bootGen) { hs.unload(); return }
+      if (gpuSvc.gpuGeneration !== bootGen) {
+        if (huskStreet() === hs) setHuskStreet(null)
+        hs.unload()
+        return
+      }
       const loads: Record<string, Awaited<ReturnType<typeof hs.loadModel>>> = {}
       compat.attach({ huskStreet: () => ({ ...hs.stats(), load: loads[huskModels[0]?.id ?? ''] ?? Object.values(loads)[0] ?? null, loads, fleetLod2: fleetInfo }) })
       if (!huskModels.length) return

@@ -302,6 +302,10 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
   let indirectDispatched = false
   let fleetLod2InfoNow: FleetLod2ReadyInfo | null = null
   let fleetSharedTextures: GPUTexture[] = []
+  let cachedNames: string[] = []
+  const rebuildCachedNames = () => {
+    cachedNames = models.filter((m) => m.loaded !== null && !isFleetLod2SlotName(m.name)).map((m) => m.name)
+  }
   let active: {
     litSolid: GPURenderPipeline
     litSolidIndirect: GPURenderPipeline
@@ -1718,6 +1722,7 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
     slot.gpuBytes = gpuBytes
     slot.queueBytes = next.queueBytes()
     slot.groups.clear()
+    rebuildCachedNames()
     queueBytes = models.reduce((a, m) => a + m.queueBytes, 0)
     const top = next.loaded.levels.find((l) => l.level === 0) ?? next.loaded.levels[0]
     return {
@@ -1796,6 +1801,7 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
     slot.specialGroups = new WeakMap()
     slot.shadowSpecialGroups = new WeakMap()
     slot.shadowSolidGroup = null
+    rebuildCachedNames()
     queueBytes = models.reduce((a, m) => a + m.queueBytes, 0)
     return true
   }
@@ -1834,6 +1840,7 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
     }
     for (const t of fleetSharedTextures) t.destroy()
     fleetSharedTextures = []
+    cachedNames = []
     if (fleetLod2InfoNow) {
       fleetLod2InfoNow = null
       resetFleetLod2Ready()
@@ -1852,8 +1859,8 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
   }
 
   return {
-    get name() { return (models.find((m) => m.loaded !== null && !isFleetLod2SlotName(m.name)) ?? models.find((m) => m.loaded !== null) ?? models[0])?.name ?? '' },
-    get names() { return models.filter((m) => m.loaded !== null && !isFleetLod2SlotName(m.name)).map((m) => m.name) },
+    get name() { return models.find((m) => m.loaded !== null && !isFleetLod2SlotName(m.name))?.name ?? '' },
+    get names() { return cachedNames },
     get fleetLod2Ready() { return fleetLod2InfoNow !== null },
     get fleetLod2Bytes() { return fleetLod2InfoNow?.gpuBytes ?? 0 },
     preloadFleetLod2,

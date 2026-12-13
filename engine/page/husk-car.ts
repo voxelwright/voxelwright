@@ -524,11 +524,10 @@ export function markFleetLod2Ready(info: FleetLod2ReadyInfo): void {
     fn(info)
   }
 }
-/** Resets fleet LOD2 readiness (called on `unload()` or GPU `device.lost` recovery). */
+/** Resets fleet LOD2 readiness (called on `unload()` or GPU `device.lost` recovery). Preserves any pending waiter so #1611 never hangs across recovery. */
 export function resetFleetLod2Ready(): void {
   fleetReadyInfo = null
-  fleetReadyPromise = null
-  fleetReadyResolve = null
+  if (!fleetReadyResolve) fleetReadyPromise = null
 }
 
 const VALID_MODEL_NAME = /^[a-z0-9_-]{1,80}$/i

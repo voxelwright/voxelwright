@@ -21,12 +21,13 @@ import {
   fleetLod2Info,
   fleetLod2Ready,
   fleetLod2SlotName,
+  huskModelMatrix,
   resetFleetLod2Ready,
   setHuskStreet,
   whenFleetLod2Ready,
 } from '../page/husk-car.ts'
 import { createHuskStreet } from '../page/husk-street.ts'
-import { createModelsRender } from '../page/street/models-render.ts'
+import { createModelsRender, turnOf } from '../page/street/models-render.ts'
 import { VF_GROUND_KNOWN, VF_HAS_GROUND, VehicleTable } from '../page/street/vehicles.ts'
 import { VERTEX_FLOATS } from '../page/husk-view.ts'
 
@@ -185,10 +186,13 @@ for (const variant of ['phone', 'desktop']) {
   resetFleetLod2Ready()
   assert.equal(fleetLod2Ready(), false, `${variant}: fleetLod2Ready starts false before preload`)
   const readyPromise = whenFleetLod2Ready()
+  // Resetting before readiness resolves (e.g., early device.lost) must NOT strand pending #1611 waiters.
+  resetFleetLod2Ready()
 
   const dev = makeMockDevice()
   const hs = createHuskStreet(dev, ['suv'], { variant })
   const info = hs.preloadFleetLod2()
+  assert.equal(hs.name, '', `${variant}: hs.name stays empty when only fleet LOD2 slots are loaded (never leaks fleet:*)`)
   assert.equal(fleetLod2Ready(), true, `${variant}: fleetLod2Ready flips true synchronously after preloadFleetLod2`)
   assert.equal(info.archetypes, FLEET_ARCHETYPES.length, `${variant}: all ${FLEET_ARCHETYPES.length} archetypes preloaded`)
   assert.ok(info.gpuBytes > 0 && info.gpuBytes <= FLEET_LOD2_MAX_BYTES, `${variant}: preloaded fleet GPU bytes (${info.gpuBytes}) within 4 MB budget`)
@@ -214,7 +218,12 @@ for (const variant of ['phone', 'desktop']) {
         },
         detail() { return 0 },
       },
-      alive: { pieces: () => ({ body: null, worn: [] }) },
+      alive: {
+        pieces: (t) => {
+          if (t?.__mockBody) return { body: t.__mockBody, worn: [] }
+          return { body: null, worn: [] }
+        },
+      },
     },
     vehicles,
     {
@@ -307,9 +316,56 @@ for (const variant of ['phone', 'desktop']) {
   assert.equal(piecesAddCalls, 0, `${variant} fast driving sweep: zero pieces.add voxel-car calls`)
   assert.ok(fastDrivingMaxDrawn >= 40 && hs.stats().drawn > 0, `${variant} fast driving sweep: cars stay rendered on polygon meshes (max=${fastDrivingMaxDrawn}, last=${hs.stats().drawn})`)
 
-  // Phase C: Memory-pressure trim & demoteToLod2 check (never falls back to voxels!)
+  // Phase C: Memory-pressure trim, living front!==0 orientation & demoteToLod2 check (never falls back to voxels!)
   modelsRender.trimFaces()
   assert.equal(hs.demoteToLod2('suv'), false, `${variant}: demoteToLod2 returns false when no full pack loaded`)
+  // Living physics-awake car with front=2 must strip model front yaw so fleet +x mesh faces heading cleanly.
+  const front2Model = makeFakeModel('hatch_f2', 'car', [43, 15, 20], 2, true)
+  const heading = 0.65
+  const bodyRot = turnOf(front2Model, heading, 0, 0)
+  const mockThing = {
+    id: 9001,
+    alive: true,
+    low: [0, 0, 0],
+    __mockBody: {
+      pos: [100, 5, 20],
+      rot: bodyRot,
+      lamps: [0, 0, 1, 3],
+      born: { low: [0, 0, 0], com: [21.5, 4, 10] },
+    },
+  }
+  const livingCar = vehicles.alloc({
+    id: 9001,
+    model: front2Model,
+    paint: 0,
+    kind: 'traffic',
+    seed: 9001,
+    lifecycle: { kind: 'living_idle', thing: mockThing },
+    x: 100,
+    y: 5,
+    z: 20,
+    heading,
+    v: 0,
+  })
+  living.push(livingCar)
+  const outHatch = []
+  modelsRender.huskCars(fleetLod2SlotName('hatch'), outHatch)
+  const livingPose = outHatch.find((p) => p.key === 9001)
+  assert.ok(livingPose, `${variant}: living front=2 car emitted into fleet:hatch`)
+  const expectedRot = turnOf({ front: 0 }, heading, 0, 0)
+  const dotQ = Math.abs(
+    livingPose.rot[0] * expectedRot[0] + livingPose.rot[1] * expectedRot[1]
+    + livingPose.rot[2] * expectedRot[2] + livingPose.rot[3] * expectedRot[3],
+  )
+  assert.ok(dotQ > 0.9999, `${variant}: living front=2 fleet pose strips model front yaw (dot=${dotQ})`)
+  const mRef = huskModelMatrix(new Float64Array(16), { pos: mockThing.__mockBody.pos, rot: bodyRot, off: [21.5, 4, 10], size: front2Model.size })
+  const mFleet = huskModelMatrix(new Float64Array(16), livingPose)
+  assert.ok(
+    Math.hypot(mRef[12] - mFleet[12], mRef[13] - mFleet[13], mRef[14] - mFleet[14]) < 1e-4,
+    `${variant}: living front=2 fleet pose preserves exact world translation`,
+  )
+  living.length = 0
+
   // Verify fleet:suv slot stays intact and draws all SUVs on LOD2/LOD3
   const vMid = viewAt(720)
   for (const c of allCars) modelsRender.show(c, vMid, 2.0)
