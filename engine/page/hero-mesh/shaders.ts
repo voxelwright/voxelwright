@@ -978,7 +978,9 @@ fn heroAtlas(uv: vec2f, x: vec2f, y: vec2f) -> vec4f {
   return textureSampleGrad(atlas,atlasSampler,uv,x*scale,y*scale);
 }
 fn material(in: SurfaceVertex, front: bool) -> Material {
-  let layer = in.tags.x;
+  // recordGlass only submits validated GLASS ranges. Specialize both blended
+  // passes so the driver can remove the paint, trim and lamp programs entirely.
+  let layer = select(in.tags.x,GLASS,GLASS_STAGE != 0u);
   let sub = in.tags.z;
   let uv = (in.uv - in.rect.xy) / max(in.rect.zw, vec2f(0.00001));
   let n = normalize(in.normal) * select(-1.0,1.0,front);
@@ -1014,7 +1016,7 @@ fn material(in: SurfaceVertex, front: bool) -> Material {
     let footprint = select(min(1.0, (1.5 * texelSize) / max(gradMax, 1e-7)), 0.0, gradMax > 6.0 * texelSize);
     surfaceTexel = textureSampleGrad(surfaceMask, atlasSampler, in.uv, atlasDx * footprint, atlasDy * footprint);
   }
-  let masked = surfaceTexel.a > .001;
+  let masked = GLASS_STAGE == 0u && surfaceTexel.a > .001;
   // Mip and bilinear footprints at a chart edge average in the empty gutter (all zero): undo that weight.
   let maskCoverage = surfaceTexel.a;
   let maskInv = 1.0 / max(maskCoverage, 1e-3);
@@ -1688,9 +1690,14 @@ fn material(in: SurfaceVertex, front: bool) -> Material {
   let panel = panelUV(in.rest,in.restNormal);
   if (exterior && front && (maskFace || layer == GLASS)) {
     let paint = select(0.0,1.0-trimAmt,shadeLayer == BODY_PAINT);
-    if (m.footprint < .5) {
-      var slope = lacquerSlope(panel,m.footprint) * paint * m.coat;
-      if (obj.surface.w > .001) {
+    // A dry pane has no paint normal. Minified lacquer has already faded to zero.
+    let wet = obj.surface.w > .001;
+    if (m.footprint < .5 && (wet || (paint > 0.0 && m.footprint < .29))) {
+      var slope = vec2f(0);
+      if (GLASS_STAGE == 0u && paint > 0.0 && m.footprint < .29) {
+        slope = lacquerSlope(panel,m.footprint) * paint * m.coat;
+      }
+      if (wet) {
         let drop = rainSlope(panel,m.footprint,obj.surface.y,obj.surface.w);
         if (layer == GLASS) {
           m.bead = beadRim(drop);
@@ -2064,8 +2071,10 @@ fn shade(in: SurfaceVertex, mIn: Material, front: bool) -> LightTerms {
     let rawDiff = tDir * (1.0 - sunF) * (1.0 - oemP.metallic) * sunCol * (lTan.z / PI);
     directDiff = min(rawDiff, directBase) * sunIrrad;
     directBaseSpec = (directBase - min(rawDiff, directBase)) * sunIrrad;
-    let glint = flakeSun(panelUV(in.rest,in.restNormal),m.footprint,nh,m.flake * m.coat);
-    directBaseSpec += glint * tDir * mix(baseCol,vec3f(1.0),.48) * nl * sunIrrad;
+    if (GLASS_STAGE == 0u) {
+      let glint = flakeSun(panelUV(in.rest,in.restNormal),m.footprint,nh,m.flake * m.coat);
+      directBaseSpec += glint * tDir * mix(baseCol,vec3f(1.0),.48) * nl * sunIrrad;
+    }
     directCoat *= sunIrrad;
   }
 
