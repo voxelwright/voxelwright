@@ -1007,7 +1007,7 @@
     "engine/page/recorder.ts": "lines:^export const CRASH_",
     "engine/page/auto-detect.ts": "lines:^(warmupMs|floorDwellMs|catastrophicDwellMs|shedTrigger|cpuBoundShare|cooldownMs|maxDownshifts): |^export const MIN_QUALITY_MAX_CANVAS_PIXELS|^export function shouldDefaultTo30Fps|^const gpuLonger|^const (rescueBudget|catastrophic|catastrophicNeed)|s\\.totalGpuMs > rescueBudget|winMeanMs > rescueBudget|^if \\(\\(atFloor && gpuExhausted\\) \\|\\| s\\.given\\)|^if \\(!s\\.whole\\)|^if \\(s\\.tier !== lastTier\\)",
     "engine/page/graphics-setup.ts": "lines:^lower\\(tier\\)|^lowerRate\\(fps\\)|^const from = autoDetected|^setup: chosen \\?\\? setup",
-    "engine/page/main/graphics-settings.ts": "lines:if \\(lowering\\) \\{|choice\\.lower\\(tier\\)|^pacing\\.governor\\.setRange\\(scaleRangeFor\\(upscaleMode, tier",
+    "engine/page/main/graphics-settings.ts": "lines:if \\(lowering\\) \\{|choice\\.lower\\(tier\\)|pacing\\.governor\\.setRange\\(rangeFor\\(upscaleMode, tier",
     "engine/page/main/frame-scene.ts": "lines:pushHeroShadowCaster|castShadows\\(dynShadows|recordShadow\\(|folkRef\\.prepare\\(",
     "engine/page/play-clock.ts": "file",
     "engine/page/person.ts": "lines:playClock\\.",

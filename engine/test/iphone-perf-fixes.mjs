@@ -34,25 +34,45 @@ import { createWalkGraph } from '../sf-walks.mjs'
   assert.equal(sDead.scale, 0.5, 'marginal phone frames keep a steady scale')
   assert.equal(deadChanges, 0, 'marginal frames cause no sawtooth')
 
-  // Genuine GPU-bound phone frames (22 ms, 5.5 ms of work): back off within a few frames, come down a drop at a time
-  // with a wait between two (since #994 the way down is `descendHold`, 20 frames, where it was 90: a load that has
-  // grown is come down from in under a second, in the same number of reallocations), never rise while frames are
-  // late, and change nothing more once at the floor.
+  // Genuine GPU-bound phone frames (22 ms, 5.5 ms of work):
+  // - Under Crisp Resolution First (#1598, default `shedFirst: true`), optional passes shed FIRST within a few frames
+  //   before scale drops; once all active passes are shed, scale steps down at most once per `descendHold` (20 frames)
+  //   to the floor, never rises while frames are late, and changes nothing more once at the floor.
   const sGpu = at(0.6)
   const drops = []
+  let firstShed = -1
   let rises = 0
+  let shedDropsAfterFloor = 0
   for (let i = 0; i < 900; i++) {
-    const was = sGpu.scale
+    const was = sGpu.scale, wasShed = sGpu.shed
     sGpu.frame({ budgetMs: 16.67, intervalMs: 22, workCpuMs: 5.5 })
+    if (firstShed < 0 && sGpu.shed > 0) firstShed = i
     if (sGpu.scale < was) drops.push(i); else if (sGpu.scale > was) rises++
+    if (was <= RANGE.min + 1e-6 && sGpu.shed < wasShed) shedDropsAfterFloor++
   }
-  assert.ok(drops.length > 0 && drops[0] < 10, `GPU-bound phone must back off within a few frames (frame ${drops[0]})`)
+  assert.ok(firstShed >= 0 && firstShed < 10, `GPU-bound phone must shed optional passes within a few frames (frame ${firstShed})`)
+  assert.ok(drops.length > 0 && drops[0] > firstShed, `scale drops only after optional passes shed (firstShed=${firstShed}, firstDrop=${drops[0]})`)
   const closest = Math.min(...drops.slice(1).map((at, k) => at - drops[k]))
   assert.ok(drops.length < 2 || closest >= 20, `two phone backoffs are at least 20 frames apart (${closest})`)
   assert.ok(drops.length <= 4, `a phone comes down from 0.6 to its floor in a few reallocations (${drops.length})`)
   assert.equal(rises, 0, 'a phone whose frames are late never raises its scale')
   assert.equal(sGpu.scale, RANGE.min, 'GPU-bound phone frames end at the floor')
-  assert.ok(drops.at(-1) < 300, `and it stays there: no change after frame ${drops.at(-1)}`)
+  assert.ok(drops.at(-1) < 600, `and it stays there: no scale change after frame ${drops.at(-1)}`)
+  assert.equal(sGpu.shed, 7, `all 7 steps stay shed at the floor (got ${sGpu.shed})`)
+  assert.equal(shedDropsAfterFloor, 0, 'no shed/restore oscillation once at the floor')
+
+  // When no optional passes are active (`stepMask: 0`, e.g. `min` tier), scale drops directly within a few frames.
+  const sNoSteps = createGovernor({ ...RANGE, stepMask: 0 })
+  sNoSteps.pin(0.6); sNoSteps.unpin()
+  const directDrops = []
+  for (let i = 0; i < 900; i++) {
+    const was = sNoSteps.scale
+    sNoSteps.frame({ budgetMs: 16.67, intervalMs: 22, workCpuMs: 5.5 })
+    if (sNoSteps.scale < was) directDrops.push(i)
+  }
+  assert.ok(directDrops.length > 0 && directDrops[0] < 10, `GPU-bound phone with no active steps backs off scale within a few frames (frame ${directDrops[0]})`)
+  assert.equal(sNoSteps.scale, RANGE.min, 'no-step GPU-bound phone frames end at the floor')
+  assert.ok(directDrops.at(-1) < 300, `and it stays there: no change after frame ${directDrops.at(-1)}`)
 
   // Comfortably fast frames: steps back up after the probe's dwell.
   const sUp = at(0.5)
@@ -63,10 +83,15 @@ import { createWalkGraph } from '../sf-walks.mjs'
   // steered on at all, and two readings no longer drop the scale by themselves.)
 
   // #155 iPhone swapchain wait: the frame's CPU time is 29 ms because getCurrentTexture() blocks on Metal, but the
-  // main thread's own work is 7.3 ms. The governor reads the work, so it backs off instead of locking at its max.
+  // main thread's own work is 7.3 ms. The governor reads the work, so it backs off (shedding passes first, or dropping
+  // scale immediately when `stepMask === 0`) instead of locking at its max.
   const sSwap = at(0.75)
   for (let i = 0; i < 10; i++) sSwap.frame({ budgetMs: 16.67, intervalMs: 35, workCpuMs: 7.3 })
-  assert.ok(sSwap.scale < 0.75, `scale must drop on GPU-bound phone frames despite the swapchain wait (got ${sSwap.scale})`)
+  assert.ok(sSwap.shed > 0 || sSwap.scale < 0.75, `governor must back off on GPU-bound phone frames despite swapchain wait (shed=${sSwap.shed}, scale=${sSwap.scale})`)
+  const sSwapNoSteps = createGovernor({ ...RANGE, stepMask: 0 })
+  sSwapNoSteps.pin(0.75); sSwapNoSteps.unpin()
+  for (let i = 0; i < 10; i++) sSwapNoSteps.frame({ budgetMs: 16.67, intervalMs: 35, workCpuMs: 7.3 })
+  assert.ok(sSwapNoSteps.scale < 0.75, `no-step scale must drop on GPU-bound phone frames despite swapchain wait (got ${sSwapNoSteps.scale})`)
 }
 
 // ── 2. clearWay: deduplicates integer cells while never skipping a 1-cell wall ──

@@ -43,6 +43,24 @@ export const featuresShed = (features: QualityFeatures, _base: QualityTier, step
   return false
 }
 
+/**
+ * Bitmask of `QUALITY_STEPS` that are actually enabled on the active tier/features (and therefore save GPU time when
+ * shed by the governor). Skips already-disabled steps (e.g. GI/froxel steps on `med` or phones) so Crisp Resolution
+ * First (#1598) sheds real optional passes immediately instead of dwelling on no-ops.
+ */
+export const activeStepMask = (features: QualityFeatures, base: QualityTier, phone = false): number => {
+  let mask = 0
+  for (let i = 0; i < QUALITY_STEPS.length; i++) {
+    const step = QUALITY_STEPS[i]
+    if (featuresShed(features, base, step)) continue
+    if (phone && step === 'fogHalfRate') continue
+    if (!features.volumetrics && step === 'fogHalfRate') continue
+    if (!features.shadows && step === 'sunTilesHalfShare') continue
+    mask |= 1 << i
+  }
+  return mask
+}
+
 /** What the preset sets in the page: the pacing feature's lock and the picture's own values. */
 export interface GraphicsSetupWiring {
   readonly pacing: {

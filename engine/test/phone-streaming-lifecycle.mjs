@@ -1534,8 +1534,8 @@ console.log('\n10. Wave 7B-1: phone storefront atlas rows, rewind budget, HeroHe
     `BUDGETS.phone pack LRU caps tightened (keep=${JSON.stringify(BUDGETS.phone.keep)}, pageKeep=${JSON.stringify(BUDGETS.phone.pageKeep)})`)
   check(BUDGETS.phone.mainKeeps === 4 && BUDGETS.phone.moverKeeps === 10 && WARM_TILES_PHONE === 2,
     `BUDGETS.phone.mainKeeps=4, moverKeeps=10, WARM_TILES_PHONE=2 (got main=${BUDGETS.phone.mainKeeps}, mover=${BUDGETS.phone.moverKeeps}, nav=${WARM_TILES_PHONE})`)
-  check(BUDGETS.phone.maxRenderScale === BUDGETS.phone.qualityRenderScale && BUDGETS.phone.maxRenderScale <= 0.67,
-    `BUDGETS.phone.maxRenderScale capped at qualityRenderScale=${BUDGETS.phone.qualityRenderScale} so settling never scales past baseline (got ${BUDGETS.phone.maxRenderScale})`)
+  check(BUDGETS.phone.maxRenderScale === BUDGETS.phone.qualityRenderScale && BUDGETS.phone.maxRenderScale <= 1.0 && BUDGETS.phone.minRenderScale >= 0.90 && BUDGETS.phone.maxCanvasPixels <= 1_600_000,
+    `BUDGETS.phone.maxRenderScale matches qualityRenderScale=${BUDGETS.phone.qualityRenderScale} with crisp phone floor=${BUDGETS.phone.minRenderScale} and maxCanvasPixels=${BUDGETS.phone.maxCanvasPixels} (#544, #1598)`)
   check(BUDGETS.phone.maxStreetFaces === 20,
     `BUDGETS.phone.maxStreetFaces tightened to 20 (got ${BUDGETS.phone.maxStreetFaces})`)
 

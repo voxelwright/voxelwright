@@ -159,7 +159,7 @@ export const QUALITY_SPECS: Readonly<Record<QualityTier, QualitySpec>> = {
     taaMeta: false,
     envProbeSize: 64,
     motionBlur: false,
-    minRenderScale: 0.5,
+    minRenderScale: 0.8,
     sunSide: 512,
   },
   med: {
@@ -186,7 +186,7 @@ export const QUALITY_SPECS: Readonly<Record<QualityTier, QualitySpec>> = {
     taaMeta: false,
     envProbeSize: 128,
     motionBlur: true,
-    minRenderScale: 0.5,
+    minRenderScale: 0.8,
     sunSide: 1024,
   },
   high: {
@@ -213,7 +213,7 @@ export const QUALITY_SPECS: Readonly<Record<QualityTier, QualitySpec>> = {
     taaMeta: true,
     envProbeSize: 256,
     motionBlur: true,
-    minRenderScale: 0.5,
+    minRenderScale: 0.8,
     sunSide: 1024,
   },
   ultra: {
@@ -240,7 +240,7 @@ export const QUALITY_SPECS: Readonly<Record<QualityTier, QualitySpec>> = {
     taaMeta: true,
     envProbeSize: 256,
     motionBlur: true,
-    minRenderScale: 0.67,
+    minRenderScale: 0.8,
     sunSide: 1024,
   },
 }
@@ -272,12 +272,16 @@ export function qualitySpecFor(tier: QualityTier, phone = false): QualitySpec {
     volClouds: phoneMed ? false : s.volClouds,
     froxelFog: false,
     froxelDims: s.froxelDims[0] > 120 ? [80, 48, 32] : s.froxelDims,
+    // Keep RCAS sharpening enabled on non-fastShade phone tiers for crisp ~2x Retina output (#1598).
+    taaSharp: !s.fastShade,
     taaMeta: false,
     sparseVis: false,
     splitRefl: false,
     envProbeSize: s.envProbeSize > 64 ? 64 : s.envProbeSize,
     motionBlur: false,
-    minRenderScale: Math.min(s.minRenderScale, 0.5),
+    // Keep 3x DPR phones in the sharp ~1.3-1.6M px (~2x Retina) band: med caps canvas to 1.44M px (0.95x -> 1.30M px),
+    // high/ultra cap to 2.07M px (~1.68M px on iPhone 17 Pro Max, 0.90x -> 1.36M px) — never 0.5x mush (#1598).
+    minRenderScale: phoneMed ? 0.95 : 0.9,
     sunSide: Math.min(s.sunSide, 512),
   }
 }

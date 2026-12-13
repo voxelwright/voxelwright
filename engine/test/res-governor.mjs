@@ -55,8 +55,8 @@ const noise = (i) => { const x = Math.sin(i * 12.9898) * 43758.5453; return (x -
  * Runs `frames` frames. `load(i)` gives K (ms at scale 1, before the fixed passes) and optionally `fixed`, `cpu`
  * (main-thread work, ms) and `jitter` (share of noise on each reading). Returns the scale trace and what changed.
  */
-function run({ frames, load, budget = B60, role = 'drive', config = {}, clocked = true, start, lockMs = 0 }) {
-  const g = createGovernor(RANGE, config)
+function run({ frames, load, budget = B60, role = 'drive', config = {}, clocked = true, start, lockMs = 0, range = RANGE }) {
+  const g = createGovernor(range, config)
   g.setRole(role)
   if (start !== undefined) { g.pin(start); g.unpin() }
   const scales = [], sheds = [], costs = [], drawnAt = []
@@ -93,11 +93,11 @@ function run({ frames, load, budget = B60, role = 'drive', config = {}, clocked 
 const firstBelow = (scales, from, v) => { for (let i = from; i < scales.length; i++) if (scales[i] <= v + 1e-9) return i - from; return Infinity }
 const changesIn = (scales, a, b) => { let n = 0; for (let i = a + 1; i < b; i++) if (Math.abs(scales[i] - scales[i - 1]) > 1e-9) n++; return n }
 
-// ── 1. A step load: the scale drops within a few frames, then holds. Covers the panic drop. ─────────────────────
+// ── 1. A step load: the scale drops within a few frames, then holds. Covers the panic drop (scale-first mode). ──
 {
   // K 8 ms settles near full scale; at frame 600 the view gets 2.5x dearer (a tunnel mouth, the neon district).
   const load = (i) => ({ k: i < 600 ? 8 : 20 })
-  const a = run({ frames: 1500, load })
+  const a = run({ frames: 1500, load, config: { shedFirst: false } })
   const settled = Math.sqrt((B60 * GOVERNOR_DEFAULTS.aimShare - 4) / 20)
   const reaction = firstBelow(a.scales, 600, settled + 0.05)
   assert.ok(reaction <= 12, `step: reached ${settled.toFixed(2)} in ${reaction} frames (want <= 12)`)
@@ -105,7 +105,7 @@ const changesIn = (scales, a, b) => { let n = 0; for (let i = a + 1; i < b; i++)
   const over = a.costs.slice(700).filter((c) => c > B60).length
   assert.equal(over, 0, `step: ${over} frames over budget after settling`)
   // Control: without the panic drop (smoothed readings only) it takes far longer.
-  const noPanic = run({ frames: 1500, load, config: { panicConfirm: 1e9 } })
+  const noPanic = run({ frames: 1500, load, config: { shedFirst: false, panicConfirm: 1e9 } })
   assert.ok(firstBelow(noPanic.scales, 600, settled + 0.05) > 12, 'step control: without the panic drop the reaction should be slow')
   console.log(`res-governor step: ${a.scales[599].toFixed(3)} -> ${a.scales[1499].toFixed(3)} in ${reaction} frames (no panic: ${firstBelow(noPanic.scales, 600, settled + 0.05)})`)
 }
@@ -113,12 +113,12 @@ const changesIn = (scales, a, b) => { let n = 0; for (let i = a + 1; i < b; i++)
 // ── 2. A spike: one dear reading does not move the scale. Covers outlier rejection. ───────────────────────────
 {
   const load = (i) => ({ k: i === 600 || i === 601 || i === 602 ? 30 : 10 })
-  const a = run({ frames: 1200, load })
+  const a = run({ frames: 1200, load, config: { shedFirst: false } })
   assert.equal(changesIn(a.scales, 500, 1200), 0, `spike: ${changesIn(a.scales, 500, 1200)} changes around a one-reading spike`)
-  const chase = run({ frames: 1200, load, config: { outlierRatio: Infinity, panicConfirm: 1 } })
+  const chase = run({ frames: 1200, load, config: { shedFirst: false, outlierRatio: Infinity, panicConfirm: 1 } })
   assert.ok(changesIn(chase.scales, 500, 1200) > 0, 'spike control: a governor that believes every reading should chase the spike')
   // Two dear readings in a row are not an outlier: they drop the scale (the step case's panic).
-  const twice = run({ frames: 1200, load: (i) => ({ k: i >= 600 && i < 606 ? 30 : 10 }) })
+  const twice = run({ frames: 1200, load: (i) => ({ k: i >= 600 && i < 606 ? 30 : 10 }), config: { shedFirst: false } })
   assert.ok(twice.downs > 0, 'spike: two over-budget readings in a row should drop the scale')
   console.log(`res-governor spike: held at ${a.scales[700].toFixed(3)} (believing every reading: ${chase.downs} drops)`)
 }
@@ -126,12 +126,12 @@ const changesIn = (scales, a, b) => { let n = 0; for (let i = a + 1; i < b; i++)
 // ── 3. A slow ramp with noisy readings: the scale only falls, in few steps. Covers smoothing and the deadband. ──
 {
   const load = (i) => ({ k: 8 + 12 * Math.min(1, i / 2400), jitter: 0.12 })
-  const a = run({ frames: 2700, load, start: 1 })
+  const a = run({ frames: 2700, load, start: 1, config: { shedFirst: false } })
   assert.equal(a.ups, 0, `ramp: ${a.ups} raises while the load only grew`)
   assert.ok(a.downs <= 20, `ramp: ${a.downs} drops`)
   const over = a.costs.filter((c) => c > B60).length
   assert.ok(over <= 3, `ramp: ${over} frames over budget`)
-  const raw = run({ frames: 2700, load, start: 1, config: { history: 1, deadband: 0, raiseDwell: 0, minChangeFrames: 0, outlierRatio: Infinity } })
+  const raw = run({ frames: 2700, load, start: 1, config: { shedFirst: false, history: 1, deadband: 0, raiseDwell: 0, minChangeFrames: 0, outlierRatio: Infinity } })
   assert.ok(raw.ups > 5, `ramp control: unsmoothed it should wobble (${raw.ups} raises)`)
   console.log(`res-governor ramp: ${a.downs} drops, ${a.ups} raises, ${over} late frames (unsmoothed: ${raw.ups} raises)`)
 }
@@ -149,11 +149,11 @@ const changesIn = (scales, a, b) => { let n = 0; for (let i = a + 1; i < b; i++)
   console.log(`res-governor bait: ${n} changes, held at ${a.scales[2399].toFixed(3)} (no hysteresis: ${changesIn(eager.scales, 300, 2400)} changes)`)
 }
 
-// ── 5. Quality steps: shed in order at the minimum, given back in reverse once they fit, without flapping. ─────
+// ── 5. Quality steps: shed in order, given back in reverse once they fit, without flapping. ────────────────────
 {
   // Over at the minimum from 300 to 1500 (K 40 with 6 ms fixed), then cheap again.
   const load = (i) => ({ k: i >= 300 && i < 1500 ? 40 : 8, fixed: i >= 300 && i < 1500 ? 6 : 4 })
-  const a = run({ frames: 3600, load })
+  const a = run({ frames: 3600, load, config: { shedFirst: false } })
   const order = []
   for (let i = 1; i < a.sheds.length; i++) if (a.sheds[i] !== a.sheds[i - 1]) order.push(a.sheds[i])
   const all = QUALITY_STEPS.length
@@ -161,9 +161,9 @@ const changesIn = (scales, a, b) => { let n = 0; for (let i = a + 1; i < b; i++)
   assert.deepEqual(order, [...up, ...up.slice(0, -1).reverse(), 0], `steps: shed then restored as ${order.join(',')}`)
   assert.equal(all, 7)
   const firstShed = a.sheds.findIndex((s) => s > 0)
-  assert.ok(a.scales[firstShed] <= RANGE.min + 1e-9, 'steps: shed only at the minimum scale')
-  const quick = run({ frames: 3600, load: (i) => ({ k: Math.floor(i / 150) % 2 ? 40 : 8, fixed: Math.floor(i / 150) % 2 ? 6 : 4 }), config: { restoreDwell: 0, shedDwell: 1 } })
-  const slow = run({ frames: 3600, load: (i) => ({ k: Math.floor(i / 150) % 2 ? 40 : 8, fixed: Math.floor(i / 150) % 2 ? 6 : 4 }) })
+  assert.ok(a.scales[firstShed] <= RANGE.min + 1e-9, 'steps (legacy scale-first): shed only at the minimum scale')
+  const quick = run({ frames: 3600, load: (i) => ({ k: Math.floor(i / 150) % 2 ? 40 : 8, fixed: Math.floor(i / 150) % 2 ? 6 : 4 }), config: { shedFirst: false, restoreDwell: 0, shedDwell: 1 } })
+  const slow = run({ frames: 3600, load: (i) => ({ k: Math.floor(i / 150) % 2 ? 40 : 8, fixed: Math.floor(i / 150) % 2 ? 6 : 4 }), config: { shedFirst: false } })
   assert.ok(slow.shedMoves < quick.shedMoves / 2, `steps: dwells should damp a flipping load (${slow.shedMoves} vs ${quick.shedMoves} moves)`)
   console.log(`res-governor steps: ${order.join(' ')} (flipping load: ${slow.shedMoves} step moves, no dwell: ${quick.shedMoves})`)
 }
@@ -342,14 +342,14 @@ const changesIn = (scales, a, b) => { let n = 0; for (let i = a + 1; i < b; i++)
     for (let i = 0; i < 80; i++) { t2 += 1000 / 120; refineMeter.sample(t2) }
     assert.ok(Math.abs(refineMeter.periodMs - 1000 / 120) < 0.1, `refined downward to 120 Hz (got ${refineMeter.periodMs})`)
 
-    // 10c. Phone ultra scale range allows 0.50 floor and caps VRAM-heavy pass specs.
+    // 10c. Crisp Resolution First (#1598) floors & phone VRAM caps: phone ultra >= 0.90, desktop ultra >= 0.80.
     setBudgetTier('phone')
     const phoneUltraRange = scaleRangeFor('tsr', 'ultra', false, true)
-    assert.equal(phoneUltraRange.min, 0.5, `phone ultra min scale allows 0.50 (got ${phoneUltraRange.min})`)
-    assert.equal(phoneUltraRange.driveMin, 0.5, `phone ultra driveMin allows 0.50 (got ${phoneUltraRange.driveMin})`)
+    assert.equal(phoneUltraRange.min, 0.9, `phone ultra min scale enforces crisp 0.90 floor (got ${phoneUltraRange.min})`)
+    assert.equal(phoneUltraRange.driveMin, 0.9, `phone ultra driveMin enforces crisp 0.90 floor (got ${phoneUltraRange.driveMin})`)
     setBudgetTier('ultra')
     const deskUltraRange = scaleRangeFor('tsr', 'ultra', false, false)
-    assert.equal(deskUltraRange.min, 0.67, `desktop ultra keeps 0.67 min scale (got ${deskUltraRange.min})`)
+    assert.equal(deskUltraRange.min, 0.8, `desktop ultra enforces crisp 0.80 min scale (got ${deskUltraRange.min})`)
     setBudgetTier('desktop')
 
     const phoneSpec = qualitySpecFor('ultra', true)
@@ -386,7 +386,9 @@ function play({ frames, gpu, kind = 'whole', seen = () => 1, thread = () => 3, r
   // whether a whole reading comes for that frame; `clock(cost)`: what a partial clock reads, `[march, fixed]`;
   // `during(i, g)`: called before each frame; `waits(i, cost)`: how long after its refresh the frame began, ms;
   // `slowest`: Quality's lock on this display, ms; `pacer: false`: a pacer that is never asked for the governor's lock.)
-  const g = createGovernor(range, config)
+  // Legacy #941 cases 11-30 default to `shedFirst: false` to preserve their exact scale-first lock timing assertions;
+  // cases 31-35 below explicitly exercise the default `shedFirst: true` Crisp Resolution First governor (#1598).
+  const g = createGovernor(range, { shedFirst: false, ...config })
   if (start !== undefined) { g.pin(start); g.unpin() }
   const scales = [], sheds = [], costs = [], gaps = [], paces = [], locks = [], drawn = []
   let prevWork = 3, work = 3
@@ -579,7 +581,7 @@ const lockedAt = (a, from = 0) => { for (let i = from; i < a.locks.length; i++) 
   const found = firstAt(900, 2400, (i) => paced.sheds[i] < paced.sheds[899] || paced.scales[i] > paced.scales[899])
   const pacedUp = firstAt(900, 2400, (i) => paced.sheds[i] === 0 && paced.scales[i] >= paced.scales[299] - 0.1)
   // (In time, not frames: its dwells are counted in frames of the mode's rate, and the way down is made of late ones.)
-  const span = (from, to) => { let ms = 0; for (let i = from; i < to; i++) ms += paced.gaps[i]; return ms }
+  const span = (from, to) => { let ms = 0; for (let i = Math.max(0, from); i < Math.min(to, paced.gaps.length); i++) ms += paced.gaps[i]; return ms }
   const downMs = span(300, 300 + pacedDown), upMs = span(900 + found, 900 + pacedUp)
   assert.ok(found <= 480 && upMs <= downMs + 4000, `recover: on intervals, down in ${pacedDown} frames (${Math.round(downMs)} ms); room found ${found} frames after the load went, back ${pacedUp - found} after that (${Math.round(upMs)} ms)`)
   // While the world arrives (ten seconds of loading at 40 ms a frame) nothing moves and nothing is learned.
@@ -1212,6 +1214,118 @@ assert.equal(typeof createGovernor(RANGE).lockMs, 'number', 'lock: the governor 
   } finally {
     g.GPUCommandEncoder = had.e; g.GPUBufferUsage = had.u; g.GPUMapMode = had.m
   }
+}
+
+// ── 31 to 35 (#1598): Crisp Resolution First (default `shedFirst: true`) ─────────────────────────────────────────
+// 31. Whole cost, moderate GPU overload: sheds optional passes FIRST and holds 1.00x native without lowering scale,
+//     then cleanly restores all shed passes when headroom returns.
+{
+  const CRISP_DESK = { min: 0.8, driveMin: 0.8, max: 1.0, quality: 0.85 }
+  // 18.5 ms at 1.0 with shed=0, each step saves 1.4 ms (4 steps -> 12.9 ms <= 14.17 ms aim); cheap again after frame 900.
+  const moderate = (i, s, shed) => ({
+    ms: (i >= 180 && i < 900 ? 6.5 + 12 * s * s : 3 + 6 * s * s) - (i >= 180 && i < 900 ? 1.4 : 0.3) * shed,
+    scaled: (i >= 180 && i < 900 ? 12 : 6) * s * s,
+  })
+  const a = play({ frames: 2400, gpu: moderate, range: CRISP_DESK, start: 1.0, config: { shedFirst: true } })
+  assert.equal(GOVERNOR_DEFAULTS.shedFirst, true, 'Crisp Resolution First (`shedFirst: true`) is the default')
+  assert.equal(Math.min(...a.scales), 1.0, `crisp-first moderate: scale never drops below 1.0 when passes cover the budget (min ${Math.min(...a.scales)})`)
+  assert.ok(Math.max(...a.sheds.slice(180, 900)) >= 3 && Math.max(...a.sheds.slice(180, 900)) < QUALITY_STEPS.length,
+    `crisp-first moderate: sheds only the needed passes (${Math.max(...a.sheds.slice(180, 900))} of ${QUALITY_STEPS.length})`)
+  assert.equal(a.sheds[2399], 0, `crisp-first moderate: restores all shed passes when headroom returns (got ${a.sheds[2399]})`)
+  assert.equal(shareOf(a.costs, 300, 900, (c) => c > B60), 0, 'crisp-first moderate: holds 60 fps after shedding')
+  // Control: legacy `shedFirst: false` drops scale instead of shedding passes first.
+  const legacy = play({ frames: 2400, gpu: moderate, range: CRISP_DESK, start: 1.0, config: { shedFirst: false } })
+  assert.ok(Math.min(...legacy.scales) < 1.0, `crisp-first control: legacy mode lowers scale (${Math.min(...legacy.scales)})`)
+  console.log(`res-governor #1598 moderate: held 1.00x native via ${Math.max(...a.sheds.slice(180, 900))} shed passes, recovered to 0 (legacy dropped to ${Math.min(...legacy.scales)})`)
+}
+
+// 32. Whole cost, heavy GPU overload: sheds all 7 passes FIRST while holding 1.0, then clamps scale at crisp 0.80 floor
+//     (never 0.50), and recovers scale to 1.0 FIRST before restoring shed passes cleanly.
+{
+  const CRISP_DESK = { min: 0.8, driveMin: 0.8, max: 1.0, quality: 0.85 }
+  const heavy = (i, s, shed) => ({
+    ms: (i >= 180 && i < 780 ? 5.5 + 16 * s * s : 3 + 6 * s * s) - (i >= 180 && i < 780 ? 0.45 : 0.2) * shed,
+    scaled: (i >= 180 && i < 780 ? 16 : 6) * s * s,
+  })
+  const a = play({ frames: 2400, gpu: heavy, range: CRISP_DESK, start: 1.0, config: { shedFirst: true } })
+  const firstScaleDrop = firstAt(180, 780, (i) => a.scales[i] < 1.0 - 1e-6)
+  assert.ok(Number.isFinite(firstScaleDrop), 'crisp-first heavy: eventually lowers scale after all passes are shed')
+  assert.equal(a.sheds[180 + firstScaleDrop], QUALITY_STEPS.length,
+    `crisp-first heavy: all ${QUALITY_STEPS.length} passes shed BEFORE first scale drop (had ${a.sheds[180 + firstScaleDrop]})`)
+  assert.ok(Math.min(...a.scales) >= 0.8 - 1e-6, `crisp-first heavy: scale clamped >= 0.80 (saw ${Math.min(...a.scales)})`)
+  // Recovery: scale returns to 1.0 BEFORE shed drops below QUALITY_STEPS.length.
+  const firstRestore = firstAt(780, 2400, (i) => a.sheds[i] < QUALITY_STEPS.length)
+  assert.ok(Number.isFinite(firstRestore), 'crisp-first heavy: restores shed passes after load clears')
+  assert.ok(a.scales[780 + firstRestore] >= 1.0 - 1e-6,
+    `crisp-first heavy: resolution recovers to 1.0 FIRST before restoring passes (scale=${a.scales[780 + firstRestore]})`)
+  assert.equal(a.scales[2399], 1.0)
+  assert.equal(a.sheds[2399], 0, `crisp-first heavy: cleanly recovers to shed=0 (got ${a.sheds[2399]})`)
+  console.log(`res-governor #1598 heavy: shed all 7 passes at 1.00x then clamped to ${Math.min(...a.scales)}, recovered 1.00x first then shed=0`)
+}
+
+// 33. `stepMask` skips no-op steps (`med` tier `0b0011000` and `min` tier `0`).
+{
+  const MED_MASK = (1 << QUALITY_STEPS.indexOf('sunTilesHalfShare')) | (1 << QUALITY_STEPS.indexOf('lightsBudget'))
+  const CRISP_MED = { min: 0.8, driveMin: 0.8, max: 1.0, quality: 0.85, stepMask: MED_MASK }
+  const heavy = (i, s, shed) => ({
+    ms: (i >= 120 && i < 600 ? 6 + 18 * s * s : 3 + 5 * s * s) - (shed > 3 ? 0.8 : 0) - (shed > 4 ? 0.8 : 0),
+    scaled: (i >= 120 && i < 600 ? 18 : 5) * s * s,
+  })
+  const a = play({ frames: 1800, gpu: heavy, range: CRISP_MED, start: 1.0, config: { shedFirst: true } })
+  const transitions = []
+  for (let i = 1; i < a.sheds.length; i++) if (a.sheds[i] !== a.sheds[i - 1]) transitions.push(a.sheds[i])
+  assert.deepEqual(transitions, [4, 5, 4, 0], `stepMask med: skips GI/fog no-ops cleanly (got ${transitions.join(',')})`)
+  assert.ok(Math.min(...a.scales) >= 0.8 - 1e-6)
+  // `min` tier (`stepMask = 0`): never wastes frames shedding no-op steps.
+  const CRISP_MIN = { min: 0.8, driveMin: 0.8, max: 1.0, quality: 0.8, stepMask: 0 }
+  const b = play({ frames: 600, gpu: heavy, range: CRISP_MIN, start: 1.0, config: { shedFirst: true } })
+  assert.equal(Math.max(...b.sheds), 0, 'stepMask=0 never sheds no-op passes')
+  assert.equal(Math.min(...b.scales), 0.8, 'stepMask=0 scales straight to crisp 0.80 floor')
+  console.log(`res-governor #1598 stepMask: med transitions [${transitions.join(',')}], min shed=0 floor=0.80`)
+}
+
+// 34. Unclocked 3x DPR phone (`med` tier, crisp floor 0.95 -> ~1.30-1.44M px) under 20 fps load, then recovery.
+{
+  const MED_MASK = (1 << QUALITY_STEPS.indexOf('sunTilesHalfShare')) | (1 << QUALITY_STEPS.indexOf('lightsBudget'))
+  const PHONE_CRISP = { min: 0.95, driveMin: 0.95, max: 1.0, quality: 1.0, stepMask: MED_MASK }
+  const gpu = (i, s) => ({ ms: i < 420 ? 45 : 10 * s * s, scaled: 10 * s * s })
+  const a = play({ frames: 1800, gpu, kind: 'none', range: PHONE_CRISP, start: 1.0, config: { shedFirst: true } })
+  const firstDrop = firstAt(0, 420, (i) => a.scales[i] < 1.0 - 1e-6)
+  assert.ok(Number.isFinite(firstDrop), 'phone crisp-first: scales down to 0.95 after active passes are shed')
+  assert.equal(a.sheds[firstDrop], 5, `phone crisp-first: both active med passes shed BEFORE scale drop (shed=${a.sheds[firstDrop]})`)
+  assert.ok(Math.min(...a.scales) >= 0.95 - 1e-6, `phone crisp-first: never drops below 0.95 floor (saw ${Math.min(...a.scales)})`)
+  assert.equal(a.scales[1799], 1.0, `phone crisp-first: recovers to 1.00 (got ${a.scales[1799]})`)
+  assert.equal(a.sheds[1799], 0, `phone crisp-first: recovers to shed=0 (got ${a.sheds[1799]})`)
+  console.log(`res-governor #1598 phone: shed [0->4->5] first, clamped at ${Math.min(...a.scales)} (never 0.50), recovered to 1.00/0`)
+}
+
+// 35. Hysteresis & stability under `shedFirst: true`: oscillation bait + partial-clock 3-6% stray late frames.
+{
+  const CRISP_DESK = { min: 0.8, driveMin: 0.8, max: 1.0, quality: 0.85 }
+  const bait = run({ frames: 2400, range: CRISP_DESK, load: (i) => ({ k: Math.floor(i / 20) % 2 ? 18 : 9 }), config: { shedFirst: true } })
+  assert.ok(changesIn(bait.scales, 300, 2400) <= 2, `crisp-first bait: <= 2 scale changes (got ${changesIn(bait.scales, 300, 2400)})`)
+  let shedFlips = 0
+  for (let i = 301; i < 2400; i++) if (bait.sheds[i] !== bait.sheds[i - 1]) shedFlips++
+  assert.ok(shedFlips <= 2, `crisp-first bait: <= 2 shed transitions after settling (got ${shedFlips})`)
+  const nearCrisp = (p) => (i, s, shed) => ({ ms: 12 + 14 * (s * s - 0.64) - 0.1 * shed + (chance(i) < p ? 6 : 0), scaled: 14 * s * s })
+  for (const p of [0.03, 0.05, 0.06]) {
+    const stray = play({ frames: 6000, gpu: nearCrisp(p), kind: 'partial', seen: () => 0.25, range: CRISP_DESK, start: 0.85, slowest: 2 * B60, config: { shedFirst: true } })
+    assert.ok(lockedAt(stray) < 0, `crisp-first stray ${Math.round(p * 100)}%: takes no lock`)
+    assert.equal(shareOf(stray.sheds, 0, 6000, (n) => n === QUALITY_STEPS.length), 0, `crisp-first stray ${Math.round(p * 100)}%: never sheds all steps`)
+  }
+  // Partial-clock sustained 1-in-8 (12.5%, inside the 10-15% band): must shed optional passes first instead of stalling at 1.0/0.
+  const oneInEight = play({
+    frames: 3000,
+    gpu: (i, s) => ({ ms: i % 8 === 0 ? 22 : 12 * s * s, scaled: 12 * s * s }),
+    kind: 'partial',
+    seen: () => 0.25,
+    range: CRISP_DESK,
+    start: 1.0,
+    slowest: 2 * B60,
+    config: { shedFirst: true },
+  })
+  assert.ok(Math.max(...oneInEight.sheds) > 0, `crisp-first partial-clock 12.5% sustained: sheds optional passes instead of stalling (maxShed=${Math.max(...oneInEight.sheds)}, endScale=${oneInEight.scales[2999]})`)
+  console.log(`res-governor #1598 hysteresis: bait ${changesIn(bait.scales, 300, 2400)} scale changes / ${shedFlips} shed flips; partial-clock 3-6% strays 0% all-shed; 12.5% maxShed=${Math.max(...oneInEight.sheds)} endScale=${oneInEight.scales[2999]}`)
 }
 
 if (failures.length) { console.log(`res-governor: ${failures.length} assertions fail`); for (const line of failures) console.log(`  ${line}`); process.exit(1) }
