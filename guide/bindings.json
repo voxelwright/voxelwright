@@ -1564,6 +1564,8 @@
     "tools/animation-colab/hymotion_colab.py": "file"
   },
   "guide/shader-language.md": {
+    "engine/shader/fragment.ts": "lines:^export function (fragmentShader|surfaceShader)",
+    "engine/shader/offscreen.ts": "lines:^export (function createFixture|const width)|^const targets",
     "engine/shader/types.ts": "lines:^export const SHADER_TYPES|^export interface (ShaderIr|ShaderGraph|StructLayout)",
     "engine/shader/check.ts": "lines:^const BUILTIN_NAMES|^export function (computeStructLayout|checkShader|toGraph)",
     "engine/shader/emit-wgsl.ts": "lines:^export function (emitWgsl|emitComputeHarness|packParams|packInputs|unpackOutputs)",
@@ -1572,6 +1574,8 @@
     "engine/shader/examples/regressions.ts": "lines:^export const NEGATIVE_CASES"
   },
   ".agents/skills/shader-language/SKILL.md": {
+    "engine/shader/fragment.ts": "lines:^export function (fragmentShader|surfaceShader)",
+    "engine/shader/offscreen.ts": "lines:^export (function createFixture|const width)|^const targets",
     "engine/shader/types.ts": "lines:^export const SHADER_TYPES|^export interface (ShaderIr|ShaderGraph)",
     "engine/shader/check.ts": "lines:^const BUILTIN_NAMES|^export function (computeStructLayout|checkShader|toGraph)",
     "engine/shader/emit-wgsl.ts": "lines:^export function (emitWgsl|emitComputeHarness|packParams|packInputs|unpackOutputs)",
