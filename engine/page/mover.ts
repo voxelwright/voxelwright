@@ -372,6 +372,26 @@ async function handle(data: Ask): Promise<void> {
     bayAt = null; if (pendingBay) { pendingBay.onStart?.(); pendingBay.onDone?.(); pendingBay = null } here = Promise.resolve(); joints.clear()
     return
   }
+  const bayReadyAsk = (data as unknown as { bayReady?: { id: number; x: number; z: number; vel?: [number, number]; timeoutMs?: number } }).bayReady
+  if (bayReadyAsk) {
+    const { id, x, z, vel, timeoutMs } = bayReadyAsk
+    bayVel = vel && Number.isFinite(vel[0]) && Number.isFinite(vel[1]) ? [vel[0], vel[1]] : null
+    bayAt = [x, z]
+    let ok = false
+    try {
+      const core = await ready
+      core.world_set_focus?.(Math.round(x), Math.round(z))
+      const p = pumpBay([x, z], Math.max(1000, timeoutMs ?? 15_000))
+      here = p
+      await p
+      const r = coreBudget?.tier === 2 ? 1000 : 2000
+      ok = holds(core, x - r, z - r, x + r, z + r, 1)
+    } catch {
+      ok = false
+    }
+    ;(self as unknown as Worker).postMessage({ bayReady: id, ok })
+    return
+  }
   const bay = (data as unknown as { bay?: [number, number] }).bay
   if (bay) {
     const vel = (data as unknown as { vel?: [number, number] }).vel

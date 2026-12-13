@@ -1,6 +1,7 @@
 // Critical Frame-1 GPU pipeline creation, lazy secondary pass loaders, staggered warmup, and deferred sound (#83, #708, #840).
 import type { Gpu, Offscreen } from '../../probe/gpu.ts'
 import { behind } from './behind-loader.ts'
+import type { ShaderWarmupProvider } from './boot-gate.ts'
 import { BUDGET, CATENARY_WIRES_ON, FURNITURE_ON, ON as BAY_ON, place, type Source } from '../bay.ts'
 import { furniture, furnitureView, openFurniture, setFurnitureView, sparksView } from '../street-furniture.ts'
 import type { CatenaryWires } from '../catenary-wires.ts'
@@ -205,7 +206,7 @@ export interface ShaderWarmupStatus {
   /** Forwarded from `gpu.pipelines` when present (Lane 1). */
   readonly syncAfterReady: number
   readonly peakInFlightPostBoot: number
-  /** Late pipeline compiles recorded after `loaderDismissed` outside `'studio'` (#1610). */
+  /** Late pipeline compiles recorded after `loaderDismissed` outside `'studio'` / `'idle'` (#1610, #1611). */
   readonly latePipelineCompiles: number
   /** Hidden offscreen warmup frames completed before loader dismiss (#1610). */
   readonly warmupFrames: number
@@ -217,8 +218,10 @@ interface GpuPipelinesTelemetry {
   declareWarmSet?(total: number): void
   markWarmStep?(count?: number): void
   markReady?(ready?: boolean): void
+  setPostBootQueue?(on: boolean): void
   readonly syncAfterReady?: number
   readonly peakInFlightPostBoot?: number
+  readonly latePipelineCompiles?: number
 }
 
 export interface PipelinesController {
@@ -320,13 +323,18 @@ export interface PipelinesController {
   firstPictured(): void
   nearPictured(): void
   finishLoading(): void
-  warmActiveShadersBehindLoader(opts?: { readonly maxMs?: number }): Promise<void>
+  /** Marks pipelines ready once hidden warmup frames complete (#1611). */
+  markShadersReadyFinal(): void
+  /** Modular hook for external shader warmup providers (`#1610` / `#1611`). */
+  registerWarmupProvider(provider: ShaderWarmupProvider): () => void
+  warmActiveShadersBehindLoader(opts?: { readonly maxMs?: number; readonly deferMarkReady?: boolean; readonly includeFirst5m?: boolean }): Promise<void>
   runHiddenWarmup(): Promise<HiddenWarmupResult>
   markTier2OverlaysExpected(): void
   setTier2OverlaysWarm(p: Promise<unknown>): void
-  markShadersReady(): void
+  markShadersReady(deferMarkReady?: boolean): void
   startSecondaryWarmup(): void
 
+  ensureFurniture(): Promise<void>
   ensurePlanet(): void
   ensureSkyEggs(): void
   ensureCatenaryWires(): void
@@ -1204,7 +1212,10 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
   const gpuPipelines = (): GpuPipelinesTelemetry | undefined =>
     (gpu as Gpu & { pipelines?: GpuPipelinesTelemetry }).pipelines
 
+  const externalWarmProviders = new Map<string, ShaderWarmupProvider>()
   let secondarySlices: readonly (() => unknown)[] | null = null
+  let slicesIncludeFirst5m = false
+  const overlaySlicesAdded = new Set<string>()
   let nextSliceIndex = 0
   let compiledSlices = 0
   let shaderPhase: ShaderWarmupStatus['phase'] = 'boot'
@@ -1231,14 +1242,52 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
     },
     get syncAfterReady() { return gpuPipelines()?.syncAfterReady ?? 0 },
     get peakInFlightPostBoot() { return gpuPipelines()?.peakInFlightPostBoot ?? 0 },
-    get latePipelineCompiles() { return getPipelineRegistrySnapshot(device).latePipelineCompiles },
+    get latePipelineCompiles() {
+      let extra = 0
+      for (const p of externalWarmProviders.values()) {
+        if (typeof p.latePipelineCompiles === 'number' && Number.isFinite(p.latePipelineCompiles)) extra += Math.max(0, p.latePipelineCompiles)
+      }
+      return getPipelineRegistrySnapshot(device).latePipelineCompiles + extra
+    },
     get warmupFrames() { return getPipelineRegistrySnapshot(device).warmupFrames },
     get warmupCoveredEffects() { return getPipelineRegistrySnapshot(device).warmupCoveredEffects },
   }
 
   /** Builds the ordered secondary pipeline manifest once for the active preset + current time-of-day. */
-  const buildSecondarySlices = (): readonly (() => unknown)[] => {
-    if (secondarySlices) return secondarySlices
+  const buildSecondarySlices = (includeFirst5m = slicesIncludeFirst5m): readonly (() => unknown)[] => {
+    if (secondarySlices && (!includeFirst5m || slicesIncludeFirst5m)) return secondarySlices
+    if (secondarySlices && includeFirst5m && !slicesIncludeFirst5m) {
+      // Append `'first5m'` gameplay & Tier-2 overlay passes not already in `secondarySlices` (#1611).
+      const extra: (() => unknown)[] = []
+      const pushOverlay = (key: string, fn: () => unknown) => {
+        if (overlaySlicesAdded.has(key)) return
+        overlaySlicesAdded.add(key)
+        extra.push(fn)
+      }
+      pushOverlay('carWheels', () => ctrl.carWheels?.warm?.())
+      pushOverlay('falling', () => ctrl.falling?.warm?.())
+      pushOverlay('folk', () => ctrl.folk?.warm?.())
+      pushOverlay('shade', () => ctrl.shade?.warm?.())
+      pushOverlay('roadTracks', () => ctrl.roadTracks?.warm?.())
+      pushOverlay('debris', () => ctrl.debris?.warm?.())
+      pushOverlay('smoke', () => ctrl.smoke?.warm?.())
+      pushOverlay('water', () => ctrl.water?.warm?.())
+      pushOverlay('marine', () => ctrl.marine?.warm?.())
+      pushOverlay('staff', () => ctrl.staff?.warm?.())
+      if (!stageWorkbench) {
+        extra.push(() => (!ctrl.drivingVfx ? ensureDrivingVfx() : undefined))
+        if (hasCompute && !phone) {
+          extra.push(() => (!ctrl.roosterParticles ? ensureRoosterParticles() : undefined))
+          extra.push(() => (!ctrl.debrisParticles ? ensureDebrisParticles() : undefined))
+          extra.push(() => (!ctrl.shallowWaterWakes ? ensureShallowWaterWakes() : undefined))
+          extra.push(() => (!ctrl.gpuSmokeGrid ? ensureGpuSmokeGrid() : undefined))
+        }
+      }
+      slicesIncludeFirst5m = true
+      secondarySlices = [...secondarySlices, ...extra]
+      gpuPipelines()?.declareWarmSet?.(secondarySlices.length)
+      return secondarySlices
+    }
     const marchSteps = typeof march.warmSecondarySteps === 'function'
       ? march.warmSecondarySteps()
       : [async () => { march.warmSecondary(); await march.whenWarm() }]
@@ -1263,6 +1312,9 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
     }
     if (ctrl.clusterLightsEnabled && !march.localLights.clustered && hasCompute) {
       slices.push(() => (ctrl.clusterLightsEnabled && !march.localLights.clustered ? ensureClusterLights() : undefined))
+    }
+    if (includeFirst5m && ctrl.clusterLightsEnabled && hasCompute) {
+      slices.push(() => (march.localLights.clustered ? march.warmClusterShade?.() : undefined))
     }
     if (ctrl.volCloudsEnabled && !ctrl.volClouds && hasCompute) {
       slices.push(() => (ctrl.volCloudsEnabled && !ctrl.volClouds ? ensureVolClouds() : undefined))
@@ -1292,16 +1344,21 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
         return (ctrl.restirOverride ?? (restirNow && budgetTier !== 'xr')) && !ctrl.restirPass && hasCompute && restirParam !== '0' ? ensureRestirPass() : undefined
       })
     }
-    if (ctrl.falling?.warm) slices.push(() => ctrl.falling?.warm?.())
-    if (ctrl.folk?.warm) slices.push(() => ctrl.folk?.warm?.())
-    if (ctrl.carWheels?.warm) slices.push(() => ctrl.carWheels?.warm?.())
-    if (ctrl.shade?.warm) slices.push(() => ctrl.shade?.warm?.())
-    if (ctrl.roadTracks?.warm) slices.push(() => ctrl.roadTracks?.warm?.())
-    if (ctrl.debris?.warm) slices.push(() => ctrl.debris?.warm?.())
-    if (ctrl.smoke?.warm) slices.push(() => ctrl.smoke?.warm?.())
-    if (ctrl.water?.warm) slices.push(() => ctrl.water?.warm?.())
-    if (ctrl.marine?.warm) slices.push(() => ctrl.marine?.warm?.())
-    if (ctrl.staff?.warm) slices.push(() => ctrl.staff?.warm?.())
+    const pushInitialOverlay = (key: string, present: boolean, fn: () => unknown) => {
+      if (!includeFirst5m && !present) return
+      overlaySlicesAdded.add(key)
+      slices.push(fn)
+    }
+    pushInitialOverlay('falling', Boolean(ctrl.falling?.warm), () => ctrl.falling?.warm?.())
+    pushInitialOverlay('folk', Boolean(ctrl.folk?.warm), () => ctrl.folk?.warm?.())
+    pushInitialOverlay('carWheels', Boolean(ctrl.carWheels?.warm), () => ctrl.carWheels?.warm?.())
+    pushInitialOverlay('shade', Boolean(ctrl.shade?.warm), () => ctrl.shade?.warm?.())
+    pushInitialOverlay('roadTracks', Boolean(ctrl.roadTracks?.warm), () => ctrl.roadTracks?.warm?.())
+    pushInitialOverlay('debris', Boolean(ctrl.debris?.warm), () => ctrl.debris?.warm?.())
+    pushInitialOverlay('smoke', Boolean(ctrl.smoke?.warm), () => ctrl.smoke?.warm?.())
+    pushInitialOverlay('water', Boolean(ctrl.water?.warm), () => ctrl.water?.warm?.())
+    pushInitialOverlay('marine', Boolean(ctrl.marine?.warm), () => ctrl.marine?.warm?.())
+    pushInitialOverlay('staff', Boolean(ctrl.staff?.warm), () => ctrl.staff?.warm?.())
     if (BAY_ON && FURNITURE_ON && !furnitureView()) slices.unshift(() => ensureFurniture())
     // Route all Track C lazy pipeline builds through individual paced slices (`runPacedSlices`) rather than
     // unpaced Frame-1 fires so WebKit's serial Metal compile queue never jams at boot (#1594).
@@ -1320,6 +1377,16 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
       if (clothBannersWanted) {
         slices.push(() => (!getPodiumActive() && !ctrl.clothBanners && !deps.getActiveFeatures().fastShade && (query.get('banners') === '1' || qualitySpecFor(deps.getActiveTier(), phone).windField) ? ensureClothBanners() : undefined))
       }
+      if (includeFirst5m) {
+        slices.push(() => (!ctrl.drivingVfx ? ensureDrivingVfx() : undefined))
+        // Keep phone VRAM lean: skip eager compute particle/fluid buffers on phones (#1611, performance/SKILL.md).
+        if (hasCompute && !phone) {
+          slices.push(() => (!ctrl.roosterParticles ? ensureRoosterParticles() : undefined))
+          slices.push(() => (!ctrl.debrisParticles ? ensureDebrisParticles() : undefined))
+          slices.push(() => (!ctrl.shallowWaterWakes ? ensureShallowWaterWakes() : undefined))
+          slices.push(() => (!ctrl.gpuSmokeGrid ? ensureGpuSmokeGrid() : undefined))
+        }
+      }
     }
     if (ambientAirWanted) {
       slices.push(() => {
@@ -1335,17 +1402,39 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
     if (!ctrl.skyEggs) slices.push(() => ensureSkyEggs())
     slices.push(() => blit.warmFx())
     if (!phone) slices.push(() => blit.warmLook())
+    slicesIncludeFirst5m = includeFirst5m
     secondarySlices = slices
     gpuPipelines()?.declareWarmSet?.(slices.length)
     return secondarySlices
   }
 
-  const markShadersReady = () => {
+  const markShadersReady = (deferMarkReady = false) => {
     if (shadersReady) return
     shadersReady = true
     shaderPhase = 'ready'
     warmFinishedAt = performance.now()
+    if (!deferMarkReady) gpuPipelines()?.markReady?.(true)
+  }
+
+  const markShadersReadyFinal = () => {
+    const slices = secondarySlices
+    if (slices !== null && nextSliceIndex >= slices.length) {
+      if (!shadersReady) {
+        shadersReady = true
+        shaderPhase = 'ready'
+        warmFinishedAt = performance.now()
+      }
+    } else if (!isStopped() && !loaderWarmActive) {
+      // Warmup did not complete before seal (e.g. early fallback dismiss or skip): keep background warmup running
+      // and do not falsely claim `shadersReady = true` (#1611).
+      startSecondaryWarmup()
+    }
     gpuPipelines()?.markReady?.(true)
+  }
+
+  const registerWarmupProvider = (provider: ShaderWarmupProvider): (() => void) => {
+    externalWarmProviders.set(provider.id, provider)
+    return () => { externalWarmProviders.delete(provider.id) }
   }
 
   const startSecondaryWarmup = () => {
@@ -1610,9 +1699,15 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
     return hiddenWarmupPromise
   }
 
-  const warmActiveShadersBehindLoader = (opts?: { readonly maxMs?: number }): Promise<void> => {
+  const warmActiveShadersBehindLoader = (opts?: { readonly maxMs?: number; readonly deferMarkReady?: boolean; readonly includeFirst5m?: boolean }): Promise<void> => {
     if (loaderWarmPromise) return loaderWarmPromise
-    if (!LOCAL || globalThis.VW_LANDING || stageWorkbench || isStopped() || loaderDismissed || backgroundWarmStarted || shadersReady || shadersSkipped) {
+    if (!LOCAL || globalThis.VW_LANDING || stageWorkbench || isStopped() || backgroundWarmStarted || shadersReady || shadersSkipped) {
+      return Promise.resolve()
+    }
+    if (loaderDismissed) {
+      // Cover already dismissed early (e.g. fallback timer or arrival hold cap): hand off immediately to background warmup (#1611).
+      if (opts?.includeFirst5m) buildSecondarySlices(true)
+      startSecondaryWarmup()
       return Promise.resolve()
     }
     if (query.get('shader_warm') === '0') {
@@ -1631,11 +1726,13 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
       return Promise.resolve()
     }
 
-    const slices = buildSecondarySlices()
+    const slices = buildSecondarySlices(Boolean(opts?.includeFirst5m))
     const total = slices.length
+    const deferMarkReady = Boolean(opts?.deferMarkReady)
     if (nextSliceIndex >= total) {
-      markShadersReady()
-      return Promise.resolve()
+      return (!loaderWarmStopped && !shadersSkipped && !loaderDismissed ? runHiddenWarmup() : Promise.resolve()).then(() => {
+        if (!deps.getLost()) markShadersReady(deferMarkReady)
+      })
     }
 
     loaderWarmActive = true
@@ -1662,11 +1759,11 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
     loaderWarmPromise = new Promise<void>((resolve) => { settle = resolve })
 
     loading.onSkipShaders?.(() => {
-      if (settled) return
       shadersSkipped = true
+      if (settled) return
       doneNow(true)
-      // (Held for the arrival, the loader goes when the map is shown: Skip only stops waiting for the shaders.)
-      if (!heldForArrival) ctrl.finishLoading()
+      // (Held for the arrival/boot-gate, the loader goes when the gate/map finishes: Skip only stops waiting for shaders.)
+      if (!heldForArrival && !deferMarkReady) ctrl.finishLoading()
     })
 
     timer = setTimeout(() => {
@@ -1687,13 +1784,21 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
         }
       },
     }).then(async () => {
+      // Run any external `'boot'` / `'first5m'` providers registered on `pipelines` (#1610, #1611).
+      if (!deps.getLost() && !loaderWarmStopped && !shadersSkipped && !loaderDismissed && performance.now() < deadline) {
+        for (const provider of externalWarmProviders.values()) {
+          const phases = provider.phases ?? ['boot', 'first5m']
+          if (!phases.includes('boot') && !phases.includes('first5m')) continue
+          try { await provider.warm() } catch (e) { console.warn(`shader warmup provider "${provider.id}" failed:`, e) }
+        }
+      }
       if (nextSliceIndex >= total && !deps.getLost()) {
         if (!loaderWarmStopped && !shadersSkipped && !loaderDismissed) {
           await runHiddenWarmup()
         }
-        markShadersReady()
-        // (Held for the arrival, the loader is not done with the shaders: it says "Ready" only once the map is shown.)
-        if (!loaderWarmStopped && !shadersSkipped && !loaderDismissed && !heldForArrival) {
+        markShadersReady(deferMarkReady)
+        // (Held for the arrival/boot-gate, the loader says "Ready" only once hidden warmup frames & handoff complete.)
+        if (!loaderWarmStopped && !shadersSkipped && !loaderDismissed && !heldForArrival && !deferMarkReady) {
           loading.step('shaders')
         }
         doneNow(false)
@@ -1972,7 +2077,15 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
       markLoaderDismissed(device)
       loading.done()
       loaderFinished()
+      // If the cover was dismissed early (fallback timer or arrival hold cap) before behind-loader shader warmup
+      // ran, build the full `'boot'`+`'first5m'` slice manifest and hand off to paced background warmup (#1611).
+      if (LOCAL && !globalThis.VW_LANDING && !stageWorkbench && !getPodiumActive() && !shadersReady && !loaderWarmActive && !backgroundWarmStarted && !isStopped()) {
+        buildSecondarySlices(true)
+        startSecondaryWarmup()
+      }
     },
+    markShadersReadyFinal,
+    registerWarmupProvider,
     warmActiveShadersBehindLoader,
     runHiddenWarmup,
     markTier2OverlaysExpected,
@@ -1980,6 +2093,7 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
     markShadersReady,
     startSecondaryWarmup,
 
+    ensureFurniture,
     ensurePlanet,
     ensureSkyEggs,
     ensureCatenaryWires,
@@ -2281,14 +2395,19 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
     enqueueIdlePrewarm(device, idleTasks, { activeTier: bootTierNow })
   }
 
-  if (LOCAL && !stageWorkbench) void afterNearPaint.then(startSecondaryWarmup)
+  // For non-SF / landing / workbench / podium modes, keep the legacy secondary warmup trigger; playable SF realms
+  // run `warmActiveShadersBehindLoader({ includeFirst5m: true, deferMarkReady: true })` under BootGate (#1611).
+  if (!LOCAL || globalThis.VW_LANDING || stageWorkbench || getPodiumActive()) {
+    void (LOCAL && !stageWorkbench ? afterNearPaint : firstPicture).then(startSecondaryWarmup)
+  }
   void afterDissolve.then(() => { ctrl.dissolved = true })
   // (The landing starts it when the radio is asked for, #708: its first view needs none of the city's sound.
-  // In a static realm, wait until `afterDissolve` so the 40+ AI audio MP3 prefetches never compete with initial world tiles or the loader dissolve.)
-  // The arrival starts it behind its held loader instead (`releaseBehindLoader`): started 1 s after the loader went, its
-  // set-up (`sound()` and the hearing, one task of 220-340 ms on an M1 Pro) stalled the map's drops past 250 ms, #1063.
-  // Its MP3s are not fetched then either way: they warm once a tap or key lets the audio run (sound/ai.ts `maybeWarmup`).
-  if (soundEnabled && !deps.skipSound && !globalThis.VW_LANDING) void (LOCAL ? afterLoaderGone : firstPicture).then(() => setTimeout(() => { void startSound() }, 0))
+  // Playable SF realms initialize audio behind the held loader via `releaseBehindLoader` / BootGate (#1611)
+  // so `AudioContext` setup never stalls the first frames after camera handoff; non-SF, workbench and podium
+  // keep the legacy `afterLoaderGone` startup.)
+  if (soundEnabled && !deps.skipSound && !globalThis.VW_LANDING && (!LOCAL || stageWorkbench || getPodiumActive())) {
+    void afterLoaderGone.then(() => { if (!destroyed && !deps.getLost()) void startSound() })
+  }
 
   return ctrl
 }

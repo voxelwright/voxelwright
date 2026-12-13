@@ -27,12 +27,27 @@ export interface SyncCompileOffender {
   atMs: number
 }
 
+/** Structured telemetry for any non-tool/non-studio pipeline compiled after loader dismiss (#1611, #1610 hook). */
+export interface LatePipelineCompile {
+  readonly label: string
+  readonly kind: 'render' | 'compute'
+  readonly sync: boolean
+  readonly atMs: number
+  readonly elapsedSinceReadyMs: number
+}
+
 export interface PipelineMetrics {
   syncTotal: number
   syncAfterReady: number
   syncAllowed: number
   syncOffenders: SyncCompileOffender[]
   asyncTotal: number
+  /** Non-tool/non-studio async pipelines created after `markReady(true)` (#1611). */
+  lateAsyncAfterReady: number
+  /** Total non-tool/non-studio pipelines (sync + async) compiled after `markReady(true)` (#1611). */
+  latePipelineCompiles: number
+  /** Bounded list of recent late pipeline compile records after `markReady(true)`. */
+  lateCompiles: LatePipelineCompile[]
   inFlight: number
   peakInFlight: number
   peakInFlightPostBoot: number
@@ -44,6 +59,7 @@ export interface PipelineMetrics {
 
 export interface PipelineTracker {
   readonly peakInFlightPostBoot: number
+  readonly latePipelineCompiles: number
   snapshot(): PipelineMetrics
   resetWindow(): void
   setPostBootQueue(on: boolean): void
@@ -52,6 +68,7 @@ export interface PipelineTracker {
   markReady(ready: boolean): void
   isReadbackOrToolLabel(label: string): boolean
   onSyncCompile(fn: (offender: SyncCompileOffender) => void): () => void
+  onLateCompile(fn: (compile: LatePipelineCompile) => void): () => void
 }
 
 export interface Gpu {
@@ -265,7 +282,7 @@ export function attachGpuLedger(device: GPUDevice): GpuLedger {
 }
 
 const MAX_SYNC_OFFENDERS = 64
-const READBACK_OR_TOOL_RE = /(?:^|[-_/\s])(readback|pick|count|tool|probe|fsids|far-ids)(?:$|[-_/\s])|(?:^|[-_/\s])(buffer-qa|shader-probe|oracle-|podium-|probe-)/i
+const READBACK_OR_TOOL_RE = /(?:^|[-_/\s])(readback|pick|count|tool|probe|fsids|far-ids)(?:$|[-_/\s])|(?:^|[-_/\s])(buffer-qa|shader-probe|oracle-|podium-|probe-|studio-|preview-)/i
 const devicePipelineTrackers = new WeakMap<object, PipelineTracker>()
 
 export function getPipelineTracker(device: GPUDevice): PipelineTracker | undefined {
@@ -285,6 +302,9 @@ export function installPipelineChokepoint(device: GPUDevice): PipelineTracker {
   let syncAllowed = 0
   const syncOffenders: SyncCompileOffender[] = []
   let asyncTotal = 0
+  let lateAsyncAfterReady = 0
+  const lateCompiles: LatePipelineCompile[] = []
+  let readyAtMs = 0
   let inFlight = 0
   let peakInFlight = 0
   let peakInFlightPostBoot = 0
@@ -296,25 +316,43 @@ export function installPipelineChokepoint(device: GPUDevice): PipelineTracker {
   let queueTail: Promise<void> = Promise.resolve()
   const bootActive = new Set<Promise<void>>()
   const syncListeners = new Set<(offender: SyncCompileOffender) => void>()
+  const lateListeners = new Set<(compile: LatePipelineCompile) => void>()
 
   const isReadbackOrToolLabel = (label: string): boolean => READBACK_OR_TOOL_RE.test(label)
+
+  const recordLate = (kind: 'render' | 'compute', label: string, sync: boolean, atMs: number) => {
+    const ev: LatePipelineCompile = {
+      label,
+      kind,
+      sync,
+      atMs,
+      elapsedSinceReadyMs: readyAtMs > 0 ? Math.max(0, Math.round(atMs - readyAtMs)) : 0,
+    }
+    if (lateCompiles.length >= MAX_SYNC_OFFENDERS) lateCompiles.shift()
+    lateCompiles.push(ev)
+    for (const fn of lateListeners) {
+      try { fn(ev) } catch { /* listener failure must not break pipeline creation */ }
+    }
+  }
 
   const recordSync = (kind: 'render' | 'compute', desc: { label?: string } | undefined) => {
     const label = typeof desc?.label === 'string' && desc.label.length > 0 ? desc.label : '(unlabeled)'
     const allowed = isReadbackOrToolLabel(label)
     const afterReady = ready
+    const atMs = typeof performance !== 'undefined' ? performance.now() : Date.now()
     syncTotal++
     if (allowed) {
       syncAllowed++
     } else if (afterReady) {
       syncAfterReady++
+      recordLate(kind, label, true, atMs)
     }
     const offender: SyncCompileOffender = {
       label,
       kind,
       afterReady,
       allowed,
-      atMs: typeof performance !== 'undefined' ? performance.now() : Date.now(),
+      atMs,
     }
     if (!allowed) {
       if (syncOffenders.length >= MAX_SYNC_OFFENDERS) syncOffenders.shift()
@@ -325,9 +363,17 @@ export function installPipelineChokepoint(device: GPUDevice): PipelineTracker {
     }
   }
 
-  const wrapAsync = <D, P>(orig: (this: GPUDevice, desc: D) => Promise<P>) => {
+  const wrapAsync = <D extends { label?: string } | undefined, P>(kind: 'render' | 'compute', orig: (this: GPUDevice, desc: D) => Promise<P>) => {
     return function (this: GPUDevice, desc: D): Promise<P> {
       asyncTotal++
+      if (ready) {
+        const label = typeof desc?.label === 'string' && desc.label.length > 0 ? desc.label : '(unlabeled)'
+        if (!isReadbackOrToolLabel(label)) {
+          lateAsyncAfterReady++
+          const atMs = typeof performance !== 'undefined' ? performance.now() : Date.now()
+          recordLate(kind, label, false, atMs)
+        }
+      }
       if (!postBootQueueActive) {
         inFlight++
         if (inFlight > peakInFlight) peakInFlight = inFlight
@@ -380,17 +426,20 @@ export function installPipelineChokepoint(device: GPUDevice): PipelineTracker {
 
   const origCreateRenderPipelineAsync = device.createRenderPipelineAsync
   if (typeof origCreateRenderPipelineAsync === 'function') {
-    device.createRenderPipelineAsync = wrapAsync(origCreateRenderPipelineAsync)
+    device.createRenderPipelineAsync = wrapAsync('render', origCreateRenderPipelineAsync)
   }
 
   const origCreateComputePipelineAsync = device.createComputePipelineAsync
   if (typeof origCreateComputePipelineAsync === 'function') {
-    device.createComputePipelineAsync = wrapAsync(origCreateComputePipelineAsync)
+    device.createComputePipelineAsync = wrapAsync('compute', origCreateComputePipelineAsync)
   }
 
   const tracker: PipelineTracker = {
     get peakInFlightPostBoot() {
       return peakInFlightPostBoot
+    },
+    get latePipelineCompiles() {
+      return syncAfterReady + lateAsyncAfterReady
     },
     snapshot: () => ({
       syncTotal,
@@ -398,6 +447,9 @@ export function installPipelineChokepoint(device: GPUDevice): PipelineTracker {
       syncAllowed,
       syncOffenders: syncOffenders.slice(),
       asyncTotal,
+      lateAsyncAfterReady,
+      latePipelineCompiles: syncAfterReady + lateAsyncAfterReady,
+      lateCompiles: lateCompiles.slice(),
       inFlight,
       peakInFlight,
       peakInFlightPostBoot,
@@ -412,6 +464,8 @@ export function installPipelineChokepoint(device: GPUDevice): PipelineTracker {
       syncAllowed = 0
       syncOffenders.length = 0
       asyncTotal = 0
+      lateAsyncAfterReady = 0
+      lateCompiles.length = 0
       peakInFlight = inFlight
       peakInFlightPostBoot = postBootQueueActive ? inFlight : 0
     },
@@ -433,12 +487,19 @@ export function installPipelineChokepoint(device: GPUDevice): PipelineTracker {
       if (total > 0 && warmed > total) warmed = total
     },
     markReady: (r: boolean) => {
-      ready = Boolean(r)
+      const next = Boolean(r)
+      if (next && !ready) readyAtMs = typeof performance !== 'undefined' ? performance.now() : Date.now()
+      else if (!next) readyAtMs = 0
+      ready = next
     },
     isReadbackOrToolLabel,
     onSyncCompile: (fn: (offender: SyncCompileOffender) => void) => {
       syncListeners.add(fn)
       return () => { syncListeners.delete(fn) }
+    },
+    onLateCompile: (fn: (compile: LatePipelineCompile) => void) => {
+      lateListeners.add(fn)
+      return () => { lateListeners.delete(fn) }
     },
   }
 

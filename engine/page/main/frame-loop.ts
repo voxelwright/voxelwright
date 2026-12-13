@@ -322,6 +322,10 @@ export interface FrameLoopDeps {
   readonly afterDissolve: Promise<void>
   readonly firstPictured: () => void
   readonly nearPictured: () => void
+  /** Returns true once the loading screen has been dismissed (`pipelines.loaderDismissed`, #1611). */
+  readonly isLoaderDismissed?: () => boolean
+  /** When true (playable SF under #1611), keep 360° L0/L1/L2 scheduling active from frame 0 while prioritizing frustum columns. */
+  readonly fullBootFrustum?: boolean
 }
 
 export interface FrameLoopController {
@@ -380,6 +384,8 @@ export interface FrameLoopController {
   markGiEditPending(): void
   markRoads(tries: number): void
   burst(n?: number): Promise<BurstResult>
+  /** Renders `count` full frames behind the opaque loading cover (bypassing cover draw throttle) before camera handoff (#1611). */
+  runHiddenWarmupFrames(count?: number): Promise<number>
   /** Runs the pre-render frame stage (HSM sync, paused/opaqueCover updates, simulation, world streaming). Returns true when ready for `renderPrepared()`. */
   prepareFrame(now: number, inBurst?: boolean): boolean
   /** Encodes and submits the WebGPU scene/overlay/post-fx passes prepared by `prepareFrame()`. */
@@ -418,6 +424,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
     isMainSurveyReady, isResetInProgress, getResetWarmFrames, decResetWarmFrames,
     getTicking, getTickSentAt, setTickSentAt,
     afterDissolve, firstPictured, nearPictured,
+    isLoaderDismissed, fullBootFrustum,
   } = deps
 
   const spaceY = deps.spaceY ?? DEFAULT_SPACE_Y
@@ -502,6 +509,9 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
   let marchPerScale2 = 0
   /** Frames drawn since the page began, and the display's time of the last one, ms. */
   let drawnFrames = 0, drawnAt = 0
+  /** Hidden full-scene warmup frames requested behind the loading cover before camera handoff (#1611). */
+  let hiddenWarmupPending = 0, hiddenWarmupDone = 0
+  let hiddenWarmupResolve: ((ran: number) => void) | null = null
   /** Whether the frame clock times the frame being drawn, and the frames drawn since it last timed one. */
   let clockFrame = false, sinceClockFrame = 2
   let taaMs = 0, gtaoMs = 0, clusterLightsMs = 0, dynShadowsMs = 0, volCloudsMs = 0, froxelFogMs = 0
@@ -1003,7 +1013,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
         frameClock.last = now
         return false
       }
-      if (hsm.opaqueCover) {
+      if (hsm.opaqueCover && hiddenWarmupPending === 0) {
         if (externalDriver && inBurst !== true) simClock.applyRewindDelta(0, 0, now, true)
         simClock.setPaused(true, now)
         getEars()?.setPaused(true)
@@ -1161,22 +1171,27 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
       }
       const worldEye = eyeFine(interiorSys?.streetAnchor ?? getAhead() ?? v.eye)
       if (!podiumActive) {
-        // Keep frustum-first column prioritization active after `seen.near` (`only = false`) so buildings in view always
-        // stream ahead of back-hemisphere columns while still streaming the full box around the camera.
+        // Keep frustum-first column prioritization active (`only = false` under #1611 honest boot gate and after `seen.near`)
+        // so forward buildings finish first while 360° L0/L1/L2 spawn-radius sectors build in parallel behind the cover.
         frustumScratch.eye = worldEye; frustumScratch.forward = v.forward; frustumScratch.right = v.right
         frustumScratch.tanHalfX = v.tanHalf * (to.size[0] / Math.max(1, to.size[1]))
-        world.setFrustum(frustumScratch, !seen.near)
+        world.setFrustum(frustumScratch, !seen.near && !fullBootFrustum)
       }
-      if (seen.near > 0) world.takeBudgetMs = worldTakeBudgetMs(eyeSpeed, world.stats.wanted)
+      // Keep sector `take()` uploads unthrottled on desktop (8 ms paced on phones to avoid upload bursts/spikes)
+      // while the opaque loading cover is up; apply normal take budgeting once the loader dismisses (#1611).
+      const loaderUp = isLoaderDismissed ? !isLoaderDismissed() : false
+      if (seen.near > 0) world.takeBudgetMs = loaderUp ? (pacing.tier === 'phone' ? 8 : Infinity) : worldTakeBudgetMs(eyeSpeed, world.stats.wanted)
       world.update(worldEye)
       lap('update')
       // While the opaque loading overlay covers the canvas before `seen.near`, keep feeding sector workers every rAF
       // but throttle invisible WebGPU raymarching to ~4 Hz so the GPU & compositor stay free for the podium video and
-      // sector uploads; draw immediately as soon as the opening frustum is ready or `landing.pack` finishes (#840).
+      // sector uploads; draw immediately during hidden warmup frames or as soon as the opening frustum is ready (#840, #1611).
       const cover = seen.first > 0 && !podiumActive ? document.getElementById('loading') : null
-      if (cover && !seen.near) {
+      if (hiddenWarmupPending > 0) {
+        lastCoveredDraw = now
+      } else if (cover && !seen.near) {
         const fp = world.frustumProgress(nearLevels)
-        loading.progress(fp.share)
+        if (!fullBootFrustum) loading.progress(fp.share)
         const nearReady = isMainSurveyReady() && world.stats.stale === 0 && world.stats.made > 0 && fp.done
         const farNeedsTick = !farModel.ready && pose.y <= spaceY && farModel.stats.coming === 0
         if (!nearReady && !farNeedsTick && now - lastCoveredDraw < 250) {
@@ -1186,8 +1201,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
         lastCoveredDraw = now
       } else if (cover && !cover.classList.contains('done') && !cover.classList.contains('failed')) {
         // The same ~4 Hz after the near picture while the loader still covers the canvas (until `done` starts showing it):
-        // the arrival holds it there over its map until the game is playable (#1063), and full-rate draws nobody sees
-        // only slow the boxes, uploads and shader compiles it is waiting for.
+        // full-rate draws nobody sees only slow the boxes, uploads and shader compiles it is waiting for.
         if (now - lastCoveredDraw < 250) {
           recordLastFramePerf(performance.now() - began, false)
           return false
@@ -1754,13 +1768,13 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
       // then immediately un-gating back-hemisphere & coarse sectors to stream while the loader dissolves (#840).
       if (!seen.near) {
         const fp = world.frustumProgress(nearLevels)
-        loading.progress(arrivalAsked ? fp.share * 0.82 : fp.share)
+        if (!fullBootFrustum) loading.progress(arrivalAsked ? fp.share * 0.82 : fp.share)
         if (isMainSurveyReady() && world.stats.stale === 0 && world.stats.made > 0 && (farModel.ready || pose.y > spaceY) && fp.done) {
           seen.near = performance.now()
           world.askOnAnswer = askNowDefault
-          // Time-budget incoming worker column `take()` uploads once the opening view is up so bursts of completions
-          // spread across frames instead of stalling one frame for 6-8 ms while leaving initial load unthrottled.
-          world.takeBudgetMs = 2.0
+          // Time-budget incoming worker column `take()` uploads once the loader dismisses so bursts of completions
+          // spread across frames without slowing behind-loader spawn uploads (#840, #1611).
+          world.takeBudgetMs = (isLoaderDismissed && !isLoaderDismissed()) ? (pacing.tier === 'phone' ? 8 : Infinity) : 2.0
           if (!podiumActive) {
             frustumScratch.eye = worldEye; frustumScratch.forward = v.forward; frustumScratch.right = v.right
             frustumScratch.tanHalfX = v.tanHalf * (to.size[0] / Math.max(1, to.size[1]))
@@ -1823,6 +1837,15 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
       // Softly drain at most 1 background `'idle'` pipeline compile per 200 ms when frame CPU work < 10 ms (#1610).
       // Use `workCpuMs` (CPU frame work time) rather than rAF interval `frameMs` (~16.7 ms at 60 Hz) so 60 Hz displays drain cleanly.
       tickIdlePrewarm(device, { nowMs: now, frameMs: workCpuMs, isStopped: isLost, onDrained: deps.onIdlePrewarmDrained })
+      if (hiddenWarmupPending > 0) {
+        hiddenWarmupPending--
+        hiddenWarmupDone++
+        if (hiddenWarmupPending === 0) {
+          const resolve = hiddenWarmupResolve
+          hiddenWarmupResolve = null
+          resolve?.(hiddenWarmupDone)
+        }
+      }
     } catch (err) {
       handleFrameError(err)
     }
@@ -1873,6 +1896,42 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
           if (march.marks(bytes, profiles => { roadProfiles = profiles }) < 0) console.error('marks.bin is not marks')
         } finally { releaseBuffer(bytes) }
       } else if (tries > 1) setTimeout(() => markRoads(tries - 1), 15_000)
+    })
+  }
+
+  const runHiddenWarmupFrames = (count = 2): Promise<number> => {
+    const want = Math.max(0, Math.floor(count))
+    if (want === 0 || loopDestroyed || isLost()) return Promise.resolve(0)
+    if (hiddenWarmupResolve) {
+      const prev = hiddenWarmupResolve
+      hiddenWarmupResolve = null
+      prev(hiddenWarmupDone)
+    }
+    hiddenWarmupPending = want
+    hiddenWarmupDone = 0
+    return new Promise<number>((resolve) => {
+      let pumpTimer: ReturnType<typeof setTimeout> | null = null
+      const finish = (ran: number) => {
+        if (pumpTimer !== null) { clearTimeout(pumpTimer); pumpTimer = null }
+        resolve(ran)
+      }
+      hiddenWarmupResolve = finish
+      // Fallback pump when the tab is hidden or rAF is throttled so hidden warmup frames still execute cleanly.
+      const fallbackPump = () => {
+        if (hiddenWarmupPending <= 0 || loopDestroyed || isLost()) {
+          if (hiddenWarmupResolve === finish) {
+            hiddenWarmupResolve = null
+            hiddenWarmupPending = 0
+            finish(hiddenWarmupDone)
+          }
+          return
+        }
+        if (document.hidden && !bursting && !hsm.frameSuspended) {
+          if (prepareFrame(performance.now(), true)) renderPrepared()
+        }
+        if (hiddenWarmupPending > 0) pumpTimer = setTimeout(fallbackPump, 50)
+      }
+      pumpTimer = setTimeout(fallbackPump, 120)
     })
   }
 
@@ -2002,6 +2061,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
     markGiEditPending() { giEditPending = true },
     markRoads,
     burst,
+    runHiddenWarmupFrames,
     prepareFrame,
     renderPrepared,
     frame,
@@ -2009,6 +2069,12 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
     destroy() {
       if (loopDestroyed) return
       loopDestroyed = true
+      if (hiddenWarmupResolve) {
+        const resolve = hiddenWarmupResolve
+        hiddenWarmupResolve = null
+        hiddenWarmupPending = 0
+        resolve(hiddenWarmupDone)
+      }
       cancelScheduledFrame()
       removeVisibilityListeners?.()
       removeVisibilityListeners = null

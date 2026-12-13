@@ -23,6 +23,12 @@ import type { Pose } from '../realms.ts'
 import type { Shock } from '../residents.ts'
 import type { StudioExtension } from '../studio/types.ts'
 import { directOf, moonFor } from './atmosphere.ts'
+import { createBootGate, DEFAULT_HIDDEN_WARMUP_FRAMES, DEFAULT_SPAWN_RADIUS_M, type BootGateController, type ShaderWarmupProvider } from './boot-gate.ts'
+import { hasSupportedIntroScript } from './boot.ts'
+import { goal as homecomingGoal } from '../homecoming.ts'
+import { save } from '../save.ts'
+import { loading } from '../loading.ts'
+import { highwayTest } from '../intro/opening.ts'
 import { createCombatAndSpells, type CombatSpellsController } from './combat-spells.ts'
 import { createLivingWiring } from './living-wiring.ts'
 import { createCarEntryRuntime, type CarEntryRuntime } from './car-entry-runtime.ts'
@@ -299,15 +305,18 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
   // on top and upgrade seamlessly to LOD0/LOD1 up close.
   const huskVariant = huskVariantFor(query, phone, budgetTier)
   const huskModels = huskStreetModels(query, undefined, LOCAL?.husk, huskVariant)
+  const honestBoot = Boolean(LOCAL && !globalThis.VW_LANDING && !stageWorkbench && !getPodiumActive())
   compat.attach({
     fleetLod2Ready,
     fleetLod2Info,
     whenFleetLod2Ready,
   })
+  let resolveHuskWarm!: (ok: boolean) => void
+  const huskWarmPromise = new Promise<boolean>((resolve) => { resolveHuskWarm = resolve })
   {
     // A lazy chunk of its own in the SF bundle: fetched only here.
     void import('../husk-street.ts').then(async (m) => {
-      if (gpuSvc.gpuGeneration !== bootGen) return
+      if (gpuSvc.gpuGeneration !== bootGen) { resolveHuskWarm(false); return }
       const hs = m.createHuskStreet(device, huskModels.map((x) => x.id), { variant: huskVariant })
       // Preload the tiny LOD2/LOD3 polygon fleet immediately (~1.5 MB GPU, <5 ms upload) so frame 0 renders
       // clean shaded polygon cars and `#1611` can gate loader dismiss on `whenFleetLod2Ready()`.
@@ -316,6 +325,7 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
       // Pre-warm husk render pipelines one per turn during Tier-2 boot (before `?huskHold=1` / gameplay) so
       // neither boot nor the first visible mesh car stalls synchronously mid-frame (#961).
       await hs.warm(gpu.sceneFormat)
+      resolveHuskWarm(true)
       if (gpuSvc.gpuGeneration !== bootGen) {
         if (huskStreet() === hs) setHuskStreet(null)
         hs.unload()
@@ -389,7 +399,7 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
         if (!stamps.error) stamps.error = msg
         console.warn(`huskCar upload failed: ${msg}`)
       }
-    }).catch((e) => { console.warn(`huskCar boot failed: ${e instanceof Error ? e.message : String(e)}`) })
+    }).catch((e) => { resolveHuskWarm(false); console.warn(`huskCar boot failed: ${e instanceof Error ? e.message : String(e)}`) })
   }
 
   const ragdolls = new RagdollLiveController({ autoStandUpDelayMs: 3000, nowMs: () => simClock.nowMs() })
@@ -409,9 +419,10 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
       ),
     )
   }
-  if (!eagerAll) {
+  if (!eagerAll && !honestBoot) {
     // Pace Tier-2 overlay warmup one pass at a time through `runPacedSlices` instead of dumping 100+ pipelines
     // into simultaneous `Promise.allSettled` bursts, which blocked WebKit's serial Metal queue for seconds (#1573).
+    // (In playable SF `honestBoot`, `BootGate` compiles every overlay pass inside Stage 3 behind the loading cover.)
     const overlaySlices: (() => unknown)[] = [
       () => carWheels.warm?.(),
       () => falling.warm?.(),
@@ -946,6 +957,20 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
   worldUi.streetMeshOn = () => streetKept?.streetMeshOn() ?? (query.get('streetMesh') !== '0')
 
   // 12. Local UI, realm reset, PlayHud, Settings panel, car summon, homecoming & mobile triggers.
+  let bootGate: BootGateController | null = null
+  let bootGateDone: Promise<unknown> = Promise.resolve()
+  let arrivalGoalCells: readonly [number, number, number] | null = null
+  if (honestBoot && arrivalAsked) {
+    // Prime the arrival landing destination immediately so Stage 1 warms the actual landing neighborhood (e.g. North Beach)
+    // from t=0 instead of Ina Coolbrith Park (#1611).
+    const g0 = homecomingGoal(save.get('place'), save.get('car'), LOCAL?.id ?? null)
+    arrivalGoalCells = [Math.round(g0.x * M), 1800, Math.round(g0.z * M)]
+    if (!camera.ahead) camera.ahead = arrivalGoalCells
+  }
+  const finishLoadingWithGate = () => {
+    bootGate?.markDismissed()
+    pipelines.finishLoading()
+  }
   localUi = createLocalRealmUi({
     almanac: gameplay.almanac,
     query, canvas, laid, device, core, getInner, world, march, farModel, far, joined, over, controls, own, pwa, pacing,
@@ -964,7 +989,7 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
     boardsWanted: streetKept.boardsWanted, boardsPromise: streetKept.boardsPromise, directLL,
     deliveryAsked, introAsked, scenarioAsked, marksAsked: frameLoop.marksAsked, markRoads: (t) => frameLoop.markRoads(t),
     afterNearPaint: pipelines.afterNearPaint, neighborhoodReady: streetKept.neighborhoodReady,
-    finishLoading: () => pipelines.finishLoading(), unveil: camera.unveil, noWayIn: camera.noWayIn, setDeaf: () => camera.hush(),
+    finishLoading: finishLoadingWithGate, unveil: camera.unveil, noWayIn: camera.noWayIn, setDeaf: () => camera.hush(),
     pose, began, view: () => camera.view(), jumpEye, jumped, project: camera.project,
     getFov: () => camera.fov, setFov: (v) => { camera.fov = v },
     getScale: () => graphics.scale, setScale: (v) => { graphics.scale = v },
@@ -1037,6 +1062,9 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
     onPlayHudReady: (hud) => { worldUi.playedHud = hud },
     getPhone: () => playFeat?.phone ?? null,
     ensurePlayFeatures: () => playFeat?.ensurePlayFeatures() ?? Promise.resolve(),
+    isBootGateReady: honestBoot ? () => bootGate?.ready ?? false : undefined,
+    awaitBootGate: honestBoot ? () => bootGateDone.then(() => undefined) : undefined,
+    onArrivalGoal: (atCells) => { arrivalGoalCells = atCells },
   })
   Object.defineProperties(worldUi, {
     resetInProgress: { get: () => localUi?.resetInProgress ?? false, configurable: true, enumerable: true },
@@ -1112,7 +1140,10 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
     remembering: localUi.remembering,
     carSummon: localUi.carSummon, garageChoice: localUi.garageChoice, summonCarNow: localUi.summonCarNow,
     carKinds: streetKept.carKinds, carKindOf: localUi.carKindOf, remadeOf: localUi.remadeOf, carWheels,
-    stageWorkbench, folk, observeNpcFolk, lively, garagesWanted, deliveryAsked, introAsked, finishLoading: pipelines.finishLoading, laid, jumpEye,
+    stageWorkbench, folk, observeNpcFolk, lively, garagesWanted, deliveryAsked, introAsked,
+    finishLoading: finishLoadingWithGate,
+    awaitBootGate: honestBoot ? () => bootGateDone.then(() => undefined) : undefined,
+    laid, jumpEye,
     getFov: () => camera.fov, setFov: (v) => { camera.fov = v }, setShot: (by) => { camera.shot = by },
     smoke, debris, getCombat: () => cs.combat, getTelemetry: () => worldUi.telemetry,
     getPodiumActive, getRacing: () => racingBoot?.racing ?? null, folkSeen, shotFolkSeeds, limp: cs.limp,
@@ -1135,6 +1166,101 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
     phone: { get: () => playFeat?.phone ?? null, configurable: true, enumerable: true },
     social: { get: () => playFeat?.social ?? null, configurable: true, enumerable: true },
   })
+
+  // 13b. Boot P0 Honest 'Ready Before Camera Handoff' gate (#1611):
+  // Holds the opaque loading cover through World & collision -> Fleet meshes -> Shaders & warmup (+ 2 hidden frames)
+  // until all 4 readiness pillars are complete.
+  const spawnRadiusParam = Number(query.get('boot_radius_m'))
+  const spawnRadiusM = Number.isFinite(spawnRadiusParam) && spawnRadiusParam >= 100
+    ? Math.min(600, spawnRadiusParam)
+    : phone ? 180 : DEFAULT_SPAWN_RADIUS_M
+  const isIntroAct = introAsked && !highwayTest(query) && !joined && garagesWanted && !far && hasSupportedIntroScript(ctx.place)
+  const getSpawnCenterCells = (): readonly [number, number, number] => {
+    if (camera.ahead) return camera.ahead
+    if (arrivalGoalCells) return arrivalGoalCells
+    return [Math.round(pose.x * M), Math.round(pose.y * M), Math.round(pose.z * M)]
+  }
+  const getRunwayCorridor = () => {
+    if (!introAsked || !shell.introRunwayDir) return null
+    const center = getSpawnCenterCells()
+    const [dx, dz] = shell.introRunwayDir
+    const runwayCells = 300 * M
+    return {
+      to: [center[0] + dx * runwayCells, center[2] + dz * runwayCells] as const,
+      halfWidthCells: 60 * M,
+    }
+  }
+  const getRunwayVelocity = (): readonly [number, number] | undefined => {
+    if (!introAsked || !shell.introRunwayDir) return undefined
+    const [dx, dz] = shell.introRunwayDir
+    return [dx * 300, dz * 300]
+  }
+  bootGate = createBootGate({
+    enabled: honestBoot,
+    spawnRadiusM,
+    hiddenWarmupFrames: DEFAULT_HIDDEN_WARMUP_FRAMES,
+    getSpawnCenterCells,
+    getRunwayCorridor,
+    getRunwayVelocity,
+    checkWorldSectors: (center, radiusCells, corridor) => {
+      const liveWorld = gpuSvc.world ?? world
+      return liveWorld.spawnRadiusProgress(center, radiusCells, undefined, corridor)
+    },
+    isSurveyReady: () => camera.mainSurveyReady,
+    ensureMainTiles: (x, z, vel) => (STREAM ? nearMain(getInner(), Math.round(x), Math.round(z), vel) : Promise.resolve(true)),
+    ensureFurniture: () => pipelines.ensureFurniture().then(() => true, () => false),
+    ensureMoverCollision: (x, z, vel) => moverBridge.waitMoverCollision(x, z, vel, phone ? 30_000 : 20_000),
+    awaitFleetLod2: () => whenFleetLod2Ready().then((info) => info ? { archetypes: info.archetypes, gpuBytes: info.gpuBytes } : null),
+    awaitHuskWarm: () => huskWarmPromise,
+    ensureStreetReady: (x, z) => (streetKept ? streetKept.ensureStreetReady(x, z) : Promise.resolve(true)),
+    ensureHeroWarm: streetKept.streetMeshOn() && !stageWorkbench
+      ? () => pipelines.loadHeroRenderer('warm').then((hr) => hr.whenWarm ? hr.whenWarm().then(() => true) : true, () => false)
+      : undefined,
+    ensureKeptCars: LOCAL?.kept?.length && !far
+      ? () => (streetKept ? streetKept.ensureKeptReady() : Promise.resolve(true))
+      : undefined,
+    awaitUiReady: () => localUi ? localUi.uiReady : Promise.resolve({ realmUi: false, playHud: false }),
+    soundEnabled: pipelines.soundEnabled,
+    awaitAudioReady: () => pipelines.startSound().then((h) => Boolean(h), () => false),
+    warmBootAndFirst5mShaders: (opts) => pipelines.warmActiveShadersBehindLoader({ ...opts, includeFirst5m: true }),
+    getShaderStatus: () => pipelines.shaders,
+    runHiddenWarmupFrames: (count) => (gpuSvc.frameLoop ? gpuSvc.frameLoop.runHiddenWarmupFrames(count) : Promise.resolve(0)),
+    waitGpuWorkDone: () => (gpuSvc.device?.queue.onSubmittedWorkDone?.().then(() => undefined, () => undefined) ?? Promise.resolve()),
+    markPipelinesReadyFinal: () => pipelines.markShadersReadyFinal(),
+    loader: {
+      step: (s) => loading.step(s),
+      stageProgress: (s, part) => loading.stageProgress?.(s, part),
+      shaderProgress: (done, total) => loading.shaderProgress?.(done, total),
+    },
+    isStopped: () => deviceLoss.isLost() || gpuSvc.gpuGeneration !== bootGen || ctx.signal.aborted,
+    stageTimeoutMs: phone ? 45_000 : 30_000,
+  })
+  gpuSvc.bootGate = bootGate
+  if (honestBoot && !phone) {
+    // Warm neighborhood + walk-in storefront sign pipelines during Stage 3 via the modular ShaderWarmupProvider hook (#1611, #1610).
+    bootGate.registerShaderProvider({
+      id: 'tier2-storefront-signs',
+      phases: ['first5m'],
+      async warm() {
+        await streetKept?.neighborhoodReady
+        await playFeat?.ensurePlayFeatures()
+        await playFeat?.walkIn?.warm?.()
+      },
+    })
+  }
+  compat.define({
+    get bootGate() { return gpuSvc.bootGate?.snapshot() ?? null },
+    registerShaderProvider: (provider: ShaderWarmupProvider) =>
+      gpuSvc.bootGate ? gpuSvc.bootGate.registerShaderProvider(provider) : pipelines.registerWarmupProvider(provider),
+  })
+  if (honestBoot) {
+    bootGateDone = bootGate.run().then((snap) => {
+      if (!arrivalAsked && !isIntroAct && !ctx.signal.aborted && !deviceLoss.isLost()) {
+        finishLoadingWithGate()
+      }
+      return snap
+    })
+  }
 
   localUi.resetting.add(() => {
     carEntry?.reset()

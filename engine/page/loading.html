@@ -108,9 +108,9 @@
   const PODIUM = /*podium*/null
   /** The postcards: each card's file and size, and its pan for each framing, from and to [x, y, zoom] (sf/loading-postcards.mjs). */
   const POSTCARDS = /*postcards*/null
-  /** The stages, in the order the page passes them (main.ts), what each is called while it lasts, and its share of the fog's way down. */
-  const STAGES = [['gpu', 'Waking the graphics card', 0.08], ['engine', 'Starting the engine', 0.10], ['skyline', 'Raising the skyline', 0.10], ['streets', 'Fetching the streets', 0.10], ['view', 'Drawing the view', 0.42], ['shaders', 'Warming graphics', 0.20]]
-  const VIEW_STAGE = STAGES.findIndex(([s]) => s === 'view'), SHADERS_STAGE = STAGES.findIndex(([s]) => s === 'shaders')
+  /** The stages, in the order the page passes them (main.ts / boot-gate.ts), what each is called while it lasts, and its share of the progress bar. */
+  const STAGES = [['gpu', 'Waking the graphics card', 0.06], ['engine', 'Starting the engine', 0.08], ['skyline', 'Raising the skyline', 0.08], ['world', 'World & collision', 0.36], ['fleet', 'Fleet meshes', 0.16], ['shaders', 'Shaders & warmup', 0.26]]
+  const WORLD_STAGE = STAGES.findIndex(([s]) => s === 'world'), FLEET_STAGE = STAGES.findIndex(([s]) => s === 'fleet'), SHADERS_STAGE = STAGES.findIndex(([s]) => s === 'shaders')
   const root = document.getElementById('loading'), shown = root.querySelector('canvas'), card = root.querySelector('p'), pips = [...root.querySelectorAll('li')], bar = root.querySelector('.bar i'), skipRow = root.querySelector('.skip'), skipBtn = skipRow.querySelector('button')
   const still = matchMedia('(prefers-reduced-motion: reduce)').matches
   // Which picture is the eye the page opens with: main.ts says (`view`) once it has chosen, and again as it reframes. Until
@@ -320,7 +320,7 @@
     for (let i = 0; i < Math.min(reached, STAGES.length); i++) before += STAGES[i][2]
     if (finishing) return 1
     if (reached >= STAGES.length) return before
-    const part = reached === VIEW_STAGE || reached === SHADERS_STAGE ? share : 0, crept = part + (0.94 - part) * 0.4 * (1 - Math.exp(-(now - since) / 1600))
+    const part = reached === WORLD_STAGE || reached === FLEET_STAGE || reached === SHADERS_STAGE ? share : 0, crept = part + (0.94 - part) * 0.4 * (1 - Math.exp(-(now - since) / 1600))
     return before + STAGES[reached][2] * Math.min(0.94, still ? Math.floor(part * 3) / 3 * 0.94 : crept)
   }
   /**
@@ -553,12 +553,25 @@
   globalThis.villageLoading = {
     step(stage) {
       if (over || failed || finishing) return
+      if (stage === 'streets') {
+        if (reached < WORLD_STAGE) { reached = WORLD_STAGE; share = 0; since = performance.now(); say(); slow.hidden = true; mark(); if (filmPending) startFilm() }
+        return
+      }
       const i = STAGES.findIndex(([s]) => s === stage)
       if (i < 0 || i + 1 <= reached) return
       reached = i + 1; share = 0; since = performance.now(); say(); slow.hidden = true; mark()
       if (filmPending) startFilm()
     },
-    progress(part) { if (!over && !failed && reached <= VIEW_STAGE && Number.isFinite(part) && part >= 0 && Math.min(1, part) > share) { share = Math.min(1, part); since = performance.now(); slow.hidden = true; mark() } },
+    progress(part) { if (!over && !failed && reached <= WORLD_STAGE && Number.isFinite(part) && part >= 0 && Math.min(1, part) > share) { share = Math.min(1, part); since = performance.now(); slow.hidden = true; mark() } },
+    stageProgress(stage, part) {
+      if (over || finishing || failed || !Number.isFinite(part) || part < 0) return
+      const idx = STAGES.findIndex(([s]) => s === stage)
+      if (idx < 0 || idx < reached) return
+      if (idx > reached) { reached = idx; share = 0; since = performance.now(); say(); if (filmPending) startFilm() }
+      const clamped = Math.min(1, part)
+      if (clamped > share) share = clamped
+      since = performance.now(); slow.hidden = true; mark(); syncSkip()
+    },
     shaderProgress(done, total) {
       if (over || finishing || shadersSkipped || failed) return
       if (reached < SHADERS_STAGE) { reached = SHADERS_STAGE; share = 0; since = performance.now(); say(); if (filmPending) startFilm() }

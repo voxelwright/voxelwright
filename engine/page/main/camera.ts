@@ -174,6 +174,7 @@ export async function createCameraAndEntry(deps: CameraAndEntryDeps): Promise<Ca
   // Frame 1 (and gate `seen.near` on them) so `firstFrame` and `farModel`'s `landing.pack` fetch start immediately.
   let mainSurveyReady = false
   const street = { x: startX / M, y: 0, z: startZ / M }
+  const eagerMainTiles = Boolean(LOCAL && !globalThis.VW_LANDING && !stageWorkbench)
   if (STREAM && !initialPodiumActive) {
     const there = query.get('at')?.split(',').map(Number)
     if (arrive && !there) {
@@ -181,11 +182,13 @@ export async function createCameraAndEntry(deps: CameraAndEntryDeps): Promise<Ca
         () => { street.y = core.ground_at(startX, startZ) / M },
         () => {},
       ).finally(() => { mainSurveyReady = true })
-      void afterDissolve.then(() => { if (!arrivalAsked) void nearMain(getInner(), startX, startZ) })
+      if (eagerMainTiles) void nearMain(getInner(), startX, startZ)
+      else void afterDissolve.then(() => { if (!arrivalAsked) void nearMain(getInner(), startX, startZ) })
     } else {
       await Promise.all([underfootPromise, surveyReady(getInner())])
       mainSurveyReady = true
       if (there?.length === 3) await nearMain(getInner(), Math.round(there[0] * M), Math.round(there[2] * M))
+      else if (eagerMainTiles) void nearMain(getInner(), startX, startZ)
       else void afterDissolve.then(() => { void nearMain(getInner(), startX, startZ) })
     }
   } else {

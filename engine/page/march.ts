@@ -1292,6 +1292,8 @@ export interface Marcher {
   readonly coldShadeDraws: number
   /** Resolves once any in-flight asynchronous march, GTAO, or reflection pipeline compilations finish. */
   whenWarm(): Promise<void>
+  /** Warms the active clustered-light shade variant(s) once `localLights.clustered` is attached so first car/lamp lights never trigger a late compile (#1611). */
+  warmClusterShade?(): Promise<void>
   /** Draws the world into `to`, and how far off each pixel's thing is into its depth. */
   draw(encoder: GPUCommandEncoder, to: Target, view: View, flags: number, time: number, timing?: GPURenderPassTimestampWrites, /** Only these pixels of `to` are drawn: x, y, width, height. */ only?: readonly [number, number, number, number], /** Looks begin at this plane and not at the eye: its normal (pointing the way the looks go) and how far along it the plane is, in 10 cm world cells. */ starts?: readonly [number, number, number, number], extra?: MarcherDrawExtra): void
   /** Attaches external Wave 1-3 passes (`dynShadows`, `skyLut`) to `@group(3)` of Pass 2 deferred shading (zero per-frame allocs). */
@@ -6358,6 +6360,42 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
         ]
         if (!pending.length) break
         await Promise.allSettled(pending)
+      }
+    },
+    async warmClusterShade() {
+      if (marchDestroyed || !hasCompute || behind || podiumBoot) return
+      const targetGtao = gtaoWanted && !behind
+      const targetSplit = defaultSplitRefl(true)
+      const useCluster = Boolean(localLights.clustered)
+      const wantMirrors = mirrorsStarted || mirrorsReady
+      // Warm active night variants sequentially (one await per variant) so WebKit's serial Metal queue never
+      // receives a multi-pipeline burst and tiers without mirrors skip mirrored variants (#1611, #1594).
+      warmShadeWith(false, false, true, under, false, undefined, format, false, targetGtao, false, false, false, false)
+      await self.whenWarm()
+      if (marchDestroyed) return
+      if (wantMirrors) {
+        warmShadeWith(true, false, true, under, false, () => { mirrorsReady = true }, format, false, targetGtao, false, false, false, targetSplit)
+        await self.whenWarm()
+        if (marchDestroyed) return
+      }
+      if (useCluster) {
+        warmShadeWith(false, false, true, under, false, undefined, format, false, targetGtao, true, false, false, false)
+        await self.whenWarm()
+        if (marchDestroyed) return
+        if (wantMirrors) {
+          warmShadeWith(true, false, true, under, false, () => { mirrorsReady = true }, format, false, targetGtao, true, false, false, targetSplit)
+          await self.whenWarm()
+          if (marchDestroyed) return
+          if (giOn) {
+            warmShadeWith(true, false, true, under, false, () => { mirrorsReady = true }, format, false, targetGtao, true, true, false, targetSplit)
+            await self.whenWarm()
+            if (marchDestroyed) return
+          }
+          if (extRestir) {
+            warmShadeWith(true, false, true, under, false, () => { mirrorsReady = true }, format, false, targetGtao, true, giOn, true, targetSplit)
+            await self.whenWarm()
+          }
+        }
       }
     },
     warmSecondarySteps() {
