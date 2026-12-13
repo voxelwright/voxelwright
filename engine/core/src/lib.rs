@@ -60,6 +60,7 @@ pub mod podium;
 pub mod ragdoll;
 mod roofs;
 pub mod scratch;
+pub mod simd;
 pub mod solver;
 #[cfg(feature = "offline-tools")]
 mod source_gate;

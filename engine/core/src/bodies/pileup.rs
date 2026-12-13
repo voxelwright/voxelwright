@@ -556,6 +556,7 @@ fn what_dense_vehicles_and_debris_cost() {
             super::contacts::of(&mut bodies, d).vel = [((k % 5) - 2) as f32 * 12.0, -20.0, (((k / 5) % 5) - 2) as f32 * 12.0];
         }
         bodies.reset_bvh_stats();
+        SPENT.with(|s| *s.borrow_mut() = [0.0; 11]);
         let mut step_ms = Vec::with_capacity(480);
         for _ in 0..240 {
             for &id in &ids {
@@ -579,7 +580,15 @@ fn what_dense_vehicles_and_debris_cost() {
         last_stats = bodies.bvh_stats();
         last_awake = bodies.busy();
     }
+    let sp = SPENT.with(|s| *s.borrow());
     eprintln!(
-        "16 cars + 64 debris Bodies::step() (best of 3): mean {best_mean:.4} ms/step, p95 {best_p95:.4} ms, max {best_max:.4} ms; end awake={last_awake}, bvh={last_stats:?}"
+        "16 cars + 64 debris Bodies::step() (best of 3): mean {best_mean:.4} ms/step, p95 {best_p95:.4} ms, max {best_max:.4} ms; end awake={last_awake}, bvh={last_stats:?}\n  phase ms/step (480 steps): world={:.4} pairs={:.4} solve={:.4} knock={:.4} break={:.4} settle={:.4} (avg touches={:.1})",
+        sp[0] * 1e3 / 480.0,
+        sp[1] * 1e3 / 480.0,
+        sp[2] * 1e3 / 480.0,
+        sp[3] * 1e3 / 480.0,
+        sp[4] * 1e3 / 480.0,
+        sp[5] * 1e3 / 480.0,
+        sp[6] / 480.0,
     );
 }

@@ -129,7 +129,7 @@ pub(super) fn quat_dot(a: Q4, b: Q4) -> f32 {
 pub fn quat_angle(a: Q4, b: Q4) -> f32 {
     let d = quat_mul(quat_conj(a), b);
     let v = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
-    2.0 * v.atan2(d[3].abs())
+    2.0 * crate::math::fast_atan2(v, d[3].abs())
 }
 
 #[inline]
@@ -161,7 +161,7 @@ pub fn quat_inv_rotate(q: Q4, v: V3) -> V3 {
 #[inline]
 pub fn quat_from_axis_angle(axis: V3, angle: f32) -> Q4 {
     let a = v_unit_or(axis, [0.0, 1.0, 0.0]);
-    let (s, c) = (0.5 * angle).sin_cos();
+    let (s, c) = crate::math::fast_sin_cos(0.5 * angle);
     [a[0] * s, a[1] * s, a[2] * s, c]
 }
 
@@ -208,12 +208,13 @@ pub(super) fn quat_error_vec(q_current: Q4, q_target: Q4) -> V3 {
     if sin_half < 1e-6 {
         v_scale(v, 2.0)
     } else {
-        let angle = 2.0 * sin_half.atan2(qe[3]);
+        let angle = 2.0 * crate::math::fast_atan2(sin_half, qe[3]);
         v_scale(v, angle / sin_half)
     }
 }
 
-/// Integrates unit quaternion `q` by world angular velocity `omega` over `dt` using exact SO(3) exp.
+/// Integrates unit quaternion `q` by world angular velocity `omega` over `dt` using exact SO(3) exp
+/// with zero-`libm` deterministic `fast_sin_cos`.
 #[inline]
 pub(crate) fn quat_integrate(q: Q4, omega: V3, dt: f32) -> Q4 {
     let w_len = v_len(omega);
@@ -227,9 +228,8 @@ pub(crate) fn quat_integrate(q: Q4, omega: V3, dt: f32) -> Q4 {
         ];
         quat_norm([q[0] + dq[0], q[1] + dq[1], q[2] + dq[2], q[3] + dq[3]])
     } else {
-        let half = 0.5 * angle;
-        let s = half.sin() / w_len;
-        let c = half.cos();
+        let (sin_h, c) = crate::math::fast_sin_cos(0.5 * angle);
+        let s = sin_h / w_len;
         quat_norm(quat_mul([omega[0] * s, omega[1] * s, omega[2] * s, c], q))
     }
 }
@@ -262,23 +262,9 @@ pub(super) fn m3_add(a: &M3, b: &M3) -> M3 {
 }
 
 /// Transforms a local-space inverse inertia tensor into world space: `R * I_local^-1 * R^T`.
+#[inline]
 pub fn world_inv_inertia(rot: Q4, inv_inertia_local: M3) -> M3 {
-    let basis = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
-    let mut cols = [ZERO3; 3];
-    for j in 0..3 {
-        let u = quat_inv_rotate(rot, basis[j]);
-        let w = m3_mul_v(&inv_inertia_local, u);
-        cols[j] = quat_rotate(rot, w);
-    }
-    // Symmetrize to remove 1-ULP float asymmetry.
-    let m01 = 0.5 * (cols[1][0] + cols[0][1]);
-    let m02 = 0.5 * (cols[2][0] + cols[0][2]);
-    let m12 = 0.5 * (cols[2][1] + cols[1][2]);
-    [
-        [cols[0][0], m01, m02],
-        [m01, cols[1][1], m12],
-        [m02, m12, cols[2][2]],
-    ]
+    crate::math::world_inv_inertia_from_rot(rot, &inv_inertia_local)
 }
 
 /// Computes the 3×3 inverse effective mass matrix `K = (w_a + w_b) I + [r_a]_x^T I_a^-1 [r_a]_x + [r_b]_x^T I_b^-1 [r_b]_x`.
@@ -349,217 +335,9 @@ pub(super) fn angular_row_k(ia: &M3, ib: &M3, axis: V3) -> f32 {
     v_dot(axis, m3_mul_v(ia, axis)) + v_dot(axis, m3_mul_v(ib, axis))
 }
 
-// ── Explicit wasm32 SIMD (`core::arch::wasm32::f32x4`) with scalar fallback ─
+// ── Explicit wasm32 SIMD (`crate::simd::F32x4`) with scalar fallback ────────
 
-/// 4-wide `f32` lane vector backed by `core::arch::wasm32::v128` on `wasm32 +simd128`
-/// and `[f32; 4]` elsewhere, keeping identical IEEE-754 operations across both paths.
-#[derive(Clone, Copy)]
-struct F32x4 {
-    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
-    v: core::arch::wasm32::v128,
-    #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
-    v: [f32; 4],
-}
-
-impl F32x4 {
-    #[inline]
-    fn splat(x: f32) -> Self {
-        #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
-        {
-            Self { v: core::arch::wasm32::f32x4_splat(x) }
-        }
-        #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
-        {
-            Self { v: [x, x, x, x] }
-        }
-    }
-
-    #[inline]
-    fn from_array(a: [f32; 4]) -> Self {
-        #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
-        {
-            Self { v: core::arch::wasm32::f32x4(a[0], a[1], a[2], a[3]) }
-        }
-        #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
-        {
-            Self { v: a }
-        }
-    }
-
-    #[inline]
-    fn to_array(self) -> [f32; 4] {
-        #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
-        {
-            use core::arch::wasm32::f32x4_extract_lane;
-            [
-                f32x4_extract_lane::<0>(self.v),
-                f32x4_extract_lane::<1>(self.v),
-                f32x4_extract_lane::<2>(self.v),
-                f32x4_extract_lane::<3>(self.v),
-            ]
-        }
-        #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
-        {
-            self.v
-        }
-    }
-
-    #[inline]
-    fn add(self, rhs: Self) -> Self {
-        #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
-        {
-            Self { v: core::arch::wasm32::f32x4_add(self.v, rhs.v) }
-        }
-        #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
-        {
-            Self {
-                v: [
-                    self.v[0] + rhs.v[0],
-                    self.v[1] + rhs.v[1],
-                    self.v[2] + rhs.v[2],
-                    self.v[3] + rhs.v[3],
-                ],
-            }
-        }
-    }
-
-    #[inline]
-    fn sub(self, rhs: Self) -> Self {
-        #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
-        {
-            Self { v: core::arch::wasm32::f32x4_sub(self.v, rhs.v) }
-        }
-        #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
-        {
-            Self {
-                v: [
-                    self.v[0] - rhs.v[0],
-                    self.v[1] - rhs.v[1],
-                    self.v[2] - rhs.v[2],
-                    self.v[3] - rhs.v[3],
-                ],
-            }
-        }
-    }
-
-    #[inline]
-    fn mul(self, rhs: Self) -> Self {
-        #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
-        {
-            Self { v: core::arch::wasm32::f32x4_mul(self.v, rhs.v) }
-        }
-        #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
-        {
-            Self {
-                v: [
-                    self.v[0] * rhs.v[0],
-                    self.v[1] * rhs.v[1],
-                    self.v[2] * rhs.v[2],
-                    self.v[3] * rhs.v[3],
-                ],
-            }
-        }
-    }
-
-    #[inline]
-    fn neg(self) -> Self {
-        #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
-        {
-            Self { v: core::arch::wasm32::f32x4_neg(self.v) }
-        }
-        #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
-        {
-            Self { v: [-self.v[0], -self.v[1], -self.v[2], -self.v[3]] }
-        }
-    }
-
-    #[inline]
-    fn clamp(self, lo: Self, hi: Self) -> Self {
-        #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
-        {
-            use core::arch::wasm32::{f32x4_max, f32x4_min};
-            Self { v: f32x4_min(f32x4_max(self.v, lo.v), hi.v) }
-        }
-        #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
-        {
-            Self {
-                v: [
-                    self.v[0].max(lo.v[0]).min(hi.v[0]),
-                    self.v[1].max(lo.v[1]).min(hi.v[1]),
-                    self.v[2].max(lo.v[2]).min(hi.v[2]),
-                    self.v[3].max(lo.v[3]).min(hi.v[3]),
-                ],
-            }
-        }
-    }
-}
-
-/// 4-wide batched dot product `a · b`, SIMD-accelerated on `wasm32 +simd128`.
-#[inline]
-pub fn dot4(
-    ax: [f32; 4],
-    ay: [f32; 4],
-    az: [f32; 4],
-    bx: [f32; 4],
-    by: [f32; 4],
-    bz: [f32; 4],
-) -> [f32; 4] {
-    let x = F32x4::from_array(ax).mul(F32x4::from_array(bx));
-    let y = F32x4::from_array(ay).mul(F32x4::from_array(by));
-    let z = F32x4::from_array(az).mul(F32x4::from_array(bz));
-    x.add(y).add(z).to_array()
-}
-
-/// 4-wide batched cross product `a × b`, SIMD-accelerated on `wasm32 +simd128`.
-#[inline]
-pub fn cross4(
-    ax: [f32; 4],
-    ay: [f32; 4],
-    az: [f32; 4],
-    bx: [f32; 4],
-    by: [f32; 4],
-    bz: [f32; 4],
-) -> ([f32; 4], [f32; 4], [f32; 4]) {
-    let (ax, ay, az) = (F32x4::from_array(ax), F32x4::from_array(ay), F32x4::from_array(az));
-    let (bx, by, bz) = (F32x4::from_array(bx), F32x4::from_array(by), F32x4::from_array(bz));
-    let cx = ay.mul(bz).sub(az.mul(by));
-    let cy = az.mul(bx).sub(ax.mul(bz));
-    let cz = ax.mul(by).sub(ay.mul(bx));
-    (cx.to_array(), cy.to_array(), cz.to_array())
-}
-
-/// 4-wide batched quaternion vector rotation `q * v * q^-1`, SIMD-accelerated on `wasm32 +simd128`.
-#[inline]
-pub fn quat_rotate4(
-    qx: [f32; 4],
-    qy: [f32; 4],
-    qz: [f32; 4],
-    qw: [f32; 4],
-    vx: [f32; 4],
-    vy: [f32; 4],
-    vz: [f32; 4],
-) -> ([f32; 4], [f32; 4], [f32; 4]) {
-    let two = F32x4::splat(2.0);
-    let (ux, uy, uz, w) = (
-        F32x4::from_array(qx),
-        F32x4::from_array(qy),
-        F32x4::from_array(qz),
-        F32x4::from_array(qw),
-    );
-    let (vx, vy, vz) = (F32x4::from_array(vx), F32x4::from_array(vy), F32x4::from_array(vz));
-    // t = 2 * (u × v)
-    let tx = two.mul(uy.mul(vz).sub(uz.mul(vy)));
-    let ty = two.mul(uz.mul(vx).sub(ux.mul(vz)));
-    let tz = two.mul(ux.mul(vy).sub(uy.mul(vx)));
-    // out = v + w * t + u × t
-    let utx = uy.mul(tz).sub(uz.mul(ty));
-    let uty = uz.mul(tx).sub(ux.mul(tz));
-    let utz = ux.mul(ty).sub(uy.mul(tx));
-    let ox = vx.add(w.mul(tx)).add(utx);
-    let oy = vy.add(w.mul(ty)).add(uty);
-    let oz = vz.add(w.mul(tz)).add(utz);
-    (ox.to_array(), oy.to_array(), oz.to_array())
-}
+pub use crate::simd::{F32x4, cross4, dot4, quat_rotate4};
 
 /// 4-wide SoA batch of scalar distance / rope / cable / winch constraint rows.
 #[derive(Clone, Copy, Debug)]

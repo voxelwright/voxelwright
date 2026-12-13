@@ -168,7 +168,9 @@ apply.
 
 4. **Vectorize across homogeneous streams (`simd128`), not single 3D vectors.** Packing four entities' `x`, `y`,
    `z` in SoA lets `v128` (`f32x4`, `i32x4`) saturate all 4 lanes (~4× speedup over AoS/naïve SoA, Fabian), as in
-   `joints/math.rs` and `fine.rs`. Keep `+simd128` in `engine/core/.cargo/config.toml` and pass extra
+   `simd.rs` (4-wide TGS-Soft contact batches `WorldContactBatch4`/`ContactBatch4`, `AabbPacket4` broadphase
+   traversal, narrowphase point filtering, `quat_rotate_same4`, and shared `joints/math.rs` kernels) and `fine.rs`.
+   Keep `+simd128` in `engine/core/.cargo/config.toml` and pass extra
    flags via `cargo --config`, never `RUSTFLAGS` (`engine/core/build.mjs`). *Broken:* packing `[x, y, z, pad]`
    wastes 25% of lanes and adds horizontal shuffle latency. *Spot:* `f32x4` used for one `vec3`, or scalar inner
    loops over >1,000 flat elements. *Does not apply:* branch-heavy or tiny loops where vector setup dominates.

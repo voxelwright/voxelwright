@@ -983,19 +983,21 @@ impl Body {
     }
 
     /// Conservative AABB enclosing every solid cell and hull point of this oriented body, counted as its
-    /// place is.
+    /// place is. Uses one 3x3 rotation matrix instead of four quaternion rotations (#1496).
     #[inline]
     pub fn aabb(&self) -> Aabb {
         let half = [self.size[0] as f32 * 0.5, self.size[1] as f32 * 0.5, self.size[2] as f32 * 0.5];
-        let local_mid = [half[0] - self.com[0], half[1] - self.com[1], half[2] - self.com[2]];
-        let mid = add(self.pos, turn(self.rot, local_mid));
-        let ax = turn(self.rot, [half[0], 0.0, 0.0]);
-        let ay = turn(self.rot, [0.0, half[1], 0.0]);
-        let az = turn(self.rot, [0.0, 0.0, half[2]]);
+        let lm = [half[0] - self.com[0], half[1] - self.com[1], half[2] - self.com[2]];
+        let [rx, ry, rz] = crate::math::quat_to_inv_rot_mat(self.rot);
+        let mid = [
+            self.pos[0] + rx[0] * lm[0] + ry[0] * lm[1] + rz[0] * lm[2],
+            self.pos[1] + rx[1] * lm[0] + ry[1] * lm[1] + rz[1] * lm[2],
+            self.pos[2] + rx[2] * lm[0] + ry[2] * lm[1] + rz[2] * lm[2],
+        ];
         let ext = [
-            ax[0].abs() + ay[0].abs() + az[0].abs() + 0.05,
-            ax[1].abs() + ay[1].abs() + az[1].abs() + 0.05,
-            ax[2].abs() + ay[2].abs() + az[2].abs() + 0.05,
+            rx[0].abs() * half[0] + ry[0].abs() * half[1] + rz[0].abs() * half[2] + 0.05,
+            rx[1].abs() * half[0] + ry[1].abs() * half[1] + rz[1].abs() * half[2] + 0.05,
+            rx[2].abs() * half[0] + ry[2].abs() * half[1] + rz[2].abs() * half[2] + 0.05,
         ];
         Aabb::new(
             [mid[0] - ext[0], mid[1] - ext[1], mid[2] - ext[2]],
@@ -1074,8 +1076,15 @@ fn keep(found: &mut Vec<(V, V, V, f32)>, a: usize, b: usize, frame: Q, out: &mut
     // are `FACES` already. For each, its way, the sum of its touches' places, and how many they are.
     let mut faces = [([0.0f32; 3], [0.0f32; 3], 0usize); FACES];
     let mut count = 0;
-    let mut of: Vec<u8> = Vec::with_capacity(found.len());
-    for f in found.iter() {
+    let mut of_stack = [0u8; 256];
+    let mut of_heap: Vec<u8> = Vec::new();
+    let of: &mut [u8] = if found.len() <= of_stack.len() {
+        &mut of_stack[..found.len()]
+    } else {
+        of_heap.resize(found.len(), 0);
+        &mut of_heap
+    };
+    for (idx, f) in found.iter().enumerate() {
         let (mut best, mut near) = (usize::MAX, 0.8);
         for (k, face) in faces[..count].iter().enumerate() {
             let d = dot(face.0, f.2);
@@ -1094,10 +1103,10 @@ fn keep(found: &mut Vec<(V, V, V, f32)>, a: usize, b: usize, frame: Q, out: &mut
         }
         faces[best].1 = add(faces[best].1, f.0);
         faces[best].2 += 1;
-        of.push(best as u8);
+        of[idx] = best as u8;
     }
     let most = OF_A_FACE[(count > 2) as usize];
-    let axes = [turn(frame, [1.0, 0.0, 0.0]), turn(frame, [0.0, 1.0, 0.0]), turn(frame, [0.0, 0.0, 1.0])];
+    let axes = crate::math::quat_to_inv_rot_mat(frame);
     for (k, &(n, sum, many)) in faces[..count].iter().enumerate() {
         let any_real = (0..found.len()).any(|i| of[i] == k as u8 && found[i].3 >= 0.0);
         let mine = |i: usize| of[i] == k as u8 && (!any_real || found[i].3 >= 0.0);
@@ -1895,6 +1904,27 @@ pub(super) struct StepScratch {
     pub(super) island_joint_slots: Vec<usize>,
     /// Per-body list-index -> slot index in `joint_bodies_buf` (`usize::MAX` if not present).
     pub(super) list_to_joint_slot: Vec<usize>,
+    /// Precomputed inverse contact weights `[1/w0, 1/w1, 1/w2]` parallel to `ways` (eliminates inner-loop divs, #1496).
+    pub(super) inv_weights: Vec<[f32; 3]>,
+    /// Precomputed per-body world inverse inertia `R * I_local^-1 * R^T` (computed once per body, not 6x/touch, #1496).
+    pub(super) world_inv_i: Vec<[V; 3]>,
+    pub(super) world_inv_i_ready: Vec<bool>,
+    /// Compact 32-byte L1-resident body velocity/spin/inv_mass buffer for the contact solver (#1496).
+    pub(super) solver_vels: Vec<crate::simd::SolverVel>,
+    /// Per-body 64-color bitmask for O(T) greedy graph coloring into disjoint 4-wide SIMD contact batches (#1496).
+    pub(super) color_used: Vec<u64>,
+    pub(super) color_buckets: Vec<Vec<usize>>,
+    /// Graph-colored 4-wide SoA static-world contact batches (zero B-body overhead, native `v128`, #1496).
+    pub(super) world_batches: Vec<crate::simd::WorldContactBatch4>,
+    /// Graph-colored 4-wide SoA body-body contact batches (native `v128`, #1496).
+    pub(super) contact_batches: Vec<crate::simd::ContactBatch4>,
+    /// Remainder touches (0..3 per color or >64 degree) solved on L1-resident `solver_vels` (#1496).
+    pub(super) contact_tail: Vec<usize>,
+    /// Precomputed substep normal target velocity per touch (hoisted out of velocity iterations, #1496).
+    pub(super) touch_targets: Vec<f32>,
+    /// Independent single-body static-world islands batched together for 4-wide SIMD solving (#1496).
+    pub(super) simple_world_islands: Vec<usize>,
+    pub(super) simple_world_touches: Vec<usize>,
 }
 
 struct DisplayLocal {

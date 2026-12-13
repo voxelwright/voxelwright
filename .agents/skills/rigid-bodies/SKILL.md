@@ -90,16 +90,19 @@ seconds and kilograms.
   touches whenever present), then `IslandSolver` partitions awake bodies, contacts, and `JointSet` constraints
   into connected islands solved together per island with adaptive substepped TGS-Soft/XPBD (retiring the
   legacy 56-round `PILE_ROUNDS` / `PILE_WORK` pass, #1496): per substep, external gravity + spin damping
-  `1.0 - 0.4 * h_sub`, contact + joint warm-starting (`ManifoldCache`), interleaved contact (`push_touch_tgs`)
-  + `JointSet` velocity iterations under a hard 4,096 per-island push ceiling, substep position + quaternion
-  integration, unified XPBD position projection (joints + grounded shock-conditioned contacts, or face-grouped
-  easing on single-step islands), joint zero-bias velocity relaxation and break checks, followed by breaking,
-  rest, and per-island sleep (`sleep.rs`).
+  `1.0 - 0.4 * h_sub`, contact + joint warm-starting (`ManifoldCache`), graph-colored 4-wide `wasm32::simd128`
+  contact batches (`WorldContactBatch4` / `ContactBatch4` in `simd.rs`, plus `push_touch_vel_fast` tail on
+  32-byte L1-resident `SolverVel` records, with single-body static-world islands batched 4-wide together and
+  zero-`libm` transcendentals in `math.rs`) interleaved with `JointSet` velocity iterations under a hard
+  4,096 per-island push ceiling (`island_solver_schedule`), substep position + quaternion integration, unified
+  XPBD position projection (joints + grounded shock-conditioned contacts, or face-grouped easing on
+  single-step islands), joint zero-bias velocity relaxation and break checks, followed by breaking, rest, and
+  per-island sleep (`sleep.rs`).
 - **Which solver runs where.**
 
   | What | Where | Step | Method |
   |---|---|---|---|
-  | Debris, props, cars, people & joints (unified islands) | `Bodies::step`, `bodies/solver_step.rs` + `joints/solver.rs` | `STEP`, fixed (1–6 adaptive substeps per island) | Unified per-island substepped TGS-Soft/XPBD solving contacts (`push_touch_tgs`) and `JointSet` interleaved, incremental `DynamicBvh`, swept TOI CCD, warm start for non-living pairs (`ManifoldCache`), 4,096 per-island push ceiling (#1496) |
+  | Debris, props, cars, people & joints (unified islands) | `Bodies::step`, `bodies/solver_step.rs`, `simd.rs` + `joints/solver.rs` | `STEP`, fixed (1–6 adaptive substeps per island) | Unified per-island substepped TGS-Soft/XPBD solving graph-colored 4-wide `wasm32::simd128` contacts (`WorldContactBatch4` / `ContactBatch4` + `push_touch_vel_fast`) and `JointSet` interleaved, 32-byte `BvhHotNode` incremental `DynamicBvh` with 4-wide `AabbPacket4` queries, swept TOI CCD, zero-`libm` `math.rs` transcendentals, warm start for non-living pairs (`ManifoldCache`), 4,096 per-island push ceiling (#1496) |
   | Ragdolls | `ragdoll.rs`, from `step_ragdolls` | fixed 240 Hz accumulator (`RAGDOLL_STEP = 1/240 s`); inter-ragdoll collisions and sleep checks every 4th substep (60 Hz) | Its own XPBD solver |
   | Projectiles | `ballistics.rs`, from `step_ballistics` | shared capped `world_dt`, substeps | Swept rays |
   | Eye-candy rubble | `engine/page/avbd-rubble.ts`, GPU | world time owed, stepped once 1/240 s is owed, at most 1/30 s; none while time is stopped | Penalty Jacobi, AVBD-inspired; never read back; a 64 x 64 floor tile per burst |
