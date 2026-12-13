@@ -59,13 +59,21 @@ try {
   // On foot beside it: it wakes, and its hero mesh and wheels are drawn.
   const t0 = Date.now()
   await beside(1, true)
-  const woke = await page.waitForFunction((c) => { const e = globalThis.engine; return e.alive.things.some((t) => { const w = t.alive && e.alive.where(t); return w && Math.hypot(w.at[0] - c.x, w.at[2] - c.z) < 30 }) }, car, { timeout: 30_000 }).then(() => true, () => false)
-  check(woke, 'on foot beside it, it is a living thing')
-  console.log(`  woken after ${Date.now() - t0} ms`)
-  await page.waitForTimeout(4000)
-  const state = await page.evaluate(async ({ c, bytes }) => {
+  // Wake and the asynchronous mesh upload finish on different frames. Follow the same
+  // living thing once it has a worn skin, even if traffic enters the search radius.
+  const id = await page.waitForFunction((c) => {
     const e = globalThis.engine
-    const t = e.alive.things.find((t) => { const w = t.alive && e.alive.where(t); return w && Math.hypot(w.at[0] - c.x, w.at[2] - c.z) < 30 })
+    const car = e.alive.things.find((t) => {
+      const w = t.alive && t.hero && e.alive.where(t)
+      return w && Math.hypot(w.at[0] - c.x, w.at[2] - c.z) < 30 && e.alive.pieces(t).worn[0]?.hero?.skin
+    })
+    return car && { id: car.id }
+  }, car, { timeout: 60_000 }).then(async h => (await h.jsonValue()).id, () => undefined)
+  check(id !== undefined, 'on foot beside it, the living car has loaded its hero mesh')
+  console.log(`  woken and loaded after ${Date.now() - t0} ms`)
+  const state = await page.evaluate(async ({ id, bytes }) => {
+    const e = globalThis.engine
+    const t = e.alive.things.find(t => t.id === id)
     const w = t && e.wheels.state.get(t.id)
     // The template has a string id. The skin worn by a living thing must use its numeric wheel key.
     const skinId = t && e.alive.pieces(t).worn[0]?.hero?.skin.id
@@ -95,7 +103,7 @@ try {
       }
     }
     return { id: t?.id, name: t?.name, hero: !!t?.hero, skinId, uploaded, wheels: w ? w.wheels.length : 0, detached: w ? w.wheels.filter((x) => x.detached).length : 0, drawn: e.wheels.count }
-  }, { c: car, bytes: HERO_INSTANCE_BYTES })
+  }, { id, bytes: HERO_INSTANCE_BYTES })
   console.log('  living:', JSON.stringify(state))
   check(state.hero && state.skinId === state.id && state.uploaded, 'live heat and grime reach the worn hero uniform')
   check(state.wheels === 4 && state.detached === 0, `its four wheels are in the wheel pass (${state.wheels}, ${state.detached} detached)`)
