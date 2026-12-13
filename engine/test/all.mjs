@@ -64,6 +64,7 @@ let checks = [
   ['intro-route', 'node', ['test/intro-route.mjs'], false, here],
   ['north-beach', 'node', ['test/north-beach.mjs'], false, here, { noCore: true }],
   ['act-zero', 'node', ['test/act-zero.mjs'], false, here, { noCore: true }],
+  ['bay-bridge-intro-stalls', 'node', ['test/bay-bridge-intro-stalls.mjs'], false, here],
   ['intro-chase', 'node', ['test/intro-chase.mjs'], false, here, { noCore: true }],
   ['intro-hud-rules', 'node', ['test/intro-hud-rules.mjs'], false, here, { noCore: true }],
   ['feature-registry', 'node', ['test/feature-registry.mjs'], false, here, { noCore: true }],

@@ -60,6 +60,8 @@ export interface Answer {
   stack?: string
   /** Worker core `WebAssembly.Memory.buffer.byteLength` at answer time (#255). */
   wasmBytes?: number
+  /** Worker core `WebAssembly.Memory.buffer.byteLength` right after `open()` finishes static pack init (#1595). */
+  baseWasmBytes?: number
   /** Results for piggybacked `Ask.pillars` commands (#601). */
   pillarResults?: PillarResult[]
   /** Drained systemic physics/chemistry events when `Ask.drainPillars` was requested (#601). */
@@ -86,6 +88,7 @@ export interface PillarAnswer {
   failed?: string
   stack?: string
   wasmBytes?: number
+  baseWasmBytes?: number
 }
 
 /**
@@ -115,6 +118,7 @@ export interface TidyAnswer {
   ms: number
   failed?: string
   wasmBytes?: number
+  baseWasmBytes?: number
 }
 
 export type WorkerAsk = Ask | PillarAsk | TidyAsk
@@ -146,11 +150,13 @@ const furnitureAsked = new URLSearchParams(globalThis.location?.search ?? '').ge
 let furnitureAsCells = false
 let podiumOn = false
 let workerTier: number | null = initialTier()
+let baseWasmBytes = 0
 const applyInit = (p: Promise<Core>): Promise<Core> => p.then((core) => {
   if (workerTier !== null) core.world_budget?.(workerTier, 4, 0, 0)
   if (podiumOn) core.world_podium?.(1)
   // The page draws the street's lamps, signs and poles (#1450): their cells are the solver's, not this picture's.
   if (furnitureAsked && !furnitureAsCells) core.bay_furniture_drawn?.(0)
+  baseWasmBytes = core.memory.buffer.byteLength
   return core
 })
 /** The finest tiles whose lamps, signs and poles this maker has listed. */
@@ -198,6 +204,7 @@ async function handlePillars(ask: PillarAsk): Promise<void> {
       events,
       ms: performance.now() - t0,
       wasmBytes: core.memory.buffer.byteLength,
+      baseWasmBytes,
     }
     ;(self as unknown as Worker).postMessage(reply)
   } catch (failed) {
@@ -234,7 +241,7 @@ async function handleTidy(ask: TidyAsk): Promise<void> {
     }
     const c = core
     const plan = planTidy(edits, (slice) => mergeRows(c, slice, ask.lod, ask.x0, ask.x1, ask.z0, ask.z1), ask.maxWords)
-    if (!plan) { post({ kind: 'tidy', id: ask.id, ms: performance.now() - t0, wasmBytes: c.memory.buffer.byteLength }); return }
+    if (!plan) { post({ kind: 'tidy', id: ask.id, ms: performance.now() - t0, wasmBytes: c.memory.buffer.byteLength, baseWasmBytes }); return }
     const order = new Int32Array(plan.out.length), merged: Int32Array<ArrayBuffer>[] = [], boxes: number[] = []
     for (let i = 0; i < plan.out.length; i++) {
       const e = plan.out[i], was = index.get(e)
@@ -244,7 +251,7 @@ async function handleTidy(ask: TidyAsk): Promise<void> {
       boxes.push(...e.box)
     }
     const box = Int32Array.from(boxes)
-    post({ kind: 'tidy', id: ask.id, order, merged, boxes: box, ms: performance.now() - t0, wasmBytes: c.memory.buffer.byteLength }, [order.buffer, box.buffer, ...merged.map((m) => m.buffer)])
+    post({ kind: 'tidy', id: ask.id, order, merged, boxes: box, ms: performance.now() - t0, wasmBytes: c.memory.buffer.byteLength, baseWasmBytes }, [order.buffer, box.buffer, ...merged.map((m) => m.buffer)])
   } catch (failed) {
     post({ kind: 'tidy', id: ask.id, ms: performance.now() - t0, failed: String(failed) })
   } finally {
@@ -362,7 +369,7 @@ async function handle(data: WorkerAsk): Promise<void> {
     const pillarResults = ask.pillars?.length ? ask.pillars.map((cmd) => executePillarCommand(core, cmd)) : undefined
     const pillarEvents = ask.drainPillars ? drainPillarEvents(core) : undefined
     const answer: Answer = {
-      id: ask.id, level: ask.level, sx: ask.sx, sz: ask.sz, y0: ask.y0, sizes, words, ms: performance.now() - t0, refused, wasmBytes: core.memory.buffer.byteLength,
+      id: ask.id, level: ask.level, sx: ask.sx, sz: ask.sz, y0: ask.y0, sizes, words, ms: performance.now() - t0, refused, wasmBytes: core.memory.buffer.byteLength, baseWasmBytes,
       ...(lacking ? { lacking: true } : {}),
       ...(pillarResults ? { pillarResults } : {}),
       ...(pillarEvents ? { pillarEvents } : {}),

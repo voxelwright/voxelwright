@@ -40,23 +40,30 @@ export function openingHud(hud: Hud, device: () => InputDevice, sound: () => Sou
     sub.hidden = !line
   })
   panel.hidden = true
+  let lastHeadline = '', lastDetail = '', lastProgress = -1
   return {
     cue: scanner.cue,
     get onAir() { return scanner.onAir },
     unavailable() {
       scanner.reset()
       panel.hidden = false
-      renderEventBanner(strip, eventBannerView({ tone: 'mission', headline: 'Bridge unavailable', detail: 'Skip to free roam' }, 0))
+      lastHeadline = 'Bridge unavailable'; lastDetail = 'Skip to free roam'; lastProgress = -1
+      renderEventBanner(strip, eventBannerView({ tone: 'mission', headline: lastHeadline, detail: lastDetail }, 0))
     },
     frame(dt: number, run: BayRun, metres: number, fromEnd: number) {
       scanner.frame(dt, run.seen)
       panel.hidden = false
       const [headline, detail] = drivingPrompt(run, metres, fromEnd, device())
-      renderEventBanner(strip, eventBannerView({ tone: 'mission', headline, detail, ...(run.scene === 'hide' && run.lost > 0 ? { progress: Math.min(1, run.lost / CLEAR_S) } : {}) }, 0))
+      const progress = run.scene === 'hide' && run.lost > 0 ? Math.min(1, Math.round((run.lost / CLEAR_S) * 100) / 100) : -1
+      if (headline !== lastHeadline || detail !== lastDetail || progress !== lastProgress) {
+        lastHeadline = headline; lastDetail = detail; lastProgress = progress
+        renderEventBanner(strip, eventBannerView({ tone: 'mission', headline, detail, ...(progress >= 0 ? { progress } : {}) }, 0))
+      }
     },
     destroy() {
       scanner.reset()
       panel.hidden = true
+      lastHeadline = ''; lastDetail = ''; lastProgress = -1
       button.onclick = null
       panel.replaceChildren()
     },
