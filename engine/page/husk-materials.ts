@@ -56,6 +56,37 @@ export const HUSK_MIN_ROUGHNESS = 0.03
 /** Default linear reference paint luminance when a pack has not measured its mean albedo luminance. */
 export const HUSK_DEFAULT_REF_LUM = 0.35
 
+/**
+ * Camera-near blue-noise dither fade distances in 10 cm world cells (#1557).
+ * Characters fade across 85 cm -> 20 cm (well before the 10 cm near clip plane) for tight wall-backed third-person views.
+ * Vehicles use a tighter 45 cm -> 15 cm band so cockpit/hood cameras and Asset Workbench macro inspection stay solid.
+ */
+export const CHAR_NEAR_FADE_END = 2.0
+export const CHAR_NEAR_FADE_START = 8.5
+export const VEHICLE_NEAR_FADE_END = 1.5
+export const VEHICLE_NEAR_FADE_START = 4.5
+
+/**
+ * Shared temporally stable screen-space blue-noise camera-near dither fade (#1557).
+ * Uses Interleaved Gradient Noise (Jimenez 2014) keyed strictly on integer pixel coordinates `floor(pix)`
+ * for high-frequency blue-noise stippling without temporal boiling (even with TAA off) or texture bindings.
+ */
+export const CAMERA_NEAR_DITHER_WGSL = /* wgsl */ `
+fn blueNoiseDither(pix: vec2f) -> f32 {
+  return fract(52.9829189 * fract(dot(floor(pix), vec2f(0.06711056, 0.00583715))));
+}
+
+fn cameraNearDitherFade(camDist: f32, fadeEnd: f32, fadeStart: f32) -> f32 {
+  return smoothstep(fadeEnd, fadeStart, camDist);
+}
+
+fn cameraNearDitherDiscard(pix: vec2f, camDist: f32, fadeEnd: f32, fadeStart: f32) -> bool {
+  if (camDist >= fadeStart) { return false; }
+  let alpha = cameraNearDitherFade(camDist, fadeEnd, fadeStart);
+  return alpha <= blueNoiseDither(pix);
+}
+`
+
 /** City environment cubemap input supplied to `HuskWorld` (mirrors `hero-mesh.ts` `HeroView.envProbe`). */
 export interface HuskEnvProbe {
   readonly texture: GPUTextureView
@@ -189,6 +220,7 @@ struct HuskEnv {
  * with view-angle flop and distance-antialiased micro-flake).
  */
 export const HUSK_PBR_WGSL = /* wgsl */ `
+${CAMERA_NEAR_DITHER_WGSL}
 // Indexed once per upholstered vertex. No extra draws or material textures.
 fn upholstery(trim: u32) -> vec4f {
   switch trim {

@@ -13,6 +13,7 @@ import { LAMP_AUX_WHITE, LAMP_HEAD, LAMP_HEAD_SHIFT, LAMP_NO_BROW, LAMP_TAIL, LA
 import { HERO_SOOT } from "../hero-constants.ts"
 import { CRASH_RIG_NONE, HERO_BODY_PANEL_MASK, HERO_CUT_CORE, PATROL_AMBER, PATROL_BLUE, PATROL_RED, type V3 } from "./format.ts"
 import { HERO_LAYER_ID, OEM_MATERIAL_WGSL, HAS_PAINT_MATERIAL, PAINT_MATERIAL_SHIFT, HAS_PAINT_TINT, HAS_ALBEDO_ATLAS, OPAQUE_GLASS, WRECKED, STROBES_OFF, COARSE_SKIN } from "./materials.ts"
+import { CAMERA_NEAR_DITHER_WGSL, VEHICLE_NEAR_FADE_END, VEHICLE_NEAR_FADE_START } from "../husk-materials.ts"
 
 export const HERO_CRASH_MOVE_WGSL = /* wgsl */ `
 fn octNormal(o: vec2f) -> vec3f {
@@ -284,6 +285,7 @@ ${GLOBALS}
 ${LOCAL_LIGHTS_STRUCT}
 ${OEM_MATERIAL_WGSL}
 ${HERO_SUBROLE_WGSL}
+${CAMERA_NEAR_DITHER_WGSL}
 
 struct View {
   vp: mat4x4f, prevVP: mat4x4f, jitterSize: vec4f, eye: vec4f,
@@ -2088,25 +2090,25 @@ struct WithVelocity { @location(0) colour: vec4f, @location(1) velocity: vec2f }
   let optic = in.tags.x==1u || m.metal>=.6 || in.tags.x==CUT_CORE || dot(m.emission,m.emission)>1e-6;
   return vec4f(select(clamp(m.albedo,vec3f(.25),vec3f(1)),vec3f(1),optic),m.reactive);
 }
-// Carved/cleaved/reflected entry points with analytic cut planes and coarse 10 cm occupancy culling.
+// Carved/cleaved/reflected entry points with analytic cut planes, coarse 10 cm occupancy culling, and camera-near dither fade.
 @fragment fn colour(in: SurfaceVertex,@builtin(front_facing) front: bool) -> @location(0) vec4f {
   let status = occStatus(in,front);
   var m = material(in,front);
-  if (status == 0u) { discard; }
+  if (status == 0u || cameraNearDitherDiscard(in.position.xy, length(in.world - view.eye.xyz), ${VEHICLE_NEAR_FADE_END.toFixed(1)}, ${VEHICLE_NEAR_FADE_START.toFixed(1)})) { discard; }
   if ((status & 2u) != 0u) { m = applyCarvedRim(in, m, status); }
   return display(in,m,front);
 }
 @fragment fn colourVel(in: SurfaceVertex,@builtin(front_facing) front: bool) -> WithVelocity {
   let status = occStatus(in,front);
   var m = material(in,front);
-  if (status == 0u) { discard; }
+  if (status == 0u || cameraNearDitherDiscard(in.position.xy, length(in.world - view.eye.xyz), ${VEHICLE_NEAR_FADE_END.toFixed(1)}, ${VEHICLE_NEAR_FADE_START.toFixed(1)})) { discard; }
   if ((status & 2u) != 0u) { m = applyCarvedRim(in, m, status); }
   return WithVelocity(display(in,m,front),motion(in));
 }
 @fragment fn aux(in: SurfaceVertex,@builtin(front_facing) front: bool) -> @location(0) vec4f {
   let status = occStatus(in,front);
   var m = material(in,front);
-  if (status == 0u) { discard; }
+  if (status == 0u || cameraNearDitherDiscard(in.position.xy, length(in.world - view.eye.xyz), ${VEHICLE_NEAR_FADE_END.toFixed(1)}, ${VEHICLE_NEAR_FADE_START.toFixed(1)})) { discard; }
   if ((status & 2u) != 0u) { m = applyCarvedRim(in, m, status); }
   let optic = in.tags.x==1u || m.metal>=.6 || in.tags.x==CUT_CORE || dot(m.emission,m.emission)>1e-6;
   return vec4f(select(clamp(m.albedo,vec3f(.25),vec3f(1)),vec3f(1),optic),m.reactive);

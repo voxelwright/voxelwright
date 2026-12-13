@@ -31,10 +31,381 @@ const query = typeof location === 'undefined' ? null : new URLSearchParams(locat
 const tonemap = query?.get('tonemap')
 const TONEMAP_ACES = tonemap === 'aces'
 const GT7 = tonemap !== 'agx' && !TONEMAP_ACES
-const ADAPT = query?.get('adapt') === '1'
+const ADAPT = query?.get('adapt') !== '0'
 /** Base scene exposure before display mapping: keeps midday asphalt/shadows deep while holding sunlit whites & clouds crisp. */
 const DAY_EXPOSURE = 1.08
 const NIGHT_EXPOSURE = 0.65
+
+/** 64-bin compute HDR log-luminance histogram auto-exposure (#1557).
+ *  Locks sunlit SF daylight strictly inside the #1407 deadband (`adaptGain = 1.0`),
+ *  while smoothly lifting dark tunnels/interiors (up to maxBoost) and clamping extreme glare. */
+export const HIST_EXPOSURE_WGSL = /* wgsl */ `
+struct HistU {
+  // x: srcW, y: srcH, z: stride, w: flags (bit0 = reset, bit1 = enabled)
+  dims: vec4u,
+  // x: log2Min (-8.0), y: invLogSpan (1/12), z: lowPct (0.10), w: highPct (0.90)
+  logRange: vec4f,
+  // x: lockLo, y: lockHi, z: darkSlope, w: brightSlope
+  lockBand: vec4f,
+  // x: baseExposure, y: alphaDark, z: alphaBright, w: maxBoost
+  adapt: vec4f,
+}
+
+@group(0) @binding(0) var<uniform> hu: HistU;
+@group(0) @binding(1) var hdrPic: texture_2d<f32>;
+@group(0) @binding(2) var<storage, read_write> histBins: array<atomic<u32>, 64>;
+// x: finalExposure (copied to bright/bloom/composite UBOs), y: adaptGain, z: avgLogLum, w: targetGain
+@group(0) @binding(3) var<storage, read_write> eyeState: vec4f;
+
+var<workgroup> localBins: array<atomic<u32>, 64>;
+var<workgroup> sharedCounts: array<u32, 64>;
+
+@compute @workgroup_size(16, 16, 1)
+fn cs_hist_build(
+  @builtin(global_invocation_id) gid: vec3u,
+  @builtin(local_invocation_index) lidx: u32,
+) {
+  if (lidx < 64u) {
+    atomicStore(&localBins[lidx], 0u);
+  }
+  workgroupBarrier();
+
+  let px = gid.xy * hu.dims.z;
+  if (px.x < hu.dims.x && px.y < hu.dims.y) {
+    let c = textureLoad(hdrPic, vec2i(px), 0).rgb;
+    let lum = dot(c, vec3f(0.2126, 0.7152, 0.0722));
+    // Reject NaN/Inf/negative pixels cleanly (NaN comparisons evaluate false in WGSL/IEEE-754).
+    if (lum >= 0.0 && lum < 1e20) {
+      let uv = (vec2f(px) + vec2f(0.5)) / max(vec2f(hu.dims.xy), vec2f(1.0));
+      let d = uv - vec2f(0.5);
+      let weight = select(1u, 2u, dot(d, d) < 0.09);
+      var bin = 0u;
+      if (lum > 1e-5) {
+        let t = clamp((log2(lum) - hu.logRange.x) * hu.logRange.y, 0.0, 1.0);
+        bin = min(63u, u32(t * 63.0 + 0.5));
+      }
+      atomicAdd(&localBins[bin], weight);
+    }
+  }
+
+  workgroupBarrier();
+  if (lidx < 64u) {
+    let cnt = atomicLoad(&localBins[lidx]);
+    if (cnt > 0u) {
+      atomicAdd(&histBins[lidx], cnt);
+    }
+  }
+}
+
+@compute @workgroup_size(64, 1, 1)
+fn cs_hist_reduce(@builtin(local_invocation_index) lid: u32) {
+  // Atomically read and zero global histogram bins for the next frame (zero extra clear pass).
+  sharedCounts[lid] = atomicExchange(&histBins[lid], 0u);
+  workgroupBarrier();
+
+  if (lid != 0u) { return; }
+
+  let baseExp = clamp(select(1.08, hu.adapt.x, hu.adapt.x > 0.0 && hu.adapt.x < 100.0), 0.05, 16.0);
+  if ((hu.dims.w & 2u) == 0u) {
+    eyeState = vec4f(baseExp, 1.0, -1.5, 1.0);
+    return;
+  }
+
+  var totalW = 0u;
+  for (var i = 0u; i < 64u; i++) {
+    totalW += sharedCounts[i];
+  }
+  if (totalW == 0u) {
+    eyeState = vec4f(baseExp, 1.0, -1.5, 1.0);
+    return;
+  }
+
+  let totalF = f32(totalW);
+  let loCut = totalF * hu.logRange.z;
+  let hiCut = totalF * hu.logRange.w;
+  let logSpan = 1.0 / max(hu.logRange.y, 1e-6);
+
+  var cum = 0.0;
+  var weightedLogSum = 0.0;
+  var weightedSum = 0.0;
+  for (var b = 0u; b < 64u; b++) {
+    let w = f32(sharedCounts[b]);
+    let nextCum = cum + w;
+    let take = max(0.0, min(nextCum, hiCut) - max(cum, loCut));
+    if (take > 0.0) {
+      let binLogL = hu.logRange.x + (f32(b) / 63.0) * logSpan;
+      weightedLogSum += take * binLogL;
+      weightedSum += take;
+    }
+    cum = nextCum;
+  }
+
+  let avgLogLum = select(-1.5, weightedLogSum / weightedSum, weightedSum > 1e-4);
+
+  // Neutral deadband locks sunlit SF daylight strictly to 1.000x baseExposure (#1407).
+  var evDelta = 0.0;
+  if (avgLogLum < hu.lockBand.x) {
+    evDelta = (hu.lockBand.x - avgLogLum) * hu.lockBand.z;
+  } else if (avgLogLum > hu.lockBand.y) {
+    evDelta = (hu.lockBand.y - avgLogLum) * hu.lockBand.w;
+  }
+  let rawTarget = exp2(clamp(evDelta, -2.0, 2.0));
+  let maxBoost = clamp(hu.adapt.w, 1.0, 3.0);
+  let targetGain = clamp(select(1.0, rawTarget, rawTarget >= 0.0 && rawTarget < 1e6), 0.78, maxBoost);
+
+  let prevRaw = eyeState.y;
+  let isReset = (hu.dims.w & 1u) != 0u;
+  let prevValid = !isReset && (prevRaw >= 0.5 && prevRaw <= 4.0);
+  let prevGain = select(targetGain, prevRaw, prevValid);
+
+  let alpha = select(hu.adapt.z, hu.adapt.y, targetGain > prevGain);
+  let nextGainRaw = mix(prevGain, targetGain, clamp(alpha, 0.0, 1.0));
+  let nextGain = clamp(select(1.0, nextGainRaw, nextGainRaw >= 0.5 && nextGainRaw <= 4.0), 0.78, maxBoost);
+  let finalExp = clamp(baseExp * nextGain, 0.05, 16.0);
+  eyeState = vec4f(finalExp, nextGain, avgLogLum, targetGain);
+}
+`
+
+/**
+ * Shared-memory Single-Pass Downsampler (SPD) for the linear HDR bloom pyramid (#1557).
+ * Replaces 5..9 sequential fragment render passes with 1 compute pass (2 dispatches):
+ *   1. `cs_bloom_spd` (or `cs_bloom_spd_mip0` after albedo-preserving bright extraction):
+ *      computes Karis-averaged soft-knee bright mip 0 and reduces mips 1..3 in workgroup shared memory.
+ *   2. `cs_bloom_upsample`: multi-mip bilinear tent-filter combine into the quarter-res spread texture.
+ */
+export const BLOOM_SPD_WGSL = /* wgsl */ `
+struct BloomSpdU {
+  // xy: srcUvMax, zw: srcUvClamp
+  srcUv: vec4f,
+  // xy: brightStep, z: night (0..1), w: exposure (byte offset 28, copied by histogram)
+  extract: vec4f,
+  // x: qW (active mip0 W), y: qH (active mip0 H), z: mipCount (1..4), w: nightMaskFixed (u32 bitcast f32)
+  dims: vec4u,
+  // xy: invAllocQ, zw: qUvClamp
+  upUv: vec4f,
+}
+
+@group(0) @binding(0) var<uniform> bu: BloomSpdU;
+@group(0) @binding(1) var srcTex: texture_2d<f32>;
+@group(0) @binding(2) var linSamp: sampler;
+@group(0) @binding(3) var outMip0: texture_storage_2d<rgba16float, write>;
+@group(0) @binding(4) var outMip1: texture_storage_2d<rgba16float, write>;
+@group(0) @binding(5) var outMip2: texture_storage_2d<rgba16float, write>;
+@group(0) @binding(6) var outMip3: texture_storage_2d<rgba16float, write>;
+
+var<workgroup> spdBuf: array<vec4f, 64>;
+
+fn spdLuma(c: vec3f) -> f32 { return dot(c, vec3f(0.2126, 0.7152, 0.0722)); }
+
+fn spdSoftBloom(c: vec3f, threshold: f32, knee: f32) -> vec3f {
+  let br = max(c.r, max(c.g, c.b));
+  let soft = clamp(br - threshold + knee, 0.0, 2.0 * knee);
+  let rq = (soft * soft) / max(4.0 * knee, 1e-5);
+  let contrib = max(rq, br - threshold) / max(br, 1e-5);
+  return c * contrib;
+}
+
+fn spdExtractBright(coord: vec2u, qSize: vec2f) -> vec4f {
+  if (coord.x >= bu.dims.x || coord.y >= bu.dims.y) { return vec4f(0.0); }
+  let uv = (vec2f(coord) + vec2f(0.5)) / qSize;
+  let base = uv * bu.srcUv.xy;
+  let stepUv = bu.extract.xy;
+  let lo = stepUv * 0.5;
+  let hi = max(lo, bu.srcUv.zw);
+  let exposure = bu.extract.w;
+  let nightMask = min(bu.extract.z * 1.45, 1.0);
+  let threshold = mix(${BLOOM_DAY_MATTE_OVER.toFixed(3)}, ${BLOOM_NIGHT_OVER.toFixed(3)}, nightMask);
+  let knee = ${BLOOM_MATTE_KNEE.toFixed(3)};
+  var sum = vec3f(0.0);
+  var wSum = 0.0;
+  for (var k = 0; k < 4; k++) {
+    let suv = clamp(base + (vec2f(f32(k & 1), f32(k >> 1)) - 0.5) * stepUv * 2.0, lo, hi);
+    let raw = max(textureSampleLevel(srcTex, linSamp, suv, 0.0).rgb, vec3f(0.0));
+    let exposed = min(raw * exposure, vec3f(20.0));
+    let rawBloom = spdSoftBloom(exposed, threshold, knee);
+    let b = rawBloom / (1.0 + spdLuma(rawBloom) * 0.05);
+    let w = 1.0 / (1.0 + spdLuma(b) * 0.08);
+    sum += b * w;
+    wSum += w;
+  }
+  return vec4f(min(sum / max(wSum, 1e-5), vec3f(60000.0)), 1.0);
+}
+
+fn spdReduce4(a: vec4f, b: vec4f, c: vec4f, d: vec4f) -> vec4f {
+  let wSum = a.w + b.w + c.w + d.w;
+  if (wSum <= 0.0) { return vec4f(0.0); }
+  return vec4f((a.rgb * a.w + b.rgb * b.w + c.rgb * c.w + d.rgb * d.w) / wSum, 1.0);
+}
+
+@compute @workgroup_size(8, 8, 1)
+fn cs_bloom_spd(
+  @builtin(workgroup_id) wg: vec3u,
+  @builtin(local_invocation_id) lid: vec3u,
+) {
+  let lx = lid.x;
+  let ly = lid.y;
+  let qW = bu.dims.x;
+  let qH = bu.dims.y;
+  let mipCount = bu.dims.z;
+  let qSize = vec2f(f32(max(qW, 1u)), f32(max(qH, 1u)));
+
+  let m1 = vec2u(wg.x * 8u + lx, wg.y * 8u + ly);
+  let base0 = m1 * 2u;
+
+  let c00 = spdExtractBright(base0 + vec2u(0u, 0u), qSize);
+  let c10 = spdExtractBright(base0 + vec2u(1u, 0u), qSize);
+  let c01 = spdExtractBright(base0 + vec2u(0u, 1u), qSize);
+  let c11 = spdExtractBright(base0 + vec2u(1u, 1u), qSize);
+
+  if (base0.x < qW && base0.y < qH) { textureStore(outMip0, vec2i(base0), vec4f(c00.rgb, 1.0)); }
+  if (base0.x + 1u < qW && base0.y < qH) { textureStore(outMip0, vec2i(base0 + vec2u(1u, 0u)), vec4f(c10.rgb, 1.0)); }
+  if (base0.x < qW && base0.y + 1u < qH) { textureStore(outMip0, vec2i(base0 + vec2u(0u, 1u)), vec4f(c01.rgb, 1.0)); }
+  if (base0.x + 1u < qW && base0.y + 1u < qH) { textureStore(outMip0, vec2i(base0 + vec2u(1u, 1u)), vec4f(c11.rgb, 1.0)); }
+
+  let r1 = spdReduce4(c00, c10, c01, c11);
+  let m1W = max(1u, (qW + 1u) >> 1u);
+  let m1H = max(1u, (qH + 1u) >> 1u);
+  if (mipCount > 1u && m1.x < m1W && m1.y < m1H) {
+    textureStore(outMip1, vec2i(m1), vec4f(r1.rgb, 1.0));
+  }
+  spdBuf[ly * 8u + lx] = r1;
+  workgroupBarrier();
+
+  if ((lx & 1u) == 0u && (ly & 1u) == 0u) {
+    let a00 = spdBuf[ly * 8u + lx];
+    let a10 = spdBuf[ly * 8u + lx + 1u];
+    let a01 = spdBuf[(ly + 1u) * 8u + lx];
+    let a11 = spdBuf[(ly + 1u) * 8u + lx + 1u];
+    let r2 = spdReduce4(a00, a10, a01, a11);
+    let m2 = m1 >> vec2u(1u);
+    let m2W = max(1u, (qW + 3u) >> 2u);
+    let m2H = max(1u, (qH + 3u) >> 2u);
+    if (mipCount > 2u && m2.x < m2W && m2.y < m2H) {
+      textureStore(outMip2, vec2i(m2), vec4f(r2.rgb, 1.0));
+    }
+    spdBuf[ly * 8u + lx] = r2;
+  }
+  workgroupBarrier();
+
+  if ((lx & 3u) == 0u && (ly & 3u) == 0u) {
+    let b00 = spdBuf[ly * 8u + lx];
+    let b10 = spdBuf[ly * 8u + lx + 2u];
+    let b01 = spdBuf[(ly + 2u) * 8u + lx];
+    let b11 = spdBuf[(ly + 2u) * 8u + lx + 2u];
+    let r3 = spdReduce4(b00, b10, b01, b11);
+    let m3 = m1 >> vec2u(2u);
+    let m3W = max(1u, (qW + 7u) >> 3u);
+    let m3H = max(1u, (qH + 7u) >> 3u);
+    if (mipCount > 3u && m3.x < m3W && m3.y < m3H) {
+      textureStore(outMip3, vec2i(m3), vec4f(r3.rgb, 1.0));
+    }
+  }
+}
+
+fn loadMip0Texel(coord: vec2u) -> vec4f {
+  if (coord.x >= bu.dims.x || coord.y >= bu.dims.y) { return vec4f(0.0); }
+  let c = min(max(textureLoad(srcTex, vec2i(coord), 0).rgb, vec3f(0.0)), vec3f(60000.0));
+  return vec4f(c, 1.0);
+}
+
+// Downsamples an already-extracted mip 0 (albedo-preserving brightAlbedo path) into mips 1..3 in one dispatch.
+@compute @workgroup_size(8, 8, 1)
+fn cs_bloom_spd_mip0(
+  @builtin(workgroup_id) wg: vec3u,
+  @builtin(local_invocation_id) lid: vec3u,
+) {
+  let lx = lid.x;
+  let ly = lid.y;
+  let qW = bu.dims.x;
+  let qH = bu.dims.y;
+  let mipCount = bu.dims.z;
+  let m1 = vec2u(wg.x * 8u + lx, wg.y * 8u + ly);
+  let base0 = m1 * 2u;
+
+  let c00 = loadMip0Texel(base0 + vec2u(0u, 0u));
+  let c10 = loadMip0Texel(base0 + vec2u(1u, 0u));
+  let c01 = loadMip0Texel(base0 + vec2u(0u, 1u));
+  let c11 = loadMip0Texel(base0 + vec2u(1u, 1u));
+
+  let r1 = spdReduce4(c00, c10, c01, c11);
+  let m1W = max(1u, (qW + 1u) >> 1u);
+  let m1H = max(1u, (qH + 1u) >> 1u);
+  if (mipCount > 1u && m1.x < m1W && m1.y < m1H) {
+    textureStore(outMip1, vec2i(m1), vec4f(r1.rgb, 1.0));
+  }
+  spdBuf[ly * 8u + lx] = r1;
+  workgroupBarrier();
+
+  if ((lx & 1u) == 0u && (ly & 1u) == 0u) {
+    let a00 = spdBuf[ly * 8u + lx];
+    let a10 = spdBuf[ly * 8u + lx + 1u];
+    let a01 = spdBuf[(ly + 1u) * 8u + lx];
+    let a11 = spdBuf[(ly + 1u) * 8u + lx + 1u];
+    let r2 = spdReduce4(a00, a10, a01, a11);
+    let m2 = m1 >> vec2u(1u);
+    let m2W = max(1u, (qW + 3u) >> 2u);
+    let m2H = max(1u, (qH + 3u) >> 2u);
+    if (mipCount > 2u && m2.x < m2W && m2.y < m2H) {
+      textureStore(outMip2, vec2i(m2), vec4f(r2.rgb, 1.0));
+    }
+    spdBuf[ly * 8u + lx] = r2;
+  }
+  workgroupBarrier();
+
+  if ((lx & 3u) == 0u && (ly & 3u) == 0u) {
+    let b00 = spdBuf[ly * 8u + lx];
+    let b10 = spdBuf[ly * 8u + lx + 2u];
+    let b01 = spdBuf[(ly + 2u) * 8u + lx];
+    let b11 = spdBuf[(ly + 2u) * 8u + lx + 2u];
+    let r3 = spdReduce4(b00, b10, b01, b11);
+    let m3 = m1 >> vec2u(2u);
+    let m3W = max(1u, (qW + 7u) >> 3u);
+    let m3H = max(1u, (qH + 7u) >> 3u);
+    if (mipCount > 3u && m3.x < m3W && m3.y < m3H) {
+      textureStore(outMip3, vec2i(m3), vec4f(r3.rgb, 1.0));
+    }
+  }
+}
+
+fn sampleTentMip(normUv: vec2f, activeW: u32, activeH: u32, mip: u32) -> vec3f {
+  let mipDim = max(vec2f(textureDimensions(srcTex, i32(mip))), vec2f(1.0));
+  let invDim = 1.0 / mipDim;
+  let actSize = min(vec2f(f32(activeW), f32(activeH)), mipDim);
+  let lo = invDim * 0.5;
+  let hi = max(lo, (actSize - vec2f(0.5)) * invDim);
+  let uv = clamp(normUv * (actSize * invDim), lo, hi);
+  let off = invDim * 0.75;
+  let lod = f32(mip);
+  let c = textureSampleLevel(srcTex, linSamp, uv, lod).rgb * 0.40;
+  let d0 = textureSampleLevel(srcTex, linSamp, clamp(uv + vec2f(-off.x, -off.y), lo, hi), lod).rgb;
+  let d1 = textureSampleLevel(srcTex, linSamp, clamp(uv + vec2f( off.x, -off.y), lo, hi), lod).rgb;
+  let d2 = textureSampleLevel(srcTex, linSamp, clamp(uv + vec2f(-off.x,  off.y), lo, hi), lod).rgb;
+  let d3 = textureSampleLevel(srcTex, linSamp, clamp(uv + vec2f( off.x,  off.y), lo, hi), lod).rgb;
+  return max(c + (d0 + d1 + d2 + d3) * 0.15, vec3f(0.0));
+}
+
+// Single-pass multi-mip tent combine into quarter-res spread texture (outMip0).
+@compute @workgroup_size(8, 8, 1)
+fn cs_bloom_upsample(@builtin(global_invocation_id) gid: vec3u) {
+  let qW = bu.dims.x;
+  let qH = bu.dims.y;
+  if (gid.x >= qW || gid.y >= qH) { return; }
+  let mipCount = bu.dims.z;
+  let normUv = (vec2f(gid.xy) + vec2f(0.5)) / vec2f(f32(qW), f32(qH));
+
+  let m0 = sampleTentMip(normUv, qW, qH, 0u);
+  let m1 = select(m0, sampleTentMip(normUv, max(1u, (qW + 1u) >> 1u), max(1u, (qH + 1u) >> 1u), 1u), mipCount > 1u);
+  let m2 = select(m1, sampleTentMip(normUv, max(1u, (qW + 3u) >> 2u), max(1u, (qH + 3u) >> 2u), 2u), mipCount > 2u);
+  let m3 = select(m2, sampleTentMip(normUv, max(1u, (qW + 7u) >> 3u), max(1u, (qH + 7u) >> 3u), 3u), mipCount > 3u);
+
+  let nightMask = bitcast<f32>(bu.dims.w);
+  var combined = m0 * 0.72 + m1 * 0.22 + m2 * 0.06;
+  if (nightMask > 0.0) {
+    combined += (m2 * 0.40 + m3 * 0.60) * (0.62 * nightMask);
+  }
+  textureStore(outMip0, vec2i(gid.xy), vec4f(min(combined, vec3f(60000.0)), 1.0));
+}
+`
 
 /** What every pass of this file starts with: the picture, the uniforms, the triangle that covers the view. */
 const HEAD = /* wgsl */ `@group(0) @binding(0) var picture: texture_2d<f32>;
@@ -1323,13 +1694,21 @@ export type GlowPass = GlowDraw & {
   warmFx(): Promise<boolean>
   warmLook(): Promise<boolean>
   setExposureScale(scale: number): void
-  /** The exposure the last draw mapped the picture with (before `?adapt=1`'s GPU meter, which it does not read back). */
+  /** Enable or disable 64-bin compute HDR log-luminance histogram auto-exposure live (#1557). */
+  setAutoExposure(enabled: boolean): void
+  /** Reset temporal eye-adaptation state on the next draw (e.g. camera cuts or teleports). */
+  resetAutoExposure(): void
+  /** GPU buffer holding 4 floats `[finalExposure, adaptGain, avgLogLum, targetGain]` (`COPY_SRC`). */
+  readonly exposureBuffer: GPUBuffer
+  /** Active mipmapped SPD bloom pyramid texture (for GPU regression parity tests). */
+  bloomPyramidTexture(): GPUTexture | null
+  /** The exposure the last draw mapped the picture with (before the GPU histogram multiplier, which it does not read back). */
   exposure(): number
   destroy(): void
 }
 
-/** Draws Linear HDR `from` to swapchain `to` with Karis-averaged luminance bloom, SDR tone mapping, and optional rain. */
-export async function glow(gpu: Gpu): Promise<GlowPass> {
+/** Draws Linear HDR `from` to swapchain `to` with shared-memory SPD Karis bloom, 64-bin compute HDR histogram auto-exposure, SDR tone mapping, and optional rain. */
+export async function glow(gpu: Gpu, opts?: { readonly autoExposure?: boolean }): Promise<GlowPass> {
   const { device } = gpu
   const layout = device.createBindGroupLayout({
     entries: [
@@ -1351,7 +1730,7 @@ export async function glow(gpu: Gpu): Promise<GlowPass> {
   const small: GPUTextureFormat = 'rgba16float'
   const variantLabel = (mask: number) => `${(mask & 1) ? ' rcas' : ''}${(mask & 2) ? ' rain' : ''}${(mask & 4) ? ' scope' : ''}`
   const compositeConstants = (mask: number) => ({ RCAS: (mask & 1) ? 1 : 0, RAIN: (mask & 2) ? 1 : 0, SCOPE: (mask & 4) ? 1 : 0 })
-  const { glowMod, bright, blur, lastPlain, lastRcas, down, add } = await withShader(device, 'glow', codeOf(gpu.canF16), async (module) => {
+  const { glowMod, lastPlain, lastRcas } = await withShader(device, 'glow', codeOf(gpu.canF16), async (module) => {
     const make = (entryPoint: string, format: GPUTextureFormat, constants?: Record<string, number>) =>
       device.createRenderPipelineAsync({
         label: `glow ${entryPoint}${constants?.RCAS ? ' rcas' : ''}${constants?.RAIN ? ' rain' : ''}`,
@@ -1359,11 +1738,11 @@ export async function glow(gpu: Gpu): Promise<GlowPass> {
         vertex: { module, entryPoint: 'vs' },
         fragment: { module, entryPoint, ...(constants ? { constants } : {}), targets: [{ format }] },
       })
-    const [bright, blur, lastPlain, lastRcas, down, add] = await Promise.all([
-      make('bright', small), make('blur', small), make('last', gpu.format, compositeConstants(0)), make('last', gpu.format, compositeConstants(1)), make('down', small),
-      device.createRenderPipelineAsync({ label: 'glow add', layout: basePipeLayout, vertex: { module, entryPoint: 'vs' }, fragment: { module, entryPoint: 'plain', targets: [{ format: small, blend: { color: { srcFactor: 'one', dstFactor: 'one' }, alpha: { srcFactor: 'zero', dstFactor: 'one' } } }] }, primitive: { topology: 'triangle-list' } }),
+    const [lastPlain, lastRcas] = await Promise.all([
+      make('last', gpu.format, compositeConstants(0)),
+      make('last', gpu.format, compositeConstants(1)),
     ])
-    return { glowMod: module, bright, blur, lastPlain, lastRcas, down, add }
+    return { glowMod: module, lastPlain, lastRcas }
   })
   const COMP_VARIANTS = 8
   const lastPipes: (GPURenderPipeline | null)[] = [lastPlain, lastRcas, null, null, null, null, null, null]
@@ -1458,35 +1837,73 @@ export async function glow(gpu: Gpu): Promise<GlowPass> {
   const sampler = device.createSampler({ magFilter: 'linear', minFilter: 'linear', addressModeU: 'clamp-to-edge', addressModeV: 'clamp-to-edge' })
 
   const blocks = Array.from({ length: 8 }, () => device.createBuffer({ size: UNIFORM_BYTES, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST }))
-  // One invocation meters the active HDR image. The exposure is copied into the existing
-  // bright and composite uniforms on the same encoder, including the look and spell variants.
-  const meter = ADAPT ? await device.createComputePipelineAsync({
-    label: 'eye adaptation', layout: 'auto', compute: {
-      module: await shader(device, 'eye adaptation', HEAD + /* wgsl */ `
-@group(0) @binding(4) var<storage, read_write> eye: f32;
-@compute @workgroup_size(1) fn meterEye() {
-  var sum = 0.0;
-  let size = vec2f(textureDimensions(picture)) * u.uvMax;
-  for (var i = 0u; i < 16u; i++) {
-    let uv = (vec2f(f32(i % 4u), f32(i / 4u)) + 0.5) * 0.25;
-    let c = textureLoad(picture, vec2i(size * uv), 0).rgb;
-    sum += log2(clamp(luma(c), 0.005, 16.0));
-  }
-  let correction = exp2(0.35 * (log2(0.18) - sum / 16.0));
-  let bounds = u.tint.zw;
-  let goalExposure = clamp(u.tint.y * correction, bounds.x, bounds.y);
-  let previous = select(eye, u.extra.y, eye <= 0.0);
-  eye = clamp(mix(previous, goalExposure, u.tint.x), bounds.x, bounds.y);
-}`), entryPoint: 'meterEye',
-    },
-  }) : null
-  const eye = meter ? device.createBuffer({ label: 'eye exposure', size: 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC }) : null
-  const meterGroups = new WeakMap<GPUTextureView, GPUBindGroup>()
+
+  // ── 64-bin compute HDR log-luminance histogram auto-exposure (#1557) ──
+  const histBgl = device.createBindGroupLayout({
+    label: 'glow-hist-bgl',
+    entries: [
+      { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform', minBindingSize: 64 } },
+      { binding: 1, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
+      { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+      { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+    ],
+  })
+  const histPl = device.createPipelineLayout({ label: 'glow-hist-pl', bindGroupLayouts: [histBgl] })
+  // ── Shared-memory Single-Pass Downsampler (SPD) for the 4-mip bloom pyramid (#1557) ──
+  const bloomSpdBgl = device.createBindGroupLayout({
+    label: 'glow-bloom-spd-bgl',
+    entries: [
+      { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform', minBindingSize: 64 } },
+      { binding: 1, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
+      { binding: 2, visibility: GPUShaderStage.COMPUTE, sampler: {} },
+      { binding: 3, visibility: GPUShaderStage.COMPUTE, storageTexture: { access: 'write-only', format: small } },
+      { binding: 4, visibility: GPUShaderStage.COMPUTE, storageTexture: { access: 'write-only', format: small } },
+      { binding: 5, visibility: GPUShaderStage.COMPUTE, storageTexture: { access: 'write-only', format: small } },
+      { binding: 6, visibility: GPUShaderStage.COMPUTE, storageTexture: { access: 'write-only', format: small } },
+    ],
+  })
+  const bloomSpdPl = device.createPipelineLayout({ label: 'glow-bloom-spd-pl', bindGroupLayouts: [bloomSpdBgl] })
+
+  const [histMod, bloomSpdMod] = await Promise.all([
+    shader(device, 'glow-hist-exposure', HIST_EXPOSURE_WGSL),
+    shader(device, 'glow-bloom-spd', BLOOM_SPD_WGSL),
+  ])
+  const [histBuildPipe, histReducePipe, bloomSpdPipe, bloomSpdMip0Pipe, bloomUpsamplePipe] = await Promise.all([
+    device.createComputePipelineAsync({ label: 'glow-hist-build', layout: histPl, compute: { module: histMod, entryPoint: 'cs_hist_build' } }),
+    device.createComputePipelineAsync({ label: 'glow-hist-reduce', layout: histPl, compute: { module: histMod, entryPoint: 'cs_hist_reduce' } }),
+    device.createComputePipelineAsync({ label: 'glow-bloom-spd', layout: bloomSpdPl, compute: { module: bloomSpdMod, entryPoint: 'cs_bloom_spd' } }),
+    device.createComputePipelineAsync({ label: 'glow-bloom-spd-mip0', layout: bloomSpdPl, compute: { module: bloomSpdMod, entryPoint: 'cs_bloom_spd_mip0' } }),
+    device.createComputePipelineAsync({ label: 'glow-bloom-upsample', layout: bloomSpdPl, compute: { module: bloomSpdMod, entryPoint: 'cs_bloom_upsample' } }),
+  ])
+
+  const histUbo = device.createBuffer({ label: 'glow-hist-u', size: 64, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
+  const histBins = device.createBuffer({ label: 'glow-hist-bins', size: 64 * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
+  const eye = device.createBuffer({ label: 'glow-eye-exposure', size: 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST })
+  device.queue.writeBuffer(eye, 0, new Float32Array([DAY_EXPOSURE, 1.0, -1.5, 1.0]))
+  const histGroups = new WeakMap<GPUTextureView, GPUBindGroup>()
+  const histRaw = new ArrayBuffer(64)
+  const histU32 = new Uint32Array(histRaw)
+  const histF32 = new Float32Array(histRaw)
+  let autoExposureOn = opts?.autoExposure ?? ADAPT
+  let resetEyeNext = false
   let lastEyeTime = -1
-  let slowExposure = 0
+
+  const bloomSpdUbo = device.createBuffer({ label: 'glow-bloom-spd-u', size: 64, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
+  const bloomSpdRaw = new ArrayBuffer(64)
+  const bloomSpdF32 = new Float32Array(bloomSpdRaw)
+  const bloomSpdU32 = new Uint32Array(bloomSpdRaw)
+  const BLOOM_SPD_EXPOSURE_OFFSET = 28
+
+  // 4 disjoint 1x1 write-only scratch textures keep unused SPD storage bindings strictly non-aliasing.
+  const spdScratchTexs = Array.from({ length: 4 }, (_, i) => device.createTexture({
+    label: `glow-spd-scratch-${i}`,
+    size: [1, 1],
+    format: small,
+    usage: GPUTextureUsage.STORAGE_BINDING,
+  }))
+  const spdScratchViews = spdScratchTexs.map((t) => t.createView())
   const scratch = new Float32Array(24)
   const qActiveScratch: [number, number] = [1, 1]
-  const sActiveScratch: [number, number] = [1, 1]
   const motionWorkSizeScratch: [number, number] = [1, 1]
   const motionWorkAllocScratch: [number, number] = [1, 1]
   const dofWorkSizeScratch: [number, number] = [1, 1]
@@ -1521,14 +1938,20 @@ export async function glow(gpu: Gpu): Promise<GlowPass> {
     device.queue.writeBuffer(blocks[idx], 0, scratch)
   }
 
-  // Persistent grow-only bloom pyramid: caches per-source bind groups in a WeakMap so switching between
-  // `Offscreen` and TAA's native-res output (or dynamic resolution `steer`) causes zero GPU texture or bind group churn.
+  // Persistent grow-only mipmapped SPD bloom pyramid: caches per-source bind groups in a WeakMap so switching
+  // between `Offscreen` and TAA's native-res output (or dynamic resolution `steer`) causes zero churn.
   interface Kept {
     alloc: readonly [number, number]
     quarter: readonly [number, number]
-    sixteenth: readonly [number, number]
-    textures: GPUTexture[]
-    views: GPUTextureView[]
+    mipCount: number
+    pyrTex: GPUTexture
+    pyrAllView: GPUTextureView
+    pyrMipViews: GPUTextureView[]
+    spreadTex: GPUTexture
+    spreadView: GPUTextureView
+    spdMip0Bg: GPUBindGroup
+    spdUpsampleBg: GPUBindGroup
+    spdBaseByView: WeakMap<GPUTextureView, GPUBindGroup>
     bindsByTex: WeakMap<GPUTexture, GPUBindGroup[]>
   }
   let kept: Kept | null = null
@@ -1538,7 +1961,7 @@ export async function glow(gpu: Gpu): Promise<GlowPass> {
   const bind = (picture: GPUTextureView, spread: GPUTextureView, uniforms: GPUBuffer, depth = noDepth) =>
     device.createBindGroup({ layout, entries: [{ binding: 0, resource: picture }, { binding: 1, resource: sampler }, { binding: 2, resource: spread }, { binding: 3, resource: { buffer: uniforms } }, { binding: 4, resource: depth }] })
 
-  const keep = (from: GlowSource): { k: Kept; binds: GPUBindGroup[] } => {
+  const keep = (from: GlowSource): { k: Kept; binds: GPUBindGroup[]; spdBaseBg: GPUBindGroup } => {
     const srcAlloc = from.allocSize ?? from.size
     const bAlloc = from.bloomAllocSize ?? srcAlloc
     const bSize = from.bloomSize ?? from.size
@@ -1552,31 +1975,87 @@ export async function glow(gpu: Gpu): Promise<GlowPass> {
         ? [Math.max(alloc[0], kept.alloc[0]), Math.max(alloc[1], kept.alloc[1])]
         : [alloc[0], alloc[1]]
       const quarter: readonly [number, number] = [Math.max(1, Math.ceil(nextAlloc[0] / 4)), Math.max(1, Math.ceil(nextAlloc[1] / 4))]
-      const sixteenth: readonly [number, number] = [Math.max(1, Math.ceil(quarter[0] / 4)), Math.max(1, Math.ceil(quarter[1] / 4))]
-      for (const t of kept?.textures ?? []) t.destroy()
-      const makeTex = (size: readonly [number, number]) =>
-        device.createTexture({ size: [size[0], size[1]], format: small, usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING })
-      const textures = [makeTex(quarter), makeTex(quarter), makeTex(sixteenth), makeTex(sixteenth)]
-      const views = textures.map((t) => t.createView())
-      kept = { alloc: nextAlloc, quarter, sixteenth, textures, views, bindsByTex: new WeakMap() }
+      const mipCount = Math.min(4, Math.floor(Math.log2(Math.max(quarter[0], quarter[1]))) + 1)
+      kept?.pyrTex.destroy()
+      kept?.spreadTex.destroy()
+      const pyrTex = device.createTexture({
+        label: `glow-bloom-pyr-${quarter[0]}x${quarter[1]}`,
+        size: [quarter[0], quarter[1]],
+        mipLevelCount: mipCount,
+        format: small,
+        usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.COPY_SRC,
+      })
+      const pyrAllView = pyrTex.createView({ baseMipLevel: 0, mipLevelCount: mipCount })
+      const pyrMipViews = Array.from({ length: mipCount }, (_, m) => pyrTex.createView({ baseMipLevel: m, mipLevelCount: 1 }))
+      const spreadTex = device.createTexture({
+        label: `glow-bloom-spread-${quarter[0]}x${quarter[1]}`,
+        size: [quarter[0], quarter[1]],
+        format: small,
+        usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.COPY_SRC,
+      })
+      const spreadView = spreadTex.createView()
+      const mipOrScratch = (m: number, slot: number) => m < mipCount ? pyrMipViews[m] : spdScratchViews[slot]
+      const spdMip0Bg = device.createBindGroup({
+        label: 'glow-bloom-spd-mip0-bg',
+        layout: bloomSpdBgl,
+        entries: [
+          { binding: 0, resource: { buffer: bloomSpdUbo } },
+          { binding: 1, resource: pyrMipViews[0] },
+          { binding: 2, resource: sampler },
+          { binding: 3, resource: spdScratchViews[0] },
+          { binding: 4, resource: mipOrScratch(1, 1) },
+          { binding: 5, resource: mipOrScratch(2, 2) },
+          { binding: 6, resource: mipOrScratch(3, 3) },
+        ],
+      })
+      const spdUpsampleBg = device.createBindGroup({
+        label: 'glow-bloom-upsample-bg',
+        layout: bloomSpdBgl,
+        entries: [
+          { binding: 0, resource: { buffer: bloomSpdUbo } },
+          { binding: 1, resource: pyrAllView },
+          { binding: 2, resource: sampler },
+          { binding: 3, resource: spreadView },
+          { binding: 4, resource: spdScratchViews[0] },
+          { binding: 5, resource: spdScratchViews[1] },
+          { binding: 6, resource: spdScratchViews[2] },
+        ],
+      })
+      kept = {
+        alloc: nextAlloc, quarter, mipCount, pyrTex, pyrAllView, pyrMipViews, spreadTex, spreadView,
+        spdMip0Bg, spdUpsampleBg, spdBaseByView: new WeakMap(), bindsByTex: new WeakMap(),
+      }
     }
     const k = kept!
     let binds = k.bindsByTex.get(from.texture)
     if (!binds) {
-      const views = k.views
       binds = [
-        bind(from.color, views[1], blocks[0]),
-        bind(views[0], views[0], blocks[1]),
-        bind(views[1], views[1], blocks[2]),
-        bind(from.color, views[0], blocks[3]),
-        bind(views[0], views[0], blocks[4]),
-        bind(views[2], views[2], blocks[5]),
-        bind(views[3], views[3], blocks[6]),
-        bind(views[2], views[2], blocks[7]),
+        bind(from.color, k.spreadView, blocks[0]),
+        bind(k.spreadView, k.spreadView, blocks[1]),
+        bind(k.spreadView, k.spreadView, blocks[2]),
+        bind(from.color, k.spreadView, blocks[3]),
       ]
       k.bindsByTex.set(from.texture, binds)
     }
-    return { k, binds }
+    let spdBaseBg = k.spdBaseByView.get(from.color)
+    if (!spdBaseBg) {
+      const mipOrScratch = (m: number, slot: number) => m < k.mipCount ? k.pyrMipViews[m] : spdScratchViews[slot]
+      spdBaseBg = device.createBindGroup({
+        label: 'glow-bloom-spd-base-bg',
+        layout: bloomSpdBgl,
+        entries: [
+          { binding: 0, resource: { buffer: bloomSpdUbo } },
+          { binding: 1, resource: from.color },
+          { binding: 2, resource: sampler },
+          { binding: 3, resource: k.pyrMipViews[0] },
+          { binding: 4, resource: mipOrScratch(1, 0) },
+          { binding: 5, resource: mipOrScratch(2, 1) },
+          { binding: 6, resource: mipOrScratch(3, 2) },
+        ],
+      })
+      k.spdBaseByView.set(from.color, spdBaseBg)
+    }
+    return { k, binds, spdBaseBg }
   }
 
   // The spells' pass (#226): its own module, pipeline, uniforms, rune atlas and a depth of one pixel for when none is
@@ -2297,7 +2776,7 @@ export async function glow(gpu: Gpu): Promise<GlowPass> {
       }
     }
 
-    const { k, binds } = keep(workSrc)
+    const { k, binds, spdBaseBg } = keep(workSrc)
     const alloc = workSrc.allocSize ?? workSrc.size
     const srcUvX = srcW / alloc[0], srcUvY = srcH / alloc[1]
     const srcStepX = 1 / alloc[0], srcStepY = 1 / alloc[1]
@@ -2326,53 +2805,88 @@ export async function glow(gpu: Gpu): Promise<GlowPass> {
     const rainStr = rain > 0 ? rain * 0.4 : 0
     const compMask = (rcasSharp > 1e-4 ? 1 : 0) | (rainStr > 0 ? 2 : 0) | (scopeSize && effDepth ? 4 : 0)
 
-    let fastWeight = 1, lower = exposure, upper = exposure
-    if (meter) {
-      const now = performance.now() * 0.001
-      const dt = lastEyeTime < 0 ? 0 : Math.min(now - lastEyeTime, 1)
-      lastEyeTime = now
-      const day = Math.max(0, Math.min(1, skyDay))
-      const base = TONEMAP_ACES ? exposure : (NIGHT_EXPOSURE + (DAY_EXPOSURE - NIGHT_EXPOSURE) * day ** 1.8) * noonScale * exposureScale
-      lower = base * 0.78
-      upper = base * (1.12 + 0.38 * day)
-      slowExposure ||= base
-      slowExposure += (base - slowExposure) * -Math.expm1(-dt * Math.max(0, gameRate) / 25)
-      fastWeight = -Math.expm1(-dt / 0.85)
-    }
+    const srcClampX = Math.max(srcStepX * 0.5, srcUvX - srcStepX * 0.5)
+    const srcClampY = Math.max(srcStepY * 0.5, srcUvY - srcStepY * 0.5)
 
-    // 0: bright extraction (Karis average; albedo-preserving when surfaceAux is bound) -> quarter[0]
-    writeU(0, brightStepX, brightStepY, night, 0, fastWeight, slowExposure, lower, upper, srcUvX, srcUvY, Math.max(srcStepX * 0.5, srcUvX - srcStepX * 0.5), Math.max(srcStepY * 0.5, srcUvY - srcStepY * 0.5), 1, 1, exposure)
-    // 1, 2: separable blur on quarter[0] <-> quarter[1]
-    writeU(1, qStepX, 0, 0, 0, 1, 1, 1, 1, qUvX, qUvY, Math.max(qStepX * 0.5, qUvX - qStepX * 0.5), Math.max(qStepY * 0.5, qUvY - qStepY * 0.5))
-    writeU(2, 0, qStepY, 0, 0, 1, 1, 1, 1, qUvX, qUvY, Math.max(qStepX * 0.5, qUvX - qStepX * 0.5), Math.max(qStepY * 0.5, qUvY - qStepY * 0.5))
+    // 0: bright extraction UBO (used by optional albedo-preserving brightAlbedo pass)
+    writeU(0, brightStepX, brightStepY, night, 0, 1, 1, 1, 1, srcUvX, srcUvY, srcClampX, srcClampY, 1, 1, exposure)
     // 3: final composite + folded RCAS + display transform + folded rain -> swapchain (#1182)
     writeU(
       3, grade[0], grade[1], bloomGain, Math.max(0, Math.min(1, drive)),
       tint[0], tint[1], tint[2], Math.max(-1, Math.min(1, drift)),
-      srcUvX, srcUvY, Math.max(srcStepX * 0.5, srcUvX - srcStepX * 0.5), Math.max(srcStepY * 0.5, srcUvY - srcStepY * 0.5),
+      srcUvX, srcUvY, srcClampX, srcClampY,
       qUvX, qUvY, exposure,
       rcasSharp, srcW / Math.max(1, srcH), time, rainStr,
       scopeSize?.[0] ?? srcW, scopeSize?.[1] ?? srcH, srcStepX, srcStepY,
     )
 
-    if (meter && eye) {
-      let group = meterGroups.get(workSrc.color)
-      if (!group) {
-        group = device.createBindGroup({ layout: meter.getBindGroupLayout(0), entries: [
-          { binding: 0, resource: workSrc.color }, { binding: 3, resource: { buffer: blocks[0] } },
-          { binding: 4, resource: { buffer: eye } },
-        ] })
-        meterGroups.set(workSrc.color, group)
+    // Pack shared-memory bloom SPD uniform (exposure at byte offset 28 overwritten by histogram when active).
+    bloomSpdF32[0] = srcUvX; bloomSpdF32[1] = srcUvY; bloomSpdF32[2] = srcClampX; bloomSpdF32[3] = srcClampY
+    bloomSpdF32[4] = brightStepX; bloomSpdF32[5] = brightStepY; bloomSpdF32[6] = night; bloomSpdF32[7] = exposure
+    bloomSpdU32[8] = qW; bloomSpdU32[9] = qH; bloomSpdU32[10] = k.mipCount; bloomSpdF32[11] = night > 0 ? nightBloom : 0
+    bloomSpdF32[12] = qStepX; bloomSpdF32[13] = qStepY
+    bloomSpdF32[14] = Math.max(qStepX * 0.5, qUvX - qStepX * 0.5)
+    bloomSpdF32[15] = Math.max(qStepY * 0.5, qUvY - qStepY * 0.5)
+    device.queue.writeBuffer(bloomSpdUbo, 0, bloomSpdRaw)
+
+    // ── 64-bin compute HDR log-luminance histogram auto-exposure (#1557) ──
+    if (autoExposureOn) {
+      const dt = lastEyeTime < 0 ? 0 : (time > lastEyeTime ? Math.min(time - lastEyeTime, 0.25) : 0)
+      lastEyeTime = time
+      const dayFactor = Math.max(0, Math.min(1, skyDay))
+      const effRate = Math.max(0.25, Math.min(4.0, Number.isFinite(gameRate) ? gameRate : 1))
+      const alphaDark = dt > 0 ? -Math.expm1((-dt * effRate) / 1.15) : 0
+      const alphaBright = dt > 0 ? -Math.expm1((-dt * effRate) / 0.45) : 0
+      // Stride 4 meters 1/16th of active pixels (~57k samples at 1280x720): flicker-free and lightweight on Mobile/Low.
+      const stride = Math.min(srcW, srcH) >= 128 ? 4 : 2
+      histU32[0] = srcW; histU32[1] = srcH; histU32[2] = stride
+      histU32[3] = (resetEyeNext ? 1 : 0) | 2
+      resetEyeNext = false
+      // Log2 range [-8.0, 4.0] (12 EV), trimmed [10%, 90%] mean.
+      histF32[4] = -8.0; histF32[5] = 1.0 / 12.0; histF32[6] = 0.10; histF32[7] = 0.90
+      // Neutral deadband locks sunlit SF daylight strictly to 1.000x baseExposure (#1407); shifts down smoothly at night.
+      histF32[8] = -4.80 + (-2.65 - -4.80) * dayFactor
+      histF32[9] = -0.80 + (-0.07 - -0.80) * dayFactor
+      histF32[10] = 0.45
+      histF32[11] = 0.35
+      histF32[12] = exposure
+      histF32[13] = alphaDark
+      histF32[14] = alphaBright
+      histF32[15] = 1.85
+      device.queue.writeBuffer(histUbo, 0, histRaw)
+
+      let hBg = histGroups.get(workSrc.color)
+      if (!hBg) {
+        hBg = device.createBindGroup({
+          label: 'glow-hist-bg',
+          layout: histBgl,
+          entries: [
+            { binding: 0, resource: { buffer: histUbo } },
+            { binding: 1, resource: workSrc.color },
+            { binding: 2, resource: { buffer: histBins } },
+            { binding: 3, resource: { buffer: eye } },
+          ],
+        })
+        histGroups.set(workSrc.color, hBg)
       }
-      const metering = encoder.beginComputePass()
-      metering.setPipeline(meter)
-      metering.setBindGroup(0, group)
-      metering.dispatchWorkgroups(1)
-      metering.end()
+      const hp = encoder.beginComputePass({ label: 'glow-auto-exposure' })
+      hp.setPipeline(histBuildPipe)
+      hp.setBindGroup(0, hBg)
+      const sampleW = Math.max(1, Math.ceil(srcW / stride))
+      const sampleH = Math.max(1, Math.ceil(srcH / stride))
+      hp.dispatchWorkgroups((sampleW + 15) >>> 4, (sampleH + 15) >>> 4, 1)
+      hp.setPipeline(histReducePipe)
+      hp.setBindGroup(0, hBg)
+      hp.dispatchWorkgroups(1, 1, 1)
+      hp.end()
+      encoder.copyBufferToBuffer(eye, 0, bloomSpdUbo, BLOOM_SPD_EXPOSURE_OFFSET, 4)
       encoder.copyBufferToBuffer(eye, 0, blocks[0], EXPOSURE_OFFSET, 4)
       encoder.copyBufferToBuffer(eye, 0, blocks[3], EXPOSURE_OFFSET, 4)
     }
 
+    // ── Shared-memory Single-Pass Downsampler (SPD) Bloom Pyramid + Tent Upsample (#1557) ──
+    const wgSpdX = (qW + 15) >>> 4
+    const wgSpdY = (qH + 15) >>> 4
     if (ls && wantAlbedoBloom && buffers?.surfaceAux) {
       const baFlags = (buffers.vis1 ? 1 : 0) | (effDepth ? 2 : 0)
       brightAuxScratch[0] = auxW; brightAuxScratch[1] = auxH; brightAuxScratch[2] = baFlags; brightAuxScratch[3] = 1
@@ -2394,7 +2908,7 @@ export async function glow(gpu: Gpu): Promise<GlowPass> {
         })
       }
       const baBind = ls.baBind
-      const pb = encoder.beginRenderPass({ colorAttachments: [{ view: k.views[0], loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 1] }] })
+      const pb = encoder.beginRenderPass({ colorAttachments: [{ view: k.pyrMipViews[0], loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 1] }] })
       pb.setViewport(0, 0, qActiveScratch[0], qActiveScratch[1], 0, 1)
       pb.setScissorRect(0, 0, qActiveScratch[0], qActiveScratch[1])
       pb.setPipeline(ls.brightAlbedoPipe)
@@ -2402,30 +2916,26 @@ export async function glow(gpu: Gpu): Promise<GlowPass> {
       pb.setBindGroup(1, baBind)
       pb.draw(3)
       pb.end()
+
+      const bp = encoder.beginComputePass({ label: 'glow-bloom-spd-albedo' })
+      if (k.mipCount > 1) {
+        bp.setPipeline(bloomSpdMip0Pipe)
+        bp.setBindGroup(0, k.spdMip0Bg)
+        bp.dispatchWorkgroups(wgSpdX, wgSpdY, 1)
+      }
+      bp.setPipeline(bloomUpsamplePipe)
+      bp.setBindGroup(0, k.spdUpsampleBg)
+      bp.dispatchWorkgroups((qW + 7) >>> 3, (qH + 7) >>> 3, 1)
+      bp.end()
     } else {
-      pass(encoder, bright, binds[0], k.views[0], false, qActiveScratch)
-    }
-    // One separable blur pass at render scale <= ~0.78 matches the physical screen-space sigma of two passes at native
-    // (sigma_1 / 0.70 ≈ sqrt(2) * sigma_1) and halves the quarter-res blur cost (#704).
-    const blurPasses = bloomW * 1.28 <= srcW || bloomH * 1.28 <= srcH ? 1 : 2
-    for (let twice = 0; twice < blurPasses; twice++) {
-      pass(encoder, blur, binds[1], k.views[1], false, qActiveScratch)
-      pass(encoder, blur, binds[2], k.views[0], false, qActiveScratch)
-    }
-    if (night > 0) {
-      const sW = Math.max(1, Math.min(k.sixteenth[0], Math.ceil(qW / 4)))
-      const sH = Math.max(1, Math.min(k.sixteenth[1], Math.ceil(qH / 4)))
-      const sUvX = sW / k.sixteenth[0], sUvY = sH / k.sixteenth[1]
-      const sStepX = 1 / k.sixteenth[0], sStepY = 1 / k.sixteenth[1]
-      sActiveScratch[0] = sW; sActiveScratch[1] = sH
-      writeU(4, qStepX, qStepY, 0, 0, 1, 1, 1, 1, qUvX, qUvY, Math.max(qStepX * 0.5, qUvX - qStepX * 0.5), Math.max(qStepY * 0.5, qUvY - qStepY * 0.5))
-      writeU(5, sStepX, 0, 0, 0, 1, 1, 1, 1, sUvX, sUvY, Math.max(sStepX * 0.5, sUvX - sStepX * 0.5), Math.max(sStepY * 0.5, sUvY - sStepY * 0.5))
-      writeU(6, 0, sStepY, 0, 0, 1, 1, 1, 1, sUvX, sUvY, Math.max(sStepX * 0.5, sUvX - sStepX * 0.5), Math.max(sStepY * 0.5, sUvY - sStepY * 0.5))
-      writeU(7, 0, 0, 0.62, 0, 1, 1, 1, 1, sUvX, sUvY, Math.max(sStepX * 0.5, sUvX - sStepX * 0.5), Math.max(sStepY * 0.5, sUvY - sStepY * 0.5))
-      pass(encoder, down, binds[4], k.views[2], false, sActiveScratch)
-      pass(encoder, blur, binds[5], k.views[3], false, sActiveScratch)
-      pass(encoder, blur, binds[6], k.views[2], false, sActiveScratch)
-      pass(encoder, add, binds[7], k.views[0], true, qActiveScratch)
+      const bp = encoder.beginComputePass({ label: 'glow-bloom-spd' })
+      bp.setPipeline(bloomSpdPipe)
+      bp.setBindGroup(0, spdBaseBg)
+      bp.dispatchWorkgroups(wgSpdX, wgSpdY, 1)
+      bp.setPipeline(bloomUpsamplePipe)
+      bp.setBindGroup(0, k.spdUpsampleBg)
+      bp.dispatchWorkgroups((qW + 7) >>> 3, (qH + 7) >>> 3, 1)
+      bp.end()
     }
     // The resolved picture can alternate between temporal history textures.
     // Cache each scene/depth pair, keeping the ordinary bloom bindings unchanged.
@@ -2435,7 +2945,7 @@ export async function glow(gpu: Gpu): Promise<GlowPass> {
       if (!byDepth) { byDepth = new WeakMap(); scopeBinds.set(composite, byDepth) }
       let group = byDepth.get(effDepth)
       if (!group) {
-        group = bind(workSrc.color, k.views[0], blocks[3], effDepth)
+        group = bind(workSrc.color, k.spreadView, blocks[3], effDepth)
         byDepth.set(effDepth, group)
       }
       composite = group
@@ -2574,10 +3084,15 @@ export async function glow(gpu: Gpu): Promise<GlowPass> {
 
   const destroy = () => {
     destroyed = true
-    for (const t of kept?.textures ?? []) t.destroy()
+    kept?.pyrTex.destroy()
+    kept?.spreadTex.destroy()
     kept = null
+    for (const t of spdScratchTexs) t.destroy()
     for (const b of blocks) b.destroy()
-    eye?.destroy()
+    histUbo.destroy()
+    histBins.destroy()
+    eye.destroy()
+    bloomSpdUbo.destroy()
     portalBlock.destroy()
     emptyDepth.destroy()
     if (fxPass) {
@@ -2605,5 +3120,15 @@ export async function glow(gpu: Gpu): Promise<GlowPass> {
     }
   }
 
-  return Object.assign(draw, { warmFx, warmLook, setExposureScale, exposure: () => lastExposure, destroy })
+  return Object.assign(draw, {
+    warmFx,
+    warmLook,
+    setExposureScale,
+    setAutoExposure: (enabled: boolean) => { autoExposureOn = enabled },
+    resetAutoExposure: () => { resetEyeNext = true; lastEyeTime = -1 },
+    exposureBuffer: eye,
+    bloomPyramidTexture: () => kept?.pyrTex ?? null,
+    exposure: () => lastExposure,
+    destroy,
+  })
 }
