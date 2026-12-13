@@ -421,10 +421,10 @@ export function bootWorkbenchAndStudio(deps: StudioBootDeps): void {
       })
       Object.assign(workbench, {
         previewMaterial,
-        async shaderEditor() {
+        async shaderEditor(ctx: import('../studio/types.ts').StudioCtx) {
           const path = ['../workbench-shader', 'ts'].join('.')
           const mod = await import(path) as typeof import('../workbench-shader.ts')
-          return mod.shaderEditor(workbench)
+          return mod.shaderEditor(workbench, ctx, () => mesh.device)
         },
         async inspectMaterial(u: number, v: number) {
           if (!huskView) throw Error('Select a body first')

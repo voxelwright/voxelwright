@@ -1,4 +1,6 @@
 // One Workbench body, one material history. Only accepted GPU drafts advance it.
+import { checkPanel, describeLock, panelImage, renderPanel, selectRegion, type Frame, type Region } from './shader-comparison.ts'
+import type { StudioCtx } from './studio/types.ts'
 import { materialLibrary, type MaterialChange } from '../shader/material.ts'
 import { shaderBundle } from '../shader/bundle.ts'
 import { compileShader } from '../shader/compile.ts'
@@ -20,7 +22,7 @@ const row = (...children: HTMLElement[]) => {
 const label = (name: string) => name.replaceAll('_', ' ').replace(/^./, c => c.toUpperCase())
 const color = (value: readonly number[]) => linearRgbToHex([value[0], value[1], value[2]])
 
-export function shaderEditor(wb: AssetWorkbench) {
+export function shaderEditor(wb: AssetWorkbench, ctx: StudioCtx, device: () => GPUDevice) {
   const library = materialLibrary(localStorage)
   type Session = ReturnType<typeof library.create>
   const root = element('section', 'st-card st-shader')
@@ -31,6 +33,8 @@ export function shaderEditor(wb: AssetWorkbench) {
   const sessions = new Map<string, Session>()
   const recovery = new Map<string, string>()
   const slot = (name: string) => recovery.get(name) ?? 'body-' + name
+  const locks = new WeakMap<Session, Region>()
+  let comparison: AbortController | undefined
   let session: Session | undefined
   let mesh = '', selected = 'paint_tint', view = 'Controls'
   const busy = (on: boolean) => { root.ariaBusy = String(on) }
@@ -38,6 +42,7 @@ export function shaderEditor(wb: AssetWorkbench) {
   const message = (text: string, error = false) => {
     status.textContent = text
     status.className = error ? 'st-err' : 'st-muted'
+    if (error) status.scrollIntoView({ block: 'nearest' })
   }
   const fail = (error: unknown) => message(error instanceof Error ? error.message : String(error), true)
   const button = (text: string, action: () => void | Promise<void>, active = false) => {
@@ -102,6 +107,7 @@ export function shaderEditor(wb: AssetWorkbench) {
   const select = button('Select body', () => open())
   const clear = button('Clear preview', () => {
     current()
+    comparison?.abort()
     wb.cancelMaterial?.(true)
     content.replaceChildren()
     session = undefined
@@ -115,6 +121,7 @@ export function shaderEditor(wb: AssetWorkbench) {
   message('Show a mesh car in Workbench, then select its body paint.')
 
   function render(doc: Session) {
+    comparison?.abort()
     let base = doc.revision
     const { ir, graph, source } = doc.program
     const slice = (span: Span) => source.slice(span.start.offset, span.end.offset)
@@ -138,7 +145,7 @@ export function shaderEditor(wb: AssetWorkbench) {
     })
     const reopen = button('Reopen', () => { current(); return open(true) })
     reopen.disabled = !library.has(slot(mesh))
-    const tabs = row(...['Controls', 'Graph', 'Source'].map(name => button(name, () => {
+    const tabs = row(...['Controls', 'Graph', 'Source', 'Compare'].map(name => button(name, () => {
       view = name
       render(doc)
     }, view === name)))
@@ -151,7 +158,7 @@ export function shaderEditor(wb: AssetWorkbench) {
     tabs.classList.add('st-shader-tabs')
     content.replaceChildren(action, layers, tabs, body)
 
-    async function change(edit: MaterialChange | -1 | 1) {
+    async function change(edit: MaterialChange | -1 | 1, nextView = view) {
       current()
       if (session !== doc || doc.revision !== base || !body.isConnected) throw Error('Select the layer again.')
       const draft = typeof edit === 'number' ? doc.historyDraft(base, edit) : doc.draft(base, edit)
@@ -159,6 +166,7 @@ export function shaderEditor(wb: AssetWorkbench) {
       try {
         await preview(draft.after, draft.revision, mesh)
         draft.apply()
+        view = nextView
         render(doc)
         message('Live preview · Unsaved')
       } finally { busy(false) }
@@ -270,6 +278,188 @@ export function shaderEditor(wb: AssetWorkbench) {
       }
       body.append(card, element('div', 'st-label', '↓  Writes ' + layer.writesOutputs.map(label).join(', ')),
         row(...graph.edges.filter(e => e.from === node).map(e => element('span', 'st-tag', title(e.to)))))
+    } else if (view === 'Compare') {
+      body.classList.add('st-compare')
+      const controller = new AbortController()
+      comparison = controller
+      const { signal } = controller
+      const target = { kind: 'expression', layer: selected, name: 'albedo' } as const
+      const brief = element('textarea', 'st-textarea')
+      brief.placeholder = 'Describe the finish…'
+      brief.setAttribute('aria-label', 'Look')
+      brief.rows = 2
+      const file = element('input')
+      file.type = 'file'
+      file.title = 'Optional synthetic reference'
+      file.accept = 'image/png,image/jpeg'
+      file.setAttribute('aria-label', 'Synthetic reference')
+      const reference = element('img')
+      reference.hidden = true
+      reference.height = 32
+      reference.alt = 'Selected reference'
+      const panel = element('div', 'st-row')
+      const cards = element('div', 'st-list')
+      const caption = element('span', 'st-muted')
+      let frame: Frame
+      let branch = doc.current
+      let chosen = ''
+      let pending = false
+      const lock = () => locks.get(doc)
+      const lockLabel = () => lock() ? 'Trim + box locked' : 'Trim locked'
+      const remove = button('Remove', () => {
+        file.value = ''
+        reference.removeAttribute('src')
+        reference.hidden = remove.hidden = true
+        message('Reference removed')
+      })
+      remove.hidden = true
+      function valid() {
+        signal.throwIfAborted()
+        current()
+        if (session !== doc || base !== doc.revision || !content.contains(body)) throw Error('Comparison expired')
+      }
+      const discard = button('Discard', () => { view = 'Controls'; render(doc); message('Kept the original paint') })
+      const apply = button('Apply', () => {
+        valid()
+        return change({ scope: 'shared', target, replacement: chosen }, 'Controls')
+      })
+      apply.disabled = true
+      const unlock = button('Clear lock', () => {
+        locks.delete(doc)
+        cards.replaceChildren()
+        showPanel()
+      })
+      function showPanel() {
+        const canvas = selectRegion(frame, region => {
+          if (pending || chosen) return
+          locks.set(doc, region)
+          cards.replaceChildren()
+          showPanel()
+        })
+        if (lock()) canvas.getContext('2d')!.drawImage(panelImage(frame, lock()),0,0)
+        canvas.style.width = '42%'
+        unlock.hidden = !lock()
+        caption.textContent = lock() ? 'Trim + box locked' : 'Drag to lock a region'
+        panel.replaceChildren(canvas, caption, unlock)
+      }
+      file.onchange = async () => {
+        reference.hidden = true
+        const image = file.files?.[0]
+        remove.hidden = !image
+        if (!image) return
+        try {
+          if (image.size > 4 << 20) throw Error('Choose an image under 4 MiB')
+          const bitmap = await createImageBitmap(image)
+          const canvas = element('canvas')
+          const scale = Math.min(1, 512/Math.max(bitmap.width,bitmap.height))
+          canvas.width = Math.max(1, Math.round(bitmap.width*scale))
+          canvas.height = Math.max(1, Math.round(bitmap.height*scale))
+          canvas.getContext('2d')!.drawImage(bitmap,0,0,canvas.width,canvas.height)
+          bitmap.close()
+          if (file.files?.[0] !== image) return
+          reference.src = canvas.toDataURL()
+          reference.hidden = false
+        } catch (e) { if (!signal.aborted) fail(e) }
+      }
+      const ask = button('Compare looks', async () => {
+        valid()
+        const conversation = ctx.conversation
+        const { bridgeUrl, secret } = ctx.transport
+        if (!conversation || !bridgeUrl || !secret) throw Error('Select a connected Studio thread first.')
+        if (!brief.value.trim()) throw Error('Describe the finish first.')
+        if (file.files?.length && reference.hidden) throw Error('Wait for a valid reference image.')
+        pending = true
+        ask.disabled = apply.disabled = file.disabled = remove.disabled = unlock.disabled = brief.disabled = true
+        panel.inert = true
+        cards.replaceChildren()
+        message('Waiting for ' + conversation.title)
+        // The cached editor may be offscreen while the creator watches Threads.
+        const watch = setInterval(() => {
+          if (signal.aborted) return
+          try {
+            valid()
+            if (conversation.threadId !== ctx.conversation?.threadId ||
+                conversation.environmentId !== ctx.conversation?.environmentId) throw Error('Conversation changed')
+          } catch {
+            controller.abort()
+            view = 'Controls'
+            render(doc)
+            message('Comparison cancelled · Select the surface and conversation again')
+          }
+        }, 200)
+        try {
+          const response = await fetch(bridgeUrl + '/studio/api/shader/compare', {
+            method: 'POST', signal,
+            headers: { 'X-Studio-Secret': secret, 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              ...conversation, sessionId: ctx.sessionId, source: branch.source, layer: target.layer,
+              brief: brief.value + '\n' + describeLock(frame, lock()),
+              files: reference.hidden ? [] : [{ name: 'reference.png', type: 'image', mimeType: 'image/png', dataBase64: reference.src }],
+            }),
+          })
+          const result = await response.json()
+          valid()
+          if (!response.ok) throw Error(result.error)
+          const parent = branch.source === source ? frame : await renderPanel(device(), branch, mesh, signal)
+          const pair = element('div', 'st-variations')
+          let first: Frame | undefined
+          for (const [index, replacement] of result.answers.entries()) {
+            const draft = doc.draft(base, { scope: 'shared', target, replacement })
+            const image = await renderPanel(device(), draft.after, mesh, signal)
+            valid()
+            const pixels = checkPanel(parent, image, lock())
+            if (first) checkPanel(first, image, lock())
+            else first = image
+            const card = element('div', 'st-list')
+            const choose = button(index ? 'Choose B' : 'Choose A', () => {
+              valid()
+              branch = draft.after
+              chosen = replacement
+              for (const b of pair.querySelectorAll('button')) b.setAttribute('aria-pressed', String(b === choose))
+              apply.disabled = false
+              const preview = panelImage(image, lock())
+              preview.style.width = '42%'
+              panel.replaceChildren(preview, element('span', 'st-muted', 'Selected ' + (index ? 'B' : 'A') + ' · ' + lockLabel()))
+              panel.inert = true
+              ask.textContent = 'Refine'
+              brief.value = ''
+              brief.focus()
+              message('Selected ' + (index ? 'B' : 'A') + ' · Apply or describe a refinement')
+            })
+            card.append(panelImage(image, lock()), choose, element('small', 'st-muted', image.cost),
+              element('small', 'st-muted', pixels.toLocaleString() + ' pixels changed'))
+            pair.append(card)
+          }
+          // The previous choice is the parent of these two alternatives.
+          // Require an explicit choice from the new pair before applying.
+          chosen = ''
+          ask.textContent = 'Compare again'
+          cards.append(pair, element('div', 'st-muted', result.explanation))
+          root.scrollIntoView({ block: 'start' })
+          message('Matched light and camera · ' + lockLabel())
+        } catch (error) {
+          if (!signal.aborted) fail(error)
+        } finally {
+          clearInterval(watch)
+          pending = false
+          ask.disabled = file.disabled = remove.disabled = unlock.disabled = brief.disabled = false
+          apply.disabled = !chosen
+          panel.inert = branch.source !== source
+        }
+      })
+      ask.disabled = true
+      const attachment = row(reference, file, remove)
+      attachment.classList.add('st-reference')
+      body.append(panel, attachment, brief,
+        row(ask, apply, discard), cards)
+      message('Preparing the paint panel…')
+      void renderPanel(device(), doc.current, mesh, signal).then(image => {
+        valid()
+        frame = image
+        showPanel()
+        ask.disabled = false
+        message(ctx.conversation ? 'Send to ' + ctx.conversation.title : 'Select a Studio thread for proposals')
+      }).catch(e => { if (!signal.aborted) fail(e) })
     } else {
       const field = element('textarea', 'st-textarea', slice(layer.span))
       field.rows = 10

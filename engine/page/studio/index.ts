@@ -111,6 +111,7 @@ export async function bootStudio(opts: {
     engine,
     canvas,
     transport,
+    get conversation() { return ui?.conversation },
     get sessionId() { return bridge.sessionId },
     headless,
     get control() { return bridge.control },

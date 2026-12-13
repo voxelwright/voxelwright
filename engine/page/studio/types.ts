@@ -239,6 +239,7 @@ export interface StudioCtx {
   readonly engine: StudioEngineHandle
   readonly canvas: HTMLCanvasElement
   readonly transport: T3Transport
+  readonly conversation?: { threadId: string; title: string; environmentId: string }
   readonly sessionId: string
   readonly headless: boolean
   readonly control: StudioControlState

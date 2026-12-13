@@ -71,7 +71,7 @@ export const RULES = [
   [/^engine\/landing\//, 'the landing', ['types']],
   [/^engine\/studio\//, 'the in-game T3 Studio Bridge & Game-Use MCP server', ['studio', 'shader-studio', 'build-server-regressions', 'asset-workbench', 'buffer-qa']],
   [/^engine\/(podium\/|page\/podium(-ui)?\.ts$)/, 'the hosted Car Podium (voxels.world/studio)', ['types', 'podium']],
-  [/^engine\/page\/workbench-(shader|material)\.ts$/, 'live shader editor and mesh preview', ['types', 'shader-editor', 'shader-preview']],
+  [/^engine\/page\/(workbench-(shader|material)|shader-comparison)\.ts$/, 'live shader editor and mesh preview', ['types', 'shader-editor', 'shader-preview']],
   [/^engine\/page\/workbench(-vehicle|-camera)?\.ts$/, 'generalized Asset Workbench & vehicle adapter', ['types', 'asset-workbench', 'studio', 'workbench-determinism']],
   [/^engine\/runtime\//, 'the standalone App/Input/Pause HSM, SimClock, PlaceManifest and createEngine runtime (#1493, #1506, #1508)', ['types', 'runtime-hsm-clock', 'place-manifest', 'create-engine', 'place-boot', 'app-shell', 'input-stack', 'second-place', ...REALM]],
   [/^engine\/(render|build)\//, 'the Layer-1 engine rendering and standalone bundling surfaces (#1508)', ['types']],

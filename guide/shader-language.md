@@ -279,6 +279,17 @@ Open the local Asset Workbench with a mesh pack in its `husk` directory and `?st
 
 Run `SHADER_FRAMES=/tmp/coat node engine/test/shader-editor.mjs` for the interactive drawer at 1280 × 800 and 1600 × 1000. The check uses the local Studio Bridge and a synthetic mesh, with temporal jitter off for exact fragment comparisons.
 
+## Compare paint variations
+
+Select an existing agent conversation in **Threads** on the same local Bridge. In **Tools**, choose **Let Agent Drive** if you want to grant the agent control of the session. Taking control back cancels an outstanding proposal. Manual editing and saved materials still work offline.
+
+1. In Shader Studio, select the body and **Paint tint → Compare**. The curved panel shows the current shader and instance controls under a fixed light. Its camera stays still and the panel has no animation.
+2. Drag a box across the centre to protect those samples. Trim is always protected. Optionally choose a synthetic PNG or JPEG up to 4 MiB. Choose **Remove** to continue without it. **Compare looks** sends the selected shader and brief to the current thread with a PNG copy of the reference at up to 512 pixels on its longest side.
+3. Try “Fade to teal at grazing angles. Keep the centre.” Each proposal replaces only the selected layer’s albedo expression. The editor checks the trim and box against the previous panel’s linear output before lighting. It rejects a changed protected pixel or two visually identical results. The box protects samples on the panel. It does not paint a spatial mask onto the mesh.
+4. Choose A or B. Try “Halve the edge intensity” and **Refine**. Both new options start from the chosen source. **Apply** previews your final choice on the mesh and records the whole refinement as one undo step. **Discard** leaves the mesh unchanged. **Save** and **Reopen** restore accepted edits offline. The box stays with the open document until cleared or reopened.
+
+Each card reports module and pipeline build time separately from the median of three warm 896 × 512 panel draws. GPU time uses timestamp queries when available. Wall time includes queue waiting. Pixel counts cover displayed colours that differ by more than two byte levels in any channel.
+
 ## Ask a Studio agent for a shader
 
 A trusted local Studio host can offer one selected material to an existing conversation with the `voxelwright-game` MCP tools. The host and the agent must use the same Bridge. Start with its `createStudioBridge` return value, the selected session's `control`, a material library and a checked standalone surface template such as `loadExampleShader('wetSurface')`.

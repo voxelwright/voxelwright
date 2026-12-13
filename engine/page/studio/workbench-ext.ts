@@ -462,7 +462,7 @@ export function makeAssetWorkbenchExtension(): StudioExtension {
           }
           const host = el('div', 'st-ext-box')
           container.append(host)
-          void wb.shaderEditor().then(editor => {
+          void wb.shaderEditor(ctx).then(editor => {
             shader ??= editor
             if (host.isConnected) host.append(shader)
           }).catch(error => { host.textContent = String(error) })

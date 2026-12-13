@@ -17,6 +17,7 @@ import { h, renderReviewView, renderThreadsView, type StudioActions, type Studio
 import { renderLabView, renderOpsView, renderPrIssuesView, renderToolsView } from './views-ops.ts'
 
 export interface StudioUIHandle {
+  readonly conversation: StudioCtx['conversation']
   readonly open: boolean
   show(open: boolean): void
   toggle(): void
@@ -142,6 +143,13 @@ const STUDIO_CSS = /* css */ `
 [data-panel="studio"] .st-shader .st-btn:disabled { opacity: .5; cursor: default; }
 [data-panel="studio"] .st-shader .st-btn.primary { background: #ff4f24; color: #160c08; border-color: #ff734e; }
 [data-panel="studio"] .st-shader .st-textarea { font: 13px/1.45 ui-monospace, monospace; resize: vertical; }
+[data-panel="studio"] .st-shader:has(.st-compare) .st-list { gap: 6px; }
+[data-panel="studio"] .st-reference input { flex: 1; }
+[data-panel="studio"] .st-reference img { max-width: 25%; object-fit: contain; }
+[data-panel="studio"] .st-shader input::file-selector-button { background: #232d40; color: #e6edf7; border: 1px solid #37445a; padding: 6px 10px; border-radius: 4px; margin-right: 8px; }
+[data-panel="studio"] .st-shader canvas { position: static; height: auto; touch-action: pan-y; }
+[data-panel="studio"] .st-variations { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 10px; }
+[data-panel="studio"] .st-variations [aria-pressed=true] { border-color: #ff4f24; color: #ff835e; }
 [data-panel="studio"] .st-shader summary { cursor: pointer; }
 [data-panel="studio"] .st-shader .st-shader-control { display: grid; grid-template-columns: 100px 1fr 62px auto; }
 [data-panel="studio"] .st-shader input { min-width: 0; accent-color: #ff4f24; }
@@ -653,6 +661,11 @@ export function createStudioUI(opts: {
 
   return {
     get open() { return state.open },
+    get conversation() {
+      const thread = state.threads.find(t => t.id === state.selectedThreadId)
+      if (thread && state.activeEnvironmentId) return { threadId: thread.id, title: thread.title || thread.id, environmentId: state.activeEnvironmentId }
+      return undefined
+    },
     show: setOpen,
     toggle: () => setOpen(!state.open),
     openComposerWithDraft(draft, immediateLaunch = false) {

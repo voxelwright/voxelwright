@@ -92,7 +92,7 @@ node sf/build.mjs --fast --reuse dist-sf --out /tmp/sf-qa
 
 ## Asset Workbench (`?stage=workbench`)
 
-With a local mesh car visible, open **IDE Lab → Shader Studio** to [edit body paint](/shader-language#edit-body-paint-in-shader-studio), inspect a pixel and compare a guarded layer with its bypass.
+With a local mesh car visible, open **IDE Lab → Shader Studio** to [edit body paint](/shader-language#edit-body-paint-in-shader-studio), inspect a pixel and compare a guarded layer with its bypass. Use [Compare](/shader-language#compare-paint-variations) to send a synthetic reference to a selected thread, protect a region and refine one of two rendered finishes.
 
 The generalized **Asset Workbench** (`engine/page/workbench.ts`, `engine/page/workbench-lights.ts`, `engine/page/tube-lights.ts`, `engine/page/studio/workbench-ext.ts`, plus the `vehicle` specialization in `engine/page/workbench-vehicle.ts`) speeds up sculpting, surfacing, and reflection verification on fine-voxel / smooth / detail-atlas assets:
 
