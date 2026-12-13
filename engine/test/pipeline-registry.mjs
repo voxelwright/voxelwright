@@ -168,6 +168,14 @@ test('tickIdlePrewarm drains at most 1 idle task per 200 ms only when frameMs < 
   ], { activeTier: 'med' })
   assert.equal(added, 2, 'only idle tasks within activeTier are enqueued')
 
+  // Before loader dismiss: must never drain or fire onDrained.
+  let preDismissDrained = 0
+  assert.equal(tickIdlePrewarm(dev, { nowMs: 1000, frameMs: 4.0, startDelayMs: 0, onDrained: () => { preDismissDrained++ } }), false)
+  assert.equal(preDismissDrained, 0, 'onDrained must never fire while loader is still up')
+  assert.equal(executed.length, 0)
+
+  markLoaderDismissed(dev)
+
   // Heavy frame (>= 10 ms): must not compile.
   assert.equal(tickIdlePrewarm(dev, { nowMs: 1000, frameMs: 12.5, startDelayMs: 0 }), false)
   assert.equal(tickIdlePrewarm(dev, { nowMs: 1000, frameMs: 10.0, startDelayMs: 0 }), false)
@@ -290,6 +298,13 @@ test('tickIdlePrewarm drains at simulated 60 Hz CPU work (< 10 ms), calls onDrai
     { id: 'idle-min', warmPhase: 'idle', minTier: 'min', run: () => { executed.push('min') } },
   ], { activeTier: 'high' })
   setPipelineRegistryTier(dev, 'min')
+
+  // Must not drain or fire onDrained while loader is still up.
+  assert.equal(tickIdlePrewarm(dev, { nowMs: 20_000, frameMs: 4.2, startDelayMs: 0, onDrained: () => { drainedCount++ } }), false)
+  assert.equal(drainedCount, 0)
+  assert.equal(executed.length, 0)
+
+  markLoaderDismissed(dev)
 
   // Simulate 60 Hz display ticks (16.67 ms apart) with 4.2 ms CPU work time (< 10 ms).
   let now = 20_000

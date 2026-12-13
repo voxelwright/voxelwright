@@ -728,7 +728,7 @@ function buildRenderStackPlugin(): EnginePlugin<GameServices> {
       isResetInProgress: () => worldUi.resetInProgress,
       getResetWarmFrames: () => worldUi.resetWarmFrames,
       decResetWarmFrames: () => worldUi.decResetWarmFrames(),
-      onIdlePrewarmDrained: () => { gpuSvc.pipelines?.markShadersReady() },
+      onIdlePrewarmDrained: () => { if (!LOCAL && gpuSvc.pipelines?.loaderDismissed) gpuSvc.pipelines.markShadersReady() },
       getTicking: () => sim.ticking,
       getTickSentAt: () => sim.tickSentAt,
       setTickSentAt: (at) => { sim.tickSentAt = at },

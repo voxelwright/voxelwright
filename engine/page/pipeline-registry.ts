@@ -579,6 +579,7 @@ export function tickIdlePrewarm(
   const maxFrameMs = opts.maxFrameMs ?? DEFAULT_IDLE_MAX_FRAME_MS
   const startDelayMs = opts.startDelayMs ?? DEFAULT_IDLE_START_DELAY_MS
 
+  if (!st.loaderDismissed) return false
   if (!Number.isFinite(opts.frameMs) || opts.frameMs >= maxFrameMs) return false
   if (st.loaderDismissedAtMs !== null && startDelayMs > 0 && opts.nowMs - st.loaderDismissedAtMs < startDelayMs) {
     return false
