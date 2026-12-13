@@ -59,8 +59,11 @@ Scrapes and cut rims expose pigment, grey primer and scratched steel. The hero h
 - **Track C (`#1567`, gated on `#1543` and `#1563`):** Per-object velocity-buffer motion blur (environment/wheels streak while player car stays crisp), >160 km/h airflow condensation vortices, subtle boost chromatic fringe, anamorphic headlight/taillight streaks, stretched wet-road light ribbons, taillight-lit volumetric drift smoke, Mach-diamond nitrous/shift flames, rain tire rooster-tails, and post-v1 asphalt-conforming dynamic braking-zone ribbons + volumetric checkpoint light gates.
 
 ### 6. Player characters & NPCs (`#1097`)
-- **Already on `main`:** `engine/page/characters.ts` (skinned mesh crowds with world lighting, GI probes, skeletal TAA velocity).
-- **Track C (`#1565`, authored via `.vxshader` after `#1538`, `#1542`):** Fast 1D-LUT pre-integrated skin SSS, anisotropic hair highlights, wet cornea catchlight + upper-eyelid shadow, Charlie BRDF cloth fuzz/sheen + procedural micro-weave, per-NPC shader dye/wear palette variation (zero extra texture VRAM), rain-soaked fabric darkening + lower-leg grime masked dry under umbrellas/awnings/cars, distance crowd shader LOD, and GPU compute crowd skinning.
+The player and pedestrians stay skeletal at every distance. The [character surfaces](/shader-language#character-surfaces) soften light across skin, pick out strands and eyes and add cloth sheen, weave, wear and rain. These use the existing light probes, glass attenuation and current and previous poses for temporal antialiasing.
+
+Close detail fades out from 18 to 25 m. Phones and minimum quality skip the weave and finish that fade at 12 m. From 38 to 50 m a simpler diffuse response replaces the full specular model on painted crowds. The material transitions are independent of mesh and animation LOD.
+
+Vertex skinning is the default. On desktop, `?charCompute=1` batches 32 or more bodies by mesh before drawing. The colour and temporal passes reuse the skinned vertices. Small crowds, minimum quality and batches exceeding the 32 MiB cache budget use the vertex path.
 
 ### 7. Atmosphere, coastal weather & "spacious air"
 - **Already on `main`:** `engine/page/froxel-fog.ts` (`#165` marine fog + local light cones), `engine/page/volumetric-clouds.ts` (`#165` quarter-res 3D cumulus/stratus), `engine/page/water.ts` (Beer-Lambert absorption, shoreline foam, GGX sun glints), and `engine/page/ambient-air.ts` (`#1558` camera-wrapped toroidal GPU ambient-life volumes: f64-wrapped toroidal boxes with zero per-frame CPU particle updates and 1 indexed draw call per active class — `SUNLIT` shadow-map-sampled sunlit dust/pollen motes culled in deep shadow, night-only orbital streetlamp moths anchored to active `LocalLights` streetlamps, pure vertex-shader 2-triangle flapping park butterflies/alley gnats and high-altitude coastal seagulls, and wind/weather-driven tumbling leaves, blossom petals, and sparse manhole steam wisps; depth-tested against unified reversed-Z `to.depth`, writing continuous `r8unorm` weights into `taa-reactive` inside the merged post-overlay pass at < 0.1 ms GPU cost on Desktop High, smoothly scaled down on Medium/Min/Phone).
@@ -71,11 +74,10 @@ Scrapes and cut rims expose pigment, grey primer and scratched steel. The hero h
 
 ### 9. GPU compute world simulations
 - **Already on `main`:** GPU Hi-Z culling with shared-memory Single-Pass Downsampler (`engine/page/hiz-cull.ts`, `#1557` 3-dispatch SPD with exact bit-for-bit parity across all 10 mips), 64-bin compute HDR log-luminance auto-exposure & shared-memory 4-mip Bloom SPD (`engine/page/glow.ts`, `#1557`), screen-space micro contact shadows (`engine/page/gtao.ts` unified `createContactShadowPass` over refined reversed-Z scene + overlay depth `to.depth`, disabled on Mobile/Low presets, `?contact=0/1`, `#1557`, verified by `node engine/test/visual-v1-core.mjs`), GPU compute particles (`engine/page/gpu-particles.ts`), brickmap GPU destruction spike (`#1498`), and Rust/Wasm 32–64 ray voxel acoustics (`engine/page/sound/acoustics.ts`).
-- **Track C (`#1560`, `#1561`, `#1563`, `#1565`, `#1568`):**
+- **Track C (`#1560`, `#1561`, `#1563`, `#1568`):**
   - **Incremental brickmap crevice AO/bent normals & one-shot on-stream weathering (`#1560`).**
   - **3D wind/shockwave field + ray-warped swaying soft voxel trees** (warping ray samples inside foliage bricks at sub-millimetre precision with leaf translucency, dappled cluster normals, and canopy leaf-shedding — soft, living trees with 100% voxel destruction) + **GPU spring-mass overhead trolley wires/awnings/banners** extending `engine/page/catenary-wires.ts` and `engine/page/grass.ts` (`#1561`).
   - **2D downhill rain runoff & sun/shadow drying (`#1563`).**
-  - **GPU crowd skinning (`#1565`).**
   - **2D shallow-water puddle/bay wakes, depth/voxel-colliding GPU visual debris shards, GPU 3D buoyant smoke/fire advection** (upgrading `engine/page/smoke-grid.ts`), and **120 fps GPU SDF sculpting** upgrading `engine/page/sdf-sculpt.ts` (`#1568`). *(A GPU compute acoustics port stays deferred until `brickmap-v1` supersedes the CPU world tree.)*
 
 ## Wave schedule & integration with Track B (`#1532`)
