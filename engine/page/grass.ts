@@ -18,6 +18,7 @@ import { DEPTH, FAR, NEAR, shader, viewProjection, type Target } from '../probe/
 import { GLOBALS, GLOBALS_BYTES, SUNLIT, VELOCITY_FORMAT, type Marcher, type OverlayTemporal, type View } from './march.ts'
 import { STYLE_C } from './style.ts'
 import { WIND_SAMPLE_UNIFORM_BYTES, WIND_SAMPLE_WGSL, windFieldBindings, type WindFieldPass } from './wind-field.ts'
+import { createRenderPipelineAsync } from './pipeline-registry.ts'
 
 export const PATCH_TEXELS = 128
 export const CELLS_PER_TEXEL = 5 // 0.5 m per texel
@@ -784,7 +785,7 @@ export async function createGrass(device: GPUDevice, format: GPUTextureFormat, m
   const pipeLayout = device.createPipelineLayout({ bindGroupLayouts: [ownLayout, sunLayout] })
 
   const makePipe = (label: string, module: GPUShaderModule, writeVel = false) =>
-    device.createRenderPipelineAsync({
+    createRenderPipelineAsync(device, {
       label,
       layout: pipeLayout,
       vertex: {
@@ -802,7 +803,7 @@ export async function createGrass(device: GPUDevice, format: GPUTextureFormat, m
       },
       primitive: { topology: 'triangle-list', cullMode: 'none' },
       depthStencil: { format: DEPTH, depthWriteEnabled: true, depthCompare: 'greater' },
-    })
+    }, { warmPhase: 'first5m', minTier: 'med' })
 
   const [bladePipe, bladePipeVel, stemPipe, stemPipeVel, headPipe, headPipeVel] = await Promise.all([
     makePipe('grass-blades', bladeMod, false),

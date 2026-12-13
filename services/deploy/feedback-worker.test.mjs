@@ -978,3 +978,33 @@ test('context_json gives up the previous-crash summary before it gives up every 
   }
   assert.ok(dropped > 0, 'the sweep reaches the edge where the summary no longer fits')
 })
+
+test('context_json preserves structured latePipelineCompiles telemetry for F8/D1 reports (#1610)', () => {
+  const spatial = { build: 'city-4@abc1234', release_sha: 'r', tile: '0/1_1', street: 'Market St', lat: 37.78, lon: -122.41 }
+  const meta = {
+    version: 1,
+    sessionId: 's-late-pipe',
+    meta: {
+      latePipelineCompiles: [
+        {
+          label: 'march night',
+          shaderId: 'march-shade',
+          overrideMask: 'FAST_SHADE=0,NIGHT=1',
+          compileMs: 14.25,
+          elapsedSec: 4.5,
+          mode: 'play',
+        },
+      ],
+    },
+  }
+  const parsed = JSON.parse(buildBoundedContextJson(meta, spatial, []))
+  assert.equal(parsed.client.latePipelineCompileCount, 1)
+  assert.deepEqual(parsed.client.latePipelineCompiles, [{
+    label: 'march night',
+    shaderId: 'march-shade',
+    overrideMask: 'FAST_SHADE=0,NIGHT=1',
+    compileMs: 14.25,
+    elapsedSec: 4.5,
+    mode: 'play',
+  }])
+})

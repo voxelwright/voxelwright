@@ -25,6 +25,7 @@
 //     Provides `sampleVolumetricClouds(uv)` and `compositeVolumetricClouds(sky, uv)` for linear
 //     HDR compositing behind terrain / over sky (`sky = sky * cloud.a + cloud.rgb`).
 import { shader, type V3 } from '../probe/gpu.ts'
+import { createComputePipelineAsync, createRenderPipelineAsync } from './pipeline-registry.ts'
 
 /** Dimensions of the precomputed tileable cloud noise LUTs. */
 export const CLOUD_LUT_DIMS = {
@@ -1616,41 +1617,41 @@ export async function createVolumetricClouds(
 
   const tracePl = device.createPipelineLayout({ bindGroupLayouts: [traceBgl] })
   const [genShapePipe, genDetailPipe, genWeatherPipe, tracePipe, disoccTracePipe, disoccArgsPipe, reprojectPipe] = await Promise.all([
-    device.createComputePipelineAsync({
+    createComputePipelineAsync(device, {
       label: 'vol-clouds-gen-shape',
       layout: device.createPipelineLayout({ bindGroupLayouts: [genShapeBgl] }),
       compute: { module: genShapeMod, entryPoint: 'cs_gen_shape' },
-    }),
-    device.createComputePipelineAsync({
+    }, { warmPhase: 'first5m', minTier: 'med' }),
+    createComputePipelineAsync(device, {
       label: 'vol-clouds-gen-detail',
       layout: device.createPipelineLayout({ bindGroupLayouts: [genDetailBgl] }),
       compute: { module: genDetailMod, entryPoint: 'cs_gen_detail' },
-    }),
-    device.createComputePipelineAsync({
+    }, { warmPhase: 'first5m', minTier: 'med' }),
+    createComputePipelineAsync(device, {
       label: 'vol-clouds-gen-weather',
       layout: device.createPipelineLayout({ bindGroupLayouts: [genWeatherBgl] }),
       compute: { module: genWeatherMod, entryPoint: 'cs_gen_weather' },
-    }),
-    device.createComputePipelineAsync({
+    }, { warmPhase: 'first5m', minTier: 'med' }),
+    createComputePipelineAsync(device, {
       label: 'vol-clouds-trace',
       layout: tracePl,
       compute: { module: traceMod, entryPoint: 'cs_trace_clouds' },
-    }),
-    device.createComputePipelineAsync({
+    }, { warmPhase: 'first5m', minTier: 'med' }),
+    createComputePipelineAsync(device, {
       label: 'vol-clouds-trace-disocc',
       layout: tracePl,
       compute: { module: traceMod, entryPoint: 'cs_trace_disocc' },
-    }),
-    device.createComputePipelineAsync({
+    }, { warmPhase: 'first5m', minTier: 'med' }),
+    createComputePipelineAsync(device, {
       label: 'vol-clouds-disocc-args',
       layout: device.createPipelineLayout({ bindGroupLayouts: [disoccArgsBgl] }),
       compute: { module: disoccArgsMod, entryPoint: 'cs_disocc_args' },
-    }),
-    device.createComputePipelineAsync({
+    }, { warmPhase: 'first5m', minTier: 'med' }),
+    createComputePipelineAsync(device, {
       label: 'vol-clouds-reproject',
       layout: device.createPipelineLayout({ bindGroupLayouts: [reprojectBgl] }),
       compute: { module: reprojectMod, entryPoint: 'cs_reproject_clouds' },
-    }),
+    }, { warmPhase: 'first5m', minTier: 'med' }),
   ])
 
   // Persistent precomputed LUT textures (generated ONCE at init).
@@ -1856,9 +1857,9 @@ export async function createVolumetricClouds(
       { binding: 1, resource: { buffer: disoccIndirectBuf } },
     ],
   })
-  const macroPipe = await device.createComputePipelineAsync({
+  const macroPipe = await createComputePipelineAsync(device, {
     layout: 'auto', compute: { module: macroMod, entryPoint: 'cs_cloud_occupancy' },
-  })
+  }, { warmPhase: 'first5m', minTier: 'med' })
   const cloudShadowBgl = device.createBindGroupLayout({
     label: 'vol-clouds-shadow-bgl',
     entries: [
@@ -1868,11 +1869,11 @@ export async function createVolumetricClouds(
       { binding: 3, visibility: GPUShaderStage.COMPUTE, storageTexture: { access: 'write-only', format: 'rgba16float' } },
     ],
   })
-  const cloudShadowPipe = await device.createComputePipelineAsync({
+  const cloudShadowPipe = await createComputePipelineAsync(device, {
     label: 'vol-clouds-shadow',
     layout: device.createPipelineLayout({ bindGroupLayouts: [cloudShadowBgl] }),
     compute: { module: cloudShadowMod, entryPoint: 'cs_cloud_shadow' },
-  })
+  }, { warmPhase: 'first5m', minTier: 'med' })
   const cloudShadowBindGroup = device.createBindGroup({
     label: 'vol-clouds-shadow-bg',
     layout: cloudShadowBgl,
@@ -2066,7 +2067,7 @@ export async function createVolumetricClouds(
     if (pipe) return pipe
     if (!compSkyPending.has(format)) {
       compSkyPending.add(format)
-      void device.createRenderPipelineAsync({
+      void createRenderPipelineAsync(device, {
         label: `vol-clouds-comp-sky-${format}`,
         layout: compSkyPl,
         vertex: { module: compSkyMod, entryPoint: 'vs' },
@@ -2082,7 +2083,7 @@ export async function createVolumetricClouds(
           }],
         },
         primitive: { topology: 'triangle-list' },
-      }).then(
+      }, { warmPhase: 'first5m', minTier: 'med' }).then(
         (built) => { if (!destroyed) compSkyPipelines.set(format, built) },
         (e) => { compSkyPending.delete(format); console.error(`vol-clouds-comp-sky-${format} failed`, e) },
       )

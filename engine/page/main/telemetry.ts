@@ -11,6 +11,7 @@ import { fineCoreStatus } from '../fine-core.ts'
 import type { First } from '../first.ts'
 import type { Fog } from '../fog.ts'
 import type { GpuPassBreakdown } from '../gpu-frame-cost.ts'
+import { getLatePipelineCompiles, getPipelineRegistrySnapshot, onLatePipelineCompile } from '../pipeline-registry.ts'
 import type { Hud } from '../hud.ts'
 import type { Input } from '../input.ts'
 import type { car as carFn, fineCar as fineCarFn, Living, Thing } from '../living.ts'
@@ -132,6 +133,7 @@ export interface TelemetryDeps {
   getLosses: () => TelemetryLosses
   getFrameState: () => TelemetryFrameState
   getGpuPassMs?: () => GpuPassBreakdown
+  getDevice?: () => GPUDevice
   getMoverState: () => TelemetryMoverState
   ensureBodyCount: (min: number) => void
   onTelemetryReady?: (recorder: Recorder, feedback: FeedbackUi) => void
@@ -144,6 +146,7 @@ export interface TelemetrySystem {
   readonly feedback: FeedbackUi | null
   readonly ready: Promise<void>
   ensureTelemetry(): Promise<void>
+  rebindDevice(nextDevice: GPUDevice): void
   loadScenarios(): Promise<ScenariosApi>
 }
 
@@ -156,10 +159,30 @@ export function createTelemetrySystem(deps: TelemetryDeps): TelemetrySystem {
     reset, force, sparks, loose, firstStill, isMenuPaused,
   } = deps
 
+  const activeDevice = (): GPUDevice => deps.getDevice?.() ?? gpu.device
   const enginePacing = (): EnginePacingFacts => deps.compat.target as EnginePacingFacts
   let telemetry: Recorder | null = null
   let feedback: FeedbackUi | null = null
   let telemetryPromise: Promise<void> | null = null
+  let unsubscribeLate: (() => void) | null = null
+  const emitLate = (ev: ReturnType<typeof getLatePipelineCompiles>[number]) => {
+    telemetry?.event('latePipelineCompile', {
+      label: ev.label,
+      shaderId: ev.shaderId,
+      overrideMask: ev.overrideMask,
+      compileMs: ev.compileMs,
+      elapsedSec: ev.elapsedSec,
+      mode: ev.mode,
+      warmPhase: ev.warmPhase,
+      kind: ev.kind,
+      sync: ev.sync,
+    })
+  }
+  const bindLateListener = (dev: GPUDevice) => {
+    unsubscribeLate?.()
+    for (const prev of getLatePipelineCompiles(dev)) emitLate(prev)
+    unsubscribeLate = onLatePipelineCompile(dev, emitLate)
+  }
 
   const ensureTelemetry = (): Promise<void> => (telemetryPromise ??= Promise.all([import('../recorder.ts'), import('../feedback.ts')]).then(([{ createRecorder }, { feedbackUi }]) => {
     telemetry = createRecorder({
@@ -227,6 +250,8 @@ export function createTelemetrySystem(deps: TelemetryDeps): TelemetrySystem {
       governor: () => enginePacing()?.governor ?? null,
       resolution: () => enginePacing()?.graphics?.resolution ?? null,
       gpuPassMs: () => deps.getGpuPassMs?.() ?? null,
+      latePipelineCompiles: () => getLatePipelineCompiles(activeDevice()),
+      latePipelineCompileCount: () => getPipelineRegistrySnapshot(activeDevice()).latePipelineCompiles,
       clock: () => folkClock.now(),
       groundAt: (x, z) => core.ground_at(x, z),
       tunnelY: (x, z) => core.bay_tunnel_y?.(Math.round(x), Math.round(z)) ?? -1_000_000_000,
@@ -290,6 +315,7 @@ export function createTelemetrySystem(deps: TelemetryDeps): TelemetrySystem {
       feedbackEndpoint: query.get('telemetry') === '0' ? null : (typeof location !== 'undefined' && (location.protocol === 'http:' || location.protocol === 'https:') ? '/api/feedback' : null),
     })
     feedback = feedbackUi({ hud: over, input: controls, recorder: telemetry })
+    bindLateListener(activeDevice())
     deps.onTelemetryReady?.(telemetry, feedback)
   }).catch((e: unknown) => { telemetryPromise = null; console.warn('telemetry init failed:', e) }))
 
@@ -320,6 +346,8 @@ export function createTelemetrySystem(deps: TelemetryDeps): TelemetrySystem {
     wheels: carWheels,
     smoothing: () => smoothing.size,
     gpuLedger: () => gpu.ledger.snapshot(),
+    pipelineRegistry: () => getPipelineRegistrySnapshot(activeDevice()),
+    latePipelineCompiles: () => getLatePipelineCompiles(activeDevice()),
     coreMem: () => {
       const inner = deps.getInner()
       return typeof inner.core_mem_stat === 'function'
@@ -394,6 +422,9 @@ export function createTelemetrySystem(deps: TelemetryDeps): TelemetrySystem {
     get feedback() { return feedback },
     ready,
     ensureTelemetry,
+    rebindDevice(nextDevice: GPUDevice) {
+      if (telemetry) bindLateListener(nextDevice)
+    },
     loadScenarios,
   }
 }

@@ -6,6 +6,7 @@
 
 import { DEPTH, offscreen, type Gpu, type Offscreen } from '../probe/gpu.ts'
 import type { OverlayTemporal, View } from './march.ts'
+import { createRenderPipeline } from './pipeline-registry.ts'
 
 const NEAR = 1.0
 const FAR = 100000.0
@@ -180,7 +181,7 @@ export function createPodiumReflection(gpu: Gpu, sceneFormat: GPUTextureFormat):
         color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
         alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
       }
-      const makePipe = (vel: boolean) => device.createRenderPipeline({
+      const makePipe = (vel: boolean) => createRenderPipeline(device, {
         label: vel ? 'podium-refl-vel' : 'podium-refl-color',
         layout,
         vertex: { module, entryPoint: 'vs' },
@@ -193,7 +194,7 @@ export function createPodiumReflection(gpu: Gpu, sceneFormat: GPUTextureFormat):
         },
         primitive: { topology: 'triangle-strip', cullMode: 'none' },
         depthStencil: { format: DEPTH, depthWriteEnabled: false, depthCompare: 'greater-equal' },
-      })
+      }, { warmPhase: 'lazy', allowSync: true })
       pipeColor = makePipe(false)
       pipeVel = makePipe(true)
     } catch (err) {

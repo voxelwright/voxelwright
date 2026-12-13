@@ -24,6 +24,7 @@
 
 import { DEPTH, FAR, NEAR, shader } from '../probe/gpu.ts'
 import { REACTIVE_FORMAT } from './taa.ts'
+import { createComputePipelineAsync, createRenderPipelineAsync } from './pipeline-registry.ts'
 
 // ── Shared Types & Constants ────────────────────────────────────────────────
 
@@ -1097,17 +1098,17 @@ export async function createGpuParticles(
   const blend: GPUBlendComponent = { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' }
   const maxBlend: GPUBlendComponent = { srcFactor: 'one', dstFactor: 'one', operation: 'max' }
   const [spawnPipe, stepPipe, renderPipe, renderReactivePipe] = await Promise.all([
-    device.createComputePipelineAsync({
+    createComputePipelineAsync(device, {
       label: 'gpu-particles-spawn',
       layout: computeLayout,
       compute: { module: computeMod, entryPoint: 'cs_spawn' },
-    }),
-    device.createComputePipelineAsync({
+    }, { warmPhase: 'first5m' }),
+    createComputePipelineAsync(device, {
       label: 'gpu-particles-step',
       layout: computeLayout,
       compute: { module: computeMod, entryPoint: 'cs_spawn_and_step' },
-    }),
-    device.createRenderPipelineAsync({
+    }, { warmPhase: 'first5m' }),
+    createRenderPipelineAsync(device, {
       label: 'gpu-particles-render',
       layout: renderLayout,
       vertex: { module: renderMod, entryPoint: 'vs' },
@@ -1120,9 +1121,9 @@ export async function createGpuParticles(
       ...(options.depthAttachmentFormat
         ? { depthStencil: { format: options.depthAttachmentFormat, depthWriteEnabled: false, depthCompare: 'greater' } }
         : {}),
-    }),
+    }, { warmPhase: 'first5m' }),
     options.reactiveTarget
-      ? device.createRenderPipelineAsync({
+      ? createRenderPipelineAsync(device, {
         label: 'gpu-particles-render-reactive',
         layout: renderLayout,
         vertex: { module: renderMod, entryPoint: 'vs' },
@@ -1138,7 +1139,7 @@ export async function createGpuParticles(
         ...(options.depthAttachmentFormat
           ? { depthStencil: { format: options.depthAttachmentFormat, depthWriteEnabled: false, depthCompare: 'greater' } }
           : {}),
-      })
+      }, { warmPhase: 'first5m' })
       : Promise.resolve(null),
   ])
 
@@ -1924,11 +1925,11 @@ export async function createIndirectCuller(
       { binding: 5, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
     ],
   })
-  const pipeline = await device.createComputePipelineAsync({
+  const pipeline = await createComputePipelineAsync(device, {
     label: 'gpu-culler-pipeline',
     layout: device.createPipelineLayout({ label: 'gpu-culler-layout', bindGroupLayouts: [bgl] }),
     compute: { module: mod, entryPoint: 'cs_cull' },
-  })
+  }, { warmPhase: 'first5m' })
 
   const uniformBuffer = device.createBuffer({
     label: 'gpu-culler-uniforms',

@@ -99,7 +99,7 @@ const runUnitChecks = async () => {
       createRenderPipeline: (d) => ({ __id: pipeId++, label: d?.label ?? 'render', getBindGroupLayout: () => ({}) }),
       createRenderPipelineAsync: async (d) => { if (stepGate) await stepGate(); return { __id: pipeId++, label: d?.label ?? 'render', getBindGroupLayout: () => ({}) } },
       createCommandEncoder: () => ({
-        beginRenderPass: () => ({ setViewport() {}, setScissorRect() {}, setPipeline() {}, setBindGroup() {}, draw() {}, end() {} }),
+        beginRenderPass: () => ({ setViewport() {}, setScissorRect() {}, setPipeline() {}, setBindGroup() {}, setVertexBuffer() {}, setIndexBuffer() {}, draw() {}, drawIndexed() {}, end() {} }),
         copyBufferToBuffer() {},
         copyTextureToTexture() {},
         beginComputePass: () => ({ setPipeline() {}, setBindGroup() {}, dispatchWorkgroups() {}, dispatchWorkgroupsIndirect() {}, end() {} }),

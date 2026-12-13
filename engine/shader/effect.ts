@@ -5,6 +5,7 @@ import { shaderBundle } from './bundle.ts'
 import { packParams, wgslNames } from './emit-wgsl.ts'
 import { formatDiagnostic } from './index.ts'
 import { checked, previewPipelineCache } from './preview.ts'
+import { createComputePipelineAsync } from '../page/pipeline-registry.ts'
 
 interface Kernel {
   readonly name: string
@@ -106,9 +107,9 @@ async function build(device: GPUDevice, { code, format, kernels, bytes }: Progra
       { binding: slot.write, visibility, storageTexture: { format } },
     ] }),
   ] }))
-  return Promise.all(kernels.map(k => device.createComputePipelineAsync({
+  return Promise.all(kernels.map(k => createComputePipelineAsync(device, {
     label: k.name, layout, compute: { module, entryPoint: 'kernel_' + k.name },
-  })))
+  }, { warmPhase: 'studio' })))
 }
 
 export function createEffectPreview(device: GPUDevice) {

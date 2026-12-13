@@ -311,6 +311,7 @@ fn fineWord(entry: u32, c: vec3i) -> u32 {
 }
 `,
   REFINE: /* wgsl */ `
+override FINE_TRIES: u32 = 16u;
 struct Fine { t: f32, kind: u32, n: vec3f, leave: f32, out: f32, side: vec3f }
 fn finer(ro: vec3f, rd: vec3f, hit: Hit) -> Fine {
   let lv = g.level[hit.level];
@@ -361,7 +362,7 @@ fn finer(ro: vec3f, rd: vec3f, hit: Hit) -> Fine {
 }
 fn refine(ro: vec3f, rd: vec3f, met: Hit, most: u32, wide: f32, spread: f32, rough: bool, eyed: bool) -> Hit {
   var hit = met;
-  for (var tries = 0u; tries < ${tries}u; tries++) {
+  for (var tries = 0u; tries < FINE_TRIES; tries++) {
     if ((wide + spread * hit.t) * g.level[hit.level].scale >= 1.0) { break; }
     let f = finer(ro, rd, hit);
     if (f.kind != 0u) { hit.t = f.t; hit.kind = f.kind; hit.n = f.n; hit.out = f.out; break; }
@@ -1299,6 +1300,8 @@ fn sashGap(first: u32, second: u32, delta: vec3i) -> f32 {
  */
 export function visCode(world: World, deps: TraceCodeDeps, behind = false): string {
   return /* wgsl */ `
+override GLASS_THROUGH: f32 = 2.0;
+override GLASS_PANES: u32 = 2u;
 ${deps.GLOBALS}
 ${TRACE_PARAMS_WGSL}
 struct Material { colour: vec3f, wander: f32, rough: f32, mirror: f32, glow: f32, metallic: f32 }
@@ -1491,7 +1494,7 @@ fn tracePixel(px: vec2u, storeCoord: vec2i) {
         let polished = (hit.kind & 128u) != 0u && !displayPane(hit.kind);
         var mir1 = sashMirror(hit.kind, rd, n1);
         if (polished) { mir1 = max(mir1, 0.62); }
-        let goes = across >= ${deps.THROUGH} && ${deps.PANES}u > 1u && mir1 < 0.33;
+        let goes = across >= GLASS_THROUGH && GLASS_PANES > 1u && mir1 < 0.33;
         if (goes) {
           let whole = (hit.kind & 64u) != 0u && hit.t * g.pixel * max(g.detail, 2.0) * 2.0 * scale >= 1.0;
           var leave = leaving(g.eye, rd, hit, whole);

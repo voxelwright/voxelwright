@@ -10,6 +10,7 @@
 //   offscreen/dark drones, and zero GPU work when march.screen.up <= 0 || !march.screen.sky.
 import { shader, type Target } from '../probe/gpu.ts'
 import { GLOBALS, type Marcher, type View } from './march.ts'
+import { createRenderPipelineAsync } from './pipeline-registry.ts'
 
 const CODE = /* wgsl */ `
 ${GLOBALS}
@@ -397,46 +398,46 @@ export async function eggSky(device: GPUDevice, format: GPUTextureFormat, march:
     fogPipeline, dronePipeline, fogPortalPipeline, dronePortalPipeline,
     fogVelPipeline, droneVelPipeline, fogPortalVelPipeline, dronePortalVelPipeline,
   ] = await Promise.all([
-    device.createRenderPipelineAsync({
+    createRenderPipelineAsync(device, {
       label: 'egg-sky-fog', layout: pipelineLayout,
       vertex: { module, entryPoint: 'fogVs' },
       fragment: { module, entryPoint: 'fogFs', targets: [{ format, blend }] },
-    }),
-    device.createRenderPipelineAsync({
+    }, { warmPhase: 'idle' }),
+    createRenderPipelineAsync(device, {
       label: 'egg-sky-drones', layout: pipelineLayout,
       vertex: { module, entryPoint: 'droneVs' },
       fragment: { module, entryPoint: 'droneFs', targets: [{ format, blend }] },
-    }),
-    device.createRenderPipelineAsync({
+    }, { warmPhase: 'idle' }),
+    createRenderPipelineAsync(device, {
       label: 'egg-sky-fog-portal', layout: pipelineLayout,
       vertex: { module, entryPoint: 'fogVs' },
       fragment: { module, entryPoint: 'fogPortalFs', targets: [{ format, blend }, { format: 'r8unorm', blend: maskBlend }] },
-    }),
-    device.createRenderPipelineAsync({
+    }, { warmPhase: 'idle' }),
+    createRenderPipelineAsync(device, {
       label: 'egg-sky-drones-portal', layout: pipelineLayout,
       vertex: { module, entryPoint: 'droneVs' },
       fragment: { module, entryPoint: 'dronePortalFs', targets: [{ format, blend }, { format: 'r8unorm', blend: maskBlend }] },
-    }),
-    device.createRenderPipelineAsync({
+    }, { warmPhase: 'idle' }),
+    createRenderPipelineAsync(device, {
       label: 'egg-sky-fog-vel', layout: pipelineLayout,
       vertex: { module, entryPoint: 'fogVs' },
       fragment: { module, entryPoint: 'fogVelFs', targets: [{ format, blend }, { format: 'rg16float', writeMask: 0 }] },
-    }),
-    device.createRenderPipelineAsync({
+    }, { warmPhase: 'idle' }),
+    createRenderPipelineAsync(device, {
       label: 'egg-sky-drones-vel', layout: pipelineLayout,
       vertex: { module, entryPoint: 'droneVs' },
       fragment: { module, entryPoint: 'droneVelFs', targets: [{ format, blend }, { format: 'rg16float' }] },
-    }),
-    device.createRenderPipelineAsync({
+    }, { warmPhase: 'idle' }),
+    createRenderPipelineAsync(device, {
       label: 'egg-sky-fog-portal-vel', layout: pipelineLayout,
       vertex: { module, entryPoint: 'fogVs' },
       fragment: { module, entryPoint: 'fogPortalVelFs', targets: [{ format, blend }, { format: 'r8unorm', blend: maskBlend }, { format: 'rg16float', writeMask: 0 }] },
-    }),
-    device.createRenderPipelineAsync({
+    }, { warmPhase: 'idle' }),
+    createRenderPipelineAsync(device, {
       label: 'egg-sky-drones-portal-vel', layout: pipelineLayout,
       vertex: { module, entryPoint: 'droneVs' },
       fragment: { module, entryPoint: 'dronePortalVelFs', targets: [{ format, blend }, { format: 'r8unorm', blend: maskBlend }, { format: 'rg16float' }] },
-    }),
+    }, { warmPhase: 'idle' }),
   ])
 
   const sampler = device.createSampler({ magFilter: 'linear', minFilter: 'linear' })

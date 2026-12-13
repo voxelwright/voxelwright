@@ -1,3 +1,4 @@
+import { createRenderPipelineAsync } from '../../engine/page/pipeline-registry.ts'
 import { rainMaterial } from '../../kits/weather/material.ts'
 
 // Metres from the courtyard centre, shared by the paving and the Canvas2D
@@ -49,9 +50,10 @@ export async function createPaving(width: number, height: number) {
   ctx.configure({ device, format })
   try {
     const module = device.createShaderModule({ code: pavingShader() })
-    const pipeline = await device.createRenderPipelineAsync({
+    const pipeline = await createRenderPipelineAsync(device, {
+      label: 'sandbox-paving',
       layout: 'auto', vertex: { module }, fragment: { module, targets: [{ format }] },
-    })
+    }, { warmPhase: 'boot' })
     const data = new Float32Array(6)
     const buffer = device.createBuffer({ size: data.byteLength, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
     const group = device.createBindGroup({

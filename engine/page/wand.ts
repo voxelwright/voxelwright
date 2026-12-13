@@ -40,6 +40,7 @@ const CELLS_MOST = 60_000, PART_MOST = 20_000, ACROSS_MOST = 192
 const AREA_LEAST = 4, AREA_MOST = 256
 
 import type { CoreSubset } from './core-abi.d.ts'
+import { createRenderPipelineAsync } from './pipeline-registry.ts'
 
 export type Core = CoreSubset<'world_kind' | 'feet_at' | 'edits_room' | 'world_edit'>
 
@@ -320,10 +321,10 @@ export async function wand(device: GPUDevice, format: GPUTextureFormat, march: M
   const warm = (): Promise<void> => {
     if (pipeline) return Promise.resolve()
     return (warming ??= shader(device, 'wand', CODE).then((module) =>
-      device.createRenderPipelineAsync({
+      createRenderPipelineAsync(device, {
         label: 'wand', layout: 'auto', vertex: { module, entryPoint: 'vs' },
         fragment: { module, entryPoint: 'fs', targets: [{ format, blend: { color: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' }, alpha: { srcFactor: 'zero', dstFactor: 'one' } } }] },
-      }),
+      }, { warmPhase: 'first5m' }),
     ).then(
       (p) => { pipeline = p },
       (e) => { warming = null; console.error('wand pipeline failed', e) },

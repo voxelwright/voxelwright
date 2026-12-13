@@ -20,6 +20,7 @@ import { DEVICE } from './bay.ts'
 import type { PostFx } from './glow.ts'
 import type { View } from './march.ts'
 import { releaseBuffer } from './wasm.ts'
+import { createRenderPipelineAsync } from './pipeline-registry.ts'
 
 type V3 = [number, number, number]
 
@@ -1296,12 +1297,12 @@ export async function createRewind(gpu: Gpu, format: GPUTextureFormat = gpu.scen
       { binding: 1, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'depth' } },
     ],
   })
-  const pipeline = await device.createRenderPipelineAsync({
+  const pipeline = await createRenderPipelineAsync(device, {
     label: 'rewind motes', layout: device.createPipelineLayout({ bindGroupLayouts: [layout] }),
     vertex: { module, entryPoint: 'vs', buffers: [{ arrayStride: 16, stepMode: 'instance', attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x3' }, { shaderLocation: 1, offset: 12, format: 'float32' }] }] },
     fragment: { module, entryPoint: 'fs', targets: [{ format, blend: { color: { srcFactor: 'one', dstFactor: 'one' }, alpha: { srcFactor: 'zero', dstFactor: 'one' } } }] },
     primitive: { topology: 'triangle-strip', cullMode: 'none' },
-  })
+  }, { warmPhase: 'lazy' })
   const block = device.createBuffer({ label: 'rewind', size: 80, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
   const strewn = new Float32Array(MOTES * 4), motes = device.createBuffer({ label: 'rewind motes', size: strewn.byteLength, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST })
   const binds = new WeakMap<GPUTextureView, GPUBindGroup>()
@@ -1360,7 +1361,7 @@ export async function createRewind(gpu: Gpu, format: GPUTextureFormat = gpu.scen
       { binding: 5, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } },
     ],
   })
-  const bubblePipeline = await device.createRenderPipelineAsync({
+  const bubblePipeline = await createRenderPipelineAsync(device, {
     label: 'rewind time bubbles',
     layout: device.createPipelineLayout({ bindGroupLayouts: [bubbleLayout] }),
     vertex: { module: bubbleModule, entryPoint: 'vs' },
@@ -1375,7 +1376,7 @@ export async function createRewind(gpu: Gpu, format: GPUTextureFormat = gpu.scen
         },
       }],
     },
-  })
+  }, { warmPhase: 'lazy' })
   let cachedBubbleDepth: GPUTextureView | null = null
   let cachedBubbleVel: GPUTextureView | null = null
   let cachedBubbleCol: GPUTextureView | null = null

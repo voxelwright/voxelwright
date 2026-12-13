@@ -46,6 +46,7 @@ import { DEVICE } from './bay.ts'
 import { CHARACTER_LIGHTING, eyeCentres, skinLut } from './character-lighting.ts'
 import { mulMat4Into } from './character-ik.ts'
 import { releaseBuffer } from './wasm.ts'
+import { createComputePipelineAsync, createRenderPipeline, createRenderPipelineAsync } from './pipeline-registry.ts'
 
 /** Maximum decoded character texture dimension on phones (512 px = 2.8 MB RGBA8+mips vs 11.2 MB at 1024 px, #544). */
 export const PHONE_MAX_CHAR_TEX = 512
@@ -1400,11 +1401,11 @@ export function createCharacterRenderer(
         const output = device.createBindGroupLayout({ entries: [
           { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
         ] })
-        skinPipeline = await device.createComputePipelineAsync({
+        skinPipeline = await createComputePipelineAsync(device, {
           label: 'char-skin',
           layout: device.createPipelineLayout({ bindGroupLayouts: [bgl0, inputs, output] }),
           compute: { module: await shader(device, 'char-skin', CHAR_COMPUTE_WGSL), entryPoint: 'cs_skin' },
-        })
+        }, { warmPhase: 'first5m' })
       }
       const shadowBgl = device.createBindGroupLayout({
         label: 'char-shadow-bgl1',
@@ -1415,7 +1416,7 @@ export function createCharacterRenderer(
       })
       const shadowModule = await shader(device, 'character-shadows', CHAR_SHADOW_WGSL)
       // Depth-only, both faces (open cloth, hair cards), with the same raster bias as the dynamic map's box casters.
-      const shadowPipeline = await device.createRenderPipelineAsync({
+      const shadowPipeline = await createRenderPipelineAsync(device, {
         label: 'char-shadow-caster',
         layout: device.createPipelineLayout({ label: 'char-shadow-layout', bindGroupLayouts: [bgl0, shadowBgl] }),
         vertex: {
@@ -1434,7 +1435,7 @@ export function createCharacterRenderer(
         },
         primitive: { topology: 'triangle-list', cullMode: 'none' },
         depthStencil: { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'less', depthBias: 1, depthBiasSlopeScale: 1.5 },
-      })
+      }, { warmPhase: 'first5m' })
       const shadowSel = [0, 1].map((c) => device.createBuffer({
         label: `char-shadow-sel-${c}`,
         size: 16,
@@ -1635,7 +1636,7 @@ export function createCharacterRenderer(
         : kind === 'vel'
           ? [{ format: fmt }, { format: VELOCITY_FORMAT }]
           : [{ format: fmt }]
-    p = device.createRenderPipeline({
+    p = createRenderPipeline(device, {
       label: `char-${key}`,
       layout: g.layout,
       vertex,
@@ -1646,7 +1647,7 @@ export function createCharacterRenderer(
       },
       primitive: { topology: 'triangle-list', frontFace: 'ccw', cullMode: doubleSided ? 'none' : 'back' },
       depthStencil: { format: DEPTH, depthWriteEnabled: kind !== 'aux', depthCompare: kind === 'aux' ? 'greater-equal' : 'greater' },
-    })
+    }, { warmPhase: 'first5m', allowSync: true })
     g.pipelines.set(key, p)
     return p
   }
@@ -1674,11 +1675,11 @@ export function createCharacterRenderer(
         ],
       })
       const module = await shader(device, 'character-gi-probe', CHAR_GI_PROBE_WGSL)
-      const pipeline = await device.createComputePipelineAsync({
+      const pipeline = await createComputePipelineAsync(device, {
         label: 'char-gi-probe',
         layout: device.createPipelineLayout({ label: 'char-gi-probe-layout', bindGroupLayouts: [bgl0, bgl1] }),
         compute: { module, entryPoint: 'cs_probe' },
-      })
+      }, { warmPhase: 'first5m' })
       const uniform = device.createBuffer({ label: 'char-gi-probe-u', size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
       const group0 = device.createBindGroup({
         label: 'char-gi-probe-bg0',

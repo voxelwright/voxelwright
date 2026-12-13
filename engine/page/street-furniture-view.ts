@@ -10,6 +10,7 @@ import type { DynamicShadows } from './dynamic-shadows.ts'
 import { LAMP, POLE, rotate, STOP, times, type Fallen, type Furniture, type Thing } from './street-furniture.ts'
 import { armDrop, BLADES_AT, furnitureMesh, LAMP_LIGHT, LENS_DEPTH, MATTER, NOMINAL, paintAtlas, paintName, PLATE, plateLength, SHAPES, SIGN_HALF, VERTEX_WORDS, type Shape } from './street-furniture-mesh.ts'
 import type { Blade } from './street-names.ts'
+import { createRenderPipelineAsync } from './pipeline-registry.ts'
 
 /** An instance: foot and height; turn; the frame before's foot and lamp glow; its turn; how it is (fallen, plaque, crossarm's drop, its own number; of a street's name: fallen, its slot and what it has, its length, its own number). */
 const INSTANCE_FLOATS = 20
@@ -351,12 +352,12 @@ export async function createFurnitureView(device: GPUDevice, format: GPUTextureF
     },
     { arrayStride: INSTANCE_FLOATS * 4, stepMode: 'instance', attributes: [0, 1, 2, 3, 4].map((k) => ({ shaderLocation: 6 + k, offset: 16 * k, format: 'float32x4' as const })) },
   ]
-  const pipelineOf = (moving: boolean) => device.createRenderPipelineAsync({
+  const pipelineOf = (moving: boolean) => createRenderPipelineAsync(device, {
     label: moving ? 'street-furniture-vel' : 'street-furniture', layout, vertex: { module, entryPoint: 'vs', buffers },
     fragment: { module, entryPoint: moving ? 'fs_vel' : 'fs', targets: moving ? [{ format }, { format: VELOCITY_FORMAT }] : [{ format }] },
     primitive: { topology: 'triangle-list', cullMode: 'back', frontFace: 'ccw' },
     depthStencil: { format: DEPTH, depthWriteEnabled: true, depthCompare: 'greater' },
-  })
+  }, { warmPhase: 'first5m' })
   const [still, moving] = await Promise.all([pipelineOf(false), pipelineOf(true)])
   const mesh = furnitureMesh()
   const vertices = device.createBuffer({ label: 'street-furniture-mesh', size: mesh.words.byteLength, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST })

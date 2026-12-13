@@ -17,6 +17,7 @@ import { TUBE_LIGHTS_EVAL_WGSL, TUBE_LIGHTS_STRUCT } from './tube-lights.ts'
 import { WORKBENCH_KNOBS_STRUCT } from './workbench-knobs.ts'
 import { createNormalOctGpu, NORMAL_OCT_WGSL, normalSourceSize } from './normal-oct.ts'
 import { DEPTH, FAR, NEAR, viewProjection, type Offscreen } from '../probe/gpu.ts'
+import { createRenderPipeline } from './pipeline-registry.ts'
 
 export interface OracleHost {
   readonly device: GPUDevice
@@ -896,7 +897,7 @@ export function createDiffOracle(host: OracleHost): DiffOracle {
   const { device } = host
   let loaded: Loaded | null = null
   const rawModule = device.createShaderModule({ label: 'oracle-raw', code: RAW_WGSL })
-  const rawPipeline = device.createRenderPipeline({
+  const rawPipeline = createRenderPipeline(device, {
     label: 'oracle-raw', layout: 'auto',
     vertex: { module: rawModule, entryPoint: 'vs', buffers: [{ arrayStride: VERTEX_FLOATS * 4, attributes: [
       { shaderLocation: 0, offset: 0, format: 'float32x3' }, { shaderLocation: 1, offset: 12, format: 'float32x3' },
@@ -905,16 +906,16 @@ export function createDiffOracle(host: OracleHost): DiffOracle {
     fragment: { module: rawModule, entryPoint: 'fs', targets: [{ format: COLOUR }, { format: COLOUR }] },
     primitive: { topology: 'triangle-list', frontFace: 'ccw', cullMode: 'none' },
     depthStencil: { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'greater' },
-  })
+  }, { warmPhase: 'studio', allowSync: true })
   const resolveModule = device.createShaderModule({ label: 'oracle-depth-resolve', code: RESOLVE_WGSL })
-  const resolvePipeline = device.createRenderPipeline({
+  const resolvePipeline = createRenderPipeline(device, {
     label: 'oracle-depth-resolve', layout: 'auto',
     vertex: { module: resolveModule, entryPoint: 'vs' },
     fragment: { module: resolveModule, entryPoint: 'fs', targets: [{ format: 'r32float' }] },
     primitive: { topology: 'triangle-list' },
-  })
+  }, { warmPhase: 'studio', allowSync: true })
   const tagModule = device.createShaderModule({ label: 'oracle-tags', code: TAG_WGSL })
-  const tagPipeline = device.createRenderPipeline({
+  const tagPipeline = createRenderPipeline(device, {
     label: 'oracle-tags', layout: 'auto',
     vertex: { module: tagModule, entryPoint: 'vs', buffers: [{ arrayStride: 20, attributes: [
       { shaderLocation: 0, offset: 0, format: 'float16x4' }, { shaderLocation: 1, offset: 16, format: 'uint8x4' },
@@ -922,7 +923,7 @@ export function createDiffOracle(host: OracleHost): DiffOracle {
     fragment: { module: tagModule, entryPoint: 'fs', targets: [{ format: 'rgba8uint' }] },
     primitive: { topology: 'triangle-list', frontFace: 'ccw', cullMode: 'none' },
     depthStencil: { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'greater' },
-  })
+  }, { warmPhase: 'studio', allowSync: true })
   let tagMesh: { url: string; vertex: GPUBuffer; index: GPUBuffer; count: number } | null = null
   async function heroTagMesh(url: string) {
     if (tagMesh?.url === url) return tagMesh
@@ -999,14 +1000,14 @@ export function createDiffOracle(host: OracleHost): DiffOracle {
         ],
       }],
     }
-    const auxPipeline = device.createRenderPipeline({
+    const auxPipeline = createRenderPipeline(device, {
       label: 'oracle-lit-aux',
       layout: pipelineLayout,
       vertex: vertexState,
       fragment: { module, entryPoint: 'fs_aux', targets: [{ format: VIS_NORMAL_FORMAT }] },
       primitive: { topology: 'triangle-list', frontFace: 'ccw', cullMode: 'none' },
       depthStencil: { format: DEPTH, depthWriteEnabled: false, depthCompare: 'greater-equal' },
-    })
+    }, { warmPhase: 'studio', allowSync: true })
     const makeSlot = (name: string): LitSlot => ({
       uniform: device.createBuffer({ label: `oracle-lit-u-${name}`, size: litWords.byteLength, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST }),
       group: null,
@@ -1022,7 +1023,7 @@ export function createDiffOracle(host: OracleHost): DiffOracle {
     const key = `${format}:${writeVelocity ? 1 : 0}:${normalMapped ? 'nm' : 'vn'}`
     let pipe = gpuState.pipelines.get(key)
     if (pipe) return pipe
-    pipe = device.createRenderPipeline({
+    pipe = createRenderPipeline(device, {
       label: `oracle-lit-${key}`,
       layout: gpuState.pipelineLayout,
       vertex: normalMapped ? gpuState.vertexStateNm : gpuState.vertexState,
@@ -1033,7 +1034,7 @@ export function createDiffOracle(host: OracleHost): DiffOracle {
       },
       primitive: { topology: 'triangle-list', frontFace: 'ccw', cullMode: 'none' },
       depthStencil: { format: DEPTH, depthWriteEnabled: true, depthCompare: 'greater' },
-    })
+    }, { warmPhase: 'studio', allowSync: true })
     gpuState.pipelines.set(key, pipe)
     return pipe
   }

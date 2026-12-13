@@ -10,6 +10,7 @@
 //   tinted windows while bars in front occlude via depth. Zero GPU work when `count === 0`.
 
 import { DEPTH, viewProjection } from '../probe/gpu.ts'
+import { createRenderPipeline } from './pipeline-registry.ts'
 
 export const MAX_TUBE_LIGHTS = 24
 /** 32-byte header+stage + 24 * 48-byte TubeLight records = 1184 bytes (296 float32s). */
@@ -559,7 +560,7 @@ export function createTubeLights(device: GPUDevice, sceneFormat: GPUTextureForma
           { binding: 1, resource: { buffer } },
         ],
       })
-      const makePipe = (vel: boolean) => device.createRenderPipeline({
+      const makePipe = (vel: boolean) => createRenderPipeline(device, {
         label: vel ? 'tube-lights-vel' : 'tube-lights-color',
         layout,
         vertex: { module: module!, entryPoint: 'vs' },
@@ -570,7 +571,7 @@ export function createTubeLights(device: GPUDevice, sceneFormat: GPUTextureForma
         },
         primitive: { topology: 'triangle-strip', cullMode: 'none' },
         depthStencil: { format: DEPTH, depthWriteEnabled: true, depthCompare: 'greater' },
-      })
+      }, { warmPhase: 'first5m', allowSync: true })
       pipeColor = makePipe(false)
       pipeVel = makePipe(true)
     } catch (err) {

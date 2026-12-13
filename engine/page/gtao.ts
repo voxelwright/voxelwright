@@ -12,6 +12,7 @@
 //           rgba16float target (.r = AO, .g = linear depth edge key, .ba = view normal XY).
 import { FAR, NEAR, shader } from '../probe/gpu.ts'
 import { VIS_PACK_WGSL, VIS_SURF_TAG_WGSL } from './march-trace.ts'
+import { createComputePipelineAsync, createRenderPipelineAsync } from './pipeline-registry.ts'
 
 export { GTAO_WGSL } from './march-shade-wgsl.ts'
 
@@ -853,33 +854,33 @@ export async function createGtao(device: GPUDevice, maxSize: readonly [number, n
   const horizonPipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [horizonLayout] })
 
   const [prefilterPipeline, prefilter4Pipeline, horizonNoNormalPipeline, horizonWithNormalPipeline, denoisePipeline] = await Promise.all([
-    device.createComputePipelineAsync({
+    createComputePipelineAsync(device, {
       label: visInput ? 'gtao-prefilter-vis-0-3' : 'gtao-prefilter-0-3',
       layout: device.createPipelineLayout({ bindGroupLayouts: [prefilterLayout] }),
       compute: { module: prefilterModule, entryPoint: 'prefilter0to3' },
-    }),
-    device.createComputePipelineAsync({
+    }, { warmPhase: 'first5m', minTier: 'med' }),
+    createComputePipelineAsync(device, {
       label: 'gtao-prefilter-4',
       layout: device.createPipelineLayout({ bindGroupLayouts: [prefilter4Layout] }),
       compute: { module: prefilter4Module, entryPoint: 'prefilter4' },
-    }),
+    }, { warmPhase: 'first5m', minTier: 'med' }),
     visInput
       ? Promise.resolve<GPUComputePipeline | null>(null)
-      : device.createComputePipelineAsync({
+      : createComputePipelineAsync(device, {
           label: 'gtao-horizon-depth-normal',
           layout: horizonPipelineLayout,
           compute: { module: horizonModule, entryPoint: 'gtaoMain', constants: { HAS_NORMAL: 0 } },
-        }),
-    device.createComputePipelineAsync({
+        }, { warmPhase: 'first5m', minTier: 'med' }),
+    createComputePipelineAsync(device, {
       label: visInput ? 'gtao-horizon-vis' : 'gtao-horizon-tex-normal',
       layout: horizonPipelineLayout,
       compute: visInput ? { module: horizonModule, entryPoint: 'gtaoMain' } : { module: horizonModule, entryPoint: 'gtaoMain', constants: { HAS_NORMAL: 1 } },
-    }),
-    device.createComputePipelineAsync({
+    }, { warmPhase: 'first5m', minTier: 'med' }),
+    createComputePipelineAsync(device, {
       label: visInput ? 'gtao-denoise-vis' : 'gtao-denoise',
       layout: device.createPipelineLayout({ bindGroupLayouts: [denoiseLayout] }),
       compute: { module: denoiseModule, entryPoint: 'denoiseMain' },
-    }),
+    }, { warmPhase: 'first5m', minTier: 'med' }),
   ])
 
   const uniformBuffer = device.createBuffer({
@@ -1443,7 +1444,7 @@ export function createContactShadowPass(device: GPUDevice, format: GPUTextureFor
     if (pipe) return Promise.resolve()
     if (warmPromise) return warmPromise
     warmPromise = shader(device, 'contact-shadow', CONTACT_SHADOW_WGSL).then((module) =>
-      device.createRenderPipelineAsync({
+      createRenderPipelineAsync(device, {
         label: 'contact-shadow-pipe',
         layout: pl,
         vertex: { module, entryPoint: 'vs_contact' },
@@ -1458,7 +1459,7 @@ export function createContactShadowPass(device: GPUDevice, format: GPUTextureFor
             },
           }],
         },
-      }),
+      }, { warmPhase: 'first5m', minTier: 'med' }),
     ).then((p) => {
       if (!dead) pipe = p
     })

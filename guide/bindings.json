@@ -701,7 +701,8 @@
     "scripts/docs.mjs": "lines:^const usage =|^const schema = ",
     "scripts/doc-coverage.mjs": "lines:Docs-unchanged:\\[",
     "scripts/hygiene.sh": "lines:^REPO=|^WORKTREES=|^fold_case\\(\\)|cannot check file times|^LOG=|^STALE_DAYS=|^GRACE_S=|^MIN_FREE_GIB=|^JUNK=|feature-450|^--dry-run\\)|^--install\\)",
-    "scripts/checks.mjs": "checks"
+    "scripts/checks.mjs": "checks",
+    ".githooks/pre-push": "file"
   },
   "guide/cells.md": {
     "engine/core/src/scratch.rs": "lines:boxes_with|let below = if EDGES|let height = side|cy as i64 - below|if EDGES|sy0, sz0|sy1, sz1|let (cell_y0|under_y|sh|has) =|all_v >= full_vol|under_v [*] 2|fine_kind|paint_fine_row",

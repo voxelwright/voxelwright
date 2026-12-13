@@ -10,6 +10,7 @@ import { rows } from './edits.ts'
 import type { VoxelCollisionWorld } from './gpu-particles.ts'
 import type { View } from './march.ts'
 import { REACTIVE_FORMAT } from './taa.ts'
+import { createComputePipelineAsync, createRenderPipelineAsync } from './pipeline-registry.ts'
 
 export interface ClayStroke {
   center: Vec3
@@ -759,24 +760,24 @@ export async function createGpuSdfSculpt(
   const maxBlend: GPUBlendComponent = { srcFactor: 'one', dstFactor: 'one', operation: 'max' }
 
   const [seedPipe, sculptPipe, prevPipe, prevReactPipe] = await Promise.all([
-    device.createComputePipelineAsync({
+    createComputePipelineAsync(device, {
       label: 'gpu-sdf-seed-world',
       layout: device.createPipelineLayout({ bindGroupLayouts: [seedBgl0, seedBgl1] }),
       compute: { module: compMod, entryPoint: 'cs_sdf_seed_world' },
-    }),
-    device.createComputePipelineAsync({
+    }, { warmPhase: 'lazy' }),
+    createComputePipelineAsync(device, {
       label: 'gpu-sdf-sculpt-brickmap',
       layout: device.createPipelineLayout({ bindGroupLayouts: [sculptBgl0] }),
       compute: { module: compMod, entryPoint: 'cs_sdf_sculpt_brickmap' },
-    }),
-    device.createRenderPipelineAsync({
+    }, { warmPhase: 'lazy' }),
+    createRenderPipelineAsync(device, {
       label: 'gpu-sdf-preview',
       layout: prevLayout,
       vertex: { module: prevMod, entryPoint: 'vs' },
       fragment: { module: prevMod, entryPoint: 'fs', targets: [{ format: options.colorFormat, blend: premulBlend }] },
       primitive: { topology: 'triangle-list' },
-    }),
-    device.createRenderPipelineAsync({
+    }, { warmPhase: 'lazy' }),
+    createRenderPipelineAsync(device, {
       label: 'gpu-sdf-preview-react',
       layout: prevLayout,
       vertex: { module: prevMod, entryPoint: 'vs' },
@@ -789,7 +790,7 @@ export async function createGpuSdfSculpt(
         ],
       },
       primitive: { topology: 'triangle-list' },
-    }),
+    }, { warmPhase: 'lazy' }),
   ])
 
   const list = new SdfSculpt(device)

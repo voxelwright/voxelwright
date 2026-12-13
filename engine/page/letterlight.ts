@@ -16,6 +16,7 @@
 // bulbs struck in turn with a 30 Hz stutter, a halo of a wide soft falloff and a tight hot core.
 import { DEPTH, shader, type Target } from '../probe/gpu.ts'
 import { LIT_LETTERS, type View } from './march.ts'
+import { createRenderPipelineAsync } from './pipeline-registry.ts'
 
 const query = new URLSearchParams(location.search)
 /** Whether the boards keep 489's lamps on arms and their wash (`?arms=0` leaves them off). */
@@ -97,13 +98,13 @@ export interface LetterLight {
 /** `lightsNow`: how far the lights are on now (march.ts `lights`), read where a frame's own may be behind it (`settled`). */
 export async function letterLight(device: GPUDevice, format: GPUTextureFormat, lightsNow: () => number): Promise<LetterLight> {
   const module = await shader(device, 'letterlight', CODE)
-  const pipeline = await device.createRenderPipelineAsync({
+  const pipeline = await createRenderPipelineAsync(device, {
     label: 'letter halos', layout: 'auto',
     vertex: { module, entryPoint: 'vs', buffers: [{ arrayStride: 20, stepMode: 'instance', attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x4' }, { shaderLocation: 1, offset: 16, format: 'float32' }] }] },
     fragment: { module, entryPoint: 'fs', targets: [{ format, blend: { color: { srcFactor: 'one', dstFactor: 'one' }, alpha: { srcFactor: 'zero', dstFactor: 'one' } } }] },
     primitive: { topology: 'triangle-strip', cullMode: 'none' },
     depthStencil: { format: DEPTH, depthWriteEnabled: false, depthCompare: 'greater' },
-  })
+  }, { warmPhase: 'first5m' })
   const uniforms = device.createBuffer({ size: 64 + 16 * LIT_LETTERS, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
   const bindGroup = device.createBindGroup({ layout: pipeline.getBindGroupLayout(0), entries: [{ binding: 0, resource: { buffer: uniforms } }] })
   const still = matchMedia('(prefers-reduced-motion: reduce)')

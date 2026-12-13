@@ -13,6 +13,7 @@ import { DEPTH, offscreen, shader, type Gpu, type Offscreen, type Target } from 
 import { VELOCITY_FORMAT, type OverlayTemporal, type View } from './march.ts'
 import type { Content } from './signs.ts'
 import { paintGround, signPainter, type SignPainter, type SignWork } from './sign-paint.ts'
+import { createRenderPipelineAsync } from './pipeline-registry.ts'
 
 const SEGMENTS = 16
 const CODE = /* wgsl */ `
@@ -324,33 +325,33 @@ export async function screens(device: GPUDevice, format: GPUTextureFormat, paint
   const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [bgl] })
   const mipPipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [mipBgl] })
   const [pipeline, pipelineVel, mipPipeline, underPipeline] = await Promise.all([
-    device.createRenderPipelineAsync({
+    createRenderPipelineAsync(device, {
       label: 'screens', layout: pipelineLayout,
       vertex: { module, entryPoint: 'vs' },
       fragment: { module, entryPoint: 'fs', targets: [{ format }] },
       primitive: { topology: 'triangle-strip', cullMode: 'none' },
       depthStencil: { format: DEPTH, depthWriteEnabled: true, depthCompare: 'greater' },
-    }),
-    device.createRenderPipelineAsync({
+    }, { warmPhase: 'first5m' }),
+    createRenderPipelineAsync(device, {
       label: 'screens-vel', layout: pipelineLayout,
       vertex: { module, entryPoint: 'vs' },
       fragment: { module, entryPoint: 'fs_vel', targets: [{ format }, { format: VELOCITY_FORMAT }] },
       primitive: { topology: 'triangle-strip', cullMode: 'none' },
       depthStencil: { format: DEPTH, depthWriteEnabled: true, depthCompare: 'greater' },
-    }),
-    device.createRenderPipelineAsync({
+    }, { warmPhase: 'first5m' }),
+    createRenderPipelineAsync(device, {
       label: 'screens-mip', layout: mipPipelineLayout,
       vertex: { module: mipModule, entryPoint: 'vs' },
       fragment: { module: mipModule, entryPoint: 'fs', targets: [{ format: 'rgba8unorm' }] },
       primitive: { topology: 'triangle-list', cullMode: 'none' },
-    }),
-    device.createRenderPipelineAsync({
+    }, { warmPhase: 'first5m' }),
+    createRenderPipelineAsync(device, {
       label: 'screens-under', layout: 'auto',
       vertex: { module: underModule, entryPoint: 'vs' },
       // Under the paint: the texture where the paint is clear, the paint where it is not, and the whole of it opaque.
       fragment: { module: underModule, entryPoint: 'fs', targets: [{ format: 'rgba8unorm', blend: { color: { srcFactor: 'one-minus-dst-alpha', dstFactor: 'dst-alpha' }, alpha: { srcFactor: 'one-minus-dst-alpha', dstFactor: 'one' } } }] },
       primitive: { topology: 'triangle-list', cullMode: 'none' },
-    }),
+    }, { warmPhase: 'first5m' }),
   ])
   const underUniforms = device.createBuffer({ label: 'screens-under', size: 32, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
   const underBlock = new Float32Array(8)

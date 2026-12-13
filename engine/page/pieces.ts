@@ -40,6 +40,7 @@ import { SHADER_PROBE_FIND_WGSL, SHADER_PROBE_STRUCTS_WGSL } from './shader-prob
 import type { Born } from './told.ts'
 import { releaseBuffer } from './wasm.ts'
 import { sortFaces, sortFacesJob, type SortFacesJob, type SortFacesScratch, type SortedFaces } from './sort-faces.ts'
+import { createRenderPipeline, createRenderPipelineAsync } from './pipeline-registry.ts'
 
 export { sortFaces, type SortFacesScratch, type SortedFaces }
 
@@ -1814,9 +1815,9 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
   let ghostAlphaPipeline: GPURenderPipeline | null = null
   const ensureGhostPipe = (writeVel: boolean, alpha: boolean): GPURenderPipeline | null => {
     if (!piecesMod) return null
-    if (alpha) return (ghostAlphaPipeline ??= device.createRenderPipeline(drawn(piecesMod, 'fs', undefined, false, false, true, 'rgba16float', true)))
-    if (writeVel) return (ghostPipelineVel ??= device.createRenderPipeline(drawn(piecesMod, 'fs_vel', undefined, false, true, true, format, true)))
-    return (ghostPipeline ??= device.createRenderPipeline(drawn(piecesMod, 'fs', undefined, false, false, true, format, true)))
+    if (alpha) return (ghostAlphaPipeline ??= createRenderPipeline(device, drawn(piecesMod, 'fs', undefined, false, false, true, 'rgba16float', true), { warmPhase: 'first5m', allowSync: true }))
+    if (writeVel) return (ghostPipelineVel ??= createRenderPipeline(device, drawn(piecesMod, 'fs_vel', undefined, false, true, true, format, true), { warmPhase: 'first5m', allowSync: true }))
+    return (ghostPipeline ??= createRenderPipeline(device, drawn(piecesMod, 'fs', undefined, false, false, true, format, true), { warmPhase: 'first5m', allowSync: true }))
   }
   let nearest: GPURenderPipeline | null = null
   let tint: GPURenderPipeline | null = null
@@ -1845,7 +1846,7 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
       indirectCuller.warm(),
     ]).then(([indMod]) => {
       const compileInd = (entryPoint: string, glass?: GPUBlendComponent, near = false, writeVel = false, velWriteMask = true) =>
-        device.createRenderPipelineAsync(drawnIndirect(indMod, entryPoint, glass, near, writeVel, velWriteMask, format))
+        createRenderPipelineAsync(device, drawnIndirect(indMod, entryPoint, glass, near, writeVel, velWriteMask, format), { warmPhase: 'first5m' })
       return Promise.all([
         compileInd('fs'),
         compileInd('fs_near', undefined, true),
@@ -1882,7 +1883,7 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
     const directP = directReady ? Promise.resolve() : (warming ??= shader(device, 'pieces', CODE).then(async (mod) => {
       piecesMod = mod
       const compile = (entryPoint: string, glass?: GPUBlendComponent, near = false, writeVel = false, velWriteMask = true, targetFormat = format) =>
-        device.createRenderPipelineAsync(drawn(mod, entryPoint, glass, near, writeVel, velWriteMask, targetFormat))
+        createRenderPipelineAsync(device, drawn(mod, entryPoint, glass, near, writeVel, velWriteMask, targetFormat), { warmPhase: 'first5m' })
       const specs: readonly [string, GPUBlendComponent | undefined, boolean, boolean, boolean][] = [
         ['fs', undefined, false, false, true],
         ['fs_near', undefined, true, false, true],
@@ -1993,7 +1994,7 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
       entryPoint: 'vs',
       buffers: [{ arrayStride: 24, stepMode: 'instance', attributes: [{ shaderLocation: 0, offset: 0, format: 'uint32' }, { shaderLocation: 1, offset: 4, format: 'uint32' }, { shaderLocation: 2, offset: 8, format: 'uint32x4' }] }],
     }
-    const makeProbe = (entryPoint: string, glass: boolean) => device.createRenderPipeline({
+    const makeProbe = (entryPoint: string, glass: boolean) => createRenderPipeline(device, {
       label: `pieces-probe-${entryPoint}`,
       layout: pLayout,
       vertex: glass ? { ...vState, constants: { SOLID_CULL: 0 } } : vState,
@@ -2003,7 +2004,7 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
         targets: [{ format, writeMask: 0 }],
       },
       primitive: { topology: 'triangle-strip', cullMode: glass ? 'none' : 'back' },
-    })
+    }, { warmPhase: 'studio', allowSync: true })
     probeSolidPipe = makeProbe('fs', false)
     probeGlassPipe = makeProbe('fs_probe_glass', true)
   }
@@ -2824,10 +2825,10 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
       }
       preparedAlpha = format !== 'rgba16float' && to.format === 'rgba16float'
       if (preparedAlpha && !alphaPipes) alphaPipes = [
-        device.createRenderPipeline(drawn(piecesMod, 'fs', undefined, false, false, true, 'rgba16float')),
-        device.createRenderPipeline(drawn(piecesMod, 'fs_near', undefined, true, false, true, 'rgba16float')),
-        device.createRenderPipeline(drawn(piecesMod, 'fs_tint', { srcFactor: 'zero', dstFactor: 'src', operation: 'add' }, false, false, true, 'rgba16float')),
-        device.createRenderPipeline(drawn(piecesMod, 'fs_glint', { srcFactor: 'one', dstFactor: 'one', operation: 'add' }, false, false, true, 'rgba16float')),
+        createRenderPipeline(device, drawn(piecesMod, 'fs', undefined, false, false, true, 'rgba16float'), { warmPhase: 'first5m', allowSync: true }),
+        createRenderPipeline(device, drawn(piecesMod, 'fs_near', undefined, true, false, true, 'rgba16float'), { warmPhase: 'first5m', allowSync: true }),
+        createRenderPipeline(device, drawn(piecesMod, 'fs_tint', { srcFactor: 'zero', dstFactor: 'src', operation: 'add' }, false, false, true, 'rgba16float'), { warmPhase: 'first5m', allowSync: true }),
+        createRenderPipeline(device, drawn(piecesMod, 'fs_glint', { srcFactor: 'one', dstFactor: 'one', operation: 'add' }, false, false, true, 'rgba16float'), { warmPhase: 'first5m', allowSync: true }),
       ]
       visibleCount = 0
       preparedGlass = false

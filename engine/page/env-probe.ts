@@ -12,6 +12,7 @@
 // Uses strictly erasable TypeScript syntax (Node stripTypeScriptTypes).
 
 import { shader } from '../probe/gpu.ts'
+import { createComputePipelineAsync } from './pipeline-registry.ts'
 
 export const ENV_PROBE_SIZE = 64
 export const ENV_PROBE_MIPS = 5
@@ -340,11 +341,11 @@ export async function createEnvProbe(device: GPUDevice, opts?: { size?: EnvProbe
       { binding: 4, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform', minBindingSize: 32 } },
     ],
   })
-  const pipeline = await device.createComputePipelineAsync({
+  const pipeline = await createComputePipelineAsync(device, {
     label: 'env-probe-prefilter',
     layout: device.createPipelineLayout({ bindGroupLayouts: [bgl] }),
     compute: { module: prefilterMod, entryPoint: 'cs_env_prefilter' },
-  })
+  }, { warmPhase: 'first5m' })
 
   const cubeTexture = device.createTexture({
     label: `env-probe-cubemap-${size}`,

@@ -4,6 +4,7 @@
 import { ROAD_SIDE } from './road-surface.ts'
 import type { World } from './world.ts'
 import type { Car } from './street/types.ts'
+import { createComputePipelineAsync } from './pipeline-registry.ts'
 
 const SIDE = 96
 const CARS = 64
@@ -168,7 +169,7 @@ fn roadGround(cell: vec2i) -> vec4f {
 export async function createRoadRunoff(device: GPUDevice, world: World, globals: GPUBuffer,
   survey: GPUBuffer, sun: GPUTextureView, common: string) {
   const module = device.createShaderModule({ label: 'road-runoff', code: common + ground + FLOW_KERNEL })
-  const pipeline = await device.createComputePipelineAsync({ layout: 'auto', compute: { module, entryPoint: 'runoff' } })
+  const pipeline = await createComputePipelineAsync(device, { layout: 'auto', compute: { module, entryPoint: 'runoff' } }, { warmPhase: 'lazy' })
   const map = device.createBuffer({ label: 'road-water', size: ROAD_WATER_BYTES, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
   const output = device.createBuffer({ size: ROAD_WATER_BYTES - HEADER, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC })
   const params = device.createBuffer({ size: HEADER, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC })

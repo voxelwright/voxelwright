@@ -13,6 +13,7 @@
 //
 // Axes are the kit's: x right, y down, z towards the viewer, z = 0 the page.
 import { DEPTH, GLOWS_OVER, shader } from '../probe/gpu.ts'
+import { createRenderPipelineAsync } from '../page/pipeline-registry.ts'
 
 /** How far towards and away from the viewer a cube may be, in cubes. */
 const Z_RANGE = 512
@@ -471,40 +472,40 @@ export async function blocks(device: GPUDevice, format: GPUTextureFormat, option
   const over: GPUBlendState = { color: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' }, alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' } }
   const multisample = { count: samples }
   const [shadowPipe, facePipe, groundPipe, haloPipe, pagePipe] = await Promise.all([
-    device.createRenderPipelineAsync({
+    createRenderPipelineAsync(device, {
       label: 'blocks: depth from the light', layout: layoutOf(bare),
       vertex: { module, entryPoint: 'shadow', buffers: [cornersOnly, where] },
       depthStencil: { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'less-equal' },
-    }),
-    device.createRenderPipelineAsync({
+    }, { warmPhase: 'boot' }),
+    createRenderPipelineAsync(device, {
       label: 'blocks: cubes', layout: layoutOf(lit),
       vertex: { module, entryPoint: 'cube', buffers: [corners, where, colour, shut, normal] },
       fragment: { module, entryPoint: 'face', targets: [{ format }] },
       depthStencil: { format: DEPTH, depthWriteEnabled: true, depthCompare: world ? 'greater-equal' : 'less-equal' },
       multisample,
-    }),
-    device.createRenderPipelineAsync({
+    }, { warmPhase: 'boot' }),
+    createRenderPipelineAsync(device, {
       label: 'blocks: the shadow on the page', layout: layoutOf(lit),
       vertex: { module, entryPoint: 'ground' },
       fragment: { module, entryPoint: 'shaded', targets: [{ format, blend: over }] },
       // In a page nothing is in front of the page but the part's own cubes, drawn after it. In the world there may be.
       depthStencil: { format: DEPTH, depthWriteEnabled: false, depthCompare: world ? 'greater-equal' : 'always' },
       primitive: { topology: 'triangle-strip' }, multisample,
-    }),
-    device.createRenderPipelineAsync({
+    }, { warmPhase: 'boot' }),
+    createRenderPipelineAsync(device, {
       label: 'blocks: halos', layout: layoutOf(lit),
       vertex: { module, entryPoint: 'halo', buffers: [whereOnly, colour] },
       fragment: { module, entryPoint: 'haloed', targets: [{ format, blend: over }] },
       depthStencil: { format: DEPTH, depthWriteEnabled: false, depthCompare: world ? 'greater-equal' : 'less-equal' },
       multisample,
-    }),
-    device.createRenderPipelineAsync({
+    }, { warmPhase: 'boot' }),
+    createRenderPipelineAsync(device, {
       label: 'blocks: the page, in depth alone', layout: layoutOf(lit),
       vertex: { module, entryPoint: 'page' },
       fragment: { module, entryPoint: 'nothing', targets: [{ format, writeMask: 0 }] },
       depthStencil: { format: DEPTH, depthWriteEnabled: true, depthCompare: 'always' },
       primitive: { topology: 'triangle-strip' }, multisample,
-    }),
+    }, { warmPhase: 'boot' }),
   ])
 
   const cubeBuffer = device.createBuffer({ size: 36 * 40, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST })

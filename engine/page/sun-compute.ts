@@ -7,6 +7,7 @@
 // on both Chrome and Safari Metal). On Apple TBDR GPUs this eliminates per-tile full-attachment
 // load/store bandwidth and per-tile uniform buffer juggling.
 import { withShader } from '../probe/gpu.ts'
+import { createComputePipelineAsync } from './pipeline-registry.ts'
 import { SUN_SIDE, SUN_TILE, type SunMaps, type SunTile } from './sun.ts'
 
 /** Maximum dirty sun-map tiles updated in a single compute dispatch. */
@@ -63,7 +64,6 @@ export interface SunTileBatchWgslOptions {
 export function sunTileBatchWgsl(options: SunTileBatchWgslOptions = {}): string {
   const batchGroup = options.batchGroup ?? 1
   const fineSun = options.fineSun ?? false
-  const maxSteps = options.maxSteps ?? 768
   const customEvaluator = options.customEvaluator ?? false
   const entryPoint = options.entryPoint ?? 'cs_sun_tiles'
 
@@ -71,6 +71,7 @@ export function sunTileBatchWgsl(options: SunTileBatchWgslOptions = {}): string 
     ? ''
     : fineSun
       ? /* wgsl */ `
+override SUN_MAX_STEPS: u32 = 768u;
 fn sunShadowDist(tile: SunTileDesc, local: vec2u) -> f32 {
   // Explicit fma() locks the IEEE-754 contraction order so compute (indexed by gid.z) and fragment
   // (uniform per draw) produce bit-exact identical rays on Apple Metal.
@@ -86,13 +87,14 @@ fn sunShadowDist(tile: SunTileDesc, local: vec2u) -> f32 {
   let hiT = max(a, b);
   let come = max(nearT.x, max(nearT.y, nearT.z));
   if (come >= min(hiT.x, min(hiT.y, hiT.z))) { return -1e30; }
-  let hit = trace(o, g.sun, fma(0.01, tile.texel, come), tile.level, ${maxSteps}u, 0.0, 0.0, false, true, false);
+  let hit = trace(o, g.sun, fma(0.01, tile.texel, come), tile.level, SUN_MAX_STEPS, 0.0, 0.0, false, true, false);
   if (hit.kind == 0u) { return -1e30; }
   let inside = vec3i(floor((fma(g.sun, vec3f(hit.t - 0.01 / lv.scale), o) - lv.boxMin) * lv.scale));
   let marked = fineWord(sectorOf(inside, tile.level), inside) != 0u;
   return bitcast<f32>((bitcast<u32>(dot(o, g.sun) + hit.t + g.sunFar) & 0xfffffffeu) | u32(marked));
 }`
       : /* wgsl */ `
+override SUN_MAX_STEPS: u32 = 768u;
 fn sunShadowDist(tile: SunTileDesc, local: vec2u) -> f32 {
   // Explicit fma() locks the IEEE-754 contraction order so compute (indexed by gid.z) and fragment
   // (uniform per draw) produce bit-exact identical rays on Apple Metal.
@@ -108,7 +110,7 @@ fn sunShadowDist(tile: SunTileDesc, local: vec2u) -> f32 {
   let hiT = max(a, b);
   let come = max(nearT.x, max(nearT.y, nearT.z));
   if (come >= min(hiT.x, min(hiT.y, hiT.z))) { return -1e30; }
-  let hit = trace(o, g.sun, fma(0.01, tile.texel, come), tile.level, ${maxSteps}u, 0.0, 0.0, false, true, false);
+  let hit = trace(o, g.sun, fma(0.01, tile.texel, come), tile.level, SUN_MAX_STEPS, 0.0, 0.0, false, true, false);
   if (hit.kind == 0u) { return -1e30; }
   return dot(o, g.sun) + hit.t + g.sunFar;
 }`
@@ -351,16 +353,20 @@ export async function createComputeSunUpdater(
     bindGroupLayouts: [...worldLayouts, batchLayout],
   })
 
+  const mergedConstants =
+    options.maxSteps !== undefined && !options.customEvaluator
+      ? { ...(options.constants ?? {}), SUN_MAX_STEPS: options.maxSteps }
+      : options.constants
   const makePipeline = (module: GPUShaderModule) =>
-    device.createComputePipelineAsync({
+    createComputePipelineAsync(device, {
       label: `${label}-pipeline`,
       layout: pipelineLayout,
       compute: {
         module,
         entryPoint,
-        ...(options.constants ? { constants: options.constants } : {}),
+        ...(mergedConstants ? { constants: mergedConstants } : {}),
       },
-    })
+    }, { warmPhase: 'boot', shaderId: label })
 
   let pipeline: GPUComputePipeline
   if (options.module) {
