@@ -178,3 +178,31 @@ Give the author only the current task's request, context and source. Later turns
 Submit complete sources in order or `{"timeout":true}` for a missed deadline. Include per-attempt `elapsedMs`, provider-reported `tokens` and observed human `reviewMs` only when measured. Missing values remain null. The runner keeps the first answer separate from repairs and compares each against the original single-line selection. A reference match means exact source equality. Other in-scope changes remain unverified unless rejected by the compiler. Handwritten WGSL diagnostics await WebGPU.
 
 For GPU replay use the saved input pose with `fixture.pose(tilt, light)` and each non-null replay with `fixture.compile(replay.code, Uint8Array.from(replay.params).buffer)`. Compare target pixels against the saved reference and protected pixels against the untreated surface. Keep pipeline diagnostics, maximum target error, exact protected drift, cold compilation and paired warm timings unknown until measured. The offline runner accepts no candidate-supplied GPU verdict.
+
+## Save a reusable material
+
+Import `materialLibrary` from `engine/shader/material.ts`. Give it localStorage and a set of paths available in the offline package. Each material has one shader source and named instances. Pass an instance's overrides to `packParams` with the compiled source to get all its controls, including inherited defaults.
+
+```ts
+const library = materialLibrary(localStorage, new Set(['mask.png']))
+const coat = library.create('coat', {
+  source,
+  instances: { left: {}, right: {} },
+  protectedTargets: [{ kind: 'layer', name: 'paint_tint' }],
+  resources: { mask: 'mask.png' },
+})
+const draft = coat.draft(coat.revision, {
+  scope: 'instance', instance: 'left', param: 'flake_gain', value: 0.2,
+})
+// Compare draft.before and draft.after before accepting the change.
+await coat.save(draft.apply())
+const reopened = library.reopen('coat')
+reopened.undo(reopened.revision)
+await reopened.save(reopened.revision)
+```
+
+The right panel keeps 0.75. Set an override to `null` to return to the shared default. A protected parameter also blocks local overrides. To edit the source for every instance, draft `{ scope: 'shared', target: { kind: 'param', name: 'flake_gain' }, replacement: '0.4' }`. Existing overrides still win.
+
+Keep the revision from selection for draft, undo, redo and save. Applying after undo replaces the redo branch. Each save uses Web Locks and one localStorage write. If another tab saved first, reopen or save a `coat.fork('alternate')` with its own history. A failed write leaves the previous save available.
+
+Use `coat.serialize()` and `library.import('copy', json)` to move a versioned document with undo and redo. Supply a resource path for each declared texture by name. Include referenced files separately at their relative paths. Reopening validates the resource list and replays accepted edits offline. Run `npm --prefix engine run check -- --only shader-material` for both examples and recovery checks.
