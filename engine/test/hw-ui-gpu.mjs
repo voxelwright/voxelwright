@@ -1155,9 +1155,12 @@ await check('retained dirty-layout adapter performs zero getComputedStyle and ze
     const rectsAfterBoot = rectReads
     assert.ok(stylesAfterBoot > 0 && rectsAfterBoot > 0, 'initial collect measures once')
 
-    // 120 steady frames + unrelated DOM class mutations (speedometer / non-hardware HUD): ZERO reads!
+    // 120 steady frames + unrelated DOM class mutations + no-op class write on a hardware root: ZERO reads!
     for (let i = 0; i < 120; i++) {
-      mutCb([{ type: 'attributes', target: unrelated, attributeName: 'class', addedNodes: [], removedNodes: [] }])
+      mutCb([
+        { type: 'attributes', target: unrelated, attributeName: 'class', oldValue: '', addedNodes: [], removedNodes: [] },
+        { type: 'attributes', target: rail, attributeName: 'class', oldValue: rail.getAttribute('class'), addedNodes: [], removedNodes: [] },
+      ])
       adapter.sync()
     }
     assert.equal(styleReads, stylesAfterBoot, 'zero per-frame getComputedStyle during steady play')

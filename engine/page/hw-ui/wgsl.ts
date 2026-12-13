@@ -1871,7 +1871,7 @@ fn shadeRetained(id: vec2u, surface: vec4f, diffuseLight: vec3f) -> vec4f {
   let dims = textureDimensions(boardMap);
   if (any(id >= dims)) { return vec4f(0.0); }
   let surface = textureLoad(boardMap, id, 0);
-  if (surface.a <= 0.0) { return vec4f(0.0); }
+  if (surface.a <= 0.0) { return surface; }
   let optics = textureLoad(incident, id, 0);
   var rgb = surface.rgb;
   let dir = (optics.xy - (128.0 / 255.0) * optics.ww) / 0.249;

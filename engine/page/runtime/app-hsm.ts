@@ -77,7 +77,7 @@ export interface AppHsmHost {
   docRemoveEventListener?(type: string, fn: (e: unknown) => void, opts?: boolean | EventListenerOptions): void
   getPointerLockElement?: () => Element | null
   exitPointerLock?: () => void
-  requestPointerLock?: (target: Element) => Promise<unknown> | void
+  requestPointerLock?: (target: Element) => Promise<unknown> | boolean | void
   getDefaultLockTarget?: () => Element | null
   getActiveElement?: () => Element | null
   isHidden?: () => boolean
@@ -224,7 +224,11 @@ function createBrowserHost(defaultTarget: Element | null): AppHsmHost {
     docRemoveEventListener: (type, fn, opts) => document.removeEventListener(type, fn as EventListener, opts),
     getPointerLockElement: () => document.pointerLockElement,
     exitPointerLock: () => { nativeExit?.() },
-    requestPointerLock: (target) => (target as HTMLElement & { requestPointerLock?(): Promise<unknown> | void }).requestPointerLock?.(),
+    requestPointerLock: (target) => {
+      const fn = (target as HTMLElement & { requestPointerLock?(): Promise<unknown> | void }).requestPointerLock
+      if (typeof fn !== 'function') return false
+      return fn.call(target)
+    },
     getDefaultLockTarget: () => defaultTarget ?? document.querySelector('canvas'),
     getActiveElement: () => document.activeElement,
     isHidden: () => document.hidden,
@@ -393,6 +397,8 @@ export function createAppHsm(options: AppHsmOptions = {}): AppHsm {
     return true
   }
 
+  const shouldAttach = options.attach !== false && host !== null
+
   const releasePointerLock = (_reason?: string): boolean => {
     const locked = host?.getPointerLockElement?.() ?? null
     if (!locked || !host?.exitPointerLock) return false
@@ -405,9 +411,10 @@ export function createAppHsm(options: AppHsmOptions = {}): AppHsm {
       if (!host?.getPointerLockElement?.()) wasLocked = false
       return false
     }
-    // Synchronously check if a mock/test host cleared pointerLockElement inline without firing an async event.
-    if (!host?.getPointerLockElement?.() && !wasLocked) {
+    // Synchronously check if a mock/test or unattached host cleared pointerLockElement inline without firing an async event.
+    if (!host?.getPointerLockElement?.() && (!wasLocked || !shouldAttach)) {
       pendingProgrammaticUnlock = false
+      wasLocked = false
     }
     notify()
     return true
@@ -427,6 +434,7 @@ export function createAppHsm(options: AppHsmOptions = {}): AppHsm {
     if (!el || !host?.requestPointerLock) return false
     try {
       const res = host.requestPointerLock(el)
+      if (res === false) return false
       if (res && typeof (res as Promise<unknown>).then === 'function') {
         await res
       }
@@ -452,6 +460,8 @@ export function createAppHsm(options: AppHsmOptions = {}): AppHsm {
       modals.push({ spec, seq: regSeq, savedFocus })
     }
     sortModals()
+    // Opening a new modal invalidates any earlier deferred pointer-unlock so it cannot dismiss the new modal.
+    cancelPendingUnlock()
     if (spec.releasesPointerLock !== false) releasePointerLock(`modal:${spec.id}`)
     notify()
     let popped = false
@@ -479,12 +489,22 @@ export function createAppHsm(options: AppHsmOptions = {}): AppHsm {
     return true
   }
 
+  const armCompanionGuard = (source: EscapeSource): void => {
+    if (source === 'pointer-unlock') {
+      awaitingCompanionEscapeKeydown = true
+      scheduleCompanionClear()
+    }
+  }
+
   const dispatchEscape = (source: EscapeSource, e?: KeyEventLike): boolean => {
     // 1. Top-most modal with an explicit `onEscape` handles Escape first.
     for (let i = modals.length - 1; i >= 0; i--) {
       const m = modals[i].spec
       if (m.onEscape) {
-        if (m.onEscape(source, e) === true) return true
+        if (m.onEscape(source, e) === true) {
+          armCompanionGuard(source)
+          return true
+        }
       }
       // If a modal is on the stack and blocks lower Escape handlers, stop cascading past it.
       if (m.blocksSettingsEscape !== false) {
@@ -497,16 +517,16 @@ export function createAppHsm(options: AppHsmOptions = {}): AppHsm {
     if (source === 'pointer-unlock') {
       const hearers = [...pointerEscapeHearers]
       for (let i = hearers.length - 1; i >= 0; i--) {
-        if (hearers[i]() === true) return true
+        if (hearers[i]() === true) {
+          armCompanionGuard(source)
+          return true
+        }
       }
     }
     // 3. Fallback: open Settings when nothing else owns Escape.
     if (canOpenSettingsOnEscape() && settingsEscapeHandler) {
       const opened = settingsEscapeHandler(source, e) === true
-      if (opened && source === 'pointer-unlock') {
-        awaitingCompanionEscapeKeydown = true
-        scheduleCompanionClear()
-      }
+      if (opened) armCompanionGuard(source)
       return opened
     }
     return false
@@ -562,6 +582,10 @@ export function createAppHsm(options: AppHsmOptions = {}): AppHsm {
         if (m.onKeyDown) {
           const handled = m.onKeyDown(e)
           if (handled === true || e.cancelBubble) {
+            if (handled === true) {
+              e.preventDefault()
+              e.stopImmediatePropagation()
+            }
             if (esc) markEscapeHandledOnKeyDown()
             lastCaptureConsumed = true
             return
@@ -742,8 +766,7 @@ export function createAppHsm(options: AppHsmOptions = {}): AppHsm {
   const onHostLockChange = () => handlePointerLockChange()
   const onHostLockError = () => firePointerLockError()
 
-  const shouldAttach = options.attach !== false && host !== null
-  if (shouldAttach) {
+  if (shouldAttach && host) {
     host.addEventListener?.('keydown', onHostKeyDownCapture, true)
     host.addEventListener?.('keydown', onHostKeyDownBubble, false)
     host.addEventListener?.('keyup', onHostKeyUp, true)
@@ -792,7 +815,11 @@ export function createAppHsm(options: AppHsmOptions = {}): AppHsm {
       notify()
     },
     hasPauseReason: (reason) => pauseReasons.has(reason),
-    setExternalMenuPauseCheck(fn) { externalMenuPauseCheck = fn },
+    setExternalMenuPauseCheck(fn) {
+      const prev = isSimPaused()
+      externalMenuPauseCheck = fn
+      if (isSimPaused() !== prev) notify()
+    },
     setExternalSettingsEscapeBlock(fn) { externalSettingsEscapeBlock = fn },
 
     pushModal,

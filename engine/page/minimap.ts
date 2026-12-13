@@ -3332,7 +3332,6 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
     isOpen = true
     openedAt = performance.now()
     pinDropAt = time
-    getActiveAppHsm().releasePointerLock('map-entry')
     html.classList.add('map-open')
     setModalOpen(true)
     wmRoot.classList.add('entry-pick')
@@ -3387,7 +3386,6 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
       wmRoot.style.removeProperty('opacity')
       wmLoading.hidden = !!map
       openedAt = performance.now()
-      getActiveAppHsm().releasePointerLock('map')
       html.classList.add('map-open')
       setModalOpen(true)
       wmRoot.hidden = false

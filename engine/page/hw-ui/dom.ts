@@ -425,6 +425,9 @@ export function createHwUiAdapter({ canvas, doc = canvas.ownerDocument, instrume
       const isDocRoot = !instrument && r.target === doc.documentElement
       if (!isDocRoot && !touchesHardware(r.target)) continue
       if (STYLE_STRUCTURE_ATTRS.has(attr)) {
+        // Skip no-op attribute writes (e.g. repeated `classList.add('ammo')` every frame when the class is already set).
+        const curVal = (r.target as Element).getAttribute?.(attr) ?? null
+        if (r.oldValue !== null && r.oldValue === curVal) continue
         // Class or inline-style changes on hardware nodes/ancestors can alter roles, radii, colors, or clip chains.
         structureDirty = true
         layoutDirty = true
@@ -440,7 +443,7 @@ export function createHwUiAdapter({ canvas, doc = canvas.ownerDocument, instrume
     }
   })
   observer?.observe(observeRoot, {
-    subtree: true, childList: true, attributes: true, characterData: true,
+    subtree: true, childList: true, attributes: true, attributeOldValue: true, characterData: true,
     attributeFilter: [...STRUCTURE_ATTRS, ...STYLE_STRUCTURE_ATTRS, ...LAYOUT_ATTRS, ...STATE_ATTRS],
   })
 

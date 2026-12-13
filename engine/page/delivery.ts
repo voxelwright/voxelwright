@@ -920,6 +920,7 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
   let lastStruck: Struck | null = opts.alive.struck[opts.alive.struck.length - 1] ?? null
   let playMs = (opts.clock ?? getActiveSimClock()).nowMs()
   let lastClockMs = playMs
+  let lastFramePlayMs = playMs
   const syncPlayMs = (): number => {
     const clk = opts.clock ?? getActiveSimClock()
     const clkNow = clk.nowMs()
@@ -2253,7 +2254,6 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
     const activeClk = getActiveSimClock()
     const clkNow = (opts.clock ?? activeClk).nowMs()
     const stepDt = Math.max(0, Math.min(0.1, Number.isFinite(dt) ? dt : 0))
-    const prevPlayMs = playMs
     if (opts.clock) {
       playMs = clkNow
       lastClockMs = clkNow
@@ -2263,7 +2263,8 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
     } else if (!activeClk.paused) {
       playMs += stepDt * activeClk.rate * 1000
     }
-    const simDt = Math.max(0, (playMs - prevPlayMs) / 1000)
+    const simDt = Math.max(0, (playMs - lastFramePlayMs) / 1000)
+    lastFramePlayMs = playMs
     const now = playMs
     const p = opts.player()
 

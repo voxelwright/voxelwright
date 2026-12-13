@@ -591,6 +591,38 @@ await check('failed/unsupported releasePointerLock never jams releasing state, s
   hsm.setPauseReason('shell', true)
   hsm.setPauseReason('shell', false)
   assert.equal(hsm.audioPaused, true, 'leaving manual pause active keeps audio paused across Studio round-trip')
+
+  // 4. Pointer-unlock Escape closing a modal (e.g. manual radio tuner) arms companion guard so companion keydown does not also open Settings,
+  //    and pushing a new modal cancels any earlier pending deferred pointer-unlock.
+  const m2 = makeMockHost()
+  const hsm2 = createAppHsm({ host: m2.host, defaultLockTarget: m2.canvas })
+  let tunerOpen = true
+  let settingsOpens2 = 0
+  let popTuner = hsm2.pushModal({
+    id: 'radio-tuner', kind: 'radio-tuner', priority: 10, releasesPointerLock: false,
+    onEscape: () => { tunerOpen = false; popTuner?.(); popTuner = null; return true },
+  })
+  hsm2.setSettingsEscapeHandler(() => { settingsOpens2++; return true })
+  m2.setLocked(m2.canvas)
+  m2.browserUnlock()
+  m2.flushTasks()
+  assert.equal(tunerOpen, false, 'pointer-unlock Escape closed radio tuner')
+  m2.keydown('Escape')
+  assert.equal(settingsOpens2, 0, 'companion Escape keydown after modal close did not open Settings')
+  m2.keyup('Escape')
+
+  // Opening a modal cancels an earlier deferred pointer-unlock task so the new modal is not immediately dismissed.
+  m2.setLocked(m2.canvas)
+  m2.browserUnlock()
+  let newTunerOpen = true
+  const popNewTuner = hsm2.pushModal({
+    id: 'radio-tuner', kind: 'radio-tuner', priority: 10, releasesPointerLock: false,
+    onEscape: () => { newTunerOpen = false; return true },
+  })
+  m2.flushTasks()
+  assert.equal(newTunerOpen, true, 'deferred unlock from before modal push does not dismiss newly opened modal')
+  popNewTuner()
+  hsm2.destroy()
   hsm.destroy()
 })
 
@@ -700,9 +732,16 @@ await check('SimClock composes tempo, spell, racing, wheel, and custom rate chan
   assert.ok(Math.abs(clock.rawDt - 0.016) < 1e-9, 'rewind updates rawDt telemetry')
   assert.equal(clock.dt, 0, 'rewind resets stale positive step dt to 0')
 
+  // Forward live recording deltas through `applyRewindDelta` advance both monotonic `simTime` and `worldCursor`.
+  clock.applyRewindDelta(0.032, 0.032, (wall += 32))
+  assert.ok(Math.abs(clock.simTime - (afterStepSim + 0.032)) < 1e-9, 'positive live delta advances monotonic simTime')
+  assert.ok(Math.abs(clock.worldCursor - (afterStepCursor - 0.06 + 0.032)) < 1e-9, 'positive live delta advances worldCursor')
+  assert.ok(Math.abs(clock.dt - 0.032) < 1e-9, 'positive live delta updates dt telemetry')
+
+  const simAfterLive = clock.simTime
   clock.applyRewindDelta(-999, 0.016, (wall += 16))
   assert.equal(clock.worldCursor, 0, 'worldCursor clamps cleanly at 0 on large rewind')
-  assert.equal(clock.simTime, afterStepSim, 'monotonic simTime remains untouched even when worldCursor clamps at 0')
+  assert.equal(clock.simTime, simAfterLive, 'monotonic simTime remains untouched even when worldCursor clamps at 0')
 })
 
 console.log(failures.length ? `runtime-hsm-clock: ${failures.length} of ${checks} failed: ${failures.join('; ')}` : `runtime-hsm-clock: ${checks} checks passed`)

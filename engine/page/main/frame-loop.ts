@@ -922,8 +922,11 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
       }
       const rewind = getRewind()
       if (rewind) {
-        const delta = rewindPrevClock !== null ? rewind.clock - rewindPrevClock : 0
-        simClock.applyRewindDelta(delta, dt, now)
+        if (rewindPrevClock === null) {
+          simClock.step(dt, now)
+        } else {
+          simClock.applyRewindDelta(rewind.clock - rewindPrevClock, dt, now)
+        }
         rewindPrevClock = rewind.clock
       } else {
         rewindPrevClock = null
@@ -1586,7 +1589,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
     get giSvgfMs() { return getSceneRenderer().giSvgfMs },
     get soloSimTime() { return simClock.worldCursor },
     get rainTime() { return rainTime },
-    get paused() { return hsm.hasPauseReason('manual') },
+    get paused() { return hsm.renderPaused },
     set paused(v: boolean) { hsm.setPauseReason('manual', Boolean(v)); simClock.setPaused(hsm.simPaused) },
     get shellSuspended() { return hsm.hasPauseReason('shell') },
     setShellSuspended,

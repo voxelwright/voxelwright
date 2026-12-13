@@ -222,9 +222,18 @@ export function createSimClock(options: SimClockOptions = {}): SimClock {
   const applyRewindDelta = (deltaSec: number, rawDtSec?: number, wallNowMs?: number): void => {
     if (wallNowMs !== undefined) holdPlay(paused && !shared, wallNowMs)
     if (rawDtSec !== undefined) rawDt = sanitizeDt(rawDtSec, maxDt)
-    dt = 0
-    if (!Number.isFinite(deltaSec) || deltaSec === 0) return
+    if (!Number.isFinite(deltaSec) || deltaSec === 0) {
+      dt = 0
+      return
+    }
     worldCursor = Math.max(0, worldCursor + deltaSec)
+    // Forward deltas during live recording advance monotonic gameplay time; backward rewind deltas never decrease `simTime`.
+    if (deltaSec > 0 && !paused) {
+      simTime += deltaSec
+      dt = deltaSec
+    } else {
+      dt = 0
+    }
   }
 
   const reset = (opts?: { readonly epochSec?: number; readonly wallNowMs?: number }): void => {
