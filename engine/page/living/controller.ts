@@ -2530,7 +2530,7 @@ export function living(o: {
         return
       }
       waiting.push({ making, done })
-      o.send({ spawn: { cells: making.cells, size: making.size, low: making.low, take: making.take, motor: numbers(making.motor) } })
+      o.send({ spawn: { cells: making.cells, size: making.size, low: making.low, take: making.take, motor: numbers(making.motor), ...(making.motor.mass ? { mass: making.motor.mass } : {}) } })
     }),
     drive: tell,
     kick(thing, speed) { if (o.world) return; o.send({ kick: { id: thing.id, speed: [speed[0], speed[1], speed[2]] } }); o.wake() },

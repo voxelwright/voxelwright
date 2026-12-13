@@ -1298,8 +1298,7 @@ impl Bodies {
                     (b.asleep, b.vel, b.spin, b.still, b.island_id) = (true, [0.0; 3], [0.0; 3], 0.0, island_id);
                     (b.hold.water_settled, b.hold.water_lift, b.hold.water_push) = (w_settled, w_lift, w_push);
                     if let Some(live) = &mut b.live {
-                        live.quiet = 0.0;
-                        live.wetness = 0.0;
+                        live.on_sleep();
                     }
                     slept = true;
                 }

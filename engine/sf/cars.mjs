@@ -193,7 +193,8 @@ function shiftOf(kinds, paint) {
 function tuneMotor(id, motor) {
   const spec = HANDLING[id]
   if (!motor || !spec) return motor
-  return { ...motor, power: spec.power, top: spec.top, grip: spec.grip, steer: spec.steer, tough: spec.tough, sport: spec.sport ?? 0, heavy: spec.heavy ?? 0 }
+  const mass = typeof spec.mass === 'number' && spec.mass > 0 ? { mass: spec.mass } : spec.mass && typeof spec.mass === 'object' ? spec.mass : undefined
+  return { ...motor, power: spec.power, top: spec.top, grip: spec.grip, steer: spec.steer, tough: spec.tough, sport: spec.sport ?? 0, heavy: spec.heavy ?? 0, ...(mass ? { mass } : {}) }
 }
 
 /** Tail lamps drawn anew over the sheet's (sf/detail.mjs `loopLamp`): a hero's own (the Richter K3's smoked looped band). */

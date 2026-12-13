@@ -445,7 +445,7 @@ impl Bodies {
         let (front, already_detached) = whole
             .live
             .as_ref()
-            .map_or((0u8, 0u8), |l| (l.front, l.detached_panels));
+            .map_or((0u8, 0u8), |l| (l.front, l.detached_panels()));
         let parent_id = if whole.skin_parent != 0 { whole.skin_parent } else { whole.id };
         let orig_born = whole.orig_born;
         let char_kind = crate::kinds::kind(crate::kinds::STEEL, crate::kinds::grey(14));

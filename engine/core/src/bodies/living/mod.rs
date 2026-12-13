@@ -1,0 +1,1945 @@
+//! Living things (#245, #1497): bodies kept alive and driven each step by typed archetypes (`Vehicle`, `Walker`,
+//! `Flyer`, `WallClinger`) replacing the monolithic 67-field `Live` struct.
+//!
+//! - `vehicle.rs`: Rung-2 wheel-spin vehicle dynamics (per-wheel `omega` + inertia, slip ratio/angle,
+//!   combined-slip Brush/Pacejka tyre curves, load-sensitive `mu(Fz)`, drivetrain/differential/LSD,
+//!   ABS/TC assists, suspension/ARB, road plane, burnout/launch/boost, crash damage, and pilot).
+//! - `walker.rs`: Bipedal figures, walkers, frogs, counter-strafe leg braking, wall climb, and `WallClinger`
+//!   gravity-reorienting frames.
+//! - `flyer.rs`: Hovercraft, brooms, helicopters, boats, and shared upright/banking attitude control.
+//! - `surface.rs`: Surface friction classes (asphalt, curb, offroad, water), surveyed road markings,
+//!   speed-dependent rain/hydroplaning, and foot ray casts.
+use super::*;
+
+pub mod flyer;
+pub mod surface;
+pub mod vehicle;
+pub mod walker;
+
+pub use flyer::FlyerState;
+pub(in crate::bodies) use surface::ray;
+pub use surface::SurfaceClass;
+pub use vehicle::{VehicleState, panel_local_box};
+pub(crate) use vehicle::{crush_cells, impact_severity};
+pub use walker::{WalkerState, WallClingerState};
+
+/// Seconds for which what a living thing was last told holds: whoever drives says so again and again, and a page
+/// that has gone leaves no car at full speed.
+pub const HOLD: f32 = 1.0;
+/// How much what gives way slows a walk for each unit it holds (`Live::brush`): wholly in leaves, half the pace.
+const WADE: f32 = 0.5;
+/// How far a foot is pressed in when the thing stands still, as a share of its reach.
+const SAG: f32 = 0.4;
+/// How quickly a foot's spring stops bouncing: 1 is at once without overshoot.
+const DAMP: f32 = 0.7;
+/// How quickly a rolling foot follows the road under it, a rate each second: a riser is taken in about 1 / ROAD s.
+const ROAD: f32 = 20.0;
+/// How soon a rolling foot pressed in past where it stands meets its stop, as a share of its reach.
+const STOP: f32 = 0.05;
+/// How many times a step the feet grip, all together each time.
+const GRIPS: usize = 4;
+/// Maximum feet a living motor may hold (matches `Live::set`'s `.take(16)`), used for stack-allocated wheel scratch.
+pub(super) const MAX_FEET: usize = 16;
+/// Paved-road rolling resistance coefficient (N/N, Chalmers: 0.01 -> ~0.98 cells/s^2 on level ground).
+const ROLL_RESIST: f32 = 0.01;
+/// Quadratic aerodynamic drag factor `0.5 * rho * A * cd / m` (1/cells; ~1.93 cells/s^2 at 100 km/h, Chalmers).
+const AERO_DRAG: f32 = 2.5e-5;
+/// Closed-throttle engine braking / overrun deceleration for cars (cells/s^2, ~0.31 g, independent of `power`).
+const ENGINE_BRAKE: f32 = 30.0;
+/// Crossover speed (cells/s, 0.6 m/s) between standstill hold and engine braking.
+const HOLD_SPEED: f32 = 6.0;
+/// Throttle release scale for the standstill hold in the commanded direction (dimensionless).
+const HOLD_RELEASE: f32 = 0.004;
+/// Throttle knee for engine-braking overrun free-roll speed `top * u * (1 + k) / (u + k)` (dimensionless).
+const DEMAND_THROTTLE: f32 = 0.05;
+/// Speed window (cells/s, 0.5 m/s) over which drive torque blends out while braking against opposing motion.
+const DRIVE_OPPOSE_BLEND: f32 = 5.0;
+/// Seconds a living thing lies quiet, told nothing, before it sleeps: it is then not stepped until something stirs it.
+pub(in crate::bodies) const QUIET: f32 = 1.0;
+/// Which way a thing faces in its own cells.
+pub(super) const FRONTS: [V; 4] = [[1.0, 0.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, 0.0, -1.0]];
+
+/// A wheel or breakaway body panel sheared off a vehicle in a crash: its wheel/panel index,
+/// the box of the chassis' cells it is copied from, and how it leaves, for `Bodies::spawn_detached_part`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DetachedPart {
+    pub wheel: u8,
+    pub panel: Option<u8>,
+    pub local_box: ([usize; 3], [usize; 3]),
+    pub world_pos: V,
+    pub rot: Q,
+    pub vel: V,
+    pub spin: V,
+}
+
+pub(super) struct VehicleImpact {
+    body: usize,
+    point: V,
+    outward: V,
+    speed: f32,
+    push: f32,
+}
+
+/// A foot: where the ray starts (from the body's own low corner, in cells), how far down it reaches, and whether it
+/// steers and drives. `pressed` and `spun` are how far it is pushed in and how far it has rolled, for drawing a wheel.
+pub struct Foot {
+    pub at: V,
+    pub reach: f32,
+    pub steers: bool,
+    pub drives: bool,
+    pub pressed: f32,
+    pub spun: f32,
+    pub road: f32,
+    pub rise: f32,
+    pub surf: f32,
+    pub(super) surf_cell: [i32; 3],
+    pub(super) asphalt: bool,
+    pub(super) sheltered: Option<bool>,
+    pub(super) relief: f32,
+    pub(super) surf_gen: u64,
+    pub(super) surf_base: f32,
+    pub(super) surf_class: SurfaceClass,
+}
+
+/// Explicit typed archetype of a living body (#1497): separates vehicle, walker, flyer, and wall-clinger state.
+pub enum Archetype {
+    /// Rolling wheeled vehicle (cars, SUVs, trucks, karts, upright 2-wheelers).
+    Vehicle(Box<VehicleState>),
+    /// Grounded walker or hopper (people, bipedal figures, frogs), with optional flight capability.
+    Walker(WalkerState),
+    /// Pure flyer / hovercraft / boat / broom / helicopter.
+    Flyer(FlyerState),
+    /// Gravity-reorienting walker with a custom down frame and optional wall-clinging.
+    WallClinger(WallClingerState),
+}
+
+/// Living body controller: shared motor/input/solver-bridge core + explicit typed `archetype`.
+pub struct Live {
+    /// Which way is forward in its own cells: 0 to 3 for +x, -x, +z, -z.
+    pub front: u8,
+    pub feet: Vec<Foot>,
+    /// Shared motor parameters.
+    pub grip: f32,
+    pub power: f32,
+    pub top: f32,
+    pub steer: f32,
+    pub upright: f32,
+    pub turns: f32,
+    pub jump: f32,
+    pub tough: f32,
+    pub fall: f32,
+    /// Last commanded controls (-1..1) and hold timer.
+    pub go: f32,
+    pub turn: f32,
+    pub rise: f32,
+    pub side: f32,
+    pub(super) hop: bool,
+    pub(super) heard: f32,
+    /// Heading yaw (radians: front at `(cos, 0, sin)`).
+    pub heading: f32,
+    /// Grounded foot count from the last step.
+    pub on: u32,
+    /// Shared identity / solver-bridge flags (read by `solver_step.rs`, `sleep.rs`, `carve.rs`, `breakup.rs`).
+    pub figure: bool,
+    pub carved: bool,
+    pub ghost: bool,
+    pub(in crate::bodies) quiet: f32,
+    pub(in crate::bodies) hurt: bool,
+    pub(in crate::bodies) was: V,
+    pub jolt: f32,
+    pub(in crate::bodies) impact_cool: f32,
+    pub brush: f32,
+    pub(in crate::bodies) hull: Option<Box<super::hull::Hull>>,
+    pub(in crate::bodies) given: V,
+    pub keep: bool,
+    pub wrecked: bool,
+    /// Typed per-archetype state (`Vehicle`, `Walker`, `Flyer`, `WallClinger`).
+    pub archetype: Archetype,
+}
+
+impl Live {
+    pub fn new() -> Live {
+        Live {
+            front: 0,
+            feet: Vec::new(),
+            grip: 1.0,
+            power: 0.0,
+            top: 0.0,
+            steer: 0.0,
+            upright: 0.0,
+            turns: 0.0,
+            jump: 0.0,
+            tough: 120.0,
+            fall: 1.0,
+            go: 0.0,
+            turn: 0.0,
+            rise: 0.0,
+            side: 0.0,
+            hop: false,
+            heard: HOLD,
+            heading: 0.0,
+            on: 0,
+            figure: false,
+            carved: false,
+            ghost: false,
+            quiet: 0.0,
+            hurt: false,
+            was: [0.0; 3],
+            jolt: 0.0,
+            impact_cool: 0.0,
+            brush: 0.0,
+            hull: None,
+            given: [0.0; 3],
+            keep: false,
+            wrecked: false,
+            archetype: Archetype::Walker(WalkerState::default()),
+        }
+    }
+
+    /// Borrows vehicle state if this living body is an `Archetype::Vehicle`.
+    #[inline]
+    pub fn vehicle(&self) -> Option<&VehicleState> {
+        match &self.archetype {
+            Archetype::Vehicle(v) => Some(v),
+            _ => None,
+        }
+    }
+
+    /// Mutably borrows vehicle state if this living body is an `Archetype::Vehicle`.
+    #[inline]
+    pub fn vehicle_mut(&mut self) -> Option<&mut VehicleState> {
+        match &mut self.archetype {
+            Archetype::Vehicle(v) => Some(v),
+            _ => None,
+        }
+    }
+
+    /// Borrows walker state if this living body is a `Walker` or `WallClinger`.
+    #[inline]
+    pub fn walker(&self) -> Option<&WalkerState> {
+        match &self.archetype {
+            Archetype::Walker(w) => Some(w),
+            Archetype::WallClinger(wc) => Some(&wc.walker),
+            _ => None,
+        }
+    }
+
+    /// Mutably borrows walker state if this living body is a `Walker` or `WallClinger`.
+    #[inline]
+    pub fn walker_mut(&mut self) -> Option<&mut WalkerState> {
+        match &mut self.archetype {
+            Archetype::Walker(w) => Some(w),
+            Archetype::WallClinger(wc) => Some(&mut wc.walker),
+            _ => None,
+        }
+    }
+
+    /// Borrows flight/hover state if this archetype has one (`Flyer`, flying `Walker`, flying `WallClinger`, or flying `Vehicle`).
+    #[inline]
+    pub fn flight(&self) -> Option<&FlyerState> {
+        match &self.archetype {
+            Archetype::Flyer(fl) => Some(fl),
+            Archetype::Walker(wk) => wk.flight.as_ref(),
+            Archetype::WallClinger(wc) => wc.walker.flight.as_ref(),
+            Archetype::Vehicle(v) => v.flight.as_ref(),
+        }
+    }
+
+    /// Mutably borrows flight/hover state if present.
+    #[inline]
+    pub fn flight_mut(&mut self) -> Option<&mut FlyerState> {
+        match &mut self.archetype {
+            Archetype::Flyer(fl) => Some(fl),
+            Archetype::Walker(wk) => wk.flight.as_mut(),
+            Archetype::WallClinger(wc) => wc.walker.flight.as_mut(),
+            Archetype::Vehicle(v) => v.flight.as_mut(),
+        }
+    }
+
+    /// Borrows wall-clinger state if this living body is an `Archetype::WallClinger`.
+    #[inline]
+    pub fn clinger(&self) -> Option<&WallClingerState> {
+        match &self.archetype {
+            Archetype::WallClinger(wc) => Some(wc),
+            _ => None,
+        }
+    }
+
+    /// Mutably borrows wall-clinger state if this living body is an `Archetype::WallClinger`.
+    #[inline]
+    pub fn clinger_mut(&mut self) -> Option<&mut WallClingerState> {
+        match &mut self.archetype {
+            Archetype::WallClinger(wc) => Some(wc),
+            _ => None,
+        }
+    }
+
+    /// Custom gravity frame quaternion (`Some` only for `WallClinger` with an active rotated frame).
+    #[inline]
+    pub fn frame(&self) -> Option<Q> {
+        self.clinger().and_then(|wc| wc.frame)
+    }
+
+    /// Whether this living body is currently flying/hovering aloft.
+    #[inline]
+    pub fn aloft(&self) -> bool {
+        self.flight().is_some_and(|fl| fl.aloft)
+    }
+
+    /// Detached breakaway panel bitmask (0 for non-vehicles).
+    #[inline]
+    pub fn detached_panels(&self) -> u8 {
+        self.vehicle().map_or(0, |v| v.detached_panels)
+    }
+
+    /// Carved wheel bitmask (0 for non-vehicles).
+    #[inline]
+    pub(in crate::bodies) fn carved_wheels(&self) -> u8 {
+        self.vehicle().map_or(0, |v| v.carved_wheels)
+    }
+
+    /// Called by `sleep.rs` when this living body enters sleep.
+    #[inline]
+    pub(in crate::bodies) fn on_sleep(&mut self) {
+        self.quiet = 0.0;
+        if let Some(v) = self.vehicle_mut() {
+            v.reset_on_sleep();
+        }
+    }
+
+    /// Called by `carve::after_crop` to shift feet into the cropped grid and mark wheels/panels whose cells were carved away.
+    pub(in crate::bodies) fn on_carve_crop(
+        &mut self,
+        lo: [usize; 3],
+        size: [usize; 3],
+        cells: &[Kind],
+        feet_held: u8,
+        solid_near: impl Fn(&[Kind], [usize; 3], V, f32) -> bool,
+        foot_reach: impl Fn(&Foot) -> f32,
+    ) {
+        let lo_f = [lo[0] as f32, lo[1] as f32, lo[2] as f32];
+        let mut gone = 0u8;
+        for (i, foot) in self.feet.iter_mut().enumerate() {
+            foot.at = sub(foot.at, lo_f);
+            if i < 8 && feet_held & (1 << i) != 0 && !solid_near(cells, size, foot.at, foot_reach(foot)) {
+                gone |= 1 << i;
+                self.on = self.on.saturating_sub(u32::from(foot.road.is_finite()));
+                foot.pressed = 0.0;
+                foot.road = f32::NAN;
+                foot.rise = 0.0;
+            }
+        }
+        if let Some(v) = self.vehicle_mut() {
+            v.carved_wheels |= gone;
+            v.detached_wheels |= gone;
+            for i in 0..8 {
+                if gone & (1 << i) != 0 {
+                    v.wheels[i].reset_motion();
+                }
+            }
+            for (p_idx, saved) in v.detached_panel_cells.iter_mut().enumerate() {
+                if saved.is_empty() {
+                    continue;
+                }
+                saved.retain_mut(|(c, _)| {
+                    if c[0] >= lo[0] && c[1] >= lo[1] && c[2] >= lo[2] {
+                        let nx = c[0] - lo[0];
+                        let ny = c[1] - lo[1];
+                        let nz = c[2] - lo[2];
+                        if nx < size[0] && ny < size[1] && nz < size[2] {
+                            *c = [nx, ny, nz];
+                            return true;
+                        }
+                    }
+                    false
+                });
+                if saved.is_empty() {
+                    v.carved_panels |= 1u8 << p_idx;
+                }
+            }
+        }
+    }
+
+    /// The motor's numbers, as a page or a world process gives them: front, grip, power, top, steer, hover, lift,
+    /// upright, turns, jump, tough, then for each foot x, y, z, reach, steers, drives, plus optional trailing
+    /// explicit handling traits `(sport, heavy)` in `0..1` (#307 box 19).
+    /// Classifies `self.archetype` into `Vehicle`, `Walker`, `Flyer`, or `WallClinger` (#1497).
+    pub fn set(&mut self, n: &[f32]) -> bool {
+        if n.len() < 11 || n.iter().any(|v| !v.is_finite()) {
+            return false;
+        }
+        let rem = (n.len() - 11) % 6;
+        if rem != 0 && rem != 2 {
+            return false;
+        }
+        let foot_end = n.len() - rem;
+        self.front = (n[0] as u8).min(3);
+        self.grip = n[1].clamp(0.0, 4.0);
+        self.power = n[2].clamp(0.0, 2000.0);
+        self.top = n[3].clamp(0.0, 1500.0);
+        self.steer = n[4].clamp(0.0, 1.2);
+        let hover = n[5].clamp(0.0, 200.0);
+        let lift = n[6].clamp(0.0, 600.0);
+        self.upright = n[7].clamp(0.0, 60.0);
+        self.turns = n[8].clamp(0.0, 12.0);
+        self.jump = n[9].clamp(0.0, 300.0);
+        self.tough = n[10].clamp(10.0, 2000.0);
+        self.feet = n[11..foot_end]
+            .as_chunks::<6>()
+            .0
+            .iter()
+            .take(MAX_FEET)
+            .map(|f| Foot {
+                at: [f[0], f[1], f[2]],
+                reach: f[3].clamp(1.0, 24.0),
+                steers: f[4] != 0.0,
+                drives: f[5] != 0.0,
+                pressed: 0.0,
+                spun: 0.0,
+                road: f32::NAN,
+                rise: 0.0,
+                surf: 1.0,
+                surf_cell: [i32::MIN; 3],
+                asphalt: false,
+                sheltered: None,
+                relief: 0.0,
+                surf_gen: u64::MAX,
+                surf_base: 1.0,
+                surf_class: SurfaceClass::Asphalt,
+            })
+            .collect();
+        let (sport, heavy) = if rem == 2 {
+            (n[foot_end].clamp(0.0, 1.0), n[foot_end + 1].clamp(0.0, 1.0))
+        } else {
+            (0.0, 0.0)
+        };
+
+        // Preserve live archetype state across motor retunes (#1141, #1497):
+        // - Active WallClinger frame/base/cling + walker climb/climbing/reel + flight `aloft`/roll.
+        // - Existing Vehicle updates in place (keeping pilot, wheel omega, boost, wetness, stall, flight, saved panels).
+        // - Existing Walker / Flyer keeps `climbing`, `reel`, and flight `aloft`/roll.
+        let has_flight = hover > 0.0 || lift > 0.0;
+        let is_vehicle = !self.feet.is_empty() && !(self.steer == 0.0 && self.upright > 0.0) && !self.figure;
+        let prev_flight = self.flight().copied();
+        let prev_walker = self.walker().copied();
+
+        if let Archetype::WallClinger(wc) = &mut self.archetype
+            && (wc.frame.is_some() || wc.base.is_some() || wc.cling)
+        {
+            wc.walker.flight = FlyerState::retune_opt(wc.walker.flight, hover, lift);
+            return true;
+        }
+
+        if is_vehicle {
+            if let Archetype::Vehicle(veh) = &mut self.archetype {
+                veh.retune_from_motor(&self.feet, self.front, sport, heavy, hover, lift);
+            } else {
+                let mut veh = VehicleState::from_motor(&self.feet, self.front, sport, heavy, hover, lift);
+                veh.flight = FlyerState::retune_opt(prev_flight, hover, lift);
+                self.archetype = Archetype::Vehicle(Box::new(veh));
+            }
+        } else if has_flight && self.feet.is_empty() {
+            self.archetype = Archetype::Flyer(
+                FlyerState::retune_opt(prev_flight, hover, lift).unwrap_or_else(|| FlyerState::new(hover, lift)),
+            );
+        } else {
+            let mut wk = prev_walker.unwrap_or_default();
+            wk.flight = FlyerState::retune_opt(prev_flight, hover, lift);
+            self.archetype = Archetype::Walker(wk);
+        }
+        true
+    }
+
+    /// Applies an electrical arc shock (e.g. from snapped overhead wires or energized floodwater)
+    /// that temporarily stalls vehicle drive torque without breaking suspension or collision momentum (#601).
+    pub fn apply_electrical_shock(&mut self, intensity: f32, duration: f32) {
+        if !intensity.is_finite() || intensity <= 0.0 || !duration.is_finite() || duration <= 0.0 {
+            return;
+        }
+        let stall = (duration * intensity.clamp(0.2, 2.0)).clamp(0.15, 8.0);
+        if let Some(v) = self.vehicle_mut() {
+            v.elec_stall = v.elec_stall.max(stall);
+            v.burnout_charge = 0.0;
+            v.launch_timer = 0.0;
+            v.boost_on = false;
+        }
+    }
+
+    /// Whether this vehicle's powertrain is currently stalled by an electrical hazard.
+    #[inline]
+    pub fn is_stalled(&self) -> bool {
+        self.vehicle().is_some_and(VehicleState::is_stalled)
+    }
+
+    /// Whether wheel/foot `index` has been sheared off.
+    #[inline]
+    pub fn wheel_detached(&self, index: usize) -> bool {
+        self.vehicle().is_some_and(|v| v.wheel_detached(index))
+    }
+
+    /// Number of wheels still attached to the chassis.
+    #[inline]
+    pub fn attached_wheel_count(&self) -> usize {
+        (0..self.feet.len()).filter(|&i| !self.wheel_detached(i)).count()
+    }
+
+    /// Current physical `Hull` half-extents `(hx, hy, hz)` if this living thing has a vehicle hull.
+    #[inline]
+    #[cfg(test)]
+    pub fn hull_half(&self) -> Option<V> {
+        self.hull.as_ref().map(|h| h.half())
+    }
+
+    /// Current physical `Hull` COM-relative bounds `(lo, hi)` if this living thing has a vehicle hull.
+    #[inline]
+    pub fn hull_bounds(&self) -> Option<(V, V)> {
+        self.hull.as_ref().map(|h| h.bounds())
+    }
+
+    /// Whether it rides on feet that roll (a car, SUV, truck, kart, or scooter): `Archetype::Vehicle`.
+    #[inline]
+    pub(in crate::bodies) fn rides(&self) -> bool {
+        matches!(self.archetype, Archetype::Vehicle(_))
+    }
+
+    /// Whether it is being told to go somewhere.
+    #[inline]
+    pub(in crate::bodies) fn going(&self) -> bool {
+        self.heard < HOLD && (self.go != 0.0 || self.rise != 0.0 || self.side != 0.0)
+    }
+
+    /// Where each of its feet looks for the ground as its body now lies: from where, which way, and how far.
+    pub(in crate::bodies) fn foot_rays(&self, b: &Body) -> Vec<(V, V, f32)> {
+        let down = turn(b.rot, [0.0, -1.0, 0.0]);
+        self.feet
+            .iter()
+            .enumerate()
+            .filter(|&(i, _)| !self.wheel_detached(i))
+            .map(|(_, f)| (add(b.pos, turn(b.rot, sub(f.at, b.com))), down, f.reach))
+            .collect()
+    }
+
+    /// Whether it needs nothing under it: it flies and is in the air, or it feels none of the world's pull (`fall`).
+    #[inline]
+    pub(in crate::bodies) fn holds_itself_up(&self) -> bool {
+        self.flight().is_some_and(FlyerState::holds_itself_up) || self.fall == 0.0
+    }
+
+    /// Whether it is told nothing and has nothing left to do (ready to sleep once still).
+    #[inline]
+    pub(in crate::bodies) fn idle(&self) -> bool {
+        let boost_ask = self.vehicle().is_some_and(|v| v.boost_ask);
+        let launching = self.vehicle().is_some_and(|v| v.launch_timer > 0.0);
+        let barrel_rolling = self.flight().is_some_and(|fl| fl.rolling != 0.0);
+        (self.heard >= HOLD
+            || (self.go == 0.0 && self.turn == 0.0 && self.rise == 0.0 && self.side == 0.0 && !boost_ask))
+            && !self.hop
+            && !barrel_rolling
+            && !launching
+    }
+
+    /// One motor step on its body, dispatched by explicit `Archetype`.
+    fn step(&mut self, b: &mut Body, ground: &mut Ground, o: Origin, rain_intensity: f32, h: f32) {
+        // Move archetype out temporarily so archetype step functions receive split `&mut Live` + `&mut State`
+        // with zero allocation and zero cloning.
+        let mut arch = std::mem::replace(&mut self.archetype, Archetype::Flyer(FlyerState::default()));
+        match &mut arch {
+            Archetype::Vehicle(veh) => vehicle::step_vehicle(self, veh, b, ground, o, rain_intensity, h),
+            Archetype::Walker(wk) => walker::step_walker(self, wk, b, ground, o, rain_intensity, h),
+            Archetype::Flyer(fl) => flyer::step_flyer(self, fl, b, ground, o, h),
+            Archetype::WallClinger(wc) => walker::step_wall_clinger(self, wc, b, ground, o, rain_intensity, h),
+        }
+        self.archetype = arch;
+    }
+
+    fn apply_impact(&mut self, b: &Body, impact: VehicleImpact) -> Vec<DetachedPart> {
+        if !matches!(self.archetype, Archetype::Vehicle(_)) {
+            return Vec::new();
+        }
+        let mut arch = std::mem::replace(&mut self.archetype, Archetype::Flyer(FlyerState::default()));
+        let detached = match &mut arch {
+            Archetype::Vehicle(veh) => vehicle::apply_vehicle_impact_inner(self, veh, b, impact),
+            _ => Vec::new(),
+        };
+        self.archetype = arch;
+        detached
+    }
+}
+
+impl Default for Live {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// What struck what (the `STRUCK` record): told for sound, and for whoever wants to know what a thing ran into.
+pub struct Struck {
+    pub a: u32,
+    pub b: u32,
+    pub at: V,
+    pub speed: f32,
+    pub push: f32,
+    pub kinds: [Kind; 2],
+    pub flags: u32,
+}
+/// The slowest two things may meet and be told of (cells a second), and how many meetings a call tells of.
+pub const STRUCK_FROM: f32 = 8.0;
+pub(super) const CRUSH_FROM: f32 = 35.0;
+/// Normal upright road landings and driveable ramp entries only crush below this speed if a violent slam.
+const BELLY_CRUSH_FROM: f32 = 120.0;
+/// STRUCK bit 5 tells the stunt scorer and loose cargo about wheel-side ground loads.
+const STRUCK_ROAD_LOAD: u32 = 32;
+
+#[inline]
+fn road_load(rot: Q, inward: V, speed: f32) -> bool {
+    speed < BELLY_CRUSH_FROM && inward[1] > 0.7 && back(rot, inward)[1] > 0.7
+}
+pub const STRUCK_MOST: usize = 8;
+
+/// Words in the packed vehicle physical damage snapshot (`living_damage_get` / `living_damage_set`, #1151).
+pub const LIVING_DAMAGE_WORDS: usize = 21;
+pub const LIVING_DAMAGE_WEAR: usize = 0;
+pub const LIVING_DAMAGE_FLAGS: usize = 1;
+pub const LIVING_DAMAGE_DETACHED_WHEELS: usize = 2;
+pub const LIVING_DAMAGE_CARVED_WHEELS: usize = 3;
+pub const LIVING_DAMAGE_DETACHED_PANELS: usize = 4;
+pub const LIVING_DAMAGE_WHEEL_HEALTH: usize = 5;
+pub const LIVING_DAMAGE_PANEL_HEALTH: usize = 9;
+pub const LIVING_DAMAGE_HULL_CRUSH: usize = 15;
+
+impl Body {
+    fn kind_at(&self, r: V) -> Kind {
+        let c = add(back(self.rot, r), self.com).map(|v| v.round() as i32);
+        for d in 0..8 {
+            let cell = [c[0] - (d & 1), c[1] - (d >> 1 & 1), c[2] - (d >> 2 & 1)];
+            if self.solid(cell) {
+                return self.cells[self.at(cell[0] as usize, cell[1] as usize, cell[2] as usize)];
+            }
+        }
+        self.stuff as Kind
+    }
+}
+
+/// Removes collision sample points underneath a living body's wheel feet so wheels do not catch on road risers (#332).
+pub(crate) fn off_the_wheels(b: &mut Body) {
+    let Some(live) = b.live.as_ref() else { return };
+    let carved_wheels = live.carved_wheels();
+    let feet: Vec<(V, f32)> = live
+        .feet
+        .iter()
+        .enumerate()
+        .filter(|&(i, _)| i >= 8 || carved_wheels & (1 << i) == 0)
+        .map(|(_, f)| (f.at, f.reach))
+        .collect();
+    let com = b.com;
+    b.points.retain(|p| {
+        let q = add(*p, com);
+        !feet
+            .iter()
+            .any(|(at, reach)| q[1] < at[1] && (q[0] - at[0]).abs() <= *reach && (q[2] - at[2]).abs() <= *reach)
+    });
+}
+
+/// Clamps collision sample points inside a vehicle's crushed `Hull` (#332).
+pub(crate) fn fit_points_to_hull(b: &mut Body) {
+    let Some((lo, hi)) = b.live.as_ref().and_then(|l| l.hull.as_ref()).map(|h| h.bounds()) else { return };
+    for p in &mut b.points {
+        for a in 0..3 {
+            p[a] = p[a].clamp(lo[a], hi[a]);
+        }
+    }
+    b.turned.clear();
+    b.turned.extend(b.points.iter().map(|&p| turn(b.rot, p)));
+}
+
+impl Bodies {
+    /// Every living thing that is awake is moved by its motor.
+    pub(in crate::bodies) fn motors(&mut self, h: f32) {
+        for i in 0..self.list.len() {
+            self.motor_of(i, h);
+        }
+    }
+
+    /// One living thing's motor, if it is awake.
+    pub(in crate::bodies) fn motor_of(&mut self, i: usize, h: f32) {
+        if self.list[i].asleep {
+            if let Some(live) = &mut self.list[i].live {
+                let has_wet = live.vehicle().is_some_and(|v| v.wetness > 0.0);
+                if has_wet {
+                    live.heard += h;
+                    if live.heard >= HOLD {
+                        if let Some(v) = live.vehicle_mut() {
+                            v.wetness = 0.0;
+                            v.road_pulse = 0;
+                            v.elec_stall = 0.0;
+                        }
+                    }
+                }
+            }
+            return;
+        }
+        let Some(mut live) = self.list[i].live.take() else { return };
+        if let Some(f) = live
+            .vehicle_mut()
+            .and_then(|v| v.pilot.as_mut())
+            .and_then(|p| p.follow.as_mut())
+        {
+            let o = self.origin;
+            f.at = self.list.iter().find(|b| b.id == f.lead).map(|b| {
+                let at = o.world(b.pos);
+                ([at[0], at[2]], [b.vel[0], b.vel[2]])
+            });
+        }
+        live.step(&mut self.list[i], &mut self.ground, self.origin, self.rain_intensity, h);
+        live.was = self.list[i].vel;
+        self.list[i].live = Some(live);
+    }
+
+    /// Wakes every sleeper whose reach touches a box of the world that has changed.
+    pub(in crate::bodies) fn stir(&mut self, lo: [i32; 3], hi: [i32; 3]) {
+        if lo[0] >= hi[0] || lo[1] >= hi[1] || lo[2] >= hi[2] {
+            return;
+        }
+        let (lo, hi) = (self.origin.corner(lo), self.origin.corner(hi));
+        for b in &mut self.list {
+            if b.asleep
+                && !b.ghostly()
+                && (0..3).all(|a| b.pos[a] + b.radius + 2.0 >= lo[a] && b.pos[a] - b.radius - 2.0 <= hi[a])
+            {
+                b.rouse();
+            }
+        }
+    }
+
+    /// Wakes the sleepers an edit from outside the solver reaches.
+    pub fn stir_edit(&mut self, e: &Edit) {
+        let (lo, hi) = reach(e);
+        self.stir(lo, hi);
+    }
+
+    /// A blast's push on the living things near it.
+    pub(in crate::bodies) fn shove(&mut self, at: [i32; 3], radius: i32) {
+        let centre = self.origin.corner(at);
+        let r = radius as f32;
+        for b in &mut self.list {
+            let away = sub(b.pos, centre);
+            let far = dot(away, away).sqrt();
+            if b.live.as_ref().is_none_or(|live| live.ghost) || far > r * 3.0 + b.radius {
+                continue;
+            }
+            b.rouse();
+            let push = (30.0 * r * r / (far + r) / (b.count as f32).cbrt()).min(160.0);
+            b.vel = add(b.vel, scale(add(unit(away), [0.0, 0.35, 0.0]), push));
+            b.spin = add(b.spin, scale(unit(cross([0.0, 1.0, 0.0], away)), (push * 0.05).min(4.0)));
+            if let Some(live) = &mut b.live {
+                live.impact_cool = live.impact_cool.max(0.5);
+                if far < r + b.radius * 0.5 {
+                    live.hurt = true;
+                }
+            }
+        }
+        if !self.joints.cables().is_empty() {
+            let cable_force = (r * 16.0).min(180.0);
+            for chain in self.joints.cables_mut() {
+                chain.apply_impulse_radius(centre, r * 3.0, cable_force);
+            }
+        }
+        let cover_reach = (r * 6.0).max(40.0);
+        for active in &mut self.ragdolls {
+            let pel = active.ragdoll.bones[crate::ragdoll::BoneId::Pelvis.index()].pos;
+            let away = sub(pel, centre);
+            let dist = dot(away, away).sqrt();
+            if dist < cover_reach {
+                let intensity = (1.0 - dist / cover_reach).clamp(0.25, 1.0);
+                active.ragdoll.trigger_blast_cover(centre, intensity);
+                if active.resting() {
+                    active.stir();
+                }
+            }
+        }
+    }
+
+    /// Spawns a living body of cells with its low corner at `low`.
+    pub fn spawn(&mut self, cells: Vec<Kind>, size: [usize; 3], low: [i32; 3], take: bool) -> u32 {
+        self.spawned = 0;
+        if cells.len() != size[0] * size[1] * size[2] || cells.iter().all(|&k| k == 0) || size.iter().any(|&s| s > 96) {
+            return 0;
+        }
+        self.aim(low);
+        if take {
+            let mut runs: Vec<Run> = Vec::new();
+            for y in 0..size[1] {
+                for z in 0..size[2] {
+                    for x in 0..size[0] {
+                        if cells[x + size[0] * (z + size[2] * y)] != 0 {
+                            let (wx, wy, wz) = (low[0] + x as i32, low[1] + y as i32, low[2] + z as i32);
+                            match runs.last_mut() {
+                                Some(r) if r.y == wy && r.z == wz && r.x1 == wx => r.x1 += 1,
+                                _ => runs.push(Run { x0: wx, x1: wx + 1, y: wy, z: wz, kind: 0 }),
+                            }
+                        }
+                    }
+                }
+            }
+            self.change(runs);
+        }
+        let mut body = Body::new(self.next, cells, size, low).seat(self.origin);
+        self.next += 1;
+        let mut live = Live::new();
+        live.heading = 0.0;
+        body.live = Some(Box::new(live));
+        self.born(&body);
+        self.list.push(body);
+        self.spawned = self.next - 1;
+        self.spawned
+    }
+
+    fn living(&mut self, id: u32) -> Option<&mut Body> {
+        self.list.iter_mut().find(|b| b.id == id && b.live.is_some())
+    }
+
+    /// Gives a living thing its motor (`Live::set`). Its heading is where it faces now.
+    pub fn motor(&mut self, id: u32, numbers: &[f32]) -> bool {
+        let Some(b) = self.living(id) else { return false };
+        let rot = b.rot;
+        let live = b.live.as_mut().unwrap();
+        if !live.set(numbers) {
+            return false;
+        }
+        let front = turn(rot, FRONTS[live.front as usize]);
+        live.heading = front[2].atan2(front[0]);
+        off_the_wheels(b);
+        b.rouse();
+        let hull = b.live.as_ref().unwrap().rides().then(|| Box::new(super::hull::Hull::of(b)));
+        b.live.as_mut().unwrap().hull = hull;
+        true
+    }
+
+    /// Tells a whole living vehicle its mass, middle of mass and moments (ballast.rs, #1149).
+    pub fn set_mass_spec(&mut self, id: u32, spec: super::ballast::MassSpec) -> bool {
+        let finite = spec.mass.is_none_or(f32::is_finite) && spec.com.is_none_or(|c| c.iter().all(|v| v.is_finite()));
+        let Some(idx) = self
+            .list
+            .iter()
+            .position(|b| b.id == id && b.live.as_ref().is_some_and(|l| !l.carved && !l.figure && !l.ghost))
+        else {
+            return false;
+        };
+        if !finite {
+            return false;
+        }
+        let b = &mut self.list[idx];
+        let Some(ballast) = super::ballast::fit(&b.cells, b.size, b.born, spec) else { return false };
+        let (old_born, old_com) = (b.born, b.com);
+        b.ballast = Some(Box::new(ballast));
+        super::carve::reweigh(b);
+        self.keep_joints_on(idx, old_born, old_com);
+        self.broadphase_stale = true;
+        self.list[idx].rouse();
+        let b = &self.list[idx];
+        let faces = super::carve::rebuild_faces(b);
+        self.emit_born(b.id, b.count, b.size, b.com, b.born, faces);
+        true
+    }
+
+    /// Sets a living vehicle's explicit handling traits (`sport` and `heavy`, each `0..1`, #307 box 19).
+    pub fn set_traits(&mut self, id: u32, sport: f32, heavy: f32) -> bool {
+        if !sport.is_finite() || !heavy.is_finite() {
+            return false;
+        }
+        let Some(b) = self.living(id) else { return false };
+        let Some(veh) = b.live.as_mut().and_then(|l| l.vehicle_mut()) else { return false };
+        veh.sport = sport.clamp(0.0, 1.0);
+        veh.heavy = heavy.clamp(0.0, 1.0);
+        true
+    }
+
+    fn apply_vehicle_impact(&mut self, impact: VehicleImpact) -> Vec<DetachedPart> {
+        let b = &mut self.list[impact.body];
+        let Some(mut live) = b.live.take() else { return Vec::new() };
+        let before = live.hull_bounds();
+        let detached = live.apply_impact(b, impact);
+        let dented = live.hull_bounds() != before;
+        b.live = Some(live);
+        if dented {
+            fit_points_to_hull(b);
+        }
+        if !detached.is_empty() {
+            b.rouse();
+        }
+        detached
+    }
+
+    fn first_solid_along(ground: &mut Ground, o: Origin, start: V, dir: V, dist: f32) -> Option<f32> {
+        let steps = (dist * 4.0).ceil().max(1.0) as i32;
+        let mut prev = 0.0f32;
+        for k in 0..=steps {
+            let s = (k as f32 * 0.25).min(dist);
+            let cell = o.cell(add(start, scale(dir, s)));
+            if ground.stops(cell[0], cell[1], cell[2]) {
+                if k == 0 {
+                    return Some(0.0);
+                }
+                let (mut lo, mut hi) = (prev, s);
+                for _ in 0..5 {
+                    let mid = 0.5 * (lo + hi);
+                    let mc = o.cell(add(start, scale(dir, mid)));
+                    if ground.stops(mc[0], mc[1], mc[2]) {
+                        hi = mid;
+                    } else {
+                        lo = mid;
+                    }
+                }
+                return Some(hi);
+            }
+            prev = s;
+        }
+        None
+    }
+
+    /// Repairs a rolling vehicle's collision hull, breakaway panels, and crash-detached wheels (#333, #1141).
+    pub fn repair(&mut self, id: u32) -> bool {
+        let Some(at) = self.list.iter().position(|b| b.id == id && b.live.as_ref().is_some_and(|l| l.rides())) else {
+            return false;
+        };
+        let old_bounds = self.list[at].live.as_ref().and_then(|l| l.hull_bounds());
+        let mut restored_cells = false;
+        let new_bounds = {
+            let b = &mut self.list[at];
+            let saved_panels = {
+                let live = b.live.as_mut().unwrap();
+                live.hurt = false;
+                live.wrecked = false;
+                if let Some(hull) = &mut live.hull {
+                    hull.clear_crush();
+                }
+                let veh = live.vehicle_mut().unwrap();
+                veh.detached_wheels = veh.carved_wheels;
+                veh.wheel_health = [1.0; 4];
+                veh.detached_panels = veh.carved_panels;
+                veh.panel_health = [1.0; 6];
+                veh.elec_stall = 0.0;
+                std::mem::replace(&mut veh.detached_panel_cells, std::array::from_fn(|_| Vec::new()))
+            };
+            for cells in saved_panels {
+                for (c, k) in cells {
+                    if c[0] < b.size[0] && c[1] < b.size[1] && c[2] < b.size[2] {
+                        let idx = b.at(c[0], c[1], c[2]);
+                        if b.cells[idx] == 0 {
+                            b.cells[idx] = k;
+                            restored_cells = true;
+                        }
+                    }
+                }
+            }
+            b.wear = 0.0;
+            super::carve::reweigh(b);
+            b.live.as_ref().and_then(|l| l.hull_bounds())
+        };
+        if let (Some((old_lo, old_hi)), Some((new_lo, new_hi))) = (old_bounds, new_bounds) {
+            let origin = self.origin;
+            let mut moved = false;
+            for a in 0..3 {
+                let mut axis_v = [0.0f32; 3];
+                axis_v[a] = 1.0;
+                let b1 = (a + 1) % 3;
+                let b2 = (a + 2) % 3;
+                for (s, old_face, delta) in [
+                    (1.0f32, old_hi[a], new_hi[a] - old_hi[a]),
+                    (-1.0f32, old_lo[a], old_lo[a] - new_lo[a]),
+                ] {
+                    if delta <= 1e-3 {
+                        continue;
+                    }
+                    let (pos, rot) = (self.list[at].pos, self.list[at].rot);
+                    let out_w = scale(turn(rot, axis_v), s);
+                    let back_w = scale(out_w, -1.0);
+                    let mut span1 = [f32::MAX, f32::MIN];
+                    let mut span2 = [f32::MAX, f32::MIN];
+                    let mut probes: Vec<(V, f32)> = Vec::new();
+                    for &p in &self.list[at].points {
+                        let d_p = s * (p[a] - old_face);
+                        if d_p > 1e-3 {
+                            let mut p_old = p;
+                            p_old[a] = old_face;
+                            probes.push((p_old, d_p));
+                            span1[0] = span1[0].min(p[b1]);
+                            span1[1] = span1[1].max(p[b1]);
+                            span2[0] = span2[0].min(p[b2]);
+                            span2[1] = span2[1].max(p[b2]);
+                        }
+                    }
+                    if span1[0] <= span1[1] && span2[0] <= span2[1] {
+                        for i1 in 0..3 {
+                            let f1 = i1 as f32 * 0.5;
+                            let v1 = span1[0] + (span1[1] - span1[0]) * f1;
+                            for i2 in 0..3 {
+                                let f2 = i2 as f32 * 0.5;
+                                let v2 = span2[0] + (span2[1] - span2[0]) * f2;
+                                let mut p_old = [0.0f32; 3];
+                                p_old[a] = old_face;
+                                p_old[b1] = v1;
+                                p_old[b2] = v2;
+                                probes.push((p_old, delta));
+                            }
+                        }
+                    }
+                    let mut need = 0.0f32;
+                    for (p_old, d_p) in probes {
+                        let w_old = add(pos, turn(rot, p_old));
+                        if let Some(t_hit) = Self::first_solid_along(&mut self.ground, origin, w_old, out_w, d_p) {
+                            if t_hit == 0.0 && a != 1 && out_w[1].abs() < 0.5 {
+                                let c = origin.cell(w_old);
+                                if !self.ground.stops(c[0], c[1] + 1, c[2]) && w_old[1] > (c[1] + 1) as f32 - 0.15 {
+                                    continue;
+                                }
+                            }
+                            need = need.max((d_p - t_hit + 0.05).min(delta + 0.1));
+                        }
+                    }
+                    if need <= 0.0 {
+                        continue;
+                    }
+                    let mut avail = need;
+                    let trailing: Vec<V> = self.list[at]
+                        .points
+                        .iter()
+                        .copied()
+                        .filter(|p| s * (p[a] - old_face) <= 1e-3)
+                        .collect();
+                    for p in trailing {
+                        let w = add(pos, turn(rot, p));
+                        let c = origin.cell(w);
+                        if self.ground.stops(c[0], c[1], c[2]) {
+                            continue;
+                        }
+                        if let Some(d_back) = Self::first_solid_along(&mut self.ground, origin, w, back_w, avail + 0.05) {
+                            avail = avail.min((d_back - 0.05).max(0.0));
+                        }
+                    }
+                    if avail > 1e-4 {
+                        if !moved {
+                            self.lets_go(at);
+                            moved = true;
+                        }
+                        self.list[at].pos = add(self.list[at].pos, scale(back_w, avail));
+                    }
+                    if avail + 0.1 < need && a != 1 {
+                        let up_want = (need - avail).clamp(0.5, 2.0);
+                        let mut up_avail = up_want;
+                        let pos_now = self.list[at].pos;
+                        let pts: Vec<V> = self.list[at].points.clone();
+                        for p in pts {
+                            let w = add(pos_now, turn(rot, p));
+                            let c = origin.cell(w);
+                            if self.ground.stops(c[0], c[1], c[2]) {
+                                continue;
+                            }
+                            if let Some(d_up) =
+                                Self::first_solid_along(&mut self.ground, origin, w, [0.0, 1.0, 0.0], up_avail + 0.05)
+                            {
+                                up_avail = up_avail.min((d_up - 0.05).max(0.0));
+                            }
+                        }
+                        if up_avail > 0.1 {
+                            if !moved {
+                                self.lets_go(at);
+                                moved = true;
+                            }
+                            self.list[at].pos[1] += up_avail;
+                        }
+                    }
+                }
+            }
+            if moved {
+                self.broadphase_stale = true;
+                if let Some(live) = &mut self.list[at].live {
+                    for foot in &mut live.feet {
+                        (foot.road, foot.rise) = (f32::NAN, 0.0);
+                    }
+                }
+            }
+        }
+        self.list[at].rouse();
+        if restored_cells {
+            self.broadphase_stale = true;
+            let parent = &self.list[at];
+            let faces = support::faces_of(&parent.cells, parent.size);
+            let (pid, pcount, psize, pcom, pborn) = (parent.id, parent.count, parent.size, parent.com, parent.born);
+            self.emit_born(pid, pcount, psize, pcom, pborn, faces);
+        }
+        true
+    }
+
+    fn spawn_detached_part(&mut self, vehicle_id: u32, part: &DetachedPart) -> Option<u32> {
+        if self.list.len() >= self.body_limit() {
+            return None;
+        }
+        let src_idx = self.list.iter().position(|b| b.id == vehicle_id)?;
+        let (lo, hi) = part.local_box;
+        let size = [
+            hi[0].saturating_sub(lo[0]).max(1),
+            hi[1].saturating_sub(lo[1]).max(1),
+            hi[2].saturating_sub(lo[2]).max(1),
+        ];
+        let char_kind = crate::kinds::kind(crate::kinds::STEEL, crate::kinds::grey(14));
+        let (grid, born, orig_born, skin_parent, parent_clip_words, parent_born) = {
+            let src = &mut self.list[src_idx];
+            let mut grid = vec![0 as Kind; size[0] * size[1] * size[2]];
+            let mut cleared: Vec<([usize; 3], Kind)> = Vec::new();
+            let mut count = 0usize;
+            for y in 0..size[1] {
+                for z in 0..size[2] {
+                    for x in 0..size[0] {
+                        let (sx, sy, sz) = (lo[0] + x, lo[1] + y, lo[2] + z);
+                        if sx < src.size[0] && sy < src.size[1] && sz < src.size[2] {
+                            let orig_k = src.cells[src.at(sx, sy, sz)];
+                            if orig_k == 0 {
+                                continue;
+                            }
+                            let mut k = orig_k;
+                            if part.panel.is_some() {
+                                if material(orig_k) == GLASS {
+                                    continue;
+                                }
+                                cleared.push(([sx, sy, sz], orig_k));
+                                if material(orig_k) == crate::kinds::LAMP {
+                                    k = char_kind;
+                                }
+                            }
+                            grid[x + size[0] * (z + size[2] * y)] = k;
+                            count += 1;
+                        }
+                    }
+                }
+            }
+            let mut parent_born = None;
+            if let Some(panel_idx) = part.panel {
+                if vehicle::clear_panel_cells_from_body(src, panel_idx as usize, cleared) {
+                    let faces = support::faces_of(&src.cells, src.size);
+                    parent_born = Some((src.id, src.count, src.size, src.com, src.born, faces));
+                }
+            }
+            if count == 0 {
+                grid.fill(crate::kinds::kind(crate::kinds::STEEL, crate::kinds::OWN));
+            }
+            let born = [
+                src.born[0] + lo[0] as i32,
+                src.born[1] + lo[1] as i32,
+                src.born[2] + lo[2] as i32,
+            ];
+            let sp = if src.skin_parent != 0 { src.skin_parent } else { vehicle_id };
+            let parent_clip = part.panel.and_then(|panel_idx| {
+                build_skin_clip_words(
+                    src,
+                    sp,
+                    SKIN_CUT_BREAKAWAY_PANEL,
+                    [panel_idx as f32, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                )
+            });
+            (grid, born, src.orig_born, sp, parent_clip, parent_born)
+        };
+        if let Some((pid, pcount, psize, pcom, pborn, pfaces)) = parent_born {
+            self.broadphase_stale = true;
+            self.emit_born(pid, pcount, psize, pcom, pborn, pfaces);
+        }
+        let mut body = Body::new(self.next, grid, size, born).seat(self.origin);
+        self.next += 1;
+        body.pos = part.world_pos;
+        body.rot = part.rot;
+        body.vel = part.vel;
+        body.spin = part.spin;
+        body.lump = true;
+        if part.panel.is_some() {
+            body.orig_born = orig_born;
+            body.skin_parent = skin_parent;
+            body.passing = false;
+            body.persist_sleep = true;
+        } else {
+            body.passing = true;
+        }
+        body.limit_points(LUMP_POINTS);
+        let id = body.id;
+        let panel_clip_words = part.panel.and_then(|panel_idx| {
+            build_skin_clip_words(
+                &body,
+                skin_parent,
+                SKIN_CUT_BREAKAWAY_PANEL,
+                [panel_idx as f32, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+            )
+        });
+        self.born(&body);
+        if let Some(words) = panel_clip_words {
+            self.record(SKIN_CLIP, &words);
+        }
+        if let Some(words) = parent_clip_words {
+            self.record(SKIN_CLIP, &words);
+        }
+        self.list.push(body);
+        Some(id)
+    }
+
+    /// Tells a living thing what to do until it is told again, or for a second.
+    pub fn drive(&mut self, id: u32, go: f32, turn: f32, rise: f32, roll: bool, jump: bool) -> bool {
+        let Some(b) = self.living(id) else { return false };
+        let live = b.live.as_mut().unwrap();
+        let clean = |v: f32| if v.is_finite() { v.clamp(-1.0, 1.0) } else { 0.0 };
+        (live.go, live.turn, live.rise) = (clean(go), clean(turn), clean(rise));
+        if let Some(v) = live.vehicle_mut() {
+            v.boost_ask = false;
+        }
+        live.heard = 0.0;
+        if roll && live.upright > 0.0 {
+            if let Some(fl) = live.flight_mut() {
+                fl.trigger_roll();
+            }
+        }
+        live.hop |= jump;
+        if !live.idle() {
+            b.rouse();
+        }
+        true
+    }
+
+    /// Drives a rolling vehicle along a line itself (#712, pilot.rs).
+    pub fn pilot(&mut self, id: u32, line: &[f32], offset: f32, speed: f32) -> bool {
+        let Some(b) = self.list.iter_mut().find(|b| b.id == id && b.live.as_ref().is_some_and(|l| l.rides())) else {
+            return false;
+        };
+        let veh = b.live.as_mut().unwrap().vehicle_mut().unwrap();
+        if line.is_empty() {
+            if speed < 0.0 {
+                veh.pilot = None;
+                veh.pilot_steer = None;
+                return true;
+            }
+            let Some(p) = veh.pilot.as_mut() else { return false };
+            if offset.is_finite() { p.offset = offset; }
+            if speed.is_finite() { p.speed = speed; }
+        } else {
+            let Some(p) = super::pilot::Pilot::new(line, offset, if speed.is_finite() { speed } else { 0.0 }) else {
+                return false;
+            };
+            veh.pilot = Some(Box::new(p));
+        }
+        b.rouse();
+        true
+    }
+
+    /// Has a piloted vehicle follow another body `gap` cells behind it along its line (#712).
+    pub fn follow(&mut self, id: u32, lead: u32, gap: f32) -> bool {
+        let Some(p) = self
+            .list
+            .iter_mut()
+            .find(|b| b.id == id)
+            .and_then(|b| b.live.as_mut())
+            .and_then(|l| l.vehicle_mut())
+            .and_then(|v| v.pilot.as_mut())
+        else {
+            return false;
+        };
+        p.follow = if gap >= 0.0 && lead != id { Some(super::pilot::Follow::new(lead, gap)) } else { None };
+        true
+    }
+
+    /// How far a following vehicle is off its gap (cells, + too far back), None when it follows nothing seen.
+    pub fn following(&self, id: u32) -> Option<f32> {
+        let f = self
+            .list
+            .iter()
+            .find(|b| b.id == id)?
+            .live
+            .as_ref()?
+            .vehicle()?
+            .pilot
+            .as_ref()?
+            .follow
+            .as_ref()?;
+        f.at.map(|_| f.err)
+    }
+
+    /// Where a piloted vehicle is on its line: cells along it and cells right of the lane held.
+    pub fn piloted(&self, id: u32) -> Option<(f64, f32)> {
+        let p = self
+            .list
+            .iter()
+            .find(|b| b.id == id)?
+            .live
+            .as_ref()?
+            .vehicle()?
+            .pilot
+            .as_ref()?;
+        Some((p.s, p.off))
+    }
+
+    /// Whether a blow that would break a rolling vehicle spares it (#704).
+    pub fn keep(&mut self, id: u32, on: bool) -> bool {
+        let Some(b) = self.list.iter_mut().find(|b| b.id == id && b.live.as_ref().is_some_and(|l| l.rides())) else {
+            return false;
+        };
+        b.live.as_mut().unwrap().keep = on;
+        true
+    }
+
+    /// Reads a rolling vehicle's authoritative physical damage snapshot as `LIVING_DAMAGE_WORDS` packed u32 words (#1151).
+    pub fn damage_snapshot(&self, id: u32) -> Option<[u32; LIVING_DAMAGE_WORDS]> {
+        let b = self.list.iter().find(|b| b.id == id && b.live.as_ref().is_some_and(|l| l.rides()))?;
+        let live = b.live.as_ref()?;
+        let veh = live.vehicle()?;
+        let mut out = [0u32; LIVING_DAMAGE_WORDS];
+        out[LIVING_DAMAGE_WEAR] = b.wear.clamp(0.0, 1.0).to_bits();
+        out[LIVING_DAMAGE_FLAGS] = (live.wrecked as u32) | ((live.carved as u32) << 1) | ((live.hurt as u32) << 2);
+        out[LIVING_DAMAGE_DETACHED_WHEELS] = veh.detached_wheels as u32;
+        out[LIVING_DAMAGE_CARVED_WHEELS] = veh.carved_wheels as u32;
+        out[LIVING_DAMAGE_DETACHED_PANELS] = veh.detached_panels as u32;
+        for i in 0..4 {
+            out[LIVING_DAMAGE_WHEEL_HEALTH + i] = veh.wheel_health[i].clamp(0.0, 1.0).to_bits();
+        }
+        for i in 0..6 {
+            out[LIVING_DAMAGE_PANEL_HEALTH + i] = veh.panel_health[i].clamp(0.0, 1.0).to_bits();
+        }
+        let crush = live.hull.as_ref().map_or([0.0; 6], |h| h.crush_depths());
+        for i in 0..6 {
+            out[LIVING_DAMAGE_HULL_CRUSH + i] = crush[i].max(0.0).to_bits();
+        }
+        Some(out)
+    }
+
+    /// Restores a rolling vehicle's authoritative physical damage snapshot from `LIVING_DAMAGE_WORDS` packed u32 words (#1151).
+    pub fn restore_damage(&mut self, id: u32, words: &[u32]) -> bool {
+        if words.len() != LIVING_DAMAGE_WORDS {
+            return false;
+        }
+        let wear = f32::from_bits(words[LIVING_DAMAGE_WEAR]);
+        let mut wheel_health = [1.0f32; 4];
+        for i in 0..4 {
+            wheel_health[i] = f32::from_bits(words[LIVING_DAMAGE_WHEEL_HEALTH + i]);
+        }
+        let mut panel_health = [1.0f32; 6];
+        for i in 0..6 {
+            panel_health[i] = f32::from_bits(words[LIVING_DAMAGE_PANEL_HEALTH + i]);
+        }
+        let mut hull_crush = [0.0f32; 6];
+        for i in 0..6 {
+            hull_crush[i] = f32::from_bits(words[LIVING_DAMAGE_HULL_CRUSH + i]);
+        }
+        if !wear.is_finite()
+            || wheel_health.iter().any(|v| !v.is_finite())
+            || panel_health.iter().any(|v| !v.is_finite())
+            || hull_crush.iter().any(|v| !v.is_finite())
+        {
+            return false;
+        }
+        let Some(at) = self.list.iter().position(|b| b.id == id && b.live.as_ref().is_some_and(|l| l.rides())) else {
+            return false;
+        };
+        let flags = words[LIVING_DAMAGE_FLAGS];
+        let detached_wheels = (words[LIVING_DAMAGE_DETACHED_WHEELS] & 0xff) as u8;
+        let carved_wheels = (words[LIVING_DAMAGE_CARVED_WHEELS] & 0xff) as u8;
+        let detached_panels = (words[LIVING_DAMAGE_DETACHED_PANELS] & 0x3f) as u8;
+
+        let b = &mut self.list[at];
+        b.wear = wear.clamp(0.0, 1.0);
+        let mut panels_to_clear: [bool; 6] = [false; 6];
+        let front = {
+            let live = b.live.as_mut().unwrap();
+            live.wrecked = (flags & 1) != 0;
+            live.carved |= (flags & 2) != 0;
+            live.hurt = (flags & 4) != 0;
+            let front = live.front;
+            let mut dw_mask = 0u8;
+            if let Some(veh) = live.vehicle_mut() {
+                veh.carved_wheels |= carved_wheels;
+                veh.detached_wheels = detached_wheels | veh.carved_wheels;
+                veh.detached_panels = detached_panels;
+                for i in 0..4 {
+                    if (veh.detached_wheels & (1u8 << i)) != 0 {
+                        veh.wheel_health[i] = 0.0;
+                    } else {
+                        veh.wheel_health[i] = wheel_health[i].clamp(0.0, 1.0);
+                        if veh.wheel_health[i] <= 0.0 {
+                            veh.detached_wheels |= 1u8 << i;
+                        }
+                    }
+                    if (veh.detached_wheels & (1u8 << i)) != 0 {
+                        veh.wheels[i].reset_motion();
+                    }
+                }
+                dw_mask = veh.detached_wheels;
+                for i in 0..6 {
+                    if (veh.detached_panels & (1u8 << i)) != 0 {
+                        veh.panel_health[i] = 0.0;
+                    } else {
+                        veh.panel_health[i] = panel_health[i].clamp(0.0, 1.0);
+                        if veh.panel_health[i] <= 0.0 {
+                            veh.detached_panels |= 1u8 << i;
+                        }
+                    }
+                    if (veh.detached_panels & (1u8 << i)) != 0 && veh.detached_panel_cells[i].is_empty() {
+                        panels_to_clear[i] = true;
+                    }
+                }
+            }
+            for i in 0..4 {
+                if (dw_mask & (1u8 << i)) != 0 && i < live.feet.len() {
+                    live.feet[i].pressed = 0.0;
+                    live.feet[i].road = f32::NAN;
+                    live.feet[i].rise = 0.0;
+                }
+            }
+            front
+        };
+        let mut cleared_any_panel = false;
+        for (p_idx, &clear) in panels_to_clear.iter().enumerate() {
+            if !clear {
+                continue;
+            }
+            let (lo, hi) = vehicle::panel_box_in_current(b, front, p_idx);
+            if lo[0] >= hi[0] || lo[1] >= hi[1] || lo[2] >= hi[2] {
+                continue;
+            }
+            let mut cleared: Vec<([usize; 3], Kind)> = Vec::new();
+            for y in lo[1]..hi[1].min(b.size[1]) {
+                for z in lo[2]..hi[2].min(b.size[2]) {
+                    for x in lo[0]..hi[0].min(b.size[0]) {
+                        let k = b.cells[b.at(x, y, z)];
+                        if k != 0 && material(k) != GLASS {
+                            cleared.push(([x, y, z], k));
+                        }
+                    }
+                }
+            }
+            if vehicle::clear_panel_cells_from_body(b, p_idx, cleared) {
+                cleared_any_panel = true;
+            }
+        }
+        if let Some(hull) = b.live.as_mut().and_then(|l| l.hull.as_mut()) {
+            hull.restore_crush(hull_crush);
+        }
+        fit_points_to_hull(b);
+        b.rouse();
+        if cleared_any_panel {
+            let (bid, bcount, bsize, bcom, bborn, bfaces) = (
+                b.id,
+                b.count,
+                b.size,
+                b.com,
+                b.born,
+                support::faces_of(&b.cells, b.size),
+            );
+            self.broadphase_stale = true;
+            self.emit_born(bid, bcount, bsize, bcom, bborn, bfaces);
+        }
+        true
+    }
+
+    /// Sets how much of a rolling vehicle's crumple reserve is spent (`0` whole, `1` spent, #704).
+    pub fn set_wear(&mut self, id: u32, wear: f32) -> bool {
+        let Some(b) = self.list.iter_mut().find(|b| b.id == id && b.live.as_ref().is_some_and(|l| l.rides())) else {
+            return false;
+        };
+        if wear.is_finite() {
+            b.wear = wear.clamp(0.0, 1.0);
+        }
+        true
+    }
+
+    /// Extra driving state for a living vehicle (#28, #307).
+    pub fn drive_aux(&mut self, id: u32, boost: f32, wetness: f32, surface_grip: f32) -> bool {
+        let Some(b) = self.living(id) else { return false };
+        let Some(veh) = b.live.as_mut().and_then(|l| l.vehicle_mut()) else { return true };
+        if boost.is_finite() {
+            veh.boost_ask = boost > 0.5;
+        }
+        veh.wetness = if wetness.is_finite() { wetness.clamp(0.0, 1.0) } else { 0.0 };
+        if surface_grip.is_finite() {
+            veh.surface_grip = if surface_grip > 0.0 { surface_grip.clamp(0.3, 1.5) } else { 0.0 };
+        }
+        if veh.boost_ask {
+            b.rouse();
+        }
+        true
+    }
+
+    /// Puts a living thing at a place and orientation, still.
+    pub fn place(&mut self, id: u32, pos: V, rot: Q) -> bool {
+        let long = (rot[0] * rot[0] + rot[1] * rot[1] + rot[2] * rot[2] + rot[3] * rot[3]).sqrt();
+        if !(long > 0.5 && long < 2.0) || pos.iter().any(|v| !v.is_finite()) {
+            return false;
+        }
+        let pos = self.origin.heard(pos);
+        let Some(at) = self.list.iter().position(|b| b.id == id && b.live.is_some()) else { return false };
+        self.broadphase_stale = true;
+        if self.list[at].ghostly() {
+            let b = &mut self.list[at];
+            let from = b.aabb();
+            (b.pos, b.rot) = (pos, rot.map(|v| v / long));
+            let rot = b.rot;
+            b.turned = b.points.iter().map(|&p| turn(rot, p)).collect();
+            b.lie_as_a_ghost();
+            self.moved(at, from);
+            return true;
+        }
+        self.lets_go(at);
+        let b = &mut self.list[at];
+        b.rouse();
+        (b.pos, b.rot, b.vel, b.spin) = (pos, rot.map(|v| v / long), [0.0; 3], [0.0; 3]);
+        let front = turn(b.rot, FRONTS[b.live.as_ref().unwrap().front as usize]);
+        let live = b.live.as_mut().unwrap();
+        live.heading = front[2].atan2(front[0]);
+        live.impact_cool = 0.0;
+        if let Some(veh) = live.vehicle_mut() {
+            veh.reset_on_place();
+        }
+        for foot in &mut live.feet {
+            (foot.road, foot.rise, foot.surf) = (f32::NAN, 0.0, 1.0);
+            foot.surf_cell = [i32::MIN; 3];
+        }
+        self.clear(id);
+        true
+    }
+
+    /// Someone's body (#264): a box figure moved by its walker motor.
+    pub fn figure(&mut self, size: [usize; 3], low: [i32; 3]) -> u32 {
+        self.spawned = 0;
+        if size.iter().any(|&s| s == 0 || s > 32) {
+            return 0;
+        }
+        self.aim(low);
+        let mut body = Body::new(
+            self.next,
+            vec![crate::kinds::kind(crate::kinds::WOOD, crate::kinds::OWN); size[0] * size[1] * size[2]],
+            size,
+            low,
+        )
+        .seat(self.origin);
+        self.next += 1;
+        let mut live = Live::new();
+        live.figure = true;
+        body.live = Some(Box::new(live));
+        let mut words = vec![body.id, size[0] as u32, size[1] as u32, size[2] as u32];
+        words.extend(body.com.iter().map(|v| v.to_bits()));
+        self.record(FIGURE, &words);
+        self.list.push(body);
+        self.spawned = self.next - 1;
+        self.spawned
+    }
+
+    /// A ghost (`Live::ghost`): a box for a body moved elsewhere.
+    pub fn ghost(&mut self, size: [usize; 3], low: [i32; 3]) -> u32 {
+        self.spawned = 0;
+        if size.iter().any(|&s| s == 0 || s > 32) {
+            return 0;
+        }
+        self.aim(low);
+        let mut body = Body::new(
+            self.next,
+            vec![crate::kinds::kind(crate::kinds::WOOD, crate::kinds::OWN); size[0] * size[1] * size[2]],
+            size,
+            low,
+        )
+        .seat(self.origin);
+        self.next += 1;
+        let mut live = Live::new();
+        (live.figure, live.ghost) = (true, true);
+        body.live = Some(Box::new(live));
+        body.turned = body.points.clone();
+        body.lie_as_a_ghost();
+        self.list.push(body);
+        self.spawned = self.next - 1;
+        self.spawned
+    }
+
+    /// A push on a living thing: so much speed added to it at once (cells a second).
+    pub fn kick(&mut self, id: u32, speed: V) -> bool {
+        let Some(b) = self.living(id) else { return false };
+        if speed.iter().any(|v| !v.is_finite()) {
+            return false;
+        }
+        b.rouse();
+        b.vel = add(b.vel, speed.map(|v| v.clamp(-2000.0, 2000.0)));
+        if let Some(live) = &mut b.live {
+            let speed_sq = dot(speed, speed);
+            if speed_sq >= 225.0 {
+                if let Some(wk) = live.walker_mut() {
+                    wk.reel = 0.35;
+                }
+            }
+            if live.rides() && speed_sq >= 25.0 {
+                live.impact_cool = live.impact_cool.max(0.35);
+            }
+        }
+        true
+    }
+
+    /// Tells what goes on legs where to face and how to go.
+    pub fn walk(&mut self, id: u32, heading: f32, go: f32, side: f32, rise: f32, jump: bool) -> bool {
+        let Some(b) = self.living(id) else { return false };
+        let live = b.live.as_mut().unwrap();
+        let clean = |v: f32| if v.is_finite() { v.clamp(-1.0, 1.0) } else { 0.0 };
+        (live.go, live.side, live.rise, live.turn) = (clean(go), clean(side), clean(rise), 0.0);
+        let turned = heading.is_finite() && (heading - live.heading).abs() > 1e-3;
+        if heading.is_finite() {
+            live.heading = heading;
+        }
+        live.heard = 0.0;
+        live.hop |= jump;
+        if !live.idle() || turned {
+            b.rouse();
+        }
+        true
+    }
+
+    /// Takes a living thing out of the world at once, leaving nothing.
+    pub fn vanish(&mut self, id: u32) -> bool {
+        let Some(at) = self.list.iter().position(|b| b.id == id && b.live.is_some()) else { return false };
+        let body = self.take_out(at, false);
+        self.detach_removed_body(body.id);
+        self.record(BROKE, &[body.id]);
+        true
+    }
+
+    /// How a living thing falls (`fall`) and climbs (`climb`, for `Walker` / `WallClinger`).
+    pub fn ways(&mut self, id: u32, fall: f32, climb: f32) -> bool {
+        let Some(b) = self.living(id) else { return false };
+        if !fall.is_finite() || !climb.is_finite() {
+            return false;
+        }
+        let live = b.live.as_mut().unwrap();
+        live.fall = fall.clamp(0.0, 3.0);
+        if let Some(wk) = live.walker_mut() {
+            wk.climb = climb.clamp(0.0, 100_000.0);
+        }
+        b.rouse();
+        true
+    }
+
+    /// Sets custom down direction and wall-clinging mode, transitioning into or out of `Archetype::WallClinger`.
+    pub fn down(&mut self, id: u32, way: V, cling: bool) -> bool {
+        let Some(b) = self.living(id) else { return false };
+        if way.iter().any(|v| !v.is_finite()) {
+            return false;
+        }
+        let long = dot(way, way).sqrt();
+        let base = if long < 1e-3 || (way[1] / long) < -0.9999 {
+            None
+        } else {
+            let d = scale(way, 1.0 / long);
+            let (axis, cos) = (cross([0.0, -1.0, 0.0], d), -d[1]);
+            if cos < -0.9999 {
+                Some([1.0, 0.0, 0.0, 0.0])
+            } else {
+                let s = ((1.0 + cos) * 2.0).sqrt();
+                Some([axis[0] / s, axis[1] / s, axis[2] / s, s * 0.5])
+            }
+        };
+        let live = b.live.as_mut().unwrap();
+        // Only walkers/wall-clingers support custom gravity and wall-cling frames; refuse on vehicles/pure flyers
+        // so calling `down` never discards `VehicleState` or repairable panel cells (#1497).
+        let cur_walker = match &live.archetype {
+            Archetype::Walker(wk) => *wk,
+            Archetype::WallClinger(wc) => wc.walker,
+            Archetype::Vehicle(_) | Archetype::Flyer(_) => return false,
+        };
+        if base.is_some() || cling {
+            live.archetype = Archetype::WallClinger(WallClingerState {
+                walker: cur_walker,
+                base,
+                frame: base,
+                cling,
+                turning: 0,
+                lost: 0.0,
+                fresh: 0.0,
+            });
+        } else if matches!(live.archetype, Archetype::WallClinger(_)) {
+            live.archetype = Archetype::Walker(cur_walker);
+        }
+        b.rouse();
+        true
+    }
+
+    /// A living thing lives no more: it becomes an ordinary loose body.
+    pub fn end(&mut self, id: u32) -> bool {
+        let Some(b) = self.living(id) else { return false };
+        b.live = None;
+        b.rouse();
+        true
+    }
+
+    /// Of this step's touches, the hardest meetings are kept to be told (`STRUCK`) and vehicle crashes applied.
+    pub(in crate::bodies) fn meetings(&mut self) -> usize {
+        let from = self.struck.len();
+        let mut found: Vec<(Struck, usize)> = Vec::new();
+        let mut crashes: Vec<VehicleImpact> = Vec::new();
+        let mut t = 0;
+        while t < self.touches.len() {
+            let (a, b) = (self.touches[t].a, self.touches[t].b);
+            let (mut hardest, mut push) = (t, 0.0);
+            let mut end = t;
+            while end < self.touches.len() && self.touches[end].a == a && self.touches[end].b == b {
+                if self.touches[end].closing < self.touches[hardest].closing {
+                    hardest = end;
+                }
+                push += self.touches[end].pushed;
+                end += 1;
+            }
+            let start = t;
+            t = end;
+            let touch = &self.touches[hardest];
+            let closing_speed = -touch.closing;
+            if closing_speed < STRUCK_FROM {
+                continue;
+            }
+            let body = &self.list[a];
+            let fig_a = body.live.as_ref().is_some_and(|l| l.figure);
+            let fig_b = b != NONE && self.list[b].live.as_ref().is_some_and(|l| l.figure);
+            let road = b == NONE
+                && body.live.as_ref().is_some_and(|l| l.rides())
+                && road_load(body.rot, touch.n, closing_speed)
+                && self.touches[start..end]
+                    .iter()
+                    .all(|t| t.pushed <= 0.0 || -t.closing < CRUSH_FROM || road_load(body.rot, t.n, -t.closing));
+            let flags = body.live.is_some() as u32
+                | if road { STRUCK_ROAD_LOAD } else { 0 }
+                | if b != NONE && self.list[b].live.is_some() { 2 } else { 0 }
+                | if fig_a { 8 } else { 0 }
+                | if fig_b { 16 } else { 0 };
+            let told = if b != NONE
+                && flags & 24 == 0
+                && (body.felled.is_some() && flags & 2 != 0 || self.list[b].felled.is_some() && flags & 1 != 0)
+            {
+                let (one, two) = (body.inv_mass, self.list[b].inv_mass);
+                closing_speed * (one.min(two) / (one + two)).sqrt()
+            } else {
+                closing_speed
+            };
+            if told >= STRUCK_FROM {
+                found.push((
+                    Struck {
+                        a: body.id,
+                        b: if b == NONE { 0 } else { self.list[b].id },
+                        at: add(body.pos, touch.ra),
+                        speed: told,
+                        push,
+                        kinds: [0, 0],
+                        flags,
+                    },
+                    hardest,
+                ));
+            }
+            if push > 0.0 && flags & 24 == 0 {
+                for (idx, other) in [(a, b), (b, a)] {
+                    if idx == NONE || (other != NONE && self.list[other].ghostly()) {
+                        continue;
+                    }
+                    if let Some(live) = &mut self.list[idx].live {
+                        let recovering_ground = other == NONE
+                            && live.vehicle().is_some_and(|v| v.overturned >= 0.35)
+                            && closing_speed < CRUSH_FROM;
+                        if live.rides() && !recovering_ground {
+                            live.impact_cool = live.impact_cool.max(0.45);
+                        }
+                    }
+                }
+            }
+            if push <= 0.0 || closing_speed < CRUSH_FROM || flags & 24 != 0 {
+                continue;
+            }
+            for (idx, other) in [(a, b), (b, a)] {
+                if idx == NONE
+                    || self.list[idx].live.as_ref().is_none_or(|live| live.hull.is_none() || live.ghost)
+                    || (other != NONE && self.list[other].ghostly())
+                {
+                    continue;
+                }
+                let rot = self.list[idx].rot;
+                let Some(hit) = self.touches[start..end]
+                    .iter()
+                    .filter(|t| {
+                        if t.pushed <= 0.0 || -t.closing < CRUSH_FROM {
+                            return false;
+                        }
+                        if other == NONE {
+                            let inward = if idx == a { t.n } else { scale(t.n, -1.0) };
+                            if road_load(rot, inward, -t.closing) {
+                                return false;
+                            }
+                        }
+                        true
+                    })
+                    .max_by(|x, y| y.closing.total_cmp(&x.closing).then(x.pushed.total_cmp(&y.pushed)))
+                else {
+                    continue;
+                };
+                let (r, outward) = if idx == a { (hit.ra, scale(hit.n, -1.0)) } else { (hit.rb, hit.n) };
+                let inward = scale(outward, -1.0);
+                let mut face_push = 0.0f32;
+                let mut j_sum = [0.0f32; 3];
+                let mut l_sum = [0.0f32; 3];
+                for t in &self.touches[start..end] {
+                    if t.pushed <= 0.0 {
+                        continue;
+                    }
+                    let dir = if idx == a { t.n } else { scale(t.n, -1.0) };
+                    if dot(dir, inward) <= 0.2 {
+                        continue;
+                    }
+                    let rt = if idx == a { t.ra } else { t.rb };
+                    let j = scale(dir, t.pushed);
+                    j_sum = add(j_sum, j);
+                    l_sum = add(l_sum, cross(rt, j));
+                    face_push += t.pushed;
+                }
+                let body = &self.list[idx];
+                let dv_com = scale(j_sum, body.inv_mass);
+                let dw = body.turn_resist(l_sum);
+                let dv_n = dot(add(dv_com, cross(dw, r)), inward).max(0.0);
+                let speed = if other != NONE { (-hit.closing).min(dv_n) } else { -hit.closing };
+                if speed < CRUSH_FROM || face_push <= 0.0 {
+                    continue;
+                }
+                let crash = VehicleImpact { body: idx, point: add(body.pos, r), outward, speed, push: face_push };
+                if let Some(previous) = crashes.iter_mut().find(|c| c.body == idx) {
+                    if face_push > previous.push {
+                        *previous = crash;
+                    }
+                } else {
+                    crashes.push(crash);
+                }
+            }
+        }
+        found.sort_unstable_by(|x, y| y.0.push.total_cmp(&x.0.push));
+        found.truncate(STRUCK_MOST);
+        for (mut s, k) in found {
+            let (a, b, ra, n) = {
+                let t = &self.touches[k];
+                (t.a, t.b, t.ra, t.n)
+            };
+            let theirs = if b == NONE {
+                self.met(s.at, n).map_or(0, |c| self.ground.kind(c[0], c[1], c[2]))
+            } else {
+                let other = &self.list[b];
+                let (cell, _) = other.cell_at(s.at);
+                if other.solid(cell) {
+                    other.cells[other.at(cell[0] as usize, cell[1] as usize, cell[2] as usize)]
+                } else {
+                    other.stuff as Kind
+                }
+            };
+            s.kinds = [self.list[a].kind_at(ra), theirs];
+            self.struck.push(s);
+        }
+        for crash in crashes {
+            let id = self.list[crash.body].id;
+            for part in self.apply_vehicle_impact(crash) {
+                self.spawn_detached_part(id, &part);
+            }
+        }
+        from
+    }
+
+    pub(in crate::bodies) fn met(&mut self, p: V, n: V) -> Option<[i32; 3]> {
+        let o = self.origin;
+        [0.3, 0.0, 0.6, 1.0]
+            .into_iter()
+            .map(|deep| o.cell(sub(p, scale(n, deep))))
+            .find(|c| self.ground.stops(c[0], c[1], c[2]))
+    }
+
+    pub(in crate::bodies) fn broke(&mut self, id: u32, from: usize) {
+        for s in &mut self.struck[from..] {
+            if s.a == id || s.b == id {
+                s.flags |= 4;
+            }
+        }
+    }
+
+    /// Tells how each awake living thing is doing (`LIVE` stream).
+    pub(in crate::bodies) fn tell_live(&mut self) {
+        let mut words: Vec<u32> = Vec::new();
+        for b in &mut self.list {
+            let Some(live) = &mut b.live else { continue };
+            if b.asleep {
+                continue;
+            }
+            let front = turn(b.rot, FRONTS[live.front as usize]);
+            let touches = b.touched;
+            let told = if live.heard < HOLD { [live.go, live.turn, live.rise] } else { [0.0; 3] };
+            let mut flags = live.aloft() as u32;
+            let mut q = live.frame().unwrap_or([0.0, 0.0, 0.0, 1.0]);
+            let hull_crushed = live.hull.as_ref().is_some_and(|h| h.is_crushed());
+            let wrecked = live.wrecked;
+            if let Some(veh) = live.vehicle_mut() {
+                flags |= 64;
+                let horizontal = (b.vel[0] * b.vel[0] + b.vel[2] * b.vel[2]).sqrt();
+                let pulse = std::mem::take(&mut veh.road_pulse) as f32 / 3.0;
+                q = [veh.steer_rad, horizontal, pulse, 1.0];
+                if veh.boost_on { flags |= 2; }
+                if veh.launch_timer > 0.0 { flags |= 4; }
+                if veh.detached_wheels & !veh.carved_wheels != 0 || veh.detached_panels != 0 || hull_crushed {
+                    flags |= 8;
+                }
+                if veh.is_stalled() { flags |= 16; }
+                if wrecked { flags |= 32; }
+                flags |= ((veh.boost_fuel.clamp(0.0, 1.0) * 255.0).round() as u32) << 8;
+                flags |= ((veh.burnout_charge.clamp(0.0, 1.0) * 255.0).round() as u32) << 16;
+                flags |= ((veh.detached_wheels & 0x0f) as u32) << 24;
+                flags |= ((b.wear.clamp(0.0, 1.0) * 15.0).round() as u32) << 28;
+            }
+            words.extend([
+                b.id,
+                dot(b.vel, front).to_bits(),
+                live.on,
+                touches,
+                told[0].to_bits(),
+                told[1].to_bits(),
+                told[2].to_bits(),
+                flags,
+                q[0].to_bits(),
+                q[1].to_bits(),
+                q[2].to_bits(),
+                q[3].to_bits(),
+            ]);
+        }
+        if !words.is_empty() {
+            self.record(LIVE, &words);
+        }
+    }
+
+    /// Tells the hardest meetings since the last call.
+    pub(in crate::bodies) fn tell_struck(&mut self) {
+        let mut struck = std::mem::take(&mut self.struck);
+        struck.sort_unstable_by(|x, y| y.push.total_cmp(&x.push));
+        for s in struck.iter().take(STRUCK_MOST) {
+            let at = self.origin.words(s.at);
+            self.record(
+                STRUCK,
+                &[
+                    s.a,
+                    s.b,
+                    at[0],
+                    at[1],
+                    at[2],
+                    s.speed.to_bits(),
+                    s.push.to_bits(),
+                    s.kinds[0] as u32,
+                    s.kinds[1] as u32,
+                    s.flags,
+                ],
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+pub mod tests;
+
+#[cfg(test)]
+mod handling_tests;
+
+#[cfg(test)]
+#[path = "../road_tests.rs"]
+mod road_tests;
+
+#[cfg(test)]
+mod rung2_tests;

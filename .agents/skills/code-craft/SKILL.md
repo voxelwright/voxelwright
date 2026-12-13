@@ -38,7 +38,7 @@ Checked against the code at `f6c6b401` (2026-12-01). The code wins if it has mov
   inherits it with `opt-level 2`, no LTO and 16 units); it leaves `overflow-checks` and
   `debug-assertions` at their release defaults (off). There is no `[lints]` table, no Clippy config file and no
   crate-level `#![deny]`/`#![allow]`. About 64,500 lines outside `#[cfg(test)] mod tests` in 37 files;
-  `bodies/living.rs` alone is 7,797 lines (the bodies module was one 20,019-line file before #661 split it into `bodies/`). About 740 `#[test]`s (December 2026, after #679 pruned them), all unit tests inside the files, plus one integration test, `tests/probe_shift.rs`, that reruns them with every origin shifted; no property-test crate.
+  `engine/core/src/bodies/living/` was split out of a 9,000-line monolith into typed archetypes (`mod.rs`, `vehicle.rs`, `walker.rs`, `flyer.rs`, `surface.rs`, #1497; the bodies module was one 20,019-line file before #661 split it into `bodies/`). About 740 `#[test]`s (December 2026, after #679 pruned them), all unit tests inside the files, plus one integration test, `tests/probe_shift.rs`, that reruns them with every origin shifted; no property-test crate.
 - **How it is checked.** CI's `engine-core-build` job compiles the lib test binary once (test profile, `opt-level = 2`,
   overflow checks on; no debug info or ThinLTO, with incremental Cargo target caching) and shares it with `engine-core`,
   which runs the lib tests as is and under `PROBE_SHIFT`, split over twelve shards by `scripts/core-tests.mjs`; both

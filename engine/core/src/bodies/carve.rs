@@ -235,42 +235,9 @@ fn crushed_hull(body: &Body) -> Option<super::hull::CrushPlanes> {
 /// - its hull is made again from its cells, and a crush it had taken stays (`old_hull`, in the old middle's axes).
 fn after_crop(body: &mut Body, lo: [usize; 3], old_com: V, old_hull: Option<super::hull::CrushPlanes>, feet_held: u8) {
     let shift = [lo[0] as f32 + body.com[0] - old_com[0], lo[1] as f32 + body.com[1] - old_com[1], lo[2] as f32 + body.com[2] - old_com[2]];
-    let lo_f = [lo[0] as f32, lo[1] as f32, lo[2] as f32];
     let (size, cells) = (body.size, &body.cells);
     if let Some(live) = body.live.as_mut() {
-        let mut gone = 0u8;
-        for (i, foot) in live.feet.iter_mut().enumerate() {
-            foot.at = sub(foot.at, lo_f);
-            if i < 8 && feet_held & (1 << i) != 0 && !solid_near(cells, size, foot.at, foot_reach(foot)) {
-                gone |= 1 << i;
-                live.on = live.on.saturating_sub(u32::from(foot.road.is_finite()));
-                foot.pressed = 0.0;
-                foot.road = f32::NAN;
-                foot.rise = 0.0;
-            }
-        }
-        live.carved_wheels |= gone;
-        live.detached_wheels |= gone;
-        for (p_idx, saved) in live.detached_panel_cells.iter_mut().enumerate() {
-            if saved.is_empty() {
-                continue;
-            }
-            saved.retain_mut(|(c, _)| {
-                if c[0] >= lo[0] && c[1] >= lo[1] && c[2] >= lo[2] {
-                    let nx = c[0] - lo[0];
-                    let ny = c[1] - lo[1];
-                    let nz = c[2] - lo[2];
-                    if nx < size[0] && ny < size[1] && nz < size[2] {
-                        *c = [nx, ny, nz];
-                        return true;
-                    }
-                }
-                false
-            });
-            if saved.is_empty() {
-                live.carved_panels |= 1u8 << p_idx;
-            }
-        }
+        live.on_carve_crop(lo, size, cells, feet_held, solid_near, foot_reach);
     }
     sync_hull_after_carve(body);
     if let (Some(planes), Some(hull)) = (old_hull, body.live.as_mut().and_then(|l| l.hull.as_mut())) {
@@ -1984,13 +1951,13 @@ mod tests {
         assert!(bodies.carve_plane(id, point, normal, 20.0) > 0);
         let b = bodies.list.iter().find(|b| b.id == id).expect("the car lives on");
         let live = b.live.as_ref().unwrap();
-        assert!(live.wheel_detached(2) && live.wheel_detached(3), "front wheels are gone: {:#06b}", live.detached_wheels);
-        assert!(!live.wheel_detached(0) && !live.wheel_detached(1), "rear wheels stay: {:#06b}", live.detached_wheels);
+        assert!(live.wheel_detached(2) && live.wheel_detached(3), "front wheels are gone: {:#06b}", live.vehicle().unwrap().detached_wheels);
+        assert!(!live.wheel_detached(0) && !live.wheel_detached(1), "rear wheels stay: {:#06b}", live.vehicle().unwrap().detached_wheels);
         assert_eq!(records_of(&bodies.out, BROKE).len(), 0, "the car is not broken: it keeps its rider and its look");
         assert!(has_born(&bodies.out, id));
         assert!(bodies.repair(id));
         let live = bodies.list.iter().find(|b| b.id == id).unwrap().live.as_ref().unwrap();
-        assert_eq!(live.detached_wheels, 0b1100, "repair leaves structurally missing wheels detached");
+        assert_eq!(live.vehicle().unwrap().detached_wheels, 0b1100, "repair leaves structurally missing wheels detached");
     }
 
     #[test]
@@ -2006,8 +1973,8 @@ mod tests {
         assert!(bodies.carve_plane(id, point, normal, 20.0) > 0);
         let b = bodies.list.iter().find(|b| b.id == id).unwrap();
         let live = b.live.as_ref().unwrap();
-        assert!(live.wheel_detached(2) && live.wheel_detached(3), "front wheels are gone: {:#06b}", live.detached_wheels);
-        assert!(!live.wheel_detached(0) && !live.wheel_detached(1), "rear wheels stay: {:#06b}", live.detached_wheels);
+        assert!(live.wheel_detached(2) && live.wheel_detached(3), "front wheels are gone: {:#06b}", live.vehicle().unwrap().detached_wheels);
+        assert!(!live.wheel_detached(0) && !live.wheel_detached(1), "rear wheels stay: {:#06b}", live.vehicle().unwrap().detached_wheels);
         assert_eq!(b.size[0], 31, "it ends at x 31");
         // The floor round where the front wheels were, which no foot carries now, meets the road by its points, both sides.
         let under = |near: bool| b.points.iter().filter(|p| { let q = add(**p, b.com); q[1] <= 2.5 && q[0] >= 29.0 && (q[2] < 9.0) == near }).count();

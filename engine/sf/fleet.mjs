@@ -149,35 +149,42 @@ export const trolleybus = () => bus('trolleybus', 'trolley', true)
  *   - bus:    heavy transit reference spec (kept ready if >96-cell living bodies are enabled)
  */
 export const HANDLING = {
-  coupe:    { power: 142, top: 590, grip: 1.24, steer: 0.62, tough: 420, sport: 0.90, heavy: 0.0 },
-  saloon:   { power: 112, top: 475, grip: 1.38, steer: 0.58, tough: 380, sport: 0.45, heavy: 0.0 },
-  hatch:    { power: 100, top: 445, grip: 1.42, steer: 0.60, tough: 360, sport: 0.35, heavy: 0.0 },
+  coupe:    { power: 142, top: 590, grip: 1.24, steer: 0.62, tough: 420, sport: 0.90, heavy: 0.0,  mass: 1450 },
+  saloon:   { power: 112, top: 475, grip: 1.38, steer: 0.58, tough: 380, sport: 0.45, heavy: 0.0,  mass: 1680 },
+  hatch:    { power: 100, top: 445, grip: 1.42, steer: 0.60, tough: 360, sport: 0.35, heavy: 0.0,  mass: 1320 },
   // Each hero's own (sf/hero-vehicles.mjs `handling`): the Richter K3 (`suv`), the Caliber Interceptor (`patrol`).
   ...Object.fromEntries(Object.values(HERO_VEHICLES).map((h) => [h.id, h.handling])),
-  robotaxi: { ...ROBOTAXI_HANDLING },
-  van:      { power: 84,  top: 345, grip: 1.32, steer: 0.48, tough: 520, sport: 0.0,  heavy: 0.50 },
-  truck:    { power: 76,  top: 295, grip: 1.28, steer: 0.42, tough: 620, sport: 0.0,  heavy: 0.85 },
-  bus:      { power: 70,  top: 265, grip: 1.35, steer: 0.38, tough: 720, sport: 0.0,  heavy: 1.00 },
+  robotaxi: { ...ROBOTAXI_HANDLING, mass: 2050 },
+  van:      { power: 84,  top: 345, grip: 1.32, steer: 0.48, tough: 520, sport: 0.0,  heavy: 0.50, mass: 2650 },
+  truck:    { power: 76,  top: 295, grip: 1.28, steer: 0.42, tough: 620, sport: 0.0,  heavy: 0.85, mass: 5400 },
+  bus:      { power: 70,  top: 265, grip: 1.35, steer: 0.38, tough: 720, sport: 0.0,  heavy: 1.00, mass: 12500 },
 }
 
+/** Normalizes an optional numeric kg weight or `{ mass, com, moments }` ballast spec on a handling table entry. */
+const massSpecOf = (raw) => (typeof raw === 'number' && raw > 0 ? { mass: raw } : raw && typeof raw === 'object' ? raw : undefined)
+
 /** A motor for something driven on four wheels, its feet at the wheels' middles (body cells), front two steering. */
-const motorOf = (length, width, wheelX, spec, opts = {}) => ({
-  front: 0,
-  grip: spec.grip,
-  power: spec.power,
-  top: spec.top,
-  steer: spec.steer,
-  hover: 0, lift: 0, upright: 0, turns: 0, jump: 0,
-  tough: spec.tough,
-  sport: spec.sport ?? 0,
-  heavy: spec.heavy ?? 0,
-  feet: [[wheelX[0], 1], [wheelX[0], width - 1], [wheelX[1], 1], [wheelX[1], width - 1]].map(([x, z], i) => ({
-    at: [x, opts.footY ?? 3.2, z],
-    reach: opts.reach ?? 6,
-    steers: i >= 2,
-    drives: opts.awd ? true : i < 2,
-  })),
-})
+const motorOf = (length, width, wheelX, spec, opts = {}) => {
+  const mass = massSpecOf(spec.mass)
+  return {
+    front: 0,
+    grip: spec.grip,
+    power: spec.power,
+    top: spec.top,
+    steer: spec.steer,
+    hover: 0, lift: 0, upright: 0, turns: 0, jump: 0,
+    tough: spec.tough,
+    sport: spec.sport ?? 0,
+    heavy: spec.heavy ?? 0,
+    ...(mass ? { mass } : {}),
+    feet: [[wheelX[0], 1], [wheelX[0], width - 1], [wheelX[1], 1], [wheelX[1], width - 1]].map(([x, z], i) => ({
+      at: [x, opts.footY ?? 3.2, z],
+      reach: opts.reach ?? 6,
+      steers: i >= 2,
+      drives: opts.awd ? true : i < 2,
+    })),
+  }
+}
 
 /**
  * The GT coupe (#39): 4.5 m long, 1.28 m high, 1.92 m wide at 2.5 cm, sculpted from continuous shapes (page/car-sculpt.ts,

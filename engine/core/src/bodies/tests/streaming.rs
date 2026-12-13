@@ -1893,7 +1893,7 @@ fn fatal_vehicle_shatter_spawns_intact_hulk_and_breakaway_panels_not_voronoi() {
     let id = living::tests::car(&mut bodies, low);
     let idx = bodies.list.iter().position(|b| b.id == id).unwrap();
     // Pre-mark frontBumper (panel 0) as already detached so shatter skips it.
-    bodies.list[idx].live.as_mut().unwrap().detached_panels = 1 << 0;
+    bodies.list[idx].live.as_mut().unwrap().vehicle_mut().unwrap().detached_panels = 1 << 0;
     let total_non_glass = bodies.list[idx]
         .cells
         .iter()

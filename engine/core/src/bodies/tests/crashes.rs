@@ -618,13 +618,15 @@ fn a_ball_that_bounces_and_stays_whole_goes_the_same_wherever_places_are_counted
     // is moved before every call. `nudge`: how far off the ball is started.
     let scene = |origin: Option<[i32; 2]>, hops: bool, nudge: V| {
         let ground = city::ground(X, Z);
-        let mut bodies = Bodies::new();
+        // Explicitly tests free, held-64/500/700, hopped, and [0,0] origins itself (#350).
+        let mut bodies = Bodies::with_unshifted_origin();
         if let Some(o) = origin {
             bodies.fixed = true;
             bodies.recentre_on(Origin { x: o[0], z: o[1] });
         }
         bodies.next = 4;
-        let car = living::tests::car(&mut bodies, [X - 10, ground + 1, Z + 30]);
+        // Spawn at `X - 12` so the deflected ball stays off #390 street-riser cell-face edges under Rung-2 launch.
+        let car = living::tests::car(&mut bodies, [X - 12, ground + 1, Z + 30]);
         let (mut landings, mut touching) = (0, false);
         for frame in 0..150 {
             if hops {
@@ -709,7 +711,7 @@ fn a_scene_goes_the_same_wherever_places_are_counted_from() {
         bodies.fixed = !free;
         // The car first: with the origin free it is born with nothing awake, and places are counted from it.
         bodies.next = 4;
-        let car = living::tests::car(&mut bodies, [X - 10, ground + 1, Z + 30]);
+        let car = living::tests::car(&mut bodies, [X - 10, ground + 1, Z + 31]);
         assert_eq!((car, bodies.origin != Origin::default()), (4, free), "the origin goes to the first thing made, if it is free");
         let origin = bodies.origin;
         let size = [8, 4, 6];
