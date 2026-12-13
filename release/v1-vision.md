@@ -27,6 +27,12 @@ Canonical product spec and launch bar for **Public Release 1** (single-player Sa
   - **High-Speed Racing Traversal (60–180 mph / 27–80 m/s, #1616, #1617, #1618):** Next flagship mode in Voxels.World is high-speed city racing.
     - **Zero visible LOD collapse or horizon snapping (#1616):** Forward racing line must never drop to coarse voxels because of an unbaked off-axis side/rear corner; voxel cascade seams and the 500 m voxel-to-far-mesh handover must cross-fade seamlessly with unified lighting and aerial perspective.
     - **Zero traversal stutter at 150 mph (#1617, #1618):** `p99` frame time `<= 16.6 ms` (desktop) / `33.3 ms` (phone), max single-frame hitch `<= 25 ms` across sector/tile boundaries and hairpin turns, `wholeAhead(L0) >= 40 m` ahead of the bumper, zero unready slots in the forward 30-degree racing cone, and zero invisible obstacle collisions.
+  - **Cold-Drive Cellular Bandwidth (#1620, owner 2026-12-13, Stream R4):**
+    - 6 km, 60 mph cross-city cold drive (Noe Valley -> Salesforce Tower):
+      - **Phone:** `<= 45 MB` wire, `<= 75` HTTP requests, `0` `far/2` fetches, `0` `far/1`/`far/2` fetches wholly inside `farreach`.
+      - **Desktop:** `<= 65 MB` wire, `<= 110` HTTP requests.
+      - **Warm repeat drive** (OPFS + HTTP cache): `0` network requests.
+    - **Network priority:** `bay` L0/L1 near-field terrain/collision always takes fetch priority (`priority: 'high'`) over `far/1`/`far/2` (`priority: 'low'`, throttled to max 1–2 concurrent when `bay` L0/L1 fetches are active) so cellular links never starve near-field visuals/collision.
   - Cold-load download weight and throttled-network arrival remain reasonable with an honest progress indicator.
 
 ---
