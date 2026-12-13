@@ -1,0 +1,831 @@
+// Traffic routing, parking, waking/sleeping, spawning, oncoming, and bus spawning.
+import type { View } from '../march.ts'
+import { chance } from '../residents.ts'
+import { hourly } from '../../sf-walks.mjs'
+import { ROBOTAXI_SERVICES, type RobotaxiService } from '../robotaxi.ts'
+import {
+  driverProfile,
+  EMERGENCY_SPAWN_SHARE,
+  isClosedTunnelApproach,
+  isDeadEndApproach,
+  planLocalDetour,
+  type DriverProfile,
+  type EmergencyKind,
+} from '../traffic-ai.ts'
+import type { RouterOptions } from '../junction-graph.ts'
+import { introPlant } from '../intro/plant.ts'
+import {
+  ASPHALT_TOP,
+  BROADWAY_BORE_WAY,
+  CURVE,
+  FAST,
+  GRID,
+  LINE_LAYER,
+  ORDINARY,
+  PARKED,
+  RACE_MARSHAL_REACH,
+  RACE_ROAD_REACH,
+  SLOW,
+  TRAFFIC,
+  TRAFFIC_DRIVEN,
+  cellKeyOf,
+  ease,
+  type Car,
+  type Model,
+  type Road,
+  type Slot,
+} from './types.ts'
+import {
+  isEvicted,
+  isFineGround,
+  isWaking,
+  unwrapLifecycle,
+  vehicleThingOf,
+} from './vehicles.ts'
+import {
+  StreetMacro,
+  alignParkedSlot,
+  along,
+  offLine,
+  overlapsLiveVehicle,
+  pickCivilianPaint,
+  policeLiveryName,
+  raceLineNear,
+} from './geometry.ts'
+import { type TrafficShared } from './traffic-state.ts'
+
+export function createTrafficSpawn(tc: TrafficShared) {
+  const {
+    roads,
+    roadsFrom,
+    roadsTo,
+    slots,
+    takenSlots,
+    lines,
+    tramLines,
+    busPieces,
+    busRoutes,
+    roadGrid,
+    slotGrid,
+    squares,
+    blockedRoads,
+    markSlotTaken,
+    roadsAroundSlot,
+    roadsNearPoint,
+    junctionOf,
+    busyJunction,
+    laneOff,
+    lanePoint,
+    inLane,
+    carInTrack,
+    feetAt,
+    changedNear,
+    tunnelSurfaceAt,
+    bridgeSurfaceAt,
+    specialSurfaceAt,
+    hasLoadedGround,
+  } = tc.world
+  const {
+    ready,
+    patrolCar,
+    serviceById,
+    robotaxiModels,
+    serviceOf,
+    lods,
+    wakeParts,
+    carvedProfiles,
+    fineKept,
+    fineKeptSync,
+    askedAhead,
+    preFallbackKeys,
+    KITS_ON,
+    streetMesh,
+    isHuskModel,
+    ownWheelsOf,
+    huskWheelsOf,
+    paletteOf,
+    bodyPaletteOf,
+    wakesCoarseHero,
+    bornOf,
+    fineCells,
+    trimIdleFineKept,
+    settle,
+    show,
+    hide,
+    carLampState,
+  } = tc.models
+  // ── Parked slot release ──
+  const releaseParkedSlot = (c: Car, permanent: boolean) => {
+    if (permanent) markSlotTaken(c.slotKey)
+    if (c.slot !== undefined) {
+      tc.gone.add(c.slot)
+      if (tc.parked.get(c.slot) === c) tc.parked.delete(c.slot)
+      c.slot = undefined
+    }
+  }
+
+  // ── Station & model helpers ──
+  const stationFactorAt = (st: RobotaxiService['station'], x: number, z: number) => {
+    const d = Math.hypot(x - st.cx, z - st.cz)
+    if (d <= st.boostCore) return 1
+    if (d >= st.boostOuter) return 0
+    return 1 - ease((d - st.boostCore) / (st.boostOuter - st.boostCore))
+  }
+  const maxStationFactor = (x: number, z: number) => {
+    let best = 0
+    for (const svc of ROBOTAXI_SERVICES) best = Math.max(best, stationFactorAt(svc.station, x, z))
+    return best
+  }
+  const carModels = () => {
+    const only = tc.o.onlyModel ? ready.get(tc.o.onlyModel) : undefined
+    if (only) return [only]
+    return tc.models.library
+      .filter((c) => c.kind === 'car')
+      .map((c) => ready.get(c.id))
+      .filter((m): m is Model => {
+        if (!m) return false
+        const livery = policeLiveryName(m)
+        return !livery || m.variants.some((v) => v.name !== livery)
+      })
+  }
+  const mixOf = (r: Road, cars: Model[]): Model => {
+    const only = tc.o.onlyModel ? ready.get(tc.o.onlyModel) : undefined
+    if (only) return only
+    let totalW = 0
+    const weights: [Model, number][] = []
+    for (const svc of ROBOTAXI_SERVICES) {
+      const m = robotaxiModels.get(svc.id)
+      if (!m) continue
+      const w = svc.share + svc.stationBoost * stationFactorAt(svc.station, r.mx, r.mz)
+      if (w > 0) { weights.push([m, w]); totalW += w }
+    }
+    if (totalW > 0) {
+      const capped = Math.min(0.86, totalW)
+      const rollRT = tc.random()
+      if (rollRT < capped) {
+        let pick = (rollRT / capped) * totalW
+        for (const [m, w] of weights) { pick -= w; if (pick <= 0) return m }
+        return weights[weights.length - 1][0]
+      }
+    }
+    const roll = tc.random(), get = (id: string) => ready.get(id)
+    if (r.cls >= 1 && !(r.flags & 4)) {
+      if (roll > 0.88 && get('van')) return get('van')!
+      if (roll > 0.85 && get('truck')) return get('truck')!
+    }
+    return cars[Math.floor(tc.random() * cars.length)]
+  }
+
+  // ── Road clearance & routing ──
+  const isSolidBuildingMat = (m: number) => m === 8 || m === 9 || m === 11 || m === 14
+  const isLateralPathClearOfWalls = (
+    r: Road, lane: number, fromS: number, dist: number, shift: number, halfW: number,
+  ): boolean => {
+    let cur = r, curLane = lane, curS = fromS, remaining = Math.max(20, dist)
+    for (let hop = 0; hop < 4 && remaining > 0; hop++) {
+      const endS = Math.min(cur.len, curS + remaining)
+      const segSpan = Math.max(0, endS - curS)
+      const steps = Math.max(2, Math.ceil(segSpan / 18))
+      for (let k = 0; k <= steps; k++) {
+        const s = curS + (segSpan * k) / steps
+        lanePoint(cur, curLane, s, tc.W)
+        const cx = tc.W.x - tc.W.tz * shift, cz = tc.W.z + tc.W.tx * shift
+        const sy = specialSurfaceAt(cur, cx, cz)
+        const gy = sy > -1_000_000 ? sy : tc.o.land.ground_at(Math.round(cx), Math.round(cz))
+        if (gy <= -25) return false
+        if (sy <= -1_000_000 && tc.o.land.feet_at(Math.round(cx), Math.round(cz)) - gy > 30) return false
+        const wy = Math.floor(gy + 8)
+        for (const side of [0, -halfW, halfW]) {
+          const sx = cx - tc.W.tz * side, sz = cz + tc.W.tx * side
+          if (isSolidBuildingMat(tc.o.land.world_kind(Math.floor(sx), wy, Math.floor(sz)) & 15)) return false
+        }
+      }
+      remaining -= segSpan
+      if (remaining <= 0) break
+      along(cur.p, cur.cum, cur.len, tc.P)
+      let nextStraight: Road | undefined
+      for (let ni = 0; ni < cur.next.length; ni++) {
+        const cand = roads.get(cur.next[ni])
+        if (!cand || !open(cand)) continue
+        along(cand.p, cand.cum, 0, tc.Q)
+        if (tc.P.tx * tc.Q.tx + tc.P.tz * tc.Q.tz > 0.85) { nextStraight = cand; break }
+      }
+      if (!nextStraight) break
+      cur = nextStraight
+      curLane = Math.min(curLane, cur.lanes - 1)
+      curS = 0
+    }
+    return true
+  }
+
+  const open = (r: Road): boolean => {
+    if (r.blocked || (!r.excavatedTunnel && (r.tunnel || r.layer < 0))) return false
+    if (r.open !== null) return r.open
+    if (tc.probes <= 0) return false
+    tc.probes--
+    const steps = Math.max(1, Math.ceil(r.len / 20))
+    let sawBridge = r.hasBridge === true
+    const checkSpot = (x: number, z: number, knownSy?: number): 'ok' | 'unloaded' | 'blocked' => {
+      const ix = Math.round(x), iz = Math.round(z)
+      const g = tc.o.land.ground_at(ix, iz)
+      if (g <= -25) return 'unloaded'
+      const ty = r.excavatedTunnel ? (knownSy !== undefined ? knownSy : tunnelSurfaceAt(r, x, z)) : -1_000_000_000
+      if (ty > -1_000_000) {
+        if (isSolidBuildingMat(tc.o.land.world_kind(Math.floor(x), ty + 8, Math.floor(z)) & 15)) return 'blocked'
+        return 'ok'
+      }
+      const by = !r.excavatedTunnel && knownSy !== undefined ? knownSy : bridgeSurfaceAt(r, x, z)
+      if (by > -1_000_000) {
+        sawBridge = true
+        if (isSolidBuildingMat(tc.o.land.world_kind(Math.floor(x), by + 8, Math.floor(z)) & 15)) return 'blocked'
+        return 'ok'
+      }
+      if (tc.o.land.feet_at(ix, iz) - g > 30) return 'blocked'
+      if (isSolidBuildingMat(tc.o.land.world_kind(Math.floor(x), g + 8, Math.floor(z)) & 15)) return 'blocked'
+      return 'ok'
+    }
+    const stepLen = r.len / steps
+    const checkCrossSlope = !r.bridge && !r.excavatedTunnel && (r.highway === 'motorway' || r.highway === 'motorway_link' || r.highway === 'primary' || r.highway === 'primary_link' || r.highway === 'secondary' || !r.highway)
+    for (let attempt = 0; attempt < 4; attempt++) {
+      let openLanes = r.lanes
+      let prevCenterY: number | null = null
+      for (let k = 0; k <= steps; k++) {
+        const s = (r.len * k) / steps
+        along(r.p, r.cum, s, tc.P)
+        const sy = specialSurfaceAt(r, tc.P.x, tc.P.z)
+        const centerState = checkSpot(tc.P.x, tc.P.z, sy)
+        if (centerState === 'unloaded') return false
+        if (centerState === 'blocked') { r.open = false; return false }
+        const cy = sy > -1_000_000 ? sy : feetAt(tc.P.x, tc.P.z)
+        if (prevCenterY !== null && stepLen >= 8 && Math.abs(cy - prevCenterY) / stepLen > 0.38) {
+          r.open = false; return false
+        }
+        if (checkCrossSlope && sy <= -1_000_000) {
+          const gl = tc.o.land.ground_at(Math.round(tc.P.x - tc.P.tz * 12), Math.round(tc.P.z + tc.P.tx * 12))
+          const gr = tc.o.land.ground_at(Math.round(tc.P.x + tc.P.tz * 12), Math.round(tc.P.z - tc.P.tx * 12))
+          if (gl > -25 && gr > -25 && Math.abs(gl - gr) > 10) {
+            r.open = false; return false
+          }
+        }
+        prevCenterY = cy
+        for (let lane = 0; lane < openLanes; lane++) {
+          lanePoint(r, lane, s, tc.P)
+          const tx = tc.P.tx, tz = tc.P.tz, lx = tc.P.x, lz = tc.P.z
+          let blocked = false
+          for (const side of [0, -9, 9]) {
+            const st = checkSpot(lx - tz * side, lz + tx * side)
+            if (st === 'unloaded') return false
+            if (st === 'blocked') { blocked = true; break }
+          }
+          if (blocked) { openLanes = lane; break }
+        }
+        if (openLanes <= 0) { r.open = false; return false }
+      }
+      if (openLanes === r.lanes) { r.hasBridge = sawBridge; r.open = true; return true }
+      r.lanes = openLanes
+      if (!(r.flags & 1)) { r.hasBridge = sawBridge; r.open = true; return true }
+    }
+    r.open = false
+    return false
+  }
+
+  const ensureProfile = (c: Car): DriverProfile => (c.profile ??= driverProfile(c.seed, c.model.kind, c.emergency))
+  const roadLookup = (k: string) => roads.get(k)
+  const leadsToClosedTunnel = (r: Road, depth = 6) => isClosedTunnelApproach(r, roadLookup, depth)
+  const leadsToDeadEnd = (r: Road, depth = 8) => isDeadEndApproach(r, roadLookup, depth)
+  const isImmediateTunnelMouth = (r: Road) => r.next.some((k) => { const n = roads.get(k); return !!n && !n.excavatedTunnel && (n.tunnel || n.layer < 0) })
+
+  // ── City-scale macro router ──
+  const loadJunctions = (): Promise<'ready' | 'off' | 'failed'> => {
+    if (tc.streetMacro) return Promise.resolve('ready')
+    if (!tc.o.junctions) return Promise.resolve('off')
+    if (tc.macroLoading) return tc.macroLoading
+    const ask = tc.o.junctions
+    tc.macroState = 'loading'
+    const opts: RouterOptions = { openWays: tc.o.land.bay_tunnel_y ? [BROADWAY_BORE_WAY] : [] }
+    tc.macroLoading = Promise.resolve().then(() => ask(opts)).then((router) => {
+      tc.streetMacro = new StreetMacro(router, tc.detourGraph, tc.activeCongested, tc.detourCache)
+      tc.macroState = 'ready'
+      return 'ready' as const
+    }).catch((e: unknown) => {
+      console.warn('street: no city routing, so no rivals or police:', e instanceof Error ? e.message : e)
+      tc.macroState = 'failed'
+      return 'failed' as const
+    }).finally(() => { tc.macroLoading = null })
+    return tc.macroLoading
+  }
+
+  // ── Racing & held roads ──
+  const raceWay = (r: Road): number => {
+    if (!tc.racing?.line) return 0
+    let w = tc.racing.ways.get(r.key)
+    if (w !== undefined) return w
+    const fr = r.len > 60 ? [0.25, 0.5, 0.75] : [0.5]
+    let votes = 0
+    for (const f of fr) {
+      along(r.p, r.cum, r.len * f, tc.RS)
+      if (raceLineNear(tc.racing.line, tc.RS.x, tc.RS.z, RACE_ROAD_REACH, tc.RN) && Math.abs(tc.RN.tx * tc.RS.tx + tc.RN.tz * tc.RS.tz) > 0.85) votes += Math.sign(tc.RN.tx * tc.RS.tx + tc.RN.tz * tc.RS.tz)
+    }
+    w = Math.abs(votes) * 2 > fr.length ? Math.sign(votes) : 0
+    tc.racing.ways.set(r.key, w)
+    return w
+  }
+  const raceNode = (node: number): boolean => {
+    if (!tc.racing?.line) return false
+    let on = tc.racing.nodes.get(node)
+    if (on !== undefined) return on
+    on = (roadsTo.get(node) ?? []).some((r) => raceWay(r) !== 0) || (roadsFrom.get(node) ?? []).some((r) => raceWay(r) !== 0)
+    tc.racing.nodes.set(node, on)
+    return on
+  }
+  const marshalled = (x: number, z: number) => {
+    for (let i = 0; i + 1 < tc.racers.length; i += 2) {
+      if (Math.abs(tc.racers[i] - x) < RACE_MARSHAL_REACH && Math.abs(tc.racers[i + 1] - z) < RACE_MARSHAL_REACH && Math.hypot(tc.racers[i] - x, tc.racers[i + 1] - z) < RACE_MARSHAL_REACH) return true
+    }
+    return false
+  }
+  const turning = (r: Road, n: Road) => {
+    along(r.p, r.cum, r.len, tc.P); along(n.p, n.cum, 0, tc.Q)
+    const cross = tc.P.tx * tc.Q.tz - tc.P.tz * tc.Q.tx, dot = tc.P.tx * tc.Q.tx + tc.P.tz * tc.Q.tz
+    return dot > 0.8 ? 0 : cross < 0 ? 1 : -1
+  }
+  const raceMarshal = (c: Car, r: Road): '' | 'go' | 'hold' => {
+    if (!raceNode(r.b)) return ''
+    along(r.p, r.cum, r.len, tc.RS)
+    if (!marshalled(tc.RS.x, tc.RS.z)) return ''
+    const way = raceWay(r)
+    if (way === 1) return 'go'
+    if (way === -1) return c.next && turning(r, c.next) === tc.sideSign ? 'hold' : 'go'
+    return 'hold'
+  }
+  const roadHeld = (key: string) => tc.heldRoads.has(key) || (tc.racing !== null && tc.racing.held.has(key))
+  const civilHeld = (c: Car, r: Road | null | undefined) => !!r && roadHeld(r.key) && c.racer === undefined && !c.macro
+  const asphaltAt = (x: number, z: number) => !tc.o.land.top_at || (tc.o.land.top_at(Math.round(x), Math.round(z)) & 15) === ASPHALT_TOP
+
+  const choose = (r: Road, kind = 'car'): Road | null => {
+    let anyBlocked = false
+    let total = 0
+    const all: [Road, number, number][] = []
+    const tunnelOnly: [Road, number, number][] = []
+    for (const k of r.next) {
+      const n = roads.get(k)
+      if (!n) continue
+      if (n.blocked || tc.activeCongested.has(n.key)) { anyBlocked = true; continue }
+      if (roadHeld(n.key) || !open(n)) continue
+      along(r.p, r.cum, r.len, tc.P); along(n.p, n.cum, 0, tc.Q)
+      const straight = tc.P.tx * tc.Q.tx + tc.P.tz * tc.Q.tz
+      let like = (0.3 + Math.max(0, straight) * 2) * (n.flags & 4 ? 0.3 : 1) * n.lanes
+      if (kind === 'trolley') like *= n.wired ? 50 : 0.02
+      else if (kind === 'bus') like *= n.cls >= 3 ? 8 : n.cls === 2 ? 1 : 0.05
+      else if (kind === 'truck') like *= n.cls >= 2 ? 3 : n.flags & 4 ? 0.02 : 0.5
+      const deadNext = leadsToDeadEnd(n) || (n.next.length > 0 && n.next.every((nk) => { const nn = roads.get(nk); return !!nn && nn.open === false }))
+      if (leadsToClosedTunnel(n) || deadNext) tunnelOnly.push([n, like, straight])
+      else all.push([n, like, straight])
+    }
+    if (anyBlocked) {
+      const detour = planLocalDetour(tc.detourGraph, r, tc.activeCongested, { kind, cache: tc.detourCache, blockedSignature: tc.activeBlockedSig })
+      if (detour) {
+        const picked = roads.get(detour.nextKey)
+        if (picked) { tc.aiStats.detours++; return picked }
+      }
+    }
+    const pool = all.length ? all : tunnelOnly
+    if (!pool.length) return null
+    const gentle = pool.filter(([, , straight]) => straight >= -0.42)
+    const options = gentle.length ? gentle : pool
+    for (const [, like] of options) total += like
+    let pick = tc.random() * total
+    for (const [n, like] of options) { pick -= like; if (pick <= 0) return n }
+    return options[options.length - 1][0]
+  }
+
+  const alongLine = (r: Road, line: ArrayLike<number>): Road | null => {
+    let best: Road | null = null, bestD = 150, bestScore = Infinity
+    for (const k of r.next) {
+      const n = roads.get(k)
+      if (!n || n.blocked || !open(n)) continue
+      let d = 0
+      for (const at of [Math.min(n.len, 100), Math.min(n.len, 300)]) { along(n.p, n.cum, at, tc.Q); d = Math.max(d, offLine(line, tc.Q.x, tc.Q.z)) }
+      const score = d + (introPlant('layerblind') ? 0 : LINE_LAYER * Math.abs(n.layer - r.layer))
+      if (d < bestD && score < bestScore) { bestScore = score; best = n }
+    }
+    return best
+  }
+
+  const nextOf = (c: Car, r: Road): Road | null => {
+    if (c.macro && tc.streetMacro) {
+      tc.probes = Math.max(tc.probes, 2)
+      const n = tc.streetMacro.next(c.macro, r, tc.simMs(), c.model.kind, tc.activeBlockedSig)
+      if (n) return n as Road
+    }
+    if (c.racerLine) return alongLine(r, c.racerLine) ?? choose(r, c.model.kind)
+    if (!c.route) return choose(r, c.model.kind)
+    const n = roads.get(c.route.piece.keys[c.route.i + 1] ?? '')
+    if (n && n.a === r.b && !n.blocked && !tc.activeCongested.has(n.key) && open(n)) return n
+    if (n && (n.blocked || tc.activeCongested.has(n.key))) {
+      const detour = planLocalDetour(tc.detourGraph, r, tc.activeCongested, { kind: c.model.kind, cache: tc.detourCache, blockedSignature: tc.activeBlockedSig })
+      if (detour) {
+        const alt = roads.get(detour.nextKey)
+        if (alt) { c.route = undefined; tc.aiStats.detours++; return alt }
+      }
+    }
+    return null
+  }
+
+  const pose = (c: Car, keepGridClean = false) => {
+    const r = c.road!, s = c.s!, lane = c.lane!
+    const totalShift = (c.laneShift ?? 0) + (c.overtakeShift ?? 0) + (c.sirenYieldShift ?? 0)
+    const steerYaw = c.steerYaw ?? 0
+    const bend = (from: Road, to: Road, u: number) => {
+      const lf = Math.min(lane, from.lanes - 1), lt = Math.min(lane, to.lanes - 1), cf = Math.min(CURVE, from.len / 2), ct = Math.min(CURVE, to.len / 2)
+      lanePoint(from, lf, from.len - cf, tc.P); const ax = tc.P.x, az = tc.P.z
+      lanePoint(from, lf, from.len, tc.P); const ex = tc.P.x, ez = tc.P.z, ftx = tc.P.tx, ftz = tc.P.tz
+      lanePoint(to, lt, 0, tc.Q); const sx = tc.Q.x, sz = tc.Q.z, ttx = tc.Q.tx, ttz = tc.Q.tz
+      lanePoint(to, lt, ct, tc.Q); const bx = tc.Q.x, bz = tc.Q.z
+      let cx = (ex + sx) / 2, cz = (ez + sz) / 2
+      const det = ftx * ttz - ftz * ttx
+      if (Math.abs(det) > 0.35) {
+        const ti = ((sx - ex) * ttz - (sz - ez) * ttx) / det
+        const ix = ex + ftx * ti, iz = ez + ftz * ti
+        if (Math.hypot(ix - cx, iz - cz) < 90 && (ix - ax) * ftx + (iz - az) * ftz >= -5 && (bx - ix) * ttx + (bz - iz) * ttz >= -5) {
+          cx = ix; cz = iz
+        }
+      }
+      const v = 1 - u
+      c.x = v * v * ax + 2 * u * v * cx + u * u * bx; c.z = v * v * az + 2 * u * v * cz + u * u * bz
+      const dx = 2 * v * (cx - ax) + 2 * u * (bx - cx), dz = 2 * v * (cz - az) + 2 * u * (bz - cz)
+      if (Math.hypot(dx, dz) > 1e-3) c.heading = Math.atan2(dz, dx)
+      if (totalShift !== 0) {
+        const ch = Math.cos(c.heading), sh = Math.sin(c.heading)
+        c.x += -sh * totalShift
+        c.z += ch * totalShift
+      }
+      if (steerYaw) c.heading += steerYaw * 0.5
+    }
+    const cf = Math.min(CURVE, r.len / 2)
+    if (c.next && s > r.len - cf) bend(r, c.next, (s - (r.len - cf)) / (cf + Math.min(CURVE, c.next.len / 2)))
+    else if (c.prev && s < Math.min(CURVE, r.len / 2)) { const cp = Math.min(CURVE, c.prev.len / 2), cr = Math.min(CURVE, r.len / 2); bend(c.prev, r, (cp + s) / (cp + cr)) }
+    else {
+      lanePoint(r, lane, s, tc.P)
+      c.x = tc.P.x - tc.P.tz * totalShift
+      c.z = tc.P.z + tc.P.tx * totalShift
+      c.heading = Math.atan2(tc.P.tz, tc.P.tx) + steerYaw
+    }
+    settle(c)
+    if (keepGridClean) tc.indexVehicleImmediate(c)
+    else tc.syncVehicle(c)
+  }
+
+  const limit = (r: Road) => (r.highway === 'motorway' ? 240 : r.highway === 'motorway_link' ? 140 : r.flags & 4 ? SLOW : r.lanes >= 2 ? FAST : ORDINARY)
+
+  const unseen = (x: number, z: number, view: View) => {
+    const dx = x - view.eye[0], dz = z - view.eye[2], d = Math.hypot(dx, dz)
+    if (d > 1500) return true
+    const ahead = (dx * view.forward[0] + dz * view.forward[2]) / (Math.hypot(view.forward[0], view.forward[2]) || 1)
+    return ahead < -60 || Math.abs(dx * view.forward[2] - dz * view.forward[0]) / (Math.hypot(view.forward[0], view.forward[2]) || 1) > ahead * view.tanHalf * 2 + 80
+  }
+
+  // ── OBB overlap helper ──
+  const testAxis = (dx: number, dz: number, ux: number, uz: number, afx: number, afz: number, arx: number, arz: number, ahl: number, ahw: number, bfx: number, bfz: number, brx: number, brz: number, bhl: number, bhw: number) => {
+    const d = dx * ux + dz * uz
+    const pA = ahl * Math.abs(afx * ux + afz * uz) + ahw * Math.abs(arx * ux + arz * uz)
+    const pB = bhl * Math.abs(bfx * ux + bfz * uz) + bhw * Math.abs(brx * ux + brz * uz)
+    const g = Math.abs(d) - (pA + pB)
+    if (g > tc.OBB.gap) { const s = d >= 0 ? 1 : -1; tc.OBB.gap = g; tc.OBB.nx = ux * s; tc.OBB.nz = uz * s }
+  }
+  const obbOverlap = (ax: number, az: number, afx: number, afz: number, ahl: number, ahw: number, bx: number, bz: number, bfx: number, bfz: number, bhl: number, bhw: number) => {
+    const arx = -afz, arz = afx, brx = -bfz, brz = bfx, dx = bx - ax, dz = bz - az
+    tc.OBB.gap = -Infinity; tc.OBB.nx = 1; tc.OBB.nz = 0
+    testAxis(dx, dz, afx, afz, afx, afz, arx, arz, ahl, ahw, bfx, bfz, brx, brz, bhl, bhw)
+    testAxis(dx, dz, arx, arz, afx, afz, arx, arz, ahl, ahw, bfx, bfz, brx, brz, bhl, bhw)
+    testAxis(dx, dz, bfx, bfz, afx, afz, arx, arz, ahl, ahw, bfx, bfz, brx, brz, bhl, bhw)
+    testAxis(dx, dz, brx, brz, afx, afz, arx, arz, ahl, ahw, bfx, bfz, brx, brz, bhl, bhw)
+    return tc.OBB.gap
+  }
+
+  /** Spatial-grid-accelerated check for whether a vehicle footprint overlaps any active driving/depot/rail/waking/living vehicle. */
+  const taken = (x: number, z: number, hx: number, hz: number, halfL: number, halfW: number, room: number, cars = true, y?: number, ignore?: Car) => {
+    const far = halfL + 160
+    const near = (cx: number, cy: number, cz: number, fx: number, fz: number, long: number, wide: number) =>
+      (y === undefined || Math.abs(cy - y) <= 25) &&
+      Math.abs(cx - x) < far &&
+      Math.abs(cz - z) < far &&
+      obbOverlap(x, z, hx, hz, halfL, halfW, cx, cz, fx, fz, long / 2, wide / 2) < room
+    tc.ensureAllVehicleGrid()
+    const count = tc.allVehicleGrid.queryRadius(x, z, far, tc.vehSlotScratch)
+    for (let i = 0; i < count; i++) {
+      const c = tc.vehicles.records[tc.vehSlotScratch[i]]
+      if (!c || c === ignore) continue
+      const inner = unwrapLifecycle(c.lifecycle)
+      if (inner.kind === 'evicted' || inner.kind === 'showcase') continue
+      if (inner.kind === 'parked') continue
+      if (!cars && inner.kind !== 'depot' && inner.kind !== 'rail' && inner.kind !== 'waking') continue
+      if (inner.kind === 'living_idle' || inner.kind === 'thrown' || inner.kind === 'driven' || inner.kind === 'landing') {
+        if (!tc.pending.has(c)) continue
+      }
+      if (near(c.x, c.y, c.z, tc.vehicles.cosH[c.slotIdx], tc.vehicles.sinH[c.slotIdx], c.model.long, c.model.wide)) return true
+    }
+    for (const t of tc.o.alive.things) {
+      const w = tc.o.alive.where(t)
+      if (w && near(w.at[0], w.at[1], w.at[2], w.front[0], w.front[2], Math.max(t.size[0], t.size[2]), Math.min(t.size[0], t.size[2]))) return true
+    }
+    return false
+  }
+
+  // ── Parked vehicles ──
+  const parkedFill = (s: Slot, hour: number) => {
+    const dens = tc.placeConfig.parkedVehicleDensity
+    if (dens <= 0) return 0
+    return Math.min(1, (s.mapped ? 0.8 : 0.6) * (hour < 7 || hour > 20 ? 1.15 : 1) * dens)
+  }
+  const park = (eye: readonly number[], hour: number) => {
+    const cars = carModels()
+    if (!cars.length) return
+    const now = tc.o.clock() * 1000
+    if (tc.filled && Math.hypot(eye[0] - tc.parkEyeX, eye[2] - tc.parkEyeZ) < 40 && now >= tc.parkAt && now - tc.parkAt < 250) return
+    tc.parkAt = now; tc.parkEyeX = eye[0]; tc.parkEyeZ = eye[2]
+    tc.parkLiveBoxes.length = 0
+    for (const th of tc.o.alive.things) {
+      if (!th.alive) continue
+      const w = tc.o.alive.where(th)
+      if (!w) continue
+      const fl = Math.hypot(w.front[0], w.front[2]) || 1
+      tc.parkLiveBoxes.push({
+        x: w.at[0],
+        z: w.at[2],
+        fx: w.front[0] / fl,
+        fz: w.front[2] / fl,
+        halfL: Math.max(th.size[0], th.size[2]) * 0.5,
+        halfW: Math.min(th.size[0], th.size[2]) * 0.5,
+      })
+    }
+    tc.parkSeen.clear()
+    const parkedKeep = PARKED + 300
+    let fineSettleBudget = tc.filled ? 12 : Infinity
+    let spawnBudget = tc.filled ? 6 : Infinity
+    let spawnCapped = false
+    if (tc.placeConfig.parkedVehicleDensity > 0) {
+      for (let gx = Math.floor((eye[0] - parkedKeep) / GRID); gx <= Math.floor((eye[0] + parkedKeep) / GRID); gx++) {
+        for (let gz = Math.floor((eye[2] - parkedKeep) / GRID); gz <= Math.floor((eye[2] + parkedKeep) / GRID); gz++) {
+          for (const i of slotGrid.get(cellKeyOf(gx, gz)) ?? []) {
+            const s = slots.get(i)
+            if (!s || tc.gone.has(i) || takenSlots.has(s.key)) continue
+            const existing = tc.parked.get(i)
+            const dSlot = Math.hypot(s.x - eye[0], s.z - eye[2])
+            if (dSlot > (existing ? parkedKeep : PARKED)) continue
+            tc.parkSeen.add(i)
+            const isFine = tc.o.fine ? tc.o.fine(s.x, s.z) : true
+            if (existing) {
+              const exThing = vehicleThingOf(existing.lifecycle)
+              if (!isFineGround(existing.lifecycle) && !exThing && !isWaking(existing.lifecycle) && isFine && fineSettleBudget > 0) {
+                fineSettleBudget--
+                settle(existing, true)
+                tc.syncVehicle(existing)
+                const inner = unwrapLifecycle(existing.lifecycle)
+                if (inner.kind === 'parked') inner.fineGround = true
+                const eg = tc.o.land.ground_at(Math.round(s.x), Math.round(s.z))
+                if (eg <= -25 || Math.abs(existing.y + (existing.model.looks[0]?.low[1] ?? 0) - eg) > 8) {
+                  tc.parked.delete(i)
+                  tc.freeVehicle(existing)
+                  if (eg > -25) tc.gone.add(i)
+                  continue
+                }
+              }
+              continue
+            }
+            if (spawnBudget <= 0) { spawnCapped = true; continue }
+            if (chance(s.seed, 3) >= parkedFill(s, hour)) continue
+            if (!s.aligned) {
+              s.aligned = true
+              const aligned = alignParkedSlot(s.x, s.z, s.yaw, s.mapped, roadsAroundSlot(s.x, s.z, 240), tc.placeConfig.drivingSide)
+              if (!aligned.keep) { tc.gone.add(i); continue }
+              s.yaw = aligned.yaw
+            }
+            const g = tc.o.land.ground_at(Math.round(s.x), Math.round(s.z))
+            if (g <= -25) continue
+            const van = tc.o.onlyModel ? undefined : ready.get('van')
+            const m = van && chance(s.seed, 8) < 0.08 ? van : cars[Math.floor(chance(s.seed, 4) * cars.length)]
+            const paint = pickCivilianPaint(m, () => chance(s.seed, 5), () => chance(s.seed, 6))
+            if (tc.parkLiveBoxes.length && overlapsLiveVehicle({ x: s.x, z: s.z, yaw: s.yaw, long: m.long, wide: m.wide }, tc.parkLiveBoxes)) continue
+            if (inLane(s.x, s.z, m.wide / 2) || carInTrack(s.x, s.z, s.yaw, m.long, m.wide)) { tc.gone.add(i); tc.inLanes++; continue }
+            spawnBudget--
+            const c = tc.vehicles.alloc({
+              id: tc.ids++, model: m, paint, kind: 'parked', seed: s.seed,
+              lifecycle: { kind: 'parked', slot: i, slotKey: s.key, fineGround: isFine },
+              occupant: 'none',
+              x: s.x, y: 0, z: s.z, heading: s.yaw, pitch: 0, roll: 0, v: 0,
+            })
+            c.slot = i
+            c.slotKey = s.key
+            c.square = s.square
+            settle(c, true)
+            if (Math.abs(c.y + (m.looks[0]?.low[1] ?? 0) - g) > 8 || Math.abs(c.pitch) > 0.25 || Math.abs(c.roll ?? 0) > 0.22) {
+              tc.freeVehicle(c)
+              if (isFine) tc.gone.add(i)
+              continue
+            }
+            tc.indexVehicleImmediate(c)
+            tc.parked.set(i, c)
+          }
+        }
+      }
+    }
+    if (spawnCapped) tc.parkAt = -Infinity
+    if (tc.parkedTrackGen !== tc.world.trackGen) {
+      tc.parkedTrackGen = tc.world.trackGen
+      for (const [i, c] of tc.parked) {
+        if (!vehicleThingOf(c.lifecycle) && !isWaking(c.lifecycle) && carInTrack(c.x, c.z, c.heading, c.model.long, c.model.wide)) {
+          tc.parked.delete(i)
+          tc.freeVehicle(c)
+          tc.gone.add(i)
+          tc.inLanes++
+        }
+      }
+    }
+    for (const [i, c] of tc.parked) {
+      if (!tc.parkSeen.has(i) && !vehicleThingOf(c.lifecycle)) {
+        tc.pending.delete(c)
+        tc.parked.delete(i)
+        tc.freeVehicle(c)
+      }
+    }
+  }
+
+  // ── Waking, landing, living, sleeping ──
+  const spawn = (view: View, any: boolean) => {
+    if (tc.placeConfig.trafficDensity <= 0) return
+    const eye = view.eye
+    const nowSpawn = tc.o.clock() * 1000
+    if (!any && Math.hypot(eye[0] - tc.spawnEyeX, eye[2] - tc.spawnEyeZ) < 100 && nowSpawn >= tc.spawnAt && nowSpawn - tc.spawnAt < 200) return
+    tc.spawnAt = nowSpawn; tc.spawnEyeX = eye[0]; tc.spawnEyeZ = eye[2]
+    tc.spawnNear.length = 0; tc.spawnSeen.clear(); tc.spawnShares.length = 0
+    const near = tc.spawnNear, seen = tc.spawnSeen, shares = tc.spawnShares
+    for (let gx = Math.floor((eye[0] - TRAFFIC_DRIVEN) / GRID); gx <= Math.floor((eye[0] + TRAFFIC_DRIVEN) / GRID); gx++) {
+      for (let gz = Math.floor((eye[2] - TRAFFIC_DRIVEN) / GRID); gz <= Math.floor((eye[2] + TRAFFIC_DRIVEN) / GRID); gz++) {
+        for (const r of roadGrid.get(cellKeyOf(gx, gz)) ?? []) if (!seen.has(r)) { seen.add(r); near.push(r) }
+      }
+    }
+    let want = 0
+    for (const r of near) { const w = Math.hypot(r.mx - eye[0], r.mz - eye[2]) < TRAFFIC_DRIVEN ? r.len * r.weight : 0; want += w; shares.push(want) }
+    const total = want
+    const stationBoost = maxStationFactor(eye[0], eye[2])
+    const dens = tc.placeConfig.trafficDensity
+    const cap = Math.max(1, Math.round((70 + 18 * stationBoost) * dens))
+    want = Math.min(cap, Math.round(want * (1 + 0.35 * stationBoost) * hourly(TRAFFIC, tc.o.hour()) * dens))
+    if (tc.racing) want = Math.round(want * tc.racing.density)
+    const cars = carModels()
+    const firstRobotaxi = ROBOTAXI_SERVICES.length ? robotaxiModels.get(ROBOTAXI_SERVICES[0].id) : undefined
+    if ((!cars.length && !firstRobotaxi) || !total || want <= 0) return
+    const hasEscapeRoad = near.some((cand) => cand.open !== false && !cand.blocked && !cand.tunnel && cand.layer >= 0 && !leadsToDeadEnd(cand))
+    let activeEmergencyCount = 0
+    for (let i = 0; i < tc.traffic.length; i++) if (tc.traffic[i].emergency) activeEmergencyCount++
+    const policeScale = tc.placeConfig.policePresence
+    const maxAmbientEmergency = Math.max(1, Math.round(3 * Math.max(0.5, policeScale)))
+    const policeShare = 0.58 * policeScale
+    const ambShare = 0.42
+    const emergencyShare = EMERGENCY_SPAWN_SHARE * (policeShare + ambShare)
+
+    tc.ensureAllVehicleGrid()
+    for (let tries = 0; tries < (any ? 300 : 6) && tc.traffic.length < want; tries++) {
+      const pick = tc.random() * total
+      let lo = 0, hi = shares.length - 1
+      while (lo < hi) { const m = (lo + hi) >> 1; if (shares[m] < pick) lo = m + 1; else hi = m }
+      const r = near[lo]
+      if (!r || roadHeld(r.key) || !open(r) || leadsToClosedTunnel(r, 2) || (hasEscapeRoad && leadsToDeadEnd(r))) continue
+      const s = tc.random() * r.len, lane = Math.floor(tc.random() * r.lanes)
+      lanePoint(r, lane, s, tc.P)
+      const sg = tc.o.land.ground_at(Math.round(tc.P.x), Math.round(tc.P.z))
+      const by = bridgeSurfaceAt(r, tc.P.x, tc.P.z)
+      if (sg <= -25 || (by <= -1_000_000 && tc.o.land.feet_at(Math.round(tc.P.x), Math.round(tc.P.z)) - sg > 30)) continue
+      const spawnY = by > -1_000_000 ? by : sg + 1
+      const d = Math.hypot(tc.P.x - eye[0], tc.P.z - eye[2])
+      if (d > TRAFFIC_DRIVEN || (!any && (d < 1200 || !unseen(tc.P.x, tc.P.z, view)))) continue
+      const nearSlots = tc.allVehicleGrid.queryRadius(tc.P.x, tc.P.z, 150, tc.vehSlotScratch)
+      let laneCrowd = false
+      for (let k = 0; k < nearSlots; k++) {
+        const oc = tc.vehicles.records[tc.vehSlotScratch[k]]
+        if (oc && oc.kind === 'traffic' && oc.road === r && oc.lane === lane && Math.abs(oc.s! - s) < 120) { laneCrowd = true; break }
+      }
+      if (laneCrowd) continue
+      const m0 = cars.length ? mixOf(r, cars) : firstRobotaxi!
+      let emergency: EmergencyKind | undefined
+      let m = m0
+      if (m.kind !== 'robotaxi' && m.kind !== 'truck' && emergencyShare > 0 && tc.random() < emergencyShare && activeEmergencyCount < maxAmbientEmergency) {
+        const isPolice = policeScale > 0 && tc.random() < policeShare / (policeShare + ambShare)
+        emergency = isPolice ? 'police' : 'ambulance'
+        if (emergency === 'ambulance' && ready.get('van')) m = ready.get('van')!
+        else if (emergency === 'police') m = patrolCar() ?? m
+        activeEmergencyCount++
+      }
+      const paint = emergency ? -1 : pickCivilianPaint(m, tc.random, tc.random)
+      if (taken(tc.P.x, tc.P.z, tc.P.tx, tc.P.tz, m.long / 2 + 40, m.wide / 2, 2, true, spawnY)) continue
+      const seedId = tc.ids + 1
+      const prof = driverProfile(seedId, m.kind, emergency)
+      const c = tc.vehicles.alloc({
+        id: tc.ids++, model: m, paint, kind: 'traffic', seed: seedId,
+        lifecycle: { kind: 'driving', queued: false, blockedByObstruction: false, resolvingBlock: false },
+        occupant: m.kind === 'robotaxi' ? 'none' : 'seated',
+        x: tc.P.x, y: 0, z: tc.P.z, heading: 0, pitch: 0, v: limit(r) * prof.speedBias * (0.5 + tc.random() * 0.4),
+      })
+      c.road = r; c.prev = null; c.next = null; c.lane = lane; c.s = s
+      c.hold = null; c.stuck = 0; c.lidarAngle = tc.random() * Math.PI * 2
+      c.profile = prof; c.emergency = emergency
+      tc.setSirenFlag(c, emergency === 'ambulance')
+      c.next = choose(r, m.kind)
+      pose(c, true)
+      tc.traffic.push(c)
+    }
+  }
+
+  // ── Oncoming traffic check (drivingSide-aware & spatially indexed via trafficGrid) ──
+  const oncoming = (c: Car, r: Road, ax: number, az: number, jx: number, jz: number) => {
+    const checkCandidate = (oCar: Car | null | undefined): boolean => {
+      if (!oCar || oCar === c || isEvicted(oCar.lifecycle) || oCar.kind !== 'traffic' || !oCar.road) return false
+      const or = oCar.road
+      if (or.b === r.b && or !== r) {
+        along(or.p, or.cum, or.len, tc.Q)
+        if (tc.Q.tx * ax + tc.Q.tz * az > -0.7) return false
+        const left = or.len - oCar.s!
+        if (left > 60 + oCar.v * 4 || (oCar.v < 2 && left > 25)) return false
+        if (oCar.next && turning(or, oCar.next) === tc.sideSign) return false
+        return true
+      }
+      if (oCar.prev && oCar.prev.b === r.b && oCar.s! < 70) {
+        along(oCar.prev.p, oCar.prev.cum, oCar.prev.len, tc.Q)
+        if (tc.Q.tx * ax + tc.Q.tz * az > -0.7 || turning(oCar.prev, or) === tc.sideSign) return false
+        return true
+      }
+      return false
+    }
+    const oncomingRange = Math.max(450, 60 + tc.maxTrafficSpeed * 4 + 160)
+    if (oncomingRange > 2400) {
+      for (let i = 0; i < tc.traffic.length; i++) {
+        if (checkCandidate(tc.traffic[i])) return true
+      }
+      return false
+    }
+    const count = tc.trafficGrid.queryRadius(jx, jz, oncomingRange, tc.trIdxScratch)
+    for (let k = 0; k < count; k++) {
+      if (checkCandidate(tc.vehicles.records[tc.trIdxScratch[k]])) return true
+    }
+    return false
+  }
+
+  // ── Scheduled buses & trolleybuses ──
+  const busSpawn = (view: View, any: boolean, t: number) => {
+    if (tc.placeConfig.trafficDensity <= 0) return
+    if (!any && Math.abs(t - tc.busLooked) < 0.5) return
+    tc.busLooked = t
+    const hour = ((tc.o.hour() % 24) + 24) % 24, eye = view.eye
+    for (const p of busPieces) {
+      const [from, to] = p.hours
+      if (!((hour >= from && hour < to) || (hour + 24 >= from && hour + 24 < to))) continue
+      const m = ready.get(p.kind)
+      if (!m) continue
+      const { here, end: s0 } = busRoutes.of(p)
+      if (!here.length) continue
+      const offset = chance(p.seed, 1) * p.apart, moved = (t * 70 + offset) % p.apart
+      let onAt = 0
+      for (let at = moved; at < s0; at += p.apart) {
+        while (onAt + 1 < here.length && here[onAt + 1].s0 <= at) onAt++
+        const on = here[onAt].s0 <= at ? here[onAt] : null
+        if (!on || at - on.s0 > on.r.len || roadHeld(on.r.key)) continue
+        const s = at - on.s0, lane = on.r.lanes - 1
+        lanePoint(on.r, lane, s, tc.P)
+        const d = Math.hypot(tc.P.x - eye[0], tc.P.z - eye[2])
+        if (d > TRAFFIC_DRIVEN || (!any && (d < 1200 || !unseen(tc.P.x, tc.P.z, view)))) continue
+        if (!open(on.r)) continue
+        if (tc.traffic.some((c) => c.route?.piece === p && Math.hypot(c.x - tc.P.x, c.z - tc.P.z) < p.apart / 2)) continue
+        if (tc.traffic.some((c) => c.road === on.r && Math.abs(c.s! - s) < 150)) continue
+        const bsg = tc.o.land.ground_at(Math.round(tc.P.x), Math.round(tc.P.z))
+        const bby = bridgeSurfaceAt(on.r, tc.P.x, tc.P.z)
+        if (bby <= -1_000_000 && bsg <= -25) continue
+        const busY = bby > -1_000_000 ? bby : bsg + 1
+        if (taken(tc.P.x, tc.P.z, tc.P.tx, tc.P.tz, m.long / 2 + 40, m.wide / 2, 2, true, busY)) continue
+        const id = tc.ids++
+        const c = tc.vehicles.alloc({
+          id, model: m, paint: -1, kind: 'traffic', seed: tc.ids,
+          lifecycle: { kind: 'driving', queued: false, blockedByObstruction: false, resolvingBlock: false },
+          occupant: 'seated',
+          x: tc.P.x, y: 0, z: tc.P.z, heading: 0, pitch: 0, v: limit(on.r) * 0.5,
+        })
+        c.road = on.r; c.prev = null; c.next = null; c.lane = lane; c.s = s
+        c.hold = null; c.stuck = 0; c.route = { piece: p, i: on.i, served: s }
+        c.next = nextOf(c, on.r)
+        pose(c, true)
+        tc.traffic.push(c)
+      }
+    }
+  }
+
+  // ── Multi-service robotaxi charging depots ──
+  return {
+    releaseParkedSlot, stationFactorAt, maxStationFactor, carModels, mixOf,
+    isSolidBuildingMat, isLateralPathClearOfWalls, open, ensureProfile,
+    roadLookup, leadsToClosedTunnel, leadsToDeadEnd, isImmediateTunnelMouth,
+    loadJunctions, raceWay, raceNode, marshalled, turning, raceMarshal,
+    roadHeld, civilHeld, asphaltAt, choose, alongLine, nextOf, pose,
+    limit, unseen, testAxis, obbOverlap, taken, parkedFill, park,
+    spawn, oncoming, busSpawn,
+  }
+}

@@ -6,6 +6,7 @@
 //
 //   node test/minimap-glyphs.mjs
 import { glyphSprites } from '../page/minimap.ts'
+import { createMapSearch } from '../page/minimap/search.ts'
 
 const failures = []
 const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }
@@ -46,6 +47,50 @@ for (let i = 0; i < 200; i++) {
 check(worst <= 0.125 + 1e-9, `the glyph lands within ${worst.toFixed(3)} device px of where fillText put it (want 0.125 or less)`)
 check(glyphs.painted <= 1 + 4 * 16, `sprites stay few: ${glyphs.painted} for 200 places at four pixel ratios`)
 check(!glyphSprites(null).draw(page, 'N', FONT, '#fff', 1, 1, 1), 'with no OffscreenCanvas it says so, and the caller sets the font itself')
+
+// Regression check (#1602): createMapSearch calls rebuildCategoryPills() during construction;
+// it must bind s.getSearchIndex before calling it rather than invoking the uninitialized placeholder.
+{
+  const makeEl = () => ({
+    className: '', textContent: '', innerHTML: '', value: '', hidden: false,
+    dataset: {}, style: { setProperty() {}, removeProperty() {} },
+    classList: { add() {}, remove() {}, toggle() {}, contains: () => false },
+    setAttribute() {}, removeAttribute() {},
+    addEventListener() {}, append() {}, appendChild(c) { return c }, replaceChildren() {},
+    querySelectorAll: () => [],
+  })
+  const prevDoc = globalThis.document, prevWin = globalThis.window, prevAdd = globalThis.addEventListener
+  globalThis.document = { createElement: () => makeEl(), body: makeEl(), documentElement: makeEl() }
+  globalThis.window = { addEventListener() {}, visualViewport: null, innerHeight: 800, innerWidth: 1280 }
+  globalThis.addEventListener = () => {}
+  try {
+    const stub = {
+      map: null, placesPayload: null, searchIndex: null, categoryPillsDirty: true,
+      searchCategoryId: null, searchOpen: false, searchCommitted: false, searchQuery: '',
+      searchInViewOnly: false, searchResults: [], searchTotal: 0, searchSuggestions: [],
+      searchAnchor: null, searchCamAnchor: null, selectedSearchPoiId: null, hoveredSearchPoiId: null,
+      activeRowIndex: -1, renderedClusters: [], hoveredCluster: null, recents: [],
+      lastRenderedShift: false, sheetState: 'dismissed', baseViewportH: 800,
+      wmRoot: makeEl(), wmSearchCard: makeEl(), wmSearchGrab: makeEl(), wmSearchInput: makeEl(),
+      wmSearchClear: makeEl(), wmCatStrip: makeEl(), wmSearchBody: makeEl(), wmFilterBar: makeEl(),
+      wmFilterNear: makeEl(), wmFilterView: makeEl(), wmFilterCount: makeEl(), wmSearchScroll: makeEl(),
+      wmHoverPill: makeEl(), wmSearchHereBtn: makeEl(), wmRouteCard: makeEl(), wmSheetGrab: makeEl(),
+      wmRouteHead: makeEl(), wmQjPill: makeEl(), wmVisitBtn: makeEl(),
+      readShiftActive: () => false, isMobileLayout: () => false,
+      getSearchIndex: () => { throw new Error('map search uninitialized') },
+    }
+    let threw = null
+    try { createMapSearch(stub) } catch (e) { threw = e }
+    check(threw === null, `createMapSearch constructs cleanly without hitting uninitialized placeholder${threw ? ` (${threw.message})` : ''}`)
+  } finally {
+    if (prevDoc === undefined) delete globalThis.document
+    else globalThis.document = prevDoc
+    if (prevWin === undefined) delete globalThis.window
+    else globalThis.window = prevWin
+    if (prevAdd === undefined) delete globalThis.addEventListener
+    else globalThis.addEventListener = prevAdd
+  }
+}
 
 console.log(failures.length ? `minimap-glyphs: ${failures.length} failed` : 'minimap-glyphs: ok')
 process.exit(failures.length ? 1 : 0)

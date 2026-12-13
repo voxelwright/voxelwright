@@ -1,0 +1,424 @@
+//! Ragdoll skeleton construction, scaling, lying placement, and get-up keyframes.
+
+use std::f32::consts::FRAC_PI_2;
+use super::math::*;
+use super::skeleton::*;
+use super::reflex::{ReflexConfig, ReflexState};
+use super::sim::Ragdoll;
+
+impl Ragdoll {
+    /// with nominal `people.ts` proportions (`tall = 1.0, broad = 1.0`, standing height ~18.1 cells).
+    pub fn standing(feet_pos: Vec3, yaw: f32) -> Self {
+        Self::standing_scaled(feet_pos, yaw, 1.0, 1.0)
+    }
+
+    /// Spawns a standing active ragdoll scaled by `people.ts` `tall` and `broad` factors.
+    pub fn standing_scaled(feet_pos: Vec3, yaw: f32, tall: f32, broad: f32) -> Self {
+        let tall = tall.clamp(0.75, 1.35);
+        let broad = broad.clamp(0.75, 1.35);
+
+        let thigh_len = 4.5 * tall;
+        let calf_len = 4.0 * tall;
+        let sole = 0.5;
+        let hip_y = thigh_len + calf_len + sole;
+        let hip_half_x = 1.02 * broad;
+        let shoulder_half_x = 2.55 * broad;
+        let upper_arm_len = 3.4 * tall;
+        let forearm_len = 4.1 * tall;
+        let chest_h = 5.0 * tall;
+        let neck_y_from_chest = 4.9 * tall;
+        let shoulder_y_from_chest = 4.4 * tall;
+
+        let q_yaw = q_from_axis_angle([0.0, 1.0, 0.0], -yaw);
+        let to_world = |local: Vec3| -> Vec3 { v_add(feet_pos, q_rotate(q_yaw, local)) };
+
+        // Exact rest-pose COM coordinates in character-local space (feet at y = 0).
+        let pelvis_com = [0.0, hip_y + 0.45, 0.0];
+        let spine_piv = [0.0, hip_y + 1.2, 0.0];
+        let chest_com = [0.0, spine_piv[1] + 2.4 * tall, 0.0];
+        let neck_piv = [0.0, spine_piv[1] + neck_y_from_chest, 0.0];
+        let head_com = [0.0, neck_piv[1] + 1.55 * tall, 0.0];
+
+        let sh_l_piv = [-shoulder_half_x, spine_piv[1] + shoulder_y_from_chest, 0.0];
+        let uarm_l_com = [-shoulder_half_x, sh_l_piv[1] - 0.5 * upper_arm_len, 0.0];
+        let elb_l_piv = [-shoulder_half_x, sh_l_piv[1] - upper_arm_len, 0.0];
+        let farm_l_com = [-shoulder_half_x, elb_l_piv[1] - 1.9 * tall, 0.0];
+
+        let sh_r_piv = [shoulder_half_x, spine_piv[1] + shoulder_y_from_chest, 0.0];
+        let uarm_r_com = [shoulder_half_x, sh_r_piv[1] - 0.5 * upper_arm_len, 0.0];
+        let elb_r_piv = [shoulder_half_x, sh_r_piv[1] - upper_arm_len, 0.0];
+        let farm_r_com = [shoulder_half_x, elb_r_piv[1] - 1.9 * tall, 0.0];
+
+        let hip_l_piv = [-hip_half_x, hip_y, 0.0];
+        let thigh_l_com = [-hip_half_x, hip_y - 0.5 * thigh_len, 0.0];
+        let knee_l_piv = [-hip_half_x, hip_y - thigh_len, 0.0];
+        let shin_l_com = [-hip_half_x, knee_l_piv[1] - 0.5 * calf_len, 0.0];
+        let ankle_l_piv = [-hip_half_x, sole, 0.0];
+        let foot_l_com = [-hip_half_x, sole, -0.55];
+
+        let hip_r_piv = [hip_half_x, hip_y, 0.0];
+        let thigh_r_com = [hip_half_x, hip_y - 0.5 * thigh_len, 0.0];
+        let knee_r_piv = [hip_half_x, hip_y - thigh_len, 0.0];
+        let shin_r_com = [hip_half_x, knee_r_piv[1] - 0.5 * calf_len, 0.0];
+        let ankle_r_piv = [hip_half_x, sole, 0.0];
+        let foot_r_com = [hip_half_x, sole, -0.55];
+
+        let bones = [
+            BoneState::new(to_world(pelvis_com), q_yaw, 3.55 * broad, 1.00, [1.0, 0.0, 0.0], 11.0),
+            BoneState::new(to_world(chest_com), q_yaw, chest_h, 1.35 * broad.sqrt(), [0.0, 1.0, 0.0], 25.0),
+            BoneState::new(to_world(head_com), q_yaw, 2.90 * tall, 1.05, [0.0, 1.0, 0.0], 6.0),
+            BoneState::new(to_world(uarm_l_com), q_yaw, 3.80 * tall, 0.70, [0.0, 1.0, 0.0], 2.2),
+            BoneState::new(to_world(farm_l_com), q_yaw, forearm_len, 0.62, [0.0, 1.0, 0.0], 1.7),
+            BoneState::new(to_world(uarm_r_com), q_yaw, 3.80 * tall, 0.70, [0.0, 1.0, 0.0], 2.2),
+            BoneState::new(to_world(farm_r_com), q_yaw, forearm_len, 0.62, [0.0, 1.0, 0.0], 1.7),
+            BoneState::new(to_world(thigh_l_com), q_yaw, thigh_len, 0.85, [0.0, 1.0, 0.0], 7.8),
+            BoneState::new(to_world(shin_l_com), q_yaw, calf_len, 0.72, [0.0, 1.0, 0.0], 3.6),
+            BoneState::new(to_world(foot_l_com), q_yaw, 2.80, sole, [0.0, 0.0, -1.0], 1.1),
+            BoneState::new(to_world(thigh_r_com), q_yaw, thigh_len, 0.85, [0.0, 1.0, 0.0], 7.8),
+            BoneState::new(to_world(shin_r_com), q_yaw, calf_len, 0.72, [0.0, 1.0, 0.0], 3.6),
+            BoneState::new(to_world(foot_r_com), q_yaw, 2.80, sole, [0.0, 0.0, -1.0], 1.1),
+        ];
+
+        // Exact local anchors satisfy parent_com + parent_anchor == child_com + child_anchor.
+        let joints = [
+            // 0 -> 1: Spine (Pelvis -> Chest)
+            JointDef {
+                parent: BoneId::Pelvis,
+                child: BoneId::Chest,
+                parent_anchor: v_sub(spine_piv, pelvis_com),
+                child_anchor: v_sub(spine_piv, chest_com),
+                limit: JointLimit::SwingTwist {
+                    cone_axis_parent: [0.0, 1.0, 0.0],
+                    twist_axis_child: [0.0, 1.0, 0.0],
+                    max_swing: 0.75,
+                    min_twist: -0.75,
+                    max_twist: 0.75,
+                },
+                kp: 135_000.0,
+                kd: 7_500.0,
+                tau_max: 180_000.0,
+                sever_threshold: 120.0,
+            },
+            // 1 -> 2: Neck (Chest -> Head)
+            JointDef {
+                parent: BoneId::Chest,
+                child: BoneId::Head,
+                parent_anchor: v_sub(neck_piv, chest_com),
+                child_anchor: v_sub(neck_piv, head_com),
+                limit: JointLimit::SwingTwist {
+                    cone_axis_parent: [0.0, 1.0, 0.0],
+                    twist_axis_child: [0.0, 1.0, 0.0],
+                    max_swing: 0.80,
+                    min_twist: -1.05,
+                    max_twist: 1.05,
+                },
+                kp: 14_000.0,
+                kd: 650.0,
+                tau_max: 24_000.0,
+                sever_threshold: 80.0,
+            },
+            // 1 -> 3: Left Shoulder
+            JointDef {
+                parent: BoneId::Chest,
+                child: BoneId::UpperArmL,
+                parent_anchor: v_sub(sh_l_piv, chest_com),
+                child_anchor: v_sub(sh_l_piv, uarm_l_com),
+                limit: JointLimit::SwingTwist {
+                    cone_axis_parent: v_unit_or([-0.45, -0.25, -0.55], [0.0, -1.0, 0.0]),
+                    twist_axis_child: [0.0, -1.0, 0.0],
+                    max_swing: 1.95,
+                    min_twist: -1.1,
+                    max_twist: 1.1,
+                },
+                kp: 10_000.0,
+                kd: 950.0,
+                tau_max: 18_000.0,
+                sever_threshold: 75.0,
+            },
+            // 3 -> 4: Left Elbow (hinge [0, 2.5 rad])
+            JointDef {
+                parent: BoneId::UpperArmL,
+                child: BoneId::ForearmL,
+                parent_anchor: v_sub(elb_l_piv, uarm_l_com),
+                child_anchor: v_sub(elb_l_piv, farm_l_com),
+                limit: JointLimit::Hinge {
+                    axis: [1.0, 0.0, 0.0],
+                    perp: [0.0, -1.0, 0.0],
+                    min_angle: 0.0,
+                    max_angle: 2.5,
+                },
+                kp: 4_000.0,
+                kd: 360.0,
+                tau_max: 7_500.0,
+                sever_threshold: 55.0,
+            },
+            // 1 -> 5: Right Shoulder
+            JointDef {
+                parent: BoneId::Chest,
+                child: BoneId::UpperArmR,
+                parent_anchor: v_sub(sh_r_piv, chest_com),
+                child_anchor: v_sub(sh_r_piv, uarm_r_com),
+                limit: JointLimit::SwingTwist {
+                    cone_axis_parent: v_unit_or([0.45, -0.25, -0.55], [0.0, -1.0, 0.0]),
+                    twist_axis_child: [0.0, -1.0, 0.0],
+                    max_swing: 1.95,
+                    min_twist: -1.1,
+                    max_twist: 1.1,
+                },
+                kp: 10_000.0,
+                kd: 950.0,
+                tau_max: 18_000.0,
+                sever_threshold: 75.0,
+            },
+            // 5 -> 6: Right Elbow (hinge [0, 2.5 rad])
+            JointDef {
+                parent: BoneId::UpperArmR,
+                child: BoneId::ForearmR,
+                parent_anchor: v_sub(elb_r_piv, uarm_r_com),
+                child_anchor: v_sub(elb_r_piv, farm_r_com),
+                limit: JointLimit::Hinge {
+                    axis: [1.0, 0.0, 0.0],
+                    perp: [0.0, -1.0, 0.0],
+                    min_angle: 0.0,
+                    max_angle: 2.5,
+                },
+                kp: 4_000.0,
+                kd: 360.0,
+                tau_max: 7_500.0,
+                sever_threshold: 55.0,
+            },
+            // 0 -> 7: Left Hip
+            JointDef {
+                parent: BoneId::Pelvis,
+                child: BoneId::ThighL,
+                parent_anchor: v_sub(hip_l_piv, pelvis_com),
+                child_anchor: v_sub(hip_l_piv, thigh_l_com),
+                limit: JointLimit::SwingTwist {
+                    cone_axis_parent: v_unit_or([-0.15, -0.82, -0.55], [0.0, -1.0, 0.0]),
+                    twist_axis_child: [0.0, -1.0, 0.0],
+                    max_swing: 1.35,
+                    min_twist: -0.65,
+                    max_twist: 0.65,
+                },
+                kp: 36_000.0,
+                kd: 3_800.0,
+                tau_max: 65_000.0,
+                sever_threshold: 95.0,
+            },
+            // 7 -> 8: Left Knee (hinge [0, 2.4 rad])
+            JointDef {
+                parent: BoneId::ThighL,
+                child: BoneId::ShinL,
+                parent_anchor: v_sub(knee_l_piv, thigh_l_com),
+                child_anchor: v_sub(knee_l_piv, shin_l_com),
+                limit: JointLimit::Hinge {
+                    axis: [-1.0, 0.0, 0.0],
+                    perp: [0.0, -1.0, 0.0],
+                    min_angle: 0.0,
+                    max_angle: 2.4,
+                },
+                kp: 14_000.0,
+                kd: 1_250.0,
+                tau_max: 26_000.0,
+                sever_threshold: 70.0,
+            },
+            // 8 -> 9: Left Ankle (hinge [-0.7, 0.9 rad])
+            JointDef {
+                parent: BoneId::ShinL,
+                child: BoneId::FootL,
+                parent_anchor: v_sub(ankle_l_piv, shin_l_com),
+                child_anchor: v_sub(ankle_l_piv, foot_l_com),
+                limit: JointLimit::Hinge {
+                    axis: [-1.0, 0.0, 0.0],
+                    perp: [0.0, 0.0, -1.0],
+                    min_angle: -0.7,
+                    max_angle: 0.9,
+                },
+                kp: 1_800.0,
+                kd: 140.0,
+                tau_max: 4_000.0,
+                sever_threshold: 55.0,
+            },
+            // 0 -> 10: Right Hip
+            JointDef {
+                parent: BoneId::Pelvis,
+                child: BoneId::ThighR,
+                parent_anchor: v_sub(hip_r_piv, pelvis_com),
+                child_anchor: v_sub(hip_r_piv, thigh_r_com),
+                limit: JointLimit::SwingTwist {
+                    cone_axis_parent: v_unit_or([0.15, -0.82, -0.55], [0.0, -1.0, 0.0]),
+                    twist_axis_child: [0.0, -1.0, 0.0],
+                    max_swing: 1.35,
+                    min_twist: -0.65,
+                    max_twist: 0.65,
+                },
+                kp: 36_000.0,
+                kd: 3_800.0,
+                tau_max: 65_000.0,
+                sever_threshold: 95.0,
+            },
+            // 10 -> 11: Right Knee (hinge [0, 2.4 rad])
+            JointDef {
+                parent: BoneId::ThighR,
+                child: BoneId::ShinR,
+                parent_anchor: v_sub(knee_r_piv, thigh_r_com),
+                child_anchor: v_sub(knee_r_piv, shin_r_com),
+                limit: JointLimit::Hinge {
+                    axis: [-1.0, 0.0, 0.0],
+                    perp: [0.0, -1.0, 0.0],
+                    min_angle: 0.0,
+                    max_angle: 2.4,
+                },
+                kp: 14_000.0,
+                kd: 1_250.0,
+                tau_max: 26_000.0,
+                sever_threshold: 70.0,
+            },
+            // 11 -> 12: Right Ankle (hinge [-0.7, 0.9 rad])
+            JointDef {
+                parent: BoneId::ShinR,
+                child: BoneId::FootR,
+                parent_anchor: v_sub(ankle_r_piv, shin_r_com),
+                child_anchor: v_sub(ankle_r_piv, foot_r_com),
+                limit: JointLimit::Hinge {
+                    axis: [-1.0, 0.0, 0.0],
+                    perp: [0.0, 0.0, -1.0],
+                    min_angle: -0.7,
+                    max_angle: 0.9,
+                },
+                kp: 1_800.0,
+                kd: 140.0,
+                tau_max: 4_000.0,
+                sever_threshold: 55.0,
+            },
+        ];
+
+        let mut target_pose = [QUAT_IDENTITY; BONE_COUNT];
+        target_pose[0] = q_yaw;
+
+        Self {
+            bones,
+            joints,
+            target_pose,
+            pelvis_anchor_pos: to_world(pelvis_com),
+            pelvis_anchor_vel: [0.0; 3],
+            mode: RagdollMode::Locomotion,
+            missing_limbs: 0,
+            bone_gain: [1.0; BONE_COUNT],
+            pelvis_hold_gain: 1.0,
+            knockdown_impulse: 450.0,
+            ragdoll_tone_gain: 0.05,
+            reflexes: ReflexConfig::default(),
+            reflex_state: ReflexState::default(),
+            tall,
+            broad,
+            hit_timer: [0.0; BONE_COUNT],
+            hit_duration: [0.0; BONE_COUNT],
+            hit_min_gain: [1.0; BONE_COUNT],
+            getup_time: 0.0,
+            getup_duration: 0.8,
+            getup_orientation: GetUpOrientation::Supine,
+            getup_start_y: feet_pos[1] + 1.4,
+            getup_target_y: feet_pos[1] + hip_y + 0.45,
+            getup_yaw: yaw,
+            getup_ground_probed: false,
+            owed: 0.0,
+        }
+    }
+
+    /// Standing pelvis COM height above feet for this ragdoll's `tall` scale.
+    #[inline]
+    pub fn standing_pelvis_height(&self) -> f32 {
+        (4.5 + 4.0) * self.tall + 0.5 + 0.45
+    }
+
+    /// Character height and breadth scale factors `(tall, broad)` matching `people.ts`.
+    #[inline]
+    pub fn proportions(&self) -> (f32, f32) {
+        (self.tall, self.broad)
+    }
+
+    /// Places the ragdoll cleanly into a flat lying posture (prone or supine) on floor height `floor_y`,
+    /// shifted vertically so the lowest capsule sits cleanly on the floor without initial overlap.
+    pub fn place_lying(&mut self, floor_y: f32, orientation: GetUpOrientation) {
+        let pitch_angle = match orientation {
+            GetUpOrientation::Supine => FRAC_PI_2,  // +Y tilts to +Z, front (-Z) faces +Y (sky)
+            GetUpOrientation::Prone => -FRAC_PI_2,  // +Y tilts to -Z, front (-Z) faces -Y (ground)
+        };
+        let q_lie = q_from_axis_angle([1.0, 0.0, 0.0], pitch_angle);
+        let pelvis_old = self.bones[0].pos;
+        for b in &mut self.bones {
+            let rel = v_sub(b.pos, pelvis_old);
+            b.pos = v_add(pelvis_old, q_rotate(q_lie, rel));
+            b.rot = q_norm(q_mul(q_lie, b.rot));
+            b.vel = [0.0; 3];
+            b.ang_vel = [0.0; 3];
+        }
+        let (lo, _) = self.aabb();
+        let dy = (floor_y + 0.05) - lo[1];
+        for b in &mut self.bones {
+            b.pos[1] += dy;
+        }
+        self.set_mode(RagdollMode::FullRagdoll);
+    }
+
+
+    /// Evaluates smooth procedural get-up pose channels, pelvis pitch, and height fraction for `u in [0, 1]`.
+    pub(super) fn eval_getup_keyframe(&self, u: f32) -> (PoseChannels, f32, f32) {
+        let mut ch = PoseChannels::default();
+        match self.getup_orientation {
+            GetUpOrientation::Supine => {
+                // Phase 1 (0..0.45): sit up from back, tuck knees under.
+                // Phase 2 (0.45..0.78): rise through crouch.
+                // Phase 3 (0.78..1.0): extend cleanly to standing.
+                if u < 0.45 {
+                    let t = smoothstep(u / 0.45);
+                    let pel_pitch = FRAC_PI_2 * (1.0 - t) + 0.25 * t;
+                    ch.lean = 0.65 * t;
+                    ch.crouch = 0.85 * t;
+                    ch.lift_l = 0.65 * t;
+                    ch.lift_r = 0.65 * t;
+                    ch.bend_l = 0.7 * t;
+                    ch.bend_r = 0.7 * t;
+                    (ch, pel_pitch, 0.45 * t)
+                } else {
+                    let t = smoothstep((u - 0.45) / 0.55);
+                    let pel_pitch = 0.25 * (1.0 - t);
+                    ch.lean = 0.65 * (1.0 - t);
+                    ch.crouch = 0.85 * (1.0 - t);
+                    ch.lift_l = 0.65 * (1.0 - t);
+                    ch.lift_r = 0.65 * (1.0 - t);
+                    ch.bend_l = 0.7 * (1.0 - t);
+                    ch.bend_r = 0.7 * (1.0 - t);
+                    (ch, pel_pitch, 0.45 + 0.55 * t)
+                }
+            }
+            GetUpOrientation::Prone => {
+                // Phase 1 (0..0.45): push chest up off the floor with hands while flexing knees so feet clear floor.
+                // Phase 2 (0.45..0.85): rise smoothly into upright stance; final 0.15 settles vertically.
+                if u < 0.45 {
+                    let t = smoothstep(u / 0.45);
+                    let pel_pitch = -FRAC_PI_2 * (1.0 - t) - 0.20 * t;
+                    ch.lean = -0.15 * t;
+                    ch.crouch = 0.65 * t;
+                    ch.lift_l = 1.1 * t;
+                    ch.lift_r = 1.1 * t;
+                    ch.bend_l = 0.7 * t;
+                    ch.bend_r = 0.7 * t;
+                    (ch, pel_pitch, 0.50 * t)
+                } else {
+                    let t = smoothstep((u - 0.45) / 0.45);
+                    let pel_pitch = -0.20 * (1.0 - t);
+                    ch.lean = -0.15 * (1.0 - t);
+                    ch.crouch = 0.65 * (1.0 - t);
+                    ch.lift_l = 1.1 * (1.0 - t);
+                    ch.lift_r = 1.1 * (1.0 - t);
+                    ch.bend_l = 0.7 * (1.0 - t);
+                    ch.bend_r = 0.7 * (1.0 - t);
+                    (ch, pel_pitch, 0.50 + 0.50 * t)
+                }
+            }
+        }
+    }
+
+}

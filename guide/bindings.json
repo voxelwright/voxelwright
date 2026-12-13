@@ -206,7 +206,7 @@
     "engine/sf-walks.mjs": "lines:^export const (RING[123]_RADIUS|DEFAULT_RING_CAPS) = ",
     "engine/mind/think.mjs": "lines:const (THOUGHT_MOST|TOGETHER_MOST)",
     "engine/page/street/types.ts": "lines:^export const SLOW = 70|^export const PED_RVO_RADIUS = ",
-    "engine/page/street/traffic-system.ts": "lines:const acc = effGather",
+    "engine/page/street/traffic-drive.ts": "lines:const acc = effGather",
     "engine/page/main/street-kept.ts": "lines:if \\(LOCAL\\?\\.street && lively && !far"
   },
   ".agents/skills/performance/SKILL.md": {
@@ -261,7 +261,9 @@
     "engine/core/src/bodies/ground.rs": "lines:^pub const (G|STEP):|^const (POINTS|LUMP_POINTS|SMALL|CONTACT_TTL|STEPS|FEW_STEPS|MANY|STILL_SPEED|STILL_SPIN|STILL_FOR|FLAT|EDGE|OLD|MOST|DEBRIS|CRASH_LUMPS|WHOLE|HARD|APART|PART|BREAKS|CHUNK|TALL_BLOCK):|^const (KEPT|FACES|OF_A_FACE|ROUNDS|PILE_ROUNDS|SETTLED):|if found\\.len\\(\\) <= KEPT|let rebounds: Vec<f32>|fn (keep|push_touch|carried)\\(|let loose = |let qx = \\(local_ra\\[0\\] \\* 2\\.0\\)|fn (advance|step|rest|take|shatter|turn_resist|set_budget|debris_small_limit|retire_oldest_debris|keep|contact_feature_key|squared|set_pose)\\(|pub fn new\\(id: u32, cells|for round in 0\\.\\.8|let ease = \\(\\(t\\.depth|let (bounce|rebound) = |b\\.spin = scale\\(b\\.spin, 1\\.0 - 0\\.4|0\\.03 \\} else if vehicles|has_cache && t\\.closing|let s = crate::solver::DEFAULT_WARM_START_SCALE|t\\.pushed > HARD|scale\\(unit\\(r\\), 6\\.0\\)|let parts = \\(whole\\.count / 40\\)|support_jobs\\[0\\]\\.step\\(|Tier::(Phone|Tablet|Desktop) => (32|48|72|240|320|DEBRIS),",
     "engine/core/src/bodies/mod.rs": "lines:^pub const (G|STEP):|^const (POINTS|LUMP_POINTS|SMALL|CONTACT_TTL|STEPS|FEW_STEPS|MANY|STILL_SPEED|STILL_SPIN|STILL_FOR|FLAT|EDGE|OLD|MOST|DEBRIS|CRASH_LUMPS|WHOLE|HARD|APART|PART|BREAKS|CHUNK|TALL_BLOCK):|^const (KEPT|FACES|OF_A_FACE|ROUNDS|PILE_ROUNDS|SETTLED):|if found\\.len\\(\\) <= KEPT|let rebounds: Vec<f32>|fn (keep|push_touch|carried)\\(|let loose = |let qx = \\(local_ra\\[0\\] \\* 2\\.0\\)|fn (advance|step|rest|take|shatter|turn_resist|set_budget|debris_small_limit|retire_oldest_debris|keep|contact_feature_key|squared|set_pose)\\(|pub fn new\\(id: u32, cells|for round in 0\\.\\.8|let ease = \\(\\(t\\.depth|let (bounce|rebound) = |b\\.spin = scale\\(b\\.spin, 1\\.0 - 0\\.4|0\\.03 \\} else if vehicles|has_cache && t\\.closing|let s = crate::solver::DEFAULT_WARM_START_SCALE|t\\.pushed > HARD|scale\\(unit\\(r\\), 6\\.0\\)|let parts = \\(whole\\.count / 40\\)|support_jobs\\[0\\]\\.step\\(|Tier::(Phone|Tablet|Desktop) => (32|48|72|240|320|DEBRIS),",
     "engine/core/src/bodies/release.rs": "lines:^pub const (G|STEP):|^const (POINTS|LUMP_POINTS|SMALL|CONTACT_TTL|STEPS|FEW_STEPS|MANY|STILL_SPEED|STILL_SPIN|STILL_FOR|FLAT|EDGE|OLD|MOST|DEBRIS|CRASH_LUMPS|WHOLE|HARD|APART|PART|BREAKS|CHUNK|TALL_BLOCK):|^const (KEPT|FACES|OF_A_FACE|ROUNDS|PILE_ROUNDS|SETTLED):|if found\\.len\\(\\) <= KEPT|let rebounds: Vec<f32>|fn (keep|push_touch|carried)\\(|let loose = |let qx = \\(local_ra\\[0\\] \\* 2\\.0\\)|fn (advance|step|rest|take|shatter|turn_resist|set_budget|debris_small_limit|retire_oldest_debris|keep|contact_feature_key|squared|set_pose)\\(|pub fn new\\(id: u32, cells|for round in 0\\.\\.8|let ease = \\(\\(t\\.depth|let (bounce|rebound) = |b\\.spin = scale\\(b\\.spin, 1\\.0 - 0\\.4|0\\.03 \\} else if vehicles|has_cache && t\\.closing|let s = crate::solver::DEFAULT_WARM_START_SCALE|t\\.pushed > HARD|scale\\(unit\\(r\\), 6\\.0\\)|let parts = \\(whole\\.count / 40\\)|support_jobs\\[0\\]\\.step\\(|Tier::(Phone|Tablet|Desktop) => (32|48|72|240|320|DEBRIS),",
-    "engine/core/src/bodies/solver_step.rs": "lines:^pub const (G|STEP):|^const (POINTS|LUMP_POINTS|SMALL|CONTACT_TTL|STEPS|FEW_STEPS|MANY|STILL_SPEED|STILL_SPIN|STILL_FOR|FLAT|EDGE|OLD|MOST|DEBRIS|CRASH_LUMPS|WHOLE|HARD|APART|PART|BREAKS|CHUNK|TALL_BLOCK):|^const (KEPT|FACES|OF_A_FACE|ROUNDS|PILE_ROUNDS|SETTLED):|if found\\.len\\(\\) <= KEPT|let rebounds: Vec<f32>|fn (keep|push_touch|carried)\\(|let loose = |let qx = \\(local_ra\\[0\\] \\* 2\\.0\\)|fn (advance|step|rest|take|shatter|turn_resist|set_budget|debris_small_limit|retire_oldest_debris|keep|contact_feature_key|squared|set_pose)\\(|pub fn new\\(id: u32, cells|for round in 0\\.\\.8|let ease = \\(\\(t\\.depth|let (bounce|rebound) = |b\\.spin = scale\\(b\\.spin, 1\\.0 - 0\\.4|0\\.03 \\} else if vehicles|has_cache && t\\.closing|let s = crate::solver::DEFAULT_WARM_START_SCALE|t\\.pushed > HARD|scale\\(unit\\(r\\), 6\\.0\\)|let parts = \\(whole\\.count / 40\\)|support_jobs\\[0\\]\\.step\\(|Tier::(Phone|Tablet|Desktop) => (32|48|72|240|320|DEBRIS),",
+    "engine/core/src/bodies/solver_step/mod.rs": "lines:fn (advance|step|rest|push_touch)\\(|let ease = \\(\\(t\\.depth|let (bounce|rebound) = ",
+    "engine/core/src/bodies/solver_step/islands.rs": "lines:0\\.03 \\} else if sc\\.vehicles|crate::solver::DEFAULT_WARM_START_SCALE",
+    "engine/core/src/bodies/solver_step/post_solve.rs": "lines:t\\.pushed > HARD",
     "engine/core/src/bodies/tests/blasts.rs": "lines:^pub const (G|STEP):|^const (POINTS|LUMP_POINTS|SMALL|CONTACT_TTL|STEPS|FEW_STEPS|MANY|STILL_SPEED|STILL_SPIN|STILL_FOR|FLAT|EDGE|OLD|MOST|DEBRIS|CRASH_LUMPS|WHOLE|HARD|APART|PART|BREAKS|CHUNK|TALL_BLOCK):|^const (KEPT|FACES|OF_A_FACE|ROUNDS|PILE_ROUNDS|SETTLED):|if found\\.len\\(\\) <= KEPT|let rebounds: Vec<f32>|fn (keep|push_touch|carried)\\(|let loose = |let qx = \\(local_ra\\[0\\] \\* 2\\.0\\)|fn (advance|step|rest|take|shatter|turn_resist|set_budget|debris_small_limit|retire_oldest_debris|keep|contact_feature_key|squared|set_pose)\\(|pub fn new\\(id: u32, cells|for round in 0\\.\\.8|let ease = \\(\\(t\\.depth|let (bounce|rebound) = |b\\.spin = scale\\(b\\.spin, 1\\.0 - 0\\.4|0\\.03 \\} else if vehicles|has_cache && t\\.closing|let s = crate::solver::DEFAULT_WARM_START_SCALE|t\\.pushed > HARD|scale\\(unit\\(r\\), 6\\.0\\)|let parts = \\(whole\\.count / 40\\)|support_jobs\\[0\\]\\.step\\(|Tier::(Phone|Tablet|Desktop) => (32|48|72|240|320|DEBRIS),",
     "engine/core/src/bodies/sleep.rs": "lines:^const (UP|ON|HUNG_SPEED|HUNG_SPIN|HUNG_FOR|GHOST_MOVED|GHOST_TURNED):|fn (rouse|tally|holds|ties|settle|lets_go|take_out|moved|stir_about_moved|busy_now|ground_came|propagate_wakes|wake_in_aabb|wake_in_water|asleep_unsupported|asleep_unsupported_some|eval_joints|lies)\\(",
     "engine/core/src/solver.rs": "lines:^//! What the contact solver remembers|pub fn (warm|warm_hits|warm_misses)\\(|^pub const (DEFAULT_WARM_START_SCALE|RESTING_WARM_START_SCALE|CONTACT_SOFT_HZ|CONTACT_SOFT_ZETA):|^pub struct (ManifoldCache|ContactSoftCoeffs)",
@@ -273,7 +275,8 @@
     "engine/core/src/support/sync.rs": "lines:^pub fn (loose|release)\\(",
     "engine/core/src/kinds.rs": "lines:fn (weighs_own|spans|carries|bears|breaks_at)\\(|^(STEEL|CONCRETE|WOOD|BRICK|GLASS)( \\| [A-Z]+)* => ",
     "engine/core/src/bodies/carve.rs": "lines:^fn (rebuild_physics|finalize_carve)\\(",
-    "engine/core/src/ragdoll.rs": "lines:pub const RAGDOLL_STEP:|pub fn step_substep\\(",
+    "engine/core/src/ragdoll/math.rs": "lines:pub const RAGDOLL_STEP:",
+    "engine/core/src/ragdoll/sim.rs": "lines:pub fn step_substep<",
     "engine/core/src/ballistics.rs": "lines:fn (dda_ray_ex|swept_sphere_dda|step_projectile)\\(",
     "engine/core/src/bodies/living/mod.rs": "lines:^(pub\\(crate\\) )?const (ROLL_RESIST|AERO_DRAG|ENGINE_BRAKE):",
     "engine/core/src/bodies/living/vehicle.rs": "lines:let j_(rr|offroad|aero|over|eng) = ",
@@ -337,11 +340,12 @@
   },
   ".agents/skills/simulation-numerics/SKILL.md": {
     "engine/core/src/bodies/mod.rs": "lines:^pub const (G|STEP):|^const (STEPS|FEW_STEPS|MANY):|^pub fn advance\\(|^fn step\\(|^self\\.owed = \\(self\\.owed|^let ease = \\(\\(t\\.depth - 0\\.05\\)",
-    "engine/core/src/bodies/solver_step.rs": "lines:^(?:pub\\(super\\) )?pub const (G|STEP):|^(?:pub\\(super\\) )?const (STEPS|FEW_STEPS|MANY):|^(?:pub\\(super\\) )?pub fn advance\\(|^(?:pub\\(super\\) )?fn step\\(|^(?:pub\\(super\\) )?self\\.owed = \\(self\\.owed|^(?:pub\\(super\\) )?let ease = \\(\\(t\\.depth - 0\\.05\\)",
+    "engine/core/src/bodies/solver_step/mod.rs": "lines:^(?:pub\\(super\\) )?pub fn advance\\(|^(?:pub\\(super\\) )?fn step\\(|^(?:pub\\(super\\) )?self\\.owed = \\(self\\.owed|^(?:pub\\(super\\) )?let ease = \\(\\(t\\.depth - 0\\.05\\)",
     "engine/core/src/solver.rs": "lines:^//! What the contact solver remembers|^pub struct (ManifoldCache|ContactSoftCoeffs)",
     "engine/core/src/joints/math.rs": "lines:^pub\\(crate\\) fn quat_integrate\\(",
     "engine/core/src/joints/types.rs": "lines:^pub const (RIGID|CABLE|MOTOR): Self|^pub fn coeffs\\(self, h: f32\\)",
-    "engine/core/src/ragdoll.rs": "lines:^pub const RAGDOLL_STEP:|^bone\\.vel = v_clamp_len\\(",
+    "engine/core/src/ragdoll/math.rs": "lines:^pub const RAGDOLL_STEP:",
+    "engine/core/src/ragdoll/sim.rs": "lines:^bone\\.vel = v_clamp_len\\(",
     "engine/core/src/water.rs": "lines:^const TICK: f32",
     "engine/core/src/fire.rs": "lines:^pub const TICK: f32",
     "engine/core/src/beams.rs": "lines:^pub fn cool\\(|^let decay = 1\\.0 / \\(1\\.0 \\+ self\\.cooling_rate",
@@ -814,7 +818,7 @@
     "engine/core/src/bridges.rs": "lines:grade_slabs_live|below.is_some_and|below == Some|above_filled",
     "engine/core/src/bodies/mod.rs": "lines:inherited|from_y|impacts: Vec|DISPLAY_HIT_LIMIT|display_overflow|display_only|display_passes|DisplayPass|display_glass|kinds::POLISHED|enum EditRole|edit_roles|DISPLAY_CUT|EDIT_BOXES",
     "engine/core/src/bodies/cleave.rs": "lines:take_cleave|self[.]change[(]runs",
-    "engine/core/src/bodies/solver_step.rs": "lines:refresh_display_gather",
+    "engine/core/src/bodies/solver_step/mod.rs": "lines:refresh_display_gather",
     "engine/core/src/bodies/release.rs": "lines:refresh_display_gather|fresh[.]display_only|fresh[.]set_crush_tag|job[.]max_bodies|gather_fill_gen|resume_display_blast|LOCAL_DONE|WIDE_DONE|display_passes|layers[.]max|f[.]display_only|display_status|display_progress|radius < FAR_FROM|at.*abs_diff[(]low|display_overflow|ReleaseSource|take_cleave|display_glass|overlaps_display|display_support_pending|self[.]far[.]is_empty|replay_display_blast|fitting_chip|replay_display_far|blast_stream|support_job_size|in_reach|DISPLAY_SUPPORT|recover_display|release_cuts|DISPLAY_CUT|walk_in_kind|record_boxes|POLISHED",
     "engine/core/src/bay/frontage.rs": "file",
     "engine/core/src/bay/segments.rs": "file",
@@ -1023,7 +1027,7 @@
     "engine/page/edits.ts": "lines:displayLive|finishLive|clearLiveChecks|walkInGroup|DisplayHits|displayProgress|displayCursor|displayIncomplete|this[.]size >= this[.]limit|this[.]abandon|batch[.]pop|^const grain = words|^if [(]words.*>= words|rowMask|ownershipMasks|recordEnd|mask\\[j|replayEdits|pending[?][.]|displayHit|walkInShell|holdsFiner|tag === 3|visit[(]i|end > words.length|^const end = i",
     "engine/page/tidy.ts": "lines:holdsFiner|^const rows =|reach.some[(]fine",
     "engine/page/living/types.ts": "lines:^export const (DENTS_FROM|CRASH_FROM|HEAD_ROOM|ENGINE_SEEN) =",
-    "engine/page/living/controller.ts": "lines:^repair\\(thing\\)|stripPanelsFromSkin\\(curKinds|curKinds === orig\\.kinds \\? \\(orig\\.exteriorAir"
+    "engine/page/living/heard.ts": "lines:^repair\\(thing\\)|stripPanelsFromSkin\\(curKinds|curKinds === orig\\.kinds \\? \\(orig\\.exteriorAir"
   },
   "guide/engine-plugins.md": {
     "engine/page/style.ts": "lines:^export type VisualStyle|^export function readVisualStyle|[.]get[(]'style'[)]|^export const STYLE(_C)?:",
@@ -1335,7 +1339,7 @@
       "forwardPorts"
     ],
     "engine/page/keys.ts": "lines:^Key[WEMB]: ",
-    "engine/page/street/traffic-system.ts": "lines:offerEnter\\('take', \\{ verb",
+    "engine/page/street/traffic-reactive.ts": "lines:offerEnter\\('take', \\{ verb",
     "engine/page/hud-enter.ts": "lines:^export const ENTER_|^const LOOKING =|^return ahead\\(|^if \\(offer && touch\\)|textContent = pad \\?",
     "engine/page/connect.ts": "lines:Forget this key",
     "engine/sf/boards.json": "lines:\"text\": \"PLAY\\\\nFREE ROAM\"",
