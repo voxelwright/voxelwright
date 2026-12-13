@@ -103,7 +103,8 @@ try {
   // Pillar 2: Cross-sector in-place GPU blast + exact parity + delta sync reduction.
   check(bl.dirtySectors >= 2, `cross-sector blast mutates >=2 sectors in one GPU pass (got ${bl.dirtySectors})`)
   check(bl.carvedVoxelsGpu > 500, `blast carved realistic crater (${bl.carvedVoxelsGpu} voxels)`)
-  check(bl.parityExact, `GPU compute blast matches CPU reference bit-for-bit (gpu=${bl.carvedVoxelsGpu}/${bl.dirtyBricks}, cpu=${bl.carvedVoxelsCpu}/${bl.touchedSectorsCpu.length} sectors)`)
+  check(bl.parityExact && bl.occupancyMaskExact && bl.dirtySetExact, `GPU compute blast matches CPU reference bit-for-bit across all brick occupancy masks & dirty ID set (gpu=${bl.carvedVoxelsGpu}/${bl.dirtyBricks}, occExact=${bl.occupancyMaskExact}, dirtySetExact=${bl.dirtySetExact})`)
+  check(bl.deltaApplyExact, `BMD1 delta packet (${(bl.deltaPayloadBytes / 1024).toFixed(2)} KiB) applies end-to-end onto receiver BrickTopo with exact post-blast match`)
   check(bl.deltaReductionRatio >= 5.0, `delta brick sync payload is >=5x smaller than full-sector re-upload (got ${bl.deltaReductionRatio.toFixed(1)}x)`)
   check(Number.isFinite(bl.gpuEditAndMipMs) && bl.gpuEditAndMipMs < 50, `GPU in-place edit + incremental mip rebuild completes under 50 ms (got ${bl.gpuEditAndMipMs.toFixed(2)} ms)`)
 

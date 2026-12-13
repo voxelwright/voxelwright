@@ -1257,12 +1257,41 @@ export function packSingleLegacySector(
     return [0xffffffff, 0xffffffff, 0, (rootKind | UNIFORM_BIT) >>> 0]
   }
 
-  // Emit root (4 words), then mids (4 words each), then leaves (4 words each), then deduplicated u16 kind arrays.
+  // Emit root (4 words), then mids (4 words each), then deduplicated leaf-node sequences (matching tree.rs:788-794),
+  // then deduplicated packed u16 kind slices.
   const out: number[] = [rootLo >>> 0, rootHi >>> 0, 4, rootKind & 0xffff]
   const midStart = out.length
   for (let i = 0; i < mids.length; i++) out.push(0, 0, 0, 0)
 
-  const leafOffsets: { leafWordPos: number; leaf: LeafNode }[] = []
+  // First, pre-intern each leaf's packed u16 kind slice so identical leaf-node sequences share both kinds and leaf headers.
+  const kindDedup = new Map<string, number>()
+  const kindsPool: number[] = []
+  const leafKindRel = new Map<LeafNode, number>()
+  for (let i = 0; i < mids.length; i++) {
+    const m = mids[i]
+    if (m.uniform) continue
+    for (let j = 0; j < m.leaves.length; j++) {
+      const lf = m.leaves[j]
+      if (lf.uniform) continue
+      const packed: number[] = []
+      for (let k = 0; k < lf.kinds.length; k += 2) {
+        const a = lf.kinds[k] & 0xffff
+        const b = k + 1 < lf.kinds.length ? (lf.kinds[k + 1] & 0xffff) : 0
+        packed.push((a | (b << 16)) >>> 0)
+      }
+      const key = packed.join(',')
+      let off = kindDedup.get(key)
+      if (off === undefined) {
+        off = kindsPool.length
+        kindDedup.set(key, off)
+        for (let w = 0; w < packed.length; w++) kindsPool.push(packed[w])
+      }
+      leafKindRel.set(lf, off)
+    }
+  }
+
+  const leafSeqDedup = new Map<string, number>()
+  const leafNodesNeedingKindBase: number[] = []
   for (let i = 0; i < mids.length; i++) {
     const m = mids[i]
     const mp = midStart + i * 4
@@ -1272,43 +1301,40 @@ export function packSingleLegacySector(
       out[mp + 2] = 0
       out[mp + 3] = (m.kind | UNIFORM_BIT) >>> 0
     } else {
-      const lStart = out.length
+      const seqWords: number[] = []
+      const nonUniformLocalIdx: number[] = []
+      for (let j = 0; j < m.leaves.length; j++) {
+        const lf = m.leaves[j]
+        if (lf.uniform) {
+          seqWords.push(0xffffffff, 0xffffffff, 0, (lf.kind | UNIFORM_BIT) >>> 0)
+        } else {
+          nonUniformLocalIdx.push(seqWords.length)
+          seqWords.push(lf.maskLo, lf.maskHi, leafKindRel.get(lf) ?? 0, lf.kind & 0xffff)
+        }
+      }
+      const seqKey = seqWords.join(',')
+      let lStart = leafSeqDedup.get(seqKey)
+      if (lStart === undefined) {
+        lStart = out.length
+        leafSeqDedup.set(seqKey, lStart)
+        for (let k = 0; k < nonUniformLocalIdx.length; k++) {
+          leafNodesNeedingKindBase.push(lStart + nonUniformLocalIdx[k] + 2)
+        }
+        for (let w = 0; w < seqWords.length; w++) out.push(seqWords[w])
+      }
       out[mp] = m.maskLo
       out[mp + 1] = m.maskHi
       out[mp + 2] = lStart >>> 0
       out[mp + 3] = m.kind & 0xffff
-      for (let j = 0; j < m.leaves.length; j++) {
-        const lf = m.leaves[j]
-        const lp = out.length
-        if (lf.uniform) {
-          out.push(0xffffffff, 0xffffffff, 0, (lf.kind | UNIFORM_BIT) >>> 0)
-        } else {
-          out.push(lf.maskLo, lf.maskHi, 0, lf.kind & 0xffff)
-          leafOffsets.push({ leafWordPos: lp, leaf: lf })
-        }
-      }
     }
   }
 
-  // Deduplicate packed u16 kind slices just like tree.rs `dedup_slice`.
-  const dedup = new Map<string, number>()
-  for (let i = 0; i < leafOffsets.length; i++) {
-    const { leafWordPos, leaf } = leafOffsets[i]
-    const packed: number[] = []
-    for (let k = 0; k < leaf.kinds.length; k += 2) {
-      const a = leaf.kinds[k] & 0xffff
-      const b = k + 1 < leaf.kinds.length ? (leaf.kinds[k + 1] & 0xffff) : 0
-      packed.push((a | (b << 16)) >>> 0)
-    }
-    const key = packed.join(',')
-    let off = dedup.get(key)
-    if (off === undefined) {
-      off = out.length
-      dedup.set(key, off)
-      for (let w = 0; w < packed.length; w++) out.push(packed[w])
-    }
-    out[leafWordPos + 2] = off >>> 0
+  const kindsBaseOffset = out.length
+  for (let i = 0; i < leafNodesNeedingKindBase.length; i++) {
+    const pos = leafNodesNeedingKindBase[i]
+    out[pos] = (kindsBaseOffset + out[pos]) >>> 0
   }
+  for (let i = 0; i < kindsPool.length; i++) out.push(kindsPool[i])
 
   return out
 }
@@ -1436,4 +1462,140 @@ export function encodeDirtyBrickDelta(
     out[dst + 3] = brickTopo[src + 3]
   }
   return out
+}
+
+/**
+ * Applies a `BMD1` delta brick packet onto a receiver's `BrickTopo` array and returns how many bricks were updated.
+ */
+export function applyDirtyBrickDelta(
+  receiverTopo: Uint32Array,
+  deltaPacket: Uint32Array,
+): number {
+  if (deltaPacket.length < 4 || deltaPacket[0] !== 0x31444d42 || deltaPacket[1] !== 1) {
+    throw new Error('invalid BMD1 delta packet header')
+  }
+  const n = deltaPacket[2]
+  if (deltaPacket.length < 4 + n * 4) {
+    throw new Error('truncated BMD1 delta packet')
+  }
+  for (let i = 0; i < n; i++) {
+    const src = 4 + i * 4
+    const bId = deltaPacket[src]
+    const dst = bId * 4
+    receiverTopo[dst] = deltaPacket[src + 1]
+    receiverTopo[dst + 1] = deltaPacket[src + 2]
+    receiverTopo[dst + 3] = deltaPacket[src + 3]
+  }
+  return n
+}
+
+export interface GpuBrickParityCheck {
+  readonly occupancyExact: boolean
+  readonly dirtySetExact: boolean
+  readonly mismatchedBricks: number
+  readonly expectedDirtyCount: number
+  readonly actualDirtyCount: number
+}
+
+/**
+ * Verifies TRUE bit-for-bit occupancy parity across EVERY brick in `packed` by comparing
+ * all 64-bit `(occLo, occHi)` words in `gpuTopo` against `expectedAttrs`, AND verifies the exact
+ * dirty brick ID set matches the bricks whose occupancy changed since `prevTopo`.
+ */
+export function verifyGpuBrickParity(
+  packed: BrickmapPackedBlock,
+  prevTopo: Uint32Array,
+  expectedAttrs: Uint32Array,
+  gpuTopo: Uint32Array,
+  dirtyIds: Uint32Array,
+  dirtyCount: number,
+): GpuBrickParityCheck {
+  let mismatchedBricks = 0
+  const expectedDirty = new Set<number>()
+
+  for (let sy = 0; sy < BLOCK_SECTORS_Y; sy++) {
+    for (let sz = 0; sz < BLOCK_SECTORS_Z; sz++) {
+      for (let sx = 0; sx < BLOCK_SECTORS_X; sx++) {
+        const sid = sx + BLOCK_SECTORS_X * (sz + BLOCK_SECTORS_Z * sy)
+        const midBase = packed.sectorHeaders[sid * 12 + 2]
+        if (midBase === INVALID_OFFSET) continue
+        const ox = sx * SECTOR_SIDE
+        const oy = sy * SECTOR_SIDE
+        const oz = sz * SECTOR_SIDE
+
+        for (let my = 0; my < 4; my++) {
+          for (let mz = 0; mz < 4; mz++) {
+            for (let mx = 0; mx < 4; mx++) {
+              const midBit = mx + 4 * mz + 16 * my
+              const tableOff = packed.midNodes[(midBase + midBit) * 8 + 2]
+              if (tableOff === INVALID_OFFSET) continue
+              const mox = ox + mx * MID_SIDE
+              const moy = oy + my * MID_SIDE
+              const moz = oz + mz * MID_SIDE
+
+              for (let by = 0; by < 4; by++) {
+                for (let bz = 0; bz < 4; bz++) {
+                  for (let bx = 0; bx < 4; bx++) {
+                    const bBit = bx + 4 * bz + 16 * by
+                    const bId = packed.brickTable[tableOff + bBit]
+                    if (bId === INVALID_OFFSET) continue
+                    const box = mox + bx * BRICK_SIDE
+                    const boy = moy + by * BRICK_SIDE
+                    const boz = moz + bz * BRICK_SIDE
+
+                    let expLo = 0
+                    let expHi = 0
+                    for (let ly = 0; ly < 4; ly++) {
+                      const yOff = (boy + ly) * BLOCK_DIM_Z * BLOCK_DIM_X
+                      for (let lz = 0; lz < 4; lz++) {
+                        const rowOff = yOff + (boz + lz) * BLOCK_DIM_X + box
+                        for (let lx = 0; lx < 4; lx++) {
+                          if (expectedAttrs[rowOff + lx] !== 0) {
+                            const bit = lx + 4 * lz + 16 * ly
+                            if (bit < 32) expLo |= 1 << bit
+                            else expHi |= 1 << (bit - 32)
+                          }
+                        }
+                      }
+                    }
+                    const uLo = expLo >>> 0
+                    const uHi = expHi >>> 0
+                    const off = bId * 4
+                    if (gpuTopo[off] !== uLo || gpuTopo[off + 1] !== uHi) {
+                      mismatchedBricks++
+                    }
+                    if (prevTopo[off] !== uLo || prevTopo[off + 1] !== uHi) {
+                      expectedDirty.add(bId)
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  const actualDirty = new Set<number>()
+  const n = Math.min(dirtyCount, dirtyIds.length)
+  for (let i = 0; i < n; i++) actualDirty.add(dirtyIds[i])
+
+  let dirtySetExact = dirtyCount === expectedDirty.size && actualDirty.size === expectedDirty.size
+  if (dirtySetExact) {
+    for (const id of expectedDirty) {
+      if (!actualDirty.has(id)) {
+        dirtySetExact = false
+        break
+      }
+    }
+  }
+
+  return {
+    occupancyExact: mismatchedBricks === 0,
+    dirtySetExact,
+    mismatchedBricks,
+    expectedDirtyCount: expectedDirty.size,
+    actualDirtyCount: dirtyCount,
+  }
 }

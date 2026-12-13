@@ -583,7 +583,7 @@ async function bootGame(fromColdStudio = false): Promise<GameRuntime> {
 const COLD_STUDIO_PATH = /^\/studio(?:\/(?:podium|audio|finish|ui-kit))?\/?$/
 
 async function main() {
-  if (query.get('brickmap') === '1') { const { runBrickmapSpike } = await import('./brickmap-spike.ts'); await runBrickmapSpike({ canvas, query }); return }
+  if (!PUBLIC_RELEASE && query.get('brickmap') === '1') { const { runBrickmapSpike } = await import('./brickmap-spike.ts'); await runBrickmapSpike({ canvas, query }); return }
   let store: Storage | null = null
   try { store = localStorage } catch { store = null }
   const shellOff = new URLSearchParams(location.search).get('appshell') === '0' || store?.getItem('vw.appShell') === '0'

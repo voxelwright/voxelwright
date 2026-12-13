@@ -3,6 +3,7 @@
 // interactive 1-block cross-sector SF showcase viewer, and honest paced A/B benchmark harness.
 import { openGpu, type Gpu } from '../probe/gpu.ts'
 import {
+  applyDirtyBrickDelta,
   ATTR_MODE_DIRECT,
   ATTR_MODE_PALETTE16,
   ATTR_MODE_PALETTE4,
@@ -20,6 +21,7 @@ import {
   packBrickmapBlock,
   packLegacy64TreeBlock,
   runCpuBlastReference,
+  verifyGpuBrickParity,
   type BrickmapPackedBlock,
   type ColorFidelityStats,
   type Legacy64TreePackedBlock,
@@ -61,6 +63,9 @@ export interface BlastResult {
   readonly carvedVoxelsCpu: number
   readonly touchedSectorsCpu: number[]
   readonly parityExact: boolean
+  readonly occupancyMaskExact: boolean
+  readonly dirtySetExact: boolean
+  readonly deltaApplyExact: boolean
   readonly deltaPayloadBytes: number
   readonly cpuFullSectorRebuildMs: number
   readonly cpuFullSectorUploadBytes: number
@@ -271,6 +276,15 @@ export async function runBrickmapSpike({ canvas, query }: BrickmapSpikeOptions):
   let ctx!: GPUCanvasContext
 
   const zeroDirty = new Uint32Array(new ArrayBuffer(DIRTY_BUF_WORDS * 4))
+  // Live CPU shadow copy of BrickTopo used to verify exact dirty-ID sets and end-to-end BMD1 delta application.
+  let cpuShadowTopo = new Uint32Array(new ArrayBuffer(4))
+  // Serializes GPU edit/readback/reset/benchmark calls so overlapping hotkeys never race on shared staging buffers.
+  let opQueue: Promise<unknown> = Promise.resolve()
+  const enqueueOp = <T>(fn: () => Promise<T>): Promise<T> => {
+    const next = opQueue.then(fn, fn)
+    opQueue = next.then(() => undefined, () => undefined)
+    return next
+  }
 
   const updateHud = () => {
     if (!packed || !legacy) return
@@ -373,13 +387,13 @@ export async function runBrickmapSpike({ canvas, query }: BrickmapSpikeOptions):
     device.queue.writeBuffer(bBricks, 0, packed.brickTopo)
     device.queue.writeBuffer(bBrickMost, 0, packed.brickMost)
     device.queue.writeBuffer(bDirtyBuf, 0, zeroDirty)
+    cpuShadowTopo = new Uint32Array(new ArrayBuffer(packed.brickTopo.byteLength))
+    cpuShadowTopo.set(packed.brickTopo)
   }
 
-  const applyBlast = async (cx: number, cy: number, cz: number, radius: number, seed = 1498): Promise<BlastResult> => {
-    // 1. CPU reference + genuine full-sector rebuild timing for parity & speedup comparison.
+  const applyBlastNow = async (cx: number, cy: number, cz: number, radius: number, seed = 1498): Promise<BlastResult> => {
+    // 1. CPU reference + genuine full-sector rebuild timing (kept on separate copy until GPU commits).
     const { mutatedAttrs, ref } = runCpuBlastReference(block.attrs, cx, cy, cz, radius, seed)
-    // Also advance our CPU copy so chained blasts stay consistent with GPU state.
-    block.attrs.set(mutatedAttrs)
 
     // 2. Dispatch GPU in-place carve + incremental dirty-brick/mid/sector mip rebuild.
     const maxR = Math.ceil((radius * 44) / 16) + 4
@@ -439,7 +453,7 @@ export async function runBrickmapSpike({ canvas, query }: BrickmapSpikeOptions):
     await device.queue.onSubmittedWorkDone()
     const gpuEditAndMipMs = performance.now() - tGpu0
 
-    // 3. Read back ONLY dirty metadata + dirty brick IDs + updated topo for delta-sync verification.
+    // 3. Read back dirty metadata + full topology for bit-for-bit occupancy parity & BMD1 delta-receiver verification.
     const tRead0 = performance.now()
     const rEnc = device.createCommandEncoder({ label: 'brickmap-delta-readback' })
     rEnc.copyBufferToBuffer(bDirtyBuf, 0, bReadbackDirty, 0, DIRTY_BUF_WORDS * 4)
@@ -461,8 +475,34 @@ export async function runBrickmapSpike({ canvas, query }: BrickmapSpikeOptions):
     const dirtyMids = dirtyCopy[2]
     const dirtySectors = dirtyCopy[3]
     const dirtyIds = dirtyCopy.subarray(DIRTY_IDS_OFF, DIRTY_IDS_OFF + Math.min(dirtyBricks, MAX_DIRTY_BRICKS))
+
+    // Verify true bit-for-bit 64-bit occupancy parity across every brick AND exact dirty brick ID set!
+    const parity = verifyGpuBrickParity(packed, cpuShadowTopo, mutatedAttrs, gpuTopo, dirtyIds, dirtyBricks)
+
+    // Encode BMD1 delta packet and apply it end-to-end onto the receiver's pre-blast shadow topology.
     const deltaPacket = encodeDirtyBrickDelta(dirtyIds, dirtyBricks, gpuTopo)
-    const parityExact = carvedVoxelsGpu === ref.carvedVoxels && dirtyBricks === ref.touchedBricks
+    const receiverTopo = new Uint32Array(new ArrayBuffer(cpuShadowTopo.byteLength))
+    receiverTopo.set(cpuShadowTopo)
+    applyDirtyBrickDelta(receiverTopo, deltaPacket)
+    let deltaApplyExact = receiverTopo.length === gpuTopo.length
+    if (deltaApplyExact) {
+      for (let i = 0; i < gpuTopo.length; i++) {
+        if (receiverTopo[i] !== gpuTopo[i]) {
+          deltaApplyExact = false
+          break
+        }
+      }
+    }
+
+    // Commit CPU state only after GPU execution and readback succeeded.
+    block.attrs.set(mutatedAttrs)
+    cpuShadowTopo.set(gpuTopo)
+
+    const parityExact =
+      carvedVoxelsGpu === ref.carvedVoxels
+      && dirtyBricks === ref.touchedBricks
+      && parity.occupancyExact
+      && parity.dirtySetExact
     const deltaPayloadBytes = deltaPacket.byteLength
 
     lastBlastSummary =
@@ -483,6 +523,9 @@ export async function runBrickmapSpike({ canvas, query }: BrickmapSpikeOptions):
       carvedVoxelsCpu: ref.carvedVoxels,
       touchedSectorsCpu: ref.touchedSectors,
       parityExact,
+      occupancyMaskExact: parity.occupancyExact,
+      dirtySetExact: parity.dirtySetExact,
+      deltaApplyExact,
       deltaPayloadBytes,
       cpuFullSectorRebuildMs: ref.cpuFullSectorRebuildMs,
       cpuFullSectorUploadBytes: ref.fullSectorUploadBytes,
@@ -490,6 +533,9 @@ export async function runBrickmapSpike({ canvas, query }: BrickmapSpikeOptions):
       speedupRatio: ref.cpuFullSectorRebuildMs / Math.max(0.01, gpuEditAndMipMs),
     }
   }
+
+  const applyBlast = (cx: number, cy: number, cz: number, radius: number, seed = 1498): Promise<BlastResult> =>
+    enqueueOp(() => applyBlastNow(cx, cy, cz, radius, seed))
 
   const readOutTexRgba = async (w: number, h: number): Promise<Uint8Array<ArrayBuffer>> => {
     const bytesPerRow = (w * 4 + 255) & ~255
@@ -558,7 +604,7 @@ export async function runBrickmapSpike({ canvas, query }: BrickmapSpikeOptions):
     await device.queue.onSubmittedWorkDone()
   }
 
-  const resetBlock = async () => {
+  const resetBlockNow = async () => {
     block = generateSfShowcaseBlock()
     packed = packBrickmapBlock(block.attrs)
     uploadFreshBuffers()
@@ -567,7 +613,9 @@ export async function runBrickmapSpike({ canvas, query }: BrickmapSpikeOptions):
     await device.queue.onSubmittedWorkDone()
   }
 
-  const runBenchmarks = async (): Promise<SpikeBenchmarkReport> => {
+  const resetBlock = (): Promise<void> => enqueueOp(() => resetBlockNow())
+
+  const runBenchmarks = (): Promise<SpikeBenchmarkReport> => enqueueOp(async () => {
     const prevPaused = pausedLoop
     pausedLoop = true
     const savedEye: [number, number, number] = [...camEye]
@@ -575,7 +623,7 @@ export async function runBrickmapSpike({ canvas, query }: BrickmapSpikeOptions):
     const savedFov = camFovDeg
 
     try {
-      await resetBlock()
+      await resetBlockNow()
 
       // 1. Interleaved paced raymarch benchmarks (Brickmap Full vs Brickmap Area-Mip vs Legacy 64-Tree).
       const bw = 1280
@@ -688,7 +736,7 @@ export async function runBrickmapSpike({ canvas, query }: BrickmapSpikeOptions):
 
       // 3. Cross-sector GPU compute blast directly on the 4-sector seam (X=128, Y=26, Z=68: Victorian facade + sidewalk seam!).
       // Radius 18 cells (1.8 m) spans X=110..146 (sectors 1&2), Y=8..44, Z=50..86 (sectors 0&1 -> 4 sectors simultaneously!).
-      const blast = await applyBlast(128, 26, 68, 18, 1498)
+      const blast = await applyBlastNow(128, 26, 68, 18, 1498)
 
       // Restore showcase view and draw post-blast crater onto canvas for visual inspection.
       camEye = [savedEye[0], savedEye[1], savedEye[2]]
@@ -744,7 +792,7 @@ export async function runBrickmapSpike({ canvas, query }: BrickmapSpikeOptions):
     } finally {
       pausedLoop = prevPaused
     }
-  }
+  })
 
   window.__brickmapSpike = {
     ready,
@@ -785,6 +833,8 @@ export async function runBrickmapSpike({ canvas, query }: BrickmapSpikeOptions):
     bMids = writeStorageBuffer(device, 'bm-mids', packed.midNodes, RW)
     bBrickTable = writeStorageBuffer(device, 'bm-brick-table', packed.brickTable, RO)
     bBricks = writeStorageBuffer(device, 'bm-brick-topo', packed.brickTopo, RW)
+    cpuShadowTopo = new Uint32Array(new ArrayBuffer(packed.brickTopo.byteLength))
+    cpuShadowTopo.set(packed.brickTopo)
     bBrickMost = writeStorageBuffer(device, 'bm-brick-most', packed.brickMost, RW)
     bAttrPool = writeStorageBuffer(device, 'bm-attr-pool', packed.attrPool, RO)
     bLegacyRoots = writeStorageBuffer(device, 'bm-legacy-roots', legacy.sectorRoots, RO)
