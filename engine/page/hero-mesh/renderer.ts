@@ -273,6 +273,21 @@ export interface HeroShadowStats {
   readonly carvedDraws: number
 }
 
+export interface HeroWarmOptions {
+  /** Which velocity target mode to prewarm (`'colour'` when TAA off, `'colourVel'` when TAA on, `'both'` default). */
+  readonly velocityMode?: 'colour' | 'colourVel' | 'both'
+  /** Prewarm `aux` normal/roughness pass pipelines (`false` when aux pass is inactive, e.g. `min` tier). */
+  readonly aux?: boolean
+  /** Prewarm Podium floor reflection (`mirrored: true`) pipelines (`false` outside Podium). */
+  readonly mirrored?: boolean
+  /** Prewarm `detailAtlas: true` (surface mask) pipelines (`false` when surface masks are disabled). */
+  readonly detailAtlas?: boolean
+  /** Prewarm clipped/carved glass and cut-surface (`cap: true`) pipelines eagerly during boot. */
+  readonly damageEager?: boolean
+  /** Run non-essential background secondary prewarm loop (`merged`, unused variants); defaults to `!isWebKitBrowser`. */
+  readonly backgroundSecondary?: boolean
+}
+
 export interface HeroRenderer {
   loadSkin(id: HeroSkin['id'], generation: number, input: HeroAssetInput): Promise<HeroSkin>
   forkSkin(parent: HeroSkin, id: HeroSkin['id'], generation: number): HeroSkin
@@ -291,6 +306,8 @@ export interface HeroRenderer {
   surfaceMaskKeys(): ReadonlySet<string>
   /** Last frame's dynamic mesh shadow telemetry (casters and solid vs carved draws). */
   shadowStats(): HeroShadowStats
+  /** Prewarms active-mode beauty/aux/mirrored/detailAtlas pipelines (including damage/glass) sequentially when display mode changes (tier, TAA, or Podium toggle, #1573). */
+  warmMode?(opts: Pick<HeroWarmOptions, 'velocityMode' | 'aux' | 'mirrored' | 'detailAtlas'>): Promise<void>
   destroy(): void
 }
 
@@ -330,7 +347,12 @@ export const GLASS_BLEND: Readonly<Record<1 | 2, GPUBlendState>> = {
 }
 
 
-export async function createHeroRenderer(device: GPUDevice, get: HeroGet = fetch, warmFormat?: GPUTextureFormat): Promise<HeroRenderer> {
+export async function createHeroRenderer(
+  device: GPUDevice,
+  get: HeroGet = fetch,
+  warmFormat?: GPUTextureFormat,
+  warmOpts?: HeroWarmOptions,
+): Promise<HeroRenderer> {
   const module = await shader(device,'hero-mesh',HERO_SHADER)
   const viewLayout = device.createBindGroupLayout({ label: 'hero-view', entries: [
     uniform(0,HERO_VIEW_BYTES,vStage()), uniform(1,TUBE_LIGHTS_BYTES,fStage()), uniform(2,WORKBENCH_KNOBS_BYTES,fStage()),
@@ -847,102 +869,140 @@ export async function createHeroRenderer(device: GPUDevice, get: HeroGet = fetch
   }
   // Street cars can draw with or without a velocity attachment while temporal rendering starts or changes.
   // A miss in pipe() can hold the GPU process for seconds even when the call returns immediately (#1457).
-  const streetVariants = (kind: 'colour' | 'colourVel', format: GPUTextureFormat): readonly Variant[] => [
-    [kind, format, false, false, 0, false, false, true, 'back'],
-    [kind, format, false, false, 0, false, false, true, 'none'],
-    [kind, format, false, false, 0, false], // mixed single-sided and liner triangles, or a clipped body
+  // On WebKit Metal, every cold `createRenderPipelineAsync` on the 147 KB hero shader blocks the serial
+  // `WebGPU work queue` (and synchronous `prepareForDisplay()`) for 1.5-2.5 s (#1573), so only prewarm the
+  // active velocity/aux/podium variants and never spam 40+ unused secondary compiles during gameplay.
+  const velocityMode = warmOpts?.velocityMode ?? 'both'
+  const warmAux = warmOpts?.aux ?? true
+  const warmMirrored = warmOpts?.mirrored ?? true
+  const warmDetail = warmOpts?.detailAtlas ?? true
+  const warmDamage = warmOpts?.damageEager ?? true
+  const warmSecondary = warmOpts?.backgroundSecondary ?? !isWebKitBrowser
+  const streetVariants = (kind: 'colour' | 'colourVel', format: GPUTextureFormat, includeDamage: boolean, detail = false): readonly Variant[] => [
+    [kind, format, false, false, 0, detail, false, true, 'back'],
+    [kind, format, false, false, 0, detail, false, true, 'none'],
+    [kind, format, false, false, 0, detail], // mixed single-sided and liner triangles, or a clipped body
     // Both sides of a pane take a multiply and an add. Intact panes use hardware culling, clipped ones PANE_SIDE.
-    [kind, format, false, false, 0, false, false, true, 'front', 1],
-    [kind, format, false, false, 0, false, false, true, 'front', 2],
-    [kind, format, false, false, 0, false, false, true, 'back', 1],
-    [kind, format, false, false, 0, false, false, true, 'back', 2],
-    [kind, format, false, false, 1, false, false, false, 'none', 1],
-    [kind, format, false, false, 1, false, false, false, 'none', 2],
-    [kind, format, false, false, 2, false, false, false, 'none', 1],
-    [kind, format, false, false, 2, false, false, false, 'none', 2],
+    [kind, format, false, false, 0, detail, false, true, 'front', 1],
+    [kind, format, false, false, 0, detail, false, true, 'front', 2],
+    [kind, format, false, false, 0, detail, false, true, 'back', 1],
+    [kind, format, false, false, 0, detail, false, true, 'back', 2],
+    ...(includeDamage ? ([
+      [kind, format, false, false, 1, detail, false, false, 'none', 1],
+      [kind, format, false, false, 1, detail, false, false, 'none', 2],
+      [kind, format, false, false, 2, detail, false, false, 'none', 1],
+      [kind, format, false, false, 2, detail, false, false, 'none', 2],
+    ] as readonly Variant[]) : []),
+  ]
+  const auxVariants = (includeDamage: boolean, detail = false): readonly Variant[] => [
+    ['aux', VIS_NORMAL_FORMAT, false, false, 0, detail, false, true, 'back'],
+    ['aux', VIS_NORMAL_FORMAT, false, false, 0, detail, false, true, 'none'],
+    ['aux', VIS_NORMAL_FORMAT, false, false, 0, detail],
+    ...(includeDamage && !detail ? ([['aux', VIS_NORMAL_FORMAT, false, true, 0, false] as Variant]) : []),
+  ]
+  const mirroredVariants = (format: GPUTextureFormat, withDetail: boolean): readonly Variant[] => [
+    ['colour', format, true, false, 0, false],
+    ['colour', format, true, false, 1, false, false, false, 'none', 1],
+    ['colour', format, true, false, 1, false, false, false, 'none', 2],
+    ['colour', format, true, false, 2, false, false, false, 'none', 1],
+    ['colour', format, true, false, 2, false, false, false, 'none', 2],
+    ...(withDetail ? ([
+      ['colour', format, true, false, 0, true],
+      ['colour', format, true, false, 1, true, false, false, 'none', 1],
+      ['colour', format, true, false, 1, true, false, false, 'none', 2],
+      ['colour', format, true, false, 2, true, false, false, 'none', 1],
+      ['colour', format, true, false, 2, true, false, false, 'none', 2],
+    ] as readonly Variant[]) : []),
+    ['colour', format, true, true, 0, false],
+    // The podium reflection's mirrored glass.
+    ['colour', format, true, false, 0, false, false, true, 'front', 1],
+    ['colour', format, true, false, 0, false, false, true, 'front', 2],
+    ['colour', format, true, false, 0, false, false, true, 'back', 1],
+    ['colour', format, true, false, 0, false, false, true, 'back', 2],
   ]
   const coreVariants: readonly Variant[] = warmFormat
     ? [
-        ...streetVariants('colour', warmFormat),
-        ...streetVariants('colourVel', warmFormat),
-        ['aux', VIS_NORMAL_FORMAT, false, false, 0, false, false, true, 'back'],
-        ['aux', VIS_NORMAL_FORMAT, false, false, 0, false, false, true, 'none'],
-        ['aux', VIS_NORMAL_FORMAT, false, false, 0, false],
+        ...(velocityMode === 'colour' || velocityMode === 'both' ? streetVariants('colour', warmFormat, warmDamage, false) : []),
+        ...(velocityMode === 'colourVel' || velocityMode === 'both' ? streetVariants('colourVel', warmFormat, warmDamage, false) : []),
+        ...(warmAux ? auxVariants(warmDamage, false) : []),
         // A cut through the body can expose a cross-section on the first damaged frame.
-        ['colourVel', warmFormat, false, true, 0, false],
-        ['colour', warmFormat, false, true, 0, false],
-        ['aux', VIS_NORMAL_FORMAT, false, true, 0, false],
+        ...(warmDamage ? ([
+          ...(velocityMode === 'colourVel' || velocityMode === 'both' ? [['colourVel', warmFormat, false, true, 0, false] as Variant] : []),
+          ...(velocityMode === 'colour' || velocityMode === 'both' ? [['colour', warmFormat, false, true, 0, false] as Variant] : []),
+        ] as readonly Variant[]) : []),
+        // When backgroundSecondary is disabled (WebKit), still warm active detailAtlas/mirrored variants if active so
+        // surface-masked cars on Mac/iPad Safari and Podium boots never hit synchronous `pipe()` compiles (#1573).
+        ...(!warmSecondary && warmDetail ? [
+          ...(velocityMode === 'colour' || velocityMode === 'both' ? streetVariants('colour', warmFormat, warmDamage, true) : []),
+          ...(velocityMode === 'colourVel' || velocityMode === 'both' ? streetVariants('colourVel', warmFormat, warmDamage, true) : []),
+          ...(warmAux ? auxVariants(false, true) : []),
+        ] : []),
+        ...(!warmSecondary && warmMirrored ? mirroredVariants(warmFormat, warmDetail) : []),
       ]
     : []
-  const secondaryVariants: readonly Variant[] = warmFormat
+  const secondaryVariants: readonly Variant[] = warmFormat && warmSecondary
     ? [
         // Far cars already have range draws while mergedPipe waits for the one-draw version (#957).
-        ['colour', warmFormat, false, false, 0, false, true, true, 'back'],
-        ['aux', VIS_NORMAL_FORMAT, false, false, 0, false, true, true, 'back'],
-        ['colourVel', warmFormat, false, false, 0, false, true, true, 'back'],
-        ['colourVel', warmFormat, false, false, 0, true, true, true, 'back'],
-        ['aux', VIS_NORMAL_FORMAT, false, false, 0, true, true, true, 'back'],
-        ['colour', warmFormat, false, false, 0, true, true, true, 'back'],
+        ...(velocityMode === 'colour' || velocityMode === 'both' ? [['colour', warmFormat, false, false, 0, false, true, true, 'back'] as Variant] : []),
+        ...(warmAux ? [['aux', VIS_NORMAL_FORMAT, false, false, 0, false, true, true, 'back'] as Variant] : []),
+        ...(velocityMode === 'colourVel' || velocityMode === 'both' ? [['colourVel', warmFormat, false, false, 0, false, true, true, 'back'] as Variant] : []),
+        ...(warmDetail ? ([
+          ...(velocityMode === 'colourVel' || velocityMode === 'both' ? [['colourVel', warmFormat, false, false, 0, true, true, true, 'back'] as Variant] : []),
+          ...(warmAux ? [['aux', VIS_NORMAL_FORMAT, false, false, 0, true, true, true, 'back'] as Variant] : []),
+          ...(velocityMode === 'colour' || velocityMode === 'both' ? [['colour', warmFormat, false, false, 0, true, true, true, 'back'] as Variant] : []),
+        ] as readonly Variant[]) : []),
         // Carved merged variants for damaged far LOD1 skins (#957, #1141).
-        ['colourVel', warmFormat, false, false, 0, false, true],
-        ['aux', VIS_NORMAL_FORMAT, false, false, 0, false, true],
-        ['colour', warmFormat, false, false, 0, false, true],
-        ['colourVel', warmFormat, false, false, 0, true, true],
-        ['aux', VIS_NORMAL_FORMAT, false, false, 0, true, true],
-        ['colour', warmFormat, false, false, 0, true, true],
-        ['colourVel', warmFormat, false, false, 0, true, false, true, 'back'],
-        ['colourVel', warmFormat, false, false, 0, true, false, true, 'none'],
-        ['colourVel', warmFormat, false, false, 0, true],
-        ['colourVel', warmFormat, false, false, 1, true, false, false, 'none', 1],
-        ['colourVel', warmFormat, false, false, 1, true, false, false, 'none', 2],
-        ['colourVel', warmFormat, false, false, 2, true, false, false, 'none', 1],
-        ['colourVel', warmFormat, false, false, 2, true, false, false, 'none', 2],
-        ['aux', VIS_NORMAL_FORMAT, false, false, 0, true],
-        ['colour', warmFormat, false, false, 0, true],
-        ['colour', warmFormat, false, false, 1, true, false, false, 'none', 1],
-        ['colour', warmFormat, false, false, 1, true, false, false, 'none', 2],
-        ['colour', warmFormat, false, false, 2, true, false, false, 'none', 1],
-        ['colour', warmFormat, false, false, 2, true, false, false, 'none', 2],
-        ['colour', warmFormat, true, false, 0, false],
-        ['colour', warmFormat, true, false, 1, false, false, false, 'none', 1],
-        ['colour', warmFormat, true, false, 1, false, false, false, 'none', 2],
-        ['colour', warmFormat, true, false, 2, false, false, false, 'none', 1],
-        ['colour', warmFormat, true, false, 2, false, false, false, 'none', 2],
-        ['colour', warmFormat, true, false, 0, true],
-        ['colour', warmFormat, true, false, 1, true, false, false, 'none', 1],
-        ['colour', warmFormat, true, false, 1, true, false, false, 'none', 2],
-        ['colour', warmFormat, true, false, 2, true, false, false, 'none', 1],
-        ['colour', warmFormat, true, false, 2, true, false, false, 'none', 2],
-        ['colour', warmFormat, true, true, 0, false],
-        // The podium reflection's mirrored glass.
-        ['colour', warmFormat, true, false, 0, false, false, true, 'front', 1],
-        ['colour', warmFormat, true, false, 0, false, false, true, 'front', 2],
-        ['colour', warmFormat, true, false, 0, false, false, true, 'back', 1],
-        ['colour', warmFormat, true, false, 0, false, false, true, 'back', 2],
+        ...(velocityMode === 'colourVel' || velocityMode === 'both' ? [['colourVel', warmFormat, false, false, 0, false, true] as Variant] : []),
+        ...(warmAux ? [['aux', VIS_NORMAL_FORMAT, false, false, 0, false, true] as Variant] : []),
+        ...(velocityMode === 'colour' || velocityMode === 'both' ? [['colour', warmFormat, false, false, 0, false, true] as Variant] : []),
+        ...(warmDetail ? ([
+          ...(velocityMode === 'colourVel' || velocityMode === 'both' ? ([
+            ['colourVel', warmFormat, false, false, 0, true, true],
+            ['colourVel', warmFormat, false, false, 0, true, false, true, 'back'],
+            ['colourVel', warmFormat, false, false, 0, true, false, true, 'none'],
+            ['colourVel', warmFormat, false, false, 0, true],
+            ['colourVel', warmFormat, false, false, 1, true, false, false, 'none', 1],
+            ['colourVel', warmFormat, false, false, 1, true, false, false, 'none', 2],
+            ['colourVel', warmFormat, false, false, 2, true, false, false, 'none', 1],
+            ['colourVel', warmFormat, false, false, 2, true, false, false, 'none', 2],
+          ] as readonly Variant[]) : []),
+          ...(warmAux ? ([
+            ['aux', VIS_NORMAL_FORMAT, false, false, 0, true, true],
+            ['aux', VIS_NORMAL_FORMAT, false, false, 0, true],
+          ] as readonly Variant[]) : []),
+          ...(velocityMode === 'colour' || velocityMode === 'both' ? ([
+            ['colour', warmFormat, false, false, 0, true, true],
+            ['colour', warmFormat, false, false, 0, true],
+            ['colour', warmFormat, false, false, 1, true, false, false, 'none', 1],
+            ['colour', warmFormat, false, false, 1, true, false, false, 'none', 2],
+            ['colour', warmFormat, false, false, 2, true, false, false, 'none', 1],
+            ['colour', warmFormat, false, false, 2, true, false, false, 'none', 2],
+          ] as readonly Variant[]) : []),
+        ] as readonly Variant[]) : []),
+        ...(warmMirrored ? mirroredVariants(warmFormat, warmDetail) : []),
       ]
     : []
   let warmCoreReady: Promise<void> = Promise.resolve()
   let warmReady: Promise<void> = Promise.resolve()
+  let warmChain: Promise<void> = Promise.resolve()
+  const runWarmList = (list: readonly Variant[]): Promise<void> => {
+    if (!warmFormat || typeof device.createRenderPipelineAsync !== 'function' || !list.length) return Promise.resolve()
+    const next = warmChain.then(async () => {
+      for (let i = 0; i < list.length; i++) {
+        if (dead) return
+        await compileVariant(list[i])
+        if (inBrowser && i + 1 < list.length && !dead) await yieldWarm()
+      }
+    })
+    warmChain = next.catch(() => {})
+    return next
+  }
   if (warmFormat && typeof device.createRenderPipelineAsync === 'function') {
     let resolveCore!: () => void
     warmCoreReady = new Promise<void>((r) => { resolveCore = r })
-    warmReady = (async () => {
-      try {
-        for (let i = 0; i < coreVariants.length; i++) {
-          if (dead) return
-          await compileVariant(coreVariants[i])
-          if (inBrowser && i + 1 < coreVariants.length && !dead) await yieldWarm()
-        }
-      } finally {
-        resolveCore()
-      }
-      for (let i = 0; i < secondaryVariants.length; i++) {
-        if (dead) return
-        if (inBrowser) await yieldWarm()
-        if (dead) return
-        await compileVariant(secondaryVariants[i])
-      }
-    })()
+    warmReady = runWarmList(coreVariants)
+      .finally(() => { resolveCore() })
+      .then(() => secondaryVariants.length ? (inBrowser ? yieldWarm() : Promise.resolve()).then(() => runWarmList(secondaryVariants)) : undefined)
   }
   const warmGate = inBrowser ? warmCoreReady : warmReady
   // Persistent per-asset bind-group cache (keyed by the current `surfaceMaskOn` flag)
@@ -1824,6 +1884,28 @@ export async function createHeroRenderer(device: GPUDevice, get: HeroGet = fetch
         solidDraws: shadowSolidDrawCount,
         carvedDraws: shadowCarvedDrawCount,
       }
+    },
+    warmMode(opts) {
+      if (!warmFormat || dead) return Promise.resolve()
+      const extra: Variant[] = []
+      const vm = opts.velocityMode
+      const withDetail = opts.detailAtlas ?? warmDetail
+      if (vm === 'colour' || vm === 'both') {
+        extra.push(...streetVariants('colour', warmFormat, true, false), ['colour', warmFormat, false, true, 0, false])
+        if (withDetail) extra.push(...streetVariants('colour', warmFormat, true, true))
+      }
+      if (vm === 'colourVel' || vm === 'both') {
+        extra.push(...streetVariants('colourVel', warmFormat, true, false), ['colourVel', warmFormat, false, true, 0, false])
+        if (withDetail) extra.push(...streetVariants('colourVel', warmFormat, true, true))
+      }
+      if (opts.aux) {
+        extra.push(...auxVariants(true, false))
+        if (withDetail) extra.push(...auxVariants(false, true))
+      }
+      if (opts.mirrored) {
+        extra.push(...mirroredVariants(warmFormat, withDetail))
+      }
+      return runWarmList(extra)
     },
     destroy,
   }

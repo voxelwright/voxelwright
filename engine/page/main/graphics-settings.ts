@@ -214,6 +214,8 @@ export interface GraphicsSettingsDeps {
   readonly getLastVolCloudsActive: () => boolean
   readonly getVolCloudsMs: () => number
   readonly onWakeEggsAudio?: () => void
+  /** Called whenever the active graphics quality tier settles or changes (e.g. to lazy-mount `hw-ui` when leaving `min`, #1573). */
+  readonly onTierChanged?: (tier: QualityTier) => void
 }
 
 export interface GraphicsSettingsController {
@@ -637,7 +639,10 @@ export function createGraphicsSettings(deps: GraphicsSettingsDeps): GraphicsSett
     setFroxelFogEnabled(nextFroxelFogEnabled)
     if (!sharpPinned && !userSetSharpness) taaSharpness = spec.taaSharp && !features.fastShade ? 0.34 : 0
     pacing.governor.setRange(scaleRangeFor(upscaleMode, tier, features.fastShade, phone), prev !== tier)
-    if (prev !== tier) getTelemetry()?.event('graphics_changed', { from: prev, to: tier })
+    if (prev !== tier) {
+      getTelemetry()?.event('graphics_changed', { from: prev, to: tier })
+      deps.onTierChanged?.(tier)
+    }
     if (keep) try { storage.setItem?.('village.graphics', tier) } catch { /* this visit only */ }
 
     const nextFastShade = fastShadeParam === null ? features.fastShade : march.fastShade

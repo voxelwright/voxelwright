@@ -31,6 +31,11 @@ export interface HwUiMountOptions {
   display?: string
   /** Whether the page's graphics tier asks for the least GPU work. */
   lowGpu?: () => boolean
+  /**
+   * Compile pipelines lazily on demand (1 at a time) instead of eagerly compiling all 25 at boot (#1573).
+   * Defaults to `true` in browsers (`typeof requestAnimationFrame === 'function'`) and `false` in headless Node tests.
+   */
+  lazy?: boolean
 }
 
 /** Whether this visit asked for the pass (`?hwui=1` or a stored `vw.hwui`). */
@@ -46,7 +51,8 @@ export async function mountHwUi(options: HwUiMountOptions): Promise<HwUiMount | 
   const adapter: HwAdapter = createHwUiAdapter({ canvas })
   let renderer: HwUiRenderer
   try {
-    renderer = await createHwUiRenderer(device, { format, display: options.display })
+    const lazy = options.lazy ?? (typeof requestAnimationFrame === 'function')
+    renderer = await createHwUiRenderer(device, { format, display: options.display, lazy })
   } catch (e) {
     console.warn('hardware UI pass failed to build; the CSS hardware stays', e)
     adapter.destroy()

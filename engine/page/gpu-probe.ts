@@ -418,6 +418,18 @@ export async function probeGpuCapacity(gpu: Gpu, opts: GpuProbeOptions = {}): Pr
 
     const submitFence = () => {
       const enc = device.createCommandEncoder({ label: 'probe-fence-enc' })
+      // Include a 0-draw render pass so WebKit/Metal measures the real pass + IPC round-trip floor
+      // instead of fast-pathing a bare copyTextureToBuffer to 0 ms under 1 ms timer quantization (#1573).
+      const rp = enc.beginRenderPass({
+        colorAttachments: [{
+          view: marchView,
+          loadOp: 'clear',
+          storeOp: 'store',
+          clearValue: { r: 0, g: 0, b: 0, a: 0 },
+        }],
+      })
+      rp.setPipeline(marchPipe)
+      rp.end()
       enc.copyTextureToBuffer(
         { texture: marchTex, origin: { x: MARCH_W >> 1, y: MARCH_H >> 1, z: 0 } },
         { buffer: readBuf, bytesPerRow: 256 },
@@ -508,7 +520,10 @@ export async function probeGpuCapacity(gpu: Gpu, opts: GpuProbeOptions = {}): Pr
         if (!await readbackFence(device, readBuf, isLost)) return null
         const est = perMp(now() - t, reps)
         warm.push(est)
-        reps = repsFor(est)
+        // Noise only ever adds time: size `reps` from the lower of the last two warm readings so a single
+        // OS/Metal scheduler spike cannot shrink `reps` into the 1 ms timer-quantization / IPC floor (#1573).
+        const stableEst = warm.length >= 2 ? Math.min(warm[warm.length - 1], warm[warm.length - 2]) : est
+        reps = repsFor(stableEst)
         const n = warm.length
         if (n >= WARM_MIN && now() - t0 >= WARM_MIN_MS && Math.abs(warm[n - 1] - warm[n - 2]) <= WARM_AGREE * warm[n - 1] && Math.abs(warm[n - 2] - warm[n - 3]) <= WARM_AGREE * warm[n - 2]) break
         if (n >= WARM_MIN && now() - t0 >= half * 0.5) break
