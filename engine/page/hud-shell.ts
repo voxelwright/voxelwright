@@ -413,6 +413,27 @@ export function computeCoverage(boxes: readonly RectBox[], viewportW: number, vi
 // ── Shared comfort & accessibility preferences (`vw.uiAccess.v1`) ──
 
 export type ColorVisionMode = 'none' | 'protanopia' | 'deuteranopia' | 'tritanopia'
+export type SpeedOpticsLevel = 'off' | 'low' | 'high'
+
+/** Maps a 3-way comfort toggle (`off` / `low` / `high`) to a normalized strength in `[0, 1]`, forced to `0` under reduced motion. */
+export function speedOpticsScale(level: SpeedOpticsLevel | null | undefined, reducedMotion = false): number {
+  if (reducedMotion || level === 'off') return 0
+  if (level === 'low') return 0.5
+  return 1
+}
+
+/** Maps a continuous motion-blur strength `0..1` to the nearest 3-way comfort preset (`off` / `low` / `high`). */
+export function motionBlurLevelOf(strength: number): SpeedOpticsLevel {
+  if (!(Number.isFinite(strength) && strength > 0.01)) return 'off'
+  return strength < 0.72 ? 'low' : 'high'
+}
+
+/** Maps a 3-way motion-blur comfort preset (`off` / `low` / `high`) to its `pacing.setMotionBlur` strength. */
+export function motionBlurStrengthFor(level: SpeedOpticsLevel): number {
+  if (level === 'off') return 0
+  if (level === 'low') return 0.45
+  return 1
+}
 
 export interface UiAccessPrefs {
   readonly scale: number // 0.85 .. 1.35
@@ -423,6 +444,8 @@ export interface UiAccessPrefs {
   readonly clickSfx: boolean
   /** Keep the desktop HUD within a 16:9 frame on wider screens. */
   readonly frame16x9: boolean
+  /** Boost peripheral chromatic fringe comfort level (`off` / `low` / `high`; forced `off` under reduced motion, #1567). */
+  readonly speedChromatic: SpeedOpticsLevel
 }
 
 export const UI_ACCESS_PREF = 'vw.uiAccess.v1' as const
@@ -435,9 +458,11 @@ export const DEFAULT_UI_ACCESS: UiAccessPrefs = {
   reducedTransparency: false,
   clickSfx: true,
   frame16x9: false,
+  speedChromatic: 'high',
 }
 
 const VALID_VISION = new Set<ColorVisionMode>(['none', 'protanopia', 'deuteranopia', 'tritanopia'])
+const VALID_SPEED_OPTICS = new Set<SpeedOpticsLevel>(['off', 'low', 'high'])
 
 export function loadUiAccess(storage: StorageLike | null = save.prefs): UiAccessPrefs {
   if (!storage) return DEFAULT_UI_ACCESS
@@ -447,6 +472,7 @@ export function loadUiAccess(storage: StorageLike | null = save.prefs): UiAccess
     const p = JSON.parse(raw) as Partial<UiAccessPrefs>
     const scale = typeof p.scale === 'number' && Number.isFinite(p.scale) ? Math.max(0.85, Math.min(1.35, Math.round(p.scale * 20) / 20)) : 1
     const vision = p.vision && VALID_VISION.has(p.vision) ? p.vision : 'none'
+    const speedChromatic = p.speedChromatic && VALID_SPEED_OPTICS.has(p.speedChromatic) ? p.speedChromatic : 'high'
     return {
       scale,
       vision,
@@ -455,6 +481,7 @@ export function loadUiAccess(storage: StorageLike | null = save.prefs): UiAccess
       reducedTransparency: Boolean(p.reducedTransparency),
       clickSfx: p.clickSfx === undefined ? true : Boolean(p.clickSfx),
       frame16x9: Boolean(p.frame16x9),
+      speedChromatic,
     }
   } catch { return DEFAULT_UI_ACCESS }
 }
@@ -462,6 +489,18 @@ export function loadUiAccess(storage: StorageLike | null = save.prefs): UiAccess
 export function saveUiAccess(prefs: UiAccessPrefs, storage: StorageLike | null = save.prefs): void {
   if (!storage) return
   try { storage.setItem(UI_ACCESS_PREF, JSON.stringify(prefs)) } catch { /* private mode */ }
+}
+
+let reducedMotionQuery: MediaQueryList | null = null
+
+/** True when either the OS `prefers-reduced-motion: reduce` media query or the in-game reduced-motion toggle is active. */
+export function isReducedMotion(): boolean {
+  if (typeof document !== 'undefined' && document.documentElement.dataset.vxMotion === 'reduce') return true
+  if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+    if (!reducedMotionQuery) reducedMotionQuery = window.matchMedia('(prefers-reduced-motion: reduce)')
+    return reducedMotionQuery.matches
+  }
+  return false
 }
 
 export function applyUiAccess(prefs: UiAccessPrefs, root: HTMLElement = document.documentElement): void {
@@ -478,6 +517,7 @@ export function applyUiAccess(prefs: UiAccessPrefs, root: HTMLElement = document
   if (prefs.reducedTransparency) root.dataset.vxSolid = '1'
   else delete root.dataset.vxSolid
   root.dataset.vxSfx = prefs.clickSfx ? '1' : '0'
+  root.dataset.vxChromatic = (prefs.reducedMotion || isReducedMotion()) ? 'off' : prefs.speedChromatic
 }
 
 // ── Shared `?data=worst` UI stress fixture helper ──

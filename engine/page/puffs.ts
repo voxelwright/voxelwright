@@ -170,12 +170,15 @@ fn puffTownLamps(at: vec3f, n: vec3f) -> f32 {
   return min(pool * pool, 1.2) * aim / max(pool, 0.0001);
 }
 
-// Forward-scattering silver-lining & wrap-around glow from nearby local lights (fires, blasts, headlights, lamps).
-fn evalSmokeScatter(p: vec3f, n: vec3f, rd: vec3f, roundZ: f32, body: f32) -> vec3f {
+// Forward-scattering silver-lining & internal volumetric multiple-scattering glow from nearby local lights
+// (crimson car taillights, warm streetlights, headlights, fires, #1567).
+fn evalSmokeScatter(p: vec3f, n: vec3f, rd: vec3f, roundZ: f32, body: f32, billow: f32) -> vec3f {
   if (localLights.info.x == 0u) { return vec3f(0.0); }
   let masks = localLightMask(p);
   if ((masks.x | masks.y) == 0u) { return vec3f(0.0); }
-  let rimEdge = pow(1.0 - max(roundZ, 0.0), 1.75) * (0.45 + 0.55 * (1.0 - body * 0.45));
+  let rimEdge = pow(1.0 - max(roundZ, 0.0), 1.65) * (0.45 + 0.55 * (1.0 - body * 0.42));
+  // Optically translucent internal cloud thickness: peaks where smoke billows are dense yet backlit from inside.
+  let internalTrans = (0.38 + 0.62 * roundZ) * (0.48 + 0.52 * billow) * exp(-body * 0.55);
   var sum = vec3f(0.0);
   for (var word = 0u; word < 2u; word++) {
     var mask = select(masks.x, masks.y, word == 1u);
@@ -201,14 +204,19 @@ fn evalSmokeScatter(p: vec3f, n: vec3f, rd: vec3f, roundZ: f32, body: f32) -> ve
       let win = 1.0 - norm2 * norm2;
       let att = (win * win) / (1.0 + d2 * l.shape.x);
       let rad = l.colSpot.rgb * (att * spot);
-      // Soft spherical wrap illumination + forward-scattering backlit rim through smoke fringes.
-      let wrapNdl = clamp((dot(n, L) + 0.48) / 1.48, 0.0, 1.0);
-      let fwd = pow(max(dot(rd, L), 0.0), 2.5);
-      sum += rad * (wrapNdl * 0.24 + (0.28 + 0.85 * fwd) * rimEdge);
+      // Soft spherical wrap illumination + forward-scattering backlit rim + internal Beer-Lambert multi-scatter glow.
+      let wrapNdl = clamp((dot(n, L) + 0.52) / 1.52, 0.0, 1.0);
+      let fwd = pow(max(dot(rd, L), 0.0), 2.2);
+      // Chromatic saturation lift lets red taillights and warm streetlights glow vividly inside dense white/grey drift smoke.
+      let lMax = max(rad.r, max(rad.g, rad.b));
+      let lMin = min(rad.r, min(rad.g, rad.b));
+      let sat = (lMax - lMin) / max(lMax, 1e-4);
+      let nearGlow = (1.0 - smoothstep(0.0, 0.65, norm2)) * (0.45 + 0.75 * sat);
+      sum += rad * (wrapNdl * 0.28 + (0.28 + 0.85 * fwd) * rimEdge + internalTrans * nearGlow * 0.42);
     }
   }
   let peak = max(sum.r, max(sum.g, sum.b));
-  return sum / (1.0 + max(peak - 0.35, 0.0) * 1.1);
+  return sum / (1.0 + max(peak - 0.55, 0.0) * 0.85);
 }
 
 struct Out {
@@ -391,7 +399,7 @@ fn evalPuffFs(in: Out) -> PuffShade {
     let nightSmokeScale = mix(0.28, 1.0, smoothstep(0.15, 0.75, 1.0 - u.day));
     if (localLights.info.x > 0u) {
       let localDiff = evalLocalLights(worldP, worldN, rd, localAlbedo, 0.95, 0.0, 0.0);
-      let localRim = evalSmokeScatter(worldP, worldN, rd, round.z, body) * mix(localAlbedo, vec3f(0.28), 0.22);
+      let localRim = evalSmokeScatter(worldP, worldN, rd, round.z, body, billow) * mix(localAlbedo, vec3f(0.36), 0.26 * scatter);
       smoke += (localDiff + localRim) * nightSmokeScale * (1.0 - smoothstep(0.25, 0.85, heat));
     }
     if (g.weather.z > 0.0) {

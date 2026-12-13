@@ -5,6 +5,9 @@ import { BUDGET, CATENARY_WIRES_ON, FURNITURE_ON, ON as BAY_ON, place, type Sour
 import { furniture, furnitureView, openFurniture, setFurnitureView, sparksView } from '../street-furniture.ts'
 import type { CatenaryWires } from '../catenary-wires.ts'
 import type { AmbientAir } from '../ambient-air.ts'
+import type { DrivingVfxPass } from '../driving-vfx.ts'
+import type { GpuParticles } from '../gpu-particles.ts'
+import type { RacingRibbonPass } from '../racing/racing-line.ts'
 import type { Crumbs } from '../crumbs.ts'
 import type { DynamicShadows } from '../dynamic-shadows.ts'
 import type { EggSky } from '../eggs-sky.ts'
@@ -215,6 +218,9 @@ export interface PipelinesController {
   windField: WindFieldPass | null
   clothBanners: ClothBanners | null
   ambientAir: AmbientAir | null
+  drivingVfx: DrivingVfxPass | null
+  racingRibbon: RacingRibbonPass | null
+  roosterParticles: GpuParticles | null
   planet: Space | null
   skyEggs: EggSky | null
   heroRenderer: HeroRenderer | undefined
@@ -298,6 +304,9 @@ export interface PipelinesController {
   ensureWindField(): void
   ensureClothBanners(): void
   ensureAmbientAir(): void
+  ensureDrivingVfx(): void
+  ensureRacingRibbon(): void
+  ensureRoosterParticles(): void
   ensureSkyLut(): void
   ensureClusterLights(): void
   ensureTaa(want: UpscaleMode): void
@@ -550,6 +559,9 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
   let windFieldOpening: Promise<void> | null = null
   let clothBannersOpening: Promise<void> | null = null
   let ambientAirOpening: Promise<void> | null = null
+  let drivingVfxOpening: Promise<void> | null = null
+  let racingRibbonOpening: Promise<void> | null = null
+  let roosterParticlesOpening: Promise<void> | null = null
   let furnitureOpening: Promise<void> | null = null
   let skyLutOpening: Promise<void> | null = null
   let clusterOpening: Promise<void> | null = null
@@ -753,6 +765,47 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
         (e: unknown) => { console.warn('ambientAir lazy init failed:', e) },
       )
       .finally(() => { ambientAirOpening = null }))
+  }
+
+  const ensureDrivingVfx = (): Promise<void> => {
+    if (destroyed || stageWorkbench || ctrl.drivingVfx) return Promise.resolve()
+    if (drivingVfxOpening) return drivingVfxOpening
+    return (drivingVfxOpening = import('../driving-vfx.ts')
+      .then(({ createDrivingVfx }) => createDrivingVfx(device, gpu.sceneFormat))
+      .then(
+        (p) => { if (destroyed) { p.destroy(); return } ctrl.drivingVfx = p },
+        (e: unknown) => { console.warn('drivingVfx lazy init failed:', e) },
+      )
+      .finally(() => { drivingVfxOpening = null }))
+  }
+
+  const ensureRacingRibbon = (): Promise<void> => {
+    if (destroyed || stageWorkbench || ctrl.racingRibbon) return Promise.resolve()
+    if (racingRibbonOpening) return racingRibbonOpening
+    return (racingRibbonOpening = import('../racing/racing-line.ts')
+      .then(({ createRacingRibbon }) => createRacingRibbon(device, gpu.sceneFormat))
+      .then(
+        (p) => { if (destroyed) { p.destroy(); return } ctrl.racingRibbon = p },
+        (e: unknown) => { console.warn('racingRibbon lazy init failed:', e) },
+      )
+      .finally(() => { racingRibbonOpening = null }))
+  }
+
+  const ensureRoosterParticles = (): Promise<void> => {
+    if (destroyed || stageWorkbench || !hasCompute || ctrl.roosterParticles) return Promise.resolve()
+    if (roosterParticlesOpening) return roosterParticlesOpening
+    return (roosterParticlesOpening = import('../gpu-particles.ts')
+      .then(({ createGpuParticles }) => createGpuParticles(device, {
+        capacity: phone ? 1024 : 4096,
+        maxSpawnsPerFrame: phone ? 256 : 512,
+        colorFormat: gpu.sceneFormat,
+        reactiveTarget: true,
+      }))
+      .then(
+        (p) => { if (destroyed) { p.destroy(); return } ctrl.roosterParticles = p },
+        (e: unknown) => { console.warn('roosterParticles lazy init failed:', e) },
+      )
+      .finally(() => { roosterParticlesOpening = null }))
   }
 
   const ensureSkyLut = (): Promise<void> => {
@@ -1462,6 +1515,9 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
     windField: null,
     clothBanners: null,
     ambientAir: initAmbientAir,
+    drivingVfx: null,
+    racingRibbon: null,
+    roosterParticles: null,
     planet: initPlanet,
     skyEggs: null,
     heroRenderer: undefined,
@@ -1551,6 +1607,9 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
     ensureWindField,
     ensureClothBanners,
     ensureAmbientAir,
+    ensureDrivingVfx,
+    ensureRacingRibbon,
+    ensureRoosterParticles,
     ensureSkyLut,
     ensureClusterLights,
     ensureTaa,
@@ -1619,6 +1678,9 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
       safe(() => ctrl.windField?.destroy()); ctrl.windField = null
       safe(() => ctrl.clothBanners?.destroy()); ctrl.clothBanners = null
       safe(() => ctrl.ambientAir?.destroy()); ctrl.ambientAir = null
+      safe(() => ctrl.drivingVfx?.destroy()); ctrl.drivingVfx = null
+      safe(() => ctrl.racingRibbon?.destroy()); ctrl.racingRibbon = null
+      safe(() => ctrl.roosterParticles?.destroy()); ctrl.roosterParticles = null
       safe(() => ctrl.planet?.destroy?.()); ctrl.planet = null
       safe(() => ctrl.skyEggs?.destroy?.()); ctrl.skyEggs = null
       safe(() => ctrl.heroRenderer?.destroy()); ctrl.heroRenderer = undefined

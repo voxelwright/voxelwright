@@ -13,7 +13,7 @@ import { legends } from "../typeface.ts"
 import { loaderChoice } from "../loaders/choice.ts"
 import { actions, formatKeyCode, type ActionGroup, type ActionId } from "../actions.ts"
 import { bindApertureScrollbar, bindBankCues, bindDrivingHudPrefs, bindHardwareBuild, craftHeaderMarkup, createTabRail, drivingHudMarkup, faderFraction, faderMarkup, faderMarks, FINISH_ROUTE, finishTilesMarkup, isStudioShortcut, KBD_HINTS_MARKUP, limitFieldCh, navigateSettings, onSettingsNavigator, pctText, savedEnclosure, SETTINGS_CRAFT_CSS, SETTINGS_TABS, SLIDE_TOGGLE, STUDIO_ROUTE, studioReachable, tabKeyMarkup, UI_SCALE_MARKS, UI_SCALE_MAX, UI_SCALE_MIN, type SettingsTabId } from "../settings-console.ts"
-import { applyHudEnclosure, applyUiAccess, hudZoom, loadExperimentalDriverCam, loadExperimentalTools, loadShooterPrefs, loadShowSpeedo, loadSpeedUnit, loadUiAccess, saveExperimentalDriverCam, saveExperimentalTools, saveShooterPrefs, saveUiAccess, type ColorVisionMode, type ShooterPrefs, type UiAccessPrefs } from "../hud-shell.ts"
+import { applyHudEnclosure, applyUiAccess, hudZoom, loadExperimentalDriverCam, loadExperimentalTools, loadShooterPrefs, loadShowSpeedo, loadSpeedUnit, loadUiAccess, motionBlurLevelOf, motionBlurStrengthFor, saveExperimentalDriverCam, saveExperimentalTools, saveShooterPrefs, saveUiAccess, type ColorVisionMode, type ShooterPrefs, type SpeedOpticsLevel, type UiAccessPrefs } from "../hud-shell.ts"
 import { save } from "../save.ts"
 import { loadAudioPrefs, saveAudioPrefs, sanitizeAudioPrefs, type AudioPrefs, type AudioPrefsPatch } from "../sound/audio-prefs.ts"
 import { cue as kitCue, sound as kitSound, volume as soundVolume } from "../../kit/src/core/sound.js"
@@ -271,6 +271,18 @@ export function realmControls(page: RealmPage) {
                 <div class="esc-field-hdr"><h2>Color vision assist</h2></div>
                 <div class="vx-toggle-group vision-bank" role="radiogroup" aria-label="Color vision assist">
                   ${VISION_OPTIONS.map((v) => `<label title="${v.label}"><input type="radio" name="realm-vision" value="${v.id}"${v.id === uiAccess.vision ? ' checked' : ''}>${v.shortLabel}</label>`).join('')}
+                </div>
+              </div>
+
+              <div class="esc-field">
+                <div class="esc-field-hdr"><h2>Speed optics comfort</h2></div>
+                ${page.graphics?.motionBlur ? `<div class="esc-field-hdr"><h3>Motion blur</h3></div>
+                <div class="vx-toggle-group blur-comfort-bank" role="radiogroup" aria-label="Motion blur comfort level">
+                  ${(['off', 'low', 'high'] as const).map((lvl) => `<label title="Motion blur: ${lvl}"><input type="radio" name="realm-blur-comfort" value="${lvl}"${lvl === motionBlurLevelOf(page.graphics?.motionBlur?.get() ?? 0) ? ' checked' : ''}>${lvl === 'off' ? 'Off' : lvl === 'low' ? 'Low' : 'High'}</label>`).join('')}
+                </div>` : ''}
+                <div class="esc-field-hdr"><h3>Boost chromatic fringe</h3></div>
+                <div class="vx-toggle-group chromatic-bank" role="radiogroup" aria-label="Boost peripheral chromatic fringe">
+                  ${(['off', 'low', 'high'] as const).map((lvl) => `<label title="Boost peripheral chromatic fringe: ${lvl}"><input type="radio" name="realm-chromatic" value="${lvl}"${lvl === uiAccess.speedChromatic ? ' checked' : ''}>${lvl === 'off' ? 'Off' : lvl === 'low' ? 'Low' : 'High'}</label>`).join('')}
                 </div>
               </div>
 
@@ -974,6 +986,22 @@ export function realmControls(page: RealmPage) {
       if (el.checked) updateAccess({ vision: el.value as ColorVisionMode })
     })
   }
+  const chromaticKeys = [...root.querySelectorAll<HTMLInputElement>('input[name=realm-chromatic]')]
+  for (const el of chromaticKeys) {
+    el.addEventListener('change', () => {
+      if (el.checked) updateAccess({ speedChromatic: el.value as SpeedOpticsLevel })
+    })
+  }
+  const blurComfortKeys = [...root.querySelectorAll<HTMLInputElement>('input[name=realm-blur-comfort]')]
+  for (const el of blurComfortKeys) {
+    el.addEventListener('change', () => {
+      if (!el.checked) return
+      const v = motionBlurStrengthFor(el.value as SpeedOpticsLevel)
+      page.graphics?.motionBlur?.set(v)
+      showBlur(v)
+      syncRes()
+    })
+  }
   accCaptions.addEventListener('change', () => updateAccess({ captions: accCaptions.checked }))
   accMotion.addEventListener('change', () => updateAccess({ reducedMotion: accMotion.checked }))
   accSolid.addEventListener('change', () => updateAccess({ reducedTransparency: accSolid.checked }))
@@ -1168,6 +1196,8 @@ export function realmControls(page: RealmPage) {
     if (blurIn && !blurIn.matches(':active') && blurIn.value !== at) blurIn.value = at
     if (blurOut) blurOut.value = at === '0' ? 'Off' : `${at}%`
     syncSliderVisual(blurIn)
+    const lvl = motionBlurLevelOf(strength)
+    for (const el of blurComfortKeys) el.checked = el.value === lvl
   }
   blurIn?.addEventListener('input', () => {
     const v = Number(blurIn.value) / 100

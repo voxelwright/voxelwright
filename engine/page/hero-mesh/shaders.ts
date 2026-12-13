@@ -614,8 +614,10 @@ fn charAt(p: vec3f) -> f32 {
   return smoothstep(0.20, 0.85, h * obj.state.z * knobs.fx1.x);
 }
 fn motion(in: SurfaceVertex) -> vec2f {
-  if (min(in.previous.w, in.current.w) <= 0.0001) { return vec2f(2); }
-  return (in.previous.xy / in.previous.w - in.current.xy / in.current.w) * vec2f(0.5, -0.5);
+  if (min(in.previous.w, in.current.w) <= 0.001) { return vec2f(2.0, 2.0); }
+  let v = (in.previous.xy / in.previous.w - in.current.xy / in.current.w) * vec2f(0.5, -0.5);
+  let ok = abs(v.x) < 1.45 && abs(v.y) < 1.45;
+  return select(vec2f(2.0, 2.0), v, ok);
 }
 
 fn aaEdge(d: f32, footprint: f32) -> f32 {

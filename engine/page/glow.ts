@@ -23,6 +23,7 @@ import {
   MOTION_UNIFORM_BYTES,
   MOTION_UNIFORM_FLOATS,
   packLookUniforms,
+  packMotionUniforms,
   type GlowLookInput,
 } from './looks.ts'
 import {
@@ -32,8 +33,16 @@ import {
   type CombatOpticsPass,
   type CombatOpticsStats,
 } from './combat-optics.ts'
-export type { DofSettings, GlowLookInput, LookBuffers, LookThemeId, LookThemeSpec } from './looks.ts'
+import {
+  createDrivingOptics,
+  isDrivingOpticsActive,
+  type DrivingOpticsInput,
+  type DrivingOpticsPass,
+  type DrivingOpticsStats,
+} from './driving-optics.ts'
+export type { DofSettings, GlowLookInput, HeroChassisMask, LookBuffers, LookThemeId, LookThemeSpec } from './looks.ts'
 export type { CombatOpticsInput, CombatOpticsStats } from './combat-optics.ts'
+export type { DrivingOpticsInput, DrivingOpticsStats } from './driving-optics.ts'
 
 const query = typeof location === 'undefined' ? null : new URLSearchParams(location.search)
 const tonemap = query?.get('tonemap')
@@ -1719,6 +1728,8 @@ type GlowDraw = (
   combatOptics?: CombatOpticsInput | null,
   /** Active depth extent while looking out from under cover in rain. */
   shelteredSize?: readonly [number, number],
+  /** Optional high-speed driving & street-racing optics (anamorphic night/wet flares + boost chromatic fringe, #1567). */
+  drivingOptics?: DrivingOpticsInput | null,
 ) => void
 /** The last pass, plus async pre-warm hooks for spells (`warmFx`) and stylised looks/motion-blur/DoF (`warmLook`). */
 export type GlowPass = GlowDraw & {
@@ -1737,6 +1748,8 @@ export type GlowPass = GlowDraw & {
   exposure(): number
   /** Stats from the lazy Render Graph combat optics pass (`null` until first active combat optics frame, #1566). */
   combatOpticsStats(): CombatOpticsStats | null
+  /** Stats from the lazy Render Graph driving optics pass (`null` until first active driving optics frame, #1567). */
+  drivingOpticsStats(): DrivingOpticsStats | null
   destroy(): void
 }
 
@@ -2621,13 +2634,14 @@ export async function glow(gpu: Gpu, opts?: { readonly autoExposure?: boolean })
   let exposureScale = 1.0
   let lastExposure = DAY_EXPOSURE
   let combatOpticsPass: CombatOpticsPass | null = null
+  let drivingOpticsPass: DrivingOpticsPass | null = null
   const setExposureScale = (scale: number) => {
     exposureScale = Number.isFinite(scale) ? Math.max(0.05, Math.min(8.0, scale)) : 1.0
   }
 
   const draw: GlowDraw = (
     encoder, from, to, rain = 0, time = 0, grade = [1.25, 0.35], night = 0, tint = [1, 1, 1],
-    drive = 0, drift = 0, fx = null, depth = null, portal = null, look = null, skyDay = 1 - night, gameRate = 1, lowSun = 0, rcas = 0, scope, combatOptics = null, shelteredSize,
+    drive = 0, drift = 0, fx = null, depth = null, portal = null, look = null, skyDay = 1 - night, gameRate = 1, lowSun = 0, rcas = 0, scope, combatOptics = null, shelteredSize, drivingOptics = null,
   ) => {
     const scopeSize = scope === 'warm' ? undefined : scope
     const depthSize = scopeSize ?? shelteredSize
@@ -2658,10 +2672,13 @@ export async function glow(gpu: Gpu, opts?: { readonly autoExposure?: boolean })
         const mStrength = Math.max(0, Math.min(1, look?.motionBlur ?? 0))
         const mMaxPx = Math.max(4, Math.min(48, look?.motionBlurMaxPx ?? 24))
         const workAlloc = workSrc.allocSize ?? workSrc.size
-        motionScratch[0] = srcW; motionScratch[1] = srcH; motionScratch[2] = auxW; motionScratch[3] = auxH
-        motionScratch[4] = activeTileW; motionScratch[5] = activeTileH; motionScratch[6] = mStrength; motionScratch[7] = mMaxPx
-        motionScratch[8] = srcW / workAlloc[0]; motionScratch[9] = srcH / workAlloc[1]; motionScratch[10] = 1 / srcW; motionScratch[11] = 1 / srcH
-        motionScratch[12] = 6.0; motionScratch[13] = time; motionScratch[14] = 0; motionScratch[15] = 0
+        packMotionUniforms(
+          motionScratch,
+          srcW, srcH, auxW, auxH,
+          activeTileW, activeTileH, mStrength, mMaxPx,
+          srcW / workAlloc[0], srcH / workAlloc[1], time,
+          look?.view, look?.aspect ?? (srcW / Math.max(1, srcH)), look?.heroMask,
+        )
         device.queue.writeBuffer(ls.motionUbo, 0, motionScratch)
 
         if (
@@ -2825,6 +2842,14 @@ export async function glow(gpu: Gpu, opts?: { readonly autoExposure?: boolean })
       workSrc = combatOpticsPass.apply(encoder, workSrc, combatOptics, exposure)
     } else if (combatOpticsPass) {
       combatOpticsPass.apply(encoder, workSrc, null, exposure)
+    }
+
+    // Optional high-speed driving & street-racing optics Render Graph pass (0 passes / 0 ms when idle, #1567).
+    if (isDrivingOpticsActive(drivingOptics)) {
+      drivingOpticsPass ??= createDrivingOptics(device)
+      workSrc = drivingOpticsPass.apply(encoder, workSrc, drivingOptics, exposure)
+    } else if (drivingOpticsPass) {
+      drivingOpticsPass.apply(encoder, workSrc, null, exposure)
     }
 
     const { k, binds, spdBaseBg } = keep(workSrc)
@@ -3148,6 +3173,10 @@ export async function glow(gpu: Gpu, opts?: { readonly autoExposure?: boolean })
       combatOpticsPass.destroy()
       combatOpticsPass = null
     }
+    if (drivingOpticsPass) {
+      drivingOpticsPass.destroy()
+      drivingOpticsPass = null
+    }
     if (lookState) {
       lookState.lookUbo.destroy()
       lookState.brightAuxUbo.destroy()
@@ -3181,6 +3210,7 @@ export async function glow(gpu: Gpu, opts?: { readonly autoExposure?: boolean })
     bloomPyramidTexture: () => kept?.pyrTex ?? null,
     exposure: () => lastExposure,
     combatOpticsStats: () => combatOpticsPass?.stats() ?? null,
+    drivingOpticsStats: () => drivingOpticsPass?.stats() ?? null,
     destroy,
   })
 }

@@ -50,11 +50,21 @@ fn findProbeSlot(fragPos: vec2f) -> i32 {
 `
 
 export const NIGHT_SURFACE_WGSL = /* wgsl */ `
+// Stretched dual-lobe specular light ribbons across wet asphalt (#1567, shared across march, ReSTIR, and lights):
+// combines a narrow view-aligned wet-film mirror ribbon with a wider damp-asphalt sheen bed.
+// Strictly 0 on dry roads (wet == 0) and scales super-linearly from damp to soaked so daylight & dry roads stay untouched.
 fn wetLightSheen(back: vec3f, side: vec2f, L: vec3f, ndh: f32, wet: f32) -> f32 {
   let off = back - L;
   let across = dot(off.xz, side);
-  let streak = exp(-across * across * 420.0 - max(dot(off, off) - across * across, 0.0) * mix(6.5, 2.6, wet));
-  return (pow(ndh, 24.0) * 0.22 + streak * (0.52 + 0.55 * wet)) * wet * 0.65;
+  let across2 = across * across;
+  let along2 = max(dot(off, off) - across2, 0.0);
+  // 1. Tight high-energy wet-film specular ribbon stretching down the road toward the eye.
+  let coreRibbon = exp(-across2 * mix(560.0, 760.0, wet) - along2 * mix(5.2, 1.35, wet));
+  // 2. Broader damp-asphalt sheen halo wrapping around the ribbon so it reads as wet road film.
+  let wideSheen = exp(-across2 * 185.0 - along2 * mix(9.2, 3.8, wet));
+  let wetCurve = wet * (0.42 + 0.58 * wet);
+  let lobe = pow(ndh, 24.0) * 0.20 + wideSheen * (0.34 + 0.36 * wet) + coreRibbon * (0.58 + 0.78 * wet);
+  return lobe * wetCurve * 0.72;
 }
 fn retroReturn(L: vec3f, rd: vec3f, n: vec3f) -> f32 {
   let facing = dot(n, L);

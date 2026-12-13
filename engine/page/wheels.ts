@@ -518,14 +518,16 @@ struct WheelVelOut { @location(0) colour: vec4f, @location(1) velocity: vec2f }
 @fragment fn fs_vel(in: Out) -> WheelVelOut {
   let col = evalFs(in);
   if (u.hasPrevCam < 0.5) { return WheelVelOut(col, vec2f(0.0)); }
-  if (in.hasPrev < 0.5 || in.curClip.w <= 1e-4 || in.prevClip.w <= 1e-4) {
+  if (in.hasPrev < 0.5 || in.curClip.w <= 1e-3 || in.prevClip.w <= 1e-3) {
     return WheelVelOut(col, vec2f(2.0, 2.0));
   }
   let curNdc = in.curClip.xy / in.curClip.w;
   let prevNdc = in.prevClip.xy / in.prevClip.w;
   let curUV = vec2f(curNdc.x * 0.5 + 0.5, 0.5 - curNdc.y * 0.5);
   let prevUV = vec2f(prevNdc.x * 0.5 + 0.5, 0.5 - prevNdc.y * 0.5);
-  return WheelVelOut(col, prevUV - curUV);
+  let v = prevUV - curUV;
+  let ok = abs(v.x) < 1.45 && abs(v.y) < 1.45;
+  return WheelVelOut(col, select(vec2f(2.0, 2.0), v, ok));
 }
 `
 

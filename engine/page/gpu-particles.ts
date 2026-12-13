@@ -23,6 +23,7 @@
 //        `bucketIndirectBuffer` counts with zero CPU culling overhead.
 
 import { DEPTH, FAR, NEAR, shader } from '../probe/gpu.ts'
+import { REACTIVE_FORMAT } from './taa.ts'
 
 // ── Shared Types & Constants ────────────────────────────────────────────────
 
@@ -190,6 +191,8 @@ export interface GpuParticlesOptions {
   colorFormat?: GPUTextureFormat
   /** Optional depth attachment format if drawing inside a read-only depth pass; omit for manual soft-depth testing. */
   depthAttachmentFormat?: GPUTextureFormat
+  /** Also build a dual-target reactive pipeline writing `r8unorm` weights into `taa-reactive` for merged post-overlay passes (#1567). */
+  reactiveTarget?: boolean
   /** Force disabling WebGPU `subgroups` even when the device supports it (useful for A/B & fallback tests). */
   forceNoSubgroups?: boolean
 }
@@ -251,6 +254,8 @@ export interface GpuParticlesStepOptions {
 export interface GpuParticlesDrawOptions {
   /** Scene depth texture view (reversed-Z `depth32float`, `TEXTURE_BINDING`) for soft-particle depth fade and occlusion. */
   depth: GPUTextureView
+  /** True when the active render pass has a second `r8unorm` `taa-reactive` color attachment (#1567). */
+  withReactive?: boolean
 }
 
 export interface GpuParticles {
@@ -265,6 +270,8 @@ export interface GpuParticles {
   readonly indirectBuffer: GPUBuffer
   /** Number of spawns currently staged on CPU waiting for the next `step()`. */
   readonly pendingSpawns: number
+  /** True while any staged or live particles remain; false lets callers skip compute + draw at 0 ms (#1567). */
+  readonly active: boolean
   /** Stage one particle into the CPU->GPU ring staging buffer (zero GPU calls). */
   emit(opts: ParticleEmitOptions): boolean
   /** Zero-allocation primitive emit for tight spawn loops. */
@@ -277,6 +284,16 @@ export interface GpuParticles {
     heat: number, buoyancy: number, drag: number,
     kind: ParticleKind, alpha: number, restitution: number, seed: number,
   ): boolean
+  /** Emits velocity-scaled rain tire rooster-tail mist & stretched droplets behind a grounded tire (#1567). */
+  emitRoosterTail(
+    wheelPos: Vec3,
+    carVel: Vec3,
+    rightAxis: Vec3,
+    speedKmh: number,
+    rainWet: number,
+    night: number,
+    count?: number,
+  ): number
   /** Upload staged spawns, reset `indirectBuffer`, and encode compute spawn + step + frustum cull + compaction. */
   step(encoder: GPUCommandEncoder, options: GpuParticlesStepOptions): void
   /** Encode `pass.drawIndirect(indirectBuffer, 0)` with soft-particle depth fade and linear HDR shading. */
@@ -457,10 +474,11 @@ fn cs_spawn_and_step(
         //   1 = fire  (strong thermal rise + turbulence, cools over life)
         //   2 = crumb (full gravity + ground/screen bounce)
         //   3 = ember (gravity + updraft buoyancy + turbulence + bounce)
+        let isSpray = heat < -0.01;
         let slow = max(0.0, 1.0 - drag * dt);
         vel *= slow;
 
-        let gravScale = select(select(0.0, 0.35, kind == 3u), 1.0, kind == 2u);
+        let gravScale = select(select(select(0.0, 0.35, kind == 3u), 0.55, isSpray), 1.0, kind == 2u);
         vel.y += (gravity * gravScale + buoyancy) * dt;
 
         if (kind != 2u) {
@@ -476,7 +494,8 @@ fn cs_spawn_and_step(
 
         // Size & heat evolution.
         if (kind == 0u || kind == 1u) {
-          size = max(0.05, size + u.renderParams.y * dt);
+          let growMul = select(1.0, 2.2, isSpray);
+          size = max(0.05, size + u.renderParams.y * growMul * dt);
         }
         if (heat > 0.0) {
           let coolRate = select(1.4, 0.85, kind == 3u);
@@ -610,7 +629,24 @@ fn vs(
   let shrink = select(1.0, clamp((1.0 - ageFrac) * 4.0, 0.0, 1.0), kind == 2u);
   let effSize = size * shrink;
 
-  let world = centerWorld + (u.rightAspect.xyz * corner.x + u.upTanHalf.xyz * corner.y) * effSize;
+  // Velocity-stretched rain tire rooster-tail plumes (encoded via negative heat = -stretchFactor, #1567).
+  var world = centerWorld + (u.rightAspect.xyz * corner.x + u.upTanHalf.xyz * corner.y) * effSize;
+  if (p.props.x < -0.01) {
+    let stretch = clamp(-p.props.x, 0.25, 3.8);
+    let vel = p.velLife.xyz;
+    let vRight = dot(vel, u.rightAspect.xyz);
+    let vUp = dot(vel, u.upTanHalf.xyz);
+    let projLen = length(vec2f(vRight, vUp));
+    if (projLen > 0.5) {
+      let axis2 = vec2f(vRight, vUp) / projLen;
+      let perp2 = vec2f(-axis2.y, axis2.x);
+      let alongAxis = u.rightAspect.xyz * axis2.x + u.upTanHalf.xyz * axis2.y;
+      let acrossAxis = u.rightAspect.xyz * perp2.x + u.upTanHalf.xyz * perp2.y;
+      let longExt = effSize * (1.0 + stretch * (1.0 - ageFrac * 0.55));
+      let shortExt = effSize * (0.62 + ageFrac * 0.55);
+      world = centerWorld + alongAxis * (corner.x * longExt) + acrossAxis * (corner.y * shortExt);
+    }
+  }
   let d = dot(world, u.forwardNear.xyz);
   let clipZ = clipNear;
 
@@ -642,8 +678,7 @@ fn softCloud(p: vec2f, seed: u32) -> f32 {
   return mix(a, b, e.y);
 }
 
-@fragment
-fn fs(in: VOut) -> @location(0) vec4f {
+fn evalParticleFs(in: VOut) -> vec4f {
   let r = length(in.uv);
   let kind = u32(in.info.z + 0.5);
   if (kind != 2u && r >= 1.0) { discard; }
@@ -658,13 +693,30 @@ fn fs(in: VOut) -> @location(0) vec4f {
   let softFade = smoothstep(0.0, max(u.renderParams.x, 1e-4), depthDelta);
   if (softFade <= 0.001) { discard; }
 
-  let heat = max(in.info.x, 0.0);
+  let rawHeat = in.info.x;
+  let isSpray = rawHeat < -0.01;
+  let heat = max(rawHeat, 0.0);
   let ageFrac = in.info.y;
   let seed = u32(in.info.w + 0.5);
   let lifeFade = smoothstep(0.0, 0.08, ageFrac) * (1.0 - smoothstep(0.65, 1.0, ageFrac));
   // Ensure fresh frames (ageFrac == 0 on spawn frame) stay visible immediately.
   let envFade = max(lifeFade, 1.0 - smoothstep(0.0, 0.12, ageFrac));
   let fade = envFade * (1.0 - smoothstep(0.70, 1.0, ageFrac));
+
+  // Velocity-scaled rain tire rooster-tail mist & spray streaks (#1567).
+  if (isSpray) {
+    let drift = vec2f(f32(seed & 15u), ageFrac * 3.4 + f32((seed >> 4u) & 15u));
+    let wisp = softCloud(in.uv * vec2f(1.8, 3.6) + drift, seed) * 0.65 + softCloud(in.uv * vec2f(4.2, 7.2) + drift * 1.4, seed + 19u) * 0.35;
+    let streakCore = exp(-in.uv.y * in.uv.y * 3.2 - in.uv.x * in.uv.x * 1.35);
+    let mist = clamp(streakCore * (0.48 + 0.72 * wisp) * (1.0 - r * r), 0.0, 1.0);
+    if (mist <= 0.004) { discard; }
+    let day = u.sunDay.w;
+    let dayMist = mix(vec3f(0.58, 0.66, 0.76), vec3f(0.92, 0.96, 1.0), 0.5 + 0.5 * in.uv.y);
+    // At night, rooster-tail plumes catch the car's red taillights & nearby streetlamp glow encoded in in.color.rgb.
+    let litSpray = mix(in.color.rgb * 1.15, in.color.rgb * dayMist, day);
+    let sprayAlpha = clamp(in.color.a * mist * fade * softFade, 0.0, 0.82);
+    return vec4f(litSpray * sprayAlpha, sprayAlpha);
+  }
 
   // Solid debris crumb archetype (kind == 2).
   if (kind == 2u) {
@@ -711,6 +763,23 @@ fn fs(in: VOut) -> @location(0) vec4f {
   let cover = in.color.a * shape * fade * (1.0 - 0.85 * smoothstep(0.08, 0.65, heat)) * softFade;
   let outRgb = smokeRgb * cover + emissiveRgb * softFade;
   return vec4f(outRgb, cover);
+}
+
+@fragment
+fn fs(in: VOut) -> @location(0) vec4f {
+  return evalParticleFs(in);
+}
+
+struct ReactiveOut {
+  @location(0) color: vec4f,
+  @location(1) reactive: f32,
+}
+
+@fragment
+fn fs_reactive(in: VOut) -> ReactiveOut {
+  let c = evalParticleFs(in);
+  let react = clamp(c.a * 1.15, 0.0, 0.92);
+  return ReactiveOut(c, react);
 }
 `
 
@@ -762,7 +831,8 @@ export async function createGpuParticles(
   })
 
   const blend: GPUBlendComponent = { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' }
-  const [spawnPipe, stepPipe, renderPipe] = await Promise.all([
+  const maxBlend: GPUBlendComponent = { srcFactor: 'one', dstFactor: 'one', operation: 'max' }
+  const [spawnPipe, stepPipe, renderPipe, renderReactivePipe] = await Promise.all([
     device.createComputePipelineAsync({
       label: 'gpu-particles-spawn',
       layout: computeLayout,
@@ -787,6 +857,25 @@ export async function createGpuParticles(
         ? { depthStencil: { format: options.depthAttachmentFormat, depthWriteEnabled: false, depthCompare: 'greater' } }
         : {}),
     }),
+    options.reactiveTarget
+      ? device.createRenderPipelineAsync({
+        label: 'gpu-particles-render-reactive',
+        layout: renderLayout,
+        vertex: { module: renderMod, entryPoint: 'vs' },
+        fragment: {
+          module: renderMod,
+          entryPoint: 'fs_reactive',
+          targets: [
+            { format: colorFormat, blend: { color: blend, alpha: blend } },
+            { format: REACTIVE_FORMAT, blend: { color: maxBlend, alpha: maxBlend } },
+          ],
+        },
+        primitive: { topology: 'triangle-list', cullMode: 'none' },
+        ...(options.depthAttachmentFormat
+          ? { depthStencil: { format: options.depthAttachmentFormat, depthWriteEnabled: false, depthCompare: 'greater' } }
+          : {}),
+      })
+      : Promise.resolve(null),
   ])
 
   // Persistent GPU buffers (zero per-frame allocations).
@@ -847,6 +936,8 @@ export async function createGpuParticles(
 
   let pendingSpawns = 0
   let simTime = 0
+  let liveUntil = 0
+  let spraySeed = 17
   let cachedComputeDepth: GPUTextureView | null = null
   let cachedComputeBG: GPUBindGroup | null = null
   let cachedRenderDepth: GPUTextureView | null = null
@@ -915,7 +1006,54 @@ export async function createGpuParticles(
     spawnStagingF32[o + 14] = drag
     spawnStagingF32[o + 15] = packParticleMetaW(kind, alpha, restitution, seed)
     pendingSpawns++
+    if (simTime + life > liveUntil) liveUntil = simTime + life
     return true
+  }
+
+  function emitRoosterTail(
+    wheelPos: Vec3,
+    carVel: Vec3,
+    rightAxis: Vec3,
+    speedKmh: number,
+    rainWet: number,
+    night: number,
+    count = 3,
+  ): number {
+    const wet = Math.max(0, Math.min(1, rainWet))
+    if (wet <= 0.05 || speedKmh < 28) return 0
+    const spdNorm = Math.max(0, Math.min(1, (speedKmh - 28) / 192))
+    const stretch = 0.55 + spdNorm * 2.65
+    const n = Math.max(1, Math.min(12, Math.round(count * (0.45 + 0.95 * spdNorm) * (0.55 + 0.45 * wet))))
+    const spdLen = Math.hypot(carVel[0], carVel[2])
+    const bx = spdLen > 1e-3 ? -carVel[0] / spdLen : 0
+    const bz = spdLen > 1e-3 ? -carVel[2] / spdLen : 1
+    // Day: bright cool misty spray; Night: wet mist tinted with subtle red taillight & warm streetlight bounce.
+    const r = 0.72 + night * 0.24
+    const g = 0.78 - night * 0.26
+    const b = 0.86 - night * 0.34
+    let emitted = 0
+    for (let k = 0; k < n; k++) {
+      spraySeed = (spraySeed * 1664525 + 1013904223) >>> 0
+      const j0 = ((spraySeed & 0xff) / 255) - 0.5
+      const j1 = (((spraySeed >>> 8) & 0xff) / 255)
+      const j2 = (((spraySeed >>> 16) & 0xff) / 255) - 0.5
+      const ejectBack = (24 + spdNorm * 92) * (0.72 + j1 * 0.56)
+      const ejectUp = (14 + spdNorm * 58) * (0.55 + j1 * 0.75)
+      const ejectSide = j0 * (10 + spdNorm * 26)
+      const px = wheelPos[0] + bx * (1.2 + j1 * 2.6) + rightAxis[0] * (j2 * 1.4)
+      const py = wheelPos[1] + 0.6 + j1 * 1.5
+      const pz = wheelPos[2] + bz * (1.2 + j1 * 2.6) + rightAxis[2] * (j2 * 1.4)
+      const vx = carVel[0] * 0.35 + bx * ejectBack + rightAxis[0] * ejectSide
+      const vy = ejectUp
+      const vz = carVel[2] * 0.35 + bz * ejectBack + rightAxis[2] * ejectSide
+      const life = 0.26 + spdNorm * 0.30 + j1 * 0.12
+      const size = 1.05 + spdNorm * 1.45 + j1 * 0.65
+      const alpha = (0.11 + 0.18 * spdNorm) * (0.45 + 0.55 * wet)
+      if (emitRaw(px, py, pz, vx, vy, vz, life, r, g, b, size, -stretch, 2.5, 2.4, PARTICLE_SMOKE, alpha, 0.1, spraySeed & 255)) {
+        emitted++
+      }
+    }
+    return emitted
   }
 
   function emit(opts: ParticleEmitOptions): boolean {
@@ -1006,13 +1144,14 @@ export async function createGpuParticles(
 
   function draw(renderPass: GPURenderPassEncoder, opts: GpuParticlesDrawOptions): void {
     const bg = getRenderBG(opts.depth)
-    renderPass.setPipeline(renderPipe)
+    renderPass.setPipeline(opts.withReactive && renderReactivePipe ? renderReactivePipe : renderPipe)
     renderPass.setBindGroup(0, bg)
     renderPass.drawIndirect(indirectBuffer, 0)
   }
 
   function clear(encoder: GPUCommandEncoder): void {
     pendingSpawns = 0
+    liveUntil = 0
     encoder.clearBuffer(particleBuffer, 0, capacity * PARTICLE_STRIDE_BYTES)
     encoder.clearBuffer(simStateBuffer, 0, 16)
     encoder.copyBufferToBuffer(indirectResetBuffer, 0, indirectBuffer, 0, DRAW_INDIRECT_BYTES)
@@ -1041,8 +1180,10 @@ export async function createGpuParticles(
     visibleIndicesBuffer,
     indirectBuffer,
     get pendingSpawns() { return pendingSpawns },
+    get active() { return pendingSpawns > 0 || liveUntil > simTime },
     emit,
     emitRaw,
+    emitRoosterTail,
     step,
     draw,
     clear,
