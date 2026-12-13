@@ -33,6 +33,9 @@ Canonical product spec and launch bar for **Public Release 1** (single-player Sa
       - **Desktop:** `<= 65 MB` wire, `<= 110` HTTP requests.
       - **Warm repeat drive** (OPFS + HTTP cache): `0` network requests.
     - **Network priority:** `bay` L0/L1 near-field terrain/collision always takes fetch priority (`priority: 'high'`) over `far/1`/`far/2` (`priority: 'low'`, throttled to max 1–2 concurrent when `bay` L0/L1 fetches are active) so cellular links never starve near-field visuals/collision.
+  - **Cross-Release Content-Addressed `sha256` Delta Caching & Optional Offline Pre-Download (#1618, #1623, owner 2026-12-13, Stream R3/R5):**
+    - **Content-addressed OPFS keying (#1618):** Key OPFS entries by `(sha256, cookFormatVersion)` (cooked `BAYC` LRU) and `sha256` (compressed `.br` blobs/packs) — never by release hash or URL — so new releases reuse unchanged tiles locally and download only the changed delta, lazily garbage-collecting orphaned hashes.
+    - **Optional per-Place & per-Circuit offline pre-download (#1623):** Offer an explicit per-Place *"Download [Place] for offline & zero-latency play"* action (for San Francisco and any future `PlaceManifest`) storing compressed `.br` blobs in the `sha256` OPFS store alongside `#1618`'s bounded cooked `BAYC` LRU (never uncompressed city payloads), requesting `navigator.storage.persist()` with an iOS Safari non-PWA Home Screen note. Automatically pre-download race-circuit corridors (~20–40 MB) before countdown for `0` network fetches across laps, and keep optional idle background trickle strictly Desktop/PWA/non-metered Wi-Fi only (respecting `saveData` and yielding to active gameplay `bay` L0/L1 fetches).
   - Cold-load download weight and throttled-network arrival remain reasonable with an honest progress indicator.
 
 ---
@@ -274,6 +277,10 @@ Keep these **out** of Milestone `Public Release 1`:
 ---
 
 ## Decision Log
+
+- **2026-12-13 (Owner, #1618, #1623) — Cross-Release Content-Addressed `sha256` Delta Cache & Optional Per-Place / Per-Circuit Offline Pre-Download:**
+  - **Cross-release delta caching (`#1618`):** Key OPFS entries by `(sha256, cookFormatVersion)` for cooked `BAYC` tiles and `sha256` for compressed `.br` blobs/packs (never by `/releases/<hash>/...` URLs), resolve tiles from OPFS by `sha256` before hitting the network on release bumps, and lazily prune orphaned hashes.
+  - **Per-Place & per-Circuit offline downloads (`#1623`):** Provide an explicit World Map / Settings download flow for any `PlaceManifest` (compressed `.br` blobs + bounded cooked `BAYC` LRU, size readout, pause/resume/cancel, cache clear, `navigator.storage.persist()`, iOS Safari Home Screen note), automatic pre-download of race-circuit corridors (~20–40 MB) for zero-fetch laps, cross-release delta sync, and optional non-metered idle background trickle that yields to gameplay `bay` L0/L1 fetches.
 
 - **2026-12-13 (Owner, #1616, #1617, #1618) — High-Speed Racing Traversal bar (60–180 mph / 27–80 m/s):**
   - **Next flagship mode:** High-speed city racing (60–180 mph / 27–80 m/s) in Voxels.World sets the streaming and LOD quality bar.
