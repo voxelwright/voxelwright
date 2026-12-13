@@ -345,7 +345,7 @@ test('car-ride collisions are buffered and capped so normal crashes never instan
 // A callback that drops the flag still type-checks, so read the wiring itself.
 test('every collision producer says whether the player was seated, and tier2 passes it on (#1280)', () => {
   const source = (file) => readFileSync(new URL(`../page/${file}`, import.meta.url), 'utf8')
-  const calls = [...source('street/traffic-system.ts').matchAll(/o\.onPlayerCollision\?\.\((.*)\)$/gm)].map((m) => m[1])
+  const calls = [...source('street/traffic-reactive.ts').matchAll(/o\.onPlayerCollision\?\.\((.*)\)$/gm)].map((m) => m[1])
   deepEqual(calls.map((args) => args.split(', ').at(-1)), ['true', 'true', 'false'])
   const wired = [...source('main/tier2.ts').matchAll(/on(?:Player)?Collision: (.*)$/gm)].map((m) => m[1])
   equal(wired.length, 2)

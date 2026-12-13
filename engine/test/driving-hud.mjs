@@ -565,7 +565,7 @@ check('an electric motor has no fuel cut: at the top of the dial its needle hold
   const before = counts.transform
   for (let i = 0; i < 60; i++) { clock += 1000 / 60; r.update(160, 1, 1, false, 1, false, 0, true) }
   assert.equal(counts.transform, before, 'a steady electric car at full revs writes no needle')
-  assert.match((read('page/living/readout.ts') + read('page/living/controller.ts')), /updateDriveHud\(kmh, gear, rpm, drifting, boostFuel, boosting, burnoutCharge, pt === 'electric'\)/)
+  assert.match((read('page/living/readout.ts') + read('page/living/frame.ts')), /updateDriveHud\(kmh, (?:ls\.)?gear, (?:ls\.)?rpm, drifting, boostFuel, boosting, burnoutCharge, pt === 'electric'\)/)
 })
 check('a new drive after a pause starts the needle at its revs, not swinging on from the last one (review of #1387)', () => {
   let clock = 0

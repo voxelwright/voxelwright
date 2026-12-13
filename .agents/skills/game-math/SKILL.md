@@ -50,8 +50,8 @@ Checked against the code at `f6c6b401` (2026-12-01). The code wins if it has mov
   Camera yaw and walk heading differ by a quarter turn; `yawQuat` turns the other way from both. Another form
   appears in `build-tools.ts` (`atan2(fx, fz)`).
 - **Quaternions** are `[x, y, z, w]`, Hamilton product (`joints/math.rs` `quat_mul`). Rotate-a-vector helpers are
-  written separately in at least nine files (`bodies/mod.rs` `turn`, `solver.rs`, `joints/math.rs`, `ragdoll.rs`,
-  `sports.rs`, `beams.rs`, `fire.rs`, `melee.rs`, `water.rs`), and vector helpers (`cross`, `dot`, `unit`, …) in
+  written separately in at least nine files (`bodies/mod.rs` `turn`, `solver.rs`, `joints/math.rs`, `ragdoll/math.rs`,
+  `sports.rs`, `beams.rs`, `fire.rs`, `melee/math.rs`, `water.rs`), and vector helpers (`cross`, `dot`, `unit`, …) in
   eleven.
 - **Matrices to the GPU.** `engine/probe/gpu.ts` `viewProjection`: 16 floats **column by column**, a
   right-handed view looking down −z, infinite reversed-Z clip depth **1 at near to 0 at infinity** (`NEAR = 1`, `depth32float`).

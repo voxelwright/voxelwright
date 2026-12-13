@@ -259,7 +259,7 @@ test('no mesh-car or CPU path falls back to legacy 6-dent deform.ts, and burned 
   for (const file of [
     'hero-mesh.ts', 'hero-mesh/format.ts', 'hero-mesh/occupancy.ts', 'hero-mesh/materials.ts', 'hero-mesh/shaders.ts', 'hero-mesh/carve.ts', 'hero-mesh/heat.ts', 'hero-mesh/renderer.ts',
     'oracle-glb.ts', 'husk-view.ts', 'husk-street.ts', 'pieces.ts', 'wheels.ts', 'puffs.ts',
-    'living.ts', 'living/types.ts', 'living/cabin.ts', 'living/readout.ts', 'living/car-preset.ts', 'living/controller.ts',
+    'living.ts', 'living/types.ts', 'living/cabin.ts', 'living/readout.ts', 'living/car-preset.ts', 'living/state.ts', 'living/controller.ts', 'living/skin.ts', 'living/damage.ts', 'living/heard.ts', 'living/frame.ts',
     'crash-field.ts',
   ]) {
     const src = readFileSync(new URL(file, pageDir), 'utf8')

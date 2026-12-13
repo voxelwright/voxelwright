@@ -1,0 +1,615 @@
+use super::*;
+    use std::f32::consts::{FRAC_1_SQRT_2, PI};
+    use std::time::Instant;
+
+    /// Flat solid floor at `y < 0` (top surface at `y = 0.0`).
+    fn flat_floor(c: [i32; 3]) -> bool {
+        c[1] < 0
+    }
+
+    /// Voxel staircase descending along `+Z`:
+    /// - Landing at `z <= 4`: top at `y = 20`
+    /// - 10 steps (`z = 5..35`, each tread 3 cells deep, drop 2 cells per step) down to `y = 0`
+    /// - Flat bottom floor for `z >= 35`: top at `y = 0`.
+    fn voxel_staircase(c: [i32; 3]) -> bool {
+        let [_, y, z] = c;
+        let top = if z <= 4 {
+            20
+        } else if z < 35 {
+            let step = (z - 5) / 3 + 1; // 1..=10
+            (20 - step * 2).max(0)
+        } else {
+            0
+        };
+        y < top
+    }
+
+    #[test]
+    fn skeleton_proportions_match_people_ts() {
+        let r = Ragdoll::standing([0.0, 0.0, 0.0], 0.0);
+        let (lo, hi) = r.aabb();
+        let height = hi[1] - lo[1];
+        assert!(lo[1].abs() < 0.05, "soles should sit at y=0, got {}", lo[1]);
+        assert!(
+            (17.0..=18.5).contains(&height),
+            "standing height should match people.ts (~17-18.1 cells), got {height}"
+        );
+        assert!(
+            r.max_joint_drift() < 1e-5,
+            "initial rest pose must have zero joint drift, got {}",
+            r.max_joint_drift()
+        );
+    }
+
+    #[test]
+    fn active_standing_stability_3s() {
+        let mut r = Ragdoll::standing([0.0, 0.0, 0.0], 0.0);
+        let dt = 1.0 / 120.0;
+        let mut max_drift = 0.0f32;
+
+        for _ in 0..(120 * 3) {
+            r.step(dt, flat_floor);
+            assert!(r.is_finite(), "ragdoll produced NaN/Inf during standing");
+            let drift = r.max_joint_drift();
+            max_drift = max_drift.max(drift);
+        }
+
+        assert!(
+            max_drift < 0.08,
+            "max joint drift over 3s standing exceeded 0.08 cells: {max_drift:.4}"
+        );
+        assert!(
+            r.pelvis_up_dot() > 0.96,
+            "pelvis should remain upright, up_dot={:.4}",
+            r.pelvis_up_dot()
+        );
+        assert!(
+            r.chest_up_dot() > 0.95,
+            "chest should remain upright, up_dot={:.4}",
+            r.chest_up_dot()
+        );
+        assert!(
+            (r.bones[BoneId::Pelvis.index()].pos[1] - STAND_PELVIS_COM_HEIGHT).abs() < 0.4,
+            "pelvis height drifted unexpectedly: y={:.3}",
+            r.bones[BoneId::Pelvis.index()].pos[1]
+        );
+    }
+
+    #[test]
+    fn hit_reaction_deflects_and_recovers_within_0_6s() {
+        let mut r = Ragdoll::standing([0.0, 0.0, 0.0], 0.0);
+        let dt = 1.0 / 120.0;
+
+        // Settle briefly in Locomotion.
+        for _ in 0..30 {
+            r.step(dt, flat_floor);
+        }
+        let head_x_before = r.bones[BoneId::Head.index()].pos[0];
+
+        // Side punch to the Head (+X lateral impulse, non-edged, below knockdown threshold).
+        let head_pos = r.bones[BoneId::Head.index()].pos;
+        let hit = r.apply_hit(BoneId::Head, head_pos, [180.0, 15.0, 0.0], 0.0, false);
+        assert!(hit.applied && !hit.severed);
+        assert_eq!(hit.mode, RagdollMode::HitReaction);
+        assert!(
+            r.bone_gain[BoneId::Head.index()] <= 0.35 && r.bone_gain[BoneId::Head.index()] >= 0.15,
+            "struck bone gain should drop to 0.15..0.35, got {}",
+            r.bone_gain[BoneId::Head.index()]
+        );
+
+        let mut max_head_dx = 0.0f32;
+        let mut max_chest_tilt = 0.0f32;
+        // Simulate 0.60 s (72 ticks at 120 Hz).
+        for _ in 0..72 {
+            r.step(dt, flat_floor);
+            assert!(r.is_finite());
+            let dx = (r.bones[BoneId::Head.index()].pos[0] - head_x_before).abs();
+            max_head_dx = max_head_dx.max(dx);
+            let tilt = 1.0 - r.chest_up_dot();
+            max_chest_tilt = max_chest_tilt.max(tilt);
+        }
+
+        assert!(
+            max_head_dx > 0.35,
+            "side punch should visibly deflect Head physically, max_head_dx={max_head_dx:.4}"
+        );
+        assert!(
+            max_chest_tilt > 0.005,
+            "upper body should deflect from side punch, max_chest_tilt={max_chest_tilt:.5}"
+        );
+        assert_eq!(
+            r.mode,
+            RagdollMode::Locomotion,
+            "ragdoll should return to Locomotion within 0.6s"
+        );
+        assert!(
+            r.pelvis_up_dot() > 0.94 && r.chest_up_dot() > 0.92,
+            "upper body should recover upright within 0.6s: pelvis_up={:.4}, chest_up={:.4}",
+            r.pelvis_up_dot(),
+            r.chest_up_dot()
+        );
+    }
+
+    #[test]
+    fn full_ragdoll_stair_tumble_respects_limits_and_settles() {
+        let mut r = Ragdoll::standing([0.0, 20.0, 3.0], 0.0);
+        let dt = 1.0 / 120.0;
+
+        // Heavy knockdown shove pushing ragdoll down the staircase (+Z).
+        let chest_pos = r.bones[BoneId::Chest.index()].pos;
+        let hit = r.apply_hit(BoneId::Chest, chest_pos, [25.0, 40.0, 720.0], 0.0, false);
+        assert!(hit.applied && !hit.severed);
+        assert_eq!(hit.mode, RagdollMode::FullRagdoll);
+        assert!(
+            (0.03..=0.08).contains(&r.bone_gain[BoneId::Chest.index()]),
+            "FullRagdoll should keep 0.03..0.08 muscular tone"
+        );
+
+        // Also impart forward momentum across the whole body so it tumbles all the way down.
+        for b in &mut r.bones {
+            b.vel[2] += 36.0;
+        }
+
+        let start_y = r.bones[BoneId::Pelvis.index()].pos[1];
+        let mut max_knee_violation = 0.0f32;
+        let mut max_elbow_violation = 0.0f32;
+
+        // Tumble for 5.0 seconds (600 ticks at 120 Hz).
+        for _ in 0..600 {
+            r.step(dt, voxel_staircase);
+            assert!(r.is_finite(), "ragdoll exploded/NaN during stair tumble");
+
+            for knee in [BoneId::ShinL, BoneId::ShinR] {
+                let a = r.hinge_angle(knee).unwrap();
+                let viol = (0.0 - a).max(a - 2.4).max(0.0);
+                max_knee_violation = max_knee_violation.max(viol);
+            }
+            for elbow in [BoneId::ForearmL, BoneId::ForearmR] {
+                let a = r.hinge_angle(elbow).unwrap();
+                let viol = (0.0 - a).max(a - 2.5).max(0.0);
+                max_elbow_violation = max_elbow_violation.max(viol);
+            }
+        }
+
+        let end_y = r.bones[BoneId::Pelvis.index()].pos[1];
+        let end_speed = v_len(r.bones[BoneId::Pelvis.index()].vel);
+        assert!(
+            end_y < start_y - 10.0,
+            "ragdoll should tumble down the staircase: start_y={start_y:.2}, end_y={end_y:.2}"
+        );
+        assert!(
+            end_y > -1.0,
+            "ragdoll should not tunnel through floor: end_y={end_y:.2}"
+        );
+        assert!(
+            max_knee_violation < 0.08,
+            "knees hyper-extended past [0, 2.4]: max_violation={max_knee_violation:.4} rad"
+        );
+        assert!(
+            max_elbow_violation < 0.08,
+            "elbows hyper-extended past [0, 2.5]: max_violation={max_elbow_violation:.4} rad"
+        );
+        assert!(
+            end_speed < 12.0,
+            "ragdoll should settle naturally at bottom of stairs, end_speed={end_speed:.2}"
+        );
+    }
+
+    #[test]
+    fn physical_get_up_from_prone_and_supine() {
+        let dt = 1.0 / 120.0;
+        for expected_orient in [GetUpOrientation::Supine, GetUpOrientation::Prone] {
+            let mut r = Ragdoll::standing([0.0, 0.0, 0.0], 0.0);
+            r.place_lying(0.0, expected_orient);
+
+            // Let ragdoll settle on the floor for 0.4 s in FullRagdoll.
+            for _ in 0..48 {
+                r.step(dt, flat_floor);
+            }
+            assert_eq!(
+                r.detect_get_up_orientation(),
+                expected_orient,
+                "failed to detect {expected_orient:?} from pelvis orientation"
+            );
+            assert!(
+                r.pelvis_up_dot().abs() < 0.4,
+                "ragdoll should be lying horizontally before GetUp, up_dot={:.3}",
+                r.pelvis_up_dot()
+            );
+
+            // Trigger GetUp and simulate 1.2 s (0.8 s blend + 0.4 s stabilization).
+            r.begin_get_up();
+            assert_eq!(r.mode, RagdollMode::GetUp);
+            assert_eq!(r.getup_orientation(), expected_orient);
+
+            for _ in 0..144 {
+                r.step(dt, flat_floor);
+                assert!(r.is_finite(), "NaN during GetUp from {expected_orient:?}");
+            }
+
+            assert_eq!(
+                r.mode,
+                RagdollMode::Locomotion,
+                "ragdoll should finish GetUp into Locomotion ({expected_orient:?})"
+            );
+            assert!(
+                r.pelvis_up_dot() > 0.92,
+                "pelvis should stand upright after GetUp ({expected_orient:?}): up_dot={:.4}",
+                r.pelvis_up_dot()
+            );
+            assert!(
+                r.bones[BoneId::Pelvis.index()].pos[1] > 7.5,
+                "pelvis should rise to standing height ({expected_orient:?}): y={:.3}",
+                r.bones[BoneId::Pelvis.index()].pos[1]
+            );
+        }
+    }
+
+    #[test]
+    fn joint_boundary_severing_conserves_momentum_and_spawns_detached_limb() {
+        let mut r = Ragdoll::standing([0.0, 0.0, 0.0], 0.0);
+        // Give the ragdoll an initial velocity to verify full momentum conservation.
+        for b in &mut r.bones {
+            b.vel = [4.0, 0.0, -3.0];
+        }
+        let p_before = r.linear_momentum();
+        let strike_pos = r.bones[BoneId::ForearmR.index()].pos;
+        let impulse = [42.0, 24.0, -18.0];
+
+        // Non-edged hit with same cut_energy must NOT sever.
+        let mut blunt_copy = r.clone();
+        let blunt = blunt_copy.apply_hit(BoneId::ForearmR, strike_pos, impulse, 140.0, false);
+        assert!(blunt.applied && !blunt.severed && blunt.detached.is_none());
+        assert_eq!(blunt_copy.missing_limbs, 0);
+
+        // High cut_energy sword/lightsaber strike to ForearmR severs right elbow.
+        let hit = r.apply_hit(BoneId::ForearmR, strike_pos, impulse, 140.0, true);
+        assert!(hit.applied && hit.severed, "edged strike above threshold must sever ForearmR");
+        assert!(r.is_missing(BoneId::ForearmR));
+        assert!(!r.is_missing(BoneId::UpperArmR));
+        assert_eq!(r.missing_limbs, BoneId::ForearmR.bit());
+
+        let mut limb = hit.detached.expect("severing must spawn DetachedLimb");
+        assert_eq!(limb.root_bone, BoneId::ForearmR);
+        assert_eq!(limb.bones.len(), 1);
+
+        // Verify exact linear momentum conservation: P_remaining + P_detached == P_before + impulse.
+        let p_after = v_add(r.linear_momentum(), limb.linear_momentum());
+        let p_expected = v_add(p_before, impulse);
+        let err = v_len(v_sub(p_after, p_expected));
+        assert!(
+            err < 1e-3,
+            "momentum not conserved across severing: got {p_after:?}, expected {p_expected:?}, err={err}"
+        );
+
+        // Step both remaining ragdoll and flying detached limb over 1.0 s cleanly.
+        let start_limb_pos = limb.bones[0].pos;
+        let dt = 1.0 / 120.0;
+        for _ in 0..120 {
+            r.step(dt, flat_floor);
+            limb.step(dt, flat_floor);
+            assert!(r.is_finite() && limb.is_finite());
+        }
+        let travel = v_len(v_sub(limb.bones[0].pos, start_limb_pos));
+        assert!(travel > 3.0, "detached forearm should fly independently, travel={travel:.2}");
+        assert!(limb.bones[0].pos[1] >= 0.0, "detached limb should collide with floor");
+
+        // Multi-bone subtree severing (UpperArmL -> [UpperArmL, ForearmL]).
+        let arm_hit = r.apply_hit(
+            BoneId::UpperArmL,
+            r.bones[BoneId::UpperArmL.index()].pos,
+            [-35.0, 15.0, 10.0],
+            160.0,
+            true,
+        );
+        let mut arm_chain = arm_hit.detached.expect("shoulder sever must spawn 2-bone chain");
+        assert_eq!(arm_chain.bones.len(), 2);
+        assert_eq!(arm_chain.joints.len(), 1);
+        assert!(r.is_missing(BoneId::UpperArmL) && r.is_missing(BoneId::ForearmL));
+        for _ in 0..60 {
+            arm_chain.step(dt, flat_floor);
+            assert!(arm_chain.is_finite());
+        }
+    }
+
+    #[test]
+    fn mid_limb_voxel_slice_diagonal_cut_produces_two_valid_halves() {
+        let mut r = Ragdoll::standing([0.0, 0.0, 0.0], 0.35);
+        r.bones[BoneId::UpperArmL.index()].vel = [5.0, -2.0, 3.0];
+        r.bones[BoneId::UpperArmL.index()].ang_vel = [1.0, 2.0, -1.5];
+
+        let arm_center = r.bones[BoneId::UpperArmL.index()].pos;
+        let diag_normal = v_unit_or([0.45, 0.75, -0.48], [0.0, 1.0, 0.0]);
+        let slice = r.slice_limb(BoneId::UpperArmL, arm_center, diag_normal);
+
+        assert!(slice.did_split, "diagonal cut through UpperArmL center must split into 2 halves");
+        assert!(slice.is_finite(), "MidLimbSlice produced NaN/Inf");
+        assert!(
+            slice.proximal.voxel_count > 10 && slice.distal.voxel_count > 10,
+            "both halves must be non-empty: prox={}, dist={}",
+            slice.proximal.voxel_count,
+            slice.distal.voxel_count
+        );
+        assert_eq!(slice.voxel_size, SLICE_PITCH_CELLS);
+        // Combined mass must match original bone mass.
+        let mass_err = (slice.proximal.mass + slice.distal.mass - r.bones[BoneId::UpperArmL.index()].mass).abs();
+        assert!(mass_err < 1e-4, "slice mass not conserved: err={mass_err}");
+        // Proximal and distal COMs should lie on opposite sides of the cut plane.
+        let d_prox = v_dot(v_sub(slice.proximal.world_com, arm_center), diag_normal);
+        let d_dist = v_dot(v_sub(slice.distal.world_com, arm_center), diag_normal);
+        assert!(
+            d_prox * d_dist < 0.0,
+            "proximal and distal COMs should lie on opposite sides of cut plane: {d_prox}, {d_dist}"
+        );
+    }
+
+    #[test]
+    fn smallest_three_wire_packing_round_trip_under_0_003_rad() {
+        // Test 13-bone pose wire packet + 5,000 pseudorandom orientations including [0.5, 0.5, 0.5, 0.5] corners.
+        let mut max_err = 0.0f32;
+        let corners: [Quat; 6] = [
+            QUAT_IDENTITY,
+            [0.5, 0.5, 0.5, 0.5],
+            [-0.5, 0.5, -0.5, 0.5],
+            [FRAC_1_SQRT_2, FRAC_1_SQRT_2, 0.0, 0.0],
+            [0.0, -FRAC_1_SQRT_2, 0.0, FRAC_1_SQRT_2],
+            [0.577_350_26, -0.577_350_26, 0.577_350_26, 0.0],
+        ];
+        for q in corners {
+            let bits = pack_quat_smallest_three(q);
+            let u = unpack_quat_smallest_three(bits);
+            let err = q_angle_between(q_norm(q), u);
+            max_err = max_err.max(err);
+        }
+
+        // Deterministic PRNG over SO(3).
+        let mut seed = 0x1660_0166u64;
+        let mut next_f = || -> f32 {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            let u = ((seed >> 40) as u32) as f32 / ((1u32 << 24) as f32);
+            u * 2.0 - 1.0
+        };
+        for _ in 0..5000 {
+            let q = q_norm([next_f(), next_f(), next_f(), next_f()]);
+            let bits = pack_quat_smallest_three(q);
+            let u = unpack_quat_smallest_three(bits);
+            let err = q_angle_between(q, u);
+            max_err = max_err.max(err);
+        }
+        assert!(
+            max_err < 0.003,
+            "smallest-three worst-case angular error exceeded 0.003 rad: {max_err:.6}"
+        );
+
+        // Full 67-byte Ragdoll pack_pose / unpack_pose round-trip.
+        let mut r = Ragdoll::standing([12.5, 4.25, -33.75], 1.1);
+        let pose = pose_from_channels(
+            1.1,
+            &PoseChannels {
+                lean: 0.25,
+                twist: -0.3,
+                lift_r: 1.4,
+                bend_r: 0.9,
+                swing_l: 0.4,
+                knee_l: 0.8,
+                ..Default::default()
+            },
+        );
+        r.set_target_pose(pose);
+        for _ in 0..24 {
+            r.step(1.0 / 120.0, flat_floor);
+        }
+        r.missing_limbs = BoneId::ForearmR.bit();
+        r.mode = RagdollMode::HitReaction;
+
+        let packet = r.pack_pose();
+        assert_eq!(packet.len(), POSE_WIRE_BYTES);
+        assert_eq!(POSE_WIRE_BYTES, 67);
+
+        let unpacked = unpack_pose(&packet);
+        assert_eq!(unpacked.pelvis_pos, r.bones[0].pos);
+        assert_eq!(unpacked.missing_limbs, BoneId::ForearmR.bit());
+        assert_eq!(unpacked.mode, RagdollMode::HitReaction);
+
+        let mut pose_max_err = 0.0f32;
+        for i in 0..BONE_COUNT {
+            let err = q_angle_between(r.bones[i].rot, unpacked.bone_rots[i]);
+            pose_max_err = pose_max_err.max(err);
+        }
+        assert!(
+            pose_max_err < 0.003,
+            "13-bone wire round-trip error exceeded 0.003 rad: {pose_max_err:.6}"
+        );
+    }
+
+    #[test]
+    fn capsule_vs_capsule_and_inter_ragdoll_collision() {
+        let mut a = Ragdoll::standing([0.0, 0.0, 0.0], 0.0);
+        let mut b = Ragdoll::standing([1.8, 0.0, 0.0], PI); // overlapping shoulders/hips
+        let hits = Ragdoll::collide_ragdolls(&mut a, &mut b);
+        assert!(hits > 0, "overlapping ragdolls must generate capsule-vs-capsule contacts");
+        assert!(a.is_finite() && b.is_finite());
+
+        // External weapon capsule swing into Chest.
+        let chest = a.bones[BoneId::Chest.index()].pos;
+        let contact = a.collide_capsule(
+            [chest[0] - 2.0, chest[1], chest[2]],
+            [chest[0] + 2.0, chest[1], chest[2]],
+            0.4,
+            [0.0, 0.0, -50.0],
+            0.2,
+        );
+        assert!(contact.is_some(), "swept weapon capsule intersecting Chest must register contact");
+    }
+
+    #[test]
+    fn performance_16_simultaneous_active_ragdolls_under_1_5ms() {
+        let make = || -> Vec<Ragdoll> {
+            (0..16)
+                .map(|i| {
+                    let x = (i % 4) as f32 * 12.0;
+                    let z = (i / 4) as f32 * 12.0;
+                    let mut r = Ragdoll::standing([x, 0.0, z], (i as f32) * 0.4);
+                    if i % 4 == 3 {
+                        // Mix in some tumbling ragdolls alongside active standing ones.
+                        r.set_mode(RagdollMode::FullRagdoll);
+                        r.bones[BoneId::Chest.index()].vel = [10.0, 5.0, -8.0];
+                    }
+                    r
+                })
+                .collect()
+        };
+
+        let dt = 1.0 / 120.0;
+        const TICKS: usize = 60;
+        // Best of five runs from the same start, as melee.rs and nav/mod.rs time theirs: one run judged alone fails
+        // when `cargo test --release` has every core busy (#374). Each run is the same work: warm 10 ticks, time 60.
+        let mut per_tick_ms = f64::INFINITY;
+        let mut ragdolls: Vec<Ragdoll> = Vec::new();
+        for _ in 0..5 {
+            ragdolls = make();
+            for _ in 0..10 {
+                for r in &mut ragdolls {
+                    r.step(dt, flat_floor);
+                }
+            }
+            let began = Instant::now();
+            for _ in 0..TICKS {
+                for r in &mut ragdolls {
+                    r.step(dt, flat_floor);
+                }
+            }
+            per_tick_ms = per_tick_ms.min(began.elapsed().as_secs_f64() * 1000.0 / TICKS as f64);
+        }
+        eprintln!(
+            "ragdoll_perf: 16 active ragdolls @ 120 Hz = {:.3} ms/tick ({:.1} us/ragdoll), best of 5",
+            per_tick_ms,
+            per_tick_ms * 1000.0 / 16.0
+        );
+
+        for r in &ragdolls {
+            assert!(r.is_finite());
+        }
+        assert!(
+            per_tick_ms < 1.5,
+            "16 simultaneous active ragdolls exceeded 1.5 ms/tick budget: {per_tick_ms:.3} ms"
+        );
+    }
+
+    #[test]
+    fn detached_limb_step_ignores_nan_and_inf_dt() {
+        let mut r = Ragdoll::standing([0.0, 0.0, 0.0], 0.0);
+        let mut limb = r.sever_subtree(BoneId::UpperArmL);
+        let before: Vec<[f32; 3]> = limb.bones.iter().map(|b| b.pos).collect();
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -0.05] {
+            limb.step(bad, flat_floor);
+        }
+        let after: Vec<[f32; 3]> = limb.bones.iter().map(|b| b.pos).collect();
+        assert!(limb.is_finite(), "detached limb became non-finite on bad dt");
+        assert_eq!(before, after, "detached limb moved on non-finite/negative dt");
+    }
+
+    #[test]
+    fn survival_reflexes_stumble_blast_cover_grab_cling_and_auto_stand_up() {
+        let dt = 1.0 / 120.0;
+
+        // 1. Balance stumble recovery: strong lateral shove triggers catch-step & recovers upright.
+        let mut stumbler = Ragdoll::standing_with_reflexes([0.0, 0.0, 0.0], 0.0);
+        for b in &mut stumbler.bones {
+            b.vel[0] = 22.0;
+        }
+        let mut saw_stumble = false;
+        for _ in 0..90 {
+            stumbler.step(dt, flat_floor);
+            assert!(stumbler.is_finite());
+            if stumbler.active_reflex() == SurvivalReflex::StumbleRecovery {
+                saw_stumble = true;
+            }
+        }
+        assert!(saw_stumble, "lateral shove must engage StumbleRecovery reflex");
+        assert_eq!(stumbler.mode, RagdollMode::Locomotion, "stumbler must recover to Locomotion");
+        assert!(
+            stumbler.pelvis_up_dot() > 0.90,
+            "stumbler must remain upright after catch-step: up_dot={:.3}",
+            stumbler.pelvis_up_dot()
+        );
+        assert!(
+            stumbler.bones[BoneId::Pelvis.index()].pos[0] > 1.0,
+            "catch-step anchor must advance with shove rather than snapping back to 0: x={:.2}",
+            stumbler.bones[BoneId::Pelvis.index()].pos[0]
+        );
+
+        // 2. Blast cover pose: nearby blast triggers crouch + raised elbow-bent head-shield pose.
+        let mut cover = Ragdoll::standing_with_reflexes([0.0, 0.0, 0.0], 0.0);
+        let stand_pelvis_y = cover.bones[BoneId::Pelvis.index()].pos[1];
+        cover.trigger_blast_cover([0.0, 6.0, -25.0], 0.95);
+        assert_eq!(cover.active_reflex(), SurvivalReflex::BlastCover);
+        let mut min_pelvis_y = stand_pelvis_y;
+        let mut max_elbow_bend = 0.0f32;
+        for _ in 0..45 {
+            cover.step(dt, flat_floor);
+            assert!(cover.is_finite());
+            min_pelvis_y = min_pelvis_y.min(cover.bones[BoneId::Pelvis.index()].pos[1]);
+            if let Some(el) = cover.hinge_angle(BoneId::ForearmL) {
+                max_elbow_bend = max_elbow_bend.max(el);
+            }
+        }
+        assert!(
+            min_pelvis_y < stand_pelvis_y - 1.0,
+            "blast cover must crouch pelvis down: stand={stand_pelvis_y:.2}, min={min_pelvis_y:.2}"
+        );
+        assert!(
+            max_elbow_bend > 1.0,
+            "blast cover must bend elbows sharply to shield head: max_elbow={max_elbow_bend:.2}"
+        );
+
+        // 3. Grab & cling arrests fall in FullRagdoll and releases cleanly once stamina runs out.
+        let mut climber = Ragdoll::standing_with_reflexes([0.0, 30.0, 0.0], 0.0);
+        climber.reflexes.grab_stamina = 0.65;
+        climber.set_mode(RagdollMode::FullRagdoll);
+        let tip_l = climber.hand_tip_world(BoneId::ForearmL);
+        let tip_r = climber.hand_tip_world(BoneId::ForearmR);
+        let anchor_l = [tip_l[0], tip_l[1] + 0.5, tip_l[2]];
+        let anchor_r = [tip_r[0], tip_r[1] + 0.5, tip_r[2]];
+        assert!(climber.try_grab_anchor(BoneId::ForearmL, anchor_l));
+        assert!(climber.try_grab_anchor(BoneId::ForearmR, anchor_r));
+        assert_eq!(climber.active_reflex(), SurvivalReflex::GrabCling);
+
+        let start_y = climber.bones[BoneId::Pelvis.index()].pos[1];
+        // Step 0.30 s while clinging: free-fall would drop 0.5 * 98 * 0.30^2 = 4.41 cells (and climbing hands stay anchored).
+        for _ in 0..36 {
+            climber.step(dt, flat_floor);
+            assert!(climber.is_finite());
+        }
+        assert!(climber.is_grabbing(), "hands must still be holding before stamina expires");
+        let cling_drop = start_y - climber.bones[BoneId::Pelvis.index()].pos[1];
+        assert!(
+            cling_drop < 4.0,
+            "latched hands must arrest hanging fall in FullRagdoll: drop={cling_drop:.2}"
+        );
+        // Exhaust stamina and verify grip lets go cleanly.
+        for _ in 0..160 {
+            climber.step(dt, flat_floor);
+        }
+        assert!(!climber.is_grabbing(), "grip must release cleanly once stamina depletes");
+
+        // 4. Autonomous dynamic stand-up from settled FullRagdoll back into Locomotion.
+        let mut riser = Ragdoll::standing_with_reflexes([0.0, 0.0, 0.0], 0.0);
+        riser.reflexes.stand_up_delay = 0.25;
+        riser.place_lying(0.0, GetUpOrientation::Supine);
+        let mut saw_standing_up = false;
+        for _ in 0..240 {
+            riser.step(dt, flat_floor);
+            assert!(riser.is_finite());
+            if riser.active_reflex() == SurvivalReflex::StandingUp {
+                saw_standing_up = true;
+            }
+        }
+        assert!(saw_standing_up, "auto_stand_up must trigger StandingUp after settling on ground");
+        assert_eq!(riser.mode, RagdollMode::Locomotion, "riser must recover to upright Locomotion");
+        assert!(
+            riser.pelvis_up_dot() > 0.90,
+            "riser must stand upright after autonomous GetUp: up_dot={:.3}",
+            riser.pelvis_up_dot()
+        );
+    }
