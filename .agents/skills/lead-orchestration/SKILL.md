@@ -67,7 +67,7 @@ and when to break them, is in `agentic-development`.
 - Split work by file, not by topic. Agents that run at once get separate files,
   and each brief says which files are off limits and who owns them. Five agents
   ran together without merge conflicts this way. Two agents that both edit
-  `march.ts` or `bay.rs` must run one after the other, or one keeps its change
+  `march.ts` or `bay/mod.rs` must run one after the other, or one keeps its change
   small and names it.
 - Start dependent work as soon as the work it depends on is pushed. Stack it on
   that branch rather than waiting for the merge.

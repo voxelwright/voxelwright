@@ -53,7 +53,7 @@ fn meet(car: impl Fn(&mut Bodies, [i32; 3]) -> u32, deg: f32, kmh: f32, high: i3
     let b = living::tests::the(&bodies, id);
     met.speed = dot(b.vel, b.vel).sqrt();
     met.went = living::tests::spot(&bodies, id)[0] - from;
-    met.crushes = (bodies.crushes - crushed) as u32;
+    met.crushes = bodies.crushes - crushed;
     met
 }
 

@@ -8,9 +8,6 @@
 //!
 //! Units follow `bodies.rs`: cells (0.1 m), seconds, kilograms.
 
-use std::collections::HashMap;
-use std::hash::{BuildHasherDefault, Hasher};
-
 /// Static world ground body ID used in [`ManifoldKey::body_b_id`].
 pub const WORLD_BODY_ID: u32 = 0;
 
@@ -19,34 +16,7 @@ pub const DEFAULT_WARM_START_SCALE: f32 = 0.85;
 
 // ── Fast deterministic hasher (no SipHash overhead in WASM) ─────────────────
 
-#[derive(Default, Clone, Copy)]
-struct FastMix(u64);
-
-impl Hasher for FastMix {
-    #[inline]
-    fn finish(&self) -> u64 {
-        self.0
-    }
-
-    #[inline]
-    fn write(&mut self, bytes: &[u8]) {
-        for &b in bytes {
-            self.0 = (self.0 ^ b as u64).wrapping_mul(0x100_0000_01b3);
-        }
-    }
-
-    #[inline]
-    fn write_u32(&mut self, v: u32) {
-        self.0 = (self.0.rotate_left(23) ^ v as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
-    }
-
-    #[inline]
-    fn write_u64(&mut self, v: u64) {
-        self.0 = (self.0.rotate_left(29) ^ v).wrapping_mul(0x9E37_79B9_7F4A_7C15);
-    }
-}
-
-type FastMap<K, V> = HashMap<K, V, BuildHasherDefault<FastMix>>;
+type FastMap<K, V> = crate::hash::FastMap<K, V>;
 
 // ── Persistent Contact Manifold Cache ───────────────────────────────────────
 

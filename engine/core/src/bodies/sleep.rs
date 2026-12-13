@@ -624,6 +624,7 @@ impl Bodies {
     ///    invariant via 32-cell world-coordinate distance buckets): leaf sleepers first (zero wakes, keeping parked cars
     ///    asleep even over evicted Bay tiles), then furthest 32-cell band from `focus`, then oldest (`smallest id`).
     /// 2. Fallback when no sleeping loose debris is eligible: oldest (`smallest id`) eligible **awake** loose debris.
+    ///
     /// Returns `(list_index, is_sleeping)`.
     pub(super) fn pick_retire_debris(&mut self, spared: &[u32], focus: Option<[i32; 3]>) -> Option<(usize, bool)> {
         let n = self.list.len();
@@ -2178,7 +2179,7 @@ fn segment_aabb_interval(p0: V, p1: V, min: V, max: V) -> Option<(f32, f32)> {
             }
             t0 = t0.max(ta);
             t1 = t1.min(tb);
-            if !(t0 <= t1) {
+            if t0.is_nan() || t1.is_nan() || t0 > t1 {
                 return None;
             }
         }

@@ -1,6 +1,6 @@
 ---
 name: rigid-bodies
-description: How loose things move, touch and come apart in Voxelwright's own engine (body state and inertia, quaternion steps, damping, sleeping; voxel contacts, manifolds, tunnelling; sequential impulses, warm starting, restitution, friction, position correction, mass ratios, joints; voxel carving, fracture, structural support, debris budgets and keeping clients consistent), with the root mistakes that grow into chains of bugs and a review rubric. Load before writing, tuning or reviewing engine/core/src/bodies.rs and its bodies/ modules, solver.rs, joints.rs, broadphase.rs, support.rs, ragdoll.rs, or the page's rubble, cleave and crash-opening code.
+description: How loose things move, touch and come apart in Voxelwright's own engine (body state and inertia, quaternion steps, damping, sleeping; voxel contacts, manifolds, tunnelling; sequential impulses, warm starting, restitution, friction, position correction, mass ratios, joints; voxel carving, fracture, structural support, debris budgets and keeping clients consistent), with the root mistakes that grow into chains of bugs and a review rubric. Load before writing, tuning or reviewing engine/core/src/bodies.rs and its bodies/ modules, solver.rs, joints.rs, broadphase.rs, support/mod.rs, ragdoll.rs, or the page's rubble, cleave and crash-opening code.
 ---
 
 # Rigid bodies, contacts and destruction
@@ -97,14 +97,14 @@ seconds and kilograms.
   | Ragdolls | `ragdoll.rs`, from `step_ragdolls` | fixed 240 Hz accumulator (`RAGDOLL_STEP = 1/240 s`); inter-ragdoll collisions and sleep checks every 4th substep (60 Hz) | Its own XPBD solver |
   | Projectiles | `ballistics.rs`, from `step_ballistics` | shared capped `world_dt`, substeps | Swept rays |
   | Eye-candy rubble | `engine/page/avbd-rubble.ts`, GPU | world time owed, stepped once 1/240 s is owed, at most 1/30 s; none while time is stopped | Penalty Jacobi, AVBD-inspired; never read back; a 64 x 64 floor tile per burst |
-  | What stands | `support.rs`, `SupportJob` (wired from `release_box_below` for blasts, fuses and crushes; small `<= 250 000`-cell impact boxes run synchronously only when non-overlapping with every queued `SupportJob`, never gated on `kept` cache warmth, and explicit `bodies_release` stays synchronous) | Per 60 Hz tick (`QUEUE_TICK = 1/60 s`) via fractional `support_owed` accumulator fed by `dt.min(STEP * FEW_STEPS)` (ceiling `6` desktop / `4` phone / `3` Bay slices per call, reset to `0` when idle): deferred column-major gather (`1` cold Bay sector per slice — `2` under queue pressure, capped at `1..2` / `<= 3` per call with no solve stacked after cold Bay work — or `6` desktop / `4` phone generic-city sectors; `24` fast sectors; skips `kept` eviction while later jobs are queued; repairs sectors overlapped by mid-gather `is_fill` mutations before `Gather -> Solve`) + bounding-box-pruned solve (`550 000` desktop town / `800 000` desktop Bay / `250 000` phone ops, `<= 2` Bay solve slices/call), volume-checked overlapping unstarted box merging up to `192×224×192` desktop / `80×112×80` phone keeping the wider `shove` radius and larger `max_bodies` with hard queue cap `8` desktop / `4` phone, `Ground::edit_gen` + bounded `recent_mutations` revalidation (covering middle-inserted edits and `forget_columns`/`world_regrow`) via `revalidate_loose` on solidity with live cell kind and forwarded `shove`/`max_bodies` (#259, #332) | Integer reach, load and topple rule (with below-hinge reachability re-check) |
+  | What stands | `support/mod.rs`, `SupportJob` (wired from `release_box_below` for blasts, fuses and crushes; small `<= 250 000`-cell impact boxes run synchronously only when non-overlapping with every queued `SupportJob`, never gated on `kept` cache warmth, and explicit `bodies_release` stays synchronous) | Per 60 Hz tick (`QUEUE_TICK = 1/60 s`) via fractional `support_owed` accumulator fed by `dt.min(STEP * FEW_STEPS)` (ceiling `6` desktop / `4` phone / `3` Bay slices per call, reset to `0` when idle): deferred column-major gather (`1` cold Bay sector per slice — `2` under queue pressure, capped at `1..2` / `<= 3` per call with no solve stacked after cold Bay work — or `6` desktop / `4` phone generic-city sectors; `24` fast sectors; skips `kept` eviction while later jobs are queued; repairs sectors overlapped by mid-gather `is_fill` mutations before `Gather -> Solve`) + bounding-box-pruned solve (`550 000` desktop town / `800 000` desktop Bay / `250 000` phone ops, `<= 2` Bay solve slices/call), volume-checked overlapping unstarted box merging up to `192×224×192` desktop / `80×112×80` phone keeping the wider `shove` radius and larger `max_bodies` with hard queue cap `8` desktop / `4` phone, `Ground::edit_gen` + bounded `recent_mutations` revalidation (covering middle-inserted edits and `forget_columns`/`world_regrow`) via `revalidate_loose` on solidity with live cell kind and forwarded `shove`/`max_bodies` (#259, #332) | Integer reach, load and topple rule (with below-hinge reachability re-check) |
 
   `solver.rs` holds only what the step keeps between steps: `ManifoldCache`, `ManifoldKey`, `WORLD_BODY_ID` and
   `DEFAULT_WARM_START_SCALE`. (The soft-step contact solver it once held was never called, and was deleted in
   #335.) Judge the code that runs.
 - **Who owns what.** `Body::new` (and again `carve::rebuild_physics`) owns mass, centre of mass, inverse inertia
   in the body's own axes and contact points; `Body::turn_resist` turns it into the world frame each use.
-  `support.rs` decides what falls; `Bodies::take` and `shatter` turn cells into bodies; `Bodies::rest` turns them
+  `support/mod.rs` decides what falls; `Bodies::take` and `shatter` turn cells into bodies; `Bodies::rest` turns them
   back into cells (keeping an unsnapped pose when `squared` would bury cells into solid ground or cost a stiff
   body its support), and asks `sitting` of every big body what holds it up (#420): a stopped piece with nothing
   under it is wrong whatever it is made of. What it is made of decides only whether it is stiff: under half
@@ -123,7 +123,7 @@ seconds and kilograms.
   `CRASH_LUMPS`, `WHOLE`, `OLD`.
 - **Who is believed.** In a shared world `engine/world.mjs` runs the one core everyone sees; pages apply its
   records (`MOVES`, `BORN`, `GONE`, `EDIT`). The `bodies/mod.rs` header says motion "is not the same on every machine
-  to the last bit"; the `support.rs` header says what stands is decided "in whole numbers, the same on every
+  to the last bit"; the `support/mod.rs` header says what stands is decided "in whole numbers, the same on every
   machine".
 
 ## Rules
@@ -252,7 +252,7 @@ seconds and kilograms.
     resting on the ground for 10 s keeps its depth under the slop.
 
 14. **Destruction is decided once and told; only the support rule is exact.** What stands is integer
-    (`support.rs`) and fracture seeds come from `hash3`, but what triggers a break is float (`knock > takes`,
+    (`support/mod.rs`) and fracture seeds come from `hash3`, but what triggers a break is float (`knock > takes`,
     `t.pushed > HARD`), so a page and the world process can disagree about whether something broke. In a shared
     world only `world.mjs` decides, and sends cells and bodies (Fiedler: "Because we send state, we don't need
     perfect determinism"). Teardown goes further and makes the breaking itself exact: "destruction done

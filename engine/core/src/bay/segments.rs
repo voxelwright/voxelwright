@@ -66,7 +66,7 @@ impl Pack {
         // to rescan the same long ring before load can return.
         let mut work = self.class.len().checked_add(self.verts.len())?;
         let mut outline = 0;
-        for row in rows.chunks_exact(ROW_BYTES) {
+        for row in rows.as_chunks::<ROW_BYTES>().0 {
             let word = |i: usize| i32::from_le_bytes([row[i], row[i + 1], row[i + 2], row[i + 3]]);
             let edge = usize::try_from(word(0)).ok()?;
             let (lo, hi, door) = (word(8), word(12), word(16));

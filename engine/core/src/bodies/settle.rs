@@ -148,7 +148,7 @@ impl Bodies {
         const MAX_TOTAL_ESCAPE_PROBES: usize = 98_304;
         let side_candidates = |b_lo: [i32; 3], b_hi: [i32; 3], c: [i32; 3], h: u32| -> [[i32; 3]; 4] {
             let mut opts = [
-                ((c[0] - (b_lo[0] - 1)).max(0), (h + 0) & 3, [b_lo[0] - 1, c[1], c[2]]),
+                ((c[0] - (b_lo[0] - 1)).max(0), h & 3, [b_lo[0] - 1, c[1], c[2]]),
                 ((b_hi[0] - c[0]).max(0), (h + 1) & 3, [b_hi[0], c[1], c[2]]),
                 ((c[2] - (b_lo[2] - 1)).max(0), (h + 2) & 3, [c[0], c[1], b_lo[2] - 1]),
                 ((b_hi[2] - c[2]).max(0), (h + 3) & 3, [c[0], c[1], b_hi[2]]),

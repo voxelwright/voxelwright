@@ -39,7 +39,7 @@ fn set_eave(raw: &mut [u8], corner: usize, height: i32, detail: u8) {
 
 fn block(home: bool, detail: u8) -> Vec<u8> {
     let mut bytes = pack();
-    for g in bytes[64..64 + 65 * 65 * 2].chunks_exact_mut(2) {
+    for g in bytes[64..64 + 65 * 65 * 2].as_chunks_mut::<2>().0 {
         g.copy_from_slice(&140i16.to_le_bytes());
     }
     let style = 32u32 | 40 << 8 | u32::from(home) << 16;
@@ -51,10 +51,10 @@ fn block(home: bool, detail: u8) -> Vec<u8> {
 fn install(raw: Vec<u8>, cooked: bool) -> Vec<street_faces::StreetFace> {
     clear();
     style(true);
-    ROOM.with_borrow_mut(|r| *r = raw);
+    STATE.with(|s| state_with_mut(&s.room, |r| *r = raw));
     if cooked {
         assert!(cook(true) > 0);
-        ROOM.with_borrow_mut(|r| *r = COOKED.with_borrow(Clone::clone));
+        STATE.with(|s| state_with_mut(&s.room, |r| *r = STATE.with(|s| s.cooked.borrow().clone())));
     }
     assert_eq!(load(), 1);
     let ptr = street_faces::bay_street_faces_local(300, 160);
@@ -342,7 +342,7 @@ fn shop_boundary_cannot_step_the_window_head_or_change_upper_floors() {
 #[test]
 fn buried_uphill_end_rejects_a_display_even_when_the_door_is_level() {
     let mut raw = block(true, 2);
-    for row in raw[64..64 + 65 * 65 * 2].chunks_exact_mut(130) {
+    for row in raw[64..64 + 65 * 65 * 2].as_chunks_mut::<130>().0 {
         for x in 20..=26 {
             row[x * 2..x * 2 + 2].copy_from_slice(&160i16.to_le_bytes());
         }
@@ -438,7 +438,7 @@ fn flat_caps_meet_at_the_corner_but_never_bridge_a_roof_step() {
 #[test]
 fn an_unusable_buried_door_becomes_a_garden_window_above_the_uphill_grade() {
     let mut raw = block(true, 2);
-    for g in raw[64..64 + 65 * 65 * 2].chunks_exact_mut(2) {
+    for g in raw[64..64 + 65 * 65 * 2].as_chunks_mut::<2>().0 {
         g.copy_from_slice(&150i16.to_le_bytes());
     }
     install(sff1(raw, &[row(1911, 1)]), false);
@@ -601,7 +601,7 @@ fn trial_checks_cached_lengths_against_the_outline_before_fitting() {
 fn grades_belong_to_the_retained_openings() {
     let mut raw = block(true, 14);
     // The survey point is level at 110. The retained door centre is uphill at 132.
-    for r in raw[64..64 + 65 * 65 * 2].chunks_exact_mut(130) {
+    for r in raw[64..64 + 65 * 65 * 2].as_chunks_mut::<130>().0 {
         for x in (21..=23).chain(32..=40) {
             r[2 * x..2 * x + 2].copy_from_slice(&150i16.to_le_bytes());
         }
@@ -677,8 +677,8 @@ fn a_single_expanded_shop_does_not_gain_a_duplicate_display() {
 #[test]
 fn clipped_display_and_belt_share_the_original_section_grade() {
     let mut raw = retail(16, 200);
-    for r in raw[64..64 + 65 * 65 * 2].chunks_exact_mut(130) {
-        for (x, g) in r.chunks_exact_mut(2).enumerate() {
+    for r in raw[64..64 + 65 * 65 * 2].as_chunks_mut::<130>().0 {
+        for (x, g) in r.as_chunks_mut::<2>().0.iter_mut().enumerate() {
             g.copy_from_slice(&(100 + 2 * x as i16).to_le_bytes());
         }
     }
@@ -767,11 +767,11 @@ fn a_trial_limits_repeated_outline_scans_across_the_tile() {
 fn a_grade_correction_cannot_remove_the_last_headroom_over_a_stoop() {
     let mut raw = block(true, 14);
     // The eave is 39 cells above base and 34 above the actual walk.
-    for g in raw[64..64 + 65 * 65 * 2].chunks_exact_mut(2) {
+    for g in raw[64..64 + 65 * 65 * 2].as_chunks_mut::<2>().0 {
         g.copy_from_slice(&145i16.to_le_bytes());
     }
     let top = 64 + 65 * 65 * 2;
-    for t in raw[top..top + 128 * 128 * 2].chunks_exact_mut(2) {
+    for t in raw[top..top + 128 * 128 * 2].as_chunks_mut::<2>().0 {
         if *t == 260i16.to_le_bytes() {
             t.copy_from_slice(&179i16.to_le_bytes());
         }
@@ -830,7 +830,7 @@ fn a_clipped_run_only_visits_the_reservations_in_each_section() {
 fn the_highest_surviving_shop_clears_the_whole_upper_window() {
     let mut raw = retail(16, 200);
     style_bytes(&mut raw)[0] = 40;
-    for r in raw[64..64 + 65 * 65 * 2].chunks_exact_mut(130) {
+    for r in raw[64..64 + 65 * 65 * 2].as_chunks_mut::<130>().0 {
         for x in 27..=28 {
             r[2 * x..2 * x + 2].copy_from_slice(&155i16.to_le_bytes());
         }
@@ -840,14 +840,14 @@ fn the_highest_surviving_shop_clears_the_whole_upper_window() {
     for cooked in [false, true] {
         let faces = install(sff1(raw.clone(), &[shop]), cooked);
         assert!(faces.iter().any(|f| f.form == 0. && f.width == 26.));
-        PACKS.with_borrow(|packs| {
+        STATE.with(|s| state_with_ref(&s.packs, |packs| {
             let pack = &packs[0];
             for x in [256, 260, 264] {
                 let (i, p) = pack.facade_idx(x, 199, 1).unwrap();
                 let w = bay_window_layout(&pack.buildings[i], &p, 64, 120, 64).unwrap();
                 assert_eq!(w.eff_foot, 15, "sill at x={x}");
             }
-        });
+        }));
         assert!(
             faces
                 .iter()
@@ -961,14 +961,14 @@ fn a_flagged_flat_door_has_priority_when_the_stoop_cannot_fit() {
 fn exterior_jamb_uses_the_same_clearance_as_the_stoop() {
     let mut raw = block(true, 14);
     set_eave(&mut raw, 0, 179, 14);
-    for t in raw[64 + 65 * 65 * 2..][..128 * 128 * 2].chunks_exact_mut(2) {
+    for t in raw[64 + 65 * 65 * 2..][..128 * 128 * 2].as_chunks_mut::<2>().0 {
         if *t == 260i16.to_le_bytes() {
             t.copy_from_slice(&179i16.to_le_bytes());
         }
     }
     let mut home = STOOP;
     home[5] = 144;
-    for g in raw[64..64 + 65 * 65 * 2].chunks_exact_mut(2) {
+    for g in raw[64..64 + 65 * 65 * 2].as_chunks_mut::<2>().0 {
         g.copy_from_slice(&146i16.to_le_bytes());
     }
     for cooked in [false, true] {
@@ -982,7 +982,7 @@ fn exterior_jamb_uses_the_same_clearance_as_the_stoop() {
 fn a_reservation_keeps_one_window_sill_across_the_retained_display() {
     let mut raw = retail(16, 120);
     style_bytes(&mut raw)[1] = 30;
-    for g in raw[64..64 + 65 * 65 * 2].chunks_exact_mut(2) {
+    for g in raw[64..64 + 65 * 65 * 2].as_chunks_mut::<2>().0 {
         g.copy_from_slice(&148i16.to_le_bytes());
     }
     let mut loading = row(1930, 2);
@@ -990,14 +990,14 @@ fn a_reservation_keeps_one_window_sill_across_the_retained_display() {
     loading[6] = 3;
     for cooked in [false, true] {
         let faces = install(sff1(raw.clone(), &[loading]), cooked);
-        PACKS.with_borrow(|packs| {
+        STATE.with(|s| state_with_ref(&s.packs, |packs| {
             let pack = &packs[0];
             for x in [212, 216] {
                 let (i, p) = pack.facade_idx(x, 199, 1).unwrap();
                 let w = bay_window_layout(&pack.buildings[i], &p, 55, 120, 47).unwrap();
                 assert_eq!(w.eff_foot, 16, "at {x}");
             }
-        });
+        }));
         assert!(
             faces
                 .iter()
@@ -1056,7 +1056,7 @@ fn a_wall_is_shaded_only_by_the_trim_its_period_has() {
             let ptr = wall_planes::bay_wall_field(300, 160);
             // SAFETY: copied before the next query.
             let field = unsafe { std::slice::from_raw_parts(ptr, wall_planes::bay_wall_field_words()) }.to_vec();
-            let wall = field[field[3] as usize..].chunks_exact(wall_planes::PLANE)
+            let wall = field[field[3] as usize..].as_chunks::<{ wall_planes::PLANE }>().0.iter()
                 .find(|p| p[4] < -0.99 && p[2] >= 75.0).expect("the front is a wall");
             let (base, eave, trim) = (wall[5] as i32, wall[6] as i32, wall[7] as i32);
             let lowest = base + (trim >> 8 & 255) * (trim & 255);

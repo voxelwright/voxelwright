@@ -39,7 +39,9 @@ const CELLS_MOST = 60_000, PART_MOST = 20_000, ACROSS_MOST = 192
 /** An area's side, in cells: 40 cm to 25.6 m. */
 const AREA_LEAST = 4, AREA_MOST = 256
 
-export interface Core { memory: WebAssembly.Memory; world_kind(x: number, y: number, z: number): number; feet_at(x: number, z: number): number; edits_room(words: number): number; world_edit(after: number): void }
+import type { CoreSubset } from './core-abi.d.ts'
+
+export type Core = CoreSubset<'world_kind' | 'feet_at' | 'edits_room' | 'world_edit'>
 
 export interface Wand {
   /** Wave 2 supplies the hit from the submitted frame for this view. */

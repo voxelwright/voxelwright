@@ -1,13 +1,11 @@
 // The ground under a skinned character's shoe (#1078), for `folk.footGround`. Apart from the page, so
 // `engine/test/character-motion.mjs` can run it.
 
-export interface FootGroundCore {
-  world_road_top?(x: number, z: number, top: number): number
-  ground_at(x: number, z: number): number
-  feet_at(x: number, z: number): number
-  /** Top solid cell + 1 at or below `y` within `depth` cells, edits and all, or `i32::MIN` if none. */
-  world_under?(x: number, y: number, z: number, depth: number): number
-}
+import type { CoreFullExports } from './core-abi.d.ts'
+
+export type FootGroundCore =
+  Pick<CoreFullExports, 'ground_at' | 'feet_at'> &
+  Partial<Pick<CoreFullExports, 'world_road_top' | 'world_under'>>
 
 const NOTHING_UNDER = -2147483648
 

@@ -806,16 +806,15 @@ export class RagdollLiveController {
 }
 
 /** Subset of `core.wasm` exports used by `createWasmRagdollCallbacks` (#601). */
-export interface RagdollWasmCore {
-  ragdoll_spawn(x: number, y: number, z: number): number
-  ragdoll_hit(id: number, bone: number, ix: number, iy: number, iz: number, cutEnergy: number): number
-  ragdoll_enable_reflexes?(id: number): number
-  ragdoll_blast_cover?(id: number, bx: number, by: number, bz: number, intensity: number): number
-  ragdoll_try_grab?(id: number, handBone: number, ax: number, ay: number, az: number): number
-  ragdoll_release_grab?(id: number, handBone: number): number
-  ragdoll_stand_up?(id: number): number
-  ragdoll_active_reflex?(id: number): number
-}
+import type { CoreFullExports } from './core-abi.d.ts'
+
+export type RagdollWasmCore =
+  Pick<CoreFullExports, 'ragdoll_spawn' | 'ragdoll_hit'> &
+  Partial<Pick<
+    CoreFullExports,
+    | 'ragdoll_enable_reflexes' | 'ragdoll_blast_cover' | 'ragdoll_try_grab'
+    | 'ragdoll_release_grab' | 'ragdoll_stand_up' | 'ragdoll_active_reflex'
+  >>
 
 function toReflexKind(code: number): RagdollReflexKind {
   switch (code) {

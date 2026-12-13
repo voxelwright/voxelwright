@@ -79,7 +79,7 @@ pub fn raster_views(
     let sf = scale as f32;
     let has_uv = !uvs.is_empty();
     let GateViews { depth, normal, uv, .. } = out;
-    for tri in indices.chunks_exact(3) {
+    for tri in indices.as_chunks::<3>().0 {
         let [a, b, c] = [tri[0] as usize, tri[1] as usize, tri[2] as usize];
         let p = |i: usize| [positions[i * 3], positions[i * 3 + 1], positions[i * 3 + 2]];
         let nrm = |i: usize| [normals[i * 3], normals[i * 3 + 1], normals[i * 3 + 2]];

@@ -317,7 +317,7 @@ mod tests {
         let size = [4, 4, 1];
         let mut cells = vec![0; 16];
         for k in 0..4 {
-            cells[k + 4 * (4 * 0) + k * 4] = kind(STEEL, OWN);
+            cells[k + k * 4] = kind(STEEL, OWN);
         }
         let b = fit(&cells, size, [0; 3], MassSpec { com: Some([2.5, 2.5, 0.5]), ..Default::default() }).unwrap();
         let w = weigh(&cells, size, [0; 3], Some(&b));

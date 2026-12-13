@@ -56,7 +56,7 @@ fn a_block_dropped_across_a_riser_is_put_down_as_it_lies_with_nothing_under_it_e
             while i < out.len() {
                 let (tag, n) = (out[i], out[i + 1] as usize);
                 if tag == EDIT {
-                    put.extend(out[i + 8..i + 2 + n].chunks_exact(5).filter(|r| r[4] != 0).map(|r| Run { x0: r[0] as i32, x1: r[1] as i32, y: r[2] as i32, z: r[3] as i32, kind: r[4] as Kind }));
+                    put.extend(out[i + 8..i + 2 + n].as_chunks::<5>().0.iter().filter(|r| r[4] != 0).map(|r| Run { x0: r[0] as i32, x1: r[1] as i32, y: r[2] as i32, z: r[3] as i32, kind: r[4] as Kind }));
                 }
                 i += 2 + n;
             }
@@ -100,7 +100,7 @@ fn masonry_that_stops_askew_lies_as_a_heap() {
     while i < out.len() {
         let (tag, n) = (out[i], out[i + 1] as usize);
         if tag == EDIT {
-            for r in out[i + 8..i + 2 + n].chunks_exact(5) {
+            for r in out[i + 8..i + 2 + n].as_chunks::<5>().0 {
                 for x in r[0] as i32..r[1] as i32 {
                     let (y, z) = (r[2] as i32, r[3] as i32);
                     cells += 1;

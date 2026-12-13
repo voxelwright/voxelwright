@@ -13,8 +13,6 @@ use crate::kinds::{
     EARTH, GLASS, GRASS, LEAVES, PLASTER, ROOFING, SAND, STEEL, WOOD, breaks_at, burns, material,
 };
 use crate::tree::Kind;
-use std::collections::HashMap;
-use std::hash::{BuildHasherDefault, Hasher};
 
 /// Simulation tick duration (120 Hz, matching `bodies::STEP`).
 pub const TICK_DT: f32 = 1.0 / 120.0;
@@ -43,53 +41,10 @@ type Q = [f32; 4];
 
 // ── Inline vector & quaternion math ──────────────────────────────────────────
 
-#[inline]
-fn add(a: V, b: V) -> V {
-    [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
-}
-
-#[inline]
-fn sub(a: V, b: V) -> V {
-    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
-}
-
-#[inline]
-fn scale(a: V, k: f32) -> V {
-    [a[0] * k, a[1] * k, a[2] * k]
-}
-
-#[inline]
-fn dot(a: V, b: V) -> f32 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-}
-
-#[inline]
-fn cross(a: V, b: V) -> V {
-    [
-        a[1] * b[2] - a[2] * b[1],
-        a[2] * b[0] - a[0] * b[2],
-        a[0] * b[1] - a[1] * b[0],
-    ]
-}
-
-#[inline]
-fn len_sq(a: V) -> f32 {
-    dot(a, a)
-}
-
-#[inline]
-fn len(a: V) -> f32 {
-    len_sq(a).sqrt()
-}
-
-#[inline]
-fn lerp3(a: V, b: V, t: f32) -> V {
-    [
-        a[0] + (b[0] - a[0]) * t,
-        a[1] + (b[1] - a[1]) * t,
-        a[2] + (b[2] - a[2]) * t,
-    ]
-}
+use crate::math::{
+    add3 as add, cross3 as cross, dot3 as dot, len3 as len, len_sq3 as len_sq, lerp3,
+    quat_conj as q_conj, quat_mul as q_mul, quat_rotate, scale3 as scale, sub3 as sub,
+};
 
 #[inline]
 fn unit_or(a: V, fallback: V) -> V {
@@ -106,12 +61,7 @@ fn clamp_len(a: V, max_len: f32) -> V {
     if max_len <= 0.0 {
         return [0.0; 3];
     }
-    let l2 = len_sq(a);
-    if l2 > max_len * max_len {
-        scale(a, max_len / l2.sqrt())
-    } else {
-        a
-    }
+    crate::math::clamp_len3(a, max_len)
 }
 
 /// Identity quaternion `[0, 0, 0, 1]`.
@@ -140,27 +90,10 @@ fn q_norm(q: Q) -> Q {
     }
 }
 
-#[inline]
-fn q_conj(q: Q) -> Q {
-    [-q[0], -q[1], -q[2], q[3]]
-}
-
-#[inline]
-fn q_mul(a: Q, b: Q) -> Q {
-    [
-        a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1],
-        a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0],
-        a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3],
-        a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2],
-    ]
-}
-
 /// Rotates vector `v` by unit quaternion `q` (`[x, y, z, w]`).
 #[inline]
 pub fn quat_turn(q: [f32; 4], v: [f32; 3]) -> [f32; 3] {
-    let u = [q[0], q[1], q[2]];
-    let t = scale(cross(u, v), 2.0);
-    add(add(v, scale(t, q[3])), cross(u, t))
+    quat_rotate(q, v)
 }
 
 /// Rotates vector `v` by the inverse of unit quaternion `q`.
@@ -253,27 +186,7 @@ fn q_error_vec(target: Q, current: Q) -> V {
 
 // ── Fast zero-dependency deterministic hasher for cell maps ──────────────────
 
-#[derive(Default, Clone, Copy)]
-struct CellMix(u64);
-
-impl Hasher for CellMix {
-    #[inline]
-    fn finish(&self) -> u64 {
-        self.0
-    }
-    #[inline]
-    fn write(&mut self, bytes: &[u8]) {
-        for &b in bytes {
-            self.0 = (self.0 ^ b as u64).wrapping_mul(0x100_0000_01b3);
-        }
-    }
-    #[inline]
-    fn write_i32(&mut self, v: i32) {
-        self.0 = (self.0.rotate_left(23) ^ v as u32 as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
-    }
-}
-
-type CellMap<T> = HashMap<[i32; 3], T, BuildHasherDefault<CellMix>>;
+type CellMap<T> = crate::hash::FastMap<[i32; 3], T>;
 
 // ── Weapon Definitions ───────────────────────────────────────────────────────
 

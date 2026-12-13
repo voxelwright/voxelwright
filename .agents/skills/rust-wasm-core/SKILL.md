@@ -36,9 +36,8 @@ The page's Brotli decoder is a separate crate beside it (`engine/core/brotli`, o
   `.cargo/config.toml`. Do not move it to `RUSTFLAGS`: an environment variable replaces those flags and SIMD goes with them.
 - Release profile: `opt-level 3`, `lto`, one codegen unit, `panic = "abort"`, `strip = true`; `fast-wasm` inherits it with `opt-level 2`,
   no LTO, 16 codegen units and incremental builds (the wasm is a little bigger and slower; same code, same panic mode).
-- Layouts shared with TypeScript (`RoomSignature`, `PathSignature`, `CrashImpact`/`CrashWheel`/`CrashRig`/`LivingDamage`, BVH and cluster-light structs) are locked by
-  `core/src/abi_check.rs` (an exported JSON table) and `test/ffi-abi.mjs`; the remaining Rust/JS mirror (`car-sculpt.ts`/`fine.rs`) by `test/wasm-parity.mjs`. With SF packs, heroes,
-  living vehicles, and `fine.rs` meshing/sculpting, `engine/page/core.wasm` is ~983 kB raw.
+- Layouts and binary streams shared with TypeScript (`RoomSignature`, `PathSignature`, `CrashImpact`/`CrashWheel`/`CrashRig`/`LivingDamage`, `StreetFace`, BVH and cluster-light structs, plus `MOVES`/`BORN`/`LIVE`/`EDIT`/`FLOW`/`POSE` and peer `told` streams) are locked by `core/src/abi_check.rs` (exported JSON table) and `test/ffi-abi.mjs`; exported Wasm signatures are generated into `engine/page/core-abi.d.ts` by `node engine/core/gen-abi.mjs` (checked in CI by `node core/gen-abi.mjs --check` and against the built Wasm binary by `test/ffi-abi.mjs`, #1499). The remaining Rust/JS mirror (`car-sculpt.ts`/`fine.rs`) is held by `test/wasm-parity.mjs`. With SF packs, heroes, living vehicles, and `fine.rs` meshing/sculpting, `engine/page/core.wasm` is ~983 kB raw.
+- Clippy is configured in `engine/core/Cargo.toml` (`[lints.rust]` + `[lints.clippy]`) and enforced in CI (`engine-core-clippy` running `cargo clippy --locked --all-targets -- -D warnings` and `--no-default-features --lib -- -D warnings`, #1499).
 
 ## How it is called
 
@@ -70,7 +69,7 @@ from TypeScript to `engine/core/src/fine.rs` gave 3.6× to 7.5× speedups with b
 **Always write in Rust (`engine/core`) from day one:**
 
 - **Dense 3D voxel/grid kernels (≥ ~50K cells)**: procedural sculptors (`sculptCoupe`,
-  `sculptKart`, `sculptOjai`), 3D flood fills and BFS (`outside_air`, `support.rs`),
+  `sculptKart`, `sculptOjai`), 3D flood fills and BFS (`outside_air`, `support/mod.rs`),
   morphological sealing/coarsening, greedy face meshing, and 3D prefix sums / smooth-normal
   baking. Flat linear memory, zero GC pauses, and `wasm32` `simd128` beat V8 by 4×–7.5×.
 - **Packed binary codecs and multi-stage pipelines**: RLE/LEB128/base64 decode and encode plus
@@ -78,7 +77,7 @@ from TypeScript to `engine/core/src/fine.rs` gave 3.6× to 7.5× speedups with b
   intermediate grids inside Wasm linear memory eliminates repeated JS typed-array allocations
   and JS↔Wasm marshaling copies.
 - **Deterministic world, tree, and simulation rules** shared across browser Web Workers and
-  Node (`city.rs`, `bay.rs`, `tree.rs`, `support.rs`, `bodies/`).
+  Node (`city.rs`, `bay/mod.rs`, `tree.rs`, `support/mod.rs`, `bodies/`).
 
 **Keep in TypeScript (or WGSL) instead of reflexively porting:**
 
@@ -99,7 +98,7 @@ from TypeScript to `engine/core/src/fine.rs` gave 3.6× to 7.5× speedups with b
   analytical profile tables along X, XY, or XZ outside the inner loop: `sculptOjai` dropped
   from 981 ms to 99.8 ms (**10×** faster than naive Rust, **6.2×** faster than TS).
 - **Reuse `thread_local!` scratch buffers (`RefCell<Scratch>`)** for every repeated per-sector
-  or per-blast call (`tree.rs`, `support.rs`, `fine.rs`), and reset large arrays sparsely
+  or per-blast call (`tree.rs`, `support/mod.rs`, `fine.rs`), and reset large arrays sparsely
   instead of zeroing megabytes on every call (`core-time` sped up 1.8×–3.1×; `big_charges`
   `release asked` ~1.5×).
 - **Eliminate integer division/modulo in 3D loops**: use nested `(y, z, x)` loops or bit-packed

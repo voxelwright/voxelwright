@@ -1283,20 +1283,7 @@ fn is_finite3(v: [f32; 3]) -> bool {
     v[0].is_finite() && v[1].is_finite() && v[2].is_finite()
 }
 
-#[inline]
-fn dot3(a: [f32; 3], b: [f32; 3]) -> f32 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-}
-
-#[inline]
-fn sub3(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
-    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
-}
-
-#[inline]
-fn add_scaled3(a: [f32; 3], b: [f32; 3], s: f32) -> [f32; 3] {
-    [a[0] + b[0] * s, a[1] + b[1] * s, a[2] + b[2] * s]
-}
+use crate::math::{add_scaled3, dot3, sub3};
 
 #[inline]
 fn normalize3(v: [f32; 3]) -> Option<[f32; 3]> {
@@ -1637,7 +1624,7 @@ mod tests {
                         world.remove(&cell);
                         melted_order.push(cell);
                     }
-                    BeamEvent::IgniteVoxel { cell } if cell == [15, 5, 5] => {
+                    BeamEvent::IgniteVoxel { cell: [15, 5, 5] } => {
                         behind_ignited = true;
                     }
                     _ => {}

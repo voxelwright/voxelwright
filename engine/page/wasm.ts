@@ -9,12 +9,9 @@ export const wasmPtr = (ptr: number): number => ptr >>> 0
 // Match bay.rs before cloning the optional road graph into any worker.
 export const MAX_MARK_BYTES = 128 << 20
 
-interface MarksCore {
-  memory: WebAssembly.Memory
-  bay_marks_room?(bytes: number): number
-  bay_room(bytes: number): number
-  bay_marks(): number
-}
+import type { CoreFullExports, CoreSubset } from './core-abi.d.ts'
+
+type MarksCore = CoreSubset<'bay_room' | 'bay_marks', 'bay_marks_room'>
 
 /** A legacy core only needs the small coverage file. A current core can
  * decline the full graph without trapping or overwriting the held marks. */
@@ -26,11 +23,7 @@ export function installMarks(core: MarksCore, bytes: Uint8Array, coverage = fals
   return core.bay_marks() >= 0
 }
 
-interface FinishCore {
-  memory: WebAssembly.Memory
-  bay_marks_room?(bytes: number): number
-  bay_road_finish?(): number
-}
+type FinishCore = CoreSubset<never, 'bay_marks_room' | 'bay_road_finish'>
 
 /** Keep installation independent of field refreshes. A successful import
  * bumps the survey epoch. Back off on memory pressure, including on a
@@ -72,29 +65,22 @@ import type { Edit } from './edits.ts'
 // Older movers understand the walk-in edit but cannot report which cuts
 // survive phone eviction. Negotiate the actual record understood by told.ts.
 export const DISPLAY_CUT = 17
-export interface DisplayCore {
-  world_retire_edits?(groupCount: number): void
-  world_display_cut_tag?(): number
-  world_edit_walk_in?(after: number, group: number): void
-  bodies_replay_display_blast?(x: number, y: number, z: number, radius: number, progress: number): number
-  world_display_hit_limit?(): number
-  bodies_display_status?(): number
-  bodies_display_progress?(x: number, y: number, z: number, radius: number, previous: number): number
-}
+export type DisplayCore = Partial<Pick<
+  CoreFullExports,
+  | 'world_retire_edits' | 'world_display_cut_tag' | 'world_edit_walk_in'
+  | 'bodies_replay_display_blast' | 'world_display_hit_limit'
+  | 'bodies_display_status' | 'bodies_display_progress'
+>>
 export function supportsDisplayCuts(core: DisplayCore): boolean {
   return !!core.world_retire_edits && (core.world_edit_walk_in?.length ?? 0) >= 2 && !!core.bodies_replay_display_blast && !!core.bodies_display_status && !!core.bodies_display_progress &&
     (core.world_display_hit_limit?.() ?? 0) > 0 &&
     core.world_display_cut_tag?.() === DISPLAY_CUT
 }
 
-export interface CoreEditSink {
-  readonly memory: WebAssembly.Memory
-  edits_room(words: number): number
-  world_edit(after: number): void
-  world_edit_walk_in?(after: number, group: number): void
-  world_edit_transient?(after: number, group: number): void
-  world_retire_edits?(groupCount: number): void
-}
+export type CoreEditSink = CoreSubset<
+  'edits_room' | 'world_edit',
+  'world_edit_walk_in' | 'world_edit_transient' | 'world_retire_edits'
+>
 
 /**
  * Copies packed edit words into `core`'s edit buffer and applies them.

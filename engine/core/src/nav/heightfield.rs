@@ -567,9 +567,9 @@ impl TileBuffers {
             self.centers.resize(height * TILE_COL_COUNT, 0);
             self.solid_rows.resize(height * TILE_CELLS as usize, 0);
         }
-        for (dy, layer) in region.cells.chunks_exact(64 * 64).enumerate() {
+        for (dy, layer) in region.cells.as_chunks::<{ 64 * 64 }>().0.iter().enumerate() {
             let y = ly + dy;
-            for (z, row) in layer.chunks_exact(64).enumerate() {
+            for (z, row) in layer.as_chunks::<64>().0.iter().enumerate() {
                 let mut solid = 0;
                 for (x, &kind) in row.iter().enumerate() {
                     solid |= u64::from(walked(kind) != 0) << x;

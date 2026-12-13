@@ -251,7 +251,7 @@ fn sf_like_bay_barrage_profile_and_worst_step() {
             bytes.extend(top.to_le_bytes());
         }
     }
-    for _ in 0..(tw * tw) { bytes.push(1u8); }
+    bytes.extend(std::iter::repeat_n(1u8, (tw * tw) as usize));
     bytes.extend(vec![1u8; (tw * tw) as usize]);
     let wall = kind(CONCRETE, OWN) as i32;
     let trim = kind(PLASTER, OWN) as i32;
@@ -1252,9 +1252,7 @@ fn make_test_bay_pack(gstep: i32, ground_y: i16, building: Option<([i32; 4], i16
             bytes.extend(top.to_le_bytes());
         }
     }
-    for _ in 0..(tw * tw) {
-        bytes.push(1u8);
-    }
+    bytes.extend(std::iter::repeat_n(1u8, (tw * tw) as usize));
     bytes.extend(vec![1u8; (tw * tw) as usize]);
     if let Some(([x0, z0, x1, z1], _)) = building {
         let wall = kind(CONCRETE, OWN) as i32;

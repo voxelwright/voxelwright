@@ -98,7 +98,7 @@ impl Pilot {
     /// A pilot on a line of x, z pairs (world cells). None for a line of fewer than two distinct points.
     pub fn new(line: &[f32], offset: f32, speed: f32) -> Option<Pilot> {
         let (mut x, mut z, mut at): (Vec<f64>, Vec<f64>, Vec<f64>) = (Vec::new(), Vec::new(), Vec::new());
-        for p in line.chunks_exact(2) {
+        for p in line.as_chunks::<2>().0 {
             let (px, pz) = (p[0] as f64, p[1] as f64);
             if !px.is_finite() || !pz.is_finite() {
                 return None;
@@ -223,7 +223,7 @@ impl Pilot {
         // The way the car goes: its velocity, or (barely moving) the line's.
         let (gx, gz) = if v_finite && v64 > 15.0 { ((vx / v64) as f32, (vz / v64) as f32) } else { (dx as f32, dz as f32) };
         // Positive when the line's way is to the right of the car's.
-        let heading = ((gx * dz as f32 - gz * dx as f32)).atan2(gx * dx as f32 + gz * dz as f32);
+        let heading = (gx * dz as f32 - gz * dx as f32).atan2(gx * dx as f32 + gz * dz as f32);
         let ff = (wheelbase * k).atan();
         let cross = -(CROSS * e).atan2(v + CROSS_SOFT);
         let damp = -YAW_DAMP * (yaw_rate - v * k);
@@ -244,7 +244,7 @@ impl Pilot {
             want = (lead_along + (FOLLOW_GAIN * f.err).clamp(-FOLLOW_UNDER, FOLLOW_OVER)).clamp(0.0, self.speed);
         }
         if want > 0.0 {
-            let max_reach = (self.length() - s).max(0.0).min(MAX_LOOKAHEAD);
+            let max_reach = (self.length() - s).clamp(0.0, MAX_LOOKAHEAD);
             let raw_reach = if v_finite { (v64 * v64) / (2.0 * BRAKE_A as f64) + 300.0 } else { max_reach };
             let reach = if raw_reach.is_finite() { raw_reach.min(max_reach) } else { max_reach };
             let mut d = 0.0;

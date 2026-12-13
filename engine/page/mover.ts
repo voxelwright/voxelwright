@@ -66,95 +66,32 @@ export interface Answer extends DisplayOutcome {
   displayThrough?: number
   /** The id of a vehicle whose repair the core accepted. */ repaired?: number; /** The asking world's age, as the ask said it. */ age?: number; words: Uint32Array<ArrayBuffer>; ms: number; bodies: number; tried: number; released: boolean; /** True only for real simulation step replies (`fallOn` ticks / hang steps, #330). */ step?: true; /** Simulation seconds the core actually advanced after its busy-world cap. */ steppedSeconds?: number; /** 120 Hz fixed physics substeps run during this step. */ steps?: number; /** How many cells are alight. */ burning: number; /** Whether water is flowing, or may. */ flowing: boolean; failed?: string; /** Truncated error stack (up to 2 KB) when `failed` was thrown as an Error (#392). */ stack?: string; /** Mover core `WebAssembly.Memory.buffer.byteLength` at answer time (#255). */ wasmBytes?: number; /** The id of the living thing a `spawn` made, 0 if it could not be. */ spawned?: number; /** The id of the person figure a `figure` ask made (#330), 0 if it could not be. */ figure?: number; /** The id of the ragdoll a `ragdoll` ask made (#166), 0 if it could not be: such an answer says nothing else. */ ragdoll?: number; /** The answer to a `cleave`. */ cleft?: true; /** How many cells the cut freed (#254), though most come loose in later answers. */ cleftCells?: number; /** What the Cleave still holds in the air or has yet to lift (#254): the page keeps sending `hang` while it is not 0. */ hanging?: number; /** Bodies asleep with nothing under them (#370): how many, and the first one's id and place. Asked when nothing is left awake, and twice a second while anything is; absent in between. None is the only right answer. */ asleepUnsupported?: { count: number; id: number; at: [number, number, number]; unjudged?: number } }
 
-interface Core extends DisplayCore {
-  bay_room(bytes: number): number
-  bay_marks(): number
-  memory: WebAssembly.Memory
-  edits_room(words: number): number
-  bodies_blast(x: number, y: number, z: number, radius: number, after: number, spark: number): number
-  bodies_advance(dt: number): number
-  bodies_last_dt?(): number
-  bodies_last_steps?(): number
-  bodies_flush?(): number
-  bodies_words(): number
-  bodies_count(): number
-  bodies_tried(): number
-  bodies_ignite(x: number, y: number, z: number, radius: number): number
-  world_edit(after: number): void
-  world_edit_transient?(after: number, group: number): void
-  world_page_retires_edits?(): void
-  world_retire_edits?(groupCount: number): void
-  world_forget(): void
-  world_podium?(on: number): void
-  world_set_focus?(x: number, z: number): void
-  world_memory_budget?(keeps: number): void
-  /** Has the solver make again what it kept over a box of columns, and wake what sleeps there (#398). Missing from an older core. */
-  world_regrow?(x0: number, z0: number, x1: number, z1: number): void
-  world_budget?(tier: number, keeps: number, maxBodies: number, maxFires: number): void
-  bodies_release(x: number, y: number, z: number, radius: number): number
-  bodies_throw(x: number, y: number, z: number, vx: number, vy: number, vz: number, radius: number, kind: number): number
-  bodies_burning(): number
-  bodies_flowing(): number
-  living_spawn(sx: number, sy: number, sz: number, x: number, y: number, z: number, take: number): number
-  living_last(): number
-  living_motor(id: number, count: number): number
-  living_traits?(id: number, sport: number, heavy: number): number
-  /** A whole car's mass (kg), middle of mass (its grid's cells) and moments (kg·m²), #1149: a mass or moment of 0, or a middle not finite, keeps what its cells give. */
-  living_mass?(id: number, mass: number, cx: number, cy: number, cz: number, ix: number, iy: number, iz: number): number
-  living_drive(id: number, go: number, turn: number, rise: number, roll: number, jump: number): number
-  living_drive_aux?(id: number, boost: number, wetness: number, surfaceGrip: number): number
-  living_repair(id: number): number
-  living_keep?(id: number, on: number): number
-  living_pilot(id: number, count: number, offset: number, speed: number): number
-  living_follow(id: number, lead: number, gap: number): number
-  living_wear?(id: number, wear: number): number
-  living_end(id: number): number
-  living_figure(x: number, y: number, z: number, wide: number, tall: number, deep: number): number
-  living_walk(id: number, heading: number, go: number, side: number, rise: number, jump: number): number
-  living_vanish(id: number): number
-  living_ways(id: number, fall: number, climb: number): number
-  living_kick(id: number, vx: number, vy: number, vz: number): number
-  living_down(id: number, dx: number, dy: number, dz: number, cling: number): number
-  living_place(id: number, x: number, y: number, z: number, qx: number, qy: number, qz: number, qw: number): number
-  // The Cleave and what goes with it (#226). The cleave answers as a blast does: how many words it wrote. The hang
-  // answers how many bodies still hang, and writes nothing: their places come with the step after it.
-  bodies_cleave(ex: number, ey: number, ez: number, nx: number, ny: number, nz: number, ax: number, ay: number, az: number, bx: number, by: number, bz: number, theta: number, reach: number, sx: number, sy: number, sz: number): number
-  bodies_hang_tick(realDt: number): number
-  /** What the Cleave holds in the air or has yet to lift (#254): while not 0, the page keeps sending `hang`. Missing from an older core. */
-  bodies_hanging?(): number
-  /** How many bodies sleep with nothing under them (#370), and the first of them: its id (0) or place (1 to 3). */
-  bodies_asleep_unsupported?(): number
-  bodies_asleep_unsupported_at?(what: number): number
-  /** The same of at most so many sleepers a call, going on from where the last stopped, and how many the last look could not judge. Missing from an older core. */
-  bodies_asleep_unsupported_some?(most: number): number
-  bodies_asleep_unjudged?(): number
-  bodies_cleft_cells?(): number
-  bodies_set_pose(id: number, x: number, y: number, z: number, qx: number, qy: number, qz: number, qw: number, vx: number, vy: number, vz: number, wx: number, wy: number, wz: number): number
-  bodies_capture_orbit(x: number, y: number, z: number, radius: number, max: number): number
-  bodies_capture_fling(dx: number, dy: number, dz: number, speed: number): number
-  // The world that loose bodies meet, and what weapons do to it (#166). Each carve answers how many words it wrote;
-  // the beam its segments, its words told by `bodies_said`.
-  bodies_set_env(seaOn: number, seaY: number, rain: number): void
-  bodies_carve_sphere(body: number, x: number, y: number, z: number, r: number): number
-  bodies_carve_capsule(body: number, ax: number, ay: number, az: number, bx: number, by: number, bz: number, r: number): number
-  bodies_carve_plane(body: number, px: number, py: number, pz: number, nx: number, ny: number, nz: number, thick: number): number
-  ballistics_fire(caliber: number, ox: number, oy: number, oz: number, dx: number, dy: number, dz: number): number
-  shockwave_blast(x: number, y: number, z: number, radius: number, pressure: number, shrapnel: number): number
-  beams_fire(ox: number, oy: number, oz: number, dx: number, dy: number, dz: number, power: number, dt: number): number
-  bodies_said(): number
-  joints_add_hinge(a: number, b: number, px: number, py: number, pz: number, ax: number, ay: number, az: number, wx: number, wy: number, wz: number): number
-  joints_add_rope(a: number, b: number, ax: number, ay: number, az: number, bx: number, by: number, bz: number, maxLen: number, breakForce: number): number
-  joints_set_winch(joint: number, speed: number): number
-  joints_remove?(joint: number): number
-  joints_add_fixed(a: number, b: number, lax: number, lay: number, laz: number, lbx: number, lby: number, lbz: number, breakForce: number, breakTorque: number, yieldTorque: number, breakBend: number): number
-  ragdoll_spawn(x: number, y: number, z: number): number
-  ragdoll_hit(id: number, bone: number, ix: number, iy: number, iz: number, cutEnergy: number): number
-  ragdoll_enable_reflexes?(id: number): number
-  ragdoll_blast_cover?(id: number, bx: number, by: number, bz: number, intensity: number): number
-  ragdoll_try_grab?(id: number, handBone: number, ax: number, ay: number, az: number): number
-  ragdoll_release_grab?(id: number, handBone: number): number
-  ragdoll_stand_up?(id: number): number
-}
+import type { CoreSubset } from './core-abi.d.ts'
+
+type Core = DisplayCore & CoreSubset<
+  | 'bay_room' | 'bay_marks' | 'edits_room' | 'bodies_blast' | 'bodies_advance'
+  | 'bodies_words' | 'bodies_count' | 'bodies_tried' | 'bodies_ignite'
+  | 'world_edit' | 'world_forget' | 'bodies_release' | 'bodies_throw'
+  | 'bodies_burning' | 'bodies_flowing' | 'living_spawn' | 'living_last'
+  | 'living_motor' | 'living_drive' | 'living_repair' | 'living_pilot'
+  | 'living_follow' | 'living_end' | 'living_figure' | 'living_walk'
+  | 'living_vanish' | 'living_ways' | 'living_kick' | 'living_down'
+  | 'living_place' | 'bodies_cleave' | 'bodies_hang_tick' | 'bodies_set_pose'
+  | 'bodies_capture_orbit' | 'bodies_capture_fling' | 'bodies_set_env'
+  | 'bodies_carve_sphere' | 'bodies_carve_capsule' | 'bodies_carve_plane'
+  | 'ballistics_fire' | 'shockwave_blast' | 'beams_fire' | 'bodies_said'
+  | 'joints_add_hinge' | 'joints_add_rope' | 'joints_set_winch'
+  | 'joints_add_fixed' | 'ragdoll_spawn' | 'ragdoll_hit',
+  | 'bodies_last_dt' | 'bodies_last_steps' | 'bodies_flush'
+  | 'world_edit_transient' | 'world_page_retires_edits' | 'world_retire_edits'
+  | 'world_podium' | 'world_set_focus' | 'world_memory_budget' | 'world_regrow'
+  | 'world_budget' | 'living_traits' | 'living_mass' | 'living_drive_aux'
+  | 'living_keep' | 'living_wear' | 'bodies_hanging' | 'bodies_asleep_unsupported'
+  | 'bodies_asleep_unsupported_at' | 'bodies_asleep_unsupported_some'
+  | 'bodies_asleep_unjudged' | 'bodies_cleft_cells' | 'joints_remove'
+  | 'ragdoll_enable_reflexes' | 'ragdoll_blast_cover' | 'ragdoll_try_grab'
+  | 'ragdoll_release_grab' | 'ragdoll_stand_up'
+>
 /** The core's joint for each of the page's handles (#166): the page names a joint before the core has made it. */
 const joints = new Map<number, number>()
 /** A weapon's work, done: how many words it left at `bodies_words`. */

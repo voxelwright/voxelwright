@@ -922,24 +922,15 @@ fn collect_bone_voxel_contacts<F: FnMut([i32; 3]) -> bool>(
                     // (eliminates internal seam catches on flat floors & walls).
                     let mut blocked_any = false;
                     let mut d_clean = d;
-                    if d[0] > 1e-5 && solid([ix + 1, iy, iz]) {
-                        d_clean[0] = 0.0;
-                        blocked_any = true;
-                    } else if d[0] < -1e-5 && solid([ix - 1, iy, iz]) {
+                    if (d[0] > 1e-5 && solid([ix + 1, iy, iz])) || (d[0] < -1e-5 && solid([ix - 1, iy, iz])) {
                         d_clean[0] = 0.0;
                         blocked_any = true;
                     }
-                    if d[1] > 1e-5 && solid([ix, iy + 1, iz]) {
-                        d_clean[1] = 0.0;
-                        blocked_any = true;
-                    } else if d[1] < -1e-5 && solid([ix, iy - 1, iz]) {
+                    if (d[1] > 1e-5 && solid([ix, iy + 1, iz])) || (d[1] < -1e-5 && solid([ix, iy - 1, iz])) {
                         d_clean[1] = 0.0;
                         blocked_any = true;
                     }
-                    if d[2] > 1e-5 && solid([ix, iy, iz + 1]) {
-                        d_clean[2] = 0.0;
-                        blocked_any = true;
-                    } else if d[2] < -1e-5 && solid([ix, iy, iz - 1]) {
+                    if (d[2] > 1e-5 && solid([ix, iy, iz + 1])) || (d[2] < -1e-5 && solid([ix, iy, iz - 1])) {
                         d_clean[2] = 0.0;
                         blocked_any = true;
                     }
@@ -976,7 +967,7 @@ fn collect_bone_voxel_contacts<F: FnMut([i32; 3]) -> bool>(
                             best_any = (n, dist_face);
                         }
                         if !solid(nb) {
-                            if best_open.map_or(true, |(_, bd)| dist_face < bd) {
+                            if best_open.is_none_or(|(_, bd)| dist_face < bd) {
                                 best_open = Some((n, dist_face));
                             }
                         }
@@ -1004,7 +995,7 @@ fn collect_bone_voxel_contacts<F: FnMut([i32; 3]) -> bool>(
                 } else {
                     1
                 };
-                if best[bucket].map_or(true, |prev| cand.depth > prev.depth) {
+                if best[bucket].is_none_or(|prev| cand.depth > prev.depth) {
                     best[bucket] = Some(cand);
                 }
             }
@@ -2829,7 +2820,7 @@ impl Ragdoll {
                 }
             }
 
-            if deepest.map_or(true, |d| depth > d.depth) {
+            if deepest.is_none_or(|d| depth > d.depth) {
                 deepest = Some(CapsuleContact {
                     bone: b_id,
                     world_point: contact_pt,

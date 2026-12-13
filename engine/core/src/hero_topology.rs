@@ -265,7 +265,7 @@ pub(crate) fn largest_component(positions: &[f32], indices: &[u32]) -> Option<La
         return None;
     }
     let faces = kept
-        .chunks_exact(3)
+        .as_chunks::<3>().0.iter()
         .zip(topology.membership)
         .filter(|&(_, component)| component == 0)
         .flat_map(|(face, _)| face.iter().copied())

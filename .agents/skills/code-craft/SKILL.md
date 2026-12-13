@@ -42,17 +42,9 @@ Checked against the code at `f6c6b401` (2026-12-01). The code wins if it has mov
 - **How it is checked.** CI's `engine-core` job runs the lib tests as is and under `PROBE_SHIFT`, split over ten shards
   by `scripts/core-tests.mjs` (the test profile, `opt-level = 2`, overflow checks on; no debug info, incremental
   compilation or ThinLTO), and skips both when `engine/core` matches a run that passed. `engine/test/all.mjs` runs `cargo test --release`, which builds without overflow checks.
-  **Clippy never runs on `engine/core`**; it runs with `-D warnings` only on `master/`. CI's `engine-types` job
-  runs `npx tsc --noEmit` on `engine/`.
-- **The wasm edge.** 390 exports, `#[unsafe(no_mangle)] pub extern "C" fn` over numbers and addresses:
-  286 in `lib.rs`, 17 in `melee_ffi.rs`, 17 in `water_ffi.rs`, 10 in `source_gate.rs`, 7 in `crash_field.rs`, 50 in the hero mesh modules (`hero_topology.rs` 36,
-  `hero_format.rs` 8, `hero_preqem.rs` 6), and 2 in `abi_check.rs` (the layout table `test/ffi-abi.mjs` reads; one export,
-  `melee_pose`, is `pub unsafe extern "C"`
-  with a `# Safety` contract). Most state is one `thread_local!` `RefCell<Instance>` reached by
-  `INSTANCE.with_borrow_mut`; about ten more `thread_local!` blocks hold their own state (`bay.rs`'s packs and
-  caches, `melee_ffi.rs` `ARENA`, `water_ffi.rs` `ROOM`, scratch buffers). The host writes input into memory the core hands
-  out (`edits_room` resizes a `Vec` and returns its pointer) and the core parses it (`read_edits`).
-  14 `unsafe { }` blocks outside tests (42 more in tests); all but two (`fine.rs`) have a `// SAFETY:` comment.
+  **Clippy runs on `engine/core` in CI** (`engine-core-clippy`: `cargo clippy --locked --all-targets -- -D warnings` and `--no-default-features --lib -- -D warnings`, configured via `[lints]` in `engine/core/Cargo.toml`, #1499) as well as on `master/`. CI's `engine-types` job
+  runs `node core/gen-abi.mjs --check` and `npx tsc --noEmit` on `engine/`.
+- **The wasm edge.** 444 exports, `#[unsafe(no_mangle)] pub extern "C" fn` over numbers and addresses, split across per-subsystem `engine/core/src/ffi/*.rs` modules plus focused FFI modules (`melee_ffi.rs`, `water_ffi.rs`, `source_gate.rs`, `crash_field.rs`, `hero_*.rs`, `bay/{sidewalks,street_faces,wall_planes}.rs`, `abi_check.rs`), with a single generated `engine/page/core-abi.d.ts` contract (`engine/core/gen-abi.mjs`, verified by `test/ffi-abi.mjs`) retiring hand-maintained `interface *Core` subsets (#1499). Bay pack state lives in one unified `BayState` struct (`bay/state.rs`) with atomic `clear()`/`reset()`, and shared 3D math/hashers live in `math.rs` and `hash.rs`.
 - **Panics in non-test Rust:** about 40 `.unwrap()`, no `.expect(`, plus every slice index and every `RefCell`
   borrow. About 3,000 `as` casts to 8-, 16- and 32-bit integers and `usize`/`isize`.
 - **The page** (`engine/page`, 197 `.ts` files, about 130,000 lines): served by `engine/serve.mjs` through

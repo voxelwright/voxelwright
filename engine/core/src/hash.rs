@@ -1,5 +1,46 @@
-//! Numbers that are the same on every machine: whole-number hashes, and smooth noise built on
-//! them with nothing but adds and multiplies (no sine, whose last digit differs between machines).
+//! Numbers that are the same on every machine: whole-number hashes, fast deterministic hash maps
+//! (no SipHash overhead in Wasm), and smooth noise built on them with nothing but adds and
+//! multiplies (no sine, whose last digit differs between machines).
+
+use std::collections::{HashMap, HashSet};
+use std::hash::{BuildHasherDefault, Hasher};
+
+/// Fast zero-dependency deterministic hasher for internal integer/coordinate keys (#1499).
+/// Not DoS-resistant; used only for internal cell, sector, body, and contact maps.
+#[derive(Default, Clone, Copy)]
+pub struct FastMix(u64);
+
+impl Hasher for FastMix {
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 = (self.0 ^ b as u64).wrapping_mul(0x100_0000_01b3);
+        }
+    }
+
+    #[inline]
+    fn write_i32(&mut self, v: i32) {
+        self.0 = (self.0.rotate_left(23) ^ v as u32 as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    }
+
+    #[inline]
+    fn write_u32(&mut self, v: u32) {
+        self.0 = (self.0.rotate_left(23) ^ v as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    }
+
+    #[inline]
+    fn write_u64(&mut self, v: u64) {
+        self.0 = (self.0.rotate_left(29) ^ v).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    }
+}
+
+pub type FastMap<K, V> = HashMap<K, V, BuildHasherDefault<FastMix>>;
+pub type FastSet<K> = HashSet<K, BuildHasherDefault<FastMix>>;
 
 #[inline]
 pub fn hash(x: i32, z: i32, seed: u32) -> u32 {

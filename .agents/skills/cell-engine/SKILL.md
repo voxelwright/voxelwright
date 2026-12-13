@@ -131,7 +131,7 @@ touch was refused.
   blast, and `world.edit` marks every sector it reaches, in every box, to be made again; the
   old one is shown until then.
 
-## What stands and what falls (`core/src/support.rs`)
+## What stands and what falls (`core/src/support/mod.rs`)
 
 - After a blast the core gathers a box round it (16 m across, 22 m tall, most of it above
   the blast) from the rules and every edit, and asks which cells the ground still reaches.
@@ -620,7 +620,7 @@ front coming down, staying down and losing no cell.
   asking afterwards is that a ray over deep water walks on down to the floor: the `far`
   bench row is 8% dearer (38.7 against 35.8 ms).
 - A coarse column under the sea keeps its ground a cell under the top, however shallow the
-  water, so far shallows stay water. The Bay does the same (`bay.rs` `under_the_sea`, #710):
+  water, so far shallows stay water. The Bay does the same (`bay/mod.rs` `under_the_sea`, #710):
   without it a coarse cell, being what its middle is, filled with the bed (3 m down) up to the
   sea's own level from 6.4 m cells on, was met before the sea, and the far Bay was a flat
   beige band of sand in every view over it (`the_far_bay_is_sea_not_its_bed`).
@@ -647,7 +647,7 @@ front coming down, staying down and losing no cell.
   pick from under it stops there too.
 - `city.rs` `stamp_sea_floor`: the floor is cut into patches 3.2 m square; ribbon weed grows in
   groves and eelgrass in meadows (two slow noises), with bare sand and a few boulders between.
-  All of it stands in the sand: `what_grows_on_the_sea_floor_is_at_rest` (support.rs). Boulders
+  All of it stands in the sand: `what_grows_on_the_sea_floor_is_at_rest` (support/mod.rs). Boulders
   are whole balls; a ragged one left single cells hanging.
 - Cost at the under row's stand, 0.92 megapixels: 11 to 13 ms with everything on (the street
   is about 8 ms for as many pixels). A grove is as dear to look through as tree crowns.
@@ -3095,7 +3095,7 @@ times up; a wall one cell thick the same. Built roads striped, thin things were 
 - **Top effort is not worth it**: Fable at `--effort max` took 18 to 20 minutes and $4 for a sword and a pistol of
   400 to 500 cells; four other wishes ran past 25 minutes. Usual effort: 1 to 5 minutes, $0.2 to $1.2.
 
-## The Bay from data (#373, `core/src/bay.rs`, `engine/bay/`, `page/bay.ts`; November 15)
+## The Bay from data (#373, `core/src/bay/mod.rs`, `engine/bay/`, `page/bay.ts`; November 15)
 
 The town is rules alone; the Bay is rules over packs. Sources and licences are in the `bay-sources` skill.
 
@@ -3103,7 +3103,7 @@ The town is rules alone; the Bay is rules over packs. Sources and licences are i
   what stands every half metre (the highest lidar return: roofs, crowns), what the ground is and a colour for each
   top (aerial picture, near infra-red for leaves), every building's outline as it is drawn by the city, in cells,
   with which sides look on open air and on the street, and a trunk under each crown's top. 20 MB a square.
-- **The core's part** (`bay.rs`): a sector at any coarseness is asked column by column, as `city.rs` does. Walls are
+- **The core's part** (`bay/mod.rs`): a sector at any coarseness is asked column by column, as `city.rs` does. Walls are
   cut from the outline at 10 cm, the roof inside it is the lidar's (sloping between samples of one surface, a step
   across an edge), and the front is a program: storeys, windows a cell back in the wall with a sill, bays on homes (seen in
   pictures); doors, garages, a cornice and the tower's flutes are written and not yet picked out in one. `land::ground`, `city::make`, `span`, `footing` and `top`
@@ -3136,7 +3136,7 @@ The town is rules alone; the Bay is rules over packs. Sources and licences are i
 `?bay=1` no longer loads squares whole. `bay/tiles.py` cuts what is baked into three levels of packs, each on its
 own grid of the frame: 250 m tiles at full detail (1.3 MB), 1 km at 2 m with no outlines (2 MB: a building is a
 mass in its wall's kind, class bit 16, a `walls` grid of u16 after `tint` when header word 15 is 1), 4 km at 16 m
-(0.5 MB). The core picks a pack by the cells it is making (`bay.rs` `least_step`: any to 0.8 m, 2 m packs to
+(0.5 MB). The core picks a pack by the cells it is making (`bay/mod.rs` `least_step`: any to 0.8 m, 2 m packs to
 6.4 m, 16 m past that), so a far sector is the same whichever fine tiles a core happens to hold. `bay.ts` `need`
 has a core hold the tiles a job touches before the job and lets the longest unwanted go (`bay_drop`); a sector
 worker asks per column of sectors, the page's core and the mover ask round the eye every half second (`near`).
@@ -3156,7 +3156,7 @@ At most 24, 8 and 8 tiles a core, about 50 MB, however large the world is.
 water, land use and cover, mapped trees) and Mapterhorn terrain, in the same three levels. `serve.mjs` keeps one
 child of it (six processes) and answers `/bay/earth/<frame>/<level>/<x>_<z>.bay`, making a tile the first time
 (0.6 to 4 s each, kept on disk; 204 for open sea). A frame is a UTM zone and the northing z is counted south from
-(a multiple of 250 km), so cells stay under 2^24 and bay.rs's f32 arithmetic stays exact: `10n4250` is the Bay.
+(a multiple of 250 km), so cells stay under 2^24 and bay/mod.rs's f32 arithmetic stays exact: `10n4250` is the Bay.
 `?bay=1&ll=lat,lon` starts anywhere (`bay.ts` `place`, which agrees with `earth.py frame` to the cell in four
 cities); `?bay=earth` uses no lidar. `tiles.py` now fills what the lidar squares do not reach with the planet's
 version, so San Francisco has no water edge.

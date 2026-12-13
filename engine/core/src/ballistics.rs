@@ -40,44 +40,7 @@ const MAX_HITS_PER_SUBSTEP: u32 = 32;
 
 // ── Vector math helpers (zero external dependencies) ────────────────────────
 
-#[inline]
-fn add3(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
-    [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
-}
-
-#[inline]
-fn sub3(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
-    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
-}
-
-#[inline]
-fn scale3(a: [f32; 3], s: f32) -> [f32; 3] {
-    [a[0] * s, a[1] * s, a[2] * s]
-}
-
-#[inline]
-fn dot3(a: [f32; 3], b: [f32; 3]) -> f32 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-}
-
-#[inline]
-fn cross3(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
-    [
-        a[1] * b[2] - a[2] * b[1],
-        a[2] * b[0] - a[0] * b[2],
-        a[0] * b[1] - a[1] * b[0],
-    ]
-}
-
-#[inline]
-fn len_sq3(a: [f32; 3]) -> f32 {
-    dot3(a, a)
-}
-
-#[inline]
-fn len3(a: [f32; 3]) -> f32 {
-    len_sq3(a).sqrt()
-}
+use crate::math::{add3, cross3, dot3, len3, len_sq3, scale3, sub3};
 
 #[inline]
 fn normalize3(a: [f32; 3]) -> Option<([f32; 3], f32)> {
