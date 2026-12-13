@@ -43,6 +43,8 @@ import { SF_PLAYER_SKIN, SF_SPECIALIST_SKINS, type SfSpecialistSkin } from './sf
 import { ACTION_CLIPS, BORROWED_CLIPS, borrowClips, canBorrow, handsInSkin } from './character-borrow.ts'
 import { ragdollRigFor } from './character-ragdoll.ts'
 import { DEVICE } from './bay.ts'
+import { CHARACTER_LIGHTING, eyeCentres, skinLut } from './character-lighting.ts'
+import { mulMat4Into } from './character-ik.ts'
 import { releaseBuffer } from './wasm.ts'
 
 /** Maximum decoded character texture dimension on phones (512 px = 2.8 MB RGBA8+mips vs 11.2 MB at 1024 px, #544). */
@@ -441,8 +443,8 @@ export function shadowCascadeMask(
   if (near1 <= radii[1] + CASTER_REACH && !((mask & 1) && far0 + CASTER_REACH <= alone0)) mask |= 2
   return mask
 }
-/** Floats per `CharMaterialU` uniform (baseColor 4 + emissive/metallic 4 + rough/cutoff/hasNormal/isMask 4 = 12 floats = 48 bytes). */
-const MAT_UNIFORM_FLOATS = 12
+/** Floats per MatU (12 material + 16 bind transform + 4 eye landmarks). */
+const MAT_UNIFORM_FLOATS = 32
 
 const CHAR_INST_WGSL = /* wgsl */ `
 struct CharInst {
@@ -455,7 +457,7 @@ struct CharInst {
   hasAo: f32,
   // How much of the body is drawn: 1 whole, falling to 0 over the outer band of the draw radius (#1097), dithered
   fade: f32,
-  _pad0: f32, _pad1: f32, _pad2: f32,
+  turn: f32, wear: f32, exposure: f32,
 }
 `
 
@@ -470,8 +472,8 @@ struct FrameU {
   debugAo: f32,
   // xyz: the anchor that every position here is relative to (absolute cells), w: dynamic sun shadow map is live
   anchor: vec3f, dynOn: f32,
-  // x: this frame's GI ambient probes are live (1) or not (0), y: the march's GI gain, zw: pad
-  giOn: f32, giGain: f32, _gi0: f32, _gi1: f32,
+  // x: this frame's GI ambient probes are live (1) or not (0), y: the march's GI gain, z: phone or minimum quality
+  giOn: f32, giGain: f32, low: f32, _gi1: f32,
 }
 ${CHAR_INST_WGSL}
 ${CAMERA_NEAR_DITHER_WGSL}
@@ -569,7 +571,8 @@ fn probeAxis(face: u32) -> vec3f {
   let helper = select(vec3f(0.0, 1.0, 0.0), vec3f(1.0, 0.0, 0.0), abs(axis.y) > 0.5);
   let t = normalize(cross(helper, axis));
   let b = cross(axis, t);
-  var sum = giSpecCone(at, axis, ${GI_PROBE_CONE_TAN}, 0.5).rgb;
+  let centre = giSpecCone(at, axis, ${GI_PROBE_CONE_TAN}, 0.5);
+  var sum = centre.rgb;
   var weight = 1.0;
   let tilt = 0.70710678;
   for (var k = 0u; k < 4u; k++) {
@@ -580,16 +583,54 @@ fn probeAxis(face: u32) -> vec3f {
   }
   let mean = sum / weight;
   // NaN fails the comparison and becomes 0, as in sampleSpecularGI.
-  probes[idx] = vec4f(min(select(vec3f(0.0), mean, mean >= vec3f(0.0)), vec3f(60000.0)), 1.0);
+  probes[idx] = vec4f(min(select(vec3f(0.0), mean, mean >= vec3f(0.0)), vec3f(60000.0)), centre.a);
+}
+`
+
+// Three tightly packed records per vertex, shared by vertex and compute
+// skinning. Keep position and history in f32 for subpixel TAA velocity.
+const SKIN_VERTEX = /* wgsl */ `
+struct Posed { p: vec4f, prev: vec4f, tangent: vec4f }
+fn poseVertex(inst: CharInst, p: vec3f, n: vec3f, t: vec3f, j: vec4u, w: vec4f) -> Posed {
+  let sm = skinMatrix(inst.jointOffset, inst.jointCount, j, w, false);
+  let prev = skinMatrix(inst.jointOffset, inst.jointCount, j, w, true);
+  let normal = (sm * vec4f(n, 0.0)).xyz;
+  return Posed(vec4f((sm * vec4f(p, 1.0)).xyz, normal.x),
+    vec4f((prev * vec4f(p, 1.0)).xyz, normal.y), vec4f((sm * vec4f(t, 0.0)).xyz, normal.z));
+}
+`
+
+export const CHAR_COMPUTE_WGSL = /* wgsl */ `
+${CHAR_COMMON_WGSL}
+${SKIN_VERTEX}
+@group(1) @binding(0) var<storage, read> mesh: array<vec4f>;
+@group(1) @binding(1) var<storage, read> skin: array<vec4u>;
+@group(1) @binding(2) var<storage, read> jobs: array<vec2u>;
+@group(2) @binding(0) var<storage, read_write> posed: array<Posed>;
+
+@compute @workgroup_size(64) fn cs_skin(@builtin(global_invocation_id) id: vec3u) {
+  let v = id.x;
+  if (v >= arrayLength(&skin)) { return; }
+  let job = jobs[id.y];
+  let a = mesh[3u*v];
+  let b = mesh[3u*v+1u];
+  let c = mesh[3u*v+2u];
+  let s = skin[v];
+  let j = vec4u(s.x & 65535u, s.x >> 16u, s.y & 65535u, s.y >> 16u);
+  let w = vec4f(unpack2x16unorm(s.z), unpack2x16unorm(s.w));
+  posed[job.y + v] = poseVertex(instances[job.x], a.xyz, vec3f(a.w, b.xy), vec3f(b.zw, c.x), j, w);
 }
 `
 
 export const CHAR_WGSL = /* wgsl */ `
 ${CHAR_COMMON_WGSL}
+${SKIN_VERTEX}
 struct MatU {
   baseColor: vec4f,
   emissive: vec3f, metallic: f32,
   roughness: f32, alphaCutoff: f32, hasNormalMap: f32, isMask: f32,
+  bindModel: mat4x4f,
+  eyes: vec4f,
 }
 ${GLOBALS}
 ${LOCAL_LIGHTS_STRUCT}
@@ -610,6 +651,9 @@ ${localLightsEval()}
 @group(2) @binding(3) var mrTex: texture_2d<f32>;
 @group(2) @binding(4) var texSampler: sampler;
 
+@group(1) @binding(8) var skinTable: texture_2d<f32>;
+${CHARACTER_LIGHTING}
+
 const NIGHT_FILL = vec3f(0.62, 0.64, 0.74);
 const NIGHT_EDGE = vec3f(0.040, 0.048, 0.066);
 
@@ -621,11 +665,9 @@ struct VertOut {
   @location(3) uv: vec2f,
   @location(4) currClip: vec4f,
   @location(5) prevClip: vec4f,
-  @location(6) @interpolate(flat) feetY: f32,
+  @location(6) @interpolate(flat) slot: u32,
   @location(7) surface: vec4f,
-  @location(8) @interpolate(flat) hasAo: f32,
-  @location(9) @interpolate(flat) fade: f32,
-  @location(10) @interpolate(flat) slot: u32,
+  @location(8) bindPos: vec3f,
 }
 
 @vertex fn vs(
@@ -638,18 +680,23 @@ struct VertOut {
   @location(5) weights: vec4f,
   @location(6) aoIn: vec4f,
 ) -> VertOut {
-  let inst = instances[instIdx];
-  let sm = skinMatrix(inst.jointOffset, inst.jointCount, joints, weights, false);
-  let localP = (sm * vec4f(p, 1.0)).xyz;
-  let worldP = (inst.model * vec4f(localP, 1.0)).xyz;
-  let skinN = (sm * vec4f(n, 0.0)).xyz;
-  let worldN = (inst.model * vec4f(skinN, 0.0)).xyz;
-  let skinT = (sm * vec4f(t.xyz, 0.0)).xyz;
-  let worldT = (inst.model * vec4f(skinT, 0.0)).xyz;
+  return projectVertex(instIdx, p, t.w, uv, aoIn, poseVertex(instances[instIdx], p, n, t.xyz, joints, weights));
+}
 
-  let prevSm = skinMatrix(inst.jointOffset, inst.jointCount, joints, weights, true);
-  let prevLocalP = (prevSm * vec4f(p, 1.0)).xyz;
-  let prevWorldP = (inst.prevModel * vec4f(prevLocalP, 1.0)).xyz;
+@vertex fn vs_cached(
+  @builtin(instance_index) instIdx: u32,
+  @location(0) p: vec3f, @location(2) t: vec4f, @location(3) uv: vec2f,
+  @location(4) local: vec4f, @location(5) prev: vec4f, @location(6) aoIn: vec4f, @location(7) tangent: vec4f,
+) -> VertOut {
+  return projectVertex(instIdx, p, t.w, uv, aoIn, Posed(local, prev, tangent));
+}
+
+fn projectVertex(instIdx: u32, p: vec3f, signT: f32, uv: vec2f, aoIn: vec4f, pose: Posed) -> VertOut {
+  let inst = instances[instIdx];
+  let worldP = (inst.model * vec4f(pose.p.xyz, 1.0)).xyz;
+  let prevWorldP = (inst.prevModel * vec4f(pose.prev.xyz, 1.0)).xyz;
+  let worldN = (inst.model * vec4f(pose.p.w, pose.prev.w, pose.tangent.w, 0.0)).xyz;
+  let worldT = (inst.model * vec4f(pose.tangent.xyz, 0.0)).xyz;
 
   let currClip = u.vp * vec4f(worldP, 1.0);
   let prevClip = u.prevVp * vec4f(prevWorldP, 1.0);
@@ -658,38 +705,51 @@ struct VertOut {
   out.pos = vec4f(currClip.x - u.ndcJitter.x * currClip.w, currClip.y - u.ndcJitter.y * currClip.w, currClip.z, currClip.w);
   out.worldPos = worldP;
   out.worldNrm = worldN;
-  out.worldTan = vec4f(worldT, t.w);
+  out.worldTan = vec4f(worldT, signT);
   out.uv = uv;
   out.currClip = currClip;
   out.prevClip = prevClip;
-  out.feetY = inst.feetY;
   out.surface = aoIn;
-  out.hasAo = inst.hasAo;
-  out.fade = inst.fade;
   out.slot = instIdx;
+  out.bindPos = (mat.bindModel * vec4f(p, 1.0)).xyz;
   return out;
 }
 
 ${PEOPLE_LAMPLIGHT_WGSL}
+
+// The centre ray of the upward ambient probe already measures sky
+// visibility. Use it for untagged roofs, including above the local player.
+fn characterRain(in: VertOut) -> f32 {
+  var wet = saturate(g.weather.y) * instances[in.slot].exposure;
+  if (u.giOn > 0.5 && wet > 0.0) {
+    wet *= smoothstep(0.22, 0.78, giProbes[in.slot * ${GI_PROBE_FACES}u + 2u].a);
+  }
+  return wet;
+}
 
 fn evalCharacter(in: VertOut, front: bool) -> vec4f {
   // Sample all textures in uniform control flow before any discard or per-fragment branch (WGSL uniformity).
   let baseSample = textureSample(baseTex, texSampler, in.uv) * mat.baseColor;
   let mrSample = textureSample(mrTex, texSampler, in.uv);
   let nrmSample = textureSample(normalTex, texSampler, in.uv);
+  let uvWidth = fwidth(in.uv);
+  let bindWidth = fwidth(in.bindPos);
   // The screen Y axis points down. Recover the posed triangle plane before any discard.
   let plane = cross(dpdy(in.worldPos), dpdx(in.worldPos));
   let faceN = plane * inverseSqrt(max(dot(plane, plane), 1e-24));
   if (mat.isMask > 0.5 && baseSample.a < mat.alphaCutoff) { discard; }
   let seen = in.worldPos - u.eye;
   let dist = max(length(seen), 0.001);
-  let effFade = in.fade * cameraNearDitherFade(dist, ${CHAR_NEAR_FADE_END.toFixed(1)}, ${CHAR_NEAR_FADE_START.toFixed(1)});
+  let effFade = instances[in.slot].fade * cameraNearDitherFade(dist, ${CHAR_NEAR_FADE_END.toFixed(1)}, ${CHAR_NEAR_FADE_START.toFixed(1)});
   if (effFade < 1.0 && effFade <= blueNoiseDither(in.pos.xy)) { discard; }
   var rough = clamp(mrSample.g * mat.roughness, 0.08, 0.98);
   let metal = clamp(mrSample.b * mat.metallic, 0.0, 1.0);
   var albedo = baseSample.rgb * (1.0 - metal * 0.45);
 
   let rd = seen / dist;
+  let low = u.low > 0.5;
+  let lod = characterLod(dist, low);
+  let rain = characterRain(in);
 
   var n = normalize(in.worldNrm) * select(-1.0, 1.0, front);
   if (mat.hasNormalMap > 0.5) {
@@ -706,13 +766,14 @@ fn evalCharacter(in: VertOut, front: bool) -> vec4f {
   // Keep authored PBR materials untouched. Bound the colour cues by the rig so a
   // tan coat never shades as skin and dark trousers do not take a hair highlight.
   var skin = 0.0;
+  var hair = 0.0;
   let painted = in.surface.w;
   if (painted > 0.5) {
     let peak = max(albedo.r, max(albedo.g, albedo.b));
     let chroma = (peak - min(albedo.r, min(albedo.g, albedo.b))) / max(peak, 0.01);
     let warm = smoothstep(0.02, 0.28, (albedo.r - albedo.b) / max(peak, 0.01));
     skin = in.surface.y * warm * smoothstep(0.018, 0.095, peak);
-    let hair = in.surface.z * (1.0 - smoothstep(0.03, 0.14, peak));
+    hair = in.surface.z * (1.0 - smoothstep(0.03, 0.14, peak)) * (1.0 - skin);
     let satin = smoothstep(0.38, 0.82, chroma) * smoothstep(0.055, 0.32, peak);
     rough = mix(mix(mix(0.81, 0.56, satin), 0.68, skin), 0.52, hair);
 
@@ -726,24 +787,56 @@ fn evalCharacter(in: VertOut, front: bool) -> vec4f {
     albedo = max(vec3f(0.0), mix(vec3f(grey), albedo, 1.0 + 0.23 * satin * (1.0 - skin)));
   }
 
-  var direct = max(dot(n, g.sun), 0.0);
-  if (direct > 0.0) {
+  let nl = dot(n, g.sun);
+  let nv = saturate(dot(n, -rd));
+  var visibility = 0.0;
+  if (nl > 0.0 || (skin * lod.x > 0.0 && nl > -0.95)) {
+    visibility = 1.0;
     let sunny = sunlit(in.worldPos, n, 0u);
-    if (sunny >= 0.0) { direct *= sunny; }
+    if (sunny >= 0.0) { visibility = sunny; }
     // Moving things (cars, other people, this body's own limbs) from the dynamic cascades (#1066). The normal
     // offset uses the interpolated surface normal, not the normal map's, so the bias follows the real surface.
-    if (u.dynOn > 0.5 && direct > 0.0) {
+    if (u.dynOn > 0.5 && visibility > 0.0) {
       let geomN = normalize(in.worldNrm) * select(-1.0, 1.0, front);
       // Absolute cells, as dynamic-shadows.ts keeps its cascade origins (f32 spacing is 0.06 cells at SF's far corner,
       // 0.3 of an Ultra texel). If those origins become anchor-relative, pass in.worldPos alone.
-      direct *= sampleDynamicSunShadow(in.worldPos + u.anchor, geomN);
+      visibility *= sampleDynamicSunShadow(in.worldPos + u.anchor, geomN);
     }
+  }
+  let direct = max(nl, 0.0) * visibility;
+  var sheen = 0.0;
+  var eye = vec3f(0.0);
+  if (painted > 0.5) {
+    let cloth = 1.0 - saturate(in.surface.y);
+    var pattern = 0.0;
+    var nh = 0.0;
+    var th = 0.0;
+    if (lod.x > 0.0) {
+      let sum = g.sun - rd;
+      let h = sum * inverseSqrt(max(dot(sum, sum), 1e-6));
+      nh = saturate(dot(n, h));
+      if (cloth > 0.0) {
+        pattern = lod.x * textile(in.uv, uvWidth, in.bindPos.y, bindWidth.y, instances[in.slot].wear, low);
+      }
+      if (hair > 0.0) {
+        let strand = cross(n, in.worldTan.xyz);
+        th = dot(strand, h) * inverseSqrt(max(dot(strand, strand), 1e-6));
+      }
+      if (in.surface.z > 0.5 && mat.eyes.z > 0.0) {
+        eye = cornea(in.bindPos, n, h, -rd, visibility, max(bindWidth.x, bindWidth.y)) * lod.x;
+      }
+    }
+    let surface = character_eval(CharacterIn(albedo, rough, cloth, instances[in.slot].turn, instances[in.slot].wear,
+      pattern, in.bindPos.y, rain, lod.x, nh, nv, saturate(nl), th, hair * (1.0 - eye.x)), CharacterParams());
+    albedo = max(surface.albedo, vec3f(0.0));
+    rough = mix(surface.roughness, 0.26, eye.x);
+    sheen = surface.sheen;
   }
   // Ambient occlusion: the pack's bind-pose bake (armpits, collars, under brims, between the legs), with only a small
   // darkening where the feet meet the ground; a model without the bake keeps the old height ramp.
-  let aboveFeet = in.worldPos.y - in.feetY;
+  let aboveFeet = in.worldPos.y - instances[in.slot].feetY;
   var open = clamp(0.65 + 0.025 * aboveFeet + 0.2 * n.y, 0.48, 1.0);
-  if (in.hasAo > 0.5) {
+  if (instances[in.slot].hasAo > 0.5) {
     open = clamp(in.surface.x, 0.0, 1.0) * mix(0.75, 1.0, smoothstep(0.0, 3.0, aboveFeet));
   }
   // Scaled into the picture's exposure so 1 reads light grey and the folds read dark, not all clipped to white.
@@ -759,12 +852,29 @@ fn evalCharacter(in: VertOut, front: bool) -> vec4f {
       + nn.z * select(giProbes[pb + 5u].rgb, giProbes[pb + 4u].rgb, n.z >= 0.0);
     giOverride = vec4f(min(max(cube, vec3f(0.0)) * u.giGain, vec3f(60000.0)), 1.0);
   }
-  // Preserve painted colour through the daylight shoulder. Wrap a little warm
-  // bounce into the skin on the shaded side, modulated by occlusion.
-  let key = direct * (1.0 - painted * (0.41 + 0.17 * skin) * g.day);
-  let exposure = giOpenness(g.lightFill.rgb, saturate(dot(n, -rd)));
-  var col = shade(albedo, n, rd, g.sun, key, open, rough, 0.0);
+  // Fade to diffuse direct + the same ambient cube. Keep the exposure,
+  // shadow and GI conventions of the full BRDF on both sides of the blend.
+  let gain = 1.0 - painted * (0.41 + 0.17 * skin) * g.day;
+  let key = direct * gain;
+  let exposure = giOpenness(g.lightFill.rgb, nv);
+  let crowd = lod.y * painted;
+  var col = vec3f(0.0);
+  if (crowd < 1.0) {
+    col = shade(albedo, n, rd, g.sun, key, open * (1.0 - 0.44 * eye.y), rough, 0.0);
+  }
+  if (crowd > 0.0) {
+    let ambient = ambientLight(n, nv, g.sun, key).irrad;
+    let diffuse = albedo * (ambient * open + g.lightSun.rgb * key * 3.6 * (0.75 + 0.25 * open));
+    col = mix(col, diffuse, crowd);
+  }
   col += albedo * vec3f(0.21, 0.18, 0.16) * skin * g.day * open * exposure * (1.0 - direct);
+  if (lod.x > 0.0 && painted > 0.5) {
+    if (skin > 0.0 && visibility > 0.0) {
+      col += albedo * skinDiffusion(nl) * g.lightSun.rgb * (3.6 * gain * skin * lod.x * visibility * open);
+    }
+    col += g.lightSun.rgb * (sheen * visibility * open);
+    col += g.lightFill.rgb * (eye.z * exposure * open);
+  }
   giOverride = vec4f(0.0);
 
   // Add material emissive if present
@@ -772,7 +882,7 @@ fn evalCharacter(in: VertOut, front: bool) -> vec4f {
 
   // Town street-lamp pools at night (matching people.ts)
   if (g.weather.z > 0.0 && u.lamps > 0.0) {
-    let field = lampField(in.worldPos, n, in.feetY);
+    let field = lampField(in.worldPos, n, instances[in.slot].feetY);
     let pool = min(field.w, 1.3);
     let lamp = mix(pool * 1.5, pool * (0.42 + 0.68 * pool) * open * (1.0 - 0.65 * u.giOn), painted);
     // A warm reflection follows the nearest lamps over the shoulders as the
@@ -780,7 +890,7 @@ fn evalCharacter(in: VertOut, front: bool) -> vec4f {
     let energy = length(field.xyz);
     let sum = field.xyz / max(energy, 1e-5) - rd;
     let h = sum * inverseSqrt(max(dot(sum, sum), 1e-6));
-    let wet = g.weather.y * (1.0 - 0.6 * skin);
+    let wet = rain * (1.0 - 0.6 * skin);
     let highlight = pow(saturate(dot(n, h)), 22.0 - 9.0 * wet) * min(energy, 1.0);
     // Light reflected up from the wet pavement reaches the undersides of
     // cuffs and the chin. Keep its falloff tied to the actual lamp pool.
@@ -810,14 +920,11 @@ fn evalCharacter(in: VertOut, front: bool) -> vec4f {
   // the street. Keep it off undersides and out of occluded creases.
   if (painted > 0.5) {
     let edge = 1.0 - saturate(dot(n, -rd));
-    let wetEdge = night * g.weather.y;
+    let wetEdge = night * rain;
     let sheen = edge * (edge + wetEdge) * smoothstep(-0.45, 0.65, n.y) * open * exposure;
     let sky = mix(vec3f(0.23, 0.42, 0.88), g.lightFill.rgb, g.day);
     col += sky * sheen * (1.0 - rough + 0.35 * wetEdge) * (1.0 - 0.6 * skin);
   }
-
-  // Wet clothes darken slightly in rain
-  col *= 1.0 - 0.14 * g.weather.y;
 
   // Behind-glass attenuation (storefront windows, vehicle glass)
   let pane = textureLoad(panes, vec2i(in.pos.xy), 0);
@@ -844,9 +951,15 @@ struct VelOut { @location(0) colour: vec4f, @location(1) velocity: vec2f }
   let baseSample = textureSample(baseTex, texSampler, in.uv) * mat.baseColor;
   if (mat.isMask > 0.5 && baseSample.a < mat.alphaCutoff) { discard; }
   let camDist = length(in.worldPos - u.eye);
-  let effFade = in.fade * cameraNearDitherFade(camDist, ${CHAR_NEAR_FADE_END.toFixed(1)}, ${CHAR_NEAR_FADE_START.toFixed(1)});
+  let effFade = instances[in.slot].fade * cameraNearDitherFade(camDist, ${CHAR_NEAR_FADE_END.toFixed(1)}, ${CHAR_NEAR_FADE_START.toFixed(1)});
   if (effFade < 1.0 && effFade <= blueNoiseDither(in.pos.xy)) { discard; }
-  return vec4f(clamp(baseSample.rgb, vec3f(0.25), vec3f(1.0)), 0.0);
+  // Demodulate against the same low-frequency pigment as the colour pass.
+  var base = baseSample.rgb;
+  if (in.surface.w > 0.5) {
+    base = character_eval(CharacterIn(base, 1.0, 1.0 - saturate(in.surface.y), instances[in.slot].turn, instances[in.slot].wear,
+      0.0, in.bindPos.y, characterRain(in), 0.0, 0.0, 0.0, 0.0, 0.0, 0.0), CharacterParams()).albedo;
+  }
+  return vec4f(clamp(base, vec3f(0.25), vec3f(1.0)), 0.0);
 }
 `
 
@@ -857,6 +970,7 @@ interface GpuMaterial {
 }
 
 interface GpuCharacterModel {
+  batch?: { count: number; slots: Uint32Array<ArrayBuffer>; buffer: GPUBuffer; group: GPUBindGroup }
   readonly id: string
   /** Replaced (same skeleton, more clips) as clips it lacks are baked from donor packs, one a frame (#1059). */
   asset: CharacterAsset
@@ -886,6 +1000,7 @@ interface GpuCharacterModel {
 }
 
 interface QueuedDraw {
+  vertexBase: number
   readonly model: GpuCharacterModel
   readonly slot: number
   readonly seed: number
@@ -1057,6 +1172,7 @@ interface CharGpuState {
   layout: GPUPipelineLayout
   module: GPUShaderModule
   sampler: GPUSampler
+  skinTable: GPUTexture
   whiteTex: GPUTexture
   whiteView: GPUTextureView
   flatNormalTex: GPUTexture
@@ -1093,6 +1209,13 @@ export function characterSurface(asset: CharacterAsset): Uint8Array<ArrayBuffer>
       }
     }
   }
+  // Short sleeves and shorts on the painted packs. The cuff cuts are in
+  // bind cells so a wave, crouch or fall never moves cloth over exposed skin.
+  const short = asset.name === 'resident-08-ocean-beach-surfer' || asset.name === 'resident-13-pier39-tourist'
+  const cuff = asset.name === 'resident-01-tech-founder' ? 10.45 : asset.name === 'npc-s05-street-chef' ? 9.9
+    : asset.name === 'resident-06-mission-muralist' || asset.name === 'npc-s04-coffee-barista' ? 12.15 : 0
+  const bind = new Float32Array(16)
+  mulMat4Into(asset.rootNorm, 0, asset.bindMeshMatrix, 0, bind, 0)
   for (let v = 0; v < asset.vertexCount; v++) {
     const i = v * 4
     surface[i] = asset.ao?.[v] ?? 255
@@ -1102,6 +1225,13 @@ export function characterSurface(asset: CharacterAsset): Uint8Array<ArrayBuffer>
       const part = region[asset.skinJoints[k]]
       if (part) exposed += asset.skinWeights[k]
       if (part === 2) head += asset.skinWeights[k]
+    }
+    if (short || cuff || asset.name === 'resident-03-marina-runner') {
+      const o = v * CHR_STATIC_FLOATS, verts = asset.staticVertices
+      const x = Math.abs(bind[0] * verts[o] + bind[4] * verts[o + 1] + bind[8] * verts[o + 2] + bind[12])
+      const y = bind[1] * verts[o] + bind[5] * verts[o + 1] + bind[9] * verts[o + 2] + bind[13]
+      if ((short && y < 5.85 && y > 0.95) || (cuff && x > 1.89 && y < cuff && y > 7.0)
+        || (asset.name === 'resident-03-marina-runner' && y > 10.0 && y < 10.95 && x < 1.6)) exposed = 65535
     }
     surface[i + 1] = Math.round(exposed / 257)
     surface[i + 2] = Math.round(head / 257)
@@ -1113,6 +1243,8 @@ export function characterSurface(asset: CharacterAsset): Uint8Array<ArrayBuffer>
 export interface CharacterRendererOptions {
   /** Maximum cached GPU character models before evicting idle non-pinned skins (defaults to `PHONE_MAX_CHAR_MODELS` on phone, `Infinity` on desktop). */
   readonly maxModels?: number
+  /** Opt in on desktop when the colour and TSR passes can reuse the same dense crowd. */
+  readonly computeSkinning?: boolean
   /** Maximum base texture side in pixels (defaults to `PHONE_MAX_CHAR_TEX` on phone, `Infinity` on desktop). */
   readonly maxTextureSide?: number
 }
@@ -1207,6 +1339,10 @@ export function createCharacterRenderer(
   let npcQueuedCount = 0
   const queued: QueuedDraw[] = []
   let brace: { player: CharacterAnimInstance; driver: number; offset: number; weight: number } | undefined
+  const useCompute = rendererOpts?.computeSkinning ?? (typeof location !== 'undefined' && new URLSearchParams(location.search).get('charCompute') === '1')
+  let skinPipeline: GPUComputePipeline | undefined
+  let cache: { buffer: GPUBuffer; group: GPUBindGroup } | undefined
+  let cached = false
   let preparedFormat: GPUTextureFormat | null = null
   let preparedWriteVel = false
   let preparedPanes: GPUTextureView | null = null
@@ -1223,9 +1359,9 @@ export function createCharacterRenderer(
         label: 'char-bgl0',
         entries: [
           { binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
-          { binding: 1, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } },
-          { binding: 2, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } },
-          { binding: 3, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } },
+          { binding: 1, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT | GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+          { binding: 2, visibility: GPUShaderStage.VERTEX | GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+          { binding: 3, visibility: GPUShaderStage.VERTEX | GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
         ],
       })
       const bgl1 = device.createBindGroupLayout({
@@ -1239,12 +1375,13 @@ export function createCharacterRenderer(
           { binding: 5, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'depth', viewDimension: '2d-array' } },
           { binding: 6, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'comparison' } },
           { binding: 7, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'read-only-storage' } },
+          { binding: 8, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
         ],
       })
       const bgl2 = device.createBindGroupLayout({
         label: 'char-bgl2',
         entries: [
-          { binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
+          { binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
           { binding: 1, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
           { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
           { binding: 3, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
@@ -1253,6 +1390,19 @@ export function createCharacterRenderer(
       })
       const layout = device.createPipelineLayout({ label: 'char-layout', bindGroupLayouts: [bgl0, bgl1, bgl2] })
       const module = await shader(device, 'characters', CHAR_WGSL)
+      if (useCompute && DEVICE !== 'phone') {
+        const inputs = device.createBindGroupLayout({ entries: [0, 1, 2].map(binding => ({
+          binding, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' as const },
+        })) })
+        const output = device.createBindGroupLayout({ entries: [
+          { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+        ] })
+        skinPipeline = await device.createComputePipelineAsync({
+          label: 'char-skin',
+          layout: device.createPipelineLayout({ bindGroupLayouts: [bgl0, inputs, output] }),
+          compute: { module: await shader(device, 'char-skin', CHAR_COMPUTE_WGSL), entryPoint: 'cs_skin' },
+        })
+      }
       const shadowBgl = device.createBindGroupLayout({
         label: 'char-shadow-bgl1',
         entries: [
@@ -1347,7 +1497,7 @@ export function createCharacterRenderer(
       })
       const state: CharGpuState = {
         bgl0, bgl1, bgl2, layout, module, sampler,
-        whiteTex, whiteView: whiteTex.createView(),
+        skinTable: skinLut(device), whiteTex, whiteView: whiteTex.createView(),
         flatNormalTex, flatNormalView: flatNormalTex.createView(),
         frameUniform, shadowSel, shadowBgl, shadowPipeline, instanceBuf, currJointsBuf, prevJointsBuf, giProbeBuf,
         jointCapacity: INIT_JOINT_CAPACITY,
@@ -1386,18 +1536,69 @@ export function createCharacterRenderer(
     prevJointData = nextPrev
   }
 
+  // Run after palette upload, once per distinct mesh. The optional cache
+  // is bounded even for imported assets. Small crowds and oversized inputs
+  // stay on the ordinary vertex path. Shadows precede this pass.
+  function recordSkinning(encoder: GPUCommandEncoder, g: CharGpuState, pipe: GPUComputePipeline): void {
+    let vertices = 0
+    for (const q of queued) {
+      q.vertexBase = vertices
+      vertices += q.model.asset.vertexCount
+    }
+    const bytes = vertices * 48
+    if (!bytes || bytes > 32 * 1024 * 1024) return
+    if (!cache || cache.buffer.size < bytes) {
+      cache?.buffer.destroy()
+      const buffer = device.createBuffer({
+        label: 'char-posed', size: 2 ** Math.ceil(Math.log2(bytes)), usage: GPUBufferUsage.STORAGE | GPUBufferUsage.VERTEX,
+      })
+      cache = { buffer, group: device.createBindGroup({
+        layout: pipe.getBindGroupLayout(2), entries: [{ binding: 0, resource: { buffer } }],
+      }) }
+    }
+    for (const q of queued) {
+      const m = q.model
+      if (!m.batch) {
+        const slots = new Uint32Array(MAX_CHAR_INSTANCES * 2)
+        const buffer = device.createBuffer({ label: 'char-jobs', size: slots.byteLength, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
+        const group = device.createBindGroup({
+          layout: pipe.getBindGroupLayout(1),
+          entries: [m.staticBuf, m.skinBuf, buffer].map((buf, binding) => ({ binding, resource: { buffer: buf } })),
+        })
+        m.batch = { count: 0, slots, buffer, group }
+      }
+      const i = m.batch.count++ * 2
+      m.batch.slots[i] = q.slot
+      m.batch.slots[i + 1] = q.vertexBase
+    }
+    const pass = encoder.beginComputePass({ label: 'char-skin' })
+    pass.setPipeline(pipe)
+    pass.setBindGroup(0, g.group0)
+    pass.setBindGroup(2, cache.group)
+    for (const q of queued) {
+      const b = q.model.batch!
+      if (!b.count) continue
+      device.queue.writeBuffer(b.buffer, 0, b.slots, 0, b.count * 2)
+      pass.setBindGroup(1, b.group)
+      pass.dispatchWorkgroups(Math.ceil(q.model.asset.vertexCount / 64), b.count)
+      b.count = 0
+    }
+    pass.end()
+    cached = true
+  }
+
   function pipelineFor(
     g: CharGpuState,
     kind: 'lit' | 'vel' | 'aux',
     fmt: GPUTextureFormat,
     doubleSided: boolean,
   ): GPURenderPipeline {
-    const key = `${kind}:${fmt}:${doubleSided ? 1 : 0}`
+    const key = `${cached ? 'cache:' : ''}${kind}:${fmt}:${doubleSided ? 1 : 0}`
     let p = g.pipelines.get(key)
     if (p) return p
     const vertex: GPUVertexState = {
       module: g.module,
-      entryPoint: 'vs',
+      entryPoint: cached ? 'vs_cached' : 'vs',
       buffers: [
         {
           arrayStride: CHR_STATIC_FLOATS * 4,
@@ -1408,7 +1609,14 @@ export function createCharacterRenderer(
             { shaderLocation: 3, offset: 40, format: 'float32x2' },
           ],
         },
-        {
+        cached ? {
+          arrayStride: 48,
+          attributes: [
+            { shaderLocation: 4, offset: 0, format: 'float32x4' },
+            { shaderLocation: 5, offset: 16, format: 'float32x4' },
+            { shaderLocation: 7, offset: 32, format: 'float32x4' },
+          ],
+        } : {
           arrayStride: 16,
           attributes: [
             { shaderLocation: 4, offset: 0, format: 'uint16x4' },
@@ -1503,6 +1711,7 @@ export function createCharacterRenderer(
             { binding: 5, resource: dyn.view },
             { binding: 6, resource: dyn.sampler },
             { binding: 7, resource: { buffer: g.giProbeBuf } },
+            { binding: 8, resource: g.skinTable.createView() },
           ],
         }),
       }
@@ -1608,6 +1817,7 @@ export function createCharacterRenderer(
     m.supplement?.abort()
     m.staticBuf.destroy()
     m.skinBuf.destroy()
+    m.batch?.buffer.destroy()
     m.indexBuf.destroy()
     m.lodIndexBuf?.destroy()
     m.aoBuf.destroy()
@@ -1753,7 +1963,7 @@ export function createCharacterRenderer(
       staticBuf = device.createBuffer({
         label: `char-static-${id}`,
         size: Math.max(4, asset.staticVertices.byteLength),
-        usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
+        usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST | (skinPipeline ? GPUBufferUsage.STORAGE : 0),
       })
       createdBuffers.push(staticBuf)
       device.queue.writeBuffer(staticBuf, 0, asset.staticVertices)
@@ -1761,7 +1971,7 @@ export function createCharacterRenderer(
       skinBuf = device.createBuffer({
         label: `char-skin-${id}`,
         size: Math.max(4, skinInterleaved.byteLength),
-        usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
+        usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST | (skinPipeline ? GPUBufferUsage.STORAGE : 0),
       })
       createdBuffers.push(skinBuf)
       device.queue.writeBuffer(skinBuf, 0, skinInterleaved)
@@ -1807,11 +2017,14 @@ export function createCharacterRenderer(
           usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
         })
         createdBuffers.push(uniform)
-        const words = new Float32Array([
+        const words = new Float32Array(MAT_UNIFORM_FLOATS)
+        words.set([
           m.baseColorFactor[0], m.baseColorFactor[1], m.baseColorFactor[2], m.baseColorFactor[3],
           m.emissiveFactor[0], m.emissiveFactor[1], m.emissiveFactor[2], m.metallicFactor,
           m.roughnessFactor, m.alphaCutoff, hasNormal ? 1 : 0, m.alphaMode === 'MASK' ? 1 : 0,
         ])
+        mulMat4Into(asset.rootNorm, 0, asset.bindMeshMatrix, 0, words, 12)
+        words.set(eyeCentres(asset.name), 28)
         device.queue.writeBuffer(uniform, 0, words)
 
         const group = device.createBindGroup({
@@ -2212,6 +2425,7 @@ export function createCharacterRenderer(
       anchorScratch[0] = anchor[0]
       anchorScratch[1] = anchor[1]
       anchorScratch[2] = anchor[2]
+      cached = false
       queued.length = 0
       npcQueuedCount = 0
       brace = undefined
@@ -2326,6 +2540,14 @@ export function createCharacterRenderer(
       instanceData[io + 35] = model.hasAo ? 1 : 0
       // Fully drawn inside the band, dithered out across it: the player is never faded.
       instanceData[io + 36] = p.own ? 1 : Math.max(0, Math.min(1, (drawRadius - distCells) / (FADE_BAND * drawRadius)))
+      // Preserve chosen player skins and recognisable work uniforms. Use
+      // identity rather than draw order, including when crowd slots change.
+      const vary = !p.own && !p.avatar && !p.sfSpecialist && !model.asset.name.startsWith('npc-s')
+      instanceData[io + 37] = vary ? (chance(p.seed, 1565) - 0.5) * 0.88 : 0
+      instanceData[io + 38] = vary ? chance(p.seed, 1566) : 0
+      // Street pedestrians carry the result of their overhead awning probe.
+      const sheltered = (p as Person & { sheltered?: boolean }).sheltered
+      instanceData[io + 39] = p.umbrella || p.inCar || sheltered ? 0 : 1
       if (!p.own && distCells > farthestDrawing) farthestDrawing = distCells
 
       if (p.own && p.carEntry?.brace && !clipOverride) {
@@ -2335,7 +2557,7 @@ export function createCharacterRenderer(
       prevJointData.set(inst.prevJoints, jointCursor * 16)
       jointCursor += jCount
 
-      queued.push({ model, slot, seed: p.seed, own: Boolean(p.own), lod, pose })
+      queued.push({ vertexBase: 0, model, slot, seed: p.seed, own: Boolean(p.own), lod, pose })
       if (!p.own) npcQueuedCount++
       lastDrawnTris += lod >= 2 && model.lodIndexBuf ? model.lodTriangleCount : model.asset.triangleCount
       if (p.own) {
@@ -2414,6 +2636,7 @@ export function createCharacterRenderer(
       // Off until this frame's probes are traced: `recordGiProbe` turns it on after the march's GI inject.
       frameUniformData[FRAME_GI_ON] = 0
       frameUniformData[FRAME_GI_ON + 1] = CHAR_GI_GAIN
+      frameUniformData[FRAME_GI_ON + 2] = DEVICE === 'phone' || march.fastShade ? 1 : 0
       giProbedCount = 0
 
       device.queue.writeBuffer(gpu.frameUniform, 0, frameUniformData)
@@ -2443,10 +2666,11 @@ export function createCharacterRenderer(
         const idxBuf = useLod ? m.lodIndexBuf! : m.indexBuf
         if (m !== lastModel) {
           pass.setVertexBuffer(0, m.staticBuf)
-          pass.setVertexBuffer(1, m.skinBuf)
+          if (!cached) pass.setVertexBuffer(1, m.skinBuf)
           pass.setVertexBuffer(2, m.aoBuf)
           lastModel = m
         }
+        if (cached) pass.setVertexBuffer(1, cache!.buffer, q.vertexBase * 48)
         if (idxBuf !== lastIndexBuf) {
           pass.setIndexBuffer(idxBuf, 'uint32')
           lastIndexBuf = idxBuf
@@ -2479,10 +2703,11 @@ export function createCharacterRenderer(
         const idxBuf = useLod ? m.lodIndexBuf! : m.indexBuf
         if (m !== lastModel) {
           pass.setVertexBuffer(0, m.staticBuf)
-          pass.setVertexBuffer(1, m.skinBuf)
+          if (!cached) pass.setVertexBuffer(1, m.skinBuf)
           pass.setVertexBuffer(2, m.aoBuf)
           lastModel = m
         }
+        if (cached) pass.setVertexBuffer(1, cache!.buffer, q.vertexBase * 48)
         if (idxBuf !== lastIndexBuf) {
           pass.setIndexBuffer(idxBuf, 'uint32')
           lastIndexBuf = idxBuf
@@ -2576,6 +2801,7 @@ export function createCharacterRenderer(
     recordGiProbe(encoder, gi) {
       if (!gpu || !queued.length || !preparedFormat) return
       const g = gpu
+      if (skinPipeline && queued.length >= 32 && !march.fastShade) recordSkinning(encoder, g, skinPipeline)
       let live = false
       if (gi && giProbesOn) {
         if (!giProbe && !giProbeBuilding) void buildGiProbe(g)
@@ -2673,7 +2899,11 @@ export function createCharacterRenderer(
         giProbe.uniform.destroy()
         giProbe = null
       }
+      cache?.buffer.destroy()
+      cache = undefined
+      skinPipeline = undefined
       if (gpu) {
+        gpu.skinTable.destroy()
         gpu.whiteTex.destroy()
         gpu.flatNormalTex.destroy()
         gpu.frameUniform.destroy()

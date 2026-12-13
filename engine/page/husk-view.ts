@@ -347,13 +347,32 @@ export const GLASS_WGSL = /* wgsl */ `
 // studio the paint's coat reflects. Premultiplied: what shows through is the cabin, at (1 - alpha).
 fn shadeGlass(in: LitV, front: bool) -> vec4f {
   if (ROLE_DEBUG) { return vec4f(0.08, 0.65, 0.76, 1.0); }
-  let n = normalize(in.worldNormal) * select(-1.0, 1.0, front);
+  var n = normalize(in.worldNormal) * select(-1.0, 1.0, front);
+  let dmg = carDamage(in.instIdx);
+  let motion = carSurface(in.instIdx);
+  let fw = max(length(dpdx(in.restPos)),length(dpdy(in.restPos)));
   let v = normalize(u.eye.xyz - in.world);
+  var bead = 0.0;
+  var crackAmt = 0.0;
+  if (dmg.z > .01 || (motion.w > .001 && fw < .5)) {
+    let model = carWorld(in.instIdx);
+    let panelN = (vec4f(n,0) * model).xyz;
+    let panel = panelUV(in.restPos,panelN);
+    var slope = vec2f(0);
+    if (dmg.z > .01) {
+      crackAmt = deformGlass(dmg.z,max(in.wheelScuff.y,dmg.z),in.restPos * .25);
+      slope = fractureSlope(panel,crackAmt);
+    }
+    if (motion.w > .001 && fw < .5) {
+      let drop = rainSlope(panel,fw,motion.y,motion.w);
+      slope += wetPaneSlope(drop,dot(n,v));
+      bead = beadRim(drop);
+    }
+    n = panelTilt(n,panelN,model,slope);
+  }
   let nv = max(dot(n, v), 0.001);
   let fres = schlickF(nv, vec3f(0.04)).r;
   let r = reflect(-v, n);
-  let dmg = carDamage(in.instIdx);
-  let crackAmt = select(0.0, deformGlass(dmg.z, max(in.wheelScuff.y, dmg.z), in.localPos * 0.25), dmg.z > 0.01);
   let gloss = clamp(0.05 + crackAmt * 0.48, 0.05, 0.85);
   let studio = 1.0 - min(tubeLights.header.w, 1.0) * 0.90;
   let l = u.sun.xyz;
@@ -378,7 +397,7 @@ fn shadeGlass(in: LitV, front: bool) -> vec4f {
   tint = vec4f(mix(tint.rgb, vec3f(0.84, 0.88, 0.92), crackAmt * 0.88), clamp(tint.a + crackAmt * 0.55, 0.0, 1.0));
   let a = clamp(tint.a + (1.0 - tint.a) * fres, 0.0, 1.0);
   let body = (tint.rgb * (amb + solar * nl / PI) + litLocal(in.world, n, -v, tint.rgb, gloss, 1.0)) * exposure;
-  let refl = (sky * fres + tubes + sunSpec) * knobs.paint1.y * exposure;
+  let refl = (sky * fres + amb * bead + tubes + sunSpec) * knobs.paint1.y * exposure;
   return vec4f(body * a + refl, a);
 }
 @fragment fn fs_glass_solid(in: LitV, @builtin(front_facing) front: bool) -> @location(0) vec4f {

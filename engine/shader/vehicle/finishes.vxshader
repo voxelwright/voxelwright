@@ -1,0 +1,34 @@
+// Inputs are linear light. Keep the neutral basecoat at normal incidence.
+module finishes {
+  fn pearl(base: color, nv: unit, weight: unit) -> color {
+    let tilt: unit = smoothstep(0.12, 0.88, invert(nv))
+    let pigment: color = mix(color(0.02, 0.34, 0.45), color(0.53, 0.13, 0.52), tilt)
+    return mix(base, pigment, weight * tilt * 0.42)
+  }
+
+  // Direct sun only. The host supplies the nearest micro-cell's distance and orientation.
+  fn sparkle(distance: float, seed: unit, nh: unit, footprint: float) -> unit {
+    let resolved: unit = invert(smoothstep(0.28, 0.95, footprint))
+    let disc: unit = invert(smoothstep(0.07, 0.23 + 0.18 * footprint, distance))
+    return disc * resolved * smoothstep(0.66, 0.97, seed) * pow(nh, 32.0)
+  }
+
+  fn temper(heat: unit) -> color {
+    let bronze: color = mix(color(1.0, 1.0, 1.0), color(0.86, 0.53, 0.23), smoothstep(0.1, 0.46, heat))
+    let violet: color = mix(bronze, color(0.48, 0.19, 0.58), smoothstep(0.42, 0.73, heat))
+    return mix(violet, color(0.12, 0.44, 0.92), smoothstep(0.68, 0.96, heat))
+  }
+
+  // Independent exposure thresholds for lost lacquer, primer and steel.
+  fn peel(depth: unit) -> vec3 {
+    return vec3(smoothstep(0.06, 0.28, depth), smoothstep(0.35, 0.51, depth), smoothstep(0.68, 0.86, depth))
+  }
+
+  fn bead_aspect(speed: unit) -> float {
+    return 1.0 + 6.5 * smoothstep(0.04, 1.0, speed)
+  }
+
+  fn brush(alignment: unit) -> float {
+    return 0.78 + 0.58 * pow(alignment, 4.0)
+  }
+}

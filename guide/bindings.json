@@ -313,6 +313,8 @@
   ".agents/skills/shader-language/SKILL.md": {
     "engine/studio/shader.mjs": "lines:^export |^const maxBytes|^game_shader_|^function prepare|^function request|^approve[(]|^'Limit |^const .*timeoutMs",
     "engine/page/workbench-shader.ts": "file",
+    "engine/shader/budget.ts": "file",
+    "engine/studio/bridge.mjs": "lines:body[.]budget|proposal[.]variations",
     "engine/page/shader-comparison.ts": "file",
     "engine/page/workbench-material.ts": "file",
     "engine/shader/preview.ts": "file",
@@ -1389,6 +1391,8 @@
     "games/sandbox/paving.ts": "file",
     "engine/studio/shader.mjs": "lines:^export |^const maxBytes|^game_shader_|^function prepare|^function request|^approve[(]|^'Limit |^const .*timeoutMs",
     "engine/page/workbench-shader.ts": "file",
+    "engine/shader/budget.ts": "file",
+    "engine/studio/bridge.mjs": "lines:body[.]budget|proposal[.]variations",
     "engine/page/shader-comparison.ts": "file",
     "engine/page/workbench-material.ts": "file",
     "engine/shader/preview.ts": "file",

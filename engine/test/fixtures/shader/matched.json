@@ -1,0 +1,107 @@
+[
+  {
+    "split": "reserved",
+    "revision": "07b35a2e50b6ce096d6f204fe3e32de50459e42228e23962324f9d3a9994b99b",
+    "attempts": [
+      {
+        "source": "shader body_coat { input { albedo: color paint_mask: unit ndotv: unit metallic: unit } param { gain: unit = 1.0 } output { albedo: color } layer rim when (paint_mask > 0.5) { let peak: unit = 0.5 let power: float = 2.0 albedo = mix(albedo, color(1.0, 1.0, 1.0), saturate(peak * gain * pow(invert(ndotv), power))) } }"
+      },
+      {
+        "source": "shader body_coat {\n  input { albedo: color paint_mask: unit ndotv: unit metallic: unit }\n  param { gain: unit = 1.0 }\n  output { albedo: color }\n  layer rim when (paint_mask > 0.5) {\n    let peak: unit = 0.5\n    let power: float = 2.0\n    albedo = mix(albedo, color(1.0, 1.0, 1.0), saturate(peak * gain * pow(invert(ndotv), power)))\n  }\n}"
+      }
+    ]
+  },
+  {
+    "split": "reserved",
+    "revision": "3115ad26a65c31ed98942f257196abacaed36a2b09349d24125d9605b79b4c84",
+    "attempts": [
+      {
+        "source": "@group(0) @binding(0) var<uniform> gain: f32; fn evaluate(s: Surface) -> vec4f { var albedo = s.rgb; if (s.mask > 0.5) { let peak: f32 = 0.5; let power: f32 = 2.0; albedo = mix(albedo, vec3f(1.0), clamp(peak * gain * pow(1.0 - s.nv, power), 0.0, 1.0)); } return vec4f(albedo, s.rough); }"
+      },
+      {
+        "source": "@group(0) @binding(0) var<uniform> gain: f32;\nfn evaluate(s: Surface) -> vec4f {\n  var albedo = s.rgb;\n  if (s.mask > 0.5) {\n    let peak: f32 = 0.5;\n    let power: f32 = 2.0;\n    albedo = mix(albedo, vec3f(1.0), clamp(peak * gain * pow(1.0 - s.nv, power), 0.0, 1.0));\n  }\n  return vec4f(albedo, s.rough);\n}"
+      }
+    ]
+  },
+  {
+    "split": "reserved",
+    "revision": "69b7cb5b623eb49b4a66b363557f9cbf69997f9489b8cc54709be7a206dd7b14",
+    "attempts": [
+      {
+        "source": "@group(0) @binding(0) var<uniform> gain: f32;\nfn evaluate(s: Surface) -> vec4f {\n  var albedo = s.rgb;\n  if (s.mask > 0.5) {\n    let peak: f32 = 0.5;\n    let power: f32 = 9.0;\n    albedo = mix(albedo, vec3f(1.0), pow(1.0 - s.nv, power) * peak * gain);\n  }\n  return vec4f(albedo, s.rough);\n}"
+      }
+    ]
+  },
+  {
+    "split": "reserved",
+    "revision": "5dadcfc4e9fc88cf5da9684111274dcaa54720f7e7f58da32b7992473155e733",
+    "attempts": [
+      {
+        "source": "shader body_coat { input { albedo: color paint_mask: unit ndotv: unit metallic: unit } param { gain: unit = 1.0 } output { albedo: color } layer rim when (paint_mask > 0.5) { let peak: unit = 0.5 let power: float = 9.0 albedo = mix(albedo, color(1.0, 1.0, 1.0), saturate(pow(invert(ndotv), power)) * peak * gain) } }"
+      },
+      {
+        "source": "shader body_coat {\n  input { albedo: color paint_mask: unit ndotv: unit metallic: unit }\n  param { gain: unit = 1.0 }\n  output { albedo: color }\n  layer rim when (paint_mask > 0.5) {\n    let peak: unit = 0.5\n    let power: float = 9.0\n    albedo = mix(albedo, color(1.0, 1.0, 1.0), saturate(pow(invert(ndotv), power)) * peak * gain)\n  }\n}"
+      }
+    ]
+  },
+  {
+    "split": "reserved",
+    "revision": "570efcf849cd46eebdf7b550c37b6a37082a71259f8f9ad501d6f1cd29f3c3eb",
+    "attempts": [
+      {
+        "source": "shader body_coat {\n  input { albedo: color paint_mask: unit ndotv: unit metallic: unit }\n  param { gain: unit = 1.0 }\n  output { albedo: color }\n  layer rim when (paint_mask > 0.5) {\n    let peak: unit = 0.42\n    let power: float = 9.0\n    albedo = mix(albedo, color(1.0, 1.0, 1.0), saturate(pow(invert(ndotv), power)) * peak * gain)\n  }\n}"
+      }
+    ]
+  },
+  {
+    "split": "reserved",
+    "revision": "72824e419988697da3cb446079be6499b241de923e0db4f3395a9f9ba75b1ebc",
+    "attempts": [
+      {
+        "source": "@group(0) @binding(0) var<uniform> gain: f32;\nfn evaluate(s: Surface) -> vec4f {\n  var albedo = s.rgb;\n  if (s.mask > 0.5) {\n    let peak: f32 = 0.42;\n    let power: f32 = 9.0;\n    albedo = mix(albedo, vec3f(1.0), pow(1.0 - s.nv, power) * peak * gain);\n  }\n  return vec4f(albedo, s.rough);\n}"
+      }
+    ]
+  },
+  {
+    "split": "reserved",
+    "revision": "60caf84a99f69ec64bec09bfa875ec5261bec84b9068f0c70ee560d3ab7678bd",
+    "attempts": [
+      {
+        "source": "@group(0) @binding(0) var<uniform> amount: f32; fn evaluate(s: Surface) -> vec4f { var albedo = s.rgb; var roughness = s.rough; if (s.mask > 0.05 && s.marking < 0.5) { albedo = albedo * amount * 0.72; roughness = 0.4; } return vec4f(albedo, roughness); }"
+      },
+      {
+        "source": "@group(0) @binding(0) var<uniform> amount: f32;\nfn evaluate(s: Surface) -> vec4f {\n  var albedo = s.rgb;\n  var roughness = s.rough;\n  if (s.mask > 0.05 && s.marking < 0.5) {\n    albedo = albedo * amount * 0.72;\n    roughness = 0.4;\n  }\n  return vec4f(albedo, roughness);\n}"
+      }
+    ]
+  },
+  {
+    "split": "reserved",
+    "revision": "d60d6606f062c54e1a410c86060e49ee7b84d5650db77d81e7b6ab562bb8058d",
+    "attempts": [
+      {
+        "source": "shader wet_surface { input { albedo: color roughness: unit wet_mask: unit marking_mask: unit ndotv: unit } param { amount: unit = 1.0 } output { albedo: color roughness: unit } layer wet when (wet_mask > 0.05 && marking_mask < 0.5) { albedo = albedo * amount * 0.72 roughness = 0.4 } }"
+      },
+      {
+        "source": "shader wet_surface {\n  input { albedo: color roughness: unit wet_mask: unit marking_mask: unit ndotv: unit }\n  param { amount: unit = 1.0 }\n  output { albedo: color roughness: unit }\n  layer wet when (wet_mask > 0.05 && marking_mask < 0.5) {\n    albedo = albedo * amount * 0.72\n    roughness = 0.4\n  }\n}"
+      }
+    ]
+  },
+  {
+    "split": "reserved",
+    "revision": "0ec0355c71702ec57938fb7dab37da036098ddcacf586268af846c2e4116a83c",
+    "attempts": [
+      {
+        "source": "shader wet_surface {\n  input { albedo: color roughness: unit wet_mask: unit marking_mask: unit ndotv: unit }\n  param { amount: unit = 1.0 }\n  output { albedo: color roughness: unit }\n  layer wet when (wet_mask > 0.05 && marking_mask < 0.5) {\n    albedo = albedo * amount\n    roughness = 0.26\n  }\n}"
+      }
+    ]
+  },
+  {
+    "split": "reserved",
+    "revision": "830e1ad7d513faed7c265a75a1dd74f61239b0608741457cc00abeefe0858c76",
+    "attempts": [
+      {
+        "source": "@group(0) @binding(0) var<uniform> amount: f32;\nfn evaluate(s: Surface) -> vec4f {\n  var albedo = s.rgb;\n  var roughness = s.rough;\n  if (s.mask > 0.05 && s.marking < 0.5) {\n    albedo = albedo * amount;\n    roughness = 0.26;\n  }\n  return vec4f(albedo, roughness);\n}"
+      }
+    ]
+  }
+]

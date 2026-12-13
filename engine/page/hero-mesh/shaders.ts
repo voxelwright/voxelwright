@@ -12,8 +12,11 @@ import { CRASH_SHADING_WGSL, crashCpuCounts, crashGridShown, sampleCrashGrid, ty
 import { LAMP_AUX_WHITE, LAMP_HEAD, LAMP_HEAD_SHIFT, LAMP_NO_BROW, LAMP_TAIL, LAMP_TAIL_SHIFT, LIVERY_BARE_MOUNTS, LIVERY_BLANK_PLATES, LIVERY_GRILLE, LIVERY_GRILLE_SHIFT, LIVERY_ON, LIVERY_SECONDARY } from "../hero-livery.ts"
 import { HERO_SOOT } from "../hero-constants.ts"
 import { CRASH_RIG_NONE, HERO_BODY_PANEL_MASK, HERO_CUT_CORE, PATROL_AMBER, PATROL_BLUE, PATROL_RED, type V3 } from "./format.ts"
-import { HERO_LAYER_ID, OEM_MATERIAL_WGSL, HAS_PAINT_MATERIAL, PAINT_MATERIAL_SHIFT, HAS_PAINT_TINT, HAS_ALBEDO_ATLAS, OPAQUE_GLASS, WRECKED, STROBES_OFF, COARSE_SKIN } from "./materials.ts"
+import { HERO_LAYER_ID, OEM_MATERIAL_WGSL, HAS_PAINT_MATERIAL, PAINT_MATERIAL_SHIFT, HAS_PAINT_TINT, HAS_ALBEDO_ATLAS, OPAQUE_GLASS, WRECKED, STROBES_OFF, COARSE_SKIN, CENTRE_PIPES } from "./materials.ts"
 import { CAMERA_NEAR_DITHER_WGSL, VEHICLE_NEAR_FADE_END, VEHICLE_NEAR_FADE_START } from "../husk-materials.ts"
+
+import { VEHICLE_FINISHES } from '../vehicle-finishes.ts'
+import { VEHICLE_DETAIL } from '../vehicle-surface.ts'
 
 export const HERO_CRASH_MOVE_WGSL = /* wgsl */ `
 fn octNormal(o: vec2f) -> vec3f {
@@ -284,6 +287,8 @@ ${SHADER_PROBE_STRUCTS_WGSL}
 ${GLOBALS}
 ${LOCAL_LIGHTS_STRUCT}
 ${OEM_MATERIAL_WGSL}
+${VEHICLE_FINISHES}
+${VEHICLE_DETAIL}
 ${HERO_SUBROLE_WGSL}
 ${CAMERA_NEAR_DITHER_WGSL}
 
@@ -310,6 +315,7 @@ struct Instance {
   windscreen0: vec4f, windscreen1: vec4f,
   // #1279: driver front-left door hinge pivot in rest cells (xyz) and swing-open angle in radians (w >= 0).
   doorFL: vec4f,
+  surface: vec4f, // heat, speed / 120 km/h, road grime, rain
 }
 @group(0) @binding(0) var<uniform> view: View;
 @group(0) @binding(1) var<uniform> tubeLights: TubeLights;
@@ -893,15 +899,18 @@ fn crackMask(p: vec2f, scale: f32, seed: f32, aa: f32) -> f32 {
   let q = p * 0.72;
   let r = length(q);
   let a = atan2(q.y, q.x + 1e-6);
-  let bullseye = aaEdge(r - 0.046, aa) * 0.96;
-  let innerCore = aaEdge(r - 0.105, aa) * 0.44;
-  let phase = a * 9.0 + 0.28 * sin(r * 38.0 + seed) + 0.14 * cos(r * 74.0 - seed * 1.7);
-  let spoke = aaEdge(abs(sin(phase)) * max(r, 0.018) - 0.0056, aa);
-  let phase2 = a * 15.0 + 0.35 * cos(r * 52.0 + seed * 2.1);
-  let subSpoke = aaEdge(abs(sin(phase2)) * max(r, 0.022) - 0.0036, aa) * (1.0 - smoothstep(0.14, 0.40, r)) * 0.85;
+  let bullseye = aaEdge(r - 0.017, aa) * 0.96;
+  let innerCore = aaEdge(r - 0.042, aa) * 0.44;
+  let stress = a + .047 * sin(7.0*a+seed) + .025 * sin(13.0*a-seed);
+  let phase = stress * 9.0 + 0.28 * sin(r * 38.0 + seed) + 0.14 * cos(r * 74.0 - seed * 1.7);
+  let spoke = aaEdge(abs(sin(phase)) * max(r, 0.018) / 9.0 - 0.0015, aa);
+  let phase2 = stress * 15.0 + 0.35 * cos(r * 52.0 + seed * 2.1);
+  let subSpoke = aaEdge(abs(sin(phase2)) * max(r, 0.022) / 15.0 - 0.001, aa) * (1.0 - smoothstep(0.14, 0.40, r)) * 0.85;
   let stagger = deformHash(vec3f(floor((a + PI) * 2.86), seed, 1.0));
-  let arc = aaEdge(abs(sin(r * 68.0 + stagger * 2.8 + 0.22 * sin(5.0 * a))) * 0.015 - 0.0032, aa);
-  let web = max(max(spoke, subSpoke), arc * step(0.16, stagger) * 0.90) * (1.0 - smoothstep(0.16, 0.68, r));
+  let ring = r * (49.0 + 12.0 * stagger) + stagger * 2.8 + .48*sin(5.0*a) + .24*sin(17.0*a);
+  let bridge = deformHash(vec3f(floor((stress+PI)*2.86),floor(ring/PI+.5),seed));
+  let arc = aaEdge(abs(sin(ring)) * .018 - .0012, aa) * smoothstep(.26,.62,bridge);
+  let web = max(max(spoke, subSpoke), arc * .85) * (1.0 - smoothstep(0.16, 0.68, r));
   return clamp(max(max(bullseye, innerCore), web) * scale, 0.0, 1.0);
 }
 
@@ -961,7 +970,7 @@ struct Material {
   coat: f32, ao: f32, reactive: f32, optics: f32, normal: vec3f, tangent: vec3f, dielectric: f32, coatRough: f32, atlasSample: vec4f,
   flopColor: vec3f, flopPower: f32,
   coatTint: vec3f, iridescence: f32, iridescenceThicknessNm: f32, iridescenceIor: f32, anisotropy: f32, gratingPeriodNm: f32,
-  charAmt: f32,
+  charAmt: f32, flake: f32, footprint: f32, bead: f32,
 }
 fn heroAtlas(uv: vec2f, x: vec2f, y: vec2f) -> vec4f {
   // Keep footprints within the two-texel base chart gutters, at this atlas's own side (128 or 256).
@@ -969,7 +978,9 @@ fn heroAtlas(uv: vec2f, x: vec2f, y: vec2f) -> vec4f {
   return textureSampleGrad(atlas,atlasSampler,uv,x*scale,y*scale);
 }
 fn material(in: SurfaceVertex, front: bool) -> Material {
-  let layer = in.tags.x;
+  // recordGlass only submits validated GLASS ranges. Specialize both blended
+  // passes so the driver can remove the paint, trim and lamp programs entirely.
+  let layer = select(in.tags.x,GLASS,GLASS_STAGE != 0u);
   let sub = in.tags.z;
   let uv = (in.uv - in.rect.xy) / max(in.rect.zw, vec2f(0.00001));
   let n = normalize(in.normal) * select(-1.0,1.0,front);
@@ -1005,7 +1016,7 @@ fn material(in: SurfaceVertex, front: bool) -> Material {
     let footprint = select(min(1.0, (1.5 * texelSize) / max(gradMax, 1e-7)), 0.0, gradMax > 6.0 * texelSize);
     surfaceTexel = textureSampleGrad(surfaceMask, atlasSampler, in.uv, atlasDx * footprint, atlasDy * footprint);
   }
-  let masked = surfaceTexel.a > .001;
+  let masked = GLASS_STAGE == 0u && surfaceTexel.a > .001;
   // Mip and bilinear footprints at a chart edge average in the empty gutter (all zero): undo that weight.
   let maskCoverage = surfaceTexel.a;
   let maskInv = 1.0 / max(maskCoverage, 1e-3);
@@ -1028,7 +1039,7 @@ fn material(in: SurfaceVertex, front: bool) -> Material {
   let filteredCoat = sqrt(sqrt(coatRough*coatRough*coatRough*coatRough + variance));
   var m = Material(preset.baseColor,vec3f(0),vec3f(0),preset.roughness,preset.metallic,preset.coatWeight,
     1,LAYER_REACTIVE[semantic],0,n,t,.04,filteredCoat,texel,preset.flopColor,preset.flopPower,
-    preset.coatTint,preset.iridescence,preset.iridescenceThicknessNm,preset.iridescenceIor,preset.anisotropy,preset.gratingPeriodNm,0.0);
+    preset.coatTint,preset.iridescence,preset.iridescenceThicknessNm,preset.iridescenceIor,preset.anisotropy,preset.gratingPeriodNm,0.0,0.0,max(length(localX),length(localY)),0.0);
   if (painted) {
     if ((mode & ${HAS_PAINT_TINT}u) != 0u) {
       let ratio = obj.paintTint.rgb / max(preset.baseColor, vec3f(0.0001));
@@ -1039,6 +1050,14 @@ fn material(in: SurfaceVertex, front: bool) -> Material {
         m.iridescence *= 0.18;
         m.flopColor = obj.paintTint.rgb * vec3f(0.30, 0.35, 0.52);
         m.flopPower = 2.4;
+      }
+    }
+    if (materialId <= 1u && !roundelPaint) {
+      m.flake = 1.0 - trimAmt;
+      if (materialId == 1u && (mode & ${HAS_PAINT_TINT}u) != 0u) {
+        let nv = clamp(dot(n, normalize(view.eye.xyz - in.world)),0,1);
+        m.albedo = fn_pearl(m.albedo, nv, m.flake);
+        m.flopColor = fn_pearl(m.flopColor, nv, m.flake);
       }
     }
     // The legacy dents' scuff roughens the paint broadly. The crash field's strain does not: buckled lacquer stays
@@ -1096,9 +1115,13 @@ fn material(in: SurfaceVertex, front: bool) -> Material {
           let scratchB = 1.0 - abs(deformNoise(in.rest * vec3f(0.17, 6.20, 0.22) + vec3f(7.1, 3.4, 5.2)) * 2.0 - 1.0);
           let patchGate = smoothstep(0.34, 0.66, deformNoise(in.rest * vec3f(0.22, 0.55, 0.24) + vec3f(3.1, 1.7, 5.4)));
           let scratchLine = max(scratchA * 0.72 + scratchB * 0.28, scratchB) * patchGate;
-          let fieldPrimer = smoothstep(mix(0.86, 0.74, scrapeCore), mix(0.93, 0.83, scrapeCore), scratchLine) * scrapeCore * 0.78;
+          // Broken edges of the scrape expose nested, successively smaller patches.
+          let chips = finishHash(floor(panelUV(in.rest,in.restNormal) * vec2f(2.5,6.0))).z;
+          let depth = clamp((scratchLine * .86 + streakField * .32 + .26 * (chips-.56)) * scrapeCore,0,1);
+          let exposed = fn_peel(depth);
+          let fieldPrimer = exposed.y * .92;
           let primerStreak = select(smoothstep(0.66, 0.74, streakField) * scrapeCore * 0.56, fieldPrimer, field);
-          let steelStreak = select(smoothstep(0.75, 0.82, streakField) * smoothstep(0.62, 0.90, in.supportScuff.w) * 0.84, smoothstep(mix(0.91, 0.83, scrapeCore), mix(0.97, 0.90, scrapeCore), scratchLine) * smoothstep(0.56, 0.86, in.supportScuff.w) * 0.65, field) * paintShare;
+          let steelStreak = select(smoothstep(0.75, 0.82, streakField) * smoothstep(0.62, 0.90, in.supportScuff.w) * 0.84, exposed.z * .94, field) * paintShare;
           let creaseShadow = select(smoothstep(0.62, 0.88, abs(crinkleA * 2.0)) * scrapeCore * 0.36, 0.0, field);
           let primerCol = select(vec3f(0.16, 0.17, 0.19), vec3f(0.14, 0.14, 0.15), field);
           let bareSteel = select(mix(vec3f(0.50, 0.53, 0.58), vec3f(0.68, 0.71, 0.76), streakB), mix(vec3f(0.42, 0.43, 0.45), vec3f(0.56, 0.57, 0.59), scratchB), field);
@@ -1111,7 +1134,7 @@ fn material(in: SurfaceVertex, front: bool) -> Material {
           m.rough = mix(m.rough, select(0.28, 0.44, field), steelStreak);
           m.metal = mix(m.metal, select(0.14, 0.06, field), primerStreak);
           m.metal = mix(m.metal, select(0.84, 0.45, field), steelStreak);
-          m.coat *= (1.0 - max(primerStreak * 0.85, steelStreak));
+          m.coat *= 1.0 - max(exposed.x, max(primerStreak * 0.85, steelStreak));
           m.iridescence *= (1.0 - max(primerStreak, steelStreak));
           m.coatTint = mix(m.coatTint, vec3f(1.0), max(primerStreak, steelStreak));
           m.ao *= (1.0 - creaseShadow * 0.45);
@@ -1159,7 +1182,12 @@ fn material(in: SurfaceVertex, front: bool) -> Material {
             let halfW = mix(obj.windscreen0.z, obj.windscreen0.w, tY);
             let rake = obj.windscreen1.z;
             let edge = min(min((in.rest.y - yFoot) * rake / 4.0, (yHeader - in.rest.y) * rake / 3.2), (halfW - lateral) / 2.4);
-            let frit = (1.0 - smoothstep(1.0, 1.6, edge)) * wsMask;
+            let dotsUV = vec2f(lateral, (in.rest.y - yFoot) * rake) * 2.6;
+            let radius = .45 * (1.0 - smoothstep(.88,1.70,edge));
+            let dx = vec2f(select(localX.z,localX.x,wide),localX.y*rake);
+            let dy = vec2f(select(localY.z,localY.x,wide),localY.y*rake);
+            let dots = fritCoverage(dotsUV,radius,2.6*max(length(dx),length(dy)));
+            let frit = max(1.0 - smoothstep(.91,1.0,edge),dots) * wsMask;
             m.dispersion = mix(m.dispersion, vec3f(.012), frit);
             m.albedo = mix(m.albedo, vec3f(.012), frit);
           }
@@ -1167,13 +1195,26 @@ fn material(in: SurfaceVertex, front: bool) -> Material {
       }
       if (obj.state.y > 0.0) {
         let delta = in.rest-obj.crackCenter.xyz;
-        let g00 = dot(localX,localX);
-        let g11 = dot(localY,localY);
-        let g01 = dot(localX,localY);
-        let uvImpact = mat2x2f(du,dv) * (mat2x2f(vec2f(g11,-g01),vec2f(-g01,g00))
-            * vec2f(dot(delta,localX),dot(delta,localY)) / max(g00*g11-g01*g01,1e-12));
-        let crackP = select(delta.xy*0.065, uvImpact, g00*g11-g01*g01 > 1e-12 && abs(determinant) > 1e-9);
-        let crack = crackMask(crackP,obj.state.y,obj.crackCenter.w,aa);
+        // Project the strike onto the pane in rest cells. A chart seam must not restart the web.
+        let wide = obj.state.w > .5;
+        let side = abs(select(in.restNormal.z,in.restNormal.x,wide)) > .62;
+        var offset = vec2f(select(delta.z,delta.x,side != wide),delta.y);
+        if (!side && obj.windscreen1.z > 0.0) {
+          let foot = obj.windscreen0.x;
+          let height = max(1.0,obj.windscreen0.y-foot);
+          let hit = clamp(obj.crackCenter.y,foot+.24*height,foot+.78*height);
+          offset.y = (in.rest.y-hit)*obj.windscreen1.z;
+          let span = .78 * min(obj.windscreen0.z,obj.windscreen0.w);
+          let u = select(in.rest.z,in.rest.x,wide) - .5 * select(obj.restSize.z,obj.restSize.x,wide);
+          offset.x = u - clamp(u-offset.x,-span,span);
+        }
+        let crackP = offset * .045;
+        let crackAA = min(.009,m.footprint*.0225);
+        let crack = crackMask(crackP,obj.state.y,obj.crackCenter.w,crackAA);
+        // The two sides of a radial fracture catch different parts of the sky.
+        let stress = fractureSlope(crackP,crack);
+        let tilt = t * stress.x * inverseSqrt(max(dot(t,t),1e-8)) + b * stress.y * inverseSqrt(max(dot(b,b),1e-8));
+        m.normal = normalize(m.normal + tilt);
         m.albedo = mix(m.albedo,vec3f(.84,.88,.92),crack*.90);
         m.dispersion *= (1.0-0.84*crack);
         m.rough = clamp(m.rough + crack*.52, .04, .92);
@@ -1429,6 +1470,9 @@ fn material(in: SurfaceVertex, front: bool) -> Material {
         } else if (rear) {
           // The car's own tail signature (packLamps): the pincer (0, the look every hero drew before), two rounded
           // rings with ribbed reflectors inside, or one guide along the lens's middle.
+          let eyeRay = normalize(view.eye.xyz - in.world);
+          let ray = clamp(vec2f(dot(eyeRay,t)/max(length(t),1e-6),dot(eyeRay,b)/max(length(b),1e-6)) / max(dot(eyeRay,n),.32),vec2f(-.85),vec2f(.85));
+          let reflector = lampReturn(uv * vec2f(lensAspect,1.0) * 1.65, ray, lampAA * 1.65);
           let tailStyle = (obj.parts.y >> ${LAMP_TAIL_SHIFT}u) & 3u;
           var p = vec2f(outward,uv.y)*REAR_ASPECT;
           var rearAA = max(footprint.x*REAR_ASPECT.x,footprint.y);
@@ -1466,6 +1510,7 @@ fn material(in: SurfaceVertex, front: bool) -> Material {
           let ruby = max(ribbon*panel,wrap*.40);
           m.albedo = mix(vec3f(.010,.012,.016),vec3f(.26,.008,.014),ruby);
           m.albedo = mix(m.albedo,vec3f(.20,.22,.24),reverseBar);
+          m.albedo += vec3f(.115,.004,.006) * reflector * ruby * (1.0 - reverseBar);
           m.metal = .25*reverseBar;
           m.rough = mix(.14,.22,reverseBar);
           let coatRough2 = .04*.04;
@@ -1483,7 +1528,8 @@ fn material(in: SurfaceVertex, front: bool) -> Material {
           let vz = max(dot(vDir, n), 0.32);
           let parallax = clamp(vec2f(dot(vDir, outDir), dot(vDir, bUnit)) / vz, vec2f(-0.75), vec2f(0.75));
           let optics = headOptics(uv, outward, lensAspect, parallax, footprint);
-          var housingCol = vec3f(0.008, 0.010, 0.014);
+          let reflector = lampReturn(vec2f(outward*lensAspect,uv.y)*1.5,parallax,lampAA*1.5);
+          var housingCol = vec3f(0.008, 0.010, 0.014) + vec3f(.035,.042,.05)*reflector;
           var housingRough = 0.14;
           var housingMetal = 0.0;
           // Recessed dark bi-LED projector domes.
@@ -1568,7 +1614,7 @@ fn material(in: SurfaceVertex, front: bool) -> Material {
       let darkSteel = clamp(vec3f(0.055, 0.060, 0.068) + vec3f(shear * 0.25), vec3f(0.038), vec3f(0.092));
       let steelCol = mix(brightSteel, darkSteel, recessed);
       m = Material(steelCol,vec3f(0),vec3f(0),mix(.48,.84,recessed),mix(.64,.24,recessed),0,mix(1.0,0.45,recessed),.90,0,n,t,.04,1,vec4f(steelCol,1),steelCol,0,
-        vec3f(1.0),0,400.0,1.5,0,0,0.0);
+        vec3f(1.0),0,400.0,1.5,0,0,0.0,0.0,0.0,0.0);
     }
   }
   if (masked) {
@@ -1639,6 +1685,71 @@ fn material(in: SurfaceVertex, front: bool) -> Material {
       if (detailSample.a > .001) { m.albedo = mix(m.albedo,detailSample.rgb,detailSample.a); }
     }
   }
+  let exterior = !CAP && (mode & ${HAS_ALBEDO_ATLAS | COARSE_SKIN}u) == 0u && (in.tags.y & 4u) == 0u
+    && in.tags.w != ${HERO_PART_ID.ENGINE_BAY}u;
+  let panel = panelUV(in.rest,in.restNormal);
+  if (exterior && front && (maskFace || layer == GLASS)) {
+    let paint = select(0.0,1.0-trimAmt,shadeLayer == BODY_PAINT);
+    // A dry pane has no paint normal. Minified lacquer has already faded to zero.
+    let wet = obj.surface.w > .001;
+    if (m.footprint < .5 && (wet || (paint > 0.0 && m.footprint < .29))) {
+      var slope = vec2f(0);
+      if (GLASS_STAGE == 0u && paint > 0.0 && m.footprint < .29) {
+        slope = lacquerSlope(panel,m.footprint) * paint * m.coat;
+      }
+      if (wet) {
+        let drop = rainSlope(panel,m.footprint,obj.surface.y,obj.surface.w);
+        if (layer == GLASS) {
+          m.bead = beadRim(drop);
+          slope += wetPaneSlope(drop,dot(n,normalize(view.eye.xyz - in.world)));
+        } else { slope += drop * paint; }
+      }
+      m.normal = panelTilt(m.normal,in.restNormal,obj.worldMat,slope);
+    }
+    // Alternating warp and weft on low exterior trim, excluding liners and seals.
+    let trim = select(trimAmt,1.0,shadeLayer == TRIM_MATTE);
+    if (trim > .5 && in.rest.y * obj.restSize.w < .22 && m.footprint < .35) {
+      let q = vec2f(panel.x + panel.y,panel.y - panel.x) * 2.2;
+      let warp = fract((floor(q.x)+floor(q.y))*.5) == 0.0;
+      let arc = abs(fract(select(q.x,q.y,warp))-.5);
+      let resolved = trim * (1.0 - smoothstep(.10,.35,m.footprint));
+      m.albedo *= 1.0 + (.34 - 1.25*arc)*resolved;
+      m.flopColor = m.albedo;
+      m.tangent = select(t+b,t-b,warp);
+      m.anisotropy = .78 * resolved;
+      m.rough = mix(m.rough,.36,resolved);
+    }
+    if (obj.surface.z > .001 && layer != GLASS) {
+      let wide = obj.state.w > .5;
+      let dirt = roadDirt(select(in.rest,in.rest.zyx,wide),select(obj.restSize.xyz,obj.restSize.zyx,wide),obj.surface.z);
+      m.albedo = mix(m.albedo,vec3f(.12,.092,.062),dirt);
+      m.flopColor = mix(m.flopColor,vec3f(.12,.092,.062),dirt);
+      m.rough = mix(m.rough,.86,dirt);
+      m.coat *= 1.0 - dirt;
+    }
+  }
+  if (obj.surface.x > .01 && !CAP && (layer == CHROME_METAL || layer == TRIM_MATTE)) {
+    // Older packs fold the centre pipes into the bumper's trim. Keep the fallback on
+    // the low, projecting lips and their curved walls, away from the plate and diffuser.
+    let wide = obj.state.w > .5;
+    let axial = select(in.rest.x / obj.restSize.x,in.rest.z / obj.restSize.z,wide);
+    let fromRear = select(axial,1.0-axial,(mode & 8u) != 0u);
+    let lateral = abs(select(in.rest.z / obj.restSize.z,in.rest.x / obj.restSize.x,wide) - .5);
+    let y = in.rest.y * obj.restSize.w;
+    let pipe = in.tags.w == ${HERO_PART_ID.BOLT_EXHAUST}u;
+    let chrome = layer == CHROME_METAL && fromRear < .085 && y < .38;
+    let lip = (mode & ${CENTRE_PIPES}u) != 0u && in.tags.w == ${HERO_PART_ID.REAR_BUMPER}u && layer == TRIM_MATTE && sub == 0u
+      && fromRear < .022 && lateral < .11 && y > .20 && y < .34 && (in.tags.y & 4u) == 0u;
+    if (pipe || chrome || lip) {
+      let heat = obj.surface.x * select(1.0-5.0*fromRear,1.0,pipe);
+      let blend = smoothstep(.10,.48,heat);
+      let oxide = fn_temper(heat);
+      m.albedo = mix(m.albedo,max(m.albedo,vec3f(.32))*oxide,blend);
+      m.flopColor = m.albedo;
+      m.metal = mix(m.metal,.88,blend);
+      m.rough = mix(m.rough,.24,blend);
+    }
+  }
   let char = charAt(in.rest);
   m.charAmt = char;
   if (char > 0.001) {
@@ -1646,6 +1757,15 @@ fn material(in: SurfaceVertex, front: bool) -> Material {
     let midN = deformNoise(in.rest * 0.24 + vec3f(4.3, 1.7, 6.2));
     let fineN = deformNoise(in.rest * 0.65 + vec3f(11.1, 7.4, 3.9));
     let tone = macroN * 0.50 + midN * 0.35 + fineN * 0.15;
+    if (exterior && maskFace && m.footprint < .45) {
+      let seed = finishHash(floor(panel * 1.8));
+      let bubble = fract(panel * 1.8) - .5 - .24 * (seed.xy-.5);
+      let radius = .08 + .27 * seed.z;
+      let shell = 1.0 - smoothstep(.0,.085,abs(length(bubble) - radius));
+      let blister = shell * char * (1.0 - smoothstep(.18,.45,m.footprint));
+      m.normal = panelTilt(m.normal,in.restNormal,obj.worldMat,bubble * blister * .72);
+      m.albedo *= 1.0 - .38 * blister;
+    }
     let bluePatch = smoothstep(0.48, 0.78, midN);
     let ashPatch = smoothstep(0.58, 0.82, macroN * 0.65 + midN * 0.35) * smoothstep(0.15, 0.65, max(m.normal.y, 0.0));
     let darkPart = layer == TRIM_MATTE || layer == CABIN_SHELL || in.tags.w == ${HERO_PART_ID.ENGINE_BAY}u;
@@ -1925,33 +2045,16 @@ fn shade(in: SurfaceVertex, mIn: Material, front: bool) -> LightTerms {
   var directBaseSpec = vec3f(0.0);
   var directCoat = vec3f(0.0);
   if (lTan.z > 0.0 && any(sunIrrad > vec3f(0.0))) {
-    let oemTotal = oemReflect(oemP, vTan, lTan);
-    let hTan = normalize(vTan + lTan);
-    let vhTan = clamp(dot(vTan, hTan), 0.0, 1.0);
-    if (oemP.coatWeight > 0.0) {
-      directCoat = oemP.coatWeight * oemF(vhTan, dielectricCoat) * oemGgx(vTan, lTan, hTan, vec2f(coatR * coatR));
+    // Carry the split out of GGX once. Reconstructing it from a total repeats
+    // the thin-film interference, clearcoat and absorption calculations.
+    let lobes = oemReflect(oemP, vTan, lTan);
+    directDiff = lobes.diffuse * sunIrrad;
+    directBaseSpec = lobes.specular * sunIrrad;
+    directCoat = lobes.coat * sunIrrad;
+    if (GLASS_STAGE == 0u) {
+      let glint = flakeSun(panelUV(in.rest,in.restNormal),m.footprint,nh,m.flake * m.coat);
+      directBaseSpec += glint * lobes.transmission * mix(baseCol,vec3f(1.0),.48) * nl * sunIrrad;
     }
-    let directBase = max(oemTotal - directCoat, vec3f(0.0));
-    let sunCol = mix(oemP.baseColor, oemP.flopColor, pow(1.0 - vhTan, oemP.flopPower));
-    let sunF0 = mix(dielectricCoat, sunCol, oemP.metallic);
-    var sunF = oemF(vhTan, sunF0);
-    if (oemP.iridescence > 0.0) {
-      var opdD = 2.0 * oemP.iridescenceThicknessNm * sqrt(oemP.iridescenceIor * oemP.iridescenceIor - 1.0 + vhTan * vhTan);
-      if (oemP.gratingPeriodNm > 0.0) { opdD = 2.0 * oemP.gratingPeriodNm * vhTan * length(hTan.xy); }
-      sunF = mix(sunF, oemF(vhTan, oemInterference(opdD, oemP.iridescenceIor, sunF0)), oemP.iridescence);
-    }
-    var tDir = vec3f(1.0);
-    if (oemP.coatWeight > 0.0) {
-      tDir = vec3f((1.0 - oemP.coatWeight * oemF(vTan.z, dielectricCoat).r) * (1.0 - oemP.coatWeight * oemF(lTan.z, dielectricCoat).r));
-      if (any(oemP.coatTint != vec3f(1.0))) {
-        let pathD = 1.5 * inverseSqrt(1.25 + vTan.z * vTan.z) + 1.5 * inverseSqrt(1.25 + lTan.z * lTan.z);
-        tDir *= pow(max(oemP.coatTint, vec3f(0.001)), vec3f(pathD * oemP.coatWeight));
-      }
-    }
-    let rawDiff = tDir * (1.0 - sunF) * (1.0 - oemP.metallic) * sunCol * (lTan.z / PI);
-    directDiff = min(rawDiff, directBase) * sunIrrad;
-    directBaseSpec = (directBase - min(rawDiff, directBase)) * sunIrrad;
-    directCoat *= sunIrrad;
   }
 
   var diffuse = (directDiff + baseCol * (1.0 - m.metal) * amb * m.ao * (1.0 - baseF) * coatTransDiff) * exposure;
@@ -1987,7 +2090,7 @@ fn shade(in: SurfaceVertex, mIn: Material, front: bool) -> LightTerms {
       // Front glass reflects crisp city cubemap or broad studio softboxes; inside face reflects cabin.
       let glassSky = select(vec3f(dot(amb,vec3f(.2126,.7152,.0722)))*.08,skyCoat,front);
       let sunGlint = sunIrrad*nl*specular(m.rough,nv,nl,nh)*schlick(f0,vh)*knobs.glass0.z;
-      env = (sunGlint + glassSky*reflected + evalTubeGlass(anchorP,n,-v,reflected)*knobs.lighting0.w)*exposure;
+      env = (sunGlint + amb*m.bead + glassSky*reflected + evalTubeGlass(anchorP,n,-v,reflected)*knobs.lighting0.w)*exposure;
       diffuse = m.albedo*amb*(1.0-max(max(m.dispersion.r,m.dispersion.g),m.dispersion.b))*exposure;
     } else {
       env = env*(1.0-lens) + (skyCoat+evalTubeGlass(anchorP,n,-v,1.0)*knobs.lighting0.w)*lens*knobs.lamps0.z*exposure;
@@ -2051,7 +2154,7 @@ fn applyCarvedRim(in: SurfaceVertex, mIn: Material, status: u32) -> Material {
   let sootCol = mix(vec3f(0.032, 0.034, 0.038), vec3f(0.115, 0.120, 0.130), nCoarse * 0.65 + nFine * 0.35);
   let lipCol = mix(vec3f(0.30, 0.32, 0.35), vec3f(0.50, 0.53, 0.57), nFine);
   var col = mix(m.albedo, sootCol, clamp(charW + haloW * 0.32, 0.0, 1.0));
-  col = mix(col, lipCol, lipW);
+  col = peeledEdge(col,lipCol,d,lipW);
   m.albedo = col;
   m.flopColor = col;
   m.flopPower *= (1.0 - coatKill);

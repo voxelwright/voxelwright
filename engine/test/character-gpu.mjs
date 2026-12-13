@@ -2,9 +2,10 @@
 // upload, live draw into the shared TBDR overlay pass, hot-swap re-import (Bug 2), corrupt-texture
 // error-scope & buffer cleanup (Bug 3), vault-clip gating (Regression 4), phone reading staying skinned, and a crowd
 // past the draw budget with no voxel figures, nearest drawn first, varied heights and phases (#1097), in headless
-// Chrome with zero external asset files required.
+// Chrome with the shipped character packs. Set CHARACTER_BASE to a local revision for GPU timing.
 //
 //   node test/character-gpu.mjs
+import { checkCharacters } from '../shader/character/check.mjs'
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -164,6 +165,7 @@ const waitFrames = (page, n = 4) => page.evaluate(async (count) => {
 
 /** Steps onto feet on a sunlit street. */
 const standOnStreet = async (page) => {
+  await page.waitForFunction(() => typeof globalThis.engine?.ground === 'function' && !!globalThis.engine.avatar)
   await page.evaluate(() => {
     const e = globalThis.engine
     e.hour = 13.5
@@ -176,7 +178,7 @@ const standOnStreet = async (page) => {
   await still(page)
 }
 
-const { browser, city, check, failures, finish } = await start()
+const { browser, city, check, failures, finish, url, page: blank } = await start()
 try {
   const page = await city('scale=0.5&fire=0&people=0&rest=0&vol_clouds=0&froxel_fog=0')
   const consoleErrors = []
@@ -451,6 +453,10 @@ try {
   // Release the crowd scene and its GPU resources before starting the
   // independent shared-world case on the same browser.
   await page.context().close()
+
+  const proof = await blank()
+  await checkCharacters(proof, url, check)
+  await proof.context().close()
 
   // A world a server keeps goes on behind the menu, so its characters do too (#1135).
   const file = join(mkdtempSync(join(tmpdir(), 'engine-character-')), 'world.log')

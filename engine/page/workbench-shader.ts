@@ -1,5 +1,7 @@
 // One Workbench body, one material history. Only accepted GPU drafts advance it.
-import { checkPanel, describeLock, panelImage, renderPanel, selectRegion, type Frame, type Region } from './shader-comparison.ts'
+import { checkPanel, describeLock, inspectBudget, panelImage, renderPanel, selectRegion, type Frame, type Region } from './shader-comparison.ts'
+import { budgetVerdict } from '../shader/budget.ts'
+import type { ImageEffect } from '../shader/effect.ts'
 import type { StudioCtx } from './studio/types.ts'
 import { materialLibrary, type MaterialChange } from '../shader/material.ts'
 import { shaderBundle } from '../shader/bundle.ts'
@@ -120,6 +122,217 @@ export function shaderEditor(wb: AssetWorkbench, ctx: StudioCtx, device: () => G
   root.append(heading, status, content)
   message('Show a mesh car in Workbench, then select its body paint.')
 
+  // The effect is its own saved shader. Opening it never replaces the paint
+  // document, and recording a radius change never edits the selected mesh.
+  let blur: { definition: ImageEffect; doc: Session } | undefined
+  let blurSlot = 'panel-blur'
+  let budget = '0.50'
+  async function openBlur(reopen = false) {
+    current()
+    busy(true)
+    try {
+      if (!blur) {
+        const files = await Promise.all(['blur.json', 'blur.vxshader'].map(async name => {
+          const response = await fetch('/shader/examples/' + name)
+          if (!response.ok) throw Error('Blur example unavailable')
+          return response.text()
+        }))
+        let doc: Session | undefined
+        while (!doc && library.has(blurSlot)) {
+          try { doc = library.reopen(blurSlot) }
+          catch { blurSlot = 'recovery:' + blurSlot }
+        }
+        doc ??= library.create(blurSlot, { source: files[1], protectedTargets: [{ kind: 'layer', name: 'average' }],
+            instances: { panel: {} }, resources: {} })
+        blur = { definition: JSON.parse(files[0]), doc }
+      } else if (reopen) blur.doc = library.reopen(blurSlot)
+      current()
+      view = 'Blur'
+      render(session!)
+    } finally { busy(false) }
+  }
+
+  function budgetView(body: HTMLElement, paint: Session, change: (edit: MaterialChange) => Promise<void>) {
+    const effect = view === 'Blur' ? blur : undefined
+    const doc = effect?.doc ?? paint
+    const base = doc.revision, paintRevision = paint.revision
+    const controller = new AbortController()
+    comparison = controller
+    const { signal } = controller
+    const gpu = device()
+    const lock = effect ? undefined : locks.get(paint)
+    const valid = () => {
+      signal.throwIfAborted()
+      current()
+      if (device() !== gpu || session !== paint || paint.revision !== paintRevision || doc.revision !== base ||
+          !content.contains(body)) throw Error('Comparison expired. Measure again.')
+    }
+    const approved = doc.current
+    const options = effect && { definition: effect.definition, paint: paint.current }
+    const radius = effect && doc.program.ir.params[0].defaultValue
+    const size = radius?.kind === 'scalar' ? radius.value : 0
+    const title = effect ? 'Blur · ' + size + ' px radius' : label(selected) + ' · Albedo'
+    const limit = element('input', 'st-input')
+    limit.type = 'number'
+    limit.min = '0'
+    limit.step = 'any'
+    limit.value = budget
+    limit.style.cssText = 'width:86px;font-size:16px;color-scheme:dark'
+    limit.setAttribute('aria-label', 'GPU budget in ms')
+    const brief = element('input', 'st-input')
+    brief.style.fontSize = '16px'
+    brief.setAttribute('aria-label', 'Shader request')
+    brief.placeholder = effect ? 'Try a tighter blur…' : 'Describe a change to the paint…'
+    const poses = row()
+    poses.style.marginLeft = 'auto'
+    const cards = element('div', 'st-list')
+    const verdict = element('div')
+    verdict.setAttribute('aria-live', 'polite')
+    let report: Awaited<ReturnType<typeof inspectBudget>> | undefined
+    let edit: MaterialChange | undefined
+    let saving = false
+    let lockHint = ''
+    function assess() {
+      budget = limit.value
+      if (!report || !edit) return
+      const rejection = report.unsupported ?? budgetVerdict(report.cost, limit.valueAsNumber, saving)
+      apply.disabled = !!rejection
+      verdict.textContent = rejection ?? (report.cost?.cheaper ? 'Within budget · Consistently faster' : 'Within budget · No proven saving')
+      verdict.className = rejection ? 'st-err' : ''
+    }
+    limit.oninput = assess
+    const apply = button('Apply', () => {
+      valid()
+      assess()
+      if (!edit || apply.disabled) return
+      if (!effect) return change(edit)
+      doc.draft(base, edit).apply()
+      render(paint)
+    })
+    apply.disabled = true
+    function show(result: Awaited<ReturnType<typeof inspectBudget>>, proposed?: string) {
+      const pair = element('div', 'st-variations')
+      const detail = element('div', 'st-muted')
+      function display(index: number) {
+        const pose = result.poses[index]
+        pair.replaceChildren()
+        for (const [i, build] of result.build.entries()) {
+          const card = element('div', 'st-list')
+          const warm = result.cost?.median[i]
+          const image = panelImage({ lit: pose.images[i] })
+          const frame = element('div')
+          frame.style.position = 'relative'
+          image.style.display = 'block'
+          frame.append(image)
+          if (lock) {
+            // Keep the outline separate from the displayed shader bytes.
+            const outline = element('span', 'st-lock')
+            outline.style.cssText = `position:absolute;border:1px solid white;pointer-events:none;
+              inset:${100*lock.top/image.height}% ${100-100*lock.right/image.width}% ${100-100*lock.bottom/image.height}% ${100*lock.left/image.width}%`
+            frame.append(outline)
+          }
+          card.append(element('strong', '', i ? 'Proposed' : 'Approved'), frame,
+            element('span', 'st-muted', 'Cold build ' + build.toFixed(2) + ' ms'))
+          if (proposed) card.append(element('span', '', warm ? 'Warm GPU ' + warm.toFixed(4) + ' ms' : 'Warm GPU unavailable'))
+          pair.append(card)
+        }
+        if (proposed) detail.textContent = pose.changed.toLocaleString() + ' pixels changed · Peak ' + pose.peak +
+          '/255 · ' + pose.protectedCount.toLocaleString() + ' locked pixels intact'
+        for (const [i, b] of [...poses.querySelectorAll('button')].entries()) {
+          b.classList.toggle('primary', i === index)
+          b.setAttribute('aria-pressed', String(i === index))
+        }
+      }
+      poses.append(button('Front', () => display(0)), button('Tilt', () => display(1)), button('Relight', () => display(2)))
+      display(0)
+      cards.replaceChildren(pair, detail)
+      if (proposed) {
+        const note = element('details')
+        note.append(element('summary', '', effect ? 'Proposed radius · ' + proposed + ' px' : 'Proposed albedo expression'),
+          element('pre', 'st-mono', proposed))
+        cards.append(note)
+        if (result.cost) cards.append(element('div', 'st-muted', 'Front · Median of 16 pairs · Faster in ' + result.cost.wins + '/16'))
+      }
+    }
+    async function request() {
+      const conversation = ctx.conversation
+      const { bridgeUrl, secret } = ctx.transport
+      if (!conversation || !bridgeUrl || !secret) throw Error('Select a connected Studio thread first.')
+      if (!brief.value.trim()) throw Error('Describe the change first.')
+      const same = () => conversation.threadId === ctx.conversation?.threadId && conversation.environmentId === ctx.conversation?.environmentId
+      const watch = setInterval(() => {
+        if (signal.aborted) return
+        try {
+          valid()
+          if (!same()) throw Error('Conversation changed')
+        } catch {
+          controller.abort()
+          message('Selection changed. Open the tab again.', true)
+        }
+      }, 200)
+      try {
+        const response = await fetch(bridgeUrl + '/studio/api/shader/compare', {
+          method: 'POST', signal, headers: { 'X-Studio-Secret': secret, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ ...conversation, sessionId: ctx.sessionId, source: approved.source, layer: selected,
+            budget: effect ? 'blur' : 'paint', brief: brief.value + '\nTarget ' + budget + ' ms. ' +
+              (effect ? 'Return one integer radius between 1 and 16.' : lockHint) }),
+        })
+        const result = await response.json()
+        valid()
+        if (!same()) throw Error('Conversation changed')
+        if (!response.ok) throw Error(result.error)
+        return result.answer as string
+      } finally { clearInterval(watch) }
+    }
+    async function measure(mode: 'open' | 'ask' | 'reduce') {
+      if (signal.aborted) return
+      edit = report = undefined
+      poses.replaceChildren()
+      cards.replaceChildren()
+      saving = mode === 'reduce'
+      apply.disabled = ask.disabled = reduce.disabled = brief.disabled = true
+      verdict.textContent = ''
+      verdict.className = ''
+      message(mode === 'ask' ? 'Waiting for a Studio proposal…' : 'Preparing the panel…')
+      try {
+        valid()
+        if (mode !== 'open' && !(limit.valueAsNumber > 0)) throw Error('Enter a positive GPU budget.')
+        const replacement = mode === 'ask' ? await request() : saving ? String(Math.floor(size / 2)) : undefined
+        valid()
+        if (mode !== 'open' && !replacement) throw Error('Missing proposal. Try again.')
+        if (replacement && effect && !/^(?:[1-9]|1[0-6])$/.test(replacement)) throw Error('Expected a radius from 1 to 16.')
+        const proposal: MaterialChange | undefined = replacement ? { scope: 'shared', replacement,
+          target: effect ? { kind: 'param', name: 'radius' } : { kind: 'expression', layer: selected, name: 'albedo' } } : undefined
+        const next = proposal && doc.draft(base, proposal).after
+        if (next) message('Measuring both versions…')
+        const result = await inspectBudget(gpu, mesh, approved, next, signal, lock, options)
+        valid()
+        show(result, replacement)
+        lockHint = result.poses.slice(0, 2).map((pose, i) => (i ? 'Tilted: ' : 'Front: ') + pose.lockHint).join(' ')
+        report = result
+        edit = proposal
+        assess()
+        message(title + ' · 896 × 512 · ' + (effect ? 'Two passes on paint' : 'Panel draw') + (lock ? ' · Box locked' : ''))
+        root.scrollIntoView({ block: 'start' })
+      } catch (e) { if (!signal.aborted) fail(e) }
+      finally {
+        ask.disabled = brief.disabled = false
+        reduce.disabled = size < 2
+      }
+    }
+    const ask = button('Ask Studio', () => measure('ask'))
+    const reduce = button('Try ' + Math.floor(size / 2) + ' px', () => measure('reduce'))
+    const actions = row(ask)
+    if (effect) {
+      if (size > 1) actions.append(reduce)
+      else actions.append(element('span', 'st-muted', 'Minimum radius'))
+    }
+    actions.append(apply, button('Discard', () => render(paint)))
+    body.classList.add('st-compare')
+    body.append(row(element('strong', '', 'GPU budget'), limit, element('span', '', 'ms'), poses), brief, actions, cards, verdict)
+    void measure('open')
+  }
+
   function render(doc: Session) {
     comparison?.abort()
     let base = doc.revision
@@ -135,17 +348,22 @@ export function shaderEditor(wb: AssetWorkbench, ctx: StudioCtx, device: () => G
     const key = focus && root.contains(focus) ? focus.getAttribute('aria-label') ?? focus.textContent : null
     const body = element('div', 'st-list')
     const sample = element('div', 'st-muted')
+    const effect = view === 'Blur' ? blur : undefined
+    const history = effect?.doc ?? doc
+    const historyBase = history.revision
     const undo = button('Undo', () => change(-1)), redo = button('Redo', () => change(1))
-    undo.disabled = !doc.canUndo
-    redo.disabled = !doc.canRedo
+    undo.disabled = !history.canUndo
+    redo.disabled = !history.canRedo
     const save = button('Save', async () => {
       current()
-      await doc.save(base)
-      if (base === doc.revision) { reopen.disabled = false; message('Saved on this device') }
+      const revision = effect ? historyBase : base
+      await history.save(revision)
+      if (revision === history.revision && body.isConnected) { reopen.disabled = false; message('Saved on this device') }
     })
-    const reopen = button('Reopen', () => { current(); return open(true) })
-    reopen.disabled = !library.has(slot(mesh))
-    const tabs = row(...['Controls', 'Graph', 'Source', 'Compare'].map(name => button(name, () => {
+    const reopen = button('Reopen', () => { current(); return effect ? openBlur(true) : open(true) })
+    reopen.disabled = !library.has(effect ? blurSlot : slot(mesh))
+    const tabs = row(...['Controls', 'Graph', 'Source', 'Compare', 'Budget', 'Blur'].map(name => button(name, () => {
+      if (name === 'Blur') return openBlur()
       view = name
       render(doc)
     }, view === name)))
@@ -156,11 +374,18 @@ export function shaderEditor(wb: AssetWorkbench, ctx: StudioCtx, device: () => G
     const action = row(undo, redo, save, reopen)
     action.classList.add('st-shader-tools')
     tabs.classList.add('st-shader-tabs')
-    content.replaceChildren(action, layers, tabs, body)
+    for (const tab of tabs.children) tab.classList.add('sm')
+    if (effect) action.append(element('span', 'st-muted', blurSlot === 'panel-blur' ? 'Blur history' : 'Blur recovery copy'))
+    content.replaceChildren(action, ...(effect ? [] : [layers]), tabs, body)
 
     async function change(edit: MaterialChange | -1 | 1, nextView = view) {
       current()
       if (session !== doc || doc.revision !== base || !body.isConnected) throw Error('Select the layer again.')
+      if (effect && typeof edit === 'number') {
+        history.historyDraft(historyBase, edit).apply()
+        render(doc)
+        return
+      }
       const draft = typeof edit === 'number' ? doc.historyDraft(base, edit) : doc.draft(base, edit)
       busy(true)
       try {
@@ -182,7 +407,9 @@ export function shaderEditor(wb: AssetWorkbench, ctx: StudioCtx, device: () => G
       }
       return change({ scope: 'shared', target: guard ? { kind: 'guard', layer: selected } : { kind: 'layer', name: selected }, replacement })
     }
-    if (view === 'Controls') {
+    if (view === 'Budget' || effect) {
+      budgetView(body, doc, edit => change(edit))
+    } else if (view === 'Controls') {
       body.append(element('div', 'st-label', 'This instance · ' + label(mesh)))
       for (const p of ir.params.filter(p => layer.readsParams.includes(p.name))) {
         const value = controls[p.name] ?? (p.defaultValue.kind === 'vec' ? p.defaultValue.values : p.defaultValue.value)
@@ -480,8 +707,9 @@ export function shaderEditor(wb: AssetWorkbench, ctx: StudioCtx, device: () => G
       sample.textContent = `Body · Paint mask ${mask.toFixed(2)} · View cosine ${angle.toFixed(2)} · Albedo ${color(before)} → ${color(after)}`
     }
     const details = element('details')
-    details.append(element('summary', '', 'Inspect program'), element('pre', 'st-mono', source))
-    content.append(row(button('Inspect centre', () => inspect(.5, .5)), button('Pick pixel', () => {
+    details.append(element('summary', '', 'Inspect program'), element('pre', 'st-mono', history.current.source))
+    if (effect) content.append(details)
+    else content.append(row(button('Inspect centre', () => inspect(.5, .5)), button('Pick pixel', () => {
       // A top-layer target receives the pick before the canvas starts an orbit.
       const pick = element('button', '', 'Pick body paint · Esc to cancel')
       pick.popover = 'auto'

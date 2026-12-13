@@ -286,3 +286,29 @@ test('identical alternatives receive the repair opportunity', async t => {
   assert.equal(duplicate.repairAttempt, 2)
   assert.match(duplicate.diagnostics[0].message, /distinct/)
 })
+
+test('GPU budget distinguishes missing, invalid, noisy and repeatably cheaper draws', async () => {
+  const { pairedCost, budgetVerdict } = await import('../shader/budget.ts')
+  const { signal } = new AbortController()
+  for (const bad of [0, -1, NaN, Infinity]) {
+    let i = 0
+    assert.equal(await pairedCost(signal, async () => ++i === 40 ? bad : 1), null)
+  }
+  assert.match(budgetVerdict(null, 1, false), /unavailable/)
+  const order = []
+  const cost = await pairedCost(signal, async index => {
+    order.push(index)
+    return order.length <= 8 ? 10 : index ? .2 : .3
+  })
+  assert.equal(order.join(''), '0110'.repeat(10))
+  assert.deepEqual(cost, { median: [.3, .2], wins: 16, cheaper: true })
+  for (const bad of [0, -1, NaN, Infinity]) assert.match(budgetVerdict(cost, bad, true), /positive/)
+  assert.match(budgetVerdict(cost, .19999, true), /Over budget/)
+  assert.equal(budgetVerdict(cost, .2, true), null)
+  let n = 0
+  for (const noisy of [await pairedCost(signal, async i => i && ++n > 9 ? .2 : .3),
+    await pairedCost(signal, async i => i ? .299 : .3)]) {
+    assert.match(budgetVerdict(noisy, 1, true), /No consistent saving/)
+  }
+  await assert.rejects(pairedCost(AbortSignal.abort(), async () => 1), /abort/i)
+})

@@ -78,9 +78,9 @@ export function createFixture(device: GPUDevice) {
 
   const querySet = device.features.has('timestamp-query') ? device.createQuerySet({ type: 'timestamp', count: 2 }) : null
   const resolve = querySet && device.createBuffer({ size: 16, usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC })
-  async function measure(program: Draw) {
+  async function measureCommands(record: (writes?: GPURenderPassTimestampWrites) => GPUCommandEncoder) {
     const start = performance.now()
-    const encoder = draw(program, querySet ? { querySet, beginningOfPassWriteIndex: 0, endOfPassWriteIndex: 1 } : undefined)
+    const encoder = record(querySet ? { querySet, beginningOfPassWriteIndex: 0, endOfPassWriteIndex: 1 } : undefined)
     if (querySet && resolve) {
       encoder.resolveQuerySet(querySet, 0, 2, resolve, 0)
       encoder.copyBufferToBuffer(resolve, 0, read, 0, 16)
@@ -98,7 +98,8 @@ export function createFixture(device: GPUDevice) {
   }
 
   return {
-    compile, capture, measure,
+    compile, capture, measureCommands,
+    measure: (program: Draw) => measureCommands(writes => draw(program, writes)),
     pose(tilt: number, key: [number, number, number]) {
       device.queue.writeBuffer(scene, 0, new Float32Array([...key, tilt]))
     },

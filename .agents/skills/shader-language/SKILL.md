@@ -98,3 +98,12 @@ Version 1, 2026-12-13 (#1527, vision #1525). Zero-dependency strict TypeScript c
 
 - Follow the [rain example](../../../guide/shader-language.md#rain-on-two-surfaces). Publish the linked document from `kits/weather/publish.mjs` and keep game uniforms and mask selection in the games. Use the same instance controls for every tile. Reuse the rebased puddle phases and protect even partial paint coverage.
 - Run `node scripts/shader-weather.mjs` and the packaged road test. Compare wet and dry poses with matching light. Measure pipeline setup separately from repeated draws.
+
+For matched editing trials run `node engine/test/shader-trials.mjs`. Preserve v1 inputs and full answers, including whitespace. Compare each replay with the handwritten oracle and untreated pixels. See the shader language guide for the reserved trial protocol and timing limits.
+
+For a one-line offline proposal use `shaderSelection(input)` from `engine/shader/selection.ts`. Give the author only `prompt` and call `candidate(currentSource, answer)` with literal replacement text. Keep the original source for a retry. This works before parsing and cannot enforce Studio locks. Compare raw captures in `replacements.json` against the unchanged v1 scorer. Run `npm --prefix engine run check -- --only shader-authoring` and `node engine/test/shader-trials.mjs`. The relative WGSL edit dropped the amount multiplier and only failed at half strength. Keep both readbacks.
+
+## Studio GPU budgets (#1547)
+
+- Follow [Set a GPU budget](../../../guide/shader-language.md#set-a-gpu-budget). Keep both variants on the same device and panel. Use `inspectBudget` for the three poses and `pairedCost` for the front-view timestamps. Never substitute wall time for missing GPU readings. The blur preview decodes sRGB at load, filters colour and paint coverage together in linear space and keeps the original display bytes on trim. A selection box belongs to the paint document only.
+- Run `npm --prefix engine run check -- --only shader-studio` and `SHADER_FRAMES=/tmp/budget node engine/test/shader-editor.mjs`. Inspect the approved and proposed paint and blur frames at full size, including tilt and relight. The editor check substitutes thread dispatch with synthetic answers. Verify the negative budget, offline readbacks and a real adapter. Report the hardware model separately from the host label.

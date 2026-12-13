@@ -5,6 +5,7 @@ import { readFile } from 'node:fs/promises'
 import { dirname, resolve } from 'node:path'
 import { crashedFrontLeft, heroCenterOfMass } from '../sf/hero-check.mjs'
 import { unrun as decodeRuns } from '../page/runs.ts'
+import { HERO_PART_ID } from '../page/hero-limits.mjs'
 import { packHeroMesh } from '../sf/hero-mesh.mjs'
 import { start } from './kit.mjs'
 
@@ -42,6 +43,8 @@ range(1,0,(_tri,quad) => quad([[17,9,2.875],[17,14,2.875],[24,14,2.875],[24,9,2.
 for (let i = tags.length - 6*4 + 3; i < tags.length; i += 4) tags[i] = 5
 for (const [layer,sub,x,y] of [[2,8,4,12],[3,0,6,12],[4,1,8,12],[5,0,10,12],[6,6,13,12]]) {
   range(layer,sub,(_tri,quad) => quad([[x,y,2.875],[x,y+2,2.875],[x+1.75,y+2,2.875],[x+1.75,y,2.875]],F))
+  // A tagged metal tip beside ordinary trim, sharing the same surface state.
+  if (layer === 3) for (let i = tags.length-6*4+3; i < tags.length; i+=4) tags[i] = HERO_PART_ID.BOLT_EXHAUST
 }
 range(2,9,(_tri,quad) => quad([[4,5,2.875],[4,7,2.875],[5.75,7,2.875],[5.75,5,2.875]],F))
 range(5,8,(_tri,quad) => quad([[7,5,2.875],[7,7,2.875],[8.75,7,2.875],[8.75,5,2.875]],F))
@@ -371,6 +374,11 @@ try {
       }
       return { col,surf,vel,behind,probe,coords,silhouette }
     }
+    const exhaust = heat => draw([pose(skin,{surface:{heat,speedKmh:0,grime:0}})],[[6.8,13],[4.8,13]],{main:false})
+    const coldTips = await exhaust(0), hotTips = await exhaust(1)
+    expect('thermal load blues the exhaust without tinting adjacent trim',
+      hotTips.col[0][2] > hotTips.col[0][0]*2 && hotTips.col[0][0] < coldTips.col[0][0]*.5 &&
+        vector(hotTips.col[1],coldTips.col[1]), [coldTips.col,hotTips.col])
     // Verify the upgraded 10-entry EPFL RGL dual-lobe GGX catalog (tools/hms1/results/oem.wgsl) and layer mapping.
     expect('exact ten-entry EPFL RGL OEM material catalog and independent HMS1 mapping',
       OEM_MATERIALS.length === 11 &&

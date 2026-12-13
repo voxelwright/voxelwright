@@ -60,7 +60,7 @@ test('wheel-carve.ts imports no GPU or DOM modules and matches wheels.ts re-expo
   assert.equal(globalThis.GPUDevice, undefined)
   assert.equal(globalThis.document, undefined)
 
-const stubElement = () => ({ hidden: false, textContent: '', innerHTML: '', dataset: {}, className: '', style: { setProperty() {}, removeProperty() {} }, classList: { add() {}, remove() {}, toggle() {}, contains: () => false }, append() {}, replaceChildren() {}, remove() {}, setAttribute() {}, addEventListener() {}, removeEventListener() {}, querySelector: () => stubElement(), querySelectorAll: () => [] })
+  const stubElement = () => ({ firstChild: { data: '' }, hidden: false, textContent: '', innerHTML: '', dataset: {}, className: '', style: { setProperty() {}, removeProperty() {} }, classList: { add() {}, remove() {}, toggle() {}, contains: () => false }, append() {}, replaceChildren() {}, remove() {}, setAttribute() {}, addEventListener() {}, removeEventListener() {}, querySelector: () => stubElement(), querySelectorAll: () => [] })
 
   // Verify `wheels.ts` re-exports the exact same function identities when loaded with minimal DOM/GPU stubs.
   globalThis.document ??= { documentElement: stubElement(), head: stubElement(), body: stubElement(), createElement: stubElement, getElementById: () => null, querySelector: () => null, addEventListener() {}, removeEventListener() {}, hidden: false }
@@ -207,11 +207,12 @@ test('streetfaces.ts worker carves wheel wells and filters baked surface off the
 
 test('wheels.ts keeps wheels mounted inside wheel wells under turn roll, crest droop, calm mode, and overturn', async () => {
   const { wheels } = await import('../page/wheels.ts')
-  const suv = JSON.parse(readFileSync(join(here, 'page', 'valet', 'suv.json'), 'utf8'))
-  const look = suv.fine[0]
+  // Valet records now carry only the coarse body. This fixture still has the full wheel wells.
+  const car = JSON.parse(gunzipSync(readFileSync(join(here, 'test/fixtures/mesh-car-wheels/patrol-empty-arches.json.gz'))))
+  const look = car.looks[0]
   const rawCells = unrun(look.runs, look.size[0] * look.size[1] * look.size[2], look.palette)
-  const carved = carveWheelWells(rawCells, look.size, look.per, look.low, suv.motor, suv.size, undefined, { cache: false })
-  assert.ok(carved, 'carved profile exists for Richter K3 (suv.json)')
+  const carved = carveWheelWells(rawCells, look.size, look.per, look.low, car.motor, car.size, undefined, { cache: false })
+  assert.ok(carved, 'carved profile exists')
 
   const noop = () => ({})
   const makeRenderer = () => wheels({
@@ -228,15 +229,15 @@ test('wheels.ts keeps wheels mounted inside wheel wells under turn roll, crest d
     id: 101,
     pos,
     rot,
-    size: suv.size,
+    size: car.size,
     low: [0, 0, 0],
     bornLow: [0, 0, 0],
-    bornCom: [suv.size[0] / 2, suv.size[1] / 2, suv.size[2] / 2],
-    front: suv.motor.front,
-    steerLimit: suv.motor.steer,
-    topSpeed: suv.motor.top,
-    feet: suv.motor.feet,
-    look: suv.motor.wheels,
+    bornCom: [car.size[0] / 2, car.size[1] / 2, car.size[2] / 2],
+    front: car.motor.front,
+    steerLimit: car.motor.steer,
+    topSpeed: car.motor.top,
+    feet: car.motor.feet,
+    look: car.motor.wheels,
     hasFine: true,
     profile: carved.profile,
     steerRad,

@@ -1,6 +1,6 @@
 // HMS1 binary format, constants, descriptors, door/lamp/frit/crash-rig extraction (#1500).
 import type { DriverDoor } from "../car-entry.ts"
-import { HERO_ALL_PARTS, HERO_FLAG_ALBEDO_ATLAS, HERO_PART_ID, HERO_SUBROLES, MAX_HERO_SUBROLE, HMS1_ATLAS_SIDES, MAX_HERO_PART_ID, MAX_HMS_BYTES, MAX_HMS_TRIANGLES } from "../hero-limits.mjs"
+import { HERO_ALL_PARTS, HERO_FLAG_ALBEDO_ATLAS, HERO_FLAG_DOUBLE_SIDED, HERO_PART_ID, HERO_SUBROLES, MAX_HERO_SUBROLE, HMS1_ATLAS_SIDES, MAX_HERO_PART_ID, MAX_HMS_BYTES, MAX_HMS_TRIANGLES } from "../hero-limits.mjs"
 import { STYLE_C } from "../style.ts"
 import { CRASH_RIG_GROUP_IN, CRASH_RIG_GROUPS, CRASH_RIG_IN_FLOATS, CRASH_RIG_OUT_FLOATS } from "../crash-field.ts"
 export { HERO_SOOT, patrolPulseMask } from "../hero-constants.ts"
@@ -29,7 +29,7 @@ export function readNormal(v: DataView, i: number): V3 {
 
 export type HeroGet = (url: string, init?: RequestInit) => Promise<Response>
 
-export const HERO_INSTANCE_BYTES = 848
+export const HERO_INSTANCE_BYTES = 864
 export const HERO_SHADOW_BYTES = 640
 // Style C adds one vec4f to the view (`night`, #1117 round 5: x is 1 where the frame draws voxel GI, 0 where it does not).
 export const HERO_VIEW_BYTES = STYLE_C ? 288 : 272
@@ -459,6 +459,34 @@ export function windscreenFritOf(mesh: MeshData, size: V3, frontZ: boolean, fron
   let frit = table[key]
   if (frit === undefined) { frit = heroWindscreenFrit(mesh, size, frontZ, frontNegative); table[key] = frit }
   return frit
+}
+
+// Some early shells group centre exhaust tips with the rear bumper. Look for
+// opposing curved walls around a bore. Flat bumper inserts share the same bounds.
+const centrePipes = new WeakMap<MeshData, boolean[]>()
+export function hasCentrePipes(mesh: MeshData, size: V3, frontZ: boolean, negative: boolean): boolean {
+  const key = (frontZ ? 2 : 0) | Number(negative)
+  let cached = centrePipes.get(mesh)
+  if (!cached) { cached = []; centrePipes.set(mesh, cached) }
+  if (cached[key] !== undefined) return cached[key]
+  const along = frontZ ? 2 : 0, across = 2 - along
+  const v = new DataView(mesh.vertices.buffer, mesh.vertices.byteOffset, mesh.vertices.byteLength)
+  let sectors = 0
+  for (let o = 0; o < v.byteLength; o += VERTEX_BYTES) {
+    if (v.getUint8(o+19) !== HERO_PART_ID.REAR_BUMPER || v.getUint8(o+16) !== HERO_LAYER_ID.TRIM_MATTE
+        || v.getUint8(o+18) !== 0 || (v.getUint8(o+17) & HERO_FLAG_DOUBLE_SIDED)) continue
+    const x = readHalf(v.getUint16(o+along*2,true)) / size[along]
+    const y = readHalf(v.getUint16(o+2,true)) / size[1]
+    const side = readHalf(v.getUint16(o+across*2,true)) / size[across] - .5
+    if ((negative ? 1-x : x) >= .022 || Math.abs(side) >= .11 || y <= .20 || y >= .34) continue
+    const n = readNormal(v,o)
+    if (Math.abs(n[across]) > .55 && Math.abs(n[1]) > .2) {
+      sectors |= 1 << ((n[across] > 0 ? 2 : 0) + (n[1] > 0 ? 1 : 0))
+      if (sectors === 15) break
+    }
+  }
+  cached[key] = sectors === 15
+  return cached[key]
 }
 
 /**

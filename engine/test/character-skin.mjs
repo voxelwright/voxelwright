@@ -33,6 +33,7 @@ import {
   stepCharacterAnim,
 } from '../page/character-anim.ts'
 import { avatarParam, characterSurface, canClaimSkinnedPerson, resolveCharacterUrl, shadowCascadeMask } from '../page/characters.ts'
+import { mulMat4Into } from '../page/character-ik.ts'
 import { ragdollRigFor } from '../page/character-ragdoll.ts'
 import { borrowClips, handsInSkin } from '../page/character-borrow.ts'
 import { createWalkBack, poseToLimbTransforms } from '../page/ragdoll-bridge.ts'
@@ -1030,14 +1031,29 @@ if (existsSync(shippedManifest)) {
     assert.ok(asset.ao && asset.ao.length >= asset.vertexCount, `${f}: has a baked ao section (node sf/character-ao.mjs adds it)`)
     const surface = characterSurface(asset)
     const regions = new Set()
+    const bind = new Float32Array(16)
+    mulMat4Into(asset.rootNorm, 0, asset.bindMeshMatrix, 0, bind, 0)
+    const forearms = /tech-founder|mission-muralist|coffee-barista|street-chef/.test(f)
+    const shins = /ocean-beach-surfer|pier39-tourist/.test(f)
+    let bare = 0
     for (let v = 0; v < asset.vertexCount; v++) {
       const i = v * 4
+      if (forearms || shins) {
+        const o = v * CHR_STATIC_FLOATS, sv = asset.staticVertices
+        const x = Math.abs(bind[0] * sv[o] + bind[4] * sv[o + 1] + bind[8] * sv[o + 2] + bind[12])
+        const y = bind[1] * sv[o] + bind[5] * sv[o + 1] + bind[9] * sv[o + 2] + bind[13]
+        if ((forearms && x > 2.5 && y > 9 && y < 9.8) || (shins && y > 3.4 && y < 5.1)) {
+          bare++
+          assert.equal(surface[i + 1], 255, f + ': exposed limbs cannot take the garment dye')
+        }
+      }
       assert.equal(surface[i], asset.ao[v])
       assert.equal(surface[i + 3], 255, `${f}: generated single-material pack needs a material response`)
       if (surface[i + 2] > 200) regions.add('head')
       else if (surface[i + 1] > 200) regions.add('hands or neck')
       else if (surface[i + 1] === 0) regions.add('cloth')
     }
+    if (forearms || shins) assert.ok(bare > 0, f + ': sampled bare limbs')
     assert.equal(regions.size, 3, `${f}: head, hands and clothing must shade separately`)
     let sum = 0, dark = 0, open = 0
     for (let v = 0; v < asset.vertexCount; v++) { const x = asset.ao[v] / 255; sum += x; if (x < 0.5) dark++; if (x > 0.85) open++ }

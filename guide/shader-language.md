@@ -76,7 +76,7 @@ const result = preview.schedule(graph, sceneHandle, softHandle, enabled)
 // Read result in the next pass. The host executes and submits the graph.
 ```
 
-- Import two distinct, equally sized, single-sample 2D `rgba8unorm` textures with one mip and default views. The source needs `TEXTURE_BINDING` and the destination needs `STORAGE_BINDING`. Reimport after a resize. The graph owns the intermediate through the second pass and can reuse its storage afterward.
+- Import two distinct, equally sized, single-sample 2D `rgba8unorm` textures with one mip and default views. The source can also use `rgba8unorm-srgb` for automatic decoding on load. The source needs `TEXTURE_BINDING` and the destination needs `STORAGE_BINDING`. Reimport after a resize. The graph owns the intermediate through the second pass and can reuse its storage afterward.
 - The compiler checks the shared shader at compute stage. The adapter supplies integer texel loads, stores, bindings and 8 × 8 workgroups. The radius must be an integer within a declared range inside 1–16. Fragment sampling, reversed dependencies, cycles and in-place writes fail validation.
 - Apply only on edits. A rejected promise leaves the last successful revision active. A superseded build returns `false`. With no accepted program or when disabled, scheduling returns the input handle without adding any work. Call `preview.destroy()` after the last submission. The host retains the graph and imported images.
 - Run `SHADER_FRAMES=/tmp/blur node engine/test/shader-effect.mjs` for matched images, the horizontal-only control, an independent square convolution, and alternating warm timings for both radii. The fixture measures pipeline creation separately.
@@ -119,6 +119,48 @@ if (result.ok) {
 - The compiler follows calls from layers. It checks syntax in each reached file and links only the functions it needs. Unused imports add no files to `dependencies`. Update the same map and compile again. Each entry and stage reuses its last successful result while the exact text of all reached files stays unchanged.
 - Function nodes carry declaration spans. Each call edge has a `callSite` span on the caller's identifier. Use `span.file` and the half-open offsets in that file, or its one-based line and column.
 - Use `result.standalone` for single-document editing and saving. This snapshot includes the selected functions and has no remaining imports. It stays fixed until you build a new snapshot. `loadExampleShader` supplies this form to the example tools. Existing single-file sources still use `compileShader(source)`.
+
+## Character surfaces
+
+The character shader imports dye, Charlie cloth sheen and a strand highlight from `engine/shader/character/fibres.vxshader`. Edit `surface.vxshader` beside it to change how cloth wears, picks up dust at the hem or darkens in rain. Rebuild the checked-in WGSL from the repository root.
+
+```sh
+node engine/shader/character/build.mjs
+node engine/test/character-skin.mjs
+node engine/test/character-gpu.mjs
+```
+
+The renderer supplies the pixel footprint for the weave and a position on the undeformed mesh so stripes and dust follow a moving sleeve or leg. Joint weights and measured cuff heights protect exposed skin on the painted packs. The material keeps each pack's painted eye centres in the same coordinates. Check those landmarks when replacing a pack. Closed eyes, opaque glasses and unrecognised faces skip the cornea highlight. Authored materials with their own roughness maps keep those maps.
+
+One shared 64-sample lookup integrates the red, green and blue skin response across the edge of a shadow. A resident's seed sets dye and wear in the instance buffer. Player choices and work uniforms keep their original palette. Umbrellas, street shelter flags and car cabins block wetting. With character GI enabled, the upward probe also estimates cover above untagged people, including the player. With GI off, only the explicit flags apply.
+
+To compare against an earlier renderer, run `CHARACTER_BASE=<revision> node engine/test/character-gpu.mjs` with a local commit that predates the change. The GPU must support timestamp queries. The test rotates the order of three passes on the same 96 animated bodies, discards four warm-up cycles and checks the median paired cost across twenty cycles. It includes the dispatch in the compute path. Separate pixel checks cover motion, dry fabric, the quality switch, LOD transitions and eight seed variations.
+
+## Vehicle finishes
+
+The hero and traffic shaders share the pure curves in `engine/shader/vehicle/finishes.vxshader`. The importing `swatch.vxshader` declares their inputs and outputs. The fragment shaders supply the pixel footprint and the panel coordinates, plus the nearest flake site, light direction and car state. The player uses the generated functions without loading the compiler.
+
+After editing the curves, rebuild them and run the GPU and Workbench checks from the repository root.
+
+```sh
+node engine/shader/vehicle/build.mjs
+node engine/test/shader-gpu-parity.mjs
+node engine/test/shader-preview.mjs
+```
+
+The parity check recompiles the bundle, verifies the checked-in WGSL and samples clearcoat and sparkle twice at 4,096 positions. The preview checks that the same pearl finish repeats exactly and leaves glass, trim and the neighbouring car alone.
+
+With a hero vehicle loaded in Workbench, hold the camera still and compare a wet panel at rest and at speed.
+
+```js
+const bench = engine.workbench
+await bench.action('setPaint', { material: 1, colour: [0.035, 0.19, 0.48] })
+await bench.action('setSurface', { rain: 1, speedKmh: 0 })
+await bench.action('setSurface', { rain: 1, speedKmh: 120 })
+await bench.action('setSurface', { reset: true })
+```
+
+Use material 0 for fine metallic flake and 1 for tinted pearl. A fleet paint override can select `HUSK_PAINT_FINISHES.pearlFlake`. The optional `heat`, `grime` and `rain` controls take values from 0 to 1. Omit rain to follow the weather. Reset returns the car to live motion and weather.
 
 ## Sample a colour map through a mask
 
@@ -254,6 +296,59 @@ Submit complete sources in order or `{"timeout":true}` for a missed deadline. In
 
 For GPU replay use the saved input pose with `fixture.pose(tilt, light)` and each non-null replay with `fixture.compile(replay.code, Uint8Array.from(replay.params).buffer)`. Compare target pixels against the saved reference and protected pixels against the untreated surface. Keep pipeline diagnostics, maximum target error, exact protected drift, cold compilation and paired warm timings unknown until measured. The offline runner accepts no candidate-supplied GPU verdict.
 
+### Matched Astra trials (#1545)
+
+Run `node engine/test/shader-trials.mjs` to replay the saved answers without a model. The [trial file](https://github.com/voxelwright/voxelwright/blob/main/engine/test/fixtures/shader/matched.json) records complete sources by v1 reserved revision in dispatch order. The [GPU scorer](https://github.com/voxelwright/voxelwright/blob/main/engine/test/fixtures/shader/gpu.mjs) accepts an array of the same offline submissions. Use trusted local shaders only. It rebuilds programs and scores each attempt independently against the handwritten reference and the untreated surface.
+
+On December 13, 2026, ten fresh GPT-6.3 Astra medium sessions received only their language, frozen context, request and source. Each had the same instruction to return complete edited source without fences, with a 60 second and 256 output token budget. These were prompted limits. Provider token counts, hard enforcement and per-answer elapsed times are unknown. No tools, repository lookup, paid API or private data were used by the authors. The first language alternated by task, starting with VXShader. Each failed offline scope check got one same-session retry under the same limits, asking to preserve every original newline and space outside the selection.
+
+| Reserved task | VXShader first | WGSL first | VXShader compile / pass (ms) | WGSL compile / pass (ms) |
+| --- | --- | --- | --- | --- |
+| Create white rim | scope | scope | 6.410 / 0.1236 | 3.270 / 0.1239 |
+| Narrow to power 9 | scope | pass | 3.365 / 0.1234 | 3.955 / 0.1234 |
+| Fade peak from 0.5 to 0.42 | pass | pass | 2.815 / 0.1233 | 2.765 / 0.1236 |
+| Darken wet RGB by 0.72 | scope | scope | 2.885 / 0.1156 | 2.650 / 0.1157 |
+| Replace vector roughness with 0.26 | pass | pass | 3.830 / 0.1155 | 3.905 / 0.1156 |
+
+First attempts passed 2/5 and 3/5 respectively. Both reached 5/5 after repairs. All five failures collapsed the file into one line. The frozen “One line only” hint conflicts with returning a whole file. A fresh Astra medium reviewer compared requests and original sources with all attempts, without answer keys or GPU results. Wall time from printing each batch through writing findings was 6.230 s for WGSL then 4.236 s for VXShader. The reviewer identified the same five scope failures. Order, one reviewer and one run per task limit inference. Human effort and smaller-model transfer remain unmeasured. These results establish no language advantage.
+
+Chrome reported non-fallback AMD RDNA 3 on an Ally RC71L. Steam Deck and other adapters remain unverified. The table gives first-attempt cold module and pipeline creation wall time on one device before repairs or references, without clearing driver caches. The first rim compile can include device initialization. Repairs may reuse cached programs. Without timestamp queries the runner labels queue-inclusive wall time separately. Warm pass time uses GPU timestamps after four warmups and 16 alternating pairs against handwritten WGSL, excluding readback. Across all 15 answers the median paired ratios ranged from 0.996 to 1.009. None exceeded the parity benchmark's 1.5× threshold. These measurements cover isolated passes only.
+
+At tilt 0.94 the rim covered 217,718 target and 44,602 protected pixels, stone 168,784 and 83,172. All 15 compiled. Maximum linear RGB, roughness and lit byte errors and protected drift were zero. The check allows 2e-6 material error and one lit byte on targets, exact preservation elsewhere. A second readback at 0.5 catches dropped gain or amount multipliers that the frozen default of 1 hides. Controls reject unchanged source, a compiling guard removal that changes trim, a wrong exponent and invalid WGSL.
+
+### Ask for one replacement (#1546)
+
+For an offline edit, give the author the current source and ask for only the selected text. Returning `9.0` for `2.0` changes one exponent. The host keeps the approved rim and all line breaks. This also works with handwritten WGSL and broken source that cannot yet open in the typed editor.
+
+```js
+import { shaderSelection } from './engine/shader/selection.ts'
+import { inputs, run } from './engine/test/fixtures/shader/run.mjs'
+
+const task = inputs().find(t => t.language === 'vxshader' && t.id === 'shrink')
+const selection = shaderSelection(task)
+console.log(selection.prompt)
+const source = selection.candidate(task.source, '6.0')
+console.log(run({ revision: task.revision, attempts: [{ source }] }).first.status)
+```
+
+Select a unique, nonempty piece of one line. Pass the current source and the literal answer, including spaces. Reselect if the file changed. Retry empty or multiline answers against the unchanged source. A candidate is only text. Review it, compile and check pixels before accepting it. Keep using the revision editor for Studio locks and undo. Existing shaders need no migration.
+
+Run `node engine/test/shader-trials.mjs` for both workflows. Fourteen fresh Astra medium sessions used the same prompted budgets and no tools. The first ten repeated the reserved tasks in the original order. The last four used new requests on the practice sources at tilt 0.3, asking for triple the exponent and 35 percent less wet RGB in each language. These held out the wording and arithmetic, reusing the existing pixel references.
+
+| Workflow | First pass | Scope failures | Repairs | Model review | Warm ratio to handwritten |
+| --- | --- | --- | --- | --- | --- |
+| Full source replay | 5/10 | 5 | 5 | 5.111 s | 0.992–1.005× |
+| Selected text | 10/10 | 0 | 0 | 4.907 s | 0.994–1.005× |
+| Relative requests | 3/4 | 0 | 1 | 4.639 s | 0.995–1.001× |
+
+Both languages reached 5/5 first passes on the matched edits. All ten files exactly matched the final baseline files. First replies totalled 253 bytes instead of 2,941. A fresh Astra medium reviewer read selections first, full sources second and relative requests last, timing each batch through writing findings without keys or GPU results. Reviewing just the changed expression made a missing multiplier visible. One ordered run cannot establish a speedup or a language advantage. Human review and smaller models remain unmeasured.
+
+The relative WGSL answer `mix(albedo, vec3f(0.0), 0.35)` passed at full strength but lost `amount`. At half strength the maximum linear error reached 0.207. After seeing the error the same session returned `mix(albedo * amount, vec3f(0.0), 0.35)`. All final edits passed both settings with zero protected drift, at most 2.99e-8 linear error and one lit byte of error.
+
+On the same Ally model and non-fallback AMD RDNA 3 adapter class, first module and pipeline creation took 2.195–4.790 ms across batches. Driver caches were retained. The table uses the paired timestamp method above, including repairs. The matched outputs were identical, so there was no reason to change shader syntax or emission. Steam Deck and other adapters remain unverified.
+
+For the next mistake, save the split, revision and literal answers in order as in [replacements.json](https://github.com/voxelwright/voxelwright/blob/main/engine/test/fixtures/shader/replacements.json). Include the exact request if it differed. Verify the capture against the session before updating its pinned hash. Add a failing assertion to `shader-authoring` for text or `shader-trials` for pixels. Keep the original first reply and the independent reference.
+
 ## Save a reusable material
 
 Import `materialLibrary` from `engine/shader/material.ts`. Give it localStorage and a set of paths available in the offline package. Each material has one shader source and named instances. Pass an instance's overrides to `packParams` with the compiled source to get all its controls, including inherited defaults.
@@ -325,6 +420,19 @@ Select an existing agent conversation in **Threads** on the same local Bridge. I
 4. Choose A or B. Try “Halve the edge intensity” and **Refine**. Both new options start from the chosen source. **Apply** previews your final choice on the mesh and records the whole refinement as one undo step. **Discard** leaves the mesh unchanged. **Save** and **Reopen** restore accepted edits offline. The box stays with the open document until cleared or reopened.
 
 Each card reports module and pipeline build time separately from the median of three warm 896 × 512 panel draws. GPU time uses timestamp queries when available. Wall time includes queue waiting. Pixel counts cover displayed colours that differ by more than two byte levels in any channel.
+
+## Set a GPU budget
+
+In the local Workbench, select the body and open **Budget** for paint or **Blur** for the two-pass filter. Enter a limit in milliseconds for the selected operation on the 896 × 512 panel. The game keeps its resolution and graphics settings.
+
+- For paint, drag a box on **Compare** first to lock a region. Return to **Budget**. With a connected Studio thread and agent control, try “Fade to teal at the edges. Preserve the centre.” **Ask Studio** requests just the selected layer’s albedo expression. Expand the proposal to inspect the replacement.
+- **Blur** filters the same lit panel. Try “Soften the paint with an eight pixel radius.” Only the integer radius can change. After applying 8 px, **Try 4 px** halves the radius locally. That takes each pass from 17 samples per pixel to nine. The crease and the edge of the highlight become sharper. The smallest supported radius is one pixel.
+- Compare **Front**, **Tilt** and **Relight**. The last two share an angle so you can isolate the change in lighting. Each view counts pixels that move by more than two display levels in any channel and reports the largest change. Blur only samples fully painted pixels. Both tabs protect trim. The box applies to paint edits in every view. Any change to protected material values or display bytes rejects the proposal.
+- **Apply** accepts the proposal. Paint updates the mesh. Blur runs in the panel only and has its own shared local history. **Undo**, **Redo**, **Save** and **Reopen** act on the displayed document. **Discard** keeps the approved version. An unreadable local save stays intact while the editor works in a recovery copy. Reopening a save in the loaded editor works offline. A fresh installation needs the editor and bundled examples.
+
+Cold build measures initial setup in each fresh preview with browser and driver caches retained. For paint it covers the GPU module and pipeline. For blur it includes the compiler, both pipelines and controls. Warm GPU time is the median of 16 front-view pairs after four warmup pairs, reversing order each round. Timestamps span one panel draw or both filter passes, excluding readback and display compositing. This does not measure gameplay frame time.
+
+The proposed median must fit the budget. A creative edit can fit without saving time. The local half-radius option also has to win at least 12 pairs and reduce the median by at least 5%. If it misses, inspect the measured cost before changing the limit. A fallback adapter, missing timestamps or an invalid sample cannot verify a budget.
 
 ## Ask a Studio agent for a shader
 

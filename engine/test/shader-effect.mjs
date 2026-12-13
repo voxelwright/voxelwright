@@ -214,15 +214,13 @@ try {
     const querySet = canTime && device.createQuerySet({ type: 'timestamp', count: 2 })
     const resolve = canTime && device.createBuffer({ size: 16, usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC })
     const staging = canTime && device.createBuffer({ size: 16, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST })
-    const add = graph.addPass
-    if (canTime) graph.addPass = pass => add({ ...pass, timestampWrites: pass.name === 'horizontal'
-      ? { querySet, beginningOfPassWriteIndex: 0 } : { querySet, endOfPassWriteIndex: 1 } })
+    const timing = canTime ? { querySet, beginningOfPassWriteIndex: 0, endOfPassWriteIndex: 1 } : undefined
     function record(enabled) {
       graph.beginFrame()
       const a = input.handle(), b = output.handle()
       const encoder = device.createCommandEncoder()
       commands = 0
-      const result = preview.schedule(graph, a, b, enabled)
+      const result = preview.schedule(graph, a, b, enabled, timing)
       const stats = graph.execute(encoder)
       if (enabled ? commands !== 2 || result !== b : commands || result !== a) throw new Error('Unexpected work or result')
       return { encoder, stats }
