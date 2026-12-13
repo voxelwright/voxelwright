@@ -42,6 +42,7 @@ import {
   wireShadowBindings,
 } from './march-shade-wgsl.ts'
 import { WALL_FINISH_WGSL } from './wall-surface.ts'
+import { UPPER_WINDOW_CI_MIN, UPPER_WINDOW_PARALLAX_WGSL } from './upper-window.ts'
 import { BRICK_SURFACE_SHADE_WGSL, BRICK_SURF_TUNE, brickSurfaceBindings } from './brick-surface-wgsl.ts'
 import { FOLIAGE_META_PACK_WGSL } from './wind-field-wgsl.ts'
 import { fineCellWgsl, RAIN_PUDDLE_WGSL, treeCommonWgsl, VIS_PACK_WGSL, VIS_SURF_TAG_WGSL } from './march-trace.ts'
@@ -1389,17 +1390,19 @@ fn litWindow(fine: vec3i) -> f32 {
 // Style C rain night (#1117 round 5, style.ts NIGHT_RAIN_SPILL): how much a lit room behind this brick throws onto it, by
 // litWindow's rooms (1.6 m by one 3 m storey), strongest at the windows' height and none by the floor slabs.
 fn rainSpill(fine: vec3i) -> f32 { let fy = f32(((fine.y % 30) + 30) % 30); return litWindow(fine) * smoothstep(3.0, 9.0, fy) * (1.0 - smoothstep(22.0, 29.0, fy)); }` : ''}
-// Coherent per-window night lighting (#352): bay.rs encodes procedural window states in GLASS colour
-// indices 248..255 so every cell of a window shares one on/off state and warmth without world-grid cuts.
+${UPPER_WINDOW_PARALLAX_WGSL}
+// Coherent per-window night lighting (#352, #1562): bay.rs encodes procedural window states in GLASS colour
+// indices 242..247 (sealed upper-story parallax) and 248..255 (ground-floor / storefront / breached).
 ${STYLE_C ? warmWindowWgsl('windowGlow', 'WindowGlow') : 'fn windowGlow'}(ci: u32, fine: vec3i) -> WindowGlow {
-  if (ci >= 248u) {
-    if (ci == 248u) { return WindowGlow(0.0, vec3f(0.0)); }
-    if (ci == 249u) { return WindowGlow(0.45, vec3f(1.0, 0.64, 0.30)); }
-    if (ci == 250u) { return WindowGlow(0.68, vec3f(1.0, 0.68, 0.36)); }
-    if (ci == 251u) { return WindowGlow(0.90, vec3f(1.0, 0.74, 0.42)); }
-    if (ci == 252u) { return WindowGlow(0.78, vec3f(1.0, 0.82, 0.56)); }
-    if (ci == 253u) { return WindowGlow(0.72, vec3f(0.64, 0.80, 1.0)); }
-    if (ci == 254u) { return WindowGlow(0.84, vec3f(1.0, 0.76, 0.46)); }
+  let wci = select(ci, ci + 6u, ci >= ${UPPER_WINDOW_CI_MIN}u && ci < 248u);
+  if (wci >= 248u) {
+    if (wci == 248u) { return WindowGlow(0.0, vec3f(0.0)); }
+    if (wci == 249u) { return WindowGlow(0.45, vec3f(1.0, 0.64, 0.30)); }
+    if (wci == 250u) { return WindowGlow(0.68, vec3f(1.0, 0.68, 0.36)); }
+    if (wci == 251u) { return WindowGlow(0.90, vec3f(1.0, 0.74, 0.42)); }
+    if (wci == 252u) { return WindowGlow(0.78, vec3f(1.0, 0.82, 0.56)); }
+    if (wci == 253u) { return WindowGlow(0.72, vec3f(0.64, 0.80, 1.0)); }
+    if (wci == 254u) { return WindowGlow(0.84, vec3f(1.0, 0.76, 0.46)); }
     return WindowGlow(1.00, vec3f(1.0, 0.84, 0.58));
   }
   let w = max(litWindow(fine), select(0.0, 0.8, ci == 146u));
@@ -1430,7 +1433,7 @@ fn nightPanePattern(p: vec3f, n: vec3f, fine: vec3i, dist: f32, ci: u32) -> f32 
   // add room-coherent ceiling falloff, partial blinds, and soft interior depth without misaligned world mullions (#352).
   // Use exact integer cell height (fine.y, 30 cells = 3 m floor) so blinds and gradients stay world-locked across anchor steps.
   ${STYLE_C && world.options.surveyedWalls ? '// The shops have their own fittings instead of residential blinds.\n  if (ci >= 254u) { return 1.0; }' : ''}
-  if (ci >= 248u) {
+  if (ci >= ${UPPER_WINDOW_CI_MIN}u) {
     let roomH = hash3i(vec3i(fine.x >> 4u, fine.y / 30, fine.z >> 4u), 53u);
     let floorCell = f32(((fine.y % 30) + 30) % 30);
     let floorV = floorCell * (1.0 / 30.0);
@@ -2077,10 +2080,10 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
     let fine = hit.cell * i32(1u << hit.level);
     let block = inBlock(fine);
     let lot = (block.x >= 140.0 && block.y >= 140.0) || ${world.options.surveyedWalls ? 'true' : 'false'};
-    if (windowGlass(hit.kind) && lot) {
+    if (windowGlass(hit.kind) && lot && !(UPPER_PARALLAX_ENABLED && isSealedUpperWindow(hit.kind))) {
       let wg = windowGlow(ci, fine);
       let paneMod = nightPanePattern(p, n, fine, hit.t, ci);
-      let vGrad = select(1.0 - 0.33 * f32(fine.y % 30) / 30.0, 0.92, ci >= 248u);
+      let vGrad = select(1.0 - 0.33 * f32(fine.y % 30) / 30.0, 0.92, ci >= ${UPPER_WINDOW_CI_MIN}u);
       if (portalOn) {
         let inPortal = screenUv.x >= g.portal.x && screenUv.x <= g.portal.z && screenUv.y >= g.portal.y && screenUv.y <= g.portal.w;
         let hole = select(0.0, g.air.z * 0.9, inPortal);
@@ -2283,7 +2286,7 @@ fn litPane(rd: vec3f, p: vec3f, n: vec3f, kind: u32, level: u32, cell: vec3i, t:
       let wg = windowGlow(ci, fine);
       let pic = select(screenOf(p), vec4f(0.0, 0.0, 0.0, g.air.z * 0.9), g.portal.z > g.portal.x);
       let paneMod = nightPanePattern(p, n, fine, t, ci);
-      let vGrad = select(1.0 - 0.33 * f32(fine.y % 30) / 30.0, 0.92, ci >= 248u);${STYLE_C ? `
+      let vGrad = select(1.0 - 0.33 * f32(fine.y % 30) / 30.0, 0.92, ci >= ${UPPER_WINDOW_CI_MIN}u);${STYLE_C ? `
       // Style C (#1117): a lit pane is a light. Its surface shading (the sky in smooth glass, the night fill, the street
       // lamps) added a pale blue-white on top of the amber and washed every lit window to cream.
       let nightT = clamp(1.0 - g.day / 0.35, 0.0, 1.0);
@@ -2314,7 +2317,7 @@ fn litReflect(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32) -> vec3f {
   if (dot(n, n) < 0.5) { n = -rd; }
   let ci = (hit.kind >> 8u) & 255u;
   var albedo = m.colour;
-  if (ci != 0u && !(stuff == 11u && ci >= 248u)) { albedo = looks.palette[ci].rgb${STYLE_C ? ` * ${styleCWallWgsl('stuff', 'ci')}` : ''}; }
+  if (ci != 0u && !(stuff == 11u && ci >= ${UPPER_WINDOW_CI_MIN}u)) { albedo = looks.palette[ci].rgb${STYLE_C ? ` * ${styleCWallWgsl('stuff', 'ci')}` : ''}; }
   var direct = max(dot(n, g.sun), 0.0);
   if (shadows > 0u && direct > 0.0 && g.sunMaps != 0u) {
     let sunny = sunlit(p, n, hit.level);
@@ -2690,17 +2693,23 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
       let waterDay = waterStyle * clamp(g.day * 1.4, 0.0, 1.0);
       var waterCrest = 0.0;
       var waterSpark = 0.0;
+      var upperParallax = false;
+      var upperWg = WindowGlow(0.0, vec3f(0.0));
       if (glass) {
         let fine = hit.cell * i32(1u << hit.level);
         let lot = inBlock(fine);
-        if (NIGHT && g.weather.z > 0.0 && ((lot.x >= 140.0 && lot.y >= 140.0) || ${world.options.surveyedWalls ? 'true' : 'false'}) && windowGlow((hit.kind >> 8u) & 255u, fine).power > 0.0) {
-          lamp = clamp(g.weather.z * 3.0, 0.0, 1.0);
+        let ciG = (hit.kind >> 8u) & 255u;
+        // Hard #1443 gate: parallax ray-box runs ONLY on sealed upper-story glass (ci 242..247, !POLISHED, !hasPane).
+        upperParallax = UPPER_PARALLAX_ENABLED && !hasPane && isSealedUpperWindow(hit.kind);
+        if (NIGHT && g.weather.z > 0.0 && ((lot.x >= 140.0 && lot.y >= 140.0) || ${world.options.surveyedWalls ? 'true' : 'false'})) {
+          upperWg = windowGlow(ciG, fine);
+          if (upperWg.power > 0.0) { lamp = clamp(g.weather.z * 3.0, 0.0, 1.0); }
         }
         if (NIGHT && g.air.z > 0.0) { lamp = max(lamp, screenOf(p).a); }
         mirror = glassMirror(rd, n);
         if (polished) { mirror = max(mirror, 0.62); }
-        mirror *= 1.0 - lamp;
-        own *= mix(0.1, 1.0, lamp);
+        mirror *= select(1.0 - lamp, 1.0, upperParallax);
+        own *= mix(0.1, 1.0, select(lamp, 0.0, upperParallax));
         effRough = 0.045;
         ask = across >= 2.0 && mirror * max(keep.r, max(keep.g, keep.b)) > 0.12;
       } else {
@@ -2906,8 +2915,18 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
         }
       }
       if (glass) {
-        let through2 = glassTint(hit.kind, 1.5) * 0.94 * (1.0 - mirror) * (1.0 - lamp);
-        let room2 = (g.lightFill.rgb * 0.3 + g.lightSun.rgb * g.lightSun.a * 0.12) * 0.35 * INDOORS;
+        let through2 = glassTint(hit.kind, 1.5) * 0.94 * (1.0 - mirror) * select(1.0 - lamp, 1.0, upperParallax);
+        var room2 = (g.lightFill.rgb * 0.3 + g.lightSun.rgb * g.lightSun.a * 0.12) * 0.35 * INDOORS;
+        if (upperParallax) {
+          let fineU = hit.cell * i32(1u << hit.level);
+          let lvhU = g.level[hit.level];
+          let qcU = clamp((p - lvhU.boxMin) * lvhU.scale - vec3f(hit.cell - lvhU.cells), vec3f(0.0), vec3f(0.999));
+          let ciU = (hit.kind >> 8u) & 255u;
+          let darkU = select(0.0, g.weather.z, NIGHT && g.weather.z > 0.0);
+          var wgU = upperWg;
+          if (!(NIGHT && g.weather.z > 0.0)) { wgU = windowGlow(ciU, fineU); }
+          room2 = upperRoomParallax(rd, n, fineU, qcU, ciU, v1.y, v1.z, wgU.power, wgU.tint, darkU);
+        }
         add += through2 * select(room2, skyBasePhys(vec3f(rd.x, max(rd.y, 0.02) * 0.3, rd.z)) * 0.7, hasPane);
         probeTransOut = vec4f(through2, clamp(1.0 - max(through2.r, max(through2.g, through2.b)), 0.0, 1.0));
       }

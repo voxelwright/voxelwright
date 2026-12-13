@@ -9,6 +9,7 @@ import { existsSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { RUN, RUN_FLOATS } from '../page/shop-joinery.ts'
+import { UPPER_WINDOW_LANES, UPPER_WINDOW_WORDS } from '../page/upper-window.ts'
 import { ROOM_FLOATS, PATH_FLOATS } from '../page/sound/acoustics.ts'
 import {
   CRASH_IMPACT_FLOATS, CRASH_IMPACT_LANES, CRASH_RIG_GROUP_IN, CRASH_RIG_GROUPS, CRASH_RIG_IN_FLOATS,
@@ -389,5 +390,10 @@ eq('Bmd1Record.mip_attr offset', bmd1.offsets.mip_attr, 12)
 const shop = S('StreetFace')
 eq('StreetFace stride', shop.floats, RUN_FLOATS)
 for (const [field, lane] of Object.entries(RUN)) eq('StreetFace.' + field, shop.offsets[field], lane * 4)
+
+const upperWin = S('UpperWindowInfo')
+eq('UpperWindowInfo size', upperWin.size, UPPER_WINDOW_WORDS * 4)
+eq('UpperWindowInfo stride', upperWin.floats, UPPER_WINDOW_WORDS)
+for (const [field, lane] of Object.entries(UPPER_WINDOW_LANES)) eq('UpperWindowInfo.' + field, upperWin.offsets[field], lane * 4)
 if (failures) { console.error(`ffi-abi: ${failures} of ${checked} checks failed`); process.exit(1) }
 console.log(`ffi-abi: ${checked} of ${checked} layout/ABI checks match (${Object.keys(table).length} structs, ${Object.keys(streams).length} streams in the wasm table)`)

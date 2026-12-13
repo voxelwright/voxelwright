@@ -8,10 +8,10 @@ import { wasmView } from './wasm.ts'
 // beside its fitted trim. The traversal still finds the cell. An intact outermost cell is then drawn on the plane it
 // was cut from (core/src/bay/wall_planes.rs), before AO, GI, depth testing and motion read it.
 // Holes, openings, glass, rubble and anything deeper than the first cell keep the voxels' own surface.
-export const WALL_WORDS = 65536
+export const WALL_WORDS = 81920
 export const WALL_BIN = 16
 export const WALL_SIDE = 80
-export const WALL_PLANE = 8
+export const WALL_PLANE = 10
 export const WALL_SLOTS = 64
 /** Where the walls start in the road survey's buffer. The trace pass has no storage binding to spare. */
 export const WALL_AT = ROAD_BUFFER_WORDS
@@ -141,6 +141,86 @@ fn wallHit(rd: vec3f, t: f32, fineCell: vec3i, kind: u32, face: u32) -> vec2f {
 fn wallBits(metaValue: f32) -> u32 {
   // Eighths of a turn, centred so a wall on an axis never straddles two.
   return 0x20000000u | (((((((u32(metaValue) - 1u) & 4095u) + 256u) >> 9u) & 3u)) << 30u);
+}
+`
+
+/**
+ * Companion WGSL helper (included alongside `WALL_SURFACE` + `GLASS` in `march-trace.ts`) that resolves
+ * the exact surveyed building `(buildingId, floor, bay)` and normalized window frame `(u, v, wallYaw)`
+ * for a sealed upper-story glass cell at L0 (#1562), packing into `vis1.yz` with zero extra GPU bindings.
+ */
+export const UPPER_WINDOW_WALL_PLANE_WGSL = /* wgsl */ `
+fn upperWindowPlane(rd: vec3f, t: f32, fineCell: vec3i, kind: u32) -> vec2f {
+  var out = vec2f(-1.0, 0.0);
+  if (isSealedUpperWindow(kind) && arrayLength(&roadField) >= ${WALL_AT + WALL_WORDS}u && roadField[${WALL_AT + 2}] == ${WALL_SIDE}.0) {
+    let corner = vec2i(i32(roadField[${WALL_AT}]), i32(roadField[${WALL_AT + 1}]));
+    let cell = vec3i(floor(vec3f(fineCell) / ROAD_UNIT));
+    let local = cell.xz - corner;
+    if (all(local >= vec2i(0)) && all(local < vec2i(${WALL_BIN * WALL_SIDE}))) {
+      let bin = local / ${WALL_BIN};
+      let list = u32(roadField[${WALL_AT + 4} + bin.y * ${WALL_SIDE} + bin.x]);
+      let first = ${WALL_AT}u + list / ${WALL_SLOTS}u;
+      let count = list % ${WALL_SLOTS}u;
+      let planes = ${WALL_AT}u + u32(roadField[${WALL_AT + 3}]);
+      let anchor = vec2i(i32(g.fog.w), i32(g.fogTint.a)) / i32(ROAD_UNIT);
+      let world = (g.eye + rd * t) / ROAD_UNIT;
+      let p = vec3f(world.x + f32(anchor.x - corner.x), world.y - g.sea / ROAD_UNIT, world.z + f32(anchor.y - corner.y));
+      let middle = vec2f(local) + 0.5;
+      var best = 1e9;
+      var won = 0u;
+      for (var i = 0u; i < count; i++) {
+        let k = planes + u32(roadField[first + i]) * ${WALL_PLANE}u;
+        let modFlipC = u32(roadField[k + 9u]);
+        let bSeedC = u32(roadField[k + 8u]);
+        // Skip projecting-bay sub-faces and short facet/ring walls (bit 9 set or seed == 0).
+        if ((modFlipC & 512u) != 0u || bSeedC == 0u) { continue; }
+        let n = vec2f(roadField[k + 3u], roadField[k + 4u]);
+        let away = middle - vec2f(roadField[k], roadField[k + 1u]);
+        let distOut = dot(away, n);
+        let toward = -dot(rd.xz, n);
+        if (distOut < -3.5 || distOut > 3.0 || toward < 0.01) { continue; }
+        let half = roadField[k + 2u];
+        let alongDist = abs(dot(away, vec2f(n.y, -n.x))) - half;
+        if (alongDist > 2.0 || f32(cell.y) > roadField[k + 6u] + 2.0 || f32(cell.y) < roadField[k + 5u]) { continue; }
+        let cost = abs(distOut + 1.0) + max(alongDist, 0.0) * 4.0;
+        if (cost < best) { best = cost; won = k; }
+      }
+      if (won != 0u) {
+        let n = vec2f(roadField[won + 3u], roadField[won + 4u]);
+        let half = max(roadField[won + 2u], 1.0);
+        let base = roadField[won + 5u];
+        let trim = u32(roadField[won + 7u]);
+        let storey = max(f32(trim & 255u), 1.0);
+        let bSeed = u32(roadField[won + 8u]);
+        let modFlip = u32(roadField[won + 9u]);
+        let bayMod = max(f32(modFlip & 255u), 1.0);
+        let flip = (modFlip & 256u) != 0u;
+        let long = 2.0 * half;
+        let tangent = vec2f(n.y, -n.x);
+        let alongRaw = dot(p.xz - vec2f(roadField[won], roadField[won + 1u]), tangent);
+        let along = select(alongRaw + half, half - alongRaw, flip);
+        let bayCount = max(1.0, floor(long / bayMod));
+        let within = along - (long - bayCount * bayMod) * 0.5;
+        let bayIdx = clamp(i32(floor(within / bayMod)), 0, i32(bayCount) - 1);
+        let floorIdx = max(i32(floor((p.y - base) / storey)), 1);
+        let bayLocal = within - f32(bayIdx) * bayMod;
+        let uRaw = clamp(bayLocal / bayMod, 0.0, 1.0);
+        let uNorm = select(uRaw, 1.0 - uRaw, flip);
+        let fy = (p.y - base) - f32(floorIdx) * storey;
+        let roomH = max(storey - 13.0, 10.0);
+        let vNorm = clamp((fy - 7.0) / roomH, 0.0, 1.0);
+        let asp = bayMod / roomH;
+        let asp2 = select(select(0u, 1u, asp >= 1.05), select(2u, 3u, asp >= 1.68), asp >= 1.35);
+        let angIdx = u32(round(atan2(n.x, n.y) * ${(64 / (2 * Math.PI)).toFixed(6)} + 64.0)) & 63u;
+        let u7 = u32(round(uNorm * 127.0)) & 127u;
+        let v7 = u32(round(vNorm * 127.0)) & 127u;
+        let packedY = -2.0 - f32(u7 | (v7 << 7u) | (angIdx << 14u) | (asp2 << 20u));
+        let seed23 = upperRoomSeed(bSeed, floorIdx, bayIdx);
+        out = vec2f(packedY, f32(seed23));
+      }
+    }
+  }
+  return out;
 }
 `
 

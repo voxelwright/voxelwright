@@ -9,7 +9,8 @@ import { BAY, FURNITURE_ON, ON as BAY_ON, bootCoreURL, bootCoreModule, STREAM, T
 import type { Cleave } from '../cleave.ts'
 import type { Crumbs } from '../crumbs.ts'
 import type { Door } from '../door.ts'
-import { DisplayHits, replayEdits } from '../edits.ts'
+import { DisplayHits, moverEdit, replayEdits } from '../edits.ts'
+import { createUpperWindowMaterializer, UPPER_PARALLAX_ON } from '../upper-window.ts'
 import type { Edit, TransientEditGroup, ball as ballFn, boxes as boxesFn, clusterBoxes as clusterBoxesFn, rows as rowsFn, splitWideRemovals as splitWideRemovalsFn } from '../edits.ts'
 import type { Far } from '../far.ts'
 import type { EngineFrame } from '../feature-registry.ts'
@@ -256,6 +257,14 @@ export interface MoverBridge {
   blast(radius?: number, spark?: boolean): Promise<{ at: [number, number, number]; t: number; material: number; colour: number } | null>
   strike(at: readonly [number, number, number], radius?: number, spark?: boolean): void
   struck(at: readonly [number, number, number], radius: number, seen?: boolean): void
+  breachUpperWindow(wx: number, wy: number, wz: number, radius?: number): boolean
+  readonly upperWindows: {
+    readonly enabled: boolean
+    readonly materializedCount: number
+    hasMaterialized(key: string): boolean
+    breachAt(wx: number, wy: number, wz: number, radius?: number): boolean
+    reset(): void
+  }
   setMoverLost(fn: () => void): void
   /** Buffers incoming mover edits while GPU teardown/reacquisition is in flight so live physics never diverges from terrain (#1495). */
   pauseForRecovery(): void
@@ -606,9 +615,33 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
   // only answer a frame on (what is heard underfoot, and the eye behind a person, which must not be in a wall).
   // Call `edits_room` BEFORE reading `core.memory.buffer`: growing WASM linear memory detaches the previous ArrayBuffer.
   const tellCore = (edit: Edit): void => writeWorldEdit(getInner(), edit)
+  // #1562: deterministic lazy voxel-room materializer for breached sealed upper-story panes (strictly #1443 compliant).
+  const upperWindowMat = createUpperWindowMaterializer({
+    getCore: getInner,
+    commitRoom: (room) => {
+      change(room.edit, true)
+      if (!far) mover.postMessage(moverEdit(room.edit, heard) satisfies Ask)
+    },
+  })
+  const breachUpperWindow = (wx: number, wy: number, wz: number, radius = 2): boolean => {
+    if (far || getResetInProgress() || recoveringEdits || adopted) return false
+    return upperWindowMat.onBreachAt(wx, wy, wz, radius) !== null
+  }
+  const upperWindows = {
+    get enabled() { return UPPER_PARALLAX_ON },
+    get materializedCount() { return upperWindowMat.materializedCount },
+    hasMaterialized: (key: string) => upperWindowMat.hasMaterialized(key),
+    breachAt: (wx: number, wy: number, wz: number, radius = 2) => breachUpperWindow(wx, wy, wz, radius),
+    reset: () => { upperWindowMat.reset() },
+  }
   /** `farToo` false: the far model keeps the tile (#450, the billboards: laid in every world, they are no reason to draw their whole tiles as cells from far off). */
   const change = (edit: Edit, farToo = true): void => {
     if (shopWindows && edit.walkInShell) edit.walkInGroup ??= nextRetirementId++
+    // Only materialize upper-story rooms on non-transient player row/box cuts (never rubble collapses, walk-in shells,
+    // or ball craters, which are materialized in `strike()` BEFORE the blast is posted to the mover so page & mover match).
+    if (!far && !recoveringEdits && !adopted && !edit.transient && !edit.walkInShell && edit.words[0] !== 0) {
+      upperWindowMat.onBeforeEdit(edit)
+    }
     if (recoveringEdits) {
       pendingRecoveryEdits.push({ edit, farToo })
     } else if (!adopted) {
@@ -1084,6 +1117,11 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
     waiting++
     // In local single-player (`!far`), apply blasts in FIFO arrival order (`after: -1`) so rapid clicking never
     // rewinds before earlier solver edits and triggers `blast_stream_overlap` cache invalidation.
+    // In local single-player (`!far`), materialize any sealed upper-story window bays within glass-removal reach
+    // BEFORE posting the blast to the mover so BOTH page and mover execute `room edit -> blast crater` in identical order.
+    if (!far && !recoveringEdits && !adopted) {
+      upperWindowMat.onBeforeBlast(at, radius)
+    }
     const blast: V3 = [...at]
     const ask: Ask = { blast, radius, after: far ? heard : -1, spark }
     if (shopWindows) {
@@ -1169,6 +1207,8 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
     blast,
     strike,
     struck,
+    breachUpperWindow,
+    upperWindows,
     setMoverLost: (fn: () => void) => { moverLost = fn },
     pauseForRecovery() {
       recoveringEdits = true

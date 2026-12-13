@@ -8,11 +8,12 @@ import type { World } from './world.ts'
 import { LOCAL_LIGHTS_STRUCT } from './lights.ts'
 import { WET_LAMP_WGSL } from './lamp-reflections.ts'
 import { DISPLAY_PANE } from './storefront-layout.ts'
+import { UPPER_WINDOW_CI_MIN } from './upper-window.ts'
 import { STYLE_C, nightGlowAtWgsl, styleCWallWgsl, warmWindowWgsl } from './style.ts'
 import { CUBE_FACE_DIR_WGSL, ENV_PROBE_SIZE } from './env-probe.ts'
 import { ROAD_WATER } from './road-runoff.ts'
 import { ROAD_SURFACE } from './road-surface.ts'
-import { WALL_PACK_WGSL, WALL_SURFACE } from './wall-surface.ts'
+import { UPPER_WINDOW_WALL_PLANE_WGSL, WALL_PACK_WGSL, WALL_SURFACE } from './wall-surface.ts'
 import { ASPHALT_WET_WGSL } from './asphalt-look.ts'
 import { SKY_LUT_WGSL, STYLE_C_WATER_NORMAL_WGSL, STYLE_C_WATER_REFL, skyLutBindings, wgslF32 } from './march-shade-wgsl.ts'
 import {
@@ -1269,7 +1270,7 @@ fn sashGap(first: u32, second: u32, delta: vec3i) -> f32 {
   // Diagonal steps share an edge or corner. Separate parallel sheets
   // with a cell of air between them are at least two cells apart.
   let step = abs(delta);
-  let sameSash = ((first >> 8u) & 255u) >= 248u && second == first
+  let sameSash = ((first >> 8u) & 255u) >= ${UPPER_WINDOW_CI_MIN}u && second == first
     && step.x == 1 && step.z == 1 && step.y <= 1;
   return select(0.01, 1.5, sameSash);
 }
@@ -1358,7 +1359,7 @@ fn visWVal(t: f32, rd: vec3f) -> f32 {
   return clamp(1.0 / max(depthT * dot(rd, g.forward), 1.0), 0.0, 1.0);
 }
 
-${world.options.surveyedWalls ? ROAD_SURFACE + WALL_SURFACE + `
+${world.options.surveyedWalls ? ROAD_SURFACE + WALL_SURFACE + UPPER_WINDOW_WALL_PLANE_WGSL + `
 fn roadKind(cell: vec3i) -> u32 {
   return kindExactAt(cell - g.level[0].cells, 0u);
 }
@@ -1378,9 +1379,17 @@ fn storeOpaque(dest: vec2i, rd: vec3f, cell: vec3i, level: u32, kind: u32, face:
   if (hit.y == 0.0 && foliageMeta > 0.0 && (kind & 15u) == 13u) {
     hit.y = foliageMeta;
   }
+  var visY = hit.z - 1.0;
+  var visZ = hit.y;
+  ${world.options.surveyedWalls ? `// Sealed upper-story glass (#1562): pack surveyed building (u, v, yaw) and roomSeed23 into vis1.yz.
+  if (level == 0u && (g.flags & 16u) == 0u && isSealedUpperWindow(kind)) {
+    let up = upperWindowPlane(rd, t, cell, kind);
+    visY = up.x;
+    visZ = up.y;
+  }` : ''}
   textureStore(vis0Out, dest, vec4u(bitcast<vec3u>(cell), packVis0W(kind, level, side, true, false, 0u) | bits));
-  // Opaque hits leave pane distance negative, carrying a signed water bias.
-  textureStore(vis1Out, dest, vec4f(hit.x, hit.z - 1.0, hit.y, visWVal(hit.x, rd)));
+  // Opaque hits leave pane distance negative, carrying a signed water bias (or packed upper-window parallax frame).
+  textureStore(vis1Out, dest, vec4f(hit.x, visY, visZ, visWVal(hit.x, rd)));
 }
 
 fn visRay(px: vec2u) -> vec3f {
@@ -1432,7 +1441,7 @@ fn tracePixel(px: vec2u, storeCoord: vec2i) {
   }
   // When MIRRORS is active and the primary ray meets face-on glass at L0..L1, walk past the pane and trace
   // the surface behind it so Pass 2 shades both layers with zero primary ray-march registers.
-  if (MIRRORS && (!UNDERWATER || (g.flags & 128u) == 0u) && (g.flags & 16u) == 0u && windowGlass(hit.kind) && hit.level <= 1u) {
+  if (MIRRORS && (!UNDERWATER || (g.flags & 128u) == 0u) && (g.flags & 16u) == 0u && windowGlass(hit.kind) && !isSealedUpperWindow(hit.kind) && hit.level <= 1u) {
     let scale = g.level[hit.level].scale;
     let across = 1.0 / (scale * max(hit.t, 1.0) * g.pixel);
     var n1 = hit.n;
@@ -1913,7 +1922,7 @@ struct HalfGbufOut {
   let wetSurf = select(0.0, 1.0, (stuff == 6u || stuff == 7u) && n.y > 0.5);
   let surfTagNorm = f32(visSurfTag(v0, true)) / 255.0;
   var baseAlb = m.colour;
-  if (ci != 0u && !(stuff == 11u && ci >= 248u)) { baseAlb = looks.palette[ci].rgb${STYLE_C ? ` * ${styleCWallWgsl('stuff', 'ci')}` : ''}; }
+  if (ci != 0u && !(stuff == 11u && ci >= ${UPPER_WINDOW_CI_MIN}u)) { baseAlb = looks.palette[ci].rgb${STYLE_C ? ` * ${styleCWallWgsl('stuff', 'ci')}` : ''}; }
   baseAlb = clamp(baseAlb, vec3f(0.04), vec3f(1.0));
   return HalfGbufOut(vec4f(n, min(linZ, 65000.0)), vel, vec4f(surfRough, surfMet, wetSurf, surfTagNorm), vec4f(baseAlb, surfTagNorm), d);
 }
@@ -2713,14 +2722,15 @@ fn reflLitWindow(fine: vec3i) -> f32 {
 }
 ${STYLE_C ? warmWindowWgsl('reflWindowGlow', 'ReflWinGlow') : 'fn reflWindowGlow'}(ci: u32, fine: vec3i) -> ReflWinGlow {
   var res = ReflWinGlow(0.0, vec3f(0.0));
-  if (ci >= 248u) {
-    if (ci == 249u) { res = ReflWinGlow(0.45, vec3f(1.0, 0.64, 0.30)); }
-    else if (ci == 250u) { res = ReflWinGlow(0.68, vec3f(1.0, 0.68, 0.36)); }
-    else if (ci == 251u) { res = ReflWinGlow(0.90, vec3f(1.0, 0.74, 0.42)); }
-    else if (ci == 252u) { res = ReflWinGlow(0.78, vec3f(1.0, 0.82, 0.56)); }
-    else if (ci == 253u) { res = ReflWinGlow(0.72, vec3f(0.64, 0.80, 1.0)); }
-    else if (ci == 254u) { res = ReflWinGlow(0.84, vec3f(1.0, 0.76, 0.46)); }
-    else if (ci == 255u) { res = ReflWinGlow(1.00, vec3f(1.0, 0.84, 0.58)); }
+  let wci = select(ci, ci + 6u, ci >= ${UPPER_WINDOW_CI_MIN}u && ci < 248u);
+  if (wci >= 248u) {
+    if (wci == 249u) { res = ReflWinGlow(0.45, vec3f(1.0, 0.64, 0.30)); }
+    else if (wci == 250u) { res = ReflWinGlow(0.68, vec3f(1.0, 0.68, 0.36)); }
+    else if (wci == 251u) { res = ReflWinGlow(0.90, vec3f(1.0, 0.74, 0.42)); }
+    else if (wci == 252u) { res = ReflWinGlow(0.78, vec3f(1.0, 0.82, 0.56)); }
+    else if (wci == 253u) { res = ReflWinGlow(0.72, vec3f(0.64, 0.80, 1.0)); }
+    else if (wci == 254u) { res = ReflWinGlow(0.84, vec3f(1.0, 0.76, 0.46)); }
+    else if (wci == 255u) { res = ReflWinGlow(1.00, vec3f(1.0, 0.84, 0.58)); }
   } else {
     let w = max(reflLitWindow(fine), select(0.0, 0.8, ci == 146u));
     let warm = mix(vec3f(1.0, 0.66, 0.34), vec3f(0.62, 0.78, 1.0), step(0.93, fract(w * 91.0)));
@@ -2735,7 +2745,7 @@ fn reflNightPanePattern(p: vec3f, n: vec3f, fine: vec3i, dist: f32, ci: u32) -> 
   let sideways = abs(n.x) > abs(n.z);
   let u = select(p.x, p.z, sideways) * 0.1;
   let v = p.y * 0.1;
-  if (ci >= 248u) {
+  if (ci >= ${UPPER_WINDOW_CI_MIN}u) {
     return 0.86 + 0.14 * reflSoft(vec2f(u * 0.65 + select(shadeExtra.patPaneS.x, shadeExtra.patPaneS.z, sideways), v * 0.65 + shadeExtra.patPaneS.y), 31u);
   }
   let pxM = max(dist, 1.0) * g.pixel * 0.1;
@@ -3010,7 +3020,7 @@ fn reflLitHit(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32) -> vec3f {
   if (dot(n, n) < 0.5) { n = -rd; }
   let ci = (hit.kind >> 8u) & 255u;
   var albedo = m.colour;
-  if (ci != 0u && !(stuff == 11u && ci >= 248u)) { albedo = looks.palette[ci].rgb${STYLE_C ? ` * ${styleCWallWgsl('stuff', 'ci')}` : ''}; }
+  if (ci != 0u && !(stuff == 11u && ci >= ${UPPER_WINDOW_CI_MIN}u)) { albedo = looks.palette[ci].rgb${STYLE_C ? ` * ${styleCWallWgsl('stuff', 'ci')}` : ''}; }
   var direct = max(dot(n, g.sun), 0.0);
   if (shadows > 0u && direct > 0.0 && g.sunMaps != 0u) {
     let sunny = sunlit(p, n, hit.level);

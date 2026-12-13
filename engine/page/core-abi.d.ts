@@ -17,6 +17,9 @@ export interface CoreBrowserExports {
   bay_street_faces_local(x: number, z: number): number
   bay_street_blade_edited(index: number, pier: number, x: number, z: number): number
   bay_street_face_count(): number
+  // bay/upper_rooms.rs
+  bay_upper_window_at(wx: number, wy: number, wz: number): number
+  bay_upper_window_ptr(): number
   // bay/wall_planes.rs
   bay_wall_field(x: number, z: number): number
   bay_wall_field_words(): number

@@ -284,6 +284,7 @@ export interface LocalRealmUiDeps {
   readonly getBrickSurface?: () => BrickSurfacePass | null
   readonly getWindField?: () => WindFieldPass | null
   readonly getClothBanners?: () => ClothBanners | null
+  readonly getUpperWindows?: () => { readonly enabled: boolean; readonly materializedCount: number; hasMaterialized(key: string): boolean; breachAt(wx: number, wy: number, wz: number, radius?: number): boolean; reset(): void } | null
   readonly setGrassNeedsRefresh: (v: boolean) => void
   readonly setLastBlast: (v: null) => void
   readonly setHangOwed: (v: number) => void
@@ -420,7 +421,7 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
     ragdolls, limp, folkSeen, wheelsOff, ragdollMade, cleftWaiters, moving,
     getLying, clearLying, clearPutting, asked, shocks, cuts, placedLamps,
     shotFolkSeeds, spoiled, getCleave, getRewind, getRubble, getCombat, getMagic,
-    getGrass, getGroundTrails, getBrickSurface, getWindField, getClothBanners, setGrassNeedsRefresh, setLastBlast, setHangOwed, setMoverHanging,
+    getGrass, getGroundTrails, getBrickSurface, getWindField, getClothBanners, getUpperWindows, setGrassNeedsRefresh, setLastBlast, setHangOwed, setMoverHanging,
     setAsleepUnsupported, setHeard, setWaiting, setBodies, setBurning, setRunning,
     setTicking, setTickSentAt, setOwed, setFlames, spellsReady, getSpellRate,
     getCatenaryWires, ensureCatenaryWires, getCatenaryEnabled, setCatenaryEnabled,
@@ -520,6 +521,7 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
         getBrickSurface?.()?.reset()
         getWindField?.()?.reset()
         getClothBanners?.()?.clear()
+        getUpperWindows?.()?.reset()
         setGrassNeedsRefresh(true)
         setLastBlast(null)
         combat?.select(null)
@@ -1135,6 +1137,7 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
     get brickSurface() { return getBrickSurface?.() ?? null },
     get windField() { return getWindField?.() ?? null },
     get clothBanners() { return getClothBanners?.() ?? null },
+    get upperWindows() { return getUpperWindows?.() ?? null },
     get avbd() { return getRubble() },
     get billows() { return smoke.billows },
     get combat() { return getCombat() },

@@ -163,36 +163,79 @@ pub(super) struct Probe {
     pub(super) on: [f32; 2],
 }
 
-/// Per-window night lighting state encoded in `GLASS` colour indices `248..=255` (#352).
-/// Daytime `paint()` and `glassTint()` treat `ci >= 248` on `GLASS` identically to `OWN`, while
+/// Per-window night lighting state encoded in `GLASS` colour indices `242..=255` (#352, #1562).
+/// Daytime `paint()` and `glassTint()` treat `ci >= 242` on `GLASS` identically to `OWN`, while
 /// nighttime shading (`windowGlow()` in `march-shade.ts` and `gi-world.ts`) lights or darkens
 /// every cell of the same `(building, side, floor, bay)` coherently instead of slicing windows
 /// across an arbitrary world grid.
+///
+/// Strict `#1443` eligibility split (`#1562`):
+/// - `242..=247`: sealed upper-story tower/building windows (`floor >= 1`, strictly above street
+///   grade and any shopfront belt, never a door/walk-in/storefront). Eligible for the GPU parallax
+///   ray-box shader and lazy deterministic voxel-room materialization on impact/breach.
+/// - `248..=253`: ground-floor / non-eligible windows (and surviving panes of breached/materialized
+///   upper-story bays). NEVER enter the parallax shader.
+/// - `254..=255`: lit street-level storefront windows (`#1443`). NEVER enter the parallax shader.
+pub(super) const WINDOW_UPPER_UNLIT: u8 = 242;
 pub(super) const WINDOW_UNLIT: u8 = 248;
+/// Minimum elevation in 10 cm cells above sidewalk grade (3.6 m) for upper-story parallax eligibility.
+pub(super) const UPPER_WINDOW_MIN_OVER_GROUND: i32 = 36;
+
+/// Hard `#1443` eligibility predicate for sealed upper-story parallax windows (`#1562`).
+/// Street-level shopfronts, ground-floor windows, doors, stoops, garages, and landmarks are
+/// unconditionally excluded so they remain 100% real breakable voxels at all times.
+#[inline]
+pub(super) fn is_upper_parallax_eligible(
+    b: &Building,
+    p: &Probe,
+    floor: i32,
+    up: i32,
+    over_ground: i32,
+    door: u8,
+    storefront: bool,
+) -> bool {
+    b.special == 0
+        && !storefront
+        && door == 0
+        && floor >= 1
+        && p.long >= b.module as f32
+        && over_ground >= b.storey.max(UPPER_WINDOW_MIN_OVER_GROUND)
+        && p.shop.is_none_or(|shop| up > shop.belt + 4)
+}
 
 #[inline]
-pub(super) fn window_glass(seed: u32, side: u32, floor: i32, bay: i32, storefront: bool) -> Kind {
+pub(super) fn window_glass_style(seed: u32, side: u32, floor: i32, bay: i32, storefront: bool) -> u8 {
     let h = hash3(bay, floor, side as i32, seed ^ 0x517c_c1b7);
     let pct = h % 100;
     let lit_chance = if storefront { 48 } else { 32 };
     if pct >= lit_chance {
-        return kind(GLASS, WINDOW_UNLIT);
+        return 0;
     }
     let style = (h >> 8) % 100;
-    let ci = if storefront {
-        if style < 55 { 254 } else { 255 }
+    if storefront {
+        if style < 55 { 6 } else { 7 }
     } else if style < 28 {
-        249 // dim warm amber
+        1 // dim warm amber
     } else if style < 62 {
-        250 // mid warm tungsten
+        2 // mid warm tungsten
     } else if style < 82 {
-        251 // bright warm gold
+        3 // bright warm gold
     } else if style < 93 {
-        252 // soft warm white
+        4 // soft warm white
     } else {
-        253 // cool blue-white (TV / daylight lamp)
-    };
-    kind(GLASS, ci)
+        5 // cool blue-white (TV / daylight lamp)
+    }
+}
+
+#[inline]
+pub(super) fn window_glass(seed: u32, side: u32, floor: i32, bay: i32, storefront: bool) -> Kind {
+    kind(GLASS, WINDOW_UNLIT + window_glass_style(seed, side, floor, bay, storefront))
+}
+
+#[inline]
+pub(super) fn window_glass_upper(seed: u32, side: u32, floor: i32, bay: i32) -> Kind {
+    let style = window_glass_style(seed, side, floor, bay, false).min(5);
+    kind(GLASS, WINDOW_UPPER_UNLIT + style)
 }
 
 /// Geometry of a 1-storey recessed residential entry stoop alcove on a street front (#834).
@@ -908,7 +951,12 @@ pub(super) fn front(b: &Building, p: &Probe, up: i32, top: i32, over_ground: i32
         return b.wall;
     }
     let storefront = wb.floor == 0 && p.looks & 2 != 0 && over_ground < storey && (b.ground_floor == 1 || b.ground_floor == 4 || !b.home);
-    let glass = window_glass(b.seed, wb.window_side, wb.floor, wb.bay, storefront);
+    let upper_eligible = is_upper_parallax_eligible(b, p, wb.floor, up, over_ground, wb.door, storefront);
+    let glass = if upper_eligible {
+        window_glass_upper(b.seed, wb.window_side, wb.floor, wb.bay)
+    } else {
+        window_glass(b.seed, wb.window_side, wb.floor, wb.bay, storefront)
+    };
     let win_h = (wb.eff_head - wb.eff_foot).max(1) as f32;
     let v_rel = (wb.fy - wb.eff_foot) as f32 / win_h;
     let u_rel = (wb.mu / wb.half.max(1.0)).clamp(-1.0, 1.0);

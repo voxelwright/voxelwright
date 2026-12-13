@@ -216,6 +216,8 @@ export interface CombatSpellsDeps {
   readonly getWindField?: () => WindFieldPass | null
   readonly getCatenaryWires?: () => CatenaryWires | null
   readonly getCarWheels?: () => Wheels | null
+  readonly breachUpperWindow?: (wx: number, wy: number, wz: number, radius?: number) => boolean
+  readonly resetUpperWindows?: () => void
   /** True from a death until the player is put back: the wheel slows nothing then. */
   readonly isPlayerDead?: () => boolean
   readonly getRealmUiRef: () => { readonly settingsOpen: boolean; syncShooterPrefs?(prefs: { readonly combatHitmarkers: boolean }): void } | null
@@ -344,7 +346,7 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
     phone, far, first, stageWorkbench, eagerAll, hasCompute, afterDissolve, firstPicture,
     report, off, mover, folkClock, groundUnder, view, baseAimForward, hue,
     getShown, getEars, getCarPlay, getFlames, getPortalToggle, getStreetLife, getPoliceFeat,
-    getRacing, getInteriorSys, getWalkInSys, getPlayedHud, getGroundTrails, getWindField, getCatenaryWires, getRealmUiRef, getTelemetry,
+    getRacing, getInteriorSys, getWalkInSys, getPlayedHud, getGroundTrails, getWindField, getCatenaryWires, breachUpperWindow, getRealmUiRef, getTelemetry,
     getTools, getTool, pickTool, getFlags, getHeard, getMoverAge, getVisiting,
     isResetInProgress, isMenuPaused, getPodiumActive, blockIfShielded, wakeBodies, addWaiting,
     put, change, make, strike, jumpEye, resetTaa, setGrassNeedsRefresh,
@@ -1081,6 +1083,12 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
                 lasts: 3.4,
               })
             }
+            if (hit.material === 11) {
+              const gx = hit.pos[0] - hit.normal[0] * 0.5
+              const gy = hit.pos[1] - hit.normal[1] * 0.5
+              const gz = hit.pos[2] - hit.normal[2] * 0.5
+              breachUpperWindow?.(gx, gy, gz, 2)
+            }
           }
         }
         if (hit.dist > 80) emitGunshotShock(hit.pos, 16)
@@ -1545,8 +1553,12 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
       rate *= r.rate
       // (time stopped: what moves stands where it is drawn, and is not drawn on ahead of the last step)
       if (was === 'live' && r.state !== 'live') for (const p of moving.values()) went.delete(p)
-      // (time let go after rewind: drop blasts, flame sites, and puffs born after the rewind point so they never replay)
-      if (was !== 'live' && r.state === 'live') smoke.pruneAfter(rewind.clock)
+      // (time let go after rewind: drop blasts, flame sites, and puffs born after the rewind point so they never replay,
+      // and reset upper-window materialization dedup so any rewound sealed panes can be breached again)
+      if (was !== 'live' && r.state === 'live') {
+        smoke.pruneAfter(rewind.clock)
+        deps.resetUpperWindows?.()
+      }
       // While time runs, record solver poses (`went.get(p)?.toPos ?? p.pos`) rather than `drawAhead` extrapolated poses (#330).
       // Record even when `moving.size === 0` so `rewind.clock` keeps advancing for billows and flame sites (`note` writes 0 bytes when quiet).
       if (r.state === 'live') {
