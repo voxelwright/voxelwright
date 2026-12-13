@@ -16,6 +16,8 @@ import { createHuskMaterialDefaults, HUSK_DEFAULT_REF_LUM, HUSK_ENV_STRUCT_WGSL,
 import { GLOBALS, LIGHT, SUNLIT, VELOCITY_FORMAT, VIS_NORMAL_FORMAT } from './march.ts'
 import { DYN_SHADOW_STRUCTS_WGSL, NIGHT_SURFACE_WGSL, SKY_IRRADIANCE_WGSL } from './march-shade-wgsl.ts'
 import { LOCAL_LIGHTS_STRUCT, localLightsEval } from './lights.ts'
+import type { PreviewEdit, PreviewResult } from '../shader/preview.ts'
+import type { createCarPreview } from './workbench-material.ts'
 import type { Piece } from './pieces.ts'
 import type { DriverDoor } from './car-entry.ts'
 import { HUSK_ANIM_DOOR_FL, type HuskPartRange } from './husk-car.ts'
@@ -675,7 +677,10 @@ function pieceForward(piece: Piece): [number, number, number] {
 }
 
 export interface HuskView extends SourceDisplayPass {
-  load(url: string): Promise<{ bytes: number; parts: number; triangles: number; uploadMs: number; header: HuskHeader }>
+  previewMaterial(edit: PreviewEdit): Promise<PreviewResult>
+  cancelMaterial(clear?: boolean): void
+  readonly appliedMaterial: PreviewEdit | undefined
+  load(url: string, current?: () => boolean): Promise<{ bytes: number; parts: number; triangles: number; uploadMs: number; header: HuskHeader }>
   setDisplay(on: boolean): void
   /** The car's lamp state, as a street car's piece says it (pieces.ts `lamps`): head lamps 0..2, brake 0..1.5. Both 0 (the default) leaves the lamps dark. */
   setLamps(head: number, brake: number): void
@@ -817,10 +822,7 @@ export function createHuskGpu(device: GPUDevice) {
   }
   const primitive: GPUPrimitiveState = { topology: 'triangle-list', frontFace: 'ccw', cullMode: 'none' }
   const pipelines = new Map<string, GPURenderPipeline>()
-  const pipelineFor = (kind: 'lit' | 'lit-solid' | 'glass' | 'glass-solid' | 'aux' | 'aux-carved', fmt: GPUTextureFormat, vel: boolean, role = false, indirect = false) => {
-    const key = `${kind}:${fmt}:${vel ? 1 : 0}:${role ? 1 : 0}:${indirect ? 1 : 0}`
-    let p = pipelines.get(key)
-    if (p) return p
+  const describe = (kind: 'lit' | 'lit-solid' | 'glass' | 'glass-solid' | 'aux' | 'aux-carved', fmt: GPUTextureFormat, vel: boolean, role = false, indirect = false): GPURenderPipelineDescriptor => {
     const blend: GPUBlendState = { color: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' }, alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' } }
     const isAux = kind === 'aux' || kind === 'aux-carved'
     const isGlass = kind === 'glass' || kind === 'glass-solid'
@@ -838,13 +840,19 @@ export function createHuskGpu(device: GPUDevice) {
     if ((isLit || isGlass) && role) fragConstants.ROLE_DEBUG = 1
     if (indirect) fragConstants.USE_INDIRECT_IDS = 1
     const hasFragConstants = Object.keys(fragConstants).length > 0
-    p = device.createRenderPipeline({
-      label: `husk-${key}`, layout,
+    return {
+      layout,
       vertex: indirect ? { ...vertex, constants: { USE_INDIRECT_IDS: 1 } } : vertex,
       primitive,
       fragment: { module, entryPoint, targets, ...(hasFragConstants ? { constants: fragConstants } : {}) },
       depthStencil: { format: DEPTH, depthWriteEnabled: isLit, depthCompare: isAux ? 'greater-equal' : 'greater' },
-    })
+    }
+  }
+  const pipelineFor = (kind: Parameters<typeof describe>[0], fmt: GPUTextureFormat, vel: boolean, role = false, indirect = false) => {
+    const key = `${kind}:${fmt}:${vel ? 1 : 0}:${role ? 1 : 0}:${indirect ? 1 : 0}`
+    let p = pipelines.get(key)
+    if (p) return p
+    p = device.createRenderPipeline({ ...describe(kind, fmt, vel, role, indirect), label: `husk-${key}` })
     pipelines.set(key, p)
     return p
   }
@@ -1326,7 +1334,7 @@ export function createHuskGpu(device: GPUDevice) {
     l.vertex.destroy(); l.frame.destroy(); l.index.destroy(); for (const t of l.textures) t.destroy()
   }
   return {
-    sampler, bindLayout, worldGroup, pipelineFor, pipelines, load, loadSliced, destroy,
+    sampler, bindLayout, worldLayout, worldGroup, describe, pipelineFor, pipelines, load, loadSliced, destroy,
     /** Textures decoded in the worker, on this thread, and handed back to this thread when the worker failed. */
     decodeStats: () => ({ ...decodes }),
     defaultMatView: matDefaults.defaultMatView, flatView, noMaskView, dummyOccView, dummyCrashView, crashSampler,
@@ -1335,10 +1343,21 @@ export function createHuskGpu(device: GPUDevice) {
   }
 }
 
-export function createHuskView(device: GPUDevice, world: () => HuskWorld, tubeLights: GPUBuffer): HuskView {
+export function createHuskView(device: GPUDevice, world: () => HuskWorld, tubeLights: GPUBuffer, format: GPUTextureFormat): HuskView {
   const gpu = createHuskGpu(device)
   const { sampler, bindLayout, pipelineFor, pipelines } = gpu
   let loaded: HuskLoaded | null = null
+  let preview: ReturnType<typeof createCarPreview> | undefined
+  let request = 0
+  void device.lost.then(() => cancelMaterial(true))
+  function cancelMaterial(clear = false) {
+    request++
+    preview?.cancel()
+    if (clear) {
+      preview?.destroy()
+      preview = undefined
+    }
+  }
   let displayOn = false
   let wheels: Wheels | null = null
   let wheelsPending: Promise<Wheels> | null = null
@@ -1353,17 +1372,19 @@ export function createHuskView(device: GPUDevice, world: () => HuskWorld, tubeLi
   const vp = new Float32Array(16), prevVp = new Float32Array(16), model = new Float32Array(16)
   const ZERO_DYN_OFFSET: readonly [number] = [0]
   const eye: [number, number, number] = [0, 0, 0], prevEye: [number, number, number] = [0, 0, 0]
-  let active: { slot: number; lit: GPURenderPipeline; glass: GPURenderPipeline; wheels: boolean } | null = null
+  let active: { slot: number; lit: GPURenderPipeline; glass: GPURenderPipeline; wheels: boolean; bind?: (pass: GPURenderPassEncoder) => void } | null = null
   const hubs: { x: number; y: number; z: number; r: number }[] = []
 
-  async function load(url: string) {
+  async function load(url: string, current = () => true) {
     const { loaded: next, ...rest } = await gpu.load(url)
+    if (!current()) { gpu.destroy(next); return rest }
     unload()
     loaded = next
     return rest
   }
 
   function unload() {
+    cancelMaterial(true)
     active = null
     if (!loaded) return
     gpu.destroy(loaded)
@@ -1453,7 +1474,9 @@ export function createHuskView(device: GPUDevice, world: () => HuskWorld, tubeLi
     }
     const clipped = input.clipBelowY > -1e8
     const role = input.debug === 'role'
-    active = { slot: si, lit: pipelineFor(clipped ? 'lit' : 'lit-solid', input.format, input.writeVelocity, role), glass: pipelineFor(clipped ? 'glass' : 'glass-solid', input.format, input.writeVelocity, role), wheels: drawWheels }
+    const material = role ? undefined : preview?.current
+    const lit = material?.pipelines.forPass(input.format, input.writeVelocity, clipped)
+    active = { slot: si, lit: lit ?? pipelineFor(clipped ? 'lit' : 'lit-solid', input.format, input.writeVelocity, role), glass: pipelineFor(clipped ? 'glass' : 'glass-solid', input.format, input.writeVelocity, role), wheels: drawWheels, bind: lit ? material?.resources.bind : undefined }
     return true
   }
 
@@ -1476,7 +1499,20 @@ export function createHuskView(device: GPUDevice, world: () => HuskWorld, tubeLi
     get bodyOnly() { return false },
     load,
     get standalone() { return displayOn },
-    setDisplay(on: boolean) { displayOn = on; if (!on) active = null },
+    get appliedMaterial() { return preview?.current?.edit },
+    async previewMaterial(edit) {
+      if (!displayOn || !loaded) return { status: 'cancelled' }
+      const ticket = ++request
+      if (!preview) {
+        const path = ['./workbench-material', 'ts'].join('.')
+        const mod = await import(path) as typeof import('./workbench-material.ts')
+        if (ticket !== request) return { status: 'cancelled' }
+        preview = mod.createCarPreview(device, gpu, format)
+      }
+      return preview.apply(edit)
+    },
+    cancelMaterial,
+    setDisplay(on: boolean) { displayOn = on; if (!on) { active = null; cancelMaterial() } },
     setLamps(head: number, brake: number) { lampHead = Math.max(0, head); lampBrake = Math.max(0, brake) },
     setPaint(paint: HuskPaintOverride | null) { paintOverride = paint },
     setAnchor(xz) { anchor = xz },
@@ -1489,6 +1525,7 @@ export function createHuskView(device: GPUDevice, world: () => HuskWorld, tubeLi
       if (!active) return
       if (active.wheels && wheels) wheels.record(pass)
       pass.setPipeline(active.lit)
+      active.bind?.(pass)
       drawRange(pass, false, active.slot)
     },
     recordGlass(pass) {
@@ -1498,7 +1535,9 @@ export function createHuskView(device: GPUDevice, world: () => HuskWorld, tubeLi
     },
     recordAux(pass) {
       if (!loaded || !loaded.draws[0]?.groups[0]) return
-      pass.setPipeline(pipelineFor('aux', VIS_NORMAL_FORMAT, false))
+      const material = active?.bind ? preview?.current : undefined
+      pass.setPipeline(material?.pipelines.aux ?? pipelineFor('aux', VIS_NORMAL_FORMAT, false))
+      material?.resources.bind(pass)
       drawRange(pass, false, 0)
     },
     unload,

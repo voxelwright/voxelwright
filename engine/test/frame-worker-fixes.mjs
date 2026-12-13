@@ -300,7 +300,7 @@ await check('#1443: a Workbench stage clear retires pending hits and late replie
         workbench: () => ({ createAssetWorkbench(host) { stage.resolve(host); return { registerAdapter: noop } } }),
         vehicle: () => ({ createVehicleWorkbenchAdapter: noop }), attachCamera: noop,
       },
-      firstPicture: new Promise(noop), march: {}, pose: { x: 0, y: 0, z: 0 },
+      firstPicture: new Promise(noop), compat: { attach: noop }, addLifecycleHook: noop, march: {}, pose: { x: 0, y: 0, z: 0 },
       alive, moving: new Map(), getLying: () => [],
       getBodies: () => 0, getBurning: () => 0, clearLying: noop, clearPutting: noop, asked: [], shocks: [], cuts: [],
       shotFolkSeeds: new Set(), roadTracks: new Set(), carWheels: new Set(), smoke: new Set(), debris: new Set(),
@@ -695,11 +695,11 @@ await check('D2: non-step mover replies never masquerade as step; bare { edit } 
       'local-ui.ts reset() clears ticking, tickSentAt, owed, and flames',
     )
     assert.ok(
-      tier2Source.includes('setTicking: (v) => { slots.ticking = v }')
-        && tier2Source.includes('setTickSentAt: (v) => { slots.tickSentAt = v }')
+      tier2Source.includes('setTicking: (v) => { sim.ticking = v }')
+        && tier2Source.includes('setTickSentAt: (v) => { sim.tickSentAt = v }')
         && tier2Source.includes('setOwed: (v) => { moverBridge.owed = v }')
-        && tier2Source.includes('setFlames: (v) => { slots.flames = v }'),
-      'tier2.ts wires reset() setters to slots.ticking, slots.tickSentAt, moverBridge.owed, and slots.flames',
+        && tier2Source.includes('setFlames: (v) => { sim.flames = v }'),
+      'tier2.ts wires reset() setters to sim.ticking, sim.tickSentAt, moverBridge.owed, and sim.flames',
     )
   } finally {
     w.restoreFetch()

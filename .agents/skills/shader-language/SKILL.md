@@ -57,6 +57,11 @@ Version 1, 2026-12-13 (#1527, vision #1525). Zero-dependency strict TypeScript c
 - Only fragment layers can sample. Use `sample(map, uv)` before a varying guard and `sample_level(map, uv, level)` inside. Check short-circuit operands as well as nested guards. The WGSL `select` behind conditional expressions evaluates both arms.
 - Run `node engine/test/shader-fragment.mjs` for the 2 × 2 clamp, filter, mip and mask comparisons. Its analytic reference interpolates decoded texels without a sampler. The double-decode control must fail. Compare whole-pass timestamps separately from pipeline compilation.
 
+## Live mesh preview (#1538)
+
+- On a local Workbench mesh car use `engine.workbench.previewMaterial({ material: coat.current, revision: coat.revision, instance: 'left' })`. The adapter in `engine/page/workbench-material.ts` uses the existing overlay, reflection and auxiliary paths. Mesh and world occupy groups 0 and 1. The runtime in `engine/shader/preview.ts` binds packed controls at 2 and relocates sampled pairs to 3 in both emission and binding. Keep the assets dictionary immutable and replace it to change a texture.
+- Run `SHADER_FRAMES=/tmp/shader-preview node engine/test/shader-preview.mjs`. Inspect the matched pair and broken control, check the sweep against actual device allocations, and verify a replacement device shows the last accepted paint. Preserve draft diagnostics on authored spans and keep every variant behind one successful swap.
+
 ## Studio proposals (#1539)
 
 - Use `bridge.shaders.request` with the selected session control and a checked template or an exact document revision and target. See [the host example](../../../guide/shader-language.md#ask-a-studio-agent-for-a-shader). Only the host can approve and save. The connected agent gets `game_shader_inspect` and `game_shader_propose`. Send raw source or a replacement, and repair once only if offered.
@@ -64,6 +69,6 @@ Version 1, 2026-12-13 (#1527, vision #1525). Zero-dependency strict TypeScript c
 
 ## Known limits & refresh triggers
 
-- **Still outside the fixture:** general-purpose stage IO, live renderer integration (`engine/page/*` untouched), Studio graph UI and comparative model accuracy measurements.
+- **Still outside the fixture:** general-purpose stage IO, Studio graph UI and comparative model accuracy measurements.
 - **Unverified hardware:** Apple Silicon / WebKit Metal and mobile GPUs have not yet been benchmarked on `shader-gpu-parity.mjs` (single-exit codegen and reserved-word protection follow `raw-webgpu` rules, but Safari Metal compile times remain unmeasured).
 - **Refresh when:** adding texture/sampler types, fragment stage emission, live renderer integration, or measuring new hardware or model edit benchmarks.

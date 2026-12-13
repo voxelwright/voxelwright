@@ -207,6 +207,27 @@ Keep the revision from selection for draft, undo, redo and save. Applying after 
 
 Use `coat.serialize()` and `library.import('copy', json)` to move a versioned document with undo and redo. Supply a resource path for each declared texture by name. Include referenced files separately at their relative paths. Reopening validates the resource list and replays accepted edits offline. Run `npm --prefix engine run check -- --only shader-material` for both examples and recovery checks.
 
+## Preview one instance on a Workbench car
+
+Open the local [Asset Workbench](/studio) with a mesh pack selected. In the page, pass the Workbench a snapshot from the material library. For example, use the body coat source and the `left` instance from the previous example.
+
+```ts
+const wb = engine.workbench
+const material = coat.current
+const result = await wb.previewMaterial({ material, instance: 'left', revision: coat.revision })
+if (result.status === 'error') {
+  console.log(formatDiagnostic(material.source, result.diagnostics[0]))
+}
+```
+
+The mesh supplies `uv: vec2`, linear `albedo: color` and four `unit` inputs named `paint_mask`, `ndotv`, `metallic` and `roughness`. Declare the ones you use. The shader supplies albedo or roughness or both. It takes over the view-angle paint response on pixels where it changes the albedo. Unchanged pixels keep the stock metallic response. The normal for `ndotv` comes from the mesh. Guard paint edits with the mask to preserve glass, wheels and trim.
+
+For textures, pass `assets` alongside `material`. Each package path maps to `{ width, height, data }` with tightly packed `Uint8Array` bytes, four per colour texel or one per mask texel. The preview accepts one mip level and up to 32 MiB of texels per edit. Keep the same assets object for parameter changes. Supply a new object to replace a map.
+
+A newer request supersedes any pending build. Call `wb.cancelMaterial()` to abandon a pending edit or `wb.cancelMaterial(true)` to return to the original mesh. `wb.materialRevision()` reports the last applied revision or null. A rejected edit leaves that revision visible. Device recovery reloads the selected local mesh pack and rebuilds the accepted material from memory. Saving remains a separate step.
+
+Run `SHADER_FRAMES=/tmp/shader-preview node engine/test/shader-preview.mjs` from the repository root. Compare the left car against its paint mask and the unchanged car on the right. The deliberately broken version also colours the windows and wheels. The check reports first module and pipeline creation separately from warm GPU timestamps for the whole two-car pass.
+
 ## Ask a Studio agent for a shader
 
 A trusted local Studio host can offer one selected material to an existing conversation with the `voxelwright-game` MCP tools. The host and the agent must use the same Bridge. Start with its `createStudioBridge` return value, the selected session's `control`, a material library and a checked surface template such as `wet-surface.vxshader`.
