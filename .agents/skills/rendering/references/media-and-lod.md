@@ -55,17 +55,15 @@ Numbers come from opened sources in [../sources.md](../sources.md); our code is 
   therefore the same at every level: up to 0.2 / 44.8 ≈ 0.0045 rad on desktop, 0.0104 on phones.
 - A pixel subtends about 2 tan(fov/2) / H. At the default 70° and 810 render rows (1080 at 0.75 scale) that is
   0.00173 rad, so a desktop switch shows cells 2.3 to 2.6 pixels wide; a phone at the same render height, 4.5 to 6.
-  A look from the eye leaves a box at its sides over a band a sector and a half deep (`CASCADE_BAND`,
-  `march-trace/core.ts`, #1616; `?cascadeband=0` for the hard edge), by a 4 x 4 Bayer threshold read at the pixel
-  moved by TAA's jitter, so TAA's history blends the two boxes. A still screen-space pattern on that exit (#898) sliced
-  axis-aligned facades at ~50 m and speckled thin recessed windows against coarser bricks: the moving threshold is
-  the answer to that, and with `?taa=0` (no jitter) it is a still pattern again. An unmade sector is drawn by the next
-  coarser box for itself alone (`UNREADY`, `world.ts`), not by cutting the finer box down to `whole`.
+  The rays switch between voxel boxes with a hard edge. A still screen-space dither on that exit (#898) sliced
+  axis-aligned facades at ~50 m and speckled thin recessed windows against coarser bricks; one whose threshold moves
+  with TAA's jitter (#1616, `?cascadeband=96`, off by default) still showed a checker on a facade 55 m off on Columbus
+  Ave and took its windows to the coarser box's flat wall. An unmade sector is drawn by the next coarser box for
+  itself alone (`UNREADY`, `world.ts`), not by cutting the finer box down to `whole`.
   At the voxel-to-far handover, `march-trace/core.ts` and `far.ts` share `ditherReach` (`march/wgsl-lib.ts`
-  `HANDOVER`): a still 4 x 4 Bayer band a tenth of the reach each way, at most 50 m, so 450 to 550 m at the default
-  `farreach` (#1616; ±10 m before), ±5 % up to 10 m for a nearer reach such as the landing's wedge (exact on
-  `PICK`/`PLAIN`/sun rays). The cells are made out to 819 m and the far model's opaque draw starts past 1.15 reach,
-  so both sides hold the band. Both sides are in the same air there: `far.ts` calls the march's `surfaceAir`
+  `HANDOVER`): a still 4 x 4 Bayer band of ±5 % of the reach, at most ±10 m (exact on `PICK`/`PLAIN`/sun rays).
+  #1616 tried a tenth of the reach each way (450 to 550 m), with the threshold still and then moved by TAA's
+  jitter: both showed a checker across whole districts seen from 110 m up, so the band stayed narrow. Both sides are in the same air there: `far.ts` calls the march's `surfaceAir`
   (`march-shade-wgsl.ts`) with the march's `ShadeExtra` and aerial table bound, where it had the height haze alone
   while the cells blended the aerial table by day (#1616). Newly streamed far bands dissolve in over 0.35 s.
 - What also softens it: footprint filtering of paint and `AUTOTILE` detail between 2.5 and 6.5 pixels, and

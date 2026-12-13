@@ -282,11 +282,11 @@ fn march(ro: vec3f, rd: vec3f, t0: f32, level0: u32, most: u32, wide: f32, sprea
       k = inv / lvScale;
       eps = 0.002 / lvScale;
       last = vec3i(r.boxSize) - 1;
-      // A look from the eye leaves a box at its sides somewhere in its last sector and a half, by a 4 x 4 Bayer
-      // threshold that moves with TAA's jitter (cascadePx): TAA's history blends the two boxes over the band, where a
-      // still pattern left a speckle of fine windows against coarse bricks (#898). Never for the sun's lines or rays
-      // that go through things (their maps want one answer), nor where nothing coarser follows.
-      let inset = select(vec2f(0.0), vec2f(cascadeDither(cascadePx) * ${CASCADE_BAND}.0), eyed && ditherOn && !through && !plain && L + 1u < g.levels);
+      // With ?cascadeband=N a look from the eye leaves a box at its sides somewhere in its last N cells, by a 4 x 4
+      // Bayer threshold that moves with TAA's jitter (cascadePx). Off by default: it still read as a checker on facades
+      // (common.ts CASCADE_BAND). Never for the sun's lines or rays that go through things (their maps want one answer),
+      // nor where nothing coarser follows. With the band at 0 the compiler drops all of it.
+      let inset = ${CASCADE_BAND ? `select(vec2f(0.0), vec2f(cascadeDither(cascadePx) * ${CASCADE_BAND}.0), eyed && ditherOn && !through && !plain && L + 1u < g.levels)` : 'vec2f(0.0)'};
       let a = (vec3f(inset.x, 0.0, inset.y) - q0) * k;
       let b = ((r.boxSize - vec3f(inset.x, 0.0, inset.y)) - q0) * k;
       let near = min(a, b);

@@ -204,12 +204,9 @@ fn handoverIgn(px: vec2f) -> f32 {
   return bayer4x4(px);
 }
 fn ditherReach(reach: f32, px: vec2f) -> f32 {
-  // A 4x4 Bayer screen-door between the cells and the far model, the same in both (core.ts, far.ts). At the city's
-  // reach (400 m and more) a tenth of it each way, at most 50 m: 450 to 550 m at the default 500 m (#1616; it was
-  // +/-10 m, #1613, a line TAA could not soften). A nearer reach (the landing's wedge, 100 m) keeps +/-5% to 10 m.
-  // Both sides hold the whole band there: the cells are made to 819 m on a desk and a phone alike (the last box
-  // world.ts farFrom keeps, boot.ts), and the far model's opaque draw starts past 1.15 reach (far.ts opaqueReach).
-  let band = select(0.0, select(min(100.0, reach * 0.05), min(500.0, reach * 0.1), reach >= 4000.0), reach >= 500.0);
+  // Zero-cost 4x4 Bayer screen-door cross-fade over a ~20 m (200 cells total: +/-100 cells) band (#1613).
+  // A 450-550 m band was tried in #1616 and showed a checker across whole districts that TAA did not hide.
+  let band = select(0.0, min(100.0, reach * 0.05), reach >= 500.0);
   return reach + (bayer4x4(px) - 0.5) * 2.0 * band;
 }
 fn inWedge(p: vec3f, wedge: vec4f, bear: vec4f) -> bool {

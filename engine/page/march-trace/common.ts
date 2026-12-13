@@ -129,11 +129,14 @@ fn sameVoxelPlane(a: vec4u, b: vec4u) -> f32 {
 export const OCTANT_SKIP = new URLSearchParams(globalThis.location?.search ?? '').get('octskip') !== '0'
 /**
  * How deep the band is, in a box's own cells, over which a look from the eye leaves the box at its sides for the next
- * coarser one (#1616): a sector and a half, by a 4 x 4 Bayer screen-door. `?cascadeband=0` gives the hard edge back.
+ * coarser one by a 4 x 4 Bayer threshold (#1616). Off unless asked for (`?cascadeband=96`, a sector and a half): in SF
+ * frames (Columbus Ave, 11:00) the band showed as a checker on a facade about 55 m off and took its windows to the
+ * coarser box's flat wall, as the still pattern of #898 did, though the threshold moves with TAA's jitter. The hard
+ * edge loses less: the next box is whole and the step is under three pixels (rendering, references/media-and-lod.md).
  */
 export const CASCADE_BAND = (() => {
   const said = Number(new URLSearchParams(globalThis.location?.search ?? '').get('cascadeband') ?? NaN)
-  return Number.isFinite(said) ? Math.max(0, Math.min(128, Math.round(said))) : 96
+  return Number.isFinite(said) ? Math.max(0, Math.min(128, Math.round(said))) : 0
 })()
 export const TRACE_PARAMS_WGSL = /* wgsl */ `
 struct TraceParams {

@@ -3392,8 +3392,13 @@ bumper, though every sector down the road was made (`engine/test/stream-reach.mj
   the unmade sector will. Raising them to the box's top while anything was unmade kept every rising look, the sun
   tiles' among them, walking to the top of every box during streaming. Only the march's jump down to them is unsafe
   (an unmade tower may stand over them), so bit 30 of the reach word (`Level.unmade`) turns that jump off.
-- **The box's edge is a band** (`CASCADE_BAND`, a sector and a half; `?cascadeband=0` for the hard edge). A look
-  from the eye leaves a box at its sides by a 4 x 4 Bayer threshold read at the pixel moved by TAA's jitter
-  (`cascadePx`), so the threshold changes from frame to frame and TAA's history blends the two boxes. A still
-  pattern was tried in #898 and left fine windows speckled against coarse bricks at about 50 m. Not for the sun's
-  lines, rays that go through things, readbacks (no jitter) or the coarsest box.
+- **The box's edge stays hard by default.** `?cascadeband=96` makes a look from the eye leave a box at its sides
+  over its last sector and a half by a 4 x 4 Bayer threshold read at the pixel moved by TAA's jitter (`cascadePx`,
+  `CASCADE_BAND`). Tried on Columbus Ave at 11:00 (#1616): a facade about 55 m off showed a checker on its lower
+  storeys and lost its windows to the coarser box's flat wall, as the still pattern of #898 had. TAA does not blend
+  two boxes this different into a cross-fade: the coarser one has no windows to fade to. A seam at a box's edge
+  wants the coarser box to hold more, not a dither.
+- **The far handover's band stays ±10 m.** Widened to a tenth of the reach (450 to 550 m, `ditherReach`), seen from
+  110 m up over North Beach, every block in the band was a checker of cells and far faces, with the threshold still and
+  with it moved by TAA's jitter alike. The two sides differ in shape there, not in tone, so nothing averages out.
+  What did change is the air: `far.ts` calls the march's `surfaceAir`, so both sides of the line are hazed alike.
