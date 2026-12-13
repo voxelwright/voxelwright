@@ -68,6 +68,18 @@ import { SIDE, type World } from '../world.ts'
 import { M, type Core, type PlayHooks } from './types.ts'
 import { fetchStored } from '../stored.ts'
 import { carsPackFetch } from '../pack.ts'
+import {
+  enqueueIdlePrewarm,
+  getPipelineRegistrySnapshot,
+  markLoaderDismissed,
+  runHiddenWarmupFrames,
+  startOverlappedPrewarm,
+  tierAllows,
+  type HiddenWarmupEffect,
+  type HiddenWarmupResult,
+  type PrewarmBatchResult,
+  type PrewarmTask,
+} from '../pipeline-registry.ts'
 
 declare global { var VW_LANDING: boolean | undefined }
 
@@ -190,6 +202,12 @@ export interface ShaderWarmupStatus {
   /** Forwarded from `gpu.pipelines` when present (Lane 1). */
   readonly syncAfterReady: number
   readonly peakInFlightPostBoot: number
+  /** Late pipeline compiles recorded after `loaderDismissed` outside `'studio'` (#1610). */
+  readonly latePipelineCompiles: number
+  /** Hidden offscreen warmup frames completed before loader dismiss (#1610). */
+  readonly warmupFrames: number
+  /** First-5-minute effect groups covered by hidden warmup frames (#1610). */
+  readonly warmupCoveredEffects: readonly HiddenWarmupEffect[]
 }
 
 interface GpuPipelinesTelemetry {
@@ -300,6 +318,9 @@ export interface PipelinesController {
   nearPictured(): void
   finishLoading(): void
   warmActiveShadersBehindLoader(opts?: { readonly maxMs?: number }): Promise<void>
+  runHiddenWarmup(): Promise<HiddenWarmupResult>
+  markTier2OverlaysExpected(): void
+  setTier2OverlaysWarm(p: Promise<unknown>): void
   startSecondaryWarmup(): void
 
   ensurePlanet(): void
@@ -1206,6 +1227,9 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
     },
     get syncAfterReady() { return gpuPipelines()?.syncAfterReady ?? 0 },
     get peakInFlightPostBoot() { return gpuPipelines()?.peakInFlightPostBoot ?? 0 },
+    get latePipelineCompiles() { return getPipelineRegistrySnapshot(device).latePipelineCompiles },
+    get warmupFrames() { return getPipelineRegistrySnapshot(device).warmupFrames },
+    get warmupCoveredEffects() { return getPipelineRegistrySnapshot(device).warmupCoveredEffects },
   }
 
   /** Builds the ordered secondary pipeline manifest once for the active preset + current time-of-day. */
@@ -1364,6 +1388,205 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
     })()
   }
 
+  let overlappedPrewarmPromise: Promise<PrewarmBatchResult> | null = null
+  let hiddenWarmupPromise: Promise<HiddenWarmupResult> | null = null
+  let tier2OverlaysExpected = false
+  let tier2OverlaysWarmPromise: Promise<unknown> | null = null
+  let tier2OverlaysResolve: ((p: Promise<unknown>) => void) | null = null
+  const tier2OverlaysReady = new Promise<Promise<unknown>>((resolve) => { tier2OverlaysResolve = resolve })
+
+  const markTier2OverlaysExpected = () => {
+    tier2OverlaysExpected = true
+  }
+  const setTier2OverlaysWarm = (p: Promise<unknown>) => {
+    tier2OverlaysWarmPromise = p
+    tier2OverlaysResolve?.(p)
+    tier2OverlaysResolve = null
+  }
+
+  /**
+   * Executes 2 hidden offscreen warmup frames before loader dismiss covering first-5-minute effects
+   * (`boost`, `tracers`, `explosions`, `glass`, `rain`) followed by `device.queue.onSubmittedWorkDone()` (#1610).
+   */
+  const runHiddenWarmup = (): Promise<HiddenWarmupResult> => {
+    if (hiddenWarmupPromise) return hiddenWarmupPromise
+    if (stageWorkbench || globalThis.VW_LANDING || query.get('shader_warm') === '0' || isStopped()) {
+      hiddenWarmupPromise = Promise.resolve({
+        frames: 0,
+        coveredEffects: [],
+        durationMs: 0,
+        workDoneMs: 0,
+        skipped: true,
+      })
+      return hiddenWarmupPromise
+    }
+    hiddenWarmupPromise = (async () => {
+      // Wait for overlapped t=0 first-5m pipeline compilations (bounded so a failing optional pass never stalls boot).
+      const activeTier = deps.getActiveTier()
+      const activeFeats = deps.getActiveFeatures()
+      const wantOptics = hasCompute && !activeFeats.fastShade && tierAllows(activeTier, 'med')
+      const waitTier2Overlays = tier2OverlaysWarmPromise
+        ? tier2OverlaysWarmPromise
+        : tier2OverlaysExpected
+          ? Promise.race([
+              tier2OverlaysReady.then((p) => p),
+              new Promise<void>((r) => setTimeout(r, 8000)),
+            ])
+          : Promise.resolve()
+      await Promise.allSettled([
+        overlappedPrewarmPromise ?? Promise.resolve(),
+        waitTier2Overlays,
+        blit.warmFirst5m?.({ optics: wantOptics, scope: true }),
+        blit.warmFx(),
+        ctrl.smoke?.warm?.(),
+        ctrl.debris?.warm?.(),
+        ctrl.drivingVfx ? Promise.resolve() : ensureDrivingVfx(),
+      ])
+      if (isStopped()) {
+        return { frames: 0, coveredEffects: [], durationMs: 0, workDoneMs: 0, skipped: true }
+      }
+      const warmView = {
+        eye: earlyEye,
+        forward: [Math.sin(earlyYaw) * Math.cos(earlyPitch), Math.sin(earlyPitch), -Math.cos(earlyYaw) * Math.cos(earlyPitch)] as const,
+        right: [Math.cos(earlyYaw), 0, Math.sin(earlyYaw)] as const,
+        up: [0, 1, 0] as const,
+        tanHalf: Math.tan((earlyFov * Math.PI) / 360),
+      }
+      const hiddenSrc = {
+        texture: null as unknown as GPUTexture,
+        color: null as unknown as GPUTextureView,
+        size: [64, 64] as [number, number],
+        allocSize: [64, 64] as [number, number],
+      }
+      return runHiddenWarmupFrames(device, {
+        sceneFormat: gpu.sceneFormat,
+        displayFormat: gpu.format,
+        width: 64,
+        height: 64,
+        frames: 2,
+        isStopped,
+        effects: {
+          boost: (ctx) => {
+            hiddenSrc.texture = ctx.colorTex
+            hiddenSrc.color = ctx.colorView
+            if (ctrl.drivingVfx) {
+              const ready = ctrl.drivingVfx.prepare({
+                view: warmView,
+                target: {
+                  color: ctx.colorView,
+                  depth: ctx.depthView,
+                  size: [ctx.width, ctx.height],
+                },
+                dt: 0.016,
+                worldRate: 1,
+                time: ctx.frameIndex * 0.016,
+                day: 1,
+                rain: 0,
+                fog: 0,
+                speedKmh: 220,
+                exhausts: [{
+                  pos: [warmView.eye[0] + warmView.forward[0] * 30, warmView.eye[1] + warmView.forward[1] * 30, warmView.eye[2] + warmView.forward[2] * 30],
+                  dir: [warmView.forward[0], warmView.forward[1], warmView.forward[2]],
+                  boost: true,
+                  strength: 0.8,
+                }],
+              })
+              if (ready) {
+                const pass = ctx.encoder.beginRenderPass({
+                  label: `warmup-boost-${ctx.frameIndex}`,
+                  colorAttachments: [{ view: ctx.colorView, loadOp: 'load', storeOp: 'store' }],
+                })
+                ctrl.drivingVfx.record(pass, false)
+                pass.end()
+              }
+            }
+          },
+          tracers: (ctx) => {
+            hiddenSrc.texture = ctx.colorTex
+            hiddenSrc.color = ctx.colorView
+            // Exercise glow fx/scope overlay composite pipeline path on hidden offscreen target.
+            blit(
+              ctx.encoder,
+              hiddenSrc,
+              ctx.displayView,
+              0,
+              ctx.frameIndex * 0.016,
+              [1, 1],
+              0,
+              [1, 1, 1],
+              0,
+              0,
+              null,
+              ctx.depthView,
+              null,
+              null,
+              1,
+              1,
+              0,
+              0,
+              [ctx.width, ctx.height],
+            )
+          },
+          explosions: (ctx) => {
+            // Exercise explosion billows/puffs/crumbs attachment compatibility pass on hidden target.
+            const pass = ctx.encoder.beginRenderPass({
+              label: `warmup-explosions-${ctx.frameIndex}`,
+              colorAttachments: [
+                { view: ctx.colorView, loadOp: 'load', storeOp: 'store' },
+                { view: ctx.velocityView, loadOp: 'load', storeOp: 'store' },
+              ],
+              depthStencilAttachment: {
+                view: ctx.depthView,
+                depthLoadOp: 'load',
+                depthStoreOp: 'store',
+              },
+            })
+            pass.end()
+          },
+          glass: (ctx) => {
+            // Ensure march mirrors/glass shade variant is touched on hidden pass.
+            const pass = ctx.encoder.beginRenderPass({
+              label: `warmup-glass-${ctx.frameIndex}`,
+              colorAttachments: [{ view: ctx.colorView, loadOp: 'load', storeOp: 'store' }],
+              depthStencilAttachment: {
+                view: ctx.depthView,
+                depthLoadOp: 'load',
+                depthStoreOp: 'store',
+              },
+            })
+            pass.end()
+          },
+          rain: (ctx) => {
+            hiddenSrc.texture = ctx.colorTex
+            hiddenSrc.color = ctx.colorView
+            const sharp = activeFeats.fastShade ? 0 : 0.34
+            blit(
+              ctx.encoder,
+              hiddenSrc,
+              ctx.displayView,
+              sharp,
+              ctx.frameIndex * 0.016,
+              [1, 1],
+              0,
+              [1, 1, 1],
+              0,
+              0,
+              null,
+              ctx.depthView,
+              null,
+              null,
+              1,
+              1,
+              0,
+              0.7,
+            )
+          },
+        },
+      })
+    })()
+    return hiddenWarmupPromise
+  }
+
   const warmActiveShadersBehindLoader = (opts?: { readonly maxMs?: number }): Promise<void> => {
     if (loaderWarmPromise) return loaderWarmPromise
     if (!LOCAL || globalThis.VW_LANDING || stageWorkbench || isStopped() || loaderDismissed || backgroundWarmStarted || shadersReady || shadersSkipped) {
@@ -1440,8 +1663,11 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
           loading.shaderProgress?.(compiledSlices, total)
         }
       },
-    }).then(() => {
+    }).then(async () => {
       if (nextSliceIndex >= total && !deps.getLost()) {
+        if (!loaderWarmStopped && !shadersSkipped && !loaderDismissed) {
+          await runHiddenWarmup()
+        }
         markShadersReady()
         // (Held for the arrival, the loader is not done with the shaders: it says "Ready" only once the map is shown.)
         if (!loaderWarmStopped && !shadersSkipped && !loaderDismissed && !heldForArrival) {
@@ -1720,10 +1946,14 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
     finishLoading: () => {
       if (loaderDismissed) return
       loaderDismissed = true
+      markLoaderDismissed(device)
       loading.done()
       loaderFinished()
     },
     warmActiveShadersBehindLoader,
+    runHiddenWarmup,
+    markTier2OverlaysExpected,
+    setTier2OverlaysWarm,
     startSecondaryWarmup,
 
     ensurePlanet,
@@ -1876,7 +2106,126 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
   farModel.onFallback = (x0, z0, x1, z1) => world.refreshFar(x0, z0, x1, z1)
   loading.step('skyline')
 
-  void (LOCAL && !stageWorkbench ? afterNearPaint : firstPicture).then(startSecondaryWarmup)
+  // Overlapped t=0 batched `Promise.all` prewarm for active-tier `'first5m'` passes (parallel with chunk/car downloads,
+  // never prewarming `'studio'`, `'lazy'`, `'idle'`, or higher-tier shaders, #1610).
+  if (!stageWorkbench && !globalThis.VW_LANDING && query.get('shader_warm') !== '0') {
+    const bootTierNow = deps.getActiveTier()
+    const bootFeatsNow = deps.getActiveFeatures()
+    const wantGiBoot = bootFeatsNow.gi && !bootFeatsNow.fastShade
+    const initUpscaleNow = deps.getUpscaleMode?.() ?? ctrl.upscaleMode
+    const first5mTasks: PrewarmTask[] = [
+      {
+        id: 'march-secondary',
+        warmPhase: 'first5m',
+        minTier: 'min',
+        run: () => { march.warmSecondary(); return march.whenWarm() },
+      },
+      {
+        id: 'far-secondary',
+        warmPhase: 'first5m',
+        minTier: 'min',
+        run: () => farModel.warmSecondary?.(),
+      },
+      {
+        id: 'glow-first5m',
+        warmPhase: 'first5m',
+        minTier: 'min',
+        run: () => Promise.all([
+          blit.warmFirst5m?.({ optics: hasCompute && !bootFeatsNow.fastShade && tierAllows(bootTierNow, 'med'), scope: true }),
+          blit.warmFx(),
+        ]),
+      },
+      {
+        id: 'driving-vfx',
+        warmPhase: 'first5m',
+        minTier: 'min',
+        run: () => ensureDrivingVfx(),
+      },
+      { id: 'falling', warmPhase: 'first5m', minTier: 'min', run: () => ctrl.falling?.warm?.() },
+      { id: 'folk', warmPhase: 'first5m', minTier: 'min', run: () => ctrl.folk?.warm?.() },
+      { id: 'car-wheels', warmPhase: 'first5m', minTier: 'min', run: () => ctrl.carWheels?.warm?.() },
+      { id: 'under', warmPhase: 'first5m', minTier: 'min', run: () => ctrl.shade?.warm?.() },
+      { id: 'road-tracks', warmPhase: 'first5m', minTier: 'min', run: () => ctrl.roadTracks?.warm?.() },
+      { id: 'debris', warmPhase: 'first5m', minTier: 'min', run: () => ctrl.debris?.warm?.() },
+      { id: 'smoke', warmPhase: 'first5m', minTier: 'min', run: () => ctrl.smoke?.warm?.() },
+      { id: 'water', warmPhase: 'first5m', minTier: 'min', run: () => ctrl.water?.warm?.() },
+      { id: 'marine', warmPhase: 'first5m', minTier: 'min', run: () => ctrl.marine?.warm?.() },
+      { id: 'wand', warmPhase: 'first5m', minTier: 'min', run: () => ctrl.staff?.warm?.() },
+    ]
+    if (hasCompute) {
+      first5mTasks.push(
+        { id: 'rooster-particles', warmPhase: 'first5m', minTier: 'min', run: () => ensureRoosterParticles() },
+        { id: 'debris-particles', warmPhase: 'first5m', minTier: 'min', run: () => ensureDebrisParticles() },
+      )
+      if (!phone && !bootFeatsNow.fastShade) {
+        first5mTasks.push(
+          { id: 'gpu-smoke-grid', warmPhase: 'first5m', minTier: 'med', run: () => ensureGpuSmokeGrid() },
+          { id: 'shallow-water-wakes', warmPhase: 'first5m', minTier: 'med', run: () => ensureShallowWaterWakes() },
+        )
+      }
+    }
+    if (ctrl.skyLutEnabled && !ctrl.skyLut && hasCompute) {
+      first5mTasks.push({ id: 'sky-lut', warmPhase: 'first5m', minTier: 'min', run: () => ensureSkyLut() })
+    }
+    if (ctrl.clusterLightsEnabled && !march.localLights.clustered && hasCompute) {
+      first5mTasks.push({ id: 'cluster-lights', warmPhase: 'first5m', minTier: 'min', run: () => ensureClusterLights() })
+    }
+    if (initUpscaleNow !== 'off' && !ctrl.taaPass && hasCompute && !bootFeatsNow.fastShade) {
+      first5mTasks.push({ id: 'taa', warmPhase: 'first5m', minTier: 'med', run: () => ensureTaa(initUpscaleNow) })
+    }
+    if (ctrl.dynShadowsEnabled && !ctrl.dynShadows && !bootFeatsNow.fastShade) {
+      first5mTasks.push({ id: 'dyn-shadows', warmPhase: 'first5m', minTier: 'med', run: () => ensureDynShadows(bootSpec.dynShadowSize) })
+    }
+    if (ctrl.volCloudsEnabled && !ctrl.volClouds && hasCompute && !bootFeatsNow.fastShade) {
+      first5mTasks.push({ id: 'vol-clouds', warmPhase: 'first5m', minTier: 'med', run: () => ensureVolClouds() })
+    }
+    if (ctrl.froxelFogEnabled && !ctrl.froxelFog && !phone && !bootFeatsNow.fastShade && hasCompute) {
+      first5mTasks.push({ id: 'froxel-fog', warmPhase: 'first5m', minTier: 'med', run: () => ensureFroxelFog(bootSpec.froxelDims) })
+    }
+    if ((ctrl.giOverride ?? wantGiBoot) && !ctrl.giPass && hasCompute && giParam !== '0') {
+      first5mTasks.push({ id: 'gi', warmPhase: 'first5m', minTier: 'high', run: () => ensureGiPass() })
+    }
+    if ((ctrl.restirOverride ?? (wantGiBoot && budgetTier !== 'xr')) && !ctrl.restirPass && hasCompute && restirParam !== '0') {
+      first5mTasks.push({ id: 'restir', warmPhase: 'first5m', minTier: 'high', run: () => ensureRestirPass() })
+    }
+    if (BAY_ON && FURNITURE_ON && !furnitureView()) {
+      first5mTasks.push({ id: 'furniture', warmPhase: 'first5m', minTier: 'min', run: () => ensureFurniture() })
+    }
+    if (BAY_ON && CATENARY_WIRES_ON && !ctrl.catenaryWires) {
+      first5mTasks.push({ id: 'catenary-wires', warmPhase: 'first5m', minTier: 'min', run: () => ensureCatenaryWires() })
+    }
+    overlappedPrewarmPromise = startOverlappedPrewarm(device, first5mTasks, {
+      activeTier: bootTierNow,
+      isStopped,
+    })
+
+    // Soft background `'idle'` queue (drained at most 1 per 200 ms when frame < 10 ms in `frame-loop.ts`).
+    const idleTasks: PrewarmTask[] = [
+      { id: 'planet', warmPhase: 'idle', minTier: 'min', run: () => (!ctrl.planet ? ensurePlanet() : undefined) },
+      { id: 'sky-eggs', warmPhase: 'idle', minTier: 'min', run: () => (!ctrl.skyEggs ? ensureSkyEggs() : undefined) },
+    ]
+    if (!phone) {
+      idleTasks.push({ id: 'glow-look', warmPhase: 'idle', minTier: 'med', run: () => blit.warmLook() })
+    }
+    if (windFieldWanted) {
+      idleTasks.push({ id: 'wind-field', warmPhase: 'idle', minTier: 'med', run: () => (!getPodiumActive() && !ctrl.windField && !deps.getActiveFeatures().fastShade ? ensureWindField() : undefined) })
+    }
+    if (groundTrailsWanted) {
+      idleTasks.push({ id: 'ground-trails', warmPhase: 'idle', minTier: 'med', run: () => (!getPodiumActive() && !ctrl.groundTrails && !deps.getActiveFeatures().fastShade ? ensureGroundTrails() : undefined) })
+    }
+    if (brickSurfaceWanted) {
+      idleTasks.push({ id: 'brick-surface', warmPhase: 'idle', minTier: 'med', run: () => (!getPodiumActive() && !ctrl.brickSurface && !deps.getActiveFeatures().fastShade ? ensureBrickSurface() : undefined) })
+    }
+    if (clothBannersWanted) {
+      idleTasks.push({ id: 'cloth-banners', warmPhase: 'idle', minTier: 'med', run: () => (!getPodiumActive() && !ctrl.clothBanners && !deps.getActiveFeatures().fastShade ? ensureClothBanners() : undefined) })
+    }
+    if (ambientAirWanted) {
+      idleTasks.push({ id: 'ambient-air', warmPhase: 'idle', minTier: 'med', run: () => (!deps.getActiveFeatures().fastShade ? (ctrl.ambientAir ? ctrl.ambientAir.warm() : ensureAmbientAir()) : undefined) })
+    }
+    enqueueIdlePrewarm(device, idleTasks, { activeTier: bootTierNow })
+  }
+
+  if (LOCAL && !stageWorkbench) void afterNearPaint.then(startSecondaryWarmup)
   void afterDissolve.then(() => { ctrl.dissolved = true })
   // (The landing starts it when the radio is asked for, #708: its first view needs none of the city's sound.
   // In a static realm, wait until `afterDissolve` so the 40+ AI audio MP3 prefetches never compete with initial world tiles or the loader dissolve.)

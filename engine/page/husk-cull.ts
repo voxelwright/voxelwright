@@ -12,6 +12,7 @@
 //   directly for `pass.drawIndexedIndirect(...)`.
 
 import { HIZ_OCCLUSION_WGSL, type HiZSnapshot } from './hiz-cull.ts'
+import { createComputePipeline, createComputePipelineAsync } from './pipeline-registry.ts'
 
 /** Floats per `HuskMaterialRec` in the storage-buffer material table (32 B). */
 export const HUSK_MAT_WORDS = 8
@@ -487,8 +488,8 @@ export function createHuskIndirectCuller(device: GPUDevice): HuskIndirectCuller 
     const layout = device.createPipelineLayout({ label: 'husk-cull-pl', bindGroupLayouts: [bgl!] })
     if (typeof device.createComputePipelineAsync === 'function') {
       warmPromise = Promise.all([
-        device.createComputePipelineAsync({ label: 'husk-cull-pipe', layout, compute: { module: mod, entryPoint: 'cs_cull_husk' } }),
-        device.createComputePipelineAsync({ label: 'husk-finalize-pipe', layout, compute: { module: mod, entryPoint: 'cs_finalize_husk_indirect' } }),
+        createComputePipelineAsync(device, { label: 'husk-cull-pipe', layout, compute: { module: mod, entryPoint: 'cs_cull_husk' } }, { warmPhase: 'first5m' }),
+        createComputePipelineAsync(device, { label: 'husk-finalize-pipe', layout, compute: { module: mod, entryPoint: 'cs_finalize_husk_indirect' } }, { warmPhase: 'first5m' }),
       ]).then(([p0, p1]) => {
         if (destroyed) return
         cullPipe = p0
@@ -499,8 +500,8 @@ export function createHuskIndirectCuller(device: GPUDevice): HuskIndirectCuller 
       })
     } else {
       try {
-        cullPipe = device.createComputePipeline({ label: 'husk-cull-pipe', layout, compute: { module: mod, entryPoint: 'cs_cull_husk' } })
-        finalizePipe = device.createComputePipeline({ label: 'husk-finalize-pipe', layout, compute: { module: mod, entryPoint: 'cs_finalize_husk_indirect' } })
+        cullPipe = createComputePipeline(device, { label: 'husk-cull-pipe', layout, compute: { module: mod, entryPoint: 'cs_cull_husk' } }, { warmPhase: 'first5m', allowSync: true })
+        finalizePipe = createComputePipeline(device, { label: 'husk-finalize-pipe', layout, compute: { module: mod, entryPoint: 'cs_finalize_husk_indirect' } }, { warmPhase: 'first5m', allowSync: true })
         warmPromise = Promise.resolve()
       } catch (err: unknown) {
         warmError = err instanceof Error ? err.message : String(err)

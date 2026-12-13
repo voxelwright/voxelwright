@@ -10,6 +10,7 @@
 import { NEAR } from '../probe/gpu.ts'
 import type { GlowSource } from './glow.ts'
 import { createRenderGraph, type RenderGraph } from './render-graph.ts'
+import { createComputePipelineAsync } from './pipeline-registry.ts'
 
 const HEAT_MIRAGE_UNIFORM_BYTES = 112
 const IDLE_TRIM_FRAMES = 60
@@ -199,12 +200,11 @@ export function createAtmosphereOptics(device: GPUDevice): AtmosphereOpticsPass 
     if (pipe) return pipe
     if (!pipeWarming) {
       pipeWarming = true
-      device
-        .createComputePipelineAsync({
+      createComputePipelineAsync(device, {
           label: 'atmosphere-heat-mirage',
           layout: device.createPipelineLayout({ bindGroupLayouts: [bgl] }),
           compute: { module: mod, entryPoint: 'cs_heat_mirage' },
-        })
+        }, { warmPhase: 'idle', minTier: 'med' })
         .then((p) => { pipe = p }, () => { pipeWarming = false })
     }
     return null

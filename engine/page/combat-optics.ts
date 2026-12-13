@@ -17,6 +17,7 @@ import type { GlowSource } from './glow.ts'
 import type { HeroHeat } from './hero-mesh/heat.ts'
 import type { View } from './march.ts'
 import { createRenderGraph, RG_TRANSIENT_RGBA16F_USAGE, type RenderGraph, type RgTextureHandle } from './render-graph.ts'
+import { createComputePipelineAsync } from './pipeline-registry.ts'
 
 export type CombatThermalMode = 'off' | 'thermal' | 'breach'
 
@@ -961,21 +962,21 @@ export function createCombatOptics(device: GPUDevice): CombatOpticsPass {
   const opticsPipeLayout = device.createPipelineLayout({ label: 'combat-optics-pl', bindGroupLayouts: [opticsLayout] })
   // Compile all three compute pipelines asynchronously so first ADS/thermal activation never blocks WebKit's main thread (#1594).
   const readyPromise: Promise<void> = Promise.all([
-    device.createComputePipelineAsync({
+    createComputePipelineAsync(device, {
       label: 'combat-ads-bokeh-x',
       layout: bokehPipeLayout,
       compute: { module: bokehMod, entryPoint: 'cs_bokeh_x' },
-    }),
-    device.createComputePipelineAsync({
+    }, { warmPhase: 'first5m', minTier: 'med' }),
+    createComputePipelineAsync(device, {
       label: 'combat-ads-bokeh-y',
       layout: bokehPipeLayout,
       compute: { module: bokehMod, entryPoint: 'cs_bokeh_y' },
-    }),
-    device.createComputePipelineAsync({
+    }, { warmPhase: 'first5m', minTier: 'med' }),
+    createComputePipelineAsync(device, {
       label: 'combat-optics-composite',
       layout: opticsPipeLayout,
       compute: { module: opticsMod, entryPoint: 'cs_combat_optics' },
-    }),
+    }, { warmPhase: 'first5m', minTier: 'med' }),
   ]).then(
     ([bx, by, op]) => {
       if (dead) return

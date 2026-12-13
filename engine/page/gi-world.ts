@@ -21,6 +21,7 @@ import {
   type SkylineQuadrantRadiance,
   type SkylineScreenPlacement,
 } from './youtube-skyline.ts'
+import { createComputePipelineAsync } from './pipeline-registry.ts'
 
 const MAX_FLAMES = 32
 /** Maximum dynamic city-scale emissive GI emitters (neon, skyline video quadrants, headlights, blasts). */
@@ -675,11 +676,11 @@ export async function createWorldVoxelizer(
       { binding: 3, visibility: C, buffer: { type: 'read-only-storage' } },
     ],
   })
-  const pipeline = await device.createComputePipelineAsync({
+  const pipeline = await createComputePipelineAsync(device, {
     label: 'gi-world-voxelize',
     layout: device.createPipelineLayout({ bindGroupLayouts: [layout0, layout1] }),
     compute: { module: mod, entryPoint: 'cs_voxelize_world' },
-  })
+  }, { warmPhase: 'first5m', minTier: 'high' })
 
   const emittersBuffer = device.createBuffer({
     label: 'gi-vox-emitters',

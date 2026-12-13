@@ -47,6 +47,7 @@ import {
   type AtmosphereOpticsPass,
   type AtmosphereOpticsStats,
 } from './atmosphere-optics.ts'
+import { createComputePipeline, createComputePipelineAsync, createRenderPipeline, createRenderPipelineAsync } from './pipeline-registry.ts'
 export type { DofSettings, GlowLookInput, HeroChassisMask, LookBuffers, LookThemeId, LookThemeSpec } from './looks.ts'
 export type { CombatOpticsInput, CombatOpticsStats } from './combat-optics.ts'
 export type { DrivingOpticsInput, DrivingOpticsStats } from './driving-optics.ts'
@@ -1741,8 +1742,9 @@ type GlowDraw = (
   /** Optional hot-asphalt heat mirage optics (lazy pre-bloom HDR pass, 0 ms when idle/wet/night/Low, #1568). */
   atmosphereOptics?: AtmosphereOpticsInput | null,
 ) => void
-/** The last pass, plus async pre-warm hooks for spells (`warmFx`) and stylised looks/motion-blur/DoF (`warmLook`). */
+/** The last pass, plus async pre-warm hooks for first-5m variants (`warmFirst5m`), spells (`warmFx`) and stylised looks/motion-blur/DoF (`warmLook`). */
 export type GlowPass = GlowDraw & {
+  warmFirst5m?(opts?: { readonly optics?: boolean; readonly scope?: boolean }): Promise<void>
   warmFx(): Promise<boolean>
   warmLook(): Promise<boolean>
   setExposureScale(scale: number): void
@@ -1790,12 +1792,12 @@ export async function glow(gpu: Gpu, opts?: { readonly autoExposure?: boolean })
   const compositeConstants = (mask: number) => ({ RCAS: (mask & 1) ? 1 : 0, RAIN: (mask & 2) ? 1 : 0, SCOPE: (mask & 4) ? 1 : 0 })
   const { glowMod, lastPlain, lastRcas } = await withShader(device, 'glow', codeOf(gpu.canF16), async (module) => {
     const make = (entryPoint: string, format: GPUTextureFormat, constants?: Record<string, number>) =>
-      device.createRenderPipelineAsync({
+      createRenderPipelineAsync(device, {
         label: `glow ${entryPoint}${constants?.RCAS ? ' rcas' : ''}${constants?.RAIN ? ' rain' : ''}`,
         layout: basePipeLayout,
         vertex: { module, entryPoint: 'vs' },
         fragment: { module, entryPoint, ...(constants ? { constants } : {}), targets: [{ format }] },
-      })
+      }, { warmPhase: 'boot' })
     const [lastPlain, lastRcas] = await Promise.all([
       make('last', gpu.format, compositeConstants(0)),
       make('last', gpu.format, compositeConstants(1)),
@@ -1811,12 +1813,12 @@ export async function glow(gpu: Gpu, opts?: { readonly autoExposure?: boolean })
     if (ready) return ready
     if (!lastMaking[mask]) {
       lastMaking[mask] = true
-      void device.createRenderPipelineAsync({
+      void createRenderPipelineAsync(device, {
         label: `glow last${variantLabel(mask)}`,
         layout: basePipeLayout,
         vertex: { module: glowMod, entryPoint: 'vs' },
         fragment: { module: glowMod, entryPoint: 'last', constants: compositeConstants(mask), targets: [{ format: gpu.format }] },
-      }).then((p) => { lastPipes[mask] = p }, (e) => { lastMaking[mask] = false; console.error('glow last variant failed', e) })
+      }, { warmPhase: 'first5m' }).then((p) => { lastPipes[mask] = p }, (e) => { lastMaking[mask] = false; console.error('glow last variant failed', e) })
     }
     // Start the weather variant independently, even if the first rainy frame
     // is scoped. Dropping the scope bit limits the fallback to one lookup.
@@ -1835,7 +1837,7 @@ export async function glow(gpu: Gpu, opts?: { readonly autoExposure?: boolean })
   const warmPortalMaskVariant = (scoped: 0 | 1) => {
     if (!portalMod || portalMaskPipes[scoped] || portalMaskMaking[scoped]) return
     portalMaskMaking[scoped] = true
-    void device.createRenderPipelineAsync({
+    void createRenderPipelineAsync(device, {
       label: `glow applyPortalMask${scoped ? ' scope' : ''}`,
       layout: portalPipeLayout,
       vertex: { module: portalMod, entryPoint: 'vs' },
@@ -1851,7 +1853,7 @@ export async function glow(gpu: Gpu, opts?: { readonly autoExposure?: boolean })
           },
         }],
       },
-    }).then((p) => { portalMaskPipes[scoped] = p }, (e) => { portalMaskMaking[scoped] = false; console.error('glow applyPortalMask pipeline failed', e) })
+    }, { warmPhase: 'lazy' }).then((p) => { portalMaskPipes[scoped] = p }, (e) => { portalMaskMaking[scoped] = false; console.error('glow applyPortalMask pipeline failed', e) })
   }
   const warmPortalVariant = (mask: number) => {
     if (!portalMod || portalPipes[mask]) return
@@ -1859,12 +1861,12 @@ export async function glow(gpu: Gpu, opts?: { readonly autoExposure?: boolean })
     if (mask & 4) warmPortalVariant(mask & 3)
     if (portalMaking[mask]) return
     portalMaking[mask] = true
-    void device.createRenderPipelineAsync({
+    void createRenderPipelineAsync(device, {
       label: `glow lastPortal${variantLabel(mask)}`,
       layout: portalPipeLayout,
       vertex: { module: portalMod, entryPoint: 'vs' },
       fragment: { module: portalMod, entryPoint: 'lastPortal', constants: compositeConstants(mask), targets: [{ format: gpu.format }] },
-    }).then((p) => { portalPipes[mask] = p }, (e) => { portalMaking[mask] = false; console.error('glow lastPortal pipeline failed', e) })
+    }, { warmPhase: 'lazy' }).then((p) => { portalPipes[mask] = p }, (e) => { portalMaking[mask] = false; console.error('glow lastPortal pipeline failed', e) })
   }
   const warmPortal = (mask = 0) => {
     if (portalMod) { warmPortalVariant(mask); warmPortalMaskVariant((mask & 4) ? 1 : 0); return }
@@ -1927,11 +1929,11 @@ export async function glow(gpu: Gpu, opts?: { readonly autoExposure?: boolean })
     shader(device, 'glow-bloom-spd', BLOOM_SPD_WGSL),
   ])
   const [histBuildPipe, histReducePipe, bloomSpdPipe, bloomSpdMip0Pipe, bloomUpsamplePipe] = await Promise.all([
-    device.createComputePipelineAsync({ label: 'glow-hist-build', layout: histPl, compute: { module: histMod, entryPoint: 'cs_hist_build' } }),
-    device.createComputePipelineAsync({ label: 'glow-hist-reduce', layout: histPl, compute: { module: histMod, entryPoint: 'cs_hist_reduce' } }),
-    device.createComputePipelineAsync({ label: 'glow-bloom-spd', layout: bloomSpdPl, compute: { module: bloomSpdMod, entryPoint: 'cs_bloom_spd' } }),
-    device.createComputePipelineAsync({ label: 'glow-bloom-spd-mip0', layout: bloomSpdPl, compute: { module: bloomSpdMod, entryPoint: 'cs_bloom_spd_mip0' } }),
-    device.createComputePipelineAsync({ label: 'glow-bloom-upsample', layout: bloomSpdPl, compute: { module: bloomSpdMod, entryPoint: 'cs_bloom_upsample' } }),
+    createComputePipelineAsync(device, { label: 'glow-hist-build', layout: histPl, compute: { module: histMod, entryPoint: 'cs_hist_build' } }, { warmPhase: 'boot' }),
+    createComputePipelineAsync(device, { label: 'glow-hist-reduce', layout: histPl, compute: { module: histMod, entryPoint: 'cs_hist_reduce' } }, { warmPhase: 'boot' }),
+    createComputePipelineAsync(device, { label: 'glow-bloom-spd', layout: bloomSpdPl, compute: { module: bloomSpdMod, entryPoint: 'cs_bloom_spd' } }, { warmPhase: 'boot' }),
+    createComputePipelineAsync(device, { label: 'glow-bloom-spd-mip0', layout: bloomSpdPl, compute: { module: bloomSpdMod, entryPoint: 'cs_bloom_spd_mip0' } }, { warmPhase: 'boot' }),
+    createComputePipelineAsync(device, { label: 'glow-bloom-upsample', layout: bloomSpdPl, compute: { module: bloomSpdMod, entryPoint: 'cs_bloom_upsample' } }, { warmPhase: 'boot' }),
   ])
 
   const histUbo = device.createBuffer({ label: 'glow-hist-u', size: 64, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
@@ -2141,7 +2143,7 @@ export async function glow(gpu: Gpu, opts?: { readonly autoExposure?: boolean })
     if (ready) return ready
     if (!fp.overlayMaking[scoped]) {
       fp.overlayMaking[scoped] = true
-      void device.createRenderPipelineAsync({
+      void createRenderPipelineAsync(device, {
         label: `glow lastFxOverlay${scoped ? ' scope' : ''}`,
         layout: fp.pipeLayout,
         vertex: { module: fp.module, entryPoint: 'vs' },
@@ -2157,7 +2159,7 @@ export async function glow(gpu: Gpu, opts?: { readonly autoExposure?: boolean })
             },
           }],
         },
-      }).then((p) => { fp.overlayPipes[scoped] = p }, (e) => { fp.overlayMaking[scoped] = false; console.error('glow lastFxOverlay variant failed', e) })
+      }, { warmPhase: 'first5m' }).then((p) => { fp.overlayPipes[scoped] = p }, (e) => { fp.overlayMaking[scoped] = false; console.error('glow lastFxOverlay variant failed', e) })
     }
     return fp.overlayPipes[0]!
   }
@@ -2166,12 +2168,12 @@ export async function glow(gpu: Gpu, opts?: { readonly autoExposure?: boolean })
     if (ready) return ready
     if (!fp.making[mask]) {
       fp.making[mask] = true
-      void device.createRenderPipelineAsync({
+      void createRenderPipelineAsync(device, {
         label: `glow lastFx${variantLabel(mask)}`,
         layout: fp.pipeLayout,
         vertex: { module: fp.module, entryPoint: 'vs' },
         fragment: { module: fp.module, entryPoint: 'lastFx', constants: compositeConstants(mask), targets: [{ format: gpu.format }] },
-      }).then((p) => { fp.pipes[mask] = p }, (e) => { fp.making[mask] = false; console.error('glow lastFx variant failed', e) })
+      }, { warmPhase: 'first5m' }).then((p) => { fp.pipes[mask] = p }, (e) => { fp.making[mask] = false; console.error('glow lastFx variant failed', e) })
     }
     if (mask & 4) return fxPipeFor(fp, mask & 3)
     return fp.pipes[mask & 1] ?? fp.pipes[0]!
@@ -2186,12 +2188,24 @@ export async function glow(gpu: Gpu, opts?: { readonly autoExposure?: boolean })
       ],
     })
     const pipeLayout = device.createPipelineLayout({ bindGroupLayouts: [layout, fxLayout] })
-    const [pipeline, overlayPipe] = await Promise.all([
-      device.createRenderPipelineAsync({
+    const [pipeline, pipelineRcas, pipelineRain, pipelineRcasRain, overlayPipe] = await Promise.all([
+      createRenderPipelineAsync(device, {
         label: 'glow lastFx', layout: pipeLayout, vertex: { module: fxModule, entryPoint: 'vs' },
         fragment: { module: fxModule, entryPoint: 'lastFx', constants: compositeConstants(0), targets: [{ format: gpu.format }] },
-      }),
-      device.createRenderPipelineAsync({
+      }, { warmPhase: 'first5m' }),
+      createRenderPipelineAsync(device, {
+        label: 'glow lastFx rcas', layout: pipeLayout, vertex: { module: fxModule, entryPoint: 'vs' },
+        fragment: { module: fxModule, entryPoint: 'lastFx', constants: compositeConstants(1), targets: [{ format: gpu.format }] },
+      }, { warmPhase: 'first5m' }),
+      createRenderPipelineAsync(device, {
+        label: 'glow lastFx rain', layout: pipeLayout, vertex: { module: fxModule, entryPoint: 'vs' },
+        fragment: { module: fxModule, entryPoint: 'lastFx', constants: compositeConstants(2), targets: [{ format: gpu.format }] },
+      }, { warmPhase: 'first5m' }),
+      createRenderPipelineAsync(device, {
+        label: 'glow lastFx rcas rain', layout: pipeLayout, vertex: { module: fxModule, entryPoint: 'vs' },
+        fragment: { module: fxModule, entryPoint: 'lastFx', constants: compositeConstants(3), targets: [{ format: gpu.format }] },
+      }, { warmPhase: 'first5m' }),
+      createRenderPipelineAsync(device, {
         label: 'glow lastFxOverlay', layout: pipeLayout, vertex: { module: fxModule, entryPoint: 'vs' },
         fragment: {
           module: fxModule,
@@ -2205,7 +2219,7 @@ export async function glow(gpu: Gpu, opts?: { readonly autoExposure?: boolean })
             },
           }],
         },
-      }),
+      }, { warmPhase: 'first5m' }),
     ])
     if (destroyed) return false
     const atlas = runeAtlas()
@@ -2214,7 +2228,7 @@ export async function glow(gpu: Gpu, opts?: { readonly autoExposure?: boolean })
     const block = device.createBuffer({ label: 'glow fx', size: fxData.byteLength, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
     fxPass = {
       module: fxModule, pipeLayout,
-      pipes: [pipeline, null, null, null, null, null, null, null],
+      pipes: [pipeline, pipelineRcas, pipelineRain, pipelineRcasRain, null, null, null, null],
       making: Array.from({ length: COMP_VARIANTS }, () => false),
       overlayPipes: [overlayPipe, null],
       overlayMaking: [false, false],
@@ -2368,12 +2382,12 @@ export async function glow(gpu: Gpu, opts?: { readonly autoExposure?: boolean })
     if (ready) return ready
     if (!ls.lookMaking[mask]) {
       ls.lookMaking[mask] = true
-      void device.createRenderPipelineAsync({
+      void createRenderPipelineAsync(device, {
         label: `glow lastLook${variantLabel(mask)}`,
         layout: ls.lookPipeLayout,
         vertex: { module: ls.lookMod, entryPoint: 'vs' },
         fragment: { module: ls.lookMod, entryPoint: 'lastLook', constants: compositeConstants(mask), targets: [{ format: gpu.format }] },
-      }).then((p) => { ls.lookPipes[mask] = p }, (e) => { ls.lookMaking[mask] = false; console.error('glow lastLook variant failed', e) })
+      }, { warmPhase: 'boot' }).then((p) => { ls.lookPipes[mask] = p }, (e) => { ls.lookMaking[mask] = false; console.error('glow lastLook variant failed', e) })
     }
     if (mask & 4) return lookPipeFor(ls, mask & 3)
     return ls.lookPipes[mask & 1] ?? ls.lookPipes[0]!
@@ -2540,23 +2554,23 @@ export async function glow(gpu: Gpu, opts?: { readonly autoExposure?: boolean })
     const motionPipeLayout = device.createPipelineLayout({ bindGroupLayouts: [motionLayout] })
     const dofPipeLayout = device.createPipelineLayout({ bindGroupLayouts: [dofLayout] })
     const [lookPipe, brightAlbedoPipe, tileMaxPipe, neighborMaxPipe, motionBlurPipe, dofCocPipe, dofGatherPipe] = await Promise.all([
-      device.createRenderPipelineAsync({
+      createRenderPipelineAsync(device, {
         label: 'glow lastLook',
         layout: lookPipeLayout,
         vertex: { module: lookMod, entryPoint: 'vs' },
         fragment: { module: lookMod, entryPoint: 'lastLook', constants: compositeConstants(0), targets: [{ format: gpu.format }] },
-      }),
-      device.createRenderPipelineAsync({
+      }, { warmPhase: 'idle' }),
+      createRenderPipelineAsync(device, {
         label: 'glow brightAlbedo',
         layout: device.createPipelineLayout({ bindGroupLayouts: [layout, brightAuxLayout] }),
         vertex: { module: brightMod, entryPoint: 'vs' },
         fragment: { module: brightMod, entryPoint: 'brightAlbedo', targets: [{ format: small }] },
-      }),
-      device.createComputePipelineAsync({ label: 'glow tileMax', layout: motionPipeLayout, compute: { module: motionMod, entryPoint: 'cs_tile_max' } }),
-      device.createComputePipelineAsync({ label: 'glow neighborMax', layout: motionPipeLayout, compute: { module: motionMod, entryPoint: 'cs_neighbor_max' } }),
-      device.createComputePipelineAsync({ label: 'glow motionBlur', layout: motionPipeLayout, compute: { module: motionMod, entryPoint: 'cs_motion_blur' } }),
-      device.createComputePipelineAsync({ label: 'glow dofCoc', layout: dofPipeLayout, compute: { module: dofMod, entryPoint: 'cs_dof_coc' } }),
-      device.createComputePipelineAsync({ label: 'glow dofGather', layout: dofPipeLayout, compute: { module: dofMod, entryPoint: 'cs_dof_gather' } }),
+      }, { warmPhase: 'idle' }),
+      createComputePipelineAsync(device, { label: 'glow tileMax', layout: motionPipeLayout, compute: { module: motionMod, entryPoint: 'cs_tile_max' } }, { warmPhase: 'idle' }),
+      createComputePipelineAsync(device, { label: 'glow neighborMax', layout: motionPipeLayout, compute: { module: motionMod, entryPoint: 'cs_neighbor_max' } }, { warmPhase: 'idle' }),
+      createComputePipelineAsync(device, { label: 'glow motionBlur', layout: motionPipeLayout, compute: { module: motionMod, entryPoint: 'cs_motion_blur' } }, { warmPhase: 'idle' }),
+      createComputePipelineAsync(device, { label: 'glow dofCoc', layout: dofPipeLayout, compute: { module: dofMod, entryPoint: 'cs_dof_coc' } }, { warmPhase: 'idle' }),
+      createComputePipelineAsync(device, { label: 'glow dofGather', layout: dofPipeLayout, compute: { module: dofMod, entryPoint: 'cs_dof_gather' } }, { warmPhase: 'idle' }),
     ])
     if (!lookState && !destroyed) {
       lookState = makeLookResources(
@@ -2582,26 +2596,26 @@ export async function glow(gpu: Gpu, opts?: { readonly autoExposure?: boolean })
       lookMod,
       lookPipeLayout,
       lookLayout,
-      device.createRenderPipeline({
+      createRenderPipeline(device, {
         label: 'glow lastLook',
         layout: lookPipeLayout,
         vertex: { module: lookMod, entryPoint: 'vs' },
         fragment: { module: lookMod, entryPoint: 'lastLook', constants: compositeConstants(0), targets: [{ format: gpu.format }] },
-      }),
+      }, { warmPhase: 'idle', allowSync: true }),
       brightAuxLayout,
-      device.createRenderPipeline({
+      createRenderPipeline(device, {
         label: 'glow brightAlbedo',
         layout: device.createPipelineLayout({ bindGroupLayouts: [layout, brightAuxLayout] }),
         vertex: { module: brightMod, entryPoint: 'vs' },
         fragment: { module: brightMod, entryPoint: 'brightAlbedo', targets: [{ format: small }] },
-      }),
+      }, { warmPhase: 'idle', allowSync: true }),
       motionLayout,
-      device.createComputePipeline({ label: 'glow tileMax', layout: motionPipeLayout, compute: { module: motionMod, entryPoint: 'cs_tile_max' } }),
-      device.createComputePipeline({ label: 'glow neighborMax', layout: motionPipeLayout, compute: { module: motionMod, entryPoint: 'cs_neighbor_max' } }),
-      device.createComputePipeline({ label: 'glow motionBlur', layout: motionPipeLayout, compute: { module: motionMod, entryPoint: 'cs_motion_blur' } }),
+      createComputePipeline(device, { label: 'glow tileMax', layout: motionPipeLayout, compute: { module: motionMod, entryPoint: 'cs_tile_max' } }, { warmPhase: 'idle', allowSync: true }),
+      createComputePipeline(device, { label: 'glow neighborMax', layout: motionPipeLayout, compute: { module: motionMod, entryPoint: 'cs_neighbor_max' } }, { warmPhase: 'idle', allowSync: true }),
+      createComputePipeline(device, { label: 'glow motionBlur', layout: motionPipeLayout, compute: { module: motionMod, entryPoint: 'cs_motion_blur' } }, { warmPhase: 'idle', allowSync: true }),
       dofLayout,
-      device.createComputePipeline({ label: 'glow dofCoc', layout: dofPipeLayout, compute: { module: dofMod, entryPoint: 'cs_dof_coc' } }),
-      device.createComputePipeline({ label: 'glow dofGather', layout: dofPipeLayout, compute: { module: dofMod, entryPoint: 'cs_dof_gather' } }),
+      createComputePipeline(device, { label: 'glow dofCoc', layout: dofPipeLayout, compute: { module: dofMod, entryPoint: 'cs_dof_coc' } }, { warmPhase: 'idle', allowSync: true }),
+      createComputePipeline(device, { label: 'glow dofGather', layout: dofPipeLayout, compute: { module: dofMod, entryPoint: 'cs_dof_gather' } }, { warmPhase: 'idle', allowSync: true }),
     )
     return lookState
   }
@@ -3222,7 +3236,33 @@ export async function glow(gpu: Gpu, opts?: { readonly autoExposure?: boolean })
     }
   }
 
+  const warmFirst5m = async (opts?: { readonly optics?: boolean; readonly scope?: boolean }): Promise<void> => {
+    if (destroyed) return
+    const masks = opts?.scope ? [2, 3, 4, 5, 6, 7] : [2, 3]
+    const pending: Promise<unknown>[] = masks
+      .filter((mask) => !lastPipes[mask] && !lastMaking[mask])
+      .map((mask) => {
+        lastMaking[mask] = true
+        return createRenderPipelineAsync(device, {
+          label: `glow last${variantLabel(mask)}`,
+          layout: basePipeLayout,
+          vertex: { module: glowMod, entryPoint: 'vs' },
+          fragment: { module: glowMod, entryPoint: 'last', constants: compositeConstants(mask), targets: [{ format: gpu.format }] },
+        }, { warmPhase: 'first5m' }).then(
+          (p) => { lastPipes[mask] = p },
+          (e) => { lastMaking[mask] = false; console.error('glow last first5m warm failed', e) },
+        )
+      })
+    if (opts?.optics && typeof device.createComputePipelineAsync === 'function') {
+      drivingOpticsPass ??= createDrivingOptics(device)
+      combatOpticsPass ??= createCombatOptics(device)
+      pending.push(drivingOpticsPass.whenReady(), combatOpticsPass.whenReady())
+    }
+    await Promise.all(pending)
+  }
+
   return Object.assign(draw, {
+    warmFirst5m,
     warmFx,
     warmLook,
     setExposureScale,

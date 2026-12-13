@@ -35,6 +35,7 @@ import type { MapSystem } from '../minimap.ts'
 import type { Neighborhood } from '../neighborhood.ts'
 import { PACE_CLOCK_PHASE, PACE_GPU_POST_FX, paceClockWords, paceOn, paceProbe, paceRan } from '../pace-probe.ts'
 import { qualitySpecFor, REFRESH_MIN_MS, type QualitySpec, type QualityTier } from '../perf-mode.ts'
+import { tickIdlePrewarm } from '../pipeline-registry.ts'
 import type { PhoneOS } from '../phone.ts'
 import type { PillarsLoop } from '../pillars-loop.ts'
 import type { PodiumHost } from '../podium.ts'
@@ -1818,6 +1819,8 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
       paceProbe.notePeakInFlightPostBoot(gpu.pipelines.peakInFlightPostBoot)
       paceProbe.frameEnd(laps, engineFrame, drawnScale)
       streamProbe.frameEnd(device.queue, engineFrame.eye, sunRoom.drew)
+      // Softly drain at most 1 background `'idle'` pipeline compile per 200 ms when frame < 10 ms (#1610).
+      tickIdlePrewarm(device, { nowMs: now, frameMs, isStopped: isLost })
     } catch (err) {
       handleFrameError(err)
     }

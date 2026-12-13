@@ -22,6 +22,7 @@ import { shader, type Gpu, type Target } from '../probe/gpu.ts'
 import { runeAtlas, type PostFx } from './glow.ts'
 import type { Mode } from './input.ts'
 import type { View } from './march.ts'
+import { createRenderPipelineAsync } from './pipeline-registry.ts'
 
 type V3 = [number, number, number]
 
@@ -242,18 +243,18 @@ export async function createCleave(gpu: Gpu, format: GPUTextureFormat = gpu.scen
   const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [layout] })
   const keepAlpha: GPUBlendComponent = { srcFactor: 'zero', dstFactor: 'one' }
   const [ribbonPipe, glintPipe] = await Promise.all([
-    device.createRenderPipelineAsync({
+    createRenderPipelineAsync(device, {
       label: 'cleave seam', layout: pipelineLayout,
       vertex: { module, entryPoint: 'ribbonVs', buffers: [{ arrayStride: 20, attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x3' }, { shaderLocation: 1, offset: 12, format: 'float32x2' }] }] },
       fragment: { module, entryPoint: 'ribbonFs', targets: [{ format, blend: { color: { srcFactor: 'src-alpha', dstFactor: 'one-minus-src-alpha' }, alpha: keepAlpha } }] },
       primitive: { topology: 'triangle-list', cullMode: 'none' },
-    }),
-    device.createRenderPipelineAsync({
+    }, { warmPhase: 'lazy' }),
+    createRenderPipelineAsync(device, {
       label: 'cleave point', layout: pipelineLayout,
       vertex: { module, entryPoint: 'glintVs' },
       fragment: { module, entryPoint: 'glintFs', targets: [{ format, blend: { color: { srcFactor: 'one', dstFactor: 'one' }, alpha: keepAlpha } }] },
       primitive: { topology: 'triangle-strip', cullMode: 'none' },
-    }),
+    }, { warmPhase: 'lazy' }),
   ])
   const atlas = runeAtlas()
   const runeTex = device.createTexture({ label: 'cleave runes', size: [atlas.width, atlas.height], format: 'r8unorm', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST })

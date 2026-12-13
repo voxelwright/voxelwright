@@ -26,6 +26,7 @@ import { DEPTH, FAR, NEAR } from '../probe/gpu.ts'
 import { createNormalOctGpu, mipChainBytes, normalSourceSize, type NormalOctMeta, type NormalSource, type NormalUpload } from './normal-oct.ts'
 import type { HuskDecodeAsk, HuskDecodeReply } from './husk-decode.ts'
 import { decodeHuskMips } from './husk-mips.ts'
+import { createRenderPipeline } from './pipeline-registry.ts'
 
 export const VERTEX_FLOATS = 9
 const FINE = 0.25 // world cells per fine cell
@@ -872,7 +873,7 @@ export function createHuskGpu(device: GPUDevice) {
     const key = `${kind}:${fmt}:${vel ? 1 : 0}:${role ? 1 : 0}:${indirect ? 1 : 0}`
     let p = pipelines.get(key)
     if (p) return p
-    p = device.createRenderPipeline({ ...describe(kind, fmt, vel, role, indirect), label: `husk-${key}` })
+    p = createRenderPipeline(device, { ...describe(kind, fmt, vel, role, indirect), label: `husk-${key}` }, { warmPhase: 'first5m', allowSync: true })
     pipelines.set(key, p)
     return p
   }
@@ -1271,21 +1272,21 @@ export function createHuskGpu(device: GPUDevice) {
       depthBias: 1,
       depthBiasSlopeScale: 1.5,
     }
-    const solidPipe = device.createRenderPipeline({
+    const solidPipe = createRenderPipeline(device, {
       label: 'husk-shadow-solid',
       layout: shadowLayout,
       vertex: { module: shadowModule, entryPoint: 'vs_shadow_solid', buffers: shadowVertexBufs },
       primitive: { topology: 'triangle-list', frontFace: 'ccw', cullMode: 'none' },
       depthStencil,
-    })
-    const carvedPipe = device.createRenderPipeline({
+    }, { warmPhase: 'first5m', allowSync: true })
+    const carvedPipe = createRenderPipeline(device, {
       label: 'husk-shadow-carved',
       layout: shadowLayout,
       vertex: { module: shadowModule, entryPoint: 'vs_shadow_carved', buffers: shadowVertexBufs },
       fragment: { module: shadowModule, entryPoint: 'fs_shadow_carved', targets: [] },
       primitive: { topology: 'triangle-list', frontFace: 'ccw', cullMode: 'none' },
       depthStencil,
-    })
+    }, { warmPhase: 'first5m', allowSync: true })
     const selBufs: readonly [GPUBuffer, GPUBuffer] = [
       device.createBuffer({ label: 'husk-shadow-sel-0', size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST }),
       device.createBuffer({ label: 'husk-shadow-sel-1', size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST }),

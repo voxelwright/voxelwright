@@ -1,4 +1,5 @@
 import type { BoundTextures } from './textures.ts'
+import { createRenderPipelineAsync } from '../page/pipeline-registry.ts'
 
 // A standalone WebGPU stage. Keep render-pass timing independent of pixel transfers.
 export const rows = 96
@@ -31,12 +32,12 @@ export function createFixture(device: GPUDevice) {
     const module = device.createShaderModule({ code })
     const errors = (await module.getCompilationInfo()).messages.filter(m => m.type === 'error')
     if (errors.length) throw new Error(errors.map(m => `${m.lineNum}:${m.linePos} ${m.message}`).join('\n'))
-    const pipeline = await device.createRenderPipelineAsync({
+    const pipeline = await createRenderPipelineAsync(device, {
       layout: maps ? device.createPipelineLayout({ bindGroupLayouts: [layout, maps.layout] }) : pipelineLayout,
       primitive: { topology: 'triangle-strip' },
       vertex: { module, entryPoint: 'vertex' },
       fragment: { module, entryPoint: 'fragment', targets: targets.map(format => ({ format })) },
-    })
+    }, { warmPhase: 'studio' })
     const compileMs = performance.now() - start
     const params = device.createBuffer({ size: data.byteLength, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
     uniforms.push(params)

@@ -29,6 +29,7 @@ import {
   type ResolutionPrefs,
 } from '../perf-mode.ts'
 import type { Recorder } from '../recorder.ts'
+import { setPipelineRegistryTier } from '../pipeline-registry.ts'
 import { QUALITY_STEPS, type QualityStep } from '../res-governor.ts'
 import type { RestirDIPass } from '../restir.ts'
 import { save } from '../save.ts'
@@ -670,6 +671,7 @@ export function createGraphicsSettings(deps: GraphicsSettingsDeps): GraphicsSett
     const prev = activeTier
     activeTier = tier
     activeFeatures = features
+    setPipelineRegistryTier(gpu.device, tier)
     const spec = qualitySpecFor(tier, phone)
     activeSpec = spec
     const painted = LOCAL && !stageWorkbench ? getNearPainted() : getFirstDrawn()

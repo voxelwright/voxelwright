@@ -12,6 +12,7 @@ import { DEPTH, FAR, NEAR, shader, viewProjection, type Target } from '../probe/
 import type { CatenaryLighting } from './catenary-wires.ts'
 import { VELOCITY_FORMAT, type OverlayTemporal, type View } from './march.ts'
 import { WIND_SAMPLE_UNIFORM_BYTES, WIND_SAMPLE_WGSL, windFieldBindings, type WindFieldPass } from './wind-field.ts'
+import { createComputePipelineAsync, createRenderPipelineAsync } from './pipeline-registry.ts'
 
 export const CLOTH_COLS = 4
 export const CLOTH_ROWS = 6
@@ -437,28 +438,28 @@ export async function createClothBanners(device: GPUDevice, format: GPUTextureFo
     : null
 
   const [pipeline, pipelineVel, simPipeline] = await Promise.all([
-    device.createRenderPipelineAsync({
+    createRenderPipelineAsync(device, {
       label: 'cloth-banners',
       layout: renderLayout,
       vertex: { module: renderMod, entryPoint: 'vs', buffers: [vbLayout] },
       fragment: { module: renderMod, entryPoint: 'fs', targets: [{ format }] },
       primitive: { topology: 'triangle-list', cullMode: 'none' },
       depthStencil,
-    }),
-    device.createRenderPipelineAsync({
+    }, { warmPhase: 'idle', minTier: 'med' }),
+    createRenderPipelineAsync(device, {
       label: 'cloth-banners-vel',
       layout: renderLayout,
       vertex: { module: renderMod, entryPoint: 'vs', buffers: [vbLayout] },
       fragment: { module: renderMod, entryPoint: 'fs_vel', targets: [{ format }, { format: VELOCITY_FORMAT }] },
       primitive: { topology: 'triangle-list', cullMode: 'none' },
       depthStencil,
-    }),
+    }, { warmPhase: 'idle', minTier: 'med' }),
     simMod && simLayout
-      ? device.createComputePipelineAsync({
+      ? createComputePipelineAsync(device, {
           label: 'cloth-banners-sim',
           layout: simLayout,
           compute: { module: simMod, entryPoint: 'cs_cloth_step' },
-        })
+        }, { warmPhase: 'idle', minTier: 'med' })
       : Promise.resolve(null),
   ])
 

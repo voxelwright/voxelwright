@@ -11,6 +11,7 @@
 import { FAR, NEAR, shader, type Target } from '../probe/gpu.ts'
 import type { View } from './march.ts'
 import { REACTIVE_FORMAT } from './taa.ts'
+import { createRenderPipelineAsync } from './pipeline-registry.ts'
 
 /** Minimum vehicle speed (km/h) for airflow condensation vortices off mirrors & spoilers (#1567). */
 export const AERO_VORTEX_MIN_KMH = 160
@@ -288,7 +289,7 @@ export async function createDrivingVfx(device: GPUDevice, colorFormat: GPUTextur
   const maxBlend: GPUBlendComponent = { srcFactor: 'one', dstFactor: 'one', operation: 'max' }
 
   const [pipe, pipeReactive] = await Promise.all([
-    device.createRenderPipelineAsync({
+    createRenderPipelineAsync(device, {
       label: 'driving-vfx-pipe',
       layout,
       vertex: { module: mod, entryPoint: 'vs', buffers: [vertexBufferLayout] },
@@ -298,8 +299,8 @@ export async function createDrivingVfx(device: GPUDevice, colorFormat: GPUTextur
         targets: [{ format: colorFormat, blend: { color: premulBlend, alpha: premulBlend } }],
       },
       primitive: { topology: 'triangle-list', cullMode: 'none' },
-    }),
-    device.createRenderPipelineAsync({
+    }, { warmPhase: 'first5m' }),
+    createRenderPipelineAsync(device, {
       label: 'driving-vfx-pipe-reactive',
       layout,
       vertex: { module: mod, entryPoint: 'vs', buffers: [vertexBufferLayout] },
@@ -312,7 +313,7 @@ export async function createDrivingVfx(device: GPUDevice, colorFormat: GPUTextur
         ],
       },
       primitive: { topology: 'triangle-list', cullMode: 'none' },
-    }),
+    }, { warmPhase: 'first5m' }),
   ])
 
   const ubo = device.createBuffer({

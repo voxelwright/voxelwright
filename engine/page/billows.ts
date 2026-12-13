@@ -16,6 +16,7 @@
 import { DEPTH, FAR, NEAR, shader, type Target } from '../probe/gpu.ts'
 import { VELOCITY_FORMAT, type OverlayTemporal, type View } from './march.ts'
 import { REACTIVE_FORMAT } from './taa.ts'
+import { createRenderPipelineAsync } from './pipeline-registry.ts'
 
 const CAP = 46
 const STEM = 14
@@ -782,59 +783,59 @@ export async function createBillows(device: GPUDevice, format: GPUTextureFormat,
       shader(device, 'billows', BILLOW_CODE).then((billowMod) => {
         const billowVertex: GPUVertexState = { module: billowMod, entryPoint: 'vs', buffers: billowBuffers }
         return Promise.all([
-          device.createRenderPipelineAsync({
+          createRenderPipelineAsync(device, {
             label: 'billows-solid',
             layout: pipeLayout,
             vertex: billowVertex,
             fragment: { module: billowMod, entryPoint: 'fs', targets: [billowTarget] },
             primitive: { topology: 'triangle-list', cullMode: 'none' },
             depthStencil: { format: DEPTH, depthWriteEnabled: false, depthCompare: 'greater' },
-          }),
-          device.createRenderPipelineAsync({
+          }, { warmPhase: 'first5m' }),
+          createRenderPipelineAsync(device, {
             label: 'billows-solid-vel',
             layout: pipeLayout,
             vertex: billowVertex,
             fragment: { module: billowMod, entryPoint: 'fs_vel', targets: [billowTarget, { format: VELOCITY_FORMAT, writeMask: 0 }] },
             primitive: { topology: 'triangle-list', cullMode: 'none' },
             depthStencil: { format: DEPTH, depthWriteEnabled: false, depthCompare: 'greater' },
-          }),
-          device.createRenderPipelineAsync({
+          }, { warmPhase: 'first5m' }),
+          createRenderPipelineAsync(device, {
             label: 'billows-solid-vel-react',
             layout: pipeLayout,
             vertex: billowVertex,
             fragment: { module: billowMod, entryPoint: 'fs_vel_react', targets: [billowTarget, { format: VELOCITY_FORMAT, writeMask: 0 }, reactiveTarget] },
             primitive: { topology: 'triangle-list', cullMode: 'none' },
             depthStencil: { format: DEPTH, depthWriteEnabled: false, depthCompare: 'greater' },
-          }),
+          }, { warmPhase: 'first5m' }),
         ])
       }),
       shader(device, 'flame-tongues', TONGUE_CODE).then((tongueMod) => {
         const tongueVertex: GPUVertexState = { module: tongueMod, entryPoint: 'vs', buffers: tongueBuffers }
         return Promise.all([
-          device.createRenderPipelineAsync({
+          createRenderPipelineAsync(device, {
             label: 'flame-tongues-solid',
             layout: pipeLayout,
             vertex: tongueVertex,
             fragment: { module: tongueMod, entryPoint: 'fs', targets: [{ format }] },
             primitive: { topology: 'triangle-list', cullMode: 'none' },
             depthStencil: { format: DEPTH, depthWriteEnabled: true, depthCompare: 'greater' },
-          }),
-          device.createRenderPipelineAsync({
+          }, { warmPhase: 'first5m' }),
+          createRenderPipelineAsync(device, {
             label: 'flame-tongues-solid-vel',
             layout: pipeLayout,
             vertex: tongueVertex,
             fragment: { module: tongueMod, entryPoint: 'fs_vel', targets: [{ format }, { format: VELOCITY_FORMAT }] },
             primitive: { topology: 'triangle-list', cullMode: 'none' },
             depthStencil: { format: DEPTH, depthWriteEnabled: true, depthCompare: 'greater' },
-          }),
-          device.createRenderPipelineAsync({
+          }, { warmPhase: 'first5m' }),
+          createRenderPipelineAsync(device, {
             label: 'flame-tongues-solid-vel-react',
             layout: pipeLayout,
             vertex: tongueVertex,
             fragment: { module: tongueMod, entryPoint: 'fs_vel_react', targets: [{ format }, { format: VELOCITY_FORMAT }, reactiveTarget] },
             primitive: { topology: 'triangle-list', cullMode: 'none' },
             depthStencil: { format: DEPTH, depthWriteEnabled: true, depthCompare: 'greater' },
-          }),
+          }, { warmPhase: 'first5m' }),
         ])
       }),
     ]).then(

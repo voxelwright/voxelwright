@@ -54,6 +54,7 @@ import { createRenderGraph, RG_TRANSIENT_RGBA16F_USAGE, type RenderGraphStats, t
 import { palette } from './palette.ts'
 import { DEFAULT_SKY_CONTROLS, DEFAULT_SKY_EXPOSURE, NIGHT_GLOW, NIGHT_GLOW_PALE, NIGHT_RAIN_GLOW, STYLE_C, getSkyControls, nightWeight, styleCWallWgsl } from './style.ts'
 import { releaseBuffer } from './wasm.ts'
+import { createComputePipeline, createComputePipelineAsync, createRenderPipeline, createRenderPipelineAsync } from './pipeline-registry.ts'
 
 /**
  * A number an address asks for (#81: the measuring knobs, `?workers=`, `?pool=`, `?farfaces=` and the like), kept
@@ -1069,7 +1070,8 @@ fn autotile(albedo: vec3f, kind: u32, cell: vec3i, level: u32, n: vec3f, q: vec3
 `
 
 const TRIES = bounded(new URLSearchParams(globalThis.location?.search ?? '').get('tries'), 16, 1, 64, true)
-const THROUGH = bounded(new URLSearchParams(globalThis.location?.search ?? '').get('through'), 2, 0.1, 64).toFixed(2)
+const THROUGH_NUM = bounded(new URLSearchParams(globalThis.location?.search ?? '').get('through'), 2, 0.1, 64)
+const THROUGH = THROUGH_NUM.toFixed(2)
 const PANES = bounded(new URLSearchParams(globalThis.location?.search ?? '').get('panes'), 2, 1, 8, true)
 const INLOOP = new URLSearchParams(globalThis.location?.search ?? '').get('walk') === 'loop'
 
@@ -2045,13 +2047,22 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
   // ── Compute pipeline caches (Pass 0 beam & Pass 1 vis) ──
   const visKeyOf = (mirrors: boolean, far: boolean, isUnder: boolean, foliageWarp = false) =>
     `${(mirrors ? 1 : 0) | (far ? 2 : 0) | (isUnder ? 4 : 0) | (foliageWarp ? 8 : 0)}`
+  const visExtraConstants: Record<string, number> = {
+    ...(TRIES !== 16 && world.options.bricks && !INLOOP ? { FINE_TRIES: TRIES } : {}),
+    ...(THROUGH_NUM !== 2 ? { GLASS_THROUGH: THROUGH_NUM } : {}),
+    ...(PANES !== 2 ? { GLASS_PANES: PANES } : {}),
+  }
+  const shadeExtraConstants: Record<string, number> = {
+    ...(TRIES !== 16 && world.options.bricks && !INLOOP ? { FINE_TRIES: TRIES } : {}),
+    ...(THROUGH_NUM !== 2 ? { GLASS_THROUGH: THROUGH_NUM } : {}),
+  }
   const visDesc = (mod: GPUShaderModule, mirrors: boolean, far: boolean, isUnder: boolean, foliageWarp = false): GPUComputePipelineDescriptor => ({
     label: `march-vis${mirrors ? '' : ' plain'}${far ? ' far' : ''}${isUnder ? ' under' : ''}${foliageWarp ? ' warp' : ''}`,
     layout: visLayout,
     compute: {
       module: mod,
       entryPoint: 'cs_vis',
-      constants: { MIRRORS: mirrors ? 1 : 0, FAR_MODEL: far ? 1 : 0, UNDERWATER: isUnder ? 1 : 0, USE_FOLIAGE_WARP: foliageWarp ? 1 : 0 },
+      constants: { MIRRORS: mirrors ? 1 : 0, FAR_MODEL: far ? 1 : 0, UNDERWATER: isUnder ? 1 : 0, USE_FOLIAGE_WARP: foliageWarp ? 1 : 0, ...visExtraConstants },
     },
   })
   const visCoarseDesc = (mod: GPUShaderModule, mirrors: boolean, far: boolean, isUnder: boolean, foliageWarp = false): GPUComputePipelineDescriptor => ({
@@ -2082,20 +2093,20 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
     },
   })
   const makeBeamPipeline = (mod: GPUShaderModule | null) =>
-    mod && hasCompute ? device.createComputePipelineAsync({ label: 'march-beam', layout: beamLayout, compute: { module: mod, entryPoint: 'cs_beam' } }) : Promise.resolve(null)
+    mod && hasCompute ? createComputePipelineAsync(device, { label: 'march-beam', layout: beamLayout, compute: { module: mod, entryPoint: 'cs_beam' } }, { warmPhase: 'boot' }) : Promise.resolve(null)
   const makeVisPodiumPipeline = (mod: GPUShaderModule | null) =>
-    mod && hasCompute ? device.createComputePipelineAsync({ label: 'march-vis-podium', layout: visLayout, compute: { module: mod, entryPoint: 'cs_vis_podium' } }) : Promise.resolve(null)
+    mod && hasCompute ? createComputePipelineAsync(device, { label: 'march-vis-podium', layout: visLayout, compute: { module: mod, entryPoint: 'cs_vis_podium' } }, { warmPhase: 'boot' }) : Promise.resolve(null)
   const makeVisPipeline = (mod: GPUShaderModule | null, mirrors: boolean, far = false, isUnder = false, foliageWarp = false) =>
-    mod && hasCompute ? device.createComputePipelineAsync(visDesc(mod, mirrors, far, isUnder, foliageWarp)) : Promise.resolve(null)
+    mod && hasCompute ? createComputePipelineAsync(device, visDesc(mod, mirrors, far, isUnder, foliageWarp), { warmPhase: 'boot' }) : Promise.resolve(null)
   const makeVisCoarsePipeline = (mod: GPUShaderModule | null, mirrors: boolean, far = false, isUnder = false, foliageWarp = false) =>
-    mod && hasCompute ? device.createComputePipelineAsync(visCoarseDesc(mod, mirrors, far, isUnder, foliageWarp)) : Promise.resolve(null)
+    mod && hasCompute ? createComputePipelineAsync(device, visCoarseDesc(mod, mirrors, far, isUnder, foliageWarp), { warmPhase: 'boot' }) : Promise.resolve(null)
   const makeVisFlatPipeline = (mod: GPUShaderModule | null, mirrors: boolean, far = false, isUnder = false, foliageWarp = false) =>
-    mod && hasCompute ? device.createComputePipelineAsync(visFlatDesc(mod, mirrors, far, isUnder, foliageWarp)) : Promise.resolve(null)
+    mod && hasCompute ? createComputePipelineAsync(device, visFlatDesc(mod, mirrors, far, isUnder, foliageWarp), { warmPhase: 'boot' }) : Promise.resolve(null)
   const makeVisEdgePipeline = (mod: GPUShaderModule | null, mirrors: boolean, far = false, isUnder = false, foliageWarp = false) =>
-    mod && hasCompute ? device.createComputePipelineAsync(visEdgeDesc(mod, mirrors, far, isUnder, foliageWarp)) : Promise.resolve(null)
+    mod && hasCompute ? createComputePipelineAsync(device, visEdgeDesc(mod, mirrors, far, isUnder, foliageWarp), { warmPhase: 'boot' }) : Promise.resolve(null)
   const makeHalfGbufPipeline = (mod: GPUShaderModule | null) =>
     mod && hasCompute
-      ? device.createRenderPipelineAsync({
+      ? createRenderPipelineAsync(device, {
           label: 'march-half-gbuf',
           layout: halfGbufLayout,
           vertex: { module: mod, entryPoint: 'vs' },
@@ -2110,23 +2121,23 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
             ],
           },
           depthStencil: { format: DEPTH, depthWriteEnabled: true, depthCompare: 'always' },
-        })
+        }, { warmPhase: 'boot' })
       : Promise.resolve(null)
   const makeReflClassifyPipeline = (mod: GPUShaderModule | null) =>
     mod && hasCompute
-      ? device.createComputePipelineAsync({ label: 'march-refl-classify', layout: reflClassifyLayout, compute: { module: mod, entryPoint: 'cs_refl_classify' } })
+      ? createComputePipelineAsync(device, { label: 'march-refl-classify', layout: reflClassifyLayout, compute: { module: mod, entryPoint: 'cs_refl_classify' } }, { warmPhase: 'boot' })
       : Promise.resolve(null)
   const makeReflTracePipeline = (mod: GPUShaderModule | null, night: boolean) =>
     mod && hasCompute
-      ? device.createComputePipelineAsync({ label: `march-refl-trace${night ? ' night' : ''}`, layout: reflTraceLayout, compute: { module: mod, entryPoint: 'cs_refl_trace', constants: { NIGHT: night ? 1 : 0 } } })
+      ? createComputePipelineAsync(device, { label: `march-refl-trace${night ? ' night' : ''}`, layout: reflTraceLayout, compute: { module: mod, entryPoint: 'cs_refl_trace', constants: { NIGHT: night ? 1 : 0 } } }, { warmPhase: 'boot' })
       : Promise.resolve(null)
   const makeReflDenoisePipeline = (mod: GPUShaderModule | null) =>
     mod && hasCompute
-      ? device.createComputePipelineAsync({ label: 'march-refl-denoise', layout: reflDenoiseLayout, compute: { module: mod, entryPoint: 'cs_refl_denoise' } })
+      ? createComputePipelineAsync(device, { label: 'march-refl-denoise', layout: reflDenoiseLayout, compute: { module: mod, entryPoint: 'cs_refl_denoise' } }, { warmPhase: 'boot' })
       : Promise.resolve(null)
   const makeEnvProbePipeline = (mod: GPUShaderModule | null, night: boolean) =>
     mod && hasCompute
-      ? device.createComputePipelineAsync({ label: `march-env-probe${night ? ' night' : ''}`, layout: envProbeLayout, compute: { module: mod, entryPoint: 'cs_env_probe', constants: { NIGHT: night ? 1 : 0 } } })
+      ? createComputePipelineAsync(device, { label: `march-env-probe${night ? ' night' : ''}`, layout: envProbeLayout, compute: { module: mod, entryPoint: 'cs_env_probe', constants: { NIGHT: night ? 1 : 0 } } }, { warmPhase: 'boot' })
       : Promise.resolve(null)
   const makeSunUpdater = () =>
     hasCompute && SUN_COMPUTE_ON
@@ -2207,20 +2218,21 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
         AUTOTILE: autotileOn ? 1 : 0,
         TERRACE_SUN: TERRACE_SUN_ON ? 1 : 0,
         FAST_SHADE: fastShadeOn ? 1 : 0,
+        ...shadeExtraConstants,
       },
       targets: shadeTargets(mirrors, targetFormat, readback),
     },
     depthStencil: { format: DEPTH, depthWriteEnabled: true, depthCompare: 'always' },
   })
   const shadingAs = (mod: GPUShaderModule, mirrors: boolean, foggy = false, night = false, isUnder = false, occ = false, targetFormat: GPUTextureFormat = format, readback = false, useGtao = false, useCluster = false, useGi = false, useRestir = false, useSplitRefl = false, useClusterGobo = false, useCaustics = false, useStudioPodium = podiumBoot) =>
-    device.createRenderPipelineAsync(shadeDesc(mod, mirrors, foggy, night, isUnder, occ, targetFormat, readback, useGtao, useCluster, useGi, useRestir, useSplitRefl, useClusterGobo, useCaustics, useStudioPodium))
+    createRenderPipelineAsync(device, shadeDesc(mod, mirrors, foggy, night, isUnder, occ, targetFormat, readback, useGtao, useCluster, useGi, useRestir, useSplitRefl, useClusterGobo, useCaustics, useStudioPodium), { warmPhase: 'boot' })
   const shading = (mod: GPUShaderModule, defer = false, useGtao = gtaoWanted, useSplitRefl = defaultSplitRefl(true)) => Promise.all([defer ? null : shadingAs(mod, true, false, false, false, false, format, false, useGtao, false, false, false, useSplitRefl), shadingAs(mod, false, false, false, false, false, format, false, useGtao, false, false, false, false)])
-  const sunning = (mod: GPUShaderModule) => device.createRenderPipelineAsync({
+  const sunning = (mod: GPUShaderModule) => createRenderPipelineAsync(device, {
     label: 'sun map',
     layout: sunLayout,
     vertex: { module: mod, entryPoint: 'vs' },
     fragment: { module: mod, entryPoint: 'fs_sun', targets: [{ format: 'r32float' }] },
-  })
+  }, { warmPhase: 'boot' })
 
   const bootMirrors = !deferMirrors && !deferNonCritical
   // Keep `USE_GTAO = 1` in `march-shade` whenever GTAO is wanted (even while `createGtao()` is deferred),
@@ -2615,7 +2627,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
     let p = visPipelines.get(k)
     if (!p && visModNow) {
       mark(SHADER_COMPILE)
-      p = device.createComputePipeline(visDesc(visModNow, mirrors, far, isUnder, foliageWarp))
+      p = createComputePipeline(device, visDesc(visModNow, mirrors, far, isUnder, foliageWarp), { warmPhase: 'boot', allowSync: true })
       visPipelines.set(k, p)
     }
     return p!
@@ -2645,7 +2657,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
     let p = shadePipelines.get(k)
     if (!p) {
       mark(SHADER_COMPILE)
-      p = device.createRenderPipeline(shadeDesc(shadeModNow, mirrors, foggy, night, isUnder, occ, targetFormat, readback, useGtao, useCluster, useGi, useRestir, useSplitRefl, useClusterGobo, useCaustics, useStudioPodium))
+      p = createRenderPipeline(device, shadeDesc(shadeModNow, mirrors, foggy, night, isUnder, occ, targetFormat, readback, useGtao, useCluster, useGi, useRestir, useSplitRefl, useClusterGobo, useCaustics, useStudioPodium), { warmPhase: 'boot', allowSync: true })
       shadePipelines.set(k, p)
     }
     return p
@@ -2994,7 +3006,7 @@ fn neonFace(idx: u32) -> vec3f {
     if (neonPipelines.has(targetFormat) || neonMaking.has(targetFormat)) return
     neonMaking.add(targetFormat)
     neonModPromise ??= shader(device, 'march-neon', neonPassCode())
-    void neonModPromise.then((module) => device.createRenderPipelineAsync({
+    void neonModPromise.then((module) => createRenderPipelineAsync(device, {
       label: `march-neon (${targetFormat})`,
       layout: neonPipelineLayout,
       vertex: { module, entryPoint: 'vs' },
@@ -3006,7 +3018,7 @@ fn neonFace(idx: u32) -> vec3f {
           blend: { color: { srcFactor: 'one', dstFactor: 'one' }, alpha: { srcFactor: 'zero', dstFactor: 'one' } },
         }],
       },
-    })).then(
+    }, { warmPhase: 'first5m' })).then(
       (p) => { neonPipelines.set(targetFormat, p) },
       (error: unknown) => { console.error('The march-neon pipeline could not be compiled', error) },
     ).finally(() => { neonMaking.delete(targetFormat) })
@@ -3096,7 +3108,7 @@ fn clayNormal(p: vec3f) -> vec3f {
     if (sdfClayPipelines.has(targetFormat) || sdfClayMaking.has(targetFormat)) return
     sdfClayMaking.add(targetFormat)
     sdfClayModPromise ??= shader(device, 'march-sdf-clay', sdfClayPassCode())
-    void sdfClayModPromise.then((module) => device.createRenderPipelineAsync({
+    void sdfClayModPromise.then((module) => createRenderPipelineAsync(device, {
       label: `march-sdf-clay (${targetFormat})`,
       layout: sdfClayPipelineLayout,
       vertex: { module, entryPoint: 'vs' },
@@ -3111,7 +3123,7 @@ fn clayNormal(p: vec3f) -> vec3f {
           },
         }],
       },
-    })).then(
+    }, { warmPhase: 'lazy' })).then(
       (p) => { sdfClayPipelines.set(targetFormat, p) },
       (error: unknown) => { console.error('The march-sdf-clay pipeline could not be compiled', error) },
     ).finally(() => { sdfClayMaking.delete(targetFormat) })
@@ -3944,7 +3956,7 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
         ? ['rg11b10ufloat', 'rgba16float']
         : ['rgba16float']
       for (const fmt of warmFmts) {
-        void device.createRenderPipelineAsync(decalDesc(fmt)).then((p) => {
+        void createRenderPipelineAsync(device, decalDesc(fmt), { warmPhase: 'first5m' }).then((p) => {
           if (!destroyed && !pipelines.has(fmt)) pipelines.set(fmt, p)
         }, () => {})
       }
@@ -4002,7 +4014,7 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
         }
         let pipe = pipelines.get(params.format)
         if (!pipe) {
-          pipe = device.createRenderPipeline(decalDesc(params.format))
+          pipe = createRenderPipeline(device, decalDesc(params.format), { warmPhase: 'first5m', allowSync: true })
           pipelines.set(params.format, pipe)
         }
         const pass = encoder.beginRenderPass({
@@ -4156,7 +4168,7 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
       const key = shadeKeyOf(s.mirrors, s.foggy, s.night, s.isUnder, s.occ, s.format, false, s.useGtao, s.useCluster, s.useGi, s.useRestir, s.useSplitRefl, s.useClusterGobo, s.useCaustics, s.useStudioPodium)
       let pipe = probeShadePipelines.get(key)
       if (!pipe) {
-        pipe = device.createRenderPipeline({
+        pipe = createRenderPipeline(device, {
           label: 'march-shade-probe-pipe',
           layout: probeShadeLayout,
           vertex: { module: probeShadeMod, entryPoint: 'vs' },
@@ -4185,10 +4197,11 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
               AUTOTILE: autotileOn ? 1 : 0,
               TERRACE_SUN: TERRACE_SUN_ON ? 1 : 0,
               FAST_SHADE: fastShadeOn ? 1 : 0,
+              ...shadeExtraConstants,
             },
             targets: [{ format: s.format, writeMask: 0 }],
           },
-        })
+        }, { warmPhase: 'studio', allowSync: true })
         probeShadePipelines.set(key, pipe)
       }
       const reflView = s.useSplitRefl && reflHistView ? reflHistView[reflPing] : zeroHalfView
@@ -6431,7 +6444,7 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
       if ((giOn || extGi) && !behind) ensureVoxelizer()
       if (splitReflOn && !behind) {
         ensureReflPipelines()
-        if (day < 0.35 || lightsNow() > 0 || screen.up > 0) ensureReflNightPipelines()
+        ensureReflNightPipelines()
       }
       const hasFar = farMap[3] > 0
       warmVis(true, hasFar, under)
@@ -6442,10 +6455,10 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
       }
       if (!behind && !podiumBoot) {
         mirrorsStarted = true
-        const wantNightNow = lightsNow() > 0 || screen.up > 0 || localLights.count > 0
         warmShadeWith(true, false, false, under, false, () => { mirrorsReady = true }, format, false, targetGtao, false, false, false, targetSplit)
         if (giOn) warmShadeWith(true, false, false, under, false, () => { mirrorsReady = true }, format, false, targetGtao, false, true, false, targetSplit)
-        if (wantNightNow) warmShadeWith(true, false, true, under, false, () => { mirrorsReady = true }, format, false, targetGtao, false, false, false, targetSplit)
+        warmShadeWith(true, false, true, under, false, () => { mirrorsReady = true }, format, false, targetGtao, false, false, false, targetSplit)
+        if (hasCompute) warmShadeWith(true, false, true, under, false, () => { mirrorsReady = true }, format, false, targetGtao, true, false, false, targetSplit)
       }
     },
     updateEnvProbe(encoder, worldPos, opts) {

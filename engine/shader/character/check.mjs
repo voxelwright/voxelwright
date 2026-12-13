@@ -17,6 +17,7 @@ export async function checkCharacters(page, url, check) {
   }
   const result = await page.evaluate(async (compare) => {
     const { CHARACTER_SURFACE } = await import('/page/character-surface.ts')
+    const { createComputePipelineAsync } = await import('/page/pipeline-registry.ts')
     const { createCharacterRenderer } = await import('/page/characters.ts')
     const { GLOBALS_LIGHT_SUN_F32: sun, GLOBALS_BYTES } = await import('/page/march.ts')
     const { offscreen } = await import('/probe/gpu.ts')
@@ -56,7 +57,7 @@ export async function checkCharacters(page, url, check) {
         let c = fn_dye(base, select(-0.44, 0.44, i % 2u == 1u), 0.0);
         samples[i] = vec4f(c, min(base.r - c.r, c.b - base.b));
       }` })
-    const pipeline = await d.createComputePipelineAsync({ layout: 'auto', compute: { module, entryPoint: 'warm' } })
+    const pipeline = await createComputePipelineAsync(d, { label: 'character-check-warm', layout: 'auto', compute: { module, entryPoint: 'warm' } }, { warmPhase: 'studio' })
     const enc = d.createCommandEncoder()
     const pass = enc.beginComputePass()
     pass.setPipeline(pipeline)

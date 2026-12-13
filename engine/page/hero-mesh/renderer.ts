@@ -26,6 +26,7 @@ import { buildCarvedOccupancy, capThickness, checkCrop, makeCaps, makeCarveCaps,
 import { BURN_SLABS, HEAT_UNSEEN, HeroHeat, settleHeroHeat } from "./heat.ts"
 import { surfaceUnit, writeVehicleSurface, type VehicleSurface } from '../vehicle-surface.ts'
 import { VEHICLE_NEAR_FADE_START } from "../husk-materials.ts"
+import { createRenderPipeline, createRenderPipelineAsync } from '../pipeline-registry.ts'
 
 export interface HeroSkin {
   driverDoor?(front: number, low: V3, per: number): DriverDoor | undefined
@@ -563,28 +564,28 @@ export async function createHeroRenderer(
       depthBiasSlopeScale: 1.5,
     }
     const shadowVertexBufs: GPUVertexBufferLayout[] = [meshLayout[0]]
-    const solidPipe = device.createRenderPipeline({
+    const solidPipe = createRenderPipeline(device, {
       label: 'hero-shadow-solid',
       layout: pipeLayout,
       vertex: { module: shadowMod, entryPoint: 'vs_shadow_solid', buffers: shadowVertexBufs },
       primitive: { topology: 'triangle-list', frontFace: 'ccw', cullMode: 'none' },
       depthStencil,
-    })
-    const carvedPipe = device.createRenderPipeline({
+    }, { warmPhase: 'first5m', allowSync: true })
+    const carvedPipe = createRenderPipeline(device, {
       label: 'hero-shadow-carved',
       layout: pipeLayout,
       vertex: { module: shadowMod, entryPoint: 'vs_shadow_carved', buffers: shadowVertexBufs },
       fragment: { module: shadowMod, entryPoint: 'fs_shadow_carved', targets: [] },
       primitive: { topology: 'triangle-list', frontFace: 'ccw', cullMode: 'none' },
       depthStencil,
-    })
-    const capPipe = device.createRenderPipeline({
+    }, { warmPhase: 'first5m', allowSync: true })
+    const capPipe = createRenderPipeline(device, {
       label: 'hero-shadow-cap',
       layout: pipeLayout,
       vertex: { module: shadowMod, entryPoint: 'vs_shadow_cap', buffers: capLayout },
       primitive: { topology: 'triangle-list', frontFace: 'ccw', cullMode: 'none' },
       depthStencil,
-    })
+    }, { warmPhase: 'first5m', allowSync: true })
     const selBufs: readonly [GPUBuffer, GPUBuffer] = [
       device.createBuffer({ label: 'hero-shadow-sel-0', size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST }),
       device.createBuffer({ label: 'hero-shadow-sel-1', size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST }),
@@ -829,7 +830,7 @@ export async function createHeroRenderer(
     const { key, desc } = pipeDescriptor(kind, format, mirrored, cap, debug, sceneLighting, side, detailAtlas, false, solid, cullMode, glassStage)
     let pipeline = pipes.get(key)
     if (pipeline) return pipeline
-    pipeline = device.createRenderPipeline(desc)
+    pipeline = createRenderPipeline(device, desc, { warmPhase: 'first5m', allowSync: true })
     pipes.set(key,pipeline)
     return pipeline
   }
@@ -867,7 +868,7 @@ export async function createHeroRenderer(
     const { key, desc } = pipeDescriptor(kind, format, mirrored, cap, 'beauty', true, side, detailAtlas, merged, solid, cullMode, glassStage)
     if (pipes.has(key)) return
     try {
-      const compiled = await device.createRenderPipelineAsync(desc)
+      const compiled = await createRenderPipelineAsync(device, desc, { warmPhase: 'first5m' })
       if (!dead && !pipes.has(key)) pipes.set(key, compiled)
     } catch {
       // Ignore prewarm failures; synchronous fallback in `pipe()` handles unsupported/mocked variants.

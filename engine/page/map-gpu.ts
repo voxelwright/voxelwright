@@ -7,6 +7,7 @@ import { BUDGET } from './bay.ts'
 import { releaseBuffer } from './wasm.ts'
 import type { MapData } from './nav-data.ts'
 import type { GpsRoute } from './gps.ts'
+import { createRenderPipelineAsync } from './pipeline-registry.ts'
 
 export interface MapCamera {
   /** Target center on the ground plane in world metres (x east, z south). */
@@ -833,14 +834,14 @@ export class MapGpu {
         // Pace the 5 MSAA pipelines sequentially on WebKit so `ensureMap()` at intro boot never floods Metal's serial queue (#1595).
         const out: GPURenderPipeline[] = []
         for (let i = 0; i < descs.length; i++) {
-          out.push(await device.createRenderPipelineAsync(descs[i]))
+          out.push(await createRenderPipelineAsync(device, descs[i], { warmPhase: 'boot' }))
           if (i + 1 < descs.length) {
             await new Promise<void>((r) => requestAnimationFrame(() => setTimeout(r, 16)))
           }
         }
         return out
       })()
-      : Promise.all(descs.map((d) => device.createRenderPipelineAsync(d)))
+      : Promise.all(descs.map((d) => createRenderPipelineAsync(device, d, { warmPhase: 'boot' })))
     this.pipeWarming = compileAll.then(
       ([t, r, b, rt, bc]) => {
         this.terrainPipe = t; this.roadPipe = r; this.bldgPipe = b; this.routePipe = rt; this.beaconPipe = bc

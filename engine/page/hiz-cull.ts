@@ -19,6 +19,7 @@
 // storage textures + unfilterable `textureLoad`, zero steady-state heap or bind-group allocations.
 
 import { NEAR } from '../probe/gpu.ts'
+import { createComputePipeline, createComputePipelineAsync } from './pipeline-registry.ts'
 
 /** Maximum Hi-Z mip-0 dimensions (width x height); 512x256 r32float mip chain uses ~699 KB VRAM. */
 export const HIZ_MAX_WIDTH = 512
@@ -521,9 +522,9 @@ export function createHiZPyramid(
   const warm = (): Promise<void> => {
     if (basePipe && tailPipe) return Promise.resolve()
     if (warmPromise) return warmPromise
-    const mk = device.createComputePipelineAsync
-      ? (d: GPUComputePipelineDescriptor) => device.createComputePipelineAsync(d)
-      : (d: GPUComputePipelineDescriptor) => Promise.resolve(device.createComputePipeline(d))
+    const mk = typeof device.createComputePipelineAsync === 'function'
+      ? (d: GPUComputePipelineDescriptor) => createComputePipelineAsync(device, d, { warmPhase: 'first5m' })
+      : (d: GPUComputePipelineDescriptor) => Promise.resolve(createComputePipeline(device, d, { warmPhase: 'first5m', allowSync: true }))
     warmPromise = Promise.all([
       mk({ label: 'hiz-spd-base-pipe', layout: basePl, compute: { module: baseMod, entryPoint: 'cs_hiz_spd_base' } }),
       mk({ label: 'hiz-spd-tail-pipe', layout: tailPl, compute: { module: tailMod, entryPoint: 'cs_hiz_spd_tail' } }),

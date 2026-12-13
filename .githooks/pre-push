@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# Fast Pre-Push Shader & Late-Compile Gate (#1610).
+# Enable locally with: git config core.hooksPath .githooks
+# Skips automatically in <50 ms when no shader/render files changed, or when SKIP_SHADER_GATE=1.
+set -euo pipefail
+
+if [[ "${SKIP_SHADER_GATE:-0}" == "1" ]] || [[ "${CI:-}" == "true" ]]; then
+  exit 0
+fi
+
+ROOT="$(git rev-parse --show-toplevel)"
+node "$ROOT/scripts/pipeline-registry-lint.mjs"
+node "$ROOT/engine/test/pre-push-shader-gate.mjs"

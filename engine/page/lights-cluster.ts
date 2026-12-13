@@ -42,6 +42,7 @@ import {
   clusterZToDepth,
   depthToClusterZ,
 } from './march-shade-wgsl.ts'
+import { createComputePipelineAsync } from './pipeline-registry.ts'
 
 export {
   CLUSTER_COUNT,
@@ -638,16 +639,16 @@ export async function createClusteredLights(
   })
 
   const [boundsPipe, cullPipe] = await Promise.all([
-    device.createComputePipelineAsync({
+    createComputePipelineAsync(device, {
       label: 'lights-cluster-bounds',
       layout: device.createPipelineLayout({ bindGroupLayouts: [boundsLayout] }),
       compute: { module: boundsMod, entryPoint: 'cs_cluster_bounds' },
-    }),
-    device.createComputePipelineAsync({
+    }, { warmPhase: 'first5m' }),
+    createComputePipelineAsync(device, {
       label: 'lights-cluster-cull',
       layout: device.createPipelineLayout({ bindGroupLayouts: [cullLayout] }),
       compute: { module: cullMod, entryPoint: 'cs_cluster_cull' },
-    }),
+    }, { warmPhase: 'first5m' }),
   ])
 
   const paramsBuffer = device.createBuffer({

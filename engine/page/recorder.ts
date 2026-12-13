@@ -4,6 +4,7 @@
 // for human feedback (feedback.ts), local session flushes (POST /api/session), deterministic replay (replay.mjs),
 // and GTA-style automated / AI playtest runners (playtest.mjs).
 import type { GpuPassBreakdown } from './gpu-frame-cost.ts'
+import type { LatePipelineCompileEvent } from './pipeline-registry.ts'
 import type { Input } from './input.ts'
 import type { Living } from './living.ts'
 import type { Marcher, View } from './march.ts'
@@ -243,6 +244,8 @@ export interface SessionSummary {
   highCount: number
   /** Counts of world edits that cannot be reconstructed by `replayEdit` (`lay`, `carveCells`, `echo`, #393). */
   unreplayableEdits?: Record<string, number>
+  /** Number of non-studio GPU pipelines compiled after `loaderDismissed` (#1610). */
+  latePipelineCompiles?: number
 }
 
 export interface CrashEvent {
@@ -384,6 +387,8 @@ export interface SessionTrace {
     resolution?: ResolutionFacts | null
     /** Per-pass GPU timestamp breakdown at snapshot time (`engine.gpuPassMs`, #1596). */
     gpuPassMs?: GpuPassBreakdown | null
+    /** Pipelines compiled after `loaderDismissed` outside `'studio'` (`engine.pipelines.lateCompiles`, #1610). */
+    latePipelineCompiles?: readonly LatePipelineCompileEvent[]
     /** Optional metadata attached by automated soak runners (seed, route, GPU quietness, etc.). */
     soak?: Record<string, unknown>
   }
@@ -938,6 +943,8 @@ export interface RecorderDeps {
   resolution?: () => ResolutionFacts | null
   /** Per-pass GPU timing breakdown (`engine.gpuPassMs`, #1596), read lazily for snapshots and feedback reports. */
   gpuPassMs?: () => GpuPassBreakdown | null
+  /** Non-studio pipelines compiled after `loaderDismissed` (`pipeline-registry.ts`, #1610). */
+  latePipelineCompiles?: () => readonly LatePipelineCompileEvent[]
   clock: () => number
   groundAt: (x: number, z: number) => number
   tunnelY?: (x: number, z: number) => number
@@ -1078,7 +1085,7 @@ export const CRASH_EVENTS_MAX = 20
 export const CRASH_MAX_AGE_MS = 24 * 3600_000
 const CRASH_MAX_BYTES = 8192
 const IMMEDIATE_CRASH_EVENTS = new Set(['settings_opened', 'graphics_changed', 'device_lost', 'error', 'unhandledrejection', 'cold_draw'])
-const PROMPT_CRASH_EVENTS = new Set(['blast', 'crash', 'scale_changed', 'gpu_fault', 'worker_lost', 'settings_closed', 'reset', 'garage_phase'])
+const PROMPT_CRASH_EVENTS = new Set(['blast', 'crash', 'scale_changed', 'gpu_fault', 'worker_lost', 'settings_closed', 'reset', 'garage_phase', 'latePipelineCompile'])
 const NOTABLE_CRASH_EVENTS = new Set([
   'blast', 'crash', 'settings_opened', 'settings_closed', 'graphics_changed', 'scale_changed',
   'device_lost', 'gpu_fault', 'worker_lost', 'error', 'unhandledrejection', 'mount', 'dismount',
@@ -1088,6 +1095,8 @@ const NOTABLE_CRASH_EVENTS = new Set([
   'garage_phase', 'garage',
   // A first draw with a `march-shade` pipeline (march.ts `coldShadeDraws`): WebKit compiles its Metal then (#431, #707).
   'cold_draw',
+  // Any non-studio GPU pipeline created after `loaderDismissed` (#1610 self-healing telemetry).
+  'latePipelineCompile',
 ])
 /**
  * How much the memory the crash box can see (Wasm memories and the GPU ledger) may grow past the last breadcrumb before
@@ -3249,6 +3258,7 @@ export function createRecorder(deps: RecorderDeps): Recorder {
         criticalCount: lifetimeCriticalCount,
         highCount: lifetimeHighCount,
         ...(Object.keys(unreplayableEdits).length ? { unreplayableEdits: { ...unreplayableEdits } } : {}),
+        ...(deps.latePipelineCompiles ? { latePipelineCompiles: deps.latePipelineCompiles().length } : {}),
       }
     },
 
@@ -3303,6 +3313,7 @@ export function createRecorder(deps: RecorderDeps): Recorder {
           targetFps: r1(targetFpsOf(p.targetFps)),
           resolution: resolutionOf(deps.resolution?.()),
           ...(deps.gpuPassMs ? { gpuPassMs: deps.gpuPassMs() } : {}),
+          ...(deps.latePipelineCompiles ? { latePipelineCompiles: deps.latePipelineCompiles() } : {}),
         },
         summary: self.summary(),
         pick: options.pick ?? null,

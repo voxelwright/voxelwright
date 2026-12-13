@@ -8,6 +8,7 @@ import { writeFrustumPlanesFromCamera, type GpuCamera } from './gpu-particles.ts
 import { HERO_SOOT } from './hero-constants.ts'
 import type { HeroHeat } from './hero-mesh.ts'
 import { VELOCITY_FORMAT, type OverlayTemporal, type View } from './march.ts'
+import { createComputePipelineAsync, createRenderPipelineAsync } from './pipeline-registry.ts'
 
 /** Maximum concurrent GPU-simulated debris crumbs and sparks (power of 2 for 256 x 64 workgroups). */
 const MOST = 16384
@@ -647,48 +648,48 @@ export async function crumbs(device: GPUDevice, format: GPUTextureFormat, option
     if (pipelineDirect && pipelineDirectVel && pipelineIndirect && pipelineIndirectVel) return Promise.resolve()
     return (warming ??= Promise.all([
       shader(device, 'crumbs-direct', RENDER_DIRECT_WGSL).then((directModule) => Promise.all([
-        device.createRenderPipelineAsync({
+        createRenderPipelineAsync(device, {
           label: 'crumbs-direct',
           layout: directRenderLayout,
           vertex: { module: directModule, entryPoint: 'vs' },
           fragment: { module: directModule, entryPoint: 'fs', targets: [{ format }] },
           primitive: { topology: 'triangle-list', cullMode: 'none' },
           depthStencil: { format: DEPTH, depthWriteEnabled: true, depthCompare: 'greater' },
-        }),
-        device.createRenderPipelineAsync({
+        }, { warmPhase: 'first5m' }),
+        createRenderPipelineAsync(device, {
           label: 'crumbs-direct-vel',
           layout: directRenderLayout,
           vertex: { module: directModule, entryPoint: 'vs' },
           fragment: { module: directModule, entryPoint: 'fs_vel', targets: [{ format }, { format: VELOCITY_FORMAT }] },
           primitive: { topology: 'triangle-list', cullMode: 'none' },
           depthStencil: { format: DEPTH, depthWriteEnabled: true, depthCompare: 'greater' },
-        }),
+        }, { warmPhase: 'first5m' }),
       ])),
       shader(device, 'crumbs-indirect', RENDER_INDIRECT_WGSL).then((indirectModule) => Promise.all([
-        device.createRenderPipelineAsync({
+        createRenderPipelineAsync(device, {
           label: 'crumbs-indirect',
           layout: indirectRenderLayout,
           vertex: { module: indirectModule, entryPoint: 'vs' },
           fragment: { module: indirectModule, entryPoint: 'fs', targets: [{ format }] },
           primitive: { topology: 'triangle-list', cullMode: 'none' },
           depthStencil: { format: DEPTH, depthWriteEnabled: true, depthCompare: 'greater' },
-        }),
-        device.createRenderPipelineAsync({
+        }, { warmPhase: 'first5m' }),
+        createRenderPipelineAsync(device, {
           label: 'crumbs-indirect-vel',
           layout: indirectRenderLayout,
           vertex: { module: indirectModule, entryPoint: 'vs' },
           fragment: { module: indirectModule, entryPoint: 'fs_vel', targets: [{ format }, { format: VELOCITY_FORMAT }] },
           primitive: { topology: 'triangle-list', cullMode: 'none' },
           depthStencil: { format: DEPTH, depthWriteEnabled: true, depthCompare: 'greater' },
-        }),
+        }, { warmPhase: 'first5m' }),
       ])),
       hasCompute
         ? shader(device, `crumbs-compute${usesSubgroups ? '-sg' : '-wg'}`, buildComputeWgsl(usesSubgroups))
-            .then((computeModule) => device.createComputePipelineAsync({
+            .then((computeModule) => createComputePipelineAsync(device, {
               label: 'crumbs-compute',
               layout: computeLayout,
               compute: { module: computeModule, entryPoint: 'cs_step_crumbs' },
-            }))
+            }, { warmPhase: 'first5m' }))
             .catch(() => null)
         : Promise.resolve(null),
     ]).then(

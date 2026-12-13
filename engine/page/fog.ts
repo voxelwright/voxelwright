@@ -7,6 +7,7 @@
 //   ?fog=0.8      how thick, 0 (none, the default) to 1; `engine.fog` sets it while the page runs
 import { shader, type Target } from '../probe/gpu.ts'
 import { GLOBALS, type Marcher, type View } from './march.ts'
+import { createRenderPipelineAsync } from './pipeline-registry.ts'
 
 const CODE = /* wgsl */ `
 ${GLOBALS}
@@ -105,11 +106,11 @@ export async function fog(device: GPUDevice, format: GPUTextureFormat, march: Ma
   const warm = (): Promise<void> => {
     if (pipeline) return Promise.resolve()
     return (warming ??= shader(device, 'fog', CODE).then((module) =>
-      device.createRenderPipelineAsync({
+      createRenderPipelineAsync(device, {
         label: 'fog', layout: 'auto', vertex: { module, entryPoint: 'vs' },
         // Over the picture; the march's glow in alpha (glow.ts) is kept as it was.
         fragment: { module, entryPoint: 'fs', targets: [{ format, blend: { color: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' }, alpha: { srcFactor: 'zero', dstFactor: 'one' } } }] },
-      }),
+      }, { warmPhase: 'first5m' }),
     ).then(
       (p) => { pipeline = p },
       (e) => { warming = null; console.error('fog pipeline failed', e) },

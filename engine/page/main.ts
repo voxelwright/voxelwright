@@ -23,6 +23,7 @@ import { FLAT, HEAT, MIRRORS, SHADOWS } from './march.ts'
 import { paceExtension, paceProbe, paceReset, paceStatus } from './pace-probe.ts'
 import type { Person } from './people.ts'
 import { QUALITY_SPECS } from './perf-mode.ts'
+import { getPipelineRegistrySnapshot } from './pipeline-registry.ts'
 import { passes as pluginPasses } from './plugins.ts'
 import type { PodiumHost } from './podium.ts'
 import { initPwa } from './pwa.ts'
@@ -245,9 +246,9 @@ async function openGpuPipelinesFor(
     getPodiumActive: () => env.podiumActive,
     getActiveTier: () => gpuSvc.graphics?.activeTier ?? shell.bootTier,
     getActiveFeatures: () => gpuSvc.graphics?.activeFeatures ?? shell.bootFeatures,
-    getScale: () => gpuSvc.graphics!.scale,
+    getScale: () => gpuSvc.graphics?.scale ?? 1,
     getLost: () => gpuSvc.deviceLoss?.isLost() ?? false,
-    getHour: () => gpuSvc.atmos!.hour,
+    getHour: () => gpuSvc.atmos?.hour ?? 12,
     getFlames: () => sim.flames,
     getBodies: () => sim.bodies,
     getPlayHooks: () => sim.playHooks,
@@ -256,15 +257,17 @@ async function openGpuPipelinesFor(
     getFirst: () => camSvc.controller?.first ?? null,
     getSyncRadioTriggers: () => worldUi.syncRadioTriggers,
     setSilenceAudio: (fn) => { gpuSvc.silenceAudio = fn },
-    getUpscaleMode: () => gpuSvc.graphics!.upscaleMode,
+    getUpscaleMode: () => gpuSvc.graphics?.upscaleMode ?? opts?.upscaleMode ?? shell.upscaleMode,
     onUpscaleReady: (mode, enabled) => {
-      const gfx = gpuSvc.graphics!
+      const gfx = gpuSvc.graphics
+      if (!gfx) return
       gfx.upscaleMode = mode
       gfx.pendingUpscaleMode = mode
       gfx.taaEnabled = enabled
     },
     onTaaFailed: () => {
-      const gfx = gpuSvc.graphics!
+      const gfx = gpuSvc.graphics
+      if (!gfx) return
       gfx.upscaleMode = 'off'
       gfx.pendingUpscaleMode = 'off'
       gfx.taaEnabled = false
@@ -1125,6 +1128,7 @@ function buildCompatHarnessPlugin(): EnginePlugin<GameServices> {
         get world() { return gpuSvc.world },
         get march() { return gpuSvc.pipelines?.march ?? null },
         get shaders() { return gpuSvc.pipelines?.shaders ?? null },
+        get pipelines() { return gpuSvc.device ? getPipelineRegistrySnapshot(gpuSvc.device) : null },
         pose: camSvc.controller!.pose,
         input: env.controls,
         hud: env.over,
@@ -1221,17 +1225,26 @@ function buildAppShellPlugin(): EnginePlugin<GameServices> {
           if (camera.introAsked && !highwayTest(env.query) && !shell.joined) {
             document.documentElement.dataset.bayRun = ''
             pipelines.releaseBehindLoader()
+            void behind('hidden-warmup', pipelines.runHiddenWarmup())
             const fallback = setTimeout(pipelines.finishLoading, 30_000)
             void pipelines.loaderDone.then(() => clearTimeout(fallback))
           } else if (camera.arrivalAsked) {
             loading.progress(0.86)
             pipelines.releaseBehindLoader()
             void behind('shaders', pipelines.warmActiveShadersBehindLoader({ maxMs: env.phone ? 30_000 : 20_000 }))
+            void behind('hidden-warmup', pipelines.runHiddenWarmup())
           } else {
             await pipelines.warmActiveShadersBehindLoader()
+            await pipelines.runHiddenWarmup()
             pipelines.finishLoading()
           }
           void pipelines.loaderDone.then(() => new Promise((r) => setTimeout(r, 1000))).then(() => env.pwa.registerSw())
+        })
+      } else if (!env.stageWorkbench && !globalThis.VW_LANDING) {
+        void pipelines.firstPicture.then(async () => {
+          if (ctx.signal.aborted) return
+          await pipelines.runHiddenWarmup()
+          pipelines.finishLoading()
         })
       }
 
@@ -1262,12 +1275,16 @@ function buildTier2WorldPlugin(): EnginePlugin<GameServices> {
         LOCAL && !shell.eagerAll && !camera.deliveryAsked && !camera.introAsked && !camera.scenarioAsked
         && env.query.get('boards') !== 'edit' && !shell.joined && !env.query.has('realm') && !env.query.has('shared'),
       )
+      if (!deferTier2 && !env.stageWorkbench && !globalThis.VW_LANDING) {
+        pipelines.markTier2OverlaysExpected()
+      }
       void (async () => {
         if (deferTier2) await (camera.arrivalAsked ? pipelines.nearPicture : pipelines.afterNearPaint)
-        if (ctx.signal.aborted) return
+        if (ctx.signal.aborted) { pipelines.setTier2OverlaysWarm(Promise.resolve()); return }
         const { bootTier2 } = await import('./main/tier2.ts')
         await bootTier2(ctx)
       })().catch((e: unknown) => {
+        pipelines.setTier2OverlaysWarm(Promise.resolve())
         if (!gpuSvc.deviceLoss?.isLost() && !ctx.signal.aborted) {
           return handleBootFailure(e, { over: env.over, report: env.report, post: env.post, podiumHost: env.podiumHost })
         }

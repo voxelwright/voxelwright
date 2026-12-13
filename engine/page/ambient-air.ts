@@ -16,6 +16,7 @@ import { LIGHTS_BYTES, LOCAL_LIGHTS_STRUCT } from './lights.ts'
 import type { QualityTier } from './perf-mode.ts'
 import { nightWeight } from './style.ts'
 import { REACTIVE_FORMAT } from './taa.ts'
+import { createRenderPipelineAsync } from './pipeline-registry.ts'
 
 export const AMBIENT_CLASS_DUST = 0
 export const AMBIENT_CLASS_MOTHS = 1
@@ -847,7 +848,7 @@ export async function createAmbientAir(
     return (warming ??= shader(device, 'ambient-air', buildAmbientAirWgsl()).then((module) => {
       const vertex: GPUVertexState = { module, entryPoint: 'vs' }
       return Promise.all([
-        device.createRenderPipelineAsync({
+        createRenderPipelineAsync(device, {
           label: 'ambient-air',
           layout,
           vertex,
@@ -857,8 +858,8 @@ export async function createAmbientAir(
             targets: [{ format, blend: { color: blend, alpha: blend } }],
           },
           primitive: { topology: 'triangle-list', cullMode: 'none' },
-        }),
-        device.createRenderPipelineAsync({
+        }, { warmPhase: 'idle', minTier: 'med' }),
+        createRenderPipelineAsync(device, {
           label: 'ambient-air-react',
           layout,
           vertex,
@@ -871,7 +872,7 @@ export async function createAmbientAir(
             ],
           },
           primitive: { topology: 'triangle-list', cullMode: 'none' },
-        }),
+        }, { warmPhase: 'idle', minTier: 'med' }),
       ])
     }).then(
       ([p, pr]) => {

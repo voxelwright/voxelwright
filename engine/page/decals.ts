@@ -13,6 +13,7 @@
 import { shader, type V3 } from '../probe/gpu.ts'
 import type { View } from './march.ts'
 import { MARK_RAIN_WGSL, rainWashoffStep, surfaceRainExposure } from './marks.ts'
+import { createRenderPipeline, createRenderPipelineAsync } from './pipeline-registry.ts'
 
 /** Maximum active decals held in the bounded GPU ring buffer (256 * 80 + 32 = 20,512 bytes). */
 export const MAX_WORLD_DECALS = 256
@@ -1333,7 +1334,7 @@ export async function createDecalSystem(
       ? ['rg11b10ufloat', 'rgba16float']
       : ['rgba16float']
     for (const fmt of warmFormats) {
-      void device.createRenderPipelineAsync(decalDesc(fmt)).then((p) => {
+      void createRenderPipelineAsync(device, decalDesc(fmt), { warmPhase: 'first5m' }).then((p) => {
         if (!pipelines.has(fmt)) pipelines.set(fmt, p)
       }, () => {})
     }
@@ -1341,7 +1342,7 @@ export async function createDecalSystem(
   const getPipeline = (format: GPUTextureFormat): GPURenderPipeline => {
     let pipe = pipelines.get(format)
     if (!pipe) {
-      pipe = device.createRenderPipeline(decalDesc(format))
+      pipe = createRenderPipeline(device, decalDesc(format), { warmPhase: 'first5m', allowSync: true })
       pipelines.set(format, pipe)
     }
     return pipe

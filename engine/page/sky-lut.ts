@@ -11,6 +11,7 @@
 // Coordinate convention matches engine/page (almanac.ts, march.ts, fog.ts): Y-up world space.
 // Dirty-tracked across 3 tiers so steady-state per-frame GPU cost is near 0 ms.
 import { shader } from '../probe/gpu.ts'
+import { createComputePipelineAsync } from './pipeline-registry.ts'
 
 export type Vec3 = readonly [number, number, number]
 
@@ -792,11 +793,11 @@ export async function createSkyLut(device: GPUDevice): Promise<SkyLut> {
   ])
 
   const [transPipe, msPipe, skyPipe, aerialPipe, shPipe] = await Promise.all([
-    device.createComputePipelineAsync({ label: 'sky-lut-transmittance', layout: 'auto', compute: { module: transMod, entryPoint: 'main' } }),
-    device.createComputePipelineAsync({ label: 'sky-lut-multiscatter', layout: 'auto', compute: { module: msMod, entryPoint: 'main' } }),
-    device.createComputePipelineAsync({ label: 'sky-lut-skyview', layout: 'auto', compute: { module: skyMod, entryPoint: 'main' } }),
-    device.createComputePipelineAsync({ label: 'sky-lut-aerial', layout: 'auto', compute: { module: aerialMod, entryPoint: 'main' } }),
-    device.createComputePipelineAsync({ label: 'sky-lut-sh', layout: 'auto', compute: { module: shMod, entryPoint: 'main' } }),
+    createComputePipelineAsync(device, { label: 'sky-lut-transmittance', layout: 'auto', compute: { module: transMod, entryPoint: 'main' } }, { warmPhase: 'first5m' }),
+    createComputePipelineAsync(device, { label: 'sky-lut-multiscatter', layout: 'auto', compute: { module: msMod, entryPoint: 'main' } }, { warmPhase: 'first5m' }),
+    createComputePipelineAsync(device, { label: 'sky-lut-skyview', layout: 'auto', compute: { module: skyMod, entryPoint: 'main' } }, { warmPhase: 'first5m' }),
+    createComputePipelineAsync(device, { label: 'sky-lut-aerial', layout: 'auto', compute: { module: aerialMod, entryPoint: 'main' } }, { warmPhase: 'first5m' }),
+    createComputePipelineAsync(device, { label: 'sky-lut-sh', layout: 'auto', compute: { module: shMod, entryPoint: 'main' } }, { warmPhase: 'first5m' }),
   ])
 
   const lutUsage = GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_SRC

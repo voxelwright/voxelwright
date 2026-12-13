@@ -11,6 +11,7 @@ import { shader } from '../probe/gpu.ts'
 import type { GlowSource } from './glow.ts'
 import type { DofSettings, GlowLookInput, LookBuffers, LookThemeId } from './looks.ts'
 import { halton64Jitter, halton64JitterNdc } from './taa-config.ts'
+import { createComputePipelineAsync } from './pipeline-registry.ts'
 
 export const PHOTO_MIN_SAMPLES = 32
 export const PHOTO_MAX_SAMPLES = 64
@@ -260,11 +261,11 @@ export async function createPhotoMode(
       { binding: 5, visibility: GPUShaderStage.COMPUTE, storageTexture: { access: 'write-only', format: 'rgba16float' } },
     ],
   })
-  const pipeline = await device.createComputePipelineAsync({
+  const pipeline = await createComputePipelineAsync(device, {
     label: 'photo-accum',
     layout: device.createPipelineLayout({ bindGroupLayouts: [bindLayout] }),
     compute: { module: mod, entryPoint: 'cs_photo_accum' },
-  })
+  }, { warmPhase: 'lazy' })
   const sampler = device.createSampler({
     label: 'photo-linear',
     magFilter: 'linear',

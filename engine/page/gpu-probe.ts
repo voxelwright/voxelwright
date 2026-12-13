@@ -20,6 +20,7 @@
 //     does not cache it), and `.destroy()` every temporary buffer/texture in `finally` (zero `gpu.ledger` leak).
 import type { Gpu } from '../probe/gpu.ts'
 import type { GpuRates } from './auto-detect.ts'
+import { createComputePipelineAsync, createRenderPipelineAsync } from './pipeline-registry.ts'
 
 export interface GpuProbeOptions {
   /** Hard wall-clock cap in ms for the timed phase (default `90` for cold boot; use `200` for manual Auto-detect). */
@@ -307,8 +308,8 @@ export async function probeGpuCapacity(gpu: Gpu, opts: GpuProbeOptions = {}): Pr
     const bwMod = device.createShaderModule({ label: 'probe-bw', code: bwProbeWgsl(gpu.canF16) })
 
     const [initOctreePipe, marchPipe, initBwPipe, bwPipe] = await Promise.all([
-      device.createComputePipelineAsync({ label: 'probe-init-octree-pipe', layout: 'auto', compute: { module: initOctreeMod, entryPoint: 'cs_init_octree' } }),
-      device.createRenderPipelineAsync({
+      createComputePipelineAsync(device, { label: 'probe-init-octree-pipe', layout: 'auto', compute: { module: initOctreeMod, entryPoint: 'cs_init_octree' } }, { warmPhase: 'lazy' }),
+      createRenderPipelineAsync(device, {
         label: 'probe-march-pipe',
         layout: 'auto',
         vertex: { module: marchMod, entryPoint: 'vs_tri' },
@@ -325,9 +326,9 @@ export async function probeGpuCapacity(gpu: Gpu, opts: GpuProbeOptions = {}): Pr
           }],
         },
         primitive: { topology: 'triangle-list' },
-      }),
-      device.createComputePipelineAsync({ label: 'probe-init-bw-pipe', layout: 'auto', compute: { module: initBwMod, entryPoint: 'cs_init_bw' } }),
-      device.createComputePipelineAsync({ label: 'probe-bw-pipe', layout: 'auto', compute: { module: bwMod, entryPoint: 'cs_bw' } }),
+      }, { warmPhase: 'lazy' }),
+      createComputePipelineAsync(device, { label: 'probe-init-bw-pipe', layout: 'auto', compute: { module: initBwMod, entryPoint: 'cs_init_bw' } }, { warmPhase: 'lazy' }),
+      createComputePipelineAsync(device, { label: 'probe-bw-pipe', layout: 'auto', compute: { module: bwMod, entryPoint: 'cs_bw' } }, { warmPhase: 'lazy' }),
     ])
     if (isLost()) return null
 

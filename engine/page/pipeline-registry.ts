@@ -1,0 +1,730 @@
+// Single mandatory WebGPU pipeline registry, t=0 overlapped prewarm, soft idle scheduler,
+// 2-frame hidden warmup helper, and self-healing `latePipelineCompile` telemetry (#1610).
+//
+// Strictly erasable TypeScript with zero browser-DOM globals required at module load so
+// `engine/page/*`, `engine/blocks/*`, `engine/shader/*`, `engine/landing/*`, `engine/probe/*`,
+// and Node headless tests all share the same registry cleanly.
+import type { QualityTier } from './perf-mode.ts'
+
+export type WarmPhase = 'boot' | 'first5m' | 'idle' | 'lazy' | 'studio'
+
+export const WARM_PHASES: readonly WarmPhase[] = ['boot', 'first5m', 'idle', 'lazy', 'studio']
+
+const WARM_PHASE_SET: ReadonlySet<string> = new Set(WARM_PHASES)
+
+export interface PipelineRegistrationMeta {
+  /** Mandatory warmup lifecycle phase enforced statically by `scripts/pipeline-registry-lint.mjs`. */
+  readonly warmPhase: WarmPhase
+  /** Logical shader/module identifier for telemetry (defaults to descriptor.label or '(unlabeled)'). */
+  readonly shaderId?: string
+  /** Minimum quality tier at which this pipeline should be prewarmed (defaults to `'min'`). */
+  readonly minTier?: QualityTier
+  /** Explicit override constant mask/key; derived deterministically from descriptor constants if omitted. */
+  readonly overrideMask?: string | number
+  /** Active play/tool mode tag for telemetry (defaults to the device registry's current mode). */
+  readonly mode?: string
+  /** Explicit opt-in for synchronous creation (readback/tool/deterministic fallback). */
+  readonly allowSync?: boolean
+}
+
+export interface LatePipelineCompileEvent {
+  readonly label: string
+  readonly shaderId: string
+  readonly overrideMask: string
+  readonly compileMs: number
+  readonly elapsedSec: number
+  readonly mode: string
+  readonly warmPhase: WarmPhase
+  readonly kind: 'render' | 'compute'
+  readonly sync: boolean
+}
+
+export interface PrewarmTask {
+  readonly id: string
+  readonly warmPhase: WarmPhase
+  readonly minTier?: QualityTier
+  readonly run: () => unknown
+}
+
+export interface PrewarmBatchResult {
+  readonly launched: number
+  readonly succeeded: number
+  readonly failed: number
+  readonly skippedByPhase: number
+  readonly skippedByTier: number
+  readonly durationMs: number
+  readonly ids: readonly string[]
+}
+
+export type HiddenWarmupEffect = 'boost' | 'tracers' | 'explosions' | 'glass' | 'rain'
+
+export const FIRST5M_WARMUP_EFFECTS: readonly HiddenWarmupEffect[] = [
+  'boost',
+  'tracers',
+  'explosions',
+  'glass',
+  'rain',
+]
+
+export interface HiddenWarmupFrameContext {
+  readonly frameIndex: 0 | 1
+  readonly device: GPUDevice
+  readonly encoder: GPUCommandEncoder
+  readonly colorTex: GPUTexture
+  readonly colorView: GPUTextureView
+  readonly velocityTex: GPUTexture
+  readonly velocityView: GPUTextureView
+  readonly depthTex: GPUTexture
+  readonly depthView: GPUTextureView
+  readonly displayTex: GPUTexture
+  readonly displayView: GPUTextureView
+  readonly width: number
+  readonly height: number
+}
+
+export interface HiddenWarmupOptions {
+  readonly sceneFormat: GPUTextureFormat
+  readonly displayFormat: GPUTextureFormat
+  readonly depthFormat?: GPUTextureFormat
+  readonly width?: number
+  readonly height?: number
+  readonly frames?: number
+  readonly isStopped?: () => boolean
+  /** Optional per-effect warmup hooks invoked inside each hidden frame encoder. */
+  readonly effects?: Partial<Record<HiddenWarmupEffect, (ctx: HiddenWarmupFrameContext) => void>>
+}
+
+export interface HiddenWarmupResult {
+  readonly frames: number
+  readonly coveredEffects: readonly HiddenWarmupEffect[]
+  readonly durationMs: number
+  readonly workDoneMs: number
+  readonly skipped: boolean
+}
+
+export interface PipelineRegistrySnapshot {
+  readonly activeTier: QualityTier
+  readonly mode: string
+  readonly loaderDismissed: boolean
+  readonly loaderDismissedAtMs: number | null
+  readonly totalCompiled: number
+  readonly byPhase: Readonly<Record<WarmPhase, number>>
+  readonly latePipelineCompiles: number
+  readonly lateCompiles: readonly LatePipelineCompileEvent[]
+  readonly idleQueuePending: number
+  readonly idleCompiled: number
+  readonly prewarmLaunched: number
+  readonly prewarmCompleted: number
+  readonly warmupFrames: number
+  readonly warmupCoveredEffects: readonly HiddenWarmupEffect[]
+  readonly warmupMs: number
+}
+
+interface IdleQueueEntry {
+  readonly id: string
+  readonly minTier: QualityTier
+  readonly run: () => unknown
+}
+
+interface DeviceRegistryState {
+  readonly openedAtMs: number
+  activeTier: QualityTier
+  mode: string
+  loaderDismissed: boolean
+  loaderDismissedAtMs: number | null
+  totalCompiled: number
+  byPhase: Record<WarmPhase, number>
+  lateCompileCount: number
+  lateCompiles: LatePipelineCompileEvent[]
+  readonly lateListeners: Set<(ev: LatePipelineCompileEvent) => void>
+  idleQueue: IdleQueueEntry[]
+  readonly idleEnqueuedIds: Set<string>
+  idleInFlight: boolean
+  idleCompiled: number
+  lastIdleCompileAtMs: number
+  prewarmLaunched: number
+  prewarmCompleted: number
+  warmupFrames: number
+  warmupCoveredEffects: HiddenWarmupEffect[]
+  warmupMs: number
+}
+
+const MAX_LATE_EVENTS = 128
+const DEFAULT_IDLE_INTERVAL_MS = 200
+const DEFAULT_IDLE_MAX_FRAME_MS = 10
+const DEFAULT_IDLE_START_DELAY_MS = 15_000
+
+const TIER_RANK: Readonly<Record<QualityTier, number>> = {
+  min: 0,
+  med: 1,
+  high: 2,
+  ultra: 3,
+}
+
+const registryByDevice = new WeakMap<object, DeviceRegistryState>()
+
+const perfNow = (): number => (typeof performance !== 'undefined' ? performance.now() : Date.now())
+const round2 = (n: number): number => Math.round(n * 100) / 100
+
+/** Numeric rank for a `QualityTier` (`min: 0, med: 1, high: 2, ultra: 3`). */
+export function tierRank(tier: QualityTier): number {
+  return TIER_RANK[tier] ?? 0
+}
+
+/** Returns true when `activeTier` is at or above `minTier` (missing `minTier` defaults to `'min'`). */
+export function tierAllows(activeTier: QualityTier, minTier: QualityTier = 'min'): boolean {
+  return tierRank(activeTier) >= tierRank(minTier)
+}
+
+/** Validates a `WarmPhase` value at runtime (throws on invalid phase so mistakes surface immediately). */
+export function assertWarmPhase(phase: unknown, label: string): WarmPhase {
+  if (typeof phase !== 'string' || !WARM_PHASE_SET.has(phase)) {
+    throw new Error(`pipeline-registry: invalid warmPhase "${String(phase)}" for pipeline "${label}"`)
+  }
+  return phase as WarmPhase
+}
+
+function stateFor(device: GPUDevice): DeviceRegistryState {
+  let st = registryByDevice.get(device)
+  if (!st) {
+    st = {
+      openedAtMs: perfNow(),
+      activeTier: 'med',
+      mode: 'play',
+      loaderDismissed: false,
+      loaderDismissedAtMs: null,
+      totalCompiled: 0,
+      byPhase: { boot: 0, first5m: 0, idle: 0, lazy: 0, studio: 0 },
+      lateCompileCount: 0,
+      lateCompiles: [],
+      lateListeners: new Set(),
+      idleQueue: [],
+      idleEnqueuedIds: new Set(),
+      idleInFlight: false,
+      idleCompiled: 0,
+      lastIdleCompileAtMs: -Infinity,
+      prewarmLaunched: 0,
+      prewarmCompleted: 0,
+      warmupFrames: 0,
+      warmupCoveredEffects: [],
+      warmupMs: 0,
+    }
+    registryByDevice.set(device, st)
+  }
+  return st
+}
+
+/** Initializes or updates the pipeline registry state when a `GPUDevice` opens. */
+export function initPipelineRegistry(
+  device: GPUDevice,
+  opts?: { readonly activeTier?: QualityTier; readonly mode?: string },
+): void {
+  const st = stateFor(device)
+  if (opts?.activeTier) st.activeTier = opts.activeTier
+  if (opts?.mode) st.mode = opts.mode
+}
+
+/** Updates the active `QualityTier` used to filter prewarm and idle compiles. */
+export function setPipelineRegistryTier(device: GPUDevice, tier: QualityTier): void {
+  stateFor(device).activeTier = tier
+}
+
+/** Updates the active telemetry mode tag (e.g. `'play'`, `'intro'`, `'arrival'`, `'podium'`, `'studio'`). */
+export function setPipelineRegistryMode(device: GPUDevice, mode: string): void {
+  if (mode) stateFor(device).mode = mode
+}
+
+/** Marks the boot loader as dismissed for `device`; any subsequent non-`'studio'` compile emits `latePipelineCompile`. */
+export function markLoaderDismissed(device: GPUDevice): void {
+  const st = stateFor(device)
+  if (st.loaderDismissed) return
+  st.loaderDismissed = true
+  st.loaderDismissedAtMs = perfNow()
+}
+
+/** Returns true once `markLoaderDismissed(device)` has been called. */
+export function isLoaderDismissed(device: GPUDevice): boolean {
+  return stateFor(device).loaderDismissed
+}
+
+/** Subscribes to structured `latePipelineCompile` events emitted after `loaderDismissed`. */
+export function onLatePipelineCompile(
+  device: GPUDevice,
+  listener: (ev: LatePipelineCompileEvent) => void,
+): () => void {
+  const st = stateFor(device)
+  st.lateListeners.add(listener)
+  return () => { st.lateListeners.delete(listener) }
+}
+
+/** Returns a shallow copy of all recorded `latePipelineCompile` events for `device`. */
+export function getLatePipelineCompiles(device: GPUDevice): readonly LatePipelineCompileEvent[] {
+  return stateFor(device).lateCompiles.slice()
+}
+
+/** Returns a full read-only snapshot of pipeline registry counters, warmup status, and late compile events. */
+export function getPipelineRegistrySnapshot(device: GPUDevice): PipelineRegistrySnapshot {
+  const st = stateFor(device)
+  return {
+    activeTier: st.activeTier,
+    mode: st.mode,
+    loaderDismissed: st.loaderDismissed,
+    loaderDismissedAtMs: st.loaderDismissedAtMs,
+    totalCompiled: st.totalCompiled,
+    byPhase: { ...st.byPhase },
+    latePipelineCompiles: st.lateCompileCount,
+    lateCompiles: st.lateCompiles.slice(),
+    idleQueuePending: st.idleQueue.length,
+    idleCompiled: st.idleCompiled,
+    prewarmLaunched: st.prewarmLaunched,
+    prewarmCompleted: st.prewarmCompleted,
+    warmupFrames: st.warmupFrames,
+    warmupCoveredEffects: st.warmupCoveredEffects.slice(),
+    warmupMs: st.warmupMs,
+  }
+}
+
+/** Deterministically formats WGSL `override` constants into a stable telemetry `overrideMask` string. */
+export function formatOverrideMask(
+  explicit: string | number | undefined,
+  ...constantMaps: readonly (Record<string, GPUPipelineConstantValue> | undefined)[]
+): string {
+  if (typeof explicit === 'number') return '0x' + (explicit >>> 0).toString(16)
+  if (typeof explicit === 'string' && explicit.length > 0) return explicit
+  const pairs: string[] = []
+  for (const map of constantMaps) {
+    if (!map) continue
+    const keys = Object.keys(map).sort()
+    for (let i = 0; i < keys.length; i++) {
+      const k = keys[i]
+      pairs.push(`${k}=${String(map[k])}`)
+    }
+  }
+  return pairs.length > 0 ? pairs.join(',') : 'none'
+}
+
+function recordPipelineComplete(
+  st: DeviceRegistryState,
+  kind: 'render' | 'compute',
+  sync: boolean,
+  label: string,
+  meta: PipelineRegistrationMeta,
+  overrideMask: string,
+  startedAtMs: number,
+  initiatedAfterDismiss: boolean,
+): void {
+  const phase = assertWarmPhase(meta.warmPhase, label)
+  st.totalCompiled++
+  st.byPhase[phase] = (st.byPhase[phase] ?? 0) + 1
+  const mode = meta.mode ?? st.mode
+  if (initiatedAfterDismiss && phase !== 'studio' && mode !== 'studio') {
+    const now = perfNow()
+    const compileMs = round2(Math.max(0, now - startedAtMs))
+    const elapsedSec = st.loaderDismissedAtMs !== null
+      ? round2(Math.max(0, (now - st.loaderDismissedAtMs) / 1000))
+      : 0
+    const ev: LatePipelineCompileEvent = {
+      label,
+      shaderId: meta.shaderId ?? label,
+      overrideMask,
+      compileMs,
+      elapsedSec,
+      mode,
+      warmPhase: phase,
+      kind,
+      sync,
+    }
+    st.lateCompileCount++
+    if (st.lateCompiles.length >= MAX_LATE_EVENTS) st.lateCompiles.shift()
+    st.lateCompiles.push(ev)
+    for (const fn of st.lateListeners) {
+      try { fn(ev) } catch { /* listener errors must never break pipeline creation */ }
+    }
+  }
+}
+
+/**
+ * Creates a render pipeline asynchronously through the central registry.
+ * Every non-test render pipeline creation in `engine/` MUST route through this helper.
+ */
+export function createRenderPipelineAsync(
+  device: GPUDevice,
+  descriptor: GPURenderPipelineDescriptor,
+  meta: PipelineRegistrationMeta,
+): Promise<GPURenderPipeline> {
+  const label = descriptor.label || meta.shaderId || '(unlabeled-render)'
+  assertWarmPhase(meta.warmPhase, label)
+  const st = stateFor(device)
+  const startedAtMs = perfNow()
+  const initiatedAfterDismiss = st.loaderDismissed
+  const overrideMask = formatOverrideMask(
+    meta.overrideMask,
+    descriptor.vertex?.constants,
+    descriptor.fragment?.constants,
+  )
+  return device.createRenderPipelineAsync(descriptor).then((pipeline) => {
+    recordPipelineComplete(st, 'render', false, label, meta, overrideMask, startedAtMs, initiatedAfterDismiss)
+    return pipeline
+  })
+}
+
+/**
+ * Creates a compute pipeline asynchronously through the central registry.
+ * Every non-test compute pipeline creation in `engine/` MUST route through this helper.
+ */
+export function createComputePipelineAsync(
+  device: GPUDevice,
+  descriptor: GPUComputePipelineDescriptor,
+  meta: PipelineRegistrationMeta,
+): Promise<GPUComputePipeline> {
+  const label = descriptor.label || meta.shaderId || '(unlabeled-compute)'
+  assertWarmPhase(meta.warmPhase, label)
+  const st = stateFor(device)
+  const startedAtMs = perfNow()
+  const initiatedAfterDismiss = st.loaderDismissed
+  const overrideMask = formatOverrideMask(meta.overrideMask, descriptor.compute?.constants)
+  return device.createComputePipelineAsync(descriptor).then((pipeline) => {
+    recordPipelineComplete(st, 'compute', false, label, meta, overrideMask, startedAtMs, initiatedAfterDismiss)
+    return pipeline
+  })
+}
+
+/**
+ * Creates a render pipeline synchronously through the central registry.
+ * Reserved for explicit readback/tool/deterministic-fallback paths (`allowSync: true`).
+ */
+export function createRenderPipeline(
+  device: GPUDevice,
+  descriptor: GPURenderPipelineDescriptor,
+  meta: PipelineRegistrationMeta,
+): GPURenderPipeline {
+  const label = descriptor.label || meta.shaderId || '(unlabeled-render-sync)'
+  assertWarmPhase(meta.warmPhase, label)
+  const st = stateFor(device)
+  const startedAtMs = perfNow()
+  const initiatedAfterDismiss = st.loaderDismissed
+  const overrideMask = formatOverrideMask(
+    meta.overrideMask,
+    descriptor.vertex?.constants,
+    descriptor.fragment?.constants,
+  )
+  const pipeline = device.createRenderPipeline(descriptor)
+  recordPipelineComplete(st, 'render', true, label, meta, overrideMask, startedAtMs, initiatedAfterDismiss)
+  return pipeline
+}
+
+/**
+ * Creates a compute pipeline synchronously through the central registry.
+ * Reserved for explicit readback/tool/deterministic-fallback paths (`allowSync: true`).
+ */
+export function createComputePipeline(
+  device: GPUDevice,
+  descriptor: GPUComputePipelineDescriptor,
+  meta: PipelineRegistrationMeta,
+): GPUComputePipeline {
+  const label = descriptor.label || meta.shaderId || '(unlabeled-compute-sync)'
+  assertWarmPhase(meta.warmPhase, label)
+  const st = stateFor(device)
+  const startedAtMs = perfNow()
+  const initiatedAfterDismiss = st.loaderDismissed
+  const overrideMask = formatOverrideMask(meta.overrideMask, descriptor.compute?.constants)
+  const pipeline = device.createComputePipeline(descriptor)
+  recordPipelineComplete(st, 'compute', true, label, meta, overrideMask, startedAtMs, initiatedAfterDismiss)
+  return pipeline
+}
+
+/**
+ * Launches batched `Promise.all` async prewarming for `'boot'` and `'first5m'` tasks strictly
+ * filtered to `activeTier`. Never prewarms `'studio'`, `'lazy'`, `'idle'`, or higher-tier tasks,
+ * and never uses sequential `await` loops.
+ */
+export async function startOverlappedPrewarm(
+  device: GPUDevice,
+  tasks: readonly PrewarmTask[],
+  opts?: { readonly activeTier?: QualityTier; readonly isStopped?: () => boolean },
+): Promise<PrewarmBatchResult> {
+  const st = stateFor(device)
+  const activeTier = opts?.activeTier ?? st.activeTier
+  st.activeTier = activeTier
+  const startedAt = perfNow()
+  let skippedByPhase = 0
+  let skippedByTier = 0
+  const selected: PrewarmTask[] = []
+
+  for (let i = 0; i < tasks.length; i++) {
+    const t = tasks[i]
+    assertWarmPhase(t.warmPhase, t.id)
+    if (t.warmPhase !== 'boot' && t.warmPhase !== 'first5m') {
+      skippedByPhase++
+      continue
+    }
+    if (!tierAllows(activeTier, t.minTier)) {
+      skippedByTier++
+      continue
+    }
+    selected.push(t)
+  }
+
+  if (selected.length === 0 || opts?.isStopped?.()) {
+    return {
+      launched: 0,
+      succeeded: 0,
+      failed: 0,
+      skippedByPhase,
+      skippedByTier,
+      durationMs: 0,
+      ids: [],
+    }
+  }
+
+  st.prewarmLaunched += selected.length
+  let succeeded = 0
+  let failed = 0
+  const ids = selected.map((t) => t.id)
+
+  await Promise.all(
+    selected.map((task) =>
+      Promise.resolve()
+        .then(() => {
+          if (opts?.isStopped?.()) return
+          return task.run()
+        })
+        .then(
+          () => {
+            succeeded++
+            st.prewarmCompleted++
+          },
+          (err: unknown) => {
+            failed++
+            st.prewarmCompleted++
+            console.warn(`pipeline-registry prewarm "${task.id}" failed:`, err)
+          },
+        ),
+    ),
+  )
+
+  return {
+    launched: selected.length,
+    succeeded,
+    failed,
+    skippedByPhase,
+    skippedByTier,
+    durationMs: round2(Math.max(0, perfNow() - startedAt)),
+    ids,
+  }
+}
+
+/**
+ * Registers background `'idle'` tasks filtered to `activeTier` for soft frame-budgeted compilation.
+ * Non-`'idle'` tasks and higher-tier tasks are ignored.
+ */
+export function enqueueIdlePrewarm(
+  device: GPUDevice,
+  tasks: readonly PrewarmTask[],
+  opts?: { readonly activeTier?: QualityTier },
+): number {
+  const st = stateFor(device)
+  const activeTier = opts?.activeTier ?? st.activeTier
+  let added = 0
+  for (let i = 0; i < tasks.length; i++) {
+    const t = tasks[i]
+    assertWarmPhase(t.warmPhase, t.id)
+    if (t.warmPhase !== 'idle') continue
+    if (!tierAllows(activeTier, t.minTier)) continue
+    if (st.idleEnqueuedIds.has(t.id)) continue
+    st.idleEnqueuedIds.add(t.id)
+    st.idleQueue.push({ id: t.id, minTier: t.minTier ?? 'min', run: t.run })
+    added++
+  }
+  return added
+}
+
+/**
+ * Softly drains at most 1 `'idle'` pipeline compile every `minIntervalMs` (default 200 ms)
+ * only when the recent frame time is strictly under `maxFrameMs` (default 10 ms) and no other
+ * idle compile is currently in flight.
+ */
+export function tickIdlePrewarm(
+  device: GPUDevice,
+  opts: {
+    readonly nowMs: number
+    readonly frameMs: number
+    readonly isStopped?: () => boolean
+    readonly minIntervalMs?: number
+    readonly maxFrameMs?: number
+    readonly startDelayMs?: number
+  },
+): boolean {
+  const st = stateFor(device)
+  if (st.idleQueue.length === 0 || st.idleInFlight || opts.isStopped?.()) return false
+  const minIntervalMs = opts.minIntervalMs ?? DEFAULT_IDLE_INTERVAL_MS
+  const maxFrameMs = opts.maxFrameMs ?? DEFAULT_IDLE_MAX_FRAME_MS
+  const startDelayMs = opts.startDelayMs ?? DEFAULT_IDLE_START_DELAY_MS
+
+  if (!Number.isFinite(opts.frameMs) || opts.frameMs >= maxFrameMs) return false
+  if (st.loaderDismissedAtMs !== null && startDelayMs > 0 && opts.nowMs - st.loaderDismissedAtMs < startDelayMs) {
+    return false
+  }
+  if (opts.nowMs - st.lastIdleCompileAtMs < minIntervalMs) return false
+
+  // Pop next task compatible with the current active tier.
+  let next: IdleQueueEntry | undefined
+  while (st.idleQueue.length > 0) {
+    const candidate = st.idleQueue.shift()!
+    if (tierAllows(st.activeTier, candidate.minTier)) {
+      next = candidate
+      break
+    }
+  }
+  if (!next) return false
+
+  st.idleInFlight = true
+  st.lastIdleCompileAtMs = opts.nowMs
+  const task = next
+  void Promise.resolve()
+    .then(() => {
+      if (opts.isStopped?.()) return
+      return task.run()
+    })
+    .catch((err: unknown) => {
+      console.warn(`pipeline-registry idle prewarm "${task.id}" failed:`, err)
+    })
+    .finally(() => {
+      st.idleInFlight = false
+      st.idleCompiled++
+    })
+  return true
+}
+
+/**
+ * Executes 2 hidden offscreen warmup frames before loader dismiss covering the first-5-minute
+ * gameplay effects (`boost`, `tracers`, `explosions`, `glass`, `rain`) and waits for
+ * `device.queue.onSubmittedWorkDone()` so GPU drivers finalize PSO caches before gameplay begins.
+ */
+export async function runHiddenWarmupFrames(
+  device: GPUDevice,
+  opts: HiddenWarmupOptions,
+): Promise<HiddenWarmupResult> {
+  const st = stateFor(device)
+  if (opts.isStopped?.()) {
+    return { frames: 0, coveredEffects: [], durationMs: 0, workDoneMs: 0, skipped: true }
+  }
+  const frameCount = Math.max(1, Math.min(4, Math.floor(opts.frames ?? 2)))
+  const width = Math.max(16, Math.floor(opts.width ?? 64))
+  const height = Math.max(16, Math.floor(opts.height ?? 64))
+  const depthFormat: GPUTextureFormat = opts.depthFormat ?? 'depth32float'
+  const t0 = perfNow()
+
+  const colorTex = device.createTexture({
+    label: 'warmup-hidden-color',
+    size: [width, height],
+    format: opts.sceneFormat,
+    usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_SRC,
+  })
+  const velocityTex = device.createTexture({
+    label: 'warmup-hidden-velocity',
+    size: [width, height],
+    format: 'rg16float',
+    usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+  })
+  const depthTex = device.createTexture({
+    label: 'warmup-hidden-depth',
+    size: [width, height],
+    format: depthFormat,
+    usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+  })
+  const displayTex = device.createTexture({
+    label: 'warmup-hidden-display',
+    size: [width, height],
+    format: opts.displayFormat,
+    usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+  })
+
+  const covered = new Set<HiddenWarmupEffect>()
+  let framesRun = 0
+  let workDoneMs = 0
+
+  try {
+    const colorView = colorTex.createView()
+    const velocityView = velocityTex.createView()
+    const depthView = depthTex.createView()
+    const displayView = displayTex.createView()
+
+    for (let f = 0; f < frameCount; f++) {
+      if (opts.isStopped?.()) break
+      const encoder = device.createCommandEncoder({ label: `warmup-hidden-frame-${f}` })
+
+      // Seed the hidden color + depth attachments so every effect pass sees valid initialized targets.
+      const clearPass = encoder.beginRenderPass({
+        label: `warmup-hidden-clear-${f}`,
+        colorAttachments: [
+          { view: colorView, loadOp: 'clear', storeOp: 'store', clearValue: { r: 0, g: 0, b: 0, a: 1 } },
+          { view: velocityView, loadOp: 'clear', storeOp: 'store', clearValue: { r: 0, g: 0, b: 0, a: 0 } },
+        ],
+        depthStencilAttachment: {
+          view: depthView,
+          depthLoadOp: 'clear',
+          depthStoreOp: 'store',
+          depthClearValue: 0,
+        },
+      })
+      clearPass.end()
+
+      const ctx: HiddenWarmupFrameContext = {
+        frameIndex: (f === 0 ? 0 : 1) as 0 | 1,
+        device,
+        encoder,
+        colorTex,
+        colorView,
+        velocityTex,
+        velocityView,
+        depthTex,
+        depthView,
+        displayTex,
+        displayView,
+        width,
+        height,
+      }
+
+      for (let i = 0; i < FIRST5M_WARMUP_EFFECTS.length; i++) {
+        const effect = FIRST5M_WARMUP_EFFECTS[i]
+        const hook = opts.effects?.[effect]
+        if (!hook) continue
+        try {
+          hook(ctx)
+          covered.add(effect)
+        } catch (err) {
+          console.warn(`pipeline-registry hidden warmup effect "${effect}" failed:`, err)
+        }
+      }
+
+      device.queue.submit([encoder.finish()])
+      framesRun++
+    }
+
+    const waitStart = perfNow()
+    if (typeof device.queue.onSubmittedWorkDone === 'function') {
+      await device.queue.onSubmittedWorkDone()
+    }
+    workDoneMs = round2(Math.max(0, perfNow() - waitStart))
+  } finally {
+    try { colorTex.destroy() } catch { /* ignore */ }
+    try { velocityTex.destroy() } catch { /* ignore */ }
+    try { depthTex.destroy() } catch { /* ignore */ }
+    try { displayTex.destroy() } catch { /* ignore */ }
+  }
+
+  const durationMs = round2(Math.max(0, perfNow() - t0))
+  const coveredEffects = FIRST5M_WARMUP_EFFECTS.filter((e) => covered.has(e))
+  st.warmupFrames = framesRun
+  st.warmupCoveredEffects = coveredEffects.slice()
+  st.warmupMs = durationMs
+
+  return {
+    frames: framesRun,
+    coveredEffects,
+    durationMs,
+    workDoneMs,
+    skipped: false,
+  }
+}
