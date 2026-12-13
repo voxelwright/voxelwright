@@ -1224,7 +1224,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
         nearbyProfiles = roadProfiles(v.eye[0], v.eye[2])
         installRoadFinish(core, now)
       }
-      march.roadWeather(surveyActive ? getStreetLife()?.parkedCars : undefined, getActiveTier() !== 'min')
+      march.roadWeather(surveyActive ? getStreetLife()?.parkedCars : undefined, pacing.tier !== 'phone' && getActiveTier() !== 'min')
       updateRoadField(core, march, v.eye[0], v.eye[2], now, surveyActive)
       updateWallField(core, march, v.eye[0], v.eye[2], surveyActive)
       for (const level of world.moved) march.sun.age(level)

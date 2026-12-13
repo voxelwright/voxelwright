@@ -48,9 +48,9 @@ export function isZeroStutterLiveKnob(setting: string): setting is ZeroStutterLi
   return (ZERO_STUTTER_LIVE_KNOBS as readonly string[]).includes(setting)
 }
 
-export const AUTODETECT_VERSION = 1
+export const AUTODETECT_VERSION = 2
 /** Bump whenever shader or per-tier pass costs change enough to invalidate cached GPU probe rates. */
-export const BENCH_VERSION = 1
+export const BENCH_VERSION = 2
 export const AUTODETECT_STORAGE_KEY = 'village.autodetect'
 export const AUTODETECT_TTL_MS = 30 * 24 * 60 * 60 * 1000
 /** Minimum backing pixel count ratio change before a window/monitor resize re-evaluates auto quality. */
@@ -382,10 +382,10 @@ export const TIER_COST_MODELS: Readonly<Record<AutoQualityTier, TierCostModel>> 
     maxCanvasPixels: MIN_QUALITY_MAX_CANVAS_PIXELS,
   },
   med: {
-    kMarch: 5.8,
-    fixedMarchMP: 1.1,
+    kMarch: 6.15,
+    fixedMarchMP: 1.35,
     kBw: 2.0,
-    fixedBwMP: 0.9,
+    fixedBwMP: 0.95,
     minNominalScale: 0.50,
     maxNominalScale: 0.75,
     targetRenderMP: 1.45,

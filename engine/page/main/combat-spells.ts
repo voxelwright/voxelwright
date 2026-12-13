@@ -1008,7 +1008,7 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
     made.onResumePose = (id, pos, rot, vel, spin) => { if (!far && moving.has(id)) mover.postMessage({ pose: { id, pos: [pos[0], pos[1], pos[2]], rot: [rot[0], rot[1], rot[2], rot[3]], vel: [vel[0], vel[1], vel[2]], spin: [spin[0], spin[1], spin[2]] } } satisfies Ask) }
   })
 
-  const openGrassPass = () => (query.get('grass') === '0' || off.has('grass')
+  const openGrassPass = () => (query.get('grass') === '0' || off.has('grass') || (phone && query.get('grass') !== '1')
     ? Promise.resolve()
     : import('../grass.ts').then(({ createGrass }) => createGrass(device, gpu.sceneFormat, march)).then((made) => {
         grass = made

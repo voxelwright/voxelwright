@@ -539,6 +539,7 @@ fn hitSphere(ro: vec3f, rd: vec3f, c: vec3f, r: f32) -> vec4f {
     const blit = await glow(gpu, { autoExposure: false })
     await blit.warmLook()
     const drivingOptics = createDrivingOptics(device)
+    await drivingOptics.whenReady()
     const drivingVfx = await createDrivingVfx(device, 'rgba16float')
     const racingRibbon = await createRacingRibbon(device, 'rgba16float')
     const beacons = await checkpointBeacons(device, 'rgba16float')

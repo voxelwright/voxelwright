@@ -427,6 +427,7 @@ fn sceneHit(ro: vec3f, rd: vec3f, mode: u32) -> Hit {
 
     const blit = await glow(gpu, { autoExposure: false })
     const optics = createCombatOptics(device)
+    await optics.whenReady()
     const ring = new DecalRingBuffer(64)
     const smoke = await createPuffs(device, SCENE_FMT)
 

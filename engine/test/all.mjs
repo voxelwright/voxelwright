@@ -361,6 +361,7 @@ let checks = [
   ['night-racing-shade', 'node', ['test/night-racing-shade.mjs'], true],
   ['beam-pool', 'node', ['test/beam-pool.mjs'], true],
   ['webkit-gpu-lifecycle', 'node', ['test/webkit-gpu-lifecycle.mjs'], false],
+  ['ios-webkit-trackc-perf', 'node', ['test/ios-webkit-trackc-perf.mjs'], false, here, { noCore: true }],
   ['pool-and-reach-bounds', 'node', ['test/pool-and-reach-bounds.mjs'], false],
   ['mover-memory-soak', 'node', ['test/mover-memory-soak.mjs'], false],
   ['wasm-core-memory-soak', 'node', ['test/wasm-core-memory-soak.mjs'], false],

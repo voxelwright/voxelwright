@@ -243,8 +243,8 @@ console.log('\n3. march.ts cold-pipeline pacing and non-overwrite cache guard')
     createBindGroupLayout() { return {} },
     createPipelineLayout() { return {} },
     createBindGroup() { return {} },
-    createComputePipeline(desc) { return { __id: nextPipeId++, label: desc?.label ?? 'compute', sync: true } },
-    async createComputePipelineAsync(desc) { return { __id: nextPipeId++, label: desc?.label ?? 'compute', sync: false } },
+    createComputePipeline(desc) { return { __id: nextPipeId++, label: desc?.label ?? 'compute', sync: true, getBindGroupLayout: () => ({}) } },
+    async createComputePipelineAsync(desc) { return { __id: nextPipeId++, label: desc?.label ?? 'compute', sync: false, getBindGroupLayout: () => ({}) } },
     createRenderPipeline(desc) {
       noteShade(desc)
       const p = { __id: nextPipeId++, label: desc?.label ?? 'render', sync: true, targets: desc?.fragment?.targets?.length ?? 1 }
@@ -437,13 +437,13 @@ console.log('\n4. march.ts Phase 2B deferred Frame-1 pipelines and USE_GTAO=1 gu
     createPipelineLayout() { return {} },
     createBindGroup() { return {} },
     createComputePipeline(d) {
-      const p = { __id: pipeId++, label: d?.label ?? 'compute', sync: true }
+      const p = { __id: pipeId++, label: d?.label ?? 'compute', sync: true, getBindGroupLayout: () => ({}) }
       syncPipes.push(p)
       return p
     },
     async createComputePipelineAsync(d) {
       asyncCompute.push({ label: d?.label ?? 'compute', constants: d?.compute?.constants })
-      return { __id: pipeId++, label: d?.label ?? 'compute', sync: false }
+      return { __id: pipeId++, label: d?.label ?? 'compute', sync: false, getBindGroupLayout: () => ({}) }
     },
     createRenderPipeline(d) {
       const p = { __id: pipeId++, label: d?.label ?? 'render', sync: true, constants: d?.fragment?.constants, targets: d?.fragment?.targets?.length ?? 1 }

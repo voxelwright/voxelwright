@@ -1829,9 +1829,10 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
         contactPrepScratch.jitter = jitter
         drawContact = contactShadows.prepare(contactPrepScratch)
       }
+      const lowTier = phone || qualityTier === 'min'
       const ambientAir = getAmbientAir?.() ?? null
       let drawAmbientAir = false
-      if (ambientAir && ambientAir.ready && !indoors && !podiumActive && !studioDarkBackdrop && !isDebugOrPlain && !march.under && !off.has('ambientAir') && (falling?.debugView ?? 'beauty') === 'beauty') {
+      if (ambientAir && ambientAir.ready && (!lowTier || query.get('ambient_air') === '1') && !indoors && !podiumActive && !studioDarkBackdrop && !isDebugOrPlain && !march.under && !off.has('ambientAir') && (falling?.debugView ?? 'beauty') === 'beauty') {
         ambientAirParamsScratch.view = v
         ambientAirParamsScratch.target = to
         ambientAirParamsScratch.dt = dt
@@ -1859,7 +1860,6 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
       }
 
       // Post-v1 asphalt-conforming dynamic braking-zone racing ribbon (0 GPU work when no race is active, #1567).
-      const lowTier = phone || qualityTier === 'min'
       const reducedMotionNow = isReducedMotion()
       const dv = ph?.alive.drivingVisuals ?? null
       let drawRacingRibbon = false

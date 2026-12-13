@@ -1379,9 +1379,12 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
 
       // 5c. Shared 32x16x32 GPU 3D wind & shockwave compute field (#1561): updates before catenary shadows,
       //     voxel foliage ray-warp (march.draw), grass, and dynamic cloth street banners.
+      //     Gated off on phones / fastShade (`0 ms`) and paced via `buildSecondarySlices()` at boot (#1594).
       const windField = getWindField?.() ?? null
-      const suppressWind = podiumActive || indoors || isDebugOrPlain || off.has('wind')
-      if (!windField && !podiumActive && !off.has('wind')) ensureWindField?.()
+      // On phones `windField` is only created when explicitly opted in (`?wind=1`), so gating `ensureWindField` on `!phone`
+      // keeps normal phone play at 0 ms while allowing explicit `?wind=1` profiling on phones (#1594).
+      const suppressWind = activeFeatures.fastShade || podiumActive || indoors || isDebugOrPlain || off.has('wind')
+      if (!windField && !phone && !suppressWind) ensureWindField?.()
       const simDt = Math.min(dt * worldRate, 1 / 20)
       if (windField) {
         windField.setSuppressed(suppressWind)
@@ -1596,8 +1599,8 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
       marchExtraScratch.restirFrame = state.restirFrame
       marchExtraScratch.restirDt = dt
       const groundTrails = getGroundTrails?.() ?? null
-      const suppressTrails = podiumActive || indoors || off.has('trails')
-      if (!groundTrails && !podiumActive && !off.has('trails')) ensureGroundTrails?.()
+      const suppressTrails = activeFeatures.fastShade || podiumActive || indoors || off.has('trails')
+      if (!groundTrails && !phone && !suppressTrails) ensureGroundTrails?.()
       if (groundTrails) {
         groundTrails.setSuppressed(suppressTrails)
         if (!suppressTrails) {
@@ -1609,7 +1612,7 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
       }
       const brickSurface = getBrickSurface?.() ?? null
       const suppressBrickSurf = podiumActive || activeFeatures.fastShade || off.has('brickSurface')
-      if (!brickSurface && !podiumActive && !activeFeatures.fastShade && !off.has('brickSurface')) ensureBrickSurface?.()
+      if (!brickSurface && !phone && !suppressBrickSurf) ensureBrickSurface?.()
       if (brickSurface) {
         brickSurface.setSuppressed(suppressBrickSurf)
         if (!suppressBrickSurf) brickSurface.update(encoder, world, extView.eye)
@@ -1663,8 +1666,8 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
       // Far model emits static camera-reprojected velocity directly; portal, rubble, and sky-eggs write their own (2, 2) markers (#1181).
       if (rubble && !indoors && !off.has('avbd') && rubble.count > 0) { rubble.step(encoder, Math.min(dt * worldRate, 1 / 30)); rubble.drawTo(encoder, to, v, undefined, sceneVelocity) }
       // Grass over the ground (#226): depth-tested into the picture with per-blade wind velocity and Halton jitter.
-      // Skipped on `min` (`fastShade`) to save 400K blade vertices + a full target load/store pass on integrated GPUs (#941).
-      if (grass && ph && !activeFeatures.fastShade && !podiumActive && !indoors && !off.has('grass')) {
+      // Skipped on `min` (`fastShade`) and phones (`#1594`) to save 400K blade vertices + a full target load/store pass.
+      if (grass && ph && !phone && !activeFeatures.fastShade && !podiumActive && !indoors && !off.has('grass')) {
         const activeWind = suppressWind ? null : windField
         if (windGrassBound !== grass || windGrassFieldBound !== activeWind) {
           grass.setWindField(activeWind)

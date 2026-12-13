@@ -119,6 +119,8 @@ export interface CombatOpticsStats {
 }
 
 export interface CombatOpticsPass {
+  readonly ready: boolean
+  whenReady(): Promise<void>
   apply(encoder: GPUCommandEncoder, src: GlowSource, input: CombatOpticsInput | null | undefined, exposureOverride?: number): GlowSource
   stats(): CombatOpticsStats
   destroy(): void
@@ -935,16 +937,12 @@ export function createCombatOptics(device: GPUDevice): CombatOpticsPass {
     ],
   })
   const bokehPipeLayout = device.createPipelineLayout({ label: 'combat-bokeh-pl', bindGroupLayouts: [bokehLayout] })
-  const bokehXPipe = device.createComputePipeline({
-    label: 'combat-ads-bokeh-x',
-    layout: bokehPipeLayout,
-    compute: { module: bokehMod, entryPoint: 'cs_bokeh_x' },
-  })
-  const bokehYPipe = device.createComputePipeline({
-    label: 'combat-ads-bokeh-y',
-    layout: bokehPipeLayout,
-    compute: { module: bokehMod, entryPoint: 'cs_bokeh_y' },
-  })
+  let dead = false
+  let bokehXPipe: GPUComputePipeline | null = null
+  let bokehYPipe: GPUComputePipeline | null = null
+  let opticsPipe: GPUComputePipeline | null = null
+  let pipesReady = false
+  let pipesFailed = false
 
   const opticsMod = device.createShaderModule({ label: 'combat-optics', code: COMBAT_OPTICS_WGSL })
   const opticsLayout = device.createBindGroupLayout({
@@ -961,11 +959,36 @@ export function createCombatOptics(device: GPUDevice): CombatOpticsPass {
     ],
   })
   const opticsPipeLayout = device.createPipelineLayout({ label: 'combat-optics-pl', bindGroupLayouts: [opticsLayout] })
-  const opticsPipe = device.createComputePipeline({
-    label: 'combat-optics-composite',
-    layout: opticsPipeLayout,
-    compute: { module: opticsMod, entryPoint: 'cs_combat_optics' },
-  })
+  // Compile all three compute pipelines asynchronously so first ADS/thermal activation never blocks WebKit's main thread (#1594).
+  const readyPromise: Promise<void> = Promise.all([
+    device.createComputePipelineAsync({
+      label: 'combat-ads-bokeh-x',
+      layout: bokehPipeLayout,
+      compute: { module: bokehMod, entryPoint: 'cs_bokeh_x' },
+    }),
+    device.createComputePipelineAsync({
+      label: 'combat-ads-bokeh-y',
+      layout: bokehPipeLayout,
+      compute: { module: bokehMod, entryPoint: 'cs_bokeh_y' },
+    }),
+    device.createComputePipelineAsync({
+      label: 'combat-optics-composite',
+      layout: opticsPipeLayout,
+      compute: { module: opticsMod, entryPoint: 'cs_combat_optics' },
+    }),
+  ]).then(
+    ([bx, by, op]) => {
+      if (dead) return
+      bokehXPipe = bx
+      bokehYPipe = by
+      opticsPipe = op
+      pipesReady = true
+    },
+    (err: unknown) => {
+      pipesFailed = true
+      console.warn('combat-optics async pipeline compile failed:', err)
+    },
+  )
 
   const bokehUbo = device.createBuffer({ label: 'combat-bokeh-ubo', size: BOKEH_UNIFORM_BYTES, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
   const opticsUbo = device.createBuffer({ label: 'combat-optics-ubo', size: OPTICS_UNIFORM_BYTES, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
@@ -1046,7 +1069,6 @@ export function createCombatOptics(device: GPUDevice): CombatOpticsPass {
     lastWakeCount: 0,
   }
   let currentStats: CombatOpticsStats = IDLE_STATS
-  let dead = false
 
   // Reusable per-frame dispatch state read by hoisted pass execute callbacks (zero closure allocation per frame).
   let frameSrcColor: GPUTextureView = dummyColor.view
@@ -1094,7 +1116,7 @@ export function createCombatOptics(device: GPUDevice): CombatOpticsPass {
         })
       }
       const pass = ctx.encoder.beginComputePass({ label: 'combat-ads-bokeh-x' })
-      pass.setPipeline(bokehXPipe)
+      pass.setPipeline(bokehXPipe!)
       pass.setBindGroup(0, cachedBxBg)
       pass.dispatchWorkgroups(frameWgHalfX, frameWgHalfY, 1)
       pass.end()
@@ -1126,7 +1148,7 @@ export function createCombatOptics(device: GPUDevice): CombatOpticsPass {
         })
       }
       const pass = ctx.encoder.beginComputePass({ label: 'combat-ads-bokeh-y' })
-      pass.setPipeline(bokehYPipe)
+      pass.setPipeline(bokehYPipe!)
       pass.setBindGroup(0, cachedByBg)
       pass.dispatchWorkgroups(frameWgHalfX, frameWgHalfY, 1)
       pass.end()
@@ -1168,7 +1190,7 @@ export function createCombatOptics(device: GPUDevice): CombatOpticsPass {
         })
       }
       const pass = ctx.encoder.beginComputePass({ label: 'combat-optics-composite' })
-      pass.setPipeline(opticsPipe)
+      pass.setPipeline(opticsPipe!)
       pass.setBindGroup(0, cachedCompBg)
       pass.dispatchWorkgroups(frameWgFullX, frameWgFullY, 1)
       pass.end()
@@ -1217,6 +1239,10 @@ export function createCombatOptics(device: GPUDevice): CombatOpticsPass {
           idleFrames = 0
         }
       }
+      return src
+    }
+    if (!pipesReady || pipesFailed || !bokehXPipe || !bokehYPipe || !opticsPipe) {
+      currentStats = IDLE_STATS
       return src
     }
     idleFrames = 0
@@ -1442,6 +1468,8 @@ export function createCombatOptics(device: GPUDevice): CombatOpticsPass {
   }
 
   return {
+    get ready() { return pipesReady && !dead && !pipesFailed },
+    whenReady: () => readyPromise,
     apply,
     stats: () => currentStats,
     destroy: () => {

@@ -52,6 +52,8 @@ export interface DrivingOpticsStats {
 }
 
 export interface DrivingOpticsPass {
+  readonly ready: boolean
+  whenReady(): Promise<void>
   apply(encoder: GPUCommandEncoder, src: GlowSource, input: DrivingOpticsInput | null | undefined, exposureOverride?: number): GlowSource
   stats(): DrivingOpticsStats
   destroy(): void
@@ -304,21 +306,42 @@ export function createDrivingOptics(device: GPUDevice): DrivingOpticsPass {
     ],
   })
   const pipeLayout = device.createPipelineLayout({ label: 'driving-optics-pl', bindGroupLayouts: [bgl] })
-  const extractPipe = device.createComputePipeline({
-    label: 'driving-anamorphic-extract',
-    layout: pipeLayout,
-    compute: { module: mod, entryPoint: 'cs_anamorphic_extract' },
-  })
-  const streakPipe = device.createComputePipeline({
-    label: 'driving-anamorphic-streak',
-    layout: pipeLayout,
-    compute: { module: mod, entryPoint: 'cs_anamorphic_streak' },
-  })
-  const compositePipe = device.createComputePipeline({
-    label: 'driving-optics-composite',
-    layout: pipeLayout,
-    compute: { module: mod, entryPoint: 'cs_driving_composite' },
-  })
+  let destroyed = false
+  let extractPipe: GPUComputePipeline | null = null
+  let streakPipe: GPUComputePipeline | null = null
+  let compositePipe: GPUComputePipeline | null = null
+  let pipesReady = false
+  let pipesFailed = false
+  // Compile all three compute pipelines asynchronously so first high-speed/night optics activation never stalls WebKit (#1594).
+  const readyPromise: Promise<void> = Promise.all([
+    device.createComputePipelineAsync({
+      label: 'driving-anamorphic-extract',
+      layout: pipeLayout,
+      compute: { module: mod, entryPoint: 'cs_anamorphic_extract' },
+    }),
+    device.createComputePipelineAsync({
+      label: 'driving-anamorphic-streak',
+      layout: pipeLayout,
+      compute: { module: mod, entryPoint: 'cs_anamorphic_streak' },
+    }),
+    device.createComputePipelineAsync({
+      label: 'driving-optics-composite',
+      layout: pipeLayout,
+      compute: { module: mod, entryPoint: 'cs_driving_composite' },
+    }),
+  ]).then(
+    ([ex, st, cm]) => {
+      if (destroyed) return
+      extractPipe = ex
+      streakPipe = st
+      compositePipe = cm
+      pipesReady = true
+    },
+    (err: unknown) => {
+      pipesFailed = true
+      console.warn('driving-optics async pipeline compile failed:', err)
+    },
+  )
 
   const ubo = device.createBuffer({
     label: 'driving-optics-ubo',
@@ -350,7 +373,6 @@ export function createDrivingOptics(device: GPUDevice): DrivingOpticsPass {
   let outTex: GPUTexture | null = null
   let outView: GPUTextureView | null = null
   let idleFrames = 0
-  let destroyed = false
 
   const outSizeScratch: [number, number] = [1, 1]
   const outAllocScratch: [number, number] = [1, 1]
@@ -420,6 +442,8 @@ export function createDrivingOptics(device: GPUDevice): DrivingOpticsPass {
   }
 
   return {
+    get ready() { return pipesReady && !destroyed && !pipesFailed },
+    whenReady() { return readyPromise },
     apply(encoder, src, input, exposureOverride) {
       if (destroyed || !isDrivingOpticsActive(input)) {
         lastStats = IDLE_STATS
@@ -430,6 +454,10 @@ export function createDrivingOptics(device: GPUDevice): DrivingOpticsPass {
             idleFrames = 0
           }
         }
+        return src
+      }
+      if (!pipesReady || pipesFailed || !extractPipe || !streakPipe || !compositePipe) {
+        lastStats = IDLE_STATS
         return src
       }
       idleFrames = 0
@@ -502,7 +530,7 @@ export function createDrivingOptics(device: GPUDevice): DrivingOpticsPass {
               })
             }
             const p = enc.beginComputePass({ label: 'driving-anamorphic-extract' })
-            p.setPipeline(extractPipe)
+            p.setPipeline(extractPipe!)
             p.setBindGroup(0, extBg)
             p.dispatchWorkgroups((qW + 7) >> 3, (qH + 7) >> 3)
             p.end()
@@ -532,7 +560,7 @@ export function createDrivingOptics(device: GPUDevice): DrivingOpticsPass {
               })
             }
             const p = enc.beginComputePass({ label: 'driving-anamorphic-streak' })
-            p.setPipeline(streakPipe)
+            p.setPipeline(streakPipe!)
             p.setBindGroup(0, strBg)
             p.dispatchWorkgroups((qW + 7) >> 3, (qH + 7) >> 3)
             p.end()
@@ -564,7 +592,7 @@ export function createDrivingOptics(device: GPUDevice): DrivingOpticsPass {
             })
           }
           const p = enc.beginComputePass({ label: 'driving-optics-composite' })
-          p.setPipeline(compositePipe)
+          p.setPipeline(compositePipe!)
           p.setBindGroup(0, cmpBg)
           p.dispatchWorkgroups((srcW + 7) >> 3, (srcH + 7) >> 3)
           p.end()
