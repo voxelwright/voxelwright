@@ -13,5 +13,5 @@
     "verbatimModuleSyntax": true,
     "skipLibCheck": true
   },
-  "include": ["probe", "page", "player", "landing", "blocks", "plugins", "test", "serve.mjs"]
+  "include": ["probe", "page", "player", "landing", "blocks", "plugins", "shader", "test", "serve.mjs"]
 }

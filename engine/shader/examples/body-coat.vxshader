@@ -1,0 +1,47 @@
+// Masked body paint tint and view-angle metallic flop.
+// Expresses the same two surface effects as huskApplyPaintTint and huskMetallicFlop
+// in engine/page/husk-materials.ts using generic typed layers and parameters.
+
+shader body_coat {
+  input surface {
+    albedo: color
+    paint_mask: unit
+    ndotv: unit
+    metallic: unit
+  }
+
+  param {
+    tint_color: color = color(0.82, 0.14, 0.09)
+    tint_weight: unit = 1.0
+    ref_luminance: float in 0.0..1.0 = 0.35
+    flake_gain: unit = 0.75
+    flop_color: color = color(0.52, 0.54, 0.62)
+    flop_power: float in 0.25..4.0 = 1.65
+    flop_strength: unit = 0.65
+  }
+
+  output {
+    albedo: color
+  }
+
+  // Layer 1: Recolour painted panels while preserving baked AO and panel creases.
+  // Trim, chrome, glass, lamps, and decals (paint_mask <= 0.5) pass through unchanged.
+  layer paint_tint when (tint_weight > 0.001 && paint_mask > 0.5) {
+    let blend: unit = saturate(tint_weight) * smoothstep(0.5, 0.65, paint_mask)
+    let src_lum: float = luminance(albedo)
+    let fallback_ref: float = if ref_luminance <= 0.001 then 0.35 else ref_luminance
+    let ref_lum: float = max(fallback_ref, 0.015)
+    let detail: float = clamp(src_lum / ref_lum, 0.25, 1.35)
+    albedo = mix(albedo, tint_color * detail, blend)
+  }
+
+  // Layer 2: Deepen and cool metallic / flake paint toward grazing view angles.
+  layer view_flop {
+    let strength: unit = saturate(max(metallic * 0.70, flake_gain)) * step(0.5, paint_mask)
+    when (strength > 0.001) {
+      let flop: unit = pow(saturate(1.0 - ndotv), flop_power)
+      let grazing_color: color = albedo * flop_color
+      albedo = mix(albedo, grazing_color, flop * strength * flop_strength)
+    }
+  }
+}

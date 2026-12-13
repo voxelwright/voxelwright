@@ -1,0 +1,52 @@
+// Masked wet porous surface (e.g. rain-darkened stone or pavement with painted markings).
+// Demonstrates the same compiler primitives on a non-automotive multi-channel surface:
+// wet areas darken, smooth their roughness, and pick up grazing sky sheen while
+// dry areas and painted markings remain untouched.
+
+shader wet_surface {
+  input surface {
+    albedo: color
+    roughness: unit
+    wet_mask: unit
+    marking_mask: unit
+    ndotv: unit
+  }
+
+  param {
+    wet_darken: color = color(0.46, 0.48, 0.52)
+    wet_roughness: unit = 0.14
+    sheen_color: color = color(0.84, 0.90, 0.98)
+    sheen_power: float in 1.0..8.0 = 4.0
+    sheen_gain: unit = 0.32
+  }
+
+  output {
+    albedo: color
+    roughness: unit
+  }
+
+  fn wet_coverage(wet_mask: unit, marking_mask: unit) -> unit {
+    let wet_ramp: unit = smoothstep(0.05, 0.45, wet_mask)
+    let keep_unmarked: unit = invert(smoothstep(0.35, 0.5, marking_mask))
+    return wet_ramp * keep_unmarked
+  }
+
+  fn grazing_curve(ndotv: unit, power: float) -> unit {
+    let fresnel: float = pow(saturate(1.0 - ndotv), power)
+    return saturate(fresnel)
+  }
+
+  // Layer 1: Darken porous material where wet, preserving painted markings and dry areas.
+  layer wet_absorption when (wet_mask > 0.05 && marking_mask < 0.5) {
+    let w: unit = wet_coverage(wet_mask, marking_mask)
+    albedo = mix(albedo, albedo * wet_darken, w)
+  }
+
+  // Layer 2: Smooth surface roughness and add grazing sky sheen only on wet unmasked regions.
+  layer wet_sheen when (wet_mask > 0.05 && marking_mask < 0.5) {
+    let w: unit = wet_coverage(wet_mask, marking_mask)
+    let grazing: unit = grazing_curve(ndotv, sheen_power)
+    roughness = mix(roughness, wet_roughness, w)
+    albedo = mix(albedo, sheen_color, grazing * w * sheen_gain)
+  }
+}
