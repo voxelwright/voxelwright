@@ -1314,18 +1314,18 @@ fn evalClusteredLocalLights(
     }
     if (!FAST_SHADE && quality >= 1u) {
       let brdf = evalLocalGgxBrdf(n, V, L, albedo, rough, metallic, clearcoat);
-      ${useF16 ? 'diffSum += vec3<f16>(min(max(albedo * rad * brdf.diffFactor, vec3f(0.0)), vec3f(60000.0)));' : 'diffSum += albedo * rad * brdf.diffFactor;'}
+      ${useF16 ? 'diffSum = vec3<f16>(min(vec3f(diffSum) + max(albedo * rad * brdf.diffFactor, vec3f(0.0)), vec3f(60000.0)));' : 'diffSum += albedo * rad * brdf.diffFactor;'}
       if (ndl > 0.0) {
         let specBoost = localLightSpecBoost(l.extra.w);
         var sAdd = rad * (brdf.specFactor * specBoost);
         if (wet > 0.02) {
           sAdd += rad * (wetLightSheen(back, side, L, brdf.ndh, wet) * specBoost);
         }
-        ${useF16 ? 'specSum += vec3<f16>(min(max(sAdd, vec3f(0.0)), vec3f(60000.0)));' : 'specSum += sAdd;'}
+        ${useF16 ? 'specSum = vec3<f16>(min(vec3f(specSum) + max(sAdd, vec3f(0.0)), vec3f(60000.0)));' : 'specSum += sAdd;'}
       }
     } else {
       let diff = select(pow(max(ndl, 0.0), 0.72), max(ndl, 0.0), FAST_SHADE);
-      ${useF16 ? 'diffSum += vec3<f16>(min(max(albedo * rad * diff, vec3f(0.0)), vec3f(60000.0)));' : 'diffSum += albedo * rad * diff;'}
+      ${useF16 ? 'diffSum = vec3<f16>(min(vec3f(diffSum) + max(albedo * rad * diff, vec3f(0.0)), vec3f(60000.0)));' : 'diffSum += albedo * rad * diff;'}
     }
   }
   return compressLocalLightHdr(vec3f(diffSum), vec3f(specSum));

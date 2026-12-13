@@ -900,10 +900,39 @@ console.log('\n9. cs_vis & march-shade.ts occupancy, ALU & fetch guardrails (#15
   )
 
   const classifyBody = traceSrc.slice(traceSrc.indexOf('fn classifyPixel('), traceSrc.indexOf('fn cs_refl_classify('))
+  const reflRayIdx = classifyBody.indexOf('reflRayAt(fpx)')
+  const prefilterTokens = ['isGlass', 'maybeWater', 'maybeWet', 'maybeSpec']
+  const prefilterOk = reflRayIdx > 0 && prefilterTokens.every((tok) => {
+    const idx = classifyBody.indexOf(tok)
+    return idx >= 0 && idx < reflRayIdx
+  })
   check(
-    classifyBody.indexOf('maybeGlass') < classifyBody.indexOf('reflRayAt(fpx)')
-    || classifyBody.indexOf('maybeSpec') < classifyBody.indexOf('reflRayAt(fpx)'),
-    'classifyPixel() rejects non-reflective matte materials before computing reflRayAt(fpx)',
+    prefilterOk,
+    'classifyPixel() rejects non-reflective matte materials (isGlass/maybeWater/maybeWet/maybeSpec) before computing reflRayAt(fpx)',
+  )
+
+  const storeOpaqueBody = traceSrc.slice(traceSrc.indexOf('fn storeOpaque('), traceSrc.indexOf('fn visRay('))
+  const roadSideIdx = storeOpaqueBody.indexOf('side = select(face, 3u, hit.y > 0.0)')
+  const wallHitIdx = storeOpaqueBody.indexOf('wallHit(')
+  check(
+    roadSideIdx > 0 && wallHitIdx > 0 && roadSideIdx < wallHitIdx
+    && !/let side = select\(face,\s*3u,\s*hit\.y > 0\.0\)/.test(storeOpaqueBody.slice(wallHitIdx)),
+    'storeOpaque() assigns road side=3u BEFORE wallHit() so surveyed-wall pixels preserve their wall face normal in vis0.w',
+  )
+
+  const fineBlockBody = traceSrc.slice(traceSrc.indexOf('BLOCK: /* wgsl */'), traceSrc.indexOf('if (found) {', traceSrc.indexOf('BLOCK: /* wgsl */')))
+  check(
+    fineBlockBody.includes('q0 + rdS * t') && !fineBlockBody.includes('lv.scale'),
+    'fineCellWgsl().BLOCK uses hoisted rdS * t instead of out-of-scope lv.scale (?walk=loop brick compile safety)',
+  )
+
+  const clusterLightsBody = shadeSrc.slice(shadeSrc.indexOf('fn evalClusteredLocalLights('), shadeSrc.indexOf('fn retroLocalLights('))
+  check(
+    /diffSum = vec3<f16>\(min\(vec3f\(diffSum\)/.test(clusterLightsBody)
+    && /specSum = vec3<f16>\(min\(vec3f\(specSum\)/.test(clusterLightsBody)
+    && !/diffSum \+= vec3<f16>/.test(clusterLightsBody)
+    && !/specSum \+= vec3<f16>/.test(clusterLightsBody),
+    'evalClusteredLocalLights() clamps f16 running sums in f32 before narrowing so hot lights never overflow to inf/NaN',
   )
 
   check(
@@ -950,19 +979,20 @@ console.log('\n9. cs_vis & march-shade.ts occupancy, ALU & fetch guardrails (#15
     'shadePbrAo gates direct GGX on direct > 0, litPrimary skips dead paint() on onWall/roads, and march-shade-wgsl uses value-only noise & multiply chains',
   )
 
-  // WGSL reserved-keyword hygiene guard (#1597): catches reserved identifiers like `var pass` in WGSL templates before Dawn/Metal compile.
+  // WGSL reserved-keyword hygiene guard (#1597): catches reserved identifiers like `var pass` in WGSL functions before Dawn/Metal compile.
   const wgslReserved = /\b(?:var|let)\s+(?:pass|self|super|target|ref|yield|match|macro|type|trait|impl|enum|mod|pub|use|as|in|of|where|async|await|try|catch|throw|new|delete|class|interface|namespace|package|private|protected|public|static|virtual|override)\b/
   const reservedHits = [
     ['march-trace.ts', traceSrc],
     ['march-shade.ts', shadeSrc],
     ['march-shade-wgsl.ts', wgslSrc],
   ].filter(([, src]) => {
-    const blocks = src.match(/\/\* wgsl \*\/\s*`[\s\S]*?`/g) ?? []
-    return blocks.some((b) => wgslReserved.test(b))
+    // Scan inside WGSL function bodies (fn ... { ... }) rather than raw backtick slices so nested TS template interpolations don't truncate the scan.
+    const wgslFns = src.match(/^\s*(?:@(?:compute|fragment|vertex)\b[^\n]*\n\s*)*fn\s+[a-zA-Z0-9_]+\([^)]*\)[\s\S]*?^\}/gm) ?? []
+    return wgslFns.some((fnBody) => wgslReserved.test(fnBody))
   }).map(([name]) => name)
   check(
     reservedHits.length === 0,
-    `WGSL shader templates in march-trace/march-shade/march-shade-wgsl contain no reserved WGSL variable names (found: ${reservedHits.join(', ') || 'none'})`,
+    `WGSL shader functions in march-trace/march-shade/march-shade-wgsl contain no reserved WGSL variable names (found: ${reservedHits.join(', ') || 'none'})`,
   )
 }
 

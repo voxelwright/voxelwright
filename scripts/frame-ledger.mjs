@@ -103,6 +103,23 @@ const { values: opt } = parseArgs({
 if (opt.help) { console.log(readFileSync(fileURLToPath(import.meta.url), 'utf8').split('\n').filter((l) => l.startsWith('//')).map((l) => l.slice(3)).join('\n')); process.exit(0) }
 const say = (s) => console.log(`frame-ledger: ${s}`)
 const only = new Set(opt.paired ? ['paired', ...(opt.only.includes('census') && opt.only !== 'calibrate,sweep,chain,ablate,cars,race,speed,sizes' ? ['census'] : [])] : opt.only.split(',').filter(Boolean))
+const requestedBudgets = [
+  ['vis', opt['budget-vis-per-mp']],
+  ['shade', opt['budget-shade-per-mp']],
+].filter(([, v]) => v !== undefined)
+if (requestedBudgets.length && !opt.report) {
+  for (const [partName, rawCeiling] of requestedBudgets) {
+    const ceiling = Number(rawCeiling)
+    if (!Number.isFinite(ceiling) || ceiling <= 0) {
+      say(`FAIL: invalid --budget-${partName}-per-mp value ${JSON.stringify(rawCeiling)} (expected positive ms/MP number)`)
+      process.exit(1)
+    }
+  }
+  if (!only.has('march')) {
+    say(`FAIL: ${requestedBudgets.map(([p]) => `--budget-${p}-per-mp`).join(', ')} requested without --only march; refusing to pass unmeasured`)
+    process.exit(1)
+  }
+}
 const REPS = Number(opt.reps), LOCK = Number(opt.lock)
 /** The short and the long burst of a measurement, frames. */
 const BURST = [6, 30]
@@ -705,14 +722,13 @@ try {
     ledger.experiments.march = { at: station, scales: sc, shadeKey: baseKey, baseline, baselineFit: sc.length > 1 ? fit(mp, baseline.map((b) => b.burstMs)) : { fixedMs: null, perMP: r2(baseline[0].burstMs / mp[0]) }, look: base[0][0].look, active: base[0][0].active, parts: result }
     for (const p of result) say(`  march without ${p.part}: saves ${p.saved.join(' / ')} ms at ${sc.join(' / ')} = ${p.fit.fixedMs} + ${p.fit.perMP} x MP${p.contended ? ' CONTENDED' : ''}${p.wrongPipeline ? ' ANOTHER PIPELINE DREW' : ''}${p.unsettled ? ` UNSETTLED x${p.unsettled}` : ''}`)
     const budgetChecks = []
-    for (const [partName, rawCeiling] of [['vis', opt['budget-vis-per-mp']], ['shade', opt['budget-shade-per-mp']]]) {
-      if (!rawCeiling) continue
+    for (const [partName, rawCeiling] of requestedBudgets) {
       const ceiling = Number(rawCeiling)
       const entry = result.find((p) => p.part === partName)
-      if (!entry || !Number.isFinite(ceiling) || !Number.isFinite(entry.fit?.perMP)) continue
-      const ok = entry.fit.perMP <= ceiling
-      budgetChecks.push({ part: partName, perMP: entry.fit.perMP, ceilingPerMP: ceiling, ok })
-      say(`  budget ${partName}: ${entry.fit.perMP} ms/MP <= ${ceiling} ms/MP -> ${ok ? 'PASS' : 'FAIL'}`)
+      const measured = entry?.fit?.perMP
+      const ok = Boolean(entry) && Number.isFinite(measured) && measured <= ceiling
+      budgetChecks.push({ part: partName, perMP: Number.isFinite(measured) ? measured : null, ceilingPerMP: ceiling, ok, reason: !entry ? 'part-missing' : !Number.isFinite(measured) ? 'non-finite-fit' : undefined })
+      say(`  budget ${partName}: ${Number.isFinite(measured) ? `${measured} ms/MP` : 'UNMEASURED'} <= ${ceiling} ms/MP -> ${ok ? 'PASS' : 'FAIL'}`)
     }
     if (budgetChecks.length) {
       ledger.experiments.march.budgets = budgetChecks

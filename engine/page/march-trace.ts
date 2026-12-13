@@ -380,7 +380,7 @@ fn refine(ro: vec3f, rd: vec3f, met: Hit, most: u32, wide: f32, spread: f32, rou
           let fside = select(4, 8, (word >> 31u) != 0u);
           let ff = f32(fside);
           let fwords = u32(fside * fside * fside) >> 5u;
-          var sub = clamp(vec3i(floor((q0 + rd * (t * lv.scale) - vec3f(cell)) * ff)), vec3i(0), vec3i(fside - 1));
+          var sub = clamp(vec3i(floor((q0 + rdS * t - vec3f(cell)) * ff)), vec3i(0), vec3i(fside - 1));
           var fnext = ((vec3f(cell) + (vec3f(sub) + ahead) / ff) - q0) * k;
           var ft = t;
           var fnorm = n;
@@ -1384,6 +1384,7 @@ fn roadKind(cell: vec3i) -> u32 {
 fn storeOpaque(dest: vec2i, rd: vec3f, cell: vec3i, level: u32, kind: u32, face: u32, t: f32, foliageMeta: f32) {
   let stuff = kind & 15u;
   var hit = vec3f(t, 0.0, 0.0);
+  var side = face;
   var bits = 0u;
   var visY = -1.0;
   var visZ = 0.0;
@@ -1393,6 +1394,7 @@ fn storeOpaque(dest: vec2i, rd: vec3f, cell: vec3i, level: u32, kind: u32, face:
     ${world.options.surveyedWalls ? `if (level == 0u) {
       if ((stuff == 6u || (kind & 0xff1fu) == 0x0607u) && t < 480.0 * ROAD_UNIT) {
         hit = roadHit(rd, t, cell, face, kind);
+        side = select(face, 3u, hit.y > 0.0);
       }
       if (hit.y == 0.0 && (g.flags & 16u) == 0u) {
         if (isSealedUpperWindow(kind)) {
@@ -1410,7 +1412,6 @@ fn storeOpaque(dest: vec2i, rd: vec3f, cell: vec3i, level: u32, kind: u32, face:
       visZ = hit.y;
     }
   }
-  let side = select(face, 3u, hit.y > 0.0);
   textureStore(vis0Out, dest, vec4u(bitcast<vec3u>(cell), packVis0W(kind, level, side, true, false, 0u) | bits));
   // Opaque hits leave pane distance negative, carrying a signed water bias (or packed upper-window parallax frame).
   textureStore(vis1Out, dest, vec4f(hit.x, visY, visZ, visWVal(hit.x, rd)));
