@@ -8,7 +8,7 @@ import type { VolumetricClouds } from '../volumetric-clouds.ts'
 import type { ShallowWaterWakes } from '../water.ts'
 import type { World } from '../world.ts'
 import type { RacingRibbonPass } from '../racing/racing-line.ts'
-import type { QualityTier } from '../perf-mode.ts'
+import type { QualitySpec, QualityTier } from '../perf-mode.ts'
 import type { CarPlay } from '../carplay.ts'
 import type { CatenaryWires } from '../catenary-wires.ts'
 import type { ClothBanners } from '../cloth-banners.ts'
@@ -88,6 +88,7 @@ export interface OverlayFrameInput {
   readonly dt: number
   readonly worldRate?: number
   readonly qualityTier?: QualityTier
+  readonly qualitySpec?: QualitySpec
   readonly groundY?: number
   readonly groundSlope?: number
   readonly aspect: number

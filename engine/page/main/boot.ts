@@ -895,22 +895,25 @@ export async function bootWorldAndConfig(deps: BootWorldDeps): Promise<BootWorld
   const dynShadowsParam = query.get('dyn_shadows')
   const dynShadowsAsked = dynShadowsParam !== null ? dynShadowsParam !== '0' : bootFeatures.shadows && !bootFeatures.fastShade && bootSpec.dynShadows
   const skyLutAsked = query.get('sky_lut') !== '0'
+  const bootVolForced = !phone && bootFeatures.volumetrics && !bootFeatures.fastShade && !bootSpec.volumetrics
   const volCloudsParam = query.get('vol_clouds')
-  const volCloudsAsked = volCloudsParam !== null ? volCloudsParam !== '0' : bootFeatures.volumetrics && !bootFeatures.fastShade && bootSpec.volClouds
+  const volCloudsAsked = volCloudsParam !== null ? volCloudsParam !== '0' : bootFeatures.volumetrics && !bootFeatures.fastShade && (bootSpec.volClouds || bootVolForced)
   const froxelFogParam = query.get('froxel_fog')
-  const froxelFogAsked = froxelFogParam !== null ? froxelFogParam !== '0' : bootFeatures.volumetrics && !bootFeatures.fastShade && bootSpec.froxelFog
+  const froxelFogAsked = froxelFogParam !== null ? froxelFogParam !== '0' : bootFeatures.volumetrics && !bootFeatures.fastShade && (bootSpec.froxelFog || bootVolForced)
   const giParam = query.get('gi')
   const restirParam = query.get('restir')
   const gtaoParam = query.get('gtao')
   const fastShadeParam = query.get('fast_shade')
   const autotileParam = query.get('autotile')
   const splitReflParam = query.get('split_refl')
-  const bootGi = bootFeatures.gi && !bootFeatures.fastShade
+  const bootGi = phone ? (bootFeatures.gi && !bootFeatures.fastShade && bootSpec.gi) : (bootFeatures.gi && !bootFeatures.fastShade)
   const giAlloc = giParam === '1' || (giParam !== '0' && bootGi)
-  const restirAlloc = restirParam === '1' || (restirParam !== '0' && bootGi && budgetTier !== 'xr')
-  const gtaoAlloc = gtaoParam === '1' || (gtaoParam !== '0' && bootFeatures.volumetrics && !bootFeatures.fastShade)
-  const sparseVisAlloc = bootGi && !phone
-  const splitReflAlloc = splitReflParam !== '0' && sparseVisAlloc && bootFeatures.mirrors
+  const bootRestir = bootGi && (phone ? bootSpec.restir : (bootFeatures.gi === bootSpec.gi ? bootSpec.restir : true))
+  const restirAlloc = restirParam === '1' || (restirParam !== '0' && bootRestir && budgetTier !== 'xr')
+  const gtaoFromFeatures = phone ? bootSpec.gtao : (bootFeatures.volumetrics === bootSpec.volumetrics ? bootSpec.gtao : bootFeatures.volumetrics)
+  const gtaoAlloc = gtaoParam === '1' || (gtaoParam !== '0' && gtaoFromFeatures && !bootFeatures.fastShade)
+  const sparseVisAlloc = bootSpec.sparseVis && (!bootFeatures.fastShade || phone)
+  const splitReflAlloc = splitReflParam !== '0' && bootSpec.splitRefl && bootFeatures.mirrors && !bootFeatures.fastShade
   const bootFastShade = fastShadeParam === '1' ? true : fastShadeParam === '0' ? false : bootFeatures.fastShade
   const bootAutotile = autotileParam === '1' ? true : autotileParam === '0' ? false : !bootFastShade
   const giOverride: boolean | null = giParam === '1' ? true : giParam === '0' ? false : null

@@ -104,7 +104,7 @@ check('1a. pipelines.ts gates Track C *Wanted flags on !phone and never fires th
   assert.match(src, /else if \(eagerAll && !stageWorkbench && !bootFastShade\)\s*\{\s*if \(groundTrailsWanted\)/,
     'Track C passes at end of openPipelines only fire eagerly under eagerAll')
   for (const name of ['ensureWindField', 'ensureGroundTrails', 'ensureBrickSurface', 'ensureClothBanners', 'ensureAmbientAir']) {
-    assert.match(src, new RegExp(`slices\\.push\\([\\s\\S]{0,180}${name}\\(\\)`),
+    assert.match(src, new RegExp(`slices\\.push\\([\\s\\S]{0,260}${name}\\(\\)`),
       `${name} is scheduled as an individual paced slice in buildSecondarySlices()`)
   }
   assert.doesNotMatch(src, /if \(windFieldWanted && !ctrl\.windField\)/,
@@ -121,8 +121,8 @@ check('1b. frame-scene.ts, frame-loop.ts, frame-overlays.ts, combat-spells.ts, a
   assert.match(sceneSrc, /if \(grass && ph && !phone && !activeFeatures\.fastShade/, 'grass (400K blade verts) skipped on phone / fastShade')
 
   const loopSrc = readPage('main/frame-loop.ts')
-  assert.match(loopSrc, /march\.roadWeather\([^,]+,\s*pacing\.tier !== 'phone' && getActiveTier\(\) !== 'min'\)/,
-    'roadWeather detailed mode gated on pacing.tier !== phone')
+  assert.match(loopSrc, /march\.roadWeather\([^,]+,\s*pacing\.tier !== 'phone' && activeTierNow !== 'min' && activeSpecNow\.roadSurface === 'full'\)/,
+    'roadWeather detailed mode gated on pacing.tier !== phone and roadSurface === full')
 
   const overlaysSrc = readPage('main/frame-overlays.ts')
   assert.match(overlaysSrc, /if \(ambientAir && ambientAir\.ready && \(!lowTier \|\| query\.get\('ambient_air'\) === '1'\)/,

@@ -20,11 +20,18 @@ Every visual effect sits in one of four owners. Picking the right layer keeps pi
 
 ## GPU frame budget & quality tiers
 
-Adding every planned effect at once would cost roughly **1.5–3.0 ms** on Desktop / Steam Deck High if budgeted together. Track C enforces strict per-pass ceilings and three scaling tiers (pairing with Track B's cost-aware shader variations in `#1547`):
+Adding every planned effect at once would stack heavy passes onto mid-tier GPUs and phones. `#1600` codifies all 12 Track C V1–V4 passes as explicit typed `TrackCSpec` knobs in `engine/page/perf-mode.ts` (`QUALITY_SPECS` + `qualitySpecFor(tier, phone)`, guarded by `engine/test/quality-tier-matrix.mjs`) under a **Crisp Resolution First** policy (`#1598`):
 
-1. **Tier 1 — Nearly free ALU (always on, including Phones / Low):** smooth/bent normals, micro-bevels, layered asphalt wear, clearcoat/flake/pearlescent paint, 1D-LUT skin SSS, per-NPC shader palette variation, camera-near blue-noise dither fade, clamped HDR exposure, and lightweight toroidal dust/leaf air volumes.
-2. **Tier 2 — Moderate (Desktop / Steam Deck High; halved or simplified on Low):** screen-space micro contact shadows, rolling 2D ground trails (lower texel density on Low), ray-warped tree canopy sway, rain ripples, combat forward-scattering smoke, and half-res ADS bokeh.
-3. **Tier 3 — Heavy compute & post (Desktop / Deck High; opt-in or gated on Low; 0 ms when idle):** 2D downhill rain runoff, shallow-water puddle/bay wakes, GPU 3D buoyant smoke advection, velocity-buffer motion blur, spring-mass overhead wire physics, and 120 fps GPU SDF sculpting.
+| Knob / Budget | `min` (iGPU / base mobile) | `med` (60 fps laptop / handheld) | `high` (desktop) | `ultra` (high-end desktop) | Phone (`qualitySpecFor(tier, true)`) |
+| --- | --- | --- | --- | --- | --- |
+| **Canvas cap / min scale** | `480k px`, `0.80` | `2.07M px` (1080p), `0.80` | `∞`, `0.80` | `∞`, `0.85` | `480k` min / `1.44M` med / `1.60M` high+, `0.90–0.95` + RCAS |
+| **Core visibility & lighting** | `fastShade`, `marchDetail 2.25` | `sparseVis`, `splitRefl`, `gtao`, `dynShadows 512`, `tsr`, `marchDetail 1.25` | `+ gi`, `restir`, `dynShadows 1024`, `froxel 128×72×48`, `taaMeta` | `+ volClouds`, `dynShadows 2048`, `froxel 200×112×80`, `envProbe 256`, `motionBlur` | **`sparseVis: true` on all tiers**, `gtao` (med+), `dynShadows 512` (high+); `gi`/`restir`/`volClouds`/`froxelFog`/`motionBlur` always OFF |
+| **V1 (`contactShadows`, `ambientAir`)** | off / off | on / off | on / on | on / on | off / off |
+| **V2 (`groundTrails`, `brickSurface`, `windField`, `upperWindow`)** | off / off / off / off | `low` (512²) / off / off / on | `high` (1024²) / `high` / on / on | `high` / `high` / on / on | off / off / off / on (med+) |
+| **V3 (`roadSurface`, `heroSurface`, `charPbrLod`)** | `basic` / `basic` / `low` | `layered` / `standard` / `med` | `full` / `full` / `high` | `full` / `full` / `high` | `basic` / `standard` (med+) / `low` |
+| **V4 (`combatOptics`, `drivingOptics`, `gpuFluids`)** | off / off / off | off / off / off | `paced` / `paced` / `paced` | `full` / `full` / `full` | off / off / off |
+
+Toggling presets live via `createGraphicsSettings()` (`engine/page/main/graphics-settings.ts`) updates every WGSL `override` (`USE_BRICK_SURFACE`, `USE_GROUND_TRAILS`, `USE_FOLIAGE_SHADE`, `USE_FOLIAGE_WARP`, `USE_LAYERED_ASPHALT`, `USE_UPPER_WINDOW`), character PBR LOD (`characters.ts` `setPbrLod`), hero detail atlas, and V1–V4 pass gate while strictly honoring Dynamic Resolution OFF (`#1598`).
 
 ## Owner invariants
 

@@ -110,7 +110,61 @@ export interface QualityFeatures {
   readonly fastShade: boolean
 }
 
-export interface QualitySpec extends QualityFeatures {
+/** Track C pass scaling levels for GPU-budgeted surface/compute passes (#1600). */
+export type TrackCLevel = 'off' | 'low' | 'high'
+/** Road surface shader tier: `'basic'` (lean asphalt), `'layered'` (aggregate/tar/puddles), `'full'` (+ downhill runoff compute). */
+export type RoadSurfaceMode = 'basic' | 'layered' | 'full'
+/** Hero vehicle surface tier: `'basic'` (no surface mask), `'standard'` (PBR + clearcoat), `'full'` (+ detail atlas / flake / rain beads). */
+export type HeroSurfaceMode = 'basic' | 'standard' | 'full'
+/** Skinned character PBR LOD tier: `'low'` (fast crowd falloff), `'med'` (balanced), `'high'` (full tactile skin/hair/cloth/eyes). */
+export type CharPbrLod = 'low' | 'med' | 'high'
+/** Track C V4 optics / compute fluid tier: `'off'` (0 ms), `'paced'` (selective high-ROI V4), `'full'` (all V4 passes). */
+export type V4OpticsMode = 'off' | 'paced' | 'full'
+
+/** All 12 explicit Track C V1–V4 pass knobs controlled by `QualitySpec` (#1600). */
+export interface TrackCSpec {
+  /** V1 screen-space micro contact shadows (`gtao.ts` `createContactShadowPass`). */
+  readonly contactShadows: boolean
+  /** V1 toroidal GPU ambient-life volumes (`ambient-air.ts`). */
+  readonly ambientAir: boolean
+  /** V2 rolling 2D ground-trail render target (`ground-trails.ts`: `'off'`, `'low'` 512², `'high'` 1024²). */
+  readonly groundTrails: TrackCLevel
+  /** V2 brickmap smooth/bent normals, crevice AO & on-stream weathering (`brick-surface.ts`). */
+  readonly brickSurface: TrackCLevel
+  /** V2 3D wind/shockwave compute field, foliage ray-warp, wire dynamics & cloth banners (`wind-field.ts`). */
+  readonly windField: boolean
+  /** V2 seeded upper-story parallax windows (`upper-window.ts`, WGSL `override USE_UPPER_WINDOW`). */
+  readonly upperWindow: boolean
+  /** V3 layered asphalt, wet-road surface & downhill rain runoff (`road-surface.ts`, `road-runoff.ts`). */
+  readonly roadSurface: RoadSurfaceMode
+  /** V3 hero vehicle surface mask, clearcoat/flake & optics detail (`hero-mesh/`, `vehicle-surface.ts`). */
+  readonly heroSurface: HeroSurfaceMode
+  /** V3 character & NPC tactile PBR shader & crowd LOD bias (`characters.ts`, `character-surface.ts`). */
+  readonly charPbrLod: CharPbrLod
+  /** V4 third-person combat optics: ADS bokeh, thermal scanner, heat wakes & rim (`combat-optics.ts`). */
+  readonly combatOptics: V4OpticsMode
+  /** V4 high-speed driving optics, aero vortices, exhaust backfires & rain rooster-tails (`driving-optics.ts`, `driving-vfx.ts`). */
+  readonly drivingOptics: V4OpticsMode
+  /** V4 GPU compute fluids & atmosphere: shallow-water wakes, 32³ smoke, voxel debris, coastal drift & heat mirage (`water.ts`, `smoke-grid.ts`, `atmosphere-optics.ts`). */
+  readonly gpuFluids: V4OpticsMode
+}
+
+export const TRACK_C_KNOB_NAMES = [
+  'contactShadows',
+  'ambientAir',
+  'groundTrails',
+  'brickSurface',
+  'windField',
+  'upperWindow',
+  'roadSurface',
+  'heroSurface',
+  'charPbrLod',
+  'combatOptics',
+  'drivingOptics',
+  'gpuFluids',
+] as const satisfies readonly (keyof TrackCSpec)[]
+
+export interface QualitySpec extends QualityFeatures, TrackCSpec {
   readonly maxCanvasPixels: number
   readonly marchDetail: number
   /** Far-model face screen-size cutoff in pixels (`far.ts` `detail`, default 0.75; coarser on `min` for integrated GPUs, #941). */
@@ -133,6 +187,9 @@ export interface QualitySpec extends QualityFeatures {
   readonly minRenderScale: number
   readonly sunSide: number
 }
+
+/** Backing canvas pixel cap for desktop `'med'` (1080p) to remove the `min (480k) -> med (Infinity)` cliff on 4K/ultrawide displays (#1600). */
+export const DESKTOP_MED_MAX_CANVAS_PIXELS = 2_073_600
 
 export const QUALITY_SPECS: Readonly<Record<QualityTier, QualitySpec>> = {
   min: {
@@ -161,33 +218,57 @@ export const QUALITY_SPECS: Readonly<Record<QualityTier, QualitySpec>> = {
     motionBlur: false,
     minRenderScale: 0.8,
     sunSide: 512,
+    contactShadows: false,
+    ambientAir: false,
+    groundTrails: 'off',
+    brickSurface: 'off',
+    windField: false,
+    upperWindow: false,
+    roadSurface: 'basic',
+    heroSurface: 'basic',
+    charPbrLod: 'low',
+    combatOptics: 'off',
+    drivingOptics: 'off',
+    gpuFluids: 'off',
   },
   med: {
     shadows: true,
     mirrors: true,
-    volumetrics: true,
+    volumetrics: false,
     gi: false,
     fastShade: false,
-    maxCanvasPixels: Infinity,
-    marchDetail: 1,
+    maxCanvasPixels: DESKTOP_MED_MAX_CANVAS_PIXELS,
+    marchDetail: 1.25,
     farDetail: 1.5,
     autotile: true,
     dynShadows: true,
     dynShadowSize: 512,
     gtao: true,
-    volClouds: true,
-    froxelFog: true,
+    volClouds: false,
+    froxelFog: false,
     froxelDims: [80, 48, 32],
     restir: false,
-    sparseVis: false,
-    splitRefl: false,
+    sparseVis: true,
+    splitRefl: true,
     upscale: 'tsr',
-    taaSharp: false,
+    taaSharp: true,
     taaMeta: false,
     envProbeSize: 128,
-    motionBlur: true,
+    motionBlur: false,
     minRenderScale: 0.8,
     sunSide: 1024,
+    contactShadows: true,
+    ambientAir: false,
+    groundTrails: 'low',
+    brickSurface: 'off',
+    windField: false,
+    upperWindow: true,
+    roadSurface: 'layered',
+    heroSurface: 'standard',
+    charPbrLod: 'med',
+    combatOptics: 'off',
+    drivingOptics: 'off',
+    gpuFluids: 'off',
   },
   high: {
     shadows: true,
@@ -202,19 +283,31 @@ export const QUALITY_SPECS: Readonly<Record<QualityTier, QualitySpec>> = {
     dynShadows: true,
     dynShadowSize: 1024,
     gtao: true,
-    volClouds: true,
+    volClouds: false,
     froxelFog: true,
-    froxelDims: [160, 90, 64],
+    froxelDims: [128, 72, 48],
     restir: true,
     sparseVis: true,
     splitRefl: true,
     upscale: 'tsr',
     taaSharp: true,
     taaMeta: true,
-    envProbeSize: 256,
-    motionBlur: true,
+    envProbeSize: 128,
+    motionBlur: false,
     minRenderScale: 0.8,
     sunSide: 1024,
+    contactShadows: true,
+    ambientAir: true,
+    groundTrails: 'high',
+    brickSurface: 'high',
+    windField: true,
+    upperWindow: true,
+    roadSurface: 'full',
+    heroSurface: 'full',
+    charPbrLod: 'high',
+    combatOptics: 'paced',
+    drivingOptics: 'paced',
+    gpuFluids: 'paced',
   },
   ultra: {
     shadows: true,
@@ -231,7 +324,7 @@ export const QUALITY_SPECS: Readonly<Record<QualityTier, QualitySpec>> = {
     gtao: true,
     volClouds: true,
     froxelFog: true,
-    froxelDims: [240, 135, 96],
+    froxelDims: [200, 112, 80],
     restir: true,
     sparseVis: true,
     splitRefl: true,
@@ -240,8 +333,20 @@ export const QUALITY_SPECS: Readonly<Record<QualityTier, QualitySpec>> = {
     taaMeta: true,
     envProbeSize: 256,
     motionBlur: true,
-    minRenderScale: 0.8,
+    minRenderScale: 0.85,
     sunSide: 1024,
+    contactShadows: true,
+    ambientAir: true,
+    groundTrails: 'high',
+    brickSurface: 'high',
+    windField: true,
+    upperWindow: true,
+    roadSurface: 'full',
+    heroSurface: 'full',
+    charPbrLod: 'high',
+    combatOptics: 'full',
+    drivingOptics: 'full',
+    gpuFluids: 'full',
   },
 }
 
@@ -250,39 +355,57 @@ export const qualityFeaturesOf = (tier: QualityTier): QualityFeatures => {
   return { shadows: s.shadows, mirrors: s.mirrors, volumetrics: s.volumetrics, gi: s.gi, fastShade: s.fastShade }
 }
 
-/** Backing canvas pixel cap for phone `'med'` so flagship phones stay sharp at 60 fps without jumping straight to 2.07 MP (#1594). */
+/** Backing canvas pixel cap for phone `'med'` so flagship phones stay sharp (~1.30–1.44M px + RCAS) at 60 fps (#1594, #1600). */
 export const PHONE_MED_MAX_CANVAS_PIXELS = 1_440_000
+/** Maximum backing canvas pixels for phone `'high'`/`'ultra'` (~1.30–1.60M px sharp ~2x Retina + RCAS, never 2.07M or 0.5x mush, #1598, #1600). */
+export const PHONE_MAX_CANVAS_PIXELS = 1_600_000
 
-/** Resolves the effective `QualitySpec` for a tier, capping VRAM- and fill-heavy pass dimensions on phone devices. */
+/** Resolves the effective `QualitySpec` for a tier, applying crisp-first mobile caps while keeping `sparseVis: true` on phones (#1594, #1598, #1600). */
 export function qualitySpecFor(tier: QualityTier, phone = false): QualitySpec {
   const s = QUALITY_SPECS[tier]
   if (!phone) return s
   const phoneMed = tier === 'med'
+  const phoneMin = tier === 'min' || s.fastShade
   return {
     ...s,
-    // All phone tiers disable `froxelFog` and `motionBlur` (plus VRAM-capped shadows/probes/taaMeta).
-    // Phone `med` additionally keeps `gtao: true` (so `USE_GTAO = 1` dead-code-eliminates `openness()`) while
-    // shedding `volClouds`, `volumetrics`, and `dynShadows` and capping canvas pixels to `PHONE_MED_MAX_CANVAS_PIXELS` (#1594).
-    volumetrics: phoneMed ? false : s.volumetrics,
-    maxCanvasPixels: Math.min(s.maxCanvasPixels, phoneMed ? PHONE_MED_MAX_CANVAS_PIXELS : 2_073_600),
+    // Phones prioritize crisp ~1.3–1.6M px internal resolution + RCAS + `sparseVis: true` over stacking heavy
+    // volumetrics / GI / ReSTIR / low-ROI Track C passes (#1594, #1598, #1600).
+    volumetrics: false,
+    gi: false,
+    restir: false,
+    maxCanvasPixels: Math.min(s.maxCanvasPixels, phoneMed ? PHONE_MED_MAX_CANVAS_PIXELS : PHONE_MAX_CANVAS_PIXELS),
     marchDetail: phoneMed ? Math.max(s.marchDetail, 1.35) : s.marchDetail,
     farDetail: phoneMed ? Math.max(s.farDetail, 1.75) : s.farDetail,
-    dynShadows: phoneMed ? false : s.dynShadows,
-    dynShadowSize: Math.min(s.dynShadowSize, 1024),
-    volClouds: phoneMed ? false : s.volClouds,
+    dynShadows: phoneMed || phoneMin ? false : s.dynShadows,
+    dynShadowSize: Math.min(s.dynShadowSize, 512),
+    gtao: !phoneMin,
+    volClouds: false,
     froxelFog: false,
-    froxelDims: s.froxelDims[0] > 120 ? [80, 48, 32] : s.froxelDims,
+    froxelDims: [80, 48, 32],
     // Keep RCAS sharpening enabled on non-fastShade phone tiers for crisp ~2x Retina output (#1598).
-    taaSharp: !s.fastShade,
+    taaSharp: !phoneMin,
     taaMeta: false,
-    sparseVis: false,
+    // Keep 2x2 sparse visibility enabled on phones so Pass 1 never falls back to full-res raymarch (#1600).
+    sparseVis: true,
     splitRefl: false,
-    envProbeSize: s.envProbeSize > 64 ? 64 : s.envProbeSize,
+    envProbeSize: 64,
     motionBlur: false,
-    // Keep 3x DPR phones in the sharp ~1.3-1.6M px (~2x Retina) band: med caps canvas to 1.44M px (0.95x -> 1.30M px),
-    // high/ultra cap to 2.07M px (~1.68M px on iPhone 17 Pro Max, 0.90x -> 1.36M px) — never 0.5x mush (#1598).
+    // Keep 3x DPR phones in the sharp ~1.3–1.6M px (~2x Retina) band: med caps canvas to 1.44M px (0.95x -> 1.30M px),
+    // high/ultra cap to 1.60M px (0.90x -> 1.30M px) — never 0.5x mush (#1598, #1600).
     minRenderScale: phoneMed ? 0.95 : 0.9,
     sunSide: Math.min(s.sunSide, 512),
+    contactShadows: false,
+    ambientAir: false,
+    groundTrails: 'off',
+    brickSurface: 'off',
+    windField: false,
+    upperWindow: !phoneMin,
+    roadSurface: 'basic',
+    heroSurface: phoneMin ? 'basic' : 'standard',
+    charPbrLod: 'low',
+    combatOptics: 'off',
+    drivingOptics: 'off',
+    gpuFluids: 'off',
   }
 }
 

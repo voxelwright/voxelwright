@@ -588,8 +588,10 @@ function buildRenderStackPlugin(): EnginePlugin<GameServices> {
         getLastVolCloudsActive: () => gpuSvc.sceneRenderer?.lastVolCloudsActive ?? false,
         getVolCloudsMs: () => gpuSvc.frameLoop?.volCloudsMs ?? 0,
         onWakeEggsAudio: () => { worldUi.eggs?.wakeAudio?.() },
-        onTierChanged: () => {
+        onCharPbrLod: (lod) => { gpuSvc.pipelines?.folk?.characters?.setPbrLod(lod) },
+        onTierChanged: (_tier, spec) => {
           mountHwUiIfWanted(ctx)
+          if (env.query.get('surfaceMask') !== '0') gpuSvc.pipelines?.applyHeroSurfaceMask(spec.heroSurface !== 'basic')
           const hr = gpuSvc.pipelines?.heroRenderer
           if (hr?.warmMode && gpuSvc.graphics) {
             const taaOn = gpuSvc.graphics.taaEnabled || gpuSvc.graphics.upscaleMode !== 'off'
@@ -597,7 +599,7 @@ function buildRenderStackPlugin(): EnginePlugin<GameServices> {
               velocityMode: taaOn ? 'colourVel' : 'colour',
               aux: !gpuSvc.graphics.activeFeatures.fastShade,
               mirrored: env.podiumActive,
-              detailAtlas: gpuSvc.pipelines!.heroSurfaceMaskOn && !env.phone,
+              detailAtlas: gpuSvc.pipelines!.heroSurfaceMaskOn && !env.phone && spec.heroSurface === 'full',
             })
           }
         },
@@ -649,6 +651,8 @@ function buildRenderStackPlugin(): EnginePlugin<GameServices> {
       hasExplicitTier: shell.hasExplicitTier,
       hasSavedTier: shell.hasSavedTier,
       getActiveTier: () => graphics.activeTier,
+      getActiveSpec: () => graphics.activeSpec,
+      getUserSetMotionBlur: () => graphics.userSetMotionBlur,
       getScale: () => graphics.scale,
       getFlags: () => env.flags,
       fit: graphics.fit,
@@ -793,6 +797,7 @@ function buildRenderStackPlugin(): EnginePlugin<GameServices> {
     const introDawnHour = ctx.place?.intro?.startHour ?? BAY_DAWN_HOUR
     const bayDawn = camera.introAsked && !highwayTest(env.query) && !shell.joined && STYLE_C
     gpuSvc.sceneRenderer = createSceneRenderer({
+      query: env.query,
       bayDawn: () => bayDawn && Math.abs((atmos.hour ?? 0) - introDawnHour) < 0.001,
       gpu,
       canvas: env.canvas,
@@ -821,6 +826,7 @@ function buildRenderStackPlugin(): EnginePlugin<GameServices> {
       clearPendingShaderProbe: () => { pendingShaderProbe = null },
       getLost: () => gpuSvc.deviceLoss?.isLost() ?? false,
       getActiveFeatures: () => graphics.activeFeatures,
+      getActiveSpec: () => graphics.activeSpec,
       getBudgetTier: () => shell.budgetTier,
       getUpscaleMode: () => graphics.upscaleMode,
       getTaaEnabled: () => graphics.taaEnabled,
