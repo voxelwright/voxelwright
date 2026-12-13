@@ -67,9 +67,9 @@ export const VEHICLE_NEAR_FADE_END = 1.5
 export const VEHICLE_NEAR_FADE_START = 4.5
 
 /**
- * Shared temporally stable screen-space blue-noise camera-near dither fade (#1557).
- * Uses Interleaved Gradient Noise (Jimenez 2014) keyed strictly on integer pixel coordinates `floor(pix)`
- * for high-frequency blue-noise stippling without temporal boiling (even with TAA off) or texture bindings.
+ * Shared temporally stable screen-space camera-near dither fade (#1557).
+ * Uses Interleaved Gradient Noise (Jimenez 2014 — blue-noise-like high-frequency spectrum) keyed strictly on
+ * integer pixel coordinates `floor(pix)` for crisp stippling without temporal boiling or texture bindings.
  */
 export const CAMERA_NEAR_DITHER_WGSL = /* wgsl */ `
 fn blueNoiseDither(pix: vec2f) -> f32 {

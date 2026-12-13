@@ -394,9 +394,18 @@ fn cs_bloom_upsample(@builtin(global_invocation_id) gid: vec3u) {
   let normUv = (vec2f(gid.xy) + vec2f(0.5)) / vec2f(f32(qW), f32(qH));
 
   let m0 = sampleTentMip(normUv, qW, qH, 0u);
-  let m1 = select(m0, sampleTentMip(normUv, max(1u, (qW + 1u) >> 1u), max(1u, (qH + 1u) >> 1u), 1u), mipCount > 1u);
-  let m2 = select(m1, sampleTentMip(normUv, max(1u, (qW + 3u) >> 2u), max(1u, (qH + 3u) >> 2u), 2u), mipCount > 2u);
-  let m3 = select(m2, sampleTentMip(normUv, max(1u, (qW + 7u) >> 3u), max(1u, (qH + 7u) >> 3u), 3u), mipCount > 3u);
+  var m1 = m0;
+  if (mipCount > 1u) {
+    m1 = sampleTentMip(normUv, max(1u, (qW + 1u) >> 1u), max(1u, (qH + 1u) >> 1u), 1u);
+  }
+  var m2 = m1;
+  if (mipCount > 2u) {
+    m2 = sampleTentMip(normUv, max(1u, (qW + 3u) >> 2u), max(1u, (qH + 3u) >> 2u), 2u);
+  }
+  var m3 = m2;
+  if (mipCount > 3u) {
+    m3 = sampleTentMip(normUv, max(1u, (qW + 7u) >> 3u), max(1u, (qH + 7u) >> 3u), 3u);
+  }
 
   let nightMask = bitcast<f32>(bu.dims.w);
   var combined = m0 * 0.72 + m1 * 0.22 + m2 * 0.06;
@@ -2830,13 +2839,14 @@ export async function glow(gpu: Gpu, opts?: { readonly autoExposure?: boolean })
     device.queue.writeBuffer(bloomSpdUbo, 0, bloomSpdRaw)
 
     // ── 64-bin compute HDR log-luminance histogram auto-exposure (#1557) ──
-    if (autoExposureOn) {
+    // Skip when time <= 0 (static tool/screenshot blits) so off-screen captures never disturb live eye adaptation state.
+    if (autoExposureOn && time > 0) {
       const dt = lastEyeTime < 0 ? 0 : (time > lastEyeTime ? Math.min(time - lastEyeTime, 0.25) : 0)
       lastEyeTime = time
       const dayFactor = Math.max(0, Math.min(1, skyDay))
-      const effRate = Math.max(0.25, Math.min(4.0, Number.isFinite(gameRate) ? gameRate : 1))
-      const alphaDark = dt > 0 ? -Math.expm1((-dt * effRate) / 1.15) : 0
-      const alphaBright = dt > 0 ? -Math.expm1((-dt * effRate) / 0.45) : 0
+      // `time` (`rainTime`) already advances at `dt * worldRate`, so do not multiply by `gameRate` twice.
+      const alphaDark = dt > 0 ? -Math.expm1(-dt / 1.15) : 0
+      const alphaBright = dt > 0 ? -Math.expm1(-dt / 0.45) : 0
       // Stride 4 meters 1/16th of active pixels (~57k samples at 1280x720): flicker-free and lightweight on Mobile/Low.
       const stride = Math.min(srcW, srcH) >= 128 ? 4 : 2
       histU32[0] = srcW; histU32[1] = srcH; histU32[2] = stride
@@ -3124,7 +3134,10 @@ export async function glow(gpu: Gpu, opts?: { readonly autoExposure?: boolean })
     warmFx,
     warmLook,
     setExposureScale,
-    setAutoExposure: (enabled: boolean) => { autoExposureOn = enabled },
+    setAutoExposure: (enabled: boolean) => {
+      if (enabled && !autoExposureOn) { resetEyeNext = true; lastEyeTime = -1 }
+      autoExposureOn = enabled
+    },
     resetAutoExposure: () => { resetEyeNext = true; lastEyeTime = -1 },
     exposureBuffer: eye,
     bloomPyramidTexture: () => kept?.pyrTex ?? null,

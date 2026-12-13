@@ -178,6 +178,16 @@ fn boxHit(ro: vec3f, rd: vec3f, bMin: vec3f, bMax: vec3f) -> f32 {
       let wt = -(dot(ro, wn) + 18.0) / denom;
       if (wt > 0.0) { bestT = wt; worldT = wt; }
     }
+  } else if (s.mode == 5u) {
+    // Sunlit box hovering over a far plane (z = -120): tests 2x2 derivative silhouette guard (zero 1-px dark fringe, #1557 M3).
+    bestT = 1e9;
+    worldT = 1e9;
+    if (rd.z < -1e-4) {
+      let bgT = (-120.0 - ro.z) / rd.z;
+      if (bgT > 0.0) { bestT = bgT; worldT = bgT; }
+    }
+    let bt = boxHit(ro, rd, vec3f(-3.0, 0.5, -22.0), vec3f(3.0, 5.5, -18.0));
+    if (bt < bestT) { bestT = bt; }
   }
 
   let linZ = select(s.farZ, bestT * dot(rd, s.camForward.xyz), bestT < 1e8);
@@ -304,7 +314,9 @@ fn boxHit(ro: vec3f, rd: vec3f, bMin: vec3f, bMax: vec3f) -> f32 {
     const csShoe = await runContactScene(3, true)
     const diagSunRaw = [0.55, 0.65, 0.52]
     const diagSunLen = Math.hypot(...diagSunRaw)
-    const csDiagWall = await runContactScene(4, false, 1.0, diagSunRaw.map((v) => v / diagSunLen))
+    const diagSun = diagSunRaw.map((v) => v / diagSunLen)
+    const csDiagWall = await runContactScene(4, false, 1.0, diagSun)
+    const csSilhouette = await runContactScene(5, false, 1.0, diagSun)
     const csDisabled = await runContactScene(2, true, 0.0)
 
     // ════════════════════════════════════════════════════════════════════════
@@ -432,7 +444,16 @@ struct FillU { rgb: vec4f, flags: vec4f }
     for (let i = 0; i < 6; i++) stepGlow(0.05, 0, 1)
     const expOutlier = await readEye()
 
-    // 2F. Bloom SPD 4-mip pyramid parity against exact CPU 2x2 averages of mip 0
+    // 2E-tool. Tool/screenshot blits (time <= 0) must not disturb live eye adaptation state (#1557 L2).
+    fillHdr(0.005, 0.005, 0.005, false, false)
+    {
+      const enc = device.createCommandEncoder()
+      blit(enc, hdrSrc, outView, 0, 0, [1.25, 0.35], 0, [1, 1, 1], 0, 0, null, null, null, null, 1, 1, 0, 0)
+      device.queue.submit([enc.finish()])
+    }
+    const expToolBlit = await readEye()
+
+    // 2F. Bloom SPD 4-mip pyramid parity against exact CPU 2x2 averages of mip 0 + localized radial halo falloff check
     fillHdr(0.30, 0.32, 0.35, false, true)
     stepGlow(0.05, 0, 1)
     const bloomPyr = blit.bloomPyramidTexture()
@@ -441,6 +462,32 @@ struct FillU { rgb: vec4f, flags: vec4f }
     const m1 = await readRgba16f(bloomPyr, qW, qH, 1)
     const m2 = await readRgba16f(bloomPyr, qW, qH, 2)
     const m3 = await readRgba16f(bloomPyr, qW, qH, 3)
+
+    // Verify bright spot halo energy decays cleanly with radius on final composited output (no collapsed bloom or full-screen wash).
+    const bprOut = Math.ceil((HW * 4) / 256) * 256
+    const outReadBuf = device.createBuffer({ size: bprOut * HH, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ })
+    {
+      const enc = device.createCommandEncoder()
+      enc.copyTextureToBuffer({ texture: outTex }, { buffer: outReadBuf, bytesPerRow: bprOut }, [HW, HH])
+      device.queue.submit([enc.finish()])
+    }
+    await outReadBuf.mapAsync(GPUMapMode.READ)
+    const outBytes = new Uint8Array(outReadBuf.getMappedRange())
+    const lumaAt = (x, y) => {
+      const o = y * bprOut + x * 4
+      const r = gpu.format === 'bgra8unorm' ? outBytes[o + 2] : outBytes[o]
+      const g = outBytes[o + 1]
+      const b = gpu.format === 'bgra8unorm' ? outBytes[o] : outBytes[o + 2]
+      return (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255
+    }
+    // Spot 1 sits at (64, 48) with radius 22 px: center (64,48), near halo ring (64,74 = +26px), far background (16,130).
+    const bloomHalo = {
+      core: lumaAt(64, 48),
+      nearRing: lumaAt(64, 74),
+      farBg: lumaAt(16, 130),
+    }
+    outReadBuf.unmap()
+    outReadBuf.destroy()
 
     const verifyBloomMip = (src, dst) => {
       let maxDiff = 0, bad = 0, energy = 0
@@ -754,9 +801,10 @@ fn cs(@builtin(global_invocation_id) gid: vec3u) {
 
     return {
       faults: gpu.faults.length,
-      contact: { flat: csFlat, curb: csCurb, curbFiltered: csCurbFiltered, wheel: csWheel, shoe: csShoe, diagWall: csDiagWall, disabled: csDisabled },
-      exposure: { expDay, baseExpDay, darkTrace, exitTrace, expGlare, expOutlier },
+      contact: { flat: csFlat, curb: csCurb, curbFiltered: csCurbFiltered, wheel: csWheel, shoe: csShoe, diagWall: csDiagWall, silhouette: csSilhouette, disabled: csDisabled },
+      exposure: { expDay, baseExpDay, darkTrace, exitTrace, expGlare, expOutlier, expToolBlit },
       bloomParity,
+      bloomHalo,
       dither: {
         farCov: dFar.coverage,
         midCov: dMid1.coverage,
@@ -792,6 +840,8 @@ fn cs(@builtin(global_invocation_id) gid: vec3u) {
     `contact character shoe darkening=${c.shoe.minCenter.toFixed(3)} (< 0.78), open ground=${c.shoe.openMean.toFixed(4)}`)
   check(c.diagWall.minCenter > 0.98 && c.diagWall.bad === 0,
     `contact sunlit diagonal curb/wall face zero comb self-shadowing (min=${c.diagWall.minCenter.toFixed(4)}, bad=${c.diagWall.bad})`)
+  check(c.silhouette.minCenter > 0.98 && c.silhouette.bad === 0,
+    `contact silhouette edge guard zero 1-px dark fringe on box-over-far-plane (min=${c.silhouette.minCenter.toFixed(4)}, bad=${c.silhouette.bad})`)
   check(c.disabled.prepared === false && c.disabled.minCenter > 0.999,
     `contact Mobile/Low disable skips draw (prepared=${c.disabled.prepared}, min=${c.disabled.minCenter.toFixed(4)})`)
 
@@ -809,8 +859,10 @@ fn cs(@builtin(global_invocation_id) gid: vec3u) {
     `histogram glare pull-down clamped >= 0.78 (gain=${e.expGlare.adaptGain.toFixed(3)})`)
   check(Number.isFinite(e.expOutlier.finalExp) && Math.abs(e.expOutlier.adaptGain - 1.0) < 1e-4,
     `histogram NaN/Inf/specular-spike immune (gain=${e.expOutlier.adaptGain.toFixed(5)}, exp=${e.expOutlier.finalExp.toFixed(4)})`)
+  check(Math.abs(e.expToolBlit.adaptGain - 1.0) < 1e-4 && Math.abs(e.expToolBlit.finalExp - e.expOutlier.finalExp) < 1e-4,
+    `histogram tool/screenshot blit (time=0) leaves live eye state undisturbed (gain=${e.expToolBlit.adaptGain.toFixed(5)})`)
 
-  // 3. Blue-noise camera-near dither fade
+  // 3. Temporally stable IGN camera-near dither fade
   const d = result.dither
   check(d.farCov === 1.0 && d.closeCov === 0.0 && d.midCov > 0.35 && d.midCov < 0.65,
     `camera-near dither fade band: far=${d.farCov.toFixed(2)}, mid=${d.midCov.toFixed(3)}, close=${d.closeCov.toFixed(2)}`)
@@ -827,6 +879,9 @@ fn cs(@builtin(global_invocation_id) gid: vec3u) {
   const bloomEnergy = result.bloomParity.every((b) => b.energy > 1.0)
   check(maxBloomDiff < 0.01 && bloomBad === 0 && bloomEnergy,
     `Bloom SPD 4-mip pyramid matches exact 2x2 reference (maxDiff=${maxBloomDiff.toFixed(5)}, bad=${bloomBad}, activeEnergy=${bloomEnergy})`)
+  const bh = result.bloomHalo
+  check(bh.core > 0.90 && bh.nearRing > bh.farBg + 0.03 && bh.nearRing < bh.core - 0.15 && bh.farBg < 0.72,
+    `Bloom SPD localized radial halo falloff (core=${bh.core.toFixed(3)}, nearRing=${bh.nearRing.toFixed(3)}, farBg=${bh.farBg.toFixed(3)})`)
 
   // 5. Faults & timing
   const t = result.timing

@@ -1719,7 +1719,10 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
           ? false
           : (frameInput.contactShadowsActive ?? !phone)
       let drawContact = false
-      if (wantContactShadows && !indoors && !podiumActive && !off.has('contact') && contactShadows.ready && to.depth && march.day > 0.08 && shownDirect > 0.05) {
+      // Sun-directed multiplicative contact grounding over unified refined `to.depth` (#1557):
+      // smoothly fades out well before dusk (`march.day <= 0.18`) so streetlamp/headlight-lit dusk & night curbs stay untouched.
+      const contactDayWeight = Math.max(0, Math.min(1, (march.day - 0.18) / 0.35))
+      if (wantContactShadows && !indoors && !podiumActive && !off.has('contact') && contactShadows.ready && to.depth && contactDayWeight > 0.01 && shownDirect > 0.05) {
         contactProjScratch.tanHalfFovY = v.tanHalf
         contactProjScratch.aspect = aspect
         contactProjScratch.right = v.right
@@ -1731,7 +1734,7 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
         contactPrepScratch.vis1 = null
         contactPrepScratch.renderSize = to.size
         contactPrepScratch.sunDir = march.sun.s
-        contactPrepScratch.strength = Math.max(0, Math.min(1, shownDirect * march.day * (1 - overcast * 0.75)))
+        contactPrepScratch.strength = Math.max(0, Math.min(1, shownDirect * contactDayWeight * (1 - overcast * 0.75)))
         contactPrepScratch.jitter = jitter
         drawContact = contactShadows.prepare(contactPrepScratch)
       }

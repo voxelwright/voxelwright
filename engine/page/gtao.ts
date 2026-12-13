@@ -1310,60 +1310,64 @@ fn csViewPos(px: vec2f, linearZ: f32, ndcScale: vec2f, ndcBias: vec2f) -> vec3f 
   let strength = clamp(cu.sunView.w, 0.0, 1.0);
   let maxD = cu.params.z;
   if (strength > 0.001 && px.x >= 0 && px.y >= 0 && px.x < lim.x && px.y < lim.y && zC > cu.proj.z && zC < maxD) {
-    let viewVec = normalize(-pC);
-    var nV = cross(dY, dX);
-    let lenSq = dot(nV, nV);
-    nV = select(viewVec, nV * inverseSqrt(max(lenSq, 1e-16)), lenSq > 1e-16);
-    if (dot(nV, viewVec) < 0.0) { nV = -nV; }
-    let sunV = cu.sunView.xyz;
-    let ndl = dot(nV, sunV);
-    if (ndl > 0.08) {
-      let useVisFilter = cu.camForward.w > 0.5;
-      let visZC = select(0.0, csVisLinearDepth(px, maxPx), useVisFilter);
-      let selfIsOverlay = !useVisFilter || (visZC >= cu.proj.w * 0.99) || (zC < visZC - 0.18);
+    let pxSize = max(zC * cu.proj.y * 2.0 * cu.size.w, 0.02);
+    // Reject 2x2 derivative quads straddling depth silhouettes (box/post/person over far road) to prevent 1-px dark fringes.
+    let edgeJump = max(abs(dX.z), abs(dY.z));
+    if (edgeJump < max(zC * 0.045, pxSize * 6.0)) {
+      let viewVec = normalize(-pC);
+      var nV = cross(dY, dX);
+      let lenSq = dot(nV, nV);
+      nV = select(viewVec, nV * inverseSqrt(max(lenSq, 1e-16)), lenSq > 1e-16);
+      if (dot(nV, viewVec) < 0.0) { nV = -nV; }
+      let sunV = cu.sunView.xyz;
+      let ndl = dot(nV, sunV);
+      if (ndl > 0.08) {
+        let useVisFilter = cu.camForward.w > 0.5;
+        let visZC = select(0.0, csVisLinearDepth(px, maxPx), useVisFilter);
+        let selfIsOverlay = !useVisFilter || (visZC >= cu.proj.w * 0.99) || (zC < visZC - 0.18);
 
-      let pxSize = max(zC * cu.proj.y * 2.0 * cu.size.w, 0.02);
-      let rayLen = clamp(cu.params.x + zC * 0.007, cu.params.x, cu.params.x * 1.9);
-      let thickness = clamp(cu.params.y + zC * 0.004, cu.params.y, cu.params.y * 1.9);
-      // Slope- and pixel-footprint-aware bias prevents false comb/stipple self-occlusion on diagonal curb faces & slopes.
-      let minBias = max(0.11, max(zC * 0.0024, pxSize * 1.15)) / max(ndl, 0.30);
-      let pOrigin = pC + nV * max(0.09, pxSize * 0.95);
-      let ign = fract(52.9829189 * fract(dot(vec2f(px), vec2f(0.06711056, 0.00583715))));
-      let invTan = vec2f(1.0 / max(cu.proj.x, 1e-4), 1.0 / max(cu.proj.y, 1e-4));
+        let rayLen = clamp(cu.params.x + zC * 0.007, cu.params.x, cu.params.x * 1.9);
+        let thickness = clamp(cu.params.y + zC * 0.004, cu.params.y, cu.params.y * 1.9);
+        // Slope- and pixel-footprint-aware bias prevents false comb/stipple self-occlusion on diagonal curb faces & slopes.
+        let minBias = max(0.11, max(zC * 0.0024, pxSize * 1.15)) / max(ndl, 0.30);
+        let pOrigin = pC + nV * max(0.09, pxSize * 0.95);
+        let ign = fract(52.9829189 * fract(dot(vec2f(px), vec2f(0.06711056, 0.00583715))));
+        let invTan = vec2f(1.0 / max(cu.proj.x, 1e-4), 1.0 / max(cu.proj.y, 1e-4));
 
-      var occ = 0.0;
-      for (var k = 0; k < 6; k++) {
-        let s = (f32(k) + 0.35 + 0.55 * ign) * (1.0 / 6.0);
-        let q = pOrigin + sunV * (rayLen * s);
-        let qz = -q.z;
-        if (qz <= cu.proj.z) { break; }
-        let ndc = (q.xy / qz) * invTan;
-        let suv = vec2f(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
-        if (suv.x < 0.0 || suv.x >= 1.0 || suv.y < 0.0 || suv.y >= 1.0) { break; }
-        let spx = clamp(vec2i(floor(suv * cu.size.xy)), vec2i(0), maxPx);
-        if (all(spx == px)) { continue; }
-        let zS = csLinearDepth(spx, maxPx);
-        let delta = qz - zS;
-        if (delta > minBias && delta < thickness) {
-          var accept = true;
-          if (!selfIsOverlay) {
-            let visZS = csVisLinearDepth(spx, maxPx);
-            accept = (visZS >= cu.proj.w * 0.99) || (zS < visZS - 0.18);
-          }
-          if (accept) {
-            let hitW = smoothstep(minBias, minBias * 2.2, delta)
-              * (1.0 - smoothstep(thickness * 0.55, thickness, delta))
-              * (1.0 - smoothstep(0.72, 1.0, s));
-            occ = max(occ, hitW);
+        var occ = 0.0;
+        for (var k = 0; k < 6; k++) {
+          let s = (f32(k) + 0.35 + 0.55 * ign) * (1.0 / 6.0);
+          let q = pOrigin + sunV * (rayLen * s);
+          let qz = -q.z;
+          if (qz <= cu.proj.z) { break; }
+          let ndc = (q.xy / qz) * invTan;
+          let suv = vec2f(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+          if (suv.x < 0.0 || suv.x >= 1.0 || suv.y < 0.0 || suv.y >= 1.0) { break; }
+          let spx = clamp(vec2i(floor(suv * cu.size.xy)), vec2i(0), maxPx);
+          if (all(spx == px)) { continue; }
+          let zS = csLinearDepth(spx, maxPx);
+          let delta = qz - zS;
+          if (delta > minBias && delta < thickness) {
+            var accept = true;
+            if (!selfIsOverlay) {
+              let visZS = csVisLinearDepth(spx, maxPx);
+              accept = (visZS >= cu.proj.w * 0.99) || (zS < visZS - 0.18);
+            }
+            if (accept) {
+              let hitW = smoothstep(minBias, minBias * 2.2, delta)
+                * (1.0 - smoothstep(thickness * 0.55, thickness, delta))
+                * (1.0 - smoothstep(0.72, 1.0, s));
+              occ = max(occ, hitW);
+            }
           }
         }
+        let distFade = 1.0 - smoothstep(maxD * 0.68, maxD, zC);
+        let uvC = (vec2f(px) + vec2f(0.5)) * cu.size.zw;
+        let edgeD = min(min(uvC.x, 1.0 - uvC.x), min(uvC.y, 1.0 - uvC.y));
+        let edgeFade = smoothstep(0.0, 0.04, edgeD);
+        let facingFade = smoothstep(0.08, 0.24, ndl);
+        factor = mix(1.0, clamp(cu.params.w, 0.0, 1.0), occ * strength * distFade * edgeFade * facingFade);
       }
-      let distFade = 1.0 - smoothstep(maxD * 0.68, maxD, zC);
-      let uvC = (vec2f(px) + vec2f(0.5)) * cu.size.zw;
-      let edgeD = min(min(uvC.x, 1.0 - uvC.x), min(uvC.y, 1.0 - uvC.y));
-      let edgeFade = smoothstep(0.0, 0.04, edgeD);
-      let facingFade = smoothstep(0.08, 0.24, ndl);
-      factor = mix(1.0, clamp(cu.params.w, 0.0, 1.0), occ * strength * distFade * edgeFade * facingFade);
     }
   }
   return vec4f(factor, factor, factor, 1.0);
@@ -1496,7 +1500,7 @@ export function createContactShadowPass(device: GPUDevice, format: GPUTextureFor
       uScratch[24] = opts.rayLength ?? 3.4
       uScratch[25] = opts.thickness ?? 1.7
       uScratch[26] = opts.maxDepth ?? 420.0
-      uScratch[27] = opts.shadowFloor ?? 0.56
+      uScratch[27] = opts.shadowFloor ?? 0.58
       device.queue.writeBuffer(ubo, 0, uScratch)
 
       const visView = opts.vis1 ?? dummyVisView

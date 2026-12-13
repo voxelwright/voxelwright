@@ -1401,15 +1401,23 @@ export async function createHeroRenderer(device: GPUDevice, get: HeroGet = fetch
           const carved = Boolean(live || allPlanes.length > 0 || hasClipPlane)
           let nearFade = false
           if (!carved && (view.vp[0] !== 0 || view.vp[5] !== 0)) {
+            // Exact OBB distance from camera eye to the car's [0..asset.size] local box so chase-cam (~5 m) keeps Early-Z solid.
             const m = instance.worldMat
             const hx = asset.size[0] * 0.5, hy = asset.size[1] * 0.5, hz = asset.size[2] * 0.5
+            const sx = Math.hypot(m[0], m[1], m[2]) || 1
+            const sy = Math.hypot(m[4], m[5], m[6]) || 1
+            const sz = Math.hypot(m[8], m[9], m[10]) || 1
             const cx = m[12] + m[0] * hx + m[4] * hy + m[8] * hz
             const cy = m[13] + m[1] * hx + m[5] * hy + m[9] * hz
             const cz = m[14] + m[2] * hx + m[6] * hy + m[10] * hz
-            const scale = Math.hypot(m[0], m[1], m[2]) || 1
-            const r = Math.hypot(hx, hy, hz) * scale + VEHICLE_NEAR_FADE_START
-            const dx = cx - view.eye[0], dy = cy - view.eye[1], dz = cz - view.eye[2]
-            nearFade = dx * dx + dy * dy + dz * dz < r * r
+            const ex = view.eye[0] - cx, ey = view.eye[1] - cy, ez = view.eye[2] - cz
+            const lx = (m[0] * ex + m[1] * ey + m[2] * ez) / sx
+            const ly = (m[4] * ex + m[5] * ey + m[6] * ez) / sy
+            const lz = (m[8] * ex + m[9] * ey + m[10] * ez) / sz
+            const dx = Math.max(0, Math.abs(lx) - hx * sx)
+            const dy = Math.max(0, Math.abs(ly) - hy * sy)
+            const dz = Math.max(0, Math.abs(lz) - hz * sz)
+            nearFade = dx * dx + dy * dy + dz * dz < VEHICLE_NEAR_FADE_START * VEHICLE_NEAR_FADE_START
           }
           const shellOpened = (asset.gridPer > 1 && ((parts[0] & HERO_BODY_PANEL_MASK) !== HERO_BODY_PANEL_MASK)) || Boolean(doorHinge)
           draws.push({ asset, skin: instance.skin, assetGroup: assetGroup(asset),

@@ -1377,7 +1377,8 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
         portalMask = portalMaskScratch
       }
       if (!off.has('glow')) {
-        if (sceneOut.taaReset) blit.resetAutoExposure()
+        // Reset eye adaptation strictly on real camera cuts/teleports (never on taaReset so walking out of interiors adapts smoothly).
+        if (cameraCut) blit.resetAutoExposure()
         blit(
           encoder,
           blitSrc,

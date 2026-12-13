@@ -517,6 +517,20 @@ const manifest = { car_length_mm: 4600, wheels: { wheels: {
     assert.equal(drawnCalls.length, 3, 'intact cars batch per model/level and crumpled car draws with its crash_field.rs 3D texture on Early-Z solid')
     assert.ok(usedPipes.every((l) => l.startsWith('husk-lit-solid:')), `crumpled cars bind lit-solid Early-Z pipeline (got ${usedPipes.join(', ')})`)
 
+    // Chase-cam (~5 m from center, ~2.8 m from bumper) stays strictly on Early-Z solid batch (#1557 M2),
+    // while camera within 45 cm of the car's OBB switches cleanly to the dither-enabled carved pipeline.
+    const chaseSaved = carList.rove.splice(0)
+    const chaseCar = { key: 91, pos: [50, 0, 0], rot: [0, 0, 0, 1], off: [22, 0, 10], size: [44, 14, 20], hide: [{ meshDrawn: false }] }
+    carList.rove.push(chaseCar)
+    hs.collectAll((id, out) => { out.length = 0; out.push(...(carList[id] ?? [])); return out }, cam, 1280, 720)
+    assert.equal(hs.prepare(input), true)
+    assert.ok(hs.stats().solidDraws > 0 && hs.stats().carvedDraws === 0, 'chase-cam intact car at 5 m stays on Early-Z solid batch')
+    chaseCar.pos = [24, 0, 0] // bumper at x = 2 cells (20 cm from eye [0, 0, 0]) -> inside VEHICLE_NEAR_FADE_START (4.5 cells)
+    hs.collectAll((id, out) => { out.length = 0; out.push(...(carList[id] ?? [])); return out }, cam, 1280, 720)
+    assert.equal(hs.prepare(input), true)
+    assert.ok(hs.stats().carvedDraws > 0, 'camera within 45 cm of car OBB routes to near-dither carved pipeline')
+    carList.rove.splice(0, carList.rove.length, ...chaseSaved)
+
     // Adding a carved car with non-square coarseLive (h=4 != d=6) verifies [w, d, h] 3D upload layout & baseline-diff rim tagging.
     const [cw, ch, cd] = [8, 4, 6]
     const pristineCoarse = new Uint16Array(cw * ch * cd)

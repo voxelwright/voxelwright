@@ -1058,11 +1058,23 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
         continue
       }
       // Build per-car crash grids and open-door hinge lookups first so crumpled, open-door, or camera-near cars route
-      // to special/dithered draws while mid/far closed intact cars keep Early-Z contiguous 1-call instanced batches (#1147, #1409, #1557).
+      // to special/dithered draws while chase-cam & mid/far intact cars keep Early-Z GPU-indirect instanced batches (#1147, #1409, #1557).
+      const nearFadeSq = VEHICLE_NEAR_FADE_START * VEHICLE_NEAR_FADE_START
       const carNearCam = (car: HuskCarPose): boolean => {
-        const dx = car.pos[0] - v.eye[0], dy = car.pos[1] - v.eye[1], dz = car.pos[2] - v.eye[2]
-        const r = Math.hypot(car.size[0], car.size[1], car.size[2]) + VEHICLE_NEAR_FADE_START
-        return dx * dx + dy * dy + dz * dz < r * r
+        // Exact distance from camera eye to the car's oriented bounding box (OBB) so chase-cam (~5 m) stays strictly batched.
+        const [qx, qy, qz, qw] = car.rot
+        const r00 = 1 - 2 * (qy * qy + qz * qz), r10 = 2 * (qx * qy + qz * qw), r20 = 2 * (qx * qz - qy * qw)
+        const r01 = 2 * (qx * qy - qz * qw), r11 = 1 - 2 * (qx * qx + qz * qz), r21 = 2 * (qy * qz + qx * qw)
+        const r02 = 2 * (qx * qz + qy * qw), r12 = 2 * (qy * qz - qx * qw), r22 = 1 - 2 * (qx * qx + qy * qy)
+        const hx = car.size[0] * 0.5, hy = car.size[1] * 0.5, hz = car.size[2] * 0.5
+        const lx = hx - car.off[0], ly = hy - car.off[1], lz = hz - car.off[2]
+        const ex = v.eye[0] - (car.pos[0] + r00 * lx + r01 * ly + r02 * lz)
+        const ey = v.eye[1] - (car.pos[1] + r10 * lx + r11 * ly + r12 * lz)
+        const ez = v.eye[2] - (car.pos[2] + r20 * lx + r21 * ly + r22 * lz)
+        const dx = Math.max(0, Math.abs(r00 * ex + r10 * ey + r20 * ez) - hx)
+        const dy = Math.max(0, Math.abs(r01 * ex + r11 * ey + r21 * ez) - hy)
+        const dz = Math.max(0, Math.abs(r02 * ex + r12 * ey + r22 * ez) - hz)
+        return dx * dx + dy * dy + dz * dz < nearFadeSq
       }
       const crashByCar: (HuskCrashEntry | null)[] = new Array(m.shown.length)
       const doorHingeByCar: (V3 | null)[] = new Array(m.shown.length)
