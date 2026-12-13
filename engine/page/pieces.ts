@@ -2137,21 +2137,19 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
           }
           continue
         } catch {
-          // Fall through to raw pixel premultiply if external canvas import fails on adapter.
-        }
-      }
-      const target: GPUCopyExternalImageDestInfo = { texture: detailTexture, mipLevel: level, origin: [0, 0, layer], premultipliedAlpha: true }
-      try {
-        if (!detailSpec.compressed) {
-          device.queue.copyExternalImageToTexture({ source: canvas }, target, [w, h])
-        } else {
+          // Some WebGPU adapters cannot import an OffscreenCanvas via copyExternalImageToTexture; compress raw premultiplied bytes.
           const pixels = ctx.getImageData(0, 0, w, h).data
           for (let i = 0; i < pixels.length; i += 4) {
             const alpha = pixels[i + 3] / 255
             pixels[i] *= alpha; pixels[i + 1] *= alpha; pixels[i + 2] *= alpha
           }
           detailCompressor.encodeRawLevels([new Uint8Array(pixels.buffer, pixels.byteOffset, pixels.byteLength)], detailTexture, { ...detailSpec, width: w, height: h, mipLevelCount: 1 }, layer, 131_072, level)
+          continue
         }
+      }
+      const target: GPUCopyExternalImageDestInfo = { texture: detailTexture, mipLevel: level, origin: [0, 0, layer], premultipliedAlpha: true }
+      try {
+        device.queue.copyExternalImageToTexture({ source: canvas }, target, [w, h])
       } catch {
         // Some WebGPU adapters cannot import a canvas. Upload the same premultiplied atlas bytes.
         const pixels = ctx.getImageData(0, 0, w, h).data

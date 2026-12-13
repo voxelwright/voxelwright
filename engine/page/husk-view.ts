@@ -765,6 +765,8 @@ interface TexJob {
   onRefLum?: (lum: number) => void
   /** Its pack was let go: whatever is still decoded for it is closed, not queued. */
   dropped?: boolean
+  /** Last `performance.now()` timestamp when this job was decoded or stepped (prevents unstepped lowOnly stalls, #1613). */
+  lastTouchedMs: number
 }
 interface LevelUpload { level: number; v: number; i: number; plan: ReturnType<typeof huskDrawPlan>; chunks: { buffer: GPUBuffer; at: number; data: Uint8Array }[]; assembled: boolean; geometryDone: boolean; jobs: TexJob[]; lowOnly: boolean; done: boolean; bytes: number }
 
@@ -921,10 +923,14 @@ export function createHuskGpu(device: GPUDevice) {
   // Serialize concurrent PNG/mip decodes on phone (1 active texture at a time; 2 on desktop) so multi-car
   // street loads never stack 10-20 full 2K ImageBitmap mip chains (~250 MB ImageIO spike) in WebKit (#1613).
   const activeTexDecodes = () => {
+    const now = performance.now()
     let n = 0
     for (const j of live) {
       if (j.dropped || j.cancelled || j.state === 'done' || j.error) continue
-      if (j.state === 'decoding' || j.queue.length > 0 || (j.state === 'copying' && j.normal?.upload)) n++
+      if (j.state === 'decoding') { n++; continue }
+      // Only count queued bitmaps / normal uploads whose pack was stepped recently so an unstepped lowOnly
+      // pack holding mips 1..0 can never stall subsequent car decodes (#1613).
+      if ((j.queue.length > 0 || (j.state === 'copying' && j.normal?.upload)) && now - j.lastTouchedMs < 1500) n++
     }
     return n
   }
@@ -975,6 +981,7 @@ export function createHuskGpu(device: GPUDevice) {
   /** Decodes a texture's PNG and its mips off the page's thread, smallest first, into its copy queue. */
   function decode(job: TexJob) {
     job.state = 'decoding'
+    job.lastTouchedMs = performance.now()
     if (job.normal) {
       // A normal map: undone a band of rows a step into a staging texture, its chain built on the GPU (copyOne).
       void normalGpu.begin(job.tex, job.normal.source).then((upload) => {
@@ -1082,19 +1089,20 @@ export function createHuskGpu(device: GPUDevice) {
           : nm ? { kind: 'oct', bytes, width: nm.width, height: nm.height } : { kind: 'png', bytes }
         const size = source ? normalSourceSize(source) : null
         const w = size ? size.width : pngSize(bytes).w, h = size ? size.height : pngSize(bytes).h
-        const spec = source ? null : compressor.choose(w, h, fmt === 'rgba8unorm-srgb', slot === 'colour' ? 'albedo' : 'detail')
+        // Keep semantic reflector/glass `mask` textures uncompressed `rgba8unorm` so inverted-alpha class boundaries stay exact (#1613).
+        const spec = (source || slot === 'mask') ? null : compressor.choose(w, h, fmt === 'rgba8unorm-srgb', slot === 'colour' ? 'albedo' : 'detail')
         const mips = spec ? spec.mipLevelCount : Math.floor(Math.log2(Math.max(w, h))) + 1
         const tex = source ? normalGpu.texture(`husk-${slot}-${name}`, w, h)
           : device.createTexture({
               label: `husk-${slot}-${name}`,
-              size: [spec!.width, spec!.height],
-              format: spec!.format,
+              size: [spec ? spec.width : w, spec ? spec.height : h],
+              format: spec ? spec.format : fmt,
               mipLevelCount: mips,
-              usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | (spec!.compressed ? 0 : GPUTextureUsage.RENDER_ATTACHMENT),
+              usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | (spec?.compressed ? 0 : GPUTextureUsage.RENDER_ATTACHMENT),
             })
         textures.push(tex)
         const totalBytes = spec ? compressedMipChainBytes(spec) : mipChainBytes(w, h, 4)
-        j = { label: name, bytes, fmt: tex.format, w, h, mips, tex, spec, normal: source ? { source, upload: null } : null, cancelled: false, lowBase: Math.min(2, mips - 1), state: 'idle', queue: [], low: false, full: false, sets: new Set(), slot, left: totalBytes, error: null }
+        j = { label: name, bytes, fmt: tex.format, w, h, mips, tex, spec, normal: source ? { source, upload: null } : null, cancelled: false, lowBase: Math.min(2, mips - 1), state: 'idle', queue: [], low: false, full: false, sets: new Set(), slot, left: totalBytes, error: null, lastTouchedMs: 0 }
         jobs.set(`${slot}:${name}`, j)
       }
       j.sets.add(set)
@@ -1234,6 +1242,7 @@ export function createHuskGpu(device: GPUDevice) {
           if (j.error) { failed = `${j.label}: ${j.error}`; break }
           // Level 2 and below take the 512 px mips and go on; levels 0 and 1 wait for the whole chain.
           if (u.lowOnly ? j.low : j.full) continue
+          j.lastTouchedMs = performance.now()
           if (j.queue.length || (j.state === 'copying' && j.normal?.upload)) { copyOne(j); copied = true; break }
           if (j.state === 'idle' && !startedDecode && activeTexDecodes() < maxActiveTexDecodes()) { decode(j); startedDecode = true }
         }

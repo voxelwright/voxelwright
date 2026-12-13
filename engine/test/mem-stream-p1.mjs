@@ -48,10 +48,14 @@ test('pole/road visual-collision lockstep gates poles until GPU upload and prior
   f.onUploaded = (tx, tz, ready) => events.push([tx, tz, ready])
   assert.equal(f.isTileUploaded(500, 500, 1024), false, 'unheard tile stays gated')
   f.hear('0_0', new Int32Array([1, 500, 100, 500, 80, 1000, 0, 1000]))
+  f.hear('1_0', new Int32Array([1, 1500, 100, 500, 80, 1000, 0, 1000]))
   assert.equal(f.isTileUploaded(500, 500, 1024), false, 'heard but not GPU-uploaded tile stays gated')
-  f.markUploaded()
-  assert.equal(f.isTileUploaded(500, 500, 1024), true, 'markUploaded unlocks lockstep for uploaded tile')
+  f.markUploaded(new Set(['1_0']), new Set(['0_0']))
+  assert.equal(f.isTileUploaded(500, 500, 1024), true, 'markUploaded unlocks lockstep for fully uploaded tile')
+  assert.equal(f.isTileUploaded(1500, 500, 1024), false, 'truncated/out-of-reach tile stays gated until fully uploaded')
   assert.deepEqual(events, [[0, 0, true]])
+  f.markUploaded(new Set(), new Set(['0_0', '1_0']))
+  assert.equal(f.isTileUploaded(1500, 500, 1024), true, 'previously truncated tile unlocks once fully uploaded')
 
   const rNearL0 = columnAskRank({ far: 2, levelIndex: 0, inFrustum: true, inDriveCone: true, movingFast: true, farFrom: 5, stale: false, forwardNear200m: true })
   const rNearL1 = columnAskRank({ far: 2, levelIndex: 1, inFrustum: true, inDriveCone: true, movingFast: true, farFrom: 5, stale: false, forwardNear200m: true })
@@ -60,7 +64,15 @@ test('pole/road visual-collision lockstep gates poles until GPU upload and prior
   assert.ok(rNearL0 < rSideL0, `forward-cone L0 (${rNearL0}) beats side L0 (${rSideL0})`)
 
   const furnViewSrc = read('../page/street-furniture-view.ts')
-  assert.match(furnViewSrc, /from\.markUploaded\(\)/, 'street-furniture-view.ts notifies furniture lockstep after GPU upload')
+  assert.match(furnViewSrc, /from\.markUploaded\(truncatedTiles, drawnTiles\)/, 'street-furniture-view.ts notifies furniture lockstep with truncated/drawn tile sets')
+  const worldSrc = read('../page/world.ts')
+  assert.match(worldSrc, /const eyeSx = this\.lastEye/, 'world.ts roofs() centers quadrants on eye sector under forward residency shift')
+  const huskStreetSrc = read('../page/husk-street.ts')
+  assert.match(huskStreetSrc, /fleetLod2Pack\.destroy\(\)/, 'husk-street.ts calls FleetLod2GpuPack.destroy() on unload')
+  const huskViewSrc2 = read('../page/husk-view.ts')
+  assert.match(huskViewSrc2, /slot === 'mask'/, 'husk-view.ts keeps semantic reflector mask uncompressed')
+  const occSrc = read('../page/hero-mesh/occupancy.ts')
+  assert.match(occSrc, /Keep semantic surface mask uncompressed/, 'hero-mesh/occupancy.ts keeps semantic surface mask uncompressed')
 })
 
 test('zero-cost 4x4 Bayer screen-door cross-fade (~0.25 s / ~20 m band) covers far handover and prop entrances (#1613)', () => {

@@ -48,6 +48,8 @@ export interface Thing {
   post: number
   /** Furniture clock (seconds) when this item was first heard, for 0.25 s Bayer screen-door fade-in (#1613). */
   bornAt: number
+  /** Owning tile name (`tx_tz`) for accurate visual-collision lockstep gating (#1613). */
+  tile?: string
 }
 
 /** Something that fell: the body it goes as, and where in that body its foot was. */
@@ -476,7 +478,8 @@ export function createFurniture() {
           told++
           stir++
         }
-        if (known) { list.push(known); continue }
+        if (known) { known.tile = tile; list.push(known); continue }
+        t.tile = tile
         placed.set(key, t)
         list.push(t)
         if (t.what === POLE || t.what === STEEL_POLE) told++
@@ -566,13 +569,23 @@ export function createFurniture() {
       onCellsOnlyCb()
     },
     get isCellsOnly(): boolean { return cellsOnly },
-    /** Called by `street-furniture-view.ts` right after uploading GPU instances so collision lockstep unlocks uploaded tiles (#1613). */
-    markUploaded(): void {
+    /**
+     * Called by `street-furniture-view.ts` right after uploading GPU instances so collision lockstep unlocks
+     * ONLY tiles whose standing poles were actually uploaded without being clipped by `reach` or `MOST` (#1613).
+     * When `truncatedTiles` is provided, tiles in `truncatedTiles` stay locked (or are re-locked if previously ready).
+     */
+    markUploaded(truncatedTiles?: ReadonlySet<string>, activeTiles?: ReadonlySet<string>): void {
       for (const tile of tiles.keys()) {
-        if (uploadedTiles.has(tile)) continue
-        uploadedTiles.add(tile)
-        const coords = parseTileCoords(tile)
-        if (coords) onUploadedCb(coords[0], coords[1], true)
+        const ready = (!truncatedTiles || !truncatedTiles.has(tile)) && (!activeTiles || activeTiles.has(tile) || (tiles.get(tile)?.length ?? 0) === 0)
+        if (ready) {
+          if (uploadedTiles.has(tile)) continue
+          uploadedTiles.add(tile)
+          const coords = parseTileCoords(tile)
+          if (coords) onUploadedCb(coords[0], coords[1], true)
+        } else if (uploadedTiles.delete(tile)) {
+          const coords = parseTileCoords(tile)
+          if (coords) onUploadedCb(coords[0], coords[1], false)
+        }
       }
     },
     /** Whether the L0 tile containing world cell `(x, z)` has visually uploaded its street furniture to the GPU (#1613). */

@@ -296,6 +296,7 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
   let gpuIndirectEnabled = true
   let indirectDispatched = false
   let fleetLod2InfoNow: FleetLod2ReadyInfo | null = null
+  let fleetLod2Pack: ReturnType<typeof uploadFleetLod2> | null = null
   let fleetSharedTextures: GPUTexture[] = []
   let cachedNames: string[] = []
   const rebuildCachedNames = () => {
@@ -1735,6 +1736,7 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
   function preloadFleetLod2(archetypes: readonly FleetArchetypeId[] = FLEET_ARCHETYPES): FleetLod2ReadyInfo {
     if (fleetLod2InfoNow) return fleetLod2InfoNow
     const pack = uploadFleetLod2(device, gpu, archetypes)
+    fleetLod2Pack = pack
     fleetSharedTextures = pack.sharedTextures
     for (const [arch, entry] of pack.slots) {
       const slotName = fleetLod2SlotName(arch)
@@ -1806,6 +1808,12 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
     for (const p of hidden) p.meshDrawn = false
     hidden.clear()
     active = null
+    if (fleetLod2Pack) {
+      for (const m of models) if (isFleetLod2SlotName(m.name)) m.loaded = null
+      fleetLod2Pack.destroy()
+      fleetLod2Pack = null
+      fleetSharedTextures = []
+    }
     for (const m of models) {
       m.shown.length = 0
       m.activeCars.length = 0

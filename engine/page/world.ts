@@ -2319,7 +2319,13 @@ export class World {
         }
       }
     }
-    if (this.lateSeen.size > 128) this.lateSeen.clear()
+    if (this.lateSeen.size > 128) {
+      for (const key of this.lateSeen) {
+        const sx = ((Math.floor(key / 65536) & 0xffff) << 16) >> 16
+        const sz = ((key & 0xffff) << 16) >> 16
+        if (!this.inBoxXZ(level, sx, sz)) this.lateSeen.delete(key)
+      }
+    }
     return newlyLate
   }
 
@@ -2955,6 +2961,11 @@ export class World {
     const NONE = -(1 << 30), roofs = new Int32Array(level.top.buffer, columns * 4, gx * gz + (gx * gz) / 16).fill(NONE)
     let roof = NONE
     const quarters = [NONE, NONE, NONE, NONE], o = level.origin
+    const scale = 1 << level.index, size = SIDE * scale
+    // Centre quadrant roof culling on the eye's actual sector (clamped inside the box) so forward-frustum
+    // origin shifts never drop tall buildings ahead of the eye out of the forward roof quadrants (#1613).
+    const eyeSx = this.lastEye ? Math.max(o[0], Math.min(o[0] + gx - 1, Math.floor(this.lastEye[0] / size))) : o[0] + (gx >> 1)
+    const eyeSz = this.lastEye ? Math.max(o[2], Math.min(o[2] + gz - 1, Math.floor(this.lastEye[2] / size))) : o[2] + (gz >> 1)
     for (let wz = 0; wz < gz; wz++) for (let wx = 0; wx < gx; wx++) {
       let high = NONE
       for (let wy = 0; wy < gy; wy++) {
@@ -2965,17 +2976,16 @@ export class World {
       const block = blocks - columns + (wx >> 2) + (gx >> 2) * (wz >> 2)
       roofs[block] = Math.max(roofs[block], high)
       roof = Math.max(roof, high)
-      // Which quarters the column is in: the eye's sector is the middle one of the box, and its row and its column
-      // are in the quarters on both sides of them.
-      const rx = (((wx - o[0]) % gx) + gx) % gx - (gx >> 1), rz = (((wz - o[2]) % gz) + gz) % gz - (gz >> 1)
+      // Which quarters the column is in relative to the eye's sector; its own row and column belong to both sides.
+      const sx = o[0] + mod(wx - o[0], gx), sz = o[2] + mod(wz - o[2], gz)
+      const rx = sx - eyeSx, rz = sz - eyeSz
       for (let q = 0; q < 4; q++) if ((q & 1 ? rx >= 0 : rx <= 0) && (q & 2 ? rz >= 0 : rz <= 0)) quarters[q] = Math.max(quarters[q], high)
     }
-    const scale = 1 << level.index
     level.roof = roof === NONE ? -1e9 : roof * scale
     for (let q = 0; q < 4; q++) level.roofs[q] = quarters[q] === NONE ? -1e9 : quarters[q] * scale
   }
 
-  /** The biggest box round the middle of a level in which every sector is made: from the middle sector, a face at a time, while the layer it would take in is all made. */
+  /** The biggest box round the eye's sector in which every sector is made: from the eye's sector, a face at a time, while the layer it would take in is all made. */
   private grow(level: Level) {
     const g = level.grid, o = level.origin
     if (Number.isNaN(o[0]) || Number.isNaN(o[1]) || Number.isNaN(o[2])) {
@@ -2983,7 +2993,16 @@ export class World {
       return
     }
     const made = (sx: number, sy: number, sz: number) => level.state[level.slot(sx, sy, sz)] >= READY
-    const low: [number, number, number] = [o[0] + (g[0] >> 1), o[1] + (g[1] >> 1), o[2] + (g[2] >> 1)]
+    const size = SIDE << level.index
+    // Seed from the eye's actual sector (clamped inside the box) so forward-shifted boxes still keep
+    // fine detail around the eye while leading-edge sectors are in flight (#1613).
+    const low: [number, number, number] = this.lastEye
+      ? [
+          Math.max(o[0], Math.min(o[0] + g[0] - 1, Math.floor(this.lastEye[0] / size))),
+          Math.max(o[1], Math.min(o[1] + g[1] - 1, Math.floor(this.lastEye[1] / size))),
+          Math.max(o[2], Math.min(o[2] + g[2] - 1, Math.floor(this.lastEye[2] / size))),
+        ]
+      : [o[0] + (g[0] >> 1), o[1] + (g[1] >> 1), o[2] + (g[2] >> 1)]
     const high: [number, number, number] = [low[0], low[1], low[2]]
     level.whole = { low, high }
     if (!made(low[0], low[1], low[2])) return

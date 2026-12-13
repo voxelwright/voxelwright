@@ -426,14 +426,21 @@ export async function createFurnitureView(device: GPUDevice, format: GPUTextureF
   let group: GPUBindGroup | null = null, lightGroup: GPUBindGroup | null = null, withMotion = false, glowWas = -1, hadFallen = 0
 
   /** What stands within reach, each shape's near ones and then its far ones. */
+  const truncatedTiles = new Set<string>()
+  const drawnTiles = new Set<string>()
   const list = (eye: readonly number[]) => {
     listed = from.revision
     listedAt = [eye[0], eye[2]]
     corner = [Math.floor(eye[0] / 64) * 64, Math.floor(eye[1] / 64) * 64, Math.floor(eye[2] / 64) * 64]
     standing = []
+    truncatedTiles.clear()
+    drawnTiles.clear()
     for (const thing of from.things) {
       const d = Math.hypot(thing.x - eye[0], thing.z - eye[2])
-      if (d > reach) continue
+      if (d > reach) {
+        if (!thing.down && thing.tile) truncatedTiles.add(thing.tile)
+        continue
+      }
       const far = d > nearTo, put = (shape: Shape, over = -1) => standing.push({ shape, thing, far, over, d })
       if (thing.what === LAMP) {
         if (d < 1600) put('lampFoot')
@@ -447,9 +454,22 @@ export async function createFurnitureView(device: GPUDevice, format: GPUTextureF
       } else if (!thing.down) put(thing.what === POLE ? 'pole' : 'steelPole')
       else if (!far) put('poleStub')
     }
+    const maxStanding = MOST - FALLEN * 3
+    if (standing.length > maxStanding) {
+      // Keep the nearest poles/lamps inside the cap so close collision-relevant props always upload first (#1613).
+      standing.sort((a, b) => a.d - b.d)
+      for (let i = maxStanding; i < standing.length; i++) {
+        const t = standing[i].thing
+        if (!t.down && t.tile) truncatedTiles.add(t.tile)
+      }
+      standing.length = maxStanding
+    }
+    for (let i = 0; i < standing.length; i++) {
+      const t = standing[i].thing
+      if (t.tile) drawnTiles.add(t.tile)
+    }
     const order = (s: { shape: Shape; far: boolean }) => SHAPES.indexOf(s.shape) * 2 + (s.far ? 1 : 0)
     standing.sort((a, b) => order(a) - order(b))
-    if (standing.length > MOST - FALLEN * 3) standing.length = MOST - FALLEN * 3
     // The names near enough to read, the nearest first, and those of signs that lie about.
     const read: Blade[] = []
     for (const f of from.fallen.values()) if (f.thing.blades) read.push(...f.thing.blades)
@@ -497,7 +517,7 @@ export async function createFurnitureView(device: GPUDevice, format: GPUTextureF
           } else write(i, foot, turn, foot, turn, thing, glow, false)
         }
         if (standing.length) device.queue.writeBuffer(instances, 0, data, 0, standing.length * INSTANCE_FLOATS)
-        from.markUploaded()
+        from.markUploaded(truncatedTiles, drawnTiles)
         stats.uploads++
         glowWas = glow
       }

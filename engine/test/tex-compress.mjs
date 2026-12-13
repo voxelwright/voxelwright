@@ -31,11 +31,21 @@ try {
         for (let x = 0; x < w; x++) {
           const i = (y * w + x) * 4
           const u = x / w, v = y / h
-          const wave = Math.sin(u * Math.PI * 6) * 0.5 + 0.5
-          d[i + 0] = Math.round(30 + 200 * u)
-          d[i + 1] = Math.round(40 + 180 * v)
-          d[i + 2] = Math.round(25 + 190 * wave)
-          d[i + 3] = withAlpha ? Math.round(64 + 191 * ((u + v) * 0.5)) : 255
+          if (y >= h / 2 && x >= w / 2) {
+            // Anti-correlated red (255,0,0) vs cyan (0,200,200) ramp: triggers ASTC CEM 8/12 blue-contraction if endpoints aren't sum-ordered (#1613).
+            const p = x % 24
+            const t = p < 12 ? p / 11 : (23 - p) / 11
+            d[i + 0] = Math.round(255 * t)
+            d[i + 1] = Math.round(200 * (1 - t))
+            d[i + 2] = Math.round(200 * (1 - t))
+            d[i + 3] = withAlpha ? Math.round(48 + 207 * t) : 255
+          } else {
+            const wave = Math.sin(u * Math.PI * 6) * 0.5 + 0.5
+            d[i + 0] = Math.round(30 + 200 * u)
+            d[i + 1] = Math.round(40 + 180 * v)
+            d[i + 2] = Math.round(25 + 190 * wave)
+            d[i + 3] = withAlpha ? Math.round(64 + 191 * ((u + v) * 0.5)) : 255
+          }
         }
       }
       ctx.putImageData(img, 0, 0)

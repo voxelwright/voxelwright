@@ -1009,14 +1009,17 @@ function uploadPreparedAsset(device: GPUDevice, prep: PreparedAsset): Asset {
   const mipBytes = compressedMipChainBytes(atlasSpec)
   let surfaceMask: GPUTexture | null = null, maskBytes = 0
   if (maskData) {
+    // Keep semantic surface mask uncompressed `rgba8unorm` so gutter alpha == 0 stays exact (shaders divide by alpha > 0.001, #1613).
     const { side, levels } = maskData
-    const maskSpec = { ...compressor.choose(side, side, false, 'detail'), mipLevelCount: levels.length }
-    surfaceMask = device.createTexture({ label: 'hero-surface-mask', size: [maskSpec.width, maskSpec.height], mipLevelCount: maskSpec.mipLevelCount,
-      format: maskSpec.format, usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST })
-    compressor.encodeRawLevels(levels, surfaceMask, maskSpec)
-    maskBytes = compressedMipChainBytes(maskSpec)
+    surfaceMask = device.createTexture({ label: 'hero-surface-mask', size: [side, side], mipLevelCount: levels.length,
+      format: 'rgba8unorm', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST })
+    for (let i = 0; i < levels.length; i++) {
+      const sz = side >> i
+      device.queue.writeTexture({ texture: surfaceMask, mipLevel: i }, levels[i], { bytesPerRow: sz * 4 }, [sz, sz])
+      maskBytes += levels[i].byteLength
+    }
   }
-  if (atlasSpec.compressed || maskData) compressor.trim()
+  if (atlasSpec.compressed) compressor.trim()
   const bytes = { vertices: vertex.size, indices: index.size, atlas: mipBytes, charts: chart.size, baseline: 0, surfaceMask: maskBytes }
   return { mesh, draws, vertex, index, indexCount, chart, rects, atlas, surfaceMask, backing, solidMask, size, gridSize, gridPer, gridOrigin,
     bytes: { ...bytes, total: bytes.vertices + bytes.indices + bytes.atlas + bytes.charts + bytes.baseline + bytes.surfaceMask } }

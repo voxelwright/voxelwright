@@ -466,7 +466,8 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
   const syncMoverFurnitureLockstep = (w: Worker) => {
     if (!FURNITURE_ON) return
     const tileSize = furnitureTileSize()
-    w.postMessage({ furnitureLockstep: { on: !furniture.isCellsOnly, tileSize } })
+    // Enable client visual-collision lockstep only in solo/local mode so shared realms stay server-authoritative (#1613).
+    w.postMessage({ furnitureLockstep: { on: !furniture.isCellsOnly && !joined, tileSize } })
     const uploaded = furniture.uploadedTileCoords()
     if (uploaded.length) w.postMessage({ furnitureReady: { tiles: uploaded.map(([tx, tz]) => [tx, tz, 1]) } })
   }

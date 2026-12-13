@@ -294,8 +294,12 @@ fn cs_astc_4x4(@builtin(global_invocation_id) id: vec3u) {
       e0 = vec4f(clamp((bb * r0 - ab * r1) * invDet, vec3f(0.0), vec3f(255.0)), 255.0);
       e1 = vec4f(clamp((aa * r1 - ab * r0) * invDet, vec3f(0.0), vec3f(255.0)), 255.0);
     }
-    let q0 = vec3u(clamp(floor(e0.rgb + 0.5), vec3f(0.0), vec3f(255.0)));
-    let q1 = vec3u(clamp(floor(e1.rgb + 0.5), vec3f(0.0), vec3f(255.0)));
+    var q0 = vec3u(clamp(floor(e0.rgb + 0.5), vec3f(0.0), vec3f(255.0)));
+    var q1 = vec3u(clamp(floor(e1.rgb + 0.5), vec3f(0.0), vec3f(255.0)));
+    // ASTC CEM 8 (LDR RGB direct): if sum(q1) < sum(q0), hardware swaps endpoints & applies blue contraction.
+    if (q1.r + q1.g + q1.b < q0.r + q0.g + q0.b) {
+      let tmp = q0; q0 = q1; q1 = tmp;
+    }
     let f0 = vec3f(q0);
     let f1 = vec3f(q1);
     dir = f1 - f0;
@@ -339,8 +343,12 @@ fn cs_astc_4x4(@builtin(global_invocation_id) id: vec3u) {
       e0 = clamp((bb * r0 - ab * r1) * invDet, vec4f(0.0), vec4f(255.0));
       e1 = clamp((aa * r1 - ab * r0) * invDet, vec4f(0.0), vec4f(255.0));
     }
-    let q0 = vec4u(clamp(floor(e0 + 0.5), vec4f(0.0), vec4f(255.0)));
-    let q1 = vec4u(clamp(floor(e1 + 0.5), vec4f(0.0), vec4f(255.0)));
+    var q0 = vec4u(clamp(floor(e0 + 0.5), vec4f(0.0), vec4f(255.0)));
+    var q1 = vec4u(clamp(floor(e1 + 0.5), vec4f(0.0), vec4f(255.0)));
+    // ASTC CEM 12 (LDR RGBA direct): if RGB sum(q1) < sum(q0), hardware swaps endpoints & applies blue contraction.
+    if (q1.r + q1.g + q1.b < q0.r + q0.g + q0.b) {
+      let tmp = q0; q0 = q1; q1 = tmp;
+    }
     let f0 = vec4f(q0);
     let f1 = vec4f(q1);
     dir = f1 - f0;
@@ -455,8 +463,12 @@ fn cs_astc_6x6(@builtin(global_invocation_id) id: vec3u) {
       e0 = vec4f(clamp((bb * r0 - ab * r1) * invDet, vec3f(0.0), vec3f(255.0)), 255.0);
       e1 = vec4f(clamp((aa * r1 - ab * r0) * invDet, vec3f(0.0), vec3f(255.0)), 255.0);
     }
-    let q0 = vec3u(clamp(floor(e0.rgb + 0.5), vec3f(0.0), vec3f(255.0)));
-    let q1 = vec3u(clamp(floor(e1.rgb + 0.5), vec3f(0.0), vec3f(255.0)));
+    var q0 = vec3u(clamp(floor(e0.rgb + 0.5), vec3f(0.0), vec3f(255.0)));
+    var q1 = vec3u(clamp(floor(e1.rgb + 0.5), vec3f(0.0), vec3f(255.0)));
+    // ASTC CEM 8 (LDR RGB direct): if sum(q1) < sum(q0), hardware swaps endpoints & applies blue contraction.
+    if (q1.r + q1.g + q1.b < q0.r + q0.g + q0.b) {
+      let tmp = q0; q0 = q1; q1 = tmp;
+    }
     let f0 = vec3f(q0);
     let f1 = vec3f(q1);
     dir = f1 - f0;
@@ -506,8 +518,12 @@ fn cs_astc_6x6(@builtin(global_invocation_id) id: vec3u) {
       e0 = clamp((bb * r0 - ab * r1) * invDet, vec4f(0.0), vec4f(255.0));
       e1 = clamp((aa * r1 - ab * r0) * invDet, vec4f(0.0), vec4f(255.0));
     }
-    let q0 = vec4u(clamp(floor(e0 + 0.5), vec4f(0.0), vec4f(255.0)));
-    let q1 = vec4u(clamp(floor(e1 + 0.5), vec4f(0.0), vec4f(255.0)));
+    var q0 = vec4u(clamp(floor(e0 + 0.5), vec4f(0.0), vec4f(255.0)));
+    var q1 = vec4u(clamp(floor(e1 + 0.5), vec4f(0.0), vec4f(255.0)));
+    // ASTC CEM 12 (LDR RGBA direct): if RGB sum(q1) < sum(q0), hardware swaps endpoints & applies blue contraction.
+    if (q1.r + q1.g + q1.b < q0.r + q0.g + q0.b) {
+      let tmp = q0; q0 = q1; q1 = tmp;
+    }
     let f0 = vec4f(q0);
     let f1 = vec4f(q1);
     dir = f1 - f0;
