@@ -88,3 +88,8 @@ Version 1, 2026-12-13 (#1527, vision #1525). Zero-dependency strict TypeScript c
 
 - In the editor, bind a comparison to the current document, layer, Studio session and selected conversation. Request two expressions together via the authenticated Bridge. For a comparison only, return both `answer` and `alternative` plus a short `explanation`. The browser validates both against its own document and checks the fixed panel before offering Apply.
 - Run `SHADER_FRAMES=/tmp/coat node engine/test/shader-editor.mjs` for matched candidates, the lock-breaking control, ten edits, resource counts and offline restore. The fixture replays two Astra answers with a synthetic gradient. It substitutes thread dispatch. For a live trial use an existing connected conversation and deliberately selected synthetic data. Report build time and warm draws separately.
+
+## Two-pass image preview (#1543)
+
+- Use `compileEffect(files, definition)` and `createEffectPreview(device)` in `engine/shader/effect.ts`. See `engine/shader/examples/blur.json` and `engine/shader/examples/blur.vxshader`. Preserve the named intermediate edge and let the graph order the passes. Keep full-image imports distinct and use default views. Reapply after an edit, schedule each frame and use the returned handle for bypass.
+- Run `SHADER_FRAMES=/tmp/blur node engine/test/shader-effect.mjs` and `node engine/test/render-graph.mjs`. Inspect both radii against the square convolution and the horizontal-only control. Check GPU rejection and retry, idle commands, dispatch counts and transient bytes. Compare first pipeline creation separately from paired timestamps. Changes to the shared pipeline cache also need `npm --prefix engine run check -- --only shader-preview`.

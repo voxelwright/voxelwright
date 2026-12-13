@@ -39,11 +39,47 @@ Built-in primitives: `saturate`, `invert`, `clamp`, `smoothstep`, `step`, `mix`,
 
 ## Examples
 
-Three example shaders live in `engine/shader/examples/`.
+Three surface examples and a two-pass image filter live in `engine/shader/examples/`.
 
 1. **`body-coat.vxshader`** — expresses masked body paint tinting (`paint_tint`) and view-angle metallic colour flop (`view_flop`), matching `huskApplyPaintTint` and `huskMetallicFlop` in `engine/page/husk-materials.ts`.
 2. **`wet-surface.vxshader`** — expresses wet porous surface darkening (`wet_absorption`) and grazing sky sheen (`wet_sheen`) while strictly preserving dry areas and painted markings, using pure helper functions (`wet_coverage`, `grazing_curve`) and multi-channel outputs (`albedo`, `roughness`).
 3. **`printed-tile.vxshader`** prints a colour map on a slab through a numeric stencil.
+
+## Preview a two-pass blur
+
+The [blur example](https://github.com/voxelwright/voxelwright/blob/main/engine/shader/examples/blur.vxshader) defines one function for both directions. Each invocation receives a linear RGBA texel and a signed offset in pixels. The kernel sums the returned contributions from `-radius` through `radius`, clamping coordinates at the edges. The box filter gives every texel equal weight.
+
+Declare the two kernels in [blur.json](https://github.com/voxelwright/voxelwright/blob/main/engine/shader/examples/blur.json). The intermediate name `rows` makes the vertical pass depend on the horizontal pass even when it appears first.
+
+```json
+{
+  "shader": "blur.vxshader",
+  "format": "rgba8unorm",
+  "input": "scene",
+  "output": "soft",
+  "kernels": [
+    { "name": "vertical", "axis": "y", "read": "rows", "write": "soft" },
+    { "name": "horizontal", "axis": "x", "read": "scene", "write": "rows" }
+  ]
+}
+```
+
+Use `createEffectPreview` from `engine/shader/effect.ts` in an isolated preview. Load the JSON as `definition` and the shader text as `source`. For a wider blur, change just `radius: float in 1..16 = 2` to `radius: float in 1..16 = 3` and apply again. The edit changes packed data and reuses both pipelines.
+
+```ts
+const preview = createEffectPreview(device)
+const files = new Map([[definition.shader, source]])
+await preview.apply(files, definition)
+
+// Each frame, after graph.beginFrame() and importing the images
+const result = preview.schedule(graph, sceneHandle, softHandle, enabled)
+// Read result in the next pass. The host executes and submits the graph.
+```
+
+- Import two distinct, equally sized, single-sample 2D `rgba8unorm` textures with one mip and default views. The source needs `TEXTURE_BINDING` and the destination needs `STORAGE_BINDING`. Reimport after a resize. The graph owns the intermediate through the second pass and can reuse its storage afterward.
+- The compiler checks the shared shader at compute stage. The adapter supplies integer texel loads, stores, bindings and 8 × 8 workgroups. The radius must be an integer within a declared range inside 1–16. Fragment sampling, reversed dependencies, cycles and in-place writes fail validation.
+- Apply only on edits. A rejected promise leaves the last successful revision active. A superseded build returns `false`. With no accepted program or when disabled, scheduling returns the input handle without adding any work. Call `preview.destroy()` after the last submission. The host retains the graph and imported images.
+- Run `SHADER_FRAMES=/tmp/blur node engine/test/shader-effect.mjs` for matched images, the horizontal-only control, an independent square convolution, and alternating warm timings for both radii. The fixture measures pipeline creation separately.
 
 ## Share a curve between materials
 
