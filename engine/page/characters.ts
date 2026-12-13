@@ -181,6 +181,20 @@ export function buildSkeletalLodIndices(asset: CharacterAsset): SkeletalMeshLod 
   let minX = Infinity, minY = Infinity, minZ = Infinity
   let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity
   const domJoint = new Uint8Array(nVerts)
+  // Track per-vertex material ownership so vertices on a material boundary (value 255) never weld across materials.
+  const vertMat = new Uint8Array(nVerts).fill(254)
+  for (let pi = 0; pi < asset.primitives.length; pi++) {
+    const prim = asset.primitives[pi]
+    const matTag = prim.materialIndex & 0x7f
+    const end = prim.firstIndex + prim.indexCount
+    for (let i = prim.firstIndex; i < end; i++) {
+      const v = asset.indices[i]
+      if (v >= nVerts) continue
+      const cur = vertMat[v]
+      if (cur === 254) vertMat[v] = matTag
+      else if (cur !== matTag) vertMat[v] = 255
+    }
+  }
   for (let v = 0; v < nVerts; v++) {
     const o = v * CHR_STATIC_FLOATS
     const x = verts[o], y = verts[o + 1], z = verts[o + 2]
@@ -196,6 +210,12 @@ export function buildSkeletalLodIndices(asset: CharacterAsset): SkeletalMeshLod 
   }
   const span = Math.max(maxX - minX, maxY - minY, maxZ - minZ, 1e-4)
 
+  const quantizeUv = (coord: number): number => {
+    // Preserve UV 0 vs 1 seam boundaries instead of wrapping 1.0 onto 0.0.
+    const c = coord >= 0 && coord <= 1 ? coord : coord - Math.floor(coord)
+    return Math.min(15, Math.max(0, Math.floor(c * 15.9999)))
+  }
+
   const clusterAt = (gridSteps: number): SkeletalMeshLod => {
     const invCell = gridSteps / span
     const remap = new Uint32Array(nVerts)
@@ -203,18 +223,20 @@ export function buildSkeletalLodIndices(asset: CharacterAsset): SkeletalMeshLod 
     const cellMax = Math.min(127, Math.max(1, gridSteps))
 
     for (let v = 0; v < nVerts; v++) {
+      // Keep multi-material boundary vertices strictly un-welded.
+      if (vertMat[v] === 255) {
+        remap[v] = v
+        continue
+      }
       const o = v * CHR_STATIC_FLOATS
       const ix = Math.min(cellMax, Math.max(0, Math.floor((verts[o] - minX) * invCell)))
       const iy = Math.min(cellMax, Math.max(0, Math.floor((verts[o + 1] - minY) * invCell)))
       const iz = Math.min(cellMax, Math.max(0, Math.floor((verts[o + 2] - minZ) * invCell)))
-      // Wrap UVs into [0, 1) and bucket into 16x16 regions to prevent welding across UV seam islands.
-      const u = verts[o + 10] - Math.floor(verts[o + 10])
-      const vv = verts[o + 11] - Math.floor(verts[o + 11])
-      const iu = Math.min(15, Math.max(0, Math.floor(u * 16)))
-      const iv = Math.min(15, Math.max(0, Math.floor(vv * 16)))
-      // 36-bit collision-free integer key (7+7+7 spatial + 7 bone + 4+4 UV <= 53-bit exact safe int).
+      const iu = quantizeUv(verts[o + 10])
+      const iv = quantizeUv(verts[o + 11])
+      // 43-bit collision-free integer key (7+7+7 spatial + 7 bone + 7 mat + 4+4 UV <= 53-bit exact safe int).
       const key =
-        ((((ix * 128 + iy) * 128 + iz) * 128 + domJoint[v]) * 16 + iu) * 16 + iv
+        (((((ix * 128 + iy) * 128 + iz) * 128 + domJoint[v]) * 128 + (vertMat[v] & 0x7f)) * 16 + iu) * 16 + iv
       const hit = buckets.get(key)
       if (hit !== undefined) {
         remap[v] = hit
@@ -1093,6 +1115,7 @@ export function createCharacterRenderer(
   let radiusSeconds = -1
   let farthestDrawn = -1, nearestLeftOut = -1, farthestDrawing = -1, nearestLeavingOut = -1
   let jointCursor = 0
+  let npcQueuedCount = 0
   const queued: QueuedDraw[] = []
   let brace: { player: CharacterAnimInstance; driver: number; offset: number; weight: number } | undefined
   let preparedFormat: GPUTextureFormat | null = null
@@ -2059,6 +2082,7 @@ export function createCharacterRenderer(
       anchorScratch[1] = anchor[1]
       anchorScratch[2] = anchor[2]
       queued.length = 0
+      npcQueuedCount = 0
       brace = undefined
       jointCursor = 0
       lastDrawnTris = 0
@@ -2084,7 +2108,7 @@ export function createCharacterRenderer(
         // chooses (an explicit `avatar` passes over the NPC assignment and default): one whose every skin failed is left
         // out (`wears`) without pulling the radius in on those who can be drawn.
         if (wears && wantedCount < wanted.length && (!p.avatar && (npcMap.has(p.seed) || npcDefaultId) || skinFor(p))) wanted[wantedCount++] = distCells
-        const leftOut = distCells >= drawRadius ? 'far' : queued.length >= MAX_CHAR_INSTANCES - RESERVED_OWN_SLOTS ? 'slots' : null
+        const leftOut = distCells >= drawRadius ? 'far' : (npcQueuedCount >= MAX_NPC_SLOTS || queued.length >= MAX_CHAR_INSTANCES) ? 'slots' : null
         if (leftOut) {
           if (wears && (nearestLeavingOut < 0 || distCells < nearestLeavingOut)) nearestLeavingOut = distCells
           return decline(leftOut)
@@ -2128,7 +2152,9 @@ export function createCharacterRenderer(
         // or draw motion vectors against, a pose from seconds ago.
         inst.hasPrevPose = false
         inst.hasOut = false
+        inst.lastFullSeconds = -1
         inst.snapElapsed = inst.snapDuration
+        inst.modelBlendElapsed = inst.modelBlendDuration
       }
       const jCount = Math.max(1, model.asset.jointNodes.length)
       if (jointCursor + jCount > MAX_CHAR_INSTANCES * MAX_SKIN_JOINTS) return decline('joints')
@@ -2145,6 +2171,8 @@ export function createCharacterRenderer(
         Boolean(p.weaponAnim && p.weaponAnim.fireAge >= 0 && p.weaponAnim.fireAge < 0.75) ||
         inst.inertializer.active ||
         inst.inertializer.pending ||
+        inst.modelBlendElapsed < inst.modelBlendDuration ||
+        inst.upperBlendElapsed < inst.upperBlendDuration ||
         (inst.prevClip >= 0 && inst.blendElapsed < inst.blendDuration) ||
         (lod === 1 ? ((frameNo + p.seed) & 1) === 0 : ((frameNo + p.seed) & 3) === 0)
 
@@ -2173,6 +2201,7 @@ export function createCharacterRenderer(
       jointCursor += jCount
 
       queued.push({ model, slot, seed: p.seed, own: Boolean(p.own), lod, pose })
+      if (!p.own) npcQueuedCount++
       lastDrawnTris += lod >= 2 && model.lodIndexBuf ? model.lodTriangleCount : model.asset.triangleCount
       if (p.own) {
         lastPlayerClip = pose.activeClipName

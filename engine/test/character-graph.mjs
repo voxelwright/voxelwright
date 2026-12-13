@@ -262,6 +262,43 @@ const worldPos = (inst, node) => {
   assert.equal(inert.active, false, 'inertializer deactivates cleanly after duration')
   assert.ok(maxAngStep < 0.45, `no quaternion flip during inertialized arc (max step ${(maxAngStep * 180 / Math.PI).toFixed(1)} deg)`)
 
+  // 2b. Moving-target C1 continuity: departure velocity `v_src` into a target moving at `v_tgt` (linear + exact SO(3) angular).
+  {
+    const mInert = createPoseInertializer(1)
+    const pT = new Float32Array([0, 0, 0])
+    const cT = new Float32Array([0.05, 0, 0]) // srcVelT = +3.0 cells/s along X
+    const pR = new Float32Array([0, 0, 0, 1])
+    const cR = new Float32Array([0, Math.sin(0.005), 0, Math.cos(0.005)]) // srcVelR = +0.6 rad/s about Y (inside anti-spin clamp)
+    const sOne = new Float32Array([1, 1, 1])
+    recordPoseVelocity(mInert, pT, pR, sOne, cT, cR, sOne, DT)
+    requestPoseInertialize(mInert, cT, cR, sOne, 0.2, null, false)
+
+    // Target starts at x=1.0 moving at -1.0 cells/s and rotated around X by +0.8 rad spinning around Z at +0.7 rad/s.
+    const tgtT0 = new Float32Array([1.0, 0, 0])
+    const tgtVelT = new Float32Array([-1.0, 0, 0])
+    const tgtR0 = new Float32Array([Math.sin(0.4), 0, 0, Math.cos(0.4)])
+    const tgtVelR = new Float32Array([0, 0, 0.7])
+    const zeroS = new Float32Array([0, 0, 0])
+    commitPoseInertializer(mInert, tgtT0, tgtR0, sOne, tgtVelT, tgtVelR, zeroS)
+
+    // After tiny step eps: displayed(eps) must match exact departure velocity on both translation and all 3 SO(3) axes!
+    const eps = 1e-4
+    const tEps = new Float32Array([tgtT0[0] + tgtVelT[0] * eps, 0, 0])
+    const rEps = new Float32Array(tgtR0)
+    quatExpPreMul(tgtVelR[0] * eps, tgtVelR[1] * eps, tgtVelR[2] * eps, rEps, 0)
+    const sEps = new Float32Array(sOne)
+    stepPoseInertializer(mInert, eps, tEps, rEps, sEps)
+    const measuredVelX = (tEps[0] - cT[0]) / eps
+    assert.ok(Math.abs(measuredVelX - 3.0) < 0.05, `moving-target linear C1 velocity matches srcVel (${measuredVelX.toFixed(3)} vs 3.000)`)
+    const angDelta = new Float32Array(3)
+    quatLogDelta(rEps, cR, 0, angDelta, 0)
+    const wx = angDelta[0] / eps, wy = angDelta[1] / eps, wz = angDelta[2] / eps
+    assert.ok(
+      Math.hypot(wx - 0, wy - 0.6, wz - 0) < 0.03,
+      `moving-target SO(3) C1 angular velocity matches srcVel ([${wx.toFixed(3)}, ${wy.toFixed(3)}, ${wz.toFixed(3)}] vs [0, 0.600, 0])`,
+    )
+  }
+
   // 3. Full-character rapid stress torture: interrupt locomotion -> aim -> vault -> carEntry -> stop -> backwards -> jump every 4 frames!
   const inst = createAnimInstance(player)
   const states = [
@@ -349,10 +386,16 @@ const worldPos = (inst, node) => {
     prevDriven = rise.base.drivenTime
   }
 
+  // Second knockdown mid-recovery (`down` jumps UP from 0.15 -> 0.55 while rising): MUST re-enter `knockdownFall`, never reversing `getUpProne`!
+  const reFall = chooseClipPlanForPerson(player, { at: [0, 0, 0], yaw: 0, seed: 1, down: 0.55 }, null, loco)
+  assert.equal(reFall.state, 'knockdownFall', 'second knockdown mid-recovery re-enters knockdownFall')
+  assert.notEqual(reFall.base.clip, gp, 'second knockdown mid-recovery must NOT scrub getUpProne backwards')
+  assert.ok(reFall.base.rate > 0, 'second knockdown plays fall/hit clip forward')
+
   // Recovered: returns to locomotion
   const stand = chooseClipPlanForPerson(player, { at: [0, 0, 0], yaw: 0, seed: 1, down: 0 }, null, loco)
   assert.equal(stand.state, 'locomotion')
-  ok('knockdown sub-graph plays fall/hit forward while falling, holds prone frame 0, and scrubs getUpProne strictly forward on recovery')
+  ok('knockdown sub-graph plays fall/hit forward while falling (including mid-recovery re-knockdown), holds prone frame 0, and scrubs getUpProne strictly forward on recovery')
 }
 
 // ── (e) Graceful crowd distance scaling (no 1-frame pop-out when NPC_DRAW_BUDGET tightens) ──
@@ -439,15 +482,87 @@ const worldPos = (inst, node) => {
   }
   const reductionPct = ((1 - totalLod / totalFull) * 100).toFixed(1)
 
-  // Verify stepCharacterRootOnly updates root model & TAA prevModel smoothly while advancing clip time.
+  // Verify stepCharacterRootOnly updates root model & TAA prevModel smoothly, advances BOTH base and upper clip clocks,
+  // and does NOT inflate recorded pose velocity on the next full LOD evaluation.
   const inst = createAnimInstance(player, crowdVariety(42, player.name))
-  stepCharacterAnim(inst, { at: [0, 0, 0], yaw: 0, seed: 42, walking: 1, pace: 14.5 }, [0, 0, 0], 0, null, 2)
+  const armedWalk = (z) => ({
+    at: [0, 0, z],
+    yaw: 0,
+    seed: 42,
+    walking: 1,
+    pace: 14.5,
+    weaponAnim: { tool: 'ak47', ads: true, fireAge: Infinity },
+  })
+  stepCharacterAnim(inst, armedWalk(0), [0, 0, 0], 0, null, 2)
   const time0 = inst.activeTime
-  stepCharacterRootOnly(inst, { at: [0, 0, -2], yaw: 0.2, seed: 42, walking: 1, pace: 14.5 }, [0, 0, 0], DT)
-  assert.equal(inst.prevModel[14], 0, 'root-only step preserves prevModel Z for TAA')
-  assert.equal(inst.model[14], -2, 'root-only step updates model Z at 60 Hz')
+  const upperTime0 = inst.upperTime
+  for (let f = 1; f <= 3; f++) {
+    stepCharacterRootOnly(inst, armedWalk(-f * 0.5), [0, 0, 0], f * DT)
+  }
+  assert.equal(inst.prevModel[14], -1.0, 'root-only step preserves prevModel Z for TAA')
+  assert.equal(inst.model[14], -1.5, 'root-only step updates model Z at 60 Hz')
   assert.notEqual(inst.activeTime, time0, 'root-only step advances activeTime smoothly')
-  ok(`skeletal mesh LODs built for all ${raw.length} packs (${reductionPct}% triangle reduction, worst ${worstMs.toFixed(1)} ms), LOD hysteresis & 60 Hz root-only stepping verified`)
+  assert.notEqual(inst.upperTime, upperTime0, 'root-only step advances upperTime smoothly')
+  // Next full eval after 3 hold frames (total elapsed = 4 * DT): compare recorded velocity magnitude against a 60 Hz baseline.
+  stepCharacterAnim(inst, armedWalk(-2.0), [0, 0, 0], 4 * DT, null, 2)
+  const refInst = createAnimInstance(player, crowdVariety(42, player.name))
+  for (let f = 0; f <= 4; f++) stepCharacterAnim(refInst, armedWalk(-f * 0.5), [0, 0, 0], f * DT, null, 2)
+  let maxLodVel = 0, maxRefVel = 0
+  for (let i = 0; i < inst.inertializer.lastVelR.length; i++) {
+    maxLodVel = Math.max(maxLodVel, Math.abs(inst.inertializer.lastVelR[i]))
+    maxRefVel = Math.max(maxRefVel, Math.abs(refInst.inertializer.lastVelR[i]))
+  }
+  assert.ok(maxLodVel <= Math.max(maxRefVel * 1.6, 0.5), `LOD hold frames do not inflate pose velocity (${maxLodVel.toFixed(2)} vs 60Hz ref ${maxRefVel.toFixed(2)})`)
+
+  // Verify UV 0 vs 1 seam preservation in buildSkeletalLodIndices: two coincident vertices at u=0 and u=1 must NOT merge.
+  {
+    const W = 24, H = 24
+    const nVerts = 2 + W * H
+    const uvVerts = new Float32Array(nVerts * CHR_STATIC_FLOATS)
+    const uvJoints = new Uint16Array(nVerts * 4)
+    const uvWeights = new Uint16Array(nVerts * 4)
+    for (let v = 0; v < nVerts; v++) uvWeights[v * 4] = 65535
+    // Vertices 0 and 1 sit at the EXACT same 3D position with u=0.0 vs u=1.0.
+    uvVerts[0] = 0; uvVerts[1] = 0; uvVerts[2] = 0; uvVerts[10] = 0.0; uvVerts[11] = 0.5
+    uvVerts[CHR_STATIC_FLOATS] = 0; uvVerts[CHR_STATIC_FLOATS + 1] = 0; uvVerts[CHR_STATIC_FLOATS + 2] = 0
+    uvVerts[CHR_STATIC_FLOATS + 10] = 1.0; uvVerts[CHR_STATIC_FLOATS + 11] = 0.5
+    for (let y = 0; y < H; y++) {
+      for (let x = 0; x < W; x++) {
+        const v = 2 + y * W + x
+        const o = v * CHR_STATIC_FLOATS
+        uvVerts[o] = (x / (W - 1)) * 6
+        uvVerts[o + 1] = (y / (H - 1)) * 17.6
+        uvVerts[o + 2] = 0
+        uvVerts[o + 10] = 0.1 + 0.8 * (x / (W - 1))
+        uvVerts[o + 11] = 0.1 + 0.8 * (y / (H - 1))
+      }
+    }
+    const idxList = [0, 1, 2 + W + 1]
+    for (let y = 0; y < H - 1; y++) {
+      for (let x = 0; x < W - 1; x++) {
+        const a = 2 + y * W + x
+        const b = a + 1
+        const c = a + W
+        const d = c + 1
+        idxList.push(a, b, c, b, d, c)
+      }
+    }
+    const seamAsset = {
+      ...raw[0],
+      vertexCount: nVerts,
+      triangleCount: idxList.length / 3,
+      staticVertices: uvVerts,
+      skinJoints: uvJoints,
+      skinWeights: uvWeights,
+      indices: Uint32Array.from(idxList),
+      primitives: [{ firstIndex: 0, indexCount: idxList.length, materialIndex: 0 }],
+    }
+    const seamLod = buildSkeletalLodIndices(seamAsset)
+    assert.ok(seamLod !== null, 'built LOD on synthetic seam mesh')
+    assert.equal(seamLod.indices[0], 0, 'u=0 seam vertex preserved')
+    assert.equal(seamLod.indices[1], 1, 'u=1 seam vertex not welded onto u=0')
+  }
+  ok(`skeletal mesh LODs built for all ${raw.length} packs (${reductionPct}% triangle reduction, worst ${worstMs.toFixed(1)} ms), UV seams, LOD hysteresis & 60 Hz root-only stepping verified`)
 }
 
 console.log(`character-graph: ${passed} checks passed`)

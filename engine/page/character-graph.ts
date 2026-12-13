@@ -292,6 +292,9 @@ function advanceKnockdownPhase(down: number, loco: LocoState | null | undefined)
   let phase: KnockdownPhase
   if (down >= 0.85) {
     phase = 'prone'
+  } else if (loco !== null && loco !== undefined && down > prevDown + 1e-4) {
+    // Any meaningful increase in `down` (including a second knockdown mid-recovery) enters forward `falling`.
+    phase = 'falling'
   } else if (prevPhase === 'prone' || prevPhase === 'rising' || (loco !== null && loco !== undefined && down < prevDown - 1e-4)) {
     phase = 'rising'
   } else {
@@ -700,6 +703,18 @@ export const ANIM_GRAPH_NODES: readonly AnimGraphNodeSpec[] = [
   },
 ]
 
+interface MutableAnimGraphContext {
+  asset: CharacterAsset
+  person: Person
+  override: CharacterClipOverride | null | undefined
+  loco: LocoState | null | undefined
+  deps: AnimGraphDeps
+}
+
+// Reusable scratch context to avoid per-frame object allocations in `evaluateAnimGraph`.
+let graphCtxBusy = false
+const GRAPH_CTX_SCRATCH: Partial<MutableAnimGraphContext> = {}
+
 /** Evaluates the declarative animation state graph for `person`, returning state id, clip plan, and transition rule. */
 export function evaluateAnimGraph(
   asset: CharacterAsset,
@@ -718,12 +733,35 @@ export function evaluateAnimGraph(
       transitionMode: 'immediate',
     }
   }
-  const ctx: AnimGraphContext = { asset, person, override, loco, deps }
-  for (let i = 0; i < ANIM_GRAPH_NODES.length; i++) {
-    const res = ANIM_GRAPH_NODES[i].evaluate(ctx)
-    if (res) {
-      if (loco) loco.state = res.state
-      return res
+  const useScratch = !graphCtxBusy
+  let ctx: AnimGraphContext
+  if (useScratch) {
+    graphCtxBusy = true
+    GRAPH_CTX_SCRATCH.asset = asset
+    GRAPH_CTX_SCRATCH.person = person
+    GRAPH_CTX_SCRATCH.override = override
+    GRAPH_CTX_SCRATCH.loco = loco
+    GRAPH_CTX_SCRATCH.deps = deps
+    ctx = GRAPH_CTX_SCRATCH as AnimGraphContext
+  } else {
+    ctx = { asset, person, override, loco, deps }
+  }
+  try {
+    for (let i = 0; i < ANIM_GRAPH_NODES.length; i++) {
+      const res = ANIM_GRAPH_NODES[i].evaluate(ctx)
+      if (res) {
+        if (loco) loco.state = res.state
+        return res
+      }
+    }
+  } finally {
+    if (useScratch) {
+      GRAPH_CTX_SCRATCH.asset = undefined
+      GRAPH_CTX_SCRATCH.person = undefined
+      GRAPH_CTX_SCRATCH.override = undefined
+      GRAPH_CTX_SCRATCH.loco = undefined
+      GRAPH_CTX_SCRATCH.deps = undefined
+      graphCtxBusy = false
     }
   }
   // Unreachable because `locomotion` is total, kept as an explicit safe fallback.
@@ -802,6 +840,10 @@ export interface PoseInertializer {
   readonly lastVelT: Float32Array<ArrayBuffer>
   readonly lastVelR: Float32Array<ArrayBuffer>
   readonly lastVelS: Float32Array<ArrayBuffer>
+  /** Pre-allocated scratch buffers for incoming target pose velocity on commit frames (zero-GC). */
+  readonly targetVelT: Float32Array<ArrayBuffer>
+  readonly targetVelR: Float32Array<ArrayBuffer>
+  readonly targetVelS: Float32Array<ArrayBuffer>
   hasVelocity: boolean
   pending: boolean
   active: boolean
@@ -831,6 +873,9 @@ export function createPoseInertializer(nNodes: number): PoseInertializer {
     lastVelT: new Float32Array(n3),
     lastVelR: new Float32Array(n3),
     lastVelS: new Float32Array(n3),
+    targetVelT: new Float32Array(n3),
+    targetVelR: new Float32Array(n3),
+    targetVelS: new Float32Array(n3),
     hasVelocity: false,
     pending: false,
     active: false,
@@ -941,6 +986,59 @@ function clampInertialScalarVel(x0: number, v0: number, duration: number, maxAbs
   return v
 }
 
+/** Computes finite, clamped pose velocities `(curr - prev) / dt` into caller-supplied output buffers. */
+export function computePoseVelocity(
+  nNodes: number,
+  prevT: Float32Array,
+  prevR: Float32Array,
+  prevS: Float32Array,
+  currT: Float32Array,
+  currR: Float32Array,
+  currS: Float32Array,
+  dt: number,
+  outVelT: Float32Array,
+  outVelR: Float32Array,
+  outVelS: Float32Array,
+): boolean {
+  if (!(dt > 1e-4) || !Number.isFinite(dt)) {
+    outVelT.fill(0)
+    outVelR.fill(0)
+    outVelS.fill(0)
+    return false
+  }
+  const invDt = 1 / dt
+  for (let i = 0; i < nNodes; i++) {
+    const o3 = i * 3
+    const o4 = i * 4
+    const tx = (currT[o3] - prevT[o3]) * invDt
+    const ty = (currT[o3 + 1] - prevT[o3 + 1]) * invDt
+    const tz = (currT[o3 + 2] - prevT[o3 + 2]) * invDt
+    outVelT[o3] = Number.isFinite(tx) ? Math.max(-MAX_INERTIAL_TRANS_VEL, Math.min(MAX_INERTIAL_TRANS_VEL, tx)) : 0
+    outVelT[o3 + 1] = Number.isFinite(ty) ? Math.max(-MAX_INERTIAL_TRANS_VEL, Math.min(MAX_INERTIAL_TRANS_VEL, ty)) : 0
+    outVelT[o3 + 2] = Number.isFinite(tz) ? Math.max(-MAX_INERTIAL_TRANS_VEL, Math.min(MAX_INERTIAL_TRANS_VEL, tz)) : 0
+
+    const sx = (currS[o3] - prevS[o3]) * invDt
+    const sy = (currS[o3 + 1] - prevS[o3 + 1]) * invDt
+    const sz = (currS[o3 + 2] - prevS[o3 + 2]) * invDt
+    outVelS[o3] = Number.isFinite(sx) ? Math.max(-MAX_INERTIAL_SCALE_VEL, Math.min(MAX_INERTIAL_SCALE_VEL, sx)) : 0
+    outVelS[o3 + 1] = Number.isFinite(sy) ? Math.max(-MAX_INERTIAL_SCALE_VEL, Math.min(MAX_INERTIAL_SCALE_VEL, sy)) : 0
+    outVelS[o3 + 2] = Number.isFinite(sz) ? Math.max(-MAX_INERTIAL_SCALE_VEL, Math.min(MAX_INERTIAL_SCALE_VEL, sz)) : 0
+
+    quatLogDelta(currR, prevR, o4, outVelR, o3)
+    const rx = outVelR[o3] * invDt, ry = outVelR[o3 + 1] * invDt, rz = outVelR[o3 + 2] * invDt
+    const mag = Math.hypot(rx, ry, rz)
+    if (mag > MAX_INERTIAL_ANG_VEL) {
+      const s = MAX_INERTIAL_ANG_VEL / mag
+      outVelR[o3] = rx * s; outVelR[o3 + 1] = ry * s; outVelR[o3 + 2] = rz * s
+    } else if (Number.isFinite(mag)) {
+      outVelR[o3] = rx; outVelR[o3 + 1] = ry; outVelR[o3 + 2] = rz
+    } else {
+      outVelR[o3] = 0; outVelR[o3 + 1] = 0; outVelR[o3 + 2] = 0
+    }
+  }
+  return true
+}
+
 /** Records frame-to-frame displayed local pose velocities for C1-continuous inertialization on future transitions. */
 export function recordPoseVelocity(
   inert: PoseInertializer,
@@ -952,48 +1050,19 @@ export function recordPoseVelocity(
   currS: Float32Array,
   dt: number,
 ): void {
-  if (!(dt > 1e-4) || !Number.isFinite(dt)) {
-    inert.hasVelocity = false
-    inert.lastVelT.fill(0)
-    inert.lastVelR.fill(0)
-    inert.lastVelS.fill(0)
-    return
-  }
-  const invDt = 1 / dt
-  const n = inert.nNodes
-  const vT = inert.lastVelT
-  const vR = inert.lastVelR
-  const vS = inert.lastVelS
-  for (let i = 0; i < n; i++) {
-    const o3 = i * 3
-    const o4 = i * 4
-    const tx = (currT[o3] - prevT[o3]) * invDt
-    const ty = (currT[o3 + 1] - prevT[o3 + 1]) * invDt
-    const tz = (currT[o3 + 2] - prevT[o3 + 2]) * invDt
-    vT[o3] = Number.isFinite(tx) ? Math.max(-MAX_INERTIAL_TRANS_VEL, Math.min(MAX_INERTIAL_TRANS_VEL, tx)) : 0
-    vT[o3 + 1] = Number.isFinite(ty) ? Math.max(-MAX_INERTIAL_TRANS_VEL, Math.min(MAX_INERTIAL_TRANS_VEL, ty)) : 0
-    vT[o3 + 2] = Number.isFinite(tz) ? Math.max(-MAX_INERTIAL_TRANS_VEL, Math.min(MAX_INERTIAL_TRANS_VEL, tz)) : 0
-
-    const sx = (currS[o3] - prevS[o3]) * invDt
-    const sy = (currS[o3 + 1] - prevS[o3 + 1]) * invDt
-    const sz = (currS[o3 + 2] - prevS[o3 + 2]) * invDt
-    vS[o3] = Number.isFinite(sx) ? Math.max(-MAX_INERTIAL_SCALE_VEL, Math.min(MAX_INERTIAL_SCALE_VEL, sx)) : 0
-    vS[o3 + 1] = Number.isFinite(sy) ? Math.max(-MAX_INERTIAL_SCALE_VEL, Math.min(MAX_INERTIAL_SCALE_VEL, sy)) : 0
-    vS[o3 + 2] = Number.isFinite(sz) ? Math.max(-MAX_INERTIAL_SCALE_VEL, Math.min(MAX_INERTIAL_SCALE_VEL, sz)) : 0
-
-    quatLogDelta(currR, prevR, o4, vR, o3)
-    const rx = vR[o3] * invDt, ry = vR[o3 + 1] * invDt, rz = vR[o3 + 2] * invDt
-    const mag = Math.hypot(rx, ry, rz)
-    if (mag > MAX_INERTIAL_ANG_VEL) {
-      const s = MAX_INERTIAL_ANG_VEL / mag
-      vR[o3] = rx * s; vR[o3 + 1] = ry * s; vR[o3 + 2] = rz * s
-    } else if (Number.isFinite(mag)) {
-      vR[o3] = rx; vR[o3 + 1] = ry; vR[o3 + 2] = rz
-    } else {
-      vR[o3] = 0; vR[o3 + 1] = 0; vR[o3 + 2] = 0
-    }
-  }
-  inert.hasVelocity = true
+  inert.hasVelocity = computePoseVelocity(
+    inert.nNodes,
+    prevT,
+    prevR,
+    prevS,
+    currT,
+    currR,
+    currS,
+    dt,
+    inert.lastVelT,
+    inert.lastVelR,
+    inert.lastVelS,
+  )
 }
 
 /**
@@ -1036,14 +1105,18 @@ export function requestPoseInertialize(
 }
 
 /**
- * Commits a pending inertializer against the freshly evaluated target pose `targetT/R/S`
- * (computes exact `src - target` offsets in `R^3` and `so(3)` and clamps departure velocities).
+ * Commits a pending inertializer against the freshly evaluated target pose `targetT/R/S` and optional incoming
+ * target velocities (`targetVelT/R/S`, used so `displayed'(0) = target'(0) + off'(0) = srcVel` holds for moving
+ * targets too). Angular velocities are mapped via `R(exp(offR))` to match `exp(offR(t)) * targetR(t)`.
  */
 export function commitPoseInertializer(
   inert: PoseInertializer,
   targetT: Float32Array,
   targetR: Float32Array,
   targetS: Float32Array,
+  targetVelT: Float32Array | null = null,
+  targetVelR: Float32Array | null = null,
+  targetVelS: Float32Array | null = null,
 ): void {
   if (!inert.pending) return
   const n = inert.nNodes
@@ -1067,16 +1140,51 @@ export function commitPoseInertializer(
     for (let k = 0; k < 3; k++) {
       const dt0 = srcT[o3 + k] - targetT[o3 + k]
       offT[o3 + k] = Number.isFinite(dt0) ? dt0 : 0
-      velT[o3 + k] = clampInertialScalarVel(offT[o3 + k], srcVelT[o3 + k], dur, MAX_INERTIAL_TRANS_VEL)
+      const relVT = srcVelT[o3 + k] - (targetVelT ? targetVelT[o3 + k] : 0)
+      velT[o3 + k] = clampInertialScalarVel(offT[o3 + k], relVT, dur, MAX_INERTIAL_TRANS_VEL)
 
       const ds0 = srcS[o3 + k] - targetS[o3 + k]
       offS[o3 + k] = Number.isFinite(ds0) ? ds0 : 0
-      velS[o3 + k] = clampInertialScalarVel(offS[o3 + k], srcVelS[o3 + k], dur, MAX_INERTIAL_SCALE_VEL)
+      const relVS = srcVelS[o3 + k] - (targetVelS ? targetVelS[o3 + k] : 0)
+      velS[o3 + k] = clampInertialScalarVel(offS[o3 + k], relVS, dur, MAX_INERTIAL_SCALE_VEL)
     }
 
     quatLogDelta(srcR, targetR, o4, offR, o3)
     const angMag = Math.hypot(offR[o3], offR[o3 + 1], offR[o3 + 2])
     let vrx = srcVelR[o3], vry = srcVelR[o3 + 1], vrz = srcVelR[o3 + 2]
+    if (targetVelR) {
+      // For `q(t) = exp(r(t)) * q_tgt(t)`, spatial angular velocity at t=0 satisfies `w_out = w_r + R(exp(r0)) * w_tgt`.
+      const twx = targetVelR[o3], twy = targetVelR[o3 + 1], twz = targetVelR[o3 + 2]
+      if (angMag > 1e-6) {
+        const ax = offR[o3] / angMag, ay = offR[o3 + 1] / angMag, az = offR[o3 + 2] / angMag
+        const cosA = Math.cos(angMag), sinA = Math.sin(angMag)
+        const dotA = ax * twx + ay * twy + az * twz
+        const cx = ay * twz - az * twy, cy = az * twx - ax * twz, cz = ax * twy - ay * twx
+        const rwX = twx * cosA + cx * sinA + ax * dotA * (1 - cosA)
+        const rwY = twy * cosA + cy * sinA + ay * dotA * (1 - cosA)
+        const rwZ = twz * cosA + cz * sinA + az * dotA * (1 - cosA)
+        vrx -= rwX; vry -= rwY; vrz -= rwZ
+      } else {
+        vrx -= twx; vry -= twy; vrz -= twz
+      }
+    }
+    // Map spatial relative angular velocity `w_r` into exact `so(3)` coordinate rate `dr/dt = J_l^{-1}(offR) * w_r`
+    // (singularity-free across all `angMag in [0, pi]`).
+    if (angMag > 1e-4 && (vrx !== 0 || vry !== 0 || vrz !== 0)) {
+      const rx = offR[o3], ry = offR[o3 + 1], rz = offR[o3 + 2]
+      const half = 0.5 * angMag
+      const cotHalf = Math.cos(half) / Math.max(1e-6, Math.sin(half))
+      const c2 = (1 - half * cotHalf) / (angMag * angMag)
+      const c1x = ry * vrz - rz * vry
+      const c1y = rz * vrx - rx * vrz
+      const c1z = rx * vry - ry * vrx
+      const c2x = ry * c1z - rz * c1y
+      const c2y = rz * c1x - rx * c1z
+      const c2z = rx * c1y - ry * c1x
+      vrx = vrx - 0.5 * c1x + c2 * c2x
+      vry = vry - 0.5 * c1y + c2 * c2y
+      vrz = vrz - 0.5 * c1z + c2 * c2z
+    }
     const vMag = Math.hypot(vrx, vry, vrz)
     if (vMag > 1e-6 && Number.isFinite(vMag)) {
       if (angMag > 1e-5) {
@@ -1167,6 +1275,23 @@ export interface FootGroundFilterState {
   hasFootGround: boolean
 }
 
+function dampSingleFootOffset(
+  cur: number,
+  raw: number,
+  groundDelta: number,
+  lift: number,
+  kUp: number,
+  kDown: number,
+): number {
+  if (raw >= cur) {
+    const next = cur + (raw - cur) * kUp
+    const solidFloor = Math.min(raw, groundDelta - lift)
+    if (solidFloor > cur) return Math.max(next, solidFloor - CURB_PENETRATION_SLACK)
+    return next
+  }
+  return cur + (raw - cur) * kDown
+}
+
 /**
  * Updates smoothed per-foot & hip vertical ground offsets continuously across BOTH locomotion and stop/idle.
  * Never hard-snaps when `walking` drops to 0 (only initializes immediately on first frame, teleport, or explicit snap).
@@ -1209,18 +1334,8 @@ export function stepDampedFootOffsets(
   const curR = Math.max(-maxDrop, Math.min(maxDrop, state.footOffR - dpy))
   const curHip = Math.max(-maxDrop, Math.min(maxDrop, state.hipOff - dpy))
 
-  const dampFoot = (cur: number, raw: number, groundDelta: number, lift: number): number => {
-    if (raw >= cur) {
-      const next = cur + (raw - cur) * kUp
-      const solidFloor = Math.min(raw, groundDelta - lift)
-      if (solidFloor > cur) return Math.max(next, solidFloor - CURB_PENETRATION_SLACK)
-      return next
-    }
-    return cur + (raw - cur) * kDown
-  }
-
-  state.footOffL = dampFoot(curL, rawL, groundDeltaL, liftL)
-  state.footOffR = dampFoot(curR, rawR, groundDeltaR, liftR)
+  state.footOffL = dampSingleFootOffset(curL, rawL, groundDeltaL, liftL, kUp, kDown)
+  state.footOffR = dampSingleFootOffset(curR, rawR, groundDeltaR, liftR, kUp, kDown)
   state.hipOff = curHip + (rawHip - curHip) * kHip
   state.lastGroundY = py
   state.hasFootGround = true

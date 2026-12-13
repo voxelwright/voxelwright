@@ -13,6 +13,7 @@ import {
   RAGDOLL_OUT_SECONDS,
   WALK_REF_PACE,
   commitPoseInertializer,
+  computePoseVelocity,
   createPoseInertializer,
   evaluateAnimGraph,
   gaitFor,
@@ -186,7 +187,10 @@ export interface CharacterAnimInstance {
   upperPrevMaxTime: number
   upperBlendElapsed: number
   upperBlendDuration: number
+  upperRate: number
   lastSeconds: number
+  /** Timestamp of the last full skeletal evaluation (used for pose velocity so LOD hold frames never inflate `dt`). */
+  lastFullSeconds: number
   hasPrevPose: boolean
   // Pose snapshot (#1059): when a transition interrupts another (a clip change mid-blend, the ragdoll taking or letting
   // go of the body), the last shown pose and placement are frozen here and blended out of, so nothing jumps.
@@ -324,7 +328,9 @@ export function createAnimInstance(asset: CharacterAsset, variety: CrowdVariety 
     upperPrevMaxTime: Infinity,
     upperBlendElapsed: COMBAT_BLEND_SECONDS,
     upperBlendDuration: COMBAT_BLEND_SECONDS,
+    upperRate: 1,
     lastSeconds: -1,
+    lastFullSeconds: -1,
     hasPrevPose: false,
     outT: new Float32Array(nNodes * 3),
     outR: new Float32Array(nNodes * 4),
@@ -1728,11 +1734,15 @@ export function stepCharacterRootOnly(
   else inst.facing = wrapAngle(inst.facing + wrapAngle(targetYaw - inst.facing) * (1 - Math.exp(-dt * (isArmed ? TURN_RATE_ARMED : TURN_RATE))))
   inst.hasFacing = true
 
-  // Keep clip clock advancing smoothly so the next full LOD evaluation resumes in phase without drift.
+  // Keep clip clocks (base and upper) advancing smoothly so the next full LOD evaluation resumes in phase without drift.
   const activeClipObj = inst.activeClip >= 0 ? asset.clips[inst.activeClip] : undefined
   if (activeClipObj && inst.activeRate !== 0) {
     inst.activeTime = wrapTime(inst.activeTime + dt * inst.activeRate, activeClipObj.duration, inst.activeLoop, inst.activeMaxTime)
     if (isGaitClip(asset, inst.activeClip)) inst.loco.stridePhase = gaitPhase(asset, inst.activeClip, inst.activeTime)
+  }
+  const upperClipObj = inst.upperClip >= 0 ? asset.clips[inst.upperClip] : undefined
+  if (upperClipObj && inst.upperRate !== 0) {
+    inst.upperTime = wrapTime(inst.upperTime + dt * inst.upperRate, upperClipObj.duration, inst.upperLoop, inst.upperMaxTime)
   }
 
   writeCharacterModelMatrix(inst.model, p, anchor, asset.bounds, inst.variety.heightScale, inst.facing)
@@ -1740,7 +1750,6 @@ export function stepCharacterRootOnly(
   inst.outAnchor[0] = anchor[0]; inst.outAnchor[1] = anchor[1]; inst.outAnchor[2] = anchor[2]
   inst.prevAnchor[0] = anchor[0]; inst.prevAnchor[1] = anchor[1]; inst.prevAnchor[2] = anchor[2]
 
-  const upperClipObj = inst.upperClip >= 0 ? asset.clips[inst.upperClip] : undefined
   return {
     activeClipName: activeClipObj?.name ?? 'bind',
     activeClipIndex: inst.activeClip,
@@ -1980,11 +1989,19 @@ export function stepCharacterAnim(
   if (upperClipObj) {
     if (wantUpper === want) {
       inst.upperTime = inst.activeTime
+      inst.upperRate = inst.activeRate
     } else if (wantUpper?.drivenTime !== undefined && !override?.paused) {
       inst.upperTime = wrapTime(wantUpper.drivenTime, upperClipObj.duration, false, inst.upperMaxTime)
+      inst.upperRate = 0
     } else if (!override?.paused) {
-      inst.upperTime = wrapTime(inst.upperTime + dt * (wantUpper?.rate ?? 1), upperClipObj.duration, inst.upperLoop, inst.upperMaxTime)
+      const ur = wantUpper?.rate ?? 1
+      inst.upperTime = wrapTime(inst.upperTime + dt * ur, upperClipObj.duration, inst.upperLoop, inst.upperMaxTime)
+      inst.upperRate = ur
+    } else {
+      inst.upperRate = 0
     }
+  } else {
+    inst.upperRate = 0
   }
 
   let upperAlpha = 1
@@ -2087,7 +2104,52 @@ export function stepCharacterAnim(
     inst.modelBlendElapsed = inst.modelBlendDuration
   } else {
     if (inst.inertializer.pending) {
-      commitPoseInertializer(inst.inertializer, inst.localT, inst.localR, inst.localS)
+      // Sample the incoming target pose one 60 Hz step ahead on the commit frame so C1 inertialization
+      // subtracts incoming target linear & angular velocity (`srcVel - targetVel`) for moving targets (#1497).
+      let hasTargetVel = false
+      const eps = 1 / 60
+      if (activeClipObj && !ragOn && !override?.paused && inst.prevClip < 0 && want.drivenTime === undefined && inst.activeRate !== 0) {
+        const nextBaseT = wrapTime(inst.activeTime + eps * inst.activeRate, activeClipObj.duration, inst.activeLoop, inst.activeMaxTime)
+        const activeYawOff = override?.clip ? 0 : clipAimYawCorrection(asset, inst.activeClip, inst.aimYawCache)
+        evalClipTrs(asset, activeClipObj, nextBaseT, inst.blendT, inst.blendR, inst.blendS, inst.activePinHipsXZ, activeYawOff)
+        if (lodTier === 0) fitFreeArms(asset, inst.activeClip, inst.blendR)
+        if (!stance && spineNode >= 0 && upperClipObj && inst.upperRate !== 0) {
+          const nextUpperT = wrapTime(inst.upperTime + eps * inst.upperRate, upperClipObj.duration, inst.upperLoop, inst.upperMaxTime)
+          const upperYawOff = clipAimYawCorrection(asset, inst.upperClip, inst.aimYawCache)
+          evalClipTrs(asset, upperClipObj, nextUpperT, inst.upperPrevT, inst.upperPrevR, inst.upperPrevS, false, upperYawOff)
+          if (lodTier === 0) fitFreeArms(asset, inst.upperClip, inst.upperPrevR)
+          compensateSpineForHips(inst.blendR, inst.upperPrevR, hipsNode, spineNode)
+          for (let i = 0; i < nNodes; i++) {
+            if (!mask[i]) continue
+            const o3 = i * 3, o4 = i * 4
+            inst.blendT[o3] = inst.upperPrevT[o3]; inst.blendT[o3 + 1] = inst.upperPrevT[o3 + 1]; inst.blendT[o3 + 2] = inst.upperPrevT[o3 + 2]
+            inst.blendR[o4] = inst.upperPrevR[o4]; inst.blendR[o4 + 1] = inst.upperPrevR[o4 + 1]; inst.blendR[o4 + 2] = inst.upperPrevR[o4 + 2]; inst.blendR[o4 + 3] = inst.upperPrevR[o4 + 3]
+            inst.blendS[o3] = inst.upperPrevS[o3]; inst.blendS[o3 + 1] = inst.upperPrevS[o3 + 1]; inst.blendS[o3 + 2] = inst.upperPrevS[o3 + 2]
+          }
+        }
+        hasTargetVel = computePoseVelocity(
+          nNodes,
+          inst.localT,
+          inst.localR,
+          inst.localS,
+          inst.blendT,
+          inst.blendR,
+          inst.blendS,
+          eps,
+          inst.inertializer.targetVelT,
+          inst.inertializer.targetVelR,
+          inst.inertializer.targetVelS,
+        )
+      }
+      commitPoseInertializer(
+        inst.inertializer,
+        inst.localT,
+        inst.localR,
+        inst.localS,
+        hasTargetVel ? inst.inertializer.targetVelT : null,
+        hasTargetVel ? inst.inertializer.targetVelR : null,
+        hasTargetVel ? inst.inertializer.targetVelS : null,
+      )
     }
     if (inst.inertializer.active) {
       const u = stepPoseInertializer(inst.inertializer, dt, inst.localT, inst.localR, inst.localS)
@@ -2135,11 +2197,13 @@ export function stepCharacterAnim(
     }
     if (p.carEntry?.steps || p.struck?.steps || p.struck?.catchAt) plantFeet(inst, p, anchor)
   }
-  if (inst.hasOut && !snapImmediate && !teleported && dt > 1e-4) {
-    recordPoseVelocity(inst.inertializer, inst.outT, inst.outR, inst.outS, inst.localT, inst.localR, inst.localS, dt)
+  const poseDt = inst.lastFullSeconds >= 0 ? Math.max(0, Math.min(0.4, seconds - inst.lastFullSeconds)) : dt
+  if (inst.hasOut && !snapImmediate && !teleported && poseDt > 1e-4) {
+    recordPoseVelocity(inst.inertializer, inst.outT, inst.outR, inst.outS, inst.localT, inst.localR, inst.localS, poseDt)
   } else {
     inst.inertializer.hasVelocity = false
   }
+  inst.lastFullSeconds = seconds
   inst.outT.set(inst.localT); inst.outR.set(inst.localR); inst.outS.set(inst.localS)
   inst.outModel.set(inst.model)
   inst.outAnchor[0] = anchor[0]; inst.outAnchor[1] = anchor[1]; inst.outAnchor[2] = anchor[2]
