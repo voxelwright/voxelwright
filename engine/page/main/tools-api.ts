@@ -18,7 +18,7 @@ import type { ball as ballFn, Edit, fineRows as fineRowsFn, stream as streamFn }
 import { isEnvProbeSize, type EnvProbeSize } from '../env-probe.ts'
 import type { Far } from '../far.ts'
 import type { PacingFeature } from '../features/pacing.ts'
-import type { FrameCost } from '../gpu-frame-cost.ts'
+import type { FrameCost, GpuPassBreakdown } from '../gpu-frame-cost.ts'
 import type { restedRows as restedRowsFn, rowsOf as rowsOfFn, thing as thingFn } from '../fine.ts'
 import { useFineCore } from '../fine-core.ts'
 import type { Fog } from '../fog.ts'
@@ -149,6 +149,8 @@ export interface ToolsApiDeps {
   readonly setPaused: (on: boolean) => void
   readonly isMenuPaused: () => boolean
   readonly getGpuMs: () => number
+  readonly getTotalGpuMs: () => number
+  readonly getGpuPassMs: () => GpuPassBreakdown
   /** The frame's whole GPU cost (gpu-frame-cost.ts), where passes are stamped. */
   readonly getFrameCost: () => FrameCost | null
   readonly getDrawnFrames: () => number
@@ -470,7 +472,7 @@ export async function createToolsAndApi(deps: ToolsApiDeps): Promise<ToolsApiCon
     off, overlayPasses, spent, laps, pacing, engineGraphics,
     getScale, setScale, getFlags, setFlags, getHour, setHour, getFov, getDriveFov,
     getLampPhaseOverride, setLampPhaseOverride, applyHeroSurfaceMask, getPaused, setPaused, isMenuPaused,
-    getGpuMs, getFrameCost, getDrawnFrames, getDrawnAt, getWindowMs, getCpuMs, getFrameMs,
+    getGpuMs, getTotalGpuMs, getGpuPassMs, getFrameCost, getDrawnFrames, getDrawnAt, getWindowMs, getCpuMs, getFrameMs,
     getTaaEnabled, getTaaSharpness, getTaaPass, getTaaMs,
     getUpscaleMode, setUpscaleMode, setUpscaleSharpness, currentUpscalePreset, setUpscalePreset, resetTaa,
     getGtaoMs, getClusterLightsEnabled, setClusterLightsEnabled, ensureClusterLights, getLastClusterActive, getClusterLightsMs,
@@ -930,6 +932,8 @@ export async function createToolsAndApi(deps: ToolsApiDeps): Promise<ToolsApiCon
       get resting() { return getPaused() },
       set resting(on: boolean) { setPaused(on) },
       get gpuMs() { return getGpuMs() },
+      get totalGpuMs() { return getTotalGpuMs() },
+      get gpuPassMs() { return getGpuPassMs() },
       get windowMs() { return getWindowMs() },
       get cpuMs() { return getCpuMs() },
       off, overlayPasses, spent, laps,

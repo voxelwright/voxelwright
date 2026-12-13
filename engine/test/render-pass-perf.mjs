@@ -530,6 +530,252 @@ console.log('\n7. portal.ts TAA velocity MRT & frame-scene.ts wiring (#1181)')
   )
 }
 
+// ── 8. Per-pass GPU timestamp profiling, breakdown conservation & < 0.05 ms overhead (#1596) ────────────────────
+console.log('\n8. per-pass GPU timestamp profiling, fallback & overhead (#1596)')
+{
+  const {
+    GPU_PASS_KEYS,
+    classifyGpuPassLabel,
+    createFrameCost,
+    createGpuPassBreakdown,
+  } = await import('../page/gpu-frame-cost.ts')
+
+  const REQUIRED_PASS_KEYS = [
+    'marchVis', 'marchShade', 'gtao', 'froxelFog', 'volClouds',
+    'water', 'heroMesh', 'glow', 'taa', 'groundTrails',
+    'windField', 'brickSurface', 'optics', 'overlays',
+  ]
+  check(
+    REQUIRED_PASS_KEYS.every((k) => GPU_PASS_KEYS.includes(k)),
+    `GPU_PASS_KEYS covers all ${REQUIRED_PASS_KEYS.length} required per-pass buckets`,
+  )
+
+  // Verify label classification across all 14 required buckets + auxiliary buckets.
+  const labelCases = [
+    ['march-vis-coarse', 'marchVis'],
+    ['march-beam', 'marchVis'],
+    ['march-shade', 'marchShade'],
+    ['march-refl-trace', 'marchShade'],
+    ['gtao-horizon', 'gtao'],
+    ['froxel-inject', 'froxelFog'],
+    ['froxel-integrate', 'froxelFog'],
+    ['post-froxel-fog', 'froxelFog'],
+    ['vol-clouds-trace', 'volClouds'],
+    ['water-shade', 'water'],
+    ['shallow-water-step', 'water'],
+    ['hero-aux+1', 'heroMesh'],
+    ['husk-gpu-cull', 'heroMesh'],
+    ['gpu-indirect-cull', 'heroMesh'],
+    ['glow-bloom-spd', 'glow'],
+    ['glow-composite', 'glow'],
+    ['taa-resolve', 'taa'],
+    ['fsr-rcas', 'taa'],
+    ['ground-trails-stamps', 'groundTrails'],
+    ['wind-field-update', 'windField'],
+    ['brick-surface-stream-bake', 'brickSurface'],
+    ['combat-optics-composite', 'optics'],
+    ['driving-optics-composite', 'optics'],
+    ['atmosphere-heat-mirage', 'optics'],
+    ['overlay-tbdr', 'overlays'],
+    ['post-puffs+2', 'overlays'],
+    ['gi-trace', 'gi'],
+    ['restir-spatial-shade', 'restir'],
+    ['dynamic-shadows-pass-c0', 'dynShadows'],
+    ['lights-cluster-cull', 'clusterLights'],
+    ['sky-view', 'skyLut'],
+    ['march-sun-compute-pass', 'sun'],
+    ['unmapped-custom-tool', 'other'],
+  ]
+  const badLabels = labelCases.filter(([lbl, expected]) => GPU_PASS_KEYS[classifyGpuPassLabel(lbl)] !== expected)
+  check(
+    badLabels.length === 0,
+    `classifyGpuPassLabel maps all ${labelCases.length} pass labels accurately${badLabels.length ? ` (mismatches: ${JSON.stringify(badLabels)})` : ''}`,
+  )
+
+  // Graceful fallback when timestamp-query is unavailable: zeroed, finite, non-negative, totalGpuMs >= marchMs.
+  const fallback = createGpuPassBreakdown(false, 'none')
+  const fallbackValid = fallback.supported === false
+    && fallback.mode === 'none'
+    && fallback.totalGpuMs === 0
+    && fallback.marchMs === 0
+    && fallback.totalGpuMs >= fallback.marchMs
+    && GPU_PASS_KEYS.every((k) => Number.isFinite(fallback[k]) && fallback[k] === 0)
+  check(fallbackValid, 'unsupported timestamp-query fallback reports finite zero timings with totalGpuMs >= marchMs')
+
+  // Full synthetic frame exercising all 14 required buckets through createFrameCost + mock GPUCommandEncoder.
+  const prevEnc = globalThis.GPUCommandEncoder
+  const prevMapMode = globalThis.GPUMapMode
+  globalThis.GPUMapMode = { READ: 1 }
+  const stampedBySet = new Map()
+  let destroyedCount = 0
+  class MockEncoder {
+    beginRenderPass(desc) { return { label: desc?.label ?? '', ts: desc?.timestampWrites ? { ...desc.timestampWrites } : null } }
+    beginComputePass(desc) { return { label: desc?.label ?? '', ts: desc?.timestampWrites ? { ...desc.timestampWrites } : null } }
+    resolveQuerySet(set, _first, _count, resolved) { resolved.from = set }
+    copyBufferToBuffer(src, _so, dst) { dst.from = src.from }
+  }
+  globalThis.GPUCommandEncoder = MockEncoder
+  try {
+    const stamps = new Map()
+    const origCreateEncoder = () => new MockEncoder()
+    const tsDevice = {
+      lost: new Promise(() => {}),
+      createQuerySet: (d) => ({ ...d, destroy() { destroyedCount++ } }),
+      createBuffer: (d) => ({
+        ...d,
+        mapAsync: () => Promise.resolve(),
+        getMappedRange() {
+          const out = new BigUint64Array(d.size / 8)
+          out.set((stamps.get(this.from) ?? []).slice(0, out.length))
+          return out.buffer
+        },
+        unmap() {},
+        destroy() { destroyedCount++ },
+      }),
+      createCommandEncoder: origCreateEncoder,
+    }
+    const cost = createFrameCost({
+      device: tsDevice,
+      isLost: () => false,
+      faults: [],
+      onCost: () => {},
+      onOff: () => {},
+    })
+    const framePasses = [
+      ['march-vis-coarse', 'compute', 1.40],
+      ['march-vis-edges', 'compute', 0.35],
+      ['gtao-horizon', 'compute', 0.45],
+      ['gi-trace', 'compute', 0.65],
+      ['restir-spatial-shade', 'compute', 0.30],
+      ['march-shade', 'render', 1.85],
+      ['froxel-inject', 'compute', 0.40],
+      ['froxel-integrate', 'compute', 0.25],
+      ['vol-clouds-trace', 'compute', 0.55],
+      ['water-depth-prepass', 'render', 0.15],
+      ['water-shade', 'render', 0.35],
+      ['husk-gpu-cull', 'compute', 0.12],
+      ['hero-aux+1', 'render', 0.48],
+      ['overlay-tbdr', 'render', 1.15],
+      ['ground-trails-stamps', 'render', 0.18],
+      ['wind-field-update', 'compute', 0.14],
+      ['brick-surface-stream-bake', 'compute', 0.22],
+      ['driving-optics-composite', 'compute', 0.28],
+      ['taa-resolve', 'compute', 0.72],
+      ['glow-bloom-spd', 'compute', 0.31],
+      ['glow-composite', 'render', 0.54],
+    ]
+    const ns = (msVal) => BigInt(Math.round(msVal * 1e6))
+    let cursor = 1_000_000_000n
+    const words = []
+    check(cost.begin(false) === true, 'createFrameCost.begin(false) opens timestamp window')
+    const enc = tsDevice.createCommandEncoder()
+    let activeSet = null
+    for (const [label, kind, durMs] of framePasses) {
+      const desc = { label }
+      const p = kind === 'compute' ? enc.beginComputePass(desc) : enc.beginRenderPass(desc)
+      if (!activeSet && p.ts) activeSet = p.ts.querySet
+      words.push(cursor, cursor + ns(durMs))
+      cursor += ns(durMs + 0.02)
+    }
+    stamps.set(activeSet, words)
+    cost.resolve(enc, 1.0)
+    cost.submitted()
+    await new Promise((r) => setTimeout(r, 10))
+
+    const bd = cost.passBreakdown()
+    const allFiniteNonNeg = Number.isFinite(bd.totalGpuMs) && bd.totalGpuMs > 0
+      && Number.isFinite(bd.marchMs) && bd.marchMs > 0
+      && GPU_PASS_KEYS.every((k) => Number.isFinite(bd[k]) && bd[k] >= 0)
+    check(allFiniteNonNeg, `all per-pass timings are finite and non-negative (totalGpuMs=${bd.totalGpuMs}, marchMs=${bd.marchMs})`)
+    check(
+      REQUIRED_PASS_KEYS.every((k) => bd[k] > 0),
+      `every active required pass reports > 0 ms (${REQUIRED_PASS_KEYS.map((k) => `${k}=${bd[k]}`).join(', ')})`,
+    )
+    const bucketSum = GPU_PASS_KEYS.reduce((acc, k) => acc + bd[k], 0)
+    check(
+      bd.totalGpuMs >= bd.marchMs && Math.abs(bucketSum - bd.totalGpuMs) < 0.02,
+      `totalGpuMs (${bd.totalGpuMs}) >= marchMs (${bd.marchMs}) and matches bucket sum (${bucketSum.toFixed(3)})`,
+    )
+    check(
+      Math.abs(bd.marchVis - 1.75) < 0.01
+      && Math.abs(bd.marchShade - 1.85) < 0.01
+      && Math.abs(bd.froxelFog - 0.65) < 0.01
+      && Math.abs(bd.water - 0.50) < 0.01
+      && Math.abs(bd.heroMesh - 0.60) < 0.01
+      && Math.abs(bd.glow - 0.85) < 0.01
+      && Math.abs(bd.optics - 0.28) < 0.01,
+      `multi-pass buckets sum accurately (marchVis=${bd.marchVis}, froxelFog=${bd.froxelFog}, water=${bd.water}, heroMesh=${bd.heroMesh}, glow=${bd.glow})`,
+    )
+
+    // Verify < 0.05 ms per-frame CPU overhead when enabled (50 passes/frame, warmed up).
+    const benchDescs = Array.from({ length: 50 }, (_, i) => ({ label: framePasses[i % framePasses.length][0] }))
+    const WARM = 400
+    const RUNS = 3000
+    for (let f = 0; f < WARM; f++) {
+      cost.begin(false)
+      const e = tsDevice.createCommandEncoder()
+      for (let i = 0; i < benchDescs.length; i++) e.beginRenderPass(benchDescs[i])
+      cost.resolve(e, 1.0)
+    }
+    const plainEnc = origCreateEncoder()
+    const tPlain0 = performance.now()
+    for (let f = 0; f < RUNS; f++) {
+      for (let i = 0; i < benchDescs.length; i++) plainEnc.beginRenderPass(benchDescs[i])
+    }
+    const plainFrameMs = (performance.now() - tPlain0) / RUNS
+    const tStamp0 = performance.now()
+    for (let f = 0; f < RUNS; f++) {
+      cost.begin(false)
+      const e = tsDevice.createCommandEncoder()
+      for (let i = 0; i < benchDescs.length; i++) e.beginRenderPass(benchDescs[i])
+      cost.resolve(e, 1.0)
+    }
+    const stampedFrameMs = (performance.now() - tStamp0) / RUNS
+    const overheadMs = Math.max(0, stampedFrameMs - plainFrameMs)
+    check(
+      overheadMs < 0.05,
+      `per-frame timestamp wrapper overhead is ${overheadMs.toFixed(4)} ms (< 0.05 ms budget for 50 passes)`,
+    )
+
+    cost.destroy()
+    check(
+      tsDevice.createCommandEncoder === origCreateEncoder && destroyedCount === 12,
+      `destroy() restores createCommandEncoder and frees all 12 ring GPU objects (destroyed=${destroyedCount})`,
+    )
+    stampedBySet.clear()
+  } finally {
+    if (prevEnc === undefined) delete globalThis.GPUCommandEncoder
+    else globalThis.GPUCommandEncoder = prevEnc
+    if (prevMapMode === undefined) delete globalThis.GPUMapMode
+    else globalThis.GPUMapMode = prevMapMode
+  }
+
+  // Verify zero-overhead unsupported gating & full telemetry/MCP/frame-ledger wiring.
+  const loopSrc = readFileSync(new URL('../page/main/frame-loop.ts', import.meta.url), 'utf8')
+  const toolsSrc = readFileSync(new URL('../page/main/tools-api.ts', import.meta.url), 'utf8')
+  const telSrc = readFileSync(new URL('../page/main/telemetry.ts', import.meta.url), 'utf8')
+  const recSrc = readFileSync(new URL('../page/recorder.ts', import.meta.url), 'utf8')
+  const bridgeSrc = readFileSync(new URL('../page/studio/agent-bridge.ts', import.meta.url), 'utf8')
+  const fbSrc = readFileSync(new URL('../../services/deploy/feedback-store.mjs', import.meta.url), 'utf8')
+  const ledgerSrc = readFileSync(new URL('../../scripts/frame-ledger.mjs', import.meta.url), 'utf8')
+  check(
+    /const clock: FrameTimestampClock \| null = gpu\.canTime[\s\S]*?:\s*null/.test(loopSrc)
+    && /get totalGpuMs\(\)/.test(loopSrc)
+    && /get gpuPassMs\(\)/.test(loopSrc)
+    && /get totalGpuMs\(\)/.test(toolsSrc)
+    && /get gpuPassMs\(\)/.test(toolsSrc),
+    'frame-loop.ts gates clock/frameCost on gpu.canTime (zero overhead when unsupported) and exposes totalGpuMs + gpuPassMs on engine',
+  )
+  check(
+    /gpuPassMs:\s*\(\)\s*=>\s*deps\.getGpuPassMs/.test(telSrc)
+    && /gpuPassMs\?:\s*GpuPassBreakdown/.test(recSrc)
+    && /rawMeta\.gpuPassMs/.test(fbSrc)
+    && /gpuPassMs,\s*\n\s*cpuMs:/.test(bridgeSrc)
+    && /Per-pass GPU breakdown/.test(ledgerSrc),
+    'per-pass GPU timings are wired end-to-end across telemetry, recorder, feedback context_json, game_perf MCP, and frame-ledger.mjs',
+  )
+}
+
 if (failures.length) {
   console.log(`\nrender-pass-perf: ${failures.length} failed`)
   process.exit(1)

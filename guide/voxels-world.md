@@ -7,7 +7,7 @@ Voxelwright is organized as a strict **3-layer monorepo** with one-way dependenc
 
 | Layer | Folders | Responsibility | Allowed imports |
 | --- | --- | --- | --- |
-| **Layer 1: Engine** | `engine/{core,render,runtime,studio,build,shader}/` | Reusable 10 cm voxel engine, WebGPU renderer, `createEngine`/`PlaceManifest` runtime, Studio bridge, standalone bundler, and shader compiler. | `engine/` only (never `kits/` or `games/`) |
+| **Layer 1: Engine** | `engine/{core,render,runtime,studio,build,shader}/` | Reusable 10 cm voxel engine, WebGPU renderer (including declarative `RenderGraph` and per-pass GPU timestamp profiling via `createFrameCost` / `classifyGpuPassLabel` / `GPU_PASS_KEYS`, #1596), `createEngine`/`PlaceManifest` runtime, Studio bridge, standalone bundler, and shader compiler. | `engine/` only (never `kits/` or `games/`) |
 | **Layer 2: Kits** | `kits/{vehicles,characters,combat,open-world,weather,geo-bake}/` | Opt-in reusable gameplay and baking kits wired through `engine.use(...)`. | `engine/` and sibling `kits/` (never `games/`) |
 | **Layer 3: Games** | `games/voxels-world/`, `games/sandbox/` | Concrete games built on the engine and kits. | `engine/`, `kits/`, and own game modules (`games/voxels-world/src/` never imports `places/*`) |
 | **Services** | `services/{master,deploy,site}/` | Lobby master server (Rust), Cloudflare Workers deploy pipeline, and the personal site/blog generator. | Service and engine assets |

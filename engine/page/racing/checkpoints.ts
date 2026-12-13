@@ -447,7 +447,7 @@ export async function checkpointBeacons(device: GPUDevice, format: GPUTextureFor
     draw(encoder, to, view, looks, flares, ground, timeS, sharedPass) {
       if (!self.prepare(to, view, looks, flares, ground, timeS)) return
       if (sharedPass) { self.record(sharedPass); return }
-      const pass = encoder.beginRenderPass({ colorAttachments: [{ view: to.color, loadOp: 'load', storeOp: 'store' }], depthStencilAttachment: { view: to.depth, depthLoadOp: 'load', depthStoreOp: 'store' } })
+      const pass = encoder.beginRenderPass({ label: 'racing-checkpoints', colorAttachments: [{ view: to.color, loadOp: 'load', storeOp: 'store' }], depthStencilAttachment: { view: to.depth, depthLoadOp: 'load', depthStoreOp: 'store' } })
       pass.setViewport(0, 0, to.size[0], to.size[1], 0, 1)
       pass.setScissorRect(0, 0, to.size[0], to.size[1])
       self.record(pass)

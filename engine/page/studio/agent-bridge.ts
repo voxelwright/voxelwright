@@ -524,6 +524,7 @@ export function createAgentBridge(opts: {
       perf: {
         frameMs: Number((engine.frameMs ?? 0).toFixed(2)),
         gpuMs: Number((engine.gpuMs ?? 0).toFixed(2)),
+        totalGpuMs: Number((engine.totalGpuMs ?? engine.gpuPassMs?.totalGpuMs ?? engine.gpuMs ?? 0).toFixed(2)),
         cpuMs: Number((engine.cpuMs ?? 0).toFixed(2)),
         fps: engine.frameMs > 0 ? Math.round(1000 / engine.frameMs) : 0,
       },
@@ -818,9 +819,15 @@ export function createAgentBridge(opts: {
 
       case 'perf': {
         const shaders = (engine as unknown as { shaders?: unknown }).shaders ?? null
+        const gpuPassMs = engine.gpuPassMs ?? null
+        const totalGpuMs = Number((engine.totalGpuMs ?? gpuPassMs?.totalGpuMs ?? engine.gpuMs ?? 0).toFixed(2))
+        const marchMs = Number((gpuPassMs?.marchMs ?? engine.gpuMs ?? 0).toFixed(2))
         const base = {
           frameMs: Number((engine.frameMs ?? 0).toFixed(2)),
           gpuMs: Number((engine.gpuMs ?? 0).toFixed(2)),
+          totalGpuMs,
+          marchMs,
+          gpuPassMs,
           cpuMs: Number((engine.cpuMs ?? 0).toFixed(2)),
           scale: engine.scale,
           flags: engine.flags,

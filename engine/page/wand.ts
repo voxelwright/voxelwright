@@ -519,7 +519,7 @@ export async function wand(device: GPUDevice, format: GPUTextureFormat, march: M
       device.queue.writeBuffer(uniforms, 0, block)
       const panes = march.panes(to.allocSize ?? to.size)
       if (!bound || bound.depth !== to.depth || bound.mask !== mask || bound.panes !== panes) bound = { depth: to.depth, mask, panes, group: device.createBindGroup({ layout: pipeline.getBindGroupLayout(0), entries: [{ binding: 0, resource: { buffer: uniforms } }, { binding: 1, resource: to.depth }, { binding: 2, resource: mask.createView() }, { binding: 3, resource: panes }] }) }
-      const pass = encoder.beginRenderPass({ colorAttachments: [{ view: to.color, loadOp: 'load', storeOp: 'store' }] })
+      const pass = encoder.beginRenderPass({ label: 'wand', colorAttachments: [{ view: to.color, loadOp: 'load', storeOp: 'store' }] })
       pass.setViewport(0, 0, to.size[0], to.size[1], 0, 1)
       pass.setScissorRect(0, 0, to.size[0], to.size[1])
       pass.setPipeline(pipeline)

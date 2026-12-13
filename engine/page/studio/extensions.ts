@@ -299,7 +299,7 @@ function makeRenderLabExtension(): StudioExtension {
             mkRange('FOV', 35, 105, 1, e.fov ?? 65, (v) => { e.fov = v }),
           )
 
-          const perfOut = el('pre', 'st-mono', `frame=${e.frameMs.toFixed(1)} ms · gpu=${e.gpuMs.toFixed(1)} ms · cpu=${e.cpuMs.toFixed(1)} ms`)
+          const perfOut = el('pre', 'st-mono', `frame=${e.frameMs.toFixed(1)} ms · totalGpu=${(e.totalGpuMs ?? e.gpuMs).toFixed(1)} ms · march=${e.gpuMs.toFixed(1)} ms · cpu=${e.cpuMs.toFixed(1)} ms`)
           const actRow = el('div', 'st-row')
           const benchBtn = el('button', 'st-btn primary', 'Run GPU Passes Benchmark')
           const heatShotBtn = el('button', 'st-btn', 'Send Heat + Perf to T3')
@@ -312,6 +312,8 @@ function makeRenderLabExtension(): StudioExtension {
               perfOut.textContent = JSON.stringify({
                 frameMs: Number(e.frameMs.toFixed(2)),
                 gpuMs: Number(e.gpuMs.toFixed(2)),
+                totalGpuMs: Number((e.totalGpuMs ?? e.gpuPassMs?.totalGpuMs ?? e.gpuMs).toFixed(2)),
+                gpuPassMs: e.gpuPassMs ?? null,
                 cpuMs: Number(e.cpuMs.toFixed(2)),
                 pacedMs,
                 passes,
@@ -332,7 +334,7 @@ function makeRenderLabExtension(): StudioExtension {
               title: `GPU Pass Optimization @ ${bookmark.where || bookmark.at.join(',')}`,
               text: `Analyze the raymarch step heatmap and frame timings at ${bookmark.reproUrl}. Find the hottest shader pass or marching region and optimize it while keeping visual parity.`,
               contextRecords: [
-                { kind: 'game-perf', label: `Perf ${e.frameMs.toFixed(1)} ms`, payload: { frameMs: e.frameMs, gpuMs: e.gpuMs, cpuMs: e.cpuMs, scale: e.scale, flags: e.flags, worldStats: e.world?.stats ?? null } },
+                { kind: 'game-perf', label: `Perf ${e.frameMs.toFixed(1)} ms`, payload: { frameMs: e.frameMs, gpuMs: e.gpuMs, totalGpuMs: e.totalGpuMs ?? e.gpuMs, gpuPassMs: e.gpuPassMs ?? null, cpuMs: e.cpuMs, scale: e.scale, flags: e.flags, worldStats: e.world?.stats ?? null } },
               ],
               files: [
                 { name: 'scene-color.png', mimeType: 'image/png', dataBase64: color.dataUrl, label: 'Scene Color', type: 'image' },
@@ -358,6 +360,8 @@ function makeRenderLabExtension(): StudioExtension {
           return {
             frameMs: Number((e.frameMs ?? 0).toFixed(2)),
             gpuMs: Number((e.gpuMs ?? 0).toFixed(2)),
+            totalGpuMs: Number((e.totalGpuMs ?? e.gpuPassMs?.totalGpuMs ?? e.gpuMs ?? 0).toFixed(2)),
+            gpuPassMs: e.gpuPassMs ?? null,
             cpuMs: Number((e.cpuMs ?? 0).toFixed(2)),
             scale: e.scale,
             fov: e.fov,
@@ -384,7 +388,7 @@ function makeRenderLabExtension(): StudioExtension {
           const e = ctx.engine
           const pacedMs = typeof e.paced === 'function' ? await e.paced(e.flags) : null
           const passes = typeof e.passes === 'function' ? await e.passes(e.flags, n) : null
-          return { frameMs: e.frameMs, gpuMs: e.gpuMs, cpuMs: e.cpuMs, scale: e.scale, flags: e.flags, pacedMs, passes }
+          return { frameMs: e.frameMs, gpuMs: e.gpuMs, totalGpuMs: e.totalGpuMs ?? e.gpuMs, gpuPassMs: e.gpuPassMs ?? null, cpuMs: e.cpuMs, scale: e.scale, flags: e.flags, pacedMs, passes }
         },
       },
     ],

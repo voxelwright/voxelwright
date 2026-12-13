@@ -224,7 +224,7 @@ ${SHADER_PROBE_FIND_WGSL}
     draw(encoder, to, view, shades, ground, light, sun, sharedPass) {
       if (!self.prepare(to, view, shades, ground, light, sun)) return
       if (sharedPass) { self.record(sharedPass); return }
-      const pass = encoder.beginRenderPass({ colorAttachments: [{ view: to.color, loadOp: 'load', storeOp: 'store' }], depthStencilAttachment: { view: to.depth, depthLoadOp: 'load', depthStoreOp: 'store' } })
+      const pass = encoder.beginRenderPass({ label: 'under', colorAttachments: [{ view: to.color, loadOp: 'load', storeOp: 'store' }], depthStencilAttachment: { view: to.depth, depthLoadOp: 'load', depthStoreOp: 'store' } })
       pass.setViewport(0, 0, to.size[0], to.size[1], 0, 1)
       pass.setScissorRect(0, 0, to.size[0], to.size[1])
       self.record(pass)

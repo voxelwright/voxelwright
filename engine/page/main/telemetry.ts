@@ -10,6 +10,7 @@ import type { FeedbackUi } from '../feedback.ts'
 import { fineCoreStatus } from '../fine-core.ts'
 import type { First } from '../first.ts'
 import type { Fog } from '../fog.ts'
+import type { GpuPassBreakdown } from '../gpu-frame-cost.ts'
 import type { Hud } from '../hud.ts'
 import type { Input } from '../input.ts'
 import type { car as carFn, fineCar as fineCarFn, Living, Thing } from '../living.ts'
@@ -59,6 +60,7 @@ export interface TelemetryLosses {
 export interface TelemetryFrameState {
   frameMs: number
   gpuMs: number
+  totalGpuMs?: number
   cpuMs: number
   workCpuMs: number
   presentWaitMs: number
@@ -129,6 +131,7 @@ export interface TelemetryDeps {
   getActiveTier: () => QualityTier
   getLosses: () => TelemetryLosses
   getFrameState: () => TelemetryFrameState
+  getGpuPassMs?: () => GpuPassBreakdown
   getMoverState: () => TelemetryMoverState
   ensureBodyCount: (min: number) => void
   onTelemetryReady?: (recorder: Recorder, feedback: FeedbackUi) => void
@@ -198,6 +201,7 @@ export function createTelemetrySystem(deps: TelemetryDeps): TelemetrySystem {
         return {
           frameMs: p.frameMs,
           gpuMs: p.gpuMs,
+          ...(p.totalGpuMs !== undefined ? { totalGpuMs: p.totalGpuMs } : {}),
           cpuMs: p.cpuMs,
           targetFps: typeof rate === 'number' && rate > 0 ? rate : undefined,
           workCpuMs: p.workCpuMs,
@@ -222,6 +226,7 @@ export function createTelemetrySystem(deps: TelemetryDeps): TelemetrySystem {
       }),
       governor: () => enginePacing()?.governor ?? null,
       resolution: () => enginePacing()?.graphics?.resolution ?? null,
+      gpuPassMs: () => deps.getGpuPassMs?.() ?? null,
       clock: () => folkClock.now(),
       groundAt: (x, z) => core.ground_at(x, z),
       tunnelY: (x, z) => core.bay_tunnel_y?.(Math.round(x), Math.round(z)) ?? -1_000_000_000,

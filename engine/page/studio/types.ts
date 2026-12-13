@@ -1,5 +1,6 @@
 // Shared TypeScript interfaces for Voxelwright's native in-game T3 Studio & Game-Use IDE (#98).
 // Uses strictly erasable syntax (Node stripTypeScriptTypes + tsconfig erasableSyntaxOnly).
+import type { GpuPassBreakdown } from '../gpu-frame-cost.ts'
 import type { Hud } from '../hud.ts'
 import type { Input } from '../input.ts'
 import type { PieceDebugView } from '../pieces.ts'
@@ -158,6 +159,8 @@ export interface StudioEngineHandle {
   settling: boolean
   frameMs: number
   gpuMs: number
+  totalGpuMs?: number
+  gpuPassMs?: GpuPassBreakdown
   cpuMs: number
   bodies: number
   dropping: number
