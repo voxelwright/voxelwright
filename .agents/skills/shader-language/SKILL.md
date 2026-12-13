@@ -57,8 +57,13 @@ Version 1, 2026-12-13 (#1527, vision #1525). Zero-dependency strict TypeScript c
 - Only fragment layers can sample. Use `sample(map, uv)` before a varying guard and `sample_level(map, uv, level)` inside. Check short-circuit operands as well as nested guards. The WGSL `select` behind conditional expressions evaluates both arms.
 - Run `node engine/test/shader-fragment.mjs` for the 2 × 2 clamp, filter, mip and mask comparisons. Its analytic reference interpolates decoded texels without a sampler. The double-decode control must fail. Compare whole-pass timestamps separately from pipeline compilation.
 
+## Studio proposals (#1539)
+
+- Use `bridge.shaders.request` with the selected session control and a checked template or an exact document revision and target. See [the host example](../../../guide/shader-language.md#ask-a-studio-agent-for-a-shader). Only the host can approve and save. The connected agent gets `game_shader_inspect` and `game_shader_propose`. Send raw source or a replacement, and repair once only if offered.
+- Run `npm --prefix engine run check -- --only shader-studio` for captured Astra answers and failure controls. Report live trials separately from replay. Keep the first answer and distinguish source guards from measured pixel drift.
+
 ## Known limits & refresh triggers
 
-- **Still outside the fixture:** general-purpose stage IO, live renderer integration (`engine/page/*` untouched), Studio graph UI, natural-language edit driver, and model accuracy benchmarks.
+- **Still outside the fixture:** general-purpose stage IO, live renderer integration (`engine/page/*` untouched), Studio graph UI and comparative model accuracy measurements.
 - **Unverified hardware:** Apple Silicon / WebKit Metal and mobile GPUs have not yet been benchmarked on `shader-gpu-parity.mjs` (single-exit codegen and reserved-word protection follow `raw-webgpu` rules, but Safari Metal compile times remain unmeasured).
 - **Refresh when:** adding texture/sampler types, fragment stage emission, live renderer integration, or measuring new hardware or model edit benchmarks.

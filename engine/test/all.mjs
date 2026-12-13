@@ -111,6 +111,7 @@ let checks = [
   ['realm-looks-ui', 'node', ['--test', 'test/realm-looks-ui.mjs'], false, here, { noCore: true }],
   ['wgsl-dawn-check', 'node', ['test/wgsl-dawn-check.mjs'], true],
   ['shader-compiler', 'node', ['--test', 'test/shader-compiler.mjs'], false, here, { noCore: true }],
+  ['shader-studio', 'node', ['--test', 'test/shader-studio.mjs'], false, here, { noCore: true }],
   ['shader-material', 'node', ['--test', 'test/shader-material.mjs'], false, here, { noCore: true }],
   ['shader-authoring', 'node', ['--test', 'test/shader-authoring.mjs'], false, here, { noCore: true }],
   ['shader-gpu-parity', 'node', ['test/shader-gpu-parity.mjs'], true, here, { noCore: true }],
