@@ -1,0 +1,10 @@
+{
+  "shader": "blur.vxshader",
+  "format": "rgba8unorm",
+  "input": "scene",
+  "output": "soft",
+  "kernels": [
+    { "name": "vertical", "axis": "y", "read": "rows", "write": "soft" },
+    { "name": "horizontal", "axis": "x", "read": "scene", "write": "rows" }
+  ]
+}

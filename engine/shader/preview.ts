@@ -30,7 +30,7 @@ export function diagnostic(span: Span, message: string): Diagnostic {
 }
 
 // Never hold a device-wide error scope across a yield to the renderer.
-async function checked<T>(device: GPUDevice, create: () => T): Promise<T> {
+export async function checked<T>(device: GPUDevice, create: () => T): Promise<T> {
   device.pushErrorScope('out-of-memory')
   device.pushErrorScope('internal')
   device.pushErrorScope('validation')
@@ -103,6 +103,25 @@ function validateResources(device: GPUDevice, ir: ShaderIr, edit: PreviewEdit, s
   }
 }
 
+// Each preview owns one device and a fixed adapter. Share in-flight builds,
+// bound retained revisions and allow retry after a failed compilation.
+export function previewPipelineCache<T>() {
+  const cache = new Map<string, Promise<T>>()
+  return {
+    get(key: string, build: () => Promise<T>) {
+      let pipeline = cache.get(key)
+      if (!pipeline) {
+        pipeline = build()
+        cache.set(key, pipeline)
+        if (cache.size > 6) cache.delete(cache.keys().next().value!)
+        pipeline.catch(() => { if (cache.get(key) === pipeline) cache.delete(key) })
+      }
+      return pipeline
+    },
+    clear() { cache.clear() },
+  }
+}
+
 export function createPreview<T>(device: GPUDevice, adapter: PreviewAdapter<T>) {
   type Resources = Awaited<ReturnType<typeof bindings>>
   let live: { program: Program; key: string; resources: Resources; pipelines: T; edit: PreviewEdit; assets: PreviewEdit['assets'] } | undefined
@@ -117,7 +136,7 @@ export function createPreview<T>(device: GPUDevice, adapter: PreviewAdapter<T>) 
   let closed = false
   // The adapter fixes vertex layouts, attachment formats and all pass states
   // for this device. Only emitted code and binding layouts vary between edits.
-  const cache = new Map<string, Promise<T>>()
+  const cache = previewPipelineCache<T>()
 
   async function build(program: Program, layouts: GPUBindGroupLayout[]) {
     const { ir } = program
@@ -176,14 +195,7 @@ export function createPreview<T>(device: GPUDevice, adapter: PreviewAdapter<T>) 
         building = new AbortController()
         const pending = await bindings(device, first, ir, snapshot, bytes, building.signal)
         if (ticket !== generation) return { status: 'cancelled' }
-        let pipeline = cache.get(key)
-        if (!pipeline) {
-          pipeline = build(program, pending.layouts)
-          cache.set(key, pipeline)
-          if (cache.size > 6) cache.delete(cache.keys().next().value!)
-          pipeline.catch(() => { if (cache.get(key) === pipeline) cache.delete(key) })
-        }
-        const pipelines = await pipeline
+        const pipelines = await cache.get(key, () => build(program, pending.layouts))
         if (ticket !== generation) return { status: 'cancelled' }
         const old = live
         live = { program, key, edit: snapshot, assets, resources: pending, pipelines }
