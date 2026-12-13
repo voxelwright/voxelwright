@@ -15,7 +15,8 @@ Canonical product spec and launch bar for **Public Release 1** (single-player Sa
 - **Target hardware:** MacBook (Apple Silicon), ROG Ally, iPhone, and integrated iGPU desktop (e.g. Intel UHD 770).
 - **Framerate & smoothness:**
   - Playable without major bugs, crashes, or severe performance issues.
-  - Stable framerate on MacBook, ROG Ally, and iPhone; **stable 30 fps floor on Minimal settings on integrated iGPU**, even if visual features are toned back significantly.
+  - **Sustained locked 60 fps pacing** (high p50 AND high p95, zero chronic sub-60 fps stretches — a ~51 fps average with p95 at 14 fps is NOT acceptable on flagship hardware) on MacBook, ROG Ally, and flagship iPhone; **stable 30 fps floor on Minimal settings on integrated iGPU**, even if visual features are toned back significantly.
+  - **Phone GPU tier decoupled from memory budget (#1573):** Never bundle or hard-cap flagship phones into `min` quality tier solely because of form factor. Keep the iOS/iPadOS 2048 MB `WebContent` jetsam memory ceiling (`memoryTier: 'constrained'` / `budgetTier: 'phone'`) independent of GPU shading tier, and let the live boot GPU probe + analytical cost model select the highest tier a phone GPU can hold smoothly at locked 60 fps.
   - **Zero gameplay stutter:** must pass `node engine/test/play-gate.mjs` on target hardware/profiles with settings a player actually gets.
 - **Cold & warm loading:**
   - Loading (cold and warm) is stable and preloads all required world chunks, cars, people, and shaders **before** dismissing the loader.
@@ -261,6 +262,10 @@ Keep these **out** of Milestone `Public Release 1`:
 ---
 
 ## Decision Log
+
+- **2026-12-13 (Owner, #1573) — Stop bundling flagship phones into `min` tier; sustained locked 60 fps pacing bar:**
+  - **Decouple mobile memory ceiling from GPU graphics tier:** Modern flagship phones (e.g. iPhone 17 Pro Max) have stronger GPUs than an M1 Pro. Do NOT force or cap phones onto `min` quality tier solely by form factor or `isAppleMobileWebKit`. Keep the 2048 MB iOS/iPadOS WebKit `WebContent` jetsam memory caps (`memoryTier: 'constrained'`, `budgetTier: 'phone'`, auto-detect ceiling `'med'` so 3D GI/ReSTIR clipmaps stay jetsam-safe) strictly separate from GPU shading tier, and run the live boot GPU micro-probe on iOS/iPadOS WebKit so auto-detect picks the tier the phone's GPU can hold smoothly.
+  - **Sustained locked 60 fps bar (high p50 AND high p95):** Do NOT treat a ~51 fps average with p95 at 14 fps and chronic `low_frame_rate` stretches as acceptable — sustained sub-60 fps / poor p95 pacing is worse than an isolated hitch on flagship hardware. Verify and gate WebKit/phone performance against locked 60 fps pacing (high p50 and p95, zero multi-second Metal compile stalls).
 
 - **2026-12-13 (Owner, #1569) — Visual realism, shaders & GPU compute roadmap (Track C, post-v1).** Captured the four-wave visual shader and GPU compute roadmap (`#1557`–`#1568`, Milestones `Visual & Compute V1–V4`, documented in `guide/visual-shaders-compute.md`) keeping `Public Release 1` and Track B (`#1532`) independent:
   - **Shader vs data vs geometry discipline:** Keep ~90% of materials as data parameters on shared PBR shaders; write custom shaders or `.vxshader` programs only for genuinely new optical/spatial math (and let `.vxshader` compile parameter-only edits to data); keep geometry/voxels for physical truth and Rust/Wasm for deterministic gameplay physics (including existing `acoustics.rs` 32–64 ray probing).

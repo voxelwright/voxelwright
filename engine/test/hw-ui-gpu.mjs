@@ -1351,5 +1351,86 @@ await check('mounted steady HUD composites onto main swapchain without spawning 
   m.destroy()
 })
 
+await check('lazy hw-ui compiles zero pipelines at init, paces needed variants 1-at-a-time, and preserves CSS fallback until ready (#1573)', async () => {
+  let inFlight = 0
+  let maxInFlight = 0
+  const pendingResolvers = []
+  const baseDevice = fakeDevice()
+  const lazyDevice = {
+    ...baseDevice,
+    createShaderModule: (d) => {
+      (baseDevice.log.modules ??= []).push(d.label)
+      return baseDevice.createShaderModule(d)
+    },
+    createRenderPipelineAsync: (d) => {
+      baseDevice.log.pipelines.push(d)
+      inFlight++
+      if (inFlight > maxInFlight) maxInFlight = inFlight
+      return new Promise((resolve) => {
+        pendingResolvers.push(() => { inFlight--; resolve({ label: d.label }) })
+      })
+    },
+    createComputePipelineAsync: (d) => {
+      baseDevice.log.pipelines.push(d)
+      inFlight++
+      if (inFlight > maxInFlight) maxInFlight = inFlight
+      return new Promise((resolve) => {
+        pendingResolvers.push(() => { inFlight--; resolve({ label: d.label }) })
+      })
+    },
+  }
+  const r = await createHwUiRenderer(lazyDevice, { format: 'bgra8unorm', lazy: true })
+  assert.equal(baseDevice.log.pipelines.length, 0, 'lazy init compiles 0 pipelines up front')
+  assert.deepEqual(baseDevice.log.modules, ['hw-ui'], 'lazy init defers hw-ui-down shader module until direct mode')
+  assert.equal(r.stats().compiledPipelines, 0)
+
+  r.setTheme(HARDWARE_PRESETS['obsidian-walnut'].build)
+  r.setPrimitives([{ kind: 'panel', x: 40, y: 40, w: 300, h: 180 }])
+
+  // First encode triggers lazy compilation (max 1 in-flight) and returns false so CSS fallback stays visible.
+  const enc1 = fakeEncoder()
+  const drawn1 = r.encode(enc1, scene, target, [1920, 1080], { ...frame, retained: true })
+  assert.equal(drawn1, false, 'encode returns false while lazy pipelines are still compiling')
+  assert.equal(enc1.passes.length, 0, 'no incomplete GPU pass submitted before lazy pipelines finish')
+  assert.equal(maxInFlight, 1, 'lazy compilation must keep at most 1 pipeline in flight at a time')
+  assert.ok(r.stats().pendingPipelines > 0, 'stats report pending lazy compiles')
+
+  // Drain every queued lazy compile sequentially, confirming maxInFlight stays 1 throughout.
+  let guard = 0
+  while (pendingResolvers.length > 0 && guard++ < 20) {
+    assert.equal(pendingResolvers.length, 1, 'at most 1 pending compile queued at once')
+    pendingResolvers.shift()()
+    await new Promise((res) => setTimeout(res, 2))
+  }
+  assert.equal(maxInFlight, 1, 'lazy compile queue never overlapped compiles')
+  assert.ok(baseDevice.log.pipelines.length > 0 && baseDevice.log.pipelines.length <= 4,
+    `opaque retained panel compiles only needed pipelines (got ${baseDevice.log.pipelines.length}, not 25)`)
+
+  // Next encode draws cleanly onto the primary swapchain now that needed pipelines are ready.
+  const enc2 = fakeEncoder()
+  const drawn2 = r.encode(enc2, scene, target, [1920, 1080], { ...frame, retained: true })
+  assert.equal(drawn2, true, 'encode returns true once needed lazy pipelines finish')
+  assert.ok(enc2.passes.some((p) => p.label === 'hw-ui'), 'retained composite pass renders once ready')
+  r.destroy()
+})
+
+await check('main.ts gates hw-ui behind hwGpuDecision (zero compile on min tier), defers boot mount, and lazy-mounts on tier upgrade (#1573)', () => {
+  const mainSrc = read('page/main.ts')
+  const gateIdx = mainSrc.indexOf('const wantsHwUiNow =')
+  const mountIdx = mainSrc.indexOf('const mountHwUiIfWanted =')
+  assert.ok(gateIdx > 0 && mountIdx > gateIdx, 'main.ts defines wantsHwUiNow before mountHwUiIfWanted')
+  const gateBlock = mainSrc.slice(gateIdx, mountIdx)
+  const mountBlock = mainSrc.slice(mountIdx, mountIdx + 1800)
+  assert.match(gateBlock, /hwGpuDecision\(/, 'wantsHwUiNow checks hwGpuDecision')
+  assert.match(gateBlock, /lowGpu:\s*gpuSvc\.graphics\?\.activeTier === 'min'/, 'wantsHwUiNow passes lowGpu: activeTier === min')
+  assert.ok(
+    mountBlock.indexOf('!wantsHwUiNow(ctx)') > 0 && mountBlock.indexOf('!wantsHwUiNow(ctx)') < mountBlock.indexOf("import('./hw-ui/mount.ts')"),
+    'wantsHwUiNow gate must run BEFORE dynamic import of hw-ui/mount.ts so min tier compiles 0 pipelines',
+  )
+  assert.match(mountBlock, /deferUntilNear[\s\S]{0,80}afterNearPaint/, 'initial hw-ui mount must defer behind afterNearPaint')
+  assert.match(mainSrc, /mountHwUiIfWanted\(ctx,\s*\{\s*deferUntilNear:/, 'boot calls mountHwUiIfWanted with deferUntilNear')
+  assert.match(mainSrc, /onTierChanged:\s*\(\)\s*=>\s*\{[\s\S]{0,120}mountHwUiIfWanted\(ctx\)/, 'tier upgrade must lazy-mount hw-ui')
+})
+
 console.log(failures.length ? `hw-ui-gpu: ${failures.length} of ${checks} failed: ${failures.join('; ')}` : `hw-ui-gpu: ${checks} checks passed${nagaPath ? '' : ' (naga skipped)'}`)
 process.exit(failures.length ? 1 : 0)

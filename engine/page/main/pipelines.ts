@@ -698,9 +698,19 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
     resetVolumetrics()
   }
 
+  const isWebKitUa = typeof navigator !== 'undefined'
+    && /AppleWebKit/i.test(navigator.userAgent ?? '')
+    && !/(?:Chrome|Chromium|Edg|OPR|Firefox)\//i.test(navigator.userAgent ?? '')
+
   const ensureTaa = (want: UpscaleMode): Promise<void> => {
     if (destroyed) return Promise.resolve()
     ctrl.pendingUpscaleMode = want
+    if (isWebKitUa && ctrl.heroRenderer?.warmMode) {
+      void ctrl.heroRenderer.warmMode({
+        velocityMode: want !== 'off' ? 'colourVel' : 'colour',
+        detailAtlas: ctrl.heroSurfaceMaskOn && !phone,
+      })
+    }
     if (ctrl.taaPass || taaFailed || !hasCompute) return Promise.resolve()
     if (taaOpening) return taaOpening
     const targetSize: [number, number] = [Math.max(initMax[0], canvas.width || 1280), Math.max(initMax[1], canvas.height || 720)]
@@ -726,6 +736,9 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
           taaFailed = true
           ctrl.upscaleMode = 'off'
           ctrl.taaEnabled = false
+          if (isWebKitUa && ctrl.heroRenderer?.warmMode) {
+            void ctrl.heroRenderer.warmMode({ velocityMode: 'colour', detailAtlas: ctrl.heroSurfaceMaskOn && !phone })
+          }
           deps.onTaaFailed?.()
         },
       )
@@ -846,8 +859,19 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
         ctrl.heroVehicleMod = hv
         hm.setHeroSurfaceMaskTier(phone)
         hm.setHeroSurfaceMask(ctrl.heroSurfaceMaskOn)
+        const upscaleNow = deps.getUpscaleMode?.() ?? ctrl.upscaleMode
+        const taaOn = ctrl.taaEnabled || upscaleNow !== 'off'
+        const fastShadeOn = deps.getActiveFeatures().fastShade
+        const podiumOn = getPodiumActive()
         // A release's cars (`.hms`, LODs, masks) come from `cars.pack` when packed (#1112), else stored Brotli copies (#1113).
-        return hm.createHeroRenderer(device, fetchCarAsset, gpu.sceneFormat)
+        return hm.createHeroRenderer(device, fetchCarAsset, gpu.sceneFormat, {
+          velocityMode: isWebKitUa ? (taaOn ? 'colourVel' : 'colour') : 'both',
+          aux: !fastShadeOn,
+          mirrored: podiumOn,
+          detailAtlas: ctrl.heroSurfaceMaskOn && !phone,
+          damageEager: true,
+          backgroundSecondary: !isWebKitUa,
+        })
       })
       .then((renderer) => {
         if (destroyed) { renderer.destroy(); throw new Error('pipeline controller destroyed') }

@@ -30,6 +30,7 @@ export { type HeroHit } from "./hero-mesh/carve.ts"
 export { HeroHeat, HEAT_OWED_FRAMES, settleHeroHeat } from "./hero-mesh/heat.ts"
 export {
   GLASS_BLEND, createHeroRenderer,
+  type HeroWarmOptions,
   type HeroSkin, type HeroInstance, type HeroView, type HeroTarget, type HeroTemporal,
   type HeroFrame, type HeroShadowCaster, type HeroShadowStats, type HeroRenderer,
 } from "./hero-mesh/renderer.ts"

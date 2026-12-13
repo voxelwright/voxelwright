@@ -191,17 +191,20 @@ check('analytical cost model classifies real GPU x display matrix accurately', (
   assert.equal(selectQualityTier(flagship, qhd, 'large').tier, 'ultra')
   assert.equal(selectQualityTier(flagship, uhd4k, 'large').tier, 'ultra')
 
-  // Fast non-Apple constrained mobile chip -> Med (jetsam-safe cap), never Ultra
+  // Fast constrained mobile chip (both Android and flagship iOS WebKit, #1573) -> Med (jetsam-safe cap), never forced to Min
   const fastPhone = { marchMpMs: 0.85, bwMpMs: 0.45, source: 'probe' }
   assert.equal(selectQualityTier(fastPhone, iphone, 'constrained', { isAppleMobileWebKit: false }).tier, 'med')
-  // Apple mobile WebKit (iPhone 17 Pro Max / iPad Safari) -> Min at boot (#1272: avoids legacy TSR + serial Metal shader stall)
   const iphoneDecision = selectQualityTier(fastPhone, iphone, 'constrained', { isAppleMobileWebKit: true })
-  assert.equal(iphoneDecision.tier, 'min')
-  assert.equal(iphoneDecision.reason, 'mobile-webkit')
-  assert.equal(shouldDefaultTo30Fps(fastPhone, iphone, 'constrained', 'min', { isAppleMobileWebKit: true }), false, 'flagship iPhone holds 60 fps on min without locking to 30')
-  // Slow/older mobile or throttled iPad (marchMpMs=4.5, bwMpMs=2.6) -> Min
+  assert.equal(iphoneDecision.tier, 'med', 'flagship iPhone GPU must not be forced into min tier (#1573)')
+  assert.equal(iphoneDecision.memoryTier, 'constrained', 'iPhone keeps constrained 2 GB jetsam memory tier (#1573)')
+  assert.equal(iphoneDecision.reason, 'cost-model')
+  // Even a desktop-fast phone GPU stays capped at Med on constrained memory so GI/ReSTIR never trip 2048 MB jetsam
+  const ultraFastPhone = { marchMpMs: 0.25, bwMpMs: 0.14, source: 'probe' }
+  assert.equal(selectQualityTier(ultraFastPhone, iphone, 'constrained', { isAppleMobileWebKit: true }).tier, 'med')
+  assert.equal(shouldDefaultTo30Fps(fastPhone, iphone, 'constrained', 'min', { isAppleMobileWebKit: true }), false, 'flagship iPhone holds 60 fps without locking to 30')
+  // Slow/older mobile or throttled iPad (marchMpMs=4.5, bwMpMs=2.6) -> Min via cost model
   const slowMobile = { marchMpMs: 4.5, bwMpMs: 2.6, source: 'probe' }
-  assert.equal(selectQualityTier(slowMobile, ipad, 'constrained').tier, 'min')
+  assert.equal(selectQualityTier(slowMobile, ipad, 'constrained', { isAppleMobileWebKit: true }).tier, 'min')
 
   // Higher refresh target (144 Hz -> 72 fps / 13.89 ms) is stricter than 60 Hz (16.67 ms)
   const borderline = { marchMpMs: 0.72, bwMpMs: 0.38, source: 'probe' }
@@ -526,8 +529,8 @@ await (async () => {
     assert.equal(shouldSkipBootProbe({ query: new URLSearchParams('bench=1'), isWebdriver: true, isHidden: false, adapterHints: hints }), false)
     assert.equal(shouldSkipBootProbe({ query: q, isWebdriver: false, isHidden: true, adapterHints: hints }), true)
     assert.equal(shouldSkipBootProbe({ query: new URLSearchParams('bench=0'), isWebdriver: false, isHidden: false, adapterHints: hints }), true)
-    // Apple mobile WebKit is always `min`, so a probe there only compiles shaders nobody reads (#1272)
-    assert.equal(shouldSkipBootProbe({ query: q, isWebdriver: false, isHidden: false, adapterHints: { ...hints, isAppleMobileWebKit: true } }), true)
+    // Apple mobile WebKit runs the live boot GPU probe just like desktop so flagship phones tier by real GPU speed (#1573)
+    assert.equal(shouldSkipBootProbe({ query: q, isWebdriver: false, isHidden: false, adapterHints: { ...hints, isAppleMobileWebKit: true } }), false)
     assert.equal(shouldSkipBootProbe({ query: q, isWebdriver: false, isHidden: false, adapterHints: { ...hints, isAppleMobileWebKit: false } }), false)
 
     const store = memStorage()
@@ -570,7 +573,7 @@ await (async () => {
     assert.equal(probeCalls, 1, 'repeat boot uses cached GPU rates without re-probing')
     assert.equal(boot2.probed, false)
     assert.equal(boot2.qualityTier, 'ultra')
-    // iPhone 17 Pro Max (iOS Safari/WebKit) boots directly into min (`mobile-webkit`) without stalling in med (#1272)
+    // Flagship iPhone (iOS Safari/WebKit) runs the live boot GPU probe and tiers into `med` while keeping `constrained` / `phone` jetsam caps (#1573)
     const iphoneUa = 'Mozilla/5.0 (iPhone; CPU iPhone OS 19_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/19.0 Mobile/15E148 Safari/604.1'
     let iphoneProbeCalls = 0
     const iphoneBoot = await resolveBootAutoDetect({
@@ -585,19 +588,33 @@ await (async () => {
       nowMs: () => 30_000,
       probe: async () => { iphoneProbeCalls++; return { rates: { marchMpMs: 0.85, bwMpMs: 0.45, source: 'probe' }, rawMarchMpMs: 1.0, rawBwMpMs: 0.2, wallMs: 60, marchBatches: 3, bwBatches: 3 } },
     })
-    // The hints above carry no `isAppleMobileWebKit`: the user agent alone must skip the probe.
-    assert.equal(iphoneProbeCalls, 0, 'cold iPhone WebKit boot runs no GPU probe (#1272)')
-    assert.equal(iphoneBoot.probed, false)
-    assert.equal(iphoneBoot.rates.source, 'prior')
-    assert.equal(globalThis.__vwBoot.reason, 'mobile-webkit', '__vwBoot says why the tier was chosen (#1272)')
-    assert.equal(globalThis.__vwBoot.tier, 'min')
-    assert.equal(globalThis.__vwBoot.probed, false)
+    assert.equal(iphoneProbeCalls, 1, 'cold iPhone WebKit boot runs the live GPU micro-probe (#1573)')
+    assert.equal(iphoneBoot.probed, true)
+    assert.equal(iphoneBoot.rates.source, 'probe')
+    assert.equal(globalThis.__vwBoot.reason, 'cost-model', '__vwBoot uses measured cost-model on iPhone (#1573)')
+    assert.equal(globalThis.__vwBoot.tier, 'med')
+    assert.equal(globalThis.__vwBoot.probed, true)
     assert.equal(iphoneBoot.memoryTier, 'constrained')
     assert.equal(iphoneBoot.budgetTier, 'phone')
-    assert.equal(iphoneBoot.qualityTier, 'min', 'iPhone Safari/WebKit must boot at min to avoid post-load ~1 fps stall (#1272)')
-    assert.equal(iphoneBoot.decision.reason, 'mobile-webkit')
-    assert.equal(shouldDefaultTo30Fps(iphoneBoot.rates, { cssWidth: 440, cssHeight: 956, dpr: 2, refreshHz: 120 }, iphoneBoot.memoryTier, iphoneBoot.qualityTier, { isAppleMobileWebKit: true }), false, 'flagship iPhone runs 60 fps on min')
-    console.log('  ok  resolveBootAutoDetect caches probe rates, skips on webdriver/hidden, gates large memory, and boots iPhone WebKit into min (#1272)')
+    assert.equal(iphoneBoot.qualityTier, 'med', 'flagship iPhone GPU must select med instead of being bundled into min (#1573)')
+    assert.equal(iphoneBoot.decision.reason, 'cost-model')
+    // Older/slower iPhone (measured marchMpMs=4.0) still drops cleanly to `min` via cost-model
+    const slowIphoneBoot = await resolveBootAutoDetect({
+      gpu: fakeGpu(),
+      adapterHints: { vendor: 'apple', architecture: '', description: '', canF16: true, hasCompute: true },
+      memoryEnv: { touch: 5, shortSide: 375, ua: iphoneUa, hasUaData: false },
+      display: { cssWidth: 375, cssHeight: 812, dpr: 2, refreshHz: 60 },
+      storage: memStorage(),
+      query: q,
+      isWebdriver: false,
+      isHidden: false,
+      nowMs: () => 31_000,
+      probe: async () => ({ rates: { marchMpMs: 4.0, bwMpMs: 2.2, source: 'probe' }, rawMarchMpMs: 5.0, rawBwMpMs: 1.0, wallMs: 70, marchBatches: 3, bwBatches: 3 }),
+    })
+    assert.equal(slowIphoneBoot.qualityTier, 'min', 'slow mobile GPU drops to min via measured probe')
+    assert.equal(slowIphoneBoot.memoryTier, 'constrained')
+    assert.equal(slowIphoneBoot.budgetTier, 'phone')
+    console.log('  ok  resolveBootAutoDetect caches probe rates, skips on webdriver/hidden, gates large memory, and decouples flagship iPhone GPU tier from 2 GB memory cap (#1573)')
   }
 
   // 2. Manual Auto-detect works explicitly, while resize, refresh, and settler NEVER call applyAutoTier or flash popups mid-gameplay (#1273)
