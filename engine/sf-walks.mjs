@@ -1060,8 +1060,12 @@ export function createWalkGraph() {
     const crashShocks = opts.crashShocks
     const feetAt = opts.feetAt
     const timeOf = opts.timeOf
+    const density = opts.density === undefined ? 1 : Math.max(0, Math.min(2, opts.density))
     const caps = opts.caps ?? DEFAULT_RING_CAPS
     const applyCaps = opts.applyCaps !== false
+    if (density <= 0) {
+      return { people: [], stats: { ring1: 0, ring2: 0, ring3: 0, total: 0, capped: 0, suppressedTaken: 0, caps: { 1: 0, 2: 0, 3: 0 } } }
+    }
 
     scanStamp++
     seenWalks.length = 0
@@ -1100,7 +1104,7 @@ export function createWalkGraph() {
       for (let h = 0; h < w.homes; h++) {
         const seed = mix(w.seed, h)
         const { archetype } = routineHeld(heldOf(seed), seed, w.busy, hour, rain, phaseNow, wetNow)
-        if (chance(seed, 20) >= presenceOf(archetype, w.busy, homeNow, shopsNow, CURVES[archetype], wetNow)) continue
+        if (chance(seed, 20) >= Math.min(1, presenceOf(archetype, w.busy, homeNow, shopsNow, CURVES[archetype], wetNow) * density)) continue
         if (taken?.has(seed)) { suppressedTaken++; continue }
         if (hasShocks) startleOf(wi, seed, t, hour, rain, activeShocks, activeCrash, feetAt, shockState)
         else { shockState.when = t; shockState.down = 0; shockState.flinch = 0; shockState.towards = 0; shockState.turned = 0; shockState.frozen = false }
@@ -1200,6 +1204,8 @@ export function createWalkGraph() {
     const hour = opts.hour ?? 11
     const rain = opts.rain ?? 0
     const taken = opts.taken
+    const density = opts.density === undefined ? 1 : Math.max(0, Math.min(2, opts.density))
+    if (density <= 0) return 0
     const cap3 = opts.caps?.[3] ?? DEFAULT_RING_CAPS[3]
     scanStamp++
     seenWalks.length = 0
@@ -1224,7 +1230,7 @@ export function createWalkGraph() {
       for (let h = 0; h < w.homes; h++) {
         const seed = mix(w.seed, h)
         const routine = routineOf(seed, w.busy, hour, rain)
-        if (chance(seed, 20) >= routine.presence) continue
+        if (chance(seed, 20) >= Math.min(1, routine.presence * density)) continue
         if (taken?.has(seed)) continue
         if (++count >= cap3) return cap3
       }

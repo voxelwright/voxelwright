@@ -824,7 +824,10 @@
     "engine/page/people.ts": "lines:^fn weapon(Glb)?Light|^@(vertex|fragment) fn weapon|^var col = shade(Pbr)?\\(albedo, n,|^col \\+= evalLocalLights\\(at, n,|lamplight\\(at, n,|^export function packWeaponFrame|weaponPipeline\\(|syncWeaponMuzzle\\(|^pass\\.draw(Indexed)?\\(",
     "engine/page/weapon-mesh.ts": "lines:^export (const|interface|type|function)|^const \\w+Mesh = glbWeapon\\(|verts\\[dst",
     "engine/page/combat-tools.ts": "lines:^const (barrel|obstruction|blocked|origin|shotDir|muzzleHit) =|cb\\.ballisticsFire\\?\\.\\(|bulletImpact",
-    "engine/page/street.ts": "lines:^snapshot\\(|distance === 'extent'|pushOutProps|separateFromBodies|^return prop \\?|^[xz] \\+= prop",
+    "engine/page/street/traffic-system.ts": "lines:^snapshot\\(|distance === 'extent'",
+    "engine/page/street/ped-system.ts": "lines:pushOutProps|separateFromBodies|^return prop \\?|^[xz] \\+= prop",
+    "engine/page/street/vehicles.ts": "lines:^export class VehicleTable|^export function canTransitionVehicleLifecycle",
+    "engine/page/street/spatial-grid.ts": "lines:^export class SpatialHashGrid",
     "engine/page/main/street-kept.ts": "lines:pieces: falling, land: core|folk\\.footGround|me\\.footPushOut|neighborhood\\?\\.pushOutFoot|^if \\(!prop\\) return car|^out\\[[02]\\] = \\(car|^let streetMeshFlag =|streetMeshFlag && !stageWorkbench|afterNearPaint[.]then.*loadHeroRenderer",
     "engine/page/neighborhood.ts": "file",
     "engine/page/shop-joinery.ts": "file",
@@ -972,7 +975,7 @@
     "engine/page/north-beach-course.ts": "lines:^export const (PIZZA|START|FINISH|FENCE|RAMP|DRIFT|JUMP) = ",
     "engine/page/stunts.ts": "lines:^const [A-Z_]+ = |^export type StuntKind",
     "engine/page/tracks.ts": "lines:^const (MAX_SEGS|MAX_SPILLS|LIFE) =",
-    "engine/page/street.ts": "lines:^const (DRAWN|CYCLE|SLOW|TRAFFIC|MAX_CRASH_LIVING|CRASH_SCAN|HORN_CAR_REACH|NEAR_MISS_[A-Z_]+)\\b",
+    "engine/page/street/types.ts": "lines:^export const (DRAWN|CYCLE|SLOW|TRAFFIC|MAX_CRASH_LIVING|CRASH_SCAN|HORN_CAR_REACH|NEAR_MISS_[A-Z_]+)\\b",
     "engine/page/gamepad.ts": "lines:^export const (STICK|TRIGGER|TOUCH)_DEADZONE|fireKey\\('Key|heldCodes\\.add\\('",
     "engine/page/play-hud.ts": "lines:^export const HUDS|get\\('hud'\\)|aim-body|shooter-aim|^const scoped =|shooterTelemetry[?][.]raised",
     "engine/page/hud-shell.ts": "lines:AWP_ZOOM_FACTORS|scopeZoomFovDeg|/ zoomFactor",
@@ -1107,7 +1110,7 @@
     "engine/page/person.ts": "lines:^export const (BODY|ON_FOOT)",
     "engine/page/moves.ts": "lines:^export const CHANNELS",
     "engine/page/vehicle-pedestrian.ts": "lines:^export const ROLL_YIELD_|^export function (rollingCarOf|evaluateRollingCarYield)|Math\\.abs\\(go\\) >|action: '(step|wait)'",
-    "engine/page/street.ts": "lines:evaluateRollingCarYield|carYield\\.action === 'step'|prefVx = carYield\\.dirX|ROLL_YIELD_MAX_SPEED",
+    "engine/page/street/ped-system.ts": "lines:evaluateRollingCarYield|carYield\\.action === 'step'|prefVx = carYield\\.dirX|ROLL_YIELD_MAX_SPEED",
     "engine/rules/bodies.mjs": "lines:^export const CAN",
     "engine/rules/kept.mjs": "lines:^(kart|car|broom|craft)\\(",
     "engine/helper.mjs": "lines:^//\\s+--(voice|no-voice) "
@@ -1187,7 +1190,7 @@
       "forwardPorts"
     ],
     "engine/page/keys.ts": "lines:^Key[WEMB]: ",
-    "engine/page/street.ts": "lines:offerEnter\\('take', \\{ verb",
+    "engine/page/street/traffic-system.ts": "lines:offerEnter\\('take', \\{ verb",
     "engine/page/hud-enter.ts": "lines:^export const ENTER_|^const LOOKING =|^return ahead\\(|^if \\(offer && touch\\)|textContent = pad \\?",
     "engine/page/connect.ts": "lines:Forget this key",
     "engine/sf/boards.json": "lines:\"text\": \"PLAY\\\\nFREE ROAM\""
@@ -1439,7 +1442,8 @@
     "engine/rules/living-city.mjs": "lines:ready for `world\\.mjs`",
     "engine/sf-walks.mjs": "lines:^export const (RING[123]_RADIUS|DEFAULT_RING_CAPS) = ",
     "engine/mind/think.mjs": "lines:const (THOUGHT_MOST|TOGETHER_MOST)",
-    "engine/page/street.ts": "lines:^const SLOW = 70|const PED_RVO_RADIUS = |const acc = effGather",
+    "engine/page/street/types.ts": "lines:^export const SLOW = 70|^export const PED_RVO_RADIUS = ",
+    "engine/page/street/traffic-system.ts": "lines:const acc = effGather",
     "engine/page/main/street-kept.ts": "lines:if \\(LOCAL\\?\\.street && lively && !far"
   },
   ".agents/skills/code-craft/SKILL.md": {
@@ -1502,7 +1506,8 @@
     "engine/page/junction-graph.ts": "lines:^(weight|escalateAfter|escalation) =|^export const (MACRO_ARCHETYPES|ROUTE_PROFILES)|^(emergency|racer|interceptor): \\{",
     "engine/page/race-ai.ts": "lines:^export const (RACE_LOOKAHEAD|CLOG_THRESHOLD|REPLAN_COOLDOWN_MS)|^export (function|class) ",
     "engine/page/traffic-ai.ts": "types:MacroRouteView,MacroRouteCursor",
-    "engine/page/street.ts": "lines:^const MACRO_[A-Z_]+ =|^export (class StreetMacro|function acceptMacroRoad)|^  (junctions|velocity)\\?:",
+    "engine/page/street/geometry.ts": "lines:^const MACRO_[A-Z_]+ =|^export (class StreetMacro|function acceptMacroRoad)",
+    "engine/page/street/types.ts": "lines:^(junctions|velocity)\\?:",
     "engine/page/racing/rivals.ts": "lines:^export const (MAX_RIVALS|PACE_RANGE|PACE_DEAD_ZONE|BIAS_SLEW|DRAFT_RANGE|STOP_SHORT)|^(apexRunner|shortcutHunter|draftCloser|brawler): \\{|^(start|roadsChanged|hazard|step)\\(|^export class ",
     "engine/page/racing/pursuit.ts": "lines:^export const (HEAT_MAX|UNITS_FOR_HEAT|EVADE_SECONDS|COOLDOWN_SECONDS|SPEEDING_GRACE|HEAT_CRASH|HEAT_COP_CRASH|DISABLE_REACH|DISABLE_MS|BUST_SPEED|BUST_RADIUS|BUST_SECONDS|PLAN_MS|MAX_DT)|^(step|breakerCollapse|collision|emitLights|takeNitroBonus|reset)\\(|^export (function|class) ",
     "engine/test/all.mjs": "lines:'(junction-graph|racing-ai|racing-breakers)'",
