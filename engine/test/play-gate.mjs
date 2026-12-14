@@ -88,7 +88,9 @@ else {
     let which = 'the built folder'
     try {
       const release = JSON.parse(readFileSync(join(dist, 'sf', 'current.json'), 'utf8')).release
-      which = `the built folder, release ${String(release).slice(0, 8)}, built ${statSync(join(dist, 'sf', 'index.html')).mtime.toISOString().slice(0, 10)}`
+      // (The commit the build stamped in its page, sf/build.mjs `realm.commit`: the head the run can be claimed for.)
+      const commit = /"commit":"([0-9a-f]{7,40})"/.exec(readFileSync(join(dist, 'sf', 'index.html'), 'utf8'))?.[1]
+      which = `the built folder, commit ${commit ?? 'unstamped'}, release ${String(release).slice(0, 8)}, built ${statSync(join(dist, 'sf', 'index.html')).mtime.toISOString().slice(0, 10)}`
     } catch { /* said as the folder alone */ }
     site = { ...served, commit: which, address: `${served.url}/sf/index.html` }
   } else {
@@ -275,9 +277,11 @@ function paceOf(got, targetFps) {
 /**
  * Samples process-tree memory high-water marks outside the page (Linux `/proc`, 1 Hz, zero page impact) so handheld
  * and desktop runs separate fixture (`node`) from Chromium (`renderer`, `gpu`, `browser`) and DRM VRAM/GTT (#1660).
+ * Beside them, at 4 Hz, the machine's own memory pressure (swap, major faults, the kernel's memory-stall time), so a
+ * stall on a handheld short of memory is told from one the game made. None of it changes a verdict.
  */
 function startMemorySampler(rootPid = process.pid) {
-  if (process.platform !== 'linux') return { stop: () => null }
+  if (process.platform !== 'linux') return { between: () => null, stop: () => null }
   const r1 = (n) => Math.round(n * 10) / 10
   const peak = {
     samples: 0,
@@ -295,6 +299,35 @@ function startMemorySampler(rootPid = process.pid) {
       if (existsSync(vram)) { drmPaths.push({ vram, gtt: existsSync(gtt) ? gtt : null }); break }
     }
   } catch { /* no drm sysfs */ }
+  // The machine as the run found it, before Chrome was launched: what others already hold is not the game's.
+  const meminfo = () => {
+    try {
+      const mi = readFileSync('/proc/meminfo', 'utf8')
+      const mb = (key) => Number(new RegExp(`^${key}:\\s+(\\d+)`, 'm').exec(mi)?.[1] ?? NaN) / 1024
+      return { totalMB: r1(mb('MemTotal')), availMB: r1(mb('MemAvailable')), swapUsedMB: r1(mb('SwapTotal') - mb('SwapFree')), swapFreeMB: r1(mb('SwapFree')), shmemMB: r1(mb('Shmem')) }
+    } catch { return null }
+  }
+  peak.atStart = meminfo()
+  /** `[wall ms, pages swapped in, pages swapped out, major faults, memory-stall µs (PSI `full`)]`, totals since boot. */
+  const pressure = []
+  const press = () => {
+    try {
+      const vm = readFileSync('/proc/vmstat', 'utf8')
+      const n = (key) => Number(new RegExp(`^${key} (\\d+)`, 'm').exec(vm)?.[1] ?? 0)
+      let full = 0
+      try { full = Number(/^full .*total=(\d+)/m.exec(readFileSync('/proc/pressure/memory', 'utf8'))?.[1] ?? 0) } catch { /* no PSI */ }
+      pressure.push([Date.now(), n('pswpin'), n('pswpout'), n('pgmajfault'), full])
+    } catch { /* ignore */ }
+  }
+  /** What the machine swapped and stalled between two wall times (ms), from the samples that bracket them. */
+  const between = (from, to) => {
+    if (pressure.length < 2) return null
+    let a = pressure[0], b = pressure[pressure.length - 1]
+    for (const row of pressure) if (row[0] <= from) a = row
+    for (let i = pressure.length - 1; i >= 0; i--) if (pressure[i][0] >= to) b = pressure[i]
+    const pageMB = 4096 / 1048576
+    return { swapInMB: r1((b[1] - a[1]) * pageMB), swapOutMB: r1((b[2] - a[2]) * pageMB), majorFaults: b[3] - a[3], memoryStallMs: Math.round((b[4] - a[4]) / 1000), spanMs: b[0] - a[0] }
+  }
   const sample = () => {
     const children = new Map(), meta = new Map()
     let entries
@@ -362,10 +395,11 @@ function startMemorySampler(rootPid = process.pid) {
       } catch { /* ignore */ }
     }
   }
-  sample()
-  const timer = setInterval(sample, 1000)
-  timer.unref()
-  return { stop() { clearInterval(timer); sample(); return peak } }
+  press(); sample()
+  const timer = setInterval(sample, 1000), pressTimer = setInterval(press, 250)
+  timer.unref(); pressTimer.unref()
+  let stopped = false
+  return { between, stop() { if (!stopped) { stopped = true; clearInterval(timer); clearInterval(pressTimer); press(); sample() } return peak } }
 }
 
 const memSampler = startMemorySampler(process.pid)
@@ -457,7 +491,7 @@ try {
     await page.waitForTimeout(seconds * 1000)
     shooting.stop()
   }
-  const got = await page.evaluate(() => { const G = globalThis.__play; G.on = false; const e = globalThis.engine; const pm = performance.memory; const gl = e.gpuLedger?.() ?? null; const cm = e.coreMem?.() ?? null; const pr = e.pipelineRegistry?.() ?? null; return { windowMs: performance.now() - G.openedAt, gaps: G.gaps, gapAt: G.gapAt, slowCalls: G.slowCalls, husk: (() => { const st = e.huskStreet?.(); return e.huskLoad ? { load: { ...e.huskLoad }, cars: st?.cars ?? null, drawn: st?.drawn ?? null, decodes: st?.decodes ?? null, byLevel: st?.byLevel ?? null, draws: st?.draws ?? null, triangles: st?.triangles ?? null, uploadQueueBytes: st?.uploadQueueBytes ?? null } : null })(), samples: G.samples, stalls: G.stalls, calls: G.calls, ticks: Array.from(G.ticks.subarray(0, G.n)), laps: Array.from(G.laps.subarray(0, G.n * (G.laps.length / G.ticks.length))), told: e.recorder?.summary?.() ?? null, arrivals: (() => { const a = e.alive?.arrivals; return a ? { worn: a.worn.slice(), kits: { ...a.kits }, occupancy: a.occupancy ?? null, openedAt: G.openedAt } : null })(), gpuErrors: G.gpuErrors, lockAtOpen: G.lockAtOpen ?? null, governor: e.governor ?? null, tiered: (() => { const g = e.graphics; return g ? { preset: g.preset ?? null, settler: g.autoDetect?.settler ?? null, atOpen: globalThis.__play.tierAtOpen ?? null } : null })(), characters: (() => { const st = e.avatar?.status?.(); return st ? { drawn: st.drawnInstances, triangles: st.drawnTriangles, shadowCasters: st.shadowCasters ?? null, dynamicShadows: Boolean(e.dynShadows?.active), dynamicShadowsMs: e.dynShadows?.ms ?? null } : null })(), resolution: (() => { const r = e.graphics?.resolution ?? {}; return { target: r.target ?? null, refreshHz: r.refreshHz ?? null } })(), pipelines: pr ? { totalCompiled: pr.totalCompiled, warmupFrames: pr.warmupFrames, latePipelineCompiles: pr.latePipelineCompiles, lateCompiles: (pr.lateCompiles ?? []).slice(0, 16) } : null, pageMem: { jsUsedMB: pm ? Math.round(pm.usedJSHeapSize / 1048576) : null, jsTotalMB: pm ? Math.round(pm.totalJSHeapSize / 1048576) : null, gpuLedgerMB: gl ? Math.round((gl.totalBytes ?? 0) / 1048576) : null, gpuPeakMB: gl ? Math.round((gl.peakBytes ?? 0) / 1048576) : null, coreWasmMB: cm ? Math.round((cm.wasmBytes ?? 0) / 1048576) : null, workersWasmMB: null, workerCount: null, tilesHeldMB: null } } })
+  const got = await page.evaluate(() => { const G = globalThis.__play; G.on = false; const e = globalThis.engine; const pm = performance.memory; const gl = e.gpuLedger?.() ?? null; const cm = e.coreMem?.() ?? null; const pr = e.pipelineRegistry?.() ?? null; return { windowMs: performance.now() - G.openedAt, openedWallMs: performance.timeOrigin + G.openedAt, gaps: G.gaps, gapAt: G.gapAt, slowCalls: G.slowCalls, husk: (() => { const st = e.huskStreet?.(); return e.huskLoad ? { load: { ...e.huskLoad }, cars: st?.cars ?? null, drawn: st?.drawn ?? null, decodes: st?.decodes ?? null, byLevel: st?.byLevel ?? null, draws: st?.draws ?? null, triangles: st?.triangles ?? null, uploadQueueBytes: st?.uploadQueueBytes ?? null } : null })(), samples: G.samples, stalls: G.stalls, calls: G.calls, ticks: Array.from(G.ticks.subarray(0, G.n)), laps: Array.from(G.laps.subarray(0, G.n * (G.laps.length / G.ticks.length))), told: e.recorder?.summary?.() ?? null, arrivals: (() => { const a = e.alive?.arrivals; return a ? { worn: a.worn.slice(), kits: { ...a.kits }, occupancy: a.occupancy ?? null, openedAt: G.openedAt } : null })(), gpuErrors: G.gpuErrors, lockAtOpen: G.lockAtOpen ?? null, governor: e.governor ?? null, tiered: (() => { const g = e.graphics; return g ? { preset: g.preset ?? null, settler: g.autoDetect?.settler ?? null, atOpen: globalThis.__play.tierAtOpen ?? null } : null })(), characters: (() => { const st = e.avatar?.status?.(); return st ? { drawn: st.drawnInstances, triangles: st.drawnTriangles, shadowCasters: st.shadowCasters ?? null, dynamicShadows: Boolean(e.dynShadows?.active), dynamicShadowsMs: e.dynShadows?.ms ?? null } : null })(), resolution: (() => { const r = e.graphics?.resolution ?? {}; return { target: r.target ?? null, refreshHz: r.refreshHz ?? null } })(), pipelines: pr ? { totalCompiled: pr.totalCompiled, warmupFrames: pr.warmupFrames, latePipelineCompiles: pr.latePipelineCompiles, lateCompiles: (pr.lateCompiles ?? []).slice(0, 16).map((c) => ({ ...c, atS: typeof pr.loaderDismissedAtMs === 'number' ? Math.round((pr.loaderDismissedAtMs + c.elapsedSec * 1000 - G.openedAt) / 100) / 10 : null })) } : null, pageMem: { jsUsedMB: pm ? Math.round(pm.usedJSHeapSize / 1048576) : null, jsTotalMB: pm ? Math.round(pm.totalJSHeapSize / 1048576) : null, gpuLedgerMB: gl ? Math.round((gl.totalBytes ?? 0) / 1048576) : null, gpuPeakMB: gl ? Math.round((gl.peakBytes ?? 0) / 1048576) : null, coreWasmMB: cm ? Math.round((cm.wasmBytes ?? 0) / 1048576) : null, workersWasmMB: null, workerCount: null, tilesHeldMB: null } } })
   // (The governor's feed is kept in a file of its own: 4096 rows.)
   const feed = got.governor?.feed ?? null
   if (got.governor) delete got.governor.feed
@@ -504,14 +538,22 @@ try {
   if (huskLoad) console.log(`\n${sayHuskLoad(huskLoad)}`)
   const label = `${profileName}, ${prefs === 'auto' ? `auto (${device.preset})` : prefs}, ${stand ? 'standing' : 'night chase'}`
   console.log(`\n${sayVerdict(verdict, label)}`)
-  console.log(`  gaps (ms): p50 ${summary.gapP50Ms} · p95 ${summary.gapP95Ms} · p99 ${summary.gapP99Ms} · worst ${summary.worstGapMs} · late ${summary.lateFrames} · dropped ${summary.droppedFrames} · >50 ms ${summary.stalls50} · >150 ms ${summary.stalls}`)
+  console.log(`  gaps (ms) over ${summary.durationS} s of play, ${summary.frames} frames: p50 ${summary.gapP50Ms} · p95 ${summary.gapP95Ms} · p99 ${summary.gapP99Ms} · worst ${summary.worstGapMs} · late ${summary.lateFrames} · dropped ${summary.droppedFrames} · >50 ms ${summary.stalls50} · >150 ms ${summary.stalls}`)
   if (got.pipelines) console.log(`  pipelines: ${got.pipelines.totalCompiled} compiled · warmupFrames ${got.pipelines.warmupFrames} · latePipelineCompiles ${got.pipelines.latePipelineCompiles}`)
+  // Each late compile by name, and when: seconds into the window (under zero is before it opened).
+  for (const c of got.pipelines?.lateCompiles ?? []) console.log(`    late ${c.sync ? 'synchronous ' : ''}${c.kind}: ${c.label}, ${c.atS ?? '?'} s into the window`)
   const processMem = memSampler.stop()
-  const memory = { process: processMem, page: got.pageMem }
+  const windowPressure = memSampler.between(got.openedWallMs, got.openedWallMs + got.windowMs)
+  // Each stall's gap ends `atS` into the window and lasted `gapMs`.
+  for (const st of got.stalls) st.memory = memSampler.between(got.openedWallMs + st.atS * 1000 - st.gapMs, got.openedWallMs + st.atS * 1000)
+  const memory = { process: processMem, page: got.pageMem, window: windowPressure }
   if (processMem) console.log(`  memory HWM: tree ${processMem.totalRssMB} MB RSS (${processMem.totalWithSwapMB} MB w/swap) · fixture(node) ${processMem.fixtureNodeRssMB} · renderer ${processMem.rendererWithSwapMB} · gpu ${processMem.gpuWithSwapMB} · browser ${processMem.browserRssMB}${processMem.vramMB !== null ? ` · vram ${processMem.vramMB} MB` : ''}${processMem.gttMB !== null ? ` · gtt ${processMem.gttMB} MB` : ''} | page end: js ${got.pageMem?.jsUsedMB ?? '-'} MB · wasm ${got.pageMem?.coreWasmMB ?? '-'}+${got.pageMem?.workersWasmMB ?? '-'} MB (${got.pageMem?.workerCount ?? '-'} workers) · tiles ${got.pageMem?.tilesHeldMB ?? '-'} MB · gpuLedger ${got.pageMem?.gpuLedgerMB ?? '-'} MB`)
+  const sayPressure = (p) => `${p.swapInMB} MB swapped in, ${p.swapOutMB} out, ${p.majorFaults} major faults, ${p.memoryStallMs} ms with every task waiting on memory (over ${Math.round(p.spanMs / 100) / 10} s)`
+  if (processMem?.atStart) console.log(`  the machine before Chrome started: ${processMem.atStart.availMB} of ${processMem.atStart.totalMB} MB available, ${processMem.atStart.swapUsedMB} MB swapped (${processMem.atStart.swapFreeMB} MB free), ${processMem.atStart.shmemMB} MB shared/tmpfs; lowest in the run ${processMem.minAvailMB} MB available, ${processMem.minSwapFreeMB} MB swap free`)
+  if (windowPressure) console.log(`  the machine's memory in the window: ${sayPressure(windowPressure)}`)
   // Each stall with when in the window it fell and what the page's own laps say of that frame: a stall its laps do
   // not account for was not the page's script (the browser, the GPU, or frames the page chose not to draw).
-  for (const st of got.stalls) console.log(`  a ${r1(st.gapMs)} ms stall ${st.atS} s into the window, its laps ${Object.entries(st.laps ?? {}).filter(([, v]) => v >= 1).map(([k, v]) => `${k} ${r1(v)}`).join(', ') || 'all under 1 ms'}`)
+  for (const st of got.stalls) console.log(`  a ${r1(st.gapMs)} ms stall ${st.atS} s into the window, its laps ${Object.entries(st.laps ?? {}).filter(([, v]) => v >= 1).map(([k, v]) => `${k} ${r1(v)}`).join(', ') || 'all under 1 ms'}${st.memory ? `; in it the machine had ${sayPressure(st.memory)}` : ''}`)
   const share = (v) => `${Math.round(v * 1000) / 10}%`
   const told = got.governor ? { scale: got.governor.scale, shed: got.governor.shed, whole: got.governor.whole, paceMs: got.governor.paceMs, lockMs: got.governor.lockMs, cost: got.governor.cost } : null
   console.log(`  the pace: aims at ${pace.targetFps} fps${pace.fittedFps ? `, the governor fits the picture to the ${pace.fittedFps} its floor gives` : ''}${pace.heldFps ? ` and holds drawing to ${pace.heldFps}` : ''}; ${pace.evenShareByItsSecond !== null ? `${share(pace.evenShareByItsSecond)} of ${pace.frames} gaps within half a refresh (${Math.round(pace.refreshMs * 5) / 10} ms) of the usual gap of the second around each${pace.evenShareByItsSecondAfter3s !== null ? ` (${share(pace.evenShareByItsSecondAfter3s)} after the first 3 s; ${share(pace.evenShare)} against the whole run's usual ${pace.usualGapMs} ms)` : ''}, ${share(pace.threeRefreshesOrMoreShare)} of three refreshes or more` : 'too few frames to say'}; gaps in refreshes ${JSON.stringify(pace.gapsInRefreshes)}; the pacer's lock changed ${pace.lockChanges ?? '?'} times in the window, with ${pace.visits ?? '?'} visits to the floor; governor ${JSON.stringify(told)}`)
