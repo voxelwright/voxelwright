@@ -8,11 +8,17 @@
 //       neither the cache nor cooked tiles ever evict a kept Place.
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import { existsSync, readFileSync, statSync } from 'node:fs'
+import { junctionsFor } from '../sf/junctions.mjs'
+import { fileURLToPath } from 'node:url'
+import { JunctionRouter, readJunctionGraph } from '../page/junction-graph.ts'
+import { resetLine } from '../page/features/racing.ts'
+import { parseCourses } from '../page/racing/courses.ts'
 import { createHash } from 'node:crypto'
 import { brotliCompressSync, constants } from 'node:zlib'
 import { opfsFixture } from './lib/opfs.mjs'
 import { TileStore, tileStore } from '../page/tile-store.ts'
-import { OfflinePlace, streamBusy, planCorridor, planPlace, keepCorridor, trickle, trickleAllowed, CORRIDOR_REACH } from '../page/offline.ts'
+import { OfflinePlace, StorageFullError, streamBusy, planCorridor, planPlace, keepCorridor, trickle, trickleAllowed, CORRIDOR_REACH } from '../page/offline.ts'
 import { fetchStored } from '../page/stored.ts'
 import { readFar } from '../page/far-fetch.ts'
 import { wantsFarDetail, FINEST_BAND } from '../page/far-stream.ts'
@@ -135,6 +141,118 @@ test('(a) a release bump with 95% unchanged hashes downloads only the 5% that ch
   assert.ok(net.requests <= changed.size - 3, `resume fetched ${net.requests}`)
 })
 
+// Independent oracle for #1661. The old walk visited every square around every sample.
+// A sorted hash comparison would miss changed request priority and a different URL for an alias.
+function referenceCorridor(manifest, tier, line, part) {
+  const seen = new Map()
+  const visit = (size, reach, lookup) => {
+    const keys = new Set()
+    for (let p = 0; p < line.length; p += 2) {
+      const x = line[p], z = line[p + 1]
+      const dx = (line[p + 2] ?? x) - x, dz = (line[p + 3] ?? z) - z
+      const count = Math.max(1, Math.ceil(Math.hypot(dx, dz) / Math.min(size / 2, 2000)))
+      for (let k = 0; k < count; k++) {
+        const cx = x + dx * k / count, cz = z + dz * k / count
+        for (let j = Math.floor((cz - reach) / size); j <= Math.floor((cz + reach) / size); j++)
+          for (let i = Math.floor((cx - reach) / size); i <= Math.floor((cx + reach) / size); i++) keys.add(`${i}_${j}`)
+      }
+    }
+    for (const key of keys) {
+      const r = lookup(key)
+      if (r && !seen.has(r.sha256)) seen.set(r.sha256, r.path)
+    }
+  }
+  if (part !== 'detail') for (const l of manifest.levels) visit(l.size, CORRIDOR_REACH.levels[l.level], key => l.tiles[key])
+  const far = manifest.far
+  CORRIDOR_REACH.far[tier].forEach((reach, k) => {
+    if (far && (part === 'all' || part === (k ? 'detail' : 'core'))) visit(far.size, reach, key => far.tiles[key]?.[k])
+  })
+  return [...seen]
+}
+
+function checkCorridor(manifest, line, base, label) {
+  for (const tier of ['phone', 'desktop']) for (const part of ['core', 'detail', 'all']) {
+    const { objects } = planCorridor(manifest, 'test', base, tier, line, null, part)
+    const expected = referenceCorridor(manifest, tier, line, part)
+    assert.deepEqual(objects.map(o => [o.hash, o.url]), expected.map(([hash, path]) => [hash, new URL(path, base).href]),
+      `${label} ${tier} ${part} in first-request order`)
+  }
+}
+
+test('corridor merges disjoint spans, diagonals, exact negative edges, retracing and aliases in first-visit order', () => {
+  const tiles = {}
+  for (let j = -12; j <= 12; j++) for (let i = -12; i <= 12; i++) {
+    const path = `${i}_${j}`
+    tiles[path] = { path, bytes: 1, sha256: sha(path) }
+  }
+  tiles['-6_0'].sha256 = tiles['6_0'].sha256
+  const manifest = { levels: [{ level: 0, size: 2500, tiles }] }
+  const diagonal = [-15000, 0, -15000, -20000, 15000, -20000, 15000, 0, -15000, 0, 10000, 25000, -15000, 0]
+  for (const line of [[], [0, 0], diagonal, [...diagonal, ...diagonal]]) checkCorridor(manifest, line, new URL(ORIGIN), 'loop')
+})
+
+test('every SF course keeps the same terrain and far priorities on both tiers', () => {
+  const { courses } = parseCourses(JSON.parse(readFileSync(new URL('../sf/races/sf-courses.json', import.meta.url))))
+  const pointer = new URL('../dist-sf/sf/current.json', import.meta.url)
+  // No private release on CI. Use the game's gate fallback and a complete grid there.
+  const grid = prefix => new Proxy({}, { get: (_, key) => {
+    const path = prefix + '/' + key
+    return { path, sha256: sha(path), bytes: 1 }
+  } })
+  const bands = [0, 1, 2].map(k => grid('far/' + k))
+  let manifest = {
+    levels: [2500, 10000, 40000].map((size, level) => ({ size, level, tiles: grid('tiles/' + level) })),
+    far: { size: 5000, tiles: new Proxy({}, { get: (_, key) => bands.map(b => b[key]) }) },
+  }
+  let router = null, base = new URL(ORIGIN)
+  if (existsSync(pointer)) {
+    base = new URL(JSON.parse(readFileSync(pointer)).manifest, pointer)
+    manifest = JSON.parse(readFileSync(base))
+    const graph = new URL('../bay/junctions.bin', pointer)
+    const bytes = existsSync(graph) ? readFileSync(graph) : junctionsFor(fileURLToPath(new URL('.', base))).bytes
+    router = new JunctionRouter(readJunctionGraph(new Uint8Array(bytes)))
+  }
+  const budget = process.argv.includes('--budget')
+  if (budget) assert.ok(router, 'measuring the race budget requires a linked SF build')
+  const over = []
+  for (const course of courses) {
+    const line = resetLine(router, course)
+    checkCorridor(manifest, line, base, course.id)
+    if (!router) continue
+    // Older releases have no wire.json. Count the files fetchWireCopy asks for, once per hash.
+    for (const tier of ['phone', 'desktop']) {
+      const seen = new Set()
+      for (const part of ['core', 'detail']) {
+        const totals = {}
+        let bytes = 0
+        const run = () => planCorridor(manifest, 'test', base, tier, line, null, part)
+        const plan = run()
+        if (budget) {
+          const samples = []
+          for (let i = -5; i < 21; i++) {
+            const start = performance.now()
+            run()
+            if (i >= 0) samples.push(performance.now() - start)
+          }
+          console.log(course.id, tier, part, 'median ms', samples.sort((a, b) => a - b)[10].toFixed(3))
+        }
+        for (const { hash, url } of plan.objects) {
+          if (seen.has(hash)) continue
+          seen.add(hash)
+          const group = new URL(url).pathname.split('/').slice(-3, -1).join('/')
+          const size = (statSync(new URL(url + '.br'), { throwIfNoEntry: false }) ?? statSync(new URL(url))).size
+          totals[group] = (totals[group] ?? 0) + size
+          bytes += size
+        }
+        const exceeded = part === 'core' && bytes > 40_000_000
+        if (exceeded) over.push(`${course.id} ${tier}: ${bytes}`)
+        console.log(course.id, tier, part, bytes, JSON.stringify(totals), exceeded ? 'OVER 40 MB' : '')
+      }
+    }
+  }
+  if (budget) assert.deepEqual(over, [], 'cold countdown payload exceeds 40 MB')
+})
+
 test('(b) a kept race corridor makes no network request across three laps; without it the laps do', async () => {
   const r = makeRelease()
   net.current = r
@@ -199,6 +317,45 @@ test('(b) a kept race corridor makes no network request across three laps; witho
   for (let i = 0; i < 3; i++) asked += await lap()
   assert.ok(asked > 100)
   assert.equal(net.requests, 0, `laps made ${net.requests} requests: ${net.paths.slice(0, 5).join(', ')}`)
+})
+
+test('cancelling a corridor stops before detail and a second tab resumes only missing hashes under cache pressure', async () => {
+  const r = makeRelease()
+  net.current = r
+  const base = new URL(`${ORIGIN}/releases/${r.release}/manifest.json`)
+  const line = [3000, 3000, 40000, 20000]
+  const all = planCorridor(r.manifest, r.release, base, 'phone', line, r.wire)
+  const capacity = all.wireBytes + all.objects.length // one encoding byte per stored copy
+  const { storage } = opfsFixture(64 * GiB)
+  const first = new TileStore(storage, capacity), second = new TileStore(storage, capacity)
+  const cancel = new AbortController()
+  net.paths = []
+  await assert.rejects(keepCorridor(r.manifest, r.release, base, 'phone', line, {
+    store: first, signal: cancel.signal, concurrency: 1,
+    onProgress: p => { if (p.done >= 24) cancel.abort() },
+  }), { name: 'AbortError' })
+  assert.ok(net.paths.length >= 24 && net.paths.every(path => !path.startsWith('far/1/')))
+  // Leave room for a few of the first tab's tiles. The restarted download must repair the evictions.
+  assert.ok(await second.put(sha('other'), 'wire', new Blob([new Uint8Array(capacity - 5000)])))
+  const held = await first.held('wire')
+  const remaining = all.objects.filter(o => !held.has(o.hash))
+  assert.ok(remaining.length > all.objects.length - 24 && remaining.length < all.objects.length)
+  net.paths = []
+  const kept = await keepCorridor(r.manifest, r.release, base, 'phone', line, { store: second, concurrency: 1 })
+  const detail = await kept.detail
+  assert.equal(kept.fetched + detail.fetched, all.objects.length)
+  assert.equal(kept.held, 0)
+  assert.equal(kept.wireBytes + detail.wireBytes, all.wireBytes)
+  assert.equal(net.paths.length, all.objects.length)
+  assert.equal(new Set(net.paths).size, all.objects.length, 'each object asked for once during resume')
+  assert.deepEqual(new Set((await first.held('wire')).keys()), new Set(all.objects.map(o => o.hash)))
+
+  // If core fits but detail evicts it, never promise a fully cached lap or cycle through the same requests.
+  const small = new TileStore(opfsFixture(64 * GiB).storage, capacity - 1)
+  net.paths = []
+  const partial = await keepCorridor(r.manifest, r.release, base, 'phone', line, { store: small })
+  await assert.rejects(partial.detail, StorageFullError)
+  assert.equal(net.paths.length, all.objects.length)
 })
 
 test('(c) the store stays under its caps: compressed wire copies, bounded cooked tiles, kept Places never evicted', async () => {

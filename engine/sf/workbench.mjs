@@ -18,7 +18,6 @@ import {
   statSync,
   writeFileSync,
 } from 'node:fs'
-import { request as httpRequest } from 'node:http'
 import { homedir } from 'node:os'
 import { basename, dirname, extname, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -115,11 +114,10 @@ export function parseWorkbenchArgs(argv = process.argv.slice(2)) {
 export function formatUsage() {
   return [
     'Usage: node engine/sf/workbench.mjs <command> [args]',
-    '  run <suite|spec.json> [--out <dir>] [--shots s1,s2] [--bake|--bake-hero] [--glb <glb>] [--baseline <dir>] [--crop u0,v0,u1,v1|px:x,y,w,h] [--crops] [--refs <dir>] [--knobs <json|@file>] [--no-reload] [--allow-blank] [--oracle <dir>|--no-oracle] [--no-gates] [--strict] [--keep]  (an <id>-all suite ends with the diff oracle and the gates\' scorecard; it fails the run only on a blocking gate, `--strict` on any)',
+    '  run <suite|spec.json> [--out <dir>] [--shots s1,s2] [--glb <glb>] [--baseline <dir>] [--crop u0,v0,u1,v1|px:x,y,w,h] [--crops] [--refs <dir>] [--knobs <json|@file>] [--no-reload] [--allow-blank] [--oracle <dir>|--no-oracle] [--no-gates] [--strict] [--keep]  (an <id>-all suite ends with the diff oracle and the gates\' scorecard; it fails the run only on a blocking gate, `--strict` on any)',
     '  check [--static] [--no-reload] [--state <file>]',
     '  serve [--port 0] [--workbench-dir <dir>] [--viewport 1280,720] [--idle 1800] [--detached] [--state <file>] [--log <file>]',
     '  reload [--wait] [--restore] [--timeout <ms>] [--state <file>]',
-    '  bake <glb> --id <id> [--type vehicle|piece] [--masks <dir>] [--export-masks <dir>] [--hero-only] [--no-cache] [--no-provenance] [--swap] [--offline] [--out-dir <dir>]',
     '  load <fileOrUrl> [--id <id>] [--type vehicle|piece] [--variant <v>] [--core <car-core.json>]',
     '  shot <out.png> [--preset <name>] [--debug beauty|role|material|atlas|normal|deform] [--light <preset>] [--rig-yaw <deg>] [--env podium|city] [--hour <h>] [--scenario <name>] [--variant <v>] [--crop u0,v0,u1,v1|px:x,y,w,h] [--crops] [--baseline <dir|png>] [--probe-size 64|128|256] [--crash-mode field] [--no-surface-mask] [--strobe off|red|blue|both] [--paint r,g,b] [--lamps head,brake] [--allow-blank]',
     '  knobs [<json|@file>|--reset|--get]',
@@ -128,8 +126,8 @@ export function formatUsage() {
     '  env <podium|city>',
     '  pick [u] [v] | pick --box u0,v0,u1,v1 [--grid 5]',
     '  state <action> [jsonParams]',
-    '  mask <maskDir> <view> <op> --class <cls> [--rect x,y,w,h] [--circle cx,cy,r] [--points x,y;...] [--start x,y] [--swap --glb <glb> --id <id>]',
-    '  diff-oracle [--shots s1,s2] [--asset <car.json>|--bake] [--glb <glb>] [--out <dir>] [--baseline <defects.json>] [--ss 1..4] [--top 8] [--no-reload]',
+    '  mask <maskDir> <view> <op> --class <cls> [--rect x,y,w,h] [--circle cx,cy,r] [--points x,y;...] [--start x,y]',
+    '  diff-oracle [--shots s1,s2] [--asset <car.json>] [--glb <glb>] [--out <dir>] [--baseline <defects.json>] [--ss 1..4] [--top 8] [--no-reload]',
     '  inspect <car.json> [--atlas-out <dir>] [--bg r,g,b]',
     '  batch <spec.json>',
     '  stop [--state <file>]',
@@ -850,62 +848,6 @@ async function callJson(url, secret, body) {
     throw new Error(parsed?.error || `HTTP ${res.status} from ${url}: ${text.slice(0, 300)}`)
   }
   return parsed
-}
-
-/**
- * One HTTP request with no client timeout at all (the server's bake is synchronous and can run 5-10 minutes; `fetch`
- * gives up on the headers after 300 s while the server keeps baking). Resolves `{ status, text }`; rejects only when
- * the connection itself fails.
- */
-export function requestNoTimeout(url, { method = 'GET', body = null } = {}) {
-  const payload = body === null ? null : Buffer.from(JSON.stringify(body))
-  return new Promise((resolveReq, rejectReq) => {
-    const req = httpRequest(url, {
-      method,
-      headers: { Connection: 'close', ...(payload ? { 'Content-Type': 'application/json', 'Content-Length': payload.length } : {}) },
-    }, (res) => {
-      const chunks = []
-      res.on('data', (c) => chunks.push(c))
-      res.on('end', () => resolveReq({ status: res.statusCode ?? 0, text: Buffer.concat(chunks).toString('utf8') }))
-      res.on('error', rejectReq)
-    })
-    req.on('error', rejectReq)
-    req.setTimeout(0)
-    if (payload) req.write(payload)
-    req.end()
-  })
-}
-
-const parseBakeReply = ({ status, text }, url) => {
-  let parsed = null
-  try { parsed = JSON.parse(text) } catch { /* non-json */ }
-  if (status < 200 || status >= 300 || (parsed && parsed.ok === false)) throw new Error(parsed?.error || `HTTP ${status} from ${url}: ${text.slice(0, 300)}`)
-  return parsed
-}
-
-/**
- * Asks the daemon for a bake and returns only when that bake has ended, so a `flock ~/.village/heavy.lock` around the
- * CLI holds the lock for the whole bake. If the connection drops mid-bake, it asks `/workbench/bake/last` (answered
- * only once the server's event loop is free again, that is, after the bake) for how the bake of `body.id` ended.
- */
-export async function bakeThroughDaemon(serverUrl, body, { request = requestNoTimeout, log = (line) => console.error(line) } = {}) {
-  const url = `${serverUrl}/workbench/bake`
-  const sent = Date.now()
-  let reply
-  try {
-    reply = await request(url, { method: 'POST', body })
-  } catch (e) {
-    log(`workbench bake: lost the connection (${e instanceof Error ? e.message : e}); waiting for the server's bake of "${body.id}" to end`)
-    const lastUrl = `${serverUrl}/workbench/bake/last`
-    for (;;) {
-      const last = parseBakeReply(await request(lastUrl), lastUrl)?.bake
-      if (last?.running) { await new Promise((r) => setTimeout(r, 2000)); continue }
-      if (!last?.ended || last.id !== body.id || last.ended < sent) throw new Error(`the server reports no finished bake of "${body.id}" since this request (${JSON.stringify(last)})`)
-      if (!last.ok) throw new Error(`the server's bake of "${body.id}" failed: ${last.error}`)
-      return last.result
-    }
-  }
-  return parseBakeReply(reply, url)
 }
 
 async function invokeTool(st, toolName, toolArgs = {}) {
@@ -1878,7 +1820,7 @@ async function cmdSweep(opts = {}) {
   if (!status?.asset) {
     const defaultAsset = join(st.workbenchDir ?? DEFAULT_ASSETS_DIR, 'suv.json')
     if (!existsSync(defaultAsset)) {
-      throw new Error(`No asset loaded and ${defaultAsset} not found. Run: node engine/sf/workbench.mjs run richter-all --bake`)
+      throw new Error(`No asset loaded and ${defaultAsset} not found. Load an existing asset with node engine/sf/workbench.mjs load <fileOrUrl>.`)
     }
     await cmdLoad({ st, file: defaultAsset, id: 'suv', hotSwap: false, quiet: true })
   }
@@ -1992,8 +1934,7 @@ async function cmdRun() {
   const shotFilter = flag('shots')
   const resolved = resolveWorkbenchSuite(suiteArg, shotFilter)
   const outDir = resolve(flag('out', join(DEFAULT_RENDERS_DIR, `${resolved.suite}-${Date.now()}`)))
-  const wantBake = hasFlag('bake')
-  const wantBakeHero = hasFlag('bake-hero')
+  if (hasFlag('bake') || hasFlag('bake-hero')) return cmdBake()
   const wantAutoCrops = hasFlag('crops')
   const refsArg = flag('refs')
   const glbPath = resolve(flag('glb', resolved.glb || DEFAULT_HERO_GLB))
@@ -2006,7 +1947,7 @@ async function cmdRun() {
   // A daemon this run started is stopped when it ends, however it ends (#584: idle daemons held both GPU turns and
   // starved other lanes' captures); `--keep` leaves it warm for the next run.
   try {
-    return await runWith(st, { t0, resolved, outDir, wantBake, wantBakeHero, wantAutoCrops, refsArg, glbPath, baselineArg, cropSpec, knobsArg, autoStarted, autoReloaded })
+    return await runWith(st, { t0, resolved, outDir, wantAutoCrops, refsArg, glbPath, baselineArg, cropSpec, knobsArg, autoStarted, autoReloaded })
   } finally {
     if (autoStarted && !hasFlag('keep')) {
       let live = st
@@ -2017,29 +1958,13 @@ async function cmdRun() {
   }
 }
 
-async function runWith(st, { t0, resolved, outDir, wantBake, wantBakeHero, wantAutoCrops, refsArg, glbPath, baselineArg, cropSpec, knobsArg, autoStarted, autoReloaded }) {
+async function runWith(st, { t0, resolved, outDir, wantAutoCrops, refsArg, glbPath, baselineArg, cropSpec, knobsArg, autoStarted, autoReloaded }) {
   const assetDir = resolve(st.workbenchDir ?? DEFAULT_ASSETS_DIR)
   const assetPath = join(assetDir, `${resolved.assetId}.json`)
   const provJsonPath = join(assetDir, `${resolved.assetId}.prov.json`)
   const provBinPath = join(assetDir, `${resolved.assetId}.prov.bin`)
 
-  let bakeInfo = null
-  const needFullBake = wantBake || !existsSync(assetPath)
-  if (needFullBake || wantBakeHero) {
-    bakeInfo = await cmdBake({
-      glb: glbPath,
-      id: resolved.assetId,
-      outDir: assetDir,
-      heroOnly: wantBakeHero && !needFullBake,
-      provenance: true,
-      cache: !hasFlag('no-cache'),
-      swap: false,
-      // In this process, with this checkout's code: never in a daemon that may predate it.
-      offline: true,
-      quiet: true,
-    })
-  }
-
+  if (!existsSync(assetPath)) throw new Error(`Suite needs an existing asset at ${assetPath}.`)
   const allowBlankRun = hasFlag('allow-blank')
   const firstEnv = resolved.shots[0]?.env
   if (firstEnv) {
@@ -2051,7 +1976,7 @@ async function runWith(st, { t0, resolved, outDir, wantBake, wantBakeHero, wantA
 
   await cmdLoad({ st, file: assetPath, id: resolved.assetId, hotSwap: false, quiet: true })
   const expectedHero = JSON.parse(readFileSync(assetPath, 'utf8')).heroMesh
-  if (Object.hasOwn(WORKBENCH_SUITES, resolved.suite) && !expectedHero) throw new Error(`${resolved.suite} requires a heroMesh descriptor. Bake the asset again.`)
+  if (Object.hasOwn(WORKBENCH_SUITES, resolved.suite) && !expectedHero) throw new Error(`${resolved.suite} requires an existing asset with a heroMesh descriptor.`)
 
   if (knobsArg) {
     await cmdKnobs({ st, patch: loadJsonArg(knobsArg), quiet: true })
@@ -2075,8 +2000,7 @@ async function runWith(st, { t0, resolved, outDir, wantBake, wantBakeHero, wantA
       outDir,
       autoStarted,
       autoReloaded,
-      baked: Boolean(bakeInfo),
-      ...(bakeInfo?.heroOnly ? { heroOnlyBake: true } : {}),
+      baked: false,
       renderer: rendered[0]?.renderer,
       heroMesh: rendered[0]?.heroMesh ?? null,
       shotCount: rendered.length,
@@ -2205,6 +2129,7 @@ async function cmdState(opts = {}) {
 }
 
 async function cmdMask(opts = {}) {
+  if (opts.rebake || opts.swap || hasFlag('swap') || flag('glb')) return cmdBake()
   const maskDir = resolve(opts.maskDir ?? positionals[1] ?? '')
   const view = opts.view ?? positionals[2]
   const op = opts.op ?? positionals[3]
@@ -2223,17 +2148,12 @@ async function cmdMask(opts = {}) {
     ...(opts.circle ?? flag('circle') ? { circle: opts.circle ?? parseNums(flag('circle')) } : {}),
     ...(opts.polygon ?? opts.points ?? flag('points') ? { polygon: opts.polygon ?? opts.points ?? parsePts(flag('points')) } : {}),
     ...(opts.seed ?? opts.start ?? flag('start') ? { seed: opts.seed ?? opts.start ?? parseNums(flag('start')) } : {}),
-    ...(opts.rebake ? { rebake: opts.rebake } : (hasFlag('swap') || flag('glb')) && flag('glb') && flag('id') ? {
-      rebake: { glb: resolve(flag('glb')), id: flag('id'), maskDir },
-    } : {}),
   }
 
   let running = null
   try { running = readDaemonState() } catch { /* offline mask fallback */ }
   if (running) {
-    const res = body.rebake && (opts.swap ?? hasFlag('swap'))
-      ? await invokeTool(running, 'game_ext_workbench_mask_patch', body)
-      : await callJson(`${running.serverUrl}/workbench/mask`, null, body)
+    const res = await callJson(`${running.serverUrl}/workbench/mask`, null, body)
     console.log(JSON.stringify(res, null, 2))
     return res
   }
@@ -2346,6 +2266,7 @@ async function evalPage(st, expression, timeoutMs = 180_000) {
  * beauty shot, per-channel overlays, and the raw capture planes for offline re-analysis.
  */
 async function cmdDiffOracle(opts = {}) {
+  if (hasFlag('bake')) return cmdBake()
   const t0 = performance.now()
   const oracle = await import('./oracle-diff.mjs')
   const shots = String(opts.shots ?? flag('shots', DIFF_ORACLE_SHOTS.join(','))).split(',').map((s) => s.trim()).filter(Boolean).map(resolveWorkbenchShot)
@@ -2360,9 +2281,6 @@ async function cmdDiffOracle(opts = {}) {
   const assetDir = resolve(st.workbenchDir ?? DEFAULT_ASSETS_DIR)
   const assetArg = opts.asset ?? (opts.st ? null : flag('asset'))
   const assetPath = assetArg ? resolve(assetArg) : join(assetDir, `${id}.json`)
-  if (!assetArg && !opts.st && (hasFlag('bake') || !existsSync(assetPath))) {
-    await cmdBake({ glb: glbPath, id, outDir: assetDir, provenance: false, cache: !hasFlag('no-cache'), swap: false, quiet: true })
-  }
   const record = JSON.parse(readFileSync(assetPath, 'utf8'))
   if (!record.heroMesh) throw new Error(`${assetPath} has no heroMesh: the oracle compares hero cars only`)
   const pack = await oracle.buildOraclePack({ glbPath, outDir: assetDir, id, pose: heroVehicle(id)?.pose ?? DEFAULT_HERO_POSE })
