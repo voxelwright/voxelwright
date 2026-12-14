@@ -245,7 +245,8 @@ export function shopJoinery(
         if (tenantTrim) {
           // Pairs of plain and striped bolts in the canvas palette.
           const key = hashStr(s.id), alternate = key & 1
-          fabric = s.category === 'florist' ? (alternate ? 1 : 5)
+          fabric = s.category === 'grocery' || s.category === 'deli' ? 5
+            : s.category === 'florist' ? (alternate ? 1 : 5)
             : s.category === 'coffee' ? (alternate ? 4 : 0)
             : s.category === 'bakery' ? (alternate ? 2 : 0)
             : s.category === 'service' || s.category === 'laundry' ? 3

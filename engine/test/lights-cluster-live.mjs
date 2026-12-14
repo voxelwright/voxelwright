@@ -31,6 +31,7 @@ try {
     const {
       createLocalLights,
       LOCAL_LIGHTS_STRUCT,
+      SHOP_RECESS_WGSL,
       localLightsEval,
       CLUSTER_LIGHTS_WGSL,
       clusterLightsBindings,
@@ -689,6 +690,10 @@ fn fsUniform(vIn: VsOut) -> @location(0) vec4f {
     const { WET_LAMP_WGSL } = await import('/page/lamp-reflections.ts')
     const lamps = [0, 354.2, 900, 20, 84.2, 350, 2000, -50, 0, -1000, 80, 2000]
     localLights.beginFrame({ eye: [0, 0, 0], forward: [0, 0, 1] }, 0, 0, 0, 'high', 1, 0.8)
+    // Cross the two-word mask boundary and a shop grid seam. The wall
+    // faces (0.6, 0.8) and the door opens exactly along its normal.
+    for (let i = 0; i < 32; i++) localLights.addRecess(100, i * 30, 100, 1, 0, 6, 25)
+    localLights.addRecess(0, 9, 0, 0.6, 0.8, 15, 24)
     localLights.addStreetLamps(lamps, undefined, 1, true)
     localLights.finishFrame()
     const probe = device.createShaderModule({ code: `
@@ -696,6 +701,7 @@ fn fsUniform(vIn: VsOut) -> @location(0) vec4f {
       @group(0) @binding(0) var<uniform> localLights: LocalLights;
       @group(0) @binding(1) var<storage, read_write> found: array<vec4f>;
       ${WET_LAMP_WGSL}
+      ${SHOP_RECESS_WGSL}
       @compute @workgroup_size(1) fn main() {
         let uphill = normalize(vec3f(0, 354.2, 900));
         let p = vec3f(0.0);
@@ -705,9 +711,16 @@ fn fsUniform(vIn: VsOut) -> @location(0) vec4f {
         found[3] = wetLampHeads(p, normalize(vec3f(20, 84.2, 350)), 600, 0.12, 0.001, 0);
         found[4] = wetLampHeads(p, normalize(vec3f(2000, -50, 0)), -1, 0.12, 0.001, 0);
         found[5] = wetLampHeads(vec3f(-2000, 0, 3000), normalize(vec3f(1000, 80, -1000)), -1, 0.12, 0.001, 3606);
+        let paint = vec3f(0.12, 0.55, 0.85);
+        let wall = vec3f(-0.3, 21.5, -0.4);
+        let along = vec3f(-0.8, 0, 0.6);
+        found[6] = vec4f(recessPaint(wall, paint), recessPaint(wall + along * 13.0, paint).r);
+        found[7] = vec4f(recessPaint(wall - along * 13.0, paint).r,
+          recessPaint(wall + along * 16.0, paint).b, recessPaint(wall + vec3f(0, 13, 0), paint).b,
+          recessPaint(wall * vec3f(3, 1, 3), paint).b);
       }` })
     const pipe = await device.createComputePipelineAsync({ layout: 'auto', compute: { module: probe, entryPoint: 'main' } })
-    const hits = device.createBuffer({ size: 96, usage: GPUBufferUsage.COPY_SRC | GPUBufferUsage.STORAGE })
+    const hits = device.createBuffer({ size: 128, usage: GPUBufferUsage.COPY_SRC | GPUBufferUsage.STORAGE })
     const enc = device.createCommandEncoder()
     const pass = enc.beginComputePass()
     pass.setPipeline(pipe)
@@ -716,7 +729,7 @@ fn fsUniform(vIn: VsOut) -> @location(0) vec4f {
     pass.dispatchWorkgroups(1)
     pass.end()
     device.queue.submit([enc.finish()])
-    const reflected = Array.from(new Float32Array((await readBufferU32(hits, 24)).buffer))
+    const reflected = Array.from(new Float32Array((await readBufferU32(hits, 32)).buffer))
     hits.destroy()
     localLights.clear()
 
@@ -782,6 +795,9 @@ fn fsUniform(vIn: VsOut) -> @location(0) vec4f {
   check(h[4] === 0 && h[7] === 500 && h[8] === 0 && h[11] === -1,
     'a blocking surface and a ray that misses both lenses give no glint')
   check(h[16] > 0 && h[20] > 0, 'distant downhill and reverse rays cross lamp grid seams')
+  check(h[24] > h[25] && h[25] > h[26] && h[27] === h[24] && h[28] === h[24],
+    'warm plaster reaches both jambs across the grid seam')
+  check(h.slice(29,32).every(x => x === Math.fround(0.85)), 'the neighbouring wall, storey and surface beyond a hole keep their colour')
   check(
     result.beforeInit.clusteredNull && result.beforeInit.clusterCount === 0
       && result.beforeInit.bglNull && result.beforeInit.bgNull

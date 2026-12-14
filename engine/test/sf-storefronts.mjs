@@ -5,10 +5,10 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { hasStoreInterior, rawShopToMeta } from '../page/delivery.ts'
-import { DISPLAY_PANE, fittedStorefront, storefrontId } from '../page/storefront-layout.ts'
+import { DISPLAY_BULB, DISPLAY_PANE, fittedStorefront, storefrontId } from '../page/storefront-layout.ts'
 import { fasciaSpec, plainWall } from '../page/sign-slots.ts'
 import { synthesizeInteriorBlueprint } from '../page/interiors.ts'
-import { createWalkInManager, buildWalkInShellEdit, fitBlueprintToWalkIn, fitWalkInFootprint, walkInLocalToWorld } from '../page/walkin-interiors.ts'
+import { createWalkInManager, buildWalkInShellEdit, fitBlueprintToWalkIn, fitWalkInFootprint, walkInLocalToWorld, walkInWorldToLocal } from '../page/walkin-interiors.ts'
 import { RUN, RUN_FLOATS, shopJoinery as localJoinery } from '../page/shop-joinery.ts'
 import { numbers } from '../page/living.ts'
 import { BODY, ON_FOOT } from '../page/person.ts'
@@ -37,7 +37,7 @@ const overlays = [
 const approachRegressions = new Set(['ZENSHI Handcrafted Sushi', 'Beach Chalet Brewery & Restaurant'])
 let walked = 0
 const missing = []
-function crossThreshold(core, fit, store) {
+function crossThreshold(core, fit, store, inside = 0.25) {
   const cx = Math.round((fit.doorX + 3 * fit.nx) * 10), cz = Math.round((fit.doorZ + 3 * fit.nz) * 10)
   core.living_figure(cx - 2, fit.floorYCells + 5, cz - 1, ...BODY)
   const id = core.living_last(), motor = numbers(ON_FOOT)
@@ -55,7 +55,7 @@ function crossThreshold(core, fit, store) {
     assert.ok(pos, store.id)
     return -(pos[0] / 10 - fit.doorX) * fit.nx - (pos[2] / 10 - fit.doorZ) * fit.nz
   }
-  assert.ok(move(0, 60) < 0 && move(0.33, 240) > 0.25, 'failed to walk in: ' + store.id)
+  assert.ok(move(0, 60) < 0 && move(0.33, 240) > inside, 'failed to walk in: ' + store.id)
   assert.ok(Math.abs(pos[1] - fit.floorYCells) < 22, 'body left the floor: ' + store.id)
   assert.ok(move(-0.33, 360) < 0, 'failed to walk out: ' + store.id)
   walked++
@@ -224,17 +224,58 @@ if (styleC) {
     }
   }
   assert.ok(visible.size >= 2, 'no shelf labels visible through real street glass')
+  const bottles = new Set([...visible.values()].map(v => v.kind))
+  assert.ok(bottles.size >= 2, 'only one bottle pigment reaches the road through the narrow pane')
+  const recesses = () => {
+    const walls = []
+    manager.lights({ addSpot() {}, addPoint() {}, addRecess: (...wall) => walls.push(wall) })
+    return walls.filter(([a, , c]) => Math.hypot(a - x - dx, c - z - dz) < width / 2)
+  }
+  const walls = recesses()
+  assert.equal(walls.length, 1, 'unlit plaster at the back of the entrance still has daylight')
+  const [cx, floor, cz, rx, rz, half] = walls[0]
+  assert.equal(floor, room.floorYCells)
+  assert.equal(half, room.widthM * 5)
+  assert.ok(Math.abs((room.doorX*10 - cx)*rx + (room.doorZ*10 - cz)*rz - 15) < 0.01,
+    'shade must begin on the first unexcavated wall, behind the stock')
+  // Count real, independently coloured glass on the returns after the
+  // full-width threshold. Walk the line through the narrower inner aisle.
+  const returns = new Map()
+  for (let a = room.box[0]; a < room.box[3]; a++) for (let c = room.box[2]; c < room.box[5]; c++) {
+    const [u, v] = walkInWorldToLocal(room, (a + 0.5) / 10, (c + 0.5) / 10)
+    if (v < 1.2 || v >= 1.5 || u < 0 || u >= room.widthM) continue
+    const kind = core.world_kind(a, floor + 12, c)
+    if (Math.abs(u - room.doorLocalX) < 0.48) assert.equal(kind, 0, 'blocked aisle inside the doorway')
+    if ((kind & 15) === 11) returns.set([a, floor + 12, c], kind)
+  }
+  assert.ok(new Set(returns.values()).size >= 2, 'bare jambs behind the narrow grocery door')
   const lights = () => {
     const lamps = []
     manager.lights({ addSpot: (...light) => lamps.push(light), addPoint() {} })
-    return lamps.filter(([a, , c]) => Math.hypot(a - x - dx, c - z - dz) < width/2)
+    return lamps.filter(([a, , c]) => {
+      const [u, v] = walkInWorldToLocal(room, a / 10, c / 10)
+      return u >= 0 && u < room.widthM && v >= 0 && v < 1.5
+    })
   }
-  const lamps = lights()
-  assert.ok(lamps.some(([, b, , ax, dy, az, r, g, blue]) =>
+  const intact = lights()
+  assert.ok(intact.some(([, b, , ax, dy, az, r, g, blue]) =>
     b > grade+19 && dy < 0 && ax*nx + az*nz < 0 && r > g && g > blue), 'no warm light at the shelf')
   const cut = ([x, y, z]) => writeCoreEdits(core,
     boxes(Int32Array.of(x,x+1,y,y+1,z,z+1,0), [x,y,z,x+1,y+1,z+1]).words)
-  const { pane } = visible.values().next().value
+  const lens = ([a, b, c]) => [a, b + 1, c].map(Math.floor)
+  assert.equal(intact.length, 3, 'sash and two returns must all be lit')
+  for (const spot of intact) assert.equal(core.world_kind(...lens(spot)), DISPLAY_BULB, 'light misses its own lens')
+  const inspect = n => {
+    if (!n) return
+    for (const cut of read(new Uint32Array(core.memory.buffer, core.bodies_words(), n)).edits) {
+      assert.ok(cut.box[4] <= room.floorYCells + 26, 'a broken display light dropped the upper storey')
+    }
+  }
+  inspect(core.bodies_blast(...lens(intact[1]), 1, -1, 0))
+  for (let tick = 0; tick < 90; tick++) inspect(core.bodies_advance(1 / 60))
+  const lamps = lights()
+  assert.deepEqual(lamps, [intact[0], intact[2]], 'a broken lens kept its light or extinguished another')
+  const { pane, at: bottle, kind: colour } = visible.values().next().value
   cut(pane)
   assert.deepEqual(lights(), lamps, 'the chip turned off a surviving light')
   manager.ensureShop(grocer)
@@ -242,9 +283,16 @@ if (styleC) {
   assert.equal(core.world_kind(...pane), 0, 'opening the room replaced the chipped pane')
   for (const { at, kind } of visible.values()) assert.equal(core.world_kind(...at), kind, 'stock changed on approach')
   assert.deepEqual(lights(), lamps, 'the room moved a display light')
-  crossThreshold(core, room, grocer)
-  const [a, b, c] = lamps[0]
-  cut([a + nx * 1.1, b + 2, c + nz * 1.1].map(Math.floor))
+  assert.deepEqual(recesses(), [], 'shade from the old plaster remained inside the walk-in room')
+  core.bodies_blast(...bottle, 1, -1, 0)
+  for (let tick = 0; tick < 90; tick++) core.bodies_advance(1 / 60)
+  assert.equal(core.world_kind(...bottle), 0, 'the near bottle did not break')
+  for (const { at, kind } of visible.values()) {
+    if (kind !== colour) assert.equal(core.world_kind(...at), kind, 'the next bottle broke too')
+  }
+  for (const [p, kind] of returns) assert.equal(core.world_kind(...p), kind, 'entering replaced the retained stock')
+  crossThreshold(core, room, grocer, 2)
+  cut(lens(lamps[0]))
   assert.equal(lights().length, lamps.length - 1, 'a broken header left its light on')
   console.log('Columbus road: physical stock visible behind lit glass')
 }

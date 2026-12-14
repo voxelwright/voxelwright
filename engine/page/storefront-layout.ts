@@ -7,6 +7,9 @@ export const DOOR_HALF_WIDTH_CELLS = 9
 // The ordinary unlit window code (248) is shared across the Bay. Only the
 // polished version on a display gets clear transmission and a cut edge.
 export const DISPLAY_PANE = (248 << 8) | 128 | 11
+// Polished milk glass. A chip in this light uses the same small support
+// region and permanent damage record as the bottles underneath it.
+export const DISPLAY_BULB = (46 << 8) | 128 | 11
 
 const FOOD_CATEGORIES = new Set([
   'pizza', 'burger', 'coffee', 'cafe', 'bakery', 'restaurant', 'deli', 'ice_cream', 'bar',

@@ -281,11 +281,14 @@ export function dressWindow(boxes: Fitting[], id: string, lo: number, hi: number
   boxes.push([lo, hi, 1, 7, 3, 7, wood], [lo, hi, 7, 8, 2, 8, wood],
     [lo, hi, 13, 14, 2, 8, wood], [lo, hi, 22, 23, 2, 8, wood])
   for (const x of [lo, hi - 1]) boxes.push([x, x + 1, 8, 22, 3, 7, wood])
-  const count = Math.floor((hi - lo) / 5)
-  const start = lo + Math.floor((hi - lo - 5 * count) / 2) + 2
+  // Two three-cell bottles fit between the stiles of a 90 cm window.
+  // Keep the one-cell gap so breaking one does not take the other.
+  const stride = hi - lo === 9 ? 4 : 5
+  const count = Math.floor((hi - lo) / stride)
+  const start = lo + Math.floor((hi - lo - stride * count) / 2) + 2
   const glass = (h: number, t: number) => k(GLASS | POLISHED, hue(h, t))
   for (let i = 0; i < count; i++) {
-    const x = start + i * 5
+    const x = start + i * stride
     const variant = Math.floor(hash01(seed, x) * 12)
     const pick = (seed + i + 15) & 3
     const bottle = glass([9, 2, 12, 0][pick], 3)

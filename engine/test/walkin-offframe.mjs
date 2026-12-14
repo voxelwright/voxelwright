@@ -193,6 +193,11 @@ function depths(edit, fit) {
   const stores = [{ ...shops[0], category: 'florist' }, { ...shops[1], category: 'cafe' }]
   const edits = [], changes = []
   const manager = createWalkInManager({ ...options, shopWindows: true, lay: e => edits.push(e),
+    land: { ...land, world_kind(x, y, z) {
+      for (const { words: w } of edits) for (let i = 2; i < w.length; i += 5)
+        if (x >= w[i] && x < w[i+1] && w[i+2] === y && w[i+3] === z) return w[i+4]
+      return land.world_kind(x, y, z)
+    } },
     changes: { get editCount() { return changes.length }, editsSince: n => changes.slice(n) } })
   const at = { ...out(stores[0], 22), y: 40.2, yaw: Math.atan2(-nx, nz), onFoot: true, driving: false }
   let queued = false

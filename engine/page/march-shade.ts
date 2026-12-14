@@ -8,12 +8,12 @@
 //
 // Enables WGSL shader-f16 when gpu.canF16 is supported to cut VGPR footprint on Apple Silicon Metal.
 import type { World } from './world.ts'
-import { SHOP_WINDOWS } from './storefront-layout.ts'
+import { DISPLAY_BULB, SHOP_WINDOWS } from './storefront-layout.ts'
 import { MARKS } from './marks.ts'
 import { STYLE_C, LIT_PANE_SURFACE, nightGlowAtWgsl, styleCWallWgsl, warmWindowWgsl } from './style.ts'
 import { ASPHALT_LOOK_WGSL, ASPHALT_WET_WGSL } from './asphalt-look.ts'
 import { BROADWAY_WGSL } from './broadway-wgsl.ts'
-import { CLUSTER_LIGHTS_WGSL, LOCAL_LIGHTS_STRUCT, clusterLightsBindings, localLightsEval } from './lights.ts'
+import { CLUSTER_LIGHTS_WGSL, LOCAL_LIGHTS_STRUCT, SHOP_RECESS_WGSL, clusterLightsBindings, localLightsEval } from './lights.ts'
 import { WET_LAMP_WGSL } from './lamp-reflections.ts'
 import { TUBE_LIGHTS_EVAL_WGSL, TUBE_LIGHTS_STRUCT } from './tube-lights.ts'
 import { WORKBENCH_KNOBS_STRUCT } from './workbench-knobs.ts'
@@ -1093,6 +1093,7 @@ ${localLightsEval({ withOcclusion: true, withWet: true })}
 ${NIGHT_SURFACE_WGSL}
 
 ${WET_LAMP_WGSL}
+${STYLE_C && SHOP_WINDOWS ? SHOP_RECESS_WGSL : ''}
 
 // 512-light 3D frustum-clustered local-light evaluator calibrated identically to PR #192/#208 HDR GGX
 // (lights.ts scales cluster radiance by dHalf^2 and stores dHalf in extra.x, shadow in extra.y, focus in extra.w).
@@ -1534,6 +1535,10 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
     let pixel = hit.t * g.pixel / ROAD_UNIT;
     let lean = vec2f(abs(dot(rd, n)), sqrt(max(1.0 - rd.y * rd.y, 0.0)));
     albedo = wallFinish(paintKind, plain, vec3f(p.x, p.y - g.sea, p.z) / ROAD_UNIT, n, vec2f(pixel) / max(lean, vec2f(0.12)));
+  }` : ''}
+  ${STYLE_C && SHOP_WINDOWS ? `if (stuff == 9u && hit.level == 0u && abs(hit.n.y) < 0.5 && hit.t < 800.0 &&
+      shadeExtra.anchorInfo.w < 0.5 && (localLights.info.z & 2u) != 0u) {
+    albedo = recessPaint(vec3f(hit.cell) - shadeExtra.anchorInfo.xyz + 0.5, albedo);
   }` : ''}
   // The old colour varied by whole block and re-seeded whenever the road
   // climbed a cell. Keep the material tint and get wear from continuous XZ.
@@ -2395,8 +2400,9 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
     ${STYLE_C && SHOP_WINDOWS ? `// The clear, unlit shop sash has no painted sky or room of its own.
     // Highlight exposed cut edges where the adjacent ray goes through a hole.
     if (displayPane(pane1Kind) && pane1Level == 0u) {
-      add1 = own1 * 0.25 + vec3f(0.060, 0.085, 0.105) * mir1;
-      through1 = vec3f(0.93 * (1.0 - mir1));
+      // Keep a cool grazing highlight without bleaching the warm stock.
+      add1 = own1 * 0.15 + vec3f(0.055, 0.078, 0.105) * mir1;
+      through1 = vec3f(0.95 * (1.0 - mir1));
       if (across1 > 4.0) {
         let stepPx = i32(clamp(round(across1 * 0.12), 1.0, 3.0));
         for (var i = 0; i < 4; i++) {
@@ -2452,7 +2458,8 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
       let m = looks.material[stuff];
       let lp = litPrimary(g.eye, rd, hit, select(lights, lights * 2u, glass), px, jitUV, v0, v1.z);
       probeAlbedoOut = lp.albedo;
-      var own = lp.col;
+      var own = lp.col;${STYLE_C && SHOP_WINDOWS ? `
+      if ((hit.kind & 65535u) == ${DISPLAY_BULB}u) { own += vec3f(3.2, 2.25, 1.28); }` : ''}
       outAlpha = min(outAlpha, lp.alpha);
       var n = lp.n;
       let across = 1.0 / (scale * max(hit.t, 1.0) * g.pixel);

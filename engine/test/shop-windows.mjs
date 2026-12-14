@@ -11,22 +11,29 @@ import { decodePng } from './sf-towers.mjs'
 import { rawShopToMeta } from '../page/delivery.ts'
 
 // The daytime 80-degree Columbus panel, separate from the close deli
-// camera. Look below the striped awning only. Several distinct readable
-// warm details must survive the glass, with both light and dark tones.
+// camera. Check the stock under the awning separately from the doorway.
+// A bright shelf beside a solid blue facade used to pass their joint crop.
 if (has('columbus-frame')) {
   const { data, w, h } = decodePng(readFileSync(arg('columbus-frame')))
-  assert.deepEqual([w, h], [1280, 720])
-  let warm = 0, lit = 0, shadow = 0
+  assert.ok((w === 1280 && h === 720) || (w === 1920 && h === 1080), 'expected the 80° daylight road camera')
+  const scale = w / 1280
+  let warm = 0, lit = 0, shadow = 0, entry = 0, exterior = 0
   const columns = new Set()
-  for (let y = 365; y < 410; y++) for (let x = 392; x < 459; x++) {
-    const i = (y * w + x) * 4
+  for (let y = 370; y < 406; y++) for (let x = 391; x < 462; x++) {
+    const i = (Math.round(y * scale) * w + Math.round(x * scale)) * 4
     const r = data[i], g = data[i+1], b = data[i+2]
+    if (x < 425) {
+      entry++
+      if (b > r + 40 && g > r + 30) exterior++
+    }
+    if (x < 441) continue
     if (r > 90 && r > g + 10 && r > b + 16) { warm++; columns.add(x) }
     const light = (2 * r + 5 * g + b) / 8
     if (light >= 100) lit++
     if (light <= 65) shadow++
   }
-  console.log('Columbus display', { warm, columns: columns.size, lit, shadow })
+  console.log('Columbus display', { warm, columns: columns.size, lit, shadow, exterior, entry })
+  assert.ok(exterior < entry / 4, 'blue exterior covers the recessed entrance')
   // At this distance a 10 cm cell projects to about 2 pixels. A single
   // bulb or sign reflection cannot stand in for the lit merchandise.
   assert.ok(warm >= 8 * 8 && columns.size >= 10 && lit >= 8 * 8 && shadow >= 8 * 8,

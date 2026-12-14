@@ -93,6 +93,24 @@ const { createLocalLights, LIGHT_CAR } = await import('../page/lights.ts')
 const lights = createLocalLights(device)
 await lights.initClustered()
 const view = { eye: [0, 50, 0], forward: [0, 0, 1], right: [1, 0, 0], up: [0, 1, 0], tanHalf: 0.6 }
+await ok('recesses use the current anchor and retire even without any point lights', () => {
+  const light = createLocalLights(device)
+  const begin = () => light.beginFrame(view, -10, 100, 30, 'high', 0, 0)
+  const bytes = () => last(/^local lights$/).bytes
+  begin()
+  light.addRecess(20, 35, 110, 1, 0, 14, 31)
+  light.finishFrame()
+  assert.equal(new Uint32Array(bytes())[6] & 2, 2)
+  assert.deepEqual([...new Float32Array(bytes()).slice(-8)], [30, -65, 80, 14, 1, 0, 31, 0])
+  begin()
+  light.finishFrame()
+  assert.equal(new Uint32Array(bytes())[6] & 2, 0)
+  begin()
+  light.addRecess(20, 35, 110, 1, 0, 14, 31)
+  light.finishFrame()
+  light.clear()
+  assert.equal(new Uint32Array(bytes())[6] & 2, 0)
+})
 await ok('only wet, live mesh lamps supply heads, including a hill and a distant lamp with no nearby pool', () => {
   const light = createLocalLights(device)
   const draw = (positions, mesh, wet = 0.8) => {

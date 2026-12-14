@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { dressWindow, hue } from '../page/interior-modules.ts'
 import { palette } from '../page/palette.ts'
 import { stockWindow } from '../page/shop-display.ts'
-import { dressShopWindow } from '../page/shop-props.ts'
+import { dressShopWindow, shopDresser } from '../page/shop-props.ts'
 import { walkInWorldToLocal } from '../page/walkin-interiors.ts'
 
 function slot(category, width, id = 'unit', lo = 4) {
@@ -28,7 +28,7 @@ function streetFace(s) {
 function silhouette(s) {
   return new Set(streetFace(s).keys())
 }
-const tenants = ['florist', 'coffee', 'grocery', 'bakery', 'laundry', 'closed']
+const tenants = ['florist', 'coffee', 'grocery', 'bakery', 'laundry', 'closed', 'boutique']
 for (const width of [9, 16, 28, 47]) {
   const views = tenants.map(c => silhouette(slot(c, width)))
   for (const [i, view] of views.entries()) for (let j=0;j<i;j++) {
@@ -68,11 +68,10 @@ console.log('shop-props:', layouts, 'deterministic layouts,', tenants.length, 'd
 
 // A corner can skip a one-cell leg or stem. Sample the same world-cell centres
 // as the angled shell and flood from the floor, using only face neighbours.
-function supportedShelf(s, degrees, shift) {
+function supportedShelf(s, degrees, shift, boxes = dress(s)) {
   const radians = degrees * Math.PI / 180
   const fit = { doorX: shift, doorZ: 0.05, doorLocalX: s.doorLo / 10,
     nx: Math.sin(radians), nz: Math.cos(radians) }
-  const boxes = dress(s)
   const stock = new Set(), pending = []
   const shelf = new Map()
   const key = (x,y,z) => x + 256*z + 65536*y
@@ -105,6 +104,18 @@ for (const category of examples) for (const width of [4,6,7,11,15,16,23,34]) {
 }
 console.log('shop-props:', corners, 'supported projections')
 
+let returns = 0
+for (const category of ['grocery', 'cafe']) for (const width of [4, 6, 10, 14, 21]) {
+  const s = { ...slot(category, width, 'return', 1), depth: 15 }
+  const boxes = []
+  shopDresser(boxes, s.lo, s.hi, 12, 10, category === 'grocery')
+  for (const degrees of angles) for (const shift of shifts) {
+    supportedShelf(s, degrees, shift, boxes)
+    returns++
+  }
+}
+console.log('shop-props:', returns, 'supported dresser projections')
+
 // A 31-cell frontage with a full doorway leaves a nine-cell stock span.
 // Count the nearest occupied cells at bottle height after rasterisation.
 const narrow = { ...slot('grocery', 9, 'small-market', 1), doorLo: 11, doorHi: 30 }
@@ -112,6 +123,7 @@ for (const degrees of angles) for (const shift of shifts) {
   const shelf = supportedShelf(narrow, degrees, shift)
   const glass = [...shelf.values()].filter(({ kind }) => (kind & 15) === 11)
   assert.ok(glass.length >= 2, `expected at least two glass columns at y=15 on a ${degrees}° wall, got ${glass.length}`)
+  assert.equal(new Set(glass.map(c => c.kind)).size, 2, `two separate bottles must face the street on a ${degrees}° wall`)
 }
 console.log('shop-props: narrow grocery retains visible glass in', angles.length * shifts.length, 'projections')
 
@@ -157,9 +169,18 @@ for (const name of ['Launderland', 'Laundropalooza', 'Wash Mart Coin-Op', 'Fluff
 }
 service.place.name = 'Tailor'
 assert.ok(dress(service).length)
-for (const category of ['salon', 'fitness', 'bank', 'books', 'boutique', 'hardware', 'pharmacy', 'cinema', 'urgent_care']) {
+for (const category of ['salon', 'fitness', 'bank', 'books', 'hardware', 'pharmacy', 'cinema', 'urgent_care']) {
   assert.deepEqual(dress(slot(category, 16)), dress(service))
 }
+// A full-width boutique on Columbus used to have one small notice board.
+const clothing = streetFace(slot('boutique', 53))
+const pieces = new Set(), colours = new Set()
+for (const [key, c] of clothing) {
+  if (key % 24 !== 15) continue
+  colours.add(c.paint)
+  pieces.add(Math.floor(key / 24))
+}
+assert.ok(colours.size >= 4 && pieces.size >= 24 && pieces.size < 48, 'clothes with air between them must span the window')
 for (const category of ['bodega', 'convenience_store']) assert.deepEqual(dress(slot(category, 16)), dress(slot('grocery', 16)))
 for (const category of examples) assert.deepEqual(dress(slot(category, 5)), dress(slot('service', 5)))
 const stock = []

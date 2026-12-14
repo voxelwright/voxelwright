@@ -42,7 +42,8 @@ import type {
 } from './interiors.ts'
 
 import { BAY_DEPTH, stockWindow } from './shop-display.ts'
-import { DISPLAY_PANE, DOOR_HALF_WIDTH_CELLS, footprintsMeet, hasStoreInterior } from './storefront-layout.ts'
+import { shopDresser } from './shop-props.ts'
+import { DISPLAY_BULB, DISPLAY_PANE, DOOR_HALF_WIDTH_CELLS, footprintsMeet, hasStoreInterior } from './storefront-layout.ts'
 
 const M = 10 // 10 world cells per metre
 const CONCRETE = 7, PLASTER = 9, WOOD = 10, GLASS = 11, LAMP = 15
@@ -582,7 +583,7 @@ function placement(doorX: number, doorZ: number, nx: number, nz: number, floorYC
  * without any furniture, sign, or NPC clipping walls or obstructing the open storefront doorway.
  */
 export function fitBlueprintToWalkIn(bp: InteriorBlueprint, fit: WalkInPlacement, display = false): InteriorBlueprint {
-  const frontClear = display ? BAY_DEPTH / M + 0.05 : 0.95
+  const frontClear = display ? bayDepth(fit) / M + 0.05 : 0.95
   const sx = fit.widthM / Math.max(1, bp.room.widthM)
   const sz = fit.depthM / Math.max(1, bp.room.depthM)
   const kit = getInteriorModuleKit()
@@ -756,6 +757,12 @@ function squareFront(fit: WalkInPlacement) {
 }
 
 /** The stock and its lighting use exactly the same clearance. */
+// A narrow walk-in has little room beside the opening. Turn its stock
+// round the jambs on 30 cm deep shelves beyond the ordinary threshold.
+function bayDepth(fit: WalkInPlacement) {
+  return !fit.sharedFront && fit.depthM >= 2.5 && fit.widthM <= 4.4 ? BAY_DEPTH + 3 : BAY_DEPTH
+}
+
 function shopOpenings(fit: WalkInPlacement, display?: StorePlaceMeta) {
   const width = Math.round(fit.widthM * M)
   const windowOnly = display && (fit.sharedFront || !hasStoreInterior(display.category))
@@ -767,6 +774,21 @@ function shopOpenings(fit: WalkInPlacement, display?: StorePlaceMeta) {
     ? [[1, d0 - 1], [d1 + 1, width - 1]] : [[4, d0 - 2], [d1 + 2, width - 4]]
   return { windowOnly, doorCX, d0, d1, spans: spans.filter(([lo, hi]) => hi - lo >= 4),
     doorH: Math.min(Math.round(fit.heightM * M) - 5, 23) }
+}
+
+// One lamp schedule for solid lenses and the lights aimed at the goods.
+// Integer coordinates identify a single cell in each glass diffuser.
+function shopLamps(fit: WalkInPlacement, display: StorePlaceMeta) {
+  const { spans, doorH, doorCX, windowOnly } = shopOpenings(fit, display)
+  const lamps: [number, number, number][] = []
+  for (const [lo, hi] of spans) {
+    const count = Math.min(3, Math.ceil((hi - lo) / 24))
+    for (let i = 0; i < count; i++) lamps.push([Math.floor(lo + (i + 0.5) * (hi - lo) / count), doorH - 1, 2])
+  }
+  if (!windowOnly && bayDepth(fit) > BAY_DEPTH) {
+    for (const x of [doorCX - 8, doorCX + 8]) lamps.push([x, doorH + 1, 9])
+  }
+  return lamps
 }
 
 // A compact shop can have space for a door and a display but no usable
@@ -816,7 +838,7 @@ export function startWalkInShell(
   // One frontage for both voxel writers. Clear the old Bay sash and reveals before laying the new glass.
   // The door is held fully open along the right jamb, with a flush sill and a clear 1.8 m central approach.
   const frontOut = -ENTRY_CLEAR_CELLS - recess
-  const frontIn = display ? BAY_DEPTH : 10
+  const frontIn = display ? bayDepth(fit) : 10
   // Unlit sash glass (248) transmits the real room even at night. On diagonal
   // walls the marcher also joins the steps of this pane into one sheet.
   const glazing = display ? DISPLAY_PANE : GLASS_CLR
@@ -826,38 +848,59 @@ export function startWalkInShell(
       [1, W - 1, 1, 7, 0, 1, wainscotKind],
       [1, W - 1, 7, H - 1, 0, 1, accentKind],
     )
+    const seed = display ? interiorSeed(display) : 0
+    const grocer = display && (isSupermarketCategory(display.category) || display.category === 'deli')
+    const frame = display ? k(WOOD, hue(grocer ? 11 : [11, 15, 1, 23][seed & 3], 6)) : trimKind
     if (display) {
-      // Replace the old projecting sash across the jambs and lintel too.
-      const frame = k(WOOD, hue(10, 7)), bead = k(WOOD, hue(10, 5))
+      // Dark enamel on the stile, a narrow brass drip edge on the sill.
+      const bead = k(WOOD, hue(3, 3))
       const top = Math.min(H - 1, doorH + 7)
       // Only a doorway needs clearance down to the threshold. Under a
       // display sill keep the pavement, which can rise across the span.
       frontage.push([0, W, windowOnly ? 6 : 1, top, frontOut, 0, 0],
-        [0, W, 0, top, -1, 1, frame], [0, W, 0, 2, -2, 0, bead],
-        [0, W, 6, 7, -2, 0, bead], [0, W, doorH + 1, doorH + 2, -2, 0, bead])
+        [0, W, 0, top, -1, 1, frame], [0, W, 0, 2, -2, 0, frame],
+        [0, W, 5, 6, -2, 0, bead], [0, W, 6, 7, -2, 0, frame],
+        [0, W, doorH + 1, doorH + 2, -2, 0, frame])
+      for (const edge of [0, W - 1]) frontage.push([edge, edge + 1, 1, doorH + 2, -2, 1, frame])
     }
-    const seed = display ? interiorSeed(display) : 0
     for (const [lo, hi] of spans) {
       frontage.push(
         [lo, hi, 7, doorH + 1, frontOut, 0, 0],
         [lo, hi, 7, doorH + 1, 0, 1, glazing],
-        [lo, hi, 6, 7, 0, 1, trimKind],
+        [lo, hi, 6, 7, 0, 1, frame],
       )
       if (display) stockWindow(frontage, {
-        place: display, seed, lo, hi, depth: BAY_DEPTH, height: H - 1, doorLo: d0, doorHi: d1,
+        place: display, seed, lo, hi, depth: frontIn, height: H - 1, doorLo: d0, doorHi: d1,
       })
     }
     const leaf = 10
     if (!windowOnly) frontage.push(
       [d0, d1, 1, doorH + 1, frontOut, 2, 0],
       [d0 - 1, d1 + 1, 0, 1, -3 - recess, 2, trimKind],
-      [d0 - 1, d0, 1, doorH + 2, -1, 1, trimKind],
-      [d1, d1 + 1, 1, doorH + 2, -1, 1, trimKind],
-      [d0 - 1, d1 + 1, doorH + 1, doorH + 2, -1, 1, trimKind],
-      [d1, d1 + 1, 1, doorH, 1, leaf, trimKind],
+      [d0 - 1, d0, 1, doorH + 2, -1, 1, frame],
+      [d1, d1 + 1, 1, doorH + 2, -1, 1, frame],
+      [d0 - 1, d1 + 1, doorH + 1, doorH + 2, -1, 1, frame],
+      [d1, d1 + 1, 1, doorH, 1, leaf, frame],
       [d1, d1 + 1, 3, doorH - 1, 2, leaf - 1, glazing],
-      [d1, d1 + 1, 10, 11, 2, leaf - 1, trimKind],
+      [d1, d1 + 1, 10, 11, 2, leaf - 1, frame],
     )
+    if (display) {
+      if (!windowOnly) {
+        const y = doorH + 1
+        frontage.push([d0 - 1, d1 + 1, y, y + 2, 1, frontIn, k(WOOD, hue(2, 6))])
+        // The first 1.2 m of the opening keeps its full 1.9 m width.
+        // On narrow lots the returns frame a straight 1.1 m aisle.
+        if (frontIn > BAY_DEPTH) {
+          shopDresser(frontage, 1, doorCX - 5, BAY_DEPTH, seed, !!grocer)
+          shopDresser(frontage, doorCX + 6, W - 1, BAY_DEPTH, seed + 1, !!grocer)
+        }
+      }
+      for (const [x, y, z] of shopLamps(fit, display)) {
+        if (y < doorH) frontage.push([x - 1, x + 2, y + 1, doorH + 2, 1, z + 2, frame],
+          [x - 2, x + 3, doorH + 1, doorH + 2, 0, z + 2, frame])
+        frontage.push([x - 1, x + 2, y, y + 1, z - 1, z + 2, DISPLAY_BULB])
+      }
+    }
   }
 
   // Fast path: genuinely axis-aligned placements emit ultra-compact BoxRuns (tag 5, < 3 KB per shop!).
@@ -951,8 +994,8 @@ export function startWalkInShell(
   // General path: angled street facades (e.g. Market St, Columbus Ave) rasterized into sorted horizontal X-runs (`Edit::Runs`).
   // Clip before allocating column tables. Keep the full depth D in the
   // material rules so the join cannot acquire an extra wall or floor seam.
-  const low = part === 'extension' ? BAY_DEPTH : frontOut
-  const high = part === 'bay' ? BAY_DEPTH : D
+  const low = part === 'extension' ? frontIn : frontOut
+  const high = part === 'bay' ? frontIn : D
   const bounds = part === 'whole' ? fit.box : placement(fit.doorX, fit.doorZ, fit.nx, fit.nz,
     fit.floorYCells, fit.widthM, high / M, fit.heightM, fit.doorLocalX, fit.recessM, (low - 2) / M).box
   const [x0, y0, z0, x1, y1, z1] = bounds
@@ -995,10 +1038,9 @@ export function startWalkInShell(
   }
   const lampX1 = Math.floor(W * 0.3), lampX2 = Math.floor(W * 0.7)
 
-  // A light plaster reveal separates the stock from the dark wood
-  // below it. Only closed displays have a back here. Never lay a
-  // temporary wall across the join with the room.
-  const reveal = k(PLASTER, hue(3, 1))
+  // Warm recessed plaster and a stained timber dado. Only a closed
+  // display has a back at the join with the room.
+  const reveal = k(PLASTER, hue(3, 3))
   const base = k(WOOD, hue(2, 6))
   const cellKind = (lx: number, ly: number, lz: number): number => {
     // Sub-floor foundation
@@ -1019,7 +1061,7 @@ export function startWalkInShell(
     }
     // Side & back interior walls
     if (lx === 0 || lx === W - 1 || lz === D - 1) {
-      if (display && (lz < BAY_DEPTH || lz === D - 1)) return ly < 7 ? base : reveal
+      if (display && (lz < frontIn || lz === D - 1)) return ly < 7 ? base : reveal
       if (ly === wainH || ly === H - 4) return accentKind
       return ly < wainH ? wainscotKind : wallKind
     }
@@ -1128,6 +1170,19 @@ export const shopPriority = (
   return score
 }
 
+// Match mapRow on both diagonal walls and snapped door cells. Reuse
+// this footprint for the end of the light recess and for edit overlap.
+function bayFootprint(fit: WalkInPlacement) {
+  const { nx, nz } = fit, halfWidth = fit.widthM * M / 2
+  const square = squareFront(fit)
+  const along = halfWidth - (square ? shopOpenings(fit).doorCX + 0.5 : fit.doorLocalX * M)
+  const depth = (bayDepth(fit) - Number(square)) / 2
+  const x = square ? Math.round(fit.doorX * M) + 0.5 : fit.doorX * M
+  const z = square ? Math.round(fit.doorZ * M) + 0.5 : fit.doorZ * M
+  return { x: x - nz * along - nx * depth, z: z + nx * along - nz * depth,
+    cos: nz, sin: nx, halfWidth, halfDepth: bayDepth(fit) / 2, square }
+}
+
 /** Test actual removing strokes, including mixed solver rows. The
  * enclosing edit box alone can span several shops on a diagonal. */
 export function breachesBay(fit: WalkInPlacement, edit: Edit) {
@@ -1135,35 +1190,26 @@ export function breachesBay(fit: WalkInPlacement, edit: Edit) {
   const [x0, y0, z0, x1, y1, z1] = edit.box, b = fit.box
   const floor = fit.floorYCells, top = floor + fit.heightM * M
   if (x0 >= b[3] || x1 <= b[0] || z0 >= b[5] || z1 <= b[2] || y0 >= top || y1 <= floor) return false
-  const { nx, nz } = fit, half = fit.widthM * M / 2
-  // Match mapRow: square fronts index from the snapped door cell.
-  // Test cell centres, so a neighbouring row sharing an edge cannot hit.
-  const square = squareFront(fit)
-  const along = half - (square ? shopOpenings(fit).doorCX + 0.5 : fit.doorLocalX * M)
-  const depth = (BAY_DEPTH - Number(square)) / 2
-  const x = square ? Math.round(fit.doorX * M) + 0.5 : fit.doorX * M
-  const z = square ? Math.round(fit.doorZ * M) + 0.5 : fit.doorZ * M
-  const bay = { x: x - nz * along - nx * depth, z: z + nx * along - nz * depth,
-    cos: nz, sin: nx, halfWidth: half, halfDepth: BAY_DEPTH / 2 }
+  const bay = bayFootprint(fit)
   for (const { words: w } of ownershipMasks(edit, true)) {
     if (w[0] === 0) {
       const [, x, y, z, radius] = w
       const [u, v] = walkInWorldToLocal(fit, (x + 0.5) / M, (z + 0.5) / M)
       if (Math.hypot(Math.max(0, -u, u - fit.widthM) * M, Math.max(0, floor - y, y - top),
-        Math.max(0, -v * M, v * M - BAY_DEPTH)) <= reachOf(radius, 0)) return true
+        Math.max(0, -v * M, v * M - bayDepth(fit))) <= reachOf(radius, 0)) return true
       continue
     }
     for (let i = 2; i < w.length; i += 7) {
       if (w[i + 2] >= top || w[i + 3] <= floor || w[i] >= w[i + 1] || w[i + 4] >= w[i + 5]) continue
       if (!footprintsMeet(bay, { x: (w[i] + w[i + 1]) / 2, z: (w[i + 4] + w[i + 5]) / 2,
         cos: 1, sin: 0, halfWidth: (w[i + 1] - w[i] - 1) / 2, halfDepth: (w[i + 5] - w[i + 4] - 1) / 2 })) continue
-      if (square) return true
+      if (bay.square) return true
       // Touching a rotated boundary does not imply a shared voxel.
       // Test cell centres using the same half-open intervals as mapRow.
       for (let z = Math.max(w[i + 4], b[2]); z < Math.min(w[i + 5], b[5]); z++) {
         for (let x = Math.max(w[i], b[0]); x < Math.min(w[i + 1], b[3]); x++) {
           const [u, v] = walkInWorldToLocal(fit, (x + 0.5) / M, (z + 0.5) / M)
-          if (u >= 0 && u * M < Math.round(fit.widthM * M) && v >= 0 && v * M < BAY_DEPTH) return true
+          if (u >= 0 && u * M < Math.round(fit.widthM * M) && v >= 0 && v * M < bayDepth(fit)) return true
         }
       }
     }
@@ -1181,25 +1227,21 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
   // Local lighting belongs to the same retained header, before and
   // after the room opens. Cache the mounting cells with the active bay.
   type Downlight = { at: [number, number, number]; mount: [number, number, number] }
-  const downlights = new Map<string, Downlight[]>()
+  type LitFront = { lamps: Downlight[]; bay: ReturnType<typeof bayFootprint>; soffit: number }
+  const downlights = new Map<string, LitFront>()
   const mountLights = (place: StorePlaceMeta, fit: WalkInPlacement) => {
-    const { spans, doorH, doorCX } = shopOpenings(fit, place)
+    const { doorH, doorCX } = shopOpenings(fit, place)
     const lamps: Downlight[] = []
-    for (const [lo, hi] of spans) {
-      const count = Math.min(3, Math.ceil((hi - lo) / 24))
-      for (let i = 0; i < count; i++) {
-        const x = (lo + (i + 0.5) * (hi - lo) / count) / M
-        const mount = walkInLocalToWorld(fit, x, (doorH + 1) / M, 0)
-        if (squareFront(fit)) {
-          // mapRow uses the rounded doorway and integral cell offsets.
-          const along = Math.floor(x * M) - doorCX
-          mount[0] = Math.round(fit.doorX * M) - fit.nz * along
-          mount[2] = Math.round(fit.doorZ * M) + fit.nx * along
-        }
-        lamps.push({ at: walkInLocalToWorld(fit, x, (doorH - 1) / M, 0.11), mount })
+    for (const [x, y, z] of shopLamps(fit, place)) {
+      const mount = walkInLocalToWorld(fit, (x + 0.5) / M, y / M, (z + 0.5) / M)
+      if (squareFront(fit)) {
+        mount[0] = Math.round(fit.doorX * M) - fit.nz * (x - doorCX) - fit.nx * z
+        mount[2] = Math.round(fit.doorZ * M) + fit.nx * (x - doorCX) - fit.nz * z
       }
+      for (let i = 0; i < 3; i++) mount[i] = Math.floor(mount[i])
+      lamps.push({ mount, at: [mount[0] + 0.5, mount[1] - 0.5, mount[2] + 0.5] })
     }
-    downlights.set(place.id, lamps)
+    downlights.set(place.id, { lamps, bay: bayFootprint(fit), soffit: doorH + 1 })
   }
   const moduleKit = getInteriorModuleKit()
   const hydrated = new Map<string, HydratedShop>()
@@ -2225,13 +2267,19 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
   }
 
   const lights = (sink: LocalLightSink) => {
-    for (const [id, lamps] of downlights) {
-      if (!liveTier(id, 'bay')) continue
-      const { nx, nz } = measured.get(id)!
+    for (const [id, { lamps, bay, soffit }] of downlights) {
+      const tier = liveTier(id, 'room')
+      if (!tier) continue
+      const fit = measured.get(id)!
+      const { nx, nz } = fit
+      // Before the room opens, the first unexcavated plaster at the
+      // rear of the recess still has the exterior's sun and paint.
+      if (tier === 'bay' && fit.depthM * M > bayDepth(fit) && sink.addRecess) {
+        sink.addRecess(bay.x - nx * bay.halfDepth, fit.floorYCells, bay.z - nz * bay.halfDepth,
+          nx, nz, bay.halfWidth, soffit)
+      }
       for (const { at, mount } of lamps) {
-        // The fixture faces into the shelf from just behind the pane.
-        // A broken pane leaves it on. Removing its header takes it out.
-        if (opts.land.world_kind && !opts.land.world_kind(Math.floor(mount[0]), Math.floor(mount[1]), Math.floor(mount[2]))) continue
+        if (opts.land.world_kind && opts.land.world_kind(...mount) !== DISPLAY_BULB) continue
         sink.addSpot(at[0], at[1], at[2], -nx * 0.35, -0.937, -nz * 0.35,
           3.2, 2.25, 1.28, 26, 15, 0.34, 0.81, 0, 0, 0.18, 78, LIGHT_EXTRA)
       }
@@ -2399,7 +2447,7 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
           const fit = measured.get(id)!
           if (cx < fit.box[0] || cx >= fit.box[3] || cz < fit.box[2] || cz >= fit.box[5]) continue
           const [x, z] = walkInWorldToLocal(fit, cx / M, cz / M)
-          if (x >= -0.3 && x <= fit.widthM + 0.3 && z >= -0.6 && z <= (tier === 'bay' ? BAY_DEPTH / M : fit.depthM) + 0.3) return true
+          if (x >= -0.3 && x <= fit.widthM + 0.3 && z >= -0.6 && z <= (tier === 'bay' ? bayDepth(fit) / M : fit.depthM) + 0.3) return true
         }
         return false
       }

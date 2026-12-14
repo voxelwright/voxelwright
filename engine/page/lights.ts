@@ -4,14 +4,14 @@
 //
 // Performance design:
 // - Dual-backend zero-GC architecture:
-//   1. Compact 4,640-byte uniform buffer (fits in L1 constant cache) with an 8x8 horizontal XZ spatial tile
+//   1. The first 4,640 bytes of the uniform hold the lights and an 8x8 horizontal XZ spatial tile
 //      bitmask (64 bits per cell) holding the top 12 / 28 / 48 priority lights for pieces.ts, people.ts,
 //      wheels.ts, puffs.ts, water.ts, and Low preset / fallback shading.
 //   2. Optional 512-light GPU Compute 3D Frustum-Clustered backend (`lights-cluster.ts`, 16 x 9 x 24 = 3,456
 //      clusters with logarithmic Z-slices) initialized via `initClustered()` and dispatched via `dispatchCluster()`,
 //      separating skyscraper floors vertically and near/far streets in depth without CPU binning.
 // - Zero-GC CPU frame packing using pre-allocated flat typed-array pools (zero per-frame JS object allocations).
-// - Zero daytime GPU cost via WGSL `override NIGHT` + `override LOCAL_OCCLUDE` pipeline specialization in march.ts.
+// - Night and occlusion paths specialize via WGSL overrides. Switched shop displays also use the grid by day.
 // - Scales across graphics presets:
 //     low    (0): up to 12 lights (max 5 street, 3 extra), combined front beam, diffuse only.
 //     medium (1): up to 28 lights (max 12 street, 8 extra), combined front beam, diffuse + clearcoat/wet specular.
@@ -66,9 +66,13 @@ const HEADER_FLOATS = 8 // grid(4) + info(4)
 const CELLS_U32 = (GRID_DIM * GRID_DIM) * 2 // 64 cells * 2 u32 (64-bit mask each) = 128 u32 = 512 bytes
 const LIGHT_FLOATS = 16 // 4 vec4f = 64 bytes per light
 const LAMP_DROP = 1.5 // cells between the lamp glass and the light below its housing
-// Append a grid of the standing lenses, independent of the budget for
-// direct light pools. The whole uniform still fits within 16 KiB.
-const LAMP_GRID = HEADER_FLOATS + CELLS_U32 + MAX_LOCAL_LIGHTS * LIGHT_FLOATS
+// Recessed shop walls and standing lenses are independent of the budget
+// for direct light pools. The entire uniform still fits within 16 KiB.
+const SHOP_GRID = HEADER_FLOATS + CELLS_U32 + MAX_LOCAL_LIGHTS * LIGHT_FLOATS
+const SHOP_MASKS = SHOP_GRID + 4
+const RECESSES = SHOP_MASKS + CELLS_U32
+const MAX_RECESSES = 64
+const LAMP_GRID = RECESSES + MAX_RECESSES * 8
 const BUCKETS = LAMP_GRID + 8 // origin, inverse cell size, tint and height bounds
 const HEADS = BUCKETS + GRID_DIM * GRID_DIM
 const MAX_HEADS = 512
@@ -110,6 +114,8 @@ export interface LocalLightSink {
   readonly fwdX: number
   readonly fwdY: number
   readonly fwdZ: number
+  /** Occlusion behind a fitted shop. The centre is at floor level on the back edge of the bay. */
+  addRecess?(x: number, y: number, z: number, nx: number, nz: number, halfWidth: number, soffitY: number): void
   /** Emits an omnidirectional point light (fire, LiDAR ring, portal, charging halo, placed lamp voxel). */
   addPoint(
     px: number, py: number, pz: number,
@@ -229,15 +235,49 @@ struct LocalLight {
 struct LocalLights {
   // xy: XZ origin of the 8x8 spatial grid (anchor-relative cells); z: 1 / gridCellSize; w: wet (0..1)
   grid: vec4f,
-  // x: active light count; y: quality (0=low, 1=medium, 2=high); z: flags (bit 0 = occlusion); w: mesh lens count
+  // x: active light count; y: quality (0=low, 1=medium, 2=high); z: bit 0 = occlusion, bit 1 = recesses; w: mesh lens count
   info: vec4u,
   // 8x8 spatial grid of 64-bit masks (two cells packed per vec4u -> 32 vec4u)
   cells: array<vec4u, 32>,
   items: array<LocalLight, ${MAX_LOCAL_LIGHTS}>,
+  shopGrid: vec4f, // XZ origin and inverse cell size
+  shopMasks: array<vec4u, 32>,
+  recesses: array<vec4f, ${MAX_RECESSES * 2}>, // centre.xyz + half width, normal.xz + soffit height
   lampGrid: vec4f, // origin XZ, inverse cell size, lowest lens Y
   lampTint: vec4f, // radiance RGB, highest lens Y
   lampBuckets: array<vec4u, 16>,
   lampHeads: array<vec4f, ${MAX_HEADS}>, // xyz anchor-relative, w previous head in bucket (1 based)
+}
+`
+
+// Apply the shade of the recessed opening only to the actual plaster at
+// its inner edge. A hole, a shelf and a wall farther in all pass unchanged.
+export const SHOP_RECESS_WGSL = /* wgsl */ `
+fn recessPaint(cell: vec3f, colour: vec3f) -> vec3f {
+  let grid = localLights.shopGrid;
+  let tile = vec2i(floor((cell.xz - grid.xy) * grid.z));
+  if (any(tile < vec2i(0)) || any(tile >= vec2i(${GRID_DIM}))) { return colour; }
+  let idx = u32(tile.y * ${GRID_DIM} + tile.x);
+  let packed = localLights.shopMasks[idx >> 1u];
+  let masks = select(packed.xy, packed.zw, (idx & 1u) != 0u);
+  for (var word = 0u; word < 2u; word++) {
+    var bits = masks[word];
+    while (bits != 0u) {
+      let index = 32u * word + firstTrailingBit(bits);
+      let at = 2u * index;
+      bits &= bits - 1u;
+      let centre = localLights.recesses[at];
+      let plane = localLights.recesses[at + 1u];
+      let q = cell - centre.xyz;
+      let depth = -dot(q.xz, plane.xy);
+      let side = centre.w - abs(dot(q.xz, vec2f(-plane.y, plane.x)));
+      if (depth < -0.001 || depth > 1.001 || side < 0.0 || q.y < 1.0 || q.y >= plane.z) { continue; }
+      // This is interior plaster, even where the footprint was cut from
+      // brightly painted siding. Shade it with the normal light transport.
+      return select(vec3f(0.14, 0.064, 0.035), vec3f(0.51, 0.35, 0.22), q.y >= 7.0);
+    }
+  }
+  return colour;
 }
 `
 
@@ -439,11 +479,13 @@ export function createLocalLights(device: GPUDevice): LocalLights {
   const raw = new ArrayBuffer(LIGHTS_BYTES)
   const f32 = new Float32Array(raw)
   const u32 = new Uint32Array(raw)
-  let headCount = 0
+  let headCount = 0, recessCount = 0
   const lampInvCell = GRID_DIM / (2 * CLUSTER_REACH)
   const writeLights = (words: number) => {
+    u32[6] = (u32[6] & 1) | (recessCount ? 2 : 0)
     u32[7] = headCount
-    device.queue.writeBuffer(buffer, 0, raw, 0, (headCount ? HEADS + headCount * 4 : words) * 4)
+    const end = headCount ? HEADS + headCount * 4 : recessCount ? RECESSES + recessCount * 8 : words
+    device.queue.writeBuffer(buffer, 0, raw, 0, end * 4)
   }
 
   // Flat candidate storage reused every frame.
@@ -634,7 +676,7 @@ export function createLocalLights(device: GPUDevice): LocalLights {
   }
 
   const clearUniform = () => {
-    if (activeCount === 0 && stats.total === 0 && !headCount && !u32[7]) return
+    if (activeCount === 0 && stats.total === 0 && !headCount && !u32[7] && !recessCount && !(u32[6] & 2)) return
     activeCount = 0
     stats.total = 0; stats.car = 0; stats.street = 0; stats.extra = 0
     u32[4] = 0
@@ -642,7 +684,7 @@ export function createLocalLights(device: GPUDevice): LocalLights {
   }
 
   const clear = () => {
-    headCount = 0
+    headCount = recessCount = 0
     clearUniform()
     clCandCount = 0
     if (clustered !== null) {
@@ -742,7 +784,7 @@ export function createLocalLights(device: GPUDevice): LocalLights {
       frameTier = TIER[quality]
       frameDark = dark
       frameWet = wet
-      headCount = 0
+      headCount = recessCount = 0
       // Brake, hazard, flame & high-energy lights remain visible in daylight (0.48x), full strength at dusk/night.
       frameDayScale = 0.48 + 0.52 * Math.min(1, dark * 1.4)
       stats.quality = quality
@@ -751,6 +793,30 @@ export function createLocalLights(device: GPUDevice): LocalLights {
       if (clustered !== null) {
         clustered.beginFrame(anchorX, anchorY, anchorZ)
       }
+    },
+    addRecess(x, y, z, nx, nz, halfWidth, soffitY) {
+      if (recessCount >= MAX_RECESSES) return
+      // Cover the whole streamed block, including shops behind the camera.
+      const inv = 1 / 200, half = GRID_DIM * 0.5
+      const dx = (x - frameEyeX) * inv + half, dz = (z - frameEyeZ) * inv + half
+      const ex = (Math.abs(nz) * halfWidth + 2) * inv, ez = (Math.abs(nx) * halfWidth + 2) * inv
+      const x0 = Math.max(0, Math.floor(dx - ex)), x1 = Math.min(GRID_DIM - 1, Math.floor(dx + ex))
+      const z0 = Math.max(0, Math.floor(dz - ez)), z1 = Math.min(GRID_DIM - 1, Math.floor(dz + ez))
+      if (x1 < x0 || z1 < z0) return
+      if (!recessCount) {
+        f32[SHOP_GRID] = frameEyeX - frameAncX - half / inv
+        f32[SHOP_GRID + 1] = frameEyeZ - frameAncZ - half / inv
+        f32[SHOP_GRID + 2] = inv
+        u32.fill(0, SHOP_MASKS, RECESSES)
+      }
+      const at = RECESSES + recessCount * 8
+      f32[at] = x - frameAncX; f32[at + 1] = y - frameAncY; f32[at + 2] = z - frameAncZ
+      f32[at + 3] = halfWidth
+      f32[at + 4] = nx; f32[at + 5] = nz; f32[at + 6] = soffitY
+      const bit = 1 << (recessCount & 31), word = recessCount >> 5
+      for (let j = z0; j <= z1; j++) for (let i = x0; i <= x1; i++)
+        u32[SHOP_MASKS + 2 * (j * GRID_DIM + i) + word] |= bit
+      recessCount++
     },
     addPoint(px, py, pz, cr, cg, cb, range, dHalf, spec, priority, kind = LIGHT_EXTRA) {
       const vx = px - frameEyeX, vy = py - frameEyeY, vz = pz - frameEyeZ

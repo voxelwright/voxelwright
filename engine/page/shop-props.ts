@@ -131,7 +131,9 @@ function deli(boxes: Fitting[], slot: ShopWindowSlot, seed: number) {
   dressWindow(boxes, `proc:${place.id}`, start, end)
   // Pale enamel on the crown and a brass nosing on the shelf. Leave
   // daylight over the necks and keep the breakable labels unobstructed.
-  boxes.push([start + 1, end - 1, 21, 23, 2, 4, cream], [start, end, 13, 14, 2, 3, brass])
+  boxes.push([start, end, 1, 10, 7, 9, walnut],
+    [start + 1, end - 1, 21, 23, 2, 4, cream], [start + 1, end - 1, 22, 23, 3, 5, amber],
+    [start, end, 13, 14, 2, 3, brass])
   if (!cut) {
     // Enamel price tabs hang from the shelf edge, below the bottle bases.
     for (let x = lo + 1 + seed % 4; x + 3 < hi; x += 6) {
@@ -200,6 +202,51 @@ function laundry(boxes: Fitting[], lo: number, width: number, seed: number) {
   }
 }
 
+// Brass rail on a pair of splayed wooden feet. The hangers bear on
+// the rail for two cells so angled cuts cannot strand a coat in the air.
+function boutique(boxes: Fitting[], lo: number, width: number, seed: number) {
+  const hi = lo + width
+  for (const a of [lo, hi - 2]) boxes.push(
+    [a, a + 2, 1, 3, 2, 9, walnut], [a, a + 2, 3, 21, 5, 8, brass])
+  boxes.push([lo, hi, 21, 22, 4, 8, brass])
+  const count = Math.max(1, Math.floor((width - 2) / 9))
+  const cloth = [hue(1, 4), hue(3, 0), hue(12, 5), hue(3, 3), hue(22, 3)]
+  for (let i = 0; i < count; i++) {
+    const x = lo + Math.floor(1 + (i + 0.5) * (width - 2) / count)
+    const coat = k(PLASTER, cloth[(seed + i) % cloth.length])
+    const hem = 7 + (seed + i * 3) % 5
+    boxes.push([x - 1, x + 1, 19, 21, 5, 8, iron],
+      [x - 2, x + 2, 18, 19, 4, 8, oak],
+      [x - 2, x + 2, hem, 18, 4, 7, coat],
+      [x - 3, x + 3, 14, 17, 4, 7, coat],
+      [x - 1, x + 1, 16, 18, 3, 5, china],
+      [x - 2, x + 2, hem, hem + 1, 3, 5, (seed + i) % 2 ? iron : cream])
+  }
+}
+
+// At the back of a shallow bay a freestanding dresser turns the corner
+// behind the door jambs. Use solid stock with air above each jar or tin.
+// Leave the middle open all the way into the shop.
+export function shopDresser(boxes: Fitting[], lo: number, hi: number, z: number, seed: number, grocery: boolean) {
+  if (hi - lo < 4) return
+  const colours = grocery ? [0, 8, 3, 22, 11] : [3, 2, 1, 11, 0]
+  boxes.push([lo, hi, 1, 6, z, z + 3, walnut])
+  for (const edge of [lo, hi - 1]) boxes.push([edge, edge + 1, 6, 23, z + 1, z + 3, oak])
+  for (let y = 6; y <= 21; y += 5) {
+    boxes.push([lo, hi, y, y + 1, z, z + 3, walnut])
+    const step = grocery ? 3 : 4
+    for (let x = lo + 1; x + 2 < hi; x += step) {
+      const n = (seed + x + y * 3) >>> 0
+      const h = y + 3 + n % 2
+      const paint = k(grocery ? 11 | 128 : PLASTER, hue(colours[n % colours.length], 4))
+      boxes.push([x, x + 2, y + 1, h, z, z + 2, paint],
+        [x, x + 2, h, h + 1, z, z + 2, n % 3 ? cream : brass])
+      if (!grocery) boxes.push([x + 2, x + 3, y + 1, y + 3, z, z + 2, china])
+    }
+  }
+  boxes.push([lo, hi, 22, 23, z, z + 3, brass])
+}
+
 function shutter(boxes: Fitting[], lo: number, hi: number, height: number) {
   boxes.push([lo, hi, 1, height, 3, 5, iron])
   for (let y = 1; y < height; y += 2) boxes.push([lo, hi, y, y + 1, 2, 3, k(STEEL, grey(7))])
@@ -227,6 +274,7 @@ export function dressShopWindow(boxes: Fitting[], slot: ShopWindowSlot): void {
   if (width < 7) return notice(boxes, lo, width, seed)
   switch (place.category) {
     case 'bakery': bakery(boxes, lo, hi, seed); break
+    case 'boutique': boutique(boxes, lo, width, seed); break
     case 'service':
       if (/\b(laundry|laundro\w*|launder\w*|coin wash|wash .*coin-op|(?:wash|fluff) (?:&|and) (?:dry|fold))\b/i.test(place.name)) {
         laundry(boxes, lo, width, seed)
