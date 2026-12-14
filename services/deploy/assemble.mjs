@@ -81,6 +81,10 @@ const ownAssets = [...worldFiles.keys()].filter((p) => p.startsWith('assets/')).
 const buildId = realmCommit ?? `assets-${sha256(ownAssets.join('\n')).slice(0, 12)}`
 const now = Date.now()
 let carryDir = raw('carry') && resolve(raw('carry'))
+// assemble() clears its output first, so an earlier build cannot be carried from the folder about to be written.
+for (const folder of ['dist-world', 'dist-world-dev']) {
+  if (carryDir && resolve(carryDir) === join(here, folder)) fail(`--carry ${carryDir} is the folder this run clears first: copy it aside and pass the copy, or use --carry-from <origin>`)
+}
 const carryFrom = raw('carry-from')
 if (carryFrom) {
   carryDir = mkdtempSync(join(tmpdir(), 'vw-carry-'))

@@ -89,7 +89,7 @@ A Workers deploy replaces the whole asset set, and dev deploys on every push to 
 - Carried files sit beside the new ones but never enter the service worker's precache or its shell version.
 - A missing `/build.json` (the first deploy with this step) or an origin that does not answer carries nothing. The step logs a warning and the deploy goes on.
 
-A build is about 50 files and 5 MB, so a day of dev deploys stays far under the 20,000-file limit. When a lazy chunk still fails to load, [build-skew.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/build-skew.ts) reads `/build.json`. If the live commit differs from the page's own, the player sees "A new version is ready" with a Reload button. The save keeps their place, so the reload picks up where they left off. Only features that latch a failed lazy load call it: GTAO, the GI voxelizer and the road runoff. Release tiles under `/releases/<pin>/` are not carried. They change only with a new data pin, and the service worker and `current.json` handle that case.
+A build is about 50 files and 5 MB, so a day of dev deploys stays far under the 20,000-file limit. When a lazy chunk still fails to load, [build-skew.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/build-skew.ts) reads `/build.json`. If the live commit differs from the page's own, the player sees "A new version is ready" with a Reload button. The save keeps their place, so the reload picks up where they left off. For now the GTAO pass and the GI voxelizer call it: they latch a failed lazy load and stay off for the session. Release tiles under `/releases/<pin>/` are not carried.
 
 ## Binary tiles and Brotli
 

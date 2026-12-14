@@ -331,7 +331,7 @@ export function ensureRunoff(st: MarchState) {
       st.shadeBind0 = makeShadeBind0(st)
       if (st.reflWorldBind0) st.reflWorldBind0 = makeReflWorldBind0(st)
     },
-    (err: unknown) => { st.runoffFailed = true; console.warn('road-runoff lazy init failed:', err); void noteLazyFailure('road runoff', err) },
+    (err: unknown) => { st.runoffFailed = true; console.warn('road-runoff lazy init failed:', err) },
   ).finally(() => { st.runoffLoading = null })
 }
 
