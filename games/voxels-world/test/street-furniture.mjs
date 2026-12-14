@@ -152,27 +152,37 @@ test('past its tiles it lets go of the farthest, and the makers are told to list
   assert.equal(forgotten.at(-1), '499_0')
 })
 
-test('what draws it is tried again, waits for no sparks, and if it cannot be the things are cells', async () => {
-  const said = console.error
-  console.error = () => {}
+test('what draws it waits for no sparks, and if it fails to open the things are cells at once, with no page error', async () => {
+  const said = [console.error, console.warn], errors = [], warns = []
+  console.error = (why) => { errors.push(String(why)) }
+  console.warn = (why) => { warns.push(String(why)) }
   try {
-    for (const { fails, sparks, want } of [{ fails: 0, sparks: true, want: 'view' }, { fails: 0, sparks: false, want: 'view' }, { fails: 2, sparks: true, want: 'view' }, { fails: 9, sparks: true, want: 'cells' }]) {
+    for (const { fails, sparks } of [{ fails: false, sparks: true }, { fails: false, sparks: false }, { fails: true, sparks: true }]) {
       setFurnitureView(null)
-      const f = createFurniture(), p = bodyAt(LAMP_AT), later = []
+      errors.length = warns.length = 0
+      const f = createFurniture(), p = bodyAt(LAMP_AT)
       let tries = 0, cells = 0, threw = 0
       f.hear('0_0', words([LAMP, LAMP_AT, 83]))
       f.felled(felled(LAMP, LAMP_AT), p, true)
       await openFurniture({
-        view: async () => { if (tries++ < fails) throw new Error('no pipeline'); return { stats: {} } },
+        view: async () => { tries++; if (fails) throw new Error('no pipeline'); return { stats: {} } },
         sparks: async () => { threw++; assert.ok(furnitureView(), 'the sparks come first'); if (!sparks) throw new Error('no module'); return {} },
-        cells: () => { cells++ }, lost: () => false, wait: () => new Promise((go) => { later.push(go) }),
+        cells: () => { cells++ }, lost: () => false,
       }, f)
-      for (let i = 0; i < 4; i++) { later.shift()?.(); await new Promise((go) => setTimeout(go, 1)) }
-      assert.deepEqual([Boolean(furnitureView()), cells, p.meshDrawn], want === 'view' ? [true, 0, true] : [false, 1, false], `${fails} fails: it is solid and nobody sees it`)
-      assert.deepEqual([tries, threw, Boolean(sparksView())], [Math.min(3, fails + 1), want === 'view' ? 1 : 0, want === 'view' && sparks])
-      if (want === 'cells') { const q = bodyAt(LAMP_AT); f.felled({ ...felled(LAMP, LAMP_AT), id: 8 }, q, true); assert.ok(!q.meshDrawn) }
+      await new Promise((go) => setTimeout(go, 1))
+      // By the time it answers, the things are seen one way or the other: nothing solid is left to a later try.
+      assert.deepEqual([Boolean(furnitureView()), cells, p.meshDrawn, f.isCellsOnly], fails ? [false, 1, false, true] : [true, 0, true, false], `fails ${fails}: it is solid and nobody sees it`)
+      assert.deepEqual([tries, threw, Boolean(sparksView())], [1, fails ? 0 : 1, !fails && sparks])
+      if (fails) {
+        const q = bodyAt(LAMP_AT)
+        f.felled({ ...felled(LAMP, LAMP_AT), id: 8 }, q, true)
+        assert.ok(!q.meshDrawn)
+        // The night runs failed on this: a page that put the cells back has recovered, and says so as a warning.
+        assert.deepEqual(errors, [])
+        assert.match(warns.join(), /furniture/)
+      }
     }
-  } finally { console.error = said; setFurnitureView(null) }
+  } finally { [console.error, console.warn] = said; setFurnitureView(null) }
 })
 
 test('sparks that never come hold nobody up', async () => {
@@ -191,24 +201,34 @@ test('sparks that never come hold nobody up', async () => {
   } finally { console.error = said; setFurnitureView(null) }
 })
 
-test('a view that never answers is given up, and one that is only slow is taken', async () => {
-  const said = console.error
-  console.error = () => {}
+test('a view that does not answer in time gives cells back then, asks for no second one, and keeps none of the GPU', async () => {
+  const said = [console.error, console.warn], errors = []
+  console.error = (why) => { errors.push(String(why)) }
+  console.warn = () => {}
   try {
-    for (const slow of [false, true]) {
+    for (const late of ['never', 'comes', 'fails']) {
       setFurnitureView(null)
-      let cells = 0, come, freed = 0
-      // (CodeRabbit on #1454: the things stayed solid and unseen, and held up every shader after them)
-      const first = openFurniture({ view: () => new Promise((go) => { come = go }), sparks: async () => ({}), cells: () => { cells++ }, lost: () => false, wait: () => new Promise((go) => setTimeout(go, slow ? 50 : 1)), patience: 5 }, createFurniture())
-      assert.equal(await Promise.race([first.then(() => 'on'), new Promise((late) => setTimeout(late, 1000, 'late'))]), 'on')
-      if (slow) come({ stats: {}, destroy() { freed++ } })
-      await new Promise((go) => setTimeout(go, 150))
-      assert.deepEqual([Boolean(furnitureView()), cells], slow ? [true, 0] : [false, 1])
-      // One that comes after all that is not drawn, and keeps none of the GPU's memory.
-      if (!slow) { come({ stats: {}, destroy() { freed++ } }); await new Promise((go) => setTimeout(go, 1)) }
-      assert.deepEqual([Boolean(furnitureView()), freed], slow ? [true, 0] : [false, 1])
+      let tries = 0, cells = 0, come, fail, freed = 0
+      const f = createFurniture()
+      // (CodeRabbit on #1454: the things stayed solid and unseen, and held up every shader after them. #1461: each
+      // retry asked for the pipelines again, behind the first ones, for 40 s more of the same.)
+      const open = openFurniture({ view: () => { tries++; return new Promise((go, no) => { come = go; fail = no }) }, sparks: async () => ({}), cells: () => { cells++ }, lost: () => false, patience: 5 }, f)
+      assert.equal(await Promise.race([open.then(() => 'on'), new Promise((wait) => setTimeout(wait, 1000, 'late'))]), 'on')
+      assert.deepEqual([tries, cells, f.isCellsOnly], [1, 1, true], 'cells are back as soon as it is given up')
+      if (late === 'comes') come({ stats: {}, destroy() { freed++ } })
+      if (late === 'fails') fail(new Error('after all'))
+      await new Promise((go) => setTimeout(go, 20))
+      assert.deepEqual([tries, cells, Boolean(furnitureView()), freed], [1, 1, false, late === 'comes' ? 1 : 0])
+      assert.deepEqual(errors, [])
     }
-  } finally { console.error = said; setFurnitureView(null) }
+  } finally { [console.error, console.warn] = said; setFurnitureView(null) }
+})
+
+test('it is opened as soon as the march is made, ahead of the shaders that would keep it waiting', () => {
+  // Its patience runs while its pipelines wait for a compile slot (#1660: two at a time, first come first).
+  const text = readFileSync(new URL('../places/sf/main/pipelines.ts', import.meta.url), 'utf8')
+  const opened = text.indexOf('void ensureFurniture()')
+  assert.ok(opened > 0 && opened < text.indexOf('createLazyPasses({') && opened < text.indexOf('createFirst5mPrewarm('), 'asked for only by the warm-up, behind every heavy pass')
 })
 
 test('a wall built where a lamp fell is not the lamp', () => {
@@ -806,4 +826,198 @@ test('wherever the page lets go of every body, it lets go of what lies in the st
   const all = places.flatMap(([f, text]) => [...text.matchAll(/\bmoving\.clear\(\)/g)].map((m) => [f, text.slice(m.index, m.index + 60)]))
   assert.ok(all.length >= 4)
   for (const [f, after] of all) assert.match(after, /furniture\.(clear|bodiless)\(\)/, `${f} leaves the bodies' ghosts`)
+})
+
+// ── A step through the portal and back, with no GPU (#1461) ─────────────────────────────────────────────────────────
+// The furniture's view and the portal are the page's own; the device records what is drawn, and the two worlds are only
+// what matters of world.ts here: whether what their sectors hold has the things' cells. That `trade` leaves both
+// worlds `corePending` when their makers differ is the next test's, on the real World.
+
+/** A device that keeps what was written and drawn. Writes land before the encoder is submitted, so draws are read after. */
+function fakeGpu() {
+  globalThis.GPUShaderStage ??= { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 }
+  globalThis.GPUBufferUsage ??= { COPY_SRC: 4, COPY_DST: 8, VERTEX: 32, UNIFORM: 64, STORAGE: 128 }
+  globalThis.GPUTextureUsage ??= { COPY_SRC: 1, COPY_DST: 2, TEXTURE_BINDING: 4, STORAGE_BINDING: 8, RENDER_ATTACHMENT: 16 }
+  const paint = () => new Proxy(function () {}, { get: (t, k) => (k === Symbol.toPrimitive ? () => 0 : k in t ? t[k] : (t[k] = paint())), apply: () => paint() })
+  globalThis.OffscreenCanvas ??= class { constructor(w, h) { this.width = w; this.height = h } getContext() { return paint() } }
+  globalThis.Path2D ??= class { constructor() { return paint() } }
+  const thing = () => ({ destroy() {}, createView: () => ({}) })
+  const device = {
+    features: new Set(), limits: {},
+    createShaderModule: () => ({ getCompilationInfo: async () => ({ messages: [] }) }),
+    createBindGroupLayout: thing, createPipelineLayout: thing, createSampler: thing,
+    createBindGroup: (d) => ({ entries: d.entries }),
+    createRenderPipelineAsync: async (d) => ({ label: d.label }),
+    createBuffer: ({ label, size }) => ({ label, data: new Uint8Array(size), destroy() {} }),
+    createTexture: thing,
+    createCommandEncoder: () => ({ copyBufferToBuffer() {}, finish: () => ({}) }),
+    queue: {
+      writeBuffer(buffer, at, data, from = 0, count) {
+        const each = data.BYTES_PER_ELEMENT ?? 1
+        buffer.data?.set(new Uint8Array(data.buffer ?? data, (data.byteOffset ?? 0) + from * each, count === undefined ? data.byteLength - from * each : count * each), at)
+      },
+      copyExternalImageToTexture() {}, submit() {},
+    },
+  }
+  const encoder = () => {
+    const passes = []
+    return {
+      passes,
+      beginRenderPass(d) {
+        const pass = { into: d.colorAttachments[0].view, draws: [], groups: [], vertices: [] }
+        passes.push(pass)
+        return {
+          setPipeline() {}, setViewport() {}, setScissorRect() {}, end() {},
+          setBindGroup(k, g) { pass.groups[k] = g }, setVertexBuffer(k, b) { pass.vertices[k] = b },
+          draw(count, n = 1, first = 0, at = 0) { pass.draws.push({ count, n, first, at, instances: pass.vertices[1], group: pass.groups[0] }) },
+        }
+      },
+    }
+  }
+  return { device, encoder }
+}
+
+/** Whether a standing lamp at `at` is drawn whole in any of those passes, by an eye there. */
+function lampDrawn(passes, eye, at) {
+  const ranges = furnitureMesh().ranges.lamp
+  for (const pass of passes) for (const d of pass.draws) {
+    if (!d.group || !ranges.some(([first, count]) => d.first === first && d.count === count)) continue
+    const u = new Float32Array(d.group.entries[0].resource.buffer.data.buffer), data = new Float32Array(d.instances.data.buffer)
+    for (let i = d.at; i < d.at + d.n; i++) {
+      const o = i * 21, born = data[o + 20]
+      // (Its entrance dissolve, as the shader works it out: one not yet whole is not seen yet.)
+      if (born > 0 && u[47] > 0 && (u[47] - born) * 4 < 1) continue
+      if ([0, 1, 2].every((k) => Math.abs(data[o + k] + u[32 + k] + (eye[k] - u[44 + k]) - at[k]) < 0.01)) return true
+    }
+  }
+  return false
+}
+
+/** As much of a World as the portal asks, and what its resident sectors hold: `cells` of the things, or none. */
+const realmWorld = (makesCells, tile) => ({
+  makesCells, cells: null, corePending: false, onFurniture: undefined,
+  levels: [{ index: 0, grid: [2, 2, 2], whole: { low: [0, 0, 0], high: [2, 2, 2] } }], moved: [], movedShifts: [],
+  stats: { made: 0, wanted: 0, stale: 0, poolUsed: 0 }, poolBuffer: { size: 0 }, topBuffer: { size: 0 },
+  /** Its makers make every sector again, listing what they come to first. */
+  make() { this.onFurniture?.([tile]); this.cells = this.makesCells; this.corePending = false },
+  update() { if (this.cells === null) this.make() },
+  trade(other) {
+    ;[this.cells, other.cells] = [other.cells, this.cells]
+    if (this.makesCells !== other.makesCells) this.corePending = other.corePending = true
+  },
+  rebind() {}, swap() { return [] }, edit() {}, nearlyWhole: () => true,
+})
+
+test('a step through a portal and back beside a street lamp: it is drawn in every frame in both views', async () => {
+  const said = globalThis.location
+  globalThis.location = { search: '', href: 'http://localhost/' }
+  globalThis.requestAnimationFrame = (f) => setTimeout(() => f(performance.now()), 2)
+  const gpu = fakeGpu()
+  const { createFurnitureView } = await import('../../../engine/page/street-furniture-view.ts')
+  const { portal } = await import('../../../engine/page/portal.ts')
+  const { furniture } = await import('../../../engine/page/street-furniture.ts')
+  try {
+    // Home's window stands at z 2000 and the other realm's at z 5000. The person comes at each from its +z side, so
+    // what is seen through one lies on the +z side of the place it leads to, or the -z side of the other.
+    const HOME = [1000, 120, 2000], AWAY = [9000, 120, 5000]
+    const BY_HOME = [1025, 101, 2030], BY_AWAY = [9025, 101, 4960], SHORT_OF_AWAY = [9025, 101, 5040], PAST_HOME = [1025, 101, 1960]
+    const tileOf = (tile, ...lamps) => ({ tile, words: words(...lamps.map(([x, y, z]) => [LAMP, [x, y - 1, z], 83])) })
+    const homeTile = tileOf('0_0', BY_HOME, PAST_HOME), awayTile = tileOf('2_1', BY_AWAY, SHORT_OF_AWAY)
+    const hears = (tiles) => { for (const { tile, words: list } of tiles) furniture.hear(tile, list) }
+    const main = realmWorld(false, homeTile), other = realmWorld(true, awayTile)
+    main.onFurniture = hears
+    main.make()
+    setFurnitureView(await createFurnitureView(gpu.device, 'rgba16float', furniture))
+    const sun = { age() {}, trade() {}, all: {} }
+    const marcher = () => ({ draw() {}, tend() {}, rebind() {}, light() {}, sun, globals: {}, localLights: { buffer: {} }, lights: 0, day: 1 })
+    let here = 'home'
+    const pose = { x: 100, y: 11.7, z: 206, yaw: 0, pitch: 0 }
+    const gate = await portal({
+      gpu: { device: gpu.device, sceneFormat: 'rgba16float', format: 'rgba16float' },
+      far: { me: 'me', ready: async () => ({}), held: () => [], release() {}, onheld: null },
+      realms: {
+        get here() { return here }, selected: 'b',
+        // As realms-making.ts `leave` has it: everything stands again, and the worlds change places.
+        step: async (to, _pose, entered) => { here = to; furniture.clear(); entered(); return {} },
+      },
+      world: main, march: marcher(), make: () => other, marcher: async () => marcher(),
+      people: async () => ({ from: [], draw() {}, drawn: { people: 0 } }), residents: () => () => [], light() {}, pause() {},
+      pose, feet: () => null, riding: () => 'behind', kind: () => 0, ground: () => 100, began: pose, notice() {},
+    })
+    const screen = { size: [800, 600], color: { screen: true }, depth: {} }
+    /** One frame as the page draws it (frame-scene.ts: the window, then the street's own), by an eye looking along z. */
+    const frame = (eye, ahead) => {
+      furniture.step(1 / 60, eye, () => 1, () => true, () => 101, null)
+      const view = { eye, right: [-ahead, 0, 0], up: [0, 1, 0], forward: [0, 0, ahead], tanHalf: 0.6 }
+      const encoder = gpu.encoder(), from = gate.gate
+      const through = eye.map((v, k) => v + from.to[k] - from.at[k])
+      gate.draw(encoder, screen, view, 0, 0)
+      const mine = furnitureView()
+      if (mine.prepare(screen, view, { globals: {}, sunMap: {}, localLights: {} }, { lit: 0, tint: [1, 1, 1] }, null)) mine.record(encoder.beginRenderPass({ colorAttachments: [{ view: screen.color }] }))
+      const street = encoder.passes.filter((p) => p.into === screen.color), window = encoder.passes.filter((p) => p.into !== screen.color)
+      return {
+        ahead: (at) => main.cells || lampDrawn(street, eye, at),
+        inWindow: (at) => other.cells || lampDrawn(window, through, at),
+        meshInWindow: (at) => lampDrawn(window, through, at),
+      }
+    }
+    const frames = (n, eye, ahead, say, check) => { for (let k = 0; k < n; k++) check(frame(eye, ahead), `${say}, frame ${k}`) }
+
+    await gate.open('b', { at: HOME, yaw: 0, size: [30, 40], to: AWAY }, true)
+    const HERE = [1000, 117, 2060], THERE = [9000, 117, 4990]
+    frames(3, HERE, -1, 'before the step', (seen, when) => {
+      assert.ok(seen.inWindow(BY_AWAY), `${when}: the lamp by the far window`)
+      assert.ok(!seen.meshInWindow(BY_AWAY), `${when}: it is cells there, and no shape is drawn over them`)
+    })
+
+    // Through, and looking back: the window now shows home, whose sectors were made with no cells of the lamp by it.
+    await gate.step()
+    assert.equal(gate.to, 'home')
+    const back = (seen, when) => {
+      assert.ok(seen.inWindow(BY_HOME), `${when}: the lamp by the window, in the view back through it`)
+      assert.ok(!seen.meshInWindow(PAST_HOME), `${when}: what is on the near side of the window is not seen through it`)
+      assert.ok(seen.ahead(BY_AWAY), `${when}: the lamp by the window, on this side of it`)
+    }
+    frames(3, THERE, 1, 'just through', back)
+    // This world's makers make their sectors again, with no cells; and then the other's, with them.
+    main.make()
+    frames(3, THERE, 1, 'this side made again', back)
+    other.make()
+    frames(3, THERE, 1, 'both made again', back)
+    assert.ok(!frame(THERE, 1).meshInWindow(BY_HOME), 'once it is cells there, no shape is drawn over them')
+
+    // Back again, at once: then again before either world is made again, which hands each its own sectors back.
+    for (const [eye, ahead, lamp, seenThrough, when] of [
+      [[1000, 117, 1990], 1, PAST_HOME, BY_AWAY, 'back home'],
+      [[9000, 117, 5010], -1, BY_AWAY, BY_HOME, 'through again before anything was made'],
+    ]) {
+      await gate.step()
+      frames(3, eye, ahead, when, (seen, at) => {
+        assert.ok(seen.ahead(lamp), `${at}: the lamp on this side`)
+        assert.ok(seen.inWindow(seenThrough), `${at}: the lamp through the window`)
+      })
+    }
+  } finally {
+    setFurnitureView(null)
+    furniture.clear()
+    globalThis.location = said
+  }
+})
+
+test('two worlds whose makers differ over the cells are both left pending by a trade, the premise above', async () => {
+  fakeGpu()
+  const said = [globalThis.location, globalThis.Worker]
+  globalThis.location = { search: '', href: 'http://localhost/' }
+  globalThis.Worker = class { onmessage = null; onerror = null; postMessage() {} terminate() {} }
+  try {
+    const { World } = await import('../../../engine/page/world.ts')
+    const { device } = fakeGpu()
+    const make = (furnitureAsCells) => new World(device, { grid: [8, 4, 8], levels: 1, poolWords: 128 * 1024, workers: 1, furnitureAsCells, merge: () => ({ words: Int32Array.of(2, 0), box: [0, 0, 0, 0, 0, 0] }) })
+    for (const [a, b, pending] of [[false, true, true], [false, false, false]]) {
+      const here = make(a), there = make(b)
+      for (const w of [here, there]) w.levels[0].state.fill(3) // made (world.ts `READY`)
+      here.trade(there)
+      assert.deepEqual([here.corePending, there.corePending], [pending, pending], `makers with cells ${a} and ${b}`)
+    }
+  } finally { [globalThis.location, globalThis.Worker] = said }
 })
