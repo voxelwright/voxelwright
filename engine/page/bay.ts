@@ -2709,11 +2709,11 @@ export const heroes = () => (landmarks ??= (
  * are counted in frame 10n4250), so a world in another frame asks for none. Where it is missing or cannot be had, what
  * the roads look like for it is said, not left to be noticed.
  */
-const markFile = (name: string, without: string, timeoutMs = fetchTimeout) => (ON && FRAME === '10n4250' ? readTimed(`${BASE}${name}`, (r) => {
+const markFile = (name: string, without: string, timeoutMs = fetchTimeout, say: 'error' | 'warn' = 'error') => (ON && FRAME === '10n4250' ? readTimed(`${BASE}${name}`, (r) => {
   if (r.ok) return r.arrayBuffer()
-  console.error(`no road marks (${BASE}${name}: ${r.status}): ${without}`)
+  console[say](`no road marks (${BASE}${name}: ${r.status}): ${without}`)
   return null
-}, timeoutMs).catch((e: Error) => { console.error(`no road marks (${BASE}${name}: ${e.message}): ${without}`); return null }) : Promise.resolve(null))
+}, timeoutMs).catch((e: Error) => { console[say](`no road marks (${BASE}${name}: ${e.message}): ${without}`); return null }) : Promise.resolve(null))
 /** The squares the marks cover, and no segments (marks-squares.bin, 2.5 KB): what every core needs before it makes a sector. */
 let squaring: Promise<TileBuffer | null> | null = null
 // Asked three times, a second apart, before a core goes on without them: a core that missed them keeps the bake's paint
@@ -2852,9 +2852,19 @@ export const marks = async () => {
 // Use a fresh cache key so an older map without featured markers or police stations cannot shadow the updated map:
 // the service worker answers from the cache first, and recovery sends an arrest to a station the map must hold.
 export const mapData = () => markFile('map.bin?featured=1&police=1', 'the 3D minimap and GPS map are unavailable until loaded', Math.max(fetchTimeout, 30_000))
-/** Neighborhood storefronts, GTA-style parody brands, and civic plazas (places.json, sf/places.mjs): fetched lazily once after first view. */
+/** Neighborhood storefronts, parody brands, and civic plazas (places.json, sf/places.mjs): fetched lazily once after first view. */
 let placesCache: Promise<ArrayBuffer | null> | null = null
-export const placesData = () => (placesCache ??= markFile('places.json', 'neighborhood storefronts and plazas are unavailable until loaded').then((buf) => {
+// Asked three times, a second apart, and only the last miss is an error (#1706): on a phone the opening zoom holds the
+// page's thread for seconds, long enough for a 2.8 MB fetch's timer to fire with its bytes still queued behind it, and
+// the next ask may get them from the cache. A miss that is asked again is a warning, not a fault someone must triage.
+export const placesData = () => (placesCache ??= (async () => {
+  for (let left = 3; ; left--) {
+    const last = left <= 1
+    const buf = await markFile('places.json', last ? 'neighborhood storefronts and plazas are unavailable until loaded' : 'asking again', fetchTimeout, last ? 'error' : 'warn')
+    if (buf || last || !(ON && FRAME === '10n4250')) return buf
+    await new Promise((r) => setTimeout(r, 1000))
+  }
+})().then((buf) => {
   if (!buf) placesCache = null
   return buf
 }))

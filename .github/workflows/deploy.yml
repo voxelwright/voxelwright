@@ -42,7 +42,7 @@ jobs:
         github.event_name == 'workflow_dispatch'
       )
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 60
     environment: ${{ github.event_name == 'workflow_dispatch' && (inputs.target || 'production') == 'production' && 'production' || 'staging' }}
     steps:
       # Shallow: the builds read no history (core/build.mjs only needs HEAD's tree). The release job keeps full history.
@@ -127,7 +127,10 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.village/engine
-          key: sf-data-${{ runner.os }}-${{ hashFiles('services/deploy/data.json', 'engine/sf/pilot/current.json') }}
+          key: sf-data-v2-${{ runner.os }}-${{ hashFiles('services/deploy/data.json', 'engine/sf/pilot/current.json', 'engine/sf/build.mjs') }}
+          restore-keys: |
+            sf-data-v2-${{ runner.os }}-
+            sf-data-${{ runner.os }}-
       - name: install rust toolchain
         if: steps.core-wasm.outputs.cache-hit != 'true'
         run: rustup toolchain install "$RUST" --profile minimal -t wasm32-unknown-unknown && rustup default "$RUST"
