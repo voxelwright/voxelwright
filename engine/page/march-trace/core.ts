@@ -539,7 +539,7 @@ fn march(ro: vec3f, rd: vec3f, t0: f32, level0: u32, most: u32, wide: f32, sprea
       ${withFarModel ? `if (FAR_MODEL && eyed && looks.far.w > 0.0 && all(ro == g.eye)) {
         let p = ro + rd * (t + 0.25 * eps);
         let baseReach = select(reachAt(p, looks.far.w, looks.wedge, looks.bear, looks.keep0, looks.keep1), looks.far.w, (g.flags & 256u) != 0u);
-        let reach = select(baseReach, ditherReach(baseReach, visPx), !plain && (g.flags & 256u) == 0u && ditherOn);
+        let reach = select(baseReach, ditherReach(baseReach, visPx, handoverJit), !plain && (g.flags & 256u) == 0u && ditherOn);
         if (t > reach && farHeld(p) && !edited(p)) {
           let next = farExit(ro, rd, inv, p, t);
           if (next <= t) { hit.t = -1.0; hit.left = true; break; }

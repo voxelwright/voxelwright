@@ -172,6 +172,8 @@ var<private> visPx: vec2f = vec2f(0.0);
 // pixel takes changes from frame to frame and TAA's history blends the two boxes; with no jitter it holds still.
 var<private> cascadePx: vec2f = vec2f(0.0);
 var<private> ditherOn: bool = false;
+// The frame's TAA jitter, which turns the far handover's threshold (HANDOVER ditherReach, #1657); 0 outside the march.
+var<private> handoverJit: vec2f = vec2f(0.0);
 
 fn has(lo: u32, hi: u32, i: u32) -> bool {
   return ((select(lo, hi, i >= 32u) >> (i & 31u)) & 1u) != 0u;

@@ -7,7 +7,7 @@
 //
 //   node test/far-draws.mjs            the check
 //   node test/far-draws.mjs --bench    the old loop and the kept list, ms a frame, standing and moving
-import { FarDraws } from '../page/far.ts'
+import { FarDraws, farCutReach } from '../page/far.ts'
 
 const failures = []
 const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }
@@ -346,6 +346,49 @@ check(compare(start, 'after').same, 'and drawn again once forgotten')
       `non-grounded tile (owned=false) stays on boundary (${countFaces(oBase)} -> ${countFaces(oUnowned)}) while preserving total faces`)
     editedTile.owned = true
   }
+}
+
+// Cross-fade inner band culling (#1657): a tile and section wholly inside 455–470 m (4550–4700 cells) at 500 m reach
+// must NOT be culled by CPU `cutReach` (which previously subtracted only 250 cells instead of the shader's 500-cell band).
+{
+  const bandDraws = new FarDraws(LODS, C)
+  const bandSec = {
+    s: {
+      layer: 'walls',
+      c0: [1, 0, 0],
+      c2: [0, 0, 1],
+      runs: [{ way: 1, start: 0, count: 42, lods: [42, 42, 42] }],
+      lo: [4550, 0, -50],
+      hi: [4700, 100, 50],
+    },
+    slot: 0,
+  }
+  const bandTile = {
+    key: 'band-455-470',
+    anyHeld: true,
+    lastSeen: 1,
+    lastD: 4625,
+    full: true,
+    owned: true,
+    lo: [4550, 0, -50],
+    hi: [4700, 100, 50],
+    listed: [true, false, false],
+    held: [{ buffer: buffer('band'), sections: [bandSec], born: 0 }, null, null],
+  }
+  const bandPlanes = new Float64Array([1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0])
+  const baseBandView = {
+    ex: 0, ey: 50, ez: 0, planes: bandPlanes, inv10Focal: 0.0005,
+    exact: false, furthCells: 160_000, changed: new Set(), neonBoxes: new Float64Array(0), neonCount: 0,
+  }
+  const cut500 = farCutReach(5000)
+  const rec = recorder()
+  bandDraws.issue(rec, BIND, STRIDE, [bandTile], { ...baseBandView, cutReach: cut500 })
+  const drawnFaces = rec.calls.reduce((sum, c) => sum + (c[0] === 'draw' ? c[2] : 0), 0)
+  const recOld = recorder()
+  bandDraws.issue(recOld, BIND, STRIDE, [bandTile], { ...baseBandView, cutReach: 5000 - 250 })
+  const oldFaces = recOld.calls.reduce((sum, c) => sum + (c[0] === 'draw' ? c[2] : 0), 0)
+  check(cut500 === 4500 && drawnFaces === 42 && oldFaces === 0,
+    `farCutReach(5000)=${cut500} keeps a 455–470 m cross-fade section (${drawnFaces} faces; old 4750 culled it to ${oldFaces})`)
 }
 
 console.log(failures.length ? `far-draws: ${failures.length} failed` : 'far-draws: ok')

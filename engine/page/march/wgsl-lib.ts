@@ -187,6 +187,18 @@ fn sashMirror(kind: u32, rd: vec3f, n: vec3f) -> f32 {
 }
 `
 
+/**
+ * Switches to compare the far handover against (#1657), both toggles so the WGSL text stays one of a fixed few:
+ * `?farnoise=still` holds its threshold still at each pixel, as #1616 tried; `?farnoise=hard` closes the band to a line.
+ */
+const FAR_NOISE_STILL = new URLSearchParams(globalThis.location?.search ?? '').get('farnoise') === 'still'
+const FAR_NOISE_HARD = new URLSearchParams(globalThis.location?.search ?? '').get('farnoise') === 'hard'
+
+/** Half the voxel-to-far handover band in cells (50 m, capped at 10% of short reaches; shared by shader & CPU culling, #1657). */
+export const FAR_HANDOVER_MAX_HALF_CELLS = 500
+export const farHandoverHalfBand = (reachCells: number): number =>
+  reachCells >= 500 ? Math.min(FAR_HANDOVER_MAX_HALF_CELLS, reachCells * 0.1) : 0
+
 /** Where the far model takes over from the cells at a point p (far.ts), the same for both. */
 export const HANDOVER = /* wgsl */ `
 fn bayer4x4(px: vec2f) -> f32 {
@@ -200,14 +212,29 @@ fn bayer4x4(px: vec2f) -> f32 {
   );
   return (M[idx] + 0.5) * (1.0 / 16.0);
 }
-fn handoverIgn(px: vec2f) -> f32 {
-  return bayer4x4(px);
+// Half the band's depth in cells for a reach (cells): 50 m (FAR_HANDOVER_MAX_HALF_CELLS), capped at a tenth of a short reach.
+fn handoverBand(reach: f32) -> f32 {
+  return ${FAR_NOISE_HARD ? '0.0' : 'select(0.0, min(500.0, reach * 0.1), reach >= 500.0)'};
 }
-fn ditherReach(reach: f32, px: vec2f) -> f32 {
-  // Zero-cost 4x4 Bayer screen-door cross-fade over a ~20 m (200 cells total: +/-100 cells) band (#1613).
-  // A 450-550 m band was tried in #1616 and showed a checker across whole districts that TAA did not hide.
-  let band = select(0.0, min(100.0, reach * 0.05), reach >= 500.0);
-  return reach + (bayer4x4(px) - 0.5) * 2.0 * band;
+// The frame's place in TAA's Halton cycle, from its jitter (\`jit\`, render pixels in [-0.5, 0.5]): the jitter's x is
+// the cycle's index in base 2 read backwards (taa-config.ts haltonJitter), so its bits reversed give the index back.
+fn handoverFrame(jit: vec2f) -> u32 {
+  return reverseBits(u32((jit.x + 0.5) * 4294967296.0));
+}
+// The reach a pixel takes this frame (#1657). Over the band the share of pixels the far model takes rises from none to
+// all, by interleaved gradient noise moved on each frame of TAA's cycle: each pixel takes the cells in some frames and
+// the faces in others, in proportion to where it lies in the band, and TAA's history blends the two into a cross-fade.
+// A threshold held still at a pixel (as #1616's 450-550 m band was) gave every pixel one side for good, and the band was
+// a checker TAA could not hide; one turned by the jitter itself moved with TAA's own resampling and left stripes. The
+// noise is read at the pixel's corner, so the march (march-trace core.ts, its pixel) and the faces (far.ts, the
+// pixel's middle) take the same threshold from the same jitter: nothing is drawn twice or left out. With no jitter (TAA
+// off, a still shot) there is nothing to blend over, and the band is a hard line.
+fn ditherReach(reach: f32, px: vec2f, jit: vec2f) -> f32 {
+  let turning = any(jit != vec2f(0.0));
+  let band = select(0.0, handoverBand(reach), turning${FAR_NOISE_STILL ? ' || true' : ''});
+  let at = floor(px) + 5.588238 * f32(handoverFrame(jit) & 63u);
+  let threshold = ${FAR_NOISE_STILL ? 'bayer4x4(px)' : 'fract(52.9829189 * fract(dot(at, vec2f(0.06711056, 0.00583715))))'};
+  return reach + (threshold - 0.5) * 2.0 * band;
 }
 fn inWedge(p: vec3f, wedge: vec4f, bear: vec4f) -> bool {
   let d = p.xz - wedge.xy;
