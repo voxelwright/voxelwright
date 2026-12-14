@@ -336,6 +336,13 @@ export function priorRatesFor(hints: AdapterHints, memoryTier: MemoryTier): GpuR
   ) {
     return { marchMpMs: 0.18, bwMpMs: 0.11, source: 'prior' }
   }
+  // Apple Silicon desktop Macs (M1-M4) when live GPU probing is bypassed (`webdriver`, `?bench=0`):
+  // grounded in measured M1 Pro probe throughput (`marchMpMs ≈ 1.31, bwMpMs ≈ 0.25`) rather than
+  // falling through to the discrete RTX 3060/4060 desktop prior or mobile prior (including Chromium/Dawn
+  // `--phone` emulation on macOS which exposes `architecture: 'metal-3'` even with an iPhone UA, #1654).
+  if (vendor === 'apple' && (!hints.isAppleMobileWebKit || arch === 'metal-3')) {
+    return { marchMpMs: 1.31, bwMpMs: 0.25, source: 'prior' }
+  }
   // Mid-range mobile / handheld APUs (Radeon 680M/780M/880M/890M, Steam Deck Van Gogh/Aerith, constrained Apple/Adreno/Mali).
   // iOS/iPadOS phones & iPads are NOT forced to a pessimistic prior (#1573): live GPU probing measures actual
   // Apple Silicon throughput, while `memoryTier === 'constrained'` keeps the 2048 MB jetsam memory ceiling separate.
@@ -346,7 +353,7 @@ export function priorRatesFor(hints: AdapterHints, memoryTier: MemoryTier): GpuR
   ) {
     return { marchMpMs: 1.15, bwMpMs: 0.65, source: 'prior' }
   }
-  // Standard discrete desktop GPU (RTX 3060/4060 class) or Apple Silicon desktop.
+  // Standard discrete desktop GPU (RTX 3060/4060 class).
   return { marchMpMs: 0.55, bwMpMs: 0.30, source: 'prior' }
 }
 
@@ -524,9 +531,42 @@ export function selectQualityTier(
   rates: GpuRates,
   display: DisplayHints,
   memoryTier: MemoryTier,
-  hints: Pick<AdapterHints, 'isFallbackAdapter' | 'hasCompute'> = {},
+  hints: Pick<AdapterHints, 'isFallbackAdapter' | 'hasCompute' | 'isAppleMobileWebKit' | 'vendor' | 'architecture'> = {},
 ): AutoDetectDecision {
-  const breakdown = TIER_ORDER.map((t) => predictTierFrameMs(rates, display, t, memoryTier))
+  // On non-WebKit constrained profiles (Android phones / macOS Chromium Dawn `--phone` emulation exposing
+  // `architecture: 'metal-3'`), `qualitySpecFor('med', true)` enforces `minRenderScale = 0.95` (~1.19 MP on
+  // 390x844 @2x) instead of the legacy 0.67 cap; evaluate `med` at its real render scale (#1654).
+  const isDawnApple = (hints.vendor ?? '').toLowerCase() === 'apple' && (hints.architecture ?? '').toLowerCase() === 'metal-3'
+  const medDisplay = memoryTier === 'constrained' && (!hints.isAppleMobileWebKit || isDawnApple) && display.budgetMaxRenderScale === undefined
+    ? { ...display, budgetMaxRenderScale: 0.95 }
+    : display
+  const breakdown = TIER_ORDER.map((t) => {
+    if (t === 'med' && medDisplay !== display) {
+      const m = TIER_COST_MODELS.med
+      const outputPixels = effectiveDisplayPixels(medDisplay, 'med', memoryTier)
+      const outMP = outputPixels / 1_000_000
+      const nomScale = 0.95
+      const renderPixels = Math.round(outputPixels * nomScale * nomScale)
+      const renMP = renderPixels / 1_000_000
+      const predictedMs =
+        rates.marchMpMs * (m.kMarch * renMP + m.fixedMarchMP)
+        + rates.bwMpMs * (m.kBw * outMP + m.fixedBwMP)
+        + CPU_SUBMIT_OVERHEAD_MS
+      const targetMs = targetFrameMs('med', medDisplay)
+      const budgetMs = targetMs * TARGET_HEADROOM_SHARE
+      const allowed = tierRank('med') <= tierRank(maxAutoTierForMemory(memoryTier))
+      return {
+        tier: 'med' as const,
+        predictedMs: Math.round(predictedMs * 100) / 100,
+        targetMs: Math.round(targetMs * 100) / 100,
+        headroomMs: Math.round((budgetMs - predictedMs) * 100) / 100,
+        outputPixels,
+        renderPixels,
+        allowed,
+      }
+    }
+    return predictTierFrameMs(rates, display, t, memoryTier)
+  })
   if (hints.isFallbackAdapter) {
     return { tier: 'min', memoryTier, reason: 'fallback', rates, breakdown }
   }

@@ -25,15 +25,16 @@ fn verticalSkyColumn(p: vec3f, level0: u32) -> f32 {
       continue;
     }
     let kSec = c >> vec3u(6u);
-    let w = (vec3u(kSec) + g.level[L].wrap) & (GRID - 1u);
-    let base = L * STRIDE;
-    let roofTop = bitcast<i32>(top[base + ROOFS + w.x + GRID.x * w.z]) - g.level[L].cells.y;
+    let lg = levelGrid(L);
+    let w = wrapSec(vec3u(kSec), g.level[L].wrap, lg);
+    let base = levelBase(L);
+    let roofTop = bitcast<i32>(top[base + levelRoofs(L) + w.x + lg.x * w.z]) - g.level[L].cells.y;
     if (c.y >= roofTop) {
       L += 1u;
       continue;
     }
     let sup = w >> vec3u(2u);
-    let at = base + SLOTS + 2u * (sup.x + (GRID.x >> 2u) * (sup.z + (GRID.z >> 2u) * sup.y));
+    let at = base + levelSlots(L) + 2u * (sup.x + (lg.x >> 2u) * (sup.z + (lg.z >> 2u) * sup.y));
     let supLo = top[at];
     let supHi = top[at + 1u];
     var nextCellY = (kSec.y + 1) * 64;
@@ -41,7 +42,7 @@ fn verticalSkyColumn(p: vec3f, level0: u32) -> f32 {
       let supY = (kSec.y - i32(w.y & 3u) + 4) * 64;
       nextCellY = max(nextCellY, supY);
     } else if (has(supLo, supHi, (w.x & 3u) + 4u * (w.z & 3u) + 16u * (w.y & 3u))) {
-      let entry = top[base + w.x + GRID.x * (w.z + GRID.z * w.y)];
+      let entry = top[base + w.x + lg.x * (w.z + lg.z * w.y)];
       if ((entry & UNIFORM) != 0u) {
         let st = entry & 15u;
         if (st != 0u) {

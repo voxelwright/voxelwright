@@ -47,7 +47,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
   st.behind = behind
   st.deferMirrors = deferMirrors
   st.envProbeFacesPerFrame = options?.envProbeFacesPerFrame
-  st.grid = st.world.options.grid
+  st.grid = st.world.levels[0].grid
   st.hasCompute = typeof st.device.createComputePipelineAsync === 'function'
   st.canF16 = st.device.features?.has?.('shader-f16') ?? false
   // Dynamic import after march.ts module init completes avoids the water.ts -> march.ts top-level TDZ cycle.

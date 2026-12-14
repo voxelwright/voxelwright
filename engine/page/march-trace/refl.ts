@@ -327,6 +327,11 @@ fn reflMarch(ro: vec3f, rd: vec3f, t0: f32, level0: u32, most: u32, wide: f32, s
   var lvScale = 1.0;
   var lvCellY = 0;
   var lvWrap = vec3u(0u);
+  var lvGrid = GRID;
+  var lvBase = 0u;
+  var lvSlots = SLOTS;
+  var lvRoofs = ROOFS;
+  var lvBlockRoofs = BLOCK_ROOFS;
   var q0 = vec3f(0.0);
   var rdS = vec3f(0.0);
   var k = vec3f(0.0);
@@ -341,6 +346,11 @@ fn reflMarch(ro: vec3f, rd: vec3f, t0: f32, level0: u32, most: u32, wide: f32, s
       lvScale = lv.scale;
       lvCellY = lv.cells.y;
       lvWrap = lv.wrap;
+      lvGrid = levelGrid(L);
+      lvBase = levelBase(L);
+      lvSlots = levelSlots(L);
+      lvRoofs = levelRoofs(L);
+      lvBlockRoofs = levelBlockRoofs(L);
       q0 = (ro - lv.boxMin) * lvScale;
       rdS = rd * lvScale;
       k = inv / lvScale;
@@ -379,14 +389,14 @@ fn reflMarch(ro: vec3f, rd: vec3f, t0: f32, level0: u32, most: u32, wide: f32, s
     var kind = 0u;
     if (have == 0u) {
       let kSec = c >> vec3u(6u);
-      let w = (vec3u(kSec) + lvWrap) & (GRID - 1u);
-      let base = L * STRIDE;
+      let w = wrapSec(vec3u(kSec), lvWrap, lvGrid);
+      let base = lvBase;
       let sup = w >> vec3u(2u);
-      var roofTop = f32(bitcast<i32>(top[base + BLOCK_ROOFS + sup.x + (GRID.x >> 2u) * sup.z]) - lvCellY);
+      var roofTop = f32(bitcast<i32>(top[base + lvBlockRoofs + sup.x + (lvGrid.x >> 2u) * sup.z]) - lvCellY);
       var across = 256.0;
       var corner = vec2f((kSec.xz - vec2i(w.xz & vec2u(3u))) * 64);
       if (q.y <= roofTop) {
-        roofTop = f32(bitcast<i32>(top[base + ROOFS + w.x + GRID.x * w.z]) - lvCellY);
+        roofTop = f32(bitcast<i32>(top[base + lvRoofs + w.x + lvGrid.x * w.z]) - lvCellY);
         across = 64.0;
         corner = vec2f(kSec.xz * 64);
       }
@@ -405,7 +415,7 @@ fn reflMarch(ro: vec3f, rd: vec3f, t0: f32, level0: u32, most: u32, wide: f32, s
           continue;
         }
       }
-      let at = base + SLOTS + 2u * (sup.x + (GRID.x >> 2u) * (sup.z + (GRID.z >> 2u) * sup.y));
+      let at = base + lvSlots + 2u * (sup.x + (lvGrid.x >> 2u) * (sup.z + (lvGrid.z >> 2u) * sup.y));
       if (at != supAt) { supAt = at; supLo = top[at]; supHi = top[at + 1u]; }
       if ((supLo | supHi) == 0u) {
         size = 256;
@@ -414,7 +424,7 @@ fn reflMarch(ro: vec3f, rd: vec3f, t0: f32, level0: u32, most: u32, wide: f32, s
         size = 64;
         low = kSec * 64;
       } else {
-        entry = top[base + w.x + GRID.x * (w.z + GRID.z * w.y)];
+        entry = top[base + w.x + lvGrid.x * (w.z + lvGrid.z * w.y)];
         if ((entry & UNIFORM) != 0u) {
           kind = (entry & 0xffffu) | 0x10000u;
           size = 64;

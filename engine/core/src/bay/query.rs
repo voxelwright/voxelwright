@@ -3312,6 +3312,63 @@ pub(crate) fn rubble_tile_cols(x0: i32, z0: i32, step: i32, n: usize, out: &mut 
     }));
 }
 
+/// True when every cell in unedited sector `(sx, sy, sz, lod)` lies strictly below the ground surface band
+/// (`g - 3 * max(2, cell)`), with all four corners covered by loaded packs and no tunnels/heroes reaching into it,
+/// so the entire sector is guaranteed to be uniform `kind(EARTH, OWN)` (#1654).
+pub(crate) fn is_uniform_earth_sector(sx: i32, sy: i32, sz: i32, lod: u32) -> bool {
+    let cell = 1i32 << lod;
+    let size = (SIDE as i32) << lod;
+    let [ox, oy, oz] = crate::world_source::origin().origin_cells;
+    let (x0, z0) = (sx * size + ox, sz * size + oz);
+    let (x1, z1) = (x0 + size, z0 + size);
+    // Highest cell midpoint in this sector (matching `boundary.rs` / `kind_at`).
+    let top_mid = sy * size + oy + ((SIDE as i32 - 1) << lod) + cell / 2;
+    let earth_margin = 3 * cell.max(2) + 16;
+    STATE.with(|st| state_with_ref(&st.packs, |packs| {
+        if packs.is_empty() {
+            return false;
+        }
+        let mut lo = i32::MAX;
+        let mut corner_mask = 0u8;
+        let cx = [x0, x1 - 1];
+        let cz = [z0, z1 - 1];
+        for p in packs {
+            let wide = (p.gw - 1) * p.gstep;
+            if x1 <= p.gx0 || z1 <= p.gz0 || x0 >= p.gx0 + wide || z0 >= p.gz0 + wide {
+                continue;
+            }
+            for ci in 0..4 {
+                let px = cx[ci & 1];
+                let pz = cz[ci >> 1];
+                if px >= p.gx0 && pz >= p.gz0 && px < p.gx0 + wide && pz < p.gz0 + wide {
+                    corner_mask |= 1 << ci;
+                }
+            }
+            for bz in ((z0 - p.gz0) >> BLOCK).max(0)..=((z1 - 1 - p.gz0) >> BLOCK).min(p.bw - 1) {
+                for bx in ((x0 - p.gx0) >> BLOCK).max(0)..=((x1 - 1 - p.gx0) >> BLOCK).min(p.bw - 1) {
+                    let k = (bz * p.bw + bx) as usize;
+                    lo = lo.min(p.lows[k] as i32);
+                }
+            }
+        }
+        if corner_mask != 0b1111 || lo == i32::MAX || lo <= 4 {
+            return false;
+        }
+        if top_mid >= lo - earth_margin {
+            return false;
+        }
+        if STATE.with(|st| st.tunnels.borrow().sector_near(x0, z0, x1 - 1, z1 - 1)) {
+            return false;
+        }
+        if STATE.with(|st| state_with_ref(&st.heroes, |all| {
+            all.iter().any(|h| x1 > h.low[0] && z1 > h.low[1] && x0 <= h.high[0] && z0 <= h.high[1])
+        })) {
+            return false;
+        }
+        true
+    }))
+}
+
 /// Which sectors of a column of sectors are worth making: below the first is all earth, above the last all air.
 pub fn span(sx: i32, sz: i32, lod: u32) -> (i32, i32) {
     let size = (SIDE as i32) << lod;

@@ -144,6 +144,19 @@ pub extern "C" fn make_sector(sx: i32, sy: i32, sz: i32, lod: u32) -> usize {
         if i.tree.capacity() > 131_072 {
             i.tree = Vec::new();
         }
+        // O(1) short-circuit for unedited underground Bay sectors that are guaranteed 100% uniform `EARTH`,
+        // avoiding ~2 ms per underground sector of dense 64^3 fill + octree encoding (#1654).
+        if i.edits.is_empty()
+            && !crate::podium::on()
+            && crate::bay::on()
+            && !crate::world_source::has_brickmaps()
+            && crate::bay::is_uniform_earth_sector(sx, sy, sz, lod)
+        {
+            i.scratch.refused = 0;
+            i.tree.clear();
+            i.tree.push(kinds::kind(kinds::EARTH, kinds::OWN) as u32);
+            return 1;
+        }
         fill_encoded(&mut i.scratch, sx, sy, sz, lod, &i.edits, &mut i.run_buf, &mut i.box_buf);
         if i.run_buf.capacity() > 4096 {
             i.run_buf.shrink_to(4096);
