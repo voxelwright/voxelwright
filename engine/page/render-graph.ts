@@ -731,24 +731,12 @@ export function createRenderGraph(device: GPUDevice, options: RenderGraphOptions
       }
     }
 
-    // First, detect single-producer transient resources declared out of order:
-    // If a pass reads a transient resource that has NOT been written by any earlier pass,
-    // link it from the writer pass(es) declared later so declarative out-of-order passes sort cleanly.
+    // Early transient reads depend on the first writer other than the reader itself.
     const texWriters = new Map<RgTextureHandle, number[]>()
     for (let i = 0; i < n; i++) {
       for (const w of passWrites[i]) {
         let list = texWriters.get(w)
         if (!list) { list = []; texWriters.set(w, list) }
-        list.push(i)
-      }
-    }
-    const bufWriters = new Map<RgBufferHandle, number[]>()
-    for (let i = 0; i < n; i++) {
-      const wb = passes[i].writeBuffers
-      if (!wb) continue
-      for (let j = 0; j < wb.length; j++) {
-        let list = bufWriters.get(wb[j])
-        if (!list) { list = []; bufWriters.set(wb[j], list) }
         list.push(i)
       }
     }
@@ -787,10 +775,10 @@ export function createRenderGraph(device: GPUDevice, options: RenderGraphOptions
         const prevW = lastTexWriter.get(w)
         if (prevW !== undefined) addEdge(prevW, i)
         const readers = texReadersSinceWrite.get(w)
-        if (readers) {
-          for (let k = 0; k < readers.length; k++) {
-            if (readers[k] !== i && !adj[i].has(readers[k])) addEdge(readers[k], i)
-          }
+        // A transient's first write supplies its early readers. Keep them pending until
+        // the next write. Imported textures already have a version to protect.
+        if (readers && (prevW !== undefined || textures[w]?.imported)) {
+          for (let k = 0; k < readers.length; k++) addEdge(readers[k], i)
           readers.length = 0
         }
         lastTexWriter.set(w, i)
@@ -814,9 +802,7 @@ export function createRenderGraph(device: GPUDevice, options: RenderGraphOptions
           if (prevW !== undefined) addEdge(prevW, i)
           const readers = bufReadersSinceWrite.get(b)
           if (readers) {
-            for (let k = 0; k < readers.length; k++) {
-              if (readers[k] !== i && !adj[i].has(readers[k])) addEdge(readers[k], i)
-            }
+            for (let k = 0; k < readers.length; k++) addEdge(readers[k], i)
             readers.length = 0
           }
           lastBufWriter.set(b, i)

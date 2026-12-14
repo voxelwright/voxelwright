@@ -185,6 +185,81 @@ console.log('1. topological ordering, WAW/WAR chains, and cycle detection')
   check(fwdPlan.names.join(' -> ') === 'init -> reader -> overwrite',
     `forward transient read binds to initializer and orders overwrite after reader (${fwdPlan.names.join(' -> ')})`)
 
+  // #1651: only the texture dependency can stop an independent overwrite while a reader waits for B.
+  const transient = label => rg.createTransient({ label, size: [1, 1], format: 'rgba16float', usage: RG_TRANSIENT_RGBA16F_USAGE })
+  const write = (name, texture, value) => ({
+    name, kind: 'custom', sideEffect: true, writes: [texture],
+    execute: ctx => { ctx.resolveTexture(texture).value = value },
+  })
+  for (const position of [2, 1, 0]) {
+    rg.beginFrame()
+    const a = transient('A'), b = transient('B')
+    let seen
+    rg.addPass({ name: 'read A and B', kind: 'custom', sideEffect: true, reads: [a, b],
+      execute: ctx => { seen = [ctx.resolveTexture(a).value, ctx.resolveTexture(b).value] } })
+    const writers = [write('init A', a, 1), write('overwrite A', a, 2)]
+    writers.splice(position, 0, write('init B', b, 7))
+    for (const writer of writers) rg.addPass(writer)
+    rg.execute(dev.makeEncoder())
+    check(seen?.[0] === 1 && seen[1] === 7 && rg.resolveTexture(a).value === 2,
+      `early reader sees A=1 and B=7 before overwrite (saw ${seen}, order ${rg.compile().order})`)
+  }
+
+  // Each reader has a different late input. The third reader belongs to the second version.
+  for (const reverse of [false, true]) {
+    rg.beginFrame()
+    const a = transient('A'), b = transient('B'), c = transient('C'), d = transient('D')
+    const versions = []
+    const read = (index, input) => rg.addPass({
+      name: `reader ${index}`, kind: 'custom', sideEffect: true, reads: [a, input],
+      execute: ctx => { versions[index] = ctx.resolveTexture(a).value },
+    })
+    read(0, reverse ? c : b)
+    read(1, reverse ? b : c)
+    rg.addPass(write('init A', a, 1))
+    rg.addPass(write('overwrite A', a, 2))
+    read(2, d)
+    rg.addPass(write('overwrite A again', a, 3))
+    rg.addPass(write('init B', b, 4))
+    rg.addPass(write('init C', c, 5))
+    rg.addPass(write('init D', d, 6))
+    rg.execute(dev.makeEncoder())
+    check(versions.join() === '1,1,2' && rg.resolveTexture(a).value === 3,
+      `each overwrite waits for every reader of the preceding version (saw ${versions}, order ${rg.compile().order})`)
+  }
+
+  // Imports already have contents. Delay the reader so declaration-order tie breaking cannot save it.
+  rg.beginFrame()
+  const history = rg.importTexture('history', outTex, outTex.createView())
+  const buffer = rg.importBuffer('history', impBuf)
+  const input = transient('input')
+  outTex.value = impBuf.value = 1
+  let previous
+  rg.addPass({ name: 'read history', kind: 'custom', sideEffect: true, reads: [history, input], readBuffers: [buffer],
+    execute: ctx => { previous = [ctx.resolveTexture(history).value, impBuf.value] } })
+  rg.addPass(write('replace texture', history, 2))
+  rg.addPass({ name: 'replace buffer', kind: 'custom', writeBuffers: [buffer], execute: () => { impBuf.value = 2 } })
+  rg.addPass(write('init input', input, 3))
+  rg.execute(dev.makeEncoder())
+  check(previous?.join() === '1,1' && outTex.value === 2 && impBuf.value === 2,
+    `delayed reader consumes the imported texture and buffer before either is replaced (saw ${previous})`)
+
+  // The producer of B also overwrites A. No schedule can give the reader both B and the old A.
+  for (const kind of ['transient', 'imported texture', 'imported buffer']) {
+    rg.beginFrame()
+    const other = transient('B')
+    const textures = [], buffers = []
+    if (kind === 'transient') textures.push(transient('A'))
+    if (kind === 'imported texture') textures.push(rg.importTexture('A', outTex, outTex.createView()))
+    if (kind === 'imported buffer') buffers.push(rg.importBuffer('A', impBuf))
+    rg.addPass({ name: 'needs both', kind: 'custom', sideEffect: true, reads: [...textures, other], readBuffers: buffers, execute() {} })
+    if (kind === 'transient') rg.addPass(write('init A', textures[0], 1))
+    rg.addPass({ name: 'replace A and init B', kind: 'custom', sideEffect: true, writes: [...textures, other], writeBuffers: buffers, execute() {} })
+    let overwriteCycle = false
+    try { rg.compile() } catch (e) { overwriteCycle = /dependency cycle/.test(String(e)) }
+    check(overwriteCycle, `graph rejects a cycle between reading and overwriting A (${kind})`)
+  }
+
   // 1e. Recompiling an unexecuted plan resets prior reservations instead of double-allocating pool slots.
   rg.beginFrame()
   const rT = rg.createTransient({ label: 'recomp-tex', size: [128, 128], format: 'rgba16float', usage: RG_TRANSIENT_RGBA16F_USAGE })
