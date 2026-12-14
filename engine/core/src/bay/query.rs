@@ -511,15 +511,43 @@ impl Pack {
     }
 
     #[inline]
-    pub(super) fn street_edge(&self, hit: KerbHit) -> Option<f32> {
+    pub(super) fn street_edge(&self, px: f32, pz: f32, hit: KerbHit) -> Option<f32> {
+        if hit.signed < 0.0 && self.walk_outruns_kerb(px, pz, hit) {
+            return None;
+        }
         (hit.signed >= 0.0 || self.accepts_kerb(hit.cx.floor() as i32, hit.cz.floor() as i32))
             .then_some(hit.signed)
+    }
+
+    // On Columbus Ave in North Beach (#1740) a surveyed curb lies 2 to 3 m
+    // inside the baked walk. Its 1.8 m band turned only part of that walk
+    // into road: the sidewalk narrowed to 2 m and a strip of paving was
+    // left lying on the roadway between the band and the baked curb. When
+    // the bake's paving runs on past the band, the curb is not this walk's
+    // edge: keep the raster, whose curb is one line.
+    #[inline]
+    pub(super) fn walk_outruns_kerb(&self, px: f32, pz: f32, hit: KerbHit) -> bool {
+        let paved = |x: f32, z: f32| {
+            self.cell(x.floor() as i32, z.floor() as i32)
+                .is_some_and(|k| self.class[k] & (7 | BUILT) == PAVEMENT)
+        };
+        if !paved(px, pz) {
+            return false;
+        }
+        let d = -hit.signed;
+        if d < 1e-3 {
+            return false;
+        }
+        let (ux, uz) = ((px - hit.cx) / d, (pz - hit.cz) / d);
+        // Paving just past the band is paving the band can never reach.
+        let past = KERB_REACH + 1.0;
+        paved(hit.cx + ux * past, hit.cz + uz * past)
     }
 
     pub(super) fn resolve_kerb_slice(&self, kerbs: &[KerbEval], x: i32, z: i32) -> Option<f32> {
         let (px, pz) = (x as f32 + 0.5, z as f32 + 0.5);
         if let Some(hit) = signed_distance_in_slice_reach(kerbs, px, pz, KERB_REACH) {
-            return self.street_edge(hit);
+            return self.street_edge(px, pz, hit);
         }
         if self.cell(x, z).is_some_and(|k| self.class[k] & 7 == ROAD) {
             if let Some(hit) = signed_distance_in_slice_reach(kerbs, px, pz, KERB_BLEED_REACH) {
@@ -534,7 +562,7 @@ impl Pack {
     pub(super) fn resolve_kerb_global(&self, kb: &Kerbs, x: i32, z: i32) -> Option<f32> {
         let (px, pz) = (x as f32 + 0.5, z as f32 + 0.5);
         if let Some(hit) = kb.signed_distance_within(px, pz, KERB_REACH) {
-            return self.street_edge(hit);
+            return self.street_edge(px, pz, hit);
         }
         if self.cell(x, z).is_some_and(|k| self.class[k] & 7 == ROAD) {
             if let Some(hit) = kb.signed_distance_within(px, pz, KERB_BLEED_REACH) {
