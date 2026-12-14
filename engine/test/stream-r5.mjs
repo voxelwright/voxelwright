@@ -518,7 +518,7 @@ test('Settings offers Resume for a phone copy on desktop and keeps the reverse t
   assert.equal(cold.state, 'kept', 'an unreadable pointer does not undo a completed download')
 })
 
-test('a same-release hole exposes the repair action and fetches only that hash', async () => {
+for (const staleIndex of [true, false]) test(`a same-release hole fetches only that hash (stale index: ${staleIndex})`, async () => {
   const f = opfsFixture(64 * GiB)
   const store = new TileStore(f.storage)
   net.current = makeRelease()
@@ -526,7 +526,7 @@ test('a same-release hole exposes the repair action and fetches only that hash',
   await p.download()
   const rec = net.current.manifest.levels[0].tiles['0_0']
   f.files.delete(rec.sha256 + '.wire')
-  f.files.delete('index') // the store rebuilds the index from the surviving payloads
+  if (!staleIndex) f.files.delete('index') // the store rebuilds the index from the surviving payloads
   net.requests = 0
   net.paths = []
   const s = await p.refresh()
@@ -701,6 +701,128 @@ test('another context clearing the store, an unreadable release and a restart ri
   await Promise.all([first, second])
   assert.equal(p.snapshot.state, 'kept')
   assert.ok((await tileStore.place('sf'))?.complete, 'the second run’s claim stands')
+})
+
+// #1647 final review (3e9438330). Each check forces the failing interleaving.
+test('place, held and usage see another tab’s replacement directory before any local write', async () => {
+  let current = opfsFixture(64 * GiB)
+  const storage = { getDirectory: () => current.storage.getDirectory(), estimate: current.storage.estimate }
+  const a = new TileStore(storage), b = new TileStore(storage)
+  assert.equal(await a.place('sf'), null)
+  current = opfsFixture(64 * GiB)
+  const item = payload('b', 7)
+  await b.keepPlace('sf', { hashes: [item.hash], complete: true })
+  await b.putMany('wire', [item])
+  assert.equal((await a.place('sf'))?.complete, true)
+  assert.equal((await a.held()).get(item.hash), 7)
+  assert.equal((await a.usage()).offline, 7)
+})
+
+test('a failed final index commit leaves no reported success and the next run repairs it', async () => {
+  const f = opfsFixture(64 * GiB), store = new TileStore(f.storage)
+  const root = await f.storage.getDirectory(), get = root.getFileHandle
+  let writes = 0
+  root.getFileHandle = async (name, opts) => {
+    if (name === 'index' && opts?.create && ++writes === 2) throw new Error('index commit failed')
+    return get(name, opts)
+  }
+  const item = payload('b', 7)
+  assert.equal((await store.putMany('wire', [item])).size, 0)
+  assert.equal(f.files.get(item.hash + '.wire').size, 7)
+  assert.equal((await new TileStore(f.storage).held()).size, 0)
+  assert.equal((await store.usage()).cache, 0)
+  assert.ok((await store.putMany('wire', [item])).has(item.hash))
+})
+
+test('ordinary and cooked cache writes share the quota left after offline pins', async () => {
+  const f = opfsFixture(100), store = new TileStore(f.storage)
+  const pin = payload('a', 85)
+  await store.keepPlace('sf', { hashes: [pin.hash] })
+  await store.putMany('wire', [pin])
+  for (const kind of ['wire', 'cooked']) {
+    assert.equal((await store.putMany(kind, [payload('b', 6)])).size, 0)
+    assert.equal((await store.held()).get(pin.hash), 85)
+  }
+})
+
+test('an unreadable release leaves Settings usable for a later download', async () => {
+  const p = place(new TileStore(opfsFixture(64 * GiB).storage))
+  net.current = null
+  await p.download()
+  assert.equal(p.snapshot.state, 'error')
+  assert.match(offlineView(p.snapshot, p.name).said, /connection/)
+  net.current = makeRelease()
+  await p.download()
+  assert.equal(p.snapshot.state, 'kept')
+})
+
+test('a cancelled claim returning after a complete restart cannot drop the new claim', async () => {
+  const { store, p } = await interrupted()
+  const claim = store.keepPlace.bind(store)
+  const waiting = Promise.withResolvers(), resume = Promise.withResolvers()
+  store.keepPlace = async (...args) => {
+    store.keepPlace = claim
+    const ok = await claim(...args)
+    waiting.resolve()
+    await resume.promise
+    return ok
+  }
+  const first = p.download()
+  await waiting.promise
+  await p.cancel()
+  await p.download()
+  resume.resolve()
+  await first
+  assert.equal(p.snapshot.state, 'kept')
+  assert.equal((await store.place('sf'))?.complete, true)
+})
+
+test('an insufficient quota estimate stops before fetching any payload', async () => {
+  const { store, p } = await interrupted()
+  const low = new OfflinePlace(p.source, { store, fetch: net.fetch, tier: 'desktop',
+    storage: { estimate: async () => ({ quota: 1024, usage: 0 }) } })
+  await low.download()
+  assert.equal(net.requests, 0)
+  assert.equal(low.snapshot.state, 'error')
+  assert.match(low.snapshot.message, /room/)
+  assert.equal(low.snapshot.progress.done, 0)
+  assert.equal(low.snapshot.usage.offline, 0)
+})
+
+test('Settings counts committed batches during download and on a partial quota failure', async () => {
+  const { store, p } = await interrupted()
+  const put = store.putMany.bind(store)
+  let batches = 0, during
+  store.putMany = async (kind, items, valid) => {
+    if (++batches === 2) {
+      during = [p.snapshot.usage.offline, (await store.usage()).offline]
+      return put(kind, items.slice(0, 3), valid)
+    }
+    return put(kind, items, valid)
+  }
+  await p.download()
+  assert.equal(p.snapshot.state, 'error')
+  assert.match(p.snapshot.message, /room/)
+  assert.equal(during[0], during[1])
+  assert.equal(p.snapshot.progress.done, (await store.held()).size)
+  assert.equal(p.snapshot.usage.offline, (await store.usage()).offline)
+  assert.equal(p.snapshot.progress.wireBytes + p.snapshot.progress.done, p.snapshot.usage.offline)
+})
+
+test('the exact-size meter tracks transferred bytes even before native import commits files', () => {
+  const progress = { done: 0, total: 2, wireBytes: 75, totalWire: 100, fetched: 0 }
+  const status = { ...place().snapshot, state: 'downloading', progress, plan: { exact: true } }
+  assert.equal(offlineView(status, 'SF').percent, 75)
+  assert.match(offlineView({ ...status, progress: { ...progress, checking: true } }, 'SF').said, /Checking/)
+  assert.equal(offlineView({ ...status, plan: { exact: false } }, 'SF').percent, 0)
+})
+
+test('one missing tile never reads as the full rounded city size on both sides of the meter', () => {
+  const progress = { done: 6019, total: 6020, wireBytes: 817603649, totalWire: 817605303, fetched: 0 }
+  const status = { ...place().snapshot, state: 'paused', progress, plan: { exact: true } }
+  const view = offlineView(status, 'SF')
+  assert.equal(view.percent, 99)
+  assert.match(view.said, /2 KB left/)
 })
 
 test('Background Fetch transfers wire copies through the real SW to R5, and denial resumes in foreground', async () => {

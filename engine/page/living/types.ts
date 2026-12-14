@@ -549,7 +549,7 @@ export interface Living {
   /** The last impacts told, newest last (at most 64). */
   readonly struck: Struck[]
   /** Where a thing is: its middle of mass (cells), how it is turned, and which way its front points along the ground. */
-  where(thing: Thing): { at: [number, number, number]; rot: [number, number, number, number]; front: [number, number, number]; com?: readonly [number, number, number]; size?: readonly [number, number, number] } | null
+  where(thing: Thing, source?: 'solver'): { at: [number, number, number]; rot: [number, number, number, number]; front: [number, number, number]; com?: readonly [number, number, number]; size?: readonly [number, number, number] } | null
   /** Transforms a local point in a thing's own `[0..size]` cell box into world cells, or null if not yet placed. */
   placeLocal?(thing: Thing, local: readonly [number, number, number]): [number, number, number] | null
   /** The eight corners of a thing's own box where they are now (cells), or null: what the controls keep off while it is ridden (play-hud.ts). */

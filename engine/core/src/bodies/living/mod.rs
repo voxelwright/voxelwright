@@ -589,6 +589,8 @@ pub(super) const CRUSH_FROM: f32 = 35.0;
 const BELLY_CRUSH_FROM: f32 = 120.0;
 /// STRUCK bit 5 tells the stunt scorer and loose cargo about wheel-side ground loads.
 const STRUCK_ROAD_LOAD: u32 = 32;
+/// First blow taking down street furniture, never a bounce off the falling post.
+pub(super) const STRUCK_POST: u32 = 64;
 
 #[inline]
 fn road_load(rot: Q, inward: V, speed: f32) -> bool {
@@ -1441,6 +1443,17 @@ impl Bodies {
         if wear.is_finite() {
             b.wear = wear.clamp(0.0, 1.0);
         }
+        true
+    }
+
+    /// A driving bonus adds to the same tank the motor burns. It never starts the motor or changes throttle.
+    pub fn refill(&mut self, id: u32, share: f32) -> bool {
+        if !share.is_finite() || share <= 0.0 { return false; }
+        let Some(b) = self.living(id) else { return false };
+        let live = b.live.as_mut().unwrap();
+        if !live.rides() || live.wrecked { return false; }
+        let Some(veh) = live.vehicle_mut() else { return false };
+        veh.boost_fuel = (veh.boost_fuel + share).min(1.0);
         true
     }
 

@@ -58,13 +58,14 @@ const filled = (kinds) => { let n = 0; for (const k of kinds) if (k) n++; return
 
 /** A living() on a flat road at `road` metres, with `walls` (cells) standing; the looks it is asked for are kept. */
 const harness = ({ road = 15.6, walls = () => false, world = null, body = () => null } = {}) => {
-  const pieces = new Map(), looks = [], notices = [], sent = [], modes = []
+  const pieces = new Map(), reports = new Map(), looks = [], notices = [], sent = [], modes = []
   const pose = { x: 0, y: 40, z: 0, yaw: 0, pitch: 0 }
   const opts = {
     body,
     kind: (x, y, z) => (walls(x, y, z) ? 6 : y < road * M ? 6 : 0),
     send: (ask) => sent.push(ask), wake: () => {},
     piece: (id) => pieces.get(id),
+    reported: piece => reports.get(piece),
     look: (kinds, size) => { looks.push(kinds); return { pos: [0, 0, 0], rot: [0, 0, 0, 1], cell: 1, born: { id: 0, cells: 1, low: [0, 0, 0], size: [...size], com: [0, 0, 0], faces: new Uint32Array(0) }, destroy() {} } },
     input: { held: () => false, turn: () => [0, 0], stick: [0, 0], push: (mode) => { modes.push(mode); return () => {} }, live: () => true, top: 'moving', locked: false, always() {}, use() {}, hold() {}, thumb: null, stickSide: 'left' },
     hud: { panel: element, cue: () => ({ remove() {} }), card() {}, notice(text) { notices.push(text) } },
@@ -84,7 +85,7 @@ const harness = ({ road = 15.6, walls = () => false, world = null, body = () => 
     await new Promise((r) => setTimeout(r, 20))
     return thing
   }
-  return { alive, pieces, looks, notices, pose, spawn, sent, modes }
+  return { alive, pieces, reports, looks, notices, pose, spawn, sent, modes }
 }
 
 const road = 15.6, x0 = 760, z0 = 4074, low = (y = road * M) => [x0, y, z0]
@@ -124,6 +125,14 @@ console.log('3, 4. on the seat, and off beside it')
   const at = [x0 + com[0], road * M + com[1] + 0.5, z0 + com[2]]
   const thing = await h.spawn(making, com, at)
   h.alive.mount(thing)
+  const piece = h.pieces.get(thing.id)
+  const repaired = { step: -1, toPos: [at[0] + 2, at[1], at[2]], toRot: piece.rot }
+  h.reports.set(piece, repaired)
+  check(h.alive.where(thing, 'solver')?.at === repaired.toPos, 'a repair reports a solver pose even without a tick')
+  h.alive.place(thing, at, piece.rot)
+  check(!h.alive.where(thing, 'solver'), 'a late repair pose cannot undo a newer placement')
+  h.reports.delete(piece)
+  check(!h.alive.where(thing, 'solver'), 'a placed body cannot borrow its optimistic drawing pose')
   const r = h.alive.rider, seat = making.seats[0], want = [at[0] + seat[0] - com[0], at[1] + seat[1] - com[1], at[2] + seat[2] - com[2]]
   const off = r ? Math.hypot(r.at[0] - want[0], r.at[1] - want[1], r.at[2] - want[2]) : Infinity
   check(off < 0.05, `the ${id}'s rider is on its seat (${(off * M).toFixed(1)} cm off)`)

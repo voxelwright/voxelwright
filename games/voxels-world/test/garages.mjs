@@ -280,6 +280,19 @@ if (bay) {
     check(w.phase === 'arriving' && p.held, 'the original car is admitted at the designated door')
   }
   {
+    const p = page(), target = { ...bay, site: { ...bay.site, id: DELIVERY_GARAGE } }
+    let expected = p.car, receipts = 0
+    const w = service({ ...p.n, deliveryCar: () => expected, bays: () => [target], received() { expected = null; receipts++ } })
+    w.tick(0.1)
+    check(!receipts, 'Mack waits for a physical entry into Bay 2')
+    p.car.at = [s.x, bay.fit.floorYCells + 6, s.z]
+    w.tick(0.1)
+    check(receipts === 1 && w.phase === 'idle' && !p.held && !p.repaired, 'Mack receives the Toro before a repair can start')
+    p.riding = { ...p.car, id: 2 }
+    w.tick(0.1)
+    check(receipts === 1 && w.phase === 'arriving' && p.held, 'once released, the same shop services a different car normally')
+  }
+  {
     const p = page(), w = service(p.n)
     await run(w, 0.5)
     check(w.phase === 'idle', 'nothing happens while the car is out in the street')

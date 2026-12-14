@@ -73,7 +73,7 @@ export function living(o: LivingOptions): Living {
     roadPulse: 0, seatRoll: 0, boostFovPunch: 0, boostEnergyPunch: 0,
     tune, race, keptId: 0, gripTold: null, gripToldK: 1,
     cam: undefined as unknown as LivingShared["cam"],
-    prevAt: null, velSm: [0, 0, 0], prevFwd: 0,
+    awaitingDrivePose: false, prevAt: null, velSm: [0, 0, 0], prevFwd: 0,
     prevAtScratch: [0, 0, 0], AXES_3: ["go", "turn", "rise"] as const, GEAR_RATIOS: [0, 0.21, 0.36, 0.52, 0.69, 0.85, 1.06] as const,
     brokeSetScratch: new Set<number>(), selfSkinClipsScratch: new Map(), preTickSkinsScratch: new Map(),
     air: { up: false, fall: 0 },
@@ -215,16 +215,22 @@ export function living(o: LivingOptions): Living {
     dhCam.hidden = false
     ls.camToastTimer = setTimeout(() => { dhCam.hidden = true }, 1500)
   }
+  // A placement stops the car. Old velocity in the new heading would
+  // register a phantom drift and could spill a fresh order.
+  const resetDriveMotion = (placing = false) => {
+    ls.awaitingDrivePose = placing
+    ls.prevAt = null; ls.velSm = [0, 0, 0]; ls.prevFwd = 0; air.up = false; air.fall = 0
+    ls.telemetryNow = null
+    ls.wheelDriveNow = null
+  }
   const resetDriveState = () => {
     cam.reset()
     ls.boostFovPunch = 0; ls.boostEnergyPunch = 0
     clearTimeout(ls.camToastTimer)
     dhCam.hidden = true
-    ls.prevAt = null; ls.velSm = [0, 0, 0]; ls.prevFwd = 0; air.up = false; air.fall = 0
+    resetDriveMotion()
     ls.gear = 1; ls.rpm = 0.16; ls.shiftCool = 0; ls.shiftCut = 0; ls.loadSmooth = 0.1; ls.popCool = 0; ls.handbrakeCool = 0; ls.wasThrottle = 0; ls.wasDrifting = false; ls.wasHandbraking = false; ls.smokeAcc = 0; ls.wasBoosting = false; ls.wasLaunching = false
     ls.lightMode = 'auto'; lampState[0] = lampState[1] = lampState[2] = lampState[3] = 0
-    ls.telemetryNow = null
-    ls.wheelDriveNow = null
     ls.drivingVisualsNow = null
     if (ls.hornOn) { ls.hornOn = false; o.audio?.horn(false) }
     if (ls.sirenAudioOn) { ls.sirenAudioOn = false; o.audio?.siren?.(null) }
@@ -367,11 +373,14 @@ export function living(o: LivingOptions): Living {
     ls.reached = thing
     offerEnter('beside', thing && { verb: SCHEMES[thing.controls ?? 'drive'].verb, name: thing.name, enter: () => enterThing(thing) })
   }
-  const where: Living['where'] = (thing) => {
+  const where: Living['where'] = (thing, source) => {
     const piece = o.piece(thing.id)
     if (!piece) return null
-    const f = turned(piece.rot, FRONTS[thing.motor.front]), flat = Math.hypot(f[0], f[2]) || 1
-    return { at: piece.pos, rot: piece.rot, front: [f[0] / flat, 0, f[2] / flat], com: piece.born?.com, size: piece.born?.size }
+    const motion = source === 'solver' ? o.reported?.(piece) : undefined
+    if (source === 'solver' && (!motion || (thing === ls.riding && ls.awaitingDrivePose))) return null
+    const rot = motion?.toRot ?? piece.rot
+    const f = turned(rot, FRONTS[thing.motor.front]), flat = Math.hypot(f[0], f[2]) || 1
+    return { at: motion?.toPos ?? piece.pos, rot, front: [f[0] / flat, 0, f[2] / flat], com: piece.born?.com, size: piece.born?.size }
   }
   /** Zero-GC quaternion vector rotation into `out`. */
   const rotVecQuat = (q: readonly number[], vx: number, vy: number, vz: number, out: [number, number, number]): void => {
@@ -1013,6 +1022,7 @@ export function living(o: LivingOptions): Living {
     },
     place(thing, at, rot) {
       if (o.world) return
+      if (thing === ls.riding) resetDriveMotion(true)
       const piece = o.piece(thing.id)
       if (piece) {
         piece.pos = [at[0], at[1], at[2]]

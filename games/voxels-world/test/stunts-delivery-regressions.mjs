@@ -29,6 +29,9 @@ const makeEl = (tag = 'div') => {
     style: { transform: '' },
     offsetWidth: 0,
     children: [],
+    getAttribute(k) { return attrs.get(k) ?? null },
+    querySelector: () => makeEl(),
+    querySelectorAll: () => [makeEl('button'), makeEl('button')],
     setAttribute(k, v) { attrs.set(k, String(v)) },
     removeAttribute(k) { attrs.delete(k) },
     append(...nodes) { this.children.push(...nodes) },
@@ -67,7 +70,7 @@ const ok = (cond, msg) => {
 const upright = [0, 0, 0, 1]
 const rolled = [1, 0, 0, 0] // 180 deg roll -> up = -1
 
-const makeDeliveryHarness = ({ places = null, riding = null, struck = [] } = {}) => {
+const makeDeliveryHarness = ({ places = null, riding = null, struck = [], northBeach } = {}) => {
   const notices = []
   let ridingRef = riding
   let pos = [500, 10, 500]
@@ -87,6 +90,7 @@ const makeDeliveryHarness = ({ places = null, riding = null, struck = [] } = {})
     cue() { return { remove() {} } },
   }
   const phone = {
+    closePhone() {},
     setStatusChip() {},
     notify() {},
     dismissNotification() {},
@@ -102,6 +106,7 @@ const makeDeliveryHarness = ({ places = null, riding = null, struck = [] } = {})
     world_kind: () => 4, // sidewalk/concrete
   }
   const ctrl = createDeliveryEngine({
+    northBeach,
     land,
     alive,
     hud,
@@ -163,6 +168,37 @@ console.log('1. Delivery onCrashEvent: ridden filter and cells/s scale (#411 ite
   ctrl.destroy()
 }
 
+// The report that settles a transfer is still a placement report. Deliver
+// its crash both ways, then hit the same car again just after the cutoff.
+{
+  const { START, PIZZA } = await import('../places/sf/north-beach-course.ts')
+  const car = makeScooter(), at = [START.x * 10, 35, START.z * 10], struck = []
+  const { ctrl, setPos } = makeDeliveryHarness({ riding: car, struck, northBeach: {
+    ready: () => false, busy: () => '', radioVolume: () => 0,
+    engine: { setStreetStunts() {}, resetSession() {} },
+    prepare: async () => ({ car, pickupAt: at, shop: { ...PIZZA, name: 'Counter', category: 'pizza' } }),
+  } })
+  setPos(at)
+  const run = ctrl.northBeach
+  const hit = () => ({ a: car.id, b: 0, speed: 90, at, flags: 1 })
+  assert.ok(await run.start())
+  for (let i = 0; i < 6; i++) {
+    car.state = { feet: 4, horizontalSpeed: 0 }
+    if (i === 5) {
+      struck.push(hit())
+      window.dispatchEvent(new CustomEvent('voxelwright:crash', { detail: { speed: 90, ridden: true, thingId: car.id } }))
+    }
+    run.beforeStunts(0.1, false)
+    ctrl.frame(0.1, 0.1 * i)
+  }
+  assert.ok(!run.arriving && run.records.seconds > 0)
+  ok(ctrl.cargo.items.length === 2 && ctrl.cargo.items.every(i => i.integrity === 100), 'last placement impact is ignored by both cargo paths')
+  struck.push(hit())
+  ctrl.frame(0.1, 0.6)
+  ok(ctrl.cargo.items.some(i => i.integrity < 100), 'the first real courier impact still damages cargo')
+  ctrl.destroy()
+}
+
 console.log('2. Delivery alive.struck ring buffer past 64 entries (#411 item 2)')
 {
   const scooter = makeScooter(7)
@@ -207,6 +243,8 @@ console.log('3. Stunts onCrash ignores non-ridden crashes and busts on ridden cr
   }
   const hud = { panel: () => makeEl('div'), notice() {} }
   const s = stunts({ alive, hud })
+  const crashes = []
+  s.engine.spotter = { award() {}, settle() {}, crash(speed) { crashes.push(speed) } }
   s.frame(1 / 60)
   assert.ok(s.nearMiss({ kmh: 110 }))
   assert.equal(s.state.phase, 'active')
@@ -225,6 +263,8 @@ console.log('3. Stunts onCrash ignores non-ridden crashes and busts on ridden cr
   // Player's own hard crash MUST bust the combo.
   dispatchEvent(new CustomEvent('voxelwright:crash', { detail: { speed: 80, at: [500, 10, 500], ridden: true, thingId: 7 } }))
   ok(s.state.phase === 'busted', 'ridden vehicle hard crash busts the stunt combo')
+  dispatchEvent(new CustomEvent('voxelwright:crash', { detail: { speed: 120, ridden: true, thingId: 7 } }))
+  assert.deepEqual(crashes, [80, 120], 'only our real traffic collisions reach street dares, including with no live combo')
   s.destroy()
 }
 

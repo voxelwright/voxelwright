@@ -1,5 +1,6 @@
 // Free-roam North Beach rules. The city drive and phone are exercised by sf-north-beach.mjs.
 import { test } from 'node:test'
+import { pickupCompletion } from '../places/sf/main/play-features.ts'
 import assert from 'node:assert/strict'
 import { atCustomer, createNorthBeach, dinner, greeting, localHistory, mechanicLine, mergeHistory } from '../places/sf/north-beach.ts'
 import { acrossSquare, createSquare, FENCE, FINISH, fenceEdit, inSquare, JUMP, jumpEdit, landmark, pickupSettled, RAMP, START } from '../places/sf/north-beach-course.ts'
@@ -65,11 +66,11 @@ test('the marked jump rises gradually, and the Union Street road stays clear', (
 })
 
 test('only a real breach opens boards, persists its location, and leaves both striped ends intact', () => {
-  let loaded = false, hole = false, gap = 0, calls = 0
+  let loaded = false, gap = 0, calls = 0
   const edits = []
   const site = {
     ready: () => loaded, lay: e => edits.push(e), retained: seq => seq <= edits.length,
-    land: { ...land, world_kind: (x, y, z) => hole && Math.abs(inSquare(x / 10, z / 10).right) < 1.2 ? 0 : 7 },
+    land: { ...land, world_kind: () => 0 },
   }
   const square = createSquare(site, () => gap, bits => { gap = bits; calls++ })
   const check = (s, r) => { const p = acrossSquare(s, r); square.check(p.x, p.z) }
@@ -79,11 +80,20 @@ test('only a real breach opens boards, persists its location, and leaves both st
   check(FENCE + 3, 0)
   assert.equal(edits.length, 2)
   assert.equal(gap, 0)
-  hole = true
+  const full = fenceEdit(site.land).data, cut = []
+  for (let i = 0; i < full.length; i += 7) {
+    if (Math.abs(inSquare(full[i] / 10, full[i + 4] / 10).right) < 1.2) {
+      cut.push(3, full[i], full[i + 2], full[i + 4], full[i + 6])
+    }
+  }
+  square.contact(9, [Int32Array.from(cut)])
   check(FENCE - 1, 0)
   check(FENCE + 1, 7)
   assert.equal(gap, 0)
   check(FENCE + 4, 0)
+  assert.equal(calls, 0, 'following another vehicle through earns no discovery')
+  square.contact(3, [Int32Array.from(cut)])
+  square.contact(3, [Int32Array.from(cut)])
   check(FENCE + 8, 0)
   assert.equal(calls, 1)
   const { data } = fenceEdit(site.land, gap)
@@ -118,13 +128,15 @@ test('a gap received after placement removes only the affected boards once', () 
   }
 })
 
-function fixture() {
+function fixture(transfer = false) {
   const car = { alive: true, state: { horizontalSpeed: 0 } }
+  const landings = []
   let moved = { ...START }, deliveries = 0, cancelled = 0, pickups = 0, notice = '', sink
   let release, paused = false, blocked = '', active = true, broadcasts = 0, onAir = false
   const control = () => ({ dataset: {}, getAttribute: () => null, setAttribute() {}, querySelector: () => null })
-  const sub = control(), cargo = control()
-  const panel = { ...control(), querySelector: s => s === '.nb-line' ? sub : control(), querySelectorAll: () => [cargo, control()], remove() {} }
+  const sub = control(), cargo = control(), title = control()
+  const strip = { ...control(), querySelector: s => s === '.vx-event-banner-title' ? title : control() }
+  const panel = { ...control(), querySelector: s => s === '.nb-line' ? sub : strip, querySelectorAll: () => [cargo, control()], remove() {} }
   const alive = { riding: car, telemetry: { kmh: 0 }, where: () => ({ at: [moved.x * 10, 35, moved.z * 10], front: [0, 0, -1] }) }
   const engine = { setStreetStunts: s => { sink = s }, resetSession: () => sink?.settle(0) }
   const run = createNorthBeach({
@@ -135,16 +147,17 @@ function fixture() {
     bulletin() { broadcasts++; return 'Bay Drive' },
     async prepare(live) {
       if (paused) await new Promise(resolve => { release = resolve })
-      return live() ? { car, shop: {} } : null
+      const pickupAt = transfer ? [START.x * 10, 35, START.z * 10] : undefined
+      return live() ? { car, shop: {}, pickupAt, accept: () => transfer ? landed => landings.push(landed) : undefined } : null
     },
   }, {
-    available: () => active, changed() {},
+    available: () => active, changed() {}, arrived() {},
     pickup() { pickups++; return { id: 'june' } },
     cancel() { cancelled++ },
     deliver(orderId) { deliveries++; run.finish('perfect', { orderId, totalPay: 80, flags: [] }) },
   })
   return {
-    run, alive, sub, cargo, pause() { paused = true }, resume() { release() },
+    run, alive, sub, cargo, landings, title, strip, panel, pause() { paused = true }, resume() { release() },
     get state() { return { deliveries, cancelled, pickups, notice, broadcasts } },
     block(reason) { blocked = reason }, available(v) { active = v },
     radio() { onAir = true },
@@ -158,6 +171,103 @@ function fixture() {
     },
   }
 }
+
+test('an interrupted pickup cannot place a retired body or save the optimistic pose during mover backoff', () => {
+  const original = {}
+  for (const current of [original, null, {}]) for (const landed of [false, true]) {
+    const events = []
+    const finish = pickupCompletion({
+      getMoverWorker: () => current,
+      remembering: { hold(reason, on) { events.push([reason, on]) } },
+      over: { notice() { events.push('interrupted') } },
+    }, original, () => events.push('return'), () => events.push('release'))
+    finish(landed)
+    if (!current) assert.deepEqual(events, ['interrupted', 'release'])
+    else assert.deepEqual(events, [...(!landed && current === original ? ['return'] : []), 'release', ['pickup', false]])
+  }
+})
+
+test('a late position from the previous street cannot cancel the new delivery or seed its ghost', async () => {
+  const f = fixture(true)
+  assert.ok(await f.run.start())
+  const report = t => {
+    f.alive.riding.state = { horizontalSpeed: 0, feet: 4 }
+    f.tick(t)
+  }
+  report(1) // The last pre-placement response is still in flight.
+  for (let i = 0; i < 4; i++) report(0)
+  assert.equal(f.state.cancelled, 0)
+  assert.equal(f.run.records.seconds, 0)
+  assert.ok(f.run.arriving)
+  assert.deepEqual(f.landings, [], 'keep the road pinned through the last settling report')
+  report(0)
+  assert.ok(!f.run.arriving && f.run.records.seconds > 0)
+  assert.deepEqual(f.landings, [true])
+  report(1) // The same jump after placement really is a discontinuity.
+  assert.equal(f.state.cancelled, 1)
+  assert.equal(f.run.records.bestSeconds, 0)
+  f.run.destroy()
+  assert.deepEqual(f.landings, [true], 'later interruptions cannot undo a completed transfer')
+})
+
+test('an interrupted courier placement rolls back exactly once and releases the cargo', async () => {
+  for (const cause of ['timeout', 'cancel', 'reset', 'interrupted']) {
+    const f = fixture(true)
+    assert.ok(await f.run.start())
+    if (cause === 'timeout') for (let i = 0; i < 35; i++) {
+      f.alive.riding.state = { feet: 4 }
+      f.tick(1) // missed the pickup despite fresh reports
+    }
+    if (cause === 'cancel') f.run.stop()
+    if (cause === 'reset') f.run.reset()
+    if (cause === 'interrupted') f.run.beforeStunts(0.1, true)
+    assert.equal(f.state.cancelled, 1, cause)
+    assert.ok(!f.run.arriving && !f.run.active && !f.run.records.running)
+    f.run.destroy()
+    assert.deepEqual(f.landings, [false], cause)
+  }
+})
+
+test('waiting out the welcome in the square preserves Nico’s tip and the optional invitation', () => {
+  const f = fixture()
+  f.place(acrossSquare(8, 0))
+  f.run.welcome()
+  f.run.frame(5.9)
+  assert.ok(f.run.bySquare && f.panel.hidden)
+  f.run.frame(0.2)
+  assert.ok(!f.panel.hidden && !f.strip.hidden && !f.title.hidden)
+  assert.match(f.title.textContent ?? '', /Nico/)
+  f.run.frame(3)
+  assert.ok(!f.panel.hidden && !f.strip.hidden && !f.title.hidden)
+  assert.match(f.title.textContent, /Nico/)
+  f.run.frame(2)
+  assert.ok(!f.panel.hidden && !f.cargo.hidden && typeof f.cargo.onclick === 'function')
+  assert.equal(f.cargo.textContent, 'DoorSmash')
+  assert.ok(!f.run.active)
+  f.run.destroy()
+})
+
+test('a reward at the welcome deadline delays Nico without losing his tip or the invitation', t => {
+  for (const key of ['vw.north-beach.v1', 'vw.street-records.v1']) {
+    const before = save.prefs.getItem(key)
+    save.prefs.removeItem(key)
+    t.after(() => before ? save.prefs.setItem(key, before) : save.prefs.removeItem(key))
+  }
+  const f = fixture()
+  t.after(() => f.run.destroy())
+  f.place(acrossSquare(8, 0))
+  f.run.welcome()
+  f.run.frame(5.9)
+  f.bank('Union St', 'drift', 12, 180)
+  f.run.frame(0.2)
+  assert.match(f.title.textContent, /Union slide/)
+  f.run.frame(4.5)
+  assert.ok(!f.panel.hidden && !f.strip.hidden && !f.title.hidden)
+  assert.match(f.title.textContent, /Nico/)
+  f.run.frame(5)
+  assert.ok(!f.panel.hidden && !f.cargo.hidden && typeof f.cargo.onclick === 'function')
+  assert.equal(f.cargo.textContent, 'DoorSmash')
+})
 
 test('cargo damage shares the tap target and later lines can still be read', async () => {
   const f = fixture()
@@ -284,15 +394,18 @@ test('a full book compares an older high score before evicting its street', () =
 })
 
 test('the optimistic render position cannot count as a settled pickup', () => {
-  const at = [30, 24, 70], old = {}
+  const at = [30, 24, 70], old = { feet: 4 }
   const settled = pickupSettled(old, 30, 16, 70)
   for (let i = 0; i < 50; i++) assert.equal(settled(old, at), false)
-  const inFlight = {}
+  const inFlight = { feet: 4 }
   for (let i = 0; i < 50; i++) assert.equal(settled(inFlight, at), false)
-  for (let i = 0; i < 4; i++) assert.equal(settled({}, at), false)
-  assert.equal(settled({}, [30, -2, 70]), false)
-  for (let i = 0; i < 4; i++) assert.equal(settled({}, at), false)
-  assert.equal(settled({}, at), true)
+  // The far side of town can still be missing in the mover. Being close
+  // to the requested altitude for several reports isn't a landing.
+  for (let i = 0; i < 10; i++) assert.equal(settled({ feet: 0 }, [30, 24 - i, 70]), false)
+  for (let i = 0; i < 4; i++) assert.equal(settled({ feet: 4 }, at), false)
+  assert.equal(settled({ feet: 4 }, [30, -2, 70]), false)
+  for (let i = 0; i < 4; i++) assert.equal(settled({ feet: 4 }, at), false)
+  assert.equal(settled({ feet: 4 }, at), true)
 })
 
 test('an unstreamed Grant Avenue cannot start a timer or take custody of a delivery', async () => {
@@ -339,6 +452,18 @@ test('dismount, hard reset, rewind, destroyed car and a discontinuous ride each 
     assert.equal(f.run.records.bestSeconds, 0, why)
     f.run.destroy()
   }
+})
+
+test('an ordinary street record does not fill the station before a real free-roam sighting', () => {
+  const f = fixture()
+  f.radio()
+  f.bank('Sunset Blvd', 'smash', 0, 110)
+  assert.equal(f.state.broadcasts, 0)
+  assert.ok(f.run.records.records.some(row => row.street === 'Sunset Blvd' && row.bestCombo >= 110))
+  assert.ok(f.run.report('Big crunch near the beach.', 'Ocean Beach'))
+  assert.equal(f.run.report('Another one.', 'Ocean Beach'), false)
+  assert.equal(f.state.broadcasts, 1)
+  f.run.destroy()
 })
 
 test('only a clean bank earns wheels and one bulletin, a record needs a real stopped handoff and survives ordinary reset', async () => {

@@ -18,6 +18,7 @@ import { findOverlaps, hudScaleFor } from '../../../engine/page/hud-shell.ts'
 import { BAYOS_HOME_ORDER, BAYOS_ROUTES, bayosForm, DRAWER_MAX_PX, DRAWER_MIN_PX, DRAWER_SHARE, drawerWidth, isSkyTap, ROAD_AHEAD, SHEET_SHARE, sfWeatherLine, stowKey, swipeStows } from '../../../engine/page/phone.ts'
 import { createFixerApp, fixerView } from '../src/police-ui.ts'
 import { createGarageApp } from '../places/sf/garage.ts'
+import { mackMessage } from '../places/sf/intro/messages.ts'
 import { here } from '../../../engine/test/kit.mjs'
 
 const failures = []
@@ -255,8 +256,11 @@ check('the status line has one 5G, and the Live Activity pill reads "DoorSmash �
 })
 
 // ── 7. Routes: every app BayOS opens exists, with its own tile ──
-check('every route exists: home, DoorSmash, Valet, Fixer, Radio, Map', () => {
-  assert.deepEqual([...BAYOS_ROUTES], ['home', 'doorsmash', 'garage', 'fixer', 'radio', 'map'])
+check('every route exists: home, DoorSmash, Valet, Fixer, Radio, Map, Messages', () => {
+  assert.deepEqual([...BAYOS_ROUTES], ['home', 'doorsmash', 'garage', 'fixer', 'radio', 'map', 'messages'])
+  assert.equal(mackMessage().id, 'messages')
+  assert.equal(mackMessage().badge(), null)
+  assert.equal(mackMessage(() => true).badge(), 1)
   const ctrl = { subscribe: () => () => {} }
   assert.equal(createDoorSmashApp(ctrl).id, 'doorsmash')
   assert.equal(createGarageApp({ model: 'sedan', color: 'Red' }, async () => true, () => null, () => []).id, 'garage')

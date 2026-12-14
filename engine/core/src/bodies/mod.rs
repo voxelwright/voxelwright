@@ -1217,6 +1217,7 @@ pub const EDIT_BOXES: u32 = 15; // low corner (3), high corner (3), then boxes o
 pub const DISPLAY_CUT: u32 = 17; // same layout as EDIT_BOXES, permanent cuts from walk-in stock only
 pub const SKIN_CLIP: u32 = 16; // child_id, parent_id, off_xyz (3 i32), size_xyz (3), cut_kind, p0..p7 (8 f32), then ceil(sx*sy*sz/32) packed occupancy mask words (#584)
 pub const FELLED: u32 = 18; // a street lamp, sign or pole came down whole (knock.rs): its body's id, what it was (bay/furniture.rs), its foot (3 i32), its heading (2 floats), how (1 a car, 2 a blast, 4 cut)
+pub const PLOUGH: u32 = 19; // loose cells driven through, before their EDIT: [body id, world x, y, z, original kind] per cell
 pub const SKIN_CUT_MASK_ONLY: u32 = 0;
 pub const SKIN_CUT_SPHERE: u32 = 1;
 pub const SKIN_CUT_PLANE: u32 = 2;

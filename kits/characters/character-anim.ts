@@ -2501,6 +2501,12 @@ export function stepCharacterAnim(
     if (grip) {
       const { at, weight } = grip, m = inst.model
       reachForGrip(inst, grip.hand === 'right', at[0] - anchor[0] - m[12], at[1] - anchor[1] - m[13], at[2] - anchor[2] - m[14], weight, p.carEntry?.phase === 'open')
+    } else if (p.carry) {
+      // Fit both hands to the same rigid object after blending the reach and walk clips.
+      const { left, right, weight } = p.carry, m = inst.model
+      const x = anchor[0] + m[12], y = anchor[1] + m[13], z = anchor[2] + m[14]
+      reachForGrip(inst, true, right[0] - x, right[1] - y, right[2] - z, weight)
+      reachForGrip(inst, false, left[0] - x, left[1] - y, left[2] - z, weight)
     }
     if (p.carEntry?.steps || p.struck?.steps || p.struck?.catchAt) plantFeet(inst, p, anchor)
   }

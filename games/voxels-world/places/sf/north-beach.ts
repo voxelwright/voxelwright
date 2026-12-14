@@ -8,7 +8,7 @@ import type { StuntEngine } from '../../../../engine/page/stunts.ts'
 import { createStreetRecords, streetNameAt, type StreetRecords } from '../../../../engine/page/street-records.ts'
 import { save, type PrefStorage } from '../../../../engine/page/save.ts'
 import { localSpeech } from './intro/radio.ts'
-import { DRIFT, FINISH, JUMP, START, TURN, inSquare, landmark, createSquare } from './north-beach-course.ts'
+import { DRIFT, FINISH, JUMP, START, TURN, inSquare, landmark, createSquare, pickupSettled } from './north-beach-course.ts'
 import { runBanner, squareMap } from './north-beach-ui.ts'
 
 const KEY = 'vw.north-beach.v1'
@@ -16,20 +16,26 @@ export const FARE = 65
 const LIMIT = 600
 export const FINISH_RADIUS = 10
 
+type EndTransfer = (landed: boolean) => void
+
 export interface NorthBeachWorld {
   engine: StuntEngine
-  /** Prepare a reversible placement. Only an accepted order keeps the new vehicle. */
-  prepare(live: () => boolean, signal: AbortSignal): Promise<{ car: Thing; shop: StorePlaceMeta; pickupAt?: readonly number[]; accept?(): void } | null>
+  /** Acceptance can move the driver's car. Keep that move reversible until its wheels settle. */
+  prepare(live: () => boolean, signal: AbortSignal): Promise<{
+    car: Thing; shop: StorePlaceMeta; pickupAt?: readonly number[]; accept?(): EndTransfer | void
+  } | null>
   busy(continuing?: boolean): string
   ready(x: number, z: number): boolean
   lay(edit: Edit): number
   retained(seq: number): boolean
+  roamBusy?(): boolean
   radioVolume(): number
   bulletin(headline: string, street: string): string
 }
 
 interface Orders {
   available(): boolean
+  arrived(): void
   pickup(shop: StorePlaceMeta, greeting: string): DeliveryOrder | null
   deliver(id: string): DeliveryReceipt | null
   cancel(id: string): void
@@ -168,10 +174,12 @@ export function createNorthBeach(o: DeliveryEngineOptions, world: NorthBeachWorl
   }
   const radio = localSpeech(world.radioVolume)
   let result: RunResult | null = null, atCurb = 0
-  let trip: { car: Thing; order: DeliveryOrder; cut: boolean } | null = null
+  type Arrival = { settled: ReturnType<typeof pickupSettled>; age: number; end?: EndTransfer }
+  let trip: { car: Thing; order: DeliveryOrder; cut: boolean; arrival?: Arrival } | null = null
   let pickup: AbortController | null = null
   let pending = false, generation = 0, waiting = 0, near = false, wasDriving = false
   let radioWait = 0, previousStreet = '', invited = false, drove = 0, cooldown = 0
+  let welcomeTip = false
   type Destination = 'orders' | 'cargo' | 'upgrades'
   let requestedTab: Destination | null = null
   const show = (tab: Destination) => {
@@ -182,11 +190,12 @@ export function createNorthBeach(o: DeliveryEngineOptions, world: NorthBeachWorl
   const banner = runBanner(o.hud, () => show('orders'), () => { void start() }, () => stop(),
     () => show('upgrades'), () => show('cargo'))
   function report(words: string, place = 'North Beach') {
-    if (radioWait > 0 || world.radioVolume() <= 0) return
+    if (radioWait > 0 || world.radioVolume() <= 0) return false
     radioWait = 12
     const station = world.bulletin(words, place)
     radio.say(o.sound(), station, words)
-    banner.line(station, words)
+    if (!world.roamBusy?.()) banner.line(station, words)
+    return true
   }
   const square = createSquare({ land: o.land, ready: world.ready, lay: world.lay, retained: world.retained }, () => history.gap, gap => {
     const first = !refresh().opened
@@ -211,8 +220,10 @@ export function createNorthBeach(o: DeliveryEngineOptions, world: NorthBeachWorl
       history.bronze = true
       write()
       banner.line(jump && drift ? 'Square flyer + Union slide' : jump ? 'Square flyer' : 'Union slide', '+' + earned + ' rep  ·  Bronze wheels in Valet')
-    } else if (record && record.bestCombo === score) banner.line(record.street, score.toLocaleString('en-US') + ' pts  ·  Street best')
-    if (record && record.street !== previousStreet) {
+    } else if (!world.roamBusy?.() && record && record.bestCombo === score) banner.line(record.street, score.toLocaleString('en-US') + ' pts  ·  Street best')
+    // Elsewhere the free-roam spotter reports big feats and crashes. A
+    // single board or routine near miss must not take the station first.
+    if (record && (trip || air || slide) && !world.roamBusy?.() && record.street !== previousStreet) {
       report(air ? 'Someone just caught air over Washington Square and drove away clean.'
         : 'Heard that run on ' + record.street + '? ' + Math.round(score) + ' points, all in one go.', air ? 'North Beach' : record.street)
       previousStreet = record.street
@@ -246,9 +257,14 @@ export function createNorthBeach(o: DeliveryEngineOptions, world: NorthBeachWorl
       square.prepare()
       const order = orders.pickup(ready.shop, greeting(refresh().last))
       if (!order) return false
-      ready.accept?.()
+      // The spare car confirmed the road. The driver's own car can still
+      // have a report from the previous street in the mover's queue.
+      const settled = ready.pickupAt && pickupSettled(ready.car.state, at[0], at[1], at[2])
+      const end = ready.accept?.()
+      const arrival = settled && { settled, age: 0, end: end || undefined }
       pickup = null
-      trip = { car: ready.car, order, cut: false }
+      trip = { car: ready.car, order, cut: false, arrival }
+      welcomeTip = false
       waiting = 0
       records.start()
       return true
@@ -270,8 +286,9 @@ export function createNorthBeach(o: DeliveryEngineOptions, world: NorthBeachWorl
     pending = false
     pickup?.abort()
     pickup = null
-    const id = trip?.order.id
+    const id = trip?.order.id, arrival = trip?.arrival
     trip = null
+    arrival?.end?.(false)
     records.cancel()
     banner.clear()
     radio.stop()
@@ -319,6 +336,18 @@ export function createNorthBeach(o: DeliveryEngineOptions, world: NorthBeachWorl
     }
     const w = o.alive.where(car)
     if (!w) { if (trip) stop(); return }
+    if (trip?.arrival) {
+      if (!trip.arrival.settled(car.state, o.alive.where(car, 'solver')?.at)) {
+        trip.arrival.age += dt
+        if (trip.arrival.age > 3) stop()
+        return
+      }
+      // This report belongs to placement. Advance the cargo cursor before
+      // opening both impact paths to the driver's first real collision.
+      orders.arrived()
+      trip.arrival.end?.(true)
+      trip.arrival = undefined
+    }
     wasDriving = true
     const [x,y,z] = w.at
     records.update(dt, x, y, z, Math.atan2(w.front[0], -w.front[2]), landmark(x / 10, z / 10) || streetNameAt(o.map()?.data, x, z))
@@ -334,7 +363,8 @@ export function createNorthBeach(o: DeliveryEngineOptions, world: NorthBeachWorl
       radio.check(o.sound())
     }
     banner.tick(dt)
-    if (pending) return
+    if (pending || trip?.arrival) return
+    if (!trip && world.roamBusy?.()) { banner.clear(); return }
     const p = o.player()
     const local = Math.hypot(p.x - TURN.x, p.z - TURN.z) < 260
     if (local) square.check(p.x, p.z)
@@ -343,16 +373,16 @@ export function createNorthBeach(o: DeliveryEngineOptions, world: NorthBeachWorl
       // or a job. Sign-off continues to silence random order notifications.
       if (!p.driving || world.busy() || !orders.available() || o.phone.open) return
       drove += dt
-      if (!invited && drove > 9 && !history.deliveries) {
-        invited = true
-        banner.invite()
+      if (local && (!near || welcomeTip) && cooldown <= 0 && atCurb <= 0) {
+        const tip = !history.jump ? 'Clear 6 m at the square and land clean for bronze wheels'
+          : !history.drift ? 'Try an 8 m slide on Union St and bank the combo'
+          : 'I saw that landing. Can you beat your best?'
+        if (banner.line('Nico · Courier', tip)) {
+          welcomeTip = false
+          cooldown = 90
+        }
       }
-      if (local && !near && cooldown <= 0 && atCurb <= 0) {
-        cooldown = 90
-        if (!history.jump) banner.line('Nico · Courier', 'Clear 6 m at the square and land clean for bronze wheels')
-        else if (!history.drift) banner.line('Nico · Courier', 'Try an 8 m slide on Union St and bank the combo')
-        else banner.line('Nico · Courier', 'I saw that landing. Can you beat your best?')
-      }
+      if (!invited && drove > 9 && !history.deliveries) invited = banner.invite()
       near = local
       return
     }
@@ -366,8 +396,12 @@ export function createNorthBeach(o: DeliveryEngineOptions, world: NorthBeachWorl
 
   return {
     get history() { return refresh() },
-    records, start, stop, finish, beforeStunts, frame, atDoor, blocked,
+    // Leave the first few seconds on Union Street to Mack's completion banner.
+    // The player can still choose a delivery or earn a stunt reward immediately.
+    welcome() { cooldown = 6; drove = 0; welcomeTip = true },
+    records, start, stop, finish, beforeStunts, frame, atDoor, blocked, contact: square.contact, report,
     get pending() { return pending },
+    get arriving() { return !!trip?.arrival },
     get requestedTab() { return requestedTab },
     mechanic: (shocks: number) => mechanicLine(refresh(), shocks),
     get atCurb() { return atCurb > 0 && !!result },
@@ -380,6 +414,7 @@ export function createNorthBeach(o: DeliveryEngineOptions, world: NorthBeachWorl
     reset(progress = false) {
       result = null
       near = false
+      welcomeTip = false
       atCurb = 0
       stop()
       square.reset()

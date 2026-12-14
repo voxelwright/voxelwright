@@ -52,6 +52,7 @@ import {
 import type { PodiumHost } from '../../../../../engine/page/podium.ts'
 import { save } from '../../../../../engine/page/save.ts'
 import { initPipelineRegistry, setPipelineRegistryTier } from '../../../../../engine/page/pipeline-registry.ts'
+import { checkpoint } from '../../../../../engine/page/driver.ts'
 import { BAY_DAWN_HOUR, highwayTest } from '../intro/opening.ts'
 import type { PlaceManifest } from '../../../../../engine/runtime/place-manifest.ts'
 import { readPlaceArrivalExt, readPlaceRoutesExt } from '../../../../../engine/runtime/place-loader.ts'
@@ -332,8 +333,15 @@ export async function resolveLobbyJoin(deps: LobbyJoinDeps): Promise<LobbyJoinRe
       // Use the intro camera's intended lens angle on the first playable frame.
       if (!query.has('fov')) query.set('fov', innerHeight > innerWidth ? String(introMobileFov) : String(introDesktopFov))
     }
-    query.set('at', `${(p.x / 10).toFixed(1)},70,${(p.z / 10).toFixed(1)}`)
-    query.set('look', `${((Math.atan2(p.dx, -p.dz) * 180) / Math.PI).toFixed(0)},-8`)
+    if (!roadTest && checkpoint(save)) {
+      const { GARAGES, DELIVERY_GARAGE } = await import('../garages.ts')
+      const garage = GARAGES.find(s => s.id === DELIVERY_GARAGE)!
+      query.set('at', `${garage.x - 4},8,${garage.z}`)
+      query.set('look', '90,-8')
+    } else {
+      query.set('at', `${(p.x / 10).toFixed(1)},70,${(p.z / 10).toFixed(1)}`)
+      query.set('look', `${((Math.atan2(p.dx, -p.dz) * 180) / Math.PI).toFixed(0)},-8`)
+    }
   }
   if (PUBLIC_RELEASE) return { masterAt: null, agreed: () => false, askedYes: false, ticket: null, joined: null }
   // A lobby (#526): a world on someone else's machine, joined through its door (door.ts) before anything is made; a join that fails says why and the page goes on alone.

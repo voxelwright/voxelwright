@@ -158,6 +158,7 @@ html.arriving :is(#realm, #minimap, #first .corner) { opacity: 0 !important; poi
   box-sizing: border-box;
 }
 #entry-title.on { opacity: 1; transform: translate(-50%, 0); }
+html.phone-open #entry-title { visibility: hidden; }
 #entry-title .et-main {
   font: 800 clamp(22px, 3.6vw, 40px)/1.05 var(--vx-display, var(--vx-font, system-ui, sans-serif));
   letter-spacing: 0.2em;

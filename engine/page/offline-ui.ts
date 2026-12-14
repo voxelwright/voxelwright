@@ -64,10 +64,14 @@ export interface OfflineView {
 export function offlineView(s: OfflineStatus, name: string): OfflineView {
   const size = s.plan ? `${s.plan.exact ? '' : 'about '}${formatBytes(s.plan.wireBytes)}` : ''
   const p = s.progress
-  const percent = p && p.total ? Math.floor((p.done / p.total) * 100) : null
+  const percent = p && p.total ? Math.min(100, Math.floor(100 * (
+    s.plan?.exact && p.totalWire ? p.wireBytes / p.totalWire : p.done / p.total
+  ))) : null
+  const left = p && s.plan?.exact && p.wireBytes < p.totalWire && formatBytes(p.wireBytes) === formatBytes(p.totalWire)
+    ? `${formatBytes(p.totalWire - p.wireBytes)} left` : ''
   const counted = !p ? '' : s.plan?.exact === false
     ? `${p.done} of ${p.total} ${p.total === 1 ? 'file' : 'files'}`
-    : `${formatBytes(p.wireBytes)} of ${formatBytes(p.totalWire)}`
+    : left || `${formatBytes(p.wireBytes)} of ${formatBytes(p.totalWire)}`
   const held = s.usage.offline + s.usage.cache + s.usage.cooked
   const used = `Stored on this device: ${formatBytes(held)}${s.usage.offline ? ` (${formatBytes(s.usage.offline)} kept for offline play)` : ''}`
   const v: OfflineView = { said: '', used, percent: null, get: null, pause: false, resume: false, cancel: false, clear: held > 0 }
@@ -78,8 +82,8 @@ export function offlineView(s: OfflineStatus, name: string): OfflineView {
       v.said = s.message || (size ? `${size} for this device` : '')
       v.get = s.plan ? `Download ${name} (${size})` : null
       break
-    case 'downloading': v.said = `Downloading… ${counted}`; v.percent = percent ?? 0; v.pause = v.cancel = true; break
-    case 'paused': v.said = `Paused at ${counted || '0 B'}`; v.percent = percent; v.resume = v.cancel = true; break
+    case 'downloading': v.said = `${p?.checking ? 'Checking' : 'Downloading'}… ${counted}`; v.percent = percent ?? 0; v.pause = v.cancel = true; break
+    case 'paused': v.said = left ? `Paused with ${left}` : `Paused at ${counted || '0 B'}`; v.percent = percent; v.resume = v.cancel = true; break
     case 'kept': v.said = `${name} is on this device. It plays with no connection.`; break
     case 'update': v.said = `An update is ready: ${size} to download.`; v.get = `Update ${name} (${size})`; v.cancel = true; break
     case 'error': v.said = s.message; v.percent = percent; v.resume = !!s.plan; v.cancel = true; break

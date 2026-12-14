@@ -112,10 +112,11 @@ function drive(phone) {
         }
       }
       if (visibleDetail) detailed++
+      pace.turned(fx, fz, now)
       for (const w of sortFarWants(wants)) {
         const key = w.packUrl ?? w.key
         if (!pace.allowed(w.band, key, now, true)) continue
-        pace.start(w.band, key, now)
+        pace.start(w.band, key, now, fx, fz)
         ask('far' + w.band, w.i, w.j, w.rec)
         held.add(w.rec.path)
       }

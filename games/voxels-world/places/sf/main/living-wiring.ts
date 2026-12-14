@@ -42,7 +42,7 @@ import type { Tracks } from '../../../../../engine/page/tracks.ts'
 import { resolveEngineOut, resolveEngineVent } from '../../../../../engine/page/vent-face.ts'
 import type { rollsOnCarWheels as rollsOnCarWheelsFn } from '../../../../../engine/page/wheel-carve.ts'
 import type { WheelVehicle } from '../../../../../engine/page/wheels.ts'
-import { M, type Core } from '../../../../../engine/page/main/types.ts'
+import { M, type Core, type Went } from '../../../../../engine/page/main/types.ts'
 
 export interface ShadeEntry {
   at: readonly [number, number, number]
@@ -70,6 +70,7 @@ export interface LivingWiringDeps {
   readonly march: Pick<Marcher, 'rain' | 'day'>
   readonly getMe: () => Me
   readonly moving: Map<number, Piece>
+  readonly went: WeakMap<Piece, Went>
   readonly wheelsOff: ReadonlyMap<number, number>
   readonly lookFaces: WeakMap<Uint16Array, Map<string, Born>>
   readonly smoothing: Map<Born, Piece[]>
@@ -135,6 +136,8 @@ export interface LivingWiringDeps {
 
 export interface LivingWiringController {
   readonly alive: Living
+  /** A scripted ride can start before the first walking body exists. */
+  exitOnFoot(): void
   readonly stuntHud: Stunts
   readonly shades: () => ShadeEntry[]
   readonly wheelVehicles: () => WheelVehicle[]
@@ -204,7 +207,7 @@ export function createLivingWiring(deps: LivingWiringDeps): LivingWiringControll
   } = deps
 
   /** Whether the person was on foot when they got on what they ride: they are set down on foot again. */
-  let wasAfoot = false
+  let walkAfterRide = false
   const takenStreetCars = new WeakSet<Thing>()
 
   /** The top of what is under a place, looked for down from `y` (cells): a kerb, a roof, a bridge as well as the ground. */
@@ -224,7 +227,7 @@ export function createLivingWiring(deps: LivingWiringDeps): LivingWiringControll
     body: () => { const f = getMe().feet; return f ? [f.at[0], f.at[1] + 10, f.at[2]] : null },
     person: (id) => id !== 0 && id === getMe().id,
     onEnter: onEnterThing,
-    onExit: (thing) => wasAfoot && Boolean(deps.onExitThing?.(thing)),
+    onExit: (thing) => walkAfterRide && Boolean(deps.onExitThing?.(thing)),
     suppressEnter,
     kind: (x, y, z) => core.world_kind(x, y, z),
     clearWay: (hx, hy, hz, ox, oy, oz) => {
@@ -234,6 +237,7 @@ export function createLivingWiring(deps: LivingWiringDeps): LivingWiringControll
     send: (ask) => { if (!far) mover.postMessage(ask) },
     wake,
     piece: (id) => moving.get(id),
+    reported: piece => deps.went.get(piece),
     look: (kinds, size, opts) => {
       if (opts?.meshOnly) {
         const piece = falling.add({
@@ -281,8 +285,8 @@ export function createLivingWiring(deps: LivingWiringDeps): LivingWiringControll
     ridden: (on) => {
       if (on) {
         const me = getMe()
-        wasAfoot = me.on
-        if (wasAfoot) me.walk(false)
+        walkAfterRide = me.on
+        if (walkAfterRide) me.walk(false)
         const r = alive.riding
         const stolen = r ? getStreetLife()?.carOf(r) : null
         if (r && stolen && !takenStreetCars.has(r)) {
@@ -290,8 +294,8 @@ export function createLivingWiring(deps: LivingWiringDeps): LivingWiringControll
           const w = alive.where(r)
           if (w) getPolice()?.reportCrime('carjack', [w.at[0], w.at[1], w.at[2]], { policeWitness: stolen.emergency === 'police' })
         }
-      } else if (wasAfoot) {
-        wasAfoot = false
+      } else if (walkAfterRide) {
+        walkAfterRide = false
         getMe().walk(true)
       }
     },
@@ -410,14 +414,14 @@ export function createLivingWiring(deps: LivingWiringDeps): LivingWiringControll
     },
   })
 
-  // No stunts while the intro's chase (#712) is on: it is set up after this (startIntro), so it is read when asked.
+  // Keep scoring off through the move from Bay 2 to North Beach, which can look like a jump.
   const stuntHud = stunts({
     alive,
     hud: over,
     sound: () => getEars()?.voice ?? null,
     quiet: () => {
       const intro = deps.getIntro?.(), s = intro?.state
-      return !introPlant('stunts') && (s === 'pursuit' || s === 'chase' || intro?.scene === 'garage')
+      return !introPlant('stunts') && (s === 'pursuit' || s === 'chase' || !!intro?.scene)
     },
   })
 
@@ -535,6 +539,7 @@ export function createLivingWiring(deps: LivingWiringDeps): LivingWiringControll
 
   return {
     alive,
+    exitOnFoot() { if (alive.riding) walkAfterRide = true },
     stuntHud,
     shades,
     wheelVehicles,

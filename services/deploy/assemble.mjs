@@ -45,12 +45,22 @@ const placeWorld = (from, path) => {
   if (worldFiles.has(path)) fail(`/${path} comes from both ${relative(repo, worldFiles.get(path))} and ${relative(repo, from)}`)
   worldFiles.set(path, from)
 }
+const omitted = path => UNUSED(path) || (!dev && path.startsWith('races/'))
 for (const file of files(realm)) {
   let path = relative(realm, file).split(sep).join('/')
   if (path.startsWith('sf/')) path = path.slice(3)
   if (path.endsWith('.br') && !SENT_BY_WORKER(path)) continue
   if (BROTLI_ONLY_BINARY(path) && existsSync(`${file}.br`)) continue
-  if (UNUSED(path) || (!dev && path.startsWith('races/'))) continue
+  if (omitted(path)) continue
+  // The offline installer must never request a file this edition leaves out.
+  if (path === 'current.json') {
+    const pointer = JSON.parse(readFileSync(file, 'utf8'))
+    if (pointer.offline) {
+      pointer.offline.objects = pointer.offline.objects.filter(o => !omitted(o.path))
+      placeWorld({ text: JSON.stringify(pointer) + '\n' }, path)
+      continue
+    }
+  }
   if (path.startsWith('landing/')) continue // zahynailo.dev's (below)
   placeWorld(file, path)
 }

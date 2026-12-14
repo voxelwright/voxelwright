@@ -128,6 +128,7 @@ export interface CoreBrowserExports {
   living_pilot(id: number, count: number, offset: number, speed: number): number
   living_follow(id: number, lead: number, gap: number): number
   living_wear(id: number, wear: number): number
+  living_refill(id: number, share: number): number
   living_damage_get(id: number): number
   living_damage_ptr(): number
   living_damage_set(id: number, count: number): number

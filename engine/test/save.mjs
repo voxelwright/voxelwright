@@ -110,7 +110,7 @@ const stored = (b) => JSON.parse(b.map.get(SAVE_KEY))
   const aside = JSON.parse(b.map.get(ASIDE_KEY))
   check(aside.length === 1 && aside[0].raw === '{"v":1,"records":{"place":' && aside[0].why === 'unreadable', 'the unreadable text is kept aside, whole')
   check(t.save.prefs.getItem('village.realm') === 'sf', 'the old keys are read again to recover settings')
-  check(stored(b).v === 1, 'a readable save replaces it')
+  check(stored(b).v === SAVE_VERSION, 'a readable save replaces it')
   for (const junk of ['null', '[]', '{"v":"1","records":{}}', '{"v":1}', '{"v":0,"records":{}}']) {
     const b2 = browser(); b2.map.set(SAVE_KEY, junk)
     const t3 = b2.tab()

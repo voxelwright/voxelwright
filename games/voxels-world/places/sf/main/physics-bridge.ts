@@ -17,7 +17,7 @@ import type { PoliceFeature } from '../features/police.ts'
 import { HERO_SOOT } from '../../../../../engine/page/hero-constants.ts'
 import type { Hud } from '../../../../../engine/page/hud.ts'
 import type { Link } from '../../../../../engine/page/link.ts'
-import type { Living } from '../../../../../engine/page/living.ts'
+import type { Living, Thing } from '../../../../../engine/page/living.ts'
 import { LOCAL } from '../../../../../engine/page/local.ts'
 import type { Marcher, View } from '../../../../../engine/page/march.ts'
 import type { Answer, Ask, DisplayReceipt } from '../../../../../engine/page/mover.ts'
@@ -40,7 +40,7 @@ import { STYLE_C } from '../../../../../engine/page/style.ts'
 import { HELD, streamHeld, streamOn } from '../../../../../engine/page/stream-probe.ts'
 import type { Street } from '../../../../../engine/page/street-api.ts'
 import { furniture, type Near } from '../../../../../engine/page/street-furniture.ts'
-import type { createToldScratch as createToldScratchFn, extrapolatePose as extrapolatePoseFn, readInto as readIntoFn } from '../../../../../engine/page/told.ts'
+import type { Told, createToldScratch as createToldScratchFn, extrapolatePose as extrapolatePoseFn, readInto as readIntoFn } from '../../../../../engine/page/told.ts'
 import type { Wand } from '../../../../../engine/page/wand.ts'
 import { releaseBuffer, retireCoreEdits, supportsDisplayCuts, writeWorldEdit } from '../../../../../engine/page/wasm.ts'
 import type { Flowing } from '../../../../../engine/page/water.ts'
@@ -126,6 +126,7 @@ const writePiecePose = (
 
 export interface MoverBridgeDeps {
   readonly onBlast: (at: readonly [number, number, number], radius: number) => void
+  readonly onRoadContact: (car: Thing, told: Pick<Told, 'ploughed' | 'struck' | 'broke'>, physicalOnly: boolean) => void
   readonly onCollision: (speed: number, at: readonly number[], inVehicle: boolean) => void
   readonly query: URLSearchParams
   readonly stageWorkbench: boolean
@@ -543,6 +544,9 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
     }
   }
   const repositioned = new Set<number>()
+  // There is at most one outstanding solo step. It belongs to the rider
+  // who submitted it, even if they leave or switch cars before the reply.
+  let stepRide: Thing | null = null
   const mover: MoverProxy = far ? (far as never) : {
     shopWindows,
     // While a lost mover waits for the next (#398) there is nobody to ask: what is asked meanwhile is let go, as the next
@@ -556,6 +560,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
         receipt = undefined
         heard = waiting = owed = hangOwed = moverHanging = 0
         repositioned.clear()
+        stepRide = null
         for (const done of ragdollMade.splice(0)) done(0)
         for (const done of cleftWaiters.splice(0)) done()
         setTicking(false)
@@ -564,6 +569,10 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
       if (moverWorker) {
         const placement = ask.place ?? ask.pose
         if (placement) repositioned.add(placement.id)
+        if (ask.place && getAlive().riding?.id === ask.place.id) {
+          const piece = moving.get(ask.place.id)
+          if (piece) went.delete(piece)
+        }
         moverWorker.postMessage({ ...ask, age: moverAge, ...(shopWindows ? { displayThrough: world.editCount } : {}) })
       } else if (ask.tick !== undefined) { setTicking(false); setTickSentAt(0) }
     },
@@ -827,10 +836,23 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
       if (!far && answer.asleepUnsupported) asleepUnsupported = answer.asleepUnsupported
       const told = readInto(answer.words, moverTold)
       const rideBefore = alive.riding
+      const driver = step ? stepRide : rideBefore
+      // A place command queued after this tick has already moved the car
+      // locally. Keep real cuts and strikes, but discard the obsolete LIVE.
+      // The next tick follows place on the worker's FIFO channel.
+      const placed = driver && repositioned.has(driver.id) ? driver.id : null
+      if (placed !== null) {
+        for (let i = told.live.length - 1; i >= 0; i--) if (told.live[i].id === placed) told.live.splice(i, 1)
+      }
       const speed = !far || far.live ? playerImpactSpeed(told.struck, rideBefore?.id ?? 0, far ? 0 : me.id) : 0
       const rideAt = speed > 0 && rideBefore ? told.moves.find(({ id }) => id === rideBefore.id)?.pos ?? alive.where(rideBefore)?.at : undefined
       const lapLiving = streamOn() ? performance.now() : 0
       alive.heard(answer, told)
+      // Body damage needs the pose at impact. Drawing and motion history
+      // must never put the car back at that old position.
+      if (placed !== null) {
+        for (let i = told.moves.length - 1; i >= 0; i--) if (told.moves[i].id === placed) told.moves.splice(i, 1)
+      }
       if (lapLiving) streamHeld(HELD['mover living'], performance.now() - lapLiving)
       // What goes fast is seen in flight (shots.ts), once this page is up to date with its world.
       if (!far || far.live) streaks.heard(told, far ? undefined : step ? tickWorldDt : 0)
@@ -887,6 +909,11 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
         const rawBytes = runs.byteLength + 8
         releaseBuffer(runs.buffer)
         changeTransient(split, box, [heard], rawBytes)
+      }
+      if (!far && driver && (told.ploughed.length || told.struck.length || told.broke.includes(driver.id))) {
+        // A cut stays open, but a strike from before a placement cannot
+        // refill the repositioned car, even if the driver cancelled already.
+        deps.onRoadContact(driver, told, driver !== rideBefore || placed !== null)
       }
       if (shopWindows) pendingDisplayHits.accept(answer)
       if (lapEdits) streamHeld(HELD['mover edits'], performance.now() - lapEdits)
@@ -1161,6 +1188,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
     if (env !== envTold) { envTold = env; const msg = { env: { sea: 0, rain: Math.round(march.rain * 20) / 20 } } satisfies Ask; if (!far) mover.postMessage(msg); shadow?.postMessage(msg) }
     if (!far && timeRuns && (getBodies() > 0 || burning > 0 || running || hangOwed > 0) && !getTicking()) {
       const rider = getAlive().riding
+      stepRide = rider
       drivingStep = rider && !repositioned.has(rider.id) && (rider.controls ?? 'drive') === 'drive' ? rider.id : 0
       repositioned.clear()
       setTicking(true); setTickSentAt(performance.now()); tickAt = frameAt; tickTook = owed; tickWorldDt = owed * getWorldPace()

@@ -142,7 +142,9 @@ A blueprint is a grid in the layout of `Region` in support.rs: kinds as kinds.rs
 - When the mass lands, its rubble is a router crater (`addCrater`, in cells) until it is cleared.
 - A smash pulses `pursuitBreakerSmash` on the [racing mix](/sound) and hands a nitro refill to the car that did it.
 
-Outside races, Act 0 and North Beach use `looseTimber` for the striped rails. The same timber blueprint is stamped into the street as loose cells. A car can punch a gap the width of its bumper. At Washington Square the game remembers which sections opened, so the rest of the fence still stands on a return trip. The GPS road around the square stays open.
+Outside races, Act 0, North Beach and the [street dares](/gameplay#street-dares) use `looseTimber` for striped rails. At Washington Square, Civic Center and Marina Green the game remembers the sections the driver broke, so the rest of the fence still stands on a return trip. The GPS roads stay open.
+
+Civic Center and Marina Green have a `looseScaffold` for chaining a smash after a jump. At Pier 39 and Ocean Beach, a scaffold stands on the right shoulder just before the speed trap, beside a lane that pursuing cars use. Knocking it down delays cruisers following through that corridor within 35 m for four seconds. Officers on foot and cars on other streets keep their own sight lines. The driver still has to escape. Temporary boards and scaffolding can return once the driver has left the block for another lap.
 
 A race barricade works the other way round. While it stands, `seal` closes its alley's edges on the router. Once it is smashed, the alley is open for every later lap. Only `resetRace` closes it again.
 

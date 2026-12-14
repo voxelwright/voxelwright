@@ -97,17 +97,23 @@ export function runBanner(hud: Hud, view: () => void, start: () => void, stop: (
       button(second, '', view)
     },
     invite() {
-      if (!panel.hidden) return
+      if (!panel.hidden) return false
       show('North Beach', 'Pizza run  ·  $65 + tips', 10)
       button(first, 'DoorSmash', view)
       button(second, 'Later', clear)
+      return true
     },
     line(name: string, words: string) {
-      if (live) { if (!lineTime) caption(name + '  ·  ' + words, 4); return }
-      if (timeout || !panel.hidden) return
+      if (live) {
+        if (lineTime) return false
+        caption(name + '  ·  ' + words, 4)
+        return true
+      }
+      if (timeout || !panel.hidden) return false
       show(name, words, 4.5)
       button(first, '', view)
       button(second, '', clear)
+      return true
     },
     impact(total: number, spilled: boolean) {
       if (!live) return
