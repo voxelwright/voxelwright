@@ -412,3 +412,25 @@ self.addEventListener('fetch', (event) => {
     event.respondWith(handleStaleWhileRevalidate(request, SHELL_CACHE, event))
   }
 })
+
+// A Background Fetch record can only be read during its completion event. Stage the wire copies in
+// bounded batches for the page's existing Brotli, SHA-256 and OPFS path, including partial failures.
+async function stagePlace(registration, aborted) {
+  const cache = await caches.open(registration.id)
+  if (!aborted) {
+    const records = await registration.matchAll()
+    for (let i = 0; i < records.length; i += 6) {
+      await Promise.allSettled(records.slice(i, i + 6).map(async record => {
+        const response = await record.responseReady
+        if (response?.ok) await cache.put(record.request, response)
+      }))
+    }
+  }
+  await cache.put('/.vw-place-result', new Response(aborted ? 'aborted' : 'ready'))
+}
+for (const type of ['backgroundfetchsuccess', 'backgroundfetchfail', 'backgroundfetchabort']) {
+  self.addEventListener(type, event => {
+    if (!/^vw-place-v1-[a-f0-9]{64}-(phone|desktop)$/.test(event.registration.id)) return
+    event.waitUntil(stagePlace(event.registration, type === 'backgroundfetchabort'))
+  })
+}

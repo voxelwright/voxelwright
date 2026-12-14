@@ -72,9 +72,9 @@ export function loadSw({ version = 'abc123def456', precache = ['/', '/manifest.w
   })
   vm.runInContext(code, context, { filename: 'sw.js' })
 
-  const dispatchLifecycle = async (type) => {
+  const dispatchLifecycle = async (type, init = {}) => {
     const waits = []
-    for (const fn of listeners.get(type) ?? []) fn({ waitUntil: (p) => waits.push(p) })
+    for (const fn of listeners.get(type) ?? []) fn({ ...init, waitUntil: (p) => waits.push(p) })
     await Promise.all(waits)
   }
   const dispatchFetch = async (url, init = {}, extra = {}) => {

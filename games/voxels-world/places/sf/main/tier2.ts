@@ -39,6 +39,8 @@ import { createMoverBridge, createPersonShadow } from './physics-bridge.ts'
 import { runPacedSlices, secondarySliceDelayMs } from './pipelines.ts'
 import { createPlayFeatures, type PlayFeaturesController } from './play-features.ts'
 import { createRecovery, stageRecoveryGround } from './recovery.ts'
+import { gameLaunches } from '../../../../../engine/page/pwa-play.ts'
+import { getActiveAppHsm } from '../../../../../engine/runtime/app-hsm.ts'
 import { initRacingBoot, type RacingBootDeps, type RacingBootHandle } from './racing-boot.ts'
 import { bootPortalAndFlight, createRealmsAndMaking } from './realms-making.ts'
 import type { GameServices } from './services.ts'
@@ -1361,6 +1363,21 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
     getHour: () => atmos.hour, setHour: (h) => atmos.setHour(h), make, registerStudio,
   })
   Object.defineProperty(worldUi, 'racing', { get: () => racingBoot?.racing ?? null, configurable: true, enumerable: true })
+  const hsm = getActiveAppHsm()
+  const syncPlay = () => pwa.play.update(hsm.engaged && !hsm.topModal && !hsm.simPaused && !hsm.keysShut,
+    !!alive.riding && (alive.riding.controls ?? 'drive') === 'drive' || racingNow())
+  hsm.subscribe(syncPlay)
+  frameLoop.watchers.add(syncPlay)
+  if (!globalThis.VW_LANDING) void pipelines.afterLoaderGone.then(() => gameLaunches(link => {
+    if (link.kind === 'lobby' || link.kind === 'resume') return // boot handles joining and saved arrivals
+    first?.engage()
+    if (link.kind === 'garage') {
+      void playFeat?.ensurePlayFeatures().then(() => playFeat?.phone?.openApp('garage'))
+        .catch(() => over.notice('Garage could not open.'))
+    } else if (racingBoot?.ensureRacing) {
+      void racingBoot.ensureRacing().then(r => r.openMenu(link.id)).catch(() => over.notice('Quick Race could not open.'))
+    } else over.notice('Quick Race is unavailable in this world.')
+  }))
   compat.defineProp('raceTuner', { get: () => racingBoot?.raceTuner ?? null, configurable: true, enumerable: true })
   const avatar = avatarCtrl = createAvatarController({
     device,

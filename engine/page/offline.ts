@@ -13,6 +13,7 @@
 //
 // Downloads yield to play: each object waits while the page has near terrain on the wire (`streamBusy`).
 import { FINEST_BAND, FINEST_BAND_MAX, PHONE_DETAIL_MAX } from './far-stream.ts'
+import { backgroundPlace, discardTransfer } from './background-place.ts'
 import { fetchWireCopy } from './stored.ts'
 import { sha256, tileStore, type PlaceRecord, type TileStore } from './tile-store.ts'
 
@@ -368,10 +369,15 @@ export class OfflinePlace {
       const persisted = await this.deps.storage?.persist?.().catch(() => false) ?? null
       if (stale()) return
       this.set({ state: 'downloading', persisted, message: '' })
+      const onProgress = (progress: Progress) => { if (!stale()) this.set({ progress }) }
+      const staged = this.deps.fetchCopy ? undefined : await backgroundPlace(p, held, this.name, run.signal, onProgress, !!o.gentle)
+      if (stale()) return
+      if (staged === 'paused') { this.pause(); return }
       await downloadObjects(p.objects, {
-        store: this.store, signal: run.signal, fetchCopy: this.deps.fetchCopy, concurrency: o.gentle ? 1 : 4,
-        onProgress: progress => { if (!stale()) this.set({ progress }) },
+        store: this.store, signal: run.signal, fetchCopy: staged?.fetchCopy ?? this.deps.fetchCopy,
+        concurrency: o.gentle ? 1 : 4, onProgress,
       })
+      await staged?.clear()
       // Whole: the kept set becomes this release's alone, which removes the old release's orphans. A cancel that came
       // after the last object must not be undone by it.
       if (stale()) return
@@ -399,7 +405,7 @@ export class OfflinePlace {
   async cancel() {
     this.run?.abort(LET_GO)
     this.run = null
-    await this.store.dropPlace(this.source.id)
+    await Promise.all([this.store.dropPlace(this.source.id), this.current && discardTransfer(this.current)])
     this.set({ state: 'none', progress: null })
     await this.refresh()
   }
@@ -407,7 +413,7 @@ export class OfflinePlace {
   async clear() {
     this.run?.abort(LET_GO)
     this.run = null
-    await this.store.clear()
+    await Promise.all([this.store.clear(), discardTransfer()])
     this.set({ state: 'none', progress: null })
     await this.refresh()
   }

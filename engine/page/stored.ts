@@ -84,27 +84,37 @@ export function saveStored(hash: string, body: ArrayBuffer, wire?: ArrayBuffer) 
  * against `hash` after decoding, and returned as the wire copy the store keeps (never the decoded bytes when a
  * compressed copy came). Throws on a failed answer or a digest that does not match; an abort is passed on.
  */
-export async function fetchWireCopy(url: string | URL, hash: string, init?: RequestInit): Promise<{ data: Blob; wire: number }> {
+export async function fetchWireCopy(url: string | URL, hash: string, init?: RequestInit, staged?: Cache): Promise<{ data: Blob; wire: number }> {
   let wire: ArrayBuffer | undefined
-  const response = await fetchWire(url, init, bytes => { wire = bytes.byteLength ? bytes : undefined })
+  const response = await fetchWire(url, init, bytes => { wire = bytes.byteLength ? bytes : undefined }, staged)
   if (!response.ok) throw new Error(`${response.status}`)
   const body = await response.arrayBuffer()
   if (await sha256(body) !== hash) throw new Error('release object sha256 mismatch')
   return { data: wireCopy(body, wire), wire: (wire ?? body).byteLength }
 }
 
-async function fetchWire(url: string | URL, init?: RequestInit, capture?: (bytes: ArrayBuffer) => void): Promise<Response> {
+async function fetchWire(url: string | URL, init?: RequestInit, capture?: (bytes: ArrayBuffer) => void, staged?: Cache): Promise<Response> {
+  const read = async (at: URL) => {
+    if (staged) {
+      const hit = await staged.match(at.href).catch(() => undefined)
+      if (hit) {
+        await staged.delete(at.href).catch(() => {})
+        return hit
+      }
+    }
+    return fetch(at, init)
+  }
   const href = String(url)
   const at = new URL(href, typeof location !== 'undefined' ? location.href : undefined)
   if (decoder === 'none' || missedInARow >= GIVE_UP || !STORED.test(at.pathname) || at.pathname.endsWith('.br') || (init?.method && init.method !== 'GET')) {
     storedTally.plain++
-    return fetch(url, init)
+    return read(at)
   }
   const copy = new URL(at)
   copy.pathname = `${at.pathname}.br`
   let answer: Response | null = null
   try {
-    answer = await fetch(copy, init)
+    answer = await read(copy)
   } catch (e) {
     // An abort is the caller's: pass it on, never turn it into a second request.
     if (init?.signal?.aborted) throw e
@@ -152,7 +162,7 @@ async function fetchWire(url: string | URL, init?: RequestInit, capture?: (bytes
   }
   storedTally.plain++
   capture?.(new ArrayBuffer(0))
-  const plain = await fetch(url, init)
+  const plain = await read(at)
   if (answer?.status === 404 && plain.ok && !copiesCame) missedInARow++
   return plain
 }

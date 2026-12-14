@@ -6,13 +6,19 @@
   "start_url": "/",
   "scope": "/",
   "display": "fullscreen",
-  "display_override": ["fullscreen", "standalone"],
+  "display_override": [
+    "fullscreen",
+    "standalone"
+  ],
   "orientation": "any",
   "background_color": "#10141a",
   "theme_color": "#10141a",
-  "categories": ["games", "entertainment"],
+  "categories": [
+    "games",
+    "entertainment"
+  ],
   "launch_handler": {
-    "client_mode": ["focus-existing", "auto"]
+    "client_mode": "focus-existing"
   },
   "icons": [
     {
@@ -36,30 +42,39 @@
   ],
   "shortcuts": [
     {
-      "name": "Explore San Francisco",
-      "short_name": "Explore",
-      "description": "Enter San Francisco immediately with controls ready",
-      "url": "/?first=0",
+      "name": "Quick Race",
+      "short_name": "Quick Race",
+      "url": "/?race=quick",
       "icons": [
-        { "src": "/icons/icon-192.png", "sizes": "192x192", "type": "image/png" }
+        {
+          "src": "/icons/icon-192.png",
+          "sizes": "192x192",
+          "type": "image/png"
+        }
       ]
     },
     {
-      "name": "Night Drive",
-      "short_name": "Night Drive",
-      "description": "Drive San Francisco at night with city lights on",
-      "url": "/?first=0&hour=21.5&living=car",
+      "name": "Garage",
+      "short_name": "Garage",
+      "url": "/?shortcut=garage",
       "icons": [
-        { "src": "/icons/icon-192.png", "sizes": "192x192", "type": "image/png" }
+        {
+          "src": "/icons/icon-192.png",
+          "sizes": "192x192",
+          "type": "image/png"
+        }
       ]
     },
     {
-      "name": "Golden Hour",
-      "short_name": "Golden Hour",
-      "description": "San Francisco in warm late-afternoon sunlight",
-      "url": "/?first=0&hour=17.25",
+      "name": "Resume",
+      "short_name": "Resume",
+      "url": "/?shortcut=resume",
       "icons": [
-        { "src": "/icons/icon-192.png", "sizes": "192x192", "type": "image/png" }
+        {
+          "src": "/icons/icon-192.png",
+          "sizes": "192x192",
+          "type": "image/png"
+        }
       ]
     }
   ]

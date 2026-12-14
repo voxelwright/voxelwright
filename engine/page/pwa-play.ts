@@ -1,0 +1,109 @@
+// Installed game controls. Serialize requests so a late grant after pause cannot release a newer lock.
+type Lock = { lock(): Promise<void>; unlock(): void }
+export function playLock(api?: Lock) {
+  let wanted = false, pending = false, held = false
+  async function sync() {
+    if (!api || pending || wanted === held) return
+    if (!wanted) {
+      held = false
+      try { api.unlock() } catch { /* already released by the browser */ }
+      return
+    }
+    pending = true
+    try { await api.lock(); held = true } catch { /* unsupported or permission denied; retry on next entry */ }
+    pending = false
+    if (!wanted) void sync()
+  }
+  return (on: boolean) => {
+    if (on === wanted) return
+    wanted = on
+    void sync()
+  }
+}
+
+export function playControls(installed: boolean, mobile: boolean) {
+  if (!installed) return { update() {}, dispose() {} }
+  const keyboard = (navigator as Navigator & { keyboard?: { lock(keys: string[]): Promise<void>; unlock(): void } }).keyboard
+  const orientation = screen.orientation as ScreenOrientation & { lock?(mode: string): Promise<void> }
+  const keys = playLock(!mobile && keyboard?.lock ? {
+    lock: () => keyboard.lock(['Escape', 'Tab']), unlock: () => keyboard.unlock(),
+  } : undefined)
+  const landscape = playLock(mobile && orientation?.lock ? {
+    lock: () => orientation.lock!('landscape'), unlock: () => orientation.unlock(),
+  } : undefined)
+  let playing = false, driving = false, away = false
+  const sync = () => {
+    const active = playing && !away && !document.hidden
+    keys(active)
+    landscape(active && driving)
+  }
+  const hide = () => { away = true; sync() }
+  const show = () => { away = false; sync() }
+  const fullscreen = () => {
+    // Chromium changes keyboard capture when an explicit fullscreen session ends.
+    keys(false)
+    if (document.fullscreenElement) sync()
+  }
+  const events = new AbortController()
+  const options = { signal: events.signal }
+  document.addEventListener('visibilitychange', sync, options)
+  document.addEventListener('fullscreenchange', fullscreen, options)
+  window.addEventListener('pagehide', hide, options)
+  window.addEventListener('pageshow', show, options)
+  return {
+    update(play: boolean, drive: boolean) {
+      if (playing === play && driving === drive) return
+      playing = play
+      driving = drive
+      sync()
+    },
+    dispose() { events.abort(); hide() },
+  }
+}
+
+export function gameLink(query: URLSearchParams) {
+  const targets = ['race', 'lobby', 'shortcut'].filter(key => query.has(key))
+  if (targets.length !== 1) return null
+  const key = targets[0], values = query.getAll(key)
+  if (values.length !== 1 || !/^[a-zA-Z0-9_-]{1,96}$/.test(values[0])) return null
+  const id = values[0]
+  if (key === 'shortcut') return id === 'garage' || id === 'resume' ? { kind: id } as const : null
+  return key === 'race' ? { kind: 'race', id } as const : { kind: 'lobby', id } as const
+}
+
+// A cold launch already has its URL. Under focus-existing the browser delivers later launches without navigating.
+export function gameLaunches(open: (link: NonNullable<ReturnType<typeof gameLink>>) => void) {
+  const initial = new URL(location.href)
+  const link = gameLink(initial.searchParams)
+  if (link) open(link)
+  const queue = (window as Window & { launchQueue?: { setConsumer(fn: (params: { targetURL?: string }) => void): void } }).launchQueue
+  let first = true
+  queue?.setConsumer(({ targetURL }) => {
+    const duplicate = first && targetURL === initial.href
+    first = false
+    if (!targetURL || duplicate) return
+    const url = new URL(targetURL, initial)
+    if (url.origin !== initial.origin || url.pathname !== initial.pathname) return
+    const next = gameLink(url.searchParams)
+    if (!next) return
+    if (next.kind === 'lobby') {
+      // Boot owns the master allowlist, consent and transport setup. Never forward unrelated launch flags.
+      const dest = new URL(initial.pathname, initial)
+      for (const key of ['lobby', 'master', 'lobbies']) {
+        const value = url.searchParams.get(key)
+        if (value) dest.searchParams.set(key, value)
+      }
+      location.assign(dest.href)
+    } else open(next)
+  })
+}
+
+export async function shareGame(data: ShareData, nav: Navigator = navigator) {
+  try {
+    if (!nav.share || (nav.canShare && !nav.canShare(data))) return 'fallback'
+    await nav.share(data)
+    return 'shared'
+  } catch (e) {
+    return (e as Error)?.name === 'AbortError' ? 'cancelled' : 'fallback'
+  }
+}

@@ -16,6 +16,7 @@
 // the chevron are drawn here in CSS and SVG: the kit's meter is a green channel that cannot flare at the redline or
 // turn red, and it has no ring. (Not yet seen in the realm: see the guide.)
 
+import { shareGame } from '../pwa-play.ts'
 import { ABILITY_NAMES, type AbilityKind } from './abilities.ts'
 import { HUD_REFLOW, mark } from '../pace-probe.ts'
 import { speedInUnit, speedUnitLabel, type SpeedUnit } from '../hud-shell.ts'
@@ -61,6 +62,7 @@ export interface RaceHudState {
 }
 
 export interface FinishResult {
+  course?: { id: string; name: string }
   position: number
   racers: number
   /** Seconds. */
@@ -470,6 +472,21 @@ export function raceHud(options: RaceHudOptions): RaceHud {
     b.setAttribute('aria-keyshortcuts', FINISH_KEYS[action].replace('Key', ''))
     b.addEventListener('click', () => fire(action))
   }
+  const share = el('button', 'vx-button', 'Share time', actions)
+  share.setAttribute('type', 'button')
+  share.addEventListener('click', async () => {
+    if (!result?.course) return
+    const url = new URL('/', location.href)
+    url.searchParams.set('race', result.course.id)
+    const times = deriveFinish(result, last?.showLap)
+    const text = `${result.course.name} · ${times.total}${times.showBestLap ? ' · Best lap ' + times.bestLap : ''}`
+    const outcome = await shareGame({ title: 'Voxelwright', text, url: url.href })
+    if (outcome !== 'fallback') return
+    try {
+      await navigator.clipboard.writeText(text + ' ' + url.href)
+      share.textContent = 'Time copied'
+    } catch { share.textContent = 'Copy unavailable' }
+  })
   buttons.retry.setAttribute('data-vx-kind', 'main')
 
   options.mount.append(root)
@@ -542,6 +559,8 @@ export function raceHud(options: RaceHudOptions): RaceHud {
     },
     finish(r) {
       result = r
+      share.hidden = !r.course
+      share.textContent = 'Share time'
       root.hidden = false
       const f = deriveFinish(r, last?.showLap)
       putAwayPlates() // (the race stops calling `update` at the line: its last frame's plates, the "12 m" arrow among them, would stay)

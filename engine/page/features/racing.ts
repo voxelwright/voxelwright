@@ -200,6 +200,7 @@ export interface RacingFeature extends Feature<'racing', RacingInit> {
   readonly resets: number
   /** Whether a wreck is holding the car or a reset is under way. */
   readonly wrecked: boolean
+  openMenu(courseId?: string): Promise<void>
   /** The one start path: the menu's config, to a course by id, to the grid, to `createRace`. Whether a race began. */
   start(config: RaceConfig): Promise<boolean>
   /** Ends the race (if any) and puts everything back. */
@@ -339,7 +340,7 @@ function loadCourses(): Promise<CoursesDoc | null> {
 }
 
 /** The menu, made the first time F6 asks for it (the courses must be read first). */
-async function openMenu(): Promise<void> {
+async function openMenu(courseId?: string): Promise<void> {
   if (!o?.mount) return
   if (!menu) {
     const d = await loadCourses()
@@ -348,6 +349,10 @@ async function openMenu(): Promise<void> {
       const ui = o.ui ?? { menu: raceMenu, hud: raceHud }
       menu = ui.menu({ mount: o.mount, courses: menuCourses(d), kit: o.kit, onStart: (c) => { void racingFeature.start(c) }, onOpenChange: (open) => o?.modal(open) })
     }
+  }
+  if (courseId && courseId !== 'quick') {
+    if (!doc || !courseById(doc, courseId)) { say('That course is unavailable.'); return }
+    menu?.select({ course: courseId })
   }
   menu?.open()
 }
@@ -753,6 +758,7 @@ function finishAction(action: FinishAction): void {
 
 export const racingFeature: RacingFeature = {
   id: 'racing',
+  openMenu,
   get state() { return state },
   get race() { return race },
   get config() { return config },
@@ -829,7 +835,7 @@ export const racingFeature: RacingFeature = {
       wreckUntil = -1
       o?.mend()
       if (!hud) return
-      hud.finish({ position: e.place, racers: race?.standings().length ?? 1, totalTime: e.totalMs / 1000, bestLap: race?.best()?.lapMs != null ? race.best()!.lapMs! / 1000 : null, copsWrecked: cops?.takedowns ?? 0 })
+      hud.finish({ course: course ?? undefined, position: e.place, racers: race?.standings().length ?? 1, totalTime: e.totalMs / 1000, bestLap: race?.best()?.lapMs != null ? race.best()!.lapMs! / 1000 : null, copsWrecked: cops?.takedowns ?? 0 })
       finishedShown = true
       if (e.newBest && e.saved) say('A new best time.')
     }))

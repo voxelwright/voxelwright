@@ -12,6 +12,7 @@
 //
 // Idle discipline: zero GPU allocations when pillars are unused, zero per-frame JS heap allocations in the steady-state
 // hot loop, and `pillarsUi` remains strictly hidden at idle (zero DOM overlap over the viewport or player body).
+import { shareGame } from './pwa-play.ts'
 import type { Gpu, V3 } from '../probe/gpu.ts'
 import type { BufferCapture, BufferFrame } from './buffer-qa.ts'
 import { materialPaint, scaleGun, stampEdit, type CreationGun } from './build-tools.ts'
@@ -395,6 +396,7 @@ export function createPillarsLoop(deps: PillarsLoopDeps): PillarsLoop {
   motionQuery?.addEventListener?.('change', onReducedMotionChange)
 
   let dofWanted = false
+  let lastPhoto: File | null = null
   let photoBusy = false
 
   // Lazy previous-frame linear HDR buffer used ONLY when frame interpolation is enabled (0 VRAM at idle).
@@ -538,11 +540,12 @@ export function createPillarsLoop(deps: PillarsLoopDeps): PillarsLoop {
       }
 
       if (blob && shouldDownload && typeof document !== 'undefined' && typeof URL.createObjectURL === 'function') {
+        lastPhoto = new File([blob], `voxelwright-photo-${Date.now()}.png`, { type: 'image/png' })
         const url = URL.createObjectURL(blob)
         try {
           const a = document.createElement('a')
           a.href = url
-          a.download = `voxelwright-photo-${Date.now()}.png`
+          a.download = lastPhoto.name
           a.click()
         } finally {
           setTimeout(() => URL.revokeObjectURL(url), 4000)
@@ -1249,6 +1252,11 @@ export function createPillarsLoop(deps: PillarsLoopDeps): PillarsLoop {
     onDof: (on) => setDof(on),
     onFrameInterp: (on) => setFrameInterp(on),
     photo: () => { void captureCinemaPhoto() },
+    sharePhoto: async () => {
+      if (!lastPhoto || photoBusy) { hud.notice(photoBusy ? 'Still rendering your photo.' : 'Take a cinema photo first.'); return }
+      const result = await shareGame({ files: [lastPhoto], title: 'Voxelwright', text: 'My cinema photo', url: new URL('/', location.href).href })
+      if (result === 'fallback') hud.notice('Share the PNG from your downloads.')
+    },
     snapshot: () => openSnapshots(),
   }
 

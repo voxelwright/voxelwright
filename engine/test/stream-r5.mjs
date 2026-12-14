@@ -346,3 +346,52 @@ test('another context clearing the store, an unreadable release and a restart ri
   assert.equal(p.snapshot.state, 'kept')
   assert.ok((await tileStore.place('sf'))?.complete, 'the second run’s claim stands')
 })
+
+test('Background Fetch transfers wire copies through the real SW to R5, and denial resumes in foreground', async () => {
+  const { loadSw } = await import('../../services/deploy/sw-fixture.mjs')
+  const sw = loadSw()
+  globalThis.caches = sw.caches
+  globalThis.location = new URL(ORIGIN)
+  const manager = { get: async () => undefined }
+  Object.defineProperty(navigator, 'serviceWorker', { configurable: true, value: {
+    getRegistration: async () => ({ active: {}, backgroundFetch: manager }),
+  } })
+  try {
+    const release = net.current = makeRelease()
+    const store = new TileStore(opfsFixture(64 * GiB).storage)
+    const p = place(store)
+    await p.refresh()
+    let native = 0, sent = 0, options
+    manager.fetch = async (id, urls, opts) => {
+      native++
+      options = opts
+      const records = await Promise.all(urls.map(async url => {
+        const response = await net.fetch(url)
+        sent++
+        return { request: new Request(url), responseReady: Promise.resolve(response) }
+      }))
+      await sw.dispatchLifecycle('backgroundfetchsuccess', { registration: { id, matchAll: async () => records } })
+      return { result: 'success', downloaded: opts.downloadTotal }
+    }
+    net.requests = 0
+    await p.download()
+    assert.equal(native, 1)
+    assert.equal(p.snapshot.state, 'kept', p.snapshot.message)
+    assert.equal(sent, p.snapshot.plan.objects)
+    assert.equal(net.requests, sent, 'the OPFS import made no duplicate requests')
+    assert.equal(options.downloadTotal, p.snapshot.plan.wireBytes)
+    assert.equal((await store.held('wire')).size, sent)
+    assert.deepEqual(await sw.caches.keys(), [])
+    await p.clear()
+    manager.fetch = async () => { native++; throw new Error('denied') }
+    net.requests = 0
+    await p.download()
+    assert.equal(native, 2)
+    assert.equal(p.snapshot.state, 'kept')
+    assert.equal(net.requests, sent)
+  } finally {
+    delete navigator.serviceWorker
+    delete globalThis.caches
+    delete globalThis.location
+  }
+})

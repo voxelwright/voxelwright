@@ -56,7 +56,10 @@ for (const file of files(realm)) {
 }
 placeWorld(join(here, 'og-world.png'), 'og.png')
 placeWorld(join(here, 'logo-world.png'), 'logo.png')
-placeWorld(join(here, 'manifest.webmanifest'), 'manifest.webmanifest')
+const manifest = JSON.parse(readFileSync(join(here, 'manifest.webmanifest'), 'utf8'))
+// The public release omits street racing. Keep its installed shortcuts in step with racing-boot.
+if (!dev) manifest.shortcuts = manifest.shortcuts.filter(s => s.url !== '/?race=quick')
+placeWorld({ text: JSON.stringify(manifest) }, 'manifest.webmanifest')
 for (const file of ['index.html', 'transfer.mjs']) {
   placeWorld(join(here, 'save-transfer', file), `save-transfer/${file}`)
 }
