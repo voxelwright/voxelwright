@@ -5,6 +5,9 @@ Version 1, 2026-12-08. Grounded on: Xcode command-line tools `xctrace` 27.2 (27B
 from Apple's documentation without a run behind it. Refresh when `xctrace` or Chrome changes major version, or when a
 probe here disagrees with a new trace.
 
+**No host for this now.** The owner's MacBook was retired as a development host on December 14, 2026, and the other
+development hosts run Linux. The recipe stays for a future macOS host; do not dispatch it to the MacBook.
+
 ## What it is for
 
 On a tile-based GPU (Apple's) a pass's vertex (tiling) stage, its fragment stage and other passes' work overlap, so

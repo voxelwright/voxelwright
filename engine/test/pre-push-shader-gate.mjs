@@ -3,15 +3,15 @@
 //
 // Triggered ONLY when shader/render files change (~10-15 s total on a local GPU host):
 //   (a) ~3-5 s warm-tab 3-camera per-pass GPU timestamp diff against rolling `engine/perf-baseline.json`
-//       (per host: `knz-omarchy`, `macbook`, `steamdeck`), and
+//       (per host: `knz-omarchy`, `steamdeck`), and
 //   (b) ~10 s scripted First-5-Min smoke burst (boost, tracers, explosions, glass, rain)
 //       asserting `latePipelineCompiles === 0`.
 //
 // Usage:
-//   node engine/test/pre-push-shader-gate.mjs [--force] [--base origin/main] [--host knz-omarchy|macbook|steamdeck] [--update-baseline] [--skip-smoke] [--skip-diff]
+//   node engine/test/pre-push-shader-gate.mjs [--force] [--base origin/main] [--host knz-omarchy|steamdeck] [--update-baseline] [--skip-smoke] [--skip-diff]
 import { spawnSync } from 'node:child_process'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
-import { hostname, platform } from 'node:os'
+import { hostname } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { arg, chrome, has, here, serve } from './kit.mjs'
@@ -88,7 +88,6 @@ export function detectHostId(explicit = arg('host', null)) {
   if (explicit) return explicit
   const h = hostname().toLowerCase()
   if (h.includes('steamdeck') || h.includes('deck')) return 'steamdeck'
-  if (platform() === 'darwin' || h.includes('mac')) return 'macbook'
   if (h.includes('omarchy') || h.includes('knz')) return 'knz-omarchy'
   return h
 }

@@ -60,7 +60,7 @@ For an agent, before changing code:
 
 ## Machine hygiene
 
-Builders leave a git worktree each. `scripts/hygiene.sh` removes the finished ones on the maintainer's Mac and warns when the disk runs low.
+Builders leave a git worktree each. `scripts/hygiene.sh` removes the finished ones and warns when the disk runs low.
 
 ```sh
 scripts/hygiene.sh --dry-run     # print what would be removed, change nothing
@@ -81,7 +81,7 @@ Under T3 Code, Antigravity (Neon) sessions read T3's per-machine config (`~/.t3/
 
 ```sh
 node scripts/antigravity-mcp.mjs            # dedicated Voxelwright hosts (knz-omarchy, the ROG Ally): plain form
-node scripts/antigravity-mcp.mjs --guarded  # machines with other projects (the Mac): /bin/sh guard checks for a Voxelwright checkout
+node scripts/antigravity-mcp.mjs --guarded  # machines that also hold other projects: /bin/sh guard checks for a Voxelwright checkout
 node scripts/antigravity-mcp.mjs --check    # verify either form is registered (exits non-zero if missing or mismatched)
 ```
 

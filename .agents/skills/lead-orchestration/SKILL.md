@@ -175,8 +175,9 @@ and when to break them, is in `agentic-development`.
   is logged lost, never done, and `wait` fails on it. Before the queue, a bake of
   107-118 s took up to 1,223 s, and three idle daemons from one lane held both
   turns while another lane's captures timed out.
-- Disk: `scripts/hygiene.sh` runs hourly from launchd. It removes clean, merged
-  worktrees and alarms below 60 GiB free. Long data jobs (the city bake, facade
+- Disk: `scripts/hygiene.sh` removes clean, merged worktrees and alarms below
+  60 GiB free. Its `--install` is for macOS only, so on the Linux hosts run it
+  by hand. Long data jobs (the city bake, facade
   paint) keep their own reserve and run from pinned copies under
   `~/.village/engine/bay`, so landing PRs doesn't disturb them.
 - Long jobs hand off at a checkpoint boundary: drain, verify the checkpoints,

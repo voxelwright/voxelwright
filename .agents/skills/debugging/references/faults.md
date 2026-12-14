@@ -78,7 +78,7 @@ section when it works.
   (`webkit-footprint`). Nothing is thrown; the page reloads.
 - **What survives.** The crash breadcrumb (`vw.crashbox.v1`), every 2 s and on notable events; the next boot
   reports `unclean_exit` with memory, counts and the last 20 events (#296).
-- **Reproduce on a Mac.** `engine/test/phone-memory.mjs` (phone viewport, tier, budget), `drive-soak.mjs`,
+- **Reproduce in desktop Chrome.** `engine/test/phone-memory.mjs` (phone viewport, tier, budget), `drive-soak.mjs`,
   `chaos-soak.mjs` (seeded), `replay-session.mjs` for a report's keyframes and crash breadcrumb (#300). The old
   scripted test passed while the phone died; prefer the plain drive.
 - **Phone-only timing.** iOS waits on the swapchain inside `getCurrentTexture()`/`submit()` (case 4), and its

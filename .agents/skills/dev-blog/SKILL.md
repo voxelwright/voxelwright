@@ -109,4 +109,4 @@ It runs nightly on the always-on desktop (a systemd user timer, `vw-devblog-harv
 
 ## Machines without `rclone`
 
-The always-on desktop has the backup remote configured. On other linked machines (such as `steamdeck` / ROG Ally or MacBook Pro when `rclone` is not configured), bundle curated files and transfer to `knz-omarchy` via Tailscale Taildrop (`tailscale file cp <archive.tar.gz> knz-omarchy:`), then ingest from `knz-omarchy`. Never copy `rclone.conf` credentials across machines.
+The always-on desktop has the backup remote configured. On other linked machines (such as `steamdeck` / ROG Ally when `rclone` is not configured), bundle curated files and transfer to `knz-omarchy` via Tailscale Taildrop (`tailscale file cp <archive.tar.gz> knz-omarchy:`), then ingest from `knz-omarchy`. Never copy `rclone.conf` credentials across machines.
