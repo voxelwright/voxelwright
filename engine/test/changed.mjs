@@ -234,6 +234,7 @@ export const OUTSIDE_RUNNERS = {
   'bench.mjs': { kind: 'tool', reason: 'GPU frame-time benchmark (requires exclusive GPU)' },
   'source-levels-perf.mjs': { kind: 'tool', reason: 'frame cost of the workbench source view per level (#947); needs the dev-only reduced copies on this machine, skips without them' },
   'clip.mjs': { kind: 'tool', reason: 'real-time video capture tool for visual inspection' },
+  'sf-parked-clear.mjs': { kind: 'tool', reason: 'kits/test: parked cars clear of street furniture on the built SF release (#1740); run by the root gate as sf-parked-clear (scripts/checks.mjs), needs engine/dist-sf' },
   'character-light.mjs': { kind: 'tool', reason: 'frames and luminance of a skinned character beside a voxel figure in four lights (#1066), for before/after looks, failing when a body glows in the dark where the GI runs' },
   'core-time.mjs': { kind: 'tool', reason: 'wasm sector-generation benchmark' },
   'crash-perf.mjs': { kind: 'tool', reason: 'crash physics benchmark' },
