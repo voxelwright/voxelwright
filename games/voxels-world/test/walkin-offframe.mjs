@@ -895,5 +895,38 @@ check(madeBoth && paints - paintsBefore2 === signsOf(shops[0]) + signsOf(shops[1
   check(mgr.isWalkInReady(shops[0].id), 'a room opens while higher-ranked shops still wait for their ground')
 }
 
+// #1705: never evict a hydrated shop whose carved interior physically contains the player even if onFoot briefly toggles off.
+{
+  const occupied = shops[0]
+  const others = Array.from({ length: walkIn.MAX_HYDRATED + 1 }, (_, i) => ({
+    ...shops[1],
+    id: `crowd-${i}`,
+    x: shops[1].x + along[0] * 18 * i,
+    z: shops[1].z + along[1] * 18 * i,
+  }))
+  const crowdInBldg = (cx, cy, cz) => cy >= 400 && cy <= 500 && [occupied, ...others].some((s) => {
+    const dx = cx / 10 - s.x, dz = cz / 10 - s.z
+    const across = dx * along[0] + dz * along[1], depth = -(dx * nx + dz * nz)
+    return Math.abs(across) < 8 && depth > 0 && depth < 15
+  })
+  const mgr = createWalkInManager({
+    device, format: 'rgba16float',
+    pieces: { add() { return { pos: [0, 0, 0], rot: [0, 0, 0, 1], cell: 1, destroy() {} } } },
+    hud: { panel: () => ({ hidden: true, append() {} }), notice() {}, cue: () => ({ remove() {} }) },
+    input: { push: () => () => {} },
+    land: { ground_at: () => 400, top_at: () => 7, world_kind: (cx, cy, cz) => (crowdInBldg(cx, cy, cz) ? 9 : 0) },
+    lay: () => 0,
+    shellRetained: () => true,
+    blueprintFor: (place, q) => synthesizeInteriorBlueprint(place, q),
+  })
+  const fit = mgr.ensureShop(occupied)
+  // Stand 5 m inside the occupied shop while onFoot briefly flips false (clearing currentInside), facing away toward the crowd.
+  const inside = { x: fit.doorX - fit.nx * 5, y: fit.floorYCells / 10 + 0.2, z: fit.doorZ - fit.nz * 5, yaw: Math.atan2(along[0], -along[1]) }
+  mgr.frame(0.25, { ...inside, onFoot: false, driving: false }, [occupied, ...others], null)
+  // Hydrate MAX_HYDRATED other shops via ensureShop while the player's lastPlayer pose is still inside `occupied`.
+  for (const s of others) mgr.ensureShop(s)
+  check(mgr.isWalkInReady(occupied.id), 'an occupied shop stays hydrated even if onFoot briefly toggles off under MAX_HYDRATED pressure')
+}
+
 if (failures.length) { console.error(`\nFAILED\n  ${failures.join('\n  ')}`); process.exit(1) }
 console.log('\nwalkin-offframe: ok')

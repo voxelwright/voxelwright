@@ -208,11 +208,31 @@ pub(super) fn prune_phone_ground_edits(i: &mut Instance) {
     }
     let mut pruned = false;
     let mut back = Vec::new();
+    let origin = b.origin;
     for at in 0..len {
         if managed(&b.ground, at) {
             continue;
         }
         let (lo, hi) = b.ground.edit_box(at);
+        // Never prune an edit (especially a carved walk-in shell) while a living figure or the player's
+        // focus stands inside its bounds — re-solidifying walls around the player causes `inside_solid` (#1705).
+        let holds_figure = b.list.iter().any(|body| {
+            if !body.live.as_ref().is_some_and(|l| l.figure && !l.ghost) {
+                return false;
+            }
+            let c = origin.cell(body.pos);
+            c[0] >= lo[0].saturating_sub(20) && c[0] <= hi[0].saturating_add(20)
+                && c[1] >= lo[1].saturating_sub(20) && c[1] <= hi[1].saturating_add(20)
+                && c[2] >= lo[2].saturating_sub(20) && c[2] <= hi[2].saturating_add(20)
+        });
+        let holds_focus_walk_in = b.ground.edit_is_walk_in(at)
+            && i.last_focus_xz.is_some_and(|[fx, fz]| {
+                fx >= lo[0].saturating_sub(20) && fx <= hi[0].saturating_add(20)
+                    && fz >= lo[2].saturating_sub(20) && fz <= hi[2].saturating_add(20)
+            });
+        if holds_figure || holds_focus_walk_in {
+            continue;
+        }
         let far = i.last_focus_xz.is_some_and(|f| edit_far((lo, hi), f));
         let is_transient = b.ground.edit_is_transient(at);
         let can_trim_runs = over_budget && (payload_bytes > PHONE_GROUND_EDITS_TARGET

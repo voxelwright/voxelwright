@@ -2801,3 +2801,163 @@ fn two_foot_narrow_scooter_stays_straight_and_stable() {
         b.live.as_ref().unwrap().on
     );
 }
+
+/// #1705: a player figure spawned inside a solid PLASTER building (641 Vallejo St scenario,
+/// `mat 9`, `solid: 200`, 6 m inside facade at `y = 284`) or engulfed when solid terrain/walls
+/// materialize around it during low-FPS stalls (11-14 FPS, 150-300 ms frame gaps) must never
+/// remain embedded across the recorder's `inside_solid` threshold (0.6 s).
+#[test]
+fn person_embedded_in_solid_plaster_escapes_cleanly() {
+    use crate::kinds::PLASTER;
+
+    let floor_y = 284;
+    let build_street_and_building = |bodies: &mut Bodies, include_building: bool| {
+        let mut boxes = vec![
+            // Flat street + deep earth foundation around 641 Vallejo St (top surface at y = 284).
+            BoxRun { x0: 1000, x1: 1320, y0: floor_y - 40, y1: floor_y, z0: 4000, z1: 4320, kind: kind(crate::kinds::ASPHALT, OWN) },
+        ];
+        if include_building {
+            // Solid PLASTER building (mat 9): 12 m tall, facade at z = 4100 (street is z < 4100),
+            // extending 16 m deep (+z = 4100..4260) and 20 m wide (x = 1060..1260).
+            boxes.push(BoxRun {
+                x0: 1060,
+                x1: 1260,
+                y0: floor_y,
+                y1: floor_y + 120,
+                z0: 4100,
+                z1: 4260,
+                kind: kind(PLASTER, OWN),
+            });
+        }
+        bodies.ground.push(Edit::Boxes(boxes), false, None);
+    };
+
+    let chest_and_head_buried = |bodies: &mut Bodies, id: u32| -> (bool, bool, V) {
+        let p = spot(bodies, id);
+        let cx = p[0].floor() as i32;
+        let cz = p[2].floor() as i32;
+        let chest_y = p[1].floor() as i32;
+        let head_y = (p[1] + 5.0).floor() as i32;
+        let chest = bodies.ground.stops(cx, chest_y, cz);
+        let head = bodies.ground.stops(cx, head_y, cz);
+        (chest, head, p)
+    };
+
+    // Case 1: Figure spawned 6 m inside solid PLASTER building (exact 641 Vallejo St depth).
+    let mut bodies = Bodies::new();
+    build_street_and_building(&mut bodies, true);
+    let id = person(&mut bodies, [1160, floor_y + 3, 4160], 45.0);
+    // Step at low FPS (12 FPS + 250 ms stalls) while attempting to walk.
+    let stall_dts = [1.0 / 12.0, 0.25, 1.0 / 14.0, 0.18, 1.0 / 11.0, 0.30];
+    let mut buried_time = 0.0f32;
+    for step_idx in 0..24 {
+        let dt = stall_dts[step_idx % stall_dts.len()];
+        bodies.walk(id, 0.5, 1.0, 0.0, 0.0, false);
+        bodies.out.clear();
+        bodies.advance(dt);
+        let (chest, head, _) = chest_and_head_buried(&mut bodies, id);
+        if chest && head {
+            buried_time += bodies.last_dt;
+        } else {
+            buried_time = 0.0;
+        }
+        assert!(
+            buried_time < 0.6,
+            "Case 1 (embedded spawn): figure stayed buried in PLASTER for {buried_time:.2}s at {:?}",
+            spot(&bodies, id)
+        );
+    }
+    let (chest, head, p1) = chest_and_head_buried(&mut bodies, id);
+    assert!(!(chest && head), "Case 1: figure must end outside solid PLASTER, got {p1:?}");
+    assert!(p1[2] < 4100.0, "Case 1: 6 m from street facade should unstick horizontally onto the sidewalk, got {p1:?}");
+
+    // Case 2: Player stands on flat ground y=284, then solid PLASTER building materializes around them
+    // (late Bay tile load via world_regrow or retired walk-in interior) during 11-14 FPS stalls.
+    let mut bodies = Bodies::new();
+    build_street_and_building(&mut bodies, false);
+    let id = person(&mut bodies, [1160, floor_y + 4, 4160], 45.0);
+    for _ in 0..30 {
+        bodies.walk(id, 0.0, 0.0, 0.0, 0.0, false);
+        bodies.out.clear();
+        bodies.advance(1.0 / 30.0);
+    }
+    // Now materialize the solid PLASTER building right over the standing player.
+    let wall = Edit::Boxes(vec![BoxRun {
+        x0: 1060,
+        x1: 1260,
+        y0: floor_y,
+        y1: floor_y + 120,
+        z0: 4100,
+        z1: 4260,
+        kind: kind(PLASTER, OWN),
+    }]);
+    bodies.stir_edit(&wall);
+    bodies.ground.push(wall, false, None);
+    let mut buried_time = 0.0f32;
+    for step_idx in 0..24 {
+        let dt = stall_dts[step_idx % stall_dts.len()];
+        bodies.walk(id, 0.3, 1.0, 0.0, 0.0, false);
+        bodies.out.clear();
+        bodies.advance(dt);
+        let (chest, head, _) = chest_and_head_buried(&mut bodies, id);
+        if chest && head {
+            buried_time += bodies.last_dt;
+        } else {
+            buried_time = 0.0;
+        }
+        assert!(
+            buried_time < 0.6,
+            "Case 2 (materialized wall): figure stayed buried in PLASTER for {buried_time:.2}s at {:?}",
+            spot(&bodies, id)
+        );
+    }
+    let (chest, head, p2) = chest_and_head_buried(&mut bodies, id);
+    assert!(!(chest && head), "Case 2: figure must recover out of materialized PLASTER, got {p2:?}");
+
+    // Case 3: Deeply buried > 12 m from every exterior wall — must escape upward onto the roof.
+    let mut bodies = Bodies::new();
+    bodies.ground.push(
+        Edit::Boxes(vec![
+            BoxRun { x0: 1000, x1: 1400, y0: floor_y - 6, y1: floor_y, z0: 4000, z1: 4400, kind: kind(crate::kinds::ASPHALT, OWN) },
+            BoxRun { x0: 1020, x1: 1380, y0: floor_y, y1: floor_y + 110, z0: 4020, z1: 4380, kind: kind(PLASTER, OWN) },
+        ]),
+        false,
+        None,
+    );
+    let id = person(&mut bodies, [1200, floor_y + 3, 4200], 45.0);
+    for _ in 0..15 {
+        bodies.walk(id, 0.0, 0.0, 0.0, 0.0, false);
+        bodies.out.clear();
+        bodies.advance(1.0 / 12.0);
+    }
+    let (chest, head, p3) = chest_and_head_buried(&mut bodies, id);
+    assert!(!(chest && head) && p3[1] >= (floor_y + 110) as f32, "Case 3: deeply buried figure must escape onto the roof, got {p3:?}");
+
+    // Case 4: Running/jumping into an angled PLASTER facade (nx = -0.161, nz = -0.987 like 641 Vallejo St)
+    // at 11-14 FPS with 150-300 ms frame stalls must never embed the player.
+    let mut bodies = Bodies::new();
+    let mut runs = Vec::new();
+    for z in 4040..4180 {
+        runs.push(Run { x0: 1080, x1: 1240, y: floor_y - 1, z, kind: kind(crate::kinds::ASPHALT, OWN) });
+    }
+    // Angled facade matching 641 Vallejo St normal (-0.161, -0.987): z_wall(x) = 4100 - 0.163 * (x - 1160)
+    for y in floor_y..floor_y + 40 {
+        for x in 1080..1240 {
+            let z_wall = 4100 - ((x - 1160) as f32 * 0.163).round() as i32;
+            for z in z_wall..4170 {
+                runs.push(Run { x0: x, x1: x + 1, y, z, kind: kind(PLASTER, OWN) });
+            }
+        }
+    }
+    bodies.ground.push(Edit::Runs(runs), false, None);
+    let id = person(&mut bodies, [1160, floor_y + 4, 4080], 45.0);
+    for step_idx in 0..48 {
+        let dt = stall_dts[step_idx % stall_dts.len()];
+        // Walk & jump straight into the angled facade (+z, heading = pi/2)
+        bodies.walk(id, std::f32::consts::FRAC_PI_2, 1.0, 0.0, 0.0, step_idx % 8 == 0);
+        bodies.out.clear();
+        bodies.advance(dt);
+        let (chest, head, p4) = chest_and_head_buried(&mut bodies, id);
+        assert!(!(chest && head), "Case 4 (angled facade at low FPS): embedded at step {step_idx}: {p4:?}");
+    }
+}

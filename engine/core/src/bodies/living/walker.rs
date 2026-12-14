@@ -4,6 +4,120 @@ use super::flyer::{FlyerState, step_flight_lift, step_upright_attitude};
 use super::surface::{kick, qmul, ray, ray_hit, road_contact, surface_kind_at};
 use super::{DAMP, FRONTS, HOLD, Live, MAX_FEET, SAG, WADE};
 
+/// Seconds a living figure's torso and head may remain inside solid `stops` voxels before
+/// emergency unstick relocates it out of the solid (#1705). Long enough for `way_back`/`way_deep`
+/// to resolve shallow wall bumps naturally, and well under the flight recorder's 0.6 s `inside_solid` threshold.
+const FIGURE_BURIED_UNSTICK_S: f32 = 0.15;
+
+/// 16 unit-length horizontal escape directions (cardinals first, then 45° diagonals, then 22.5° octants).
+const ESCAPE_DIRS: [[f32; 2]; 16] = [
+    [0.0, -1.0], [0.0, 1.0], [1.0, 0.0], [-1.0, 0.0],
+    [0.70710677, -0.70710677], [-0.70710677, -0.70710677],
+    [0.70710677, 0.70710677], [-0.70710677, 0.70710677],
+    [0.38268343, -0.9238795], [-0.38268343, -0.9238795],
+    [0.9238795, -0.38268343], [-0.9238795, -0.38268343],
+    [0.9238795, 0.38268343], [-0.9238795, 0.38268343],
+    [0.38268343, 0.9238795], [-0.38268343, 0.9238795],
+];
+
+/// Returns true if the figure's chest and head center cells are both inside solid `stops` voxels
+/// (matching the flight recorder's `inside_solid` check).
+#[inline]
+pub(super) fn figure_core_buried(ground: &mut Ground, low: [i32; 3], size: [usize; 3]) -> bool {
+    let cx = low[0] + (size[0] / 2) as i32;
+    let cz = low[2] + (size[2] / 2) as i32;
+    let chest_y = low[1] + (size[1] / 2) as i32;
+    let head_y = low[1] + size[1].saturating_sub(2).max(1) as i32;
+    ground.stops(cx, chest_y, cz) && ground.stops(cx, head_y, cz)
+}
+
+/// Returns true when the figure's body box `[low..low+size)` has no solid `stops` cells.
+#[inline]
+pub(super) fn figure_box_clear(ground: &mut Ground, low: [i32; 3], size: [usize; 3]) -> bool {
+    let (sx, sy, sz) = (size[0] as i32, size[1] as i32, size[2] as i32);
+    let cx = low[0] + sx / 2;
+    let cz = low[2] + sz / 2;
+    // Fast center-column reject before scanning the full box.
+    if ground.stops(cx, low[1] + sy / 2, cz)
+        || ground.stops(cx, low[1] + (sy - 2).max(0), cz)
+        || ground.stops(cx, low[1] + 1.min(sy - 1), cz)
+    {
+        return false;
+    }
+    for y in low[1]..low[1] + sy {
+        for z in low[2]..low[2] + sz {
+            for x in low[0]..low[0] + sx {
+                if ground.stops(x, y, z) {
+                    return false;
+                }
+            }
+        }
+    }
+    true
+}
+
+/// Returns true when a clear figure box at `low` has solid non-water ground within leg reach beneath it.
+#[inline]
+fn figure_has_floor(ground: &mut Ground, low: [i32; 3], size: [usize; 3]) -> bool {
+    let cx = low[0] + (size[0] / 2) as i32;
+    let cz = low[2] + (size[2] / 2) as i32;
+    for dy in 1..=8 {
+        if ground.stops(cx, low[1] - dy, cz) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Finds the nearest clear world-cell `low` corner for an embedded figure (#1705):
+/// 1. Small local lift (stepping out of a kerb/floor lip),
+/// 2. Expanding horizontal rings up to 11.2 m (exits 6-10 m storefronts onto the adjacent sidewalk),
+/// 3. Straight upward search up to 26 m onto a roof (when buried deep inside a wide building),
+/// 4. Nearest clear air pocket fallback (when exiting fly mode in mid-air next to a wall).
+pub(super) fn find_clear_figure_low(ground: &mut Ground, low: [i32; 3], size: [usize; 3]) -> Option<[i32; 3]> {
+    for dy in [1, 2, 3, 4, 6, 8] {
+        let cand = [low[0], low[1] + dy, low[2]];
+        if figure_box_clear(ground, cand, size) && figure_has_floor(ground, cand, size) {
+            return Some(cand);
+        }
+    }
+    let mut air_fallback: Option<[i32; 3]> = None;
+    for radius in [3.0f32, 6.0, 10.0, 15.0, 22.0, 30.0, 40.0, 52.0, 65.0, 80.0, 96.0, 112.0] {
+        for &[dx_u, dz_u] in &ESCAPE_DIRS {
+            let dx = (dx_u * radius).round() as i32;
+            let dz = (dz_u * radius).round() as i32;
+            for dy in [0, 3, -3, 6, -6, 10, -10, 15, -15] {
+                let cand = [low[0].saturating_add(dx), low[1].saturating_add(dy), low[2].saturating_add(dz)];
+                if !figure_box_clear(ground, cand, size) {
+                    continue;
+                }
+                if figure_has_floor(ground, cand, size) {
+                    return Some(cand);
+                }
+                if air_fallback.is_none() {
+                    air_fallback = Some(cand);
+                }
+            }
+        }
+    }
+    // Deep inside a wide solid structure: climb straight up to the first open roof surface.
+    let cx = low[0] + (size[0] / 2) as i32;
+    let cz = low[2] + (size[2] / 2) as i32;
+    let mut was_solid = ground.stops(cx, low[1] + (size[1] / 2) as i32, cz);
+    for dy in 1..=260 {
+        let y = low[1] + dy;
+        let solid = ground.stops(cx, y, cz);
+        if was_solid && !solid {
+            let cand = [low[0], y + 2, low[2]];
+            if figure_box_clear(ground, cand, size) {
+                return Some(cand);
+            }
+        }
+        was_solid = solid;
+    }
+    air_fallback
+}
+
 /// State unique to grounded walkers and hoppers (people, creatures, frogs), plus optional flight capability.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct WalkerState {
@@ -13,6 +127,10 @@ pub struct WalkerState {
     pub(super) climbing: Option<f32>,
     /// Remaining seconds of knockback reel during which legs yield to a blow.
     pub(super) reel: f32,
+    /// Seconds the figure's chest and head have both been inside solid `stops` voxels (#1705).
+    pub(super) buried: f32,
+    /// Last known clear, grounded world-cell `low` corner for fast embedded recovery (#1705).
+    pub(super) last_safe: Option<[i32; 3]>,
     /// Optional flight/hover propulsion (e.g. a walking figure whose motor also has `lift > 0`).
     pub flight: Option<FlyerState>,
 }
@@ -62,6 +180,56 @@ fn step_walker_inner(
     };
 
     let legs = live.steer == 0.0 && live.upright > 0.0 && !live.feet.is_empty();
+    let is_figure = live.figure && !live.ghost;
+    let buried_now = if is_figure {
+        let chest_cell = o.cell(b.pos);
+        let head_off = (b.size[1] as f32 - b.com[1] - 2.0).max(1.0);
+        let head_cell = o.cell(add(b.pos, w([0.0, head_off, 0.0])));
+        ground.stops(chest_cell[0], chest_cell[1], chest_cell[2])
+            && ground.stops(head_cell[0], head_cell[1], head_cell[2])
+    } else {
+        false
+    };
+    if is_figure {
+        if buried_now {
+            wk.buried += h;
+            if wk.buried >= FIGURE_BURIED_UNSTICK_S {
+                let cur_low = o.cell(sub(b.pos, b.com));
+                let target = wk
+                    .last_safe
+                    .filter(|&safe| figure_box_clear(ground, safe, b.size))
+                    .or_else(|| find_clear_figure_low(ground, cur_low, b.size));
+                wk.buried = 0.0;
+                if let Some(clear_low) = target {
+                    b.pos = add(o.corner(clear_low), b.com);
+                    b.vel = [0.0; 3];
+                    b.spin = [0.0; 3];
+                    b.still = 0.0;
+                    if frame.is_none() {
+                        b.rot = [0.0, 0.0, 0.0, 1.0];
+                    }
+                    for foot in &mut live.feet {
+                        foot.pressed = 0.0;
+                    }
+                    wk.last_safe = Some(clear_low);
+                    return;
+                }
+            }
+        } else {
+            wk.buried = 0.0;
+            if frame.is_none() && live.on > 0 {
+                let cur_low = o.cell(sub(b.pos, b.com));
+                let moved_enough = wk.last_safe.is_none_or(|prev| {
+                    (cur_low[0] - prev[0]).abs() >= 2
+                        || (cur_low[1] - prev[1]).abs() >= 2
+                        || (cur_low[2] - prev[2]).abs() >= 2
+                });
+                if moved_enough && figure_box_clear(ground, cur_low, b.size) {
+                    wk.last_safe = Some(cur_low);
+                }
+            }
+        }
+    }
     let stride = {
         let (ahead, right) = (
             [live.heading.cos(), 0.0, live.heading.sin()],
@@ -125,6 +293,12 @@ fn step_walker_inner(
             foot.surf = 1.0;
             continue;
         };
+        // While a living figure is buried inside solid voxels, suppress foot spring/drive forces
+        // so it cannot walk horizontally deeper into solid walls before unstick runs (#1705).
+        if buried_now {
+            foot.pressed = 0.0;
+            continue;
+        }
         live.on += 1;
         let contact = if surface.is_some() {
             let v = b.speed_at(r);
