@@ -84,6 +84,8 @@ pub(super) struct Instance {
     pub(super) last_pruned_focus_xz: Option<[i32; 2]>,
     /// Living figure `(x, z)` when `prune_phone_ground_edits` last ran so walking out of a protected walk-in invalidates the cache (#1705).
     pub(super) last_pruned_figure_xz: Option<[i32; 2]>,
+    /// True if the previous phone prune pass exempted an occupied walk-in shell so small movement out of a room re-checks without waiting 64 m (#1705).
+    pub(super) had_protected_walk_in: bool,
     /// The local phone mover waits for the page to retire solver edits by serial.
     pub(super) page_retires_edits: bool,
 }
@@ -117,6 +119,7 @@ thread_local! {
         last_pruned_edit_gen: 0,
         last_pruned_focus_xz: None,
         last_pruned_figure_xz: None,
+        had_protected_walk_in: false,
         page_retires_edits: false,
     });
 }
@@ -200,7 +203,8 @@ pub(super) fn prune_phone_ground_edits(i: &mut Instance) {
         (None, None) => false,
     };
     let focus_moved = moved_far(i.last_focus_xz, i.last_pruned_focus_xz);
-    let figure_moved = moved_far(first_figure_xz, i.last_pruned_figure_xz);
+    let figure_moved = moved_far(first_figure_xz, i.last_pruned_figure_xz)
+        || (i.had_protected_walk_in && first_figure_xz != i.last_pruned_figure_xz);
     if b.ground.edit_gen == i.last_pruned_edit_gen && !focus_moved && !figure_moved {
         return;
     }
@@ -251,11 +255,12 @@ pub(super) fn prune_phone_ground_edits(i: &mut Instance) {
             continue;
         }
         let bytes = edit_payload_bytes(&b.ground.edits[at]);
-        if protected_bytes == 0 || protected_bytes.saturating_add(bytes) <= PHONE_PROTECTED_WALK_IN_BYTES_CAP {
+        if protected_bytes.saturating_add(bytes) <= PHONE_PROTECTED_WALK_IN_BYTES_CAP {
             protected_walk_in[at] = true;
             protected_bytes = protected_bytes.saturating_add(bytes);
         }
     }
+    i.had_protected_walk_in = protected_bytes > 0;
     let mut pruned = false;
     let mut back = Vec::new();
     for at in 0..len {

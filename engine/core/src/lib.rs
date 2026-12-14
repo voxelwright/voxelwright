@@ -2734,8 +2734,9 @@ mod tests {
             0,
             "walk-in shell head cell must remain carved air under phone hard-cap pruning"
         );
-        // Case C: repeated non-walk-in rubble Edit::Runs overlapping a living figure MUST still be hard-cap pruned
-        // so protected memory cannot grow unbounded (#1705).
+        // Case C: repeated non-walk-in rubble Edit::Runs overlapping a living figure (with focus ALSO inside the room
+        // so `far == false`, isolating PHONE_GROUND_EDITS_HARD_CAP) MUST still be hard-cap pruned (#1705).
+        world_set_focus(525, 665);
         for k in 0..24 {
             filler.clear();
             filler.push(1);
