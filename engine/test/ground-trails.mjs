@@ -500,6 +500,111 @@ struct FOut {
       }
     }
 
+    // ── 3b. Neighbouring stamps keep their own lifetimes (#1668) ──
+    // An old wet tire rut, then 12 s and a camera scroll later a new one laid edge to edge beside it (touching, not
+    // overlapping). At 25 s the old one is past TRAIL_WET_DRY_SEC: none of it may read wet, its rim beside the new rut
+    // included, while the new rut (13 s old) still does. The shader reads what the march reads (evalGroundTrail).
+    trails.clear()
+    const nbX = testX + 200, nbZ = testZ + 60
+    const rut = (x, wet, indent = 0) => trails.stamp({ x, z: nbZ, halfWidth: 1.3, halfLength: 3.0, dirX: 0, dirZ: 1, shape: 'tire', indent, wet, mud: 0 })
+    const tick = (eye = [nbX, 16, nbZ]) => { const enc = device.createCommandEncoder(); trails.update(enc, eye, 1 / 60); device.queue.submit([enc.finish()]) }
+    rut(nbX, 0.9)
+    tick()
+    trails.advanceClock(12)
+    tick([nbX + 30, 16, nbZ + 12]) // the camera scrolls 3 m: the toroidal window shifts
+    rut(nbX + 2.7, 0.9)
+    tick([nbX + 30, 16, nbZ + 12])
+    // The rim test: x in [nbX - 4, nbX + 4] around the shared edge at nbX + 1.35; old rut covers x <= nbX + 1.3.
+    const wetIn = (ev, keep, cx = nbX + 1.35) => {
+      let m = 0
+      for (let py = 8; py < 56; py++) for (let px = 0; px < 64; px++) if (keep(cx + (px + 0.5 - 32) * 0.125)) m = Math.max(m, ev.extra[(py * 64 + px) * 4 + 2])
+      return m
+    }
+    const nbEarly = await runEval(nbX + 1.35, nbZ, 7, 0, baseConc, 0.86, [0, -1, 0], 24)
+    const nbOldEarly = wetIn(nbEarly, (x) => x <= nbX + 1.2)
+    trails.advanceClock(13)
+    tick([nbX + 30, 16, nbZ + 12])
+    const nbLate = await runEval(nbX + 1.35, nbZ, 7, 0, baseConc, 0.86, [0, -1, 0], 24)
+    const nbOldLate = wetIn(nbLate, (x) => x <= nbX + 1.2)
+    const nbOldCore = wetIn(nbLate, (x) => x <= nbX + 0.6)
+    const nbNewLate = wetIn(nbLate, (x) => x >= nbX + 2.0)
+    // Overlapping neighbour: a new rut laid 20 s later over the old one's edge re-ages the texels they share (the
+    // retained approximation below), and the bilinear gather puts those beside the old rut's own wet texels. The
+    // old rut's next texel inward (centre ov - 0.3125, not written by the new rut) must fade on its own clock: at
+    // 22 s (wet fade 0.03, before the decay purge zeroes it at 24.5 s) pixels between it and the shared texel carry
+    // only their bilinear share of the shared one. With one max timestamp over the four, the old texel read as fresh
+    // as the new rut.
+    trails.clear()
+    const tpx = trails.cellsPerTexel
+    const ov = (Math.floor((nbX + 0.8) / tpx) + 0.5) * tpx // first texel centre inside the new rut, at old-rut x ~0.8
+    const ovX = ov - 0.8 // old rut centre; the new rut (centre ovX + 2.0) writes texels from ~ovX + 0.73
+    const ovRut = (x, wet) => trails.stamp({ x, z: nbZ, halfWidth: 1.3, halfLength: 3.0, dirX: 0, dirZ: 1, shape: 'tire', indent: 0, wet, mud: 0 })
+    ovRut(ovX, 0.9)
+    tick()
+    trails.advanceClock(20)
+    tick()
+    ovRut(ovX + 2.0, 0.9)
+    tick()
+    trails.advanceClock(2) // old: 22 s, nearly dry; new: 2 s
+    tick()
+    const ovEval = await runEval(ov, nbZ, 7, 0, baseConc, 0.86, [0, -1, 0], 24)
+    // Pixels whose gather spans the old texel (ov - tpx) and the shared one (ov), nearer the old: bilinear share of
+    // the shared texel below a half.
+    const ovBand = wetIn(ovEval, (x) => x > ov - tpx + 0.01 && x < ov - tpx * 0.5, ov)
+    const ovShared = wetIn(ovEval, (x) => x > ov + 0.05 && x < ov + 0.3, ov)
+    const ovCore = wetIn(ovEval, (x) => x < ov - tpx - 0.15, ov)
+    // Same-texel overlap (the retained approximation, measured): an old sand indent, a wet-only print over it 30 s
+    // later. The shared timestamp re-ages the old indent under the new print; report how long it outlives 75 s.
+    trails.clear()
+    rut(nbX, 0, 0.95)
+    tick()
+    trails.advanceClock(30)
+    rut(nbX, 0.9, 0)
+    tick()
+    let overlapIndentLast = 0
+    for (let t = 30; t <= 120; t += 5) {
+      const ev = await runEval(nbX, nbZ, 4, 0, [0.68, 0.58, 0.38], 0.88, [0, -1, 0], 24)
+      let minAo = 1
+      for (let i = 0; i < 64 * 64; i++) minAo = Math.min(minAo, ev.normAo[i * 4 + 3])
+      if (minAo < 0.99) overlapIndentLast = t
+      trails.advanceClock(5)
+      tick()
+    }
+    // Adjacent soft-ground indents (#1668): a fresh sand rut overlapping the edge of a 74 s old one (nearly expired,
+    // before the 75.5 s purge zeroes its raw height) must keep the same inward wall normal on its shared edge as a
+    // lone fresh rut. Sampling raw neighbour heights and multiplying by the fresh pixel's fade flattens the shared wall.
+    const sandBase = [0.68, 0.58, 0.38]
+    const wallPeakNx = (ev, cx) => {
+      let m = 0
+      for (let py = 12; py < 52; py++) {
+        for (let px = 0; px < 64; px++) {
+          const x = cx + (px + 0.5 - 32) * 0.125
+          if (x >= nbX + 0.7 && x <= nbX + 1.35) m = Math.max(m, ev.normAo[(py * 64 + px) * 4])
+        }
+      }
+      return m
+    }
+    trails.clear()
+    rut(nbX + 2.1, 0, 0.95)
+    tick()
+    trails.advanceClock(2)
+    tick()
+    const soloSandEval = await runEval(nbX + 1.0, nbZ, 4, 0, sandBase, 0.88, [0, -1, 0], 24)
+    const soloWallNx = wallPeakNx(soloSandEval, nbX + 1.0)
+
+    trails.clear()
+    rut(nbX, 0, 0.95)
+    tick()
+    trails.advanceClock(72)
+    tick()
+    rut(nbX + 2.1, 0, 0.95)
+    tick()
+    trails.advanceClock(2) // old: 74 s (raw r still ~0.95, indentF ~0.003); new: 2 s (indentF = 1.0)
+    tick()
+    const adjSandEval = await runEval(nbX + 1.0, nbZ, 4, 0, sandBase, 0.88, [0, -1, 0], 24)
+    const adjWallNx = wallPeakNx(adjSandEval, nbX + 1.0)
+    const neighbours = { nbOldEarly, ovBand, ovShared, ovCore, nbOldLate, nbOldCore, nbNewLate, overlapIndentLast, soloWallNx, adjWallNx }
+
     // ── 4. Mobile / Low half-resolution preset (1024 x 1024 = 6.25 cm/texel) ──
     const lowChanged = trails.setResolution(GROUND_TRAIL_LOW_DIM)
     const lowDim = trails.dim
@@ -584,6 +689,7 @@ struct FOut {
       blood: { freshBloodRedRatio, midBloodRedRatio, maxDecayedAlbErr, maxDecayedNormErr, overlapMaxRedRatio, overlapMaxWet },
       activePassMs,
       gpuFaults,
+      neighbours,
     }
   })
 
@@ -661,6 +767,19 @@ struct FOut {
     result.blood.overlapMaxWet > 0.45 && result.blood.overlapMaxRedRatio < 1.15,
     `new wet print over expired blood does not resurrect old blood stain (wet=${result.blood.overlapMaxWet.toFixed(2)}, max R/G=${result.blood.overlapMaxRedRatio.toFixed(2)})`,
   )
+  {
+    const n = result.neighbours
+    console.log('neighbour lifetimes (#1668):', JSON.stringify(n))
+    check(n.ovShared > 0.15 && n.ovCore <= 0.05 && n.ovBand < 0.5 * n.ovShared,
+      `an old rut overlapped by a newer one fades on its own clock up to the shared texels (old at 22 s: core ${n.ovCore.toFixed(3)}, band beside the shared texel ${n.ovBand.toFixed(3)} < half of shared ${n.ovShared.toFixed(3)})`)
+    check(n.nbOldEarly > 0.3 && n.nbOldLate <= 0.01 && n.nbNewLate > 0.3,
+      `an old rut dries on schedule beside a newer one laid edge to edge after a camera scroll (old at 12 s ${n.nbOldEarly.toFixed(2)}, old at 25 s ${n.nbOldLate.toFixed(3)} incl. rim, core ${n.nbOldCore.toFixed(3)}, new at 13 s ${n.nbNewLate.toFixed(2)})`)
+    // The shared-timestamp approximation under one texel: bounded by the newer stamp (30 s later), never longer.
+    check(n.overlapIndentLast >= 70 && n.overlapIndentLast <= 75 + 30 + 5,
+      `same-texel overlap: an old indent under a wet-only print 30 s newer last shows at ${n.overlapIndentLast} s (own lifetime 75 s, bound 75 + 30 s)`)
+    check(n.soloWallNx > 0.25 && Math.abs(n.adjWallNx - n.soloWallNx) < 0.06,
+      `fresh sand rut keeps its inward wall normal beside a 74 s old neighbour (solo +X=${n.soloWallNx.toFixed(3)}, beside old +X=${n.adjWallNx.toFixed(3)})`)
+  }
   check(
     result.activePassMs <= 0.25,
     `active ground-trail stamp + strip-clear GPU cost <= 0.25 ms/frame (measured ${result.activePassMs.toFixed(4)} ms/frame)`,
