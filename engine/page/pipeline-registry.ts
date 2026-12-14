@@ -147,12 +147,22 @@ interface DeviceRegistryState {
   warmupFrames: number
   warmupCoveredEffects: HiddenWarmupEffect[]
   warmupMs: number
+  asyncCompileLimit: number
+  asyncCompileInFlight: number
+  readonly asyncCompileWaiters: Array<() => void>
 }
 
 const MAX_LATE_EVENTS = 128
 const DEFAULT_IDLE_INTERVAL_MS = 200
 const DEFAULT_IDLE_MAX_FRAME_MS = 10
 const DEFAULT_IDLE_START_DELAY_MS = 15_000
+/**
+ * Bounds concurrent `device.create*PipelineAsync()` compiles per GPUDevice (#1660).
+ * Unbounded `Promise.all` across 200+ pipelines spikes Dawn/Mesa RADV compiler IR RAM by
+ * +2.28 GiB on cold shader caches (triggering OOM on 11 GiB UMA handhelds), whereas 2
+ * concurrent compiles cuts cold GPU peak by >1 GiB with zero boot-time regression.
+ */
+export const DEFAULT_MAX_CONCURRENT_ASYNC_COMPILES = 2
 
 const TIER_RANK: Readonly<Record<QualityTier, number>> = {
   min: 0,
@@ -208,20 +218,58 @@ function stateFor(device: GPUDevice): DeviceRegistryState {
       warmupFrames: 0,
       warmupCoveredEffects: [],
       warmupMs: 0,
+      asyncCompileLimit: DEFAULT_MAX_CONCURRENT_ASYNC_COMPILES,
+      asyncCompileInFlight: 0,
+      asyncCompileWaiters: [],
     }
     registryByDevice.set(device, st)
   }
   return st
 }
 
+function runBoundedAsyncCompile<T>(st: DeviceRegistryState, run: () => Promise<T>): Promise<T> {
+  const limit = st.asyncCompileLimit
+  if (!(limit > 0) || !Number.isFinite(limit)) {
+    return run()
+  }
+  const start = (): Promise<T> => {
+    st.asyncCompileInFlight++
+    let promise: Promise<T>
+    try {
+      promise = run()
+    } catch (err) {
+      releaseAsyncCompileSlot(st)
+      return Promise.reject(err)
+    }
+    return promise.finally(() => releaseAsyncCompileSlot(st))
+  }
+  if (st.asyncCompileInFlight < limit) {
+    return start()
+  }
+  return new Promise<T>((resolve, reject) => {
+    st.asyncCompileWaiters.push(() => {
+      start().then(resolve, reject)
+    })
+  })
+}
+
+function releaseAsyncCompileSlot(st: DeviceRegistryState): void {
+  st.asyncCompileInFlight = Math.max(0, st.asyncCompileInFlight - 1)
+  const next = st.asyncCompileWaiters.shift()
+  if (next) next()
+}
+
 /** Initializes or updates the pipeline registry state when a `GPUDevice` opens. */
 export function initPipelineRegistry(
   device: GPUDevice,
-  opts?: { readonly activeTier?: QualityTier; readonly mode?: string },
+  opts?: { readonly activeTier?: QualityTier; readonly mode?: string; readonly maxConcurrentCompiles?: number },
 ): void {
   const st = stateFor(device)
   if (opts?.activeTier) st.activeTier = opts.activeTier
   if (opts?.mode) st.mode = opts.mode
+  if (opts?.maxConcurrentCompiles !== undefined && Number.isFinite(opts.maxConcurrentCompiles) && opts.maxConcurrentCompiles >= 1) {
+    st.asyncCompileLimit = Math.floor(opts.maxConcurrentCompiles)
+  }
 }
 
 /** Updates the active `QualityTier` used to filter prewarm and idle compiles. */
@@ -362,7 +410,7 @@ export function createRenderPipelineAsync(
     descriptor.vertex?.constants,
     descriptor.fragment?.constants,
   )
-  return device.createRenderPipelineAsync(descriptor).then((pipeline) => {
+  return runBoundedAsyncCompile(st, () => device.createRenderPipelineAsync(descriptor)).then((pipeline) => {
     recordPipelineComplete(st, 'render', false, label, meta, overrideMask, startedAtMs, initiatedAfterDismiss)
     return pipeline
   })
@@ -383,7 +431,7 @@ export function createComputePipelineAsync(
   const startedAtMs = perfNow()
   const initiatedAfterDismiss = st.loaderDismissed
   const overrideMask = formatOverrideMask(meta.overrideMask, descriptor.compute?.constants)
-  return device.createComputePipelineAsync(descriptor).then((pipeline) => {
+  return runBoundedAsyncCompile(st, () => device.createComputePipelineAsync(descriptor)).then((pipeline) => {
     recordPipelineComplete(st, 'compute', false, label, meta, overrideMask, startedAtMs, initiatedAfterDismiss)
     return pipeline
   })

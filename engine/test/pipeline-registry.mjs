@@ -14,6 +14,7 @@ import {
   createComputePipelineAsync,
   createRenderPipeline,
   createRenderPipelineAsync,
+  DEFAULT_MAX_CONCURRENT_ASYNC_COMPILES,
   enqueueIdlePrewarm,
   FIRST5M_WARMUP_EFFECTS,
   formatOverrideMask,
@@ -364,4 +365,44 @@ test('startOverlappedPrewarm honors maxConcurrency cap and runHiddenWarmupFrames
     },
   })
   assert.deepEqual(warm.coveredEffects, ['boost', 'explosions'], 'hooks returning false are not reported as covered')
+})
+
+test('createRenderPipelineAsync and createComputePipelineAsync bound in-flight driver compiles and release slots on failure', async () => {
+  let inFlight = 0
+  let peakInFlight = 0
+  const dev = makeMockDevice({
+    async asyncGate(desc) {
+      inFlight++
+      if (inFlight > peakInFlight) peakInFlight = inFlight
+      await new Promise((r) => setTimeout(r, 10))
+      inFlight--
+      if (desc.label === 'boom') throw new Error('simulated shader error')
+    },
+  })
+
+  const settled = await Promise.allSettled([
+    createRenderPipelineAsync(dev, { label: 'r1' }, { warmPhase: 'boot' }),
+    createComputePipelineAsync(dev, { label: 'boom' }, { warmPhase: 'boot' }),
+    createRenderPipelineAsync(dev, { label: 'r2' }, { warmPhase: 'first5m' }),
+    createComputePipelineAsync(dev, { label: 'c1' }, { warmPhase: 'first5m' }),
+    createRenderPipelineAsync(dev, { label: 'r3' }, { warmPhase: 'first5m' }),
+    createComputePipelineAsync(dev, { label: 'c2' }, { warmPhase: 'first5m' }),
+  ])
+
+  assert.equal(peakInFlight, DEFAULT_MAX_CONCURRENT_ASYNC_COMPILES, 'default cap bounds simultaneous driver compiles')
+  assert.equal(settled.filter((r) => r.status === 'fulfilled').length, 5)
+  assert.equal(settled.filter((r) => r.status === 'rejected').length, 1)
+  assert.equal(getPipelineRegistrySnapshot(dev).totalCompiled, 5)
+
+  // Custom per-device cap via initPipelineRegistry.
+  inFlight = 0
+  peakInFlight = 0
+  initPipelineRegistry(dev, { maxConcurrentCompiles: 3 })
+  await Promise.all([
+    createRenderPipelineAsync(dev, { label: 'k1' }, { warmPhase: 'boot' }),
+    createRenderPipelineAsync(dev, { label: 'k2' }, { warmPhase: 'boot' }),
+    createComputePipelineAsync(dev, { label: 'k3' }, { warmPhase: 'boot' }),
+    createComputePipelineAsync(dev, { label: 'k4' }, { warmPhase: 'boot' }),
+  ])
+  assert.equal(peakInFlight, 3, 'initPipelineRegistry maxConcurrentCompiles overrides the per-device concurrency cap')
 })
