@@ -809,3 +809,24 @@ test('carry says so when the live list is in a schema it does not know (#1732 re
   const fetcher = async () => ({ status: 200, text: async () => '{"version":1,"builds":[]}' })
   assert.match(await fetchCarry('https://dev.example', dir, { current: 'n', now: Date.now(), fetcher }), /schema/)
 })
+
+// #1732 review: the manifest named the alphabetically first main-*.js while the page reads the script it loads, so a
+// realm holding two main bundles told every current page it was out of date. `main` must be the entry script.
+test('build.json names the realm page\'s entry script as main, not the first main-*.js (#1732)', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'world-assembly-main-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const put = (path, text) => {
+    mkdirSync(dirname(join(root, path)), { recursive: true })
+    writeFileSync(join(root, path), text)
+  }
+  for (const file of DEPLOY_FILES) cpSync(new URL(file, import.meta.url), join(root, file), { recursive: true })
+  put('site/index.html', '<html><body>Personal</body></html>')
+  put('site/blog/index.html', '<html><body>Blog</body></html>')
+  put('realm/sf/index.html', '<!doctype html><html><head><title>SF</title></head><body><script type="application/json" id="realm">{"name":"SF","commit":"eeeeeeeeeeee"}</script><script type="module" src="../assets/main-zz999999.js"></script></body></html>')
+  put('realm/assets/main-aa111111.js', 'console.log("an unused second main bundle")')
+  put('realm/assets/main-zz999999.js', 'console.log("entry")')
+  put('realm/sf/current.json', JSON.stringify({ release: 'p' }))
+  execFileSync(process.execPath, [join(root, 'assemble.mjs'), '--realm', join(root, 'realm'), '--site', join(root, 'site'), '--dev', '--world-only'], { stdio: 'pipe' })
+  const listed = JSON.parse(readFileSync(join(root, 'dist-world-dev', 'build.json'), 'utf8'))
+  assert.equal(listed.main, 'assets/main-zz999999.js')
+})

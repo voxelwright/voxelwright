@@ -81,7 +81,16 @@ const realmCommit = (() => {
 // and the asset set, so a redeploy of one commit with other chunks is another build (carry.mjs `buildId`).
 const ownFiles = Object.fromEntries([...worldFiles.keys()].filter((p) => p.startsWith('assets/')).sort().map((p) => [p, sha256(readFileSync(worldFiles.get(p)))]))
 const buildId = idOf(realmCommit, ownFiles)
-const ownMain = Object.keys(ownFiles).find((p) => /^assets\/main-[^/]+\.js$/.test(p)) ?? null
+// The page tells its build by the module script it actually loads (engine/page/build-skew.ts `ownBuild`), so name the
+// same file here: the realm page's entry script, never the first main-*.js that happens to sort first.
+const ownMain = (() => {
+  for (const m of realmPage.matchAll(/<script\b[^>]*\btype="module"[^>]*>/g)) {
+    const src = /\bsrc="([^"]+)"/.exec(m[0])?.[1]
+    const path = src ? new URL(src, 'https://page.invalid/sf/').pathname.replace(/^\/+/, '') : ''
+    if (/^assets\/main-[^/]+\.js$/.test(path) && Object.hasOwn(ownFiles, path)) return path
+  }
+  return null
+})()
 const now = Date.now()
 let carryDir = raw('carry') && resolve(raw('carry'))
 // assemble() clears its output first, so an earlier build cannot be carried from the folder about to be written.
