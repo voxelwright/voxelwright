@@ -125,7 +125,7 @@ check('1b. frame-scene.ts, frame-loop.ts, frame-overlays.ts, combat-spells.ts, a
   assert.match(loopSrc, /march\.roadWeather\([^,]+,\s*pacing\.tier !== 'phone' && activeTierNow !== 'min' && activeSpecNow\.roadSurface === 'full'\)/,
     'roadWeather detailed mode gated on pacing.tier !== phone and roadSurface === full')
 
-  const overlaysSrc = readPage('main/frame-overlays.ts')
+  const overlaysSrc = readPage('main/frame-post-fx.ts')
   assert.match(overlaysSrc, /if \(ambientAir && ambientAir\.ready && \(!lowTier \|\| query\.get\('ambient_air'\) === '1'\)/,
     'ambientAir drawing gated on !lowTier (phone / min)')
 

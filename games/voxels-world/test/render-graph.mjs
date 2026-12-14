@@ -538,7 +538,7 @@ console.log('4. adjacent render-pass auto-merging (runOverlayAux, post-overlay, 
 // ── 5. Podium mid-frame queue.submit() elimination (ring / dynamic offsets) ────────────────────────────────────
 console.log('5. podium mid-frame queue.submit() elimination (tubeLights slots + wheels dynamic offsets)')
 {
-  const overlaysCode = readFileSync(new URL('../places/sf/main/frame-overlays.ts', import.meta.url), 'utf8').replace(/\/\/.*/g, '')
+  const overlaysCode = ['frame-overlays', 'frame-post-fx', 'frame-froxel'].map((f) => readFileSync(new URL(`../places/sf/main/${f}.ts`, import.meta.url), 'utf8')).join('\n').replace(/\/\/.*/g, '')
   check(!/createCommandEncoder/.test(overlaysCode) && !/queue\.submit/.test(overlaysCode),
     'frame-overlays.ts has zero secondary command encoders and zero mid-frame queue.submit() calls')
 
