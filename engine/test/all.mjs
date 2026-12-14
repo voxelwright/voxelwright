@@ -359,6 +359,7 @@ let checks = [
   ['workshop', 'node', ['test/workshop.mjs'], true],
   ['telemetry', 'node', ['../games/voxels-world/test/telemetry.mjs'], true],
   ['feedback-queue', 'node', ['--test', 'test/feedback-queue.mjs'], false],
+  ['recorder-probes', 'node', ['--test', 'test/recorder-probes.mjs'], false, here, { noCore: true }],
   ['scan-filter', 'node', ['test/scan-filter.mjs'], false],
   ['stuck-clock', 'node', ['test/stuck-clock.mjs'], false],
   ['sleep-watch', 'node', ['test/sleep-watch.mjs'], false],
