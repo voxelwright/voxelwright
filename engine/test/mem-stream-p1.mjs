@@ -88,3 +88,36 @@ test('zero-cost 4x4 Bayer screen-door cross-fade (~0.25 s / ~20 m band) covers f
   assert.match(furnViewSrc, /in\.fade < 0\.999 && dither > in\.fade/, 'street-furniture-view.ts fades newly-heard props in over 0.25 s')
   assert.match(signsSrc, /const M = array<f32, 16>/, 'storefront-signs.ts uses 4x4 Bayer matrix')
 })
+
+test('WebKit boot-peak caps, compact phone L0 halo & ring priority, and lockstep tile-diagonal guard (#1659)', () => {
+  // Immediate 28 m L0 safety ring must beat L1/L2 skirts and lookahead pre-bakes, while stale (-1) still wins.
+  const rStale = columnAskRank({ far: 3, levelIndex: 0, inFrustum: true, inDriveCone: true, movingFast: true, farFrom: 5, stale: true, nearL0Ring: true })
+  const rRingFront = columnAskRank({ far: 3, levelIndex: 0, inFrustum: true, inDriveCone: true, movingFast: true, farFrom: 5, stale: false, nearL0Ring: true })
+  const rRingRear = columnAskRank({ far: 3, levelIndex: 0, inFrustum: false, inDriveCone: false, movingFast: true, farFrom: 5, stale: false, nearL0Ring: true })
+  const rSkirt = columnAskRank({ far: 1, levelIndex: 1, inFrustum: true, inDriveCone: true, movingFast: true, farFrom: 5, stale: false, skirt: true })
+  assert.equal(rStale, -1, 'stale column rank remains -1')
+  assert.ok(rRingFront >= 0 && rRingFront < rRingRear, `front nearL0Ring (${rRingFront}) outranks rear nearL0Ring (${rRingRear})`)
+  assert.ok(rRingRear < rSkirt, `nearL0Ring (${rRingRear}) outranks L1/L2 skirt (${rSkirt})`)
+
+  const baySrc = read('../page/bay.ts')
+  assert.match(baySrc, /const MAX_PHONE_INFLIGHT_TILES = 4/, 'bay.ts bounds concurrent phone raw tile fetches/cooks')
+  assert.match(baySrc, /serializePhoneHandoff/, 'bay.ts serializes non-isolated phone static-pack worker handoffs')
+  assert.match(baySrc, /scheduleMainPackRelease/, 'bay.ts detaches page static-pack copies after phone worker handoffs finish')
+
+  const worldSrc = read('../page/world.ts')
+  assert.match(worldSrc, /planCompactL0Halo/, 'world.ts pre-bakes 1-sector outer halo around compact 8x8 L0 phone box')
+  assert.match(worldSrc, /askBayTile/, 'world.ts routes non-urgent maker asks with Bay tile affinity')
+  assert.match(worldSrc, /urgentL0/, 'world.ts partitions urgent near-eye/frustum L0 answers ahead of coarse pendingTakes')
+
+  const furnViewSrc = read('../page/street-furniture-view.ts')
+  assert.ok(
+    !/if \(d > reach\)\s*\{\s*if \(!thing\.down && thing\.tile\) truncatedTiles\.add\(thing\.tile\)/.test(furnViewSrc),
+    'street-furniture-view.ts must not poison truncatedTiles on d > reach (tile diagonal exceeds phone reach)',
+  )
+  assert.match(furnViewSrc, /standing\[i\]\.d <= 1200/, 'street-furniture-view.ts only locks tiles on nearby buffer-cap truncation')
+
+  const webkitFootprintSrc = read('./webkit-footprint.mjs')
+  assert.match(webkitFootprintSrc, /bootPeakMB/, 'webkit-footprint.mjs reports bootPeakMB separately from steady play')
+  assert.match(webkitFootprintSrc, /drivePeakSampledMB/, 'webkit-footprint.mjs reports drivePeakSampledMB separately from boot')
+  assert.match(webkitFootprintSrc, /atBootMost/, 'webkit-footprint.mjs records per-phase worker/GPU/cache allocation breakdown')
+})

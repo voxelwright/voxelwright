@@ -81,10 +81,27 @@ const inPage = () => {
   for (const [k, v] of [['width', 440], ['height', 956], ['availWidth', 440], ['availHeight', 956]]) def(Screen.prototype, k, v)
   def(window, 'devicePixelRatio', 3)
   const BPP = { r8unorm: 1, r8uint: 1, rg8unorm: 2, r16float: 2, r16uint: 2, rg16float: 4, r32float: 4, r32uint: 4, rgba8unorm: 4, 'rgba8unorm-srgb': 4, bgra8unorm: 4, 'bgra8unorm-srgb': 4, rg11b10ufloat: 4, rgb10a2unorm: 4, rg32float: 8, rg32uint: 8, rgba16float: 8, rgba32float: 16, rgba32uint: 16, depth16unorm: 2, depth24plus: 4, 'depth24plus-stencil8': 4, depth32float: 4 }
-  const sizes = new WeakMap(), led = { bytes: 0, most: 0 }
-  const gone = new FinalizationRegistry((bytes) => { led.bytes -= bytes })
-  const keep = (obj, bytes) => { sizes.set(obj, bytes); led.bytes += bytes; led.most = Math.max(led.most, led.bytes); gone.register(obj, bytes, obj) }
-  const free = (obj) => { const bytes = sizes.get(obj); if (bytes === undefined) return; sizes.delete(obj); gone.unregister(obj); led.bytes -= bytes }
+  const sizes = new WeakMap(), labels = new WeakMap(), byLabel = new Map(), led = { bytes: 0, most: 0, byLabel }
+  const gone = new FinalizationRegistry(({ bytes, label }) => {
+    led.bytes -= bytes
+    const next = (byLabel.get(label) ?? 0) - bytes
+    if (next <= 0) byLabel.delete(label); else byLabel.set(label, next)
+  })
+  const keep = (obj, bytes, label) => {
+    const key = label || '(unlabeled)'
+    sizes.set(obj, bytes); labels.set(obj, key)
+    led.bytes += bytes; led.most = Math.max(led.most, led.bytes)
+    byLabel.set(key, (byLabel.get(key) ?? 0) + bytes)
+    gone.register(obj, { bytes, label: key }, obj)
+  }
+  const free = (obj) => {
+    const bytes = sizes.get(obj); if (bytes === undefined) return
+    const key = labels.get(obj) ?? '(unlabeled)'
+    sizes.delete(obj); labels.delete(obj); gone.unregister(obj)
+    led.bytes -= bytes
+    const next = (byLabel.get(key) ?? 0) - bytes
+    if (next <= 0) byLabel.delete(key); else byLabel.set(key, next)
+  }
   const texture = (d) => {
     const s = d.size, w = Array.isArray(s) ? s[0] : s.width, h = (Array.isArray(s) ? s[1] : s.height) ?? 1, deep = (Array.isArray(s) ? s[2] : s.depthOrArrayLayers) ?? 1
     const mips = Math.max(1, d.mipLevelCount ?? 1), fmt = String(d.format ?? 'rgba8unorm')
@@ -95,12 +112,17 @@ const inPage = () => {
   }
   if (globalThis.GPUDevice) {
     const P = GPUDevice.prototype, makeBuffer = P.createBuffer, makeTexture = P.createTexture, endBuffer = GPUBuffer.prototype.destroy, endTexture = GPUTexture.prototype.destroy
-    P.createBuffer = function (d) { const b = makeBuffer.call(this, d); keep(b, d.size); return b }
-    P.createTexture = function (d) { const t = makeTexture.call(this, d); keep(t, texture(d)); return t }
+    P.createBuffer = function (d) { const b = makeBuffer.call(this, d); keep(b, d.size, d?.label); return b }
+    P.createTexture = function (d) { const t = makeTexture.call(this, d); keep(t, texture(d), d?.label); return t }
     GPUBuffer.prototype.destroy = function () { free(this); return endBuffer.call(this) }
     GPUTexture.prototype.destroy = function () { free(this); return endTexture.call(this) }
   }
   globalThis.__led = led
+  const errs = (globalThis.__errs = [])
+  const origErr = console.error
+  console.error = function (...a) { try { errs.push(a.map((x) => x instanceof Error ? (x.stack || x.message) : String(x)).join(' ').slice(0, 300)) } catch {} return origErr.apply(this, a) }
+  addEventListener('error', (e) => errs.push(`error: ${e.message}`))
+  addEventListener('unhandledrejection', (e) => errs.push(`rej: ${e.reason?.stack || e.reason}`))
   // Frames drawn and rAF gaps (armed once the first drive starts so boot is not counted).
   const pace = (globalThis.__pace = { frames: 0, stallsOver100: 0, freezesOver250: 0, freezesOverMax: 0, worstGapMs: 0, armed: false, freezeMs: 500, lastAt: 0 })
   globalThis.__frames = 0
@@ -249,14 +271,27 @@ const startDrive = async ({ route, kmh }) => {
   return { car: d.car, road: road.key }
 }
 
-/** In the page: what the page's own counters say (GPU bytes, every WebAssembly memory) and how the play goes. */
+/** In the page: what the page's own counters say (GPU bytes, every WebAssembly memory, caches) and how the play goes. */
 const counters = async () => {
-  const e = globalThis.engine, m = await e.tiles.memory().catch(() => null), d = globalThis.__drive, p = globalThis.__pace
+  const e = globalThis.engine, m = e?.tiles?.memory ? await e.tiles.memory().catch(() => null) : null, d = globalThis.__drive, p = globalThis.__pace
+  const wh = e?.world?.workerHealth?.() ?? null
+  const ws = e?.world?.stats ?? null
+  const led = globalThis.__led
+  const gpuTop = led?.byLabel
+    ? [...led.byLabel.entries()].sort((a, b) => b[1] - a[1]).slice(0, 12).map(([label, bytes]) => [label, Math.round((bytes / (1 << 20)) * 10) / 10])
+    : null
   return {
-    gpu: globalThis.__led?.bytes ?? 0, gpuMost: globalThis.__led?.most ?? 0,
-    wasm: m ? m.page + m.workers.reduce((a, b) => a + b, 0) : null, wasmPage: m?.page ?? null, tiles: m?.tiles ?? null,
+    gpu: led?.bytes ?? 0, gpuMost: led?.most ?? 0, gpuTop,
+    wasm: m ? m.page + m.workers.reduce((a, b) => a + b, 0) : null, wasmPage: m?.page ?? null, wasmWorkers: m?.workers ?? null,
+    makerWasm: wh?.wasmBytes ?? null,
+    tiles: m?.tiles ?? null,
+    worldPoolUsed: ws ? ws.poolUsed * 4 : null,
+    worldEditBytes: e?.world?.editBytes ?? null,
+    worldWanted: ws?.wanted ?? null,
+    worldReady: ws?.ready ?? null,
+    lateSoFar: ws?.lateSectorInFrustum ?? null,
     canvas: [...document.querySelectorAll('canvas')].reduce((n, c) => n + c.width * c.height * 4, 0),
-    frames: globalThis.__frames ?? null, scale: e.scale, visible: document.visibilityState,
+    frames: globalThis.__frames ?? null, scale: e?.scale ?? null, visible: document.visibilityState,
     pace: p ? { frames: p.frames, stallsOver100: p.stallsOver100, freezesOver250: p.freezesOver250, freezesOverMax: p.freezesOverMax, worstGapMs: Math.round(p.worstGapMs * 10) / 10 } : null,
     drive: d ? { leg: d.leg, place: d.place, metres: Math.round(d.metres), kmh: Math.round(d.kmh), resets: d.resets, roads: d.roads, at: d.at, error: d.error } : null,
     failed: document.documentElement.dataset.failed === '1',
@@ -284,8 +319,8 @@ const sampler = (async () => {
 const say = (r) => r && console.log(`  ${String(r.t).padStart(6)} s ${r.phase.padEnd(10)} WebContent ${mb(r.footprint).padStart(5)} MB (most ${mb(r.max)})  gpu process ${r.gpuProcess == null ? '-' : mb(r.gpuProcess)}  | counted: gpu ${mb(r.gpu ?? 0)} + wasm ${r.wasm == null ? '-' : mb(r.wasm)} = ${mb((r.gpu ?? 0) + (r.wasm ?? 0))}, unseen ${mb(r.footprint - (r.gpu ?? 0) - (r.wasm ?? 0))}${r.drive ? `  | ${(r.drive.metres / 1000).toFixed(2)} km, ${r.drive.kmh} km/h to ${r.drive.place}, ${r.drive.resets} set back` : ''}`)
 
 if (!await page.until(() => document.documentElement?.dataset?.failed === '1' || (globalThis.engine?.seen?.near > 0 && ((globalThis.engine?.seen?.whole > 0 && globalThis.engine.explore) || globalThis.engine.alive?.riding || globalThis.engine.me?.feet)), 300_000)) { console.error('the realm did not come up in WebKit'); end(1) }
-const device = await page.evaluate(() => ({ failed: document.documentElement.dataset.failed === '1', tier: globalThis.engine?.tiles?.device, size: [innerWidth, innerHeight], dpr: devicePixelRatio, hasExplore: Boolean(globalThis.engine?.explore), body: document.body.innerText.slice(0, 200) }))
-if (device.failed) { console.error(`the realm failed as it started in WebKit (no WebGPU adapter?): ${device.body}`); end(1) }
+const device = await page.evaluate(() => ({ failed: document.documentElement.dataset.failed === '1', tier: globalThis.engine?.tiles?.device, size: [innerWidth, innerHeight], dpr: devicePixelRatio, hasExplore: Boolean(globalThis.engine?.explore), body: document.body.innerText.slice(0, 200), errs: (globalThis.__errs ?? []).slice(-8) }))
+if (device.failed) { console.error(`the realm failed as it started in WebKit: ${device.body}\n  errs: ${JSON.stringify(device.errs)}`); end(1); await sleep(500) }
 if (device.tier !== 'phone') { console.error(`the page took itself for a ${device.tier}, not a phone`); end(1) }
 console.log(`the page: ${JSON.stringify(device)}`)
 phase = 'first view'; await sleep(3000); say(rows.at(-1))
@@ -367,13 +402,19 @@ const finalPace = await page.evaluate(() => {
   const p = globalThis.__pace
   const e = globalThis.engine
   const recSum = e?.recorder?.summary?.() ?? null
-  const diag = e?.recorder?.snapshotSync?.()?.diagnostics?.workers ?? null
+  const snap = e?.recorder?.snapshotSync?.() ?? null
+  const diag = snap?.diagnostics?.workers ?? null
   const invisibleHit = diag?.invisibleHit ?? recSum?.invisibleHit ?? 0
   const lateSectorInFrustum = e?.world?.stats?.lateSectorInFrustum ?? diag?.lateSectorInFrustum ?? recSum?.lateSectorInFrustum ?? 0
+  const events = Array.isArray(snap?.events) ? snap.events : []
+  const lateEvents = events.filter((ev) => ev?.kind === 'late_sector_in_frustum').slice(-10)
+  const invisibleEvents = events.filter((ev) => ev?.kind === 'invisible_hit').slice(-10)
   return {
     ...(p ? { frames: p.frames, stallsOver100: p.stallsOver100, freezesOver250: p.freezesOver250, freezesOverMax: p.freezesOverMax, worstGapMs: Math.round(p.worstGapMs * 10) / 10 } : {}),
     invisibleHit,
     lateSectorInFrustum,
+    lateEvents,
+    invisibleEvents,
   }
 }).catch(() => null)
 await page.shot(join(out, 'end.png')).catch(() => {})
@@ -381,14 +422,50 @@ sampling = false; await sampler
 
 // ── What it came to ────────────────────────────────────────────────────────────────────────────────────────────────
 const peak = rows.reduce((a, b) => (b.max > (a?.max ?? 0) ? b : a), null), most = rows.reduce((a, b) => (b.footprint > (a?.footprint ?? 0) ? b : a), null)
+const bootRows = rows.filter((r) => r.phase === 'boot' || r.phase === 'first view' || r.phase === 'in')
+const driveRows = rows.filter((r) => r.phase === 'drive')
+const steadyRows = rows.filter((r) => r.phase === 'drive' || r.phase === 'polygon' || r.phase === 'rockets' || r.phase === 'settled')
+const bootMaxRow = bootRows.reduce((a, b) => (b.max > (a?.max ?? 0) ? b : a), null)
+const bootSampledRow = bootRows.reduce((a, b) => (b.footprint > (a?.footprint ?? 0) ? b : a), null)
+const driveSampledRow = driveRows.reduce((a, b) => (b.footprint > (a?.footprint ?? 0) ? b : a), null)
+const steadySampledRow = steadyRows.reduce((a, b) => (b.footprint > (a?.footprint ?? 0) ? b : a), null)
+const postBootHighWater = steadyRows.reduce((m, r) => Math.max(m, r.max ?? 0), 0)
+const breakdownOf = (r) => r ? {
+  t: r.t,
+  phase: r.phase,
+  footprintMB: +mb(r.footprint ?? 0),
+  maxMB: +mb(r.max ?? 0),
+  gpuProcessMB: r.gpuProcess == null ? null : +mb(r.gpuProcess),
+  gpuMB: +mb(r.gpu ?? 0),
+  gpuMostMB: +mb(r.gpuMost ?? 0),
+  wasmMB: r.wasm == null ? null : +mb(r.wasm),
+  wasmPageMB: r.wasmPage == null ? null : +mb(r.wasmPage),
+  wasmWorkersMB: Array.isArray(r.wasmWorkers) ? r.wasmWorkers.map((b) => Math.round((b / MB) * 10) / 10) : null,
+  makerWasmMB: Array.isArray(r.makerWasm) ? r.makerWasm.map((b) => Math.round((b / MB) * 10) / 10) : null,
+  tilesMB: r.tiles == null ? null : Math.round((r.tiles / MB) * 10) / 10,
+  worldPoolUsedMB: r.worldPoolUsed == null ? null : Math.round((r.worldPoolUsed / MB) * 10) / 10,
+  worldEditKB: r.worldEditBytes == null ? null : Math.round(r.worldEditBytes / 1024),
+  unseenMB: r.wasm == null ? null : +mb(r.footprint - (r.gpu ?? 0) - r.wasm),
+  gpuTopMB: r.gpuTop ?? null,
+} : null
 const first = rows.find((r) => r.phase === 'drive'), last = rows.at(-1)
 const unseen = rows.filter((r) => r.wasm != null).map((r) => r.footprint - r.gpu - r.wasm)
 const crossed = rows.find((r) => r.footprint > LIMIT_MB * MB)
 const summary = {
   host: 'WKWebView (macOS system WebKit)', device, minutes, drove, gone: page.gone,
   peakMB: +mb(peak?.max ?? 0), mostSampledMB: +mb(most?.footprint ?? 0), mostAt: { t: most?.t, phase: most?.phase, km: most?.drive ? most.drive.metres / 1000 : null },
+  bootPeakMB: +mb(bootMaxRow?.max ?? 0),
+  bootMostSampledMB: +mb(bootSampledRow?.footprint ?? 0),
+  drivePeakSampledMB: +mb(driveSampledRow?.footprint ?? 0),
+  steadyPeakSampledMB: +mb(steadySampledRow?.footprint ?? 0),
+  postBootNewHighWater: postBootHighWater > (bootMaxRow?.max ?? 0),
   startDriveMB: +mb(first?.footprint ?? 0), settledMB: +mb(last?.footprint ?? 0),
   countedAtMost: { gpuMB: +mb(Math.max(...rows.map((r) => r.gpu ?? 0))), wasmMB: +mb(Math.max(...rows.map((r) => r.wasm ?? 0))) },
+  breakdown: {
+    atBootMost: breakdownOf(bootSampledRow),
+    atDriveMost: breakdownOf(driveSampledRow),
+    atSettled: breakdownOf(last),
+  },
   unseenMB: unseen.length ? { least: +mb(Math.min(...unseen)), most: +mb(Math.max(...unseen)), atMost: +mb(most.footprint - most.gpu - (most.wasm ?? 0)) } : null,
   crossed2048: crossed ? { t: crossed.t, km: crossed.drive ? crossed.drive.metres / 1000 : null } : null,
   gpuProcessMostMB: +mb(Math.max(...rows.map((r) => r.gpuProcess ?? 0))),
@@ -400,6 +477,8 @@ const summary = {
   paceFrames: finalPace?.frames ?? null,
   invisibleHit: finalPace?.invisibleHit ?? null,
   lateSectorInFrustum: finalPace?.lateSectorInFrustum ?? null,
+  ...(finalPace?.lateEvents?.length ? { lateEvents: finalPace.lateEvents } : {}),
+  ...(finalPace?.invisibleEvents?.length ? { invisibleEvents: finalPace.invisibleEvents } : {}),
   polygon: polygonBeat,
 }
 // The footprint against the distance driven: the most at each half kilometre.

@@ -161,6 +161,9 @@ const applyInit = (p: Promise<Core>): Promise<Core> => p.then((core) => {
   if (podiumOn) core.world_podium?.(1)
   // The page draws the street's lamps, signs and poles (#1450): their cells are the solver's, not this picture's.
   if (furnitureAsked && !furnitureAsCells) core.bay_furniture_drawn?.(0)
+  if (workerTier === 2) {
+    try { core.bay_trim_lean?.() } catch { /* ignore */ }
+  }
   baseWasmBytes = core.memory.buffer.byteLength
   return core
 })

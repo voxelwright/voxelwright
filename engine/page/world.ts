@@ -26,7 +26,7 @@ import type {
   StressCreakRecord,
   ThrusterPartSpec,
 } from './contraptions.ts'
-import { BAY, bootCoreModule, bootCoreURL, workerBuild, DEVICE, end, FURNITURE_ON, lookaheadOf, ON as BAY_ON, recordBreadcrumb, share, silent, TIER, TIER_CODE } from './bay.ts'
+import { BAY, bootCoreModule, bootCoreURL, workerBuild, DEVICE, end, FURNITURE_ON, levels as bayLevels, lookaheadOf, ON as BAY_ON, recordBreadcrumb, share, silent, TIER, TIER_CODE } from './bay.ts'
 import { rehireDelay } from './worker-recovery.ts'
 
 export const SIDE = 64
@@ -71,6 +71,8 @@ export interface ColumnAskRankInput {
   readonly stale: boolean
   /** True when inside the next 200 m (2000 cells) forward driving cone at L0..L2 (#1613). */
   readonly forwardNear200m?: boolean
+  /** True for L0 columns within the 28 m 360-deg immediate safety ring around the eye (#1659). */
+  readonly nearL0Ring?: boolean
   readonly corridor?: number
   readonly skirt?: boolean
   readonly interior?: boolean
@@ -80,18 +82,23 @@ export interface ColumnAskRankInput {
  * Priority rank for a sector column ask (lower ranks are popped and sent first).
  * When moving fast, columns inside the forward frustum/driving cone invert level bias so finer
  * L0/L1/L2 levels finish ahead of rear/side coarse columns rather than lagging behind the bumper.
+ * Inside the immediate 28 m L0 ring (`nearL0Ring`), L0 columns always outrank L1/L2 skirts and
+ * lookahead pre-bakes so sudden corners or 360-deg turns never expose un-uploaded visible L0 sectors (#1659).
  * Inside the next 200 m forward cone (`forwardNear200m`), L0 road + buildings + furniture poles are
  * prioritized atomically ahead of peripheral and far columns (#1613).
  */
 export function columnAskRank(input: ColumnAskRankInput): number {
   if (input.stale) return -1
+  if (input.nearL0Ring) {
+    return input.inFrustum ? 0.05 * Math.max(0, input.far) : 1.2 + 0.1 * Math.max(0, input.far)
+  }
   if (input.corridor) return 0.35 * input.far + 8 * (1 - input.corridor)
   if (input.skirt) return 3 + input.far * 0.5
   const inForward = input.movingFast && input.inFrustum && input.inDriveCone
   const levelBias = inForward ? input.levelIndex * 0.15 : -input.levelIndex * 0.05
   // Keep all non-stale ranks >= 0 so `stale` (-1) always wins, while prioritizing L0/L1/L2 inside the next 200 m forward cone (#1613).
   const near200Penalty = input.forwardNear200m
-    ? (input.levelIndex === 0 ? 0 : input.levelIndex === 1 ? 1.5 : 2.5)
+    ? (input.levelIndex === 0 ? 0 : input.levelIndex === 1 ? 3.0 : 4.5)
     : 6.0
   const conePenalty = input.movingFast && !input.inDriveCone ? 6 : 0
   return (input.interior ? 15 : 0) + Math.max(0, input.far + levelBias) + near200Penalty + conePenalty + (input.inFrustum ? 0 : 25) + (input.levelIndex >= input.farFrom ? 100 : 0)
@@ -629,7 +636,7 @@ function seamRange(edits: readonly Edit[], start: number, x0: number, x1: number
 }
 
 /** A maker of sectors as the world keeps it: how many asks it has in hand, which, when each was sent, its last reported WASM bytes, whether it is draining to recycle, and how to let it go. */
-interface Maker { worker: Worker; busy: number; asked: Set<number>; askedAt: Map<number, number>; askedInfo: Map<number, { level: number; sx: number; sz: number }>; pillarIds: Set<number>; wasmBytes: number; baseWasmBytes: number; consecutiveHardRecycles: number; retiring: boolean; lastTrimAt: number; softDeferStartAt: number; lose: (failure?: MakerFailure, wait?: number) => void }
+interface Maker { worker: Worker; busy: number; asked: Set<number>; askedAt: Map<number, number>; askedInfo: Map<number, { level: number; sx: number; sz: number }>; pillarIds: Set<number>; wasmBytes: number; baseWasmBytes: number; consecutiveHardRecycles: number; retiring: boolean; lastTrimAt: number; softDeferStartAt: number; lastTiles: [string, string, string]; lose: (failure?: MakerFailure, wait?: number) => void }
 
 // Even a small hit can be structural. Keep the whole support volume
 // until the mover classifies it. The wide pass snaps to 64-cell sectors
@@ -714,6 +721,7 @@ export class World {
   private readonly aheadJobs = new Map<number, number>()
   private readonly staged = new Map<number, Answer>()
   private stagedBytes = 0
+  private stagedClaimedThisPlan = 0
   stagedHits = 0
   private nextId = 1
   // Column IDs increase for the lifetime of this World, including across reloads.
@@ -832,7 +840,7 @@ export class World {
   setStreamHint(hint: StreamHint | null) {
     // The predictor reuses one object, so keep the previous signature separately.
     if (this.hintSignature !== hint?.signature) this.plan = true
-    if (!hint && this.streamHint) this.clearStaged()
+    if (!hint && this.streamHint && (this.levels[0]?.grid[0] ?? 16) > 8) this.clearStaged()
     this.hintSignature = hint?.signature
     this.streamHint = hint
   }
@@ -866,10 +874,10 @@ export class World {
     this.maxEditsBytes = options.maxEditsBytes ?? (DEVICE === 'phone' ? 3 << 20 : Infinity)
     this.maxReachBytes = options.maxReachBytes ?? (DEVICE === 'phone' ? 4 << 20 : 64 << 20)
     this.maxWorkerWasmBytes = options.maxWorkerWasmBytes ?? (DEVICE === 'phone' ? 24 << 20 : Infinity)
-    this.workerGrowthHeadroomBytes = DEVICE === 'phone' ? 20 << 20 : 32 << 20
+    this.workerGrowthHeadroomBytes = DEVICE === 'phone' ? 24 << 20 : 32 << 20
     this.recycleCooldownMs = options.recycleCooldownMs ?? (DEVICE === 'phone' ? 10_000 : 20_000)
     this.uploadBudgetBytes = DEVICE === 'phone' ? SECTOR_UPLOAD_BUDGET_PHONE_BYTES : SECTOR_UPLOAD_BUDGET_DESKTOP_BYTES
-    this.maxBreadcrumbCache = DEVICE === 'phone' ? 48 : 128
+    this.maxBreadcrumbCache = DEVICE === 'phone' ? 96 : 128
     const { grid, levels, poolWords } = options
     if (grid.some((g) => g < 4 || (g & (g - 1)))) throw new Error('a box is 4, 8, 16 or 32 sectors a side')
     this.levels = Array.from({ length: levels }, (_, i) => new Level(i, grid))
@@ -898,7 +906,7 @@ export class World {
     const worker = share(new Worker(new URL(`./worker.ts${BAY}${tierQuery}${furnitureQuery}`, import.meta.url), { type: 'module' }), false, {
       rejected: this.rejectedCore, url: this.core, module: this.coreModule,
     })
-    const slot: Maker = { worker, busy: 0, asked: new Set<number>(), askedAt: new Map<number, number>(), askedInfo: new Map(), pillarIds: new Set<number>(), wasmBytes: 0, baseWasmBytes: 0, consecutiveHardRecycles, retiring: false, lastTrimAt: -Infinity, softDeferStartAt: NaN, lose: () => {} }
+    const slot: Maker = { worker, busy: 0, asked: new Set<number>(), askedAt: new Map<number, number>(), askedInfo: new Map(), pillarIds: new Set<number>(), wasmBytes: 0, baseWasmBytes: 0, consecutiveHardRecycles, retiring: false, lastTrimAt: -Infinity, softDeferStartAt: NaN, lastTiles: ['', '', ''], lose: () => {} }
     if (this.core && !this.coreModule) worker.postMessage({ core: this.core })
     if (this.podium) worker.postMessage({ podium: true })
     if (this.furnitureAsCells) worker.postMessage({ furnitureAsCells: true })
@@ -972,7 +980,8 @@ export class World {
       slot.askedInfo.delete(msg.id)
       const ahead = this.aheadJobs.get(msg.id)
       this.aheadJobs.delete(msg.id)
-      if (ahead !== undefined && !staleCore && this.streamHint && !msg.lacking && !msg.refused) {
+      const allowAhead = this.streamHint || (msg.level === 0 && (this.levels[0]?.grid[0] ?? 16) <= 8)
+      if (ahead !== undefined && !staleCore && allowAhead && !msg.lacking && !msg.refused) {
         this.stageAhead(ahead, msg)
       } else if (staleCore || ahead !== undefined) {
         releaseBuffer(msg.words?.buffer)
@@ -2211,7 +2220,8 @@ export class World {
   private parkBreadcrumb(level: Level, slot: number, sx: number, sy: number, sz: number, now: number): boolean {
     if (level.index > 1 || this.maxBreadcrumbCache <= 0) return false
     if (level.state[slot] !== READY || level.at[slot] < 0 || level.previousCore?.[slot]) return false
-    if (!this.isBreadcrumbColumn(level.index, sx, sz, now) && !(this.raceLine && !level.index && this.protectedColumn(0, sx, sz))) return false
+    const keepCompactL0 = level.index === 0 && level.grid[0] <= 8 && this.pool.used < this.pool.capacity * 0.75
+    if (!keepCompactL0 && !this.isBreadcrumbColumn(level.index, sx, sz, now) && !(this.raceLine && !level.index && this.protectedColumn(0, sx, sz))) return false
     if (this.pool.used > this.pool.capacity * 0.85) return false
     const key = breadcrumbSectorKey(level.index, sx, sy, sz)
     const prev = this.breadcrumbCache.get(key)
@@ -2326,6 +2336,28 @@ export class World {
   /** Whether turn-burst bandwidth reallocation is currently active (#1617). */
   get isTurnBurstActive(): boolean { return this.turnBurstActive }
 
+  /** True for an L0 column within the immediate 28 m 360-deg safety ring around the eye (#1659). */
+  private isNearL0Ring(levelIndex: number, sx: number, sz: number): boolean {
+    if (levelIndex !== 0 || !this.lastEye) return false
+    const cx = (sx + 0.5) * SIDE, cz = (sz + 0.5) * SIDE
+    const dx = cx - this.lastEye[0], dz = cz - this.lastEye[2]
+    return dx * dx + dz * dz <= 280 * 280
+  }
+
+  /** Maps a column ask to its primary Bay tile `[bayLevel, tileKey]` for maker tile-affinity routing (#1659). */
+  private askBayTile(level: number, sx: number, sz: number): readonly [number, string] {
+    const lod = Math.max(0, level - (this.options.fine ?? 0))
+    const cell = 1 << lod
+    const bayLevel = cell <= 8 ? 0 : cell <= 16 ? 1 : 2
+    const lvls = bayLevels()
+    const tileSize = lvls[bayLevel]?.size ?? (bayLevel === 0 ? 2500 : bayLevel === 1 ? 10000 : 40000)
+    const size = SIDE << level
+    const f = this.fineScale
+    const cx = ((sx + 0.5) * size) / f
+    const cz = ((sz + 0.5) * size) / f
+    return [bayLevel, `${Math.floor(cx / tileSize)}_${Math.floor(cz / tileSize)}`]
+  }
+
   /** Drops stale queued asks that swung behind the camera during a sharp turn burst (#1617). */
   private cancelRearQueuedAsks(): number {
     if (!this.hasFrustum || !this.asks.length) return 0
@@ -2333,7 +2365,7 @@ export class World {
     for (let i = 0; i < this.asks.length; i++) {
       const ask = this.asks[i]
       const level = this.levels[ask.level]
-      if (this.protectedColumn(ask.level, ask.sx, ask.sz) || this.columnInFrustum(level, ask.sx, ask.sz)) {
+      if (this.isNearL0Ring(ask.level, ask.sx, ask.sz) || this.protectedColumn(ask.level, ask.sx, ask.sz) || this.columnInFrustum(level, ask.sx, ask.sz)) {
         this.asks[keep++] = ask
       } else {
         cancelled++
@@ -2382,14 +2414,23 @@ export class World {
       // centred on the nearest edge covers at least 96 m on either side.
       // A smaller box cannot cover that skirt. Preserve its velocity bias
       // instead of sacrificing another one or two sectors of forward reach.
-      if (this.streamHint && level.index <= 1 && g[0] >= 16 && g[2] >= 16) {
-        const limit = level.index || this.streamHint.braking ? 0 : 1
-        this.biasOffScratch[0] = Math.round(ex / size) - Math.floor(ex / size) + Math.sign(this.biasOffScratch[0]) * limit
-        this.biasOffScratch[1] = Math.round(ez / size) - Math.floor(ez / size) + Math.sign(this.biasOffScratch[1]) * limit
+      let ox: number, oz: number
+      if (level.index === 0 && g[0] <= 8 && g[2] <= 8) {
+        // Compact phone 8×8 L0 box (51.2 m): center symmetrically on the nearest sector boundary with zero
+        // forward bias so all four edges stay 22.4-28.8 m from the eye (outside the 20 m audit radius) and
+        // braking, cornering, or dismounting never drops columns inside 20 m (#1659).
+        ox = Math.round(ex / size) - (g[0] >> 1)
+        oz = Math.round(ez / size) - (g[2] >> 1)
+      } else {
+        if (this.streamHint && level.index <= 1 && g[0] >= 16 && g[2] >= 16) {
+          const limit = level.index || this.streamHint.braking ? 0 : 1
+          this.biasOffScratch[0] = Math.round(ex / size) - Math.floor(ex / size) + Math.sign(this.biasOffScratch[0]) * limit
+          this.biasOffScratch[1] = Math.round(ez / size) - Math.floor(ez / size) + Math.sign(this.biasOffScratch[1]) * limit
+        }
+        ox = Math.floor(ex / size) - (g[0] >> 1) + this.biasOffScratch[0]
+        oz = Math.floor(ez / size) - (g[2] >> 1) + this.biasOffScratch[1]
       }
-      const ox = Math.floor(ex / size) - (g[0] >> 1) + this.biasOffScratch[0]
       const oy = Math.floor(ey / size) - (g[1] >> 1)
-      const oz = Math.floor(ez / size) - (g[2] >> 1) + this.biasOffScratch[1]
       if (ox === o[0] && oy === o[1] && oz === o[2]) continue
       const shiftRec = this.shiftPool[level.index]
       shiftRec.oldOrigin[0] = o[0]; shiftRec.oldOrigin[1] = o[1]; shiftRec.oldOrigin[2] = o[2]
@@ -2487,10 +2528,11 @@ export class World {
     const hadPending = this.pendingTakeHead < this.pendingTakes.length
     if (hadPending) this.drainPendingTakes()
     const t1 = timed ? performance.now() : 0
+    this.stagedClaimedThisPlan = 0
     if (this.plan) this.replan(eye)
-    // A wrap can claim several prebuilt rows at once. Charge them to the same
-    // upload/time budget as ordinary maker replies, once per frame.
-    if (!hadPending && this.pendingTakeCount) this.drainPendingTakes()
+    // A wrap can claim prebuilt staged rows; drain them immediately even if an earlier coarse answer
+    // drained above so freshly shifted L0 columns become READY on the exact shift frame (#1659).
+    if ((!hadPending || this.stagedClaimedThisPlan > 0) && this.pendingTakeCount) this.drainPendingTakes()
     if (this.asks.length) this.wake()
     const t2 = timed ? performance.now() : 0
     this.send()
@@ -2953,8 +2995,9 @@ export class World {
     msg.furniture = undefined
     this.staged.set(key, msg)
     this.stagedBytes += msg.words.buffer.byteLength + msg.sizes.buffer.byteLength
-    const limit = (DEVICE === 'phone' ? 6 : 32) * 1024 * 1024
-    while (this.stagedBytes > limit || this.staged.size > 384) {
+    const limit = (DEVICE === 'phone' ? 2 : 32) * 1024 * 1024
+    const maxCount = DEVICE === 'phone' ? 48 : 384
+    while (this.stagedBytes > limit || this.staged.size > maxCount) {
       const first = this.staged.keys().next().value!
       const old = this.unstage(first)!
       releaseBuffer(old.words.buffer)
@@ -2988,6 +3031,26 @@ export class World {
     }
   }
 
+  /** Pre-bakes the 1-sector outer perimeter around a compact 8×8 L0 box into `staged` so box shifts hit 0 ms cache (#1659). */
+  private planCompactL0Halo(level: Level, eye: readonly [number, number, number], lx: number, lz: number) {
+    const o = level.origin, g = level.grid, size = SIDE
+    const busy = new Set(this.aheadJobs.values())
+    for (let sz = o[2] - 1; sz <= o[2] + g[2]; sz++) {
+      for (let sx = o[0] - 1; sx <= o[0] + g[0]; sx++) {
+        if (sx >= o[0] && sx < o[0] + g[0] && sz >= o[2] && sz < o[2] + g[2]) continue
+        const key = columnKey(0, sx, sz)
+        if (busy.has(key) || this.staged.has(key) || this.holdOff.has(key)) continue
+        const cx = (sx + 0.5) * size, cz = (sz + 0.5) * size
+        const dist = Math.hypot(cx - eye[0], cz - eye[2])
+        if (dist > 360) continue
+        const inF = !this.hasFrustum || this.columnInFrustum(level, sx, sz)
+        if (!inF && dist > 300) continue
+        const far = askAway(cx, cz, eye[0], eye[2], lx, lz, size)
+        this.asks.push({ level: 0, sx, sz, y0: o[1], y1: o[1] + g[1] - 1, rank: 5.5 + far + (inF ? 0 : 2), ahead: true })
+      }
+    }
+  }
+
   /** Lists what to ask for, nearest first within each box, the changed before the new. */
   private replan(eye: readonly [number, number, number]) {
     this.plan = false
@@ -3011,8 +3074,10 @@ export class World {
       const [sx0, sx1, sz0, sz1] = this.frustumOnly ? this.frustumHalfBox(level) : [o[0], o[0] + g[0], o[2], o[2] + g[2]]
       for (let sz = sz0; sz < sz1; sz++) for (let sx = sx0; sx < sx1; sx++) {
         const inF = !this.hasFrustum || this.columnInFrustum(level, sx, sz)
-        // Turn-burst bandwidth reallocation (#1617): pause rear-hemisphere baking while |yawRate| spikes.
-        if (this.turnBurstActive && this.hasFrustum && !inF && !this.protectedColumn(level.index, sx, sz)) continue
+        const nearL0Ring = level.index === 0 && this.isNearL0Ring(0, sx, sz)
+        // Turn-burst bandwidth reallocation (#1617): pause rear-hemisphere baking while |yawRate| spikes,
+        // while always keeping the 28 m immediate L0 safety ring active so turns never expose un-uploaded L0 sectors (#1659).
+        if (this.turnBurstActive && this.hasFrustum && !inF && !nearL0Ring && !this.protectedColumn(level.index, sx, sz)) continue
         if (this.holdOff.size) {
           const due = this.holdOff.get(columnKey(level.index, sx, sz))
           if (due !== undefined && due > now) continue
@@ -3039,6 +3104,7 @@ export class World {
               level.state[slot] = FLYING
             }
             this.stagedHits++
+            this.stagedClaimedThisPlan++
             if (this.takeBudgetMs > 0) this.pendingTakes.push(msg)
             else this.applyAnswer(msg, 0)
             changed = true
@@ -3055,7 +3121,7 @@ export class World {
         const corridor = hint && !level.index ? corridorWeight(hint, cx / 10, cz / 10, 16) : 0
         const skirt = !!hint && level.index >= 1 && level.index <= 2 && dist <= 1250 + size * 0.71
         const interior = !!hint && !level.index && !corridor && !forwardNear200m && dist > 280
-        const rank = columnAskRank({ corridor, skirt, interior, far, levelIndex: level.index, inFrustum: inF, inDriveCone, movingFast, farFrom: this.farFrom, stale, forwardNear200m })
+        const rank = columnAskRank({ corridor, skirt, interior, far, levelIndex: level.index, inFrustum: inF, inDriveCone, movingFast, farFrom: this.farFrom, stale, forwardNear200m, nearL0Ring })
         this.asks.push({ level: level.index, sx, sz, y0, y1, rank })
         for (let sy = y0; sy <= y1; sy++) {
           const slot = level.slot(sx, sy, sz)
@@ -3064,6 +3130,7 @@ export class World {
       }
       if (changed) level.statsDirty = true
       if (this.streamHint && level.index < 2 && !this.frustumOnly) this.planAhead(level, this.streamHint)
+      if (!this.podium && !this.frustumOnly && !this.restsWhenWhole && !this.unseen && level.index === 0 && g[0] <= 8 && g[2] <= 8) this.planCompactL0Halo(level, eye, lx, lz)
     }
     this.asks.sort((a, b) => b.rank - a.rank)
   }
@@ -3077,7 +3144,31 @@ export class World {
     if (this.takeBudgetMs > 0 && this.pendingTakeCount >= World.MAX_PENDING_TAKES) return 0
     let dispatched = 0
     while (w.busy < 2 && dispatched < maxPerCall && this.asks.length) {
-        const ask = this.asks.pop()!
+        let pickIdx = this.asks.length - 1
+        const topAsk = this.asks[pickIdx]
+        // Tile-affinity routing for non-urgent asks (#1659): under phone's lean `keep = [2, 1, 1]` tile cap,
+        // picking a near-equal-priority column on the tile `w` already holds avoids `bay_drop`/`bay_load`
+        // and multi-MB `MessagePort` structured-clone thrashing across makers.
+        if (BAY_ON && topAsk.rank >= 2.0 && pickIdx > 0) {
+          const [topBayLvl, topTile] = this.askBayTile(topAsk.level, topAsk.sx, topAsk.sz)
+          const heldTile = w.lastTiles[topBayLvl]
+          if (heldTile && heldTile !== topTile) {
+            const minScan = Math.max(0, pickIdx - 16)
+            const maxRank = topAsk.rank + 2.5
+            for (let j = pickIdx - 1; j >= minScan; j--) {
+              const cand = this.asks[j]
+              if (cand.rank > maxRank) break
+              if (cand.level !== topAsk.level) continue
+              const [, candTile] = this.askBayTile(cand.level, cand.sx, cand.sz)
+              if (candTile === heldTile) { pickIdx = j; break }
+            }
+          }
+        }
+        const ask = pickIdx === this.asks.length - 1 ? this.asks.pop()! : this.asks.splice(pickIdx, 1)[0]
+        if (BAY_ON) {
+          const [bLvl, bTile] = this.askBayTile(ask.level, ask.sx, ask.sz)
+          w.lastTiles[bLvl] = bTile
+        }
         const level = this.levels[ask.level]
         let any = !!ask.ahead
         if (!ask.ahead) for (let sy = ask.y0; sy <= ask.y1; sy++) {
@@ -3091,7 +3182,9 @@ export class World {
         level.statsDirty = true
         const timed = streamOn(), r0 = timed ? performance.now() : 0
         const reach = this.getReach(ask.level, ask.sx, ask.sz)
-        if (ask.ahead && (reach.length || !this.streamHint || this.inBoxXZ(level, ask.sx, ask.sz))) continue
+        const allowHalo = ask.level === 0 && level.grid[0] <= 8 && level.grid[2] <= 8
+        const insideBox = ask.sx >= level.origin[0] && ask.sx < level.origin[0] + level.grid[0] && ask.sz >= level.origin[2] && ask.sz < level.origin[2] + level.grid[2]
+        if (ask.ahead && (reach.length || (!this.streamHint && !allowHalo) || (allowHalo ? insideBox : this.inBoxXZ(level, ask.sx, ask.sz)))) continue
         if (timed) this.sentReachMs += performance.now() - r0
         const size = SIDE << ask.level, f = this.fineScale
         // (the far model knows the world's cells; the sector's are the finest, #397)
@@ -3472,20 +3565,36 @@ export class World {
     if (this.pendingTakeHead >= len) return 0
     const unlimited = budgetMs <= 0 || !Number.isFinite(budgetMs)
     const byteCap = unlimited || !(this.uploadBudgetBytes > 0) ? Infinity : this.uploadBudgetBytes
-    // During turn-burst (#1617), partition queued answers so newly swung forward-frustum answers
-    // consume 100% of this frame's GPU upload byte budget ahead of stale rear-hemisphere answers.
-    if (this.turnBurstActive && this.hasFrustum && len - this.pendingTakeHead > 1) {
+    // Always partition urgent near-eye / in-frustum L0 answers to the front of `pendingTakes` so finished
+    // visible near sectors never wait behind coarse L1..L7 replies in FIFO (#1659). During turn-burst (#1617),
+    // also partition all remaining in-frustum answers ahead of rear-hemisphere answers.
+    if (len - this.pendingTakeHead > 1) {
       let write = this.pendingTakeHead
       for (let i = this.pendingTakeHead; i < len; i++) {
         const msg = this.pendingTakes[i]
         const lvl = this.levels[msg.level]
-        if (lvl && this.columnInFrustum(lvl, msg.sx, msg.sz)) {
+        const urgentL0 = msg.level === 0 && lvl && (this.isNearL0Ring(0, msg.sx, msg.sz) || this.columnInFrustum(lvl, msg.sx, msg.sz))
+        if (urgentL0) {
           if (i !== write) {
             const tmp = this.pendingTakes[write]
             this.pendingTakes[write] = msg
             this.pendingTakes[i] = tmp
           }
           write++
+        }
+      }
+      if (this.turnBurstActive && this.hasFrustum && write < len - 1) {
+        for (let i = write; i < len; i++) {
+          const msg = this.pendingTakes[i]
+          const lvl = this.levels[msg.level]
+          if (lvl && this.columnInFrustum(lvl, msg.sx, msg.sz)) {
+            if (i !== write) {
+              const tmp = this.pendingTakes[write]
+              this.pendingTakes[write] = msg
+              this.pendingTakes[i] = tmp
+            }
+            write++
+          }
         }
       }
     }
