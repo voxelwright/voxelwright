@@ -71,6 +71,7 @@ const HARNESS = `<!doctype html>
   <div data-panel="summon"><button class="vx-button" type="button">Car</button></div>
   <div data-panel="living"></div>
   <div data-panel="drive-hud"></div>
+  <div data-panel="stunts" data-state="active" data-slot="event" data-tone="stunt" data-hud-clear><div class="st-row"><span class="st-label">Drift chain</span><span class="st-score">12,450</span><span class="st-mult" data-tier="3">x3</span></div><div class="st-chain">Near miss + Air + Drift</div><div class="st-bar"><i></i></div></div>
 </div>
 <div id="ask"><div id="ask-row"><span class="ask-voxel"></span></div></div>
 <div id="entry-title"><div class="et-main">Welcome back</div><div class="et-sub">Washington Square</div></div>
@@ -151,17 +152,20 @@ const HARNESS = `<!doctype html>
 const SCREENS = [
   { name: '390 x 844 upright', width: 390, height: 844, safe: { top: 47, right: 0, bottom: 34, left: 0 }, portrait: true },
   { name: '844 x 390 on its side', width: 844, height: 390, safe: { top: 0, right: 47, bottom: 21, left: 47 }, portrait: false },
+  // The phones the field recorder saw collide (#1734): 826 x 378 is a notched phone on its side, 932 x 430 the largest.
+  { name: '826 x 378 on its side', width: 826, height: 378, safe: { top: 0, right: 47, bottom: 21, left: 47 }, portrait: false },
+  { name: '932 x 430 on its side', width: 932, height: 430, safe: { top: 0, right: 59, bottom: 21, left: 59 }, portrait: false },
 ]
 const ARMED = { weaponName: 'Rifle', active: true, spreadRad: 0.002, moveSpeed: 0, accurateThreshold: 15.5, accurate: true, recoilPitchDeg: 0, recoilYawDeg: 0, mag: 28, magSize: 30, reserve: 90, reloading: false, hasScope: false, zoomStage: 0, zoomFactor: 1, ads: false, fovDeg: 70 }
 
 const ARC = '#realm .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey, .drive)'
 const TOP = '#realm .fold, [data-panel="phone-trigger"] .ph-trig, [data-panel="radio-trigger"] .rt-trig'
 const PODS = '#realm .held, #minimap, .police-hud .ph-health, .police-hud .ph-wanted, [data-panel="ammo-vitals"], #where'
-const DRIVE = '#garage-goal, [data-panel="living"] .vx-button, #realm .fold, [data-panel="phone-trigger"] .ph-trig, [data-panel="radio-trigger"] .rt-trig, #minimap, .police-hud .ph-health, .police-hud .ph-wanted, [data-panel="drive-hud"] :is(.dh-dial, .dh-drift, .dh-cam, .dh-note), #where'
+const DRIVE = '#garage-goal, [data-panel="stunts"], [data-panel="living"] .vx-button, #realm .fold, [data-panel="phone-trigger"] .ph-trig, [data-panel="radio-trigger"] .rt-trig, #minimap, .police-hud .ph-health, .police-hud .ph-wanted, [data-panel="drive-hud"] :is(.dh-dial, .dh-drift, .dh-cam, .dh-note), #where'
 
 /** What is shown of `selector`: name, box, whether it is a key (a lens is expected) and what its lens looks like. */
 const look = (page, selector) => page.evaluate((selector) => {
-  const name = (el) => el.dataset.act ? `[${el.dataset.act}]` : el.id ? `#${el.id}` : el.matches('.held') ? '.held' : `.${[...el.classList].filter((c) => !c.startsWith('vx-'))[0] ?? el.tagName}`
+  const name = (el) => el.dataset.act ? `[${el.dataset.act}]` : el.id ? `#${el.id}` : el.matches('.held') ? '.held' : el.matches('[data-panel="stunts"]') ? '#stunts' : `.${[...el.classList].filter((c) => !c.startsWith('vx-'))[0] ?? el.tagName}`
   return [...document.querySelectorAll(selector)]
     .filter((el) => !el.closest('[hidden]') && el.checkVisibility({ visibilityProperty: true, opacityProperty: true }) && el.getBoundingClientRect().width > 1)
     .map((el) => {
@@ -425,7 +429,8 @@ try {
     // On its side the goal keeps to the rail's row, between the dial and Horn: any taller, it hangs into the band where
     // notices and phone messages start. Also on the narrowest notched phone, 812 x 375.
     if (!screen.portrait) {
-      for (const [width, height] of [[screen.width, screen.height], [812, 375]]) {
+      // (The 812 x 375 squeeze keeps this screen's safe area, so only the phones narrower than 932 are squeezed to it.)
+      for (const [width, height] of [[screen.width, screen.height], ...(screen.width < 900 ? [[812, 375]] : [])]) {
         await page.setViewportSize({ width, height })
         await page.evaluate(() => window.__tick())
         const all = await look(page, DRIVE)

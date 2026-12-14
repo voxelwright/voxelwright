@@ -532,9 +532,13 @@
     /* (A message from the phone has the column's top while it is up.) */
     html:has([data-panel="phone-toast"].show) [data-panel="stunts"] { visibility: hidden; }
   }
-  /* On its side, at the very top, right of the speed. */
+  /* On its side the top row is the driving rail (Horn to Settings, one row of six, right-aligned, reaching to the middle
+     of a 826 px screen), so the score stands under it at the right edge (#1734): a score at the very top met Horn and
+     Radio on every phone from 812 to 932 px wide. With a mission up the rail drops a row, and the score drops with it. */
   @media (pointer: coarse) and (orientation: landscape) {
-    [data-panel="stunts"] { top: calc(env(safe-area-inset-top, 0px) + 8px); left: calc(50% + 46px); padding: 4px 10px 6px; }
+    [data-panel="stunts"] { top: calc(env(safe-area-inset-top, 0px) + 66px); left: auto; right: var(--m-right, max(14px, env(safe-area-inset-right, 0px))); transform: none; align-items: flex-end; padding: 4px 10px 6px; }
+    [data-panel="stunts"].pop { transform: scale(1.06); transform-origin: right center; }
+    html:has(:is([data-panel="bay-run"],[data-panel="north-beach"],[data-panel="free-roam"]):not([hidden])) [data-panel="stunts"] { top: calc(env(safe-area-inset-top, 0px) + 118px); }
     [data-panel="stunts"] .st-chain { display: none; }
     html:has([data-panel="phone-toast"].show) [data-panel="stunts"] { visibility: hidden; }
   }
