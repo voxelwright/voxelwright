@@ -1,13 +1,10 @@
 // First-five-minutes warmup (#1610): the batched prewarm that starts with the boot downloads, its idle queue, and
 // the hidden offscreen frames run before the loader goes.
-import { behind } from './behind-loader.ts'
 import { CATENARY_WIRES_ON, FURNITURE_ON, ON as BAY_ON } from '../../../../../engine/page/bay.ts'
-import { furniture, furnitureView } from '../../../../../engine/page/street-furniture.ts'
-import { glow, postFx } from '../../../../../engine/page/glow.ts'
-import { loading } from '../../../../../engine/page/loading.ts'
+import { furnitureView } from '../../../../../engine/page/street-furniture.ts'
+import { postFx } from '../../../../../engine/page/glow.ts'
 import { MIRRORS, SHADOWS } from '../../../../../engine/page/march.ts'
 import { qualitySpecFor } from '../../../../../engine/page/perf-mode.ts'
-import { save } from '../../../../../engine/page/save.ts'
 import {
   enqueueIdlePrewarm,
   runHiddenWarmupFrames,

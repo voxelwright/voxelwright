@@ -1,8 +1,6 @@
 // People struck by a shot, a blast or a passing car: they go limp as ragdolls (at most `LIMP_MOST`, the longest
 // knocked out making room), take the damage of where they were struck, and the police hear of it.
-import { behind } from './behind-loader.ts'
-import { actions } from '../../../../../engine/page/actions.ts'
-import { type Person } from '../../../../../engine/page/people.ts'
+import type { Person } from '../../../../../engine/page/people.ts'
 import { isPoliceSeed } from '../../../src/police.ts'
 import type {
   BoneRayHit,
@@ -13,7 +11,14 @@ import type {
 import { M } from '../../../../../engine/page/main/types.ts'
 
 import type { RagdollMoverCallbacks } from '../../../../../engine/page/ragdoll-live.ts'
-import { LIMP_LONGEST, LIMP_MOST, unitV, type CombatSpellsDeps, type LimpEntry, type V3 } from './combat-spells.ts'
+import type { CombatSpellsDeps, LimpEntry } from './combat-spells.ts'
+import { unitV, type V3 } from './combat-vec.ts'
+
+/** The most people down at once. */
+export const LIMP_MOST = 12
+/** How long a non-KO ragdoll may lie before it is retired if unable to get up (s, sim clock), and how far away a KO'd ragdoll must be before retiring (cells). */
+export const LIMP_LONGEST = 25
+export const KO_RETIRE_DIST = 600
 
 export interface FolkKnockbackContext {
   readonly deps: CombatSpellsDeps

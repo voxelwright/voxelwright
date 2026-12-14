@@ -3,7 +3,6 @@
 // blast/strike helpers, and local player body/arrival (`me`, `settle`, `seated`)
 // extracted from `engine/page/main.ts`.
 import { playerImpactSpeed } from '../../../../../engine/page/damage-events.ts'
-import { actions } from '../../../../../engine/page/actions.ts'
 import { getActiveSimClock } from '../../../../../engine/runtime/sim-clock.ts'
 import { BAY, FURNITURE_ON, ON as BAY_ON, STREAM, TIER, TIER_CODE, levels, share, silent } from '../../../../../engine/page/bay.ts'
 import type { Cleave } from '../../../../../engine/page/cleave.ts'

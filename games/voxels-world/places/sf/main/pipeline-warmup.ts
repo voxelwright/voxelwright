@@ -1,16 +1,14 @@
 // Paced shader warmup after Frame 1 (#903, #1594, #1611): the manifest of secondary pipeline slices, the loop that
 // runs it behind the loader and in the background, and the status the loader and telemetry read.
 import type { Gpu } from '../../../../../engine/probe/gpu.ts'
-import { behind } from './behind-loader.ts'
 import { CATENARY_WIRES_ON, FURNITURE_ON, ON as BAY_ON } from '../../../../../engine/page/bay.ts'
-import { furniture, furnitureView } from '../../../../../engine/page/street-furniture.ts'
+import { furnitureView } from '../../../../../engine/page/street-furniture.ts'
 import type { Far } from '../../../../../engine/page/far.ts'
-import { glow, type GlowPass } from '../../../../../engine/page/glow.ts'
+import type { GlowPass } from '../../../../../engine/page/glow.ts'
 import { loading } from '../../../../../engine/page/loading.ts'
 import { LOCAL } from '../../../../../engine/page/local.ts'
 import type { Marcher } from '../../../../../engine/page/march.ts'
 import { qualitySpecFor } from '../../../../../engine/page/perf-mode.ts'
-import { save } from '../../../../../engine/page/save.ts'
 import type { ShaderWarmupProvider } from './boot-gate.ts'
 import {
   getPipelineRegistrySnapshot,

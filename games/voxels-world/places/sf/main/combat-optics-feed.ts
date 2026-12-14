@@ -1,8 +1,6 @@
 // The third-person combat optics' input (#1566): what glow.ts is told of this frame (bullet wakes, thermal emitters,
 // the projected reticle, directional hit pulses, ADS bokeh) and the settings behind it. Every buffer is made once, and a
 // frame with nothing to show returns null before any entity is scanned.
-import { behind } from './behind-loader.ts'
-import { actions } from '../../../../../engine/page/actions.ts'
 import type { Offscreen } from '../../../../../engine/probe/gpu.ts'
 import type { CombatTools } from '../../../../../engine/page/combat-api.ts'
 import {

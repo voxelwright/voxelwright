@@ -1,10 +1,6 @@
 // The deferred sound of a place (#708, #1271): audio preferences, the lazy AudioContext and what it hears of the
 // world, the engine-sound setting and the radio tuners. No sound code is downloaded until `startSound()`.
-import { behind } from './behind-loader.ts'
 import { ON as BAY_ON, place } from '../../../../../engine/page/bay.ts'
-import { furniture } from '../../../../../engine/page/street-furniture.ts'
-import { glow } from '../../../../../engine/page/glow.ts'
-import { loading } from '../../../../../engine/page/loading.ts'
 import { readPlaceAtmosphereExt } from '../../../../../engine/runtime/place-loader.ts'
 import type { Marcher } from '../../../../../engine/page/march.ts'
 import { createQuickRadioTuner, type QuickRadioTuner } from '../../../../../engine/page/radio-tuner.ts'

@@ -7,7 +7,7 @@ import type { AutoSettlerSample } from '../../../../../engine/page/auto-detect.t
 import type { RoadProfiles } from '../../../../../engine/page/marks.ts'
 import { createSurveyScheduler } from '../../../../../engine/page/survey-scheduler.ts'
 import { TurnBurstController } from '../../../../../engine/page/stream-traversal.ts'
-import { ON as BAY_ON, FURNITURE_ON, holds, marks as roadMarks, trackEye, warm } from '../../../../../engine/page/bay.ts'
+import { ON as BAY_ON, FURNITURE_ON, holds, marks as roadMarks, trackEye } from '../../../../../engine/page/bay.ts'
 import { names as streetsNear } from '../bay.ts'
 import { releaseBuffer } from '../../../../../engine/page/wasm.ts'
 import type { DrivingFrame } from '../../../../../engine/page/feature-registry.ts'

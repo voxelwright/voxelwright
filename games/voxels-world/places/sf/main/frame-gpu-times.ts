@@ -1,9 +1,7 @@
 // The GPU's own times for a frame: the frame clock's readback, the cost of every pass where each is stamped
 // (gpu-frame-cost.ts), and the smoothed milliseconds the page, the governor and the telemetry read.
 import { createFrameCost, createGpuPassBreakdown, passesInOrder, type FrameCost, type GpuPassBreakdown } from '../../../../../engine/page/gpu-frame-cost.ts'
-import { loading } from '../../../../../engine/page/loading.ts'
 import { paceClockWords } from '../../../../../engine/page/pace-probe.ts'
-import { furniture } from '../../../../../engine/page/street-furniture.ts'
 import type { SunRoomStats } from './local-ui.ts'
 
 import type { FrameLoopDeps, FrameTimestampClock } from './frame-loop-contract.ts'

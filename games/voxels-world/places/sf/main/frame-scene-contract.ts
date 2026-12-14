@@ -17,7 +17,6 @@ import type { BrickSurfacePass } from '../../../../../engine/page/brick-surface.
 import type { World } from '../../../../../engine/page/world.ts'
 import type { HeroRenderer } from '../../../../../engine/page/hero-mesh.ts'
 import type { HeroPosed } from '../../../../../engine/page/hero-vehicle.ts'
-import { furniture } from '../../../../../engine/page/street-furniture.ts'
 import type { Marcher, MarcherDrawExtra, OverlayTemporal, View } from '../../../../../engine/page/march.ts'
 import type { People, Person } from '../../../../../engine/page/people.ts'
 import type { BudgetTier, QualityFeatures, QualitySpec } from '../../../../../engine/page/perf-mode.ts'

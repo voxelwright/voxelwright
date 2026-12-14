@@ -1416,20 +1416,22 @@ await check('lazy hw-ui compiles zero pipelines at init, paces needed variants 1
 
 await check('main.ts gates hw-ui behind hwGpuDecision (zero compile on min tier), defers boot mount, and lazy-mounts on tier upgrade (#1573)', () => {
   const mainSrc = read('../games/voxels-world/places/sf/main.ts')
-  const gateIdx = mainSrc.indexOf('const wantsHwUiNow =')
-  const mountIdx = mainSrc.indexOf('const mountHwUiIfWanted =')
-  assert.ok(gateIdx > 0 && mountIdx > gateIdx, 'main.ts defines wantsHwUiNow before mountHwUiIfWanted')
-  const gateBlock = mainSrc.slice(gateIdx, mountIdx)
-  const mountBlock = mainSrc.slice(mountIdx, mountIdx + 1800)
+  const ownerSrc = read('../games/voxels-world/places/sf/main/hw-ui-owner.ts')
+  const graphicsSrc = read('../games/voxels-world/places/sf/main/graphics-wiring.ts')
+  const gateIdx = ownerSrc.indexOf('const wantsHwUiNow =')
+  const mountIdx = ownerSrc.indexOf('const mountHwUiIfWanted =')
+  assert.ok(gateIdx > 0 && mountIdx > gateIdx, 'hw-ui-owner.ts defines wantsHwUiNow before mountHwUiIfWanted')
+  const gateBlock = ownerSrc.slice(gateIdx, mountIdx)
+  const mountBlock = ownerSrc.slice(mountIdx, mountIdx + 1800)
   assert.match(gateBlock, /hwGpuDecision\(/, 'wantsHwUiNow checks hwGpuDecision')
   assert.match(gateBlock, /lowGpu:\s*gpuSvc\.graphics\?\.activeTier === 'min'/, 'wantsHwUiNow passes lowGpu: activeTier === min')
   assert.ok(
-    mountBlock.indexOf('!wantsHwUiNow(ctx)') > 0 && mountBlock.indexOf('!wantsHwUiNow(ctx)') < mountBlock.indexOf("hw-ui/mount.ts')"),
+    mountBlock.indexOf('!wantsHwUiNow(ctx)') > 0 && mountBlock.indexOf('!wantsHwUiNow(ctx)') < mountBlock.search(/import\('[^']*\/hw-ui\/mount\.ts'\)/),
     'wantsHwUiNow gate must run BEFORE dynamic import of hw-ui/mount.ts so min tier compiles 0 pipelines',
   )
   assert.match(mountBlock, /deferUntilNear[\s\S]{0,80}afterNearPaint/, 'initial hw-ui mount must defer behind afterNearPaint')
   assert.match(mainSrc, /mountHwUiIfWanted\(ctx,\s*\{\s*deferUntilNear:/, 'boot calls mountHwUiIfWanted with deferUntilNear')
-  assert.match(mainSrc, /onTierChanged:\s*\([^)]*\)\s*=>\s*\{[\s\S]{0,120}mountHwUiIfWanted\(ctx\)/, 'tier upgrade must lazy-mount hw-ui')
+  assert.match(graphicsSrc, /onTierChanged:\s*\([^)]*\)\s*=>\s*\{[\s\S]{0,120}mountHwUiIfWanted\(ctx\)/, 'tier upgrade must lazy-mount hw-ui')
 })
 
 console.log('hw-ui-gpu: 0.6 ms GPU budget optimizations (#1673)')

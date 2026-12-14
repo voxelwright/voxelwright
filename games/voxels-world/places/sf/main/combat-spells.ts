@@ -1,7 +1,8 @@
 // Shooting/ballistics, ragdoll knockback/limp slots, Small Magic (`startPillars`), cleave (`cleft`, `cut`),
 // weapon pose sync (`syncWeapon`), lazy combat/spells loader, `stepShooter`, `stepSpells`, `drawSpells`,
 // `stepFight`, and `shooterApi` extracted from `engine/page/main.ts` (#166, #226, #859, #863, #865).
-import { createFolkKnockback } from './combat-knockback.ts'
+import { createFolkKnockback, KO_RETIRE_DIST, LIMP_LONGEST, LIMP_MOST } from './combat-knockback.ts'
+export { KO_RETIRE_DIST, LIMP_LONGEST, LIMP_MOST }
 import { createCombatOpticsFeed } from './combat-optics-feed.ts'
 import { behind } from './behind-loader.ts'
 import { actions } from '../../../../../engine/page/actions.ts'
@@ -80,19 +81,13 @@ import type { WEAPON_MESHES as WeaponMeshes, WeaponMount } from '../../../../../
 import type { weaponPose as weaponPoseType } from '../../../../../engine/page/weapon-pose.ts'
 import type { World } from '../../../../../engine/page/world.ts'
 import type { Core, Went } from '../../../../../engine/page/main/types.ts'
+import { unitV, type V3 } from './combat-vec.ts'
+export type { V3 }
 
 declare global { var VW_LANDING: boolean | undefined }
 
-export type V3 = [number, number, number]
-
 /** How far off a cut looks for what it was drawn across (cells): 102 m, the core's most. */
 export const CLEAVE_REACH = 1024
-/** The most people down at once. */
-export const LIMP_MOST = 12
-/** How long a non-KO ragdoll may lie before it is retired if unable to get up (s, sim clock), and how far away a KO'd ragdoll must be before retiring (cells). */
-export const LIMP_LONGEST = 25
-export const KO_RETIRE_DIST = 600
-
 export interface LimpEntry {
   age: number
   ko: boolean
@@ -314,11 +309,6 @@ export interface CombatSpellsController {
     readonly water: Flowing | null
     readonly ragdolls: RagdollLiveController | null
   }): Promise<void>
-}
-
-export const unitV = (a: readonly number[]): V3 => {
-  const l = Math.hypot(a[0], a[1], a[2]) || 1
-  return [a[0] / l, a[1] / l, a[2] / l]
 }
 
 const turnV = (q: readonly number[], v: readonly number[]): V3 => {
