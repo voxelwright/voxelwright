@@ -11,6 +11,7 @@
 import { vehicleFunctions } from '../shader/vehicle/build.mjs'
 import { VEHICLE_FINISHES } from '../page/vehicle-finishes.ts'
 import { start } from './kit.mjs'
+import { available as webkitAvailable, open as openWebKit } from './webkit.mjs'
 import { compileShader, emitComputeHarness, formatDiagnostic, packInputs, packParams, unpackOutputs } from '../shader/index.ts'
 import { loadExampleShader } from '../shader/examples/index.ts'
 import { WGSL_VALIDATION_PROBES } from '../shader/examples/regressions.ts'
@@ -683,6 +684,179 @@ try {
   // Sanity guard on warm execution (never fail on micro-jitter, catch catastrophic >1.5x slowdown).
   const activeRatio = gpuRatio ?? wallRatio
   check(activeRatio <= 1.5, `generated WGSL warm cost within 1.5x of hand-written WGSL (ratio=${activeRatio.toFixed(3)}x)`)
+
+  // 8. macOS WebKit (WKWebView Metal-3) compute parity + 5 WGSL probes + road-runoff timing (#1672).
+  const wkSkip = webkitAvailable()
+  if (wkSkip) {
+    console.log(`  skip WebKit parity/runoff: ${wkSkip}`)
+  } else {
+    let wk
+    try {
+      wk = await openWebKit(`${url}/probe/index.html`, { width: 640, height: 480 })
+      const loaded = await wk.until(() => document.readyState === 'complete', 15000)
+      check(loaded, 'WebKit harness page loaded')
+      const wkReport = await wk.evaluate(async (p) => {
+        const adapter = await navigator.gpu?.requestAdapter()
+        if (!adapter) return { ok: false, reason: 'no WebKit WebGPU adapter' }
+        const hasTimestamp = adapter.features.has('timestamp-query')
+        const device = await adapter.requestDevice({ requiredFeatures: hasTimestamp ? ['timestamp-query'] : [] })
+        const med = (a) => { const s = [...a].sort((x, y) => x - y); const m = s.length >> 1; return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2 }
+        try {
+          const compileCompute = async (label, code) => {
+            const t0 = performance.now()
+            const mod = device.createShaderModule({ label, code })
+            const errs = (await mod.getCompilationInfo()).messages.filter((m) => m.type === 'error')
+            if (errs.length) throw new Error(`${label}: ${errs.map((e) => e.message).join('; ')}`)
+            const pipe = await device.createComputePipelineAsync({ label, layout: 'auto', compute: { module: mod, entryPoint: 'main' } })
+            return { pipe, ms: performance.now() - t0 }
+          }
+          const gen = await compileCompute('wk-gen', p.genBodyHarnessWgsl)
+          const ref = await compileCompute('wk-ref', p.refBodyHarnessWgsl)
+          const probesOk = []
+          for (const pr of p.wgslProbes) { await compileCompute('wk-probe-' + pr.id, pr.wgsl); probesOk.push(pr.id) }
+          const runOnce = async (pipe, paramBytes) => {
+            const u = device.createBuffer({ size: paramBytes.length, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
+            const ib = device.createBuffer({ size: p.bodyInBytes.length, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
+            const ob = device.createBuffer({ size: p.bodyOutByteSize, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC })
+            const rb = device.createBuffer({ size: p.bodyOutByteSize, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST })
+            device.queue.writeBuffer(u, 0, new Uint8Array(paramBytes))
+            device.queue.writeBuffer(ib, 0, new Uint8Array(p.bodyInBytes))
+            const bg = device.createBindGroup({ layout: pipe.getBindGroupLayout(0), entries: [
+              { binding: 0, resource: { buffer: u } }, { binding: 1, resource: { buffer: ib } }, { binding: 2, resource: { buffer: ob } },
+            ] })
+            const enc = device.createCommandEncoder()
+            const pass = enc.beginComputePass()
+            pass.setPipeline(pipe); pass.setBindGroup(0, bg); pass.dispatchWorkgroups(Math.ceil(p.bodyCount / 64)); pass.end()
+            enc.copyBufferToBuffer(ob, 0, rb, 0, p.bodyOutByteSize)
+            device.queue.submit([enc.finish()])
+            await rb.mapAsync(GPUMapMode.READ)
+            const bytes = Array.from(new Uint8Array(rb.getMappedRange()))
+            rb.unmap(); u.destroy(); ib.destroy(); ob.destroy(); rb.destroy()
+            return bytes
+          }
+          const genOut = await runOnce(gen.pipe, p.profileParamBytes[0].bytes)
+          const refOut = await runOnce(ref.pipe, p.profileParamBytes[0].bytes)
+          // Paired warm compute timing on WebKit
+          const BENCH_PIXELS = 262144, DISPATCHES = 8
+          const benchIn = new Float32Array(BENCH_PIXELS * p.bodyInWords)
+          const srcF = new Float32Array(new Uint8Array(p.bodyInBytes).buffer)
+          for (let i = 0; i < BENCH_PIXELS; i++) {
+            const sr = (i % p.bodyCount) * p.bodyInWords, dr = i * p.bodyInWords
+            for (let w = 0; w < p.bodyInWords; w++) benchIn[dr + w] = srcF[sr + w]
+          }
+          const bi = device.createBuffer({ size: benchIn.byteLength, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
+          const bo = device.createBuffer({ size: BENCH_PIXELS * p.bodyOutBytesPerRow, usage: GPUBufferUsage.STORAGE })
+          const bu = device.createBuffer({ size: p.profileParamBytes[0].bytes.length, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
+          device.queue.writeBuffer(bi, 0, benchIn); device.queue.writeBuffer(bu, 0, new Uint8Array(p.profileParamBytes[0].bytes))
+          const mkBg = (pipe) => device.createBindGroup({ layout: pipe.getBindGroupLayout(0), entries: [
+            { binding: 0, resource: { buffer: bu } }, { binding: 1, resource: { buffer: bi } }, { binding: 2, resource: { buffer: bo } },
+          ] })
+          const gBg = mkBg(gen.pipe), rBg = mkBg(ref.pipe)
+          const qs = hasTimestamp ? device.createQuerySet({ type: 'timestamp', count: 2 }) : null
+          const qr = hasTimestamp ? device.createBuffer({ size: 16, usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC }) : null
+          const qrd = hasTimestamp ? device.createBuffer({ size: 16, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST }) : null
+          const timeB = async (pipe, bg) => {
+            const enc = device.createCommandEncoder()
+            const pass = enc.beginComputePass(qs ? { timestampWrites: { querySet: qs, beginningOfPassWriteIndex: 0, endOfPassWriteIndex: 1 } } : {})
+            pass.setPipeline(pipe); pass.setBindGroup(0, bg)
+            const groups = Math.ceil(BENCH_PIXELS / 64)
+            for (let d = 0; d < DISPATCHES; d++) pass.dispatchWorkgroups(groups)
+            pass.end()
+            if (qs) { enc.resolveQuerySet(qs, 0, 2, qr, 0); enc.copyBufferToBuffer(qr, 0, qrd, 0, 16) }
+            const w0 = performance.now()
+            device.queue.submit([enc.finish()])
+            await device.queue.onSubmittedWorkDone()
+            const wallMs = performance.now() - w0
+            let gpuMs = null
+            if (qrd) { await qrd.mapAsync(GPUMapMode.READ); const [a, b] = new BigUint64Array(qrd.getMappedRange()); gpuMs = Number(b - a) / 1e6; qrd.unmap() }
+            return { wallMs, gpuMs }
+          }
+          for (let i = 0; i < 4; i++) { await timeB(gen.pipe, gBg); await timeB(ref.pipe, rBg) }
+          const gGpu = [], rGpu = []
+          for (let i = 0; i < 16; i++) {
+            const [g, f] = i % 2 === 0 ? [await timeB(gen.pipe, gBg), await timeB(ref.pipe, rBg)] : [await timeB(ref.pipe, rBg), await timeB(gen.pipe, gBg)].reverse()
+            if (g.gpuMs > 0 && f.gpuMs > 0) { gGpu.push(g.gpuMs); rGpu.push(f.gpuMs) }
+          }
+          bi.destroy(); bo.destroy(); bu.destroy()
+          // Road-runoff compute dispatch & budget check on WebKit Metal-3
+          const { GLOBALS, GLOBALS_BYTES, GLOBALS_LIGHT_SUN_F32: light, MAX_LEVELS, SUNLIT } = await import('/page/march.ts')
+          const { ROAD_BASIS, ROAD_SIDE, ROAD_WORDS } = await import('/page/road-surface.ts')
+          const { SKY_COLUMN, treeCommonWgsl } = await import('/page/march-trace.ts')
+          const { createRoadRunoff } = await import('/page/road-runoff.ts')
+          const { STORAGE, UNIFORM, COPY_DST } = GPUBufferUsage
+          const upload = (v, u = STORAGE) => { const b = device.createBuffer({ size: v.byteLength, usage: u | COPY_DST }); device.queue.writeBuffer(b, 0, v); return b }
+          const X = 516096, Z = 663552
+          const fields = new Float32Array(GLOBALS_BYTES / 4), bits = new Uint32Array(fields.buffer)
+          fields.set([256, 80, 256]); bits[15] = 1; fields[24] = 1 / 32; fields[17] = fields[28] = fields[34] = fields[39] = 1
+          fields.set([512, 256, 512], 40); bits.set([X, 0, Z], 48)
+          bits.fill(0xffffffff, 36 + MAX_LEVELS * 20 + 4, 36 + MAX_LEVELS * 20 + 12)
+          fields[light + 3] = fields[light + 28] = fields[light + 29] = 1; fields[light + 43] = X; fields[light + 47] = Z
+          const globals = upload(fields, UNIFORM)
+          const top = new Uint32Array(332)
+          for (let z = 0; z < 8; z++) for (let x = 0; x < 8; x++) { const k = x + z * 8; top[k] = 0x80000006; top[264 + k] = 64 }
+          top.fill(0xffffffff, 256, 264)
+          const world = { options: { grid: [8, 4, 8] }, stride: top.length, topBuffer: upload(top), poolBuffer: device.createBuffer({ size: 16, usage: STORAGE }) }
+          const survey = new Float32Array(ROAD_WORDS).fill(64); survey.set([X - 380, Z - 380])
+          for (let j = 0; j < ROAD_SIDE; j++) survey[2 + ROAD_SIDE ** 2 + j * ROAD_SIDE + 60] = 65
+          const sun = device.createTexture({ size: [512, 512, 1], format: 'r32float', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST })
+          device.queue.writeTexture({ texture: sun }, new Float32Array(512 * 512).fill(200, 512 * 256), { bytesPerRow: 2048 }, [512, 512])
+          const r0 = performance.now()
+          const flow = await createRoadRunoff(device, world, globals, upload(survey), sun.createView({ dimension: '2d-array' }),
+            GLOBALS + treeCommonWgsl(world) + SKY_COLUMN + SUNLIT + ROAD_BASIS)
+          const runoffBuildMs = performance.now() - r0
+          const runoffGpu = []
+          const eye = [X + 256, 80, Z + 256]
+          let t = 0
+          for (let i = 0; i < 16; i++) {
+            const enc = device.createCommandEncoder()
+            flow.advance(enc, eye, t += 0.11, 1, true, qs ? { querySet: qs, beginningOfPassWriteIndex: 0, endOfPassWriteIndex: 1 } : undefined)
+            if (qs) { enc.resolveQuerySet(qs, 0, 2, qr, 0); enc.copyBufferToBuffer(qr, 0, qrd, 0, 16) }
+            device.queue.submit([enc.finish()])
+            if (qrd) { await qrd.mapAsync(GPUMapMode.READ); const [a, b] = new BigUint64Array(qrd.getMappedRange()); runoffGpu.push(Number(b - a) / 1e6); qrd.unmap() }
+            else await device.queue.onSubmittedWorkDone()
+          }
+          flow.destroy(); qs?.destroy(); qr?.destroy(); qrd?.destroy(); globals.destroy(); sun.destroy()
+          return {
+            ok: true, hasTimestamp, probesOk, genOut, refOut,
+            compileMs: { gen: gen.ms, ref: ref.ms, runoff: runoffBuildMs },
+            warmGpuMed: gGpu.length ? [med(gGpu), med(rGpu)] : null,
+            runoffWarmMedMs: runoffGpu.length > 4 ? med(runoffGpu.slice(4)) : null,
+          }
+        } finally { device.destroy() }
+      }, {
+        genBodyHarnessWgsl, refBodyHarnessWgsl, wgslProbes, bodyInBytes, profileParamBytes,
+        bodyCount: bodyRows.length, bodyInWords: bodyCoat.ir.inputLayout.wordSize,
+        bodyOutBytesPerRow: bodyCoat.ir.outputLayout.byteSize,
+        bodyOutByteSize: bodyRows.length * bodyCoat.ir.outputLayout.byteSize,
+      })
+      check(wkReport.ok, `WebKit Metal-3 WebGPU initialized${wkReport.reason ? `: ${wkReport.reason}` : ''}`)
+      if (wkReport.ok) {
+        const wkCmp = compareOutputs(wkReport.genOut, wkReport.refOut)
+        check(wkCmp.maxDiff <= 1e-5 && wkCmp.maxUnmaskedDrift === 0,
+          `WebKit body-coat parity maxDiff=${wkCmp.maxDiff.toExponential(3)}, unmaskedDrift=${wkCmp.maxUnmaskedDrift}`)
+        check(wkReport.probesOk.length === wgslProbes.length,
+          `WebKit validated all ${wgslProbes.length} WGSL probes (${wkReport.probesOk.join(', ')})`)
+        if (wkReport.hasTimestamp) {
+          check(wkReport.warmGpuMed !== null, 'WebKit timestamp-query produced valid warm GPU timing pairs')
+          if (wkReport.warmGpuMed) {
+            const wkRatio = wkReport.warmGpuMed[0] / wkReport.warmGpuMed[1]
+            console.log(`WebKit warm GPU median: gen=${wkReport.warmGpuMed[0].toFixed(3)} ms, ref=${wkReport.warmGpuMed[1].toFixed(3)} ms, ratio=${wkRatio.toFixed(3)}x`)
+            check(wkRatio <= 1.5, `WebKit generated WGSL warm cost within 1.5x of hand-written (ratio=${wkRatio.toFixed(3)}x)`)
+          }
+          check(wkReport.runoffWarmMedMs != null, 'WebKit timestamp-query produced valid road-runoff timing samples')
+          if (wkReport.runoffWarmMedMs != null) {
+            console.log(`WebKit road-runoff: build=${wkReport.compileMs.runoff.toFixed(1)} ms, warm GPU median=${wkReport.runoffWarmMedMs.toFixed(4)} ms (budget <= 0.45 ms)`)
+            check(wkReport.runoffWarmMedMs > 0 && wkReport.runoffWarmMedMs <= 0.45,
+              `WebKit road-runoff dispatch fits inside 0.45 ms road budget (${wkReport.runoffWarmMedMs.toFixed(4)} ms)`)
+          }
+        } else {
+          console.log('WebKit adapter did not advertise timestamp-query; GPU timing assertions skipped')
+        }
+      }
+    } finally {
+      wk?.close()
+    }
+  }
 } catch (error) {
   check(false, error instanceof Error ? (error.stack ?? error.message) : String(error))
 }

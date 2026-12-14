@@ -434,6 +434,22 @@ Cold build measures initial setup in each fresh preview with browser and driver 
 
 The proposed median must fit the budget. A creative edit can fit without saving time. The local half-radius option also has to win at least 12 pairs and reduce the median by at least 5%. If it misses, inspect the measured cost before changing the limit. A fallback adapter, missing timestamps or an invalid sample cannot verify a budget.
 
+### Apple M1 Pro, WebKit, mobile and live model checks (#1672)
+
+Verified on December 14, 2026 on an Apple M1 Pro (macOS, Metal-3 hardware WebGPU in Playwright Chromium and the system `WKWebView` WebKit host, `timestamp-query` present) using synthetic inputs only:
+
+| Surface / check | Resolution / workload | Chromium cold / warm GPU | WebKit cold / warm GPU | Budget |
+| --- | --- | --- | --- | --- |
+| `shader-gpu-parity` (`body-coat` vs reference) | 2,097,152 evals/sample (16 pairs) | `3.11 ms` / `0.479 ms` (`1.003×`) | `155 ms` / `0.714 ms` (`0.991×`) | `<= 1.5×` |
+| Studio paint budget (`896 × 512`) | Front + Tilt + Relight (16 pairs) | `101.5 / 24.0 ms` / `0.067 / 0.069 ms` | `23 / 21 ms` / `0.110 / 0.109 ms` | `0.50 ms` default |
+| Studio two-pass blur (`8 → 4 px`, `896 × 512`) | Two compute passes (16 pairs) | `2.60 / 0.59 ms` / `0.308 → 0.171 ms` (`16/16`) | `3 / 1 ms` (first uncached `1,217 ms`) / `0.307 → 0.216 ms` (`15/16`) | `0.50 ms`, `>= 12/16`, `<= 0.95×` |
+| `road-runoff` (`engine/page/road-runoff.ts`) | `96 × 96` (48 m window) | `9.29 ms` / `0.039 ms` (`0.027 ms` 1st dispatch) | `547 ms` / `0.072 ms` (`0.073 ms` 1st dispatch) | `<= 0.45 ms` |
+
+- **Pixel and float parity:** Chromium and WebKit matched identically on `body-coat` (`maxAbsDiff <= 5.96e-8`, `0` unmasked drift), all five WGSL grammar/namespace probes, `road-runoff` (paint wear, covered dry pavement, parked canopy, moving window seam `0`, downhill flow, sun drying), and Studio Compare/Budget/Blur pixel counts (`133,207` paint changed / `64,342` locked intact; `28,058` blur changed / `58,600` locked intact).
+- **Mobile and missing timestamps:** Tested at `390 × 844` (Chromium mobile emulation with real touch, DPR 3) and `440 × 755` (WebKit phone viewport, DPR 3). All six Shader Studio tabs fit with zero horizontal overflow, `pointercancel` clears any partial drag rectangle without locking or throwing, and masking `timestamp-query` disables `Apply` in Budget/Blur (`Warm GPU unavailable`) while labelling Compare timings as `wall`.
+- **Live model runs (separate from mocked checks):** Three synthetic Shader Studio requests (`wet_surface` creation, `body_coat` two-candidate Compare with centre lock, `blur` integer radius `2 → 6`) were run against already-authorized `claude-sonnet-5-5` (`low`) and `gpt-6.3-astra` (`low`) sessions with no tools or private data, then checked through the authenticated MCP `shaderRequests` bridge and real Chromium + WebKit WebGPU readbacks. Both models passed creation (`0` protected drift), blur radius (`16,888` pixels changed, `0` protected drift), and Front-pose Compare lock; multi-pose `inspectBudget` caught Astra's tilted-pose drift on locked pixels identically on Chromium and WebKit because the prompt only carried the front-view `ndotv` hint.
+- **Not yet measured here:** Steam Deck hardware wet-road and Shader Studio GPU timing remain open.
+
 ## Ask a Studio agent for a shader
 
 A trusted local Studio host can offer one selected material to an existing conversation with the `voxelwright-game` MCP tools. The host and the agent must use the same Bridge. Start with its `createStudioBridge` return value, the selected session's `control`, a material library and a checked standalone surface template such as `loadExampleShader('wetSurface')`.
