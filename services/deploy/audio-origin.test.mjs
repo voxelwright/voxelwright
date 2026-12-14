@@ -97,9 +97,11 @@ describe('hosted audio origin security (origin secret, owner auth, public saniti
       // 1. Direct request without X-VW-Origin-Secret is rejected with 403 (including multi-byte secret length oracle test).
       const direct = await fetch(`${srv.url}/api/library`)
       assert.equal(direct.status, 403)
+      await direct.body?.cancel()
       const highByteSecret = '\u00e9'.repeat(originSecret.length)
       const oracleRes = await fetch(`${srv.url}/api/library`, { headers: { 'X-VW-Origin-Secret': highByteSecret } })
       assert.equal(oracleRes.status, 403)
+      await oracleRes.body?.cancel()
 
       // Hosted mode fails closed if ownerEmail is missing.
       await assert.rejects(() =>
@@ -112,10 +114,12 @@ describe('hosted audio origin security (origin secret, owner auth, public saniti
       assert.deepEqual(await health.json(), { ok: true, mode: 'hosted' })
       const proxiedHealth = await fetch(`${srv.url}/health`, { headers: { 'X-Forwarded-For': '203.0.113.5' } })
       assert.equal(proxiedHealth.status, 403)
+      await proxiedHealth.body?.cancel()
 
       // Hosted mode does not serve local dev static/kit routes even with origin secret.
       const kitHosted = await fetch(`${srv.url}/kit/src/index.js`, { headers: { 'X-VW-Origin-Secret': originSecret } })
       assert.equal(kitHosted.status, 404)
+      await kitHosted.body?.cancel()
 
       // 3. Public read with origin secret (no X-VW-Auth-User) succeeds and strips paths/keys/drafts.
       const pubHeaders = { 'X-VW-Origin-Secret': originSecret }
@@ -139,6 +143,7 @@ describe('hosted audio origin security (origin secret, owner auth, public saniti
       // 4. HEAD works on audio files.
       const headAudio = await fetch(`${srv.url}/audio/music/town.mp3`, { method: 'HEAD', headers: pubHeaders })
       assert.equal(headAudio.status, 200)
+      await headAudio.body?.cancel()
 
       // 5. Public writes, drafts, staging, events, and MCP are rejected with 401.
       for (const [method, path] of [
@@ -154,6 +159,7 @@ describe('hosted audio origin security (origin secret, owner auth, public saniti
       ]) {
         const r = await fetch(`${srv.url}${path}`, { method, headers: pubHeaders })
         assert.equal(r.status, 401, `${method} ${path} must return 401 without owner user`)
+        await r.body?.cancel()
       }
 
       // 6. Wrong X-VW-Auth-User is also rejected with 401.
@@ -163,6 +169,7 @@ describe('hosted audio origin security (origin secret, owner auth, public saniti
         body: JSON.stringify({ name: 'Rogue FM', freq: '99.9' }),
       })
       assert.equal(wrongUser.status, 401)
+      await wrongUser.body?.cancel()
 
       // 7. Verified owner can edit config, create radio station, and call MCP, while paths stay stripped!
       const ownerHeaders = { ...pubHeaders, 'X-VW-Auth-User': ownerEmail, 'Content-Type': 'application/json' }
@@ -172,6 +179,7 @@ describe('hosted audio origin security (origin secret, owner auth, public saniti
         body: JSON.stringify({ id: 'sfx/hit_brick', lufs: -16 }),
       })
       assert.equal(editCfg.status, 200)
+      await editCfg.body?.cancel()
 
       // SSRF blocked even for authenticated owner in hosted mode!
       const ssrfTry = await fetch(`${srv.url}/api/item/import-url`, {
@@ -190,6 +198,7 @@ describe('hosted audio origin security (origin secret, owner auth, public saniti
         body: JSON.stringify({ sourceType: 'upload', filePath: '/etc/passwd' }),
       })
       assert.equal(fpTry.status, 400)
+      await fpTry.body?.cancel()
 
       // Authenticated MCP works!
       const mcpRes = await fetch(`${srv.url}/mcp`, {
@@ -201,6 +210,7 @@ describe('hosted audio origin security (origin secret, owner auth, public saniti
       const mcpJson = await mcpRes.json()
       assert.ok(mcpJson.result?.tools?.length >= 17)
     } finally {
+      srv.server?.closeAllConnections?.()
       await srv.close()
       rmSync(tmp, { recursive: true, force: true })
     }
@@ -240,8 +250,11 @@ it('local Audio Studio keeps page-relative assets, authoring and MCP at the work
     })
     assert.equal(mcp.status, 200)
     assert.ok((await mcp.json()).result.tools.some((tool) => tool.name === 'audio_list'))
-    assert.equal((await fetch(new URL('./audio/api/auth/me', page))).status, 404)
+    const missing = await fetch(new URL('./audio/api/auth/me', page))
+    assert.equal(missing.status, 404)
+    await missing.body?.cancel()
   } finally {
+    server.server?.closeAllConnections?.()
     await server.close()
     rmSync(tmp, { recursive: true, force: true })
   }

@@ -480,16 +480,18 @@ export function createPostOverlayFx(
         // Declarative Render Graph preserves contact -> racing-line -> shallow-water -> puffs -> debris-shards -> gpu-smoke -> rooster-tails -> driving-vfx -> ambient-air -> combat -> sdf-preview -> froxel
         // while auto-merging adjacent passes sharing `(scene-color, taa-reactive)` into ONE TBDR render pass (#1182, #1492, #1495, #1557, #1558, #1567, #1568).
         overlayGraph.beginFrame()
-        const colH = overlayGraph.importTexture('scene-color', null, to.color)
-        const reactH = reactiveView ? overlayGraph.importTexture('taa-reactive', null, reactiveView) : null
-        const useReact = Boolean(reactH)
+        // Store scene colour for presentation and the optional reactive mask for TAA. History updates run in prepare.
+        const depthReads = [overlayGraph.importTexture('scene-depth', null, to.depth)]
+        const colH = overlayGraph.importOutput('scene-color', null, to.color)
+        const reactH = reactiveView ? overlayGraph.importOutput('taa-reactive', null, reactiveView) : null
+        const useReact = reactH !== null
         if (drawContact) {
           overlayGraph.addPass({
             name: 'post-contact-shadows',
             kind: 'render',
             colorAttachments: [{ texture: colH, loadOp: 'load', storeOp: 'store' }],
             viewport: to.size,
-            sideEffect: true,
+            reads: depthReads,
             execute: ({ pass }) => contactShadows.record(pass),
           })
         }
@@ -505,7 +507,7 @@ export function createPostOverlayFx(
                 ]
               : [{ texture: colH, loadOp: 'load', storeOp: 'store' }],
             viewport: to.size,
-            sideEffect: true,
+            reads: depthReads,
             execute: ({ pass }) => racingRibbon.record(pass, useReact),
           })
           if (useReact) reactiveWritten = true
@@ -534,7 +536,7 @@ export function createPostOverlayFx(
                 ]
               : [{ texture: colH, loadOp: 'load', storeOp: 'store' }],
             viewport: to.size,
-            sideEffect: true,
+            reads: depthReads,
             execute: ({ pass }) => shallowWater.record(pass, v4SwDrawScratch),
           })
           if (useReact) reactiveWritten = true
@@ -551,7 +553,7 @@ export function createPostOverlayFx(
                 ]
               : [{ texture: colH, loadOp: 'load', storeOp: 'store' }],
             viewport: to.size,
-            sideEffect: true,
+            reads: depthReads,
             execute: ({ pass }) => smoke.record(pass, useReact),
           })
           if (useReact) reactiveWritten = true
@@ -570,7 +572,7 @@ export function createPostOverlayFx(
                 ]
               : [{ texture: colH, loadOp: 'load', storeOp: 'store' }],
             viewport: to.size,
-            sideEffect: true,
+            reads: depthReads,
             execute: ({ pass }) => debrisGpu.draw(pass, v4DebrisDrawScratch),
           })
           if (useReact) reactiveWritten = true
@@ -594,7 +596,7 @@ export function createPostOverlayFx(
                 ]
               : [{ texture: colH, loadOp: 'load', storeOp: 'store' }],
             viewport: to.size,
-            sideEffect: true,
+            reads: depthReads,
             execute: ({ pass }) => gpuSmoke.record(pass, v4SmokeDrawScratch),
           })
           if (useReact) reactiveWritten = true
@@ -611,7 +613,7 @@ export function createPostOverlayFx(
                 ]
               : [{ texture: colH, loadOp: 'load', storeOp: 'store' }],
             viewport: to.size,
-            sideEffect: true,
+            reads: depthReads,
             execute: ({ pass }) => roosterParticles.draw(pass, { depth: to.depth, withReactive: useReact }),
           })
           if (useReact) reactiveWritten = true
@@ -628,7 +630,7 @@ export function createPostOverlayFx(
                 ]
               : [{ texture: colH, loadOp: 'load', storeOp: 'store' }],
             viewport: to.size,
-            sideEffect: true,
+            reads: depthReads,
             execute: ({ pass }) => drivingVfx.record(pass, useReact),
           })
           if (useReact) reactiveWritten = true
@@ -645,7 +647,7 @@ export function createPostOverlayFx(
                 ]
               : [{ texture: colH, loadOp: 'load', storeOp: 'store' }],
             viewport: to.size,
-            sideEffect: true,
+            reads: depthReads,
             execute: ({ pass }) => ambientAir.record(pass, useReact),
           })
           if (useReact) reactiveWritten = true
@@ -662,7 +664,7 @@ export function createPostOverlayFx(
                 ]
               : [{ texture: colH, loadOp: 'load', storeOp: 'store' }],
             viewport: to.size,
-            sideEffect: true,
+            reads: depthReads,
             execute: ({ pass }) => combat.record(pass, useReact),
           })
           if (useReact) reactiveWritten = true
@@ -686,7 +688,7 @@ export function createPostOverlayFx(
                 ]
               : [{ texture: colH, loadOp: 'load', storeOp: 'store' }],
             viewport: to.size,
-            sideEffect: true,
+            reads: depthReads,
             execute: ({ pass }) => gpuSdf.recordPreview(pass, v4SdfDrawScratch),
           })
           if (useReact) reactiveWritten = true
@@ -703,7 +705,7 @@ export function createPostOverlayFx(
                 ]
               : [{ texture: colH, loadOp: 'load', storeOp: 'store' }],
             viewport: to.size,
-            sideEffect: true,
+            reads: depthReads,
             execute: ({ pass }) => froxelFog.recordApply(pass),
           })
           if (useReact) reactiveWritten = true
