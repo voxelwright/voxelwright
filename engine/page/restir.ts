@@ -459,6 +459,27 @@ fn reconstructWorldPos(
     + up * (ndcY * linearZ * tanHalf);
 }
 
+// The depth this pixel's surface had in the previous camera (#1681), against which a history sample's own depth is
+// checked by both the reservoirs' temporal reuse and the scene denoiser. A still surface keeps its world position, so
+// its depth last frame is its distance along last frame's forward axis: a wall 11 m away last frame that is 10 m away
+// now. A pixel whose motion (prevUV, from its jittered UV) disagrees with that reprojection by more than a
+// pixel is a moving body, a car or a figure: where it was is not known here, so its current depth stands in for it.
+// 0 when the surface was behind the previous camera.
+fn restirExpectedPrevZ(curWorldPos: vec3f, curZ: f32, prevUV: vec2f) -> f32 {
+  let rel = curWorldPos - params.prevEyeTanHalf.xyz;
+  let z = dot(rel, params.prevFwdAspect.xyz);
+  if (z <= 1e-4) { return 0.0; }
+  let ndcX = dot(rel, params.prevRightNear.xyz) / (z * params.prevEyeTanHalf.w * params.prevFwdAspect.w);
+  let ndcY = dot(rel, params.prevUpFar.xyz) / (z * params.prevEyeTanHalf.w);
+  let apart = abs(vec2f(ndcX * 0.5 + 0.5, 0.5 - ndcY * 0.5) - prevUV) * params.prevRenderInfo.xy;
+  return select(curZ, z, max(apart.x, apart.y) <= 1.0);
+}
+
+// Whether a history sample at linear depth prevZ is the surface expected there (5 % of its distance).
+fn restirSameDepth(prevZ: f32, expectedPrevZ: f32) -> bool {
+  return prevZ > 0.0 && expectedPrevZ > 0.0 && abs(expectedPrevZ - prevZ) < 0.05 * expectedPrevZ;
+}
+
 // Traces 1 shadow visibility ray from worldPos + N * bias toward light. When light.extra.x
 // (sourceRadius) > 0, jitters the target point over a 128-point golden-angle Vogel disk keyed by
 // the 7-bit sampleId stored in Reservoir.ageFlags so spatial reuse validates the exact same
@@ -811,9 +832,8 @@ fn cs_temporal_reuse(@builtin(global_invocation_id) gid: vec3u) {
 
   // Compare previous buffer depth against the current surface point projected into the previous camera,
   // so camera forward/backward motion keeps temporal history while depth edges are strictly rejected.
-  let expectedPrevZ = dot(curWorldPos - params.prevEyeTanHalf.xyz, params.prevFwdAspect.xyz);
-  let depthRelErr = abs(expectedPrevZ - prevZ) / max(expectedPrevZ, 1e-4);
-  if (prevZ <= 0.0 || expectedPrevZ <= 0.0 || depthRelErr >= 0.05 || dot(curN, prevN) <= 0.90) {
+  let expectedPrevZ = restirExpectedPrevZ(curWorldPos, curZ, curJitterUV + vel);
+  if (!restirSameDepth(prevZ, expectedPrevZ) || dot(curN, prevN) <= 0.90) {
     reservoirOut[idx] = rCur;
     return;
   }
@@ -1510,6 +1530,13 @@ fn cs_restir_denoise_temp(@builtin(global_invocation_id) gid: vec3u) {
     return;
   }
 
+  // Each tap is compared with the depth this surface had last frame, as the reservoirs' temporal reuse does (#1681):
+  // against this frame's depth a still wall the camera closes on by over 5 % a frame lost every tap.
+  let curJitterUV = (vec2f(px) + 0.5 + params.jitterInfo.xy) * params.renderInfo.zw;
+  let curWorldPos = reconstructWorldPos(curJitterUV, curZ, params.eyeTanHalf.xyz, params.fwdAspect.xyz,
+    params.rightNear.xyz, params.upFar.xyz, params.eyeTanHalf.w, params.fwdAspect.w);
+  let expectedPrevZ = restirExpectedPrevZ(curWorldPos, curZ, curJitterUV + select(vec2f(0.0), velRaw, velOk));
+
   let prevSizeF = params.prevRenderInfo.xy;
   let prevSizeI = vec2i(prevSizeF);
   let prevPos = prevUV * prevSizeF - 0.5;
@@ -1532,7 +1559,7 @@ fn cs_restir_denoise_temp(@builtin(global_invocation_id) gid: vec3u) {
     if (gP.w <= 0.0 || dot(curN, gP.xyz) < 0.88) { continue; }
     let pTag = decodeSurfTagNorm(textureLoad(tagPrevTex, tc, 0).r);
     if (curTag > 0u && pTag > 0u && curTag != pTag) { continue; }
-    if (abs(gP.w - curZ) / max(curZ, 1.0) > 0.05) { continue; }
+    if (!restirSameDepth(gP.w, expectedPrevZ)) { continue; }
     let w = bW[i];
     sumH += max(textureLoad(histIn, tc, 0), vec4f(0.0)) * w;
     sumHS += max(textureLoad(histSpecIn, tc, 0).rgb, vec3f(0.0)) * w;

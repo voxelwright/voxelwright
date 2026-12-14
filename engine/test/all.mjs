@@ -145,6 +145,7 @@ let checks = [
   ['combat-v4-optics', 'node', ['../kits/test/combat-v4-optics.mjs'], true, here, { noCore: true }],
   ['driving-v4-shaders', 'node', ['test/driving-v4-shaders.mjs'], true, here, { noCore: true }],
   ['temporal-velocity', 'node', ['test/temporal-velocity.mjs'], true, here, { noCore: true }],
+  ['restir-reprojection', 'node', ['test/restir-reprojection.mjs'], true, here, { noCore: true }],
   ['fluids-debris-sculpt-v4', 'node', ['test/fluids-debris-sculpt-v4.mjs'], true, here, { noCore: true }],
   ['ground-trails', 'node', ['test/ground-trails.mjs'], true, here, { noCore: true }],
   ['brick-surface', 'node', ['test/brick-surface.mjs'], true, here, { noCore: true }],
