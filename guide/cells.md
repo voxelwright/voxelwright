@@ -110,7 +110,9 @@ A resident edit updates L1 and L2 with L0, reducing each 2³ group to its most f
 
 Build with `npm --prefix engine run core`, then run `node engine/test/brickmap-bmd2.mjs`. With WebGPU and the pinned SF tiles, `npm --prefix engine run sf -- --only brickmap-paged` compares a full sector in each of nine levels, checks endpoint colours, material finishes and both GPU readers, and verifies the edited street after a core reload and a fresh stream.
 
-On the pinned street at `52008,75,67056` with 19,584 resident sectors, one Intel UHD 770 run used 88.9 MiB of a 96 MiB GPU pool, compared with 189.3 MiB of 256 MiB by default. Uploads to fill the street fell from 187.5 MiB to 88.5 MiB. The paged receiver's separate Wasm memory reached 111.6 MiB. A four-cell change crossing a vertical seam sent 176 bytes from the makers. The original L0 sector tree alone was 199,528 bytes. GPU writes also include directory updates and derived levels. These are storage and transfer measurements. Frame pacing and total phone memory require their own device checks.
+On the pinned street at `52008,75,67056` with 19,584 resident sectors, one Intel UHD 770 run used 89.0 MiB of a 96 MiB GPU pool, compared with 189.3 MiB of 256 MiB by default. Uploads to fill the street fell from 196.2 MiB to 104.3 MiB. The paged receiver's separate Wasm memory reached 111.4 MiB. A four-cell change crossing a vertical seam sent 176 bytes from the makers. The original L0 sector tree alone was 199,528 bytes. GPU writes also include directory updates and derived levels.
+
+For a drive, run `node engine/test/play-gate.mjs --profile desktop --prefs med --query brickmap=paged --json /tmp/paged.json` and repeat without the query using a different output file. Compare `memory.page.world` at the end of each drive. Check the ready and wanted counts before comparing pool usage. Reserved GPU capacity and receiver Wasm are separate. Neither renderer met the 60 fps target on the test machine. Cold shader compilation could also exceed the startup limit. Total phone memory still needs a device check.
 
 ## Brickmap R&D spike (`?brickmap=1`)
 

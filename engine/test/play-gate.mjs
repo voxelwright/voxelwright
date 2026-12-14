@@ -51,7 +51,7 @@ import { tmpdir } from 'node:os'
 import { arg, CHROME, has, here, holders, launchChrome, quiet, turn } from './kit.mjs'
 import { evenShares, judgeHuskLoad, judgePhoneCompiles, judgePlay, sayHuskLoad, sayVerdict } from './play-verdict.mjs'
 import { attribute, markScript, sayTrace, startTrace } from './play-trace.mjs'
-import { censusScript, sayCensus, summarizeCensus } from './play-census.mjs'
+import { bootFailure, censusScript, sayCensus, summarizeCensus, worldStorage } from './play-census.mjs'
 
 export const PROFILES = {
   'desktop-ultrawide': { viewport: { width: 3384, height: 1289 }, deviceScaleFactor: 1 },
@@ -419,7 +419,8 @@ try {
   for (const [key, value] of new URLSearchParams(arg('query', ''))) address.searchParams.set(key, value)
   await page.goto(address.href)
   await page.waitForFunction(() => document.documentElement?.dataset?.failed === '1' || (globalThis.engine?.seen?.whole > 0 && globalThis.engine?.pipelines?.loaderDismissed !== false && (globalThis.engine.explore || globalThis.engine.alive?.riding || globalThis.engine.me?.feet)), null, { timeout: 300_000 })
-  if (await page.evaluate(() => document.documentElement.dataset.failed === '1')) throw new Error(`the realm failed as it started: ${await page.evaluate(() => document.body.innerText.trim().replace(/\s+/g, ' ').slice(0, 300))}`)
+  const failure = await page.evaluate(bootFailure)
+  if (failure !== null) throw new Error(`the realm failed as it started: ${failure}`)
   if (await page.evaluate(() => Boolean(globalThis.engine?.explore))) {
     await page.evaluate(() => void globalThis.engine.explore.go())
     await page.waitForFunction(() => globalThis.engine.explore.state === 'in' && globalThis.engine.me.feet, null, { timeout: 90_000 })
@@ -501,6 +502,8 @@ try {
   const traced = trace ? await trace.stop() : null
   if (chromeTrace) { mkdirSync(dirname(chromeTrace), { recursive: true }); writeFileSync(chromeTrace, await browser.stopTracing()); console.log(`kept ${chromeTrace}`) }
   const peersAtEnd = peers()
+  const storage = await page.evaluate(worldStorage)
+  if (storage) got.pageMem.world = storage
   // Query async worker memory diagnostics only after the play window and traces are closed so the >=150 ms
   // worker round-trip cannot inflate windowMs, mutate judgment inputs, or affect peer contention validity.
   const tileMem = await page.evaluate(async () => {
@@ -552,6 +555,10 @@ try {
   // Each stall's gap ends `atS` into the window and lasted `gapMs`.
   for (const st of got.stalls) st.memory = memSampler.between(got.openedWallMs + st.atS * 1000 - st.gapMs, got.openedWallMs + st.atS * 1000)
   const memory = { process: processMem, page: got.pageMem, window: windowPressure }
+  if (storage) {
+    const mib = bytes => r1(bytes / 1048576)
+    console.log(`  world at window end: GPU pool ${mib(storage.usedBytes)} of ${mib(storage.capacityBytes)} MiB · receiver Wasm ${mib(storage.receiverWasmBytes)} MiB · ${storage.ready} ready, ${storage.wanted} wanted, ${storage.full} pool full, ${storage.crashed} worker crashes`)
+  }
   if (processMem) console.log(`  memory HWM: tree ${processMem.totalRssMB} MB RSS (${processMem.totalWithSwapMB} MB w/swap) · fixture(node) ${processMem.fixtureNodeRssMB} · renderer ${processMem.rendererWithSwapMB} · gpu ${processMem.gpuWithSwapMB} · browser ${processMem.browserRssMB}${processMem.vramMB !== null ? ` · vram ${processMem.vramMB} MB` : ''}${processMem.gttMB !== null ? ` · gtt ${processMem.gttMB} MB` : ''} | page end: js ${got.pageMem?.jsUsedMB ?? '-'} MB · wasm ${got.pageMem?.coreWasmMB ?? '-'}+${got.pageMem?.workersWasmMB ?? '-'} MB (${got.pageMem?.workerCount ?? '-'} workers) · tiles ${got.pageMem?.tilesHeldMB ?? '-'} MB · gpuLedger ${got.pageMem?.gpuLedgerMB ?? '-'} MB`)
   const sayPressure = (p) => `${p.swapInMB} MB swapped in, ${p.swapOutMB} out, ${p.majorFaults} major faults, ${p.memoryStallMs} ms with every task waiting on memory (over ${Math.round(p.spanMs / 100) / 10} s)`
   if (processMem?.atStart) console.log(`  the machine before Chrome started: ${processMem.atStart.availMB} of ${processMem.atStart.totalMB} MB available, ${processMem.atStart.swapUsedMB} MB swapped (${processMem.atStart.swapFreeMB} MB free), ${processMem.atStart.shmemMB} MB shared/tmpfs; lowest in the run ${processMem.minAvailMB} MB available, ${processMem.minSwapFreeMB} MB swap free`)
