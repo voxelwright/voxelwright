@@ -842,10 +842,16 @@ export const racingFeature: RacingFeature = {
     if (!placed) { say('The car could not be put on the grid here.'); racingFeature.end(); return false }
     // A race starts with the car whole (#704): one driven in dented and smoking is mended on the grid, as a restart mends it.
     o.mend()
-    if (!beacons && o.beacons) await loadBeacons(o.beacons)
-    if (mine !== run) return false
     const routing = await routingAsk
     if (mine !== run) return false
+    // Until race exists, rebindGpu only changes the factory. Follow a replacement
+    // while loading, but do not retry a failing factory on the same device.
+    while (!beacons && o.beacons) {
+      const factory = o.beacons
+      await loadBeacons(factory)
+      if (mine !== run) return false
+      if (factory === o.beacons) break
+    }
     if (routing === 'failed') say('The city’s roads did not load, so this race has no rivals or police.')
     const racers = [{ id: 'player', name: 'You', player: true }]
     for (let i = 0; i < RIVALS; i++) racers.push({ id: `rival-${i}`, name: `Rival ${i + 1}`, player: false })

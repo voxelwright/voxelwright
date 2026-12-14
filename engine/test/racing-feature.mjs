@@ -364,6 +364,20 @@ for (const restart of [false, true]) {
   check(disposed.join() === 'old,new,recovered', 'teardown releases the current beacons')
 }
 
+{
+  const asked = Promise.withResolvers(), late = Promise.withResolvers()
+  const disposed = []
+  const resource = id => ({ destroy() { disposed.push(id) } })
+  racingFeature.init({ ...init, beacons() { asked.resolve(); return late.promise } }, { frame, perf: null })
+  const starting = racingFeature.start(quick)
+  await asked.promise
+  await racingFeature.rebindGpu(async () => resource('replacement'))
+  late.resolve(resource('lost'))
+  check(await starting && disposed.join() === 'lost', 'a GPU replacement during setup discards the obsolete beacons')
+  racingFeature.destroy()
+  check(disposed.join() === 'lost,replacement', 'the countdown acquired and released the replacement GPU beacons')
+}
+
 console.log('course streaming before countdown')
 {
   let unpin = 0, release
