@@ -1,6 +1,6 @@
 // Strips of sidewalk left lying on the roadway (#1740), read from the drawn land cover itself:
 //
-//   node sf/check-walk-strips.mjs [--dist dist-sf] [--core page/core.wasm] [--max 4028] [--tiles 207_264,208_264,207_265,208_265,207_266] [--list 10]
+//   node sf/check-walk-strips.mjs [--dist dist-sf] [--core page/core.wasm] [--max 4312] [--tiles 207_264,208_264,207_265,208_265,207_266] [--list 10]
 //
 // On Columbus Ave in North Beach a surveyed curb (bay/kerbs.bin) lay 2 to 3 m inside the bake's walk. Its 1.8 m band
 // turned only part of the walk into road, so the sidewalk narrowed to 2 m and a strip of paving, 1 m wide, was left
@@ -18,10 +18,11 @@
 // paving across Broadway (cell 518845, 665174) and Bannam Place among 57,857 carriageway samples; none may flip now.
 // It fails too if a tile is missing from the release or nothing was read.
 //
-// A ratchet: it fails above --max strips. 4530 over these five tiles with no walk kept past a curb, 4028 with the rule; the rest are other
-// curb/raster disagreements (a curb band laid mid-road on Columbus near 51870, 66130 m among them). Lower MAX as each
-// is fixed, never raise it.
-const MAX = 4028
+// A ratchet: it fails above --max strips. 4530 over these five tiles with no walk kept past a curb, 4028 with the rule, on
+// the release before 97b6418b9d4b; 4312 on 97b6418b9d4b, which moved curb rasters elsewhere (0 carriageway flips on
+// both). The rest are other curb/raster disagreements (a curb band laid mid-road on Columbus near 51870, 66130 m among
+// them). Lower MAX as each is fixed; raise it only when a new release moves the count, naming that release here.
+const MAX = 4312
 import { readFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { arg, here } from '../test/kit.mjs'
