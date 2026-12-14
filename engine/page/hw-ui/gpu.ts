@@ -14,6 +14,7 @@ import { HW_FLAG, HW_KIND, MAX_PRIMS, PRIM_BYTES, PRIM_LAYOUT, PRIM_WORDS, packP
 import { THEME_BYTES, themeFromBuild, type HwTheme } from './theme.ts'
 import { COVER_TILE, DOWN_VEC4S, DOWN_WGSL, FRAME_VEC4S, MATERIALS, materialIndex, uiWgsl } from './wgsl.ts'
 import { createComputePipelineAsync, createRenderPipelineAsync } from '../pipeline-registry.ts'
+import { noteBusy } from '../stall-blame.ts'
 
 const meta = PRIM_LAYOUT.meta.offset / 4
 const shape = PRIM_LAYOUT.shape.offset / 4
@@ -102,6 +103,11 @@ export interface HwUiRenderer {
   setPrimitives(list: readonly HwPrimitive[]): void
   readonly storageFormat: GPUTextureFormat
   canRetain(): boolean
+  /**
+   * Compiles every pipeline the current theme can ask for on either path (retained bake or direct), so a lazy renderer
+   * never compiles in play (#1736). Resolves once all are built; a failed one rejects.
+   */
+  prewarm(): Promise<void>
   /** Records the UI into `encoder`, over `target`; returns whether anything was drawn. */
   encode(encoder: GPUCommandEncoder, scene: HwSceneSource, target: GPUTextureView | (() => GPUTextureView), targetSize: readonly [number, number], frame: HwUiFrame): boolean
   stats(): HwUiStats
@@ -184,8 +190,10 @@ export function pyramidSize(target: readonly [number, number]): { width: number;
 }
 
 async function compiled(device: GPUDevice, label: string, code: string): Promise<GPUShaderModule> {
+  const began = performance.now()
   const module = device.createShaderModule({ label, code })
   const info = await module.getCompilationInfo()
+  noteBusy('shader', label, began, performance.now())
   const errors = info.messages.filter(m => m.type === 'error')
   if (errors.length) throw new Error(`${label}: ${errors.map(m => `${m.lineNum}:${m.linePos} ${m.message}`).join('; ')}`)
   return module
@@ -338,7 +346,17 @@ export async function createHwUiRenderer(device: GPUDevice, options: HwUiOptions
   let destroyed = false
   let lazyCompileError: unknown = null
 
-  const buildByKey = async (key: string): Promise<void> => {
+  // One build a key at a time: the prewarm and the lazy queue share it, so neither compiles a pipeline twice (#1736).
+  const building = new Map<string, Promise<void>>()
+  const buildByKey = (key: string): Promise<void> => {
+    let p = building.get(key)
+    if (!p) {
+      p = buildOnce(key).finally(() => { building.delete(key) })
+      building.set(key, p)
+    }
+    return p
+  }
+  const buildOnce = async (key: string): Promise<void> => {
     if (destroyed || renderPipes.has(key) || computePipes.has(key)) return
     if (key === 'down') {
       const p = await makeDownPipe()
@@ -607,6 +625,18 @@ export async function createHwUiRenderer(device: GPUDevice, options: HwUiOptions
       return theme
     },
     storageFormat, canRetain,
+    prewarm() {
+      // (`cover` is the storage overlay's, which the page's mount never asks for.)
+      const keys = ['down', 'guide', 'coverBlend', 'wipe', 'occlude']
+      for (let family = 0; family < MATERIALS.length; family++) {
+        keys.push(uiKey(theme.translucent, false, family), uiKey(theme.translucent, true, family))
+      }
+      // Every build settles before this does, so a failure never leaves others in flight for the lazy queue to repeat.
+      return Promise.allSettled(keys.map((k) => buildByKey(k))).then((results) => {
+        const failed = results.find((r): r is PromiseRejectedResult => r.status === 'rejected')
+        if (failed) throw failed.reason
+      })
+    },
     setPrimitives(next) { list = next },
     encode(encoder, scene, target, targetSize, frame) {
       const began = performance.now()

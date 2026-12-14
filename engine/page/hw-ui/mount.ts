@@ -36,6 +36,11 @@ export interface HwUiMountOptions {
    * Defaults to `true` in browsers (`typeof requestAnimationFrame === 'function'`) and `false` in headless Node tests.
    */
   lazy?: boolean
+  /**
+   * With `lazy`, compile every pipeline the current theme can ask for before resolving (#1736), so none compiles in
+   * play: the page mounts it behind the loader. A failure here leaves the lazy path to try again on demand.
+   */
+  prewarm?: boolean
 }
 
 /** Whether this visit asked for the pass (`?hwui=1` or a stored `vw.hwui`). */
@@ -53,6 +58,14 @@ export async function mountHwUi(options: HwUiMountOptions): Promise<HwUiMount | 
   try {
     const lazy = options.lazy ?? (typeof requestAnimationFrame === 'function')
     renderer = await createHwUiRenderer(device, { format, display: options.display, lazy })
+    if (lazy && options.prewarm) {
+      try {
+        renderer.setTheme(adapter.build())
+        await renderer.prewarm()
+      } catch (e) {
+        console.warn('hardware UI pipelines did not all warm; the rest compile on demand', e)
+      }
+    }
   } catch (e) {
     console.warn('hardware UI pass failed to build; the CSS hardware stays', e)
     adapter.destroy()

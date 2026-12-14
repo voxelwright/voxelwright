@@ -2,6 +2,7 @@
 // Keeps steady-state per-frame sampling allocation-free via pre-allocated Float32Array rings and hoisted stall handler.
 import type { GovernorFacts, RecorderDeps } from '../recorder.ts'
 import { r1, r2, type PushAnomalyFn, type PushEventFn, type RecorderProbe } from './shared.ts'
+import { blameWindow } from '../stall-blame.ts'
 
 export const GAPS_MAX = 600
 export const STALL_MS = 150
@@ -118,6 +119,7 @@ export function createTimingProbe(opts: TimingProbeOptions): TimingProbe {
 
   const recordFrameStall = (
     stallMs: number,
+    endMs: number,
     p: ReturnType<RecorderDeps['perf']>,
     rawPerf?: { readonly rawCpuMs?: number; readonly laps?: Readonly<Record<string, number>> },
   ) => {
@@ -136,12 +138,19 @@ export function createTimingProbe(opts: TimingProbeOptions): TimingProbe {
       }
       if (Object.keys(picked).length) lapsDetail = picked
     }
+    // What else was busy in the gap (#1736): compiles, shader modules, uploads, long tasks, wasm growth.
+    // The gap is between frame timestamps (`now`), so it is blamed over exactly that span, not up to the call.
+    const culprits = blameWindow(endMs - stallMs, endMs)
+    const top = culprits[0]
+    const culprit = top ? `${top.kind} ${top.name}` : 'unknown'
     opts.pushAnomaly(
       'frame_stall',
       'medium',
-      `Frame stall ${Math.round(stallMs)} ms (gpu ${p.gpuMs.toFixed(1)} ms, bodies ${p.bodies})`,
+      `Frame stall ${Math.round(stallMs)} ms (gpu ${p.gpuMs.toFixed(1)} ms, bodies ${p.bodies}; ${top ? `${culprit} ${Math.round(top.ms)} ms` : 'culprit unknown'})`,
       {
         gapMs: r1(stallMs), gpuMs: r1(p.gpuMs), cpuMs: r1(p.cpuMs),
+        culprit,
+        ...(culprits.length ? { culprits } : {}),
         ...(rawCpuMs !== undefined && Number.isFinite(rawCpuMs) ? { rawCpuMs: r1(rawCpuMs) } : {}),
         ...(p.workCpuMs !== undefined ? { workCpuMs: r1(p.workCpuMs) } : {}),
         ...(p.presentWaitMs !== undefined ? { presentWaitMs: r1(p.presentWaitMs) } : {}),
@@ -221,7 +230,7 @@ export function createTimingProbe(opts: TimingProbeOptions): TimingProbe {
           const active = !p.paused && !p.resting && !p.mapOpen && now > hiddenUntil
           if (active) {
             const postHoldMs = Math.min(gapMs, Math.max(0, perfNow - lastHoldEndedAt))
-            if (postHoldMs > STALL_MS && now - opts.startedMs > 3000) recordFrameStall(postHoldMs, p, rawPerf)
+            if (postHoldMs > STALL_MS && now - opts.startedMs > 3000) recordFrameStall(postHoldMs, now, p, rawPerf)
           }
           return
         }
@@ -232,7 +241,7 @@ export function createTimingProbe(opts: TimingProbeOptions): TimingProbe {
       gapHead = gapHead + 1 === GAPS_MAX ? 0 : gapHead + 1
       if (gapCount < GAPS_MAX) gapCount++
       if (gapMs > worstGapMs) worstGapMs = gapMs
-      if (gapMs > STALL_MS && now - opts.startedMs > 3000) recordFrameStall(gapMs, p, rawPerf)
+      if (gapMs > STALL_MS && now - opts.startedMs > 3000) recordFrameStall(gapMs, now, p, rawPerf)
       if (gapMs >= 0 && gapMs <= LOW_FPS_LONG_MS) {
         lowRing[lowHead] = gapMs
         lowHead = lowHead + 1 === LOW_FPS_RING ? 0 : lowHead + 1

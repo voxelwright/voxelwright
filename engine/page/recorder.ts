@@ -70,6 +70,7 @@ import {
   createMemoryProbe,
   type MemoryProbe,
 } from './recorder/memory-probe.ts'
+import { noteWasmGrowth, observeLongTasks } from './stall-blame.ts'
 import {
   CRASH_EVENTS_MAX,
   CRASH_MAX_AGE_MS,
@@ -581,6 +582,8 @@ export interface RecorderDeps {
   latePipelineCompiles?: () => readonly LatePipelineCompileEvent[]
   /** Uncapped total count of late pipeline compiles (`pipeline-registry.ts`, #1610). */
   latePipelineCompileCount?: () => number
+  /** The page's wasm memory, bytes: a frame it grows in is noted as busy, for `frame_stall` to blame (#1736). */
+  pageWasmBytes?: () => number
   clock: () => number
   groundAt: (x: number, z: number) => number
   tunnelY?: (x: number, z: number) => number
@@ -966,6 +969,8 @@ export function createRecorder(deps: RecorderDeps): Recorder {
     windowTarget: deps.probeTargets?.window,
   })
 
+  let wasmBytesWas = 0
+  let releaseLongTasks: (() => void) | null = null
   const timingProbe = createTimingProbe({
     startedMs,
     settings: deps.settings,
@@ -1437,6 +1442,7 @@ export function createRecorder(deps: RecorderDeps): Recorder {
 
   const attachAll = () => {
     if (attached) return
+    releaseLongTasks ??= observeLongTasks()
     const installed: RecorderProbe[] = []
     try {
       for (let i = 0; i < probeList.length; i++) {
@@ -1447,6 +1453,9 @@ export function createRecorder(deps: RecorderDeps): Recorder {
       for (let i = installed.length - 1; i >= 0; i--) {
         try { installed[i].dispose() } catch { /* rollback remaining probes */ }
       }
+      // The shared long-task observer is reference-counted: a failed attach gives its hold back (#1736).
+      releaseLongTasks?.()
+      releaseLongTasks = null
       attached = false
       throw err
     }
@@ -1459,6 +1468,8 @@ export function createRecorder(deps: RecorderDeps): Recorder {
 
   const disposeAll = () => {
     attached = false
+    releaseLongTasks?.()
+    releaseLongTasks = null
     for (let i = probeList.length - 1; i >= 0; i--) {
       try { probeList[i].dispose() } catch { /* dispose remaining probes */ }
     }
@@ -1514,6 +1525,12 @@ export function createRecorder(deps: RecorderDeps): Recorder {
       if (!enabled) return
       hotNum[3] += dt
       const p = deps.perf()
+      if (deps.pageWasmBytes) {
+        // Grown since the last frame: an observation at this frame's time, not a measured span (its cost is unknown).
+        const bytes = deps.pageWasmBytes()
+        noteWasmGrowth(wasmBytesWas, bytes, now)
+        wasmBytesWas = bytes
+      }
       timingProbe.sampleFrame(gapMs, now, p, rawPerf)
 
       hotNum[4] = now

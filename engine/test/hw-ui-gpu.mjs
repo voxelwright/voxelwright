@@ -1414,6 +1414,59 @@ await check('lazy hw-ui compiles zero pipelines at init, paces needed variants 1
   r.destroy()
 })
 
+await check('lazy hw-ui prewarm() compiles every pipeline either path asks for, so no compile lands in play (#1736)', async () => {
+  const device = fakeDevice()
+  const r = await createHwUiRenderer(device, { format: 'bgra8unorm', lazy: true })
+  r.setTheme(HARDWARE_PRESETS['obsidian-walnut'].build)
+  await r.prewarm()
+  const warmed = device.log.pipelines.length
+  assert.equal(warmed, 5 + 2 * MATERIALS.length, `prewarm builds down, guide, coverBlend, wipe, occlude and both ui variants of every material (got ${warmed})`)
+  assert.equal(r.stats().pendingPipelines, 0)
+  const prims = [{ kind: 'panel', x: 40, y: 40, w: 300, h: 180 }, { kind: 'keycap', x: 60, y: 60, w: 40, h: 40 }, { kind: 'cavity', x: 120, y: 60, w: 40, h: 40 }]
+  r.setPrimitives(prims)
+  assert.equal(r.encode(fakeEncoder(), scene, target, [1920, 1080], { ...frame, retained: true }), true, 'retained path draws on its first frame after prewarm')
+  assert.equal(r.encode(fakeEncoder(), scene, target, [1920, 1080], { ...frame, retained: false }), true, 'direct path draws on its first frame after prewarm')
+  assert.equal(device.log.pipelines.length, warmed, 'no pipeline compiled after prewarm on either path')
+  r.destroy()
+})
+
+await check('hw-ui prewarm settles every build before failing, and the lazy queue never compiles a pipeline twice (#1736)', async () => {
+  const base = fakeDevice()
+  const resolvers = []
+  const calls = new Map()
+  const count = (label) => calls.set(label, (calls.get(label) ?? 0) + 1)
+  const dev = {
+    ...base,
+    createRenderPipelineAsync: (d) => {
+      count(d.label)
+      if (d.label === 'hw-ui-wipe') return Promise.reject(new Error('wipe failed'))
+      return new Promise((resolve) => resolvers.push(() => resolve({ label: d.label })))
+    },
+    createComputePipelineAsync: (d) => {
+      count(d.label)
+      return new Promise((resolve) => resolvers.push(() => resolve({ label: d.label })))
+    },
+  }
+  const r = await createHwUiRenderer(dev, { format: 'bgra8unorm', lazy: true })
+  r.setTheme(HARDWARE_PRESETS['obsidian-walnut'].build)
+  let warmDone = false
+  let warmError = null
+  const warm = r.prewarm().then(() => { warmDone = true }, (e) => { warmDone = true; warmError = e })
+  // Let the failing build reject while the others are still compiling.
+  for (let i = 0; i < 20 && !calls.has('hw-ui-wipe'); i++) { resolvers.splice(0).forEach((f) => f()); await new Promise((res) => setTimeout(res, 1)) }
+  await new Promise((res) => setTimeout(res, 2))
+  assert.equal(warmDone, false, 'prewarm waits for builds still in flight instead of rejecting on the first failure')
+  // Play asks for the same pipelines while they compile.
+  r.setPrimitives([{ kind: 'panel', x: 40, y: 40, w: 300, h: 180 }])
+  r.encode(fakeEncoder(), scene, target, [1920, 1080], { ...frame, retained: true })
+  for (let i = 0; i < 200 && resolvers.length; i++) { resolvers.splice(0).forEach((f) => f()); await new Promise((res) => setTimeout(res, 1)) }
+  await warm
+  assert.match(String(warmError?.message), /wipe failed/, 'prewarm reports the failed build')
+  const twice = [...calls].filter(([label, n]) => label !== 'hw-ui-wipe' && n > 1).map(([label]) => label)
+  assert.deepEqual(twice, [], `no pipeline compiled twice (got ${twice.join(', ')})`)
+  r.destroy()
+})
+
 await check('main.ts gates hw-ui behind hwGpuDecision (zero compile on min tier), defers boot mount, and lazy-mounts on tier upgrade (#1573)', () => {
   const mainSrc = read('../games/voxels-world/places/sf/main.ts')
   const ownerSrc = read('../games/voxels-world/places/sf/main/hw-ui-owner.ts')

@@ -289,6 +289,21 @@ export function sayHuskLoad(v) {
 }
 
 /** One line a failure, for a console. */
+/**
+ * On a phone profile, every pipeline compile in play after the loader fails a run (#1736): one held an iPhone's frames
+ * for up to a second. `pipelines` is the page's `pipelineRegistry()` snapshot; `playCompilesStarted` counts requests
+ * or starts after the loader (idle, failed and unfinished compiles too). No count fails: it cannot rule compiles out.
+ * Returns null when the run passes this rule, else the reason.
+ */
+export function judgePhoneCompiles(profileName, pipelines) {
+  if (!String(profileName).startsWith('phone')) return null
+  if (typeof pipelines?.playCompilesStarted !== 'number') {
+    return 'no compile telemetry: the page does not report pipelineRegistry().playCompilesStarted, so compiles in play cannot be ruled out'
+  }
+  if (pipelines.playCompilesStarted === 0) return null
+  return `${pipelines.playCompilesStarted} pipeline compile(s) in play after the loader (${pipelines.playCompilesPending ?? '?'} unfinished): ${(pipelines.playCompileLabels ?? []).join(', ')}`
+}
+
 export function sayVerdict(verdict, label = 'play') {
   const f = verdict.facts
   const head = `${label}: ${verdict.ok ? 'smooth' : 'NOT SMOOTH'} · median ${f.fpsP50 ?? '-'} fps · slow frames ${f.fpsP95 ?? '-'} fps · ${f.stalls ?? '-'} stalls · worst ${f.worstGapMs ?? '-'} ms · target ${f.targetFps}${f.evenShare !== undefined ? ` · even ${r1(f.evenShare * 100)}%` : ''}${f.gpuMs !== undefined ? ` · gpu ${f.gpuMs} ms` : ''}`
@@ -324,6 +339,14 @@ if (isMain) {
     check(!v.ok, `"${one.said}" (${one.name}, ${one.settings.graphics}, ${one.viewport.join('x')}) fails: ${rules(v)}`)
   }
   const by = Object.fromEntries(reported.map((one) => [one.name, judgeReport(one)]))
+
+  // A compile in play on a phone fails the run, counted from its request: idle, failed and unfinished ones too (#1736).
+  check(judgePhoneCompiles('phone-landscape', { latePipelineCompiles: 0, playCompilesStarted: 2, playCompilesPending: 1, playCompileLabels: ['hw-ui-cover-blend', 'gtao-horizon-vis'] })?.includes('hw-ui-cover-blend'),
+    'a phone run with an idle or unfinished compile in play fails, though latePipelineCompiles is 0')
+  check(/no compile telemetry/.test(judgePhoneCompiles('phone', { latePipelineCompiles: 0 }) ?? ''), 'a phone run without compile telemetry fails instead of passing')
+  check(/no compile telemetry/.test(judgePhoneCompiles('phone', null) ?? ''), 'a phone run with no pipeline registry fails')
+  check(judgePhoneCompiles('phone', { playCompilesStarted: 0, playCompilesPending: 0, playCompileLabels: [] }) === null, 'a phone run with no compile in play passes this rule')
+  check(judgePhoneCompiles('desktop', null) === null, 'desktop runs are not judged on compiles')
   check(by['desktop-ultra-night-16fps'].failures.some((x) => x.rule === 'rate' && /GPU-bound: 54\.7 ms/.test(x.message)), 'the 16 fps desktop session is named GPU-bound, with its GPU time')
   check(by['desktop-ultra-night-16fps'].failures.some((x) => x.rule === 'thread' && /`draw`/.test(x.message)), 'its 211 ms `draw` lap is named')
   check(rules(by['phone-min-59fps-with-freezes']).includes('freeze') && !rules(by['phone-min-59fps-with-freezes']).includes('rate'), 'a session at 59 fps with a 3.8 s freeze fails on the freeze, not on its rate')

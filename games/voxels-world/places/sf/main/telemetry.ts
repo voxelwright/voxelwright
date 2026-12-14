@@ -255,6 +255,7 @@ export function createTelemetrySystem(deps: TelemetryDeps): TelemetrySystem {
       gpuPassMs: () => deps.getGpuPassMs?.() ?? null,
       latePipelineCompiles: () => getLatePipelineCompiles(activeDevice()),
       latePipelineCompileCount: () => getPipelineRegistrySnapshot(activeDevice()).latePipelineCompiles,
+      pageWasmBytes: () => core.memory.buffer.byteLength,
       clock: () => folkClock.now(),
       groundAt: (x, z) => core.ground_at(x, z),
       tunnelY: (x, z) => core.bay_tunnel_y?.(Math.round(x), Math.round(z)) ?? -1_000_000_000,
