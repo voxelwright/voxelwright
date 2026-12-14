@@ -227,36 +227,51 @@ function stateFor(device: GPUDevice): DeviceRegistryState {
   return st
 }
 
-function runBoundedAsyncCompile<T>(st: DeviceRegistryState, run: () => Promise<T>): Promise<T> {
+function hasCompileSlot(st: DeviceRegistryState): boolean {
   const limit = st.asyncCompileLimit
-  if (!(limit > 0) || !Number.isFinite(limit)) {
-    return run()
+  return !(limit > 0) || !Number.isFinite(limit) || st.asyncCompileInFlight < limit
+}
+
+function startBoundedAsyncCompile<T>(
+  st: DeviceRegistryState,
+  run: () => Promise<T>,
+  draining: boolean,
+): Promise<T> {
+  st.asyncCompileInFlight++
+  let promise: Promise<T>
+  try {
+    promise = run()
+  } catch (err) {
+    st.asyncCompileInFlight = Math.max(0, st.asyncCompileInFlight - 1)
+    if (!draining) drainAsyncCompileWaiters(st)
+    return Promise.reject(err)
   }
-  const start = (): Promise<T> => {
-    st.asyncCompileInFlight++
-    let promise: Promise<T>
-    try {
-      promise = run()
-    } catch (err) {
-      releaseAsyncCompileSlot(st)
-      return Promise.reject(err)
-    }
-    return promise.finally(() => releaseAsyncCompileSlot(st))
+  return Promise.resolve(promise).finally(() => releaseAsyncCompileSlot(st))
+}
+
+function drainAsyncCompileWaiters(st: DeviceRegistryState): void {
+  while (st.asyncCompileWaiters.length > 0 && hasCompileSlot(st)) {
+    const next = st.asyncCompileWaiters.shift()
+    if (!next) break
+    next()
   }
-  if (st.asyncCompileInFlight < limit) {
-    return start()
+}
+
+function runBoundedAsyncCompile<T>(st: DeviceRegistryState, run: () => Promise<T>): Promise<T> {
+  if (st.asyncCompileWaiters.length === 0 && hasCompileSlot(st)) {
+    return startBoundedAsyncCompile(st, run, false)
   }
   return new Promise<T>((resolve, reject) => {
     st.asyncCompileWaiters.push(() => {
-      start().then(resolve, reject)
+      startBoundedAsyncCompile(st, run, true).then(resolve, reject)
     })
+    drainAsyncCompileWaiters(st)
   })
 }
 
 function releaseAsyncCompileSlot(st: DeviceRegistryState): void {
   st.asyncCompileInFlight = Math.max(0, st.asyncCompileInFlight - 1)
-  const next = st.asyncCompileWaiters.shift()
-  if (next) next()
+  drainAsyncCompileWaiters(st)
 }
 
 /** Initializes or updates the pipeline registry state when a `GPUDevice` opens. */
@@ -269,6 +284,7 @@ export function initPipelineRegistry(
   if (opts?.mode) st.mode = opts.mode
   if (opts?.maxConcurrentCompiles !== undefined && Number.isFinite(opts.maxConcurrentCompiles) && opts.maxConcurrentCompiles >= 1) {
     st.asyncCompileLimit = Math.floor(opts.maxConcurrentCompiles)
+    drainAsyncCompileWaiters(st)
   }
 }
 
@@ -403,14 +419,18 @@ export function createRenderPipelineAsync(
   const label = descriptor.label || meta.shaderId || '(unlabeled-render)'
   assertWarmPhase(meta.warmPhase, label)
   const st = stateFor(device)
-  const startedAtMs = perfNow()
-  const initiatedAfterDismiss = st.loaderDismissed
   const overrideMask = formatOverrideMask(
     meta.overrideMask,
     descriptor.vertex?.constants,
     descriptor.fragment?.constants,
   )
-  return runBoundedAsyncCompile(st, () => device.createRenderPipelineAsync(descriptor)).then((pipeline) => {
+  let startedAtMs = 0
+  let initiatedAfterDismiss = false
+  return runBoundedAsyncCompile(st, () => {
+    startedAtMs = perfNow()
+    initiatedAfterDismiss = st.loaderDismissed
+    return device.createRenderPipelineAsync(descriptor)
+  }).then((pipeline) => {
     recordPipelineComplete(st, 'render', false, label, meta, overrideMask, startedAtMs, initiatedAfterDismiss)
     return pipeline
   })
@@ -428,10 +448,14 @@ export function createComputePipelineAsync(
   const label = descriptor.label || meta.shaderId || '(unlabeled-compute)'
   assertWarmPhase(meta.warmPhase, label)
   const st = stateFor(device)
-  const startedAtMs = perfNow()
-  const initiatedAfterDismiss = st.loaderDismissed
   const overrideMask = formatOverrideMask(meta.overrideMask, descriptor.compute?.constants)
-  return runBoundedAsyncCompile(st, () => device.createComputePipelineAsync(descriptor)).then((pipeline) => {
+  let startedAtMs = 0
+  let initiatedAfterDismiss = false
+  return runBoundedAsyncCompile(st, () => {
+    startedAtMs = perfNow()
+    initiatedAfterDismiss = st.loaderDismissed
+    return device.createComputePipelineAsync(descriptor)
+  }).then((pipeline) => {
     recordPipelineComplete(st, 'compute', false, label, meta, overrideMask, startedAtMs, initiatedAfterDismiss)
     return pipeline
   })
