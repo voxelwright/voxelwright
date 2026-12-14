@@ -21,6 +21,7 @@ export function buildCompatHarnessPlugin(): EnginePlugin<GameServices> {
         get world() { return gpuSvc.world },
         get march() { return gpuSvc.pipelines?.march ?? null },
         get shaders() { return gpuSvc.pipelines?.shaders ?? null },
+        get settingsTrace() { return gpuSvc.pipelines?.settingsTrace() ?? null },
         get pipelines() { return gpuSvc.device ? getPipelineRegistrySnapshot(gpuSvc.device) : null },
         pose: camSvc.controller!.pose,
         input: env.controls,

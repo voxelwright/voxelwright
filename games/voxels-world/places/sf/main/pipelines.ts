@@ -22,7 +22,6 @@ import type { GroundTrails } from '../../../../../engine/page/ground-trails.ts'
 import type { BrickSurfacePass } from '../../../../../engine/page/brick-surface.ts'
 import type { WindFieldPass } from '../../../../../engine/page/wind-field.ts'
 import type { ClothBanners } from '../../../../../engine/page/cloth-banners.ts'
-import { GROUND_TRAIL_HIGH_DIM, GROUND_TRAIL_LOW_DIM } from '../../../../../engine/page/ground-trails.ts'
 import type { HeroRenderer } from '../../../../../engine/page/hero-mesh.ts'
 import type { Hud } from '../../../../../engine/page/hud.ts'
 import type { Input } from '../../../../../engine/page/input.ts'
@@ -74,6 +73,8 @@ import {
 } from '../../../../../engine/page/pipeline-registry.ts'
 
 import { createDeferredSound } from './deferred-sound.ts'
+import { buildWithLatestOptions, createLazyPasses } from './lazy-passes.ts'
+import type { LazyTrace } from './lazy-owner.ts'
 import { createFirst5mPrewarm } from './pipeline-prewarm.ts'
 import { createSecondaryWarmup, type WarmupContext } from './pipeline-warmup.ts'
 
@@ -354,6 +355,8 @@ export interface PipelinesController {
   resetVolumetrics(): void
   resetTaa(): void
   pendingOpenings(): Promise<void>[]
+  /** Per lazy pass, the setting asked for and the one installed, as of this call (#1684). */
+  settingsTrace(): readonly LazyTrace[]
 
   readonly soundEnabled: boolean
   readonly taaFailed: boolean
@@ -501,6 +504,8 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
   })
 
   let clusterLightsEnabled = deps.initialClusterLightsEnabled
+  // The boot tier at boot; after a lost device, the tier that was in use.
+  const openSpec = qualitySpecFor(deps.getActiveTier(), phone)
   const [
     march,
     blit,
@@ -534,7 +539,7 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
       : Promise.resolve<TaaPass | null>(null),
     eagerDynShadows && dynShadowsAsked
       ? import('../../../../../engine/page/dynamic-shadows.ts')
-          .then(({ createDynamicShadows }) => createDynamicShadows(device, bootSpec.dynShadowSize, dynShadowOpts))
+          .then(({ createDynamicShadows }) => createDynamicShadows(device, openSpec.dynShadowSize, dynShadowOpts))
           .catch((e) => { console.warn('dynShadows init failed:', e); return null })
       : Promise.resolve<DynamicShadows | null>(null),
     eagerSkyLut && skyLutAsked && hasCompute
@@ -550,7 +555,7 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
     // On phones and the landing (#708), defer FroxelFog 3D volume allocation until fog/rain/overcast weather actually activates (#255).
     eagerFroxelFog && froxelFogAsked && hasCompute && !phone && !globalThis.VW_LANDING
       ? import('../../../../../engine/page/froxel-fog.ts')
-          .then(({ createFroxelFog }) => createFroxelFog(device, bootSpec.froxelDims))
+          .then(({ createFroxelFog }) => createFroxelFog(device, openSpec.froxelDims))
           .catch((e) => { console.warn('froxelFog init failed:', e); return null })
       : Promise.resolve<FroxelFogPass | null>(null),
     eagerGi && giAlloc && hasCompute
@@ -594,31 +599,6 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
     eagerAll ? import('../../../../../engine/page/wheels.ts').then(({ wheels }) => wheels(device, gpu.sceneFormat, march.localLights.buffer, march.tubeLights.buffer, { ...deferPass, world: () => ({ globals: march.globals, sunMap: march.sun.all }) })) : Promise.resolve<Wheels | null>(null),
   ])
 
-  let planetOpening: Promise<void> | null = null
-  let skyEggsOpening: Promise<void> | null = null
-  let catenaryOpening: Promise<void> | null = null
-  let groundTrailsOpening: Promise<void> | null = null
-  let brickSurfaceOpening: Promise<void> | null = null
-  let windFieldOpening: Promise<void> | null = null
-  let clothBannersOpening: Promise<void> | null = null
-  let ambientAirOpening: Promise<void> | null = null
-  let drivingVfxOpening: Promise<void> | null = null
-  let racingRibbonOpening: Promise<void> | null = null
-  let roosterParticlesOpening: Promise<void> | null = null
-  let shallowWaterOpening: Promise<void> | null = null
-  let debrisParticlesOpening: Promise<void> | null = null
-  let gpuSmokeOpening: Promise<void> | null = null
-  let gpuSdfOpening: Promise<void> | null = null
-  let furnitureOpening: Promise<void> | null = null
-  let skyLutOpening: Promise<void> | null = null
-  let clusterOpening: Promise<void> | null = null
-  let taaOpening: Promise<void> | null = null
-  let taaFailed = false
-  let dynShadowsOpening: Promise<void> | null = null
-  let giOpening: Promise<void> | null = null
-  let froxelFogOpening: Promise<void> | null = null
-  let volCloudsGrowing: Promise<void> | null = null
-  let restirOpening: Promise<void> | null = null
   let heroWarming: Promise<HeroRenderer> | undefined
   let heroLoading: Promise<HeroRenderer> | undefined
   let destroyed = false
@@ -649,30 +629,7 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
     Math.max(1, (Math.max(1, Math.round((canvas.height || initMax[1]) * deps.getScale())) + 1) >> 1),
   ]
 
-  const ensurePlanet = (): Promise<void> => {
-    if (destroyed || ctrl.planet) return Promise.resolve()
-    if (planetOpening) return planetOpening
-    return (planetOpening = import('../../../../../engine/page/space.ts')
-      .then(({ space }) => space(device, gpu.sceneFormat))
-      .then(
-        (p) => { if (destroyed) { p.destroy?.(); return } ctrl.planet = p },
-        (e: unknown) => { console.warn('space lazy init failed:', e) },
-      )
-      .finally(() => { planetOpening = null }))
-  }
-
-  const ensureSkyEggs = (): Promise<void> => {
-    if (destroyed || ctrl.skyEggs) return Promise.resolve()
-    if (skyEggsOpening) return skyEggsOpening
-    return (skyEggsOpening = import('../../../../../engine/page/eggs-sky.ts')
-      .then(({ eggSky }) => eggSky(device, gpu.sceneFormat, march))
-      .then(
-        (p) => { if (destroyed) { p.destroy?.(); return } ctrl.skyEggs = p },
-        (e: unknown) => { console.warn('eggSky lazy init failed:', e) },
-      )
-      .finally(() => { skyEggsOpening = null }))
-  }
-
+  let furnitureOpening: Promise<void> | null = null
   /** The street's lamps, signs and poles in their true shapes (#1450): the makers leave their cells out, so this opens with the world. */
   const ensureFurniture = (): Promise<void> => {
     if (destroyed || !BAY_ON || !FURNITURE_ON || furnitureView()) return Promise.resolve()
@@ -681,226 +638,6 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
       sparks: async () => (await import('../../../../../engine/page/street-sparks.ts')).createSparksView(device, gpu.sceneFormat, furniture),
       cells: () => world.showFurnitureCells(), lost: isStopped,
     }))
-  }
-
-  const ensureCatenaryWires = (): Promise<void> => {
-    if (destroyed || !BAY_ON || !CATENARY_WIRES_ON || ctrl.catenaryWires) return Promise.resolve()
-    if (catenaryOpening) return catenaryOpening
-    return (catenaryOpening = import('../../../../../engine/page/catenary-wires.ts')
-      .then(({ createCatenaryWires }) => createCatenaryWires(device, gpu.sceneFormat, { shadowResolution: phone ? 512 : 1024 }))
-      .then(
-        (p) => { if (destroyed) { p.destroy(); return } ctrl.catenaryWires = p; march.setExternalPasses({ catenaryWires: p }) },
-        (e: unknown) => { console.warn('catenaryWires lazy init failed:', e); ctrl.catenaryEnabled = false },
-      )
-      .finally(() => { catenaryOpening = null }))
-  }
-
-  let groundTrailsFailed = false
-  const ensureGroundTrails = (): Promise<void> => {
-    if (destroyed || !groundTrailsWanted || groundTrailsFailed || ctrl.groundTrails) return Promise.resolve()
-    if (groundTrailsOpening) return groundTrailsOpening
-    const spec = qualitySpecFor(deps.getActiveTier(), phone)
-    const dim = (phone || deps.getActiveFeatures().fastShade || spec.groundTrails === 'low') ? GROUND_TRAIL_LOW_DIM : GROUND_TRAIL_HIGH_DIM
-    return (groundTrailsOpening = import('../../../../../engine/page/ground-trails.ts')
-      .then(({ createGroundTrails }) => createGroundTrails(device, { dim }))
-      .then(
-        (pass) => { if (destroyed) { pass.destroy(); return } ctrl.groundTrails = pass; march.setExternalPasses({ groundTrails: pass }) },
-        (e: unknown) => { groundTrailsFailed = true; console.warn('groundTrails lazy init failed:', e) },
-      )
-      .finally(() => { groundTrailsOpening = null }))
-  }
-
-  let brickSurfaceFailed = false
-  const ensureBrickSurface = (): Promise<void> => {
-    if (destroyed || !brickSurfaceWanted || brickSurfaceFailed || ctrl.brickSurface) return Promise.resolve()
-    if (brickSurfaceOpening) return brickSurfaceOpening
-    const spec = qualitySpecFor(deps.getActiveTier(), phone)
-    const preset = (phone || spec.brickSurface === 'low') ? 'low' : 'high'
-    return (brickSurfaceOpening = import('../../../../../engine/page/brick-surface.ts')
-      .then(({ createBrickSurface }) => createBrickSurface(device, { preset }))
-      .then(
-        (pass) => {
-          if (destroyed) { pass.destroy(); return }
-          ctrl.brickSurface = pass
-          world.onSectorReady = (sx, sy, sz, editBox) => { ctrl.brickSurface?.notifySectorReady(sx, sy, sz, editBox) }
-          march.setExternalPasses({ brickSurface: pass })
-        },
-        (e: unknown) => { brickSurfaceFailed = true; console.warn('brickSurface lazy init failed:', e) },
-      )
-      .finally(() => { brickSurfaceOpening = null }))
-  }
-
-  let windFieldFailed = false
-  const ensureWindField = (): Promise<void> => {
-    if (destroyed || !windFieldWanted || windFieldFailed || ctrl.windField) return Promise.resolve()
-    if (windFieldOpening) return windFieldOpening
-    return (windFieldOpening = import('../../../../../engine/page/wind-field.ts')
-      .then(({ createWindField }) => createWindField(device))
-      .then(
-        (pass) => {
-          if (destroyed) { pass.destroy(); return }
-          ctrl.windField = pass
-          march.setExternalPasses({ windField: pass })
-        },
-        (e: unknown) => { windFieldFailed = true; console.warn('windField lazy init failed:', e) },
-      )
-      .finally(() => { windFieldOpening = null }))
-  }
-
-  let clothBannersFailed = false
-  const ensureClothBanners = (): Promise<void> => {
-    if (destroyed || !clothBannersWanted || clothBannersFailed || ctrl.clothBanners) return Promise.resolve()
-    if (clothBannersOpening) return clothBannersOpening
-    return (clothBannersOpening = import('../../../../../engine/page/cloth-banners.ts')
-      .then(({ createClothBanners }) => createClothBanners(device, gpu.sceneFormat))
-      .then(
-        (pass) => {
-          if (destroyed) { pass.destroy(); return }
-          ctrl.clothBanners = pass
-        },
-        (e: unknown) => { clothBannersFailed = true; console.warn('clothBanners lazy init failed:', e) },
-      )
-      .finally(() => { clothBannersOpening = null }))
-  }
-
-  let ambientAirFailed = false
-  const ensureAmbientAir = (): Promise<void> => {
-    if (destroyed || !ambientAirWanted || ambientAirFailed || ctrl.ambientAir) return Promise.resolve()
-    if (ambientAirOpening) return ambientAirOpening
-    return (ambientAirOpening = import('../../../../../engine/page/ambient-air.ts')
-      .then(({ createAmbientAir }) => createAmbientAir(device, gpu.sceneFormat))
-      .then(
-        (p) => { if (destroyed) { p.destroy(); return } ctrl.ambientAir = p },
-        (e: unknown) => { ambientAirFailed = true; console.warn('ambientAir lazy init failed:', e) },
-      )
-      .finally(() => { ambientAirOpening = null }))
-  }
-
-  let drivingVfxFailed = false
-  const ensureDrivingVfx = (): Promise<void> => {
-    if (destroyed || stageWorkbench || drivingVfxFailed || ctrl.drivingVfx) return Promise.resolve()
-    if (drivingVfxOpening) return drivingVfxOpening
-    return (drivingVfxOpening = import('../../../../../engine/page/driving-vfx.ts')
-      .then(({ createDrivingVfx }) => createDrivingVfx(device, gpu.sceneFormat))
-      .then(
-        (p) => { if (destroyed) { p.destroy(); return } ctrl.drivingVfx = p },
-        (e: unknown) => { drivingVfxFailed = true; console.warn('drivingVfx lazy init failed:', e) },
-      )
-      .finally(() => { drivingVfxOpening = null }))
-  }
-
-  let racingRibbonFailed = false
-  const ensureRacingRibbon = (): Promise<void> => {
-    if (destroyed || stageWorkbench || racingRibbonFailed || ctrl.racingRibbon) return Promise.resolve()
-    if (racingRibbonOpening) return racingRibbonOpening
-    return (racingRibbonOpening = import('../../../../../engine/page/racing/racing-line.ts')
-      .then(({ createRacingRibbon }) => createRacingRibbon(device, gpu.sceneFormat))
-      .then(
-        (p) => { if (destroyed) { p.destroy(); return } ctrl.racingRibbon = p },
-        (e: unknown) => { racingRibbonFailed = true; console.warn('racingRibbon lazy init failed:', e) },
-      )
-      .finally(() => { racingRibbonOpening = null }))
-  }
-
-  let roosterParticlesFailed = false
-  const ensureRoosterParticles = (): Promise<void> => {
-    if (destroyed || stageWorkbench || !hasCompute || roosterParticlesFailed || ctrl.roosterParticles) return Promise.resolve()
-    if (roosterParticlesOpening) return roosterParticlesOpening
-    return (roosterParticlesOpening = import('../../../../../engine/page/gpu-particles.ts')
-      .then(({ createGpuParticles }) => createGpuParticles(device, {
-        capacity: phone ? 1024 : 4096,
-        maxSpawnsPerFrame: phone ? 256 : 512,
-        colorFormat: gpu.sceneFormat,
-        reactiveTarget: true,
-      }))
-      .then(
-        (p) => { if (destroyed) { p.destroy(); return } ctrl.roosterParticles = p },
-        (e: unknown) => { roosterParticlesFailed = true; console.warn('roosterParticles lazy init failed:', e) },
-      )
-      .finally(() => { roosterParticlesOpening = null }))
-  }
-
-  const ensureShallowWaterWakes = (): Promise<void> => {
-    if (destroyed || stageWorkbench || !hasCompute || phone || query.get('quality') === 'min' || query.get('wakes') === '0' || ctrl.shallowWaterWakes) return Promise.resolve()
-    if (shallowWaterOpening) return shallowWaterOpening
-    return (shallowWaterOpening = import('../../../../../engine/page/water.ts')
-      .then(({ createShallowWaterWakes }) => createShallowWaterWakes(device, {
-        colorFormat: gpu.sceneFormat,
-        enabled: !phone,
-      }))
-      .then(
-        (p) => { if (destroyed) { p.destroy(); return } ctrl.shallowWaterWakes = p },
-        (e: unknown) => { console.warn('shallowWaterWakes lazy init failed:', e) },
-      )
-      .finally(() => { shallowWaterOpening = null }))
-  }
-
-  const ensureDebrisParticles = (): Promise<void> => {
-    if (destroyed || stageWorkbench || !hasCompute || query.get('debris_gpu') === '0' || ctrl.debrisParticles) return Promise.resolve()
-    if (debrisParticlesOpening) return debrisParticlesOpening
-    return (debrisParticlesOpening = import('../../../../../engine/page/gpu-particles.ts')
-      .then(({ createGpuParticles }) => createGpuParticles(device, {
-        capacity: phone ? 2048 : 16384,
-        maxSpawnsPerFrame: phone ? 512 : 4096,
-        colorFormat: gpu.sceneFormat,
-        reactiveTarget: true,
-      }))
-      .then(
-        (p) => { if (destroyed) { p.destroy(); return } ctrl.debrisParticles = p },
-        (e: unknown) => { console.warn('debrisParticles lazy init failed:', e) },
-      )
-      .finally(() => { debrisParticlesOpening = null }))
-  }
-
-  const ensureGpuSmokeGrid = (): Promise<void> => {
-    if (destroyed || stageWorkbench || !hasCompute || phone || query.get('quality') === 'min' || query.get('smokegrid') === '0' || ctrl.gpuSmokeGrid) return Promise.resolve()
-    if (gpuSmokeOpening) return gpuSmokeOpening
-    return (gpuSmokeOpening = import('../../../../../engine/page/smoke-grid.ts')
-      .then(({ createGpuSmokeGrid }) => createGpuSmokeGrid(device, {
-        colorFormat: gpu.sceneFormat,
-        enabled: !phone,
-      }))
-      .then(
-        (p) => { if (destroyed) { p.destroy(); return } ctrl.gpuSmokeGrid = p },
-        (e: unknown) => { console.warn('gpuSmokeGrid lazy init failed:', e) },
-      )
-      .finally(() => { gpuSmokeOpening = null }))
-  }
-
-  const ensureGpuSdfSculpt = (): Promise<void> => {
-    if (destroyed || stageWorkbench || !hasCompute || ctrl.gpuSdfSculpt) return Promise.resolve()
-    if (gpuSdfOpening) return gpuSdfOpening
-    return (gpuSdfOpening = import('../../../../../engine/page/sdf-sculpt.ts')
-      .then(({ createGpuSdfSculpt }) => createGpuSdfSculpt(device, {
-        colorFormat: gpu.sceneFormat,
-        enabled: true,
-      }))
-      .then(
-        (p) => { if (destroyed) { p.destroy(); return } ctrl.gpuSdfSculpt = p },
-        (e: unknown) => { console.warn('gpuSdfSculpt lazy init failed:', e) },
-      )
-      .finally(() => { gpuSdfOpening = null }))
-  }
-
-  const ensureSkyLut = (): Promise<void> => {
-    if (destroyed || !ctrl.skyLutEnabled || !hasCompute || ctrl.skyLut) return Promise.resolve()
-    if (skyLutOpening) return skyLutOpening
-    return (skyLutOpening = import('../../../../../engine/page/sky-lut.ts')
-      .then(({ createSkyLut }) => createSkyLut(device))
-      .then(
-        (pass) => { if (destroyed) { pass.destroy(); return } ctrl.skyLut = pass; march.setExternalPasses({ skyLut: pass }) },
-        (e: unknown) => { console.warn('skyLut lazy init failed:', e); ctrl.skyLutEnabled = false },
-      )
-      .finally(() => { skyLutOpening = null }))
-  }
-
-  const ensureClusterLights = (): Promise<void> => {
-    if (destroyed || !ctrl.clusterLightsEnabled || !hasCompute || march.localLights.clustered) return Promise.resolve()
-    if (clusterOpening) return clusterOpening
-    return (clusterOpening = march.localLights.initClustered().then(
-      () => {},
-      (e: unknown) => { console.warn('clusterLights lazy init failed:', e); ctrl.clusterLightsEnabled = false },
-    ).finally(() => { clusterOpening = null }))
   }
 
   const resetGi = () => {
@@ -938,181 +675,51 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
     && /AppleWebKit/i.test(navigator.userAgent ?? '')
     && !/(?:Chrome|Chromium|Edg|OPR|Firefox)\//i.test(navigator.userAgent ?? '')
 
-  const ensureTaa = (want: UpscaleMode): Promise<void> => {
-    if (destroyed) return Promise.resolve()
-    ctrl.pendingUpscaleMode = want
-    if (isWebKitUa && ctrl.heroRenderer?.warmMode) {
-      const heroFull = qualitySpecFor(deps.getActiveTier(), phone).heroSurface === 'full'
-      void ctrl.heroRenderer.warmMode({
-        velocityMode: want !== 'off' ? 'colourVel' : 'colour',
-        detailAtlas: ctrl.heroSurfaceMaskOn && !phone && heroFull,
-      })
-    }
-    if (ctrl.taaPass || taaFailed || !hasCompute) return Promise.resolve()
-    if (taaOpening) return taaOpening
-    const targetSize: [number, number] = [Math.max(initMax[0], canvas.width || 1280), Math.max(initMax[1], canvas.height || 720)]
-    return (taaOpening = import('../../../../../engine/page/taa.ts')
-      .then(({ createTaa }) =>
-        createTaa(device, targetSize, {
-          depthHistory: qualitySpecFor(deps.getActiveTier(), phone).taaMeta && !deps.getActiveFeatures().fastShade,
-          prepared: BUDGET.taaPrepared && query.get('tsr') !== 'legacy',
-        }))
-      .then(
-        (pass) => {
-          if (destroyed) { pass.destroy(); return }
-          ctrl.taaPass = pass
-          march.setExternalPasses({ taa: pass })
-          ctrl.upscaleMode = ctrl.pendingUpscaleMode
-          ctrl.taaEnabled = ctrl.upscaleMode !== 'off'
-          deps.onUpscaleReady?.(ctrl.upscaleMode, ctrl.taaEnabled)
-          resetTaa()
-        },
-        (e: unknown) => {
-          if (destroyed) return
-          console.warn('taa lazy init failed:', e)
-          taaFailed = true
-          ctrl.upscaleMode = 'off'
-          ctrl.taaEnabled = false
-          if (isWebKitUa && ctrl.heroRenderer?.warmMode) {
-            const heroFull = qualitySpecFor(deps.getActiveTier(), phone).heroSurface === 'full'
-            void ctrl.heroRenderer.warmMode({ velocityMode: 'colour', detailAtlas: ctrl.heroSurfaceMaskOn && !phone && heroFull })
-          }
-          deps.onTaaFailed?.()
-        },
-      )
-      .finally(() => { taaOpening = null }))
-  }
-
-  const ensureDynShadows = (size = qualitySpecFor(deps.getActiveTier(), phone).dynShadowSize): Promise<void> => {
-    if (destroyed || !ctrl.dynShadowsEnabled) return Promise.resolve()
-    if (ctrl.dynShadows && ctrl.dynShadowsSize === size) return Promise.resolve()
-    if (dynShadowsOpening) return dynShadowsOpening
-    return (dynShadowsOpening = import('../../../../../engine/page/dynamic-shadows.ts')
-      .then(({ createDynamicShadows }) => createDynamicShadows(device, size, dynShadowOpts))
-      .then(
-        (pass) => {
-          if (destroyed) { pass.destroy(); return }
-          const prev = ctrl.dynShadows
-          ctrl.dynShadows = pass
-          ctrl.dynShadowsSize = size
-          march.setExternalPasses({ dynShadows: pass })
-          prev?.destroy()
-        },
-        (e: unknown) => { if (destroyed) return; console.warn('dynShadows lazy init failed:', e); ctrl.dynShadowsEnabled = false },
-      )
-      .finally(() => { dynShadowsOpening = null }))
-  }
-
-  const ensureGiPass = (): Promise<void> => {
-    if (destroyed || ctrl.giPass || !hasCompute) return Promise.resolve()
-    if (giOpening) return giOpening
-    return (giOpening = import('../../../../../engine/page/gi.ts')
-      .then(({ createVoxelGI }) => createVoxelGI(device, giOptions(currentHalfSize())))
-      .then(
-        (pass) => { if (destroyed) { pass.destroy(); return } ctrl.giPass = pass; march.setExternalPasses({ gi: pass }); resetGi() },
-        (e: unknown) => { if (!destroyed) console.warn('gi lazy init failed:', e) },
-      )
-      .finally(() => { giOpening = null }))
-  }
-
-  const ensureFroxelFog = (dims: readonly [number, number, number] = qualitySpecFor(deps.getActiveTier(), phone).froxelDims): Promise<void> => {
-    if (destroyed || !ctrl.froxelFogEnabled || !hasCompute) return Promise.resolve()
-    if (ctrl.froxelFog && ctrl.froxelFog.dims[0] === dims[0] && ctrl.froxelFog.dims[1] === dims[1] && ctrl.froxelFog.dims[2] === dims[2]) return Promise.resolve()
-    if (froxelFogOpening) return froxelFogOpening
-    return (froxelFogOpening = import('../../../../../engine/page/froxel-fog.ts')
-      .then(({ createFroxelFog }) => createFroxelFog(device, dims))
-      .then(
-        (pass) => {
-          if (destroyed) { pass.destroy(); return }
-          const prev = ctrl.froxelFog
-          ctrl.froxelFog = pass
-          ctrl.froxelFogNeedsReset = true
-          deps.onFroxelFogReset?.()
-          march.setExternalPasses({ froxelFog: pass })
-          prev?.destroy()
-        },
-        (e: unknown) => { if (destroyed) return; console.warn('froxelFog lazy init failed:', e); ctrl.froxelFogEnabled = false },
-      )
-      .finally(() => { froxelFogOpening = null }))
-  }
-
-  const ensureVolClouds = (): Promise<void> => {
-    if (destroyed || ctrl.volClouds || !ctrl.volCloudsEnabled || !hasCompute) return Promise.resolve()
-    if (volCloudsGrowing) return volCloudsGrowing
-    const scale = deps.getScale()
-    const needW = Math.max(renderMax[0], Math.round((canvas.width || 1280) * scale))
-    const needH = Math.max(renderMax[1], Math.round((canvas.height || 720) * scale))
-    return (volCloudsGrowing = import('../../../../../engine/page/volumetric-clouds.ts')
-      .then(({ createVolumetricClouds }) => createVolumetricClouds(device, [needW, needH]))
-      .then(
-        (pass) => {
-          if (destroyed) { pass.destroy(); return }
-          ctrl.volClouds = pass
-          ctrl.volCloudsMax = [needW, needH]
-          ctrl.volCloudsNeedsReset = true
-          march.setExternalPasses({ volClouds: pass })
-          deps.onVolCloudsReset?.()
-        },
-        (e: unknown) => { if (destroyed) return; console.warn('volClouds lazy init failed:', e); ctrl.volCloudsEnabled = false },
-      )
-      .finally(() => { volCloudsGrowing = null }))
-  }
-
-  const ensureVolCloudsSize = (needW: number, needH: number) => {
-    if (destroyed || !ctrl.volCloudsEnabled || !hasCompute || volCloudsGrowing || (needW <= ctrl.volCloudsMax[0] && needH <= ctrl.volCloudsMax[1])) return
-    const nextMax: [number, number] = [Math.max(ctrl.volCloudsMax[0], needW), Math.max(ctrl.volCloudsMax[1], needH)]
-    volCloudsGrowing = import('../../../../../engine/page/volumetric-clouds.ts')
-      .then(({ createVolumetricClouds }) => createVolumetricClouds(device, nextMax))
-      .then(
-        (nextPass) => {
-          if (destroyed) { nextPass.destroy(); return }
-          const oldPass = ctrl.volClouds
-          ctrl.volClouds = nextPass
-          ctrl.volCloudsMax = nextMax
-          march.setExternalPasses({ volClouds: nextPass })
-          oldPass?.destroy()
-        },
-        (e: unknown) => { if (!destroyed) console.warn('volClouds resize failed:', e) },
-      )
-      .finally(() => { volCloudsGrowing = null })
-  }
-
-  const ensureRestirPass = (): Promise<void> => {
-    if (destroyed || ctrl.restirPass || !hasCompute) return Promise.resolve()
-    if (restirOpening) return restirOpening
-    return (restirOpening = import('../../../../../engine/page/restir.ts')
-      .then(({ createRestirDI }) => createRestirDI(device, restirOptions(currentHalfSize(), march)))
-      .then(
-        (pass) => { if (destroyed) { pass.destroy(); return } ctrl.restirPass = pass; march.setExternalPasses({ restir: pass }); resetRestir() },
-        (e: unknown) => { if (!destroyed) console.warn('restir lazy init failed:', e) },
-      )
-      .finally(() => { restirOpening = null }))
-  }
+  const passes = createLazyPasses({
+    deps, march, ctrl: () => ctrl, destroyed: () => destroyed,
+    wanted: { groundTrailsWanted, brickSurfaceWanted, windFieldWanted, clothBannersWanted, ambientAirWanted },
+    wires: Boolean(BAY_ON && CATENARY_WIRES_ON),
+    taaPrepared: BUDGET.taaPrepared && query.get('tsr') !== 'legacy',
+    isWebKitUa, dynShadowOptions: dynShadowOpts, giOptions,
+    restirOptions: (maxSize) => restirOptions(maxSize, march),
+    currentHalfSize, resetTaa, resetGi, resetRestir,
+  })
+  const {
+    ensurePlanet, ensureSkyEggs, ensureCatenaryWires, ensureGroundTrails, ensureBrickSurface, ensureWindField, ensureClothBanners,
+    ensureAmbientAir, ensureDrivingVfx, ensureRacingRibbon, ensureRoosterParticles, ensureShallowWaterWakes, ensureDebrisParticles,
+    ensureGpuSmokeGrid, ensureGpuSdfSculpt, ensureSkyLut, ensureClusterLights, ensureTaa, ensureDynShadows, ensureFroxelFog,
+    ensureVolClouds, ensureVolCloudsSize, ensureGiPass, ensureRestirPass,
+  } = passes
 
   const fetchCarAsset = carsPackFetch(LOCAL?.street?.cars, LOCAL?.packs, fetchStored)
+  /** What the car renderer is built for, as the settings are now. */
+  const heroOptions = () => {
+    const taaOn = ctrl.taaEnabled || (deps.getUpscaleMode?.() ?? ctrl.upscaleMode) !== 'off'
+    const heroFull = qualitySpecFor(deps.getActiveTier(), phone).heroSurface === 'full'
+    return {
+      velocityMode: isWebKitUa ? (taaOn ? 'colourVel' as const : 'colour' as const) : 'both' as const,
+      aux: !deps.getActiveFeatures().fastShade,
+      mirrored: getPodiumActive(),
+      detailAtlas: ctrl.heroSurfaceMaskOn && !phone && heroFull,
+    }
+  }
   const startHeroRenderer = (): Promise<HeroRenderer> =>
     Promise.all([import('../../../../../engine/page/hero-mesh.ts'), import('../../../../../engine/page/hero-vehicle.ts')])
-      .then(([hm, hv]) => {
+      .then(async ([hm, hv]) => {
         ctrl.heroMeshMod = hm
         ctrl.heroVehicleMod = hv
         hm.setHeroSurfaceMaskTier(phone)
         hm.setHeroSurfaceMask(ctrl.heroSurfaceMaskOn)
-        const upscaleNow = deps.getUpscaleMode?.() ?? ctrl.upscaleMode
-        const taaOn = ctrl.taaEnabled || upscaleNow !== 'off'
-        const fastShadeOn = deps.getActiveFeatures().fastShade
-        const heroFull = qualitySpecFor(deps.getActiveTier(), phone).heroSurface === 'full'
-        const podiumOn = getPodiumActive()
         // A release's cars (`.hms`, LODs, masks) come from `cars.pack` when packed (#1112), else stored Brotli copies (#1113).
-        return hm.createHeroRenderer(device, fetchCarAsset, gpu.sceneFormat, {
-          velocityMode: isWebKitUa ? (taaOn ? 'colourVel' : 'colour') : 'both',
-          aux: !fastShadeOn,
-          mirrored: podiumOn,
-          detailAtlas: ctrl.heroSurfaceMaskOn && !phone && heroFull,
-          damageEager: true,
-          backgroundSecondary: !isWebKitUa,
-        })
-      })
-      .then((renderer) => {
+        const renderer = await buildWithLatestOptions(heroOptions, async (asked) => {
+          const built = await hm.createHeroRenderer(device, fetchCarAsset, gpu.sceneFormat, {
+            ...asked,
+            damageEager: true,
+            backgroundSecondary: !isWebKitUa,
+          })
+          if (destroyed) { built.destroy(); throw new Error('pipeline controller destroyed') }
+          return built
+        }, () => destroyed)
         if (destroyed) { renderer.destroy(); throw new Error('pipeline controller destroyed') }
         return (ctrl.heroRenderer = renderer)
       })
@@ -1235,7 +842,7 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
     pendingUpscaleMode: deps.initialUpscaleMode,
     taaEnabled: deps.initialTaaEnabled,
     dynShadowsEnabled: deps.initialDynShadowsEnabled,
-    dynShadowsSize: initDynShadows ? bootSpec.dynShadowSize : 0,
+    dynShadowsSize: initDynShadows ? openSpec.dynShadowSize : 0,
     skyLutEnabled: deps.initialSkyLutEnabled,
     volCloudsEnabled: deps.initialVolCloudsEnabled,
     volCloudsMax: [renderMax[0], renderMax[1]],
@@ -1328,16 +935,11 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
     resetRestir,
     resetVolumetrics,
     resetTaa,
-    pendingOpenings: () => {
-      const list: Promise<void>[] = []
-      for (const p of [dynShadowsOpening, volCloudsGrowing, froxelFogOpening, giOpening, restirOpening, taaOpening, skyLutOpening, clusterOpening, groundTrailsOpening, brickSurfaceOpening, windFieldOpening, clothBannersOpening, ambientAirOpening]) {
-        if (p) list.push(p)
-      }
-      return list
-    },
+    pendingOpenings: passes.pendingOpenings,
+    settingsTrace: passes.trace,
 
     soundEnabled,
-    get taaFailed() { return taaFailed },
+    get taaFailed() { return passes.taaFailed() },
     get loaderDismissed() { return loaderDismissed },
     ENGINE_SOUNDS,
     engineSound: initialEngineSound,

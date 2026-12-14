@@ -10,7 +10,7 @@
 //   4. `auto-detect.ts` version bump (`AUTODETECT_VERSION >= 2`, `BENCH_VERSION >= 2`) invalidates stale v1
 //      phone caches, `TIER_COST_MODELS.med` is strictly costlier than `min`, and `qualitySpecFor('med', true)`
 //      is recalibrated for 60 fps mobile play while preserving `gtao: true` (so `openness()` stays compiled out).
-//   5. `failed` latches on `ensureVoxelizer` / `ensureGtaoSize` in `march.ts` (and Track C loaders in `pipelines.ts`)
+//   5. `failed` latches on `ensureVoxelizer` / `ensureGtaoSize` in `march.ts` (and Track C loaders in `lazy-passes.ts`)
 //      prevent per-frame dynamic `import()` retry storms after deploy hash turnover.
 //
 //   node engine/test/ios-webkit-trackc-perf.mjs
@@ -565,10 +565,12 @@ check('5. march.ts and pipelines.ts latch failed dynamic import() loaders to pre
   assert.match(marchSrc, /gtaoFailed = true;\s*console\.error\('GTAO init\/resize failed'/,
     'ensureGtaoSize latches gtaoFailed on rejection')
 
-  const pipeSrc = readPage('main/pipelines.ts')
-  for (const latch of ['groundTrailsFailed', 'brickSurfaceFailed', 'windFieldFailed', 'clothBannersFailed', 'ambientAirFailed', 'drivingVfxFailed', 'racingRibbonFailed', 'roosterParticlesFailed']) {
-    assert.match(pipeSrc, new RegExp(`let ${latch} = false`), `pipelines.ts declares ${latch}`)
-    assert.match(pipeSrc, new RegExp(`${latch} = true;`), `pipelines.ts sets ${latch} on rejection`)
+  const lazySrc = readPage('main/lazy-passes.ts')
+  for (const pass of ['windField', 'clothBanners', 'ambientAir', 'drivingVfx', 'racingRibbon', 'roosterParticles']) {
+    assert.match(lazySrc, new RegExp(`once\\('${pass}', \\{[\\s\\S]{0,200}latch: true`), `lazy-passes.ts latches ${pass} on rejection`)
+  }
+  for (const latch of ['groundTrailsFailed', 'brickSurfaceFailed']) {
+    assert.match(lazySrc, new RegExp(`${latch} = true;`), `lazy-passes.ts sets ${latch} on rejection`)
   }
 })
 

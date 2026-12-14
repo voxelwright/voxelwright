@@ -870,8 +870,9 @@ console.log('\n6. WebKit #1573 Metal compile-queue stall & boot-probe guards')
     'main/pipelines.ts keeps active-mode damageEager:true so first crash/broken pane never sync-compiles')
   check(/velocityMode:\s*isWebKitUa\s*\?/.test(pipelinesSrc),
     'main/pipelines.ts restricts hero-mesh warmup to active velocityMode on WebKit')
-  check(/ensureTaa[\s\S]{0,400}heroRenderer\?\.warmMode/.test(pipelinesSrc),
-    'main/pipelines.ts warms active hero velocityMode when TAA/upscale toggles')
+  const lazySrc = readFileSync(join(engineRoot, '../games/voxels-world/places/sf/main/lazy-passes.ts'), 'utf8')
+  check(/const ensureTaa[\s\S]{0,400}warmHeroVelocity\(/.test(lazySrc) && /const warmHeroVelocity[\s\S]{0,300}heroRenderer\.warmMode/.test(lazySrc),
+    'main/lazy-passes.ts warms active hero velocityMode when TAA/upscale toggles')
 
   const tier2Src = readFileSync(join(engineRoot, '../games/voxels-world/places/sf/main/tier2.ts'), 'utf8')
   const overlayIdx = tier2Src.indexOf('const overlaySlices')

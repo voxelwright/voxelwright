@@ -74,7 +74,7 @@ export function wireGraphicsSettings(ctx: EngineContext<GameServices>, mountHwUi
       getFroxelFogEnabled: () => gpuSvc.pipelines!.froxelFogEnabled,
       setFroxelFogEnabled: (v) => { gpuSvc.pipelines!.froxelFogEnabled = v },
       getFroxelFog: () => gpuSvc.pipelines!.froxelFog,
-      ensureFroxelFog: () => gpuSvc.pipelines!.ensureFroxelFog(),
+      ensureFroxelFog: (dims) => gpuSvc.pipelines!.ensureFroxelFog(dims),
       getGiPass: () => gpuSvc.pipelines!.giPass,
       ensureGiPass: () => gpuSvc.pipelines!.ensureGiPass(),
       getRestirPass: () => gpuSvc.pipelines!.restirPass,
