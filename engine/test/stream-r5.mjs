@@ -252,3 +252,65 @@ test('tiers, corridor parts and the trickle policy', () => {
   const v = offlineView({ state: 'none', plan: { wireBytes: 712e6, exact: true, objects: 1 }, progress: null, usage: { offline: 0, cache: 0, cooked: 0 }, persisted: null, message: '' }, 'San Francisco')
   assert.equal(v.get, 'Download San Francisco (712 MB)')
 })
+
+// Review findings (#1623, cross-provider review): each fails on the code before its fix.
+test('a payload that fails to write is never reported held, and its reservation is released', async () => {
+  const f = opfsFixture(64 * GiB)
+  const store = new TileStore(f.storage)
+  const root = await f.storage.getDirectory()
+  const getFileHandle = root.getFileHandle
+  // The second payload's write throws something other than a quota error.
+  root.getFileHandle = async (name, o) => {
+    const h = await getFileHandle(name, o)
+    if (name.startsWith('b'.repeat(64))) return { ...h, createWritable: () => ({ write() { throw new DOMException('gone', 'InvalidStateError') }, close() {}, abort: async () => {} }) }
+    return h
+  }
+  const kept = await store.putMany('wire', [{ hash: 'a'.repeat(64), data: new Blob(['x']) }, { hash: 'b'.repeat(64), data: new Blob(['y']) }])
+  assert.deepEqual([...kept], ['a'.repeat(64)])
+  const held = await store.held('wire')
+  assert.ok(held.has('a'.repeat(64)) && !held.has('b'.repeat(64)), 'the failed payload is not held')
+  // A reservation a dead tab left behind (pending flag) is never held either.
+  const index = JSON.parse(await f.files.get('index').text())
+  index.files['c'.repeat(64) + '.wire'] = [10, 1, 1]
+  f.files.set('index', new Blob([JSON.stringify(index)]))
+  assert.ok(!(await store.held('wire')).has('c'.repeat(64)))
+})
+
+test('cancel during the claim never brings the Place back, and a second press starts no second run', async () => {
+  await tileStore.clear()
+  net.current = makeRelease()
+  const p = place()
+  await p.refresh()
+  let runs = 0
+  const fetchCopy = async (...a) => { runs++; const { fetchWireCopy } = await import('../page/stored.ts'); return fetchWireCopy(...a) }
+  const q = new OfflinePlace(p.source, { store: tileStore, fetch: net.fetch, tier: 'desktop', fetchCopy })
+  const one = q.download(), two = q.download()
+  await q.cancel()
+  await Promise.all([one, two])
+  await tileStore.settled()
+  assert.equal(await tileStore.place('sf'), null, 'the cancelled Place stays dropped')
+  assert.equal(q.snapshot.state, 'none')
+  // Two presses, one run: every object is fetched once.
+  const objects = (await q.refresh()).plan.objects
+  runs = 0
+  await Promise.all([q.download(), q.download()])
+  assert.equal(q.snapshot.state, 'kept')
+  assert.ok(runs <= objects, `fetched ${runs} for ${objects} objects`)
+})
+
+test('the cache gives way to a kept Place when space is short', async () => {
+  const f = opfsFixture(4 * 1024 * 1024)
+  const store = new TileStore(f.storage)
+  // Cache a recent release still lists, so only room (not orphan pruning) can take it.
+  const cached = Array.from({ length: 12 }, (_, i) => sha(Buffer.from(`c${i}`)))
+  await store.remember(sha(Buffer.from('recent')), cached)
+  for (const h of cached) await store.put(h, 'wire', new Blob([new Uint8Array(100_000)]))
+  const before = await store.usage()
+  assert.ok(before.cache > 1_000_000)
+  const hashes = Array.from({ length: 34 }, (_, i) => sha(Buffer.from(`k${i}`)))
+  assert.ok(await store.keepPlace('sf', { hashes, release: 'r', complete: false }))
+  const kept = await store.putMany('wire', hashes.map(hash => ({ hash, data: new Blob([new Uint8Array(100_000)]) })))
+  assert.equal(kept.size, 34, 'all of the kept Place fits once the cache gives way')
+  const u = await store.usage()
+  assert.ok(u.offline + u.cache <= 4 * 1024 * 1024 * 0.9, `offline ${u.offline} + cache ${u.cache}`)
+})

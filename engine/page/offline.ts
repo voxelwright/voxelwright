@@ -227,6 +227,9 @@ export function iosTab(env: Env = globalThis as unknown as Env): boolean {
 
 // ── A Place kept on this device ──
 
+/** The abort reason of a cancel or clear, which takes the Place's claim back (a pause keeps it). */
+const LET_GO = 'let-go'
+
 export type OfflineState = 'unknown' | 'none' | 'downloading' | 'paused' | 'kept' | 'update' | 'error' | 'unavailable'
 export interface OfflineStatus {
   state: OfflineState
@@ -337,36 +340,48 @@ export class OfflinePlace {
    */
   async download(o: { gentle?: boolean } = {}): Promise<void> {
     if (this.run) return
-    if (!this.current) await this.refresh()
-    const p = this.current
-    if (!p) return
+    // Claimed before any wait, so a second press or the trickle cannot start a second run.
     const run = this.run = new AbortController()
-    const old = await this.store.place(this.source.id)
-    const carried = old?.offline && old.release !== p.release && old.complete ? old.hashes : []
-    const hashes = [...new Set([...carried, ...p.objects.map(o => o.hash)])]
+    // Whether a pause, cancel or clear let this run go (and maybe a resume started the next one) during a wait.
+    const stale = () => run.signal.aborted || this.run !== run
+    // A cancel or clear that landed while this run was writing its claim must still win: take the claim back.
+    const settle = async () => { if (run.signal.reason === LET_GO) await this.store.dropPlace(this.source.id) }
     try {
+      if (!this.current) await this.refresh()
+      const p = this.current
+      if (stale()) return
+      if (!p) { this.run = null; return }
+      const old = await this.store.place(this.source.id)
+      const carried = old?.offline && old.release !== p.release && old.complete ? old.hashes : []
+      const hashes = [...new Set([...carried, ...p.objects.map(o => o.hash)])]
       const est = await this.deps.storage?.estimate?.().catch(() => null)
       const held = await this.store.held('wire')
+      const { cache, cooked } = await this.store.usage()
       const need = p.objects.reduce((n, o) => n + (held.has(o.hash) ? 0 : o.wire ?? Math.round(o.bytes * WIRE_RATIO)), 0)
-      if (est?.quota && est.quota - (est.usage ?? 0) < need * 1.05) throw new StorageFullError()
+      // The cache and cooked tiles give way to a kept Place, so they count as free room here.
+      if (est?.quota && est.quota * 0.9 - Math.max(0, (est.usage ?? 0) - cache - cooked) < need * 1.05) throw new StorageFullError()
+      if (stale()) return
       const ok = await this.store.keepPlace(this.source.id, { hashes, release: old?.complete ? old.release : p.release, tier: p.tier, complete: !!old?.complete, pointer: this.source.pointer.pathname })
+      if (stale()) return settle()
       if (!ok) throw new Error('This browser would not keep the place.')
       const persisted = await this.deps.storage?.persist?.().catch(() => false) ?? null
+      if (stale()) return
       this.set({ state: 'downloading', persisted, message: '' })
       await downloadObjects(p.objects, {
         store: this.store, signal: run.signal, fetchCopy: this.deps.fetchCopy, concurrency: o.gentle ? 1 : 4,
-        onProgress: progress => this.set({ progress }),
+        onProgress: progress => { if (!stale()) this.set({ progress }) },
       })
       // Whole: the kept set becomes this release's alone, which removes the old release's orphans. A cancel that came
       // after the last object must not be undone by it.
-      if (run.signal.aborted) return
-      await this.store.keepPlace(this.source.id, { hashes: p.objects.map(o => o.hash), release: p.release, tier: p.tier, complete: true, pointer: this.source.pointer.pathname })
-      if (this.run !== run) return
+      if (stale()) return
+      const swapped = await this.store.keepPlace(this.source.id, { hashes: p.objects.map(o => o.hash), release: p.release, tier: p.tier, complete: true, pointer: this.source.pointer.pathname })
+      if (stale()) return settle()
+      if (!swapped) throw new Error('This browser would not keep the place.')
       this.run = null
       this.set({ state: 'kept', message: '', usage: await this.usage() })
     } catch (e) {
       // A pause or cancel already let this run go, and a resume may have started the next one: leave that alone.
-      if (run.signal.aborted || this.run !== run) return
+      if (stale()) return
       this.run = null
       this.set({ state: 'error', message: e instanceof StorageFullError ? e.message : 'The download stopped. Check the connection and try again.', usage: await this.usage() })
     }
@@ -381,7 +396,7 @@ export class OfflinePlace {
   }
   /** Stops the download and lets the Place go: what came becomes ordinary cache. */
   async cancel() {
-    this.run?.abort()
+    this.run?.abort(LET_GO)
     this.run = null
     await this.store.dropPlace(this.source.id)
     this.set({ state: 'none', progress: null })
@@ -389,7 +404,7 @@ export class OfflinePlace {
   }
   /** Removes every kept Place, the cache and cooked tiles from this device. */
   async clear() {
-    this.run?.abort()
+    this.run?.abort(LET_GO)
     this.run = null
     await this.store.clear()
     this.set({ state: 'none', progress: null })
