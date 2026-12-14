@@ -2,7 +2,7 @@
 // Keeps steady-state per-frame sampling allocation-free via pre-allocated Float32Array rings and hoisted stall handler.
 import type { GovernorFacts, RecorderDeps } from '../recorder.ts'
 import { r1, r2, type PushAnomalyFn, type PushEventFn, type RecorderProbe } from './shared.ts'
-import { blameWindow } from '../stall-blame.ts'
+import { blameWindow, type FrameSample } from '../stall-blame.ts'
 
 export const GAPS_MAX = 600
 export const STALL_MS = 150
@@ -66,7 +66,7 @@ export interface TimingProbe extends RecorderProbe {
     gapMs: number,
     now: number,
     p: ReturnType<RecorderDeps['perf']>,
-    rawPerf?: { readonly rawCpuMs?: number; readonly laps?: Readonly<Record<string, number>> },
+    rawPerf?: FrameSample,
   ): void
   suppressHidden(untilMs: number): void
   beginHold(reason?: string, maxMs?: number): number
@@ -121,11 +121,13 @@ export function createTimingProbe(opts: TimingProbeOptions): TimingProbe {
     stallMs: number,
     endMs: number,
     p: ReturnType<RecorderDeps['perf']>,
-    rawPerf?: { readonly rawCpuMs?: number; readonly laps?: Readonly<Record<string, number>> },
+    rawPerf?: FrameSample,
   ) => {
     stalls++
-    const rawCpuMs = p.rawCpuMs ?? rawPerf?.rawCpuMs
-    const lapsSrc = p.laps ?? rawPerf?.laps
+    const measured = rawPerf?.timeline?.read(endMs - stallMs, endMs)
+    const rawCpuMs = measured ? Object.values(measured).reduce((sum, ms) => sum + ms, 0) : rawPerf?.rawCpuMs ?? p.rawCpuMs
+    const lapsSrc = measured ?? rawPerf?.laps ?? p.laps
+    let longestLap = '', longestMs = 0
     let lapsDetail: Record<string, number> | undefined
     if (lapsSrc) {
       const picked: Record<string, number> = {}
@@ -134,6 +136,7 @@ export function createTimingProbe(opts: TimingProbeOptions): TimingProbe {
         if (typeof v === 'number' && Number.isFinite(v)) picked[k] = r1(v)
       }
       for (const [k, v] of Object.entries(lapsSrc)) {
+        if (measured && v > longestMs) { longestLap = k; longestMs = v }
         if (!(k in picked) && typeof v === 'number' && Number.isFinite(v) && v >= 0.5) picked[k] = r1(v)
       }
       if (Object.keys(picked).length) lapsDetail = picked
@@ -142,14 +145,18 @@ export function createTimingProbe(opts: TimingProbeOptions): TimingProbe {
     // The gap is between frame timestamps (`now`), so it is blamed over exactly that span, not up to the call.
     const culprits = blameWindow(endMs - stallMs, endMs)
     const top = culprits[0]
-    const culprit = top ? `${top.kind} ${top.name}` : 'unknown'
+    const frameLeads = longestMs >= 1 && longestMs >= (top?.overlapMs ?? 0)
+    const culprit = frameLeads ? `frame ${longestLap}` : top ? `${top.kind} ${top.name}` : 'unknown'
+    const overlapMs = frameLeads ? longestMs : top?.overlapMs
     opts.pushAnomaly(
       'frame_stall',
       'medium',
-      `Frame stall ${Math.round(stallMs)} ms (gpu ${p.gpuMs.toFixed(1)} ms, bodies ${p.bodies}; ${top ? `${culprit} ${Math.round(top.ms)} ms` : 'culprit unknown'})`,
+      `Frame stall ${Math.round(stallMs)} ms (gpu ${p.gpuMs.toFixed(1)} ms, bodies ${p.bodies}; ${overlapMs !== undefined ? `${culprit} ${Math.round(overlapMs)} ms` : 'culprit unknown'})`,
       {
         gapMs: r1(stallMs), gpuMs: r1(p.gpuMs), cpuMs: r1(p.cpuMs),
         culprit,
+        ...(measured && rawCpuMs !== undefined ? { outsideFrameMs: r1(Math.max(0, stallMs - rawCpuMs)) } : {}),
+        ...(longestLap ? { longestLap } : {}),
         ...(culprits.length ? { culprits } : {}),
         ...(rawCpuMs !== undefined && Number.isFinite(rawCpuMs) ? { rawCpuMs: r1(rawCpuMs) } : {}),
         ...(p.workCpuMs !== undefined ? { workCpuMs: r1(p.workCpuMs) } : {}),
@@ -229,7 +236,7 @@ export function createTimingProbe(opts: TimingProbeOptions): TimingProbe {
           holdSpanned = false
           const active = !p.paused && !p.resting && !p.mapOpen && now > hiddenUntil
           if (active) {
-            const postHoldMs = Math.min(gapMs, Math.max(0, perfNow - lastHoldEndedAt))
+            const postHoldMs = Math.min(gapMs, Math.max(0, now - lastHoldEndedAt))
             if (postHoldMs > STALL_MS && now - opts.startedMs > 3000) recordFrameStall(postHoldMs, now, p, rawPerf)
           }
           return

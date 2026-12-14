@@ -3,10 +3,54 @@
 // `frame_stall` asks which spans overlapped its gap, so a report names the culprit instead of only the gap.
 // A fixed ring of typed arrays: noting a span allocates nothing.
 
-export type BusyKind = 'compile' | 'shader' | 'upload' | 'worker' | 'wasm-grow' | 'longtask'
+export type BusyKind = 'compile' | 'shader' | 'upload' | 'worker' | 'wasm-grow' | 'longtask' | 'edit'
 
-const KINDS: readonly BusyKind[] = ['compile', 'shader', 'upload', 'worker', 'wasm-grow', 'longtask']
+const KINDS: readonly BusyKind[] = ['compile', 'shader', 'upload', 'worker', 'wasm-grow', 'longtask', 'edit']
 const RING = 128
+
+/** The browser can stamp a refresh while the preceding callback is still running. Keep actual
+ * lap intervals per loop so each gap gets just its share, even across two delayed callbacks.
+ * Separate from busy spans so a burst of worker replies cannot evict the frame's own laps. */
+export class FrameTimeline {
+  private readonly names = new Array<string>(RING)
+  private readonly starts = new Float64Array(RING)
+  private readonly ends = new Float64Array(RING)
+  private head = 0
+  private count = 0
+  private mark = 0
+
+  begin(now: number): void { this.mark = now }
+
+  end(name: string, now: number): void {
+    if (now <= this.mark) return
+    this.names[this.head] = name
+    this.starts[this.head] = this.mark
+    this.ends[this.head] = now
+    this.mark = now
+    this.head = (this.head + 1) % RING
+    if (this.count < RING) this.count++
+  }
+
+  /** Read on a stall only. Gaps between callbacks deliberately have no lap. */
+  read(from: number, to: number): Record<string, number> {
+    const laps: Record<string, number> = {}
+    let i = this.head
+    for (let n = 0; n < this.count; n++) {
+      i = i === 0 ? RING - 1 : i - 1
+      if (this.ends[i] <= from) break
+      const ms = Math.min(to, this.ends[i]) - Math.max(from, this.starts[i])
+      const name = this.names[i]
+      if (ms > 0) laps[name] = (laps[name] ?? 0) + ms
+    }
+    return laps
+  }
+}
+
+export interface FrameSample {
+  readonly rawCpuMs?: number
+  readonly laps?: Readonly<Record<string, number>>
+  readonly timeline?: FrameTimeline
+}
 
 const kinds = new Uint8Array(RING)
 const starts = new Float64Array(RING)

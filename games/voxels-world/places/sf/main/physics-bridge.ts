@@ -37,6 +37,7 @@ import type { shots as shotsFn } from '../../../../../engine/page/shots.ts'
 import type { hearing as rawHearingFn } from '../../../../../engine/page/sound/world.ts'
 import { SHOP_WINDOWS } from '../../../../../engine/page/storefront-layout.ts'
 import { STYLE_C } from '../../../../../engine/page/style.ts'
+import { noteBusy } from '../../../../../engine/page/stall-blame.ts'
 import { HELD, streamHeld, streamOn } from '../../../../../engine/page/stream-probe.ts'
 import type { Street } from '../../../../../engine/page/street-api.ts'
 import { furniture, type Near } from '../../../../../engine/page/street-furniture.ts'
@@ -731,7 +732,10 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
     if (recoveringEdits) {
       pendingRecoveryEdits.push({ edit, farToo })
     } else if (!adopted) {
+      const start = performance.now()
       world.edit(edit)
+      const end = performance.now()
+      if (end - start >= 1) noteBusy('edit', 'world', start, end)
     }
     trackLampEdit(edit)
     furniture.changed()
@@ -749,12 +753,14 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
     // avoids synchronous 8x8x8 `bay_upper_window_at` Wasm scans (40-60 ms spikes) inside `mover.onmessage` (#1654).
     if (cut) change(cut, true, true)
   }
-  const changeTransient = (edits: Edit[], box: Edit['box'], serials: number[], rawBytes: number, skipUpperWindow = false): void => {
+  const changeTransient = (edits: Edit[], box: Edit['box'], serials: number[], rawBytes: number): void => {
     const transient: TransientEditGroup | undefined = manageTransient ? {
       id: nextRetirementId++, age: moverAge, serials, box,
       bytes: Math.max(rawBytes, edits.reduce((sum, edit) => sum + edit.words.byteLength, 0)),
     } : undefined
-    for (const edit of edits) change(transient ? { ...edit, transient } : edit, true, skipUpperWindow)
+    // These are solver removals or deposits on every tier. Only phones keep retirement
+    // metadata, so testing edit.transient alone made desktop debris create new rooms.
+    for (const edit of edits) change(transient ? { ...edit, transient } : edit, true, true)
     if (transient) world.pruneTransientEdits()
   }
   /** Cells that bodies have become, waiting to be put in the world together. */
@@ -782,7 +788,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
         for (const r of rowEdits) releaseBuffer(r.words.buffer)
         for (const p of cluster.items) releaseBuffer(p.runs.buffer)
       }
-      changeTransient([all], box, serials, rawBytes, true)
+      changeTransient([all], box, serials, rawBytes)
     }
   }
   /** How far over the biggest body is, in degrees from upright: for a picture taken as a tall thing goes over. */
@@ -1162,7 +1168,9 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
         }
       }
     } finally {
-      const elapsed = performance.now() - t0
+      const end = performance.now()
+      const elapsed = end - t0
+      if (elapsed >= 1) noteBusy('worker', 'mover', t0, end)
       if (countHeard) spent.heard += elapsed
       if (answer.words?.buffer) releaseBuffer(answer.words.buffer)
       streamHeld(HELD.mover, elapsed)
@@ -1229,10 +1237,15 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
   /** A blast as it is made in the world this page draws: the cells it empties, its fire and smoke. */
   const struck = (at: readonly [number, number, number], radius: number, seen = true, displayHit?: number): void => {
     put()
+    const start = performance.now()
     const struckKind = seen ? sampleStruckKind((x, y, z) => core.world_kind(x, y, z), at, radius) : 0
+    const sampled = performance.now()
+    if (sampled - start >= 1) noteBusy('edit', 'impact material', start, sampled)
     const crater = ball(at[0], at[1], at[2], radius, 0)
     if (displayHit !== undefined) pendingDisplayHits.set(crater, displayHit)
     change(crater)
+    const changed = performance.now()
+    if (changed - sampled >= 1) noteBusy('edit', 'crater', sampled, changed)
     if (seen) {
       const blastCol = struckKind ? hue(struckKind) : null
       // A glass chip scatters shards. A fireball would obscure the hole.
@@ -1240,6 +1253,8 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
       shocks.push({ at, radius, t: folkClock.now() })
       getEars()?.blast(at, radius)
       blasted(at, radius, blastCol ? [blastCol[0], blastCol[1], blastCol[2]] : undefined)
+      const end = performance.now()
+      if (end - changed >= 1) noteBusy('edit', 'effects', changed, end)
     }
   }
 
@@ -1254,7 +1269,10 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
     // In local single-player (`!far`), materialize any sealed upper-story window bays within glass-removal reach
     // BEFORE posting the blast to the mover so BOTH page and mover execute `room edit -> blast crater` in identical order.
     if (!far && !recoveringEdits && !adopted) {
+      const start = performance.now()
       upperWindowMat.onBeforeBlast(at, radius)
+      const end = performance.now()
+      if (end - start >= 1) noteBusy('edit', 'upper windows', start, end)
     }
     const blast: V3 = [...at]
     const ask: Ask = { blast, radius, after: far ? heard : -1, spark }
