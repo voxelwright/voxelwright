@@ -150,6 +150,8 @@ function createMockCarModel(id, kind, long = 44, wide = 18, tall = 15) {
     motor: { front: 0, power: 100, top: 180, grip: 1, steer: 0.5, feet: [] },
     looks: [{ size: [long, tall, wide], per: 1, low: [0, 0, 0], palette: [0, 12], runs }],
     variants: [{ name: 'white', body: [0, 12], looks: [[0, 12]] }],
+    // A kept car with no detailed exterior leaves the spawn pool (#1679); the mocks stand in for detailed cars.
+    husk: { desktop: `${id}.desktop.bin` },
   }
 }
 
