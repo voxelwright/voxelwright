@@ -12,11 +12,11 @@ import { createHash } from 'node:crypto'
 import { brotliCompressSync, constants } from 'node:zlib'
 import { opfsFixture } from './lib/opfs.mjs'
 import { TileStore, tileStore } from '../page/tile-store.ts'
-import { OfflinePlace, streamBusy, planCorridor, planPlace, keepCorridor, trickleAllowed, CORRIDOR_REACH } from '../page/offline.ts'
+import { OfflinePlace, streamBusy, planCorridor, planPlace, keepCorridor, trickle, trickleAllowed, CORRIDOR_REACH } from '../page/offline.ts'
 import { fetchStored } from '../page/stored.ts'
 import { readFar } from '../page/far-fetch.ts'
 import { wantsFarDetail, FINEST_BAND } from '../page/far-stream.ts'
-import { offlineView, formatBytes } from '../page/offline-ui.ts'
+import { bindOffline, offlineView, formatBytes } from '../page/offline-ui.ts'
 
 const ORIGIN = 'http://vw.test'
 const GiB = 1024 ** 3
@@ -243,13 +243,212 @@ test('tiers, corridor parts and the trickle policy', () => {
   assert.ok(core.objects.every(o => o.url.includes('/tiles/') || o.url.includes('/far/0/')), 'the countdown waits for terrain and the coarse band only')
   const nav = (connection, touch, standalone) => ({ navigator: { connection, maxTouchPoints: touch ? 5 : 0 }, matchMedia: q => ({ matches: q.includes('pointer') ? touch : standalone }) })
   assert.equal(trickleAllowed(nav({ type: 'wifi' }, false, false)), true, 'desktop on Wi-Fi')
-  assert.equal(trickleAllowed(nav({ saveData: true }, false, false)), false, 'Save-Data')
+  assert.equal(trickleAllowed(nav({ type: 'wifi', saveData: true }, false, false)), false, 'Save-Data')
   assert.equal(trickleAllowed(nav({ type: 'cellular' }, true, true)), false, 'cellular, even installed')
   assert.equal(trickleAllowed(nav(undefined, true, false)), false, 'a phone tab that does not say its link')
-  assert.equal(trickleAllowed(nav(undefined, true, true)), true, 'the installed app with no link info')
-  assert.equal(trickleAllowed(nav({ effectiveType: '3g' }, false, false)), false, 'a slow link')
+  assert.equal(trickleAllowed(nav(undefined, true, true)), false, 'the installed app with no link info')
+  assert.equal(trickleAllowed(nav({ type: 'unknown' }, true, true)), false, 'unknown installed link')
+  assert.equal(trickleAllowed(nav(undefined, false, false)), false, 'unknown desktop link')
+  assert.equal(trickleAllowed(nav({ type: 'wifi' }, true, true)), true, 'installed app on Wi-Fi')
+  assert.equal(trickleAllowed(nav({ type: 'wifi' }, true, false)), false, 'phone tab')
+  assert.equal(trickleAllowed(nav({ type: 'wifi', metered: true }, false, false)), false, 'metered Wi-Fi')
+  assert.equal(trickleAllowed(nav({ type: 'wifi', effectiveType: '3g' }, false, false)), false, 'a slow link')
   const v = offlineView({ state: 'none', plan: { wireBytes: 712e6, exact: true, objects: 1 }, progress: null, usage: { offline: 0, cache: 0, cooked: 0 }, persisted: null, message: '' }, 'San Francisco')
   assert.equal(v.get, 'Download San Francisco (712 MB)')
+})
+
+// Drive the browser's idle callback after the player or connection changes, without a timing race.
+async function queuedTrickle(t, p, allowed = () => true) {
+  const ready = Promise.withResolvers()
+  globalThis.requestIdleCallback = fn => ready.resolve(fn)
+  const download = t.mock.method(p, 'download')
+  const stop = trickle(p, { delayMs: 0, allowed })
+  t.after(() => { stop(); delete globalThis.requestIdleCallback })
+  const go = await ready.promise
+  return async () => {
+    go()
+    await Promise.all(download.mock.calls.map(call => call.result))
+  }
+}
+
+async function interrupted() {
+  net.current = makeRelease()
+  const store = new TileStore(opfsFixture(64 * GiB).storage)
+  const p = place(store)
+  await store.keepPlace('sf', { hashes: [], release: net.current.release, tier: 'desktop', complete: false })
+  net.requests = 0
+  return { store, p }
+}
+
+for (const action of ['cancel', 'clear', 'pause']) {
+  test(`idle delivery after ${action} cannot restart the download`, { timeout: 5000 }, async t => {
+    const { store, p } = await interrupted()
+    const deliver = await queuedTrickle(t, p)
+    await p[action]()
+    await deliver()
+    assert.equal(net.requests, 0)
+    assert.equal(p.snapshot.state, action === 'pause' ? 'paused' : 'none')
+    assert.equal((await store.place('sf'))?.complete, action === 'pause' ? false : undefined)
+    if (action === 'pause') {
+      await p.download()
+      assert.equal(p.snapshot.state, 'kept', 'explicit Resume still works')
+    }
+  })
+}
+
+test('trickle checks the connection again at idle and before the next object', { timeout: 5000 }, async t => {
+  const { store, p } = await interrupted()
+  let allowed = true
+  const deliver = await queuedTrickle(t, p, () => allowed)
+  allowed = false
+  await deliver()
+  assert.equal(net.requests, 0)
+  assert.equal(p.snapshot.state, 'paused')
+
+  const next = place(store)
+  const resume = await queuedTrickle(t, next, () => net.requests === 0)
+  await resume()
+  assert.equal(net.requests, 1)
+  assert.equal(next.snapshot.state, 'paused')
+  assert.equal((await store.held()).size, 1)
+  assert.equal(next.snapshot.progress.done, 1, 'paused progress includes the last batch')
+  assert.ok(offlineView(next.snapshot, next.name).clear)
+})
+
+test('trickle respects a claim dropped in another tab before idle delivery', { timeout: 5000 }, async t => {
+  const { store, p } = await interrupted()
+  const deliver = await queuedTrickle(t, p)
+  await store.dropPlace('sf')
+  await deliver()
+  assert.equal(net.requests, 0)
+  assert.equal(await store.place('sf'), null)
+})
+
+test('Settings offers Resume for a phone copy on desktop and keeps the reverse transition offline', async t => {
+  net.current = makeRelease()
+  const store = new TileStore(opfsFixture(64 * GiB).storage)
+  const desktop = place(store)
+  const phone = new OfflinePlace(desktop.source, { store, fetch: net.fetch, tier: 'phone' })
+  await phone.download()
+  const count = phone.snapshot.plan.objects
+  net.current.wire = null // without exact sizes, byte estimates can look complete with missing files
+  net.requests = 0
+  const controls = {}
+  const refresh = t.mock.method(desktop, 'refresh'), download = t.mock.method(desktop, 'download')
+  const dispose = bindOffline({ querySelector: sel => controls[sel] = {
+    setAttribute() {}, addEventListener(type, fn) { this[type] = fn },
+  } }, desktop)
+  t.after(dispose)
+  const s = await refresh.mock.calls[0].result
+  assert.equal(s.progress.done, count)
+  assert.equal(s.progress.total, count + 8)
+  assert.equal(controls['.offline-said'].textContent, `Paused at ${count} of ${count + 8} files`)
+  assert.equal(controls['.offline-resume'].hidden, false)
+  assert.equal(controls['.offline-cancel'].hidden, false)
+  assert.equal(s.state, 'paused')
+  controls['.offline-resume'].click()
+  await download.mock.calls[0].result
+  assert.equal(net.requests, 8)
+  assert.equal(desktop.snapshot.state, 'kept')
+  assert.match(controls['.offline-said'].textContent, /no connection/)
+  assert.equal(controls['.offline-resume'].hidden, true)
+  net.requests = 0
+  assert.equal((await phone.refresh()).state, 'kept')
+  assert.equal(net.requests, 0)
+  const disconnected = new OfflinePlace(desktop.source, { store, tier: 'desktop', fetch: async () => { throw new Error('offline') } })
+  const cold = await disconnected.refresh()
+  assert.equal(cold.plan, null)
+  assert.equal(cold.state, 'kept', 'an unreadable pointer does not undo a completed download')
+})
+
+test('a same-release hole exposes the repair action and fetches only that hash', async () => {
+  const f = opfsFixture(64 * GiB)
+  const store = new TileStore(f.storage)
+  net.current = makeRelease()
+  const p = place(store)
+  await p.download()
+  const rec = net.current.manifest.levels[0].tiles['0_0']
+  f.files.delete(rec.sha256 + '.wire')
+  f.files.delete('index') // the store rebuilds the index from the surviving payloads
+  net.requests = 0
+  net.paths = []
+  const s = await p.refresh()
+  assert.equal(s.progress.done, s.progress.total - 1)
+  assert.equal(offlineView(s, p.name).resume, true)
+  await p.download()
+  assert.deepEqual(net.paths, [rec.path + '.br'])
+  assert.equal((await p.refresh()).state, 'kept')
+})
+
+test('a refresh that read the old claim cannot publish it after a reentrant cancel', async () => {
+  const { store, p } = await interrupted()
+  const held = store.held.bind(store)
+  let once = true
+  store.held = async (...args) => {
+    if (once) { once = false; await p.cancel() }
+    return held(...args)
+  }
+  await p.refresh()
+  assert.equal(p.snapshot.state, 'none')
+  assert.equal(p.snapshot.progress, null)
+  assert.equal(await store.place('sf'), null)
+})
+
+test('a cache hit outside the claim still needs protection before promising offline play', async () => {
+  const { store, p } = await interrupted()
+  await p.download()
+  const record = await store.place('sf')
+  await store.remember(record.release, record.hashes)
+  await store.keepPlace('sf', { ...record, hashes: record.hashes.slice(1) })
+  net.requests = 0
+  const s = await p.refresh()
+  assert.equal(s.progress.done, s.progress.total)
+  assert.equal(offlineView(s, p.name).resume, true)
+  await p.download()
+  assert.equal(net.requests, 0)
+  assert.deepEqual((await store.place('sf')).hashes, record.hashes)
+})
+
+test('loss between the final batch and completion cannot be reported as kept', async () => {
+  const { store, p } = await interrupted()
+  const put = store.putMany.bind(store)
+  store.putMany = async (kind, items) => {
+    const written = await put(kind, items)
+    await store.clear()
+    return written
+  }
+  await p.download()
+  assert.equal(p.snapshot.state, 'error')
+  assert.ok(!(await store.place('sf'))?.complete)
+})
+
+test('cancel during the last usage read wins over the completion notice', async () => {
+  const { store, p } = await interrupted()
+  const usage = store.usage.bind(store)
+  store.usage = async () => {
+    if ((await store.place('sf'))?.complete) await p.cancel()
+    return usage()
+  }
+  await p.download()
+  assert.equal(p.snapshot.state, 'none')
+  assert.equal(await store.place('sf'), null)
+})
+
+test('an object arriving after Clear cannot refill the cache', async () => {
+  const { store, p } = await interrupted()
+  const waiting = Promise.withResolvers(), resume = Promise.withResolvers()
+  const delayed = new OfflinePlace(p.source, { store, fetch: net.fetch, tier: 'desktop', fetchCopy: async () => {
+    waiting.resolve()
+    await resume.promise
+    return { data: new Blob(['late']), wire: 4 }
+  } })
+  const done = delayed.download()
+  await waiting.promise
+  await delayed.clear()
+  resume.resolve()
+  await done
+  assert.equal(delayed.snapshot.state, 'none')
+  assert.equal((await store.held()).size, 0)
 })
 
 // Review findings (#1623, cross-provider review): each fails on the code before its fix.
@@ -411,8 +610,11 @@ test('Background Fetch transfers wire copies through the real SW to R5, and deni
     p.pause()
     await run
     assert.ok(aborted)
-    await p.download({ gentle: true })
-    assert.equal(p.snapshot.state, 'kept', 'the trickle resumes a pause without a stale abort marker')
+    await p.download({ gentle: true, allowed: () => true })
+    assert.equal(p.snapshot.state, 'paused', 'an explicit pause stands for this visit')
+    const reopened = place(store)
+    await reopened.download({ gentle: true, allowed: () => true })
+    assert.equal(reopened.snapshot.state, 'kept', 'a later visit resumes without a stale abort marker')
     await p.cancel()
     await sw.dispatchLifecycle('backgroundfetchabort', { registration: transfer })
     assert.deepEqual(await sw.caches.keys(), [], 'late abort never recreates a cancelled transfer')

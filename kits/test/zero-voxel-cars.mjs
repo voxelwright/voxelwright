@@ -321,7 +321,7 @@ for (const variant of ['phone', 'desktop']) {
       },
       alive: {
         pieces: (t) => {
-          if (t?.__mockBody) return { body: t.__mockBody, worn: [] }
+          if (t?.__mockBody) return { body: t.__mockBody, worn: t.worn ?? [] }
           return { body: null, worn: [] }
         },
       },
@@ -465,6 +465,17 @@ for (const variant of ['phone', 'desktop']) {
     Math.hypot(mRef[12] - mFleet[12], mRef[13] - mFleet[13], mRef[14] - mFleet[14]) < 1e-4,
     `${variant}: living front=2 fleet pose preserves exact world translation`,
   )
+  // An awake car wears its skin on a separate piece, not the physics body.
+  mockThing.worn = [{ hero: { skin: { id: mockThing.id } } }]
+  modelsRender.huskCars(fleetLod2SlotName('hatch'), outHatch)
+  assert.ok(!outHatch.some(p => p.key === mockThing.id), 'the fleet cannot hide a ready worn exterior after wake')
+  mockThing.worn = []
+  livingCar.meshDrawn = true
+  modelsRender.huskCars(fleetLod2SlotName('hatch'), outHatch)
+  assert.ok(!outHatch.some(p => p.key === mockThing.id), 'the street skin owns the car during landing')
+  livingCar.meshDrawn = false
+  modelsRender.huskCars(fleetLod2SlotName('hatch'), outHatch)
+  assert.ok(outHatch.some(p => p.key === mockThing.id), 'fallback resumes if neither detailed skin is available')
   living.length = 0
 
   // Verify fleet:suv slot stays intact and draws all SUVs on LOD2/LOD3
@@ -489,7 +500,7 @@ for (const variant of ['phone', 'desktop']) {
   ok(`${variant} tier verified: boot frame 0 (${stBoot.drawn} cars at LOD2/LOD3), 30-frame fast driving, dense traffic & memory pressure all had 0 pieces.add voxel-car calls`)
 }
 
-// #1644: two farther models already wear both phone skins when a parked Polygon comes into view.
+// #1679: several models at passing distance compete with the player and another awake car.
 {
   const { setBudgetTier } = await import('../../engine/page/bay.ts')
   const { setStreetMesh } = await import('../../engine/page/street-mesh.ts')
@@ -513,12 +524,12 @@ for (const variant of ['phone', 'desktop']) {
     robotaxis: Promise.resolve([]),
   }, vehicles, {}, { getLivingCars: () => [] })
   const view = { eye: [0, 0, 0], forward: [1, 0, 0], right: [0, 0, 1], up: [0, 1, 0], tanHalf: 0.6 }
-  const parked = (id, name, x) => {
+  const parked = (id, name, x, kind = 'parked') => {
     const model = makeFakeModel(name, 'car', [57, 19, 24])
     model.body.runs = Buffer.from([0x88, 0xcb, 1, 1]).toString('base64') // 57 × 19 × 24 body cells
     const sha256 = String(id).repeat(64)
     model.heroMesh = { version: 1, url: sha256 + '.hms', sha256, byteLength: 256 }
-    const car = vehicles.alloc({ id, model, paint: 0, kind: 'parked', seed: id, lifecycle: { kind: 'parked' }, x, y: 0, z: 0, heading: 0, v: 0 })
+    const car = vehicles.alloc({ id, model, paint: 0, kind, seed: id, lifecycle: { kind: kind === 'traffic' ? 'driving' : 'parked' }, x, y: 0, z: 0, heading: 0, v: kind === 'traffic' ? 100 : 0 })
     street.show(car, view, 0)
     return car
   }
@@ -532,29 +543,46 @@ for (const variant of ['phone', 'desktop']) {
     for (let i = 0; i < 4; i++) { frame(); await new Promise(resolve => setImmediate(resolve)) }
     return frame()
   }
-  const far = parked(1, 'patrol', 650)
-  parked(2, 'suv', 400)
-  assert.equal((await settle()).length, 2)
-  const close = parked(3, 'polygon', 42)
-  assert.equal(frame().some(p => p.key === close.id), false, 'fleet covers the pending load')
-  const poses = await settle()
-  const near = poses.find(p => p.key === close.id)
-  assert.ok(near, 'the parked Polygon at 4.2 m displaces a farther model even while both remain visible')
-  assert.equal(heroInstance(near, view.eye, { cameraDistCells: 42 }).skin.id, 'street-type:polygon')
-  assert.deepEqual(poses.map(p => p.key).sort(), [2, 3])
-  assert.equal(street.streetMesh.typeCount, 2)
-  far.x = 390
-  assert.deepEqual(frame().map(p => p.key).sort(), [2, 3], 'near ties keep their existing skins')
-  assert.equal(loads.length, 3, 'stationary traffic does not cycle the cache')
+  const nearCars = [parked(1, 'patrol', 290), parked(2, 'suv', 210), parked(3, 'polygon', 42),
+    parked(4, 'pious', 140), parked(5, 'steiner', 80), parked(6, 'furia', 300)]
   awake.add('player-mask')
-  assert.deepEqual(frame().map(p => p.key), [3], 'the nearest model keeps the remaining slot beside an awake car')
   awake.add('passenger-mask')
-  assert.equal(frame().length, 0, 'the fleet covers all cars when awake cars fill the budget')
-  awake.delete('passenger-mask')
-  assert.deepEqual((await settle()).map(p => p.key), [3], 'the nearest model upgrades again after pressure clears')
+  assert.equal(frame().length, 0, 'fleet covers pending loads')
+  const poses = await settle()
+  for (const car of nearCars) {
+    const pose = poses.find(p => p.key === car.id)
+    assert.ok(pose, `nearby ${car.model.id} keeps its own exterior with both awake masks occupied`)
+    assert.equal(heroInstance(pose, view.eye, { cameraDistCells: car.x }).skin.id, 'street-type:' + car.model.id)
+  }
+  assert.equal(loads.length, nearCars.length)
+  const approaching = parked(7, 'adler', 590, 'traffic')
+  assert.ok((await settle()).some(p => p.key === approaching.id), 'oncoming car prepares ahead of the close pass')
+  approaching.x = 55
+  awake.clear()
+  assert.equal(frame().length, 7)
+  assert.equal(loads.length, 7, 'crossing the close boundary and changing player masks cause no reload')
+  approaching.x = 1200
+  assert.equal(frame().length, 6, 'a distant car returns to the fleet')
+  approaching.x = 90
+  assert.equal(frame().length, 7, 'returning traffic reuses the warm skin')
+  awake.add('player-mask')
+  awake.add('passenger-mask')
+  const eighth = parked(8, 'rove', 270)
+  const ninth = parked(9, 'additional-model', 250, 'traffic')
+  const crowd = await settle()
+  assert.equal(crowd.length, 9, 'a ninth nearby model can exceed the idle working set')
+  assert.equal(loads.length, 9)
+  ninth.x = 1200
+  assert.equal(frame().length, 8)
+  assert.equal(street.streetMesh.typeCount, 8, 'the extra asset retires when the group disperses')
+  eighth.x = 1100
+  assert.equal(frame().length, 8, 'a drawn car stays detailed inside the hysteresis margin')
+  street.streetMesh.clear()
+  assert.equal(street.streetMesh.count, 0)
+  assert.equal(street.streetMesh.typeCount, 0)
   setHuskStreet(null)
   hs.unload()
   setStreetMesh(false)
   setBudgetTier('desktop')
-  ok('phone: parked Polygon at 4.2 m upgrades from fleet to HMS1 LOD0 under a full two-model budget')
+  ok('phone: all nine nearby models use their own exterior alongside awake cars')
 }

@@ -42,7 +42,7 @@ test('the switch, the type being ready and the distance decide whether a sleepin
   } finally { setStreetMesh(false) }
 })
 
-test('a street pose goes through the same hero path, with the coarse skin from 26 m', () => {
+test('a street pose goes through the same hero path, with the full skin through 30 m', () => {
   const skin = { id: 'full' }, lod1 = { id: 'lod1' }
   const hero = { skin, lod1, subs: [{ sub: { slot: 'cockpit', id: 'interior' }, skin: { id: 'interior' } }], original: { kinds: new Uint16Array(1), size: [1, 1, 1], mechanical: () => false }, front: 0, planes: [] }
   const rot = [0, Math.sin(0.4), 0, Math.cos(0.4)]
@@ -54,6 +54,7 @@ test('a street pose goes through the same hero path, with the coarse skin from 2
   const noCabin = heroInstance({ ...posed, hero: { ...hero, subs: undefined } }, [64, 0, 256], { cameraDistCells: 120 })
   assert.equal(noCabin.skin, skin)
   assert.equal(noCabin.opaqueGlass, true, 'a closed sleeping mesh car with no cockpit sub-mesh draws smoked opaque glass (#1137)')
+  assert.equal(selectHeroSkin(hero, { cameraDistCells: 300 }), skin, 'keep full exterior at 30 m')
   const far = heroInstance(posed, [0, 0, 0], { cameraDistCells: HERO_LOD1_DIST + 1 })
   assert.equal(far.skin, lod1)
   assert.equal(far.opaqueGlass, true)
