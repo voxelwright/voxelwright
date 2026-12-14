@@ -151,7 +151,7 @@ When the pointer names a newer release, the update fetches only the hashes the s
 
 About 20 seconds after the page settles, a desktop or installed app can resume a previous visit’s unfinished download or update one object at a time. This requires reported Wi-Fi without metering, Save-Data or a 2G/3G speed rating. Unknown links wait for Resume or Update. The game checks the connection again at idle and before each request. Pause stops automatic work for this visit. Pause lets the current batch finish. Cancel and Clear local cache revoke earlier writes, including a batch that finishes after Pause. A new download gets its own claim. Foreground downloads wait for nearby terrain before each object. A background download waits for nearby terrain before submitting low-priority requests. Once submitted, the browser schedules the transfer and it can compete with play for bandwidth.
 
-Starting a race keeps its corridor in the store. The corridor holds terrain within 500 m, 1.5 km and 5 km of the line at the three levels, the far model's coarse band and the finer far bands near the line. The planner merges overlapping intervals within each tile row in first-visit order. The countdown waits for at most 40 MB of it, measured from the release's listed wire sizes: the terrain and coarse band the car needs first along the line. The rest of the terrain follows in the order the car needs it, then the finer far bands. A release without those sizes waits for all terrain and the coarse band, since sizes would be guesses. Ending the race or choosing another course stops the download. What came stays in the store.
+Starting a race keeps its corridor in the store. The corridor holds terrain within 500 m of the line at the finest level, 1.5 km at the middle one and 16 km at the coarsest, the far model's coarse band and the finer far bands near the line. The coarsest level reaches the horizon because the world asks for it wherever the far model has no ground. The planner merges overlapping intervals within each tile row in first-visit order. The countdown waits for at most 40 MB of it, measured from the release's listed wire sizes: the terrain and coarse band the car needs first along the line. The rest of the terrain follows in the order the car needs it, then the finer far bands. A release without those sizes waits for all terrain and the coarse band, since sizes would be guesses. Ending the race or choosing another course stops the download. What came stays in the store.
 
 The far reader checks the store before a pack, so a kept tile makes no request. A corridor is ordinary cache under the cache's cap. After each stage the downloader checks the index and makes one repair pass for earlier hits evicted while writing that stage. If new writes have already disappeared, or the background displaced what the countdown waited for, it reports failure. The race can still stream missing tiles on demand.
 
@@ -159,9 +159,9 @@ The cold countdown target remains 20–40 MB. `node engine/test/stream-r5.mjs` c
 
 | Course | Countdown (bytes) | Terrain after it (bytes) | Phone detail (bytes) | Desktop detail (bytes) |
 | --- | ---: | ---: | ---: | ---: |
-| Bay to Broadway | 39,944,587 | 1,875,427 | 59,650,593 | 168,134,711 |
-| Neon Alley Circuit | 35,479,263 | 0 | 52,043,666 | 159,134,952 |
-| Hillcrest Free-For-All | 39,962,522 | 23,801,193 | 94,465,205 | 185,661,919 |
+| Bay to Broadway | 39,996,561 | 6,324,736 | 59,650,593 | 168,134,711 |
+| Neon Alley Circuit | 39,097,512 | 0 | 52,043,666 | 159,134,952 |
+| Hillcrest Free-For-All | 39,852,556 | 27,240,046 | 94,465,205 | 185,661,919 |
 
 The following terrain arrives before a car driving 200 km/h needs it on a link of 2 Mbit/s or more. That figure is arithmetic over these sizes, allowing for one 6 MB write batch. It ignores latency and the game's own requests.
 

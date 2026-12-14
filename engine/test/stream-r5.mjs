@@ -485,6 +485,15 @@ test('(c) the store stays under its caps: compressed wire copies, bounded cooked
   assert.equal(p.snapshot.state, 'none')
 })
 
+// A Hillcrest race on a GPU fetched level-2 tiles 10 to 13 km off its route while the corridor stopped at 5 km (#1661).
+test('the corridor keeps the coarsest terrain out to the horizon', () => {
+  const tile = key => ({ path: `tiles/2/${key}.bay`, bytes: 1, sha256: sha(key) })
+  const size = 40_000, manifest = { levels: [{ level: 2, size, tiles: { '3_0': tile('3_0'), '4_0': tile('4_0'), '5_0': tile('5_0') } }] }
+  // From x = 100 the three tiles start 12, 16 and 20 km away.
+  const { objects } = planCorridor(manifest, 'test', new URL(ORIGIN), 'desktop', [100, 100])
+  assert.deepEqual(objects.map(o => o.url.split('/').pop()), ['3_0.bay', '4_0.bay'])
+})
+
 test('tiers, corridor parts and the trickle policy', () => {
   const r = makeRelease()
   const base = new URL(`${ORIGIN}/releases/${r.release}/manifest.json`)

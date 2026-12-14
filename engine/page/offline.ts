@@ -100,11 +100,12 @@ export function planPlace(manifest: Manifest, release: string, base: URL, tier: 
 
 /**
  * How far either side of a race's line (cells) each kind of object is kept: terrain by level (the voxel world's reach
- * with a margin; coarser levels reach further), and the far model by band, from the distances far.ts asks for each
+ * with a margin; coarser levels reach further, the coarsest to the 16 km horizon, since the world asks for it wherever
+ * the far model has no ground: a race fetched tiles 13 km off its route, #1661), and the far model by band, from the distances far.ts asks for each
  * (far-stream.ts: the coarse band to the horizon, detail to a phone's limit, the finest band to its own).
  */
 export const CORRIDOR_REACH = {
-  levels: [5_000, 15_000, 50_000],
+  levels: [5_000, 15_000, 160_000],
   // A desktop asks for the first detail band while distance × pixels < 4 × focal × 10 (far-stream.ts): about 5 km for a
   // 1080-line picture at 60° with High's 0.75 pixels. A phone stops at its own limit.
   far: { phone: [160_000, PHONE_DETAIL_MAX + 2_500], desktop: [160_000, 52_000, FINEST_BAND_MAX + 2_500] },
