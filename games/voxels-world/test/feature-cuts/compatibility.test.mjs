@@ -23,12 +23,13 @@ const esbuild = createRequire(join(root, 'package.json'))('esbuild')
 const out = mkdtempSync(join(tmpdir(), 'feature-cuts-'))
 after(() => rmSync(out, { recursive: true, force: true }))
 
-// Keep the developer core in place. A lean build must never overwrite it during the check.
+// Keep the developer core in place. Neither build writes to engine/page/core.wasm during the check.
 const browser = join(out, 'browser.wasm')
+const dev = join(out, 'dev.wasm')
 execFileSync(process.execPath, ['core/build.mjs', '--release', '--browser', '--out', browser], { cwd: root })
-execFileSync(process.execPath, ['core/build.mjs', '--fast'], { cwd: root })
+execFileSync(process.execPath, ['core/build.mjs', '--fast', '--out', dev], { cwd: root })
 const instantiate = async path => (await WebAssembly.instantiate(readFileSync(path), {})).instance
-const lean = await instantiate(browser), full = await instantiate(join(root, 'page/core.wasm'))
+const lean = await instantiate(browser), full = await instantiate(dev)
 
 test('only the developer core supplies sports and can start a tennis court', async () => {
   assert.deepEqual(Object.keys(lean.exports).filter(name => /^(sports|tennis)_/.test(name)), [])

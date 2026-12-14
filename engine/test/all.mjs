@@ -482,6 +482,7 @@ let checks = [
   ['volumetric-bitmasks', 'node', ['test/volumetric-bitmasks.mjs'], true],
   ['autotile', 'node', ['test/autotile.mjs'], true],
   ['sports-rollback', 'node', ['../kits/test/sports-rollback.mjs'], false],
+  ['feature-cuts-compatibility', 'node', ['--test', '../games/voxels-world/test/feature-cuts/compatibility.test.mjs'], false],
   ['ragdoll-bridge', 'node', ['test/ragdoll-bridge.mjs'], false],
   ['delivery', 'node', ['../games/voxels-world/test/delivery.mjs'], true],
   ['music', 'node', ['test/music.mjs'], false],
