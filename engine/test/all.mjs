@@ -343,6 +343,7 @@ let checks = [
   ['factory', 'node', ['test/factory.mjs'], false, here, { noCore: true }],
   ['husk-car', 'node', ['test/husk-car.mjs'], false],
   ['zero-voxel-cars', 'node', ['../kits/test/zero-voxel-cars.mjs'], false],
+  ['street-car-detail', 'node', ['../kits/test/street-car-detail.mjs'], false, here, { noCore: true }],
   ['husk-lamps', 'node', ['test/husk-lamps.mjs'], true],
   ['husk-materials', 'node', ['test/husk-materials.mjs'], true],
   ['normal-oct', 'node', ['test/normal-oct.mjs'], true],

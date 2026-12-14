@@ -39,6 +39,23 @@ export type VehicleHandle = number & { readonly __brand: 'VehicleHandle' }
 export type PedHandle = number & { readonly __brand: 'PedHandle' }
 // ── PlaceManifest-driven Street Configuration ────────────────────────────────
 
+/** How a street car was drawn on the last frame (#1679). `full`: its own detailed exterior (street mesh, HSK1 pack or
+ * awake hero). `fleet`: the shared low-detail archetype fallback. `carved`: a cut-up awake body neither mesh pass takes.
+ * `none`: nothing has drawn it yet. */
+export type CarDrawnAs = 'full' | 'fleet' | 'carved' | 'none'
+/** One nearby car in a feedback report: names and rounded metres only, no coordinates. */
+export interface NearCarFact {
+  /** The model's display name (e.g. its in-game make and model). */
+  model: string
+  /** Distance from the eye in whole metres. */
+  m: number
+  as: CarDrawnAs
+  /** Awake as a physics body (`alive`), rather than a street car. */
+  living: boolean
+  /** Whether the model ships a detailed exterior at all; false means it can only ever draw the fleet fallback. */
+  asset: boolean
+}
+
 /** Resolved place-agnostic street parameters derived from `PlaceManifest` (#1506, #1497). */
 export interface StreetPlaceConfig {
   readonly placeId: string
@@ -472,6 +489,8 @@ export interface Car {
   rot?: [number, number, number, number]
   lamps?: [number, number, number, number]
   meshDrawn?: boolean
+  /** What drew this car on the last frame (#1679): its own detailed exterior, the shared fleet fallback, or nothing. */
+  drawnAs?: CarDrawnAs
 
   // Road navigation
   road?: Road
@@ -642,6 +661,8 @@ export interface Street {
   frame(dt: number, view: View): void
   readonly parkedCars?: ReadonlyMap<number, Car>
   meshCars(view: View): readonly StreetMeshCar[]
+  /** Cars within `r` cells of `eye`, nearest first, with what drew each on the last frame (feedback reports, #1679). */
+  nearCars?(eye: readonly number[], r?: number): NearCarFact[]
   meshWheels(): readonly WheelVehicle[]
   huskCars(id: string, out: HuskCarPose[]): HuskCarPose[]
   reset(): void
