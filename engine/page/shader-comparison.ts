@@ -88,15 +88,37 @@ export function selectRegion(frame: Frame, change: (region: Region) => void) {
     return [Math.max(0, Math.min(width-1, Math.floor((e.clientX-rect.left)*width/rect.width))),
       Math.max(0, Math.min(height-1, Math.floor((e.clientY-rect.top)*height/rect.height)))]
   }
+  let activePointer: number | null = null
   canvas.onpointerdown = e => {
-    if (!e.isPrimary) return
+    if (!e.isPrimary || activePointer !== null) return
+    const pointerId = e.pointerId
+    activePointer = pointerId
     const [x,y] = position(e)
-    canvas.setPointerCapture(e.pointerId)
+    let captured = false
+    try { canvas.setPointerCapture(pointerId); captured = true } catch {}
     const region = (event: PointerEvent) => {
       const [u,v] = position(event)
       return { left: Math.min(x,u), top: Math.min(y,v), right: Math.max(x,u)+1, bottom: Math.max(y,v)+1 }
     }
+    const onWindowUp = (event: PointerEvent) => { if (event.pointerId === pointerId) finish(event, true) }
+    const onWindowCancel = (event: PointerEvent) => { if (event.pointerId === pointerId) finish(event, false) }
+    const stop = () => {
+      if (activePointer !== pointerId) return
+      activePointer = null
+      canvas.onpointermove = canvas.onpointerup = canvas.onpointercancel = canvas.onlostpointercapture = null
+      if (!captured) {
+        window.removeEventListener('pointerup', onWindowUp)
+        window.removeEventListener('pointercancel', onWindowCancel)
+      }
+    }
+    const finish = (event: PointerEvent | null, commit: boolean) => {
+      if (activePointer !== pointerId) return
+      stop()
+      if (commit && event) change(region(event))
+      else canvas.getContext('2d')!.drawImage(original, 0, 0)
+    }
     canvas.onpointermove = event => {
+      if (event.pointerId !== pointerId) return
       const r = region(event)
       const ctx = canvas.getContext('2d')!
       ctx.drawImage(original,0,0)
@@ -104,8 +126,13 @@ export function selectRegion(frame: Frame, change: (region: Region) => void) {
       ctx.lineWidth = 4
       ctx.strokeRect(r.left,r.top,r.right-r.left,r.bottom-r.top)
     }
-    canvas.onpointerup = event => change(region(event))
-    canvas.onlostpointercapture = () => { canvas.onpointermove = canvas.onpointerup = null }
+    canvas.onpointerup = event => { if (event.pointerId === pointerId) finish(event, true) }
+    canvas.onpointercancel = event => { if (event.pointerId === pointerId) finish(event, false) }
+    canvas.onlostpointercapture = event => { if (event.pointerId === pointerId) finish(event, false) }
+    if (!captured) {
+      window.addEventListener('pointerup', onWindowUp)
+      window.addEventListener('pointercancel', onWindowCancel)
+    }
   }
   const original = panelImage(frame)
   return canvas

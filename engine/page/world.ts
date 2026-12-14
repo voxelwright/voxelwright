@@ -28,6 +28,11 @@ import type {
 } from './contraptions.ts'
 import { BAY, bootCoreModule, bootCoreURL, workerBuild, DEVICE, end, FURNITURE_ON, levels as bayLevels, lookaheadOf, ON as BAY_ON, recordBreadcrumb, share, silent, TIER, TIER_CODE } from './bay.ts'
 import { rehireDelay } from './worker-recovery.ts'
+import { Level, SLOT, mod } from './world-slots.ts'
+// Slot states (world-slots.ts owns them) as this module's own constants: hot loops below compare against them per
+// slot, and an imported binding is read through its module cell on every use, which measured ~6% slower (#1685).
+const { MISSING, QUEUED, FLYING, READY, STALE, STALE_FLYING } = SLOT
+import { JobLedger, beginJob, settleJob, type JobColumn } from './world-jobs.ts'
 
 export const SIDE = 64
 const UNIFORM = 0x80000000
@@ -39,8 +44,6 @@ const UNIFORM = 0x80000000
  * coarser box for that sector alone. Only the march, its beam and shading's neighbour probes look past `whole`.
  */
 export const UNREADY = 0x80000000
-/** A slot: nothing wanted yet, asked for but not sent, being made, made, made but changed since (wanted again), changed and being made again. */
-const MISSING = 0, QUEUED = 1, FLYING = 2, READY = 3, STALE = 4, STALE_FLYING = 5
 /**
  * The longest a column that keeps failing (`{ failed }`) waits before it is asked again, ms (#330). It is waited for
  * 1, 2, 4, 8, 16 s and then this, for as long as it fails, never given up: out of memory is the commonest failure,
@@ -161,6 +164,8 @@ export interface WorldOptions {
 
 /** A run of the pool that is free. */
 interface Run { at: number; size: number }
+/** A column the plan wants made: sectors `y0..y1` of column `sx, sz` of box `level`; `ahead` for one outside the box. */
+interface ColumnAsk { level: number; sx: number; sz: number; y0: number; y1: number; rank: number; ahead?: boolean }
 
 /** Exact-dividing slab size classes (words, multiples of 64). Every class divides `SLAB_PAGE_WORDS` (12,288) with zero remainder (#1617). */
 export const SLAB_PAGE_WORDS = 12_288
@@ -452,119 +457,6 @@ export class Pool {
   }
 }
 
-class Level {
-  /** The box's low corner, in this level's sectors. */
-  origin: [number, number, number] = [NaN, NaN, NaN]
-  state: Uint8Array
-  /** Only during a live core swap. Each set bit marks a resident slot from the previous build. */
-  previousCore: Uint8Array | null = null
-  /** Which sector each slot holds: three numbers a slot. */
-  key: Int32Array
-  /** Where each slot's tree is in the pool and how long, or -1. */
-  at: Int32Array
-  size: Int32Array
-  /** The number of the ask each slot was last sent to be made by: an answer to an older one is not taken. */
-  asked: Int32Array
-  /** How high each slot's contents reach in its sector, in cells: 0 for air, 64 for a full one. */
-  high: Uint8Array
-  /** Provisional READY marker (0 = authoritative, 1 = far/unseen skip, 2 = lacking tile) excluded from breadcrumb parking (#1655). */
-  provisional: Uint8Array
-  /**
-   * What the shader reads: a word a slot (0 air, the top bit and a kind for all one kind, else where its tree is),
-   * then two words of mask for each 4 x 4 x 4 slots, then how high the contents of each column of slots reach
-   * (in this level's cells, from the world's zero), then the same for each 4 x 4 columns.
-   */
-  top: Uint32Array<ArrayBuffer>
-  dirty = true
-  /** Whether this level's cached slot/word stats need recomputing (#330). */
-  statsDirty = true
-  ready = 0
-  wanted: number
-  flying = 0
-  stale = 0
-  words = 0
-  isWhole = false
-  /** The height nothing in the box stands above, in the finest cells: a ray over it and rising has nothing more to meet here. */
-  roof = -1e9
-  /** The same for each quarter of the box round the eye's own sector (which is in all four): -x -z, +x -z, -x +z, +x +z. */
-  roofs = [-1e9, -1e9, -1e9, -1e9]
-  /** The part of the box that is whole: low and high corners in this level's sectors (high exclusive). Empty when low equals high. */
-  whole: { low: [number, number, number]; high: [number, number, number] } = { low: [0, 0, 0], high: [0, 0, 0] }
-  /**
-   * The box's low corner (sectors) as it stood when `top` was last written to the GPU, or null before it is placed
-   * (#1616): what the march's whole-box reach is told (march/globals.ts), so it never pairs one frame's origin with
-   * another frame's words.
-   */
-  topOrigin: [number, number, number] | null = null
-  /** Whether any of the box's sectors was unmade at the last upload (#1616): its `roof` and `roofs` are then only of what is made. */
-  unmade = false
-  readonly index: number
-  readonly grid: readonly [number, number, number]
-  private readonly gx: number
-  private readonly gy: number
-  private readonly gz: number
-  private readonly slots: number
-  private readonly pow2: boolean
-  private readonly maskX: number
-  private readonly maskY: number
-  private readonly maskZ: number
-  private readonly shiftX: number
-  private readonly shiftXZ: number
-  constructor(index: number, grid: readonly [number, number, number]) {
-    this.index = index
-    this.grid = grid
-    const gx = grid[0], gy = grid[1], gz = grid[2]
-    this.gx = gx; this.gy = gy; this.gz = gz
-    const slots = gx * gy * gz
-    this.slots = slots
-    const isPow2 = (n: number) => n > 0 && (n & (n - 1)) === 0
-    this.pow2 = isPow2(gx) && isPow2(gy) && isPow2(gz)
-    this.maskX = gx - 1; this.maskY = gy - 1; this.maskZ = gz - 1
-    this.shiftX = this.pow2 ? Math.clz32(1) - Math.clz32(gx) : 0
-    this.shiftXZ = this.pow2 ? this.shiftX + (Math.clz32(1) - Math.clz32(gz)) : 0
-    this.wanted = slots
-    this.state = new Uint8Array(slots)
-    this.key = new Int32Array(slots * 3)
-    this.at = new Int32Array(slots).fill(-1)
-    this.size = new Int32Array(slots)
-    this.asked = new Int32Array(slots)
-    this.high = new Uint8Array(slots)
-    this.provisional = new Uint8Array(slots)
-    this.top = new Uint32Array(slots + (slots / 64) * 2 + gx * gz + (gx * gz) / 16)
-  }
-  slot(sx: number, sy: number, sz: number): number {
-    if (this.pow2) return (sx & this.maskX) | ((sz & this.maskZ) << this.shiftX) | ((sy & this.maskY) << this.shiftXZ)
-    return mod(sx, this.gx) + this.gx * (mod(sz, this.gz) + this.gz * mod(sy, this.gy))
-  }
-  holds(sx: number, sy: number, sz: number): boolean {
-    const o = this.origin
-    return sx >= o[0] && sx < o[0] + this.gx && sy >= o[1] && sy < o[1] + this.gy && sz >= o[2] && sz < o[2] + this.gz
-  }
-  /** Sets what the shader reads for a slot, and how high its contents reach in it. */
-  show(slot: number, word: number, high: number) {
-    const gx = this.gx, gz = this.gz, slots = this.slots
-    if (this.previousCore) this.previousCore[slot] = 0
-    this.top[slot] = word
-    this.high[slot] = high
-    let wx: number, wz: number, wy: number
-    if (this.pow2) {
-      wx = slot & this.maskX
-      wz = (slot >>> this.shiftX) & this.maskZ
-      wy = slot >>> this.shiftXZ
-    } else {
-      wx = slot % gx
-      wz = Math.floor(slot / gx) % gz
-      wy = Math.floor(slot / (gx * gz))
-    }
-    const mask = slots + 2 * ((wx >> 2) + (gx >> 2) * ((wz >> 2) + (gz >> 2) * (wy >> 2)))
-    const bit = (wx & 3) + 4 * (wz & 3) + 16 * (wy & 3)
-    if (word) this.top[mask + (bit >> 5)] |= 1 << (bit & 31)
-    else this.top[mask + (bit >> 5)] &= ~(1 << (bit & 31))
-    this.dirty = true
-  }
-}
-
-const mod = (a: number, n: number) => ((a % n) + n) % n
 /** One number for a column of sectors. */
 const column = (sx: number, sz: number) => (sx + 0x200000) * 0x400000 + (sz + 0x200000)
 
@@ -724,10 +616,15 @@ export class World {
   private readonly fade: Uint32Array<ArrayBuffer>
   private fadeUntil = 0
   private workers: Maker[] = []
-  private asks: { level: number; sx: number; sz: number; y0: number; y1: number; rank: number; ahead?: boolean }[] = []
+  private asks: ColumnAsk[] = []
   // The toroidal slots still belong to the rear edge until the next shift. Park
   // maker replies outside the box, then publish them only after the slot changes hands.
-  private readonly aheadJobs = new Map<number, number>()
+  /** Ask ids, the build they were asked of, and look-ahead jobs in flight (world-jobs.ts). Per world: never traded. */
+  private readonly jobs = new JobLedger()
+  /** Look-ahead jobs in flight, cancelled ones included (diagnostic, #1685). */
+  get aheadInFlight(): number { return this.jobs.aheadCount }
+  /** Merges sent to makers and not yet answered (diagnostic, #1685). */
+  get tidiesInFlight(): number { return this.tidyPending.size }
   private readonly staged = new Map<number, Answer>()
   private stagedBytes = 0
   private stagedClaimedThisPlan = 0
@@ -745,9 +642,6 @@ export class World {
   private isCompactPhoneL0(level: Level | undefined): boolean {
     return Boolean(this.compactL0Enabled && level && level.index === 0 && level.grid[0] <= 8 && level.grid[2] <= 8)
   }
-  private nextId = 1
-  // Column IDs increase for the lifetime of this World, including across reloads.
-  private firstCoreAsk = 1
   private nextPillarId = 1
   private pillarPending = new Map<number, { resolve: (reply: PillarAnswer) => void; reject: (err: Error) => void }>()
   /** Optional callback receiving drained systemic physics & chemistry events from workers (#601). */
@@ -972,7 +866,7 @@ export class World {
         return
       }
       const msg = e.data
-      const staleCore = msg.id < this.firstCoreAsk
+      const staleCore = this.jobs.ofOldBuild(msg.id)
       // Said once a tile, so it is taken whatever comes of the column it came with.
       if (msg.furniture) this.onFurniture?.(msg.furniture)
       if (msg.failed) {
@@ -988,7 +882,7 @@ export class World {
           this.coreReverted = true
           this.dropPendingTakes()
           this.clearBreadcrumbCache()
-          this.firstCoreAsk = this.nextId
+          this.jobs.newBuild()
           this.invalidateCoreSectors()
           // Retire the siblings too so no worker keeps building the rejected version.
           for (const peer of [...this.workers]) if (peer !== slot) peer.lose()
@@ -1006,14 +900,16 @@ export class World {
       }
       if (typeof msg.wasmBytes === 'number') slot.wasmBytes = msg.wasmBytes
       if (typeof msg.baseWasmBytes === 'number' && msg.baseWasmBytes > 0) slot.baseWasmBytes = msg.baseWasmBytes
-      slot.busy = Math.max(0, slot.busy - 1)
-      slot.asked.delete(msg.id)
-      slot.askedAt.delete(msg.id)
-      slot.askedInfo.delete(msg.id)
-      const ahead = this.aheadJobs.get(msg.id)
-      this.aheadJobs.delete(msg.id)
+      // Settled once (world-jobs.ts): a reply this maker does not owe (a duplicate) changes nothing, not even its count.
+      if (!settleJob(slot, msg.id)) {
+        releaseBuffer(msg.words?.buffer)
+        releaseBuffer(msg.sizes?.buffer)
+        return
+      }
+      const ahead = this.jobs.takeAhead(msg.id)
       const allowAhead = this.streamHint || (msg.level === 0 && this.isCompactPhoneL0(this.levels[0]))
-      if (ahead !== undefined && !staleCore && allowAhead && !msg.lacking && !msg.refused) {
+      // A cancelled look-ahead job (`CANCELLED`, below 0) was made for edits, a build or a world that is gone: dropped.
+      if (ahead !== undefined && ahead >= 0 && !staleCore && allowAhead && !msg.lacking && !msg.refused) {
         this.stageAhead(ahead, msg)
       } else if (staleCore || ahead !== undefined) {
         releaseBuffer(msg.words?.buffer)
@@ -1047,7 +943,7 @@ export class World {
       // A worker lost to an error (#392: a script that will not load, a core that will not open) holds off what it was
       // making, and one lost after another with no answer between is hired again later each time, 30 s apart at most:
       // a broken worker was a new one every frame, even with nothing asked of it.
-      for (const [id, info] of slot.askedInfo) if (id >= this.firstCoreAsk) this.holdColumn(info)
+      for (const [id, info] of slot.askedInfo) if (!this.jobs.ofOldBuild(id)) this.holdColumn(info)
       const firstInfo = slot.askedInfo.values().next().value
       lose({
         cause: 'error',
@@ -1075,16 +971,11 @@ export class World {
       // Its merges will not come: their columns may be merged again.
       for (const [id, p] of this.tidyPending) if (p.maker === slot) { this.tidyPending.delete(id); this.tidying[p.level]?.delete(p.key) }
       const lost = slot.asked
-      for (const id of lost) this.aheadJobs.delete(id)
+      for (const id of lost) this.jobs.forgetAhead(id)
       const at = this.workers.indexOf(slot)
       if (wait > 0) { this.workers.splice(at, 1); this.rehires.push(performance.now() + wait) }
       else this.workers[at] = this.hire()
-      for (const level of this.levels) for (let i = 0; i < level.state.length; i++) {
-        if (!lost.has(level.asked[i])) continue
-        if (level.state[i] === FLYING) { level.state[i] = MISSING; level.statsDirty = true }
-        else if (level.state[i] === STALE_FLYING) { level.state[i] = STALE; level.statsDirty = true }
-      }
-      this.plan = true
+      this.abandonAsks(lost)
     })
     return slot
   }
@@ -1199,7 +1090,7 @@ export class World {
       for (let sz = sz0; sz <= sz1; sz++) for (let sx = sx0; sx <= sx1; sx++) {
         for (let sy = o[1]; sy < o[1] + g[1]; sy++) {
           const slot = level.slot(sx, sy, sz)
-          if (level.state[slot] === READY) { level.state[slot] = STALE; level.provisional[slot] = 0; level.statsDirty = true; this.plan = true }
+          if (level.state[slot] === READY) { level.invalidate(slot); level.provisional[slot] = 0; level.statsDirty = true; this.plan = true }
         }
       }
     }
@@ -1388,11 +1279,7 @@ export class World {
       // What each now holds may be finer than it has looked into yet.
       if (world.edits.some((e) => holdsFiner(e.words))) world.finer()
       for (const level of world.levels) {
-        for (let i = 0; i < level.state.length; i++) {
-          if (level.state[i] === FLYING || level.state[i] === QUEUED) level.state[i] = MISSING
-          else if (level.state[i] === STALE_FLYING) level.state[i] = STALE
-          level.asked[i] = 0
-        }
+        level.forgetAsks()
         level.dirty = true
         level.statsDirty = true
       }
@@ -1410,7 +1297,7 @@ export class World {
   recore(url: string, module?: WebAssembly.Module) {
     this.dropPendingTakes()
     this.clearBreadcrumbCache()
-    this.firstCoreAsk = this.nextId
+    this.jobs.newBuild()
     this.rejectedCore = undefined
     this.core = url
     this.coreModule = module ?? null
@@ -1433,7 +1320,7 @@ export class World {
     this.furnitureAsCells = true
     this.dropPendingTakes()
     this.clearBreadcrumbCache()
-    this.firstCoreAsk = this.nextId
+    this.jobs.newBuild()
     for (const w of this.workers) w.worker.postMessage({ furnitureAsCells: true })
     this.invalidateCoreSectors()
   }
@@ -1445,11 +1332,7 @@ export class World {
       // from the old core, including any already being remade when it changed.
       const old = level.state.map(state => state >= READY ? 1 : 0)
       level.previousCore = old.includes(1) ? old : null
-      for (let slot = 0; slot < level.state.length; slot++) {
-        if (level.state[slot] === READY) { level.state[slot] = STALE; changed = true }
-        else if (level.state[slot] === FLYING) { level.state[slot] = MISSING; changed = true }
-        else if (level.state[slot] === STALE_FLYING) { level.state[slot] = STALE; changed = true }
-      }
+      for (let slot = 0; slot < level.state.length; slot++) if (level.invalidate(slot)) changed = true
       if (changed) level.statsDirty = true
     }
     this.plan = true
@@ -1481,10 +1364,8 @@ export class World {
     this.asks.length = 0
     for (const w of this.workers) w.worker.postMessage({ podium: want })
     for (const level of this.levels) {
-      for (let slot = 0; slot < level.state.length; slot++) {
-        this.release(level, slot)
-        level.asked[slot] = 0
-      }
+      for (let slot = 0; slot < level.state.length; slot++) this.release(level, slot)
+      level.forgetAsks()
       level.origin = [NaN, NaN, NaN]
       level.whole = { low: [0, 0, 0], high: [0, 0, 0] }
       level.isWhole = false
@@ -1837,10 +1718,8 @@ export class World {
         for (let sy = first; sy <= last; sy++) {
           if (!level.holds(sx, sy, sz)) continue
           const slot = level.slot(sx, sy, sz)
-          if (level.state[slot] === READY) { level.state[slot] = STALE; changed = true }
-          // One being made was asked before this edit: what comes back is already old.
-          else if (level.state[slot] === FLYING) { level.state[slot] = MISSING; changed = true }
-          else if (level.state[slot] === STALE_FLYING) { level.state[slot] = STALE; changed = true }
+          // Made, it is made again; one being made was asked before this edit: what comes back is already old.
+          if (level.invalidate(slot)) changed = true
           if (level.index === 0 && this.onSectorReady) {
             const x0 = e.box[0] * f, y0 = e.box[1] * f, z0 = e.box[2] * f
             const x1 = e.box[3] * f, y1 = e.box[4] * f, z1 = e.box[5] * f
@@ -2168,14 +2047,52 @@ export class World {
     return true
   }
 
+  /** Empties a slot: its tree's words go back to the pool once the box no longer points at them, and it is MISSING. */
   private release(level: Level, slot: number) {
+    this.dropTree(level, slot)
+    level.vacate(slot)
+  }
+
+  /**
+   * Detaches a slot's tree from the pool (#1685: allocation apart from publication): its words are freed after the next
+   * `flush` writes a box that no longer points at them. The slot's state and what the shader reads are the caller's.
+   */
+  private dropTree(level: Level, slot: number) {
     if (level.at[slot] >= 0) this.deferFree(level.at[slot], level.size[slot])
     level.at[slot] = -1
     level.size[slot] = 0
-    level.state[slot] = MISSING
-    level.provisional[slot] = 0
-    level.statsDirty = true
-    if (level.top[slot] || level.previousCore?.[slot]) level.show(slot, 0, 0)
+  }
+
+  /** Every slot waiting on one of the asks `ids` (a maker let go) is wanted again; the plan asks it of another. */
+  private abandonAsks(ids: ReadonlySet<number>) {
+    if (ids.size) for (const level of this.levels) {
+      let changed = false
+      for (let i = 0; i < level.state.length; i++) if (ids.has(level.asked[i]) && level.abandon(i)) changed = true
+      if (changed) level.statsDirty = true
+    }
+    this.plan = true
+  }
+
+  /**
+   * Lets every maker go at once, with nothing it owed left hanging (#1685): its pillar asks are rejected, its merges
+   * forgotten (so their columns may be merged again), its look-ahead jobs dropped and what it was making wanted again.
+   * `end` stops the page's pings to it (bay.ts `share`).
+   */
+  private dismissMakers(reason: string) {
+    for (const w of this.workers) {
+      for (const pid of w.pillarIds) {
+        const pending = this.pillarPending.get(pid)
+        if (pending) { this.pillarPending.delete(pid); pending.reject(new Error(reason)) }
+      }
+      w.pillarIds.clear()
+      for (const [id, p] of this.tidyPending) if (p.maker === w) { this.tidyPending.delete(id); this.tidying[p.level]?.delete(p.key) }
+      for (const id of w.asked) this.jobs.forgetAhead(id)
+      this.abandonAsks(w.asked)
+      w.asked.clear(); w.askedAt.clear(); w.askedInfo.clear(); w.busy = 0
+      try { end(w.worker) } catch { /* its port is already closed */ }
+      try { w.worker.terminate() } catch { /* already gone */ }
+    }
+    this.workers = []
   }
 
   /** True if column `(levelIndex, sx, sz)` is inside the 10-15 s breadcrumb hysteresis window (#1617). */
@@ -2229,7 +2146,7 @@ export class World {
 
   private clearBreadcrumbCache(): void {
     this.clearStaged()
-    this.aheadJobs.clear()
+    this.jobs.cancelAhead()
     this.arrivals.fill(0)
     this.fadeUntil = 1
     this.uniformBreadcrumbCache.clear()
@@ -2335,9 +2252,7 @@ export class World {
         touchedAt: now,
         flushEpoch: this.flushEpoch,
       })
-      level.state[slot] = MISSING
-      level.statsDirty = true
-      if (level.top[slot]) level.show(slot, 0, 0)
+      level.vacate(slot)
       const uniformCap = this.compactL0Enabled
         ? this.maxBreadcrumbCache * (this.raceLine ? 48 : 8)
         : (this.raceLine ? 24576 : 16384)
@@ -2368,11 +2283,10 @@ export class World {
       flushEpoch: this.flushEpoch,
     }
     this.breadcrumbCache.set(key, entry)
+    // The tree's words go with the parked entry, not back to the pool.
     level.at[slot] = -1
     level.size[slot] = 0
-    level.state[slot] = MISSING
-    level.statsDirty = true
-    if (level.top[slot]) level.show(slot, 0, 0)
+    level.vacate(slot)
     const treeCap = this.compactL0Enabled
       ? this.maxBreadcrumbCache * (this.raceLine ? 16 : 1)
       : (this.raceLine ? 8192 : 4096)
@@ -2530,7 +2444,7 @@ export class World {
         for (let sy = ask.y0; sy <= ask.y1; sy++) {
           if (!level.holds(ask.sx, sy, ask.sz)) continue
           const slot = level.slot(ask.sx, sy, ask.sz)
-          if (level.state[slot] === QUEUED) { level.state[slot] = MISSING; changed = true }
+          if (level.unqueue(slot)) changed = true
         }
         if (changed) level.statsDirty = true
       }
@@ -2613,15 +2527,12 @@ export class World {
         if (!this.parkBreadcrumb(level, slot, oldSx, oldSy, oldSz, now)) {
           this.release(level, slot)
         }
+        // An edit box kept for the brick surface belongs to the sector, not the slot (#1685): the next resident is new.
+        if (level.index === 0 && this.pendingL0EditBoxes.size && (oldSx !== sx || oldSy !== sy || oldSz !== sz)) this.pendingL0EditBoxes.delete(slot)
         level.key[k] = sx; level.key[k + 1] = sy; level.key[k + 2] = sz
         const cached = this.takeBreadcrumbCache(level.index, sx, sy, sz, now)
         if (cached) {
-          level.at[slot] = cached.at
-          level.size[slot] = cached.size
-          level.state[slot] = READY
-          level.provisional[slot] = 0
-          level.asked[slot] = 0
-          level.show(slot, cached.word, cached.high)
+          level.restore(slot, cached.at, cached.size, cached.word, cached.high)
           this.stats.breadcrumbHits++
           if (level.index === 0 && this.onSectorReady) {
             this.onSectorReady(sx, sy, sz, null)
@@ -2676,7 +2587,7 @@ export class World {
         const info = stalledId !== null ? w.askedInfo.get(stalledId) : w.askedInfo.values().next().value
         for (const [id, sent] of w.askedAt) {
           const held = w.askedInfo.get(id)
-          if (held && id >= this.firstCoreAsk && (stalledId === null || now - sent > askLimit)) this.holdColumn(held)
+          if (held && !this.jobs.ofOldBuild(id) && (stalledId === null || now - sent > askLimit)) this.holdColumn(held)
         }
         w.lose({
           cause: stalledId !== null ? 'stalled' : 'silent',
@@ -2726,8 +2637,7 @@ export class World {
     const now = performance.now()
     if (!this.wholeSince) this.wholeSince = now
     if (now - this.wholeSince < this.restAfterMs) return
-    for (const w of this.workers) { end(w.worker); w.worker.terminate() }
-    this.workers = []
+    this.dismissMakers('makers rest')
     this.resting = true
     this.wholeSince = 0
     // Nothing more is made while it rests: release parked breadcrumbs and shrink the pool buffer to what is live.
@@ -2771,10 +2681,8 @@ export class World {
       }
     }
     for (const level of this.levels) {
-      for (let slot = 0; slot < level.state.length; slot++) {
-        this.release(level, slot)
-        level.asked[slot] = 0
-      }
+      for (let slot = 0; slot < level.state.length; slot++) this.release(level, slot)
+      level.forgetAsks()
       level.origin = [NaN, NaN, NaN]
       level.whole = { low: [0, 0, 0], high: [0, 0, 0] }
       level.isWhole = false
@@ -2782,8 +2690,7 @@ export class World {
       level.statsDirty = true
     }
     this.flush()
-    for (const w of this.workers) { end(w.worker); w.worker.terminate() }
-    this.workers = []
+    this.dismissMakers('world released for Studio')
     this.resting = true
     this.wholeSince = 0
     this.fit(0)
@@ -2823,18 +2730,13 @@ export class World {
     this.tries.clear()
     this.asks.length = 0
     this.rehires.length = 0
+    this.dismissMakers('world destroyed')
     if (this.pillarPending.size) {
       for (const pending of this.pillarPending.values()) {
         pending.reject(new Error('world destroyed'))
       }
       this.pillarPending.clear()
     }
-    for (const w of this.workers) {
-      w.pillarIds.clear()
-      try { end(w.worker) } catch { /* ignore */ }
-      try { w.worker.terminate() } catch { /* ignore */ }
-    }
-    this.workers = []
     this.resting = true
     try { this.poolBuffer.destroy() } catch { /* ignore */ }
     try { this.topBuffer.destroy() } catch { /* ignore */ }
@@ -2879,7 +2781,7 @@ export class World {
       for (let sy = a.y0; sy <= a.y1; sy++) {
         if (!level.holds(a.sx, sy, a.sz)) continue
         const slot = level.slot(a.sx, sy, a.sz)
-        if (level.state[slot] === READY && level.asked[slot] === a.id) { level.state[slot] = STALE; level.statsDirty = true; this.plan = true }
+        if (level.state[slot] === READY && level.asked[slot] === a.id && level.invalidate(slot)) { level.statsDirty = true; this.plan = true }
       }
     }
     if (anyDue) this.again.length = keep
@@ -3214,7 +3116,7 @@ export class World {
     const o = level.origin, g = level.grid, li = level.index
     const width = this.compactL0Enabled ? (li ? 1 : 2) : (li ? 2 : 4)
     const size = (SIDE << li) / 10
-    const busy = new Set(this.aheadJobs.values())
+    const busy = this.jobs.aheadColumns(new Set<number>())
     const now = performance.now()
     for (let sz = o[2] - width; sz < o[2] + g[2] + width; sz++) {
       for (let sx = o[0] - width; sx < o[0] + g[0] + width; sx++) {
@@ -3237,7 +3139,7 @@ export class World {
   /** Pre-bakes the 1-sector outer perimeter around a compact 8×8 L0 box into `staged` so box shifts hit 0 ms cache (#1659). */
   private planCompactL0Halo(level: Level, eye: readonly [number, number, number], lx: number, lz: number, queuedAhead: Set<number>, maxNewAhead: number) {
     const o = level.origin, g = level.grid, size = SIDE
-    const busy = new Set(this.aheadJobs.values())
+    const busy = this.jobs.aheadColumns(new Set<number>())
     const now = performance.now()
     for (let sz = o[2] - 1; sz <= o[2] + g[2]; sz++) {
       for (let sx = o[0] - 1; sx <= o[0] + g[0]; sx++) {
@@ -3266,13 +3168,12 @@ export class World {
     const [stagedLimit, stagedMaxCount] = this.stagedLimits()
     const queuedAhead = new Set<number>()
     const maxNewAhead = this.compactL0Enabled
-      ? (this.stagedBytes >= stagedLimit * 0.9 ? 0 : Math.max(0, stagedMaxCount - this.staged.size - this.aheadJobs.size))
+      ? (this.stagedBytes >= stagedLimit * 0.9 ? 0 : Math.max(0, stagedMaxCount - this.staged.size - this.jobs.aheadCount))
       : Infinity
     const now = performance.now()
     for (const level of this.levels) {
       const g = level.grid, o = level.origin, size = SIDE << level.index
-      let changed = false
-      for (let i = 0; i < level.state.length; i++) if (level.state[i] === QUEUED) { level.state[i] = MISSING; changed = true }
+      let changed = level.unqueueAll()
       if (this.frustumOnly && level.index >= this.farFrom) {
         if (changed) level.statsDirty = true
         continue
@@ -3308,14 +3209,9 @@ export class World {
           const msg = this.unstage(columnKey(level.index, sx, sz))
           // Only unedited columns are staged. An intervening edit, a climb out of
           // the staged Y range or a change of core always goes through the normal maker.
-          if (msg && msg.id >= this.firstCoreAsk && msg.sx === sx && msg.sz === sz &&
+          if (msg && !this.jobs.ofOldBuild(msg.id) && msg.sx === sx && msg.sz === sz &&
               msg.y0 <= y0 && msg.y0 + msg.sizes.length > y1 && !this.getReach(level.index, sx, sz).length) {
-            for (let sy = y0; sy <= y1; sy++) {
-              const slot = level.slot(sx, sy, sz)
-              if (level.state[slot] !== MISSING) continue
-              level.asked[slot] = msg.id
-              level.state[slot] = FLYING
-            }
+            for (let sy = y0; sy <= y1; sy++) level.claim(level.slot(sx, sy, sz), msg.id)
             this.stagedHits++
             this.stagedClaimedThisPlan++
             if (this.takeBudgetMs > 0) this.pendingTakes.push(msg)
@@ -3336,10 +3232,7 @@ export class World {
         const interior = !!hint && !level.index && !corridor && !forwardNear200m && dist > 280
         const rank = columnAskRank({ corridor, skirt, interior, far, levelIndex: level.index, inFrustum: inF, inDriveCone, movingFast, farFrom: this.farFrom, stale, forwardNear200m, nearL0Ring })
         this.asks.push({ level: level.index, sx, sz, y0, y1, rank })
-        for (let sy = y0; sy <= y1; sy++) {
-          const slot = level.slot(sx, sy, sz)
-          if (level.state[slot] === MISSING) { level.state[slot] = QUEUED; changed = true }
-        }
+        for (let sy = y0; sy <= y1; sy++) if (level.queue(level.slot(sx, sy, sz))) changed = true
       }
       if (changed) level.statsDirty = true
       if (!this.podium && !this.frustumOnly && !this.restsWhenWhole && !this.unseen && this.isCompactPhoneL0(level)) this.planCompactL0Halo(level, eye, lx, lz, queuedAhead, maxNewAhead)
@@ -3383,67 +3276,85 @@ export class World {
           w.lastTiles[bLvl] = bTile
         }
         const level = this.levels[ask.level]
+        // Slots are marked with the id the ask will take (world-slots.ts `dispatch`); it is issued only as the ask leaves.
+        const id = this.jobs.nextId
         let any = !!ask.ahead
-        if (!ask.ahead) for (let sy = ask.y0; sy <= ask.y1; sy++) {
-          const slot = level.slot(ask.sx, sy, ask.sz)
-          if (level.state[slot] === QUEUED) { level.state[slot] = FLYING; any = true }
-          else if (level.state[slot] === STALE) { level.state[slot] = STALE_FLYING; any = true }
-          else continue
-          level.asked[slot] = this.nextId
-        }
+        if (!ask.ahead) for (let sy = ask.y0; sy <= ask.y1; sy++) if (level.dispatch(level.slot(ask.sx, sy, ask.sz), id)) any = true
         if (!any) continue
         level.statsDirty = true
-        const timed = streamOn(), r0 = timed ? performance.now() : 0
-        const reach = this.getReach(ask.level, ask.sx, ask.sz)
-        const allowHalo = this.isCompactPhoneL0(level)
-        const insideBox = this.inBoxXZ(level, ask.sx, ask.sz, 0)
-        if (ask.ahead && (reach.length || (!this.streamHint && !allowHalo) || insideBox)) continue
-        if (timed) this.sentReachMs += performance.now() - r0
-        const size = SIDE << ask.level, f = this.fineScale
-        // (the far model knows the world's cells; the sector's are the finest, #397)
-        const colX0 = Math.floor((ask.sx * size) / f), colX1 = Math.ceil(((ask.sx + 1) * size) / f)
-        const colY0 = Math.floor((ask.y0 * size) / f), colY1 = Math.ceil(((ask.y1 + 1) * size) / f)
-        const colZ0 = Math.floor((ask.sz * size) / f), colZ1 = Math.ceil(((ask.sz + 1) * size) / f)
-        const lod = Math.max(0, ask.level - (this.options.fine ?? 0))
-        if (!ask.ahead && reach.length === 0 && ((ask.level >= this.farFrom && this.farCovered?.(colX0, colZ0, colX1, colZ1)) || this.unseen?.(colX0, colZ0, colX1, colZ1))) {
-          // Past the far model's handover where verified far-model ground is already resident: skip fetching redundant coarse tiles.
-          // Gate on `reach.length === 0` (not filtered `edits.length === 0`) because `farModel.edited(edit.box)` discards the
-          // entire padded union box in the far shader, so intervening or vertically adjacent columns in `reach` must still draw.
-          for (let sy = ask.y0; sy <= ask.y1; sy++) {
-            const slot = level.slot(ask.sx, sy, ask.sz)
-            if (level.state[slot] !== FLYING && level.state[slot] !== STALE_FLYING) continue
-            if (level.at[slot] >= 0) { this.deferFree(level.at[slot], level.size[slot]); level.at[slot] = -1; level.size[slot] = 0 }
-            level.state[slot] = READY
-            level.provisional[slot] = 1
-            level.show(slot, 0, 0)
-            this.stats.made++
-            this.stats.boxes[ask.level].made++
-          }
-          level.dirty = true
-          continue
+        try {
+          if (this.postColumn(w, ask, level, id, fromAnswer)) dispatched++
+        } catch (err) {
+          // Nothing this dispatch did may stay half done (#1685): its slots and its job are rolled back, the column is
+          // held off as a failed one is, and this maker is asked nothing more this call.
+          this.failDispatch(w, ask, level, id, err)
+          return dispatched
         }
-        if (reach.length > 0 && this.shouldTidy(reach)) {
-          const m0 = timed ? performance.now() : 0
-          if (this.tidyOnMakers) this.tidyAway(reach, ask.level, ask.sx, ask.sz, w)
-          else if (!fromAnswer) this.tidy(reach, ask.level, ask.sx, ask.sz)
-          if (timed) this.sentTidyMs += performance.now() - m0
-        }
-        // Filter edits and individual runs/boxes to this column box before transferring to workers (#544).
-        const c0 = timed ? performance.now() : 0
-        const pad = this.surfaceReach(ask.level)
-        const { words: edits, heights } = this.columnEdits(reach, colX0, colX1, colY0, colY1, colZ0, colZ1, lod, pad)
-        if (timed) this.sentReachMs += performance.now() - c0
-        w.busy++
-        const askId = this.nextId++
-        if (ask.ahead) this.aheadJobs.set(askId, columnKey(ask.level, ask.sx, ask.sz))
-        w.asked.add(askId)
-        w.askedAt.set(askId, performance.now())
-        w.askedInfo.set(askId, { level: ask.level, sx: ask.sx, sz: ask.sz })
-        streamAsk()
-        w.worker.postMessage({ id: askId, level: ask.level, sx: ask.sx, sz: ask.sz, y0: ask.y0, y1: ask.y1, edits, heights, fine: this.options.fine, bricks: this.options.bricks } satisfies Ask, [edits.buffer, heights.buffer])
-        dispatched++
     }
     return dispatched
+  }
+
+  /**
+   * Builds and posts ask `id` for `ask`'s column to maker `w`, its slots already marked. False when nothing was posted:
+   * a look-ahead column no longer worth making, or one the far model or `unseen` already answers (published here).
+   */
+  private postColumn(w: Maker, ask: ColumnAsk, level: Level, id: number, fromAnswer: boolean): boolean {
+    const timed = streamOn(), r0 = timed ? performance.now() : 0
+    const reach = this.getReach(ask.level, ask.sx, ask.sz)
+    const allowHalo = this.isCompactPhoneL0(level)
+    const insideBox = this.inBoxXZ(level, ask.sx, ask.sz, 0)
+    if (ask.ahead && (reach.length || (!this.streamHint && !allowHalo) || insideBox)) return false
+    if (timed) this.sentReachMs += performance.now() - r0
+    const size = SIDE << ask.level, f = this.fineScale
+    // (the far model knows the world's cells; the sector's are the finest, #397)
+    const colX0 = Math.floor((ask.sx * size) / f), colX1 = Math.ceil(((ask.sx + 1) * size) / f)
+    const colY0 = Math.floor((ask.y0 * size) / f), colY1 = Math.ceil(((ask.y1 + 1) * size) / f)
+    const colZ0 = Math.floor((ask.sz * size) / f), colZ1 = Math.ceil(((ask.sz + 1) * size) / f)
+    const lod = Math.max(0, ask.level - (this.options.fine ?? 0))
+    if (!ask.ahead && reach.length === 0 && ((ask.level >= this.farFrom && this.farCovered?.(colX0, colZ0, colX1, colZ1)) || this.unseen?.(colX0, colZ0, colX1, colZ1))) {
+      // Past the far model's handover where verified far-model ground is already resident: skip fetching redundant coarse tiles.
+      // Gate on `reach.length === 0` (not filtered `edits.length === 0`) because `farModel.edited(edit.box)` discards the
+      // entire padded union box in the far shader, so intervening or vertically adjacent columns in `reach` must still draw.
+      for (let sy = ask.y0; sy <= ask.y1; sy++) {
+        const slot = level.slot(ask.sx, sy, ask.sz)
+        if (!level.awaits(slot, id)) continue
+        this.dropTree(level, slot)
+        level.publish(slot, 0, 0, 1)
+        this.stats.made++
+        this.stats.boxes[ask.level].made++
+      }
+      level.dirty = true
+      return false
+    }
+    if (reach.length > 0 && this.shouldTidy(reach)) {
+      const m0 = timed ? performance.now() : 0
+      if (this.tidyOnMakers) this.tidyAway(reach, ask.level, ask.sx, ask.sz, w)
+      else if (!fromAnswer) this.tidy(reach, ask.level, ask.sx, ask.sz)
+      if (timed) this.sentTidyMs += performance.now() - m0
+    }
+    // Filter edits and individual runs/boxes to this column box before transferring to workers (#544).
+    const c0 = timed ? performance.now() : 0
+    const pad = this.surfaceReach(ask.level)
+    const { words: edits, heights } = this.columnEdits(reach, colX0, colX1, colY0, colY1, colZ0, colZ1, lod, pad)
+    if (timed) this.sentReachMs += performance.now() - c0
+    const askId = this.jobs.issue()
+    if (ask.ahead) this.jobs.addAhead(askId, columnKey(ask.level, ask.sx, ask.sz))
+    beginJob(w, askId, { level: ask.level, sx: ask.sx, sz: ask.sz }, performance.now())
+    streamAsk()
+    w.worker.postMessage({ id: askId, level: ask.level, sx: ask.sx, sz: ask.sz, y0: ask.y0, y1: ask.y1, edits, heights, fine: this.options.fine, bricks: this.options.bricks } satisfies Ask, [edits.buffer, heights.buffer])
+    return true
+  }
+
+  /** Rolls back dispatch `id` of `ask` to maker `w` after it threw (a merge that trapped, a message that cannot be posted). */
+  private failDispatch(w: Maker, ask: ColumnAsk, level: Level, id: number, err: unknown) {
+    for (let sy = ask.y0; sy <= ask.y1; sy++) level.undispatch(level.slot(ask.sx, sy, ask.sz), id)
+    level.statsDirty = true
+    // Recorded before `postMessage` threw: the maker never got it, so it owes nothing.
+    if (settleJob(w, id)) this.jobs.forgetAhead(id)
+    if (!ask.ahead) this.holdColumn(ask)
+    const message = err instanceof Error ? err.message : String(err)
+    this.stats.lastFailure = { cause: 'failed', message: `dispatch: ${message.slice(0, 380)}`, level: ask.level, sx: ask.sx, sz: ask.sz }
+    this.plan = true
   }
 
   /**
@@ -3633,13 +3544,9 @@ export class World {
     // O(1) single-slot slab eviction fast path: evict 1 lowest-priority same-class victim instead of searching contiguous chains (#1617).
     if (bestSlabVictim) {
       const c = bestSlabVictim
-      const oldAt = c.level.at[c.slot], oldSize = c.level.size[c.slot]
-      c.level.at[c.slot] = -1
-      c.level.size[c.slot] = 0
+      this.dropTree(c.level, c.slot)
       c.level.show(c.slot, 0, 0)
-      this.deferFree(oldAt, oldSize)
-      c.level.state[c.slot] = MISSING
-      c.level.statsDirty = true
+      c.level.vacate(c.slot)
       this.flushInternal(false)
       const room = this.pool.take(n)
       if (room >= 0) {
@@ -3711,15 +3618,12 @@ export class World {
     for (let k = bestL; k <= bestR; k++) {
       const c = spans[k].cand
       if (!c) continue
-      const oldAt = c.level.at[c.slot], oldSize = c.level.size[c.slot]
-      if (oldAt < 0) continue
-      c.level.at[c.slot] = -1
-      c.level.size[c.slot] = 0
+      if (c.level.at[c.slot] < 0) continue
+      this.dropTree(c.level, c.slot)
       c.level.show(c.slot, 0, 0)
-      this.deferFree(oldAt, oldSize)
+      // The incoming slot's own old tree makes room for its new one; it stays waiting on its answer.
       if (!c.own) {
-        c.level.state[c.slot] = MISSING
-        c.level.statsDirty = true
+        c.level.vacate(c.slot)
         evicted.push(columnKey(c.level.index, c.sx, c.sz))
       }
     }
@@ -3842,6 +3746,46 @@ export class World {
     return drained
   }
 
+  /**
+   * Finds `n` words in the pool for the tree of `slot` (sector `sx, sy, sz` of `level`), freeing what it must in order:
+   * parked breadcrumbs, frees waiting on a flush, the slot's own old tree, then outer-rim sectors (`evictFor`). The
+   * offset, or -1 when the pool cannot hold it. Publishes nothing: the caller attaches the tree and publishes.
+   */
+  private allocate(n: number, level: Level, slot: number, sx: number, sy: number, sz: number, incomingStale: boolean): number {
+    let room = this.pool.take(n)
+    if (room < 0 && this.breadcrumbCache.size > 0) {
+      room = this.evictBreadcrumbCacheFor(n)
+    }
+    if (room < 0 && this.freed.length > 0) {
+      level.dirty = true
+      this.flush()
+      this.tookFlushes++
+      room = this.pool.take(n)
+    }
+    if (room < 0 && level.at[slot] >= 0 && this.pool.canTakeAfterGiving(n, level.at[slot], level.size[slot])) {
+      // Safely detach this slot's own old tree from `topBuffer` before returning its pool range (#543).
+      this.dropTree(level, slot)
+      level.show(slot, 0, 0)
+      this.flushInternal(false)
+      this.tookFlushes++
+      room = this.pool.take(n)
+    }
+    if (room < 0) {
+      mark(POOL_EVICT)
+      this.tookEvicts++
+      room = this.evictFor(n, level, slot, sx, sy, sz, incomingStale)
+    }
+    return room
+  }
+
+  /** Tells the brick surface a finest-box sector was made, with the box of edits it was remade for, if any. */
+  private sectorMade(level: Level, slot: number, sx: number, sy: number, sz: number, always: boolean) {
+    if (level.index !== 0 || !this.onSectorReady) return
+    const eb = this.pendingL0EditBoxes.get(slot) ?? null
+    if (eb) this.pendingL0EditBoxes.delete(slot)
+    if (eb || always) this.onSectorReady(sx, sy, sz, eb)
+  }
+
   private take(answer: Answer) {
     mark(TILE_SWAP)
     this.tookWords = 0; this.tookEvicts = 0; this.tookFlushes = 0
@@ -3869,9 +3813,7 @@ export class World {
         const sy = answer.y0 + i
         if (!level.holds(answer.sx, sy, answer.sz)) continue
         const slot = level.slot(answer.sx, sy, answer.sz)
-        const state = level.state[slot]
-        if ((state !== FLYING && state !== STALE_FLYING) || level.asked[slot] !== answer.id) continue
-        level.state[slot] = state === STALE_FLYING ? STALE : MISSING
+        if (level.awaits(slot, answer.id)) level.abandon(slot)
       }
       level.statsDirty = true
       this.lackingCols.set(colKey, { level: answer.level, sx: answer.sx, sz: answer.sz })
@@ -3884,87 +3826,42 @@ export class World {
       this.stats.made++
       if (!level.holds(answer.sx, sy, answer.sz)) continue
       const slot = level.slot(answer.sx, sy, answer.sz)
-      const state = level.state[slot]
       // Asked for again since (an edit reached it while it was being made, or the world became another): this answer is of what it was.
-      if ((state !== FLYING && state !== STALE_FLYING) || level.asked[slot] !== answer.id) continue
+      if (!level.awaits(slot, answer.id)) continue
+      const state = level.state[slot]
       if (this.streamHint && level.index === 0 && state === FLYING && n > 0) {
         this.fadeUntil = performance.now() + 200
         this.arrivals[level.slot(answer.sx, 0, answer.sz)] = this.fadeUntil
       }
-      if (n === 0) {
-        if (level.at[slot] >= 0) { this.deferFree(level.at[slot], level.size[slot]); level.at[slot] = -1; level.size[slot] = 0 }
-        level.state[slot] = READY
-        level.provisional[slot] = answer.lacking ? 2 : 0
-        level.show(slot, 0, 0)
-        if (answer.level === 0 && this.onSectorReady) {
-          const eb = this.pendingL0EditBoxes.get(slot) ?? null
-          if (eb) this.pendingL0EditBoxes.delete(slot)
-          if (eb) this.onSectorReady(answer.sx, sy, answer.sz, eb)
-        }
-        continue
-      }
-      if (n === 1) {
-        if (level.at[slot] >= 0) { this.deferFree(level.at[slot], level.size[slot]); level.at[slot] = -1; level.size[slot] = 0 }
-        level.state[slot] = READY
-        level.provisional[slot] = answer.lacking ? 2 : 0
+      const provisional = answer.lacking ? 2 : 0
+      if (n <= 1) {
+        // Air (no words) or all one kind (one word): nothing in the pool.
+        this.dropTree(level, slot)
         // A uniform sector of kind 0 is air, and its word would be UNREADY's (#1616).
-        const kind = answer.words[from] & 0xffff
-        level.show(slot, kind ? (UNIFORM | answer.words[from]) >>> 0 : 0, kind ? SIDE : 0)
-        if (answer.level === 0 && this.onSectorReady) {
-          const eb = this.pendingL0EditBoxes.get(slot) ?? null
-          if (eb) this.pendingL0EditBoxes.delete(slot)
-          this.onSectorReady(answer.sx, sy, answer.sz, eb)
-        }
+        const kind = n === 1 ? answer.words[from] & 0xffff : 0
+        level.publish(slot, kind ? (UNIFORM | answer.words[from]) >>> 0 : 0, kind ? SIDE : 0, provisional)
+        // An air sector says so only where an edit changed it; a uniform one always does (as before #1685).
+        this.sectorMade(level, slot, answer.sx, sy, answer.sz, n === 1)
         continue
       }
-      let room = this.pool.take(n)
-      if (room < 0 && this.breadcrumbCache.size > 0) {
-        room = this.evictBreadcrumbCacheFor(n)
-      }
-      if (room < 0 && this.freed.length > 0) {
-        level.dirty = true
-        this.flush()
-        this.tookFlushes++
-        room = this.pool.take(n)
-      }
-      if (room < 0 && level.at[slot] >= 0 && this.pool.canTakeAfterGiving(n, level.at[slot], level.size[slot])) {
-        // Safely detach this slot's own old tree from `topBuffer` before returning its pool range (#543).
-        const oldAt = level.at[slot], oldSize = level.size[slot]
-        level.at[slot] = -1
-        level.size[slot] = 0
-        level.show(slot, 0, 0)
-        this.deferFree(oldAt, oldSize)
-        this.flushInternal(false)
-        this.tookFlushes++
-        room = this.pool.take(n)
-      }
-      if (room < 0) {
-        mark(POOL_EVICT)
-        this.tookEvicts++
-        room = this.evictFor(n, level, slot, answer.sx, sy, answer.sz, state === STALE_FLYING)
-      }
+      const room = this.allocate(n, level, slot, answer.sx, sy, answer.sz, state === STALE_FLYING)
       if (room < 0) {
         this.stats.full++
-        level.state[slot] = state === STALE_FLYING ? STALE : MISSING
+        level.abandon(slot)
         hadFull = true
         continue
       }
+      // Attach the tree, upload its words, then publish the slot (allocation apart from publication, #1685).
       if (level.at[slot] >= 0) this.deferFree(level.at[slot], level.size[slot])
       level.at[slot] = room
       level.size[slot] = n
-      level.state[slot] = READY
-      level.provisional[slot] = answer.lacking ? 2 : 0
       const uploaded = this.uploadRing.stage(this.poolBuffer, room, answer.words, from, n)
       this.uploadBytes += uploaded
       this.frameUploadBytes += uploaded
       this.tookWords += n
       // The root says which is the highest leaf that holds anything (tree.rs).
-      level.show(slot, room, (((answer.words[from + 2] >>> 24) & 15) + 1) * 4)
-      if (answer.level === 0 && this.onSectorReady) {
-        const eb = this.pendingL0EditBoxes.get(slot) ?? null
-        if (eb) this.pendingL0EditBoxes.delete(slot)
-        this.onSectorReady(answer.sx, sy, answer.sz, eb)
-      }
+      level.publish(slot, room, (((answer.words[from + 2] >>> 24) & 15) + 1) * 4, provisional)
+      this.sectorMade(level, slot, answer.sx, sy, answer.sz, true)
     }
     level.dirty = true
     level.statsDirty = true

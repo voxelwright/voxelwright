@@ -885,35 +885,40 @@ export const furnitureView = (): FurnitureView | null => drawn
 export const sparksView = (): SparksView | null => thrown
 export const setFurnitureView = (view: FurnitureView | null, sparks: SparksView | null = null): void => { drawn = view; thrown = sparks }
 
+/** How long what draws it is waited for, ms: longer than its compile takes, shorter than the boot's cover stays (boot-gate.ts). */
+const PATIENCE = 25_000
+
 /**
- * Opens what draws it, and what draws its sparks once that is there. What fails is tried again twice, some seconds
- * apart; then `cells` has the makers put the things' cells back in the picture, for they are as solid unseen.
- * Answered after the first try: nothing waits for the others, nor for the sparks.
+ * Opens what draws it, and what draws its sparks once that is there. One that fails, or that has not come within
+ * `patience`, is given up: `cells` has the makers put the things' cells back in the picture, for they are as solid
+ * unseen. That is for good, as a world keeps its cells once it has them, so no second one is asked for (#1461): it
+ * would only wait for the same compile slots, behind the first. Answered once the things are seen one way or the
+ * other; nothing waits for the sparks.
  */
-export function openFurniture(o: { view: () => Promise<FurnitureView>; sparks: () => Promise<SparksView>; cells: () => void; lost: () => boolean; wait?: (ms: number) => Promise<void>; patience?: number }, of: Furniture = furniture): Promise<void> {
-  const wait = o.wait ?? ((ms) => new Promise<void>((done) => { setTimeout(done, ms) }))
-  let over = false
-  const opened = (view: FurnitureView): void => {
-    if (over || o.lost()) { view.destroy(); return }
-    over = true
-    setFurnitureView(view)
-    void o.sparks().then((sparks) => {
-      if (drawn === view && !o.lost()) setFurnitureView(view, sparks)
-      else sparks.destroy()
-    }, (e: unknown) => { console.error('street sparks failed to open:', e) })
-  }
-  const go = async (tried: number): Promise<void> => {
-    if (over || o.lost()) return
-    let late: ReturnType<typeof setTimeout> | undefined
-    try {
-      const view = o.view()
-      // (One that is only slow is taken when it comes, unless the cells are back by then.)
-      opened(await Promise.race([view, new Promise<never>((_, no) => { late = setTimeout(() => { void view.then(opened, () => {}); no(new Error('no answer')) }, o.patience ?? 15_000) })]))
-    } catch (e) {
-      console.error('street furniture failed to open:', e)
-      if (tried < 2) void wait(2000 * 4 ** tried).then(() => go(tried + 1))
-      else if (!over && !o.lost()) { over = true; of.asCells(); o.cells() }
-    } finally { clearTimeout(late) }
-  }
-  return go(0)
+export async function openFurniture(o: { view: () => Promise<FurnitureView>; sparks: () => Promise<SparksView>; cells: () => void; lost: () => boolean; patience?: number }, of: Furniture = furniture): Promise<void> {
+  if (o.lost()) return
+  const began = performance.now()
+  let late: ReturnType<typeof setTimeout> | undefined, why: unknown = 'no answer'
+  try {
+    const coming = o.view()
+    const view = await Promise.race([coming, new Promise<null>((done) => { late = setTimeout(done, o.patience ?? PATIENCE, null) })])
+    if (view) {
+      if (o.lost()) { view.destroy(); return }
+      setFurnitureView(view)
+      void o.sparks().then((sparks) => {
+        if (drawn === view && !o.lost()) setFurnitureView(view, sparks)
+        else sparks.destroy()
+      }, (e: unknown) => { console.error('street sparks failed to open:', e) })
+      return
+    }
+    // (One that comes after all keeps none of the GPU's memory.)
+    void coming.then((after) => after.destroy(), () => {})
+  } catch (e) {
+    why = e
+  } finally { clearTimeout(late) }
+  if (o.lost()) return
+  // A warning and not an error: the street is whole again, in cells.
+  console.warn(`street furniture is drawn as cells: no renderer after ${((performance.now() - began) / 1000).toFixed(1)} s:`, why)
+  of.asCells()
+  o.cells()
 }

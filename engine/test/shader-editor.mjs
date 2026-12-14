@@ -9,6 +9,7 @@ import { createStudioBridge } from '../studio/bridge.mjs'
 import { loadExampleShader } from '../shader/examples/index.ts'
 import { coupe } from './fixtures/shader/coupe.mjs'
 import { chrome, serve } from './kit.mjs'
+import { available as webkitAvailable, open as openWebKit } from './webkit.mjs'
 
 const dir = mkdtempSync(join(tmpdir(), 'shader-editor-'))
 mkdirSync(join(dir, 'husk'))
@@ -262,6 +263,36 @@ try {
   await click('Compare')
   const baseCanvas = panel.locator('canvas').first()
   await baseCanvas.waitFor({timeout:5000})
+  // Mobile touch cancel, secondary-pointer & lost-capture regression (#1672):
+  // movement must draw, secondary fingers must be ignored, pointercancel & lostpointercapture
+  // must restore the clean frame and stop later moves, and uncaptured window pointerup must commit.
+  const dragCheck = await baseCanvas.evaluate(canvas => {
+    const ctx = canvas.getContext('2d')
+    const snap = () => ctx.getImageData(0, 0, canvas.width, canvas.height).data
+    const same = (a, b) => a.length === b.length && a.every((v, i) => v === b[i])
+    const before = snap()
+    const r = canvas.getBoundingClientRect()
+    canvas.dispatchEvent(new PointerEvent('pointerdown', { pointerType: 'touch', isPrimary: true, pointerId: 99, clientX: r.left + r.width * .3, clientY: r.top + r.height * .4, bubbles: true }))
+    canvas.dispatchEvent(new PointerEvent('pointermove', { pointerType: 'touch', isPrimary: true, pointerId: 99, clientX: r.left + r.width * .6, clientY: r.top + r.height * .6, bubbles: true }))
+    const drew = !same(before, snap())
+    // Second finger must neither commit nor cancel the active drag.
+    canvas.dispatchEvent(new PointerEvent('pointerup', { pointerType: 'touch', isPrimary: false, pointerId: 100, clientX: r.left + r.width * .7, clientY: r.top + r.height * .7, bubbles: true }))
+    canvas.dispatchEvent(new PointerEvent('pointercancel', { pointerType: 'touch', isPrimary: true, pointerId: 99, bubbles: true }))
+    const restoredAfterCancel = same(before, snap())
+    canvas.dispatchEvent(new PointerEvent('pointermove', { pointerType: 'touch', isPrimary: true, pointerId: 99, clientX: r.left + r.width * .7, clientY: r.top + r.height * .7, bubbles: true }))
+    const noRedrawAfterCancel = same(before, snap())
+    // Unexpected capture loss must also restore the clean frame.
+    canvas.dispatchEvent(new PointerEvent('pointerdown', { pointerType: 'touch', isPrimary: true, pointerId: 101, clientX: r.left + r.width * .25, clientY: r.top + r.height * .35, bubbles: true }))
+    canvas.dispatchEvent(new PointerEvent('pointermove', { pointerType: 'touch', isPrimary: true, pointerId: 101, clientX: r.left + r.width * .55, clientY: r.top + r.height * .55, bubbles: true }))
+    const drewBeforeLoss = !same(before, snap())
+    canvas.dispatchEvent(new PointerEvent('lostpointercapture', { pointerType: 'touch', isPrimary: true, pointerId: 101, bubbles: true }))
+    const restoredAfterLoss = same(before, snap())
+    return { drew, restoredAfterCancel, noRedrawAfterCancel, drewBeforeLoss, restoredAfterLoss }
+  })
+  check(
+    dragCheck.drew && dragCheck.restoredAfterCancel && dragCheck.noRedrawAfterCancel && dragCheck.drewBeforeLoss && dragCheck.restoredAfterLoss && !await panel.getByText('Trim + box locked').count(),
+    `pointer drag draws, ignores secondary pointer, restores on cancel & lostpointercapture without locking (${JSON.stringify(dragCheck)})`,
+  )
   async function lockCentre() {
     const box = await baseCanvas.boundingBox()
     await page.mouse.move(box.x+box.width*.35,box.y+box.height*.48)
@@ -529,7 +560,135 @@ try {
   check(await page.evaluate(() => localStorage.getItem('voxelwright.material.body-metallic') === '{' &&
     localStorage.getItem('voxelwright.material.recovery:body-metallic') === 'bad' &&
     !!localStorage.getItem('voxelwright.material.recovery:recovery:body-metallic')), 'damaged original and recovery saves are preserved beside a usable copy')
+  // Interactive missing-timestamp UI & mobile 390x844 layout fit (#1672).
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.evaluate(() => {
+    const f = engine.gpu.device.features
+    window.__realHasTs = f.has.bind(f)
+    f.has = k => k === 'timestamp-query' ? false : window.__realHasTs(k)
+  })
+  await click('Compare')
+  await panel.locator('canvas').first().waitFor({ timeout: 5000 })
+  await lockCentre()
+  check(await panel.evaluate(n => n.scrollWidth <= n.clientWidth), 'Compare fits 390x844 mobile viewport')
+  await ask('Replay untimed')
+  await wait('Matched light')
+  const untimedCompareText = await panel.locator('.st-variations').innerText()
+  check(untimedCompareText.includes('ms wall') && !untimedCompareText.includes('ms GPU'), 'untimed Compare labels wall time honestly')
+  await click('Budget')
+  await wait('Panel draw')
+  check(await panel.evaluate(n => n.scrollWidth <= n.clientWidth), 'Budget fits 390x844 mobile viewport')
+  await budget.fill('1')
+  await inspect('Fade to teal at the edges. Preserve the centre.')
+  await panel.getByText(/does not support GPU timestamps/).waitFor({ timeout: 10000 })
+  check(await apply.isDisabled() && await panel.getByText(/Warm GPU unavailable/).count() === 2,
+    'untimed Budget UI shows previews, Warm GPU unavailable and disables Apply')
+  await page.evaluate(() => { engine.gpu.device.features.has = window.__realHasTs })
   check(!errors.length && await page.evaluate(()=>!engine.gpu.faults.length), 'no page errors or GPU faults')
+  await page.close()
+
+  // macOS WebKit (WKWebView Metal-3) Shader Studio + road-runoff verification (#1672).
+  const wkSkip = webkitAvailable()
+  if (wkSkip) {
+    console.log('  skip WebKit verification:', wkSkip)
+  } else {
+    let wk
+    try {
+      const wkUrl = server.url + '/city?stage=workbench&headless=0&taa=0&scale=1&fly=0&people=0&fire=0&sound=0&hour=12&studio=1#studio=' +
+        encodeURIComponent(bridge.url) + '&secret=' + encodeURIComponent(bridge.secret) + '&session=wk_shader_editor'
+      const origT3 = bridge.t3.get
+      bridge.t3.get = () => ({ subscribe() { return () => {} }, ...origT3() })
+      wk = await openWebKit(wkUrl, { width: 1280, height: 800 })
+      const wkBooted = await wk.until(() => Boolean(globalThis.engine?.studio && globalThis.engine?.workbench?.setHuskDisplay), 45000)
+      check(wkBooted, 'WebKit boots Workbench and Shader Studio')
+      for (let i = 0; i < 40 && !bridge.hub.getSession('wk_shader_editor'); i++) await new Promise(r => setTimeout(r, 100))
+      const wkSession = bridge.hub.getSession('wk_shader_editor')
+      assert.ok(wkSession, 'WebKit Studio session connected to Bridge')
+      await wkSession.control.releaseHuman('*')
+      const wkRes = await wk.evaluate(async () => {
+        const { workbench: wb, march } = engine
+        await wb.setHuskDisplay(true, 'coupe')
+        const [x,y,z] = march.tubeLights.stageCenter.map(v => v/10)
+        await wb.setCamera({ at: [x+4,y+2.1,z+6], lookAt: [x+1.65,y+.75,z-1] })
+        for (let i = 0; i < 6; i++) await new Promise(requestAnimationFrame)
+        Object.defineProperty(engine.studio.ctx, 'conversation', { value: { threadId: 'wk-paint', title: 'WebKit paint', environmentId: 'local' } })
+        const waitUntil = async (fn, ms = 20000, label = 'cond') => {
+          const end = Date.now() + ms
+          while (Date.now() < end) { const v = fn(); if (v) return v; await new Promise(r => setTimeout(r, 40)) }
+          throw new Error('Timeout ' + label + '; status=' + document.querySelector('.st-shader [role=status]')?.textContent)
+        }
+        const clickBtn = async (root, text) => {
+          const btn = [...root.querySelectorAll('button')].find(b => b.textContent?.trim() === text)
+          if (!btn || btn.disabled) throw new Error('Missing/disabled button ' + text)
+          btn.click()
+          await waitUntil(() => document.querySelector('.st-shader')?.getAttribute('aria-busy') !== 'true', 20000, 'idle ' + text)
+        }
+        document.querySelector('[data-tab=lab]')?.click()
+        await new Promise(r => setTimeout(r, 80))
+        ;[...document.querySelectorAll('.st-pill')].find(p => p.textContent?.includes('Shader Studio'))?.click()
+        const p = await waitUntil(() => document.querySelector('.st-shader'), 10000, '.st-shader')
+        await clickBtn(p, 'Select body')
+        await waitUntil(() => p.querySelector('[role=status]')?.textContent?.includes('Live preview'), 15000, 'Live preview')
+        const before = await wb.inspectMaterial(450/1280, 440/800)
+        await clickBtn(p, 'Source')
+        const sf = p.querySelector('textarea[aria-label="Layer source"]')
+        sf.value = sf.value.replace('tint_color * detail', 'color(0.03, 0.62, 0.94) * detail')
+        await clickBtn(p, 'Apply source')
+        const blue = await wb.inspectMaterial(450/1280, 440/800)
+        await clickBtn(p, 'Save')
+        await waitUntil(() => p.querySelector('[role=status]')?.textContent?.includes('Saved'), 5000, 'Saved')
+        await clickBtn(p, 'Undo')
+        const undone = await wb.inspectMaterial(450/1280, 440/800)
+        // Untimed WebKit device check (fresh adapter without timestamp-query)
+        const ua = await navigator.gpu.requestAdapter()
+        const ud = await ua.requestDevice()
+        let untimedOk = false
+        try {
+          const { inspectBudget } = await import('/page/shader-comparison.ts')
+          const paint = { source: p.querySelector('pre')?.textContent, instances: { coupe: {} }, protectedTargets: [], resources: {} }
+          const r = await inspectBudget(ud, 'coupe', paint, paint, new AbortController().signal)
+          untimedOk = r.cost === null && Boolean(r.unsupported?.includes('timestamps')) && r.poses.length === 3
+        } finally { ud.destroy() }
+        // Budget paint + Blur 8 -> 4 px on WebKit
+        await clickBtn(p, 'Budget')
+        await waitUntil(() => p.querySelector('[role=status]')?.textContent?.includes('Panel draw'), 20000, 'Budget open')
+        const lim = p.querySelector('input[aria-label="GPU budget in ms"]')
+        const req = p.querySelector('input[aria-label="Shader request"]')
+        lim.value = '0.0001'; lim.dispatchEvent(new Event('input'))
+        req.value = 'Fade to teal at edges.'
+        await clickBtn(p, 'Ask Studio')
+        await waitUntil(() => p.textContent?.includes('Over budget'), 25000, 'Over budget')
+        const overDisabled = [...p.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Apply')?.disabled === true
+        lim.value = '2'; lim.dispatchEvent(new Event('input'))
+        await clickBtn(p, 'Ask Studio')
+        await waitUntil(() => p.textContent?.includes('Within budget'), 25000, 'Within budget')
+        await clickBtn(p, 'Apply')
+        await waitUntil(() => p.querySelector('[role=status]')?.textContent?.includes('Panel draw'), 20000, 'Apply paint')
+        await clickBtn(p, 'Blur')
+        await waitUntil(() => p.querySelector('[role=status]')?.textContent?.includes('Two passes'), 25000, 'Blur open')
+        p.querySelector('input[aria-label="Shader request"]').value = 'Soften to 8 px'
+        await clickBtn(p, 'Ask Studio')
+        await waitUntil(() => p.textContent?.includes('Within budget'), 30000, 'Blur 8px')
+        await clickBtn(p, 'Apply')
+        await waitUntil(() => p.querySelector('[role=status]')?.textContent?.includes('8 px radius'), 25000, 'Blur 8px applied')
+        await clickBtn(p, 'Try 4 px')
+        await waitUntil(() => p.textContent?.includes('Within budget'), 30000, 'Blur 4px')
+        const blurFast = p.textContent?.includes('Consistently faster')
+        const blurFits = p.scrollWidth <= p.clientWidth
+        return {
+          blueOk: blue.after[2] > blue.after[0],
+          undoOk: JSON.stringify(undone.after) === JSON.stringify(before.after),
+          untimedOk, overDisabled, blurFast, blurFits,
+          faults: engine.gpu.faults,
+        }
+      })
+      check(wkRes.blueOk && wkRes.undoOk, 'WebKit live source edit, save and exact pixel undo')
+      check(wkRes.untimedOk && wkRes.overDisabled, 'WebKit untimed device refuses budget and over-budget disables Apply')
+      check(wkRes.blurFast && wkRes.blurFits && !wkRes.faults.length, 'WebKit 2-pass blur 8->4 px wins paired GPU timestamps with zero faults')
+    } finally {
+      wk?.close()
+    }
+  }
   console.log('shader-editor:', count, 'passed')
 } finally {
   await browser.close()

@@ -75,9 +75,9 @@ Version 1, 2026-12-13 (#1527, vision #1525). Zero-dependency strict TypeScript c
 
 ## Known limits & refresh triggers
 
-- **Still outside the fixture:** general-purpose stage IO, Studio graph UI and comparative model accuracy measurements.
-- **Unverified hardware:** Apple Silicon / WebKit Metal and mobile GPUs have not yet been benchmarked on `shader-gpu-parity.mjs` (single-exit codegen and reserved-word protection follow `raw-webgpu` rules, but Safari Metal compile times remain unmeasured).
-- **Refresh when:** adding texture/sampler types, fragment stage emission, live renderer integration, or measuring new hardware or model edit benchmarks.
+- **Still outside the fixture:** general-purpose stage IO, full Studio graph drag-wiring UI, and Steam Deck wet-road timing (Apple M1 Pro Chromium + WebKit Metal-3 and mobile `390 × 844` / `440 × 755` viewports were verified in #1672).
+- **Apple M1 Pro Chromium + WebKit Metal-3 (2026-12-14, #1672):** `shader-gpu-parity.mjs` and `shader-editor.mjs` now also exercise the macOS `WKWebView` host automatically when `webkit.mjs` `available() === null` (skipping cleanly off macOS), plus mobile `390 × 844` layout fit, `selectRegion` `pointercancel` / uncaptured-pointer recovery, and interactive untimed-device Budget/Compare UI behavior. True cold WebKit Metal compile (with literal perturbation) measured `155 ms` (`body-coat` compute), `1,217 ms` (uncached 2-pass blur), and `547 ms` (`road-runoff`, confirming why `road-runoff` stays `warmPhase: 'lazy'`); warm WebKit GPU medians were `0.514–0.714 ms` (`0.991–1.014×` vs reference), `0.211–0.216 ms` (`4 px` blur, `15–16/16` wins vs `8 px`), and `0.069–0.095 ms` (`road-runoff`, inside the `0.45 ms` budget).
+- **Refresh when:** adding texture/sampler types, fragment stage emission, live renderer integration, or measuring Steam Deck / new hardware or model edit benchmarks.
 
 ## Workbench editor (#1540)
 
