@@ -1391,6 +1391,12 @@ export interface RestirDispatchInput {
   readonly frameIndex?: number
   /** Seconds since the last rendered frame (not scaled by slow motion); a 60 Hz frame when left out. The temporal M cap and the denoise EMA follow it. */
   readonly dt?: number
+  /**
+   * `scene` mode: where the denoiser's last pass writes the diffuse and specular light, in place of its own output
+   * textures (#1681): two `rgba16float` 2D views with `STORAGE_BINDING`, such as the two layers of the array the march
+   * shades from, so the light lands there without a copy. `outputTexture` and `specOutputTexture` are then not written.
+   */
+  readonly outputLayers?: { readonly diffuse: GPUTextureView; readonly specular: GPUTextureView }
   /** Render Graph aliased transient scratch view A (reused across `outputTex` & `denoiseTmpTex` in `scene` mode, #1495). */
   readonly scratchA?: GPUTextureView
   /** Render Graph aliased transient scratch view B (reused across `specOutputTex` & `denoiseSpecTmpTex` in `scene` mode, #1495). */
@@ -2334,6 +2340,8 @@ export async function createRestirDI(
   let cachedSpatKeyScratchB: GPUTextureView | null = null
   let cachedDenoiseKeyScratchA: GPUTextureView | null = null
   let cachedDenoiseKeyScratchB: GPUTextureView | null = null
+  let cachedDenoiseKeyOut: GPUTextureView | null = null
+  let cachedDenoiseKeySpecOut: GPUTextureView | null = null
 
   const getSpatialBindGroups = (
     lightsBuf: GPUBuffer,
@@ -2383,6 +2391,7 @@ export async function createRestirDI(
     activeSpecOut: GPUTextureView,
     activeTmp: GPUTextureView,
     activeSpecTmp: GPUTextureView,
+    layers: RestirDispatchInput['outputLayers'],
   ) => {
     if (!denoiseTempBgl || !denoiseAtrousBgl || !denoiseHistView || !denoiseTmpView || !denoiseOutView || !denoiseSpecHistView || !denoiseSpecTmpView || !denoiseSpecOutView || !denoiseCfgUbos) return null
     const scratchChanged = cachedDenoiseKeyScratchA !== activeOut || cachedDenoiseKeyScratchB !== activeSpecOut
@@ -2435,7 +2444,11 @@ export async function createRestirDI(
         })
       cachedDenoiseA1 = [makeA1(0), makeA1(1)]
     }
-    if (!cachedDenoiseA2) {
+    const finalOut = layers?.diffuse ?? denoiseOutView!
+    const finalSpecOut = layers?.specular ?? denoiseSpecOutView!
+    if (!cachedDenoiseA2 || cachedDenoiseKeyOut !== finalOut || cachedDenoiseKeySpecOut !== finalSpecOut) {
+      cachedDenoiseKeyOut = finalOut
+      cachedDenoiseKeySpecOut = finalSpecOut
       const makeA2 = (currIdx: 0 | 1) =>
         device.createBindGroup({
           label: `restir-denoise-a2-bg-${currIdx}`,
@@ -2444,10 +2457,10 @@ export async function createRestirDI(
             { binding: 0, resource: { buffer: denoiseCfgUbos[1] } },
             { binding: 1, resource: activeTmp },
             { binding: 2, resource: geomView[currIdx] },
-            { binding: 3, resource: denoiseOutView! },
+            { binding: 3, resource: finalOut },
             { binding: 4, resource: surfTagView[currIdx] },
             { binding: 5, resource: activeSpecTmp },
-            { binding: 6, resource: denoiseSpecOutView! },
+            { binding: 6, resource: finalSpecOut },
           ],
         })
       cachedDenoiseA2 = [makeA2(0), makeA2(1)]
@@ -2624,9 +2637,11 @@ export async function createRestirDI(
       // Pass 4 (evalMode === 'scene' only): Fast temporal firefly-clamped EMA + 2-pass normal/depth
       // edge-stopping à-trous filter (steps 1, 2) eliminating 1-spp multi-light chromatic speckle
       // while preserving crisp 64-tree voxel shadows and zero wall light bleed.
+      let wroteLayers = false
       if (runSceneDenoise && denoiseTempPipe && denoiseAtrousPipe && denoiseCfgUbos) {
-        const dbgs = getDenoiseBindGroups(input.velocity, activeOut, activeSpecOut, activeTmp, activeSpecTmp)
+        const dbgs = getDenoiseBindGroups(input.velocity, activeOut, activeSpecOut, activeTmp, activeSpecTmp, input.outputLayers)
         if (dbgs) {
+          wroteLayers = !!input.outputLayers
           denoiseCfgI32[0] = renderW; denoiseCfgI32[1] = renderH; denoiseCfgI32[2] = 1; denoiseCfgI32[3] = 0
           device.queue.writeBuffer(denoiseCfgUbos[0], 0, denoiseCfgI32)
           denoiseCfgI32[2] = 2
@@ -2671,7 +2686,7 @@ export async function createRestirDI(
       prevUpX = upX; prevUpY = upY; prevUpZ = upZ; prevFar = zFar
       prevJitterX = jx; prevJitterY = jy
 
-      return denoiseOutView ?? outputView
+      return wroteLayers ? input.outputLayers!.diffuse : denoiseOutView ?? outputView
     },
 
     reset() {

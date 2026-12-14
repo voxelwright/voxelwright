@@ -3,7 +3,7 @@ import { NEAR, FAR } from '../../probe/gpu.ts'
 import type { View, MarcherDrawExtra } from './types.ts'
 import { lightsNow } from './globals.ts'
 import { GLOBALS_LIGHT_SUN_F32 } from './config.ts'
-import { rebuildShadeBind1, ensureRestirPacked } from './resources.ts'
+import { rebuildShadeBind1, ensureRestirPacked, restirPackedLayers } from './resources.ts'
 import { paceRan, PACE_GPU_GI, PACE_GPU_RESTIR } from '../pace-probe.ts'
 import { type RgTextureHandle, RG_TRANSIENT_RGBA16F_USAGE } from '../render-graph.ts'
 
@@ -160,6 +160,7 @@ export function addRestirPasses(st: MarchState, geomH: RgTextureHandle, extra: M
       const c = st.localLights.clustered!
       st.restirJitterBuf[0] = jx * 0.5 - 0.25
       st.restirJitterBuf[1] = jy * 0.5 - 0.25
+      const layers = restirPackedLayers(st, halfW, halfH)
       const restirOut = st.extRestir!.dispatch(
         enc,
         {
@@ -200,11 +201,15 @@ export function addRestirPasses(st: MarchState, geomH: RgTextureHandle, extra: M
           dt: extra?.restirDt,
           scratchA: resolveView(restirAH),
           scratchB: resolveView(restirBH),
+          outputLayers: layers,
         },
       )
-      const packed = ensureRestirPacked(st, halfW, halfH)
-      enc.copyTextureToTexture({ texture: st.extRestir!.outputTexture }, { texture: packed, origin: [0, 0, 0] }, [halfW, halfH, 1])
-      enc.copyTextureToTexture({ texture: st.extRestir!.specOutputTexture }, { texture: packed, origin: [0, 0, 1] }, [halfW, halfH, 1])
+      // The scene denoiser wrote the light into the shade's two layers itself (#1681); any other evaluator is copied in.
+      if (restirOut !== layers.diffuse) {
+        const packed = ensureRestirPacked(st, halfW, halfH)
+        enc.copyTextureToTexture({ texture: st.extRestir!.outputTexture }, { texture: packed, origin: [0, 0, 0] }, [halfW, halfH, 1])
+        enc.copyTextureToTexture({ texture: st.extRestir!.specOutputTexture }, { texture: packed, origin: [0, 0, 1] }, [halfW, halfH, 1])
+      }
       if (st.restirPackedView && st.restirPackedView !== st.boundRestirView) {
         st.boundRestirView = st.restirPackedView
         rebuildShadeBind1(st)

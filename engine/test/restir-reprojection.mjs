@@ -8,6 +8,8 @@
 //     then 11.0 m): nothing is dropped (before #1681 the wall, compared with this frame's depth, dropped all of it).
 //   - Genuine disocclusion: the camera slides past a pillar; the wall it uncovers drops its history (the pillar's).
 //   - Error against a brute-force reference of every light, after a dolly and with moving lights.
+//   - The march's two light layers: the denoiser writing them itself gives the same light to the bit as copying its
+//     outputs into them, for no more GPU time (timestamps on twin instances, each way first on alternate frames).
 //
 //   node engine/test/restir-reprojection.mjs
 import { start } from './kit.mjs'
@@ -27,7 +29,7 @@ try {
     const gpu = await openGpu()
     const { device } = gpu
     device.pushErrorScope('validation')
-    const W = 320, H = 180
+    const W = 640, H = 360
 
     // Boxes: floor, back wall (front face z = -132), a pillar, and a box that moves with the camera (a car).
     const BOXES = [
@@ -331,15 +333,83 @@ struct U { eye: vec4f, fwd: vec4f, right: vec4f, up: vec4f, info: vec4f, counts:
     const movedOut = await readView(await frame(c))
     const movedRef = await reference(c, store)
     movingLights.push(rel(movedOut, movedRef))
+
+    // The march shades from a two-layer array (diffuse, specular). Before #1681 it copied the denoiser's two outputs
+    // into it each frame; now the denoiser's last pass writes the layers. Both ways, frame by frame, on twin instances:
+    // the same light to the bit, and the GPU time from ReSTIR's first pass to the light being in the array.
+    const layered = () => device.createTexture({ size: [W, H, 2], format: 'rgba16float', usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.COPY_SRC })
+    const arrCopy = layered(), arrDirect = layered()
+    const layers = { diffuse: arrDirect.createView({ dimension: '2d', baseArrayLayer: 0, arrayLayerCount: 1 }), specular: arrDirect.createView({ dimension: '2d', baseArrayLayer: 1, arrayLayerCount: 1 }) }
+    const twinA = await createRestirDI(device, { maxSize: [W, H], evalMode: 'scene', occlusionWgsl: BOX_WGSL, occlusionBindGroupLayout: occBgl })
+    const twinB = await createRestirDI(device, { maxSize: [W, H], evalMode: 'scene', occlusionWgsl: BOX_WGSL, occlusionBindGroupLayout: occBgl })
+    const canTime = device.features.has('timestamp-query')
+    const qs = canTime ? device.createQuerySet({ type: 'timestamp', count: 5 }) : null
+    const qBuf = canTime ? device.createBuffer({ size: 40, usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC }) : null
+    const times = { copy: [], direct: [], copiesAlone: [] }
+    let directReturned = true
+    const bench = [cam([0, 30, 30], look0), cam([0, 30, 24], look0), cam([6, 30, 24], look0), cam([6, 32, 18], [0, 20, -132])]
+    for (let f = 0; f < 48; f++) {
+      const cf = bench[Math.min(3, f >> 3)]
+      const enc = device.createCommandEncoder()
+      gbuffer(enc, cf, f ? bench[Math.min(3, (f - 1) >> 3)] : cf)
+      const base = { ...views, lightsBuffer: store.lightsBuffer, aliasBuffer: store.aliasBuffer, lightCount: store.count, occlusionBindGroup: occBg, camera: cf, renderSize: [W, H], reset: f === 0, frameIndex: 900 + f, dt: 1 / 60 }
+      const stamp = (i) => (qs ? { querySet: qs, beginningOfPassWriteIndex: i } : undefined)
+      const mark = (i) => { if (qs) enc.beginComputePass({ timestampWrites: { querySet: qs, endOfPassWriteIndex: i } }).end() }
+      // Each way runs first on alternate frames, so neither gains from a warm cache or a clock the other woke.
+      const viaCopies = () => {
+        twinA.dispatch(enc, base, qs ? { ris: stamp(0) } : undefined)
+        mark(4)
+        enc.copyTextureToTexture({ texture: twinA.outputTexture }, { texture: arrCopy, origin: [0, 0, 0] }, [W, H, 1])
+        enc.copyTextureToTexture({ texture: twinA.specOutputTexture }, { texture: arrCopy, origin: [0, 0, 1] }, [W, H, 1])
+        mark(1)
+      }
+      const direct = () => {
+        const got = twinB.dispatch(enc, { ...base, outputLayers: layers }, qs ? { ris: stamp(2) } : undefined)
+        directReturned &&= got === layers.diffuse
+        mark(3)
+      }
+      if (f % 2) { viaCopies(); direct() } else { direct(); viaCopies() }
+      let read = null
+      if (qs) {
+        read = device.createBuffer({ size: 40, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST })
+        enc.resolveQuerySet(qs, 0, 5, qBuf, 0)
+        enc.copyBufferToBuffer(qBuf, 0, read, 0, 40)
+      }
+      device.queue.submit([enc.finish()])
+      if (read && f >= 8) {
+        await read.mapAsync(GPUMapMode.READ)
+        const t = new BigUint64Array(read.getMappedRange())
+        times.copy.push(Number(t[1] - t[0]) / 1e6); times.direct.push(Number(t[3] - t[2]) / 1e6); times.copiesAlone.push(Number(t[1] - t[4]) / 1e6)
+        read.unmap()
+      }
+      read?.destroy()
+    }
+    const layerData = async (arr, layer) => {
+      const enc = device.createCommandEncoder()
+      const cp = enc.beginComputePass()
+      cp.setPipeline(copyPipe)
+      cp.setBindGroup(0, device.createBindGroup({ layout: copyPipe.getBindGroupLayout(0), entries: [{ binding: 0, resource: arr.createView({ dimension: '2d', baseArrayLayer: layer, arrayLayerCount: 1 }) }, { binding: 1, resource: readTex.createView() }] }))
+      cp.dispatchWorkgroups(W / 8, Math.ceil(H / 8)); cp.end()
+      return readBack(enc)
+    }
+    let differing = 0, lit = 0
+    for (const layer of [0, 1]) {
+      const a = await layerData(arrCopy, layer), b = await layerData(arrDirect, layer)
+      for (let i = 0; i < a.length; i++) { if (a[i] !== b[i]) differing++; if (layer === 0 && i % 4 === 0 && a[i] > 0) lit++ }
+    }
+    const median = (v) => { const o = [...v].sort((x, y) => x - y); return o.length ? o[o.length >> 1] : NaN }
+    const layersResult = { differing, lit, directReturned, canTime, copyMs: median(times.copy), directMs: median(times.direct), copiesAloneMs: median(times.copiesAlone), samples: times.copy.length }
     const error = (await device.popErrorScope())?.message
     device.destroy()
     return {
       adapter: `${gpu.adapter?.info?.vendor ?? '?'} ${gpu.adapter?.info?.architecture ?? ''}`.trim(),
       still, dolly, slide, chase, error,
+      layers: layersResult,
       dollyError: rel(dollyOut, dollyRef), freshError: rel(freshOut, dollyRef), movingLightsError: movingLights[0],
     }
   })
   const r = result
+  const W_H = 640 * 360
   console.log(`  adapter: ${r.adapter}`)
   console.log(`  ${JSON.stringify(r)}`)
   const pct = (v) => `${(v * 100).toFixed(1)} %`
@@ -352,6 +422,9 @@ struct U { eye: vec4f, fwd: vec4f, right: vec4f, up: vec4f, info: vec4f, counts:
   check(r.chase.car < 0.1, `a car moving with the camera keeps its history (drops ${pct(r.chase.car)})`)
   check(r.dollyError < r.freshError, `after a dolly the denoised light is nearer every light's than a frame without history (relative error ${r.dollyError.toFixed(3)} against ${r.freshError.toFixed(3)})`)
   check(r.movingLightsError < r.freshError * 1.5, `with lights sliding 1.5 cells a frame the error stays near one frame's own (${r.movingLightsError.toFixed(3)})`)
+  const L = r.layers
+  check(L.directReturned && L.lit > W_H / 4 && L.differing === 0, `the denoiser writing the march's two layers gives the same light to the bit as copying into them (${L.differing} values differ, ${L.lit} lit px)`)
+  check(!L.canTime || L.directMs <= L.copyMs, L.canTime ? `and costs no more GPU time (median of ${L.samples} frames: ${L.directMs.toFixed(3)} ms direct against ${L.copyMs.toFixed(3)} ms with the copies, which alone took ${L.copiesAloneMs.toFixed(3)} ms)` : 'no timestamp queries on this adapter: GPU time not compared')
 } catch (e) {
   check(false, String(e?.stack ?? e))
 }
