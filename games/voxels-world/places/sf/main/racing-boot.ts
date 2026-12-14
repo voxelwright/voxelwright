@@ -197,6 +197,8 @@ export async function initRacingBoot(deps: RacingBootDeps): Promise<RacingBootHa
       return true
     }
     let racingPromise: Promise<RacingFeature> | null = null
+    // The course's download (#1661): ending the race or asking for another course stops it.
+    let corridor: AbortController | null = null
     ensureRacing = () => (racingPromise ??= import('../../../../../engine/page/features/racing.ts').then(({ racingFeature }) => {
       const r = features.registerAndStart(racingFeature, {
         courses: () => fetch(new URL('races/sf-courses.json', location.href)).then((res) => (res.ok ? res.json() : Promise.reject(new Error(`sf-courses.json: ${res.status}`)))),
@@ -214,15 +216,18 @@ export async function initRacingBoot(deps: RacingBootDeps): Promise<RacingBootHa
         grid,
         async streamCourse(line, corners) {
           world.raceLine = line
+          corridor?.abort()
+          corridor = null
           if (!line || line.length < 4) return
+          const signal = (corridor = new AbortController()).signal
           const hint = new RoadGraphStreamPredictor().predict(null, {
             x: line[0] / M, z: line[1] / M, line, lookX: 0, lookZ: -1, vx: 0, vz: 0,
             steer: 0, brake: 0, handbrake: false, yawRate: 0,
           })
-          // Every object a lap can ask for goes to the content-addressed store before the countdown (#1623), so the
-          // laps make no requests. A failure here still races: what did not come is asked for as before.
+          // Every object a lap can ask for goes to the content-addressed store (#1623): what the car needs first before
+          // the countdown, the rest during the race. A failure here still races: what did not come is asked for as before.
           await Promise.all([
-            keepRaceCorridor(line).catch(() => null),
+            keepRaceCorridor(line, signal).catch(() => null),
             warm(line[0], line[1], 1100, undefined, hint, corners), deps.waitForGrid(line[0], line[1]),
           ])
         },

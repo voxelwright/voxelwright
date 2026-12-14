@@ -110,18 +110,23 @@ export const CORRIDOR_REACH = {
   far: { phone: [160_000, PHONE_DETAIL_MAX + 2_500], desktop: [160_000, 52_000, FINEST_BAND_MAX + 2_500] },
 } as const
 
+/** What the countdown may wait for, in bytes sent (#1661: the cold countdown goal is 20–40 MB). */
+export const COUNTDOWN_BYTES = 40_000_000
+
 /**
- * Every object a lap along `line` (x, z cells, closed or open) can ask for. `core` is what the countdown waits for:
- * terrain at every level and the far model's coarse band. `detail` is the far model's finer bands near the line,
- * kept while the race runs.
+ * Every object a lap along `line` (x, z cells, closed or open) can ask for. `core` is terrain at every level and the far
+ * model's coarse band, which the countdown and then the car need (`splitCountdown`). `detail` is the far model's finer
+ * bands near the line, kept while the race runs. `reached`, when given, is filled with how far along the line (cells)
+ * each object, by digest, first comes within reach.
  */
-export function planCorridor(manifest: Manifest, release: string, base: URL, tier: OfflineTier, line: ArrayLike<number>, wire?: WireSizes | null, part: 'core' | 'detail' | 'all' = 'all'): Plan {
+export function planCorridor(manifest: Manifest, release: string, base: URL, tier: OfflineTier, line: ArrayLike<number>, wire?: WireSizes | null, part: 'core' | 'detail' | 'all' = 'all', reached?: Map<string, number>): Plan {
   const near = (size: number, reach: number) => {
     // Each row holds sorted, disjoint inclusive intervals. Emit gaps as we visit each sample:
     // sorting the whole union afterwards would move requests ahead of the start of the race.
     const rows = new Map<number, { lo: number; hi: number }[]>()
-    const keys: string[] = []
-    const mark = (x: number, z: number) => {
+    const keys: string[] = [], ats: number[] = []
+    const mark = (x: number, z: number, at: number) => {
+      const add = (i: number, j: number) => { keys.push(`${i}_${j}`); ats.push(at) }
       const lo = Math.floor((x - reach) / size), hi = Math.floor((x + reach) / size)
       const last = Math.floor((z + reach) / size)
       for (let j = Math.floor((z - reach) / size); j <= last; j++) {
@@ -134,10 +139,10 @@ export function planCorridor(manifest: Manifest, release: string, base: URL, tie
         let i = lo, end = first
         while (end < row.length && row[end].lo <= hi + 1) {
           const covered = row[end++]
-          for (; i < covered.lo; i++) keys.push(`${i}_${j}`)
+          for (; i < covered.lo; i++) add(i, j)
           i = covered.hi + 1
         }
-        for (; i <= hi; i++) keys.push(`${i}_${j}`)
+        for (; i <= hi; i++) add(i, j)
         if (first === end) row.splice(first, 0, { lo, hi })
         else {
           span.lo = Math.min(lo, span.lo)
@@ -146,26 +151,60 @@ export function planCorridor(manifest: Manifest, release: string, base: URL, tie
         }
       }
     }
+    let along = 0
     for (let p = 0; p + 1 < line.length; p += 2) {
       const x = line[p], z = line[p + 1]
       const nx = p + 3 < line.length ? line[p + 2] : x, nz = p + 3 < line.length ? line[p + 3] : z
       // Samples every half tile (at most 200 m) so a diagonal never skips a tile it crosses.
-      const n = Math.max(1, Math.ceil(Math.hypot(nx - x, nz - z) / Math.min(size / 2, 2_000)))
-      for (let k = 0; k < n; k++) mark(x + (nx - x) * k / n, z + (nz - z) * k / n)
+      const length = Math.hypot(nx - x, nz - z)
+      const n = Math.max(1, Math.ceil(length / Math.min(size / 2, 2_000)))
+      for (let k = 0; k < n; k++) mark(x + (nx - x) * k / n, z + (nz - z) * k / n, along + length * k / n)
+      along += length
     }
-    return keys
+    return { keys, ats }
+  }
+  function* within(size: number, reach: number, find: (key: string) => Rec | null | undefined): Generator<Rec> {
+    const { keys, ats } = near(size, reach)
+    for (let n = 0; n < keys.length; n++) {
+      const r = find(keys[n])
+      if (!r) continue
+      if (reached) reached.set(r.sha256, Math.min(ats[n], reached.get(r.sha256) ?? Infinity))
+      yield r
+    }
   }
   return plan(release, tier, base, (function* () {
     if (part !== 'detail') for (const l of manifest.levels) {
       const reach = CORRIDOR_REACH.levels[Math.min(l.level, CORRIDOR_REACH.levels.length - 1)]
-      for (const key of near(l.size, reach)) if (l.tiles[key]) yield l.tiles[key]
+      yield* within(l.size, reach, key => l.tiles[key])
     }
     const far = manifest.far
     const reach = CORRIDOR_REACH.far[tier]
     if (far) for (let k = part === 'detail' ? 1 : 0; k < (part === 'core' ? 1 : reach.length); k++) {
-      for (const key of near(far.size, reach[k])) { const r = far.tiles[key]?.[k]; if (r) yield r }
+      yield* within(far.size, reach[k], key => far.tiles[key]?.[k])
     }
   })(), wire)
+}
+
+/** Some of a plan's objects, with their totals. */
+function subset(of: Plan, objects: PlanObject[]): Plan {
+  return { ...of, objects, decodedBytes: objects.reduce((n, o) => n + o.bytes, 0),
+    wireBytes: objects.reduce((n, o) => n + (o.wire ?? Math.round(o.bytes * WIRE_RATIO)), 0) }
+}
+
+/**
+ * Splits a course's core into what the countdown waits for and what follows in the background. The wait is what the car
+ * needs first along the line, up to `budget` bytes sent, kept in the plan's order. What follows is in the order the car
+ * needs it, so the download stays ahead for as long as the link allows. Only real wire sizes are trusted: a release
+ * without them waits for its whole core, as does a core inside the budget.
+ */
+export function splitCountdown(core: Plan, reached: ReadonlyMap<string, number>, budget = COUNTDOWN_BYTES): { wait: Plan; follow: Plan } {
+  if (!core.exact || core.wireBytes <= budget) return { wait: core, follow: subset(core, []) }
+  // The sort is stable: what is needed at the same point keeps the plan's order.
+  const order = core.objects.toSorted((a, b) => reached.get(a.hash)! - reached.get(b.hash)!)
+  let sum = 0, cut = 0
+  while (cut < order.length && sum + order[cut].wire! <= budget) sum += order[cut++].wire!
+  const first = new Set(order.slice(0, cut))
+  return { wait: subset(core, core.objects.filter(o => first.has(o))), follow: subset(core, order.slice(cut)) }
 }
 
 // ── Yielding to play ──
@@ -606,11 +645,14 @@ export class OfflinePlace {
 }
 
 /**
- * Keeps a race's corridor (racing-boot.ts through bay.ts): resolves when its core is in the store, the countdown's
- * wait; `detail` resolves when the rest is. A corridor is cache, not a kept Place: it stays under the cache's cap.
+ * Keeps a race's corridor (racing-boot.ts through bay.ts): resolves when the countdown's share of it is in the store
+ * (`splitCountdown`); `background` resolves when the rest is. A corridor is cache, not a kept Place: it stays under the
+ * cache's cap.
  */
-export async function keepCorridor(manifest: Manifest, release: string, base: URL, tier: OfflineTier, line: ArrayLike<number>, o: DownloadOptions & { wire?: WireSizes | null } = {}): Promise<Downloaded & { plan: Plan; detail: Promise<Downloaded & { plan: Plan }> }> {
-  const core = planCorridor(manifest, release, base, tier, line, o.wire, 'core')
+export async function keepCorridor(manifest: Manifest, release: string, base: URL, tier: OfflineTier, line: ArrayLike<number>, o: DownloadOptions & { wire?: WireSizes | null; countdownBytes?: number } = {}): Promise<Downloaded & { plan: Plan; background: Promise<Downloaded & { plan: Plan }> }> {
+  const reached = new Map<string, number>()
+  const core = planCorridor(manifest, release, base, tier, line, o.wire, 'core', reached)
+  const { wait, follow } = splitCountdown(core, reached, o.countdownBytes)
   const store = o.store ?? tileStore
   const keep = async (part: Plan, concurrency: number) => {
     const before = await store.held('wire')
@@ -632,13 +674,16 @@ export async function keepCorridor(manifest: Manifest, release: string, base: UR
       o.signal?.throwIfAborted()
       if (part.objects.some(obj => !held.has(obj.hash))) throw new StorageFullError()
     }
-    if (part !== core && core.objects.some(obj => !held.has(obj.hash))) throw new StorageFullError()
+    if (part !== wait && wait.objects.some(obj => !held.has(obj.hash))) throw new StorageFullError()
     return { ...done, plan: part }
   }
-  const done = await keep(core, 6)
-  const rest = planCorridor(manifest, release, base, tier, line, o.wire, 'detail')
-  const detail = keep(rest, 3)
-  return { ...done, detail }
+  const done = await keep(wait, 6)
+  // What the car needs next goes before the far model's finer bands.
+  const detail = planCorridor(manifest, release, base, tier, line, o.wire, 'detail')
+  const next = new Set(follow.objects.map(o => o.hash))
+  const rest = [...follow.objects, ...detail.objects.filter(o => !next.has(o.hash))]
+  const background = keep(subset({ ...detail, exact: core.exact && detail.exact }, rest), 3)
+  return { ...done, background }
 }
 
 export type { PlaceRecord }
