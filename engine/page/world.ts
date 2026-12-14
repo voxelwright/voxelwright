@@ -2509,12 +2509,17 @@ export class World {
   /** Whether turn-burst bandwidth reallocation is currently active (#1617). */
   get isTurnBurstActive(): boolean { return this.turnBurstActive }
 
-  /** True for an L0 column within the immediate 360-deg safety ring around the eye (14 m at speed, 28 m otherwise, #1659, #1654). */
-  private isNearL0Ring(levelIndex: number, sx: number, sz: number): boolean {
+  /**
+   * True for an L0 column within the immediate safety ring around the eye (#1659, #1654): 28 m all round, but only 14 m
+   * behind and beside the view while driving (`streamHint`), so rear fill does not hold up the cone and the skirts. A
+   * column in view keeps the whole 28 m at any speed: it is what the late audit counts (`auditFrustumLateness`, 20 m),
+   * and side columns that a corner or a wide landscape view brings in must not wait behind skirts and pre-bakes (#1737).
+   */
+  private isNearL0Ring(levelIndex: number, sx: number, sz: number, inView = false): boolean {
     if (levelIndex !== 0 || !this.lastEye) return false
     const cx = (sx + 0.5) * SIDE, cz = (sz + 0.5) * SIDE
     const dx = cx - this.lastEye[0], dz = cz - this.lastEye[2]
-    const rad = this.streamHint ? 140 : 280
+    const rad = this.streamHint && !inView ? 140 : 280
     return dx * dx + dz * dz <= rad * rad
   }
 
@@ -3333,7 +3338,7 @@ export class World {
       const [sx0, sx1, sz0, sz1] = this.frustumOnly ? this.frustumHalfBox(level) : [o[0], o[0] + g[0], o[2], o[2] + g[2]]
       for (let sz = sz0; sz < sz1; sz++) for (let sx = sx0; sx < sx1; sx++) {
         const inF = !this.hasFrustum || this.columnInFrustum(level, sx, sz)
-        const nearL0Ring = level.index === 0 && this.isNearL0Ring(0, sx, sz)
+        const nearL0Ring = level.index === 0 && this.isNearL0Ring(0, sx, sz, this.hasFrustum && inF)
         // Turn-burst bandwidth reallocation (#1617): pause rear-hemisphere baking while |yawRate| spikes,
         // while always keeping the 28 m immediate L0 safety ring active so turns never expose un-uploaded L0 sectors (#1659).
         if (this.turnBurstActive && this.hasFrustum && !inF && !nearL0Ring && !this.protectedColumn(level.index, sx, sz)) continue

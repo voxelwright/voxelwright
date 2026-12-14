@@ -17,7 +17,9 @@
 // rest are air), so the pool's bytes are a model; nothing is drawn, so it says nothing of frame time. The plan, the
 // asks, their order, what is dropped when a box moves and what is taken in are the page's own code.
 //
-// `simulateStream` is what engine/test/stream-at-speed.mjs asserts on.
+// `simulateStream` is what engine/test/stream-at-speed.mjs asserts on. With `phone` (the phone's budgets and compact
+// finest box), `surveyed` (the SF boxes of #1654), `frustum` (`tanHalfX`, the view across as a tangent, level along the
+// way) and `audit` it also counts what the page's own late audit counts (`lateSectors`): engine/test/stream-late-phone.mjs.
 import { parseArgs } from 'node:util'
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
@@ -29,7 +31,7 @@ const CELLS_PER_M = 10
  * Runs the world's streamer along `line` (x, z cells; a straight line north when not given) at `speed` m/s.
  * Returns the run's totals and, per box, how far ahead of the eye it was whole.
  */
-export async function simulateStream({ line = null, track = null, speed = 40, fps = 30, seconds = 30, workers = 8, makeMs = [8], grid = [16, 8, 16], levels = 9, farFrom = 4, wordsEach = 3000, eyeY = 13, startM = 0, lead = true, askOnAnswer = true, corridorM = 8, hintAt } = {}) {
+export async function simulateStream({ line = null, track = null, speed = 40, fps = 30, seconds = 30, workers = 8, makeMs = [8], grid = [16, 8, 16], levels = 9, farFrom = 4, wordsEach = 3000, eyeY = 13, startM = 0, lead = true, askOnAnswer = true, corridorM = 8, hintAt, phone = false, surveyed = false, frustum = null, audit = false } = {}) {
   const realNow = performance.now, prevWorker = globalThis.Worker, prevUsage = globalThis.GPUBufferUsage
   let clock = 0
   const pending = []
@@ -54,19 +56,24 @@ export async function simulateStream({ line = null, track = null, speed = 40, fp
     }
     terminate() {}
   }
-  let world = null
+  let world = null, restoreTier = () => {}
   try {
     globalThis.Worker = SimWorker
     globalThis.GPUBufferUsage = { STORAGE: 1, COPY_DST: 2, COPY_SRC: 4 }
     performance.now = () => clock
     const { World, SIDE } = await import('../page/world.ts')
+    // The phone's budgets (bay.ts `DEVICE`, read live by world.ts) and its compact finest box (#1659), as a phone's page sets them.
+    const bay = await import('../page/bay.ts')
+    const tierBefore = bay.DEVICE === 'phone' ? 'phone' : 'desktop'
+    bay.setBudgetTier(phone ? 'phone' : tierBefore)
+    restoreTier = () => bay.setBudgetTier(tierBefore)
     let poolWords = 0
     const device = {
       createBuffer: (d) => ({ label: d.label, size: d.size, usage: d.usage, destroy() {} }),
       createCommandEncoder: () => ({ copyBufferToBuffer(_src, _srcOff, dst, _dstOff, size) { if (dst?.label === 'trees') poolWords += size / 4 }, finish: () => ({}) }),
       queue: { submit() {}, writeBuffer(buffer, _at, _data, _from, n) { if (buffer.label === 'trees') poolWords += n ?? 0 } },
     }
-    world = new World(device, { grid, levels, poolWords: (160 << 20) / 4, workers, merge: () => ({ kind: 'rows', words: new Int32Array(0), minY: 0, maxY: 0 }) })
+    world = new World(device, { grid, levels, poolWords: (160 << 20) / 4, workers, surveyedWalls: surveyed, compactL0: phone, merge: () => ({ kind: 'rows', words: new Int32Array(0), minY: 0, maxY: 0 }) })
     world.farFrom = farFrom
     world.farCovered = () => true
     world.leadAsks = lead
@@ -105,11 +112,14 @@ export async function simulateStream({ line = null, track = null, speed = 40, fp
     }
     /** How far ahead of the eye box `level` is whole across the road (the world's own `wholeAhead`, cells), and the box's reach. */
     const ahead = (level, hx, hz) => ({ whole: world.wholeAhead(level, hx, hz, corridorM * CELLS_PER_M), edge: (grid[0] / 2) * (SIDE << level) })
+    /** The eye's frustum along the way (`frustum.tanHalfX`: half the view across, as a tangent), level, as the page sets it each frame. */
+    const look = (x, y, z, hx, hz) => { if (frustum) world.setFrustum({ eye: [x, y, z], forward: [hx, 0, hz], right: [-hz, 0, hx], tanHalfX: frustum.tanHalfX }, false) }
     // The world round the start, whole, before the run (as the bench settles before it records).
     const s0 = startM * CELLS_PER_M
     {
       const [x, z, hx, hz, y] = at(s0)
       if (hintAt) world.setStreamHint(hintAt(x, z, hx, hz))
+      look(x, y, z, hx, hz)
       for (let guard = 0; guard < 20_000; guard++) {
         deliver(clock)
         world.update([x, y, z])
@@ -125,14 +135,20 @@ export async function simulateStream({ line = null, track = null, speed = 40, fp
     const aheadM = Array.from({ length: near }, () => []), edgeM = Array.from({ length: near }, () => [])
     const perFrame = { asks: [], takes: [], uploadKB: [], wanted: [], flying: [] }
     let boxMoves = 0
+    // The page's own late audit (world.ts `auditFrustumLateness`), armed with no grace once the start is whole.
+    const late = []
+    if (audit) { const [x, z, , , y] = at(s0); world.resetLateAudit(0); world.auditFrustumLateness([x, y, z]) }
+    const lateBefore = world.stats.lateSectorInFrustum
     for (let f = 0; f < frames; f++) {
       const before = poolWords
       const takes = deliver(t0 + (f * 1000) / fps)
       const [x, z, hx, hz, y] = at(s0 + speed * CELLS_PER_M * ((clock - t0) / 1000))
       if (hintAt && f % 4 === 0) world.setStreamHint(hintAt(x, z, hx, hz))
       askedThisFrame = 0
+      look(x, y, z, hx, hz)
       world.update([x, y, z])
       boxMoves += world.moved.length
+      if (audit && world.auditFrustumLateness([x, y, z]) > 0) late.push({ t: Math.round(clock - t0), atM: Math.round((s0 / CELLS_PER_M) + speed * ((clock - t0) / 1000)) })
       perFrame.asks.push(askedThisFrame); perFrame.takes.push(takes); perFrame.uploadKB.push(((poolWords - before) * 4) / 1024)
       perFrame.wanted.push(world.stats.wanted); perFrame.flying.push(world.stats.flying)
       for (let l = 0; l < near; l++) { const a = ahead(l, hx, hz); aheadM[l].push(a.whole / CELLS_PER_M); edgeM[l].push(a.edge / CELLS_PER_M) }
@@ -142,6 +158,7 @@ export async function simulateStream({ line = null, track = null, speed = 40, fp
     const r1 = (v) => (v === null ? null : Math.round(v * 10) / 10)
     const answered = answeredWords - settledAnswered, uploaded = poolWords - settledWords
     return {
+      lateSectors: world.stats.lateSectorInFrustum - lateBefore, late, grid0: [...world.levels[0].grid],
       stagedHits: world.stagedHits, speed, fps, seconds, workers, makeMs, lead, askOnAnswer,
       asks: asked - settledAsked, asksPerS: r1((asked - settledAsked) / seconds), boxMoves,
       /** The makers' ms asked for a second of the run, as makers kept busy; over `workers` the stream cannot keep up. */
@@ -159,6 +176,7 @@ export async function simulateStream({ line = null, track = null, speed = 40, fp
     // Makers a world keeps pinged (bay.ts `share`) would hold the process open.
     try { for (const w of world?.workers ?? []) w.worker.terminate?.() } catch { /* a world that never opened */ }
     performance.now = realNow
+    restoreTier()
     if (prevWorker === undefined) delete globalThis.Worker; else globalThis.Worker = prevWorker
     if (prevUsage === undefined) delete globalThis.GPUBufferUsage; else globalThis.GPUBufferUsage = prevUsage
   }
