@@ -608,3 +608,80 @@ test('landing-setup streams .gz decompression without buffering full response an
   assert.equal(Buffer.from(await fbRes.arrayBuffer()).toString('utf8'), 'BRIDGES')
   assert.deepEqual(calls, ['/bay/bridges.bin.gz', '/bay/bridges.bin'])
 })
+
+// #1732: each Workers deploy replaces the whole asset set, so a page still open on the previous build asked for a lazy
+// chunk only that build had and got the 404 page ("Importing a module script failed"): GTAO and the GI voxelizer died.
+// Build A, then B, then C, each carrying from the last one's output: an A page must still find its chunk in C.
+test('assemble carries the earlier builds\' /assets/ chunks forward so an open page keeps loading its own (#1732)', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'world-assembly-carry-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const put = (path, text) => {
+    mkdirSync(dirname(join(root, path)), { recursive: true })
+    writeFileSync(join(root, path), text)
+  }
+  for (const file of DEPLOY_FILES) cpSync(new URL(file, import.meta.url), join(root, file), { recursive: true })
+  put('site/index.html', '<html><body>Personal</body></html>')
+  put('site/blog/index.html', '<html><body>Blog</body></html>')
+  const build = (commit, chunk, from) => {
+    rmSync(join(root, 'realm'), { recursive: true, force: true })
+    put('realm/sf/index.html', `<!doctype html><html><head><title>SF</title></head><body><script type="application/json" id="realm">{"name":"SF","commit":"${commit}"}</script><script type="module" src="../assets/main-${commit}.js"></script></body></html>`)
+    put(`realm/assets/main-${commit}.js`, `import('./${chunk}')`)
+    put(`realm/assets/core-${commit}.wasm`, `wasm ${commit}`)
+    put(`realm/assets/${chunk}`, `export const gtao = '${commit}'`)
+    put('realm/sf/current.json', JSON.stringify({ release: 'p' }))
+    const args = [join(root, 'assemble.mjs'), '--realm', join(root, 'realm'), '--site', join(root, 'site'), '--dev', '--world-only']
+    if (from) args.push('--carry', from)
+    execFileSync(process.execPath, args, { stdio: 'pipe' })
+    const kept = join(root, `out-${commit}`)
+    cpSync(join(root, 'dist-world-dev'), kept, { recursive: true })
+    return kept
+  }
+  const a = build('aaaaaaaaaaaa', 'c-gtao-a1a1a1a1.js', null)
+  const b = build('bbbbbbbbbbbb', 'c-gtao-b2b2b2b2.js', a)
+  const c = build('cccccccccccc', 'c-gtao-c3c3c3c3.js', b)
+  const readAt = (dir, path) => readFileSync(join(dir, path), 'utf8')
+
+  assert.equal(readAt(b, 'assets/c-gtao-a1a1a1a1.js'), "export const gtao = 'aaaaaaaaaaaa'", 'B still serves A\'s chunk')
+  assert.equal(readAt(c, 'assets/c-gtao-a1a1a1a1.js'), "export const gtao = 'aaaaaaaaaaaa'", 'C still serves A\'s chunk, carried through B')
+  assert.equal(readAt(c, 'assets/c-gtao-b2b2b2b2.js'), "export const gtao = 'bbbbbbbbbbbb'")
+  assert.equal(readAt(c, 'assets/main-aaaaaaaaaaaa.js'), "import('./c-gtao-a1a1a1a1.js')")
+
+  // The live build and the builds still served, newest first: the page reads `commit` to tell it is out of date.
+  const listed = JSON.parse(readAt(c, 'build.json'))
+  assert.equal(listed.commit, 'cccccccccccc')
+  assert.deepEqual(listed.builds.map((x) => x.commit), ['cccccccccccc', 'bbbbbbbbbbbb', 'aaaaaaaaaaaa'])
+  assert.ok(listed.builds[2].files['assets/c-gtao-a1a1a1a1.js'], 'A\'s files stay listed so the next build can carry them')
+  assert.match(readAt(c, '_headers'), /\n\/build\.json\n  Cache-Control: no-cache\n/)
+
+  // Carried shells never enter the service worker's precache or its shell hash: only C's main and core do.
+  const sw = readAt(c, 'sw.js')
+  assert.match(sw, /\/assets\/main-cccccccccccc\.js/)
+  assert.doesNotMatch(sw, /main-aaaaaaaaaaaa|main-bbbbbbbbbbbb|core-aaaaaaaaaaaa/)
+
+  // A carried file whose bytes do not match what its build listed (a login or 404 page) is never shipped.
+  writeFileSync(join(b, 'assets/c-gtao-a1a1a1a1.js'), '<!doctype html><title>Sign in</title>')
+  const d = build('dddddddddddd', 'c-gtao-d4d4d4d4.js', b)
+  assert.equal(existsSync(join(d, 'assets/c-gtao-a1a1a1a1.js')), false)
+  assert.equal(readAt(d, 'assets/c-gtao-b2b2b2b2.js'), "export const gtao = 'bbbbbbbbbbbb'")
+})
+
+test('carry keeps earlier builds for a day after they stopped being live, within a file cap (#1732)', async () => {
+  const { planCarry, CARRY_FOR_MS } = await import('./carry.mjs')
+  const hour = 3600_000, now = Date.parse('2026-12-14T12:00:00Z')
+  const at = (h) => new Date(now - h * hour).toISOString()
+  const previous = {
+    builds: [
+      { commit: 'p0', live: at(30), files: { 'assets/p0.js': 'x' } }, // live until now: kept however old
+      { commit: 'p1', live: at(40), files: { 'assets/p1.js': 'x' } }, // replaced 30 h ago: dropped
+      { commit: 'p2', live: at(50), files: { 'assets/p2.js': 'x' } },
+    ],
+  }
+  assert.equal(CARRY_FOR_MS, 24 * hour)
+  assert.deepEqual(planCarry(previous, { current: 'new', now }).map((b) => b.commit), ['p0'])
+  const recent = { builds: [0.5, 1, 2, 3].map((h, i) => ({ commit: `r${i}`, live: at(h), files: { [`assets/r${i}-a.js`]: 'x', [`assets/r${i}-b.js`]: 'x' } })) }
+  assert.deepEqual(planCarry(recent, { current: 'new', now }).map((b) => b.commit), ['r0', 'r1', 'r2', 'r3'])
+  assert.deepEqual(planCarry(recent, { current: 'new', now, maxFiles: 5 }).map((b) => b.commit), ['r0', 'r1'], 'the oldest go first past the cap')
+  assert.deepEqual(planCarry(recent, { current: 'r0', now }).map((b) => b.commit), ['r1', 'r2', 'r3'], 'a redeploy of the live commit is not carried as its own build')
+  assert.deepEqual(planCarry(null, { current: 'new', now }), [])
+  assert.deepEqual(planCarry({ builds: 'nonsense' }, { current: 'new', now }), [])
+})
