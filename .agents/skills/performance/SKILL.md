@@ -81,7 +81,7 @@ and obey the iOS `WebContent` jetsam ceiling (`2048 MB`, with WebGPU memory char
     `engine/core/src/scratch.rs` (`Scratch`, `BlastBounds`, `FINE_BLOCKS`, `TREE_WORDS`), `engine/core/src/fine.rs`
     (`i32x4_add`), `engine/core/src/solver.rs` (`FastMix`), `engine/core/src/joints/math.rs` (`f32x4`),
     `engine/core/src/broadphase.rs` (`SpatialHash`, `DynamicBvh`, `IslandSolver`).
-  - Page & workers: `games/voxels-world/places/sf/main/frame-loop.ts` (`frame`, `sunMost`, `SUN_SHARE = 1 / 12`), `games/voxels-world/places/sf/main/physics-bridge.ts` (`drawAhead`),
+  - Page & workers: `games/voxels-world/places/sf/main/frame-loop.ts` (`frame`, `sunMost`; `SUN_SHARE = 1 / 12` is in `frame-budget.ts`), `games/voxels-world/places/sf/main/physics-bridge.ts` (`drawAhead`),
     `engine/page/world.ts` (`World.update`, `replan`, `send`, `take`, `flush`, slab-bucketed `Pool` + `SectorUploadRing` in
     `engine/page/sector-upload.ts`, `ClipmapCenterBias`/`BreadcrumbTrail`/`TurnBurstController` in
     `engine/page/stream-traversal.ts`, off-rAF `createSurveyScheduler` in `engine/page/survey-scheduler.ts`, toroidal

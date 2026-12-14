@@ -19,7 +19,7 @@ export const RULES = [
   [/^kits\/characters\//, 'skeletal animation and avatars', ['types', 'character-skin', 'character-motion', 'character-graph', 'car-entry-clips', 'car-entry', 'character-gpu', 'character-shadow', 'people', 'phone-streaming-lifecycle', 'wgsl-dawn-check']],
   [/^kits\/vehicles\//, 'vehicle controller and cameras', ['types', 'drive-cam', 'seat-view', 'riding', 'car-entry', 'vehicle-damage-snapshot', 'frame-worker-fixes', 'driving-hud']],
   [/^kits\/combat\//, 'combat and health', ['types', 'combat-tools', 'combat-aim-rig', 'combat-spells-regressions', 'player-recovery', 'police', 'weapon-roster-recoil']],
-  [/^kits\/open-world\//, 'street simulation and sky', ['types', 'place-boot', 'almanac', 'street-soa', 'street-macro', 'street', 'traffic-ai', 'traffic-drivers', 'crowd-wiring', 'sf-life']],
+  [/^kits\/open-world\//, 'street simulation and sky', ['types', 'place-boot', 'almanac', 'street-soa', 'street-macro', 'lane-grid', 'street', 'traffic-ai', 'traffic-drivers', 'crowd-wiring', 'sf-life']],
   [/^games\/voxels-world\/src\/police/, 'police response and HUD', ['types', 'police', 'police-hud']],
   [/^games\/voxels-world\/src\/neighborhood/, 'neighborhoods', ['types', 'neighborhood', 'map-search', 'sf-neighborhood']],
   [/^games\/voxels-world\/places\/sf\/intro\//, 'intro chase', ['types', 'intro-route', 'intro-hud-rules', 'intro-chase', 'act-zero']],

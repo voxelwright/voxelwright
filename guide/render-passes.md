@@ -25,7 +25,7 @@ See the [page plugin types](/plugin-types) for callback signatures and the [pain
 
 ## Post-overlay translucent & ambient-air passes
 
-Before plugin draws and TSR/TAA resolve, the engine schedules translucent scene effects in a declarative `RenderGraph` (`games/voxels-world/places/sf/main/frame-overlays.ts`):
+Before plugin draws and TSR/TAA resolve, the engine schedules translucent scene effects in a declarative `RenderGraph` (`games/voxels-world/places/sf/main/frame-overlays.ts`, its post-overlay passes in `games/voxels-world/places/sf/main/frame-post-fx.ts`):
 
 1. `post-racing-line` (`engine/page/racing/racing-line.ts`, `#1567`): screen-space reversed-Z depth-projected asphalt-conforming dynamic braking-zone racing ribbon (green/amber/red by entry speed and wet grip, skipped at `0 ms` when no race is active).
 2. `post-shallow-water` (`engine/page/water.ts`, `#1568`): 2D shallow-water camera-window wave wakes, tire puddle ripples, and shoreline breaking-wave foam & sea-spray mist (skipped at `0 ms` when idle or on Mobile/Low).
@@ -56,7 +56,7 @@ Before HDR auto-exposure and SPD bloom inside `engine/page/glow.ts`, three lazy-
 
 Every WebGPU render and compute pipeline across `engine/` and `games/` MUST be created through `engine/page/pipeline-registry.ts` (`createRenderPipelineAsync`, `createComputePipelineAsync`, `createRenderPipeline`, `createComputePipeline`) with an explicit `warmPhase: 'boot' | 'first5m' | 'idle' | 'lazy' | 'studio'` (and optional `minTier`). `scripts/pipeline-registry-lint.mjs` enforces this statically in `<1 s` in CI (`pipeline-registry-lint`), banning raw `device.create*Pipeline*` calls outside the registry and verifying deterministic WGSL strings (zero runtime-interpolated numbers that bust WebKit's on-disk Metal pipeline cache; runtime knobs use WGSL `override` constants).
 
-- **Overlapped `t=0` prewarm:** As soon as `GPUDevice` opens, `games/voxels-world/places/sf/main/pipelines.ts` launches batched `Promise.all` async compiles (`startOverlappedPrewarm`) for active-tier `'boot'` and `'first5m'` pipelines in parallel with chunk/car downloads, strictly filtered to the active `QualityTier` (never prewarming `'studio'`, `'lazy'`, or higher-tier shaders).
+- **Overlapped `t=0` prewarm:** As soon as `GPUDevice` opens, `games/voxels-world/places/sf/main/pipeline-prewarm.ts` launches batched `Promise.all` async compiles (`startOverlappedPrewarm`) for active-tier `'boot'` and `'first5m'` pipelines in parallel with chunk/car downloads, strictly filtered to the active `QualityTier` (never prewarming `'studio'`, `'lazy'`, or higher-tier shaders).
 - **Soft `'idle'` queue:** Background `'idle'` passes (`planet`, `sky-eggs`, look themes, Track C extras) enqueue via `enqueueIdlePrewarm` and drain softly in `games/voxels-world/places/sf/main/frame-loop.ts` (`tickIdlePrewarm`) at most once per 200 ms only when `frameMs < 10 ms`.
 - **2 hidden warmup frames:** Before `finishLoading()` dismisses the loader, `runHiddenWarmup()` renders 2 hidden offscreen frames covering first-5-minute effects (`boost`, `tracers`, `explosions`, `glass`, `rain`) followed by `device.queue.onSubmittedWorkDone()`.
 - **Self-healing `latePipelineCompile` telemetry:** Any pipeline compiled after `loaderDismissed` (outside `'studio'`) emits a structured `latePipelineCompile` event (`label`, `shaderId`, `overrideMask`, `compileMs`, `elapsedSec`, `mode`) to the Flight Recorder (`engine/page/recorder.ts`), `engine.pipelines` / `engine.latePipelineCompiles()`, and F8/D1 feedback reports (`services/deploy/feedback-store.mjs`).

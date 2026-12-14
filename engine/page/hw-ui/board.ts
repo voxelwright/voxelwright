@@ -152,9 +152,18 @@ export function consoleBoard(device: GPUDevice): GPUTexture | undefined {
     }
   }
   const texture = device.createTexture({
-    label: 'hw-ui-board', size: [width, height], format: 'rgba8unorm',
+    label: 'hw-ui-board', size: [width, height], mipLevelCount: 2, format: 'rgba8unorm',
     usage: GPUTextureUsage.COPY_DST | GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT,
   })
-  device.queue.copyExternalImageToTexture({ source: canvas }, { texture, premultipliedAlpha: true }, [width, height])
+  device.queue.copyExternalImageToTexture({ source: canvas }, { texture, mipLevel: 0, premultipliedAlpha: true }, [width, height])
+  const halfW = width >> 1, halfH = height >> 1
+  const mip1 = new OffscreenCanvas(halfW, halfH)
+  const mctx = mip1.getContext('2d')
+  if (mctx) {
+    mctx.imageSmoothingEnabled = true
+    mctx.imageSmoothingQuality = 'high'
+    mctx.drawImage(canvas, 0, 0, halfW, halfH)
+    device.queue.copyExternalImageToTexture({ source: mip1 }, { texture, mipLevel: 1, premultipliedAlpha: true }, [halfW, halfH])
+  }
   return texture
 }
