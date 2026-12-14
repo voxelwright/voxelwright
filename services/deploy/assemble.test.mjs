@@ -13,7 +13,7 @@ import { landingFront } from './landing.mjs'
 import { securityHeaders } from './worker.mjs'
 import { importSave } from './save-transfer/transfer.mjs'
 
-const DEPLOY_FILES = ['assemble.mjs', 'landing.mjs', 'world-launch.mjs', 'worker.mjs', 'access.mjs', 'feedback-store.mjs', 'jev-classifier.mjs', 'encoding.mjs', 'og-world.png', 'logo-world.png', 'manifest.webmanifest', 'public-routes.mjs', 'sw.js', 'icons', 'save-transfer']
+const DEPLOY_FILES = ['assemble.mjs', 'carry.mjs', 'landing.mjs', 'world-launch.mjs', 'worker.mjs', 'access.mjs', 'feedback-store.mjs', 'jev-classifier.mjs', 'encoding.mjs', 'og-world.png', 'logo-world.png', 'manifest.webmanifest', 'public-routes.mjs', 'sw.js', 'icons', 'save-transfer']
 
 test('save transfer copies a versioned save to an empty browser store only', () => {
   const values = new Map()
@@ -667,21 +667,44 @@ test('assemble carries the earlier builds\' /assets/ chunks forward so an open p
 
 test('carry keeps earlier builds for a day after they stopped being live, within a file cap (#1732)', async () => {
   const { planCarry, CARRY_FOR_MS } = await import('./carry.mjs')
-  const hour = 3600_000, now = Date.parse('2026-12-14T12:00:00Z')
+  const sha = 'a'.repeat(64), hour = 3600_000, now = Date.parse('2026-12-14T12:00:00Z')
   const at = (h) => new Date(now - h * hour).toISOString()
   const previous = {
     builds: [
-      { commit: 'p0', live: at(30), files: { 'assets/p0.js': 'x' } }, // live until now: kept however old
-      { commit: 'p1', live: at(40), files: { 'assets/p1.js': 'x' } }, // replaced 30 h ago: dropped
-      { commit: 'p2', live: at(50), files: { 'assets/p2.js': 'x' } },
+      { commit: 'p0', live: at(30), files: { 'assets/p0.js': sha } }, // live until now: kept however old
+      { commit: 'p1', live: at(40), files: { 'assets/p1.js': sha } }, // replaced 30 h ago: dropped
+      { commit: 'p2', live: at(50), files: { 'assets/p2.js': sha } },
     ],
   }
   assert.equal(CARRY_FOR_MS, 24 * hour)
   assert.deepEqual(planCarry(previous, { current: 'new', now }).map((b) => b.commit), ['p0'])
-  const recent = { builds: [0.5, 1, 2, 3].map((h, i) => ({ commit: `r${i}`, live: at(h), files: { [`assets/r${i}-a.js`]: 'x', [`assets/r${i}-b.js`]: 'x' } })) }
+  const recent = { builds: [0.5, 1, 2, 3].map((h, i) => ({ commit: `r${i}`, live: at(h), files: { [`assets/r${i}-a.js`]: sha, [`assets/r${i}-b.js`]: sha } })) }
   assert.deepEqual(planCarry(recent, { current: 'new', now }).map((b) => b.commit), ['r0', 'r1', 'r2', 'r3'])
   assert.deepEqual(planCarry(recent, { current: 'new', now, maxFiles: 5 }).map((b) => b.commit), ['r0', 'r1'], 'the oldest go first past the cap')
   assert.deepEqual(planCarry(recent, { current: 'r0', now }).map((b) => b.commit), ['r1', 'r2', 'r3'], 'a redeploy of the live commit is not carried as its own build')
   assert.deepEqual(planCarry(null, { current: 'new', now }), [])
   assert.deepEqual(planCarry({ builds: 'nonsense' }, { current: 'new', now }), [])
+})
+
+test('fetchCarry names why nothing was carried and never keeps bytes that do not match (#1732)', async (t) => {
+  const { fetchCarry, readCarry, sha256 } = await import('./carry.mjs')
+  const dir = mkdtempSync(join(tmpdir(), 'carry-fetch-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const reply = (status, body = '') => ({ status, text: async () => body, arrayBuffer: async () => new TextEncoder().encode(body).buffer })
+  const now = Date.now()
+  assert.match(await fetchCarry('https://dev.example', dir, { current: 'n', now, fetcher: async () => reply(302) }), /302 \(a redirect: is the Access service token set\?\)/)
+  assert.match(await fetchCarry('https://dev.example', dir, { current: 'n', now, fetcher: async () => reply(404) }), /not there yet/)
+  const good = 'export const a = 1', list = { builds: [{ commit: 'o', live: new Date(now - 60_000).toISOString(), files: { 'assets/good.js': sha256(good), 'assets/login.js': sha256('real chunk') } }] }
+  const asked = []
+  const fetcher = async (url, init) => {
+    asked.push([url.pathname, init.redirect])
+    if (url.pathname === '/build.json') return reply(200, JSON.stringify(list))
+    if (url.pathname === '/assets/good.js') return reply(200, good)
+    return reply(200, '<!doctype html><title>Sign in</title>')
+  }
+  assert.equal(await fetchCarry('https://dev.example', dir, { current: 'n', now, fetcher }), null)
+  assert.ok(asked.every(([, redirect]) => redirect === 'manual'))
+  const read = readCarry(dir, { current: 'n', now })
+  assert.deepEqual([...read.files.keys()], ['assets/good.js'])
+  assert.deepEqual(read.dropped, ['assets/login.js'])
 })

@@ -164,15 +164,19 @@ jobs:
         working-directory: engine
 
       # Assemble target folder(s) before deploying.
+      # --carry-from keeps the live build's and earlier builds' /assets/ chunks for a day (carry.mjs, #1732): a page open
+      # on them still loads its lazy chunks after this deploy. Dev is behind Access, hence the service token.
       - name: assemble deploy folders
         env:
           TARGET: ${{ github.event_name == 'workflow_dispatch' && (inputs.target || 'production') || 'dev' }}
+          CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
+          CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
         run: |
           printf 'DEPLOY_TARGET=%s\n' "$TARGET" >> "$GITHUB_ENV"
           if [[ "$TARGET" == dev ]]; then
-            node assemble.mjs --dev
+            node assemble.mjs --dev --carry-from https://dev.voxels.world
           else
-            node assemble.mjs
+            node assemble.mjs --carry-from https://voxels.world
             node ../../engine/sound/packs/game-bank.mjs dist-world/page/sound/ai
           fi
         working-directory: services/deploy

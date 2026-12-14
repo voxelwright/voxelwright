@@ -7,6 +7,7 @@ import { GLOBALS, SUNLIT } from './wgsl-lib.ts'
 import { treeCommonWgsl, SKY_COLUMN } from '../march-trace.ts'
 import { ROAD_BASIS } from '../road-surface.ts'
 import { createRoadRunoff } from '../road-runoff.ts'
+import { noteLazyFailure } from '../build-skew.ts'
 import { createRenderGraph } from '../render-graph.ts'
 import { createLocalLights } from '../lights.ts'
 import { createTubeLights } from '../tube-lights.ts'
@@ -155,7 +156,7 @@ export function ensureGtaoSize(st: MarchState, needW: number, needH: number) {
           else oldPass.destroy()
         }
       },
-      (error: unknown) => { st.gtaoFailed = true; console.error('GTAO init/resize failed', error) },
+      (error: unknown) => { st.gtaoFailed = true; console.error('GTAO init/resize failed', error); void noteLazyFailure('GTAO', error) },
     ).finally(() => { st.gtaoGrowing = null })
 }
 
@@ -330,7 +331,7 @@ export function ensureRunoff(st: MarchState) {
       st.shadeBind0 = makeShadeBind0(st)
       if (st.reflWorldBind0) st.reflWorldBind0 = makeReflWorldBind0(st)
     },
-    (err: unknown) => { st.runoffFailed = true; console.warn('road-runoff lazy init failed:', err) },
+    (err: unknown) => { st.runoffFailed = true; console.warn('road-runoff lazy init failed:', err); void noteLazyFailure('road runoff', err) },
   ).finally(() => { st.runoffLoading = null })
 }
 

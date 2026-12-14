@@ -36,7 +36,7 @@ test('buildPlan builds once and deploys chosen targets with commit SHA message',
     'build core wasm', 'build SF realm', 'build personal site & blog', 'assemble deploy folders',
     'verify shipped world recordings', 'deploy voxels.world', 'deploy zahynailo.dev',
   ])
-  assert.deepEqual(full[3].args, ['services/deploy/assemble.mjs'])
+  assert.deepEqual(full[3].args, ['services/deploy/assemble.mjs', '--carry-from', 'https://voxels.world'])
   assert.deepEqual(full[5].args, ['cf', 'deploy', '--mode', 'world', '--message', 'abcdef1234'])
   assert.deepEqual(full[6].args, ['cf', 'deploy', '--message', 'abcdef1234'])
 
@@ -45,7 +45,7 @@ test('buildPlan builds once and deploys chosen targets with commit SHA message',
     'build core wasm', 'build SF realm', 'build personal site & blog', 'assemble deploy folders',
     'deploy dev.voxels.world',
   ])
-  assert.deepEqual(devPlan[3].args, ['services/deploy/assemble.mjs', '--dev'])
+  assert.deepEqual(devPlan[3].args, ['services/deploy/assemble.mjs', '--dev', '--carry-from', 'https://dev.voxels.world'])
   assert.deepEqual(devPlan[4].args, ['cf', 'deploy', '--mode', 'world-dev', '--message', 'feedface'])
 
   const fast = buildPlan(parseShipArgs(['--world-only', '--skip-build']), 'deadbeef')
