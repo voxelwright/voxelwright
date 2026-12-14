@@ -137,6 +137,7 @@ export async function simulateStream({ line = null, track = null, speed = 40, fp
     let boxMoves = 0
     // The page's own late audit (world.ts `auditFrustumLateness`), armed with no grace once the start is whole.
     const late = []
+    let armed = 0
     if (audit) { const [x, z, , , y] = at(s0); world.resetLateAudit(0); world.auditFrustumLateness([x, y, z]) }
     const lateBefore = world.stats.lateSectorInFrustum
     for (let f = 0; f < frames; f++) {
@@ -148,6 +149,7 @@ export async function simulateStream({ line = null, track = null, speed = 40, fp
       look(x, y, z, hx, hz)
       world.update([x, y, z])
       boxMoves += world.moved.length
+      if (audit && world.l0AuditSettled && clock >= world.teleportGraceUntil) armed++
       if (audit && world.auditFrustumLateness([x, y, z]) > 0) late.push({ t: Math.round(clock - t0), atM: Math.round((s0 / CELLS_PER_M) + speed * ((clock - t0) / 1000)) })
       perFrame.asks.push(askedThisFrame); perFrame.takes.push(takes); perFrame.uploadKB.push(((poolWords - before) * 4) / 1024)
       perFrame.wanted.push(world.stats.wanted); perFrame.flying.push(world.stats.flying)
@@ -158,7 +160,7 @@ export async function simulateStream({ line = null, track = null, speed = 40, fp
     const r1 = (v) => (v === null ? null : Math.round(v * 10) / 10)
     const answered = answeredWords - settledAnswered, uploaded = poolWords - settledWords
     return {
-      lateSectors: world.stats.lateSectorInFrustum - lateBefore, late, grid0: [...world.levels[0].grid],
+      lateSectors: world.stats.lateSectorInFrustum - lateBefore, late, auditArmed: audit ? Math.round((armed / Math.max(1, frames)) * 100) / 100 : 0, grid0: [...world.levels[0].grid],
       stagedHits: world.stagedHits, speed, fps, seconds, workers, makeMs, lead, askOnAnswer,
       asks: asked - settledAsked, asksPerS: r1((asked - settledAsked) / seconds), boxMoves,
       /** The makers' ms asked for a second of the run, as makers kept busy; over `workers` the stream cannot keep up. */
