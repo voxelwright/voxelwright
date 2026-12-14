@@ -6,7 +6,7 @@ available, the kit draws each control as cubes behind its content. This README i
 working in this folder. The concepts, the parts list and the API are in the guide:
 [The kit](../../guide/kit.md). The renderer and the Vox fonts: [Blocks and the Vox fonts](../../guide/blocks-and-fonts.md).
 
-The code is Apache-2.0 (`LICENSE`). The fonts are under the SIL Open Font License and the keyboard
+The code is MPL-2.0 (`LICENSE`). The fonts are under the SIL Open Font License and the keyboard
 recordings under MIT; `NOTICE` lists all three.
 
 ## Where things are

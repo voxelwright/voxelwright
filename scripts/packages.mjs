@@ -168,7 +168,7 @@ function master(platform, version, epoch) {
   }
   writeFileSync(join(stage, 'THIRD-PARTY.md'), [
     '# What else is in village-master', '',
-    `village-master is Voxelwright's (Apache-2.0, LICENSE). Built with Rust for ${rust}; these ${rows.length} crates are linked into it.`,
+    `village-master is Voxelwright's (MPL-2.0, LICENSE). Built with Rust for ${rust}; these ${rows.length} crates are linked into it.`,
     'Each crate\'s own licence files, as it ships them, are in licenses/.', '',
     `Rust's standard library is linked in too (MIT OR Apache-2.0, https://github.com/rust-lang/rust).${rust.includes('musl') ? ' So is musl libc, which Rust\'s musl target links in statically (MIT, https://musl.libc.org).' : ''}`, '',
     '| Crate | Version | Licence | Texts |', '| --- | --- | --- | --- |', ...rows, '',
@@ -228,7 +228,7 @@ async function server(platform, version, epoch, files) {
   for (const n of native) writeFileSync(join(stage, 'licenses', `${n.name.split(' ')[0].toLowerCase()}.txt`), await fetched(n.text, n.sha256))
   writeFileSync(join(stage, 'THIRD-PARTY.md'), [
     '# What else is in this server', '',
-    'engine/ is Voxelwright\'s (Apache-2.0, LICENSE): the same files as engine/ in its repository at this commit, and only those the server runs.', '',
+    'engine/ is Voxelwright\'s (MPL-2.0, LICENSE): the same files as engine/ in its repository at this commit, and only those the server runs.', '',
     `node/bin/node is Node.js ${NODE.version} as nodejs.org builds it for ${platform}: MIT, with what it bundles listed in node/LICENSE.`, '',
     'npm packages in engine/node_modules. Each keeps its licence file in its own folder, but for the prebuilt library\'s package, whose MPL-2.0 text is node-datachannel/LICENSE:', '',
     '| Package | Version | Licence |', '| --- | --- | --- |', ...packages.map((p) => `| ${p.name} | ${p.version} | ${p.license} |`), '',

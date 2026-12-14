@@ -37,3 +37,7 @@ Every pull request verifies both decoupling boundaries automatically:
 - **One-way architectural import lint** (`npm run lint:arch`, with negative tests in `scripts/arch-lint.test.mjs`): parses every JS/TS file in `engine/`, `kits/`, and `games/` with the TypeScript compiler AST and fails immediately on any reverse-layer import.
 - **Canary 1 — Standalone game** (`games/sandbox/`, run via `npm run test:canaries`): a small destructible 10 cm voxel courtyard with 1 drivable car built on `engine/runtime/` and `kits/vehicles/` with optional [rain on clay paving](/shader-language#rain-on-two-surfaces) from `kits/weather/` and bundled via `engine/build/` with zero imports from `games/voxels-world/` or `kits/open-world/`.
 - **Canary 2 — Synthetic 2nd Place** (`games/voxels-world/second-place.test.mjs`, run via `npm run test:canaries` and `npm --prefix engine run sf -- --only second-place`): boots `synthetic-left` and `sf` through the same `games/voxels-world/src/` runtime and asserts left-hand lane offset, `km/h` HUD formatting, custom timezone/weather resolution, and zero SF leakage.
+
+## Licensing
+
+Layer 1 (`engine/`), Layer 2 (`kits/`), and `services/` code are licensed under **MPL-2.0** (`LICENSE`). Layer 3 `games/voxels-world/` — original game code, worlds, authored vehicles, characters, audio, and branding — is **all rights reserved** (`games/voxels-world/NOTICE`). Third-party assets and baked geodata layers retain their source licences in `CREDITS.md`, `DATA-LICENSES.md`, and `NOTICE`.

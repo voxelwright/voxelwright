@@ -231,7 +231,7 @@ PORT=5989 node tools/parts.mjs thing     # the harness and the part's own check
 
 ## The package and the site
 
-`engine/kit/package.json` names the package `voxelmorphism` (Apache-2.0) and exports:
+`engine/kit/package.json` names the package `voxelmorphism` (MPL-2.0) and exports:
 
 | Export | What it is |
 | --- | --- |
