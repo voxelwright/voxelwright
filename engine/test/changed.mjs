@@ -110,6 +110,7 @@ export const RULES = [
   [/^engine\/page\/(driving-optics|driving-vfx|racing\/racing-line)\.ts$/, 'high-speed driving & street-racing shaders (#1567)', ['types', 'wgsl-dawn-check', 'driving-v4-shaders', 'racing-core']],
   [/^engine\/page\/(atmosphere-optics|sdf-sculpt|smoke-grid|water|gpu-particles)\.ts$/, 'GPU compute fluids, visual debris shards, coastal atmosphere & 120 fps GPU SDF sculpting (#1568)', ['types', 'wgsl-dawn-check', 'fluids-debris-sculpt-v4', 'smoke-grid']],
   [/^engine\/page\/(street-furniture(-mesh|-view)?|street-names|street-sparks|wire-ties)\.ts$/, 'street lamps, stop signs, poles, the names on the corners and the sparks of a fallen one (#1450; driven into in the realm: sf-knock)', ['types', 'street-furniture', 'catenary-wires', 'wgsl-dawn-check', 'sf-knock']],
+  [/^engine\/page\/(wheels|people)\.ts$/, 'wheels and voxel figures, with the motion vectors of their spin and limbs (#1682)', ['types', 'wgsl-dawn-check', 'temporal-velocity', 'people', 'people-night', 'wheel-lod', 'wheel-materials', 'wheel', 'brake-heat', 'mesh-car-wheels', 'ragdoll-live', 'upright', 'driving-v4-shaders']],
   [/^engine\/page\/offline(-ui)?\.ts$/, 'keeping a Place, a race corridor and release updates on the device (#1623)', ['types', 'stream-r5', 'stream-r3', 'settings-craft']],
   [/^engine\/page\//, 'the page, which every check that opens it runs', EVERY],
   [/^engine\/(package(-lock)?|tsconfig)\.json$/, "the engine's packages and settings", EVERY],
