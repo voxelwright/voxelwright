@@ -86,8 +86,10 @@ try {
         const s = Number.isFinite(e.scale) && e.scale > 0 ? e.scale : 1
         // Pin the settled scale across the 300-frame timing window so dynamic resolution cannot drift mid-run (#1657).
         e.scale = s
-        const canvas = document.querySelector('body > canvas') ?? document.querySelector('canvas')
-        const renderSize = canvas ? [Math.round(canvas.width * s), Math.round(canvas.height * s)] : [0, 0]
+        const taaRenderSize = e.taa?.stats?.()?.renderSize
+        const renderSize = Array.isArray(taaRenderSize) && taaRenderSize.length >= 2
+          ? [taaRenderSize[0], taaRenderSize[1]]
+          : [0, 0]
         let n = 0, total = 0, timingMode = 'none'
         for (let i = 0; i < 330; i++) {
           await new Promise((r) => requestAnimationFrame(r))
@@ -220,7 +222,13 @@ try {
   check(excess <= 0.5, `as shipped the band's checker is ${cShips.toFixed(2)}: ${(excess * 100).toFixed(0)}% of what the still threshold adds over the hard line (at most 50%)`)
   check(minShipsTurn >= 0.1 && minShipsTurn >= maxHeldTurn + 0.08, `with TAA history reset each frame, shipped turns ${turns.map((t) => `${(t * 100).toFixed(0)}%`).join(', ')} of band pixels vs stationary-threshold jitter baseline ${heldTurns.map((t) => `${(t * 100).toFixed(0)}%`).join(', ')} (min >= 10% and >= still + 8 pts)`)
   check(moved <= 0.02, `settled, the band's pixels move ${(moved * 100).toFixed(2)}% of full scale frame to frame (at most 2%); ${(rest * 100).toFixed(1)}% of them by more than 5% (the hard line's ${(restHard * 100).toFixed(1)}%)`)
-  check(sameRenderSize && ships.gpuInfo.samples >= 60 && hard.gpuInfo.samples >= 60 && ships.gpuInfo.mode !== 'none' && hard.gpuInfo.mode !== 'none' && ships.gpu > 0 && hard.gpu > 0, `valid positive GPU timings at matched render size (ships=${ships.gpuInfo.renderSize.join('x')} ${ships.gpuInfo.mode} n=${ships.gpuInfo.samples}, hard=${hard.gpuInfo.renderSize.join('x')} ${hard.gpuInfo.mode} n=${hard.gpuInfo.samples})`)
+  check(
+    sameRenderSize
+      && ships.gpuInfo.samples >= 60 && held.gpuInfo.samples >= 60 && hard.gpuInfo.samples >= 60
+      && ships.gpuInfo.mode !== 'none' && held.gpuInfo.mode !== 'none' && hard.gpuInfo.mode !== 'none'
+      && ships.gpu > 0 && held.gpu > 0 && hard.gpu > 0,
+    `valid positive GPU timings at matched TAA renderSize (ships=${ships.gpuInfo.renderSize.join('x')} ${ships.gpuInfo.mode} n=${ships.gpuInfo.samples}, still=${held.gpuInfo.renderSize.join('x')} ${held.gpuInfo.mode} n=${held.gpuInfo.samples}, hard=${hard.gpuInfo.renderSize.join('x')} ${hard.gpuInfo.mode} n=${hard.gpuInfo.samples})`,
+  )
   check(ships.gpu <= FRAME_MS, `from 110 m up the frame takes ${ships.gpu.toFixed(2)} ms of GPU (at most ${FRAME_MS.toFixed(1)} ms, one 60 Hz frame)`)
   check(ships.gpu - hard.gpu <= 0.75, `the band costs ${(ships.gpu - hard.gpu).toFixed(2)} ms over a hard line (${hard.gpu.toFixed(2)} ms; at most 0.75 ms)`)
 } catch (e) {
