@@ -1,8 +1,8 @@
 // The workbench daemon's life (#584), with no GPU: a home of its own (HOME is a fresh folder) whose GPU turns this
-// check holds, so a daemon started here waits for a turn and never reaches a browser. Three faults lanes hit:
+// check holds, so a daemon started here waits for a turn and never reaches a browser. Three checks:
 //   - orphan: `run` gave up on a daemon after 90 s and left it waiting for a turn, which it then held idle;
 //   - second daemon: a `run` started while a daemon still waited for its turn started another;
-//   - stale code: a bake went to a daemon that loaded older page modules or core Wasm than the checkout has.
+//   - retired bake requests fail locally, even with a running daemon.
 // WORKBENCH_UNDER_TEST runs it against another copy of sf/workbench.mjs (to see it fail on the old one).
 //
 //   node test/workbench-daemon.mjs
@@ -92,13 +92,13 @@ try {
     first.child.kill('SIGKILL')
   }
 
-  // ── Stale code: a bake never goes to a daemon older than the page modules and Wasm it bakes with ──
+  // A retired command must neither send a request nor restart a daemon (#1665).
   {
     let asked = 0
     const server = createServer((req, res) => { asked++; req.resume(); req.on('end', () => { res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify({ ok: true, result: { ok: true, fake: true } })) }) })
     await new Promise((r) => server.listen(0, '127.0.0.1', r))
     const serverUrl = `http://127.0.0.1:${server.address().port}`
-    const bake = async (name, startedMs, extra = []) => {
+    const bake = async (name, startedMs, args) => {
       const dir = join(home, name)
       mkdirSync(dir, { recursive: true })
       const fake = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { detached: true, stdio: 'ignore' })
@@ -107,18 +107,19 @@ try {
       // Its own modules (sf/*.mjs) are older than it; only when it began loading differs.
       writeFileSync(state, JSON.stringify({ version: 2, pid: fake.pid, serverPid: fake.pid, serverUrl, worktreeRoot: resolve(ENGINE, '..'), daemonSourceMtime: Date.now() + 1e9, startedMs }))
       const before = asked
-      const r = run(['bake', join(dir, 'no-such.glb'), '--id', 'zz', '--state', state, ...extra])
+      const r = run([...args, '--state', state])
       const code = await within(r.ended, 60_000)
       const used = asked - before, kept = alive(fake.pid)
       try { process.kill(fake.pid, 'SIGKILL') } catch { /* stopped */ }
-      return { used, kept, code }
+      check(code === 1 && /retired.*Car Factory/.test(r.out()) && !used && kept,
+        `${name} rejects baking locally (exit ${code}, requests ${used}, daemon alive ${kept})`)
     }
-    const stale = await bake('stale', 1)
-    check(stale.used === 0 && !stale.kept, `a daemon that loaded before the page modules and Wasm changed is stopped, not baked on (asked ${stale.used}, ${stale.kept ? 'left running' : 'stopped'})`)
-    const fresh = await bake('fresh', Date.now() + 1e9)
-    check(fresh.used === 1 && fresh.kept, `a daemon newer than all of them is still baked on (asked ${fresh.used})`)
-    const offline = await bake('offline', Date.now() + 1e9, ['--offline'])
-    check(offline.used === 0 && offline.kept, `--offline bakes in its own process whatever daemon runs (asked ${offline.used})`)
+    await bake('stale', 1, ['bake', 'old.glb'])
+    await bake('fresh', Date.now() + 1e9, ['bake', 'old.glb'])
+    await bake('offline', 1, ['bake', 'old.glb', '--offline'])
+    await bake('mask', 1, ['mask', 'masks', 'front', 'rect', '--class', '1', '--swap', '--glb', 'old.glb', '--id', 'zz'])
+    await bake('suite', 1, ['run', 'steiner-all', '--bake-hero'])
+    await bake('oracle', 1, ['diff-oracle', '--bake'])
     server.close()
   }
 } finally {

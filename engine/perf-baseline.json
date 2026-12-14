@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "updatedAt": "2026-12-13T19:29:24.541Z",
+  "updatedAt": "2026-12-14T03:13:35.006Z",
   "thresholds": {
     "totalGpuRegressionPct": 15,
     "passRegressionPct": 25,
@@ -102,6 +102,99 @@
       }
     },
     "macbook": null,
-    "steamdeck": null
+    "steamdeck": {
+      "updatedAt": "2026-12-14T03:13:35.006Z",
+      "commit": "e78e8fbd2",
+      "gpu": "amd",
+      "cameras": {
+        "street": {
+          "supported": true,
+          "mode": "full",
+          "totalGpuMs": 9.81,
+          "marchMs": 7.45,
+          "passes": {
+            "marchVis": 2.66,
+            "marchShade": 3.75,
+            "gtao": 1.04,
+            "froxelFog": 0,
+            "volClouds": 0,
+            "water": 0,
+            "heroMesh": 0,
+            "glow": 0.42,
+            "taa": 1.53,
+            "groundTrails": 0,
+            "windField": 0,
+            "brickSurface": 0,
+            "optics": 0,
+            "overlays": 0.26,
+            "gi": 0,
+            "restir": 0,
+            "dynShadows": 0.01,
+            "clusterLights": 0,
+            "skyLut": 0.01,
+            "sun": 0.14,
+            "other": 0
+          }
+        },
+        "skyline": {
+          "supported": true,
+          "mode": "full",
+          "totalGpuMs": 12.23,
+          "marchMs": 9.68,
+          "passes": {
+            "marchVis": 4.42,
+            "marchShade": 4.09,
+            "gtao": 1.17,
+            "froxelFog": 0,
+            "volClouds": 0,
+            "water": 0,
+            "heroMesh": 0,
+            "glow": 0.43,
+            "taa": 1.61,
+            "groundTrails": 0.01,
+            "windField": 0,
+            "brickSurface": 0,
+            "optics": 0,
+            "overlays": 0.27,
+            "gi": 0,
+            "restir": 0,
+            "dynShadows": 0.01,
+            "clusterLights": 0,
+            "skyLut": 0.01,
+            "sun": 0.22,
+            "other": 0
+          }
+        },
+        "night-rain": {
+          "supported": true,
+          "mode": "full",
+          "totalGpuMs": 10.72,
+          "marchMs": 8.24,
+          "passes": {
+            "marchVis": 2.98,
+            "marchShade": 4.24,
+            "gtao": 1.01,
+            "froxelFog": 0,
+            "volClouds": 0,
+            "water": 0,
+            "heroMesh": 0,
+            "glow": 0.46,
+            "taa": 1.53,
+            "groundTrails": 0,
+            "windField": 0,
+            "brickSurface": 0,
+            "optics": 0,
+            "overlays": 0.26,
+            "gi": 0,
+            "restir": 0,
+            "dynShadows": 0.01,
+            "clusterLights": 0,
+            "skyLut": 0,
+            "sun": 0.22,
+            "other": 0
+          }
+        }
+      }
+    }
   }
 }

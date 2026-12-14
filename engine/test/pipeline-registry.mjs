@@ -14,6 +14,7 @@ import {
   createComputePipelineAsync,
   createRenderPipeline,
   createRenderPipelineAsync,
+  DEFAULT_MAX_CONCURRENT_ASYNC_COMPILES,
   enqueueIdlePrewarm,
   FIRST5M_WARMUP_EFFECTS,
   formatOverrideMask,
@@ -364,4 +365,208 @@ test('startOverlappedPrewarm honors maxConcurrency cap and runHiddenWarmupFrames
     },
   })
   assert.deepEqual(warm.coveredEffects, ['boost', 'explosions'], 'hooks returning false are not reported as covered')
+})
+
+test('createRenderPipelineAsync and createComputePipelineAsync bound in-flight driver compiles and release slots on failure', async () => {
+  let inFlight = 0
+  let peakInFlight = 0
+  const dev = makeMockDevice({
+    async asyncGate(desc) {
+      inFlight++
+      if (inFlight > peakInFlight) peakInFlight = inFlight
+      await new Promise((r) => setTimeout(r, 10))
+      inFlight--
+      if (desc.label === 'boom') throw new Error('simulated shader error')
+    },
+  })
+
+  const settled = await Promise.allSettled([
+    createRenderPipelineAsync(dev, { label: 'r1' }, { warmPhase: 'boot' }),
+    createComputePipelineAsync(dev, { label: 'boom' }, { warmPhase: 'boot' }),
+    createRenderPipelineAsync(dev, { label: 'r2' }, { warmPhase: 'first5m' }),
+    createComputePipelineAsync(dev, { label: 'c1' }, { warmPhase: 'first5m' }),
+    createRenderPipelineAsync(dev, { label: 'r3' }, { warmPhase: 'first5m' }),
+    createComputePipelineAsync(dev, { label: 'c2' }, { warmPhase: 'first5m' }),
+  ])
+
+  assert.equal(peakInFlight, DEFAULT_MAX_CONCURRENT_ASYNC_COMPILES, 'default cap bounds simultaneous driver compiles')
+  assert.equal(settled.filter((r) => r.status === 'fulfilled').length, 5)
+  assert.equal(settled.filter((r) => r.status === 'rejected').length, 1)
+  assert.equal(getPipelineRegistrySnapshot(dev).totalCompiled, 5)
+
+  // Custom per-device cap via initPipelineRegistry.
+  inFlight = 0
+  peakInFlight = 0
+  initPipelineRegistry(dev, { maxConcurrentCompiles: 3 })
+  await Promise.all([
+    createRenderPipelineAsync(dev, { label: 'k1' }, { warmPhase: 'boot' }),
+    createRenderPipelineAsync(dev, { label: 'k2' }, { warmPhase: 'boot' }),
+    createComputePipelineAsync(dev, { label: 'k3' }, { warmPhase: 'boot' }),
+    createComputePipelineAsync(dev, { label: 'k4' }, { warmPhase: 'boot' }),
+  ])
+  assert.equal(peakInFlight, 3, 'initPipelineRegistry maxConcurrentCompiles overrides the per-device concurrency cap')
+})
+
+test('queued compiles dispatched after loader dismissal emit latePipelineCompile with driver-start timing', async () => {
+  const gates = new Map()
+  const started = []
+  const dev = makeMockDevice({
+    asyncGate(desc) {
+      started.push(desc.label)
+      return new Promise((resolve) => { gates.set(desc.label, resolve) })
+    },
+  })
+  initPipelineRegistry(dev, { activeTier: 'high', mode: 'play', maxConcurrentCompiles: 2 })
+  const events = []
+  const unsub = onLatePipelineCompile(dev, (ev) => events.push(ev))
+
+  // Enqueue 3 compiles while the loader is still visible: first 2 start immediately, 3rd queues.
+  const p1 = createRenderPipelineAsync(dev, { label: 'pre-1' }, { warmPhase: 'boot' })
+  const p2 = createComputePipelineAsync(dev, { label: 'pre-2' }, { warmPhase: 'first5m' })
+  const p3 = createRenderPipelineAsync(dev, { label: 'queued-render' }, { warmPhase: 'first5m', shaderId: 'queued-r' })
+  const p4 = createComputePipelineAsync(dev, { label: 'queued-compute' }, { warmPhase: 'first5m', shaderId: 'queued-c' })
+
+  assert.deepEqual(started, ['pre-1', 'pre-2'], 'only first 2 compiles dispatch before backlog drains')
+
+  // Wait briefly so queue wait time is distinguishable from driver compile time, then dismiss loader.
+  await new Promise((r) => setTimeout(r, 35))
+  markLoaderDismissed(dev)
+
+  // Release the 2 pre-dismiss compiles -> queued-render & queued-compute dispatch AFTER dismissal.
+  gates.get('pre-1')()
+  gates.get('pre-2')()
+  await Promise.all([p1, p2])
+  // Wait a microtask turn for drained waiters to enter asyncGate.
+  await new Promise((r) => setTimeout(r, 5))
+  assert.deepEqual(started, ['pre-1', 'pre-2', 'queued-render', 'queued-compute'])
+
+  // Finish queued compiles immediately after dispatch (< 20 ms driver time vs >= 35 ms queue wait).
+  gates.get('queued-render')()
+  gates.get('queued-compute')()
+  await Promise.all([p3, p4])
+  unsub()
+
+  assert.equal(events.length, 2, 'compiles dispatched to the driver after loader dismissal must emit latePipelineCompile')
+  assert.deepEqual(events.map((e) => e.label), ['queued-render', 'queued-compute'])
+  for (const ev of events) {
+    assert.ok(ev.compileMs < 30, `expected driver-start compileMs (< 30 ms), got ${ev.compileMs} ms`)
+  }
+  assert.equal(getPipelineRegistrySnapshot(dev).latePipelineCompiles, 2)
+})
+
+test('live maxConcurrentCompiles reduction (2 -> 1) and increase (1 -> 2) strictly bound active compiles', async () => {
+  const gates = new Map()
+  let active = 0
+  const started = []
+  const dev = makeMockDevice({
+    async asyncGate(desc) {
+      active++
+      started.push(desc.label)
+      await new Promise((resolve) => { gates.set(desc.label, resolve) })
+      active--
+    },
+  })
+  initPipelineRegistry(dev, { maxConcurrentCompiles: 2 })
+
+  const p1 = createRenderPipelineAsync(dev, { label: 'a' }, { warmPhase: 'boot' })
+  const p2 = createRenderPipelineAsync(dev, { label: 'b' }, { warmPhase: 'boot' })
+  const p3 = createComputePipelineAsync(dev, { label: 'c' }, { warmPhase: 'first5m' })
+  const p4 = createRenderPipelineAsync(dev, { label: 'd' }, { warmPhase: 'first5m' })
+
+  assert.equal(active, 2)
+  assert.deepEqual(started, ['a', 'b'])
+
+  // Lower live cap from 2 -> 1 while 2 are in flight.
+  initPipelineRegistry(dev, { maxConcurrentCompiles: 1 })
+
+  // Releasing 1 of 2 leaves active=1 === cap(1), so 'c' MUST NOT dispatch yet.
+  gates.get('a')()
+  await p1
+  await new Promise((r) => setTimeout(r, 5))
+  assert.equal(active, 1)
+  assert.deepEqual(started, ['a', 'b'], 'must not dispatch waiter when inFlight still equals reduced cap')
+
+  // Releasing 'b' drops active to 0 -> 'c' dispatches alone, 'd' stays queued.
+  gates.get('b')()
+  await p2
+  await new Promise((r) => setTimeout(r, 5))
+  assert.equal(active, 1)
+  assert.deepEqual(started, ['a', 'b', 'c'], 'only one waiter dispatches under cap=1')
+
+  // Raising live cap from 1 -> 2 immediately drains 'd' alongside active 'c'.
+  initPipelineRegistry(dev, { maxConcurrentCompiles: 2 })
+  assert.equal(active, 2)
+  assert.deepEqual(started, ['a', 'b', 'c', 'd'], 'raising live cap immediately dispatches queued waiter')
+
+  gates.get('c')()
+  gates.get('d')()
+  await Promise.all([p3, p4])
+  assert.equal(active, 0)
+})
+
+test('synchronous driver throw releases compile slots for both immediate and queued compiles', async () => {
+  const gates = new Map()
+  let active = 0
+  let peak = 0
+  const base = makeMockDevice()
+  const dev = {
+    ...base,
+    createRenderPipelineAsync(desc) {
+      if (desc.label.startsWith('sync-throw')) {
+        throw new Error(`sync boom: ${desc.label}`)
+      }
+      active++
+      if (active > peak) peak = active
+      return new Promise((resolve) => {
+        gates.set(desc.label, () => {
+          active--
+          resolve({ label: desc.label, sync: false, kind: 'render' })
+        })
+      })
+    },
+    createComputePipelineAsync(desc) {
+      if (desc.label.startsWith('sync-throw')) {
+        throw new Error(`sync boom: ${desc.label}`)
+      }
+      active++
+      if (active > peak) peak = active
+      return new Promise((resolve) => {
+        gates.set(desc.label, () => {
+          active--
+          resolve({ label: desc.label, sync: false, kind: 'compute' })
+        })
+      })
+    },
+  }
+  initPipelineRegistry(dev, { maxConcurrentCompiles: 1 })
+
+  // 1. Immediate sync throw must reject and free slot immediately.
+  await assert.rejects(
+    createRenderPipelineAsync(dev, { label: 'sync-throw-immediate' }, { warmPhase: 'boot' }),
+    /sync boom: sync-throw-immediate/,
+  )
+
+  // 2. Active compile followed by two queued sync-throws and a valid queued compile.
+  const pHold = createRenderPipelineAsync(dev, { label: 'hold' }, { warmPhase: 'boot' })
+  const pThrow1 = createComputePipelineAsync(dev, { label: 'sync-throw-q1' }, { warmPhase: 'first5m' })
+  const pThrow2 = createRenderPipelineAsync(dev, { label: 'sync-throw-q2' }, { warmPhase: 'first5m' })
+  const pAfter = createComputePipelineAsync(dev, { label: 'after' }, { warmPhase: 'first5m' })
+
+  assert.equal(active, 1)
+  gates.get('hold')()
+  await pHold
+
+  const [r1, r2] = await Promise.allSettled([pThrow1, pThrow2])
+  assert.equal(r1.status, 'rejected')
+  assert.equal(r2.status, 'rejected')
+
+  // Wait a tick and verify 'after' acquired the freed slot and finishes cleanly.
+  await new Promise((r) => setTimeout(r, 5))
+  assert.ok(gates.has('after'), 'queued compile after synchronous throws must acquire the released slot')
+  gates.get('after')()
+  const afterPipeline = await pAfter
+  assert.equal(afterPipeline.label, 'after')
+  assert.equal(active, 0)
+  assert.equal(peak, 1, 'cap=1 never exceeded across synchronous throws')
+  assert.equal(getPipelineRegistrySnapshot(dev).totalCompiled, 2)
 })

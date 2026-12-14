@@ -259,7 +259,12 @@ const routerLoads = new Map<string, Promise<JunctionRouter>>()
 
 /** What junction-maker.ts asks for and answers: the graph's file, the router's options, and the graph read with the
  * router's tables built (`JunctionRouter.tables`), or why not. */
-export interface JunctionMakerAsk { readonly url: string; readonly waitMs: number; readonly opts: RouterOptions }
+export interface JunctionMakerAsk {
+  readonly url: string
+  readonly waitMs: number
+  readonly opts: RouterOptions
+  readonly installedFiles?: Record<string, string> | null
+}
 export type JunctionMakerAnswer = { readonly graph: JunctionGraph; readonly tables: RouterTables } | { readonly error: string }
 
 /** Every buffer under a graph and its tables, once each, for `postMessage`'s transfer list. */
@@ -297,7 +302,8 @@ export function loadJunctionRouter(url: string | URL, opts: RouterOptions = {}, 
         else resolve(new JunctionRouter(a.graph, { ...opts, tables: a.tables }))
       }
       made.onerror = (e) => { e.preventDefault?.(); made.terminate(); here(`the worker failed: ${e.message}`).then(resolve, reject) }
-      made.postMessage({ url: new URL(String(url), typeof location !== 'undefined' ? location.href : undefined).href, waitMs, opts } satisfies JunctionMakerAsk)
+      const installedFiles = (globalThis as { __vwInstalledCityFiles?: Record<string, string> | null }).__vwInstalledCityFiles ?? null
+      made.postMessage({ url: new URL(String(url), typeof location !== 'undefined' ? location.href : undefined).href, waitMs, opts, installedFiles } satisfies JunctionMakerAsk)
     })
     routerLoads.set(key, load)
     load.catch(() => { if (routerLoads.get(key) === load) routerLoads.delete(key) })
@@ -490,7 +496,6 @@ export class JunctionRouter {
   private readonly pf = new Float64Array(11)
   private readonly pInv = new Float64Array(8)
   private readonly pClass = new Float64Array(8)
-  private pIndex = 1
   private pMode = 0
   private hFrom: Float32Array
   private hTo: Float32Array
@@ -824,7 +829,6 @@ export class JunctionRouter {
   private useProfile(i: number): void {
     const p = ROUTE_PROFILES[MACRO_ARCHETYPES[i]], pf = this.pf
     const speed = Math.min(p.speed, MAX_SPEED_FACTOR)
-    this.pIndex = i
     pf[0] = Math.max(1, p.alley)
     pf[1] = Math.max(1, p.shortcut)
     this.pMode = pf[1] === Infinity ? 0 : 1

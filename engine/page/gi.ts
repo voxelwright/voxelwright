@@ -997,11 +997,6 @@ export async function createVoxelGI(
     [0, 0, 0],
     [0, 0, 0],
   ]
-  let prevOrigins: [[number, number, number], [number, number, number], [number, number, number]] = [
-    [0, 0, 0],
-    [0, 0, 0],
-    [0, 0, 0],
-  ]
 
   let histReadIdx: 0 | 1 = 0
   let historyValid = false
@@ -1415,7 +1410,6 @@ export async function createVoxelGI(
         }
       }
 
-      prevOrigins = curOrigins
       curOrigins = nextOrigins
       casCurIdx = writeSet
       casValid = true
@@ -1665,7 +1659,6 @@ export async function createVoxelGI(
       casValid = false
       prevRenderW = 0
       prevRenderH = 0
-      prevOrigins = [[0, 0, 0], [0, 0, 0], [0, 0, 0]]
     },
 
     stats() {

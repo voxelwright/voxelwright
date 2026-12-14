@@ -142,7 +142,12 @@ export interface EnginePlugin<TServices extends Record<string, unknown> = Record
    * Note: `render` is a reused zero-allocation view valid for the duration of the call.
    */
   readonly render?: (ctx: EngineContext<TServices>, render: RenderStepInfo) => void
-  /** Called once during `engine.teardown()` (or boot rollback) in reverse boot order. */
+  /**
+   * Called once during `engine.teardown()` (or boot rollback) in reverse boot order.
+   * Re-entrant `ctx.engine.teardown()` calls made while this hook is active (synchronously or after
+   * yielding microtasks/timers) resolve immediately without self-awaiting outer shutdown completion,
+   * while independent external `engine.teardown()` callers continue waiting for full completion.
+   */
   readonly teardown?: (ctx: EngineContext<TServices>) => void | Promise<void>
 }
 
@@ -530,24 +535,61 @@ export function createEngine<TServices extends Record<string, unknown> = Record<
     if (ownsHsm) hsm.destroy()
   }
 
+  const createHookTeardownContext = (isHookActive: () => boolean): EngineContext<TServices> => {
+    const scopedEngine: Engine<TServices> = {
+      get state() { return state },
+      get place() { return place },
+      get hsm() { return hsm },
+      get clock() { return clock },
+      get weather() { return weather },
+      get services() { return services },
+      get plugins() { return registered.map((r) => r.plugin.id) },
+      get frameIndex() { return frameIndex },
+      get loopActive() { return loopActive },
+      use,
+      hasPlugin: engine.hasPlugin,
+      boot,
+      tick,
+      start,
+      stop,
+      teardown: () => (isHookActive() ? Promise.resolve() : teardown()),
+      snapshot,
+    }
+    return {
+      engine: scopedEngine,
+      place,
+      hsm,
+      clock,
+      weather,
+      services,
+      signal: lifecycleAbort.signal,
+      fixedDt,
+      maxFixedSubsteps,
+    }
+  }
+
   const runReverseTeardown = async (): Promise<unknown[]> => {
     const errors: unknown[] = []
     const toTearDown = bootedPlugins.splice(0, bootedPlugins.length)
     for (let i = toTearDown.length - 1; i >= 0; i--) {
       const plugin = toTearDown[i]
+      let hookActive = true
+      const teardownCtx = createHookTeardownContext(() => hookActive)
       try {
         const teardownFn = plugin.teardown
         if (!teardownFn) continue
         teardownHookDepth++
         let maybePromise: void | Promise<void>
         try {
-          maybePromise = teardownFn.call(plugin, ctx)
+          maybePromise = teardownFn.call(plugin, teardownCtx)
         } finally {
           teardownHookDepth--
         }
         await maybePromise
       } catch (err) {
         errors.push(err)
+      } finally {
+        hookActive = false
       }
     }
     return errors
@@ -695,9 +737,23 @@ export function createEngine<TServices extends Record<string, unknown> = Record<
                 hookPromise.then(
                   () => {
                     Promise.resolve()
-                      .then(() => {
+                      .then(async () => {
                         const teardownFn = plugin.teardown
-                        return teardownFn ? teardownFn.call(plugin, ctx) : undefined
+                        if (!teardownFn) return
+                        let hookActive = true
+                        const lateCtx = createHookTeardownContext(() => hookActive)
+                        teardownHookDepth++
+                        let maybeLate: void | Promise<void>
+                        try {
+                          maybeLate = teardownFn.call(plugin, lateCtx)
+                        } finally {
+                          teardownHookDepth--
+                        }
+                        try {
+                          await maybeLate
+                        } finally {
+                          hookActive = false
+                        }
                       })
                       .catch((err) => {
                         console.warn(`create-engine: late teardown for cancelled plugin "${plugin.id}" failed`, err)

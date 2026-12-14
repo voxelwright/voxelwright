@@ -273,7 +273,7 @@ if (esbuild) {
   // `landing` adds the landing's bundle (#708, page/landing.ts, sf/landing.mjs) beside the realm's.
   let coreAsset = ''
   const failClean = (why) => { restoreCore(); fail(why) }
-  ;({ mainScriptHref, coreAsset, bundleCount, moduleCount, landingScript } = await bundlePage({ root, out, esbuild, fail: failClean, landing: true }))
+  ;({ mainScriptHref, coreAsset, bundleCount, moduleCount, landingScript } = await bundlePage({ root, out, esbuild, fail: failClean, landing: true, extra: { offline: 'page/offline.ts' } }))
   if (browserCore) {
     const wantHash = createHash('sha256').update(coreWasmBytes).digest('hex').slice(0, 8)
     if (coreAsset !== `core-${wantHash}.wasm`) failClean(`expected bundled core-${wantHash}.wasm, got ${coreAsset} (page/core.wasm changed mid-build)`)
@@ -794,8 +794,32 @@ if (landingScript) {
   console.log(`  the landing (landing/): ${made.files} files, ${made.mb} MB; ${made.code} code files, ${made.tiles} tiles (${made.tileMb} MB before gzip), ${made.names} squares of names`)
 } else console.log('  no landing: it needs the bundled page (esbuild)')
 
+// A release's raw graph/ is build input, omitted by deploy. Players use the folded junction
+// graph, GPS map and survey packs. Bind these and loose fleet/resident assets to this build's
+// pointer without changing the immutable city manifest. Paths are relative to the deployed root.
+function writeOfflinePointer({ manifest, ...pin }) {
+  const objects = []
+  for (const folder of ['bay', 'characters', 'page/valet', 'sf/races', 'sf/kept', 'sf/husk', 'sf/wheels']) {
+    const dir = join(out, folder)
+    if (!existsSync(dir)) continue
+    for (const file of files(dir).sort()) {
+      if (!/\.(bin|json|chr|hms|png)$/.test(file)) continue
+      const path = relative(out, file).split(sep).join('/').replace(/^sf\//, '')
+      const data = readFileSync(file)
+      const wire = folder === 'bay' && existsSync(file + '.br') ? statSync(file + '.br').size : data.length
+      objects.push({ path, bytes: data.length, sha256: createHash('sha256').update(data).digest('hex'), wire })
+    }
+  }
+  const at = join(out, 'sf', manifest)
+  const manifestBytes = statSync(at).size
+  const wire = existsSync(at + '.br') ? statSync(at + '.br').size : manifestBytes
+  const offline = { objects, manifestBytes, wire }
+  put('sf/current.json', JSON.stringify({ ...pin, manifest, offline }) + '\n')
+}
+
 // ── --fast: no Brotli, and what was linked counted apart ──
 if (fast) {
+  writeOfflinePointer(pointer)
   let own = 0, ownBytes = 0, linked = 0
   const walk = (dir) => {
     for (const e of readdirSync(dir, { withFileTypes: true })) {
@@ -821,7 +845,7 @@ mkdirSync(CACHE, { recursive: true })
 // a deploy keeps no other .br (deploy/assemble.mjs drops them), so compressing the rest is wasted work.
 const brOnly = arg('br-only', null)?.split(',').filter(Boolean)
 const wantsBr = (f) => !brOnly || brOnly.some((prefix) => relative(out, f).split(sep).join('/').replace(/^sf\//, '').startsWith(prefix))
-const allFiles = files(out).filter((f) => !f.endsWith('.br') && wantsBr(f) && !relative(out, f).startsWith(`landing${sep}`))
+const allFiles = files(out).filter((f) => f !== join(out, 'sf/current.json') && !f.endsWith('.br') && wantsBr(f) && !relative(out, f).startsWith(`landing${sep}`))
 const uncached = []
 const entries = []
 for (const file of allFiles) {
@@ -903,6 +927,7 @@ for (const { file, size, cached, media } of entries) {
   raw += size; br += sent
   if (!relative(out, file).startsWith(join('sf', 'releases'))) { code += size; codeBr += sent }
 }
+writeOfflinePointer(pointer)
 // What each release object costs on the wire, by its sha256 (#1623): the page's offline download shows the exact size
 // for a device's tier (page/offline.ts). Written after the Brotli copies, beside the manifest, which it leaves alone.
 {

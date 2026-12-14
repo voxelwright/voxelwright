@@ -303,7 +303,6 @@ export interface AssetWorkbench {
   load(spec: AssetLoadSpec): Promise<Record<string, unknown>>
   preloadShowroom(urls: string[], unavailable: (url: string, error: unknown) => void): Promise<(url: string) => void>
   hotSwap(spec: AssetLoadSpec): Promise<Record<string, unknown>>
-  bakeAndSwap(opts: Record<string, unknown>): Promise<Record<string, unknown>>
   patchMaskAndSwap(opts: Record<string, unknown>): Promise<Record<string, unknown>>
   unload(): Promise<void>
   setVariant(v: number | string): Promise<Record<string, unknown>>
@@ -1676,32 +1675,6 @@ export function createAssetWorkbench(host: AssetWorkbenchHost): AssetWorkbench {
       syncLightingRig()
       await nextFrames(2)
       return workbench.status()
-    },
-    async bakeAndSwap(opts) {
-      const res = await fetch('/workbench/bake', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(opts),
-      })
-      const payload = (await res.json()) as {
-        ok?: boolean
-        error?: string
-        id?: string
-        assetUrl?: string
-        provenanceUrl?: string
-        cacheHit?: boolean
-        stage1Ms?: number
-        stage2Ms?: number
-        totalMs?: number
-        stats?: Record<string, unknown>
-      }
-      if (!res.ok || !payload.ok || !payload.assetUrl) {
-        throw new Error(payload.error || `workbench bake failed (${res.status})`)
-      }
-      const status = active
-        ? await workbench.hotSwap({ type: (opts.type as string) || active.type, id: payload.id, url: `${payload.assetUrl}?t=${Date.now()}`, provenanceUrl: payload.provenanceUrl })
-        : await workbench.load({ type: (opts.type as string) || undefined, id: payload.id, url: `${payload.assetUrl}?t=${Date.now()}`, provenanceUrl: payload.provenanceUrl })
-      return { ...status, bake: payload }
     },
     async patchMaskAndSwap(opts) {
       const res = await fetch('/workbench/mask', {

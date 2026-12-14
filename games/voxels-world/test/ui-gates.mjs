@@ -8,7 +8,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { createActions, DEFAULT_ACTIONS, formatKeyCode, isValidBindCode, KEYBINDS_PREF, unregisteredDefaultLetters } from '../../../engine/page/actions.ts'
-import { activeHudMode, computeCoverage, createEventQueue, createHealthVisibility, HEALTH_LOW_FRAC, DEFAULT_SHOW_SPEEDO, DEFAULT_SPEED_UNIT, EVENT_BANNER_SLOT, EVENT_BANNER_TONES, eventBannerView, HEALTH_LINGER_MS, HUD_PREFS_EVENT, renderEventBanner, healthVisible, HUD_EDGE_PX, hudEdgeScreenPx, loadShowSpeedo, loadSpeedUnit, saveShowSpeedo, saveSpeedUnit, SHOW_SPEEDO_KEY, SPEED_UNIT_KEY, speedInUnit, speedUnitLabel, DEFAULT_SHOOTER_PREFS, DEFAULT_UI_ACCESS, EXPERIMENTAL_DRIVER_CAM_KEY, EXPERIMENTAL_TOOLS_KEY, findOverlaps, getHudMode, HUD_SLOTS, isWorstData, listHudModes, loadExperimentalDriverCam, loadExperimentalTools, loadShooterPrefs, loadUiAccess, saveExperimentalDriverCam, saveExperimentalTools, saveShooterPrefs, saveUiAccess, SHOOTER_PREFS_KEY, spreadToCrosshairGapPx, UI_ACCESS_PREF, WORST_DATA } from '../../../engine/page/hud-shell.ts'
+import { activeHudMode, applyUiAccess, computeCoverage, createEventQueue, createHealthVisibility, HEALTH_LOW_FRAC, DEFAULT_SHOW_SPEEDO, DEFAULT_SPEED_UNIT, EVENT_BANNER_SLOT, EVENT_BANNER_TONES, eventBannerView, HEALTH_LINGER_MS, HUD_PREFS_EVENT, renderEventBanner, healthVisible, HUD_EDGE_PX, hudEdgeScreenPx, loadShowSpeedo, loadSpeedUnit, saveShowSpeedo, saveSpeedUnit, SHOW_SPEEDO_KEY, SPEED_UNIT_KEY, speedInUnit, speedUnitLabel, DEFAULT_SHOOTER_PREFS, DEFAULT_UI_ACCESS, EXPERIMENTAL_DRIVER_CAM_KEY, EXPERIMENTAL_TOOLS_KEY, findOverlaps, getHudMode, HUD_SLOTS, isWorstData, listHudModes, loadExperimentalDriverCam, loadExperimentalTools, loadShooterPrefs, loadUiAccess, saveExperimentalDriverCam, saveExperimentalTools, saveShooterPrefs, saveUiAccess, SHOOTER_PREFS_KEY, spreadToCrosshairGapPx, UI_ACCESS_PREF, WORST_DATA } from '../../../engine/page/hud-shell.ts'
 import { DEFAULT_MOUSE_PREFS, input, loadMousePrefs, MOUSE_PREFS_KEY, MOUSE_YAW_DEG, mouseDeltaRad, saveMousePrefs, zoomSensitivityScale } from '../../../engine/page/input.ts'
 import { PREFS } from '../../../engine/page/save.ts'
 import { FINISHES, hexToHsl, hslToHex, normalizeHex, paintPickerCss, paintPickerHtml } from '../../../engine/page/paint.ts'
@@ -280,13 +280,36 @@ check('actions.ts rebinds, swaps same-scope conflicts, persists, and resets clea
   assert.equal(store.codeOf('fly'), 'KeyB')
   store.reset('lookBack')
 
-  // `both` scope conflicts and swaps with `drive` (moveForward vs headlights).
-  const bothSwap = store.rebind('moveForward', 'KeyL')
-  assert.deepEqual(bothSwap, { ok: true, swappedWith: 'headlights' })
+  // Multi-conflict rejection: `both` scope onto KeyL conflicts with both `thermalOptic` (foot) and `headlights` (drive).
+  const beforeMulti = storage.getItem(KEYBINDS_PREF)
+  const multiConflict = store.rebind('moveForward', 'KeyL')
+  assert.deepEqual(multiConflict, { ok: false, reason: 'Rebind Cycle thermal optic and Headlights first' })
+  assert.equal(store.codeOf('moveForward'), 'KeyW')
+  assert.equal(store.codeOf('thermalOptic'), 'KeyL')
+  assert.equal(store.codeOf('headlights'), 'KeyL')
+  assert.equal(storage.getItem(KEYBINDS_PREF), beforeMulti)
+
+  // `both` scope conflicts and swaps cleanly with a single-conflict `drive` key (moveForward vs horn).
+  const bothSwap = store.rebind('moveForward', 'KeyH')
+  assert.deepEqual(bothSwap, { ok: true, swappedWith: 'horn' })
+  assert.equal(store.codeOf('moveForward'), 'KeyH')
+  assert.equal(store.codeOf('horn'), 'KeyW')
+  assert.equal(createActions(storage).codeOf('moveForward'), 'KeyH')
+  assert.equal(createActions(storage).codeOf('horn'), 'KeyW')
+  store.reset('moveForward')
+  store.reset('horn')
+
+  // Clearing one of two conflicts allows `both` <-> `drive` swap onto KeyL (moveForward vs headlights).
+  assert.deepEqual(store.rebind('thermalOptic', 'KeyU'), { ok: true })
+  const clearedSwap = store.rebind('moveForward', 'KeyL')
+  assert.deepEqual(clearedSwap, { ok: true, swappedWith: 'headlights' })
   assert.equal(store.codeOf('moveForward'), 'KeyL')
   assert.equal(store.codeOf('headlights'), 'KeyW')
+  assert.equal(createActions(storage).codeOf('moveForward'), 'KeyL')
+  assert.equal(createActions(storage).codeOf('headlights'), 'KeyW')
   store.reset('moveForward')
   store.reset('headlights')
+  store.reset('thermalOptic')
 
   // Persists across reload.
   const reloaded = createActions(storage)
@@ -568,13 +591,28 @@ check('findOverlaps and computeCoverage handle collisions, touching edges, clipp
 
 check('uiAccess prefs round-trip, clamp scale, and recover from invalid payloads', () => {
   const s = memStorage()
+  assert.equal(DEFAULT_UI_ACCESS.speedChromatic, 'high')
   assert.deepEqual(loadUiAccess(s), DEFAULT_UI_ACCESS)
-  saveUiAccess({ scale: 1.9, vision: 'deuteranopia', captions: true, reducedMotion: true, reducedTransparency: true, clickSfx: false, frame16x9: true }, s)
+  saveUiAccess({ scale: 1.9, vision: 'deuteranopia', captions: true, reducedMotion: true, reducedTransparency: true, clickSfx: false, frame16x9: true, speedChromatic: 'low' }, s)
   assert.deepEqual(loadUiAccess(s), {
-    scale: 1.35, vision: 'deuteranopia', captions: true, reducedMotion: true, reducedTransparency: true, clickSfx: false, frame16x9: true,
+    scale: 1.35, vision: 'deuteranopia', captions: true, reducedMotion: true, reducedTransparency: true, clickSfx: false, frame16x9: true, speedChromatic: 'low',
   })
-  s.setItem(UI_ACCESS_PREF, '{"scale":"bad","vision":"alien"}')
+  for (const level of ['off', 'low', 'high']) {
+    saveUiAccess({ ...DEFAULT_UI_ACCESS, speedChromatic: level }, s)
+    assert.equal(loadUiAccess(s).speedChromatic, level)
+  }
+  // Legacy payload missing `speedChromatic` defaults cleanly to `'high'`.
+  s.setItem(UI_ACCESS_PREF, JSON.stringify({ scale: 1.2, vision: 'protanopia', captions: false, reducedMotion: false, reducedTransparency: false, clickSfx: true, frame16x9: false }))
+  assert.equal(loadUiAccess(s).speedChromatic, 'high')
+  // Invalid fields recover to defaults.
+  s.setItem(UI_ACCESS_PREF, '{"scale":"bad","vision":"alien","speedChromatic":"extreme"}')
   assert.deepEqual(loadUiAccess(s), DEFAULT_UI_ACCESS)
+  // applyUiAccess enforces `data-vx-chromatic="off"` when reducedMotion is enabled, and restores configured level otherwise.
+  const fakeRoot = { style: { setProperty() {} }, dataset: {} }
+  applyUiAccess({ ...DEFAULT_UI_ACCESS, reducedMotion: true, speedChromatic: 'high' }, fakeRoot)
+  assert.equal(fakeRoot.dataset.vxChromatic, 'off')
+  applyUiAccess({ ...DEFAULT_UI_ACCESS, reducedMotion: false, speedChromatic: 'low' }, fakeRoot)
+  assert.equal(fakeRoot.dataset.vxChromatic, 'low')
   assert.equal(isWorstData('?data=worst'), true)
   assert.equal(isWorstData('?data=ok'), false)
   assert.ok(WORST_DATA.localeUa.length > 20 && WORST_DATA.counts.large === 1284)

@@ -459,6 +459,27 @@ fn reconstructWorldPos(
     + up * (ndcY * linearZ * tanHalf);
 }
 
+// The depth this pixel's surface had in the previous camera (#1681), against which a history sample's own depth is
+// checked by both the reservoirs' temporal reuse and the scene denoiser. A still surface keeps its world position, so
+// its depth last frame is its distance along last frame's forward axis: a wall 11 m away last frame that is 10 m away
+// now. A pixel whose motion (prevUV, from its jittered UV) disagrees with that reprojection by more than a
+// pixel is a moving body, a car or a figure: where it was is not known here, so its current depth stands in for it.
+// 0 when the surface was behind the previous camera.
+fn restirExpectedPrevZ(curWorldPos: vec3f, curZ: f32, prevUV: vec2f) -> f32 {
+  let rel = curWorldPos - params.prevEyeTanHalf.xyz;
+  let z = dot(rel, params.prevFwdAspect.xyz);
+  if (z <= 1e-4) { return 0.0; }
+  let ndcX = dot(rel, params.prevRightNear.xyz) / (z * params.prevEyeTanHalf.w * params.prevFwdAspect.w);
+  let ndcY = dot(rel, params.prevUpFar.xyz) / (z * params.prevEyeTanHalf.w);
+  let apart = abs(vec2f(ndcX * 0.5 + 0.5, 0.5 - ndcY * 0.5) - prevUV) * params.prevRenderInfo.xy;
+  return select(curZ, z, max(apart.x, apart.y) <= 1.0);
+}
+
+// Whether a history sample at linear depth prevZ is the surface expected there (5 % of its distance).
+fn restirSameDepth(prevZ: f32, expectedPrevZ: f32) -> bool {
+  return prevZ > 0.0 && expectedPrevZ > 0.0 && abs(expectedPrevZ - prevZ) < 0.05 * expectedPrevZ;
+}
+
 // Traces 1 shadow visibility ray from worldPos + N * bias toward light. When light.extra.x
 // (sourceRadius) > 0, jitters the target point over a 128-point golden-angle Vogel disk keyed by
 // the 7-bit sampleId stored in Reservoir.ageFlags so spatial reuse validates the exact same
@@ -811,9 +832,8 @@ fn cs_temporal_reuse(@builtin(global_invocation_id) gid: vec3u) {
 
   // Compare previous buffer depth against the current surface point projected into the previous camera,
   // so camera forward/backward motion keeps temporal history while depth edges are strictly rejected.
-  let expectedPrevZ = dot(curWorldPos - params.prevEyeTanHalf.xyz, params.prevFwdAspect.xyz);
-  let depthRelErr = abs(expectedPrevZ - prevZ) / max(expectedPrevZ, 1e-4);
-  if (prevZ <= 0.0 || expectedPrevZ <= 0.0 || depthRelErr >= 0.05 || dot(curN, prevN) <= 0.90) {
+  let expectedPrevZ = restirExpectedPrevZ(curWorldPos, curZ, curJitterUV + vel);
+  if (!restirSameDepth(prevZ, expectedPrevZ) || dot(curN, prevN) <= 0.90) {
     reservoirOut[idx] = rCur;
     return;
   }
@@ -1371,6 +1391,12 @@ export interface RestirDispatchInput {
   readonly frameIndex?: number
   /** Seconds since the last rendered frame (not scaled by slow motion); a 60 Hz frame when left out. The temporal M cap and the denoise EMA follow it. */
   readonly dt?: number
+  /**
+   * `scene` mode: where the denoiser's last pass writes the diffuse and specular light, in place of its own output
+   * textures (#1681): two `rgba16float` 2D views with `STORAGE_BINDING`, such as the two layers of the array the march
+   * shades from, so the light lands there without a copy. `outputTexture` and `specOutputTexture` are then not written.
+   */
+  readonly outputLayers?: { readonly diffuse: GPUTextureView; readonly specular: GPUTextureView }
   /** Render Graph aliased transient scratch view A (reused across `outputTex` & `denoiseTmpTex` in `scene` mode, #1495). */
   readonly scratchA?: GPUTextureView
   /** Render Graph aliased transient scratch view B (reused across `specOutputTex` & `denoiseSpecTmpTex` in `scene` mode, #1495). */
@@ -1510,6 +1536,13 @@ fn cs_restir_denoise_temp(@builtin(global_invocation_id) gid: vec3u) {
     return;
   }
 
+  // Each tap is compared with the depth this surface had last frame, as the reservoirs' temporal reuse does (#1681):
+  // against this frame's depth a still wall the camera closes on by over 5 % a frame lost every tap.
+  let curJitterUV = (vec2f(px) + 0.5 + params.jitterInfo.xy) * params.renderInfo.zw;
+  let curWorldPos = reconstructWorldPos(curJitterUV, curZ, params.eyeTanHalf.xyz, params.fwdAspect.xyz,
+    params.rightNear.xyz, params.upFar.xyz, params.eyeTanHalf.w, params.fwdAspect.w);
+  let expectedPrevZ = restirExpectedPrevZ(curWorldPos, curZ, curJitterUV + select(vec2f(0.0), velRaw, velOk));
+
   let prevSizeF = params.prevRenderInfo.xy;
   let prevSizeI = vec2i(prevSizeF);
   let prevPos = prevUV * prevSizeF - 0.5;
@@ -1532,7 +1565,7 @@ fn cs_restir_denoise_temp(@builtin(global_invocation_id) gid: vec3u) {
     if (gP.w <= 0.0 || dot(curN, gP.xyz) < 0.88) { continue; }
     let pTag = decodeSurfTagNorm(textureLoad(tagPrevTex, tc, 0).r);
     if (curTag > 0u && pTag > 0u && curTag != pTag) { continue; }
-    if (abs(gP.w - curZ) / max(curZ, 1.0) > 0.05) { continue; }
+    if (!restirSameDepth(gP.w, expectedPrevZ)) { continue; }
     let w = bW[i];
     sumH += max(textureLoad(histIn, tc, 0), vec4f(0.0)) * w;
     sumHS += max(textureLoad(histSpecIn, tc, 0).rgb, vec3f(0.0)) * w;
@@ -2307,6 +2340,8 @@ export async function createRestirDI(
   let cachedSpatKeyScratchB: GPUTextureView | null = null
   let cachedDenoiseKeyScratchA: GPUTextureView | null = null
   let cachedDenoiseKeyScratchB: GPUTextureView | null = null
+  let cachedDenoiseKeyOut: GPUTextureView | null = null
+  let cachedDenoiseKeySpecOut: GPUTextureView | null = null
 
   const getSpatialBindGroups = (
     lightsBuf: GPUBuffer,
@@ -2356,6 +2391,7 @@ export async function createRestirDI(
     activeSpecOut: GPUTextureView,
     activeTmp: GPUTextureView,
     activeSpecTmp: GPUTextureView,
+    layers: RestirDispatchInput['outputLayers'],
   ) => {
     if (!denoiseTempBgl || !denoiseAtrousBgl || !denoiseHistView || !denoiseTmpView || !denoiseOutView || !denoiseSpecHistView || !denoiseSpecTmpView || !denoiseSpecOutView || !denoiseCfgUbos) return null
     const scratchChanged = cachedDenoiseKeyScratchA !== activeOut || cachedDenoiseKeyScratchB !== activeSpecOut
@@ -2408,7 +2444,11 @@ export async function createRestirDI(
         })
       cachedDenoiseA1 = [makeA1(0), makeA1(1)]
     }
-    if (!cachedDenoiseA2) {
+    const finalOut = layers?.diffuse ?? denoiseOutView!
+    const finalSpecOut = layers?.specular ?? denoiseSpecOutView!
+    if (!cachedDenoiseA2 || cachedDenoiseKeyOut !== finalOut || cachedDenoiseKeySpecOut !== finalSpecOut) {
+      cachedDenoiseKeyOut = finalOut
+      cachedDenoiseKeySpecOut = finalSpecOut
       const makeA2 = (currIdx: 0 | 1) =>
         device.createBindGroup({
           label: `restir-denoise-a2-bg-${currIdx}`,
@@ -2417,10 +2457,10 @@ export async function createRestirDI(
             { binding: 0, resource: { buffer: denoiseCfgUbos[1] } },
             { binding: 1, resource: activeTmp },
             { binding: 2, resource: geomView[currIdx] },
-            { binding: 3, resource: denoiseOutView! },
+            { binding: 3, resource: finalOut },
             { binding: 4, resource: surfTagView[currIdx] },
             { binding: 5, resource: activeSpecTmp },
-            { binding: 6, resource: denoiseSpecOutView! },
+            { binding: 6, resource: finalSpecOut },
           ],
         })
       cachedDenoiseA2 = [makeA2(0), makeA2(1)]
@@ -2597,9 +2637,11 @@ export async function createRestirDI(
       // Pass 4 (evalMode === 'scene' only): Fast temporal firefly-clamped EMA + 2-pass normal/depth
       // edge-stopping à-trous filter (steps 1, 2) eliminating 1-spp multi-light chromatic speckle
       // while preserving crisp 64-tree voxel shadows and zero wall light bleed.
+      let wroteLayers = false
       if (runSceneDenoise && denoiseTempPipe && denoiseAtrousPipe && denoiseCfgUbos) {
-        const dbgs = getDenoiseBindGroups(input.velocity, activeOut, activeSpecOut, activeTmp, activeSpecTmp)
+        const dbgs = getDenoiseBindGroups(input.velocity, activeOut, activeSpecOut, activeTmp, activeSpecTmp, input.outputLayers)
         if (dbgs) {
+          wroteLayers = !!input.outputLayers
           denoiseCfgI32[0] = renderW; denoiseCfgI32[1] = renderH; denoiseCfgI32[2] = 1; denoiseCfgI32[3] = 0
           device.queue.writeBuffer(denoiseCfgUbos[0], 0, denoiseCfgI32)
           denoiseCfgI32[2] = 2
@@ -2644,7 +2686,7 @@ export async function createRestirDI(
       prevUpX = upX; prevUpY = upY; prevUpZ = upZ; prevFar = zFar
       prevJitterX = jx; prevJitterY = jy
 
-      return denoiseOutView ?? outputView
+      return wroteLayers ? input.outputLayers!.diffuse : denoiseOutView ?? outputView
     },
 
     reset() {

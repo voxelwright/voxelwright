@@ -6,6 +6,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import { SIDE, World } from '../page/world.ts'
+import { rows } from '../page/edits.ts'
 import { setStreetMesh, STREET_MESH_CONSTRAINED_DIST, STREET_MESH_DIST, STREET_MESH_HYSTERESIS, streetMeshWanted } from '../page/street-mesh.ts'
 import { readSource } from './lib/page-source.mjs'
 
@@ -126,7 +127,11 @@ test('frustum priority, velocity lead, and off-thread askOnAnswer stay active af
   const bootSrc = read('../../games/voxels-world/places/sf/main/boot.ts')
   const frameLoopSrc = read('../../games/voxels-world/places/sf/main/frame-loop.ts')
   assert.match(bootSrc, /w\.leadAsks\s*=\s*query\.get\('nearlead'\)\s*!==\s*'0'/, 'near velocity lead defaults on')
-  assert.match(bootSrc, /askNowDefault\s*=\s*query\.has\('asknow'\)\s*\?\s*query\.get\('asknow'\)\s*===\s*'1'\s*:\s*tidyOnMakers/, 'askOnAnswer stays on when tidy runs off-thread')
+  assert.match(bootSrc, /const tidyOnMakers\s*=\s*query\.get\('tidyhere'\)\s*!==\s*'1'/, 'tidyOnMakers defaults on unless ?tidyhere=1')
+  assert.match(bootSrc, /const askNowDefault\s*=\s*query\.has\('asknow'\)\s*\?\s*query\.get\('asknow'\)\s*===\s*'1'\s*:\s*true/, 'askOnAnswer defaults on independently of tidyOnMakers (#1617)')
+  assert.match(bootSrc, /w\.tidyOnMakers\s*=\s*tidyOnMakers/, 'boot wires tidyOnMakers onto World')
+  assert.match(bootSrc, /w\.askOnAnswer\s*=\s*askNowDefault/, 'boot wires askNowDefault onto World')
+  assert.match(frameLoopSrc, /world\.askOnAnswer\s*=\s*askNowDefault/, 'frame-loop restores askNowDefault after boot')
   assert.match(bootSrc, /setTileArrived\(\(_lvl, x0, z0, size\) => w\.wakeLacking\(/, 'bay tile arrivals wake lacking columns immediately')
   assert.match(
     frameLoopSrc,
@@ -135,9 +140,220 @@ test('frustum priority, velocity lead, and off-thread askOnAnswer stay active af
   )
   assert.match(
     frameLoopSrc,
-    /frustumScratch\.eye\s*=\s*worldEye;[\s\S]*?world\.setFrustum\(frustumScratch,\s*!seen\.near\)/,
-    'camera frustum prioritization stays active after seen.near with only=false',
+    /frustumScratch\.eye\s*=\s*worldEye;[\s\S]*?world\.setFrustum\(frustumScratch,\s*!seen\.near\s*&&\s*!fullBootFrustum\)/,
+    'camera frustum prioritization stays active during boot and after seen.near with only=false',
   )
+  assert.match(
+    frameLoopSrc,
+    /seen\.near\s*=\s*performance\.now\(\)[\s\S]*?world\.setFrustum\(frustumScratch,\s*false\)/,
+    'seen.near completion keeps frustum prioritization active with only=false',
+  )
+})
+
+test('World refill behavior across all tidyhere/asknow combinations, off-thread tidy, and worker retirement (#1675)', () => {
+  globalThis.GPUBufferUsage ??= { STORAGE: 128, COPY_DST: 8, COPY_SRC: 4, UNIFORM: 64 }
+  const PrevWorker = globalThis.Worker
+  const makeDevice = () => ({ createBuffer: () => ({ size: 0, usage: 0, destroy() {} }), queue: { writeBuffer() {}, submit() {} } })
+
+  const combos = [
+    { qs: '', wantTidyOnMakers: true, wantAskOnAnswer: true },
+    { qs: 'tidyhere=0&asknow=1', wantTidyOnMakers: true, wantAskOnAnswer: true },
+    { qs: 'tidyhere=1', wantTidyOnMakers: false, wantAskOnAnswer: true },
+    { qs: 'tidyhere=1&asknow=1', wantTidyOnMakers: false, wantAskOnAnswer: true },
+    { qs: 'tidyhere=0&asknow=0', wantTidyOnMakers: true, wantAskOnAnswer: false },
+    { qs: 'tidyhere=1&asknow=0', wantTidyOnMakers: false, wantAskOnAnswer: false },
+  ]
+
+  for (const { qs, wantTidyOnMakers, wantAskOnAnswer } of combos) {
+    const query = new URLSearchParams(qs)
+    const tidyOnMakers = query.get('tidyhere') !== '1'
+    const askOnAnswer = query.has('asknow') ? query.get('asknow') === '1' : true
+    assert.equal(tidyOnMakers, wantTidyOnMakers, `${qs || '(default)'}: tidyOnMakers`)
+    assert.equal(askOnAnswer, wantAskOnAnswer, `${qs || '(default)'}: askOnAnswer`)
+
+    const workers = []
+    globalThis.Worker = class {
+      onmessage = null
+      onerror = null
+      sent = []
+      terminated = false
+      constructor() { workers.push(this) }
+      postMessage(m) {
+        if (m?.tiles) { m.tiles.close?.(); return }
+        this.sent.push(m)
+      }
+      terminate() { this.terminated = true }
+    }
+
+    let world = null
+    try {
+      let syncMerges = 0
+      world = new World(makeDevice(), {
+        grid: [8, 4, 8],
+        levels: 1,
+        poolWords: 128 * 1024,
+        workers: 1,
+        merge: () => {
+          syncMerges++
+          return { words: Int32Array.of(2, 0), box: [0, 0, 0, 0, 0, 0] }
+        },
+      })
+      world.tidyOnMakers = tidyOnMakers
+      world.askOnAnswer = askOnAnswer
+
+      // Seed 5 overlapping row edits covering multiple columns near the origin so shouldTidy(reach) triggers
+      // both on initial update() and on any subsequent refill column.
+      for (let i = 0; i < 5; i++) {
+        world.edit(rows([0, 96, 0, 0, 8 + i], [0, 0, 0, 96, 1, 96]))
+      }
+      world.update([0, 0, 0])
+
+      const w0 = workers[0]
+      const colAsks = () => w0.sent.filter((m) => typeof m.level === 'number')
+      const tidyAsks = () => w0.sent.filter((m) => m.kind === 'tidy')
+
+      assert.ok(colAsks().length >= 1, `${qs || '(default)'}: initial update dispatches column ask`)
+      if (tidyOnMakers) {
+        assert.equal(syncMerges, 0, `${qs || '(default)'}: tidyOnMakers=true never runs sync merge on main thread`)
+        assert.ok(tidyAsks().length >= 1, `${qs || '(default)'}: tidyOnMakers=true dispatches off-thread tidy work`)
+      } else {
+        assert.ok(syncMerges >= 1, `${qs || '(default)'}: tidyhere=1 runs sync merge during update()`)
+        assert.equal(tidyAsks().length, 0, `${qs || '(default)'}: tidyhere=1 sends no off-thread tidy messages`)
+      }
+
+      const firstAsk = colAsks()[0]
+      const asksBeforeAnswer = colAsks().length
+      const syncMergesBeforeAnswer = syncMerges
+      w0.onmessage({
+        data: {
+          id: firstAsk.id,
+          level: firstAsk.level,
+          sx: firstAsk.sx,
+          sz: firstAsk.sz,
+          y0: firstAsk.y0,
+          sizes: new Uint32Array(firstAsk.y1 - firstAsk.y0 + 1),
+          words: new Uint32Array(0),
+          ms: 1,
+          refused: 0,
+        },
+      })
+
+      if (askOnAnswer) {
+        assert.ok(
+          colAsks().length > asksBeforeAnswer,
+          `${qs || '(default)'}: askOnAnswer=true refills worker immediately on answer`,
+        )
+        assert.equal(
+          syncMerges,
+          syncMergesBeforeAnswer,
+          `${qs || '(default)'}: onmessage askOnAnswer refill never runs sync main-thread merge even when tidyhere=1`,
+        )
+      } else {
+        assert.equal(
+          colAsks().length,
+          asksBeforeAnswer,
+          `${qs || '(default)'}: asknow=0 defers next column ask until update()`,
+        )
+        world.update([0, 0, 0])
+        assert.ok(
+          colAsks().length > asksBeforeAnswer,
+          `${qs || '(default)'}: asknow=0 dispatches next column on subsequent update()`,
+        )
+      }
+    } finally {
+      world?.destroy()
+      for (const wk of workers) wk.terminate()
+      globalThis.Worker = PrevWorker
+    }
+  }
+
+  // Worker retirement: an over-budget worker stops receiving askOnAnswer refills while draining and retires cleanly.
+  const workers = []
+  globalThis.Worker = class {
+    onmessage = null
+    onerror = null
+    sent = []
+    terminated = false
+    constructor() { workers.push(this) }
+    postMessage(m) {
+      if (m?.tiles) { m.tiles.close?.(); return }
+      this.sent.push(m)
+    }
+    terminate() { this.terminated = true }
+  }
+  let retireWorld = null
+  try {
+    retireWorld = new World(makeDevice(), {
+      grid: [8, 4, 8],
+      levels: 1,
+      poolWords: 128 * 1024,
+      workers: 1,
+      maxWorkerWasmBytes: 24 << 20,
+      merge: () => ({ words: Int32Array.of(2, 0), box: [0, 0, 0, 0, 0, 0] }),
+    })
+    retireWorld.tidyOnMakers = true
+    retireWorld.askOnAnswer = true
+    retireWorld.update([0, 0, 0])
+    const w0 = workers[0]
+    const initialAsks = w0.sent.filter((m) => typeof m.level === 'number')
+    assert.ok(initialAsks.length >= 1, 'initial worker received column ask(s)')
+
+    // First answer reports Wasm memory above maxWorkerWasmBytes (40 MiB > 24 MiB): must retire, never refill w0.
+    const asksBeforeOver = initialAsks.length
+    const [first, ...rest] = initialAsks
+    w0.onmessage({
+      data: {
+        id: first.id,
+        level: first.level,
+        sx: first.sx,
+        sz: first.sz,
+        y0: first.y0,
+        sizes: new Uint32Array(first.y1 - first.y0 + 1),
+        words: new Uint32Array(0),
+        ms: 1,
+        refused: 0,
+        wasmBytes: 40 << 20,
+      },
+    })
+    assert.equal(
+      w0.sent.filter((m) => typeof m.level === 'number').length,
+      asksBeforeOver,
+      'retiring worker must NOT receive new askOnAnswer refills',
+    )
+    // Drain any remaining in-flight asks on w0 so retirement completes.
+    for (const pending of rest) {
+      w0.onmessage({
+        data: {
+          id: pending.id,
+          level: pending.level,
+          sx: pending.sx,
+          sz: pending.sz,
+          y0: pending.y0,
+          sizes: new Uint32Array(pending.y1 - pending.y0 + 1),
+          words: new Uint32Array(0),
+          ms: 1,
+          refused: 0,
+          wasmBytes: 40 << 20,
+        },
+      })
+    }
+    assert.equal(w0.terminated, true, 'drained over-budget worker is terminated cleanly')
+    assert.equal(
+      w0.sent.filter((m) => typeof m.level === 'number').length,
+      asksBeforeOver,
+      'retired worker never received additional asks while draining',
+    )
+    retireWorld.update([0, 0, 0])
+    assert.ok(workers.length >= 2, 'a fresh replacement worker is hired after retirement')
+    assert.ok(
+      workers[1].sent.some((m) => typeof m.level === 'number'),
+      'replacement worker resumes column streaming',
+    )
+  } finally {
+    retireWorld?.destroy()
+    for (const wk of workers) wk.terminate()
+    globalThis.Worker = PrevWorker
+  }
 })
 
 test('voxel-to-far handovers, far bands, signs, and distant people use screen-space dithered transitions without near-box window speckling', () => {

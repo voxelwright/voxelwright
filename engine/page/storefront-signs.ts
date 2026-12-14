@@ -12,7 +12,7 @@ import { DEPTH, FAR, NEAR, shader, viewProjection, type Target } from '../probe/
 import { BUDGET } from './bay.ts'
 import { DYNAMIC_SHADOW_WGSL, dynamicShadowBindings, SKY_IRRADIANCE_WGSL, SURFACE_SKY_SH_WGSL, SHADE_EXTRA_WGSL, SKY_AERIAL_WGSL, SURFACE_AIR_WGSL } from './march-shade-wgsl.ts'
 import { AIR, FOG, GLOBALS, LIGHT, NOISE, SHADOWS, sunlitText, type Marcher, VELOCITY_FORMAT, type OverlayTemporal, type View } from './march.ts'
-import { signPainter, SLOT_H, SLOT_W, type SignPainter } from './sign-paint.ts'
+import { signPainter, type SignPainter } from './sign-paint.ts'
 import { createRenderPipelineAsync } from './pipeline-registry.ts'
 
 export interface SignStyle {
@@ -78,9 +78,6 @@ export interface StorefrontSigns {
 
 const COLS = 4
 const ROWS = 16
-const ATLAS_W = COLS * SLOT_W
-const ATLAS_H = ROWS * SLOT_H
-const MAX_SIGNS = COLS * ROWS // 64 slots
 const FLOATS_PER_INST = 20 // 5 x vec4f (80 bytes)
 
 // Generate after boot selects the sun map size, just as the march does.
@@ -406,7 +403,7 @@ export async function createStorefrontSigns(
   // the page's thread 7 to 8 ms a sign on an AMD APU) and uploaded when it comes; until then its slot is not drawn.
   const painter = options?.painter ?? signPainter()
 
-  // LRU-like slot allocation: maps sign id -> slot index [0..MAX_SIGNS-1].
+  // LRU-like slot allocation: maps sign id -> slot index [0..maxSigns-1].
   // At most this many signs are asked for a frame, shared across `sync()` and `prepare()` so both calls within the
   // same animation frame never double the budget.
   const MAX_PAINTS_PER_FRAME = 4
