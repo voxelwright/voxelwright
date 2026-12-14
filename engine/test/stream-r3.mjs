@@ -130,3 +130,17 @@ test('live World adopts maker replies across box shifts at 150 mph', async () =>
   assert.ok(run.stagedHits > 0)
   assert.ok(run.ahead[0].minM >= 40)
 })
+
+test('small phone boxes keep their forward bias when the predictor is active', async () => {
+  const { simulateStream } = await import('./stream-sim.mjs')
+  const predictor = new RoadGraphStreamPredictor()
+  const options = { speed: 67, fps: 60, seconds: 4, grid: [8, 8, 8], workers: 2, makeMs: [4] }
+  const base = await simulateStream(options)
+  const predicted = await simulateStream({ ...options,
+    hintAt: (x, z, hx, hz) => predictor.predict(null, { ...input, x: x / 10, z: z / 10, vx: hx * 67, vz: hz * 67 }),
+  })
+  for (const level of [0, 1]) {
+    const before = base.ahead[level].p50M, after = predicted.ahead[level].p50M
+    assert.ok(after >= before, `L${level} median reach fell from ${before} to ${after} m`)
+  }
+})

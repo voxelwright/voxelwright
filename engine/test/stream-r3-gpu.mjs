@@ -14,8 +14,12 @@ const phone = has('phone')
 const { city, check, failures, finish } = await start()
 try {
   let fineTiles = 0
-  const page = await city('tier=' + (phone ? 'phone' : 'auto') + '&streamR3=1&bay=1&at=52008,75,67056&look=170,-7&rest=0', {
+  const pipelineErrors = []
+  const page = await city('tier=' + (phone ? 'phone' : 'auto') + '&bay=1&at=52008,75,67056&look=170,-7&rest=0', {
     phone, size: phone ? [390, 844] : [1280, 720], beforeGoto: async page => {
+      page.on('console', message => {
+        if (message.type() === 'error' && /pipeline could not be compiled|GPUPipelineError/i.test(message.text())) pipelineErrors.push(message.text())
+      })
       await page.route('**/bay/tiles/**', route => {
         const path = new URL(route.request().url()).pathname.slice(5)
         if (path === 'tiles/index.json') return route.fulfill({ json: index })
@@ -29,7 +33,9 @@ try {
   })
   await page.waitForFunction(() => globalThis.engine?.world?.stats?.ready > 0 && globalThis.engine.alive, null, { timeout: 120000 })
   const result = await page.evaluate(async () => {
-    const e = globalThis.engine, w = e.world
+    const e = globalThis.engine, w = e.world, device = e.gpu.device
+    const lost = []
+    device.lost.then(info => lost.push({ reason: info.reason, message: info.message }))
     const sleep = ms => new Promise(r => setTimeout(r, ms))
     if (e.me.on) e.me.walk(false)
     let car
@@ -50,9 +56,11 @@ try {
     e.alive.mount(car)
     for (let n = 0; n < 120; n++) {
       await sleep(250)
-      if (w.streamHint && w.levels.slice(0, 3).every(l => l.state.every(s => s === 3))) break
+      if (w.levels.slice(0, 3).every(l => l.state.every(s => s === 3))) break
     }
-    const initial = { grid: w.levels[0].grid, ready: w.stats.ready, wanted: w.stats.wanted, pool: w.stats.poolUsed, full: w.stats.full, lacking: w.stats.lacking }
+    const { vendor, architecture, isFallbackAdapter } = e.gpu.adapter.info
+    const { TIER } = await import('/page/bay.ts')
+    const initial = { tier: TIER, vendor, architecture, isFallbackAdapter, grid: w.levels[0].grid, ready: w.stats.ready, wanted: w.stats.wanted, pool: w.stats.poolUsed, full: w.stats.full, lacking: w.stats.lacking }
     const gaps = [], phases = new Set()
     let minM = Infinity, cone = 0, holes = 0, motion = 0, off = 0, missing = 0, unmounted = 0, branches = 0, lastX = e.pose.x, lastZ = e.pose.z
     let rearHoles = 0, reversalFrames = 0, wheelMask = 0
@@ -67,6 +75,9 @@ try {
       }
       for (let li = 0; li <= 2; li++) {
         const l = w.levels[li], o = l.origin, g = l.grid, size = 64 << li
+        // A whole but undersized box also leaves holes outside its edges.
+        if (li && Math.min(eye[0] - o[0] * size, (o[0] + g[0]) * size - eye[0],
+          eye[2] - o[2] * size, (o[2] + g[2]) * size - eye[2]) < 1000) shortSkirt++
         for (let z = o[2]; z < o[2] + g[2]; z++) for (let x = o[0]; x < o[0] + g[0]; x++) {
           const a = (x + 0.5) * size - eye[0], b = (z + 0.5) * size - eye[2]
           const along = a * hx + b * hz
@@ -78,7 +89,8 @@ try {
         }
       }
     }
-    let start, previous
+    let start, previous, firstZero = null, peakWanted = 0
+    let worldChanged = false, shortSkirt = 0
     await new Promise((resolve, reject) => {
       const timeout = setTimeout(() => reject(new Error('Traversal stopped')), 45000)
       const stop = e.watch(() => {
@@ -122,23 +134,42 @@ try {
         e.input.hold('KeyD', t >= 4.8 && t < 6.1)
         e.input.hold('KeyA', t >= 8.5 && t < 9.4)
         e.input.hold('Space', t >= 5.1 && t < 5.7 || t >= 11 && t < 11.4)
+        // Recovery replaces the slot tables. A good number from a discarded
+        // world cannot establish either the reach or the collision guarantee.
+        if (w !== e.world || device !== e.gpu.device) {
+          worldChanged = true
+          clearTimeout(timeout)
+          stop()
+          resolve()
+          return
+        }
+        peakWanted = Math.max(peakWanted, w.stats.wanted)
         audit(angle, t >= 11)
+        if (minM === 0 && !firstZero) {
+          const level = w.levels[0]
+          firstZero = { t, ready: level.ready, slots: level.state.length, flying: level.flying, pending: w.pendingTakeCount }
+        }
         place(x, z, angle, v)
       })
     })
-    const invisible = e.recorder.snapshotSync().diagnostics.workers.invisibleHit
+    const trace = e.recorder.snapshotSync()
+    const invisible = trace.diagnostics.workers.invisibleHit
+    const impacts = trace.events.filter(event => event.kind === 'invisible_hit').map(event => ({ t: event.t, ...event.data }))
     gaps.sort((a,b) => a-b)
-    return { initial, full: w.stats.full, wanted: w.stats.wanted, scale: e.scale, gpu: e.gpuMs, frames: gaps.length, phases: [...phases], p99: gaps[Math.ceil(gaps.length * 0.99) - 1], max: gaps.at(-1),
+    return { initial, lost, worldChanged, shortSkirt, firstZero, peakWanted, impacts, full: w.stats.full, wanted: w.stats.wanted, scale: e.scale, gpu: e.gpuMs, frames: gaps.length, phases: [...phases], p99: gaps[Math.ceil(gaps.length * 0.99) - 1], max: gaps.at(-1),
       minM, cone, holes, rearHoles, reversalFrames, wheelMask, invisible, motion, off, missing, unmounted, branches, staged: w.stagedHits, faults: e.gpu.faults }
   })
-  console.log(result)
-  check(result.initial.grid[1] === (phone ? 4 : 8), 'selected device grid')
+  console.dir({ ...result, pipelineErrors }, { depth: null })
+  check(!result.worldChanged && !result.lost.length && !pipelineErrors.length, 'same WebGPU device and world throughout, no pipeline errors')
+  check(!result.initial.full && !result.full, 'all sector allocations fit the selected pool')
+  check((result.initial.tier === 'phone') === phone, 'selected device profile')
+  check(!result.shortSkirt, 'L1 and L2 boxes cover 100 m on every side')
   check(fineTiles >= 4 && result.motion > 600 && result.phases.length === 4 && !result.off && !result.missing && !result.unmounted && result.branches && !result.faults.length, 'live SF traversal, mounted and streaming throughout')
   check(result.wheelMask === 7 && result.staged > 0, 'steer, brake, handbrake and prebuilt columns exercised')
   check(result.reversalFrames && !result.rearHoles, 'rear and both sides at 100 m throughout reversal')
   check(result.p99 <= (phone ? 33.3 : 16.6), 'p99 frame budget')
   check(result.max <= 25, 'no frame over 25 ms')
-  check(result.minM >= 40, '40 m L0 reach')
+  check(Number.isFinite(result.minM) && result.minM >= 40, '40 m L0 reach')
   check(!result.cone && !result.holes, 'ready 30 degree cone and 360 degree skirt')
   check(result.invisible === 0, 'no invisible impacts')
 } catch (err) { failures.push(String(err)) }

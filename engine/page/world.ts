@@ -2380,7 +2380,9 @@ export class World {
       this.centerBias.sectorOffset(level.index, g[0], g[2], this.biasOffScratch)
       // Keep the skirt centred through braking and blind reversals. A 16-wide L1
       // centred on the nearest edge covers at least 96 m on either side.
-      if (this.streamHint && level.index <= 1) {
+      // A smaller box cannot cover that skirt. Preserve its velocity bias
+      // instead of sacrificing another one or two sectors of forward reach.
+      if (this.streamHint && level.index <= 1 && g[0] >= 16 && g[2] >= 16) {
         const limit = level.index || this.streamHint.braking ? 0 : 1
         this.biasOffScratch[0] = Math.round(ex / size) - Math.floor(ex / size) + Math.sign(this.biasOffScratch[0]) * limit
         this.biasOffScratch[1] = Math.round(ez / size) - Math.floor(ez / size) + Math.sign(this.biasOffScratch[1]) * limit
