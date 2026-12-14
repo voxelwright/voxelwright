@@ -570,7 +570,40 @@ struct FOut {
       trails.advanceClock(5)
       tick()
     }
-    const neighbours = { nbOldEarly, ovBand, ovShared, ovCore, nbOldLate, nbOldCore, nbNewLate, overlapIndentLast }
+    // Adjacent soft-ground indents (#1668): a fresh sand rut overlapping the edge of a 74 s old one (nearly expired,
+    // before the 75.5 s purge zeroes its raw height) must keep the same inward wall normal on its shared edge as a
+    // lone fresh rut. Sampling raw neighbour heights and multiplying by the fresh pixel's fade flattens the shared wall.
+    const sandBase = [0.68, 0.58, 0.38]
+    const wallPeakNx = (ev, cx) => {
+      let m = 0
+      for (let py = 12; py < 52; py++) {
+        for (let px = 0; px < 64; px++) {
+          const x = cx + (px + 0.5 - 32) * 0.125
+          if (x >= nbX + 0.7 && x <= nbX + 1.35) m = Math.max(m, ev.normAo[(py * 64 + px) * 4])
+        }
+      }
+      return m
+    }
+    trails.clear()
+    rut(nbX + 2.1, 0, 0.95)
+    tick()
+    trails.advanceClock(2)
+    tick()
+    const soloSandEval = await runEval(nbX + 1.0, nbZ, 4, 0, sandBase, 0.88, [0, -1, 0], 24)
+    const soloWallNx = wallPeakNx(soloSandEval, nbX + 1.0)
+
+    trails.clear()
+    rut(nbX, 0, 0.95)
+    tick()
+    trails.advanceClock(72)
+    tick()
+    rut(nbX + 2.1, 0, 0.95)
+    tick()
+    trails.advanceClock(2) // old: 74 s (raw r still ~0.95, indentF ~0.003); new: 2 s (indentF = 1.0)
+    tick()
+    const adjSandEval = await runEval(nbX + 1.0, nbZ, 4, 0, sandBase, 0.88, [0, -1, 0], 24)
+    const adjWallNx = wallPeakNx(adjSandEval, nbX + 1.0)
+    const neighbours = { nbOldEarly, ovBand, ovShared, ovCore, nbOldLate, nbOldCore, nbNewLate, overlapIndentLast, soloWallNx, adjWallNx }
 
     // ── 4. Mobile / Low half-resolution preset (1024 x 1024 = 6.25 cm/texel) ──
     const lowChanged = trails.setResolution(GROUND_TRAIL_LOW_DIM)
@@ -744,6 +777,8 @@ struct FOut {
     // The shared-timestamp approximation under one texel: bounded by the newer stamp (30 s later), never longer.
     check(n.overlapIndentLast >= 70 && n.overlapIndentLast <= 75 + 30 + 5,
       `same-texel overlap: an old indent under a wet-only print 30 s newer last shows at ${n.overlapIndentLast} s (own lifetime 75 s, bound 75 + 30 s)`)
+    check(n.soloWallNx > 0.25 && Math.abs(n.adjWallNx - n.soloWallNx) < 0.06,
+      `fresh sand rut keeps its inward wall normal beside a 74 s old neighbour (solo +X=${n.soloWallNx.toFixed(3)}, beside old +X=${n.adjWallNx.toFixed(3)})`)
   }
   check(
     result.activePassMs <= 0.25,

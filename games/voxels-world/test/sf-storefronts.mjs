@@ -27,13 +27,16 @@ const release = json(join(dist, 'sf/current.json'))
 const manifestPath = join(dist, 'sf', release.manifest)
 // The pinned release, so a failure against an old linked build says so (#1671).
 const pin = json(resolve(here, 'sf/pilot/current.json')).release
-const releaseNote = release.release === pin ? `release ${pin.slice(0, 12)} (the pin)` : `release ${release.release.slice(0, 12)}, but the pin is ${pin.slice(0, 12)}: rebuild ${dist} (node sf/build.mjs --fast --out <dir>) before trusting a failure`
+const isPin = release.release === pin
+const releaseNote = isPin ? `release ${pin.slice(0, 12)} (the pin)` : `release ${release.release.slice(0, 12)}, but the pin is ${pin.slice(0, 12)}: rebuild ${dist} (node sf/build.mjs --fast --out <dir>) before trusting a failure`
 console.log(releaseNote)
 // Coordinate wall overrides (Vallejo's upper setback) moved from the core into the streamed WRL1 rules pack (#1524).
-// The page loads bay/rules.bin before any tile; builds older than that pack get the repository's own, as engine/ground.mjs does.
+// The pinned release must ship bay/rules.bin; older builds before that pack fall back to the repository's rules.
 const rulesPath = join(dist, 'bay/rules.bin')
-const rules = existsSync(rulesPath) ? readFileSync(rulesPath) : placeRulesBin()
-if (!existsSync(rulesPath)) console.log(`no bay/rules.bin in ${dist}: loading the repository's WRL1 rules`)
+const hasRules = existsSync(rulesPath)
+if (isPin) assert.ok(hasRules, `pinned release ${pin.slice(0, 12)} is missing ${rulesPath}`)
+const rules = hasRules ? readFileSync(rulesPath) : placeRulesBin()
+if (!hasRules) console.log(`no bay/rules.bin in ${dist}: loading the repository's WRL1 rules`)
 const level = json(manifestPath).levels.find(level => level.level === 0)
 const module = new WebAssembly.Module(readFileSync(resolve(here, arg('wasm', 'page/core.wasm'))))
 const stores = payload.shops.filter(s => hasStoreInterior(s.c)).map(s => rawShopToMeta(s, payload))

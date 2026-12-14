@@ -532,6 +532,20 @@ fn trailTap(uv: vec2f, a4: vec4f) -> TrailTap {
   );
 }
 
+fn trailIndent(uv: vec2f) -> f32 {
+  let a4 = textureGather(3, groundTrailTex, groundTrailSamp, uv);
+  if (max(max(a4.x, a4.y), max(a4.z, a4.w)) <= 0.001) {
+    return 0.0;
+  }
+  let f = fract(uv / shadeExtra.trailParams.y - 0.5);
+  let wb = vec4f((1.0 - f.x) * f.y, f.x * f.y, f.x * (1.0 - f.y), (1.0 - f.x) * (1.0 - f.y));
+  let live = select(vec4f(0.0), vec4f(1.0), a4 > vec4f(0.001));
+  let age = max(vec4f(0.0), vec4f(shadeExtra.trailParams.z) - a4);
+  let r4 = textureGather(0, groundTrailTex, groundTrailSamp, uv);
+  let indentF = live * (1.0 - smoothstep(vec4f(45.0), vec4f(75.0), age));
+  return dot(wb, r4 * indentF);
+}
+
 fn evalGroundTrail(
   p: vec3f,
   n: vec3f,
@@ -562,7 +576,7 @@ fn evalGroundTrail(
       if (stampT > 0.001) {
         let c0 = trailTap(uv, a4);
         // The fade of the indentation under this pixel, weighted by how deep each texel's print is.
-        let indentFade = select(0.0, c0.indent / c0.indentRaw, c0.indentRaw > 1e-4) * edgeFade;
+        let indentFade = select(0.0, c0.indent / max(c0.indentRaw, 1e-4), c0.indentRaw > 1e-4) * edgeFade;
 
         var uvS = uv;
         var c = c0;
@@ -576,15 +590,15 @@ fn evalGroundTrail(
 
         if (isSoft && indentFade > 0.001) {
           let du = shadeExtra.trailParams.y;
-          let hL = textureSampleLevel(groundTrailTex, groundTrailSamp, uvS - vec2f(du, 0.0), 0.0).r;
-          let hR = textureSampleLevel(groundTrailTex, groundTrailSamp, uvS + vec2f(du, 0.0), 0.0).r;
-          let hD = textureSampleLevel(groundTrailTex, groundTrailSamp, uvS - vec2f(0.0, du), 0.0).r;
-          let hU = textureSampleLevel(groundTrailTex, groundTrailSamp, uvS + vec2f(0.0, du), 0.0).r;
-          let hMax = max(c.indentRaw, max(max(hL, hR), max(hD, hU)));
+          let hL = trailIndent(uvS - vec2f(du, 0.0));
+          let hR = trailIndent(uvS + vec2f(du, 0.0));
+          let hD = trailIndent(uvS - vec2f(0.0, du));
+          let hU = trailIndent(uvS + vec2f(0.0, du));
+          let hMax = max(c.indent, max(max(hL, hR), max(hD, hU)));
           if (hMax > 0.002) {
             let softScale = select(1.0, 0.62, stuff == 3u);
             let distN = 1.0 - smoothstep(180.0, 420.0, hitT);
-            let nGain = select(1.90, 2.30, isSnow || stuff == 4u) * softScale * indentFade * distN;
+            let nGain = select(1.90, 2.30, isSnow || stuff == 4u) * softScale * edgeFade * distN;
             let gx = (hR - hL) * nGain;
             let gz = (hU - hD) * nGain;
             var bent = normalize(vec3f(n.x + gx, n.y, n.z + gz));
@@ -596,7 +610,7 @@ fn evalGroundTrail(
             }
             out.n = bent;
             indentVal = clamp(c.indent * edgeFade * softScale, 0.0, 1.0);
-            let rim = max(0.0, (hL + hR + hD + hU) * 0.25 - c.indentRaw) * indentFade * softScale;
+            let rim = max(0.0, (hL + hR + hD + hU) * 0.25 - c.indent) * edgeFade * softScale;
             if (isSnow) {
               // Compressed snow darkens subtly toward cool ice-blue and smooths slightly.
               out.albedo = out.albedo * mix(vec3f(1.0), vec3f(0.74, 0.83, 0.96), indentVal * 0.56);
