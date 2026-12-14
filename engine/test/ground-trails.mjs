@@ -515,19 +515,44 @@ struct FOut {
     rut(nbX + 2.7, 0.9)
     tick([nbX + 30, 16, nbZ + 12])
     // The rim test: x in [nbX - 4, nbX + 4] around the shared edge at nbX + 1.35; old rut covers x <= nbX + 1.3.
-    const wetIn = (ev, keep) => {
+    const wetIn = (ev, keep, cx = nbX + 1.35) => {
       let m = 0
-      for (let py = 8; py < 56; py++) for (let px = 0; px < 64; px++) if (keep(nbX + 1.35 + (px - 32) * 0.125)) m = Math.max(m, ev.extra[(py * 64 + px) * 4 + 2])
+      for (let py = 8; py < 56; py++) for (let px = 0; px < 64; px++) if (keep(cx + (px + 0.5 - 32) * 0.125)) m = Math.max(m, ev.extra[(py * 64 + px) * 4 + 2])
       return m
     }
     const nbEarly = await runEval(nbX + 1.35, nbZ, 7, 0, baseConc, 0.86, [0, -1, 0], 24)
     const nbOldEarly = wetIn(nbEarly, (x) => x <= nbX + 1.2)
-    trails.advanceClock(13) // old: 25 s (dry at 24 s); new: 13 s
+    trails.advanceClock(13)
     tick([nbX + 30, 16, nbZ + 12])
     const nbLate = await runEval(nbX + 1.35, nbZ, 7, 0, baseConc, 0.86, [0, -1, 0], 24)
     const nbOldLate = wetIn(nbLate, (x) => x <= nbX + 1.2)
     const nbOldCore = wetIn(nbLate, (x) => x <= nbX + 0.6)
     const nbNewLate = wetIn(nbLate, (x) => x >= nbX + 2.0)
+    // Overlapping neighbour: a new rut laid 20 s later over the old one's edge re-ages the texels they share (the
+    // retained approximation below), and the bilinear gather puts those beside the old rut's own wet texels. The
+    // old rut's next texel inward (centre ov - 0.3125, not written by the new rut) must fade on its own clock: at
+    // 22 s (wet fade 0.03, before the decay purge zeroes it at 24.5 s) pixels between it and the shared texel carry
+    // only their bilinear share of the shared one. With one max timestamp over the four, the old texel read as fresh
+    // as the new rut.
+    trails.clear()
+    const tpx = trails.cellsPerTexel
+    const ov = (Math.floor((nbX + 0.8) / tpx) + 0.5) * tpx // first texel centre inside the new rut, at old-rut x ~0.8
+    const ovX = ov - 0.8 // old rut centre; the new rut (centre ovX + 2.0) writes texels from ~ovX + 0.73
+    const ovRut = (x, wet) => trails.stamp({ x, z: nbZ, halfWidth: 1.3, halfLength: 3.0, dirX: 0, dirZ: 1, shape: 'tire', indent: 0, wet, mud: 0 })
+    ovRut(ovX, 0.9)
+    tick()
+    trails.advanceClock(20)
+    tick()
+    ovRut(ovX + 2.0, 0.9)
+    tick()
+    trails.advanceClock(2) // old: 22 s, nearly dry; new: 2 s
+    tick()
+    const ovEval = await runEval(ov, nbZ, 7, 0, baseConc, 0.86, [0, -1, 0], 24)
+    // Pixels whose gather spans the old texel (ov - tpx) and the shared one (ov), nearer the old: bilinear share of
+    // the shared texel below a half.
+    const ovBand = wetIn(ovEval, (x) => x > ov - tpx + 0.01 && x < ov - tpx * 0.5, ov)
+    const ovShared = wetIn(ovEval, (x) => x > ov + 0.05 && x < ov + 0.3, ov)
+    const ovCore = wetIn(ovEval, (x) => x < ov - tpx - 0.15, ov)
     // Same-texel overlap (the retained approximation, measured): an old sand indent, a wet-only print over it 30 s
     // later. The shared timestamp re-ages the old indent under the new print; report how long it outlives 75 s.
     trails.clear()
@@ -545,7 +570,7 @@ struct FOut {
       trails.advanceClock(5)
       tick()
     }
-    const neighbours = { nbOldEarly, nbOldLate, nbOldCore, nbNewLate, overlapIndentLast }
+    const neighbours = { nbOldEarly, ovBand, ovShared, ovCore, nbOldLate, nbOldCore, nbNewLate, overlapIndentLast }
 
     // ── 4. Mobile / Low half-resolution preset (1024 x 1024 = 6.25 cm/texel) ──
     const lowChanged = trails.setResolution(GROUND_TRAIL_LOW_DIM)
@@ -712,6 +737,8 @@ struct FOut {
   {
     const n = result.neighbours
     console.log('neighbour lifetimes (#1668):', JSON.stringify(n))
+    check(n.ovShared > 0.15 && n.ovCore <= 0.05 && n.ovBand < 0.5 * n.ovShared,
+      `an old rut overlapped by a newer one fades on its own clock up to the shared texels (old at 22 s: core ${n.ovCore.toFixed(3)}, band beside the shared texel ${n.ovBand.toFixed(3)} < half of shared ${n.ovShared.toFixed(3)})`)
     check(n.nbOldEarly > 0.3 && n.nbOldLate <= 0.01 && n.nbNewLate > 0.3,
       `an old rut dries on schedule beside a newer one laid edge to edge after a camera scroll (old at 12 s ${n.nbOldEarly.toFixed(2)}, old at 25 s ${n.nbOldLate.toFixed(3)} incl. rim, core ${n.nbOldCore.toFixed(3)}, new at 13 s ${n.nbNewLate.toFixed(2)})`)
     // The shared-timestamp approximation under one texel: bounded by the newer stamp (30 s later), never longer.
