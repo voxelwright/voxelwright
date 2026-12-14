@@ -56,6 +56,8 @@ import { type TrafficShared } from './traffic-state.ts'
 
 /** How long one parking pass may spend asking the land whether a slot is clear of furniture (ms): about one saloon slot. */
 const CLEAR_MS = 4
+/** How long a coarse slot that failed to settle waits before it is tried again (ms). */
+const COARSE_RETRY_MS = 3000
 
 export function createTrafficSpawn(tc: TrafficShared) {
   const {
@@ -541,6 +543,8 @@ export function createTrafficSpawn(tc: TrafficShared) {
     if (dens <= 0) return 0
     return Math.min(1, (s.mapped ? 0.8 : 0.6) * (hour < 7 || hour > 20 ? 1.15 : 1) * dens)
   }
+  /** Slot -> when a coarse slot that failed to settle may be tried again (ms on the sim clock). */
+  const coarseRetry = new Map<number, number>()
   const park = (eye: readonly number[], hour: number) => {
     const cars = carModels()
     if (!cars.length) return
@@ -595,6 +599,7 @@ export function createTrafficSpawn(tc: TrafficShared) {
                 const free = clearOf(s, existing.model)
                 if (free === null) continue
                 fineSettleBudget--
+                tc.unvalidated.delete(i)
                 if (!free) {
                   tc.parked.delete(i)
                   tc.freeVehicle(existing)
@@ -615,6 +620,7 @@ export function createTrafficSpawn(tc: TrafficShared) {
               }
               continue
             }
+            if (!isFine && (coarseRetry.get(i) ?? 0) > now) continue
             if (spawnBudget <= 0) { spawnCapped = true; continue }
             if (chance(s.seed, 3) >= parkedFill(s, hour)) continue
             if (!s.aligned) {
@@ -651,8 +657,15 @@ export function createTrafficSpawn(tc: TrafficShared) {
             if (Math.abs(c.y + (m.looks[0]?.low[1] ?? 0) - g) > 8 || Math.abs(c.pitch) > 0.25 || Math.abs(c.roll ?? 0) > 0.22) {
               tc.freeVehicle(c)
               if (isFine) tc.gone.add(i)
+              else {
+                // A coarse slot that cannot be settled yet cannot progress: it does not spend a spawn of this pass, and it
+                // waits (a few seconds, or until its tile is fine) so a run of them never holds back the slots after it.
+                spawnBudget++
+                coarseRetry.set(i, now + COARSE_RETRY_MS)
+              }
               continue
             }
+            if (!isFine) tc.unvalidated.add(i)
             tc.indexVehicleImmediate(c)
             tc.parked.set(i, c)
           }
@@ -675,6 +688,7 @@ export function createTrafficSpawn(tc: TrafficShared) {
       if (!tc.parkSeen.has(i) && !vehicleThingOf(c.lifecycle)) {
         tc.pending.delete(c)
         tc.parked.delete(i)
+        tc.unvalidated.delete(i)
         tc.freeVehicle(c)
       }
     }

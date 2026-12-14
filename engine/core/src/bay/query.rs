@@ -2059,27 +2059,69 @@ fn kind_single_miss(x: i32, y: i32, z: i32, in_tunnel: bool, epoch: u32, idx: us
     }))
 }
 
-/// The column (`x`, `z`) built once for a band, rather than a query a cell (#1740): its ground, and whether any cell
-/// from `lo` to `hi` cells above it has a kind, edits left out. `None` where the single-cell route has more to say than
-/// the column does: a tunnel, a brickmap anywhere (its cells are asked one at a time), or nothing under the column.
+/// Whether nothing at all can stand in column (`x`, `z`) from `y_lo` to `y_hi` (pack cells; `y_lo` at least 3 above the
+/// ground, past the kerb and the treads), shown from the pack's own bounds without building the column (#1740): no
+/// tunnel, hero or deck, the block's highest top (fixtures included) below the band, or else no fixture whose reach
+/// meets the band, no surveyed top, trunk or building at or above its low edge. Conservative: `false` is "build it".
+fn band_open(packs: &[Pack], x: i32, z: i32, y_lo: i32, y_hi: i32, g: i32) -> bool {
+    if y_lo < g + 3 || STATE.with(|st| st.tunnels.borrow().near(x, z)) {
+        return false;
+    }
+    let (_, hero_n) = heroes_at(x, z, 1);
+    if hero_n > 0 || STATE.with(|st| state_with_ref(&st.bridges, |b| !b.eval_point(x as f32 + 0.5, z as f32 + 0.5, 1).is_empty())) {
+        return false;
+    }
+    let Some(p) = pick(packs, x, z, 1) else { return false };
+    let bx = ((x - p.gx0) >> BLOCK).clamp(0, p.bw - 1);
+    let bz = ((z - p.gz0) >> BLOCK).clamp(0, p.bw - 1);
+    if y_lo > p.highs[(bz * p.bw + bx) as usize] as i32 + 4 {
+        return true;
+    }
+    if !p.fixtures_near.is_empty() {
+        let px = ((x - p.gx0) >> PATCH).clamp(0, p.pw - 1);
+        let pz = ((z - p.gz0) >> PATCH).clamp(0, p.pw - 1);
+        for &fi in p.fixtures_near.get((pz * p.pw + px) as usize) {
+            let r = p.fixtures[fi as usize];
+            let pad = (r[6].max(0) + 9) / 10 + 2;
+            let y_pad = pad.max(4);
+            if y_hi >= r[1].min(r[4]) - y_pad
+                && y_lo <= r[1].max(r[4]) + y_pad
+                && x >= r[0].min(r[3]) - pad
+                && x <= r[0].max(r[3]) + pad
+                && z >= r[2].min(r[5]) - pad
+                && z <= r[2].max(r[5]) + pad
+            {
+                return false;
+            }
+        }
+    }
+    if p.top(x, z).is_some_and(|t| y_lo <= t + 8) || (!p.stems.is_empty() && p.has_stem_near(x, z, y_lo)) {
+        return false;
+    }
+    p.building_idx(x, z).is_none()
+}
+
+/// The column (`x`, `z`) built once for a band, rather than a query a cell (#1740): its ground (`city::ground`, the same
+/// the page asks and the per-cell route reads, not the column's own tread-rounded one), and whether any cell from `lo`
+/// to `hi` cells above it has a kind, edits left out. `None` where the single-cell route has more to say than the
+/// column does: a tunnel, a brickmap anywhere (its cells are asked one at a time), or nothing under the column.
 pub fn column_band(x: i32, z: i32, lo: i32, hi: i32) -> Option<(i32, bool)> {
     if crate::world_source::brickmap_count() > 0 {
         return None;
     }
-    let origin = crate::world_source::origin();
-    let [px, py0, pz] = origin.local_to_pack(x, 0, z);
+    let [px, py0, pz] = crate::world_source::origin().local_to_pack(x, 0, z);
     if STATE.with(|st| st.tunnels.borrow().near(px, pz)) {
         return None;
     }
+    let g = crate::city::ground(x, z);
     STATE.with(|st| state_with_ref(&st.packs, |packs| {
-        let g0 = pick(packs, px, pz, 1)?.ground(px, pz);
-        // Open air a few cells up (no fixture, canopy, building, stem or deck near: `fast_solid_check`) leaves only the
-        // surface under the band, which a band above 3 cells never reaches: the column need not be built.
-        if lo >= 3 && matches!(fast_solid_check(packs, px, g0 + 5, pz), Some(false)) {
-            return Some((g0 - py0, false));
+        pick(packs, px, pz, 1)?;
+        let (y_lo, y_hi) = (g + py0 + lo, g + py0 + hi);
+        if lo >= 3 && band_open(packs, px, pz, y_lo, y_hi, g + py0) {
+            return Some((g, false));
         }
-        let (c, _) = column_for_min_y(packs, px, pz, 1, Some(g0 + lo));
-        Some((c.g - py0, (c.g + lo..=c.g + hi).any(|py| kind_at(&c, px, py, pz, 1) != 0)))
+        let (c, _) = column_for_min_y(packs, px, pz, 1, Some(y_lo));
+        Some((g, (y_lo..=y_hi).any(|py| kind_at(&c, px, py, pz, 1) != 0)))
     }))
 }
 

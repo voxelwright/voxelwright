@@ -36,7 +36,7 @@ import {
   vehicleThingOf,
   vehicleToDriveOf,
 } from './vehicles.ts'
-import { planParkedWakes, raceLineNear, raceWreckRule } from './geometry.ts'
+import { parkedClear, planParkedWakes, raceLineNear, raceWreckRule } from './geometry.ts'
 import { rotate, turnOf, type FineCells } from './models-render.ts'
 import { RACE_WRECK_GONE, type TrafficShared } from './traffic-state.ts'
 
@@ -150,6 +150,20 @@ export function createTrafficWake(tc: TrafficShared) {
     const curThing = vehicleThingOf(c.lifecycle)
     if (isEvicted(c.lifecycle) || curThing || isWaking(c.lifecycle) || !motor) return !!curThing
     const prevInner = unwrapLifecycle(c.lifecycle)
+    // A car put down on coarse ground has never been asked whether it stands against furniture (#1740). It is asked now,
+    // on fine ground, before it wakes: blocked, it goes; on coarse ground still, it stays parked and pending.
+    if (prevInner.kind === 'parked' && c.slot !== undefined && tc.unvalidated.has(c.slot)) {
+      if (tc.o.fine && !tc.o.fine(c.x, c.z)) return false
+      if (!parkedClear(tc.o.land, { x: c.x, z: c.z, yaw: c.heading, long: c.model.long, wide: c.model.wide })) {
+        tc.unvalidated.delete(c.slot)
+        tc.gone.add(c.slot)
+        tc.pending.delete(c)
+        tc.parked.delete(c.slot)
+        tc.freeVehicle(c)
+        return false
+      }
+      tc.unvalidated.delete(c.slot)
+    }
     const wasEntryHeld = isEntryHeld(c.lifecycle)
     const prevToDrive = o2.toDrive ?? vehicleToDriveOf(c.lifecycle)
     const prevCrashedAt = o2.crashedAt ?? vehicleCrashedAtOf(c.lifecycle)
@@ -306,7 +320,7 @@ export function createTrafficWake(tc: TrafficShared) {
       tc.freeVehicle(c)
       toDriveCb?.(null)
     } else {
-      tc.vehicles.transition(c, { kind: 'parked', slot: c.slot, slotKey: c.slotKey, fineGround: true })
+      tc.vehicles.transition(c, { kind: 'parked', slot: c.slot, slotKey: c.slotKey, fineGround: !tc.unvalidated.has(c.slot) })
     }
     trimIdleFineKept()
   }
@@ -366,7 +380,7 @@ export function createTrafficWake(tc: TrafficShared) {
           tc.freeVehicle(c)
           toDriveCb?.(null)
         } else {
-          tc.vehicles.transition(c, { kind: 'parked', slot: c.slot, slotKey: c.slotKey, fineGround: true })
+          tc.vehicles.transition(c, { kind: 'parked', slot: c.slot, slotKey: c.slotKey, fineGround: !tc.unvalidated.has(c.slot) })
         }
         continue
       }

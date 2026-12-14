@@ -20,7 +20,7 @@ export const RULES = [
   [/^kits\/vehicles\//, 'vehicle controller and cameras', ['types', 'drive-cam', 'seat-view', 'riding', 'car-entry', 'vehicle-damage-snapshot', 'frame-worker-fixes', 'driving-hud']],
   [/^kits\/combat\//, 'combat and health', ['types', 'combat-tools', 'combat-aim-rig', 'combat-spells-regressions', 'player-recovery', 'police', 'weapon-roster-recoil', 'weapon-names']],
   [/^(games\/voxels-world\/places\/sf\/main\/tools-api\.ts|games\/voxels-world\/test\/weapon-names\.mjs)$/, 'the SF tool table naming each firearm (#1302)', ['types', 'weapon-names']],
-  [/^kits\/open-world\//, 'street simulation and sky', ['types', 'place-boot', 'almanac', 'street-soa', 'street-macro', 'lane-grid', 'street', 'traffic-ai', 'traffic-drivers', 'crowd-wiring', 'sf-life']],
+  [/^kits\/open-world\//, 'street simulation and sky', ['types', 'place-boot', 'almanac', 'street-soa', 'street-macro', 'lane-grid', 'street', 'traffic-ai', 'traffic-drivers', 'street-parked-validation', 'crowd-wiring', 'sf-life']],
   [/^games\/voxels-world\/src\/police/, 'police response and HUD', ['types', 'police', 'police-hud']],
   [/^games\/voxels-world\/src\/neighborhood/, 'neighborhoods', ['types', 'neighborhood', 'map-search', 'sf-neighborhood']],
   [/^games\/voxels-world\/places\/sf\/intro\//, 'intro chase', ['types', 'intro-route', 'intro-hud-rules', 'intro-chase', 'act-zero', 'mack']],
