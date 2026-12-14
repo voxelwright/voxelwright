@@ -344,6 +344,8 @@ export interface Doing { move: Move; t: number; aim?: readonly [number, number, 
 export const EACH = 24
 const MOST = 24_000
 const MAX_PEOPLE_TEMPORAL = 2048
+/** Floats of a box's last frame on the GPU: its middle and whether it is known, then its first two axes (#1682). */
+const BOX_PREV_FLOATS = 12
 /** What a box is made as: cloth is knit, skin is smooth, leather shines a little, screen glows cleanly at night. */
 const CLOTH = 0, SKIN = 1, LEATHER = 2, HAIR = 3, SCREEN = 4
 
@@ -360,6 +362,9 @@ struct U {
 }
 @group(0) @binding(0) var<uniform> u: U;
 @group(0) @binding(1) var<storage, read> personPrev: array<vec4f>;
+// Each box's own last frame (#1682): its middle (w 1 when known), and its first two axes. A limb's swing, a head's
+// turn and a stride in place move boxes that the person's root does not.
+@group(0) @binding(2) var<storage, read> boxPrev: array<vec4f>;
 ${GLOBALS}
 ${LOCAL_LIGHTS_STRUCT}
 @group(1) @binding(0) var<uniform> g: Globals;
@@ -382,6 +387,7 @@ struct Out {
   @location(7) @interpolate(flat) half: vec3f,
   @location(8) @interpolate(flat) form: vec4f,
   @location(9) @interpolate(flat) personIdx: u32,
+  @location(10) @interpolate(flat) boxIdx: u32,
 }
 const NEAR = 1.0;
 const FAR = 100000.0;
@@ -389,7 +395,7 @@ fn project(world: vec3f) -> vec4f {
   let d = dot(world, u.forward);
   return vec4f(dot(world, u.right) / (u.tanHalf * u.aspect), dot(world, u.up) / u.tanHalf, NEAR, d);
 }
-@vertex fn vs(@builtin(vertex_index) v: u32, @location(0) mid: vec4f, @location(1) half: vec4f, @location(2) c0: vec4f, @location(3) c1: vec4f, @location(4) colour: vec4f, @location(5) form: vec4f, @location(6) personIdx: u32) -> Out {
+@vertex fn vs(@builtin(vertex_index) v: u32, @builtin(instance_index) box: u32, @location(0) mid: vec4f, @location(1) half: vec4f, @location(2) c0: vec4f, @location(3) c1: vec4f, @location(4) colour: vec4f, @location(5) form: vec4f, @location(6) personIdx: u32) -> Out {
   let face = v / 6u;
   let corner = array<vec2f, 6>(vec2f(0, 0), vec2f(1, 0), vec2f(1, 1), vec2f(0, 0), vec2f(1, 1), vec2f(0, 1))[v % 6u] * 2.0 - 1.0;
   let axis = face >> 1u;
@@ -422,6 +428,7 @@ fn project(world: vec3f) -> vec4f {
   out.half = half.xyz;
   out.form = form;
   out.personIdx = personIdx;
+  out.boxIdx = box;
   return out;
 }
 fn hash3(c: vec3f) -> f32 {
@@ -451,7 +458,7 @@ fn field(c: vec3f, half: vec3f, form: vec4f, e: f32) -> f32 {
 }
 struct Lit { @location(0) colour: vec4f, @builtin(frag_depth) depth: f32 }
 struct LitVel { @location(0) colour: vec4f, @location(1) velocity: vec2f, @builtin(frag_depth) depth: f32 }
-struct BodyEval { lit: Lit, seen: vec3f }
+struct BodyEval { lit: Lit, seen: vec3f, local: vec3f }
 fn evalBody(in: Out) -> BodyEval {
   let made = u32(in.more.w);
   let far = max(length(in.seen), 1.0);
@@ -557,7 +564,7 @@ fn evalBody(in: Out) -> BodyEval {
   lit.colour = vec4f(max(col, vec3f(0.0)) * select(vec3f(1.0), pane.rgb, pane.a > 0.0 && length(seen) > pane.a), 1.0);
   let deep = max(dot(seen, u.forward), NEAR);
   lit.depth = clamp(NEAR / deep, 0.0, 1.0);
-  return BodyEval(lit, seen);
+  return BodyEval(lit, seen, at);
 }
 @fragment fn fs(in: Out) -> Lit {
   return evalBody(in).lit;
@@ -568,7 +575,24 @@ fn evalBody(in: Out) -> BodyEval {
   if (u.hasPrevCam >= 0.5) {
     let curClip = project(res.seen);
     let maxPeople = arrayLength(&personPrev) / 2u;
-    if (in.personIdx >= maxPeople || curClip.w <= 1e-4) {
+    let box = in.boxIdx * 3u;
+    let boxMid = select(vec4f(0.0), boxPrev[box], box + 2u < arrayLength(&boxPrev));
+    if (curClip.w <= 1e-4) {
+      vel = vec2f(2.0, 2.0);
+    } else if (boxMid.w > 0.5) {
+      // The point hit, in the box's own frame, where that box was last frame.
+      let pc0 = boxPrev[box + 1u].xyz;
+      let pc1 = boxPrev[box + 2u].xyz;
+      let prevPos = boxMid.xyz + pc0 * res.local.x + pc1 * res.local.y + cross(pc0, pc1) * res.local.z;
+      let prevClip = u.prevViewProj * vec4f(prevPos, 1.0);
+      if (prevClip.w <= 1e-4) {
+        vel = vec2f(2.0, 2.0);
+      } else {
+        let curNdc = curClip.xy / curClip.w;
+        let prevNdc = prevClip.xy / prevClip.w;
+        vel = vec2f(prevNdc.x - curNdc.x, curNdc.y - prevNdc.y) * 0.5;
+      }
+    } else if (in.personIdx >= maxPeople) {
       vel = vec2f(2.0, 2.0);
     } else {
       let curData = personPrev[in.personIdx * 2u];
@@ -1755,6 +1779,7 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
     entries: [
       { binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: {} },
       { binding: 1, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'read-only-storage' } },
+      { binding: 2, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'read-only-storage' } },
     ],
   })
   const bgl1 = device.createBindGroupLayout({
@@ -2117,12 +2142,14 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
   const boxes = device.createBuffer({ label: 'people-boxes', size: MOST * EACH * 4, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST })
   const boxPersonBuf = device.createBuffer({ label: 'people-box-person', size: MOST * 4, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST })
   const personPrevBuf = device.createBuffer({ label: 'people-prev', size: MAX_PEOPLE_TEMPORAL * 32, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
+  const boxPrevBuf = device.createBuffer({ label: 'people-box-prev', size: MOST * BOX_PREV_FLOATS * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
   const lain = device.createBuffer({ label: 'people-shadows', size: 1024 * 32, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST })
   const view0 = device.createBindGroup({
     layout: bgl0,
     entries: [
       { binding: 0, resource: { buffer: uniforms } },
       { binding: 1, resource: { buffer: personPrevBuf } },
+      { binding: 2, resource: { buffer: boxPrevBuf } },
     ],
   })
   // Bound again whenever the picture is another size: the march's panes are of the picture's size.
@@ -2134,6 +2161,7 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
   const packed = new Float32Array(MOST * EACH), shade = new Float32Array(1024 * 8)
   const boxPersonData = new Uint32Array(MOST)
   const personPrevData = new Float32Array(MAX_PEOPLE_TEMPORAL * 8)
+  const boxPrevData = new Float32Array(MOST * BOX_PREV_FLOATS)
   const uniformData = new Float32Array(40)
   const prevCamEye: [number, number, number] = [0, 0, 0]
   const prevCamWrap = {
@@ -2143,7 +2171,8 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
     up: [0, 1, 0] as readonly [number, number, number],
     tanHalf: 1,
   }
-  const prevPeople = new Map<number, { pos: [number, number, number]; yaw: number; seenTick: number }>()
+  /** Each person's root last frame, and each of their boxes (middle and first two axes, absolute cells, 9 floats a box). */
+  const prevPeople = new Map<number, { pos: [number, number, number]; yaw: number; seenTick: number; boxes: Float64Array; boxCount: number; boxSig: number }>()
   let personSeenTick = 0
   // Names and words: each is painted once into a slot of the sheet (`plateSheet`), and the slot longest unused is the
   // next to go. The sheet (8 MB on a desk) is made when the first plate comes (#708: a view with nobody in it, as
@@ -2187,6 +2216,7 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
       if (!self.from.length || !bodies || !bodiesVel || !shadows || !shadowsVel || !signed || !signedVel) {
         shadowPeopleCount = 0
         preparedSkinned = false
+        if (!self.from.length) prevPeople.clear()
         if (self.from.length) void warm()
         return false
       }
@@ -2255,8 +2285,9 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
         if (placed === 'hidden') { drawn.hidden++; continue }
         const claimedBySkinned = placed === 'skinned'
         const boxBefore = n / EACH
+        const lod = off > 450 ? 3 : off > 220 ? 2 : off > 60 ? 1 : 0
         if (!claimedBySkinned) {
-          n = figure(p, packed, n, anchor, off > 450 ? 3 : off > 220 ? 2 : off > 60 ? 1 : 0)
+          n = figure(p, packed, n, anchor, lod)
           drawn.figures++
         } else {
           n = drawHandCarry(p, packed, n, anchor)
@@ -2265,17 +2296,61 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
         const boxAfter = n / EACH
         if (boxAfter > boxBefore) {
           const personSlot = count < MAX_PEOPLE_TEMPORAL ? count : 0xffffffff
-          for (let b = boxBefore; b < boxAfter; b++) boxPersonData[b] = personSlot
+          for (let b = boxBefore; b < boxAfter; b++) { boxPersonData[b] = personSlot; boxPrevData[b * BOX_PREV_FLOATS + 3] = 0 }
           if (count < MAX_PEOPLE_TEMPORAL) {
             const isRagdoll = Boolean(p.ragdollPose?.limbs?.length)
             const prevRec = prevPeople.get(p.seed)
             let px = at[0], py = at[1], pz = at[2], pyaw = -1e9
-            if (!isRagdoll && prevRec) {
-              const pdx = at[0] - prevRec.pos[0], pdy = at[1] - prevRec.pos[1], pdz = at[2] - prevRec.pos[2]
-              if (pdx * pdx + pdy * pdy + pdz * pdz <= 150 * 150) {
-                px = prevRec.pos[0]; py = prevRec.pos[1]; pz = prevRec.pos[2]; pyaw = prevRec.yaw
+            const near = prevRec !== undefined && (at[0] - prevRec.pos[0]) ** 2 + (at[1] - prevRec.pos[1]) ** 2 + (at[2] - prevRec.pos[2]) ** 2 <= 150 * 150
+            if (!isRagdoll && near) {
+              px = prevRec.pos[0]; py = prevRec.pos[1]; pz = prevRec.pos[2]; pyaw = prevRec.yaw
+            }
+            // A box keeps its own history while the person is drawn with the same box topology (no change of detail,
+            // attachment mount, tool or carry) and has not jumped; otherwise it falls back to the root's motion, or to none.
+            const boxCount = boxAfter - boxBefore
+            let boxSig = (2166136261 ^ (boxCount << 4) ^ (lod << 2) ^ (claimedBySkinned ? 2 : 0) ^ (isRagdoll ? 1 : 0)) >>> 0
+            const mix = (v: number) => { boxSig = Math.imul(boxSig ^ (v | 0), 16777619) >>> 0 }
+            const extraList = p.look?.extra
+            if (extraList) {
+              for (let ei = 0; ei < extraList.length; ei++) {
+                const on = extraList[ei].on
+                for (let ci = 0; ci < on.length; ci++) mix(on.charCodeAt(ci))
+                mix(ei + 1)
               }
             }
+            for (let b = 0; b < boxCount; b++) {
+              const src = (boxBefore + b) * EACH
+              mix(Math.round(packed[src + 4] * 100))
+              mix(Math.round(packed[src + 5] * 100))
+              mix(Math.round(packed[src + 6] * 100))
+              mix(Math.round(packed[src + 15] * 100))
+              mix(Math.round(packed[src + 16] * 255))
+              mix(Math.round(packed[src + 17] * 255))
+              mix(Math.round(packed[src + 18] * 255))
+            }
+            // A ragdoll's limbs have no root motion to share, but each box still knows where it was.
+            const boxesKnown = near && prevRec.boxCount === boxCount && prevRec.boxSig === boxSig
+            // Kept in f64: absolute cells in San Francisco are 0.06 cells apart in f32 (rendering rule 3).
+            const rec = prevRec ?? { pos: [at[0], at[1], at[2]] as [number, number, number], yaw: curYaw, seenTick: personSeenTick, boxes: new Float64Array(boxCount * 9), boxCount, boxSig }
+            if (rec.boxes.length < boxCount * 9) rec.boxes = new Float64Array(boxCount * 9)
+            for (let b = 0; b < boxCount; b++) {
+              const src = (boxBefore + b) * EACH, dst = (boxBefore + b) * BOX_PREV_FLOATS, keep = b * 9
+              if (boxesKnown) {
+                boxPrevData[dst] = rec.boxes[keep] - anchor[0]
+                boxPrevData[dst + 1] = rec.boxes[keep + 1] - anchor[1]
+                boxPrevData[dst + 2] = rec.boxes[keep + 2] - anchor[2]
+                boxPrevData[dst + 3] = 1
+                boxPrevData[dst + 4] = rec.boxes[keep + 3]; boxPrevData[dst + 5] = rec.boxes[keep + 4]; boxPrevData[dst + 6] = rec.boxes[keep + 5]
+                boxPrevData[dst + 8] = rec.boxes[keep + 6]; boxPrevData[dst + 9] = rec.boxes[keep + 7]; boxPrevData[dst + 10] = rec.boxes[keep + 8]
+              } else boxPrevData[dst + 3] = 0
+              rec.boxes[keep] = packed[src] + anchor[0]
+              rec.boxes[keep + 1] = packed[src + 1] + anchor[1]
+              rec.boxes[keep + 2] = packed[src + 2] + anchor[2]
+              rec.boxes[keep + 3] = packed[src + 8]; rec.boxes[keep + 4] = packed[src + 9]; rec.boxes[keep + 5] = packed[src + 10]
+              rec.boxes[keep + 6] = packed[src + 12]; rec.boxes[keep + 7] = packed[src + 13]; rec.boxes[keep + 8] = packed[src + 14]
+            }
+            rec.boxCount = boxCount
+            rec.boxSig = boxSig
             const po = count * 8
             personPrevData[po + 0] = at[0] - anchor[0]
             personPrevData[po + 1] = at[1] - anchor[1]
@@ -2285,12 +2360,9 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
             personPrevData[po + 5] = py - anchor[1]
             personPrevData[po + 6] = pz - anchor[2]
             personPrevData[po + 7] = pyaw
-            if (prevRec) {
-              prevRec.pos[0] = at[0]; prevRec.pos[1] = at[1]; prevRec.pos[2] = at[2]
-              prevRec.yaw = curYaw; prevRec.seenTick = personSeenTick
-            } else {
-              prevPeople.set(p.seed, { pos: [at[0], at[1], at[2]], yaw: curYaw, seenTick: personSeenTick })
-            }
+            rec.pos[0] = at[0]; rec.pos[1] = at[1]; rec.pos[2] = at[2]
+            rec.yaw = curYaw; rec.seenTick = personSeenTick
+            if (!prevRec) prevPeople.set(p.seed, rec)
           }
         }
         count++
@@ -2339,6 +2411,7 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
       if (n) device.queue.writeBuffer(boxes, 0, packed, 0, n)
       if (boxCount) device.queue.writeBuffer(boxPersonBuf, 0, boxPersonData, 0, boxCount)
       if (uploadedPeople && boxCount) device.queue.writeBuffer(personPrevBuf, 0, personPrevData, 0, uploadedPeople * 8)
+      if (boxCount && preparedWriteVel) device.queue.writeBuffer(boxPrevBuf, 0, boxPrevData, 0, boxCount * BOX_PREV_FLOATS)
       if (drawnWeapons.length) device.queue.writeBuffer(weaponInstanceBuffer, 0, weaponFrames, 0, drawnWeapons.length * 12)
       if (lies) device.queue.writeBuffer(lain, 0, shade, 0, lies * 8)
       if (named) device.queue.writeBuffer(boards, 0, board, 0, named * 12)
@@ -2495,6 +2568,7 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
       boxes.destroy()
       boxPersonBuf.destroy()
       personPrevBuf.destroy()
+      boxPrevBuf.destroy()
       lain.destroy()
       boards.destroy()
       weaponInstanceBuffer.destroy()

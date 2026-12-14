@@ -93,8 +93,8 @@ recovers in-place from `device.lost` without reloading the page (`?gpuRecover=0`
 - Motion vectors: `march-shade.ts` computes analytic camera + virtual-reflection motion vectors (`hit.t + reflT` when
   `!hasPane` on mirror-dominant glass or smooth wet puddles) into `march.velocityView`, plus `surfaceAux` (`visNormalView` repurposed
   post-GTAO as `[0.25, 1.0]`-clamped matte demodulation albedo in `.rgb` and voxel-property reactive weight in `.a`).
-  `grass.ts` and `overlay-tbdr` track per-object motion (`pieces.ts` rigid body, `wheels.ts` hub-frame spin-free,
-  `people.ts` Y-rotation, `storefront-signs.ts` `eyeDelta`, `catenary-wires.ts` f64-anchored `prevViewProj`) via 2-target `*Vel` pipelines (`writeMask: 0` on transparent
+  `grass.ts` and `overlay-tbdr` track per-object motion (`pieces.ts` rigid body, `wheels.ts` hub frame with the previous roll,
+  `people.ts` per-limb-box previous pose, `storefront-signs.ts` `eyeDelta`, `catenary-wires.ts` f64-anchored `prevViewProj`) via 2-target `*Vel` pipelines (`writeMask: 0` on transparent
   glints/shadows/billows); `crumbs`, `screens`, flame tongues, and foreground `farModel` (`march.patchVelocity` via
   `farDepth < marchDepth` test) write sentinel `(2, 2)`, which `taa.ts` reconstructs with 12-tap FSR 1 EASU in Karis
   HDR space. Flowing and brick water (`water.ts`) also blend `(2, 2)` via `march.velocityFor`. Desktop/tablet keep

@@ -858,32 +858,68 @@ try {
         loadPayload: async () => ({ shops: [shop], plazas: [] }) })
       const { signPainter } = await import('/page/sign-paint.ts')
       const painter = signPainter(), paint = painter.paint, write = device.queue.writeBuffer
-      let signX, cameraX
+      let signX, cameraX, signInstance
       const separation = x => {
         retained.prepareSigns({ size }, { eye: [x,0,520000], forward: [0,0,1], right: [1,0,0], up: [0,1,0], tanHalf: 0.5 }, [0,0,-1], 1, 0)
         return signX - cameraX
       }
-      let fallbackMotion, fallbackOffset, phoneSigns
+      // Draw the retained fascia from 4 m in front of it and count the pixels it covers (#1656).
+      const onScreen = async () => {
+        const [lx, ly, lz] = signInstance, n = [signInstance[12], signInstance[13], signInstance[14]]
+        const at = [664000 + lx + n[0] * 40, ly + n[1] * 40, 520000 + lz + n[2] * 40]
+        const side = [64, 64], tex = f => device.createTexture({ size: side, format: f, usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC })
+        const col = tex('rgba8unorm'), dep = tex('depth32float')
+        if (!retained.prepareSigns({ size: side }, { eye: at, forward: [-n[0], -n[1], -n[2]], right: [1,0,0], up: [0,1,0], tanHalf: 0.5 }, [0,0,-1], 1, 0)) return 0
+        const enc = device.createCommandEncoder()
+        const pass = enc.beginRenderPass({ colorAttachments: [{ view: col.createView(), loadOp: 'clear', storeOp: 'store' }],
+          depthStencilAttachment: { view: dep.createView(), depthClearValue: 0, depthLoadOp: 'clear', depthStoreOp: 'discard' } })
+        retained.recordSigns(pass)
+        pass.end()
+        const out = device.createBuffer({ size: 64 * 64 * 4, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST })
+        enc.copyTextureToBuffer({ texture: col }, { buffer: out, bytesPerRow: 256 }, side)
+        device.queue.submit([enc.finish()])
+        await out.mapAsync(GPUMapMode.READ)
+        const px = new Uint8Array(out.getMappedRange())
+        let covered = 0
+        for (let i = 0; i < px.length; i += 4) if (px[i] + px[i + 1] + px[i + 2] > 0) covered++
+        out.destroy(); col.destroy(); dep.destroy()
+        return covered
+      }
+      let fallbackMotion, fallbackOffset, phoneSigns, signReady = false, signPixels = []
       try {
         painter.paint = async ({ w, h }) => {
-          const canvas = new OffscreenCanvas(w, h)
-          canvas.getContext('2d').fillRect(0, 0, w, h)
+          const canvas = new OffscreenCanvas(w, h), pen = canvas.getContext('2d')
+          pen.fillStyle = '#fff'
+          pen.fillRect(0, 0, w, h)
           return canvas.transferToImageBitmap()
         }
         device.queue.writeBuffer = function (buffer, offset, data, ...args) {
-          if (buffer.usage & GPUBufferUsage.VERTEX) signX = data[0]
+          if (buffer.usage & GPUBufferUsage.VERTEX) { signX = data[0]; signInstance = [...data.slice(0, 20)] }
           if (buffer.usage & GPUBufferUsage.UNIFORM) cameraX = data[0]
           write.call(this, buffer, offset, data, ...args)
         }
-        retained.frame({ eye })
-        await Promise.resolve()
-        retained.frame({ eye })
-        await Promise.resolve()
-        separation(664000.03)
+        // The neighbourhood defers its first sync by a frame when building a shop takes 2 ms or more (#1599), and the
+        // sign's picture comes back from the painter a task later: frame until the fascia is drawn, as the page does.
+        for (let i = 0; i < 20 && !signReady; i++) {
+          retained.frame({ eye })
+          await new Promise(r => setTimeout(r, 0))
+          // Each frame prepares, as the page does: a painted picture is laid out at the next prepare.
+          const prepared = retained.prepareSigns({ size }, { eye, forward: [0,0,1], right: [1,0,0], up: [0,1,0], tanHalf: 0.5 }, [0,0,-1], 1, 0)
+          signReady = prepared && retained.built && retained.stats.activeSigns === 1
+        }
+        // Let the new picture's 0.25 s dissolve finish; the fallback must not start it again.
+        await new Promise(r => setTimeout(r, 300))
+        signPixels.push(await onScreen())
+        // Only the floats the fallback itself uploads count: a stale value from before it reads as NaN.
+        signX = undefined
         world.coreReverted = true
         retained.frame({ eye })
+        signPixels.push(await onScreen())
         fallbackOffset = separation(664000.03)
         fallbackMotion = fallbackOffset - separation(664000.04)
+        world.coreReverted = false
+        retained.frame({ eye })
+        signPixels.push(await onScreen())
         const { setBudgetTier } = await import('/page/bay.ts')
         setBudgetTier('phone')
         const row = Array.from({ length: 36 }, (_, i) => ({ ...shop, n: 'Shop ' + i, x: shop.x + 3 * i }))
@@ -901,7 +937,7 @@ try {
       }
       return { sashes, beforeAerial, diffuse, paneGaps, windowGlass, viewport, glint, phoneSigns, traced, noShadows, ambientPaint, sunPaint, cloudPaint, sunNeon, cloudNeon, trim, back, room, side, occlusion, aerial, aerial2, aerial4, lit, fog, redInFog, before, swapped, reads,
         moving, movingFascia, staticOnly, shade, fineShade, fascia, shadedFascia, clearFascia, clear, disabled, missing, neon, clearNeon,
-        fitted, reverted, waiting, restored, fallbackMotion, fallbackOffset, error: (await device.popErrorScope())?.message }
+        fitted, reverted, waiting, restored, signReady, signPixels, fallbackMotion, fallbackOffset, error: (await device.popErrorScope())?.message }
     } finally {
       device.destroy()
     }
@@ -910,8 +946,12 @@ try {
   check(!street.error, street.error ?? 'Style C storefront colour and velocity passes validate')
   check(street.before === 1 && street.swapped === 2, 'A core replacement at equal revision refreshes stationary trim once')
   check(street.fitted && !street.reverted && !street.waiting && street.restored && street.reads === 3, 'Worker fallback removes fitted trim until matching sectors are visible')
-  check(Math.abs(street.fallbackOffset - 9.97) < 1e-6 && Math.abs(street.fallbackMotion - 0.01) < 1e-6,
-    `A retained sign moves by 0.01 cells during fallback (got ${street.fallbackMotion})`)
+  check(street.signReady, 'The retained fascia is synced, painted and prepared before the fallback is measured')
+  check(Number.isFinite(street.fallbackOffset) && Number.isFinite(street.fallbackMotion) &&
+    Math.abs(street.fallbackOffset - 9.97) < 1e-6 && Math.abs(street.fallbackMotion - 0.01) < 1e-6,
+    `A retained sign sits 9.97 cells away and moves by 0.01 cells during fallback (got ${street.fallbackOffset}, ${street.fallbackMotion})`)
+  check(street.signPixels.length === 3 && street.signPixels.every(n => n > 100 && n === street.signPixels[0]),
+    `The fascia covers the same pixels before, during and after the fallback (got ${street.signPixels.join(', ')})`)
   check(trim.motion.every(v => v === 0) && room.motion.every(v => v === 0x4000), 'The display rejects history and the trim keeps motion with half-float (2, 2)')
   check(street.sashes.every(([glass, lit, rail, casing]) => glass.motion.every(v => v === 0x4000)
     && [lit,rail,casing].every(p => p.rgb.some(v => v > 0) && p.motion.every(v => v === 0))),

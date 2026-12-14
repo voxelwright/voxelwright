@@ -25,7 +25,7 @@ const MAX_WHEELS = 256
 /** Maximum cached 3-LOD wheel GPU mesh sets on phones before evicting least-recently-used idle sets (#544). */
 export const PHONE_MAX_WHEEL_MESHES = 8
 const VERT_FLOATS = 15 // pos(3), normal(3), color(3), meta(4: spins, glowWeight, metallic, rough), finish(2: kind, along)
-const INST_FLOATS = 32 // centerR(4), axisXW(4), axisYRoll(4), axisZHeat(4), prevCenterValid(4), prevAxPad(4), prevAyPad(4), prevAzPad(4)
+const INST_FLOATS = 32 // centerR(4), axisXW(4), axisYRoll(4), axisZHeat(4), prevCenterValid(4), prevAxLeft(4), prevAyRoll(4), prevAzPad(4)
 const UNIFORM_BYTES = 192 // 48 floats (160 base + sunColour vec4f + ambient vec4f)
 
 /** What a face of the wheel is finished as, which the fragment shader draws its fine detail from (finish.x). */
@@ -122,6 +122,14 @@ const TAU = 6.2831853;
   let rad = centerR.w;
   let wid = axisXW.w;
 
+  // Last frame's roll turns spinning parts where they were (#1682): pure rotation moves every point but the hub.
+  // Calipers (props.x = 0) take the same fixed angle in both frames, so they keep only the wheel's own motion.
+  let prevSpin = prevAyPad.w * props.x + prevAxPad.w * (1.0 - props.x) * ${LEFT_CALIPER_SHIFT_RAD.toFixed(7)};
+  let pcr = cos(prevSpin);
+  let psr = sin(prevSpin);
+  let prx = pos.x * pcr + pos.y * psr;
+  let pry = -pos.x * psr + pos.y * pcr;
+
   let localPos = ax * (rx * rad) + ay * (ry * rad) + az * (pos.z * wid);
   let world = centerR.xyz + localPos - u.eye;
   let wn = normalize(ax * (rnx / rad) + ay * (rny / rad) + az * (normal.z / wid));
@@ -136,7 +144,7 @@ const TAU = 6.2831853;
   var out: Out;
   out.curClip = clip;
   out.pos = vec4f(clip.x - u.ndcJitter.x * clip.w, clip.y - u.ndcJitter.y * clip.w, clip.z, clip.w);
-  let prevLocal = prevAxPad.xyz * (rx * rad) + prevAyPad.xyz * (ry * rad) + prevAzPad.xyz * (pos.z * wid);
+  let prevLocal = prevAxPad.xyz * (prx * rad) + prevAyPad.xyz * (pry * rad) + prevAzPad.xyz * (pos.z * wid);
   let prevWorld = prevCenterValid.xyz + prevLocal;
   out.prevClip = u.prevViewProj * vec4f(prevWorld, 1.0);
   out.hasPrev = prevCenterValid.w;
@@ -1441,6 +1449,8 @@ interface VehicleState {
     prevAx: [number, number, number]
     prevAy: [number, number, number]
     prevAz: [number, number, number]
+    /** The roll the wheel was drawn at last frame (radians, side-signed as `ActiveWheel.roll`). */
+    prevRoll: number
     prevInit: boolean
   }[]
   lastSeen: number
@@ -1969,6 +1979,7 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
               prevAx: [1, 0, 0] as [number, number, number],
               prevAy: [0, 1, 0] as [number, number, number],
               prevAz: [0, 0, 1] as [number, number, number],
+              prevRoll: 0,
               prevInit: false,
             })),
             lastSeen: tick,
@@ -2300,6 +2311,7 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
         const pax = objValid ? ws.prevAx : w.ax
         const pay = objValid ? ws.prevAy : w.ay
         const paz = objValid ? ws.prevAz : w.az
+        const proll = objValid ? ws.prevRoll : w.roll
 
         const o = i * INST_FLOATS
         instData[o + 0] = w.world[0] - ax0
@@ -2329,7 +2341,7 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
         instData[o + 24] = pay[0]
         instData[o + 25] = pay[1]
         instData[o + 26] = pay[2]
-        instData[o + 27] = 0
+        instData[o + 27] = proll
         instData[o + 28] = paz[0]
         instData[o + 29] = paz[1]
         instData[o + 30] = paz[2]
@@ -2354,6 +2366,7 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
           ws.prevAx[0] = w.ax[0]; ws.prevAx[1] = w.ax[1]; ws.prevAx[2] = w.ax[2]
           ws.prevAy[0] = w.ay[0]; ws.prevAy[1] = w.ay[1]; ws.prevAy[2] = w.ay[2]
           ws.prevAz[0] = w.az[0]; ws.prevAz[1] = w.az[1]; ws.prevAz[2] = w.az[2]
+          ws.prevRoll = w.roll
           ws.prevInit = true
         }
       }
