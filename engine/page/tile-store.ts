@@ -15,7 +15,8 @@ const directory = 'vw-tiles-v1'
 /** Each payload's bytes and last use; a third element 1 marks a reservation whose payload is not written yet. */
 type Index = { files: Record<string, [number, number] | [number, number, 1]> }
 /** One kept set of hashes: a release seen recently (keyed by its manifest sha256), or a Place kept for offline play (`place:<id>`). */
-export interface PlaceRecord { pinned: boolean; used: number; hashes: string[]; offline?: boolean; release?: string; tier?: string; complete?: boolean; pointer?: string }
+export interface InstalledCity { manifest: string; files: Record<string, string> }
+export interface PlaceRecord { city?: InstalledCity; pinned: boolean; used: number; hashes: string[]; offline?: boolean; release?: string; tier?: string; complete?: boolean; pointer?: string }
 type Places = Record<string, PlaceRecord>
 /** What the store holds, in bytes: kept Places' wire copies, the wire cache and cooked tiles. */
 export interface StoreUsage { offline: number; cache: number; cooked: number; files: number }
@@ -79,14 +80,16 @@ export class TileStore {
    * Reservations are two-phase: the index names each payload as pending (`[bytes, time, 1]`) before it is written and
    * as held after, so a tab that dies mid-batch leaves space accounted for but never a payload `held` reports.
    */
-  private async mutate(change: ((places: Places) => void) | null, batch: { key: string; data: Blob }[] = []): Promise<{ ok: boolean; done: Set<string> }> {
+  private async mutate(change: ((places: Places) => void) | null, batch: { key: string; data: Blob }[] = [], valid?: () => boolean): Promise<{ ok: boolean; done: Set<string> }> {
     const done = new Set<string>()
     const size = batch.reduce((n, b) => n + b.data.size, 0)
-    if (!this.enabled || (batch.length && (batch.some(b => b.data.size > this.limit && !b.key.endsWith('.wire')) || this.pending + size > 64 * MiB))) return { ok: false, done }
+    if (!this.enabled || this.pending + size > 64 * MiB) return { ok: false, done }
     this.pending += size
     let ok = false
     try {
       await navigator.locks.request(directory, async () => {
+        // Check ownership at the serialization point. A later removal takes this same lock.
+        if (valid && !valid()) return
         // Resolved under the lock, every time: another tab or the far worker may have cleared the directory since.
         const dir = await this.dir()
         const index = await this.readIndex(dir)
@@ -105,22 +108,32 @@ export class TileStore {
         const limit = Math.min(this.limit, Math.floor((est.quota ?? Infinity) * 0.35))
         const cookedLimit = Math.min(this.cookedLimit, limit)
         // Everything together may use nine tenths of the quota; kept Places come first, the cache gives way to them.
-        const room = (est.quota ?? Infinity) * 0.9
         let cache = 0, cooked = 0, offline = 0
         for (const [name, [bytes]] of Object.entries(index.files)) {
           if (protectedFile(name)) offline += bytes
           else { cache += bytes; if (!name.endsWith('.wire')) cooked += bytes }
         }
+        const other = Math.max(0, (est.usage ?? 0) - offline - cache)
+        const room = Math.floor((est.quota ?? Infinity) * 0.9) - other
         const now = Date.now()
-        const writing = new Set<string>()
-        for (const { key, data } of batch) {
+        // LRU can reclaim everything except offline pins and this batch. Charge those first,
+        // keeping the old size until an atomic replacement actually closes.
+        const writing = new Map<string, { data: Blob; previous?: Index['files'][string] }>()
+        let reserved = 0, reservedCooked = 0
+        for (const { key, data } of batch.sort((a, b) => Number(protectedFile(b.key)) - Number(protectedFile(a.key)))) {
           const prot = protectedFile(key), isCooked = !key.endsWith('.wire')
-          const before = index.files[key]?.[0] ?? 0, grow = Math.max(0, data.size - before)
-          if (offline + grow > room || (!prot && data.size > (isCooked ? cookedLimit : limit))) continue
-          // The immutable key can be overwritten on repair. Reserve the larger size until close.
-          index.files[key] = [before + grow, now, 1]
-          if (prot) offline += grow; else { cache += grow; if (isCooked) cooked += grow }
-          writing.add(key)
+          const previous = index.files[key]
+          const before = previous?.[0] ?? 0, bytes = Math.max(before, data.size), grow = bytes - before
+          if (!data.size || offline + reserved + (prot ? grow : bytes) > room) continue
+          if (!prot && (reserved + bytes > limit || (isCooked && reservedCooked + bytes > cookedLimit))) continue
+          index.files[key] = [bytes, now, 1]
+          if (prot) offline += grow
+          else {
+            reserved += bytes
+            cache += grow
+            if (isCooked) { reservedCooked += bytes; cooked += grow }
+          }
+          writing.set(key, { data, previous })
         }
         if (live || cache > limit || cooked > cookedLimit || offline + cache > room) {
           const files = Object.entries(index.files).sort((a, b) => a[1][1] - b[1][1])
@@ -137,13 +150,13 @@ export class TileStore {
           }
         }
         await write(dir, 'index', JSON.stringify(index))
-        for (const { key, data } of batch) {
-          if (!writing.has(key)) continue
+        for (const [key, { data }] of writing) {
           // Any failure (quota, a revoked handle) stops the batch; what did not land is released below.
           try { await write(dir, key, data); done.add(key) } catch { break }
         }
-        for (const key of writing) {
-          if (done.has(key)) index.files[key].length = 2
+        for (const [key, { data, previous }] of writing) {
+          if (done.has(key)) index.files[key] = [data.size, now]
+          else if (previous) index.files[key] = previous
           else { delete index.files[key]; try { await dir.removeEntry(key) } catch { /* never written */ } }
         }
         if (writing.size) await write(dir, 'index', JSON.stringify(index))
@@ -170,10 +183,10 @@ export class TileStore {
    * keep; while a newer release is still coming, the caller passes the old and new sets together and swaps to the new
    * one alone when it is complete, which removes the old release's orphans.
    */
-  async keepPlace(id: string, record: Omit<PlaceRecord, 'pinned' | 'used' | 'offline'>): Promise<boolean> {
+  async keepPlace(id: string, record: Omit<PlaceRecord, 'pinned' | 'used' | 'offline'>, valid?: () => boolean): Promise<boolean> {
     return (await this.mutate(places => {
       places['place:' + id] = { ...record, hashes: record.hashes.filter(h => HASH.test(h)), offline: true, pinned: true, used: Date.now() }
-    })).ok
+    }, [], valid)).ok
   }
   /** Lets a kept Place go: its copies become ordinary cache, and those no recent release lists are removed now. */
   async dropPlace(id: string): Promise<void> {
@@ -240,10 +253,11 @@ export class TileStore {
     return (await this.mutate(null, [{ key: hash + '.' + kind, data: bytes }])).done.size === 1
   }
   /** Writes several payloads under one lock and one index write. Resolves with the hashes stored. */
-  async putMany(kind: string, items: { hash: string; data: Blob }[]): Promise<Set<string>> {
-    const batch = items.filter(i => HASH.test(i.hash)).map(i => ({ key: i.hash + '.' + kind, data: i.data }))
+  async putMany(kind: string, items: { hash: string; data: Blob }[], valid?: () => boolean): Promise<Set<string>> {
+    const unique = new Map(items.filter(i => HASH.test(i.hash)).map(i => [i.hash, i.data]))
+    const batch = Array.from(unique, ([hash, data]) => ({ key: hash + '.' + kind, data }))
     if (!batch.length) return new Set()
-    return new Set([...(await this.mutate(null, batch)).done].map(k => k.slice(0, 64)))
+    return new Set([...(await this.mutate(null, batch, valid)).done].map(k => k.slice(0, 64)))
   }
 }
 export const tileStore = new TileStore()

@@ -631,3 +631,251 @@ test('Background Fetch transfers wire copies through the real SW to R5, and deni
     delete globalThis.location
   }
 })
+
+const payload = (letter, size) => ({ hash: letter.repeat(64), data: new Blob([letter.repeat(size)]) })
+
+test('aggregate admission limits wire, cooked, replacement and pinned batches after reopen', async () => {
+  const f = opfsFixture(1000)
+  const open = () => new TileStore(f.storage, 10, 5)
+  const store = open()
+  const batch = async (kind, items, expected) => {
+    const done = await store.putMany(kind, items)
+    assert.deepEqual([...done].sort(), expected.map(x => x.repeat(64)).sort())
+    const next = open(), held = await next.held(kind)
+    for (const { hash, data } of items) {
+      if (!done.has(hash)) continue
+      assert.equal(held.get(hash), data.size)
+      assert.deepEqual(await next.read(hash, kind), await data.arrayBuffer())
+    }
+    const u = await next.usage()
+    assert.ok(u.cache + u.cooked <= 10 && u.cooked <= 5)
+  }
+  await batch('wire', ['a','b','c'].map(x => payload(x, 6)), ['a'])
+  assert.equal((await open().usage()).cache, 6)
+  await batch('wire', [payload('a', 2), payload('b', 4), payload('c', 1)], ['a','b'])
+  assert.equal((await open().usage()).cache, 6, 'shrinking repair releases its reservation')
+  await batch('wire', [payload('a', 7), payload('b', 5), payload('c', 3)], ['a','c'])
+  await batch('cooked', [payload('a', 4), payload('b', 2), payload('c', 1)], ['a','c'])
+  await store.keepPlace('sf', { hashes: ['d'.repeat(64)] })
+  f.storage.estimate = async () => ({ quota: 100, usage: 70 })
+  await batch('wire', [payload('a', 9), payload('d', 15), payload('c', 5)], ['c','d'])
+  assert.equal((await open().usage()).offline, 15)
+  f.storage.estimate = async () => ({ quota: 100, usage: 90 })
+  await batch('wire', [payload('a', 6), payload('b', 6)], [])
+  assert.equal((await open().usage()).offline, 15)
+})
+
+test('a failed replacement close preserves the previous file, releases the batch and permits repair', async () => {
+  const f = opfsFixture(1000)
+  const store = new TileStore(f.storage, 10)
+  const a = payload('a', 2), b = payload('b', 3)
+  await store.putMany('wire', [a,b])
+  const dir = await f.storage.getDirectory(), handle = dir.getFileHandle
+  dir.getFileHandle = async (name, opts) => {
+    const h = await handle(name, opts)
+    if (name !== a.hash + '.wire') return h
+    return { ...h, createWritable: () => ({ ...h.createWritable(), close() { throw new Error('quota') }, async abort() {} }) }
+  }
+  const items = [payload('a', 6), payload('b', 4)]
+  assert.equal((await store.putMany('wire', items)).size, 0)
+  const reopened = new TileStore(f.storage, 10)
+  assert.deepEqual(await reopened.held(), new Map([[a.hash, 2], [b.hash, 3]]))
+  assert.deepEqual(await reopened.read(a.hash, 'wire'), await a.data.arrayBuffer())
+  dir.getFileHandle = handle
+  assert.equal((await reopened.putMany('wire', items)).size, 2)
+  assert.deepEqual(await new TileStore(f.storage).held(), new Map([[a.hash, 6], [b.hash, 4]]))
+})
+
+test('parallel batches reserve against the first writer after close', async () => {
+  const f = opfsFixture(1000), open = () => new TileStore(f.storage, 10)
+  const a = payload('a', 6), b = payload('b', 4), c = payload('c', 6)
+  const dir = await f.storage.getDirectory(), handle = dir.getFileHandle
+  const waiting = Promise.withResolvers(), resume = Promise.withResolvers()
+  dir.getFileHandle = async (name, opts) => {
+    const h = await handle(name, opts)
+    if (name === a.hash + '.wire' && opts?.create) { waiting.resolve(); await resume.promise }
+    return h
+  }
+  const first = open().putMany('wire', [a])
+  await waiting.promise
+  assert.equal((await open().held()).size, 0)
+  const second = open().putMany('wire', [b,c])
+  resume.resolve()
+  assert.deepEqual(await first, new Set([a.hash]))
+  assert.deepEqual(await second, new Set([b.hash, c.hash]))
+  assert.deepEqual(await open().held(), new Map([[b.hash, 4], [c.hash, 6]]))
+})
+
+for (const remove of ['cancel', 'clear']) for (const write of ['keepPlace', 'putMany']) {
+  for (const restart of [false, true]) test(`late ${write} after pause and ${remove}, restart=${restart}`, async () => {
+    net.current = makeRelease()
+    const f = opfsFixture(64 * GiB), store = new TileStore(f.storage)
+    const p = new OfflinePlace(place(store).source, { store, fetch: net.fetch, tier: 'phone' })
+    const waiting = Promise.withResolvers(), resume = Promise.withResolvers()
+    const commit = store[write].bind(store)
+    store[write] = async (...args) => {
+      store[write] = commit
+      waiting.resolve()
+      await resume.promise
+      return commit(...args)
+    }
+    const late = p.download()
+    await waiting.promise
+    p.pause()
+    await p[remove]()
+    assert.equal(await store.place('sf'), null)
+    if (restart) {
+      net.current = makeRelease(new Set(['tiles/0/0_0.bay']))
+      await p.refresh()
+      await p.download()
+    }
+    resume.resolve()
+    await late
+    const reopened = new TileStore(f.storage), record = await reopened.place('sf')
+    assert.equal(p.snapshot.state, restart ? 'kept' : 'none')
+    if (restart) {
+      assert.equal(record?.release, net.current.release)
+      assert.equal(record?.complete, true)
+      assert.deepEqual(new Set((await reopened.held()).keys()), new Set(record.hashes))
+    } else {
+      assert.equal(record, null)
+      assert.equal((await reopened.held()).size, 0)
+    }
+  })
+}
+
+test('both tiers keep names, traffic, transit, fleet and mesh sidecars by content, with exact sizes', () => {
+  const rec = path => ({ path, sha256: sha(path), bytes: 100 })
+  const library = folder => ({ index: rec(folder + '/index.json'), objects: { one: rec(folder + '/one.json') } })
+  const manifest = { levels: [], names: { one: rec('names/one.json') }, life: library('life'), cars: library('cars') }
+  manifest.life.objects.transit = rec('life/transit.json')
+  manifest.cars.objects.mesh = rec('cars/hero.hms')
+  const objects = [...Object.values(manifest.names), ...[manifest.life, manifest.cars].flatMap(lib => [lib.index, ...Object.values(lib.objects)])]
+  const sizes = Object.fromEntries(objects.map(o => [o.sha256, 20]))
+  for (const tier of ['phone', 'desktop']) {
+    const p = planPlace(manifest, sha('pin'), new URL(ORIGIN), tier, { version: 1, sizes })
+    assert.deepEqual(new Set(p.objects.map(o => o.hash)), new Set(Object.keys(sizes)))
+    assert.equal(p.wireBytes, 140)
+    assert.equal(p.decodedBytes, 700)
+    assert.equal(p.exact, true)
+  }
+})
+
+test('pause can flush a partial batch, but a following removal revokes a late fetch', async () => {
+  for (const action of ['pause', 'cancel', 'clear']) {
+    net.current = makeRelease()
+    const f = opfsFixture(64 * GiB), store = new TileStore(f.storage)
+    const waiting = Promise.withResolvers(), resume = Promise.withResolvers()
+    const p = new OfflinePlace(place(store).source, { store, fetch: net.fetch, tier: 'phone', fetchCopy: async () => {
+      waiting.resolve()
+      await resume.promise
+      return { data: new Blob(['pending']), wire: 7 }
+    } })
+    const run = p.download()
+    await waiting.promise
+    p.pause()
+    if (action !== 'pause') await p[action]()
+    resume.resolve()
+    await run
+    const next = new TileStore(f.storage)
+    assert.equal(p.snapshot.state, action === 'pause' ? 'paused' : 'none')
+    assert.equal((await next.held()).size > 0, action === 'pause')
+    assert.equal(!!(await next.place('sf')), action === 'pause')
+  }
+})
+
+test('a changed survey with the same terrain pin updates only that file and keeps the previous survey until commit', async () => {
+  const f = opfsFixture(64 * GiB), store = new TileStore(f.storage)
+  const data = new Map(), asked = []
+  const manifest = Buffer.from(JSON.stringify({ version: 1, levels: [] }))
+  const release = sha(manifest), base = 'releases/' + release + '/manifest.json'
+  const asset = (path, text) => {
+    const sha256 = sha(text)
+    data.set(sha256, text)
+    return { path, sha256, bytes: text.length, wire: text.length }
+  }
+  const before = asset('bay/landmarks.bin', 'landmarks v1')
+  const after = asset('bay/landmarks.bin', 'landmarks v2')
+  const map = asset('bay/map.bin', 'GPS')
+  const wheel = asset('wheels/rim.bin', 'rim')
+  const objects = [before, map, wheel]
+  const pointer = { version: 1, release, manifest: base, offline: { objects, manifestBytes: manifest.length, wire: manifest.length } }
+  const get = async at => at.pathname.endsWith('/current.json') ? Response.json(pointer)
+    : at.pathname.endsWith('/manifest.json') ? new Response(manifest) : Response.json({ version: 1, sizes: {} })
+  let pause = false
+  const p = new OfflinePlace(place(store).source, { store, tier: 'phone', fetch: get, fetchCopy: async (url, hash) => {
+    asked.push(new URL(url).pathname)
+    if (pause) { p.pause(); throw new Error('offline') }
+    const bytes = new Blob([hash === release ? manifest : data.get(hash)])
+    return { data: bytes, wire: bytes.size }
+  } })
+  await p.download()
+  assert.equal(p.snapshot.state, 'kept')
+  const files = (await store.place('sf')).city.files
+  assert.equal(files['/assets/wheels/rim.bin'], wheel.sha256)
+  assert.equal(files['/sf/wheels/rim.bin'], wheel.sha256)
+  assert.equal(asked.filter(path => path.endsWith('/rim.bin')).length, 1)
+  objects[0] = after
+  const update = await p.refresh()
+  assert.equal(update.state, 'update')
+  assert.equal(update.plan.wireBytes, after.wire)
+  pause = true
+  await p.download()
+  const installed = async () => (await new TileStore(f.storage).place('sf')).city.files['/bay/landmarks.bin']
+  assert.equal(await installed(), before.sha256)
+  pause = false
+  asked.length = 0
+  await p.download()
+  assert.equal(await installed(), after.sha256)
+  assert.deepEqual(asked, ['/bay/landmarks.bin'])
+  assert.ok(!(await store.held()).has(before.sha256))
+  delete pointer.offline
+  await p.refresh()
+  await p.download()
+  assert.equal(p.snapshot.state, 'error')
+  assert.equal(await installed(), after.sha256)
+})
+
+test('junction reader follows the page decision, malformed realm JSON never blocks boot, and Request no-cache bypasses OPFS', async () => {
+  const { openInstalledCity, installJunctionReader } = await import('../page/offline.ts')
+  const prevDoc = globalThis.document, prevLoc = globalThis.location, prevFetch = globalThis.fetch
+  const prevFiles = globalThis.__vwInstalledCityFiles, prevUse = globalThis.__vwUseInstalledFiles
+  try {
+    globalThis.location = new URL(ORIGIN)
+    const badTag = { textContent: '{not-json' }
+    globalThis.document = { getElementById: id => id === 'realm' ? badTag : null }
+    await openInstalledCity()
+    assert.equal(globalThis.__vwInstalledCityFiles, null, 'malformed inline realm JSON fails open')
+
+    const wire = Buffer.from('stored-graph')
+    const hash = sha(wire)
+    await tileStore.clear()
+    await tileStore.keepPlace('sf', { hashes: [hash], release: hash, complete: true, pointer: '/bay/current.json',
+      city: { manifest: '/bay/manifest.json', files: { '/bay/junctions.bin': hash } } })
+    await tileStore.put(hash, 'wire', new Blob([new Uint8Array([0]), wire]))
+
+    const netHits = []
+    globalThis.fetch = async (input) => {
+      netHits.push(input instanceof Request ? input.url : String(input))
+      return new Response('network-graph')
+    }
+    installJunctionReader()
+    // Page declined the installed city -> worker receives null and must stay on network even though OPFS holds 'sf'.
+    globalThis.__vwUseInstalledFiles(null)
+    assert.equal(await (await globalThis.fetch('/bay/junctions.bin')).text(), 'network-graph')
+    assert.equal(netHits.length, 1)
+
+    // Page accepted the installed city -> worker reads from OPFS, except when Request asks for cache: 'no-cache'.
+    globalThis.__vwUseInstalledFiles({ '/bay/junctions.bin': hash })
+    assert.equal(await (await globalThis.fetch('/bay/junctions.bin')).text(), 'stored-graph')
+    assert.equal(netHits.length, 1)
+    assert.equal(await (await globalThis.fetch(new Request(new URL('/bay/junctions.bin', ORIGIN), { cache: 'no-cache' }))).text(), 'network-graph')
+    assert.equal(netHits.length, 2)
+  } finally {
+    globalThis.document = prevDoc
+    globalThis.location = prevLoc
+    globalThis.fetch = prevFetch
+    globalThis.__vwInstalledCityFiles = prevFiles
+    globalThis.__vwUseInstalledFiles = prevUse
+  }
+})

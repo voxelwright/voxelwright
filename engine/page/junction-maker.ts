@@ -6,7 +6,8 @@ import { JunctionRouter, junctionBuffers, loadJunctionGraph, type JunctionMakerA
 
 const me = self as unknown as Worker
 me.onmessage = (e: MessageEvent<JunctionMakerAsk>) => {
-  const { url, waitMs, opts } = e.data
+  const { url, waitMs, opts, installedFiles } = e.data
+  ;(globalThis as { __vwUseInstalledFiles?: (files?: Record<string, string> | null) => void }).__vwUseInstalledFiles?.(installedFiles ?? null)
   loadJunctionGraph(url, waitMs).then((graph) => {
     const tables = new JunctionRouter(graph, opts).tables()
     me.postMessage({ graph, tables } satisfies JunctionMakerAnswer, junctionBuffers(graph, tables))

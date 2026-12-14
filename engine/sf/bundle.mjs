@@ -337,6 +337,14 @@ export async function bundlePage({ root, out, esbuild, extra = {}, landing = fal
     if (text.includes('__VW_ASSET_')) fail(`unresolved asset token in assets/${file}`)
     chunkTexts.set(file, text)
   }
+  // SF alone has an offline entry. Select the installed city before local.ts reads the
+  // inline realm. Keep the junction worker synchronous so it never loses its first message.
+  const offline = resolvedTargets.__VW_ASSET_offline__
+  if (offline) {
+    const router = resolvedTargets['__VW_ASSET_junction-maker__'].slice(2)
+    chunkTexts.set(router, `import{installJunctionReader}from"${offline}";installJunctionReader();\n` + chunkTexts.get(router))
+    chunkTexts.set('main-00000000.js', `import{openInstalledCity}from"${offline}";await openInstalledCity();await import("${resolvedTargets.__VW_ASSET_main__}");`)
+  }
   // Rehash chunks in reverse topological order (with SCC cycle handling) so rewritten importers always get fresh immutable hashes.
   const { renames, contents } = rehashChunks(chunkTexts)
   mkdirSync(assetDir, { recursive: true })
@@ -375,7 +383,8 @@ export async function bundlePage({ root, out, esbuild, extra = {}, landing = fal
   if (unmapped.size) fail(`modules started by \`new URL(..., import.meta.url)\` that are not bundle entries (add them to sf/bundle.mjs's entries): ${[...unmapped].join(', ')}`)
   const jsFiles = readdirSync(assetDir).filter((f) => f.endsWith('.js'))
   const moduleCount = Object.keys(built.metafile?.inputs ?? {}).length
-  return { mainScriptHref: `../assets/${entryFiles.main}`, coreAsset, mainChunks, bundleCount: jsFiles.length, moduleCount, entryFiles, landingScript }
+  const start = offline ? renames.get('main-00000000.js') : entryFiles.main
+  return { mainScriptHref: `../assets/${start}`, coreAsset, mainChunks, bundleCount: jsFiles.length, moduleCount, entryFiles, landingScript }
 }
 
 /**
