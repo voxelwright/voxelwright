@@ -1057,9 +1057,15 @@ export const PARKED_CLEAR = 5
 
 /**
  * Whether a parked car's footprint, grown by `clear` cells, is free of anything solid from 0.3 to 1.3 m above the
- * ground under it (#1740). Asked once a slot (a blocked one stays gone): about 1,600 columns for a saloon. On Columbus Ave a slot put a car's flank against a bollard and a bench: the slots come from
- * the street graph (sf/life.py) and know nothing of the furniture baked into the tiles, so the spawn asks the land.
+ * ground under it (#1740). Asked once a slot, and only on fine ground (a coarse answer is not the tile's furniture):
+ * on Columbus Ave a slot put a car's flank against a bollard and a bench: the slots come from the street graph
+ * (sf/life.py) and know nothing of the furniture baked into the tiles, so the spawn asks the land.
  * The kerb's 10 cm lip is below the band; a pole, a bench, a hydrant, a planter, a shrub or a wall is in it.
+ *
+ * Every world cell in the rotated footprint's bounding box is turned back into the car's frame and kept if it lies
+ * inside the grown rectangle, and every height of the band is read: rotating a grid of unit steps and rounding leaves
+ * holes and double reads, and a post one cell across sat in a hole (a 46 x 19 car at yaw 0.79 missed one at (1, 1)).
+ * It stops at the first solid cell.
  */
 export function parkedClear(
   land: { ground_at(x: number, z: number): number; world_kind(x: number, y: number, z: number): number },
@@ -1068,15 +1074,15 @@ export function parkedClear(
 ): boolean {
   const fx = Math.cos(slot.yaw), fz = Math.sin(slot.yaw), rx = -fz, rz = fx
   const hl = slot.long / 2 + clear, hw = slot.wide / 2 + clear
-  // A cell apart, edges included, every 20 cm up: a post one cell across always meets a sample.
-  const na = Math.ceil(2 * hl), nb = Math.ceil(2 * hw)
-  for (let i = 0; i <= na; i++) {
-    const a = -hl + (2 * hl * i) / na
-    for (let j = 0; j <= nb; j++) {
-      const b = -hw + (2 * hw * j) / nb
-      const x = Math.round(slot.x + fx * a + rx * b), z = Math.round(slot.z + fz * a + rz * b)
+  // A world cell (x, z) is the point (x, z): in the car's frame it is (a, b) along and across.
+  const ex = Math.abs(fx) * hl + Math.abs(rx) * hw, ez = Math.abs(fz) * hl + Math.abs(rz) * hw
+  const eps = 1e-9
+  for (let z = Math.ceil(slot.z - ez); z <= Math.floor(slot.z + ez); z++) {
+    for (let x = Math.ceil(slot.x - ex); x <= Math.floor(slot.x + ex); x++) {
+      const dx = x - slot.x, dz = z - slot.z
+      if (Math.abs(dx * fx + dz * fz) > hl + eps || Math.abs(dx * rx + dz * rz) > hw + eps) continue
       const g = land.ground_at(x, z)
-      for (let h = 3; h <= 13; h += 2) if (land.world_kind(x, g + h, z)) return false
+      for (let h = 3; h <= 13; h++) if (land.world_kind(x, g + h, z)) return false
     }
   }
   return true

@@ -54,6 +54,9 @@ import {
 } from './geometry.ts'
 import { type TrafficShared } from './traffic-state.ts'
 
+/** How long one parking pass may spend asking the land whether a slot is clear of furniture (ms): about one saloon slot. */
+const CLEAR_MS = 4
+
 export function createTrafficSpawn(tc: TrafficShared) {
   const {
     roads,
@@ -564,6 +567,16 @@ export function createTrafficSpawn(tc: TrafficShared) {
     let fineSettleBudget = tc.filled ? 12 : Infinity
     let spawnBudget = tc.filled ? 6 : Infinity
     let spawnCapped = false
+    // A clear saloon slot reads about 1,700 columns of 11 heights, 1 to 2 ms: a pass asks for at most CLEAR_MS of them,
+    // and the rest wait for the next frame (the first pass and a teleport included), so a street of slots never stalls one.
+    const clearBy = performance.now() + CLEAR_MS
+    let asked = 0
+    /** Whether a slot is clear of furniture, or `null` when this pass has spent its time (ask again next frame). */
+    const clearOf = (s: Slot, m: { long: number; wide: number }): boolean | null => {
+      if (asked > 0 && performance.now() > clearBy) { spawnCapped = true; return null }
+      asked++
+      return parkedClear(tc.o.land, { x: s.x, z: s.z, yaw: s.yaw, long: m.long, wide: m.wide })
+    }
     if (tc.placeConfig.parkedVehicleDensity > 0) {
       for (let gx = Math.floor((eye[0] - parkedKeep) / GRID); gx <= Math.floor((eye[0] + parkedKeep) / GRID); gx++) {
         for (let gz = Math.floor((eye[2] - parkedKeep) / GRID); gz <= Math.floor((eye[2] + parkedKeep) / GRID); gz++) {
@@ -578,7 +591,16 @@ export function createTrafficSpawn(tc: TrafficShared) {
             if (existing) {
               const exThing = vehicleThingOf(existing.lifecycle)
               if (!isFineGround(existing.lifecycle) && !exThing && !isWaking(existing.lifecycle) && isFine && fineSettleBudget > 0) {
+                // The car stood on coarse ground, before its tile's furniture was in: the decision is taken now, on fine.
+                const free = clearOf(s, existing.model)
+                if (free === null) continue
                 fineSettleBudget--
+                if (!free) {
+                  tc.parked.delete(i)
+                  tc.freeVehicle(existing)
+                  tc.gone.add(i)
+                  continue
+                }
                 settle(existing, true)
                 tc.syncVehicle(existing)
                 const inner = unwrapLifecycle(existing.lifecycle)
@@ -608,9 +630,13 @@ export function createTrafficSpawn(tc: TrafficShared) {
             const paint = pickCivilianPaint(m, () => chance(s.seed, 5), () => chance(s.seed, 6))
             if (tc.parkLiveBoxes.length && overlapsLiveVehicle({ x: s.x, z: s.z, yaw: s.yaw, long: m.long, wide: m.wide }, tc.parkLiveBoxes)) continue
             if (inLane(s.x, s.z, m.wide / 2) || carInTrack(s.x, s.z, s.yaw, m.long, m.wide)) { tc.gone.add(i); tc.inLanes++; continue }
-            // The ground answered above, so the tile and its furniture are in: a blocked slot stays gone.
-            // A blocked slot costs a spawn's turn, so a street of them is asked over several passes, not in one frame.
-            if (!parkedClear(tc.o.land, { x: s.x, z: s.z, yaw: s.yaw, long: m.long, wide: m.wide })) { tc.gone.add(i); spawnBudget--; continue }
+            // Only fine ground holds the furniture: a coarse answer would mark a slot gone (or clear) for good on
+            // ground the tile then contradicts. A car put down on coarse ground is asked again when its tile settles.
+            if (isFine) {
+              const free = clearOf(s, m)
+              if (free === null) continue
+              if (!free) { tc.gone.add(i); continue }
+            }
             spawnBudget--
             const c = tc.vehicles.alloc({
               id: tc.ids++, model: m, paint, kind: 'parked', seed: s.seed,
