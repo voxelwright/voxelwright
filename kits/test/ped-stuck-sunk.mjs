@@ -14,6 +14,7 @@
 import { readFile } from 'node:fs/promises'
 import { createWalkGraph } from '../../engine/sf-walks.mjs'
 import { street } from '../open-world/street/index.ts'
+import { advanceWatchTime } from '../open-world/street/ped-system.ts'
 import { detectPedestrianGlitches } from '../../engine/page/recorder.ts'
 
 const failures = []
@@ -455,14 +456,21 @@ console.log('5. street.ts & sf-walks.mjs never teleport diverged pedestrians on 
     shocks.push({ at: [cx + 40, fy, cz], radius: 22, t: getClock() })
     for (let f = 0; f < 280; f++) step(0.05)
 
-    // Baseline positions near cx while nominal route is far east; verify at least one diverged walker exists.
+    // Baseline positions near cx while nominal route is far east; verify actual divergence against nominal walk graph.
+    const nomGraph5a = createWalkGraph()
+    nomGraph5a.addSquare('nom5a', { walk: walks, roads: [] })
     const list0 = step(0.05)
-    const diverged = list0.filter((p) => p.lod <= 2 && Math.hypot(p.at[0] - cx, p.at[2] - cz) < 550)
+    const nomNow5a = new Map(nomGraph5a.query([cx, cz], { reach: 1600, t: getClock(), hour: 13, rain: 0 }).people.map((p) => [p.seed, p]))
+    const beforeMap = new Map()
+    let maxDiv5a = 0
+    for (const p of list0) {
+      if (p.lod > 2 || Math.hypot(p.at[0] - cx, p.at[2] - cz) >= 550) continue
+      const nom = nomNow5a.get(p.seed)
+      const div = nom ? Math.hypot(p.at[0] - nom.x, p.at[2] - nom.z) : 0
+      if (div > maxDiv5a) maxDiv5a = div
+      if (div > 30) beforeMap.set(p.seed, { x: p.at[0], z: p.at[2], div })
+    }
     detectPedestrianGlitches(list0, prevMap, overlapMap, getSimSec() * 1000, (x, z) => core.ground_at(x, z), (x, z) => core.top_at(x, z), [cx, fy, cz], 600)
-
-    // Simulate a 1-frame omission followed by Ring 2/3 boundary camera shift + a 1.65 s gap across two 0.85 s steps (pausedGap === false).
-    const listBefore = list0.map((p) => ({ seed: p.seed, x: p.at[0], z: p.at[2] }))
-    const beforeMap = new Map(listBefore.map((p) => [p.seed, p]))
 
     // Advance simSec by 0.85 s twice while walkers are temporarily skipped (e.g. unloaded/capped frame), then restore and shift eye west so nom enters Ring 3.
     const origEyeX = view.eye[0]
@@ -472,9 +480,11 @@ console.log('5. street.ts & sf-walks.mjs never teleport diverged pedestrians on 
     view.eye[0] = cx - 450
     const listAfter = step(0.05)
     let maxSnap = 0
+    let matched5a = 0
     for (const p of listAfter) {
       const prev = beforeMap.get(p.seed)
       if (!prev) continue
+      matched5a++
       const jump = Math.hypot(p.at[0] - prev.x, p.at[2] - prev.z)
       if (jump > maxSnap) maxSnap = jump
     }
@@ -486,8 +496,8 @@ console.log('5. street.ts & sf-walks.mjs never teleport diverged pedestrians on 
     for (const fd of findings) if (fd.subtype === 'teleport') teleports.push(fd)
     view.eye[0] = origEyeX
     check(
-      diverged.length > 0 && teleports.length === 0 && maxSnap < 30,
-      `diverged pedestrians survive 1.7 s two-stall omission + Ring 2/3 crossing without snapping (diverged=${diverged.length}, teleports=${teleports.length}, maxSnap=${maxSnap.toFixed(1)} cells)`,
+      beforeMap.size > 0 && matched5a > 0 && maxDiv5a > 30 && teleports.length === 0 && maxSnap < 30,
+      `diverged pedestrians survive 1.7 s two-stall omission + Ring 2/3 crossing without snapping (diverged=${beforeMap.size}, matched=${matched5a}, maxDiv=${maxDiv5a.toFixed(1)}, teleports=${teleports.length}, maxSnap=${maxSnap.toFixed(1)} cells)`,
     )
   })
 
@@ -514,11 +524,23 @@ console.log('5. street.ts & sf-walks.mjs never teleport diverged pedestrians on 
   ]
   const shocks5c = []
   await runStreet(core, { cx, cz, walks: walks5c, shocks: shocks5c }, async ({ view, step, getClock, getSimSec }) => {
+    const nomGraph5c = createWalkGraph()
+    nomGraph5c.addSquare('nom5c', { walk: walks5c, roads: [] })
     for (let f = 0; f < 40; f++) step(0.05)
     shocks5c.push({ at: [cx + 40, fy, cz], radius: 22, t: getClock() })
     for (let f = 0; f < 320; f++) step(0.05)
     const list0 = step(0.05)
-    const diverged0 = new Map(list0.filter((p) => p.lod <= 2 && Math.hypot(p.at[0] - cx, p.at[2] - cz) < 550).map((p) => [p.seed, p]))
+    const nomNow5c = new Map(nomGraph5c.query([cx, cz], { reach: 1800, t: getClock(), hour: 13, rain: 0 }).people.map((p) => [p.seed, p]))
+    // Snapshot immutable coordinates immediately (shown entries are mutated in place on subsequent steps).
+    const diverged0 = new Map()
+    let maxDiv5c = 0
+    for (const p of list0) {
+      if (p.lod > 2 || Math.hypot(p.at[0] - cx, p.at[2] - cz) >= 550) continue
+      const nom = nomNow5c.get(p.seed)
+      const div = nom ? Math.hypot(p.at[0] - nom.x, p.at[2] - nom.z) : 0
+      if (div > maxDiv5c) maxDiv5c = div
+      if (div > 30) diverged0.set(p.seed, { x: p.at[0], z: p.at[2], div })
+    }
     const prevMap = new Map(), overlapMap = new Map()
     detectPedestrianGlitches(list0, prevMap, overlapMap, getSimSec() * 1000, (x, z) => core.ground_at(x, z), (x, z) => core.top_at(x, z), [cx, fy, cz], 600)
     // 1-frame skip (eye jumps > 2000 for 1 frame so r2Pass !== folkPass - 1), then eye sits so diverged walkers' nom is in Ring 3 (> 1100 from eye).
@@ -527,24 +549,44 @@ console.log('5. street.ts & sf-walks.mjs never teleport diverged pedestrians on 
     step(0.05)
     view.eye[0] = cx - 950
     const listAfter = step(0.05)
-    // Also advance 0.25 s so pedestrian-probe dtS >= 0.2 window catches any teleport.
-    for (let f = 0; f < 4; f++) step(0.05)
-    const listProbe = step(0.05)
+    // Snapshot post-recovery positions immediately before advancing extra frames for the probe window.
     let maxSnap = 0
+    let matched5c = 0
     for (const p of listAfter) {
       const prev = diverged0.get(p.seed)
       if (!prev) continue
-      const jump = Math.hypot(p.at[0] - prev.at[0], p.at[2] - prev.at[2])
+      matched5c++
+      const jump = Math.hypot(p.at[0] - prev.x, p.at[2] - prev.z)
       if (jump > maxSnap) maxSnap = jump
     }
+    // Also advance 0.25 s so pedestrian-probe dtS >= 0.2 window catches any teleport.
+    for (let f = 0; f < 4; f++) step(0.05)
+    const listProbe = step(0.05)
     const findings = detectPedestrianGlitches(listProbe, prevMap, overlapMap, getSimSec() * 1000, (x, z) => core.ground_at(x, z), (x, z) => core.top_at(x, z), [cx, fy, cz], 600)
     const tp = findings.filter((f) => f.subtype === 'teleport')
     view.eye[0] = origEyeX
     check(
-      diverged0.size > 0 && tp.length === 0 && maxSnap < 30,
-      `diverged pedestrians survive 1-frame miss + Ring 3 demotion without teleporting (diverged=${diverged0.size}, teleports=${tp.length}, maxSnap=${maxSnap.toFixed(1)} cells)`,
+      diverged0.size > 0 && matched5c > 0 && maxDiv5c > 30 && tp.length === 0 && maxSnap < 30,
+      `diverged pedestrians survive 1-frame miss + Ring 3 demotion without teleporting (diverged=${diverged0.size}, matched=${matched5c}, maxDiv=${maxDiv5c.toFixed(1)}, teleports=${tp.length}, maxSnap=${maxSnap.toFixed(1)} cells)`,
     )
   })
+
+  // 5d. advanceWatchTime preserves accumulated recovery progress when a shock interrupts a recovering watcher.
+  {
+    const watch = { car: 1, when: 100, left: 105, seen: 5 }
+    const beforeShock = advanceWatchTime(watch, 107, 107, 7, false, false)
+    const duringShock = advanceWatchTime(watch, 107.1, 107.1, 7.1, true, false)
+    const resumed = advanceWatchTime(watch, 109, 109, 9, false, false)
+    const recovered = advanceWatchTime(watch, 110, 110, 10, false, false)
+    check(
+      Math.abs(beforeShock.rt - 103.4) < 1e-6 &&
+        duringShock.rt >= beforeShock.rt - 1e-6 &&
+        resumed.rt >= duringShock.rt - 1e-6 &&
+        recovered.rt > resumed.rt &&
+        !duringShock.deleteWatch,
+      `shock interrupting watcher recovery does not rewind route time (before=${beforeShock.rt.toFixed(2)}, shock=${duringShock.rt.toFixed(2)}, resumed=${resumed.rt.toFixed(2)}, recovered=${recovered.rt.toFixed(2)})`,
+    )
+  }
 }
 
 if (failures.length) {
