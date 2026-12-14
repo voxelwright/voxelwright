@@ -120,6 +120,7 @@ import type { ShooterApi } from './combat-spells.ts'
 import type { EngineGraphicsApi, GraphicsApi, WindowEffectSetting } from './graphics-settings.ts'
 import type { FaceAnswer } from './smoother.ts'
 import type { Kept } from './street-kept.ts'
+import { FOV_MAX, FOV_MIN, loadSavedFov, saveFov } from '../../../../../engine/page/fov.ts'
 import { M, type Core, type Signboards } from '../../../../../engine/page/main/types.ts'
 
 declare global { var VW_LANDING: boolean | undefined }
@@ -913,6 +914,12 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
         windowEffect: windowEffectSetting,
         engineSound: engineSoundSetting,
         audio: deps.audio,
+        fov: {
+          min: FOV_MIN,
+          max: FOV_MAX,
+          get: () => loadSavedFov() ?? (getFov() >= FOV_MIN && getFov() <= FOV_MAX ? Math.round(getFov()) : innerHeight > innerWidth ? 80 : 58),
+          set: (deg) => { const kept = saveFov(deg); setFov(kept); return kept },
+        },
         report: async () => {
           await ensureTelemetry()
           const fb = getFeedback()

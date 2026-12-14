@@ -51,6 +51,7 @@ import {
 } from '../../../../../engine/page/perf-mode.ts'
 import type { PodiumHost } from '../../../../../engine/page/podium.ts'
 import { save } from '../../../../../engine/page/save.ts'
+import { cappedVerticalFovDeg, loadSavedFov } from '../../../../../engine/page/fov.ts'
 import { initPipelineRegistry, setPipelineRegistryTier } from '../../../../../engine/page/pipeline-registry.ts'
 import { checkpoint } from '../../../../../engine/page/driver.ts'
 import { BAY_DAWN_HOUR, highwayTest } from '../intro/opening.ts'
@@ -331,7 +332,7 @@ export async function resolveLobbyJoin(deps: LobbyJoinDeps): Promise<LobbyJoinRe
         if (!query.has('clouds')) query.set('clouds', String(introClouds))
       }
       // Use the intro camera's intended lens angle on the first playable frame.
-      if (!query.has('fov')) query.set('fov', innerHeight > innerWidth ? String(introMobileFov) : String(introDesktopFov))
+      if (!query.has('fov')) query.set('fov', String(loadSavedFov() ?? (innerHeight > innerWidth ? introMobileFov : introDesktopFov)))
     }
     if (!roadTest && checkpoint(save)) {
       const { GARAGES, DELIVERY_GARAGE } = await import('../garages.ts')
@@ -874,7 +875,8 @@ export async function bootWorldAndConfig(deps: BootWorldDeps): Promise<BootWorld
           ? [-131, -8.5]
           : [-53.75, -8.56]
         : numbers(query, 'look', directLL ? [0, -10] : BAY_ON ? [64, 4] : [20, -8])
-  const earlyFov = Number(query.get('fov') ?? (arrive && upright?.fov) ?? (directLL ? undefined : LOCAL?.fov) ?? 70)
+  // `?fov=` wins, then the arrival's photographed lens, then the player's Settings choice (#1739), then the place's own.
+  const earlyFov = Number(query.get('fov') ?? (arrive && upright?.fov) ?? (arrive ? undefined : loadSavedFov()) ?? (directLL ? undefined : LOCAL?.fov) ?? 70)
   const earlyYaw = (earlyLook[0] * Math.PI) / 180
   const earlyPitch = (Math.max(-90, Math.min(90, earlyLook[1])) * Math.PI) / 180
   const earlyEye: readonly [number, number, number] = [earlyAt[0] * M * FINE, earlyAt[1] * M * FINE, earlyAt[2] * M * FINE]
@@ -887,7 +889,7 @@ export async function bootWorldAndConfig(deps: BootWorldDeps): Promise<BootWorld
         eye,
         forward: [Math.sin(yaw) * cp, Math.sin(pitch), -Math.cos(yaw) * cp],
         right: [Math.cos(yaw), 0, Math.sin(yaw)],
-        tanHalfX: Math.tan((fovDeg * Math.PI) / 360) * Math.max(0.25, aspect),
+        tanHalfX: Math.tan((cappedVerticalFovDeg(fovDeg, aspect) * Math.PI) / 360) * Math.max(0.25, aspect),
       },
       only,
     )

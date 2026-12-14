@@ -164,6 +164,7 @@ export const PREFS = {
   'vw.speedUnit': 'hud-shell.ts',
   'vw.showSpeedo': 'hud-shell.ts',
   'vw.audioPrefs.v1': 'sound/audio-prefs.ts',
+  'vw.fov.v1': 'fov.ts',
 } as const
 export type PrefKey = keyof typeof PREFS
 const isPref = (k: string): k is PrefKey => Object.hasOwn(PREFS, k)

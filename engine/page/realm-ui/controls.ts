@@ -166,6 +166,10 @@ export function realmControls(page: RealmPage) {
 
             <!-- 3. SCREEN -->
             <div class="esc-pane part screen" id="esc-pane-screen" role="tabpanel" aria-labelledby="esc-tab-screen" hidden>
+              ${page.fov ? `<div class="fov-amount" title="Field of view: how much of the world the camera shows, top to bottom. Wider windows show it no wider than a comfortable angle.">
+                <header class="sub"><h3>Field of view</h3><output class="vx-oled vermilion fov-out" aria-live="off">${page.fov.get()}°</output></header>
+                ${faderMarkup(`<input class="fov" type="range" min="${page.fov.min}" max="${page.fov.max}" step="1" value="${page.fov.get()}" aria-label="Field of view in degrees">`)}
+              </div>` : ''}
               ${page.graphics && (page.graphics.resolution || page.graphics.upscaler || page.graphics.motionBlur) ? `
                 ${page.graphics.resolution ? `<div class="res-dynamic">
                   <label class="vx-toggle res-auto" title="Draws fewer pixels when a view gets demanding, so the game stays smooth. With a low limit it steps in only when the frame rate slips.">
@@ -513,6 +517,11 @@ export function realmControls(page: RealmPage) {
   const audioSfxOut = $<HTMLOutputElement>('output.audio-sfx-out')
   const audioMusicIn = $<HTMLInputElement>('input.audio-music')
   const audioMusicOut = $<HTMLOutputElement>('output.audio-music-out')
+  const fovIn = root.querySelector<HTMLInputElement>('input.fov'), fovOut = root.querySelector<HTMLOutputElement>('output.fov-out')
+  fovIn?.addEventListener('input', () => {
+    const v = page.fov?.set(Number(fovIn.value))
+    if (fovOut && v !== undefined) fovOut.value = `${v}°`
+  })
   const blurIn = root.querySelector<HTMLInputElement>('input.blur'), blurOut = root.querySelector<HTMLOutputElement>('output.blur')
   const sharpIn = root.querySelector<HTMLInputElement>('input.sharp'), sharpOut = root.querySelector<HTMLOutputElement>('output.sharp')
   const res = page.graphics?.resolution, up = page.graphics?.upscaler

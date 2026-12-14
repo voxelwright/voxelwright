@@ -59,6 +59,7 @@ let checks = [
   ['style-flag', 'node', ['test/style-flag.mjs'], false],
   ['wasm-parity', 'node', ['test/wasm-parity.mjs'], false],
   ['buffer-qa', 'node', ['--test', 'test/buffer-qa.mjs'], false, here, { noCore: true }],
+  ['fov', 'node', ['test/fov.mjs'], false, here, { noCore: true }],
   ['race-tuner', 'node', ['test/race-tuner.mjs'], false, here, { noCore: true }],
   ['racing-core', 'node', ['test/racing-core.mjs'], false, here, { noCore: true }],
   ['lane-grid', 'node', ['../kits/test/lane-grid.mjs'], false, here, { noCore: true }],
