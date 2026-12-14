@@ -76,6 +76,12 @@ declare global {
 const numbers = (query: URLSearchParams, name: string, fallback: number[]): number[] =>
   query.get(name)?.split(',').map(Number) ?? fallback
 
+export function sfBrickmapMode(query: URLSearchParams, bay: boolean, fine: number) {
+  if (!bay || PUBLIC_RELEASE) return null
+  const mode = query.get('brickmap')
+  return mode === 'live' || (mode === 'paged' && !fine) ? mode : null
+}
+
 export const legacyPresetOf = (s: string | null): QualityTier | null =>
   s === 'low' ? 'min' : s === 'medium' ? 'med' : s === 'high' ? 'high' : parseQualityTier(s)
 
@@ -800,7 +806,8 @@ export async function bootWorldAndConfig(deps: BootWorldDeps): Promise<BootWorld
 
   // The comparison starts at the normal 10 cm L0. Subcell FINE payloads
   // remain supported. The separate finer grid experiment has its own L0.
-  const pagedCore = BAY_ON && !PUBLIC_RELEASE && !FINE_ASKED && query.get('brickmap') === 'paged'
+  const brickmapMode = sfBrickmapMode(query, BAY_ON, FINE_ASKED)
+  const pagedCore = brickmapMode === 'paged'
     ? bootCoreModule ?? await compiledCore() ?? undefined : undefined
   // (Three whole sizes from 2 to 32 sectors, #81, or the device's own: a link cannot ask for a box past the GPU.)
   const gridAsked = numbers(query, 'grid', [])
@@ -832,7 +839,7 @@ export async function bootWorldAndConfig(deps: BootWorldDeps): Promise<BootWorld
       merge,
       surveyedWalls: BAY_ON,
       pagedCore,
-      brickmap: BAY_ON && !PUBLIC_RELEASE && query.get('brickmap') === 'live',
+      brickmap: brickmapMode === 'live',
       roadMaterial: query.get('roadMaterial') === '1' ? LOCAL?.roadMaterial : undefined,
       grid,
       levels: bounded(query.get('levels'), (phone ? 8 : 9) + FINE_ASKED, 1, MAX_LEVELS, true),

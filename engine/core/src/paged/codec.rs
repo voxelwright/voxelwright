@@ -70,7 +70,7 @@ pub(super) fn brick_xyz(id: usize) -> [usize; 3] {
     std::array::from_fn(|a| 4 * m[a] + c[a])
 }
 
-fn special(k: Kind) -> u32 {
+pub(super) fn special(k: Kind) -> u32 {
     let window = if kinds::material(k) == kinds::GLASS && k >> 8 >= 242 { (k >> 8) as u32 } else { 0 };
     window
         | (u32::from(k & CHARGED != 0) * CHARGE)

@@ -78,7 +78,7 @@ On the local SF overlay, open `/sf/index.html?brickmap=paged` to compare the sam
 
 A world reserves one storage binding at startup. The requested sizes for `min`, `med`, `high` and `ultra` are 96, 192, 384 and 768 MiB. The device's buffer and binding limits both apply. An explicit `pool` request can use up to 1 GiB on desktop. A phone or constrained memory tier has a 112 MiB ceiling at every graphics setting. A new device negotiates the budget again.
 
-The pool starts with a 64 KiB inverse colour table. The rest consists of 12 KiB pages. Every page has one slot size and can change size class when empty. A nonuniform sector has a fixed directory, and each occupied 16³ region has a compact list of pointers indexed by occupancy rank. Air and uniform sectors need only a top word. The page keeps a separate Wasm copy of allocated storage to assemble replacements and upload changed ranges. It releases that copy on leaving for Studio.
+The pool starts with a 64 KiB inverse colour table and 32 KiB of uniform surfaces. An inline sector looks up the same surface as a brick with that colour, finish and material. The rest consists of 12 KiB pages. Every page has one slot size and can change size class when empty. At capacity, a smaller block can borrow a larger slot. The entire slot counts towards memory use. A nonuniform sector has a fixed directory, and each occupied 16³ region has a compact list of pointers indexed by occupancy rank. Air and uniform sectors need only a top word. The page keeps a separate Wasm copy of allocated storage to assemble replacements and upload changed ranges. It releases that copy on leaving for Studio.
 
 ### What a brick holds
 
@@ -94,7 +94,7 @@ Each 4³ brick has a 24-byte record. Two words hold occupancy in `x + 4z + 16y` 
 
 Endpoints require an exactly representable ramp with identical material, finish and flags. All fields of a shared block are immutable. Changing a colour, adding rubble or opening a room replaces only the affected bricks and their directory paths. A sparse mask selects cells with `CHARGED`, `POLISHED`, `FINE` or glass window IDs 242–255. Fine blocks travel inline and receive a local address during installation. Ordinary masonry allocates no side data.
 
-`BMD2` stores roughness as `round(15 × sqrt(r))`. Shading squares the normalized value and applies the 0.045 floor. `BRK1` keeps its linear encoding. The visibility buffer still carries a game kind. Its palette colours round-trip through the inverse table. Authored RGB565 shading and directional filters come later in the [engine roadmap](/engine-architecture).
+`BMD2` stores roughness as `round(15 × sqrt(r))`. The input uses the renderer’s material defaults, with a 0.22 maximum for polished cells. Shading squares the normalized value and applies the 0.045 floor. `BRK1` keeps its linear encoding. The visibility buffer still carries a game kind. Its palette colours round-trip through the inverse table. Authored RGB565 shading and directional filters come later in the [engine roadmap](/engine-architecture).
 
 ### Sending a change
 
@@ -104,13 +104,13 @@ Records are sorted, disjoint absolute replacements. The first word holds the 12-
 
 The receiver checks revision, acknowledgement, record bounds and allocation before publishing. A skipped revision or missing base needs a fresh seed. Rejected work leaves the last confirmed sector visible. Local makers send an unsequenced answer for one slot. Only after checking the current request ID does the world assign its revision. The edit log and save format stay unchanged.
 
-A resident edit updates L1 and L2 with L0, reducing each 2³ group to its most frequent occupied kind and preserving any occupancy. L3 through L5 follow in slices of up to 32 bricks per update. A late seed reapplies edited child regions. Missing coverage and levels above L5 use the usual maker replay. Phase 1 still assembles these updates on the page in Wasm.
+A resident edit updates L1 and L2 with L0, reducing each 2³ group to its most frequent occupied kind and preserving any occupancy. L3 through L5 follow in slices of up to 32 bricks per update. A late seed reapplies edited child regions. A rebuild from edit history cancels superseded filters before a stale child can overwrite a new parent. Retiring a change that affects a later fine stroke covers each whole sector in its chain of vertical seams. Missing coverage and levels above L5 use the usual maker replay. Phase 1 still assembles these updates on the page in Wasm.
 
 ### Checking the comparison
 
-Build with `npm --prefix engine run core`, then run `node engine/test/brickmap-bmd2.mjs`. With WebGPU and the pinned SF tiles, `npm --prefix engine run sf -- --only brickmap-paged` compares a full sector in each of nine levels, edits and clears cells, and checks the data again after releasing the street.
+Build with `npm --prefix engine run core`, then run `node engine/test/brickmap-bmd2.mjs`. With WebGPU and the pinned SF tiles, `npm --prefix engine run sf -- --only brickmap-paged` compares a full sector in each of nine levels, checks endpoint colours, material finishes and both GPU readers, and verifies the edited street after a core reload and a fresh stream.
 
-On the pinned street at `52008,75,67056` with 19,584 resident sectors, one Intel UHD 770 run used 88.8 MiB of a 96 MiB GPU pool, compared with 189.3 MiB of 256 MiB by default. The paged receiver's separate Wasm memory reached 111.4 MiB. A four-cell change crossing a vertical seam sent 176 bytes from the makers. The original L0 sector tree alone was 199,528 bytes. GPU writes also include directory updates and derived levels. These are storage and transfer measurements. Frame pacing and total phone memory require their own device checks.
+On the pinned street at `52008,75,67056` with 19,584 resident sectors, one Intel UHD 770 run used 88.9 MiB of a 96 MiB GPU pool, compared with 189.3 MiB of 256 MiB by default. Uploads to fill the street fell from 187.5 MiB to 88.5 MiB. The paged receiver's separate Wasm memory reached 111.6 MiB. A four-cell change crossing a vertical seam sent 176 bytes from the makers. The original L0 sector tree alone was 199,528 bytes. GPU writes also include directory updates and derived levels. These are storage and transfer measurements. Frame pacing and total phone memory require their own device checks.
 
 ## Brickmap R&D spike (`?brickmap=1`)
 

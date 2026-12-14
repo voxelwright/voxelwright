@@ -82,6 +82,54 @@ impl Sector {
         add_side(k, s[2 + (m & ((1 << bit) - 1)).count_ones() as usize])
     }
 
+    /// A hot reload hands the replacement receiver ordinary snapshots.
+    /// Preserve encoded attributes exactly. No allocator address crosses
+    /// the Wasm boundary, including in nested fine blocks.
+    pub fn snapshot(self, arena: &Arena, key: super::Key, out: &mut Vec<u32>) {
+        let base = if self.root & UNIFORM != 0 { self.root & 0xffff } else { 0 };
+        encode_sector(key, &[base], None, true, out);
+        if self.words == 0 {
+            return;
+        }
+        for m in bits(mask(arena.read(self.root))) {
+            let table = arena.read(self.table(arena, m));
+            for (rank, b) in bits(mask(self.mid(arena, m))).enumerate() {
+                let id = m * 64 + b;
+                let brick = arena.read(table[rank]);
+                let mode = brick[2] >> 28;
+                let side = (brick[5] & 0x03ff_ffff) << 2;
+                out[10] += 1;
+                out.extend([
+                    id as u32 | (mode << 12) | if side != 0 { SIDE } else { 0 },
+                    brick[0],
+                    brick[1],
+                    brick[3],
+                    brick[4],
+                ]);
+                if mode != 0 {
+                    out.extend_from_slice(&arena.read(brick[2] & OFFSET)[..surface::BLOCK_WORDS[mode as usize]]);
+                }
+                if side == 0 {
+                    continue;
+                }
+                let s = arena.read(side);
+                let n = mask(s).count_ones() as usize;
+                out.extend_from_slice(&s[..2]);
+                for (i, bit) in bits(mask(s)).enumerate() {
+                    let word = s[2 + i];
+                    out.push(if word & SUB == 0 { word } else { special(self.cell(arena, id, bit)) | (word & EIGHT) });
+                }
+                for &word in &s[2..2 + n] {
+                    if word & SUB != 0 {
+                        let data = arena.read(word & OFFSET);
+                        let len = fine_len(data, word & EIGHT != 0).expect("resident fine block");
+                        out.extend_from_slice(&data[..len]);
+                    }
+                }
+            }
+        }
+    }
+
     pub fn release(self, arena: &mut Arena) {
         if self.root == 0 || self.root & UNIFORM != 0 {
             return;

@@ -925,6 +925,7 @@ export class World {
           this.core = null
           this.coreModule = null
           this.coreReverted = true
+          if (this.paged) this.revertPages()
           this.dropPendingTakes()
           this.clearBreadcrumbCache()
           this.jobs.newBuild()
@@ -1240,7 +1241,10 @@ export class World {
       this.pool.give(f.at, f.size)
     }
     this.freed.length = 0
-    if (wakePoolFull && this.poolFullKeys.size) {
+    if (wakePoolFull) this.wakePoolFull()
+  }
+  private wakePoolFull() {
+    if (this.poolFullKeys.size) {
       for (const k of this.poolFullKeys) this.holdOff.delete(k)
       this.poolFullKeys.clear()
       this.plan = true
@@ -1323,10 +1327,13 @@ export class World {
 
   /**
    * This world and another change places (#264, the portal): what each holds of sectors, on the GPU and here, and
-   * what was done to each. Both must have been made alike (the same boxes and pool). Nothing is copied: whoever
+   * what was done to each. Both must have been made alike (the same boxes and pool). Only a change of paged core copies data. Whoever
    * draws either binds its buffers again (march.ts `rebind`). Sectors that were being made are asked for again.
    */
   trade(other: World) {
+    if (!!this.paged !== !!other.paged) throw new Error('Portal worlds must use the same sector storage')
+    const toOther = this.paged?.stageRebind(other.coreModule ?? other.options.pagedCore!, this.pool.capacity)
+    const toHere = other.paged?.stageRebind(this.coreModule ?? this.options.pagedCore!, other.pool.capacity)
     this.dropPendingTakes()
     other.dropPendingTakes()
     this.clearBreadcrumbCache()
@@ -1341,6 +1348,8 @@ export class World {
     // can predate a live reload, even when both realms now announce one build.
     const sameCore = !this.coreReverted && !other.coreReverted
       && (this.coreModule ?? this.core) === (other.coreModule ?? other.core) && this.furnitureAsCells === other.furnitureAsCells
+    this.paged = toOther?.()
+    other.paged = toHere?.()
     for (const key of ['levels', 'levelOffsets', 'fadeOffset', 'pool', 'paged', 'pendingL0EditBoxes', 'poolBuffer', 'topBuffer', 'edits', 'editSeqs', 'editSeq', 'lastFineSeq', 'retiredEdits', 'editsBytes', 'transientEdits', 'transientBytes', 'prunedEditFocus', 'reach', 'reachSizes', 'reachBytes'] as const) { const mine = this[key]; (this as Record<string, unknown>)[key] = other[key]; (other as unknown as Record<string, unknown>)[key] = mine }
     for (const world of [this, other]) {
       if (!sameCore) world.invalidateCoreSectors()
@@ -1363,6 +1372,10 @@ export class World {
    * made again by it. What was made before is shown until its like comes back, so the picture is never empty.
    */
   recore(url: string, module?: WebAssembly.Module) {
+    if (this.options.pagedCore) {
+      if (!module) throw new Error('Paged storage requires the compiled core for reload')
+      if (this.paged) this.paged = this.paged.rebind(module, this.options.poolWords)
+    }
     this.dropPendingTakes()
     this.clearBreadcrumbCache()
     this.jobs.newBuild()
@@ -1405,6 +1418,25 @@ export class World {
       if (changed) level.statsDirty = true
     }
     this.plan = true
+  }
+
+  private revertPages() {
+    const { pagedCore, poolWords } = this.options
+    try {
+      this.paged = this.paged!.rebind(pagedCore!, poolWords)
+    } catch (error) {
+      // The rejected module may itself be unable to export sectors. It
+      // cannot block a rollback. Rebuild from the still-owned edit log.
+      console.warn('Rebuilding paged sectors after core rollback', error)
+      this.paged = new BrickPages(pagedCore!, poolWords, this.levels)
+      this.pendingL0EditBoxes.clear()
+      for (const level of this.levels) {
+        level.at.fill(-1)
+        level.size.fill(0)
+        for (let slot = 0; slot < level.state.length; slot++) level.vacate(slot)
+        level.dirty = true
+      }
+    }
   }
 
   /**
@@ -1756,7 +1788,11 @@ export class World {
     const retired = retiredAt >= 0
     // The edit's box is in the world's cells, a sector's in the finest (#397).
     const f = this.fineScale
-    const cascade = this.paged && residentChain(this.levels, e.box, this.surfaceReach(0))
+    // A later fine stroke can change acceptance for a whole sector when
+    // its support or available block count changes. Include chained seams.
+    const replayFine = !!this.paged && retired && this.lastFineSeq > this.editSeqs[retiredAt]
+    const cascade = this.paged && !replayFine && residentChain(this.levels, e.box, this.surfaceReach(0))
+    let seamLow = Infinity, seamHigh = -Infinity
     for (const level of this.levels) {
       const size = SIDE << level.index
       const pad = this.surfaceReach(level.index)
@@ -1788,12 +1824,27 @@ export class World {
           first = low / SIDE
           last = high / SIDE - 1
         }
+        if (replayFine) {
+          if (level.index === 0) {
+            seamLow = Math.min(seamLow, first)
+            seamHigh = Math.max(seamHigh, last)
+          } else if (level.index <= 5) {
+            first = Math.min(first, seamLow >> level.index)
+            last = Math.max(last, seamHigh >> level.index)
+          }
+        }
         for (let sy = first; sy <= last; sy++) {
           if (!level.holds(sx, sy, sz)) continue
           const slot = level.slot(sx, sy, sz)
           // Made, it is made again; one being made was asked before this edit: what comes back is already old.
+          if (this.paged && !cascade && level.index <= 5 && level.state[slot] >= READY) this.paged.stale(level.index, sx, sy, sz)
           if (level.invalidate(slot)) changed = true
           if (level.index === 0 && (this.onSectorReady || this.paged)) {
+            if (this.paged && replayFine) {
+              this.paged.reseed.add(slot)
+              this.pendingL0EditBoxes.set(slot, [sx * SIDE, sy * SIDE, sz * SIDE, (sx + 1) * SIDE, (sy + 1) * SIDE, (sz + 1) * SIDE])
+              continue
+            }
             const x0 = e.box[0] * f, y0 = e.box[1] * f, z0 = e.box[2] * f
             const x1 = e.box[3] * f, y1 = e.box[4] * f, z1 = e.box[5] * f
             const prev = this.pendingL0EditBoxes.get(slot)
@@ -2140,7 +2191,9 @@ export class World {
         for (let i = level.index + 1; i <= 5 && i < this.levels.length; i++) {
           const l = this.levels[i], d = i - level.index
           const x = level.key[k] >> d, y = level.key[k + 1] >> d, z = level.key[k + 2] >> d
-          if (l.holds(x, y, z) && l.invalidate(l.slot(x, y, z))) { l.statsDirty = true; this.plan = true }
+          if (!l.holds(x, y, z)) continue
+          this.paged.stale(i, x, y, z)
+          if (l.invalidate(l.slot(x, y, z))) { l.statsDirty = true; this.plan = true }
         }
       }
     } else if (level.at[slot] >= 0) this.deferFree(level.at[slot], level.size[slot])
@@ -2619,7 +2672,9 @@ export class World {
     this.frameUploadBytes = 0
     if (this.paged) {
       this.pagedReclaims = 0
-      if (!this.paged.advance() && (!this.reclaimPaged() || !this.paged.advance())) this.stats.full++
+      while (!this.paged.advance()) {
+        if (!this.reclaimPaged()) { this.stats.full++; break }
+      }
       this.frameUploadBytes = this.paged.stagedBytes
     }
     this.moved.length = 0
@@ -2692,6 +2747,9 @@ export class World {
         const oldSx = level.key[k], oldSy = level.key[k + 1], oldSz = level.key[k + 2]
         if (oldSx === sx && oldSy === sy && oldSz === sz && level.state[slot] !== MISSING) continue
         if (!this.parkBreadcrumb(level, slot, oldSx, oldSy, oldSz, now)) {
+          // Paged slots return directly to the arena. Their frees never go
+          // through drainFreed, which wakes blocked columns in the slab path.
+          if (this.paged && level.at[slot] >= 0 && this.poolFullKeys.size) this.wakePoolFull()
           this.release(level, slot)
         }
         // An edit box kept for the brick surface belongs to the sector, not the slot (#1685): the next resident is new.
@@ -2730,7 +2788,7 @@ export class World {
       if (this.moved.length > 0 && this.evictedKeys.size) {
         let pendingFree = 0
         for (let i = 0; i < this.freed.length; i++) pendingFree += this.pool.allocatedWords(this.freed[i].at, this.freed[i].size)
-        if (this.pool.used - pendingFree < this.pool.capacity * 0.85) {
+        if ((this.paged?.words ?? this.pool.used) - pendingFree < this.pool.capacity * 0.85) {
           for (const k of this.evictedKeys) this.holdOff.delete(k)
           this.evictedKeys.clear()
           woke = true
@@ -2817,7 +2875,7 @@ export class World {
     if (!this.resting) return
     this.resting = false
     this.fit(this.options.poolWords)
-    if (this.options.pagedCore && !this.paged) this.paged = new BrickPages(this.options.pagedCore, this.options.poolWords, this.levels)
+    if (this.options.pagedCore && !this.paged) this.paged = new BrickPages(this.coreModule ?? this.options.pagedCore, this.options.poolWords, this.levels)
     for (let i = 0; i < this.options.workers; i++) this.workers.push(this.hire())
   }
 
@@ -3903,14 +3961,18 @@ export class World {
   private tookEvicts = 0
   private tookFlushes = 0
   /** Applies one worker column answer, releasing its transferred ArrayBuffers and logging stream timing. */
-  private applyAnswer(msg: Answer, began: number) {
+  private applyAnswer(msg: Answer, began: number, limitWords = 0) {
+    let deferred = false
     try {
-      this.take(msg)
+      deferred = this.take(msg, limitWords) === 'deferred'
     } finally {
-      releaseBuffer(msg.words?.buffer)
-      releaseBuffer(msg.sizes?.buffer)
+      if (!deferred) {
+        releaseBuffer(msg.words?.buffer)
+        releaseBuffer(msg.sizes?.buffer)
+      }
     }
     if (began) streamTake(performance.now() - began, this.tookWords, this.tookEvicts, this.tookFlushes, msg.ms)
+    return !deferred
   }
 
   /** Number of worker column answers queued awaiting budgeted `take()` drain. */
@@ -3982,15 +4044,22 @@ export class World {
       const nextMsg = this.pendingTakes[this.pendingTakeHead]
       const nextBytes = nextMsg.words?.byteLength ?? 0
       const isUrgent = Boolean(this.streamHint) && this.pendingTakeHead < urgentEnd
+      let limitWords = 0
       if (!unlimited && drained > 0) {
         const msCap = isUrgent ? Math.max(budgetMs, 5.0) : budgetMs
         const bytesLimit = isUrgent ? urgentByteCap : byteCap
         if (performance.now() - start >= msCap) break
-        if (this.frameUploadBytes >= bytesLimit || (this.frameUploadBytes > 0 && this.frameUploadBytes + nextBytes > bytesLimit)) break
+        if (this.frameUploadBytes >= bytesLimit) break
+        if (this.paged) {
+          // Wire length cannot predict allocations, sharing, reductions or
+          // the dirty range between two writes. Admit against actual words.
+          if (bytesLimit < 4) break
+          if (Number.isFinite(bytesLimit)) limitWords = Math.floor(bytesLimit / 4)
+        } else if (this.frameUploadBytes > 0 && this.frameUploadBytes + nextBytes > bytesLimit) break
       }
-      this.pendingTakeHead++
       const t0 = timed ? performance.now() : 0
-      this.applyAnswer(nextMsg, t0)
+      if (!this.applyAnswer(nextMsg, t0, limitWords)) break
+      this.pendingTakeHead++
       drained++
     }
     if (this.pendingTakeHead >= len) {
@@ -4044,7 +4113,7 @@ export class World {
     if (eb || always) this.onSectorReady?.(sx, sy, sz, eb)
   }
 
-  private take(answer: Answer) {
+  private take(answer: Answer, limitWords = 0) {
     mark(TILE_SWAP)
     this.tookWords = 0; this.tookEvicts = 0; this.tookFlushes = 0
     const level = this.levels[answer.level]
@@ -4053,7 +4122,7 @@ export class World {
     this.errorLosses = 0
     if (!this.paged && this.failTries.size) this.failTries.delete(colKey)
     if (this.holdOff.size) { this.holdOff.delete(colKey); this.lackingCols.delete(colKey); this.poolFullKeys.delete(colKey); this.evictedKeys.delete(colKey) }
-    let at = 0, hadFull = false, rejected = false
+    let at = 0, hadFull = false, rejected = false, deferred = false
     this.stats.makeMs += answer.ms
     this.stats.refused += answer.refused
     this.stats.boxes[answer.level].ms += answer.ms
@@ -4158,9 +4227,22 @@ export class World {
       }
       const provisional = answer.lacking ? 2 : 0
       if (this.paged) {
-        let result = this.paged.install(level.index, answer.sx, sy, answer.sz, answer.words, from, n, provisional)
-        if (result === 'full' && this.reclaimPaged(level, slot)) {
-          result = this.paged.install(level.index, answer.sx, sy, answer.sz, answer.words, from, n, provisional)
+        let result
+        do {
+          result = this.paged.install(level.index, answer.sx, sy, answer.sz, answer.words, from, n, provisional, limitWords)
+        } while (result === 'full' && this.reclaimPaged(level, slot))
+        if (result === 'deferred') {
+          // Leave this slot awaiting the same answer. Only the unconsumed
+          // suffix stays queued, with no second delivery of column events.
+          this.stats.made--
+          this.stats.boxes[answer.level].made -= answer.sizes.length - i
+          answer.y0 = sy
+          answer.words = answer.words.subarray(from)
+          answer.sizes = answer.sizes.subarray(i)
+          answer.ms = answer.refused = 0
+          answer.pillarEvents = undefined
+          deferred = true
+          break
         }
         if (result !== 'installed') {
           level.abandon(slot)
@@ -4218,6 +4300,7 @@ export class World {
       this.poolFullKeys.add(colKey)
       this.holdOff.set(colKey, performance.now() + 2000)
     }
+    if (deferred) return 'deferred'
     if (answer.lacking) {
       this.stats.lacking++
       const n = (this.tries.get(colKey) ?? 0) + 1

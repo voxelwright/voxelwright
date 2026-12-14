@@ -66,9 +66,9 @@ try {
     if (!mode) { after = edited; await page.close(); continue }
     check(edited.hash === after.hash, 'all L0 GPU cells match after editing')
     check(edited.attrs[1] >>> 31 === 1 && (edited.attrs[3] & (1 << 30))
-      && [0.82, 0.08, 0.82, 0.85].every((r, i) => {
+      && [0.95, 0.05, 0.95, 0.90].every((r, i) => {
         const code = Math.round(15 * Math.sqrt(r))
-        return (edited.attrs[i] >>> 20 & 15) === code && Math.abs(edited.rough[i] - (code / 15) ** 2) < 1e-6
+        return (edited.attrs[i] >>> 20 & 15) === code && Math.abs(edited.rough[i] - Math.max(0.045, (code / 15) ** 2)) < 1e-6
       }), 'GPU decodes roughness, glass and rubble from the same visible cells')
     await settled(page)
     const dirty = await report(page)
@@ -104,6 +104,32 @@ try {
     for (let i = 0; i < levels; i++) cleared.push(await sample(page, point, i))
     check(cleared.every(v => v === 0), `clear reached L0–L5 (${cleared})`)
 
+    // Four exact RGB565 steps in one polished brick. Compare a neighbouring
+    // cell to the same material in a real inline, whole-sector entry.
+    const whole = await page.evaluate(() => {
+      const l = engine.world.levels[0]
+      const slot = l.top.subarray(0, l.state.length).findIndex(v => (v >>> 31) && (v & 15))
+      if (slot < 0) throw new Error('No uniform sector in the SF comparison')
+      return { sector: [...l.key.slice(3 * slot, 3 * slot + 3)], kind: l.top[slot] & 0xffff }
+    })
+    const uniform = await probeSector(page, whole.sector, 0, [whole.sector.map(v => v * 64)])
+    const paint = [182, 172, 162, 152].map(v => (v << 8) | 0x88).concat(whole.kind)
+    const ramp = paint.map((_, i) => [point[0] + 3 + i, point[1], point[2]])
+    await page.evaluate(async ({ paint, ramp }) => {
+      const { rows } = await import('/page/edits.ts')
+      const [x, y, z] = ramp[0]
+      engine.world.edit(rows(paint.flatMap((v, i) => [x + i, x + i + 1, y, z, v]), [x, y, z, x + paint.length, y + 1, z + 1]))
+    }, { paint, ramp })
+    await ready()
+    const painted = await probeSector(page, atLevel(point, 6), 0, ramp)
+    const aux = await probeSector(page, atLevel(point, 6), 0, ramp, true)
+    check(painted.samples.join() === paint.join() && painted.modes[0] === 4
+      && painted.attrs.slice(0, 4).every((v, i) => (v & 65535) === 8491 + i * 96 && (v >> 20 & 15) === 7),
+      'GPU interpolates both endpoints and two interior colours, preserving POLISHED')
+    check(painted.attrs[4] !== 0 && painted.attrs[4] === uniform.attrs[0] && painted.rough[4] === uniform.rough[0],
+      'whole and mixed sectors give the same surface and nonlinear roughness')
+    check(aux.hash === painted.hash && aux.modes[0] === 4, 'auxiliary auto decoder agrees across the sector')
+
     // The final sub-cell of both refinements exercises the sparse pointer,
     // its grain flag and the high bit in the last mask word.
     const detail = [point, [point[0] + 1, point[1], point[2]]]
@@ -119,6 +145,25 @@ try {
     const sub = await probeSector(page, atLevel(point, 6), 0, detail)
     check(sub.samples.every(v => (v & 64) !== 0) && sub.fineWords.join() === [4, 2 ** 31, 8, 2 ** 31].join(),
       `GPU followed relocated FINE blocks (${sub.fineWords})`)
+    await settled(page)
+    const reload = await page.evaluate(async () => {
+      const w = engine.world, prior = w.paged
+      const mod = await WebAssembly.compile(await (await fetch('/page/core.wasm')).arrayBuffer())
+      const controller = new AbortController()
+      const began = performance.now()
+      await prior.prepareReload(mod, w.options.poolWords, controller.signal)
+      const start = performance.now()
+      w.recore('/page/core.wasm', mod)
+      controller.abort()
+      const retained = w.paged.module === mod && w.paged.stats.sectors === prior.stats.sectors
+      w.flush()
+      return { retained, ms: Math.round(performance.now() - start), prepare: Math.round(start - began) }
+    })
+    await ready()
+    await settled(page)
+    const renewed = await probeSector(page, atLevel(point, 6), 0, detail)
+    check(reload.retained && renewed.hash === sub.hash && renewed.fineWords.join() === sub.fineWords.join(),
+      `hot reload retains every slot and replays the same fine data (${reload.prepare} ms preparation, ${reload.ms} ms handoff and flush)`)
     const released = await page.evaluate(() => {
       const w = engine.world
       w.setPodium(true)

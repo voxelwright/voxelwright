@@ -3,12 +3,13 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
-import { rows } from '../page/edits.ts'
+import { fineRows, rows } from '../page/edits.ts'
 import { brickAsks, pagedBudget, residentChain } from '../page/paged-bricks.ts'
-import { Level, READY, STALE } from '../page/world-slots.ts'
+import { Level, MISSING, READY, STALE } from '../page/world-slots.ts'
 import { World } from '../page/world.ts'
+import { materials } from '../page/march/materials.ts'
 
-const MiB = 1 << 20
+const MiB = 1 << 20, paletteWords = (65536 / 4) + 8192
 const module = new WebAssembly.Module(readFileSync(new URL('../page/core.wasm', import.meta.url)))
 const open = () => new WebAssembly.Instance(module).exports
 const magic = 0x32444d42
@@ -18,10 +19,14 @@ maker.world_podium(1)
 function make(kind, snapshot = true, sx = 0) {
   const x = sx * 64 + 31
   const { words } = rows([x, x + 1, 550, 31, kind], [x, 550, 31, x + 1, 551, 32])
+  return encode(words, sx, snapshot, [31, 38, 31, 32, 39, 32])
+}
+
+function encode(words, sx, snapshot, box) {
   const ptr = maker.edits_room(words.length)
   new Int32Array(maker.memory.buffer, ptr, words.length).set(words)
   const n = maker.make_sector(sx, 8, 0, 0)
-  const count = maker.paged_encode(sx, 8, 0, 0, n, Number(snapshot), 31, 38, 31, 32, 39, 32)
+  const count = maker.paged_encode(sx, 8, 0, 0, n, Number(snapshot), ...box)
   assert.ok(count > 0)
   const at = maker.paged_packet()
   return new Uint32Array(maker.memory.buffer, at, count).slice()
@@ -32,6 +37,15 @@ function apply(core, packet) {
   new Uint32Array(core.memory.buffer, at, packet.length).set(packet)
   return core.paged_apply_bmd2()
 }
+
+test('BMD2 starts with the renderer’s material finishes and quantizes only once', () => {
+  const table = materials()
+  for (let i = 1; i < 16; i++) for (const polished of [0, 128]) {
+    const rough = Math.min(table[8 * i + 4], polished ? 0.22 : 1)
+    const seed = make(0x2200 | i | polished)
+    assert.equal(seed[17] >>> 20 & 15, Math.round(15 * Math.sqrt(rough)), `material ${i}, flags ${polished}`)
+  }
+})
 
 test('tier budgets cap a single binding at either adapter limit and on constrained devices', () => {
   const limits = { maxBufferSize: 2048 * MiB, maxStorageBufferBindingSize: 2048 * MiB, maxStorageBuffersPerShaderStage: 8 }
@@ -53,7 +67,7 @@ test('Wasm BMD2 accepts exact revisions, rejects a gap or a corrupt tail atomica
   const seed = make(0xf90b)
   assert.deepEqual([...seed.subarray(0, 5)], [magic, 2, 0, 0, 1])
   assert.equal(seed[9], 0xc0000000) // snapshot with edited footprint
-  assert.equal((seed[17] >>> 20) & 15, Math.round(Math.sqrt(0.08) * 15))
+  assert.equal((seed[17] >>> 20) & 15, Math.round(Math.sqrt(0.05) * 15))
   seed[2] = 1
   seed[3] = 17
   assert.equal(apply(c, seed), 1)
@@ -130,7 +144,7 @@ test('a forced replacement retains the whole edited footprint, including a pendi
     { box: pending.get(slot), snapshot: true })
 })
 
-function setup(poolWords = MiB) {
+function setup(poolWords = MiB, extra = {}) {
   globalThis.GPUBufferUsage = { STORAGE: 128, COPY_DST: 8, COPY_SRC: 4 }
   const writes = []
   const device = {
@@ -141,7 +155,7 @@ function setup(poolWords = MiB) {
     } },
     createCommandEncoder: () => ({ copyBufferToBuffer() {}, finish() {} }),
   }
-  const world = new World(device, { grid: [4, 4, 4], levels: 1, poolWords, workers: 0, pagedCore: module })
+  const world = new World(device, { grid: [4, 4, 4], levels: 1, poolWords, workers: 0, pagedCore: module, ...extra })
   world.update([32, 550, 32])
   const l = world.levels[0], slot = l.slot(0, 8, 0)
   const take = (id, words, sx = 0, sz = 0) => world.take({ id, level: 0, sx, sz, y0: 8,
@@ -177,7 +191,7 @@ test('a stale maker never publishes and a rejected replacement keeps the last co
 
 test('the receiver recycles a cold rim directory for a near miss in a tiny pool', () => {
   // Three pages hold records, compact pointer tables and nine directories.
-  const { world, l, slot, take } = setup(16384 + 3 * 3072)
+  const { world, l, slot, take } = setup(paletteWords + 3 * 3072)
   try {
     let id = 0
     for (const [x, z] of [[-2, -2], [-2, -1], [-2, 0], [-2, 1], [-1, -2], [0, -2], [1, -2], [1, 1], [0, 1], [1, 0], [0, 0]]) {
@@ -214,6 +228,32 @@ test('a portal transfers outstanding dirty boxes with their sector data', () => 
   } finally { world.destroy(); other.destroy() }
 })
 
+test('a portal checks both receivers before moving either world across builds', () => {
+  const a = setup(), b = setup()
+  try {
+    const replacement = new WebAssembly.Module(readFileSync(new URL('../page/core.wasm', import.meta.url)))
+    a.world.recore('blob:next', replacement)
+    column(a.world, 0, 8, make(0xf90b), 1)
+    column(b.world, 0, 8, make(0x5508), 2)
+    const [mine, theirs] = [a.world.paged, b.world.paged]
+    b.world.paged.drop(b.l, b.slot) // simulate a receiver that cannot export its last slot
+    assert.throws(() => a.world.trade(b.world), /Missing paged sector/)
+    assert.equal(a.world.levels[0], a.l)
+    assert.equal(b.world.levels[0], b.l)
+    assert.equal(a.world.paged, mine)
+    assert.equal(b.world.paged, theirs)
+    b.l.invalidate(b.slot)
+    column(b.world, 0, 8, make(0x5508), 3)
+    a.world.trade(b.world)
+    assert.equal(a.world.paged.module, replacement)
+    assert.equal(b.world.paged.module, module)
+    assert.equal(a.world.paged.stats.sideBytes, 0)
+    assert.ok(b.world.paged.stats.sideBytes > 0)
+    assert.equal(a.world.levels[0], b.l)
+    assert.equal(b.world.levels[0], a.l)
+  } finally { a.world.destroy(); b.world.destroy() }
+})
+
 test('uploads precede top pointers, idle flushes cost nothing and Studio drops the Wasm shadow', () => {
   const { world, l, slot, take, device, writes } = setup()
   try {
@@ -240,6 +280,179 @@ test('uploads precede top pointers, idle flushes cost nothing and Studio drops t
     assert.equal(world.paged.stats.sectors, 0)
     assert.equal(world.poolBuffer.size, 4 * MiB)
     world.flush()
-    assert.equal(world.paged.stats.uploaded, 65536)
+    assert.equal(world.paged.stats.uploaded, paletteWords * 4)
   } finally { world.destroy() }
+})
+
+function column(world, level, y, data, id, x = 0, z = 0) {
+  const l = world.levels[level], slot = l.slot(x, y, z)
+  assert.ok(l.holds(x, y, z))
+  l.queue(slot)
+  assert.ok(l.dispatch(slot, id), `L${level} y${y} state ${l.state[slot]}`)
+  world.take({ id, level, sx: x, sz: z, y0: y, sizes: Uint32Array.of(data.length), words: data, ms: 1, refused: 0 })
+}
+
+test('a removal outside L0 survives out-of-order coarse answers and queued reductions', () => {
+  const { world, l, slot } = setup(MiB, { levels: 6 })
+  try {
+    let id = 0
+    const air = new Uint32Array()
+    for (let i = 0; i < 6; i++) column(world, i, 8 >> i, air, ++id)
+    const at = i => world.levels[i].slot(0, 8 >> i, 0)
+    world.edit(rows([31, 32, 550, 31, 0x2208], [31, 550, 31, 32, 551, 32]))
+    column(world, 0, 8, make(0x2208, false), ++id)
+    assert.ok(world.levels[2].top[at(2)])
+    assert.ok(world.paged.stats.pending)
+    world.release(l, slot)
+    world.swap([])
+    for (const i of [5, 4, 3, 2, 1]) column(world, i, 8 >> i, air, ++id)
+    for (let i = 0; i < 10 && world.paged.stats.pending; i++) world.paged.advance()
+    assert.equal(world.paged.stats.pending, 0)
+    assert.deepEqual(world.levels.slice(1).map((l, i) => l.top[at(i + 1)]), [0, 0, 0, 0, 0])
+  } finally { world.destroy() }
+})
+
+test('a near miss can reuse larger slots for a new size class, and shifting wakes blocked columns', () => {
+  const { world, l, slot } = setup(paletteWords + 3 * 3072)
+  try {
+    let id = 0
+    for (const [x, z] of [[-2, -2], [-2, -1], [-2, 0], [-2, 1], [-1, -2], [0, -2], [1, -2], [1, 1], [0, 1], [1, 0]]) {
+      const p = make(0x2203)
+      p[5] = x; p[7] = z
+      column(world, 0, 8, p, ++id, x, z)
+    }
+    assert.equal(world.poolFullKeys.size, 1)
+    const edit = rows([30, 31, 550, 31, 0x5503, 31, 32, 550, 31, 0xf90b], [30, 550, 31, 32, 551, 32])
+    const p = encode(edit.words, 0, true, [0, 0, 0, 0, 0, 0])
+    assert.equal(p[11] >> 12 & 7, 1)
+    column(world, 0, 8, p, ++id)
+    assert.equal(l.state[slot], READY)
+    assert.ok(world.paged.stats.attrBytes)
+    assert.ok(world.paged.stats.committedBytes <= world.poolBuffer.size)
+    world.update([192, 550, 32])
+    world.flush()
+    assert.equal(world.poolFullKeys.size, 0)
+  } finally { world.destroy() }
+})
+
+test('retiring a shell covers the extra sector reached by a later fine stroke', () => {
+  const { world, l } = setup(MiB, { levels: 3, bricks: true, surveyedWalls: true })
+  try {
+    const shell = rows([31, 32, 550, 31, 0x2208], [31, 550, 31, 32, 551, 32])
+    Object.assign(shell, { walkInShell: true, walkInGroup: 1 })
+    world.onRetireWalkIns = () => {}
+    world.edit(shell)
+    world.edit(fineRows(Int32Array.of(124, 128, 575 * 4, 124, 0x2203), [31, 575, 31, 32, 576, 32]))
+    for (const ll of world.levels) ll.state.fill(READY)
+    world.pendingL0EditBoxes.clear()
+    assert.ok(world.retireWalkIns([1]))
+    const seam = l.slot(0, 9, 0)
+    assert.equal(l.state[seam], STALE)
+    assert.ok(l.dispatch(seam, 3))
+    for (const y of [8, 9]) {
+      const ask = brickAsks(l, 0, 0, y, y, world.reaching(0, 0), world.pendingL0EditBoxes, 1, world.paged.reseed)[0]
+      assert.deepEqual(ask, { box: [0, 0, 0, 64, 64, 64], snapshot: true })
+    }
+    assert.equal(world.levels[1].state[world.levels[1].slot(0, 4, 0)], STALE)
+  } finally { world.destroy() }
+})
+
+test('the staging cap defers an expanded answer without replaying the first sector or column events', () => {
+  const { world, l } = setup()
+  try {
+    world.uploadBudgetBytes = 2048
+    world.takeBudgetMs = 100
+    let events = 0
+    world.onPillarEvents = () => { events++ }
+    for (const x of [0, 1]) {
+      const words = make(0x2203, true, x)
+      const id = x + 1
+      assert.ok(l.dispatch(l.slot(x, 8, 0), id))
+      if (x) assert.ok(l.dispatch(l.slot(x, 7, 0), id))
+      world.pendingTakes.push({ id, level: 0, sx: x, sz: 0, y0: 8 - x, ms: 1, refused: 0, pillarEvents: {},
+        words, sizes: x ? Uint32Array.of(0, words.length) : Uint32Array.of(words.length) })
+    }
+    const before = world.paged.stats.uploaded
+    assert.equal(world.drainPendingTakes(), 1)
+    assert.equal(world.pendingTakeCount, 1)
+    assert.equal(world.paged.stats.sectors, 2)
+    assert.ok(l.awaits(l.slot(1, 8, 0), 2))
+    world.flush()
+    assert.ok(world.paged.stats.uploaded - before <= 2048)
+    world.update([32, 550, 32])
+    assert.equal(world.pendingTakeCount, 0)
+    assert.equal(world.paged.stats.sectors, 3)
+    assert.equal(world.paged.stats.revision, 3)
+    assert.equal(world.stats.boxes[0].made, 3)
+    assert.equal(events, 2)
+  } finally { world.destroy() }
+})
+
+test('hot reload reconciles changed slots, rejects incompatible receivers and follows the new module after Studio', async () => {
+  const { world, l, slot, device } = setup()
+  try {
+    column(world, 0, 8, make(0xf9bb), 1)
+    column(world, 0, 7, Uint32Array.of(0x5508), 2)
+    world.flush()
+    const receiver = world.paged
+    const incompatible = new WebAssembly.Module(Uint8Array.of(0, 97, 115, 109, 1, 0, 0, 0))
+    assert.throws(() => world.recore('blob:incompatible', incompatible), /paged brick pool/)
+    assert.equal(world.paged, receiver)
+    assert.equal(l.state[slot], READY)
+    const replacement = new WebAssembly.Module(readFileSync(new URL('../page/core.wasm', import.meta.url)))
+    const cancelled = new AbortController()
+    await receiver.prepareReload(replacement, world.options.poolWords, cancelled.signal)
+    cancelled.abort()
+    assert.equal(receiver.handoff, undefined)
+    assert.equal(l.state[slot], READY)
+    await assert.rejects(receiver.prepareReload(replacement, world.options.poolWords, cancelled.signal), { name: 'AbortError' })
+    const controller = new AbortController()
+    await receiver.prepareReload(replacement, world.options.poolWords, controller.signal)
+    l.invalidate(l.slot(0, 7, 0))
+    column(world, 0, 7, Uint32Array.of(0x6608), 3)
+    world.release(l, slot)
+    column(world, 0, 8, make(0x5508), 4)
+    world.recore('blob:next', replacement)
+    controller.abort()
+    assert.equal(world.paged.module, replacement)
+    assert.equal(world.paged.stats.sectors, 2)
+    assert.equal(l.state[slot], STALE)
+    assert.ok(l.previousCore[slot] && l.top[slot] > 0 && l.at[slot] === l.top[slot])
+    assert.equal(l.top[l.slot(0, 7, 0)] & 0xffff, 0x6608)
+    assert.equal(world.paged.stats.sideBytes, 0, 'evicted sideband must not survive in the new core')
+    column(world, 0, 8, make(0x5508), 5)
+    assert.equal(l.state[slot], READY)
+    assert.equal(l.previousCore[slot], 0)
+    device.queue.submit = () => {}
+    world.releaseForStudio()
+    world.resumeFromStudio()
+    assert.equal(world.paged.module, replacement)
+    assert.equal(world.paged.stats.sectors, 0)
+  } finally { world.destroy() }
+})
+
+test('maker rollback uses the boot receiver even when the failed core cannot export its picture', () => {
+  const prev = globalThis.Worker
+  globalThis.Worker = class { postMessage() {} terminate() {} }
+  try {
+    for (const broken of [false, true]) {
+      const { world, l, slot } = setup()
+      try {
+        world.workers.push(world.hire())
+        world.recore('blob:candidate', new WebAssembly.Module(readFileSync(new URL('../page/core.wasm', import.meta.url))))
+        column(world, 0, 8, make(0x5508), 10)
+        if (broken) world.paged.drop(l, slot)
+        for (const id of [11, 12, 13]) {
+          world.workers[0].worker.onmessage({ data: { id, level: 0, sx: 1, sz: 0, y0: 8, failed: 'trap' } })
+        }
+        assert.ok(world.coreReverted)
+        assert.equal(world.paged.module, module)
+        assert.equal(world.paged.stats.sectors, broken ? 0 : 1)
+        assert.equal(l.state[slot], broken ? MISSING : STALE)
+        assert.equal(l.at[slot] < 0, broken)
+        column(world, 0, 8, make(0x5508), 14)
+        assert.equal(l.state[slot], READY)
+      } finally { world.destroy() }
+    }
+  } finally { globalThis.Worker = prev }
 })

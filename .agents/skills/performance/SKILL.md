@@ -254,7 +254,9 @@ apply.
     textures on scale changes stalls drivers and fragments WebKit memory; sync readbacks serialize CPU and GPU.
     *Spot:* `createTexture`/`createBuffer` in `frame()`/`resize()` without grow-only guard, `await mapAsync` in
     `frame()`, or full-buffer uploads when a dirty range exists. *Does not apply:* explicit world reset or portal
-    swap (`SunMaps.trade`).
+    swap (`SunMaps.trade`). In the local paged SF comparison, use `engine.world.paged.stats` to separate
+    GPU page occupancy, uploads, and the Wasm shadow. The BMD2 packet length excludes directory writes,
+    gaps in staged ranges, and derived levels. Use `node engine/test/brickmap-bmd2.mjs` to check the cap.
 
 13. **Design algorithms for city scale: spatial indexing, incremental compaction, and time-slicing.** Pairwise
     O(N²) loops collapse at city scale (700 lumps dropped from 111 ms to 19 ms once small-small pairs were

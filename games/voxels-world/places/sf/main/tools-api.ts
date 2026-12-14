@@ -383,6 +383,10 @@ export function createRecore(deps: Pick<ToolsApiDeps,
       // shells resident on just the page when Studio rolls back the core.
       if (startWorld.onRetireWalkIns && !supportsDisplayCuts(next)) throw new Error('This core cannot retire streamed shop edits')
       applyMainBudget(next)
+      if (startWorld.paged) {
+        await startWorld.paged.prepareReload(mod, startWorld.options.poolWords, signal)
+        checkCurrent()
+      }
       if (stream) {
         // Only realm notifications retry. Reuse the unpublished core and follow
         // the player, who can keep moving on the old build during a tile outage.
@@ -429,6 +433,9 @@ export function createRecore(deps: Pick<ToolsApiDeps,
       if (getPodiumActive()) next.world_podium?.(1)
       if (startWorld.options.bricks) next.fine_cells(1)
       for (const edit of startWorld.done()) writeWorldEdit(next, edit)
+      // Paged storage prepares the receiver here. If transfer fails, no
+      // page or worker has switched and the candidate can still be dropped.
+      if (startWorld.options.pagedCore) startWorld.recore(url, mod)
     } catch (err) {
       dropped(next)
       throw err
@@ -440,7 +447,7 @@ export function createRecore(deps: Pick<ToolsApiDeps,
     dropped(prev)
     useFineCore(next)
     setRecoreState(url, mod)
-    startWorld.recore(url, mod)
+    if (!startWorld.options.pagedCore) startWorld.recore(url, mod)
     const shadow = getShadow()
     if (shadow) {
       const moveCodes = [

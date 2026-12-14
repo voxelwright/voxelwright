@@ -3,7 +3,7 @@
 //! spanning pages. The shadow is committed lazily up to the GPU budget.
 use super::{
     Error,
-    surface::{COLOR_WORDS, colors},
+    surface::{PALETTE_WORDS, palette},
 };
 use crate::tree::hash_words;
 const PAGE: usize = 3072;
@@ -78,6 +78,8 @@ pub(super) struct Arena {
     cache: Box<[u32]>,
     dirty: Vec<usize>,
     pub staged_words: usize,
+    /// Zero permits the first answer to make progress even when oversized.
+    pub staging_limit: usize,
     palette_dirty: bool,
     pub uploads: Vec<Upload>,
     pub used: usize,
@@ -86,13 +88,13 @@ pub(super) struct Arena {
 }
 
 fn split(at: u32) -> (usize, usize) {
-    let w = at as usize - COLOR_WORDS;
+    let w = at as usize - PALETTE_WORDS;
     (w / PAGE, w % PAGE)
 }
 
 impl Arena {
     pub fn new(words: usize) -> Self {
-        let max_pages = words.min(1 << 28).saturating_sub(COLOR_WORDS) / PAGE;
+        let max_pages = words.min(1 << 28).saturating_sub(PALETTE_WORDS) / PAGE;
         let cache = (words / 32).clamp(1024, CACHE_SIZE).next_power_of_two();
         Self {
             pages: Vec::new(),
@@ -102,7 +104,8 @@ impl Arena {
             cache: vec![0; cache].into_boxed_slice(),
             dirty: Vec::new(),
             palette_dirty: true,
-            staged_words: COLOR_WORDS,
+            staged_words: PALETTE_WORDS,
+            staging_limit: 0,
             uploads: Vec::new(),
             used: 0,
             hits: 0,
@@ -111,7 +114,7 @@ impl Arena {
     }
 
     pub fn committed(&self) -> usize {
-        COLOR_WORDS + (self.pages.len() - self.unused.len()) * PAGE
+        PALETTE_WORDS + (self.pages.len() - self.unused.len()) * PAGE
     }
 
     #[inline]
@@ -169,10 +172,8 @@ impl Arena {
     /// A hit gives the caller one reference, just like a new slot. The boolean
     /// says whether ownership of any nested references must be transferred.
     pub fn put(&mut self, data: &[u32], share: Share) -> Result<(u32, bool), Error> {
-        let class = SIZES
-            .iter()
-            .position(|&n| n >= data.len() && (n != 6 || !matches!(share, Share::Side)))
-            .ok_or(Error::Invalid)?;
+        let fits = |n: usize| n >= data.len() && (n != 6 || !matches!(share, Share::Side));
+        let mut class = SIZES.iter().position(|&n| fits(n)).ok_or(Error::Invalid)?;
         let cache_key = if matches!(share, Share::Directory) {
             0
         } else {
@@ -183,10 +184,7 @@ impl Arena {
             if at != 0 {
                 let (p, off) = split(at);
                 let page = &self.pages[p];
-                if page.class == class
-                    && page.slots[off / page.width()].cache_key == key
-                    && page.words[off..off + data.len()] == *data
-                {
+                if page.slots[off / page.width()].cache_key == key && page.words[off..off + data.len()] == *data {
                     self.retain(at);
                     self.hits += 1;
                     return Ok((at, false));
@@ -194,6 +192,29 @@ impl Arena {
             }
             key
         };
+        // At the hard cap a single rim eviction can release a directory
+        // slot without emptying its page. Use the smallest compatible spare
+        // slot. Charge its full width and keep sideband pointers aligned.
+        if self.partial[class].is_empty() && self.unused.is_empty() && self.pages.len() == self.max_pages {
+            class =
+                (class + 1..SIZES.len()).find(|&i| fits(SIZES[i]) && !self.partial[i].is_empty()).ok_or(Error::Full)?;
+        }
+        // Admission accounts for the dirty interval the ring will copy,
+        // including gaps between writes, before changing the free list.
+        if self.staging_limit != 0 {
+            let mut extra = data.len();
+            if let Some(&p) = self.partial[class].last() {
+                let page = &self.pages[p];
+                if !page.dirty.is_empty() {
+                    let start = if page.free == NONE { page.slots.len() * page.width() } else { page.free as usize };
+                    extra =
+                        page.dirty.start.saturating_sub(start) + (start + data.len()).saturating_sub(page.dirty.end);
+                }
+            }
+            if self.staged_words + extra > self.staging_limit {
+                return Err(Error::Budget);
+            }
+        }
         let p = match self.partial[class].last() {
             Some(&p) => p,
             None => self.open(class)?,
@@ -215,7 +236,7 @@ impl Arena {
         }
         self.used += width;
         self.by_role[share as usize] += width;
-        let addr = (COLOR_WORDS + p * PAGE + offset) as u32;
+        let addr = (PALETTE_WORDS + p * PAGE + offset) as u32;
         if cache_key != 0 {
             self.cache[(cache_key & CACHE_MASK) as usize] = addr;
         }
@@ -281,7 +302,7 @@ impl Arena {
         self.uploads.clear();
         self.staged_words = 0;
         if self.palette_dirty {
-            self.uploads.push(Upload { dst: 0, src: colors().as_ptr(), words: COLOR_WORDS as u32 });
+            self.uploads.push(Upload { dst: 0, src: palette().as_ptr(), words: PALETTE_WORDS as u32 });
             self.palette_dirty = false;
         }
         for p in self.dirty.drain(..) {
@@ -291,7 +312,7 @@ impl Arena {
                 continue;
             }
             self.uploads.push(Upload {
-                dst: (COLOR_WORDS + p * PAGE + range.start) as u32,
+                dst: (PALETTE_WORDS + p * PAGE + range.start) as u32,
                 src: page.words[range.start..].as_ptr(),
                 words: range.len() as u32,
             });

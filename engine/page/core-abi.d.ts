@@ -333,11 +333,14 @@ export interface CoreBrowserExports {
   paged_open(words: number): number
   paged_encode(x: number, y: number, z: number, level: number, n: number, snapshot: number, x0: number, y0: number, z0: number, x1: number, y1: number, z1: number): number
   paged_packet(): number
+  paged_signature(): number
+  paged_snapshot(x: number, y: number, z: number, level: number): number
   paged_room(words: number): number
   paged_apply_bmd2(): number
-  paged_install(x: number, y: number, z: number, level: number): number
+  paged_install(x: number, y: number, z: number, level: number, limit_words: number): number
   paged_drop(x: number, y: number, z: number, level: number): number
   paged_invalidate(): void
+  paged_stale(x: number, y: number, z: number, level: number): void
   paged_advance(budget: number): number
   paged_changes(): number
   paged_flush(): number

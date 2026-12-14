@@ -26,6 +26,7 @@ pub enum Error {
     Stale = -2,
     Resync = -3,
     Full = -4,
+    Budget = -5,
 }
 
 mod cascade;
@@ -104,15 +105,20 @@ impl Store {
         }
     }
 
+    /// A fallback edit is about to replay this sector from history. Keep the
+    /// old image visible, but it can no longer override a fresh ancestor.
+    fn invalidate_sector(&mut self, key: Key) {
+        if let Some(resident) = self.active.get_mut(&key) {
+            resident.edited = None;
+        }
+        self.cancel_filters(key);
+    }
+
     pub fn remove(&mut self, key: Key) -> bool {
         if let Some(prior) = self.active.remove(&key) {
             prior.sector.release(&mut self.arena);
         }
-        let previous = self.pending.len();
-        self.pending.retain(|job| job.key != key);
-        // A pending filter has lost a source. The caller re-asks that branch
-        // from edit history, never filtering an absent sector as air.
-        previous != self.pending.len() || self.pending.iter().any(|job| job.key == key.parent())
+        self.cancel_filters(key)
     }
 
     pub fn flush(&mut self) -> &[Upload] {

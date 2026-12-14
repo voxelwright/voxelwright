@@ -10,6 +10,7 @@ import { Level, READY, STALE_FLYING } from './world-slots.ts'
 const MiB = 1 << 20
 const tierMiB = { min: 96, med: 192, high: 384, ultra: 768 }
 const FULL = -4
+const BUDGET = -5
 const ASYNC_BRICKS = 32
 
 // openGpu requests the adapter's two buffer limits. Keep the smaller device
@@ -75,8 +76,14 @@ export function residentChain(levels: readonly Level[], b: Edit['box'], pad: num
   return true
 }
 
+// No valid top word has both the uniform tag and all the reserved bits.
+const NOT_COPIED = 0xffffffff
+type Handoff = { next: BrickPages; roots: Uint32Array[] }
+
 export class BrickPages {
+  private handoff?: Handoff
   private readonly core: CoreBrowserExports
+  readonly module: WebAssembly.Module
   private readonly levels: readonly Level[]
   private deltaBytes = 0
   private deltas = 0
@@ -88,9 +95,95 @@ export class BrickPages {
   readonly reseed = new Set<number>()
 
   constructor(module: WebAssembly.Module, words: number, levels: readonly Level[]) {
+    this.module = module
     this.core = new WebAssembly.Instance(module).exports as unknown as CoreBrowserExports
-    if (!this.core.paged_open(words)) throw new Error('Invalid paged pool size')
+    if (!this.core.paged_open?.(words)) throw new Error('Cannot open the paged brick pool with this core')
     this.levels = levels
+  }
+
+  private replacement(module: WebAssembly.Module, words: number): Handoff {
+    const next = new BrickPages(module, words, this.levels)
+    const dst = next.core
+    if (dst.paged_signature?.() !== this.core.paged_signature() || !dst.paged_snapshot || !dst.paged_stale) {
+      throw new Error('The new core uses a different paged brick format. Reload the page to switch.')
+    }
+    return { next, roots: this.levels.map(l => new Uint32Array(l.state.length).fill(NOT_COPIED)) }
+  }
+
+  private copySector({ next, roots }: Handoff, l: Level, slot: number) {
+    if (l.state[slot] < READY || roots[l.index][slot] !== NOT_COPIED) return
+    const k = slot * 3, x = l.key[k], y = l.key[k + 1], z = l.key[k + 2]
+    const src = this.core, dst = next.core
+    const n = src.paged_snapshot(x, y, z, l.index)
+    if (!n) {
+      if (l.at[slot] >= 0) throw new Error('Missing paged sector during core reload')
+      return // provisional air outside the active set
+    }
+    const ptr = dst.paged_room(n)
+    if (!ptr) throw new Error('Paged sector too large to transfer')
+    wasmView(Uint32Array, dst.memory, ptr, n).set(wasmView(Uint32Array, src.memory, src.paged_packet(), n))
+    if (dst.paged_install(x, y, z, l.index, 0) !== 1) throw new Error('The new core could not retain the paged street')
+    roots[l.index][slot] = wasmView(Uint32Array, dst.memory, dst.paged_changes(), 7)[4]
+  }
+
+  // Keep rendering while copying the old picture through BMD2 in short
+  // slices. A moved or rewritten slot gives back its candidate address
+  // immediately, even if the old address is reused before the next slice.
+  async prepareReload(module: WebAssembly.Module, words: number, signal: AbortSignal) {
+    signal.throwIfAborted()
+    if (module === this.module) return
+    const handoff = this.handoff = this.replacement(module, words)
+    const clear = () => { if (this.handoff === handoff) this.handoff = undefined }
+    signal.addEventListener('abort', clear, { once: true })
+    let start = performance.now()
+    try {
+      for (const l of this.levels) for (let slot = 0; slot < l.state.length; slot++) {
+        this.copySector(handoff, l, slot)
+        if (performance.now() - start < 6) continue
+        await new Promise<void>(resolve => setTimeout(resolve, 0))
+        signal.throwIfAborted()
+        if (this.handoff !== handoff) throw new Error('Paged core reload superseded')
+        start = performance.now()
+      }
+    } catch (error) {
+      clear()
+      throw error
+    }
+  }
+
+  private forgetCopy(l: Level, slot: number) {
+    const handoff = this.handoff
+    if (!handoff || handoff.roots[l.index][slot] === NOT_COPIED) return
+    const k = slot * 3
+    handoff.next.core.paged_drop(l.key[k], l.key[k + 1], l.key[k + 2], l.index)
+    handoff.roots[l.index][slot] = NOT_COPIED
+  }
+
+  // Reconcile changed slots before any maker switches. A portal must
+  // finish both transfers before either side publishes a different root.
+  stageRebind(module: WebAssembly.Module, words: number): () => BrickPages {
+    if (this.module === module) return () => this
+    const handoff = this.handoff?.next.module === module ? this.handoff : this.replacement(module, words)
+    const { next, roots } = handoff
+    for (const l of this.levels) for (let i = 0; i < l.state.length; i++) this.copySector(handoff, l, i)
+    if (next.core.paged_stat(6) !== this.core.paged_stat(6)) throw new Error('Incomplete paged core handoff')
+    return () => {
+      this.handoff = undefined
+      for (const l of this.levels) {
+        for (let i = 0; i < l.at.length; i++) {
+          const root = roots[l.index][i]
+          if (root === NOT_COPIED) continue
+          l.top[i] = root
+          if (l.at[i] >= 0) l.at[i] = root
+        }
+        l.dirty = true
+      }
+      return next
+    }
+  }
+
+  rebind(module: WebAssembly.Module, words: number): BrickPages {
+    return this.stageRebind(module, words)()
   }
 
   get stats() {
@@ -119,6 +212,7 @@ export class BrickPages {
       const x = changes[i], y = changes[i + 1], z = changes[i + 2]
       if (!l.holds(x, y, z)) throw new Error('Paged update outside the resident box')
       const slot = l.slot(x, y, z), word = changes[i + 4] >>> 0
+      if (this.handoff) this.forgetCopy(l, slot)
       l.at[slot] = changes[i + 6] ? word : -1
       l.size[slot] = changes[i + 6]
       if (i === 0 && provisional !== undefined) l.publish(slot, word, changes[i + 5], provisional)
@@ -134,15 +228,17 @@ export class BrickPages {
     this.needsFlush = true
   }
 
-  install(level: number, x: number, y: number, z: number, data: Uint32Array, from: number, n: number, provisional: number): 'installed' | 'full' | 'rejected' {
+  install(level: number, x: number, y: number, z: number, data: Uint32Array, from: number, n: number, provisional: number,
+    limitWords = 0): 'installed' | 'full' | 'rejected' | 'deferred' {
     const c = this.core
     const at = c.paged_room(n)
     let count = 0
     if (from + n <= data.length && (n === 0 || at)) {
       if (n) wasmView(Uint32Array, c.memory, at, n).set(data.subarray(from, from + n))
-      count = c.paged_install(x, y, z, level)
+      count = c.paged_install(x, y, z, level, limitWords)
     }
     if (count === FULL) return 'full'
+    if (count === BUDGET) return 'deferred'
     const slot = this.levels[level].slot(x, y, z)
     if (count < 1) {
       if (level === 0) this.reseed.add(slot)
@@ -159,6 +255,7 @@ export class BrickPages {
   }
 
   drop(level: Level, slot: number): boolean {
+    if (this.handoff) this.forgetCopy(level, slot)
     if (level.index === 0) this.reseed.delete(slot)
     const ptr = slot * 3
     return this.core.paged_drop(level.key[ptr], level.key[ptr + 1], level.key[ptr + 2], level.index) !== 0
@@ -167,6 +264,10 @@ export class BrickPages {
   invalidateSources() {
     this.reseed.clear()
     this.core.paged_invalidate()
+  }
+
+  stale(level: number, x: number, y: number, z: number) {
+    this.core.paged_stale(x, y, z, level)
   }
 
   advance(): boolean {

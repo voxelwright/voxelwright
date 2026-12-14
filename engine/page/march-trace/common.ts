@@ -348,7 +348,7 @@ function exactCellWgsl(surface: boolean) {
 fn ${surface ? 'pagedSurfaceAt' : 'kindExactAt'}(c: vec3i, L: u32) -> u32 {
   let entry = sectorOf(c, L);
   if (entry == 0u) { return 0u; }
-  if ((entry & UNIFORM) != 0u) { return ${surface ? '0u' : 'entry & 0xffffu'}; }
+  if ((entry & UNIFORM) != 0u) { return ${surface ? 'pagedUniform(entry & 0xffffu)' : 'entry & 0xffffu'}; }
   let rootLo = pool[entry]; let rootHi = pool[entry + 1u];
   let cm = vec3u(c >> vec3u(4u)) & vec3u(3u);
   let rbit = cm.x + 4u * cm.z + 16u * cm.y;

@@ -90,9 +90,19 @@ fn streamed_cells_match_and_sparse_fine_refs_are_relocated() {
     assert_eq!((block[0], block[15]), (u32::MAX, 1 << 30));
     assert_eq!(record(&s, key, 0)[5] >> 26, 63);
     assert_eq!(record(&s, key, 0)[5] & 0x03ff_ffff, 0);
+    let mut reload = Vec::new();
+    s.active[&key].sector.snapshot(&s.arena, key, &mut reload);
+    let mut next = Store::new(2 << 20);
+    apply(&mut next, reload.clone());
+    let mut roundtrip = Vec::new();
+    next.active[&key].sector.snapshot(&next.arena, key, &mut roundtrip);
+    assert_eq!(reload, roundtrip);
+    for (i, &k) in cells.iter().enumerate() {
+        assert_eq!(get(&next, key, [i % 64, i >> 12, (i >> 6) & 63]), k);
+    }
     s.remove(key);
     assert_eq!(s.arena.used, 0);
-    assert_eq!(s.arena.committed(), surface::COLOR_WORDS);
+    assert_eq!(s.arena.committed(), surface::PALETTE_WORDS);
 }
 
 #[test]
@@ -172,10 +182,17 @@ fn atomic_cross_sector_and_sequence_rejection() {
 
 #[test]
 fn pool_exhaustion_rolls_back_without_retiring_confirmed_sector() {
-    let mut s = Store::new(surface::COLOR_WORDS + 3 * 3072);
+    let mut s = Store::new(surface::PALETTE_WORDS + 3 * 3072);
     let a = Key::default();
     seed(&mut s, a, 0);
     apply(&mut s, delta(a, 0, 0, 0x1007));
+    // Leave exactly one of nine directory slots free. The new palette
+    // can borrow it under pressure, but its root cannot then be committed.
+    for x in 1..8 {
+        let other = Key { x, ..a };
+        seed(&mut s, other, 0);
+        apply(&mut s, delta(other, 0, 0, 0x2108));
+    }
     let used = s.arena.used;
     let mut p = delta(a, 0, 63, 0x9907 | CHARGED);
     p.truncate(11);
@@ -183,7 +200,7 @@ fn pool_exhaustion_rolls_back_without_retiring_confirmed_sector() {
     cells[63] = 0x9907 | CHARGED;
     cells[62] = 0x3408;
     codec::encode_brick(0, &cells, &[0; 64], &[], &mut p);
-    p[2] = 3;
+    p[2] = s.revision + 1;
     for _ in 0..50 {
         assert_eq!(s.apply(&p), Err(Error::Full));
         assert_eq!(s.arena.used, used);
@@ -193,6 +210,24 @@ fn pool_exhaustion_rolls_back_without_retiring_confirmed_sector() {
     apply(&mut s, delta(a, 0, 63, 0x9907));
     assert_eq!(get(&s, a, [3; 3]), 0x9907);
     assert_eq!(s.arena.used, used);
+}
+
+#[test]
+fn invalidation_retires_only_the_changed_source_from_a_queued_octant() {
+    let mut s = Store::new(1 << 20);
+    let key = |x, level| Key { x, level, ..Key::default() };
+    for k in [key(-2, 2), key(-1, 2), key(-1, 3)] {
+        seed(&mut s, k, 0);
+    }
+    for x in [-2, -1] {
+        apply(&mut s, delta(key(x, 2), 0, 0, 0x2208));
+    }
+    assert_eq!(s.pending.len(), 1);
+    s.invalidate_sector(key(-1, 2));
+    assert_eq!(s.advance(32), Ok(1));
+    assert_eq!(get(&s, key(-1, 3), [0; 3]), 0x2208);
+    assert_eq!(get(&s, key(-1, 3), [32, 0, 0]), 0);
+    assert!(s.pending.is_empty());
 }
 
 #[test]

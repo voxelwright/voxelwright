@@ -7,11 +7,25 @@ use std::sync::LazyLock;
 
 pub(super) const ENDPOINT: u32 = 4;
 pub(super) const BLOCK_WORDS: [usize; 5] = [0, 8, 24, 64, 6];
-pub(super) const COLOR_WORDS: usize = 65536 / 4;
+const INVERSE: usize = 65536 / 4;
+pub(super) const PALETTE_WORDS: usize = INVERSE + 8192;
 
-struct Palette {
-    attrs: Box<[u32]>,
-    colors: Box<[u32]>,
+// BMD2 targets the live material finishes. The Wasm test checks these
+// authoring values against march/materials.ts, including polished surfaces.
+// BRK1's linear wire values are frozen.
+fn finish(k: Kind) -> f32 {
+    let r: f32 = match kinds::material(k) {
+        kinds::WATER => 0.06,
+        kinds::GLASS => 0.05,
+        kinds::STEEL => 0.38,
+        kinds::LAMP => 0.45,
+        kinds::ASPHALT => 0.92,
+        kinds::CONCRETE => 0.85,
+        kinds::ROCK | kinds::BRICK | kinds::PLASTER => 0.90,
+        kinds::WOOD => 0.75,
+        _ => 0.95,
+    };
+    if k & POLISHED != 0 { r.min(0.22) } else { r }
 }
 
 pub fn roughness(attr: u32) -> f32 {
@@ -22,10 +36,10 @@ pub fn roughness(attr: u32) -> f32 {
 // The current game shades Kind indices. Give each palette swatch a distinct
 // RGB565 code (including the 15 material defaults), so it is reversible without
 // adding a Kind array to every block. Arbitrary authored RGB565 is still legal.
-static PALETTE: LazyLock<Palette> = LazyLock::new(|| {
-    let mut colors = vec![0; COLOR_WORDS].into_boxed_slice();
+static PALETTE: LazyLock<Box<[u32]>> = LazyLock::new(|| {
+    let mut words = vec![0; PALETTE_WORDS].into_boxed_slice();
+    let (colors, attrs) = words.split_at_mut(INVERSE);
     let mut used = vec![false; 65536];
-    let mut attrs = vec![0; 8192].into_boxed_slice();
     for c in 0..=255u8 {
         for m in 1..16u8 {
             let k = kinds::kind(m, c);
@@ -43,32 +57,33 @@ static PALETTE: LazyLock<Palette> = LazyLock::new(|| {
                 rgb = attrs[(c as usize) * 16 + 1] & 65535;
             }
             for polish in [0, POLISHED] {
-                let (v, r) = SurfaceAttr::kind_surface(k | polish);
+                let v = SurfaceAttr::from_kind(k | polish);
+                let r = finish(k | polish);
                 let code = (r.sqrt() * 15.0).round() as u32;
                 attrs[index(k | polish)] = (v.0 & 0xff0f_0000) | (code << 20) | rgb;
             }
         }
     }
-    Palette { attrs, colors }
+    words
 });
 
 fn index(k: Kind) -> usize {
     ((k & 15) | ((k >> 4) & 0xff0) | ((k & POLISHED) << 5)) as usize
 }
 
-pub(super) fn colors() -> &'static [u32] {
-    &PALETTE.colors
+pub(super) fn palette() -> &'static [u32] {
+    &PALETTE
 }
 
 #[inline]
 pub fn surface(k: Kind) -> u32 {
-    PALETTE.attrs[index(k)] | (u32::from(k & RUBBLE) << 26)
+    PALETTE[INVERSE + index(k)] | (u32::from(k & RUBBLE) << 26)
 }
 
 #[inline]
 pub(super) fn kind(attr: u32) -> Kind {
     let rgb = attr & 65535;
-    let color = (colors()[(rgb >> 2) as usize] >> (8 * (rgb & 3))) as u8;
+    let color = (PALETTE[(rgb >> 2) as usize] >> (8 * (rgb & 3))) as u8;
     kinds::kind((attr >> 16) as u8 & 15, color) | ((attr >> 26) as Kind & RUBBLE)
 }
 
@@ -133,9 +148,7 @@ mod tests {
             for m in 1..=15 {
                 let k = kinds::kind(m, c) | RUBBLE;
                 assert_eq!(kind(surface(k)), k);
-                let old = SurfaceAttr::from_kind(k);
-                let expected = SurfaceAttr::kind_surface(k).1;
-                assert_eq!(old.0 >> 20 & 15, (((expected - 0.045) / 0.955) * 15.0).round() as u32);
+                let expected = finish(k);
                 assert_eq!(surface(k) >> 20 & 15, (expected.sqrt() * 15.0).round() as u32);
                 assert!((roughness(surface(k)) - expected).abs() < 0.067);
             }

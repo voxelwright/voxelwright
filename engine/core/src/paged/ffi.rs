@@ -9,7 +9,7 @@ thread_local! {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn paged_open(words: usize) -> u32 {
-    if !(super::surface::COLOR_WORDS..=1 << 28).contains(&words) {
+    if !(super::surface::PALETTE_WORDS..=1 << 28).contains(&words) {
         return 0;
     }
     PAGES.with_borrow_mut(|s| *s = Some(Store::new(words)));
@@ -58,6 +58,24 @@ pub extern "C" fn paged_packet() -> *const u32 {
     PACKET.with_borrow(|p| p.as_ptr())
 }
 
+/// A different wire version or palette requires a matching page and shaders.
+#[unsafe(no_mangle)]
+pub extern "C" fn paged_signature() -> u32 {
+    crate::tree::hash_words(super::surface::palette()) ^ codec::VERSION
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn paged_snapshot(x: i32, y: i32, z: i32, level: u32) -> usize {
+    access(0, |s| {
+        let key = Key { x, y, z, level };
+        let Some(resident) = s.active.get(&key) else { return 0 };
+        PACKET.with_borrow_mut(|p| {
+            resident.sector.snapshot(&s.arena, key, p);
+            p.len()
+        })
+    })
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn paged_room(words: usize) -> *mut u32 {
     PACKET.with_borrow_mut(|p| {
@@ -87,7 +105,7 @@ pub extern "C" fn paged_apply_bmd2() -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn paged_install(x: i32, y: i32, z: i32, level: u32) -> i32 {
+pub extern "C" fn paged_install(x: i32, y: i32, z: i32, level: u32, limit_words: usize) -> i32 {
     access(Error::Invalid as i32, |s| {
         PACKET.with_borrow_mut(|p| {
             if p.len() <= 1 {
@@ -100,7 +118,10 @@ pub extern "C" fn paged_install(x: i32, y: i32, z: i32, level: u32) -> i32 {
             }
             p[2] = s.revision.saturating_add(1);
             p[3] = s.ack;
-            s.apply(p).map_or_else(|e| e as i32, |_| s.publications.len() as i32)
+            s.arena.staging_limit = limit_words;
+            let result = s.apply(p);
+            s.arena.staging_limit = 0;
+            result.map_or_else(|e| e as i32, |_| s.publications.len() as i32)
         })
     })
 }
@@ -116,6 +137,13 @@ pub extern "C" fn paged_drop(x: i32, y: i32, z: i32, level: u32) -> u32 {
 #[unsafe(no_mangle)]
 pub extern "C" fn paged_invalidate() {
     access((), Store::invalidate_sources);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn paged_stale(x: i32, y: i32, z: i32, level: u32) {
+    if level <= 5 {
+        access((), |s| s.invalidate_sector(Key { x, y, z, level }));
+    }
 }
 
 #[unsafe(no_mangle)]

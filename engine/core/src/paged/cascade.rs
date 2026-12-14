@@ -148,6 +148,30 @@ impl Store {
         }
     }
 
+    // A lost or invalidated source contributes one octant of its parent.
+    // Other children must still get their pending reductions.
+    pub(super) fn cancel_filters(&mut self, key: Key) -> bool {
+        let mut lost = false;
+        self.pending.retain_mut(|job| {
+            if job.key == key {
+                lost = true;
+                return false;
+            }
+            if job.key == key.parent() {
+                let octant = [key.x, key.y, key.z].map(|n| (n & 1) as usize);
+                for (m, bits) in job.dirty.0.iter_mut().enumerate() {
+                    if *bits != 0 && xyz(m).map(|c| c / 2) == octant {
+                        lost = true;
+                        *bits = 0;
+                    }
+                }
+                return !job.dirty.empty();
+            }
+            true
+        });
+        lost
+    }
+
     // The pending queue is changed only after both synchronous stages succeed.
     pub(super) fn propagate(&mut self, changes: &mut Vec<Change>) -> Result<(), Error> {
         let mut derived = [0; 6];
@@ -164,6 +188,11 @@ impl Store {
                 if c.key.level == level && c.snapshot {
                     // Coarser columns may arrive either before or after a
                     // changed L0 sector. Never let a late seed undo the edit.
+                    if level >= 3 {
+                        // Supersede the old job only once both synchronous
+                        // stages have succeeded. Reproject current sources.
+                        self.pending.retain(|j| j.key != c.key);
+                    }
                     for o in 0..8 {
                         let child = c.key.child([o & 1, o >> 2, (o >> 1) & 1]);
                         if let Some(edited) = self.newest(changes, child).and_then(|r| r.edited.as_ref()) {

@@ -2,6 +2,12 @@
 // records. All addresses, including the palette inverse, share one binding.
 export function pagedWgsl(pool: string) {
   return /* wgsl */ `
+// Whole sectors store their Kind in the box. They use the exact same
+// material table as mixed-sector bricks, following the RGB565 inverse.
+fn pagedUniform(kind: u32) -> u32 {
+  let i = (kind & 15u) | ((kind >> 4u) & 0xff0u) | ((kind & 128u) << 5u);
+  return ${pool}[16384u + i] | ((kind & 16u) << 26u);
+}
 fn pagedAttr(node: u32, bit: u32) -> u32 {
   let refWord = ${pool}[node + 2u];
   let base = refWord & 0xfffffffu;
