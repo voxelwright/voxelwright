@@ -599,7 +599,32 @@ await check('8. Breadcrumb trail reuses hot GPU sectors on 180-deg J-turn with 0
     assert.equal(rebakedOrigin.length, 0, '0 worker re-bake asks issued for restored breadcrumb column (0, 0)')
     world.destroy()
 
-    // 8b (#1655): Mixed tree + air/uniform column restores 100% READY with 0 worker re-bakes AND `planAhead` skips cached columns!
+    // 8b (#1655): Mixed tree + air/uniform column restores 100% READY with 0 worker re-bakes AND `planAhead` skips
+    // fully cached columns while still planning an incomplete positive-control column with unsaturated workers!
+    const drainWorkers = (worldRef, customAnswer) => {
+      let count = 0
+      for (const w of workers) {
+        for (const m of w.sent) {
+          if (m._done || typeof m.id !== 'number') continue
+          m._done = true
+          count++
+          if (customAnswer?.(w, m)) continue
+          w.onmessage({ data: { id: m.id, level: m.level, sx: m.sx, sz: m.sz, y0: m.y0, sizes: new Uint32Array(m.y1 - m.y0 + 1), words: new Uint32Array(0), ms: 1, refused: 0 } })
+        }
+      }
+      worldRef.flush()
+      return count
+    }
+    const newWorkerAsks = (cursors) => {
+      const out = []
+      for (let i = 0; i < workers.length; i++) {
+        const list = workers[i].sent
+        for (let j = cursors[i] ?? 0; j < list.length; j++) {
+          if (typeof list[j]?.id === 'number') out.push(list[j])
+        }
+      }
+      return out
+    }
     workers.length = 0
     const worldMix = new World(device, {
       grid: [8, 4, 8], levels: 1, poolWords: 256 * 1024, workers: 2,
@@ -608,55 +633,239 @@ await check('8. Breadcrumb trail reuses hot GPU sectors on 180-deg J-turn with 0
     worldMix.leadAsks = false
     worldMix.centerBiasEnabled = false
     worldMix.update([32, 32, 32])
-    for (let r = 0; r < 10; r++) {
-      for (const w of workers) {
-        for (const m of w.sent) {
-          if (m._done) continue
-          m._done = true
-          if (m.sx === 0 && m.sz === 0) {
-            // Only sy=0 has a 256-word tree; the other 3 Y-sectors are 0-word air/uniform (like real SF columns).
-            const sizes = new Uint32Array(m.y1 - m.y0 + 1)
-            const treeIdx = 0 - m.y0
-            sizes[treeIdx] = 256
-            const words = new Uint32Array(256)
-            words[2] = 0x0300_0000
-            w.onmessage({ data: { id: m.id, level: m.level, sx: m.sx, sz: m.sz, y0: m.y0, sizes, words, ms: 1, refused: 0 } })
-          } else {
-            w.onmessage({ data: { id: m.id, level: m.level, sx: m.sx, sz: m.sz, y0: m.y0, sizes: new Uint32Array(m.y1 - m.y0 + 1), words: new Uint32Array(0), ms: 1, refused: 0 } })
-          }
+    const answerTreeAt0 = (w, m) => {
+      if (m.sx === 0 && m.sz === 0) {
+        const sizes = new Uint32Array(m.y1 - m.y0 + 1)
+        const treeIdx = 0 - m.y0
+        if (treeIdx >= 0 && treeIdx < sizes.length) {
+          sizes[treeIdx] = 256
+          const words = new Uint32Array(256)
+          words[2] = 0x0300_0000
+          w.onmessage({ data: { id: m.id, level: m.level, sx: m.sx, sz: m.sz, y0: m.y0, sizes, words, ms: 1, refused: 0 } })
+          return true
         }
       }
-      worldMix.flush()
-      const l0m = worldMix.levels[0]
-      if (l0m.state[l0m.slot(0, 0, 0)] === 3) break
+      return false
+    }
+    for (let r = 0; r < 40; r++) {
+      drainWorkers(worldMix, answerTreeAt0)
       worldMix.update([32, 32, 32])
+      const l0m = worldMix.levels[0]
+      if (l0m.state[l0m.slot(0, 0, 0)] === 3 && l0m.state[l0m.slot(1, 0, 0)] === 3) break
     }
     const l0m = worldMix.levels[0]
     const mixAt = l0m.at[l0m.slot(0, 0, 0)]
     assert.ok(mixAt >= 64, 'mixed column tree sector allocated in pool')
-    // Scroll East so (0, 0) exits the box and parks both its tree sector and its 3 air/uniform sectors.
-    for (let step = 1; step <= 6; step++) {
+    // Scroll East so both (0, 0) and (1, 0) exit the box and park in breadcrumb caches; drain workers every step so none stay saturated.
+    for (let step = 1; step <= 7; step++) {
       fakeNow += 300
       worldMix.update([32 + step * 64, 32, 32])
+      for (let d = 0; d < 20; d++) {
+        if (!drainWorkers(worldMix)) break
+        worldMix.update([32 + step * 64, 32, 32])
+      }
     }
-    // Turn back West with an active streamHint pointing straight over (0, 0): planAhead must skip cached (0, 0)!
-    worldMix.setStreamHint({
-      signature: 42,
-      braking: false,
-      segments: [{ ax: 32 + 5 * 6.4, az: 3.2, bx: 0, bz: 3.2, weight: 1 }],
-    })
-    const mixAsksBefore = workers.reduce((n, w) => n + w.sent.length, 0)
-    for (let step = 5; step >= 0; step--) {
+    const makeHint = (ax, az, bx, bz, signature) => {
+      const dx = bx - ax, dz = bz - az
+      const inv = 1 / Math.max(1e-9, dx * dx + dz * dz)
+      return { segments: new Float64Array([ax, az, dx, dz, inv, 1]), end: 6, race: false, braking: false, signature }
+    }
+    // Positive control: invalidate 1 sector of parked column (1, 0) via an edit so (1, 0) is incomplete while (0, 0) stays 100% cached!
+    worldMix.edit({ words: Int32Array.of(2, 0), box: [64, 0, 0, 70, 6, 6] })
+    // Turn back West with an active streamHint over both (1, 0) and (0, 0): planAhead must skip (0, 0) and STILL ask (1, 0)!
+    worldMix.setStreamHint(makeHint(3.2 + 7 * 6.4, 3.2, -32, 3.2, 42))
+    const mixCursors = workers.map((w) => w.sent.length)
+    for (let step = 6; step >= 0; step--) {
       fakeNow += 200
       worldMix.update([32 + step * 64, 32, 32])
+      for (let d = 0; d < 20; d++) {
+        if (!drainWorkers(worldMix)) break
+        worldMix.update([32 + step * 64, 32, 32])
+      }
     }
-    const mixRebaked = workers.flatMap((w) => w.sent).slice(mixAsksBefore).filter((m) => m.sx === 0 && m.sz === 0)
-    assert.equal(mixRebaked.length, 0, `0 worker/planAhead re-bake asks for mixed air+tree cached column (0,0) (got ${mixRebaked.length})`)
+    const returnAsks = newWorkerAsks(mixCursors)
+    const mixRebaked = returnAsks.filter((m) => m.sx === 0 && m.sz === 0)
+    const controlAsked = returnAsks.filter((m) => m.sx === 1 && m.sz === 0)
+    assert.equal(mixRebaked.length, 0, `0 worker/planAhead re-bake asks for fully cached mixed column (0,0) (got ${mixRebaked.length})`)
+    assert.ok(controlAsked.length > 0, 'positive control incomplete column (1,0) WAS planned and asked')
     assert.equal(l0m.at[l0m.slot(0, 0, 0)], mixAt, 'mixed column reused exact GPU tree offset')
     for (let sy = l0m.origin[1]; sy < l0m.origin[1] + l0m.grid[1]; sy++) {
       assert.equal(l0m.state[l0m.slot(0, sy, 0)], 3, `mixed column sector (0,${sy},0) immediately READY`)
     }
     worldMix.destroy()
+
+    // 8c (#1655 review): Furniture fallback (`showFurnitureCells`) and core rollback (`coreFails >= 3`) must clear
+    // both breadcrumb caches and `staged`, advance `firstCoreAsk`, and force returning columns to be rebuilt!
+    workers.length = 0
+    const worldFb = new World(device, {
+      grid: [8, 4, 8], levels: 1, poolWords: 256 * 1024, workers: 2,
+      merge: () => ({ words: Int32Array.of(2, 0), box: [0, 0, 0, 0, 0, 0] }),
+    })
+    worldFb.leadAsks = false
+    worldFb.centerBiasEnabled = false
+    worldFb.update([32, 32, 32])
+    for (let r = 0; r < 40; r++) {
+      drainWorkers(worldFb, answerTreeAt0)
+      worldFb.update([32, 32, 32])
+      if (worldFb.levels[0].state[worldFb.levels[0].slot(0, 0, 0)] === 3) break
+    }
+    // Park (0, 0) and stage ahead columns along an Eastbound streamHint (drain all in-box + ahead asks).
+    worldFb.setStreamHint(makeHint(3.2, 3.2, 160, 3.2, 1))
+    for (let step = 1; step <= 6; step++) {
+      fakeNow += 300
+      worldFb.update([32 + step * 64, 32, 32])
+      for (let d = 0; d < 40; d++) {
+        if (!drainWorkers(worldFb)) break
+        worldFb.update([32 + step * 64, 32, 32])
+      }
+    }
+    assert.ok(worldFb.breadcrumbCacheSize > 0, 'pre-fallback breadcrumbCache populated')
+    assert.ok(worldFb.stagedCount > 0, 'pre-fallback staged ahead cache populated')
+    worldFb.showFurnitureCells()
+    assert.equal(worldFb.breadcrumbCacheSize, 0, 'showFurnitureCells clears breadcrumbCache')
+    assert.equal(worldFb.stagedCount, 0, 'showFurnitureCells clears staged ahead cache')
+    const fbCursors = workers.map((w) => w.sent.length)
+    for (let step = 5; step >= 0; step--) {
+      fakeNow += 200
+      worldFb.update([32 + step * 64, 32, 32])
+      for (let d = 0; d < 20; d++) {
+        if (!drainWorkers(worldFb, answerTreeAt0)) break
+        worldFb.update([32 + step * 64, 32, 32])
+      }
+    }
+    assert.ok(newWorkerAsks(fbCursors).some((m) => m.sx === 0 && m.sz === 0), 'returning after showFurnitureCells rebuilds (0,0)')
+
+    // Now test core rollback (`recore` -> 3 worker failures): must clear breadcrumbCache, uniformBreadcrumbCache, staged, and reject old asks.
+    worldFb.recore('/page/core.wasm?v=' + 'a'.repeat(64))
+    for (let r = 0; r < 40; r++) {
+      drainWorkers(worldFb, answerTreeAt0)
+      worldFb.update([32, 32, 32])
+      if (worldFb.levels[0].state[worldFb.levels[0].slot(0, 0, 0)] === 3) break
+    }
+    for (let step = 1; step <= 6; step++) {
+      fakeNow += 300
+      worldFb.update([32 + step * 64, 32, 32])
+      for (let d = 0; d < 20; d++) {
+        if (!drainWorkers(worldFb)) break
+        worldFb.update([32 + step * 64, 32, 32])
+      }
+    }
+    assert.ok(worldFb.breadcrumbCacheSize > 0, 'recored build parked sectors in breadcrumbCache')
+    // Trigger 3 consecutive failures on the candidate core to force rollback.
+    for (let f = 0; f < 3; f++) {
+      worldFb.update([32 + 6 * 64, 32, 32])
+      const activeW = workers.find((w) => w.sent.some((m) => !m._done && typeof m.id === 'number'))
+      if (activeW) {
+        const m = activeW.sent.find((x) => !x._done && typeof x.id === 'number')
+        m._done = true
+        activeW.onmessage({ data: { id: m.id, level: m.level, sx: m.sx, sz: m.sz, failed: 'wasm trap' } })
+      } else {
+        // Send a synthetic failure from the latest hired worker with a fresh id >= firstCoreAsk.
+        const w = workers[workers.length - 1]
+        w.onmessage({ data: { id: 999_999, level: 0, sx: 6, sz: 0, failed: 'wasm trap' } })
+      }
+    }
+    assert.equal(worldFb.coreReverted, true, '3 consecutive candidate failures trigger core rollback')
+    assert.equal(worldFb.breadcrumbCacheSize, 0, 'core rollback clears breadcrumbCache')
+    assert.equal(worldFb.stagedCount, 0, 'core rollback clears staged ahead cache')
+    const rbCursors = workers.map((w) => w.sent.length)
+    for (let step = 5; step >= 0; step--) {
+      fakeNow += 200
+      worldFb.update([32 + step * 64, 32, 32])
+      for (let d = 0; d < 20; d++) {
+        if (!drainWorkers(worldFb)) break
+        worldFb.update([32 + step * 64, 32, 32])
+      }
+    }
+    assert.ok(newWorkerAsks(rbCursors).some((m) => m.sx === 0 && m.sz === 0), 'returning after core rollback rebuilds (0,0) instead of restoring reverted sectors')
+    worldFb.destroy()
+
+    // 8d (#1655 review): Provisional READY sectors (`farCovered` empty air and coarsest-level `lacking` answers)
+    // must NEVER park in breadcrumb caches and suppress recovery on return!
+    workers.length = 0
+    const worldFar = new World(device, {
+      grid: [4, 4, 4], levels: 2, poolWords: 256 * 1024, workers: 2,
+      merge: () => ({ words: Int32Array.of(2, 0), box: [0, 0, 0, 0, 0, 0] }),
+    })
+    worldFar.leadAsks = false
+    worldFar.centerBiasEnabled = false
+    worldFar.farFrom = 1
+    let farCoverOn = true
+    worldFar.farCovered = () => farCoverOn
+    worldFar.update([32, 32, 32])
+    for (let r = 0; r < 30; r++) {
+      if (!drainWorkers(worldFar)) break
+      worldFar.update([32, 32, 32])
+    }
+    assert.equal(worldFar.levels[1].state[worldFar.levels[1].slot(0, 0, 0)], 3, 'L1 (0,0) marked READY by farCovered')
+    for (let step = 1; step <= 10; step++) {
+      fakeNow += 300
+      worldFar.update([32 + step * 128, 32, 32])
+      for (let d = 0; d < 20; d++) {
+        if (!drainWorkers(worldFar)) break
+        worldFar.update([32 + step * 128, 32, 32])
+      }
+    }
+    farCoverOn = false
+    worldFar.refreshFar(-1000, -1000, 1000, 1000)
+    const farCursors = workers.map((w) => w.sent.length)
+    for (let step = 9; step >= 0; step--) {
+      fakeNow += 200
+      worldFar.update([32 + step * 128, 32, 32])
+      for (let d = 0; d < 20; d++) {
+        if (!drainWorkers(worldFar)) break
+        worldFar.update([32 + step * 128, 32, 32])
+      }
+    }
+    assert.ok(newWorkerAsks(farCursors).some((m) => m.level === 1 && m.sx === 0 && m.sz === 0), 'farCovered L1 (0,0) was NOT cached as stale air and IS rebuilt after refreshFar')
+    worldFar.destroy()
+
+    // Coarsest-level `lacking` answer at L0 (`levels: 1`) writes READY + schedules retry in `this.again`:
+    // scrolling out and back must NOT park/restore it as authoritative READY with `asked = 0`.
+    workers.length = 0
+    const worldLack = new World(device, {
+      grid: [4, 4, 4], levels: 1, poolWords: 256 * 1024, workers: 2,
+      merge: () => ({ words: Int32Array.of(2, 0), box: [0, 0, 0, 0, 0, 0] }),
+    })
+    worldLack.leadAsks = false
+    worldLack.centerBiasEnabled = false
+    worldLack.update([32, 32, 32])
+    for (let r = 0; r < 30; r++) {
+      const answered = drainWorkers(worldLack, (w, m) => {
+        if (m.level === 0 && m.sx === 0 && m.sz === 0) {
+          const sizes = new Uint32Array(m.y1 - m.y0 + 1)
+          const treeIdx = 0 - m.y0
+          sizes[treeIdx] = 256
+          const words = new Uint32Array(256)
+          words[2] = 0x0300_0000
+          w.onmessage({ data: { id: m.id, level: m.level, sx: m.sx, sz: m.sz, y0: m.y0, sizes, words, ms: 1, refused: 0, lacking: true } })
+          return true
+        }
+        return false
+      })
+      if (!answered) break
+      worldLack.update([32, 32, 32])
+    }
+    assert.equal(worldLack.levels[0].state[worldLack.levels[0].slot(0, 0, 0)], 3, 'coarsest L0 (0,0) marked READY by lacking answer')
+    for (let step = 1; step <= 6; step++) {
+      fakeNow += 100
+      worldLack.update([32 + step * 64, 32, 32])
+      for (let d = 0; d < 20; d++) {
+        if (!drainWorkers(worldLack)) break
+        worldLack.update([32 + step * 64, 32, 32])
+      }
+    }
+    const lackCursors = workers.map((w) => w.sent.length)
+    for (let step = 5; step >= 0; step--) {
+      fakeNow += 100
+      worldLack.update([32 + step * 64, 32, 32])
+      for (let d = 0; d < 20; d++) {
+        if (!drainWorkers(worldLack)) break
+        worldLack.update([32 + step * 64, 32, 32])
+      }
+    }
+    assert.ok(newWorkerAsks(lackCursors).some((m) => m.level === 0 && m.sx === 0 && m.sz === 0), 'lacking coarsest L0 (0,0) was NOT parked in breadcrumbCache and IS re-requested on return')
+    worldLack.destroy()
   } finally {
     performance.now = realNow
     globalThis.Worker = origWorker

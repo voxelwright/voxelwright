@@ -1113,18 +1113,28 @@ function trimHeld(keep: HeldTile) {
  * holds too many of them, and the street they were of is still drawn, so its wires went out of the sky over it (#1450).
  */
 const fitted = new Set<string>()
+const fixtureHash = new Map<string, string>()
 const FITTED = 400
-function fit(name: string, body: ArrayBuffer | null) {
+function fit(name: string, body: ArrayBuffer | null, contentHash?: string) {
+  if (!body) return
+  if (contentHash && fixtureHash.get(name) === contentHash) { rememberFixtures(name); return }
+  // Always replace stale fixtures when a tile is refetched with new or unhashed bytes (#1655).
+  evictLamps(name)
+  evictWires(name)
   extractLamps(name, body)
   extractWires(name, body)
-  if (body) rememberFixtures(name)
+  if (contentHash) fixtureHash.set(name, contentHash)
+  else fixtureHash.delete(name)
+  rememberFixtures(name)
 }
 function rememberFixtures(name: string) {
+  fitted.delete(name)
   fitted.add(name)
   if (fitted.size <= FITTED) return
   for (const old of fitted) {
     if (old === name || bytesHeld.has(old) || bytesHeld.has('raw:' + old)) continue
     fitted.delete(old)
+    fixtureHash.delete(old)
     evictLamps(old)
     evictWires(old)
     if (fitted.size <= FITTED) break
@@ -1619,7 +1629,7 @@ async function cookFormat(level: number, strip: boolean) {
 }
 
 // ── Local unhashed tile validator + content-hash OPFS reuse (#1655) ──
-interface LocalTileValidator { etag?: string; lastModified?: string; sha256: string }
+interface LocalTileValidator { etag?: string; lastModified?: string; wireUrl?: string; sha256: string }
 const LOCAL_VALIDATOR_STORAGE_KEY = 'vw.localTileValidators.v1'
 const LOCAL_VALIDATOR_CAP = 512
 let localValidators: Map<string, LocalTileValidator> | null = null
@@ -1640,6 +1650,7 @@ function loadLocalValidators(): Map<string, LocalTileValidator> {
             sha256: v.sha256,
             ...(typeof v.etag === 'string' && v.etag ? { etag: v.etag } : {}),
             ...(typeof v.lastModified === 'string' && v.lastModified ? { lastModified: v.lastModified } : {}),
+            ...(typeof v.wireUrl === 'string' && v.wireUrl ? { wireUrl: v.wireUrl } : {}),
           })
         }
       }
@@ -1694,9 +1705,14 @@ async function readCooked(hash: string, format: string, tile: string) {
     const view = new DataView(bytes), end = 68 + view.getUint32(64, true)
     if (end > bytes.byteLength || view.getUint32(68, true) !== MAGIC_BAYC || view.getUint32(72, true) !== 2) return null
     const { lamps, wires, masts } = JSON.parse(decoder.decode(new Uint8Array(bytes, end)))
-    if (lamps && !lampTiles.has(tile)) storeLampBuckets(tile, new Map(lamps))
-    if (wires && !wireTiles.has(tile)) storeWireBuckets(tile, new Map(wires))
-    if (masts) wireMasts.set(tile, masts)
+    if (fixtureHash.get(tile) !== hash) {
+      evictLamps(tile)
+      evictWires(tile)
+      if (lamps) storeLampBuckets(tile, new Map(lamps))
+      if (wires) storeWireBuckets(tile, new Map(wires))
+      if (masts) wireMasts.set(tile, masts)
+      fixtureHash.set(tile, hash)
+    }
     if (tile.startsWith('0/')) rememberFixtures(tile)
     return bytes.slice(68, end)
   } catch { return null }
@@ -1929,7 +1945,7 @@ async function acquireTile(level: number, key: string, pin = false, consumer?: s
       const local = await fetchLocalTile(found, format, tile)
       if (local.cooked) return toStreamTileBuffer(local.cooked)
       if (!local.raw) return null
-      if (level === 0) fit(tile, local.raw)
+      if (level === 0) fit(tile, local.raw, local.sha256)
       const cooked = await cookTile(local.raw, stripWires)
       if (local.sha256 && isCookedBay(cooked)) void saveCooked(local.sha256, format, tile, cooked).catch(() => {})
       return toStreamTileBuffer(cooked)
@@ -1939,7 +1955,7 @@ async function acquireTile(level: number, key: string, pin = false, consumer?: s
     const saveHash = manifestHash && !found.listed
       ? (await digest(raw) ?? undefined)
       : manifestHash
-    if (level === 0) fit(tile, raw)
+    if (level === 0) fit(tile, raw, saveHash)
     const cooked = rawOnly ? (stripWires ? stripWireFixtures(raw) : raw) : await cookTile(raw, stripWires)
     if (saveHash && format && isCookedBay(cooked)) void saveCooked(saveHash, format, tile, cooked).catch(() => {})
     return toStreamTileBuffer(cooked)
@@ -1986,6 +2002,9 @@ async function fetchLocalTile(
 ): Promise<{ cooked: ArrayBuffer | null; raw: ArrayBuffer | null; sha256?: string }> {
   const saved = getLocalValidator(found.url)
   if (saved && (saved.etag || saved.lastModified)) {
+    // Revalidate against the exact resource URL that issued the validator (e.g. `.br` wire copy vs plain `.bay`, #1655).
+    const checkUrl = saved.wireUrl || found.url
+    const isPlain = checkUrl === found.url
     const headers: { [key: string]: string } = {}
     if (saved.etag) headers['If-None-Match'] = saved.etag
     if (saved.lastModified) headers['If-Modified-Since'] = saved.lastModified
@@ -1999,7 +2018,7 @@ async function fetchLocalTile(
       const priority = (found.level ?? 2) < 2 ? 'high' : 'auto'
       if (priority === 'high') { streamBusy.high++; busy = true }
       tally.fetched++
-      const req = fetch(found.url, { headers, cache: 'no-cache', signal: ac?.signal, priority } as RequestInit)
+      const req = fetch(checkUrl, { headers, cache: 'no-cache', signal: ac?.signal, priority } as RequestInit)
       const answer = await (ac
         ? Promise.race([req, new Promise<never>((_, rej) => { onAbort = () => rej(new Error('tile fetch timeout')); ac.signal.addEventListener('abort', onAbort, { once: true }) })])
         : req)
@@ -2011,16 +2030,22 @@ async function fetchLocalTile(
         if (wire) { tally.wireHits++; return { cooked: null, raw: wire, sha256: saved.sha256 } }
         deleteLocalValidator(found.url)
       } else if (answer.status === 404 || answer.status === 204) {
+        // Never turn a conditional 404 into cached water directly (a host may serve `.br`-only or switch plain/`.br`):
+        // drop the stale validator and let `fetchTile` (`fetchStored`) check `.br` and plain cleanly.
         deleteLocalValidator(found.url)
-        return { cooked: null, raw: null }
       } else if (answer.ok) {
-        const read = answer.arrayBuffer()
-        const body = await (ac
-          ? Promise.race([read, new Promise<never>((_, rej) => { if (ac.signal.aborted) rej(new Error('tile fetch timeout')); else ac.signal.addEventListener('abort', () => rej(new Error('tile fetch timeout')), { once: true }) })])
-          : read)
-        if (!body.byteLength) { deleteLocalValidator(found.url); return { cooked: null, raw: null } }
-        tally.bytes += body.byteLength
-        return resolveLocalTileBody(found.url, body, answer.headers.get('etag'), answer.headers.get('last-modified'), format, tile)
+        if (isPlain) {
+          const read = answer.arrayBuffer()
+          const body = await (ac
+            ? Promise.race([read, new Promise<never>((_, rej) => { if (ac.signal.aborted) rej(new Error('tile fetch timeout')); else ac.signal.addEventListener('abort', () => rej(new Error('tile fetch timeout')), { once: true }) })])
+            : read)
+          if (!body.byteLength) { deleteLocalValidator(found.url); return { cooked: null, raw: null } }
+          tally.bytes += body.byteLength
+          return resolveLocalTileBody(found.url, body, answer.headers.get('etag'), answer.headers.get('last-modified'), found.url, format, tile)
+        }
+        // A stored `.br` copy changed on disk: drop the stale validator and let `fetchTile` (`fetchStored`) decode it.
+        deleteLocalValidator(found.url)
+        void answer.body?.cancel?.().catch(() => {})
       }
     } catch {
       // Fall back to standard retried fetchTile below.
@@ -2030,10 +2055,10 @@ async function fetchLocalTile(
       if (ac && onAbort) ac.signal.removeEventListener('abort', onAbort)
     }
   }
-  const meta: { etag?: string | null; lastModified?: string | null } = {}
+  const meta: { etag?: string | null; lastModified?: string | null; wireUrl?: string | null } = {}
   const body = await fetchTile(found, meta)
   if (!body) return { cooked: null, raw: null }
-  return resolveLocalTileBody(found.url, body, meta.etag ?? null, meta.lastModified ?? null, format, tile)
+  return resolveLocalTileBody(found.url, body, meta.etag ?? null, meta.lastModified ?? null, meta.wireUrl ?? found.url, format, tile)
 }
 
 async function resolveLocalTileBody(
@@ -2041,6 +2066,7 @@ async function resolveLocalTileBody(
   body: ArrayBuffer,
   etag: string | null,
   lastModified: string | null,
+  wireUrl: string,
   format: string,
   tile: string,
 ): Promise<{ cooked: ArrayBuffer | null; raw: ArrayBuffer | null; sha256?: string }> {
@@ -2052,6 +2078,7 @@ async function resolveLocalTileBody(
       sha256: contentHash,
       ...(etag ? { etag } : {}),
       ...(lastModified ? { lastModified } : {}),
+      ...(wireUrl && wireUrl !== url ? { wireUrl } : {}),
     })
   }
   const hit = await readCooked(contentHash, format, tile)
@@ -2064,7 +2091,7 @@ async function resolveLocalTileBody(
 
 async function fetchTile(
   found: NonNullable<ReturnType<Source['find']>>,
-  meta?: { etag?: string | null; lastModified?: string | null },
+  meta?: { etag?: string | null; lastModified?: string | null; wireUrl?: string | null },
 ): Promise<ArrayBuffer | null> {
   const hash = get === fetchStored && tileStore.enabled && found.level !== undefined ? found.sha256 : undefined
   if (hash) {
@@ -2111,6 +2138,7 @@ async function fetchTile(
         if (meta) {
           meta.etag = answer.headers?.get('etag') ?? null
           meta.lastModified = answer.headers?.get('last-modified') ?? null
+          meta.wireUrl = wireOf(answer, found.url)
         }
         // What the manifest says it is: a host that sends Brotli without saying so, or a file cut short, is caught here.
         if (found.bytes === undefined) { tally.bytes += body.byteLength; return body }

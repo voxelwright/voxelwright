@@ -467,6 +467,8 @@ class Level {
   asked: Int32Array
   /** How high each slot's contents reach in its sector, in cells: 0 for air, 64 for a full one. */
   high: Uint8Array
+  /** Provisional READY marker (0 = authoritative, 1 = far/unseen skip, 2 = lacking tile) excluded from breadcrumb parking (#1655). */
+  provisional: Uint8Array
   /**
    * What the shader reads: a word a slot (0 air, the top bit and a kind for all one kind, else where its tree is),
    * then two words of mask for each 4 x 4 x 4 slots, then how high the contents of each column of slots reach
@@ -527,6 +529,7 @@ class Level {
     this.size = new Int32Array(slots)
     this.asked = new Int32Array(slots)
     this.high = new Uint8Array(slots)
+    this.provisional = new Uint8Array(slots)
     this.top = new Uint32Array(slots + (slots / 64) * 2 + gx * gz + (gx * gz) / 16)
   }
   slot(sx: number, sy: number, sz: number): number {
@@ -984,6 +987,8 @@ export class World {
           this.coreModule = null
           this.coreReverted = true
           this.dropPendingTakes()
+          this.clearBreadcrumbCache()
+          this.firstCoreAsk = this.nextId
           this.invalidateCoreSectors()
           // Retire the siblings too so no worker keeps building the rejected version.
           for (const peer of [...this.workers]) if (peer !== slot) peer.lose()
@@ -1194,9 +1199,25 @@ export class World {
       for (let sz = sz0; sz <= sz1; sz++) for (let sx = sx0; sx <= sx1; sx++) {
         for (let sy = o[1]; sy < o[1] + g[1]; sy++) {
           const slot = level.slot(sx, sy, sz)
-          if (level.state[slot] === READY) { level.state[slot] = STALE; level.statsDirty = true; this.plan = true }
+          if (level.state[slot] === READY) { level.state[slot] = STALE; level.provisional[slot] = 0; level.statsDirty = true; this.plan = true }
         }
       }
+    }
+    if (this.farFrom <= 1 && (this.breadcrumbCache.size || this.uniformBreadcrumbCache.size)) {
+      const sweepFar = (cache: Map<string, CachedBreadcrumbSector>) => {
+        for (const [key, entry] of cache) {
+          if (entry.level < this.farFrom) continue
+          const size = SIDE << entry.level
+          const ex0 = entry.sx * size, ex1 = ex0 + size
+          const ez0 = entry.sz * size, ez1 = ez0 + size
+          if (x0 < ex1 && x1 > ex0 && z0 < ez1 && z1 > ez0) {
+            cache.delete(key)
+            this.freeCachedEntry(entry)
+          }
+        }
+      }
+      if (this.breadcrumbCache.size) sweepFar(this.breadcrumbCache)
+      if (this.uniformBreadcrumbCache.size) sweepFar(this.uniformBreadcrumbCache)
     }
   }
   /** The core the workers were last told to use (`recore`), for one hired after. */
@@ -1411,6 +1432,7 @@ export class World {
     if (this.furnitureAsCells) return
     this.furnitureAsCells = true
     this.dropPendingTakes()
+    this.clearBreadcrumbCache()
     this.firstCoreAsk = this.nextId
     for (const w of this.workers) w.worker.postMessage({ furnitureAsCells: true })
     this.invalidateCoreSectors()
@@ -2151,6 +2173,7 @@ export class World {
     level.at[slot] = -1
     level.size[slot] = 0
     level.state[slot] = MISSING
+    level.provisional[slot] = 0
     level.statsDirty = true
     if (level.top[slot] || level.previousCore?.[slot]) level.show(slot, 0, 0)
   }
@@ -2284,7 +2307,7 @@ export class World {
 
   private parkBreadcrumb(level: Level, slot: number, sx: number, sy: number, sz: number, now: number): boolean {
     if (level.index > 1 || this.maxBreadcrumbCache <= 0) return false
-    if (level.state[slot] !== READY || level.previousCore?.[slot]) return false
+    if (level.state[slot] !== READY || level.previousCore?.[slot] || level.provisional[slot]) return false
     const at = level.at[slot]
     const poolFrac = this.pool.used / Math.max(1, this.pool.capacity)
     const keepCompactL0 = this.isCompactPhoneL0(level) && poolFrac < 0.75
@@ -2596,6 +2619,7 @@ export class World {
           level.at[slot] = cached.at
           level.size[slot] = cached.size
           level.state[slot] = READY
+          level.provisional[slot] = 0
           level.asked[slot] = 0
           level.show(slot, cached.word, cached.high)
           this.stats.breadcrumbHits++
@@ -3390,6 +3414,7 @@ export class World {
             if (level.state[slot] !== FLYING && level.state[slot] !== STALE_FLYING) continue
             if (level.at[slot] >= 0) { this.deferFree(level.at[slot], level.size[slot]); level.at[slot] = -1; level.size[slot] = 0 }
             level.state[slot] = READY
+            level.provisional[slot] = 1
             level.show(slot, 0, 0)
             this.stats.made++
             this.stats.boxes[ask.level].made++
@@ -3869,6 +3894,7 @@ export class World {
       if (n === 0) {
         if (level.at[slot] >= 0) { this.deferFree(level.at[slot], level.size[slot]); level.at[slot] = -1; level.size[slot] = 0 }
         level.state[slot] = READY
+        level.provisional[slot] = answer.lacking ? 2 : 0
         level.show(slot, 0, 0)
         if (answer.level === 0 && this.onSectorReady) {
           const eb = this.pendingL0EditBoxes.get(slot) ?? null
@@ -3880,6 +3906,7 @@ export class World {
       if (n === 1) {
         if (level.at[slot] >= 0) { this.deferFree(level.at[slot], level.size[slot]); level.at[slot] = -1; level.size[slot] = 0 }
         level.state[slot] = READY
+        level.provisional[slot] = answer.lacking ? 2 : 0
         // A uniform sector of kind 0 is air, and its word would be UNREADY's (#1616).
         const kind = answer.words[from] & 0xffff
         level.show(slot, kind ? (UNIFORM | answer.words[from]) >>> 0 : 0, kind ? SIDE : 0)
@@ -3926,6 +3953,7 @@ export class World {
       level.at[slot] = room
       level.size[slot] = n
       level.state[slot] = READY
+      level.provisional[slot] = answer.lacking ? 2 : 0
       const uploaded = this.uploadRing.stage(this.poolBuffer, room, answer.words, from, n)
       this.uploadBytes += uploaded
       this.frameUploadBytes += uploaded
