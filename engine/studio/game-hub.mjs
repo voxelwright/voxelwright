@@ -68,7 +68,10 @@ export function studioModuleHandler(engineDir = ENGINE_ROOT) {
     const path = decodeURIComponent(new URL(req.url ?? '/', 'http://x').pathname)
     if (!path.startsWith(STUDIO_MODULE_PREFIX)) return false
     const rel = normalize(path.slice(STUDIO_MODULE_PREFIX.length))
-    const allowed = (rel.startsWith(`page${sep}studio${sep}`) || rel.startsWith(`kit${sep}src${sep}`)) && !rel.split(sep).includes('..') && /\.(ts|js|mjs)$/.test(rel)
+    const allowed =
+      (rel.startsWith(`page${sep}studio${sep}`) || rel.startsWith(`kit${sep}src${sep}`) || rel === join('page', 'workbench-knobs.ts'))
+      && !rel.split(sep).includes('..')
+      && /\.(ts|js|mjs)$/.test(rel)
     const file = join(engineDir, rel)
     if (!allowed || !existsSync(file) || !statSync(file).isFile()) {
       res.writeHead(404, { 'Content-Type': 'text/plain' })

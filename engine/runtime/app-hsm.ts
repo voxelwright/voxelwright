@@ -216,14 +216,13 @@ function isBrowserHostAvailable(): boolean {
 }
 
 function createBrowserHost(defaultTarget: Element | null): AppHsmHost {
-  const nativeExit = typeof document.exitPointerLock === 'function' ? document.exitPointerLock.bind(document) : null
   return {
     addEventListener: (type, fn, opts) => window.addEventListener(type, fn as EventListener, opts),
     removeEventListener: (type, fn, opts) => window.removeEventListener(type, fn as EventListener, opts),
     docAddEventListener: (type, fn, opts) => document.addEventListener(type, fn as EventListener, opts),
     docRemoveEventListener: (type, fn, opts) => document.removeEventListener(type, fn as EventListener, opts),
     getPointerLockElement: () => document.pointerLockElement,
-    exitPointerLock: () => { nativeExit?.() },
+    exitPointerLock: () => { if (typeof document.exitPointerLock === 'function') document.exitPointerLock() },
     requestPointerLock: (target) => {
       const fn = (target as HTMLElement & { requestPointerLock?(): Promise<unknown> | void }).requestPointerLock
       if (typeof fn !== 'function') return false
