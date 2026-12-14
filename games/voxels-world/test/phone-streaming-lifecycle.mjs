@@ -1409,6 +1409,8 @@ console.log('\n8. World over-32-MiB recycle before refill & mover.ts phone tier 
               export const BUDGETS = { phone: { keep: [4, 2, 1], pageKeep: [4, 1, 0], maxBodies: 48, maxFires: 1200 }, tablet: { keep: [8, 6, 4], pageKeep: [8, 4, 4], maxBodies: 64, maxFires: 1800 }, desktop: { keep: [28, 12, 8], pageKeep: [28, 12, 8], maxBodies: 128, maxFires: 4000 } };
               export const setBudgetTier = (t, keepMode) => { DEVICE = t === 'phone' ? 'phone' : 'desktop'; HOLD.keep = [...BUDGETS[t].keep]; HOLD.pageKeep = [...BUDGETS[t].pageKeep]; globalThis.__bayTier = { t, DEVICE, keep: HOLD.keep, keepMode }; return BUDGETS[t] };
               export const open = async () => globalThis.__fakeCore;
+              export const levels = () => [{ size: 2500 }];
+              export const owning = () => {};
               export const near = async () => true;
               export const need = async () => true;
               export const ground = () => 0;
@@ -1442,7 +1444,7 @@ console.log('\n8. World over-32-MiB recycle before refill & mover.ts phone tier 
   check(moverBudgets.some((b) => b[0] === 2 && b[1] <= 16),
     `mover.ts invokes core.world_budget(2, ...) on phone budget (got ${JSON.stringify(moverBudgets)})`)
   const pbSrc = readFileSync(new URL('../places/sf/main/physics-bridge.ts', import.meta.url), 'utf8')
-  check(pbSrc.includes('`../mover.ts${BAY}${moverTierQuery()}`') && pbSrc.includes('`../mover.ts${BAY}${tierQuery}`'),
+  check(pbSrc.includes('/mover.ts${BAY}${moverTierQuery()}`') && pbSrc.includes('/mover.ts${BAY}${tierQuery}`'),
     'physics-bridge.ts forwards resolved tier query param to both mover.ts and shadow mover worker URLs')
 }
 

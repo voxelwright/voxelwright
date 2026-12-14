@@ -909,9 +909,8 @@ export function createModelsRender(
     const dFlat = Math.hypot(c.x - view.eye[0], c.z - view.eye[2])
     const isMoving = c.kind === 'traffic' || c.kind === 'tram' || c.kind === 'cable'
     const isTransit = c.kind === 'tram' || c.kind === 'cable' || c.model.kind === 'bus' || c.model.kind === 'trolley'
-    const huskHandles = isHuskModel(c.model.id)
-    const meshMaxDist = DEVICE === 'phone' ? STREET_MESH_CONSTRAINED_DIST : STREET_MESH_DIST
-    if (!huskHandles && streetMesh && c.model.heroMesh && streetMeshOn() && c.model.motor && d < meshMaxDist * 1.4 && (!thing || landing)) {
+    // Phones assign their limited slots together in meshCars, after visibility is known.
+    if (DEVICE !== 'phone' && !isHuskModel(c.model.id) && streetMesh && c.model.heroMesh && streetMeshOn() && c.model.motor && d < STREET_MESH_DIST * 1.4 && (!thing || landing)) {
       streetMesh.warm(c.model, c.paint)
     }
     const classMax = isTransit ? TRANSIT_DRAWN : CAR_DRAWN
@@ -990,6 +989,27 @@ export function createModelsRender(
     return look
   }
 
+  // One slot buys every instance of a model. Give an already drawn skin the same
+  // margin as the range cutoff so nearly equidistant cars don't swap every frame.
+  const nearest = new Map<Model, number>()
+  const ranked: Model[] = []
+  const byDistance = (a: Model, b: Model) => nearest.get(a)! - nearest.get(b)!
+  const phoneModels = (view: View) => {
+    nearest.clear()
+    ranked.length = 0
+    for (const c of drawn) {
+      const m = c.model
+      if (!m.motor || !m.heroMesh || isHuskModel(m.id)) continue
+      const d = Math.hypot(c.x - view.eye[0], c.y - view.eye[1], c.z - view.eye[2])
+      if (!streetMeshWanted(true, d, STREET_MESH_CONSTRAINED_DIST, !!c.meshDrawn)) continue
+      const score = c.meshDrawn ? d / STREET_MESH_HYSTERESIS : d
+      const prev = nearest.get(m)
+      if (prev === undefined) ranked.push(m)
+      if (prev === undefined || score < prev) nearest.set(m, score)
+    }
+    return ranked.sort(byDistance)
+  }
+
   const meshCars = (view: View): readonly StreetMeshCar[] => {
     meshShown.length = 0
     meshWheelList.length = 0
@@ -997,6 +1017,7 @@ export function createModelsRender(
     const meshOn = streetMeshOn()
     const husk = huskStreet()
     const meshMaxDist = DEVICE === 'phone' ? STREET_MESH_CONSTRAINED_DIST : STREET_MESH_DIST
+    const selected = DEVICE === 'phone' && meshOn ? mesh?.prioritize(phoneModels(view)) : undefined
     for (const c of drawn) {
       const m = c.model, motor = m.motor
       const rot = c.rot ?? turnOf(m, c.heading, c.pitch, c.roll ?? 0)
@@ -1016,8 +1037,8 @@ export function createModelsRender(
       }
       const d = Math.hypot(c.x - view.eye[0], c.y - view.eye[1], c.z - view.eye[2])
       if (mesh && meshOn && motor && m.heroMesh) {
-        const wantMesh = streetMeshWanted(true, d, meshMaxDist, !!c.meshDrawn)
-        if (!wantMesh && d < meshMaxDist * 1.4) mesh.warm(m, c.paint)
+        const wantMesh = (!selected || selected.has(m)) && streetMeshWanted(true, d, meshMaxDist, !!c.meshDrawn)
+        if (!selected && !wantMesh && d < meshMaxDist * 1.4) mesh.warm(m, c.paint)
         const type = wantMesh ? mesh.type(m, c.paint) : undefined
         const isParked = c.kind === 'parked' && !isDriven(c.lifecycle) && c.racer === undefined
         const sirenOn = vehicles.hasFlag(c, VF_SIREN_ACTIVE)
