@@ -35,7 +35,9 @@ const CRASH_MAX_BYTES = 8192
 export const CRASH_MEMORY_JUMP_BYTES = 64 << 20
 export const CRASH_MEMORY_WATCH_MS = 250
 
-const IMMEDIATE_CRASH_EVENTS = new Set(['settings_opened', 'graphics_changed', 'device_lost', 'device_recovered', 'error', 'unhandledrejection', 'cold_draw'])
+// (`resize` and `targets_grown`, #1733: a turned phone reallocates every screen target in one frame, and iOS can end the
+// tab inside that frame, before the next heartbeat or memory watch would have written.)
+const IMMEDIATE_CRASH_EVENTS = new Set(['settings_opened', 'graphics_changed', 'device_lost', 'device_recovered', 'error', 'unhandledrejection', 'cold_draw', 'resize', 'targets_grown'])
 const PROMPT_CRASH_EVENTS = new Set(['blast', 'crash', 'scale_changed', 'gpu_fault', 'worker_lost', 'settings_closed', 'reset', 'garage_phase', 'latePipelineCompile'])
 export const NOTABLE_CRASH_EVENTS: ReadonlySet<string> = new Set([
   'blast', 'crash', 'settings_opened', 'settings_closed', 'graphics_changed', 'scale_changed',
@@ -44,6 +46,7 @@ export const NOTABLE_CRASH_EVENTS: ReadonlySet<string> = new Set([
   'garage_phase', 'garage',
   'cold_draw',
   'latePipelineCompile',
+  'resize', 'targets_grown',
 ])
 
 const utf8Encoder = new TextEncoder()
