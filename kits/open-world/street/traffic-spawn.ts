@@ -47,6 +47,7 @@ import {
   along,
   offLine,
   overlapsLiveVehicle,
+  parkedClear,
   pickCivilianPaint,
   policeLiveryName,
   raceLineNear,
@@ -607,6 +608,9 @@ export function createTrafficSpawn(tc: TrafficShared) {
             const paint = pickCivilianPaint(m, () => chance(s.seed, 5), () => chance(s.seed, 6))
             if (tc.parkLiveBoxes.length && overlapsLiveVehicle({ x: s.x, z: s.z, yaw: s.yaw, long: m.long, wide: m.wide }, tc.parkLiveBoxes)) continue
             if (inLane(s.x, s.z, m.wide / 2) || carInTrack(s.x, s.z, s.yaw, m.long, m.wide)) { tc.gone.add(i); tc.inLanes++; continue }
+            // The ground answered above, so the tile and its furniture are in: a blocked slot stays gone.
+            // A blocked slot costs a spawn's turn, so a street of them is asked over several passes, not in one frame.
+            if (!parkedClear(tc.o.land, { x: s.x, z: s.z, yaw: s.yaw, long: m.long, wide: m.wide })) { tc.gone.add(i); spawnBudget--; continue }
             spawnBudget--
             const c = tc.vehicles.alloc({
               id: tc.ids++, model: m, paint, kind: 'parked', seed: s.seed,

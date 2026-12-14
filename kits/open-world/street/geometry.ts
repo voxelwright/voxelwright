@@ -1051,3 +1051,33 @@ export function inTrackEnvelope(
   }
   return false
 }
+
+/** How far a parked car keeps from street furniture, a wall or a planter: 0.5 m, in cells (#1740). */
+export const PARKED_CLEAR = 5
+
+/**
+ * Whether a parked car's footprint, grown by `clear` cells, is free of anything solid from 0.3 to 1.3 m above the
+ * ground under it (#1740). Asked once a slot (a blocked one stays gone): about 1,600 columns for a saloon. On Columbus Ave a slot put a car's flank against a bollard and a bench: the slots come from
+ * the street graph (sf/life.py) and know nothing of the furniture baked into the tiles, so the spawn asks the land.
+ * The kerb's 10 cm lip is below the band; a pole, a bench, a hydrant, a planter, a shrub or a wall is in it.
+ */
+export function parkedClear(
+  land: { ground_at(x: number, z: number): number; world_kind(x: number, y: number, z: number): number },
+  slot: { x: number; z: number; yaw: number; long: number; wide: number },
+  clear = PARKED_CLEAR,
+): boolean {
+  const fx = Math.cos(slot.yaw), fz = Math.sin(slot.yaw), rx = -fz, rz = fx
+  const hl = slot.long / 2 + clear, hw = slot.wide / 2 + clear
+  // A cell apart, edges included, every 20 cm up: a post one cell across always meets a sample.
+  const na = Math.ceil(2 * hl), nb = Math.ceil(2 * hw)
+  for (let i = 0; i <= na; i++) {
+    const a = -hl + (2 * hl * i) / na
+    for (let j = 0; j <= nb; j++) {
+      const b = -hw + (2 * hw * j) / nb
+      const x = Math.round(slot.x + fx * a + rx * b), z = Math.round(slot.z + fz * a + rz * b)
+      const g = land.ground_at(x, z)
+      for (let h = 3; h <= 13; h += 2) if (land.world_kind(x, g + h, z)) return false
+    }
+  }
+  return true
+}
