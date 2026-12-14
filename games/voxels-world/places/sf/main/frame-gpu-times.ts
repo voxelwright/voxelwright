@@ -6,7 +6,6 @@ import { paceClockWords } from '../../../../../engine/page/pace-probe.ts'
 import { furniture } from '../../../../../engine/page/street-furniture.ts'
 import type { SunRoomStats } from './local-ui.ts'
 
-declare global { var VW_LANDING: boolean | undefined }
 import type { FrameLoopDeps, FrameTimestampClock } from './frame-loop-contract.ts'
 
 export interface GpuTimesContext {

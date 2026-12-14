@@ -52,8 +52,6 @@ import type { SceneRenderer } from './frame-scene.ts'
 import type { SunRoomStats } from './local-ui.ts'
 import type { Core, PlayHooks } from '../../../../../engine/page/main/types.ts'
 
-declare global { var VW_LANDING: boolean | undefined }
-
 /** GPU timestamp query set and double-buffered readback buffers shared by frame-loop, scene, and overlays. */
 export interface FrameTimestampClock {
   readonly set: GPUQuerySet

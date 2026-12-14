@@ -13,7 +13,6 @@ import type { TaaInput } from '../../../../../engine/page/taa.ts'
 import type { OverlayFrameInput } from './frame-overlays.ts'
 import type { ScenePassInput } from './frame-scene.ts'
 
-declare global { var VW_LANDING: boolean | undefined }
 import type { FrameTimestampClock } from './frame-loop-contract.ts'
 import type { StreetMeshCar } from '../../../../../engine/page/street-mesh.ts'
 import type { QualitySpec } from '../../../../../engine/page/perf-mode.ts'
