@@ -51,6 +51,7 @@ let checks = [
   ['sketchfab-fetch', 'node', ['--test', 'test/sketchfab-fetch.mjs'], false, here, { noCore: true }],
   ['main-structure', 'node', ['--test', '../games/voxels-world/test/main-structure.mjs'], false, here, { noCore: true }],
   ['lazy-passes', 'node', ['--test', '../games/voxels-world/test/lazy-passes.mjs'], false, here, { noCore: true }],
+  ['hw-ui-owner', 'node', ['--test', '../games/voxels-world/test/hw-ui-owner.mjs'], false, here, { noCore: true }],
   ['street-mounds-options', 'node', ['--test', 'test/street-mounds-options.mjs'], false, here, { noCore: true }],
   ['acoustics', 'node', ['test/acoustics.mjs'], false],
   ['wasm-pillars-ffi', 'node', ['test/wasm-pillars-ffi.mjs'], false],
