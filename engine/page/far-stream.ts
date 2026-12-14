@@ -1,9 +1,13 @@
 // Distances and reach are in cells (10 cm). Keep the coarse silhouette independently of detail.
+/** The finest band, which only desktop High and Ultra ask for, and how far out (cells). A phone asks for bands below it. */
+export const FINEST_BAND = 2, FINEST_BAND_MAX = 12_000
+/** How far out a phone asks for any detail band (cells). offline.ts plans a phone's download and a race corridor by these. */
+export const PHONE_DETAIL_MAX = 22_000
 export function wantsFarDetail(band: number, phone: boolean, fine: boolean, visible: boolean,
   d: number, maxD2: number, reach: number, pixels: number, faceFocal: number): boolean {
   if (!visible || maxD2 < (reach * 0.92) ** 2) return false
-  if (band === 2 && (phone || !fine || d < reach || d > 12_000)) return false
-  if (phone && d > 22_000) return false
+  if (band === FINEST_BAND && (phone || !fine || d < reach || d > FINEST_BAND_MAX)) return false
+  if (phone && d > PHONE_DETAIL_MAX) return false
   return d * (phone ? Math.max(1.2, pixels) : pixels) < faceFocal * 10
 }
 

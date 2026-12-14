@@ -12,6 +12,7 @@ import type { ActionGroup } from "../actions.ts"
 import type { ColorVisionMode, ShooterPrefs } from "../hud-shell.ts"
 import { save } from "../save.ts"
 import type { AudioPrefs, AudioPrefsPatch } from "../sound/audio-prefs.ts"
+import type { OfflineControl } from '../offline-ui.ts'
 
 export interface RealmLookOptions {
   onLookTheme?(theme: LookThemeId): void
@@ -141,6 +142,8 @@ export interface RealmPage extends RealmLookOptions {
   onExperimentalTools?(enabled: boolean): void
   /** Called when the opt-in Experimental behind-the-wheel camera preference changes in Settings. */
   onExperimentalDriverCam?(enabled: boolean): void
+  /** The Place kept on this device for offline play (#1623, offline.ts). Without it the panel has no such section. */
+  offline?: OfflineControl
   /** The saved game (#709, remember.ts): forgets the saved place and car, or plays the intro now. Without it the panel has no such row. */
   saved?: { forget(): void; playIntro(): void }
 }

@@ -80,6 +80,7 @@ let checks = [
   ['stream-r3', 'node', ['test/stream-r3.mjs'], false, here, { noCore: true }],
   ['stream-r3-gpu', 'node', ['test/stream-r3-gpu.mjs'], true, here, { ciSkip: 'requires staged SF tiles and WebGPU' }],
   ['stream-r3-cache', 'node', ['test/stream-r3-cache.mjs'], true, here, { ciSkip: 'requires staged SF tiles' }],
+  ['stream-r5', 'node', ['test/stream-r5.mjs'], false, here, { noCore: true }],
   ['graphics-setup', 'node', ['../games/voxels-world/test/graphics-setup.mjs'], false, here, { noCore: true }],
   ['quality-tier-matrix', 'node', ['../games/voxels-world/test/quality-tier-matrix.mjs'], false, here, { noCore: true }],
   ['light-budget', 'node', ['../games/voxels-world/test/light-budget.mjs'], false, here, { noCore: true }],

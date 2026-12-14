@@ -1,0 +1,426 @@
+// Keeping a Place on this device (#1623): the whole Place for offline play, a race's corridor before its countdown,
+// and the update from one release to the next.
+//
+// What is kept is what the readers consult before the network: the content-addressed store (tile-store.ts) keyed by
+// each object's sha256 in the release manifest. bay.ts reads a terrain tile's stored copy before its pack or its own
+// address, and far-fetch.ts reads a far tile's before its pack. The copies are the Brotli bytes as they came (a few
+// hundred megabytes for San Francisco), never the decoded city (about 6 GB). Cooked tiles stay in the store's own
+// bounded cache.
+//
+// A release bump changes the manifest's hashes only where tiles changed: an update fetches the hashes the store does
+// not hold, and only once they are all there does the Place's kept set move to the new release, which removes the old
+// release's orphans. An interrupted update leaves the old release whole.
+//
+// Downloads yield to play: each object waits while the page has near terrain on the wire (`streamBusy`).
+import { FINEST_BAND, FINEST_BAND_MAX, PHONE_DETAIL_MAX } from './far-stream.ts'
+import { fetchWireCopy } from './stored.ts'
+import { sha256, tileStore, type PlaceRecord, type TileStore } from './tile-store.ts'
+
+/** One object to keep: its digest, where it is, its decoded size and (where the build listed it) its wire size. */
+export interface PlanObject { hash: string; url: string; bytes: number; wire?: number }
+/** What keeping a release costs on this tier. `exact` when every object's wire size is listed (the build's wire.json). */
+export interface Plan { release: string; tier: OfflineTier; objects: PlanObject[]; wireBytes: number; decodedBytes: number; exact: boolean }
+export type OfflineTier = 'phone' | 'desktop'
+
+interface Rec { path: string; bytes: number; sha256: string }
+/** The parts of a release manifest (sf/release.md) a plan reads. */
+export interface Manifest {
+  levels: { level: number; size: number; tiles: Record<string, Rec> }[]
+  far?: { size: number; tiles: Record<string, (Rec | null)[]>; landing?: { tiles?: Record<string, Rec> } }
+}
+/** The release's wire sizes (sf/build.mjs writes `wire.json` beside the manifest): sha256 to the bytes sent. */
+export interface WireSizes { version: 1; sizes: Record<string, number> }
+
+/** Brotli's measured ratio over San Francisco's tiles (731 MB sent for 6,025 MB decoded): sizes a release with no wire.json. */
+const WIRE_RATIO = 0.122
+
+function plan(release: string, tier: OfflineTier, base: URL, recs: Iterable<Rec>, wire?: WireSizes | null): Plan {
+  const seen = new Map<string, PlanObject>()
+  for (const r of recs) {
+    if (!/^[a-f0-9]{64}$/.test(r.sha256) || seen.has(r.sha256)) continue
+    seen.set(r.sha256, { hash: r.sha256, url: new URL(r.path, base).href, bytes: r.bytes, wire: wire?.sizes[r.sha256] })
+  }
+  const objects = [...seen.values()]
+  const exact = objects.every(o => o.wire !== undefined)
+  const decodedBytes = objects.reduce((n, o) => n + o.bytes, 0)
+  const wireBytes = objects.reduce((n, o) => n + (o.wire ?? Math.round(o.bytes * WIRE_RATIO)), 0)
+  return { release, tier, objects, wireBytes, decodedBytes, exact }
+}
+
+/** Every object a tier reads from a release: terrain at every level, the far model's bands this tier asks for, the landing cut. */
+export function planPlace(manifest: Manifest, release: string, base: URL, tier: OfflineTier, wire?: WireSizes | null): Plan {
+  return plan(release, tier, base, (function* () {
+    for (const l of manifest.levels) yield* Object.values(l.tiles)
+    for (const bands of Object.values(manifest.far?.tiles ?? {})) {
+      for (let k = 0; k < bands.length; k++) if (bands[k] && (tier === 'desktop' || k < FINEST_BAND)) yield bands[k]!
+    }
+    yield* Object.values(manifest.far?.landing?.tiles ?? {})
+  })(), wire)
+}
+
+/**
+ * How far either side of a race's line (cells) each kind of object is kept: terrain by level (the voxel world's reach
+ * with a margin; coarser levels reach further), and the far model by band, from the distances far.ts asks for each
+ * (far-stream.ts: the coarse band to the horizon, detail to a phone's limit, the finest band to its own).
+ */
+export const CORRIDOR_REACH = {
+  levels: [5_000, 15_000, 50_000],
+  // A desktop asks for the first detail band while distance × pixels < 4 × focal × 10 (far-stream.ts): about 5 km for a
+  // 1080-line picture at 60° with High's 0.75 pixels. A phone stops at its own limit.
+  far: { phone: [160_000, PHONE_DETAIL_MAX + 2_500], desktop: [160_000, 52_000, FINEST_BAND_MAX + 2_500] },
+} as const
+
+/**
+ * Every object a lap along `line` (x, z cells, closed or open) can ask for. `core` is what the countdown waits for:
+ * terrain at every level and the far model's coarse band (about 35 MB on a San Francisco course); `detail` is the far
+ * model's finer bands near the line (50 to 120 MB downtown), kept while the race runs.
+ */
+export function planCorridor(manifest: Manifest, release: string, base: URL, tier: OfflineTier, line: ArrayLike<number>, wire?: WireSizes | null, part: 'core' | 'detail' | 'all' = 'all'): Plan {
+  const near = (size: number, reach: number) => {
+    const keys = new Set<string>()
+    const mark = (x: number, z: number) => {
+      for (let j = Math.floor((z - reach) / size); j <= Math.floor((z + reach) / size); j++)
+        for (let i = Math.floor((x - reach) / size); i <= Math.floor((x + reach) / size); i++) keys.add(`${i}_${j}`)
+    }
+    for (let p = 0; p + 1 < line.length; p += 2) {
+      const x = line[p], z = line[p + 1]
+      const nx = p + 3 < line.length ? line[p + 2] : x, nz = p + 3 < line.length ? line[p + 3] : z
+      // Samples every half tile (at most 200 m) so a diagonal never skips a tile it crosses.
+      const n = Math.max(1, Math.ceil(Math.hypot(nx - x, nz - z) / Math.min(size / 2, 2_000)))
+      for (let k = 0; k < n; k++) mark(x + (nx - x) * k / n, z + (nz - z) * k / n)
+    }
+    return keys
+  }
+  return plan(release, tier, base, (function* () {
+    if (part !== 'detail') for (const l of manifest.levels) {
+      const reach = CORRIDOR_REACH.levels[Math.min(l.level, CORRIDOR_REACH.levels.length - 1)]
+      for (const key of near(l.size, reach)) if (l.tiles[key]) yield l.tiles[key]
+    }
+    const far = manifest.far
+    const reach = CORRIDOR_REACH.far[tier]
+    if (far) for (let k = part === 'detail' ? 1 : 0; k < (part === 'core' ? 1 : reach.length); k++) {
+      for (const key of near(far.size, reach[k])) { const r = far.tiles[key]?.[k]; if (r) yield r }
+    }
+  })(), wire)
+}
+
+// ── Yielding to play ──
+
+/** Near terrain on the wire right now (bay.ts counts its high-priority fetches): downloads wait while it is above zero. */
+export const streamBusy = { high: 0 }
+const quiet = async (signal?: AbortSignal) => {
+  while (streamBusy.high > 0) {
+    signal?.throwIfAborted()
+    await new Promise(r => setTimeout(r, 120))
+  }
+}
+
+export interface Progress { done: number; total: number; wireBytes: number; totalWire: number; fetched: number }
+export interface DownloadOptions {
+  store?: TileStore
+  signal?: AbortSignal
+  concurrency?: number
+  onProgress?(p: Progress): void
+  /** Fetches one object's wire copy (stored.ts `fetchWireCopy`; the checks count requests through a stand-in). */
+  fetchCopy?: typeof fetchWireCopy
+}
+/** The result of a download: how many objects came over the network, and how many the store already held. */
+export interface Downloaded { fetched: number; held: number; wireBytes: number }
+
+export class StorageFullError extends Error { constructor() { super('There is not enough room on this device.') } }
+
+/**
+ * Fetches each object the store does not hold, checks it against its digest and keeps its wire copy, a few at a time,
+ * written in batches (one index write a batch). Resolves when all are kept; rejects on an abort, a full store, or an
+ * object that failed three times (what came before stays kept, so a retry resumes).
+ */
+export async function downloadObjects(objects: readonly PlanObject[], o: DownloadOptions = {}): Promise<Downloaded> {
+  const store = o.store ?? tileStore, fetchCopy = o.fetchCopy ?? fetchWireCopy
+  const held = await store.held('wire')
+  const todo = objects.filter(x => !held.has(x.hash))
+  const totalWire = objects.reduce((n, x) => n + (x.wire ?? held.get(x.hash) ?? Math.round(x.bytes * WIRE_RATIO)), 0)
+  const progress: Progress = { done: objects.length - todo.length, total: objects.length, wireBytes: 0, totalWire, fetched: 0 }
+  progress.wireBytes = objects.reduce((n, x) => n + (held.has(x.hash) ? (x.wire ?? held.get(x.hash)!) : 0), 0)
+  o.onProgress?.({ ...progress })
+  let batch: { hash: string; data: Blob; wire: number }[] = [], batchBytes = 0
+  let flushing: Promise<void> = Promise.resolve()
+  const flush = () => {
+    const items = batch
+    batch = []; batchBytes = 0
+    const run = flushing.then(async () => {
+      if (!items.length) return
+      const kept = await store.putMany('wire', items)
+      if (kept.size < items.length) throw new StorageFullError()
+      progress.done += items.length
+      progress.wireBytes += items.reduce((n, i) => n + i.wire, 0)
+      o.onProgress?.({ ...progress })
+    })
+    flushing = run.catch(() => {})
+    return run
+  }
+  const pending = new Set<Promise<void>>()
+  let failure: unknown = null
+  let next = 0
+  const worker = async () => {
+    while (next < todo.length && !failure) {
+      const item = todo[next++]
+      for (let attempt = 0; ; attempt++) {
+        try {
+          await quiet(o.signal)
+          o.signal?.throwIfAborted()
+          const copy = await fetchCopy(item.url, item.hash, { signal: o.signal, priority: 'low' })
+          progress.fetched++
+          batch.push({ hash: item.hash, data: copy.data, wire: copy.wire })
+          batchBytes += copy.data.size
+          if (batch.length >= 24 || batchBytes >= 6 * 1024 * 1024) {
+            const p = flush()
+            pending.add(p)
+            p.then(() => pending.delete(p), e => { failure ??= e })
+            // Backpressure: never more than one batch waiting to be written.
+            await p.catch(() => {})
+          }
+          break
+        } catch (e) {
+          if (o.signal?.aborted || attempt >= 2) { failure ??= e; return }
+          await new Promise(r => setTimeout(r, 400 * 2 ** attempt))
+        }
+      }
+    }
+  }
+  await Promise.all(Array.from({ length: Math.max(1, o.concurrency ?? 4) }, worker))
+  // What came is checked and kept even when the run stopped (a pause, an abort, one failed object), so a resume
+  // starts where this one ended.
+  await flush().catch(e => { failure ??= e })
+  if (failure) throw failure
+  return { fetched: progress.fetched, held: objects.length - todo.length, wireBytes: progress.wireBytes }
+}
+
+// ── When background work may run ──
+
+interface Env {
+  navigator?: { connection?: { saveData?: boolean; type?: string; effectiveType?: string; metered?: boolean }; maxTouchPoints?: number; standalone?: boolean; userAgent?: string }
+  matchMedia?(q: string): { matches: boolean }
+}
+const standaloneIn = (env: Env) => !!env.navigator?.standalone || !!env.matchMedia?.('(display-mode: standalone)').matches || !!env.matchMedia?.('(display-mode: fullscreen)').matches
+const touchIn = (env: Env) => (env.navigator?.maxTouchPoints ?? 0) > 0 && !!env.matchMedia?.('(pointer: coarse)').matches
+
+/**
+ * Whether a Place may fill in or update by itself, while the player does something else: on a desktop or in the
+ * installed app, never with Save-Data, on a cellular or metered link or a slow one. A touch device in a browser tab
+ * that does not say what link it is on (iOS has no `navigator.connection`) counts as metered.
+ */
+export function trickleAllowed(env: Env = globalThis as unknown as Env): boolean {
+  const c = env.navigator?.connection
+  if (c?.saveData || c?.metered || c?.type === 'cellular') return false
+  if (c?.effectiveType && /(^|-)2g$|^3g$/.test(c.effectiveType)) return false
+  const standalone = standaloneIn(env), touch = touchIn(env)
+  if (touch && !standalone && !c?.type) return false
+  return standalone || !touch
+}
+
+/** An iPhone or iPad Safari tab, not the Home Screen app: Safari clears a site's storage after seven days without a visit. */
+export function iosTab(env: Env = globalThis as unknown as Env): boolean {
+  const ua = env.navigator?.userAgent ?? ''
+  const ios = /iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && (env.navigator?.maxTouchPoints ?? 0) > 1)
+  return ios && !standaloneIn(env)
+}
+
+// ── A Place kept on this device ──
+
+export type OfflineState = 'unknown' | 'none' | 'downloading' | 'paused' | 'kept' | 'update' | 'error' | 'unavailable'
+export interface OfflineStatus {
+  state: OfflineState
+  /** What keeping the current release costs on this tier, and whether that figure is exact. */
+  plan: { wireBytes: number; exact: boolean; objects: number } | null
+  progress: Progress | null
+  /** What the store holds now. */
+  usage: { offline: number; cache: number; cooked: number }
+  /** Whether the browser agreed to keep the store through storage pressure. */
+  persisted: boolean | null
+  message: string
+}
+
+export interface PlaceSource {
+  /** The Place's id (place.json `id`) and name. */
+  id: string
+  name: string
+  /** The Place's release pointer (`current.json`). */
+  pointer: URL
+}
+interface Deps {
+  store?: TileStore
+  fetchCopy?: typeof fetchWireCopy
+  fetch?: typeof fetch
+  storage?: { persist?(): Promise<boolean>; persisted?(): Promise<boolean>; estimate?(): Promise<StorageEstimate> }
+  tier: OfflineTier
+}
+
+/** Reads a release pointer, its manifest (checked against the pointer's digest) and its wire sizes. */
+export async function readRelease(pointer: URL, get: typeof fetch = fetch): Promise<{ release: string; base: URL; manifest: Manifest; wire: WireSizes | null }> {
+  const at = await (await get(pointer, { cache: 'no-cache' })).json() as { version: number; release: string; manifest: string }
+  if (at.version !== 1 || !/^[a-f0-9]{64}$/.test(at.release)) throw new Error('not a release pointer')
+  const base = new URL(at.manifest, pointer)
+  const answer = await get(base)
+  if (!answer.ok) throw new Error(`manifest: ${answer.status}`)
+  const bytes = await answer.arrayBuffer()
+  if (await sha256(bytes) !== at.release) throw new Error('the manifest is not its release')
+  const manifest = JSON.parse(new TextDecoder().decode(bytes)) as Manifest
+  const wire = await get(new URL('wire.json', base)).then(r => r.ok ? r.json() as Promise<WireSizes> : null).catch(() => null)
+  return { release: at.release, base, manifest, wire: wire?.version === 1 && wire.sizes ? wire : null }
+}
+
+/**
+ * One Place's offline copy: its plan for this tier, its download (pause, resume, cancel), its update to a newer
+ * release, and clearing the store. `onChange` hears every status change.
+ */
+export class OfflinePlace {
+  readonly source: PlaceSource
+  private deps: Deps
+  private store: TileStore
+  private current: Plan | null = null
+  private run: AbortController | null = null
+  private status: OfflineStatus = { state: 'unknown', plan: null, progress: null, usage: { offline: 0, cache: 0, cooked: 0 }, persisted: null, message: '' }
+  private listeners = new Set<(s: OfflineStatus) => void>()
+  /** The Place's name, and whether this is an iPhone or iPad Safari tab (the Settings section's note). */
+  get name() { return this.source.name }
+  readonly iosTab = iosTab()
+  constructor(source: PlaceSource, deps: Deps) {
+    this.source = source
+    this.deps = deps
+    this.store = deps.store ?? tileStore
+  }
+  get snapshot(): OfflineStatus { return { ...this.status } }
+  onChange(fn: (s: OfflineStatus) => void): () => void { this.listeners.add(fn); return () => this.listeners.delete(fn) }
+  private set(patch: Partial<OfflineStatus>) {
+    this.status = { ...this.status, ...patch }
+    for (const fn of this.listeners) fn(this.snapshot)
+  }
+  private async usage() {
+    const u = await this.store.usage()
+    return { offline: u.offline, cache: u.cache, cooked: u.cooked }
+  }
+
+  /** Reads the release and what is kept, and says where the Place stands. */
+  async refresh(): Promise<OfflineStatus> {
+    if (!this.store.enabled) { this.set({ state: 'unavailable', message: 'This browser cannot keep places on this device.' }); return this.snapshot }
+    try {
+      const r = await readRelease(this.source.pointer, this.deps.fetch)
+      this.current = planPlace(r.manifest, r.release, r.base, this.deps.tier, r.wire)
+    } catch {
+      this.current = null
+    }
+    const record = await this.store.place(this.source.id)
+    const persisted = await this.deps.storage?.persisted?.().catch(() => null) ?? null
+    const p = this.current
+    const plan = p ? { wireBytes: p.wireBytes, exact: p.exact, objects: p.objects.length } : null
+    let state: OfflineState = 'none'
+    if (this.run) state = 'downloading'
+    else if (record?.offline) {
+      state = !record.complete ? 'paused' : p && record.release !== p.release ? 'update' : 'kept'
+    }
+    let progress = this.status.progress
+    if (record?.offline && p && !this.run) {
+      const held = await this.store.held('wire')
+      const missing = p.objects.filter(o => !held.has(o.hash))
+      progress = { done: p.objects.length - missing.length, total: p.objects.length, fetched: 0,
+        wireBytes: p.objects.reduce((n, o) => n + (held.has(o.hash) ? (o.wire ?? held.get(o.hash)!) : 0), 0), totalWire: p.wireBytes }
+      if (state === 'update') plan!.wireBytes = missing.reduce((n, o) => n + (o.wire ?? Math.round(o.bytes * WIRE_RATIO)), 0)
+    }
+    this.set({ state, plan, progress, persisted, usage: await this.usage(), message: p ? '' : 'The place’s release could not be read. Check the connection.' })
+    return this.snapshot
+  }
+
+  /**
+   * Keeps the Place's current release: marks it kept (so what comes is never evicted for room), asks the browser to
+   * keep the store, fetches what is missing, and marks it complete. Also the update: a kept Place whose release moved
+   * keeps the old set alongside the new until the new one is whole.
+   */
+  async download(o: { gentle?: boolean } = {}): Promise<void> {
+    if (this.run) return
+    if (!this.current) await this.refresh()
+    const p = this.current
+    if (!p) return
+    const run = this.run = new AbortController()
+    const old = await this.store.place(this.source.id)
+    const carried = old?.offline && old.release !== p.release && old.complete ? old.hashes : []
+    const hashes = [...new Set([...carried, ...p.objects.map(o => o.hash)])]
+    try {
+      const est = await this.deps.storage?.estimate?.().catch(() => null)
+      const held = await this.store.held('wire')
+      const need = p.objects.reduce((n, o) => n + (held.has(o.hash) ? 0 : o.wire ?? Math.round(o.bytes * WIRE_RATIO)), 0)
+      if (est?.quota && est.quota - (est.usage ?? 0) < need * 1.05) throw new StorageFullError()
+      const ok = await this.store.keepPlace(this.source.id, { hashes, release: old?.complete ? old.release : p.release, tier: p.tier, complete: !!old?.complete, pointer: this.source.pointer.pathname })
+      if (!ok) throw new Error('This browser would not keep the place.')
+      const persisted = await this.deps.storage?.persist?.().catch(() => false) ?? null
+      this.set({ state: 'downloading', persisted, message: '' })
+      await downloadObjects(p.objects, {
+        store: this.store, signal: run.signal, fetchCopy: this.deps.fetchCopy, concurrency: o.gentle ? 1 : 4,
+        onProgress: progress => this.set({ progress }),
+      })
+      // Whole: the kept set becomes this release's alone, which removes the old release's orphans.
+      await this.store.keepPlace(this.source.id, { hashes: p.objects.map(o => o.hash), release: p.release, tier: p.tier, complete: true, pointer: this.source.pointer.pathname })
+      this.run = null
+      this.set({ state: 'kept', message: '', usage: await this.usage() })
+    } catch (e) {
+      this.run = null
+      if (run.signal.aborted) return
+      this.set({ state: 'error', message: e instanceof StorageFullError ? e.message : 'The download stopped. Check the connection and try again.', usage: await this.usage() })
+    }
+  }
+  /** Stops the download, keeping what came and the Place's claim on it. */
+  pause() {
+    if (!this.run) return
+    this.run.abort()
+    this.run = null
+    this.set({ state: 'paused' })
+    void this.refresh()
+  }
+  /** Stops the download and lets the Place go: what came becomes ordinary cache. */
+  async cancel() {
+    this.run?.abort()
+    this.run = null
+    await this.store.dropPlace(this.source.id)
+    this.set({ state: 'none', progress: null })
+    await this.refresh()
+  }
+  /** Removes every kept Place, the cache and cooked tiles from this device. */
+  async clear() {
+    this.run?.abort()
+    this.run = null
+    await this.store.clear()
+    this.set({ state: 'none', progress: null })
+    await this.refresh()
+  }
+}
+
+/**
+ * Keeps a race's corridor (racing-boot.ts through bay.ts): resolves when its core is in the store, the countdown's
+ * wait; `detail` resolves when the rest is. A corridor is cache, not a kept Place: it stays under the cache's cap.
+ */
+export async function keepCorridor(manifest: Manifest, release: string, base: URL, tier: OfflineTier, line: ArrayLike<number>, o: DownloadOptions & { wire?: WireSizes | null } = {}): Promise<Downloaded & { plan: Plan; detail: Promise<Downloaded & { plan: Plan }> }> {
+  const core = planCorridor(manifest, release, base, tier, line, o.wire, 'core')
+  const done = await downloadObjects(core.objects, { concurrency: 6, ...o })
+  const rest = planCorridor(manifest, release, base, tier, line, o.wire, 'detail')
+  const detail = downloadObjects(rest.objects, { concurrency: 3, ...o }).then(d => ({ ...d, plan: rest }))
+  return { ...done, plan: core, detail }
+}
+
+export type { PlaceRecord }
+
+/**
+ * The gentle trickle: a while after the page settles, a Place kept here whose download was paused or whose release
+ * moved carries on by itself, where `trickleAllowed` says it may (never on a metered or unknown phone link), yielding to
+ * play's own requests. Elsewhere it waits for the player's Resume or Update.
+ */
+export function trickle(place: OfflinePlace, o: { delayMs?: number; allowed?: () => boolean } = {}): () => void {
+  let stopped = false
+  const timer = setTimeout(async () => {
+    const s = await place.refresh().catch(() => null)
+    if (stopped || !s || (s.state !== 'paused' && s.state !== 'update')) return
+    if (!(o.allowed ?? trickleAllowed)()) return
+    const go = () => { if (!stopped) void place.download({ gentle: true }) }
+    const idle = (globalThis as { requestIdleCallback?: (fn: () => void, o?: { timeout: number }) => void }).requestIdleCallback
+    if (idle) idle(go, { timeout: 30_000 }); else go()
+  }, o.delayMs ?? 20_000)
+  return () => { stopped = true; clearTimeout(timer) }
+}

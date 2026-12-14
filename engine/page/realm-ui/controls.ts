@@ -13,6 +13,7 @@ import { legends } from "../typeface.ts"
 import { loaderChoice } from "../loaders/choice.ts"
 import { actions, formatKeyCode, type ActionGroup, type ActionId } from "../actions.ts"
 import { bindApertureScrollbar, bindBankCues, bindDrivingHudPrefs, bindHardwareBuild, craftHeaderMarkup, createTabRail, drivingHudMarkup, faderFraction, faderMarkup, faderMarks, FINISH_ROUTE, finishTilesMarkup, isStudioShortcut, KBD_HINTS_MARKUP, limitFieldCh, navigateSettings, onSettingsNavigator, pctText, savedEnclosure, SETTINGS_CRAFT_CSS, SETTINGS_TABS, SLIDE_TOGGLE, STUDIO_ROUTE, studioReachable, tabKeyMarkup, UI_SCALE_MARKS, UI_SCALE_MAX, UI_SCALE_MIN, type SettingsTabId } from "../settings-console.ts"
+import { bindOffline, offlineMarkup } from "../offline-ui.ts"
 import { applyHudEnclosure, applyUiAccess, hudZoom, loadExperimentalDriverCam, loadExperimentalTools, loadShooterPrefs, loadShowSpeedo, loadSpeedUnit, loadUiAccess, motionBlurLevelOf, motionBlurStrengthFor, saveExperimentalDriverCam, saveExperimentalTools, saveShooterPrefs, saveUiAccess, type ColorVisionMode, type ShooterPrefs, type SpeedOpticsLevel, type UiAccessPrefs } from "../hud-shell.ts"
 import { save } from "../save.ts"
 import { loadAudioPrefs, saveAudioPrefs, sanitizeAudioPrefs, type AudioPrefs, type AudioPrefsPatch } from "../sound/audio-prefs.ts"
@@ -361,6 +362,8 @@ export function realmControls(page: RealmPage) {
                   ${page.install ? '<button class="vx-button install" type="button" hidden title="Install Voxelwright for fullscreen and offline play">Install app</button>' : ''}
                 </div>
               </div>` : ''}
+
+              ${page.offline ? offlineMarkup(page.offline.name, page.offline.iosTab) : ''}
 
               ${page.saved ? `<div class="esc-field part saved" role="group" aria-label="Saved game">
                 <div class="esc-field-hdr"><h2>Saved place &amp; car</h2></div>
@@ -1007,6 +1010,9 @@ export function realmControls(page: RealmPage) {
   accSolid.addEventListener('change', () => updateAccess({ reducedTransparency: accSolid.checked }))
   accSfx.addEventListener('change', () => updateAccess({ clickSfx: accSfx.checked }))
   accFrame.addEventListener('change', () => updateAccess({ frame16x9: accFrame.checked }))
+
+  // ── Offline play (SYSTEM tab, #1623): keep the Place on this device ──
+  if (page.offline) bindOffline(root, page.offline)
 
   // ── Driving HUD (SCREEN tab): speed units and the speedometer, saved by hud-shell.ts and live through HUD_PREFS_EVENT ──
   bindDrivingHudPrefs({

@@ -18,6 +18,7 @@ import { STYLE, STYLE_C } from './style.ts'
 import { setBrotliIdleMs } from './brotli.ts'
 import { sha256, tileStore } from './tile-store.ts'
 import { readStored, saveStored, fetchStored, WIRE_HEADER } from './stored.ts'
+import { keepCorridor, streamBusy, type Manifest as KeptManifest, type WireSizes } from './offline.ts'
 import { BreadcrumbTrail, BREADCRUMB_TTL_MS } from './stream-traversal.ts'
 import { PHONE_MAX_WHEEL_PACKS, setWheelPackCacheCap } from './wheel-pack.ts'
 
@@ -268,6 +269,25 @@ async function readReleasedBytes(url: URL, init?: RequestInit): Promise<ArrayBuf
   }
 }
 
+/** The verified release this page reads, for keeping a race's corridor (offline.ts). */
+let kept: { manifest: KeptManifest; release: string; base: URL } | null = null
+let wireSizes: Promise<WireSizes | null> | null = null
+/**
+ * Keeps every object a lap along `line` (x, z cells) can ask for in the content-addressed store (#1623), so the laps
+ * make no requests: resolves when terrain and the coarse far model are kept, the countdown's wait, and keeps the finer
+ * far bands near the line after. Resolves with how many came over the network; nothing to do (no
+ * verified release, no store) resolves with 0. A failure is the caller's: the race still runs from the network.
+ */
+export async function keepRaceCorridor(line: ArrayLike<number>, signal?: AbortSignal): Promise<{ fetched: number; objects: number; wireBytes: number }> {
+  await where().catch(() => null)
+  const at = kept
+  if (!at || !tileStore.enabled || get !== fetchStored) return { fetched: 0, objects: 0, wireBytes: 0 }
+  const wire = await (wireSizes ??= fetch(new URL('wire.json', at.base)).then(r => r.ok ? r.json() as Promise<WireSizes> : null).catch(() => null))
+  const done = await keepCorridor(at.manifest, at.release, at.base, offlineTier(), line, { signal, wire: wire?.version === 1 ? wire : null })
+  // The far model's finer bands near the line follow while the race runs, behind play's own requests.
+  done.detail.catch(() => {})
+  return { fetched: done.fetched, objects: done.plan.objects.length, wireBytes: done.plan.wireBytes }
+}
 async function released(pointer: URL, inlined?: { version: number; release: string; manifest: string } | null): Promise<Source> {
   // Use build-inlined release pointer when present to save a full RTT before fetching manifest.json;
   // still revalidate current.json lazily in the background so the service worker prunes old releases.
@@ -290,6 +310,7 @@ async function released(pointer: URL, inlined?: { version: number; release: stri
   if (manifest.version !== 1) throw new Error(`manifest version ${manifest.version}: this page reads 1`)
   if (manifest.frame !== FRAME) throw new Error(`the release is in frame ${manifest.frame}, the page in ${FRAME}`)
   const levels = [...manifest.levels].sort((a, b) => a.level - b.level), sea = levels.map((l) => new Set(l.sea)), listed = records(manifest)
+  if (sum) kept = { manifest: manifest as unknown as KeptManifest, release: sum, base: where }
   if (sum && tileStore.enabled && get === fetchStored) {
     setTimeout(() => void tileStore.remember(sum, [
       ...Array.from(listed.values(), r => r.sha256), ...Object.values(LOCAL?.packs?.hashes ?? {}),
@@ -356,6 +377,11 @@ let source: Promise<Source> | null = null
 let seaKeys = 0, unlisted = 0
 export const water = () => ({ sea: seaKeys, unlisted })
 /** Where the tiles come from, read once: in the page only (a worker is told what it needs by the page). Clears on failure so callers can retry (#330). */
+/** The release pointer this page reads its Place from (a world's, else the realm's own), or null under the page server. */
+export const releasePointer = (): URL | null =>
+  WORLD?.pointer ? new URL(WORLD.pointer, location.href) : LOCAL?.release ? new URL(LOCAL.release, location.href) : null
+/** The tier a Place is kept for on this device (offline.ts): a phone's leaves out the finest far band. */
+export const offlineTier = (): 'phone' | 'desktop' => DEVICE === 'phone' ? 'phone' : 'desktop'
 export const where = (): Promise<Source> => {
   if (!source) {
     const p = WORLD?.pointer ? released(new URL(WORLD.pointer, location.href)) : LOCAL?.release ? released(new URL(LOCAL.release, location.href), LOCAL.pinned ?? null) : served()
@@ -841,6 +867,8 @@ export function setBudgetTier(tier: BudgetTier, keepMode?: 'worker' | 'page'): B
   setPackBudget(BUDGET.packCache, BUDGET.packBytes)
   setWheelPackCacheCap(tier === 'phone' ? PHONE_MAX_WHEEL_PACKS : Infinity)
   setBrotliIdleMs(tier === 'phone' ? 3000 : 0)
+  // Cooked tiles' own cap in the content-addressed store (#1623): a phone's lower.
+  tileStore.setCookedLimit((tier === 'phone' ? 128 : 192) * 1024 * 1024)
   HOLD.keep = [...BUDGET.keep]
   HOLD.pageKeep = [...BUDGET.pageKeep]
   HOLD.bytes = BUDGET.bytes
@@ -1845,8 +1873,11 @@ async function fetchTile(found: NonNullable<ReturnType<Source['find']>>): Promis
       : null
     let answer: Response | null = null
     let mismatch = ''
+    let busy = false
     try {
       const priority = (found.level ?? 2) < 2 ? 'high' : 'auto'
+      // Near terrain on the wire: a kept Place's download waits for it (offline.ts).
+      if (priority === 'high') { streamBusy.high++; busy = true }
       // A corrupt member retries loose and still passes through the release digest check below.
       let fromPack = false
       const loose = () => hash ? fetchStored(found.url, { signal: ac?.signal, priority }, hash) : get(found.url, { signal: ac?.signal, priority })
@@ -1907,6 +1938,7 @@ async function fetchTile(found: NonNullable<ReturnType<Source['find']>>): Promis
     } catch {
       if (timedOut) tally.timedOut++
     } finally {
+      if (busy) streamBusy.high--
       if (timer !== null) clearTimeout(timer)
       if (ac && onAbort) ac.signal.removeEventListener('abort', onAbort)
     }

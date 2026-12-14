@@ -74,8 +74,23 @@ export async function readStored(hash: string): Promise<ArrayBuffer | null> {
   } catch { return null }
 }
 
+const wireCopy = (body: ArrayBuffer, wire?: ArrayBuffer) => new Blob([new Uint8Array([wire ? 1 : 0]), wire ?? body])
 export function saveStored(hash: string, body: ArrayBuffer, wire?: ArrayBuffer) {
-  return tileStore.put(hash, 'wire', new Blob([new Uint8Array([wire ? 1 : 0]), wire ?? body]))
+  return tileStore.put(hash, 'wire', wireCopy(body, wire))
+}
+
+/**
+ * Fetches one release object for keeping (#1623, offline.ts): its stored Brotli copy where there is one, checked
+ * against `hash` after decoding, and returned as the wire copy the store keeps (never the decoded bytes when a
+ * compressed copy came). Throws on a failed answer or a digest that does not match; an abort is passed on.
+ */
+export async function fetchWireCopy(url: string | URL, hash: string, init?: RequestInit): Promise<{ data: Blob; wire: number }> {
+  let wire: ArrayBuffer | undefined
+  const response = await fetchWire(url, init, bytes => { wire = bytes.byteLength ? bytes : undefined })
+  if (!response.ok) throw new Error(`${response.status}`)
+  const body = await response.arrayBuffer()
+  if (await sha256(body) !== hash) throw new Error('release object sha256 mismatch')
+  return { data: wireCopy(body, wire), wire: (wire ?? body).byteLength }
 }
 
 async function fetchWire(url: string | URL, init?: RequestInit, capture?: (bytes: ArrayBuffer) => void): Promise<Response> {
