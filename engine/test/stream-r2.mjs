@@ -670,10 +670,27 @@ await check('8. Breadcrumb trail reuses hot GPU sectors on 180-deg J-turn with 0
       const inv = 1 / Math.max(1e-9, dx * dx + dz * dz)
       return { segments: new Float64Array([ax, az, dx, dz, inv, 1]), end: 6, race: false, braking: false, signature }
     }
-    // Positive control: invalidate 1 sector of parked column (1, 0) via an edit so (1, 0) is incomplete while (0, 0) stays 100% cached!
-    worldMix.edit({ words: Int32Array.of(2, 0), box: [64, 0, 0, 70, 6, 6] })
-    // Turn back West with an active streamHint over both (1, 0) and (0, 0): planAhead must skip (0, 0) and STILL ask (1, 0)!
+    // Positive control: drop 1 cached sector of unedited parked column (1, 0) so (1, 0) is incomplete (3/4 sectors)
+    // while (0, 0) stays 100% cached, and assert ahead dispatch while BOTH columns are still strictly outside the box!
+    const dropped = worldMix.uniformBreadcrumbCache.delete(`0:1,${l0m.origin[1]},0`)
+    assert.ok(dropped, 'positive control column (1, 0) had cached uniform sector to drop')
+    assert.equal(worldMix.inBoxXZ(l0m, 1, 0, 0), false, 'positive control (1, 0) is strictly outside the L0 box')
+    assert.equal(worldMix.inBoxXZ(l0m, 0, 0, 0), false, 'cached mixed column (0, 0) is strictly outside the L0 box')
+    // Turn back West with an active streamHint over both (1, 0) and (0, 0) BEFORE scrolling back into the box:
     worldMix.setStreamHint(makeHint(3.2 + 7 * 6.4, 3.2, -32, 3.2, 42))
+    const aheadCursors = workers.map((w) => w.sent.length)
+    fakeNow += 200
+    worldMix.update([32 + 7 * 64, 32, 32])
+    for (let d = 0; d < 20; d++) {
+      if (!drainWorkers(worldMix)) break
+      worldMix.update([32 + 7 * 64, 32, 32])
+    }
+    const aheadAsks = newWorkerAsks(aheadCursors)
+    const aheadControlAsked = aheadAsks.filter((m) => m.sx === 1 && m.sz === 0)
+    const aheadCachedSkipped = aheadAsks.filter((m) => m.sx === 0 && m.sz === 0)
+    assert.ok(aheadControlAsked.length > 0, 'unedited incomplete column (1, 0) WAS dispatched by planAhead while still outside the box')
+    assert.equal(aheadCachedSkipped.length, 0, `planAhead skipped fully cached mixed column (0, 0) while outside the box (got ${aheadCachedSkipped.length})`)
+    // Now scroll back West into (1, 0) and (0, 0): (0, 0) still needs 0 re-bake asks and reuses mixAt immediately!
     const mixCursors = workers.map((w) => w.sent.length)
     for (let step = 6; step >= 0; step--) {
       fakeNow += 200
@@ -685,9 +702,7 @@ await check('8. Breadcrumb trail reuses hot GPU sectors on 180-deg J-turn with 0
     }
     const returnAsks = newWorkerAsks(mixCursors)
     const mixRebaked = returnAsks.filter((m) => m.sx === 0 && m.sz === 0)
-    const controlAsked = returnAsks.filter((m) => m.sx === 1 && m.sz === 0)
     assert.equal(mixRebaked.length, 0, `0 worker/planAhead re-bake asks for fully cached mixed column (0,0) (got ${mixRebaked.length})`)
-    assert.ok(controlAsked.length > 0, 'positive control incomplete column (1,0) WAS planned and asked')
     assert.equal(l0m.at[l0m.slot(0, 0, 0)], mixAt, 'mixed column reused exact GPU tree offset')
     for (let sy = l0m.origin[1]; sy < l0m.origin[1] + l0m.grid[1]; sy++) {
       assert.equal(l0m.state[l0m.slot(0, sy, 0)], 3, `mixed column sector (0,${sy},0) immediately READY`)
