@@ -965,7 +965,8 @@ test('a step through a portal and back beside a street lamp: it is drawn in ever
 
     await gate.open('b', { at: HOME, yaw: 0, size: [30, 40], to: AWAY }, true)
     const HERE = [1000, 117, 2060], THERE = [9000, 117, 4990]
-    frames(3, HERE, -1, 'before the step', (seen, when) => {
+    // (Half a second at the window: longer than a thing's entrance dissolve, as anyone takes who walks up to it.)
+    frames(30, HERE, -1, 'before the step', (seen, when) => {
       assert.ok(seen.inWindow(BY_AWAY), `${when}: the lamp by the far window`)
       assert.ok(!seen.meshInWindow(BY_AWAY), `${when}: it is cells there, and no shape is drawn over them`)
     })
@@ -988,8 +989,8 @@ test('a step through a portal and back beside a street lamp: it is drawn in ever
 
     // Back again, at once: then again before either world is made again, which hands each its own sectors back.
     for (const [eye, ahead, lamp, seenThrough, when] of [
-      [[1000, 117, 1990], 1, PAST_HOME, BY_AWAY, 'back home'],
-      [[9000, 117, 5010], -1, BY_AWAY, BY_HOME, 'through again before anything was made'],
+      [[1000, 117, 1990], 1, PAST_HOME, SHORT_OF_AWAY, 'back home'],
+      [[9000, 117, 5010], -1, BY_AWAY, PAST_HOME, 'through again before anything was made'],
     ]) {
       await gate.step()
       frames(3, eye, ahead, when, (seen, at) => {
@@ -1018,6 +1019,8 @@ test('two worlds whose makers differ over the cells are both left pending by a t
       for (const w of [here, there]) w.levels[0].state.fill(3) // made (world.ts `READY`)
       here.trade(there)
       assert.deepEqual([here.corePending, there.corePending], [pending, pending], `makers with cells ${a} and ${b}`)
+      // (Their makers' heartbeats would keep this process up.)
+      here.destroy(); there.destroy()
     }
   } finally { [globalThis.location, globalThis.Worker] = said }
 })

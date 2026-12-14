@@ -37,6 +37,14 @@ export interface FurnitureView {
   /** Queues what throws the sun's shadow near the eye, before the maps are made. */
   castShadows(into: DynamicShadows, eye: readonly number[]): number
   readonly stats: { drawn: number; near: number; vertices: number; uploads: number }
+  /** The same shapes for the eye that looks through a portal (#1461), with instances and uniforms of its own: two eyes in one frame would write over each other. */
+  beyond(): FurnitureWindow
+  destroy(): void
+}
+export interface FurnitureWindow {
+  /** As the view's `prepare`, of what `seen` lets through, all of it standing. Nothing of the mover's lockstep, the fallen or their motion. */
+  prepare(to: Target, view: View, world: FurnitureWorld, light: FurnitureLight, seen: (thing: Thing) => boolean): boolean
+  record(pass: GPURenderPassEncoder): void
   destroy(): void
 }
 
@@ -403,190 +411,210 @@ export async function createFurnitureView(device: GPUDevice, format: GPUTextureF
   const mesh = furnitureMesh()
   const vertices = device.createBuffer({ label: 'street-furniture-mesh', size: mesh.words.byteLength, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST })
   device.queue.writeBuffer(vertices, 0, mesh.words)
-  const instances = device.createBuffer({ label: 'street-furniture-inst', size: MOST * INSTANCE_FLOATS * 4, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST })
-  const uniform = device.createBuffer({ label: 'street-furniture-u', size: UNIFORM_FLOATS * 4, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
   const atlas = mipmapped(device, o.phone ? 1024 : 2048, o.phone ? 512 : 1024)
   const sampler = device.createSampler({ label: 'street-furniture', magFilter: 'linear', minFilter: 'linear', mipmapFilter: 'linear', maxAnisotropy: 8 })
   const atlasView = atlas.createView()
   const prints = createPrints(device), printsView = prints.texture.createView()
-  const ownBindGroup = device.createBindGroup({ label: 'street-furniture-own', layout: own, entries: [{ binding: 0, resource: { buffer: uniform } }, { binding: 1, resource: atlasView }, { binding: 2, resource: sampler }, { binding: 4, resource: printsView }] })
-  let world: (FurnitureWorld & { group: GPUBindGroup }) | null = null
-  const worldGroup = (w: FurnitureWorld) => {
-    if (!world || world.globals !== w.globals || world.sunMap !== w.sunMap || world.localLights !== w.localLights) {
-      world = { ...w, group: device.createBindGroup({ label: 'street-furniture-world', layout: worldly, entries: [{ binding: 0, resource: { buffer: w.globals } }, { binding: 1, resource: w.sunMap }, { binding: 2, resource: { buffer: w.localLights } }] }) }
-    }
-    return world.group
-  }
-
   const reach = o.phone ? 2600 : 5600, nearTo = o.phone ? NEAR_PHONE : NEAR_TO
-  const data = new Float32Array(MOST * INSTANCE_FLOATS), u = new Float32Array(UNIFORM_FLOATS)
-  const stats = { drawn: 0, near: 0, vertices: 0, uploads: 0 }
-  let corner = [0, 0, 0], listed = -1, listedAt = [Infinity, Infinity], standing: Standing[] = []
-  let draws: { first: number; count: number; from: number; n: number }[] = []
-  let group: GPUBindGroup | null = null, lightGroup: GPUBindGroup | null = null, withMotion = false, glowWas = -1, hadFallen = 0
+  /** What one eye is drawn by: its instances, its uniforms and what stands within its reach. `through` is the eye that looks through a portal. */
+  const eyeOf = (through: boolean) => {
+    const instances = device.createBuffer({ label: 'street-furniture-inst', size: MOST * INSTANCE_FLOATS * 4, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST })
+    const uniform = device.createBuffer({ label: 'street-furniture-u', size: UNIFORM_FLOATS * 4, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
+    const ownBindGroup = device.createBindGroup({ label: 'street-furniture-own', layout: own, entries: [{ binding: 0, resource: { buffer: uniform } }, { binding: 1, resource: atlasView }, { binding: 2, resource: sampler }, { binding: 4, resource: printsView }] })
+    /** What a portal's eye is let see. */
+    let seen: ((thing: Thing) => boolean) | null = null
+    let world: (FurnitureWorld & { group: GPUBindGroup }) | null = null
+    const worldGroup = (w: FurnitureWorld) => {
+      if (!world || world.globals !== w.globals || world.sunMap !== w.sunMap || world.localLights !== w.localLights) {
+        world = { ...w, group: device.createBindGroup({ label: 'street-furniture-world', layout: worldly, entries: [{ binding: 0, resource: { buffer: w.globals } }, { binding: 1, resource: w.sunMap }, { binding: 2, resource: { buffer: w.localLights } }] }) }
+      }
+      return world.group
+    }
 
-  /** What stands within reach, each shape's near ones and then its far ones. */
-  const truncatedTiles = new Set<string>()
-  const drawnTiles = new Set<string>()
-  const list = (eye: readonly number[]) => {
-    listed = from.revision
-    listedAt = [eye[0], eye[2]]
-    corner = [Math.floor(eye[0] / 64) * 64, Math.floor(eye[1] / 64) * 64, Math.floor(eye[2] / 64) * 64]
-    standing = []
-    truncatedTiles.clear()
-    drawnTiles.clear()
-    for (const thing of from.things) {
-      const d = Math.hypot(thing.x - eye[0], thing.z - eye[2])
-      if (d > reach) {
-        // Do NOT add `thing.tile` to `truncatedTiles` here (#1659): on phones, `reach` (260 m) is shorter
-        // than an L0 tile's 353 m diagonal, so a pole at the far corner of the car's own tile has `d > reach`
-        // while every nearby pole is uploaded. Poisoning `truncatedTiles` caused `markUploaded` to toggle the
-        // player's current tile off/on asynchronously against the mover (ghosting visible poles and raising
-        // false `invisible_hit` races). Tiles whose props are ALL outside `reach` stay absent from `drawnTiles`,
-        // so `markUploaded` still keeps them locked.
-        continue
+    const data = new Float32Array(MOST * INSTANCE_FLOATS), u = new Float32Array(UNIFORM_FLOATS)
+    const stats = { drawn: 0, near: 0, vertices: 0, uploads: 0 }
+    let corner = [0, 0, 0], listed = -1, listedAt = [Infinity, Infinity], standing: Standing[] = []
+    let draws: { first: number; count: number; from: number; n: number }[] = []
+    let group: GPUBindGroup | null = null, lightGroup: GPUBindGroup | null = null, withMotion = false, glowWas = -1, hadFallen = 0
+
+    /** What stands within reach, each shape's near ones and then its far ones. */
+    const truncatedTiles = new Set<string>()
+    const drawnTiles = new Set<string>()
+    const list = (eye: readonly number[]) => {
+      listed = from.revision
+      listedAt = [eye[0], eye[2]]
+      corner = [Math.floor(eye[0] / 64) * 64, Math.floor(eye[1] / 64) * 64, Math.floor(eye[2] / 64) * 64]
+      standing = []
+      truncatedTiles.clear()
+      drawnTiles.clear()
+      for (const thing of from.things) {
+        if (seen && !seen(thing)) continue
+        // (What lies in this world stands, for all the page knows, in the one past a portal.)
+        const d = Math.hypot(thing.x - eye[0], thing.z - eye[2]), down = !through && thing.down
+        if (d > reach) {
+          // Do NOT add `thing.tile` to `truncatedTiles` here (#1659): on phones, `reach` (260 m) is shorter
+          // than an L0 tile's 353 m diagonal, so a pole at the far corner of the car's own tile has `d > reach`
+          // while every nearby pole is uploaded. Poisoning `truncatedTiles` caused `markUploaded` to toggle the
+          // player's current tile off/on asynchronously against the mover (ghosting visible poles and raising
+          // false `invisible_hit` races). Tiles whose props are ALL outside `reach` stay absent from `drawnTiles`,
+          // so `markUploaded` still keeps them locked.
+          continue
+        }
+        const far = d > nearTo, put = (shape: Shape, over = -1) => standing.push({ shape, thing, far, over, d })
+        if (thing.what === LAMP) {
+          if (d < 1600) put('lampFoot')
+          if (!down) put('lamp')
+          else if (!far) put('torn')
+        } else if (thing.what === STOP) {
+          if (!down) {
+            if (d < 3200) put('stop')
+            if (d < BLADES_TO) for (let k = 0; k < (thing.blades?.length ?? 0); k++) put('blade', k)
+          } else if (!far) put('stopStub')
+        } else if (!down) put(thing.what === POLE ? 'pole' : 'steelPole')
+        else if (!far) put('poleStub')
       }
-      const far = d > nearTo, put = (shape: Shape, over = -1) => standing.push({ shape, thing, far, over, d })
-      if (thing.what === LAMP) {
-        if (d < 1600) put('lampFoot')
-        if (!thing.down) put('lamp')
-        else if (!far) put('torn')
-      } else if (thing.what === STOP) {
-        if (!thing.down) {
-          if (d < 3200) put('stop')
-          if (d < BLADES_TO) for (let k = 0; k < (thing.blades?.length ?? 0); k++) put('blade', k)
-        } else if (!far) put('stopStub')
-      } else if (!thing.down) put(thing.what === POLE ? 'pole' : 'steelPole')
-      else if (!far) put('poleStub')
-    }
-    const maxStanding = MOST - FALLEN * 3
-    if (standing.length > maxStanding) {
-      // Keep the nearest poles/lamps inside the cap so close collision-relevant props always upload first (#1613).
-      // Only lock tiles whose dropped standing props sit within 120 m (`1200` cells) so distant overflow never
-      // un-readies the player's active tile mid-step (#1659).
-      standing.sort((a, b) => a.d - b.d)
-      for (let i = maxStanding; i < standing.length; i++) {
+      const maxStanding = MOST - FALLEN * 3
+      if (standing.length > maxStanding) {
+        // Keep the nearest poles/lamps inside the cap so close collision-relevant props always upload first (#1613).
+        // Only lock tiles whose dropped standing props sit within 120 m (`1200` cells) so distant overflow never
+        // un-readies the player's active tile mid-step (#1659).
+        standing.sort((a, b) => a.d - b.d)
+        for (let i = maxStanding; i < standing.length; i++) {
+          const t = standing[i].thing
+          if (!t.down && t.tile && standing[i].d <= 1200) truncatedTiles.add(t.tile)
+        }
+        standing.length = maxStanding
+      }
+      for (let i = 0; i < standing.length; i++) {
         const t = standing[i].thing
-        if (!t.down && t.tile && standing[i].d <= 1200) truncatedTiles.add(t.tile)
+        if (t.tile) drawnTiles.add(t.tile)
       }
-      standing.length = maxStanding
+      const order = (s: { shape: Shape; far: boolean }) => SHAPES.indexOf(s.shape) * 2 + (s.far ? 1 : 0)
+      standing.sort((a, b) => order(a) - order(b))
+      // The names near enough to read, the nearest first, and those of signs that lie about. Only the page's own eye has
+      // them printed: a portal's reads those that are there.
+      if (through) return
+      const read: Blade[] = []
+      for (const f of from.fallen.values()) if (f.thing.blades) read.push(...f.thing.blades)
+      for (const s of standing.filter((s) => s.over >= 0 && s.d < READ_TO).sort((a, b) => a.d - b.d)) read.push(s.thing.blades![s.over])
+      if (prints.want(read)) listed = -1
     }
-    for (let i = 0; i < standing.length; i++) {
-      const t = standing[i].thing
-      if (t.tile) drawnTiles.add(t.tile)
+    const write = (i: number, foot: readonly number[], turn: readonly number[], was: readonly number[], turnWas: readonly number[], thing: Thing, glow: number, down: boolean) => {
+      const at = i * INSTANCE_FLOATS, wood = thing.what === POLE
+      const nominal = thing.what === LAMP ? NOMINAL.lamp : thing.what === STOP ? NOMINAL.stop : NOMINAL.pole
+      data.set([foot[0] - corner[0], foot[1] - corner[1], foot[2] - corner[2], thing.high - nominal, ...turn, was[0] - corner[0], was[1] - corner[1], was[2] - corner[2], glow, ...turnWas], at)
+      data[at + 16] = down ? 1 : 0
+      data[at + 17] = (thing.allWay ? 1 : 0) | (wood && thing.own > 0.68 && thing.high > 84 ? 2 : 0)
+      data[at + 18] = armDrop(thing.high)
+      data[at + 19] = thing.own
+      data[at + 20] = down ? 0 : thing.bornAt
     }
-    const order = (s: { shape: Shape; far: boolean }) => SHAPES.indexOf(s.shape) * 2 + (s.far ? 1 : 0)
-    standing.sort((a, b) => order(a) - order(b))
-    // The names near enough to read, the nearest first, and those of signs that lie about.
-    const read: Blade[] = []
-    for (const f of from.fallen.values()) if (f.thing.blades) read.push(...f.thing.blades)
-    for (const s of standing.filter((s) => s.over >= 0 && s.d < READ_TO).sort((a, b) => a.d - b.d)) read.push(s.thing.blades![s.over])
-    if (prints.want(read)) listed = -1
+    /** A street's name: along its street, at its height up the post. */
+    const writeBlade = (i: number, thing: Thing, k: number, foot: readonly number[], turn: readonly number[], was: readonly number[], turnWas: readonly number[], down: boolean) => {
+      const b = thing.blades![k], at = i * INSTANCE_FLOATS
+      data.set([foot[0] - corner[0], foot[1] - corner[1], foot[2] - corner[2], 0, ...turn, was[0] - corner[0], was[1] - corner[1], was[2] - corner[2], 0, ...turnWas], at)
+      data[at + 16] = down ? 2 : -1
+      data[at + 17] = prints.slot(b) * 4 + (k === thing.blades!.length - 1 ? 1 : 0) + (b.block ? 2 : 0)
+      data[at + 18] = plateLength(b.name)
+      data[at + 19] = thing.own
+      data[at + 20] = down ? 0 : thing.bornAt
+    }
+    const shapeOf = (thing: Thing): Shape => (thing.what === LAMP ? 'lamp' : thing.what === STOP ? 'stop' : thing.what === POLE ? 'pole' : 'steelPole')
+
+    return {
+      stats,
+      see(may: (thing: Thing) => boolean) { seen = may },
+      prepare(to: Target, view: View, w: FurnitureWorld, light: FurnitureLight, temporal?: OverlayTemporal): boolean {
+        const eye = view.eye
+        const moved = Math.hypot(eye[0] - listedAt[0], eye[2] - listedAt[1]) > 60
+        // A portal's window moves, and is drawn for a few seconds after a step: it lists anew each frame.
+        const relist = through || listed !== from.revision || moved
+        if (relist) list(eye)
+        const fallen: Fallen[] = []
+        if (!through) for (const f of from.fallen.values()) if (f.piece.cell && Math.hypot(f.piece.pos[0] - eye[0], f.piece.pos[2] - eye[2]) < reach && fallen.length < FALLEN) fallen.push(f)
+        const glow = light.lit
+        if (relist || glow !== glowWas) {
+          for (let i = 0; i < standing.length; i++) {
+            const { thing, over } = standing[i], foot = [thing.x, thing.top, thing.z], turn = [0, thing.turnY, 0, thing.turnW]
+            if (over >= 0) {
+              const up = [thing.x, thing.top + BLADES_AT[over], thing.z], q = alongStreet(thing.blades![over])
+              writeBlade(i, thing, over, up, q, up, q, false)
+            } else write(i, foot, turn, foot, turn, thing, glow, false)
+          }
+          if (standing.length) device.queue.writeBuffer(instances, 0, data, 0, standing.length * INSTANCE_FLOATS)
+          // (What the mover may collide with goes by what the page's own eye has, and no other.)
+          if (!through) from.markUploaded(truncatedTiles, drawnTiles)
+          stats.uploads++
+          glowWas = glow
+        }
+        if (relist || fallen.length || hadFallen) {
+          draws = []
+          for (let i = 0; i < standing.length;) {
+            const { shape, far } = standing[i]
+            let n = 1
+            while (i + n < standing.length && standing[i + n].shape === shape && standing[i + n].far === far) n++
+            const [first, count] = mesh.ranges[shape][far ? 1 : 0]
+            draws.push({ first, count, from: i, n })
+            i += n
+          }
+        }
+        let i = standing.length
+        for (const f of fallen) {
+          const foot = from.foot(f), turn = from.turn(f), seen = f.was.set
+          write(i, foot, turn, seen ? f.was.pos : foot, seen ? f.was.rot : turn, f.thing, f.thing.what === LAMP ? from.dying(f) * glow : 0, true)
+          const far = Math.hypot(foot[0] - eye[0], foot[2] - eye[2]) > nearTo, [first, count] = mesh.ranges[shapeOf(f.thing)][far ? 1 : 0]
+          draws.push({ first, count, from: i, n: 1 })
+          i++
+          // The streets' names go with their post: `rot` is the body's own turn, from how it stood.
+          for (let k = 0; k < Math.min(2, f.thing.blades?.length ?? 0); k++) {
+            const un = [0, -f.thing.turnY, 0, f.thing.turnW], q = alongStreet(f.thing.blades![k]), up = [0, BLADES_AT[k], 0], lift = (p: readonly number[], r: readonly number[]) => { const o = rotate(r, up); return [p[0] + o[0], p[1] + o[1], p[2] + o[2]] }
+            const rot = times(times(turn, un), q), rotWas = seen ? times(times(f.was.rot, un), q) : rot
+            writeBlade(i, f.thing, k, lift(foot, turn), rot, seen ? lift(f.was.pos, f.was.rot) : lift(foot, turn), rotWas, true)
+            const [from0, n] = mesh.ranges.blade[far ? 1 : 0]
+            draws.push({ first: from0, count: n, from: i, n: 1 })
+            i++
+          }
+          f.was.pos = foot; f.was.rot = times([0, 0, 0, 1], turn); f.was.set = true
+        }
+        if (fallen.length) device.queue.writeBuffer(instances, standing.length * INSTANCE_FLOATS * 4, data, standing.length * INSTANCE_FLOATS, (i - standing.length) * INSTANCE_FLOATS)
+        hadFallen = fallen.length
+        stats.drawn = i
+        stats.near = draws.length
+        stats.vertices = draws.reduce((s, d) => s + d.count * d.n, 0)
+        if (!i) return false
+        // The march's own corner, for its sun maps and its lights.
+        const anchor: [number, number, number] = [Math.floor(eye[0] / 64) * 64, Math.floor(eye[1] / 64) * 64, Math.floor(eye[2] / 64) * 64]
+        const of = (v: View): View => ({ ...v, eye: [v.eye[0] - anchor[0], v.eye[1] - anchor[1], v.eye[2] - anchor[2]] })
+        u.set(viewProjection(of(view), to.size[0] / Math.max(1, to.size[1]), NEAR, FAR), 0)
+        if (temporal?.prevView) u.set(viewProjection(of(temporal.prevView), temporal.prevAspect, NEAR, FAR), 16)
+        u[32] = corner[0] - anchor[0]; u[33] = corner[1] - anchor[1]; u[34] = corner[2] - anchor[2]; u[35] = light.lit
+        u[36] = light.tint[0]; u[37] = light.tint[1]; u[38] = light.tint[2]; u[39] = temporal?.prevView ? 1 : 0
+        u[40] = temporal?.ndcJitter[0] ?? 0; u[41] = temporal?.ndcJitter[1] ?? 0; u[42] = (2 * view.tanHalf) / Math.max(1, to.size[1]); u[43] = reach
+        u[44] = eye[0] - anchor[0]; u[45] = eye[1] - anchor[1]; u[46] = eye[2] - anchor[2]; u[47] = from.clock
+        device.queue.writeBuffer(uniform, 0, u)
+        group = ownBindGroup
+        lightGroup = worldGroup(w)
+        withMotion = Boolean(temporal?.writeVelocity)
+        return true
+      },
+      record(pass: GPURenderPassEncoder) {
+        if (!group || !lightGroup) return
+        pass.setPipeline(withMotion ? moving : still)
+        pass.setBindGroup(0, group)
+        pass.setBindGroup(1, lightGroup)
+        pass.setVertexBuffer(0, vertices)
+        pass.setVertexBuffer(1, instances)
+        for (const d of draws) pass.draw(d.count, d.n, d.first, d.from)
+      },
+      destroy() { instances.destroy(); uniform.destroy() },
+    }
   }
-  const write = (i: number, foot: readonly number[], turn: readonly number[], was: readonly number[], turnWas: readonly number[], thing: Thing, glow: number, down: boolean) => {
-    const at = i * INSTANCE_FLOATS, wood = thing.what === POLE
-    const nominal = thing.what === LAMP ? NOMINAL.lamp : thing.what === STOP ? NOMINAL.stop : NOMINAL.pole
-    data.set([foot[0] - corner[0], foot[1] - corner[1], foot[2] - corner[2], thing.high - nominal, ...turn, was[0] - corner[0], was[1] - corner[1], was[2] - corner[2], glow, ...turnWas], at)
-    data[at + 16] = down ? 1 : 0
-    data[at + 17] = (thing.allWay ? 1 : 0) | (wood && thing.own > 0.68 && thing.high > 84 ? 2 : 0)
-    data[at + 18] = armDrop(thing.high)
-    data[at + 19] = thing.own
-    data[at + 20] = down ? 0 : thing.bornAt
-  }
-  /** A street's name: along its street, at its height up the post. */
-  const writeBlade = (i: number, thing: Thing, k: number, foot: readonly number[], turn: readonly number[], was: readonly number[], turnWas: readonly number[], down: boolean) => {
-    const b = thing.blades![k], at = i * INSTANCE_FLOATS
-    data.set([foot[0] - corner[0], foot[1] - corner[1], foot[2] - corner[2], 0, ...turn, was[0] - corner[0], was[1] - corner[1], was[2] - corner[2], 0, ...turnWas], at)
-    data[at + 16] = down ? 2 : -1
-    data[at + 17] = prints.slot(b) * 4 + (k === thing.blades!.length - 1 ? 1 : 0) + (b.block ? 2 : 0)
-    data[at + 18] = plateLength(b.name)
-    data[at + 19] = thing.own
-    data[at + 20] = down ? 0 : thing.bornAt
-  }
-  const shapeOf = (thing: Thing): Shape => (thing.what === LAMP ? 'lamp' : thing.what === STOP ? 'stop' : thing.what === POLE ? 'pole' : 'steelPole')
+  const mine = eyeOf(false), windows = new Set<ReturnType<typeof eyeOf>>()
 
   return {
-    stats,
-    prepare(to, view, w, light, depth, temporal) {
-      const eye = view.eye
-      const moved = Math.hypot(eye[0] - listedAt[0], eye[2] - listedAt[1]) > 60
-      const relist = listed !== from.revision || moved
-      if (relist) list(eye)
-      const fallen: Fallen[] = []
-      for (const f of from.fallen.values()) if (f.piece.cell && Math.hypot(f.piece.pos[0] - eye[0], f.piece.pos[2] - eye[2]) < reach && fallen.length < FALLEN) fallen.push(f)
-      const glow = light.lit
-      if (relist || glow !== glowWas) {
-        for (let i = 0; i < standing.length; i++) {
-          const { thing, over } = standing[i], foot = [thing.x, thing.top, thing.z], turn = [0, thing.turnY, 0, thing.turnW]
-          if (over >= 0) {
-            const up = [thing.x, thing.top + BLADES_AT[over], thing.z], q = alongStreet(thing.blades![over])
-            writeBlade(i, thing, over, up, q, up, q, false)
-          } else write(i, foot, turn, foot, turn, thing, glow, false)
-        }
-        if (standing.length) device.queue.writeBuffer(instances, 0, data, 0, standing.length * INSTANCE_FLOATS)
-        from.markUploaded(truncatedTiles, drawnTiles)
-        stats.uploads++
-        glowWas = glow
-      }
-      if (relist || fallen.length || hadFallen) {
-        draws = []
-        for (let i = 0; i < standing.length;) {
-          const { shape, far } = standing[i]
-          let n = 1
-          while (i + n < standing.length && standing[i + n].shape === shape && standing[i + n].far === far) n++
-          const [first, count] = mesh.ranges[shape][far ? 1 : 0]
-          draws.push({ first, count, from: i, n })
-          i += n
-        }
-      }
-      let i = standing.length
-      for (const f of fallen) {
-        const foot = from.foot(f), turn = from.turn(f), seen = f.was.set
-        write(i, foot, turn, seen ? f.was.pos : foot, seen ? f.was.rot : turn, f.thing, f.thing.what === LAMP ? from.dying(f) * glow : 0, true)
-        const far = Math.hypot(foot[0] - eye[0], foot[2] - eye[2]) > nearTo, [first, count] = mesh.ranges[shapeOf(f.thing)][far ? 1 : 0]
-        draws.push({ first, count, from: i, n: 1 })
-        i++
-        // The streets' names go with their post: `rot` is the body's own turn, from how it stood.
-        for (let k = 0; k < Math.min(2, f.thing.blades?.length ?? 0); k++) {
-          const un = [0, -f.thing.turnY, 0, f.thing.turnW], q = alongStreet(f.thing.blades![k]), up = [0, BLADES_AT[k], 0], lift = (p: readonly number[], r: readonly number[]) => { const o = rotate(r, up); return [p[0] + o[0], p[1] + o[1], p[2] + o[2]] }
-          const rot = times(times(turn, un), q), rotWas = seen ? times(times(f.was.rot, un), q) : rot
-          writeBlade(i, f.thing, k, lift(foot, turn), rot, seen ? lift(f.was.pos, f.was.rot) : lift(foot, turn), rotWas, true)
-          const [from0, n] = mesh.ranges.blade[far ? 1 : 0]
-          draws.push({ first: from0, count: n, from: i, n: 1 })
-          i++
-        }
-        f.was.pos = foot; f.was.rot = times([0, 0, 0, 1], turn); f.was.set = true
-      }
-      if (fallen.length) device.queue.writeBuffer(instances, standing.length * INSTANCE_FLOATS * 4, data, standing.length * INSTANCE_FLOATS, (i - standing.length) * INSTANCE_FLOATS)
-      hadFallen = fallen.length
-      stats.drawn = i
-      stats.near = draws.length
-      stats.vertices = draws.reduce((s, d) => s + d.count * d.n, 0)
-      if (!i) return false
-      // The march's own corner, for its sun maps and its lights.
-      const anchor: [number, number, number] = [Math.floor(eye[0] / 64) * 64, Math.floor(eye[1] / 64) * 64, Math.floor(eye[2] / 64) * 64]
-      const of = (v: View): View => ({ ...v, eye: [v.eye[0] - anchor[0], v.eye[1] - anchor[1], v.eye[2] - anchor[2]] })
-      u.set(viewProjection(of(view), to.size[0] / Math.max(1, to.size[1]), NEAR, FAR), 0)
-      if (temporal?.prevView) u.set(viewProjection(of(temporal.prevView), temporal.prevAspect, NEAR, FAR), 16)
-      u[32] = corner[0] - anchor[0]; u[33] = corner[1] - anchor[1]; u[34] = corner[2] - anchor[2]; u[35] = light.lit
-      u[36] = light.tint[0]; u[37] = light.tint[1]; u[38] = light.tint[2]; u[39] = temporal?.prevView ? 1 : 0
-      u[40] = temporal?.ndcJitter[0] ?? 0; u[41] = temporal?.ndcJitter[1] ?? 0; u[42] = (2 * view.tanHalf) / Math.max(1, to.size[1]); u[43] = reach
-      u[44] = eye[0] - anchor[0]; u[45] = eye[1] - anchor[1]; u[46] = eye[2] - anchor[2]; u[47] = from.clock
-      device.queue.writeBuffer(uniform, 0, u)
-      group = ownBindGroup
-      lightGroup = worldGroup(w)
-      withMotion = Boolean(temporal?.writeVelocity)
-      return true
-    },
-    record(pass) {
-      if (!group || !lightGroup) return
-      pass.setPipeline(withMotion ? moving : still)
-      pass.setBindGroup(0, group)
-      pass.setBindGroup(1, lightGroup)
-      pass.setVertexBuffer(0, vertices)
-      pass.setVertexBuffer(1, instances)
-      for (const d of draws) pass.draw(d.count, d.n, d.first, d.from)
-    },
+    stats: mine.stats,
+    prepare: (to, view, w, light, _faced, temporal) => mine.prepare(to, view, w, light, temporal),
+    record: mine.record,
     castShadows(into, eye) {
       let n = 0
       const box = (foot: readonly number[], q: readonly number[], mid: readonly [number, number, number], half: readonly [number, number, number], tilt?: readonly number[]) => {
@@ -625,7 +653,20 @@ export async function createFurnitureView(device: GPUDevice, format: GPUTextureF
       for (const f of from.fallen.values()) if (f.piece.cell && Math.abs(f.piece.pos[0] - eye[0]) < 1250 && Math.abs(f.piece.pos[2] - eye[2]) < 1250) cast(f.thing, from.foot(f), from.turn(f))
       return n
     },
-    destroy() { for (const b of [vertices, instances, uniform]) b.destroy(); atlas.destroy(); prints.texture.destroy() },
+    beyond() {
+      const window = eyeOf(true)
+      windows.add(window)
+      return {
+        prepare(to, view, w, light, seen) { window.see(seen); return window.prepare(to, view, w, light) },
+        record: window.record,
+        destroy() { if (windows.delete(window)) window.destroy() },
+      }
+    },
+    destroy() {
+      for (const eye of [mine, ...windows]) eye.destroy()
+      windows.clear()
+      vertices.destroy(); atlas.destroy(); prints.texture.destroy()
+    },
   }
 }
 
