@@ -131,7 +131,7 @@ Settings → Audio & Sys → Offline play downloads the current Place for offlin
 
 A kept Place stores each object's Brotli copy, keyed by its sha256, in the same store. The decoded city, about 6 GB, is never stored. Cooked tiles stay in their bounded cache. The cache and cooked tiles never evict a kept Place's copies. The download covers terrain at every level, the far model's bands and the landing cut. A phone leaves out the finest far band, which it never requests. Release `28814519bec3` costs 714.5 MB on a desktop and 695.5 MB on a phone. Names, street life, graphs and cars stay in the service worker's release cache.
 
-`sf/build.mjs` writes `wire.json` beside the manifest, after the Brotli step. It lists each object's size as sent, so the size shown is exact. A release without it shows an estimate from the decoded sizes.
+`sf/build.mjs` writes a wire.json file beside the manifest, after the Brotli step. It lists each object's size as sent, so the size shown is exact. A release without it shows an estimate from the decoded sizes.
 
 When a kept Place's pointer names a newer release, the update fetches only the hashes the store lacks. The kept set includes the old and new releases until the new one is complete. It then switches to the new release alone, which prunes the old release's orphans. Interrupting an update leaves the old release complete. A paused download or a pending update resumes by itself, one object at a time, about 20 seconds after the page settles. This happens only on a desktop or in the installed app, never with Save-Data, on a cellular, metered or 2G/3G link, or in a phone browser tab that does not report its link. Elsewhere it waits for Resume or Update. Every download waits while the page has near terrain in flight.
 
