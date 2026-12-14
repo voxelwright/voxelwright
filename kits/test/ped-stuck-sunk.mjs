@@ -434,6 +434,119 @@ console.log('4. street.ts keeps Ring-1 & Ring-2 walkers grounded on steep sloped
   })
 }
 
+// ── 5. Teleport guards: Ring 2/3 miss, stall gap, >800 diverge, & multi-shock ─
+console.log('5. street.ts & sf-walks.mjs never teleport diverged pedestrians on Ring 2/3 miss, brief stall, >800 diverge, or overlapping shocks')
+{
+  const core = await freshCore()
+  const cx = 700, cz = 4070
+  const fy = core.feet_at(cx, cz)
+
+  // 5a. Diverged walker near player crossing Ring 2/3 with a 1-frame omission or 1.6 s gap must not snap to nominal route.
+  const walks = [
+    [600, 601, 0, 100, cx - 220, cz, cx + 1150, cz],
+    [602, 603, 0, 100, cx - 220, cz + 4, cx + 1150, cz + 4],
+  ]
+  const shocks = []
+  await runStreet(core, { cx, cz, walks, shocks }, async ({ st, view, step, getClock, getSimSec }) => {
+    const prevMap = new Map(), overlapMap = new Map()
+    const teleports = []
+    for (let f = 0; f < 40; f++) step(0.05)
+    // Trigger shock so walkers flee/diverge away from nominal route, then let them diverge ~15 s.
+    shocks.push({ at: [cx + 40, fy, cz], radius: 22, t: getClock() })
+    for (let f = 0; f < 280; f++) step(0.05)
+
+    // Baseline positions near cx while nominal route is far east; verify at least one diverged walker exists.
+    const list0 = step(0.05)
+    const diverged = list0.filter((p) => p.lod <= 2 && Math.hypot(p.at[0] - cx, p.at[2] - cz) < 550)
+    detectPedestrianGlitches(list0, prevMap, overlapMap, getSimSec() * 1000, (x, z) => core.ground_at(x, z), (x, z) => core.top_at(x, z), [cx, fy, cz], 600)
+
+    // Simulate a 1-frame omission followed by Ring 2/3 boundary camera shift + a 1.65 s gap across two 0.85 s steps (pausedGap === false).
+    const listBefore = list0.map((p) => ({ seed: p.seed, x: p.at[0], z: p.at[2] }))
+    const beforeMap = new Map(listBefore.map((p) => [p.seed, p]))
+
+    // Advance simSec by 0.85 s twice while walkers are temporarily skipped (e.g. unloaded/capped frame), then restore and shift eye west so nom enters Ring 3.
+    const origEyeX = view.eye[0]
+    view.eye[0] = cx - 2500
+    step(0.85)
+    step(0.85)
+    view.eye[0] = cx - 450
+    const listAfter = step(0.05)
+    let maxSnap = 0
+    for (const p of listAfter) {
+      const prev = beforeMap.get(p.seed)
+      if (!prev) continue
+      const jump = Math.hypot(p.at[0] - prev.x, p.at[2] - prev.z)
+      if (jump > maxSnap) maxSnap = jump
+    }
+    const findings = detectPedestrianGlitches(
+      listAfter, prevMap, overlapMap, getSimSec() * 1000,
+      (x, z) => core.ground_at(x, z), (x, z) => core.top_at(x, z),
+      [cx, fy, cz], 600,
+    )
+    for (const fd of findings) if (fd.subtype === 'teleport') teleports.push(fd)
+    view.eye[0] = origEyeX
+    check(
+      diverged.length > 0 && teleports.length === 0 && maxSnap < 30,
+      `diverged pedestrians survive 1.7 s two-stall omission + Ring 2/3 crossing without snapping (diverged=${diverged.length}, teleports=${teleports.length}, maxSnap=${maxSnap.toFixed(1)} cells)`,
+    )
+  })
+
+  // 5b. sf-walks.mjs startleOf never jumps routeTime forward when a second shock hits during recovery.
+  const wg = createWalkGraph()
+  wg.addSquare('multi_shock', { walk: [[700, 701, 0, 100, cx - 300, cz, cx + 300, cz]], roads: [] })
+  const res = wg.query([cx, cz], { reach: 350, t: 1000, hour: 13, rain: 0 })
+  const target = res.people.find((p) => p.walking > 0.5) ?? res.people[0]
+  const shockList = [{ at: [target.x, 50, target.z], radius: 20, t: 1000 }]
+  // At t = 1006.5 (shortly after held=4.4..5.8 ends), pedestrian is ~5 s behind t; adding a second shock at t = 1006.5 must not jump routeTime forward.
+  const before2 = wg.query([cx, cz], { reach: 350, t: 1006.5, hour: 13, rain: 0, shocks: shockList }).people.find((p) => p.seed === target.seed)
+  shockList.push({ at: [target.x + 10, 50, target.z], radius: 20, t: 1006.5 })
+  const after2 = wg.query([cx, cz], { reach: 350, t: 1006.55, hour: 13, rain: 0, shocks: shockList }).people.find((p) => p.seed === target.seed)
+  const shockJump = before2 && after2 ? Math.hypot(after2.x - before2.x, after2.z - before2.z) : Infinity
+  check(
+    shockJump < 5,
+    `overlapping second shock does not jump recovering pedestrian route position (jump=${shockJump.toFixed(2)} cells < 5)`,
+  )
+
+  // 5c. Ring 2/3 boundary 1-frame miss: diverged walker must not teleport on next frame when ev.lod === 3.
+  const walks5c = [
+    [800, 801, 0, 100, cx - 220, cz, cx + 1350, cz],
+    [802, 803, 0, 100, cx - 220, cz + 4, cx + 1350, cz + 4],
+  ]
+  const shocks5c = []
+  await runStreet(core, { cx, cz, walks: walks5c, shocks: shocks5c }, async ({ view, step, getClock, getSimSec }) => {
+    for (let f = 0; f < 40; f++) step(0.05)
+    shocks5c.push({ at: [cx + 40, fy, cz], radius: 22, t: getClock() })
+    for (let f = 0; f < 320; f++) step(0.05)
+    const list0 = step(0.05)
+    const diverged0 = new Map(list0.filter((p) => p.lod <= 2 && Math.hypot(p.at[0] - cx, p.at[2] - cz) < 550).map((p) => [p.seed, p]))
+    const prevMap = new Map(), overlapMap = new Map()
+    detectPedestrianGlitches(list0, prevMap, overlapMap, getSimSec() * 1000, (x, z) => core.ground_at(x, z), (x, z) => core.top_at(x, z), [cx, fy, cz], 600)
+    // 1-frame skip (eye jumps > 2000 for 1 frame so r2Pass !== folkPass - 1), then eye sits so diverged walkers' nom is in Ring 3 (> 1100 from eye).
+    const origEyeX = view.eye[0]
+    view.eye[0] = cx - 2500
+    step(0.05)
+    view.eye[0] = cx - 950
+    const listAfter = step(0.05)
+    // Also advance 0.25 s so pedestrian-probe dtS >= 0.2 window catches any teleport.
+    for (let f = 0; f < 4; f++) step(0.05)
+    const listProbe = step(0.05)
+    let maxSnap = 0
+    for (const p of listAfter) {
+      const prev = diverged0.get(p.seed)
+      if (!prev) continue
+      const jump = Math.hypot(p.at[0] - prev.at[0], p.at[2] - prev.at[2])
+      if (jump > maxSnap) maxSnap = jump
+    }
+    const findings = detectPedestrianGlitches(listProbe, prevMap, overlapMap, getSimSec() * 1000, (x, z) => core.ground_at(x, z), (x, z) => core.top_at(x, z), [cx, fy, cz], 600)
+    const tp = findings.filter((f) => f.subtype === 'teleport')
+    view.eye[0] = origEyeX
+    check(
+      diverged0.size > 0 && tp.length === 0 && maxSnap < 30,
+      `diverged pedestrians survive 1-frame miss + Ring 3 demotion without teleporting (diverged=${diverged0.size}, teleports=${tp.length}, maxSnap=${maxSnap.toFixed(1)} cells)`,
+    )
+  })
+}
+
 if (failures.length) {
   console.error(`\nFAILED (${failures.length}):\n  ${failures.join('\n  ')}`)
   process.exit(1)

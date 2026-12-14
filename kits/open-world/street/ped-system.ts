@@ -664,11 +664,16 @@ export function createPedSystem(
       ? (seed: number, baseTime: number, st: { down: number; flinch: number; turned: number; frozen: boolean }) => {
         const watch = watching.get(seed)
         if (!watch) return baseTime
-        if (st.down || st.flinch || st.turned || st.frozen || t < watch.when) { watching.delete(seed); return baseTime }
+        if (t < watch.when) { watching.delete(seed); return baseTime }
+        if (st.down || st.flinch || st.turned || st.frozen) {
+          watch.left = undefined
+          watch.seen = seconds
+          return Math.min(baseTime, watch.when)
+        }
         if (!stuckIds || !stuckIds.has(watch.car)) watch.left ??= t
-        const rt = watch.left === undefined ? watch.when : Math.min(t, watch.when + (t - watch.left) * 1.7)
+        const rt = watch.left === undefined ? watch.when : Math.min(baseTime, watch.when + (t - watch.left) * 1.7)
         if (watch.left !== undefined && rt >= t) watching.delete(seed)
-        watch.seen = seconds
+        else watch.seen = seconds
         return rt
       }
       : undefined
@@ -879,13 +884,27 @@ export function createPedSystem(
 
       const nomX = x + hdx + rtdx
       const nomZ = z + hdz + rtdz
+      const isSlotClockJump = (slotIdx: number): boolean =>
+        pausedGap
+          ? Math.abs((t - prevFolkClock) - (seconds - prevSeconds)) > 1.5
+          : Math.abs((t - pedTable.clock[slotIdx]) - (seconds - pedTable.seen[slotIdx])) > 1.0
       let effLod = lod
       if (effLod === 3) {
         const prevSlot = pedTable.slotOfSeed(seed)
         if (prevSlot >= 0) {
           const prevGap = pausedGap ? prevSeconds - pedTable.seen[prevSlot] : seconds - pedTable.seen[prevSlot]
           const prevDist = Math.hypot(pedTable.x[prevSlot] - nomX, pedTable.z[prevSlot] - nomZ)
-          if (!rewound && pedTable.r2Pass[prevSlot] === folkPass - 1 && prevGap <= 1.5 && prevDist <= 800 && (pedTable.getMode(prevSlot) !== 'walk' || prevDist > 2.0)) {
+          const prevDistEye = Math.hypot(pedTable.x[prevSlot] - eye[0], pedTable.z[prevSlot] - eye[2])
+          const prevGround = graph.groundAt(pedTable.x[prevSlot], pedTable.z[prevSlot])
+          const prevSettled = pedTable.getMode(prevSlot) === 'walk' && prevDist <= 2.0
+          // Keep diverged / visible walkers in Ring 2 across brief stalls, Ring 3 caps, or 1-frame misses; only retire once back on-route or far off-camera.
+          const keepSlot = !rewound
+            && !isSlotClockJump(prevSlot)
+            && seconds >= pedTable.seen[prevSlot] - 0.5
+            && !prevSettled
+            && Number.isFinite(prevGround) && prevGround > -25
+            && (prevDistEye <= 750 || (prevGap <= 4.0 && prevDist <= 800))
+          if (keepSlot) {
             effLod = 2
             ev.lod = 2
           } else {
@@ -910,14 +929,13 @@ export function createPedSystem(
       if (effLod <= 2) {
         slot = pedTable.slotOfSeed(seed)
         const distNom = slot >= 0 ? Math.hypot(pedTable.x[slot] - nomX, pedTable.z[slot] - nomZ) : 0
-        const clockJump = slot >= 0
-          ? (pausedGap
-              ? Math.abs((t - prevFolkClock) - (seconds - prevSeconds)) > 1.5
-              : Math.abs((t - pedTable.clock[slot]) - (seconds - pedTable.seen[slot])) > 1.0)
-          : false
+        const distEye = slot >= 0 ? Math.hypot(pedTable.x[slot] - eye[0], pedTable.z[slot] - eye[2]) : Infinity
+        const clockJump = slot >= 0 ? isSlotClockJump(slot) : false
         const gapSinceSeen = slot >= 0 ? (pausedGap ? prevSeconds - pedTable.seen[slot] : seconds - pedTable.seen[slot]) : Infinity
         const stGround = slot >= 0 ? graph.groundAt(pedTable.x[slot], pedTable.z[slot]) : gNom
-        const stale = slot < 0 || rewound || clockJump || gapSinceSeen > 1.5 || seconds < pedTable.seen[slot] - 0.5 || distNom > 800 || !Number.isFinite(stGround) || stGround <= -25
+        // Never teleport an active nearby walker back to its nominal route across frame-stall gaps or >80 m diversions.
+        const farAbandoned = distEye > 750 && (gapSinceSeen > 4.0 || distNom > 800)
+        const stale = slot < 0 || rewound || clockJump || seconds < pedTable.seen[slot] - 0.5 || farAbandoned || !Number.isFinite(stGround) || stGround <= -25
         if (stale) {
           let sx = nomX, sz = nomZ
           const gNomPos = graph.groundAt(sx, sz)
@@ -1373,7 +1391,9 @@ export function createPedSystem(
         if (wasmRvo && rvoIndices.length < maxRvoPeds) {
           rvoSlot = rvoIndices.length
           rvoIndices.push(preps.length)
-        } else if (!wasmRvo) {
+        } else if (wasmRvo) {
+          x = pedTable.x[slot]; z = pedTable.z[slot]; y = pedTable.y[slot]
+        } else {
           if (mode !== 'walk') {
             if (dt > 1e-4) {
               const prevX = pedTable.x[slot], prevZ = pedTable.z[slot]
@@ -1431,9 +1451,13 @@ export function createPedSystem(
           } else {
             const prop = o.pushOutProps?.(x, y, z, PED_RVO_RADIUS, propPush)
             if (prop) {
-              x += prop[0]
-              z += prop[2]
-              y = graph.feetAt(x, z)
+              const px = x + prop[0], pz = z + prop[2]
+              const pg = graph.groundAt(px, pz)
+              if (Number.isFinite(pg) && pg > -25) {
+                x = px
+                z = pz
+                y = graph.feetAt(x, z)
+              }
             }
             pedTable.x[slot] = x; pedTable.z[slot] = z; pedTable.y[slot] = y
           }
