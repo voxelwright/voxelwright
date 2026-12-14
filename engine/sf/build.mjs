@@ -857,7 +857,7 @@ for (const file of allFiles) {
 // Deduplicate identical bodies across files before compressing in parallel.
 const uniqueUncached = [...new Map(uncached.map((u) => [u.cached, u])).values()]
 if (uniqueUncached.length >= 4) {
-  const nWorkers = Math.min(8, Math.max(1, availableParallelism() - 1), uniqueUncached.length)
+  const nWorkers = Math.min(8, Math.max(1, availableParallelism()), uniqueUncached.length)
   const workerCode = `
     const { parentPort, workerData } = require('node:worker_threads')
     const { readFileSync, renameSync, writeFileSync } = require('node:fs')
