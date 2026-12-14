@@ -281,9 +281,11 @@ function checkSplit(core, reached, wait, follow, label, budget = COUNTDOWN_BYTES
   assert.ok(core.objects.every(o => reached.has(o.hash)), `${label}: every object has a place on the route`)
   assert.equal(wait.wireBytes + follow.wireBytes, core.wireBytes, `${label}: totals`)
   if (!follow.objects.length) return
-  assert.ok(wait.wireBytes <= budget, `${label}: ${wait.wireBytes} inside ${budget}`)
-  assert.ok(wait.wireBytes + follow.objects[0].wire > budget, `${label}: the wait is the longest that fits`)
   const at = o => reached.get(o.hash)
+  const start = core.objects.reduce((n, o) => n + (at(o) === 0 ? o.wire : 0), 0)
+  assert.ok(wait.wireBytes <= Math.max(budget, start), `${label}: ${wait.wireBytes} inside ${budget}, or the start's own ${start}`)
+  assert.ok(wait.wireBytes + follow.objects[0].wire > budget, `${label}: the wait is the longest that fits`)
+  assert.ok(follow.objects.every(o => at(o) > 0), `${label}: nothing the start needs follows`)
   const last = wait.objects.reduce((n, o) => Math.max(n, at(o)), 0)
   follow.objects.forEach((o, k) => assert.ok(at(o) >= (k ? at(follow.objects[k - 1]) : last), `${label}: route order at ${k}`))
   const inPlan = core.objects.filter(o => wait.objects.includes(o))
@@ -374,6 +376,10 @@ test('a course over the countdown budget waits for what the car needs first and 
   const waits = new Set(wait.objects.map(o => o.url))
   assert.ok(waits.has(new URL('tiles/0/1_1.bay', base).href))
   assert.ok(follow.objects.some(o => o.url.includes('/tiles/0/')))
+  // A budget below what the start needs still waits for all of the start.
+  const least = splitCountdown(core, reached, 1)
+  checkSplit(core, reached, least.wait, least.follow, 'synthetic start', 1)
+  assert.ok(least.wait.objects.length && least.wait.objects.every(o => reached.get(o.hash) === 0))
   // Under the budget nothing moves, and a release with no wire sizes is never trimmed on a guess.
   assert.equal(splitCountdown(core, reached).wait, core)
   const guessed = planCorridor(r.manifest, r.release, base, 'desktop', line, null, 'core', new Map())

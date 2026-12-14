@@ -194,7 +194,8 @@ function subset(of: Plan, objects: PlanObject[]): Plan {
 
 /**
  * Splits a course's core into what the countdown waits for and what follows in the background. The wait is what the car
- * needs first along the line, up to `budget` bytes sent, kept in the plan's order. What follows is in the order the car
+ * needs first along the line, up to `budget` bytes sent, kept in the plan's order. What the start itself needs is never
+ * cut, so a release too big for the budget waits longer (and fails the budget check) instead. What follows is in the order the car
  * needs it, so the download stays ahead for as long as the link allows. Only real wire sizes are trusted: a release
  * without them waits for its whole core, as does a core inside the budget.
  */
@@ -203,7 +204,7 @@ export function splitCountdown(core: Plan, reached: ReadonlyMap<string, number>,
   // The sort is stable: what is needed at the same point keeps the plan's order.
   const order = core.objects.toSorted((a, b) => reached.get(a.hash)! - reached.get(b.hash)!)
   let sum = 0, cut = 0
-  while (cut < order.length && sum + order[cut].wire! <= budget) sum += order[cut++].wire!
+  while (cut < order.length && (reached.get(order[cut].hash) === 0 || sum + order[cut].wire! <= budget)) sum += order[cut++].wire!
   const first = new Set(order.slice(0, cut))
   return { wait: subset(core, core.objects.filter(o => first.has(o))), follow: subset(core, order.slice(cut)) }
 }
