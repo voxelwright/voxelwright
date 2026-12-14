@@ -1,17 +1,16 @@
-// #1763. One World owns one receiver. The makers keep using the world's edit
-// log. They transfer either a seed or absolute dirty records for a held L0.
-import type { CoreBrowserExports } from './core-abi.d.ts'
+// Only slot ownership and one transferable upload batch live on the page.
+// No WebAssembly.Instance or replica of the paged arena is held here.
+import { BAY, share } from './bay.ts'
+import type { CoreSubset } from './core-abi.d.ts'
 import type { Edit } from './edits.ts'
 import type { QualityTier } from './perf-mode.ts'
 import type { SectorUploadRing } from './sector-upload.ts'
-import { wasmView } from './wasm.ts'
-import { Level, READY, STALE_FLYING } from './world-slots.ts'
+import type { Reaction, ReactionRequest, SmokeRegion } from './paged-effects.ts'
+import type { Command, Result, Seed, Turn } from './paged-runtime.ts'
+import { Level, READY } from './world-slots.ts'
 
 const MiB = 1 << 20
 const tierMiB = { min: 96, med: 192, high: 384, ultra: 768 }
-const FULL = -4
-const BUDGET = -5
-const ASYNC_BRICKS = 32
 
 // openGpu requests the adapter's two buffer limits. Keep the smaller device
 // limit on every open (including device loss) and use one existing binding.
@@ -25,300 +24,284 @@ export function pagedBudget(limits: Pick<GPUSupportedLimits, 'maxBufferSize' | '
   return mb
 }
 
-export interface BrickAsk {
-  /** Local 10 cm cells, upper bound exclusive. A reload includes the edited
-   * footprint so independently arriving coarse columns cannot undo it. */
-  box: Edit['box']
-  snapshot: boolean
-}
-
-export function brickAsks(level: Level, sx: number, sz: number, y0: number, y1: number,
-  reach: readonly Edit[], pending: ReadonlyMap<number, Edit['box']>, pad: number, reseed?: ReadonlySet<number>): (BrickAsk | null)[] | undefined {
-  if (level.index !== 0 || (!pending.size && !reach.length)) return
-  const asks: (BrickAsk | null)[] = []
-  for (let sy = y0; sy <= y1; sy++) {
-    const slot = level.slot(sx, sy, sz)
-    const dirty = level.holds(sx, sy, sz) ? pending.get(slot) : undefined
-    const snapshot = !dirty || level.state[slot] !== STALE_FLYING
-      || !!level.provisional[slot] || !!level.previousCore?.[slot] || !!reseed?.has(slot)
-    let x0 = 64, ly = 64, z0 = 64, x1 = 0, hy = 0, z1 = 0
-    // A replacement forgets prior coverage. Include both the surviving edit
-    // log and removed edits that no longer have a place in that log.
-    for (let i = dirty ? -1 : 0; i < (snapshot ? reach.length : 0); i++) {
-      const b = i < 0 ? dirty! : reach[i].box
-      const low = b[1] - sy * 64 - pad, high = b[4] - sy * 64 + 2 * pad
-      if (high <= 0 || low >= 64) continue
-      x0 = Math.min(x0, b[0] - sx * 64); x1 = Math.max(x1, b[3] - sx * 64)
-      ly = Math.min(ly, low); hy = Math.max(hy, high)
-      z0 = Math.min(z0, b[2] - sz * 64); z1 = Math.max(z1, b[5] - sz * 64)
-    }
-    asks.push(x0 < x1 && ly < hy && z0 < z1 ? {
-      box: [Math.max(0, x0), Math.max(0, ly), Math.max(0, z0), Math.min(64, x1), Math.min(64, hy), Math.min(64, z1)],
-      snapshot,
-    } : null)
+/** The page's ordinary query core holds only sparse confirmed L0 values.
+ * Damage accompanies a delta separately so the BMD2 wire stays unchanged. */
+export function confirmPatch(core: CoreSubset<never, 'paged_room' | 'paged_confirm'>, patch: Uint32Array | null, damage?: Uint32Array) {
+  const length = (patch?.length ?? 0) + (damage?.length ?? 0)
+  const ptr = core.paged_room!(length)
+  if (patch) {
+    if (!ptr || !damage?.length) return -1
+    const data = new Uint32Array(core.memory.buffer, ptr, length)
+    data.set(patch)
+    data.set(damage, patch.length)
   }
-  return asks
+  return core.paged_confirm!(damage?.length ?? 0)
 }
 
-// A fully resident edit is reduced through the paged hierarchy. If it
-// straddles the edge of the fine box, keep the normal coarse seed requests.
-export function residentChain(levels: readonly Level[], b: Edit['box'], pad: number): boolean {
-  for (let i = 0; i <= 5 && i < levels.length; i++) {
-    const l = levels[i], size = 64 << i
-    const x0 = Math.floor(b[0] / size), y0 = Math.floor((b[1] - pad) / size), z0 = Math.floor(b[2] / size)
-    const x1 = Math.floor((b[3] - 1) / size), y1 = Math.floor((b[4] + 2 * pad - 1) / size), z1 = Math.floor((b[5] - 1) / size)
-    if (!l.holds(x0, y0, z0) || !l.holds(x1, y1, z1)) return false
-    for (let y = y0; y <= y1; y++) for (let z = z0; z <= z1; z++) for (let x = x0; x <= x1; x++) {
-      const slot = l.slot(x, y, z)
-      if (l.state[slot] < READY || l.provisional[slot] || l.previousCore?.[slot]) return false
-    }
-  }
-  return true
+export interface EditHooks {
+  request: ReactionRequest
+  receive(reply: Reaction): void
+  cancel?(): void
 }
 
-// No valid top word has both the uniform tag and all the reserved bits.
-const NOT_COPIED = 0xffffffff
-type Handoff = { next: BrickPages; roots: Uint32Array[]; ready: boolean }
+export interface PageHooks {
+  confirm(patch: Uint32Array, damage?: Uint32Array): void
+  commit(edit: Edit, reply: Reaction, breach: boolean): void
+  made(l: Level, slot: number, x: number, y: number, z: number, changed: boolean): void
+  rejected(l: Level, slot: number, seed: Result['rejected'][number]): void
+  reclaim(): boolean
+  failed(reason: string): void
+}
 
 export class BrickPages {
-  private handoff?: Handoff
-  private cancelReload?: () => void
-  private readonly core: CoreBrowserExports
-  readonly module: WebAssembly.Module
-  readonly signature: number
-  private readonly levels: readonly Level[]
-  private deltaBytes = 0
-  private deltas = 0
+  private readonly worker: Worker
+  private commands: Command[] = []
+  private receivers = new Map<number, { edit: Edit; hooks: EditHooks; queued: number }>()
+  private samples: ((mask: Uint8Array<ArrayBuffer>) => void)[] = []
+  private reply?: Result
+  private fault?: string
+  private lastBudget = 0
+  private readonly impacts = { count: 0, masks: 0, prepare: 0, mutation: 0, effects: 0, wall: 0 }
+  private stopped = false
+  private busy = false
+  private remaining = 0
+  private needsAdvance = false
+  private nextIntent = 0
+  private stagedEdits = 0
+  private status = Array<number>(22).fill(0)
+  private bytes = 0
   private uploaded = 0
+  private deltaBytes = 0
   private lastDelta = 0
-  private needsFlush = true
-  // A malformed or out-of-sequence local answer needs an authoritative
-  // replacement, even if that slot still displays an older valid tree.
-  readonly reseed = new Set<number>()
+  private deltas = 0
+  private queuedBytes = 0
+  private opening?: Turn['open']
+  private held: Uint8Array[]
+  readonly rooms = new Set<string>()
+  farSeeded = false
+  wake?: () => void
 
-  // Studio can install a new core while the street and its receiver are
-  // released. Validate the same contract there without retaining the pool.
-  static open(module: WebAssembly.Module, words: number, expected?: number) {
-    const core = new WebAssembly.Instance(module).exports as unknown as CoreBrowserExports
-    if (!core.paged_open?.(words)) throw new Error('Cannot open the paged brick pool with this core')
-    const signature = core.paged_signature?.()
-    if (signature === undefined || (expected !== undefined && signature !== expected)
-      || !core.paged_snapshot || !core.paged_stale || !core.paged_encode || !core.paged_packet || !core.paged_room
-      || !core.paged_install || !core.paged_drop || !core.paged_invalidate || !core.paged_advance || !core.paged_changes
-      || !core.paged_flush || !core.paged_uploads || !core.paged_stat) {
-      throw new Error('The new core uses a different paged brick format. Reload the page to switch.')
-    }
-    return { core, signature }
-  }
+  private readonly levels: readonly Level[]
 
-  constructor(module: WebAssembly.Module, words: number, levels: readonly Level[], expected?: number) {
-    this.module = module
-    const { core, signature } = BrickPages.open(module, words, expected)
-    this.core = core
-    this.signature = signature
+  constructor(module: WebAssembly.Module, words: number, levels: readonly Level[],
+    options: { furniture: boolean; podium: boolean; fine: boolean }) {
     this.levels = levels
-  }
-
-  private replacement(module: WebAssembly.Module, words: number): Handoff {
-    const next = new BrickPages(module, words, this.levels, this.signature)
-    return { next, roots: this.levels.map(l => new Uint32Array(l.state.length).fill(NOT_COPIED)), ready: false }
-  }
-
-  private copySector({ next, roots }: Handoff, l: Level, slot: number) {
-    if (l.state[slot] < READY || roots[l.index][slot] !== NOT_COPIED) return
-    const k = slot * 3, x = l.key[k], y = l.key[k + 1], z = l.key[k + 2]
-    const src = this.core, dst = next.core
-    const n = src.paged_snapshot(x, y, z, l.index)
-    if (!n) {
-      if (l.at[slot] >= 0) throw new Error('Missing paged sector during core reload')
-      return // provisional air outside the active set
-    }
-    const ptr = dst.paged_room(n)
-    if (!ptr) throw new Error('Paged sector too large to transfer')
-    wasmView(Uint32Array, dst.memory, ptr, n).set(wasmView(Uint32Array, src.memory, src.paged_packet(), n))
-    if (dst.paged_install(x, y, z, l.index, 0) !== 1) throw new Error('The new core could not retain the paged street')
-    roots[l.index][slot] = wasmView(Uint32Array, dst.memory, dst.paged_changes(), 7)[4]
-  }
-
-  readyFor(module: WebAssembly.Module): boolean {
-    return module === this.module || (this.handoff?.next.module === module && this.handoff.ready)
-  }
-
-  // Keep rendering while copying the old picture through BMD2 in short
-  // slices. A moved or rewritten slot gives back its candidate address
-  // immediately, even if the old address is reused before the next slice.
-  async prepareReload(module: WebAssembly.Module, words: number, signal: AbortSignal) {
-    signal.throwIfAborted()
-    if (module === this.module) return
-    const handoff = this.replacement(module, words)
-    this.cancelReload?.()
-    this.handoff = handoff
-    // A waiting request's abort listener must not pin a displaced Wasm
-    // instance while Studio tries another build.
-    const clear = this.cancelReload = () => {
-      signal.removeEventListener('abort', clear)
-      if (this.handoff === handoff) {
-        this.handoff = undefined
-        this.cancelReload = undefined
+    this.opening = { words, levels: levels.length, ...options, module: options.podium ? module : undefined }
+    this.held = levels.map(l => new Uint8Array(l.state.length))
+    const worker = new Worker(new URL(`./paged-worker.ts${options.podium ? '' : BAY}`, import.meta.url), { type: 'module' })
+    this.worker = options.podium ? worker : share(worker, false, { url: null, module })
+    this.worker.onmessage = (event: MessageEvent<Result | { error: string }>) => {
+      if (this.stopped) return
+      if ('error' in event.data) this.fault = event.data.error
+      else if (!this.busy || this.reply || !this.ordered(event.data)) this.fault = 'Out-of-order paged world reply'
+      else {
+        this.reply = event.data
+        // A completed impact (or the batch now blocking one) warrants
+        // its own ordered upload. Waiting for another RAF here can add
+        // a whole GPU frame of input and sound latency.
+        if (event.data.samples.length || event.data.reactions.some(r => r.impact) || this.commands.some(c => c.type === 'edit' && c.request?.impact)) this.wake?.()
       }
     }
-    signal.addEventListener('abort', clear, { once: true })
-    let start = performance.now()
-    try {
-      for (const l of this.levels) for (let slot = 0; slot < l.state.length; slot++) {
-        this.copySector(handoff, l, slot)
-        if (performance.now() - start < 6) continue
-        await new Promise<void>(resolve => setTimeout(resolve, 0))
-        signal.throwIfAborted()
-        // A provisional Studio attempt can borrow the candidate slot.
-        // Only its successful publication cancels the realm request.
-        if (this.handoff !== handoff) return
-        start = performance.now()
-      }
-      handoff.ready = true
-    } catch (error) {
-      clear()
-      throw error
+    this.worker.onerror = e => { this.fault = e.message || 'Paged world worker stopped' }
+    this.worker.onmessageerror = () => { this.fault = 'Unreadable paged world reply' }
+  }
+
+  // A seed consumes one revision. Every write consumes one revision and
+  // one intent, including refusals and no-ops. Derived roots consume neither.
+  // Check the whole turn before any address, top or callback is published.
+  private ordered(r: Result): boolean {
+    let revision = this.status[4], intent = this.status[5]
+    if (r.samples.length > this.samples.length || r.roots.length % 9 || r.stats[5] > this.nextIntent) return false
+    for (let i = 7; i < r.roots.length; i += 9) if (r.roots[i] !== -1) revision++
+    if (r.stats[4] !== revision + r.reactions.length) return false
+    revision = this.status[4]
+    for (const { intent: id, patch, damage } of r.reactions) {
+      if (id !== ++intent) return false
+      if (patch) {
+        if (!damage?.length || patch[3] !== id || patch[2] <= revision || patch[2] > r.stats[4]) return false
+        revision = patch[2]
+      } else revision++
     }
-  }
-
-  private forgetCopy(l: Level, slot: number) {
-    const handoff = this.handoff
-    if (!handoff || handoff.roots[l.index][slot] === NOT_COPIED) return
-    const k = slot * 3
-    handoff.next.core.paged_drop(l.key[k], l.key[k + 1], l.key[k + 2], l.index)
-    handoff.roots[l.index][slot] = NOT_COPIED
-  }
-
-  // Reconcile changed slots before any maker switches. A portal must
-  // finish both transfers before either side publishes a different root.
-  stageRebind(module: WebAssembly.Module, words: number): () => BrickPages {
-    if (this.module === module) return () => this
-    const handoff = this.handoff?.next.module === module ? this.handoff : this.replacement(module, words)
-    const { next, roots } = handoff
-    for (const l of this.levels) for (let i = 0; i < l.state.length; i++) this.copySector(handoff, l, i)
-    if (next.core.paged_stat(6) !== this.core.paged_stat(6)) throw new Error('Incomplete paged core handoff')
-    return () => {
-      this.cancelReload?.()
-      for (const l of this.levels) {
-        for (let i = 0; i < l.at.length; i++) {
-          const root = roots[l.index][i]
-          if (root === NOT_COPIED) continue
-          l.top[i] = root
-          if (l.at[i] >= 0) l.at[i] = root
-        }
-        l.dirty = true
-      }
-      return next
-    }
-  }
-
-  rebind(module: WebAssembly.Module, words: number): BrickPages {
-    return this.stageRebind(module, words)()
+    return intent === r.stats[5] && revision <= r.stats[4]
   }
 
   get stats() {
-    const c = this.core
+    const a = this.status
     return {
-      committedBytes: c.paged_stat(0) * 4, slotBytes: c.paged_stat(1) * 4, hits: c.paged_stat(2),
-      pending: c.paged_stat(3), revision: c.paged_stat(4), sectors: c.paged_stat(6),
-      derived: [7, 8, 9, 10, 11].map(n => c.paged_stat(n)),
-      directoryBytes: (c.paged_stat(12) + c.paged_stat(16)) * 4, brickBytes: c.paged_stat(13) * 4,
-      attrBytes: c.paged_stat(14) * 4, sideBytes: (c.paged_stat(15) + c.paged_stat(17)) * 4,
+      committedBytes: a[0] * 4, slotBytes: a[1] * 4, hits: a[2],
+      pending: a[3] + this.remaining + this.commands.length + Number(this.busy || !!this.opening),
+      revision: a[4], lastAckIntent: a[5], intents: this.nextIntent, sectors: a[6],
+      derived: a.slice(7, 12),
+      directoryBytes: (a[12] + a[16]) * 4, brickBytes: a[13] * 4,
+      attrBytes: a[14] * 4, sideBytes: (a[15] + a[17]) * 4,
+      changedBricks: a[19], writes: a[21],
       deltaBytes: this.deltaBytes, deltas: this.deltas, lastDelta: this.lastDelta,
-      uploaded: this.uploaded, shadowWasmBytes: c.memory.buffer.byteLength,
+      impacts: { ...this.impacts },
+      uploaded: this.uploaded, shadowWasmBytes: 0, workerWasmBytes: this.bytes, fault: this.fault,
     }
   }
 
-  get words(): number { return this.core.paged_stat(0) }
-  get stagedBytes(): number { return this.core.paged_stat(18) * 4 }
+  get hasReactions() { return !!this.reply?.reactions.length || !!this.reply?.samples.length }
+  get words() { return this.status[0] }
+  get waitingBytes() { return this.queuedBytes }
+  get unconfirmed() { return this.stagedEdits }
+  get pendingEdits() { return this.nextIntent !== this.status[5] }
+  get closed() { return this.stopped }
 
-  // The primary sector was accepted by Level.awaits. Derived parents retain
-  // their own request state, including any independent seed already in flight.
-  private publish(n: number, provisional?: number) {
-    const c = this.core
-    const changes = wasmView(Int32Array, c.memory, c.paged_changes(), n * 7)
-    for (let i = 0; i < changes.length; i += 7) {
-      const l = this.levels[changes[i + 3]]
-      const x = changes[i], y = changes[i + 1], z = changes[i + 2]
-      if (!l.holds(x, y, z)) throw new Error('Paged update outside the resident box')
-      const slot = l.slot(x, y, z), word = changes[i + 4] >>> 0
-      if (this.handoff) this.forgetCopy(l, slot)
-      l.at[slot] = changes[i + 6] ? word : -1
-      l.size[slot] = changes[i + 6]
-      if (i === 0 && provisional !== undefined) l.publish(slot, word, changes[i + 5], provisional)
-      else {
-        // A dirty region from a new child cannot certify the rest of an
-        // old-build parent. Only that parent's own seed may clear the bit.
-        const old = l.previousCore?.[slot]
-        l.show(slot, word, changes[i + 5])
-        if (old) l.previousCore![slot] = old
-      }
-      l.statsDirty = true
+  seed(l: Level, x: number, y: number, z: number, ask: number, data: Uint32Array<ArrayBuffer>, provisional: number) {
+    this.held[l.index][l.slot(x, y, z)] = 1
+    const cmd: Seed = { type: 'seed', level: l.index, x, y, z, ask, data, provisional }
+    this.commands.push(cmd)
+    this.queuedBytes += data.byteLength
+  }
+
+  drop(l: Level, slot: number) {
+    if (this.stopped || !this.held[l.index][slot]) return
+    this.held[l.index][slot] = 0
+    const p = slot * 3
+    this.commands.push({ type: 'drop', level: l.index, x: l.key[p], y: l.key[p + 1], z: l.key[p + 2] })
+  }
+
+  edit(edit: Edit, hooks?: EditHooks) {
+    if (this.stopped) { hooks?.cancel?.(); return }
+    const intent = ++this.nextIntent
+    if (hooks) {
+      this.receivers.set(intent, { edit, hooks, queued: performance.now() })
+      if (!hooks.request.retire) this.stagedEdits++
     }
-    this.needsFlush = true
+    // Only the group number crosses to Rust. Display windows, mover
+    // serials and the original save/recovery words stay on the page.
+    const group = edit.walkInGroup ?? edit.transient?.id ?? 0
+    this.commands.push({ type: 'edit', intent, group, edit: { words: edit.words.slice(), box: edit.box }, request: hooks?.request })
+    // Start a local impact during the current frame when the worker is
+    // free. The reply wakes one ordered World.flush on the page.
+    if (hooks?.request.impact && !this.opening) this.send(this.lastBudget)
   }
 
-  install(level: number, x: number, y: number, z: number, data: Uint32Array, from: number, n: number, provisional: number,
-    limitWords = 0): 'installed' | 'full' | 'rejected' | 'deferred' {
-    const c = this.core
-    const at = c.paged_room(n)
-    let count = 0
-    if (from + n <= data.length && (n === 0 || at)) {
-      if (n) wasmView(Uint32Array, c.memory, at, n).set(data.subarray(from, from + n))
-      count = c.paged_install(x, y, z, level, limitWords)
+  // Solver bursts have already sent their cuts. A read behind those
+  // writes needs neither a duplicate crater nor a new intent number.
+  smoke(region: SmokeRegion, receive: (mask: Uint8Array<ArrayBuffer>) => void) {
+    if (this.stopped) return
+    this.commands.push({ type: 'smoke', region })
+    this.samples.push(receive)
+    if (!this.opening) this.send(this.lastBudget)
+  }
+
+  showFurniture() { this.commands.push({ type: 'furniture' }) }
+
+  resetRooms() {
+    this.rooms.clear()
+    this.commands.push({ type: 'resetRooms' })
+  }
+
+  close() {
+    if (this.stopped) return
+    this.stopped = true
+    this.worker.onmessage = this.worker.onerror = this.worker.onmessageerror = null
+    this.worker.terminate()
+    this.wake = undefined
+    for (const entry of this.receivers.values()) entry.hooks.cancel?.()
+    this.receivers.clear()
+    this.samples.length = 0
+    this.stagedEdits = 0
+    this.commands = []
+    this.rooms.clear()
+    this.reply = this.opening = undefined
+    this.busy = false
+    this.bytes = this.queuedBytes = this.remaining = 0
+    this.status.fill(0)
+  }
+
+  private send(budget: number) {
+    if (this.busy || this.stopped || (!this.opening && !this.commands.length && !this.remaining && !this.needsAdvance)) return
+    const commands = this.commands
+    this.commands = []
+    this.queuedBytes = 0
+    const transfer: Transferable[] = []
+    for (const cmd of commands) {
+      if (cmd.type === 'seed' && cmd.data.length) transfer.push(cmd.data.buffer)
+      if (cmd.type === 'edit') transfer.push(cmd.edit.words.buffer)
     }
-    if (count === FULL) return 'full'
-    if (count === BUDGET) return 'deferred'
-    const slot = this.levels[level].slot(x, y, z)
-    if (count < 1) {
-      if (level === 0) this.reseed.add(slot)
-      return 'rejected'
-    }
-    if (level === 0) this.reseed.delete(slot)
-    this.publish(count, provisional)
-    if (n > 1 && data[from + 9] === 0) {
-      this.deltas++
-      this.lastDelta = 4 * n
-      this.deltaBytes += this.lastDelta
-    }
-    return 'installed'
+    this.busy = true
+    this.worker.postMessage({ type: 'paged', commands, budget, open: this.opening } satisfies Turn, transfer)
+    this.opening = undefined
   }
 
-  drop(level: Level, slot: number): boolean {
-    if (this.handoff) this.forgetCopy(level, slot)
-    if (level.index === 0) this.reseed.delete(slot)
-    const ptr = slot * 3
-    return this.core.paged_drop(level.key[ptr], level.key[ptr + 1], level.key[ptr + 2], level.index) !== 0
-  }
-
-  invalidateSources() {
-    this.reseed.clear()
-    this.core.paged_invalidate()
-  }
-
-  stale(level: number, x: number, y: number, z: number) {
-    this.core.paged_stale(x, y, z, level)
-  }
-
-  advance(): boolean {
-    const count = this.core.paged_advance(ASYNC_BRICKS)
-    if (count === FULL) return false
-    if (count < 0) throw new Error('Invalid cascade update')
-    if (count) this.publish(count)
-    return true
-  }
-
-  flush(ring: SectorUploadRing, pool: GPUBuffer): number {
-    if (!this.needsFlush) return 0
-    const c = this.core
-    const count = c.paged_flush()
-    const list = wasmView(Uint32Array, c.memory, c.paged_uploads(), count * 3)
-    const words = new Uint32Array(c.memory.buffer)
+  // Consume only inside World.flush. All copies precede the matching
+  // top-buffer write, including when an address has already been recycled.
+  flush(ring: SectorUploadRing, pool: GPUBuffer, budget: number, hooks: PageHooks): number {
+    if (this.stopped) return 0
+    if (this.fault) { this.close(); hooks.failed(this.fault); return 0 }
+    this.lastBudget = budget
+    const r = this.reply
     let bytes = 0
-    for (let i = 0; i < list.length; i += 3) bytes += ring.stage(pool, list[i], words, list[i + 1] >>> 2, list[i + 2])
-    this.needsFlush = false
-    this.uploaded += bytes
+    if (r) {
+      this.reply = undefined
+      this.busy = false
+      this.remaining = r.remaining
+      this.needsAdvance = !!r.stats[3]
+      this.status = r.stats
+      this.bytes = r.bytes
+      this.deltaBytes = r.deltaBytes
+      this.lastDelta = r.lastDelta
+      this.deltas = r.deltas
+      for (let i = 0, from = 0; i < r.ranges.length; i += 2) {
+        const n = r.ranges[i + 1]
+        bytes += ring.stage(pool, r.ranges[i], r.data, from, n)
+        from += n
+      }
+      this.uploaded += bytes
+      const a = r.roots
+      for (let i = 0; i < a.length; i += 9) {
+        const x = a[i], y = a[i + 1], z = a[i + 2], l = this.levels[a[i + 3]]
+        if (!l.holds(x, y, z)) continue
+        const slot = l.slot(x, y, z), ask = a[i + 7]
+        if (!this.held[l.index][slot]) continue
+        const publishes = ask !== -1 && l.awaits(slot, ask)
+        // An older in-flight seed may replace an already displayed root.
+        // Attach it without completing a newer ask. An empty, reassigned
+        // slot has no old root and must await its own answer.
+        if (!publishes && l.state[slot] < READY) continue
+        const root = a[i + 4] >>> 0, high = a[i + 5], n = a[i + 6]
+        l.at[slot] = n ? root : -1
+        l.size[slot] = n
+        if (publishes) l.publish(slot, root, high, a[i + 8])
+        else l.show(slot, root, high)
+        l.dirty = l.statsDirty = true
+        hooks.made(l, slot, x, y, z, ask === -1)
+      }
+      for (const s of r.rejected) {
+        const l = this.levels[s.level], slot = l.slot(s.x, s.y, s.z)
+        if (l.holds(s.x, s.y, s.z) && l.awaits(slot, s.ask)) hooks.rejected(l, slot, s)
+      }
+      for (const reaction of r.reactions) {
+        if (reaction.patch) hooks.confirm(reaction.patch, reaction.damage)
+        for (const room of reaction.rooms) this.rooms.add(room.key)
+        const entry = this.receivers.get(reaction.intent)
+        if (entry) {
+          this.receivers.delete(reaction.intent)
+          if (!entry.hooks.request.retire) {
+            this.stagedEdits--
+            hooks.commit(entry.edit, reaction, !!entry.hooks.request.breach)
+          }
+          if (reaction.work) {
+            const m = this.impacts
+            m.count++
+            if (reaction.impact?.smoke) m.masks++
+            for (const k of ['prepare', 'mutation', 'effects'] as const) m[k] = Math.max(m[k], reaction.work[k])
+            m.wall = Math.max(m.wall, performance.now() - entry.queued)
+          }
+          entry.hooks.receive(reaction)
+        }
+      }
+      for (const mask of r.samples) this.samples.shift()!(mask)
+      if (r.blocked && !this.commands.some(c => c.type === 'drop') && !hooks.reclaim()) {
+        this.fault = 'Paged arena full while committing an edit'
+        this.close()
+        hooks.failed(this.fault)
+      }
+    }
+    this.send(budget)
     return bytes
   }
 }

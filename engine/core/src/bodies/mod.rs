@@ -455,6 +455,7 @@ fn display_glass(kind: Kind) -> bool {
 /// The standing world as a body meets it: solid or not at any cell. Sectors are made when first asked for (the
 /// city's rules, then every edit, as everywhere) and kept as one bit a cell.
 pub struct Ground {
+    pub(crate) confirmed: crate::paged::Confirmed,
     pub(crate) edits: Vec<Edit>,
     /// Monotonic generation incremented on every mutation to `Ground` (every edit regardless of insertion
     /// index, `undo`, `forget_columns`, `forget_all`) so deferred `SupportJob`s never miss middle-inserted

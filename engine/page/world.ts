@@ -28,7 +28,8 @@ import type {
 } from './contraptions.ts'
 import { BAY, bootCoreModule, bootCoreURL, workerBuild, DEVICE, end, FURNITURE_ON, levels as bayLevels, lookaheadOf, ON as BAY_ON, recordBreadcrumb, share, silent, TIER, TIER_CODE } from './bay.ts'
 import { rehireDelay } from './worker-recovery.ts'
-import { BrickPages, brickAsks, residentChain } from './paged-bricks.ts'
+import { noteBusy } from './stall-blame.ts'
+import { BrickPages, type EditHooks, type PageHooks } from './paged-bricks.ts'
 import { Level, SLOT, mod } from './world-slots.ts'
 // Slot states (world-slots.ts owns them) as this module's own constants: hot loops below compare against them per
 // slot, and an imported binding is read through its module cell on every use, which measured ~6% slower (#1685).
@@ -609,7 +610,8 @@ export class World {
   levels: Level[]
   pool: Pool
   paged?: BrickPages
-  private readonly pagedSignature?: number
+  onPagePatch: ((patch: Uint32Array | null, damage?: Uint32Array) => void) | null = null
+  onPageRetire: (() => EditHooks) | null = null
   poolBuffer: GPUBuffer
   topBuffer: GPUBuffer
   /** Coalesced ring-buffered staging uploader for sector tree words (#1617). */
@@ -857,16 +859,13 @@ export class World {
     this.arrivals = new Float64Array(l0Grid[0] * l0Grid[2])
     this.fade = new Uint32Array(this.arrivals.length)
     this.pool = new Pool(poolWords)
-    if (options.pagedCore) {
-      this.paged = new BrickPages(options.pagedCore, poolWords, this.levels)
-      this.pagedSignature = this.paged.signature
-    }
+    this.podium = !!options.podium
+    this.furnitureAsCells = !!options.furnitureAsCells
+    if (options.pagedCore) this.paged = this.openPages()
     this.uploadRing = new SectorUploadRing(device, DEVICE === 'phone')
     this.poolBuffer = device.createBuffer({ label: 'trees', size: poolWords * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC })
     this.topBuffer = device.createBuffer({ label: 'boxes', size: (this.fadeOffset + this.fade.length) * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
     this.stats = { ready: 0, wanted: 0, stale: 0, flying: 0, poolUsed: 0, poolWords, made: 0, makeMs: 0, full: 0, refused: 0, wholeLevels: 0, crashed: 0, lastFailure: null, lacking: 0, boxes: Array.from({ length: levels }, () => ({ made: 0, ms: 0, words: 0 })), tidiesAway: 0, tidiesKept: 0, tidiesDropped: 0, lateSectorInFrustum: 0, breadcrumbHits: 0, turnBurstCancelled: 0 }
-    this.podium = !!options.podium
-    this.furnitureAsCells = !!options.furnitureAsCells
     for (let i = 0; i < options.workers; i++) this.workers.push(this.hire())
   }
 
@@ -929,7 +928,6 @@ export class World {
           this.core = null
           this.coreModule = null
           this.coreReverted = true
-          if (this.paged) this.revertPages()
           this.dropPendingTakes()
           this.clearBreadcrumbCache()
           this.jobs.newBuild()
@@ -1255,9 +1253,27 @@ export class World {
     }
   }
 
-  /** Something was done to the world. Every sector it reaches is made again; the old one is shown until then. */
-  edit(e: Edit) {
-    this.editSeq++
+  /** Preserve an ordered save/recovery log. Paged makers never see this
+   * history. The live writer receives each new intent just once. */
+  edit(e: Edit, hooks?: EditHooks) {
+    if (this.paged && e !== RETIRED_EDIT && e.words.length) {
+      const owner = this.paged
+      owner.edit(e, {
+        request: hooks?.request ?? {}, cancel: hooks?.cancel,
+        receive: reply => {
+          // A portal can carry the writer to a preview. The edits follow
+          // its buffers, but effects never fire in another realm.
+          if (this.paged === owner) hooks?.receive(reply)
+          else hooks?.cancel?.()
+        },
+      })
+      return
+    }
+    this.record(e)
+  }
+
+  private record(e: Edit, seq = this.editSeq + 1) {
+    this.editSeq = seq
     if (e === RETIRED_EDIT) {
       this.edits.push(e)
       this.editSeqs.push(this.editSeq)
@@ -1278,7 +1294,9 @@ export class World {
     this.edits.push(e)
     this.editSeqs.push(this.editSeq)
     this.editsBytes += e.words.byteLength
-    this.touch(e, true)
+    if (this.options.pagedCore) {
+      this.protectColumns(e.box)
+    } else this.touch(e, true)
     if (this.editsBytes > this.maxEditsBytes) this.pruneEdits(e)
   }
   /** Told when this world first holds finer cells and has turned `bricks` on for itself: whoever draws it makes its shader again. */
@@ -1323,21 +1341,25 @@ export class World {
     this.lackingCols.clear()
     this.poolFullKeys.clear()
     this.evictedKeys.clear()
-    if (!this.paged) this.pendingL0EditBoxes.clear()
-    for (const e of old) if (e !== RETIRED_EDIT) this.touch(e, false)
-    for (const e of edits) this.edit(e)
+    this.pendingL0EditBoxes.clear()
+    if (this.options.pagedCore) {
+      if (this.paged && (old.length || this.paged.pendingEdits)) this.resetPages()
+    } else for (const e of old) if (e !== RETIRED_EDIT) this.touch(e, false)
+    for (const e of edits) {
+      // A loaded save is already confirmed. Re-seed it once in log order.
+      if (this.paged && e.words.length) this.paged.edit(e)
+      this.record(e)
+    }
     return old
   }
 
   /**
    * This world and another change places (#264, the portal): what each holds of sectors, on the GPU and here, and
-   * what was done to each. Both must have been made alike (the same boxes and pool). Only a change of paged core copies data. Whoever
+   * what was done to each. Both must have been made alike (the same boxes and pool). The worker follows its pool. Whoever
    * draws either binds its buffers again (march.ts `rebind`). Sectors that were being made are asked for again.
    */
   trade(other: World) {
     if (!!this.paged !== !!other.paged) throw new Error('Portal worlds must use the same sector storage')
-    const toOther = this.paged?.stageRebind(other.coreModule ?? other.options.pagedCore!, this.pool.capacity)
-    const toHere = other.paged?.stageRebind(this.coreModule ?? this.options.pagedCore!, other.pool.capacity)
     this.dropPendingTakes()
     other.dropPendingTakes()
     this.clearBreadcrumbCache()
@@ -1352,10 +1374,9 @@ export class World {
     // can predate a live reload, even when both realms now announce one build.
     const sameCore = !this.coreReverted && !other.coreReverted
       && (this.coreModule ?? this.core) === (other.coreModule ?? other.core) && this.furnitureAsCells === other.furnitureAsCells
-    this.paged = toOther?.()
-    other.paged = toHere?.()
     for (const key of ['levels', 'levelOffsets', 'fadeOffset', 'pool', 'paged', 'pendingL0EditBoxes', 'poolBuffer', 'topBuffer', 'edits', 'editSeqs', 'editSeq', 'lastFineSeq', 'retiredEdits', 'editsBytes', 'transientEdits', 'transientBytes', 'prunedEditFocus', 'reach', 'reachSizes', 'reachBytes'] as const) { const mine = this[key]; (this as Record<string, unknown>)[key] = other[key]; (other as unknown as Record<string, unknown>)[key] = mine }
     for (const world of [this, other]) {
+      if (world.paged) world.paged.wake = () => world.flush()
       if (!sameCore) world.invalidateCoreSectors()
       // What each now holds may be finer than it has looked into yet.
       if (world.edits.some((e) => holdsFiner(e.words))) world.finer()
@@ -1376,11 +1397,7 @@ export class World {
    * made again by it. What was made before is shown until its like comes back, so the picture is never empty.
    */
   recore(url: string, module?: WebAssembly.Module) {
-    if (this.options.pagedCore) {
-      if (!module) throw new Error('Paged storage requires the compiled core for reload')
-      if (this.paged) this.paged = this.paged.rebind(module, this.options.poolWords)
-      else BrickPages.open(module, this.options.poolWords, this.pagedSignature)
-    }
+    if (this.options.pagedCore) throw new Error('Reload the page to replace the paged world core')
     this.dropPendingTakes()
     this.clearBreadcrumbCache()
     this.jobs.newBuild()
@@ -1412,7 +1429,7 @@ export class World {
   }
 
   private invalidateCoreSectors() {
-    this.paged?.invalidateSources()
+    if (this.furnitureAsCells) this.paged?.showFurniture()
     for (const level of this.levels) {
       let changed = false
       // Later edits also make sectors stale. Wait only for the slots inherited
@@ -1425,23 +1442,98 @@ export class World {
     this.plan = true
   }
 
-  private revertPages() {
-    const { pagedCore, poolWords } = this.options
-    try {
-      this.paged = this.paged!.rebind(pagedCore!, poolWords)
-    } catch (error) {
-      // The rejected module may itself be unable to export sectors. It
-      // cannot block a rollback. Rebuild from the still-owned edit log.
-      console.warn('Rebuilding paged sectors after core rollback', error)
-      this.paged = new BrickPages(pagedCore!, poolWords, this.levels)
-      this.pendingL0EditBoxes.clear()
-      for (const level of this.levels) {
-        level.at.fill(-1)
-        level.size.fill(0)
-        for (let slot = 0; slot < level.state.length; slot++) level.vacate(slot)
-        level.dirty = true
+  private openPages() {
+    const o = this.options
+    const pages = new BrickPages(o.pagedCore!, o.poolWords, this.levels, {
+      furniture: this.furnitureAsCells || !FURNITURE_ON, podium: this.podium, fine: !!o.bricks || !!o.bricksLater,
+    })
+    pages.wake = () => this.flush()
+    // Only a new epoch (resume, undo, or log compaction) re-seeds the
+    // authority. There is no history transfer on ordinary sector arrival.
+    if (!this.podium) for (const e of this.edits) if (e.words.length) pages.edit(e)
+    return pages
+  }
+
+  private closePages() {
+    if (!this.paged) return
+    this.paged.close()
+    this.onPagePatch?.(null)
+    this.pool.used = 0
+  }
+
+  private resetPages() {
+    this.closePages()
+    this.dropPendingTakes()
+    this.pendingL0EditBoxes.clear()
+    for (const l of this.levels) {
+      l.at.fill(-1)
+      l.size.fill(0)
+      for (let slot = 0; slot < l.state.length; slot++) l.vacate(slot)
+      l.dirty = true
+    }
+    this.paged = this.openPages()
+    this.plan = true
+  }
+
+  // A changed column must not be skipped by the far mesh or evicted as
+  // pristine. Keep only membership, never a column's list of operations.
+  private protectColumns(box: Edit['box']) {
+    for (const l of this.levels) {
+      const size = SIDE << l.index
+      const columns = this.reach[l.index] ??= new Map()
+      for (let z = Math.floor(box[2] / size); z <= Math.floor((box[5] - 1) / size); z++) {
+        for (let x = Math.floor(box[0] / size); x <= Math.floor((box[3] - 1) / size); x++) {
+          const key = column(x, z)
+          if (columns.has(key)) continue
+          columns.set(key, null)
+          if (!this.inBoxXZ(l, x, z, 0)) continue
+          for (let y = l.origin[1]; y < l.origin[1] + l.grid[1]; y++) {
+            const slot = l.slot(x, y, z)
+            if (l.provisional[slot] === 1 && l.invalidate(slot)) l.statsDirty = this.plan = true
+          }
+        }
       }
     }
+  }
+
+  private readonly pageHooks: PageHooks = {
+    confirm: (patch, damage) => this.onPagePatch?.(patch, damage),
+    commit: (edit, reply, breach) => {
+      // A room and its opening are one ordered intent. Keep separate
+      // room-before-cut records for saves and the mover, with the same
+      // sequence so pending storefront reservations remain stable.
+      const seq = ++this.editSeq
+      if (reply.refused) { this.stats.refused++; return }
+      for (const room of reply.rooms) this.record(room.edit, seq)
+      if (!breach) this.record(edit, seq)
+    },
+    made: (l, slot, x, y, z, changed) => {
+      if (l.index === 0 && this.onSectorReady) {
+        this.onSectorReady(x, y, z, changed ? [x * SIDE, y * SIDE, z * SIDE, (x + 1) * SIDE, (y + 1) * SIDE, (z + 1) * SIDE] : null)
+      }
+    },
+    rejected: (l, slot, seed) => {
+      const { level, x: sx, z: sz, reason } = seed
+      const key = columnKey(level, sx, sz)
+      const recovered = reason === -4 && this.reclaimPaged(l, slot)
+      l.abandon(slot)
+      l.statsDirty = this.plan = true
+      if (recovered) return
+      if (reason === -4) {
+        this.stats.full++
+        this.poolFullKeys.add(key)
+        this.holdOff.set(key, performance.now() + 2000)
+      } else {
+        this.stats.lastFailure = { cause: 'failed', message: 'Rejected BMD2 seed at height ' + seed.y, level, sx, sz }
+        this.holdColumn({ level, sx, sz })
+      }
+    },
+    reclaim: () => this.reclaimPaged(),
+    failed: message => {
+      this.stats.crashed++
+      this.stats.lastFailure = { cause: 'failed', message, level: 0, sx: 0, sz: 0 }
+      console.error('Paged world halted. Reload the page.', message)
+    },
   }
 
   /**
@@ -1454,6 +1546,7 @@ export class World {
     const want = !!on
     if (this.podium === want) return
     this.podium = want
+    this.closePages()
     this.dropPendingTakes()
     this.clearBreadcrumbCache()
     this.breadcrumbs.clear()
@@ -1478,6 +1571,7 @@ export class World {
       level.dirty = true
       level.statsDirty = true
     }
+    if (this.paged) this.paged = this.openPages()
     this.flush()
     this.plan = true
   }
@@ -1555,6 +1649,12 @@ export class World {
     return dx * dx + dz * dz > 1600 ** 2
   }
 
+  private retirePageGroup(id: number, box: Edit['box']) {
+    if (!this.paged) return
+    const hooks = this.onPageRetire?.() ?? { request: {}, receive() {} }
+    this.paged.edit({ words: new Int32Array(), box }, { ...hooks, request: { ...hooks.request, retire: id } })
+  }
+
   /** Called after a whole solver group is applied, or when focus moves. */
   pruneTransientEdits() {
     const groups: TransientEditGroup[] = []
@@ -1566,6 +1666,7 @@ export class World {
       this.transientEdits.delete(group)
       this.transientBytes -= group.bytes
       groups.push(group)
+      this.retirePageGroup(group.id, group.box)
       for (const at of members) {
         const edit = this.edits[at]
         this.editsBytes -= edit.words.byteLength
@@ -1682,6 +1783,7 @@ export class World {
       const idx = prunedIndices[i]
       const prev = this.edits[idx]
       this.edits[idx] = { words: PRUNED_WORDS, box: prev.box }
+      if (prev.walkInGroup) this.retirePageGroup(prev.walkInGroup, prev.box)
       if (this.options.surveyedWalls && this.lastFineSeq > this.editSeqs[idx]) this.touch(prev, false, idx)
       // `newest` is the edit this very `edit()` call was given: its caller still hands the words on (the core, the
       // walker), so they are left to the collector instead of detached.
@@ -1732,6 +1834,7 @@ export class World {
 
   /** Returns the ordered edits reaching `(levelIndex, sx, sz)`, lazily reconstructing evicted (`null`) entries from `this.edits`. */
   private getReach(levelIndex: number, sx: number, sz: number, cache = true): Edit[] {
+    if (this.options.pagedCore && cache) return []
     const columns = this.reach[levelIndex]
     if (!columns) return []
     const key = column(sx, sz)
@@ -1790,14 +1893,10 @@ export class World {
 
   /** Every sector an edit reaches is to be made again; `keep` also lists the edit under each column it reaches. */
   private touch(e: Edit, keep: boolean, retiredAt = -1) {
+    if (this.options.pagedCore) return
     const retired = retiredAt >= 0
     // The edit's box is in the world's cells, a sector's in the finest (#397).
     const f = this.fineScale
-    // A later fine stroke can change acceptance for a whole sector when
-    // its support or available block count changes. Include chained seams.
-    const replayFine = !!this.paged && retired && this.lastFineSeq > this.editSeqs[retiredAt]
-    const cascade = this.paged && !replayFine && residentChain(this.levels, e.box, this.surfaceReach(0))
-    let seamLow = Infinity, seamHigh = -Infinity
     for (const level of this.levels) {
       const size = SIDE << level.index
       const pad = this.surfaceReach(level.index)
@@ -1816,46 +1915,22 @@ export class World {
           this.setReach(level.index, key, this.inBoxXZ(level, sx, sz) ? [e] : null)
         }
       }
-      // Always keep reach for re-streaming. Held parents are derived from
-      // the accepted L0 update, avoiding five competing maker rebuilds.
-      if (cascade && level.index > 0 && level.index <= 5) continue
       let changed = false
       const follow = retired && pad === 1 && this.lastFineSeq > this.editSeqs[retiredAt]
       for (let sz = lo2; sz <= hi2; sz++) for (let sx = lo0; sx <= hi0; sx++) {
         let first = lo1, last = hi1
-        // A fine column can have left L0 while a parent still shows its
-        // filtered seam. Follow later strokes for those parents too.
-        const heldParent = follow && replayFine && this.levels.some(p =>
-          p.index > 0 && p.index <= 5 && this.inBoxXZ(p, sx >> p.index, sz >> p.index, 0))
-        if (follow && (heldParent || this.inBoxXZ(level, sx, sz))) {
+        if (follow && this.inBoxXZ(level, sx, sz)) {
           const [low, high] = seamRange(this.edits, retiredAt + 1, sx * SIDE, (sx + 1) * SIDE,
             lo1 * SIDE, (hi1 + 1) * SIDE, sz * SIDE, (sz + 1) * SIDE, false)
           first = low / SIDE
           last = high / SIDE - 1
         }
-        // Even ordinary edits extend one or two cells over an L0 seam.
-        // Coarser makers have no such pad, but can hold that derived layer.
-        if (this.paged && !cascade) {
-          if (level.index === 0) {
-            seamLow = Math.min(seamLow, first)
-            seamHigh = Math.max(seamHigh, last)
-          } else if (level.index <= 5) {
-            first = Math.min(first, seamLow >> level.index)
-            last = Math.max(last, seamHigh >> level.index)
-          }
-        }
         for (let sy = first; sy <= last; sy++) {
           if (!level.holds(sx, sy, sz)) continue
           const slot = level.slot(sx, sy, sz)
           // Made, it is made again; one being made was asked before this edit: what comes back is already old.
-          if (this.paged && !cascade && level.index <= 5 && level.state[slot] >= READY) this.paged.stale(level.index, sx, sy, sz)
           if (level.invalidate(slot)) changed = true
-          if (level.index === 0 && (this.onSectorReady || this.paged)) {
-            if (this.paged && replayFine) {
-              this.paged.reseed.add(slot)
-              this.pendingL0EditBoxes.set(slot, [sx * SIDE, sy * SIDE, sz * SIDE, (sx + 1) * SIDE, (sy + 1) * SIDE, (sz + 1) * SIDE])
-              continue
-            }
+          if (level.index === 0 && this.onSectorReady) {
             const x0 = e.box[0] * f, y0 = e.box[1] * f, z0 = e.box[2] * f
             const x1 = e.box[3] * f, y1 = e.box[4] * f, z1 = e.box[5] * f
             const prev = this.pendingL0EditBoxes.get(slot)
@@ -2034,6 +2109,9 @@ export class World {
   done(): readonly Edit[] { return this.edits }
   /** Monotonic edit sequence counter (never shrinks when retired transient edits compact, #544). */
   get editCount(): number { return this.editSeq }
+  /** A streamed shop needs its handle immediately. It must neither lay
+   * the same shell twice nor retire it until the worker confirms it. */
+  get submittedEditCount(): number { return this.editSeq + (this.paged?.unconfirmed ?? 0) }
   /** Live edits added strictly after `seq` (for incremental listeners like `boards.ts` across compaction). */
   editsSince(seq: number): readonly Edit[] {
     if (seq >= this.editSeq || !this.edits.length) return []
@@ -2121,6 +2199,7 @@ export class World {
 
   /** Whether the non-transient edit pushed at monotonic sequence `seq` still holds live cells (`words.length > 2`). */
   hasLiveEdit(seq: number): boolean {
+    if (seq > this.editSeq) return seq <= this.submittedEditCount
     return (this.edits[this.editIndex(seq)]?.words.length ?? 0) > 2
   }
 
@@ -2143,17 +2222,17 @@ export class World {
     while (lo <= hi) {
       const mid = (lo + hi) >>> 1
       const v = this.editSeqs[mid]
-      if (v === seq) return mid
-      if (v < seq) lo = mid + 1
+      if (v <= seq) lo = mid + 1
       else hi = mid - 1
     }
-    return -1
+    // The crater follows any rooms opened by this same intent.
+    return this.editSeqs[hi] === seq ? hi : -1
   }
 
   /** Release both parts together, after the mover has committed any
    * outstanding support checks. Sequence numbers survive log compaction. */
   retireWalkIns(seqs: readonly number[]): boolean {
-    if (!this.onRetireWalkIns) return false
+    if (!this.onRetireWalkIns || seqs.some(seq => seq > this.editSeq && seq <= this.submittedEditCount)) return false
     const groups: number[] = [], edits: Edit[] = []
     const indices = seqs.map(seq => this.editIndex(seq))
     // Check both tiers before touching either. Work on other blocks
@@ -2167,6 +2246,7 @@ export class World {
       const edit = this.edits[at]
       if (!edit?.walkInShell || !edit.walkInGroup) continue
       groups.push(edit.walkInGroup)
+      this.retirePageGroup(edit.walkInGroup, edit.box)
       edits.push(edit)
       this.editsBytes -= edit.words.byteLength
       this.edits[at] = RETIRED_EDIT
@@ -2193,21 +2273,8 @@ export class World {
    * `flush` writes a box that no longer points at them. The slot's state and what the shader reads are the caller's.
    */
   private dropTree(level: Level, slot: number) {
-    if (this.paged) {
-      const pending = level.state[slot] >= READY && this.paged.drop(level, slot)
-      if (pending || (level.index === 0 && this.pendingL0EditBoxes.has(slot))) {
-        // This branch lost a child before filtering. Re-seed the held
-        // ancestors from edit history instead of interpreting a miss as air.
-        const k = slot * 3
-        for (let i = level.index + 1; i <= 5 && i < this.levels.length; i++) {
-          const l = this.levels[i], d = i - level.index
-          const x = level.key[k] >> d, y = level.key[k + 1] >> d, z = level.key[k + 2] >> d
-          if (!l.holds(x, y, z)) continue
-          this.paged.stale(i, x, y, z)
-          if (l.invalidate(l.slot(x, y, z))) { l.statsDirty = true; this.plan = true }
-        }
-      }
-    } else if (level.at[slot] >= 0) this.deferFree(level.at[slot], level.size[slot])
+    if (this.paged) this.paged.drop(level, slot)
+    else if (level.at[slot] >= 0) this.deferFree(level.at[slot], level.size[slot])
     level.at[slot] = -1
     level.size[slot] = 0
   }
@@ -2681,13 +2748,7 @@ export class World {
     const timed = streamOn(), t0 = timed ? now : 0
     this.answerSendsThisFrame = 0
     this.frameUploadBytes = 0
-    if (this.paged) {
-      this.pagedReclaims = 0
-      while (!this.paged.advance()) {
-        if (!this.reclaimPaged()) { this.stats.full++; break }
-      }
-      this.frameUploadBytes = this.paged.stagedBytes
-    }
+    this.pagedReclaims = 0
     this.moved.length = 0
     this.movedShifts.length = 0
     const ex = eye[0], ey = eye[1], ez = eye[2]
@@ -2885,7 +2946,7 @@ export class World {
   private wake() {
     if (!this.resting) return
     if (this.options.pagedCore && !this.paged) {
-      this.paged = new BrickPages(this.coreModule ?? this.options.pagedCore, this.options.poolWords, this.levels, this.pagedSignature)
+      this.paged = this.openPages()
     }
     this.resting = false
     this.fit(this.options.poolWords)
@@ -2898,6 +2959,7 @@ export class World {
    * jetsam budgets. Returning to SF calls `resumeFromStudio()` to re-allocate and stream cleanly.
    */
   releaseForStudio(): void {
+    this.closePages()
     this.dropPendingTakes()
     this.clearBreadcrumbCache()
     this.breadcrumbs.clear()
@@ -2960,6 +3022,7 @@ export class World {
     this.breadcrumbs.clear()
     this.centerBias.reset()
     this.uploadRing.destroy()
+    this.closePages()
     this.paged = undefined
     this.failTries.clear()
     this.holdOff.clear()
@@ -3019,11 +3082,17 @@ export class World {
       }
       anyDue = true
       const level = this.levels[a.level]
+      // The last level may show a provisional seed while a Bay pack
+      // arrives. A worker upload can outlast its backoff, including only
+      // part of a column. Keep the retry until every such slot has landed.
+      let pending = false
       for (let sy = a.y0; sy <= a.y1; sy++) {
         if (!level.holds(a.sx, sy, a.sz)) continue
         const slot = level.slot(a.sx, sy, a.sz)
+        if (this.paged && level.awaits(slot, a.id)) pending = true
         if (level.state[slot] === READY && level.asked[slot] === a.id && level.invalidate(slot)) { level.statsDirty = true; this.plan = true }
       }
+      if (pending) this.again[keep++] = a
     }
     if (anyDue) this.again.length = keep
   }
@@ -3604,7 +3673,8 @@ export class World {
     const colY0 = Math.floor((ask.y0 * size) / f), colY1 = Math.ceil(((ask.y1 + 1) * size) / f)
     const colZ0 = Math.floor((ask.sz * size) / f), colZ1 = Math.ceil(((ask.sz + 1) * size) / f)
     const lod = Math.max(0, ask.level - (this.options.fine ?? 0))
-    if (!ask.ahead && reach.length === 0 && ((ask.level >= this.farFrom && this.farCovered?.(colX0, colZ0, colX1, colZ1)) || this.unseen?.(colX0, colZ0, colX1, colZ1))) {
+    const protectedColumn = this.paged && this.reach[ask.level]?.has(column(ask.sx, ask.sz))
+    if (!ask.ahead && !protectedColumn && reach.length === 0 && ((ask.level >= this.farFrom && this.farCovered?.(colX0, colZ0, colX1, colZ1)) || this.unseen?.(colX0, colZ0, colX1, colZ1))) {
       // Past the far model's handover where verified far-model ground is already resident: skip fetching redundant coarse tiles.
       // Gate on `reach.length === 0` (not filtered `edits.length === 0`) because `farModel.edited(edit.box)` discards the
       // entire padded union box in the far shader, so intervening or vertically adjacent columns in `reach` must still draw.
@@ -3636,8 +3706,7 @@ export class World {
     if (ask.ahead) this.jobs.addAhead(askId, columnKey(ask.level, ask.sx, ask.sz))
     beginJob(w, askId, { level: ask.level, sx: ask.sx, sz: ask.sz }, performance.now())
     streamAsk()
-    const brickEdits = this.paged ? brickAsks(level, ask.sx, ask.sz, sendY0, ask.y1, reach, this.pendingL0EditBoxes, pad, this.paged.reseed) : undefined
-    w.worker.postMessage({ id: askId, level: ask.level, sx: ask.sx, sz: ask.sz, y0: sendY0, y1: ask.y1, edits, heights, fine: this.options.fine, bricks: this.options.bricks, brickmap: this.options.brickmap, paged: !!this.paged, brickEdits } satisfies Ask, [edits.buffer, heights.buffer])
+    w.worker.postMessage({ id: askId, level: ask.level, sx: ask.sx, sz: ask.sz, y0: sendY0, y1: ask.y1, edits, heights, fine: this.options.fine, bricks: this.options.bricks, brickmap: this.options.brickmap, paged: !!this.paged } satisfies Ask, [edits.buffer, heights.buffer])
     return true
   }
 
@@ -3974,18 +4043,14 @@ export class World {
   private tookEvicts = 0
   private tookFlushes = 0
   /** Applies one worker column answer, releasing its transferred ArrayBuffers and logging stream timing. */
-  private applyAnswer(msg: Answer, began: number, limitWords = 0) {
-    let deferred = false
+  private applyAnswer(msg: Answer, began: number) {
     try {
-      deferred = this.take(msg, limitWords) === 'deferred'
+      this.take(msg)
     } finally {
-      if (!deferred) {
-        releaseBuffer(msg.words?.buffer)
-        releaseBuffer(msg.sizes?.buffer)
-      }
+      releaseBuffer(msg.words?.buffer)
+      releaseBuffer(msg.sizes?.buffer)
     }
     if (began) streamTake(performance.now() - began, this.tookWords, this.tookEvicts, this.tookFlushes, msg.ms)
-    return !deferred
   }
 
   /** Number of worker column answers queued awaiting budgeted `take()` drain. */
@@ -4057,21 +4122,18 @@ export class World {
       const nextMsg = this.pendingTakes[this.pendingTakeHead]
       const nextBytes = nextMsg.words?.byteLength ?? 0
       const isUrgent = Boolean(this.streamHint) && this.pendingTakeHead < urgentEnd
-      let limitWords = 0
       if (!unlimited && drained > 0) {
         const msCap = isUrgent ? Math.max(budgetMs, 5.0) : budgetMs
         const bytesLimit = isUrgent ? urgentByteCap : byteCap
         if (performance.now() - start >= msCap) break
         if (this.frameUploadBytes >= bytesLimit) break
-        if (this.paged) {
-          // Wire length cannot predict allocations, sharing, reductions or
-          // the dirty range between two writes. Admit against actual words.
-          if (bytesLimit < 4) break
-          if (Number.isFinite(bytesLimit)) limitWords = Math.floor(bytesLimit / 4)
-        } else if (this.frameUploadBytes > 0 && this.frameUploadBytes + nextBytes > bytesLimit) break
+        // The worker enforces the actual staged-word limit. Bound the
+        // transfer backlog separately when producers outrun the uploader.
+        if (this.paged ? this.paged.waitingBytes >= bytesLimit :
+          this.frameUploadBytes > 0 && this.frameUploadBytes + nextBytes > bytesLimit) break
       }
       const t0 = timed ? performance.now() : 0
-      if (!this.applyAnswer(nextMsg, t0, limitWords)) break
+      this.applyAnswer(nextMsg, t0)
       this.pendingTakeHead++
       drained++
     }
@@ -4126,7 +4188,7 @@ export class World {
     if (eb || always) this.onSectorReady?.(sx, sy, sz, eb)
   }
 
-  private take(answer: Answer & { retryY0?: number }, limitWords = 0) {
+  private take(answer: Answer) {
     mark(TILE_SWAP)
     this.tookWords = 0; this.tookEvicts = 0; this.tookFlushes = 0
     const level = this.levels[answer.level]
@@ -4135,7 +4197,7 @@ export class World {
     this.errorLosses = 0
     if (!this.paged && this.failTries.size) this.failTries.delete(colKey)
     if (this.holdOff.size) { this.holdOff.delete(colKey); this.lackingCols.delete(colKey); this.poolFullKeys.delete(colKey); this.evictedKeys.delete(colKey) }
-    let at = 0, hadFull = false, rejected = false, deferred = false
+    let at = 0, hadFull = false
     this.stats.makeMs += answer.ms
     this.stats.refused += answer.refused
     this.stats.boxes[answer.level].ms += answer.ms
@@ -4240,36 +4302,7 @@ export class World {
       }
       const provisional = answer.lacking ? 2 : 0
       if (this.paged) {
-        let result
-        do {
-          result = this.paged.install(level.index, answer.sx, sy, answer.sz, answer.words, from, n, provisional, limitWords)
-        } while (result === 'full' && this.reclaimPaged(level, slot))
-        if (result === 'deferred') {
-          // Leave this slot awaiting the same answer. Only the unconsumed
-          // suffix stays queued, with no second delivery of column events.
-          this.stats.made--
-          this.stats.boxes[answer.level].made -= answer.sizes.length - i
-          // A provisional prefix needs the same tile retry as the suffix.
-          if (answer.lacking) answer.retryY0 ??= answer.y0
-          answer.y0 = sy
-          answer.words = answer.words.subarray(from)
-          answer.sizes = answer.sizes.subarray(i)
-          answer.ms = answer.refused = 0
-          answer.pillarEvents = undefined
-          deferred = true
-          break
-        }
-        if (result !== 'installed') {
-          level.abandon(slot)
-          if (result === 'full') { this.stats.full++; hadFull = true }
-          else {
-            rejected = true
-            this.stats.lastFailure = { cause: 'failed', message: `Rejected BMD2 sector at height ${sy}`,
-              level: level.index, sx: answer.sx, sz: answer.sz }
-          }
-          continue
-        }
-        this.sectorMade(level, slot, answer.sx, sy, answer.sz, n !== 0)
+        this.paged.seed(level, answer.sx, sy, answer.sz, answer.id, answer.words.slice(from, from + n), provisional)
         continue
       }
       if (n <= 1) {
@@ -4303,24 +4336,15 @@ export class World {
     }
     level.dirty = true
     level.statsDirty = true
-    if (this.paged) {
-      // The packet length omits allocations, shared blocks and derived levels.
-      const bytes = this.paged.stagedBytes
-      this.tookWords = Math.max(0, bytes - this.frameUploadBytes) / 4
-      this.frameUploadBytes = bytes
-    }
-    if (rejected) this.holdColumn(answer)
-    else if (this.paged && this.failTries.size) this.failTries.delete(colKey)
     if (hadFull) {
       this.poolFullKeys.add(colKey)
       this.holdOff.set(colKey, performance.now() + 2000)
     }
-    if (deferred) return 'deferred'
     if (answer.lacking) {
       this.stats.lacking++
       const n = (this.tries.get(colKey) ?? 0) + 1
       this.tries.set(colKey, n)
-      this.again.push({ level: answer.level, sx: answer.sx, sz: answer.sz, y0: answer.retryY0 ?? answer.y0, y1: answer.y0 + answer.sizes.length - 1, id: answer.id, due: performance.now() + Math.min(30_000, 400 * 2 ** Math.min(n - 1, 6)) })
+      this.again.push({ level: answer.level, sx: answer.sx, sz: answer.sz, y0: answer.y0, y1: answer.y0 + answer.sizes.length - 1, id: answer.id, due: performance.now() + Math.min(30_000, 400 * 2 ** Math.min(n - 1, 6)) })
     } else if (this.tries.size) this.tries.delete(colKey)
     // A sector changed while it was being made is wanted again. Only re-plan when `asks` is empty or a STALE slot exists;
     // scanning for skipped/held-off MISSING slots on every answer otherwise triggers a full 9-level `replan()` every frame (#1654).
@@ -4338,8 +4362,11 @@ export class World {
   flush() { this.flushInternal(true) }
 
   private flushInternal(wakePoolFull: boolean) {
+    const replyStart = this.paged?.hasReactions ? performance.now() : undefined
     if (this.paged) {
-      this.uploadBytes += this.paged.flush(this.uploadRing, this.poolBuffer)
+      const bytes = this.paged.flush(this.uploadRing, this.poolBuffer, Math.floor(this.uploadBudgetBytes / 4), this.pageHooks)
+      this.uploadBytes += bytes
+      this.frameUploadBytes += bytes
       this.pool.used = this.paged.words
     }
     // Submit coalesced staging ring copies into `poolBuffer` BEFORE `topBuffer` publishes new offsets (#1617).
@@ -4392,6 +4419,7 @@ export class World {
     this.stats.flying = flying
     this.stats.poolUsed = this.pool.used
     this.stats.wholeLevels = wholeLevels
+    if (replyStart !== undefined) noteBusy('edit', 'worker reply', replyStart, performance.now())
   }
 
   /** Whether every box is whole but for a layer of sectors at each side: enough to follow the sun's lines through while the edges are still being made. */

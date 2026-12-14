@@ -55,7 +55,7 @@ export interface Seam {
   /** This page's own core: told of every edit it lays. */
   core: { world_kind(x: number, y: number, z: number): number; ground_at(x: number, z: number): number }
   /** Lays an edit as the page lays its own, asking the mover what it left unheld at `release`. False: the page would not take it (finer cells a box of the world will not hold). */
-  lay(edit: Edit, release: V3): boolean
+  lay(edit: Edit, release: V3): boolean | Promise<boolean>
   made: Things
   alive: Living
   /** Where the eye is and looks; and, on foot, where the visitor's own feet are: what they stand on is a place to make on (make/maker.mjs `ground`). */
@@ -225,7 +225,7 @@ export function pageMaker(seam: Seam): PageMaker {
     const e = editOf(rows, undefined, grain)
     made.heard({ by, thing: { ...(thing as { id: string }), by, ...(grain > 1 ? { grain: grain as 4 | 8 } : {}) }, edit: e, box: boxOf(rows, grain) }, true)
   }
-  const takeOut = (id: string) => {
+  const takeOut = async (id: string) => {
     const t = made.all.get(id)
     if (!t) return false
     const body = bodies.get(id)
@@ -233,7 +233,7 @@ export function pageMaker(seam: Seam): PageMaker {
       const g = t.grain ?? 1, rows: Row[] = []
       for (let i = 0; i + 4 < t.cells.length; i += 5) rows.push([t.cells[i], t.cells[i + 1], t.cells[i + 2], t.cells[i + 3], 0])
       const coarse = g === 1 ? rows : rows.map((r) => [Math.floor(r[0] / g), Math.floor((r[1] - 1) / g) + 1, Math.floor(r[2] / g), Math.floor(r[3] / g), 0] as Row)
-      seam.lay({ words: Int32Array.from(editOf(rows, 0, g)), box: boxOf(rows, g) }, beside(coarse))
+      if (!await seam.lay({ words: Int32Array.from(editOf(rows, 0, g)), box: boxOf(rows, g) }, beside(coarse))) return false
     }
     made.heard({ by: '', gone: id }, true)
     return true
@@ -275,10 +275,10 @@ export function pageMaker(seam: Seam): PageMaker {
     async thing(id: string) { const t = made.all.get(id); return t ? { ...t, cells: [...t.cells], ridden: !!bodies.get(id) && alive.riding === bodies.get(id) } : null },
     /** A look is not sent anywhere: it is kept here, under a name of this page's, for the living thing it is on. */
     async keepLook(parts: { size: V3; per: number; low: V3; kinds: Uint16Array }[]) { return parts.map((p) => { const kept = `look-${++looked}`; looks.set(kept, p.kinds); return { size: p.size, per: p.per, low: p.low, kept } }) },
-    async empty(edits: Row[][]) { for (const rows of edits) seam.lay({ words: Int32Array.from(editOf(rows)), box: boxOf(rows, 1) }, beside(rows)) },
+    async empty(edits: Row[][]) { for (const rows of edits) await seam.lay({ words: Int32Array.from(editOf(rows)), box: boxOf(rows, 1) }, beside(rows)) },
     async send(rows: Row[], by: string, { kind: as, thing, gone, replaces, fine, settle = SETTLE }: { kind?: number; thing?: Record<string, unknown> & { id: string; name: string; controls?: Record<string, unknown> }; gone?: string; replaces?: string; fine?: { grain: number; rows: Row[] }; settle?: number } = {}) {
-      if (gone) return takeOut(gone) ? { state: 'there' } : { state: 'not there', why: 'nothing of that id is made here (409)' }
-      if (replaces) takeOut(replaces)
+      if (gone) return await takeOut(gone) ? { state: 'there' } : { state: 'not there', why: 'nothing of that id is made here (409)' }
+      if (replaces) await takeOut(replaces)
       // A living thing: brought to life by this page's own solver, from its body's cells where they would be laid.
       const controls = thing?.controls as { scheme?: string; motor?: unknown; seats?: V3[]; eye?: V3; fine?: { size: V3; per: number; low: V3; kept: string }[] } | undefined
       if (thing && controls?.motor) {
@@ -296,7 +296,7 @@ export function pageMaker(seam: Seam): PageMaker {
       const laid = fine ? fine.rows : rows, grain = fine?.grain ?? 1
       let took = false
       // (A throw part way may have laid some of it: as a world that stopped answering, `unknown`, which undo still takes out.)
-      try { took = seam.lay({ words: Int32Array.from(editOf(laid, as, grain)), box: boxOf(laid, grain) }, beside(rows)) } catch (e) { return { state: 'unknown', why: `this page could not finish laying it (${(e as Error).message})` } }
+      try { took = await seam.lay({ words: Int32Array.from(editOf(laid, as, grain)), box: boxOf(laid, grain) }, beside(rows)) } catch (e) { return { state: 'unknown', why: `this page could not finish laying it (${(e as Error).message})` } }
       if (!took) return { state: 'not there', why: 'this page refused it: a box of the world 6.4 m a side would hold too many finer cells' }
       if (thing) tell(thing, laid, grain, by)
       // As a world's server tells: its cells are there, and still there once whatever was going to come loose has.

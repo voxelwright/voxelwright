@@ -139,6 +139,8 @@ test('SF loads all four kits after the initial client imports', async t => {
     } },
   })
   assert.ok(existsSync(join(out, 'assets', result.landingScript)))
+  const writer = result.entryFiles['paged-worker']
+  assert.ok(writer && existsSync(join(out, 'assets', writer)), 'the paged world worker is an addressable entry')
   const outputs = graph.outputs
   const main = Object.keys(outputs).find(file => outputs[file].entryPoint === '../games/voxels-world/places/sf/client.ts')
   assert.ok(main)
@@ -151,6 +153,9 @@ test('SF loads all four kits after the initial client imports', async t => {
       inputs.add(input)
       assert.ok(!input.startsWith('../kits/'), input)
     }
+  }
+  for (const path of ['page/paged-worker.ts', 'page/paged-runtime.ts', 'page/paged-effects.ts']) {
+    assert.ok(graph.inputs[path] && !inputs.has(path), path + ' stays off the main thread')
   }
   assert.ok(inputs.has('../games/voxels-world/src/runtime.ts'), 'the live entry boots the shared runtime')
   assert.ok(!inputs.has('../games/voxels-world/src/simulation.ts'), 'headless simulation stays out of the client')

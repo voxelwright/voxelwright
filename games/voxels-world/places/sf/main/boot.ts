@@ -24,7 +24,7 @@ import {
   TIER_CODE,
   where,
 } from '../../../../../engine/page/bay.ts'
-import { pagedBudget } from '../../../../../engine/page/paged-bricks.ts'
+import { confirmPatch, pagedBudget } from '../../../../../engine/page/paged-bricks.ts'
 import type { Door } from '../../../../../engine/page/door.ts'
 import type { Edit } from '../../../../../engine/page/edits.ts'
 import { isEnvProbeSize, type EnvProbeSize } from '../../../../../engine/page/env-probe.ts'
@@ -829,6 +829,9 @@ export async function bootWorldAndConfig(deps: BootWorldDeps): Promise<BootWorld
   // main-thread `onmessage` stays allocation/tidy-free while phones get full maker throughput.
   const tidyOnMakers = query.get('tidyhere') !== '1'
   const askNowDefault = query.has('asknow') ? query.get('asknow') === '1' : true
+  // The existing main core answers immediate eye, audio and picking queries.
+  // It consumes only last-value L0 changes. A preview has no page projection.
+  let projection: World | undefined
   const createWorld = (dev: GPUDevice, podiumOverride = podiumActive): World => {
     const devRoom = Math.min(dev.limits.maxStorageBufferBindingSize, dev.limits.maxBufferSize)
     const requested = bounded(query.get('pool'), POOL_MB, 16, 2048, true)
@@ -856,6 +859,13 @@ export async function bootWorldAndConfig(deps: BootWorldDeps): Promise<BootWorld
       workers: bounded(query.get('workers'), WORKERS, 1, 8, true),
       podium: podiumOverride,
     })
+    if (pagedCore) w.onPagePatch = (patch, damage) => {
+      if (!patch && projection !== w) return
+      const inner = getInner()
+      if (patch && projection && projection !== w) confirmPatch(inner, null)
+      if (confirmPatch(inner, patch, damage) !== 1) throw new Error('Invalid confirmed brick patch')
+      projection = patch ? w : undefined
+    }
     w.onFurniture = (tiles) => { for (const { tile, words } of tiles) furniture.hear(tile, words) }
     furniture.onForget = (tile) => w.forgetFurniture(tile)
     if (expectFar) {

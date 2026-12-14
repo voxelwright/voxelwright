@@ -68,9 +68,30 @@ export interface StallCulprit {
   readonly overlapMs: number
 }
 
+// Optional lossless observer for a measured impact sequence. The ordinary
+// recorder deliberately keeps only a short ring and rounds reported spans.
+let editObserver: ((name: string, start: number, end: number) => void) | undefined
+export function observeEdits(fn: typeof editObserver): () => void {
+  editObserver = fn
+  return () => { if (editObserver === fn) editObserver = undefined }
+}
+
+// An impact can start a lazy GPU effect. Its promise may span many frames.
+// Count and time the actual continuation, never the wait between frames.
+let pendingEffects = 0
+export const effectsPending = () => pendingEffects
+export function afterEffect(name: string, ready: Promise<void>, run: () => void): void {
+  pendingEffects++
+  void ready.then(() => {
+    const start = performance.now()
+    try { run() } finally { noteBusy('edit', name, start, performance.now()) }
+  }).finally(() => { pendingEffects-- })
+}
+
 /** Notes that `name` of `kind` was busy from `startMs` to `endMs` (`performance.now()` times). */
 export function noteBusy(kind: BusyKind, name: string, startMs: number, endMs: number): void {
   if (!(endMs >= startMs) || !Number.isFinite(startMs)) return
+  if (kind === 'edit') editObserver?.(name, startMs, endMs)
   kinds[head] = KINDS.indexOf(kind)
   starts[head] = startMs
   ends[head] = endMs

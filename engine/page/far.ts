@@ -48,6 +48,7 @@ import { farFetcher } from './far-fetch.ts'
 import { fetchStored } from './stored.ts'
 import { releaseBuffer } from './wasm.ts'
 import { STYLE_C } from './style.ts'
+import { excludeFar, type FarEdit } from './edit-reactions.ts'
 import { palette } from './palette.ts'
 import { createRenderPipeline, createRenderPipelineAsync } from './pipeline-registry.ts'
 
@@ -1551,6 +1552,7 @@ export interface Far {
    * (a cell broken on the EXPLORE roof had taken the tower beside it out of the first view). `forget` (a reset) takes them back.
    */
   edited(box: readonly [number, number, number, number, number, number]): void
+  applyEdit?(change: FarEdit): void
   forget(): void
   /** Snapshots active far-mesh exclusions (merged edit boxes + overflow fallback tiles) across `device.lost` recovery (#1495). */
   snapshotExclusions?(): { readonly edits: readonly (readonly number[])[]; readonly changed: readonly string[] }
@@ -2013,8 +2015,6 @@ export async function far(
   const edits: number[][] = []
   /** Tiles the world was changed in past EDITS boxes: the cells' whole (edited). */
   const changed = new Set<string>()
-  /** How much wider than what changed a box is left to the cells, and how near two boxes are to be one, finest cells. */
-  const PAD = 10, JOIN = 200
   let kept: readonly number[] | null = null
 
   const self: Far = {
@@ -2025,13 +2025,10 @@ export async function far(
     left() { first = false; landed = false },
     setStreamHint(next) { hint = next },
     setTurnBurst(active: boolean) { turnBurstPaused = active },
-    edited(box) {
-      const b = [box[0] - PAD, box[1] - PAD, box[2] - PAD, box[3] + PAD, box[4] + PAD, box[5] + PAD]
-      const gap = (e: readonly number[]) => Math.max(0, ...[0, 1, 2].map((a) => Math.max(e[a] - b[a + 3], b[a] - e[a + 3])))
-      const near = edits.find((e) => gap(e) <= JOIN)
-      if (near) { for (let a = 0; a < 3; a++) { near[a] = Math.min(near[a], b[a]); near[a + 3] = Math.max(near[a + 3], b[a + 3]) } return }
-      if (edits.length < EDITS) { edits.push(b); return }
-      for (let x = Math.floor(box[0] / size); x <= Math.floor((box[3] - 1) / size); x++) for (let z = Math.floor(box[2] / size); z <= Math.floor((box[5] - 1) / size); z++) {
+    edited(box) { self.applyEdit!(excludeFar(edits, EDITS, size, box)) },
+    applyEdit({ index, box, tiles }) {
+      if (box) edits[index] = box
+      if (tiles) for (const [x, z] of tiles) {
         const k = `${x}_${z}`, fresh = !changed.has(k)
         changed.add(k)
         if (fresh && owned.has(k)) self.onFallback?.(x * size, z * size, (x + 1) * size, (z + 1) * size)

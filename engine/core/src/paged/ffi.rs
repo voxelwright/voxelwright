@@ -16,6 +16,12 @@ pub extern "C" fn paged_open(words: usize) -> u32 {
     1
 }
 
+/// Avoid deriving levels the renderer does not draw on this device.
+#[unsafe(no_mangle)]
+pub extern "C" fn paged_levels(count: u32) {
+    access((), |s| s.filter_to = count.saturating_sub(1).min(5));
+}
+
 /// Encode the worker's last tree without passing its cells through JS. `hi`
 /// is exclusive. All-zero bounds mean an unedited snapshot.
 #[unsafe(no_mangle)]
@@ -99,13 +105,11 @@ fn access<T>(fallback: T, f: impl FnOnce(&mut Store) -> T) -> T {
 /// seal a single, still-awaited answer that has no revision yet.
 #[unsafe(no_mangle)]
 pub extern "C" fn paged_apply_bmd2() -> i32 {
-    access(Error::Invalid as i32, |s| {
-        PACKET.with_borrow(|p| s.apply(p).map_or_else(|e| e as i32, |_| s.publications.len() as i32))
-    })
+    access(Error::Invalid as i32, |s| PACKET.with_borrow(|p| s.apply(p).map_or_else(|e| e as i32, |_| s.publications.len() as i32)))
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn paged_install(x: i32, y: i32, z: i32, level: u32, limit_words: usize) -> i32 {
+pub extern "C" fn paged_install(x: i32, y: i32, z: i32, level: u32, limit_words: usize, provisional: u32) -> i32 {
     access(Error::Invalid as i32, |s| {
         PACKET.with_borrow_mut(|p| {
             if p.len() <= 1 {
@@ -121,7 +125,60 @@ pub extern "C" fn paged_install(x: i32, y: i32, z: i32, level: u32, limit_words:
             s.arena.staging_limit = limit_words;
             let result = s.apply(p);
             s.arena.staging_limit = 0;
+            if result.is_ok() && level == 0 && provisional != 0 {
+                if let Some(r) = s.active.get_mut(&Key { x, y, z, level }) {
+                    r.provisional = true;
+                }
+            }
             result.map_or_else(|e| e as i32, |_| s.publications.len() as i32)
+        })
+    })
+}
+
+/// Consume exactly one ordered intent from edits_room. The worker sends
+/// only dirty ranges and publications to the page, never this arena.
+#[unsafe(no_mangle)]
+pub extern "C" fn paged_edit(intent: u32, group: u32) -> i32 {
+    access(Error::Invalid as i32, |s| {
+        crate::ffi::INSTANCE.with_borrow_mut(|i| {
+            PACKET.with_borrow_mut(|packet| {
+                s.mutate(intent, group, &mut i.scratch, &i.edits, packet).map_or_else(|e| e as i32, |_| s.publications.len() as i32)
+            })
+        })
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn paged_retire(intent: u32, group: u32) -> i32 {
+    access(Error::Invalid as i32, |s| {
+        PACKET.with_borrow_mut(|packet| s.retire(intent, group, packet).map_or_else(|e| e as i32, |_| s.publications.len() as i32))
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn paged_kind(x: i32, y: i32, z: i32) -> u32 {
+    access(0, |s| s.kind(x, y, z) as u32)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn paged_solid_box(ox: i32, oy: i32, oz: i32, step: i32, side: u32) -> *const u8 {
+    if step <= 0 || !(1..=64).contains(&side) {
+        return std::ptr::null();
+    }
+    access(std::ptr::null(), |s| {
+        crate::ffi::INSTANCE.with_borrow_mut(|i| {
+            let n = side as usize;
+            i.solid_box.resize(n * n * n, 0);
+            let at = |o: i32, t: usize| o.wrapping_add(step.wrapping_mul(t as i32));
+            for z in 0..n {
+                for x in 0..n {
+                    for y in 0..n {
+                        let k = s.kind(at(ox, x), at(oy, y), at(oz, z));
+                        i.solid_box[x + n * (z + n * y)] = u8::from(k != 0);
+                    }
+                }
+            }
+            i.solid_box.as_ptr()
         })
     })
 }
@@ -179,6 +236,44 @@ pub extern "C" fn paged_stat(i: u32) -> usize {
         7..=11 => s.derived[(i - 6) as usize],
         12..=17 => s.arena.by_role[(i - 12) as usize],
         18 => s.arena.staged_words,
+        19 => s.overlay.bricks,
+        20 => s.overlay.delta_words,
+        21 => s.overlay.writes,
+        22 => s.damage.len(),
         _ => 0,
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn paged_rubble_tile(x: i32, z: i32, from: i32) -> *const f32 {
+    if [x, z, from].iter().any(|v| v.unsigned_abs() > i32::MAX as u32 - 1024) {
+        return std::ptr::null();
+    }
+    let ptr = crate::rubble_tile(x, z, 4, 64, from, 96, 64);
+    access(std::ptr::null(), |s| {
+        crate::ffi::INSTANCE.with_borrow_mut(|i| {
+            s.patch_floor(x, z, from, &mut i.rubble_heights);
+            ptr
+        })
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn paged_damage() -> *const u32 {
+    access(std::ptr::null(), |s| s.damage.as_ptr())
+}
+
+/// Apply a confirmed delta to synchronous page queries. No paged_open or
+/// second arena is required. An empty packet ends this read epoch.
+#[unsafe(no_mangle)]
+pub extern "C" fn paged_confirm(damage_words: usize) -> i32 {
+    PACKET.with_borrow(|data| {
+        crate::ffi::INSTANCE.with_borrow_mut(|i| {
+            if damage_words > 0 && damage_words >= data.len() {
+                return Error::Invalid as i32;
+            }
+            let (packet, damage) = data.split_at(data.len() - damage_words);
+            crate::ffi::moving(i).ground.confirm(packet, damage).map_or_else(|e| e as i32, |_| 1)
+        })
     })
 }

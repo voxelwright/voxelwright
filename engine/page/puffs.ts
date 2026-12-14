@@ -1,3 +1,4 @@
+import type { PreparedSmoke, SmokeRegion } from './paged-effects.ts'
 // Fire, smoke and dust (#151, #166, #165): soft volumetric billows that face the eye, depth-faded
 // smoothly against scene geometry (no hard billboard intersection lines), lit by directional world
 // shadows (sunMap) and dynamic local lights (fires, explosions, street lamps, car headlights).
@@ -448,7 +449,8 @@ struct PuffReactOut {
 
 export interface Puffs {
   /** A blast `radius` cells across at `at` (the world's finest cells): a flash, a ball of fire, the smoke it leaves. */
-  blast(at: readonly [number, number, number], radius: number): void
+  blast(at: readonly [number, number, number], radius: number, prepared?: PreparedSmoke): void
+  blastRegion(at: readonly [number, number, number]): SmokeRegion | undefined
   /** Dust thrown up where something came down: `count` puffs of a colour (as the screen shows it) round `at`, spreading `radius` cells. */
   dust(at: readonly [number, number, number], radius: number, count: number, colour: readonly [number, number, number]): void
   /** Soft depth-faded forward-scattering combat dust/smoke puff kicked up by a bullet impact (#1566). */
@@ -674,7 +676,11 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
     return (h >>> 0) & 65535
   }
   let gridSolidsStale = false
-  const feedGrid = (at: readonly [number, number, number], density: number, temp: number, vy = 0, forceClaim = false) => {
+  const gridContains = (at: readonly number[]) => grid?.isInitialized &&
+    at[0] >= grid.originX + GRID_MARGIN && at[0] < grid.originX + GRID_SPAN - GRID_MARGIN &&
+    at[1] >= grid.originY + GRID_MARGIN && at[1] < grid.originY + GRID_SPAN - GRID_MARGIN &&
+    at[2] >= grid.originZ + GRID_MARGIN && at[2] < grid.originZ + GRID_SPAN - GRID_MARGIN
+  const feedGrid = (at: readonly [number, number, number], density: number, temp: number, vy = 0, forceClaim = false, prepared?: PreparedSmoke) => {
     if (!grid || !solidSampler) return
     if (
       hasEye &&
@@ -684,14 +690,27 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
     ) {
       return
     }
-    const inside =
-      grid.isInitialized &&
-      at[0] >= grid.originX + GRID_MARGIN &&
-      at[0] < grid.originX + GRID_SPAN - GRID_MARGIN &&
-      at[1] >= grid.originY + GRID_MARGIN &&
-      at[1] < grid.originY + GRID_SPAN - GRID_MARGIN &&
-      at[2] >= grid.originZ + GRID_MARGIN &&
-      at[2] < grid.originZ + GRID_SPAN - GRID_MARGIN
+    if (prepared?.smoke && prepared.region) {
+      const { origin: [ox, oy, oz], side, step } = prepared.region, mask = prepared.smoke
+      // The worker sampled cell centres in x + N * (z + N * y) order.
+      // A shifted volume must keep its existing velocities and density.
+      const sample: SolidBoxSampler = (x, y, z, _, nx, ny, nz, dst) => {
+        const base = ((x - ox) / step | 0) + side * (((z - oz) / step | 0) + side * ((y - oy) / step | 0))
+        for (let iy = 0, to = 0; iy < ny; iy++) for (let iz = 0; iz < nz; iz++) {
+          const src = base + side * (iz + side * iy)
+          dst.set(mask.subarray(src, src + nx), to)
+          to += nx
+        }
+      }
+      const initialized = grid.isInitialized
+      grid.recenter(ox + GRID_HALF, oy + GRID_HALF, oz + GRID_HALF, solidSampler, sample)
+      if (initialized) grid.refreshSolids(solidSampler, undefined, sample)
+      gridSolidsStale = false
+      lastRecenterEpoch = recenterEpoch
+      grid.inject(at[0], at[1], at[2], density, temp, 0, vy, 0)
+      return
+    }
+    const inside = gridContains(at)
     const box = solidBoxSampler ?? undefined
     if (!grid.isInitialized || (!inside && (grid.activeCount === 0 || forceClaim))) {
       if (!grid.isInitialized || lastRecenterEpoch !== recenterEpoch) {
@@ -941,7 +960,14 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
         )
       }
     },
-    blast(at, r) {
+    blastRegion(at) {
+      if (!grid || !solidSampler) return
+      const snap = (v: number) => Math.floor((v - GRID_HALF) / SMOKE_CELL_SIZE) * SMOKE_CELL_SIZE
+      const origin: [number, number, number] = gridContains(at)
+        ? [grid.originX, grid.originY, grid.originZ] : [snap(at[0]), snap(at[1]), snap(at[2])]
+      return { origin, side: SMOKE_GRID_SIZE, step: SMOKE_CELL_SIZE }
+    },
+    blast(at, r, prepared) {
       // The flash: one puff of light, gone in a tenth of a second (primary flash peaks early, visual-effects Rule 10).
       puff(at, 0, 0, 0, { size: r * 2.2, grow: r * 4.5, life: 0.12, heat: 1, cool: 0, rise: 0, drag: 0, colour: [0, 0, 0], cover: 0 })
       if (billowsEnabled) {
@@ -976,7 +1002,7 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
         const pale = rnd(0.36, 0.48)
         puff(at, r * 1.2, rnd(4, 14), rnd(4, 10), { size: r * rnd(2.2, 3.0), grow: r * 0.12, life: rnd(70, 110), heat: 0, cool: 0, rise: 4, drag: 6, colour: [pale * 0.96, pale * 0.97, pale], cover: 0.16 })
       }
-      feedGrid(at, Math.min(2.4, 0.75 + r * 0.08), 2.2, 18, true)
+      feedGrid(at, Math.min(2.4, 0.75 + r * 0.08), 2.2, 18, true, prepared)
       billowsInst.spawnBlast(at, r)
     },
     dust(at, radius, count, colour) {

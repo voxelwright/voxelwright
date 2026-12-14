@@ -1,6 +1,6 @@
 // A maker of sectors (#140): one instance of the core in a worker. It is asked for a column
 // of sectors at one coarseness and answers with each sector's tree. It keeps nothing between
-// asks: the edits that reach the column come with the ask.
+// asks. Paged makers receive no history. Other renderers send the edits for this column.
 
 import * as bayMod from './bay.ts'
 import { dropped, levels, need, open } from './bay.ts'
@@ -37,7 +37,6 @@ export interface Ask {
   bricks?: boolean
   brickmap?: boolean
   paged?: boolean
-  brickEdits?: readonly (BrickAsk | null)[]
   /** Optional Wave 2C-1 systemic physics / contraption / AI commands executed on this worker's core (#601). */
   pillars?: readonly PillarCommand[]
   /** When true, drains queued physics/chemistry events into `Answer.pillarEvents` (#601). */
@@ -128,7 +127,6 @@ export interface TidyAnswer {
 export type WorkerAsk = Ask | PillarAsk | TidyAsk
 export type WorkerAnswer = Answer | PillarAnswer | TidyAnswer
 
-import type { BrickAsk } from './paged-bricks.ts'
 import type { CoreSubset } from './core-abi.d.ts'
 
 type Core = PillarWasmCore & MergeCore & CoreSubset<
@@ -408,17 +406,14 @@ async function handle(data: WorkerAsk): Promise<void> {
     try {
       for (let i = 0; i < count; i++) {
         const sy = ask.y0 + i
-        const brick = ask.brickEdits?.[i]
-        if (!brick && !touched[i] && sy > hi) continue
-        if (!brick && !touched[i] && sy < lo) { sizes[i] = 1; ensureScratch(total + 1, total)[total++] = EARTH; continue }
+        if (!touched[i] && sy > hi) continue
+        if (!touched[i] && sy < lo) { sizes[i] = 1; ensureScratch(total + 1, total)[total++] = EARTH; continue }
         let n = finer ? core.make_finer(ask.sx, sy, ask.sz, finer)
           : ask.brickmap && lod === 0 && !podiumOn ? core.make_brickmap_sector(ask.sx, sy, ask.sz)
           : core.make_sector(ask.sx, sy, ask.sz, lod)
-        const packet = ask.paged && (n > 1 || brick)
+        const packet = ask.paged && n > 1
         if (packet) {
-          const b = brick?.box
-          n = core.paged_encode(ask.sx, sy, ask.sz, ask.level, n, brick?.snapshot === false ? 0 : 1,
-            b?.[0] ?? 0, b?.[1] ?? 0, b?.[2] ?? 0, b?.[3] ?? 0, b?.[4] ?? 0, b?.[5] ?? 0)
+          n = core.paged_encode(ask.sx, sy, ask.sz, ask.level, n, 1, 0, 0, 0, 0, 0, 0)
           if (!n) throw new Error('Could not encode paged sector')
         }
         sizes[i] = n

@@ -3,7 +3,7 @@
 // and `frame_stall` favors the specific operation when it accounts for most of a broader lap.
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { FrameTimeline, blameWindow, clearBusy, longTaskObserverState, noteBusy, noteWasmGrowth, observeLongTasks } from '../page/stall-blame.ts'
+import { FrameTimeline, afterEffect, effectsPending, observeEdits, blameWindow, clearBusy, longTaskObserverState, noteBusy, noteWasmGrowth, observeLongTasks } from '../page/stall-blame.ts'
 import { createRenderPipeline, createRenderPipelineAsync, getPipelineRegistrySnapshot, markLoaderDismissed } from '../page/pipeline-registry.ts'
 import { createTimingProbe } from '../page/recorder/timing-probe.ts'
 
@@ -198,4 +198,27 @@ test('a specific operation covering most of a lap outranks the lap and browser w
   assert.equal(anomalies[1].detail.longestLap, 'update')
   assert.equal(anomalies[1].detail.culprit, 'edit effects')
   assert.match(anomalies[1].message, /edit effects 220 ms/)
+})
+
+test('impact timing covers deferred work, keeping the full duration even after the recorder ring wraps', async () => {
+  const spans = []
+  let ready
+  const wake = new Promise(resolve => { ready = resolve })
+  const stop = observeEdits((name, from, to) => spans.push({ name, ms: to - from }))
+  try {
+    afterEffect('delayed', wake, () => {
+      const until = performance.now() + 51
+      while (performance.now() < until) { /* deliberate over-budget continuation */ }
+    })
+    assert.equal(effectsPending(), 1)
+    await sleep(1)
+    assert.equal(spans.length, 0)
+    ready()
+    await sleep(1)
+    for (let i = 0; i < 200; i++) noteBusy('edit', 'later', i, i + 1)
+    assert.equal(effectsPending(), 0)
+    assert.equal(spans.length, 201)
+    assert.equal(spans[0].name, 'delayed')
+    assert.ok(Math.max(...spans.map(s => s.ms)) > 50)
+  } finally { stop(); clearBusy() }
 })

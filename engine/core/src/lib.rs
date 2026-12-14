@@ -209,6 +209,19 @@ impl GradeReplay {
     }
 }
 
+/// Apply one edit to the cells already in scratch. The paged authority
+/// gives this only the new intent, over the affected live bricks.
+fn apply_l0(s: &mut Scratch, e: &Edit) {
+    match e {
+        Edit::Ball { centre, radius, kind: 0 } => s.blast(*centre, *radius, scratch::lumps(centre)),
+        Edit::Ball { centre, radius, kind } => s.ball(*centre, *radius, scratch::plain(*kind), 0, 0, None),
+        Edit::Runs(runs) | Edit::Rows(runs) => s.runs(runs),
+        Edit::Boxes(boxes) => s.boxes(boxes),
+        // A sector that does not take them says so itself (`Scratch::refused`).
+        Edit::Fine(runs, shift) => drop(s.fine_runs(runs, *shift)),
+    }
+}
+
 /// One sector's cells as the world stands: the city's rules, then the edits, in order.
 pub fn fill(s: &mut Scratch, sx: i32, sy: i32, sz: i32, lod: u32, edits: &[Edit]) {
     fill_of(s, sx, sy, sz, lod, edits.iter());
@@ -247,14 +260,7 @@ pub fn fill_of<'a>(s: &mut Scratch, sx: i32, sy: i32, sz: i32, lod: u32, edits: 
         } else {
             city::make(s);
             for e in edits {
-                match e {
-                    Edit::Ball { centre, radius, kind: 0 } => s.blast(*centre, *radius, lumps(centre)),
-                    Edit::Ball { centre, radius, kind } => s.ball(*centre, *radius, scratch::plain(*kind), 0, 0, None),
-                    Edit::Runs(runs) | Edit::Rows(runs) => s.runs(runs),
-                    Edit::Boxes(boxes) => s.boxes(boxes),
-                    // A sector that does not take them says so itself (`Scratch::refused`).
-                    Edit::Fine(runs, shift) => drop(s.fine_runs(runs, *shift)),
-                }
+                apply_l0(s, e);
             }
             s.prune_stale_fine();
         }

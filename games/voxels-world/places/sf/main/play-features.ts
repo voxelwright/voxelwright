@@ -84,7 +84,7 @@ export interface PlayFeaturesDeps {
   readonly core: Pick<Core, 'memory' | 'town_shop_front' | 'ground_at' | 'top_at' | 'world_kind' | 'feet_at' | 'bay_bridge_y' | 'bay_street_faces_local' | 'bay_street_face_count'>
   readonly getInner: () => object
   readonly getMoverWorker: () => Worker | null
-  readonly world: Pick<World, 'done' | 'editCount' | 'editsSince' | 'walkInCutSurvives' | 'retireWalkIns' | 'hasLiveEdit' | 'recoverWalkIn'>
+  readonly world: Pick<World, 'done' | 'editCount' | 'submittedEditCount' | 'editsSince' | 'walkInCutSurvives' | 'retireWalkIns' | 'hasLiveEdit' | 'recoverWalkIn'>
   readonly mover: { readonly shopWindows: boolean; postMessage(ask: Ask): void }
   readonly getShadow: () => { postMessage(ask: unknown): void } | null
   readonly prepareLanding: (x: number, z: number, radius: number) => Promise<(() => void) | null>
@@ -305,7 +305,7 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
     change(edit, false)
     mover.postMessage(moverEdit(edit, deps.getHeard()) satisfies Ask)
     deps.setGrassNeedsRefresh(true)
-    return activeWorld().editCount
+    return activeWorld().submittedEditCount
   }
   const layCells = (edit: Edit) => {
     put()

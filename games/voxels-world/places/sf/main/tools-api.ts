@@ -266,7 +266,7 @@ export interface ToolsApiDeps {
   readonly strike: (at: readonly [number, number, number], radius?: number, spark?: boolean) => void
   readonly make: (edit: Edit, at: [number, number, number]) => void
   readonly put: () => void
-  readonly change: (edit: Edit, farToo?: boolean) => void
+  readonly change: (edit: Edit, farToo?: boolean) => void | Promise<boolean>
   readonly burst: (n?: number) => Promise<{ frames: number; ms: number; cpuMs: number; lost: string | null }>
   readonly shoot: () => void
   readonly cut: (at?: readonly number[], radius?: number) => Promise<unknown>
@@ -307,7 +307,7 @@ export interface ToolsApiController {
   readonly playHooks: PlayHooks
   recore(url: string): Promise<number>
   setEnvProbeSize(size: number): Promise<EnvProbeSize | null>
-  taken(edit: Edit): boolean
+  taken(edit: Edit): boolean | Promise<boolean>
   /** Rebinds wand actions (`powers`/`oncast`) and GPU pass refs onto the replacement device after `device.lost` recovery (#1495). */
   rebindGpu(next: {
     readonly gpu: Gpu
@@ -374,6 +374,7 @@ export function createRecore(deps: Pick<ToolsApiDeps,
     // A matching join notification confirms boot without remaking the world.
     // Manual reloads and recovery from a failed worker still replace the core.
     if (realm && url === installed && !startWorld.coreReverted && !deps.getShadowCoreReverted()) return 0
+    if (startWorld.options.pagedCore) throw new Error('Reload the page to replace the paged world core')
     const mod = await untilCancelled(compileCore(url), signal)
     checkCurrent()
     const next = await open<Core>(url, { module: mod, signal })
@@ -406,13 +407,6 @@ export function createRecore(deps: Pick<ToolsApiDeps,
             // The previous core fielded any movement while these tiles loaded.
             const [x, z] = target()
             if (x !== bx || z !== bz) continue
-            // Don't hold a second receiver through a tile outage. Check
-            // ownership and the current eye again after the copy yields.
-            if (startWorld.paged && !startWorld.paged.readyFor(mod)) {
-              await startWorld.paged.prepareReload(mod, startWorld.options.poolWords, signal)
-              checkCurrent()
-              continue
-            }
             break
           }
           if (!onRetry) throw new Error('Core reload could not load nearby tiles')
@@ -430,17 +424,12 @@ export function createRecore(deps: Pick<ToolsApiDeps,
           checkCurrent()
           delay = Math.min(15_000, delay * 2)
         }
-      } else if (startWorld.paged) {
-        await startWorld.paged.prepareReload(mod, startWorld.options.poolWords, signal)
       }
       // The live core kept receiving edits while this one was loading.
       checkCurrent()
       if (getPodiumActive()) next.world_podium?.(1)
       if (startWorld.options.bricks) next.fine_cells(1)
       for (const edit of startWorld.done()) writeWorldEdit(next, edit)
-      // Paged storage prepares the receiver here. If transfer fails, no
-      // page or worker has switched and the candidate can still be dropped.
-      if (startWorld.options.pagedCore) startWorld.recore(url, mod)
     } catch (err) {
       dropped(next)
       throw err
@@ -452,7 +441,7 @@ export function createRecore(deps: Pick<ToolsApiDeps,
     dropped(prev)
     useFineCore(next)
     setRecoreState(url, mod)
-    if (!startWorld.options.pagedCore) startWorld.recore(url, mod)
+    startWorld.recore(url, mod)
     const shadow = getShadow()
     if (shadow) {
       const moveCodes = [
@@ -1194,6 +1183,9 @@ export async function createToolsAndApi(deps: ToolsApiDeps): Promise<ToolsApiCon
   // sector would hold more blocks or words than it may: the core's scratch.rs `FINE_BLOCKS`, `TREE_WORDS`) it is not
   // made part of the world, and the caller is told. A sector that has refused an edit from elsewhere refuses these too.
   const taken = (edit: Edit) => {
+    // The paged writer checks the actual resident FINE blocks as part
+    // of its atomic commit, including blocks outside the stroke.
+    if (world.paged) return change(edit) ?? true
     core.fine_cells(world.options.bricks ? 1 : 0)
     const lo = [0, 1, 2].map((a) => Math.floor(edit.box[a] / 64)), hi = [3, 4, 5].map((a) => Math.floor((edit.box[a] - 1) / 64))
     for (let sz = lo[2]; sz <= hi[2]; sz++) for (let sx = lo[0]; sx <= hi[0]; sx++) {
@@ -1207,14 +1199,14 @@ export async function createToolsAndApi(deps: ToolsApiDeps): Promise<ToolsApiCon
     change(edit)
     return true
   }
-  const fineRest = (grain = 4) => {
+  const fineRest = async (grain = 4) => {
     let rows = 0, cells = 0, refused = 0
     for (const [piece, t] of beside) {
       const p = piece as { born: { com: [number, number, number] }; pos: [number, number, number]; rot: [number, number, number, number]; destroy(): void }
       const r = restedRows(t.kinds, t.size, p.born.com, p.pos, p.rot, t.per, grain)
       put()
       // One the world refuses stays as it was, beside the world.
-      if (!taken(fineRows(r.runs, r.box, grain))) { refused++; continue }
+      if (!await taken(fineRows(r.runs, r.box, grain))) { refused++; continue }
       p.destroy()
       beside.delete(piece)
       rows += r.runs.length / 5; cells += r.cells
@@ -1227,7 +1219,9 @@ export async function createToolsAndApi(deps: ToolsApiDeps): Promise<ToolsApiCon
   const fineEdit = (cells: string, size: [number, number, number], at: [number, number, number], quarters = 0, grain = 4) => {
     const { runs, box } = rowsOf(new Uint16Array(Uint8Array.from(atob(cells), (c) => c.charCodeAt(0)).buffer), size, at, quarters, grain)
     put()
-    return taken(fineRows(runs, box, grain)) ? runs.length / 5 : 0
+    const accepted = taken(fineRows(runs, box, grain))
+    const count = (ok: boolean) => ok ? runs.length / 5 : 0
+    return typeof accepted === 'boolean' ? count(accepted) : accepted.then(count)
   }
   /**
    * The far model (#450) as measured: each pixel's building over the whole picture at `size`, four bytes a pixel, rows

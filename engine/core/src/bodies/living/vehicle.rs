@@ -1199,6 +1199,8 @@ pub(super) fn step_vehicle(
         let Some((far, hit_cell)) = hit else {
             foot.pressed += (0.0 - foot.pressed) * (h * 30.0).min(1.0);
             foot.road = f32::NAN;
+            foot.rise = 0.0;
+            foot.relief = 0.0;
             foot.surf = 1.0;
             // Airborne wheel spins down under bearing drag (or free-spins softly under throttle, rev-limited).
             if foot.drives && !stalled && go.abs() > 0.05 && !aloft {
@@ -1235,7 +1237,15 @@ pub(super) fn step_vehicle(
         let mut relief_speed = 0.0;
         let met = start[1] + down[1] * far;
         let guess = foot.road + foot.rise * h;
-        if surface.is_some() && (guess - met).abs() < 1.5 {
+        // The live ray already rejected the spline on a cut. Don't carry
+        // its height or climb rate across the lip via the small-step filter.
+        let [x, y, z] = hit_cell;
+        let crater = refine && surface.is_none() && ground.edit_gen != 0
+            && crate::bay::road::original(x, z).is_some_and(|top|
+                y < top && ground.edited_box([x, top, z], [x, top, z]) && !ground.solid_no_alloc(x, top, z));
+        if crater {
+            (foot.road, foot.rise) = (met, 0.0);
+        } else if surface.is_some() && (guess - met).abs() < 1.5 {
             let rate = ((met - foot.road) / h).clamp(-0.5 * rolls.abs() - 5.0, 0.5 * rolls.abs() + 5.0);
             foot.rise += (rate - foot.rise) * (h * 45.0).min(1.0);
             foot.road = met;

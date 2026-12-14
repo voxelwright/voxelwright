@@ -223,6 +223,25 @@ try {
     wasmBayMat.reset()
     const bayAfterResetOk = firstBaySample ? wasmBayMat.onBreachAt(firstBaySample.x, firstBaySample.y, firstBaySample.z, 2) !== null : false
 
+    // Exercise the same worker runtime on the tower's real survey and
+    // compare its pre-blast room words with the stock materializer.
+    let pagedRoomOk = false
+    if (firstBaySample && hitBlastRoom) {
+      const { PagedRuntime } = await import('/page/paged-runtime.ts')
+      const { ball } = await import('/page/edits.ts')
+      const writer = new PagedRuntime(wasmCore, { words: 1 << 20, levels: 3, furniture: true, fine: true }, async () => true)
+      const { x, y, z, kind } = firstBaySample
+      const blast = intent => writer.run({ budget: 0, commands: [{ type: 'edit', group: 0, intent,
+        edit: ball(x, y, z, 3, 0), request: { upper: true, impact: { at: [x, y, z], radius: 3, rubble: false } } }] })
+      const first = (await blast(1)).reactions[0]
+      const next = (await blast(2)).reactions[0]
+      const room = first.rooms.find(r => r.key === hitKey)
+      pagedRoomOk = !!room && first.impact.kind === kind && first.patch[3] === 1
+        && room.edit.words.length === hitBlastRoom.edit.words.length
+        && room.edit.words.every((v, i) => v === hitBlastRoom.edit.words[i])
+        && wasmCore.paged_kind(x, y, z) === 0 && !next.rooms.length
+    }
+
     const gpu = await openGpu()
     const { device } = gpu
 
@@ -1072,7 +1091,7 @@ try {
       wasmGpuChecked,
       wasmGpuSeedMismatches,
       nonBuildingGlassRejected,
-      blastRoomConvertedOnly,
+      blastRoomConvertedOnly, pagedRoomOk,
       bayAfterResetOk,
       captures,
     }
@@ -1084,6 +1103,7 @@ try {
   check(result.wasmGpuChecked >= 4 && result.wasmGpuSeedMismatches === 0, `real Wasm bay_wall_field <-> GPU upperWindowPlane <-> bay_upper_window_at seed parity (checked=${result.wasmGpuChecked}, mismatches=${result.wasmGpuSeedMismatches})`)
   check(result.nonBuildingGlassRejected, `#1443 Bay world refuses to fall back to world-grid carve on non-building ci=245 glass`)
   check(result.blastRoomConvertedOnly, `onBeforeBlast materializes room with breachRadius=0 (pane->ci=248) so blast crater cuts identically on page & mover`)
+  check(result.pagedRoomOk, 'paged writer materializes the same surveyed room before the crater and never repeats it')
   check(result.bayAfterResetOk, `reset() (Time Rewind) clears dedup so rewound sealed Bay window can be breached again`)
   check(result.forbiddenLeaks === 0, `#1443 exclusion: 0 forbidden glass kinds pass isSealedUpperWindowKind (found ${result.forbiddenLeaks})`)
   check(result.allowedMisses === 0, `all 6 sealed upper-story glass kinds (242..247) pass isSealedUpperWindowKind (missed ${result.allowedMisses})`)

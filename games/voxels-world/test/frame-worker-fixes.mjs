@@ -278,6 +278,74 @@ await check('#1762: only a player cut probes for rooms, even without phone edit 
   assert.deepEqual(result, { applied: 3, solverQueries: 0, playerQueries: 8 })
 })
 
+await check('#1764: pending room work leaves drive, tick and drawAhead live and survives mover replacement', () => {
+  const result = runFreshWorkerProbe(`
+    globalThis.location = new URL('http://localhost/')
+    const messages = [], shown = [], requests = []
+    globalThis.Worker = class { postMessage(m) { messages.push(m) } terminate() {} }
+    globalThis.engine = {}
+    const { createMoverBridge } = await import('../games/voxels-world/places/sf/main/physics-bridge.ts')
+    const { createToldScratch, readInto, extrapolatePose } = await import('./page/told.ts')
+    const { rows } = await import('./page/edits.ts')
+    const noop = () => {}, car = { id: 7 }, piece = { pos: [10, 0, 0], rot: [0, 0, 0, 1] }
+    const world = { stats: {}, paged: {}, edit(edit, hooks) { requests.push(hooks) } }
+    let ticking = false, sent = 0
+    const bridge = await createMoverBridge({
+      query: location.searchParams, stageWorkbench: false, world, off: new Set(), moverBudget: { tier: 0 },
+      getPodiumActive: noop, getResetInProgress: noop, getAlive: () => ({ riding: car, things: [car], heard: noop }),
+      getMe: () => ({ heard: noop, edit: w => shown.push(w[2]) }),
+      shots: () => ({ heard: noop }), getBodies: () => 1, setBodies: noop, onRoadContact: noop,
+      getTicking: () => ticking, setTicking: t => { ticking = t },
+      getTickSentAt: () => sent, setTickSentAt: t => { sent = t },
+      getWorldPace: () => 1, march: { rain: 0 }, getRewind: noop, getShadow: noop, getEars: noop,
+      getCleave: noop, getPillars: noop, getRubble: noop, getStreetLife: noop, getFlames: () => [], folkSeen: new Map(),
+      staff: { changed: noop }, farModel: {}, markGiEditPending: noop, spoiled: [],
+      createToldScratch, readInto, extrapolatePose, spent: { heard: 0 }, report: { notes: [] },
+    })
+    const cut = x => rows([x, x + 1, 800, 4, 0], [x, 800, 4, x + 1, 801, 5])
+    const place = x => {
+      const e = cut(x)
+      bridge.waiting++
+      const done = bridge.change(e)
+      bridge.mover.postMessage({ edit: e.words, after: 1, release: [x, 800, 4] })
+      return done
+    }
+    const done = place(2)
+    bridge.moving.set(car.id, piece)
+    bridge.mover.postMessage({ drive: { id: car.id } })
+    for (const i of [0, 1]) {
+      bridge.drawAhead(100 + i * 50)
+      bridge.fallOn(0.05)
+      const words = Uint32Array.of(5, 8, car.id, 0, 0, 0, 0, 0, 0, 0)
+      const f = new Float32Array(words.buffer)
+      f[3] = 10 + i; f[9] = 1
+      bridge.mover.onmessage({ data: { words, age: bridge.moverAge, step: true, bodies: 1, ms: 1 } })
+    }
+    bridge.drawAhead(175)
+    const before = [messages.some(m => m.drive), messages.filter(m => m.tick).length, piece.pos[0],
+      messages.some(m => m.edit), shown.length, requests[0].request.upper]
+    const ack = { rooms: [], far: [], floors: [] }
+    requests[0].receive({ ...ack, rooms: [{ edit: cut(1) }] })
+    const ok = await done
+    const refused = place(3)
+    requests[1].receive({ ...ack, refused: true })
+    const outstanding = bridge.waiting
+    const late = place(4)
+    // A rehire replays only edits acknowledged up to this point.
+    bridge.moverAge++
+    bridge.waiting = 0
+    requests[2].receive(ack)
+    console.log(JSON.stringify({ before, shown, outcomes: [ok, await refused, await late], outstanding,
+      sent: messages.filter(m => m.edit).map(m => [m.edit[2], !!m.release, m.age === bridge.moverAge]) }))
+    process.exit(0)
+  `)
+  assert.deepEqual(result.before, [true, 2, 11.5, false, 0, true])
+  assert.deepEqual(result.shown, [1, 2, 4])
+  assert.deepEqual(result.outcomes, [true, false, true])
+  assert.equal(result.outstanding, 1, 'a refusal cannot leave the page waiting for a release it never sent')
+  assert.deepEqual(result.sent, [[1, false, false], [2, true, false], [4, false, true]])
+})
+
 await check('#1475: delayed steps keep the submitting driver and never undo a newer placement', () => {
   const result = runFreshWorkerProbe(`
     globalThis.location = new URL('http://localhost/')
@@ -1660,52 +1728,20 @@ await check('D16: a failed manual replacement leaves the realm candidate pending
   assert.deepEqual(result, { error: 'manual failure', timeout: 'Studio core reload timed out', resumed: true, probes: 2, published: ['/realm'], released: true })
 })
 
-await check('D16: a failed Studio attempt during a paged copy resumes the realm in batches', async () => {
+await check('D16: paged dev reload keeps the live worker and asks for a page reload before fetching', async () => {
   const result = runFreshWorkerProbe(`
-    import { readFileSync } from 'node:fs'
     globalThis.location = new URL('http://localhost/page/?bay=0')
-    const bytes = readFileSync('./page/core.wasm')
-    globalThis.fetch = async () => new Response(bytes, { headers: { 'content-type': 'application/wasm' } })
     const { createRecore } = await import('../games/voxels-world/places/sf/main/tools-api.ts')
-    const { compileCore, open } = await import('./page/bay.ts')
-    const { Level } = await import('./page/world-slots.ts')
-    const { BrickPages } = await import('./page/paged-bricks.ts')
-    const pagedCore = await compileCore('/boot'), poolWords = 1 << 20
-    let main = await open('/boot', { module: pagedCore })
-    const published = [], paused = Promise.withResolvers()
-    const world = {
-      options: { pagedCore, poolWords }, done: () => [],
-      paged: new BrickPages(pagedCore, poolWords, [new Level(0, [4, 4, 4])]),
-      recore(url, mod) {
-        if (url === '/manual') throw new Error('manual failure')
-        published.push([url, this.paged.handoff?.next.module === mod])
-        this.paged = this.paged.rebind(mod, poolWords)
-      },
-    }
-    // Hold the first slice until Studio has tried and failed to replace it.
-    let ticks = 0
-    performance.now = () => ticks += 7
-    const timer = globalThis.setTimeout
-    globalThis.setTimeout = (fn, ms, ...args) => {
-      if (ms === 0 && world.paged.handoff) {
-        globalThis.setTimeout = timer
-        paused.resolve(fn)
-        return
-      }
-      return timer(fn, ms, ...args)
-    }
-    const recore = createRecore({
-      getInner: () => main, swapInner: next => { main = next }, applyMainBudget() {}, getPodiumActive: () => false,
-      pose: { x: 10, z: 20 }, getAhead: () => null, setRecoreState() {}, getShadow: () => null,
-      nearMain: async () => true, world,
-    }, true)
-    const wanted = recore('/realm', () => {}, new AbortController().signal).then(() => true, e => e.message)
-    const resume = await paused.promise
-    const error = await recore('/manual').catch(e => e.message)
-    resume()
-    console.log(JSON.stringify({ error, resumed: await wanted, published }))
+    let fetches = 0, swaps = 0
+    globalThis.fetch = async () => { fetches++; throw new Error('unexpected download') }
+    const worker = {}, world = { options: { pagedCore: {} }, paged: worker, recore() { swaps++ } }
+    const recore = createRecore({ world, swapInner() { swaps++ }, getShadowCoreReverted: () => false })
+    const realm = await recore('/realm', () => {}, new AbortController().signal).catch(e => e.message)
+    const studio = await recore('/manual').catch(e => e.message)
+    console.log(JSON.stringify({ realm, studio, fetches, swaps, retained: worker === world.paged }))
   `)
-  assert.deepEqual(result, { error: 'manual failure', resumed: true, published: [['/realm', true]] })
+  assert.match(result.realm, /Reload the page/)
+  assert.deepEqual(result, { realm: result.realm, studio: result.realm, fetches: 0, swaps: 0, retained: true })
 })
 
 await check('D16: retries and rollback leave realms already on the target core running', async () => {

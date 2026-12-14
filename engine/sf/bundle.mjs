@@ -268,6 +268,7 @@ export async function bundlePage({ root, out, esbuild, extra = {}, landing = fal
   const entries = {
     main: '../games/voxels-world/places/sf/client.ts',
     worker: 'page/worker.ts',
+    'paged-worker': 'page/paged-worker.ts',
     mover: 'page/mover.ts',
     streetfaces: 'page/streetfaces.ts',
     'robotaxi-maker': 'page/robotaxi-maker.ts',

@@ -6,7 +6,8 @@ import type { CombatTools } from '../../../../../engine/page/combat-api.ts'
 import { patrolPulseMask } from '../../../../../engine/page/hero-constants.ts'
 import type { InteriorSystem } from '../../../../../engine/page/interiors.ts'
 import { LIGHT_EXTRA, type LocalLightSink } from '../../../../../engine/page/lights.ts'
-import { palette, type Marcher, type View } from '../../../../../engine/page/march.ts'
+import { lampTracker, type PlacedLamp } from '../../../../../engine/page/edit-reactions.ts'
+import { type Marcher, type View } from '../../../../../engine/page/march.ts'
 import type { QualityFeatures } from '../../../../../engine/page/perf-mode.ts'
 import type { Pieces } from '../../../../../engine/page/pieces.ts'
 import type { PillarsLoop } from '../../../../../engine/page/pillars-loop.ts'
@@ -83,15 +84,7 @@ const addTunnelBay = (
   }
 }
 
-export interface PlacedLamp {
-  x: number
-  y: number
-  z: number
-  r: number
-  g: number
-  b: number
-  range: number
-}
+export type { PlacedLamp } from '../../../../../engine/page/edit-reactions.ts'
 
 export interface LocalLightsDeps {
   readonly core: Pick<Core, 'world_kind'>
@@ -209,77 +202,7 @@ export function createLocalLights(deps: LocalLightsDeps): LocalLightsController 
 
   /** Placed world LAMP (material 15) voxel edits tracked so player-built glowing blocks cast real local light. */
   const placedLamps: PlacedLamp[] = []
-  let worldPal: Float32Array | null = null
-
-  const trackLampEdit = (edit: Edit): void => {
-    const w = edit.words
-    if (!w.length) return
-    const op = w[0]
-    if (op === 0 && w.length >= 6) {
-      const cx = w[1], cy = w[2], cz = w[3], radius = w[4], kind = w[5]
-      if (kind === 0) {
-        // Blast / clear: remove any placed lamps destroyed inside the blast reach.
-        const r = Math.ceil((radius * 44) / 16) + 2, r2 = r * r
-        for (let i = placedLamps.length - 1; i >= 0; i--) {
-          const l = placedLamps[i], dx = l.x - cx, dy = l.y - cy, dz = l.z - cz
-          if (dx * dx + dy * dy + dz * dz <= r2) placedLamps.splice(i, 1)
-        }
-      } else if ((kind & 15) === 15) {
-        const ci = (kind >>> 8) & 255
-        let r = 1.0, g = 0.78, b = 0.48
-        if (ci !== 0 && ci !== 46) {
-          const pal = (worldPal ??= palette())
-          const o = ci * 4, peak = Math.max(pal[o], pal[o + 1], pal[o + 2], 0.001)
-          r = pal[o] / peak; g = pal[o + 1] / peak; b = pal[o + 2] / peak
-        }
-        const range = Math.min(220, Math.max(95, 75 + radius * 18))
-        // Merge with an existing nearby placed lamp rather than duplicating on repeated clicks.
-        for (let i = 0; i < placedLamps.length; i++) {
-          const l = placedLamps[i], dx = l.x - cx, dy = l.y - cy, dz = l.z - cz
-          if (dx * dx + dy * dy + dz * dz < 225) {
-            l.x = cx; l.y = cy; l.z = cz; l.r = r; l.g = g; l.b = b; l.range = Math.max(l.range, range)
-            return
-          }
-        }
-        if (placedLamps.length >= 64) placedLamps.shift()
-        placedLamps.push({ x: cx, y: cy, z: cz, r, g, b, range })
-      }
-    } else if ((op === 1 || op === 3 || op === 4) && w.length >= 7) {
-      const count = w[1], scale = op === 4 ? 0.125 : op === 3 ? 0.25 : 1
-      let sx = 0, sy = 0, sz = 0, area = 0, lastCi = 0
-      for (let i = 0, o = 2; i < count && o + 4 < w.length; i++, o += 5) {
-        const kind = w[o + 4]
-        if ((kind & 15) !== 15) continue
-        const len = Math.max(1, w[o + 1] - w[o])
-        sx += (w[o] + w[o + 1]) * 0.5 * scale * len
-        sy += w[o + 2] * scale * len
-        sz += w[o + 3] * scale * len
-        area += len
-        lastCi = (kind >>> 8) & 255
-      }
-      if (area > 0) {
-        const cx = sx / area, cy = sy / area, cz = sz / area
-        let r = 1.0, g = 0.78, b = 0.48
-        if (lastCi !== 0 && lastCi !== 46) {
-          const pal = (worldPal ??= palette())
-          const o = lastCi * 4, peak = Math.max(pal[o], pal[o + 1], pal[o + 2], 0.001)
-          r = pal[o] / peak; g = pal[o + 1] / peak; b = pal[o + 2] / peak
-        }
-        if (placedLamps.length >= 64) placedLamps.shift()
-        placedLamps.push({ x: cx, y: cy, z: cz, r, g, b, range: Math.min(200, Math.max(95, 75 + Math.sqrt(area) * scale * 16)) })
-      }
-    } else if (op === 5 && w.length >= 9 && placedLamps.length) {
-      const count = w[1]
-      for (let i = 0, o = 2; i < count && o + 6 < w.length; i++, o += 7) {
-        if (w[o + 6] !== 0) continue
-        const x0 = w[o], x1 = w[o + 1], y0 = w[o + 2], y1 = w[o + 3], z0 = w[o + 4], z1 = w[o + 5]
-        for (let j = placedLamps.length - 1; j >= 0; j--) {
-          const l = placedLamps[j]
-          if (l.x >= x0 && l.x < x1 && l.y >= y0 && l.y < y1 && l.z >= z0 && l.z < z1) placedLamps.splice(j, 1)
-        }
-      }
-    }
-  }
+  const trackLampEdit = lampTracker(placedLamps)
 
   const emitPlacedLamps = (sink: LocalLightSink): void => {
     if (!placedLamps.length) return

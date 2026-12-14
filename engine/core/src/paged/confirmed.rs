@@ -1,0 +1,173 @@
+//! Read-only projection for synchronous eye, audio and picking queries.
+//! No arena, seeds, history, fine tables, LODs or GPU pointers on the page.
+//! Only the last confirmed Kind of touched L0 bricks overrides the survey.
+use super::{Error, FastMap, Kind, MAGIC, VERSION, codec::*, surface};
+use crate::tree;
+
+enum Cells {
+    Same(Kind),
+    Mixed(Box<[Kind; 64]>),
+}
+
+impl Cells {
+    fn read(r: Record<'_>) -> Self {
+        if r.occ == 0 {
+            return Self::Same(0);
+        }
+        if r.side.is_empty() && r.mode == 0 && r.occ == u64::MAX {
+            return Self::Same(r.meta as Kind);
+        }
+        let mut cells = Box::new([0; 64]);
+        let side = if r.side.is_empty() { 0 } else { mask(r.side) };
+        let mut nth = 2;
+        for i in bits(r.occ) {
+            let k = surface::kind(surface::read(r.mode, r.mip, r.attrs, i));
+            cells[i] = if side & (1 << i) != 0 {
+                nth += 1;
+                add_side(k, r.side[nth - 1])
+            } else {
+                k
+            };
+        }
+        Self::Mixed(cells)
+    }
+
+    fn get(&self, i: usize) -> Kind {
+        match self {
+            Self::Same(k) => *k,
+            Self::Mixed(k) => k[i],
+        }
+    }
+}
+
+struct Projected {
+    cells: Cells,
+    damage: u64,
+}
+
+#[derive(Default)]
+pub(crate) struct Confirmed {
+    sectors: FastMap<[i32; 3], FastMap<usize, Projected>>,
+    revision: u32,
+    ack: u32,
+}
+
+impl Confirmed {
+    /// Unchanged intents and ordinary streaming revisions have no payload.
+    /// The single worker port orders packets. Validate before replacing any
+    /// cells, and reject stale packets even if a caller resends one.
+    pub fn accept(&mut self, p: &[u32], mut damage: &[u32]) -> Result<Vec<[i32; 3]>, Error> {
+        let (h, mut data) = p.split_at_checked(5).ok_or(Error::Invalid)?;
+        if h[0] != MAGIC || h[1] != VERSION || !(1..=256).contains(&h[4]) {
+            return Err(Error::Invalid);
+        }
+        if h[2] <= self.revision || h[3] <= self.ack {
+            return Err(Error::Stale);
+        }
+        let mut incoming = Vec::new();
+        let mut keys = Vec::new();
+        for _ in 0..h[4] {
+            let d = take(&mut data, 6).ok_or(Error::Invalid)?;
+            let key = [d[0] as i32, d[1] as i32, d[2] as i32];
+            if d[3] != 0
+                || d[4] != 0
+                || !(1..=4096).contains(&d[5])
+                || keys.contains(&key)
+                || key.iter().any(|v| v.unsigned_abs() >= 1 << 25)
+            {
+                return Err(Error::Invalid);
+            }
+            keys.push(key);
+            let mut seen = [0u64; 64];
+            for _ in 0..d[5] {
+                let r = Record::parse(&mut data).ok_or(Error::Invalid)?;
+                let bit = 1 << (r.id & 63);
+                if r.repeat || seen[r.id / 64] & bit != 0 {
+                    return Err(Error::Invalid);
+                }
+                seen[r.id / 64] |= bit;
+                let affected = mask(take(&mut damage, 2).ok_or(Error::Invalid)?);
+                incoming.push((key, r.id, Cells::read(r), affected));
+            }
+        }
+        if !data.is_empty() || !damage.is_empty() {
+            return Err(Error::Invalid);
+        }
+        for (key, id, cells, mut damage) in incoming {
+            let bricks = self.sectors.entry(key).or_default();
+            if let Some(prior) = bricks.get(&id) {
+                damage |= prior.damage;
+            }
+            bricks.insert(id, Projected { cells, damage });
+        }
+        (self.revision, self.ack) = (h[2], h[3]);
+        Ok(keys)
+    }
+
+    #[inline]
+    pub fn holds(&self, key: &[i32; 3]) -> bool {
+        !self.sectors.is_empty() && self.sectors.contains_key(key)
+    }
+
+    #[inline]
+    pub fn get(&self, x: i32, y: i32, z: i32) -> Option<Kind> {
+        if self.sectors.is_empty() {
+            return None;
+        }
+        let blocks = self.sectors.get(&[x >> 6, y >> 6, z >> 6])?;
+        let p = [x, y, z].map(|c| c as usize & 63);
+        Some(blocks.get(&brick_id(p.map(|v| v >> 2)))?.cells.get(lane(p)))
+    }
+
+    pub fn touches(&self, lo: [i32; 3], hi: [i32; 3], damage_only: bool) -> bool {
+        if self.sectors.is_empty() {
+            return false;
+        }
+        let low = lo.map(|n| n >> 6);
+        let high = hi.map(|n| n >> 6);
+        let span = (0..3).fold(1i64, |a, i| a.saturating_mul(i64::from(high[i] - low[i] + 1)));
+        if span > 256 {
+            return self.sectors.keys().any(|key| (0..3).all(|i| key[i] >= low[i] && key[i] <= high[i]));
+        }
+        for y in low[1]..=high[1] {
+            for z in low[2]..=high[2] {
+                for x in low[0]..=high[0] {
+                    let key = [x, y, z];
+                    if let Some(blocks) = self.sectors.get(&key) {
+                        let range = |a: usize| ((lo[a] >> 2) - key[a] * 16).max(0) as usize..=((hi[a] >> 2) - key[a] * 16).min(15) as usize;
+                        for by in range(1) {
+                            for bz in range(2) {
+                                for bx in range(0) {
+                                    let Some(b) = blocks.get(&brick_id([bx, by, bz])) else { continue };
+                                    if !damage_only {
+                                        return true;
+                                    }
+                                    let base = [x * 64 + bx as i32 * 4, y * 64 + by as i32 * 4, z * 64 + bz as i32 * 4];
+                                    if bits(b.damage).any(|i| {
+                                        let p = xyz(i);
+                                        (0..3).all(|a| (lo[a]..=hi[a]).contains(&(base[a] + p[a] as i32)))
+                                    }) {
+                                        return true;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    pub fn project(&self, key: [i32; 3], cells: &mut [Kind]) {
+        if let Some(blocks) = self.sectors.get(&key) {
+            for (&id, image) in blocks {
+                let [x, y, z] = brick_xyz(id);
+                for bit in 0..64 {
+                    let [a, b, c] = xyz(bit);
+                    cells[tree::at(x * 4 + a, y * 4 + b, z * 4 + c)] = image.cells.get(bit);
+                }
+            }
+        }
+    }
+}

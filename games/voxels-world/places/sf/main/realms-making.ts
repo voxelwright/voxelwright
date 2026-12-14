@@ -104,9 +104,9 @@ export interface RealmsMakingDeps {
   readonly resetTaa: () => void
   readonly mover: { postMessage(ask: Ask): void }
   readonly force: number
-  readonly make: (edit: Edit, at: [number, number, number]) => void
+  readonly make: (edit: Edit, at: [number, number, number]) => void | Promise<boolean>
   readonly put: () => void
-  readonly taken: (edit: Edit) => boolean
+  readonly taken: (edit: Edit) => boolean | Promise<boolean>
   readonly change: (edit: Edit, farToo?: boolean) => void
   readonly struck: (at: readonly [number, number, number], radius: number, seen?: boolean) => void
   readonly settle: (told: unknown) => Promise<void>
@@ -202,7 +202,16 @@ export function createRealmsAndMaking(deps: RealmsMakingDeps): RealmsMakingContr
   const wishes = makesHere ? later(() => import('../../../../../engine/page/maker.ts').then(({ pageMaker }) => pageMaker({
       core, made, alive, eye: gaze, by: () => joined?.you ?? 'visitor', hud: over, ...(joined ? { lobby: { fetch: joined.fetch, may: () => joined.may() } } : {}), shelf: new URL('shelf/', location.href).href, core_url: new URL('../../../../../engine/page/core.wasm', import.meta.url).href, hold: (x, z) => underfoot(getInner(), x, z), model: () => makingSeam.model,
       // As the page lays its own: finer cells only where every box of the world they reach takes them (`taken`).
-      lay: (edit, at) => { if (getResetInProgress()) return false; getTelemetry()?.noteUnreplayableEdit('lay'); if (edit.words[0] < 3) { make(edit, at); return true } put(); if (!taken(edit)) return false; incrementWaiting(); mover.postMessage({ edit: edit.words, after: getHeard(), release: at } satisfies Ask); return true },
+      lay: async (edit, at) => {
+        if (getResetInProgress()) return false
+        getTelemetry()?.noteUnreplayableEdit('lay')
+        if (edit.words[0] < 3) return make(edit, at) ?? true
+        put()
+        if (!await taken(edit)) return false
+        incrementWaiting()
+        mover.postMessage({ edit: edit.words, after: getHeard(), release: at } satisfies Ask)
+        return true
+      },
     }))) : asker(gaze, () => others?.name ?? 'someone')
   /** What becomes of a wish: asked, and shown at its place as it goes (making.ts). */
   /** How one steps into a realm that was just made: a portal to it, once there is one (set below); until then the page is opened there. */

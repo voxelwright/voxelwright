@@ -184,7 +184,7 @@ impl Ground {
             }
             return false;
         }
-        let has_edits = self.sector_edits.contains_key(&key);
+        let has_edits = self.sector_edits.contains_key(&key) || self.confirmed.holds(&key);
         if !has_edits {
             let (first, last) = city::span(key[0], key[2], 0);
             if key[1] > last {
@@ -253,6 +253,7 @@ impl Ground {
         } else {
             fill_of(&mut self.scratch, key[0], key[1], key[2], 0, std::iter::empty());
         }
+        self.confirmed.project(key, &mut self.scratch.cells);
         self.charged |= self.scratch.cells.iter().any(|&k| charged(k));
         Self::downsample_cells_to_blocks4(&self.scratch.cells, dst_sx, dst_sy, dst_sz, r, count);
         true
@@ -316,7 +317,7 @@ impl Ground {
             // In Bay mode, blasts (`Edit::Ball { kind: 0 }`), air-clearing `Edit::Runs` (`kind == 0`), and pure
             // `RUBBLE` runs are all applied directly at `8x8x8` block resolution on top of `bay::column_built` with
             // ZERO 262k-cell `fill_of` calls! Only non-rubble solid fills / fine edits fall back to `fill_of`.
-            let mut needs_full_fill = false;
+            let mut needs_full_fill = self.confirmed.holds(&key);
             let mut has_bay_edits = false;
             if let Some(indices) = indices_opt {
                 let (x0_s, y0_s, z0_s) = (key[0] * s, key[1] * s, key[2] * s);
@@ -438,6 +439,7 @@ impl Ground {
             } else {
                 fill_of(&mut self.scratch, key[0], key[1], key[2], 0, std::iter::empty());
             }
+            self.confirmed.project(key, &mut self.scratch.cells);
             Self::downsample_cells_to_coarse8(&self.scratch.cells, dst_sx, dst_sy, dst_sz, r, count);
         }
 
@@ -687,6 +689,7 @@ impl Ground {
 
     #[inline]
     pub(super) fn box_hits_col(&self, x: i32, z: i32, y0: i32, y1: i32) -> bool {
+        if self.confirmed.touches([x, y0, z], [x, y1, z], false) { return true; }
         let Some(indices) = self.col_edits.get(&[x >> 6, z >> 6]) else {
             return false;
         };
@@ -738,7 +741,7 @@ impl Ground {
     pub(super) fn make(&mut self, key: [i32; 3]) -> Sector {
         // Far under the ground or over the roofs nothing needs making, unless an edit reached there.
         let (first, last) = city::span(key[0], key[2], 0);
-        let has_edits = self.sector_edits.contains_key(&key);
+        let has_edits = self.sector_edits.contains_key(&key) || self.confirmed.holds(&key);
         if (key[1] < first || key[1] > last) && !has_edits {
             return if key[1] < first { Sector::Solid } else { Sector::Air };
         }
@@ -763,6 +766,7 @@ impl Ground {
             } else {
                 fill_of(&mut self.scratch, key[0], key[1], key[2], 0, std::iter::empty());
             }
+            self.confirmed.project(key, &mut self.scratch.cells);
             self.charged |= self.scratch.cells.iter().any(|&k| charged(k));
         }
         // Fast pre-check: cleared skyscraper sectors are 100% air — avoid allocating 172 KB of Bits+Fuel+Coarse just to discard it.
@@ -879,6 +883,7 @@ impl Ground {
 
     #[inline]
     pub fn solid(&mut self, x: i32, y: i32, z: i32) -> bool {
+        if let Some(k) = self.confirmed.get(x, y, z) { return k != 0; }
         let key = [x >> 6, y >> 6, z >> 6];
         let slot = if key == self.last.0 {
             Some(self.last.1 as usize)
@@ -915,6 +920,7 @@ impl Ground {
     /// How the cell gives way to a body in it (kinds.rs `gives_way`): 0 for air and for what stops a body.
     #[inline]
     pub fn yields(&mut self, x: i32, y: i32, z: i32) -> f32 {
+        if let Some(k) = self.confirmed.get(x, y, z) { return gives_way(material(k)); }
         let key = [x >> 6, y >> 6, z >> 6];
         let slot = if key == self.last.0 {
             self.last.1 as usize
@@ -1013,7 +1019,10 @@ impl Ground {
                         None
                     };
 
-                    if existing.is_none() && bay_on && !self.sector_edits.contains_key(&key) {
+                    if existing.is_none() && bay_on {
+                        // A smoke grid takes only a few samples per sector. Baking a whole
+                        // 64³ sector for every corner of a blast stalls the impact frame.
+                        let edited = self.sector_edits.contains_key(&key) || self.confirmed.holds(&key);
                         // Column-major order keeps `bay::SOLID_CACHE` hot for every vertical sample.
                         for iz in iz0..=iz1 {
                             let wz = oz + (iz as i32) * step;
@@ -1023,9 +1032,12 @@ impl Ground {
                                 let col_off = z_off + ix;
                                 for iy in iy0..=iy1 {
                                     let wy = oy + (iy as i32) * step;
-                                    if crate::bay::solid_single(wx, wy, wz) {
-                                        out[iy * plane + col_off] = 1;
-                                    }
+                                    let solid = if edited {
+                                        self.solid_no_alloc(wx, wy, wz)
+                                    } else {
+                                        crate::bay::solid_single(wx, wy, wz)
+                                    };
+                                    out[iy * plane + col_off] = solid as u8;
                                 }
                             }
                         }
@@ -1253,6 +1265,7 @@ impl Ground {
     /// and never thrashes `fill_of`. Falls back to `kind` in non-Bay procedural town mode.
     #[inline]
     pub fn kind_no_alloc(&mut self, x: i32, y: i32, z: i32) -> Kind {
+        if let Some(k) = self.confirmed.get(x, y, z) { return k; }
         let key = [x >> 6, y >> 6, z >> 6];
         if let Some(kept) = self.kept.get_mut(&key) {
             self.asked = self.asked.wrapping_add(1);
@@ -1305,6 +1318,7 @@ impl Ground {
     /// in non-Bay procedural town mode.
     #[inline]
     pub fn solid_no_alloc(&mut self, x: i32, y: i32, z: i32) -> bool {
+        if let Some(k) = self.confirmed.get(x, y, z) { return k != 0; }
         let key = [x >> 6, y >> 6, z >> 6];
         let slot = if key == self.last.0 {
             Some(self.last.1 as usize)
@@ -1359,6 +1373,7 @@ impl Ground {
     /// What the cell is made of. Slower than `solid`: its sector is made whole, and the last few asked about are kept.
     /// In unedited Bay columns, answers directly from the single column without building a 262,144-cell sector (#73).
     pub fn kind(&mut self, x: i32, y: i32, z: i32) -> Kind {
+        if let Some(k) = self.confirmed.get(x, y, z) { return k; }
         let key = [x >> 6, y >> 6, z >> 6];
         let i = at((x & 63) as usize, (y & 63) as usize, (z & 63) as usize);
         if let Some(kept) = self.kept.get_mut(&key) {
@@ -1589,7 +1604,7 @@ impl Ground {
                         }
                     }
                 }
-                if !self.sector_edits.contains_key(&key) {
+                if !self.sector_edits.contains_key(&key) && !self.confirmed.holds(&key) {
                     while steps < max_steps && (ix >> 6) == key[0] && (iy >> 6) == key[1] && (iz >> 6) == key[2] {
                         let k = crate::bay::kind_single(ix, iy, iz);
                         if !matches!(material(k), 0 | WATER | GLASS | LEAVES) {
@@ -1608,7 +1623,7 @@ impl Ground {
                     }
                     continue;
                 }
-            } else if !self.sector_edits.contains_key(&key) {
+            } else if !self.sector_edits.contains_key(&key) && !self.confirmed.holds(&key) {
                 let (first, last) = city::span(key[0], key[2], 0);
                 if key[1] > last {
                     if (ex >> 6) == key[0] && (ey >> 6) == key[1] && (ez >> 6) == key[2] {
@@ -1853,7 +1868,7 @@ impl Ground {
                         }
                     }
                 }
-                if !self.sector_edits.contains_key(&key) {
+                if !self.sector_edits.contains_key(&key) && !self.confirmed.holds(&key) {
                     for _ in 0..span {
                         let m = material(crate::bay::kind_single(x, y, z));
                         if m != 0 {

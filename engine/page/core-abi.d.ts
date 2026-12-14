@@ -331,13 +331,18 @@ export interface CoreBrowserExports {
   melee_blade(id: number): number
   // paged/ffi.rs
   paged_open(words: number): number
+  paged_levels(count: number): void
   paged_encode(x: number, y: number, z: number, level: number, n: number, snapshot: number, x0: number, y0: number, z0: number, x1: number, y1: number, z1: number): number
   paged_packet(): number
   paged_signature(): number
   paged_snapshot(x: number, y: number, z: number, level: number): number
   paged_room(words: number): number
   paged_apply_bmd2(): number
-  paged_install(x: number, y: number, z: number, level: number, limit_words: number): number
+  paged_install(x: number, y: number, z: number, level: number, limit_words: number, provisional: number): number
+  paged_edit(intent: number, group: number): number
+  paged_retire(intent: number, group: number): number
+  paged_kind(x: number, y: number, z: number): number
+  paged_solid_box(ox: number, oy: number, oz: number, step: number, side: number): number
   paged_drop(x: number, y: number, z: number, level: number): number
   paged_invalidate(): void
   paged_stale(x: number, y: number, z: number, level: number): void
@@ -346,6 +351,9 @@ export interface CoreBrowserExports {
   paged_flush(): number
   paged_uploads(): number
   paged_stat(i: number): number
+  paged_rubble_tile(x: number, z: number, from: number): number
+  paged_damage(): number
+  paged_confirm(damage_words: number): number
 }
 
 /**
