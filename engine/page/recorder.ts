@@ -70,7 +70,7 @@ import {
   createMemoryProbe,
   type MemoryProbe,
 } from './recorder/memory-probe.ts'
-import { noteBusy, observeLongTasks } from './stall-blame.ts'
+import { noteWasmGrowth, observeLongTasks } from './stall-blame.ts'
 import {
   CRASH_EVENTS_MAX,
   CRASH_MAX_AGE_MS,
@@ -970,6 +970,7 @@ export function createRecorder(deps: RecorderDeps): Recorder {
   })
 
   let wasmBytesWas = 0
+  let releaseLongTasks: (() => void) | null = null
   const timingProbe = createTimingProbe({
     startedMs,
     settings: deps.settings,
@@ -1441,7 +1442,7 @@ export function createRecorder(deps: RecorderDeps): Recorder {
 
   const attachAll = () => {
     if (attached) return
-    observeLongTasks()
+    releaseLongTasks ??= observeLongTasks()
     const installed: RecorderProbe[] = []
     try {
       for (let i = 0; i < probeList.length; i++) {
@@ -1464,6 +1465,8 @@ export function createRecorder(deps: RecorderDeps): Recorder {
 
   const disposeAll = () => {
     attached = false
+    releaseLongTasks?.()
+    releaseLongTasks = null
     for (let i = probeList.length - 1; i >= 0; i--) {
       try { probeList[i].dispose() } catch { /* dispose remaining probes */ }
     }
@@ -1520,11 +1523,9 @@ export function createRecorder(deps: RecorderDeps): Recorder {
       hotNum[3] += dt
       const p = deps.perf()
       if (deps.pageWasmBytes) {
+        // Grown since the last frame: an observation at this frame's time, not a measured span (its cost is unknown).
         const bytes = deps.pageWasmBytes()
-        if (wasmBytesWas > 0 && bytes > wasmBytesWas) {
-          const t = performance.now()
-          noteBusy('wasm-grow', `page wasm +${Math.round((bytes - wasmBytesWas) / 1048576)} MB`, t - gapMs, t)
-        }
+        noteWasmGrowth(wasmBytesWas, bytes, now)
         wasmBytesWas = bytes
       }
       timingProbe.sampleFrame(gapMs, now, p, rawPerf)

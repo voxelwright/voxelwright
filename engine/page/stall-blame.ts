@@ -36,8 +36,19 @@ export function noteBusy(kind: BusyKind, name: string, startMs: number, endMs: n
 }
 
 /**
+ * Notes that the page's wasm memory grew from `prevBytes` to `bytes`, seen at `atMs`. Its cost is not measured, so it
+ * is an observation (a zero-length span): a stall names it only when nothing measured overlapped the gap.
+ */
+export function noteWasmGrowth(prevBytes: number, bytes: number, atMs: number): void {
+  if (!(prevBytes > 0 && bytes > prevBytes)) return
+  const kib = (bytes - prevBytes) / 1024
+  noteBusy('wasm-grow', `page wasm +${kib >= 1024 ? `${Math.round(kib / 1024)} MB` : `${Math.round(kib)} KiB`}`, atMs, atMs)
+}
+
+/**
  * The spans that overlapped `[fromMs, toMs]`, longest overlap first, at most `max`. Spans under `minMs` of overlap
- * are left out: a 0.2 ms upload does not explain a 300 ms gap.
+ * are left out: a 0.2 ms upload does not explain a 300 ms gap. Observations (zero-length spans) inside the window
+ * come after every measured span.
  */
 export function blameWindow(fromMs: number, toMs: number, max = 4, minMs = 1): StallCulprit[] {
   const out: StallCulprit[] = []
@@ -45,6 +56,10 @@ export function blameWindow(fromMs: number, toMs: number, max = 4, minMs = 1): S
   for (let n = 0; n < count; n++) {
     i = i === 0 ? RING - 1 : i - 1
     const s = starts[i], e = ends[i]
+    if (s === e) {
+      if (s >= fromMs && s <= toMs) out.push({ kind: KINDS[kinds[i]], name: names[i], ms: 0, overlapMs: 0 })
+      continue
+    }
     const overlap = Math.min(e, toMs) - Math.max(s, fromMs)
     if (overlap < minMs) continue
     out.push({ kind: KINDS[kinds[i]], name: names[i], ms: Math.round((e - s) * 10) / 10, overlapMs: Math.round(overlap * 10) / 10 })
@@ -60,19 +75,31 @@ export function clearBusy(): void {
   count = 0
 }
 
-let observing = false
+let observer: PerformanceObserver | null = null
+let observers = 0
 /**
  * Where the browser reports long tasks (Chromium's `long-animation-frame`, else `longtask`), notes them as `longtask`
  * spans named by the script that ran longest. Safari has neither: there the compile and upload spans must say it.
+ * Counted across recorders: call the returned function to stop; the observer disconnects when the last one stops.
  */
-export function observeLongTasks(): void {
-  if (observing || typeof PerformanceObserver === 'undefined') return
+export function observeLongTasks(): () => void {
+  let released = false
+  const release = () => {
+    if (released) return
+    released = true
+    observers = Math.max(0, observers - 1)
+    if (observers === 0 && observer) {
+      try { observer.disconnect() } catch { /* already gone */ }
+      observer = null
+    }
+  }
+  observers++
+  if (observer || typeof PerformanceObserver === 'undefined') return release
   const types = (PerformanceObserver as unknown as { supportedEntryTypes?: readonly string[] }).supportedEntryTypes ?? []
   const type = types.includes('long-animation-frame') ? 'long-animation-frame' : types.includes('longtask') ? 'longtask' : null
-  if (!type) return
-  observing = true
+  if (!type) return release
   try {
-    new PerformanceObserver((list) => {
+    const next = new PerformanceObserver((list) => {
       for (const entry of list.getEntries()) {
         const scripts = (entry as unknown as { scripts?: readonly { duration: number; sourceURL?: string; sourceFunctionName?: string; invoker?: string }[] }).scripts
         let name = entry.name || type
@@ -84,6 +111,14 @@ export function observeLongTasks(): void {
         }
         noteBusy('longtask', name, entry.startTime, entry.startTime + entry.duration)
       }
-    }).observe({ type, buffered: false })
-  } catch { observing = false }
+    })
+    next.observe({ type, buffered: false })
+    observer = next
+  } catch { observer = null }
+  return release
+}
+
+/** How many recorders hold the long-task observer, and whether it is connected (tests). */
+export function longTaskObserverState(): { holders: number; connected: boolean } {
+  return { holders: observers, connected: observer !== null }
 }

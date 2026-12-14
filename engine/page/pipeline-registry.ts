@@ -112,6 +112,15 @@ export interface PipelineRegistrySnapshot {
   readonly byPhase: Readonly<Record<WarmPhase, number>>
   readonly latePipelineCompiles: number
   readonly lateCompiles: readonly LatePipelineCompileEvent[]
+  /**
+   * Every compile asked for or started after the loader in play (#1736): idle ones, failed ones and ones still
+   * compiling included, unlike `latePipelineCompiles` (completed, non-idle). Only studio and recovery are left out.
+   */
+  readonly playCompilesStarted: number
+  /** Of `playCompilesStarted`, how many have not finished. */
+  readonly playCompilesPending: number
+  /** Labels of the first `playCompilesStarted` (at most 64). */
+  readonly playCompileLabels: readonly string[]
   readonly idleQueuePending: number
   readonly idleCompiled: number
   readonly prewarmLaunched: number
@@ -137,6 +146,9 @@ interface DeviceRegistryState {
   byPhase: Record<WarmPhase, number>
   lateCompileCount: number
   lateCompiles: LatePipelineCompileEvent[]
+  playStarted: number
+  playPending: number
+  playLabels: string[]
   readonly lateListeners: Set<(ev: LatePipelineCompileEvent) => void>
   idleQueue: IdleQueueEntry[]
   readonly idleEnqueuedIds: Set<string>
@@ -208,6 +220,9 @@ function stateFor(device: GPUDevice): DeviceRegistryState {
       byPhase: { boot: 0, first5m: 0, idle: 0, lazy: 0, studio: 0 },
       lateCompileCount: 0,
       lateCompiles: [],
+      playStarted: 0,
+      playPending: 0,
+      playLabels: [],
       lateListeners: new Set(),
       idleQueue: [],
       idleEnqueuedIds: new Set(),
@@ -339,6 +354,9 @@ export function getPipelineRegistrySnapshot(device: GPUDevice): PipelineRegistry
     byPhase: { ...st.byPhase },
     latePipelineCompiles: st.lateCompileCount,
     lateCompiles: st.lateCompiles.slice(),
+    playCompilesStarted: st.playStarted,
+    playCompilesPending: st.playPending,
+    playCompileLabels: st.playLabels.slice(),
     idleQueuePending: st.idleQueue.length,
     idleCompiled: st.idleCompiled,
     prewarmLaunched: st.prewarmLaunched,
@@ -412,6 +430,36 @@ function recordPipelineComplete(
   }
 }
 
+const MAX_PLAY_LABELS = 64
+
+/** Whether a compile asked for now counts as one in play (#1736): after the loader, outside studio and recovery. */
+function countsInPlay(st: DeviceRegistryState, meta: PipelineRegistrationMeta): boolean {
+  const mode = meta.mode ?? st.mode
+  return st.loaderDismissed && meta.warmPhase !== 'studio' && mode !== 'studio' && mode !== 'recovery'
+}
+
+/** Counts a compile in play at its request or, queued from before the loader went, at its start; returns its release. */
+function countPlayCompile(st: DeviceRegistryState, label: string): () => void {
+  st.playStarted++
+  st.playPending++
+  if (st.playLabels.length < MAX_PLAY_LABELS) st.playLabels.push(label)
+  let done = false
+  return () => {
+    if (done) return
+    done = true
+    st.playPending = Math.max(0, st.playPending - 1)
+  }
+}
+
+/** Runs a bounded async compile, counting it in play from whichever comes first after the loader: request or start. */
+function trackedAsyncCompile<T>(st: DeviceRegistryState, label: string, meta: PipelineRegistrationMeta, run: () => Promise<T>): Promise<T> {
+  let release: (() => void) | null = countsInPlay(st, meta) ? countPlayCompile(st, label) : null
+  return runBoundedAsyncCompile(st, () => {
+    if (!release && countsInPlay(st, meta)) release = countPlayCompile(st, label)
+    return run()
+  }).finally(() => { release?.() })
+}
+
 /**
  * Creates a render pipeline asynchronously through the central registry.
  * Every non-test render pipeline creation in `engine/` MUST route through this helper.
@@ -431,7 +479,7 @@ export function createRenderPipelineAsync(
   )
   let startedAtMs = 0
   let initiatedAfterDismiss = false
-  return runBoundedAsyncCompile(st, () => {
+  return trackedAsyncCompile(st, label, meta, () => {
     startedAtMs = perfNow()
     initiatedAfterDismiss = st.loaderDismissed
     return device.createRenderPipelineAsync(descriptor)
@@ -456,7 +504,7 @@ export function createComputePipelineAsync(
   const overrideMask = formatOverrideMask(meta.overrideMask, descriptor.compute?.constants)
   let startedAtMs = 0
   let initiatedAfterDismiss = false
-  return runBoundedAsyncCompile(st, () => {
+  return trackedAsyncCompile(st, label, meta, () => {
     startedAtMs = perfNow()
     initiatedAfterDismiss = st.loaderDismissed
     return device.createComputePipelineAsync(descriptor)
@@ -485,7 +533,9 @@ export function createRenderPipeline(
     descriptor.vertex?.constants,
     descriptor.fragment?.constants,
   )
-  const pipeline = device.createRenderPipeline(descriptor)
+  const release = countsInPlay(st, meta) ? countPlayCompile(st, label) : null
+  let pipeline: GPURenderPipeline
+  try { pipeline = device.createRenderPipeline(descriptor) } finally { release?.() }
   recordPipelineComplete(st, 'render', true, label, meta, overrideMask, startedAtMs, initiatedAfterDismiss)
   return pipeline
 }
@@ -505,7 +555,9 @@ export function createComputePipeline(
   const startedAtMs = perfNow()
   const initiatedAfterDismiss = st.loaderDismissed
   const overrideMask = formatOverrideMask(meta.overrideMask, descriptor.compute?.constants)
-  const pipeline = device.createComputePipeline(descriptor)
+  const release = countsInPlay(st, meta) ? countPlayCompile(st, label) : null
+  let pipeline: GPUComputePipeline
+  try { pipeline = device.createComputePipeline(descriptor) } finally { release?.() }
   recordPipelineComplete(st, 'compute', true, label, meta, overrideMask, startedAtMs, initiatedAfterDismiss)
   return pipeline
 }

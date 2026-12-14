@@ -346,7 +346,17 @@ export async function createHwUiRenderer(device: GPUDevice, options: HwUiOptions
   let destroyed = false
   let lazyCompileError: unknown = null
 
-  const buildByKey = async (key: string): Promise<void> => {
+  // One build a key at a time: the prewarm and the lazy queue share it, so neither compiles a pipeline twice (#1736).
+  const building = new Map<string, Promise<void>>()
+  const buildByKey = (key: string): Promise<void> => {
+    let p = building.get(key)
+    if (!p) {
+      p = buildOnce(key).finally(() => { building.delete(key) })
+      building.set(key, p)
+    }
+    return p
+  }
+  const buildOnce = async (key: string): Promise<void> => {
     if (destroyed || renderPipes.has(key) || computePipes.has(key)) return
     if (key === 'down') {
       const p = await makeDownPipe()
@@ -621,7 +631,11 @@ export async function createHwUiRenderer(device: GPUDevice, options: HwUiOptions
       for (let family = 0; family < MATERIALS.length; family++) {
         keys.push(uiKey(theme.translucent, false, family), uiKey(theme.translucent, true, family))
       }
-      return Promise.all(keys.map((k) => buildByKey(k))).then(() => undefined)
+      // Every build settles before this does, so a failure never leaves others in flight for the lazy queue to repeat.
+      return Promise.allSettled(keys.map((k) => buildByKey(k))).then((results) => {
+        const failed = results.find((r): r is PromiseRejectedResult => r.status === 'rejected')
+        if (failed) throw failed.reason
+      })
     },
     setPrimitives(next) { list = next },
     encode(encoder, scene, target, targetSize, frame) {

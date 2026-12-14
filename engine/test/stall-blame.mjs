@@ -3,8 +3,8 @@
 // and `frame_stall` carries the longest overlap as its `culprit` ('unknown' only when nothing was busy).
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { blameWindow, clearBusy, noteBusy } from '../page/stall-blame.ts'
-import { createRenderPipelineAsync, markLoaderDismissed } from '../page/pipeline-registry.ts'
+import { blameWindow, clearBusy, longTaskObserverState, noteBusy, noteWasmGrowth, observeLongTasks } from '../page/stall-blame.ts'
+import { createRenderPipeline, createRenderPipelineAsync, getPipelineRegistrySnapshot, markLoaderDismissed } from '../page/pipeline-registry.ts'
 import { createTimingProbe } from '../page/recorder/timing-probe.ts'
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
@@ -56,4 +56,71 @@ test('spans outside the gap, or too short, are not blamed; the longest overlap c
   noteBusy('wasm-grow', 'page wasm +64 MB', now - 200, now)
   const got = blameWindow(now - 200, now)
   assert.deepEqual(got.map((c) => c.name), ['page wasm +64 MB', 'short'])
+})
+
+test('the gap is blamed between frame timestamps, not up to when the recorder ran', () => {
+  clearBusy()
+  while (performance.now() < 600) { /* a frame time above zero */ }
+  const frameAt = performance.now() - 200 // the frame's rAF time; the recorder runs 200 ms later
+  noteBusy('compile', 'real culprit', frameAt - 280, frameAt - 100)
+  noteBusy('upload', 'after the frame', frameAt + 50, frameAt + 150)
+  const { p, anomalies } = probe()
+  p.sampleFrame(300, frameAt, perf)
+  const stall = anomalies.find((a) => a.kind === 'frame_stall')
+  assert.equal(stall.detail.culprit, 'compile real culprit')
+  assert.ok(!stall.detail.culprits.some((c) => c.name === 'after the frame'), 'work after the frame is not blamed')
+})
+
+test('wasm growth is an observation: a measured compile in the same gap outranks it', () => {
+  clearBusy()
+  const now = performance.now()
+  noteBusy('compile', 'march', now - 250, now - 52)
+  noteWasmGrowth(16 * 1048576, 16 * 1048576 + 65536, now)
+  const got = blameWindow(now - 300, now)
+  assert.equal(got[0].name, 'march', 'the 198 ms compile is the culprit')
+  assert.deepEqual(got[1], { kind: 'wasm-grow', name: 'page wasm +64 KiB', ms: 0, overlapMs: 0 }, 'the growth is kept, unmeasured')
+  clearBusy()
+  noteWasmGrowth(16 * 1048576, 80 * 1048576, now)
+  assert.equal(blameWindow(now - 300, now)[0].name, 'page wasm +64 MB', 'alone, the growth is named')
+})
+
+test('every compile asked for after the loader counts in play: idle, failed, sync and unfinished ones', async () => {
+  const finish = new Map()
+  const device = {
+    createRenderPipelineAsync: (d) => d.label === 'bad' ? Promise.reject(new Error('no')) : new Promise((r) => { finish.set(d.label, () => r({ label: d.label })) }),
+    createRenderPipeline: (d) => ({ label: d.label }),
+  }
+  markLoaderDismissed(device)
+  await createRenderPipelineAsync(device, { label: 'bad' }, { warmPhase: 'boot' }).catch(() => {})
+  const idle = createRenderPipelineAsync(device, { label: 'idle-one' }, { warmPhase: 'idle' })
+  createRenderPipeline(device, { label: 'sync-one' }, { warmPhase: 'lazy', allowSync: true })
+  const studio = createRenderPipelineAsync(device, { label: 'studio-one' }, { warmPhase: 'studio' })
+  const snap = getPipelineRegistrySnapshot(device)
+  assert.equal(snap.latePipelineCompiles, 1, 'the old count saw only the finished sync compile')
+  assert.equal(snap.playCompilesStarted, 3, 'failed, idle (unfinished) and sync compiles all count; studio does not')
+  assert.equal(snap.playCompilesPending, 1, 'the idle compile is still running')
+  assert.deepEqual(snap.playCompileLabels, ['bad', 'idle-one', 'sync-one'])
+  for (const f of finish.values()) f()
+  await Promise.all([idle, studio])
+  assert.equal(getPipelineRegistrySnapshot(device).playCompilesPending, 0)
+})
+
+test('the long-task observer is shared across recorders and disconnects when the last lets go', () => {
+  const saved = globalThis.PerformanceObserver
+  let made = 0
+  let disconnected = 0
+  globalThis.PerformanceObserver = class { static supportedEntryTypes = ['longtask']; constructor() { made++ } observe() {} disconnect() { disconnected++ } }
+  try {
+    const a = observeLongTasks()
+    const b = observeLongTasks()
+    assert.equal(made, 1, 'one observer for two recorders')
+    a()
+    a()
+    assert.equal(disconnected, 0, 'still held by the second')
+    b()
+    assert.equal(disconnected, 1, 'disconnected with the last')
+    assert.deepEqual(longTaskObserverState(), { holders: 0, connected: false })
+  } finally {
+    globalThis.PerformanceObserver = saved
+  }
 })
