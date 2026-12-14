@@ -344,9 +344,10 @@
       "label": "v1:intro",
       "targetLevel": "L3",
       "currentLevel": "L1",
-      "summary": "Toro Furia police chase -> escape -> garage contact dialogue, name & character picker -> 1-of-3 starter car -> exit phone text installing Valet app.",
+      "summary": "Escape in the Toro Furia, meet Mack and discover the Blueprint Core, print a local ID, take one starter and install Valet before free roam in North Beach.",
       "gates": [
         "node games/voxels-world/test/act-zero.mjs",
+        "node games/voxels-world/test/mack.mjs",
         "node games/voxels-world/test/sf-act-zero.mjs",
         "node games/voxels-world/test/intro-chase.mjs",
         "node games/voxels-world/test/intro-route.mjs",
@@ -357,19 +358,27 @@
         "games/voxels-world/places/sf/intro/",
         "engine/sf/intro/",
         "games/voxels-world/test/act-zero.mjs",
+        "games/voxels-world/test/mack.mjs",
+        "games/voxels-world/test/lib/mack.mjs",
         "games/voxels-world/test/sf-act-zero.mjs",
         "games/voxels-world/places/sf/features/intro.ts",
         "games/voxels-world/places/sf/features/garages.ts",
+        "games/voxels-world/places/sf/garage.ts",
+        "engine/page/valet-assets.ts",
+        "games/voxels-world/places/sf/main/living-wiring.ts",
+        "engine/page/summon.ts",
+        "engine/page/driver.ts",
         "engine/page/phone.ts",
         "engine/page/save.ts"
       ],
       "subchecks": [
         { "id": "intro-act-zero", "text": "The final Act 0 opens at speed on the Bay Bridge, exits downtown and ends with the Toro in Mack’s Bay 2. Radio, boost, hiding and recovery follow play (#1456).", "done": false },
         { "id": "intro-furia-chase", "text": "Chase uses Toro Furia 6.0 + Caliber Hawk cruisers with organic driving/boost/hide tutorial prompts", "done": false },
-        { "id": "intro-garage-identity", "text": "Garage contact dialogue lets player enter name & pick character model", "done": false },
-        { "id": "intro-starter-choice", "text": "Player picks 1 of 3 starter cars (Hoshi WRT / Valor Duelist / Marconi 3), persisted for spawn & Valet", "done": false },
-        { "id": "intro-valet-unlock", "text": "Mechanic heat-clearing line + post-exit phone text installs Valet app on click", "done": false },
-        { "id": "intro-recovery-skip", "text": "Failure/reload recovery & returning-player skip verified end-to-end", "done": false }
+        { "id": "intro-core", "text": "A physical delivery closes Bay 2. Animated Mack removes the cyan-and-gold Blueprint Core from the frunk and locks the case. The garage returns to service after exit.", "done": false },
+        { "id": "intro-garage-identity", "text": "The fictional workbench registry accepts a local alias, previews the actual Style C cast and equips the selected player. Mack greets the driver by name.", "done": false },
+        { "id": "intro-starter-choice", "text": "Confirm exactly one ready car in the bay (blue Hoshi WRT, yellow Valor Duelist or crimson Marconi 3). The car and paint return on load and can be summoned from Valet.", "done": false },
+        { "id": "intro-valet-unlock", "text": "After Mack’s heat advice and about three seconds of driving outside, his BayOS message installs working Valet on tap. Intro completion leaves the driver in North Beach without a job.", "done": false },
+        { "id": "intro-recovery-skip", "text": "Desktop and touch recover from retries, interrupted picks and reloads. Returning saves skip silently and replay preserves the first ID, keys, purchases, rewards and free test drives.", "done": false }
       ],
       "signoffs": []
     },

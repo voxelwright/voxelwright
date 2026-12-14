@@ -62,6 +62,7 @@ import type { HeroRenderer } from '../../../../../engine/page/hero-mesh.ts'
 import type { Hud } from '../../../../../engine/page/hud.ts'
 import type { Input } from '../../../../../engine/page/input.ts'
 import { highwayTest } from '../intro/opening.ts'
+import { isStarter, starterCar, STARTERS } from '../../../../../engine/page/driver.ts'
 import type { Link } from '../../../../../engine/page/link.ts'
 import type { Living, Making, Thing } from '../../../../../engine/page/living.ts'
 import type { LookThemeId } from '../../../../../engine/page/looks.ts'
@@ -1319,8 +1320,10 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
     },
   })
 
-  const garageChoice: CarChoice = { ...defaultCar }
+  const driver = !far && LOCAL ? save.get('driver') : null
+  const garageChoice: CarChoice = driver ? starterCar(driver.starter) : { ...defaultCar }
   const summonCarNow = async () => {
+    if (introAsked && !highwayTest(query) && save.get('intro')?.state === 'unseen') return null
     getTelemetry()?.event('summon')
     const choice: CarChoice = { ...garageChoice }
     const thing = await carSummon.summon(choice)
@@ -1373,8 +1376,8 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
   const remadeOf = (kind: CarKind, paint: Respray | null): Remade | null => {
     const respray = paint ? { respray: coatOf(paint) } : {}
     if (kind.from === 'summon') {
-      return Object.hasOwn(carModels, kind.model) && Object.hasOwn(carColors, kind.color)
-        ? { model: kind.model as keyof typeof carModels, color: kind.color as keyof typeof carColors, rims: kind.rims, ...respray }
+      return (isStarter(kind.model) || Object.hasOwn(carModels, kind.model)) && Object.hasOwn(carColors, kind.color)
+        ? { model: kind.model as CarChoice['model'], color: kind.color as keyof typeof carColors, rims: kind.rims, ...respray }
         : null
     }
     if (kind.from === 'street') {
@@ -1427,7 +1430,7 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
         // (In the colour it wears: a garage's respray, by its swatch's name, over the colour it was made in, #752.)
         const sprayed = k && k.from !== 'other' ? paintName(k.respray) : null
         const name = k?.from === 'summon'
-          ? `${(sprayed ?? k.color).toLowerCase()} ${(carModels[k.model as keyof typeof carModels] ?? 'car').toLowerCase()}`
+          ? `${(sprayed ?? k.color).toLowerCase()} ${(isStarter(k.model) ? STARTERS[k.model].name : carModels[k.model as keyof typeof carModels] ?? 'car').toLowerCase()}`
           : k?.from === 'street'
             ? (sprayed ? `${sprayed.toLowerCase()} ${k.name}` : k.name)
             : 'car'
@@ -1441,7 +1444,7 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
   }
 
   // The settings' Saved game row: forgetting also holds what is remembered for the rest of this page.
-  // "Play the intro" replays Act 0 without losing the saved place or car.
+  // "Play the intro" replays the bridge, Bay 2 and the Valet handoff.
   const savedGame: SavedGameController = {
     forget: () => {
       forgetPlace(save)

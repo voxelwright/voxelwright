@@ -256,7 +256,7 @@ export function toRoom(fit: WalkInPlacement, x: number, z: number): [lx: number,
  * tool chests and a pegboard at the back, and the door cut through the front with a steel frame and the roller
  * door rolled up over it. What is in front of the door, up to its height, is cleared (a shop's trim, its awning).
  */
-export function bayEdit(bay: Bay, mack = false): Edit {
+export function bayEdit(bay: Bay, mack = false, raised = false): Edit {
   const { fit, door } = bay
   const W = Math.round(fit.widthM * M), H = Math.round(fit.heightM * M), D = Math.round(fit.depthM * M), y0 = fit.floorYCells
   /** The bay's parts in the room's own terms (cells: across, up, in; high ends exclusive), a later one over an earlier. */
@@ -298,8 +298,14 @@ export function bayEdit(bay: Bay, mack = false): Edit {
     const enamel = k(STEEL, hue(0, 5)), timber = k(WOOD, hue(2, 6))
     const warm = k(LAMP, hue(3, 1)), cool = k(LAMP, hue(14, 1))
     const top = door.high + 1, bottom = Math.max(23, top - 10)
-    for (let y = bottom; y < top; y++) put(door.left, door.right, y, y + 1, -1, 1, k(STEEL, grey(y % 3 === 0 ? 9 : 5)))
-    put(door.left, door.right, bottom, bottom + 1, -1, 1, k(STEEL, hue(4, 4)))
+    // Return the two brick walls to the jambs. A shop's original pedestrian
+    // doorway would otherwise leave a strip of street beside the closed roller.
+    put(0, door.left - 2, 1, H - 1, 0, 1, k(BRICK, hue(1, 6)))
+    put(door.right + 2, W, 1, H - 1, 0, 1, k(BRICK, hue(1, 6)))
+    if (!raised) {
+      for (let y = bottom; y < top; y++) put(door.left, door.right, y, y + 1, -1, 1, k(STEEL, grey(y % 3 === 0 ? 9 : 5)))
+      put(door.left, door.right, bottom, bottom + 1, -1, 1, k(STEEL, hue(4, 4)))
+    }
     // A projecting bay number faces drivers coming up South Van Ness.
     // It clears the hanging shop sign and the whole width of the driveway.
     const a = door.left - 3
@@ -644,6 +650,8 @@ export interface ServiceNeeds<T> {
   where(car: T): { at: readonly number[]; front: readonly number[]; speed: number } | null
   /** Only this car, at the delivery bay, may begin work during a bound delivery. */
   deliveryCar?(): T | null
+  /** A story delivery takes over at the same stop line, before a repair starts. */
+  received?(): void
   /** The bays there are now. */
   bays(): readonly Bay[]
   /** Holds the car still (or lets it go). */
@@ -733,6 +741,7 @@ export function service<T>(n: ServiceNeeds<T>): Service<T> {
         const b = n.bays().find((b) => inBay(b, w.at))
         const target = n.deliveryCar?.()
         if (!b || (target && (target !== r || b.site.id !== DELIVERY_GARAGE))) return
+        if (target && n.received) { n.received(); return }
         bay = b; car = r; mended = false; fresh = false; busy = false; out = false
         wore = picked = n.paint(r)
         n.hold(true)

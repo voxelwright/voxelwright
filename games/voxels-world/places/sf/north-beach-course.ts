@@ -5,6 +5,9 @@ export { pickupSettled } from './street-course.ts'
 
 export const PIZZA = { x: 52160.9, z: 66151.6 }
 export const START = { x: 52150, z: 66136.6, yaw: Math.atan2(-1, -0.163) }
+// Use the westbound lane of Union Street, 80 m beyond the pizza pickup.
+// The pickup itself is on the Telegraph Hill side of the district boundary.
+export const FREE_ROAM = { x: 52070, z: 66149.6, yaw: START.yaw }
 export const FINISH = { x: 51764.2, z: 66026.2, address: 'Columbus Ave · North Beach', roadNx: 0.65, roadNz: -0.76, seed: 1455 }
 export const TURN = { x: 52015, z: 66161 }
 const dx = -167, dz = -79, len = Math.hypot(dx, dz)

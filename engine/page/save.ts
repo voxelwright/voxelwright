@@ -9,6 +9,7 @@
 // Each record has one owner (the file named beside it in `Records` and `PREFS`) and carries the time it was last
 // written. Two tabs merge record by record, newer `at` wins (a cleared record is a `gone` stub with its own time), so
 // one tab never overwrites another's whole blob. Street bests and North Beach progress opt into per-field merging.
+// For the opening, a deliberate replay starts a new run, and completion or Skip beats checkpoints of the same run.
 // Writes are batched in memory and flushed every `flushMs`, on
 // `pagehide` and when the page is hidden.
 //
@@ -32,13 +33,16 @@
 // Secrets (provider keys, sign-in tokens, the helper's secret) are not kept here and must never be: they stay in their
 // own keys with their own lifetimes (models.ts, connect.ts, ask.ts, sound/radio-providers.ts, studio/).
 import { MATTE_FINISH, isRespray, type Respray } from './paint.ts'
+import { isCheckpoint, isDriver, starterCar, type BayCheckpoint, type Driver } from './driver.ts'
 
 /** Where the save lives in localStorage. */
 export const SAVE_KEY = 'voxelwright.save'
 /** Where unreadable saves and records are kept aside, newest last. */
 export const ASIDE_KEY = 'voxelwright.save.aside'
 /** The format this build writes. A blob with a higher `v` is a newer build's and is never written over. */
-export const SAVE_VERSION = 1
+// Version 2 keeps all version 1 records. Older builds must leave Bay 2
+// checkpoints and the new starter models alone when their tabs wake up.
+export const SAVE_VERSION = 2
 /** How many unreadable copies are kept aside. */
 export const ASIDE_LIMIT = 4
 /** How long a write waits in memory before it is flushed (ms). */
@@ -79,7 +83,11 @@ export interface CarRecord extends Pinned {
 export interface VisitRecord { first: number; last: number; count: number }
 
 /** Whether the first-visit intro has played (#712). `stage` is the stage it was skipped at. */
-export type IntroRecord = { state: 'unseen' } | { state: 'skipped'; stage: string } | { state: 'completed' }
+export type IntroRecord = { run?: number } & (
+  | { state: 'unseen'; bay?: BayCheckpoint }
+  | { state: 'skipped'; stage: string }
+  | { state: 'completed' }
+)
 
 /** The loading sequence the player chose (#710). */
 export interface LoaderRecord { id: string }
@@ -98,7 +106,7 @@ export interface MoneyRecord {
 }
 
 /** Every typed record, by name. Owner of each: place, car, visit — remember.ts; intro — intro/ (#712); loader — loading (#710); money — money.ts (#1087). */
-/** A car bought at an Auto Store: the model, the coat it was bought in (none: as it comes) and when. */
+/** An owned car, its original coat (none for the factory colour) and when it was acquired. */
 export interface OwnedCarRecord { model: string; respray?: Respray; bought: number }
 /** The player's bought cars (owner: auto-stores.ts); the Valet marks them. */
 export interface OwnedRecord { cars: OwnedCarRecord[] }
@@ -108,6 +116,8 @@ export interface Records {
   car: CarRecord
   visit: VisitRecord
   intro: IntroRecord
+  /** The first ID issued with the keys. Replaying the intro only changes the current checkpoint. */
+  driver: Driver
   loader: LoaderRecord
   money: MoneyRecord
 }
@@ -181,6 +191,8 @@ export type SaveState = 'kept' | 'this-visit' | 'newer-save'
 export interface Save {
   /** A record, or null if there is none (or it was cleared). */
   get<K extends RecordName>(name: K): Records[K] | null
+  /** Auto Store purchases plus the starter on the first issued ID, once per model. */
+  collection(): readonly OwnedCarRecord[]
   /** Writes a record: in memory now, to storage at the next flush. Throws on a value that fails the record's check (a bug in the caller). */
   set<K extends RecordName>(name: K, value: Records[K]): void
   /** Forgets a record, here and, at the next flush, in every tab. */
@@ -213,6 +225,20 @@ export interface SaveOptions {
 }
 
 type Stored = { at: number; value: unknown } | { at: number; gone: true }
+// These records have already passed CHECKS. Older saves belong to the first run.
+function compareRecords(name: string, a: Stored, b: Stored) {
+  if (name === 'intro' && 'value' in a && 'value' in b) {
+    const left = a.value as IntroRecord, right = b.value as IntroRecord
+    const runs = (left.run ?? 0) - (right.run ?? 0)
+    if (runs) return runs
+    // An accepted installation outranks any pending choice in the same
+    // run, even if the other tab flushed a queued write with a faster clock.
+    const progress = (v: IntroRecord) => v.state !== 'unseen' ? 2 : v.bay?.stage === 'handoff' ? 1 : 0
+    const advance = progress(left) - progress(right)
+    if (advance) return advance
+  }
+  return a.at - b.at
+}
 type Blob = { v: number; records: Record<string, Stored> }
 
 const finite = (n: unknown): n is number => typeof n === 'number' && Number.isFinite(n)
@@ -239,7 +265,10 @@ const CHECKS: { [K in RecordName]: (v: unknown) => v is Records[K] } = {
   place: (v): v is PlaceRecord => isPose(v) && isPinned(v as unknown as Record<string, unknown>),
   car: (v): v is CarRecord => obj(v) && isCarKind(v.car) && isPose(v.pose) && finite(v.left) && isPinned(v),
   visit: (v): v is VisitRecord => obj(v) && finite(v.first) && finite(v.last) && Number.isInteger(v.count) && (v.count as number) >= 0,
-  intro: (v): v is IntroRecord => obj(v) && typeof v.state === 'string' && INTRO_STATES.has(v.state) && (v.state !== 'skipped' || str(v.stage, 64)),
+  intro: (v): v is IntroRecord => obj(v) && typeof v.state === 'string' && INTRO_STATES.has(v.state)
+    && (v.run === undefined || (Number.isSafeInteger(v.run) && (v.run as number) >= 0))
+    && (v.state !== 'skipped' || str(v.stage, 64)) && (v.state !== 'unseen' || v.bay === undefined || isCheckpoint(v.bay)),
+  driver: isDriver,
   loader: (v): v is LoaderRecord => obj(v) && str(v.id, 64),
   money: (v): v is MoneyRecord => obj(v) && finite(v.balance) && (v.balance as number) >= 0 && finite(v.earned) && (v.earned as number) >= 0 && finite(v.spent) && (v.spent as number) >= 0,
 }
@@ -351,7 +380,7 @@ export function openSave(o: SaveOptions): Save {
           dirty.add(name)
           continue
         }
-      } else if (mine && mine.at >= e.at) continue
+      } else if (mine && compareRecords(name, mine, e) >= 0) continue
       mem.set(name, e)
       dirty.delete(name)
       if (tell) for (const fn of watchers.get(name) ?? []) fn('gone' in e ? null : mapResprays(name, e.value, readRespray))
@@ -478,7 +507,10 @@ export function openSave(o: SaveOptions): Save {
       adopt(read.blob.records, true)
       // Two tabs that flushed at the same moment: whichever wrote second carried the other's older view. Anything
       // this tab holds newer than what was written goes out again at its next flush.
-      for (const [name, mine] of mem) { const theirs = read.blob.records[name]; if (!theirs || theirs.at < mine.at) { dirty.add(name); schedule() } }
+      for (const [name, mine] of mem) {
+        const theirs = read.blob.records[name]
+        if (!theirs || compareRecords(name, mine, theirs) > 0) { dirty.add(name); schedule() }
+      }
     }
     else if (read.kind === 'newer') { state = 'newer-save'; problem = `a newer build's save (v${read.v}) was written; this page keeps changes for this visit only` }
   }
@@ -494,6 +526,13 @@ export function openSave(o: SaveOptions): Save {
     get(name) {
       const e = mem.get(name)
       return e && 'value' in e ? (mapResprays(name, e.value, readRespray) as Records[typeof name]) : null
+    },
+    collection() {
+      // Only Auto Stores writes the purchased list. A concurrent grant cannot erase a paid car or its paint.
+      const cars = this.get('owned')?.cars ?? []
+      const model = this.get('driver')?.starter
+      if (!model || cars.some(c => c.model === model)) return cars
+      return [...cars, { model, respray: starterCar(model).respray, bought: mem.get('driver')!.at }]
     },
     set(name, value) {
       if (!CHECKS[name](value)) throw new Error(`save.set: the ${name} record is not well formed`)

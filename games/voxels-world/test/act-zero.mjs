@@ -18,6 +18,7 @@ test('solo start, interrupted game, return, opt-out and explicit replay', () => 
   for (const saved of [{ state: 'completed' }, { state: 'skipped', stage: 'hide' }]) {
     assert.ok(!open('', saved))
     assert.ok(open('intro=1', saved))
+    for (const place of ['realm=demo', 'shared=1', 'join=room', 'scenario=hill']) assert.ok(!open(place + '&intro=1', saved))
   }
   for (const q of ['at=1,2,3', 'intro=0', 'first=0', 'll=1,2', 'scenario=hill', 'shared=1', 'delivery=1', 'arrival=1', 'intro=1&join=room']) assert.ok(!open(q), q)
   assert.equal(afterOpening('https://example.org/sf?intro=1&route=101&sound=0#test'), 'https://example.org/sf?sound=0#test')

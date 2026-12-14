@@ -165,7 +165,7 @@ export const DRAWER_MAX_PX = 440
 /** The home screen's order: the 6th place is kept for Messages (mission texts, the Valet unlock). */
 export const BAYOS_HOME_ORDER = ['doorsmash', 'garage', 'fixer', 'radio', 'map', 'messages'] as const
 /** Every route BayOS opens: the home screen and its apps (`garage` is Valet, `police`'s app is `fixer`). */
-export const BAYOS_ROUTES = ['home', 'doorsmash', 'garage', 'fixer', 'radio', 'map'] as const
+export const BAYOS_ROUTES = ['home', ...BAYOS_HOME_ORDER] as const
 
 export function bayosForm(o: { coarse: boolean; vw: number; vh: number; driving: boolean; app: boolean }): BayForm {
   if (!o.coarse) return 'desk'

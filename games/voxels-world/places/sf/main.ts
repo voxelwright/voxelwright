@@ -15,7 +15,7 @@ import { embedded, hear } from '../../../../engine/page/host.ts'
 import { hud } from '../../../../engine/page/hud.ts'
 import { setDefaultSpeedUnit } from '../../../../engine/page/hud-shell.ts'
 import { input } from '../../../../engine/page/input.ts'
-import { BAY_DAWN_HOUR, highwayTest, startOpening } from './intro/opening.ts'
+import { afterOpening, BAY_DAWN_HOUR, bindOpening, highwayTest, startOpening } from './intro/opening.ts'
 import { createKeyGate } from '../../../../engine/page/key-gate.ts'
 import { LOCAL, PUBLIC_RELEASE, realmQuery } from '../../../../engine/page/local.ts'
 import type { Person } from '../../../../engine/page/people.ts'
@@ -341,16 +341,12 @@ function buildTier2WorldPlugin(loadGameplay: LoadGameplay): EnginePlugin<GameSer
 }
 
 function pageServices(place: PlaceManifest | null, fromColdStudio: boolean) {
-  if (
-    LOCAL &&
-    !globalThis.VW_LANDING &&
-    !fromColdStudio &&
-    !embedded &&
-    hasSupportedIntroScript(place) &&
-    startOpening(query, save.get('intro'), !!save.get('visit'), PUBLIC_RELEASE)
-  ) {
-    query.set('intro', '1')
-  }
+  const solo = LOCAL && !fromColdStudio && !embedded
+  const playOpening = !globalThis.VW_LANDING && (solo || query.get('intro') === '1') && hasSupportedIntroScript(place)
+    && startOpening(query, save.get('intro'), !!save.get('visit'), PUBLIC_RELEASE)
+  if (playOpening) query.set('intro', '1')
+  else if (query.get('intro') === '1') query.delete('intro')
+  const opening = bindOpening(save, playOpening && !highwayTest(query), () => location.replace(afterOpening(location.href)))
 
   const FEATURE_ORDER = ['pacing', 'delivery', 'intro', 'garages', 'autoStores', 'police', 'carplay', 'tireRubber', 'racing', 'racingMix', 'raceTuner'] as const
   const BOOT_FEATURES = [pacingFeature, carplayFeature, tireRubberFeature, racingMixFeature] as const
@@ -368,6 +364,7 @@ function pageServices(place: PlaceManifest | null, fromColdStudio: boolean) {
   const compat = createCompatHarness()
   const services = createGameServices({
     env: {
+      opening,
       query,
       canvas,
       laid,

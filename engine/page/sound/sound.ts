@@ -53,6 +53,25 @@ export interface Play {
 }
 export interface Told { voices: number; stolen: number; peak: number; held: number; dropped: number; reset: number; ms: number; worst: number; blocks: number; frame: number; /** The names of the held tones that sound now. */ named?: number[] }
 
+/** A closed room can hush the street without cancelling a louder effect or unmuting a paused game. */
+export function worldHushControl(send: (which: number, value: number) => void) {
+  let floor = 0, world = 0
+  return {
+    set(which: number, value: number) {
+      if (which === SET.worldHush) {
+        world = value
+        value = Math.max(floor, value)
+      }
+      send(which, value)
+    },
+    setWorldHushFloor(value: number) {
+      if (floor === value) return
+      floor = value
+      send(SET.worldHush, Math.max(floor, world))
+    },
+  }
+}
+
 export interface Sound {
   readonly context: AudioContext
   /** Whether it can be heard yet: a touch or a key has started it. */
@@ -63,6 +82,7 @@ export interface Sound {
   listen(eye: readonly [number, number, number], yaw: number): void
   /** Sets a bed's level, the room or a bus (SET). */
   set(which: number, value: number): void
+  setWorldHushFloor(value: number): void
   /** Plays a patch inside the head, on `BUS.head`: as it is, whatever the world's bus is hushed or dulled to. */
   head(patch: Patch, how?: Play): boolean
   /** A place as the ears have it: how loud (0 to 1), which side (-1 to 1), how dull (Hz), how late (s). */
@@ -429,11 +449,11 @@ export async function sound(opts: SoundOpts = {}): Promise<Sound> {
       if (raw.length >= 1 && Number.isFinite(raw[0])) roomEnclosure = Math.max(0, Math.min(1, raw[0]))
       node.port.postMessage({ acoustics: raw })
     },
-    set(which, value) {
+    ...worldHushControl((which, value) => {
       if (which === ACOUSTIC.enclosure && Number.isFinite(value)) roomEnclosure = Math.max(0, Math.min(1, value))
       if (which >= 0 && which < raw.length) raw[which] = value
       applyBus(which, value)
-    },
+    }),
     getVolume() { return { ...volumePrefs } },
     setVolume(patch) {
       volumePrefs = sanitizeAudioPrefs({ ...volumePrefs, ...patch }, volumePrefs)

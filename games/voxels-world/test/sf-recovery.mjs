@@ -4,6 +4,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { place } from '../../../engine/page/bay.ts'
 import { Route, START_M } from '../places/sf/intro/chase.ts'
+import { FREE_ROAM } from '../places/sf/north-beach-course.ts'
 import { parseMap } from '../../../engine/page/nav-data.ts'
 import { CLEAR_AHEAD, clearAhead, facilityNear, findLanding, findOpenLanding, ON_FOOT_LANDING, openHeading, opensOnto, shoreNear } from '../../../engine/page/player-recovery.ts'
 import { POLICE_STATIONS } from '../../../engine/sf/map.mjs'
@@ -122,4 +123,11 @@ const car = { radius: 34, height: 28, rise: 5 }
 const elevated = findLanding(ground, { x, z }, { x, z }, car, true, car.radius, deck)
 assert.ok(elevated && Math.abs(elevated.y - deck) < 15, 'the car should recover on the bridge deck')
 console.log('ok   the Bay Bridge can clear a car on the same deck')
-console.log('sf-recovery: 8 checks passed')
+// A delivery address is not necessarily in the district advertised at the end of the intro.
+const street = { x: Math.round(FREE_ROAM.x * 10), z: Math.round(FREE_ROAM.z * 10) }
+assert.equal(facilityNear(map.places, 'hood', street)?.name, 'North Beach', 'the district shown to the driver after installing Valet')
+ground.loaded(street.x, street.z, CLEAR_AHEAD + car.radius)
+const y = ground.feet(street.x, street.z)
+assert.ok(y > 0 && clearAhead(ground, { ...street, y }, FREE_ROAM.yaw, car, true) >= CLEAR_AHEAD)
+console.log('ok   the starter faces open road in North Beach')
+console.log('sf-recovery: 9 checks passed')

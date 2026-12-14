@@ -3,6 +3,7 @@
 // sports coupe aligned with the road, capping to 1 unmounted summoned car so it never leaks bodies.
 import { actions } from './actions.ts'
 import { fleetModels } from './valet-models.ts'
+import { STARTERS, type Starter } from './driver.ts'
 import { headingOf, LEFT_NEAR } from './homecoming.ts'
 import { coatOf, type Coat, type Respray } from './paint.ts'
 import { POLISHED } from './spells.ts'
@@ -86,7 +87,7 @@ export interface CarSummon {
 
 export const carModels = { ...fleetModels, coupe: 'Sports coupe', kart: 'Racing kart' } as const
 export const carColors = { Red: 20, Blue: 180, Green: 100, White: 1, Silver: 5 } as const
-export type CarModel = keyof typeof carModels
+export type CarModel = keyof typeof carModels | Starter
 export interface CarChoice { model: CarModel; rims?: 'bronze'; color: keyof typeof carColors; /** A bought car's own coat, worn instead of `color`. */ respray?: Respray }
 /** A shop front (cells), facing `nx, nz` out into its street. */
 export interface Front { x: number; z: number; nx: number; nz: number }
@@ -312,6 +313,16 @@ export function createCarSummon(opts: SummonOptions): CarSummon {
   }
 
   const buildCar = async (model: CarModel, paint: number, matte?: boolean, respray?: { hex?: string | null; finish?: number | null }): Promise<Omit<Making, 'low'>> => {
+    if (model === 'hoshi_wrt' || model === 'valor_duelist') {
+      const { name, body } = STARTERS[model]
+      const car = await opts.loadFleetCar(body, paint, matte, respray)
+      const rally = model === 'hoshi_wrt'
+      const motor = { ...car.motor, ...(rally
+        ? { grip: 1.54, power: 116, top: 510, steer: 0.69, sport: 0.7, heavy: 0.16 }
+        : { grip: 1.12, power: 145, top: 565, steer: 0.57, sport: 0.58, heavy: 0.76 }),
+        feet: car.motor.feet.map(foot => ({ ...foot, drives: rally || !foot.steers })) }
+      return { ...car, name, modelId: model, powertrain: 'combustion', motor }
+    }
     if (model !== 'coupe' && model !== 'kart') return opts.loadFleetCar(model, paint, matte, respray)
     const baked = await opts.bakeCar?.(model, paint).catch(() => null)
     const { cells, size } = baked ?? (model === 'kart' ? sculptKart({ paint }) : sculptCoupe({ ...GT_COUPE, paint }))

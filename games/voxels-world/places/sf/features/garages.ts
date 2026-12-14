@@ -84,6 +84,8 @@ export interface GaragesFeature extends Feature<'garages', GaragesInit> {
    */
   deliver(toro?: Thing): void
   cancelDelivery(): void
+  /** Hold Bay 2 for Mack's scene or a saved return to it, until the player drives out. */
+  reserveBay(on: boolean): void
   /** Where the delivery is: not asked, on its way, or done (the car brought in). */
   readonly delivery: 'none' | 'going' | 'done'
   /** The work now, and the bays cut so far. */
@@ -181,6 +183,7 @@ function syncBaysList(): void {
 let delivery: 'none' | 'going' | 'done' = 'none'
 let deliveredNow = false
 let toro: Thing | null = null
+let reserved = false
 /** Whether the delivery's route is on the map, and when it was last asked for (seconds). */
 let routed = false, routeAsked = -Infinity, deliveryId = 0
 /** The eye's way into the bay and out: where it was when it began, and since when (seconds). */
@@ -283,10 +286,10 @@ function cutBays(o: GaragesInit, at: readonly number[] | null, seconds: number) 
       console.warn(`garage ${bestSite.id} (${bestSite.name}): its building holds no bay`)
       markers = markers.filter((m) => m.name !== bestSite!.name || m.x !== bestSite!.x)
     } else {
-      const mack = !!toro && bestSite.id === DELIVERY_GARAGE
+      const mack = (!!toro || reserved) && bestSite.id === DELIVERY_GARAGE
       let cached = cachedBayEdits.get(bestSite.id)
       if (!cached || cached.mack !== mack) {
-        cached = { mack, edit: bayEdit(bay, mack) }
+        cached = { mack, edit: bayEdit(bay, mack, reserved && mack) }
         cachedBayEdits.set(bestSite.id, cached)
       }
       cut.set(bestSite.id, o.lay(cached.edit))
@@ -295,10 +298,10 @@ function cutBays(o: GaragesInit, at: readonly number[] | null, seconds: number) 
   } else if (bestSite && bestKind === 'lay') {
     const bay = fitted.get(bestSite.id)
     if (bay) {
-      const mack = !!toro && bestSite.id === DELIVERY_GARAGE
+      const mack = (!!toro || reserved) && bestSite.id === DELIVERY_GARAGE
       let cached = cachedBayEdits.get(bestSite.id)
       if (!cached || cached.mack !== mack) {
-        cached = { mack, edit: bayEdit(bay, mack) }
+        cached = { mack, edit: bayEdit(bay, mack, reserved && mack) }
         cachedBayEdits.set(bestSite.id, cached)
       }
       cut.set(bestSite.id, o.lay(cached.edit))
@@ -426,6 +429,11 @@ export const garagesFeature: GaragesFeature = {
       where: (car) => { const w = o.where(car); return w ? { at: w.at, front: w.front, speed: car === o.riding() ? o.speed() : 0 } : null },
       bays: () => bays,
       deliveryCar: () => delivery === 'going' ? toro : null,
+      received() {
+        if (routed) o.unroute()
+        ui?.goal(null)
+        garagesFeature.reserveBay(true)
+      },
       hold: (on) => o.hold(on),
       repair: (car) => o.repair(car),
       remake: (car, bay, paint, out) => {
@@ -456,6 +464,17 @@ export const garagesFeature: GaragesFeature = {
     if (routed) init?.unroute()
     ui?.goal(null)
     delivery = 'none'; toro = null; routed = false
+  },
+  reserveBay(on) {
+    if (reserved === on) return
+    reserved = on
+    cachedBayEdits.delete(DELIVERY_GARAGE)
+    cutWorkPending = true
+    if (on) {
+      delivery = 'done'; toro = null; routed = false
+      // Clear the static roller. The animated one now owns the whole opening.
+      cut.delete(DELIVERY_GARAGE)
+    }
   },
   markers: () => markers,
   folk(seconds) {
@@ -501,6 +520,7 @@ export const garagesFeature: GaragesFeature = {
     }
     const car = o.riding(), seen = car ? o.where(car) : null, w = seen && (!work.bay || inBay(work.bay, seen.at, 0)) ? seen : null
     cutBays(o, w?.at ?? o.eye().at, frame.seconds)
+    if (reserved) return
     work.tick(dt)
     // The work as it is seen: sparks at the mechanic's wrench while it is mended, a mist of the colour while it is sprayed.
     const phase = work.phase
@@ -545,6 +565,6 @@ export const garagesFeature: GaragesFeature = {
     if (shotOn && init) { lensBack(init); init.shot(null) }
     ui = null; work = null; init = null; shotOn = false
     fitted.clear(); cachedBayEdits.clear(); cut.clear(); bays = []; baysDirty = true; cutWorkPending = false; lastCutScanS = -Infinity; lastCutScanX = -1e9; lastCutScanZ = -1e9; sites = []; markers = []; walkIns = null; walkInGrid = null; placesAsked = -Infinity
-    delivery = 'none'; toro = null; deliveredNow = false; routed = false; lastPhase = 'idle'; mechanic = null
+    delivery = 'none'; toro = null; deliveredNow = false; routed = false; lastPhase = 'idle'; mechanic = null; reserved = false
   },
 }

@@ -639,6 +639,7 @@ export function createCharacterRenderer(
   const maxTexSide = () => rendererOpts?.maxTextureSide ?? (DEVICE === 'phone' ? PHONE_MAX_CHAR_TEX : Infinity)
 
   let playerAvatarId: string | null = null
+  let playerEquip = 0
   let npcDefaultId: string | null = null
   let clipOverride: CharacterClipOverride | null = null
   let lastError: string | null = null
@@ -1738,6 +1739,7 @@ export function createCharacterRenderer(
     load,
     loadBuffer,
     async setPlayerAvatar(nameOrUrl, opts) {
+      const request = ++playerEquip
       if (!nameOrUrl) {
         playerAvatarId = null
         lastPlayerClip = null
@@ -1746,6 +1748,8 @@ export function createCharacterRenderer(
       }
       const { id } = resolveCharacterUrl(nameOrUrl)
       const info = await load(nameOrUrl, opts)
+      // A query avatar can finish after the driver has printed a new ID.
+      if (request !== playerEquip) return null
       playerAvatarId = id
       const m = models.get(id)
       if (m && !m.needsActions) { m.needsActions = true; m.borrowFor = 0 }

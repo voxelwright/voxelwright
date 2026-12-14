@@ -134,8 +134,9 @@ function fixture(transfer = false) {
   let moved = { ...START }, deliveries = 0, cancelled = 0, pickups = 0, notice = '', sink
   let release, paused = false, blocked = '', active = true, broadcasts = 0, onAir = false
   const control = () => ({ dataset: {}, getAttribute: () => null, setAttribute() {}, querySelector: () => null })
-  const sub = control(), cargo = control()
-  const panel = { ...control(), querySelector: s => s === '.nb-line' ? sub : control(), querySelectorAll: () => [cargo, control()], remove() {} }
+  const sub = control(), cargo = control(), title = control()
+  const strip = { ...control(), querySelector: s => s === '.vx-event-banner-title' ? title : control() }
+  const panel = { ...control(), querySelector: s => s === '.nb-line' ? sub : strip, querySelectorAll: () => [cargo, control()], remove() {} }
   const alive = { riding: car, telemetry: { kmh: 0 }, where: () => ({ at: [moved.x * 10, 35, moved.z * 10], front: [0, 0, -1] }) }
   const engine = { setStreetStunts: s => { sink = s }, resetSession: () => sink?.settle(0) }
   const run = createNorthBeach({
@@ -156,7 +157,7 @@ function fixture(transfer = false) {
     deliver(orderId) { deliveries++; run.finish('perfect', { orderId, totalPay: 80, flags: [] }) },
   })
   return {
-    run, alive, sub, cargo, landings, pause() { paused = true }, resume() { release() },
+    run, alive, sub, cargo, landings, title, strip, panel, pause() { paused = true }, resume() { release() },
     get state() { return { deliveries, cancelled, pickups, notice, broadcasts } },
     block(reason) { blocked = reason }, available(v) { active = v },
     radio() { onAir = true },
@@ -225,6 +226,47 @@ test('an interrupted courier placement rolls back exactly once and releases the 
     f.run.destroy()
     assert.deepEqual(f.landings, [false], cause)
   }
+})
+
+test('waiting out the welcome in the square preserves Nico’s tip and the optional invitation', () => {
+  const f = fixture()
+  f.place(acrossSquare(8, 0))
+  f.run.welcome()
+  f.run.frame(5.9)
+  assert.ok(f.run.bySquare && f.panel.hidden)
+  f.run.frame(0.2)
+  assert.ok(!f.panel.hidden && !f.strip.hidden && !f.title.hidden)
+  assert.match(f.title.textContent ?? '', /Nico/)
+  f.run.frame(3)
+  assert.ok(!f.panel.hidden && !f.strip.hidden && !f.title.hidden)
+  assert.match(f.title.textContent, /Nico/)
+  f.run.frame(2)
+  assert.ok(!f.panel.hidden && !f.cargo.hidden && typeof f.cargo.onclick === 'function')
+  assert.equal(f.cargo.textContent, 'DoorSmash')
+  assert.ok(!f.run.active)
+  f.run.destroy()
+})
+
+test('a reward at the welcome deadline delays Nico without losing his tip or the invitation', t => {
+  for (const key of ['vw.north-beach.v1', 'vw.street-records.v1']) {
+    const before = save.prefs.getItem(key)
+    save.prefs.removeItem(key)
+    t.after(() => before ? save.prefs.setItem(key, before) : save.prefs.removeItem(key))
+  }
+  const f = fixture()
+  t.after(() => f.run.destroy())
+  f.place(acrossSquare(8, 0))
+  f.run.welcome()
+  f.run.frame(5.9)
+  f.bank('Union St', 'drift', 12, 180)
+  f.run.frame(0.2)
+  assert.match(f.title.textContent, /Union slide/)
+  f.run.frame(4.5)
+  assert.ok(!f.panel.hidden && !f.strip.hidden && !f.title.hidden)
+  assert.match(f.title.textContent, /Nico/)
+  f.run.frame(5)
+  assert.ok(!f.panel.hidden && !f.cargo.hidden && typeof f.cargo.onclick === 'function')
+  assert.equal(f.cargo.textContent, 'DoorSmash')
 })
 
 test('cargo damage shares the tap target and later lines can still be read', async () => {

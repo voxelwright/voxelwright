@@ -62,6 +62,27 @@ const norm = (a) => { const l = Math.hypot(...a) || 1; return [a[0] / l, a[1] / 
 const drawnYaw = (inst) => Math.atan2(-inst.model[8], inst.model[10])
 const wrap = (a) => Math.atan2(Math.sin(a), Math.cos(a))
 
+// At the frunk, check the drawn hands against the two lower edges of the
+// module. Merely attaching it to a reading clip leaves a palm out of reach.
+check(() => {
+  const asset = byName.get(SF_SPECIALIST_SKINS.clerk)
+  const inst = createAnimInstance(asset)
+  const p = { at: [0, 0, 0], yaw: 0, seed: 1086001, reading: 1, handR: new Float64Array(12) }
+  const hands = ['Left', 'Right'].map(side => asset.nodes.findIndex(n => n.name.endsWith(side + 'HandIndex2')))
+  assert.ok(hands.every(id => id >= 0))
+  for (let i = 0; i < 90; i++) {
+    const h = 11.31 + 0.09 * Math.sin(i * DT * 2.5)
+    p.carry = { left: [-1.24, h, -4.4], right: [1.24, h, -4.4], weight: 1 }
+    stepCharacterAnim(inst, p, [0, 0, 0], i * DT)
+    for (const [side, joint] of hands.entries()) {
+      const target = side ? p.carry.right : p.carry.left
+      const miss = Math.hypot(...sub(world(inst, joint), target)) * 10
+      assert.ok(miss < 5, `Mack's index finger misses the grip by ${miss.toFixed(1)} cm`)
+    }
+  }
+  ok('Mack supports the Core with both hands through the inspection')
+})
+
 // #1427. A loose wrist's thumb axis used to roll the whole prop across the thigh.
 // Measure the actual grip and finger joints through the idle and a moving carry.
 check(() => {
