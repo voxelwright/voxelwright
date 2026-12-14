@@ -44,6 +44,9 @@ function createFakeD1() {
     if (q.startsWith('CREATE TABLE') || q.startsWith('CREATE INDEX')) {
       return { success: true, results: [] }
     }
+    if (q.startsWith('DELETE FROM feedback_blobs')) return { success: true, results: [] }
+    if (q.startsWith('SELECT COALESCE(SUM(LENGTH(bytes))')) return { success: true, results: [{ n: 0 }] }
+    if (q.startsWith('INSERT OR REPLACE INTO feedback_blobs')) return { success: true, results: [] }
     if (q.startsWith('INSERT INTO feedback_budget')) {
       const [day, cap] = params
       const n = budget.get(day) ?? 0
@@ -626,9 +629,10 @@ test('D1-only ingestion works without R2 and PATCH /api/admin/hotspots drives op
   }), env, ctx)
   assert.equal(res.status, 202)
   const postBody = await res.json()
-  assert.deepEqual(postBody.storage, { d1: true, r2: false })
-  assert.equal(postBody.traceKey, null)
-  assert.equal(postBody.shotKey, null)
+  // No R2 bound: the blobs are kept in D1 (#1735), and the row says so.
+  assert.deepEqual(postBody.storage, { d1: true, r2: false, blobs: true })
+  assert.equal(postBody.traceKey, `d1:trace/${postBody.id}`)
+  assert.equal(postBody.shotKey, `d1:shot/${postBody.id}`)
   await Promise.all(waitUntil)
 
   const reportRow = db.reports.get(postBody.id)

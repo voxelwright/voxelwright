@@ -1,0 +1,50 @@
+#!/usr/bin/env node
+// Reads the screenshot and trace a report kept in D1 (no R2 bound, #1735) and writes them to files:
+//   node deploy/feedback-blob.mjs <report_id> [--out dir] [--db <d1 id>]
+// A report row says where each blob went in r2_shot_key / r2_trace_key: `d1:<kind>/<id>` here, `skip:<reason>` dropped.
+import { mkdirSync, writeFileSync } from 'node:fs'
+import { join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { DEFAULT_FEEDBACK_D1_ID, parseCliArgs, runCfD1Query } from './hotspots.mjs'
+
+const EXT = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp' }
+
+/** The rows of `feedback_blobs` for one report, with `bytes` as hex (a D1 JSON answer cannot carry a BLOB). */
+export function fetchBlobRows(dbId, reportId, exec) {
+  const opts = exec ? { exec } : {}
+  return runCfD1Query(
+    dbId,
+    'SELECT kind, content_type, content_encoding, hex(bytes) AS hex FROM feedback_blobs WHERE report_id = ?',
+    [reportId],
+    opts,
+  )
+}
+
+export function fileNameFor(reportId, row) {
+  if (row.kind === 'trace') return `${reportId}.trace.json${row.content_encoding === 'gzip' || row.content_type === 'application/gzip' ? '.gz' : ''}`
+  return `${reportId}.shot.${EXT[row.content_type] ?? 'bin'}`
+}
+
+export function writeBlobs(reportId, rows, outDir) {
+  mkdirSync(outDir, { recursive: true })
+  return rows.map((row) => {
+    const file = join(outDir, fileNameFor(reportId, row))
+    writeFileSync(file, Buffer.from(String(row.hex), 'hex'))
+    return file
+  })
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const { command, flags } = parseCliArgs(process.argv.slice(2))
+  const reportId = process.argv[2] === command ? command : ''
+  if (!reportId || !/^[\w-]+$/.test(reportId)) {
+    console.error('usage: node deploy/feedback-blob.mjs <report_id> [--out dir] [--db <d1 id>]')
+    process.exit(2)
+  }
+  const rows = fetchBlobRows(String(flags.db || process.env.FEEDBACK_D1_ID || DEFAULT_FEEDBACK_D1_ID), reportId)
+  if (!rows.length) {
+    console.error(`No blobs kept for ${reportId}: it is past 30 days, was too large, or R2 holds them (see its r2_*_key).`)
+    process.exit(1)
+  }
+  for (const file of writeBlobs(reportId, rows, String(flags.out || '.'))) console.log(file)
+}

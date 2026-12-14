@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict'
 import { DatabaseSync } from 'node:sqlite'
 import { test } from 'node:test'
-import { claimDailyReport, ensureFeedbackSchema, FEEDBACK_DAILY_AI, FEEDBACK_DAILY_BLOBS, FEEDBACK_DAILY_REPORTS } from './feedback-store.mjs'
+import { claimDailyReport, ensureFeedbackSchema, FEEDBACK_D1_BLOB_MAX_BYTES, FEEDBACK_D1_BLOBS_TOTAL_BYTES, FEEDBACK_DAILY_AI, FEEDBACK_DAILY_BLOBS, FEEDBACK_DAILY_REPORTS } from './feedback-store.mjs'
 import { createWorldWorker } from './worker.mjs'
 
 /** D1's `prepare().bind().all()` and `batch()` over SQLite in memory: the real statements, the real constraints. */
@@ -28,10 +28,11 @@ async function used(db, n) {
   db.sql.prepare('UPDATE feedback_budget SET reports = ? WHERE day = ?').run(n, today())
 }
 
-function post(env, { ip = '203.0.113.7' } = {}) {
+function post(env, { ip = '203.0.113.7', trace = new Blob(['{}'], { type: 'application/json' }), shot = null } = {}) {
   const form = new FormData()
   form.append('meta', JSON.stringify({ feedback: { category: 'bug', message: 'the car sank into the road', pin: [0.5, 0.5] } }))
-  form.append('trace', new Blob(['{}'], { type: 'application/json' }), 'trace.json')
+  form.append('trace', trace, 'trace.json')
+  if (shot) form.append('screenshot', shot, 'shot.jpg')
   const waits = []
   const request = new Request('https://voxels.world/api/feedback', { method: 'POST', body: form, headers: { 'CF-Connecting-IP': ip } })
   return createWorldWorker().fetch(request, env, { waitUntil: (p) => waits.push(p) }).then(async (res) => {
@@ -160,4 +161,93 @@ test('an R2 upload that fails keeps the report once, with no key to a missing bl
   assert.deepEqual([body.traceKey, body.storage.r2], [null, false])
   assert.equal(count(env.FEEDBACK_DB, 'feedback_reports'), 1)
   assert.equal(env.FEEDBACK_DB.sql.prepare('SELECT r2_trace_key AS k FROM feedback_reports').get().k, null)
+})
+
+// D1 holds the blobs while no R2 bucket is bound (#1735).
+const jpeg = (n) => { const b = new Uint8Array(n).fill(0x55); b[0] = 0xff; b[1] = 0xd8; b[2] = 0xff; return new Blob([b], { type: 'image/jpeg' }) }
+const noR2 = () => { const w = world(); delete w.env.FEEDBACK_R2; return w.env }
+const row = (db, sql) => db.sql.prepare(sql).get()
+
+test('with no R2 bound a report keeps its screenshot and trace in D1 and reads them back', async () => {
+  const env = noR2()
+  const res = await post(env, { shot: jpeg(2000) })
+  assert.equal(res.status, 202)
+  const body = await res.json()
+  assert.deepEqual([body.traceKey, body.shotKey], [`d1:trace/${body.id}`, `d1:shot/${body.id}`])
+  const report = row(env.FEEDBACK_DB, 'SELECT r2_trace_key AS t, r2_shot_key AS s FROM feedback_reports')
+  assert.deepEqual([report.t, report.s], [body.traceKey, body.shotKey])
+  const shot = row(env.FEEDBACK_DB, `SELECT * FROM feedback_blobs WHERE kind = 'shot'`)
+  assert.equal(shot.content_type, 'image/jpeg')
+  assert.equal(shot.bytes.byteLength, 2000)
+  assert.equal(row(env.FEEDBACK_DB, `SELECT bytes FROM feedback_blobs WHERE kind = 'trace'`).bytes.byteLength, 2)
+  // The triage script reads them through hex(), the one form a D1 JSON answer carries.
+  const hex = row(env.FEEDBACK_DB, `SELECT hex(bytes) AS h FROM feedback_blobs WHERE kind = 'shot'`).h
+  assert.deepEqual(new Uint8Array(Buffer.from(hex, 'hex')), shot.bytes)
+})
+
+test('a blob over the D1 size cap is skipped with its reason, and the report is still kept', async () => {
+  const env = noR2()
+  const res = await post(env, { shot: jpeg(FEEDBACK_D1_BLOB_MAX_BYTES + 1) })
+  assert.equal(res.status, 202)
+  const report = row(env.FEEDBACK_DB, 'SELECT r2_trace_key AS t, r2_shot_key AS s FROM feedback_reports')
+  assert.equal(report.s, 'skip:too_large')
+  assert.match(report.t, /^d1:trace\//)
+  assert.equal(count(env.FEEDBACK_DB, 'feedback_blobs'), 1)
+  assert.equal(row(env.FEEDBACK_DB, 'SELECT latest_shot_key AS k FROM feedback_hotspots').k, null)
+})
+
+test('D1 blobs stop at their total size cap', async () => {
+  const env = noR2()
+  await ensureFeedbackSchema(env.FEEDBACK_DB)
+  env.FEEDBACK_DB.sql.prepare(`INSERT INTO feedback_blobs VALUES ('fb-old', 'shot', 'image/jpeg', NULL, ?, ?)`)
+    .run(new Uint8Array(FEEDBACK_D1_BLOBS_TOTAL_BYTES), new Date().toISOString())
+  await post(env, { shot: jpeg(2000) })
+  const report = row(env.FEEDBACK_DB, 'SELECT r2_trace_key AS t, r2_shot_key AS s FROM feedback_reports')
+  assert.deepEqual([report.s, report.t], ['skip:d1_full', 'skip:d1_full'])
+})
+
+test('the day’s blob cap holds for D1 blobs: past it a report keeps only its row', async () => {
+  const env = noR2()
+  await used(env.FEEDBACK_DB, FEEDBACK_DAILY_BLOBS - 1)
+  await post(env)
+  await post(env)
+  assert.equal(count(env.FEEDBACK_DB, 'feedback_reports'), 2)
+  assert.equal(count(env.FEEDBACK_DB, 'feedback_blobs'), 1)
+  const second = row(env.FEEDBACK_DB, 'SELECT r2_trace_key AS t FROM feedback_reports ORDER BY created_at DESC, rowid DESC')
+  assert.equal(second.t, null)
+})
+
+test('a write deletes D1 blobs older than 30 days and keeps the newer', async () => {
+  const env = noR2()
+  await ensureFeedbackSchema(env.FEEDBACK_DB)
+  const ins = env.FEEDBACK_DB.sql.prepare(`INSERT INTO feedback_blobs VALUES (?, 'shot', 'image/jpeg', NULL, ?, ?)`)
+  const day = 86400000
+  ins.run('fb-old', new Uint8Array(8), new Date(Date.now() - 31 * day).toISOString())
+  ins.run('fb-recent', new Uint8Array(8), new Date(Date.now() - 29 * day).toISOString())
+  await post(env)
+  const ids = env.FEEDBACK_DB.sql.prepare('SELECT report_id FROM feedback_blobs').all().map((r) => r.report_id)
+  assert.ok(!ids.includes('fb-old'))
+  assert.ok(ids.includes('fb-recent'))
+})
+
+test('with R2 bound the blobs still go to R2 and none to D1', async () => {
+  const { env, blobs } = world()
+  await post(env)
+  assert.equal(blobs.length, 1)
+  assert.equal(count(env.FEEDBACK_DB, 'feedback_blobs'), 0)
+})
+
+test('feedback-blob.mjs writes a kept screenshot and trace to files', async () => {
+  const { fetchBlobRows, writeBlobs, fileNameFor } = await import('./feedback-blob.mjs')
+  const env = noR2()
+  const body = await (await post(env, { shot: jpeg(300) })).json()
+  const hexRows = env.FEEDBACK_DB.sql.prepare('SELECT kind, content_type, content_encoding, hex(bytes) AS hex FROM feedback_blobs WHERE report_id = ?').all(body.id)
+  const exec = () => JSON.stringify([{ success: true, results: hexRows }])
+  const rows = fetchBlobRows('db', body.id, exec)
+  const dir = await import('node:fs').then((fs) => fs.mkdtempSync(`${process.env.TMPDIR || '/tmp'}/fbblob-`))
+  const files = writeBlobs(body.id, rows, dir)
+  assert.deepEqual(files.map((f) => f.slice(dir.length + 1)).sort(), [fileNameFor(body.id, rows[0]), fileNameFor(body.id, rows[1])].sort())
+  const fs = await import('node:fs')
+  assert.equal(fs.statSync(files.find((f) => f.endsWith('.jpg'))).size, 300)
+  fs.rmSync(dir, { recursive: true })
 })
