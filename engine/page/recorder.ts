@@ -1453,6 +1453,9 @@ export function createRecorder(deps: RecorderDeps): Recorder {
       for (let i = installed.length - 1; i >= 0; i--) {
         try { installed[i].dispose() } catch { /* rollback remaining probes */ }
       }
+      // The shared long-task observer is reference-counted: a failed attach gives its hold back (#1736).
+      releaseLongTasks?.()
+      releaseLongTasks = null
       attached = false
       throw err
     }
