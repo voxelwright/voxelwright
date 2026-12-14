@@ -248,7 +248,8 @@ test('every SF course keeps the same terrain and far priorities on both tiers', 
       const waits = new Set(wait.objects.map(o => o.hash))
       const starting = planCorridor(manifest, 'test', base, tier, [line[0], line[1]], wire, 'core')
       assert.deepEqual(starting.objects.filter(o => !waits.has(o.hash)).map(o => o.url), [], `${course.id} ${tier}: the start is waited for`)
-      if (wait.wireBytes > COUNTDOWN_BYTES) over.push(`${course.id} ${tier}: ${wait.wireBytes}`)
+      // The bound is the player's (20–40 MB before a race), not the constant the split is made with.
+      if (wait.wireBytes > 40_000_000) over.push(`${course.id} ${tier}: ${wait.wireBytes}`)
       if (!budget) continue
       // The link that keeps what follows ahead of a car at 200 km/h: an object is readable once its batch (at most
       // 6 MB, offline.ts) is written, and is needed when the car first brings it within reach.
