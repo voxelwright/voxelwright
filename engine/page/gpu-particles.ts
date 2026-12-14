@@ -22,6 +22,7 @@
 //        global `drawIndirectBuffer`, per-instance `multiDrawIndirectBuffer`, and per-bucket
 //        `bucketIndirectBuffer` counts with zero CPU culling overhead.
 
+import { leafKindWgsl } from './brickmap-live.ts'
 import { DEPTH, FAR, NEAR, shader } from '../probe/gpu.ts'
 import { REACTIVE_FORMAT } from './taa.ts'
 import { createComputePipelineAsync, createRenderPipelineAsync } from './pipeline-registry.ts'
@@ -470,6 +471,7 @@ fn voxHasBit64(lo: u32, hi: u32, i: u32) -> bool {
   return ((select(lo, hi, i >= 32u) >> (i & 31u)) & 1u) != 0u;
 }
 
+${leafKindWgsl('voxelPool', true)}
 fn voxBeforeBit64(lo: u32, hi: u32, i: u32) -> u32 {
   if (i >= 32u) { return countOneBits(lo) + countOneBits(hi & ((1u << (i - 32u)) - 1u)); }
   return countOneBits(lo & ((1u << i) - 1u));
@@ -518,7 +520,7 @@ fn voxIsSolid(relPos: vec3f) -> bool {
         let cell = cc.x + 4u * cc.z + 16u * cc.y;
         if (!voxHasBit64(leafLo, leafHi, cell)) { return false; }
         let nth = voxBeforeBit64(leafLo, leafHi, cell);
-        kind = (voxelPool[entry + voxelPool[leaf + 2u] + (nth >> 1u)] >> (16u * (nth & 1u))) & 0xffffu;
+        kind = leafKind(leafPayload(entry, leaf), cell, nth);
       }
     }
   }

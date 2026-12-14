@@ -146,6 +146,7 @@ let checks = [
   ['shader-fragment', 'node', ['test/shader-fragment.mjs'], true, here, { noCore: true }],
   ['shader-trials', 'node', ['test/shader-trials.mjs'], true, here, { noCore: true }],
   ['brickmap-spike', 'node', ['test/brickmap-spike.mjs'], true, here, { noCore: true }],
+  ['brickmap-live', 'node', ['test/brickmap-live.mjs'], true, here, { ciSkip: 'requires staged SF tiles and WebGPU' }],
   ['reversed-z-depth', 'node', ['test/reversed-z-depth.mjs'], true],
   ['gpu-driven-culling', 'node', ['test/gpu-driven-culling.mjs'], true],
   ['visual-v1-core', 'node', ['test/visual-v1-core.mjs'], true, here, { noCore: true }],

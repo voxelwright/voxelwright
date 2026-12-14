@@ -138,6 +138,16 @@ pub extern "C" fn fine_refused() -> u32 {
 /// Makes a sector. Returns how many words its tree is: 0 for all air, 1 for all one kind (that kind is the one word), else the tree. The words are at `tree_words`.
 #[unsafe(no_mangle)]
 pub extern "C" fn make_sector(sx: i32, sy: i32, sz: i32, lod: u32) -> usize {
+    stream_sector(sx, sy, sz, lod, false)
+}
+
+/// The same authoritative fill and edit replay, with live 10 cm brick attributes.
+#[unsafe(no_mangle)]
+pub extern "C" fn make_brickmap_sector(sx: i32, sy: i32, sz: i32) -> usize {
+    stream_sector(sx, sy, sz, 0, true)
+}
+
+fn stream_sector(sx: i32, sy: i32, sz: i32, lod: u32, brickmap: bool) -> usize {
     INSTANCE.with_borrow_mut(|i| {
         let i = &mut *i;
         i.finer_of = None;
@@ -175,7 +185,7 @@ pub extern "C" fn make_sector(sx: i32, sy: i32, sz: i32, lod: u32) -> usize {
             i.box_buf.shrink_to(1024);
         }
         
-        match tree::encode_fine(&i.scratch.cells, &i.scratch.fine_of, &i.scratch.fine, &mut i.tree) {
+        match tree::encode_stream(&i.scratch.cells, &i.scratch.fine_of, &i.scratch.fine, &mut i.tree, brickmap) {
             Whole::Empty => 0,
             Whole::Uniform(kind) => {
                 i.tree.clear();

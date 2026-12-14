@@ -4,6 +4,7 @@
 // and `createGpuSdfSculpt` (#1568): a 120 fps GPU compute 64^3 direct brickmap sculpting pass
 // (4x4x4 `BrickTopo` bitmasks + 16-bit `BrickKind` + hardware-trilinear `rgba16float` SDF preview,
 // 0 ms when idle, exact parity with voxel storage).
+import { leafKindWgsl } from './brickmap-live.ts'
 import { NEAR, shader } from '../probe/gpu.ts'
 import { boxOf, type Box, type Vec3 } from './build-tools.ts'
 import { rows } from './edits.ts'
@@ -306,6 +307,7 @@ fn sdfHasBit64(lo: u32, hi: u32, i: u32) -> bool {
   return ((select(lo, hi, i >= 32u) >> (i & 31u)) & 1u) != 0u;
 }
 
+${leafKindWgsl('voxPool', true)}
 fn sdfBeforeBit64(lo: u32, hi: u32, i: u32) -> u32 {
   if (i >= 32u) { return countOneBits(lo) + countOneBits(hi & ((1u << (i - 32u)) - 1u)); }
   return countOneBits(lo & ((1u << i) - 1u));
@@ -347,7 +349,7 @@ fn sdfWorldKind(worldCell: vec3i) -> u32 {
   let cell = cc.x + 4u * cc.z + 16u * cc.y;
   if (!sdfHasBit64(leafLo, leafHi, cell)) { return 0u; }
   let nth = sdfBeforeBit64(leafLo, leafHi, cell);
-  return (voxPool[entry + voxPool[leaf + 2u] + (nth >> 1u)] >> (16u * (nth & 1u))) & 0xffffu;
+  return leafKind(leafPayload(entry, leaf), cell, nth);
 }
 
 fn cellLinear(x: u32, y: u32, z: u32) -> u32 {

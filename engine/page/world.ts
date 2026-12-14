@@ -132,6 +132,8 @@ export interface WorldOptions {
   fine?: number
   /** Whether cells may hold cells a quarter their size (#259, an experiment): the marcher then walks them (march.ts BLOCK). */
   bricks?: boolean
+  /** Encode 10 cm sectors with live BrickTopo attribute blocks (#1741). */
+  brickmap?: boolean
   /** With `bricks`, unless `finesun=0`: the sun's maps say where a cell of finer cells is, so that its shadow is asked of the world at its own grain (march.ts `sunlitText`). */
   fineSun?: boolean
   /** Not yet `bricks`, and to become so by itself when the first edit of finer cells comes (#372): `fineSun` is then set to this. A world with nothing finer in it pays nothing for the switch. */
@@ -3494,7 +3496,7 @@ export class World {
     if (ask.ahead) this.jobs.addAhead(askId, columnKey(ask.level, ask.sx, ask.sz))
     beginJob(w, askId, { level: ask.level, sx: ask.sx, sz: ask.sz }, performance.now())
     streamAsk()
-    w.worker.postMessage({ id: askId, level: ask.level, sx: ask.sx, sz: ask.sz, y0: sendY0, y1: ask.y1, edits, heights, fine: this.options.fine, bricks: this.options.bricks } satisfies Ask, [edits.buffer, heights.buffer])
+    w.worker.postMessage({ id: askId, level: ask.level, sx: ask.sx, sz: ask.sz, y0: sendY0, y1: ask.y1, edits, heights, fine: this.options.fine, bricks: this.options.bricks, brickmap: this.options.brickmap } satisfies Ask, [edits.buffer, heights.buffer])
     return true
   }
 

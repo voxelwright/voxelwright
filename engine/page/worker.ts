@@ -35,6 +35,7 @@ export interface Ask {
   fine?: number
   /** Whether cells may hold finer cells (#259, `?bricks=1`): where not, the core refuses every edit of tags 3 and 4. */
   bricks?: boolean
+  brickmap?: boolean
   /** Optional Wave 2C-1 systemic physics / contraption / AI commands executed on this worker's core (#601). */
   pillars?: readonly PillarCommand[]
   /** When true, drains queued physics/chemistry events into `Answer.pillarEvents` (#601). */
@@ -128,7 +129,7 @@ export type WorkerAnswer = Answer | PillarAnswer | TidyAnswer
 import type { CoreSubset } from './core-abi.d.ts'
 
 type Core = PillarWasmCore & MergeCore & CoreSubset<
-  | 'edits_room' | 'make_sector' | 'make_finer' | 'fine_cells' | 'fine_refused'
+  | 'edits_room' | 'make_sector' | 'make_brickmap_sector' | 'make_finer' | 'fine_cells' | 'fine_refused'
   | 'tree_words' | 'sector_span',
   | 'world_podium' | 'bay_furniture_drawn' | 'bay_furniture' | 'bay_furniture_told'
   | 'bay_lean_recycle' | 'bay_trim_lean'
@@ -406,7 +407,9 @@ async function handle(data: WorkerAsk): Promise<void> {
         const sy = ask.y0 + i
         if (!touched[i] && sy > hi) continue
         if (!touched[i] && sy < lo) { sizes[i] = 1; ensureScratch(total + 1, total)[total++] = EARTH; continue }
-        const n = finer ? core.make_finer(ask.sx, sy, ask.sz, finer) : core.make_sector(ask.sx, sy, ask.sz, lod)
+        const n = finer ? core.make_finer(ask.sx, sy, ask.sz, finer)
+          : ask.brickmap && lod === 0 && !podiumOn ? core.make_brickmap_sector(ask.sx, sy, ask.sz)
+          : core.make_sector(ask.sx, sy, ask.sz, lod)
         sizes[i] = n
         if (!finer) refused += core.fine_refused()
         if (n) {

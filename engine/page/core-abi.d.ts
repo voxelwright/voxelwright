@@ -255,6 +255,7 @@ export interface CoreBrowserExports {
   fine_cells(on: number): void
   fine_refused(): number
   make_sector(sx: number, sy: number, sz: number, lod: number): number
+  make_brickmap_sector(sx: number, sy: number, sz: number): number
   make_finer(sx: number, sy: number, sz: number, fine: number): number
   tree_words(): number
   sector_span(sx: number, sz: number, lod: number): number

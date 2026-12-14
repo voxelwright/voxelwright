@@ -217,7 +217,7 @@ export function shadeTraceWgsl(world: World, deps: ShadeCodeDeps, fine: { FINER:
           }
           let leafLo = pool[node];
           let leafHi = pool[node + 1u];
-          let leafChild = entry + pool[node + 2u];
+          let payload = leafPayload(entry, node);
           var side = ((vec3f(cell) + ahead) - q0) * k;
           let each = abs(k);
           loop {
@@ -225,7 +225,7 @@ export function shadeTraceWgsl(world: World, deps: ShadeCodeDeps, fine: { FINER:
             let lbit = lcc.x + 4u * lcc.z + 16u * lcc.y;
             if (has(leafLo, leafHi, lbit)) {
               let nth = before(leafLo, leafHi, lbit);
-              kind = ((pool[leafChild + (nth >> 1u)] >> (16u * (nth & 1u))) & 0xffffu) | 0x10000u;
+              kind = leafKind(payload, lbit, nth) | 0x10000u;
               ${world.options.bricks && deps.INLOOP ? fine.BLOCK : 'break;'}
             }
             if (side.x <= side.y && side.x <= side.z) {
