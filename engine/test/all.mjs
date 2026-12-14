@@ -50,6 +50,7 @@ let checks = [
   ['brand-ui', 'node', ['../games/voxels-world/test/brand-ui.mjs'], false, here, { noCore: true }],
   ['sketchfab-fetch', 'node', ['--test', 'test/sketchfab-fetch.mjs'], false, here, { noCore: true }],
   ['main-structure', 'node', ['--test', '../games/voxels-world/test/main-structure.mjs'], false, here, { noCore: true }],
+  ['lazy-passes', 'node', ['--test', '../games/voxels-world/test/lazy-passes.mjs'], false, here, { noCore: true }],
   ['street-mounds-options', 'node', ['--test', 'test/street-mounds-options.mjs'], false, here, { noCore: true }],
   ['acoustics', 'node', ['test/acoustics.mjs'], false],
   ['wasm-pillars-ffi', 'node', ['test/wasm-pillars-ffi.mjs'], false],

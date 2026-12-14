@@ -1,0 +1,369 @@
+// The lazy GPU passes under every async race (#1684): creation is held open by hand, the setting is changed, switched
+// off, destroyed or failed while it is pending, and only the latest request may end up installed, with every stale
+// resource destroyed. No GPU: the pass modules are stand-ins that count what they build and destroy.
+//
+//   node --test games/voxels-world/test/lazy-passes.mjs
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import test from 'node:test'
+import { qualitySpecFor } from '../../../engine/page/perf-mode.ts'
+import { createLazyPasses, PASS_MODULES } from '../places/sf/main/lazy-passes.ts'
+
+console.warn = () => {}
+
+const turn = () => new Promise((r) => setImmediate(r))
+
+/** A pipelines controller's worth of state and the lazy passes on it; every creation waits until the test settles it. */
+function rig({ tier = 'high' } = {}) {
+  const made = []
+  const creation = (kind, args, extra) => {
+    let resolve, reject
+    const promise = new Promise((res, rej) => { resolve = res; reject = rej })
+    const resource = { kind, args, destroyed: 0, destroy() { this.destroyed++ }, reset() {}, warm: async () => {}, ...extra }
+    made.push({ kind, args, resource, resolve: async () => { resolve(resource); await turn() }, reject: async () => { reject(new Error(`${kind} failed`)); await turn() } })
+    return promise
+  }
+  const make = (kind, pick, extra) => (...a) => creation(kind, pick ? pick(...a) : undefined, extra?.(...a))
+  const names = {
+    space: { space: make('planet') },
+    eggSky: { eggSky: make('skyEggs') },
+    catenary: { createCatenaryWires: make('catenaryWires') },
+    groundTrails: { createGroundTrails: make('groundTrails', (_d, o) => o.dim, (_d, o) => ({ dim: o.dim })) },
+    brickSurface: { createBrickSurface: make('brickSurface', (_d, o) => o.preset, (_d, o) => ({ preset: o.preset, notifySectorReady() {} })) },
+    windField: { createWindField: make('windField') },
+    clothBanners: { createClothBanners: make('clothBanners') },
+    ambientAir: { createAmbientAir: make('ambientAir') },
+    drivingVfx: { createDrivingVfx: make('drivingVfx') },
+    racingRibbon: { createRacingRibbon: make('racingRibbon') },
+    particles: { createGpuParticles: make('particles', (_d, o) => o.capacity) },
+    water: { createShallowWaterWakes: make('shallowWaterWakes') },
+    smokeGrid: { createGpuSmokeGrid: make('gpuSmokeGrid') },
+    sdfSculpt: { createGpuSdfSculpt: make('gpuSdfSculpt') },
+    skyLut: { createSkyLut: make('skyLut') },
+    taa: { createTaa: make('taa', (_d, _s, o) => o.depthHistory, (_d, _s, o) => ({ stats: () => ({ depthHistory: o.depthHistory }) })) },
+    dynShadows: { createDynamicShadows: make('dynShadows', (_d, size) => size) },
+    gi: { createVoxelGI: make('gi') },
+    froxelFog: { createFroxelFog: make('froxelFog', (_d, dims) => dims.join('x'), (_d, dims) => ({ dims })) },
+    volClouds: { createVolumetricClouds: make('volClouds', (_d, size) => size.join('x')) },
+    restir: { createRestirDI: make('restir') },
+  }
+  assert.deepEqual(Object.keys(names).sort(), Object.keys(PASS_MODULES).sort(), 'the stand-ins cover every pass module')
+  const modules = Object.fromEntries(Object.entries(names).map(([k, v]) => [k, async () => v]))
+
+  const state = { tier, fastShade: false, mode: 'off', lost: false, destroyed: false, clustered: false }
+  const wired = []
+  const ready = []
+  const ctrl = {
+    dynShadows: null, dynShadowsSize: 0, dynShadowsEnabled: true,
+    froxelFog: null, froxelFogEnabled: true, froxelFogNeedsReset: false,
+    volClouds: null, volCloudsEnabled: true, volCloudsMax: [1000, 500], volCloudsNeedsReset: false,
+    skyLut: null, skyLutEnabled: true, clusterLightsEnabled: true,
+    taaPass: null, taaEnabled: false, upscaleMode: 'off', pendingUpscaleMode: 'off',
+    giPass: null, giOverride: null, restirPass: null, restirOverride: null,
+    catenaryWires: null, catenaryEnabled: true, groundTrails: null, brickSurface: null, windField: null, clothBanners: null,
+    ambientAir: null, drivingVfx: null, racingRibbon: null, roosterParticles: null, shallowWaterWakes: null,
+    debrisParticles: null, gpuSmokeGrid: null, gpuSdfSculpt: null, planet: null, skyEggs: null,
+    heroRenderer: undefined, heroSurfaceMaskOn: false,
+  }
+  const march = {
+    setExternalPasses: (p) => wired.push(p),
+    localLights: { get clustered() { return state.clustered }, initClustered: () => creation('clusterLights').then(() => { state.clustered = true }) },
+  }
+  const passes = createLazyPasses({
+    deps: {
+      gpu: { device: {}, sceneFormat: 'rgba16float' }, phone: false, query: new URLSearchParams(), world: {},
+      canvas: { width: 800, height: 400 }, hasCompute: true, stageWorkbench: false, initMax: [1280, 720], renderMax: [1000, 500],
+      getActiveTier: () => state.tier, getActiveFeatures: () => ({ fastShade: state.fastShade }), getScale: () => 1,
+      getLost: () => state.lost, getUpscaleMode: () => state.mode,
+      onUpscaleReady: (mode, enabled) => ready.push([mode, enabled]),
+    },
+    march, ctrl: () => ctrl, destroyed: () => state.destroyed, modules,
+    wanted: { groundTrailsWanted: true, brickSurfaceWanted: true, windFieldWanted: true, clothBannersWanted: true, ambientAirWanted: true },
+    wires: true, taaPrepared: false, isWebKitUa: false, dynShadowOptions: undefined,
+    giOptions: () => ({}), restirOptions: () => ({}), currentHalfSize: () => [400, 200],
+    resetTaa: () => {}, resetGi: () => {}, resetRestir: () => {},
+  })
+  const of = (kind) => made.filter((m) => m.kind === kind)
+  /** Every resource that was built is either the installed one or was destroyed exactly once: nothing leaks. */
+  const noLeaks = (kind, installed) => {
+    for (const m of of(kind)) assert.equal(m.resource.destroyed, m.resource === installed ? 0 : 1, `${kind} ${m.args}: ${m.resource === installed ? 'installed yet destroyed' : 'stale and not destroyed once'}`)
+  }
+  return { passes, ctrl, state, made, of, wired, ready, noLeaks }
+}
+
+const size = (tier) => qualitySpecFor(tier, false).dynShadowSize
+const dims = (tier) => qualitySpecFor(tier, false).froxelDims
+
+/** The two tiers-sized passes, for the cases they share. */
+const SIZED = [
+  { kind: 'dynShadows', ensure: 'ensureDynShadows', enabled: 'dynShadowsEnabled', a: 1024, b: 2048, installed: (c) => c.dynShadows, args: (v) => v },
+  { kind: 'froxelFog', ensure: 'ensureFroxelFog', enabled: 'froxelFogEnabled', a: [80, 45, 64], b: [160, 90, 64], installed: (c) => c.froxelFog, args: (v) => v.join('x') },
+]
+
+for (const s of SIZED) {
+  test(`${s.kind}: a newer size asked while pending is the only one installed, and the stale one is destroyed`, async () => {
+    const r = rig()
+    const first = r.passes[s.ensure](s.a)
+    await turn()
+    const second = r.passes[s.ensure](s.b)
+    assert.equal(r.of(s.kind).length, 1, 'one creation at a time')
+    await r.of(s.kind)[0].resolve()
+    assert.equal(s.installed(r.ctrl), null, 'the older resource was not installed')
+    assert.equal(r.of(s.kind)[0].resource.destroyed, 1, 'and was destroyed at once')
+    assert.equal(r.of(s.kind)[1].args, s.args(s.b))
+    await r.of(s.kind)[1].resolve()
+    await Promise.all([first, second])
+    assert.equal(s.installed(r.ctrl), r.of(s.kind)[1].resource)
+    assert.equal(r.wired.length, 1, 'the marcher was wired once, with the latest')
+    r.noLeaks(s.kind, s.installed(r.ctrl))
+  })
+
+  test(`${s.kind}: asking back for the pending size builds nothing twice; asking back for the installed one drops the pending`, async () => {
+    const r = rig()
+    void r.passes[s.ensure](s.a)
+    await turn()
+    void r.passes[s.ensure](s.b)
+    void r.passes[s.ensure](s.a)
+    await r.of(s.kind)[0].resolve()
+    assert.equal(r.of(s.kind).length, 1)
+    assert.equal(s.installed(r.ctrl), r.of(s.kind)[0].resource)
+    void r.passes[s.ensure](s.b)
+    await turn()
+    const back = r.passes[s.ensure](s.a)
+    await r.of(s.kind)[1].resolve()
+    await back
+    assert.equal(r.of(s.kind).length, 2, 'nothing rebuilt: the installed one already answers')
+    r.noLeaks(s.kind, r.of(s.kind)[0].resource)
+  })
+
+  test(`${s.kind}: replacing an installed size destroys the old pass after the new one is wired`, async () => {
+    const r = rig()
+    void r.passes[s.ensure](s.a)
+    await turn()
+    await r.of(s.kind)[0].resolve()
+    void r.passes[s.ensure](s.b)
+    await turn()
+    assert.equal(r.of(s.kind)[0].resource.destroyed, 0, 'the old pass draws while the new one is built')
+    await r.of(s.kind)[1].resolve()
+    r.noLeaks(s.kind, r.of(s.kind)[1].resource)
+  })
+
+  test(`${s.kind}: switched off while pending is destroyed, and switching on again builds afresh`, async () => {
+    const r = rig()
+    const p = r.passes[s.ensure](s.a)
+    await turn()
+    r.ctrl[s.enabled] = false
+    await r.of(s.kind)[0].resolve()
+    await p
+    assert.equal(s.installed(r.ctrl), null)
+    assert.equal(r.wired.length, 0)
+    r.ctrl[s.enabled] = true
+    void r.passes[s.ensure](s.a)
+    await turn()
+    await r.of(s.kind)[1].resolve()
+    r.noLeaks(s.kind, s.installed(r.ctrl))
+  })
+
+  test(`${s.kind}: a failed build frees the slot, so asking again retries`, async () => {
+    const r = rig()
+    const p = r.passes[s.ensure](s.a)
+    await turn()
+    await r.of(s.kind)[0].reject()
+    await p
+    assert.equal(r.ctrl[s.enabled], false, 'the setting is switched off rather than retried every frame')
+    assert.equal(r.passes.pendingOpenings().length, 0)
+    r.ctrl[s.enabled] = true
+    void r.passes[s.ensure](s.a)
+    await turn()
+    await r.of(s.kind)[1].resolve()
+    assert.equal(s.installed(r.ctrl), r.of(s.kind)[1].resource)
+  })
+
+  test(`${s.kind}: a stale request's failure does not switch the newer one off`, async () => {
+    const r = rig()
+    void r.passes[s.ensure](s.a)
+    await turn()
+    void r.passes[s.ensure](s.b)
+    await r.of(s.kind)[0].reject()
+    assert.equal(r.ctrl[s.enabled], true)
+    await r.of(s.kind)[1].resolve()
+    assert.equal(s.installed(r.ctrl), r.of(s.kind)[1].resource)
+  })
+}
+
+test('a tier change while pending is picked up without being asked again', async () => {
+  const r = rig({ tier: 'med' })
+  assert.notEqual(size('med'), size('ultra'))
+  assert.notDeepEqual(dims('med'), dims('ultra'))
+  const shadows = r.passes.ensureDynShadows()
+  const fog = r.passes.ensureFroxelFog()
+  await turn()
+  r.state.tier = 'ultra'
+  await r.of('dynShadows')[0].resolve()
+  await r.of('froxelFog')[0].resolve()
+  await r.of('dynShadows')[1].resolve()
+  await r.of('froxelFog')[1].resolve()
+  await Promise.all([shadows, fog])
+  assert.equal(r.ctrl.dynShadowsSize, size('ultra'))
+  assert.deepEqual(r.ctrl.froxelFog.dims, dims('ultra'))
+  r.noLeaks('dynShadows', r.ctrl.dynShadows)
+  r.noLeaks('froxelFog', r.ctrl.froxelFog)
+})
+
+test('the trace reports requested against installed, and pendingOpenings covers the newest request', async () => {
+  const r = rig()
+  const shadows = () => r.passes.trace().find((t) => t.name === 'dynShadows')
+  void r.passes.ensureDynShadows(1024)
+  await turn()
+  void r.passes.ensureDynShadows(2048)
+  assert.deepEqual({ ...shadows() }, { name: 'dynShadows', requested: 2048, installed: null, pending: true, generation: 1, discarded: 0 })
+  const [opening] = r.passes.pendingOpenings()
+  let settled = false
+  void opening.then(() => { settled = true })
+  await r.of('dynShadows')[0].resolve()
+  assert.equal(settled, false, 'a settings change is not applied while only the stale pass has arrived')
+  await r.of('dynShadows')[1].resolve()
+  assert.equal(settled, true)
+  assert.deepEqual({ ...shadows() }, { name: 'dynShadows', requested: 2048, installed: 2048, pending: false, generation: 2, discarded: 1 })
+  assert.equal(r.passes.trace(), r.passes.trace(), 'one reused list')
+})
+
+test('taa: switched off while pending is destroyed and never turns the upscaler back on', async () => {
+  const r = rig()
+  r.state.mode = 'quality'
+  const p = r.passes.ensureTaa('quality')
+  await turn()
+  r.state.mode = 'off' // (the graphics settings do not call ensureTaa again for `off`)
+  await r.of('taa')[0].resolve()
+  await p
+  assert.equal(r.ctrl.taaPass, null)
+  assert.deepEqual(r.ready, [])
+  r.noLeaks('taa', null)
+})
+
+test('taa: the latest mode and depth history are what gets installed', async () => {
+  const r = rig()
+  r.state.mode = 'quality'
+  void r.passes.ensureTaa('quality')
+  await turn()
+  r.state.mode = 'performance'
+  r.state.fastShade = true
+  await r.of('taa')[0].resolve()
+  assert.equal(r.of('taa')[1].args, false, 'fast shade keeps no depth history')
+  await r.of('taa')[1].resolve()
+  assert.deepEqual(r.ready, [['performance', true]])
+  assert.equal(r.ctrl.upscaleMode, 'performance')
+  r.noLeaks('taa', r.ctrl.taaPass)
+})
+
+test('clouds: a larger size asked while pending replaces the smaller one; a failed growth is not retried each frame', async () => {
+  const r = rig()
+  void r.passes.ensureVolClouds()
+  await turn()
+  r.passes.ensureVolCloudsSize(2000, 900)
+  await r.of('volClouds')[0].resolve()
+  assert.equal(r.ctrl.volClouds, null)
+  await r.of('volClouds')[1].resolve()
+  assert.deepEqual(r.ctrl.volCloudsMax, [2000, 900])
+  r.noLeaks('volClouds', r.ctrl.volClouds)
+
+  r.passes.ensureVolCloudsSize(3000, 900)
+  await turn()
+  await r.of('volClouds')[2].reject()
+  for (let frame = 0; frame < 3; frame++) r.passes.ensureVolCloudsSize(3000, 900)
+  await turn()
+  assert.equal(r.of('volClouds').length, 3, 'the refused size is left alone')
+  assert.equal(r.ctrl.volCloudsEnabled, true, 'the smaller pass goes on drawing')
+  r.passes.ensureVolCloudsSize(3200, 900)
+  await turn()
+  assert.equal(r.of('volClouds').length, 4, 'another size is tried')
+})
+
+test('GI and ReSTIR: overridden off while pending are destroyed, not installed', async () => {
+  const r = rig()
+  void r.passes.ensureGiPass()
+  void r.passes.ensureRestirPass()
+  await turn()
+  r.ctrl.giOverride = false
+  r.ctrl.restirOverride = false
+  await r.of('gi')[0].resolve()
+  await r.of('restir')[0].resolve()
+  assert.equal(r.ctrl.giPass, null)
+  assert.equal(r.ctrl.restirPass, null)
+  r.noLeaks('gi', null)
+  r.noLeaks('restir', null)
+})
+
+/** Every lazy pass that owns a resource, asked for once. */
+const ALL = [
+  ['planet', 'ensurePlanet'], ['skyEggs', 'ensureSkyEggs'], ['catenaryWires', 'ensureCatenaryWires'], ['groundTrails', 'ensureGroundTrails'],
+  ['brickSurface', 'ensureBrickSurface'], ['windField', 'ensureWindField'], ['clothBanners', 'ensureClothBanners'], ['ambientAir', 'ensureAmbientAir'],
+  ['drivingVfx', 'ensureDrivingVfx'], ['racingRibbon', 'ensureRacingRibbon'], ['roosterParticles', 'ensureRoosterParticles', 'particles'],
+  ['shallowWaterWakes', 'ensureShallowWaterWakes'], ['debrisParticles', 'ensureDebrisParticles', 'particles'], ['gpuSmokeGrid', 'ensureGpuSmokeGrid'],
+  ['gpuSdfSculpt', 'ensureGpuSdfSculpt'], ['skyLut', 'ensureSkyLut'], ['taaPass', 'ensureTaa', 'taa'], ['dynShadows', 'ensureDynShadows'],
+  ['froxelFog', 'ensureFroxelFog'], ['volClouds', 'ensureVolClouds'], ['giPass', 'ensureGiPass', 'gi'], ['restirPass', 'ensureRestirPass', 'restir'],
+]
+const ask = (r, ensure) => { r.state.mode = 'quality'; return r.passes[ensure](ensure === 'ensureTaa' ? 'quality' : undefined) }
+
+test('device loss and recovery: what the destroyed pipelines were building is destroyed, and the new ones build their own', async () => {
+  for (const [field, ensure, kind = field] of ALL) {
+    const old = rig()
+    const p = ask(old, ensure)
+    await turn()
+    old.state.destroyed = true
+    await old.of(kind)[0].resolve()
+    await p
+    assert.ok(!old.ctrl[field], `${field} installed on destroyed pipelines`)
+    assert.equal(old.of(kind)[0].resource.destroyed, 1, `${field} leaked`)
+    assert.equal(old.wired.length + old.ready.length, 0, `${field} wired after destroy`)
+    await ask(old, ensure)
+    assert.equal(old.of(kind).length, 1, `${field} built again on destroyed pipelines`)
+
+    const next = rig()
+    void ask(next, ensure)
+    await turn()
+    await next.of(kind)[0].resolve()
+    assert.equal(next.ctrl[field], next.of(kind)[0].resource, `${field} not installed on the new device`)
+  }
+})
+
+test('a failure on a lost device switches no setting off', async () => {
+  for (const [field, ensure, kind = field] of ALL) {
+    const r = rig()
+    const p = ask(r, ensure)
+    await turn()
+    r.state.lost = true
+    await r.of(kind)[0].reject()
+    await p
+    r.state.lost = false
+    void ask(r, ensure)
+    await turn()
+    assert.equal(r.of(kind).length, 2, `${field} stayed off after a lost device`)
+  }
+})
+
+test('one-time passes latch or retry after a failure as before', async () => {
+  const r = rig()
+  const latched = [['windField', 'ensureWindField'], ['clothBanners', 'ensureClothBanners'], ['ambientAir', 'ensureAmbientAir'], ['drivingVfx', 'ensureDrivingVfx'], ['racingRibbon', 'ensureRacingRibbon'], ['particles', 'ensureRoosterParticles'], ['groundTrails', 'ensureGroundTrails'], ['brickSurface', 'ensureBrickSurface']]
+  const retried = [['planet', 'ensurePlanet'], ['skyEggs', 'ensureSkyEggs'], ['shallowWaterWakes', 'ensureShallowWaterWakes'], ['gpuSmokeGrid', 'ensureGpuSmokeGrid'], ['gpuSdfSculpt', 'ensureGpuSdfSculpt'], ['gi', 'ensureGiPass'], ['restir', 'ensureRestirPass']]
+  for (const [rows, builds] of [[latched, 1], [retried, 2]]) {
+    for (const [kind, ensure] of rows) {
+      const before = r.of(kind).length
+      void r.passes[ensure]()
+      await turn()
+      await r.of(kind)[before].reject()
+      void r.passes[ensure]()
+      await turn()
+      assert.equal(r.of(kind).length - before, builds, `${kind} after a failure`)
+    }
+  }
+})
+
+test('the game builds its lazy passes through this owner and hands each caller\'s size on', () => {
+  const main = (f) => readFileSync(new URL(`../places/sf/main/${f}`, import.meta.url), 'utf8')
+  const pipelines = main('pipelines.ts')
+  assert.match(pipelines, /createLazyPasses\(/)
+  assert.doesNotMatch(pipelines, /\b(?!furniture)\w+(?:Opening|Growing)\b[^\n]*Promise/, 'no second pending slot beside the owner')
+  assert.match(main('graphics-wiring.ts'), /ensureFroxelFog: \(dims\) => gpuSvc\.pipelines!\.ensureFroxelFog\(dims\)/)
+  assert.doesNotMatch(main('pipeline-prewarm.ts'), /ensure(?:DynShadows|FroxelFog)\(bootSpec/, 'a queued task never re-asks for the boot size')
+})

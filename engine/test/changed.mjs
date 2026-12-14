@@ -27,7 +27,7 @@ export const RULES = [
   [/^games\/voxels-world\/places\/sf\/(?:delivery|north-beach)/, 'SF delivery', ['types', 'north-beach', 'stunts-delivery-regressions', 'sf-north-beach']],
   [/^(?:engine\/page|games\/voxels-world\/places\/sf)\/(garages|garage-sites|garage-ui|paint|features\/garages)\.ts$/, 'the garages and the paint a car wears (#711): the bays, the work, its card, the respray', (m) => ['types', 'city', 'garages', 'save', ...[PART[m[1].replace('features/', '')]].flat()]],
   [/^(?:engine\/page|games\/voxels-world\/places\/sf)\/(auto-stores|auto-store-ui|showroom-light|features\/auto-stores)\.ts$/, 'the Auto Stores (#1088): their sites, buying, the free test drive, the showroom lights and card', ['types', 'city', 'auto-stores', 'auto-stores-card', 'save', 'garages']],
-  [/^games\/voxels-world\/(?:places|src)\//, 'game composition', ['types', 'build-server-regressions', 'city', 'place-boot', 'main-structure', 'racing-keys', ...REALM]],
+  [/^games\/voxels-world\/(?:places|src)\//, 'game composition', ['types', 'build-server-regressions', 'city', 'place-boot', 'main-structure', 'lazy-passes', 'racing-keys', ...REALM]],
   [/^games\/voxels-world\//, 'Voxels.World runtime, catalog, biomes, and Place manifests (#1508, #1509)', ['types', 'place-boot', 'second-place']],
   [/^(?!engine\/)/, 'outside the engine', []],
   [/^engine\/test\/(kit|all|changed|sf-suite)\.mjs$/, "the checks' own kit", EVERY],

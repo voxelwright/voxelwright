@@ -329,13 +329,13 @@ export function createFirst5mPrewarm(context: WarmupContext, isWebKitUa: boolean
         first5mTasks.push({ id: 'taa', warmPhase: 'first5m', minTier: 'med', run: () => ensureTaa(initUpscaleNow) })
       }
       if (ctrl.dynShadowsEnabled && !ctrl.dynShadows && !bootFeatsNow.fastShade) {
-        first5mTasks.push({ id: 'dyn-shadows', warmPhase: 'first5m', minTier: 'med', run: () => ensureDynShadows(bootSpec.dynShadowSize) })
+        first5mTasks.push({ id: 'dyn-shadows', warmPhase: 'first5m', minTier: 'med', run: () => ensureDynShadows() })
       }
       if (ctrl.volCloudsEnabled && !ctrl.volClouds && hasCompute && !bootFeatsNow.fastShade) {
         first5mTasks.push({ id: 'vol-clouds', warmPhase: 'first5m', minTier: 'med', run: () => ensureVolClouds() })
       }
       if (ctrl.froxelFogEnabled && !ctrl.froxelFog && !phone && !bootFeatsNow.fastShade && hasCompute) {
-        first5mTasks.push({ id: 'froxel-fog', warmPhase: 'first5m', minTier: 'med', run: () => ensureFroxelFog(bootSpec.froxelDims) })
+        first5mTasks.push({ id: 'froxel-fog', warmPhase: 'first5m', minTier: 'med', run: () => ensureFroxelFog() })
       }
       if ((ctrl.giOverride ?? (wantGiBoot && (!phone || bootSpec.gi))) && !ctrl.giPass && hasCompute && giParam !== '0') {
         first5mTasks.push({ id: 'gi', warmPhase: 'first5m', minTier: 'high', run: () => ensureGiPass() })
