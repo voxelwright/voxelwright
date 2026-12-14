@@ -1,6 +1,5 @@
 // The shader probe's GPU half (engine/page/shader-probe.ts), loaded at the first ask and dropped with its device, and
 // the one ask waiting for the next frame.
-import { loading } from '../../../../../engine/page/loading.ts'
 import type { ShaderProbeBreakdown, ShaderProbeGpu } from '../../../../../engine/page/shader-probe.ts'
 import type { PendingShaderProbe } from './frame-scene.ts'
 import type { GameServices } from './services.ts'
