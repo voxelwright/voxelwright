@@ -76,27 +76,21 @@ export interface ColumnAskRankInput {
   readonly forwardNear200m?: boolean
   /** True for L0 columns within the 28 m 360-deg immediate safety ring around the eye (#1659). */
   readonly nearL0Ring?: boolean
+  /** True for L0 columns inside the active 30-deg forward driving cone (#1654). */
+  readonly inCone30?: boolean
   readonly corridor?: number
   readonly skirt?: boolean
   readonly interior?: boolean
 }
 
-/**
- * Priority rank for a sector column ask (lower ranks are popped and sent first).
- * When moving fast, columns inside the forward frustum/driving cone invert level bias so finer
- * L0/L1/L2 levels finish ahead of rear/side coarse columns rather than lagging behind the bumper.
- * Inside the immediate 28 m L0 ring (`nearL0Ring`), L0 columns always outrank L1/L2 skirts and
- * lookahead pre-bakes so sudden corners or 360-deg turns never expose un-uploaded visible L0 sectors (#1659).
- * Inside the next 200 m forward cone (`forwardNear200m`), L0 road + buildings + furniture poles are
- * prioritized atomically ahead of peripheral and far columns (#1613).
- */
 export function columnAskRank(input: ColumnAskRankInput): number {
   if (input.stale) return -1
   if (input.nearL0Ring) {
-    return input.inFrustum ? 0.05 * Math.max(0, input.far) : 1.2 + 0.1 * Math.max(0, input.far)
+    return input.inFrustum ? 0.05 * Math.max(0, input.far) : 1.1 + 0.08 * Math.max(0, input.far)
   }
-  if (input.corridor) return 0.35 * input.far + 8 * (1 - input.corridor)
-  if (input.skirt) return 3 + input.far * 0.5
+  if (input.inCone30) return 0.15 + 0.12 * Math.max(0, input.far)
+  if (input.corridor) return 0.15 * Math.max(0, input.far) + 6 * (1 - input.corridor)
+  if (input.skirt) return 1.8 + Math.max(0, input.far) * 0.12
   const inForward = input.movingFast && input.inFrustum && input.inDriveCone
   const levelBias = inForward ? input.levelIndex * 0.15 : -input.levelIndex * 0.05
   // Keep all non-stale ranks >= 0 so `stale` (-1) always wins, while prioritizing L0/L1/L2 inside the next 200 m forward cone (#1613).
@@ -124,6 +118,8 @@ export interface WorldFrustum {
 export interface WorldOptions {
   /** Sectors a side of every box: across, up, deep. Multiples of 4. */
   grid: readonly [number, number, number]
+  /** Optional per-level box dimensions (multiples of 4); overrides `grid` for each level index when provided (#1654). */
+  levelGrids?: readonly (readonly [number, number, number])[]
   levels: number
   /** How many words of trees the GPU keeps. */
   poolWords: number
@@ -610,8 +606,12 @@ export class World {
   uploadBudgetBytes: number
   private frameUploadBytes = 0
   private flushEpoch = 0
-  /** Words a level takes in the top buffer. */
+  /** Words a level takes in the top buffer (level 0's length; kept for uniform-grid callers). */
   readonly stride: number
+  /** Starting word offset of each level's section in `topBuffer` (#1654). */
+  levelOffsets: number[]
+  /** Starting word offset of the L0 arrival-fade table in `topBuffer` (#1654). */
+  fadeOffset: number
   private readonly arrivals: Float64Array
   private readonly fade: Uint32Array<ArrayBuffer>
   private fadeUntil = 0
@@ -775,6 +775,12 @@ export class World {
   private readonly breadcrumbCache = new Map<string, CachedBreadcrumbSector>()
   /** Zero-pool-byte air/uniform breadcrumb sectors parked alongside `breadcrumbCache` so restored columns need 0 worker re-bakes (#1655). */
   private readonly uniformBreadcrumbCache = new Map<string, CachedBreadcrumbSector>()
+  /** Per-column count of parked breadcrumb sectors (`columnKey -> count`) for O(1) zero-alloc miss checks (#1654). */
+  private readonly breadcrumbColCounts = new Map<number, number>()
+  /** Per-column oldest timestamp of parked breadcrumb sectors for O(1) zero-alloc hit checks when caches aren't mutated externally (#1654). */
+  private readonly breadcrumbColOldest = new Map<number, number>()
+  private trackedTreeBreadcrumbSize = 0
+  private trackedUniformBreadcrumbSize = 0
   private readonly maxBreadcrumbCache: number
   private lastBreadcrumbX = NaN
   private lastBreadcrumbZ = NaN
@@ -801,20 +807,46 @@ export class World {
     this.maxStagedCountOverride = options.maxStagedCount
     this.uploadBudgetBytes = DEVICE === 'phone' ? SECTOR_UPLOAD_BUDGET_PHONE_BYTES : SECTOR_UPLOAD_BUDGET_DESKTOP_BYTES
     this.maxPendingTakes = DEVICE === 'phone' ? World.MAX_PENDING_TAKES_PHONE : World.MAX_PENDING_TAKES_DESKTOP
-    this.maxBreadcrumbCache = this.compactL0Enabled ? 96 : 2048
+    this.maxBreadcrumbCache = this.compactL0Enabled ? 1024 : 6144
     const { grid, levels, poolWords } = options
-    if (grid.some((g) => g < 4 || (g & (g - 1)))) throw new Error('a box is 4, 8, 16 or 32 sectors a side')
-    this.levels = Array.from({ length: levels }, (_, i) => new Level(i, grid))
+    const validGrid = (g: readonly [number, number, number]) => g.every((n) => n >= 4 && (n & 3) === 0)
+    if (!validGrid(grid)) throw new Error('a box is a multiple of 4 sectors a side (at least 4)')
+    const resolvedGrids: (readonly [number, number, number])[] = options.levelGrids
+      ? Array.from({ length: levels }, (_, i) => options.levelGrids![i] ?? grid)
+      : (options.surveyedWalls && !options.podium && levels >= 3)
+        ? Array.from({ length: levels }, (_, i): readonly [number, number, number] => {
+            // Surveyed SF boxes (#1654): size near levels so L0 covers >= 40 m ahead/rear in all
+            // directions and L1/L2 cover >= 100 m on every side without inflating coarse L3+ memory.
+            if (grid[0] === 8 && grid[1] === 8 && grid[2] === 8) {
+              if (i === 0) return [16, 8, 16]
+              if (i === 1) return [20, 8, 20]
+              if (i === 2) return [12, 8, 12]
+              return grid
+            }
+            if (grid[0] === 16 && grid[1] === 8 && grid[2] === 16 && i === 1) {
+              return [20, 8, 20]
+            }
+            return grid
+          })
+        : Array.from({ length: levels }, () => grid)
+    if (resolvedGrids.some((g) => !validGrid(g))) throw new Error('a box is a multiple of 4 sectors a side (at least 4)')
+    this.levels = Array.from({ length: levels }, (_, i) => new Level(i, resolvedGrids[i]))
+    this.levelOffsets = []
+    let topWords = 0
     for (let i = 0; i < levels; i++) {
-      this.shiftPool.push({ oldOrigin: [NaN, NaN, NaN], newOrigin: [NaN, NaN, NaN], grid })
+      this.levelOffsets.push(topWords)
+      topWords += this.levels[i].top.length
+      this.shiftPool.push({ oldOrigin: [NaN, NaN, NaN], newOrigin: [NaN, NaN, NaN], grid: resolvedGrids[i] })
     }
     this.stride = this.levels[0].top.length
-    this.arrivals = new Float64Array(grid[0] * grid[2])
+    this.fadeOffset = topWords
+    const l0Grid = this.levels[0].grid
+    this.arrivals = new Float64Array(l0Grid[0] * l0Grid[2])
     this.fade = new Uint32Array(this.arrivals.length)
     this.pool = new Pool(poolWords)
     this.uploadRing = new SectorUploadRing(device, DEVICE === 'phone')
     this.poolBuffer = device.createBuffer({ label: 'trees', size: poolWords * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC })
-    this.topBuffer = device.createBuffer({ label: 'boxes', size: (this.stride * levels + this.fade.length) * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
+    this.topBuffer = device.createBuffer({ label: 'boxes', size: (this.fadeOffset + this.fade.length) * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
     this.stats = { ready: 0, wanted: 0, stale: 0, flying: 0, poolUsed: 0, poolWords, made: 0, makeMs: 0, full: 0, refused: 0, wholeLevels: 0, crashed: 0, lastFailure: null, lacking: 0, boxes: Array.from({ length: levels }, () => ({ made: 0, ms: 0, words: 0 })), tidiesAway: 0, tidiesKept: 0, tidiesDropped: 0, lateSectorInFrustum: 0, breadcrumbHits: 0, turnBurstCancelled: 0 }
     this.podium = !!options.podium
     this.furnitureAsCells = !!options.furnitureAsCells
@@ -910,7 +942,29 @@ export class World {
       const allowAhead = this.streamHint || (msg.level === 0 && this.isCompactPhoneL0(this.levels[0]))
       // A cancelled look-ahead job (`CANCELLED`, below 0) was made for edits, a build or a world that is gone: dropped.
       if (ahead !== undefined && ahead >= 0 && !staleCore && allowAhead && !msg.lacking && !msg.refused) {
-        this.stageAhead(ahead, msg)
+        // If the box already shifted over this look-ahead column while it was baking, adopt it directly
+        // into any unready slots instead of parking it unused in `staged` while a duplicate ask re-bakes (#1654).
+        const lvl = this.levels[msg.level]
+        let adoptedInBox = false
+        if (lvl && this.inBoxXZ(lvl, msg.sx, msg.sz, 0) && !this.getReach(msg.level, msg.sx, msg.sz).length) {
+          const o = lvl.origin, g = lvl.grid
+          const y0 = Math.max(o[1], msg.y0), y1 = Math.min(o[1] + g[1] - 1, msg.y0 + msg.sizes.length - 1)
+          for (let sy = y0; sy <= y1; sy++) {
+            const s = lvl.slot(msg.sx, sy, msg.sz)
+            const st = lvl.state[s]
+            if (st === MISSING || st === QUEUED || st === FLYING) {
+              lvl.state[s] = FLYING
+              lvl.asked[s] = msg.id
+              adoptedInBox = true
+            }
+          }
+          if (adoptedInBox) {
+            lvl.statsDirty = true
+            if (this.takeBudgetMs > 0) this.pendingTakes.push(msg)
+            else this.applyAnswer(msg, began)
+          }
+        }
+        if (!adoptedInBox) this.stageAhead(ahead, msg)
       } else if (staleCore || ahead !== undefined) {
         releaseBuffer(msg.words?.buffer)
         releaseBuffer(msg.sizes?.buffer)
@@ -929,7 +983,7 @@ export class World {
       // intra-frame refills per update (`workers.length * 2`) and refill only the answering maker so a burst of trivial
       // empty/sky columns after a box shift cannot spin up a 6-8 ms `postMessage` ping-pong storm inside one frame.
       const allowRefill = this.takeBudgetMs <= 0
-        || (this.pendingTakeCount < this.maxPendingTakes && this.answerSendsThisFrame < Math.max(2, this.workers.length * 2))
+        || (this.pendingTakeCount < this.maxPendingTakes && this.answerSendsThisFrame < Math.max(4, this.workers.length * 4))
       if (!slot.retiring && this.askOnAnswer && allowRefill && this.asks.length && !this.resting) {
         const sent = this.takeBudgetMs > 0 ? this.sendTo(slot, 1, true) : (this.send(true), 1)
         this.answerSendsThisFrame += sent
@@ -1094,7 +1148,7 @@ export class World {
         }
       }
     }
-    if (this.farFrom <= 1 && (this.breadcrumbCache.size || this.uniformBreadcrumbCache.size)) {
+    if (this.farFrom <= 2 && (this.breadcrumbCache.size || this.uniformBreadcrumbCache.size)) {
       const sweepFar = (cache: Map<string, CachedBreadcrumbSector>) => {
         for (const [key, entry] of cache) {
           if (entry.level < this.farFrom) continue
@@ -1103,6 +1157,7 @@ export class World {
           const ez0 = entry.sz * size, ez1 = ez0 + size
           if (x0 < ex1 && x1 > ex0 && z0 < ez1 && z1 > ez0) {
             cache.delete(key)
+            this.bumpBreadcrumbCol(entry.level, entry.sx, entry.sz, -1)
             this.freeCachedEntry(entry)
           }
         }
@@ -1273,7 +1328,7 @@ export class World {
     // can predate a live reload, even when both realms now announce one build.
     const sameCore = !this.coreReverted && !other.coreReverted
       && (this.coreModule ?? this.core) === (other.coreModule ?? other.core) && this.furnitureAsCells === other.furnitureAsCells
-    for (const key of ['levels', 'pool', 'poolBuffer', 'topBuffer', 'edits', 'editSeqs', 'editSeq', 'lastFineSeq', 'retiredEdits', 'editsBytes', 'transientEdits', 'transientBytes', 'prunedEditFocus', 'reach', 'reachSizes', 'reachBytes'] as const) { const mine = this[key]; (this as Record<string, unknown>)[key] = other[key]; (other as unknown as Record<string, unknown>)[key] = mine }
+    for (const key of ['levels', 'levelOffsets', 'fadeOffset', 'pool', 'poolBuffer', 'topBuffer', 'edits', 'editSeqs', 'editSeq', 'lastFineSeq', 'retiredEdits', 'editsBytes', 'transientEdits', 'transientBytes', 'prunedEditFocus', 'reach', 'reachSizes', 'reachBytes'] as const) { const mine = this[key]; (this as Record<string, unknown>)[key] = other[key]; (other as unknown as Record<string, unknown>)[key] = mine }
     for (const world of [this, other]) {
       if (!sameCore) world.invalidateCoreSectors()
       // What each now holds may be finer than it has looked into yet.
@@ -2144,15 +2199,36 @@ export class World {
     this.stagedBytes = 0
   }
 
+  private bumpBreadcrumbCol(level: number, sx: number, sz: number, delta: number, touchedAt?: number): void {
+    const ck = columnKey(level, sx, sz)
+    const next = (this.breadcrumbColCounts.get(ck) ?? 0) + delta
+    if (next > 0) {
+      this.breadcrumbColCounts.set(ck, next)
+      if (delta > 0 && touchedAt !== undefined) {
+        const prevOld = this.breadcrumbColOldest.get(ck)
+        if (prevOld === undefined || touchedAt < prevOld) this.breadcrumbColOldest.set(ck, touchedAt)
+      }
+    } else {
+      this.breadcrumbColCounts.delete(ck)
+      this.breadcrumbColOldest.delete(ck)
+    }
+    this.trackedTreeBreadcrumbSize = this.breadcrumbCache.size
+    this.trackedUniformBreadcrumbSize = this.uniformBreadcrumbCache.size
+  }
+
   private clearBreadcrumbCache(): void {
     this.clearStaged()
     this.jobs.cancelAhead()
     this.arrivals.fill(0)
     this.fadeUntil = 1
     this.uniformBreadcrumbCache.clear()
-    if (!this.breadcrumbCache.size) return
+    this.breadcrumbColCounts.clear()
+    this.breadcrumbColOldest.clear()
+    this.trackedUniformBreadcrumbSize = 0
+    if (!this.breadcrumbCache.size) { this.trackedTreeBreadcrumbSize = 0; return }
     for (const entry of this.breadcrumbCache.values()) this.freeCachedEntry(entry)
     this.breadcrumbCache.clear()
+    this.trackedTreeBreadcrumbSize = 0
   }
 
   private invalidateBreadcrumbBox(box: readonly [number, number, number, number, number, number]): void {
@@ -2170,6 +2246,7 @@ export class World {
           box[2] * f < z1 && box[5] * f > z0
         ) {
           cache.delete(key)
+          this.bumpBreadcrumbCol(entry.level, entry.sx, entry.sz, -1)
           this.freeCachedEntry(entry)
         }
       }
@@ -2185,7 +2262,7 @@ export class World {
 
   private nearRaceLine(levelIndex: number, sx: number, sz: number): boolean {
     const line = this.raceLine
-    if (!line || line.length < 4 || levelIndex > 1) return false
+    if (!line || line.length < 4 || levelIndex > 2) return false
     const size = SIDE << levelIndex
     const px = (sx + 0.5) * size, pz = (sz + 0.5) * size
     const margin = (levelIndex === 0 ? 640 : 1200) + size * 0.71
@@ -2208,6 +2285,7 @@ export class World {
     for (const [key, entry] of this.breadcrumbCache) {
       if (entry.touchedAt < cutoff) {
         this.breadcrumbCache.delete(key)
+        this.bumpBreadcrumbCol(entry.level, entry.sx, entry.sz, -1)
         this.freeCachedEntry(entry)
       } else {
         break
@@ -2216,30 +2294,59 @@ export class World {
     for (const [key, entry] of this.uniformBreadcrumbCache) {
       if (entry.touchedAt < cutoff) {
         this.uniformBreadcrumbCache.delete(key)
+        this.bumpBreadcrumbCol(entry.level, entry.sx, entry.sz, -1)
       } else {
         break
       }
     }
   }
 
+  private trimUniformBreadcrumbCache(): void {
+    const uniformCap = this.compactL0Enabled
+      ? this.maxBreadcrumbCache * (this.raceLine ? 48 : 8)
+      : (this.raceLine ? 24576 : 16384)
+    while (this.uniformBreadcrumbCache.size > uniformCap) {
+      const oldestKey = this.uniformBreadcrumbCache.keys().next().value
+      if (oldestKey === undefined) break
+      const oldest = this.uniformBreadcrumbCache.get(oldestKey)!
+      this.uniformBreadcrumbCache.delete(oldestKey)
+      this.bumpBreadcrumbCol(oldest.level, oldest.sx, oldest.sz, -1)
+    }
+  }
+
+  private trimTreeBreadcrumbCache(): void {
+    const treeCap = this.compactL0Enabled
+      ? this.maxBreadcrumbCache * (this.raceLine ? 4 : 1)
+      : (this.raceLine ? 8192 : 6144)
+    while (this.breadcrumbCache.size > treeCap) {
+      const oldestKey = this.breadcrumbCache.keys().next().value
+      if (oldestKey === undefined) break
+      const oldest = this.breadcrumbCache.get(oldestKey)!
+      this.breadcrumbCache.delete(oldestKey)
+      this.bumpBreadcrumbCol(oldest.level, oldest.sx, oldest.sz, -1)
+      this.freeCachedEntry(oldest)
+    }
+  }
+
   private parkBreadcrumb(level: Level, slot: number, sx: number, sy: number, sz: number, now: number): boolean {
-    if (level.index > 1 || this.maxBreadcrumbCache <= 0) return false
+    if (level.index > 2 || this.maxBreadcrumbCache <= 0) return false
     if (level.state[slot] !== READY || level.previousCore?.[slot] || level.provisional[slot]) return false
     const at = level.at[slot]
     const poolFrac = this.pool.used / Math.max(1, this.pool.capacity)
-    const keepCompactL0 = this.isCompactPhoneL0(level) && poolFrac < 0.75
-    const keepDesktopWarm = !this.compactL0Enabled && (at < 0 || poolFrac < 0.78)
+    const keepPhoneWarm = this.compactL0Enabled && (at < 0 || poolFrac < 0.80)
+    const keepDesktopWarm = !this.compactL0Enabled && (at < 0 || poolFrac < 0.88)
     const raceProtected = this.nearRaceLine(level.index, sx, sz)
-    if (!keepCompactL0 && !keepDesktopWarm && !this.isBreadcrumbColumn(level.index, sx, sz, now) && !raceProtected) return false
+    if (!keepPhoneWarm && !keepDesktopWarm && !this.isBreadcrumbColumn(level.index, sx, sz, now) && !raceProtected) return false
     const key = breadcrumbSectorKey(level.index, sx, sy, sz)
     if (at < 0) {
       // Zero-pool-byte air/uniform sectors: park alongside tree sectors so restored columns are 100% READY with 0 worker re-bakes (#1655).
       const prevTree = this.breadcrumbCache.get(key)
       if (prevTree) {
         this.breadcrumbCache.delete(key)
+        this.bumpBreadcrumbCol(prevTree.level, prevTree.sx, prevTree.sz, -1)
         this.freeCachedEntry(prevTree)
       }
-      this.uniformBreadcrumbCache.delete(key)
+      const hadUniform = this.uniformBreadcrumbCache.delete(key)
       this.uniformBreadcrumbCache.set(key, {
         level: level.index,
         sx,
@@ -2252,22 +2359,17 @@ export class World {
         touchedAt: now,
         flushEpoch: this.flushEpoch,
       })
+      if (!hadUniform) this.bumpBreadcrumbCol(level.index, sx, sz, 1, now)
       level.vacate(slot)
-      const uniformCap = this.compactL0Enabled
-        ? this.maxBreadcrumbCache * (this.raceLine ? 48 : 8)
-        : (this.raceLine ? 24576 : 16384)
-      while (this.uniformBreadcrumbCache.size > uniformCap) {
-        const oldestKey = this.uniformBreadcrumbCache.keys().next().value
-        if (oldestKey === undefined) break
-        this.uniformBreadcrumbCache.delete(oldestKey)
-      }
+      this.trimUniformBreadcrumbCache()
       return true
     }
-    if (poolFrac > (this.raceLine ? 0.85 : 0.78)) return false
-    this.uniformBreadcrumbCache.delete(key)
+    if (poolFrac > (this.compactL0Enabled ? 0.82 : 0.88)) return false
+    if (this.uniformBreadcrumbCache.delete(key)) this.bumpBreadcrumbCol(level.index, sx, sz, -1)
     const prev = this.breadcrumbCache.get(key)
     if (prev) {
       this.breadcrumbCache.delete(key)
+      this.bumpBreadcrumbCol(prev.level, prev.sx, prev.sz, -1)
       this.freeCachedEntry(prev)
     }
     const entry: CachedBreadcrumbSector = {
@@ -2283,33 +2385,28 @@ export class World {
       flushEpoch: this.flushEpoch,
     }
     this.breadcrumbCache.set(key, entry)
+    this.bumpBreadcrumbCol(level.index, sx, sz, 1, now)
     // The tree's words go with the parked entry, not back to the pool.
     level.at[slot] = -1
     level.size[slot] = 0
     level.vacate(slot)
-    const treeCap = this.compactL0Enabled
-      ? this.maxBreadcrumbCache * (this.raceLine ? 16 : 1)
-      : (this.raceLine ? 8192 : 4096)
-    while (this.breadcrumbCache.size > treeCap) {
-      const oldestKey = this.breadcrumbCache.keys().next().value
-      if (oldestKey === undefined) break
-      const oldest = this.breadcrumbCache.get(oldestKey)!
-      this.breadcrumbCache.delete(oldestKey)
-      this.freeCachedEntry(oldest)
-    }
+    this.trimTreeBreadcrumbCache()
     return true
   }
 
   private takeBreadcrumbCache(levelIndex: number, sx: number, sy: number, sz: number, now: number): CachedBreadcrumbSector | null {
-    if ((!this.breadcrumbCache.size && !this.uniformBreadcrumbCache.size) || levelIndex > 1) return null
+    if ((!this.breadcrumbCache.size && !this.uniformBreadcrumbCache.size) || levelIndex > 2) return null
+    if (!this.breadcrumbColCounts.has(columnKey(levelIndex, sx, sz))) return null
     const key = breadcrumbSectorKey(levelIndex, sx, sy, sz)
     let entry = this.breadcrumbCache.get(key)
     if (entry) {
       this.breadcrumbCache.delete(key)
+      this.bumpBreadcrumbCol(levelIndex, sx, sz, -1)
     } else {
       entry = this.uniformBreadcrumbCache.get(key)
       if (!entry) return null
       this.uniformBreadcrumbCache.delete(key)
+      this.bumpBreadcrumbCol(levelIndex, sx, sz, -1)
     }
     if (now - entry.touchedAt > this.breadcrumbTtlMs()) {
       this.freeCachedEntry(entry)
@@ -2327,6 +2424,7 @@ export class World {
       for (const [key, entry] of this.breadcrumbCache) {
         if (this.pool.slabClassAt(entry.at) !== wantCls) continue
         this.breadcrumbCache.delete(key)
+        this.bumpBreadcrumbCol(entry.level, entry.sx, entry.sz, -1)
         if (entry.flushEpoch < this.flushEpoch) {
           this.pool.give(entry.at, entry.size)
         } else {
@@ -2344,6 +2442,7 @@ export class World {
       const cls = this.pool.slabClassAt(entry.at)
       if (cls >= 0 && !this.pool.wouldEmptySlabPage(entry.at)) continue
       this.breadcrumbCache.delete(key)
+      this.bumpBreadcrumbCol(entry.level, entry.sx, entry.sz, -1)
       if (entry.flushEpoch < this.flushEpoch) {
         this.pool.give(entry.at, entry.size)
         const room = this.pool.take(n)
@@ -2363,6 +2462,7 @@ export class World {
     let freed = 0
     for (const [key, entry] of this.breadcrumbCache) {
       this.breadcrumbCache.delete(key)
+      this.bumpBreadcrumbCol(entry.level, entry.sx, entry.sz, -1)
       if (entry.flushEpoch < this.flushEpoch) {
         this.pool.give(entry.at, entry.size)
         if ((++freed & 7) === 0) {
@@ -2407,12 +2507,13 @@ export class World {
   /** Whether turn-burst bandwidth reallocation is currently active (#1617). */
   get isTurnBurstActive(): boolean { return this.turnBurstActive }
 
-  /** True for an L0 column within the immediate 28 m 360-deg safety ring around the eye (#1659). */
+  /** True for an L0 column within the immediate 360-deg safety ring around the eye (14 m at speed, 28 m otherwise, #1659, #1654). */
   private isNearL0Ring(levelIndex: number, sx: number, sz: number): boolean {
     if (levelIndex !== 0 || !this.lastEye) return false
     const cx = (sx + 0.5) * SIDE, cz = (sz + 0.5) * SIDE
     const dx = cx - this.lastEye[0], dz = cz - this.lastEye[2]
-    return dx * dx + dz * dz <= 280 * 280
+    const rad = this.streamHint ? 140 : 280
+    return dx * dx + dz * dz <= rad * rad
   }
 
   /** Maps a column ask to its primary Bay tile `[bayLevel, tileKey]` for maker tile-affinity routing (#1659). */
@@ -2493,17 +2594,27 @@ export class World {
         ox = Math.round(ex / size) - (g[0] >> 1)
         oz = Math.round(ez / size) - (g[2] >> 1)
       } else {
-        if (this.streamHint && level.index <= 1 && g[0] >= 16 && g[2] >= 16) {
-          const limit = level.index ? 0 : 3
-          const bx = Math.max(-limit, Math.min(limit, this.biasOffScratch[0]))
-          const bz = Math.max(-limit, Math.min(limit, this.biasOffScratch[1]))
-          this.biasOffScratch[0] = Math.round(ex / size) - Math.floor(ex / size) + bx
-          this.biasOffScratch[1] = Math.round(ez / size) - Math.floor(ez / size) + bz
+        if (this.streamHint && level.index <= 2 && g[0] >= 12 && g[2] >= 12) {
+          // Keep L0 (>= 48 m all sides on 16-wide), L1 (>= 121.6 m on 20-wide) and L2 (>= 140.8 m on 12-wide)
+          // centred on the nearest sector boundary so sudden 180-deg J-turns and braking never expose
+          // < 40 m L0 reach or < 100 m L1/L2 skirts (#1654).
+          ox = Math.round(ex / size) - (g[0] >> 1)
+          oz = Math.round(ez / size) - (g[2] >> 1)
+        } else {
+          ox = Math.floor(ex / size) - (g[0] >> 1) + this.biasOffScratch[0]
+          oz = Math.floor(ez / size) - (g[2] >> 1) + this.biasOffScratch[1]
         }
-        ox = Math.floor(ex / size) - (g[0] >> 1) + this.biasOffScratch[0]
-        oz = Math.floor(ez / size) - (g[2] >> 1) + this.biasOffScratch[1]
       }
-      const oy = Math.floor(ey / size) - (g[1] >> 1)
+      const defaultOy = Math.floor(ey / size) - (g[1] >> 1)
+      let oy = defaultOy
+      if (this.streamHint && Number.isFinite(o[1])) {
+        // Vertical hysteresis (#1654): on hilly SF streets, keep `o[1]` steady while the eye remains
+        // inside the vertical box with at least 1 sector margin above and below, and step by 1 sector
+        // at a time on gradual hills so crossing a 6.4 m step never evicts half the box at once.
+        const eyeSy = Math.floor(ey / size)
+        if (eyeSy >= o[1] + 1 && eyeSy <= o[1] + g[1] - 2) oy = o[1]
+        else if (Math.abs(oy - o[1]) <= g[1] >> 1) oy = o[1] + Math.sign(oy - o[1])
+      }
       if (ox === o[0] && oy === o[1] && oz === o[2]) continue
       const shiftRec = this.shiftPool[level.index]
       shiftRec.oldOrigin[0] = o[0]; shiftRec.oldOrigin[1] = o[1]; shiftRec.oldOrigin[2] = o[2]
@@ -3050,18 +3161,20 @@ export class World {
 
   private stagedLimits(): readonly [number, number] {
     return [
-      this.maxStagedBytesOverride ?? (DEVICE === 'phone' ? 4 : 32) * 1024 * 1024,
-      this.maxStagedCountOverride ?? (DEVICE === 'phone' ? 64 : 384),
+      this.maxStagedBytesOverride ?? (DEVICE === 'phone' ? 8 : 32) * 1024 * 1024,
+      this.maxStagedCountOverride ?? (DEVICE === 'phone' ? 96 : 384),
     ]
   }
 
-  /** Drops staged entries left far behind the moving boxes on compact phone L0/L1 before planning new ahead asks (#1659). */
+  /** Drops staged entries left behind the moving boxes before planning new ahead asks (#1659, #1654). */
   private pruneStaleStaged() {
-    if (!this.compactL0Enabled || !this.staged.size) return
+    if (!this.staged.size) return
     for (const [key, msg] of this.staged) {
       const lvl = this.levels[msg.level]
       if (!lvl) continue
-      const pad = msg.level === 0 ? 3 : 2
+      const pad = this.compactL0Enabled
+        ? (msg.level === 0 ? 3 : 2)
+        : (msg.level === 0 ? 6 : 4)
       const o = lvl.origin, g = lvl.grid
       if (msg.sx < o[0] - pad || msg.sx >= o[0] + g[0] + pad || msg.sz < o[2] - pad || msg.sz >= o[2] + g[2] + pad) {
         const old = this.unstage(key)
@@ -3102,8 +3215,12 @@ export class World {
   }
 
   private hasCachedBreadcrumbColumn(levelIndex: number, sx: number, sz: number, y0: number, y1: number, now: number): boolean {
-    if ((!this.breadcrumbCache.size && !this.uniformBreadcrumbCache.size) || levelIndex > 1) return false
+    if ((!this.breadcrumbCache.size && !this.uniformBreadcrumbCache.size) || levelIndex > 2) return false
+    const ck = columnKey(levelIndex, sx, sz)
+    const count = this.breadcrumbColCounts.get(ck) ?? 0
+    if (count < y1 - y0 + 1) return false
     const cutoff = now - this.breadcrumbTtlMs()
+    // Verify exact Y-range coverage so a shifted cached vertical span (e.g. [-5, 2]) never masks missing sectors in [-4, 3].
     for (let sy = y0; sy <= y1; sy++) {
       const key = breadcrumbSectorKey(levelIndex, sx, sy, sz)
       const entry = this.breadcrumbCache.get(key) ?? this.uniformBreadcrumbCache.get(key)
@@ -3114,10 +3231,16 @@ export class World {
 
   private planAhead(level: Level, hint: StreamHint, queuedAhead: Set<number>, maxNewAhead: number) {
     const o = level.origin, g = level.grid, li = level.index
-    const width = this.compactL0Enabled ? (li ? 1 : 2) : (li ? 2 : 4)
+    const width = li === 0 ? (this.compactL0Enabled ? 2 : 3) : li === 1 ? (this.compactL0Enabled ? 1 : 2) : 1
     const size = (SIDE << li) / 10
     const busy = this.jobs.aheadColumns(new Set<number>())
     const now = performance.now()
+    const radiusM = li === 0 ? 32 : li === 1 ? 120 : 132
+    const eye = this.lastEye
+    const lead = Math.hypot(this.leadX, this.leadZ)
+    const hx = lead > 0 ? this.leadX / lead : (this.hasFrustum ? this.fFwdX : 0)
+    const hz = lead > 0 ? this.leadZ / lead : (this.hasFrustum ? this.fFwdZ : 0)
+    const hasHeading = lead > 0 || this.hasFrustum
     for (let sz = o[2] - width; sz < o[2] + g[2] + width; sz++) {
       for (let sx = o[0] - width; sx < o[0] + g[0] + width; sx++) {
         if (queuedAhead.size >= maxNewAhead) return
@@ -3125,13 +3248,33 @@ export class World {
         const key = columnKey(li, sx, sz)
         if (busy.has(key) || queuedAhead.has(key) || this.staged.has(key) || this.holdOff.has(key)) continue
         if (this.hasCachedBreadcrumbColumn(li, sx, sz, o[1], o[1] + g[1] - 1, now)) continue
-        const weight = corridorWeight(hint, (sx + 0.5) * size, (sz + 0.5) * size, li ? 112 : 24)
+        const mx = (sx + 0.5) * size, mz = (sz + 0.5) * size
+        let weight = corridorWeight(hint, mx, mz, radiusM)
+        if (!weight && eye && hasHeading) {
+          const dx = mx - eye[0] / 10, dz = mz - eye[2] / 10
+          const along = dx * hx + dz * hz
+          const cross = Math.abs(dx * hz - dz * hx)
+          if (li === 0) {
+            if (along > 0 && cross <= Math.max(size * 1.4, along * 0.38)) weight = 0.85
+          } else {
+            const aheadDist = li === 1 ? 95 : 135
+            const pdx = mx - (eye[0] / 10 + hx * aheadDist), pdz = mz - (eye[2] / 10 + hz * aheadDist)
+            if (pdx * pdx + pdz * pdz <= (114 + size * 0.71) ** 2) weight = 0.85
+          }
+        }
         if (!weight) continue
         const edge = Math.max(o[0] - sx, sx - o[0] - g[0] + 1, o[2] - sz, sz - o[2] - g[2] + 1)
         queuedAhead.add(key)
-        // Pad Y range by ±1 sector on desktop (O(1) air/earth skip in worker.ts) so hilly SF slopes do not invalidate staged columns (#1654).
-        const yPad = this.compactL0Enabled ? 0 : 1
-        this.asks.push({ level: li, sx, sz, y0: o[1] - yPad, y1: o[1] + g[1] - 1 + yPad, rank: 5 + edge + (1 - weight) * 8, ahead: true })
+        // Pad Y range by ±1 sector (O(1) air/earth skip in worker.ts) so hilly SF slopes do not invalidate staged columns (#1654).
+        const yPad = this.isCompactPhoneL0(level) ? 0 : 1
+        // Imminent L0 edge 1 (45 ms away) runs immediately after L1/L2 100 m skirt so neither L1 skirt nor L0 edge
+        // starves; L0 edge 2 + L1/L2 edge 1 outrank off-cone L0 side fill; deeper rows yield to side fill (#1654).
+        const rank = li === 0
+          ? (edge === 1 ? 2.55 + (1 - weight) * 0.3 : edge === 2 ? 3.15 + (1 - weight) * 0.3 : 6.2 + (edge - 3) * 0.25 + (1 - weight) * 0.5)
+          : li === 1
+            ? (edge === 1 ? 3.6 + (1 - weight) * 0.3 : 6.5 + (1 - weight) * 0.5)
+            : 4.0 + (1 - weight) * 0.3
+        this.asks.push({ level: li, sx, sz, y0: o[1] - yPad, y1: o[1] + g[1] - 1 + yPad, rank, ahead: true })
       }
     }
   }
@@ -3214,8 +3357,9 @@ export class World {
             for (let sy = y0; sy <= y1; sy++) level.claim(level.slot(sx, sy, sz), msg.id)
             this.stagedHits++
             this.stagedClaimedThisPlan++
-            if (this.takeBudgetMs > 0) this.pendingTakes.push(msg)
-            else this.applyAnswer(msg, 0)
+            // Apply pre-baked staged columns immediately on the shift frame (~0.08 ms memcpy) so newly shifted
+            // cone and skirt columns transition straight to READY without a 1-2 frame FLYING hole (#1654).
+            this.applyAnswer(msg, 0)
             changed = true
             continue
           }
@@ -3227,16 +3371,22 @@ export class World {
         const inDriveCone = movingFast && (dist <= size * 1.5 || dx * hx + dz * hz >= dist * 0.5)
         const forwardNear200m = level.index <= 2 && inF && dist <= 2000 && (!movingFast || inDriveCone)
         const hint = this.streamHint
-        const corridor = hint && !level.index ? corridorWeight(hint, cx / 10, cz / 10, 16) : 0
-        const skirt = !!hint && level.index >= 1 && level.index <= 2 && dist <= 1250 + size * 0.71
-        const interior = !!hint && !level.index && !corridor && !forwardNear200m && dist > 280
-        const rank = columnAskRank({ corridor, skirt, interior, far, levelIndex: level.index, inFrustum: inF, inDriveCone, movingFast, farFrom: this.farFrom, stale, forwardNear200m, nearL0Ring })
+        const alongMove = movingFast ? dx * hx + dz * hz : (this.hasFrustum ? dx * this.fFwdX + dz * this.fFwdZ : 0)
+        const crossMove = movingFast ? Math.abs(dx * hz - dz * hx) : (this.hasFrustum ? Math.abs(dx * this.fFwdZ - dz * this.fFwdX) : 0)
+        const inCone30 = !!hint && level.index === 0 && (movingFast || this.hasFrustum) && alongMove >= -size * 0.5 && crossMove <= Math.max(size * 1.15, alongMove * 0.36)
+        const corridor = hint && !level.index ? corridorWeight(hint, cx / 10, cz / 10, 14) : 0
+        const skirt = !!hint && level.index >= 1 && level.index <= 2 && dist <= 1120 + size * 0.71
+        const l0SideFill = !!hint && level.index === 0 && !corridor && !inCone30 && !nearL0Ring
+        const interior = !!hint && level.index >= 1 && level.index <= 2 && !skirt
+        const rank = l0SideFill
+          ? (this.compactL0Enabled ? 5.5 : 4.4) + Math.max(0, far) * 0.15 + (inF ? 0 : 0.6)
+          : columnAskRank({ corridor, skirt, interior, inCone30, far, levelIndex: level.index, inFrustum: inF, inDriveCone, movingFast, farFrom: this.farFrom, stale, forwardNear200m, nearL0Ring })
         this.asks.push({ level: level.index, sx, sz, y0, y1, rank })
         for (let sy = y0; sy <= y1; sy++) if (level.queue(level.slot(sx, sy, sz))) changed = true
       }
       if (changed) level.statsDirty = true
       if (!this.podium && !this.frustumOnly && !this.restsWhenWhole && !this.unseen && this.isCompactPhoneL0(level)) this.planCompactL0Halo(level, eye, lx, lz, queuedAhead, maxNewAhead)
-      if (this.streamHint && level.index < 2 && !this.frustumOnly) this.planAhead(level, this.streamHint, queuedAhead, maxNewAhead)
+      if (this.streamHint && level.index <= 2 && !this.frustumOnly) this.planAhead(level, this.streamHint, queuedAhead, maxNewAhead)
     }
     this.asks.sort((a, b) => b.rank - a.rank)
   }
@@ -3255,7 +3405,8 @@ export class World {
         // Tile-affinity routing for non-urgent asks (#1659): under phone's lean `keep = [2, 1, 1]` tile cap,
         // picking a near-equal-priority column on the tile `w` already holds avoids `bay_drop`/`bay_load`
         // and multi-MB `MessagePort` structured-clone thrashing across makers.
-        if (BAY_ON && topAsk.rank >= 2.0 && pickIdx > 0) {
+        const affinityMinRank = this.compactL0Enabled ? 1.5 : 2.0
+        if (BAY_ON && topAsk.rank >= affinityMinRank && pickIdx > 0) {
           const [topBayLvl, topTile] = this.askBayTile(topAsk.level, topAsk.sx, topAsk.sz)
           const heldTile = w.lastTiles[topBayLvl]
           if (heldTile && heldTile !== topTile) {
@@ -3337,11 +3488,13 @@ export class World {
     const pad = this.surfaceReach(ask.level)
     const { words: edits, heights } = this.columnEdits(reach, colX0, colX1, colY0, colY1, colZ0, colZ1, lod, pad)
     if (timed) this.sentReachMs += performance.now() - c0
+    const padYDown = this.streamHint && ask.level === 0 && !ask.ahead && reach.length === 0 && ask.y0 === level.origin[1] ? 1 : 0
+    const sendY0 = ask.y0 - padYDown
     const askId = this.jobs.issue()
     if (ask.ahead) this.jobs.addAhead(askId, columnKey(ask.level, ask.sx, ask.sz))
     beginJob(w, askId, { level: ask.level, sx: ask.sx, sz: ask.sz }, performance.now())
     streamAsk()
-    w.worker.postMessage({ id: askId, level: ask.level, sx: ask.sx, sz: ask.sz, y0: ask.y0, y1: ask.y1, edits, heights, fine: this.options.fine, bricks: this.options.bricks } satisfies Ask, [edits.buffer, heights.buffer])
+    w.worker.postMessage({ id: askId, level: ask.level, sx: ask.sx, sz: ask.sz, y0: sendY0, y1: ask.y1, edits, heights, fine: this.options.fine, bricks: this.options.bricks } satisfies Ask, [edits.buffer, heights.buffer])
     return true
   }
 
@@ -3686,15 +3839,15 @@ export class World {
     // Always partition urgent near-eye / in-frustum L0 answers to the front of `pendingTakes` so finished
     // visible near sectors never wait behind coarse L1..L7 replies in FIFO (#1659). During turn-burst (#1617),
     // also partition all remaining in-frustum answers ahead of rear-hemisphere answers.
-    if (len - this.pendingTakeHead > 1) {
+    let urgentEnd = this.pendingTakeHead
+    if (len > this.pendingTakeHead) {
       let write = this.pendingTakeHead
       for (let i = this.pendingTakeHead; i < len; i++) {
         const msg = this.pendingTakes[i]
         const lvl = this.levels[msg.level]
-        const urgentL0 = msg.level === 0 && lvl && (
-          this.isNearL0Ring(0, msg.sx, msg.sz)
-          || this.columnInFrustum(lvl, msg.sx, msg.sz)
-          || this.protectedColumn(0, msg.sx, msg.sz)
+        const urgentL0 = lvl && (
+          (msg.level === 0 && (this.isNearL0Ring(0, msg.sx, msg.sz) || this.columnInFrustum(lvl, msg.sx, msg.sz) || this.protectedColumn(0, msg.sx, msg.sz)))
+          || (msg.level >= 1 && msg.level <= 2 && this.protectedColumn(msg.level, msg.sx, msg.sz))
         )
         if (urgentL0) {
           if (i !== write) {
@@ -3705,6 +3858,7 @@ export class World {
           write++
         }
       }
+      urgentEnd = write
       if (this.turnBurstActive && this.hasFrustum && write < len - 1) {
         for (let i = write; i < len; i++) {
           const msg = this.pendingTakes[i]
@@ -3722,13 +3876,17 @@ export class World {
     }
     const start = performance.now()
     const timed = streamOn()
+    const urgentByteCap = unlimited ? Infinity : (this.streamHint ? byteCap * 4 : byteCap)
     let drained = 0
     while (this.pendingTakeHead < len) {
       const nextMsg = this.pendingTakes[this.pendingTakeHead]
       const nextBytes = nextMsg.words?.byteLength ?? 0
+      const isUrgent = Boolean(this.streamHint) && this.pendingTakeHead < urgentEnd
       if (!unlimited && drained > 0) {
-        if (performance.now() - start >= budgetMs) break
-        if (this.frameUploadBytes >= byteCap || (this.frameUploadBytes > 0 && this.frameUploadBytes + nextBytes > byteCap)) break
+        const msCap = isUrgent ? Math.max(budgetMs, 5.0) : budgetMs
+        const bytesLimit = isUrgent ? urgentByteCap : byteCap
+        if (performance.now() - start >= msCap) break
+        if (this.frameUploadBytes >= bytesLimit || (this.frameUploadBytes > 0 && this.frameUploadBytes + nextBytes > bytesLimit)) break
       }
       this.pendingTakeHead++
       const t0 = timed ? performance.now() : 0
@@ -3820,11 +3978,76 @@ export class World {
       this.holdOff.set(colKey, due)
       return
     }
+    // Only allow vertical-halo parking when this reply is still valid and actively awaited by at least one
+    // in-box slot (prevents stale/post-swap replies from leaking back into breadcrumb caches, #1654).
+    let allowVerticalHalo = false
+    if (
+      this.streamHint
+      && answer.level === 0
+      && !answer.lacking
+      && this.maxBreadcrumbCache > 0
+      && !this.jobs.ofOldBuild(answer.id)
+      && this.inBoxXZ(level, answer.sx, answer.sz, 0)
+      && !this.getReach(0, answer.sx, answer.sz).length
+    ) {
+      for (let i = 0; i < answer.sizes.length; i++) {
+        const sy = answer.y0 + i
+        if (!level.holds(answer.sx, sy, answer.sz)) continue
+        if (level.awaits(level.slot(answer.sx, sy, answer.sz), answer.id)) {
+          allowVerticalHalo = true
+          break
+        }
+      }
+    }
+    const haloLo = level.origin[1] - 1
+    const haloHi = level.origin[1] + level.grid[1]
     for (let i = 0; i < answer.sizes.length; i++) {
       const n = answer.sizes[i], sy = answer.y0 + i, from = at
       at += n
       this.stats.made++
-      if (!level.holds(answer.sx, sy, answer.sz)) continue
+      if (!level.holds(answer.sx, sy, answer.sz)) {
+        // Park deliberately padded adjacent vertical halo sectors (y0-1 / y1+1) from valid unedited replies
+        // into the breadcrumb cache so downhill/uphill `oy` shifts restore at 0 ms (#1654).
+        if (allowVerticalHalo && (sy === haloLo || sy === haloHi)) {
+          const nowPark = performance.now()
+          const key = breadcrumbSectorKey(0, answer.sx, sy, answer.sz)
+          if (n <= 1) {
+            const kind = n === 1 ? answer.words[from] & 0xffff : 0
+            const word = kind ? (UNIFORM | answer.words[from]) >>> 0 : 0
+            const high = kind ? SIDE : 0
+            const prevTree = this.breadcrumbCache.get(key)
+            if (prevTree) {
+              this.breadcrumbCache.delete(key)
+              this.bumpBreadcrumbCol(prevTree.level, prevTree.sx, prevTree.sz, -1)
+              this.freeCachedEntry(prevTree)
+            }
+            const hadUniform = this.uniformBreadcrumbCache.delete(key)
+            this.uniformBreadcrumbCache.set(key, { level: 0, sx: answer.sx, sy, sz: answer.sz, at: -1, size: 0, word, high, touchedAt: nowPark, flushEpoch: this.flushEpoch })
+            if (!hadUniform) this.bumpBreadcrumbCol(0, answer.sx, answer.sz, 1, nowPark)
+            this.trimUniformBreadcrumbCache()
+          } else if (this.pool.used / Math.max(1, this.pool.capacity) < (this.compactL0Enabled ? 0.85 : 0.94)) {
+            let room = this.pool.take(n)
+            if (room < 0) room = this.evictBreadcrumbCacheFor(n)
+            if (room >= 0) {
+              const uploaded = this.uploadRing.stage(this.poolBuffer, room, answer.words, from, n)
+              this.uploadBytes += uploaded
+              this.frameUploadBytes += uploaded
+              const high = (((answer.words[from + 2] >>> 24) & 15) + 1) * 4
+              if (this.uniformBreadcrumbCache.delete(key)) this.bumpBreadcrumbCol(0, answer.sx, answer.sz, -1)
+              const prevTree = this.breadcrumbCache.get(key)
+              if (prevTree) {
+                this.breadcrumbCache.delete(key)
+                this.bumpBreadcrumbCol(prevTree.level, prevTree.sx, prevTree.sz, -1)
+                this.freeCachedEntry(prevTree)
+              }
+              this.breadcrumbCache.set(key, { level: 0, sx: answer.sx, sy, sz: answer.sz, at: room, size: n, word: room, high, touchedAt: nowPark, flushEpoch: this.flushEpoch })
+              this.bumpBreadcrumbCol(0, answer.sx, answer.sz, 1, nowPark)
+              this.trimTreeBreadcrumbCache()
+            }
+          }
+        }
+        continue
+      }
       const slot = level.slot(answer.sx, sy, answer.sz)
       // Asked for again since (an edit reached it while it was being made, or the world became another): this answer is of what it was.
       if (!level.awaits(slot, answer.id)) continue
@@ -3875,12 +4098,14 @@ export class World {
       this.tries.set(colKey, n)
       this.again.push({ level: answer.level, sx: answer.sx, sz: answer.sz, y0: answer.y0, y1: answer.y0 + answer.sizes.length - 1, id: answer.id, due: performance.now() + Math.min(30_000, 400 * 2 ** Math.min(n - 1, 6)) })
     } else if (this.tries.size) this.tries.delete(colKey)
-    // A sector changed while it was being made is wanted again. Single pass, skipped when `this.plan` is already queued.
+    // A sector changed while it was being made is wanted again. Only re-plan when `asks` is empty or a STALE slot exists;
+    // scanning for skipped/held-off MISSING slots on every answer otherwise triggers a full 9-level `replan()` every frame (#1654).
     if (!hadFull && !this.plan) {
       const st = level.state
+      const needMissing = this.asks.length === 0
       for (let i = 0; i < st.length; i++) {
         const s = st[i]
-        if (s === STALE || s === MISSING) { this.plan = true; break }
+        if (s === STALE || (needMissing && s === MISSING)) { this.plan = true; break }
       }
     }
   }
@@ -3894,7 +4119,7 @@ export class World {
     if (this.fadeUntil) {
       const now = performance.now()
       for (let i = 0; i < this.fade.length; i++) this.fade[i] = Math.ceil(Math.max(0, this.arrivals[i] - now) * 16 / 200)
-      this.device.queue.writeBuffer(this.topBuffer, this.stride * this.levels.length * 4, this.fade)
+      this.device.queue.writeBuffer(this.topBuffer, this.fadeOffset * 4, this.fade)
       this.uploadBytes += this.fade.byteLength
       if (now >= this.fadeUntil) this.fadeUntil = 0
     }
@@ -3905,7 +4130,7 @@ export class World {
         level.dirty = false
         level.statsDirty = true
         this.roofs(level)
-        this.device.queue.writeBuffer(this.topBuffer, level.index * this.stride * 4, level.top)
+        this.device.queue.writeBuffer(this.topBuffer, this.levelOffsets[level.index] * 4, level.top)
         this.uploadBytes += level.top.byteLength
         this.grow(level)
         const w = level.whole, g = level.grid
@@ -3975,23 +4200,33 @@ export class World {
     // the next coarser one, which holds whatever the unmade sector will, and the march does not jump down to them
     // while any sector is unmade (march/globals.ts `reachWord`, bit 30).
     const boxTop = (o[1] + gy) * SIDE
+    const oxMod = mod(o[0], gx), ozMod = mod(o[2], gz)
     let unmade = false
-    for (let wz = 0; wz < gz; wz++) for (let wx = 0; wx < gx; wx++) {
-      let high = NONE, open = false
-      for (let wy = 0; wy < gy; wy++) {
-        const slot = wx + gx * (wz + gz * wy)
-        if (level.state[slot] < READY) open = true
-        else if (level.high[slot]) high = Math.max(high, level.key[slot * 3 + 1] * SIDE + level.high[slot])
+    for (let wz = 0; wz < gz; wz++) {
+      let offZ = wz - ozMod
+      if (offZ < 0) offZ += gz
+      const rz = o[2] + offZ - eyeSz
+      for (let wx = 0; wx < gx; wx++) {
+        let high = NONE, open = false
+        for (let wy = 0; wy < gy; wy++) {
+          const slot = wx + gx * (wz + gz * wy)
+          if (level.state[slot] < READY) open = true
+          else if (level.high[slot]) high = Math.max(high, level.key[slot * 3 + 1] * SIDE + level.high[slot])
+        }
+        if (open) unmade = true
+        roofs[wx + gx * wz] = open ? boxTop : high
+        const block = blocks - columns + (wx >> 2) + (gx >> 2) * (wz >> 2)
+        roofs[block] = Math.max(roofs[block], open ? boxTop : high)
+        roof = Math.max(roof, high)
+        // Which quarters the column is in relative to the eye's sector; its own row and column belong to both sides.
+        let offX = wx - oxMod
+        if (offX < 0) offX += gx
+        const rx = o[0] + offX - eyeSx
+        if (rx <= 0 && rz <= 0 && high > quarters[0]) quarters[0] = high
+        if (rx >= 0 && rz <= 0 && high > quarters[1]) quarters[1] = high
+        if (rx <= 0 && rz >= 0 && high > quarters[2]) quarters[2] = high
+        if (rx >= 0 && rz >= 0 && high > quarters[3]) quarters[3] = high
       }
-      if (open) unmade = true
-      roofs[wx + gx * wz] = open ? boxTop : high
-      const block = blocks - columns + (wx >> 2) + (gx >> 2) * (wz >> 2)
-      roofs[block] = Math.max(roofs[block], open ? boxTop : high)
-      roof = Math.max(roof, high)
-      // Which quarters the column is in relative to the eye's sector; its own row and column belong to both sides.
-      const sx = o[0] + mod(wx - o[0], gx), sz = o[2] + mod(wz - o[2], gz)
-      const rx = sx - eyeSx, rz = sz - eyeSz
-      for (let q = 0; q < 4; q++) if ((q & 1 ? rx >= 0 : rx <= 0) && (q & 2 ? rz >= 0 : rz <= 0)) quarters[q] = Math.max(quarters[q], high)
     }
     level.roof = roof === NONE ? -1e9 : roof * scale
     for (let q = 0; q < 4; q++) level.roofs[q] = quarters[q] === NONE ? -1e9 : quarters[q] * scale

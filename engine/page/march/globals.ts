@@ -95,11 +95,11 @@ export function tell(st: MarchState, view: View, size: readonly [number, number]
     const told = st.sunMaps.tell(k, anchor as [number, number, number]), sunAt = 36 + MAX_LEVELS * 20 + k * 12
     st.f.set(told.base, sunAt)
     st.u.set(told.drawn, sunAt + 4)
-    const at = 36 + k * 20, cell = 1 << k, { low, high } = level.whole
+    const at = 36 + k * 20, cell = 1 << k, { low, high } = level.whole, g = level.grid
     for (let a = 0; a < 3; a++) {
       st.f[at + a] = low[a] * SIDE * cell - anchor[a]
       st.f[at + 4 + a] = (high[a] - low[a]) * SIDE
-      st.u[at + 8 + a] = ((low[a] % st.grid[a]) + st.grid[a]) % st.grid[a]
+      st.u[at + 8 + a] = ((low[a] % g[a]) + g[a]) % g[a]
       st.i32[at + 12 + a] = low[a] * SIDE
     }
     st.f[at + 3] = 1 / cell

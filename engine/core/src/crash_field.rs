@@ -176,6 +176,16 @@ pub struct Field {
     pub contact: Vec<f32>,
     /// `(dx, dy, dz, strain)` as IEEE half floats, four per texel.
     pub packed: Vec<u16>,
+    /// Cached pre-clamp impact accumulation for exact incremental prefix rebuilds (#1654).
+    cache_body: [u32; 3],
+    cache_per: f32,
+    cache_half_res: bool,
+    cache_cabin_min: [f32; 3],
+    cache_cabin_max: [f32; 3],
+    cache_wheels: Vec<Wheel>,
+    cache_impacts: Vec<Impact>,
+    raw_disp: Vec<[f32; 3]>,
+    raw_contact: Vec<f32>,
 }
 
 use crate::math::dot3 as dot;
@@ -276,21 +286,74 @@ impl Field {
         }
         let shrink = if spec.half_res { 2 } else { 1 };
         let dims = spec.body.map(|n| (n as usize).div_ceil(shrink));
-        let n = dims[0] * dims[1] * dims[2];
+        let Some(n) = dims[0].checked_mul(dims[1]).and_then(|v| v.checked_mul(dims[2])) else {
+            return Err(Reject::Size);
+        };
         if n > MAX_TEXELS {
             return Err(Reject::Size);
+        }
+        let same_grid = self.raw_disp.len() == n
+            && self.dims == dims
+            && self.cache_body == spec.body
+            && self.cache_per.to_bits() == spec.per.to_bits()
+            && self.cache_half_res == spec.half_res;
+        let same_clamps = same_grid
+            && self.cache_cabin_min.iter().zip(spec.cabin_min.iter()).all(|(a, b)| a.to_bits() == b.to_bits())
+            && self.cache_cabin_max.iter().zip(spec.cabin_max.iter()).all(|(a, b)| a.to_bits() == b.to_bits())
+            && self.cache_wheels.len() == spec.wheels.len()
+            && self.cache_wheels.iter().zip(spec.wheels.iter()).all(|(a, b)| {
+                a.axis == b.axis
+                    && a.radius.to_bits() == b.radius.to_bits()
+                    && a.half_width.to_bits() == b.half_width.to_bits()
+                    && a.centre.iter().zip(b.centre.iter()).all(|(u, v)| u.to_bits() == v.to_bits())
+            });
+        let impact_eq = |a: &Impact, b: &Impact| {
+            a.point.iter().zip(b.point.iter()).all(|(u, v)| u.to_bits() == v.to_bits())
+                && a.inward.iter().zip(b.inward.iter()).all(|(u, v)| u.to_bits() == v.to_bits())
+                && a.closing_speed.to_bits() == b.closing_speed.to_bits()
+                && a.impulse.to_bits() == b.impulse.to_bits()
+        };
+        let prev_len = self.cache_impacts.len();
+        let prefix_match = same_grid
+            && prev_len > 0
+            && impacts.len() >= prev_len
+            && self.cache_impacts.iter().zip(impacts[..prev_len].iter()).all(|(a, b)| impact_eq(a, b));
+        if prefix_match && same_clamps && impacts.len() == prev_len && self.packed.len() == n * 4 {
+            return Ok(n);
         }
         self.dims = dims;
         self.step = spec.per * shrink as f32;
         self.per = spec.per;
-        self.disp.clear();
-        self.disp.resize(n, [0.0; 3]);
-        self.contact.clear();
-        self.contact.resize(n, 0.0);
         let size = spec.body.map(|b| b as f32 * spec.per);
-        for hit in impacts {
+        let start = if prefix_match {
+            self.disp.clear();
+            self.disp.extend_from_slice(&self.raw_disp);
+            self.contact.clear();
+            self.contact.extend_from_slice(&self.raw_contact);
+            prev_len
+        } else {
+            self.disp.clear();
+            self.disp.resize(n, [0.0; 3]);
+            self.contact.clear();
+            self.contact.resize(n, 0.0);
+            0
+        };
+        for hit in &impacts[start..] {
             self.apply(hit, size, spec.per);
         }
+        self.raw_disp.clear();
+        self.raw_disp.extend_from_slice(&self.disp);
+        self.raw_contact.clear();
+        self.raw_contact.extend_from_slice(&self.contact);
+        self.cache_body = spec.body;
+        self.cache_per = spec.per;
+        self.cache_half_res = spec.half_res;
+        self.cache_cabin_min = spec.cabin_min;
+        self.cache_cabin_max = spec.cabin_max;
+        self.cache_wheels.clear();
+        self.cache_wheels.extend_from_slice(&spec.wheels);
+        self.cache_impacts.clear();
+        self.cache_impacts.extend_from_slice(impacts);
         self.cap_rise(RISE_CAP * spec.per);
         self.clamp_clear(spec);
         self.measure_strain(spec.per);
@@ -352,20 +415,37 @@ impl Field {
             lo[a] = (from as usize).min(self.dims[a]);
             hi[a] = if to < 0.0 { 0 } else { (to as usize).min(self.dims[a]) };
         }
+        let fold_out2 = fold_out * fold_out;
+        let h_max = (plane + ramp).max(plane + core_len + core_fade.max(fold_end));
+        let nx = self.dims[0];
+        let ny = self.dims[1];
         for z in lo[2]..hi[2] {
             let cz = self.centre(z);
+            let qz = cz - hit.point[2];
+            let hz = qz * d[2];
+            let q2z = qz * qz;
+            let z_off = z * ny;
             for y in lo[1]..hi[1] {
                 let cy = self.centre(y);
+                let qy = cy - hit.point[1];
+                let hzy = hz + qy * d[1];
+                let q2zy = q2z + qy * qy;
+                let row_off = (z_off + y) * nx;
                 for x in lo[0]..hi[0] {
-                    let idx = self.index(x, y, z);
-                    let u = self.disp[idx];
-                    let at = [self.centre(x), cy, cz];
-                    let q = [at[0] - hit.point[0], at[1] - hit.point[1], at[2] - hit.point[2]];
-                    let h = dot(q, d);
-                    let r2 = dot(q, q) - h * h;
-                    if r2 >= fold_out * fold_out {
+                    let cx = self.centre(x);
+                    let qx = cx - hit.point[0];
+                    let h = hzy + qx * d[0];
+                    if h >= h_max {
                         continue;
                     }
+                    let r2 = q2zy + qx * qx - h * h;
+                    if r2 >= fold_out2 {
+                        continue;
+                    }
+                    let idx = row_off + x;
+                    let u = self.disp[idx];
+                    let at = [cx, cy, cz];
+                    let q = [qx, qy, qz];
                     let r = r2.max(0.0).sqrt();
                     let side = q[across] - h * d[across];
                     // Blended on how far inboard the texel sits, not on its bearing, so the profile turns no corner
@@ -563,17 +643,26 @@ impl Field {
         self.strain.resize(n, 0.0);
         // How far the sheet turns over this length reads as full strain's worth of bend.
         let length = BEND_LENGTH * per;
+        let moved_from2 = MOVED_FROM * MOVED_FROM;
+        let nx = self.dims[0];
+        let ny = self.dims[1];
         for z in 0..self.dims[2] {
-            for y in 0..self.dims[1] {
-                for x in 0..self.dims[0] {
+            let z_off = z * ny;
+            for y in 0..ny {
+                let row_off = (z_off + y) * nx;
+                for x in 0..nx {
+                    let idx = row_off + x;
+                    // Only sheet that moved: the still foot of a fold and skin a clamp holds back read no strain.
+                    let u = self.disp[idx];
+                    let u2 = dot(u, u);
+                    if u2 <= moved_from2 {
+                        continue;
+                    }
                     let j = self.gradient(x, y, z);
                     let squeeze = (-(j[0][0] + j[1][1] + j[2][2])).max(0.0);
                     let b = self.bend(x, y, z);
                     let bend = dot(b, b).sqrt() * length;
-                    let idx = self.index(x, y, z);
-                    // Only sheet that moved: the still foot of a fold and skin a clamp holds back read no strain.
-                    let u = self.disp[idx];
-                    let moved = smooth((dot(u, u).sqrt() - MOVED_FROM) / (MOVED_FULL - MOVED_FROM));
+                    let moved = smooth((u2.sqrt() - MOVED_FROM) / (MOVED_FULL - MOVED_FROM));
                     let bent = bend + SQUEEZE_WEIGHT * squeeze;
                     self.strain[idx] = (bent.max(CONTACT_STRAIN * self.contact[idx]) * moved).clamp(0.0, 1.0);
                 }

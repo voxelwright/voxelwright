@@ -189,10 +189,11 @@ fn traceShadowRay(ro: vec3f, rdIn: vec3f, maxDist: f32) -> f32 {
 
     if (have == 0u) {
       let kSec = c >> vec3u(6u);
-      let w = (vec3u(kSec) + lv.wrap) & (GRID - 1u);
-      let base = L * STRIDE;
+      let lg = levelGrid(L);
+      let w = wrapSec(vec3u(kSec), lv.wrap, lg);
+      let base = levelBase(L);
       let sup = w >> vec3u(2u);
-      let roofTop = f32(bitcast<i32>(top[base + ROOFS + w.x + GRID.x * w.z]) - lv.cells.y);
+      let roofTop = f32(bitcast<i32>(top[base + levelRoofs(L) + w.x + lg.x * w.z]) - lv.cells.y);
       if (q.y > roofTop) {
         let o = ((vec2f(kSec.xz * 64) + ahead.xz * 64.0) - q0.xz) * k.xz;
         let leave = min(o.x, o.y);
@@ -203,7 +204,7 @@ fn traceShadowRay(ro: vec3f, rdIn: vec3f, maxDist: f32) -> f32 {
         let down = (roofTop - q0.y) * k.y;
         if (down > t) { t = min(down, leaveAt) + eps; continue; }
       }
-      let at = base + SLOTS + 2u * (sup.x + (GRID.x >> 2u) * (sup.z + (GRID.z >> 2u) * sup.y));
+      let at = base + levelSlots(L) + 2u * (sup.x + (lg.x >> 2u) * (sup.z + (lg.z >> 2u) * sup.y));
       if (at != supAt) { supAt = at; supLo = top[at]; supHi = top[at + 1u]; }
       if ((supLo | supHi) == 0u) {
         size = 256;
@@ -212,7 +213,7 @@ fn traceShadowRay(ro: vec3f, rdIn: vec3f, maxDist: f32) -> f32 {
         size = 64;
         low = kSec * 64;
       } else {
-        entry = top[base + w.x + GRID.x * (w.z + GRID.z * w.y)];
+        entry = top[base + w.x + lg.x * (w.z + lg.z * w.y)];
         if ((entry & UNIFORM) != 0u) {
           kind = entry & 0xffffu;
           size = 64;

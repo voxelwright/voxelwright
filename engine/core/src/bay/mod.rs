@@ -47,7 +47,7 @@ pub use pack::{
     bridge_y, bridges, cook, cooked_ptr, drop, has_fine_pack, hero, kerbs, least_step, load,
     roof_boxes_count, roof_kind, roof_parapet, room, tunnel_y,
 };
-pub(crate) use query::{extract_nav_spans, nav_barrier_column, rubble_tile_cols};
+pub(crate) use query::{extract_nav_spans, is_uniform_earth_sector, nav_barrier_column, rubble_tile_cols};
 pub use query::{
     building_at, column_built, footing, ground, kind_single, solid_single, span, street_probe,
     surface4, top, under, yields_single,

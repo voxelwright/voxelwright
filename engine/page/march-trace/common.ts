@@ -152,18 +152,73 @@ struct TraceParams {
 `
 /** Shared 64-tree constants, bit helpers, and node lookup routines (used by trace, beam, sun, and shade). */
 export const treeCommonWgsl = (world: World) => {
-  const grid = world.options.grid
-  const slots = grid[0] * grid[1] * grid[2]
-  const roofs = slots + (slots / 64) * 2
-  const blockRoofs = roofs + grid[0] * grid[2]
+  const levels = world.levels?.length ? world.levels : [{ grid: world.options.grid }]
+  const g0 = levels[0].grid
+  const uniform = levels.every((l) => l.grid[0] === g0[0] && l.grid[1] === g0[1] && l.grid[2] === g0[2])
+  const slots0 = g0[0] * g0[1] * g0[2]
+  const roofs0 = slots0 + (slots0 / 64) * 2
+  const blockRoofs0 = roofs0 + g0[0] * g0[2]
+  const levelInfo = levels.map((l) => {
+    const g = l.grid
+    const slots = g[0] * g[1] * g[2]
+    const roofs = slots + (slots / 64) * 2
+    const blockRoofs = roofs + g[0] * g[2]
+    const stride = blockRoofs + (g[0] / 4) * (g[2] / 4)
+    return { g, base: 0, slots, roofs, blockRoofs, stride }
+  })
+  for (let i = 1; i < levelInfo.length; i++) levelInfo[i].base = levelInfo[i - 1].base + levelInfo[i - 1].stride
+  const totalTopWords = levelInfo[levelInfo.length - 1].base + levelInfo[levelInfo.length - 1].stride
+  // Build branchless `select()` chains (zero `switch` control flow in hot `sectorOf` / `march` loops, #1654):
+  // find the uniform tail starting at `tailFrom` so L >= tailFrom computes `base` linearly in 1 instruction.
+  const last = levelInfo[levelInfo.length - 1]
+  let tailFrom = levelInfo.length - 1
+  while (
+    tailFrom > 0
+    && levelInfo[tailFrom - 1].g[0] === last.g[0]
+    && levelInfo[tailFrom - 1].g[1] === last.g[1]
+    && levelInfo[tailFrom - 1].g[2] === last.g[2]
+  ) {
+    tailFrom--
+  }
+  const selectChain = (expr: (info: (typeof levelInfo)[number]) => string) => {
+    let acc = expr(last)
+    for (let i = tailFrom - 1; i >= 0; i--) {
+      const e = expr(levelInfo[i])
+      if (e !== expr(last)) acc = `select(${acc}, ${e}, L == ${i}u)`
+    }
+    return acc
+  }
+  let baseExpr = `${levelInfo[tailFrom].base}u + (L - ${tailFrom}u) * ${last.stride}u`
+  for (let i = tailFrom - 1; i >= 0; i--) {
+    baseExpr = `select(${baseExpr}, ${levelInfo[i].base}u, L == ${i}u)`
+  }
+  const levelHelpers = uniform
+    ? /* wgsl */ `
+fn levelGrid(L: u32) -> vec3u { return GRID; }
+fn levelBase(L: u32) -> u32 { return L * STRIDE; }
+fn levelSlots(L: u32) -> u32 { return SLOTS; }
+fn levelRoofs(L: u32) -> u32 { return ROOFS; }
+fn levelBlockRoofs(L: u32) -> u32 { return BLOCK_ROOFS; }`
+    : /* wgsl */ `
+fn levelGrid(L: u32) -> vec3u { return ${selectChain((d) => `vec3u(${d.g[0]}u, ${d.g[1]}u, ${d.g[2]}u)`)}; }
+fn levelBase(L: u32) -> u32 { return ${baseExpr}; }
+fn levelSlots(L: u32) -> u32 { return ${selectChain((d) => `${d.slots}u`)}; }
+fn levelRoofs(L: u32) -> u32 { return ${selectChain((d) => `${d.roofs}u`)}; }
+fn levelBlockRoofs(L: u32) -> u32 { return ${selectChain((d) => `${d.blockRoofs}u`)}; }`
   return /* wgsl */ `
-const GRID = vec3u(${grid[0]}u, ${grid[1]}u, ${grid[2]}u);
+const GRID = vec3u(${g0[0]}u, ${g0[1]}u, ${g0[2]}u);
 const ROAD_UNIT = ${1 << (world.options.fine ?? 0)}.0;
-const SLOTS = ${slots}u;
+const SLOTS = ${slots0}u;
 const STRIDE = ${world.stride}u;
-const ROOFS = ${roofs}u;
-const BLOCK_ROOFS = ${blockRoofs}u;
+const FADE_BASE = ${totalTopWords}u;
+const ROOFS = ${roofs0}u;
+const BLOCK_ROOFS = ${blockRoofs0}u;
 const UNIFORM = 0x80000000u;
+${levelHelpers}
+fn wrapSec(k: vec3u, lvWrap: vec3u, g: vec3u) -> vec3u {
+  let s = k + lvWrap;
+  return select(s, s - g, s >= g);
+}
 
 struct Hit { t: f32, kind: u32, n: vec3f, level: u32, cell: vec3i, left: bool, out: f32 }
 var<private> work: u32;
@@ -203,10 +258,12 @@ struct Reach { boxMin: vec3f, boxSize: vec3f, wrap: vec3u, cells: vec3i }
 // With the reach not told the offset is 0 and the size is whole's (selects, so each inlined copy has no branch).
 fn reachOf(L: u32) -> Reach {
   let lv = g.level[L];
+  let lg = levelGrid(L);
   let told = (lv.reach & 0x80000000u) != 0u;
   let off = (vec3u(lv.reach) >> vec3u(0u, 8u, 16u)) & vec3u(select(0u, 255u, told));
   let back = vec3i(off) * 64;
-  return Reach(lv.boxMin - vec3f(back) / lv.scale, select(lv.boxSize, vec3f(GRID) * 64.0, told), (lv.wrap + GRID - off) & (GRID - 1u), lv.cells - back);
+  let dw = lv.wrap + lg - off;
+  return Reach(lv.boxMin - vec3f(back) / lv.scale, select(lv.boxSize, vec3f(lg) * 64.0, told), select(dw, dw - lg, dw >= lg), lv.cells - back);
 }
 // \`c\` is counted from \`whole\`'s corner. A hit the march found past \`whole\` (#1616) is asked about in the whole box,
 // or its neighbours read as air and every cell of a road there is bevelled into cobbles: the slot is the same either way
@@ -214,16 +271,20 @@ fn reachOf(L: u32) -> Reach {
 // uniform sector of kind 0, which every caller takes for air.
 fn sectorOf(c: vec3i, L: u32) -> u32 {
   let lv = g.level[L];
+  let lg = levelGrid(L);
   let told = (lv.reach & 0x80000000u) != 0u;
-  let back = vec3i((vec3u(lv.reach) >> vec3u(0u, 8u, 16u)) & vec3u(select(0u, 255u, told))) * 64;
-  let size = select(vec3i(lv.boxSize), vec3i(GRID) * 64, told);
+  let off = (vec3u(lv.reach) >> vec3u(0u, 8u, 16u)) & vec3u(select(0u, 255u, told));
+  let back = vec3i(off) * 64;
+  let size = select(vec3i(lv.boxSize), vec3i(lg) * 64, told);
   if (any(c < -back) || any(c >= size - back)) { return 0u; }
-  let w = (vec3u(c >> vec3u(6u)) + lv.wrap) & (GRID - 1u);
-  let base = L * STRIDE;
+  let dw = lv.wrap + lg - off;
+  let rWrap = select(dw, dw - lg, dw >= lg);
+  let w = wrapSec(vec3u((c + back) >> vec3u(6u)), rWrap, lg);
+  let base = levelBase(L);
   let sup = w >> vec3u(2u);
-  let at = base + SLOTS + 2u * (sup.x + (GRID.x >> 2u) * (sup.z + (GRID.z >> 2u) * sup.y));
+  let at = base + levelSlots(L) + 2u * (sup.x + (lg.x >> 2u) * (sup.z + (lg.z >> 2u) * sup.y));
   if (!has(top[at], top[at + 1u], (w.x & 3u) + 4u * (w.z & 3u) + 16u * (w.y & 3u))) { return 0u; }
-  return top[base + w.x + GRID.x * (w.z + GRID.z * w.y)];
+  return top[base + w.x + lg.x * (w.z + lg.z * w.y)];
 }
 fn midOf(entry: u32, rootLo: u32, rootHi: u32, rootChild: u32, c: vec3i) -> u32 {
   let cm = vec3u(c >> vec3u(4u)) & vec3u(3u);

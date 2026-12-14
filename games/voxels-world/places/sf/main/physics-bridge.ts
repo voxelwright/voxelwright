@@ -721,11 +721,11 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
     reset: () => { upperWindowMat.reset() },
   }
   /** `farToo` false: the far model keeps the tile (#450, the billboards: laid in every world, they are no reason to draw their whole tiles as cells from far off). */
-  const change = (edit: Edit, farToo = true): void => {
+  const change = (edit: Edit, farToo = true, skipUpperWindow = false): void => {
     if (shopWindows && edit.walkInShell) edit.walkInGroup ??= nextRetirementId++
     // Only materialize upper-story rooms on non-transient player row/box cuts (never rubble collapses, walk-in shells,
     // or ball craters, which are materialized in `strike()` BEFORE the blast is posted to the mover so page & mover match).
-    if (!far && !recoveringEdits && !adopted && !edit.transient && !edit.walkInShell && edit.words[0] !== 0) {
+    if (!far && !recoveringEdits && !adopted && !skipUpperWindow && !edit.transient && !edit.walkInShell && edit.words[0] !== 0) {
       upperWindowMat.onBeforeEdit(edit)
     }
     if (recoveringEdits) {
@@ -745,14 +745,16 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
   }
   const applyDisplayCut = (edit: Edit, through: number | undefined) => {
     const cut = world.uncoveredDisplayCut(edit, through)
-    if (cut) change(cut)
+    // Ground-floor shopfront display cuts never breach upper-story windows; skipping `onBeforeEdit`
+    // avoids synchronous 8x8x8 `bay_upper_window_at` Wasm scans (40-60 ms spikes) inside `mover.onmessage` (#1654).
+    if (cut) change(cut, true, true)
   }
-  const changeTransient = (edits: Edit[], box: Edit['box'], serials: number[], rawBytes: number): void => {
+  const changeTransient = (edits: Edit[], box: Edit['box'], serials: number[], rawBytes: number, skipUpperWindow = false): void => {
     const transient: TransientEditGroup | undefined = manageTransient ? {
       id: nextRetirementId++, age: moverAge, serials, box,
       bytes: Math.max(rawBytes, edits.reduce((sum, edit) => sum + edit.words.byteLength, 0)),
     } : undefined
-    for (const edit of edits) change(transient ? { ...edit, transient } : edit)
+    for (const edit of edits) change(transient ? { ...edit, transient } : edit, true, skipUpperWindow)
     if (transient) world.pruneTransientEdits()
   }
   /** Cells that bodies have become, waiting to be put in the world together. */
@@ -780,7 +782,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
         for (const r of rowEdits) releaseBuffer(r.words.buffer)
         for (const p of cluster.items) releaseBuffer(p.runs.buffer)
       }
-      changeTransient([all], box, serials, rawBytes)
+      changeTransient([all], box, serials, rawBytes, true)
     }
   }
   /** How far over the biggest body is, in degrees from upright: for a picture taken as a tall thing goes over. */
