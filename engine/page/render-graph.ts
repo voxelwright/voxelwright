@@ -723,12 +723,12 @@ export function createRenderGraph(device: GPUDevice, options: RenderGraphOptions
     // Build dependency edges (RAW, WAW, WAR) across both textures and buffers.
     const adj: Set<number>[] = Array.from({ length: n }, () => new Set<number>())
     const rev: Set<number>[] = Array.from({ length: n }, () => new Set<number>())
-    const addEdge = (from: number, to: number) => {
+    const addEdge = (from: number, to: number, orderingOnly = false) => {
       if (from === to) return
-      if (!adj[from].has(to)) {
-        adj[from].add(to)
-        rev[to].add(from)
-      }
+      adj[from].add(to)
+      // A write must wait for live readers, but it does not consume their outputs.
+      // A second edge between these passes may still carry a real dependency.
+      if (!orderingOnly) rev[to].add(from)
     }
 
     // Early transient reads depend on the first writer other than the reader itself.
@@ -778,7 +778,7 @@ export function createRenderGraph(device: GPUDevice, options: RenderGraphOptions
         // A transient's first write supplies its early readers. Keep them pending until
         // the next write. Imported textures already have a version to protect.
         if (readers && (prevW !== undefined || textures[w]?.imported)) {
-          for (let k = 0; k < readers.length; k++) addEdge(readers[k], i)
+          for (let k = 0; k < readers.length; k++) addEdge(readers[k], i, true)
           readers.length = 0
         }
         lastTexWriter.set(w, i)
@@ -802,7 +802,7 @@ export function createRenderGraph(device: GPUDevice, options: RenderGraphOptions
           if (prevW !== undefined) addEdge(prevW, i)
           const readers = bufReadersSinceWrite.get(b)
           if (readers) {
-            for (let k = 0; k < readers.length; k++) addEdge(readers[k], i)
+            for (let k = 0; k < readers.length; k++) addEdge(readers[k], i, true)
             readers.length = 0
           }
           lastBufWriter.set(b, i)

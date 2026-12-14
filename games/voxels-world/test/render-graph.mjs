@@ -295,6 +295,21 @@ console.log('2. dead-pass culling')
     `unread transient pass is culled (culled=${plan.stats.culledPassCount}, order=${plan.names.join(',')})`)
   check(executed.includes('live-producer') && executed.includes('side-effect-only') && executed.includes('sink'),
     'sink, its transitive producer, and sideEffect passes execute')
+  // A reader orders the next overwrite only if something consumes the reader's output.
+  for (const early of [true, false]) {
+    rg.beginFrame()
+    const transient = label => rg.createTransient({ label, size: [64, 64], format: 'rgba16float', usage: RG_TRANSIENT_RGBA16F_USAGE })
+    const a = transient('A'), unused = transient('unused')
+    const reader = () => rg.addPass({ name: 'dead-reader', kind: 'compute', reads: [a], writes: [unused], execute: () => { throw new Error('dead reader ran') } })
+    if (early) reader()
+    rg.addPass({ name: 'init', kind: 'compute', writes: [a], execute: () => {} })
+    if (!early) reader()
+    rg.addPass({ name: 'overwrite', kind: 'compute', writes: [a], execute: () => {} })
+    rg.addPass({ name: 'sink', kind: 'compute', reads: [a], sideEffect: true, execute: () => {} })
+    const { names } = rg.compile()
+    check(!names.includes('dead-reader') && names.includes('overwrite') && names.includes('sink'),
+      `unused ${early ? 'early' : 'ordinary'} reader does not keep itself live through an overwrite`)
+  }
   rg.destroy()
 }
 
