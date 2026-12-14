@@ -356,19 +356,33 @@ function records(of: unknown, into = new Map<string, Record>()): Map<string, Rec
   return into
 }
 async function served(): Promise<Source> {
-  const i = await readTimed(`${BASE}tiles/index.json`, (r) => (r.ok ? r.json() : { levels: LEVELS, tiles: [[], [], []], squares: [] })) as { levels: Level[]; tiles: [number, number][][]; squares: string[] }
+  const i = await readTimed(`${BASE}tiles/index.json`, (r) => (r.ok ? r.json() : { levels: LEVELS, tiles: [[], [], []], squares: [] })) as { levels: Level[]; tiles: [number, number][][]; squares: string[]; hashes?: { [key: string]: string }[] }
   const has = i.tiles.map((l) => new Set(BAKED ? l.map(([x, z]) => `${x}_${z}`) : []))
+  const hashes = Array.isArray(i.hashes) ? i.hashes : null
+  const sha = (level: number, key: string): string | undefined => {
+    const h = hashes?.[level]?.[key]
+    return typeof h === 'string' && /^[a-f0-9]{64}$/.test(h) ? h : undefined
+  }
   return {
     levels: i.levels,
     lists: () => false,
-    find: (level, key) => ({ level, url: has[level].has(key) ? `${BASE}tiles/${level}/${key}.bay` : `${BASE}earth/${FRAME}/${level}/${key}.bay`, listed: false }),
+    find: (level, key) => {
+      const baked = has[level]?.has(key)
+      const h = baked ? sha(level, key) : undefined
+      return {
+        level,
+        url: baked ? `${BASE}tiles/${level}/${key}.bay` : `${BASE}earth/${FRAME}/${level}/${key}.bay`,
+        ...(h ? { sha256: h } : {}),
+        listed: false,
+      }
+    },
     names: (BAKED ? i.squares : []).map((square) => ({ square, url: `${BASE}${square}.json` })),
     credits: null,
     release: null,
     manifest: null,
     far: false,
     farListing: null,
-    checked: false,
+    checked: Boolean(hashes && globalThis.crypto?.subtle),
     record: () => null,
   }
 }
@@ -1563,8 +1577,8 @@ export function overheadMasts(x: number, z: number, radius: number): number[] {
   }
   return out
 }
-/** What the page has done for its tiles, for the checks: requests, failures, retries, timeouts, and how many asks were answered from what it held. */
-export const tally = { cookedHits: 0, wireHits: 0, fetched: 0, failed: 0, retried: 0, timedOut: 0, shared: 0, water: 0, held: 0, bytes: 0, digests: 0, verifiedHits: 0, lastError: '' }
+/** What the page has done for its tiles, for the checks: requests, failures, retries, timeouts, cooks, and how many asks were answered from what it held. */
+export const tally = { cookedHits: 0, cooks: 0, wireHits: 0, localRevalidated: 0, fetched: 0, failed: 0, retried: 0, timedOut: 0, shared: 0, water: 0, held: 0, bytes: 0, digests: 0, verifiedHits: 0, lastError: '' }
 const MAX_VERIFIED_KEYS = 4096
 const verifiedTiles = new Set<string>()
 // The service worker keeps what came over the wire: the stored `.br` copy when stored.ts read one (its `X-VW-Wire`), else
@@ -1599,9 +1613,67 @@ const isCookedBay = (body: TileBuffer): boolean =>
 let bridgeHash: Promise<string> | undefined
 async function cookFormat(level: number, strip: boolean) {
   const survey = level ? 'coarse' : await (bridgeHash ??= surveyedBridges().then(b =>
-    b ? sha256(new Uint8Array(b).slice().buffer) : '').catch(() => ''))
+    b ? sha256(new Uint8Array(b).slice().buffer) : 'none').catch(() => 'none'))
   const build = await cookDigest
   return survey && build ? `bayc2-1-${+STYLE_C}-${+strip}-${survey}-${build}` : ''
+}
+
+// ── Local unhashed tile validator + content-hash OPFS reuse (#1655) ──
+interface LocalTileValidator { etag?: string; lastModified?: string; sha256: string }
+const LOCAL_VALIDATOR_STORAGE_KEY = 'vw.localTileValidators.v1'
+const LOCAL_VALIDATOR_CAP = 512
+let localValidators: Map<string, LocalTileValidator> | null = null
+
+function loadLocalValidators(): Map<string, LocalTileValidator> {
+  if (localValidators) return localValidators
+  const map = new Map<string, LocalTileValidator>()
+  try {
+    const raw = globalThis.localStorage?.getItem(LOCAL_VALIDATOR_STORAGE_KEY)
+    if (raw) {
+      const parsed = JSON.parse(raw) as unknown
+      if (Array.isArray(parsed)) {
+        for (const item of parsed) {
+          if (!Array.isArray(item) || item.length !== 2 || typeof item[0] !== 'string') continue
+          const v = item[1] as Partial<LocalTileValidator> | null
+          if (!v || typeof v.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(v.sha256)) continue
+          map.set(item[0], {
+            sha256: v.sha256,
+            ...(typeof v.etag === 'string' && v.etag ? { etag: v.etag } : {}),
+            ...(typeof v.lastModified === 'string' && v.lastModified ? { lastModified: v.lastModified } : {}),
+          })
+        }
+      }
+    }
+  } catch {}
+  localValidators = map
+  return map
+}
+
+function saveLocalValidators(map: Map<string, LocalTileValidator>): void {
+  try {
+    globalThis.localStorage?.setItem(LOCAL_VALIDATOR_STORAGE_KEY, JSON.stringify([...map.entries()]))
+  } catch {}
+}
+
+function getLocalValidator(url: string): LocalTileValidator | undefined {
+  return loadLocalValidators().get(url)
+}
+
+function setLocalValidator(url: string, validator: LocalTileValidator): void {
+  const map = loadLocalValidators()
+  map.delete(url)
+  map.set(url, validator)
+  while (map.size > LOCAL_VALIDATOR_CAP) {
+    const oldest = map.keys().next().value
+    if (oldest === undefined) break
+    map.delete(oldest)
+  }
+  saveLocalValidators(map)
+}
+
+function deleteLocalValidator(url: string): void {
+  const map = loadLocalValidators()
+  if (map.delete(url)) saveLocalValidators(map)
 }
 
 // Keep the small lamp and wire indices alongside the cooked payload. They come from BAY1
@@ -1729,6 +1801,7 @@ async function cookTile(raw: ArrayBuffer, stripWires: boolean): Promise<ArrayBuf
         }
         cookBridgesSent = true
       }
+      tally.cooks++
       w.postMessage({ id, buf: raw, stripWires, style: STYLE_C }, [raw])
     } catch (err) {
       cooking.delete(id)
@@ -1844,18 +1917,31 @@ async function acquireTile(level: number, key: string, pin = false, consumer?: s
   const found = source.find(level, key)
   if (!found) { tally.water++; return { body: null, release: () => {} } }
   const req = runBoundedPhoneTile(level, async () => {
-    const hash = !rawOnly && source.checked && get === fetchStored && tileStore.enabled ? found.sha256 : undefined
+    const canStore = !rawOnly && get === fetchStored && tileStore.enabled
     const stripWires = level === 0 && CATENARY_WIRES_ON
-    const format = hash ? await cookFormat(level, stripWires) : ''
-    if (hash && format) {
-      const hit = await readCooked(hash, format, tile)
+    const format = canStore ? await cookFormat(level, stripWires) : ''
+    const manifestHash = canStore && source.checked ? found.sha256 : undefined
+    if (manifestHash && format) {
+      const hit = await readCooked(manifestHash, format, tile)
       if (hit) { tally.cookedHits++; return toStreamTileBuffer(hit) }
+    }
+    if (canStore && !manifestHash && format) {
+      const local = await fetchLocalTile(found, format, tile)
+      if (local.cooked) return toStreamTileBuffer(local.cooked)
+      if (!local.raw) return null
+      if (level === 0) fit(tile, local.raw)
+      const cooked = await cookTile(local.raw, stripWires)
+      if (local.sha256 && isCookedBay(cooked)) void saveCooked(local.sha256, format, tile, cooked).catch(() => {})
+      return toStreamTileBuffer(cooked)
     }
     const raw = await fetchTile(found)
     if (!raw) return null
+    const saveHash = manifestHash && !found.listed
+      ? (await digest(raw) ?? undefined)
+      : manifestHash
     if (level === 0) fit(tile, raw)
     const cooked = rawOnly ? (stripWires ? stripWireFixtures(raw) : raw) : await cookTile(raw, stripWires)
-    if (hash && format && isCookedBay(cooked)) void saveCooked(hash, format, tile, cooked).catch(() => {})
+    if (saveHash && format && isCookedBay(cooked)) void saveCooked(saveHash, format, tile, cooked).catch(() => {})
     return toStreamTileBuffer(cooked)
   })
   const entry: HeldTile = { pending: req, raw: null, packed: null, size: 0, used: ++heldClock, hits: 1, readers: 1, evicted: false, pinned: pin }
@@ -1888,7 +1974,98 @@ export async function tile(level: number, key: string): Promise<ArrayBufferLike 
   release()
   return body
 }
-async function fetchTile(found: NonNullable<ReturnType<Source['find']>>): Promise<ArrayBuffer | null> {
+/**
+ * Fetches a locally served unhashed tile with HTTP conditional revalidation (`If-None-Match`/`If-Modified-Since` ->
+ * `304 Not Modified`) and content-hash (`sha256(raw)`) OPFS cooked lookup (#1655). Automatically invalidates when
+ * tile bytes on disk or `cookFormat` (`core.wasm`, `bridges.bin`, `STYLE_C`, wire policy) change.
+ */
+async function fetchLocalTile(
+  found: NonNullable<ReturnType<Source['find']>>,
+  format: string,
+  tile: string,
+): Promise<{ cooked: ArrayBuffer | null; raw: ArrayBuffer | null; sha256?: string }> {
+  const saved = getLocalValidator(found.url)
+  if (saved && (saved.etag || saved.lastModified)) {
+    const headers: { [key: string]: string } = {}
+    if (saved.etag) headers['If-None-Match'] = saved.etag
+    if (saved.lastModified) headers['If-Modified-Since'] = saved.lastModified
+    const ac = typeof AbortController === 'function' ? new AbortController() : null
+    let onAbort: (() => void) | null = null
+    const timer = ac && fetchTimeout > 0 && Number.isFinite(fetchTimeout)
+      ? setTimeout(() => ac.abort(new Error('tile fetch timeout')), fetchTimeout)
+      : null
+    let busy = false
+    try {
+      const priority = (found.level ?? 2) < 2 ? 'high' : 'auto'
+      if (priority === 'high') { streamBusy.high++; busy = true }
+      tally.fetched++
+      const req = fetch(found.url, { headers, cache: 'no-cache', signal: ac?.signal, priority } as RequestInit)
+      const answer = await (ac
+        ? Promise.race([req, new Promise<never>((_, rej) => { onAbort = () => rej(new Error('tile fetch timeout')); ac.signal.addEventListener('abort', onAbort, { once: true }) })])
+        : req)
+      if (answer.status === 304) {
+        tally.localRevalidated++
+        const hit = await readCooked(saved.sha256, format, tile)
+        if (hit) { tally.cookedHits++; return { cooked: hit, raw: null, sha256: saved.sha256 } }
+        const wire = await readStored(saved.sha256)
+        if (wire) { tally.wireHits++; return { cooked: null, raw: wire, sha256: saved.sha256 } }
+        deleteLocalValidator(found.url)
+      } else if (answer.status === 404 || answer.status === 204) {
+        deleteLocalValidator(found.url)
+        return { cooked: null, raw: null }
+      } else if (answer.ok) {
+        const read = answer.arrayBuffer()
+        const body = await (ac
+          ? Promise.race([read, new Promise<never>((_, rej) => { if (ac.signal.aborted) rej(new Error('tile fetch timeout')); else ac.signal.addEventListener('abort', () => rej(new Error('tile fetch timeout')), { once: true }) })])
+          : read)
+        if (!body.byteLength) { deleteLocalValidator(found.url); return { cooked: null, raw: null } }
+        tally.bytes += body.byteLength
+        return resolveLocalTileBody(found.url, body, answer.headers.get('etag'), answer.headers.get('last-modified'), format, tile)
+      }
+    } catch {
+      // Fall back to standard retried fetchTile below.
+    } finally {
+      if (busy) streamBusy.high--
+      if (timer !== null) clearTimeout(timer)
+      if (ac && onAbort) ac.signal.removeEventListener('abort', onAbort)
+    }
+  }
+  const meta: { etag?: string | null; lastModified?: string | null } = {}
+  const body = await fetchTile(found, meta)
+  if (!body) return { cooked: null, raw: null }
+  return resolveLocalTileBody(found.url, body, meta.etag ?? null, meta.lastModified ?? null, format, tile)
+}
+
+async function resolveLocalTileBody(
+  url: string,
+  body: ArrayBuffer,
+  etag: string | null,
+  lastModified: string | null,
+  format: string,
+  tile: string,
+): Promise<{ cooked: ArrayBuffer | null; raw: ArrayBuffer | null; sha256?: string }> {
+  tally.digests++
+  const contentHash = await digest(body)
+  if (!contentHash) return { cooked: null, raw: body }
+  if (etag || lastModified) {
+    setLocalValidator(url, {
+      sha256: contentHash,
+      ...(etag ? { etag } : {}),
+      ...(lastModified ? { lastModified } : {}),
+    })
+  }
+  const hit = await readCooked(contentHash, format, tile)
+  if (hit) { tally.cookedHits++; return { cooked: hit, raw: null, sha256: contentHash } }
+  if (DEVICE !== 'phone' && (etag || lastModified)) {
+    void saveStored(contentHash, body.slice(0))
+  }
+  return { cooked: null, raw: body, sha256: contentHash }
+}
+
+async function fetchTile(
+  found: NonNullable<ReturnType<Source['find']>>,
+  meta?: { etag?: string | null; lastModified?: string | null },
+): Promise<ArrayBuffer | null> {
   const hash = get === fetchStored && tileStore.enabled && found.level !== undefined ? found.sha256 : undefined
   if (hash) {
     const hit = await readStored(hash)
@@ -1931,6 +2108,10 @@ async function fetchTile(found: NonNullable<ReturnType<Source['find']>>): Promis
           ? Promise.race([read, new Promise<never>((_, rej) => { if (ac.signal.aborted) rej(new Error('tile fetch timeout')); else ac.signal.addEventListener('abort', () => rej(new Error('tile fetch timeout')), { once: true }) })])
           : read)
         if (!found.listed && !body.byteLength) return null
+        if (meta) {
+          meta.etag = answer.headers?.get('etag') ?? null
+          meta.lastModified = answer.headers?.get('last-modified') ?? null
+        }
         // What the manifest says it is: a host that sends Brotli without saying so, or a file cut short, is caught here.
         if (found.bytes === undefined) { tally.bytes += body.byteLength; return body }
         if (body.byteLength !== found.bytes) {

@@ -831,7 +831,9 @@ export class World {
   private pendingTakes: Answer[] = []
   private pendingTakeHead = 0
   private answerSendsThisFrame = 0
-  private static readonly MAX_PENDING_TAKES = 20
+  private static readonly MAX_PENDING_TAKES_PHONE = 20
+  private static readonly MAX_PENDING_TAKES_DESKTOP = 64
+  private readonly maxPendingTakes: number
   /** The lead's seconds and its most, metres: the tier's (bay.ts `lookaheadOf`), as the far model's. */
   leadParams: LookaheadParams = lookaheadOf(DEVICE === 'phone' ? 'phone' : TIER)
   private readonly eyeTracker = createVelocityTracker()
@@ -872,8 +874,10 @@ export class World {
   private readonly centerBias = new ClipmapCenterBias()
   private readonly biasOffScratch: [number, number] = [0, 0]
   /** 14 s breadcrumb trail tagging traversed sector columns as low eviction priority (#1617). */
-  private readonly breadcrumbs = new BreadcrumbTrail<number>(BREADCRUMB_TTL_MS, 512)
+  private readonly breadcrumbs = new BreadcrumbTrail<number>(BREADCRUMB_TTL_MS, DEVICE === 'phone' ? 512 : 2048)
   private readonly breadcrumbCache = new Map<string, CachedBreadcrumbSector>()
+  /** Zero-pool-byte air/uniform breadcrumb sectors parked alongside `breadcrumbCache` so restored columns need 0 worker re-bakes (#1655). */
+  private readonly uniformBreadcrumbCache = new Map<string, CachedBreadcrumbSector>()
   private readonly maxBreadcrumbCache: number
   private lastBreadcrumbX = NaN
   private lastBreadcrumbZ = NaN
@@ -899,7 +903,8 @@ export class World {
     this.maxStagedBytesOverride = options.maxStagedBytes
     this.maxStagedCountOverride = options.maxStagedCount
     this.uploadBudgetBytes = DEVICE === 'phone' ? SECTOR_UPLOAD_BUDGET_PHONE_BYTES : SECTOR_UPLOAD_BUDGET_DESKTOP_BYTES
-    this.maxBreadcrumbCache = DEVICE === 'phone' ? 96 : 128
+    this.maxPendingTakes = DEVICE === 'phone' ? World.MAX_PENDING_TAKES_PHONE : World.MAX_PENDING_TAKES_DESKTOP
+    this.maxBreadcrumbCache = this.compactL0Enabled ? 96 : 2048
     const { grid, levels, poolWords } = options
     if (grid.some((g) => g < 4 || (g & (g - 1)))) throw new Error('a box is 4, 8, 16 or 32 sectors a side')
     this.levels = Array.from({ length: levels }, (_, i) => new Level(i, grid))
@@ -1023,7 +1028,7 @@ export class World {
       // intra-frame refills per update (`workers.length * 2`) and refill only the answering maker so a burst of trivial
       // empty/sky columns after a box shift cannot spin up a 6-8 ms `postMessage` ping-pong storm inside one frame.
       const allowRefill = this.takeBudgetMs <= 0
-        || (this.pendingTakeCount < World.MAX_PENDING_TAKES && this.answerSendsThisFrame < Math.max(2, this.workers.length * 2))
+        || (this.pendingTakeCount < this.maxPendingTakes && this.answerSendsThisFrame < Math.max(2, this.workers.length * 2))
       if (!slot.retiring && this.askOnAnswer && allowRefill && this.asks.length && !this.resting) {
         const sent = this.takeBudgetMs > 0 ? this.sendTo(slot, 1, true) : (this.send(true), 1)
         this.answerSendsThisFrame += sent
@@ -1833,7 +1838,7 @@ export class World {
       }
       if (changed) level.statsDirty = true
     }
-    if (this.breadcrumbCache.size) this.invalidateBreadcrumbBox(e.box)
+    if (this.breadcrumbCache.size || this.uniformBreadcrumbCache.size) this.invalidateBreadcrumbBox(e.box)
     if (keep && this.reachBytes > this.maxReachBytes) this.trimReach()
     this.plan = true
   }
@@ -2170,8 +2175,9 @@ export class World {
     for (let lvl = 0; lvl <= maxLvl; lvl++) {
       const size = SIDE << lvl
       const cx = Math.floor(ex / size), cz = Math.floor(ez / size)
-      for (let dz = -1; dz <= 1; dz++) {
-        for (let dx = -1; dx <= 1; dx++) {
+      const rad = !this.compactL0Enabled && lvl === 0 ? 2 : 1
+      for (let dz = -rad; dz <= rad; dz++) {
+        for (let dx = -rad; dx <= rad; dx++) {
           this.breadcrumbs.mark(columnKey(lvl, cx + dx, cz + dz), now)
         }
       }
@@ -2181,6 +2187,7 @@ export class World {
   }
 
   private freeCachedEntry(entry: CachedBreadcrumbSector): void {
+    if (entry.at < 0) return
     if (entry.flushEpoch < this.flushEpoch) {
       this.pool.give(entry.at, entry.size)
     } else {
@@ -2202,6 +2209,7 @@ export class World {
     this.aheadJobs.clear()
     this.arrivals.fill(0)
     this.fadeUntil = 1
+    this.uniformBreadcrumbCache.clear()
     if (!this.breadcrumbCache.size) return
     for (const entry of this.breadcrumbCache.values()) this.freeCachedEntry(entry)
     this.breadcrumbCache.clear()
@@ -2209,27 +2217,54 @@ export class World {
 
   private invalidateBreadcrumbBox(box: readonly [number, number, number, number, number, number]): void {
     const f = this.fineScale
-    for (const [key, entry] of this.breadcrumbCache) {
-      const size = SIDE << entry.level
-      const pad = this.surfaceReach(entry.level)
-      const x0 = entry.sx * size, x1 = x0 + size
-      const y0 = entry.sy * size, y1 = y0 + size
-      const z0 = entry.sz * size, z1 = z0 + size
-      if (
-        box[0] * f < x1 && box[3] * f > x0 &&
-        (box[1] - pad) * f < y1 && (box[4] + 2 * pad) * f > y0 &&
-        box[2] * f < z1 && box[5] * f > z0
-      ) {
-        this.breadcrumbCache.delete(key)
-        this.freeCachedEntry(entry)
+    const sweep = (cache: Map<string, CachedBreadcrumbSector>) => {
+      for (const [key, entry] of cache) {
+        const size = SIDE << entry.level
+        const pad = this.surfaceReach(entry.level)
+        const x0 = entry.sx * size, x1 = x0 + size
+        const y0 = entry.sy * size, y1 = y0 + size
+        const z0 = entry.sz * size, z1 = z0 + size
+        if (
+          box[0] * f < x1 && box[3] * f > x0 &&
+          (box[1] - pad) * f < y1 && (box[4] + 2 * pad) * f > y0 &&
+          box[2] * f < z1 && box[5] * f > z0
+        ) {
+          cache.delete(key)
+          this.freeCachedEntry(entry)
+        }
       }
     }
+    if (this.breadcrumbCache.size) sweep(this.breadcrumbCache)
+    if (this.uniformBreadcrumbCache.size) sweep(this.uniformBreadcrumbCache)
+  }
+
+  private breadcrumbTtlMs(): number {
+    if (this.raceLine) return 180_000
+    return this.compactL0Enabled ? BREADCRUMB_TTL_MS : 60_000
+  }
+
+  private nearRaceLine(levelIndex: number, sx: number, sz: number): boolean {
+    const line = this.raceLine
+    if (!line || line.length < 4 || levelIndex > 1) return false
+    const size = SIDE << levelIndex
+    const px = (sx + 0.5) * size, pz = (sz + 0.5) * size
+    const margin = (levelIndex === 0 ? 640 : 1200) + size * 0.71
+    const maxD2 = margin * margin
+    for (let i = 0; i < line.length - 2; i += 2) {
+      const ax = line[i], az = line[i + 1], bx = line[i + 2], bz = line[i + 3]
+      const abx = bx - ax, abz = bz - az
+      const len2 = abx * abx + abz * abz
+      const t = len2 > 1e-6 ? Math.max(0, Math.min(1, ((px - ax) * abx + (pz - az) * abz) / len2)) : 0
+      const dx = px - (ax + abx * t), dz = pz - (az + abz * t)
+      if (dx * dx + dz * dz <= maxD2) return true
+    }
+    return false
   }
 
   private pruneBreadcrumbCache(now: number): void {
-    if (!this.breadcrumbCache.size || now - this.lastBreadcrumbPruneAt < 1000) return
+    if ((!this.breadcrumbCache.size && !this.uniformBreadcrumbCache.size) || now - this.lastBreadcrumbPruneAt < 1000) return
     this.lastBreadcrumbPruneAt = now
-    const cutoff = now - (this.raceLine ? 180_000 : BREADCRUMB_TTL_MS)
+    const cutoff = now - this.breadcrumbTtlMs()
     for (const [key, entry] of this.breadcrumbCache) {
       if (entry.touchedAt < cutoff) {
         this.breadcrumbCache.delete(key)
@@ -2238,15 +2273,60 @@ export class World {
         break
       }
     }
+    for (const [key, entry] of this.uniformBreadcrumbCache) {
+      if (entry.touchedAt < cutoff) {
+        this.uniformBreadcrumbCache.delete(key)
+      } else {
+        break
+      }
+    }
   }
 
   private parkBreadcrumb(level: Level, slot: number, sx: number, sy: number, sz: number, now: number): boolean {
     if (level.index > 1 || this.maxBreadcrumbCache <= 0) return false
-    if (level.state[slot] !== READY || level.at[slot] < 0 || level.previousCore?.[slot]) return false
-    const keepCompactL0 = this.isCompactPhoneL0(level) && this.pool.used < this.pool.capacity * 0.75
-    if (!keepCompactL0 && !this.isBreadcrumbColumn(level.index, sx, sz, now) && !(this.raceLine && !level.index && this.protectedColumn(0, sx, sz))) return false
-    if (this.pool.used > this.pool.capacity * 0.85) return false
+    if (level.state[slot] !== READY || level.previousCore?.[slot]) return false
+    const at = level.at[slot]
+    const poolFrac = this.pool.used / Math.max(1, this.pool.capacity)
+    const keepCompactL0 = this.isCompactPhoneL0(level) && poolFrac < 0.75
+    const keepDesktopWarm = !this.compactL0Enabled && (at < 0 || poolFrac < 0.78)
+    const raceProtected = this.nearRaceLine(level.index, sx, sz)
+    if (!keepCompactL0 && !keepDesktopWarm && !this.isBreadcrumbColumn(level.index, sx, sz, now) && !raceProtected) return false
     const key = breadcrumbSectorKey(level.index, sx, sy, sz)
+    if (at < 0) {
+      // Zero-pool-byte air/uniform sectors: park alongside tree sectors so restored columns are 100% READY with 0 worker re-bakes (#1655).
+      const prevTree = this.breadcrumbCache.get(key)
+      if (prevTree) {
+        this.breadcrumbCache.delete(key)
+        this.freeCachedEntry(prevTree)
+      }
+      this.uniformBreadcrumbCache.delete(key)
+      this.uniformBreadcrumbCache.set(key, {
+        level: level.index,
+        sx,
+        sy,
+        sz,
+        at: -1,
+        size: 0,
+        word: level.top[slot],
+        high: level.high[slot],
+        touchedAt: now,
+        flushEpoch: this.flushEpoch,
+      })
+      level.state[slot] = MISSING
+      level.statsDirty = true
+      if (level.top[slot]) level.show(slot, 0, 0)
+      const uniformCap = this.compactL0Enabled
+        ? this.maxBreadcrumbCache * (this.raceLine ? 48 : 8)
+        : (this.raceLine ? 24576 : 16384)
+      while (this.uniformBreadcrumbCache.size > uniformCap) {
+        const oldestKey = this.uniformBreadcrumbCache.keys().next().value
+        if (oldestKey === undefined) break
+        this.uniformBreadcrumbCache.delete(oldestKey)
+      }
+      return true
+    }
+    if (poolFrac > (this.raceLine ? 0.85 : 0.78)) return false
+    this.uniformBreadcrumbCache.delete(key)
     const prev = this.breadcrumbCache.get(key)
     if (prev) {
       this.breadcrumbCache.delete(key)
@@ -2257,7 +2337,7 @@ export class World {
       sx,
       sy,
       sz,
-      at: level.at[slot],
+      at,
       size: level.size[slot],
       word: level.top[slot],
       high: level.high[slot],
@@ -2270,7 +2350,10 @@ export class World {
     level.state[slot] = MISSING
     level.statsDirty = true
     if (level.top[slot]) level.show(slot, 0, 0)
-    while (this.breadcrumbCache.size > this.maxBreadcrumbCache * (this.raceLine ? 16 : 1)) {
+    const treeCap = this.compactL0Enabled
+      ? this.maxBreadcrumbCache * (this.raceLine ? 16 : 1)
+      : (this.raceLine ? 8192 : 4096)
+    while (this.breadcrumbCache.size > treeCap) {
       const oldestKey = this.breadcrumbCache.keys().next().value
       if (oldestKey === undefined) break
       const oldest = this.breadcrumbCache.get(oldestKey)!
@@ -2281,12 +2364,17 @@ export class World {
   }
 
   private takeBreadcrumbCache(levelIndex: number, sx: number, sy: number, sz: number, now: number): CachedBreadcrumbSector | null {
-    if (!this.breadcrumbCache.size || levelIndex > 1) return null
+    if ((!this.breadcrumbCache.size && !this.uniformBreadcrumbCache.size) || levelIndex > 1) return null
     const key = breadcrumbSectorKey(levelIndex, sx, sy, sz)
-    const entry = this.breadcrumbCache.get(key)
-    if (!entry) return null
-    this.breadcrumbCache.delete(key)
-    if (now - entry.touchedAt > (this.raceLine ? 180_000 : BREADCRUMB_TTL_MS)) {
+    let entry = this.breadcrumbCache.get(key)
+    if (entry) {
+      this.breadcrumbCache.delete(key)
+    } else {
+      entry = this.uniformBreadcrumbCache.get(key)
+      if (!entry) return null
+      this.uniformBreadcrumbCache.delete(key)
+    }
+    if (now - entry.touchedAt > this.breadcrumbTtlMs()) {
       this.freeCachedEntry(entry)
       return null
     }
@@ -2312,9 +2400,8 @@ export class World {
         if (room >= 0) return room
       }
     }
-    // Fallback for direct allocations (`> MAX_SLAB_WORDS`) or new slab pages: release only entries that
-    // actually return words to `pool.free` (direct allocations or last-slot slab pages), never wiping
-    // unrelated partial slab entries that cannot satisfy `take(n)`.
+    // Fallback for direct allocations (`> MAX_SLAB_WORDS`) or new slab pages: release entries that immediately
+    // return words to `pool.free` first (direct allocations or last-slot slab pages).
     let needFlush = false
     for (const [key, entry] of this.breadcrumbCache) {
       const cls = this.pool.slabClassAt(entry.at)
@@ -2331,9 +2418,33 @@ export class World {
     }
     if (needFlush) {
       this.flushInternal(false)
-      return this.pool.take(n)
+      const room = this.pool.take(n)
+      if (room >= 0) return room
     }
-    return -1
+    // Multi-slot slab pages entirely held by parked breadcrumbs need multiple frees before emptying a page (#1655).
+    needFlush = false
+    let freed = 0
+    for (const [key, entry] of this.breadcrumbCache) {
+      this.breadcrumbCache.delete(key)
+      if (entry.flushEpoch < this.flushEpoch) {
+        this.pool.give(entry.at, entry.size)
+        if ((++freed & 7) === 0) {
+          const room = this.pool.take(n)
+          if (room >= 0) return room
+        }
+      } else {
+        this.deferFree(entry.at, entry.size)
+        needFlush = true
+        if (++freed >= 32) {
+          this.flushInternal(false)
+          needFlush = false
+          const room = this.pool.take(n)
+          if (room >= 0) return room
+        }
+      }
+    }
+    if (needFlush) this.flushInternal(false)
+    return this.pool.take(n)
   }
 
   /**
@@ -2426,7 +2537,7 @@ export class World {
     // Asymmetric velocity-biased clipmap centering (#1617): smoothly shifts L0..L1 box origin forward
     // by ~25-30% along heading at speed (+50-60% forward L0 reach, 20-25% behind) and smoothly
     // re-centers to 50/50 under hard braking, low speed, or turn-burst J-turns.
-    const bias = this.centerBias.update(v[0], v[1], now, this.centerBiasEnabled, this.turnBurstActive)
+    const bias = this.centerBias.update(v[0], v[1], now, this.centerBiasEnabled, this.turnBurstActive || !!this.streamHint?.braking)
     this.isDrivingFast = bias.speedMps >= 10
     this.recordEyeBreadcrumbs(ex, ez, now)
     this.pruneBreadcrumbCache(now)
@@ -2446,9 +2557,11 @@ export class World {
         oz = Math.round(ez / size) - (g[2] >> 1)
       } else {
         if (this.streamHint && level.index <= 1 && g[0] >= 16 && g[2] >= 16) {
-          const limit = level.index || this.streamHint.braking ? 0 : 1
-          this.biasOffScratch[0] = Math.round(ex / size) - Math.floor(ex / size) + Math.sign(this.biasOffScratch[0]) * limit
-          this.biasOffScratch[1] = Math.round(ez / size) - Math.floor(ez / size) + Math.sign(this.biasOffScratch[1]) * limit
+          const limit = level.index ? 0 : 3
+          const bx = Math.max(-limit, Math.min(limit, this.biasOffScratch[0]))
+          const bz = Math.max(-limit, Math.min(limit, this.biasOffScratch[1]))
+          this.biasOffScratch[0] = Math.round(ex / size) - Math.floor(ex / size) + bx
+          this.biasOffScratch[1] = Math.round(ez / size) - Math.floor(ez / size) + bz
         }
         ox = Math.floor(ex / size) - (g[0] >> 1) + this.biasOffScratch[0]
         oz = Math.floor(ez / size) - (g[2] >> 1) + this.biasOffScratch[1]
@@ -3062,22 +3175,37 @@ export class World {
     return msg
   }
 
+  private hasCachedBreadcrumbColumn(levelIndex: number, sx: number, sz: number, y0: number, y1: number, now: number): boolean {
+    if ((!this.breadcrumbCache.size && !this.uniformBreadcrumbCache.size) || levelIndex > 1) return false
+    const cutoff = now - this.breadcrumbTtlMs()
+    for (let sy = y0; sy <= y1; sy++) {
+      const key = breadcrumbSectorKey(levelIndex, sx, sy, sz)
+      const entry = this.breadcrumbCache.get(key) ?? this.uniformBreadcrumbCache.get(key)
+      if (!entry || entry.touchedAt < cutoff) return false
+    }
+    return true
+  }
+
   private planAhead(level: Level, hint: StreamHint, queuedAhead: Set<number>, maxNewAhead: number) {
     const o = level.origin, g = level.grid, li = level.index
     const width = this.compactL0Enabled ? (li ? 1 : 2) : (li ? 2 : 4)
     const size = (SIDE << li) / 10
     const busy = new Set(this.aheadJobs.values())
+    const now = performance.now()
     for (let sz = o[2] - width; sz < o[2] + g[2] + width; sz++) {
       for (let sx = o[0] - width; sx < o[0] + g[0] + width; sx++) {
         if (queuedAhead.size >= maxNewAhead) return
-        if (this.inBoxXZ(level, sx, sz)) continue
+        if (this.inBoxXZ(level, sx, sz, 0)) continue
         const key = columnKey(li, sx, sz)
         if (busy.has(key) || queuedAhead.has(key) || this.staged.has(key) || this.holdOff.has(key)) continue
+        if (this.hasCachedBreadcrumbColumn(li, sx, sz, o[1], o[1] + g[1] - 1, now)) continue
         const weight = corridorWeight(hint, (sx + 0.5) * size, (sz + 0.5) * size, li ? 112 : 24)
         if (!weight) continue
         const edge = Math.max(o[0] - sx, sx - o[0] - g[0] + 1, o[2] - sz, sz - o[2] - g[2] + 1)
         queuedAhead.add(key)
-        this.asks.push({ level: li, sx, sz, y0: o[1], y1: o[1] + g[1] - 1, rank: 5 + edge + (1 - weight) * 8, ahead: true })
+        // Pad Y range by ±1 sector on desktop (O(1) air/earth skip in worker.ts) so hilly SF slopes do not invalidate staged columns (#1654).
+        const yPad = this.compactL0Enabled ? 0 : 1
+        this.asks.push({ level: li, sx, sz, y0: o[1] - yPad, y1: o[1] + g[1] - 1 + yPad, rank: 5 + edge + (1 - weight) * 8, ahead: true })
       }
     }
   }
@@ -3086,12 +3214,14 @@ export class World {
   private planCompactL0Halo(level: Level, eye: readonly [number, number, number], lx: number, lz: number, queuedAhead: Set<number>, maxNewAhead: number) {
     const o = level.origin, g = level.grid, size = SIDE
     const busy = new Set(this.aheadJobs.values())
+    const now = performance.now()
     for (let sz = o[2] - 1; sz <= o[2] + g[2]; sz++) {
       for (let sx = o[0] - 1; sx <= o[0] + g[0]; sx++) {
         if (queuedAhead.size >= maxNewAhead) return
         if (sx >= o[0] && sx < o[0] + g[0] && sz >= o[2] && sz < o[2] + g[2]) continue
         const key = columnKey(0, sx, sz)
         if (busy.has(key) || queuedAhead.has(key) || this.staged.has(key) || this.holdOff.has(key)) continue
+        if (this.hasCachedBreadcrumbColumn(0, sx, sz, o[1], o[1] + g[1] - 1, now)) continue
         const cx = (sx + 0.5) * size, cz = (sz + 0.5) * size
         const dist = Math.hypot(cx - eye[0], cz - eye[2])
         if (dist > 360) continue
@@ -3200,7 +3330,7 @@ export class World {
 
   private sendTo(w: Maker, maxPerCall: number, fromAnswer = false): number {
     if (w.retiring) return 0
-    if (this.takeBudgetMs > 0 && this.pendingTakeCount >= World.MAX_PENDING_TAKES) return 0
+    if (this.takeBudgetMs > 0 && this.pendingTakeCount >= this.maxPendingTakes) return 0
     let dispatched = 0
     while (w.busy < 2 && dispatched < maxPerCall && this.asks.length) {
         let pickIdx = this.asks.length - 1
@@ -3242,8 +3372,8 @@ export class World {
         const timed = streamOn(), r0 = timed ? performance.now() : 0
         const reach = this.getReach(ask.level, ask.sx, ask.sz)
         const allowHalo = this.isCompactPhoneL0(level)
-        const insideBox = ask.sx >= level.origin[0] && ask.sx < level.origin[0] + level.grid[0] && ask.sz >= level.origin[2] && ask.sz < level.origin[2] + level.grid[2]
-        if (ask.ahead && (reach.length || (!this.streamHint && !allowHalo) || (allowHalo ? insideBox : this.inBoxXZ(level, ask.sx, ask.sz)))) continue
+        const insideBox = this.inBoxXZ(level, ask.sx, ask.sz, 0)
+        if (ask.ahead && (reach.length || (!this.streamHint && !allowHalo) || insideBox)) continue
         if (timed) this.sentReachMs += performance.now() - r0
         const size = SIDE << ask.level, f = this.fineScale
         // (the far model knows the world's cells; the sector's are the finest, #397)
@@ -3632,7 +3762,11 @@ export class World {
       for (let i = this.pendingTakeHead; i < len; i++) {
         const msg = this.pendingTakes[i]
         const lvl = this.levels[msg.level]
-        const urgentL0 = msg.level === 0 && lvl && (this.isNearL0Ring(0, msg.sx, msg.sz) || this.columnInFrustum(lvl, msg.sx, msg.sz))
+        const urgentL0 = msg.level === 0 && lvl && (
+          this.isNearL0Ring(0, msg.sx, msg.sz)
+          || this.columnInFrustum(lvl, msg.sx, msg.sz)
+          || this.protectedColumn(0, msg.sx, msg.sz)
+        )
         if (urgentL0) {
           if (i !== write) {
             const tmp = this.pendingTakes[write]

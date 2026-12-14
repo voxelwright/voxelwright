@@ -59,7 +59,10 @@ try {
         for await (const [name, handle] of root.entries()) {
           if (name.includes('.bayc') && (await handle.getFile().catch(() => null))?.size > 76) complete++
         }
-        if (complete >= expected) return b.tally
+        if (complete >= expected) {
+          await (await import('/page/tile-store.ts')).tileStore.settled()
+          return b.tally
+        }
         await new Promise(r => setTimeout(r, 50))
       }
       throw new Error('cooked writes did not settle')
@@ -221,6 +224,99 @@ try {
   const resumed = await install(false)
   check(resumed.state === 'kept' && calls.join() === 'manifest.json.br', 'resume only fetches the missing manifest ' + calls.join())
   await visit(two, 'Second St')
+
+  // Local-built tiles without manifest hashes (#1655): verify ETag 304 revalidation, content-hash cooked reuse
+  // without ETag, single-tile invalidation on disk change, and Wasm-change recook from OPFS wire bytes.
+  const localPage = await page()
+  const localRecords = records.slice(0, 6)
+  const localRaw = new Map(localRecords.map(([k, r]) => [k, Buffer.from(readFileSync(join(dir, r.path)))]))
+  const localIndex = {
+    levels: source.levels.map(({ size, gstep }) => ({ size, gstep })),
+    tiles: [localRecords.map(([k]) => k.split('_').map(Number)), [], []],
+    squares: [],
+  }
+  let local200 = 0, local304 = 0, localBytes = 0, localCooks = 0, sendEtag = true
+  localPage.on('worker', w => { if (w.url().includes('bay-cook')) localCooks++ })
+  await localPage.route('**/local-cache-test*', r => r.fulfill({ contentType: 'text/html', body: '<!doctype html><meta charset="utf-8">' }))
+  await localPage.route('**/bay/tiles/**', r => {
+    const pathname = new URL(r.request().url()).pathname
+    if (pathname.endsWith('/index.json')) return r.fulfill({ json: localIndex })
+    const m = /\/tiles\/0\/(-?\d+_-?\d+)\.bay$/.exec(pathname)
+    const buf = m && localRaw.get(m[1])
+    if (!buf) return r.fulfill({ status: 404 })
+    const etag = '"' + createHash('sha256').update(buf).digest('hex').slice(0, 16) + '"'
+    if (sendEtag && r.request().headers()['if-none-match'] === etag) {
+      local304++
+      return r.fulfill({ status: 304, headers: { ETag: etag } })
+    }
+    local200++
+    localBytes += buf.length
+    return r.fulfill({ status: 200, headers: sendEtag ? { ETag: etag } : {}, body: buf })
+  })
+  const runLocalVisit = async (label, keys, expectedCookedFiles) => {
+    local200 = local304 = localBytes = localCooks = 0
+    await localPage.goto(url + '/local-cache-test?bay=1')
+    const tally = await localPage.evaluate(async ({ keys, expected }) => {
+      const b = await import('/page/bay.ts')
+      await b.compileCore(location.origin + '/page/core.wasm')
+      for (const k of keys) {
+        const bytes = await b.tile(0, k)
+        if (new DataView(bytes).getUint32(0, true) !== 0x43594142) throw new Error('uncooked local ' + k)
+      }
+      if (expected > 0) {
+        const root = await (await navigator.storage.getDirectory()).getDirectoryHandle('vw-tiles-v1', { create: true })
+        for (let i = 0; i < 100; i++) {
+          let complete = 0
+          for await (const [name, handle] of root.entries()) {
+            if (name.includes('.bayc') && (await handle.getFile().catch(() => null))?.size > 76) complete++
+          }
+          if (complete >= expected) {
+            await (await import('/page/tile-store.ts')).tileStore.settled()
+            break
+          }
+          await new Promise(r => setTimeout(r, 50))
+        }
+      }
+      return { ...b.tally }
+    }, { keys, expected: expectedCookedFiles })
+    console.log('local', { label, local200, local304, localBytes, localCooks, cookedHits: tally.cookedHits, cooks: tally.cooks, wireHits: tally.wireHits, localRevalidated: tally.localRevalidated })
+    return { tally, local200, local304, localBytes, localCooks }
+  }
+  const localKeys = localRecords.map(([k]) => k)
+  // Clear OPFS + localStorage on this context before testing local visits cleanly.
+  await localPage.goto(url + '/local-cache-test?bay=1')
+  await localPage.evaluate(async () => {
+    localStorage.removeItem('vw.localTileValidators.v1')
+    const root = await navigator.storage.getDirectory()
+    await root.removeEntry('vw-tiles-v1', { recursive: true }).catch(() => {})
+  })
+  // 0: Cold local visit with ETag
+  const lv0 = await runLocalVisit('cold-etag', localKeys, 6)
+  check(lv0.local200 === 6 && lv0.local304 === 0 && lv0.tally.cooks === 6 && lv0.tally.cookedHits === 0, 'local cold visit fetches and cooks all 6 tiles')
+  // 1: Warm reload with ETag -> 304 Not Modified, 0 wire bytes, 0 cooks, 6 cookedHits
+  const lv1 = await runLocalVisit('warm-etag-304', localKeys, 6)
+  check(lv1.local200 === 0 && lv1.local304 === 6 && lv1.localBytes === 0 && lv1.localCooks === 0 && lv1.tally.cooks === 0 && lv1.tally.cookedHits === 6 && lv1.tally.localRevalidated === 6, 'local warm reload serves 6 cooked OPFS hits via 304 with 0 bytes and 0 bay-cook spawns')
+  // 2: Warm reload WITHOUT ETag (stock local dev server) -> content-hash OPFS hit with 0 cooks
+  sendEtag = false
+  await localPage.evaluate(() => localStorage.removeItem('vw.localTileValidators.v1'))
+  const lv2 = await runLocalVisit('warm-no-etag-sha256', localKeys, 6)
+  check(lv2.local200 === 6 && lv2.localCooks === 0 && lv2.tally.cooks === 0 && lv2.tally.cookedHits === 6, 'local warm reload without ETag skips bay-cook via content-hash OPFS lookup')
+  // 3: Restore ETag validators, then mutate 1 tile on disk -> invalidates only that 1 tile
+  sendEtag = true
+  await runLocalVisit('reseed-etag', localKeys, 6)
+  const mutatedKey = localKeys[0]
+  // Replace tile 0 with a different valid BAY1 tile's bytes so ETag + SHA-256 change cleanly while staying valid BAY1.
+  localRaw.set(mutatedKey, Buffer.from(readFileSync(join(dir, records[6][1].path))))
+  const lv3 = await runLocalVisit('tile-changed', localKeys, 7)
+  check(lv3.local200 === 1 && lv3.local304 === 5 && lv3.tally.cookedHits === 5 && lv3.tally.cooks === 1, 'mutating 1 local tile invalidates and recooks only that 1 tile')
+  // 4: Change core.wasm -> all 6 tiles return 304 and recook from cached OPFS wire bytes (0 wire downloads)
+  await localPage.route('**/page/core.wasm', route => route.fulfill({
+    contentType: 'application/wasm',
+    body: Buffer.concat([readFileSync(join(here, 'page/core.wasm')), Buffer.from([0, 3, 2, 82, 51])]),
+  }))
+  const lv4 = await runLocalVisit('wasm-changed', localKeys, 13)
+  check(lv4.local200 === 0 && lv4.local304 === 6 && lv4.localBytes === 0 && lv4.tally.cookedHits === 0 && lv4.tally.wireHits === 6 && lv4.tally.cooks === 6, 'changing core.wasm invalidates local cooked cache and recooks from OPFS wire bytes with 0 bytes downloaded')
+  await localPage.close()
 } catch (err) { failures.push(String(err)) }
 finally { rmSync(out, { recursive: true, force: true }) }
 await finish('stream-r3-cache')

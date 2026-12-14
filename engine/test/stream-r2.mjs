@@ -598,6 +598,65 @@ await check('8. Breadcrumb trail reuses hot GPU sectors on 180-deg J-turn with 0
     const rebakedOrigin = workers.flatMap((w) => w.sent).slice(asksBeforeReturn).filter((m) => m.sx === 0 && m.sz === 0)
     assert.equal(rebakedOrigin.length, 0, '0 worker re-bake asks issued for restored breadcrumb column (0, 0)')
     world.destroy()
+
+    // 8b (#1655): Mixed tree + air/uniform column restores 100% READY with 0 worker re-bakes AND `planAhead` skips cached columns!
+    workers.length = 0
+    const worldMix = new World(device, {
+      grid: [8, 4, 8], levels: 1, poolWords: 256 * 1024, workers: 2,
+      merge: () => ({ words: Int32Array.of(2, 0), box: [0, 0, 0, 0, 0, 0] }),
+    })
+    worldMix.leadAsks = false
+    worldMix.centerBiasEnabled = false
+    worldMix.update([32, 32, 32])
+    for (let r = 0; r < 10; r++) {
+      for (const w of workers) {
+        for (const m of w.sent) {
+          if (m._done) continue
+          m._done = true
+          if (m.sx === 0 && m.sz === 0) {
+            // Only sy=0 has a 256-word tree; the other 3 Y-sectors are 0-word air/uniform (like real SF columns).
+            const sizes = new Uint32Array(m.y1 - m.y0 + 1)
+            const treeIdx = 0 - m.y0
+            sizes[treeIdx] = 256
+            const words = new Uint32Array(256)
+            words[2] = 0x0300_0000
+            w.onmessage({ data: { id: m.id, level: m.level, sx: m.sx, sz: m.sz, y0: m.y0, sizes, words, ms: 1, refused: 0 } })
+          } else {
+            w.onmessage({ data: { id: m.id, level: m.level, sx: m.sx, sz: m.sz, y0: m.y0, sizes: new Uint32Array(m.y1 - m.y0 + 1), words: new Uint32Array(0), ms: 1, refused: 0 } })
+          }
+        }
+      }
+      worldMix.flush()
+      const l0m = worldMix.levels[0]
+      if (l0m.state[l0m.slot(0, 0, 0)] === 3) break
+      worldMix.update([32, 32, 32])
+    }
+    const l0m = worldMix.levels[0]
+    const mixAt = l0m.at[l0m.slot(0, 0, 0)]
+    assert.ok(mixAt >= 64, 'mixed column tree sector allocated in pool')
+    // Scroll East so (0, 0) exits the box and parks both its tree sector and its 3 air/uniform sectors.
+    for (let step = 1; step <= 6; step++) {
+      fakeNow += 300
+      worldMix.update([32 + step * 64, 32, 32])
+    }
+    // Turn back West with an active streamHint pointing straight over (0, 0): planAhead must skip cached (0, 0)!
+    worldMix.setStreamHint({
+      signature: 42,
+      braking: false,
+      segments: [{ ax: 32 + 5 * 6.4, az: 3.2, bx: 0, bz: 3.2, weight: 1 }],
+    })
+    const mixAsksBefore = workers.reduce((n, w) => n + w.sent.length, 0)
+    for (let step = 5; step >= 0; step--) {
+      fakeNow += 200
+      worldMix.update([32 + step * 64, 32, 32])
+    }
+    const mixRebaked = workers.flatMap((w) => w.sent).slice(mixAsksBefore).filter((m) => m.sx === 0 && m.sz === 0)
+    assert.equal(mixRebaked.length, 0, `0 worker/planAhead re-bake asks for mixed air+tree cached column (0,0) (got ${mixRebaked.length})`)
+    assert.equal(l0m.at[l0m.slot(0, 0, 0)], mixAt, 'mixed column reused exact GPU tree offset')
+    for (let sy = l0m.origin[1]; sy < l0m.origin[1] + l0m.grid[1]; sy++) {
+      assert.equal(l0m.state[l0m.slot(0, sy, 0)], 3, `mixed column sector (0,${sy},0) immediately READY`)
+    }
+    worldMix.destroy()
   } finally {
     performance.now = realNow
     globalThis.Worker = origWorker
