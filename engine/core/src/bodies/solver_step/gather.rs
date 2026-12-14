@@ -385,13 +385,14 @@ impl Bodies {
                         continue;
                     }
                 }
-                // Shut in deep: search up to 3 cells, then 4..=8 for fast vehicles; if still buried, push coherent
-                // opposite velocity for moving vehicles so symmetric corners never pinch inward along Z (#364).
+                // Shut in deep: search up to 3 cells, then 4..=8 for fast vehicles and living figures; if still buried, push coherent
+                // opposite velocity for moving vehicles so symmetric corners never pinch inward along Z (#364, #1705).
                 let vel = self.list[i].vel;
+                let figure_body = self.list[i].live.as_ref().is_some_and(|live| live.figure && !live.ghost);
                 let ground = &mut self.ground;
                 let out_of = if self.list[i].live.is_some() { r } else { [0.0; 3] };
                 let (n, deep) = way_back(p, cell, out_of, |c| { let c = origin.out(c); ground.stops(c[0], c[1], c[2]) })
-                    .or_else(|| rides.then(|| way_deep(p, cell, out_of, |c| { let c = origin.out(c); ground.stops(c[0], c[1], c[2]) })).flatten())
+                    .or_else(|| (rides || figure_body).then(|| way_deep(p, cell, out_of, |c| { let c = origin.out(c); ground.stops(c[0], c[1], c[2]) })).flatten())
                     .unwrap_or_else(|| {
                         let fallback = if rides && dot(vel, vel) > 100.0 && dot(r, vel) > 0.0 {
                             unit(scale(vel, -1.0))

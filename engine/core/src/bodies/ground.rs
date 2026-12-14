@@ -264,6 +264,10 @@ impl Ground {
         self.edit_roles[at] == EditRole::Transient
     }
 
+    pub(crate) fn edit_is_walk_in(&self, at: usize) -> bool {
+        matches!(self.edit_roles.get(at), Some(EditRole::WalkIn { .. }))
+    }
+
     pub(crate) fn edit_group(&self, at: usize) -> Option<u32> {
         let order = self.own_edits[at];
         (order & PAGE_GROUP_BIT != 0).then_some((order & !PAGE_GROUP_BIT) as u32)
