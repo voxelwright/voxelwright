@@ -23,6 +23,7 @@ function createCacheStorage() {
     stores,
     caches: {
       open,
+      async has(name) { return stores.has(name) },
       async keys() { return [...stores.keys()] },
       async delete(name) { return stores.delete(name) },
     },

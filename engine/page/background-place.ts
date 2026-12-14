@@ -11,29 +11,35 @@ interface Transfer {
 }
 interface Manager {
   get(id: string): Promise<Transfer | undefined>
-  fetch(id: string, requests: string[], options: { title: string; downloadTotal: number }): Promise<Transfer>
+  fetch(id: string, requests: Request[], options: { title: string; downloadTotal: number }): Promise<Transfer>
 }
 
 const prefix = 'vw-place-v1-'
 const marker = '/.vw-place-result'
-const key = (plan: Plan) => prefix + plan.release + '-' + plan.tier
-export async function discardTransfer(plan?: Plan | null) {
+const placePrefix = (place: string) => prefix + encodeURIComponent(place) + ':'
+const key = (place: string, plan: Plan) => placePrefix(place) + plan.release + '-' + plan.tier
+
+// Refresh leaves other Places and the current release alone. Cancel drops this Place, Clear drops all.
+export async function discardTransfer(place?: string, keep?: Plan) {
   if (!globalThis.caches) return
   try {
-    const ids = plan ? [key(plan)] : (await caches.keys()).filter(id => id.startsWith(prefix))
+    const scope = place ? placePrefix(place) : prefix
+    const current = place && keep ? key(place, keep) : null
+    const ids = (await caches.keys()).filter(id => id.startsWith(scope) && id !== current)
+    if (!ids.length) return
     const reg = await navigator.serviceWorker?.getRegistration() as (ServiceWorkerRegistration & { backgroundFetch?: Manager }) | undefined
     for (const id of ids) {
-      const active = await reg?.backgroundFetch?.get(id)
-      await active?.abort()
+      const active = await reg?.backgroundFetch?.get(id).catch(() => undefined)
+      await active?.abort().catch(() => {})
       await caches.delete(id)
     }
   } catch { /* optional browser storage */ }
 }
 
-export async function backgroundPlace(plan: Plan, held: Map<string, number>, name: string, signal: AbortSignal,
+export async function backgroundPlace(plan: Plan, held: Map<string, number>, source: { id: string; name: string }, signal: AbortSignal,
   progress: (p: Progress) => void, gentle: boolean) {
   if (!globalThis.navigator?.serviceWorker || !globalThis.caches || !plan.exact) return
-  const id = key(plan)
+  const id = key(source.id, plan)
   const todo = plan.objects.filter(o => !held.has(o.hash))
   if (!todo.length) return
   const todoBytes = todo.reduce((sum, o) => sum + o.wire!, 0)
@@ -45,10 +51,6 @@ export async function backgroundPlace(plan: Plan, held: Map<string, number>, nam
     if (!reg?.active || !manager?.fetch || !manager.get) return
     const cache = await caches.open(id)
     let result = await cache.match(marker)
-    if (result && await result.clone().text() === 'aborted' && !gentle) {
-      await cache.delete(marker)
-      result = undefined
-    }
     if (!result) {
       job = await manager.get(id)
       if (!job) {
@@ -57,16 +59,16 @@ export async function backgroundPlace(plan: Plan, held: Map<string, number>, nam
           const url = new URL(o.url)
           if (url.origin !== location.origin) throw new Error('external release')
           if (o.wire! < o.bytes) url.pathname += '.br'
-          return url.href
+          return new Request(url, { priority: 'low' })
         })
-        job = await manager.fetch(id, urls, { title: `Download ${name}`, downloadTotal: todoBytes })
+        job = await manager.fetch(id, urls, { title: `Download ${source.name}`, downloadTotal: todoBytes })
       }
       if (signal.aborted) { abort(); return }
       signal.addEventListener('abort', abort, { once: true })
       // Poll the durable handoff too: a page restored after suspension can miss all progress events.
       let finished = 0
       while (!signal.aborted && !(result = await cache.match(marker))) {
-        if (job.failureReason === 'aborted') return 'paused' as const
+        if (job.failureReason === 'aborted' || !(await caches.has(id))) return 'paused' as const
         if (job.result && ++finished > 120) return // worker lost or replaced; resume normally
         const wireBytes = plan.wireBytes - todoBytes + job.downloaded
         progress({ done: plan.objects.length - todo.length, total: plan.objects.length, wireBytes, totalWire: plan.wireBytes, fetched: 0 })
@@ -74,7 +76,6 @@ export async function backgroundPlace(plan: Plan, held: Map<string, number>, nam
       }
     }
     if (!result || signal.aborted) return
-    if (await result.text() === 'aborted') return 'paused' as const
     return {
       fetchCopy: (url: string | URL, hash: string, init?: RequestInit) => fetchWireCopy(url, hash, init, cache),
       clear: () => caches.delete(id).catch(() => false),

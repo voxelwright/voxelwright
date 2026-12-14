@@ -12,7 +12,7 @@ import { createHash } from 'node:crypto'
 import { brotliCompressSync, constants } from 'node:zlib'
 import { opfsFixture } from './lib/opfs.mjs'
 import { TileStore, tileStore } from '../page/tile-store.ts'
-import { OfflinePlace, planCorridor, planPlace, keepCorridor, trickleAllowed, CORRIDOR_REACH } from '../page/offline.ts'
+import { OfflinePlace, streamBusy, planCorridor, planPlace, keepCorridor, trickleAllowed, CORRIDOR_REACH } from '../page/offline.ts'
 import { fetchStored } from '../page/stored.ts'
 import { readFar } from '../page/far-fetch.ts'
 import { wantsFarDetail, FINEST_BAND } from '../page/far-stream.ts'
@@ -357,7 +357,7 @@ test('Background Fetch transfers wire copies through the real SW to R5, and deni
     getRegistration: async () => ({ active: {}, backgroundFetch: manager }),
   } })
   try {
-    const release = net.current = makeRelease()
+    net.current = makeRelease()
     const store = new TileStore(opfsFixture(64 * GiB).storage)
     const p = place(store)
     await p.refresh()
@@ -374,7 +374,12 @@ test('Background Fetch transfers wire copies through the real SW to R5, and deni
       return { result: 'success', downloaded: opts.downloadTotal }
     }
     net.requests = 0
-    await p.download()
+    streamBusy.high++
+    const downloading = p.download()
+    await new Promise(resolve => setTimeout(resolve, 60))
+    streamBusy.high--
+    assert.equal(native, 0, 'no transfer while nearby terrain is in flight')
+    await downloading
     assert.equal(native, 1)
     assert.equal(p.snapshot.state, 'kept', p.snapshot.message)
     assert.equal(sent, p.snapshot.plan.objects)
@@ -389,6 +394,35 @@ test('Background Fetch transfers wire copies through the real SW to R5, and deni
     assert.equal(native, 2)
     assert.equal(p.snapshot.state, 'kept')
     assert.equal(net.requests, sent)
+
+    await p.clear()
+    let aborted = false, transfer
+    const started = Promise.withResolvers()
+    manager.fetch = async id => {
+      transfer = { id, downloaded: 0, result: '', abort: async () => {
+        aborted = true
+        await sw.dispatchLifecycle('backgroundfetchabort', { registration: transfer })
+      } }
+      started.resolve()
+      return transfer
+    }
+    const run = p.download()
+    await started.promise
+    p.pause()
+    await run
+    assert.ok(aborted)
+    await p.download({ gentle: true })
+    assert.equal(p.snapshot.state, 'kept', 'the trickle resumes a pause without a stale abort marker')
+    await p.cancel()
+    await sw.dispatchLifecycle('backgroundfetchabort', { registration: transfer })
+    assert.deepEqual(await sw.caches.keys(), [], 'late abort never recreates a cancelled transfer')
+
+    const old = 'vw-place-v1-sf:' + 'f'.repeat(64) + '-desktop'
+    const other = old.replace('sf:', 'elsewhere:')
+    await sw.caches.open(old)
+    await sw.caches.open(other)
+    await p.refresh()
+    assert.deepEqual(await sw.caches.keys(), [other], 'refresh prunes only superseded transfers of this Place')
   } finally {
     delete navigator.serviceWorker
     delete globalThis.caches
