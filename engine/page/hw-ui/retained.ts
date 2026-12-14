@@ -23,6 +23,23 @@ function samePrim(a: Uint32Array, ai: number, b: Uint32Array, bi: number): boole
   return true
 }
 
+// Exact quad margin matching wgsl.ts quadMargin() + 1 px AA guard.
+function quadPad(words: Uint32Array, floats: Float32Array, i: number): number {
+  const kind = words[i + meta]
+  const scale = Math.max(0.5, floats[i + state + 2])
+  const depth = floats[i + shape + 2]
+  switch (kind) {
+    case HW_KIND.panel: case HW_KIND.paintChip: case HW_KIND.knob: case HW_KIND.touchGlass:
+      return Math.ceil(depth * 2 + 2 * scale) + 1
+    case HW_KIND.keycap: return Math.ceil(4 * scale) + 1
+    case HW_KIND.grooveLed: case HW_KIND.pinholeLed: return Math.ceil(9 * scale) + 1
+    case HW_KIND.metalToggle: return Math.ceil(8 * scale) + 1
+    case HW_KIND.fader:
+      return Math.ceil(Math.max(Math.min(floats[i + 2], floats[i + 3]) * 0.25, 10 * scale) + depth * 1.5) + 1
+    default: return 2
+  }
+}
+
 // Bound the raster quad, including shadow and overhanging carriage.
 function ownPad(words: Uint32Array, floats: Float32Array, i: number): number {
   const scale = Math.max(0.5, floats[i + state + 2])
@@ -39,6 +56,8 @@ export class RetainedHardware {
   readonly opticsView: GPUTextureView
   readonly depthView: GPUTextureView
   readonly cover = new Float32Array(8)
+  /** Tight pixel-space cover bounds (up to 2 AABBs) for scissored `fsCover` without 32-px tile bloat. */
+  readonly coverPx = new Float32Array(8)
   /** Pairwise-disjoint pixel scissor rects `[x, y, w, h]` for partial rebakes. */
   readonly damageRects: [number, number, number, number][] = []
   private readonly saved = new Uint32Array(MAX_PRIMS * PRIM_WORDS)
@@ -83,22 +102,39 @@ export class RetainedHardware {
   // part whole even when it crosses the midline. Bounds are in tiles.
   private measureCover(words: Uint32Array, floats: Float32Array, count: number) {
     const b = this.cover
+    const p = this.coverPx
     b.fill(0)
-    b[0] = b[4] = this.color.width
-    b[1] = b[5] = this.color.height
+    p.fill(0)
+    b[0] = b[4] = p[0] = p[4] = this.color.width
+    b[1] = b[5] = p[1] = p[5] = this.color.height
     for (let i = 0; i < count * PRIM_WORDS; i += PRIM_WORDS) {
       const pad = ownPad(words, floats, i)
+      const qpad = quadPad(words, floats, i)
       const x = floats[i], y = floats[i + 1], w = floats[i + 2], h = floats[i + 3]
-      const left = Math.max(0, x - pad, Math.floor(floats[i + clip]))
-      const top = Math.max(0, y - pad, Math.floor(floats[i + clip + 1]))
-      const right = Math.min(this.color.width, x + w + pad, Math.ceil(floats[i + clip + 2]))
-      const bottom = Math.min(this.color.height, y + h + pad, Math.ceil(floats[i + clip + 3]))
+      const clipL = Math.floor(floats[i + clip])
+      const clipT = Math.floor(floats[i + clip + 1])
+      const clipR = Math.ceil(floats[i + clip + 2])
+      const clipB = Math.ceil(floats[i + clip + 3])
+      const left = Math.max(0, x - pad, clipL)
+      const top = Math.max(0, y - pad, clipT)
+      const right = Math.min(this.color.width, x + w + pad, clipR)
+      const bottom = Math.min(this.color.height, y + h + pad, clipB)
       if (left >= right || top >= bottom) continue
       const k = 2 * x + w < this.color.width ? 0 : 4
       b[k] = Math.min(b[k], Math.floor(left / COVER_TILE))
       b[k + 1] = Math.min(b[k + 1], Math.floor(top / COVER_TILE))
       b[k + 2] = Math.max(b[k + 2], Math.ceil(right / COVER_TILE))
       b[k + 3] = Math.max(b[k + 3], Math.ceil(bottom / COVER_TILE))
+      const qL = Math.max(0, Math.floor(x - qpad), clipL)
+      const qT = Math.max(0, Math.floor(y - qpad), clipT)
+      const qR = Math.min(this.color.width, Math.ceil(x + w + qpad), clipR)
+      const qB = Math.min(this.color.height, Math.ceil(y + h + qpad), clipB)
+      if (qL < qR && qT < qB) {
+        p[k] = Math.min(p[k], qL)
+        p[k + 1] = Math.min(p[k + 1], qT)
+        p[k + 2] = Math.max(p[k + 2], qR)
+        p[k + 3] = Math.max(p[k + 3], qB)
+      }
     }
   }
 
@@ -181,6 +217,7 @@ export class RetainedHardware {
     this.y = this.ly0 = this.ry0 = h
     this.width = this.height = this.lx1 = this.ly1 = this.rx1 = this.ry1 = 0
     this.damageRects.length = 0
+    this.full = false
     this.guidesDirty = false
 
     // Fast path: steady idle frame with identical primitives -> zero rebakes.
@@ -196,10 +233,7 @@ export class RetainedHardware {
         this.include(this.saved, this.old, i)
         this.include(words, floats, i)
       }
-      if (!changed) {
-        this.full = false
-        return false
-      }
+      if (!changed) return false
     } else if (this.count < 0 || !this.panelsIdentical(words, count)) {
       this.full = true
     } else {

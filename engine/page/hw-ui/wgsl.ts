@@ -725,7 +725,8 @@ fn shadePanel(p: Prim, amb: vec3f) -> Shaded {
     var board: vec4f;
     if (rails && p.b.x > ${BOARD_ASPECT} * p.b.y && F.caseHeight > 0.0) {
       let uv = (p.q + par + p.b) / (2.0 * p.b);
-      let parts = textureSampleLevel(boardMap, lin, uv, 0.0);
+      let boardLod = select(0.0, 1.0, p.b.x <= 700.0);
+      let parts = textureSampleLevel(boardMap, lin, uv, boardLod);
       let mat = parts.rgb / max(parts.a, 0.001);
       let copper = T.trace.rgb * vec3f(0.76, 1.30, 1.56);
       board = vec4f(vec3f(0.004, 0.009, 0.011) + copper * mat.r +
@@ -767,28 +768,46 @@ fn shadePanel(p: Prim, amb: vec3f) -> Shaded {
         through += T.plate.rgb * (0.008 + 0.056 * lift * lift) / max(F.exposure, 1e-3);
         through *= 1.0 + (hash21(floor(p.q)) - 0.5) * 0.09;
       } else {
-      let seam = abs(sideDist - railWidth);
-      let bevel = 1.0 - smoothstep(0.0, 4.5, seam);
-      let inside = 1.0 - smoothstep(railWidth, railWidth + 15.0, sideDist);
-      let arch = 1.0 - smoothstep(1.5, 8.0, abs(edge - 16.0));
-      through += body * (inside * (0.42 + 0.92 * lift) + arch * lift + bevel * 0.46);
-      through *= 0.47 + 0.53 * smoothstep(0.4, 2.0, seam);
       // Light travels further along the top flange. Moulded ribs break
       // up the return at each joint, with the brass boss at the middle.
       let top = (p.b.y + p.q.y) / p.scale;
-      // Seven supports under the continuous rolled edge. The second
-      // brace on the right is offset. Space the supports with the case,
-      // but keep the thickness of each rib constant as the case widens.
-      let u = abs(p.q.x) / p.b.x;
-      let bracket = select(0.527, 0.552, p.q.x > 0.0);
-      let station = select(select(0.0, 0.32, u > 0.16),
-        select(bracket, 0.889, u > (bracket + 0.889) * 0.5), u > (0.32 + bracket) * 0.5);
-      let rib = (u - station) * p.b.x / p.scale;
-      let deepPost = select(0.0, 1.0 - smoothstep(2.0, 5.0, abs(rib)), station <= 0.32);
-      let shoulder = 1.0 - smoothstep(13.0 + 11.0 * deepPost, 18.0 + 14.0 * deepPost, top);
-      let underLip = smoothstep(5.5, 8.5, top);
-      let broad = 1.0 - smoothstep(0.0, 84.0, top);
-      let flank = 1.0 - smoothstep(railWidth, railWidth + 36.0, sideDist);
+      let inSide = sideDist < railWidth + 38.0;
+      let inTop = top < 85.0;
+      var seam = 38.0;
+      var bevel = 0.0;
+      var inside = 0.0;
+      var flank = 0.0;
+      if (inSide) {
+        seam = abs(sideDist - railWidth);
+        bevel = 1.0 - smoothstep(0.0, 4.5, seam);
+        inside = 1.0 - smoothstep(railWidth, railWidth + 15.0, sideDist);
+        flank = 1.0 - smoothstep(railWidth, railWidth + 36.0, sideDist);
+      }
+      let arch = select(0.0, 1.0 - smoothstep(1.5, 8.0, abs(edge - 16.0)), edge < 24.0);
+      through += body * (inside * (0.42 + 0.92 * lift) + arch * lift + bevel * 0.46);
+      if (inSide) {
+        through *= 0.47 + 0.53 * smoothstep(0.4, 2.0, seam);
+      }
+      var rib = 0.0;
+      var shoulder = 0.0;
+      var underLip = 0.0;
+      var broad = 0.0;
+      var roll = 0.0;
+      if (inTop) {
+        // Seven supports under the continuous rolled edge. The second
+        // brace on the right is offset. Space the supports with the case,
+        // but keep the thickness of each rib constant as the case widens.
+        let u = abs(p.q.x) / p.b.x;
+        let bracket = select(0.527, 0.552, p.q.x > 0.0);
+        let station = select(select(0.0, 0.32, u > 0.16),
+          select(bracket, 0.889, u > (bracket + 0.889) * 0.5), u > (0.32 + bracket) * 0.5);
+        rib = (u - station) * p.b.x / p.scale;
+        let deepPost = select(0.0, 1.0 - smoothstep(2.0, 5.0, abs(rib)), station <= 0.32);
+        shoulder = 1.0 - smoothstep(13.0 + 11.0 * deepPost, 18.0 + 14.0 * deepPost, top);
+        underLip = smoothstep(5.5, 8.5, top);
+        broad = 1.0 - smoothstep(0.0, 84.0, top);
+        roll = 1.0 - smoothstep(0.1, 1.8, abs(top - 8.5));
+      }
       if (shoulder > 0.0 || inside > 0.0) {
         let side = p.q.y / p.b.y * 1.66;
         let joint = select(rib, (side - round(side)) * p.b.y / (1.66 * p.scale), inside > 0.0);
@@ -802,46 +821,63 @@ fn shadePanel(p: Prim, amb: vec3f) -> Shaded {
       through += vec3f(0.025, 0.046, 0.047) * lift * lift * (1.25 - 0.25 * p.q.x / p.b.x) / max(F.exposure, 1e-3);
       // A second layer of smoke over the board. The moulded return is
       // clear at its joint so the line of reflected sky stays visible.
-      let roll = 1.0 - smoothstep(0.1, 1.8, abs(top - 8.5));
       through *= mix(0.36 + 0.10 * sunlight, 0.64, inside) + 0.24 * bevel + 0.42 * roll;
       // Long soft reflection on the cover, with a second return from the
       // inner face. The two surfaces meet at a narrow dark gasket.
-      let line = 1.0 - smoothstep(0.0, 1.85, abs(sideDist - 14.5));
-      let flange = 1.0 - smoothstep(0.25, 1.75, abs(seam - 2.4));
-      let seal = 1.0 - smoothstep(0.0, 1.35, abs(sideDist - 1.9));
-      let outerRim = 1.0 - smoothstep(0.0, 2.2, abs(sideDist - 4.4));
-      through += glaze * (0.78 * reflection * reflection + 4.0 * roll + inside * (0.80 + 1.45 * line + 1.40 * outerRim) + 2.35 * flange);
+      var sideGlaze = 0.0;
+      var seal = 0.0;
+      var inner = 0.0;
+      if (inSide) {
+        let line = 1.0 - smoothstep(0.0, 1.85, abs(sideDist - 14.5));
+        let flange = 1.0 - smoothstep(0.25, 1.75, abs(seam - 2.4));
+        seal = 1.0 - smoothstep(0.0, 1.35, abs(sideDist - 1.9));
+        let outerRim = 1.0 - smoothstep(0.0, 2.2, abs(sideDist - 4.4));
+        sideGlaze = inside * (0.80 + 1.45 * line + 1.40 * outerRim) + 2.35 * flange;
+        inner = 1.0 - smoothstep(0.4, 5.2, abs(sideDist - railWidth * 0.76));
+      }
+      through += glaze * (0.78 * reflection * reflection + 4.0 * roll + sideGlaze);
       // The outer side wall has a long light path below the top flange.
       // It darkens towards the foot, leaving a clear lip on the inside.
-      through *= (1.0 - 0.24 * seal) * (1.0 - inside * (0.14 + 0.28 * (1.0 - lift)));
-      through *= 1.0 - 0.20 * shoulder * (1.0 - inside);
-      // The rolled lip meets an undercut at the front of the lid.
-      let undercut = 1.0 - smoothstep(1.6, 5.8, abs(top - 3.0));
-      through *= 1.0 - 0.36 * undercut;
-      through += glaze * 4.2 * roll * (0.45 + 0.55 * reflection);
+      if (inSide) {
+        through *= (1.0 - 0.24 * seal) * (1.0 - inside * (0.14 + 0.28 * (1.0 - lift)));
+      }
+      if (inTop) {
+        through *= 1.0 - 0.20 * shoulder * (1.0 - inside);
+        // The rolled lip meets an undercut at the front of the lid.
+        let undercut = 1.0 - smoothstep(1.6, 5.8, abs(top - 3.0));
+        through *= 1.0 - 0.36 * undercut;
+        through += glaze * 4.2 * roll * (0.45 + 0.55 * reflection);
+      }
       through += glaze * 0.39 * reflection * reflection * (1.0 - shoulder);
       // The inner shelf below the lid sits in the shadow of its flange.
-      let shelf = smoothstep(24.0, 38.0, top) * (1.0 - smoothstep(62.0, 85.0, top));
-      through *= 1.0 - 0.22 * shelf * (1.0 - flank) * (1.0 - cover);
+      if (inTop && top > 24.0) {
+        let shelf = smoothstep(24.0, 38.0, top) * (1.0 - smoothstep(62.0, 85.0, top));
+        through *= 1.0 - 0.22 * shelf * (1.0 - flank) * (1.0 - cover);
+      }
       through *= 1.0 - 0.16 * smoothstep(0.1, 0.9, p.q.y / p.b.y) * (1.0 - flank);
       // Subsurface scatter is strongest over the clear top rail. The
       // solder mask is visible through the centre, even over a dark road.
       through += T.plate.rgb * (0.008 + 0.056 * lift * lift + 0.24 * broad * smoothstep(20.0, 0.0, top)) / max(F.exposure, 1e-3);
       // Thicker, darker resin at the outside of the rail, a brighter
       // shoulder at the inner edge, and a separate lens around each boss.
-      let inner = 1.0 - smoothstep(0.4, 5.2, abs(sideDist - railWidth * 0.76));
-      let barrel = 1.0 - smoothstep(0.0, 8.0, abs(cqDist - 8.5));
-      through *= 1.0 - 0.34 * (1.0 - smoothstep(3.5, 11.5, sideDist));
+      let barrel = select(0.0, 1.0 - smoothstep(0.0, 8.0, abs(cqDist - 8.5)), cqDist < 16.5);
+      if (inSide) {
+        through *= 1.0 - 0.34 * (1.0 - smoothstep(3.5, 11.5, sideDist));
+      }
       through += body * (0.56 * inner + 0.52 * barrel);
-      through *= 1.0 - 0.24 * (1.0 - smoothstep(0.0, 3.5, abs(cqDist - 11.0)));
+      if (cqDist < 14.5) {
+        through *= 1.0 - 0.24 * (1.0 - smoothstep(0.0, 3.5, abs(cqDist - 11.0)));
+      }
       through *= 1.0 + (hash21(floor(p.q)) - 0.5) * 0.09;
       let edgeY = edge - select(44.0, 40.0, p.q.y < 0.0);
-      let socket = vec2f((sideDist - railWidth * 0.54) * 0.42, edgeY);
-      let brace = 1.0 - smoothstep(4.0, 11.0, length(socket));
-      through *= 1.0 - 0.50 * brace;
+      if (inSide && abs(edgeY) < 12.0) {
+        let socket = vec2f((sideDist - railWidth * 0.54) * 0.42, edgeY);
+        let brace = 1.0 - smoothstep(4.0, 11.0, length(socket));
+        through *= 1.0 - 0.50 * brace;
+      }
       // Cross-pins sit in sockets in the clear side cheeks. The shank
       // is visible from both sides of the central screw mount.
-      if (sideDist < railWidth + 38.0) {
+      if (inSide) {
         let t = p.q.y / p.b.y;
         let pinY = min(abs(t + 0.05), min(abs(t + 0.6), min(abs(t - 0.31), abs(t - 0.46)))) * p.b.y / p.scale;
         let dx = sideDist - railWidth;
@@ -852,14 +888,17 @@ fn shadePanel(p: Prim, amb: vec3f) -> Shaded {
         through += body * (0.45 * stud + 0.19 * smoothstep(8.0, 16.0, dx) * (1.0 - smoothstep(17.0, 36.0, dx)));
       }
       // Fresnel return from the inside of the bottom and side flanges.
-      let vertical = 1.0 - smoothstep(0.0, 1.7, abs(sideDist - railWidth));
-      let rimEnd = 1.0 - smoothstep(1.0, 6.0, abs(edge - 11.0));
-      let innerSeamGlow = 1.0 - smoothstep(0.0, 2.2, abs(sideDist - (railWidth - 3.0)));
-      through += T.plate.rgb * (vertical * 0.92 + innerSeamGlow * 0.38 + inside * 0.32 + rimEnd * 0.08) * (0.45 + 0.55 * (1.0 - lift));
+      var sideReturn = 0.0;
+      if (inSide) {
+        let vertical = 1.0 - smoothstep(0.0, 1.7, abs(sideDist - railWidth));
+        let innerSeamGlow = 1.0 - smoothstep(0.0, 2.2, abs(sideDist - (railWidth - 3.0)));
+        sideReturn = vertical * 0.92 + innerSeamGlow * 0.38 + inside * 0.32;
+      }
+      let rimEnd = select(0.0, 1.0 - smoothstep(1.0, 6.0, abs(edge - 11.0)), edge < 18.0);
+      through += T.plate.rgb * (sideReturn + rimEnd * 0.08) * (0.45 + 0.55 * (1.0 - lift));
       // Clear moulding turns under the plate and terminates at the
       // end cap. A stepped recess around the pin catches the sky.
-      let rebate = 1.0 - smoothstep(0.0, 1.6, abs(sideDist - railWidth - 1.8));
-      let terrace = mix(1.0, smoothstep(1.3, 4.4, abs(rib)), underLip);
+      let terrace = select(1.0, mix(1.0, smoothstep(1.3, 4.4, abs(rib)), underLip), inTop);
       if (edge < 32.0) {
         let transmission = (1.0 - inside) * (1.0 - boss) / max(F.exposure, 1e-3);
         let crown = 0.56 + 0.84 * smoothstep(4.5, 11.5, top);
@@ -875,8 +914,12 @@ fn shadePanel(p: Prim, amb: vec3f) -> Shaded {
         }
       }
       through += vec3f(0.012, 0.019, 0.018) * broad * reflection / max(F.exposure, 1e-3);
-      through *= 1.0 - 0.18 * (1.0 - terrace) * shoulder * (1.0 - inside);
-      through += T.plate.rgb * (0.14 * (0.4 + 0.6 * lift) * inside + 0.085 * inner);
+      if (inTop) {
+        through *= 1.0 - 0.18 * (1.0 - terrace) * shoulder * (1.0 - inside);
+      }
+      if (inSide) {
+        through += T.plate.rgb * (0.14 * (0.4 + 0.6 * lift) * inside + 0.085 * inner);
+      }
       if (edge < 22.0) {
         let corner = 1.0 - smoothstep(14.0, 21.0, edge);
         let slide = abs(sideDist - railWidth * 0.41);
@@ -888,7 +931,10 @@ fn shadePanel(p: Prim, amb: vec3f) -> Shaded {
         let recessEdge = 1.0 - smoothstep(0.5, 1.6, abs(cutout));
         through *= 1.0 - 0.24 * recessEdge * notch;
       }
-      through *= 1.0 - 0.42 * rebate;
+      if (inSide) {
+        let rebate = 1.0 - smoothstep(0.0, 1.6, abs(sideDist - railWidth - 1.8));
+        through *= 1.0 - 0.42 * rebate;
+      }
       if (abs(edgeY - 32.0) < 9.0 && abs(p.q.x) > 0.73 * p.b.x) {
         let connector = smoothstep(0.73, 1.0, abs(p.q.x) / p.b.x);
         let finger = smoothstep(0.28, 0.89, cos(sideDist * 1.6));
@@ -1012,14 +1058,20 @@ fn shadeSocket(p: Prim, sd: f32, g: vec2f, amb: vec3f, lit: f32) -> vec3f {
   if (TRANSLUCENT && T.plate.a > 0.5) {
     // The socket has a flat, roughened floor. The street diffuses
     // through the resin instead of remaining in focus between caps.
-    let transmission = pyrAt(p.px, 2.6) * exp(-T.sigma.rgb * T.optics.w);
-    floorCol = T.plate.rgb * 0.59 + transmission * 0.24 / (1.0 + hwLuma(transmission) * F.exposure);
+    if (BAKE) {
+      floorCol = T.plate.rgb * 0.59;
+    } else {
+      let transmission = pyrAt(p.px, 2.6) * exp(-T.sigma.rgb * T.optics.w);
+      floorCol = T.plate.rgb * 0.59 + transmission * 0.24 / (1.0 + hwLuma(transmission) * F.exposure);
+    }
   }
   var col = litDielectric(floorCol, n, 0.5, ao, p.px, p.depth + 8.0 * p.scale, amb);
   // The LED sits at the socket's south edge: tight bounce off the walls, strongest close to it.
-  let south = (p.b.y - p.q.y) / max(p.b.y * 2.0, 1.0);
-  let bounce = exp(-south * 4.0) * (1.0 - t * 0.4) * T.led2.a * 2.5;
-  col += ledColor(p.color, p.flags, p.px) * lit * bounce;
+  if (lit > 0.0) {
+    let south = (p.b.y - p.q.y) / max(p.b.y * 2.0, 1.0);
+    let bounce = exp(-south * 4.0) * (1.0 - t * 0.4) * T.led2.a * 2.5;
+    col += ledColor(p.color, p.flags, p.px) * lit * bounce;
+  }
   return col;
 }
 
@@ -1034,7 +1086,6 @@ fn shadeCavity(p: Prim, amb: vec3f) -> Shaded {
   transmissionWeight = 0.086 * T.plate.a;
   var o: Shaded;
   let sd = sdShape(p.q, p.b, p.r, p.ch);
-  let g = sdGrad(p.q, p.b, p.r, p.ch);
   if (TRANSLUCENT && (p.flags & 2048u) != 0u) {
     // A shallow socket has a frosted floor. Put the frost over the
     // traces but below the switches, where it cannot veil their lamps.
@@ -1043,10 +1094,22 @@ fn shadeCavity(p: Prim, amb: vec3f) -> Shaded {
     let resin = T.plate.rgb * (0.105 + 0.095 * tilt + 0.24 * edge) * vec3f(0.95, 1.05, 1.12) + vec3f(0.010 + 0.012 * tilt + 0.036 * edge);
     return Shaded(resin / max(F.exposure, 1e-3) + illumination(p.px) * 0.07, coverage(sd) * (0.46 + 0.38 * edge), vec3f(0.0), 0.0);
   }
-  var col = shadeSocket(p, sd, g, amb, p.led);
-  // The lip catches the light the edge faces.
-  let lip = 1.0 - smoothstep(0.0, 1.5 * p.scale, -sd);
-  if (lip > 0.0) { col += envSpec(p.px, normalize(vec3f(g * 1.5, 1.0)), 0.2, p.depth + 12.0 * p.scale, amb) * 0.08 * lip; }
+  let wallW = max(p.depth * 0.8, 2.0 * p.scale);
+  var col: vec3f;
+  if (BAKE && -sd >= wallW && p.led <= 0.0) {
+    // Exact closed-form flat socket floor (n = (0,0,1), ao = 0.62, rough = 0.5 -> sh = 30).
+    let floorCol = select(T.plate.rgb * 0.5, T.plate.rgb * 0.59, TRANSLUCENT && T.plate.a > 0.5);
+    let kl = keyLevel(amb);
+    let diff = floorCol * (amb * 0.55 + vec3f((0.35 + 0.65 * KEY_N.z) * kl)) * 0.62;
+    let flatSpec = schlick(vec3f(0.04), KEY_H.z) * (32.0 * 0.15915494 * pow(KEY_H.z, 30.0));
+    col = diff * 0.96 + (amb * (0.3 * 0.04 * 0.7) + flatSpec * kl) * 0.62;
+  } else {
+    let g = sdGrad(p.q, p.b, p.r, p.ch);
+    col = shadeSocket(p, sd, g, amb, p.led);
+    // The lip catches the light the edge faces.
+    let lip = 1.0 - smoothstep(0.0, 1.5 * p.scale, -sd);
+    if (lip > 0.0) { col += envSpec(p.px, normalize(vec3f(g * 1.5, 1.0)), 0.2, p.depth + 12.0 * p.scale, amb) * 0.08 * lip; }
+  }
   var transmission = 0.0;
   if ((p.flags & 64u) != 0u && min(p.b.x, p.b.y) > 90.0 * p.scale) {
     if (TRANSLUCENT && T.plate.a > 0.5) {
@@ -1206,14 +1269,15 @@ fn shadeKeycap(p: Prim, amb: vec3f) -> Shaded {
     col = shadeSocket(p, sd, sg, amb, select(p.led, 0.0, guided));
     if (frosted) {
       let outer = 1.0 - smoothstep(0.0, 1.0, abs(sd / p.scale + 0.44));
-      let bcx = p.q.x / max(p.b.x * 0.62, 1.0);
-      let bottomCenter = smoothstep(0.32, 0.96, p.q.y / max(p.b.y, 1.0)) * exp(-bcx * bcx);
-      let rimTint = select(T.plate.rgb * 1.15, vec3f(0.028, 0.036, 0.034) + T.primary.rgb * 0.08 * bottomCenter, primary);
+      var rimTint = T.plate.rgb * 1.15;
       // Dark smoked gasket around the top and sides of primary keys (never pitch-black #000),
       // and a rich dark-jade recessed groove around translucent switches.
       col *= select(select(1.04, 1.18, low), 0.72, primary);
       col += select(T.plate.rgb * 0.068, vec3f(0.020, 0.023, 0.021), primary) * smoothstep(-1.4, -0.30, sd / p.scale);
       if (primary) {
+        let bcx = p.q.x / max(p.b.x * 0.62, 1.0);
+        let bottomCenter = smoothstep(0.32, 0.96, p.q.y / max(p.b.y, 1.0)) * exp(-bcx * bcx);
+        rimTint = vec3f(0.028, 0.036, 0.034) + T.primary.rgb * 0.08 * bottomCenter;
         let lowerEdge = 1.0 - smoothstep(0.0, 2.0, csd / p.scale);
         col += ledColor(vec4f(0.0), 0u, p.px) * T.led2.a * 0.24 * lowerEdge * bottomCenter;
       }
@@ -1421,14 +1485,14 @@ fn shadeKeycap(p: Prim, amb: vec3f) -> Shaded {
   let rim = 1.0 - smoothstep(0.5 * p.scale, 1.6 * p.scale, -csd);
   cap += vec3f(rim * (0.25 + 0.75 * facing) * 0.078 * keyLevel(amb) * ao);
   let inCap = coverage(csd);
-  if (frosted) {
+  if (frosted && !primary) {
     // Light reaches the neighbouring switch through the foot of its
     // clear skirt. The dark gasket blocks it except on the polished edge.
     let transmitted = illumination(p.px);
     let gasket = 1.0 - smoothstep(0.0, 1.12, abs(sd / p.scale + 0.5));
-    col += transmitted * (select(0.08, 0.14, guided) + 0.38 * gasket) * select(1.0, 0.0, primary);
+    col += transmitted * (select(0.08, 0.14, guided) + 0.38 * gasket);
     let heel = 1.0 - smoothstep(0.0, 1.6, abs(csd / p.scale + 0.85));
-    let receiving = (!guided || p.led <= 0.0) && !primary;
+    let receiving = !guided || p.led <= 0.0;
     if (receiving) {
       // Delicate, localized warm golden catch on the facing outer lip & shoulder
       // bevel of the adjacent switch (always dimmer than the emitting key's rim).
@@ -1440,7 +1504,7 @@ fn shadeKeycap(p: Prim, amb: vec3f) -> Shaded {
         let footLightIn = illumination(footPx);
         cap += footLightIn * catchTint * (heel * 0.95 + shoulderReturn * 1.45);
       }
-    } else if (!primary) {
+    } else {
       cap += transmitted * (0.08 * wall + 0.12 * heel);
     }
     if (low) {
@@ -1972,19 +2036,36 @@ ${MATERIALS.map((name, n) => {
   let flags = p.info.y;
   let scale = max(p.state.z, 0.5);
   var ok = false;
-  var inset = max(p.shape.x, p.shape.y * 0.5) + 1.5;
+  var insetX = max(p.shape.x, p.shape.y * 0.5) + 1.5;
+  var insetY = insetX;
+  // Unchamfered rounded rectangles keep sd <= -1.5 across the wider inscribed strip
+  // (radius inset along the long axis, 1.5 px along the short axis), maximising HiZ rejection.
+  if (p.shape.y <= 0.0) {
+    let rIn = max(p.shape.x, 1.5) + 0.5;
+    if (p.rect.z >= p.rect.w) { insetX = rIn; insetY = 1.5; }
+    else { insetX = 1.5; insetY = rIn; }
+  }
   if (kind == ${K.keycap}u || kind == ${K.aperture}u) {
     ok = true;
   } else if (kind == ${K.cavity}u) {
     if ((flags & 2048u) == 0u) {
       ok = true;
-      if ((flags & 64u) != 0u) { inset = max(inset, 33.0 * scale); }
+      if ((flags & 64u) != 0u) {
+        let m = 32.5 * scale;
+        if (p.shape.y <= 0.0) {
+          insetX = max(insetX, select(p.shape.x, m, m >= p.shape.x));
+          insetY = max(insetY, m);
+        } else {
+          insetX = max(insetX, m + p.shape.y * 0.5);
+          insetY = insetX;
+        }
+      }
     }
   } else if (kind == ${K.panel}u) {
     if ((flags & (32u | 1024u | 4096u)) == 0u) { ok = true; }
   }
-  let lo = max(p.rect.xy + vec2f(inset), ceil(p.clip.xy) + vec2f(1.0));
-  let hi = min(p.rect.xy + p.rect.zw - vec2f(inset), floor(p.clip.zw) - vec2f(1.0));
+  let lo = max(p.rect.xy + vec2f(insetX, insetY), ceil(p.clip.xy) + vec2f(1.0));
+  let hi = min(p.rect.xy + p.rect.zw - vec2f(insetX, insetY), floor(p.clip.zw) - vec2f(1.0));
   if (!ok || hi.x <= lo.x || hi.y <= lo.y) {
     return vec4f(0.0, 0.0, 0.0, 1.0);
   }
@@ -2041,9 +2122,9 @@ fn shadeRetained(id: vec2u, surface: vec4f, diffuseLight: vec3f) -> vec4f {
   if (optics.z > 0.0 || slope > 0.025) {
     var light = vec3f(0.0);
     if (optics.z > 0.0) {
-      // Quantise the low-frequency frosted diffuse wash to 8x8 pixel blocks so each wave
-      // hits a single HDR cache line (matching resolveCover's coarse probe lattice).
-      let diffuseLight = max(sceneAt(floor(pos.xy * 0.125) * 8.0 + vec2f(4.0)), vec3f(0.0));
+      // Continuous half-pixel-offset bilinear probe averages a 2x2 HDR block smoothly
+      // without 8x8 block snapping or double full-res fetches.
+      let diffuseLight = max(sceneAt(pos.xy + vec2f(0.5, 0.5)), vec3f(0.0));
       let energy = hwLuma(diffuseLight);
       let sunlight = smoothstep(STUDIO_AMB, 0.34, energy * F.live.x);
       rgb *= 1.0 - 0.24 * sunlight * optics.z * (1.0 - slope);

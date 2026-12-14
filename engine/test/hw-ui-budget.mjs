@@ -134,15 +134,16 @@ try {
         device.queue.submit([cmd.finish()])
       }
       let bakes = 0, guides = 0
-      const cmds = []
       for (let i = 0; i < N; i++) {
         const cmd = device.createCommandEncoder()
         let first = true
+        let sawEnd = false
         const origR = cmd.beginRenderPass.bind(cmd)
         const origC = cmd.beginComputePass.bind(cmd)
         const stamp = (d, last) => {
           const isFirst = first
           first = false
+          if (last) sawEnd = true
           if (!isFirst && !last) return d
           const tw = { querySet: qs }
           if (isFirst) tw.beginningOfPassWriteIndex = i * 2
@@ -156,25 +157,31 @@ try {
         }
         cmd.beginComputePass = (d) => origC(stamp(d, d.label === 'hw-ui'))
         frameFn(cmd, i + 32)
-        cmds.push(cmd.finish())
+        if (first || !sawEnd) throw new Error(`${name} frame ${i}: missing hardware-ui passes`)
+        // Submit each frame individually BEFORE encoding the next so queue.writeBuffer
+        // updates to shared uniform/instance buffers are ordered strictly per frame.
+        device.queue.submit([cmd.finish()])
       }
       const resolveCmd = device.createCommandEncoder()
       resolveCmd.resolveQuerySet(qs, 0, N * 2, resBuf, 0)
       resolveCmd.copyBufferToBuffer(resBuf, 0, rdBuf, 0, N * 16)
-      cmds.push(resolveCmd.finish())
-      device.queue.submit(cmds)
+      device.queue.submit([resolveCmd.finish()])
       await device.queue.onSubmittedWorkDone()
       await rdBuf.mapAsync(GPUMapMode.READ)
       const ts = new BigUint64Array(rdBuf.getMappedRange())
       const times = []
-      for (let i = 0; i < N; i++) times.push(Number(ts[i * 2 + 1] - ts[i * 2]) / 1e6)
+      for (let i = 0; i < N; i++) {
+        const a = ts[i * 2], b = ts[i * 2 + 1]
+        if (b > a) times.push(Number(b - a) / 1e6)
+      }
       rdBuf.unmap()
       times.sort((a, b) => a - b)
       return {
-        name, bakes, guides,
-        p50: +times[Math.floor(N / 2)].toFixed(4),
-        p95: +times[Math.ceil(0.95 * N) - 1].toFixed(4),
-        max: +times[N - 1].toFixed(4),
+        name, bakes, guides, expectedFrames: N, validSamples: times.length,
+        min: times.length ? +times[0].toFixed(4) : 0,
+        p50: times.length ? +times[Math.floor(times.length / 2)].toFixed(4) : Infinity,
+        p95: times.length ? +times[Math.ceil(0.95 * times.length) - 1].toFixed(4) : Infinity,
+        max: times.length ? +times[times.length - 1].toFixed(4) : Infinity,
       }
     }
 
@@ -244,14 +251,22 @@ try {
     const resizeDiff = maxDiff(cold, await capture(base))
     const resizeErr = (await device.popErrorScope())?.message ?? null
 
-    // Real device.lost recovery
+    // Real device.lost recovery AFTER populating retained surfaces on the lost device
     const dev2 = await (await navigator.gpu.requestAdapter()).requestDevice()
     const r2 = await createHwUiRenderer(dev2, { format: outFormat, display: DISPLAY_TRANSFORM_WGSL, lazy: false })
+    r2.setTheme(HARDWARE_PRESETS['atomic-jade'].build)
+    r2.setPrimitives(base)
+    const out2 = dev2.createTexture({ size, format: outFormat, usage: GPUTextureUsage.RENDER_ATTACHMENT })
+    const hdr2 = dev2.createTexture({ size, format: 'rgba16float', usage: GPUTextureUsage.TEXTURE_BINDING })
+    const cmd2 = dev2.createCommandEncoder()
+    const preLossDrew = r2.encode(cmd2, { color: hdr2.createView(), size }, out2.createView(), size, { time: 0, exposure: 1.08, scale: 1, retained: true })
+    dev2.queue.submit([cmd2.finish()])
+    await dev2.queue.onSubmittedWorkDone()
     let lostReason = null
     const lostP = dev2.lost.then(info => { lostReason = info.reason })
     dev2.destroy()
     await lostP
-    r2.destroy()
+    r2.destroy(); out2.destroy(); hdr2.destroy()
     const dev3 = await (await navigator.gpu.requestAdapter()).requestDevice()
     const r3 = await createHwUiRenderer(dev3, { format: outFormat, display: DISPLAY_TRANSFORM_WGSL, lazy: false })
     r3.setTheme(HARDWARE_PRESETS['atomic-jade'].build)
@@ -269,7 +284,7 @@ try {
     renderer.destroy(); hdr.destroy(); out.destroy(); device.destroy()
     return {
       adapter: adapter.info ? `${adapter.info.vendor}/${adapter.info.architecture}` : 'unknown',
-      timings, roundTripDiff, resizeDiff, resizeErr, lostReason, reopenedDrew, reopenErr,
+      timings, roundTripDiff, resizeDiff, resizeErr, preLossDrew, lostReason, reopenedDrew, reopenErr,
     }
   })
 
@@ -278,17 +293,24 @@ try {
   } else {
     console.log(`hw-ui-budget: adapter ${report.adapter}, budget <= ${BUDGET_MS.toFixed(2)} ms`)
     for (const t of report.timings) {
-      check(t.p95 <= BUDGET_MS, `${t.name}: p50=${t.p50} ms, p95=${t.p95} ms (max=${t.max} ms, bakes=${t.bakes}, guides=${t.guides}) <= ${BUDGET_MS} ms`)
+      check(
+        t.validSamples === t.expectedFrames && t.min > 0 && t.p95 <= BUDGET_MS,
+        `${t.name}: p50=${t.p50} ms, p95=${t.p95} ms (min=${t.min} ms, max=${t.max} ms, valid=${t.validSamples}/${t.expectedFrames}, bakes=${t.bakes}, guides=${t.guides}) <= ${BUDGET_MS} ms`,
+      )
       if (t.name.endsWith('-idle')) {
         check(t.bakes === 0, `${t.name}: zero idle retained bakes (got ${t.bakes})`)
+      } else {
+        check(t.bakes === t.expectedFrames, `${t.name}: expected ${t.expectedFrames} rebakes (got ${t.bakes})`)
       }
       if (t.name === 'settings-fader') {
         check(t.guides === 0, `${t.name}: zero guide passes on non-emitter fader drag (got ${t.guides})`)
+      } else if (!t.name.endsWith('-idle')) {
+        check(t.guides === t.expectedFrames, `${t.name}: expected ${t.expectedFrames} guide passes (got ${t.guides})`)
       }
     }
     check(report.roundTripDiff === 0, `partial tab-transition round-trip matches cold bake bit-for-bit (maxDiff=${report.roundTripDiff})`)
     check(report.resizeDiff === 0 && !report.resizeErr, `1080p -> 720p -> 1080p resize recovery matches cold bake cleanly (maxDiff=${report.resizeDiff}, err=${report.resizeErr})`)
-    check(report.lostReason === 'destroyed' && report.reopenedDrew && !report.reopenErr, `device.lost recovery recreates renderer cleanly (reason=${report.lostReason}, drew=${report.reopenedDrew}, err=${report.reopenErr})`)
+    check(report.preLossDrew && report.lostReason === 'destroyed' && report.reopenedDrew && !report.reopenErr, `device.lost recovery after populated retained bake recreates renderer cleanly (pre=${report.preLossDrew}, reason=${report.lostReason}, drew=${report.reopenedDrew}, err=${report.reopenErr})`)
   }
 } catch (e) { check(false, e instanceof Error ? e.message : String(e)) }
 finally { await p.context().close(); await finish('hw-ui-budget') }

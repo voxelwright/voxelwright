@@ -129,22 +129,22 @@ export const PRIM_ATTRIBUTES: GPUVertexAttribute[] = Object.values(PRIM_LAYOUT).
  * Converts `RetainedHardware.cover` (up to two tile-space AABBs) into pairwise-disjoint pixel scissor rects
  * `[sx, sy, sw, sh]` whose exact union covers the same pixels without double-blending overlapping translucent regions.
  */
-export function disjointCoverRects(cover: ArrayLike<number>, targetW: number, targetH: number): [number, number, number, number][] {
+export function disjointCoverRects(cover: ArrayLike<number>, targetW: number, targetH: number, unit = COVER_TILE): [number, number, number, number][] {
   const rects: [number, number, number, number][] = []
   let r0x0 = 0, r0y0 = 0, r0x1 = 0, r0y1 = 0, has0 = false
   let r1x0 = 0, r1y0 = 0, r1x1 = 0, r1y1 = 0, has1 = false
   if (cover[2] > cover[0] && cover[3] > cover[1]) {
-    r0x0 = Math.max(0, Math.floor(cover[0] * COVER_TILE))
-    r0y0 = Math.max(0, Math.floor(cover[1] * COVER_TILE))
-    r0x1 = Math.min(targetW, Math.ceil(cover[2] * COVER_TILE))
-    r0y1 = Math.min(targetH, Math.ceil(cover[3] * COVER_TILE))
+    r0x0 = Math.max(0, Math.floor(cover[0] * unit))
+    r0y0 = Math.max(0, Math.floor(cover[1] * unit))
+    r0x1 = Math.min(targetW, Math.ceil(cover[2] * unit))
+    r0y1 = Math.min(targetH, Math.ceil(cover[3] * unit))
     has0 = r0x1 > r0x0 && r0y1 > r0y0
   }
   if (cover[6] > cover[4] && cover[7] > cover[5]) {
-    r1x0 = Math.max(0, Math.floor(cover[4] * COVER_TILE))
-    r1y0 = Math.max(0, Math.floor(cover[5] * COVER_TILE))
-    r1x1 = Math.min(targetW, Math.ceil(cover[6] * COVER_TILE))
-    r1y1 = Math.min(targetH, Math.ceil(cover[7] * COVER_TILE))
+    r1x0 = Math.max(0, Math.floor(cover[4] * unit))
+    r1y0 = Math.max(0, Math.floor(cover[5] * unit))
+    r1x1 = Math.min(targetW, Math.ceil(cover[6] * unit))
+    r1y1 = Math.min(targetH, Math.ceil(cover[7] * unit))
     has1 = r1x1 > r1x0 && r1y1 > r1y0
   }
   if (!has0 && !has1) return rects
@@ -836,7 +836,7 @@ export async function createHwUiRenderer(device: GPUDevice, options: HwUiOptions
         pass.setViewport(0, 0, targetSize[0], targetSize[1], 0, 1)
         pass.setPipeline(renderPipes.get('coverBlend')!)
         pass.setBindGroup(0, group)
-        const scissors = disjointCoverRects(cache.cover, targetSize[0], targetSize[1])
+        const scissors = disjointCoverRects(cache.coverPx, targetSize[0], targetSize[1], 1)
         for (let i = 0; i < scissors.length; i++) {
           const [sx, sy, sw, sh] = scissors[i]
           pass.setScissorRect(sx, sy, sw, sh)

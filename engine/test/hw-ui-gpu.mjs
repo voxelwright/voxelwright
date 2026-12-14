@@ -1485,14 +1485,18 @@ await check('order-preserving retained diff keeps tab switches scissored and ski
   const cold = draw([panel, tab0, tab1, fader, optA, resume])
   assert.deepEqual(cold.map(p => p.label), ['hw-ui-guides', 'hw-ui-bake', 'hw-ui'])
 
-  // Idle: 0 bakes
-  const idle = draw([panel, tab0, tab1, fader, optA, resume])
-  assert.deepEqual(idle.map(p => p.label), ['hw-ui'])
+  // Consecutive fader edits immediately after cold panel open (NO idle frame in between):
+  // `this.full` must reset so all 3 edits use scissored partial bakes and skip hw-ui-guides!
+  for (const val of [0.55, 0.62, 0.70]) {
+    const dragged = draw([panel, tab0, tab1, { ...fader, value: val }, optA, resume])
+    assert.deepEqual(dragged.map(p => p.label), ['hw-ui-bake', 'hw-ui'], `fader=${val} skips hw-ui-guides`)
+    const sc = dragged[0].ops.find(o => o[0] === 'scissor')
+    assert.ok(sc && sc[3] < panel.w && sc[4] < panel.h, `fader=${val} uses scissored partial bake`)
+  }
 
-  // Fader drag: partial scissored bake AND skips hw-ui-guides (no emitter changed)
-  const dragged = draw([panel, tab0, tab1, { ...fader, value: 0.7 }, optA, resume])
-  assert.deepEqual(dragged.map(p => p.label), ['hw-ui-bake', 'hw-ui'])
-  assert.ok(dragged[0].ops.some(o => o[0] === 'scissor'), 'fader drag uses scissored partial bake')
+  // Idle: 0 bakes
+  const idle = draw([panel, tab0, tab1, { ...fader, value: 0.70 }, optA, resume])
+  assert.deepEqual(idle.map(p => p.label), ['hw-ui'])
 
   // Tab switch adding optB (count changes 6 -> 7 while outer panel is unchanged): partial scissored bake, NOT full clear!
   const tabSwitch = draw([panel, tab0, tab1, { ...fader, value: 0.7 }, optA, optB, resume])
