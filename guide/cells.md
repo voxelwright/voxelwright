@@ -64,6 +64,14 @@ For buildings on fine tiles, `engine/core/src/roofs.rs` fits clean source-agnost
 
 The frame is UTM zone 10N with its origin at 500,000 m east and 4,250,000 m north (`10n4250`). x runs east and z south, in cells. A world on San Francisco is pinned to one **release**: a pointer, a manifest named by its own SHA-256, and the tiles it lists. The binary layout of a tile (`BAY1`), the far model (`FAR1`) and the manifest are in [the San Francisco release](/sf-release). How the tiles are made is in [the city pipeline](/city-pipeline).
 
+## Live SF brickmap (`?brickmap=live`)
+
+Open `/city?bay=1&brickmap=live` on the development server to play SF with brickmap. Remove `brickmap=live` and reload to compare the same street. Public builds keep the default renderer.
+
+For 10 cm sectors, the worker replays the usual edits, then writes 4×4×4 bricks into the existing GPU pool. Each brick has a 64-bit occupancy mask. A single material and colour fit inline. Mixed bricks use the same four-entry, sixteen-entry or direct attribute blocks as `BRK1`, indexed by cell position. These blocks carry exact game kinds so glass, flags and authored colours survive. The fourth word keeps the usual bounds and distant kind. Fine-detail bricks and other resolutions keep their original encoding.
+
+The trial keeps CPU edit authority, the existing save format and the usual sector uploads. The GPU edit timings, filtered colours and delta sizes below belong to the isolated experiment. Run `node engine/test/brickmap-live.mjs` with the pinned SF tiles installed to compare GPU cell values and replay an edit after streaming.
+
 ## Brickmap R&D spike (`?brickmap=1`)
 
 A standalone query-gated prototype (`engine/page/brickmap-spike.ts`, `engine/page/brickmap-spike-wgsl.ts`, `engine/page/brickmap-spike-scene.ts`, verified by `engine/test/brickmap-spike.mjs`) evaluates replacing the coupled 16-bit `Kind` 64-tree with a decoupled `4³` brickmap on a 32-sector (`256 × 128 × 256` cell) San Francisco showcase block before locking the streamed `VoxelWorldSource` pack format:

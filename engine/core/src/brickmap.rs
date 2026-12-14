@@ -1226,6 +1226,39 @@ fn dominant_material(counts: &[u32; 16]) -> u8 {
     best_m
 }
 
+/// Shared by BRK1 and live Kind bricks. Index by physical bit, including holes,
+/// so a change in occupancy never shifts the attributes of surviving cells.
+pub(crate) fn pack_attributes(vals: &[u32; 64], out: &mut [u32; 64]) -> (u32, usize) {
+    let mut n = 0;
+    let mut indices = [0u32; 64];
+    out.fill(0);
+    for (bit, &v) in vals.iter().enumerate() {
+        if v == 0 { continue; }
+        let idx = out[..n].iter().position(|&u| u == v).unwrap_or(n);
+        if idx == n {
+            if n == 16 {
+                *out = *vals;
+                return (ATTR_MODE_DIRECT, 64);
+            }
+            out[n] = v;
+            n += 1;
+        }
+        indices[bit] = idx as u32;
+    }
+    if n <= 1 { return (ATTR_MODE_UNIFORM, 0); }
+    if n <= 4 {
+        for (bit, idx) in indices.into_iter().enumerate() {
+            out[4 + (bit >> 4)] |= idx << ((bit & 15) * 2);
+        }
+        (ATTR_MODE_PALETTE4, 8)
+    } else {
+        for (bit, idx) in indices.into_iter().enumerate() {
+            out[16 + (bit >> 3)] |= idx << ((bit & 7) * 4);
+        }
+        (ATTR_MODE_PALETTE16, 24)
+    }
+}
+
 fn pack_brick(
     occ_lo: u32,
     occ_hi: u32,
@@ -1233,8 +1266,8 @@ fn pack_brick(
     attr_pool: &mut Vec<u32>,
     dedup: &mut HashMap<Vec<u32>, u32>,
 ) -> (BrickTopo, f32, f32, f32, f32, f32, f32, u8) {
-    let mut unique = [0u32; 17];
-    let mut unique_n = 0usize;
+    let mut first = 0;
+    let mut uniform = true;
     let mut sum_r = 0.0f32;
     let mut sum_g = 0.0f32;
     let mut sum_b = 0.0f32;
@@ -1265,10 +1298,8 @@ fn pack_brick(
         if a.is_translucent() {
             trans_n += 1;
         }
-        if unique_n <= 16 && !unique[..unique_n].contains(&a.0) {
-            unique[unique_n] = a.0;
-            unique_n += 1;
-        }
+        if first == 0 { first = a.0; }
+        uniform &= first == a.0;
     }
 
     let inv = 1.0 / solid_n.max(1) as f32;
@@ -1280,8 +1311,8 @@ fn pack_brick(
     let avg_emi = sum_emi * inv;
     let dom_mat = dominant_material(&mat_counts);
 
-    let mip_attr = if unique_n == 1 {
-        unique[0]
+    let mip_attr = if uniform && first != 0 {
+        first
     } else {
         let r_s = lin_to_srgb_u8(avg_r) as f32 / 255.0;
         let g_s = lin_to_srgb_u8(avg_g) as f32 / 255.0;
@@ -1300,46 +1331,18 @@ fn pack_brick(
         .0
     };
 
-    let (mode, block): (u32, Option<Vec<u32>>) = if unique_n <= 1 {
-        (ATTR_MODE_UNIFORM, None)
-    } else if unique_n <= 4 {
-        let mut b = vec![0u32; 8];
-        b[..unique_n].copy_from_slice(&unique[..unique_n]);
-        for (bit, &v) in vals.iter().enumerate() {
-            if v.is_empty() {
-                continue;
-            }
-            let idx = unique[..unique_n].iter().position(|&u| u == v.0).unwrap_or(0) as u32;
-            b[4 + (bit >> 4)] |= idx << ((bit & 15) * 2);
-        }
-        (ATTR_MODE_PALETTE4, Some(b))
-    } else if unique_n <= 16 {
-        let mut b = vec![0u32; 24];
-        b[..unique_n].copy_from_slice(&unique[..unique_n]);
-        for (bit, &v) in vals.iter().enumerate() {
-            if v.is_empty() {
-                continue;
-            }
-            let idx = unique[..unique_n].iter().position(|&u| u == v.0).unwrap_or(0) as u32;
-            b[16 + (bit >> 3)] |= idx << ((bit & 7) * 4);
-        }
-        (ATTR_MODE_PALETTE16, Some(b))
-    } else {
-        let b: Vec<u32> = vals.iter().map(|v| v.0).collect();
-        (ATTR_MODE_DIRECT, Some(b))
-    };
-
-    let pool_off = if let Some(b) = block {
-        if let Some(&existing) = dedup.get(&b) {
-            existing
-        } else {
-            let off = attr_pool.len() as u32;
-            attr_pool.extend_from_slice(&b);
-            dedup.insert(b, off);
-            off
-        }
-    } else {
+    let mut packed = [0; VOXELS_PER_BRICK];
+    let (mode, len) = pack_attributes(&vals.map(|v| v.0), &mut packed);
+    let block = &packed[..len];
+    let pool_off = if block.is_empty() {
         0
+    } else if let Some(&existing) = dedup.get(block) {
+        existing
+    } else {
+        let off = attr_pool.len() as u32;
+        attr_pool.extend_from_slice(block);
+        dedup.insert(block.to_vec(), off);
+        off
     };
 
     (

@@ -12,6 +12,7 @@ Canonical product spec and launch bar for **Public Release 1** (single-player Sa
 
 ## Pillar 1 — Performance & Loading (`v1:perf`)
 
+- **Live SF brickmap trial (#1741, December 14):** Keep brickmap opt-in during play. Compare the same streamed streets, edits, frame times and memory use before changing the default.
 - **Target hardware:** MacBook (Apple Silicon), ROG Ally, iPhone, and integrated iGPU desktop (e.g. Intel UHD 770).
 - **Framerate & smoothness:**
   - Playable without major bugs, crashes, or severe performance issues.

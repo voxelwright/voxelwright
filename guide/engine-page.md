@@ -15,6 +15,8 @@ The Bay Bridge intro and free-roam police use the core's `world_los` for occlusi
 
 The lean browser core omits sports physics. The SF and landing bundles omit the tennis controller. The default developer core keeps the sports exports for court and rollback tests. Run `node games/voxels-world/test/feature-cuts/compatibility.test.mjs` to check both builds, visibility and the retired workbench routes.
 
+The [live brickmap trial](/cells) shares a GPU cell reader (`engine/page/brickmap-live.ts`) across the march, reflections, sky visibility, surface cache, smoke, particles and sculpting. The worker chooses the encoding for each request, so a switch to the Studio podium still draws its normal sectors.
+
 The browser submits the world before drawing the hardware UI. This lets it keep the rendered frame if a hardware shader fails. Steady-state HUD plates composite straight into the primary swapchain via scissored retained blend without allocating a second full-screen WebGPU canvas, while raised modals (Settings, the tool wheel, and the report window) fall back cleanly to CSS hardware (#1493, #1613). The hardware samples the live HDR picture below it, using `rg11b10ufloat` for its alpha-free `hw-ui-incident` guide target when renderable. On a wide translucent console the renderer builds a circuit board once, then shades its plastic, copper and solder through the case in the current light. Text, inputs and keyboard focus stay in the page. Settings hides the underlying game controls while open. On touch screens, the interaction key appears when a nearby action is available. A ride offer uses a steering wheel and an object interaction uses a hand.
 
 On a portrait phone at least 375 pixels wide, Phone and Settings sit above Horn, Radio, Camera and Exit while driving. The station notice clears both rows so you can hold Radio to tune after a tap. On narrower phones the six keys occupy two rows of three. The docked phone fades into place so the 48 pixels of road above the car stay visible as it opens.
@@ -231,6 +233,7 @@ export interface Ask {
     heights: Int32Array;
     fine?: number;
     bricks?: boolean;
+    brickmap?: boolean;
     pillars?: readonly PillarCommand[];
     drainPillars?: boolean;
 }
