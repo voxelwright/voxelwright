@@ -719,7 +719,8 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
           })
           if (destroyed) { built.destroy(); throw new Error('pipeline controller destroyed') }
           return built
-        })
+        }, () => destroyed)
+        if (destroyed) { renderer.destroy(); throw new Error('pipeline controller destroyed') }
         return (ctrl.heroRenderer = renderer)
       })
   const loadHeroRenderer = (mode?: 'warm'): Promise<HeroRenderer> => {

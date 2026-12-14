@@ -69,12 +69,17 @@ interface Disposable { destroy?(): void }
  * Builds with the options as they are now, and tells the result if they changed while it was building (the car
  * renderer: a tier change only warms a renderer that already exists).
  */
-export async function buildWithLatestOptions<O extends object, R extends { warmMode?(options: O): unknown }>(
+export async function buildWithLatestOptions<O extends object, R extends { warmMode?(options: O): unknown; destroy?(): void }>(
   options: () => O,
   create: (asked: O) => Promise<R>,
+  stopped?: () => boolean,
 ): Promise<R> {
   const asked = options()
   const built = await create(asked)
+  if (stopped?.()) {
+    built.destroy?.()
+    throw new Error('pipeline controller destroyed')
+  }
   const now = options()
   if ((Object.keys(now) as (keyof O)[]).some((key) => now[key] !== asked[key])) void built.warmMode?.(now)
   return built
@@ -411,8 +416,25 @@ export function createLazyPasses(context: LazyPassesContext) {
     void volClouds.ensure()
   }
 
+  const wantGiFeature = () => {
+    const features = deps.getActiveFeatures()
+    const spec = tierSpec()
+    return phone ? (features.gi && !features.fastShade && spec.gi) : (features.gi && !features.fastShade)
+  }
+  const wantGi = () => {
+    if (!hasCompute || deps.giParam === '0') return false
+    return ctrl().giOverride ?? wantGiFeature()
+  }
+  const wantRestir = () => {
+    if (!hasCompute || deps.restirParam === '0') return false
+    const features = deps.getActiveFeatures()
+    const spec = tierSpec()
+    const restirFeature = wantGiFeature() && (phone ? spec.restir : (features.gi === spec.gi ? spec.restir : true))
+    return ctrl().restirOverride ?? (restirFeature && deps.budgetTier !== 'xr')
+  }
+
   const gi = own('gi', {
-    wanted: () => (hasCompute && ctrl().giOverride !== false ? true : null),
+    wanted: () => (wantGi() ? true : null),
     installed: () => (ctrl().giPass ? true : null),
     create: () => modules.gi().then(({ createVoxelGI }) => createVoxelGI(device, context.giOptions(context.currentHalfSize()))),
     install: (pass) => { ctrl().giPass = pass; march.setExternalPasses({ gi: pass }); context.resetGi() },
@@ -420,7 +442,7 @@ export function createLazyPasses(context: LazyPassesContext) {
     failed: (e) => { console.warn('gi lazy init failed:', e) },
   }, true)
   const restir = own('restir', {
-    wanted: () => (hasCompute && ctrl().restirOverride !== false ? true : null),
+    wanted: () => (wantRestir() ? true : null),
     installed: () => (ctrl().restirPass ? true : null),
     create: () => modules.restir().then(({ createRestirDI }) => createRestirDI(device, context.restirOptions(context.currentHalfSize()))),
     install: (pass) => { ctrl().restirPass = pass; march.setExternalPasses({ restir: pass }); context.resetRestir() },

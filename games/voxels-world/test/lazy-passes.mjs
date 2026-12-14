@@ -7,6 +7,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import { qualitySpecFor } from '../../../engine/page/perf-mode.ts'
+import { createLazyOwner } from '../places/sf/main/lazy-owner.ts'
 import { buildWithLatestOptions, createLazyPasses, PASS_MODULES } from '../places/sf/main/lazy-passes.ts'
 
 console.warn = () => {}
@@ -19,7 +20,7 @@ function rig({ tier = 'high' } = {}) {
   const creation = (kind, args, extra) => {
     let resolve, reject
     const promise = new Promise((res, rej) => { resolve = res; reject = rej })
-    const resource = { kind, args, destroyed: 0, destroy() { this.destroyed++ }, reset() {}, warm: async () => {}, ...extra }
+    const resource = { kind, args, destroyed: 0, destroy() { this.destroyed++; events.push(['destroy', kind, args]) }, reset() {}, warm: async () => {}, ...extra }
     made.push({ kind, args, resource, resolve: async () => { resolve(resource); await turn() }, reject: async () => { reject(new Error(`${kind} failed`)); await turn() } })
     return promise
   }
@@ -50,7 +51,8 @@ function rig({ tier = 'high' } = {}) {
   assert.deepEqual(Object.keys(names).sort(), Object.keys(PASS_MODULES).sort(), 'the stand-ins cover every pass module')
   const modules = Object.fromEntries(Object.entries(names).map(([k, v]) => [k, async () => v]))
 
-  const state = { tier, fastShade: false, mode: 'off', lost: false, destroyed: false, clustered: false }
+  const state = { tier, fastShade: false, gi: true, mode: 'off', lost: false, destroyed: false, clustered: false }
+  const events = []
   const wired = []
   const ready = []
   const ctrl = {
@@ -66,14 +68,15 @@ function rig({ tier = 'high' } = {}) {
     heroRenderer: undefined, heroSurfaceMaskOn: false,
   }
   const march = {
-    setExternalPasses: (p) => wired.push(p),
+    setExternalPasses: (p) => { wired.push(p); events.push(['wire', p]) },
     localLights: { get clustered() { return state.clustered }, initClustered: () => creation('clusterLights').then(() => { state.clustered = true }) },
   }
   const passes = createLazyPasses({
     deps: {
       gpu: { device: {}, sceneFormat: 'rgba16float' }, phone: false, query: new URLSearchParams(), world: {},
-      canvas: { width: 800, height: 400 }, hasCompute: true, stageWorkbench: false, initMax: [1280, 720], renderMax: [1000, 500],
-      getActiveTier: () => state.tier, getActiveFeatures: () => ({ fastShade: state.fastShade }), getScale: () => 1,
+      canvas: { width: 800, height: 400 }, hasCompute: true, budgetTier: 'desktop', giParam: null, restirParam: null,
+      stageWorkbench: false, initMax: [1280, 720], renderMax: [1000, 500],
+      getActiveTier: () => state.tier, getActiveFeatures: () => ({ fastShade: state.fastShade, gi: state.gi }), getScale: () => 1,
       getLost: () => state.lost, getUpscaleMode: () => state.mode,
       onUpscaleReady: (mode, enabled) => ready.push([mode, enabled]),
     },
@@ -88,7 +91,7 @@ function rig({ tier = 'high' } = {}) {
   const noLeaks = (kind, installed) => {
     for (const m of of(kind)) assert.equal(m.resource.destroyed, m.resource === installed ? 0 : 1, `${kind} ${m.args}: ${m.resource === installed ? 'installed yet destroyed' : 'stale and not destroyed once'}`)
   }
-  return { passes, ctrl, state, made, of, wired, ready, noLeaks }
+  return { passes, ctrl, state, made, of, wired, events, ready, noLeaks }
 }
 
 const size = (tier) => qualitySpecFor(tier, false).dynShadowSize
@@ -141,10 +144,14 @@ for (const s of SIZED) {
     void r.passes[s.ensure](s.a)
     await turn()
     await r.of(s.kind)[0].resolve()
+    r.events.length = 0
     void r.passes[s.ensure](s.b)
     await turn()
     assert.equal(r.of(s.kind)[0].resource.destroyed, 0, 'the old pass draws while the new one is built')
     await r.of(s.kind)[1].resolve()
+    const wireIdx = r.events.findIndex(([op, p]) => op === 'wire' && Object.values(p).includes(r.of(s.kind)[1].resource))
+    const destroyIdx = r.events.findIndex(([op, kind, args]) => op === 'destroy' && kind === s.kind && args === s.args(s.a))
+    assert.ok(wireIdx >= 0 && destroyIdx > wireIdx, `new pass must be wired before old pass is destroyed (${JSON.stringify(r.events)})`)
     r.noLeaks(s.kind, r.of(s.kind)[1].resource)
   })
 
@@ -294,6 +301,48 @@ test('GI and ReSTIR: overridden off while pending are destroyed, not installed',
   r.noLeaks('restir', null)
 })
 
+test('GI and ReSTIR: downgrading tier to min with null overrides cancels pending passes and reports null requested', async () => {
+  const r = rig({ tier: 'high' })
+  const pGi = r.passes.ensureGiPass()
+  const pRestir = r.passes.ensureRestirPass()
+  await turn()
+  r.state.tier = 'min'
+  r.state.fastShade = true
+  r.state.gi = false
+  assert.equal(r.passes.trace().find((t) => t.name === 'gi').requested, null)
+  assert.equal(r.passes.trace().find((t) => t.name === 'restir').requested, null)
+  await r.of('gi')[0].resolve()
+  await r.of('restir')[0].resolve()
+  await Promise.all([pGi, pRestir])
+  assert.equal(r.ctrl.giPass, null)
+  assert.equal(r.ctrl.restirPass, null)
+  r.noLeaks('gi', null)
+  r.noLeaks('restir', null)
+})
+
+test('lazy-owner: a new request queued from install() is never dropped in promise cleanup', async () => {
+  let want = 1
+  let installed = null
+  const created = []
+  const owner = createLazyOwner('reentrant', {
+    wanted: () => want,
+    installed: () => installed,
+    create: async (c) => { created.push(c); return { c } },
+    install: (res, c) => {
+      installed = c
+      if (c === 1) {
+        want = 2
+        void owner.ensure()
+      }
+    },
+    dispose: () => {},
+    failed: () => {},
+  }, () => false)
+  await owner.ensure()
+  assert.deepEqual(created, [1, 2])
+  assert.deepEqual({ ...owner.trace() }, { name: 'reentrant', requested: 2, installed: 2, pending: false, generation: 2, discarded: 0 })
+})
+
 /** Every lazy pass that owns a resource, asked for once. */
 const ALL = [
   ['planet', 'ensurePlanet'], ['skyEggs', 'ensureSkyEggs'], ['catenaryWires', 'ensureCatenaryWires'], ['groundTrails', 'ensureGroundTrails'],
@@ -359,7 +408,7 @@ test('one-time passes latch or retry after a failure as before', async () => {
   }
 })
 
-test('the car renderer is told of settings that changed while it was building', async () => {
+test('the car renderer is told of settings that changed while it was building and disposed if destroyed before return', async () => {
   for (const [changed, expected] of [[false, []], [true, [{ velocityMode: 'both', aux: false }]]]) {
     let aux = true
     const told = []
@@ -371,6 +420,22 @@ test('the car renderer is told of settings that changed while it was building', 
     await built
     assert.deepEqual(told, expected)
   }
+
+  let stopped = false
+  let destroyed = 0
+  let warmed = 0
+  let finish
+  const pending = buildWithLatestOptions(
+    () => ({ aux: true }),
+    () => new Promise((res) => { finish = res }),
+    () => stopped,
+  )
+  const renderer = { warmMode: () => { warmed++ }, destroy: () => { destroyed++ } }
+  finish(renderer)
+  stopped = true
+  await assert.rejects(pending, /pipeline controller destroyed/)
+  assert.equal(destroyed, 1)
+  assert.equal(warmed, 0)
 })
 
 test('the game builds its lazy passes through this owner and hands each caller\'s size on', () => {
@@ -378,6 +443,7 @@ test('the game builds its lazy passes through this owner and hands each caller\'
   const pipelines = main('pipelines.ts')
   assert.match(pipelines, /createLazyPasses\(/)
   assert.doesNotMatch(pipelines, /\b(?!furniture)\w+(?:Opening|Growing)\b[^\n]*Promise/, 'no second pending slot beside the owner')
+  assert.match(pipelines, /if \(destroyed\) \{ renderer\.destroy\(\); throw new Error\('pipeline controller destroyed'\) \}\s*return \(ctrl\.heroRenderer = renderer\)/, 'heroRenderer checks destroyed immediately before assignment')
   assert.match(main('graphics-wiring.ts'), /ensureFroxelFog: \(dims\) => gpuSvc\.pipelines!\.ensureFroxelFog\(dims\)/)
   for (const f of ['pipeline-prewarm.ts', 'pipeline-warmup.ts']) {
     assert.doesNotMatch(main(f), /ensure(?:DynShadows|FroxelFog)\((?:bootSpec|qualitySpecFor)/, `${f}: a queued task asks for the tier's size when it runs, not when it was listed`)

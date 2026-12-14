@@ -60,37 +60,36 @@ export function createLazyOwner<C, R>(
   const record = { name, requested: null as unknown, installed: null as unknown, pending: false, generation: 0, discarded: 0 }
   let inFlight: Promise<void> | null = null
 
-  const settle = async (): Promise<void> => {
-    for (;;) {
-      if (stopped()) return
-      const want = spec.wanted()
-      if (want === null || satisfied(want)) return
-      record.generation++
-      let resource: R
-      try {
-        // (Through an async function, so a `create` that throws on the spot still leaves this turn first.)
-        resource = await (async () => spec.create(want))()
-      } catch (error) {
-        if (stopped() || lost()) return
-        const now = spec.wanted()
-        if (now !== null && !same(want, now)) continue
-        if (now !== null) spec.failed(error, want)
-        return
-      }
-      const now = stopped() ? null : spec.wanted()
-      if (now === null || !same(want, now) || satisfied(now)) {
-        discard(resource)
-        continue
-      }
-      spec.install(resource, want)
-      return
-    }
-  }
-
-  // The slot is cleared in the same turn the loop ends, so a request made right after joins no finished creation.
+  // The slot is cleared in the loop's own `finally`, with no extra `await` hop before `inFlight = null`,
+  // and any new request made synchronously inside `install()` continues in the same loop instead of being lost.
   const run = async (): Promise<void> => {
     try {
-      await settle()
+      for (;;) {
+        if (stopped()) return
+        const want = spec.wanted()
+        if (want === null || satisfied(want)) return
+        record.generation++
+        let resource: R
+        try {
+          // (Through an async function, so a `create` that throws on the spot still leaves this turn first.)
+          resource = await (async () => spec.create(want))()
+        } catch (error) {
+          if (stopped() || lost()) return
+          const now = spec.wanted()
+          if (now !== null && !same(want, now)) continue
+          if (now !== null) spec.failed(error, want)
+          return
+        }
+        const now = stopped() ? null : spec.wanted()
+        if (now === null || !same(want, now) || satisfied(now)) {
+          discard(resource)
+          continue
+        }
+        spec.install(resource, want)
+        const after = stopped() ? null : spec.wanted()
+        if (after !== null && !same(want, after) && !satisfied(after)) continue
+        return
+      }
     } catch (e) {
       console.warn(`${name} install failed:`, e)
     } finally {
