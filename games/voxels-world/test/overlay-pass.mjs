@@ -158,15 +158,18 @@ console.log('fixed-cost overlay & shader guards (#957, #1155, #1181, #1182)')
     && !/volClouds\.compositeSky\(/.test(sceneSrc),
     'volumetric clouds composite folds into march-shade.ts sky-miss branch behind USE_VOL_CLOUDS (#1182)',
   )
+  const fxSrc = readFileSync(new URL('../places/sf/main/frame-post-fx.ts', import.meta.url), 'utf8')
+  const froxelSrc = readFileSync(new URL('../places/sf/main/frame-froxel.ts', import.meta.url), 'utf8')
   check(
-    (/label:\s*'post-overlays-color'/.test(src) || (/name:\s*'post-puffs'/.test(src) && /name:\s*'post-combat'/.test(src) && /name:\s*'post-froxel'/.test(src) && /overlayGraph\.execute\(encoder\)/.test(src)))
-    && /smoke\.prepare\(/.test(src)
-    && /combat\.prepare\(/.test(src)
-    && /froxelFog\.prepareApply\(/.test(src),
-    'frame-overlays.ts merges puffs, combat-tools, and froxel-fog into one post-overlays-color pass (#1182, #1495)',
+    /name:\s*'post-puffs'/.test(fxSrc) && /name:\s*'post-combat'/.test(fxSrc) && /name:\s*'post-froxel'/.test(fxSrc) && /overlayGraph\.execute\(encoder\)/.test(fxSrc)
+    && /smoke\.prepare\(/.test(fxSrc)
+    && /combat\.prepare\(/.test(fxSrc)
+    && /froxelFog\.prepareApply\(/.test(froxelSrc)
+    && /postFx\.record\(frameInput, resultScratch\)/.test(src),
+    'the post-overlay stage merges puffs, combat-tools, and froxel-fog into one post-overlays-color pass (#1182, #1495)',
   )
   check(
-    src.indexOf('smoke.prepare(') < src.indexOf('froxelFog.prepareApply('),
+    fxSrc.indexOf('smoke.prepare(') > 0 && fxSrc.indexOf('smoke.prepare(') < fxSrc.indexOf('froxel.prepare('),
     "smoke's solid flames write depth before froxel fog looks for depth edges (#1182)",
   )
   const looksSrc = readFileSync(new URL('../../../engine/page/looks.ts', import.meta.url), 'utf8')
@@ -193,7 +196,7 @@ console.log('zero-copy car glass (#1155)')
 {
   // See-through car glass drew in two passes of its own (`hero-glass`), each after a full-screen copy of the scene
   // (`heroSceneCopy`), and per skin in podium reflections and probes. It now blends at the tail of the overlay pass.
-  const pipelinesSrc = readFileSync(new URL('../places/sf/main/pipelines.ts', import.meta.url), 'utf8')
+  const pipelinesSrc = ['pipelines', 'pipeline-warmup', 'pipeline-prewarm'].map((n) => readFileSync(new URL(`../places/sf/main/${n}.ts`, import.meta.url), 'utf8')).join('\n')
   const heroSrc = readFileSync(new URL('../../../engine/page/hero-mesh/shaders.ts', import.meta.url), 'utf8') + readFileSync(new URL('../../../engine/page/hero-mesh/renderer.ts', import.meta.url), 'utf8')
   const beginPasses = [...src.matchAll(/beginRenderPass\(\s*(\w+)/g)].map((m) => m[1])
   check(!/label:\s*'hero-glass'/.test(src) && !beginPasses.some((d) => /glass/i.test(d)), `no render pass of the glass's own (passes begun: ${beginPasses.join(', ')})`)

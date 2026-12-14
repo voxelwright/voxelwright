@@ -10,7 +10,7 @@
 //   4. `auto-detect.ts` version bump (`AUTODETECT_VERSION >= 2`, `BENCH_VERSION >= 2`) invalidates stale v1
 //      phone caches, `TIER_COST_MODELS.med` is strictly costlier than `min`, and `qualitySpecFor('med', true)`
 //      is recalibrated for 60 fps mobile play while preserving `gtao: true` (so `openness()` stays compiled out).
-//   5. `failed` latches on `ensureVoxelizer` / `ensureGtaoSize` in `march.ts` (and Track C loaders in `pipelines.ts`)
+//   5. `failed` latches on `ensureVoxelizer` / `ensureGtaoSize` in `march.ts` (and Track C loaders in `lazy-passes.ts`)
 //      prevent per-frame dynamic `import()` retry storms after deploy hash turnover.
 //
 //   node engine/test/ios-webkit-trackc-perf.mjs
@@ -100,17 +100,18 @@ check('1a. pipelines.ts gates Track C *Wanted flags on !phone and never fires th
   assert.match(src, /const ambientAirWanted\s*=[^\n]*!phone/, 'ambientAirWanted checks !phone')
   assert.match(src, /eagerAll && ambientAirWanted && !bootFastShade\s*\?\s*import\('\.\.\/ambient-air\.ts'\)/,
     'initAmbientAir only runs eagerly at boot when eagerAll && ambientAirWanted && !bootFastShade')
-  assert.doesNotMatch(src, /slices\.unshift\(\(\)\s*=>\s*[^\n]*ambientAir/,
+  const warmupSrc = readPage('main/pipeline-warmup.ts')
+  assert.doesNotMatch(warmupSrc, /slices\.unshift\(\(\)\s*=>\s*[^\n]*ambientAir/,
     'ambientAir is pushed in paced secondary slices rather than unshifted ahead of critical work')
   assert.match(src, /else if \(eagerAll && !stageWorkbench && !bootFastShade\)\s*\{\s*if \(groundTrailsWanted\)/,
     'Track C passes at end of openPipelines only fire eagerly under eagerAll')
   for (const name of ['ensureWindField', 'ensureGroundTrails', 'ensureBrickSurface', 'ensureClothBanners', 'ensureAmbientAir']) {
-    assert.match(src, new RegExp(`slices\\.push\\([\\s\\S]{0,260}${name}\\(\\)`),
+    assert.match(warmupSrc, new RegExp(`slices\\.push\\([\\s\\S]{0,260}${name}\\(\\)`),
       `${name} is scheduled as an individual paced slice in buildSecondarySlices()`)
   }
-  assert.doesNotMatch(src, /if \(windFieldWanted && !ctrl\.windField\)/,
+  assert.doesNotMatch(warmupSrc, /if \(windFieldWanted && !ctrl\.windField\)/,
     'buildSecondarySlices() keeps Track C slice list length stable (no conditional push on !ctrl.windField)')
-  assert.doesNotMatch(src, /if \(!stageWorkbench && !getPodiumActive\(\)\) \{\s*if \(windFieldWanted/,
+  assert.doesNotMatch(warmupSrc, /if \(!stageWorkbench && !getPodiumActive\(\)\) \{\s*if \(windFieldWanted/,
     'buildSecondarySlices() keeps Track C slice list length stable across podium transitions')
 })
 
@@ -125,7 +126,7 @@ check('1b. frame-scene.ts, frame-loop.ts, frame-overlays.ts, combat-spells.ts, a
   assert.match(loopSrc, /march\.roadWeather\([^,]+,\s*pacing\.tier !== 'phone' && activeTierNow !== 'min' && activeSpecNow\.roadSurface === 'full'\)/,
     'roadWeather detailed mode gated on pacing.tier !== phone and roadSurface === full')
 
-  const overlaysSrc = readPage('main/frame-overlays.ts')
+  const overlaysSrc = readPage('main/frame-post-fx.ts')
   assert.match(overlaysSrc, /if \(ambientAir && ambientAir\.ready && \(!lowTier \|\| query\.get\('ambient_air'\) === '1'\)/,
     'ambientAir drawing gated on !lowTier (phone / min)')
 
@@ -564,10 +565,12 @@ check('5. march.ts and pipelines.ts latch failed dynamic import() loaders to pre
   assert.match(marchSrc, /gtaoFailed = true;\s*console\.error\('GTAO init\/resize failed'/,
     'ensureGtaoSize latches gtaoFailed on rejection')
 
-  const pipeSrc = readPage('main/pipelines.ts')
-  for (const latch of ['groundTrailsFailed', 'brickSurfaceFailed', 'windFieldFailed', 'clothBannersFailed', 'ambientAirFailed', 'drivingVfxFailed', 'racingRibbonFailed', 'roosterParticlesFailed']) {
-    assert.match(pipeSrc, new RegExp(`let ${latch} = false`), `pipelines.ts declares ${latch}`)
-    assert.match(pipeSrc, new RegExp(`${latch} = true;`), `pipelines.ts sets ${latch} on rejection`)
+  const lazySrc = readPage('main/lazy-passes.ts')
+  for (const pass of ['windField', 'clothBanners', 'ambientAir', 'drivingVfx', 'racingRibbon', 'roosterParticles']) {
+    assert.match(lazySrc, new RegExp(`once\\('${pass}', \\{[\\s\\S]{0,200}latch: true`), `lazy-passes.ts latches ${pass} on rejection`)
+  }
+  for (const latch of ['groundTrailsFailed', 'brickSurfaceFailed']) {
+    assert.match(lazySrc, new RegExp(`${latch} = true;`), `lazy-passes.ts sets ${latch} on rejection`)
   }
 })
 

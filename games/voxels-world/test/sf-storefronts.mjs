@@ -2,7 +2,7 @@
 // npm --prefix engine run sf -- --only sf-storefronts --dist <built SF directory>
 // npm --prefix engine run sf -- --only sf-storefronts --style-c --dist <built SF directory>
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { hasStoreInterior, rawShopToMeta } from '../places/sf/delivery.ts'
 import { DISPLAY_PANE, fittedStorefront, storefrontId } from '../../../engine/page/storefront-layout.ts'
@@ -17,12 +17,26 @@ import { writeCoreEdits, writeWorldEdit } from '../../../engine/page/wasm.ts'
 import { decodeWorldSnapshot, encodeWorldSnapshot } from '../../../engine/page/realms.ts'
 import { boxes, moverEdit } from '../../../engine/page/edits.ts'
 import { arg, here } from '../../../engine/test/kit.mjs'
+import { placeRulesBin } from '../../../engine/sf/place-rules.mjs'
 
 const styleC = process.argv.includes('--style-c')
 const dist = resolve(here, arg('dist', 'dist-sf'))
 const json = path => JSON.parse(readFileSync(path, 'utf8'))
 const payload = json(join(dist, 'bay/places.json'))
-const manifestPath = join(dist, 'sf', json(join(dist, 'sf/current.json')).manifest)
+const release = json(join(dist, 'sf/current.json'))
+const manifestPath = join(dist, 'sf', release.manifest)
+// The pinned release, so a failure against an old linked build says so (#1671).
+const pin = json(resolve(here, 'sf/pilot/current.json')).release
+const isPin = release.release === pin
+const releaseNote = isPin ? `release ${pin.slice(0, 12)} (the pin)` : `release ${release.release.slice(0, 12)}, but the pin is ${pin.slice(0, 12)}: rebuild ${dist} (node sf/build.mjs --fast --out <dir>) before trusting a failure`
+console.log(releaseNote)
+// Coordinate wall overrides (Vallejo's upper setback) moved from the core into the streamed WRL1 rules pack (#1524).
+// The pinned release must ship bay/rules.bin; older builds before that pack fall back to the repository's rules.
+const rulesPath = join(dist, 'bay/rules.bin')
+const hasRules = existsSync(rulesPath)
+if (isPin) assert.ok(hasRules, `pinned release ${pin.slice(0, 12)} is missing ${rulesPath}`)
+const rules = hasRules ? readFileSync(rulesPath) : placeRulesBin()
+if (!hasRules) console.log(`no bay/rules.bin in ${dist}: loading the repository's WRL1 rules`)
 const level = json(manifestPath).levels.find(level => level.level === 0)
 const module = new WebAssembly.Module(readFileSync(resolve(here, arg('wasm', 'page/core.wasm'))))
 const stores = payload.shops.filter(s => hasStoreInterior(s.c)).map(s => rawShopToMeta(s, payload))
@@ -69,6 +83,7 @@ function loadNeighborhood(key, style = false) {
     new Uint8Array(core.memory.buffer, ptr, bytes.length).set(bytes)
     assert.ok(core[method]() >= 0, method)
   }
+  loadBytes('world_rules_load', rules)
   for (const [load, bytes] of overlays) loadBytes(load, bytes)
   const [cx, cz] = key.split('_').map(Number)
   const neighbors = []
@@ -147,8 +162,8 @@ for (const style of [false, true]) {
   for (const x of [525_600, 525_605, 525_610]) {
     for (const y of [240, 250, 270, 290]) {
       const cell = core.world_kind(x, y, 662_955)
-      assert.equal(cell & 15, 9, 'Vallejo upper setback is still plaster')
-      assert.equal(cell >> 8, 5, 'Vallejo upper setback no longer inherits the green podium wall')
+      assert.equal(cell & 15, 9, 'Vallejo upper setback is still plaster; ' + releaseNote)
+      assert.equal(cell >> 8, 5, 'Vallejo upper setback no longer inherits the green podium wall (WRL1 rules pack); ' + releaseNote)
     }
   }
   const podium = core.world_kind(525_605, 212, 662_940)

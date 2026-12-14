@@ -1435,7 +1435,8 @@ console.log('\n8. World over-32-MiB recycle before refill & mover.ts phone tier 
     `mover.ts syncs worker-local bay.ts to phone tier & page keepMode (got ${JSON.stringify(bayTier)})`)
   check(moverBudgets.some((b) => b[0] === 2 && b[1] <= 16),
     `mover.ts invokes core.world_budget(2, ...) on phone budget (got ${JSON.stringify(moverBudgets)})`)
-  const pbSrc = readFileSync(new URL('../places/sf/main/physics-bridge.ts', import.meta.url), 'utf8')
+  // The mover is hired by physics-bridge.ts, the on-foot shadow by person-shadow.ts.
+  const pbSrc = ['physics-bridge', 'person-shadow'].map((n) => readFileSync(new URL(`../places/sf/main/${n}.ts`, import.meta.url), 'utf8')).join('\n')
   check(pbSrc.includes('/mover.ts${BAY}${moverTierQuery()}`') && pbSrc.includes('/mover.ts${BAY}${tierQuery}`'),
     'physics-bridge.ts forwards resolved tier query param to both mover.ts and shadow mover worker URLs')
 }

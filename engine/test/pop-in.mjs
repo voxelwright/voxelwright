@@ -134,9 +134,9 @@ test('frustum priority, velocity lead, and off-thread askOnAnswer stay active af
   assert.match(frameLoopSrc, /world\.askOnAnswer\s*=\s*askNowDefault/, 'frame-loop restores askNowDefault after boot')
   assert.match(bootSrc, /setTileArrived\(\(_lvl, x0, z0, size\) => w\.wakeLacking\(/, 'bay tile arrivals wake lacking columns immediately')
   assert.match(
-    frameLoopSrc,
+    read('../../games/voxels-world/places/sf/main/frame-scratch.ts'),
     /const frustumScratch:\s*\{[\s\S]*?\}\s*=\s*\{[\s\S]*?\}/,
-    'frame-loop.ts pre-allocates frustumScratch to avoid per-frame allocations',
+    'frame-scratch.ts pre-allocates frustumScratch to avoid per-frame allocations',
   )
   assert.match(
     frameLoopSrc,

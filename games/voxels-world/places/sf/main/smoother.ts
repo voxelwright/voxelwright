@@ -79,9 +79,12 @@ export function createSmoother(deps: SmootherDeps): SmootherController {
   let smoothAsked = 0
   let smootherLosses = 0
   let lastSmootherReason = ''
+  /** Time the page's thread was free to hear the worker since it last spoke, ms (#1706): held time is not counted. */
+  let listened = 0
 
   const resetSmoother = (reason: string): void => {
     smootherLosses++
+    listened = 0
     lastSmootherReason = reason
     smoother = null
     smootherLent.end()
@@ -110,6 +113,7 @@ export function createSmoother(deps: SmootherDeps): SmootherController {
   }
 
   const heardSmoothNow = (e: MessageEvent<FaceAnswer>): void => {
+    listened = 0
     if (typeof e.data?.key !== 'number') return
     const pending = smoothPending.get(e.data.key)
     if (pending) {
@@ -166,14 +170,56 @@ export function createSmoother(deps: SmootherDeps): SmootherController {
   // behind a core still loading and the street's faces, and a worker answering others in turn is slow, not hung. A tab
   // put away stops the worker with its timers, so the quiet is counted again from its return. Given up, a worker
   // shared with the street is ended through the pool, which tells the street to ask again (lent.ts `fail`).
+  // The quiet that gives a worker up is time the page's thread was free to hear it (#1706). A phone's opening zoom held
+  // that thread 7 to 9 s at a time, and a worker's answers (or the core module it waits for) wait behind the thread, so
+  // two healthy workers were read as 32 s and 20 s silent. A tick counts each stretch of the clock at most twice its own
+  // length, so a held thread adds little to `listened`; a worker silent while the page listens is still given up at
+  // `SMOOTHER_HUNG`. `listened` starts again whenever the worker speaks, is lost, or is made anew.
   const SMOOTHER_HUNG = 20_000
   /** How long one ask is waited for while the worker answers others: then it alone is given up, the worker kept. */
   const SMOOTH_ASK_CAP = 60_000
+  /** The listening tick, ms: a stretch longer than twice this was the page's thread held, and counts as twice this. */
+  const LISTEN_TICK = 250
   let smootherBack = 0
+  let hiddenMs = 0
+  let hiddenAt = typeof document !== 'undefined' && document.hidden ? performance.now() : 0
+  const visibleNow = (): number => {
+    const now = performance.now()
+    return now - hiddenMs - (hiddenAt ? Math.max(0, now - hiddenAt) : 0)
+  }
+  let ticker: ReturnType<typeof setTimeout> | undefined
+  let tickedAt = 0
+  let tickedFor = -1
+  const owedNow = (): boolean => smoothPending.size > 0 || smoothKeys.size > 0
+  const tick = (): void => {
+    ticker = undefined
+    const now = performance.now()
+    if (smootherLent.made !== tickedFor) { tickedFor = smootherLent.made; listened = 0 }
+    else if (!(typeof document !== 'undefined' && document.hidden)) listened += Math.min(now - tickedAt, 2 * LISTEN_TICK)
+    tickedAt = now
+    if (owedNow()) ticker = setTimeout(tick, LISTEN_TICK)
+  }
+  /** Counts listening while anything is owed: always starts at 0 so unadjusted wall-clock silence on a shared worker never triggers a false loss (#1706). */
+  const listen = (): void => {
+    if (ticker !== undefined) return
+    tickedAt = performance.now()
+    tickedFor = smootherLent.made
+    listened = 0
+    ticker = setTimeout(tick, LISTEN_TICK)
+  }
   if (typeof document !== 'undefined') {
-    document.addEventListener('visibilitychange', () => { if (!document.hidden) smootherBack = performance.now() })
+    document.addEventListener('visibilitychange', () => {
+      const now = performance.now()
+      if (document.hidden) {
+        if (!hiddenAt) hiddenAt = now
+      } else {
+        if (hiddenAt) { hiddenMs += Math.max(0, now - hiddenAt); hiddenAt = 0 }
+        smootherBack = now
+      }
+    })
   }
   const giveUpSmoother = (reason: string): void => {
+    listened = 0
     if (facePool) smootherLent.fail(reason); else resetSmoother(reason)
   }
 
@@ -183,15 +229,17 @@ export function createSmoother(deps: SmootherDeps): SmootherController {
     dropOne: (reason: string) => void,
     setTimer: (t: ReturnType<typeof setTimeout>) => void,
   ): ReturnType<typeof setTimeout> => {
-    const asked = performance.now()
+    const askedVisible = visibleNow()
+    listen()
     const look = () => {
       if (!owed()) return
       const now = performance.now()
       if (typeof document !== 'undefined' && document.hidden) { setTimer(setTimeout(look, 1000)); return }
-      const quiet = Math.min(smootherLent.live ? smootherLent.quiet() : Infinity, now - smootherBack)
-      if (quiet >= SMOOTHER_HUNG) { giveUpSmoother(`streetfaces worker said nothing for ${Math.round(Math.min(quiet, 1e9))} ms`); return }
-      if (now - asked >= SMOOTH_ASK_CAP) { dropOne(`streetfaces ask not answered in ${SMOOTH_ASK_CAP} ms`); smootherLent.rest(); return }
-      setTimer(setTimeout(look, Math.max(500, Math.min(SMOOTHER_HUNG - quiet, SMOOTH_ASK_CAP - (now - asked)))))
+      const quiet = Math.min(smootherLent.live ? smootherLent.quiet() : Infinity, listened, now - smootherBack)
+      if (quiet >= SMOOTHER_HUNG) { giveUpSmoother(`streetfaces worker said nothing for ${Math.round(Math.min(quiet, 1e9))} ms of listening`); return }
+      const visibleElapsed = visibleNow() - askedVisible
+      if (visibleElapsed >= SMOOTH_ASK_CAP) { dropOne(`streetfaces ask not answered in ${SMOOTH_ASK_CAP} ms`); smootherLent.rest(); return }
+      setTimer(setTimeout(look, Math.max(500, Math.min(SMOOTHER_HUNG - quiet, SMOOTH_ASK_CAP - visibleElapsed))))
     }
     return setTimeout(look, timeoutMs)
   }

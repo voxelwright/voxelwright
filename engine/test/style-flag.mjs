@@ -126,7 +126,7 @@ check('night-only looks are gated on the night weight, so dusk keeps today\'s la
   // fill and fog numbers exactly as they were (tint 1, grey 0.55, fog [0.07, 0.065, 0.075]).
   assert.match(march, /fillGrey = 0\.55 \* \(1 - sc\.nightFillChroma \* nightW\), fillTint = mix\(white, sc\.nightFillTint, nightW\)/, 'night fill tint and chroma follow nightW')
   assert.match(march, /mix\(DEFAULT_SKY_CONTROLS\.nightFogTint, sc\.nightFogTint, nightW\)/, 'night fog tint follows nightW')
-  assert.match(readFileSync(join(here, '../games/voxels-world/places/sf/main/frame-overlays.ts'), 'utf8'), /const froxelNight = STYLE_C \? nightWeight\(march\.day\) : 0/, 'the froxel fog\'s cobalt night ambient follows the night weight, so dusk keeps today\'s')
+  assert.match(readFileSync(join(here, '../games/voxels-world/places/sf/main/frame-froxel.ts'), 'utf8'), /const froxelNight = STYLE_C \? nightWeight\(march\.day\) : 0/, 'the froxel fog\'s cobalt night ambient follows the night weight, so dusk keeps today\'s')
 })
 
 check('the rain night\'s wall terms follow the rain amount and the car\'s GI-off fill follows the frame\'s GI, so the clear night keeps round 4 (#1117 round 5)', () => {

@@ -508,6 +508,44 @@ fn trailSnowHash(c: vec2i) -> f32 {
   return f32((h ^ (h >> 15u)) >> 8u) * (1.0 / 16777215.0);
 }
 
+// The four texels bilinear filtering would blend at \`uv\`, each faded by its own stamp's age, then blended (#1668).
+// \`a4\` is \`textureGather(3, ...)\` at \`uv\` (the stamp times). Gather order: (u0, v1), (u1, v1), (u1, v0), (u0, v0).
+struct TrailTap { indent: f32, indentRaw: f32, wet: f32, mud: f32, blood: f32 }
+
+fn trailTap(uv: vec2f, a4: vec4f) -> TrailTap {
+  let f = fract(uv / shadeExtra.trailParams.y - 0.5);
+  let wb = vec4f((1.0 - f.x) * f.y, f.x * f.y, f.x * (1.0 - f.y), (1.0 - f.x) * (1.0 - f.y));
+  let live = select(vec4f(0.0), vec4f(1.0), a4 > vec4f(0.001));
+  let age = max(vec4f(0.0), vec4f(shadeExtra.trailParams.z) - a4);
+  let r4 = textureGather(0, groundTrailTex, groundTrailSamp, uv);
+  let g4 = textureGather(1, groundTrailTex, groundTrailSamp, uv);
+  let b4 = textureGather(2, groundTrailTex, groundTrailSamp, uv);
+  let indentF = live * (1.0 - smoothstep(vec4f(45.0), vec4f(75.0), age));
+  let wetF = live * (1.0 - smoothstep(vec4f(4.0), vec4f(24.0), age));
+  let stainF = live * (1.0 - smoothstep(vec4f(18.0), vec4f(55.0), age));
+  return TrailTap(
+    dot(wb, r4 * indentF),
+    dot(wb, r4 * live),
+    dot(wb, g4 * wetF),
+    dot(wb, max(b4, vec4f(0.0)) * stainF),
+    dot(wb, max(-b4, vec4f(0.0)) * stainF),
+  );
+}
+
+fn trailIndent(uv: vec2f) -> f32 {
+  let a4 = textureGather(3, groundTrailTex, groundTrailSamp, uv);
+  if (max(max(a4.x, a4.y), max(a4.z, a4.w)) <= 0.001) {
+    return 0.0;
+  }
+  let f = fract(uv / shadeExtra.trailParams.y - 0.5);
+  let wb = vec4f((1.0 - f.x) * f.y, f.x * f.y, f.x * (1.0 - f.y), (1.0 - f.x) * (1.0 - f.y));
+  let live = select(vec4f(0.0), vec4f(1.0), a4 > vec4f(0.001));
+  let age = max(vec4f(0.0), vec4f(shadeExtra.trailParams.z) - a4);
+  let r4 = textureGather(0, groundTrailTex, groundTrailSamp, uv);
+  let indentF = live * (1.0 - smoothstep(vec4f(45.0), vec4f(75.0), age));
+  return dot(wb, r4 * indentF);
+}
+
 fn evalGroundTrail(
   p: vec3f,
   n: vec3f,
@@ -531,37 +569,36 @@ fn evalGroundTrail(
     let edgeFade = smoothstep(4.0, 44.0, edgeDist);
     if (edgeFade > 0.001) {
       let uv = local * (1.0 / 640.0) + shadeExtra.trailOrigin.zw;
-      // textureGather(3) reads the 4 unfiltered corner timestamps so bilinear edge filtering never ages fresh rims.
+      // Every texel fades by its own stamp's age before the four are filtered (#1668): a newer stamp beside an older
+      // one never re-ages the older one's rim, and the rim of a fresh print never borrows empty ground's age.
       let a4 = textureGather(3, groundTrailTex, groundTrailSamp, uv);
       let stampT = max(max(a4.x, a4.y), max(a4.z, a4.w));
       if (stampT > 0.001) {
-        let age = max(0.0, shadeExtra.trailParams.z - stampT);
-        let indentFade = (1.0 - smoothstep(45.0, 75.0, age)) * edgeFade;
-        let wetFade = (1.0 - smoothstep(4.0, 24.0, age)) * edgeFade;
-        let stainFade = (1.0 - smoothstep(18.0, 55.0, age)) * edgeFade;
+        let c0 = trailTap(uv, a4);
+        // The fade of the indentation under this pixel, weighted by how deep each texel's print is.
+        let indentFade = select(0.0, c0.indent / max(c0.indentRaw, 1e-4), c0.indentRaw > 1e-4) * edgeFade;
 
-        let raw0 = textureSampleLevel(groundTrailTex, groundTrailSamp, uv, 0.0);
         var uvS = uv;
-        var raw = raw0;
-        if (isSoft && indentFade > 0.001 && raw0.r > 0.002) {
+        var c = c0;
+        if (isSoft && indentFade > 0.001 && c0.indentRaw > 0.002) {
           let pDistFade = 1.0 - smoothstep(140.0, 320.0, hitT);
           let viewSlope = rd.xz / max(-rd.y, 0.42);
           let pDepth = select(0.42, 0.56, isSnow || stuff == 4u);
-          uvS = uv + viewSlope * (raw0.r * indentFade * pDepth * (1.0 / 640.0) * pDistFade);
-          raw = textureSampleLevel(groundTrailTex, groundTrailSamp, uvS, 0.0);
+          uvS = uv + viewSlope * (c0.indentRaw * indentFade * pDepth * (1.0 / 640.0) * pDistFade);
+          c = trailTap(uvS, textureGather(3, groundTrailTex, groundTrailSamp, uvS));
         }
 
         if (isSoft && indentFade > 0.001) {
           let du = shadeExtra.trailParams.y;
-          let hL = textureSampleLevel(groundTrailTex, groundTrailSamp, uvS - vec2f(du, 0.0), 0.0).r;
-          let hR = textureSampleLevel(groundTrailTex, groundTrailSamp, uvS + vec2f(du, 0.0), 0.0).r;
-          let hD = textureSampleLevel(groundTrailTex, groundTrailSamp, uvS - vec2f(0.0, du), 0.0).r;
-          let hU = textureSampleLevel(groundTrailTex, groundTrailSamp, uvS + vec2f(0.0, du), 0.0).r;
-          let hMax = max(raw.r, max(max(hL, hR), max(hD, hU)));
+          let hL = trailIndent(uvS - vec2f(du, 0.0));
+          let hR = trailIndent(uvS + vec2f(du, 0.0));
+          let hD = trailIndent(uvS - vec2f(0.0, du));
+          let hU = trailIndent(uvS + vec2f(0.0, du));
+          let hMax = max(c.indent, max(max(hL, hR), max(hD, hU)));
           if (hMax > 0.002) {
             let softScale = select(1.0, 0.62, stuff == 3u);
             let distN = 1.0 - smoothstep(180.0, 420.0, hitT);
-            let nGain = select(1.90, 2.30, isSnow || stuff == 4u) * softScale * indentFade * distN;
+            let nGain = select(1.90, 2.30, isSnow || stuff == 4u) * softScale * edgeFade * distN;
             let gx = (hR - hL) * nGain;
             let gz = (hU - hD) * nGain;
             var bent = normalize(vec3f(n.x + gx, n.y, n.z + gz));
@@ -572,8 +609,8 @@ fn evalGroundTrail(
               bent = normalize(mix(n, bent, keepF));
             }
             out.n = bent;
-            indentVal = clamp(raw.r * indentFade * softScale, 0.0, 1.0);
-            let rim = max(0.0, (hL + hR + hD + hU) * 0.25 - raw.r) * indentFade * softScale;
+            indentVal = clamp(c.indent * edgeFade * softScale, 0.0, 1.0);
+            let rim = max(0.0, (hL + hR + hD + hU) * 0.25 - c.indent) * edgeFade * softScale;
             if (isSnow) {
               // Compressed snow darkens subtly toward cool ice-blue and smooths slightly.
               out.albedo = out.albedo * mix(vec3f(1.0), vec3f(0.74, 0.83, 0.96), indentVal * 0.56);
@@ -589,9 +626,9 @@ fn evalGroundTrail(
           }
         }
 
-        let wet = clamp(raw.g * wetFade, 0.0, 1.0);
-        let mud = clamp(max(raw.b, 0.0) * stainFade, 0.0, 1.0);
-        let blood = clamp(max(-raw.b, 0.0) * stainFade, 0.0, 1.0);
+        let wet = clamp(c.wet * edgeFade, 0.0, 1.0);
+        let mud = clamp(c.mud * edgeFade, 0.0, 1.0);
+        let blood = clamp(c.blood * edgeFade, 0.0, 1.0);
         out.wet = wet;
 
         if (wet > 0.004) {

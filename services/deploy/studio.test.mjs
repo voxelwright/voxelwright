@@ -532,7 +532,9 @@ test('the assembled site serves the hub, latest showroom, hardware route and Aud
     for (const origin of [WORLD_ORIGIN, DEV_WORLD_ORIGIN]) {
       assert.equal(await (await get('/', {}, origin)).text(), 'San Francisco')
       assert.match(await (await get('/studio/', {}, origin)).text(), /<h1>Studio<\/h1>/)
-      assert.equal((await get('/studio/audio/api/auth/me', {}, origin)).status, 200)
+      const authMe = await get('/studio/audio/api/auth/me', {}, origin)
+      assert.equal(authMe.status, 200)
+      await authMe.arrayBuffer()
     }
     for (const file of ['index.html', 'releases', 'bay', 'page']) {
       assert.throws(() => readFileSync(join(out, file)), /ENOENT/)
@@ -541,6 +543,7 @@ test('the assembled site serves the hub, latest showroom, hardware route and Aud
       const moved = await get(`${path}?from=studio%20hub`)
       assert.equal(moved.status, 307, path)
       assert.equal(moved.headers.get('Location'), `${path}/?from=studio%20hub`)
+      await moved.body?.cancel()
     }
     for (const [path, heading] of [['/studio/', '<h1>Studio</h1>'], ['/studio/podium/', 'id="podium"'], ['/studio/finish/', 'Finish &amp; Fittings']]) {
       const res = await get(path)
@@ -548,7 +551,9 @@ test('the assembled site serves the hub, latest showroom, hardware route and Aud
       assert.ok((await res.text()).includes(heading), path)
       assert.equal(res.headers.get('Content-Security-Policy'), studioCsp(), path)
     }
-    assert.equal((await get('/studio/b/b2b2b2b2b2b2/build.json')).status, 200)
+    const buildJson = await get('/studio/b/b2b2b2b2b2b2/build.json')
+    assert.equal(buildJson.status, 200)
+    await buildJson.arrayBuffer()
     const podiumBundle = await get('/studio/podium/links.js')
     assert.ok((await podiumBundle.text()).includes('href="/studio/">Studio</a><a href="/studio/audio/">'))
 
@@ -556,6 +561,7 @@ test('the assembled site serves the hub, latest showroom, hardware route and Aud
       const response = await get(path)
       assert.equal(response.status, 301)
       assert.equal(new URL(response.headers.get('Location'), WORLD_ORIGIN).pathname, '/studio/finish/')
+      await response.body?.cancel()
     }
     for (const [asset, contentType] of [['hardware.js', /javascript/], ['hardware.css', /css/]]) {
       const response = await get('/studio/' + asset)
@@ -636,6 +642,7 @@ test('the assembled site serves the hub, latest showroom, hardware route and Aud
     ]) {
       const res = await get(path, { method, headers: { 'Sec-Fetch-Mode': 'navigate' } })
       assert.equal(res.status, expected, `${method} ${path}`)
+      await res.body?.cancel()
     }
   } finally {
     await mf?.dispose()

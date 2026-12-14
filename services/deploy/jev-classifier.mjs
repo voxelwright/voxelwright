@@ -285,6 +285,7 @@ export async function classifyFeedbackWithJev(report, env, { fetchImpl = fetch }
   }
 
   if (env?.AI && typeof env.AI.run === 'function') {
+    let aiTimer = null
     try {
       const result = await Promise.race([
         env.AI.run(model, {
@@ -295,13 +296,17 @@ export async function classifyFeedbackWithJev(report, env, { fetchImpl = fetch }
           max_tokens: 180,
           temperature: 0,
         }),
-        new Promise((_, rej) => setTimeout(() => rej(new Error('jev-ai-timeout')), JEV_TIMEOUT_MS)),
+        new Promise((_, rej) => {
+          aiTimer = setTimeout(() => rej(new Error('jev-ai-timeout')), JEV_TIMEOUT_MS)
+        }),
       ])
       const rawCandidate = result?.response ?? result?.choices?.[0]?.message?.content ?? result
       const normalized = normalizeJevClassification(rawCandidate, report)
       if (normalized) return { classification: normalized, classifier: 'jev' }
     } catch {
       // Fall through to deterministic heuristic fallback.
+    } finally {
+      if (aiTimer !== null) clearTimeout(aiTimer)
     }
   }
 

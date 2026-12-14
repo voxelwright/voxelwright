@@ -38,6 +38,9 @@ try {
 
     const gpu = await gpuMod.openGpu()
     const { device } = gpu
+    const adapterInfo = gpu.adapter?.info
+      ? `${gpu.adapter.info.vendor || 'unknown'} ${gpu.adapter.info.architecture || gpu.adapter.info.description || ''}`.trim()
+      : 'unknown'
 
     const OUT_W = 640
     const OUT_H = 360
@@ -1254,9 +1257,14 @@ struct DvOut {
         return t1 > t0 ? Number(t1 - t0) / 1e6 : null
       }
       const lt = [], pt = []
-      for (let i = 0; i < 14; i++) {
-        const l = await timeOne(legacyBig, i), q = await timeOne(preparedBig, i)
-        if (i >= 2 && l !== null && q !== null) { lt.push(l); pt.push(q) }
+      for (let i = 0; i < 16; i++) {
+        // Alternate AB/BA pair order to cancel thermal/boost drift across iterations; skip first 4 warmup frames.
+        const ab = (i & 1) === 0
+        const first = await timeOne(ab ? legacyBig : preparedBig, i)
+        const second = await timeOne(ab ? preparedBig : legacyBig, i)
+        const l = ab ? first : second
+        const q = ab ? second : first
+        if (i >= 4 && l !== null && q !== null) { lt.push(l); pt.push(q) }
       }
       const med = (xs) => { const v = [...xs].sort((a, b) => a - b); return v[v.length >> 1] }
       if (lt.length >= 6) prepCost = { legacyMs: med(lt), preparedMs: med(pt) }
@@ -1620,14 +1628,15 @@ struct DvOut {
     world.update(sparseCam.eye)
 
     const sMarch = await marcher(device, 'rgba16float', world)
+    await sMarch.whenWarm()
     const sTo = gpuMod.offscreen({ device, format: 'rgba16float' }, [OUT_W, OUT_H])
     sMarch.sparseVis = true
-    for (let w = 0; w < 8; w++) {
+    for (let w = 0; w < 6; w++) {
       const enc = device.createCommandEncoder()
       sMarch.draw(enc, sTo, sparseCam, 0, w)
       device.queue.submit([enc.finish()])
-      await new Promise((r) => setTimeout(r, 25))
     }
+    await device.queue.onSubmittedWorkDone()
 
     const measureMarch = async (enableSparse) => {
       sMarch.sparseVis = enableSparse
@@ -1726,6 +1735,7 @@ struct DvOut {
     readBuf.destroy()
 
     return {
+      adapterInfo,
       jitterInRange,
       jitterUnique,
       jitterRepeats,
@@ -1794,7 +1804,7 @@ struct DvOut {
     }
   })
 
-  console.log('\nTAA / Spatial-Temporal Upscaler (0.55x 352x198 -> 640x360):')
+  console.log(`\nTAA / Spatial-Temporal Upscaler (0.55x 352x198 -> 640x360, adapter: ${report.adapterInfo}):`)
   check(
     report.jitterInRange && report.jitterUnique && report.jitterRepeats,
     `Halton(2, 3) 16-sample jitter in [-0.5, 0.5] px, 16 unique points, periodic`,

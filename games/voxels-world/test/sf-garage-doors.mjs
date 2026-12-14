@@ -25,7 +25,12 @@ import { arg, has, here } from '../../../engine/test/kit.mjs'
 const dist = resolve(here, arg('dist', 'dist-sf'))
 const json = (path) => JSON.parse(readFileSync(path, 'utf8'))
 const payload = json(join(dist, 'bay/places.json'))
-const manifestPath = join(dist, 'sf', json(join(dist, 'sf/current.json')).manifest)
+const release = json(join(dist, 'sf/current.json'))
+const manifestPath = join(dist, 'sf', release.manifest)
+// The pinned release (#1671): the garage list is written against it, so a build of another one says so before any check.
+const pin = json(resolve(here, 'sf/pilot/current.json')).release
+const releaseNote = release.release === pin ? `release ${pin.slice(0, 12)} (the pin)` : `release ${release.release.slice(0, 12)}, but the pin is ${pin.slice(0, 12)}: rebuild ${dist} (node sf/build.mjs --fast --out <dir>) before trusting a failure`
+console.log(releaseNote)
 const level = json(manifestPath).levels.find((l) => l.level === 0)
 let wasm = join(dist, 'page/core.wasm')
 if (!existsSync(wasm)) {
@@ -34,6 +39,7 @@ if (!existsSync(wasm)) {
   wasm = join(dist, 'assets', assets[0])
 }
 const module = new WebAssembly.Module(readFileSync(wasm))
+if (!WebAssembly.Module.exports(module).some((e) => e.name === 'world_set_focus')) throw new Error(`${wasm} is a core older than this check (no world_set_focus); ${releaseNote}`)
 const failures = []
 const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }
 
@@ -162,7 +168,7 @@ ${kept.map((k) => line(k.site)).join('\n')}
 } else {
   const want = new Map(kept.map((k) => [k.site.id, k.site])), have = new Set(GARAGES.map((g) => g.id))
   const extra = [...have].filter((id) => !want.has(id)), missing = [...want.keys()].filter((id) => !have.has(id))
-  check(!extra.length && !missing.length, `the page opens exactly these (${extra.length ? `pinned with no bay: ${extra.join(', ')}; ` : ''}${missing.length ? `not pinned: ${missing.join(', ')}; ` : ''}node test/sf-garage-doors.mjs --write writes them)`)
+  check(!extra.length && !missing.length, `the page opens exactly these (${extra.length ? `pinned with no bay: ${extra.join(', ')}; ` : ''}${missing.length ? `not pinned: ${missing.join(', ')}; ` : ''}node test/sf-garage-doors.mjs --write writes them; ${releaseNote})`)
   const moved = GARAGES.filter((g) => want.has(g.id) && line(want.get(g.id)) !== line(g))
   check(!moved.length, `each where the places data has it (${moved.map((g) => g.id).join(', ') || 'all'})`)
 }

@@ -7,7 +7,7 @@
 //   5. Podium mid-frame queue.submit() elimination (tubeLights slots, wheels dynamic offsets, pieces ring).
 //   6. Unified device.lost recovery state machine (in-place recovery, rebind, retry cap -> fallback).
 //
-//   node games/voxels-world/test/render-graph.mjs
+//   node games/voxels-world/test/render-graph.mjs [--gpu]
 import { readFileSync } from 'node:fs'
 
 globalThis.location ??= { href: 'http://127.0.0.1/', search: '' }
@@ -307,10 +307,120 @@ console.log('2. dead-pass culling')
     rg.addPass({ name: 'overwrite', kind: 'compute', writes: [a], execute: () => {} })
     rg.addPass({ name: 'sink', kind: 'compute', reads: [a], sideEffect: true, execute: () => {} })
     const { names } = rg.compile()
-    check(!names.includes('dead-reader') && names.includes('overwrite') && names.includes('sink'),
+    rg.execute(dev.makeEncoder())
+    check(names.join() === 'overwrite,sink',
       `unused ${early ? 'early' : 'ordinary'} reader does not keep itself live through an overwrite`)
   }
+  // WAW and WAR constrain live work only. A load is also RAW, so it must preserve both writers.
+  for (const loadOp of ['load', 'clear']) {
+    rg.beginFrame()
+    const a = rg.createTransient({ label: 'A', size: [64, 64], format: 'rgba16float', usage: RG_TRANSIENT_RGBA16F_USAGE })
+    const attachment = loadOp => [{ texture: a, loadOp, storeOp: 'store' }]
+    rg.addPass({ name: 'base', kind: 'render', colorAttachments: attachment('clear'), execute() {} })
+    rg.addPass({ name: 'paint', kind: 'render', colorAttachments: attachment(loadOp), execute() {} })
+    rg.addPass({ name: 'present', kind: 'custom', reads: [a], sideEffect: true, execute() {} })
+    check(rg.compile().names.join() === (loadOp === 'load' ? 'base,paint,present' : 'paint,present'),
+      `${loadOp} keeps exactly the contributing writers (${rg.compile().names})`)
+  }
+  // Removing a writer in the middle must not let the last writer overtake a delayed reader.
+  rg.beginFrame()
+  const create = label => rg.createTransient({ label, size: [1, 1], format: 'rgba16float', usage: RG_TRANSIENT_RGBA16F_USAGE })
+  const value = create('value'), late = create('late')
+  rg.addPass({ name: 'first', kind: 'custom', writes: [value], execute() {} })
+  rg.addPass({ name: 'read', kind: 'custom', reads: [value, late], sideEffect: true, execute() {} })
+  rg.addPass({ name: 'dead', kind: 'custom', writes: [value], execute() {} })
+  rg.addPass({ name: 'last', kind: 'custom', writes: [value], sideEffect: true, execute() {} })
+  rg.addPass({ name: 'late', kind: 'custom', writes: [late], execute() {} })
+  check(rg.compile().names.join() === 'first,late,read,last', 'live overwrite waits for reader across a culled writer')
+
+  rg.beginFrame()
+  rg.addPass({ name: 'invalid', kind: 'custom', dependsOn: [0], sideEffect: true, execute() {} })
+  let rejected = false
+  try { rg.compile() } catch (e) { rejected = /earlier pass/.test(String(e)) }
+  check(rejected, 'self-dependency on a private result is rejected')
   rg.destroy()
+}
+
+{
+  const { addOverlayCulling } = await import('../places/sf/main/frame-overlays.ts')
+  for (const cullUnused of [false, 'explicit']) {
+    const dev = createMockDevice()
+    const graph = createRenderGraph(dev, { cullUnused })
+    const to = { depth: {}, size: [64, 64] }
+    const history = dev.createTexture({ label: 'history', size: [64, 64], format: 'rgba16float', usage: GPUTextureUsage.TEXTURE_BINDING })
+    const copy = dev.createBuffer({ label: 'readback', size: 64, usage: GPUBufferUsage.COPY_DST })
+    for (const reset of [false, true]) {
+      graph.beginFrame()
+      const h = graph.importOutput('history', history, history.createView())
+      const b = graph.importBuffer('readback', copy)
+      const scratch = label => graph.createTransient({ label, size: to.size, format: 'rgba16float', usage: RG_TRANSIENT_RGBA16F_USAGE })
+      const a = scratch('old'), unused = scratch('unused')
+      const ran = []
+      const add = (name, io) => graph.addPass({ name, kind: 'custom', ...io, execute() { ran.push(name) } })
+      add('old', { writes: [a] })
+      add('dead-reader', { reads: [a, h], readBuffers: [b], writes: [unused] })
+      add('replace', { writes: [a] })
+      add('history', { reads: reset ? [a] : [a, h], writes: [h] })
+      add('copy', { reads: [h], writeBuffers: [b] })
+      const expected = cullUnused ? 'replace,history,copy' : 'old,dead-reader,replace,history,copy'
+      const stats = graph.execute(dev.makeEncoder())
+      check(ran.join() === expected && graph.compile().names.join() === expected && stats.physicalBytes === (cullUnused ? 1 : 2) * 32768,
+        `cull=${cullUnused} reset=${reset} ${ran} peak=${stats.physicalBytes} B`)
+    }
+    // Reusing handle zero in another frame must not turn private imports into outputs.
+    graph.beginFrame()
+    const privateView = graph.importTexture('private', history, history.createView())
+    graph.addPass({ name: 'private', kind: 'custom', writes: [privateView], execute() {} })
+    const col = graph.importOutput('colour', null, {})
+    for (const [name, loadOp] of [['discarded', 'clear'], ['scene', 'clear'], ['blend', 'load']]) {
+      graph.addPass({ name, kind: 'render', colorAttachments: [{ texture: col, loadOp, storeOp: 'store' }], execute() {} })
+    }
+    graph.execute(dev.makeEncoder())
+    check(graph.compile().names.join() === (cullUnused ? 'scene,blend' : 'private,discarded,scene,blend'),
+      `only final stored colour and contributing loads escape the frame [${graph.compile().names}]`)
+    for (const [hiZ, pieces, husk] of [[true, true, true], [false, true, false], [true, false, true], [true, false, false]]) {
+      const result = {}
+      const ran = []
+      const pyramid = { build() { ran.push('hiz-build'); return result } }
+      const draw = name => ({ dispatchCull(_, snapshot) {
+        if (snapshot !== (hiZ ? result : null)) throw new Error('missing or stale pyramid')
+        ran.push(name)
+      } })
+      addOverlayCulling(graph, to, hiZ ? pyramid : null, pieces ? draw('pieces-gpu-cull') : null, husk ? draw('husk-gpu-cull') : null)
+      const expected = [hiZ && (pieces || husk || !cullUnused) && 'hiz-build', pieces && 'pieces-gpu-cull', husk && 'husk-gpu-cull'].filter(Boolean)
+      const stats = graph.execute(dev.makeEncoder())
+      check(ran.join() === expected.join() && graph.compile().names.join() === expected.join() && stats.physicalBytes === 0,
+        `SF cull=${cullUnused} hiZ=${hiZ} pieces=${pieces} husk=${husk} [${ran}] peak=0 B`)
+    }
+    graph.destroy()
+  }
+}
+
+// Compile the actual lighting declarations without a shade sink. History alone must retain
+// both producers and the private G-buffer, while an unused shade-only result can expire.
+{
+  const { addGiPasses, addRestirPasses } = await import('../../../engine/page/march/draw-lighting.ts')
+  for (const cullUnused of [false, 'explicit']) {
+    const graph = createRenderGraph(createMockDevice(), { cullUnused })
+    const st = { marchGraph: graph, halfAllocW: 64, halfAllocH: 64 }
+    for (const shade of [false, true]) {
+      graph.beginFrame()
+      const normal = graph.createTransient({ label: 'normal', size: [64, 64], format: 'rgba16float', usage: RG_TRANSIENT_RGBA16F_USAGE })
+      const half = { normal }
+      for (const key of ['depth', 'velocity', 'material', 'albedo']) half[key] = graph.importTexture(key, null, {})
+      graph.addPass({ name: 'march-half-gbuf', kind: 'custom', writes: Object.values(half), execute() {} })
+      const inputs = []
+      const gi = addGiPasses(st, half, inputs, 2)
+      addRestirPasses(st, half, inputs)
+      if (shade) graph.addPass({ name: 'march-shade', kind: 'custom', reads: [normal, gi], dependsOn: inputs,
+        writes: [graph.importOutput('colour', null, {})], execute() {} })
+      const { names, stats, lifetimes } = graph.compile()
+      check(names.join() === 'march-half-gbuf,march-gi,march-restir' + (shade ? ',march-shade' : '') &&
+        inputs.join() === '1,2' && lifetimes.get(gi)[1] === (shade ? 3 : 1) && stats.physicalBytes === (shade ? 4 : 3) * 32768,
+        `lighting cull=${cullUnused} [${names}] peak=${stats.physicalBytes} B`)
+    }
+    graph.destroy()
+  }
 }
 
 // ── 3. Transient VRAM texture aliasing & reuse (full half-res HDR chain) ───────────────────────────────────────
@@ -450,6 +560,13 @@ console.log('4. adjacent render-pass auto-merging (runOverlayAux, post-overlay, 
     check(enc.renderPasses.length === 1 && st.mergedRenderPassCount === 1,
       `positive baseline merges compatible 2-pass pair (passes=${enc.renderPasses.length}, merged=${st.mergedRenderPassCount})`)
 
+    rg.beginFrame()
+    const shared = rg.importTexture('aux', auxTex, auxView)
+    const colorAttachments = [{ texture: shared, loadOp: 'load', storeOp: 'store' }]
+    const source = rg.addPass({ name: 'source', kind: 'render', colorAttachments, execute() {} })
+    rg.addPass({ name: 'consumer', kind: 'render', colorAttachments, dependsOn: [source], execute() {} })
+    check(rg.execute(dev.makeEncoder()).openedRenderPassCount === 2, 'a private input preserves the GPU pass boundary')
+
     // Guard 1: loadOp:'clear' prevents merging.
     rg.beginFrame()
     const cClear = rg.importTexture('aux', auxTex, auxView)
@@ -538,7 +655,7 @@ console.log('4. adjacent render-pass auto-merging (runOverlayAux, post-overlay, 
 // ── 5. Podium mid-frame queue.submit() elimination (ring / dynamic offsets) ────────────────────────────────────
 console.log('5. podium mid-frame queue.submit() elimination (tubeLights slots + wheels dynamic offsets)')
 {
-  const overlaysCode = readFileSync(new URL('../places/sf/main/frame-overlays.ts', import.meta.url), 'utf8').replace(/\/\/.*/g, '')
+  const overlaysCode = ['frame-overlays', 'frame-post-fx', 'frame-froxel'].map((f) => readFileSync(new URL(`../places/sf/main/${f}.ts`, import.meta.url), 'utf8')).join('\n').replace(/\/\/.*/g, '')
   check(!/createCommandEncoder/.test(overlaysCode) && !/queue\.submit/.test(overlaysCode),
     'frame-overlays.ts has zero secondary command encoders and zero mid-frame queue.submit() calls')
 
@@ -701,3 +818,143 @@ if (failures.length) {
   process.exit(1)
 }
 console.log('\nrender-graph: ok')
+
+// Opt in on a GPU host. Interpose only at graph creation so both passes through the renderer
+// use the shipped declarations, with no production toggle or test-only branches on the draw path.
+if (process.argv.includes('--gpu')) {
+  const { start } = await import('../../../engine/test/kit.mjs')
+  const kit = await start()
+  try {
+    const page = await kit.page()
+    await page.route('**/graph-probe', route => route.fulfill({ contentType: 'text/html', body: '<!doctype html>' }))
+    await page.route('**/page/render-graph.ts', route => route.fulfill({ contentType: 'text/javascript', body: `
+      export * from './render-graph.ts?impl'
+      import { createRenderGraph as create } from './render-graph.ts?impl'
+      export function createRenderGraph(device, options) {
+        const graph = create(device, globalThis.unculled ? { ...options, cullUnused: false } : options)
+        const execute = graph.execute
+        graph.execute = encoder => {
+          const stats = execute(encoder)
+          globalThis.plans?.push([graph.compile().names, stats.physicalBytes])
+          return stats
+        }
+        return graph
+      }
+    ` }))
+    await page.goto(kit.url + '/graph-probe')
+    const results = await page.evaluate(async () => {
+      const { openGpu, offscreen, passTime, pace } = await import('/probe/gpu.ts')
+      const { World } = await import('/page/world.ts')
+      const { marcher, SHADOWS } = await import('/page/march.ts')
+      const { puffs } = await import('/page/puffs.ts')
+      const { createRenderGraph } = await import('/page/render-graph.ts')
+      const { createHiZPyramid } = await import('/page/hiz-cull.ts')
+      const { addOverlayCulling } = await import('/games/voxels-world/places/sf/main/frame-overlays.ts')
+      const { createPostOverlayFx } = await import('/games/voxels-world/places/sf/main/frame-post-fx.ts')
+      const size = [256, 128], format = 'rgba16float'
+      const view = { eye: [8, 32, 32], forward: [1, 0, 0], up: [0, 1, 0], right: [0, 0, 1], tanHalf: 0.6 }
+      const run = async (gpu, unculled) => {
+        globalThis.unculled = unculled
+        const { device } = gpu
+        device.pushErrorScope('validation')
+        const world = new World(device, { grid: [8, 4, 4], levels: 1, poolWords: 4096, workers: 0 })
+        world.update(view.eye)
+        const level = world.levels[0]
+        level.state.fill(3)
+        level.show(level.slot(1, 0, 0), 0x80000008, 64)
+        world.update(view.eye)
+        const march = await marcher(device, format, world, false, true, size,
+          { gtao: true, taaMeta: true, gi: false, sparseVis: false, splitRefl: false })
+        march.maps = false
+        march.light([0.45, 0.72, -0.52], 1, 0, 1)
+        const to = offscreen(gpu, size, format)
+        const smoke = await puffs(device, format)
+        const random = Math.random
+        try {
+          Math.random = () => 0.5
+          smoke.glint([28, 32, 32], 3)
+        } finally { Math.random = random }
+        smoke.step(1 / 60)
+        const mask = device.createTexture({ size, format: 'r8unorm', usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC })
+        const reactive = mask.createView()
+        let written = false
+        const taa = { reactiveTarget: () => reactive, setFrameReactive: value => { written = value } }
+        const overlay = createRenderGraph(device, { cullUnused: 'explicit' })
+        const pyramid = createHiZPyramid(device)
+        await pyramid.warm()
+        const none = () => null
+        const fx = createPostOverlayFx({
+          device, sceneFormat: format, march, phone: false, query: new URLSearchParams('contact=0'), off: new Set(),
+          getFalling: none, getSmoke: () => smoke, getCombat: none, getFroxelFog: none, getRacing: none,
+          getPlayHooks: none, getClock: none, getTaaPass: () => taa,
+        }, overlay, () => {})
+        const drawOverlay = encoder => {
+          // Controlled dead work. SF normally skips declaration when neither indirect draw is active.
+          addOverlayCulling(overlay, to, pyramid, null, null)
+          overlay.execute(encoder)
+          fx.record({ encoder, to, view, taaActive: true, qualityTier: 'min', seconds: 1, dt: 1 / 60 }, {})
+        }
+        const pixels = size[0] * size[1]
+        const buffer = device.createBuffer({ size: pixels * 17, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ })
+        const frames = []
+        globalThis.plans = []
+        for (const [index, resetHistory] of [true, false, true].entries()) {
+          const encoder = device.createCommandEncoder()
+          march.draw(encoder, to, view, SHADOWS, 1, undefined, undefined, undefined, { resetHistory, gtaoFrame: index })
+          encoder.copyTextureToBuffer({ texture: to.texture }, { buffer, bytesPerRow: size[0] * 8 }, size)
+          drawOverlay(encoder)
+          encoder.copyTextureToBuffer({ texture: to.texture }, { buffer, offset: pixels * 8, bytesPerRow: size[0] * 8 }, size)
+          encoder.copyTextureToBuffer({ texture: mask }, { buffer, offset: pixels * 16, bytesPerRow: size[0] }, size)
+          device.queue.submit([encoder.finish()])
+          await buffer.mapAsync(GPUMapMode.READ)
+          const bytes = new Uint8Array(buffer.getMappedRange().slice(0))
+          buffer.unmap()
+          if (!written || !bytes.subarray(pixels * 16).some(Boolean) ||
+              !bytes.subarray(0, pixels * 8).some((v, i) => v !== bytes[pixels * 8 + i])) throw new Error('empty overlay')
+          const digest = await crypto.subtle.digest('SHA-256', bytes)
+          frames.push(new Uint8Array(digest).toHex())
+        }
+        const pick = await march.pick(view)
+        const plans = globalThis.plans
+        globalThis.plans = null
+        const dispatches = pyramid.lastDispatchCount
+        const paced = await pace(gpu, to, encoder => {
+          march.draw(encoder, to, view, SHADOWS, 1)
+          drawOverlay(encoder)
+        }, 40)
+        const marchMs = await passTime(gpu, to, (enc, target, timing) => march.draw(enc, target, view, SHADOWS, 1, timing))
+        const validation = await device.popErrorScope()
+        if (validation || gpu.faults.length) throw new Error(validation?.message ?? gpu.faults.join())
+        pyramid.destroy(); buffer.destroy(); mask.destroy()
+        fx.destroy(); overlay.destroy(); smoke.destroy()
+        march.destroy(); to.destroy(); world.destroy()
+        return { frames, pick, plans, marchMs, paced, dispatches }
+      }
+      const gpu = await openGpu()
+      const before = await run(gpu, true)
+      const after = await run(gpu, false)
+      gpu.device.destroy()
+      const loss = await gpu.device.lost
+      const replacement = await openGpu()
+      const recovered = await run(replacement, false)
+      replacement.device.destroy()
+      return { before, after, recovered, loss: loss.reason, adapter: gpu.adapter.info.architecture }
+    })
+    console.log(JSON.stringify(results))
+    for (const key of ['before', 'after', 'recovered']) {
+      const { frames, pick, plans } = results[key]
+      kit.check(frames.length === 3 && frames.join() === results.before.frames.join() && pick?.material === 8 && pick.t === 56,
+        `${key} matches HDR scene + SF overlay + reactive mask SHA-256 across initial, history and reset frames, pick hit material 8`)
+      const before = key === 'before'
+      const frame = [[['march-gtao', 'march-shade'], 65536], [before ? ['hiz-build'] : [], 0], [['post-puffs'], 0]]
+      const expected = [...frame, ...frame, ...frame, [['march-shade'], 0]]
+      kit.check(JSON.stringify(plans) === JSON.stringify(expected) && (before ? results[key].dispatches > 0 : results[key].dispatches === 0),
+        `${key} expected pass lists and transient peaks, unused Hi-Z dispatches=${results[key].dispatches}`)
+    }
+    kit.check(results.loss === 'destroyed', 'replacement rendered after confirmed device loss')
+    await kit.finish('render-graph GPU')
+  } catch (e) {
+    console.error(e)
+    await kit.finish('render-graph GPU', 1, 'failed')
+  }
+}
