@@ -70,6 +70,7 @@ import {
   createMemoryProbe,
   type MemoryProbe,
 } from './recorder/memory-probe.ts'
+import { noteBusy, observeLongTasks } from './stall-blame.ts'
 import {
   CRASH_EVENTS_MAX,
   CRASH_MAX_AGE_MS,
@@ -581,6 +582,8 @@ export interface RecorderDeps {
   latePipelineCompiles?: () => readonly LatePipelineCompileEvent[]
   /** Uncapped total count of late pipeline compiles (`pipeline-registry.ts`, #1610). */
   latePipelineCompileCount?: () => number
+  /** The page's wasm memory, bytes: a frame it grows in is noted as busy, for `frame_stall` to blame (#1736). */
+  pageWasmBytes?: () => number
   clock: () => number
   groundAt: (x: number, z: number) => number
   tunnelY?: (x: number, z: number) => number
@@ -966,6 +969,7 @@ export function createRecorder(deps: RecorderDeps): Recorder {
     windowTarget: deps.probeTargets?.window,
   })
 
+  let wasmBytesWas = 0
   const timingProbe = createTimingProbe({
     startedMs,
     settings: deps.settings,
@@ -1437,6 +1441,7 @@ export function createRecorder(deps: RecorderDeps): Recorder {
 
   const attachAll = () => {
     if (attached) return
+    observeLongTasks()
     const installed: RecorderProbe[] = []
     try {
       for (let i = 0; i < probeList.length; i++) {
@@ -1514,6 +1519,14 @@ export function createRecorder(deps: RecorderDeps): Recorder {
       if (!enabled) return
       hotNum[3] += dt
       const p = deps.perf()
+      if (deps.pageWasmBytes) {
+        const bytes = deps.pageWasmBytes()
+        if (wasmBytesWas > 0 && bytes > wasmBytesWas) {
+          const t = performance.now()
+          noteBusy('wasm-grow', `page wasm +${Math.round((bytes - wasmBytesWas) / 1048576)} MB`, t - gapMs, t)
+        }
+        wasmBytesWas = bytes
+      }
       timingProbe.sampleFrame(gapMs, now, p, rawPerf)
 
       hotNum[4] = now

@@ -94,6 +94,7 @@ let checks = [
   ['frame-pace', 'node', ['test/frame-pace.mjs'], false, here, { noCore: true }],
   ['pipeline-chokepoint', 'node', ['test/pipeline-chokepoint.mjs'], false, here, { noCore: true }],
   ['pipeline-registry', 'node', ['--test', 'test/pipeline-registry.mjs'], false, here, { noCore: true }],
+  ['stall-blame', 'node', ['--test', 'test/stall-blame.mjs'], false, here, { noCore: true }],
   ['play-verdict', 'node', ['test/play-verdict.mjs'], false, here, { noCore: true }],
   ['shop-drive', 'node', ['--test', 'test/shop-drive.test.mjs'], false, here, { noCore: true }],
   ['play-trace', 'node', ['test/play-trace.mjs'], false, here, { noCore: true }],

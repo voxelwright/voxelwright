@@ -5,6 +5,7 @@
 // `engine/page/*`, `engine/blocks/*`, `engine/shader/*`, `engine/landing/*`, `engine/probe/*`,
 // and Node headless tests all share the same registry cleanly.
 import type { QualityTier } from './perf-mode.ts'
+import { noteBusy } from './stall-blame.ts'
 
 export type WarmPhase = 'boot' | 'first5m' | 'idle' | 'lazy' | 'studio'
 
@@ -381,8 +382,12 @@ function recordPipelineComplete(
   st.totalCompiled++
   st.byPhase[phase] = (st.byPhase[phase] ?? 0) + 1
   const mode = meta.mode ?? st.mode
+  // Every compile is a span a frame stall can be blamed on (#1736): WebKit compiles "async" pipelines on the GPU
+  // process's queue, so the page's frames wait on it with no work of their own.
+  const doneAt = perfNow()
+  noteBusy('compile', label, startedAtMs, doneAt)
   if (initiatedAfterDismiss && phase !== 'studio' && phase !== 'idle' && mode !== 'studio' && mode !== 'recovery') {
-    const now = perfNow()
+    const now = doneAt
     const compileMs = round2(Math.max(0, now - startedAtMs))
     const elapsedSec = st.loaderDismissedAtMs !== null
       ? round2(Math.max(0, (now - st.loaderDismissedAtMs) / 1000))

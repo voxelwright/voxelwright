@@ -1,5 +1,6 @@
 // The hardware-drawn UI pass (hw-ui/): whether this device and these preferences want it, and its mounting on the
-// device there is. A tier that does not want it compiles none of its pipelines.
+// device there is. A tier that does not want it compiles none of its pipelines. One that does compiles all of them
+// behind the loader, as a warm-up provider (#1736): compiled lazily in play they stalled an iPhone's frames.
 import { hwGpuDecision, hwUiSwitch } from '../../../../../engine/page/hw-ui/dom.ts'
 import type { EngineContext } from '../../../../../engine/runtime/create-engine.ts'
 import type { GameServices } from './services.ts'
@@ -7,6 +8,11 @@ import type { GameServices } from './services.ts'
 export function createHwUiOwner() {
   let hwUiMountingDev: GPUDevice | null = null
   let hwUiMediaBound = false
+  /** The mount in flight (resolves when it is mounted, or not), for the loader's warm-up to wait on. */
+  let mounting: Promise<void> = Promise.resolve()
+  let warmProviderBound = false
+  let warmAsked!: () => void
+  const warmAskedP = new Promise<void>((r) => { warmAsked = r })
 
   const wantsHwUiNow = (ctx: EngineContext<GameServices>): boolean => {
     const { gpu: gpuSvc } = ctx.services
@@ -39,10 +45,19 @@ export function createHwUiOwner() {
     if (hwUiMountingDev === curDev) return
     hwUiMountingDev = curDev
     const curFmt = gpuSvc.gpu!.format
+    // Behind the loader the warm-up asks for it at once; otherwise it waits for the near picture.
+    if (!warmProviderBound && gpuSvc.pipelines?.registerWarmupProvider) {
+      warmProviderBound = true
+      gpuSvc.pipelines.registerWarmupProvider({
+        id: 'hw-ui',
+        phases: ['boot'],
+        warm: () => { warmAsked(); return mounting },
+      })
+    }
     const ready = opts?.deferUntilNear && gpuSvc.pipelines?.afterNearPaint
-      ? gpuSvc.pipelines.afterNearPaint
+      ? Promise.race([gpuSvc.pipelines.afterNearPaint, warmAskedP])
       : Promise.resolve()
-    void ready
+    mounting = ready
       .then(() => {
         if (gpuSvc.device !== curDev || gpuSvc.hwUi || !wantsHwUiNow(ctx)) return null
         return Promise.all([import('../../../../../engine/page/hw-ui/mount.ts'), import('../../../../../engine/page/glow.ts')])
@@ -54,6 +69,7 @@ export function createHwUiOwner() {
               canvas: env.canvas,
               display: DISPLAY_TRANSFORM_WGSL,
               lowGpu: () => gpuSvc.graphics!.activeTier === 'min',
+              prewarm: true,
             })
           })
       })

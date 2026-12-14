@@ -1414,6 +1414,28 @@ await check('lazy hw-ui compiles zero pipelines at init, paces needed variants 1
   r.destroy()
 })
 
+await check('lazy hw-ui prewarm() compiles every pipeline either path asks for, so no compile lands in play (#1736)', async () => {
+  const device = fakeDevice()
+  const r = await createHwUiRenderer(device, { format: 'bgra8unorm', lazy: true })
+  r.setTheme(HARDWARE_PRESETS['obsidian-walnut'].build)
+  await r.prewarm()
+  const warmed = device.log.pipelines.length
+  assert.equal(warmed, 5 + 2 * MATERIALS.length, `prewarm builds down, guide, coverBlend, wipe, occlude and both ui variants of every material (got ${warmed})`)
+  assert.equal(r.stats().pendingPipelines, 0)
+  const prims = [{ kind: 'panel', x: 40, y: 40, w: 300, h: 180 }, { kind: 'keycap', x: 60, y: 60, w: 40, h: 40 }, { kind: 'cavity', x: 120, y: 60, w: 40, h: 40 }]
+  r.setPrimitives(prims)
+  assert.equal(r.encode(fakeEncoder(), scene, target, [1920, 1080], { ...frame, retained: true }), true, 'retained path draws on its first frame after prewarm')
+  assert.equal(r.encode(fakeEncoder(), scene, target, [1920, 1080], { ...frame, retained: false }), true, 'direct path draws on its first frame after prewarm')
+  assert.equal(device.log.pipelines.length, warmed, 'no pipeline compiled after prewarm on either path')
+  r.destroy()
+})
+
+await check('the SF page mounts hw-ui behind the loader as a warm-up provider and prewarms it (#1736)', () => {
+  const ownerSrc = read('../games/voxels-world/places/sf/main/hw-ui-owner.ts')
+  assert.match(ownerSrc, /registerWarmupProvider\(\{[\s\S]{0,80}id: 'hw-ui'/, 'hw-ui-owner registers a hw-ui warm-up provider')
+  assert.match(ownerSrc, /prewarm: true/, 'the page mounts hw-ui with prewarm')
+})
+
 await check('main.ts gates hw-ui behind hwGpuDecision (zero compile on min tier), defers boot mount, and lazy-mounts on tier upgrade (#1573)', () => {
   const mainSrc = read('../games/voxels-world/places/sf/main.ts')
   const ownerSrc = read('../games/voxels-world/places/sf/main/hw-ui-owner.ts')

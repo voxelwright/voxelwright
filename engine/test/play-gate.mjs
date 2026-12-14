@@ -12,7 +12,7 @@
 //                           [--shots folder [--shot-every 2]] [--crowd N]
 //
 //   --profile  the window: `desktop-ultrawide` is the owner's (3384 x 1289 at 1), `desktop` 1920 x 1080, `phone` an
-//              iPhone's (440 x 755 at 3, touch)
+//              iPhone's (440 x 755 at 3, touch), `phone-landscape` one held sideways (826 x 378 at 3)
 //   --prefs    the saved Graphics setting: `auto` is a first visit (the page detects its tier), a tier's name is that
 //              tier chosen in Settings, as the owner's desktop has `ultra`
 //   --url      a deployed site (what players have now); otherwise this checkout's page (or `--code`'s) over a built
@@ -56,6 +56,8 @@ export const PROFILES = {
   'desktop-ultrawide': { viewport: { width: 3384, height: 1289 }, deviceScaleFactor: 1 },
   desktop: { viewport: { width: 1920, height: 1080 }, deviceScaleFactor: 1 },
   phone: { viewport: { width: 440, height: 755 }, screen: { width: 440, height: 956 }, deviceScaleFactor: 3, isMobile: true, hasTouch: true },
+  // The owner's iPhone held sideways in Safari (#1736 reports): 826 x 378 CSS px at 3.
+  'phone-landscape': { viewport: { width: 826, height: 378 }, screen: { width: 956, height: 440 }, deviceScaleFactor: 3, isMobile: true, hasTouch: true },
 }
 const TIERS = ['min', 'med', 'high', 'ultra']
 
