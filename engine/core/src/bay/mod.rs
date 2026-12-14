@@ -49,7 +49,7 @@ pub use pack::{
 };
 pub(crate) use query::{extract_nav_spans, is_uniform_earth_sector, nav_barrier_column, rubble_tile_cols};
 pub use query::{
-    building_at, column_built, footing, ground, kind_single, solid_single, span, street_probe, street_survey,
+    building_at, column_band, column_built, footing, ground, kind_single, solid_single, span, street_probe, street_survey,
     surface4, top, under, yields_single,
 };
 pub(crate) use state::{bump_public_gen, pack_gen, take_staged_room};

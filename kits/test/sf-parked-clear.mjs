@@ -7,14 +7,12 @@
 // street graph (sf/life.py, the release's `life` squares) and know nothing of what the tiles hold; the street kit's
 // spawn asks the land with `parkedClear` (kits/open-world/street/geometry.ts) before it parks a car there. Two parts:
 //
-// 1. A synthetic land, so the footprint walk is judged on its own: a 46 x 19 cm-cell car (the fleet's common size, in
-//    cells) at many yaws with one cell of post placed just inside and just outside the 0.5 m margin, at odd and at even
-//    heights. The kit's answer must equal an independent one, a walk of every world cell in the rotated footprint's
-//    bounding box. (Rotating a grid of unit steps and rounding missed a one-cell post at offset (1, 1) at yaw 0.79, and
-//    a stride of two heights missed any solid only at an even one.)
-// 2. A square's level-0 tiles loaded into page/core.wasm (cooked, as a worker does), and for every place in it, the same
-//    car: what the kit would park, this measures again on its own, every cell around the car within 0.5 m from 0.3 to
-//    1.3 m above the ground, and fails if anything solid is there. With no `parkedClear` (before #1740) every place is
+// A square's level-0 tiles are loaded into page/core.wasm (cooked, as a worker does), and for every place in it, a 46 x 19
+// cell car (the fleet's common size): what the kit would park (its `parkedClear`, a call into the core's footprint walk,
+// engine/core/src/footprint.rs) this measures again on its own in JS, every world cell in the rotated footprint's
+// bounding box within 0.5 m, every height from 0.3 to 1.3 m above the ground. The two must agree on every place, and
+// on the same places turned (yaw + 0.79, a cell over) in every fourth: rotating a grid of unit steps and rounding missed a
+// one-cell post at offset (1, 1) at yaw 0.79. The core's own walk is held on single posts by `cargo test footprint`. With no `parkedClear` (before #1740) every place is
 //    parked, and 222 of the 2066 in North Beach's square fail. It also fails if the kit parks nothing, or under --min of
 //    the places: a gate that rejects every slot proves nothing.
 import { readFileSync } from 'node:fs'
@@ -41,30 +39,6 @@ const solidNear = (land, x, z, yaw) => {
     }
   }
   return null
-}
-
-// ── 1. Synthetic land: one solid cell at a time.
-{
-  let asked = 0, wrong = 0, blocked = 0
-  const first = []
-  for (let yaw = 0; yaw < 6.3; yaw += 0.13) {
-    for (const h of [3, 4, 8, 13, 14, 2]) {
-      for (const [da, db] of [[0, 0], [1, 1], [-1, 1], [23 + CLEAR, 0], [23 + CLEAR + 1, 0], [0, 9 + CLEAR], [0, 9 + CLEAR + 1], [20, 13], [-22, -11], [23 + CLEAR, 9 + CLEAR]]) {
-        const x = 5000, z = 5000, c = Math.cos(yaw), s = Math.sin(yaw)
-        const post = [Math.round(x + c * da - s * db), Math.round(z + s * da + c * db)]
-        const land = { ground_at: () => 0, world_kind: (px, py, pz) => (px === post[0] && py === h && pz === post[1] ? 7 : 0) }
-        const slot = { x, z, yaw, long: LONG, wide: WIDE }
-        const clear = geometry.parkedClear(land, slot), own = solidNear(land, x, z, yaw) === null
-        asked++
-        if (!own) blocked++
-        if (clear !== own) { wrong++; if (first.length < 5) first.push(`yaw ${yaw.toFixed(2)}, post at ${da}, ${db} (cell ${post}) ${h * 10} cm up: kit ${clear ? 'clear' : 'blocked'}, measured ${own ? 'clear' : 'blocked'}`) }
-      }
-    }
-  }
-  console.log(`synthetic land: ${asked} posts asked, ${blocked} inside the margin by the independent walk, kit disagrees on ${wrong}`)
-  for (const line of first) console.log('  ' + line)
-  if (wrong || !blocked || blocked === asked) { console.log('FAIL parkedClear and the independent walk disagree on a single post'); process.exit(1) }
-  console.log('ok   parkedClear finds every post the independent walk does')
 }
 
 const api = (await WebAssembly.instantiate(await WebAssembly.compile(readFileSync(resolve(here, arg('core', 'page/core.wasm')))))).exports
@@ -99,8 +73,8 @@ for (let tx = Math.floor((x0 - size) / size); tx <= Math.floor((x0 + 10000 + siz
     if (tile) load('bay_load', join(dirname(manifest), tile.path))
   }
 }
-let places = 0, parked = 0, askedMs = 0
-const bad = []
+let places = 0, parked = 0, differ = 0
+const bad = [], askedMs = []
 for (let i = 0; i < park.length; i += 4) {
   const [x, z, yaw100] = park.slice(i, i + 3)
   if (api.ground_at(x, z) <= -25) continue
@@ -108,17 +82,25 @@ for (let i = 0; i < park.length; i += 4) {
   const slot = { x, z, yaw: yaw100 / 100, long: LONG, wide: WIDE }
   const t0 = performance.now()
   const free = geometry.parkedClear(api, slot)
-  askedMs += performance.now() - t0
+  askedMs.push(performance.now() - t0)
+  const hit = solidNear(api, x, z, slot.yaw)
+  if (free !== (hit === null)) differ++
+  if (places % 4 === 0) {
+    const turned = { x: x + 1, z: z + 1, yaw: slot.yaw + 0.79, long: LONG, wide: WIDE }
+    if (geometry.parkedClear(api, turned) !== (solidNear(api, turned.x, turned.z, turned.yaw) === null)) differ++
+  }
   if (!free) continue
   parked++
-  const hit = solidNear(api, x, z, slot.yaw)
   if (hit) bad.push([x, z, ...hit])
 }
-console.log(`parkedClear: ${(askedMs / places).toFixed(2)} ms a place on average over ${places} (${askedMs.toFixed(0)} ms; the street kit asks at most 4 ms of them a frame)`)
+const sorted = askedMs.slice().sort((a, b) => a - b), at = (q) => sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * q))]
+console.log(`parkedClear cost a place: median ${at(0.5).toFixed(3)} ms, p95 ${at(0.95).toFixed(3)} ms, max ${sorted.at(-1).toFixed(3)} ms over ${sorted.length} (the street kit asks at most 4 ms of them a frame)`)
+console.log(`kit and independent walk disagree on ${differ}`)
 console.log(`parked places in ${square}: ${places}, parked by the kit's test: ${parked}, rejected: ${places - parked}, within 0.5 m of something solid: ${bad.length}`)
 for (const [x, z, px, pz, h, k] of bad.slice(0, list)) console.log(`  car at cell ${x}, ${z}: material ${k} at ${px}, ${pz}, ${h * 10} cm up`)
 if (!places) { console.log('FAIL no parked places were checked'); process.exit(1) }
 if (!parked) { console.log('FAIL the kit parked no car: the check exercised nothing'); process.exit(1) }
 if (parked < places * minShare) { console.log(`FAIL the kit parked only ${parked} of ${places} places (under ${minShare}): the check rejects almost everything`); process.exit(1) }
+if (differ) { console.log('FAIL the kit and the independent walk disagree'); process.exit(1) }
 if (bad.length) { console.log('FAIL a parked car stands against furniture'); process.exit(1) }
 console.log('ok   every parked car keeps 0.5 m from furniture, walls and planting')

@@ -46,6 +46,7 @@ pub mod crash_field;
 pub mod eqs;
 pub mod ffi;
 pub mod fine;
+pub mod footprint;
 pub mod fire;
 pub mod hash;
 pub mod joints;

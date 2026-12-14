@@ -2059,6 +2059,30 @@ fn kind_single_miss(x: i32, y: i32, z: i32, in_tunnel: bool, epoch: u32, idx: us
     }))
 }
 
+/// The column (`x`, `z`) built once for a band, rather than a query a cell (#1740): its ground, and whether any cell
+/// from `lo` to `hi` cells above it has a kind, edits left out. `None` where the single-cell route has more to say than
+/// the column does: a tunnel, a brickmap anywhere (its cells are asked one at a time), or nothing under the column.
+pub fn column_band(x: i32, z: i32, lo: i32, hi: i32) -> Option<(i32, bool)> {
+    if crate::world_source::brickmap_count() > 0 {
+        return None;
+    }
+    let origin = crate::world_source::origin();
+    let [px, py0, pz] = origin.local_to_pack(x, 0, z);
+    if STATE.with(|st| st.tunnels.borrow().near(px, pz)) {
+        return None;
+    }
+    STATE.with(|st| state_with_ref(&st.packs, |packs| {
+        let g0 = pick(packs, px, pz, 1)?.ground(px, pz);
+        // Open air a few cells up (no fixture, canopy, building, stem or deck near: `fast_solid_check`) leaves only the
+        // surface under the band, which a band above 3 cells never reaches: the column need not be built.
+        if lo >= 3 && matches!(fast_solid_check(packs, px, g0 + 5, pz), Some(false)) {
+            return Some((g0 - py0, false));
+        }
+        let (c, _) = column_for_min_y(packs, px, pz, 1, Some(g0 + lo));
+        Some((c.g - py0, (c.g + lo..=c.g + hi).any(|py| kind_at(&c, px, py, pz, 1) != 0)))
+    }))
+}
+
 /// Inner pack-coordinate single-cell kind query (caller has already translated local→pack).
 fn kind_single_pack(x: i32, y: i32, z: i32) -> Kind {
     let in_tunnel = STATE.with(|st| st.tunnels.borrow().near(x, z));

@@ -1062,28 +1062,15 @@ export const PARKED_CLEAR = 5
  * (sf/life.py) and know nothing of the furniture baked into the tiles, so the spawn asks the land.
  * The kerb's 10 cm lip is below the band; a pole, a bench, a hydrant, a planter, a shrub or a wall is in it.
  *
- * Every world cell in the rotated footprint's bounding box is turned back into the car's frame and kept if it lies
- * inside the grown rectangle, and every height of the band is read: rotating a grid of unit steps and rounding leaves
- * holes and double reads, and a post one cell across sat in a hole (a 46 x 19 car at yaw 0.79 missed one at (1, 1)).
- * It stops at the first solid cell.
+ * The core walks it (`world_footprint_solid`, engine/core/src/footprint.rs): every world cell in the rotated
+ * footprint's bounding box turned back into the car's frame and kept if inside the grown rectangle, every height of
+ * the band, stopping at the first solid cell, in one call. Rotating a grid of unit steps and rounding leaves holes
+ * (a 46 x 19 car at yaw 0.79 missed a post one cell across), and a call a cell cost 3.5 ms a saloon slot.
  */
 export function parkedClear(
-  land: { ground_at(x: number, z: number): number; world_kind(x: number, y: number, z: number): number },
+  land: { world_footprint_solid(x: number, z: number, yaw: number, long: number, wide: number, margin: number, lo: number, hi: number): number },
   slot: { x: number; z: number; yaw: number; long: number; wide: number },
   clear = PARKED_CLEAR,
 ): boolean {
-  const fx = Math.cos(slot.yaw), fz = Math.sin(slot.yaw), rx = -fz, rz = fx
-  const hl = slot.long / 2 + clear, hw = slot.wide / 2 + clear
-  // A world cell (x, z) is the point (x, z): in the car's frame it is (a, b) along and across.
-  const ex = Math.abs(fx) * hl + Math.abs(rx) * hw, ez = Math.abs(fz) * hl + Math.abs(rz) * hw
-  const eps = 1e-9
-  for (let z = Math.ceil(slot.z - ez); z <= Math.floor(slot.z + ez); z++) {
-    for (let x = Math.ceil(slot.x - ex); x <= Math.floor(slot.x + ex); x++) {
-      const dx = x - slot.x, dz = z - slot.z
-      if (Math.abs(dx * fx + dz * fz) > hl + eps || Math.abs(dx * rx + dz * rz) > hw + eps) continue
-      const g = land.ground_at(x, z)
-      for (let h = 3; h <= 13; h++) if (land.world_kind(x, g + h, z)) return false
-    }
-  }
-  return true
+  return land.world_footprint_solid(slot.x, slot.z, slot.yaw, slot.long, slot.wide, clear, 3, 13) === 0
 }
