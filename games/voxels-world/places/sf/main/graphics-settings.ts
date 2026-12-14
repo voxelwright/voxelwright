@@ -1,6 +1,6 @@
 // Dynamic resolution governor helpers, render-target sizing, quality tiers, upscaler switching, auto-detect runtime wiring, and Settings/console graphics APIs (#255, #704, #811).
 import { offscreen, type Gpu, type Offscreen } from '../../../../../engine/probe/gpu.ts'
-import { planTargetFit } from '../../../../../engine/page/target-fit.ts'
+import { RESIZE_SETTLE_MS, planTargetFit } from '../../../../../engine/page/target-fit.ts'
 import { shouldDefaultTo30Fps, type AdapterHints, type DisplayHints, type GpuRates, type MemoryTier, type StorageLike } from '../../../../../engine/page/auto-detect.ts'
 import { createAutoDetectController, type ApplyTierOutcome, type AutoDetectController, type BootAutoDetectResult } from '../../../../../engine/page/auto-detect-runtime.ts'
 import { BUDGET, DEVICE, capCanvasSize } from '../../../../../engine/page/bay.ts'
@@ -428,17 +428,21 @@ export function createGraphicsSettings(deps: GraphicsSettingsDeps): GraphicsSett
       const capped = capCanvasSize(laid.w * dpr, laid.h * dpr, maxPx)
       fitW = capped[0]
       fitH = capped[1]
-      // (A turned phone, or its address bar: said to the crash box at once, with the GPU ledger beside it, #1733.)
+      // (A turned phone, or its address bar: told to the crash box once a burst of sizes, with the GPU ledger beside it, #1733.)
       if (lastFitLaidW >= 0) {
-        laidChangedAt = performance.now()
-        getTelemetry()?.event('resize', { w: laid.w, h: laid.h, dpr, px: [fitW, fitH] })
+        const t = performance.now()
+        if (t - laidChangedAt >= RESIZE_SETTLE_MS) getTelemetry()?.event('resize', { w: laid.w, h: laid.h, dpr, px: [fitW, fitH] })
+        laidChangedAt = t
       }
       lastFitLaidW = laid.w
       lastFitLaidH = laid.h
       lastFitDpr = dpr
       lastFitMaxPx = maxPx
     }
-    const w = fitW, h = fitH
+    // (While the canvas is still changing size, its backing store keeps the last settled size and the browser stretches
+    // it: the swapchain and what follows the canvas (TAA history, interpolation) are made once a turn, #1733.)
+    const holding = target !== null && canvas.width > 1 && performance.now() - laidChangedAt < RESIZE_SETTLE_MS
+    const w = holding ? canvas.width : fitW, h = holding ? canvas.height : fitH
     if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h }
     fitSize[0] = Math.max(1, Math.round(w * scale))
     fitSize[1] = Math.max(1, Math.round(h * scale))
