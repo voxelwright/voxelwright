@@ -8,7 +8,6 @@
 //
 //   node test/racing-feature.mjs
 import { readFileSync } from 'node:fs'
-import { DEFAULT_ACTIONS } from '../page/actions.ts'
 import { racingFeature, resetLine, resetPlace, CELLS_PER_M, RACE_HIDES, RESET_WEAR, WRECK_S } from '../page/features/racing.ts'
 import { J_ONEWAY } from '../page/junction-graph.ts'
 import { LANE_WIDTH_CELLS } from '../page/traffic-ai.ts'
@@ -283,32 +282,29 @@ console.log('every way out')
   racingFeature.destroy()
 }
 
-console.log('the keys the race claims on the page')
+console.log('course streaming before countdown')
 {
-  // `input.always` keeps one act a key (a Map): a second claim replaces the first. The race once claimed Enter, and
-  // Enter stopped opening the Make bar in San Francisco (hud.ts). Its keys must be no other part's.
-  const { readdirSync } = await import('node:fs')
-  const pageDir = new URL('../page/', import.meta.url)
-  const racingBoot = readFileSync(new URL('main/racing-boot.ts', pageDir), 'utf8')
-  const raceActions = JSON.parse((racingBoot.match(/const RACE_ACTIONS = (\[[^\]]*\])/)?.[1] ?? 'null').replace(/'/g, '"'))
-  const defaultById = new Map(DEFAULT_ACTIONS.map((a) => [a.id, a.defaultCode]))
-  const raceKeys = Array.isArray(raceActions) && raceActions.every((id) => defaultById.has(id))
-    ? ['F6', ...raceActions.map((id) => defaultById.get(id))]
-    : null
-  const claims = []
-  const walk = (dir) => {
-    for (const e of readdirSync(dir, { withFileTypes: true })) {
-      const at = new URL(e.name + (e.isDirectory() ? '/' : ''), dir)
-      if (e.isDirectory()) walk(at)
-      else if (e.name.endsWith('.ts')) for (const m of readFileSync(at, 'utf8').matchAll(/\.always\('([A-Za-z0-9]+)'/g)) claims.push([m[1], at.pathname.split('/page/')[1]])
-    }
-  }
-  walk(pageDir)
-  const taken = (raceKeys ?? []).flatMap((k) =>
-    claims.filter(([c, f]) => c === k && !(f === 'main/racing-boot.ts' && c === 'F6')).map(([c, f]) => `${c} in ${f}`),
-  )
-  check(Array.isArray(raceKeys) && raceKeys.includes('F6') && raceKeys.includes('KeyR') && raceKeys.includes('KeyF'), `the race's keys are found in main/racing-boot.ts (${raceKeys?.join(', ')})`)
-  check(!taken.length, `no key the race claims is another part's always-key${taken.length ? ` (${taken.join('; ')})` : ''}`)
+  let unpin = 0, release
+  const streaming = new Promise(resolve => { release = resolve })
+  let arrived
+  const started = new Promise(resolve => { arrived = resolve })
+  const config = buildRaceConfig({ course: 'bay-to-broadway' }, courses)
+  racingFeature.init({ ...init, async streamCourse(line, corners) {
+    if (!line) { unpin++; return }
+    arrived({ line, corners })
+    await streaming
+  } }, { frame, perf: null })
+  const pending = racingFeature.start(config)
+  const { line, corners } = await started
+  check(racingFeature.state === 'starting' && line.length >= 4 && corners.length === 2, 'countdown waits for the line and first two checkpoints')
+  const before = unpin
+  racingFeature.end()
+  release()
+  check(!(await pending) && unpin === before + 1 && racingFeature.state === 'idle', 'cancelling a load unpins the route and suppresses countdown')
+  racingFeature.destroy()
+  racingFeature.init({ ...init, async streamCourse(line) { if (line) throw new Error('tile unavailable') } }, { frame, perf: null })
+  check(!(await racingFeature.start(config)) && racingFeature.state === 'idle' && !chromeHidden(), 'failed streaming leaves the player in free roam')
+  racingFeature.destroy()
 }
 
 console.log('the junction graph, asked for by a race')

@@ -7,6 +7,10 @@ Quick Race and the Race Tuner are available in local San Francisco builds.
 
 A race is a course on the city's real streets and a set of racers driving it. The racing modules in [engine/page/racing](https://github.com/voxelwright/voxelwright/tree/main/engine/page/racing) hold the rules and draw the beacons. They move no car, read no key and draw no HUD. One feature, [features/racing.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/features/racing.ts), puts them together in the San Francisco realm: it owns the car, the keys and the HUD while a race runs.
 
+## Loading a course
+
+Quick Race warms the starting area, the next two checkpoints and up to 600 m of the routed line before the countdown. The start uses the same sector and collision readiness checks as arrival. A failed load returns to race selection. During the race the road graph also feeds side streets and short routes that reconnect with the course. Ending the race clears the route so an unscripted chase can continue using steering, camera direction, braking and nearby roadblocks.
+
 ## Playing
 
 | Key | What it does |
@@ -135,6 +139,7 @@ A column is nearly as bright at its top as at the street, since the top is the p
 ```sh
 node engine/test/racing-core.mjs
 node engine/test/racing-feature.mjs
+node games/voxels-world/test/racing-keys.mjs
 node kits/test/racing-traffic.mjs
 node engine/test/racing-line.mjs
 node kits/test/junction-release.mjs [--dist <a built realm>]
@@ -151,6 +156,8 @@ node kits/test/junction-release.mjs [--dist <a built realm>]
 `racing-line.mjs` walks Bay to Broadway's racing line every 5 m on the staged release's junction graph, and on the pilot squares' when the course's start, gates and finish all lie inside them (the Ferry Building start and the Beach Street finish do not, so there it says so and goes on). It fails when any sample on a two-way road (not a shortcut, alley, plaza or passage) stands less than 1 m right of that road's centre line, or left of it, the way the race drives it, and when a sample on a one-way road or a shortcut has moved off the graph's line. Samples within 15 m of a junction are set aside. On the line before Gate 3, about 250 samples stood on the centre line. On the staged release it also sends four pack rivals from the start through the course's junctions, and fails unless all four finish, take the Chestnut gate, and stay within 25 m of Hyde Street from there to the finish. The police (`PursuitDirector`) read no course: they take the router and the player's place.
 
 `race-pilot.mjs` runs the race pilot in a stand-in page. Besides its traffic cases it drives a car at 60 km/h through a bore 9.6 degrees off the grid whose line starts in the rock beyond one wall and then hugs the walkway's kerb, as the Broadway Tunnel's does. It fails unless the car keeps at least 1 m from the wall and the kerb (it keeps 1.67 m; without the corridor it ends 0.47 m into the kerb), and unless on an open street it still drives its line. `cargo test grazes` in `engine/core` holds the scrape: a K3 grazing a 0.5 m, 0.9 m or 4 m wall at 6 to 20 degrees and 50 to 100 km/h scrapes on, judged at no more than its speed into the wall, and breaks none of the concrete (before, 28 of the 60 were stopped dead), and the engine's car (tough 120) at 60 km/h is not wrecked by a 10-degree graze and is by the same speed at 85 degrees.
+
+`racing-keys.mjs` checks that the SF race bindings do not replace another keyboard shortcut in the game or engine.
 
 `racing-feature.mjs` runs the feature with stand-ins for the page, the GPU and the street. It covers the one start path, F6 and R, a junction graph that fails to load (one notice, no rivals), a course id the file does not have, a shared world, a car that cannot be put on the grid, the countdown's hold, the race clock on world time, a straight drive through Bay to Broadway to its finish (which clips a breaker's pillar on the way), the breakers stamped and taken back out, a start overtaken by an end, and that the free-roam chrome is hidden from the start (while the car is still on its way to the grid) through the countdown, the race and the finish, and is back after the end.
 

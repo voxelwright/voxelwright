@@ -15,6 +15,8 @@ export interface FarAsk {
   /** The tile's own `.far` object, fetched when it is not in a pack. */
   url: string
   /** The release pack that may hold it, and its member path there; null when packs are off or have no such pack. */
+  packHash?: string
+  hash?: string
   pack: string | null
   member: string | null
   /** The listed byte size (-1 when unlisted): a pack member of another size is not trusted, and the `.far` is fetched. */
@@ -50,13 +52,13 @@ export async function readFar<H extends { grouped?: boolean }>(ask: FarAsk, sign
   let buf: ArrayBuffer | null = null
   if (ask.pack && ask.member) {
     // `readPackedBytes` copies the member, so its buffer is ours alone: transfer it, never the cached pack (#544).
-    const bytes = await readPackedBytes(ask.pack, ask.member, ask.priority)
+    const bytes = await readPackedBytes(ask.pack, ask.member, ask.priority, ask.packHash)
     if (bytes && (ask.size < 0 || bytes.byteLength === ask.size)) buf = bytes.buffer
     else if (bytes) releaseBuffer(bytes.buffer)
   }
   if (signal?.aborted) { releaseBuffer(buf); throw aborted(signal) }
   if (!buf) {
-    const answer = await fetchStored(ask.url, { signal, priority: ask.priority })
+    const answer = await fetchStored(ask.url, { signal, priority: ask.priority }, ask.hash)
     if (!answer.ok) throw new Error(`${answer.status}`)
     buf = await answer.arrayBuffer()
   }

@@ -27,6 +27,8 @@ Canonical product spec and launch bar for **Public Release 1** (single-player Sa
   - **High-Speed Racing Traversal (60–180 mph / 27–80 m/s, #1616, #1617, #1618):** Next flagship mode in Voxels.World is high-speed city racing.
     - **Zero visible LOD collapse or horizon snapping (#1616):** Forward racing line must never drop to coarse voxels because of an unbaked off-axis side/rear corner; voxel cascade seams and the 500 m voxel-to-far-mesh handover must cross-fade seamlessly with unified lighting and aerial perspective.
     - **Zero traversal stutter at 150 mph (#1617, #1618):** `p99` frame time `<= 16.6 ms` (desktop) / `33.3 ms` (phone), max single-frame hitch `<= 25 ms` across sector/tile boundaries and hairpin turns, `wholeAhead(L0) >= 40 m` ahead of the bumper, zero unready slots in the forward 30-degree racing cone, and zero invisible obstacle collisions.
+    - **Unscripted chases and shortcuts (#1618, owner 2026-12-13)** must meet the same bar through an unannounced alley turn or a blind 180° J-turn. Keep 20 cm and 40 cm architecture complete for 100–150 m in every direction, with solid, visible poles and cars. Fade 10 cm detail in over about 200 ms. Follow the road graph and the driver's inputs even without a race route.
+    - Reuse unchanged tiles and packs by content hash across releases. With 95% of tiles unchanged, only the changed 5% should download. A warm lap or return visit should avoid repeated tile cooking.
   - **Cold-Drive Cellular Bandwidth (#1620, owner 2026-12-13, Stream R4):**
     - 6 km, 60 mph cross-city cold drive (Noe Valley -> Salesforce Tower):
       - **Phone:** `<= 45 MB` wire, `<= 75` HTTP requests, `0` `far/2` fetches, `0` `far/1`/`far/2` fetches wholly inside `farreach`.

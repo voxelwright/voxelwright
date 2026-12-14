@@ -8,6 +8,7 @@ import { createVelocityTracker, detectQualityTier, lookahead, parseTier, perfPro
 import { isTouchOnlyInput, memoryTierOf, memoryTierToBudgetTier, type MemoryTier } from './auto-detect.ts'
 import { releaseCredits } from './release-credits.ts'
 import { LOCAL } from './local.ts'
+import type { StreamHint } from './road-stream.ts'
 import { streamPackName } from './stream-packs.ts'
 import { PACKS_ENABLED, readPackedBytes, readPackedJson, setPackBudget, squarePackName } from './pack.ts'
 import { installMarks, MAX_MARK_BYTES, releaseBuffer, wasmView } from './wasm.ts'
@@ -15,7 +16,8 @@ import { HELD, streamHeld } from './stream-probe.ts'
 import { save } from './save.ts'
 import { STYLE, STYLE_C } from './style.ts'
 import { setBrotliIdleMs } from './brotli.ts'
-import { fetchStored, WIRE_HEADER } from './stored.ts'
+import { sha256, tileStore } from './tile-store.ts'
+import { readStored, saveStored, fetchStored, WIRE_HEADER } from './stored.ts'
 import { BreadcrumbTrail, BREADCRUMB_TTL_MS } from './stream-traversal.ts'
 import { PHONE_MAX_WHEEL_PACKS, setWheelPackCacheCap } from './wheel-pack.ts'
 
@@ -288,6 +290,11 @@ async function released(pointer: URL, inlined?: { version: number; release: stri
   if (manifest.version !== 1) throw new Error(`manifest version ${manifest.version}: this page reads 1`)
   if (manifest.frame !== FRAME) throw new Error(`the release is in frame ${manifest.frame}, the page in ${FRAME}`)
   const levels = [...manifest.levels].sort((a, b) => a.level - b.level), sea = levels.map((l) => new Set(l.sea)), listed = records(manifest)
+  if (sum && tileStore.enabled && get === fetchStored) {
+    setTimeout(() => void tileStore.remember(sum, [
+      ...Array.from(listed.values(), r => r.sha256), ...Object.values(LOCAL?.packs?.hashes ?? {}),
+    ], pinned === sum), 1500)
+  }
   return {
     levels: levels.map(({ size, gstep }) => ({ size, gstep })),
     // Water, in the sea list or past what the release holds: nothing is asked.
@@ -934,8 +941,9 @@ export function isBreadcrumbTile(tileKey: string, now = performance.now()): bool
 export function clearBreadcrumbs(): void { breadcrumbTiles.clear() }
 
 const BREADCRUMB_SCORE_BONUS = 1_000_000
+const corridorTiles = new Set<string>()
 const tileScore = (k: string, e: HeldTile, now: number) =>
-  e.used + Math.min(e.hits, 12) * 24 + (isBreadcrumbTile(k, now) ? BREADCRUMB_SCORE_BONUS : 0)
+  (corridorTiles.has(k) ? 1e6 : 0) + e.used + Math.min(e.hits, 12) * 24 + (isBreadcrumbTile(k, now) ? BREADCRUMB_SCORE_BONUS : 0)
 function tryReleaseTile(e: HeldTile) {
   if (!e.evicted || e.packing || e.pending) return
   if (e.packed) {
@@ -1067,7 +1075,9 @@ const FITTED = 400
 function fit(name: string, body: ArrayBuffer | null) {
   extractLamps(name, body)
   extractWires(name, body)
-  if (!body) return
+  if (body) rememberFixtures(name)
+}
+function rememberFixtures(name: string) {
   fitted.add(name)
   if (fitted.size <= FITTED) return
   for (const old of fitted) {
@@ -1118,6 +1128,9 @@ function extractLamps(name: string, body: TileBuffer | null) {
     if (!list) { list = []; perCell.set(ck, list) }
     list.push(x, y, z)
   }
+  storeLampBuckets(name, perCell)
+}
+function storeLampBuckets(name: string, perCell: Map<string, number[]>) {
   if (!perCell.size) return
   const touched: string[] = []
   for (const [ck, pts] of perCell) {
@@ -1523,7 +1536,7 @@ export function overheadMasts(x: number, z: number, radius: number): number[] {
   return out
 }
 /** What the page has done for its tiles, for the checks: requests, failures, retries, timeouts, and how many asks were answered from what it held. */
-export const tally = { fetched: 0, failed: 0, retried: 0, timedOut: 0, shared: 0, water: 0, held: 0, bytes: 0, digests: 0, verifiedHits: 0, lastError: '' }
+export const tally = { cookedHits: 0, wireHits: 0, fetched: 0, failed: 0, retried: 0, timedOut: 0, shared: 0, water: 0, held: 0, bytes: 0, digests: 0, verifiedHits: 0, lastError: '' }
 const MAX_VERIFIED_KEYS = 4096
 const verifiedTiles = new Set<string>()
 // The service worker keeps what came over the wire: the stored `.br` copy when stored.ts read one (its `X-VW-Wire`), else
@@ -1552,6 +1565,42 @@ export async function listed(path: string): Promise<ArrayBuffer | null> {
 const MAGIC_BAYC = 0x43594142
 const isCookedBay = (body: TileBuffer): boolean =>
   body.byteLength >= 4 && new DataView(body, 0, 4).getUint32(0, true) === MAGIC_BAYC
+
+// BAYC v2 depends on the wall style, wire policy and bridge survey. Bump the recipe when
+// cooking changes even if the Rust binary layout stays compatible.
+let bridgeHash: Promise<string> | undefined
+async function cookFormat(level: number, strip: boolean) {
+  const survey = level ? 'coarse' : await (bridgeHash ??= surveyedBridges().then(b =>
+    b ? sha256(new Uint8Array(b).slice().buffer) : '').catch(() => ''))
+  const build = await cookDigest
+  return survey && build ? `bayc2-1-${+STYLE_C}-${+strip}-${survey}-${build}` : ''
+}
+
+// Keep the small lamp and wire indices alongside the cooked payload. They come from BAY1
+// before the cook strips the wire rods. A digest covers both, including the split offset.
+async function saveCooked(hash: string, format: string, tile: string, cooked: ArrayBuffer) {
+  const lamps = lampTiles.get(tile)?.map(k => [k, Array.from(lampBuckets.get(k)!.get(tile)!)])
+  const wires = wireTiles.get(tile)?.map(k => [k, Array.from(wireBuckets.get(k)!.get(tile)!)])
+  const payload = new Blob([new Uint32Array([cooked.byteLength]), cooked, JSON.stringify({ lamps, wires, masts: wireMasts.get(tile) })])
+  const sum = await sha256(await payload.arrayBuffer())
+  await tileStore.put(hash, format, new Blob([sum, payload]))
+}
+async function readCooked(hash: string, format: string, tile: string) {
+  const bytes = await tileStore.read(hash, format)
+  if (!bytes || bytes.byteLength < 76) return null
+  try {
+    const decoder = new TextDecoder()
+    if (await sha256(bytes.slice(64)) !== decoder.decode(new Uint8Array(bytes, 0, 64))) return null
+    const view = new DataView(bytes), end = 68 + view.getUint32(64, true)
+    if (end > bytes.byteLength || view.getUint32(68, true) !== MAGIC_BAYC || view.getUint32(72, true) !== 2) return null
+    const { lamps, wires, masts } = JSON.parse(decoder.decode(new Uint8Array(bytes, end)))
+    if (lamps && !lampTiles.has(tile)) storeLampBuckets(tile, new Map(lamps))
+    if (wires && !wireTiles.has(tile)) storeWireBuckets(tile, new Map(wires))
+    if (masts) wireMasts.set(tile, masts)
+    if (tile.startsWith('0/')) rememberFixtures(tile)
+    return bytes.slice(68, end)
+  } catch { return null }
+}
 
 let cookWorker: Worker | null = null
 let cookBridgesSent = false
@@ -1735,13 +1784,21 @@ async function acquireTile(level: number, key: string, pin = false, consumer?: s
   }
   const found = source.find(level, key)
   if (!found) { tally.water++; return { body: null, release: () => {} } }
-  const req = fetchTile(found).then(async (raw) => {
+  const req = (async () => {
+    const hash = !rawOnly && source.checked && get === fetchStored && tileStore.enabled ? found.sha256 : undefined
+    const stripWires = level === 0 && CATENARY_WIRES_ON
+    const format = hash ? await cookFormat(level, stripWires) : ''
+    if (hash && format) {
+      const hit = await readCooked(hash, format, tile)
+      if (hit) { tally.cookedHits++; return toStreamTileBuffer(hit) }
+    }
+    const raw = await fetchTile(found)
     if (!raw) return null
     if (level === 0) fit(tile, raw)
-    const stripWires = level === 0 && CATENARY_WIRES_ON
     const cooked = rawOnly ? (stripWires ? stripWireFixtures(raw) : raw) : await cookTile(raw, stripWires)
+    if (hash && format && isCookedBay(cooked)) void saveCooked(hash, format, tile, cooked).catch(() => {})
     return toStreamTileBuffer(cooked)
-  })
+  })()
   const entry: HeldTile = { pending: req, raw: null, packed: null, size: 0, used: ++heldClock, hits: 1, readers: 1, evicted: false, pinned: pin }
   bytesHeld.set(name, entry)
   const release = makeRelease(entry)
@@ -1773,6 +1830,11 @@ export async function tile(level: number, key: string): Promise<ArrayBufferLike 
   return body
 }
 async function fetchTile(found: NonNullable<ReturnType<Source['find']>>): Promise<ArrayBuffer | null> {
+  const hash = get === fetchStored && tileStore.enabled && found.level !== undefined ? found.sha256 : undefined
+  if (hash) {
+    const hit = await readStored(hash)
+    if (hit && hit.byteLength === found.bytes) { tally.wireHits++; return hit }
+  }
   for (let again = 0; ; again++) {
     tally.fetched++
     const ac = typeof AbortController === 'function' ? new AbortController() : null
@@ -1787,14 +1849,15 @@ async function fetchTile(found: NonNullable<ReturnType<Source['find']>>): Promis
       const priority = (found.level ?? 2) < 2 ? 'high' : 'auto'
       // A corrupt member retries loose and still passes through the release digest check below.
       let fromPack = false
+      const loose = () => hash ? fetchStored(found.url, { signal: ac?.signal, priority }, hash) : get(found.url, { signal: ac?.signal, priority })
       const req = again === 0 && found.pack && found.member
         ? readPackedBytes(found.pack, found.member, priority).then(bytes => {
           ac?.signal.throwIfAborted()
-          if (!bytes || bytes.byteLength !== found.bytes) return get(found.url, { signal: ac?.signal, priority })
+          if (!bytes || bytes.byteLength !== found.bytes) return loose()
           fromPack = true
           return new Response(bytes)
         })
-        : get(found.url, { signal: ac?.signal, priority })
+        : loose()
       answer = await (ac
         ? Promise.race([req, new Promise<never>((_, rej) => { onAbort = () => rej(new Error('tile fetch timeout')); ac.signal.addEventListener('abort', onAbort, { once: true }) })])
         : req)
@@ -1831,6 +1894,7 @@ async function fetchTile(found: NonNullable<ReturnType<Source['find']>>): Promis
           if ((sum ?? found.sha256) === found.sha256) {
             tally.bytes += body.byteLength
             if (sum) {
+              if (fromPack && hash) void saveStored(hash, body)
               if (!fromPack) markVerified(found.url, found.bytes, found.sha256, wireOf(answer, found.url))
               passed(found.url, body)
             }
@@ -1914,6 +1978,7 @@ async function fromPage(level: number, key: string, consumer?: string): Promise<
 // ── Compiled WebAssembly.Module cache on the page (compile once, instantiate in every worker) ──
 const compiledModules = new Map<string, Promise<WebAssembly.Module>>()
 let defaultCoreModule: Promise<WebAssembly.Module> | null = null
+let cookDigest: Promise<string | null> | undefined
 let cookModule: WebAssembly.Module | undefined, cookBuild: string | undefined
 const tileBuild = new WeakMap<object, string>()
 
@@ -1927,7 +1992,12 @@ async function fetchAndCompile(url: string): Promise<WebAssembly.Module> {
     }
     return WebAssembly.compile(await response.arrayBuffer())
   }, fetchTimeout, fetch)
+  // Static builds also serve the stock module at an unversioned URL. Hash the
+  // same response that gets compiled. Never reuse a cook under the name "stock".
   const req = fetch(url)
+  if (!defaultCoreModule && tileStore.enabled) {
+    cookDigest = req.then(r => r.clone().arrayBuffer()).then(sha256).catch(() => null)
+  }
   if (typeof WebAssembly.compileStreaming === 'function') {
     try {
       return await WebAssembly.compileStreaming(req)
@@ -1964,6 +2034,7 @@ export function compileCore(url: string): Promise<WebAssembly.Module> {
       cookModule = module
       const build = buildOf(url)
       cookBuild = build === 'other' ? 'stock' : build
+      if (build !== 'other') cookDigest = Promise.resolve(build)
     }, () => {})
   }
   return p
@@ -2841,8 +2912,31 @@ export function holds(core: object, x0: number, z0: number, x1: number, z1: numb
  * on its way to). No core is made to hold them. Resolves when they have come, whether or not each did. Given a `velocity`
  * (cells a second) the tiles are those ahead of a fast eye, not round it (`streamCentre`).
  */
-export async function warm(x: number, z: number, reach: number, velocity?: readonly [number, number]): Promise<void> {
+export function clearCorridor() { corridorTiles.clear() }
+export async function warm(x: number, z: number, reach: number, velocity?: readonly [number, number], hint?: StreamHint, corners?: readonly { at: readonly number[] }[]): Promise<void> {
   if (!STREAM) return
+  if (hint) {
+    // Collect synchronously before the predictor reuses its scratch. Sampling each
+    // 40 m with 25 m shoulders covers both tiles at diagonal crossings.
+    const size = levels()[0]?.size ?? LEVELS[0].size, a = hint.segments
+    corridorTiles.clear()
+    const mark = (x: number, z: number, r: number) => {
+      for (let j = Math.floor((z - r) / size); j <= Math.floor((z + r) / size); j++)
+        for (let i = Math.floor((x - r) / size); i <= Math.floor((x + r) / size); i++) corridorTiles.add(`0/${i}_${j}`)
+    }
+    mark(x, z, reach)
+    for (const gate of corners ?? []) mark(gate.at[0] * 10, gate.at[1] * 10, 250)
+    for (let i = 0; i < hint.end; i += 6) {
+      const n = Math.max(1, Math.ceil(Math.hypot(a[i + 2], a[i + 3]) / 40))
+      for (let k = 0; k <= n; k++) mark((a[i] + a[i + 2] * k / n) * 10, (a[i + 1] + a[i + 3] * k / n) * 10, 250)
+    }
+    await Promise.all(Array.from(corridorTiles, async key => {
+      if (bytesHeld.get(key)?.raw) return
+      const { release } = await acquireTile(0, key.slice(2))
+      release()
+    }))
+    return
+  }
   // A moving eye (#651) is warmed round the place it is heading for: the centre moves forward along `velocity` (cells a second).
   if (velocity) { const c = streamCentre(x, z, velocity[0], velocity[1]); x = c.x; z = c.z }
   const { size } = (await where()).levels[0], coming: Promise<unknown>[] = []

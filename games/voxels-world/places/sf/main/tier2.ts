@@ -11,7 +11,8 @@ import {
 import type { AvatarController, AvatarControllerDeps } from '../../../../../engine/page/avatar-api.ts'
 import { SF_PLAYER_SKIN } from '../../../../../engine/page/sf-resident-roster.ts'
 import { createWalkBack } from '../../../../../engine/page/ragdoll-bridge.ts'
-import { ON as BAY_ON, STREAM, WORLD } from '../../../../../engine/page/bay.ts'
+import { RoadGraphStreamPredictor } from '../../../../../engine/page/road-stream.ts'
+import { ON as BAY_ON, STREAM, WORLD, warm } from '../../../../../engine/page/bay.ts'
 import type { Edit } from '../../../../../engine/page/edits.ts'
 import type { RacingMixFeature, RacingMixInit } from '../../../../../engine/page/features/racing-mix.ts'
 import type { TireRubberFeature, TireRubberInit } from '../../../../../engine/page/features/tire-rubber.ts'
@@ -1210,7 +1211,17 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
       return liveWorld.spawnRadiusProgress(center, radiusCells, undefined, corridor)
     },
     isSurveyReady: () => camera.mainSurveyReady,
-    ensureMainTiles: (x, z, vel) => (STREAM ? nearMain(getInner(), Math.round(x), Math.round(z), vel) : Promise.resolve(true)),
+    ensureMainTiles: async (x, z, vel) => {
+      if (!STREAM) return true
+      const nearby = nearMain(getInner(), Math.round(x), Math.round(z), vel)
+      if (!vel) return nearby
+      const hint = new RoadGraphStreamPredictor().predict(mapNav.mapSys?.data ?? null, {
+        x: x / M, z: z / M, vx: vel[0] / M, vz: vel[1] / M, lookX: vel[0] / 300, lookZ: vel[1] / 300,
+        steer: 0, brake: 0, handbrake: false, yawRate: 0,
+      })
+      const [ok] = await Promise.all([nearby, warm(x, z, 1100, vel, hint)])
+      return ok
+    },
     ensureFurniture: () => pipelines.ensureFurniture().then(() => true, () => false),
     ensureMoverCollision: (x, z, vel) => moverBridge.waitMoverCollision(x, z, vel, phone ? 30_000 : 20_000),
     awaitFleetLod2: () => whenFleetLod2Ready().then((info) => info ? { archetypes: info.archetypes, gpuBytes: info.gpuBytes } : null),
@@ -1330,6 +1341,19 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
     registerAndStart: (feature, init) => features.registerAndStart(feature, init),
   }
   racingBoot = await initRacingBoot({
+    // A Quick Race can move the player after the arrival loader has gone away.
+    // Reuse its world and collision checks before starting the countdown.
+    async waitForGrid(x, z) {
+      if (!STREAM) return
+      const stop = performance.now() + (phone ? 30_000 : 20_000)
+      if (!await moverBridge.waitMoverCollision(x, z, undefined, stop - performance.now())) throw new Error('Race collision tiles unavailable')
+      while (performance.now() < stop) {
+        const progress = (gpuSvc.world ?? world).spawnRadiusProgress([x, 0, z], spawnRadiusM * M)
+        if (progress.total && progress.done) return
+        await new Promise(resolve => setTimeout(resolve, 100))
+      }
+      throw new Error('Race grid still loading')
+    },
     features: racingFeatures, alive, me, march, pacing, controls, over, world, marine, device,
     sceneFormat: gpu.sceneFormat, studioWanted, far, core, pose, mover, getInner,
     getShadow: () => personShadow.shadow, getPillars: () => cs.pillars, getEars: () => pipelines.ears,

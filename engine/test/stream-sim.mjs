@@ -29,7 +29,7 @@ const CELLS_PER_M = 10
  * Runs the world's streamer along `line` (x, z cells; a straight line north when not given) at `speed` m/s.
  * Returns the run's totals and, per box, how far ahead of the eye it was whole.
  */
-export async function simulateStream({ line = null, track = null, speed = 40, fps = 30, seconds = 30, workers = 8, makeMs = [8], grid = [16, 8, 16], levels = 9, farFrom = 4, wordsEach = 3000, eyeY = 13, startM = 0, lead = true, askOnAnswer = true, corridorM = 8 } = {}) {
+export async function simulateStream({ line = null, track = null, speed = 40, fps = 30, seconds = 30, workers = 8, makeMs = [8], grid = [16, 8, 16], levels = 9, farFrom = 4, wordsEach = 3000, eyeY = 13, startM = 0, lead = true, askOnAnswer = true, corridorM = 8, hintAt } = {}) {
   const realNow = performance.now, prevWorker = globalThis.Worker, prevUsage = globalThis.GPUBufferUsage
   let clock = 0
   const pending = []
@@ -108,7 +108,8 @@ export async function simulateStream({ line = null, track = null, speed = 40, fp
     // The world round the start, whole, before the run (as the bench settles before it records).
     const s0 = startM * CELLS_PER_M
     {
-      const [x, z, , , y] = at(s0)
+      const [x, z, hx, hz, y] = at(s0)
+      if (hintAt) world.setStreamHint(hintAt(x, z, hx, hz))
       for (let guard = 0; guard < 20_000; guard++) {
         deliver(clock)
         world.update([x, y, z])
@@ -128,6 +129,7 @@ export async function simulateStream({ line = null, track = null, speed = 40, fp
       const before = poolWords
       const takes = deliver(t0 + (f * 1000) / fps)
       const [x, z, hx, hz, y] = at(s0 + speed * CELLS_PER_M * ((clock - t0) / 1000))
+      if (hintAt && f % 4 === 0) world.setStreamHint(hintAt(x, z, hx, hz))
       askedThisFrame = 0
       world.update([x, y, z])
       boxMoves += world.moved.length
@@ -140,7 +142,7 @@ export async function simulateStream({ line = null, track = null, speed = 40, fp
     const r1 = (v) => (v === null ? null : Math.round(v * 10) / 10)
     const answered = answeredWords - settledAnswered, uploaded = poolWords - settledWords
     return {
-      speed, fps, seconds, workers, makeMs, lead, askOnAnswer,
+      stagedHits: world.stagedHits, speed, fps, seconds, workers, makeMs, lead, askOnAnswer,
       asks: asked - settledAsked, asksPerS: r1((asked - settledAsked) / seconds), boxMoves,
       /** The makers' ms asked for a second of the run, as makers kept busy; over `workers` the stream cannot keep up. */
       makersBusy: Math.round(((makeTotal - settledMake) / (seconds * 1000)) * 100) / 100,
@@ -151,7 +153,7 @@ export async function simulateStream({ line = null, track = null, speed = 40, fp
       wastedPct: answered > 0 ? r1((100 * Math.max(0, answered - uploaded)) / answered) : 0,
       backlogMax: Math.max(0, ...perFrame.wanted), stillWanted: perFrame.wanted[perFrame.wanted.length - 1],
       /** Per box from the finest: metres ahead of the eye it was whole (the 5th percentile and the median), where it ends, and the worst as seconds of travel. */
-      ahead: aheadM.map((v, l) => ({ level: l, p5M: r1(pct(v, 5)), p50M: r1(pct(v, 50)), edgeM: r1(pct(edgeM[l], 50)), p5S: speed > 0 ? Math.round((pct(v, 5) / speed) * 100) / 100 : null })),
+      ahead: aheadM.map((v, l) => ({ level: l, minM: Math.min(...v), p5M: r1(pct(v, 5)), p50M: r1(pct(v, 50)), edgeM: r1(pct(edgeM[l], 50)), p5S: speed > 0 ? Math.round((pct(v, 5) / speed) * 100) / 100 : null })),
     }
   } finally {
     // Makers a world keeps pinged (bay.ts `share`) would hold the process open.

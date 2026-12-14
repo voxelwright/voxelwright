@@ -77,6 +77,7 @@
         { "id": "perf-play-gate-macbook", "text": "MacBook passes play-gate with zero stutter", "done": false },
         { "id": "perf-play-gate-ally", "text": "ROG Ally / iGPU holds >=30 fps on minimal settings", "done": false },
         { "id": "perf-play-gate-iphone", "text": "iPhone WebKit passes play-gate & memory footprint", "done": false },
+        { "id": "perf-stream-r3", "text": "150 mph SF hairpin, unannounced shortcut and 180° J-turn meet frame, forward detail, surrounding coverage and collision targets on desktop and phone", "done": false },
         { "id": "perf-loader-ready", "text": "Cold & warm loader holds until 3rd-person handoff has zero hitches", "done": false }
       ],
       "signoffs": []
