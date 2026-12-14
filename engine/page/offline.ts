@@ -357,13 +357,17 @@ export class OfflinePlace {
         store: this.store, signal: run.signal, fetchCopy: this.deps.fetchCopy, concurrency: o.gentle ? 1 : 4,
         onProgress: progress => this.set({ progress }),
       })
-      // Whole: the kept set becomes this release's alone, which removes the old release's orphans.
+      // Whole: the kept set becomes this release's alone, which removes the old release's orphans. A cancel that came
+      // after the last object must not be undone by it.
+      if (run.signal.aborted) return
       await this.store.keepPlace(this.source.id, { hashes: p.objects.map(o => o.hash), release: p.release, tier: p.tier, complete: true, pointer: this.source.pointer.pathname })
+      if (this.run !== run) return
       this.run = null
       this.set({ state: 'kept', message: '', usage: await this.usage() })
     } catch (e) {
+      // A pause or cancel already let this run go, and a resume may have started the next one: leave that alone.
+      if (run.signal.aborted || this.run !== run) return
       this.run = null
-      if (run.signal.aborted) return
       this.set({ state: 'error', message: e instanceof StorageFullError ? e.message : 'The download stopped. Check the connection and try again.', usage: await this.usage() })
     }
   }
