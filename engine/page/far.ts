@@ -511,7 +511,7 @@ fn ours(in: Out) -> bool {
   }
   let dist = length(in.seen);
   let baseReach = reachAt(in.seen, v.reach, v.wedge, v.bear, v.keep0, v.keep1);
-  let reach = select(baseReach, ditherReach(baseReach, in.pos.xy), v.light.w > 0.0);
+  let reach = select(baseReach, ditherReach(baseReach, in.pos.xy, shadeExtra.jitter.xy), v.light.w > 0.0);
   let z = textureLoad(marched, vec2i(in.pos.xy), 0);
   if (z <= 0.0) { return dist >= reach; }
   let along = dot(in.seen, v.forward);
@@ -522,7 +522,7 @@ fn ours(in: Out) -> bool {
   // the far model drew a building's columns 15 m off across it.
   let metAt = in.seen * (met / max(along, 1e-3));
   let metBaseReach = reachAt(metAt, v.reach, v.wedge, v.bear, v.keep0, v.keep1);
-  let metReach = select(metBaseReach, ditherReach(metBaseReach, in.pos.xy), v.light.w > 0.0);
+  let metReach = select(metBaseReach, ditherReach(metBaseReach, in.pos.xy, shadeExtra.jitter.xy), v.light.w > 0.0);
   if (dist < reach && (dist < reach * 0.9 || length(metAt) < metReach)) { return false; }
   // Nearer than what the march met by more than a pixel's step of this face's depth. The march's rays move by TAA's
   // sub-pixel jitter each frame and these faces do not: where a far roof lies level with the cells' roof, a plain

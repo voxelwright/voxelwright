@@ -158,6 +158,7 @@ export const OUTSIDE_RUNNERS = {
   'load-metrics.mjs': { kind: 'sf-closer', reason: 'page and game loading metrics harness: Web Vitals, engine boot stages, wire bytes, duplicates, and warm repeat (needs a built SF folder)' },
   'sf-mesh-cars.mjs': { kind: 'sf-closer', reason: 'a parked mesh car woken on foot in a built SF realm draws its four wheels in the wheel pass (#584; GPU, needs --dist)' },
   'car-lights.mjs': { kind: 'sf-closer', reason: 'standalone SF vehicle lighting WebGPU check (needs dist-sf)' },
+  'far-handover.mjs': { kind: 'sf-closer', reason: 'the far handover from 110 m up is a cross-fade TAA blends, not a checker or a line, and costs under a frame (#1657; built SF, GPU, a few minutes)' },
   'march-cuts.mjs': { kind: 'sf-closer', reason: "the march's per-pixel cuts change what a frame costs and not what it shows: the same picture and fewer steps with each switched off through march.reshade (#704; needs a built SF folder of this checkout, GPU, a minute)" },
   'phone-street-evict.mjs': { kind: 'sf-closer', reason: 'standalone SF phone kerb-car eviction check (needs dist-sf)' },
   'sf-north-beach.mjs': { kind: 'sf-closer', reason: 'North Beach run through the real square with breakable boards, delivery, personal best, upgrade and replay (built SF, WebGPU)' },

@@ -3409,7 +3409,14 @@ bumper, though every sector down the road was made (`engine/test/stream-reach.mj
   storeys and lost its windows to the coarser box's flat wall, as the still pattern of #898 had. TAA does not blend
   two boxes this different into a cross-fade: the coarser one has no windows to fade to. A seam at a box's edge
   wants the coarser box to hold more, not a dither.
-- **The far handover's band stays ±10 m.** Widened to a tenth of the reach (450 to 550 m, `ditherReach`), seen from
-  110 m up over North Beach, every block in the band was a checker of cells and far faces, with the threshold still and
-  with it moved by TAA's jitter alike. The two sides differ in shape there, not in tone, so nothing averages out.
+- **The far handover is ±50 m, with a threshold that turns every frame (#1657).** A still 4 x 4 Bayer band of that
+  width (#1616) was a checker of cells and far faces from 110 m up over North Beach, and sliding the Bayer matrix by
+  TAA's jitter left stripes, because the slide is correlated with TAA's own resampling. Interleaved gradient noise
+  offset by the frame's Halton index (`reverseBits` of the jitter's x) turns 37–45 % of band pixels per frame and
+  TAA settles it to a soft cross-fade: band checker energy 26–32 % of the still band's excess over a hard line, at
+  +0.4 ms on the Steam Deck. With TAA off it closes to a hard line. `engine/test/far-handover.mjs` holds it.
+- **Box bounds from the reach word cost nothing measurable.** Precomputing each box's bounds into its padding words
+  saved at most 0.05–0.1 ms of vis from 58, 110 and 250 m up on the Steam Deck (inside page-to-page noise), and
+  would give the box offset a second owner. Decoding the word twice per box cost 0.7–1.4 ms (a codegen cliff, not
+  ALU), so read it once.
   What did change is the air: `far.ts` calls the march's `surfaceAir`, so both sides of the line are hazed alike.

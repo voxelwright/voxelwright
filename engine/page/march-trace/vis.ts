@@ -450,6 +450,7 @@ fn tracePixel(px: vec2u, storeCoord: vec2i) {
   visPx = vec2f(px);
   cascadePx = visPx + floor((tp.jitter.xy + vec2f(0.5)) * 4.0);
   ditherOn = (g.flags & (64u | 256u)) == 0u;
+  handoverJit = tp.jitter.xy;
   let rd = visRay(px);
   ${behind ? `let toward = dot(rd, g.starts.xyz);
   let begins = select(0.0, max(0.0, (g.starts.w - dot(g.eye, g.starts.xyz)) / toward), toward != 0.0);` : 'let begins = 0.0;'}
@@ -715,7 +716,7 @@ fn cs_vis_flat(
                   if (ok && FAR_MODEL && looks.far.w > 0.0) {
                     let pFar = g.eye + rd * (tPlane + 0.25 * (0.002 / lv.scale));
                     let baseReach = select(reachAt(pFar, looks.far.w, looks.wedge, looks.bear, looks.keep0, looks.keep1), looks.far.w, (g.flags & 256u) != 0u);
-                    let farMargin = select(0.0, min(250.0, baseReach * 0.05), baseReach >= 500.0 && (g.flags & (64u | 256u)) == 0u);
+                    let farMargin = select(0.0, max(handoverBand(baseReach), min(250.0, baseReach * 0.05)), baseReach >= 500.0 && (g.flags & (64u | 256u)) == 0u);
                     if (tPlane > baseReach - farMargin && farHeld(pFar) && !edited(pFar)) {
                       ok = false;
                     }
