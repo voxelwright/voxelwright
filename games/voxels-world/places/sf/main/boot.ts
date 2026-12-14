@@ -1,6 +1,6 @@
 // Early lobby join gating, GPU + WASM core boot, quality/tier resolution, WASM budgets,
 // arrival coordinates, World creation, opening frustum, and pass-flag setup extracted from `engine/page/main.ts`.
-import { openGpu, type Gpu } from '../../../../../engine/probe/gpu.ts'
+import { openGpu, WebGpuUnavailable, type Gpu } from '../../../../../engine/probe/gpu.ts'
 import { describe, environment, type Report } from '../../../../../engine/probe/tell.ts'
 import { isAppleMobileWebKit, type AdapterHints } from '../../../../../engine/page/auto-detect.ts'
 import { resolveBootAutoDetect, type BootAutoDetectResult } from '../../../../../engine/page/auto-detect-runtime.ts'
@@ -429,14 +429,31 @@ export async function resolveLobbyJoin(deps: LobbyJoinDeps): Promise<LobbyJoinRe
   }
 }
 
-/** Opens the WebGPU adapter/device and the page's WASM core in parallel (#83). */
-export async function openGpuAndCore(): Promise<{ gpu: Gpu; innerInit: Core }> {
+export interface OpenGpuAndCoreDeps {
+  readonly openGpuFn?: () => Promise<Gpu>
+  readonly openCoreFn?: (url: string) => Promise<Core>
+}
+
+/**
+ * Opens the WebGPU adapter/device and the page's WASM core in parallel (#83).
+ * Cleans up the acquired `GPUDevice` if WASM core initialization fails so partial boot failures never leak GPU devices (#1669).
+ */
+export async function openGpuAndCore(deps?: OpenGpuAndCoreDeps): Promise<{ gpu: Gpu; innerInit: Core }> {
   // Open GPU and the page's WASM core in parallel so core compilation overlaps adapter/device creation (#83).
   // Defer awaiting kerbs.bin + bridges.bin so GPU pipelines, worker spin-up, and initial tiles overlap survey downloads.
-  const [gpu, innerInit] = await Promise.all([
-    openGpu(),
-    openPageCore<Core>(new URL('../../../../../engine/page/core.wasm', import.meta.url).href),
-  ])
+  const openGpuCall = deps?.openGpuFn ?? openGpu
+  const openCoreCall = deps?.openCoreFn ?? ((url: string) => openPageCore<Core>(url))
+  const coreUrl = new URL('../../../../../engine/page/core.wasm', import.meta.url).href
+  const [gpuRes, coreRes] = await Promise.allSettled([openGpuCall(), openCoreCall(coreUrl)])
+  if (gpuRes.status === 'rejected') {
+    throw gpuRes.reason
+  }
+  if (coreRes.status === 'rejected') {
+    try { gpuRes.value.device.destroy() } catch { /* device already closed or mock */ }
+    throw coreRes.reason
+  }
+  const gpu = gpuRes.value
+  const innerInit = coreRes.value
   useFineCore(innerInit)
   return { gpu, innerInit }
 }
@@ -597,7 +614,8 @@ export async function bootWorldAndConfig(deps: BootWorldDeps): Promise<BootWorld
     () => {},
   )
   report.faults = gpu.faults
-  const context = canvas.getContext('webgpu')!
+  const context = canvas.getContext('webgpu')
+  if (!context) throw new WebGpuUnavailable('Canvas WebGPU context unavailable')
   let activeGpu = gpu
   let portalAlpha = false
   const setPortal = (on: boolean) => {
@@ -824,8 +842,14 @@ export async function bootWorldAndConfig(deps: BootWorldDeps): Promise<BootWorld
     setTileArrived((_lvl, x0, z0, size) => w.wakeLacking(x0, z0, x0 + size, z0 + size))
     return w
   }
+  if (isLost()) throw new Error('WebGPU device lost during startup')
   const world = createWorld(device)
-  while (!BAY_ON && !podiumActive && core.ground_at(startX, startZ) < 120 && startX < 400_000) startX += 1280
+  try {
+    while (!BAY_ON && !podiumActive && core.ground_at(startX, startZ) < 120 && startX < 400_000) startX += 1280
+  } catch (err) {
+    try { world.destroy() } catch { /* ignore */ }
+    throw err
+  }
   const earlyAt = arrive
     ? arrive.at.map((c) => c / M)
     : stageWorkbench && !query.has('at')
@@ -1111,29 +1135,43 @@ export async function bootEngineShell(deps: BootEngineShellDeps): Promise<BootSh
   deps.report.env = environment()
   const lobby = await resolveLobbyJoin({ query: deps.query, over: deps.over, controls: deps.controls, place: deps.place })
   const { gpu, innerInit } = await openGpuAndCore()
-  initPipelineRegistry(gpu.device, {
-    mode: deps.stageWorkbench ? 'studio' : deps.podiumActive ? 'podium' : 'play',
-  })
-  deps.onGpuReady?.(gpu)
-  if (deps.isLost()) throw new Error('WebGPU device lost during startup')
-  loading.step('gpu')
-  const worldBoot = await bootWorldAndConfig({
-    gpu,
-    innerInit,
-    query: deps.query,
-    canvas: deps.canvas,
-    laid: deps.laid,
-    phone: deps.phone,
-    stageWorkbench: deps.stageWorkbench,
-    podiumActive: deps.podiumActive,
-    podiumHost: deps.podiumHost,
-    report: deps.report,
-    isLost: deps.isLost,
-    place: deps.place,
-  })
-  return {
-    ...lobby,
-    gpu,
-    ...worldBoot,
+  let bootLost = false
+  gpu.onLost(() => { bootLost = true })
+  const isBootLost = () => bootLost || deps.isLost()
+  try {
+    initPipelineRegistry(gpu.device, {
+      mode: deps.stageWorkbench ? 'studio' : deps.podiumActive ? 'podium' : 'play',
+    })
+    if (isBootLost()) throw new Error('WebGPU device lost during startup')
+    loading.step('gpu')
+    const worldBoot = await bootWorldAndConfig({
+      gpu,
+      innerInit,
+      query: deps.query,
+      canvas: deps.canvas,
+      laid: deps.laid,
+      phone: deps.phone,
+      stageWorkbench: deps.stageWorkbench,
+      podiumActive: deps.podiumActive,
+      podiumHost: deps.podiumHost,
+      report: deps.report,
+      isLost: isBootLost,
+      place: deps.place,
+    })
+    if (isBootLost()) {
+      try { worldBoot.world.destroy() } catch { /* ignore */ }
+      throw new Error('WebGPU device lost during startup')
+    }
+    // Attach live device-loss UI only once startup succeeds so intentional device cleanup on boot failure
+    // never fires a secondary device-loss card that clobbers the root-cause boot error (#1669).
+    deps.onGpuReady?.(gpu)
+    return {
+      ...lobby,
+      gpu,
+      ...worldBoot,
+    }
+  } catch (err) {
+    try { gpu.device.destroy() } catch { /* device already closed */ }
+    throw err
   }
 }

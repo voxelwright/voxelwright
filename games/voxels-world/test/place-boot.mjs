@@ -20,7 +20,10 @@ import { fileURLToPath } from 'node:url'
 import * as almanac from '../places/sf/almanac.ts'
 import { localHour } from '../places/sf/almanac.ts'
 import { getDefaultSpeedUnit, loadSpeedUnit, setDefaultSpeedUnit } from '../../../engine/page/hud-shell.ts'
+import { WebGpuUnavailable } from '../../../engine/probe/gpu.ts'
+import { bootWorldAndConfig, openGpuAndCore } from '../places/sf/main/boot.ts'
 import { createCompatHarness } from '../places/sf/main/compat-global.ts'
+import { dismissFailCard, handleBootFailure } from '../places/sf/main/fail-card.ts'
 import { modes } from '../../../engine/page/modes.ts'
 import {
   PlaceManifestError,
@@ -590,6 +593,135 @@ await check('missing PlaceManifest defaults bayHorizon to false and non-SF intro
   assert.match(mainSrc, /hasSupportedIntroScript\(/)
   assert.equal(/bayHorizon\s*\?\?\s*Boolean\(LOCAL\?\.far\)/.test(farSrc), false, 'far.ts must default bayHorizon to false')
   assert.equal(/atmosphereExt\.bayHorizon\s*:\s*Boolean\(LOCAL\?\.far\)/.test(pipeSrc), false, 'pipelines.ts must default bayHorizon to false when place is null')
+})
+
+// ── 6. Boot recovery, resource cleanup, failure diagnostics, and repeated restart (#1669) ──
+await check('openGpuAndCore destroys acquired GPUDevice if core.wasm fails to load', async () => {
+  let destroyed = false
+  const fakeGpu = {
+    device: { destroy() { destroyed = true } },
+    adapter: { limits: {} },
+    format: 'bgra8unorm',
+    sceneFormat: 'rgba16float',
+    canF16: false,
+    canAstc: false,
+    canBc: false,
+    canTime: false,
+    faults: [],
+    ledger: { snapshot: () => ({}) },
+    pipelines: {},
+    onLost: () => {},
+  }
+  await assert.rejects(
+    openGpuAndCore({
+      openGpuFn: async () => fakeGpu,
+      openCoreFn: async () => { throw new Error('core.wasm HTTP 500') },
+    }),
+    /core\.wasm HTTP 500/,
+  )
+  assert.equal(destroyed, true, 'GPUDevice must be destroyed when parallel WASM core initialization fails')
+})
+
+await check('bootWorldAndConfig throws WebGpuUnavailable when canvas.getContext("webgpu") returns null', async () => {
+  const fakeGpu = {
+    device: { limits: { maxStorageBufferBindingSize: 128 << 20, maxBufferSize: 256 << 20 }, destroy() {} },
+    adapter: { limits: { maxTextureDimension2D: 8192, maxBufferSize: 256 << 20, maxStorageBufferBindingSize: 128 << 20 } },
+    format: 'bgra8unorm',
+    sceneFormat: 'rgba16float',
+    canF16: false,
+    canAstc: false,
+    canBc: false,
+    canTime: false,
+    faults: [],
+    ledger: { snapshot: () => ({}) },
+    pipelines: {},
+    onLost: () => {},
+  }
+  await assert.rejects(
+    bootWorldAndConfig({
+      gpu: fakeGpu,
+      innerInit: {},
+      query: new URLSearchParams(),
+      canvas: { getContext: () => null },
+      laid: { w: 1280, h: 720 },
+      phone: false,
+      stageWorkbench: false,
+      podiumActive: false,
+      report: { env: {} },
+      isLost: () => false,
+      place: null,
+    }),
+    (err) => err instanceof WebGpuUnavailable && /Canvas WebGPU context unavailable/.test(err.message),
+  )
+})
+
+await check('handleBootFailure preserves first root-cause failure and dismissFailCard resets recovery state', async () => {
+  dismissFailCard()
+  const statuses = []
+  const notes = []
+  const posts = []
+  const deps = {
+    over: { status: (s) => statuses.push(s) },
+    report: { notes },
+    post: async (stage) => { posts.push(stage); return true },
+  }
+  const origErr = console.error
+  console.error = () => {}
+  try {
+    await handleBootFailure(new Error('root-cause: core.wasm missing'), deps)
+    await handleBootFailure(new Error('secondary cascading error'), deps)
+    assert.equal(statuses.length, 1, 'cascading secondary error must not clobber the first root-cause failure status')
+    assert.match(statuses[0], /root-cause: core\.wasm missing/)
+    assert.equal(posts.length, 1, 'post("error") fires once for the primary failure')
+    assert.equal(notes.length, 2, 'both primary and secondary errors are still recorded in report.notes for diagnostics')
+
+    // After dismissFailCard() (e.g. user clicked Try again), a subsequent failure reports freshly.
+    dismissFailCard()
+    await handleBootFailure(new Error('retry attempt failed'), deps)
+    assert.equal(statuses.length, 2)
+    assert.match(statuses[1], /retry attempt failed/)
+    assert.equal(posts.length, 2)
+  } finally {
+    console.error = origErr
+    dismissFailCard()
+  }
+})
+
+await check('SF Place #1 survives 3 repeated boot -> tick -> teardown restart cycles cleanly', async () => {
+  const sfPlace = await loadPlaceManifest({ manifest: sfRaw })
+  assert.ok(sfPlace)
+  for (let cycle = 1; cycle <= 3; cycle++) {
+    const compat = createCompatHarness()
+    const events = []
+    const engine = createEngine({
+      place: sfPlace,
+      services: { compat, cycle },
+      hsm: { attach: false },
+      scheduler: null,
+    })
+    engine.use({
+      id: 'sf-cycle-plugin',
+      boot(ctx) {
+        events.push(`boot:${cycle}`)
+        ctx.services.compat.mount()
+        ctx.services.compat.define({ get cycle() { return cycle }, get runtime() { return ctx.engine } })
+      },
+      frame() { events.push(`frame:${cycle}`) },
+      teardown(ctx) {
+        events.push(`teardown:${cycle}`)
+        ctx.services.compat.detach()
+      },
+    })
+    await engine.boot()
+    assert.equal(engine.state, 'running')
+    assert.equal(globalThis.engine?.cycle, cycle)
+    const tick = engine.tick(1 / 60, cycle * 100)
+    assert.equal(tick.executed, true)
+    await engine.teardown()
+    assert.equal(engine.state, 'stopped')
+    assert.equal(globalThis.engine, undefined, `cycle ${cycle}: globalThis.engine must detach cleanly on teardown`)
+    assert.deepEqual(events, [`boot:${cycle}`, `frame:${cycle}`, `teardown:${cycle}`])
+  }
 })
 
 console.log(`PASS: place-boot (${passed} checks)`)

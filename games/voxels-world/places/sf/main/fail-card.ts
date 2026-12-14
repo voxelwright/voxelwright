@@ -70,6 +70,42 @@ export interface BootFailureDeps {
   report: Pick<Report, 'notes'>
   post: (stage: string) => Promise<boolean>
   podiumHost?: Pick<PodiumHost, 'failed'> | undefined
+  /** Optional in-place retry callback (#1669). Renders a primary "Try again" button ahead of "Reload". */
+  onRetry?: (() => void | Promise<void>) | undefined
+  /** Optional stage label for concise diagnostic output (e.g. `'world-collision'`, `'shaders-warmup'`). */
+  stage?: string | undefined
+  /** Optional list of degraded/failed subsystem identifiers to include in diagnostics. */
+  degraded?: readonly string[] | undefined
+  /** When true, replaces an already-shown failure card (default `false` preserves the first root-cause failure). */
+  allowReplace?: boolean | undefined
+}
+
+let activeFailureShown = false
+
+/** Extracts a concise, single-line diagnostic summary safe for user-facing failure cards. */
+function conciseErrorSummary(e: unknown): string {
+  const raw = e instanceof Error ? e.message : String(e ?? '')
+  const line = raw.split('\n')[0]?.trim() ?? ''
+  if (!line) return ''
+  return line.length > 180 ? `${line.slice(0, 177)}...` : line
+}
+
+/**
+ * Dismisses any visible fatal boot failure card and clears failure state (#1669) so an in-place retry
+ * can resume cleanly without leaving stale `data-failed` markers or pause modals behind.
+ */
+export function dismissFailCard(): void {
+  activeFailureShown = false
+  if (typeof document !== 'undefined') {
+    delete document.documentElement.dataset.failed
+    delete document.documentElement.dataset.failReason
+    document.querySelector('dialog.vw-fail')?.remove()
+    const boom = document.querySelector<HTMLElement>('#boom')
+    if (boom && boom.style.display === 'none') boom.style.removeProperty('display')
+  }
+  const hsm = getActiveAppHsm()
+  hsm.setPauseReason('lost', false)
+  hsm.popModal('boot-failed')
 }
 
 /**
@@ -165,7 +201,7 @@ export function attachDeviceLoss(deps: DeviceLossDeps): DeviceLossState {
   let pageUnloading = false
   let boundGpu: Pick<Gpu, 'onLost'> | null = null
   const showLoss = () => {
-    if (!lost || recovering || shown || pageUnloading) return
+    if (!lost || recovering || shown || pageUnloading || activeFailureShown) return
     shown = true
     if (typeof document !== 'undefined') document.documentElement.classList.remove('arriving', 'entry-going')
     deps.dismissArrivalCover?.()
@@ -289,13 +325,29 @@ export function attachDeviceLoss(deps: DeviceLossDeps): DeviceLossState {
 
 /** Reports fatal boot failure to the host, loader, error card UI, console, and telemetry report. */
 export async function handleBootFailure(e: unknown, deps: BootFailureDeps): Promise<void> {
+  const text = e instanceof Error ? `${e.message}\n${e.stack ?? ''}` : String(e)
+  const firstLine = conciseErrorSummary(e) || 'Unknown startup error'
+  deps.report.notes.push(`failed: ${text}`)
+  if (activeFailureShown && !deps.allowReplace) {
+    console.error(e)
+    return
+  }
+  activeFailureShown = true
   deps.podiumHost?.failed(e)
   loading.fail()
-  const text = e instanceof Error ? `${e.message}\n${e.stack ?? ''}` : String(e)
-  deps.over.status(`This did not work here: ${text.split('\n')[0]}`)
+  deps.over.status(`This did not work here: ${firstLine}`)
+  const hasDom = typeof document !== 'undefined'
+  if (hasDom) {
+    document.documentElement.dataset.failed = '1'
+    document.documentElement.dataset.failReason = firstLine
+    const hsm = getActiveAppHsm()
+    hsm.setPauseReason('lost', true)
+    hsm.releasePointerLock('boot-failed')
+    hsm.pushModal({ id: 'boot-failed', kind: 'lost', priority: 100, pausesSim: true, releasesPointerLock: false, blocksSettingsEscape: true })
+  }
   // A visitor to a realm run alone (#450) is told plainly, in the middle of the page, with what to do next (#81).
-  if (LOCAL) {
-    tell('error', { message: text.split('\n')[0] })
+  if (hasDom && LOCAL) {
+    tell('error', { message: firstLine, fatal: true })
     const name = LOCAL.name
     if (e instanceof WebGpuUnavailable) {
       failCard({
@@ -304,6 +356,7 @@ export async function handleBootFailure(e: unknown, deps: BootFailureDeps): Prom
           inApp()
             ? 'Choose “Open in browser” from the app menu, or copy this link into Safari or Chrome.'
             : 'Try reloading, or open this link in an up-to-date Safari, Chrome or Edge on a device with WebGPU support.',
+          `Detail: ${firstLine}`,
         ],
         keys: [
           { label: 'Reload game', main: true, run: () => location.reload() },
@@ -311,14 +364,36 @@ export async function handleBootFailure(e: unknown, deps: BootFailureDeps): Prom
         ],
       })
     } else {
+      const lines: string[] = ['Something went wrong while it was loading. Reloading often helps.']
+      const parts: string[] = []
+      if (deps.stage) parts.push(`stage: ${deps.stage}`)
+      if (deps.degraded?.length) parts.push(`failed: ${deps.degraded.join(', ')}`)
+      const diag = parts.length ? `${firstLine} (${parts.join('; ')})` : firstLine
+      lines.push(`Detail: ${diag}`)
+      const keys: FailCardKey[] = []
+      if (deps.onRetry) {
+        const retryFn = deps.onRetry
+        keys.push({
+          label: 'Try again',
+          main: true,
+          run: (btn) => {
+            btn.disabled = true
+            btn.textContent = 'Retrying…'
+            dismissFailCard()
+            void Promise.resolve()
+              .then(() => retryFn())
+              .catch((retryErr) => handleBootFailure(retryErr, { ...deps, allowReplace: true }))
+          },
+        })
+      }
+      keys.push({ label: 'Reload', main: !deps.onRetry, run: () => location.reload() })
       failCard({
         title: `${name} couldn't open`,
-        lines: ['Something went wrong while it was loading. Reloading often helps.'],
-        keys: [{ label: 'Reload', main: true, run: () => location.reload() }],
+        lines,
+        keys,
       })
     }
-  } else document.documentElement.dataset.failed = '1'
+  }
   console.error(e)
-  deps.report.notes.push(`failed: ${text}`)
   await deps.post('error')
 }
