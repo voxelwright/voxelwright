@@ -67,11 +67,34 @@ pub(crate) struct GhostMove {
     to_rot: Q,
 }
 
+/// Visit-count telemetry for wake propagation benchmarks and regression checks (#1687, test-only).
+#[cfg(test)]
+#[derive(Clone, Copy, Default, Debug)]
+pub(crate) struct WakeStats {
+    pub body_visits: usize,
+    pub edge_visits: usize,
+    pub index_builds: usize,
+}
+
 /// Reusable scratch buffers owned by `Bodies` for `sleep.rs` (zero per-step heap allocation, no artificial 32-body cap).
 #[derive(Default)]
 pub(crate) struct SleepScratch {
     /// Queue / island list for `propagate_wakes`, `wake_body_and_island`, `lets_go`, and `wake_against`.
     wake: Vec<u32>,
+    /// Queue of waking body indices for linear-time indexed wake propagation (#1687).
+    wake_idx: Vec<usize>,
+    /// Sleeping non-ghost body indices that hold `on`/`beside` references (#1687).
+    propped: Vec<usize>,
+    /// Flat CSR reverse-dependent graph (`supporter_idx -> dependent_idx`) reused across wake calls (#1687).
+    dep_head: Vec<usize>,
+    dep_to: Vec<usize>,
+    dep_next: Vec<usize>,
+    /// Flat CSR island-membership index (`island_id -> member_idx`) reused across wake calls (#1687).
+    isl_head: Map<u32, usize>,
+    isl_to: Vec<usize>,
+    isl_next: Vec<usize>,
+    #[cfg(test)]
+    pub(crate) wake_stats: WakeStats,
     /// Collected sleeper ids to wake during `stir_about_moved` (kept separate from `wake`).
     ghost_wake: Vec<u32>,
     /// Reusable dependency-propagation scratch for `pick_retire_debris` (#477).
@@ -157,8 +180,24 @@ impl Hold {
         id != 0 && (self.on.contains(&id) || self.beside.contains(&id))
     }
 
+    /// Whether any `on` or `beside` slot references another body (branchless across all `ON` slots).
+    #[inline]
+    fn has_body_ref(&self) -> bool {
+        (self.on[0] | self.on[1] | self.on[2] | self.on[3] | self.beside[0] | self.beside[1] | self.beside[2] | self.beside[3]) != 0
+    }
+
     fn rest_on(&mut self, id: u32) {
         keep(&mut self.on, id);
+    }
+
+    #[cfg(test)]
+    pub(super) fn rest_on_for_test(&mut self, id: u32) {
+        self.rest_on(id);
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_beside_slot_for_test(&mut self, slot: usize, id: u32) {
+        self.beside[slot] = id;
     }
 
     pub(super) fn lean_on(&mut self, id: u32) {
@@ -230,21 +269,308 @@ impl Body {
 }
 
 impl Bodies {
-    fn wake_island_id(&mut self, id: u32) {
-        if id == 0 {
+    #[cfg(test)]
+    pub(crate) fn reset_wake_stats(&mut self) {
+        self.sleep_scratch.wake_stats = WakeStats::default();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn wake_stats(&self) -> WakeStats {
+        self.sleep_scratch.wake_stats
+    }
+
+    #[cfg(test)]
+    pub(crate) fn wake_scratch_caps(&self) -> [usize; 8] {
+        let s = &self.sleep_scratch;
+        [
+            s.wake.capacity(),
+            s.wake_idx.capacity(),
+            s.propped.capacity(),
+            s.dep_head.capacity(),
+            s.dep_to.capacity(),
+            s.dep_next.capacity(),
+            s.isl_to.capacity(),
+            s.isl_next.capacity(),
+        ]
+    }
+
+    /// Linear-time O(N + E) wake propagation over reusable CSR reverse-dependent and island-membership indices (#1687).
+    ///
+    /// Preconditions on `scratch`:
+    /// - `scratch.wake_idx`: body indices already woken (or a departing ghost) whose `Hold::on`/`beside` dependents must wake.
+    /// - `scratch.wake`: non-zero `island_id`s whose remaining members must wake and propagate.
+    /// - `scratch.propped`: candidate sleeping non-ghost body indices with `hold.has_body_ref()`.
+    /// - `has_indexed_ids`: true if `self.id_to_idx` is already up to date for `self.list`.
+    /// - `has_remaining_islands`: true if any body in `self.list` still has `island_id != 0`.
+    fn propagate_indexed(&mut self, mut scratch: SleepScratch, has_indexed_ids: bool, has_remaining_islands: bool) {
+        let n = self.list.len();
+        let need_deps = !scratch.propped.is_empty();
+        let need_islands = has_remaining_islands && (!scratch.wake.is_empty() || need_deps);
+
+        // Fast path: islands to wake, no propped sleepers anywhere -> wake matching islands in one linear scan.
+        if !need_deps {
+            if !scratch.wake.is_empty() && has_remaining_islands {
+                if scratch.wake.len() == 1 {
+                    let target = scratch.wake[0];
+                    for b in &mut self.list {
+                        #[cfg(test)]
+                        {
+                            scratch.wake_stats.body_visits += 1;
+                        }
+                        if b.island_id == target {
+                            b.rouse();
+                            b.island_id = 0;
+                        }
+                    }
+                } else {
+                    scratch.wake.sort_unstable();
+                    scratch.wake.dedup();
+                    for b in &mut self.list {
+                        #[cfg(test)]
+                        {
+                            scratch.wake_stats.body_visits += 1;
+                        }
+                        if b.island_id != 0 && scratch.wake.binary_search(&b.island_id).is_ok() {
+                            b.rouse();
+                            b.island_id = 0;
+                        }
+                    }
+                }
+            }
+            self.sleep_scratch = scratch;
             return;
         }
-        for b in &mut self.list {
-            if b.island_id == id {
-                b.rouse();
-                b.island_id = 0;
+
+        // Build `id_to_idx` once if not already built for this propagation.
+        if !has_indexed_ids {
+            #[cfg(test)]
+            {
+                scratch.wake_stats.index_builds += 1;
+            }
+            self.index();
+        }
+
+        // Build flat CSR reverse-dependent graph: supporter index `u` -> sleeping non-ghost dependent `k`.
+        scratch.dep_head.clear();
+        scratch.dep_head.resize(n, usize::MAX);
+        scratch.dep_to.clear();
+        scratch.dep_next.clear();
+        for &k in &scratch.propped {
+            #[cfg(test)]
+            {
+                scratch.wake_stats.body_visits += 1;
+            }
+            let b = &self.list[k];
+            if !b.asleep || b.ghostly() {
+                continue;
+            }
+            for &sup_id in b.hold.on.iter().chain(&b.hold.beside) {
+                if sup_id == 0 {
+                    continue;
+                }
+                if let Some(&u) = self.id_to_idx.get(&sup_id) {
+                    let e = scratch.dep_to.len();
+                    scratch.dep_to.push(k);
+                    scratch.dep_next.push(scratch.dep_head[u]);
+                    scratch.dep_head[u] = e;
+                }
             }
         }
+
+        // Build flat CSR island-membership index once if any body still carries a non-zero `island_id`.
+        if need_islands {
+            scratch.isl_head.clear();
+            scratch.isl_to.clear();
+            scratch.isl_next.clear();
+            for (k, b) in self.list.iter().enumerate() {
+                #[cfg(test)]
+                {
+                    scratch.wake_stats.body_visits += 1;
+                }
+                let isl = b.island_id;
+                if isl != 0 {
+                    let e = scratch.isl_to.len();
+                    scratch.isl_to.push(k);
+                    let prev = scratch.isl_head.insert(isl, e).unwrap_or(usize::MAX);
+                    scratch.isl_next.push(prev);
+                }
+            }
+        }
+
+        // Single O(V + E) BFS draining waking islands and waking bodies until fixed point.
+        let mut idx_head = 0usize;
+        let mut isl_q_head = 0usize;
+        while isl_q_head < scratch.wake.len() || idx_head < scratch.wake_idx.len() {
+            while isl_q_head < scratch.wake.len() {
+                let isl = scratch.wake[isl_q_head];
+                isl_q_head += 1;
+                if !need_islands {
+                    continue;
+                }
+                if let Some(mut e) = scratch.isl_head.remove(&isl) {
+                    while e != usize::MAX {
+                        let m = scratch.isl_to[e];
+                        e = scratch.isl_next[e];
+                        #[cfg(test)]
+                        {
+                            scratch.wake_stats.edge_visits += 1;
+                        }
+                        let b = &mut self.list[m];
+                        if b.island_id == isl {
+                            let mid = b.id;
+                            b.rouse();
+                            b.island_id = 0;
+                            if mid != 0 {
+                                scratch.wake_idx.push(m);
+                            }
+                        }
+                    }
+                }
+            }
+            while idx_head < scratch.wake_idx.len() {
+                let u = scratch.wake_idx[idx_head];
+                idx_head += 1;
+                let mut e = scratch.dep_head[u];
+                scratch.dep_head[u] = usize::MAX;
+                while e != usize::MAX {
+                    let k = scratch.dep_to[e];
+                    e = scratch.dep_next[e];
+                    #[cfg(test)]
+                    {
+                        scratch.wake_stats.edge_visits += 1;
+                    }
+                    let b = &mut self.list[k];
+                    if b.asleep && !b.ghostly() {
+                        let kid = b.id;
+                        let k_isl = b.island_id;
+                        b.rouse();
+                        b.island_id = 0;
+                        if kid != 0 {
+                            scratch.wake_idx.push(k);
+                        }
+                        if k_isl != 0 {
+                            scratch.wake.push(k_isl);
+                        }
+                    }
+                }
+            }
+        }
+        self.sleep_scratch = scratch;
+    }
+
+    /// Wakes all members of `seed_island` (if non-zero) and transitively every non-ghost sleeper resting on or
+    /// leaning against `seed_idx` (and any woken island/dependent), in O(N + E) worst-case with zero per-call heap
+    /// churn and a single-pass fast exit when no dependents remain (#1687).
+    fn wake_from_seed(&mut self, seed_idx: usize, seed_id: u32, seed_island: u32) {
+        let mut scratch = std::mem::take(&mut self.sleep_scratch);
+        scratch.wake.clear();
+        scratch.wake_idx.clear();
+        scratch.propped.clear();
+        let mut has_other_islands = false;
+
+        if seed_island != 0 {
+            if seed_id != 0 {
+                scratch.wake_idx.push(seed_idx);
+            }
+            for k in 0..self.list.len() {
+                #[cfg(test)]
+                {
+                    scratch.wake_stats.body_visits += 1;
+                }
+                let b = &mut self.list[k];
+                if b.island_id == seed_island {
+                    let kid = b.id;
+                    b.rouse();
+                    b.island_id = 0;
+                    if kid != 0 {
+                        scratch.wake_idx.push(k);
+                    }
+                } else {
+                    if b.island_id != 0 {
+                        has_other_islands = true;
+                    }
+                    if b.asleep && !b.ghostly() && b.hold.has_body_ref() {
+                        scratch.propped.push(k);
+                    }
+                }
+            }
+        } else {
+            for k in 0..self.list.len() {
+                #[cfg(test)]
+                {
+                    scratch.wake_stats.body_visits += 1;
+                }
+                let b = &mut self.list[k];
+                if seed_id != 0 && b.asleep && !b.ghostly() && b.hold.is_against(seed_id) {
+                    let kid = b.id;
+                    let k_isl = b.island_id;
+                    b.rouse();
+                    b.island_id = 0;
+                    if kid != 0 {
+                        scratch.wake_idx.push(k);
+                    }
+                    if k_isl != 0 {
+                        scratch.wake.push(k_isl);
+                    }
+                } else {
+                    if b.island_id != 0 {
+                        has_other_islands = true;
+                    }
+                    if b.asleep && !b.ghostly() && b.hold.has_body_ref() {
+                        scratch.propped.push(k);
+                    }
+                }
+            }
+        }
+
+        if scratch.wake.is_empty() && (scratch.wake_idx.is_empty() || scratch.propped.is_empty()) {
+            self.sleep_scratch = scratch;
+            return;
+        }
+        // Fast path for small woken islands (<= 4 bodies, e.g. a single parked car bumped in normal traffic):
+        // check `propped` directly against the <= 4 woken ids so unrelated propped sleepers never trigger `self.index()`
+        // or CSR graph construction.
+        if seed_island != 0 && scratch.wake.is_empty() && scratch.wake_idx.len() <= 4 {
+            let mut ids = [0u32; 4];
+            let count = scratch.wake_idx.len();
+            for j in 0..count {
+                ids[j] = self.list[scratch.wake_idx[j]].id;
+            }
+            let id_slice = &ids[..count];
+            scratch.wake_idx.clear();
+            for pi in 0..scratch.propped.len() {
+                let k = scratch.propped[pi];
+                #[cfg(test)]
+                {
+                    scratch.wake_stats.body_visits += 1;
+                }
+                let b = &mut self.list[k];
+                let matches = b.hold.on.iter().chain(&b.hold.beside).any(|&id| id != 0 && id_slice.contains(&id));
+                if matches {
+                    let kid = b.id;
+                    let k_isl = b.island_id;
+                    b.rouse();
+                    b.island_id = 0;
+                    if kid != 0 {
+                        scratch.wake_idx.push(k);
+                    }
+                    if k_isl != 0 {
+                        scratch.wake.push(k_isl);
+                    }
+                }
+            }
+            if scratch.wake.is_empty() && (scratch.wake_idx.is_empty() || scratch.wake_idx.len() == scratch.propped.len()) {
+                self.sleep_scratch = scratch;
+                return;
+            }
+        }
+        self.propagate_indexed(scratch, false, has_other_islands);
     }
 
     /// Wakes a body and everything that sleeps with it, and transitively what sleeps on or leaning against them
-    /// (unbounded reusable scratch queue, no per-call allocation). Note: rouses `idx` even if it is a ghost, because
-    /// `step()` relies on `b.asleep = false` on a struck ghost to zero its velocity and emit `TOOK` (`bodies.rs`).
+    /// (unbounded reusable scratch buffers, O(N + E) worst-case, no per-call allocation). Note: rouses `idx` even if
+    /// it is a ghost, because `step()` relies on `b.asleep = false` on a struck ghost to zero its velocity and emit
+    /// `TOOK` (`bodies.rs`).
     pub(super) fn wake_body_and_island(&mut self, idx: usize) {
         let Some(b) = self.list.get(idx) else { return };
         let (was_asleep, id, island) = (b.asleep, b.id, b.island_id);
@@ -253,58 +579,7 @@ impl Bodies {
         if !(was_asleep || island != 0) {
             return;
         }
-        let mut queue = std::mem::take(&mut self.sleep_scratch.wake);
-        queue.clear();
-        if id != 0 {
-            queue.push(id);
-        }
-        if island != 0 {
-            for other in &mut self.list {
-                if other.island_id == island {
-                    other.rouse();
-                    other.island_id = 0;
-                    if other.id != 0 {
-                        queue.push(other.id);
-                    }
-                }
-            }
-        }
-        self.wake_against(&mut queue);
-        self.sleep_scratch.wake = queue;
-    }
-
-    /// Wakes every non-ghost sleeper that rests or leans against any body id in `queue`, cascading through
-    /// islands and further `Hold::on` / `Hold::beside` links without cap (reusing scratch storage).
-    fn wake_against(&mut self, queue: &mut Vec<u32>) {
-        let mut head = 0usize;
-        while head < queue.len() {
-            let gone = queue[head];
-            head += 1;
-            let mut k = 0;
-            while k < self.list.len() {
-                if self.list[k].asleep && !self.list[k].ghostly() && self.list[k].hold.is_against(gone) {
-                    let kid = self.list[k].id;
-                    let island = self.list[k].island_id;
-                    self.list[k].rouse();
-                    self.list[k].island_id = 0;
-                    if kid != 0 {
-                        queue.push(kid);
-                    }
-                    if island != 0 {
-                        for other in &mut self.list {
-                            if other.island_id == island {
-                                other.rouse();
-                                other.island_id = 0;
-                                if other.id != 0 {
-                                    queue.push(other.id);
-                                }
-                            }
-                        }
-                    }
-                }
-                k += 1;
-            }
-        }
+        self.wake_from_seed(idx, id, island);
     }
 
     /// Wakes a body by id, and everything that sleeps with it.
@@ -319,56 +594,132 @@ impl Bodies {
 
     /// Whatever woke one of an island that sleeps (`rouse`: something told it, struck it, cut it) wakes the rest of
     /// it, and anything sleeping on or leaning against an awake body, before the step runs.
+    ///
+    /// Runs in a single O(N) pass on quiet traffic frames and strictly O(N + E) worst-case on reversed stacks,
+    /// wide islands, and >32-island wakes via reusable CSR scratch storage (#1687).
     pub(super) fn propagate_wakes(&mut self) {
-        let mut woken = std::mem::take(&mut self.sleep_scratch.wake);
-        woken.clear();
-        for b in &mut self.list {
-            if !b.asleep && b.island_id != 0 {
-                woken.push(b.island_id);
-                b.island_id = 0;
-                b.still = 0.0;
+        let mut scratch = std::mem::take(&mut self.sleep_scratch);
+        scratch.wake.clear();
+        scratch.wake_idx.clear();
+        scratch.propped.clear();
+        let mut awake_count = 0usize;
+        let mut first_awake_ids = [0u32; 4];
+        let mut has_remaining_islands = false;
+
+        for i in 0..self.list.len() {
+            #[cfg(test)]
+            {
+                scratch.wake_stats.body_visits += 1;
             }
-        }
-        if !woken.is_empty() {
-            woken.sort_unstable();
-            woken.dedup();
-            for b in &mut self.list {
-                if b.island_id != 0 && woken.binary_search(&b.island_id).is_ok() {
-                    b.rouse();
+            let b = &mut self.list[i];
+            if !b.asleep {
+                if b.island_id != 0 {
+                    scratch.wake.push(b.island_id);
                     b.island_id = 0;
+                    b.still = 0.0;
+                }
+                if !b.ghostly() {
+                    if awake_count < 4 {
+                        first_awake_ids[awake_count] = b.id;
+                    }
+                    awake_count += 1;
+                }
+            } else {
+                if b.island_id != 0 {
+                    has_remaining_islands = true;
+                }
+                if !b.ghostly() && b.hold.has_body_ref() {
+                    scratch.propped.push(i);
                 }
             }
         }
-        self.sleep_scratch.wake = woken;
-        // Also cascade to sleepers whose `Hold::on` or `Hold::beside` names an awake body (e.g. a restored stack
-        // whose `island_id` is 0 when its bottom is kicked or driven).
-        let any_awake = self.list.iter().any(|b| !b.asleep && !b.ghostly());
-        let any_propped_sleeper = any_awake && self.list.iter().any(|b| b.asleep && !b.ghostly() && (b.hold.on[0] != 0 || b.hold.beside[0] != 0));
-        if !any_propped_sleeper {
+
+        // Fast exit: no woken islands and either nothing awake or no propped sleepers.
+        if scratch.wake.is_empty() && (awake_count == 0 || scratch.propped.is_empty()) {
+            self.sleep_scratch = scratch;
             return;
         }
-        self.index();
-        loop {
-            let mut woke_any = false;
-            for k in 0..self.list.len() {
-                if !self.list[k].asleep || self.list[k].ghostly() {
-                    continue;
+
+        // Fast path when no island was woken yet: check only propped sleepers against awake non-ghost bodies so
+        // steady-state traffic with unrelated propped sleepers avoids building the reverse-dependent CSR graph.
+        if scratch.wake.is_empty() {
+            let mut has_indexed_ids = false;
+            if awake_count <= 4 {
+                let awake_slice = &first_awake_ids[..awake_count];
+                for pi in 0..scratch.propped.len() {
+                    let k = scratch.propped[pi];
+                    #[cfg(test)]
+                    {
+                        scratch.wake_stats.body_visits += 1;
+                    }
+                    let b = &mut self.list[k];
+                    let on_awake = b.hold.on.iter().chain(&b.hold.beside).any(|&id| id != 0 && awake_slice.contains(&id));
+                    if on_awake {
+                        let kid = b.id;
+                        let k_isl = b.island_id;
+                        b.rouse();
+                        b.island_id = 0;
+                        if kid != 0 {
+                            scratch.wake_idx.push(k);
+                        }
+                        if k_isl != 0 {
+                            scratch.wake.push(k_isl);
+                        }
+                    }
                 }
-                let on_awake = self.list[k].hold.on.iter().chain(&self.list[k].hold.beside).any(|&id| {
-                    id != 0 && self.id_to_idx.get(&id).is_some_and(|&u| !self.list[u].asleep && !self.list[u].ghostly())
-                });
-                if on_awake {
-                    let island = self.list[k].island_id;
-                    self.list[k].rouse();
-                    self.list[k].island_id = 0;
-                    self.wake_island_id(island);
-                    woke_any = true;
+            } else {
+                #[cfg(test)]
+                {
+                    scratch.wake_stats.index_builds += 1;
+                }
+                self.index();
+                has_indexed_ids = true;
+                for pi in 0..scratch.propped.len() {
+                    let k = scratch.propped[pi];
+                    #[cfg(test)]
+                    {
+                        scratch.wake_stats.body_visits += 1;
+                    }
+                    let on_awake = self.list[k].hold.on.iter().chain(&self.list[k].hold.beside).any(|&id| {
+                        id != 0 && self.id_to_idx.get(&id).is_some_and(|&u| !self.list[u].asleep && !self.list[u].ghostly())
+                    });
+                    if on_awake {
+                        let kid = self.list[k].id;
+                        let k_isl = self.list[k].island_id;
+                        self.list[k].rouse();
+                        self.list[k].island_id = 0;
+                        if kid != 0 {
+                            scratch.wake_idx.push(k);
+                        }
+                        if k_isl != 0 {
+                            scratch.wake.push(k_isl);
+                        }
+                    }
                 }
             }
-            if !woke_any {
-                break;
+            if scratch.wake.is_empty() && scratch.wake_idx.is_empty() {
+                self.sleep_scratch = scratch;
+                return;
+            }
+            // If all propped sleepers already woke and no islands queued, we are done without building CSR.
+            if scratch.wake.is_empty() && scratch.wake_idx.len() == scratch.propped.len() {
+                self.sleep_scratch = scratch;
+                return;
+            }
+            self.propagate_indexed(scratch, has_indexed_ids, has_remaining_islands);
+            return;
+        }
+
+        // One or more islands woke: if propped sleepers exist, seed all awake non-ghost bodies so both
+        // already-awake supporters and newly-woken island members propagate through the single CSR pass.
+        if !scratch.propped.is_empty() {
+            for (i, b) in self.list.iter().enumerate() {
+                if !b.asleep && !b.ghostly() && b.id != 0 {
+                    scratch.wake_idx.push(i);
+                }
             }
         }
+        self.propagate_indexed(scratch, false, has_remaining_islands);
     }
 
     /// Wakes what sleeps within `pad` cells of a box of the world's cells (`lo` to `hi`, the high corner outside).
@@ -577,36 +928,19 @@ impl Bodies {
     }
 
     /// Before a body is taken out of the world or put somewhere else: all that sleeps with it wakes, and transitively
-    /// whatever sleeps on it or leaning against it (unbounded reusable scratch queue, no per-call allocation). (Only
-    /// on a sleeper or a ghost does anything sleep: what is awake keeps awake all it touches.)
+    /// whatever sleeps on it or leaning against it (unbounded reusable scratch buffers, O(N + E) worst-case, no
+    /// per-call allocation). (Only on a sleeper or a ghost does anything sleep: what is awake keeps awake all it touches.)
     pub(super) fn lets_go(&mut self, idx: usize) {
         let Some(b) = self.list.get(idx) else { return };
         if !(b.asleep || b.island_id != 0 || b.ghostly()) {
             return;
         }
-        let mut queue = std::mem::take(&mut self.sleep_scratch.wake);
-        queue.clear();
         let (first_id, ghost, island) = (b.id, b.ghostly(), b.island_id);
-        if first_id != 0 {
-            queue.push(first_id);
-        }
         if !ghost {
             self.list[idx].rouse();
             self.list[idx].island_id = 0;
-            if island != 0 {
-                for other in &mut self.list {
-                    if other.island_id == island {
-                        other.rouse();
-                        other.island_id = 0;
-                        if other.id != 0 {
-                            queue.push(other.id);
-                        }
-                    }
-                }
-            }
         }
-        self.wake_against(&mut queue);
-        self.sleep_scratch.wake = queue;
+        self.wake_from_seed(idx, first_id, if ghost { 0 } else { island });
     }
 
     /// Takes a body out of the list: the one way out of it. What slept with it or on it is woken first. `in_order`
