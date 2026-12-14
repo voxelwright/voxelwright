@@ -326,7 +326,7 @@ function installedFetch(network: typeof fetch, files: Record<string, string>): t
     const path = url.pathname.replace(/\.br$/, '')
     const hash = files[path]
     if (!hash || url.origin !== location.origin || (init?.method ?? req?.method ?? 'GET') !== 'GET'
-      || url.searchParams.has('offline') || init?.cache === 'no-cache') return network(input, init)
+      || url.searchParams.has('offline') || (init?.cache ?? req?.cache) === 'no-cache') return network(input, init)
     const signal = init?.signal ?? req?.signal
     signal?.throwIfAborted()
     if (url.pathname !== path) return new Response(null, { status: 204 })
@@ -337,13 +337,20 @@ function installedFetch(network: typeof fetch, files: Record<string, string>): t
   }
 }
 
+type InstalledCityScope = typeof globalThis & {
+  __vwInstalledCityFiles?: Record<string, string> | null
+  __vwUseInstalledFiles?: (files?: Record<string, string> | null) => void
+}
+
 /** SF's bundled entry runs this before the page reads its inline realm. Keep playing the
  * installed release until Update commits. Settings independently checks current.json. */
 export async function openInstalledCity() {
+  ;(globalThis as InstalledCityScope).__vwInstalledCityFiles = null
   const tag = document.getElementById('realm')
   if (!tag?.textContent || !tileStore.enabled) return
-  const realm = JSON.parse(tag.textContent)
-  if (!realm.release || !realm.pinned) return
+  let realm: { id?: string; release?: string; pinned?: unknown; street?: { life?: string; cars?: string }; bay?: unknown; packs?: unknown }
+  try { realm = JSON.parse(tag.textContent) } catch { return }
+  if (!realm?.id || !realm.release || !realm.pinned) return
   const record = await tileStore.place(realm.id)
   const city = record?.city
   if (!record?.complete || !city || record.pointer !== new URL(realm.release, location.href).pathname) return
@@ -359,15 +366,16 @@ export async function openInstalledCity() {
   delete realm.bay
   delete realm.packs
   tag.textContent = JSON.stringify(realm)
+  ;(globalThis as InstalledCityScope).__vwInstalledCityFiles = city.files
   globalThis.fetch = installedFetch(globalThis.fetch.bind(globalThis), city.files)
 }
 
-/** The junction worker owns its own fetch context and only reads the folded graph. */
+/** The junction worker owns its own fetch context and only reads the stored graph when the page adopted that city. */
 export function installJunctionReader() {
   const network = globalThis.fetch.bind(globalThis)
-  const reader = tileStore.place('sf').then(record => record?.complete && record.city
-    ? installedFetch(network, record.city.files) : network)
-  globalThis.fetch = async (input, init) => (await reader)(input, init)
+  ;(globalThis as InstalledCityScope).__vwUseInstalledFiles = (files) => {
+    globalThis.fetch = files ? installedFetch(network, files) : network
+  }
 }
 
 /**

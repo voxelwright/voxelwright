@@ -835,3 +835,47 @@ test('a changed survey with the same terrain pin updates only that file and keep
   assert.equal(p.snapshot.state, 'error')
   assert.equal(await installed(), after.sha256)
 })
+
+test('junction reader follows the page decision, malformed realm JSON never blocks boot, and Request no-cache bypasses OPFS', async () => {
+  const { openInstalledCity, installJunctionReader } = await import('../page/offline.ts')
+  const prevDoc = globalThis.document, prevLoc = globalThis.location, prevFetch = globalThis.fetch
+  const prevFiles = globalThis.__vwInstalledCityFiles, prevUse = globalThis.__vwUseInstalledFiles
+  try {
+    globalThis.location = new URL(ORIGIN)
+    const badTag = { textContent: '{not-json' }
+    globalThis.document = { getElementById: id => id === 'realm' ? badTag : null }
+    await openInstalledCity()
+    assert.equal(globalThis.__vwInstalledCityFiles, null, 'malformed inline realm JSON fails open')
+
+    const wire = Buffer.from('stored-graph')
+    const hash = sha(wire)
+    await tileStore.clear()
+    await tileStore.keepPlace('sf', { hashes: [hash], release: hash, complete: true, pointer: '/bay/current.json',
+      city: { manifest: '/bay/manifest.json', files: { '/bay/junctions.bin': hash } } })
+    await tileStore.put(hash, 'wire', new Blob([new Uint8Array([0]), wire]))
+
+    const netHits = []
+    globalThis.fetch = async (input) => {
+      netHits.push(input instanceof Request ? input.url : String(input))
+      return new Response('network-graph')
+    }
+    installJunctionReader()
+    // Page declined the installed city -> worker receives null and must stay on network even though OPFS holds 'sf'.
+    globalThis.__vwUseInstalledFiles(null)
+    assert.equal(await (await globalThis.fetch('/bay/junctions.bin')).text(), 'network-graph')
+    assert.equal(netHits.length, 1)
+
+    // Page accepted the installed city -> worker reads from OPFS, except when Request asks for cache: 'no-cache'.
+    globalThis.__vwUseInstalledFiles({ '/bay/junctions.bin': hash })
+    assert.equal(await (await globalThis.fetch('/bay/junctions.bin')).text(), 'stored-graph')
+    assert.equal(netHits.length, 1)
+    assert.equal(await (await globalThis.fetch(new Request(new URL('/bay/junctions.bin', ORIGIN), { cache: 'no-cache' }))).text(), 'network-graph')
+    assert.equal(netHits.length, 2)
+  } finally {
+    globalThis.document = prevDoc
+    globalThis.location = prevLoc
+    globalThis.fetch = prevFetch
+    globalThis.__vwInstalledCityFiles = prevFiles
+    globalThis.__vwUseInstalledFiles = prevUse
+  }
+})
