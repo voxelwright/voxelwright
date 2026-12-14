@@ -32,6 +32,7 @@ import type { Hud } from '../../../../../engine/page/hud.ts'
 import type { Input } from '../../../../../engine/page/input.ts'
 import { unseen } from '../../../../../engine/page/landing-view.ts'
 import { loading } from '../../../../../engine/page/loading.ts'
+import { gameLink } from '../../../../../engine/page/pwa-play.ts'
 import { LOCAL, MASTER, MASTER_NAMED, PUBLIC_RELEASE, RULES } from '../../../../../engine/page/local.ts'
 import { nearInTurn } from '../../../../../engine/page/near-in-turn.ts'
 import { bounded, FINE_ASKED, MAX_LEVELS } from '../../../../../engine/page/march.ts'
@@ -293,6 +294,8 @@ export function hasSupportedIntroScript(place: PlaceManifest | null | undefined)
  */
 export async function resolveLobbyJoin(deps: LobbyJoinDeps): Promise<LobbyJoinResult> {
   const { query, over, controls, place } = deps
+  const launch = gameLink(query)
+  if (launch?.kind === 'race' || launch?.kind === 'garage') query.set('first', '0')
   const routesExt = readPlaceRoutesExt(place)
   // `?delivery=1` (#711) opens where the Place's delivery route starts (`place.json` `extensions.routes.delivery`, fallback `garages.ts`).
   if (query.get('delivery') === '1' && !query.has('at')) {
@@ -333,7 +336,7 @@ export async function resolveLobbyJoin(deps: LobbyJoinDeps): Promise<LobbyJoinRe
   // A lobby (#526): a world on someone else's machine, joined through its door (door.ts) before anything is made; a join that fails says why and the page goes on alone.
   // Only where the realm's rule allows (local.ts `MASTER`): a link alone takes nobody into a stranger's server. The way
   // in is the server list (lobbies.ts), which loads the page again with the lobby chosen in this tab's ticket, taken and
-  // forgotten here; an address names one only in a realm's preview (`?lobby=`, for the checks and the console).
+  // forgotten here. A configured realm asks before joining a lobby from a link.
   /**
    * Where a request to the master would go, read as the browser reads it (against this page: `//host` and a bare path
    * are addresses too), or null where it is no address and nothing can be sent. The question shows its host only, so
@@ -396,9 +399,10 @@ export async function resolveLobbyJoin(deps: LobbyJoinDeps): Promise<LobbyJoinRe
     : // (In a realm a link is not a choice: found on the live preview on November 25, a link with a master and a lobby
       // had the page ask that master and join that server with no click. It asks first now, and says whose it is;
       // until the visitor agrees nothing is sent to either, and the door's code is not fetched.)
-      query.has('lobby') && MASTER && RULES.lobbies === 'preview' && agreed('join')
+      launch?.kind === 'lobby' && MASTER && (RULES.lobbies === 'preview' ? agreed('join')
+        : !!RULES.lobbies && !!masterAt && globalThis.confirm(`Join lobby ${launch.id} through ${masterAt.host}? The host will see your network address and what you do there.`))
       ? await import('../../../../../engine/page/door.ts').then((d) =>
-          d.enter({ master: MASTER!, lobby: query.get('lobby')!, name: query.get('name') }).then(
+          d.enter({ master: MASTER!, lobby: launch.id, name: query.get('name') }).then(
             (door) => {
               door.ongone = d.notice
               door.ontold = (t) => over.notice(`The server says: ${t}`, 6000)

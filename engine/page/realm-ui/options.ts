@@ -21,6 +21,7 @@ export interface RealmLookOptions {
   onDof?(enabled: boolean): void
   onFrameInterp?(enabled: boolean): void
   photo?(): void
+  sharePhoto?(): void
   snapshot?(): void
 }
 
@@ -43,6 +44,7 @@ export function realmPostFx(options: RealmLookOptions) {
 export function realmCaptureActions(options: RealmLookOptions) {
   return [
     { label: 'Cinema photo…', run: options.photo },
+    { label: 'Share last photo…', run: options.sharePhoto },
     { label: 'Share snapshot…', run: options.snapshot },
   ].filter((action) => action.run)
 }

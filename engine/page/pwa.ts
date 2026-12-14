@@ -5,6 +5,7 @@
 // - Manages Screen Wake Lock while actively playing (especially Bluetooth gamepad sessions) with visibility re-acquire.
 // - Bridges the Car Radio to the OS Media Session (lock screen / Control Center / hardware media keys).
 // - Captures `beforeinstallprompt` (and detects iOS Safari non-standalone) to power an unobtrusive Install App button.
+import { playControls } from './pwa-play.ts'
 import type { RadioState } from './sound/radio.ts'
 
 export interface SkySample {
@@ -512,6 +513,7 @@ export function initPwa(opts: {
   if (standalone) void requestPersistentStorage()
 
   const theme = createThemeColorSync()
+  const play = playControls(standalone, standalone && navigator.maxTouchPoints > 0 && matchMedia('(pointer: coarse)').matches)
   const wakeLock = createWakeLock()
   const install = createInstallPrompt({
     onIosHint: () => opts.notice?.('Tap Share, then “Add to Home Screen” for fullscreen & offline San Francisco', 7000),
@@ -528,6 +530,7 @@ export function initPwa(opts: {
 
   return {
     standalone,
+    play,
     theme,
     wakeLock,
     install,
@@ -535,6 +538,7 @@ export function initPwa(opts: {
     bindRadio: (radio: RadioMediaSource) => bindRadioMediaSession(radio),
     dispose() {
       if (swTimer !== null) { clearTimeout(swTimer); swTimer = null }
+      play.dispose()
       wakeLock.dispose()
       install.dispose()
       if (typeof window !== 'undefined') {

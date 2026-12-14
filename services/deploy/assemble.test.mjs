@@ -189,8 +189,8 @@ test('assemble separates the personal site from the public realm', (t) => {
   const manifest = JSON.parse(read('dist-world/manifest.webmanifest'))
   assert.equal(manifest.display, 'fullscreen')
   assert.deepEqual(manifest.display_override, ['fullscreen', 'standalone'])
-  assert.deepEqual(manifest.launch_handler, { client_mode: ['focus-existing', 'auto'] })
-  assert.ok(manifest.shortcuts.length >= 3)
+  assert.deepEqual(manifest.launch_handler, { client_mode: 'focus-existing' })
+  assert.deepEqual(manifest.shortcuts.map(s => s.name), ['Garage', 'Resume'])
   for (const icon of ['icon-192.png', 'icon-512.png', 'icon-maskable-512.png', 'apple-touch-icon.png']) {
     assert.equal(existsSync(join(root, `dist-world/icons/${icon}`)), true, `icons/${icon} present`)
   }
@@ -351,6 +351,7 @@ test('assemble --dev --world-only builds dist-world-dev with dev origin and noin
   assert.equal(existsSync(join(root, 'dist')), false, '--world-only skips dist/')
   assert.equal(existsSync(join(root, 'dist-world')), false, '--dev writes dist-world-dev instead of dist-world')
   assert.equal(read('dist-world-dev/robots.txt'), 'User-agent: *\nDisallow: /\n')
+  assert.deepEqual(JSON.parse(read('dist-world-dev/manifest.webmanifest')).shortcuts.map(s => s.name), ['Quick Race', 'Garage', 'Resume'])
   const index = read('dist-world-dev/index.html')
   assert.match(index, /<title>Voxelwright \(Dev\) — San Francisco<\/title>/)
   assert.match(index, /<meta name="robots" content="noindex, nofollow">/)

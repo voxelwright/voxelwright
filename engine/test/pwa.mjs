@@ -299,6 +299,10 @@ import {
     style: { setProperty() {} },
     classList: { contains: () => false, toggle: () => false, add: () => {}, remove: () => {} },
     setAttribute() {},
+    removeAttribute() {},
+    toggleAttribute() {},
+    getAttribute: () => null, closest: () => null,
+    prepend() {}, append() {}, replaceChildren() {},
     addEventListener() {},
     removeEventListener() {},
     querySelectorAll: () => [],
@@ -319,6 +323,7 @@ import {
   }
   const prev = {
     document: globalThis.document,
+    window: globalThis.window,
     location: globalThis.location,
     matchMedia: globalThis.matchMedia,
     addEventListener: globalThis.addEventListener,
@@ -326,6 +331,7 @@ import {
   }
   let install = null
   try {
+    globalThis.window = win
     globalThis.document = {
       documentElement: mkEl(),
       head: { append() {} },
@@ -377,3 +383,68 @@ import {
 }
 
 console.log('ok pwa')
+
+// Installed controls and cold/warm launch contracts (#1627).
+import { readFileSync } from 'node:fs'
+import { gameLink, gameLaunches, playControls, playLock, shareGame } from '../page/pwa-play.ts'
+{
+  const read = path => readFileSync(new URL(path, import.meta.url), 'utf8')
+  const manifest = JSON.parse(read('../../services/deploy/manifest.webmanifest'))
+  assert.equal(manifest.launch_handler.client_mode, 'focus-existing')
+  assert.deepEqual(manifest.shortcuts.map(s => [s.name, gameLink(new URL(s.url, 'https://vw.test').searchParams)]), [
+    ['Quick Race', { kind: 'race', id: 'quick' }], ['Garage', { kind: 'garage' }], ['Resume', { kind: 'resume' }],
+  ])
+  for (const invalid of ['race=', 'race=../x', 'race=a&lobby=b', 'race=a&race=b', 'lobby=%20', 'shortcut=debug']) {
+    assert.equal(gameLink(new URLSearchParams(invalid)), null)
+  }
+  assert.match(read('../page/play-hud/play-hud.css'), /html\.pwa, html\.pwa body\s*\{\s*overscroll-behavior: none; touch-action: none;/)
+  const win = globalThis.window = new EventTarget(), doc = globalThis.document = new EventTarget()
+  let consume
+  win.launchQueue = { setConsumer(fn) { consume = fn } }
+  const launches = []
+  globalThis.location = { href: 'https://vw.test/?race=bay-to-broadway', assign: url => launches.push(url) }
+  gameLaunches(link => launches.push(link))
+  for (const targetURL of [location.href, 'https://elsewhere.test/?race=x', '/?shortcut=garage', '/?lobby=abc-12&debug=1']) consume({ targetURL })
+  assert.deepEqual(launches, [{ kind: 'race', id: 'bay-to-broadway' }, { kind: 'garage' }, 'https://vw.test/?lobby=abc-12'])
+  const calls = []
+  const api = { lock: async value => { calls.push(value) }, unlock: () => calls.push('release') }
+  Object.defineProperty(navigator, 'keyboard', { configurable: true, value: api })
+  globalThis.screen = { orientation: api }
+  playControls(false, false).update(true, true)
+  const desktop = playControls(true, false)
+  desktop.update(true, false)
+  desktop.update(true, true)
+  await Promise.resolve()
+  doc.dispatchEvent(new Event('fullscreenchange'))
+  desktop.update(false, false)
+  desktop.update(true, false)
+  await Promise.resolve()
+  desktop.dispose()
+  assert.deepEqual(calls, [['Escape', 'Tab'], 'release', ['Escape', 'Tab'], 'release'])
+  calls.length = 0
+  const phone = playControls(true, true)
+  phone.update(true, false)
+  phone.update(true, true)
+  await Promise.resolve()
+  doc.hidden = true
+  doc.dispatchEvent(new Event('visibilitychange'))
+  doc.hidden = false
+  doc.dispatchEvent(new Event('visibilitychange'))
+  phone.update(true, false)
+  await Promise.resolve()
+  phone.dispose()
+  assert.deepEqual(calls, ['landscape', 'release', 'landscape', 'release'], 'late grant released after leaving the car')
+  const denied = playLock({ lock: async () => { throw new Error('denied') }, unlock: assert.fail })
+  denied(true)
+  await Promise.resolve()
+  denied(false)
+  playLock()(true)
+  delete navigator.keyboard
+  for (const key of ['window', 'document', 'screen', 'location']) delete globalThis[key]
+  const data = { files: [new File(['png'], 'photo.png', { type: 'image/png' })], title: 'Photo', text: 'SF', url: 'https://vw.test/' }
+  assert.equal(await shareGame(data, { share: async d => assert.equal(d, data) }), 'shared')
+  assert.equal(await shareGame(data, { canShare: () => false, share: assert.fail }), 'fallback')
+  assert.equal(await shareGame(data, { share: async () => { throw new DOMException('', 'AbortError') } }), 'cancelled')
+  assert.equal(await shareGame(data, {}), 'fallback')
+  console.log('ok  installed keyboard and orientation lifecycle, viewport, shortcuts, launch queue and native sharing')
+}

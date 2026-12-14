@@ -12,7 +12,7 @@ import { createHash } from 'node:crypto'
 import { brotliCompressSync, constants } from 'node:zlib'
 import { opfsFixture } from './lib/opfs.mjs'
 import { TileStore, tileStore } from '../page/tile-store.ts'
-import { OfflinePlace, planCorridor, planPlace, keepCorridor, trickleAllowed, CORRIDOR_REACH } from '../page/offline.ts'
+import { OfflinePlace, streamBusy, planCorridor, planPlace, keepCorridor, trickleAllowed, CORRIDOR_REACH } from '../page/offline.ts'
 import { fetchStored } from '../page/stored.ts'
 import { readFar } from '../page/far-fetch.ts'
 import { wantsFarDetail, FINEST_BAND } from '../page/far-stream.ts'
@@ -345,4 +345,87 @@ test('another context clearing the store, an unreadable release and a restart ri
   await Promise.all([first, second])
   assert.equal(p.snapshot.state, 'kept')
   assert.ok((await tileStore.place('sf'))?.complete, 'the second run’s claim stands')
+})
+
+test('Background Fetch transfers wire copies through the real SW to R5, and denial resumes in foreground', async () => {
+  const { loadSw } = await import('../../services/deploy/sw-fixture.mjs')
+  const sw = loadSw()
+  globalThis.caches = sw.caches
+  globalThis.location = new URL(ORIGIN)
+  const manager = { get: async () => undefined }
+  Object.defineProperty(navigator, 'serviceWorker', { configurable: true, value: {
+    getRegistration: async () => ({ active: {}, backgroundFetch: manager }),
+  } })
+  try {
+    net.current = makeRelease()
+    const store = new TileStore(opfsFixture(64 * GiB).storage)
+    const p = place(store)
+    await p.refresh()
+    let native = 0, sent = 0, options
+    manager.fetch = async (id, urls, opts) => {
+      native++
+      options = opts
+      const records = await Promise.all(urls.map(async url => {
+        const response = await net.fetch(url)
+        sent++
+        return { request: new Request(url), responseReady: Promise.resolve(response) }
+      }))
+      await sw.dispatchLifecycle('backgroundfetchsuccess', { registration: { id, matchAll: async () => records } })
+      return { result: 'success', downloaded: opts.downloadTotal }
+    }
+    net.requests = 0
+    streamBusy.high++
+    const downloading = p.download()
+    await new Promise(resolve => setTimeout(resolve, 60))
+    streamBusy.high--
+    assert.equal(native, 0, 'no transfer while nearby terrain is in flight')
+    await downloading
+    assert.equal(native, 1)
+    assert.equal(p.snapshot.state, 'kept', p.snapshot.message)
+    assert.equal(sent, p.snapshot.plan.objects)
+    assert.equal(net.requests, sent, 'the OPFS import made no duplicate requests')
+    assert.equal(options.downloadTotal, p.snapshot.plan.wireBytes)
+    assert.equal((await store.held('wire')).size, sent)
+    assert.deepEqual(await sw.caches.keys(), [])
+    await p.clear()
+    manager.fetch = async () => { native++; throw new Error('denied') }
+    net.requests = 0
+    await p.download()
+    assert.equal(native, 2)
+    assert.equal(p.snapshot.state, 'kept')
+    assert.equal(net.requests, sent)
+
+    await p.clear()
+    let aborted = false, transfer
+    const started = Promise.withResolvers()
+    manager.fetch = async id => {
+      transfer = { id, downloaded: 0, result: '', abort: async () => {
+        aborted = true
+        await sw.dispatchLifecycle('backgroundfetchabort', { registration: transfer })
+      } }
+      started.resolve()
+      return transfer
+    }
+    const run = p.download()
+    await started.promise
+    p.pause()
+    await run
+    assert.ok(aborted)
+    await p.download({ gentle: true })
+    assert.equal(p.snapshot.state, 'kept', 'the trickle resumes a pause without a stale abort marker')
+    await p.cancel()
+    await sw.dispatchLifecycle('backgroundfetchabort', { registration: transfer })
+    assert.deepEqual(await sw.caches.keys(), [], 'late abort never recreates a cancelled transfer')
+
+    const old = 'vw-place-v1-sf:' + 'f'.repeat(64) + '-desktop'
+    const other = old.replace('sf:', 'elsewhere:')
+    await sw.caches.open(old)
+    await sw.caches.open(other)
+    await p.refresh()
+    assert.deepEqual(await sw.caches.keys(), [other], 'refresh prunes only superseded transfers of this Place')
+  } finally {
+    delete navigator.serviceWorker
+    delete globalThis.caches
+    delete globalThis.location
+  }
 })

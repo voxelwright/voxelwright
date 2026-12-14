@@ -1305,3 +1305,8 @@ html.quick-menu-open #aim { visibility: hidden !important; }
 }
 html[data-vx-solid="1"] #realm .quick-menu,
 html[data-vx-solid="1"] #realm .quick-menu .qm-plate { background: #1a232a; }
+
+/* Keep steering gestures in the installed game. Scrollable panels own their own scroll areas. */
+@media (pointer: coarse) {
+  html.pwa, html.pwa body { overscroll-behavior: none; touch-action: none; }
+}

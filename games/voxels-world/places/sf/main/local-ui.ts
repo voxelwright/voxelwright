@@ -971,6 +971,11 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
             }
           },
           photo: () => { void startPillars().then((p) => p?.realmLookOptions.photo?.()) },
+          sharePhoto: () => {
+            const pillars = getPillars()
+            if (pillars) pillars.realmLookOptions.sharePhoto?.()
+            else over.notice('Take a cinema photo first.')
+          },
           snapshot: () => { void startPillars().then((p) => p?.realmLookOptions.snapshot?.()) },
         } : {}),
         // Light, Dark or Place live sky (#524, #1506): timezone, geo, and weather adapter come from `PlaceManifest`.

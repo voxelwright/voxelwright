@@ -11,8 +11,9 @@
 // not hold, and only once they are all there does the Place's kept set move to the new release, which removes the old
 // release's orphans. An interrupted update leaves the old release whole.
 //
-// Downloads yield to play: each object waits while the page has near terrain on the wire (`streamBusy`).
+// Yield to near terrain before each foreground object or the handoff to the browser’s transfer scheduler.
 import { FINEST_BAND, FINEST_BAND_MAX, PHONE_DETAIL_MAX } from './far-stream.ts'
+import { backgroundPlace, discardTransfer } from './background-place.ts'
 import { fetchWireCopy } from './stored.ts'
 import { sha256, tileStore, type PlaceRecord, type TileStore } from './tile-store.ts'
 
@@ -315,6 +316,7 @@ export class OfflinePlace {
     const record = await this.store.place(this.source.id)
     const persisted = await this.deps.storage?.persisted?.().catch(() => null) ?? null
     const p = this.current
+    if (p && !this.run) await discardTransfer(this.source.id, p)
     const plan = p ? { wireBytes: p.wireBytes, exact: p.exact, objects: p.objects.length } : null
     let state: OfflineState = 'none'
     if (this.run) state = 'downloading'
@@ -368,10 +370,18 @@ export class OfflinePlace {
       const persisted = await this.deps.storage?.persist?.().catch(() => false) ?? null
       if (stale()) return
       this.set({ state: 'downloading', persisted, message: '' })
-      await downloadObjects(p.objects, {
-        store: this.store, signal: run.signal, fetchCopy: this.deps.fetchCopy, concurrency: o.gentle ? 1 : 4,
-        onProgress: progress => { if (!stale()) this.set({ progress }) },
-      })
+      const onProgress = (progress: Progress) => { if (!stale()) this.set({ progress }) }
+      await quiet(run.signal)
+      if (stale()) return
+      const staged = this.deps.fetchCopy ? undefined : await backgroundPlace(p, held, this.source, run.signal, onProgress, !!o.gentle)
+      if (stale()) return
+      if (staged === 'paused') { this.pause(); return }
+      try {
+        await downloadObjects(p.objects, {
+          store: this.store, signal: run.signal, fetchCopy: staged?.fetchCopy ?? this.deps.fetchCopy,
+          concurrency: o.gentle ? 1 : 4, onProgress,
+        })
+      } finally { await staged?.clear() }
       // Whole: the kept set becomes this release's alone, which removes the old release's orphans. A cancel that came
       // after the last object must not be undone by it.
       if (stale()) return
@@ -399,7 +409,7 @@ export class OfflinePlace {
   async cancel() {
     this.run?.abort(LET_GO)
     this.run = null
-    await this.store.dropPlace(this.source.id)
+    await Promise.all([this.store.dropPlace(this.source.id), discardTransfer(this.source.id)])
     this.set({ state: 'none', progress: null })
     await this.refresh()
   }
@@ -407,7 +417,7 @@ export class OfflinePlace {
   async clear() {
     this.run?.abort(LET_GO)
     this.run = null
-    await this.store.clear()
+    await Promise.all([this.store.clear(), discardTransfer()])
     this.set({ state: 'none', progress: null })
     await this.refresh()
   }
