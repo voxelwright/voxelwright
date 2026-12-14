@@ -176,6 +176,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
   st.lastDrawnShade = null
   st.probeShadeMod = null
   st.probeShadeLayout1 = null
+  st.probeShadeLayout3 = null
   st.probeShadeLayout = null
   st.probeShadePipelines = new Map<string, GPURenderPipeline>()
   st.mirrorsStarted = st.bootMirrors

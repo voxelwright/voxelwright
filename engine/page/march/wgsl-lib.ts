@@ -333,8 +333,9 @@ var<private> nightRed: f32 = 0.0;
 // Limit the warm diffuse bounce on already saturated paint. The street glow
 // was tuned on dark brick, which can take much more amber than bright lacquer.
 var<private> nightPaint: f32 = 0.0;
+var<private> nightLiftScale: f32 = 1.0;
 fn nightT2() -> f32 { let t = clamp(1.0 - g.day / 0.35, 0.0, 1.0); return t * t; }
-fn nightLift(open: f32, ny: f32) -> vec3f { return vec3f(${NIGHT_LIFT.map((v) => v.toFixed(3)).join(', ')}) * (nightT2() * mix(${NIGHT_LIFT_WALL.toFixed(2)}, ${NIGHT_LIFT_UP.toFixed(2)}, clamp(ny, 0.0, 1.0)) * mix(${NIGHT_LIFT_SHELTERED.toFixed(2)}, 1.0, open) / (1.0 + ${NIGHT_LIFT_FALLOFF.toFixed(1)} * nightAlbedo * nightAlbedo)); }
+fn nightLift(open: f32, ny: f32) -> vec3f { return vec3f(${NIGHT_LIFT.map((v) => v.toFixed(3)).join(', ')}) * (nightLiftScale * nightT2() * mix(${NIGHT_LIFT_WALL.toFixed(2)}, ${NIGHT_LIFT_UP.toFixed(2)}, clamp(ny, 0.0, 1.0)) * mix(${NIGHT_LIFT_SHELTERED.toFixed(2)}, 1.0, open) / (1.0 + ${NIGHT_LIFT_FALLOFF.toFixed(1)} * nightAlbedo * nightAlbedo)); }
 fn nightGlow(ny: f32) -> vec3f { let rain = clamp(g.weather.x, 0.0, 1.0); return vec3f(${NIGHT_GLOW.map((v) => v.toFixed(3)).join(', ')}) * (nightT2() * (nightGlowW.x * (1.0 + ${NIGHT_RAIN_GLOW.toFixed(2)} * rain * nightRed) + nightGlowW.y * rain * nightRed) * (1.0 - nightPaint * smoothstep(0.0,0.8,rain)) * (1.0 - clamp(ny, 0.0, 1.0)) * (1.0 - smoothstep(${NIGHT_GLOW_PALE.map((v) => v.toFixed(2)).join(', ')}, nightAlbedo)) / (1.0 + ${NIGHT_LIFT_FALLOFF.toFixed(1)} * nightAlbedo * nightAlbedo)); }
 fn nightNoGiSky() -> f32 { return 1.0 - ${(1 - NIGHT_NO_GI_SKY).toFixed(2)} * nightT2(); }
 ` : ''}const ROOM_LIGHT = 1.6;

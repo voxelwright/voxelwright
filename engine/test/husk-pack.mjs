@@ -737,8 +737,9 @@ const faceSet = (index) => {
   assert.match(boot, /const ensureHusk = \(\) => husk \?\?= \(import\(huskMod\)/, 'the import is lazy, behind ensureHusk')
   assert.match(boot, /if \(huskWanted && setHuskDisplay\) await setHuskDisplay\(true, huskParam\)/, 'the page shows the husk only when ?husk= asks')
   assert.equal([...boot.matchAll(/ensureHusk\(\)/g)].length, 1, 'only turning the switch on creates the view')
-  const staticLines = boot.split('\n').filter((l) => l.includes("from '../husk-view.ts'"))
-  assert.deepEqual(staticLines, ["import type { HuskView } from '../husk-view.ts'"], 'only a type import of the husk view at the top')
+  assert.match(boot, /const huskMod = \['\/page\/husk-view', 'ts'\]\.join\('\.'\)/, 'stage-boot resolves the lazy husk-view module under /page/')
+  const staticLines = boot.split('\n').filter((l) => /from\s+['"][^'"]*husk-view\.ts['"]/.test(l))
+  assert.deepEqual(staticLines, ["import type { HuskView } from '../../../../../engine/page/husk-view.ts'"], 'only a type import of the husk view at the top')
   // The overlay pass reaches the view only through the one source-display slot, and its glass only when it draws.
   assert.match(overlays, /if \(drawSource && sourceDisplay\) sourceDisplay\.recordGlass\?\.\(tail\)/)
   assert.match(overlays, /if \(rSource && sourceDisplay\) sourceDisplay\.recordGlass\?\.\(rpass\)/)

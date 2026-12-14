@@ -227,6 +227,7 @@ try {
   const escPage = await open({ viewport: { width: 1280, height: 720 } })
   const escRes = await escPage.evaluate(async () => {
     const { realmControls } = await import('/page/realm-ui.ts')
+    const { getActiveAppHsm } = await import('/runtime/app-hsm.ts')
     const canvas = document.getElementById('c')
     let locked = false
     Object.defineProperty(document, 'pointerLockElement', { configurable: true, get: () => (locked ? canvas : null) })
@@ -236,7 +237,7 @@ try {
       locked = false
       document.dispatchEvent(new Event('pointerlockchange'))
     }
-    realmControls({
+    const ui = realmControls({
       march: { day: 1, rain: 0, cloud: 0, fog: 0, front: 0 },
       controls: window.__controls,
       hour: () => 12,
@@ -248,6 +249,7 @@ try {
       reset() {},
       watch() {},
     })
+    ui.fold(true)
     const panel = document.getElementById('realm-sky')
     const tick = () => new Promise((r) => setTimeout(r, 60))
 
@@ -263,12 +265,12 @@ try {
     dispatchEvent(new KeyboardEvent('keydown', { code: 'Escape', key: 'Escape', bubbles: true }))
     const closedByKey = panel && panel.hidden
 
-    // 3. Programmatic exitPointerLock must NOT open the settings menu
+    // 3. Programmatic pointer lock release via AppHsm must unlock the pointer and NOT open the settings menu
     locked = true
     document.dispatchEvent(new Event('pointerlockchange'))
-    document.exitPointerLock()
+    const released = getActiveAppHsm().releasePointerLock('test')
     await tick()
-    const stayedClosedOnExit = panel && panel.hidden
+    const stayedClosedOnExit = released === true && !locked && document.pointerLockElement === null && Boolean(panel && panel.hidden)
 
     // 4. Losing window focus (e.g. Alt-Tab) must NOT open the settings menu
     locked = true
@@ -473,9 +475,16 @@ try {
   check(await mpage.evaluate(() => document.getElementById('realm-sky').hidden), 'tapping [x] closes Settings on mobile html.first')
   await mpage.locator('#realm .fold').tap()
   await mpage.waitForTimeout(200)
-  await mpage.touchscreen.tap(360, 420)
+  const backdropTap = await mpage.evaluate(() => {
+    const rect = document.getElementById('realm-sky').getBoundingClientRect()
+    const x = Math.round(innerWidth / 2)
+    const y = Math.round((rect.bottom + innerHeight) / 2)
+    const hit = document.elementFromPoint(x, y)
+    return { x, y, room: Math.round(innerHeight - rect.bottom), hitsBackdrop: Boolean(hit?.classList.contains('esc-backdrop')) }
+  })
+  await mpage.touchscreen.tap(backdropTap.x, backdropTap.y)
   await mpage.waitForTimeout(150)
-  check(await mpage.evaluate(() => document.getElementById('realm-sky').hidden), 'tapping outside backdrop closes Settings on mobile html.first')
+  check(backdropTap.room >= 44 && backdropTap.hitsBackdrop && await mpage.evaluate(() => document.getElementById('realm-sky').hidden), `tapping outside backdrop closes Settings on mobile html.first (tap ${backdropTap.x},${backdropTap.y}, room ${backdropTap.room} px, backdrop ${backdropTap.hitsBackdrop})`)
   await mpage.close()
 
   // On a phone the stalled loader's card keeps its margin on the right too.

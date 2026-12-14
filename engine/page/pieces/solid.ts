@@ -1,4 +1,6 @@
 // The pieces pass WGSL, split from pieces.ts (#1603). `pieceCode` joins the chunks back into one module.
+import { HERO_NIGHT_LIFT, STYLE_C } from '../style.ts'
+
 /** The opaque surface: `evalSolid` and its fragment entry points. */
 export function pieceSolidWgsl(probe: boolean, indirect: boolean): string {
   return /* wgsl */ `fn evalSolid(in: Out) -> vec4f {
@@ -246,6 +248,9 @@ export function pieceSolidWgsl(probe: boolean, indirect: boolean): string {
   let ambGain = select(1.0, wbKnobs.lighting0.z, wbKnobs.fx1.y > 0.5);
   direct *= studioEnvKeep * select(1.0, 0.16, inCabinShell || lining) * seatInteriorDim * sunGain;
   let shadeOpen = select(open, open * ambGain, wbKnobs.fx1.y > 0.5);
+  // Match hero-mesh's Style C night lift share (HERO_NIGHT_LIFT) on painted/vehicle pieces so cars don't take the
+  // road-asphalt upward lift and glow self-lit at night, while loose world rubble keeps the world's full lift.
+  ${STYLE_C ? `nightLiftScale = select(1.0, ${HERO_NIGHT_LIFT.toFixed(2)}, polished || hasLampAxis);` : ''}
   var col = shade(albedo, n, rd, u.sun, direct, shadeOpen, select(rough, 0.18, dynLamp), select(m.glow * (1.0 - brokenLamp), 0.0, dynLamp)) * studioEnvKeep;
   ${probe ? 'var pDiffuse = col; var pClearcoat = vec3f(0.0); var pCoatFactor = 0.0; var pEnv = vec3f(0.0);' : ''}
   // Soft diffused sky light through the front windscreen + subtle leather/alcantara wrap inside the driver cabin
