@@ -197,6 +197,21 @@ export class TileStore {
     if (!this.enabled) return null
     try { return (await this.readPlaces(await this.dir()))['place:' + id] ?? null } catch { return null }
   }
+  /** Check the offline inventory against OPFS. A lost file can leave its index entry
+   * behind. Reconcile under the writer lock so a new batch cannot lose its entries. */
+  async reconcileWire(): Promise<void> {
+    if (!this.enabled) return
+    await navigator.locks.request(directory, async () => {
+      const dir = await this.dir()
+      const index = await this.readIndex(dir)
+      const absent = new Set(Object.keys(index.files).filter(name => name.endsWith('.wire')))
+      if (!absent.size) return
+      for await (const [name, handle] of dir.entries()) if (handle.kind === 'file') absent.delete(name)
+      if (!absent.size) return
+      for (const name of absent) delete index.files[name]
+      await write(dir, 'index', JSON.stringify(index))
+    })
+  }
   /** The hashes held as `kind` (the index, read without a lock: a write in flight may be missing). */
   async held(kind = 'wire'): Promise<Map<string, number>> {
     const out = new Map<string, number>()
@@ -216,7 +231,8 @@ export class TileStore {
       const dir = await this.dir()
       const [index, places] = [await this.readIndex(dir), await this.readPlaces(dir)]
       const keep = kept(places)
-      for (const [name, [bytes]] of Object.entries(index.files)) {
+      for (const [name, [bytes, , pending]] of Object.entries(index.files)) {
+        if (pending) continue
         u.files++
         if (!name.endsWith('.wire')) u.cooked += bytes
         else if (keep.has(name.slice(0, 64))) u.offline += bytes

@@ -6,9 +6,9 @@
 //   - a letter held with Meta (⌘ on a Mac, whose keyup the browser never sends) is let go when Meta comes up;
 //   - a thumb down on the move stick keeps steering when the stick changes side under it.
 //
-//   node test/input-stack.mjs
-import { chromium } from 'playwright'
-import { serve } from './kit.mjs'
+//   node games/voxels-world/test/input-stack.mjs
+import { loadPlaywright, serve } from '../../../engine/test/kit.mjs'
+const { chromium } = await loadPlaywright()
 
 const failures = []
 const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }
@@ -95,6 +95,40 @@ try {
     window.dispatchEvent(new Event('blur'))
   })
   check(await page.evaluate(() => window.__controls.top === 'moving') && !errors.length, 'a tuner can remove itself during cancellation')
+
+  // A single Escape closes the dare. The ordinary Settings handler sees
+  // only an unclaimed Escape, including when the browser unlocks the mouse.
+  await page.evaluate(async () => {
+    const { roamHud } = await import('/games/voxels-world/places/sf/free-roam-ui.ts')
+    const { SPOTS } = await import('/games/voxels-world/places/sf/free-roam-spots.ts')
+    const controls = window.__controls, panel = document.body.appendChild(document.createElement('div'))
+    const leave = controls.push({ name: 'mounted', solid: true })
+    const hud = roamHud({ panel: () => panel }, controls, () => {}, () => hud.hide())
+    const offer = () => hud.show({ spot: SPOTS[0], phase: 'offer' }, 0, false)
+    const log = window.__log
+    log.settings = 0
+    const opened = e => { if (e.code === 'Escape' && !e.defaultPrevented) log.settings++ }
+    addEventListener('keydown', opened)
+    const off = controls.onPointerEscape(() => { log.settings++ })
+    window.__unlock = () => {
+      offer()
+      Object.defineProperty(document, 'pointerLockElement', { value: document.getElementById('c'), configurable: true })
+      document.dispatchEvent(new Event('pointerlockchange'))
+      delete document.pointerLockElement
+      document.dispatchEvent(new Event('pointerlockchange'))
+    }
+    window.__endDare = () => { hud.hide(); off(); removeEventListener('keydown', opened); leave(); panel.remove() }
+    offer()
+  })
+  await page.keyboard.press('Escape')
+  check((await log()).settings === 0 && await page.evaluate(() => window.__controls.top === 'mounted'), 'Escape dismisses just the street dare')
+  await page.keyboard.press('Escape')
+  check((await log()).settings === 1, 'the next unclaimed Escape opens Settings')
+  await page.waitForTimeout(70)
+  await page.evaluate(() => window.__unlock())
+  await page.waitForTimeout(40)
+  check((await log()).settings === 1 && await page.evaluate(() => window.__controls.top === 'mounted'), 'unlock cancels the dare without opening Settings')
+  await page.evaluate(() => window.__endDare())
 
   // Walking past a pickup or vehicle changes the available action mid-stride.
   for (const shift of ['ShiftLeft', 'ShiftRight']) {
@@ -278,6 +312,41 @@ try {
   await tap(MENU)
   p = await plog()
   check(p.jump === 1 && p.menu === 1, `in play the pad's A still jumps (${p.jump}) and Menu asks for the page's menu (${p.menu})`)
+
+  const darePad = await pad.evaluate(async () => {
+    const { roamHud } = await import('/games/voxels-world/places/sf/free-roam-ui.ts')
+    const { SPOTS } = await import('/games/voxels-world/places/sf/free-roam-spots.ts')
+    const controls = window.__controls, panel = document.body.appendChild(document.createElement('div'))
+    const keys = []
+    const pop = controls.push({ name: 'mounted', solid: true, key(code) { keys.push(code); return true } })
+    let retries = 0
+    const hud = roamHud({ panel: () => panel }, controls, () => retries++, () => {})
+    const down = (button, held) => {
+      window.__pad.buttons[button] = { pressed: held, value: Number(held) }
+      controls.poll(0.016)
+    }
+    const spot = SPOTS[0]
+    hud.show({ spot, phase: 'offer' }, 0, false)
+    const hint = panel.querySelector('button').textContent
+    down(13, true); down(13, true); down(13, false)
+    hud.show({ spot, phase: 'ready' }, 0, false)
+    const closeTuner = controls.push({ name: 'radio-tuner', keepHeld: true })
+    down(13, true); down(13, false)
+    closeTuner()
+    const closeModal = controls.push({ name: 'dialog', solid: true, every: true, key() { return true } })
+    down(13, true); down(13, false)
+    closeModal()
+    down(5, true); down(5, false) // RB still cycles chase cameras.
+    down(3, true); down(3, false) // Y still exits the vehicle.
+    hud.hide()
+    down(13, true); down(13, false)
+    pop()
+    controls.poll(0.016) // observe dismount with both triggers released
+    panel.remove()
+    return { retries, hint, keys }
+  })
+  check(darePad.retries === 2 && /D-pad down/i.test(darePad.hint) && darePad.keys.join() === 'KeyC,KeyF,KeyC',
+    'D-pad down retries through a non-solid tuner but stops at a modal, preserving camera and exit controls')
 
   const recoveryAxes = await pad.evaluate(() => {
     const controls = window.__controls, gamepad = window.__pad

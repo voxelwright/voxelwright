@@ -516,6 +516,32 @@ struct FillU { rgb: vec4f, flags: vec4f }
     }
     const bloomParity = [verifyBloomMip(m0, m1), verifyBloomMip(m1, m2), verifyBloomMip(m2, m3)]
 
+    // 2G. Constant-input SPD upsample energy conservation (day & full night): unit-sum upsample weights must preserve
+    // a uniform bright field (ratio spread/mip0 ~= 1.00) with zero amplification in cs_bloom_upsample (#1676).
+    const measureUniformUpsampleRatio = async (nightLevel, skyDayLevel) => {
+      fillHdr(4.0, 4.0, 4.0, false, false)
+      stepGlow(0.05, nightLevel, skyDayLevel)
+      const pyr = blit.bloomPyramidTexture()
+      const spr = blit.bloomSpreadTexture()
+      const base = await readRgba16f(pyr, qW, qH, 0)
+      const out = await readRgba16f(spr, qW, qH, 0)
+      let baseSum = 0, outSum = 0, cnt = 0
+      const margin = 4
+      for (let y = margin; y < qH - margin; y++) {
+        for (let x = margin; x < qW - margin; x++) {
+          const i = (y * qW + x) * 4
+          baseSum += (base.data[i] + base.data[i + 1] + base.data[i + 2]) / 3
+          outSum += (out.data[i] + out.data[i + 1] + out.data[i + 2]) / 3
+          cnt++
+        }
+      }
+      const baseMean = baseSum / Math.max(cnt, 1)
+      const outMean = outSum / Math.max(cnt, 1)
+      return { baseMean, outMean, ratio: baseMean > 1e-4 ? outMean / baseMean : 0 }
+    }
+    const bloomConstDay = await measureUniformUpsampleRatio(0, 1)
+    const bloomConstNight = await measureUniformUpsampleRatio(1, 0)
+
     // ════════════════════════════════════════════════════════════════════════
     // 3. Screen-space blue-noise camera-near dither fade (husk-materials.ts)
     // ════════════════════════════════════════════════════════════════════════
@@ -805,6 +831,7 @@ fn cs(@builtin(global_invocation_id) gid: vec3u) {
       exposure: { expDay, baseExpDay, darkTrace, exitTrace, expGlare, expOutlier, expToolBlit },
       bloomParity,
       bloomHalo,
+      bloomConst: { day: bloomConstDay, night: bloomConstNight },
       dither: {
         farCov: dFar.coverage,
         midCov: dMid1.coverage,
@@ -882,6 +909,9 @@ fn cs(@builtin(global_invocation_id) gid: vec3u) {
   const bh = result.bloomHalo
   check(bh.core > 0.90 && bh.nearRing > bh.farBg + 0.03 && bh.nearRing < bh.core - 0.15 && bh.farBg < 0.72,
     `Bloom SPD localized radial halo falloff (core=${bh.core.toFixed(3)}, nearRing=${bh.nearRing.toFixed(3)}, farBg=${bh.farBg.toFixed(3)})`)
+  const bc = result.bloomConst
+  check(bc.day.baseMean > 0.5 && Math.abs(bc.day.ratio - 1.0) < 0.01 && bc.night.baseMean > 0.5 && Math.abs(bc.night.ratio - 1.0) < 0.01,
+    `Bloom SPD constant-input upsample preserves unit energy (day ratio=${bc.day.ratio.toFixed(4)} [${bc.day.outMean.toFixed(3)}/${bc.day.baseMean.toFixed(3)}], night ratio=${bc.night.ratio.toFixed(4)} [${bc.night.outMean.toFixed(3)}/${bc.night.baseMean.toFixed(3)}])`)
 
   // 5. Faults & timing
   const t = result.timing

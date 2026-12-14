@@ -39,7 +39,7 @@ const LIMIT = 600 // seconds, up to 3,001 map poses including both ends
 const MAX_CELLS = 2_000_000 // beyond the entire Bay map
 const MAX_SPEED = 2500 // cells/s, same discontinuity threshold as the stunt scorer
 const SLACK = 40 // cells, allow for a car length of solver/interpolation jitter
-type Ghost = { seconds: number; path: number[] } // triplets of x, z in cells and heading in degrees
+export type Ghost = { seconds: number; path: number[] } // triplets of x, z in cells and heading in degrees
 
 /** A named road under the car, never a nearby address, destination or neighbourhood. */
 export function streetNameAt(data: MapData | null | undefined, x: number, z: number): string {
@@ -69,7 +69,11 @@ const withinMap = (v: number) => Number.isFinite(v) && Math.abs(v) <= MAX_CELLS
 const metres = (n: number) => Math.round(n * 10) / 10
 const turn = (angle: number) => Math.atan2(Math.sin(angle), Math.cos(angle))
 
-function validGhost(g: Ghost | null | undefined): g is Ghost {
+export function discontinuousDrive(dx: number, dy: number, dz: number, dt: number) {
+  return Math.hypot(dx, dy, dz) > MAX_SPEED * dt + SLACK
+}
+
+export function validGhost(g: Ghost | null | undefined): g is Ghost {
   if (!g || !Number.isFinite(g.seconds) || g.seconds < 1 || g.seconds > LIMIT || !Array.isArray(g.path)) return false
   const p = g.path
   if (p.length !== (Math.ceil(g.seconds * HZ) + 1) * 3) return false
@@ -77,10 +81,79 @@ function validGhost(g: Ghost | null | undefined): g is Ghost {
     if (!Number.isInteger(p[i]) || !withinMap(p[i]) || !Number.isInteger(p[i + 1]) || !withinMap(p[i + 1])
       || !Number.isInteger(p[i + 2]) || Math.abs(p[i + 2]) > 180) return false
     const interval = Math.min(1 / HZ, g.seconds - (i / 3 - 1) / HZ)
-    if (i && Math.hypot(p[i] - p[i - 3], p[i + 1] - p[i - 2]) > MAX_SPEED * interval + SLACK) return false
+    if (i && discontinuousDrive(p[i] - p[i - 3], 0, p[i + 1] - p[i - 2], interval)) return false
   }
-  // This is a point-to-point delivery. A stationary or empty start/finish pair is never a record.
+  // A stationary or empty start/finish pair is never a record.
   return Math.hypot(p.at(-3)! - p[0], p.at(-2)! - p[1]) >= 10 * CELLS
+}
+
+/** One simulation clock for deliveries and street dares. Only record accepted
+ * driving frames. A teleport, stale time step or impossible pose invalidates the run. */
+export function streetTrace() {
+  let seconds = 0
+  let path: number[] = []
+  let px = NaN, py = 0, pz = 0, yaw = 0
+
+  function sample(x: number, z: number, heading: number, into = path) {
+    into.push(Math.round(x), Math.round(z), Math.round(turn(heading) * 180 / Math.PI))
+  }
+  const finishTime = () => Math.round(seconds * 1000) / 1000
+  function complete(points: number[], end: number): Ghost | null {
+    if (end <= LIMIT && points.length < (Math.ceil(end * HZ) + 1) * 3) sample(px, pz, yaw, points)
+    const candidate = { seconds: end, path: points }
+    return validGhost(candidate) ? candidate : null
+  }
+
+  return {
+    get seconds() { return seconds },
+    reset() { seconds = 0; path = []; px = NaN },
+    // A rolling start has a known position at time zero, between reports.
+    begin(x: number, y: number, z: number, heading: number) {
+      seconds = 0; path = []
+      px = x; py = y; pz = z; yaw = heading
+      sample(x, z, heading)
+    },
+    dismount() { px = NaN },
+    update(dt: number, x: number, y: number, z: number, heading: number, running = true) {
+      if (!(dt > 0 && dt <= 0.1) || !withinMap(x) || !withinMap(y) || !withinMap(z) || !Number.isFinite(heading)
+        || (Number.isFinite(px) && discontinuousDrive(x - px, y - py, z - pz, dt))) {
+        return false
+      }
+      if (running) {
+        const before = seconds
+        seconds += dt
+        if (seconds <= LIMIT) {
+          if (!path.length) sample(x, z, heading)
+          const tick = path.length / (3 * HZ)
+          if (tick <= seconds) {
+            const t = (tick - before) / dt
+            sample(px + (x - px) * t, pz + (z - pz) * t, yaw + turn(heading - yaw) * t)
+          }
+        }
+      }
+      px = x; py = y; pz = z; yaw = heading
+      return true
+    },
+    // Another slide can beat the first one before the combo banks. Keep
+    // the exact endpoint without adding it to the running 5 Hz samples.
+    snapshot() { return complete(path.slice(), finishTime()) },
+    finish() {
+      seconds = finishTime()
+      const candidate = complete(path, seconds)
+      path = []
+      return candidate
+    },
+    paint(ctx: CanvasRenderingContext2D, map: Parameters<StreetRecords['mapLayer']>[1], ghost: Ghost, dare = false) {
+      // Accumulated frame fractions can undershoot the recorded millisecond by a few ulps.
+      if (seconds === 0 || seconds + 1e-9 >= ghost.seconds) return
+      const k = Math.floor(seconds * HZ), i = 3 * k, p = ghost.path
+      const t = (seconds - k / HZ) / (Math.min(ghost.seconds, (k + 1) / HZ) - k / HZ)
+      const x = (p[i] + (p[i + 3] - p[i]) * t) / CELLS
+      const z = (p[i + 1] + (p[i + 4] - p[i + 1]) * t) / CELLS
+      const heading = (p[i + 2] + ((p[i + 5] - p[i + 2] + 540) % 360 - 180) * t) * Math.PI / 180
+      drawGhost(ctx, map, x, z, heading, px / CELLS, pz / CELLS, dare)
+    },
+  }
 }
 
 function readBook(raw: string | null) {
@@ -141,9 +214,8 @@ export function createStreetRecords(
   let engine: StuntEngine | null = null
   let nextStreet: string | null = null
   let lastAward = ''
-  let running = false, seconds = 0, bestCombo = 0
-  let path: number[] = []
-  let px = NaN, py = 0, pz = 0, yaw = 0
+  let running = false, bestCombo = 0
+  const trace = streetTrace()
 
   // Read only the bounded, validated values we created. Neither a load nor a retry replays a reward.
   // Save can adopt a different tab's record after this controller opens.
@@ -205,15 +277,10 @@ export function createStreetRecords(
 
   function cancel() {
     running = false
-    seconds = bestCombo = 0
-    px = NaN
-    path = []
+    bestCombo = 0
+    trace.reset()
     nextStreet = null
     engine?.resetSession()
-  }
-
-  function sample(x: number, z: number, heading: number) {
-    path.push(Math.round(x), Math.round(z), Math.round(turn(heading) * 180 / Math.PI))
   }
 
   return {
@@ -231,60 +298,31 @@ export function createStreetRecords(
       pending.clear()
       lastAward = ''
       nextStreet = null
-      px = NaN
+      trace.dismount()
     },
     update(dt, x, y, z, heading, street) {
       if (dt === 0) return // paused
-      if (!(dt > 0 && dt <= 0.1) || !withinMap(x) || !withinMap(y) || !withinMap(z) || !Number.isFinite(heading)
-        || (Number.isFinite(px) && Math.hypot(x - px, y - py, z - pz) > MAX_SPEED * dt + SLACK)) {
-        cancel()
-        return
-      }
-      nextStreet = street
-      if (running) {
-        const before = seconds
-        seconds += dt
-        if (seconds <= LIMIT) {
-          if (!path.length) sample(x, z, heading)
-          const tick = path.length / (3 * HZ)
-          if (tick <= seconds) {
-            const t = (tick - before) / dt
-            sample(px + (x - px) * t, pz + (z - pz) * t, yaw + turn(heading - yaw) * t)
-          }
-        }
-      }
-      px = x; py = y; pz = z; yaw = heading
+      if (!trace.update(dt, x, y, z, heading, running)) cancel()
+      else nextStreet = street
     },
     finish() {
       if (!running) return
       running = false
       refresh()
-      seconds = Math.round(seconds * 1000) / 1000
-      if (seconds <= LIMIT && (!ghost || seconds < ghost.seconds)) {
-        if (path.length < (Math.ceil(seconds * HZ) + 1) * 3) sample(px, pz, yaw)
-        const candidate = { seconds, path }
-        if (validGhost(candidate)) { ghost = candidate; persist() }
-      }
-      path = []
+      const candidate = trace.finish()
+      if (candidate && (!ghost || candidate.seconds < ghost.seconds)) { ghost = candidate; persist() }
       engine?.resetSession()
     },
     cancel,
     forgetRun() { cancel(); refresh(); reset++; ghost = null; persist() },
     get running() { return running },
-    get seconds() { return seconds },
+    get seconds() { return trace.seconds },
     get bestSeconds() { refresh(); return ghost?.seconds ?? 0 },
     get bestCombo() { return bestCombo },
     get records() { refresh(); return [...streets.values()].reverse() },
     mapLayer(ctx, map) {
       if (running) refresh()
-      // Accumulated frame fractions can undershoot the recorded millisecond by a few ulps.
-      if (!running || !ghost || seconds === 0 || seconds + 1e-9 >= ghost.seconds) return
-      const k = Math.floor(seconds * HZ), i = 3 * k, p = ghost.path
-      const t = (seconds - k / HZ) / (Math.min(ghost.seconds, (k + 1) / HZ) - k / HZ)
-      const x = (p[i] + (p[i + 3] - p[i]) * t) / CELLS
-      const z = (p[i + 1] + (p[i + 4] - p[i + 1]) * t) / CELLS
-      const heading = (p[i + 2] + ((p[i + 5] - p[i + 2] + 540) % 360 - 180) * t) * Math.PI / 180
-      drawGhost(ctx, map, x, z, heading, px / CELLS, pz / CELLS)
+      if (running && ghost) trace.paint(ctx, map, ghost)
     },
   }
 }
@@ -292,8 +330,12 @@ export function createStreetRecords(
 // Dashed gold ring stays visible around the player's solid 7.6 px disc when neck and neck.
 // Beyond the map, the arrow points towards the rival instead of showing its own heading.
 function drawGhost(ctx: CanvasRenderingContext2D, map: Parameters<StreetRecords['mapLayer']>[1],
-  x: number, z: number, heading: number, playerX: number, playerZ: number) {
+  x: number, z: number, heading: number, playerX: number, playerZ: number, dare: boolean) {
   const p = map.project(x, z)
+  const player = dare && map.project(playerX, playerZ)
+  const compact = dare && map.width < 150
+  // The driving map looks ahead. Its own pointer sits below the centre.
+  const tied = p && player && Math.hypot(p[0] - player[0], p[1] - player[1]) < 12
   const w = map.width / 2, h = map.height / 2, pad = 15
   if (w < 40 || h <= pad) return
   let dx = p ? p[0] - w : 0, dy = p ? p[1] - h : 0
@@ -315,9 +357,14 @@ function drawGhost(ctx: CanvasRenderingContext2D, map: Parameters<StreetRecords[
   }
   ctx.save()
   ctx.beginPath()
-  ctx.arc(cx, cy, 10.5, 0, 2 * Math.PI)
-  ctx.fillStyle = 'rgba(16,21,25,0.72)'
-  ctx.fill()
+  // A tie on the small driving map needs just a gold halo. Let the
+  // player's own arrow show through instead of stacking both pointers.
+  if (tied) [cx, cy] = player
+  ctx.arc(cx, cy, tied ? (compact ? 11 : 12) : compact ? 9 : 10.5, 0, 2 * Math.PI)
+  if (!tied) {
+    ctx.fillStyle = 'rgba(16,21,25,0.72)'
+    ctx.fill()
+  }
   ctx.strokeStyle = '#101519'
   ctx.lineWidth = 3.5
   ctx.stroke()
@@ -326,18 +373,21 @@ function drawGhost(ctx: CanvasRenderingContext2D, map: Parameters<StreetRecords[
   ctx.lineWidth = 2
   ctx.stroke()
   ctx.setLineDash([])
-  ctx.save()
-  ctx.translate(cx, cy)
-  ctx.rotate(angle)
-  ctx.beginPath()
-  ctx.moveTo(0, -7)
-  ctx.lineTo(5.5, 5)
-  ctx.lineTo(0, 2)
-  ctx.lineTo(-5.5, 5)
-  ctx.closePath()
-  ctx.fillStyle = '#ffd25a'
-  ctx.fill()
-  ctx.restore()
+  if (tied && compact) { ctx.restore(); return }
+  if (!tied) {
+    ctx.save()
+    ctx.translate(cx, cy)
+    ctx.rotate(angle)
+    ctx.beginPath()
+    ctx.moveTo(0, -7)
+    ctx.lineTo(5.5, 5)
+    ctx.lineTo(0, 2)
+    ctx.lineTo(-5.5, 5)
+    ctx.closePath()
+    ctx.fillStyle = '#ffd25a'
+    ctx.fill()
+    ctx.restore()
+  }
   // Prefer the side away from the player's centre marker, flipping inwards at the rim.
   const right = cx < 38 || (cx + 38 <= map.width && dx > -8 && Math.hypot(nx + 24, ny) >= 18)
   const tx = cx + (right ? 24 : -24)

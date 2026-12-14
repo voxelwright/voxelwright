@@ -171,39 +171,28 @@ On the streets, a third Hawk cuts in. Mack calls about boost, Unit 22 reacts, an
 
 Use the owner’s concept art for lighting, framing and mood. Frame the orange car between two distinct cruisers against a warm skyline and a cool dawn sky. Carry the contrast through blue-white exhaust downtown, moving light across a quiet side street and the glow beneath Bay 2’s partly raised shutter. Follow the final script for the time, route, vehicles and action when the illustrations differ.
 
-### After Bay 2 (#1086, December 12)
+### Final script, Act 1 — Mack’s garage (#1086, December 12)
 
-Continue the approved script in Acts 1 and 2. The shutter closes, Mack takes the Blueprint Core from the Toro, and the workbench terminal becomes the name and character picker. Choose one of the three starters below, drive it out and install Valet from Mack’s phone message. Hand control to free roam with North Beach available. Remember the player, car and installation on the next visit.
+5. **The Blueprint Core.** Crossing the threshold in the delivered Toro brings the heavy shutter down and cuts the street noise. Close in on Mack, a fully animated member of the city cast. He circles the smoking car, whistles and opens the frunk. Under the liner he finds a humming cyan-and-gold module. Nobody seals two bridges over a V12. Mack locks the Core in a metal case. The buyer needs time to work out what it is and how to switch it on. Mack asks the driver’s name.
+6. **A clean pass.** Pan to the workbench terminal. Its fictional San Francisco Citizen ID registry lets the player type a local alias and cycle through the packed Style C faces with a live photo. Print the pass, chime and show “Hash queued — Propagating…”. Mack greets the player by name and explains the bridge checks and the dead grid. This is local game fiction. It needs no personal information, account identity or outside lookup.
+7. **One set of keys.** Show the three choices together and let the player inspect each car in the sunlit bay. The Hoshi WRT is rally blue with all-wheel grip, the Valor Duelist is a yellow muscle coupe, and the Marconi 3 is a crimson electric sedan. Mack describes each. Only a confirmed, ready car earns the gift. Keep the identity, keys and paint together across visits. Replaying must preserve existing cars, rewards, money and free test drives.
+8. **Losing heat.** Seat the player in their choice. The shutter rolls up into cool San Francisco daylight. Mack offers to scrub the transponder and swap tags if the Hawks lose sight first. Make the shop available for normal service again after the car drives out.
 
-### Beat Sheet
-1. **Cold open chase:** Player is already driving the high-performance **Toro Furia 6.0**, pursued by SFPD (**Caliber Hawk** cruisers). Gradual on-screen prompts introduce steering, driving, and boost.
-2. **Escape & delivery:** Player breaks sight / hides from the police and delivers the Furia to the designated garage.
-3. **Garage contact & identity setup:**
-   - The mechanic/contact who ordered the Furia is impressed by the player's driving:
-     > *"Hah, they didn't lie about you, what's your name again? I might need someone with skills like yours."*
-   - Player enters their **name** and chooses their **player character model** (selectable from the full cast built so far).
-4. **Starter car reward (1 of 3):**
-   - Contact responds:
-     > *"Nice to meet you, {player}. Here, you'll need this — had a customer for it, but they will not be picking it up."*
-   - Player chooses **1 of 3 starter cars** (**Hoshi WRT** blue, **Valor Duelist** yellow w/ black hood & skirt stripes, or **Marconi 3** red).
-   - Chosen car is persisted as the player's owned starter vehicle: it spawns with them on future loads and can be summoned via Valet.
-   - Contact explains the garage heat-clearing loop:
-     > *"You can come into the shop anytime and I'll help you lose the heat, just make sure you're not followed."*
-5. **Valet app unlock on exit:**
-   - As the player drives/walks out of the garage, a phone message arrives from the mechanic:
-     > *"Sent you this app, this is on us — so you don't get stuck anywhere, consider this company benefits."*
-   - Clicking the message installs the **Valet app** on the player's phone.
-6. **Edge cases & persistence:**
-   - Wrecking, getting busted, or reloading mid-intro recovers cleanly without soft-locking.
-   - Returning players (save has `introCompleted`) skip the intro and spawn with their saved name, character model, Valet app, and starter car (with an option to replay intro if desired).
+### Final script, Act 2 — Valet and free roam (#1086, December 12)
+
+9. **Company benefits.** After the player drives out and spends about three seconds driving on the street, chime and slide up Mack’s message in BayOS. His gift keeps the player from getting stuck. He warns them to stay off the bridges until he calls. **Install Valet app** must install the working app. Confirm with a chime and “Valet installed — Summon your ride anywhere”, then “Intro complete — Welcome to San Francisco”. Leave the driver in North Beach, free to explore without accepting a job. The buyer and the Core remain a mystery.
+
+An interruption resumes at the last safe step, including an unconfirmed choice or a stowed message. Existing players skip the opening silently. Keep their previous progress and restore the saved face, car and installed Valet. A deliberate replay can try another face and car without awarding another starter. Keep **Skip** and the bridge retries available.
 
 ---
 
 ## Pillar 10 — Post-Intro Loop, Economy & Recovery (`v1:loop`)
 
-### Driving without a job (December 12)
+### Driving without a job (#1475, December 12)
 
-Make free roam rewarding across San Francisco, independent of the intro. Give landmarks readable jumps, breakable shortcuts that stay open and pursuit breakers. Offer short street dares on approach, one-button retries, personal bests and minimap ghosts. Let creative collisions with roadside props feed boost and combos, and let bystanders and local FM respond to nearby stunts and wrecks.
+Give drivers reasons to roam San Francisco with no job active and no story progress required. At landmarks, let them read the street, smash through a striped fence, launch off a ramp and drop scaffolding in the path of a pursuit. Remember just the sections their car actually broke. Leave the rest to discover on another lap.
+
+Offer jump, drift and speed dares as a driver pulls up. Let them keep driving or retry in one press, with a personal best and minimap ghost for each spot alongside the existing street records and delivery ghost. Feed real roadside smashes into boost and stunt chains. Give nearby bystanders and local FM time to react to big stunts and wrecks, and a cooldown before they speak again. Keep this play independent of the intro, garage onboarding and phone setup.
 
 ### North Beach in free roam (#1455, December 12)
 

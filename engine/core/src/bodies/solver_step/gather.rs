@@ -20,7 +20,8 @@ impl Bodies {
         };
         sc.found.clear();
         let found = &mut sc.found;
-        let mut ploughed: Vec<[i32; 3]> = Vec::new();
+        const PLOUGH_LIMIT: usize = 48;
+        let mut ploughed: Vec<([i32; 3], u32)> = Vec::new();
         let (mut torn, mut torn_ends, mut tear_left): (Vec<[i32; 3]>, Vec<usize>, usize) = (Vec::new(), Vec::new(), TORN);
         let origin = self.origin;
         joint_bodies.clear();
@@ -252,7 +253,8 @@ impl Bodies {
             let felled_body = self.list[i].felled.is_some();
             let body_upright = turn(rot, [0.0, 1.0, 0.0])[1] > 0.5;
             let felled_upright = felled_body && body_upright;
-            let ploughs_rubble = self.list[i].live.as_ref().is_some_and(|live| live.going() && !live.figure);
+            // Coasting still carries momentum. Sweeps and sampled contacts must agree.
+            let ploughs_rubble = tears || self.list[i].live.as_ref().is_some_and(|live| live.going() && !live.figure);
             let v_pred = [self.list[i].vel[0], self.list[i].vel[1] - G * h, self.list[i].vel[2]];
             let spin_cur = self.list[i].spin;
             let max_pt_speed = dot(v_pred, v_pred).sqrt() + dot(spin_cur, spin_cur).sqrt() * self.list[i].radius;
@@ -332,10 +334,11 @@ impl Bodies {
                     }
                     continue;
                 }
-                // A living thing that is told to go ploughs through loose rubble, from standing too: a car that broke a wall sat on the heap
-                // with its belly caught on it, and could go neither on nor back.
-                if self.list[i].live.as_ref().is_some_and(|live| live.going() && !live.figure) && ploughed.len() < 48 && rubble(self.ground.kind(at[0], at[1], at[2])) {
-                    ploughed.push(at);
+                if ploughs_rubble && rubble(self.ground.kind(at[0], at[1], at[2])) {
+                    // The per-step edit budget must never turn the 49th loose cell into a rigid wall.
+                    if ploughed.len() < PLOUGH_LIMIT {
+                        ploughed.push((at, self.list[i].id));
+                    }
                     if do_sweep {
                         let v_pt = add(v_pred, cross(spin_cur, r));
                         let disp = scale(v_pt, h);
@@ -449,13 +452,20 @@ impl Bodies {
             torn_ends.clear();
         }
         if !ploughed.is_empty() {
+            // These contacts give way without a collision impulse. Attribute each actual cut to one body
+            // (lower id on a simultaneous hit), without inventing a STRUCK event or changing the dust.
             ploughed.sort_unstable();
-            ploughed.dedup();
-            for c in ploughed.iter().step_by(6) {
+            ploughed.dedup_by_key(|p| p.0);
+            let mut cuts = [0; 5 * PLOUGH_LIMIT];
+            for (i, &(c, id)) in ploughed.iter().enumerate() {
                 let kind = self.ground.kind(c[0], c[1], c[2]);
-                self.record(DUST, &[(c[0] as f32 + 0.5).to_bits(), (c[1] as f32 + 0.5).to_bits(), (c[2] as f32 + 0.5).to_bits(), kind as u32, 6]);
+                cuts[5 * i..5 * i + 5].copy_from_slice(&[id, c[0] as u32, c[1] as u32, c[2] as u32, kind as u32]);
+                if i % 6 == 0 {
+                    self.record(DUST, &[(c[0] as f32 + 0.5).to_bits(), (c[1] as f32 + 0.5).to_bits(), (c[2] as f32 + 0.5).to_bits(), kind as u32, 6]);
+                }
             }
-            self.change(ploughed.iter().map(|c| Run { x0: c[0], x1: c[0] + 1, y: c[1], z: c[2], kind: 0 }).collect());
+            self.record(PLOUGH, &cuts[..5 * ploughed.len()]);
+            self.change(ploughed.iter().map(|(c, _)| Run { x0: c[0], x1: c[0] + 1, y: c[1], z: c[2], kind: 0 }).collect());
             ploughed.clear();
         }
         timer.mark(0);

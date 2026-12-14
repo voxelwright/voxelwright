@@ -357,7 +357,9 @@ export function draw(gs: GlowState, encoder: GPUCommandEncoder, from: GlowSource
   const qStepX = 1 / k.quarter[0], qStepY = 1 / k.quarter[1]
   gs.qActiveScratch[0] = qW; gs.qActiveScratch[1] = qH
   const nightBloom = Math.min(1, night * 1.45)
-  const bloomGain = 0.38 + nightBloom * 0.88
+  // Sole owner of overall day/night bloom strength (cs_bloom_upsample is strictly unit-sum): 0.38 by day,
+  // 2.04 at full night (matching the prior 1.62 * 1.26 = 2.0412 constant-field energy without upsample amplification).
+  const bloomGain = 0.38 + nightBloom * 1.66
   const rcasSharp = Number.isFinite(rcas) ? Math.max(0, Math.min(1, rcas)) : 0
   const rainStr = rain > 0 ? rain * 0.4 : 0
   const compMask = (rcasSharp > 1e-4 ? 1 : 0) | (rainStr > 0 ? 2 : 0) | (scopeSize && effDepth ? 4 : 0)

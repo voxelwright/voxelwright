@@ -5,17 +5,17 @@
 //   3. `pieces.ts` & `pillars-loop.ts`: GPU culler is genuinely consumed by `drawIndirect` (never write-only) and no live BVH loop.
 //   4. Shader/numerics hardening (`fog.ts`, `crumbs.ts`, `march.ts`, `lights.ts`, `water.ts`) and `tier2.ts` cloning guard.
 //
-//   node engine/test/w1-renderer-hardening.mjs
+//   node games/voxels-world/test/w1-renderer-hardening.mjs
 import { readFileSync } from 'node:fs'
-import { readSource } from './lib/page-source.mjs'
+import { readSource } from '../../../engine/test/lib/page-source.mjs'
 
 globalThis.GPUBufferUsage ??= { MAP_READ: 1, MAP_WRITE: 2, COPY_SRC: 4, COPY_DST: 8, INDEX: 16, VERTEX: 32, UNIFORM: 64, STORAGE: 128, INDIRECT: 256, QUERY_RESOLVE: 512 }
 globalThis.GPUTextureUsage ??= { COPY_SRC: 1, COPY_DST: 2, TEXTURE_BINDING: 4, STORAGE_BINDING: 8, RENDER_ATTACHMENT: 16 }
 globalThis.GPUShaderStage ??= { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 }
 
-const { createAuxCache } = await import('../page/march.ts')
-const { fxLive, fxNeedsFullPass, glow, postFx } = await import('../page/glow.ts')
-const { pieces } = await import('../page/pieces.ts')
+const { createAuxCache } = await import('../../../engine/page/march.ts')
+const { fxLive, fxNeedsFullPass, glow, postFx } = await import('../../../engine/page/glow.ts')
+const { pieces } = await import('../../../engine/page/pieces.ts')
 
 const failures = []
 const check = (ok, what) => {
@@ -320,7 +320,7 @@ console.log('3. pieces.ts GPU indirect culler is consumed by drawIndirect (never
 // ── 4. Source hardening guards (pillars-loop, march GTAO, fog, crumbs, lights, water, tier2) ──
 console.log('4. Source hardening & dead-work guards')
 {
-  const read = (rel) => readSource(new URL(`../page/${rel}`, import.meta.url), 'utf8')
+  const read = (rel) => readSource(new URL(`../../../engine/page/${rel}`, import.meta.url), 'utf8')
   const pillarsSrc = read('pillars-loop.ts')
   check(!/\binitVoxelBvh\s*\(/.test(pillarsSrc) && !/\bbuildAndUpload\s*\(/.test(pillarsSrc), 'pillars-loop.ts has no live write-only voxel-bvh build/upload loop')
 
@@ -343,7 +343,7 @@ console.log('4. Source hardening & dead-work guards')
   const waterSrc = read('water.ts')
   check(!waterSrc.includes('let h = normalize(f.sun + look)'), 'water.ts shadeBricks guards normalize(f.sun + look)')
 
-  const tier2Src = read('main/tier2.ts')
+  const tier2Src = readSource(new URL('../places/sf/main/tier2.ts', import.meta.url), 'utf8')
   const obsBlock = tier2Src.slice(tier2Src.indexOf('const observeNpcFolk'), tier2Src.indexOf('const lively ='))
   check(!/\breturn\s+list\.map\s*\(/.test(obsBlock), 'tier2.ts observeNpcFolk avoids per-frame list.map() allocation when shotFolkSeeds.size > 0')
 }

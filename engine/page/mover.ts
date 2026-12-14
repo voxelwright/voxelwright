@@ -11,6 +11,7 @@ import { DISPLAY_CUT, type DisplayCore, installMarks, retireCoreEdits, supportsD
 export interface AskFields {
   /** Original crater sequence for a solo blast or a recheck after rehire. */
   displayHit?: number
+  refill?: { id: number; share: number }
   displayCursor?: number
   /** Page edits already sent when asking for a deferred support step. */
   displayThrough?: number
@@ -86,7 +87,7 @@ type Core = DisplayCore & CoreSubset<
   | 'world_edit_transient' | 'world_page_retires_edits' | 'world_retire_edits'
   | 'world_podium' | 'world_set_focus' | 'world_memory_budget' | 'world_regrow'
   | 'world_budget' | 'living_traits' | 'living_mass' | 'living_drive_aux'
-  | 'living_keep' | 'living_wear' | 'bodies_hanging' | 'bodies_asleep_unsupported'
+  | 'living_keep' | 'living_refill' | 'living_wear' | 'bodies_hanging' | 'bodies_asleep_unsupported'
   | 'bodies_asleep_unsupported_at' | 'bodies_asleep_unsupported_some'
   | 'bodies_asleep_unjudged' | 'bodies_cleft_cells' | 'joints_remove'
   | 'ragdoll_enable_reflexes' | 'ragdoll_blast_cover' | 'ragdoll_try_grab'
@@ -452,6 +453,7 @@ async function handle(data: Ask): Promise<void> {
       // by `bodies_set_env` (`rain_intensity`), while an omitted wetness or surface grip override goes as NaN (`drive_aux`, #307).
       core.living_drive_aux?.(ask.drive.id, ask.drive.boost ? 1 : 0, ask.drive.wetness ?? NaN, ask.drive.surfaceGrip ?? NaN)
     }
+    if (ask.refill) core.living_refill?.(ask.refill.id, ask.refill.share)
     if (ask.keep) core.living_keep?.(ask.keep.id, ask.keep.on ? 1 : 0)
     if (ask.end !== undefined) core.living_end(ask.end)
     if (ask.walk) core.living_walk(ask.walk.id, ask.walk.heading, ask.walk.go, ask.walk.side, ask.walk.rise, ask.walk.jump ? 1 : 0)

@@ -212,7 +212,7 @@ fn sampleTentMip(normUv: vec2f, activeW: u32, activeH: u32, mip: u32) -> vec3f {
   let lo = invDim * 0.5;
   let hi = max(lo, (actSize - vec2f(0.5)) * invDim);
   let uv = clamp(normUv * (actSize * invDim), lo, hi);
-  let off = invDim * 0.75;
+  let off = invDim * 1.0;
   let lod = f32(mip);
   let c = textureSampleLevel(srcTex, linSamp, uv, lod).rgb * 0.40;
   let d0 = textureSampleLevel(srcTex, linSamp, clamp(uv + vec2f(-off.x, -off.y), lo, hi), lod).rgb;
@@ -246,10 +246,12 @@ fn cs_bloom_upsample(@builtin(global_invocation_id) gid: vec3u) {
   }
 
   let nightMask = bitcast<f32>(bu.dims.w);
-  var combined = m0 * 0.72 + m1 * 0.22 + m2 * 0.06;
-  if (nightMask > 0.0) {
-    combined += (m2 * 0.40 + m3 * 0.60) * (0.62 * nightMask);
-  }
+  // Unit-sum multi-mip tent combine (1.00 across day, twilight, and night) so cs_bloom_upsample never amplifies
+  // uniform bright fields; night shifts energy from unblurred m0 into m1..m3 for a smooth optical lamp halo while
+  // composite.ts bloomGain remains the sole owner of overall day/night bloom strength.
+  let dayCombined = m0 * 0.56 + m1 * 0.32 + m2 * 0.12;
+  let nightCombined = m0 * 0.12 + m1 * 0.40 + m2 * 0.34 + m3 * 0.14;
+  let combined = mix(dayCombined, nightCombined, clamp(nightMask, 0.0, 1.0));
   textureStore(outMip0, vec2i(gid.xy), vec4f(min(combined, vec3f(60000.0)), 1.0));
 }
 `

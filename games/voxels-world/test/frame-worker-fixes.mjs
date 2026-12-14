@@ -246,6 +246,63 @@ await check('D1: ask.figure uses separate Answer.figure field and never swaps ID
   }
 })
 
+await check('#1475: delayed steps keep the submitting driver and never undo a newer placement', () => {
+  const result = runFreshWorkerProbe(`
+    globalThis.location = new URL('http://localhost/')
+    globalThis.Worker = class { postMessage() {} terminate() {} }
+    globalThis.engine = {}
+    const { createMoverBridge } = await import('../games/voxels-world/places/sf/main/physics-bridge.ts')
+    const { createToldScratch, readInto } = await import('./page/told.ts')
+    const noop = () => {}, car = { id: 7 }, contacts = [], live = [], impactPoses = []
+    const alive = { riding: car, things: [car], heard(_, told) {
+      live.push(told.live.map(s => s.id))
+      impactPoses.push(told.moves.find(m => m.id === car.id)?.pos[0])
+    } }
+    let ticking = false, sent = 0
+    const bridge = await createMoverBridge({
+      query: location.searchParams, stageWorkbench: false, world: { stats: {} }, off: new Set(), moverBudget: { tier: 0 },
+      getPodiumActive: noop, getResetInProgress: noop, getAlive: () => alive, getMe: () => ({ heard: noop }),
+      onRoadContact: (driver, told, left) => contacts.push([driver.id, told.ploughed[0][1], left]),
+      shots: () => ({ heard: noop }), getBodies: () => 1, setBodies: noop,
+      getTicking: () => ticking, setTicking: t => { ticking = t },
+      getTickSentAt: () => sent, setTickSentAt: t => { sent = t },
+      getWorldPace: () => 1, march: { rain: 0 }, getRewind: noop, getShadow: noop, getEars: noop,
+      getCleave: noop, getPillars: noop, getRubble: noop, getStreetLife: noop, getFlames: () => [], folkSeen: new Map(),
+      createToldScratch, readInto, spent: { heard: 0 }, report: { notes: [] },
+    })
+    const piece = { pos: [10, 0, 0], rot: [0, 0, 0, 1] }
+    bridge.moving.set(car.id, piece)
+    const reply = (x, cut = false) => {
+      const words = Uint32Array.of(5, 8, car.id, 0, 0, 0, 0, 0, 0, 0, 11, 12, car.id, 0, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        ...(cut ? [19, 5, car.id, x, 12, -18, 625] : []))
+      const f = new Float32Array(words.buffer)
+      f[3] = x; f[9] = 1
+      bridge.mover.onmessage({ data: { words, age: bridge.moverAge, step: true, bodies: 1, ms: 1 } })
+    }
+    bridge.fallOn(0.05)
+    alive.riding = null
+    reply(20, true)
+    bridge.fallOn(0.05)
+    alive.riding = car
+    reply(25, true) // no driver when this step began
+    bridge.fallOn(0.05)
+    piece.pos = [100, 0, 0]
+    bridge.mover.postMessage({ place: { id: car.id, at: piece.pos, rot: piece.rot } })
+    reply(30, true) // in flight before the retry moved the car by seven metres
+    const afterOldReply = piece.pos[0]
+    bridge.fallOn(0.05)
+    reply(101)
+    console.log(JSON.stringify({ contacts, live, impactPoses, afterOldReply, fresh: piece.pos[0], hasFrom: bridge.went.get(piece).hasFrom }))
+    process.exit(0)
+  `)
+  assert.deepEqual(result.contacts, [[7, 20, true], [7, 30, true]], 'dismount and placement each keep cuts without awarding old hits')
+  assert.deepEqual(result.live, [[7], [7], [], [7]])
+  assert.deepEqual(result.impactPoses, [20, 25, 30, 101], 'damage sees the pose at impact before drawing discards it')
+  assert.equal(result.afterOldReply, 100)
+  assert.equal(result.fresh, 101)
+  assert.equal(result.hasFrom, false, 'no motion from the previous street to the new start')
+})
+
 await check('#1443: a Workbench stage clear retires pending hits and late replies during rehire', () => {
   const reset = runFreshWorkerProbe(`
     import { readFileSync } from 'node:fs'
@@ -1453,8 +1510,8 @@ await check('D16: both pinned module downloads time out and the digest can be fe
     const pins = [], types = { 'content-type': 'application/wasm' }
     let stuck = true
     globalThis.fetch = async url => {
-      if (url.endsWith('/ground')) return Response.json({ core: 'b'.repeat(64) })
-      pins.push(url.at(-1))
+      if (new URL(url, location.href).pathname === '/world/ground') return Response.json({ core: 'b'.repeat(64) })
+      pins.push(String(url).at(-1))
       return new Response(stuck ? new ReadableStream() : readFileSync('./page/core.wasm'), { headers: types })
     }
     bay.setFetchTimeout(60)
@@ -1478,7 +1535,7 @@ await check('D16: a retired pin cannot hang on either the headers or body of the
     for (const phase of ['headers', 'body']) {
       const stall = () => new Promise(() => {})
       globalThis.fetch = async url => {
-        if (url.endsWith('/ground')) return phase === 'headers' ? stall() : { ok: true, json: stall }
+        if (new URL(url, location.href).pathname === '/world/ground') return phase === 'headers' ? stall() : { ok: true, json: stall }
         throw new Error('pin retired')
       }
       outcomes.push(await Promise.race([bay.openPageCore('/stock').catch(e => e.message),
@@ -1496,7 +1553,7 @@ await check('D16: failing pinned makers recover on stock, including after a late
     globalThis.document = { getElementById: () => ({ textContent: JSON.stringify({ core: 'a'.repeat(64) }) }) }
     const bytes = readFileSync('./page/core.wasm'), calls = []
     globalThis.fetch = async url => {
-      calls.push(String(url))
+      calls.push(new URL(url, location.href).pathname)
       return new Response(bytes, { headers: { 'content-type': 'application/wasm' } })
     }
     const bay = await import('./page/bay.ts')

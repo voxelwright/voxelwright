@@ -218,6 +218,7 @@ export class MarchState {
   } | null
   probeShadeMod!: GPUShaderModule | null
   probeShadeLayout1!: GPUBindGroupLayout | null
+  probeShadeLayout3!: GPUBindGroupLayout | null
   probeShadeLayout!: GPUPipelineLayout | null
   probeShadePipelines!: Map<string, GPURenderPipeline>
   mirrorsStarted!: boolean

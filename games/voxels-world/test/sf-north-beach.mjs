@@ -92,12 +92,19 @@ try {
     const summary = document.querySelector('.ds-beach summary')
     summary.parentElement.open = true
     summary.focus()
+    // Wait for the phone's own update. Its tick need not coincide with
+    // the very next render frame, especially during the initial city load.
+    const reflects = async disabled => {
+      const end = performance.now() + 3000
+      while (document.querySelector('.nb-start')?.disabled !== disabled && performance.now() < end) {
+        await new Promise(requestAnimationFrame)
+      }
+      return document.querySelector('.nb-start')?.disabled === disabled && summary.parentElement?.open && document.activeElement === summary
+    }
     engine.police.setWanted(1)
-    await new Promise(requestAnimationFrame)
-    const disabled = document.querySelector('.nb-start').disabled
+    const disabled = await reflects(true)
     engine.police.clear()
-    await new Promise(requestAnimationFrame)
-    const ok = disabled && !document.querySelector('.nb-start').disabled && summary.parentElement?.open && document.activeElement === summary
+    const ok = disabled && await reflects(false)
     if (summary.parentElement) summary.parentElement.open = false
     return !!ok
   })
@@ -164,7 +171,9 @@ try {
       },180)
     })
     assert.ok(await driveToJune(Number(arg('speed', streets ? '117' : '152'))))
-    const end = Date.now() + 82_000
+    // Bound the drive on the same clock as its steering. At reduced frame
+    // rates 82 wall seconds can be only half a trip. Still bound a hung tab.
+    const end = Date.now() + 210_000
     let s, last = 0, stuck = 0
     const taken = new Set()
     const capture = async name => { if (!taken.has(name)) { taken.add(name); await shot(name) } }
@@ -184,7 +193,7 @@ try {
       if (Math.hypot(x - FINISH.x, z - FINISH.z) < 24) break
       stuck = s.speed < 4 ? stuck + 1 : 0
       if (stuck > 15) throw new Error('Car stopped before Columbus')
-    } while (Date.now() < end)
+    } while (s.clock < 82 && Date.now() < end)
     console.log('Last block', s)
     await wait(() => engine.delivery.northBeach.result, 12_000)
     await shot('finish')

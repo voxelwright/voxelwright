@@ -195,8 +195,20 @@ export async function captureBuffers(st: MarchState, options?: BufferCaptureOpti
 
 export function probeShade(st: MarchState, encoder: GPUCommandEncoder, to: Target, queryBuf: GPUBuffer, worldTexView: GPUTextureView, scissor: readonly [number, number, number, number]) {
   if (!st.vis0View || !st.vis1View || !st.lastDrawnShade) return
+  // Regular march-shade uses 12 fragment uniform buffers (the WebGPU core minimum); adding probeQuery in group 1
+  // pushes the pipeline layout to 13 unless the adapter allows >= 13. On 12-UBO devices, trim group 3 binding 8
+  // (waterCaustics) from the probe variant and stub evalWaterCaustics so the layout stays within 12 uniform buffers.
+  const trimCaustics = (st.device.limits?.maxUniformBuffersPerShaderStage ?? 12) < 13
   if (!st.probeShadeMod) {
-    const probeSrc = shadeCode(st.world, shadeDepsFor(st, st.canF16), st.canF16, true, st.canGroundTrails)
+    const baseDeps = shadeDepsFor(st, st.canF16)
+    const probeDeps = trimCaustics
+      ? {
+          ...baseDeps,
+          WATER_CAUSTICS_BINDING: '',
+          WATER_CAUSTICS_WGSL: 'fn evalWaterCaustics(worldPosRel: vec3f, normal: vec3f, sunVis: f32, viewDist: f32, pixelWidthCells: f32) -> vec3f { return vec3f(0.0); }',
+        }
+      : baseDeps
+    const probeSrc = shadeCode(st.world, probeDeps, st.canF16, true, st.canGroundTrails)
     st.probeShadeMod = st.device.createShaderModule({ label: 'march-shade-probe', code: probeSrc })
     st.probeShadeLayout1 = st.device.createBindGroupLayout({
       label: 'march-shade-probe-bgl1',
@@ -213,11 +225,46 @@ export function probeShade(st: MarchState, encoder: GPUCommandEncoder, to: Targe
         { binding: 9, visibility: st.F, storageTexture: { access: 'write-only', format: 'rgba32float' } },
       ],
     })
-    st.probeShadeLayout = st.device.createPipelineLayout({ bindGroupLayouts: [st.shadeLayout0, st.probeShadeLayout1, st.shadeLayout2, st.shadeLayout3] })
+    if (trimCaustics) {
+      const bgl3Entries: GPUBindGroupLayoutEntry[] = [
+        { binding: 0, visibility: st.F, buffer: { type: 'uniform' } },
+        { binding: 1, visibility: st.F, texture: { sampleType: 'depth', viewDimension: '2d-array' } },
+        { binding: 2, visibility: st.F, sampler: { type: 'comparison' } },
+        { binding: 3, visibility: st.F, texture: { sampleType: 'float', viewDimension: '2d' } },
+        { binding: 4, visibility: st.F, sampler: { type: 'filtering' } },
+        { binding: 5, visibility: st.F, texture: { sampleType: 'float', viewDimension: '3d' } },
+        { binding: 6, visibility: st.F, sampler: { type: 'filtering' } },
+        { binding: 7, visibility: st.F, buffer: { type: 'uniform' } },
+        { binding: 9, visibility: st.F, buffer: { type: 'uniform' } },
+        { binding: 10, visibility: st.F, texture: { sampleType: 'float', viewDimension: '2d-array' } },
+        { binding: 11, visibility: st.F, sampler: { type: 'filtering' } },
+        { binding: 12, visibility: st.F, texture: { sampleType: 'float', viewDimension: '2d' } },
+        { binding: 13, visibility: st.F, sampler: { type: 'filtering' } },
+        { binding: 14, visibility: st.F, buffer: { type: 'read-only-storage' } },
+      ]
+      if (st.canGroundTrails) {
+        bgl3Entries.push(
+          { binding: 15, visibility: st.F, texture: { sampleType: 'float', viewDimension: '2d' } },
+          { binding: 16, visibility: st.F, sampler: { type: 'filtering' } },
+        )
+      }
+      st.probeShadeLayout3 = st.device.createBindGroupLayout({
+        label: 'march-shade-probe-bgl3',
+        entries: bgl3Entries,
+      })
+    }
+    st.probeShadeLayout = st.device.createPipelineLayout({
+      bindGroupLayouts: [
+        st.shadeLayout0,
+        st.probeShadeLayout1,
+        st.shadeLayout2,
+        st.probeShadeLayout3 ?? st.shadeLayout3,
+      ],
+    })
   }
   if (!st.probeShadeMod || !st.probeShadeLayout1 || !st.probeShadeLayout) return
   const s = st.lastDrawnShade
-  const key = shadeKeyOf(st, s.mirrors, s.foggy, s.night, s.isUnder, s.occ, s.format, false, s.useGtao, s.useCluster, s.useGi, s.useRestir, s.useSplitRefl, s.useClusterGobo, s.useCaustics, s.useStudioPodium)
+  const key = shadeKeyOf(st, s.mirrors, s.foggy, s.night, s.isUnder, s.occ, s.format, false, s.useGtao, s.useCluster, s.useGi, s.useRestir, s.useSplitRefl, s.useClusterGobo, trimCaustics ? false : s.useCaustics, s.useStudioPodium)
   let pipe = st.probeShadePipelines.get(key)
   if (!pipe) {
     pipe = createRenderPipeline(st.device, {
@@ -239,7 +286,7 @@ export function probeShade(st: MarchState, encoder: GPUCommandEncoder, to: Targe
           USE_CLUSTER_GOBO: s.useCluster && s.useClusterGobo && s.night && !s.isUnder && !st.fastShadeOn ? 1 : 0,
           USE_GI: s.useGi && !s.isUnder ? 1 : 0,
           USE_RESTIR: s.useRestir && s.night && !s.isUnder ? 1 : 0,
-          USE_WATER_CAUSTICS: s.useCaustics && !s.isUnder ? 1 : 0,
+          USE_WATER_CAUSTICS: !trimCaustics && s.useCaustics && !s.isUnder ? 1 : 0,
           USE_BRICK_SURFACE: st.brickSurfaceEnabled && !s.isUnder && !st.fastShadeOn ? 1 : 0,
           USE_GROUND_TRAILS: st.canGroundTrails && st.groundTrailsEnabled && !s.isUnder && !st.fastShadeOn ? 1 : 0,
           USE_FOLIAGE_SHADE: st.foliageShadeEnabled && !s.isUnder && !st.fastShadeOn ? 1 : 0,
@@ -272,6 +319,40 @@ export function probeShade(st: MarchState, encoder: GPUCommandEncoder, to: Targe
       { binding: 9, resource: worldTexView },
     ],
   })
+  const probeBg3 = st.probeShadeLayout3
+    ? (() => {
+        const cloudView = st.extVolClouds?.view ?? st.volCloudsFallbackView
+        const trailView = st.extGroundTrails?.textureView ?? st.groundTrailFallbackView
+        const brickBuf = st.extBrickSurface?.buffer ?? st.brickSurfaceFallbackBuf
+        const bg3Entries: GPUBindGroupEntry[] = [
+          { binding: 0, resource: { buffer: st.extDynShadows?.uniformBuffer ?? st.dynShadowFallbackUniform } },
+          { binding: 1, resource: st.extDynShadows?.shadowTextureView ?? st.dynShadowFallbackView },
+          { binding: 2, resource: st.extDynShadows?.compareSampler ?? st.dynShadowFallbackCmp },
+          { binding: 3, resource: st.extSkyLut?.skyView ?? st.skyViewFallbackView },
+          { binding: 4, resource: st.extSkyLut?.skyViewSampler ?? st.skyFallbackLinear },
+          { binding: 5, resource: st.extSkyLut?.aerialView ?? st.skyAerialFallbackView },
+          { binding: 6, resource: st.extSkyLut?.clampSampler ?? st.skyFallbackLinear },
+          { binding: 7, resource: { buffer: st.extSkyLut?.shBuffer ?? st.skyShFallbackBuf } },
+          { binding: 9, resource: { buffer: st.extCatenaryWires?.shadowUniformBuffer ?? st.wireShadowFallbackUniform } },
+          { binding: 10, resource: st.extCatenaryWires?.shadowTextureView ?? st.wireShadowFallbackView },
+          { binding: 11, resource: st.extCatenaryWires?.shadowSampler ?? st.wireShadowFallbackSamp },
+          { binding: 12, resource: cloudView },
+          { binding: 13, resource: st.extVolClouds?.sampler ?? st.skyFallbackLinear },
+          { binding: 14, resource: { buffer: brickBuf } },
+        ]
+        if (st.canGroundTrails) {
+          bg3Entries.push(
+            { binding: 15, resource: trailView },
+            { binding: 16, resource: st.extGroundTrails?.sampler ?? st.groundTrailFallbackSamp },
+          )
+        }
+        return st.device.createBindGroup({
+          label: 'march-shade-probe-bg3',
+          layout: st.probeShadeLayout3,
+          entries: bg3Entries,
+        })
+      })()
+    : resolveShadeBind3(st)
   const pass = encoder.beginRenderPass({
     label: 'march-shade-probe',
     colorAttachments: [{ view: to.color, loadOp: 'load', storeOp: 'store' }],
@@ -282,7 +363,7 @@ export function probeShade(st: MarchState, encoder: GPUCommandEncoder, to: Targe
   pass.setBindGroup(0, st.shadeBind0)
   pass.setBindGroup(1, probeBg1)
   pass.setBindGroup(2, resolveShadeBind2(st))
-  pass.setBindGroup(3, resolveShadeBind3(st))
+  pass.setBindGroup(3, probeBg3)
   pass.draw(3)
   pass.end()
 }

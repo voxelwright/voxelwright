@@ -4,6 +4,8 @@
 import { roadblocks } from '../../../../../engine/page/road-stream.ts'
 import { boxes } from '../../../../../engine/page/edits.ts'
 import { BARRIER_M, BayRun, FORK_M, OPENING_SPEED, bridgeBarricade, downtownRoute, seesCar, type Scene } from '../intro/act-zero.ts'
+import type { MackStory } from '../intro/mack.ts'
+import { OPENING_WAIT_S } from '../intro/opening.ts'
 import type { OpeningHud } from '../intro/run-ui.ts'
 import { drawRaceMapLayer, type RaceMapCop, type RaceMapContext, type RaceMapTransform, type RaceMapState } from '../../../../../engine/page/racing/race-minimap.ts'
 import type { Feature } from '../../../../../engine/page/feature-registry.ts'
@@ -20,12 +22,13 @@ export type IntroStreet = Pick<Street, 'spawnRacer' | 'spawnDriven' | 'drive' | 
 export interface IntroInit {
   opening?: {
     hud: OpeningHud
+    mack: MackStory
     reveal(): void
     boosted(): boolean
     inCar(car: Thing): boolean
     delivered(): boolean
     cancelDelivery(): void
-    finish(scene: Scene): void
+    finish(scene: string): void
   }
   /** The model every police car is (`patrol`, the Caliber Interceptor). The intro waits for it and never uses another. */
   police: string
@@ -69,7 +72,7 @@ export interface IntroEvent { t: number; kind: string; s: number; note?: string 
 
 export interface IntroFeature extends Feature<'intro', IntroInit> {
   readonly state: IntroState
-  readonly scene: Scene | null
+  readonly scene: Scene | MackStory['scene']
   mapLayer(ctx: RaceMapContext, map: RaceMapTransform): void
   skip(): void
   /** Metres along the route the K3 is (its last fix on it). */
@@ -86,8 +89,6 @@ export interface IntroFeature extends Feature<'intro', IntroInit> {
   approachBay(): Promise<boolean>
 }
 
-/** How long the intro waits for the police's model and the street before it says it failed (seconds). */
-const WAIT_S = 90
 /** How long a wreck holds before the K3 is put back (seconds). */
 const WRECK_HOLD_S = 1.5
 /** A blow on the K3 near the roadblock that slows it faster than this (cells a second, a second: 2 g) is a wreck there. */
@@ -486,8 +487,9 @@ function stepOpening(init: IntroInit, open: NonNullable<IntroInit['opening']>, s
     log('delivered')
     init.alive.race.keep = false
     open.hud.destroy()
-    open.finish('done')
     run = null
+    open.mack.begin(k3)
+    k3 = null
     return
   }
   const at = where?.at, m = fix.s / M, fromEnd = (route.length - fix.s) / M
@@ -597,16 +599,24 @@ export const introFeature: IntroFeature = {
     since = 0; clock = 0; starting = false; roadTold = ''; heldAt = -Infinity; lastWarmX = NaN; lastWarmZ = NaN
     events.length = 0
     clearPack(null)
+    if (init.opening?.mack.resuming) {
+      state = 'escaped'
+      init.opening.hud.destroy()
+      init.opening.mack.begin(null)
+      log('resumed')
+      return
+    }
     log('waiting')
   },
   get state() { return state },
-  get scene() { return run?.scene ?? null },
+  get scene() { return run?.scene ?? o?.opening?.mack.scene ?? null },
   mapLayer(ctx, map) {
     if (!run || state !== 'chase') return
     radar.time = clock
     drawRaceMapLayer(ctx, map, radar)
   },
   skip() {
+    if (o?.opening?.mack.scene) { o.opening.mack.skip(); return }
     if (!o?.opening || (!run && state !== 'failed') || run?.scene === 'done') return
     const open = o.opening, stage = run?.scene ?? 'bridge'
     open.cancelDelivery()
@@ -642,7 +652,9 @@ export const introFeature: IntroFeature = {
       log('jump', `${metres} m, ${mode}`)
     }, (e) => fail(`the world at ${metres} m did not load: ${String(e)}`))
   },
+  onLights(lights) { o?.opening?.mack.lights(lights) },
   onTick(dt: number, frame: EngineFrame) {
+    if (o?.opening?.mack.scene) { o.opening.mack.tick(dt); return }
     if (!o || state === 'off' || (state === 'escaped' && !run) || state === 'failed') return
     const init = o, world = dt * frame.worldRate
     clock += world
@@ -653,7 +665,7 @@ export const introFeature: IntroFeature = {
       street?.warmAt(p.x, p.z)
       if (starting) return
       if (street?.hasModel(init.police) && (recovering || init.ready(p.x, p.z))) { starting = true; void street.macro.load(); void begin().catch((e) => fail(String(e))); return }
-      if (since > WAIT_S) fail(street ? `the ${init.police === 'patrol' ? 'Caliber Interceptor' : init.police} did not load` : 'no street life here')
+      if (since > OPENING_WAIT_S) fail(street ? `the ${init.police === 'patrol' ? 'Caliber Interceptor' : init.police} did not load` : 'no street life here')
       return
     }
     if (!k3 || !street) return
@@ -765,6 +777,7 @@ export const introFeature: IntroFeature = {
     if (k3 && o) o.alive.unpilot(k3)
     if (o) o.alive.race.keep = false
     o?.opening?.hud.destroy()
+    o?.opening?.mack.destroy()
     run = null; dots.length = 0; radar.route = []
     o = null; k3 = null; state = 'off'; held = false
   },

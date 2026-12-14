@@ -2194,6 +2194,8 @@ export async function far(
     const eyeV = eyeVelocity.update(ex, ez, nowPerf)
     const lead = lookahead(eyeV[0], eyeV[1], aheadParams), leadX = lead.dx, leadZ = lead.dz
     const driving = Math.hypot(eyeV[0], eyeV[1]) >= 100 || nowPerf - startPerf < 500
+    // A reversal opens the detail pace once, before the tiles below read it (#1663).
+    if (driving) pace.turned(view.forward[0], view.forward[2], nowPerf)
     const isPhone = DEVICE === 'phone'
     const unseenMaxD = isPhone ? 7_500 : 30_000
     const evictCooldownMs = isPhone ? 20_000 : 8_000
@@ -2378,7 +2380,7 @@ export async function far(
         // Leave slots for near terrain even if its first request starts mid-flight.
         const key = w.packUrl ?? w.t.key
         if (finerComing >= 2 || !pace.allowed(w.band, key, nowPerf, driving)) continue
-        pace.start(w.band, key, nowPerf)
+        pace.start(w.band, key, nowPerf, view.forward[0], view.forward[2])
       }
       void load(w.t, w.band < 0 ? C : w.band)
     }

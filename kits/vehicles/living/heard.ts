@@ -614,6 +614,7 @@ export function createLivingHeard(ls: LivingShared): Pick<Living, "huskCars" | "
         if (thing) {
           const repairChanged = thing.state?.needsRepair !== state.needsRepair
           thing.state = state
+          if (thing === ls.riding && answer.step) ls.awaitingDrivePose = false
           if (thing === ls.riding) ls.roadPulse = Math.max(ls.roadPulse, state.roadPulse ?? 0)
           if (thing === ls.riding && repairChanged) ls.syncRepairBtn()
           // A rolling vehicle's LIVE frame is [steer_rad, 0, 0, 1] (#333); anything else is a real turn (a body

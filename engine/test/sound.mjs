@@ -13,6 +13,7 @@ import { join } from 'node:path'
 import { CEILING, NOTE, SET, Synth } from '../page/sound/dsp.ts'
 import { compile, patch, sounds } from '../page/sound/patch.ts'
 import { BREAK, HIT, MATERIALS, WORLD } from '../page/sound/kinds.ts'
+import { worldHushControl } from '../page/sound/sound.ts'
 import { hearing } from '../page/sound/world.ts'
 import * as ears from './ears.mjs'
 import { arg } from './kit.mjs'
@@ -435,7 +436,7 @@ console.log('Pause while driving')
     spent: 0,
     out: null,
     hear: () => ({ gain: 1, pan: 0, lp: 20000, late: 0, far: 0 }),
-    set(w, v) { sets.set(w, v); pendingSets.push(w, v) },
+    ...worldHushControl((w, v) => { sets.set(w, v); pendingSets.push(w, v) }),
     flush() {
       flushes++
       for (let i = 0; i < pendingSets.length; i += 2) s.set(pendingSets[i], pendingSets[i + 1])
@@ -501,6 +502,16 @@ console.log('Pause while driving')
   h.frame([0, 20, 0], 0, 1 / 60)
   const resumedDb = renderDb(0.35)
   check(resumedDb > -35, `engine sound returns cleanly after unpause (${resumedDb.toFixed(1)} dB)`)
+
+  voice.setWorldHushFloor(0.97)
+  h.frame([0, 20, 0], 0, 1 / 60)
+  check(sets.get(SET.worldHush) >= 0.95, 'closing the garage shutter cuts street sound')
+  h.setPaused(true)
+  voice.setWorldHushFloor(0)
+  check(sets.get(SET.worldHush) === 1, 'opening the shutter cannot unmute a paused game')
+  h.setPaused(false)
+  h.frame([0, 20, 0], 0, 1 / 60)
+  check(sets.get(SET.worldHush) === 0, 'opening the shutter restores the street bus')
 }
 
 if (failures.length) { console.error(`FAILED\n  ${failures.join('\n  ')}`); process.exit(1) }

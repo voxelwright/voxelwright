@@ -59,6 +59,7 @@ export function createAvatarController(deps: AvatarControllerDeps): AvatarContro
   const savedNpcOverrides = new Map<number, string>()
   let savedRoster: { residents: readonly string[]; specialists: Parameters<CharacterRenderer['setResidentRoster']>[1] } | null = null
   let rebindGen = 0
+  let useDefault = true
 
   const ensureRenderer = async (): Promise<CharacterRenderer> => {
     if (renderer) return renderer
@@ -90,15 +91,17 @@ export function createAvatarController(deps: AvatarControllerDeps): AvatarContro
   const ctrl: AvatarController = {
     async use(nameOrUrl, opts) {
       savedPlayerAvatar = { nameOrUrl, opts }
+      useDefault = false
       const r = await ensureRenderer()
       const info = await r.setPlayerAvatar(nameOrUrl, opts)
+      if (!info) throw new Error(`could not equip character "${nameOrUrl}"`)
       syncVaultAbility(info)
       resetTaa()
-      if (!info) throw new Error(`could not equip character "${nameOrUrl}"`)
       return info
     },
     clear() {
       savedPlayerAvatar = null
+      useDefault = false
       syncVaultAbility(null)
       if (!renderer) return
       void renderer.setPlayerAvatar(null)
@@ -149,6 +152,7 @@ export function createAvatarController(deps: AvatarControllerDeps): AvatarContro
       const r = await ensureRenderer()
       const info = await r.loadBuffer(slug, buf, file.name)
       if (equip) {
+        useDefault = false
         await r.setPlayerAvatar(info.id)
         syncVaultAbility(info)
       }
@@ -237,6 +241,7 @@ export function createAvatarController(deps: AvatarControllerDeps): AvatarContro
       const r = await ensureRenderer()
       const info = await r.load(freshUrl, { force: true })
       if (opts.equip !== false) {
+        useDefault = false
         await r.setPlayerAvatar(info.id)
         syncVaultAbility(info)
       }
@@ -293,7 +298,14 @@ export function createAvatarController(deps: AvatarControllerDeps): AvatarContro
     const slug = deps.defaultPlayerAvatar
     folk.hideOwn = true
     const shown = setTimeout(() => { folk.hideOwn = false }, HIDE_OWN_WHILE_LOADING_MS)
-    void deps.afterNearPaint.then(() => ctrl.use(slug)).catch((e: unknown) => {
+    void deps.afterNearPaint.then(async () => {
+      // A resumed ID can arrive before the first paint or during the default
+      // skin download. Warm the model without equipping it over that choice.
+      if (!useDefault) return
+      const r = await ensureRenderer()
+      await r.load(slug)
+      if (useDefault) await ctrl.use(slug)
+    }).catch((e: unknown) => {
       console.warn(`player character "${slug}" failed to load:`, e instanceof Error ? e.message : String(e))
     }).finally(() => { clearTimeout(shown); folk.hideOwn = false })
   }

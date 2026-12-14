@@ -1,13 +1,31 @@
 // The opening owns the start only for a new solo game or an explicit replay.
 // A visit from an older build without an intro record is a returning player too.
-import type { IntroRecord } from '../../../../../engine/page/save.ts'
+import type { Living, Thing } from '../../../../../engine/page/living.ts'
+import { replayIntro } from '../../../../../engine/page/remember.ts'
+import type { IntroRecord, Save } from '../../../../../engine/page/save.ts'
+import { introSession } from '../../../../../engine/page/driver.ts'
 
 // Just under seven degrees above the horizon. Keep the same sun through
 // the handoff so the street outside the workshop does not jump to noon.
 export const BAY_DAWN_HOUR = 6.48
+/** The opening's load budget for the first street and vehicle models, including a cold restart inside Bay 2. */
+export const OPENING_WAIT_S = 90
+
+/** On a fresh drive or a resumed visit the first car waits for the renderer's
+ * initial pipelines. A failed or superseded model can be released right away. */
+export async function waitForOpeningCar(alive: Pick<Living, 'heroStatus'>, car: Thing, live: () => boolean = () => true) {
+  const until = performance.now() + OPENING_WAIT_S * 1000
+  while (car.alive && live()) {
+    const status = car.hero ? alive.heroStatus(car).status : 'ready'
+    if (car.state && status === 'ready') return true
+    if (status === 'failed' || performance.now() >= until) return false
+    await new Promise(requestAnimationFrame)
+  }
+  return false
+}
 
 export function startOpening(query: URLSearchParams, saved: IntroRecord | null | undefined, returning: boolean, publicGame: boolean): boolean {
-  if (query.get('delivery') === '1' || query.has('shared') || query.has('join') || query.has('lobbies') || query.has('scenario')) return false
+  if (query.get('delivery') === '1' || query.has('shared') || query.has('realm') || query.has('join') || query.has('lobbies') || query.has('scenario')) return false
   if (query.has('intro')) return query.get('intro') === '1'
   if (query.has('at') || query.has('ll') || query.has('first') || query.has('arrival') || query.has('boards') || query.has('studio') || query.has('headless')) return false
   if (saved ? saved.state !== 'unseen' : returning) return false
@@ -16,6 +34,18 @@ export function startOpening(query: URLSearchParams, saved: IntroRecord | null |
 
 /** The old highway is retained for the long-distance driving checks only. */
 export const highwayTest = (q: URLSearchParams) => q.get('route') === '101'
+
+/** Decide on the run synchronously, before another tab can finish while the world loads. */
+export function bindOpening(store: Save, play: boolean, stale: () => void) {
+  const previous = store.get('intro')
+  if (play) {
+    if (!previous) {
+      store.set('intro', { state: 'unseen' })
+      store.flush()
+    } else if (previous.state !== 'unseen') replayIntro(store)
+  }
+  return introSession(store, stale)
+}
 
 export function afterOpening(href: string): string {
   const url = new URL(href)

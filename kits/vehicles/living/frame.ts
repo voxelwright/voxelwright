@@ -252,6 +252,7 @@ export function createLivingFrame(ls: LivingShared): Pick<Living, "lights" | "fr
           ls.sirenAudioOn = false
           ls.o.audio?.siren?.(null)
         }
+        const reported = ls.prevAt && ls.riding.state
         if (ls.prevAt) {
           const ivx = (at.at[0] - ls.prevAt[0]) / dt, ivy = (at.at[1] - ls.prevAt[1]) / dt, ivz = (at.at[2] - ls.prevAt[2]) / dt
           if (Math.hypot(ivx, ivy, ivz) < 2500) {
@@ -260,10 +261,10 @@ export function createLivingFrame(ls: LivingShared): Pick<Living, "lights" | "fr
           }
         }
         ls.prevAtScratch[0] = at.at[0]; ls.prevAtScratch[1] = at.at[1]; ls.prevAtScratch[2] = at.at[2]
-        ls.prevAt = ls.prevAtScratch
+        ls.prevAt = ls.awaitingDrivePose ? null : ls.prevAtScratch
         const rightX = -at.front[2], rightZ = at.front[0]
         const rawFwd = ls.velSm[0] * at.front[0] + ls.velSm[2] * at.front[2]
-        fwdSpeed = ls.riding.state ? ls.riding.state.speed * 0.65 + rawFwd * 0.35 : rawFwd
+        fwdSpeed = reported ? reported.speed * 0.65 + rawFwd * 0.35 : rawFwd
         latSpeed = ls.velSm[0] * rightX + ls.velSm[2] * rightZ
         horizSpeed = Math.hypot(ls.velSm[0], ls.velSm[2])
         longAcc = Math.max(-220, Math.min(220, (fwdSpeed - ls.prevFwd) / Math.max(dt, 0.008)))
@@ -271,9 +272,9 @@ export function createLivingFrame(ls: LivingShared): Pick<Living, "lights" | "fr
         onWheels = ls.riding.state ? ls.riding.state.feet : ls.riding.motor.feet.length
         const grounded = onWheels >= 2
         boostFuel = ls.riding.state ? ls.riding.state.boost : 1
-        boosting = ls.riding.state ? ls.riding.state.boosting : false
-        launching = ls.riding.state ? ls.riding.state.launching : false
-        burnoutCharge = ls.riding.state ? ls.riding.state.burnout : 0
+        boosting = !ls.awaitingDrivePose && (ls.riding.state?.boosting ?? false)
+        launching = !ls.awaitingDrivePose && (ls.riding.state?.launching ?? false)
+        burnoutCharge = ls.awaitingDrivePose ? 0 : ls.riding.state?.burnout ?? 0
         // Suspension landing thump, camera punch & bottom-out scrape sparks after cresting an SF hill.
         const fall = landed(ls.air, onWheels, ls.velSm[1])
         if (fall < -20) {

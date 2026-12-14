@@ -95,6 +95,30 @@ function makeHarness({ los = true, spawnAtOffset = [220, 0] } = {}) {
   }
 }
 
+ok('a scaffold delays only units following in its lane and pursuit resumes after debris clears', () => {
+  const h = makeHarness({ spawnAtOffset: [-200, 0] })
+  h.player.driving = true
+  h.player.speed = 150
+  h.sys.setWantedLevel(2, [0, 100, 0])
+  h.stepSec(4)
+  const [behind, beside, ahead] = h.sys.cruisers
+  assert.ok(behind && beside)
+  h.cruisers.get(beside.id).z = 120
+  if (ahead) h.cruisers.get(ahead.id).x = 160
+  h.stepSec(0.5)
+  assert.equal(h.sys.breakPursuit(0, 200, 0, 1, 0), 0, 'a different level stays clear')
+  const count = h.sys.breakPursuit(0, 100, 0, 1, 0)
+  assert.equal(count, h.sys.cruisers.length - (ahead ? 2 : 1))
+  h.stepSec(3.99, 0.01)
+  assert.equal(h.cruisers.get(behind.id).speed, 0)
+  assert.equal(behind.seesPlayer, false)
+  assert.ok(beside.seesPlayer && h.cruisers.get(beside.id).speed > 0)
+  if (ahead) assert.ok(ahead.seesPlayer)
+  assert.equal(h.sys.stars, 2)
+  h.stepSec(0.02, 0.01)
+  assert.ok(behind.seesPlayer && h.cruisers.get(behind.id).speed > 0)
+})
+
 ok('zero omniscience: unseen crime with 0 witnesses triggers no wanted level', () => {
   const h = makeHarness()
   const reported = h.sys.reportCrime({ kind: 'assault_civilian', at: [0, 100, 0], policeWitness: false, civilianWitnesses: 0 })

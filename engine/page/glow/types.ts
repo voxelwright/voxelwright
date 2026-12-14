@@ -188,6 +188,8 @@ export type GlowPass = GlowDraw & {
   readonly exposureBuffer: GPUBuffer
   /** Active mipmapped SPD bloom pyramid texture (for GPU regression parity tests). */
   bloomPyramidTexture(): GPUTexture | null
+  /** Active quarter-res combined SPD bloom spread texture (for GPU energy-conservation tests). */
+  bloomSpreadTexture(): GPUTexture | null
   /** The exposure the last draw mapped the picture with (before the GPU histogram multiplier, which it does not read back). */
   exposure(): number
   /** Stats from the lazy Render Graph combat optics pass (`null` until first active combat optics frame, #1566). */

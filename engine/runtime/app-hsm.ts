@@ -170,8 +170,8 @@ export interface AppHsm {
   setSettingsEscapeHandler(fn: EscapeHookFn | null): void
   /** Registers a pointer-unlock Escape hearer (e.g. cancelling car entry when pointer lock exits via Escape). */
   onPointerEscape(fn: () => boolean | void): () => void
-  /** Registers a listener invoked when the browser releases pointer lock non-programmatically (e.g. `input.ts` cancel). */
-  onPointerUnlockCancel(fn: () => void): () => void
+  /** Registers a listener invoked when the browser releases pointer lock non-programmatically. Return true if a mode consumed Escape. */
+  onPointerUnlockCancel(fn: () => boolean | void): () => void
   /** Registers a listener invoked on `pointerlockerror` or rejected `requestPointerLock`. */
   onPointerLockError(fn: () => void): () => void
   /** Registers a listener invoked on `pointerlockchange` with the new locked state. */
@@ -216,14 +216,13 @@ function isBrowserHostAvailable(): boolean {
 }
 
 function createBrowserHost(defaultTarget: Element | null): AppHsmHost {
-  const nativeExit = typeof document.exitPointerLock === 'function' ? document.exitPointerLock.bind(document) : null
   return {
     addEventListener: (type, fn, opts) => window.addEventListener(type, fn as EventListener, opts),
     removeEventListener: (type, fn, opts) => window.removeEventListener(type, fn as EventListener, opts),
     docAddEventListener: (type, fn, opts) => document.addEventListener(type, fn as EventListener, opts),
     docRemoveEventListener: (type, fn, opts) => document.removeEventListener(type, fn as EventListener, opts),
     getPointerLockElement: () => document.pointerLockElement,
-    exitPointerLock: () => { nativeExit?.() },
+    exitPointerLock: () => { if (typeof document.exitPointerLock === 'function') document.exitPointerLock() },
     requestPointerLock: (target) => {
       const fn = (target as HTMLElement & { requestPointerLock?(): Promise<unknown> | void }).requestPointerLock
       if (typeof fn !== 'function') return false
@@ -266,7 +265,7 @@ export function createAppHsm(options: AppHsmOptions = {}): AppHsm {
 
   const keyActivityListeners = new Set<(e: KeyEventLike) => void>()
   const pointerEscapeHearers = new Set<() => boolean | void>()
-  const pointerUnlockCancelListeners = new Set<() => void>()
+  const pointerUnlockCancelListeners = new Set<() => boolean | void>()
   const pointerLockErrorListeners = new Set<() => void>()
   const pointerLockChangeListeners = new Set<(locked: boolean, programmatic: boolean) => void>()
   const subscribers = new Set<(snap: AppHsmSnapshot) => void>()
@@ -713,8 +712,9 @@ export function createAppHsm(options: AppHsmOptions = {}): AppHsm {
     if (wasProgrammatic) return
 
     // Non-programmatic unlock: cancel transient play modes (aim/wheel/etc.).
+    let dismissed = false
     for (const fn of [...pointerUnlockCancelListeners]) {
-      try { fn() } catch (err) { console.warn('app-hsm: pointer unlock cancel failed', err) }
+      try { if (fn() === true) dismissed = true } catch (err) { console.warn('app-hsm: pointer unlock cancel failed', err) }
     }
 
     // If a companion `keydown(Escape)` already ran before this `pointerlockchange`, consume it now.
@@ -724,6 +724,10 @@ export function createAppHsm(options: AppHsmOptions = {}): AppHsm {
     }
 
     cancelPendingUnlock()
+    if (dismissed) {
+      armCompanionGuard('pointer-unlock')
+      return
+    }
     const unlockToken = { consumed: false }
     pendingUnlock = unlockToken
 

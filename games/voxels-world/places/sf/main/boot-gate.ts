@@ -1,4 +1,4 @@
-// Honest 'Ready Before Camera Handoff' boot gate (#1611):
+// Honest 'Ready Before Camera Handoff' boot gate (#1611, #1669):
 // Holds the loading cover with honest staged progress (World & Collision -> Fleet Meshes -> Shaders & Warmup)
 // until all four readiness pillars are genuinely complete:
 //   1. All L0/L1/L2 (+ inner L3 `< farFrom`) sectors + street-furniture + mover collision within 250-300 m of spawn
@@ -7,9 +7,23 @@
 //   3. All `'boot'` + `'first5m'` shaders/pipelines compiled + 2 hidden warmup frames + `onSubmittedWorkDone()` done.
 //   4. `play-hud`, `realm-ui`, and audio initialized.
 //
+// Distinguishes optional vs required subsystem failures (#1669):
+//   - Optional failures (`street-furniture`, `mover-collision`, partial world sectors, `fleet-lod2`, `husk-warm`,
+//     `street-life`, `hero-warm`, `kept-cars`, `realm-ui`, `play-hud`, `audio`, `shader-provider:*`,
+//     `hidden-warmup-frames`, `gpu-work-done`) allow degraded playable startup with structured diagnostics and
+//     in-place `retry()` recovery.
+//   - Required failures (`main-tiles`, `survey`, empty/errored `world-sectors`, failed/incomplete `shaders` when not
+//     skipped) NEVER present false success (`stage = 'failed'`, `ready = false`, `dismissed = false`), preserve
+//     diagnostics, signal loader failure, and support in-place `retry()` recovery.
+//
 // Keeps shader/warmup hooks clean and modular (`ShaderWarmupProvider`) so `#1610` (`pipeline-registry.ts`) can plug
 // directly into the same `'boot'` + `'first5m'` gate without merge churn.
+import { loading } from '../../../../../engine/page/loading.ts'
+import { LOCAL } from '../../../../../engine/page/local.ts'
 import { headway, STALL_MS } from './behind-loader.ts'
+import { dismissFailCard, failCard } from './fail-card.ts'
+
+declare global { var VW_LANDING: boolean | undefined }
 
 export type WarmPhase = 'boot' | 'first5m' | 'idle' | 'lazy' | 'studio'
 
@@ -27,7 +41,19 @@ export interface ShaderWarmupProvider {
   readonly latePipelineCompiles?: number
 }
 
-export type BootGateStage = 'world-collision' | 'fleet-meshes' | 'shaders-warmup' | 'ready'
+export type BootGateStage = 'world-collision' | 'fleet-meshes' | 'shaders-warmup' | 'ready' | 'failed'
+export type BootGateSeverity = 'optional' | 'required'
+export type BootGateFailureKind = 'false' | 'empty' | 'timeout' | 'error' | 'stalled' | 'stopped'
+
+export interface BootGateDiagnostic {
+  readonly subsystem: string
+  readonly stage: BootGateStage
+  readonly severity: BootGateSeverity
+  readonly kind: BootGateFailureKind
+  readonly message: string
+  readonly atMs: number
+  readonly attempt: number
+}
 
 export interface SpawnCorridor {
   /** Corridor endpoint in world cells `[x, z]`. */
@@ -46,9 +72,13 @@ export interface BootGateWorldProgress {
 export interface BootGateSnapshot {
   readonly stage: BootGateStage
   readonly ready: boolean
+  readonly failed: boolean
   readonly dismissed: boolean
+  readonly attempt: number
+  readonly canRetry: boolean
   readonly startedAtMs: number
   readonly readyAtMs: number
+  readonly failedAtMs: number
   readonly dismissedAtMs: number
   readonly spawnCenterCells: readonly [number, number, number]
   readonly spawnRadiusM: number
@@ -89,6 +119,8 @@ export interface BootGateSnapshot {
     readonly latePipelineCompiles: number
   }
   readonly degraded: readonly string[]
+  readonly requiredFailed: readonly string[]
+  readonly diagnostics: readonly BootGateDiagnostic[]
 }
 
 export interface BootGateDeps {
@@ -145,7 +177,12 @@ export interface BootGateDeps {
     step(stage: 'world' | 'fleet' | 'shaders'): void
     stageProgress(stage: 'world' | 'fleet' | 'shaders', share: number): void
     shaderProgress(done: number, total: number): void
+    fail?: () => void
   }
+  /** Optional callback invoked when a required boot pillar fails (#1669). */
+  readonly onRequiredFailure?: (snapshot: BootGateSnapshot) => void
+  /** Optional callback invoked when a `retry()` recovers a previously failed/degraded boot (#1669). */
+  readonly onRecovered?: (snapshot: BootGateSnapshot) => void
   /** Optional abort/device-loss check. */
   readonly isStopped?: () => boolean
   /** Optional stall timeout for sector/street headway checks (ms; default `STALL_MS` = 5000). */
@@ -156,17 +193,26 @@ export interface BootGateDeps {
   readonly pollMs?: number
 }
 
+export interface BootGateRetryOptions {
+  /** When true (default), re-attempts only degraded or failed subsystems; when false, resets all stages for a full restart. */
+  readonly onlyFailed?: boolean
+}
+
 export interface BootGateController {
-  /** Runs the full staged gate once (idempotent). Resolves once ready for camera handoff. */
+  /** Runs the full staged gate once (idempotent). Resolves with an honest snapshot (`ready` is false on required failure or abort). */
   run(): Promise<BootGateSnapshot>
-  /** Marks the loader cover as dismissed (called from `finishLoading()`). */
+  /** Re-attempts degraded/failed subsystems (or full restart when `onlyFailed: false`) and returns the updated snapshot (#1669). */
+  retry(opts?: BootGateRetryOptions): Promise<BootGateSnapshot>
+  /** Marks the loader cover as dismissed (called from `finishLoading()`). Refuses to mark a failed or unready gate as dismissed. */
   markDismissed(): void
   /** Registers an external `'boot'`/`'first5m'` warmup provider (hook for `#1610`). */
   registerShaderProvider(provider: ShaderWarmupProvider): () => void
   /** Returns all currently registered external warmup providers. */
   readonly shaderProviders: readonly ShaderWarmupProvider[]
-  /** True once all 4 readiness conditions (including 2 hidden warmup frames) have completed. */
+  /** True once all required readiness conditions (including Stage 3 seal) have completed. */
   readonly ready: boolean
+  /** True when a required boot pillar failed and prevented camera handoff. */
+  readonly failed: boolean
   /** Current honest snapshot exposed on `engine.bootGate`. */
   snapshot(): BootGateSnapshot
 }
@@ -177,19 +223,57 @@ export const DEFAULT_SPAWN_RADIUS_M = 280
 export const DEFAULT_HIDDEN_WARMUP_FRAMES = 2
 const CELLS_PER_M = 10
 
-const withTimeout = <T>(p: Promise<T>, ms: number, fallback: T): Promise<T> => {
-  if (ms <= 0) return p.catch(() => fallback)
+type SettleResult<T> =
+  | { readonly status: 'ok'; readonly value: T }
+  | { readonly status: 'timeout'; readonly ms: number }
+  | { readonly status: 'error'; readonly error: unknown }
+
+const errorMessage = (err: unknown): string => {
+  if (err instanceof Error) return err.message.split('\n')[0]?.trim() || err.name
+  return String(err ?? 'unknown error').split('\n')[0]?.trim() || 'unknown error'
+}
+
+const settleWithTimeout = <T>(fn: () => Promise<T> | T, ms: number): Promise<SettleResult<T>> => {
+  let raw: Promise<T>
+  try {
+    raw = Promise.resolve(fn())
+  } catch (error) {
+    return Promise.resolve({ status: 'error', error })
+  }
+  if (ms <= 0) {
+    return raw.then(
+      (value): SettleResult<T> => ({ status: 'ok', value }),
+      (error): SettleResult<T> => ({ status: 'error', error }),
+    )
+  }
   let timer: ReturnType<typeof setTimeout> | null = null
+  const clear = () => {
+    if (timer !== null) {
+      clearTimeout(timer)
+      timer = null
+    }
+  }
   return Promise.race([
-    p.catch(() => fallback).finally(() => { if (timer !== null) clearTimeout(timer) }),
-    new Promise<T>((resolve) => { timer = setTimeout(() => resolve(fallback), ms) }),
+    raw.then(
+      (value): SettleResult<T> => { clear(); return { status: 'ok', value } },
+      (error): SettleResult<T> => { clear(); return { status: 'error', error } },
+    ),
+    new Promise<SettleResult<T>>((resolve) => {
+      timer = setTimeout(() => {
+        timer = null
+        resolve({ status: 'timeout', ms })
+      }, ms)
+    }),
   ])
 }
+
+const formatSettleFailure = (label: string, res: Exclude<SettleResult<unknown>, { status: 'ok' }>): string =>
+  res.status === 'timeout' ? `${label} timed out after ${res.ms} ms` : `${label} failed: ${errorMessage(res.error)}`
 
 const waitTick = (ms: number): Promise<void> => new Promise<void>((r) => setTimeout(r, ms))
 
 /**
- * Creates the staged Boot P0 readiness gate controller (#1611).
+ * Creates the staged Boot P0 readiness gate controller (#1611, #1669).
  * Pure orchestration with dependency injection so both live WebGPU SF boots and fast Node unit checks exercise the
  * exact same state machine.
  */
@@ -202,17 +286,21 @@ export function createBootGate(deps: BootGateDeps): BootGateController {
   const pollMs = Math.max(5, deps.pollMs ?? 40)
 
   const providers = new Map<string, ShaderWarmupProvider>()
+  const warmedProviders = new Set<string>()
   const degraded: string[] = []
-  const noteDegraded = (what: string) => {
-    if (!degraded.includes(what)) degraded.push(what)
-  }
+  const requiredFailed: string[] = []
+  const diagnostics: BootGateDiagnostic[] = []
 
   let stage: BootGateStage = deps.enabled ? 'world-collision' : 'ready'
   let ready = !deps.enabled
+  let failed = false
   let dismissed = false
+  let attempt = 0
   let startedAtMs = 0
   let readyAtMs = deps.enabled ? 0 : performance.now()
+  let failedAtMs = 0
   let dismissedAtMs = 0
+  let needsRecoveryCleanup = false
 
   let sectorsReady = 0
   let sectorsTotal = 0
@@ -238,8 +326,38 @@ export function createBootGate(deps: BootGateDeps): BootGateController {
   let bootAndFirst5mReady = !deps.enabled
   let hiddenWarmupFramesDone = 0
   let gpuWorkDone = !deps.enabled
+  let pipelinesSealed = !deps.enabled
 
   let runPromise: Promise<BootGateSnapshot> | null = null
+  let inFlight = false
+
+  const clearNote = (what: string) => {
+    const dIdx = degraded.indexOf(what)
+    if (dIdx >= 0) degraded.splice(dIdx, 1)
+    const rIdx = requiredFailed.indexOf(what)
+    if (rIdx >= 0) requiredFailed.splice(rIdx, 1)
+  }
+
+  const recordFailure = (
+    subsystem: string,
+    atStage: BootGateStage,
+    severity: BootGateSeverity,
+    kind: BootGateFailureKind,
+    message: string,
+  ) => {
+    if (!degraded.includes(subsystem)) degraded.push(subsystem)
+    if (severity === 'required' && !requiredFailed.includes(subsystem)) requiredFailed.push(subsystem)
+    if (diagnostics.length >= 128) diagnostics.shift()
+    diagnostics.push({
+      subsystem,
+      stage: atStage,
+      severity,
+      kind,
+      message,
+      atMs: performance.now(),
+      attempt,
+    })
+  }
 
   const extraLateCompiles = (): number => {
     let n = 0
@@ -251,16 +369,30 @@ export function createBootGate(deps: BootGateDeps): BootGateController {
     return n
   }
 
+  const safeShaderStatus = () => {
+    try {
+      return deps.getShaderStatus()
+    } catch {
+      return { ready: false, skipped: false, compiled: 0, total: 0, latePipelineCompiles: 0 }
+    }
+  }
+
   const snapshot = (): BootGateSnapshot => {
-    const center = deps.getSpawnCenterCells()
-    const corr = deps.getRunwayCorridor?.() ?? null
-    const st = deps.getShaderStatus()
+    let center: readonly [number, number, number] = [0, 0, 0]
+    try { center = deps.getSpawnCenterCells() } catch { /* fallback */ }
+    let corr: SpawnCorridor | null = null
+    try { corr = deps.getRunwayCorridor?.() ?? null } catch { /* fallback */ }
+    const st = safeShaderStatus()
     return {
       stage,
       ready,
+      failed,
       dismissed,
+      attempt,
+      canRetry: deps.enabled && !inFlight && (failed || degraded.length > 0 || !ready),
       startedAtMs,
       readyAtMs,
+      failedAtMs,
       dismissedAtMs,
       spawnCenterCells: [center[0], center[1], center[2]],
       spawnRadiusM,
@@ -301,134 +433,462 @@ export function createBootGate(deps: BootGateDeps): BootGateController {
         latePipelineCompiles: st.latePipelineCompiles + extraLateCompiles(),
       },
       degraded: degraded.slice(),
+      requiredFailed: requiredFailed.slice(),
+      diagnostics: diagnostics.slice(),
     }
   }
 
-  const run = (): Promise<BootGateSnapshot> => {
-    if (!deps.enabled) return Promise.resolve(snapshot())
-    if (runPromise) return runPromise
-    startedAtMs = performance.now()
+  const resetAllState = () => {
+    degraded.length = 0
+    requiredFailed.length = 0
+    warmedProviders.clear()
+    stage = 'world-collision'
+    ready = false
+    failed = false
+    dismissed = false
+    readyAtMs = 0
+    failedAtMs = 0
+    dismissedAtMs = 0
+    sectorsReady = 0
+    sectorsTotal = 0
+    sectorsShare = 0
+    sectorsDone = false
+    surveyReady = false
+    mainTilesReady = false
+    furnitureReady = false
+    moverCollisionReady = false
+    lod2Ready = false
+    lod2Archetypes = 0
+    lod2Bytes = 0
+    huskWarmReady = false
+    streetReady = false
+    heroWarmReady = false
+    keptReady = false
+    playHudReady = false
+    realmUiReady = false
+    audioReady = !deps.soundEnabled
+    bootAndFirst5mReady = false
+    hiddenWarmupFramesDone = 0
+    gpuWorkDone = false
+    pipelinesSealed = false
+  }
 
-    runPromise = (async () => {
+  const surfaceRequiredFailure = (snap: BootGateSnapshot) => {
+    try { deps.loader.fail?.() } catch { /* ignore */ }
+    if (deps.onRequiredFailure) {
+      deps.onRequiredFailure(snap)
+      return
+    }
+    if (typeof document === 'undefined' || typeof window === 'undefined' || globalThis.VW_LANDING) return
+    loading.fail()
+    const summary = snap.diagnostics
+      .filter((d) => d.severity === 'required' && d.attempt === snap.attempt)
+      .map((d) => d.message)
+      .join('; ') || `Required startup check failed (${snap.requiredFailed.join(', ')})`
+    document.documentElement.dataset.failed = '1'
+    document.documentElement.dataset.failReason = summary.slice(0, 180)
+    needsRecoveryCleanup = true
+    const placeName = LOCAL?.name ?? 'The world'
+    failCard({
+      title: `${placeName} couldn't finish loading`,
+      lines: [
+        'A required startup step did not complete. You can try again without losing this tab, or reload the page.',
+        `Detail: ${summary.slice(0, 180)}`,
+      ],
+      keys: [
+        {
+          label: 'Try again',
+          main: true,
+          run: (btn) => {
+            btn.disabled = true
+            btn.textContent = 'Retrying…'
+            dismissFailCard()
+            void retry({ onlyFailed: true })
+          },
+        },
+        { label: 'Reload', run: () => location.reload() },
+      ],
+    })
+  }
+
+  const clearRecoveryOverlayOnSuccess = (snap: BootGateSnapshot) => {
+    if (needsRecoveryCleanup && typeof document !== 'undefined') {
+      dismissFailCard()
+      needsRecoveryCleanup = false
+      const loaderEl = document.getElementById('loading')
+      if (loaderEl?.classList.contains('failed')) loaderEl.remove()
+      markDismissed()
+    }
+    deps.onRecovered?.(snap)
+  }
+
+  const executeAttempt = async (onlyFailed: boolean): Promise<BootGateSnapshot> => {
+    inFlight = true
+    const wasFailedOrDegraded = attempt > 0 && (failed || degraded.length > 0)
+    const myAttempt = ++attempt
+    if (!onlyFailed) {
+      resetAllState()
+    } else {
+      failed = false
+      failedAtMs = 0
+      clearNote('stopped')
+    }
+    if (startedAtMs === 0 || !onlyFailed) startedAtMs = performance.now()
+
+    try {
       const spawn0 = deps.getSpawnCenterCells()
       const vel0 = deps.getRunwayVelocity?.()
 
-      // Kick off overlapping I/O & worker tasks immediately so network, Wasm, and GPU compile overlap behind the cover.
+      // Kick off overlapping I/O & worker tasks for any incomplete subsystem so network, Wasm, and GPU compile overlap behind the cover.
       let tileGen = 0
-      let mainTilesSettled = false
-      let furnitureSettled = false
-      let moverSettled = false
-      let mainTilesP = withTimeout(deps.ensureMainTiles(spawn0[0], spawn0[2], vel0), stageTimeoutMs, false)
-        .then((ok) => { if (tileGen === 0) { mainTilesReady = ok; mainTilesSettled = true; if (!ok) noteDegraded('main-tiles') } return ok })
-      const furnitureP = withTimeout(deps.ensureFurniture(), stageTimeoutMs, false)
-        .then((ok) => { furnitureReady = ok; furnitureSettled = true; if (!ok) noteDegraded('street-furniture'); return ok })
-      let moverP = withTimeout(deps.ensureMoverCollision(spawn0[0], spawn0[2], vel0), stageTimeoutMs, false)
-        .then((ok) => { if (tileGen === 0) { moverCollisionReady = ok; moverSettled = true; if (!ok) noteDegraded('mover-collision') } return ok })
+      let mainTilesSettled = mainTilesReady
+      let furnitureSettled = furnitureReady
+      let moverSettled = moverCollisionReady
+      let mainTilesFailed = false
 
-      const fleetLod2P = withTimeout(deps.awaitFleetLod2(), stageTimeoutMs, null)
-        .then((info) => {
-          if (info && info.archetypes > 0) {
-            lod2Ready = true
-            lod2Archetypes = info.archetypes
-            lod2Bytes = info.gpuBytes
+      const startMainTiles = (gen: number, x: number, z: number, vel?: readonly [number, number]): Promise<boolean> => {
+        clearNote('main-tiles')
+        return settleWithTimeout(() => deps.ensureMainTiles(x, z, vel), stageTimeoutMs).then((res) => {
+          if (myAttempt !== attempt || tileGen !== gen) return false
+          mainTilesSettled = true
+          if (res.status === 'ok' && res.value) {
+            mainTilesReady = true
+            mainTilesFailed = false
             return true
           }
-          noteDegraded('fleet-lod2')
+          mainTilesReady = false
+          mainTilesFailed = true
+          const kind: BootGateFailureKind = res.status === 'ok' ? 'false' : res.status
+          const msg = res.status === 'ok' ? 'main-tiles returned false' : formatSettleFailure('main-tiles', res)
+          recordFailure('main-tiles', 'world-collision', 'required', kind, msg)
           return false
         })
-      const huskWarmP = withTimeout(deps.awaitHuskWarm(), stageTimeoutMs, false)
-        .then((ok) => { huskWarmReady = ok; if (!ok) noteDegraded('husk-warm'); return ok })
-      let streetP = withTimeout(deps.ensureStreetReady(spawn0[0], spawn0[2]), stageTimeoutMs, false)
-        .then((ok) => { if (tileGen === 0) { streetReady = ok; if (!ok) noteDegraded('street-life') } return ok })
-      const heroWarmP = deps.ensureHeroWarm
-        ? withTimeout(deps.ensureHeroWarm(), stageTimeoutMs, false)
-            .then((ok) => { heroWarmReady = ok; if (!ok) noteDegraded('hero-warm'); return ok })
-        : Promise.resolve(true).then(() => { heroWarmReady = true; return true })
-      const keptP = deps.ensureKeptCars
-        ? withTimeout(deps.ensureKeptCars(), stageTimeoutMs, false)
-            .then((ok) => { keptReady = ok; if (!ok) noteDegraded('kept-cars'); return ok })
-        : Promise.resolve(true).then(() => { keptReady = true; return true })
+      }
 
-      const uiP = withTimeout(deps.awaitUiReady(), stageTimeoutMs, { realmUi: false, playHud: false })
-        .then((res) => {
-          realmUiReady = res.realmUi
-          playHudReady = res.playHud
-          if (!res.realmUi) noteDegraded('realm-ui')
-          if (!res.playHud) noteDegraded('play-hud')
-          return res
+      const startFurniture = (): Promise<boolean> => {
+        clearNote('street-furniture')
+        return settleWithTimeout(() => deps.ensureFurniture(), stageTimeoutMs).then((res) => {
+          if (myAttempt !== attempt) return false
+          furnitureSettled = true
+          if (res.status === 'ok' && res.value) {
+            furnitureReady = true
+            return true
+          }
+          furnitureReady = false
+          const kind: BootGateFailureKind = res.status === 'ok' ? 'false' : res.status
+          const msg = res.status === 'ok' ? 'street-furniture returned false' : formatSettleFailure('street-furniture', res)
+          recordFailure('street-furniture', 'world-collision', 'optional', kind, msg)
+          return false
         })
-      const audioP = deps.soundEnabled
-        ? withTimeout(deps.awaitAudioReady(), Math.min(stageTimeoutMs, 15_000), false)
-            .then((ok) => { audioReady = ok; if (!ok) noteDegraded('audio'); return ok })
-        : Promise.resolve(true).then(() => { audioReady = true; return true })
+      }
+
+      const startMover = (gen: number, x: number, z: number, vel?: readonly [number, number]): Promise<boolean> => {
+        clearNote('mover-collision')
+        return settleWithTimeout(() => deps.ensureMoverCollision(x, z, vel), stageTimeoutMs).then((res) => {
+          if (myAttempt !== attempt || tileGen !== gen) return false
+          moverSettled = true
+          if (res.status === 'ok' && res.value) {
+            moverCollisionReady = true
+            return true
+          }
+          moverCollisionReady = false
+          const kind: BootGateFailureKind = res.status === 'ok' ? 'false' : res.status
+          const msg = res.status === 'ok' ? 'mover-collision returned false' : formatSettleFailure('mover-collision', res)
+          recordFailure('mover-collision', 'world-collision', 'optional', kind, msg)
+          return false
+        })
+      }
+
+      let mainTilesP = mainTilesReady ? Promise.resolve(true) : startMainTiles(0, spawn0[0], spawn0[2], vel0)
+      const furnitureP = furnitureReady ? Promise.resolve(true) : startFurniture()
+      let moverP = moverCollisionReady ? Promise.resolve(true) : startMover(0, spawn0[0], spawn0[2], vel0)
+
+      let huskWarmFailedResolve: (() => void) | null = null
+      const huskWarmFailedP = new Promise<void>((r) => { huskWarmFailedResolve = r })
+
+      const huskWarmP = huskWarmReady
+        ? Promise.resolve(true)
+        : (() => {
+            clearNote('husk-warm')
+            return settleWithTimeout(() => deps.awaitHuskWarm(), stageTimeoutMs).then((res) => {
+              if (myAttempt !== attempt) return false
+              if (res.status === 'ok' && res.value) {
+                huskWarmReady = true
+                return true
+              }
+              huskWarmReady = false
+              const kind: BootGateFailureKind = res.status === 'ok' ? 'false' : res.status
+              const msg = res.status === 'ok' ? 'husk-warm returned false' : formatSettleFailure('husk-warm', res)
+              recordFailure('husk-warm', 'fleet-meshes', 'optional', kind, msg)
+              huskWarmFailedResolve?.()
+              return false
+            })
+          })()
+
+      const fleetLod2P = lod2Ready
+        ? Promise.resolve(true)
+        : (() => {
+            clearNote('fleet-lod2')
+            const lod2Raw = settleWithTimeout(() => deps.awaitFleetLod2(), stageTimeoutMs)
+            // `whenFleetLod2Ready()` only resolves from `husk-street.ts` preload; if `husk-warm` already failed,
+            // give independent providers a brief 250 ms grace instead of stalling Stage 2 for the full 30 s timeout (#1669).
+            let graceTimer: ReturnType<typeof setTimeout> | null = null
+            const huskCascade = huskWarmFailedP.then(
+              () => new Promise<'husk-failed'>((r) => { graceTimer = setTimeout(() => { graceTimer = null; r('husk-failed') }, 250) }),
+            )
+            return Promise.race([
+              lod2Raw.finally(() => { if (graceTimer !== null) { clearTimeout(graceTimer); graceTimer = null } }),
+              huskCascade,
+            ]).then((res) => {
+              if (myAttempt !== attempt) return false
+              if (res === 'husk-failed') {
+                lod2Ready = false
+                recordFailure('fleet-lod2', 'fleet-meshes', 'optional', 'empty', 'fleet-lod2 unavailable after husk-warm failed')
+                return false
+              }
+              if (res.status === 'ok' && res.value && res.value.archetypes > 0) {
+                lod2Ready = true
+                lod2Archetypes = res.value.archetypes
+                lod2Bytes = res.value.gpuBytes
+                return true
+              }
+              lod2Ready = false
+              const kind: BootGateFailureKind = res.status === 'ok' ? 'empty' : res.status
+              const msg = res.status === 'ok' ? 'fleet-lod2 reported 0 archetypes' : formatSettleFailure('fleet-lod2', res)
+              recordFailure('fleet-lod2', 'fleet-meshes', 'optional', kind, msg)
+              return false
+            })
+          })()
+
+      const startStreet = (gen: number, x: number, z: number): Promise<boolean> => {
+        clearNote('street-life')
+        return settleWithTimeout(() => deps.ensureStreetReady(x, z), stageTimeoutMs).then((res) => {
+          if (myAttempt !== attempt || tileGen !== gen) return false
+          if (res.status === 'ok' && res.value) {
+            streetReady = true
+            return true
+          }
+          streetReady = false
+          const kind: BootGateFailureKind = res.status === 'ok' ? 'false' : res.status
+          const msg = res.status === 'ok' ? 'street-life returned false' : formatSettleFailure('street-life', res)
+          recordFailure('street-life', 'fleet-meshes', 'optional', kind, msg)
+          return false
+        })
+      }
+      let streetP = streetReady ? Promise.resolve(true) : startStreet(0, spawn0[0], spawn0[2])
+
+      const heroWarmP = heroWarmReady
+        ? Promise.resolve(true)
+        : deps.ensureHeroWarm
+          ? (() => {
+              clearNote('hero-warm')
+              return settleWithTimeout(() => deps.ensureHeroWarm!(), stageTimeoutMs).then((res) => {
+                if (myAttempt !== attempt) return false
+                if (res.status === 'ok' && res.value) {
+                  heroWarmReady = true
+                  return true
+                }
+                heroWarmReady = false
+                const kind: BootGateFailureKind = res.status === 'ok' ? 'false' : res.status
+                const msg = res.status === 'ok' ? 'hero-warm returned false' : formatSettleFailure('hero-warm', res)
+                recordFailure('hero-warm', 'fleet-meshes', 'optional', kind, msg)
+                return false
+              })
+            })()
+          : Promise.resolve(true).then(() => { heroWarmReady = true; return true })
+
+      const keptP = keptReady
+        ? Promise.resolve(true)
+        : deps.ensureKeptCars
+          ? (() => {
+              clearNote('kept-cars')
+              return settleWithTimeout(() => deps.ensureKeptCars!(), stageTimeoutMs).then((res) => {
+                if (myAttempt !== attempt) return false
+                if (res.status === 'ok' && res.value) {
+                  keptReady = true
+                  return true
+                }
+                keptReady = false
+                const kind: BootGateFailureKind = res.status === 'ok' ? 'false' : res.status
+                const msg = res.status === 'ok' ? 'kept-cars returned false' : formatSettleFailure('kept-cars', res)
+                recordFailure('kept-cars', 'fleet-meshes', 'optional', kind, msg)
+                return false
+              })
+            })()
+          : Promise.resolve(true).then(() => { keptReady = true; return true })
+
+      const uiP = (realmUiReady && playHudReady)
+        ? Promise.resolve({ realmUi: realmUiReady, playHud: playHudReady })
+        : (() => {
+            if (!realmUiReady) clearNote('realm-ui')
+            if (!playHudReady) clearNote('play-hud')
+            return settleWithTimeout(() => deps.awaitUiReady(), stageTimeoutMs).then((res) => {
+              if (myAttempt !== attempt) return { realmUi: false, playHud: false }
+              if (res.status === 'ok') {
+                realmUiReady = res.value.realmUi
+                playHudReady = res.value.playHud
+                if (!res.value.realmUi) recordFailure('realm-ui', 'fleet-meshes', 'optional', 'false', 'realm-ui returned false')
+                if (!res.value.playHud) recordFailure('play-hud', 'fleet-meshes', 'optional', 'false', 'play-hud returned false')
+                return res.value
+              }
+              realmUiReady = false
+              playHudReady = false
+              const msg = formatSettleFailure('ui', res)
+              recordFailure('realm-ui', 'fleet-meshes', 'optional', res.status, msg)
+              recordFailure('play-hud', 'fleet-meshes', 'optional', res.status, msg)
+              return { realmUi: false, playHud: false }
+            })
+          })()
+
+      const audioP = !deps.soundEnabled
+        ? Promise.resolve(true).then(() => { audioReady = true; return true })
+        : audioReady
+          ? Promise.resolve(true)
+          : (() => {
+              clearNote('audio')
+              return settleWithTimeout(() => deps.awaitAudioReady(), Math.min(stageTimeoutMs, 15_000)).then((res) => {
+                if (myAttempt !== attempt) return false
+                if (res.status === 'ok' && res.value) {
+                  audioReady = true
+                  return true
+                }
+                audioReady = false
+                const kind: BootGateFailureKind = res.status === 'ok' ? 'false' : res.status
+                const msg = res.status === 'ok' ? 'audio returned false' : formatSettleFailure('audio', res)
+                recordFailure('audio', 'fleet-meshes', 'optional', kind, msg)
+                return false
+              })
+            })()
 
       // ── Stage 1: World & Collision ──────────────────────────────────────────
-      stage = 'world-collision'
-      deps.loader.stageProgress('world', 0)
-      const worldDeadline = performance.now() + stageTimeoutMs
-      const sectorHeadway = headway(true, stallMs)
-      let lastCenterX = spawn0[0], lastCenterZ = spawn0[2]
-      while (!deps.isStopped?.()) {
-        const now = performance.now()
-        surveyReady = deps.isSurveyReady()
-        const center = deps.getSpawnCenterCells()
-        if (Math.hypot(center[0] - lastCenterX, center[2] - lastCenterZ) > 320) {
-          lastCenterX = center[0]
-          lastCenterZ = center[2]
-          sectorHeadway.reset()
-          const myGen = ++tileGen
-          mainTilesReady = false
-          mainTilesSettled = false
-          moverCollisionReady = false
-          moverSettled = false
-          streetReady = false
-          const velNow = deps.getRunwayVelocity?.()
-          mainTilesP = withTimeout(deps.ensureMainTiles(center[0], center[2], velNow), stageTimeoutMs, false)
-            .then((ok) => { if (tileGen === myGen) { mainTilesReady = ok; mainTilesSettled = true; if (!ok) noteDegraded('main-tiles') } return ok })
-          moverP = withTimeout(deps.ensureMoverCollision(center[0], center[2], velNow), stageTimeoutMs, false)
-            .then((ok) => { if (tileGen === myGen) { moverCollisionReady = ok; moverSettled = true; if (!ok) noteDegraded('mover-collision') } return ok })
-          streetP = withTimeout(deps.ensureStreetReady(center[0], center[2]), stageTimeoutMs, false)
-            .then((ok) => { if (tileGen === myGen) { streetReady = ok; if (!ok) noteDegraded('street-life') } return ok })
+      const needStage1 = !onlyFailed || !sectorsDone || !surveyReady || !mainTilesReady || !furnitureReady || !moverCollisionReady
+      if (needStage1) {
+        clearNote('world-sectors-stalled')
+        clearNote('world-sectors-timeout')
+        clearNote('world-sectors-empty')
+        clearNote('world-sectors-error')
+        clearNote('survey-timeout')
+        clearNote('survey-error')
+        stage = 'world-collision'
+        deps.loader.stageProgress('world', 0)
+        const worldDeadline = performance.now() + stageTimeoutMs
+        const sectorHeadway = headway(true, stallMs)
+        let lastCenterX = spawn0[0], lastCenterZ = spawn0[2]
+        let stage1FatalError = false
+
+        while (!deps.isStopped?.()) {
+          const now = performance.now()
+          try {
+            surveyReady = deps.isSurveyReady()
+          } catch (err) {
+            surveyReady = false
+            stage1FatalError = true
+            recordFailure('survey-error', 'world-collision', 'required', 'error', `survey check threw: ${errorMessage(err)}`)
+            break
+          }
+          const center = deps.getSpawnCenterCells()
+          if (Math.hypot(center[0] - lastCenterX, center[2] - lastCenterZ) > 320) {
+            lastCenterX = center[0]
+            lastCenterZ = center[2]
+            sectorHeadway.reset()
+            const myGen = ++tileGen
+            mainTilesReady = false
+            mainTilesSettled = false
+            mainTilesFailed = false
+            moverCollisionReady = false
+            moverSettled = false
+            streetReady = false
+            const velNow = deps.getRunwayVelocity?.()
+            mainTilesP = startMainTiles(myGen, center[0], center[2], velNow)
+            moverP = startMover(myGen, center[0], center[2], velNow)
+            streetP = startStreet(myGen, center[0], center[2])
+          }
+          const corr = deps.getRunwayCorridor?.() ?? null
+          let prog: BootGateWorldProgress
+          try {
+            prog = deps.checkWorldSectors(center, spawnRadiusCells, corr)
+          } catch (err) {
+            sectorsDone = false
+            stage1FatalError = true
+            recordFailure('world-sectors-error', 'world-collision', 'required', 'error', `world sectors check threw: ${errorMessage(err)}`)
+            break
+          }
+          sectorsReady = prog.ready
+          sectorsTotal = prog.total
+          sectorsShare = prog.share
+          sectorsDone = prog.done
+          const subShare =
+            prog.share * 0.65
+            + (surveyReady ? 0.05 : 0)
+            + (mainTilesSettled ? 0.10 : 0)
+            + (furnitureSettled ? 0.10 : 0)
+            + (moverSettled ? 0.10 : 0)
+          deps.loader.stageProgress('world', Math.min(0.99, subShare))
+
+          // Fast-fail Stage 1 as soon as required main-tiles fails so we never stall 30 s waiting on downstream work.
+          if (mainTilesFailed) {
+            stage1FatalError = true
+            break
+          }
+
+          const left = Math.max(0, prog.total - prog.ready)
+          // Start the sector headway stall clock only after survey & main Bay tiles have settled so slow
+          // network tile downloads never trip a premature sector stall before makers receive tiles.
+          if (!surveyReady || !mainTilesSettled || left === 0) sectorHeadway.reset()
+          const sectorsMoving = !surveyReady || !mainTilesSettled || (left > 0 && sectorHeadway(left, now))
+          // Exit Stage 1 once dependencies have settled (even if degraded) rather than hanging until `stageTimeoutMs`.
+          const stage1Done = surveyReady && mainTilesSettled && furnitureSettled && moverSettled && (sectorsDone || !sectorsMoving)
+          if (stage1Done) {
+            if (!sectorsDone) {
+              if (sectorsReady === 0) {
+                recordFailure('world-sectors-empty', 'world-collision', 'required', 'empty', `world sectors stalled with 0/${sectorsTotal} uploaded`)
+              } else {
+                recordFailure('world-sectors-stalled', 'world-collision', 'optional', 'stalled', `world sectors stalled at ${sectorsReady}/${sectorsTotal}`)
+              }
+            }
+            break
+          }
+          if (now >= worldDeadline) {
+            if (!surveyReady) {
+              recordFailure('survey-timeout', 'world-collision', 'required', 'timeout', `survey did not become ready within ${stageTimeoutMs} ms`)
+            }
+            if (!sectorsDone) {
+              if (sectorsReady === 0) {
+                recordFailure('world-sectors-empty', 'world-collision', 'required', 'empty', `world sectors timed out with 0/${sectorsTotal} uploaded`)
+              } else {
+                recordFailure('world-sectors-timeout', 'world-collision', 'optional', 'timeout', `world sectors timed out at ${sectorsReady}/${sectorsTotal}`)
+              }
+            }
+            break
+          }
+          await waitTick(pollMs)
         }
-        const corr = deps.getRunwayCorridor?.() ?? null
-        const prog = deps.checkWorldSectors(center, spawnRadiusCells, corr)
-        sectorsReady = prog.ready
-        sectorsTotal = prog.total
-        sectorsShare = prog.share
-        sectorsDone = prog.done
-        const subShare =
-          prog.share * 0.65
-          + (surveyReady ? 0.05 : 0)
-          + (mainTilesSettled ? 0.10 : 0)
-          + (furnitureSettled ? 0.10 : 0)
-          + (moverSettled ? 0.10 : 0)
-        deps.loader.stageProgress('world', Math.min(0.99, subShare))
-        const left = Math.max(0, prog.total - prog.ready)
-        // Start the sector headway stall clock only after survey & main Bay tiles have settled so slow
-        // network tile downloads never trip a premature sector stall before makers receive tiles.
-        if (!surveyReady || !mainTilesSettled || left === 0) sectorHeadway.reset()
-        const sectorsMoving = !surveyReady || !mainTilesSettled || (left > 0 && sectorHeadway(left, now))
-        // Exit Stage 1 once dependencies have settled (even if degraded) rather than hanging until `stageTimeoutMs`.
-        const stage1Done = surveyReady && mainTilesSettled && furnitureSettled && moverSettled && (sectorsDone || !sectorsMoving)
-        if (stage1Done) {
-          if (!sectorsDone) noteDegraded('world-sectors-stalled')
-          break
+        if (!deps.isStopped?.() && !stage1FatalError && requiredFailed.length === 0) {
+          await Promise.all([mainTilesP, furnitureP, moverP])
         }
-        if (now >= worldDeadline) {
-          if (!sectorsDone) noteDegraded('world-sectors-timeout')
-          if (!surveyReady) noteDegraded('survey-timeout')
-          break
+        if (!deps.isStopped?.() && requiredFailed.length === 0) {
+          deps.loader.stageProgress('world', 1)
+          deps.loader.step('world')
         }
-        await waitTick(pollMs)
       }
-      if (!deps.isStopped?.()) {
-        await Promise.all([mainTilesP, furnitureP, moverP])
-        deps.loader.stageProgress('world', 1)
-        deps.loader.step('world')
+
+      // If Stage 1 failed a required pillar, stop immediately — never advance to Fleet/Shaders or fake success.
+      const hasStage1RequiredFailure = requiredFailed.some(
+        (r) => r === 'main-tiles' || r === 'survey-timeout' || r === 'survey-error' || r === 'world-sectors-empty' || r === 'world-sectors-error',
+      )
+      if (!deps.isStopped?.() && hasStage1RequiredFailure) {
+        stage = 'failed'
+        ready = false
+        failed = true
+        failedAtMs = performance.now()
+        const snap = snapshot()
+        surfaceRequiredFailure(snap)
+        return snap
       }
 
       // ── Stage 2: Fleet Meshes (plus UI & Audio init) ────────────────────────
-      if (!deps.isStopped?.()) {
+      const needStage2 = !onlyFailed || !lod2Ready || !huskWarmReady || !streetReady || !heroWarmReady || !keptReady || !realmUiReady || !playHudReady || (deps.soundEnabled && !audioReady)
+      if (!deps.isStopped?.() && needStage2) {
         stage = 'fleet-meshes'
         deps.loader.stageProgress('fleet', 0)
         const fleetItems = [
@@ -452,90 +912,184 @@ export function createBootGate(deps: BootGateDeps): BootGateController {
           reportFleet()
           await waitTick(pollMs)
         }
-        await stage2All
-        deps.loader.stageProgress('fleet', 1)
-        deps.loader.step('fleet')
+        if (!deps.isStopped?.()) {
+          await stage2All
+          deps.loader.stageProgress('fleet', 1)
+          deps.loader.step('fleet')
+        }
       }
 
       // ── Stage 3: Shaders & Warmup (+ 2 hidden warmup frames) ────────────────
-      if (!deps.isStopped?.()) {
+      const pendingProviders = [...providers.values()].filter((p) => {
+        const phases = p.phases ?? ['boot', 'first5m']
+        return (phases.includes('boot') || phases.includes('first5m')) && !warmedProviders.has(p.id)
+      })
+      const needStage3 = !onlyFailed || !bootAndFirst5mReady || pendingProviders.length > 0 || hiddenWarmupFramesDone < targetWarmupFrames || !gpuWorkDone || !pipelinesSealed
+      if (!deps.isStopped?.() && needStage3) {
         stage = 'shaders-warmup'
-        const s0 = deps.getShaderStatus()
+        const s0 = safeShaderStatus()
         deps.loader.shaderProgress(s0.compiled, Math.max(1, s0.total + targetWarmupFrames))
 
         // Compile all `'boot'` + `'first5m'` pipelines owned by `pipelines.ts` + Tier 2 overlays.
-        await deps.warmBootAndFirst5mShaders({ maxMs: stageTimeoutMs, deferMarkReady: true })
-
-        // Compile any external `'boot'` / `'first5m'` providers (hook for `#1610` `pipeline-registry.ts`).
-        if (!deps.isStopped?.() && !deps.getShaderStatus().skipped) {
-          for (const provider of providers.values()) {
-            if (deps.isStopped?.() || deps.getShaderStatus().skipped) break
-            const phases = provider.phases ?? ['boot', 'first5m']
-            if (!phases.includes('boot') && !phases.includes('first5m')) continue
-            try {
-              await withTimeout(provider.warm(), stageTimeoutMs, undefined)
-            } catch (e) {
-              console.warn(`boot-gate shader provider "${provider.id}" failed:`, e)
-              noteDegraded(`shader-provider:${provider.id}`)
+        if (!bootAndFirst5mReady) {
+          clearNote('shaders-failed')
+          clearNote('shaders-incomplete')
+          const warmRes = await settleWithTimeout(
+            () => deps.warmBootAndFirst5mShaders({ maxMs: stageTimeoutMs, deferMarkReady: true }),
+            stageTimeoutMs,
+          )
+          const stAfterWarm = safeShaderStatus()
+          if (warmRes.status !== 'ok' && !stAfterWarm.skipped) {
+            bootAndFirst5mReady = false
+            recordFailure('shaders-failed', 'shaders-warmup', 'required', warmRes.status, formatSettleFailure('boot shaders', warmRes))
+          } else {
+            bootAndFirst5mReady = stAfterWarm.ready || stAfterWarm.skipped
+            if (!bootAndFirst5mReady) {
+              recordFailure(
+                'shaders-incomplete',
+                'shaders-warmup',
+                'required',
+                'false',
+                `boot shaders incomplete (${stAfterWarm.compiled}/${stAfterWarm.total})`,
+              )
             }
           }
         }
 
-        const stAfter = deps.getShaderStatus()
-        bootAndFirst5mReady = stAfter.ready || stAfter.skipped
-        if (!bootAndFirst5mReady) noteDegraded('shaders-incomplete')
+        // Compile any external `'boot'` / `'first5m'` providers (hook for `#1610` `pipeline-registry.ts`).
+        if (!deps.isStopped?.() && requiredFailed.length === 0 && !safeShaderStatus().skipped) {
+          for (const provider of pendingProviders) {
+            if (deps.isStopped?.() || safeShaderStatus().skipped) break
+            const subId = `shader-provider:${provider.id}`
+            clearNote(subId)
+            const provRes = await settleWithTimeout(() => provider.warm(), stageTimeoutMs)
+            if (provRes.status === 'ok') {
+              warmedProviders.add(provider.id)
+            } else {
+              const msg = formatSettleFailure(`shader provider "${provider.id}"`, provRes)
+              console.warn(`boot-gate ${msg}`)
+              recordFailure(subId, 'shaders-warmup', 'optional', provRes.status, msg)
+            }
+          }
+        }
+
+        const stAfter = safeShaderStatus()
 
         // Execute 2 hidden warmup frames behind the opaque loading cover and drain GPU queue completion.
-        if (!deps.isStopped?.() && !deps.getShaderStatus().skipped && targetWarmupFrames > 0) {
-          const ran = await withTimeout(deps.runHiddenWarmupFrames(targetWarmupFrames), 10_000, 0)
-          hiddenWarmupFramesDone = ran
-          if (ran < targetWarmupFrames) noteDegraded('hidden-warmup-frames')
-          deps.loader.shaderProgress(stAfter.compiled + ran, Math.max(1, stAfter.total + targetWarmupFrames))
-          if (!deps.isStopped?.() && !deps.getShaderStatus().skipped) {
-            await withTimeout(deps.waitGpuWorkDone(), 5_000, undefined)
-            gpuWorkDone = true
+        if (!deps.isStopped?.() && requiredFailed.length === 0 && !stAfter.skipped && targetWarmupFrames > 0) {
+          if (hiddenWarmupFramesDone < targetWarmupFrames) {
+            clearNote('hidden-warmup-frames')
+            const remain = targetWarmupFrames - hiddenWarmupFramesDone
+            const frameRes = await settleWithTimeout(() => deps.runHiddenWarmupFrames(remain), 10_000)
+            if (frameRes.status === 'ok') {
+              hiddenWarmupFramesDone += Math.max(0, frameRes.value)
+              if (hiddenWarmupFramesDone < targetWarmupFrames) {
+                recordFailure(
+                  'hidden-warmup-frames',
+                  'shaders-warmup',
+                  'optional',
+                  'false',
+                  `hidden warmup rendered ${hiddenWarmupFramesDone}/${targetWarmupFrames} frames`,
+                )
+              }
+            } else {
+              recordFailure('hidden-warmup-frames', 'shaders-warmup', 'optional', frameRes.status, formatSettleFailure('hidden warmup frames', frameRes))
+            }
+            deps.loader.shaderProgress(stAfter.compiled + hiddenWarmupFramesDone, Math.max(1, stAfter.total + targetWarmupFrames))
           }
-        } else {
+          if (!deps.isStopped?.() && !safeShaderStatus().skipped && !gpuWorkDone) {
+            clearNote('gpu-work-done')
+            const drainRes = await settleWithTimeout(() => deps.waitGpuWorkDone(), 5_000)
+            if (drainRes.status === 'ok') {
+              gpuWorkDone = true
+            } else {
+              gpuWorkDone = false
+              recordFailure('gpu-work-done', 'shaders-warmup', 'optional', drainRes.status, formatSettleFailure('GPU queue drain', drainRes))
+            }
+          }
+        } else if (requiredFailed.length === 0) {
           gpuWorkDone = true
         }
 
         // Now seal the pipeline chokepoint: any non-tool/non-studio pipeline compiled after this counts as a late compile.
-        if (!deps.isStopped?.()) {
+        if (!deps.isStopped?.() && requiredFailed.length === 0 && !pipelinesSealed) {
           deps.markPipelinesReadyFinal()
+          pipelinesSealed = true
           deps.loader.step('shaders')
         }
       }
 
       if (deps.isStopped?.()) {
-        noteDegraded('stopped')
+        recordFailure('stopped', stage, 'required', 'stopped', 'boot aborted by device loss or engine teardown')
+        ready = false
         return snapshot()
+      }
+
+      if (requiredFailed.length > 0) {
+        stage = 'failed'
+        ready = false
+        failed = true
+        failedAtMs = performance.now()
+        const snap = snapshot()
+        surfaceRequiredFailure(snap)
+        return snap
       }
 
       stage = 'ready'
       ready = true
+      failed = false
       readyAtMs = performance.now()
-      return snapshot()
-    })()
+      const snap = snapshot()
+      if (wasFailedOrDegraded) clearRecoveryOverlayOnSuccess(snap)
+      return snap
+    } finally {
+      inFlight = false
+    }
+  }
 
+  const run = (): Promise<BootGateSnapshot> => {
+    if (!deps.enabled) return Promise.resolve(snapshot())
+    if (runPromise) return runPromise
+    runPromise = executeAttempt(false)
     return runPromise
+  }
+
+  const retry = async (opts?: BootGateRetryOptions): Promise<BootGateSnapshot> => {
+    if (!deps.enabled) return snapshot()
+    const onlyFailed = opts?.onlyFailed !== false
+    if (inFlight && runPromise) {
+      await runPromise
+    }
+    runPromise = executeAttempt(onlyFailed)
+    return runPromise
+  }
+
+  const markDismissed = () => {
+    if (dismissed) return
+    if (deps.enabled && (!ready || failed || stage !== 'ready')) return
+    dismissed = true
+    dismissedAtMs = performance.now()
   }
 
   return {
     run,
-    markDismissed() {
-      if (dismissed) return
-      dismissed = true
-      dismissedAtMs = performance.now()
-    },
+    retry,
+    markDismissed,
     registerShaderProvider(provider) {
       providers.set(provider.id, provider)
-      return () => { providers.delete(provider.id) }
+      return () => {
+        providers.delete(provider.id)
+        warmedProviders.delete(provider.id)
+      }
     },
     get shaderProviders() {
       return [...providers.values()]
     },
     get ready() {
       return ready
+    },
+    get failed() {
+      return failed
     },
     snapshot,
   }

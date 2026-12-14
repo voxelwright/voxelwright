@@ -2,7 +2,7 @@
 // playable realm, a warmup behind the cover elsewhere.
 import type { GameRuntime } from '../../../../../engine/page/app-shell-boot.ts'
 import { embedded } from '../../../../../engine/page/host.ts'
-import { highwayTest } from '../intro/opening.ts'
+import { highwayTest, OPENING_WAIT_S } from '../intro/opening.ts'
 import { loading } from '../../../../../engine/page/loading.ts'
 import { LOCAL, PUBLIC_RELEASE } from '../../../../../engine/page/local.ts'
 import { save } from '../../../../../engine/page/save.ts'
@@ -95,7 +95,7 @@ export function buildAppShellPlugin(
               document.documentElement.dataset.bayRun = ''
               pipelines.releaseBehindLoader()
               void behind('hidden-warmup', pipelines.runHiddenWarmup())
-              const fallback = setTimeout(pipelines.finishLoading, 30_000)
+              const fallback = setTimeout(pipelines.finishLoading, OPENING_WAIT_S * 1000)
               void pipelines.loaderDone.then(() => clearTimeout(fallback))
             } else if (camera.arrivalAsked) {
               loading.progress(0.86)
