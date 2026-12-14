@@ -259,7 +259,12 @@ const routerLoads = new Map<string, Promise<JunctionRouter>>()
 
 /** What junction-maker.ts asks for and answers: the graph's file, the router's options, and the graph read with the
  * router's tables built (`JunctionRouter.tables`), or why not. */
-export interface JunctionMakerAsk { readonly url: string; readonly waitMs: number; readonly opts: RouterOptions }
+export interface JunctionMakerAsk {
+  readonly url: string
+  readonly waitMs: number
+  readonly opts: RouterOptions
+  readonly installedFiles?: Record<string, string> | null
+}
 export type JunctionMakerAnswer = { readonly graph: JunctionGraph; readonly tables: RouterTables } | { readonly error: string }
 
 /** Every buffer under a graph and its tables, once each, for `postMessage`'s transfer list. */
@@ -297,7 +302,8 @@ export function loadJunctionRouter(url: string | URL, opts: RouterOptions = {}, 
         else resolve(new JunctionRouter(a.graph, { ...opts, tables: a.tables }))
       }
       made.onerror = (e) => { e.preventDefault?.(); made.terminate(); here(`the worker failed: ${e.message}`).then(resolve, reject) }
-      made.postMessage({ url: new URL(String(url), typeof location !== 'undefined' ? location.href : undefined).href, waitMs, opts } satisfies JunctionMakerAsk)
+      const installedFiles = (globalThis as { __vwInstalledCityFiles?: Record<string, string> | null }).__vwInstalledCityFiles ?? null
+      made.postMessage({ url: new URL(String(url), typeof location !== 'undefined' ? location.href : undefined).href, waitMs, opts, installedFiles } satisfies JunctionMakerAsk)
     })
     routerLoads.set(key, load)
     load.catch(() => { if (routerLoads.get(key) === load) routerLoads.delete(key) })

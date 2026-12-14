@@ -433,11 +433,11 @@
   [data-panel="north-beach"] .vx-event-banner-title { color:#ffbb70; }
   [data-panel="north-beach"] .vx-event-banner-detail { color:#f8f6ef; }
   [data-panel="north-beach"] .nb-line { grid-column:1/-1; grid-row:2; justify-self:center; padding-block:5px; text-wrap:pretty; }
-  [data-panel="north-beach"] button { pointer-events:auto; cursor:pointer; font:inherit; min-height:38px; }
+  [data-panel="north-beach"] button { pointer-events:auto; cursor:pointer; font:inherit; min-height:38px; touch-action:manipulation; }
   [data-panel="north-beach"] button:first-child { background:#ffb266; color:#171e24; }
   [data-panel="north-beach"] button:first-child[data-damage] { background:#ff825c; }
   html:has([data-panel="stunts"][data-state="active"]) [data-panel="north-beach"] .nb-line { visibility:hidden; }
-  [data-panel="north-beach"] button:hover { filter:brightness(1.1); }
+  @media (hover: hover) and (pointer: fine) { [data-panel="north-beach"] button:hover { filter: brightness(1.1); } }
   [data-panel="north-beach"] .nb-actions { display:flex; gap:4px; }
   [data-panel="north-beach"][hidden], [data-panel="north-beach"] [hidden], html:is(.drawer,.choosing,.map-open,.phone-open,.garage-work) [data-panel="north-beach"] { display:none; }
   html:has([data-panel="north-beach"]:not([hidden])) [data-panel="stunts"] { top:calc(env(safe-area-inset-top,0px) + 104px); }

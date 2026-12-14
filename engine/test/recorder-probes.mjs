@@ -1,0 +1,664 @@
+// Unit & allocation tests for independently disposable recorder probes (#1686).
+// Covers:
+//   1. Attach, idempotency, detach, exact restoration of original hooks (console.error, alive.place/mount,
+//      folk.from, window/document listeners, hidden safe-area DOM probe, Web Locks, timers), and reattach.
+//   2. Atomic rollback on partial install failure (per-probe and full createRecorder()).
+//   3. Multiple concurrent installations sharing one wrapper without double-invocation, partial detach,
+//      and exact restoration when the last installation disposes.
+//   4. WebGPU deviceLost -> pagehide (stays unclean) -> deviceRecovered -> clean pagehide lifecycle.
+//   5. Diagnostics, summary, and anomaly parity across all extracted probes.
+//   6. Zero steady-state per-frame allocation regression (via young-bytes.mjs with positive control).
+//
+//   node --test engine/test/recorder-probes.mjs
+import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import { test } from 'node:test'
+import { fileURLToPath } from 'node:url'
+import { CRASH_STORAGE_KEY, createRecorder } from '../page/recorder.ts'
+import { createHudProbe } from '../page/recorder/hud-probe.ts'
+import { createPedestrianProbe } from '../page/recorder/pedestrian-probe.ts'
+import { createRecoveryProbe } from '../page/recorder/recovery-probe.ts'
+import { createRuntimeProbe } from '../page/recorder/runtime-probe.ts'
+import { createVehicleProbe } from '../page/recorder/vehicle-probe.ts'
+import { COUNTING_FLAGS, control, youngCounter } from './young-bytes.mjs'
+
+// ── Allocation child subprocess (must run before node:test registers tests) ──
+if (process.argv.includes('--alloc-child')) {
+  const perfSnap = {
+    frameMs: 8.3, gpuMs: 3.1, cpuMs: 2.2, scale: 1, bodies: 12, loose: 4, burning: 0,
+    resting: false, paused: false, mapOpen: false, firstStill: false,
+  }
+  const settingsSnap = { hour: 12, rain: 0, fog: 0, graphics: 'high', hud: null }
+  const worldSnap = { wanted: 0, stale: 0, ready: 32, poolUsed: 100, poolWords: 1000, full: 0, crashed: 0 }
+  const mendSnap = { movers: 0, makers: 0 }
+  const stick = [0, 0]
+  const pose = { x: 100, y: 12, z: 200, yaw: 0, pitch: 0 }
+  const view = { eye: [1000, 120, 2000], forward: [0, 0, -1], right: [1, 0, 0], up: [0, 1, 0], tanHalf: 0.7 }
+  const rec = createRecorder({
+    build: 'alloc', localRealm: 'sf', bay: false,
+    env: () => ({}), release: async () => null, gpuFaults: () => [],
+    input: { held: () => false, turn: () => [0, 0], stick, push: () => () => {}, live: () => false, top: 'moving', locked: false, always: () => {}, use: () => {}, hold: () => {}, thumb: null, stickSide: 'left' },
+    pose, fov: () => 70, view: () => view,
+    march: { pickDrawn: async () => null },
+    me: { on: false, feet: null, aloft: false, canopy: false },
+    alive: { riding: null, rider: null, things: [], where: () => null, telemetry: null, damage: () => null, struck: [] },
+    street: () => null,
+    worldStats: () => worldSnap,
+    mended: () => mendSnap,
+    tileFails: () => 0,
+    perf: () => perfSnap,
+    settings: () => settingsSnap,
+    clock: () => 10,
+    groundAt: () => 0, topAt: () => 6, worldKind: () => 0, whereLabel: () => 'Market St',
+    endpointBase: null,
+    storage: null,
+    locks: null,
+    probeTargets: { console: null, window: null, document: null },
+  })
+  // Establish initial 5 Hz / 10 Hz / periodic baselines at t = 1000
+  rec.frame(1 / 120, 8.3, 1000)
+
+  // Warmup steady-state frames (between 10 Hz ticks: 1001..1080 ms window repeated via same monotonic timestamp)
+  const runBatch = (n) => {
+    for (let i = 0; i < n; i++) {
+      // Steady-state frame between 10 Hz vehicle ticks: exercises timingProbe.sampleFrame, ride check, distance check,
+      // and periodic cadence checks with zero allocations.
+      rec.frame(0.008, 8.3, 1050)
+    }
+  }
+  runBatch(20_000)
+
+  const counter = youngCounter()
+  let x1 = NaN, x10 = NaN
+  for (let attempt = 0; attempt < 5; attempt++) {
+    counter.mark()
+    runBatch(2000)
+    const b1 = counter.bytes()
+    counter.mark()
+    runBatch(20_000)
+    const b10 = counter.bytes()
+    if (b1 >= 0 && b10 >= 0) { x1 = b1; x10 = b10; break }
+  }
+  const ctrl = control(400)
+  rec.dispose()
+  console.log(JSON.stringify({ x1, x10, extraFrames: 18_000, control: ctrl, frames: rec.summary().frames }))
+  process.exit(0)
+}
+
+// ── Test helpers ──
+function createFakeEventTarget(opts = {}) {
+  const listeners = new Map()
+  return {
+    listeners,
+    addEventListener(type, fn) {
+      if (opts.failOn && opts.failOn(type)) throw new Error(`injected failure on addEventListener(${type})`)
+      let set = listeners.get(type)
+      if (!set) { set = new Set(); listeners.set(type, set) }
+      set.add(fn)
+    },
+    removeEventListener(type, fn) {
+      listeners.get(type)?.delete(fn)
+    },
+    dispatch(type, event = {}) {
+      const set = listeners.get(type)
+      if (!set) return
+      for (const fn of [...set]) fn(event)
+    },
+    count(type) {
+      if (type !== undefined) return listeners.get(type)?.size ?? 0
+      let total = 0
+      for (const set of listeners.values()) total += set.size
+      return total
+    },
+  }
+}
+
+function createFakeDocument(opts = {}) {
+  const target = createFakeEventTarget(opts)
+  return {
+    ...target,
+    hidden: false,
+    visibilityState: 'visible',
+  }
+}
+
+function createFakeLocks() {
+  const held = new Map()
+  const requests = []
+  return {
+    held,
+    requests,
+    async query() {
+      return { held: [...held.keys()].map((name) => ({ name })) }
+    },
+    request(name, callback) {
+      requests.push(name)
+      held.set(name, true)
+      return Promise.resolve(callback()).finally(() => {
+        held.delete(name)
+      })
+    },
+  }
+}
+
+function createMemStorage() {
+  const map = new Map()
+  return {
+    map,
+    getItem: (k) => map.get(k) ?? null,
+    setItem: (k, v) => { map.set(k, v) },
+    removeItem: (k) => { map.delete(k) },
+  }
+}
+
+function makeDeps(overrides = {}) {
+  const origPlaceCalls = []
+  const origMountCalls = []
+  const alive = {
+    riding: null,
+    rider: null,
+    things: [],
+    where: () => null,
+    telemetry: null,
+    damage: () => null,
+    struck: [],
+    place(thing, at, rot) { origPlaceCalls.push({ thing, at, rot }) },
+    mount(thing, opts) { origMountCalls.push({ thing, opts }) },
+  }
+  const win = createFakeEventTarget()
+  const doc = createFakeDocument()
+  const consoleCalls = []
+  const consoleTarget = {
+    error(...args) { consoleCalls.push(args) },
+  }
+  const origConsoleError = consoleTarget.error
+  const origPlace = alive.place
+  const origMount = alive.mount
+  const folkFn0 = () => []
+  const folkFn1 = () => []
+  const folkFrom = [folkFn0, folkFn1]
+
+  const deps = {
+    build: 'unit',
+    localRealm: 'sf',
+    bay: false,
+    env: () => ({ gpu: { vendor: 'test', device: 'sim' } }),
+    release: async () => 'deadbeef',
+    gpuFaults: () => [],
+    input: {
+      held: () => false, turn: () => [0, 0], stick: [0, 0], push: () => () => {},
+      live: () => false, top: 'moving', locked: false, always: () => {}, use: () => {}, hold: () => {},
+      thumb: null, stickSide: 'left',
+    },
+    pose: { x: 10, y: 12, z: 10, yaw: 0, pitch: 0 },
+    fov: () => 70,
+    view: () => ({ eye: [100, 120, 100], forward: [0, 0, -1], right: [1, 0, 0], up: [0, 1, 0], tanHalf: 0.7 }),
+    march: { pickDrawn: async () => null },
+    me: { on: false, feet: null, aloft: false, canopy: false },
+    alive,
+    street: () => null,
+    worldStats: () => ({ wanted: 0, stale: 0, ready: 8, poolUsed: 10, poolWords: 100, full: 0, crashed: 0 }),
+    mended: () => ({ movers: 0, makers: 0 }),
+    tileFails: () => 0,
+    perf: () => ({
+      frameMs: 16.6, gpuMs: 4.2, cpuMs: 3.1, scale: 1, bodies: 2, loose: 1, burning: 0,
+      resting: false, paused: false, mapOpen: false, firstStill: false,
+    }),
+    settings: () => ({ hour: 12, rain: 0, fog: 0, graphics: 'high', hud: null }),
+    clock: () => 1,
+    groundAt: () => 0,
+    topAt: () => 6,
+    worldKind: () => 0,
+    whereLabel: () => 'Market St',
+    endpointBase: null,
+    feedbackEndpoint: null,
+    feedbackQueue: null,
+    storage: null,
+    locks: null,
+    probeTargets: {
+      console: consoleTarget,
+      window: win,
+      document: doc,
+      getFolkFrom: () => folkFrom,
+    },
+    ...overrides,
+  }
+
+  return {
+    deps,
+    win,
+    doc,
+    consoleTarget,
+    consoleCalls,
+    origConsoleError,
+    alive,
+    origPlace,
+    origMount,
+    origPlaceCalls,
+    origMountCalls,
+    folkFrom,
+    folkFn0,
+    folkFn1,
+  }
+}
+
+test('attach, detach, exact hook restoration, idempotency, and reattach', async () => {
+  const env = makeDeps({
+    storage: createMemStorage(),
+    locks: createFakeLocks(),
+    deferPeriodic: false,
+  })
+  const locks = env.deps.locks
+
+  // autoAttach: false starts completely detached with zero host hooks mutated
+  const rec = createRecorder({ ...env.deps, autoAttach: false })
+  assert.equal(rec.attached, false)
+  assert.equal(env.consoleTarget.error, env.origConsoleError)
+  assert.equal(env.alive.place, env.origPlace)
+  assert.equal(env.alive.mount, env.origMount)
+  assert.equal(env.folkFrom[0], env.folkFn0)
+  assert.equal(env.win.count(), 0)
+  assert.equal(env.doc.count(), 0)
+  assert.equal(locks.held.size, 0)
+
+  // Attach installs every probe hook; second attach is idempotent
+  rec.attach()
+  assert.equal(rec.attached, true)
+  const winCount = env.win.count()
+  const docCount = env.doc.count()
+  assert.ok(winCount >= 8, `expected window listeners installed, got ${winCount}`)
+  assert.equal(docCount, 1)
+  assert.notEqual(env.consoleTarget.error, env.origConsoleError)
+  assert.notEqual(env.alive.place, env.origPlace)
+  assert.notEqual(env.alive.mount, env.origMount)
+  assert.notEqual(env.folkFrom[0], env.folkFn0)
+  assert.equal(locks.held.size, 1)
+
+  rec.attach()
+  assert.equal(env.win.count(), winCount, 'double attach must not duplicate window listeners')
+  assert.equal(env.doc.count(), docCount, 'double attach must not duplicate document listeners')
+
+  // Verify live interception works while attached
+  env.consoleTarget.error('WebGPU validation error test')
+  assert.equal(env.consoleCalls.length, 1)
+  assert.ok(rec.anomalies.some((a) => a.kind === 'console_error' && a.severity === 'critical'))
+  env.win.dispatch('voxelwright:crash', { detail: { speed: 42 } })
+  assert.equal(rec.summary().crashes, 1)
+
+  // Pending captureCanvas promise resolves cleanly to null on dispose
+  const shotPromise = rec.captureCanvas(320)
+
+  // Dispose restores exact original hooks, clears listeners, releases Web Lock, cancels timers
+  rec.dispose()
+  assert.equal(rec.attached, false)
+  assert.equal(env.consoleTarget.error, env.origConsoleError, 'console.error restored identically')
+  assert.equal(env.alive.place, env.origPlace, 'alive.place restored identically')
+  assert.equal(env.alive.mount, env.origMount, 'alive.mount restored identically')
+  assert.equal(env.folkFrom[0], env.folkFn0, 'folk.from[0] restored identically')
+  assert.equal(env.folkFrom[1], env.folkFn1, 'folk.from[1] restored identically')
+  assert.equal(env.win.count(), 0, 'all window listeners removed')
+  assert.equal(env.doc.count(), 0, 'all document listeners removed')
+  await Promise.resolve()
+  assert.equal(locks.held.size, 0, 'tab Web Lock released on dispose')
+  assert.equal(await shotPromise, null, 'pending captureCanvas resolves to null on dispose')
+
+  // Double dispose is idempotent
+  rec.dispose()
+  assert.equal(env.consoleTarget.error, env.origConsoleError)
+
+  // Detached console.error does not emit anomalies
+  const beforeAnom = rec.anomalies.length
+  env.consoleTarget.error('error while detached')
+  assert.equal(rec.anomalies.length, beforeAnom)
+
+  // Reattach works cleanly and intercepts again, then second dispose restores again
+  rec.attach()
+  assert.equal(rec.attached, true)
+  assert.notEqual(env.consoleTarget.error, env.origConsoleError)
+  assert.equal(locks.held.size, 1)
+  env.consoleTarget.error('error after reattach')
+  assert.equal(rec.anomalies.length, beforeAnom + 1)
+  env.win.dispatch('voxelwright:nearmiss', { detail: { gap: 1 } })
+  assert.equal(rec.summary().nearMisses, 1)
+
+  rec.dispose()
+  await Promise.resolve()
+  assert.equal(env.consoleTarget.error, env.origConsoleError)
+  assert.equal(env.alive.place, env.origPlace)
+  assert.equal(env.alive.mount, env.origMount)
+  assert.equal(env.folkFrom[0], env.folkFn0)
+  assert.equal(env.win.count(), 0)
+  assert.equal(env.doc.count(), 0)
+  assert.equal(locks.held.size, 0)
+})
+
+test('partial install failure rolls back every previously installed hook atomically', () => {
+  // 1. Runtime probe fails midway on `voxelwright:crash`
+  {
+    const origErr = () => {}
+    const consoleTarget = { error: origErr }
+    const win = createFakeEventTarget({ failOn: (t) => t === 'voxelwright:crash' })
+    const probe = createRuntimeProbe({
+      isEnabled: () => true,
+      playerCell: () => [0, 0, 0],
+      pushEvent: () => {},
+      pushAnomaly: () => false,
+      consoleTarget,
+      windowTarget: win,
+    })
+    assert.throws(() => probe.attach(), /voxelwright:crash/)
+    assert.equal(probe.attached, false)
+    assert.equal(consoleTarget.error, origErr, 'console.error rolled back on runtime partial failure')
+    assert.equal(win.count(), 0, 'error & unhandledrejection rolled back on runtime partial failure')
+  }
+
+  // 2. HUD probe fails midway on `orientationchange`
+  {
+    const win = createFakeEventTarget({ failOn: (t) => t === 'orientationchange' })
+    const probe = createHudProbe({
+      perf: () => ({ frameMs: 16, gpuMs: 4, cpuMs: 2, scale: 1, bodies: 0, loose: 0, burning: 0, resting: false, paused: false, mapOpen: false, firstStill: false }),
+      isEnabled: () => true,
+      isActivePage: () => true,
+      playerCell: () => [0, 0, 0],
+      pushAnomaly: () => false,
+      windowTarget: win,
+    })
+    assert.throws(() => probe.attach(), /orientationchange/)
+    assert.equal(probe.attached, false)
+    assert.equal(win.count(), 0, 'resize listener rolled back on hud partial failure')
+  }
+
+  // 3. Vehicle probe fails when `alive.mount` setter throws after `alive.place` was already wrapped
+  {
+    const origPlace = () => {}
+    const origMount = () => {}
+    const alive = {
+      riding: null, rider: null, things: [], where: () => null, telemetry: null, damage: () => null, struck: [],
+      place: origPlace,
+    }
+    Object.defineProperty(alive, 'mount', {
+      configurable: true,
+      enumerable: true,
+      get: () => origMount,
+      set() { throw new Error('mount is read-only') },
+    })
+    const probe = createVehicleProbe({
+      alive,
+      street: () => null,
+      groundAt: () => 0,
+      topAt: () => 0,
+      worldKind: () => 0,
+      playerCell: () => [0, 0, 0],
+      getClockNow: () => 0,
+      onPlayerTeleport: () => {},
+      onVehicleCrash: () => {},
+      pushEvent: () => {},
+      pushCrashEvent: () => {},
+      pushAnomaly: () => false,
+    })
+    assert.throws(() => probe.attach(), /mount is read-only/)
+    assert.equal(probe.attached, false)
+    assert.equal(alive.place, origPlace, 'alive.place rolled back when alive.mount wrap failed')
+  }
+
+  // 4. Full createRecorder fails in the LAST probe (recovery on `pageshow`): rolls back runtime, hud, vehicle, pedestrian!
+  {
+    const failingWin = createFakeEventTarget({ failOn: (t) => t === 'pageshow' })
+    const env = makeDeps({
+      storage: createMemStorage(),
+      locks: createFakeLocks(),
+    })
+    env.deps.probeTargets.window = failingWin
+    assert.throws(() => createRecorder(env.deps), /pageshow/)
+    assert.equal(env.consoleTarget.error, env.origConsoleError, 'runtime console.error rolled back')
+    assert.equal(env.alive.place, env.origPlace, 'vehicle alive.place rolled back')
+    assert.equal(env.alive.mount, env.origMount, 'vehicle alive.mount rolled back')
+    assert.equal(env.folkFrom[0], env.folkFn0, 'pedestrian folk.from[0] rolled back')
+    assert.equal(failingWin.count(), 0, 'all window listeners rolled back across all probes')
+    assert.equal(env.doc.count(), 0, 'document visibilitychange rolled back')
+    assert.equal(env.deps.locks.held.size, 0, 'no tab lock leaked on partial failure')
+  }
+})
+
+test('multiple concurrent installations share wrappers without double-calls and restore originals on last detach', () => {
+  const env = makeDeps()
+  const recA = createRecorder(env.deps)
+  const recB = createRecorder(env.deps)
+
+  // Shared wrappers must NOT stack: calling console.error or alive.place executes original exactly ONCE
+  env.consoleTarget.error('shared error boom')
+  assert.equal(env.consoleCalls.length, 1, 'console.error original called once despite 2 recorders')
+  assert.equal(recA.anomalies.filter((a) => a.kind === 'console_error').length, 1)
+  assert.equal(recB.anomalies.filter((a) => a.kind === 'console_error').length, 1)
+
+  const car = { id: 7 }
+  env.alive.place(car, [10, 20, 30], [0, 0, 0, 1])
+  assert.equal(env.origPlaceCalls.length, 1, 'alive.place original called once despite 2 recorders')
+
+  let folkInvocations = 0
+  const folkFrom = [() => { folkInvocations++; return [{ seed: 42, at: [0, -300, 0] }] }]
+  const pA = createPedestrianProbe({
+    perf: env.deps.perf, groundAt: () => 0, topAt: () => 6, me: env.deps.me,
+    playerCell: () => [0, 0, 0], getHiddenUntil: () => 0,
+    pushAnomaly: () => true, getFolkFrom: () => folkFrom,
+  })
+  const pB = createPedestrianProbe({
+    perf: env.deps.perf, groundAt: () => 0, topAt: () => 6, me: env.deps.me,
+    playerCell: () => [0, 0, 0], getHiddenUntil: () => 0,
+    pushAnomaly: () => true, getFolkFrom: () => folkFrom,
+  })
+  const origFolk = folkFrom[0]
+  pA.attach()
+  const wrappedOnce = folkFrom[0]
+  pB.attach()
+  assert.equal(folkFrom[0], wrappedOnce, 'second pedestrian probe reuses existing wrapper without stacking')
+  folkFrom[0](null, 1)
+  assert.equal(folkInvocations, 1, 'original folk provider called once')
+
+  // Dispose A: B remains active and wrapper stays installed
+  recA.dispose()
+  pA.dispose()
+  assert.notEqual(env.consoleTarget.error, env.origConsoleError)
+  assert.notEqual(env.alive.place, env.origPlace)
+  assert.equal(folkFrom[0], wrappedOnce)
+
+  env.consoleTarget.error('second error for B only')
+  assert.equal(env.consoleCalls.length, 2)
+  assert.equal(recA.anomalies.filter((a) => a.kind === 'console_error').length, 1, 'disposed recA receives no more errors')
+  assert.equal(recB.anomalies.filter((a) => a.kind === 'console_error').length, 2, 'active recB still receives errors')
+
+  // Dispose B: exact original functions restored everywhere
+  recB.dispose()
+  pB.dispose()
+  assert.equal(env.consoleTarget.error, env.origConsoleError)
+  assert.equal(env.alive.place, env.origPlace)
+  assert.equal(env.alive.mount, env.origMount)
+  assert.equal(env.folkFrom[0], env.folkFn0)
+  assert.equal(folkFrom[0], origFolk)
+  assert.equal(env.win.count(), 0)
+  assert.equal(env.doc.count(), 0)
+})
+
+test('device loss keeps breadcrumb unclean on pagehide; deviceRecovered restores clean-exit and tab lock lifecycle', async () => {
+  const storage = createMemStorage()
+  const locks = createFakeLocks()
+  const env = makeDeps({ storage, locks, deferPeriodic: false, heartbeatMs: 100 })
+  const rec = createRecorder(env.deps)
+  assert.equal(locks.held.size, 1)
+
+  // 1. Device lost drops tab lock, records critical gpu_fault, writes unclean breadcrumb with `lost`
+  rec.deviceLost({ reason: 'destroyed', message: 'Metal command buffer failed' })
+  await Promise.resolve()
+  assert.equal(locks.held.size, 0, 'deviceLost drops tab lock')
+  assert.ok(rec.anomalies.some((a) => a.kind === 'gpu_fault' && a.severity === 'critical' && a.detail.deviceLost === true))
+  const lostCrumb = JSON.parse(storage.getItem(CRASH_STORAGE_KEY))
+  assert.equal(lostCrumb.clean, false)
+  assert.equal(lostCrumb.lost.reason, 'destroyed')
+
+  // 2. pagehide while device is still lost must NOT mark breadcrumb clean (#392)
+  env.win.dispatch('pagehide')
+  const afterHideLost = JSON.parse(storage.getItem(CRASH_STORAGE_KEY))
+  assert.equal(afterHideLost.clean, false, 'pagehide while device lost keeps clean=false')
+  assert.equal(afterHideLost.lost.reason, 'destroyed')
+
+  // 3. pageshow resumes page, then deviceRecovered clears `lost`, re-acquires lock, and logs device_recovered
+  env.win.dispatch('pageshow')
+  assert.equal(locks.held.size, 0, 'pageshow while still lost does not re-acquire lock before recovery')
+  rec.deviceRecovered({ reason: 'rebuilt', attempt: 1 })
+  assert.equal(locks.held.size, 1, 'deviceRecovered re-acquires tab lock')
+  assert.ok(rec.events.some((e) => e.kind === 'device_recovered' && e.data?.previousReason === 'destroyed' && e.data?.attempt === 1))
+  const recoveredCrumb = JSON.parse(storage.getItem(CRASH_STORAGE_KEY))
+  assert.equal(recoveredCrumb.clean, false)
+  assert.equal(recoveredCrumb.lost, undefined, 'deviceRecovered clears lost metadata from active breadcrumb')
+
+  // 4. Clean pagehide after recovery now writes clean: true and releases tab lock
+  env.win.dispatch('pagehide')
+  await Promise.resolve()
+  const cleanCrumb = JSON.parse(storage.getItem(CRASH_STORAGE_KEY))
+  assert.equal(cleanCrumb.clean, true, 'pagehide after deviceRecovered writes clean=true')
+  assert.equal(cleanCrumb.lost, undefined)
+  assert.equal(locks.held.size, 0)
+
+  // 5. Subsequent session sees clean breadcrumb and reports zero unclean_exit
+  const nextEnv = makeDeps({ storage, locks, deferPeriodic: false })
+  const rec2 = createRecorder(nextEnv.deps)
+  assert.equal(rec2.recoveredCrash, null)
+  assert.equal(rec2.anomalies.filter((a) => a.kind === 'unclean_exit').length, 0)
+
+  rec.dispose()
+  rec2.dispose()
+  await Promise.resolve()
+  assert.equal(locks.held.size, 0)
+})
+
+test('HUD probe cleans up appended safe-area DOM node on dispose', () => {
+  const appended = []
+  const fakeEl = {
+    isConnected: true,
+    removed: false,
+    style: { cssText: '' },
+    setAttribute() {},
+    remove() { this.removed = true; this.isConnected = false },
+  }
+  const origDoc = globalThis.document
+  const origGCS = globalThis.getComputedStyle
+  const origInnerW = globalThis.innerWidth
+  const origInnerH = globalThis.innerHeight
+  try {
+    globalThis.document = {
+      hidden: false,
+      documentElement: { classList: { contains: () => false }, style: { getPropertyValue: () => '' } },
+      body: { append(el) { appended.push(el) } },
+      createElement: () => fakeEl,
+      getElementById: () => null,
+      querySelectorAll: () => [],
+    }
+    globalThis.getComputedStyle = () => ({
+      paddingTop: '10px', paddingRight: '0px', paddingBottom: '20px', paddingLeft: '0px',
+      getPropertyValue: () => '',
+    })
+    globalThis.innerWidth = 1280
+    globalThis.innerHeight = 720
+
+    const win = createFakeEventTarget()
+    const hud = createHudProbe({
+      perf: () => ({ frameMs: 16, gpuMs: 4, cpuMs: 2, scale: 1, bodies: 0, loose: 0, burning: 0, resting: false, paused: false, mapOpen: false, firstStill: false }),
+      isEnabled: () => true,
+      isActivePage: () => true,
+      playerCell: () => [0, 0, 0],
+      pushAnomaly: () => false,
+      windowTarget: win,
+    })
+    hud.attach()
+    hud.checkNow()
+    assert.equal(appended.length, 1, 'safeProbeEl created and appended to document.body')
+    assert.equal(fakeEl.removed, false)
+    hud.dispose()
+    assert.equal(fakeEl.removed, true, 'safeProbeEl removed from DOM on dispose')
+    assert.equal(win.count(), 0, 'resize & orientationchange listeners removed on dispose')
+  } finally {
+    globalThis.document = origDoc
+    globalThis.getComputedStyle = origGCS
+    globalThis.innerWidth = origInnerW
+    globalThis.innerHeight = origInnerH
+  }
+})
+
+test('diagnostics, summary, and anomaly parity across all extracted probes', () => {
+  const storage = createMemStorage()
+  // Seed an unclean previous breadcrumb to exercise boot recovery parity
+  storage.setItem(CRASH_STORAGE_KEY, JSON.stringify({
+    v: 1, sessionId: 's-prev-dead', release: 'prevsha', startedAt: Date.now() - 8000, at: Date.now() - 2000,
+    uptimeS: 6, seq: 3, clean: false, mode: 'foot', pos: [1, 1, 1], cell: [10, 10, 10], street: 'Hyde St',
+    ui: { settings: false, map: false, feedback: false, top: 'moving' },
+    perf: { frameMs: 16, gpuMs: 4, scale: 1, graphics: 'high' },
+    counts: { bodies: 0, debris: 0, loose: 0, fires: 0, smokeGrids: 0, smokeCells: 0, cars: 0, blasts: 0 },
+    memory: { pageWasm: 1024, moverWasm: 1024, makerWasm: [], totalWasm: 2048 },
+    events: [{ t: 5000, kind: 'blast' }],
+  }))
+
+  let usedHeap = 900 * 1048576
+  const diagObj = {
+    tiles: { fetched: 12, failed: 0, retried: 0, timedOut: 0, shared: 0, water: 0, held: 12, bytes: 4096 },
+    mover: { ticking: false, waitMs: 2, bodies: 3, waiting: 0, wasmBytes: 2048 },
+    workers: { busy: [0], maxAskMs: 4, crashed: 0, lacking: 0 },
+  }
+  const env = makeDeps({
+    storage,
+    deferPeriodic: false,
+    diagnostics: () => diagObj,
+    hudLayout: () => ({
+      items: [
+        { name: '#a', left: 10, top: 10, right: 90, bottom: 50 },
+        { name: '#b', left: 20, top: 20, right: 100, bottom: 60 },
+      ],
+      viewport: [400, 800],
+      safe: { top: 0, right: 0, bottom: 0, left: 0 },
+    }),
+    memory: () => ({ usedJSHeapSize: usedHeap, totalJSHeapSize: 1000 * 1048576, jsHeapSizeLimit: 1000 * 1048576 }),
+  })
+  // Inject a sunk pedestrian via folk.from observer
+  env.folkFrom[0] = () => [{ seed: 99, at: [10, -250, 10] }]
+
+  const rec = createRecorder(env.deps)
+  // Trigger folk provider so pedestrian probe observes batch
+  env.folkFrom[0](null, 1)
+
+  // Step frames across periodic thresholds
+  rec.frame(0.016, 16, 1000)
+  rec.frame(0.016, 220, 5000) // triggers frame_stall (>150ms, >3s uptime) + ped + hud + memory
+  rec.edit({ op: 'strike', at: [10, 10, 10], radius: 8 })
+  env.win.dispatch('error', { message: 'boom', filename: 'x.ts', lineno: 1, colno: 2 })
+
+  const snap = rec.snapshotSync({ reason: 'parity' })
+  assert.deepEqual(snap.diagnostics, diagObj, 'diagnostics object preserved verbatim')
+  assert.equal(snap.previousCrash?.sessionId, 's-prev-dead')
+  assert.equal(snap.summary.blasts, 1)
+  assert.equal(snap.summary.stalls, 1)
+  const kinds = new Set(snap.anomalies.map((a) => a.kind))
+  for (const expected of ['unclean_exit', 'frame_stall', 'hud_overlap', 'pedestrian_glitch', 'memory_pressure', 'runtime_error']) {
+    assert.ok(kinds.has(expected), `expected anomaly kind "${expected}" in [${[...kinds].join(', ')}]`)
+  }
+  rec.dispose()
+  assert.equal(env.consoleTarget.error, env.origConsoleError)
+  assert.equal(env.win.count(), 0)
+  assert.equal(env.doc.count(), 0)
+})
+
+test('steady-state recorder.frame() allocates 0 bytes per frame (with positive control)', () => {
+  const child = spawnSync(
+    process.execPath,
+    [...COUNTING_FLAGS, fileURLToPath(import.meta.url), '--alloc-child'],
+    { encoding: 'utf8', timeout: 60_000 },
+  )
+  assert.equal(child.status, 0, child.stderr || child.stdout)
+  const m = JSON.parse(child.stdout.trim().split('\n').pop())
+  assert.ok(m.control.bytes >= m.control.least, `positive control blind: ${m.control.bytes} < ${m.control.least}`)
+  const delta = m.x10 - m.x1
+  const perFrame = delta / m.extraFrames
+  assert.ok(Number.isFinite(delta), `young-space counter reported NaN (x1=${m.x1}, x10=${m.x10})`)
+  assert.ok(
+    perFrame < 1,
+    `steady-state recorder.frame() allocated ${perFrame.toFixed(2)} B/frame (${delta} B over ${m.extraFrames} frames; control=${(m.control.bytes / 400).toFixed(1)} B/op)`,
+  )
+})

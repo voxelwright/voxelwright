@@ -44,7 +44,7 @@
 // Nothing here is relative to the machine: a GPU too slow for the tier the page chose is the page's fault (its tier,
 // its governor), and the verdict names which. What does void a run is another check drawing on the same GPU: then it
 // exits 2 and says who, and proves nothing either way. Exit 3: the page crashed or could not be played, nothing judged.
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { tmpdir } from 'node:os'
 import { arg, CHROME, has, here, holders, launchChrome, quiet, turn } from './kit.mjs'
@@ -272,6 +272,103 @@ function paceOf(got, targetFps) {
   }
 }
 
+/**
+ * Samples process-tree memory high-water marks outside the page (Linux `/proc`, 1 Hz, zero page impact) so handheld
+ * and desktop runs separate fixture (`node`) from Chromium (`renderer`, `gpu`, `browser`) and DRM VRAM/GTT (#1660).
+ */
+function startMemorySampler(rootPid = process.pid) {
+  if (process.platform !== 'linux') return { stop: () => null }
+  const r1 = (n) => Math.round(n * 10) / 10
+  const peak = {
+    samples: 0,
+    totalRssMB: 0, totalWithSwapMB: 0,
+    fixtureNodeRssMB: 0, rendererRssMB: 0, rendererWithSwapMB: 0,
+    gpuRssMB: 0, gpuWithSwapMB: 0, browserRssMB: 0, otherChromeRssMB: 0,
+    vramMB: null, gttMB: null, minAvailMB: null, minSwapFreeMB: null,
+  }
+  const drmPaths = []
+  try {
+    for (const card of readdirSync('/sys/class/drm')) {
+      if (!/^card\d+$/.test(card)) continue
+      const vram = `/sys/class/drm/${card}/device/mem_info_vram_used`
+      const gtt = `/sys/class/drm/${card}/device/mem_info_gtt_used`
+      if (existsSync(vram)) { drmPaths.push({ vram, gtt: existsSync(gtt) ? gtt : null }); break }
+    }
+  } catch { /* no drm sysfs */ }
+  const sample = () => {
+    const children = new Map(), meta = new Map()
+    let entries
+    try { entries = readdirSync('/proc') } catch { return }
+    for (const e of entries) {
+      if (!/^\d+$/.test(e)) continue
+      const pid = Number(e)
+      try {
+        const st = readFileSync(`/proc/${pid}/status`, 'utf8')
+        const ppid = Number(/^PPid:\s+(\d+)/m.exec(st)?.[1] ?? 0)
+        const rss = Number(/^VmRSS:\s+(\d+)/m.exec(st)?.[1] ?? 0) / 1024
+        const swap = Number(/^VmSwap:\s+(\d+)/m.exec(st)?.[1] ?? 0) / 1024
+        let list = children.get(ppid)
+        if (!list) { list = []; children.set(ppid, list) }
+        list.push(pid)
+        meta.set(pid, { rss, swap })
+      } catch { /* exited */ }
+    }
+    const seen = new Set(), q = [rootPid]
+    while (q.length) {
+      const cur = q.pop()
+      if (seen.has(cur)) continue
+      seen.add(cur)
+      for (const nxt of children.get(cur) ?? []) q.push(nxt)
+    }
+    let nodeRss = 0, rendRss = 0, rendSwap = 0, gpuRss = 0, gpuSwap = 0, brRss = 0, otherRss = 0, totRss = 0, totSwap = 0
+    for (const pid of seen) {
+      const m = meta.get(pid)
+      if (!m) continue
+      let cmd = ''
+      try { cmd = readFileSync(`/proc/${pid}/cmdline`, 'utf8').replace(/\0/g, ' ') } catch { continue }
+      totRss += m.rss; totSwap += m.swap
+      if (cmd.includes('--type=gpu-process')) { gpuRss += m.rss; gpuSwap += m.swap }
+      else if (cmd.includes('--type=renderer')) { rendRss += m.rss; rendSwap += m.swap }
+      else if (/chrom/i.test(cmd)) {
+        if (!cmd.includes('--type=')) brRss += m.rss
+        else otherRss += m.rss
+      } else { nodeRss += m.rss }
+    }
+    peak.samples++
+    if (totRss > peak.totalRssMB) peak.totalRssMB = r1(totRss)
+    if (totRss + totSwap > peak.totalWithSwapMB) peak.totalWithSwapMB = r1(totRss + totSwap)
+    if (nodeRss > peak.fixtureNodeRssMB) peak.fixtureNodeRssMB = r1(nodeRss)
+    if (rendRss > peak.rendererRssMB) peak.rendererRssMB = r1(rendRss)
+    if (rendRss + rendSwap > peak.rendererWithSwapMB) peak.rendererWithSwapMB = r1(rendRss + rendSwap)
+    if (gpuRss > peak.gpuRssMB) peak.gpuRssMB = r1(gpuRss)
+    if (gpuRss + gpuSwap > peak.gpuWithSwapMB) peak.gpuWithSwapMB = r1(gpuRss + gpuSwap)
+    if (brRss > peak.browserRssMB) peak.browserRssMB = r1(brRss)
+    if (otherRss > peak.otherChromeRssMB) peak.otherChromeRssMB = r1(otherRss)
+    try {
+      const mi = readFileSync('/proc/meminfo', 'utf8')
+      const avail = Number(/^MemAvailable:\s+(\d+)/m.exec(mi)?.[1] ?? NaN) / 1024
+      const swapFree = Number(/^SwapFree:\s+(\d+)/m.exec(mi)?.[1] ?? NaN) / 1024
+      if (Number.isFinite(avail) && (peak.minAvailMB === null || avail < peak.minAvailMB)) peak.minAvailMB = r1(avail)
+      if (Number.isFinite(swapFree) && (peak.minSwapFreeMB === null || swapFree < peak.minSwapFreeMB)) peak.minSwapFreeMB = r1(swapFree)
+    } catch { /* ignore */ }
+    if (drmPaths.length) {
+      try {
+        const vram = Number(readFileSync(drmPaths[0].vram, 'utf8').trim()) / 1048576
+        if (Number.isFinite(vram) && (peak.vramMB === null || vram > peak.vramMB)) peak.vramMB = r1(vram)
+        if (drmPaths[0].gtt) {
+          const gtt = Number(readFileSync(drmPaths[0].gtt, 'utf8').trim()) / 1048576
+          if (Number.isFinite(gtt) && (peak.gttMB === null || gtt > peak.gttMB)) peak.gttMB = r1(gtt)
+        }
+      } catch { /* ignore */ }
+    }
+  }
+  sample()
+  const timer = setInterval(sample, 1000)
+  timer.unref()
+  return { stop() { clearInterval(timer); sample(); return peak } }
+}
+
+const memSampler = startMemorySampler(process.pid)
 const page = await context.newPage()
 const pageErrors = []
 page.on('pageerror', (e) => { pageErrors.push(e.message.slice(0, 200)); console.log(`  page error: ${e.message.slice(0, 200)}`) })
@@ -284,10 +381,12 @@ try {
   // `--query "fardetail=1.5&farthest=3000"`: the page's own switches, to try one against the same chase.
   for (const [key, value] of new URLSearchParams(arg('query', ''))) address.searchParams.set(key, value)
   await page.goto(address.href)
-  await page.waitForFunction(() => document.documentElement?.dataset?.failed === '1' || (globalThis.engine?.seen?.whole > 0 && globalThis.engine.explore), null, { timeout: 300_000 })
+  await page.waitForFunction(() => document.documentElement?.dataset?.failed === '1' || (globalThis.engine?.seen?.whole > 0 && globalThis.engine?.pipelines?.loaderDismissed !== false && (globalThis.engine.explore || globalThis.engine.alive?.riding || globalThis.engine.me?.feet)), null, { timeout: 300_000 })
   if (await page.evaluate(() => document.documentElement.dataset.failed === '1')) throw new Error(`the realm failed as it started: ${await page.evaluate(() => document.body.innerText.trim().replace(/\s+/g, ' ').slice(0, 300))}`)
-  await page.evaluate(() => void globalThis.engine.explore.go())
-  await page.waitForFunction(() => globalThis.engine.explore.state === 'in' && globalThis.engine.me.feet, null, { timeout: 90_000 })
+  if (await page.evaluate(() => Boolean(globalThis.engine?.explore))) {
+    await page.evaluate(() => void globalThis.engine.explore.go())
+    await page.waitForFunction(() => globalThis.engine.explore.state === 'in' && globalThis.engine.me.feet, null, { timeout: 90_000 })
+  }
   const device = await page.evaluate(async () => {
     const e = globalThis.engine, r = e.graphics?.resolution ?? {}, c = document.querySelector('canvas')
     let adapter = null
@@ -358,13 +457,20 @@ try {
     await page.waitForTimeout(seconds * 1000)
     shooting.stop()
   }
-  const got = await page.evaluate(() => { const G = globalThis.__play; G.on = false; return { windowMs: performance.now() - G.openedAt, gaps: G.gaps, gapAt: G.gapAt, slowCalls: G.slowCalls, husk: (() => { const e = globalThis.engine; const st = e.huskStreet?.(); return e.huskLoad ? { load: { ...e.huskLoad }, cars: st?.cars ?? null, drawn: st?.drawn ?? null, decodes: st?.decodes ?? null, byLevel: st?.byLevel ?? null, draws: st?.draws ?? null, triangles: st?.triangles ?? null, uploadQueueBytes: st?.uploadQueueBytes ?? null } : null })(), samples: G.samples, stalls: G.stalls, calls: G.calls, ticks: Array.from(G.ticks.subarray(0, G.n)), laps: Array.from(G.laps.subarray(0, G.n * (G.laps.length / G.ticks.length))), told: globalThis.engine.recorder?.summary?.() ?? null, arrivals: (() => { const a = globalThis.engine.alive?.arrivals; return a ? { worn: a.worn.slice(), kits: { ...a.kits }, occupancy: a.occupancy ?? null, openedAt: G.openedAt } : null })(), gpuErrors: G.gpuErrors, lockAtOpen: G.lockAtOpen ?? null, governor: globalThis.engine.governor ?? null, tiered: (() => { const g = globalThis.engine.graphics; return g ? { preset: g.preset ?? null, settler: g.autoDetect?.settler ?? null, atOpen: globalThis.__play.tierAtOpen ?? null } : null })(), characters: (() => { const st = globalThis.engine.avatar?.status?.(); return st ? { drawn: st.drawnInstances, triangles: st.drawnTriangles, shadowCasters: st.shadowCasters ?? null, dynamicShadows: Boolean(globalThis.engine.dynShadows?.active), dynamicShadowsMs: globalThis.engine.dynShadows?.ms ?? null } : null })(), resolution: (() => { const r = globalThis.engine.graphics?.resolution ?? {}; return { target: r.target ?? null, refreshHz: r.refreshHz ?? null } })() } })
+  const got = await page.evaluate(() => { const G = globalThis.__play; G.on = false; const e = globalThis.engine; const pm = performance.memory; const gl = e.gpuLedger?.() ?? null; const cm = e.coreMem?.() ?? null; const pr = e.pipelineRegistry?.() ?? null; return { windowMs: performance.now() - G.openedAt, gaps: G.gaps, gapAt: G.gapAt, slowCalls: G.slowCalls, husk: (() => { const st = e.huskStreet?.(); return e.huskLoad ? { load: { ...e.huskLoad }, cars: st?.cars ?? null, drawn: st?.drawn ?? null, decodes: st?.decodes ?? null, byLevel: st?.byLevel ?? null, draws: st?.draws ?? null, triangles: st?.triangles ?? null, uploadQueueBytes: st?.uploadQueueBytes ?? null } : null })(), samples: G.samples, stalls: G.stalls, calls: G.calls, ticks: Array.from(G.ticks.subarray(0, G.n)), laps: Array.from(G.laps.subarray(0, G.n * (G.laps.length / G.ticks.length))), told: e.recorder?.summary?.() ?? null, arrivals: (() => { const a = e.alive?.arrivals; return a ? { worn: a.worn.slice(), kits: { ...a.kits }, occupancy: a.occupancy ?? null, openedAt: G.openedAt } : null })(), gpuErrors: G.gpuErrors, lockAtOpen: G.lockAtOpen ?? null, governor: e.governor ?? null, tiered: (() => { const g = e.graphics; return g ? { preset: g.preset ?? null, settler: g.autoDetect?.settler ?? null, atOpen: globalThis.__play.tierAtOpen ?? null } : null })(), characters: (() => { const st = e.avatar?.status?.(); return st ? { drawn: st.drawnInstances, triangles: st.drawnTriangles, shadowCasters: st.shadowCasters ?? null, dynamicShadows: Boolean(e.dynShadows?.active), dynamicShadowsMs: e.dynShadows?.ms ?? null } : null })(), resolution: (() => { const r = e.graphics?.resolution ?? {}; return { target: r.target ?? null, refreshHz: r.refreshHz ?? null } })(), pipelines: pr ? { totalCompiled: pr.totalCompiled, warmupFrames: pr.warmupFrames, latePipelineCompiles: pr.latePipelineCompiles, lateCompiles: (pr.lateCompiles ?? []).slice(0, 16) } : null, pageMem: { jsUsedMB: pm ? Math.round(pm.usedJSHeapSize / 1048576) : null, jsTotalMB: pm ? Math.round(pm.totalJSHeapSize / 1048576) : null, gpuLedgerMB: gl ? Math.round((gl.totalBytes ?? 0) / 1048576) : null, gpuPeakMB: gl ? Math.round((gl.peakBytes ?? 0) / 1048576) : null, coreWasmMB: cm ? Math.round((cm.wasmBytes ?? 0) / 1048576) : null, workersWasmMB: null, workerCount: null, tilesHeldMB: null } } })
   // (The governor's feed is kept in a file of its own: 4096 rows.)
   const feed = got.governor?.feed ?? null
   if (got.governor) delete got.governor.feed
   const traced = trace ? await trace.stop() : null
   if (chromeTrace) { mkdirSync(dirname(chromeTrace), { recursive: true }); writeFileSync(chromeTrace, await browser.stopTracing()); console.log(`kept ${chromeTrace}`) }
   const peersAtEnd = peers()
+  // Query async worker memory diagnostics only after the play window and traces are closed so the >=150 ms
+  // worker round-trip cannot inflate windowMs, mutate judgment inputs, or affect peer contention validity.
+  const tileMem = await page.evaluate(async () => {
+    const tm = globalThis.engine?.tiles?.memory ? await globalThis.engine.tiles.memory().catch(() => null) : null
+    return tm ? { workersWasmMB: Math.round(tm.workers.reduce((a, b) => a + b, 0) / 1048576), workerCount: tm.workers.length, tilesHeldMB: Math.round(tm.tiles / 1048576) } : null
+  }).catch(() => null)
+  if (tileMem && got.pageMem) Object.assign(got.pageMem, tileMem)
 
   // The gaps judged are the window's own: together they cannot be longer than the window was open.
   const judgedMs = got.gaps.reduce((n, g) => n + g, 0)
@@ -372,19 +478,24 @@ try {
   const sorted = [...got.gaps].sort((a, b) => a - b)
   const pct = (p) => sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * p))] ?? 0
   const r1 = (n) => Math.round(n * 10) / 10
+  const judgedTargetFps = got.tiered?.preset === 'min' && got.resolution?.target === 30 ? 30 : (device.targetFps ?? 60)
+  const targetFrameMs = 1000 / judgedTargetFps
+  const lateFrames = got.gaps.filter((g) => g > targetFrameMs * 1.5).length
+  const droppedFrames = got.gaps.reduce((n, g) => n + (g > targetFrameMs * 1.5 ? Math.max(1, Math.round(g / targetFrameMs) - 1) : 0), 0)
   const summary = {
     durationS: r1(got.gaps.reduce((n, g) => n + g, 0) / 1000),
     frames: got.gaps.length,
     fpsP50: pct(0.5) > 0 ? Math.round(1000 / pct(0.5)) : 0,
     fpsP95: pct(0.95) > 0 ? Math.round(1000 / pct(0.95)) : 0,
+    gapP50Ms: r1(pct(0.5)),
+    gapP95Ms: r1(pct(0.95)),
+    gapP99Ms: r1(pct(0.99)),
     worstGapMs: r1(sorted.at(-1) ?? 0),
+    lateFrames,
+    droppedFrames,
     stalls: got.gaps.filter((g) => g > 150).length,
     stalls50: got.gaps.filter((g) => g > 50).length,
   }
-  // The session is judged against the rate its mode aims at (`device.targetFps`, read before the run), except where
-  // the page itself committed to a locked 30 at `min` once no lower tier remained (`resolution.target === 30`, #941);
-  // how even its frames were (`pace`) is judged whatever rate they came at.
-  const judgedTargetFps = got.tiered?.preset === 'min' && got.resolution?.target === 30 ? 30 : (device.targetFps ?? 60)
   const pace = paceOf(got, judgedTargetFps)
   const verdict = judgePlay({ summary, targetFps: judgedTargetFps, samples: got.samples, stalls: got.stalls, pace })
   // The mesh car's load (#961, `?huskCar=<name>&huskHold=1`): every car of the model a mesh once loaded, and no frame of
@@ -393,6 +504,11 @@ try {
   if (huskLoad) console.log(`\n${sayHuskLoad(huskLoad)}`)
   const label = `${profileName}, ${prefs === 'auto' ? `auto (${device.preset})` : prefs}, ${stand ? 'standing' : 'night chase'}`
   console.log(`\n${sayVerdict(verdict, label)}`)
+  console.log(`  gaps (ms): p50 ${summary.gapP50Ms} · p95 ${summary.gapP95Ms} · p99 ${summary.gapP99Ms} · worst ${summary.worstGapMs} · late ${summary.lateFrames} · dropped ${summary.droppedFrames} · >50 ms ${summary.stalls50} · >150 ms ${summary.stalls}`)
+  if (got.pipelines) console.log(`  pipelines: ${got.pipelines.totalCompiled} compiled · warmupFrames ${got.pipelines.warmupFrames} · latePipelineCompiles ${got.pipelines.latePipelineCompiles}`)
+  const processMem = memSampler.stop()
+  const memory = { process: processMem, page: got.pageMem }
+  if (processMem) console.log(`  memory HWM: tree ${processMem.totalRssMB} MB RSS (${processMem.totalWithSwapMB} MB w/swap) · fixture(node) ${processMem.fixtureNodeRssMB} · renderer ${processMem.rendererWithSwapMB} · gpu ${processMem.gpuWithSwapMB} · browser ${processMem.browserRssMB}${processMem.vramMB !== null ? ` · vram ${processMem.vramMB} MB` : ''}${processMem.gttMB !== null ? ` · gtt ${processMem.gttMB} MB` : ''} | page end: js ${got.pageMem?.jsUsedMB ?? '-'} MB · wasm ${got.pageMem?.coreWasmMB ?? '-'}+${got.pageMem?.workersWasmMB ?? '-'} MB (${got.pageMem?.workerCount ?? '-'} workers) · tiles ${got.pageMem?.tilesHeldMB ?? '-'} MB · gpuLedger ${got.pageMem?.gpuLedgerMB ?? '-'} MB`)
   // Each stall with when in the window it fell and what the page's own laps say of that frame: a stall its laps do
   // not account for was not the page's script (the browser, the GPU, or frames the page chose not to draw).
   for (const st of got.stalls) console.log(`  a ${r1(st.gapMs)} ms stall ${st.atS} s into the window, its laps ${Object.entries(st.laps ?? {}).filter(([, v]) => v >= 1).map(([k, v]) => `${k} ${r1(v)}`).join(', ') || 'all under 1 ms'}`)
@@ -507,7 +623,7 @@ try {
     for (const x of [...ablation.parts].sort((p, q) => q.saves - p.saves)) console.log(`  ${String(x.saves).padStart(7)} ms saved without ${x.part.padEnd(14)} (${x.ms})${Math.abs(x.saves) <= noise ? '  within the readings\' spread' : ''}`)
     console.log(`  by render scale: ${ablation.atScale.map((x) => `${x.scale}: ${x.ms}`).join(' · ')}`)
   }
-  const out = { profile: profileName, prefs, stand, seconds, seed, site: url || site.commit, device, summary, verdict, huskLoad, huskCalls: got.husk ? got.slowCalls.filter((c) => /husk/.test(c.on)) : null, pace, laps: lapRows, calls, traced: tracing, attribution, census, ablation, governor: got.governor, tiered: got.tiered, recorder: got.told, arrivals: got.arrivals, chase, contended, pageErrors, samples: got.samples, stalls: got.stalls.slice(0, 10) }
+  const out = { profile: profileName, prefs, stand, seconds, seed, site: url || site.commit, device, summary, verdict, pipelines: got.pipelines, memory, huskLoad, huskCalls: got.husk ? got.slowCalls.filter((c) => /husk/.test(c.on)) : null, pace, laps: lapRows, calls, traced: tracing, attribution, census, ablation, governor: got.governor, tiered: got.tiered, recorder: got.told, arrivals: got.arrivals, chase, contended, pageErrors, samples: got.samples, stalls: got.stalls.slice(0, 10) }
   const json = arg('json', '')
   if (json) { mkdirSync(dirname(resolve(json)), { recursive: true }); writeFileSync(resolve(json), JSON.stringify(out, null, 1)) }
   // What the governor was fed frame by frame, and the window's gaps, beside it: test/res-governor.mjs replays a feed
@@ -549,9 +665,12 @@ try {
   }
 } catch (e) {
   // Not a verdict: the page crashed, failed to start or could not be driven (exit 3), told apart from "not smooth".
+  const pm = memSampler.stop()
+  if (pm) console.error(`  memory HWM before failure: tree ${pm.totalRssMB} MB RSS (${pm.totalWithSwapMB} MB w/swap) · fixture(node) ${pm.fixtureNodeRssMB} · renderer ${pm.rendererWithSwapMB} · gpu ${pm.gpuWithSwapMB} · browser ${pm.browserRssMB}${pm.vramMB !== null ? ` · vram ${pm.vramMB} MB` : ''}`)
   console.error(`\nFAILED: nothing was judged\n  ${e?.stack ?? e}`)
   code = 3
 } finally {
+  memSampler.stop()
   await browser.close().catch(() => {})
   site.stop?.()
   giveQuiet?.()

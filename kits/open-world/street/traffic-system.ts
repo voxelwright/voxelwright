@@ -299,7 +299,7 @@ export function createTrafficSystem(
     const eye = view.eye
     tc.probes = tc.filled ? 8 : 48
     if (tc.lastEye && Math.hypot(eye[0] - tc.lastEye[0], eye[2] - tc.lastEye[2]) > 1500) {
-      const kept = traffic.filter((c) => c.racer !== undefined && Math.hypot(c.x - eye[0], c.z - eye[2]) < TRAFFIC_DRIVEN)
+      const kept = traffic.filter((c) => (c.racer !== undefined || c.macro !== undefined) && Math.hypot(c.x - eye[0], c.z - eye[2]) < TRAFFIC_DRIVEN)
       const keptSet = new Set(kept)
       for (const c of traffic) if (!keptSet.has(c)) freeVehicle(c)
       for (const c of depotCars) freeVehicle(c)

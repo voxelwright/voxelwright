@@ -42,7 +42,7 @@ The controls and every address option are on [gameplay](../guide/gameplay.md).
 | `--port` | 5740 | The port, on 127.0.0.1 only |
 | `--studio` | off | Start the loopback Studio Bridge alongside the page server and load Studio automatically on `/city` |
 | `--studio-port` | 5764 | Port for the Studio Bridge when `--studio` is enabled |
-| `--workbench` | off | Enable loopback `/workbench/asset/*`, `/workbench/bake`, and `/workbench/mask` routes even without `--studio`; `/workbench/bake` takes a hero car's pose and options from `sf/hero-vehicles.mjs` by its id |
+| `--workbench` | off | Enable loopback asset loading and mask editing without `--studio`. Build new cars in [Car Factory](factory/README.md). |
 | `--workbench-dir` | system temp (`vw-workbench`) | Directory served and written by the Asset Workbench routes. Put a mesh in `husk/<name>.bin` to edit its body paint in Shader Studio with `?stage=workbench&studio=1&husk=<name>` |
 | `--reports` | `~/.village/engine/reports.jsonl` | Where device reports from pages are kept |
 | `--inbox` | `~/.village/engine/inbox` | Where in-game feedback (`/api/feedback`), play-session traces (`/api/session`) and inbox summaries (`/api/inbox`) are kept |
@@ -123,7 +123,7 @@ npm --prefix .. run check -- --profile=car    # a named slice of these checks (c
 node ../scripts/worktree-link.mjs    # link the main checkout's built engine/dist-sf, engine/node_modules and home/node_modules into this worktree (a real folder is never replaced): network-opt, the SF checks, tsc and --profile=fast then run with no build or npm ci
 node ../scripts/check-remote.mjs --host=<gpu box>   # sync this worktree to a desktop GPU box over ssh, run city, blast and falls there, stream the result (--dry-run prints the plan)
 # Heavy vehicle jobs, one machine-wide queue (#584): one at a time, each in a fresh process of this worktree
-node heavy.mjs submit bake <bake arguments>     # as workbench.mjs bake takes them; prints {id, runnerPid} at once; also capture, cut, fair, split, cpu, gpu
+node heavy.mjs submit capture <capture arguments>  # also cut, fair, split, cpu, gpu
 node heavy.mjs wait <job id> --max 540          # the job's exit code, or 124 while it is still queued or running
 node heavy.mjs status                           # running, waiting, lanes still on flock, GPU turn holders, last jobs
 node test/bench.mjs               # how fast the march is against test/baseline.json

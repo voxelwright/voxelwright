@@ -2655,3 +2655,360 @@ fn sleeping_islands_incur_zero_broadphase_cost() {
         "fat-AABB incremental BVH should keep leaf reinsertions and rotations O(1) for 1 mover: {active:?}"
     );
 }
+
+/// Helper to build a synthetic sleeping body list for wake-propagation benchmarks (#1687).
+fn synthetic_bodies(n: usize) -> Bodies {
+    let mut bodies = Bodies::new();
+    bodies.set_budget(Tier::Desktop, 64, n.max(1024), 1000);
+    for k in 0..n {
+        let cells = vec![STEEL as Kind; 8];
+        let mut b = Body::new((k + 1) as u32, cells, [2, 2, 2], [k as i32 * 4, 10, 0]);
+        b.persist_sleep = true;
+        b.asleep = true;
+        bodies.list.push(b);
+    }
+    bodies
+}
+
+/// Benchmarks reversed stacks, wide islands, and normal traffic for #1687 (visit counts + native release timings).
+#[test]
+#[ignore]
+fn wake_propagation_bench() {
+    use std::time::Instant;
+
+    let median_us = |mut xs: Vec<f64>| -> f64 {
+        xs.sort_by(|a, b| a.total_cmp(b));
+        xs[xs.len() / 2]
+    };
+
+    println!("=== Native Rust Wake Propagation Benchmark (#1687) ===");
+
+    // 1. Reversed restored stack (island_id = 0): list[0] rests on list[1] ... rests on list[N-1] (woken)
+    for &n in &[128usize, 256, 512] {
+        let setup_rev = |bodies: &mut Bodies| {
+            for k in 0..n {
+                bodies.list[k].asleep = true;
+                bodies.list[k].island_id = 0;
+                bodies.list[k].hold = Default::default();
+                if k + 1 < n {
+                    let below = bodies.list[k + 1].id;
+                    bodies.list[k].hold.rest_on_for_test(below);
+                }
+            }
+        };
+        let mut bodies = synthetic_bodies(n);
+        // 1a. propagate_wakes
+        let mut times = Vec::new();
+        let mut stats = super::sleep::WakeStats::default();
+        for r in 0..25 {
+            setup_rev(&mut bodies);
+            bodies.list[n - 1].rouse();
+            bodies.reset_wake_stats();
+            let t0 = Instant::now();
+            bodies.propagate_wakes();
+            let us = t0.elapsed().as_secs_f64() * 1e6;
+            assert!(bodies.list.iter().all(|b| !b.asleep), "all {n} must wake");
+            if r >= 5 {
+                times.push(us);
+                stats = bodies.wake_stats();
+            }
+        }
+        println!(
+            "  reversed-stack propagate_wakes     N={n:3}: median={:8.2} us | visits={} edges={} idx={}",
+            median_us(times),
+            stats.body_visits,
+            stats.edge_visits,
+            stats.index_builds
+        );
+
+        // 1b. wake_body_and_island(n - 1)
+        let mut times = Vec::new();
+        for r in 0..25 {
+            setup_rev(&mut bodies);
+            bodies.reset_wake_stats();
+            let t0 = Instant::now();
+            bodies.wake_body_and_island(n - 1);
+            let us = t0.elapsed().as_secs_f64() * 1e6;
+            assert!(bodies.list.iter().all(|b| !b.asleep), "all {n} must wake");
+            if r >= 5 {
+                times.push(us);
+                stats = bodies.wake_stats();
+            }
+        }
+        println!(
+            "  reversed-stack wake_body_and_isl   N={n:3}: median={:8.2} us | visits={} edges={} idx={}",
+            median_us(times),
+            stats.body_visits,
+            stats.edge_visits,
+            stats.index_builds
+        );
+    }
+
+    // 2. Wide island (N bodies in island_id = 1): wake_body_and_island(0) & propagate_wakes
+    for &n in &[256usize, 512] {
+        let mut bodies = synthetic_bodies(n);
+        let setup_wide = |bodies: &mut Bodies| {
+            for k in 0..n {
+                bodies.list[k].asleep = true;
+                bodies.list[k].island_id = 1;
+                bodies.list[k].hold = Default::default();
+            }
+        };
+        let mut times = Vec::new();
+        let mut stats = super::sleep::WakeStats::default();
+        for r in 0..25 {
+            setup_wide(&mut bodies);
+            bodies.reset_wake_stats();
+            let t0 = Instant::now();
+            bodies.wake_body_and_island(0);
+            let us = t0.elapsed().as_secs_f64() * 1e6;
+            assert!(bodies.list.iter().all(|b| !b.asleep));
+            if r >= 5 {
+                times.push(us);
+                stats = bodies.wake_stats();
+            }
+        }
+        println!(
+            "  wide-island wake_body_and_island   N={n:3}: median={:8.2} us | visits={} edges={} idx={}",
+            median_us(times),
+            stats.body_visits,
+            stats.edge_visits,
+            stats.index_builds
+        );
+    }
+
+    // 3. Reversed multi-island chain (64 islands of 4 bodies each = 256 bodies, island k rests on island k+1)
+    {
+        let n = 256usize;
+        let mut bodies = synthetic_bodies(n);
+        let setup_chain = |bodies: &mut Bodies| {
+            for k in 0..n {
+                bodies.list[k].asleep = true;
+                bodies.list[k].island_id = (k / 4 + 1) as u32;
+                bodies.list[k].hold = Default::default();
+                if k % 4 == 0 && k + 4 < n {
+                    let below = bodies.list[k + 4].id;
+                    bodies.list[k].hold.rest_on_for_test(below);
+                }
+            }
+        };
+        let mut times = Vec::new();
+        let mut stats = super::sleep::WakeStats::default();
+        for r in 0..25 {
+            setup_chain(&mut bodies);
+            bodies.list[n - 1].rouse();
+            bodies.reset_wake_stats();
+            let t0 = Instant::now();
+            bodies.propagate_wakes();
+            let us = t0.elapsed().as_secs_f64() * 1e6;
+            assert!(bodies.list.iter().all(|b| !b.asleep));
+            if r >= 5 {
+                times.push(us);
+                stats = bodies.wake_stats();
+            }
+        }
+        println!(
+            "  64-island reversed propagate_wakes N={n:3}: median={:8.2} us | visits={} edges={} idx={}",
+            median_us(times),
+            stats.body_visits,
+            stats.edge_visits,
+            stats.index_builds
+        );
+    }
+
+    // 4. Normal traffic: 160 bodies (120 sleeping parked + 40 awake, variant A: 0 propped; variant B: 20 propped)
+    for (label, propped) in [("normal-traffic-0propped", 0usize), ("normal-traffic-20propped", 20usize)] {
+        let n = 160usize;
+        let mut bodies = synthetic_bodies(n);
+        for k in 0..120 {
+            bodies.list[k].asleep = true;
+            bodies.list[k].island_id = (k / 3 + 1) as u32;
+            bodies.list[k].hold = Default::default();
+        }
+        for k in 0..propped {
+            let below = bodies.list[k + 40].id;
+            bodies.list[k].hold.rest_on_for_test(below);
+        }
+        for k in 120..n {
+            bodies.list[k].asleep = false;
+            bodies.list[k].island_id = 0;
+            bodies.list[k].hold = Default::default();
+        }
+        let mut times = Vec::new();
+        let mut stats = super::sleep::WakeStats::default();
+        for r in 0..500 {
+            bodies.reset_wake_stats();
+            let t0 = Instant::now();
+            bodies.propagate_wakes();
+            let us = t0.elapsed().as_secs_f64() * 1e6;
+            if r >= 100 {
+                times.push(us);
+                stats = bodies.wake_stats();
+            }
+        }
+        println!(
+            "  {label:24} N={n:3}: median={:8.2} us | visits={} edges={} idx={}",
+            median_us(times),
+            stats.body_visits,
+            stats.edge_visits,
+            stats.index_builds
+        );
+    }
+}
+
+/// Regression test (#1687): reversed stacks, wide islands, >32 chained islands, ghost behavior, restored supports
+/// (including sparse `beside` slots), and zero scratch-capacity growth stay strictly linear in visit counts.
+#[test]
+fn wake_propagation_stays_linear_and_preserves_invariants() {
+    // 1. Reversed restored stack (N = 256 & 512, island_id = 0): both `propagate_wakes` and `wake_body_and_island`
+    //    must wake every body in strictly O(N) visits with zero scratch reallocation after warmup.
+    for &n in &[256usize, 512] {
+        let mut bodies = synthetic_bodies(n);
+        let setup = |bodies: &mut Bodies| {
+            for k in 0..n {
+                bodies.list[k].asleep = true;
+                bodies.list[k].island_id = 0;
+                bodies.list[k].hold = Default::default();
+                if k + 1 < n {
+                    let below = bodies.list[k + 1].id;
+                    bodies.list[k].hold.rest_on_for_test(below);
+                }
+            }
+        };
+        setup(&mut bodies);
+        bodies.list[n - 1].rouse();
+        bodies.propagate_wakes();
+        assert!(bodies.list.iter().all(|b| !b.asleep), "all {n} reversed stack bodies must wake via propagate_wakes");
+        let caps_after_warmup = bodies.wake_scratch_caps();
+
+        setup(&mut bodies);
+        bodies.list[n - 1].rouse();
+        bodies.reset_wake_stats();
+        bodies.propagate_wakes();
+        let st = bodies.wake_stats();
+        assert!(bodies.list.iter().all(|b| !b.asleep));
+        assert!(
+            st.body_visits + st.edge_visits <= 6 * n,
+            "reversed stack propagate_wakes N={n} must stay linear, got {st:?}"
+        );
+        assert_eq!(bodies.wake_scratch_caps(), caps_after_warmup, "reusable scratch must not reallocate on repeat runs");
+
+        setup(&mut bodies);
+        bodies.reset_wake_stats();
+        bodies.wake_body_and_island(n - 1);
+        let st2 = bodies.wake_stats();
+        assert!(bodies.list.iter().all(|b| !b.asleep));
+        assert!(
+            st2.body_visits + st2.edge_visits <= 6 * n,
+            "reversed stack wake_body_and_island N={n} must stay linear, got {st2:?}"
+        );
+    }
+
+    // 2. Wide island (N = 512 in one island): waking 1 body wakes all 512 in a single linear pass (no quadratic scan).
+    {
+        let n = 512usize;
+        let mut bodies = synthetic_bodies(n);
+        for b in &mut bodies.list {
+            b.asleep = true;
+            b.island_id = 1;
+            b.hold = Default::default();
+        }
+        bodies.reset_wake_stats();
+        bodies.wake_body_and_island(0);
+        let st = bodies.wake_stats();
+        assert!(bodies.list.iter().all(|b| !b.asleep && b.island_id == 0));
+        assert!(st.body_visits + st.edge_visits <= 2 * n, "wide island wake must stay O(N), got {st:?}");
+    }
+
+    // 3. >32 reversed chained islands (64 islands x 4 bodies = 256): all 256 wake deterministically in one pass.
+    {
+        let n = 256usize;
+        let mut bodies = synthetic_bodies(n);
+        for k in 0..n {
+            bodies.list[k].asleep = true;
+            bodies.list[k].island_id = (k / 4 + 1) as u32;
+            bodies.list[k].hold = Default::default();
+            if k % 4 == 0 && k + 4 < n {
+                let below = bodies.list[k + 4].id;
+                bodies.list[k].hold.rest_on_for_test(below);
+            }
+        }
+        bodies.list[n - 1].rouse();
+        bodies.reset_wake_stats();
+        bodies.propagate_wakes();
+        let st = bodies.wake_stats();
+        assert!(bodies.list.iter().all(|b| !b.asleep && b.island_id == 0));
+        assert!(st.body_visits + st.edge_visits <= 6 * n, "64-island reversed chain must stay linear, got {st:?}");
+    }
+
+    // 4. Sparse `Hold::beside` slot (slot 0 cleared to 0 while slot 1 holds awake supporter id) still propagates.
+    {
+        let mut bodies = synthetic_bodies(3);
+        let bottom_id = bodies.list[2].id;
+        let mid_id = bodies.list[1].id;
+        bodies.list[1].hold.set_beside_slot_for_test(1, bottom_id);
+        bodies.list[0].hold.rest_on_for_test(mid_id);
+        bodies.list[2].rouse();
+        bodies.propagate_wakes();
+        assert!(bodies.list.iter().all(|b| !b.asleep), "sparse beside[1] link must still wake dependent chain");
+    }
+
+    // 5. Ghost invariants: `lets_go` keeps ghost asleep while waking reversed stack on it; `propagate_wakes` does not
+    //    wake sleepers resting on a ghost; `wake_body_and_island` on a struck ghost wakes both ghost and its stack.
+    {
+        let mut bodies = Bodies::new();
+        level(&mut bodies);
+        let ghost_id = bodies.ghost([6, 4, 6], [X, ROAD, Z]);
+        assert_ne!(ghost_id, 0);
+        let top_a = body(&mut bodies, [4, 4, 4], STEEL, [X, ROAD + 4, Z]);
+        let top_b = body(&mut bodies, [4, 4, 4], STEEL, [X, ROAD + 8, Z]);
+        for id in [top_a, top_b] {
+            let b = of(&mut bodies, id);
+            b.persist_sleep = true;
+            b.asleep = true;
+            b.island_id = 0;
+        }
+        of(&mut bodies, top_a).hold.rest_on_for_test(ghost_id);
+        of(&mut bodies, top_b).hold.rest_on_for_test(top_a);
+        // Ghost stays asleep; propagate_wakes must NOT wake top_a/top_b.
+        bodies.propagate_wakes();
+        assert!(the(&bodies, ghost_id).asleep && the(&bodies, top_a).asleep && the(&bodies, top_b).asleep);
+        // `lets_go` on the ghost keeps the ghost asleep while waking the entire stack above it.
+        let g_idx = bodies.list.iter().position(|b| b.id == ghost_id).unwrap();
+        bodies.lets_go(g_idx);
+        assert!(the(&bodies, ghost_id).asleep, "lets_go must keep ghost asleep");
+        assert!(!the(&bodies, top_a).asleep && !the(&bodies, top_b).asleep, "lets_go on ghost must wake reversed stack");
+        // Re-sleep stack and call `wake_body_and_island` on struck ghost: rouses ghost AND stack.
+        for id in [top_a, top_b] {
+            of(&mut bodies, id).asleep = true;
+        }
+        of(&mut bodies, top_a).hold.rest_on_for_test(ghost_id);
+        of(&mut bodies, top_b).hold.rest_on_for_test(top_a);
+        bodies.wake_body_and_island(g_idx);
+        assert!(!the(&bodies, ghost_id).asleep && !the(&bodies, top_a).asleep && !the(&bodies, top_b).asleep);
+    }
+
+    // 6. Normal traffic single-body island wake with unrelated propped sleepers avoids `self.index()`.
+    {
+        let mut bodies = synthetic_bodies(160);
+        for k in 0..120 {
+            bodies.list[k].asleep = true;
+            bodies.list[k].island_id = (k + 1) as u32;
+            bodies.list[k].hold = Default::default();
+        }
+        for k in 0..20 {
+            let below = bodies.list[k + 40].id;
+            bodies.list[k].hold.rest_on_for_test(below);
+        }
+        for k in 120..160 {
+            bodies.list[k].asleep = false;
+            bodies.list[k].island_id = 0;
+        }
+        bodies.reset_wake_stats();
+        bodies.wake_body_and_island(80);
+        let st = bodies.wake_stats();
+        assert!(!bodies.list[80].asleep);
+        assert_eq!(st.index_builds, 0, "unrelated propped sleepers must not trigger index build on single parked wake: {st:?}");
+        assert!(st.body_visits <= 200, "single parked wake must stay <= 200 visits, got {st:?}");
+    }
+}

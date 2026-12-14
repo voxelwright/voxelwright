@@ -8,7 +8,6 @@ import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { heroFaceCovered, heroInstance, updateHeroOccupancy } from '../page/hero-vehicle.ts'
 import { describeCoreFailure } from '../page/fine-core.ts'
-import { createServer } from 'node:http'
 import { spawn, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -53,8 +52,6 @@ import {
   latestDaemonSourceMtimeMs,
   daemonCodeStale,
   assertStagedVariant,
-  bakeThroughDaemon,
-  requestNoTimeout,
   latestPageSourceMtimeMs,
   parseCropRect,
   parseWorkbenchArgs,
@@ -947,8 +944,7 @@ try {
     assert.equal(pBake.positionals[1], 'car.glb', '--hero-only/--swap do not swallow glb positional')
     assert.equal(pBake.hasFlag('hero-only'), true)
     assert.equal(pBake.hasFlag('swap'), true)
-    assert.match(formatUsage(), /--bake-hero/, 'usage mentions --bake-hero')
-    assert.match(formatUsage(), /--hero-only/, 'usage mentions --hero-only')
+    assert.doesNotMatch(formatUsage(), /--bake|--hero-only|^ +bake /m, 'retired bake commands are absent from help')
     assert.match(formatUsage(), /--crops/, 'usage mentions --crops')
     console.log('  ok   per-car crops, nearest-neighbor 4x upscaling, contact sheet, and --crops/--bake-hero/--hero-only CLI parsing')
   }
@@ -1181,30 +1177,6 @@ try {
   }
 
   {
-    // The bake CLI waits for the server's bake however long it runs, so a `flock` around it holds until the bake ends
-    // (#584: `fetch` gave up after 300 s while the server kept baking and the lock went to the next heavy step).
-    const server = createServer((req, res) => {
-      if (req.url === '/workbench/bake') {
-        let body = ''
-        req.on('data', (c) => { body += c })
-        req.on('end', () => setTimeout(() => res.end(JSON.stringify({ ok: true, id: JSON.parse(body).id, slow: true })), 600))
-      } else res.end(JSON.stringify({ ok: true, bake: { running: false, id: 'steiner', ended: Date.now(), ok: true, result: { ok: true, recovered: true } } }))
-    })
-    await new Promise((r) => server.listen(0, '127.0.0.1', r))
-    const base = `http://127.0.0.1:${server.address().port}`
-    try {
-      const slow = await bakeThroughDaemon(base, { id: 'steiner' })
-      assert.deepEqual(slow, { ok: true, id: 'steiner', slow: true }, 'a slow bake is waited for')
-      // A dropped connection mid-bake: the CLI asks how the server's bake ended instead of giving up.
-      let posts = 0
-      const dropPost = (url, opts) => (opts?.method === 'POST' ? (posts++, Promise.reject(new Error('socket hang up'))) : requestNoTimeout(url, opts))
-      const recovered = await bakeThroughDaemon(base, { id: 'steiner' }, { request: dropPost, log: () => {} })
-      assert.equal(posts, 1)
-      assert.deepEqual(recovered, { ok: true, recovered: true }, 'a dropped bake request recovers the server result')
-      await assert.rejects(bakeThroughDaemon(base, { id: 'other' }, { request: dropPost, log: () => {} }), /no finished bake of "other"/)
-    } finally {
-      server.close()
-    }
     // A fresh worktree has no core.wasm: the failure says what to run (it was a bare `wasmBakeMesh failed`).
     assert.match(describeCoreFailure('wasmBakeMesh', { mode: 'ts', error: 'ENOENT core.wasm' }), /npm --prefix engine run core/)
     assert.match(describeCoreFailure('wasmBakeMesh', { mode: 'wasm', error: null }, ''), /rejected the mesh \(no triangles/)
@@ -1213,7 +1185,7 @@ try {
       const src = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'sf', file), 'utf8')
       assert.ok(!/new Error\(['`]wasmBakeMesh failed/.test(src), `${file} throws describeCoreFailure, not a bare wasmBakeMesh failed`)
     }
-    console.log('  ok   bake CLI waits out a slow bake, recovers a dropped one, and a missing core.wasm says what to run')
+    console.log('  ok   a missing core.wasm says what to run')
   }
 
   {
