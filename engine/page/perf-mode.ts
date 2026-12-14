@@ -185,11 +185,17 @@ export interface QualitySpec extends QualityFeatures, TrackCSpec {
   readonly envProbeSize: 64 | 128 | 256
   readonly motionBlur: boolean
   readonly minRenderScale: number
+  /** Emergency lower scale bound unlocked only after every active quality step is shed and GPU time stays severely over budget (#1704). */
+  readonly emergencyMinRenderScale: number
   readonly sunSide: number
 }
 
 /** Backing canvas pixel cap for desktop `'med'` (1080p) to remove the `min (480k) -> med (Infinity)` cliff on 4K/ultrawide displays (#1600). */
 export const DESKTOP_MED_MAX_CANVAS_PIXELS = 2_073_600
+/** Emergency minimum render scale on desktop/tablet/iGPU/XR when all quality steps are shed and GPU stays severely overloaded (#1704). */
+export const EMERGENCY_DESKTOP_MIN_SCALE = 0.5
+/** Emergency minimum render scale on constrained mobile/iPad when all quality steps are shed and GPU stays severely overloaded (#1704). */
+export const EMERGENCY_PHONE_MIN_SCALE = 0.55
 
 export const QUALITY_SPECS: Readonly<Record<QualityTier, QualitySpec>> = {
   min: {
@@ -217,6 +223,7 @@ export const QUALITY_SPECS: Readonly<Record<QualityTier, QualitySpec>> = {
     envProbeSize: 64,
     motionBlur: false,
     minRenderScale: 0.8,
+    emergencyMinRenderScale: EMERGENCY_DESKTOP_MIN_SCALE,
     sunSide: 512,
     contactShadows: false,
     ambientAir: false,
@@ -256,6 +263,7 @@ export const QUALITY_SPECS: Readonly<Record<QualityTier, QualitySpec>> = {
     envProbeSize: 128,
     motionBlur: false,
     minRenderScale: 0.8,
+    emergencyMinRenderScale: EMERGENCY_DESKTOP_MIN_SCALE,
     sunSide: 1024,
     contactShadows: true,
     ambientAir: false,
@@ -295,6 +303,7 @@ export const QUALITY_SPECS: Readonly<Record<QualityTier, QualitySpec>> = {
     envProbeSize: 128,
     motionBlur: false,
     minRenderScale: 0.8,
+    emergencyMinRenderScale: EMERGENCY_DESKTOP_MIN_SCALE,
     sunSide: 1024,
     contactShadows: true,
     ambientAir: true,
@@ -334,6 +343,7 @@ export const QUALITY_SPECS: Readonly<Record<QualityTier, QualitySpec>> = {
     envProbeSize: 256,
     motionBlur: true,
     minRenderScale: 0.85,
+    emergencyMinRenderScale: EMERGENCY_DESKTOP_MIN_SCALE,
     sunSide: 1024,
     contactShadows: true,
     ambientAir: true,
@@ -393,6 +403,9 @@ export function qualitySpecFor(tier: QualityTier, phone = false): QualitySpec {
     // Keep 3x DPR phones in the sharp ~1.3–1.6M px (~2x Retina) band: med caps canvas to 1.44M px (0.95x -> 1.30M px),
     // high/ultra cap to 1.60M px (0.90x -> 1.30M px) — never 0.5x mush (#1598, #1600).
     minRenderScale: phoneMed ? 0.95 : 0.9,
+    // Allow emergency over-budget escape down to 0.55x (~436–484k rendered px) only if all quality steps are shed
+    // and GPU time remains severely below playable rate (< 24 fps) (#1704).
+    emergencyMinRenderScale: EMERGENCY_PHONE_MIN_SCALE,
     sunSide: Math.min(s.sunSide, 512),
     contactShadows: false,
     ambientAir: false,

@@ -1328,5 +1328,113 @@ assert.equal(typeof createGovernor(RANGE).lockMs, 'number', 'lock: the governor 
   console.log(`res-governor #1598 hysteresis: bait ${changesIn(bait.scales, 300, 2400)} scale changes / ${shedFlips} shed flips; partial-clock 3-6% strays 0% all-shed; 12.5% maxShed=${Math.max(...oneInEight.sheds)} endScale=${oneInEight.scales[2999]}`)
 }
 
+// 36. Emergency over-budget escape (#1704): an unclocked iPad Pro M2 stuck at 9-14 fps after shedding all active passes
+//     at crisp floor 0.90 escapes down to emergencyMin (0.55) to restore playable FPS, then climbs cleanly back to
+//     crisp 0.90 -> 1.00 and restores passes when headroom returns. Healthy 30 fps and CPU-bound frames NEVER escape.
+{
+  const MED_MASK = (1 << QUALITY_STEPS.indexOf('sunTilesHalfShare')) | (1 << QUALITY_STEPS.indexOf('lightsBudget'))
+  const IPAD_ULTRA = { min: 0.9, driveMin: 0.9, emergencyMin: 0.55, max: 1.0, quality: 1.0, stepMask: MED_MASK }
+
+  // 36a. Severe GPU overload (77 ms / 13 fps at 0.90x -> 36 ms / 28 fps at 0.55x), then recovery (12 ms at 1.00x).
+  {
+    const g = createGovernor(IPAD_ULTRA, { shedFirst: true })
+    assert.equal(g.floor, 0.9)
+    assert.equal(g.crispFloor, 0.9)
+    assert.equal(g.emergency, false)
+    let shedExhaustedAtCrisp = false
+    let enteredEmergencyAt = -1
+    let minScale = 1.0
+    let escapedMs = 999
+    // Phase 1: 180 frames of severe GPU overload (~10 seconds of real play at 13-28 fps)
+    for (let i = 0; i < 180; i++) {
+      const s = g.scale
+      const ms = 12 + 80 * s * s - (g.shed > 3 ? 1.5 : 0) - (g.shed > 4 ? 1.5 : 0)
+      g.frame({ budgetMs: B60, intervalMs: ms, workCpuMs: 4, refreshMs: B60 })
+      if (g.shed === 5 && g.scale >= 0.9 - 1e-6 && !g.emergency) shedExhaustedAtCrisp = true
+      if (g.emergency && enteredEmergencyAt < 0) enteredEmergencyAt = i
+      minScale = Math.min(minScale, g.scale)
+      if (i >= 140) escapedMs = Math.min(escapedMs, ms)
+    }
+    assert.equal(shedExhaustedAtCrisp, true, 'iPad #1704: exhausts active quality steps at crisp floor 0.90 BEFORE emergency escape')
+    assert.ok(enteredEmergencyAt >= 0, 'iPad #1704: engages emergency escape after sustained <24 fps overload at crisp floor')
+    assert.equal(g.emergency, true, 'iPad #1704: governor.emergency is true during severe overload')
+    assert.equal(g.floor, 0.55, `iPad #1704: active floor unlocks to emergencyMin 0.55 (got ${g.floor})`)
+    assert.ok(minScale <= 0.65, `iPad #1704: scale drops well below 0.90 lock to restore playability (saw minScale=${minScale})`)
+    assert.ok(escapedMs < 45, `iPad #1704: frame time improves from ~77 ms into playable range (saw ${escapedMs.toFixed(1)} ms)`)
+
+    // Control: without emergencyMin, the exact same workload stays deadlocked at 0.90 / 77 ms.
+    const lockedGov = createGovernor({ min: 0.9, driveMin: 0.9, max: 1.0, quality: 1.0, stepMask: MED_MASK }, { shedFirst: true })
+    for (let i = 0; i < 180; i++) {
+      const s = lockedGov.scale
+      const ms = 12 + 80 * s * s - (lockedGov.shed > 3 ? 1.5 : 0) - (lockedGov.shed > 4 ? 1.5 : 0)
+      lockedGov.frame({ budgetMs: B60, intervalMs: ms, workCpuMs: 4, refreshMs: B60 })
+    }
+    assert.equal(lockedGov.scale, 0.9, 'control without emergencyMin stays pinned at 0.90')
+    assert.equal(lockedGov.emergency, false)
+
+    // Phase 2: load clears (10 ms at 1.00x) -> climbs smoothly back above 0.90, exits emergency, restores 1.00 & shed=0.
+    for (let i = 0; i < 1200; i++) {
+      const s = g.scale
+      const ms = Math.max(B60, 4 + 8 * s * s)
+      g.frame({ budgetMs: B60, intervalMs: ms, workCpuMs: 4, refreshMs: B60 })
+    }
+    assert.equal(g.emergency, false, 'iPad #1704: exits emergency mode once scale recovers and holds above crispFloor')
+    assert.equal(g.floor, 0.9, `iPad #1704: crisp floor 0.90 restored after recovery (got ${g.floor})`)
+    assert.equal(g.scale, 1.0, `iPad #1704: recovers all the way to 1.00 (got ${g.scale})`)
+    assert.equal(g.shed, 0, `iPad #1704: restores all shed passes to 0 (got ${g.shed})`)
+    console.log(`res-governor #1704 iPad escape: shed 0->4->5 at 0.90, escaped at frame ${enteredEmergencyAt} to ${minScale} (${escapedMs.toFixed(1)} ms vs 77 ms deadlock), recovered to 1.00/0`)
+  }
+
+  // 36b. Guards: crisp 30 fps (33.3 ms <= 41.67 ms playable floor) and CPU-bound 10 fps (workCpuMs = 50) NEVER escape.
+  {
+    const healthy30 = createGovernor(IPAD_ULTRA, { shedFirst: true })
+    for (let i = 0; i < 400; i++) {
+      healthy30.frame({ budgetMs: B60, intervalMs: 33.33, workCpuMs: 4, refreshMs: B60 })
+    }
+    assert.equal(healthy30.emergency, false, '30 fps (33.3 ms) stays crisp and never triggers emergency escape')
+    assert.ok(healthy30.scale >= 0.9 - 1e-6, `30 fps holds crisp floor 0.90 (got ${healthy30.scale})`)
+
+    const cpuStalled = createGovernor(IPAD_ULTRA, { shedFirst: true })
+    for (let i = 0; i < 200; i++) {
+      cpuStalled.frame({ budgetMs: B60, intervalMs: 90, workCpuMs: 50, heldMs: 50, workMs: 50, refreshMs: B60 })
+    }
+    assert.equal(cpuStalled.emergency, false, 'CPU-bound 11 fps never triggers GPU emergency escape')
+    assert.ok(cpuStalled.scale >= 0.9 - 1e-6, `CPU-bound frames hold crisp floor (got ${cpuStalled.scale})`)
+    console.log('res-governor #1704 guards: healthy 30 fps & CPU-bound 11 fps hold crisp 0.90 floor without emergency escape')
+  }
+
+  // 36c. Whole-cost desktop emergency escape: after shedding all passes and taking 30 fps lock, severe 55 ms GPU load
+  //      at 0.80x escapes to emergencyMin 0.50, then recovers back to 0.80+ and exits emergency cleanly.
+  {
+    const DESK_EMERG = { min: 0.8, driveMin: 0.8, emergencyMin: 0.5, max: 1.0, quality: 0.85 }
+    const g = createGovernor(DESK_EMERG, { shedFirst: true })
+    // Feed severe whole-cost GPU load even at 30 fps slowestMs (55 ms at 0.80x -> 24 ms at 0.50x)
+    for (let i = 0; i < 600; i++) {
+      const s = g.scale
+      const scaled = 78 * s * s
+      const fixed = 5 - 0.1 * g.shed
+      const ms = fixed + scaled
+      g.sample(s, scaled, fixed, ms)
+      g.frame({ budgetMs: B60, intervalMs: Math.max(B60, ms), workCpuMs: 4, refreshMs: B60, slowestMs: 2 * B60 })
+    }
+    assert.equal(g.emergency, true, 'whole-cost severe overload engages emergency escape after 30 fps lock is exhausted')
+    assert.equal(g.floor, 0.5)
+    assert.ok(g.scale <= 0.6, `whole-cost emergency drops scale below 0.80 into playable 30 fps range (got ${g.scale})`)
+    // Clear load -> returns smoothly to crisp floor and exits emergency
+    for (let i = 0; i < 900; i++) {
+      const s = g.scale
+      const scaled = 7 * s * s
+      const fixed = 2
+      const ms = fixed + scaled
+      g.sample(s, scaled, fixed, ms)
+      g.frame({ budgetMs: B60, intervalMs: B60, workCpuMs: 4, refreshMs: B60, slowestMs: 2 * B60 })
+    }
+    assert.equal(g.emergency, false, 'whole-cost exits emergency once scale recovers above crispFloor 0.80')
+    assert.equal(g.floor, 0.8)
+    assert.ok(g.scale >= 0.95, `whole-cost recovers scale cleanly (got ${g.scale})`)
+    console.log(`res-governor #1704 whole-cost escape: unlocked 0.50 under 55 ms load, recovered to ${g.scale} (emergency=${g.emergency})`)
+  }
+}
+
 if (failures.length) { console.log(`res-governor: ${failures.length} assertions fail`); for (const line of failures) console.log(`  ${line}`); process.exit(1) }
 console.log('res-governor: PASS')

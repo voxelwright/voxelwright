@@ -848,21 +848,29 @@ await okAsync('createGraphicsSettings (#1598): upscaler presets keep governor ac
       assert.equal(pacing.governor.role, 'drive')
       assert.equal(pacing.governor.floor, CRISP_PHONE_MED_MIN_SCALE, 'phone med floor stays at 0.95 (~1.30M px)')
 
-      // 3a. Dynamic ('auto'): under heavy 20 fps load, sheds active passes FIRST while holding 1.0, then clamps at 0.95 (~1.30M px, never 0.5x!).
+      // 3a. Dynamic ('auto'): under moderate 30 fps load (33.3 ms), sheds active passes FIRST while holding 1.0,
+      //     then holds the crisp 0.95 floor (~1.30M px) without triggering emergency escape.
       let shedBeforeScaleDrop = false
       let minPhoneScale = 1.0
-      for (let i = 0; i < 180; i++) {
-        ctrl.steer(16.67, 50, false, 4, false, 4)
+      for (let i = 0; i < 240; i++) {
+        ctrl.steer(16.67, 33.33, false, 4, false, 4)
         if (pacing.governor.shed > 0 && ctrl.scale >= 1.0 - 1e-6) shedBeforeScaleDrop = true
         minPhoneScale = Math.min(minPhoneScale, ctrl.scale)
       }
       assert.equal(shedBeforeScaleDrop, true, 'phone sheds active optional passes FIRST before scaling down')
       assert.ok(ctrl.shedding('sunTilesHalfShare') && ctrl.shedding('lightsBudget'), 'phone med sheds real active passes (sunTilesHalfShare, lightsBudget)')
-      assert.ok(minPhoneScale >= CRISP_PHONE_MED_MIN_SCALE - 1e-6, `phone floor never drops below ${CRISP_PHONE_MED_MIN_SCALE} (saw ${minPhoneScale})`)
+      assert.equal(pacing.governor.emergency, false, 'moderate 30 fps load keeps crisp floor without emergency escape')
+      assert.ok(minPhoneScale >= CRISP_PHONE_MED_MIN_SCALE - 1e-6, `phone crisp floor holds >= ${CRISP_PHONE_MED_MIN_SCALE} at 30 fps (saw ${minPhoneScale})`)
       const renderedPx = Math.round(PHONE_MED_MAX_CANVAS_PIXELS * minPhoneScale * minPhoneScale)
       assert.ok(renderedPx >= 1_290_000 && renderedPx <= 1_600_000, `3x DPR phone rendered pixels stay sharp (~1.3-1.6M px, got ${renderedPx})`)
 
-      // 3b. Selecting 'quality' preset on phone while Dynamic Resolution ON keeps governor active and actively sheds under 20 fps load.
+      // 3b. Severe sustained <24 fps overload (60 ms) after passes are shed unlocks emergency escape (#1704) instead of deadlocking.
+      for (let i = 0; i < 120; i++) ctrl.steer(16.67, 60, false, 4, false, 4)
+      assert.equal(pacing.governor.emergency, true, 'sustained <24 fps overload after shed exhaustion unlocks emergency escape (#1704)')
+      assert.ok(ctrl.scale < CRISP_PHONE_MED_MIN_SCALE - 0.05, `emergency escape lowers scale below crisp floor (saw ${ctrl.scale})`)
+      assert.ok(ctrl.scale >= 0.55 - 1e-6, `emergency escape stays bounded >= 0.55 (saw ${ctrl.scale})`)
+
+      // 3c. Selecting 'quality' preset on phone while Dynamic Resolution ON keeps governor active and actively sheds under 20 fps load.
       const phonePreset = makeCtrl({ phone: true, budgetTier: 'phone', tier: 'med', dpr: 3, cssW: 440, cssH: 956, canTime: false })
       phonePreset.ctrl.graphics.upscaler.setPreset('quality')
       assert.equal(phonePreset.ctrl.graphics.resolution.get().auto, true)
