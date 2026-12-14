@@ -1,6 +1,6 @@
 // Dynamic resolution governor helpers, render-target sizing, quality tiers, upscaler switching, auto-detect runtime wiring, and Settings/console graphics APIs (#255, #704, #811).
 import { offscreen, type Gpu, type Offscreen } from '../../../../../engine/probe/gpu.ts'
-import { RESIZE_SETTLE_MS, planTargetFit } from '../../../../../engine/page/target-fit.ts'
+import { RESIZE_SETTLE_MS, growScaleFor, planTargetFit } from '../../../../../engine/page/target-fit.ts'
 import { shouldDefaultTo30Fps, type AdapterHints, type DisplayHints, type GpuRates, type MemoryTier, type StorageLike } from '../../../../../engine/page/auto-detect.ts'
 import { createAutoDetectController, type ApplyTierOutcome, type AutoDetectController, type BootAutoDetectResult } from '../../../../../engine/page/auto-detect-runtime.ts'
 import { BUDGET, DEVICE, capCanvasSize } from '../../../../../engine/page/bay.ts'
@@ -460,10 +460,12 @@ export function createGraphicsSettings(deps: GraphicsSettingsDeps): GraphicsSett
       target = offscreen(gpu, fitInit, gpu.sceneFormat)
       target.resize(fitSize)
     } else {
-      // One growth a turn of the phone, at the tier's largest scale (target-fit.ts, #1733): not one for every size iOS
-      // passes through while it turns, and not another for each governor step up after it.
-      fitCap[0] = capW
-      fitCap[1] = capH
+      // One growth a turn of the phone, at the highest scale reachable now (target-fit.ts, #1733): not one for every size
+      // iOS passes through while it turns, and not another for each governor step up after it; a pinned scale grows
+      // to itself, not to the tier's ceiling.
+      const growScale = fitted ? scale : growScaleFor({ pinned: fixed || pacing.governor.pinned, scale, governorMax: pacing.governor.range.max, allocScale })
+      fitCap[0] = Math.max(fitSize[0], Math.round(w * growScale))
+      fitCap[1] = Math.max(fitSize[1], Math.round(h * growScale))
       const plan = planTargetFit({ draw: fitSize, alloc: target.allocSize, cap: fitCap, sinceResizeMs: fitted ? Infinity : performance.now() - laidChangedAt })
       if (plan.grow) {
         fitGrow[0] = plan.grow[0]

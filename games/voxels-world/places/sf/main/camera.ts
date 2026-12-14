@@ -420,7 +420,10 @@ export async function createCameraAndEntry(deps: CameraAndEntryDeps): Promise<Ca
     const w = laid.w, h = laid.h
     const rx = v.right[0] * dx + v.right[1] * dy + v.right[2] * dz
     const ux = v.up[0] * dx + v.up[1] * dy + v.up[2] * dz
-    return [w / 2 + (rx / z / v.tanHalf) * (h / 2), h / 2 - (ux / z / v.tanHalf) * (h / 2)]
+    // (With the aspect of the frame drawn, its backing store stretched over the CSS box: while a turn settles the canvas
+    // keeps its old size, graphics-settings.ts `fit`, #1733, and a cue must stay on its thing in the stretched frame.)
+    const aspect = canvas.width > 1 && canvas.height > 1 ? canvas.width / canvas.height : w / Math.max(1, h)
+    return [w / 2 + (rx / z / v.tanHalf / aspect) * (w / 2), h / 2 - (ux / z / v.tanHalf) * (h / 2)]
   }
 
   const walk = (dt: number) => {

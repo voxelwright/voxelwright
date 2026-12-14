@@ -14,6 +14,16 @@
 /** How long the canvas must keep one size before the screen targets grow to it, ms. */
 export const RESIZE_SETTLE_MS = 300
 
+/**
+ * The highest render scale this page can reach without a setting changing: what a growth allocates for. A pinned
+ * (manual) scale is all there is; a steered one climbs to the governor's ceiling for the tier and upscaler preset,
+ * never past what the targets are allocated for at most (`allocScale`, the budget's `maxRenderScale` or `?targetcap`).
+ * A setting that raises it later (a new preset, unpinning) grows the targets then, as ever.
+ */
+export function growScaleFor(o: { readonly pinned: boolean; readonly scale: number; readonly governorMax: number; readonly allocScale: number }): number {
+  return o.pinned ? o.scale : Math.max(o.scale, Math.min(o.allocScale, o.governorMax))
+}
+
 export interface TargetFitInput {
   /** Size to draw this frame, device px (`canvas * scale`). */
   readonly draw: readonly [number, number]
