@@ -246,10 +246,11 @@ fn cs_bloom_upsample(@builtin(global_invocation_id) gid: vec3u) {
   }
 
   let nightMask = bitcast<f32>(bu.dims.w);
-  var combined = m0 * 0.72 + m1 * 0.22 + m2 * 0.06;
-  if (nightMask > 0.0) {
-    combined += (m2 * 0.40 + m3 * 0.60) * (0.62 * nightMask);
-  }
+  // Multi-mip tent combine: distribute energy across m1/m2 (matching the pre-SPD separable Gaussian skirt) so
+  // bright night lamps form a real optical halo around the lens rather than stacking 72% on unblurred m0.
+  let dayCombined = m0 * 0.56 + m1 * 0.32 + m2 * 0.12;
+  let nightCombined = m0 * 0.32 + m1 * 0.68 + m2 * 0.56 + m3 * 0.44;
+  let combined = mix(dayCombined, nightCombined, clamp(nightMask, 0.0, 1.0));
   textureStore(outMip0, vec2i(gid.xy), vec4f(min(combined, vec3f(60000.0)), 1.0));
 }
 `

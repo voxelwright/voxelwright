@@ -187,9 +187,15 @@ mkdirSync(workDir, { recursive: true })
     try { await resolveSfDist(join(workDir, 'nonexistent-dist-sf')) } catch (e) { sfDistErr = e.message }
     check(sfDistErr.includes('--out') && !sfDistErr.includes('`node sf/build.mjs --fast`'), `resolveSfDist error gives runnable --out command (${sfDistErr})`)
 
-    // Tool descriptions match actual capabilities (#391)
+    // Tool descriptions match actual capabilities (#391, #1676): derive passive anomaly count from recorder.ts.
+    const recorderSrc = readFileSync(new URL('../../../engine/page/recorder.ts', import.meta.url), 'utf8')
+    const anomalyBlock = /export type AnomalyKind =([\s\S]*?)\n\n/.exec(recorderSrc)?.[1] ?? ''
+    const anomalyCount = [...anomalyBlock.matchAll(/\|\s*'[^']+'/g)].length
     const toolByName = Object.fromEntries(CORE_GAME_TOOLS.map((t) => [t.name, t]))
-    check(toolByName.game_flight_recorder.description.includes('23') && !toolByName.game_flight_recorder.description.includes('16'), 'game_flight_recorder description reports 23 passive anomaly detectors')
+    check(
+      anomalyCount > 0 && toolByName.game_flight_recorder.description.includes(`${anomalyCount} passive anomaly detectors`),
+      `game_flight_recorder description reports ${anomalyCount} passive anomaly detectors`,
+    )
     check(!toolByName.game_wait_for.description.includes('nearPose'), 'game_wait_for description does not promise unimplemented nearPose')
     check(!toolByName.game_camera.description.includes('saved bookmark'), 'game_camera description does not promise unimplemented bookmark restore')
     check(!toolByName.game_debug.description.includes('trigger plugin reload'), 'game_debug description does not promise unimplemented plugin reload')
@@ -966,7 +972,7 @@ try {
     hasStudioGlobal: Boolean(globalThis.engine?.studio),
     studioPanels: document.querySelectorAll('[data-panel="studio"], [data-panel="studio-bug"]').length,
   }))
-  check(!cleanCheck.hasStudioGlobal && cleanCheck.studioPanels === 0 && studioRequests.length === 0, 'Default /city?fly=0 loads 0 Studio modules, 0 Studio DOM, and 0 network requests')
+  check(!cleanCheck.hasStudioGlobal && cleanCheck.studioPanels === 0 && studioRequests.length === 0, `Default /city?fly=0 loads 0 Studio modules, 0 Studio DOM, and 0 network requests${studioRequests.length ? ` (requests: ${studioRequests.join(', ')})` : ''}`)
   await cleanCtx.close()
 
   // ── 4. Live Studio Tab: UI, F2 IDE, F9 Bug-in-View, Human/Agent Takeover ───

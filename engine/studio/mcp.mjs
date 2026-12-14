@@ -254,7 +254,7 @@ export const CORE_GAME_TOOLS = [
   },
   {
     name: 'game_flight_recorder',
-    description: 'Read the built-in black-box flight recorder (engine.recorder): last 30s of 5 Hz keyframes (default maxKeyframes=150), discrete events, replay edits, all 25 passive anomaly detectors, and session summary.',
+    description: 'Read the built-in black-box flight recorder (engine.recorder): last 30s of 5 Hz keyframes (default maxKeyframes=150), discrete events, replay edits, all 27 passive anomaly detectors, and session summary.',
     inputSchema: {
       type: 'object',
       properties: {
