@@ -2172,7 +2172,7 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
     tanHalf: 1,
   }
   /** Each person's root last frame, and each of their boxes (middle and first two axes, absolute cells, 9 floats a box). */
-  const prevPeople = new Map<number, { pos: [number, number, number]; yaw: number; seenTick: number; boxes: Float64Array; boxCount: number }>()
+  const prevPeople = new Map<number, { pos: [number, number, number]; yaw: number; seenTick: number; boxes: Float64Array; boxCount: number; boxSig: number }>()
   let personSeenTick = 0
   // Names and words: each is painted once into a slot of the sheet (`plateSheet`), and the slot longest unused is the
   // next to go. The sheet (8 MB on a desk) is made when the first plate comes (#708: a view with nobody in it, as
@@ -2216,6 +2216,7 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
       if (!self.from.length || !bodies || !bodiesVel || !shadows || !shadowsVel || !signed || !signedVel) {
         shadowPeopleCount = 0
         preparedSkinned = false
+        if (!self.from.length) prevPeople.clear()
         if (self.from.length) void warm()
         return false
       }
@@ -2284,8 +2285,9 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
         if (placed === 'hidden') { drawn.hidden++; continue }
         const claimedBySkinned = placed === 'skinned'
         const boxBefore = n / EACH
+        const lod = off > 450 ? 3 : off > 220 ? 2 : off > 60 ? 1 : 0
         if (!claimedBySkinned) {
-          n = figure(p, packed, n, anchor, off > 450 ? 3 : off > 220 ? 2 : off > 60 ? 1 : 0)
+          n = figure(p, packed, n, anchor, lod)
           drawn.figures++
         } else {
           n = drawHandCarry(p, packed, n, anchor)
@@ -2303,13 +2305,33 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
             if (!isRagdoll && near) {
               px = prevRec.pos[0]; py = prevRec.pos[1]; pz = prevRec.pos[2]; pyaw = prevRec.yaw
             }
-            // A box keeps its own history while the person is drawn with the same boxes (no change of detail, tool or
-            // carry) and has not jumped; otherwise it falls back to the root's motion, or to none.
+            // A box keeps its own history while the person is drawn with the same box topology (no change of detail,
+            // attachment mount, tool or carry) and has not jumped; otherwise it falls back to the root's motion, or to none.
             const boxCount = boxAfter - boxBefore
+            let boxSig = (2166136261 ^ (boxCount << 4) ^ (lod << 2) ^ (claimedBySkinned ? 2 : 0) ^ (isRagdoll ? 1 : 0)) >>> 0
+            const mix = (v: number) => { boxSig = Math.imul(boxSig ^ (v | 0), 16777619) >>> 0 }
+            const extraList = p.look?.extra
+            if (extraList) {
+              for (let ei = 0; ei < extraList.length; ei++) {
+                const on = extraList[ei].on
+                for (let ci = 0; ci < on.length; ci++) mix(on.charCodeAt(ci))
+                mix(ei + 1)
+              }
+            }
+            for (let b = 0; b < boxCount; b++) {
+              const src = (boxBefore + b) * EACH
+              mix(Math.round(packed[src + 4] * 100))
+              mix(Math.round(packed[src + 5] * 100))
+              mix(Math.round(packed[src + 6] * 100))
+              mix(Math.round(packed[src + 15] * 100))
+              mix(Math.round(packed[src + 16] * 255))
+              mix(Math.round(packed[src + 17] * 255))
+              mix(Math.round(packed[src + 18] * 255))
+            }
             // A ragdoll's limbs have no root motion to share, but each box still knows where it was.
-            const boxesKnown = near && prevRec.boxCount === boxCount
+            const boxesKnown = near && prevRec.boxCount === boxCount && prevRec.boxSig === boxSig
             // Kept in f64: absolute cells in San Francisco are 0.06 cells apart in f32 (rendering rule 3).
-            const rec = prevRec ?? { pos: [at[0], at[1], at[2]] as [number, number, number], yaw: curYaw, seenTick: personSeenTick, boxes: new Float64Array(boxCount * 9), boxCount }
+            const rec = prevRec ?? { pos: [at[0], at[1], at[2]] as [number, number, number], yaw: curYaw, seenTick: personSeenTick, boxes: new Float64Array(boxCount * 9), boxCount, boxSig }
             if (rec.boxes.length < boxCount * 9) rec.boxes = new Float64Array(boxCount * 9)
             for (let b = 0; b < boxCount; b++) {
               const src = (boxBefore + b) * EACH, dst = (boxBefore + b) * BOX_PREV_FLOATS, keep = b * 9
@@ -2328,6 +2350,7 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
               rec.boxes[keep + 6] = packed[src + 12]; rec.boxes[keep + 7] = packed[src + 13]; rec.boxes[keep + 8] = packed[src + 14]
             }
             rec.boxCount = boxCount
+            rec.boxSig = boxSig
             const po = count * 8
             personPrevData[po + 0] = at[0] - anchor[0]
             personPrevData[po + 1] = at[1] - anchor[1]

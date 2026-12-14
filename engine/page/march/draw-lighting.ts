@@ -156,11 +156,13 @@ export function addRestirPasses(st: MarchState, geomH: RgTextureHandle, extra: M
     reads: [geomH],
     writes: [restirAH, restirBH],
     sideEffect: true,
-    execute({ encoder: enc, resolveView }) {
+    execute({ encoder: enc, resolveView, resolveTexture }) {
       const c = st.localLights.clustered!
       st.restirJitterBuf[0] = jx * 0.5 - 0.25
       st.restirJitterBuf[1] = jy * 0.5 - 0.25
       const layers = restirPackedLayers(st, halfW, halfH)
+      const scratchAView = resolveView(restirAH)
+      const scratchBView = resolveView(restirBH)
       const restirOut = st.extRestir!.dispatch(
         enc,
         {
@@ -199,16 +201,24 @@ export function addRestirPasses(st: MarchState, geomH: RgTextureHandle, extra: M
           reset: Boolean(extra?.restirReset),
           frameIndex: extra?.restirFrame,
           dt: extra?.restirDt,
-          scratchA: resolveView(restirAH),
-          scratchB: resolveView(restirBH),
+          scratchA: scratchAView,
+          scratchB: scratchBView,
           outputLayers: layers,
         },
       )
       // The scene denoiser wrote the light into the shade's two layers itself (#1681); any other evaluator is copied in.
       if (restirOut !== layers.diffuse) {
         const packed = ensureRestirPacked(st, halfW, halfH)
-        enc.copyTextureToTexture({ texture: st.extRestir!.outputTexture }, { texture: packed, origin: [0, 0, 0] }, [halfW, halfH, 1])
-        enc.copyTextureToTexture({ texture: st.extRestir!.specOutputTexture }, { texture: packed, origin: [0, 0, 1] }, [halfW, halfH, 1])
+        const diffuseSrc = restirOut === scratchAView
+          ? resolveTexture(restirAH)
+          : restirOut === scratchBView
+            ? resolveTexture(restirBH)
+            : st.extRestir!.outputTexture
+        enc.copyTextureToTexture({ texture: diffuseSrc }, { texture: packed, origin: [0, 0, 0] }, [halfW, halfH, 1])
+        const specSrc = st.extRestir!.specOutputTexture
+        if (specSrc.width >= halfW && specSrc.height >= halfH) {
+          enc.copyTextureToTexture({ texture: specSrc }, { texture: packed, origin: [0, 0, 1] }, [halfW, halfH, 1])
+        }
       }
       if (st.restirPackedView && st.restirPackedView !== st.boundRestirView) {
         st.boundRestirView = st.restirPackedView

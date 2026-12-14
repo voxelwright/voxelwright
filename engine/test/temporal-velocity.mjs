@@ -260,10 +260,30 @@ try {
     const p3 = await drawPerson(personView(), personView())
     walker.stride = 0.26
     const p4 = await drawPerson(personView(), personView())
+    // Moving an extra from chest to hand keeps boxCount equal but shifts intervening indices: box history must invalidate
+    // cleanly onto root motion (0 px on a still root) rather than smearing mismatched limbs.
+    walker.look = { extra: [{ on: 'chest', at: [0, 0, 1.5], size: [1, 1, 1], colour: 'coat' }] }
+    await drawPerson(personView(), personView())
+    await drawPerson(personView(), personView())
+    walker.look = { extra: [{ on: 'hand', at: [0, 0, 1.5], size: [1, 1, 1], colour: 'coat' }] }
+    const pTopo = await drawPerson(personView(), personView())
+    let topoMaxMotion = 0
+    for (let i = 0; i < W * H; i++) {
+      if (!pTopo.covered[i] || sentinel(pTopo, i)) continue
+      topoMaxMotion = Math.max(topoMaxMotion, Math.hypot(pTopo.vel[2 * i], pTopo.vel[2 * i + 1]))
+    }
+    // Removing all sources clears history immediately, so reattaching the same seed starts fresh with sentinels.
+    crowd.from.length = 0
+    await drawPerson(personView(), personView())
+    crowd.from.push(() => [walker])
+    walker.stride = 0.5
+    const pReattach = await drawPerson(personView(), personView())
     const personOut = {
       covered, moving, maxMotion, sentinels, firstSentinel, firstCovered, walk: walkReproject, slide: slideReproject,
       jumpedSentinel: count(p3, (i) => sentinel(p3, i)), jumpedCovered: count(p3, () => true),
       settledSentinel: count(p4, (i) => sentinel(p4, i)), settledCovered: count(p4, () => true),
+      topoMaxMotion, topoCovered: count(pTopo, () => true),
+      reattachSentinel: count(pReattach, (i) => sentinel(pReattach, i)), reattachCovered: count(pReattach, () => true),
     }
     const error = (await device.popErrorScope())?.message
     device.destroy()
@@ -298,6 +318,10 @@ try {
     `with the camera sliding too (${p.slide.withVel.toFixed(1)} vs ${p.slide.without.toFixed(1)} mean error)`)
   check(p.jumpedCovered > 300 && p.jumpedSentinel === p.jumpedCovered && p.settledSentinel === 0 && p.settledCovered > 300,
     `a 30 m jump resets the figure to the sentinel (${p.jumpedSentinel}/${p.jumpedCovered}) and its history returns the next frame (${p.settledSentinel} left)`)
+  check(p.topoCovered > 300 && p.topoMaxMotion < 0.05,
+    `moving an extra from chest to hand invalidates mismatched box history onto still root motion (max ${p.topoMaxMotion.toFixed(3)} px)`)
+  check(p.reattachCovered > 300 && p.reattachSentinel === p.reattachCovered,
+    `clearing all people sources drops stale history before reattach (${p.reattachSentinel}/${p.reattachCovered})`)
 } catch (e) {
   check(false, String(e?.stack ?? e))
 }
