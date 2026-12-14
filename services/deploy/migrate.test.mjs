@@ -6,6 +6,9 @@ import { test } from 'node:test'
 import { DEV_FEEDBACK_DB, PROD_FEEDBACK_DB, feedbackDbFor } from './feedback-db.mjs'
 import { migrate, migrationPlan } from './migrate.mjs'
 
+// Printed lines would reach the CI log, where a ::warning:: line becomes a real annotation on the run.
+const quiet = () => {}
+
 test('each target migrates the database its Worker binds', () => {
   assert.deepEqual(feedbackDbFor('production', {}), PROD_FEEDBACK_DB)
   assert.deepEqual(feedbackDbFor('dev', {}), DEV_FEEDBACK_DB)
@@ -28,11 +31,11 @@ test('the plan applies migrations/ to the remote database with Wrangler', () => 
 
 test('a failed migration fails the deploy, and the temporary config is written for Wrangler to read', () => {
   let seen
-  const ok = migrate('dev', { env: {}, run: (cmd, args) => { seen = JSON.parse(readFileSync(args.at(-1), 'utf8')); return { status: 0 } } })
+  const ok = migrate('dev', { env: {}, log: quiet, run: (cmd, args) => { seen = JSON.parse(readFileSync(args.at(-1), 'utf8')); return { status: 0 } } })
   assert.equal(seen.d1_databases[0].database_name, DEV_FEEDBACK_DB.name)
   assert.equal(ok.db.id, DEV_FEEDBACK_DB.id)
-  assert.throws(() => migrate('dev', { env: {}, run: () => ({ status: 1 }) }), /exited 1/)
-  assert.throws(() => migrate('dev', { env: {}, run: () => ({ error: Error('spawn npx ENOENT') }) }), /ENOENT/)
+  assert.throws(() => migrate('dev', { env: {}, log: quiet, run: () => ({ status: 1 }) }), /exited 1/)
+  assert.throws(() => migrate('dev', { env: {}, log: quiet, run: () => ({ error: Error('spawn npx ENOENT') }) }), /ENOENT/)
 })
 
 test('migrations are numbered in order and publish.sh applies them before each world Worker deploys', () => {
@@ -50,11 +53,13 @@ test('a token without D1 access warns in the summary and lets the deploy go on; 
   try {
     const summary = join(dir, 'summary.md')
     const denied = { status: 1, stdout: '', stderr: 'X [ERROR] A request to the Cloudflare API failed.\n  The given account is not valid or is not authorized to access this service [code: 7403]\n' }
-    const r = migrate('dev', { env: { GITHUB_STEP_SUMMARY: summary }, run: () => denied })
+    const lines = []
+    const r = migrate('dev', { env: { GITHUB_STEP_SUMMARY: summary }, log: (l) => lines.push(l), run: () => denied })
+    assert.match(lines.join(''), /^::warning title=D1 migrations skipped::/m, 'the run carries a warning annotation')
     assert.equal(r.skipped, 'unauthorized')
     assert.match(readFileSync(summary, 'utf8'), /no D1 access \(code 7403\)/)
     const broken = { status: 1, stdout: '', stderr: 'Migration 0005_x.sql failed: near "TABEL": syntax error [code: 7500]' }
-    assert.throws(() => migrate('dev', { env: {}, run: () => broken }), /exited 1/)
+    assert.throws(() => migrate('dev', { env: {}, log: quiet, run: () => broken }), /exited 1/)
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
