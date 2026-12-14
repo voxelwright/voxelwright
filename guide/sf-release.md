@@ -163,7 +163,7 @@ The cold countdown target remains 20–40 MB. `node engine/test/stream-r5.mjs` c
 | Neon Alley Circuit | 35,479,263 | 0 | 52,043,666 | 159,134,952 |
 | Hillcrest Free-For-All | 39,962,522 | 23,801,193 | 94,465,205 | 185,661,919 |
 
-A car at 200 km/h stays behind the following terrain on a link of 2 Mbit/s or more. That is arithmetic over these sizes with one 6 MB write batch of slack. It ignores latency and the game's own requests.
+The following terrain arrives before a car driving 200 km/h needs it on a link of 2 Mbit/s or more. That figure is arithmetic over these sizes, allowing for one 6 MB write batch. It ignores latency and the game's own requests.
 
 `node engine/test/stream-r5.mjs` checks this without a browser. It uses the real store, downloader, planner and the readers' first step against a counted network and in-memory OPFS. A release bump that changes 10 of 200 terrain tiles fetches those 10 and prunes the old hashes. An interrupted update keeps the old release and resumes. Three laps after the corridor is kept make no request. The same laps without it do. The kept copies are the compressed bytes, cooked tiles stay under their cap and cache pressure never evicts a kept Place. It does not drive a real lap through the renderer. Its lap asks for what the corridor's reach and `wantsFarDetail` allow at 1080 lines and 0.75 pixels.
 
