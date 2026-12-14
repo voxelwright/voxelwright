@@ -2,6 +2,9 @@ export function opfsFixture(quota = 1000) {
   const files = new Map()
   const root = {
     getDirectoryHandle: () => root,
+    async *entries() {
+      for (const [key, value] of files) yield [key, { kind: 'file', getFile: async () => value }]
+    },
     getFileHandle: async (name, opts) => {
       if (!files.has(name) && !opts?.create) throw new DOMException('', 'NotFoundError')
       let value

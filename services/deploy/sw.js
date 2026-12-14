@@ -1,7 +1,6 @@
 // Voxelwright PWA Service Worker (voxels.world):
 // - Precaches the engine shell (HTML, core.wasm, fonts, loader images, icons) keyed by assembly build hash.
-// - Serves immutable /releases/<pin>/* tiles cache-first from a bounded LRU tile cache (saving Cloudflare Worker hits
-//   and enabling offline exploration of visited San Francisco), and prunes old releases whenever /current.json advances.
+// - Caches release metadata until /current.json advances. The engine owns tile and pack storage across pins.
 // - Serves /bay/* stale-while-revalidate and /weather network-first with cached offline fallback.
 // - Skips large egg media (.mp4/.m4a), range requests, non-GET requests and cross-origin requests.
 //
@@ -14,7 +13,7 @@ const BAY_CACHE = 'vw-bay-v1'
 const WEATHER_CACHE = 'vw-weather-v1'
 const RELEASE_PREFIX = 'vw-release-'
 
-// Cache Storage holds decoded (uncompressed) responses, so cap cached release tiles tightly to stay well inside
+// Cache Storage holds decoded (uncompressed) responses, so cap cached release metadata tightly to stay well inside
 // mobile and desktop storage quotas (~180 MiB or 35% of available quota, and at most 600 entries).
 const MAX_TILE_BYTES = 180 * 1024 * 1024
 const MAX_TILE_ENTRIES = 600

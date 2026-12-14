@@ -1572,7 +1572,8 @@ let bridgeHash: Promise<string> | undefined
 async function cookFormat(level: number, strip: boolean) {
   const survey = level ? 'coarse' : await (bridgeHash ??= surveyedBridges().then(b =>
     b ? sha256(new Uint8Array(b).slice().buffer) : '').catch(() => ''))
-  return survey ? `bayc2-1-${+STYLE_C}-${+strip}-${survey}` : ''
+  const build = await cookDigest
+  return survey && build ? `bayc2-1-${+STYLE_C}-${+strip}-${survey}-${build}` : ''
 }
 
 // Keep the small lamp and wire indices alongside the cooked payload. They come from BAY1
@@ -1977,6 +1978,7 @@ async function fromPage(level: number, key: string, consumer?: string): Promise<
 // ── Compiled WebAssembly.Module cache on the page (compile once, instantiate in every worker) ──
 const compiledModules = new Map<string, Promise<WebAssembly.Module>>()
 let defaultCoreModule: Promise<WebAssembly.Module> | null = null
+let cookDigest: Promise<string | null> | undefined
 let cookModule: WebAssembly.Module | undefined, cookBuild: string | undefined
 const tileBuild = new WeakMap<object, string>()
 
@@ -1990,7 +1992,12 @@ async function fetchAndCompile(url: string): Promise<WebAssembly.Module> {
     }
     return WebAssembly.compile(await response.arrayBuffer())
   }, fetchTimeout, fetch)
+  // Static builds also serve the stock module at an unversioned URL. Hash the
+  // same response that gets compiled. Never reuse a cook under the name "stock".
   const req = fetch(url)
+  if (!defaultCoreModule && tileStore.enabled) {
+    cookDigest = req.then(r => r.clone().arrayBuffer()).then(sha256).catch(() => null)
+  }
   if (typeof WebAssembly.compileStreaming === 'function') {
     try {
       return await WebAssembly.compileStreaming(req)
@@ -2027,6 +2034,7 @@ export function compileCore(url: string): Promise<WebAssembly.Module> {
       cookModule = module
       const build = buildOf(url)
       cookBuild = build === 'other' ? 'stock' : build
+      if (build !== 'other') cookDigest = Promise.resolve(build)
     }, () => {})
   }
   return p
@@ -2923,6 +2931,7 @@ export async function warm(x: number, z: number, reach: number, velocity?: reado
       for (let k = 0; k <= n; k++) mark((a[i] + a[i + 2] * k / n) * 10, (a[i + 1] + a[i + 3] * k / n) * 10, 250)
     }
     await Promise.all(Array.from(corridorTiles, async key => {
+      if (bytesHeld.get(key)?.raw) return
       const { release } = await acquireTile(0, key.slice(2))
       release()
     }))

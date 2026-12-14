@@ -828,8 +828,12 @@ export class World {
   centerBiasEnabled = true
   raceLine: Float64Array | null = null
   streamHint: StreamHint | null = null
+  private hintSignature: number | undefined
   setStreamHint(hint: StreamHint | null) {
-    if (hint || this.streamHint) this.plan = true
+    // The predictor reuses one object, so keep the previous signature separately.
+    if (this.hintSignature !== hint?.signature) this.plan = true
+    if (!hint && this.streamHint) this.clearStaged()
+    this.hintSignature = hint?.signature
     this.streamHint = hint
   }
   private protectedColumn(level: number, sx: number, sz: number) {
@@ -2152,9 +2156,17 @@ export class World {
     }
   }
 
-  private clearBreadcrumbCache(): void {
+  private clearStaged(): void {
+    for (const msg of this.staged.values()) {
+      releaseBuffer(msg.words.buffer)
+      releaseBuffer(msg.sizes.buffer)
+    }
     this.staged.clear()
     this.stagedBytes = 0
+  }
+
+  private clearBreadcrumbCache(): void {
+    this.clearStaged()
     this.aheadJobs.clear()
     this.arrivals.fill(0)
     this.fadeUntil = 1
@@ -2931,7 +2943,11 @@ export class World {
   }
 
   private stageAhead(key: number, msg: Answer) {
-    if (this.staged.has(key)) return
+    if (this.staged.has(key)) {
+      releaseBuffer(msg.words.buffer)
+      releaseBuffer(msg.sizes.buffer)
+      return
+    }
     msg.furniture = undefined
     this.staged.set(key, msg)
     this.stagedBytes += msg.words.buffer.byteLength + msg.sizes.buffer.byteLength
@@ -3280,7 +3296,13 @@ export class World {
         if ((st !== READY && st !== STALE) || atArr[s] < 0) continue
         const k = s * 3, vx = keyArr[k], vy = keyArr[k + 1], vz = keyArr[k + 2]
         if (lvl === incomingLevel && vx === sx && vz === sz) continue
-        if (this.protectedColumn(lvl.index, vx, vz)) continue
+        if (this.protectedColumn(lvl.index, vx, vz)) {
+          // In a nearly exhausted pool only speculative, unboosted side
+          // streets may yield to the current route. Preserve the entire skirt.
+          if (lvl.index || this.pool.used < 0.9 * this.pool.capacity || incomingLevel.index ||
+              !this.protectedColumn(0, sx, sz) ||
+              corridorWeight(this.streamHint!, (vx + 0.5) * SIDE / 10, (vz + 0.5) * SIDE / 10, 16) >= 0.75) continue
+        }
         const vDist = distOf(lvl, vx, vy, vz), vRim = isRim(lvl, vx, vy, vz)
         const coarser = lvl.index > incomingLevel.index
         const eligible =

@@ -178,7 +178,7 @@ function acquirePack(url: string, pin: boolean, priority?: RequestPriority, hash
   return entry
 }
 
-/** Fetches and caches a pack by URL (bounded LRU by count and bytes; evicted packs remain in browser/SW cache). Returns null on error. */
+/** Fetches and caches a pack by URL (bounded LRU by count and bytes; hashed packs can be reopened from OPFS). Returns null on error. */
 export function fetchPack(url: string): Promise<Map<string, Uint8Array<ArrayBuffer>> | null> {
   const entry = acquirePack(url, true)
   return entry ? entry.promise : Promise.resolve(null)

@@ -1,3 +1,4 @@
+/// <reference lib="dom.asynciterable" />
 // Content keys belong to the verified manifest, independently of the URL serving this visit.
 // Web Locks serialize space reservations across tabs and the far unpack worker. Reads never queue
 // behind writes. An interrupted write leaves a reservation, never an unaccounted-for payload.
@@ -41,8 +42,14 @@ export class TileStore {
         let index: Index
         try { index = JSON.parse(await (await file(dir, 'index')).text()) }
         catch (e) {
-          if ((e as Error).name !== 'NotFoundError') throw e
+          if (!(e instanceof SyntaxError) && (e as Error).name !== 'NotFoundError') throw e
           index = { files: {} }
+          // Recover the actual reservations before admitting more bytes. Treat
+          // files with no recency data as the first candidates for eviction.
+          for await (const [name, handle] of dir.entries()) {
+            if (handle.kind !== 'file' || !/^[a-f0-9]{64}\./.test(name)) continue
+            index.files[name] = [(await (handle as FileSystemFileHandle).getFile()).size, 0]
+          }
         }
         for (const [name, time] of this.touched) if (index.files[name]) index.files[name][1] = time
         this.touched.clear()
@@ -50,7 +57,7 @@ export class TileStore {
         if (change) {
           let places: Places = {}
           try { places = JSON.parse(await (await file(dir, 'places')).text()) }
-          catch (e) { if ((e as Error).name !== 'NotFoundError') throw e }
+          catch (e) { if (!(e instanceof SyntaxError) && (e as Error).name !== 'NotFoundError') throw e }
           change(places)
           await write(dir, 'places', JSON.stringify(places))
           live = new Set(Object.values(places).flatMap(p => p.hashes))
@@ -83,7 +90,7 @@ export class TileStore {
   async remember(id: string, hashes: string[], pinned = false): Promise<void> {
     if (!HASH.test(id)) return
     await this.mutate(places => {
-      places[id] = { hashes: hashes.filter(h => HASH.test(h)), used: Date.now(), pinned }
+      places[id] = { hashes: hashes.filter(h => HASH.test(h)), used: Date.now(), pinned: pinned || !!places[id]?.pinned }
       const recent = Object.keys(places).filter(k => !places[k].pinned).sort((a, b) => places[b].used - places[a].used)
       for (const old of recent.slice(2)) delete places[old]
     })

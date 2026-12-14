@@ -28,7 +28,12 @@ try {
     if (!body) return r.fulfill({ status: 404 })
     return r.fulfill({ body: path.endsWith('.br') ? body : readFileSync(join(dir, path)) })
   })
-  for (const visit of [0, 1, 2]) {
+  for (const visit of [0, 1, 2, 3]) {
+    // A valid empty custom section changes the cooker identity without touching a tile.
+    if (visit === 3) await p.route('**/page/core.wasm', route => route.fulfill({
+      contentType: 'application/wasm',
+      body: Buffer.concat([readFileSync(join(here, 'page/core.wasm')), Buffer.from([0, 3, 2, 82, 51])]),
+    }))
     downloads = cooks = 0
     entries = records.slice(visit ? 1 : 0, visit ? 21 : 20)
     json = JSON.stringify({ version: 1, frame: source.frame, names: {}, credits: [], levels: [
@@ -37,7 +42,7 @@ try {
     const release = createHash('sha256').update(json).digest('hex')
     current = { version: 1, release, manifest: '/releases/' + release + '/manifest.json' }
     await p.goto(url + '/cache-test')
-    const tally = await p.evaluate(async keys => {
+    const tally = await p.evaluate(async ({ keys, expected }) => {
       const b = await import('/page/bay.ts')
       await b.compileCore(location.origin + '/page/core.wasm')
       for (const k of keys) {
@@ -50,14 +55,15 @@ try {
         for await (const [name, handle] of root.entries()) {
           if (name.includes('.bayc') && (await handle.getFile().catch(() => null))?.size > 76) complete++
         }
-        if (complete >= keys.length + (b.tally.cookedHits === 19 ? 1 : 0)) break
+        if (complete >= expected) return b.tally
         await new Promise(r => setTimeout(r, 50))
       }
-      return b.tally
-    }, entries.map(([k]) => k))
+      throw new Error('cooked writes did not settle')
+    }, { keys: entries.map(([k]) => k), expected: [20, 21, 21, 41][visit] })
     console.log({ visit, downloads, cooks, cookedHits: tally.cookedHits })
-    check(downloads === [20,1,0][visit], 'only changed hashes downloaded on visit ' + visit)
-    check(tally.cookedHits === [0,19,20][visit], 'cooked tile hits on visit ' + visit)
+    check(downloads === [20,1,0,0][visit], 'only changed hashes downloaded on visit ' + visit)
+    check(tally.cookedHits === [0,19,20,0][visit], 'cooked tile hits on visit ' + visit)
+    if (visit === 3) check(cooks > 0, 'changed Wasm recooks from cached wire bytes')
     if (visit === 2) check(!cooks, 'warm session never started bay-cook')
   }
 } catch (err) { failures.push(String(err)) }

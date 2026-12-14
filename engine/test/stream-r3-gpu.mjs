@@ -4,7 +4,7 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { pilotDirectory } from '../serve/studio.mjs'
-import { has, here, start } from './kit.mjs'
+import { arg, has, here, start } from './kit.mjs'
 
 const dir = pilotDirectory(here, 'tiles')
 const manifest = JSON.parse(readFileSync(join(dir, 'manifest.json')))
@@ -14,8 +14,8 @@ const phone = has('phone')
 const { city, check, failures, finish } = await start()
 try {
   let fineTiles = 0
-  const page = await city('tier=auto&bay=1&at=52008,75,67056&look=170,-7&rest=0', {
-    phone, beforeGoto: async page => {
+  const page = await city('tier=' + (phone ? 'phone' : 'auto') + '&streamR3=1&bay=1&at=52008,75,67056&look=170,-7&rest=0', {
+    phone, size: phone ? [390, 844] : [1280, 720], beforeGoto: async page => {
       await page.route('**/bay/tiles/**', route => {
         const path = new URL(route.request().url()).pathname.slice(5)
         if (path === 'tiles/index.json') return route.fulfill({ json: index })
@@ -23,7 +23,7 @@ try {
         return route.fulfill({ path: join(dir, path) })
       })
       await page.route('**/bay/earth/**', route => route.fulfill({ status: 204 }))
-      const map = join(here, 'dist-sf/bay/map.bin')
+      const map = join(arg('dist', join(here, 'dist-sf')), 'bay/map.bin')
       if (existsSync(map)) await page.route('**/bay/map.bin*', route => route.fulfill({ path: map }))
     },
   })
@@ -52,12 +52,19 @@ try {
       await sleep(250)
       if (w.streamHint && w.levels.slice(0, 3).every(l => l.state.every(s => s === 3))) break
     }
-    const initial = { ready: w.stats.ready, wanted: w.stats.wanted, pool: w.stats.poolUsed, full: w.stats.full, lacking: w.stats.lacking }
+    const initial = { grid: w.levels[0].grid, ready: w.stats.ready, wanted: w.stats.wanted, pool: w.stats.poolUsed, full: w.stats.full, lacking: w.stats.lacking }
     const gaps = [], phases = new Set()
     let minM = Infinity, cone = 0, holes = 0, motion = 0, off = 0, missing = 0, unmounted = 0, branches = 0, lastX = e.pose.x, lastZ = e.pose.z
-    const audit = (angle) => {
+    let rearHoles = 0, reversalFrames = 0, wheelMask = 0
+    const audit = (angle, reversing) => {
       const hx = Math.cos(angle), hz = Math.sin(angle), eye = w.lastEye
       minM = Math.min(minM, w.wholeAhead(0, hx, hz) / 10)
+      if (reversing) {
+        reversalFrames++
+        for (const [dx,dz] of [[-hx,-hz],[hz,-hx],[-hz,hx]]) {
+          if (w.wholeAhead(1, dx, dz) < 1000) rearHoles++
+        }
+      }
       for (let li = 0; li <= 2; li++) {
         const l = w.levels[li], o = l.origin, g = l.grid, size = 64 << li
         for (let z = o[2]; z < o[2] + g[2]; z++) for (let x = o[0]; x < o[0] + g[0]; x++) {
@@ -107,17 +114,28 @@ try {
         if (e.alive.riding !== car) unmounted++
         if (t > 9.3 && w.streamHint?.end > 6) branches++
         if (Math.hypot(lastX - x, lastZ - z) > 35) off++
-        audit(angle)
+        // The course constraint keeps the test repeatable. Feed the game's
+        // own key bindings before the turn and verify the wheel saw all axes.
+        const wheel = e.alive.wheelDrive
+        if (wheel) wheelMask |= (+!!wheel.steer) | (+!!wheel.brake << 1) | (+wheel.handbrake << 2)
+        e.input.hold('KeyS', t >= 4.4 && t < 5.3)
+        e.input.hold('KeyD', t >= 4.8 && t < 6.1)
+        e.input.hold('KeyA', t >= 8.5 && t < 9.4)
+        e.input.hold('Space', t >= 5.1 && t < 5.7 || t >= 11 && t < 11.4)
+        audit(angle, t >= 11)
         place(x, z, angle, v)
       })
     })
     const invisible = e.recorder.snapshotSync().diagnostics.workers.invisibleHit
     gaps.sort((a,b) => a-b)
     return { initial, full: w.stats.full, wanted: w.stats.wanted, scale: e.scale, gpu: e.gpuMs, frames: gaps.length, phases: [...phases], p99: gaps[Math.ceil(gaps.length * 0.99) - 1], max: gaps.at(-1),
-      minM, cone, holes, invisible, motion, off, missing, unmounted, branches, staged: w.stagedHits, faults: e.gpu.faults }
+      minM, cone, holes, rearHoles, reversalFrames, wheelMask, invisible, motion, off, missing, unmounted, branches, staged: w.stagedHits, faults: e.gpu.faults }
   })
   console.log(result)
+  check(result.initial.grid[1] === (phone ? 4 : 8), 'selected device grid')
   check(fineTiles >= 4 && result.motion > 600 && result.phases.length === 4 && !result.off && !result.missing && !result.unmounted && result.branches && !result.faults.length, 'live SF traversal, mounted and streaming throughout')
+  check(result.wheelMask === 7 && result.staged > 0, 'steer, brake, handbrake and prebuilt columns exercised')
+  check(result.reversalFrames && !result.rearHoles, 'rear and both sides at 100 m throughout reversal')
   check(result.p99 <= (phone ? 33.3 : 16.6), 'p99 frame budget')
   check(result.max <= 25, 'no frame over 25 ms')
   check(result.minM >= 40, '40 m L0 reach')

@@ -8,6 +8,7 @@ export interface StreamHint {
   readonly end: number
   readonly race: boolean
   readonly braking: boolean
+  readonly signature: number
 }
 export interface StreamInput {
   x: number; z: number; vx: number; vz: number
@@ -38,6 +39,7 @@ export class RoadGraphStreamPredictor implements StreamHint {
   end = 0
   race = false
   braking = false
+  signature = 0
   private cursor = 0
   private line?: Float64Array | null
   private add(x: number, z: number, dx: number, dz: number, weight: number, budget: number) {
@@ -47,6 +49,10 @@ export class RoadGraphStreamPredictor implements StreamHint {
     a[this.end++] = x; a[this.end++] = z
     a[this.end++] = dx * scale; a[this.end++] = dz * scale
     a[this.end++] = 1 / (d * scale) ** 2; a[this.end++] = weight
+    // Changes to fork priority or to an endpoint's L0 sector matter. Motion
+    // within a sector does not warrant a complete replan of all clip boxes.
+    this.signature = Math.imul(this.signature ^ Math.floor((x + dx * scale) / 6.4), 31)
+    this.signature = Math.imul(this.signature ^ Math.floor((z + dz * scale) / 6.4), 31) + Math.round(weight * 100) | 0
     return d
   }
 
@@ -66,7 +72,10 @@ export class RoadGraphStreamPredictor implements StreamHint {
     if (nearest > 30 ** 2) scan(0, line.length - 2)
     this.cursor = start
     let left = 600
-    for (let i = start + 2; i < line.length && left > 0; i += 2) {
+    const last = line.length - 2
+    const loop = line.length >= 6 && line[last] === line[0] && line[last + 1] === line[1]
+    for (let j = start + 2; j <= (loop ? start + last : last) && left > 0; j += 2) {
+      const i = j > last ? j - last : j
       const u = line[i] / 10, v = line[i + 1] / 10
       left -= this.add(px, pz, u - px, v - pz, 1, left)
       px = u; pz = v
@@ -78,8 +87,9 @@ export class RoadGraphStreamPredictor implements StreamHint {
     const speed = Math.sqrt(vx * vx + vz * vz)
     let hx = speed > 2 ? vx / speed : lookX, hz = speed > 2 ? vz / speed : lookZ
     this.end = 0
-    this.braking = false
+    this.braking = input.brake >= 0.65 || input.handbrake
     this.race = !!line
+    this.signature = +this.braking + 2 * +this.race
     if (line !== this.line) { this.line = line; this.cursor = 0 }
     if (line) this.spline(line, x, z)
     const routeEnd = this.end
@@ -116,13 +126,13 @@ export class RoadGraphStreamPredictor implements StreamHint {
         if (score > best) { best = score; next = n }
       }
       if (next < 0) break
+      const pause = this.braking && travelled <= 80 && off[node + 1] - off[node] > 2
       if (travelled <= 150) for (let j = off[node]; j < off[node + 1]; j++) {
         const fork = to[j]
         if (fork === prev || fork === next) continue
         const bx = p[fork * 2] - u, bz = p[fork * 2 + 1] - v
-        this.braking ||= travelled <= 80 && (input.brake >= 0.65 || input.handbrake)
         const early = travelled <= Math.max(20, speed * 1.5) && turn * Math.sign(hx * bz - hz * bx) > 0.25
-        const boost = this.braking || early || blocked
+        const boost = pause || early || blocked
         const start = this.end
         const length = this.add(u, v, bx, bz, boost ? 0.75 : 0.6, boost ? 150 : 120)
         // Keep both exits at the second junction. Only a downstream rejoin promotes the approach.
@@ -136,7 +146,7 @@ export class RoadGraphStreamPredictor implements StreamHint {
           this.add(u + bx, v + bz, ex - u - bx, ez - v - bz, high ? 0.75 : 0.6, (high ? 150 : 120) - length)
         }
       }
-      if (this.braking) {
+      if (pause) {
         // The scripted route is still useful for identifying escape alleys,
         // but the straight beyond this junction must give those exits priority.
         if (routeEnd) {

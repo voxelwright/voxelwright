@@ -37,6 +37,15 @@ test('scripted rejoin and spline around a hairpin, with no map fallback', () => 
   assert.equal(corridorWeight(hint, 175, 100, 1), 1)
   assert.equal(corridorWeight(p.predict(null, input), 320, 0, 1), 1)
 })
+test('closed course wraps past the finish, braking recentres away from junctions', () => {
+  const p = new RoadGraphStreamPredictor()
+  const line = new Float64Array([0,0, 2000,0, 2000,2000, 0,2000, 0,0])
+  const h = p.predict(null, { ...input, line, x: 0, z: 50 })
+  assert.equal(corridorWeight(h, 100, 0, 1), 1)
+  const key = h.signature
+  assert.equal(p.predict(null, { ...input, line, x: 0, z: 49.99 }).signature, key)
+  assert.equal(p.predict(null, { ...input, brake: 1 }).braking, true)
+})
 test('rear skirt and telegraphed fork outrank unexposed interiors, edits still win', () => {
   const rank = opts => columnAskRank({ far: 5, levelIndex: 0, farFrom: 4, movingFast: true, ...opts })
   assert.ok(rank({ corridor: 0.75 }) < rank({ corridor: 0.6 }))
@@ -90,6 +99,18 @@ test('quota, separate cook recipes, recency and orphan removal across restarts',
   await next.remember(b, [b])
   assert.equal(await next.read(c, 'bayc2'), null)
   assert.ok(await next.read(a, 'wire'))
+})
+test('damaged metadata is rebuilt before another quota reservation', async () => {
+  const { files, storage } = opfsFixture()
+  const store = new TileStore(storage)
+  await store.put(a, 'wire', blob(250))
+  files.set('index', new Blob(['{']))
+  files.set('places', new Blob(['{']))
+  await store.put(b, 'wire', blob(150))
+  assert.equal(await store.read(a, 'wire'), null)
+  assert.ok(await store.read(b, 'wire'))
+  await store.remember(c, [c])
+  assert.equal(await store.read(b, 'wire'), null)
 })
 test('OPFS unavailable and denied both return misses without breaking delivery', async () => {
   for (const storage of [{}, { getDirectory: async () => { throw new Error('denied') } }]) {
