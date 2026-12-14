@@ -148,12 +148,18 @@ test('an edit that reaches a column being made sends it again, and the first rep
     assert.equal(h.stateOf(0, 0, sy, 0), FLYING)
     world.edit({ words: Int32Array.of(2, 0), box: [0, sy * 64, 0, 8, sy * 64 + 8, 8] })
     assert.equal(h.stateOf(0, 0, sy, 0), MISSING, 'the edit made the sector being made wanted again')
-    h.reply(w, m, 300)
-    assert.notEqual(h.stateOf(0, 0, sy, 0), READY, 'the reply made before the edit is not taken')
+    // The other ask in flight is answered so the maker has room to be asked again.
+    for (const a of h.asks(w)) if (a !== m) h.reply(w, a, 0)
     world.update([32, 32, 32])
     const again = h.asks(w).filter((a) => a.sx === 0 && a.sz === 0)
     assert.equal(again.length, 2, 'the column is asked again')
     assert.ok(again[1].id > m.id, 'with a newer ask')
+    assert.equal(h.stateOf(0, 0, sy, 0), FLYING, 'and is being made again')
+    // The reply to the first ask arrives only now, while the slot waits on the second: it must not land.
+    const slot = h.slotOf(0, 0, sy, 0)
+    h.reply(w, m, 300)
+    assert.equal(h.stateOf(0, 0, sy, 0), FLYING, 'the reply made before the edit is not taken')
+    assert.equal(world.levels[0].at[slot], -1, 'nor given pool words')
     h.reply(w, again[1], 300)
     assert.equal(h.stateOf(0, 0, sy, 0), READY, 'the newer reply is taken')
   } finally { h.done() }
@@ -201,7 +207,7 @@ test('a duplicated reply settles its job once and does not free another job\'s p
   } finally { h.done() }
 })
 
-test('a dispatch that throws rolls its slots back and replaces the maker', () => {
+test('a dispatch that throws rolls its slots and its job back, and holds the column off', () => {
   const h = harness()
   try {
     const { world } = h
@@ -212,12 +218,22 @@ test('a dispatch that throws rolls its slots back and replaces the maker', () =>
     let flying = 0
     for (let i = 0; i < level.state.length; i++) if (level.state[i] === FLYING || level.state[i] === STALE_FLYING) flying++
     assert.equal(flying, 0, 'no slot is left waiting on an ask that never left')
-    assert.ok(w.terminated, 'the maker that could not be posted to is let go')
+    assert.equal(world.workerHealth().busy[0], 0, 'the maker owes nothing it never got')
     assert.equal(world.stats.lastFailure?.cause, 'failed')
-    // Its replacement takes the column.
-    world.update([32, 32, 32])
-    const next = h.live().find((x) => x !== w)
-    assert.ok(next && h.asks(next).length > 0, 'a fresh maker is asked')
+    assert.match(world.stats.lastFailure?.message ?? '', /^dispatch: DataCloneError/)
+    const { sx, sz } = world.stats.lastFailure
+    // Held off: the next plans do not ask it again straight away.
+    w.throwOnAsk = null
+    for (let r = 0; r < 4; r++) {
+      world.update([32, 32, 32])
+      for (const m of h.asks(w)) if (!m._done) { m._done = true; h.reply(w, m, 0) }
+    }
+    assert.ok(!h.asks(w).some((m) => m.sx === sx && m.sz === sz), 'the failed column waits out its hold-off')
+    const failedSlot = h.slotOf(0, sx, level.origin[1], sz)
+    // Once due, it is asked again and made.
+    h.tick(1500)
+    settle(h, [32, 32, 32], 0)
+    assert.equal(level.state[failedSlot], READY, 'and is made after it')
   } finally { h.done() }
 })
 
@@ -325,6 +341,24 @@ test('showFurnitureCells and recore drop replies asked of the old build, keep th
       assert.notEqual(level.at[slot], at, `${change}: and replaces the old tree`)
     } finally { h.done() }
   }
+})
+
+test('a failure reported for an ask of the replaced build blames no column and counts toward no revert', () => {
+  const h = harness({ workers: 2 })
+  try {
+    const { world } = h
+    world.update([32, 32, 32])
+    const [w] = h.live()
+    const m = h.asks(w)[0]
+    world.recore('blob:next-core')
+    const crashed = world.stats.crashed
+    w.onmessage({ data: { id: m.id, level: 0, sx: m.sx, sz: m.sz, y0: m.y0, failed: 'trap in the old build' } })
+    assert.ok(w.terminated, 'the maker that trapped in the old build is replaced')
+    assert.equal(world.stats.crashed, crashed, 'not counted as a failure of the new build')
+    assert.equal(world.stats.lastFailure, null)
+    world.update([32, 32, 32])
+    assert.ok(h.live().some((x) => h.asks(x).some((a) => a.sx === m.sx && a.sz === m.sz)), 'its column is asked again at once, not held off')
+  } finally { h.done() }
 })
 
 test('swap, trade and setPodium cancel in-flight look-ahead jobs: their replies change nothing', () => {
