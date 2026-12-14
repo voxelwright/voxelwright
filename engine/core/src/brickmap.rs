@@ -142,6 +142,11 @@ impl SurfaceAttr {
         if k == 0 {
             return Self::EMPTY;
         }
+        Self::kind_surface(k).0
+    }
+
+    // BRK1 keeps its linear nibble. BMD2 needs the original roughness, before that quantization.
+    pub(crate) fn kind_surface(k: Kind) -> (Self, f32) {
         let mat = kinds::material(k);
         let col = (k >> 8) as u8;
         let (r, g, b) = legacy_kind_srgb(mat, col);
@@ -158,7 +163,7 @@ impl SurfaceAttr {
             _ => (0.80, 0.0, 0.0, false),
         };
         let rough = if k & kinds::POLISHED != 0 { rough.min(0.18) } else { rough };
-        Self::pack(r, g, b, mat, rough, met, emi, k & kinds::RUBBLE != 0, trans)
+        (Self::pack(r, g, b, mat, rough, met, emi, k & kinds::RUBBLE != 0, trans), rough)
     }
 
     /// Quantizes a 32-bit [`SurfaceAttr`] back to a legacy 16-bit [`Kind`] for physics & legacy consumers.

@@ -509,7 +509,7 @@ fn voxIsSolid(relPos: vec3f) -> bool {
       let midHi = voxelPool[mid + 1u];
       let mbit = cl.x + 4u * cl.z + 16u * cl.y;
       if (!voxHasBit64(midLo, midHi, mbit)) { return false; }
-      let leaf = entry + (voxelPool[mid + 2u] & 0xfffffu) + 4u * voxBeforeBit64(midLo, midHi, mbit);
+      let leaf = leafNode(entry, entry + (voxelPool[mid + 2u] & 0xfffffu), voxBeforeBit64(midLo, midHi, mbit));
       let lInfo = voxelPool[leaf + 3u];
       if ((lInfo & VOX_UNIFORM_BIT) != 0u) {
         kind = lInfo & 0xffffu;

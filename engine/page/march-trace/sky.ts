@@ -75,7 +75,7 @@ fn verticalSkyColumn(p: vec3f, level0: u32) -> f32 {
             let lbit = cl.x + 4u * cl.z + 16u * cl.y;
             nextCellY = (kLeaf.y + 1) * 4;
             if (has(midLo, midHi, lbit)) {
-              let lNode = midChild + 4u * before(midLo, midHi, lbit);
+              let lNode = leafNode(entry, midChild, before(midLo, midHi, lbit));
               let lInfo = pool[lNode + 3u];
               if ((lInfo & UNIFORM) != 0u) {
                 let st = lInfo & 15u;
@@ -93,6 +93,7 @@ fn verticalSkyColumn(p: vec3f, level0: u32) -> f32 {
                 for (var cy = u32(c.y) & 3u; cy < 4u; cy++) {
                   let cbit = ccx + 4u * ccz + 16u * cy;
                   if (has(leafLo, leafHi, cbit)) {
+                    if (leafOpaque(lInfo)) { vis = 0.0; hitSolid = true; break; }
                     let nth = before(leafLo, leafHi, cbit);
                     let kv = leafKind(payload, cbit, nth);
                     let st = kv & 15u;

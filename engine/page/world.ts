@@ -28,6 +28,7 @@ import type {
 } from './contraptions.ts'
 import { BAY, bootCoreModule, bootCoreURL, workerBuild, DEVICE, end, FURNITURE_ON, levels as bayLevels, lookaheadOf, ON as BAY_ON, recordBreadcrumb, share, silent, TIER, TIER_CODE } from './bay.ts'
 import { rehireDelay } from './worker-recovery.ts'
+import { BrickPages, brickAsks, residentChain } from './paged-bricks.ts'
 import { Level, SLOT, mod } from './world-slots.ts'
 // Slot states (world-slots.ts owns them) as this module's own constants: hot loops below compare against them per
 // slot, and an imported binding is read through its module cell on every use, which measured ~6% slower (#1685).
@@ -134,6 +135,8 @@ export interface WorldOptions {
   bricks?: boolean
   /** Encode 10 cm sectors with live BrickTopo attribute blocks (#1741). */
   brickmap?: boolean
+  /** Opt-in BMD2 receiver for the standard SF clipmaps. */
+  pagedCore?: WebAssembly.Module
   /** With `bricks`, unless `finesun=0`: the sun's maps say where a cell of finer cells is, so that its shadow is asked of the world at its own grain (march.ts `sunlitText`). */
   fineSun?: boolean
   /** Not yet `bricks`, and to become so by itself when the first edit of finer cells comes (#372): `fineSun` is then set to this. A world with nothing finer in it pays nothing for the switch. */
@@ -455,6 +458,11 @@ export class Pool {
   }
 }
 
+function isRim(l: Level, x: number, y: number, z: number): boolean {
+  const o = l.origin, g = l.grid
+  return x === o[0] || x === o[0] + g[0] - 1 || y === o[1] || y === o[1] + g[1] - 1 || z === o[2] || z === o[2] + g[2] - 1
+}
+
 /** One number for a column of sectors. */
 const column = (sx: number, sz: number) => (sx + 0x200000) * 0x400000 + (sz + 0x200000)
 
@@ -600,6 +608,7 @@ const breadcrumbSectorKey = (level: number, sx: number, sy: number, sz: number):
 export class World {
   levels: Level[]
   pool: Pool
+  paged?: BrickPages
   poolBuffer: GPUBuffer
   topBuffer: GPUBuffer
   /** Coalesced ring-buffered staging uploader for sector tree words (#1617). */
@@ -607,6 +616,7 @@ export class World {
   /** Strict per-frame sector GPU upload byte budget during live play (`takeBudgetMs > 0`, #1617). */
   uploadBudgetBytes: number
   private frameUploadBytes = 0
+  private pagedReclaims = 0
   private flushEpoch = 0
   /** Words a level takes in the top buffer (level 0's length; kept for uniform-grid callers). */
   readonly stride: number
@@ -809,7 +819,7 @@ export class World {
     this.maxStagedCountOverride = options.maxStagedCount
     this.uploadBudgetBytes = DEVICE === 'phone' ? SECTOR_UPLOAD_BUDGET_PHONE_BYTES : SECTOR_UPLOAD_BUDGET_DESKTOP_BYTES
     this.maxPendingTakes = DEVICE === 'phone' ? World.MAX_PENDING_TAKES_PHONE : World.MAX_PENDING_TAKES_DESKTOP
-    this.maxBreadcrumbCache = this.compactL0Enabled ? 1024 : 6144
+    this.maxBreadcrumbCache = options.pagedCore ? 0 : this.compactL0Enabled ? 1024 : 6144
     const { grid, levels, poolWords } = options
     const validGrid = (g: readonly [number, number, number]) => g.every((n) => n >= 4 && (n & 3) === 0)
     if (!validGrid(grid)) throw new Error('a box is a multiple of 4 sectors a side (at least 4)')
@@ -846,6 +856,7 @@ export class World {
     this.arrivals = new Float64Array(l0Grid[0] * l0Grid[2])
     this.fade = new Uint32Array(this.arrivals.length)
     this.pool = new Pool(poolWords)
+    if (options.pagedCore) this.paged = new BrickPages(options.pagedCore, poolWords, this.levels)
     this.uploadRing = new SectorUploadRing(device, DEVICE === 'phone')
     this.poolBuffer = device.createBuffer({ label: 'trees', size: poolWords * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC })
     this.topBuffer = device.createBuffer({ label: 'boxes', size: (this.fadeOffset + this.fade.length) * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
@@ -1304,7 +1315,7 @@ export class World {
     this.lackingCols.clear()
     this.poolFullKeys.clear()
     this.evictedKeys.clear()
-    this.pendingL0EditBoxes.clear()
+    if (!this.paged) this.pendingL0EditBoxes.clear()
     for (const e of old) if (e !== RETIRED_EDIT) this.touch(e, false)
     for (const e of edits) this.edit(e)
     return old
@@ -1330,7 +1341,7 @@ export class World {
     // can predate a live reload, even when both realms now announce one build.
     const sameCore = !this.coreReverted && !other.coreReverted
       && (this.coreModule ?? this.core) === (other.coreModule ?? other.core) && this.furnitureAsCells === other.furnitureAsCells
-    for (const key of ['levels', 'levelOffsets', 'fadeOffset', 'pool', 'poolBuffer', 'topBuffer', 'edits', 'editSeqs', 'editSeq', 'lastFineSeq', 'retiredEdits', 'editsBytes', 'transientEdits', 'transientBytes', 'prunedEditFocus', 'reach', 'reachSizes', 'reachBytes'] as const) { const mine = this[key]; (this as Record<string, unknown>)[key] = other[key]; (other as unknown as Record<string, unknown>)[key] = mine }
+    for (const key of ['levels', 'levelOffsets', 'fadeOffset', 'pool', 'paged', 'pendingL0EditBoxes', 'poolBuffer', 'topBuffer', 'edits', 'editSeqs', 'editSeq', 'lastFineSeq', 'retiredEdits', 'editsBytes', 'transientEdits', 'transientBytes', 'prunedEditFocus', 'reach', 'reachSizes', 'reachBytes'] as const) { const mine = this[key]; (this as Record<string, unknown>)[key] = other[key]; (other as unknown as Record<string, unknown>)[key] = mine }
     for (const world of [this, other]) {
       if (!sameCore) world.invalidateCoreSectors()
       // What each now holds may be finer than it has looked into yet.
@@ -1340,7 +1351,7 @@ export class World {
         level.dirty = true
         level.statsDirty = true
       }
-      world.pendingL0EditBoxes.clear()
+      if (!world.paged) world.pendingL0EditBoxes.clear()
       world.plan = true
       world.moved = world.levels.map((l) => l.index)
       world.movedShifts.length = 0
@@ -1383,6 +1394,7 @@ export class World {
   }
 
   private invalidateCoreSectors() {
+    this.paged?.invalidateSources()
     for (const level of this.levels) {
       let changed = false
       // Later edits also make sectors stale. Wait only for the slots inherited
@@ -1744,6 +1756,7 @@ export class World {
     const retired = retiredAt >= 0
     // The edit's box is in the world's cells, a sector's in the finest (#397).
     const f = this.fineScale
+    const cascade = this.paged && residentChain(this.levels, e.box, this.surfaceReach(0))
     for (const level of this.levels) {
       const size = SIDE << level.index
       const pad = this.surfaceReach(level.index)
@@ -1762,6 +1775,9 @@ export class World {
           this.setReach(level.index, key, this.inBoxXZ(level, sx, sz) ? [e] : null)
         }
       }
+      // Always keep reach for re-streaming. Held parents are derived from
+      // the accepted L0 update, avoiding five competing maker rebuilds.
+      if (cascade && level.index > 0 && level.index <= 5) continue
       let changed = false
       const follow = retired && pad === 1 && this.lastFineSeq > this.editSeqs[retiredAt]
       for (let sz = lo2; sz <= hi2; sz++) for (let sx = lo0; sx <= hi0; sx++) {
@@ -1777,7 +1793,7 @@ export class World {
           const slot = level.slot(sx, sy, sz)
           // Made, it is made again; one being made was asked before this edit: what comes back is already old.
           if (level.invalidate(slot)) changed = true
-          if (level.index === 0 && this.onSectorReady) {
+          if (level.index === 0 && (this.onSectorReady || this.paged)) {
             const x0 = e.box[0] * f, y0 = e.box[1] * f, z0 = e.box[2] * f
             const x1 = e.box[3] * f, y1 = e.box[4] * f, z1 = e.box[5] * f
             const prev = this.pendingL0EditBoxes.get(slot)
@@ -2115,7 +2131,19 @@ export class World {
    * `flush` writes a box that no longer points at them. The slot's state and what the shader reads are the caller's.
    */
   private dropTree(level: Level, slot: number) {
-    if (level.at[slot] >= 0) this.deferFree(level.at[slot], level.size[slot])
+    if (this.paged) {
+      const pending = level.state[slot] >= READY && this.paged.drop(level, slot)
+      if (pending || (level.index === 0 && this.pendingL0EditBoxes.has(slot))) {
+        // This branch lost a child before filtering. Re-seed the held
+        // ancestors from edit history instead of interpreting a miss as air.
+        const k = slot * 3
+        for (let i = level.index + 1; i <= 5 && i < this.levels.length; i++) {
+          const l = this.levels[i], d = i - level.index
+          const x = level.key[k] >> d, y = level.key[k + 1] >> d, z = level.key[k + 2] >> d
+          if (l.holds(x, y, z) && l.invalidate(l.slot(x, y, z))) { l.statsDirty = true; this.plan = true }
+        }
+      }
+    } else if (level.at[slot] >= 0) this.deferFree(level.at[slot], level.size[slot])
     level.at[slot] = -1
     level.size[slot] = 0
   }
@@ -2589,6 +2617,11 @@ export class World {
     const timed = streamOn(), t0 = timed ? now : 0
     this.answerSendsThisFrame = 0
     this.frameUploadBytes = 0
+    if (this.paged) {
+      this.pagedReclaims = 0
+      if (!this.paged.advance() && (!this.reclaimPaged() || !this.paged.advance())) this.stats.full++
+      this.frameUploadBytes = this.paged.stagedBytes
+    }
     this.moved.length = 0
     this.movedShifts.length = 0
     const ex = eye[0], ey = eye[1], ez = eye[2]
@@ -2777,13 +2810,14 @@ export class World {
     // Nothing more is made while it rests: release parked breadcrumbs and shrink the pool buffer to what is live.
     this.clearBreadcrumbCache()
     this.drainFreed(false)
-    this.fit(this.pool.end())
+    if (!this.paged) this.fit(this.pool.end())
   }
   /** Hires the makers again after they rested: what they held is fetched again from the page's held tiles. */
   private wake() {
     if (!this.resting) return
     this.resting = false
     this.fit(this.options.poolWords)
+    if (this.options.pagedCore && !this.paged) this.paged = new BrickPages(this.options.pagedCore, this.options.poolWords, this.levels)
     for (let i = 0; i < this.options.workers; i++) this.workers.push(this.hire())
   }
 
@@ -2827,6 +2861,7 @@ export class World {
     this.dismissMakers('world released for Studio')
     this.resting = true
     this.wholeSince = 0
+    if (this.paged) { this.paged = undefined; this.pool.used = 0 }
     this.fit(0)
   }
 
@@ -2854,6 +2889,7 @@ export class World {
     this.breadcrumbs.clear()
     this.centerBias.reset()
     this.uploadRing.destroy()
+    this.paged = undefined
     this.failTries.clear()
     this.holdOff.clear()
     this.lackingCols.clear()
@@ -3420,8 +3456,8 @@ export class World {
         for (let sy = y0; sy <= y1; sy++) if (level.queue(level.slot(sx, sy, sz))) changed = true
       }
       if (changed) level.statsDirty = true
-      if (!this.podium && !this.frustumOnly && !this.restsWhenWhole && !this.unseen && this.isCompactPhoneL0(level)) this.planCompactL0Halo(level, eye, lx, lz, queuedAhead, maxNewAhead)
-      if (this.streamHint && level.index <= 2 && !this.frustumOnly) this.planAhead(level, this.streamHint, queuedAhead, maxNewAhead)
+      if (!this.paged && !this.podium && !this.frustumOnly && !this.restsWhenWhole && !this.unseen && this.isCompactPhoneL0(level)) this.planCompactL0Halo(level, eye, lx, lz, queuedAhead, maxNewAhead)
+      if (!this.paged && this.streamHint && level.index <= 2 && !this.frustumOnly) this.planAhead(level, this.streamHint, queuedAhead, maxNewAhead)
     }
     this.asks.sort((a, b) => b.rank - a.rank)
   }
@@ -3523,13 +3559,14 @@ export class World {
     const pad = this.surfaceReach(ask.level)
     const { words: edits, heights } = this.columnEdits(reach, colX0, colX1, colY0, colY1, colZ0, colZ1, lod, pad)
     if (timed) this.sentReachMs += performance.now() - c0
-    const padYDown = this.streamHint && ask.level === 0 && !ask.ahead && reach.length === 0 && ask.y0 === level.origin[1] ? 1 : 0
+    const padYDown = !this.paged && this.streamHint && ask.level === 0 && !ask.ahead && reach.length === 0 && ask.y0 === level.origin[1] ? 1 : 0
     const sendY0 = ask.y0 - padYDown
     const askId = this.jobs.issue()
     if (ask.ahead) this.jobs.addAhead(askId, columnKey(ask.level, ask.sx, ask.sz))
     beginJob(w, askId, { level: ask.level, sx: ask.sx, sz: ask.sz }, performance.now())
     streamAsk()
-    w.worker.postMessage({ id: askId, level: ask.level, sx: ask.sx, sz: ask.sz, y0: sendY0, y1: ask.y1, edits, heights, fine: this.options.fine, bricks: this.options.bricks, brickmap: this.options.brickmap } satisfies Ask, [edits.buffer, heights.buffer])
+    const brickEdits = this.paged ? brickAsks(level, ask.sx, ask.sz, sendY0, ask.y1, reach, this.pendingL0EditBoxes, pad, this.paged.reseed) : undefined
+    w.worker.postMessage({ id: askId, level: ask.level, sx: ask.sx, sz: ask.sz, y0: sendY0, y1: ask.y1, edits, heights, fine: this.options.fine, bricks: this.options.bricks, brickmap: this.options.brickmap, paged: !!this.paged, brickEdits } satisfies Ask, [edits.buffer, heights.buffer])
     return true
   }
 
@@ -3659,6 +3696,38 @@ export class World {
     }
   }
 
+  // A rejected transaction has retained its old root. Only a cold rim
+  // slot may yield to a closer sector or a pending edit. A slot can share
+  // all its data, so bound retries even when eviction frees very little.
+  private reclaimPaged(incoming?: Level, slot = 0): boolean {
+    if (this.pagedReclaims >= 4) return false
+    this.pagedReclaims++
+    const last = this.levels.length - 1
+    const k = slot * 3, x = incoming?.key[k] ?? 0, z = incoming?.key[k + 2] ?? 0
+    const urgent = !incoming || incoming.state[slot] === STALE_FLYING || (last > 0 && incoming.index === last)
+    const first = urgent ? 0 : incoming.index
+    for (let i = Math.max(0, last - 1); i >= first; i--) {
+      const l = this.levels[i]
+      if (!urgent && l === incoming && isRim(l, x, l.key[k + 1], z)) break
+      for (let s = 0; s < l.state.length; s++) {
+        if (l.state[s] !== READY || l.at[s] < 0 || l.previousCore?.[s]) continue
+        const j = s * 3, sx = l.key[j], sz = l.key[j + 2]
+        if (!isRim(l, sx, l.key[j + 1], sz) || this.protectedColumn(i, sx, sz)) continue
+        if (l === incoming && sx === x && sz === z) continue
+        if (this.reach[i]?.has(column(sx, sz))) continue
+        this.release(l, s)
+        const key = columnKey(i, sx, sz)
+        this.poolFullKeys.delete(key)
+        this.evictedKeys.add(key)
+        this.holdOff.set(key, performance.now() + 2000)
+        this.tookEvicts++
+        mark(POOL_EVICT)
+        return true
+      }
+    }
+    return false
+  }
+
   /**
    * Coalescing outer-rim eviction when `pool.take(n)` fails (#543).
    * Plans a minimal contiguous window of `(free runs U strictly lower-priority resident victims)` >= `need` before
@@ -3673,10 +3742,6 @@ export class World {
       const o = lvl.origin, g = lvl.grid
       const hx = (g[0] - 1) * 0.5 || 1, hy = (g[1] - 1) * 0.5 || 1, hz = (g[2] - 1) * 0.5 || 1
       return Math.max(Math.abs(x - o[0] - hx) / hx, Math.abs(y - o[1] - hy) / hy, Math.abs(z - o[2] - hz) / hz)
-    }
-    const isRim = (lvl: Level, x: number, y: number, z: number) => {
-      const o = lvl.origin, g = lvl.grid
-      return x === o[0] || x === o[0] + g[0] - 1 || y === o[1] || y === o[1] + g[1] - 1 || z === o[2] || z === o[2] + g[2] - 1
     }
     const now = performance.now()
     const incomingDist = distOf(incomingLevel, sx, sy, sz)
@@ -3973,10 +4038,10 @@ export class World {
 
   /** Tells the brick surface a finest-box sector was made, with the box of edits it was remade for, if any. */
   private sectorMade(level: Level, slot: number, sx: number, sy: number, sz: number, always: boolean) {
-    if (level.index !== 0 || !this.onSectorReady) return
+    if (level.index !== 0 || (!this.onSectorReady && !this.paged)) return
     const eb = this.pendingL0EditBoxes.get(slot) ?? null
     if (eb) this.pendingL0EditBoxes.delete(slot)
-    if (eb || always) this.onSectorReady(sx, sy, sz, eb)
+    if (eb || always) this.onSectorReady?.(sx, sy, sz, eb)
   }
 
   private take(answer: Answer) {
@@ -3986,9 +4051,9 @@ export class World {
     const colKey = columnKey(answer.level, answer.sx, answer.sz)
     this.coreFails = 0
     this.errorLosses = 0
-    if (this.failTries.size) this.failTries.delete(colKey)
+    if (!this.paged && this.failTries.size) this.failTries.delete(colKey)
     if (this.holdOff.size) { this.holdOff.delete(colKey); this.lackingCols.delete(colKey); this.poolFullKeys.delete(colKey); this.evictedKeys.delete(colKey) }
-    let at = 0, hadFull = false
+    let at = 0, hadFull = false, rejected = false
     this.stats.makeMs += answer.ms
     this.stats.refused += answer.refused
     this.stats.boxes[answer.level].ms += answer.ms
@@ -4092,6 +4157,24 @@ export class World {
         this.arrivals[level.slot(answer.sx, 0, answer.sz)] = this.fadeUntil
       }
       const provisional = answer.lacking ? 2 : 0
+      if (this.paged) {
+        let result = this.paged.install(level.index, answer.sx, sy, answer.sz, answer.words, from, n, provisional)
+        if (result === 'full' && this.reclaimPaged(level, slot)) {
+          result = this.paged.install(level.index, answer.sx, sy, answer.sz, answer.words, from, n, provisional)
+        }
+        if (result !== 'installed') {
+          level.abandon(slot)
+          if (result === 'full') { this.stats.full++; hadFull = true }
+          else {
+            rejected = true
+            this.stats.lastFailure = { cause: 'failed', message: `Rejected BMD2 sector at height ${sy}`,
+              level: level.index, sx: answer.sx, sz: answer.sz }
+          }
+          continue
+        }
+        this.sectorMade(level, slot, answer.sx, sy, answer.sz, n !== 0)
+        continue
+      }
       if (n <= 1) {
         // Air (no words) or all one kind (one word): nothing in the pool.
         this.dropTree(level, slot)
@@ -4123,6 +4206,14 @@ export class World {
     }
     level.dirty = true
     level.statsDirty = true
+    if (this.paged) {
+      // The packet length omits allocations, shared blocks and derived levels.
+      const bytes = this.paged.stagedBytes
+      this.tookWords = Math.max(0, bytes - this.frameUploadBytes) / 4
+      this.frameUploadBytes = bytes
+    }
+    if (rejected) this.holdColumn(answer)
+    else if (this.paged && this.failTries.size) this.failTries.delete(colKey)
     if (hadFull) {
       this.poolFullKeys.add(colKey)
       this.holdOff.set(colKey, performance.now() + 2000)
@@ -4149,6 +4240,10 @@ export class World {
   flush() { this.flushInternal(true) }
 
   private flushInternal(wakePoolFull: boolean) {
+    if (this.paged) {
+      this.uploadBytes += this.paged.flush(this.uploadRing, this.poolBuffer)
+      this.pool.used = this.paged.words
+    }
     // Submit coalesced staging ring copies into `poolBuffer` BEFORE `topBuffer` publishes new offsets (#1617).
     this.uploadRing.flush(this.poolBuffer)
     if (this.fadeUntil) {

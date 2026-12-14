@@ -269,7 +269,7 @@ fn traceShadowRay(ro: vec3f, rdIn: vec3f, maxDist: f32) -> f32 {
         size = 4;
         low = kLeaf * 4;
       } else {
-        let node = midChild + 4u * before(midLo, midHi, bit);
+        let node = leafNode(entry, midChild, before(midLo, midHi, bit));
         let info = pool[node + 3u];
         let m = meet(vec3f(kLeaf * 4 + vec3i((vec3u(info) >> vec3u(16u, 18u, 20u)) & vec3u(3u))), vec3f(kLeaf * 4 + vec3i(((vec3u(info) >> vec3u(22u, 24u, 26u)) & vec3u(3u)) + 1u)), q0, k);
         let enter = max(m.near.x, max(m.near.y, m.near.z));
@@ -302,6 +302,7 @@ fn traceShadowRay(ro: vec3f, rdIn: vec3f, maxDist: f32) -> f32 {
         let bit = cc.x + 4u * cc.z + 16u * cc.y;
         if (has(leafLo, leafHi, bit)) {
           let nth = before(leafLo, leafHi, bit);
+          ${world.options.pagedCore ? 'if (leafOpaque(pool[payload.x + 3u])) { return 0.0; }' : ''}
           let kCell = leafKind(payload, bit, nth);
           let st = kCell & 15u;
           if (st != 0u && st != 11u && st != 15u) { return 0.0; }

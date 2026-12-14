@@ -234,7 +234,7 @@ var<private> handoverJit: vec2f = vec2f(0.0);
 fn has(lo: u32, hi: u32, i: u32) -> bool {
   return ((select(lo, hi, i >= 32u) >> (i & 31u)) & 1u) != 0u;
 }
-${leafKindWgsl('pool', !!world.options.brickmap)}
+${leafKindWgsl('pool', !!world.options.brickmap, !!world.options.pagedCore)}
 fn before(lo: u32, hi: u32, i: u32) -> u32 {
   if (i >= 32u) { return countOneBits(lo) + countOneBits(hi & ((1u << (i - 32u)) - 1u)); }
   return countOneBits(lo & ((1u << i) - 1u));
@@ -303,7 +303,7 @@ fn solidInMid(entry: u32, mid: u32, c: vec3i) -> bool {
   let bit = cl.x + 4u * cl.z + 16u * cl.y;
   let midLo = pool[mid]; let midHi = pool[mid + 1u];
   if (!has(midLo, midHi, bit)) { return false; }
-  let leaf = entry + (pool[mid + 2u] & 0xfffffu) + 4u * before(midLo, midHi, bit);
+  let leaf = leafNode(entry, entry + (pool[mid + 2u] & 0xfffffu), before(midLo, midHi, bit));
   if ((pool[leaf + 3u] & UNIFORM) != 0u) { return (pool[leaf + 3u] & 0xffffu) != 0u; }
   let cc = vec3u(c) & vec3u(3u);
   return has(pool[leaf], pool[leaf + 1u], cc.x + 4u * cc.z + 16u * cc.y);
@@ -328,7 +328,7 @@ fn kindAt(c: vec3i, L: u32) -> u32 {
   let midLo = pool[mid]; let midHi = pool[mid + 1u];
   let bit = cl.x + 4u * cl.z + 16u * cl.y;
   if (!has(midLo, midHi, bit)) { return 0u; }
-  let leaf = entry + (pool[mid + 2u] & 0xfffffu) + 4u * before(midLo, midHi, bit);
+  let leaf = leafNode(entry, entry + (pool[mid + 2u] & 0xfffffu), before(midLo, midHi, bit));
   if ((pool[leaf + 3u] & UNIFORM) != 0u) { return pool[leaf + 3u] & 0xffffu; }
   let leafLo = pool[leaf]; let leafHi = pool[leaf + 1u];
   let cc = vec3u(c) & vec3u(3u);
@@ -337,33 +337,42 @@ fn kindAt(c: vec3i, L: u32) -> u32 {
   let nth = before(leafLo, leafHi, cell);
   return leafKind(leafPayload(entry, leaf), cell, nth);
 }
-fn kindExactAt(c: vec3i, L: u32) -> u32 {
+${exactCellWgsl(false)}
+${world.options.pagedCore ? exactCellWgsl(true) : ''}
+`
+}
+// The deferred pass and exact Kind probes walk the same directory. Paged
+// mid/leaf uniform shortcuts still have real records with a surface word.
+function exactCellWgsl(surface: boolean) {
+  return /* wgsl */ `
+fn ${surface ? 'pagedSurfaceAt' : 'kindExactAt'}(c: vec3i, L: u32) -> u32 {
   let entry = sectorOf(c, L);
   if (entry == 0u) { return 0u; }
-  if ((entry & UNIFORM) != 0u) { return entry & 0xffffu; }
+  if ((entry & UNIFORM) != 0u) { return ${surface ? '0u' : 'entry & 0xffffu'}; }
   let rootLo = pool[entry]; let rootHi = pool[entry + 1u];
   let cm = vec3u(c >> vec3u(4u)) & vec3u(3u);
   let rbit = cm.x + 4u * cm.z + 16u * cm.y;
   if (!has(rootLo, rootHi, rbit)) { return 0u; }
   let mid = entry + (pool[entry + 2u] & 0xfffffu) + 4u * before(rootLo, rootHi, rbit);
-  let mInfo = pool[mid + 3u];
-  if ((mInfo & UNIFORM) != 0u) { return mInfo & 0xffffu; }
+  ${surface ? '' : `let mInfo = pool[mid + 3u];
+  if ((mInfo & UNIFORM) != 0u) { return mInfo & 0xffffu; }`}
   let cl = vec3u(c >> vec3u(2u)) & vec3u(3u);
   let midLo = pool[mid]; let midHi = pool[mid + 1u];
   let mbit = cl.x + 4u * cl.z + 16u * cl.y;
   if (!has(midLo, midHi, mbit)) { return 0u; }
-  let leaf = entry + (pool[mid + 2u] & 0xfffffu) + 4u * before(midLo, midHi, mbit);
-  let lInfo = pool[leaf + 3u];
-  if ((lInfo & UNIFORM) != 0u) { return lInfo & 0xffffu; }
+  let leaf = leafNode(entry, entry + (pool[mid + 2u] & 0xfffffu), before(midLo, midHi, mbit));
+  ${surface ? '' : `let lInfo = pool[leaf + 3u];
+  if ((lInfo & UNIFORM) != 0u) { return lInfo & 0xffffu; }`}
   let leafLo = pool[leaf]; let leafHi = pool[leaf + 1u];
   let cc = vec3u(c) & vec3u(3u);
   let cell = cc.x + 4u * cc.z + 16u * cc.y;
   if (!has(leafLo, leafHi, cell)) { return 0u; }
-  let nth = before(leafLo, leafHi, cell);
-  return leafKind(leafPayload(entry, leaf), cell, nth);
+  ${surface ? 'return pagedAttr(leaf, cell);' : `let nth = before(leafLo, leafHi, cell);
+  return leafKind(leafPayload(entry, leaf), cell, nth);`}
 }
 `
 }
+
 /** Fine-cell (4x4x4 / 8x8x8 sub-cell) traversal WGSL shared between primary trace, sun maps, and shadow/reflection trace. */
 export const fineCellWgsl = (tries: number) => ({
   FINER: /* wgsl */ `
@@ -375,7 +384,7 @@ fn fineWord(entry: u32, c: vec3i) -> u32 {
   let midLo = pool[mid]; let midHi = pool[mid + 1u];
   let bit = cl.x + 4u * cl.z + 16u * cl.y;
   if (!has(midLo, midHi, bit)) { return 0u; }
-  let leaf = entry + (pool[mid + 2u] & 0xfffffu) + 4u * before(midLo, midHi, bit);
+  let leaf = leafNode(entry, entry + (pool[mid + 2u] & 0xfffffu), before(midLo, midHi, bit));
   if ((pool[leaf + 3u] & UNIFORM) != 0u) { return 0u; }
   let leafLo = pool[leaf]; let leafHi = pool[leaf + 1u];
   let cc = vec3u(c) & vec3u(3u);
@@ -383,8 +392,8 @@ fn fineWord(entry: u32, c: vec3i) -> u32 {
   if (!has(leafLo, leafHi, cell)) { return 0u; }
   let nth = before(leafLo, leafHi, cell);
   let payload = leafPayload(entry, leaf);
-  if ((leafKind(payload, cell, nth) & 64u) == 0u) { return 0u; }
-  return pool[payload.x + ((countOneBits(leafLo) + countOneBits(leafHi) + 1u) >> 1u) + nth];
+  if (payload.y != 5u && (leafKind(payload, cell, nth) & 64u) == 0u) { return 0u; }
+  return leafFineWord(payload, cell, nth, leafLo, leafHi);
 }
 `,
   REFINE: /* wgsl */ `
@@ -405,7 +414,7 @@ fn finer(ro: vec3f, rd: vec3f, hit: Hit) -> Fine {
   let entry = sectorOf(c, hit.level);
   let word = fineWord(entry, c);
   if (word == 0u) { return r; }
-  let block = entry + (word & 0x7fffffffu);
+  let block = leafFineBlock(entry, word);
   let side = select(4, 8, (word >> 31u) != 0u);
   let fs = f32(side);
   let words = u32(side * side * side) >> 5u;
@@ -453,8 +462,8 @@ fn refine(ro: vec3f, rd: vec3f, met: Hit, most: u32, wide: f32, spread: f32, rou
 `,
   BLOCK: /* wgsl */ `
           if ((kind & 64u) == 0u || width >= 1.0) { break; }
-          let word = pool[payload.x + ((countOneBits(leafLo) + countOneBits(leafHi) + 1u) >> 1u) + nth];
-          let block = entry + (word & 0x7fffffffu);
+          let word = leafFineWord(payload, lbit, nth, leafLo, leafHi);
+          let block = leafFineBlock(entry, word);
           let fside = select(4, 8, (word >> 31u) != 0u);
           let ff = f32(fside);
           let fwords = u32(fside * fside * fside) >> 5u;

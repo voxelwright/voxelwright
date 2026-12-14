@@ -222,7 +222,7 @@ fn beamMarch(ro: vec3f, rd: vec3f, t0: f32, most: u32) -> f32 {
         size = 4;
         low = kLeaf * 4;
       } else {
-        let node = midChild + 4u * before(midLo, midHi, bit);
+        let node = leafNode(entry, midChild, before(midLo, midHi, bit));
         let info = pool[node + 3u];
         if ((info & UNIFORM) != 0u || cw >= 0.75) {
           return max(t0, t - max(2.0 * lvInvScale, beamSpread * t * 1.5));

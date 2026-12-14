@@ -15,7 +15,7 @@ The Bay Bridge intro and free-roam police use the core's `world_los` for occlusi
 
 The lean browser core omits sports physics. The SF and landing bundles omit the tennis controller. The default developer core keeps the sports exports for court and rollback tests. Run `node games/voxels-world/test/feature-cuts/compatibility.test.mjs` to check both builds, visibility and the retired workbench routes.
 
-The [live brickmap trial](/cells) shares a GPU cell reader (`engine/page/brickmap-live.ts`) across the march, reflections, sky visibility, surface cache, smoke, particles and sculpting. The worker chooses the encoding for each request, so a switch to the Studio podium still draws its normal sectors.
+The [paged SF comparison](/cells#paged-sf-bricks) and the earlier 10 cm leaf trial share a GPU cell reader (`engine/page/brickmap-live.ts`) across the march, reflections, sky visibility, surface cache, smoke, particles and sculpting. Primary passes specialize the decoder at pipeline creation. Auxiliary passes recognize a paged directory from the indirect child bit.
 
 The browser submits the world before drawing the hardware UI. This lets it keep the rendered frame if a hardware shader fails. Steady-state HUD plates composite straight into the primary swapchain via scissored retained blend without allocating a second full-screen WebGPU canvas, while raised modals (Settings, the tool wheel, and the report window) fall back cleanly to CSS hardware (#1493, #1613). The hardware samples the live HDR picture below it, using `rg11b10ufloat` for its alpha-free `hw-ui-incident` guide target when renderable. On a wide translucent console the renderer builds a circuit board once, then shades its plastic, copper and solder through the case in the current light. Text, inputs and keyboard focus stay in the page. Settings hides the underlying game controls while open. On touch screens, the interaction key appears when a nearby action is available. A ride offer uses a steering wheel and an object interaction uses a hand.
 
@@ -201,6 +201,10 @@ sequenceDiagram
   M->>G: march.draw reads trees and boxes
 ```
 
+With `?brickmap=paged`, makers send [BMD2](/cells#sending-a-change) for nonuniform seeds and edited L0 bricks. `BrickPages` checks the slot's sector key after `Level.awaits` checks its request. The receiver stages dirty ranges before publishing top pointers. A rejected answer keeps the old root and requests a snapshot. Under pressure a nearer sector can displace a cold outer slot. This path disables the separate cache of recently visited GPU sectors and the speculative column queue.
+
+Read `engine.world.paged.stats` in a local comparison for resident page bytes, occupied slot bytes by role, Wasm memory, delta bytes, pool uploads and the number of bricks derived per level. A sector's `size` counts logical directory and topology words. Shared blocks and free space are counted at pool level.
+
 A box whose origin moves gains a face of columns, and the world asks its makers for them two at a time each, once a frame in `update`. Six makers that take 13 ms a column are so sent at most 360 columns a second at 30 fps, and stand half idle while the stream falls behind from about 32 m/s (Course 1 asks 9 columns a metre). No race reaches that speed yet. Two switches change it, both off unless asked for:
 
 - `?asknow=0|1` (`World.askOnAnswer`) asks a maker for its next column as it answers. Enabled by default on all tiers (including phones, `?asknow=0` reverts to once-a-frame asking) alongside off-thread `tidyOnMakers` (`?tidyhere=1` opts out); `worker.onmessage` refills are guarded from running synchronous `tidy()`, and makers reuse fixed scratch arenas with proactive `bay_trim_lean()` and in-place `{ trim: true }` reclamation so soft Wasm growth never terminates and respawns workers mid-drive (#1617).
@@ -235,6 +239,8 @@ export interface Ask {
     fine?: number;
     bricks?: boolean;
     brickmap?: boolean;
+    paged?: boolean;
+    brickEdits?: readonly (BrickAsk | null)[];
     pillars?: readonly PillarCommand[];
     drainPillars?: boolean;
 }

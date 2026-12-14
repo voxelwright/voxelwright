@@ -714,7 +714,12 @@
   },
   "guide/cells.md": {
     "engine/page/brickmap-live.ts": "lines:fn leafKind|attrRef|mode ==",
-    "engine/page/worker.ts": "lines:make_brickmap_sector",
+    "engine/page/worker.ts": "lines:make_brickmap_sector|paged_encode",
+    "engine/page/paged-bricks.ts": "lines:^const (tierMiB|ASYNC_BRICKS)|const (cap|wanted) =|maxStorageBuffersPerShaderStage <",
+    "engine/core/src/paged/arena.rs": "lines:^const (PAGE|SIZES)|^pub.*const ROOT",
+    "engine/core/src/paged/codec.rs": "lines:^pub.*const |^const (CHARGE|POLISH)|^pub struct (BrickRecord|Bmd2Header)|pub (occ_|attr_ref|meta|mip_attr|side_faces|world_rev|acked_intent_id)",
+    "engine/core/src/paged/surface.rs": "lines:const (ENDPOINT|BLOCK_WORDS|COLOR_WORDS)|r[.]sqrt|r [*] r",
+    "engine/page/paged-bricks-wgsl.ts": "lines:fn pagedRoughness|0[.]045|fn pagedAttr|fn pagedExtra",
     "engine/core/src/scratch.rs": "lines:boxes_with|let below = if EDGES|let height = side|cy as i64 - below|if EDGES|sy0, sz0|sy1, sz1|let (cell_y0|under_y|sh|has) =|all_v >= full_vol|under_v [*] 2|fine_kind|paint_fine_row",
     "engine/core/src/roofs.rs": "lines:^//! |^(Scan|Flat|Shed|Gable|Hip)( \\{|,)|^let parapet_w =|^let h = if parapet_h > 0|span_u < 15\\.0|^let try_cross =|^pub\\(crate\\) const (FITTED_ROOF|ROOF_BOX)_BAYC_BYTES",
     "engine/core/src/tree.rs": "lines:^//! |^pub const (SIDE|CELLS|UNIFORM|CHILD)|^pub type Kind|^pub fn encode",
@@ -727,7 +732,7 @@
     "engine/core/src/bodies/living/vehicle.rs": "lines:road_contact|road::profile|surface_kind_at|foot\\.asphalt",
     "engine/core/src/lib.rs": "lines:GradeReplay|FineOwners|edit_records|owners[.](row|replay)|needed[.]contains|jobs[.]|planes[.]chunk_by|cy >= side - 2|group\\[0\\][.]1|replay[.](publish|fine)|if publish|committed_neighbour|edge[.]fine_stroke|fn world_road_top|bay::road::height|if mat != kinds::ASPHALT|ground.kind_no_alloc.*top - 1",
     "engine/page/bay.ts": "lines:^export const FRAME",
-    "games/voxels-world/places/sf/main/boot.ts": "lines:brickmap: BAY_ON|levels: bounded\\(query\\.get\\('levels'\\)",
+    "games/voxels-world/places/sf/main/boot.ts": "lines:brickmap: BAY_ON|const pagedCore =|levels: bounded\\(query\\.get\\('levels'\\)",
     "engine/page/frames.ts": "lines:^export const LOG",
     "engine/serve/protocol.mjs": "lines:^export const frame = \\(kind, seq, payload\\)",
     "engine/serve/world-host.mjs": "lines:keep\\((ECHO|LOG),"

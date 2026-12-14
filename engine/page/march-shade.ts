@@ -226,7 +226,7 @@ fn solidNear(c: vec3i, L: u32) -> bool {
   let cl = vec3u(c >> vec3u(2u)) & vec3u(3u);
   let bit = cl.x + 4u * cl.z + 16u * cl.y;
   if (!has(nearMidLo, nearMidHi, bit)) { return false; }
-  let leaf = nearMidChild + 4u * before(nearMidLo, nearMidHi, bit);
+  let leaf = leafNode(nearEntry, nearMidChild, before(nearMidLo, nearMidHi, bit));
   let lInfo = pool[leaf + 3u];
   if ((lInfo & UNIFORM) != 0u) { return (lInfo & 0xffffu) != 0u; }
   let cc = vec3u(c) & vec3u(3u);
@@ -243,7 +243,7 @@ fn kindNear(c: vec3i, L: u32) -> u32 {
   let cl = vec3u(c >> vec3u(2u)) & vec3u(3u);
   let bit = cl.x + 4u * cl.z + 16u * cl.y;
   if (!has(nearMidLo, nearMidHi, bit)) { return 0u; }
-  let leaf = nearMidChild + 4u * before(nearMidLo, nearMidHi, bit);
+  let leaf = leafNode(nearEntry, nearMidChild, before(nearMidLo, nearMidHi, bit));
   let lInfo = pool[leaf + 3u];
   if ((lInfo & UNIFORM) != 0u) { return lInfo & 0xffffu; }
   let leafLo = pool[leaf]; let leafHi = pool[leaf + 1u];

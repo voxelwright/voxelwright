@@ -1523,7 +1523,7 @@ fn sVoxSolid(worldCell: vec3i) -> bool {
       let midHi = voxPool[mid + 1u];
       let mbit = cl.x + 4u * cl.z + 16u * cl.y;
       if (!sHasBit64(midLo, midHi, mbit)) { return false; }
-      let leaf = entry + (voxPool[mid + 2u] & 0xfffffu) + 4u * sBeforeBit64(midLo, midHi, mbit);
+      let leaf = leafNode(entry, entry + (voxPool[mid + 2u] & 0xfffffu), sBeforeBit64(midLo, midHi, mbit));
       let lInfo = voxPool[leaf + 3u];
       if ((lInfo & S_UNIFORM_BIT) != 0u) {
         kind = lInfo & 0xffffu;

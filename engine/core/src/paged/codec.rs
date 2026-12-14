@@ -1,0 +1,402 @@
+//! BMD2 carries absolute replacements by sector and logical brick, never a GPU
+//! address. A record with zero masks removes the brick. A new solid record
+//! allocates it. Full snapshots also define the value of omitted bricks.
+use super::{Key, surface};
+use crate::kinds::{self, CHARGED, FINE, POLISHED};
+use crate::tree::{self, Kind, UNIFORM};
+
+pub const MAGIC: u32 = u32::from_le_bytes(*b"BMD2");
+pub const VERSION: u32 = 2;
+pub(super) const COVER: u32 = 1 << 30;
+pub(super) const SIDE: u32 = 1 << 15;
+pub(super) const RUN: u32 = 1 << 16;
+pub(super) const TRANSLUCENT: u32 = 1 << 28;
+pub(super) const HAS_FINE: u32 = 1 << 29;
+pub(super) const PAGED: u32 = 1 << 30;
+pub(super) const SUB: u32 = 1 << 31;
+pub(super) const EIGHT: u32 = 1 << 30;
+const CHARGE: u32 = 1 << 29;
+const POLISH: u32 = 1 << 28;
+pub(super) const OFFSET: u32 = (1 << 28) - 1;
+
+// Same bits in both halves of the worker → renderer handoff. Header revisions
+// are sealed only after the world's per-slot ask check, in publication order.
+#[repr(C)]
+pub struct Bmd2Header {
+    pub magic: u32,
+    pub version: u32,
+    pub world_rev: u32,
+    pub acked_intent_id: u32,
+    pub sectors: u32,
+}
+
+#[repr(C)]
+pub struct BrickRecord {
+    pub occ_lo: u32,
+    pub occ_hi: u32,
+    pub attr_ref: u32,
+    pub meta: u32,
+    pub mip_attr: u32,
+    pub side_faces: u32,
+}
+
+pub(super) fn mask(w: &[u32]) -> u64 {
+    w[0] as u64 | (w[1] as u64) << 32
+}
+pub(super) fn bits(mut v: u64) -> impl Iterator<Item = usize> {
+    std::iter::from_fn(move || {
+        if v == 0 {
+            return None;
+        }
+        let i = v.trailing_zeros() as usize;
+        v &= v - 1;
+        Some(i)
+    })
+}
+
+// x + 4z + 16y at each of the two levels, not row-major sector indices.
+pub(super) fn xyz(i: usize) -> [usize; 3] {
+    [i & 3, (i >> 4) & 3, (i >> 2) & 3]
+}
+pub(super) fn lane([x, y, z]: [usize; 3]) -> usize {
+    (x & 3) + 4 * (z & 3) + 16 * (y & 3)
+}
+pub(super) fn brick_id(p: [usize; 3]) -> usize {
+    64 * lane(p.map(|v| v >> 2)) + lane(p)
+}
+pub(super) fn brick_xyz(id: usize) -> [usize; 3] {
+    let m = xyz(id >> 6);
+    let c = xyz(id);
+    std::array::from_fn(|a| 4 * m[a] + c[a])
+}
+
+fn special(k: Kind) -> u32 {
+    let window = if kinds::material(k) == kinds::GLASS && k >> 8 >= 242 { (k >> 8) as u32 } else { 0 };
+    window
+        | (u32::from(k & CHARGED != 0) * CHARGE)
+        | (u32::from(k & POLISHED != 0) * POLISH)
+        | (u32::from(k & FINE != 0) * SUB)
+}
+
+pub(super) fn add_side(mut k: Kind, word: u32) -> Kind {
+    if word & CHARGE != 0 {
+        k |= CHARGED;
+    }
+    if word & POLISH != 0 {
+        k |= POLISHED;
+    }
+    if word & SUB != 0 {
+        k |= FINE;
+    } else if word & 255 != 0 {
+        k = (k & 255) | ((word & 255) << 8) as Kind;
+    }
+    k
+}
+
+fn flags(k: Kind) -> u32 {
+    // Leaves require per-cell transparency for the foliage trace. Lamps
+    // and water, like glass, have material-specific shadow rules.
+    let translucent = matches!(kinds::material(k), kinds::GLASS | kinds::WATER | kinds::LAMP | kinds::LEAVES);
+    (u32::from(translucent) * TRANSLUCENT) | (u32::from(k & FINE != 0) * HAS_FINE)
+}
+
+pub(super) fn mono(id: u32, k: Kind, out: &mut Vec<u32>) {
+    if k == 0 {
+        out.extend_from_slice(&[id, 0, 0, 0, 0]);
+        return;
+    }
+    let s = special(k);
+    let meta = tree::pack_leaf_word3(k, [0; 3], [3; 3], UNIFORM | PAGED | flags(k));
+    out.extend_from_slice(&[id | if s != 0 { SIDE } else { 0 }, u32::MAX, u32::MAX, meta, surface::surface(k)]);
+    if s != 0 {
+        out.extend([u32::MAX; 2]);
+        out.extend([s; 64]);
+    }
+}
+
+/// Packed fine blocks use exactly the marcher format of tree::encode_fine.
+/// On the wire they follow the sparse side words in set-bit order.
+pub(super) fn fine_len(data: &[u32], eight: bool) -> Option<usize> {
+    let n = if eight { 16 } else { 2 };
+    let &first = data.get(n)?;
+    let cells = data[..n].iter().map(|w| w.count_ones() as usize).sum::<usize>();
+    if cells == 0 {
+        return None;
+    }
+    let len = n + 1 + if first & UNIFORM != 0 { 0 } else { cells.div_ceil(2) };
+    (len <= data.len()).then_some(len)
+}
+
+pub(super) fn encode_brick(id: usize, cells: &[Kind; 64], fine: &[u32; 64], tree: &[u32], out: &mut Vec<u32>) {
+    let mut vals = [0; 64];
+    let mut present = [0; 64];
+    let mut n = 0;
+    let mut occ = 0u64;
+    let mut side = 0u64;
+    let mut tag = PAGED;
+    for (bit, &k) in cells.iter().enumerate() {
+        if k == 0 {
+            continue;
+        }
+        vals[bit] = surface::surface(k);
+        present[n] = k;
+        n += 1;
+        occ |= 1 << bit;
+        tag |= flags(k);
+        if special(k) != 0 {
+            side |= 1 << bit;
+        }
+    }
+    if occ == 0 {
+        return mono(id as u32, 0, out);
+    }
+    let mip = tree::most(&present[..n]) & !FINE;
+    let (lo, hi) = tree::bounds_from_mask(occ);
+    if n == 64 && tag & HAS_FINE == 0 && present.iter().all(|&k| k == mip) {
+        tag |= UNIFORM;
+    }
+    let mut block = [0; 64];
+    let mode = surface::pack(&vals, &mut block);
+    let key = id as u32 | (mode << 12) | if side != 0 { SIDE } else { 0 };
+    out.extend_from_slice(&[
+        key,
+        occ as u32,
+        (occ >> 32) as u32,
+        tree::pack_leaf_word3(mip, lo, hi, tag),
+        surface::surface(mip),
+    ]);
+    out.extend_from_slice(&block[..surface::BLOCK_WORDS[mode as usize]]);
+    if side == 0 {
+        return;
+    }
+    out.extend([side as u32, (side >> 32) as u32]);
+    for i in bits(side) {
+        out.push(special(cells[i]) | ((fine[i] >> 31) * EIGHT));
+    }
+    if tag & HAS_FINE == 0 {
+        return;
+    }
+    for i in bits(side) {
+        let word = fine[i];
+        if word == 0 {
+            continue;
+        }
+        let data = &tree[(word & !UNIFORM) as usize..];
+        let n = fine_len(data, word & UNIFORM != 0).expect("maker fine block");
+        out.extend_from_slice(&data[..n]);
+    }
+}
+
+fn from_leaf(id: usize, tree: &[u32], node: usize, out: &mut Vec<u32>) {
+    let info = tree[node + 3];
+    if info & UNIFORM != 0 {
+        return mono(id as u32, info as Kind, out);
+    }
+    let mut cells = [0; 64];
+    let mut fine = [0; 64];
+    let occ = mask(&tree[node..]);
+    for (rank, i) in bits(occ).enumerate() {
+        let k = tree::leaf_kind(tree, node, i, rank);
+        cells[i] = k;
+        if k & FINE != 0 {
+            fine[i] = tree[tree[node + 2] as usize + (occ.count_ones() as usize).div_ceil(2) + rank];
+        }
+    }
+    encode_brick(id, &cells, &fine, tree, out);
+}
+
+// Intersect a half-open local cell box with a sector. Only dirty L0 sectors
+// with an authoritative base use this. A reload always gets a fresh snapshot.
+pub(super) fn encode_sector(key: Key, tree: &[u32], bounds: Option<[i32; 6]>, snapshot: bool, out: &mut Vec<u32>) {
+    out.clear();
+    let dirty = if snapshot { None } else { bounds };
+    let cover = if bounds.is_some() && snapshot { COVER } else { 0 };
+    let base = if tree.len() == 1 { tree[0] } else { 0 };
+    out.extend_from_slice(&[
+        MAGIC,
+        VERSION,
+        0,
+        0,
+        1,
+        key.x as u32,
+        key.y as u32,
+        key.z as u32,
+        key.level,
+        if dirty.is_some() { 0 } else { UNIFORM | base | cover },
+        0,
+    ]);
+    if let Some(b) = bounds.filter(|_| snapshot) {
+        for v in b.as_chunks::<3>().0 {
+            out.push(v[0] as u32 | (v[1] as u32) << 8 | (v[2] as u32) << 16);
+        }
+    }
+    if tree.len() < 2 && dirty.is_none() {
+        return;
+    }
+    let root = if tree.len() < 2 { 0 } else { mask(tree) };
+    let mut mid = 4;
+    for m in 0..64 {
+        let there = root & (1 << m) != 0;
+        let info = if there { tree[mid + 3] } else { UNIFORM | base };
+        let occ = if there { mask(&tree[mid..]) } else { 0 };
+        let mut node = if there { (tree[mid + 2] & tree::CHILD) as usize } else { 0 };
+        if there {
+            mid += 4;
+        }
+        if !there && dirty.is_none() {
+            continue;
+        }
+        if dirty.is_none() && info & UNIFORM != 0 {
+            mono((m * 64) as u32 | RUN, info as Kind, out);
+            out[10] += 1;
+            continue;
+        }
+        for b in 0..64 {
+            let id = m * 64 + b;
+            let at = node;
+            let has_leaf = occ & (1 << b) != 0;
+            if has_leaf {
+                node += 4;
+            }
+            if let Some(bounds) = dirty {
+                let p = brick_xyz(id).map(|v| v as i32 * 4);
+                if (0..3).any(|a| p[a] + 4 <= bounds[a] || p[a] >= bounds[3 + a]) {
+                    continue;
+                }
+            } else if !has_leaf {
+                continue;
+            }
+            if info & UNIFORM != 0 {
+                mono(id as u32, info as Kind, out);
+            } else if has_leaf {
+                from_leaf(id, tree, at, out);
+            } else {
+                mono(id as u32, 0, out);
+            }
+            out[10] += 1;
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Record<'a> {
+    pub id: usize,
+    pub repeat: bool,
+    pub occ: u64,
+    pub meta: u32,
+    pub mip: u32,
+    pub mode: u32,
+    pub attrs: &'a [u32],
+    pub side: &'a [u32],
+    pub fine: &'a [u32],
+}
+
+pub(super) fn take<'a>(data: &mut &'a [u32], len: usize) -> Option<&'a [u32]> {
+    let (front, tail) = data.split_at_checked(len)?;
+    *data = tail;
+    Some(front)
+}
+
+impl<'a> Record<'a> {
+    pub fn parse(data: &mut &'a [u32]) -> Option<Self> {
+        let w = take(data, 5)?;
+        let id = (w[0] & 4095) as usize;
+        let mode = (w[0] >> 12) & 7;
+        let repeat = w[0] & RUN != 0;
+        if w[0] >> 17 != 0 || (repeat && id % 64 != 0) {
+            return None;
+        }
+        let occ = mask(&w[1..]);
+        let attrs = take(data, *surface::BLOCK_WORDS.get(mode as usize)?)?;
+        let mut side = &[][..];
+        let mut fine = &[][..];
+        if w[0] & SIDE != 0 {
+            let bits = mask(data.get(..2)?);
+            if bits == 0 || bits & !occ != 0 {
+                return None;
+            }
+            side = take(data, 2 + bits.count_ones() as usize)?;
+            let start = *data;
+            for &s in &side[2..] {
+                if s == 0 || s & 0x0fff_ff00 != 0 || (s & 255 != 0 && s & 255 < 242) {
+                    return None;
+                }
+                if s & SUB != 0 {
+                    let eight = s & EIGHT != 0;
+                    let block = take(data, fine_len(data, eight)?)?;
+                    let n = if eight { 16 } else { 2 };
+                    let kind = block[n];
+                    if kind & UNIFORM != 0 {
+                        if kind & !(UNIFORM | 0xffff) != 0 || kind & 15 == 0 {
+                            return None;
+                        }
+                    } else {
+                        if kind != 0 {
+                            return None;
+                        }
+                        let count = block[..n].iter().map(|w| w.count_ones() as usize).sum::<usize>();
+                        for i in 0..count {
+                            if block[n + 1 + i / 2] >> ((i & 1) * 16) & 15 == 0 {
+                                return None;
+                            }
+                        }
+                    }
+                } else if s & EIGHT != 0 {
+                    return None;
+                }
+            }
+            fine = &start[..start.len() - data.len()];
+        }
+        let r = Self { id, repeat, occ, meta: w[3], mip: w[4], mode, attrs, side, fine };
+        r.valid().then_some(r)
+    }
+
+    fn valid(&self) -> bool {
+        if self.occ == 0 {
+            return self.mode == 0 && self.meta == 0 && self.mip == 0;
+        }
+        let (lo, hi) = tree::bounds_from_mask(self.occ);
+        let k = self.meta as Kind;
+        if kinds::material(k) == 0 || surface::kind(self.mip) != k & !(CHARGED | POLISHED) {
+            return false;
+        }
+        let mut tag = PAGED;
+        if self.mode == surface::ENDPOINT && self.attrs[1] & 65535 != 0 {
+            return false;
+        }
+        let mut uniform = self.occ == u64::MAX;
+        if self.mode == 0 && self.side.is_empty() {
+            if special(k) != 0 {
+                return false;
+            }
+            tag |= flags(k) | ((self.mip >> 31) * TRANSLUCENT);
+        } else {
+            let side = if self.side.is_empty() { 0 } else { mask(self.side) };
+            let mut nth = 2;
+            let mut representative = false;
+            for i in bits(self.occ) {
+                let attr = surface::read(self.mode, self.mip, self.attrs, i);
+                let extra = if side & (1 << i) == 0 {
+                    0
+                } else {
+                    nth += 1;
+                    self.side[nth - 1]
+                };
+                let cell = add_side(surface::kind(attr), extra);
+                if kinds::material(cell) == 0 || special(cell) != extra & !EIGHT {
+                    return false;
+                }
+                tag |= flags(cell) | ((attr >> 31) * TRANSLUCENT);
+                representative |= cell & !FINE == k;
+                uniform &= cell == k;
+            }
+            if !representative {
+                return false;
+            }
+        }
+        if uniform && tag & HAS_FINE == 0 {
+            tag |= UNIFORM;
+        }
+        self.meta == tree::pack_leaf_word3(k, lo, hi, tag)
+    }
+}
