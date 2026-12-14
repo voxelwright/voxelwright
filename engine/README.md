@@ -1,6 +1,6 @@
 # The engine
 
-Voxelwright's own engine: a world of 10 cm cells, drawn in the browser with raw WebGPU by marching rays. The core is Rust built to WebAssembly, the page is TypeScript with no framework, and a shared world runs in a world server (`serve.mjs --world`) beside it. How a frame is made and how the parts fit: [the engine](../guide/engine.md).
+Voxelwright's own engine: a world of 10 cm cells, drawn in the browser with raw WebGPU by marching rays. The core is Rust built to WebAssembly, the page is TypeScript with no framework, and a shared world runs in a world server (`serve.mjs --world`) beside it. How a frame is made and how the parts fit: [the engine](../guide/engine.md). Target 2026 WebGPU SOTA architecture, research citations, `min`–`ultra` scaling matrix, and out-of-scope native frontier path: [target engine architecture](../guide/engine-architecture.md).
 
 ## Run it
 

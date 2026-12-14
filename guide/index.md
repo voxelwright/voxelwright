@@ -58,6 +58,7 @@ flowchart LR
 | Know the controls: walking, flying, driving, the map | [Gameplay](/gameplay) |
 | See every part and what each name means | [Project map](/project) |
 | Understand how a frame is drawn | [The engine](/engine), [the page](/engine-page) |
+| Read the 2026 WebGPU SOTA target architecture & research | [Target engine architecture](/engine-architecture) |
 | Learn how the world is stored | [Worlds as cells](/cells), [the core](/engine-core) |
 | Rebuild San Francisco from public data | [The city pipeline](/city-pipeline), [the San Francisco release](/sf-release) |
 | Make things by typing a wish | [Making](/making) |
