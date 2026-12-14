@@ -670,20 +670,21 @@ test('carry keeps earlier builds for a day after they stopped being live, within
   const sha = 'a'.repeat(64), hour = 3600_000, now = Date.parse('2026-12-14T12:00:00Z')
   const at = (h) => new Date(now - h * hour).toISOString()
   const previous = {
+    version: 2,
     builds: [
-      { commit: 'p0', live: at(30), files: { 'assets/p0.js': sha } }, // live until now: kept however old
-      { commit: 'p1', live: at(40), files: { 'assets/p1.js': sha } }, // replaced 30 h ago: dropped
-      { commit: 'p2', live: at(50), files: { 'assets/p2.js': sha } },
+      { id: 'p0', commit: 'p0', live: at(30), files: { 'assets/p0.js': sha } }, // live until now: kept however old
+      { id: 'p1', commit: 'p1', live: at(40), files: { 'assets/p1.js': sha } }, // replaced 30 h ago: dropped
+      { id: 'p2', commit: 'p2', live: at(50), files: { 'assets/p2.js': sha } },
     ],
   }
   assert.equal(CARRY_FOR_MS, 24 * hour)
   assert.deepEqual(planCarry(previous, { current: 'new', now }).map((b) => b.commit), ['p0'])
-  const recent = { builds: [0.5, 1, 2, 3].map((h, i) => ({ commit: `r${i}`, live: at(h), files: { [`assets/r${i}-a.js`]: sha, [`assets/r${i}-b.js`]: sha } })) }
+  const recent = { version: 2, builds: [0.5, 1, 2, 3].map((h, i) => ({ id: `r${i}`, commit: `r${i}`, live: at(h), files: { [`assets/r${i}-a.js`]: sha, [`assets/r${i}-b.js`]: sha } })) }
   assert.deepEqual(planCarry(recent, { current: 'new', now }).map((b) => b.commit), ['r0', 'r1', 'r2', 'r3'])
   assert.deepEqual(planCarry(recent, { current: 'new', now, maxFiles: 5 }).map((b) => b.commit), ['r0', 'r1'], 'the oldest go first past the cap')
   assert.deepEqual(planCarry(recent, { current: 'r0', now }).map((b) => b.commit), ['r1', 'r2', 'r3'], 'a redeploy of the live commit is not carried as its own build')
   assert.deepEqual(planCarry(null, { current: 'new', now }), [])
-  assert.deepEqual(planCarry({ builds: 'nonsense' }, { current: 'new', now }), [])
+  assert.deepEqual(planCarry({ version: 2, builds: 'nonsense' }, { current: 'new', now }), [])
 })
 
 test('fetchCarry names why nothing was carried and never keeps bytes that do not match (#1732)', async (t) => {
@@ -694,7 +695,7 @@ test('fetchCarry names why nothing was carried and never keeps bytes that do not
   const now = Date.now()
   assert.match(await fetchCarry('https://dev.example', dir, { current: 'n', now, fetcher: async () => reply(302) }), /302 \(a redirect: is the Access service token set\?\)/)
   assert.match(await fetchCarry('https://dev.example', dir, { current: 'n', now, fetcher: async () => reply(404) }), /not there yet/)
-  const good = 'export const a = 1', list = { builds: [{ commit: 'o', live: new Date(now - 60_000).toISOString(), files: { 'assets/good.js': sha256(good), 'assets/login.js': sha256('real chunk') } }] }
+  const good = 'export const a = 1', list = { version: 2, builds: [{ id: 'o', commit: 'o', live: new Date(now - 60_000).toISOString(), files: { 'assets/good.js': sha256(good), 'assets/login.js': sha256('real chunk') } }] }
   const asked = []
   const fetcher = async (url, init) => {
     asked.push([url.pathname, init.redirect])
@@ -706,7 +707,7 @@ test('fetchCarry names why nothing was carried and never keeps bytes that do not
   assert.ok(asked.every(([, redirect]) => redirect === 'manual'))
   const read = readCarry(dir, { current: 'n', now })
   assert.deepEqual([...read.files.keys()], ['assets/good.js'])
-  assert.deepEqual(read.dropped, ['assets/login.js'])
+  assert.deepEqual(read.dropped, ['assets/login.js (o)'])
 })
 
 // Review of #1746: one test per finding, each failing on the first carry.

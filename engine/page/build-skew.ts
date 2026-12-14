@@ -6,7 +6,8 @@
 //
 // One owner for the rule: a feature's lazy-load rejection calls `noteLazyFailure(feature, error)`. Only an error that
 // reads as a module that would not load is probed; the live build comes from `/build.json` (deploy/assemble.mjs) and
-// this page's from its realm record (sf/build.mjs stamps `commit`). The notice shows once a page load.
+// this page's from its own main script (`assets/main-<hash>.js`, which names every chunk it can ask for, so it changes
+// with the asset set) and its realm record's `commit` (sf/build.mjs). The notice shows once a page load.
 
 /** What a failed lazy load means: a newer build is live (`skew`), this build is still live (`same`), or no telling. */
 export type Skew = 'skew' | 'same' | 'unknown'
@@ -20,28 +21,45 @@ export function isChunkLoadError(error: unknown): boolean {
   return CHUNK_LOAD.test(message)
 }
 
-/** The decision, from this page's build and the live one's. Either unknown (no stamp, no answer) is no telling. */
-export function skewOf(own: string | null | undefined, live: string | null | undefined): Skew {
+/** A build as the page can tell it: its main script's path (`assets/main-<hash>.js`) and its commit. */
+export interface Build { main: string | null; commit: string | null }
+
+/**
+ * The decision, from this page's build and the live one's. The main scripts decide where both are known (one commit
+ * can be deployed with two asset sets); else the commits; else no telling.
+ */
+export function skewOf(own: Build | null, live: Build | null): Skew {
   if (!own || !live) return 'unknown'
-  return own === live ? 'same' : 'skew'
+  if (own.main && live.main) return own.main === live.main ? 'same' : 'skew'
+  if (own.commit && live.commit) return own.commit === live.commit ? 'same' : 'skew'
+  return 'unknown'
 }
 
-/** This page's build: the realm record's `commit` (sf/build.mjs), or null on a page without one. */
-export function ownBuild(doc: Pick<Document, 'getElementById'> | null = typeof document === 'undefined' ? null : document): string | null {
+const text = (v: unknown) => (typeof v === 'string' && v ? v : null)
+
+/** This page's build: its module script under assets/ and the realm record's `commit`, each null where absent. */
+export function ownBuild(doc: Pick<Document, 'getElementById' | 'querySelector'> | null = typeof document === 'undefined' ? null : document): Build {
+  let commit: string | null = null, main: string | null = null
   try {
-    const text = doc?.getElementById('realm')?.textContent
-    const commit = text ? (JSON.parse(text) as { commit?: unknown }).commit : null
-    return typeof commit === 'string' && commit ? commit : null
-  } catch { return null }
+    const record = doc?.getElementById('realm')?.textContent
+    commit = record ? text((JSON.parse(record) as { commit?: unknown }).commit) : null
+  } catch { /* no record */ }
+  try {
+    const src = doc?.querySelector<HTMLScriptElement>('script[type="module"][src*="assets/main-"]')?.getAttribute('src')
+    const path = src ? new URL(src, 'https://page.invalid/').pathname.replace(/^\/+/, '') : ''
+    main = /^assets\/main-[^/]+\.js$/.test(path) ? path : null
+  } catch { /* no script */ }
+  return { main, commit }
 }
 
-/** The live build: `/build.json`'s `commit`, asked past every cache, or null when it cannot be read. */
-export async function liveBuild(fetcher: typeof fetch = fetch): Promise<string | null> {
+/** The live build: `/build.json`'s `main` and `commit`, asked past every cache, or null when it cannot be read. */
+export async function liveBuild(fetcher: typeof fetch = fetch): Promise<Build | null> {
   try {
     const res = await fetcher('/build.json', { cache: 'no-store' })
     if (!res.ok) return null
-    const commit = (await res.json() as { commit?: unknown }).commit
-    return typeof commit === 'string' && commit ? commit : null
+    const list = await res.json() as { main?: unknown; commit?: unknown }
+    const live = { main: text(list.main), commit: text(list.commit) }
+    return live.main || live.commit ? live : null
   } catch { return null }
 }
 
@@ -52,10 +70,10 @@ let shown = false
  * A lazy feature's load failed: when the page's build is no longer live, say so once, with a reload. Returns what was
  * decided (for logs and tests). Never throws.
  */
-export function noteLazyFailure(feature: string, error: unknown, o: { fetcher?: typeof fetch; own?: string | null; show?: (feature: string) => void } = {}): Promise<Skew> {
+export function noteLazyFailure(feature: string, error: unknown, o: { fetcher?: typeof fetch; own?: Build; show?: (feature: string) => void } = {}): Promise<Skew> {
   if (!isChunkLoadError(error)) return Promise.resolve('unknown')
   // One probe a page load: the build does not change back, and a dozen features failing at once ask once.
-  probe ??= liveBuild(o.fetcher).then((live) => skewOf(o.own !== undefined ? o.own : ownBuild(), live))
+  probe ??= liveBuild(o.fetcher).then((live) => skewOf(o.own ?? ownBuild(), live))
   return probe.then((skew) => {
     if (skew === 'skew' && !shown) {
       shown = true

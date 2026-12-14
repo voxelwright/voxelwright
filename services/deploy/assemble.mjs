@@ -21,7 +21,7 @@ import { constants as fsConstants, copyFileSync, cpSync, existsSync, linkSync, m
 import { dirname, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { tmpdir } from 'node:os'
-import { fetchCarry, readCarry, sha256 } from './carry.mjs'
+import { BUILD_SCHEMA, buildId as idOf, fetchCarry, readCarry, sha256 } from './carry.mjs'
 import { landingFiles, landingFront, LANDING_HEADERS } from './landing.mjs'
 import { AUDIO_PREFIX, DEV_WORLD_ORIGIN, WORLD_ORIGIN } from './public-routes.mjs'
 import { withPublicLaunch } from './world-launch.mjs'
@@ -77,8 +77,11 @@ const realmCommit = (() => {
   const tag = /<script type="application\/json" id="realm">([\s\S]*?)<\/script>/.exec(realmPage)
   try { const c = tag && JSON.parse(tag[1]).commit; return typeof c === 'string' && c ? c : null } catch { return null }
 })()
-const ownAssets = [...worldFiles.keys()].filter((p) => p.startsWith('assets/')).sort()
-const buildId = realmCommit ?? `assets-${sha256(ownAssets.join('\n')).slice(0, 12)}`
+// This build's chunks and their digests, from the realm (every assets/ file is a file there); its id names the commit
+// and the asset set, so a redeploy of one commit with other chunks is another build (carry.mjs `buildId`).
+const ownFiles = Object.fromEntries([...worldFiles.keys()].filter((p) => p.startsWith('assets/')).sort().map((p) => [p, sha256(readFileSync(worldFiles.get(p)))]))
+const buildId = idOf(realmCommit, ownFiles)
+const ownMain = Object.keys(ownFiles).find((p) => /^assets\/main-[^/]+\.js$/.test(p)) ?? null
 const now = Date.now()
 let carryDir = raw('carry') && resolve(raw('carry'))
 // assemble() clears its output first, so an earlier build cannot be carried from the folder about to be written.
@@ -94,7 +97,12 @@ if (carryFrom) {
   const why = await fetchCarry(carryFrom, carryDir, { current: buildId, now, headers })
   if (why) console.log(`${process.env.GITHUB_ACTIONS ? '::warning::' : ''}assemble: carried no earlier builds: ${why}. Pages open on them lose chunks they have not loaded yet.`)
 }
-const carried = carryDir ? readCarry(carryDir, { current: buildId, now }) : { builds: [], files: new Map(), dropped: [] }
+const carried = carryDir ? readCarry(carryDir, { current: buildId, now }) : { builds: [], files: new Map(), dropped: [], why: null }
+if (carried.why) console.log(`${process.env.GITHUB_ACTIONS ? '::warning::' : ''}assemble: carried no earlier builds: ${carried.why}`)
+// A path this build serves with other bytes is not an earlier build's any more: its list must say what is served.
+for (const b of carried.builds) for (const [path, sha] of Object.entries(b.files)) {
+  if (ownFiles[path] && ownFiles[path] !== sha) { delete b.files[path]; carried.files.delete(path); carried.dropped.push(`${path} (${b.id})`) }
+}
 if (carried.dropped.length) console.log(`${process.env.GITHUB_ACTIONS ? '::warning::' : ''}assemble: ${carried.dropped.length} earlier chunk(s) were missing or changed and are not carried: ${carried.dropped.slice(0, 5).join(', ')}`)
 placeWorld(join(here, 'og-world.png'), 'og.png')
 placeWorld(join(here, 'logo-world.png'), 'logo.png')
@@ -232,9 +240,8 @@ function assemble(folder, entries, headers, world) {
       cloneOrCopy(from, join(out, path))
       carriedCount++
     }
-    const own = Object.fromEntries([...entries.keys()].filter((p) => p.startsWith('assets/')).sort().map((p) => [p, sha256(readFileSync(join(out, p)))]))
-    const builds = [{ commit: buildId, live: new Date(now).toISOString(), files: own }, ...carried.builds]
-    writeFileSync(join(out, 'build.json'), JSON.stringify({ version: 1, commit: buildId, builds }) + '\n')
+    const builds = [{ id: buildId, commit: realmCommit ?? '', live: new Date(now).toISOString(), files: ownFiles }, ...carried.builds]
+    writeFileSync(join(out, 'build.json'), JSON.stringify({ version: BUILD_SCHEMA, id: buildId, commit: realmCommit ?? '', main: ownMain, builds }) + '\n')
     console.log(`deploy/${folder}: build ${buildId}, carrying ${carriedCount} chunk(s) of ${carried.builds.length} earlier build(s)`)
     page('404.html', NOT_FOUND)
     const audioRules = ['auth/', 'staging/', 'mcp'].map((path) => `Disallow: ${AUDIO_PREFIX}/${path}`).join('\n')
