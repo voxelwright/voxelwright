@@ -843,6 +843,17 @@ pub extern "C" fn bay_street_probe(x: i32, z: i32) -> *const i32 {
     STREET_PROBE.with_borrow_mut(|o| { *o = v; o.as_ptr() })
 }
 
+/// The class a column is drawn with by the curb survey alone, with no walk kept past a kerb (bay.rs `street_survey`,
+/// #1740): beside `bay_street_probe`'s drawn class, it shows what the walk rule changed. -1 off the Bay.
+#[cfg(feature = "offline-tools")]
+#[unsafe(no_mangle)]
+pub extern "C" fn bay_street_survey(x: i32, z: i32) -> i32 {
+    if !bay::on() {
+        return -1;
+    }
+    bay::street_survey(x, z)
+}
+
 #[cfg(feature = "offline-tools")]
 thread_local! {
     static STREET_PROBE: std::cell::RefCell<[i32; 8]> = const { std::cell::RefCell::new([0; 8]) };

@@ -515,6 +515,12 @@ impl Pack {
         if hit.signed < 0.0 && self.walk_outruns_kerb(px, pz, hit) {
             return None;
         }
+        self.survey_edge(hit)
+    }
+
+    /// The surveyed edge as it is, with no walk kept past it: what the curb survey alone says (`street_survey`).
+    #[inline]
+    pub(super) fn survey_edge(&self, hit: KerbHit) -> Option<f32> {
         (hit.signed >= 0.0 || self.accepts_kerb(hit.cx.floor() as i32, hit.cz.floor() as i32))
             .then_some(hit.signed)
     }
@@ -524,7 +530,10 @@ impl Pack {
     // into road: the sidewalk narrowed to 2 m and a strip of paving was
     // left lying on the roadway between the band and the baked curb. When
     // the bake's paving runs on past the band, the curb is not this walk's
-    // edge: keep the raster, whose curb is one line.
+    // edge: keep the raster, whose curb is one line. One paved sample past
+    // the band is not that evidence (it laid a 20 cm strip of paving across
+    // Broadway and Bannam Place): the paving must run unbroken from the curb
+    // itself, a raster sample apart, out to 1 m past the band.
     #[inline]
     pub(super) fn walk_outruns_kerb(&self, px: f32, pz: f32, hit: KerbHit) -> bool {
         let paved = |x: f32, z: f32| {
@@ -539,9 +548,14 @@ impl Pack {
             return false;
         }
         let (ux, uz) = ((px - hit.cx) / d, (pz - hit.cz) / d);
-        // Paving just past the band is paving the band can never reach.
-        let past = KERB_REACH + 1.0;
-        paved(hit.cx + ux * past, hit.cz + uz * past)
+        let (step, past) = (self.tstep.max(1) as f32, KERB_REACH + 1.0);
+        for i in 0..=(past / step).ceil() as i32 {
+            let t = (i as f32 * step).min(past);
+            if !paved(hit.cx + ux * t, hit.cz + uz * t) {
+                return false;
+            }
+        }
+        true
     }
 
     pub(super) fn resolve_kerb_slice(&self, kerbs: &[KerbEval], x: i32, z: i32) -> Option<f32> {
@@ -563,6 +577,23 @@ impl Pack {
         let (px, pz) = (x as f32 + 0.5, z as f32 + 0.5);
         if let Some(hit) = kb.signed_distance_within(px, pz, KERB_REACH) {
             return self.street_edge(px, pz, hit);
+        }
+        if self.cell(x, z).is_some_and(|k| self.class[k] & 7 == ROAD) {
+            if let Some(hit) = kb.signed_distance_within(px, pz, KERB_BLEED_REACH) {
+                if self.is_raster_bleed(px, pz, hit) {
+                    return Some(hit.signed);
+                }
+            }
+        }
+        None
+    }
+
+    /// `resolve_kerb_global` as the curb survey alone has it: no walk kept past a kerb (`walk_outruns_kerb`). Only the
+    /// street-strip check reads it (`street_survey`), to tell what the rule changed from what the survey said.
+    pub(super) fn survey_kerb_global(&self, kb: &Kerbs, x: i32, z: i32) -> Option<f32> {
+        let (px, pz) = (x as f32 + 0.5, z as f32 + 0.5);
+        if let Some(hit) = kb.signed_distance_within(px, pz, KERB_REACH) {
+            return self.survey_edge(hit);
         }
         if self.cell(x, z).is_some_and(|k| self.class[k] & 7 == ROAD) {
             if let Some(hit) = kb.signed_distance_within(px, pz, KERB_BLEED_REACH) {
@@ -3109,6 +3140,18 @@ pub fn street_probe(x: i32, z: i32) -> [i32; 8] {
             }) as i32
         };
         [raw, drawn, c.g.saturating_sub(oy), tag, high.saturating_sub(oy), trunk, stem, c.ground as i32]
+    }))
+}
+
+/// The class a column is drawn with by the curb survey alone, as `street_probe`'s second number but with no walk kept
+/// past a kerb (#1740): -1 off the Bay. The check of the rule's reach reads it beside `street_probe`.
+pub fn street_survey(x: i32, z: i32) -> i32 {
+    let [x, _, z] = crate::world_source::origin().local_to_pack(x, 0, z);
+    STATE.with(|st| state_with_ref(&st.packs, |packs| {
+        let Some(p) = pick(packs, x, z, 1) else { return -1 };
+        let raw = p.cell(x, z).map_or(-1, |k| p.class[k] as i32);
+        let sdf = if matches!(raw & 7, 0 | 1) { STATE.with(|st| state_with_ref(&st.kerbs, |kb| p.survey_kerb_global(kb, x, z))) } else { None };
+        p.surface_with_kerbs(x, z, sdf).0 as i32
     }))
 }
 

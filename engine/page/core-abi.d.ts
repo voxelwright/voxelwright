@@ -371,6 +371,7 @@ export interface CoreOfflineExports {
   hero_owns(sort: number, u: number, w: number): number
   hero_owns_tree(sort: number, u: number, w: number): number
   bay_street_probe(x: number, z: number): number
+  bay_street_survey(x: number, z: number): number
   // hero_format.rs
   hms_input_room(len: number): number
   hms_pack(vertices: number, indices: number, ranges: number): number

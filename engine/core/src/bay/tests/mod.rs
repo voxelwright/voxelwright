@@ -156,6 +156,32 @@ fn a_kerb_inside_a_lot_cannot_cut_the_walk() {
 }
 
 #[test]
+fn a_walk_is_kept_past_a_kerb_only_where_it_runs_on_unbroken() {
+    // The pack's pavement runs z 100 to 150, road below. A kerb along z 120 lies 2 m inside the walk: its band
+    // (z 102 to 120) is road by the survey, paving by the bake, and the paving runs on past the band, so the walk
+    // is kept (#1740). With one raster row of the run not paving (z 110 to 115), paving at the sample and again past
+    // the band as at Broadway and Bannam Place, that is no evidence the survey is wrong: the band is road.
+    let concrete = |hole: bool| {
+        let mut b = pack();
+        if hole {
+            let class = 64 + 65 * 65 * 2 + 128 * 128 * 2;
+            b[class + 22 * 128..class + 23 * 128].fill(YARD);
+        }
+        unsafe { std::ptr::copy_nonoverlapping(b.as_ptr(), room(b.len()), b.len()); }
+        assert_eq!(load(), 1);
+        assert_eq!(take_kerbs(&[(false, vec![[0, 120], [600, 120]])]), 1);
+        let n = (200..300).filter(|&x| material(top(x, 104)) == CONCRETE).count();
+        STATE.with(|st| state_with_mut(&st.kerbs, |k| *k = Kerbs::default()));
+        clear();
+        n
+    };
+    let (whole, broken) = (concrete(false), concrete(true));
+    println!("concrete columns of 100 at 1.6 m from the kerb: {whole} where the walk runs on, {broken} where one row is road");
+    assert_eq!(whole, 100, "paving that runs on unbroken past the band keeps the walk");
+    assert_eq!(broken, 0, "paving past the band with a break in it does not");
+}
+
+#[test]
 fn a_kerb_lays_road_only_beside_road() {
     // The pack's road ends at z 100 and its pavement runs to z 150. A kerb along z 102 settles the road's edge; one
     // along z 145, as along a paper street, has the bake's road 4.5 m away and lays none (#364).
