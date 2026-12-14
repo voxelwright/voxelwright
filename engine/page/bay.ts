@@ -274,10 +274,10 @@ async function readReleasedBytes(url: URL, init?: RequestInit): Promise<ArrayBuf
 let kept: { manifest: KeptManifest; release: string; base: URL } | null = null
 let wireSizes: Promise<WireSizes | null> | null = null
 /**
- * Keeps every object a lap along `line` (x, z cells) can ask for in the content-addressed store (#1623), so the laps
- * make no requests: resolves when terrain and the coarse far model are kept, the countdown's wait, and keeps the finer
- * far bands near the line after. Resolves with how many came over the network; nothing to do (no
- * verified release, no store) resolves with 0. A failure is the caller's: the race still runs from the network.
+ * Keeps every object a lap along `line` (x, z cells) can ask for in the content-addressed store (#1623): resolves when
+ * what the car needs first is kept, the countdown's wait (offline.ts `splitCountdown`), and keeps the rest after, until
+ * `signal` aborts. Resolves with how many came over the network; nothing to do (no verified release, no store) resolves
+ * with 0. A failure is the caller's: the race still runs from the network.
  */
 export async function keepRaceCorridor(line: ArrayLike<number>, signal?: AbortSignal): Promise<{ fetched: number; objects: number; wireBytes: number }> {
   await where().catch(() => null)
@@ -285,8 +285,8 @@ export async function keepRaceCorridor(line: ArrayLike<number>, signal?: AbortSi
   if (!at || !tileStore.enabled || get !== fetchStored) return { fetched: 0, objects: 0, wireBytes: 0 }
   const wire = await (wireSizes ??= fetch(new URL('wire.json', at.base)).then(r => r.ok ? r.json() as Promise<WireSizes> : null).catch(() => null))
   const done = await keepCorridor(at.manifest, at.release, at.base, offlineTier(), line, { signal, wire: wire?.version === 1 ? wire : null })
-  // The far model's finer bands near the line follow while the race runs, behind play's own requests.
-  done.detail.catch(() => {})
+  // The rest follows while the race runs, behind play's own requests.
+  done.background.catch(() => {})
   return { fetched: done.fetched, objects: done.plan.objects.length, wireBytes: done.plan.wireBytes }
 }
 async function released(pointer: URL, inlined?: { version: number; release: string; manifest: string } | null): Promise<Source> {
