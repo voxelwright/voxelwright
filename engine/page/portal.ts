@@ -9,10 +9,13 @@ import { DEPTH, offscreen, pace, shader, type Gpu, type Offscreen, type Target, 
 import { ball, rows, type Edit } from './edits.ts'
 import type { Held, Link, Realm, Someone } from './link.ts'
 import type { Marcher, View } from './march.ts'
-import { LIGHT_EXTRA, type LocalLightSink } from './lights.ts'
+import { LIGHT_EXTRA, streetLampTint, type LocalLightSink } from './lights.ts'
 import type { People, Person } from './people.ts'
 import { quatConj, quatMul, quatNorm, quatRotate, type Quat, type Vec3 } from './ragdoll-bridge.ts'
 import { baseOf, type Pose, type Realms } from './realms.ts'
+import { furniture, furnitureView, type Thing } from './street-furniture.ts'
+import type { FurnitureView, FurnitureWindow } from './street-furniture-view.ts'
+import { nightWeight } from './style.ts'
 import { SUN_SIDE } from './sun.ts'
 import { read } from './told.ts'
 import type { World } from './world.ts'
@@ -404,8 +407,34 @@ export async function portal(o: {
     pass.draw(6)
     pass.end()
   }
+  /**
+   * Whether the world behind may hold sectors the page's own makers made, with no cells of the street's lamps, signs
+   * and poles (#1461): from a step until its makers have made them all again. Their shapes are drawn for them there.
+   */
+  let bare = false
+  /** What lay knocked down as the worlds last changed places: it does not stand in what is now behind. */
+  const lying = new Set<Thing>()
+  /** The window's own shapes, of the view they were asked of: a new one (a lost device) is asked again. */
+  let shapes: { of: FurnitureView; window: FurnitureWindow } | null = null
+  const furnish = (encoder: GPUCommandEncoder, to: Target, view: View, only: readonly [number, number, number, number]) => {
+    const of = furnitureView()
+    if (!of) return
+    if (shapes?.of !== of) shapes = { of, window: of.beyond() }
+    const g = gate!, m = march2!
+    // Only what is past the window there, as with the people.
+    const past = (t: Thing) => !lying.has(t) && (t.x - g.to[0]) * way[0] + (t.z - g.to[2]) * way[1] >= 0
+    if (!shapes.window.prepare(to, view, { globals: m.globals, sunMap: m.sun.all, localLights: m.localLights.buffer }, { lit: m.lights, tint: streetLampTint(nightWeight(m.day)) }, past)) return
+    const pass = encoder.beginRenderPass({
+      label: 'portal',
+      colorAttachments: [{ view: to.color, loadOp: 'load', storeOp: 'store' }],
+      depthStencilAttachment: { view: to.depth, depthLoadOp: 'load', depthStoreOp: 'store' },
+    })
+    pass.setScissorRect(...only)
+    shapes.window.record(pass)
+    pass.end()
+  }
   /** The two worlds change places, and each marcher binds what is now its world's; the sun's maps go with their worlds. */
-  const trade = () => { o.world.trade(other!); o.march.rebind(); march2!.rebind(); o.march.sun.trade(march2!.sun, device) }
+  const trade = () => { o.world.trade(other!); bare = true; o.march.rebind(); march2!.rebind(); o.march.sun.trade(march2!.sun, device) }
   /** How much of the other place is made, 0 to 1: 1 when every box is whole over half its width, which is a picture with nothing missing. */
   const made = () => {
     if (!other) return 0
@@ -518,6 +547,9 @@ export async function portal(o: {
       const ready = performance.now() - began
       const first = !other
       other ??= o.make()
+      // Its makers list the things of the tiles they come to, as the page's own do: heard before anyone steps there,
+      // they are whole when its cells of them give way to their shapes.
+      if (first) other.onFurniture = (tiles) => { for (const { tile, words } of tiles) furniture.hear(tile, words) }
       march2 ??= await o.marcher(other)
       if (!folk2) { folk2 = await o.people(march2); folk2.from.push(past(there), past(o.residents(() => look, taken))) }
       const built = performance.now() - began - ready
@@ -574,6 +606,7 @@ export async function portal(o: {
       veil = Math.max(0, Math.min(1, veil + (arrived >= 1 ? -dt / 0.3 : dt / 0.2)))
       const v2 = through(view)
       other.update(v2.eye)
+      if (bare && !other.corePending) bare = false
       for (let mi = 0; mi < other.moved.length; mi++) march2.sun.age(other.moved[mi], other.movedShifts[mi])
       march2.tend(encoder, v2, other.nearlyWhole())
       const r = rect(gate, view, to.size, open)
@@ -592,6 +625,7 @@ export async function portal(o: {
         way = [n[0], n[2]]
         march2.draw(encoder, target, v2, flags, time, timing, only, [n[0], n[1], n[2], n[0] * gate.to[0] + n[2] * gate.to[2]])
         folk2?.draw(encoder, target, v2, time)
+        if (bare) furnish(encoder, target, v2, only)
       }
       pane(encoder, to, view, picture.bind, open, veil, time, velocity ?? null)
       return marched
@@ -640,10 +674,14 @@ export async function portal(o: {
       // moment the worlds change places, or the world behind it would be made round a place that is neither's.
       const back: Gate = { at: g.to, yaw: g.yaw, size: g.size, to: g.at }
       let entered = false
+      // Noted before the step: leaving a realm stands everything up again.
+      const down = [...furniture.things].filter((t) => t.down)
       try {
         const stepped = await o.realms.step(id, there, () => {
           entered = true
           left.set(from, [g.at[0], g.at[1] - g.size[1] / 2, g.at[2]])
+          lying.clear()
+          for (const t of down) lying.add(t)
           trade(); gate = back; id = from; side = 0; came = true; theirs.clear(); taken.clear()
         }, stood)
         const again = await self.open(from, back, true)
