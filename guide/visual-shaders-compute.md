@@ -25,13 +25,23 @@ Adding every planned effect at once would stack heavy passes onto mid-tier GPUs 
 | Knob / Budget | `min` (iGPU / base mobile) | `med` (60 fps laptop / handheld) | `high` (desktop) | `ultra` (high-end desktop) | Phone (`qualitySpecFor(tier, true)`) |
 | --- | --- | --- | --- | --- | --- |
 | **Canvas cap / min scale** | `480k px`, `0.80` | `2.07M px` (1080p), `0.80` | `∞`, `0.80` | `∞`, `0.85` | `480k` min / `1.44M` med / `1.60M` high+, `0.90–0.95` + RCAS |
-| **Core visibility & lighting** | `fastShade`, `marchDetail 2.25` | `sparseVis`, `splitRefl`, `gtao`, `dynShadows 512`, `tsr`, `marchDetail 1.25` | `+ gi`, `restir`, `dynShadows 1024`, `froxel 128×72×48`, `taaMeta` | `+ volClouds`, `dynShadows 2048`, `froxel 200×112×80`, `envProbe 256`, `motionBlur` | **`sparseVis: true` on all tiers**, `gtao` (med+), `dynShadows 512` (high+); `gi`/`restir`/`volClouds`/`froxelFog`/`motionBlur` always OFF |
+| **Core visibility & lighting** | `fastShade`, `marchDetail 2.25` | `sparseVis`, `splitRefl`, `gtao`, `dynShadows 512`, `tsr`, `marchDetail 1.25` | `+ gi`, `restir`, `dynShadows 1024`, `froxel 128×72×48`, `taaMeta` | `+ volClouds`, `dynShadows 2048`, `froxel 200×112×80`, `envProbe 256`, `motionBlur` | **`sparseVis: true` on all tiers**, `gtao` (med+), `dynShadows 512` (high+); `gi`/`restir`/`volClouds`/`froxelFog`/`motionBlur` off by default |
 | **V1 (`contactShadows`, `ambientAir`)** | off / off | on / off | on / on | on / on | off / off |
-| **V2 (`groundTrails`, `brickSurface`, `windField`, `upperWindow`)** | off / off / off / off | `low` (512²) / off / off / on | `high` (1024²) / `high` / on / on | `high` / `high` / on / on | off / off / off / on (med+) |
+| **V2 (`groundTrails`, `brickSurface`, `windField`, `upperWindow`)** | off / off / off / off | `low` (1024²) / off / off / on | `high` (2048²) / `high` / on / on | `high` / `high` / on / on | off / off / off / on (med+) |
 | **V3 (`roadSurface`, `heroSurface`, `charPbrLod`)** | `basic` / `basic` / `low` | `layered` / `standard` / `med` | `full` / `full` / `high` | `full` / `full` / `high` | `basic` / `standard` (med+) / `low` |
 | **V4 (`combatOptics`, `drivingOptics`, `gpuFluids`)** | off / off / off | off / off / off | `paced` / `paced` / `paced` | `full` / `full` / `full` | off / off / off |
 
 Toggling presets live via `createGraphicsSettings()` (`games/voxels-world/places/sf/main/graphics-settings.ts`) updates every WGSL `override` (`USE_BRICK_SURFACE`, `USE_GROUND_TRAILS`, `USE_FOLIAGE_SHADE`, `USE_FOLIAGE_WARP`, `USE_LAYERED_ASPHALT`, `USE_UPPER_WINDOW`), character PBR LOD (`characters.ts` `setPbrLod`), hero detail atlas, and V1–V4 pass gate while strictly honoring Dynamic Resolution OFF (`#1598`).
+
+### Environmental work (#1664)
+
+The legacy graphics setter maps `low` to `min`. Use `?quality=min` in a URL. Desktop grass starts at Medium, cloth banners at High. The three desktop road modes progress from plain asphalt to layered surfacing to downhill runoff. Phones keep basic roads and omit all six other effects by default, at every preset.
+
+- `wind`, `trails`, `bricksurf` and `ambient_air` take `0` to disable or `1` to profile. Phones cap forced trails and brick surfaces at low and disable foliage ray warp. Wind, trails, bricks and cloth need compute. Workbench views omit ambient air.
+- `banners=1` can enable desktop cloth independently, unless `wind=0`. `banners=0` suppresses cloth even with wind. `grass=0` skips grass. Phone grass and cloth never draw, even with `1`. The grass loader can still allocate a pass on explicit phone opt-in.
+- `fast_shade=1` overrides Custom and suppresses all seven, including detailed road weather. `fast_shade=0` removes that restriction. Visibility, simulation inputs and runtime pass switches can further reduce work.
+
+For the separate street-car handoff (#1645), phone keeps eight warm model types or enough for all nearby types, whichever is larger. A type covers all its instances. The sleeping mesh enters inside 100 m and stays until 115 m on phone, versus 160 m and 184 m on desktop. The separate HSK1 renderer allows two L0 cars globally on desktop and zero on phone, with a 30 MB phone GPU limit per pack. The preloaded fleet budget stays at 4 MB.
 
 ## Owner invariants
 

@@ -32,7 +32,7 @@ import type { PlaceManifest } from '../../../../../engine/runtime/place-manifest
 import { readPlaceAtmosphereExt } from '../../../../../engine/runtime/place-loader.ts'
 import { marcher, type Marcher } from '../../../../../engine/page/march.ts'
 import type { People } from '../../../../../engine/page/people.ts'
-import { qualitySpecFor, type BudgetTier, type QualityFeatures, type QualitySpec, type QualityTier } from '../../../../../engine/page/perf-mode.ts'
+import { environmentEffects, environmentLimits, qualitySpecFor, type BudgetTier, type QualityFeatures, type QualitySpec, type QualityTier } from '../../../../../engine/page/perf-mode.ts'
 import type { Pieces } from '../../../../../engine/page/pieces.ts'
 import type { PillarsLoop } from '../../../../../engine/page/pillars-loop.ts'
 import type { PodiumHost } from '../../../../../engine/page/podium.ts'
@@ -42,7 +42,7 @@ import type { RadioMediaSource } from '../../../../../engine/page/pwa.ts'
 import type { QuickRadioTuner } from '../../../../../engine/page/radio-tuner.ts'
 import type { RagdollLiveController } from '../../../../../engine/page/ragdoll-live.ts'
 import type { EngineSound } from '../../../../../engine/page/realm-ui.ts'
-import type { RestirDIPass } from '../../../../../engine/page/restir.ts'
+import type { RestirDIPass, RestirDIOptions } from '../../../../../engine/page/restir.ts'
 import type { SkyLut } from '../../../../../engine/page/sky-lut.ts'
 import type { ProviderId, RadioState } from '../../../../../engine/page/sound/radio.ts'
 import type { Sound } from '../../../../../engine/page/sound/sound.ts'
@@ -356,7 +356,7 @@ export interface PipelinesController {
   resetTaa(): void
   pendingOpenings(): Promise<void>[]
   /** Per lazy pass, the setting asked for and the one installed, as of this call (#1684). */
-  settingsTrace(): readonly LazyTrace[]
+  settingsTrace(): readonly (LazyTrace & { readonly work?: unknown })[]
 
   readonly soundEnabled: boolean
   readonly taaFailed: boolean
@@ -441,11 +441,8 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
   const { device } = gpu
 
   const deferPass = { defer: !eagerAll }
-  const groundTrailsWanted = query.get('trails') !== '0' && hasCompute && (!phone || query.get('trails') === '1')
-  const brickSurfaceWanted = query.get('bricksurf') !== '0' && hasCompute && (!phone || query.get('bricksurf') === '1')
-  const windFieldWanted = query.get('wind') !== '0' && hasCompute && (!phone || query.get('wind') === '1')
-  const clothBannersWanted = query.get('wind') !== '0' && query.get('banners') !== '0' && hasCompute && (!phone || query.get('banners') === '1')
-  const ambientAirWanted = !stageWorkbench && query.get('ambient_air') !== '0' && (!phone || query.get('ambient_air') === '1')
+  const wanted = environmentLimits(query, phone, hasCompute, stageWorkbench)
+  const effects = environmentEffects(bootSpec, bootFastShade, query, phone, wanted)
   const upperWindowWanted = query.get('upperparallax') !== '0'
   let marchRef: Marcher | null = null
   const marchPromise = marcher(device, gpu.sceneFormat, world, false, !!LOCAL?.release, renderMax, {
@@ -464,13 +461,13 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
     eagerRestir,
     eagerNight,
     phone,
-    brickSurface: brickSurfaceWanted && (query.get('bricksurf') === '1' || bootSpec.brickSurface !== 'off'),
-    groundTrails: groundTrailsWanted && (query.get('trails') === '1' || bootSpec.groundTrails !== 'off'),
-    foliageShade: windFieldWanted && (query.get('wind') === '1' || bootSpec.windField),
-    foliageWarp: windFieldWanted && (query.get('wind') === '1' || bootSpec.windField),
+    brickSurface: effects.brickSurface !== 'off',
+    groundTrails: effects.groundTrails !== 'off',
+    foliageShade: effects.windField,
+    foliageWarp: effects.foliageWarp,
     upperWindow: upperWindowWanted && (query.get('upperparallax') === '1' || bootSpec.upperWindow),
-    layeredAsphalt: !phone && bootSpec.roadSurface !== 'basic',
-    detailedRain: !phone && bootSpec.roadSurface === 'full',
+    layeredAsphalt: effects.roadSurface !== 'basic',
+    detailedRain: effects.roadSurface === 'full',
   }).then((m) => {
     marchRef = m
     loading.step('engine')
@@ -494,13 +491,13 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
     phone
       ? { maxSize, cascadeSize: [32, 16, 32] as const, cascadeVoxelCells: [16, 64, 256] as const, maxActiveCells: 4096, atrousPasses: 2, skipPrivateScratch: true }
       : { maxSize, skipPrivateScratch: true }
-  const restirOptions = (maxSize: readonly [number, number], m: Pick<Marcher, 'restirOcclusionWgsl' | 'worldBindGroupLayout'>) => ({
+  const restirOptions = (maxSize: readonly [number, number], m: Pick<Marcher, 'restirOcclusionWgsl' | 'worldBindGroupLayout'>): RestirDIOptions => ({
     maxSize,
     evalMode: 'scene' as const,
     occlusionWgsl: m.restirOcclusionWgsl,
     occlusionBindGroupLayout: m.worldBindGroupLayout,
     skipPrivateScratch: true,
-    ...(phone ? { initialCandidates: 8, maxTemporalM: 12, spatialNeighbors: 2, spatialRadius: 12 } : {}),
+    samplingProfile: phone ? 'phone' : 'desktop',
   })
 
   let clusterLightsEnabled = deps.initialClusterLightsEnabled
@@ -569,12 +566,12 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
           .then(({ createCatenaryWires }) => createCatenaryWires(device, gpu.sceneFormat, { shadowResolution: phone ? 512 : 1024 }))
           .catch((e) => { console.warn('catenaryWires init failed:', e); return null })
       : Promise.resolve<CatenaryWires | null>(null),
-    eagerAll && ambientAirWanted && !bootFastShade
+    eagerAll && effects.ambientAir
       ? import('../../../../../engine/page/ambient-air.ts')
           .then(({ createAmbientAir }) => createAmbientAir(device, gpu.sceneFormat, deferPass))
           .catch((e) => { console.warn('ambientAir init failed:', e); return null })
       : Promise.resolve<AmbientAir | null>(null),
-    eagerRestir && restirAlloc && hasCompute
+    eagerRestir && restirAlloc && hasCompute && !bootFastShade
       ? Promise.all([marchPromise, import('../../../../../engine/page/restir.ts')]).then(([m, { createRestirDI }]) =>
           createRestirDI(device, restirOptions(halfInitMax, m))
             .catch((e) => { console.warn('restir init failed:', e); return null }))
@@ -677,7 +674,7 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
 
   const passes = createLazyPasses({
     deps, march, ctrl: () => ctrl, destroyed: () => destroyed,
-    wanted: { groundTrailsWanted, brickSurfaceWanted, windFieldWanted, clothBannersWanted, ambientAirWanted },
+    wanted,
     wires: Boolean(BAY_ON && CATENARY_WIRES_ON),
     taaPrepared: BUDGET.taaPrepared && query.get('tsr') !== 'legacy',
     isWebKitUa, dynShadowOptions: dynShadowOpts, giOptions,
@@ -764,7 +761,7 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
 
   const warmupContext: WarmupContext = {
     deps, march, blit, farModel, isStopped,
-    wanted: { groundTrailsWanted, brickSurfaceWanted, windFieldWanted, clothBannersWanted, ambientAirWanted },
+    wanted,
     ensure: {
       ensureFurniture, ensurePlanet, ensureSkyEggs, ensureCatenaryWires, ensureGroundTrails, ensureBrickSurface, ensureWindField, ensureClothBanners,
       ensureAmbientAir, ensureDrivingVfx, ensureRoosterParticles, ensureShallowWaterWakes, ensureDebrisParticles, ensureGpuSmokeGrid, ensureSkyLut, ensureClusterLights,
@@ -786,6 +783,7 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
     ? world.levels.filter((l) => l.index === 0 || ((l.grid[0] * SIDE) << (l.index - 1)) / 2 < farModel.reach * M)
     : world.levels
 
+  let air = initAmbientAir
   const ctrl: PipelinesController = {
     march,
     blit,
@@ -805,7 +803,9 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
     brickSurface: null,
     windField: null,
     clothBanners: null,
-    ambientAir: initAmbientAir,
+    // A forced air pass can stay resident through a change to fast shading. Hide it from post FX.
+    get ambientAir() { return deps.getActiveFeatures().fastShade ? null : air },
+    set ambientAir(pass) { air = pass },
     drivingVfx: null,
     racingRibbon: null,
     roosterParticles: null,
@@ -935,8 +935,28 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
     resetRestir,
     resetVolumetrics,
     resetTaa,
-    pendingOpenings: passes.pendingOpenings,
-    settingsTrace: passes.trace,
+    pendingOpenings() {
+      // After boot the scene retries missing desktop passes. Phone profiling passes and
+      // ambient air have no frame-time loader, so include them in live settings changes.
+      if (shaders.ready && !getPodiumActive() && !stageWorkbench) {
+        if (phone && wanted.groundTrailsWanted) void ensureGroundTrails()
+        if (phone && wanted.brickSurfaceWanted) void ensureBrickSurface()
+        if (phone && wanted.windFieldWanted) void ensureWindField()
+        if (wanted.ambientAirWanted) void ensureAmbientAir()
+      }
+      return passes.pendingOpenings()
+    },
+    settingsTrace() {
+      // Only sampled by the console. Compare counters across frames: an installed pass can be idle.
+      const work: Record<string, unknown> = {
+        windField: ctrl.windField?.stats(), groundTrails: ctrl.groundTrails?.stats(),
+        brickSurface: ctrl.brickSurface?.stats(), clothBanners: ctrl.clothBanners?.stats(),
+        ambientAir: air?.stats(), restir: ctrl.restirPass?.stats(),
+      }
+      return passes.trace().map((t) => ({
+        ...t, installed: t.name === 'ambientAir' && air ? true : t.installed, work: work[t.name],
+      }))
+    },
 
     soundEnabled,
     get taaFailed() { return passes.taaFailed() },
@@ -977,7 +997,7 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
       safe(() => ctrl.brickSurface?.destroy()); ctrl.brickSurface = null
       safe(() => ctrl.windField?.destroy()); ctrl.windField = null
       safe(() => ctrl.clothBanners?.destroy()); ctrl.clothBanners = null
-      safe(() => ctrl.ambientAir?.destroy()); ctrl.ambientAir = null
+      safe(() => air?.destroy()); air = null
       safe(() => ctrl.drivingVfx?.destroy()); ctrl.drivingVfx = null
       safe(() => ctrl.racingRibbon?.destroy()); ctrl.racingRibbon = null
       safe(() => ctrl.roosterParticles?.destroy()); ctrl.roosterParticles = null
@@ -1027,10 +1047,10 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
 
   if (getPodiumActive()) ensurePodiumRefl()
   else if (eagerAll && !stageWorkbench && !bootFastShade) {
-    if (groundTrailsWanted) void ensureGroundTrails()
-    if (brickSurfaceWanted) void ensureBrickSurface()
-    if (windFieldWanted) void ensureWindField()
-    if (clothBannersWanted) void ensureClothBanners()
+    if (wanted.groundTrailsWanted) void ensureGroundTrails()
+    if (wanted.brickSurfaceWanted) void ensureBrickSurface()
+    if (wanted.windFieldWanted) void ensureWindField()
+    if (wanted.clothBannersWanted) void ensureClothBanners()
   }
 
   // Show the place once its near boxes and skyline are ready. Coarser fallback cells have lower fetch priority.

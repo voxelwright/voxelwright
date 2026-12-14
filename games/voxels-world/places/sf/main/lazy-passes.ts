@@ -4,7 +4,7 @@
 import type { CatenaryWires } from '../../../../../engine/page/catenary-wires.ts'
 import { GROUND_TRAIL_HIGH_DIM, GROUND_TRAIL_LOW_DIM } from '../../../../../engine/page/ground-trails.ts'
 import type { Marcher } from '../../../../../engine/page/march.ts'
-import { qualitySpecFor } from '../../../../../engine/page/perf-mode.ts'
+import { environmentEffects, qualitySpecFor } from '../../../../../engine/page/perf-mode.ts'
 import type { RestirDIOptions } from '../../../../../engine/page/restir.ts'
 import type { VoxelGIOptions } from '../../../../../engine/page/gi.ts'
 import type { DynamicShadowOptions } from '../../../../../engine/page/dynamic-shadows.ts'
@@ -90,7 +90,6 @@ export function createLazyPasses(context: LazyPassesContext) {
   const { gpu, phone, query, canvas, hasCompute, stageWorkbench, initMax, renderMax } = deps
   const { device } = gpu
   const modules = context.modules ?? PASS_MODULES
-  const { groundTrailsWanted, brickSurfaceWanted, windFieldWanted, clothBannersWanted, ambientAirWanted } = context.wanted
   const tierSpec = () => qualitySpecFor(deps.getActiveTier(), phone)
   const owners: LazyOwner[] = []
   /** The passes a settings change waits for before it reports itself applied. */
@@ -152,13 +151,13 @@ export function createLazyPasses(context: LazyPassesContext) {
   })
 
   // The trail size and brick preset follow the tier asked for while the pass is pending; an installed one is kept.
-  const trailDim = () => {
-    const spec = tierSpec()
-    return phone || deps.getActiveFeatures().fastShade || spec.groundTrails === 'low' ? GROUND_TRAIL_LOW_DIM : GROUND_TRAIL_HIGH_DIM
-  }
+  const effects = () => environmentEffects(tierSpec(), deps.getActiveFeatures().fastShade, query, phone, context.wanted)
   let groundTrailsFailed = false
   const groundTrails = own('groundTrails', {
-    wanted: () => (groundTrailsWanted && !groundTrailsFailed ? trailDim() : null),
+    wanted: () => {
+      const level = effects().groundTrails
+      return groundTrailsFailed || level === 'off' ? null : level === 'low' ? GROUND_TRAIL_LOW_DIM : GROUND_TRAIL_HIGH_DIM
+    },
     installed: () => ctrl().groundTrails?.dim ?? null,
     keeps: () => true,
     create: (dim: number) => modules.groundTrails().then(({ createGroundTrails }) => createGroundTrails(device, { dim })),
@@ -166,10 +165,12 @@ export function createLazyPasses(context: LazyPassesContext) {
     dispose: (pass) => pass.destroy(),
     failed: (e) => { groundTrailsFailed = true; console.warn('groundTrails lazy init failed:', e) },
   }, true)
-  const brickPreset = () => (phone || tierSpec().brickSurface === 'low' ? 'low' : 'high')
   let brickSurfaceFailed = false
   const brickSurface = own('brickSurface', {
-    wanted: () => (brickSurfaceWanted && !brickSurfaceFailed ? brickPreset() : null),
+    wanted: () => {
+      const level = effects().brickSurface
+      return brickSurfaceFailed || level === 'off' ? null : level
+    },
     installed: () => ctrl().brickSurface?.preset ?? null,
     keeps: () => true,
     create: (preset: 'low' | 'high') => modules.brickSurface().then(({ createBrickSurface }) => createBrickSurface(device, { preset })),
@@ -183,7 +184,7 @@ export function createLazyPasses(context: LazyPassesContext) {
   }, true)
 
   const ensureWindField = once('windField', {
-    can: () => windFieldWanted,
+    can: () => effects().windField,
     latch: true,
     settles: true,
     present: () => ctrl().windField,
@@ -191,7 +192,7 @@ export function createLazyPasses(context: LazyPassesContext) {
     install: (pass) => { ctrl().windField = pass; march.setExternalPasses({ windField: pass }) },
   })
   const ensureClothBanners = once('clothBanners', {
-    can: () => clothBannersWanted,
+    can: () => effects().clothBanners,
     latch: true,
     settles: true,
     present: () => ctrl().clothBanners,
@@ -199,7 +200,7 @@ export function createLazyPasses(context: LazyPassesContext) {
     install: (pass) => { ctrl().clothBanners = pass },
   })
   const ensureAmbientAir = once('ambientAir', {
-    can: () => ambientAirWanted,
+    can: () => effects().ambientAir,
     latch: true,
     settles: true,
     present: () => ctrl().ambientAir,
@@ -426,10 +427,10 @@ export function createLazyPasses(context: LazyPassesContext) {
     return ctrl().giOverride ?? wantGiFeature()
   }
   const wantRestir = () => {
-    if (!hasCompute || deps.restirParam === '0') return false
+    if (!hasCompute || deps.restirParam === '0' || deps.getActiveFeatures().fastShade) return false
     const features = deps.getActiveFeatures()
     const spec = tierSpec()
-    const restirFeature = wantGiFeature() && (phone ? spec.restir : (features.gi === spec.gi ? spec.restir : true))
+    const restirFeature = wantGi() && (phone ? spec.restir : (features.gi === spec.gi ? spec.restir : true))
     return ctrl().restirOverride ?? (restirFeature && deps.budgetTier !== 'xr')
   }
 

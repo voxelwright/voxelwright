@@ -614,18 +614,10 @@ struct FOut {
       trails.update(enc, [testX, 16, testZ], 1 / 60)
       device.queue.submit([enc.finish()])
     }
-    // Restore desktop 2048 for GPU timing benchmark.
-    trails.setResolution(GROUND_TRAIL_HIGH_DIM)
-    {
-      const enc = device.createCommandEncoder()
-      trails.update(enc, [testX, 16, testZ], 1 / 60)
-      device.queue.submit([enc.finish()])
-    }
-
     // ── 5. Paced GPU cost benchmark (active frame: 24 stamps + toroidal 1-texel camera shift) ──
     const paceTarget = offscreen(gpu, [64, 64])
     let stepIdx = 0
-    const activePace = await pace(gpu, paceTarget, (enc) => {
+    const measureStamps = () => pace(gpu, paceTarget, (enc) => {
       stepIdx++
       const ex = testX + stepIdx * 0.4
       for (let k = 0; k < 24; k++) {
@@ -644,7 +636,21 @@ struct FOut {
       }
       trails.update(enc, [ex, 16, testZ], 1 / 60)
     }, 120)
-    const activePassMs = activePace.ms
+    // Same mark, angle and lighting at both resolutions, read back through the scene evaluator.
+    const mark = async () => {
+      trails.clear()
+      tick()
+      rut(nbX, 0.9)
+      tick()
+      const ev = await runEval(nbX, nbZ, 7, 0, baseConc, 0.86, [0, -1, 0], 24)
+      return wetIn(ev, () => true, nbX)
+    }
+    const lowWet = await mark()
+    const lowMs = (await measureStamps()).ms
+    trails.setResolution(GROUND_TRAIL_HIGH_DIM)
+    const highWet = await mark()
+    stepIdx = 0
+    const activePassMs = (await measureStamps()).ms
     paceTarget.destroy()
 
     // ── 6. Full march-shade.ts WGSL compile + bind group layout check within <= 16 sampled textures/stage ──
@@ -670,7 +676,7 @@ struct FOut {
       marchShadeCompiled,
       desktopDim,
       desktopCellsPerTexel,
-      lowChanged,
+      lowChanged, lowWet, highWet, lowMs,
       lowDim,
       lowCellsPerTexel,
       idleRan,
@@ -703,6 +709,8 @@ struct FOut {
   }))
 
   check(result.gpuFaults.length === 0, `zero WebGPU faults (${result.gpuFaults.join('; ')})`)
+  check(result.lowWet > 0 && result.highWet > 0 && result.lowMs > 0,
+    `wet rut visible on both trail grids (peak wetness ${result.lowWet.toFixed(3)} low / ${result.highWet.toFixed(3)} high, low active cost ${result.lowMs.toFixed(4)} ms/frame)`)
   check(result.marchShadeCompiled === true, `full march-shade.ts compiles cleanly with groundTrails bound within <= 16 sampled textures/stage (adapter limit=${result.sampledTexLimit})`)
   check(
     result.desktopDim === 2048 && Math.abs(result.desktopCellsPerTexel - 0.3125) < 1e-6,

@@ -34,7 +34,7 @@ globalThis.GPUMapMode = { READ: 1, WRITE: 2 }
 globalThis.GPUColorWrite = { RED: 1, GREEN: 2, BLUE: 4, ALPHA: 8, ALL: 15 }
 
 const engineRoot = fileURLToPath(new URL('..', import.meta.url))
-const readPage = (rel) => readSource(join(engineRoot, 'page', rel), 'utf8')
+const readPage = (rel) => readSource(join(engineRoot, rel.startsWith('main') ? '../games/voxels-world/places/sf' : 'page', rel), 'utf8')
 
 const { createCombatOptics } = await import('../page/combat-optics.ts')
 const { createDrivingOptics } = await import('../page/driving-optics.ts')
@@ -91,19 +91,20 @@ const makeMockEncoder = () => ({
 console.log('ios-webkit-trackc-perf (#1594):')
 
 // ── 1. Unpaced Frame-1 Track C compiles & phone pass gating ───────────────────
-check('1a. pipelines.ts gates Track C *Wanted flags on !phone and never fires them unpaced outside eagerAll', () => {
+const { environmentLimits } = await import('../page/perf-mode.ts')
+check('1a. SF gates Track C on phones and never fires unpaced outside eagerAll', () => {
   const src = readPage('main/pipelines.ts')
-  assert.match(src, /const groundTrailsWanted\s*=[^\n]*!phone/, 'groundTrailsWanted checks !phone')
-  assert.match(src, /const brickSurfaceWanted\s*=[^\n]*!phone/, 'brickSurfaceWanted checks !phone')
-  assert.match(src, /const windFieldWanted\s*=[^\n]*!phone/, 'windFieldWanted checks !phone')
-  assert.match(src, /const clothBannersWanted\s*=[^\n]*!phone/, 'clothBannersWanted checks !phone')
-  assert.match(src, /const ambientAirWanted\s*=[^\n]*!phone/, 'ambientAirWanted checks !phone')
-  assert.match(src, /eagerAll && ambientAirWanted && !bootFastShade\s*\?\s*import\('\.\.\/ambient-air\.ts'\)/,
-    'initAmbientAir only runs eagerly at boot when eagerAll && ambientAirWanted && !bootFastShade')
+  const limits = environmentLimits(new URLSearchParams(), true, true, false)
+  assert.deepEqual(limits, {
+    groundTrailsWanted: false, brickSurfaceWanted: false, windFieldWanted: false,
+    clothBannersWanted: false, ambientAirWanted: false,
+  })
+  assert.match(src, /eagerAll && effects\.ambientAir\s*\?\s*import\('[^']+\/ambient-air\.ts'\)/,
+    'initAmbientAir only runs eagerly at boot when eagerAll and enabled')
   const warmupSrc = readPage('main/pipeline-warmup.ts')
   assert.doesNotMatch(warmupSrc, /slices\.unshift\(\(\)\s*=>\s*[^\n]*ambientAir/,
     'ambientAir is pushed in paced secondary slices rather than unshifted ahead of critical work')
-  assert.match(src, /else if \(eagerAll && !stageWorkbench && !bootFastShade\)\s*\{\s*if \(groundTrailsWanted\)/,
+  assert.match(src, /else if \(eagerAll && !stageWorkbench && !bootFastShade\)\s*\{\s*if \(wanted\.groundTrailsWanted\)/,
     'Track C passes at end of openPipelines only fire eagerly under eagerAll')
   for (const name of ['ensureWindField', 'ensureGroundTrails', 'ensureBrickSurface', 'ensureClothBanners', 'ensureAmbientAir']) {
     assert.match(warmupSrc, new RegExp(`slices\\.push\\([\\s\\S]{0,260}${name}\\(\\)`),
@@ -165,7 +166,7 @@ await checkAsync('2a. combat-optics.ts compiles all 3 compute pipelines async an
   }
 
   const optics = createCombatOptics(dev)
-  assert.equal(asyncCalls, 3, 'createCombatOptics launches 3 createComputePipelineAsync compiles')
+  assert.equal(asyncCalls, 2, 'createCombatOptics respects the registry concurrency cap')
   assert.equal(optics.ready, false, 'combat optics starts not-ready while pipelines compile')
 
   const fakeSrc = { texture: makeMockTex(), color: { __view: true }, size: [640, 360], allocSize: [640, 360] }
@@ -175,6 +176,9 @@ await checkAsync('2a. combat-optics.ts compiles all 3 compute pipelines async an
   assert.equal(optics.stats().active, false, 'pending apply() reports idle stats')
   assert.equal(optics.stats().lastPasses, 0, 'pending apply() dispatches 0 compute passes')
 
+  resolvers.shift()()
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(asyncCalls, 3, 'the queued third compile starts when the first slot opens')
   for (const r of resolvers) r()
   await optics.whenReady()
   assert.equal(optics.ready, true, 'combat optics becomes ready once async compiles resolve')
@@ -221,7 +225,7 @@ await checkAsync('2b. driving-optics.ts compiles all 3 compute pipelines async a
   }
 
   const optics = createDrivingOptics(dev)
-  assert.equal(asyncCalls, 3, 'createDrivingOptics launches 3 createComputePipelineAsync compiles')
+  assert.equal(asyncCalls, 2, 'createDrivingOptics respects the registry concurrency cap')
   assert.equal(optics.ready, false, 'driving optics starts not-ready while pipelines compile')
 
   const fakeSrc = { texture: makeMockTex(), color: { __view: true }, size: [640, 360], allocSize: [640, 360] }
@@ -231,6 +235,9 @@ await checkAsync('2b. driving-optics.ts compiles all 3 compute pipelines async a
   assert.equal(optics.stats().active, false, 'pending apply() reports idle stats')
   assert.equal(optics.stats().lastPasses, 0, 'pending apply() dispatches 0 compute passes')
 
+  resolvers.shift()()
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(asyncCalls, 3, 'the queued third compile starts when the first slot opens')
   for (const r of resolvers) r()
   await optics.whenReady()
   assert.equal(optics.ready, true, 'driving optics becomes ready once async compiles resolve')

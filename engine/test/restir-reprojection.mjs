@@ -399,12 +399,82 @@ struct U { eye: vec4f, fwd: vec4f, right: vec4f, up: vec4f, info: vec4f, counts:
     }
     const median = (v) => { const o = [...v].sort((x, y) => x - y); return o.length ? o[o.length >> 1] : NaN }
     const layersResult = { differing, lit, directReturned, canTime, copyMs: median(times.copy), directMs: median(times.direct), copiesAloneMs: median(times.copiesAlone), samples: times.copy.length }
+    // Run the march's real graph callback, with all 24 lights in each cluster. An installation-only
+    // check missed the desktop values passed over phone settings at this exact call site (#1664).
+    const { addRestirPasses } = await import('/page/march/draw-lighting.ts')
+    const storage = (data) => {
+      const buf = device.createBuffer({ size: data.byteLength, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
+      device.queue.writeBuffer(buf, 0, data)
+      return buf
+    }
+    const clustered = {
+      lightsBuffer: store.lightsBuffer,
+      clusterGridBuffer: storage(Uint32Array.from({ length: 16 * 9 * 24 * 2 }, (_, i) => i % 2 ? store.count : 0)),
+      lightIndexBuffer: storage(Uint32Array.from({ length: store.count }, (_, i) => i)),
+      indexPoolCapacity: store.count,
+    }
+    const sample = async (samplingProfile, options = {}) => {
+      const pass = await createRestirDI(device, { maxSize: [W, H], evalMode: 'scene', occlusionWgsl: BOX_WGSL,
+        occlusionBindGroupLayout: occBgl, samplingProfile, ...options })
+      const enc = device.createCommandEncoder()
+      gbuffer(enc, c, c)
+      const state = {
+        halfAllocW: W, halfAllocH: H, halfDepthView: views.depth, halfAlbedoView: views.albedo,
+        halfMatView: views.material, halfVelView: views.velocity, beamBind0: occBg,
+        restirJitterBuf: [0, 0], restirPackedTex: arrDirect, restirPackedW: W, restirPackedH: H,
+        extRestir: pass, localLights: { clustered }, rain: 0,
+        marchGraph: {
+          createTransient: () => tex('rgba16float', GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING).createView(),
+          addPass: ({ execute }) => execute({ encoder: enc, resolveView: (v) => v }),
+        },
+      }
+      addRestirPasses(state, views, [], { restirDt: 1 / 60 }, c, [0, 0, 0], W * 2, H * 2, W, H, 0.5, 0.5, store.count)
+      device.queue.submit([enc.finish()])
+      const out = await layerData(arrDirect, 0)
+      const { frames, sampling } = pass.stats()
+      // Same camera and clusters, this time reading back the last frame after history accumulates.
+      const input = { ...views, lightsBuffer: store.lightsBuffer, lightCount: store.count, occlusionBindGroup: occBg,
+        camera: c, renderSize: [W, H], shadowBias: 3, outputLayers: layers, dt: 1 / 60,
+        cluster: { gridBuffer: clustered.clusterGridBuffer, indexBuffer: clustered.lightIndexBuffer, indexPoolCapacity: store.count } }
+      const ms = []
+      const read = qs && device.createBuffer({ size: 16, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST })
+      for (let f = 0; f < 12; f++) {
+        const cmd = device.createCommandEncoder()
+        pass.dispatch(cmd, input, qs ? { ris: { querySet: qs, beginningOfPassWriteIndex: 0 },
+          spatialShade: { querySet: qs, endOfPassWriteIndex: 1 } } : undefined)
+        if (qs) {
+          cmd.resolveQuerySet(qs, 0, 2, qBuf, 0)
+          cmd.copyBufferToBuffer(qBuf, 0, read, 0, 16)
+        }
+        device.queue.submit([cmd.finish()])
+        if (read) {
+          await read.mapAsync(GPUMapMode.READ)
+          const t = new BigUint64Array(read.getMappedRange())
+          if (f >= 2) ms.push(Number(t[1] - t[0]) / 1e6)
+          read.unmap()
+        }
+      }
+      read?.destroy()
+      const settled = await layerData(arrDirect, 0)
+      const cmd = device.createCommandEncoder()
+      pass.dispatch(cmd, { ...input, initialCandidates: 90, maxTemporalM: 6, spatialNeighbors: 0, spatialRadius: 0, dt: 1 / 120 })
+      device.queue.submit([cmd.finish()])
+      const override = pass.stats().sampling
+      pass.destroy()
+      return { frames, sampling, override, ms: median(ms), error: rel(out, movedRef), settled: rel(settled, movedRef),
+        lit: out.some((x, i) => i % 4 === 0 && x > 0) }
+    }
+    const profiles = {
+      desktop: await sample('desktop'),
+      phone: await sample('phone'),
+      custom: await sample('phone', { initialCandidates: 5, maxTemporalM: 7, spatialNeighbors: 1, spatialRadius: 6 }),
+    }
     const error = (await device.popErrorScope())?.message
     device.destroy()
     return {
       adapter: `${gpu.adapter?.info?.vendor ?? '?'} ${gpu.adapter?.info?.architecture ?? ''}`.trim(),
       still, dolly, slide, chase, error,
-      layers: layersResult,
+      layers: layersResult, profiles,
       dollyError: rel(dollyOut, dollyRef), freshError: rel(freshOut, dollyRef), movingLightsError: movingLights[0],
     }
   })
@@ -414,6 +484,14 @@ struct U { eye: vec4f, fwd: vec4f, right: vec4f, up: vec4f, info: vec4f, counts:
   console.log(`  ${JSON.stringify(r)}`)
   const pct = (v) => `${(v * 100).toFixed(1)} %`
   check(!r.error, r.error ?? 'scene-mode ReSTIR, its denoiser and the harness validate')
+  for (const [name, expected] of Object.entries({ desktop: [12, 20, 3, 10], phone: [8, 12, 2, 12], custom: [5, 7, 1, 6] })) {
+    const { frames, sampling, override, error, settled, lit } = r.profiles[name]
+    const actual = [sampling.initialCandidates, sampling.maxTemporalM, sampling.spatialNeighbors, sampling.spatialRadius]
+    check(frames === 1 && (!r.layers.canTime || r.profiles[name].ms > 0) && lit && settled < error && Number.isFinite(error) && actual.every((v, i) => v === expected[i]),
+      `${name} march dispatch writes light with candidates/M/neighbors/radius ${actual.join('/')}`)
+    check(override.initialCandidates === 64 && override.maxTemporalM === 11 && override.spatialNeighbors === 0 && override.spatialRadius === 1,
+      `${name} per-dispatch overrides win, clamp and scale temporal confidence at 120 Hz`)
+  }
   check(Math.abs(r.still.wall) < 0.05 && Math.abs(r.still.floor) < 0.05, `a still camera keeps the history (drops ${pct(r.still.wall)} on the wall, ${pct(r.still.floor)} on the floor)`)
   check(r.dolly.wall < 0.05, `a dolly toward a still wall at 6 cells a frame keeps its history (drops ${pct(r.dolly.wall)})`)
   check(r.dolly.floor < 0.15, `and the floor seen at a grazing angle keeps most of it (drops ${pct(r.dolly.floor)})`)

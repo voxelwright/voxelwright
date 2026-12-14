@@ -6,7 +6,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
-import { qualitySpecFor } from '../../../engine/page/perf-mode.ts'
+import { environmentLimits, qualitySpecFor } from '../../../engine/page/perf-mode.ts'
 import { createLazyOwner } from '../places/sf/main/lazy-owner.ts'
 import { buildWithLatestOptions, createLazyPasses, PASS_MODULES } from '../places/sf/main/lazy-passes.ts'
 
@@ -15,7 +15,7 @@ console.warn = () => {}
 const turn = () => new Promise((r) => setImmediate(r))
 
 /** A pipelines controller's worth of state and the lazy passes on it; every creation waits until the test settles it. */
-function rig({ tier = 'high' } = {}) {
+function rig({ tier = 'high', phone = false, query = new URLSearchParams(), hasCompute = true } = {}) {
   const made = []
   const creation = (kind, args, extra) => {
     let resolve, reject
@@ -73,15 +73,15 @@ function rig({ tier = 'high' } = {}) {
   }
   const passes = createLazyPasses({
     deps: {
-      gpu: { device: {}, sceneFormat: 'rgba16float' }, phone: false, query: new URLSearchParams(), world: {},
-      canvas: { width: 800, height: 400 }, hasCompute: true, budgetTier: 'desktop', giParam: null, restirParam: null,
+      gpu: { device: {}, sceneFormat: 'rgba16float' }, phone, query, world: {},
+      canvas: { width: 800, height: 400 }, hasCompute, budgetTier: phone ? 'phone' : 'desktop', giParam: null, restirParam: query.get('restir'),
       stageWorkbench: false, initMax: [1280, 720], renderMax: [1000, 500],
       getActiveTier: () => state.tier, getActiveFeatures: () => ({ fastShade: state.fastShade, gi: state.gi }), getScale: () => 1,
       getLost: () => state.lost, getUpscaleMode: () => state.mode,
       onUpscaleReady: (mode, enabled) => ready.push([mode, enabled]),
     },
     march, ctrl: () => ctrl, destroyed: () => state.destroyed, modules,
-    wanted: { groundTrailsWanted: true, brickSurfaceWanted: true, windFieldWanted: true, clothBannersWanted: true, ambientAirWanted: true },
+    wanted: environmentLimits(query, phone, hasCompute, false),
     wires: true, taaPrepared: false, isWebKitUa: false, dynShadowOptions: undefined,
     giOptions: () => ({}), restirOptions: () => ({}), currentHalfSize: () => [400, 200],
     resetTaa: () => {}, resetGi: () => {}, resetRestir: () => {},
@@ -93,6 +93,45 @@ function rig({ tier = 'high' } = {}) {
   }
   return { passes, ctrl, state, made, of, wired, events, ready, noLeaks }
 }
+
+test('only live settings can build environment passes, even across a pending downgrade (#1664)', async () => {
+  const open = (r) => Promise.all([r.passes.ensureGroundTrails(), r.passes.ensureBrickSurface(),
+    r.passes.ensureWindField(), r.passes.ensureClothBanners(), r.passes.ensureAmbientAir(), r.passes.ensureRestirPass()])
+  for (const phone of [true, false]) {
+    const r = rig({ phone, tier: 'med' })
+    r.state.gi = false
+    const done = open(r)
+    await turn()
+    assert.deepEqual(r.made.map(m => [m.kind, m.args]), phone ? [] : [['groundTrails', 1024]])
+    r.state.tier = 'high'
+    if (!phone) {
+      await r.made[0].resolve()
+      assert.equal(r.made[1].args, 2048)
+      await r.made[1].resolve()
+      r.noLeaks('groundTrails', r.ctrl.groundTrails)
+    }
+    await done
+  }
+  const query = new URLSearchParams('wind=1&trails=1&bricksurf=1&banners=1&ambient_air=1&restir=1')
+  const forced = rig({ phone: true, query })
+  forced.ctrl.restirOverride = true
+  const pending = open(forced)
+  await turn()
+  assert.deepEqual(forced.made.map(m => m.kind), ['groundTrails', 'brickSurface', 'windField', 'ambientAir', 'restir'])
+  assert.equal(forced.made[0].args, 1024)
+  assert.equal(forced.made[1].args, 'low')
+  forced.state.fastShade = true
+  for (const m of forced.made) await m.resolve()
+  await pending
+  for (const m of forced.made) {
+    assert.equal(m.resource.destroyed, 1)
+    assert.equal(forced.passes.trace().find(t => t.name === m.kind).requested, null)
+  }
+  const blocked = rig({ query: new URLSearchParams('wind=0&trails=0&bricksurf=0&banners=1&ambient_air=0&restir=0') })
+  blocked.ctrl.restirOverride = true
+  await open(blocked)
+  assert.deepEqual(blocked.made, [])
+})
 
 const size = (tier) => qualitySpecFor(tier, false).dynShadowSize
 const dims = (tier) => qualitySpecFor(tier, false).froxelDims
@@ -299,6 +338,19 @@ test('GI and ReSTIR: overridden off while pending are destroyed, not installed',
   assert.equal(r.ctrl.restirPass, null)
   r.noLeaks('gi', null)
   r.noLeaks('restir', null)
+})
+
+test('a GI opt-out stops inherited ReSTIR while an explicit request is independent (#1664)', async () => {
+  const r = rig()
+  r.ctrl.giOverride = false
+  await r.passes.ensureRestirPass()
+  assert.equal(r.made.length, 0)
+  r.ctrl.restirOverride = true
+  const pending = r.passes.ensureRestirPass()
+  await turn()
+  await r.of('restir')[0].resolve()
+  await pending
+  assert.equal(r.ctrl.restirPass, r.of('restir')[0].resource)
 })
 
 test('GI and ReSTIR: downgrading tier to min with null overrides cancels pending passes and reports null requested', async () => {
