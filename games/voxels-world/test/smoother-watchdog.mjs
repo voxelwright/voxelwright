@@ -3,12 +3,12 @@
 // error while the page's own thread was held 7 to 9 s at a time: a check ran late with the worker's answers still queued
 // behind it. Driven in Node under a fake clock and a fake worker, with no GPU and no browser:
 //
-//   1. A check held 32 s by the page's thread does not give up a worker that answers once the thread is free.
-//   2. A worker silent while the page listens is still given up at 20 s.
-//   3. Asks checked together after one stall share it (it is counted once, not once an ask).
+//   1. The report itself: a worker made, the page's thread held 8 s at a time between checks that all come on time.
+//   2. A check held 32 s by the page's thread does not give up a worker that answers once the thread is free.
+//   3. A worker silent while the page listens is still given up at 20 s.
 //   4. A worker silent under a page that keeps stalling is still given up, on the time the page listened.
 //   5. A tab put away and brought back is not a silent worker.
-//   6. places.json: a miss that is asked again is a warning; only the last miss is an error; a late answer is used.
+//   6. places.json: a fetch that times out or fails and is asked again is a warning; only the last miss is an error.
 //
 //   node games/voxels-world/test/smoother-watchdog.mjs
 import { createSmoother } from '../places/sf/main/smoother.ts'
@@ -67,7 +67,19 @@ globalThis.document = doc
 try {
   install()
 
-  console.log('1. the page\'s thread is held 32 s, the worker answered meanwhile')
+  console.log('1. the page\'s thread is held 8 s at a time, every check on time (the report)')
+  {
+    const { smoother, posted, answer } = rig()
+    const out = watch(smoother.askSmoother({ raw: 1 }, 15_000))
+    // Each round the thread is held 8 s, then free for 1 s: the checks are set for later than the holds and run on time.
+    for (let i = 0; i < 5; i++) { stall(8_000); await settle(); step(1_000); await settle() }
+    check(smoother.losses === 0 && !out.done, `45 s with the worker quiet but the page listening ~7 s of it: kept (losses ${smoother.losses}, "${smoother.lastReason}")`)
+    answer(posted[0].key)
+    await settle()
+    check(out.ok, 'and its answer comes')
+  }
+
+  console.log('2. a check is held 32 s, the worker answered meanwhile')
   {
     const { smoother, posted, answer } = rig()
     const out = watch(smoother.askSmoother({ raw: 1 }, 10_000))
@@ -80,7 +92,7 @@ try {
     check(out.ok && smoother.losses === 0, 'the answer that was queued behind the check is received')
   }
 
-  console.log('2. a worker silent while the page listens is given up at 20 s')
+  console.log('3. a worker silent while the page listens is given up at 20 s')
   {
     const { smoother } = rig()
     const out = watch(smoother.askSmoother({ raw: 1 }, 10_000))
@@ -91,21 +103,6 @@ try {
     await settle()
     check(smoother.losses === 1 && /said nothing for \d+ ms/.test(smoother.lastReason), `given up by 22 s (losses ${smoother.losses}, "${smoother.lastReason}")`)
     check(out.done && !out.ok, 'and its ask is failed, so it is asked again')
-  }
-
-  console.log('3. two asks checked after one stall share it')
-  {
-    const { smoother } = rig()
-    watch(smoother.askSmoother({ raw: 1 }, 1_000))
-    watch(smoother.askSmoother({ raw: 2 }, 1_000))
-    stall(10_000)
-    await settle()
-    step(18_000)
-    await settle()
-    check(smoother.losses === 0, `a 10 s stall is counted once: 18 s of listening is not yet 20 (losses ${smoother.losses})`)
-    step(4_000)
-    await settle()
-    check(smoother.losses === 1, `and 22 s of listening gives it up (losses ${smoother.losses})`)
   }
 
   console.log('4. a silent worker under a page that keeps stalling is still given up')
@@ -146,14 +143,15 @@ console.log('6. places.json: a miss that is asked again is a warning, the last m
   const origError = console.error, origWarn = console.warn
   const errors = [], warns = []
   const fileBody = new TextEncoder().encode('{"shops":[],"plazas":[]}')
-  let fails = 0, asked = 0
+  let fails = 0, hangs = 0, asked = 0
   globalThis.document = { documentElement: {}, head: {}, body: {}, createElement: () => ({ style: {} }), getElementById: () => null, addEventListener() {}, removeEventListener() {}, hidden: false }
   globalThis.location = new URL('http://localhost/city?bay=1')
-  globalThis.fetch = async (url) => {
+  globalThis.fetch = async (url, init) => {
     const s = String(url)
     if (s.endsWith('places.json')) {
       asked++
-      if (asked <= fails) return new Response('busy', { status: 503 })
+      if (asked <= hangs) return new Promise((_, rej) => { init?.signal?.addEventListener('abort', () => rej(new Error('aborted')), { once: true }) })
+      if (asked <= hangs + fails) return new Response('busy', { status: 503 })
       return new Response(fileBody, { status: 200 })
     }
     return new Response('', { status: 404 })
@@ -162,18 +160,19 @@ console.log('6. places.json: a miss that is asked again is a warning, the last m
   console.warn = (...a) => { warns.push(a.join(' ')) }
   try {
     const bay = await import(`../../../engine/page/bay.ts?watchdog=${Date.now()}`)
-    fails = 2
+    bay.setFetchTimeout(80)
+    hangs = 1; fails = 1
     const buf = await bay.placesData()
-    check(buf instanceof ArrayBuffer && buf.byteLength === fileBody.length, `two misses then the file: it is had (asked ${asked}, ${buf?.byteLength ?? 'null'} bytes)`)
+    check(buf instanceof ArrayBuffer && buf.byteLength === fileBody.length, `a fetch that times out, a 503, then the file: it is had (asked ${asked}, ${buf?.byteLength ?? 'null'} bytes)`)
     check(!errors.some((e) => e.includes('places.json')), `and no error was logged for the misses (${errors.filter((e) => e.includes('places.json')).length} errors, ${warns.filter((w) => w.includes('places.json')).length} warnings)`)
     bay.releasePlacesData()
 
-    asked = 0; fails = 99; errors.length = 0; warns.length = 0
+    asked = 0; hangs = 1; fails = 99; errors.length = 0; warns.length = 0
     const none = await bay.placesData()
     const placesErrors = errors.filter((e) => e.includes('places.json'))
-    check(none === null && asked === 3, `three misses: it is null after three asks (asked ${asked})`)
+    check(none === null && asked === 3, `a timeout then two 503s: it is null after three asks (asked ${asked})`)
     check(placesErrors.length === 1 && placesErrors[0].includes('unavailable until loaded'), `and exactly one error, for the last miss (${placesErrors.length})`)
-    asked = 0; fails = 0
+    asked = 0; hangs = 0; fails = 0
     const again = await bay.placesData()
     check(again instanceof ArrayBuffer, 'a failed load is not kept: the next ask loads it')
   } finally {

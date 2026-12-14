@@ -2856,11 +2856,11 @@ export const mapData = () => markFile('map.bin?featured=1&police=1', 'the 3D min
 let placesCache: Promise<ArrayBuffer | null> | null = null
 // Asked three times, a second apart, and only the last miss is an error (#1706): on a phone the opening zoom holds the
 // page's thread for seconds, long enough for a 2.8 MB fetch's timer to fire with its bytes still queued behind it, and
-// the next ask gets them from the cache. A miss that is asked again is a warning, not a fault someone must triage.
+// the next ask may get them from the cache. A miss that is asked again is a warning, not a fault someone must triage.
 export const placesData = () => (placesCache ??= (async () => {
   for (let left = 3; ; left--) {
     const last = left <= 1
-    const buf = await markFile('places.json', last ? 'neighborhood storefronts and plazas are unavailable until loaded' : 'asking again', Math.max(fetchTimeout, 30_000), last ? 'error' : 'warn')
+    const buf = await markFile('places.json', last ? 'neighborhood storefronts and plazas are unavailable until loaded' : 'asking again', fetchTimeout, last ? 'error' : 'warn')
     if (buf || last || !(ON && FRAME === '10n4250')) return buf
     await new Promise((r) => setTimeout(r, 1000))
   }
