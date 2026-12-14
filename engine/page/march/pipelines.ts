@@ -17,6 +17,7 @@ import { WIND_SAMPLE_UNIFORM_BYTES } from '../wind-field.ts'
 import { sunning, makeSunUpdater } from './sun-tiles.ts'
 import type { ComputeSunUpdater } from '../sun-compute.ts'
 import type { GtaoPass } from '../gtao.ts'
+import { noteLazyFailure } from '../build-skew.ts'
 
 export function envProbeOpts(st: MarchState, size: EnvProbeSize | undefined) { return ({ size, facesPerFrame: st.envProbeFacesPerFrame }) }
 
@@ -375,7 +376,7 @@ export function ensureVoxelizer(st: MarchState) {
         warmShade(st, true, false, false, st.under, false, undefined, st.format, false, defaultUseGtao(st), false, true, false)
       }
     },
-    (error: unknown) => { st.voxelizerFailed = true; console.error('WorldVoxelizer lazy init failed', error) },
+    (error: unknown) => { st.voxelizerFailed = true; console.error('WorldVoxelizer lazy init failed', error); void noteLazyFailure('GI voxelizer', error) },
   ).finally(() => { st.voxelizerLoading = null })
 }
 

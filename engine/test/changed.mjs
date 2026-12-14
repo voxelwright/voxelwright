@@ -116,6 +116,7 @@ export const RULES = [
   [/^engine\/page\/(wheels|people)\.ts$/, 'wheels and voxel figures, with the motion vectors of their spin and limbs (#1682)', ['types', 'wgsl-dawn-check', 'temporal-velocity', 'people', 'people-night', 'wheel-lod', 'wheel-materials', 'wheel', 'brake-heat', 'mesh-car-wheels', 'ragdoll-live', 'upright', 'driving-v4-shaders']],
   [/^engine\/page\/(restir|march\/draw-lighting)\.ts$/, "ReSTIR-DI many-light sampling, its scene denoiser and the history each keeps, and the march's GI and ReSTIR passes that write the shade's light layers (#1681; restir.mjs is its standalone check)", ['types', 'wgsl-dawn-check', 'restir-reprojection', 'device-lost-recovery']],
   [/^engine\/page\/offline(-ui)?\.ts$/, 'keeping a Place, a race corridor and release updates on the device (#1623)', ['types', 'stream-r5', 'stream-r3', 'settings-craft']],
+  [/^engine\/(page\/build-skew\.ts|test\/build-skew\.mjs)$/, 'telling a player their build is no longer live when a lazy chunk will not load (#1732)', ['types', 'build-skew']],
   [/^engine\/page\//, 'the page, which every check that opens it runs', EVERY],
   [/^engine\/(package(-lock)?|tsconfig)\.json$/, "the engine's packages and settings", EVERY],
   [/^engine\/core\//, 'the core, under everything', EVERY],

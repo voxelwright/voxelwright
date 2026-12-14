@@ -9,6 +9,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { DEV_WORLD_ORIGIN, WORLD_ORIGIN } from './public-routes.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url)), repo = dirname(dirname(here))
 const DEFAULT_EGG_MEDIA = join(homedir(), '.village', 'engine', 'sf', 'eggs', 'media')
@@ -49,7 +50,7 @@ export function buildPlan(opts, sha) {
     steps.push({
       label: 'assemble deploy folders',
       cmd: process.execPath,
-      args: opts.dev ? ['services/deploy/assemble.mjs', '--dev'] : ['services/deploy/assemble.mjs'],
+      args: opts.dev ? ['services/deploy/assemble.mjs', '--dev', '--carry-from', DEV_WORLD_ORIGIN] : ['services/deploy/assemble.mjs', '--carry-from', WORLD_ORIGIN],
       cwd: repo,
     })
   }

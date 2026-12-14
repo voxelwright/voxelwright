@@ -246,6 +246,7 @@ let checks = [
   ['enter-vehicle', 'node', ['test/enter-vehicle.mjs'], false, here, { ciSkip: 'launches Playwright Chromium (CI skips browser download)' }],
   ['touch-multitouch', 'node', ['test/touch-multitouch.mjs'], false, here, { ciSkip: 'launches Playwright Chromium (CI skips browser download)' }],
   ['pwa', 'node', ['test/pwa.mjs'], false],
+  ['build-skew', 'node', ['test/build-skew.mjs'], false],
   ['drive-cam', 'node', ['../kits/test/drive-cam.mjs'], false],
   ['riding', 'node', ['../kits/test/riding.mjs'], false],
   ['fleet-handling', 'node', ['test/fleet-handling.mjs'], false],

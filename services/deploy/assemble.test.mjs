@@ -13,7 +13,7 @@ import { landingFront } from './landing.mjs'
 import { securityHeaders } from './worker.mjs'
 import { importSave } from './save-transfer/transfer.mjs'
 
-const DEPLOY_FILES = ['assemble.mjs', 'landing.mjs', 'world-launch.mjs', 'worker.mjs', 'access.mjs', 'feedback-store.mjs', 'jev-classifier.mjs', 'encoding.mjs', 'og-world.png', 'logo-world.png', 'manifest.webmanifest', 'public-routes.mjs', 'sw.js', 'icons', 'save-transfer']
+const DEPLOY_FILES = ['assemble.mjs', 'carry.mjs', 'landing.mjs', 'world-launch.mjs', 'worker.mjs', 'access.mjs', 'feedback-store.mjs', 'jev-classifier.mjs', 'encoding.mjs', 'og-world.png', 'logo-world.png', 'manifest.webmanifest', 'public-routes.mjs', 'sw.js', 'icons', 'save-transfer']
 
 test('save transfer copies a versioned save to an empty browser store only', () => {
   const values = new Map()
@@ -607,4 +607,226 @@ test('landing-setup streams .gz decompression without buffering full response an
   const fbRes = await customFetch('/bay/bridges.bin')
   assert.equal(Buffer.from(await fbRes.arrayBuffer()).toString('utf8'), 'BRIDGES')
   assert.deepEqual(calls, ['/bay/bridges.bin.gz', '/bay/bridges.bin'])
+})
+
+// #1732: each Workers deploy replaces the whole asset set, so a page still open on the previous build asked for a lazy
+// chunk only that build had and got the 404 page ("Importing a module script failed"): GTAO and the GI voxelizer died.
+// Build A, then B, then C, each carrying from the last one's output: an A page must still find its chunk in C.
+test('assemble carries the earlier builds\' /assets/ chunks forward so an open page keeps loading its own (#1732)', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'world-assembly-carry-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const put = (path, text) => {
+    mkdirSync(dirname(join(root, path)), { recursive: true })
+    writeFileSync(join(root, path), text)
+  }
+  for (const file of DEPLOY_FILES) cpSync(new URL(file, import.meta.url), join(root, file), { recursive: true })
+  put('site/index.html', '<html><body>Personal</body></html>')
+  put('site/blog/index.html', '<html><body>Blog</body></html>')
+  const build = (commit, chunk, from) => {
+    rmSync(join(root, 'realm'), { recursive: true, force: true })
+    put('realm/sf/index.html', `<!doctype html><html><head><title>SF</title></head><body><script type="application/json" id="realm">{"name":"SF","commit":"${commit}"}</script><script type="module" src="../assets/main-${commit}.js"></script></body></html>`)
+    put(`realm/assets/main-${commit}.js`, `import('./${chunk}')`)
+    put(`realm/assets/core-${commit}.wasm`, `wasm ${commit}`)
+    put(`realm/assets/${chunk}`, `export const gtao = '${commit}'`)
+    put('realm/sf/current.json', JSON.stringify({ release: 'p' }))
+    const args = [join(root, 'assemble.mjs'), '--realm', join(root, 'realm'), '--site', join(root, 'site'), '--dev', '--world-only']
+    if (from) args.push('--carry', from)
+    execFileSync(process.execPath, args, { stdio: 'pipe' })
+    const kept = join(root, `out-${commit}`)
+    cpSync(join(root, 'dist-world-dev'), kept, { recursive: true })
+    return kept
+  }
+  const a = build('aaaaaaaaaaaa', 'c-gtao-a1a1a1a1.js', null)
+  const b = build('bbbbbbbbbbbb', 'c-gtao-b2b2b2b2.js', a)
+  const c = build('cccccccccccc', 'c-gtao-c3c3c3c3.js', b)
+  const readAt = (dir, path) => readFileSync(join(dir, path), 'utf8')
+
+  assert.equal(readAt(b, 'assets/c-gtao-a1a1a1a1.js'), "export const gtao = 'aaaaaaaaaaaa'", 'B still serves A\'s chunk')
+  assert.equal(readAt(c, 'assets/c-gtao-a1a1a1a1.js'), "export const gtao = 'aaaaaaaaaaaa'", 'C still serves A\'s chunk, carried through B')
+  assert.equal(readAt(c, 'assets/c-gtao-b2b2b2b2.js'), "export const gtao = 'bbbbbbbbbbbb'")
+  assert.equal(readAt(c, 'assets/main-aaaaaaaaaaaa.js'), "import('./c-gtao-a1a1a1a1.js')")
+
+  // The live build and the builds still served, newest first: the page reads `commit` to tell it is out of date.
+  const listed = JSON.parse(readAt(c, 'build.json'))
+  assert.equal(listed.commit, 'cccccccccccc')
+  assert.deepEqual(listed.builds.map((x) => x.commit), ['cccccccccccc', 'bbbbbbbbbbbb', 'aaaaaaaaaaaa'])
+  assert.ok(listed.builds[2].files['assets/c-gtao-a1a1a1a1.js'], 'A\'s files stay listed so the next build can carry them')
+  assert.match(readAt(c, '_headers'), /\n\/build\.json\n  Cache-Control: no-cache\n/)
+
+  // Carried shells never enter the service worker's precache or its shell hash: only C's main and core do.
+  const sw = readAt(c, 'sw.js')
+  assert.match(sw, /\/assets\/main-cccccccccccc\.js/)
+  assert.doesNotMatch(sw, /main-aaaaaaaaaaaa|main-bbbbbbbbbbbb|core-aaaaaaaaaaaa/)
+
+  // A carried file whose bytes do not match what its build listed (a login or 404 page) is never shipped.
+  writeFileSync(join(b, 'assets/c-gtao-a1a1a1a1.js'), '<!doctype html><title>Sign in</title>')
+  const d = build('dddddddddddd', 'c-gtao-d4d4d4d4.js', b)
+  assert.equal(existsSync(join(d, 'assets/c-gtao-a1a1a1a1.js')), false)
+  assert.equal(readAt(d, 'assets/c-gtao-b2b2b2b2.js'), "export const gtao = 'bbbbbbbbbbbb'")
+})
+
+test('carry keeps earlier builds for a day after they stopped being live, within a file cap (#1732)', async () => {
+  const { planCarry, CARRY_FOR_MS } = await import('./carry.mjs')
+  const sha = 'a'.repeat(64), hour = 3600_000, now = Date.parse('2026-12-14T12:00:00Z')
+  const at = (h) => new Date(now - h * hour).toISOString()
+  const previous = {
+    version: 2,
+    builds: [
+      { id: 'p0', commit: 'p0', live: at(30), files: { 'assets/p0.js': sha } }, // live until now: kept however old
+      { id: 'p1', commit: 'p1', live: at(40), files: { 'assets/p1.js': sha } }, // replaced 30 h ago: dropped
+      { id: 'p2', commit: 'p2', live: at(50), files: { 'assets/p2.js': sha } },
+    ],
+  }
+  assert.equal(CARRY_FOR_MS, 24 * hour)
+  assert.deepEqual(planCarry(previous, { current: 'new', now }).map((b) => b.commit), ['p0'])
+  const recent = { version: 2, builds: [0.5, 1, 2, 3].map((h, i) => ({ id: `r${i}`, commit: `r${i}`, live: at(h), files: { [`assets/r${i}-a.js`]: sha, [`assets/r${i}-b.js`]: sha } })) }
+  assert.deepEqual(planCarry(recent, { current: 'new', now }).map((b) => b.commit), ['r0', 'r1', 'r2', 'r3'])
+  assert.deepEqual(planCarry(recent, { current: 'new', now, maxFiles: 5 }).map((b) => b.commit), ['r0', 'r1'], 'the oldest go first past the cap')
+  assert.deepEqual(planCarry(recent, { current: 'r0', now }).map((b) => b.commit), ['r1', 'r2', 'r3'], 'a redeploy of the live commit is not carried as its own build')
+  assert.deepEqual(planCarry(null, { current: 'new', now }), [])
+  assert.deepEqual(planCarry({ version: 2, builds: 'nonsense' }, { current: 'new', now }), [])
+})
+
+test('fetchCarry names why nothing was carried and never keeps bytes that do not match (#1732)', async (t) => {
+  const { fetchCarry, readCarry, sha256 } = await import('./carry.mjs')
+  const dir = mkdtempSync(join(tmpdir(), 'carry-fetch-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const reply = (status, body = '') => ({ status, text: async () => body, arrayBuffer: async () => new TextEncoder().encode(body).buffer })
+  const now = Date.now()
+  assert.match(await fetchCarry('https://dev.example', dir, { current: 'n', now, fetcher: async () => reply(302) }), /302 \(a redirect: is the Access service token set\?\)/)
+  assert.match(await fetchCarry('https://dev.example', dir, { current: 'n', now, fetcher: async () => reply(404) }), /not there yet/)
+  const good = 'export const a = 1', list = { version: 2, builds: [{ id: 'o', commit: 'o', live: new Date(now - 60_000).toISOString(), files: { 'assets/good.js': sha256(good), 'assets/login.js': sha256('real chunk') } }] }
+  const asked = []
+  const fetcher = async (url, init) => {
+    asked.push([url.pathname, init.redirect])
+    if (url.pathname === '/build.json') return reply(200, JSON.stringify(list))
+    if (url.pathname === '/assets/good.js') return reply(200, good)
+    return reply(200, '<!doctype html><title>Sign in</title>')
+  }
+  assert.equal(await fetchCarry('https://dev.example', dir, { current: 'n', now, fetcher }), null)
+  assert.ok(asked.every(([, redirect]) => redirect === 'manual'))
+  const read = readCarry(dir, { current: 'n', now })
+  assert.deepEqual([...read.files.keys()], ['assets/good.js'])
+  assert.deepEqual(read.dropped, ['assets/login.js (o)'])
+})
+
+// Review of #1746: one test per finding, each failing on the first carry.
+const hex = (c) => c.repeat(64)
+const iso = (ms) => new Date(ms).toISOString()
+
+test('carry never prints an Access secret, and refuses one with a line break before use (#1732 review 1)', async (t) => {
+  const { fetchCarry } = await import('./carry.mjs')
+  const dir = mkdtempSync(join(tmpdir(), 'carry-secret-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  let called = 0
+  const leaky = async () => { called++; throw new TypeError('Headers.append: "tok\nSECRETVALUE" is an invalid header value.') }
+  const broken = await fetchCarry('https://dev.example', dir, { current: 'n', now: Date.now(), headers: { 'CF-Access-Client-Secret': 'tok\nSECRETVALUE' }, fetcher: leaky })
+  assert.doesNotMatch(broken, /SECRETVALUE|tok/)
+  assert.match(broken, /line break/)
+  assert.equal(called, 0, 'a header with a line break is never sent')
+  const thrown = await fetchCarry('https://dev.example', dir, { current: 'n', now: Date.now(), headers: { 'CF-Access-Client-Secret': 'SECRETVALUE' }, fetcher: async () => { throw Object.assign(new TypeError('fetch failed for SECRETVALUE'), { cause: { code: 'ECONNRESET' } }) } })
+  assert.doesNotMatch(thrown, /SECRETVALUE/)
+  assert.match(thrown, /ECONNRESET/)
+})
+
+test('carry counts each distinct chunk once against the file cap (#1732 review 2)', async () => {
+  const { planCarry } = await import('./carry.mjs')
+  const now = Date.parse('2026-12-14T12:00:00Z')
+  const shared = Object.fromEntries(Array.from({ length: 49 }, (_, i) => [`assets/c-shared-${i}.js`, hex('a')]))
+  const builds = Array.from({ length: 81 }, (_, i) => ({ id: `b${i}`, commit: `b${i}`, live: iso(now - (i + 1) * 60_000), files: { ...shared, [`assets/c-own-${i}.js`]: hex('b') } }))
+  assert.equal(planCarry({ version: 2, builds }, { current: 'new', now }).length, 81, '130 distinct files is far under 4,000')
+})
+
+test('a redeploy of the same commit with other chunks still carries the earlier chunks (#1732 review 3)', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'world-assembly-same-commit-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const put = (path, text) => { mkdirSync(dirname(join(root, path)), { recursive: true }); writeFileSync(join(root, path), text) }
+  for (const file of DEPLOY_FILES) cpSync(new URL(file, import.meta.url), join(root, file), { recursive: true })
+  put('site/index.html', '<html></html>')
+  put('site/blog/index.html', '<html></html>')
+  const build = (main, chunk, from) => {
+    rmSync(join(root, 'realm'), { recursive: true, force: true })
+    put('realm/sf/index.html', `<!doctype html><html><head><title>SF</title></head><body><script type="application/json" id="realm">{"commit":"aaaaaaaaaaaa"}</script><script type="module" src="../assets/${main}"></script></body></html>`)
+    put(`realm/assets/${main}`, `import('./${chunk}')`)
+    put(`realm/assets/${chunk}`, `export const v = '${chunk}'`)
+    put('realm/sf/current.json', JSON.stringify({ release: 'p' }))
+    const args = [join(root, 'assemble.mjs'), '--realm', join(root, 'realm'), '--site', join(root, 'site'), '--dev', '--world-only']
+    if (from) args.push('--carry', from)
+    execFileSync(process.execPath, args, { stdio: 'pipe' })
+    const kept = join(root, `out-${main}`)
+    cpSync(join(root, 'dist-world-dev'), kept, { recursive: true })
+    return kept
+  }
+  const first = build('main-11111111.js', 'c-x-11111111.js', null)
+  const second = build('main-22222222.js', 'c-x-22222222.js', first)
+  assert.equal(readFileSync(join(second, 'assets/c-x-11111111.js'), 'utf8'), "export const v = 'c-x-11111111.js'")
+  const listed = JSON.parse(readFileSync(join(second, 'build.json'), 'utf8'))
+  assert.equal(listed.builds.length, 2)
+  assert.notEqual(listed.builds[0].id, listed.builds[1].id, 'one commit, two asset sets: two builds')
+  assert.equal(listed.main, 'assets/main-22222222.js', 'the page tells its build by its main script')
+})
+
+test('carry checks each build\'s own digest for a path two builds list differently (#1732 review 4)', async (t) => {
+  const { fetchCarry, readCarry, sha256 } = await import('./carry.mjs')
+  const now = Date.now(), newer = 'export const v = 2', older = 'export const v = 1'
+  const list = { version: 2, builds: [
+    { id: 'b', commit: 'b', live: iso(now - 60_000), files: { 'assets/c-p.js': sha256(newer) } },
+    { id: 'a', commit: 'a', live: iso(now - 120_000), files: { 'assets/c-p.js': sha256(older) } },
+  ] }
+  const local = mkdtempSync(join(tmpdir(), 'carry-digest-local-'))
+  t.after(() => rmSync(local, { recursive: true, force: true }))
+  mkdirSync(join(local, 'assets'))
+  writeFileSync(join(local, 'build.json'), JSON.stringify(list))
+  writeFileSync(join(local, 'assets/c-p.js'), newer)
+  const read = readCarry(local, { current: 'n', now })
+  assert.deepEqual(read.builds.map((b) => Object.keys(b.files)), [['assets/c-p.js'], []], 'only the build whose digest matches keeps the path listed')
+  assert.deepEqual([...read.files.keys()], ['assets/c-p.js'])
+
+  const remote = mkdtempSync(join(tmpdir(), 'carry-digest-remote-'))
+  t.after(() => rmSync(remote, { recursive: true, force: true }))
+  const body = (status, text) => ({ status, text: async () => text, arrayBuffer: async () => new TextEncoder().encode(text).buffer })
+  const fetcher = async (url) => url.pathname === '/build.json' ? body(200, JSON.stringify(list)) : body(200, newer)
+  assert.equal(await fetchCarry('https://dev.example', remote, { current: 'n', now, fetcher }), null)
+  assert.equal(readFileSync(join(remote, 'assets/c-p.js'), 'utf8'), newer, 'the newer build\'s bytes are kept')
+})
+
+test('a build keeps the time it was first replaced, so a redeploy does not stretch the day (#1732 review 5)', async () => {
+  const { planCarry } = await import('./carry.mjs')
+  const hour = 3600_000, now = Date.parse('2026-12-14T12:00:00Z')
+  const previous = { version: 2, builds: [
+    { id: 'b', commit: 'b', live: iso(now - hour), files: { 'assets/b.js': hex('b') } },
+    { id: 'a', commit: 'a', live: iso(now - 30 * hour), replaced: iso(now - 26 * hour), files: { 'assets/a.js': hex('a') } },
+  ] }
+  assert.deepEqual(planCarry(previous, { current: 'b', now }), [], 'B redeployed: A was replaced 26 h ago')
+  const kept = planCarry(previous, { current: 'c', now })
+  assert.deepEqual(kept.map((b) => [b.id, b.replaced]), [['b', iso(now)]], 'B is replaced now and says so')
+})
+
+test('carry says so when the live list is in a schema it does not know (#1732 review 6)', async (t) => {
+  const { fetchCarry } = await import('./carry.mjs')
+  const dir = mkdtempSync(join(tmpdir(), 'carry-schema-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const fetcher = async () => ({ status: 200, text: async () => '{"version":1,"builds":[]}' })
+  assert.match(await fetchCarry('https://dev.example', dir, { current: 'n', now: Date.now(), fetcher }), /schema/)
+})
+
+// #1732 review: the manifest named the alphabetically first main-*.js while the page reads the script it loads, so a
+// realm holding two main bundles told every current page it was out of date. `main` must be the entry script.
+test('build.json names the realm page\'s entry script as main, not the first main-*.js (#1732)', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'world-assembly-main-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const put = (path, text) => {
+    mkdirSync(dirname(join(root, path)), { recursive: true })
+    writeFileSync(join(root, path), text)
+  }
+  for (const file of DEPLOY_FILES) cpSync(new URL(file, import.meta.url), join(root, file), { recursive: true })
+  put('site/index.html', '<html><body>Personal</body></html>')
+  put('site/blog/index.html', '<html><body>Blog</body></html>')
+  put('realm/sf/index.html', '<!doctype html><html><head><title>SF</title></head><body><script type="application/json" id="realm">{"name":"SF","commit":"eeeeeeeeeeee"}</script><script type="module" src="../assets/main-zz999999.js"></script></body></html>')
+  put('realm/assets/main-aa111111.js', 'console.log("an unused second main bundle")')
+  put('realm/assets/main-zz999999.js', 'console.log("entry")')
+  put('realm/sf/current.json', JSON.stringify({ release: 'p' }))
+  execFileSync(process.execPath, [join(root, 'assemble.mjs'), '--realm', join(root, 'realm'), '--site', join(root, 'site'), '--dev', '--world-only'], { stdio: 'pipe' })
+  const listed = JSON.parse(readFileSync(join(root, 'dist-world-dev', 'build.json'), 'utf8'))
+  assert.equal(listed.main, 'assets/main-zz999999.js')
 })

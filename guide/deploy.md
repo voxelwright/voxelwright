@@ -65,6 +65,7 @@ To regenerate the wordmark, favicon, app icons and social card from the approved
 | `/*` | `X-Content-Type-Options: nosniff`, `Referrer-Policy: strict-origin-when-cross-origin`, `Strict-Transport-Security: max-age=31536000; includeSubDomains`, `Permissions-Policy: camera=(), microphone=(), geolocation=()` and the CSP |
 | `/current.json` | `Cache-Control: no-cache`, so a new pin shows at once |
 | `/sw.js` | `Cache-Control: no-cache`, so service worker shell updates take effect promptly |
+| `/build.json` | `Cache-Control: no-cache`: the live build and the earlier builds whose chunks are still served (below) |
 | `/manifest.webmanifest` | `Content-Type: application/manifest+json; charset=utf-8` and `Cache-Control: public, max-age=3600` |
 | `/icons/*` | `public, max-age=604800, stale-while-revalidate=2592000` |
 | `/loading-*.webp`, `/loader-*` | `public, max-age=31536000, immutable`: the loader's pictures, posters, postcards and films are named by their content |
@@ -78,6 +79,17 @@ Normal release tile and pack requests bypass Cache Storage, including their Brot
 [worker.mjs](https://github.com/voxelwright/voxelwright/blob/main/services/deploy/worker.mjs) holds the security headers once (`securityHeaders`, `worldCsp`). Assembly writes them into `_headers` and the Worker sets them on every answer it makes. The CSP allows scripts from the realm itself, WebAssembly (`'wasm-unsafe-eval'`) and YouTube's player (the car radio). It allows no inline script except the page's own: assembly hashes each inline `<script>` of the published pages, after every rewrite, and lists each `'sha256-…'` in `script-src`. Styles may be inline. Images, media and workers may come from `blob:`; frames from YouTube; connections from the realm, the AI providers, any `https:` and `wss:` (a player's own provider and the lobbies). It forbids plugins and `<base>`, and only the realm and zahynailo.dev may frame it. A page that gains an inline script gets its hash at the next assembly; a script added to the page at run time is refused.
 
 Assembly fails when two sources would write the same path, when a `_headers` line reaches 2,000 characters, when a folder holds more than 20,000 files, or when one file is over 25 MiB. Those are the Workers static assets and Free plan limits for one version.
+
+## Keeping earlier builds' chunks
+
+A Workers deploy replaces the whole asset set, and dev deploys on every push to `main`. A page still open on the build before then asks for a lazy chunk (the GTAO pass, say) that only its build had, gets the 404 page, and the feature stays off; on WebKit the error reads "Importing a module script failed" (#1732). So each world assembly keeps the earlier builds' `/assets/*` files for a day after another build replaced them ([carry.mjs](https://github.com/voxelwright/voxelwright/blob/main/services/deploy/carry.mjs)):
+
+- Every world folder gets `/build.json` (schema 2): the live build's id, commit and main script (`assets/main-<hash>.js`) and, newest first, every build whose `/assets/` files it serves, each file with its SHA-256. A build's id is its commit plus a hash of its asset set, so redeploying one commit with other chunks counts as another build. Each earlier build records when it was first replaced, so redeploying the live build doesn't extend the others.
+- The deploy workflow runs `assemble.mjs --carry-from <origin>`. It reads the live `/build.json` and keeps each earlier build until 24 hours after it was first replaced, up to 4,000 distinct carried files. It fetches their files from the live origin. A build keeps a file in its list only when the bytes match that build's own SHA-256, so the list stays true. Dev is behind Access, so that step has the Access service token. `--carry <folder>` reads an earlier output folder instead, which is how the deploy tests build A, B and C in turn.
+- Carried files sit beside the new ones but never enter the service worker's precache or its shell version.
+- A missing `/build.json` (the first deploy with this step), a list in another schema, or an origin that does not answer carries nothing. The step logs a warning and the deploy goes on. The warning names the origin and the status or error code, never a header value, and an Access secret with a line break is never sent.
+
+A build is about 50 files and 5 MB, so a day of dev deploys stays far under the 20,000-file limit. When a lazy chunk still fails to load, [build-skew.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/build-skew.ts) reads `/build.json`. If the live main script differs from the page's own (or, where either is unknown, the live commit differs), the player sees "A new version is ready" with a Reload button. The save keeps their place, so the reload picks up where they left off. For now the GTAO pass and the GI voxelizer call it: they latch a failed lazy load and stay off for the session. Release tiles under `/releases/<pin>/` are not carried.
 
 ## Binary tiles and Brotli
 

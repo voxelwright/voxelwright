@@ -11,11 +11,17 @@
 //     page never asks for them (sf/build.mjs reads them from ~/.village to draw the road's marks).
 // The Brotli copies are kept only where worker.mjs sends them (releases/, bay/); the platform compresses the rest.
 //
-//   node deploy/assemble.mjs [--realm engine/dist-sf] [--site site/dist] [--dev] [--world-only]
+// Earlier builds' engine chunks (assets/) stay served for a day after a deploy (#1732, carry.mjs): `--carry-from <origin>`
+// reads the live /build.json and its files (with CF_ACCESS_CLIENT_ID/SECRET where the origin is behind Access),
+// `--carry <dir>` an earlier output folder. Every world build writes /build.json, the live commit and the builds served.
+//
+//   node deploy/assemble.mjs [--realm engine/dist-sf] [--site site/dist] [--dev] [--world-only] [--carry-from <origin> | --carry <dir>]
 import { createHash } from 'node:crypto'
-import { constants as fsConstants, copyFileSync, cpSync, existsSync, linkSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { constants as fsConstants, copyFileSync, cpSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { tmpdir } from 'node:os'
+import { BUILD_SCHEMA, buildId as idOf, fetchCarry, readCarry, sha256 } from './carry.mjs'
 import { landingFiles, landingFront, LANDING_HEADERS } from './landing.mjs'
 import { AUDIO_PREFIX, DEV_WORLD_ORIGIN, WORLD_ORIGIN } from './public-routes.mjs'
 import { withPublicLaunch } from './world-launch.mjs'
@@ -25,6 +31,7 @@ const here = dirname(fileURLToPath(import.meta.url)), repo = dirname(dirname(her
 const arg = (name, fallback) => { const at = process.argv.indexOf(`--${name}`); return resolve(repo, at > 0 ? process.argv[at + 1] : fallback) }
 const flag = (name) => process.argv.includes(`--${name}`)
 const dev = flag('dev'), worldOnly = flag('world-only')
+const raw = (name) => { const at = process.argv.indexOf(`--${name}`); return at > 0 ? process.argv[at + 1] : null }
 const realm = arg('realm', 'engine/dist-sf'), site = arg('site', 'services/site/dist')
 const fail = (why) => { console.error(`assemble: ${why}`); process.exit(1) }
 const files = (dir) => readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? files(join(dir, e.name)) : [join(dir, e.name)]))
@@ -64,6 +71,48 @@ for (const file of files(realm)) {
   if (path.startsWith('landing/')) continue // zahynailo.dev's (below)
   placeWorld(file, path)
 }
+// The page's own build (sf/build.mjs stamps realm.commit): /build.json names it as live, and the page compares (#1732).
+const realmPage = readFileSync(join(realm, 'sf', 'index.html'), 'utf8')
+const realmCommit = (() => {
+  const tag = /<script type="application\/json" id="realm">([\s\S]*?)<\/script>/.exec(realmPage)
+  try { const c = tag && JSON.parse(tag[1]).commit; return typeof c === 'string' && c ? c : null } catch { return null }
+})()
+// This build's chunks and their digests, from the realm (every assets/ file is a file there); its id names the commit
+// and the asset set, so a redeploy of one commit with other chunks is another build (carry.mjs `buildId`).
+const ownFiles = Object.fromEntries([...worldFiles.keys()].filter((p) => p.startsWith('assets/')).sort().map((p) => [p, sha256(readFileSync(worldFiles.get(p)))]))
+const buildId = idOf(realmCommit, ownFiles)
+// The page tells its build by the module script it actually loads (engine/page/build-skew.ts `ownBuild`), so name the
+// same file here: the realm page's entry script, never the first main-*.js that happens to sort first.
+const ownMain = (() => {
+  for (const m of realmPage.matchAll(/<script\b[^>]*\btype="module"[^>]*>/g)) {
+    const src = /\bsrc="([^"]+)"/.exec(m[0])?.[1]
+    const path = src ? new URL(src, 'https://page.invalid/sf/').pathname.replace(/^\/+/, '') : ''
+    if (/^assets\/main-[^/]+\.js$/.test(path) && Object.hasOwn(ownFiles, path)) return path
+  }
+  return null
+})()
+const now = Date.now()
+let carryDir = raw('carry') && resolve(raw('carry'))
+// assemble() clears its output first, so an earlier build cannot be carried from the folder about to be written.
+for (const folder of ['dist-world', 'dist-world-dev']) {
+  if (carryDir && resolve(carryDir) === join(here, folder)) fail(`--carry ${carryDir} is the folder this run clears first: copy it aside and pass the copy, or use --carry-from <origin>`)
+}
+const carryFrom = raw('carry-from')
+if (carryFrom) {
+  carryDir = mkdtempSync(join(tmpdir(), 'vw-carry-'))
+  const headers = process.env.CF_ACCESS_CLIENT_ID && process.env.CF_ACCESS_CLIENT_SECRET
+    ? { 'CF-Access-Client-Id': process.env.CF_ACCESS_CLIENT_ID, 'CF-Access-Client-Secret': process.env.CF_ACCESS_CLIENT_SECRET }
+    : {}
+  const why = await fetchCarry(carryFrom, carryDir, { current: buildId, now, headers })
+  if (why) console.log(`${process.env.GITHUB_ACTIONS ? '::warning::' : ''}assemble: carried no earlier builds: ${why}. Pages open on them lose chunks they have not loaded yet.`)
+}
+const carried = carryDir ? readCarry(carryDir, { current: buildId, now }) : { builds: [], files: new Map(), dropped: [], why: null }
+if (carried.why) console.log(`${process.env.GITHUB_ACTIONS ? '::warning::' : ''}assemble: carried no earlier builds: ${carried.why}`)
+// A path this build serves with other bytes is not an earlier build's any more: its list must say what is served.
+for (const b of carried.builds) for (const [path, sha] of Object.entries(b.files)) {
+  if (ownFiles[path] && ownFiles[path] !== sha) { delete b.files[path]; carried.files.delete(path); carried.dropped.push(`${path} (${b.id})`) }
+}
+if (carried.dropped.length) console.log(`${process.env.GITHUB_ACTIONS ? '::warning::' : ''}assemble: ${carried.dropped.length} earlier chunk(s) were missing or changed and are not carried: ${carried.dropped.slice(0, 5).join(', ')}`)
 placeWorld(join(here, 'og-world.png'), 'og.png')
 placeWorld(join(here, 'logo-world.png'), 'logo.png')
 const manifest = JSON.parse(readFileSync(join(here, 'manifest.webmanifest'), 'utf8'))
@@ -192,6 +241,17 @@ function assemble(folder, entries, headers, world) {
   }
 
   if (world) {
+    // Earlier builds' chunks (#1732): beside the new ones, never in `entries`, so no old shell enters the precache.
+    let carriedCount = 0
+    for (const [path, from] of carried.files) {
+      if (entries.has(path)) continue
+      mkdirSync(dirname(join(out, path)), { recursive: true })
+      cloneOrCopy(from, join(out, path))
+      carriedCount++
+    }
+    const builds = [{ id: buildId, commit: realmCommit ?? '', live: new Date(now).toISOString(), files: ownFiles }, ...carried.builds]
+    writeFileSync(join(out, 'build.json'), JSON.stringify({ version: BUILD_SCHEMA, id: buildId, commit: realmCommit ?? '', main: ownMain, builds }) + '\n')
+    console.log(`deploy/${folder}: build ${buildId}, carrying ${carriedCount} chunk(s) of ${carried.builds.length} earlier build(s)`)
     page('404.html', NOT_FOUND)
     const audioRules = ['auth/', 'staging/', 'mcp'].map((path) => `Disallow: ${AUDIO_PREFIX}/${path}`).join('\n')
     writeFileSync(join(out, 'robots.txt'), dev ? 'User-agent: *\nDisallow: /\n' : `User-agent: *\nAllow: /\n${audioRules}\n`)
@@ -235,6 +295,9 @@ function assemble(folder, entries, headers, world) {
       ...security,
       ...(dev ? ['  X-Robots-Tag: noindex, nofollow'] : []),
       '/current.json',
+      '  Cache-Control: no-cache',
+      '# The live build and the earlier builds whose chunks are still served (carry.mjs, #1732).',
+      '/build.json',
       '  Cache-Control: no-cache',
       '# The service worker is revalidated on every visit so shell updates take effect promptly.',
       '/sw.js',
