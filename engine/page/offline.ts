@@ -112,15 +112,39 @@ export const CORRIDOR_REACH = {
 
 /**
  * Every object a lap along `line` (x, z cells, closed or open) can ask for. `core` is what the countdown waits for:
- * terrain at every level and the far model's coarse band (about 35 MB on a San Francisco course); `detail` is the far
- * model's finer bands near the line (50 to 120 MB downtown), kept while the race runs.
+ * terrain at every level and the far model's coarse band. `detail` is the far model's finer bands near the line,
+ * kept while the race runs.
  */
 export function planCorridor(manifest: Manifest, release: string, base: URL, tier: OfflineTier, line: ArrayLike<number>, wire?: WireSizes | null, part: 'core' | 'detail' | 'all' = 'all'): Plan {
   const near = (size: number, reach: number) => {
-    const keys = new Set<string>()
+    // Each row holds sorted, disjoint inclusive intervals. Emit gaps as we visit each sample:
+    // sorting the whole union afterwards would move requests ahead of the start of the race.
+    const rows = new Map<number, { lo: number; hi: number }[]>()
+    const keys: string[] = []
     const mark = (x: number, z: number) => {
-      for (let j = Math.floor((z - reach) / size); j <= Math.floor((z + reach) / size); j++)
-        for (let i = Math.floor((x - reach) / size); i <= Math.floor((x + reach) / size); i++) keys.add(`${i}_${j}`)
+      const lo = Math.floor((x - reach) / size), hi = Math.floor((x + reach) / size)
+      const last = Math.floor((z + reach) / size)
+      for (let j = Math.floor((z - reach) / size); j <= last; j++) {
+        let row = rows.get(j)
+        if (!row) { row = []; rows.set(j, row) }
+        let first = 0
+        while (first < row.length && row[first].hi < lo - 1) first++
+        const span = row[first]
+        if (span && span.lo <= lo && span.hi >= hi) continue
+        let i = lo, end = first
+        while (end < row.length && row[end].lo <= hi + 1) {
+          const covered = row[end++]
+          for (; i < covered.lo; i++) keys.push(`${i}_${j}`)
+          i = covered.hi + 1
+        }
+        for (; i <= hi; i++) keys.push(`${i}_${j}`)
+        if (first === end) row.splice(first, 0, { lo, hi })
+        else {
+          span.lo = Math.min(lo, span.lo)
+          span.hi = Math.max(hi, row[end - 1].hi)
+          if (end > first + 1) row.splice(first + 1, end - first - 1)
+        }
+      }
     }
     for (let p = 0; p + 1 < line.length; p += 2) {
       const x = line[p], z = line[p + 1]
@@ -185,8 +209,12 @@ function coverage(objects: readonly PlanObject[], held: Map<string, number>) {
  * object that failed three times (what came before stays kept, so a retry resumes).
  */
 export async function downloadObjects(objects: readonly PlanObject[], o: DownloadOptions = {}): Promise<Downloaded> {
+  return downloadMissing(objects, await (o.store ?? tileStore).held('wire'), o)
+}
+
+async function downloadMissing(objects: readonly PlanObject[], held: Map<string, number>, o: DownloadOptions): Promise<Downloaded> {
   const store = o.store ?? tileStore, fetchCopy = o.fetchCopy ?? fetchWireCopy
-  const { missing: todo, progress } = coverage(objects, await store.held('wire'))
+  const { missing: todo, progress } = coverage(objects, held)
   o.onProgress?.({ ...progress })
   let batch: { hash: string; data: Blob; wire: number }[] = [], batchBytes = 0
   let flushing: Promise<void> = Promise.resolve()
@@ -583,10 +611,34 @@ export class OfflinePlace {
  */
 export async function keepCorridor(manifest: Manifest, release: string, base: URL, tier: OfflineTier, line: ArrayLike<number>, o: DownloadOptions & { wire?: WireSizes | null } = {}): Promise<Downloaded & { plan: Plan; detail: Promise<Downloaded & { plan: Plan }> }> {
   const core = planCorridor(manifest, release, base, tier, line, o.wire, 'core')
-  const done = await downloadObjects(core.objects, { concurrency: 6, ...o })
+  const store = o.store ?? tileStore
+  const keep = async (part: Plan, concurrency: number) => {
+    const before = await store.held('wire')
+    const options = { concurrency, ...o }
+    const done = await downloadMissing(part.objects, before, options)
+    // The cache can evict old hits to admit later batches. Reconcile once, in request order.
+    // Losing a freshly written tile means even this pass didn't fit. Never loop or refetch it.
+    let held = await store.held('wire')
+    o.signal?.throwIfAborted()
+    const holes = part.objects.filter(obj => !held.has(obj.hash))
+    if (holes.length) {
+      if (o.valid?.() === false || holes.some(obj => !before.has(obj.hash))) throw new StorageFullError()
+      // Replace the progress credit for those old hits with the bytes actually sent.
+      const repaired = await downloadMissing(holes, held, { ...options, onProgress: undefined })
+      done.wireBytes += repaired.wireBytes - coverage(holes, before).progress.wireBytes
+      done.fetched += repaired.fetched
+      done.held -= repaired.fetched
+      held = await store.held('wire')
+      o.signal?.throwIfAborted()
+      if (part.objects.some(obj => !held.has(obj.hash))) throw new StorageFullError()
+    }
+    if (part !== core && core.objects.some(obj => !held.has(obj.hash))) throw new StorageFullError()
+    return { ...done, plan: part }
+  }
+  const done = await keep(core, 6)
   const rest = planCorridor(manifest, release, base, tier, line, o.wire, 'detail')
-  const detail = downloadObjects(rest.objects, { concurrency: 3, ...o }).then(d => ({ ...d, plan: rest }))
-  return { ...done, plan: core, detail }
+  const detail = keep(rest, 3)
+  return { ...done, detail }
 }
 
 export type { PlaceRecord }
