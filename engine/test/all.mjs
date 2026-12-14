@@ -78,6 +78,7 @@ let checks = [
   ['tex-compress', 'node', ['test/tex-compress.mjs'], true, here, { noCore: true }],
   ['mem-stream-p1', 'node', ['test/mem-stream-p1.mjs'], false, here, { noCore: true }],
   ['stream-r2', 'node', ['test/stream-r2.mjs'], false, here, { noCore: true }],
+  ['world-ownership', 'node', ['test/world-ownership.mjs'], false, here, { noCore: true }],
   ['stream-r2-gpu', 'node', ['test/stream-r2-gpu.mjs'], true],
   ['stream-r3', 'node', ['test/stream-r3.mjs'], false, here, { noCore: true }],
   ['stream-r3-gpu', 'node', ['test/stream-r3-gpu.mjs'], true, here, { ciSkip: 'requires staged SF tiles and WebGPU' }],
