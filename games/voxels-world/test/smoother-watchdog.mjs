@@ -12,6 +12,8 @@
 //
 //   node games/voxels-world/test/smoother-watchdog.mjs
 import { createSmoother } from '../places/sf/main/smoother.ts'
+import { lent, sharedLent } from '../../../engine/page/lent.ts'
+import { setBudgetTier } from '../../../engine/page/bay.ts'
 
 const failures = []
 const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }
@@ -45,14 +47,15 @@ const doc = { hidden: false, addEventListener: (type, fn) => { if (type === 'vis
 const rig = () => {
   visibility.length = 0
   const posted = []
-  const state = { heard: clock.t, live: true, ended: 0 }
+  const state = { heard: clock.t, live: true, ended: 0, made: 1 }
   const fakeLent = () => ({
-    get: () => ({ postMessage: (m) => { state.live = true; posted.push(m) } }),
+    get: () => ({ postMessage: (m) => { if (!state.live) { state.live = true; state.made++; state.heard = clock.t } posted.push(m) } }),
     rest() {},
     end() { state.live = false; state.ended++ },
     fail() { state.live = false },
     quiet: () => (state.live ? clock.t - state.heard : 0),
     get live() { return state.live },
+    get made() { return state.made },
   })
   const smoother = createSmoother({ lent: fakeLent, sharedLent: fakeLent, refit() {}, fineCarSpec: {}, adoptFineCarLook() {} })
   /** The worker speaks: what it posted reaches the page, and its quiet starts again. */
@@ -114,22 +117,97 @@ try {
     check(smoother.losses === 1 && /said nothing/.test(smoother.lastReason), `given up on the time the page listened, within 55 s (after ${Math.round((clock.t - t0) / 1000)} s: "${smoother.lastReason}")`)
   }
 
-  console.log('5. a tab put away and brought back is not a silent worker')
+  console.log('5. a tab put away for 76 s and brought back is not a silent worker and does not hit SMOOTH_ASK_CAP')
   {
     const { smoother, posted, answer } = rig()
     const out = watch(smoother.askSmoother({ raw: 1 }, 10_000))
     doc.hidden = true
+    for (const fn of visibility) fn()
     step(5_000)
-    stall(50_000)
+    stall(70_000)
     step(1_000)
     doc.hidden = false
     for (const fn of visibility) fn()
     step(500)
     await settle()
-    check(smoother.losses === 0, `kept while hidden and just back (losses ${smoother.losses})`)
+    check(smoother.losses === 0 && !out.done, `kept while hidden 76 s and just back (losses ${smoother.losses}, ask ${out.done ? out.err : 'waiting'})`)
     answer(posted[0].key)
     await settle()
     check(out.ok, 'and it answers')
+  }
+
+  console.log('5b. phone real sharedLent: street ask + 21 s stall + smoother ask + 10 s stall stays alive, and genuine hang terminates & recreates worker')
+  {
+    const origWorker = globalThis.Worker
+    const workers = []
+    class FakeWorker {
+      constructor() {
+        this.posted = []
+        this.listeners = new Map()
+        this.terminated = false
+        workers.push(this)
+      }
+      addEventListener(type, fn) {
+        let list = this.listeners.get(type); if (!list) this.listeners.set(type, list = [])
+        list.push(fn)
+      }
+      postMessage(msg) { this.posted.push(msg) }
+      emit(type, ev) {
+        if (type === 'message') this.onmessage?.(ev)
+        if (type === 'error') this.onerror?.(ev)
+        for (const fn of this.listeners.get(type) ?? []) fn(ev)
+      }
+      terminate() { this.terminated = true }
+    }
+    globalThis.Worker = FakeWorker
+    setBudgetTier('phone')
+    try {
+      visibility.length = 0
+      const smoother = createSmoother({ lent, sharedLent, refit() {}, fineCarSpec: {}, adoptFineCarLook() {} })
+      check(smoother.facePool !== null, 'phone createSmoother uses real sharedLent facePool')
+      let streetBusy = true
+      let streetErrors = 0
+      const streetPeer = smoother.facePool.attach({
+        busy: () => streetBusy,
+        onMessage() {},
+        onError() { streetBusy = false; streetErrors++ },
+      })
+      // 1. Street peer spawns the shared worker and posts a request, then main thread stalls 21 s.
+      streetPeer.get().postMessage({ street: 1 })
+      stall(21_000)
+      // 2. Smoother posts on the same already-live worker, then main thread stalls another 10 s.
+      const out1 = watch(smoother.askSmoother({ raw: 1 }, 10_000))
+      stall(10_000)
+      await settle()
+      check(
+        smoother.losses === 0 && !out1.done && workers.length === 1 && !workers[0].terminated,
+        `real sharedLent ignores pre-existing 21 s stall + 10 s stall (losses=${smoother.losses}, workers=${workers.length})`,
+      )
+      const ask1 = workers[0].posted.find((m) => typeof m.key === 'number')
+      workers[0].emit('message', { data: { key: ask1.key, faces: new Uint32Array(2), filled: 1 } })
+      streetBusy = false
+      streetPeer.rest()
+      await settle()
+      check(out1.ok, 'sharedLent smoother receives its answer after the stalls')
+
+      // 3. Genuine 20 s hang on phone sharedLent terminates worker, notifies peers, and next ask recreates & succeeds.
+      const out2 = watch(smoother.askSmoother({ raw: 2 }, 10_000))
+      step(21_000)
+      await settle()
+      check(
+        smoother.losses === 1 && out2.done && !out2.ok && workers[0].terminated && streetErrors === 1,
+        `genuine hang terminates shared worker and fails peers (losses=${smoother.losses}, terminated=${workers[0].terminated}, streetErrors=${streetErrors})`,
+      )
+      const out3 = watch(smoother.askSmoother({ raw: 3 }, 10_000))
+      check(workers.length === 2 && !workers[1].terminated, `next ask recreates a fresh shared worker (workers=${workers.length})`)
+      const ask3 = workers[1].posted.find((m) => typeof m.key === 'number')
+      workers[1].emit('message', { data: { key: ask3.key, faces: new Uint32Array(2), filled: 1 } })
+      await settle()
+      check(out3.ok && smoother.losses === 1, 'recreated shared worker answers cleanly')
+    } finally {
+      setBudgetTier('desktop')
+      globalThis.Worker = origWorker
+    }
   }
 } finally {
   restore()
