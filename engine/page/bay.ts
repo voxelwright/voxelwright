@@ -3042,7 +3042,7 @@ export async function ground(core: object, x0: number, z0: number, x1: number, z
     else await Promise.race([Promise.all(coming), new Promise((r) => { timer = setTimeout(() => { late = true; r(null) }, within) })])
   } finally {
     clearTimeout(timer)
-    if (pins) pins.push(...wanted); else unpin(wanted)
+    if (pins) pins.push(...wanted); else letGo(wanted)
   }
   if (retired.has(core)) return 'failed'
   if (late) for (const { key } of keysOf(x0, z0, x1, z1, level, size)) { const t = mine.get(key); if (t && !t.ready && rest) resting.set(key, Infinity) }
@@ -3063,9 +3063,11 @@ export async function preloadGround(core: object, boxes: readonly (readonly numb
  * a second `unpin` of it changes nothing, and a count never goes below zero (`free` reads a negative one as held).
  */
 export const unpin = (pins: object[]) => {
-  for (const t of pins as Held[]) t.waiters = Math.max(0, (t.waiters ?? 1) - 1)
+  letGo(pins as Held[])
   pins.length = 0
 }
+/** Lowers each tile's waiter count once without emptying the list: `ground` still reads its tiles afterwards. */
+function letGo(tiles: readonly Held[]) { for (const t of tiles) t.waiters = Math.max(0, (t.waiters ?? 1) - 1) }
 
 /** Load and pin just the fine tiles a placement probe reads. Each place gets its own readiness result. */
 export async function withGroundAt<T>(
