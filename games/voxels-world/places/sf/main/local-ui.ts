@@ -18,6 +18,8 @@ import {
   end,
   lists,
   memory,
+  offlineTier,
+  releasePointer,
   tally,
   underfoot,
   warm,
@@ -29,6 +31,7 @@ import { loading } from '../../../../../engine/page/loading.ts'
 import { LOCAL, MASTER, RULES } from '../../../../../engine/page/local.ts'
 import { carsPackFetch } from '../../../../../engine/page/pack.ts'
 import { fetchStored } from '../../../../../engine/page/stored.ts'
+import { OfflinePlace, trickle } from '../../../../../engine/page/offline.ts'
 import { save, type CarKind } from '../../../../../engine/page/save.ts'
 import { SIDE, type World } from '../../../../../engine/page/world.ts'
 import type { Heavens, Almanac } from '../../../../../engine/page/sky-api.ts'
@@ -881,6 +884,13 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
     // Load realm-ui.ts and play-hud.ts eagerly for playable SF so the Boot P0 gate (#1611) finishes mounting
     // them behind the opaque loading cover; keep landing deferred past `afterNearPaint`.
     const engineSoundSetting = { modes: engineSounds, get: () => getEngineSound(), set: (m: EngineSound) => setEngineSound(m) }
+    // The Place kept on this device (#1623): offered where the page reads a release; a paused download or a newer
+    // release carries on by itself on an unmetered desktop or the installed app (offline.ts `trickle`).
+    const offlinePointer = releasePointer()
+    const offlinePlace = offlinePointer && deps.place
+      ? new OfflinePlace({ id: deps.place.id, name: deps.place.name, pointer: offlinePointer }, { tier: offlineTier(), storage: navigator.storage })
+      : null
+    if (offlinePlace) trickle(offlinePlace)
     const uiTrigger = globalThis.VW_LANDING ? afterNearPaint : Promise.resolve()
     uiReady = behind('ui', uiTrigger.then(() => Promise.all([
       import('../../../../../engine/page/realm-ui.ts'),
@@ -979,6 +989,8 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
         ...(query.get('sound') !== '0' ? { radio: () => openRadioPicker() } : {}),
         // The servers (#526, lobbies.ts): where the realm's rule allows lobbies and a master is known, out of any lobby; fetched when first pressed.
         saved: { forget: () => savedGame.forget(), playIntro: () => savedGame.playIntro() },
+        // Keep the Place on this device (#1623, offline.ts): whatever Place this page runs, by its manifest's id and name.
+        ...(offlinePlace ? { offline: offlinePlace } : {}),
         ...(MASTER && !joined ? {
           servers: () => {
             if (agreed('list')) void import('../../../../../engine/page/lobbies.ts').then((l) => l.open({ master: MASTER!, hud: over, input: controls, door: null }))

@@ -893,13 +893,32 @@ if (uniqueUncached.length >= 4) {
   }
 }
 let raw = 0, br = 0, code = 0, codeBr = 0, compressed = uniqueUncached.length
+const sentOf = new Map()
 for (const { file, size, cached, media } of entries) {
   const brSize = !media && existsSync(cached) ? statSync(cached).size : size
   // Worth it only where it is smaller, and never for video or music (H.264 and AAC are squeezed already; the eggs').
   if (!media && brSize < size) cloneFile(cached, `${file}.br`)
   const sent = media ? size : Math.min(brSize, size)
+  sentOf.set(file, sent)
   raw += size; br += sent
   if (!relative(out, file).startsWith(join('sf', 'releases'))) { code += size; codeBr += sent }
+}
+// What each release object costs on the wire, by its sha256 (#1623): the page's offline download shows the exact size
+// for a device's tier (page/offline.ts). Written after the Brotli copies, beside the manifest, which it leaves alone.
+{
+  const relDir = join(out, 'sf', dirname(pointer.manifest)), sizes = {}
+  const walk = (o) => {
+    if (Array.isArray(o)) { for (const v of o) walk(v); return }
+    if (!o || typeof o !== 'object') return
+    if (typeof o.path === 'string' && typeof o.sha256 === 'string') {
+      const at = join(relDir, o.path)
+      const sent = sentOf.get(at) ?? (existsSync(`${at}.br`) ? statSync(`${at}.br`).size : existsSync(at) ? statSync(at).size : undefined)
+      if (sent !== undefined) sizes[o.sha256] = sent
+    } else for (const v of Object.values(o)) walk(v)
+  }
+  walk(manifest)
+  writeFileSync(join(relDir, 'wire.json'), JSON.stringify({ version: 1, sizes }))
+  console.log(`  wire sizes: ${Object.keys(sizes).length} release objects in wire.json`)
 }
 
 const mb = (n) => `${(n / 1048576).toFixed(1)} MB`

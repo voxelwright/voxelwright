@@ -4,7 +4,7 @@
 import { actions } from '../../../../../engine/page/actions.ts'
 import { getActiveAppHsm } from '../../../../../engine/runtime/app-hsm.ts'
 import { RoadGraphStreamPredictor } from '../../../../../engine/page/road-stream.ts'
-import { ON as BAY_ON, warm, withGroundAt } from '../../../../../engine/page/bay.ts'
+import { ON as BAY_ON, keepRaceCorridor, warm, withGroundAt } from '../../../../../engine/page/bay.ts'
 import { boxes as boxEdit, type Edit } from '../../../../../engine/page/edits.ts'
 import type { Feature } from '../../../../../engine/page/feature-registry.ts'
 import type { RaceTunerFeature } from '../../../../../engine/page/features/race-tuner.ts'
@@ -208,7 +208,12 @@ export async function initRacingBoot(deps: RacingBootDeps): Promise<RacingBootHa
             x: line[0] / M, z: line[1] / M, line, lookX: 0, lookZ: -1, vx: 0, vz: 0,
             steer: 0, brake: 0, handbrake: false, yawRate: 0,
           })
-          await Promise.all([warm(line[0], line[1], 1100, undefined, hint, corners), deps.waitForGrid(line[0], line[1])])
+          // Every object a lap can ask for goes to the content-addressed store before the countdown (#1623), so the
+          // laps make no requests. A failure here still races: what did not come is asked for as before.
+          await Promise.all([
+            keepRaceCorridor(line).catch(() => null),
+            warm(line[0], line[1], 1100, undefined, hint, corners), deps.waitForGrid(line[0], line[1]),
+          ])
         },
         drive: alive.race,
         wrecked: () => !!alive.riding?.state?.wrecked,

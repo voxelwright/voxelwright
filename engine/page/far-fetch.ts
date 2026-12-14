@@ -7,7 +7,8 @@
 import { brotliDecoder } from './brotli.ts'
 import { farFaces, farHeader } from './far-faces.ts'
 import { isPackCached, readPackedBytes } from './pack.ts'
-import { fetchStored } from './stored.ts'
+import { tileStore } from './tile-store.ts'
+import { fetchStored, readStored } from './stored.ts'
 import { releaseBuffer } from './wasm.ts'
 
 /** What the page asks for: absolute URLs, because a worker resolves relative ones against its own script. */
@@ -50,7 +51,12 @@ export async function unpackFar<H extends { grouped?: boolean }>(buf: ArrayBuffe
  */
 export async function readFar<H extends { grouped?: boolean }>(ask: FarAsk, signal: AbortSignal | null): Promise<FarRead<H>> {
   let buf: ArrayBuffer | null = null
-  if (ask.pack && ask.member) {
+  // A tile kept by its digest (a kept Place or a race's corridor, offline.ts) comes before its pack: no request at all.
+  if (ask.hash && tileStore.enabled) {
+    const hit = await readStored(ask.hash)
+    if (hit && (ask.size < 0 || hit.byteLength === ask.size)) buf = hit
+  }
+  if (!buf && ask.pack && ask.member) {
     // `readPackedBytes` copies the member, so its buffer is ours alone: transfer it, never the cached pack (#544).
     const bytes = await readPackedBytes(ask.pack, ask.member, ask.priority, ask.packHash)
     if (bytes && (ask.size < 0 || bytes.byteLength === ask.size)) buf = bytes.buffer

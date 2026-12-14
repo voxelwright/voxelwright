@@ -1236,3 +1236,13 @@ html.riding #realm :is(.act, .held, .tools, .cues), html.riding #realm :is(.act,
     #realm .fly { grid-auto-flow: column; order: 2; }
   }
 }
+/* ── Offline play (#1623): a recessed track whose fill is the share kept ── */
+#realm-sky .offline-lede, #realm-sky .offline-used, #realm-sky .offline-ios { margin: 0 0 6px; font: 400 11.5px/1.35 var(--vx-font); color: var(--vx-hw-ink-dim); }
+#realm-sky .offline-used:empty { display: none; }
+#realm-sky .offline-said { display: block; margin: 0 0 6px; font-variant-numeric: tabular-nums; }
+#realm-sky .offline-said:empty { display: none; }
+#realm-sky .offline-meter { position: relative; block-size: 8px; margin: 0 0 6px; border-radius: 4px; background: rgb(0 0 0 / .45); box-shadow: inset 0 1px 2px rgb(0 0 0 / .6); overflow: hidden; }
+#realm-sky .offline-meter[hidden] { display: none; }
+#realm-sky .offline-fill { position: absolute; inset: 0 auto 0 0; inline-size: var(--offline-done, 0%); background: var(--vx-led-on, #2ee578); transition: inline-size .3s ease-out; }
+#realm-sky .offline-keys { margin-block-end: 6px; }
+@media (prefers-reduced-motion: reduce) { #realm-sky .offline-fill { transition: none; } }

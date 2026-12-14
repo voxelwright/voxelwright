@@ -1,0 +1,348 @@
+// Stream R5 (#1623): a Place kept on the device, a race corridor kept before its countdown, and the update from one
+// release to the next, through the real store (tile-store.ts), downloader and planner (offline.ts) and the real readers'
+// first step (stored.ts `fetchStored` for terrain, far-fetch.ts `readFar` for the far model, with its pack in front).
+// The network is a counted stand-in serving a synthetic release with Brotli copies; OPFS is the in-memory fixture.
+//   (a) a release bump that changes 5% of the hashes downloads only those, and prunes the old ones;
+//   (b) after the corridor is kept, three laps make no network request; without it they do;
+//   (c) the store stays under its caps: kept wire copies are the compressed bytes, cooked tiles are bounded, and
+//       neither the cache nor cooked tiles ever evict a kept Place.
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { createHash } from 'node:crypto'
+import { brotliCompressSync, constants } from 'node:zlib'
+import { opfsFixture } from './lib/opfs.mjs'
+import { TileStore, tileStore } from '../page/tile-store.ts'
+import { OfflinePlace, planCorridor, planPlace, keepCorridor, trickleAllowed, CORRIDOR_REACH } from '../page/offline.ts'
+import { fetchStored } from '../page/stored.ts'
+import { readFar } from '../page/far-fetch.ts'
+import { wantsFarDetail, FINEST_BAND } from '../page/far-stream.ts'
+import { offlineView, formatBytes } from '../page/offline-ui.ts'
+
+const ORIGIN = 'http://vw.test'
+const GiB = 1024 ** 3
+const sha = b => createHash('sha256').update(b).digest('hex')
+// Compressible like real tiles: a seeded pattern with runs, so Brotli copies are a fraction of the decoded size.
+function body(seed, n = 6000) {
+  const out = Buffer.alloc(n)
+  let x = seed * 2654435761 >>> 0
+  for (let i = 0; i < n; i++) { if (i % 64 === 0) x = (x * 1103515245 + 12345) >>> 0; out[i] = (x >>> (i % 24)) & 0x0f }
+  return out
+}
+
+/** A synthetic release: three terrain levels and a three-band far model over the same ground (cells). */
+function makeRelease(changed = new Set(), salt = 1) {
+  const files = new Map(), levels = []
+  const put = (path, seed) => { const b = body(seed + (changed.has(path) ? salt * 7919 : 0)); files.set(path, b); return { path, bytes: b.length, sha256: sha(b) } }
+  const grids = [[2500, 20, 10], [10000, 5, 3], [40000, 2, 1]]
+  grids.forEach(([size, nx, nz], level) => {
+    const tiles = {}
+    for (let j = 0; j < nz; j++) for (let i = 0; i < nx; i++) tiles[`${i}_${j}`] = put(`tiles/${level}/${i}_${j}.bay`, level * 1000 + j * 50 + i)
+    levels.push({ level, size, gstep: 1, tiles, sea: [] })
+  })
+  const far = { size: 5000, bands: [4, 1, 0], tiles: {} }
+  for (let j = 0; j < 5; j++) for (let i = 0; i < 10; i++) {
+    far.tiles[`${i}_${j}`] = [0, 1, 2].map(k => (k < 2 || (i < 4 && j < 2)) ? put(`far/${k}/${i}_${j}.far`, 5000 + k * 100 + j * 10 + i) : null)
+  }
+  const manifest = { version: 1, frame: 'test', levels, far, names: {}, credits: [] }
+  const json = Buffer.from(JSON.stringify(manifest))
+  const release = sha(json)
+  const sizes = {}
+  const br = new Map()
+  for (const [path, b] of files) {
+    const c = brotliCompressSync(b, { params: { [constants.BROTLI_PARAM_QUALITY]: 5 } })
+    br.set(path, c)
+    sizes[sha(b)] = c.length
+  }
+  return { manifest, json, release, files, br, wire: { version: 1, sizes } }
+}
+
+/** The network: serves one release at a time, counts every tile and far request (both the `.br` and the plain address). */
+function network() {
+  const net = { current: null, requests: 0, paths: [] }
+  net.fetch = async (input) => {
+    const url = new URL(String(input instanceof Request ? input.url : input))
+    const r = net.current
+    if (url.pathname === '/sf/current.json') return Response.json({ version: 1, release: r.release, manifest: `/releases/${r.release}/manifest.json` })
+    const m = /^\/releases\/([0-9a-f]{64})\/(.*)$/.exec(url.pathname)
+    if (!m || m[1] !== r.release) return new Response(null, { status: 404 })
+    const path = m[2]
+    if (path === 'manifest.json') return new Response(r.json)
+    if (path === 'wire.json') return Response.json(r.wire)
+    net.requests++
+    net.paths.push(path)
+    if (path.endsWith('.br')) { const c = r.br.get(path.slice(0, -3)); return c ? new Response(c) : new Response(null, { status: 404 }) }
+    const b = r.files.get(path)
+    return b ? new Response(b) : new Response(null, { status: 404 })
+  }
+  return net
+}
+
+const net = network()
+globalThis.fetch = net.fetch
+const fixture = opfsFixture(64 * GiB)
+// The readers (stored.ts, far-fetch.ts) use the page's one store: point it at the fixture.
+tileStore.backend = fixture.storage
+const place = (store = tileStore) => new OfflinePlace({ id: 'sf', name: 'San Francisco', pointer: new URL('/sf/current.json', ORIGIN) }, { store, fetch: net.fetch, tier: 'desktop' })
+
+test('(a) a release bump with 95% unchanged hashes downloads only the 5% that changed, and prunes the rest', async () => {
+  await tileStore.clear()
+  const one = makeRelease()
+  net.current = one
+  const p = place()
+  const s0 = await p.refresh()
+  assert.equal(s0.state, 'none')
+  const objects = planPlace(one.manifest, one.release, new URL(`${ORIGIN}/releases/${one.release}/manifest.json`), 'desktop', one.wire).objects
+  assert.equal(s0.plan.exact, true)
+  assert.equal(s0.plan.wireBytes, objects.reduce((n, o) => n + one.wire.sizes[o.hash], 0), 'size shown is the exact wire size')
+  net.requests = 0
+  await p.download()
+  assert.equal(p.snapshot.state, 'kept', p.snapshot.message)
+  assert.equal(net.requests, objects.length, 'first download fetches every object once')
+  assert.ok(net.paths.every(x => x.endsWith('.br')), 'only Brotli copies were asked for')
+
+  // 5% of the release changes (10 of the 200 finest terrain tiles).
+  const changed = new Set(Object.values(one.manifest.levels[0].tiles).slice(0, 10).map(r => r.path))
+  const two = makeRelease(changed)
+  net.current = two
+  const s1 = await p.refresh()
+  assert.equal(s1.state, 'update')
+  const changedWire = [...changed].reduce((n, path) => n + two.br.get(path).length, 0)
+  assert.equal(s1.plan.wireBytes, changedWire, 'the update shows only what changed')
+  net.requests = 0; net.paths = []
+  await p.download()
+  assert.equal(p.snapshot.state, 'kept')
+  assert.equal(net.requests, changed.size, `update fetched ${net.requests}, expected ${changed.size}`)
+  assert.deepEqual(new Set(net.paths.map(x => x.slice(0, -3))), changed)
+  const held = await tileStore.held('wire')
+  const now = planPlace(two.manifest, two.release, new URL(`${ORIGIN}/releases/${two.release}/manifest.json`), 'desktop', two.wire).objects
+  assert.equal(held.size, now.length, 'orphaned hashes were pruned')
+  for (const path of changed) assert.ok(!held.has(sha(one.files.get(path))), 'an old hash is gone')
+
+  // An interrupted update keeps the release before it whole and resumes where it stopped.
+  const three = makeRelease(changed, 2)
+  net.current = three
+  await p.refresh()
+  let fetched = 0
+  const stopping = new OfflinePlace(p.source, { store: tileStore, fetch: net.fetch, tier: 'desktop',
+    fetchCopy: async (...a) => { if (++fetched === 4) stopping.pause(); const { fetchWireCopy } = await import('../page/stored.ts'); return fetchWireCopy(...a) } })
+  await stopping.download()
+  const afterStop = await tileStore.held('wire')
+  for (const o of now) assert.ok(afterStop.has(o.hash), 'the kept release is whole after an interrupted update')
+  assert.equal((await tileStore.place('sf')).release, two.release)
+  net.requests = 0
+  await stopping.download()
+  assert.equal(stopping.snapshot.state, 'kept')
+  assert.ok(net.requests <= changed.size - 3, `resume fetched ${net.requests}`)
+})
+
+test('(b) a kept race corridor makes no network request across three laps; without it the laps do', async () => {
+  const r = makeRelease()
+  net.current = r
+  const base = new URL(`${ORIGIN}/releases/${r.release}/manifest.json`)
+  // A circuit over the terrain grid (cells).
+  const line = [3000, 3000, 40000, 3000, 40000, 20000, 3000, 20000, 3000, 3000]
+  const lap = async () => {
+    const asked = new Set()
+    for (let p = 0; p + 3 < line.length; p += 2) for (let t = 0; t < 1; t += 0.05) {
+      const x = line[p] + (line[p + 2] - line[p]) * t, z = line[p + 1] + (line[p + 3] - line[p + 1]) * t
+      // Terrain a lap asks for: what the world streams round the eye at each level (corridor reach less a margin).
+      for (const l of r.manifest.levels) {
+        const reach = CORRIDOR_REACH.levels[l.level] * 0.8
+        for (const [key, rec] of Object.entries(l.tiles)) {
+          const [i, j] = key.split('_').map(Number)
+          const dx = Math.max(i * l.size - x, 0, x - (i + 1) * l.size), dz = Math.max(j * l.size - z, 0, z - (j + 1) * l.size)
+          if (Math.hypot(dx, dz) <= reach) asked.add(rec)
+        }
+      }
+      // The far model: the coarse band to the horizon, detail where far-stream.ts would ask for it on a 1080-line desktop picture.
+      for (const [key, bands] of Object.entries(r.manifest.far.tiles)) {
+        const [i, j] = key.split('_').map(Number)
+        const size = r.manifest.far.size
+        const dx = Math.max(i * size - x, 0, x - (i + 1) * size), dz = Math.max(j * size - z, 0, z - (j + 1) * size)
+        const d = Math.hypot(dx, dz)
+        const fx = Math.max(Math.abs(x - i * size), Math.abs(x - (i + 1) * size)), fz = Math.max(Math.abs(z - j * size), Math.abs(z - (j + 1) * size))
+        bands.forEach((rec, k) => {
+          if (!rec) return
+          const want = k === 0 ? d < 160_000 : wantsFarDetail(k, false, true, true, d, fx * fx + fz * fz, 1100, 0.75, [4, 1][k - 1] * 936)
+          if (want) asked.add(rec)
+        })
+      }
+    }
+    for (const rec of asked) {
+      const url = new URL(rec.path, base).href
+      if (rec.path.endsWith('.far')) {
+        // The real far reader, with its pack in front: a kept tile must be read before the pack is asked for.
+        await readFar({ url, hash: rec.sha256, pack: new URL('packs/far.pack', base).href, packHash: 'f'.repeat(64), member: rec.path, size: rec.bytes }, null).catch(() => {})
+      } else {
+        const answer = await fetchStored(url, {}, rec.sha256)
+        assert.ok(answer.ok)
+        await answer.arrayBuffer()
+      }
+    }
+    await tileStore.settled()
+    return asked.size
+  }
+  // Without the corridor: the laps ask the network (the first lap at least), so the gate can fail.
+  await tileStore.clear()
+  net.requests = 0
+  await lap()
+  assert.ok(net.requests > 0, 'a lap with nothing kept asks the network')
+
+  await tileStore.clear()
+  net.requests = 0
+  const kept = await keepCorridor(r.manifest, r.release, base, 'desktop', line, { wire: r.wire })
+  const detail = await kept.detail
+  console.log('corridor', { core: kept.plan.objects.length, detail: detail.plan.objects.length, fetched: net.requests })
+  assert.equal(net.requests, kept.plan.objects.length + detail.plan.objects.length)
+  net.requests = 0; net.paths = []
+  let asked = 0
+  for (let i = 0; i < 3; i++) asked += await lap()
+  assert.ok(asked > 100)
+  assert.equal(net.requests, 0, `laps made ${net.requests} requests: ${net.paths.slice(0, 5).join(', ')}`)
+})
+
+test('(c) the store stays under its caps: compressed wire copies, bounded cooked tiles, kept Places never evicted', async () => {
+  await tileStore.clear()
+  const r = makeRelease()
+  net.current = r
+  const store = new TileStore(fixture.storage, 2 * 1024 * 1024, 512 * 1024)
+  const p = place(store)
+  await p.refresh()
+  await p.download()
+  assert.equal(p.snapshot.state, 'kept')
+  const objects = planPlace(r.manifest, r.release, new URL(`${ORIGIN}/releases/${r.release}/manifest.json`), 'desktop', r.wire).objects
+  const decoded = objects.reduce((n, o) => n + o.bytes, 0)
+  let u = await store.usage()
+  // Every kept copy is the Brotli bytes plus a one-byte flag, never the decoded tile.
+  assert.equal(u.offline, objects.reduce((n, o) => n + r.wire.sizes[o.hash] + 1, 0))
+  assert.ok(u.offline < decoded / 3, `kept ${formatBytes(u.offline)} for ${formatBytes(decoded)} decoded`)
+  // Cooked tiles far past their cap, and cache past the cache's: both stay bounded and the kept Place stays whole.
+  const big = n => new Blob([new Uint8Array(n)])
+  for (let i = 0; i < 40; i++) await store.put(sha(Buffer.from(`cooked${i}`)), 'bayc2-test', big(64 * 1024))
+  for (let i = 0; i < 40; i++) await store.put(sha(Buffer.from(`cache${i}`)), 'wire', big(96 * 1024))
+  u = await store.usage()
+  assert.ok(u.cooked <= 512 * 1024, `cooked ${u.cooked}`)
+  assert.ok(u.cache + u.cooked <= 2 * 1024 * 1024, `cache ${u.cache} + cooked ${u.cooked}`)
+  const held = await store.held('wire')
+  for (const o of objects) assert.ok(held.has(o.hash), 'the kept Place survives cache pressure')
+  // Clearing removes everything.
+  await p.clear()
+  u = await store.usage()
+  assert.equal(u.offline + u.cache + u.cooked, 0)
+  assert.equal(p.snapshot.state, 'none')
+})
+
+test('tiers, corridor parts and the trickle policy', () => {
+  const r = makeRelease()
+  const base = new URL(`${ORIGIN}/releases/${r.release}/manifest.json`)
+  const phone = planPlace(r.manifest, r.release, base, 'phone', r.wire), desk = planPlace(r.manifest, r.release, base, 'desktop', r.wire)
+  assert.equal(desk.objects.length - phone.objects.length, 8, 'a phone leaves out the finest far band only')
+  assert.ok(phone.objects.every(o => !o.url.includes(`/far/${FINEST_BAND}/`)))
+  const line = [3000, 3000, 9000, 3000]
+  const core = planCorridor(r.manifest, r.release, base, 'desktop', line, r.wire, 'core')
+  assert.ok(core.objects.every(o => o.url.includes('/tiles/') || o.url.includes('/far/0/')), 'the countdown waits for terrain and the coarse band only')
+  const nav = (connection, touch, standalone) => ({ navigator: { connection, maxTouchPoints: touch ? 5 : 0 }, matchMedia: q => ({ matches: q.includes('pointer') ? touch : standalone }) })
+  assert.equal(trickleAllowed(nav({ type: 'wifi' }, false, false)), true, 'desktop on Wi-Fi')
+  assert.equal(trickleAllowed(nav({ saveData: true }, false, false)), false, 'Save-Data')
+  assert.equal(trickleAllowed(nav({ type: 'cellular' }, true, true)), false, 'cellular, even installed')
+  assert.equal(trickleAllowed(nav(undefined, true, false)), false, 'a phone tab that does not say its link')
+  assert.equal(trickleAllowed(nav(undefined, true, true)), true, 'the installed app with no link info')
+  assert.equal(trickleAllowed(nav({ effectiveType: '3g' }, false, false)), false, 'a slow link')
+  const v = offlineView({ state: 'none', plan: { wireBytes: 712e6, exact: true, objects: 1 }, progress: null, usage: { offline: 0, cache: 0, cooked: 0 }, persisted: null, message: '' }, 'San Francisco')
+  assert.equal(v.get, 'Download San Francisco (712 MB)')
+})
+
+// Review findings (#1623, cross-provider review): each fails on the code before its fix.
+test('a payload that fails to write is never reported held, and its reservation is released', async () => {
+  const f = opfsFixture(64 * GiB)
+  const store = new TileStore(f.storage)
+  const root = await f.storage.getDirectory()
+  const getFileHandle = root.getFileHandle
+  // The second payload's write throws something other than a quota error.
+  root.getFileHandle = async (name, o) => {
+    const h = await getFileHandle(name, o)
+    if (name.startsWith('b'.repeat(64))) return { ...h, createWritable: () => ({ write() { throw new DOMException('gone', 'InvalidStateError') }, close() {}, abort: async () => {} }) }
+    return h
+  }
+  const kept = await store.putMany('wire', [{ hash: 'a'.repeat(64), data: new Blob(['x']) }, { hash: 'b'.repeat(64), data: new Blob(['y']) }])
+  assert.deepEqual([...kept], ['a'.repeat(64)])
+  const held = await store.held('wire')
+  assert.ok(held.has('a'.repeat(64)) && !held.has('b'.repeat(64)), 'the failed payload is not held')
+  // A reservation a dead tab left behind (pending flag) is never held either.
+  const index = JSON.parse(await f.files.get('index').text())
+  index.files['c'.repeat(64) + '.wire'] = [10, 1, 1]
+  f.files.set('index', new Blob([JSON.stringify(index)]))
+  assert.ok(!(await store.held('wire')).has('c'.repeat(64)))
+})
+
+test('cancel during the claim never brings the Place back, and a second press starts no second run', async () => {
+  await tileStore.clear()
+  net.current = makeRelease()
+  const p = place()
+  await p.refresh()
+  let runs = 0
+  const fetchCopy = async (...a) => { runs++; const { fetchWireCopy } = await import('../page/stored.ts'); return fetchWireCopy(...a) }
+  const q = new OfflinePlace(p.source, { store: tileStore, fetch: net.fetch, tier: 'desktop', fetchCopy })
+  const one = q.download(), two = q.download()
+  await q.cancel()
+  await Promise.all([one, two])
+  await tileStore.settled()
+  assert.equal(await tileStore.place('sf'), null, 'the cancelled Place stays dropped')
+  assert.equal(q.snapshot.state, 'none')
+  // Two presses, one run: every object is fetched once.
+  const objects = (await q.refresh()).plan.objects
+  runs = 0
+  await Promise.all([q.download(), q.download()])
+  assert.equal(q.snapshot.state, 'kept')
+  assert.ok(runs <= objects, `fetched ${runs} for ${objects} objects`)
+})
+
+test('the cache gives way to a kept Place when space is short', async () => {
+  const f = opfsFixture(4 * 1024 * 1024)
+  const store = new TileStore(f.storage)
+  // Cache a recent release still lists, so only room (not orphan pruning) can take it.
+  const cached = Array.from({ length: 12 }, (_, i) => sha(Buffer.from(`c${i}`)))
+  await store.remember(sha(Buffer.from('recent')), cached)
+  for (const h of cached) await store.put(h, 'wire', new Blob([new Uint8Array(100_000)]))
+  const before = await store.usage()
+  assert.ok(before.cache > 1_000_000)
+  const hashes = Array.from({ length: 34 }, (_, i) => sha(Buffer.from(`k${i}`)))
+  assert.ok(await store.keepPlace('sf', { hashes, release: 'r', complete: false }))
+  const kept = await store.putMany('wire', hashes.map(hash => ({ hash, data: new Blob([new Uint8Array(100_000)]) })))
+  assert.equal(kept.size, 34, 'all of the kept Place fits once the cache gives way')
+  const u = await store.usage()
+  assert.ok(u.offline + u.cache <= 4 * 1024 * 1024 * 0.9, `offline ${u.offline} + cache ${u.cache}`)
+})
+
+test('another context clearing the store, an unreadable release and a restart right after cancel', async () => {
+  // Two stores over one OPFS (a second tab, the far worker): one clears, the other keeps working.
+  const f = opfsFixture(64 * GiB)
+  let dirGone = false
+  const live = await f.storage.getDirectory()
+  const storage = { estimate: f.storage.estimate, getDirectory: async () => ({
+    getDirectoryHandle: async () => { dirGone = false; return { ...live, getFileHandle: async (n, o) => { if (dirGone) throw new DOMException('', 'NotFoundError'); return live.getFileHandle(n, o) } } },
+    removeEntry: async () => { f.files.clear(); dirGone = true },
+  }) }
+  const a = new TileStore(storage), b = new TileStore(storage)
+  assert.ok(await a.put('a'.repeat(64), 'wire', new Blob(['x'])))
+  await b.clear()
+  assert.ok(await a.put('b'.repeat(64), 'wire', new Blob(['y'])), 'the other store writes after a clear elsewhere')
+  assert.ok((await a.held('wire')).has('b'.repeat(64)))
+
+  // A release that cannot be read leaves the section usable, not stuck on Downloading.
+  net.current = makeRelease()
+  const broken = new OfflinePlace({ id: 'x', name: 'X', pointer: new URL('/nowhere/current.json', ORIGIN) }, { store: tileStore, fetch: async () => new Response('{}'), tier: 'desktop' })
+  await broken.download()
+  assert.equal(broken.snapshot.state, 'error')
+
+  // Cancel, then download again at once: the first run's late cleanup never drops the second run's claim.
+  await tileStore.clear()
+  const p = place()
+  await p.refresh()
+  const first = p.download()
+  await p.cancel()
+  const second = p.download()
+  await Promise.all([first, second])
+  assert.equal(p.snapshot.state, 'kept')
+  assert.ok((await tileStore.place('sf'))?.complete, 'the second run’s claim stands')
+})
