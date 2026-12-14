@@ -428,47 +428,51 @@
     [data-panel="bay-run"] .vx-event-banner { font-size: 10px; padding: 4px 7px; gap: 6px; }
     [data-panel="bay-run"] .scanner { font-size: 12px; margin-top: 4px; padding: 4px 7px; line-height: 1.24; }
   }
-  [data-panel="north-beach"] { position:absolute; inset-block-start:max(12px,env(safe-area-inset-top)); left:50%; transform:translateX(-50%); display:grid; grid-template-columns:auto auto; justify-content:center; align-items:center; gap:5px; width:min(500px,calc(100% - 60px)); font:600 13px/1.3 var(--vx-font,system-ui); text-align:center; font-variant-numeric:tabular-nums; }
-  [data-panel="north-beach"] :is(.vx-event-banner,button,.nb-line) { padding:7px 11px; border:1px solid #ffffff26; border-radius:6px; background:var(--vx-hw-face,#172027); color:#f8f6ef; }
-  [data-panel="north-beach"] .vx-event-banner-title { color:#ffbb70; }
-  [data-panel="north-beach"] .vx-event-banner-detail { color:#f8f6ef; }
-  [data-panel="north-beach"] .nb-line { grid-column:1/-1; grid-row:2; justify-self:center; padding-block:5px; text-wrap:pretty; }
-  [data-panel="north-beach"] button { pointer-events:auto; cursor:pointer; font:inherit; min-height:38px; touch-action:manipulation; }
-  [data-panel="north-beach"] button:first-child { background:#ffb266; color:#171e24; }
-  [data-panel="north-beach"] button:first-child[data-damage] { background:#ff825c; }
-  html:has([data-panel="stunts"][data-state="active"]) [data-panel="north-beach"] .nb-line { visibility:hidden; }
-  @media (hover: hover) and (pointer: fine) { [data-panel="north-beach"] button:hover { filter: brightness(1.1); } }
-  [data-panel="north-beach"] .nb-actions { display:flex; gap:4px; }
-  [data-panel="north-beach"][hidden], [data-panel="north-beach"] [hidden], html:is(.drawer,.choosing,.map-open,.phone-open,.garage-work) [data-panel="north-beach"] { display:none; }
-  html:has([data-panel="north-beach"]:not([hidden])) [data-panel="stunts"] { top:calc(env(safe-area-inset-top,0px) + 104px); }
+  :is([data-panel="north-beach"],[data-panel="free-roam"]) { position:absolute; inset-block-start:max(12px,env(safe-area-inset-top)); left:50%; transform:translateX(-50%); display:grid; grid-template-columns:auto auto; justify-content:center; align-items:center; gap:5px; width:min(500px,calc(100% - 60px)); font:600 13px/1.3 var(--vx-font,system-ui); text-align:center; font-variant-numeric:tabular-nums; }
+  :is([data-panel="north-beach"],[data-panel="free-roam"]) :is(.vx-event-banner,button,.nb-line) { padding:7px 11px; border:1px solid #ffffff26; border-radius:6px; background:var(--vx-hw-face,#172027); color:#f8f6ef; }
+  :is([data-panel="north-beach"],[data-panel="free-roam"]) .vx-event-banner-title { color:#ffbb70; }
+  :is([data-panel="north-beach"],[data-panel="free-roam"]) .vx-event-banner-detail { color:#f8f6ef; }
+  :is([data-panel="north-beach"],[data-panel="free-roam"]) .nb-line { grid-column:1/-1; grid-row:2; justify-self:center; padding-block:5px; text-wrap:pretty; }
+  :is([data-panel="north-beach"],[data-panel="free-roam"]) button { pointer-events:auto; cursor:pointer; font:inherit; min-height:38px; touch-action:manipulation; }
+  :is([data-panel="north-beach"],[data-panel="free-roam"]) button:first-child { background:#ffb266; color:#171e24; }
+  :is([data-panel="north-beach"],[data-panel="free-roam"]) button:first-child[data-damage] { background:#ff825c; }
+  html:has([data-panel="stunts"][data-state="active"]) :is([data-panel="north-beach"],[data-panel="free-roam"]) .nb-line { visibility:hidden; }
+  @media (hover: hover) and (pointer: fine) { :is([data-panel="north-beach"],[data-panel="free-roam"]) button:hover { filter: brightness(1.1); } }
+  :is([data-panel="north-beach"],[data-panel="free-roam"]) .nb-actions { display:flex; gap:4px; }
+  :is([data-panel="north-beach"],[data-panel="free-roam"])[hidden], :is([data-panel="north-beach"],[data-panel="free-roam"]) [hidden], html:is(.drawer,.choosing,.map-open,.phone-open,.garage-work) :is([data-panel="north-beach"],[data-panel="free-roam"]) { display:none; }
+  html:has(:is([data-panel="north-beach"],[data-panel="free-roam"]):not([hidden])) [data-panel="stunts"] { top:calc(env(safe-area-inset-top,0px) + 104px); }
   @media (max-width:700px), (max-height:500px) {
-    [data-panel="north-beach"] { inset-block-start:max(5px,env(safe-area-inset-top)); width:min(390px,calc(100% - 90px)); font-size:11px; gap:3px; }
-    [data-panel="north-beach"] :is(.vx-event-banner,.nb-line,button) { padding:4px 6px; }
-    [data-panel="north-beach"] .vx-event-banner { font-size:10px; gap:6px; }
+    :is([data-panel="north-beach"],[data-panel="free-roam"]) { inset-block-start:max(5px,env(safe-area-inset-top)); width:min(390px,calc(100% - 90px)); font-size:11px; gap:3px; }
+    :is([data-panel="north-beach"],[data-panel="free-roam"]) :is(.vx-event-banner,.nb-line,button) { padding:4px 6px; }
+    :is([data-panel="north-beach"],[data-panel="free-roam"]) .vx-event-banner { font-size:10px; gap:6px; }
     [data-panel="north-beach"]:has(button + button:not([hidden])) { grid-template-columns:auto; }
-    [data-panel="north-beach"] .nb-actions { justify-content:center; }
+    :is([data-panel="north-beach"],[data-panel="free-roam"]) .nb-actions { justify-content:center; }
   }
   html:has([data-panel="bay-run"]:not([hidden])) :is(#where,[data-panel="phone-toast"]),
-  html:has([data-panel="north-beach"]:not([hidden])) #where { visibility:hidden; }
+  html:has(:is([data-panel="north-beach"],[data-panel="free-roam"]):not([hidden])) #where { visibility:hidden; }
   @media (pointer:coarse) and (orientation:portrait) {
     /* The map, gauge, camera and phone own the first two rows. */
-    [data-panel="bay-run"], [data-panel="north-beach"] { inset-block-start:calc(env(safe-area-inset-top,0px) + 118px); }
+    [data-panel="bay-run"], :is([data-panel="north-beach"],[data-panel="free-roam"]) { inset-block-start:calc(env(safe-area-inset-top,0px) + 118px); }
     [data-panel="bay-run"] { width:calc(100% - 28px); }
     [data-panel="bay-run"] .vx-event-banner { margin:0 auto 0 0; max-width:calc(100% - 68px); min-height:44px; justify-content:center; }
     [data-panel="bay-run"] button { left:auto; right:0; min-height:44px; }
     [data-panel="bay-run"] .scanner { margin-top:8px; font-size:13px; padding:6px 10px; }
-    [data-panel="north-beach"] { width:calc(100% - 24px); }
-    [data-panel="north-beach"] button { min-height:44px; }
+    :is([data-panel="north-beach"],[data-panel="free-roam"]) { width:calc(100% - 24px); }
+    :is([data-panel="north-beach"],[data-panel="free-roam"]) button { min-height:44px; }
     html:has([data-panel="north-beach"]:not([hidden])) [data-panel="stunts"] { top:calc(env(safe-area-inset-top,0px) + 225px); }
+    html:has([data-panel="free-roam"]:not([hidden])) [data-panel="stunts"] { top:calc(env(safe-area-inset-top,0px) + 178px); }
   }
   @media (pointer:coarse) and (orientation:landscape) {
     /* Give the mission the middle of the sky. Use the normal two-row
        driving controls so radio and camera remain within thumb reach. */
-    html[data-hud].driving:has(:is([data-panel="bay-run"],[data-panel="north-beach"]):not([hidden])) [data-panel="living"] .drive-util { top:calc(var(--m-top) + 52px); right:var(--m-right); }
-    html[data-hud].driving:has(:is([data-panel="bay-run"],[data-panel="north-beach"]):not([hidden])) [data-panel="living"] .drive-util [data-act="repair"] { top:calc(var(--m-top) + 104px); }
-    [data-panel="bay-run"], [data-panel="north-beach"] { width:min(380px,calc(100% - 472px - env(safe-area-inset-left) - env(safe-area-inset-right))); left:calc(50% + 18px); inset-block-start:max(8px,env(safe-area-inset-top)); }
+    html[data-hud].driving:has(:is([data-panel="bay-run"],:is([data-panel="north-beach"],[data-panel="free-roam"])):not([hidden])) [data-panel="living"] .drive-util { top:calc(var(--m-top) + 52px); right:var(--m-right); }
+    html[data-hud].driving:has(:is([data-panel="bay-run"],:is([data-panel="north-beach"],[data-panel="free-roam"])):not([hidden])) [data-panel="living"] .drive-util [data-act="repair"] { top:calc(var(--m-top) + 104px); }
+    [data-panel="bay-run"], :is([data-panel="north-beach"],[data-panel="free-roam"]) { width:min(380px,calc(100% - 472px - env(safe-area-inset-left) - env(safe-area-inset-right))); left:calc(50% + 18px); inset-block-start:max(8px,env(safe-area-inset-top)); }
     [data-panel="bay-run"] button { min-height:44px; }
   }
+  [data-panel="free-roam"] .vx-event-banner { display:grid; gap:2px; line-height:1.25; }
+  [data-panel="free-roam"] .vx-event-banner-title { color:#7deed1; }
+  [data-panel="free-roam"] button { min-width:52px; min-height:44px; }
   /* Driving stunt & combo HUD (stunts.ts): slim bolted hardware readout, hidden until scoring, banking, or busting. */
   [data-panel="stunts"] { position: absolute; left: 50%; top: max(18px, calc(env(safe-area-inset-top, 0px) + 12px)); transform: translateX(-50%) scale(1); display: none; flex-direction: column; align-items: center; gap: 3px; min-width: 180px; max-width: min(340px, calc(100vw - 28px)); padding: 6px 13px 8px; border-radius: 6px; border: 1.5px solid var(--vx-hw-rim-hi, rgb(196 222 236 / 0.28)); background: var(--vx-hw-face, linear-gradient(180deg, #2a363f 0%, #212c34 100%)); color: var(--vx-hw-ink, #f2ede4); pointer-events: none; font-variant-numeric: tabular-nums; box-shadow: 0 1px 0 var(--vx-hw-rim-hi, rgb(196 222 236 / 0.24)) inset, 0 8px 24px rgba(0, 0, 0, 0.48); overflow: hidden; opacity: 1; transition: opacity 0.22s ease-out, border-color 0.2s ease-out, transform 0.18s cubic-bezier(0.22, 1, 0.36, 1); }
   /* On non-plain workshop pages where #hud status line is shown top-left, sit cleanly below it. */

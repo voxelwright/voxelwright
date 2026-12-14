@@ -2111,7 +2111,7 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
   // Listen for street crash events as a secondary impact source (filtered strictly to the ridden vehicle via `ridden`/`thingId`, #411)
   const onCrashEvent = (ev: Event) => {
     const riding = opts.alive.riding
-    if (!riding || !cargo.items.length) return
+    if (!riding || !cargo.items.length || northBeach?.arriving) return
     const det = (ev as CustomEvent<{ speed?: number; force?: number; at?: readonly [number, number, number]; ridden?: boolean; thingId?: number }>).detail
     if (!det) return
     if (det.ridden === false) return
@@ -2269,6 +2269,7 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
 
   const northBeach = opts.northBeach ? createNorthBeach(opts, opts.northBeach, {
     available: () => !shift.active && !activeOrders.length,
+    arrived() { lastStruck = opts.alive.struck.at(-1) ?? null },
     pickup(shop, greeting) {
       const model = vehicleIdOf(opts.alive.riding)
       if (model && model !== profile.activeVehicle) {
@@ -2437,7 +2438,10 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
     wasRiding = ridingNow
 
     // 4. Step CargoBay continuous physics + check real vehicle collision impacts from alive.struck!
-    const tel = opts.alive.telemetry
+    // A run picked up across town must never inherit a skid or a strike
+    // from before the food was loaded. Cooling still runs during placement.
+    const arriving = northBeach?.arriving
+    const tel = arriving ? null : opts.alive.telemetry
     const stepRes = cargo.step(stepDt, {
       moving: ridingNow && (tel?.kmh ?? 0) > 2,
       kmh: tel?.kmh ?? 0,
@@ -2453,7 +2457,7 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
     const struck = opts.alive.struck
     if (!struck.length) {
       lastStruck = null
-    } else if (mountedThisFrame) {
+    } else if (mountedThisFrame || arriving) {
       lastStruck = struck[struck.length - 1]
     } else {
       const idx = lastStruck ? struck.lastIndexOf(lastStruck) : -1

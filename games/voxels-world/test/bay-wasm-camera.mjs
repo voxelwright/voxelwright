@@ -4,9 +4,10 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
-import * as bay from '../page/bay.ts'
-import { useFineCore, wasmFaces } from '../page/fine-core.ts'
-import { camera, viewProjection } from '../probe/gpu.ts'
+import * as bay from '../../../engine/page/bay.ts'
+import { streetGround } from '../places/sf/main/play-features.ts'
+import { useFineCore, wasmFaces } from '../../../engine/page/fine-core.ts'
+import { camera, viewProjection } from '../../../engine/probe/gpu.ts'
 
 const failures = []
 const check = (ok, what) => {
@@ -183,14 +184,46 @@ check(
   check(bay.holding(core).every((n) => n === 0), 'timed-out placement releases its pins')
 }
 
+// The car has passed the trap. Streaming can reclaim the start while the
+// worker is preparing a retry, even when it was ready on the button press.
+for (const outcome of ['settled', 'failed', 'swapped']) {
+  const core = { ...fakeCore, memory: new WebAssembly.Memory({ initial: 2 }) }
+  let owner = core, released = 0
+  const start = streetGround({
+    getInner: () => owner,
+    async prepareLanding() {
+      await pause(5)
+      bay.forget(core, 0)
+      check(start.ready(2500, 250), 'retry keeps the page road through worker preparation')
+      if (outcome === 'failed') return null
+      if (outcome === 'swapped') owner = {}
+      return () => { released++ }
+    },
+  })
+  // A start on a tile corner needs all four packs.
+  await bay.ground(core, 24710, 2210, 25290, 2790, 1)
+  assert.ok(start.ready(2500, 250))
+  const release = await start.warm(2500, 250)
+  assert.equal(!!release, outcome === 'settled')
+  await pause(5)
+  bay.forget(core, 0)
+  if (release) {
+    check(start.ready(2500, 250) && !released, 'both roads stay loaded until the car settles')
+    release()
+    await pause(5)
+    bay.forget(core, 0)
+  }
+  check(bay.holding(core)[0] === 0 && released === (outcome === 'failed' ? 0 : 1), 'retry releases both holds when ' + outcome)
+}
+
 // ── 2. Wasm >>> 0 pointer & view helper (#398 box 9) ───────────────────────────────────────
 console.log('2. Wasm >>> 0 pointer & view helper')
 
 let wasmMod = null
 try {
-  wasmMod = await import('../page/wasm.ts')
+  wasmMod = await import('../../../engine/page/wasm.ts')
 } catch (err) {
-  check(false, `import ../page/wasm.ts failed: ${err.code || err.message}`)
+  check(false, `import ../../../engine/page/wasm.ts failed: ${err.code || err.message}`)
 }
 
 if (wasmMod) {
@@ -289,7 +322,7 @@ if (wasmMod) {
 
 // Source audit: bay.ts and fine-core.ts must route all wasm memory typed-array views through wasmView.
 const rawMemViewRe = /new\s+(?:Uint8|Uint16|Uint32|Int8|Int16|Int32|Float32|Float64|BigInt64|BigUint64)Array\s*\([^)]*memory\.buffer/g
-for (const rel of ['../page/bay.ts', '../page/fine-core.ts']) {
+for (const rel of ['../../../engine/page/bay.ts', '../../../engine/page/fine-core.ts']) {
   const src = readFileSync(new URL(rel, import.meta.url), 'utf8')
   const rawMatches = src.match(rawMemViewRe) ?? []
   check(rawMatches.length === 0, `${rel} has 0 raw memory.buffer TypedArray views (found ${rawMatches.length})`)

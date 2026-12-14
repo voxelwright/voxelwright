@@ -193,6 +193,8 @@ export interface CruiserUnit {
   seesPlayer: boolean
   /** Next simTime (s) when this cruiser refreshes its LOS raycast. */
   nextLosAt?: number
+  /** Sim time when this unit can see and drive through the fallen scaffold. */
+  blockedUntil?: number
   /** Whether this cruiser has already deployed foot officers for the current stop. */
   deployed: boolean
   /** Last routed macro target node/position signature. */
@@ -688,7 +690,7 @@ export class PoliceSystem {
       if (c.state === 'wrecked' || c.state === 'standing_down' || c.state === 'patrolling') { c.seesPlayer = false; continue }
       const d = Math.hypot(c.x - player.x, c.z - player.z)
       if (d < nearestCopDist) nearestCopDist = d
-      if (player.indoors || d > sightRange) {
+      if (player.indoors || d > sightRange || this.simTime < (c.blockedUntil ?? 0)) {
         c.seesPlayer = false
         continue
       }
@@ -1052,6 +1054,24 @@ export class PoliceSystem {
     if (reason !== 'reset') this.events.push({ type: 'cleared', reason })
   }
 
+  /** A falling scaffold only buys time against cars following through its lane.
+   * Units on other roads and officers on foot keep their own sight lines. */
+  breakPursuit(x: number, y: number, z: number, ax: number, az: number): number {
+    let delayed = 0
+    for (const c of this.cruisers) {
+      if (c.state !== 'pursuing' && c.state !== 'searching') continue
+      const dx = x - c.x, dz = z - c.z, behind = dx * ax + dz * az
+      if (behind < -15 || behind > 350 || Math.abs(dx * az - dz * ax) > 85 || Math.abs(y - c.y) > 52) continue
+      c.blockedUntil = this.simTime + 4
+      c.replanAt = c.nextLosAt = c.blockedUntil
+      c.seesPlayer = false
+      c.stuckFor = 0
+      this.world.guideCruiser(c.id, c.x, c.z, 0)
+      delayed++
+    }
+    return delayed
+  }
+
   private clearAllUnits(removeCruisers: boolean): void {
     const keepPatrolling = !removeCruisers && Boolean(this.world.streetCruisers)
     for (const c of this.cruisers) {
@@ -1059,6 +1079,7 @@ export class PoliceSystem {
       c.seesPlayer = false
       c.deployed = false
       c.stuckFor = 0
+      c.blockedUntil = c.nextLosAt = 0
       if (removeCruisers) {
         this.world.removeCruiser(c.id)
       } else {
@@ -1182,7 +1203,7 @@ export class PoliceSystem {
 
       // Recycle cruisers that fell far behind or got wedged out of sight.
       const moved = Math.hypot(c.x - c.lastMoveX, c.z - c.lastMoveZ)
-      if (moved > 25 || c.state === 'stopped') {
+      if (moved > 25 || c.state === 'stopped' || this.simTime < (c.blockedUntil ?? 0)) {
         c.lastMoveX = c.x
         c.lastMoveZ = c.z
         c.stuckFor = 0
@@ -1284,6 +1305,7 @@ export class PoliceSystem {
       const c = this.cruisers[i]
       if (c.state === 'wrecked' || c.state === 'standing_down' || c.state === 'patrolling') continue
 
+      if (this.simTime < (c.blockedUntil ?? 0)) continue
       const distToPlayer = Math.hypot(c.x - player.x, c.z - player.z)
       const shouldStopForFoot =
         this.phase === 'wanted' &&

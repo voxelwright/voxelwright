@@ -150,6 +150,8 @@ export interface Mode {
   readonly terminal?: boolean
   /** A key going down (its `code`). True if this mode took it. */
   key?(code: string, e: KeyboardEvent): boolean | void
+  /** A single pad press, after dialogs and before the ordinary play bindings. */
+  padNav?(action: PadNav): boolean
   /** A click with the pointer held, or a tap on the use button. True if this mode took it. */
   use?(): boolean | void
   /** The wheel, by the event's `deltaY`. True if this mode took it. */
@@ -534,7 +536,12 @@ export function input(
     return took
   }
   /** Every live mode that was in the middle of something calls it off, and a press that is down ends. */
-  const cancel = () => { release(); releaseAim(); each(mode => { mode.cancel?.() }) }
+  const cancel = () => {
+    const count = stack.length, current = top()
+    release(); releaseAim()
+    each(mode => { mode.cancel?.() })
+    return stack.length < count || top() !== current
+  }
   const live = (name: string) => {
     for (let i = stack.length - 1; i >= 0; i--) { if (stack[i].name === name) return true; if (stack[i].solid) return false }
     return false
@@ -597,6 +604,7 @@ export function input(
     }
     if (!scope) {
       // A solid mode that takes every key (the tool wheel, an instrument) is steered by its keys: the d-pad is the arrows.
+      if (each(mode => mode.padNav?.(act))) return true
       const t = top()
       if (!t?.solid || !t.every) return false
       const code = act === 'accept' ? 'Enter' : act === 'back' ? 'Escape' : `Arrow${act[0].toUpperCase()}${act.slice(1)}`
@@ -672,14 +680,9 @@ export function input(
     }
     // (With ⌘ down a Mac sends no keyup for the letter: it is not held, or it would walk on for good. #383)
     if (!e.metaKey || !/^(Key|Digit)/.test(e.code)) down.add(e.code)
-    if (e.code === 'Escape') {
-      const beforeCount = stack.length
-      const beforeTop = top()
-      cancel()
-      if (stack.length < beforeCount || top() !== beforeTop) {
-        e.preventDefault()
-        return true
-      }
+    if (e.code === 'Escape' && cancel()) {
+      e.preventDefault()
+      return true
     }
     if (!top()?.every && !still() && !inDialog(e.target) && runAlways(e.code, e)) {
       if (e.code === 'Escape') e.preventDefault()
@@ -727,7 +730,7 @@ export function input(
       releaseAim()
     }
   })
-  hsm.onPointerUnlockCancel(() => { cancel() })
+  hsm.onPointerUnlockCancel(cancel)
   canvas.addEventListener('mousedown', (e) => {
     pressTaken = false
     if (phone || still()) return

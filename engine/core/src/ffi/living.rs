@@ -136,6 +136,12 @@ pub extern "C" fn living_wear(id: u32, wear: f32) -> u32 {
     INSTANCE.with_borrow_mut(|i| moving(i).set_wear(id, wear) as u32)
 }
 
+/// Add a share of a tank to a rolling vehicle (#1475).
+#[unsafe(no_mangle)]
+pub extern "C" fn living_refill(id: u32, share: f32) -> u32 {
+    INSTANCE.with_borrow_mut(|i| moving(i).refill(id, share) as u32)
+}
+
 thread_local! {
     static LIVING_DAMAGE_OUT: RefCell<[u32; bodies::LIVING_DAMAGE_WORDS]> =
         const { RefCell::new([0u32; bodies::LIVING_DAMAGE_WORDS]) };

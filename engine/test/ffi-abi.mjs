@@ -159,7 +159,7 @@ const snake = (s) => s.replace(/[A-Z]/g, (c) => `_${c.toLowerCase()}`)
   for (const [name, n] of tags) eq(`record ${n}`, tags.filter((t) => t[1] === n).map((t) => t[0]).join(' and '), name)
   const page = { POSE: POSE_TAG, SKIN_CLIP: SKIN_CLIP_TAG, DISPLAY_CUT }
   for (const m of /^const (EDIT = 1, .*)$/m.exec(told)?.[1].matchAll(/(\w+) = (\d+)/g) ?? []) page[m[1]] = +m[2]
-  for (const name of ['EDIT', 'EDIT_BOXES', 'DISPLAY_CUT', 'FELLED', 'SKIN_CLIP']) eq(`the page reads ${name}`, page[name], Object.fromEntries(tags)[name])
+  for (const name of ['EDIT', 'EDIT_BOXES', 'DISPLAY_CUT', 'FELLED', 'PLOUGH', 'SKIN_CLIP']) eq(`the page reads ${name}`, page[name], Object.fromEntries(tags)[name])
   eq("the page's kinds of record are all different", new Set(Object.values(page)).size, Object.keys(page).length)
 
   // ── Binary stream layouts (`MOVES`/`BORN`/`LIVE`/`EDIT`/`FLOW`/`POSE` & peers, #1499) ──

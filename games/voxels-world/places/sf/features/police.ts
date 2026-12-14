@@ -74,6 +74,7 @@ export interface PoliceFeature extends Feature<'police', PoliceInit> {
   onGarageRespray(): boolean
   /** Directly set wanted level (0..5) for QA / Studio / testing. */
   setWanted(stars: number): void
+  breakPursuit(x: number, y: number, z: number, ax: number, az: number): number
   /** Clear wanted level immediately. */
   clear(): void
   /** Call Fixer to clear wanted (1★..4★). */
@@ -283,6 +284,7 @@ export const policeFeature: PoliceFeature = {
     return cleared
   },
 
+  breakPursuit(x, y, z, ax, az) { return sys?.breakPursuit(x, y, z, ax, az) ?? 0 },
   setWanted(stars) {
     if (!sys || !o) return
     const p = o.player()

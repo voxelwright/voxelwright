@@ -4,14 +4,14 @@
 // and personal bests kept in the save (save.prefs). Zero CPU/DOM overhead when parked or not driving.
 import type { Hud } from './hud.ts'
 import type { Living } from './living.ts'
-import { STRUCK_ROAD_LOAD, type Struck } from './told.ts'
+import { STRUCK_POST, STRUCK_ROAD_LOAD, type Struck } from './told.ts'
 import { BUS, type Sound } from './sound/sound.ts'
 import type { Patch } from './sound/patch.ts'
 import { tagCue } from './sound/ai.ts'
 import { save } from './save.ts'
 import { EVENT_BANNER_SLOT } from './hud-shell.ts'
 
-export type StuntKind = 'drift' | 'air' | 'spin' | 'nearmiss' | 'speed'
+export type StuntKind = 'drift' | 'air' | 'spin' | 'nearmiss' | 'speed' | 'smash'
 export type StuntPhase = 'idle' | 'active' | 'banked' | 'busted'
 
 export interface StuntEvent {
@@ -94,7 +94,17 @@ export interface StreetStunts {
   settle(score: number): void
 }
 
+/** Only the scorer knows where a slide or flight began and whether it banked. */
+export interface StuntSpotter {
+  readonly awaitingBank: boolean
+  award(kind: 'air' | 'drift', metres: number, start: readonly number[]): void
+  crash(speed: number): void
+  settle(score: number): void
+}
+
 export interface StuntEngine {
+  spotter: StuntSpotter | null
+  smash(label: string, points: number): void
   step(sample: StuntSample): void
   stepIdle(dt: number, dismounted?: boolean): void
   nearMiss(detail?: NearMissDetail): boolean
@@ -124,7 +134,7 @@ export interface Stunts {
 const STORAGE_KEY = 'voxelwright.stunts.v1'
 const GRACE_SECONDS = 2.8
 const MAX_MULTIPLIER = 5
-const BUST_IMPACT_SPEED = 45 // cells/s (4.5 m/s hard wall/car impact)
+export const BUST_IMPACT_SPEED = 45 // cells/s (4.5 m/s hard wall/car impact)
 const BANK_BANNER_SECONDS = 1.65
 const BUST_BANNER_SECONDS = 1.5
 const FADE_TAIL_SECONDS = 0.32
@@ -232,6 +242,8 @@ export function createStuntEngine(o: {
   let pendingDriftM = 0
   let pendingJumpM = 0
   let streetStunts: StreetStunts | null = null
+  let spotter: StuntSpotter | null = null
+  let driftStart: readonly number[] = []
   let street: string | null = null
   let driftStreet = ''
   let moving = false
@@ -319,6 +331,7 @@ export function createStuntEngine(o: {
     const payout = streetEligible ? streetScore : 0
     streetEligible = true
     streetStunts?.settle(payout)
+    spotter?.settle(payout)
   }
 
   const ensureActive = (kind: StuntKind): boolean => {
@@ -372,6 +385,7 @@ export function createStuntEngine(o: {
       if (chain.length > 16) chain.shift()
       pendingDriftM = Math.max(pendingDriftM, driftDistM)
       streetStunts?.award(driftStreet, 'drift', driftDistM)
+      spotter?.award('drift', driftDistM, driftStart)
       grace = GRACE_SECONDS
     }
     driftActive = false
@@ -603,6 +617,7 @@ export function createStuntEngine(o: {
               : `Airborne ${m}m`
           pendingJumpM = Math.max(pendingJumpM, landedDistM)
           awardInstant('air', airLabel, pts, landedDistM)
+          spotter?.award('air', landedDistM, airStart)
         } else if (up <= 0.55 && (phase === 'active' || wasShown)) {
           bust()
           return
@@ -616,6 +631,7 @@ export function createStuntEngine(o: {
     // 3. Drift scoring (continuous speed × slip angle while grounded & sliding)
     const driftingNow = sample.drifting && grounded && moving
     if (driftingNow) {
+      if (driftTime === 0) driftStart = prevAt
       driftStreet = street ?? ''
       driftOffTime = 0
       driftTime += dt
@@ -708,7 +724,12 @@ export function createStuntEngine(o: {
     if (phase === 'active') {
       if (!driftActive && !airShown && !(speedSustained && speedAwarded)) {
         grace = Math.max(0, grace - dt)
-        if (grace <= 0) bank(!inAir && grounded && up > 0.65)
+        if (grace <= 0) {
+          // A kerb can lift a wheel on this exact frame. For a pending
+          // dare, wait for a clean touchdown or a real bust before paying.
+          const clean = !inAir && grounded && up > 0.65
+          if (clean || !spotter?.awaitingBank) bank(clean)
+        }
       }
     } else if (phase === 'banked' || phase === 'busted') {
       bannerTimer = Math.max(0, bannerTimer - dt)
@@ -744,6 +765,11 @@ export function createStuntEngine(o: {
     bank: () => bank(),
     resetSession,
     setStreetStunts(sink) { resetSession(); streetStunts = sink },
+    get spotter() { return spotter },
+    set spotter(sink) { spotter = sink },
+    smash(label, points) {
+      if (isDrivingNow && phase !== 'busted') awardInstant('smash', label, points)
+    },
     get phase() { return phase },
     get records() { return { ...records } },
     get onFeedback() { return onFeedback },
@@ -859,10 +885,11 @@ export function stunts(o: {
     const riding = o.alive.riding
     if (!riding || (riding.controls ?? 'drive') !== 'drive') return
     const detail = (e as CustomEvent<CrashDetail | undefined>).detail
-    if (!detail || typeof detail.speed !== 'number' || detail.speed <= BUST_IMPACT_SPEED) return
+    if (!detail || typeof detail.speed !== 'number' || !Number.isFinite(detail.speed) || detail.speed <= BUST_IMPACT_SPEED) return
     if (detail.ridden === false) return
     if (typeof detail.thingId === 'number' && detail.thingId !== riding.id) return
     if (detail.ridden !== true && detail.thingId !== riding.id) return
+    core.spotter?.crash(detail.speed)
     if (core.bust()) render()
   }
   addEventListener('voxelwright:nearmiss', onNearMiss)
@@ -959,7 +986,8 @@ export function stunts(o: {
     const idx = lastStruck ? list.lastIndexOf(lastStruck) : -1
     for (let i = idx + 1; i < list.length; i++) {
       const s = list[i]
-      if ((s.a === ridingId || s.b === ridingId) && (s.flags & 3) !== 0 && !(s.flags & STRUCK_ROAD_LOAD)) impactsBuf.push(s.speed)
+      if ((s.a === ridingId || s.b === ridingId) && (s.flags & 3) !== 0 && !(s.flags & STRUCK_ROAD_LOAD)
+        && !(core.spotter && s.flags & STRUCK_POST)) impactsBuf.push(s.speed)
     }
     lastStruck = list[list.length - 1]
     return impactsBuf

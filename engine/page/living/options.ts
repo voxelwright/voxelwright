@@ -16,6 +16,8 @@ export interface LivingOptions {
   /** Says that something is to move, so that the solver is asked for steps again. */
   wake(): void
   piece(id: number): Piece | undefined
+  /** Last solver pose, including non-tick replies such as repairs. Both tuples are borrowed. */
+  reported?(piece: Piece): { toPos: Piece['pos']; toRot: Piece['rot'] } | undefined
   /** The page's keys and pointer (input.ts): riding is a mode of its own there. */
   input: Input
   /** What is shown over the picture (hud.ts): the cue beside a thing, the card while riding. */

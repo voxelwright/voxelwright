@@ -201,9 +201,11 @@ Continue the approved script in Acts 1 and 2. The shutter closes, Mack takes the
 
 ## Pillar 10 — Post-Intro Loop, Economy & Recovery (`v1:loop`)
 
-### Driving without a job (December 12)
+### Driving without a job (#1475, December 12)
 
-Make free roam rewarding across San Francisco, independent of the intro. Give landmarks readable jumps, breakable shortcuts that stay open and pursuit breakers. Offer short street dares on approach, one-button retries, personal bests and minimap ghosts. Let creative collisions with roadside props feed boost and combos, and let bystanders and local FM respond to nearby stunts and wrecks.
+Give drivers reasons to roam San Francisco with no job active and no story progress required. At landmarks, let them read the street, smash through a striped fence, launch off a ramp and drop scaffolding in the path of a pursuit. Remember just the sections their car actually broke. Leave the rest to discover on another lap.
+
+Offer jump, drift and speed dares as a driver pulls up. Let them keep driving or retry in one press, with a personal best and minimap ghost for each spot alongside the existing street records and delivery ghost. Feed real roadside smashes into boost and stunt chains. Give nearby bystanders and local FM time to react to big stunts and wrecks, and a cooldown before they speak again. Keep this play independent of the intro, garage onboarding and phone setup.
 
 ### North Beach in free roam (#1455, December 12)
 
