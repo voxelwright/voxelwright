@@ -636,7 +636,7 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
       cells: () => world.showFurnitureCells(), lost: isStopped,
     }))
   }
-  // Asked for now, with the march made and the heavy passes not yet: its patience runs while its pipelines wait for a compile slot (#1461).
+  // Asked for now, with the march made and the heavy passes not yet asked for, so that its pipelines are ahead of theirs for a compile slot: its patience counts the wait (#1461).
   void ensureFurniture()
 
   const resetGi = () => {

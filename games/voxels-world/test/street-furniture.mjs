@@ -1005,6 +1005,33 @@ test('a step through a portal and back beside a street lamp: it is drawn in ever
   }
 })
 
+// The page's compiles wait their turn, two at a time (pipeline-registry.ts), and the patience counts the wait.
+test('behind a queue of slow compiles the view runs out of patience; in the queue ahead of them it opens', async () => {
+  const { createRenderPipelineAsync } = await import('../../../engine/page/pipeline-registry.ts')
+  const { createFurnitureView } = await import('../../../engine/page/street-furniture-view.ts')
+  const said = console.warn
+  console.warn = () => {}
+  try {
+    for (const [ahead, opens] of [[true, true], [false, false]]) {
+      const { device } = fakeGpu(), of = createFurniture()
+      let reached
+      const queued = new Promise((r) => { reached = r })
+      device.createRenderPipelineAsync = ({ label }) => { if (label === 'street-furniture') reached(); return new Promise((done) => setTimeout(() => done({ label }), 40)) }
+      let cells = 0, open = null
+      const ask = () => { open = openFurniture({ view: () => createFurnitureView(device, 'rgba16float', of), sparks: async () => ({ destroy() {} }), cells: () => { cells++ }, lost: () => false, patience: 200 }, of) }
+      // Sixteen heavy passes, two at a time, 40 ms each: 320 ms of queue, over the 200 ms the view is given.
+      // (It reaches the queue only after its module and its shader check, so it is ahead only of what is asked for later than that.)
+      if (ahead) { ask(); await queued }
+      const heavy = Array.from({ length: 16 }, (_, k) => createRenderPipelineAsync(device, { label: `heavy-${k}` }, { warmPhase: 'first5m' }))
+      if (!ahead) ask()
+      await open
+      assert.deepEqual([furnitureView() !== null, cells], opens ? [true, 0] : [false, 1], ahead ? 'ahead of them' : 'behind them')
+      await Promise.all(heavy)
+      setFurnitureView(null)
+    }
+  } finally { console.warn = said }
+})
+
 test('two worlds whose makers differ over the cells are both left pending by a trade, the premise above', async () => {
   fakeGpu()
   const said = [globalThis.location, globalThis.Worker]
