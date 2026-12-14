@@ -21,6 +21,7 @@ Builds and ships the Cloudflare Workers. `voxelwright` serves the San Francisco 
 | `data.mjs`, `data.json` | The realm's data bundle and the release that holds it. |
 | `ship.mjs` | One-command local deploy (`--dev` ships to `dev.voxels.world`). |
 | `publish.sh` | CI's deploy, live check and rollback (`dev` for `voxelwright-dev` or `production` for `voxelwright` + `zahynailo`). Actions only. |
+| `migrate.mjs`, `feedback-db.mjs`, `migrations/` | Applies the feedback database's pending migrations with `wrangler d1 migrations apply --remote` before `publish.sh` deploys a world Worker (`--list` shows what is pending); `feedback-db.mjs` names each target's database for the config and the migration. Migrations only add: the old Worker still serves while they run. |
 | `release.mjs` | Records a verified deploy as a GitHub Release (`vYYYY.MM.DD.N`) with grouped, meaningful release notes. |
 | `*-rule*.json` | Single Redirect rules on the two zones. |
 | `studio.mjs` | `https://voxels.world/studio/`. `publish` uploads this commit's Car Podium build (`engine/podium/build.mjs`) as a `studio-<12 hex>` prerelease; `assemble` writes `dist-studio/` (hub, latest showroom, Audio Studio, Finish & Fittings, headers and redirects). |

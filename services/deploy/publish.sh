@@ -122,12 +122,15 @@ publish() (
 case "$target" in
   dev)
     echo "Deploying dev world Worker (voxelwright-dev at https://dev.voxels.world); rolls back if its live check fails." >> "$GITHUB_STEP_SUMMARY"
+    # Pending feedback-database migrations first: the new Worker may read what they add (migrate.mjs).
+    node migrate.mjs dev
     publish voxelwright-dev world-dev https://dev.voxels.world dist-world-dev 2>&1 | sed -u 's/^/[voxelwright-dev] /'
     ;;
   production|prod)
     # The two Workers are independent, so they deploy and are checked side by side, each with its own scratch files and its
     # own rollback. Each is waited on by itself: one failing never hides the other's outcome, and the step fails if either did.
     echo "Both Workers build one at a time, then are checked side by side; each rolls itself back if its own live check fails." >> "$GITHUB_STEP_SUMMARY"
+    node migrate.mjs production
     publish voxelwright world https://voxels.world dist-world 2>&1 | sed -u 's/^/[voxelwright] /' & world=$!
     publish zahynailo "" https://zahynailo.dev dist 2>&1 | sed -u 's/^/[zahynailo] /' & site=$!
     rc=0
