@@ -179,13 +179,13 @@ const quiet = async (signal?: AbortSignal) => {
   }
 }
 
-export interface Progress { done: number; total: number; wireBytes: number; totalWire: number; fetched: number }
+export interface Progress { checking?: boolean; done: number; total: number; wireBytes: number; totalWire: number; fetched: number }
 export interface DownloadOptions {
   store?: TileStore
   signal?: AbortSignal
   concurrency?: number
   valid?: () => boolean
-  onProgress?(p: Progress): void
+  onProgress?(p: Progress): void | Promise<void>
   /** Fetches one object's wire copy (stored.ts `fetchWireCopy`; the checks count requests through a stand-in). */
   fetchCopy?: typeof fetchWireCopy
 }
@@ -215,7 +215,7 @@ export async function downloadObjects(objects: readonly PlanObject[], o: Downloa
 async function downloadMissing(objects: readonly PlanObject[], held: Map<string, number>, o: DownloadOptions): Promise<Downloaded> {
   const store = o.store ?? tileStore, fetchCopy = o.fetchCopy ?? fetchWireCopy
   const { missing: todo, progress } = coverage(objects, held)
-  o.onProgress?.({ ...progress })
+  await o.onProgress?.({ ...progress })
   let batch: { hash: string; data: Blob; wire: number }[] = [], batchBytes = 0
   let flushing: Promise<void> = Promise.resolve()
   const flush = () => {
@@ -227,7 +227,7 @@ async function downloadMissing(objects: readonly PlanObject[], held: Map<string,
       if (kept.size < items.length) throw new StorageFullError()
       progress.done += items.length
       progress.wireBytes += items.reduce((n, i) => n + i.wire, 0)
-      o.onProgress?.({ ...progress })
+      await o.onProgress?.({ ...progress })
     })
     flushing = run.catch(() => {})
     return run
@@ -468,6 +468,11 @@ export class OfflinePlace {
     }
     let progress: Progress | null = null
     if (record?.offline && p && !this.run) {
+      try { await this.store.reconcileWire() }
+      catch {
+        if (!stale()) this.set({ state: 'error', message: 'Could not check storage on this device.' })
+        return this.snapshot
+      }
       const checked = coverage(p.objects, await this.store.held('wire'))
       progress = checked.progress
       // A phone claim omits desktop detail. Even cached detail needs a claim to survive eviction.
@@ -509,6 +514,7 @@ export class OfflinePlace {
       if (stale()) return
       if (!p) { this.run = null; this.set({ state: 'error', message: 'The place’s release could not be read. Check the connection.' }); return }
       const est = await this.deps.storage?.estimate?.().catch(() => null)
+      await this.store.reconcileWire()
       const held = await this.store.held('wire')
       const { cache, cooked } = await this.store.usage()
       const old = await this.store.place(this.source.id)
@@ -531,7 +537,9 @@ export class OfflinePlace {
       if (!ok) throw new Error('This browser would not keep the place.')
       const persisted = await this.deps.storage?.persist?.().catch(() => false) ?? null
       if (stale()) return
-      this.set({ state: 'downloading', persisted, message: '' })
+      const usageAtStart = await this.usage()
+      if (stale()) return
+      this.set({ state: 'downloading', persisted, usage: usageAtStart, progress: coverage(p.objects, held).progress, message: '' })
       const onProgress = (progress: Progress) => { if (!stale()) this.set({ progress }) }
       await quiet(run.signal)
       if (stale()) return
@@ -548,12 +556,17 @@ export class OfflinePlace {
             run.signal.throwIfAborted()
             return copy(...args)
           } : copy,
-          concurrency: o.gentle ? 1 : 4, onProgress,
+          concurrency: o.gentle ? 1 : 4,
+          onProgress: async progress => {
+            const usage = await this.usage()
+            if (!stale()) this.set({ progress: staged ? { ...progress, checking: true } : progress, usage })
+          },
         })
       } finally { await staged?.clear() }
       // Whole: the kept set becomes this release's alone, which removes the old release's orphans. A cancel that came
       // after the last object must not be undone by it.
       if (stale()) return
+      await this.store.reconcileWire()
       const stored = await this.store.held('wire')
       if (stale()) return
       if (p.objects.some(o => !stored.has(o.hash))) throw new Error('The download is incomplete.')
@@ -567,10 +580,12 @@ export class OfflinePlace {
     } catch (e) {
       // A pause or cancel already let this run go, and a resume may have started the next one: leave that alone.
       if (stale()) return
+      // A failed batch can still have committed some files. Count only those on disk.
+      const progress = this.current ? coverage(this.current.objects, await this.store.held('wire')).progress : null
       const usage = await this.usage()
       if (stale()) return
       this.run = null
-      this.set({ state: 'error', message: e instanceof StorageFullError ? e.message : 'The download stopped. Check the connection and try again.', usage })
+      this.set({ state: 'error', progress, message: e instanceof StorageFullError ? e.message : 'The download stopped. Check the connection and try again.', usage })
     } finally {
       // The final partial batch can land after Pause. Recount it locally without using a changed link.
       if (lastStop() && run.signal.reason !== LET_GO && this.current) {
