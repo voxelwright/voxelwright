@@ -79,6 +79,25 @@ export function createAuxCache<T>(
   }
 }
 
+const restirLayers = new WeakMap<GPUTexture, { readonly diffuse: GPUTextureView; readonly specular: GPUTextureView }>()
+
+/**
+ * The packed ReSTIR array's two layers as views the scene denoiser writes (#1681): diffuse in layer 0, specular in 1,
+ * so the light lands where the shade reads it without a copy. New views when the array is made again (it grows).
+ */
+export function restirPackedLayers(st: MarchState, w: number, h: number) {
+  const tex = ensureRestirPacked(st, w, h)
+  let views = restirLayers.get(tex)
+  if (!views) {
+    views = {
+      diffuse: tex.createView({ label: 'march-restir-packed-diffuse', dimension: '2d', baseArrayLayer: 0, arrayLayerCount: 1 }),
+      specular: tex.createView({ label: 'march-restir-packed-specular', dimension: '2d', baseArrayLayer: 1, arrayLayerCount: 1 }),
+    }
+    restirLayers.set(tex, views)
+  }
+  return views
+}
+
 export function ensureRestirPacked(st: MarchState, w: number, h: number): GPUTexture {
   if (!st.restirPackedTex || st.restirPackedW < w || st.restirPackedH < h) {
     st.restirPackedTex?.destroy()
@@ -88,7 +107,7 @@ export function ensureRestirPacked(st: MarchState, w: number, h: number): GPUTex
       label: 'march-restir-packed',
       size: [st.restirPackedW, st.restirPackedH, 2],
       format: 'rgba16float',
-      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.STORAGE_BINDING,
     })
     st.restirPackedView = st.restirPackedTex.createView({ dimension: '2d-array', arrayLayerCount: 2 })
   }

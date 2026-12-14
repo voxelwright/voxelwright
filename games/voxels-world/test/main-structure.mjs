@@ -22,23 +22,28 @@ const TIER2_ONLY = new Set([
   'tier2.ts', 'physics-bridge.ts', 'smoother.ts', 'living-wiring.ts', 'map-nav.ts',
   'realms-making.ts', 'combat-spells.ts', 'tools-api.ts', 'street-kept.ts',
   'local-ui.ts', 'play-features.ts', 'telemetry.ts', 'racing-boot.ts', 'stage-boot.ts',
+  // Split out of Tier 2 modules (#1674), so they are Tier 2 too.
+  'combat-optics-feed.ts', 'combat-knockback.ts', 'person-shadow.ts',
 ])
 
 const read = (p) => readFileSync(p, 'utf8')
 
 test('main.ts stays a thin composition root and every main/*.ts stays bounded & erasable', () => {
   const mainSrc = read(mainFile)
-  const mainLines = mainSrc.split('\n').length
-  assert.ok(mainLines <= MAX_MAIN_LINES, `page/main.ts has ${mainLines} lines (cap ${MAX_MAIN_LINES})`)
   assert.doesNotThrow(() => stripTypeScriptTypes(mainSrc), 'page/main.ts strips cleanly')
 
   assert.ok(subFiles.length >= 10, `expected page/main/*.ts submodules, found ${subFiles.length}`)
+  // Every file over its cap at once, so one run says all that is left to split.
+  const over = []
+  const mainLines = mainSrc.split('\n').length
+  if (mainLines > MAX_MAIN_LINES) over.push(`page/main.ts has ${mainLines} lines (cap ${MAX_MAIN_LINES})`)
   for (const f of subFiles) {
     const src = read(join(mainDir, f))
     const n = src.split('\n').length
-    assert.ok(n <= MAX_SUBMODULE_LINES, `page/main/${f} has ${n} lines (cap ${MAX_SUBMODULE_LINES})`)
+    if (n > MAX_SUBMODULE_LINES) over.push(`page/main/${f} has ${n} lines (cap ${MAX_SUBMODULE_LINES})`)
     assert.doesNotThrow(() => stripTypeScriptTypes(src), `page/main/${f} strips cleanly`)
   }
+  assert.deepEqual(over, [])
 })
 
 test('games/voxels-world/places/sf/main/*.ts runtime import graph is acyclic and has no broken relative edges', () => {
@@ -97,7 +102,9 @@ test('composition roots keep live GPU clock, pipelines.nearLevels, and no eager 
   assert.match(mainSrc, /nearLevels:\s*pipelines\.nearLevels\b/, 'main.ts takes nearLevels from pipelines')
 
   const tier2Src = read(join(mainDir, 'tier2.ts'))
-  const factoryCalls = [...`${mainSrc}\n${tier2Src}`.matchAll(/\bcreate[A-Z]\w*\(\{([\s\S]*?)\n\s*\}\)/g)]
+  // The factories main.ts wired itself until #1674 moved their wiring out: the same rule follows them.
+  const wiringSrc = ['frame-loop-wiring.ts', 'overlay-wiring.ts', 'graphics-wiring.ts'].map((f) => read(join(mainDir, f))).join('\n')
+  const factoryCalls = [...`${mainSrc}\n${tier2Src}\n${wiringSrc}`.matchAll(/\bcreate[A-Z]\w*\(\{([\s\S]*?)\n\s*\}\)/g)]
   for (const m of factoryCalls) {
     assert.doesNotMatch(
       m[1],

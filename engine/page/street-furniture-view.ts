@@ -438,7 +438,12 @@ export async function createFurnitureView(device: GPUDevice, format: GPUTextureF
     for (const thing of from.things) {
       const d = Math.hypot(thing.x - eye[0], thing.z - eye[2])
       if (d > reach) {
-        if (!thing.down && thing.tile) truncatedTiles.add(thing.tile)
+        // Do NOT add `thing.tile` to `truncatedTiles` here (#1659): on phones, `reach` (260 m) is shorter
+        // than an L0 tile's 353 m diagonal, so a pole at the far corner of the car's own tile has `d > reach`
+        // while every nearby pole is uploaded. Poisoning `truncatedTiles` caused `markUploaded` to toggle the
+        // player's current tile off/on asynchronously against the mover (ghosting visible poles and raising
+        // false `invisible_hit` races). Tiles whose props are ALL outside `reach` stay absent from `drawnTiles`,
+        // so `markUploaded` still keeps them locked.
         continue
       }
       const far = d > nearTo, put = (shape: Shape, over = -1) => standing.push({ shape, thing, far, over, d })
@@ -457,10 +462,12 @@ export async function createFurnitureView(device: GPUDevice, format: GPUTextureF
     const maxStanding = MOST - FALLEN * 3
     if (standing.length > maxStanding) {
       // Keep the nearest poles/lamps inside the cap so close collision-relevant props always upload first (#1613).
+      // Only lock tiles whose dropped standing props sit within 120 m (`1200` cells) so distant overflow never
+      // un-readies the player's active tile mid-step (#1659).
       standing.sort((a, b) => a.d - b.d)
       for (let i = maxStanding; i < standing.length; i++) {
         const t = standing[i].thing
-        if (!t.down && t.tile) truncatedTiles.add(t.tile)
+        if (!t.down && t.tile && standing[i].d <= 1200) truncatedTiles.add(t.tile)
       }
       standing.length = maxStanding
     }

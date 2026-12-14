@@ -2651,5 +2651,117 @@ mod tests {
         );
         world_forget();
     }
+
+    /// #1705: Phone-tier hard-cap edit pruning (`PHONE_GROUND_EDITS_HARD_CAP`) must never retire
+    /// an active walk-in interior shell while the player's focus (main-thread core) or living
+    /// figure (mover core) stands inside its carved bounds.
+    #[test]
+    fn phone_pruning_protects_walk_in_shell_holding_focus_or_figure() {
+        world_forget();
+        world_budget(2, 8, 48, 1200);
+        let floor_y = 284;
+        // 1. Carve an unmanaged WalkIn shell (Edit::Runs, group 0, like angled 641 Vallejo St when shopWindows=false)
+        // around (520, floor_y..floor_y+30, 660) — clears air inside a solid PLASTER block.
+        let base_plaster = [5i32, 1, 500, 560, floor_y - 2, floor_y + 40, 640, 700, kinds::kind(kinds::PLASTER, kinds::OWN) as i32];
+        let ptr = edits_room(base_plaster.len());
+        unsafe { std::ptr::copy_nonoverlapping(base_plaster.as_ptr(), ptr, base_plaster.len()) };
+        world_edit(-1);
+
+        // Build a WalkIn Edit::Runs clearing the room interior at (510..550, floor_y..floor_y+28, 650..690).
+        let mut shell_words = vec![1i32, 0];
+        let mut run_count = 0i32;
+        for y in floor_y..floor_y + 28 {
+            for z in 650..690 {
+                shell_words.extend_from_slice(&[510, 550, y, z, 0]);
+                run_count += 1;
+            }
+        }
+        shell_words[1] = run_count;
+        let ptr = edits_room(shell_words.len());
+        unsafe { std::ptr::copy_nonoverlapping(shell_words.as_ptr(), ptr, shell_words.len()) };
+        world_edit_walk_in(-1, 0);
+
+        // Case A (main-thread core): ONLY player focus stands inside the carved walk-in room (no figure body).
+        // Push > 1.6 MiB (> PHONE_GROUND_EDITS_HARD_CAP) across 20 NEARBY non-far Edit::Runs around (525, 665)
+        // so `far == false` and hard-cap pruning starts from index 0 (the walk-in shell on unmodified base).
+        world_set_focus(525, 665);
+        assert_eq!(world_kind(525, floor_y + 10, 665), 0, "interior must start carved clear before pruning");
+
+        let runs_per_edit = 4500i32; // 4500 * 20 bytes = 90 KB per edit -> 20 edits = 1.8 MB > 1.5 MiB
+        let mut filler = Vec::with_capacity(2 + runs_per_edit as usize * 5);
+        for k in 0..20 {
+            filler.clear();
+            filler.push(1);
+            filler.push(runs_per_edit);
+            let bx = 620 + k * 4;
+            for r in 0..runs_per_edit {
+                filler.extend_from_slice(&[bx, bx + 2, 10 + (r % 20), 620 + (r / 20), 8]);
+            }
+            let ptr = edits_room(filler.len());
+            unsafe { std::ptr::copy_nonoverlapping(filler.as_ptr(), ptr, filler.len()) };
+            world_edit(-1);
+        }
+
+        // The carved room holding the player's focus must NOT have been pruned back into solid PLASTER.
+        assert_eq!(
+            world_kind(525, floor_y + 10, 665),
+            0,
+            "walk-in shell holding player focus must remain carved air under phone hard-cap pruning"
+        );
+
+        // Case B (mover core): a living figure stands inside the carved walk-in room even if focus is elsewhere.
+        let _ = living_figure(523, floor_y + 3, 664, 4, 14, 3);
+        world_set_focus(3000, 3000);
+        for k in 20..40 {
+            filler.clear();
+            filler.push(1);
+            filler.push(runs_per_edit);
+            let bx = 3000 + k * 80;
+            for r in 0..runs_per_edit {
+                filler.extend_from_slice(&[bx, bx + 2, 10 + (r % 20), 3000 + (r / 20), 8]);
+            }
+            let ptr = edits_room(filler.len());
+            unsafe { std::ptr::copy_nonoverlapping(filler.as_ptr(), ptr, filler.len()) };
+            world_edit(-1);
+        }
+        assert_eq!(
+            world_kind(525, floor_y + 10, 665),
+            0,
+            "walk-in shell holding live figure must remain carved air under phone hard-cap pruning"
+        );
+        assert_eq!(
+            world_kind(525, floor_y + 15, 665),
+            0,
+            "walk-in shell head cell must remain carved air under phone hard-cap pruning"
+        );
+        // Case C: repeated non-walk-in rubble Edit::Runs overlapping a living figure (with focus ALSO inside the room
+        // so `far == false`, isolating PHONE_GROUND_EDITS_HARD_CAP) MUST still be hard-cap pruned (#1705).
+        world_set_focus(525, 665);
+        for k in 0..24 {
+            filler.clear();
+            filler.push(1);
+            filler.push(runs_per_edit);
+            for r in 0..runs_per_edit {
+                filler.extend_from_slice(&[515 + (k % 4), 535 + (k % 4), floor_y + 10 + (r % 5), 655 + (r / 5), 8]);
+            }
+            let ptr = edits_room(filler.len());
+            unsafe { std::ptr::copy_nonoverlapping(filler.as_ptr(), ptr, filler.len()) };
+            world_edit(-1);
+        }
+        let edits_bytes: usize = ffi::INSTANCE.with_borrow(|inst| {
+            inst.bodies.as_ref().map_or(0, |b| {
+                b.ground.edits.iter().map(|e| match e {
+                    crate::Edit::Runs(r) | crate::Edit::Rows(r) => r.len() * std::mem::size_of::<scratch::Run>(),
+                    _ => 0,
+                }).sum()
+            })
+        });
+        assert!(
+            edits_bytes <= 2 * 1024 * 1024,
+            "non-walk-in rubble overlapping a live figure must still be hard-cap pruned (got {} bytes)",
+            edits_bytes
+        );
+        world_forget();
+    }
 }
 

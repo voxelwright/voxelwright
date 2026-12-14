@@ -1491,6 +1491,9 @@ impl Bodies {
         if let Some(veh) = live.vehicle_mut() {
             veh.reset_on_place();
         }
+        if let Some(wk) = live.walker_mut() {
+            wk.reset_on_place();
+        }
         for foot in &mut live.feet {
             (foot.road, foot.rise, foot.surf) = (f32::NAN, 0.0, 1.0);
             foot.surf_cell = [i32::MIN; 3];
@@ -1505,6 +1508,13 @@ impl Bodies {
         if size.iter().any(|&s| s == 0 || s > 32) {
             return 0;
         }
+        // If spawned embedded inside solid voxels (e.g. exiting fly mode inside a building or after a stall, #1705),
+        // relocate immediately to the nearest clear standing spot so the body never spawns trapped inside walls.
+        let low = if walker::figure_core_buried(&mut self.ground, low, size) {
+            walker::find_clear_figure_low(&mut self.ground, low, size).unwrap_or(low)
+        } else {
+            low
+        };
         self.aim(low);
         let mut body = Body::new(
             self.next,

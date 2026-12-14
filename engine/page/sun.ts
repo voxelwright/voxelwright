@@ -124,8 +124,6 @@ export class SunMaps {
     for (const key of ['s', 'u', 'v', 'held', 'drawn', 'wrong', 'when', 'clock', 'undrawn', 'spoiled']) { const mine = a[key]; a[key] = b[key]; b[key] = mine }
   }
 
-  private clear(level: number, slot: number) { this.drawn[level][slot >> 5] &= ~(1 << (slot & 31)); this.wrong[level][slot >> 5] &= ~(1 << (slot & 31)) }
-  private isWrong(level: number, slot: number) { return (this.wrong[level][slot >> 5] >>> (slot & 31)) & 1 }
   private isDrawn(level: number, slot: number) { return (this.drawn[level][slot >> 5] >>> (slot & 31)) & 1 }
 
   /**

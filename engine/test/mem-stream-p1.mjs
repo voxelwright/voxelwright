@@ -5,8 +5,9 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
-import { BUDGETS } from '../page/bay.ts'
-import { columnAskRank } from '../page/world.ts'
+import { BUDGETS, createPackReleaseGuard } from '../page/bay.ts'
+import { releaseBuffer } from '../page/wasm.ts'
+import { columnAskRank, World } from '../page/world.ts'
 import { createFurniture } from '../page/street-furniture.ts'
 
 const read = (rel) => readFileSync(new URL(rel, import.meta.url), 'utf8')
@@ -87,4 +88,191 @@ test('zero-cost 4x4 Bayer screen-door cross-fade (~0.25 s / ~20 m band) covers f
   assert.match(furnViewSrc, /fn bayer4x4\(px: vec2f\) -> f32/, 'street-furniture-view.ts uses 4x4 Bayer screen-door cross-fade')
   assert.match(furnViewSrc, /in\.fade < 0\.999 && dither > in\.fade/, 'street-furniture-view.ts fades newly-heard props in over 0.25 s')
   assert.match(signsSrc, /const M = array<f32, 16>/, 'storefront-signs.ts uses 4x4 Bayer matrix')
+})
+
+test('WebKit boot-peak caps, compact phone L0 halo & ring priority, and lockstep tile-diagonal guard (#1659)', () => {
+  // Immediate 28 m L0 safety ring must beat L1/L2 skirts and lookahead pre-bakes, while stale (-1) still wins.
+  const rStale = columnAskRank({ far: 3, levelIndex: 0, inFrustum: true, inDriveCone: true, movingFast: true, farFrom: 5, stale: true, nearL0Ring: true })
+  const rRingFront = columnAskRank({ far: 3, levelIndex: 0, inFrustum: true, inDriveCone: true, movingFast: true, farFrom: 5, stale: false, nearL0Ring: true })
+  const rRingRear = columnAskRank({ far: 3, levelIndex: 0, inFrustum: false, inDriveCone: false, movingFast: true, farFrom: 5, stale: false, nearL0Ring: true })
+  const rSkirt = columnAskRank({ far: 1, levelIndex: 1, inFrustum: true, inDriveCone: true, movingFast: true, farFrom: 5, stale: false, skirt: true })
+  assert.equal(rStale, -1, 'stale column rank remains -1')
+  assert.ok(rRingFront >= 0 && rRingFront < rRingRear, `front nearL0Ring (${rRingFront}) outranks rear nearL0Ring (${rRingRear})`)
+  assert.ok(rRingRear < rSkirt, `nearL0Ring (${rRingRear}) outranks L1/L2 skirt (${rSkirt})`)
+
+  const baySrc = read('../page/bay.ts')
+  assert.match(baySrc, /const MAX_PHONE_INFLIGHT_TILES = 2/, 'bay.ts bounds concurrent phone raw tile fetches/cooks to 2')
+  assert.match(baySrc, /serializePhoneHandoff/, 'bay.ts serializes non-isolated phone static-pack worker handoffs')
+  assert.match(baySrc, /createPackReleaseGuard/, 'bay.ts guards page static-pack release against active prepares and handoffs')
+
+  const worldSrc = read('../page/world.ts')
+  assert.match(worldSrc, /planCompactL0Halo/, 'world.ts pre-bakes 1-sector outer halo around compact 8x8 L0 phone box')
+  assert.match(worldSrc, /isCompactPhoneL0/, 'world.ts gates compact-L0 behaviors explicitly on phone tier')
+  assert.match(worldSrc, /askBayTile/, 'world.ts routes non-urgent maker asks with Bay tile affinity')
+  assert.match(worldSrc, /urgentL0/, 'world.ts partitions urgent near-eye/frustum L0 answers ahead of coarse pendingTakes')
+
+  const furnViewSrc = read('../page/street-furniture-view.ts')
+  assert.ok(
+    !/if \(d > reach\)\s*\{\s*if \(!thing\.down && thing\.tile\) truncatedTiles\.add\(thing\.tile\)/.test(furnViewSrc),
+    'street-furniture-view.ts must not poison truncatedTiles on d > reach (tile diagonal exceeds phone reach)',
+  )
+  assert.match(furnViewSrc, /standing\[i\]\.d <= 1200/, 'street-furniture-view.ts only locks tiles on nearby buffer-cap truncation')
+
+  const webkitFootprintSrc = read('./webkit-footprint.mjs')
+  assert.match(webkitFootprintSrc, /export const BOOT_BUDGET_MIB = 1331/, 'webkit-footprint.mjs defines explicit 1331 MiB (1.3 GiB) boot ceiling')
+  assert.match(webkitFootprintSrc, /bootPeakMB/, 'webkit-footprint.mjs reports bootPeakMB separately from steady play')
+  assert.match(webkitFootprintSrc, /drivePeakSampledMB/, 'webkit-footprint.mjs reports drivePeakSampledMB separately from boot')
+  assert.match(webkitFootprintSrc, /atBootMost/, 'webkit-footprint.mjs records per-phase worker/GPU/cache allocation breakdown')
+  assert.match(webkitFootprintSrc, /check\(\(finalPace\?\.lateSectorInFrustum \?\? 0\) === 0/, 'webkit-footprint.mjs enforces 0 late frustum sectors')
+  assert.match(webkitFootprintSrc, /check\(\(finalPace\?\.invisibleHit \?\? 0\) === 0/, 'webkit-footprint.mjs enforces 0 invisible hits')
+  assert.match(webkitFootprintSrc, /check\(\(bootMaxRow\?\.max \?\? Infinity\) <= bootBudgetMiB \* MB/, 'webkit-footprint.mjs enforces boot peak ceiling')
+})
+
+test('planCompactL0Halo stages 1-sector perimeter without churn and serves shift hits; non-phone tiers stay unaffected (#1659)', () => {
+  const prevUsage = globalThis.GPUBufferUsage
+  const prevWorker = globalThis.Worker
+  const mockWorkers = []
+  globalThis.GPUBufferUsage = { STORAGE: 0x80, COPY_DST: 0x08, COPY_SRC: 0x04 }
+  globalThis.Worker = class MockWorker {
+    onmessage = null
+    onerror = null
+    inbox = []
+    constructor() { mockWorkers.push(this) }
+    postMessage(msg) { if (!msg?.tiles) this.inbox.push(msg) }
+    terminate() {}
+  }
+  const makeDevice = () => ({
+    createBuffer: (d) => ({ label: d.label, size: d.size, destroy() {} }),
+    queue: { writeBuffer() {} },
+  })
+  const pump = (world, eye, payloadWords = 16384) => {
+    for (let step = 0; step < 250; step++) {
+      world.update(eye)
+      world.flush()
+      let answered = 0
+      for (const w of mockWorkers) {
+        for (const m of w.inbox.splice(0)) {
+          if (typeof m.level !== 'number' || m.kind === 'tidy') continue
+          const count = m.y1 - m.y0 + 1
+          const sizes = new Uint32Array(count)
+          sizes[0] = payloadWords
+          const words = new Uint32Array(payloadWords)
+          w.onmessage({ data: { id: m.id, level: m.level, sx: m.sx, sz: m.sz, y0: m.y0, sizes, words, ms: 1, refused: 0 } })
+          answered++
+        }
+      }
+      if (!answered) break
+    }
+    world.update(eye)
+    world.flush()
+  }
+  try {
+    // 1. Phone compact 8x8 L0: symmetric centering + 1-sector halo staging under 4 MiB / 64 cap -> 0 evictions & stagedHits on shift.
+    const phoneWorld = new World(makeDevice(), {
+      grid: [8, 4, 8],
+      levels: 1,
+      poolWords: 2 << 20,
+      workers: 1,
+      compactL0: true,
+      maxStagedBytes: 4 << 20,
+      maxStagedCount: 64,
+    })
+    pump(phoneWorld, [256, 128, 256])
+    assert.ok(phoneWorld.stagedCount >= 16, `compact L0 halo should stage outer perimeter (got ${phoneWorld.stagedCount})`)
+    assert.ok(phoneWorld.stagedByteCount > 0 && phoneWorld.stagedByteCount <= (4 << 20), `staged bytes (${phoneWorld.stagedByteCount}) stay within 4 MiB cap`)
+    assert.equal(phoneWorld.stagedEvictions, 0, '4 MiB / 64 cap holds compact L0 halo without eviction churn')
+    const hitsBeforeShift = phoneWorld.stagedHits
+    // Shift 1 sector along +X: newly entering L0 columns must claim directly from staged halo.
+    phoneWorld.update([320, 128, 256])
+    phoneWorld.flush()
+    assert.ok(phoneWorld.stagedHits > hitsBeforeShift, `1-sector shift must claim halo columns from staged cache (before=${hitsBeforeShift}, after=${phoneWorld.stagedHits})`)
+    phoneWorld.destroy()
+
+    // 2. Non-phone 8x8 L0 (`compactL0: false`): must NOT activate phone compact halo when idle with no streamHint.
+    mockWorkers.length = 0
+    const desktopWorld = new World(makeDevice(), {
+      grid: [8, 4, 8],
+      levels: 1,
+      poolWords: 2 << 20,
+      workers: 1,
+      compactL0: false,
+    })
+    pump(desktopWorld, [256, 128, 256])
+    assert.equal(desktopWorld.stagedCount, 0, 'non-phone tier with grid 8 must not activate compact-phone L0 halo')
+    desktopWorld.destroy()
+  } finally {
+    globalThis.GPUBufferUsage = prevUsage
+    globalThis.Worker = prevWorker
+  }
+})
+
+test('createPackReleaseGuard blocks release during active prepares/handoffs and supports clean worker recycle reload (#1659)', async () => {
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+  let landmarksCache = null
+  let kerbsCache = null
+  let fetches = 0
+  const guard = createPackReleaseGuard({
+    canRelease: () => true,
+    onRelease: (kind, buf) => {
+      if (kind === 'landmarks') landmarksCache = null
+      else kerbsCache = null
+      releaseBuffer(buf)
+    },
+    delayMs: 25,
+  })
+  const fetchPack = (kind, bytes) => {
+    if (kind === 'landmarks' && landmarksCache) return landmarksCache
+    if (kind === 'kerbs' && kerbsCache) return kerbsCache
+    fetches++
+    const buf = new ArrayBuffer(bytes)
+    new Uint8Array(buf).fill(kind === 'landmarks' ? 0x4c : 0x4b)
+    guard.track(kind, buf)
+    if (kind === 'landmarks') landmarksCache = buf
+    else kerbsCache = buf
+    return buf
+  }
+
+  // Boot: main prepare and initial worker handoff overlap.
+  guard.beginPrepare()
+  guard.beginHandoff()
+  const lnd1 = fetchPack('landmarks', 1024)
+  const krb1 = fetchPack('kerbs', 512)
+  assert.equal(fetches, 2)
+
+  // Ending handoff while prepare is still active must NOT release buffers.
+  guard.endHandoff()
+  await sleep(45)
+  assert.equal(guard.releasedCount, 0, 'must not release while prepare is active')
+  assert.equal(lnd1.byteLength, 1024)
+  assert.equal(krb1.byteLength, 512)
+
+  // Starting a second handoff and ending prepare must NOT release while handoff is active.
+  guard.beginHandoff()
+  guard.endPrepare(true)
+  await sleep(45)
+  assert.equal(guard.releasedCount, 0, 'must not release while handoff is active')
+  assert.equal(lnd1.byteLength, 1024)
+
+  // Once both prepare and handoff finish, debounce fires, detaching both ArrayBuffers and clearing caches.
+  guard.endHandoff()
+  await sleep(60)
+  assert.equal(guard.releasedCount, 2, 'idle phone releases landmarks and kerbs ArrayBuffers')
+  assert.equal(lnd1.byteLength, 0, 'landmarks ArrayBuffer detached via releaseBuffer')
+  assert.equal(krb1.byteLength, 0, 'kerbs ArrayBuffer detached via releaseBuffer')
+  assert.equal(landmarksCache, null)
+  assert.equal(kerbsCache, null)
+
+  // Recycled worker arrives later: cleanly re-fetches intact buffers and releases again when done.
+  guard.beginHandoff()
+  const lnd2 = fetchPack('landmarks', 1024)
+  const krb2 = fetchPack('kerbs', 512)
+  assert.equal(fetches, 4, 'recycled worker re-fetches cleared packs cleanly')
+  assert.equal(lnd2.byteLength, 1024, 'recycled worker receives intact landmarks buffer')
+  assert.equal(new Uint8Array(lnd2)[0], 0x4c)
+  assert.equal(krb2.byteLength, 512, 'recycled worker receives intact kerbs buffer')
+  guard.endHandoff()
+  await sleep(60)
+  assert.equal(guard.releasedCount, 4, 're-fetched buffers are released again after recycled handoff completes')
+  assert.equal(lnd2.byteLength, 0)
+  assert.equal(krb2.byteLength, 0)
 })

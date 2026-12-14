@@ -687,8 +687,6 @@ export function createEntry(o: EntryNeeds): EntryController {
       let began = performance.now()
       let cutRequested = false
       let swingFrom: { at: V3; yaw: number; pitch: number; fov: number } | null = null
-      /** Where the swoop's arc bends (homecoming.ts `swoopBend`): round what stands near the player (a trunk, a crown), not through it. */
-      let bend: V3 | null = null, swoopEnd: V3 | null = null
       let spot: Spot | null = null
       const seek = footSeeker(target.x, target.z, destYaw)
       let titleShown = false

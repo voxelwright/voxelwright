@@ -1,0 +1,77 @@
+// The overlay renderer (frame-overlays.ts) built from the game's services: each pass it draws over the scene is read
+// live, so a pass that loads later, or is made again on a new device, is picked up.
+import type { EngineContext } from '../../../../../engine/runtime/create-engine.ts'
+import { createOverlayRenderer } from './frame-overlays.ts'
+import type { GameServices } from './services.ts'
+import type { createShaderProbeOwner } from './shader-probe-owner.ts'
+
+export function wireOverlayRenderer(ctx: EngineContext<GameServices>, probe: ReturnType<typeof createShaderProbeOwner>) {
+  const { env, gpu: gpuSvc, sim, worldUi } = ctx.services
+  const shell = gpuSvc.shell!
+  const march = gpuSvc.pipelines!.march
+  const farModel = gpuSvc.pipelines!.farModel
+  const device = gpuSvc.device!
+  const gpu = gpuSvc.gpu!
+  const graphics = gpuSvc.graphics!
+  return createOverlayRenderer({
+    device,
+    sceneFormat: gpu.sceneFormat,
+    canvas: env.canvas,
+    phone: env.phone,
+    query: env.query,
+    heroGlassMax: env.heroGlassMax,
+    off: env.off,
+    march,
+    farModel,
+    billowsAsked: env.query.get('billows') !== '0',
+    podiumHost: !!env.podiumHost,
+    pluginDraws: env.pluginDraws,
+    getHeroRenderer: () => gpuSvc.pipelines!.heroRenderer,
+    getHeroVehicleMod: () => gpuSvc.pipelines!.heroVehicleMod,
+    getSourceDisplay: () => worldUi.sourceDisplay,
+    getStreetMeshOn: () => worldUi.streetMeshOn(),
+    getFalling: () => gpuSvc.pipelines!.falling,
+    getCarWheels: () => gpuSvc.pipelines!.carWheels,
+    getShade: () => gpuSvc.pipelines!.shade,
+    getRoadTracks: () => gpuSvc.pipelines!.roadTracks,
+    getFolk: () => gpuSvc.pipelines!.folk,
+    getDebris: () => gpuSvc.pipelines!.debris,
+    getSmoke: () => gpuSvc.pipelines!.smoke,
+    getAmbientAir: () => gpuSvc.pipelines!.ambientAir,
+    getDrivingVfx: () => gpuSvc.pipelines!.drivingVfx,
+    ensureDrivingVfx: () => gpuSvc.pipelines!.ensureDrivingVfx(),
+    getRacingRibbon: () => gpuSvc.pipelines!.racingRibbon,
+    ensureRacingRibbon: () => gpuSvc.pipelines!.ensureRacingRibbon(),
+    getRoosterParticles: () => gpuSvc.pipelines!.roosterParticles,
+    getShallowWaterWakes: () => gpuSvc.pipelines!.shallowWaterWakes,
+    ensureShallowWaterWakes: () => gpuSvc.pipelines!.ensureShallowWaterWakes(),
+    getDebrisParticles: () => gpuSvc.pipelines!.debrisParticles,
+    getGpuSmokeGrid: () => gpuSvc.pipelines!.gpuSmokeGrid,
+    getGpuSdfSculpt: () => gpuSvc.pipelines!.gpuSdfSculpt,
+    getVolClouds: () => gpuSvc.pipelines!.volClouds,
+    getWorld: () => gpuSvc.world,
+    groundAtM: (xM, zM) => { const g = shell.core.ground_at(Math.round(xM * 10), Math.round(zM * 10)); return g > -25 ? g / 10 : null },
+    getCombat: () => worldUi.combat,
+    getStaff: () => gpuSvc.pipelines!.staff,
+    getPodiumRefl: () => gpuSvc.pipelines!.podiumRefl,
+    getSkyLut: () => gpuSvc.pipelines!.skyLut,
+    getFroxelFog: () => gpuSvc.pipelines!.froxelFog,
+    getCatenaryWires: () => gpuSvc.pipelines!.catenaryWires,
+    getWindField: () => gpuSvc.pipelines?.windField ?? null,
+    getClothBanners: () => gpuSvc.pipelines?.clothBanners ?? null,
+    getNeighborhood: () => worldUi.neighborhood,
+    getWalkInSys: () => worldUi.walkIn,
+    getInteriorSys: () => worldUi.interiors,
+    getCarplayUnit: () => env.carplay.unit,
+    getRacing: () => worldUi.racing,
+    getPlayHooks: () => sim.playHooks,
+    getShaderProbeGpu: probe.gpu,
+    getTaaPass: () => gpuSvc.pipelines!.taaPass,
+    getClock: () => gpuSvc.frameLoop!.clock,
+    getEagerAll: () => shell.eagerAll,
+    getSeenFirst: () => env.seen.first,
+    getFroxelFogNeedsReset: () => gpuSvc.sceneRenderer!.froxelFogNeedsReset,
+    setFroxelFogNeedsReset: (v) => { gpuSvc.sceneRenderer!.froxelFogNeedsReset = v },
+    shedding: graphics.shedding,
+  })
+}

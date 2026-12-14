@@ -496,7 +496,6 @@ export class JunctionRouter {
   private readonly pf = new Float64Array(11)
   private readonly pInv = new Float64Array(8)
   private readonly pClass = new Float64Array(8)
-  private pIndex = 1
   private pMode = 0
   private hFrom: Float32Array
   private hTo: Float32Array
@@ -830,7 +829,6 @@ export class JunctionRouter {
   private useProfile(i: number): void {
     const p = ROUTE_PROFILES[MACRO_ARCHETYPES[i]], pf = this.pf
     const speed = Math.min(p.speed, MAX_SPEED_FACTOR)
-    this.pIndex = i
     pf[0] = Math.max(1, p.alley)
     pf[1] = Math.max(1, p.shortcut)
     this.pMode = pf[1] === Infinity ? 0 : 1

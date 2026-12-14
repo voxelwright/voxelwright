@@ -1800,7 +1800,6 @@ export async function far(
   const cover = new Uint32Array(128)
   /** Surveyed `owned` tiles whose far geometry failed to fetch (e.g. 404), so coarse cells must stand in until a retry succeeds. */
   const failedGround = new Set<string>()
-  let covered = ''
 
   // Far tiles are fetched, their packs cached and their faces unpacked in a worker (#83, #974): no far response body
   // is received on the page's thread. The planner below still says what to ask for and when.
@@ -2079,7 +2078,6 @@ export async function far(
       own = null
       maskTex?.texture.destroy()
       maskTex = null
-      covered = ''
       stats.held = 0
       stats.heldBytes = 0
       stats.faces = 0

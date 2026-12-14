@@ -100,17 +100,18 @@ check('1a. pipelines.ts gates Track C *Wanted flags on !phone and never fires th
   assert.match(src, /const ambientAirWanted\s*=[^\n]*!phone/, 'ambientAirWanted checks !phone')
   assert.match(src, /eagerAll && ambientAirWanted && !bootFastShade\s*\?\s*import\('\.\.\/ambient-air\.ts'\)/,
     'initAmbientAir only runs eagerly at boot when eagerAll && ambientAirWanted && !bootFastShade')
-  assert.doesNotMatch(src, /slices\.unshift\(\(\)\s*=>\s*[^\n]*ambientAir/,
+  const warmupSrc = readPage('main/pipeline-warmup.ts')
+  assert.doesNotMatch(warmupSrc, /slices\.unshift\(\(\)\s*=>\s*[^\n]*ambientAir/,
     'ambientAir is pushed in paced secondary slices rather than unshifted ahead of critical work')
   assert.match(src, /else if \(eagerAll && !stageWorkbench && !bootFastShade\)\s*\{\s*if \(groundTrailsWanted\)/,
     'Track C passes at end of openPipelines only fire eagerly under eagerAll')
   for (const name of ['ensureWindField', 'ensureGroundTrails', 'ensureBrickSurface', 'ensureClothBanners', 'ensureAmbientAir']) {
-    assert.match(src, new RegExp(`slices\\.push\\([\\s\\S]{0,260}${name}\\(\\)`),
+    assert.match(warmupSrc, new RegExp(`slices\\.push\\([\\s\\S]{0,260}${name}\\(\\)`),
       `${name} is scheduled as an individual paced slice in buildSecondarySlices()`)
   }
-  assert.doesNotMatch(src, /if \(windFieldWanted && !ctrl\.windField\)/,
+  assert.doesNotMatch(warmupSrc, /if \(windFieldWanted && !ctrl\.windField\)/,
     'buildSecondarySlices() keeps Track C slice list length stable (no conditional push on !ctrl.windField)')
-  assert.doesNotMatch(src, /if \(!stageWorkbench && !getPodiumActive\(\)\) \{\s*if \(windFieldWanted/,
+  assert.doesNotMatch(warmupSrc, /if \(!stageWorkbench && !getPodiumActive\(\)\) \{\s*if \(windFieldWanted/,
     'buildSecondarySlices() keeps Track C slice list length stable across podium transitions')
 })
 
@@ -125,7 +126,7 @@ check('1b. frame-scene.ts, frame-loop.ts, frame-overlays.ts, combat-spells.ts, a
   assert.match(loopSrc, /march\.roadWeather\([^,]+,\s*pacing\.tier !== 'phone' && activeTierNow !== 'min' && activeSpecNow\.roadSurface === 'full'\)/,
     'roadWeather detailed mode gated on pacing.tier !== phone and roadSurface === full')
 
-  const overlaysSrc = readPage('main/frame-overlays.ts')
+  const overlaysSrc = readPage('main/frame-post-fx.ts')
   assert.match(overlaysSrc, /if \(ambientAir && ambientAir\.ready && \(!lowTier \|\| query\.get\('ambient_air'\) === '1'\)/,
     'ambientAir drawing gated on !lowTier (phone / min)')
 
