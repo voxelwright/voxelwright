@@ -927,8 +927,8 @@ await check('data-vx-gpu marks only drawn roots, and comes off when the pass sto
 })
 
 await check('game instruments opt in with a painted plate or lens and keep a CSS fallback', () => {
-  for (const file of ['podium-ui', 'settings-console', 'feedback', 'garage-ui', 'radio-tuner', 'play-hud/hud']) {
-    assert.match(read(`page/${file}.ts`), /setAttribute\('data-vx-gpu-ready', ''\)/)
+  for (const file of ['page/podium-ui', 'page/settings-console', 'page/feedback', '../games/voxels-world/places/sf/garage-ui', 'page/radio-tuner', 'page/play-hud/hud']) {
+    assert.match(read(`${file}.ts`), /setAttribute\('data-vx-gpu-ready', ''\)/)
   }
   assert.match(read('page/realm-ui/controls.ts'), /id="realm-sky" data-vx-hw="panel"/)
   assert.match(read('page/feedback.ts'), /card.setAttribute\('data-vx-hw', 'panel'\)/)
@@ -1424,12 +1424,112 @@ await check('main.ts gates hw-ui behind hwGpuDecision (zero compile on min tier)
   assert.match(gateBlock, /hwGpuDecision\(/, 'wantsHwUiNow checks hwGpuDecision')
   assert.match(gateBlock, /lowGpu:\s*gpuSvc\.graphics\?\.activeTier === 'min'/, 'wantsHwUiNow passes lowGpu: activeTier === min')
   assert.ok(
-    mountBlock.indexOf('!wantsHwUiNow(ctx)') > 0 && mountBlock.indexOf('!wantsHwUiNow(ctx)') < mountBlock.indexOf("import('./hw-ui/mount.ts')"),
+    mountBlock.indexOf('!wantsHwUiNow(ctx)') > 0 && mountBlock.indexOf('!wantsHwUiNow(ctx)') < mountBlock.indexOf("hw-ui/mount.ts')"),
     'wantsHwUiNow gate must run BEFORE dynamic import of hw-ui/mount.ts so min tier compiles 0 pipelines',
   )
   assert.match(mountBlock, /deferUntilNear[\s\S]{0,80}afterNearPaint/, 'initial hw-ui mount must defer behind afterNearPaint')
   assert.match(mainSrc, /mountHwUiIfWanted\(ctx,\s*\{\s*deferUntilNear:/, 'boot calls mountHwUiIfWanted with deferUntilNear')
-  assert.match(mainSrc, /onTierChanged:\s*\(\)\s*=>\s*\{[\s\S]{0,120}mountHwUiIfWanted\(ctx\)/, 'tier upgrade must lazy-mount hw-ui')
+  assert.match(mainSrc, /onTierChanged:\s*\([^)]*\)\s*=>\s*\{[\s\S]{0,120}mountHwUiIfWanted\(ctx\)/, 'tier upgrade must lazy-mount hw-ui')
+})
+
+console.log('hw-ui-gpu: 0.6 ms GPU budget optimizations (#1673)')
+
+await check('BAKE specialization override, Early-Z depth occluder pipeline, and glow-free panel/well finishes (#1673)', async () => {
+  const device = fakeDevice()
+  const r = await createHwUiRenderer(device, { format: 'bgra8unorm' })
+  const ui = device.log.pipelines.filter(p => p.vertex?.entryPoint === 'vsUi')
+  for (const p of ui) {
+    const isBake = p.label.includes('-bake-')
+    assert.equal(p.vertex.constants.BAKE, isBake ? 1 : 0, `${p.label} vertex BAKE override`)
+    assert.equal(p.fragment.constants.BAKE, isBake ? 1 : 0, `${p.label} fragment BAKE override`)
+    if (isBake) {
+      assert.equal(p.depthStencil?.format, 'depth16unorm', `${p.label} reads Early-Z depth`)
+      assert.equal(p.depthStencil?.depthWriteEnabled, false)
+      assert.equal(p.depthStencil?.depthCompare, 'greater-equal')
+    }
+  }
+  const occlude = device.log.pipelines.find(p => p.label === 'hw-ui-occlude')
+  assert.ok(occlude, 'hw-ui-occlude pipeline exists')
+  assert.equal(occlude.vertex.entryPoint, 'vsOcclude')
+  assert.equal(occlude.fragment.entryPoint, 'fsOcclude')
+  assert.equal(occlude.fragment.targets[0].writeMask, 0)
+  assert.equal(occlude.fragment.targets[1].writeMask, 0)
+  assert.equal(occlude.depthStencil.format, 'depth16unorm')
+  assert.equal(occlude.depthStencil.depthWriteEnabled, true)
+  assert.equal(occlude.depthStencil.depthCompare, 'greater')
+  assert.match(UI, /override BAKE: bool = false;/)
+  assert.match(UI, /fn finishNoGlow\(/)
+  r.destroy()
+})
+
+await check('order-preserving retained diff keeps tab switches scissored and skips guides on non-emitter edits (#1673)', async () => {
+  const device = fakeDevice()
+  const r = await createHwUiRenderer(device, { format: 'bgra8unorm' })
+  r.setTheme(HARDWARE_PRESETS['atomic-jade'].build)
+  const panel = { kind: 'panel', x: 360, y: 200, w: 1200, h: 660, flags: HW_FLAG.rails }
+  const tab0 = { kind: 'keycap', x: 416, y: 298, w: 206, h: 56, flags: HW_FLAG.low | HW_FLAG.emitter | HW_FLAG.upright | HW_FLAG.active, led: 1, value: 0.08, emitterY: 0.5 }
+  const tab1 = { kind: 'keycap', x: 416, y: 366, w: 206, h: 56, flags: HW_FLAG.low | HW_FLAG.emitter | HW_FLAG.upright, led: 0, value: 0.08, emitterY: 0.5 }
+  const fader = { kind: 'fader', x: 692, y: 328, w: 620, h: 16, value: 0.5, led: 1 }
+  const optA = { kind: 'keycap', x: 694, y: 400, w: 186, h: 52, flags: HW_FLAG.emitter | HW_FLAG.upright, led: 0, value: 0.09, emitterY: 0.5 }
+  const optB = { kind: 'keycap', x: 892, y: 400, w: 186, h: 52, flags: HW_FLAG.emitter | HW_FLAG.upright, led: 0, value: 0.09, emitterY: 0.5 }
+  const resume = { kind: 'keycap', x: 1378, y: 766, w: 138, h: 52, flags: HW_FLAG.primary }
+
+  const draw = (list) => {
+    r.setPrimitives(list)
+    const enc = fakeEncoder()
+    r.encode(enc, scene, target, [1920, 1080], { ...frame, retained: true })
+    return enc.passes
+  }
+
+  // Initial cold bake
+  const cold = draw([panel, tab0, tab1, fader, optA, resume])
+  assert.deepEqual(cold.map(p => p.label), ['hw-ui-guides', 'hw-ui-bake', 'hw-ui'])
+
+  // Idle: 0 bakes
+  const idle = draw([panel, tab0, tab1, fader, optA, resume])
+  assert.deepEqual(idle.map(p => p.label), ['hw-ui'])
+
+  // Fader drag: partial scissored bake AND skips hw-ui-guides (no emitter changed)
+  const dragged = draw([panel, tab0, tab1, { ...fader, value: 0.7 }, optA, resume])
+  assert.deepEqual(dragged.map(p => p.label), ['hw-ui-bake', 'hw-ui'])
+  assert.ok(dragged[0].ops.some(o => o[0] === 'scissor'), 'fader drag uses scissored partial bake')
+
+  // Tab switch adding optB (count changes 6 -> 7 while outer panel is unchanged): partial scissored bake, NOT full clear!
+  const tabSwitch = draw([panel, tab0, tab1, { ...fader, value: 0.7 }, optA, optB, resume])
+  const bake = tabSwitch.find(p => p.label === 'hw-ui-bake')
+  assert.ok(bake, 'tab switch rebakes')
+  const scissor = bake.ops.find(o => o[0] === 'scissor')
+  assert.ok(scissor, 'adding/removing controls on unchanged panel uses scissored partial bake')
+  assert.ok(scissor[3] < panel.w && scissor[4] < panel.h, 'tab switch scissor stays strictly inside the outer panel')
+
+  // Unlit emitter press: skips hw-ui-guides and uses tight damage pad (not 92px guide padding)
+  const pressUnlit = draw([panel, tab0, { ...tab1, press: 1 }, { ...fader, value: 0.7 }, optA, optB, resume])
+  assert.deepEqual(pressUnlit.map(p => p.label), ['hw-ui-bake', 'hw-ui'])
+  const unlitScissor = pressUnlit[0].ops.find(o => o[0] === 'scissor')
+  assert.ok(unlitScissor[3] < tab1.w + 90, `unlit emitter press damage width stays tight (${unlitScissor[3]})`)
+  r.destroy()
+})
+
+await check('painter-order-exact material batcher collapses alternating non-overlapping key+LED runs (#1673)', async () => {
+  const device = fakeDevice()
+  const r = await createHwUiRenderer(device, { format: 'bgra8unorm' })
+  r.setTheme(HARDWARE_PRESETS['atomic-jade'].build)
+  const list = []
+  for (let i = 0; i < 6; i++) {
+    const y = 100 + i * 80
+    list.push({ kind: 'keycap', x: 100, y, w: 200, h: 48 })
+    list.push({ kind: 'grooveLed', x: 112, y: y + 10, w: 5, h: 28, led: i === 0 ? 1 : 0 })
+  }
+  r.setPrimitives(list)
+  const enc = fakeEncoder()
+  r.encode(enc, scene, target, [1920, 1080], { ...frame, retained: true })
+  const bake = enc.passes.find(p => p.label === 'hw-ui-bake')
+  const partDraws = bake.ops.filter(o => o[0] === 'draw').slice(1) // skip occlude draw
+  assert.deepEqual(partDraws, [
+    ['draw', 4, 6, 0, 0],
+    ['draw', 4, 6, 0, 6],
+  ], 'six alternating keycap+grooveLed pairs batch into 2 instanced draws in valid painter order')
+  r.destroy()
 })
 
 console.log(failures.length ? `hw-ui-gpu: ${failures.length} of ${checks} failed: ${failures.join('; ')}` : `hw-ui-gpu: ${checks} checks passed${nagaPath ? '' : ' (naga skipped)'}`)

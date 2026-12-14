@@ -190,6 +190,7 @@ let checks = [
   ['bayos', 'node', ['../games/voxels-world/test/bayos.mjs'], false, here, { noCore: true }],
   ['hardware-craft', 'node', ['test/hardware-craft.mjs'], false, here, { noCore: true }],
   ['hw-ui-gpu', 'node', ['test/hw-ui-gpu.mjs'], false, here, { noCore: true }],
+  ['hw-ui-budget', 'node', ['test/hw-ui-budget.mjs'], true, here, { noCore: true }],
   ['podium-craft', 'node', ['test/podium-craft.mjs'], false, here, { noCore: true }],
   ['garage-craft', 'node', ['../games/voxels-world/test/garage-craft.mjs'], false, here, { noCore: true }],
   ['settings-console', 'node', ['test/settings-console.mjs'], false, here, { noCore: true }],

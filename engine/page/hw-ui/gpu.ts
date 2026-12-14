@@ -16,7 +16,36 @@ import { COVER_TILE, DOWN_VEC4S, DOWN_WGSL, FRAME_VEC4S, MATERIALS, materialInde
 import { createComputePipelineAsync, createRenderPipelineAsync } from '../pipeline-registry.ts'
 
 const meta = PRIM_LAYOUT.meta.offset / 4
+const shape = PRIM_LAYOUT.shape.offset / 4
 const state = PRIM_LAYOUT.state.offset / 4
+
+// Exact raster quad margin matching `quadMargin()` in wgsl.ts (+1 px rounding safety)
+// so non-overlapping sibling controls batch cleanly without reordering any overlapping quads.
+function primPad(words: Uint32Array, floats: Float32Array, off: number): number {
+  const kind = words[off + meta]
+  const scale = Math.max(0.5, floats[off + state + 2])
+  const depth = floats[off + shape + 2]
+  switch (kind) {
+    case HW_KIND.panel:
+    case HW_KIND.paintChip:
+    case HW_KIND.knob:
+    case HW_KIND.touchGlass:
+      return Math.ceil(depth * 2 + 2 * scale) + 1
+    case HW_KIND.keycap:
+      return Math.ceil(4 * scale) + 1
+    case HW_KIND.grooveLed:
+    case HW_KIND.pinholeLed:
+      return Math.ceil(9 * scale) + 1
+    case HW_KIND.metalToggle:
+      return Math.ceil(8 * scale) + 1
+    case HW_KIND.fader: {
+      const short = Math.min(floats[off + 2], floats[off + 3]) * 0.5
+      return Math.ceil(Math.max(short * 0.5, 10 * scale) + depth * 1.5) + 1
+    }
+    default:
+      return 2
+  }
+}
 
 function poweredKey(words: Uint32Array, values: Float32Array, count: number): boolean {
   for (let i = 0; i < count * PRIM_WORDS; i += PRIM_WORDS) {
@@ -237,6 +266,7 @@ export async function createHwUiRenderer(device: GPUDevice, options: HwUiOptions
 
   const uiKey = (translucent: boolean, bake: boolean, family: number) =>
     `ui:${bake ? 'bake' : 'direct'}:${translucent ? 'glass' : 'opaque'}:${family}`
+  const bakeDepth: GPUDepthStencilState = { format: 'depth16unorm', depthWriteEnabled: false, depthCompare: 'greater-equal' }
   const makeUiPipe = (translucent: boolean, bake: boolean, family: number): Promise<GPURenderPipeline> => {
     const name = MATERIALS[family]
     return createRenderPipelineAsync(device, {
@@ -244,9 +274,11 @@ export async function createHwUiRenderer(device: GPUDevice, options: HwUiOptions
       layout: uiPipeLayout,
       vertex: {
         module: uiModule, entryPoint: 'vsUi',
+        constants: { BAKE: bake ? 1 : 0 },
         buffers: [{ arrayStride: PRIM_BYTES, stepMode: 'instance', attributes: PRIM_ATTRIBUTES }],
       },
-      fragment: { module: uiModule, entryPoint: (bake ? 'bake' : 'fs') + name, targets: bake ? [layer, layer] : [{ format: options.format, blend }], constants: { TRANSLUCENT: translucent ? 1 : 0 } },
+      fragment: { module: uiModule, entryPoint: (bake ? 'bake' : 'fs') + name, targets: bake ? [layer, layer] : [{ format: options.format, blend }], constants: { TRANSLUCENT: translucent ? 1 : 0, BAKE: bake ? 1 : 0 } },
+      ...(bake ? { depthStencil: bakeDepth } : {}),
       primitive: { topology: 'triangle-strip' },
     }, { warmPhase: 'boot' })
   }
@@ -262,6 +294,20 @@ export async function createHwUiRenderer(device: GPUDevice, options: HwUiOptions
     label: 'hw-ui-wipe', layout: uiPipeLayout,
     vertex: { module: uiModule, entryPoint: 'vsCover' },
     fragment: { module: uiModule, entryPoint: 'wipe', targets: [{ format: layer.format }, { format: layer.format }] },
+    depthStencil: { format: 'depth16unorm', depthWriteEnabled: false, depthCompare: 'always' },
+  }, { warmPhase: 'boot' })
+  const makeOccludePipe = (): Promise<GPURenderPipeline> => createRenderPipelineAsync(device, {
+    label: 'hw-ui-occlude', layout: uiPipeLayout,
+    vertex: {
+      module: uiModule, entryPoint: 'vsOcclude',
+      buffers: [{ arrayStride: PRIM_BYTES, stepMode: 'instance', attributes: PRIM_ATTRIBUTES }],
+    },
+    fragment: {
+      module: uiModule, entryPoint: 'fsOcclude',
+      targets: [{ format: layer.format, writeMask: 0 }, { format: layer.format, writeMask: 0 }],
+    },
+    depthStencil: { format: 'depth16unorm', depthWriteEnabled: true, depthCompare: 'greater' },
+    primitive: { topology: 'triangle-strip' },
   }, { warmPhase: 'boot' })
   const makeCoverPipe = (): Promise<GPUComputePipeline> => createComputePipelineAsync(device, {
     label: 'hw-ui-cover', layout: coverPipeLayout,
@@ -302,6 +348,9 @@ export async function createHwUiRenderer(device: GPUDevice, options: HwUiOptions
       if (!destroyed) computePipes.set(key, p)
     } else if (key === 'wipe') {
       const p = await makeWipePipe()
+      if (!destroyed) renderPipes.set(key, p)
+    } else if (key === 'occlude') {
+      const p = await makeOccludePipe()
       if (!destroyed) renderPipes.set(key, p)
     } else if (key === 'coverBlend') {
       const p = await makeCoverBlendPipe()
@@ -370,14 +419,15 @@ export async function createHwUiRenderer(device: GPUDevice, options: HwUiOptions
     const uiPipes = (translucent: boolean, bake: boolean) => Promise.all(
       MATERIALS.map((_, family) => makeUiPipe(translucent, bake, family).then((p) => { renderPipes.set(uiKey(translucent, bake, family), p); return p })),
     )
-    const [downPipe, , , , , wipePipe, coverPipe, coverBlendPipe, guidePipe] = await Promise.all([
+    const [downPipe, , , , , wipePipe, occludePipe, coverPipe, coverBlendPipe, guidePipe] = await Promise.all([
       makeDownPipe(),
       uiPipes(false, false), uiPipes(true, false), uiPipes(false, true), uiPipes(true, true),
-      makeWipePipe(), makeCoverPipe(), makeCoverBlendPipe(), makeGuidePipe(),
+      makeWipePipe(), makeOccludePipe(), makeCoverPipe(), makeCoverBlendPipe(), makeGuidePipe(),
     ])
     computePipes.set('down', downPipe)
     computePipes.set('cover', coverPipe)
     renderPipes.set('wipe', wipePipe)
+    renderPipes.set('occlude', occludePipe)
     renderPipes.set('coverBlend', coverBlendPipe)
     renderPipes.set('guide', guidePipe)
   }
@@ -385,6 +435,59 @@ export async function createHwUiRenderer(device: GPUDevice, options: HwUiOptions
   const instances = device.createBuffer({ label: 'hw-ui-prims', size: MAX_PRIMS * PRIM_BYTES, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST })
   const staging = new ArrayBuffer(MAX_PRIMS * PRIM_BYTES)
   const f32 = new Float32Array(staging), u32 = new Uint32Array(staging)
+  // Pre-allocated scratch buffers for painter's-order-exact material batching (zero per-frame allocs).
+  const batchStaging = new ArrayBuffer(MAX_PRIMS * PRIM_BYTES)
+  const batchU32 = new Uint32Array(batchStaging)
+  const batchPlaced = new Uint8Array(MAX_PRIMS)
+  const batchFamily = new Uint8Array(MAX_PRIMS)
+  const batchBoxes = new Float32Array(MAX_PRIMS * 4)
+
+  // Groups non-overlapping primitives of the same material family into contiguous instanced draws
+  // without ever reordering any overlapping pair (exact painter's order).
+  function batchInstances(n: number): Uint32Array {
+    if (n <= 2) return u32
+    for (let i = 0; i < n; i++) {
+      const off = i * PRIM_WORDS
+      batchPlaced[i] = 0
+      batchFamily[i] = materialIndex(u32[off + meta])
+      const pad = primPad(u32, f32, off)
+      const x = f32[off], y = f32[off + 1], w = f32[off + 2], h = f32[off + 3]
+      const b = i * 4
+      batchBoxes[b] = x - pad
+      batchBoxes[b + 1] = y - pad
+      batchBoxes[b + 2] = x + w + pad
+      batchBoxes[b + 3] = y + h + pad
+    }
+    let outIdx = 0
+    let firstUnplaced = 0
+    while (outIdx < n) {
+      while (firstUnplaced < n && batchPlaced[firstUnplaced]) firstUnplaced++
+      const fam = batchFamily[firstUnplaced]
+      for (let i = firstUnplaced; i < n; i++) {
+        if (batchPlaced[i] || batchFamily[i] !== fam) continue
+        const bi = i * 4
+        const ax0 = batchBoxes[bi], ay0 = batchBoxes[bi + 1], ax1 = batchBoxes[bi + 2], ay1 = batchBoxes[bi + 3]
+        let blocked = false
+        for (let k = firstUnplaced; k < i; k++) {
+          if (batchPlaced[k]) continue
+          const bk = k * 4
+          if (ax0 < batchBoxes[bk + 2] && ax1 > batchBoxes[bk] && ay0 < batchBoxes[bk + 3] && ay1 > batchBoxes[bk + 1]) {
+            blocked = true
+            break
+          }
+        }
+        if (blocked) continue
+        batchPlaced[i] = 1
+        const srcOff = i * PRIM_WORDS
+        const dstOff = outIdx * PRIM_WORDS
+        batchU32.set(u32.subarray(srcOff, srcOff + PRIM_WORDS), dstOff)
+        batchU32[dstOff + PRIM_WORDS - 1] = outIdx
+        outIdx++
+      }
+    }
+    return batchU32
+  }
+  let drawU32: Uint32Array = u32
   const frameBuf = device.createBuffer({ label: 'hw-ui-frame', size: FRAME_VEC4S * 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
   let board: GPUTexture | undefined
   let boardView: GPUTextureView | undefined
@@ -474,9 +577,9 @@ export async function createHwUiRenderer(device: GPUDevice, options: HwUiOptions
     pass.setVertexBuffer(0, instances, 0, count * PRIM_BYTES)
     let first = 0
     while (first < count) {
-      const family = materialIndex(u32[first * PRIM_WORDS + meta])
+      const family = materialIndex(drawU32[first * PRIM_WORDS + meta])
       let end = first + 1
-      while (end < count && materialIndex(u32[end * PRIM_WORDS + meta]) === family) end++
+      while (end < count && materialIndex(drawU32[end * PRIM_WORDS + meta]) === family) end++
       pass.setPipeline(renderPipes.get(uiKey(translucent, bake, family))!)
       pass.draw(4, end - first, 0, first)
       first = end
@@ -537,13 +640,15 @@ export async function createHwUiRenderer(device: GPUDevice, options: HwUiOptions
       const cache = retain ? (layers.retained ??= new RetainedHardware(device, targetSize)) : undefined
       const dirty = !cache || cache.update(u32, f32, count)
       const illuminated = dirty && theme.transmitsLight && poweredKey(u32, f32, count)
+      const needGuidesPass = illuminated && (!cache || cache.guidesDirty || !layers.guides)
       if (lazy) {
         const needed: string[] = []
         if (cache) {
           needed.push(frame.storage ? 'cover' : 'coverBlend')
           if (dirty) {
             if (!cache.full) needed.push('wipe')
-            if (illuminated) needed.push('guide')
+            if (count > 1) needed.push('occlude')
+            if (needGuidesPass) needed.push('guide')
             let mask = 0
             for (let i = 0; i < count; i++) {
               const fam = materialIndex(u32[i * PRIM_WORDS + meta])
@@ -572,7 +677,10 @@ export async function createHwUiRenderer(device: GPUDevice, options: HwUiOptions
           return false
         }
       }
-      if (dirty) device.queue.writeBuffer(instances, 0, staging, 0, count * PRIM_WORDS * 4)
+      if (dirty) {
+        drawU32 = batchInstances(count)
+        device.queue.writeBuffer(instances, 0, drawU32.buffer as ArrayBuffer, 0, count * PRIM_WORDS * 4)
+      }
       // Level 0 from the scene's active part.
       const alloc = scene.allocSize ?? scene.size
       const ax = Math.max(1, alloc[0]), ay = Math.max(1, alloc[1])
@@ -617,7 +725,7 @@ export async function createHwUiRenderer(device: GPUDevice, options: HwUiOptions
           layers.illuminated = illuminated
           layers.uiGroups = new WeakMap()
         }
-        if (illuminated) {
+        if (needGuidesPass) {
           if (!layers.guides) {
             const { width, height } = pyramidSize(targetSize)
             layers.guides = device.createTexture({
@@ -650,16 +758,42 @@ export async function createHwUiRenderer(device: GPUDevice, options: HwUiOptions
       const view = typeof target === 'function' ? target() : target
       if (cache && ug) {
         const loadOp = cache.full ? 'clear' : 'load'
-        const bake = encoder.beginRenderPass({ label: 'hw-ui-bake', colorAttachments: [
-          { view: cache.colorView, loadOp, storeOp: 'store' }, { view: cache.opticsView, loadOp, storeOp: 'store' },
-        ] })
-        if (!cache.full) {
-          bake.setScissorRect(cache.x, cache.y, cache.width, cache.height)
-          bake.setPipeline(renderPipes.get('wipe')!)
-          bake.setBindGroup(0, ug)
-          bake.draw(3)
+        const bake = encoder.beginRenderPass({
+          label: 'hw-ui-bake',
+          colorAttachments: [
+            { view: cache.colorView, loadOp, storeOp: 'store' },
+            { view: cache.opticsView, loadOp, storeOp: 'store' },
+          ],
+          depthStencilAttachment: {
+            view: cache.depthView,
+            depthClearValue: 0,
+            depthLoadOp: 'clear',
+            depthStoreOp: 'discard',
+          },
+        })
+        if (cache.full) {
+          if (count > 1) {
+            bake.setBindGroup(0, ug)
+            bake.setPipeline(renderPipes.get('occlude')!)
+            bake.setVertexBuffer(0, instances, 0, count * PRIM_BYTES)
+            bake.draw(4, count)
+          }
+          drawParts(bake, ug, theme.translucent, true)
+        } else {
+          for (let r = 0; r < cache.damageRects.length; r++) {
+            const [dx, dy, dw, dh] = cache.damageRects[r]
+            bake.setScissorRect(dx, dy, dw, dh)
+            bake.setPipeline(renderPipes.get('wipe')!)
+            bake.setBindGroup(0, ug)
+            bake.draw(3)
+            if (count > 1) {
+              bake.setPipeline(renderPipes.get('occlude')!)
+              bake.setVertexBuffer(0, instances, 0, count * PRIM_BYTES)
+              bake.draw(4, count)
+            }
+            drawParts(bake, ug, theme.translucent, true)
+          }
         }
-        drawParts(bake, ug, theme.translucent, true)
         bake.end()
       }
       if (cache && frame.storage) {
