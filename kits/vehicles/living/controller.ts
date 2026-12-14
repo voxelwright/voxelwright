@@ -29,6 +29,7 @@ import { createLivingSkin } from "./skin.ts"
 import { createLivingDamage } from "./damage.ts"
 import { createLivingHeard } from "./heard.ts"
 import { createLivingFrame } from "./frame.ts"
+import { createLivingFlip } from "./flip.ts"
 
 export function living(o: LivingOptions): Living {
   const M = 10
@@ -92,7 +93,7 @@ export function living(o: LivingOptions): Living {
     reached: null, leave: null,
     outline: { x: 0, y: 0, z: 0, fx: 1, fz: 0, halfLong: 0, halfWide: 0 },
     coarse: undefined as unknown as MediaQueryList,
-    held: { rise: 0, horn: false },
+    held: { rise: 0, horn: false, flip: false },
     touch: undefined as unknown as LivingShared["touch"],
     buttons: undefined as unknown as HTMLElement,
     cabin: undefined as unknown as LivingShared["cabin"],
@@ -101,7 +102,7 @@ export function living(o: LivingOptions): Living {
     dhNote: undefined as unknown as LivingShared["dhNote"],
     updateDriveHud: () => {},
     lastNote: "", camToastTimer: undefined, clearEntryNotice: () => {}, swallowClickUntil: 0,
-    seat: null, repairBtn: null, disposeRadioBtn: null, beside: null,
+    seat: null, repairBtn: null, flipBtn: null, disposeRadioBtn: null, beside: null,
     where: () => null,
     EMPTY_GLASS, EMPTY_FINE_CELLS, glassCache, filledCache, facesCache, stripped, carvedSurfaces,
     dents, looks, origBorns, origSkins, heroGeneration: 0, heroRenderer: undefined,
@@ -196,7 +197,20 @@ export function living(o: LivingOptions): Living {
   // the page says so (`html.riding`): the keys of one on foot step aside meanwhile (realm-ui.ts).
   const coarse = matchMedia('(pointer: coarse)')
   // (A car's own keys, its steering, pedals, drift and boost, are drive-touch.ts's; these are a hovering thing's and the horn.)
-  const held = { rise: 0, horn: false }
+  const held = { rise: 0, horn: false, flip: false }
+  /** Sets a thing still at a place, turned so (`Living.place`); the flip-back roll (flip.ts) calls it each frame. */
+  const placeThing: Living['place'] = (thing, at, rot) => {
+    if (o.world) return
+    if (thing === ls.riding) resetDriveMotion(true)
+    const piece = o.piece(thing.id)
+    if (piece) {
+      piece.pos = [at[0], at[1], at[2]]
+      piece.rot = [rot[0], rot[1], rot[2], rot[3]]
+    }
+    o.send({ place: { id: thing.id, at: [at[0], at[1], at[2]], rot: [rot[0], rot[1], rot[2], rot[3]] } })
+    o.wake()
+  }
+  const flip = createLivingFlip(ls, placeThing)
   const touch = driveTouch({ input: o.input })
   const buttons = o.hud.panel('living')
   const cabin = cockpit(o.hud)
@@ -299,11 +313,11 @@ export function living(o: LivingOptions): Living {
     ls.repairBtn.hidden = race.keep || !isDamaged(ls.riding)
   }
   const showButtons = (scheme: Scheme | null) => {
-    held.rise = 0; held.horn = false
+    held.rise = 0; held.horn = false; held.flip = false
     document.documentElement.classList.toggle('riding', !!scheme)
     document.documentElement.classList.toggle('driving', scheme?.name === 'drive')
     if (scheme?.name !== 'drive') touch.show(false)
-    if (!scheme) { buttons.replaceChildren(); ls.seat = null; ls.repairBtn = null; return }
+    if (!scheme) { buttons.replaceChildren(); ls.seat = null; ls.repairBtn = null; ls.flipBtn = null; return }
     if (scheme.name === 'drive') {
       // By touch the car's own keys are the scheme's (drive-touch.ts: steering under one thumb, pedals and drift under
       // the other, boost under whichever is not holding Gas); along the top right, quiet icon-only keys (Horn, Radio, Cam, Exit, and Repair when damaged).
@@ -337,6 +351,10 @@ export function living(o: LivingOptions): Living {
       const leaveBtn = button('leave', 'Get off', () => { ls.once = 'leave' })
       leaveBtn.setAttribute('aria-label', 'Exit vehicle')
       util.append(leaveBtn)
+      ls.flipBtn = button('flip', 'Flip back', () => { held.flip = true }, () => { held.flip = false })
+      ls.flipBtn.setAttribute('aria-label', 'Hold to flip the car back onto its wheels')
+      ls.flipBtn.hidden = !flip.offered
+      util.append(ls.flipBtn)
       ls.repairBtn = button('repair', 'Repair', () => ls.repairByHand())
       ls.repairBtn.dataset.vxKind = 'danger'
       ls.repairBtn.setAttribute('aria-label', 'Repair vehicle')
@@ -346,7 +364,7 @@ export function living(o: LivingOptions): Living {
       buttons.replaceChildren(util, ...touch.show(true))
       return
     }
-    ls.repairBtn = null
+    ls.repairBtn = null; ls.flipBtn = null
     // Non-driving riding schemes (hover, fly, ride): compact column at bottom-right.
     const rises = scheme.lines.some((l) => l.rise)
       ? [button('down', 'Down', () => { held.rise = -1 }, () => { held.rise = 0 }), button('up', 'Up', () => { held.rise = 1 }, () => { held.rise = 0 })]
@@ -844,7 +862,7 @@ export function living(o: LivingOptions): Living {
     // Riding is a mode of its own: the keys and the look are the thing's, and the keys that are pressed once are taken here.
     ls.leave?.()
     reach(null)
-    ls.leave = scheme ? o.input.push({ name: 'mounted', solid: true, key: (code, e) => { if (actions.matches('cameraView', code)) { if (!offered()) return true; view(!ls.inside); if (isDrive) { showCamToast(); ls.refreshCard?.() } return true } if (isDrive && actions.matches('cameraDrive', code)) { nextView(); return true } if (isDrive && actions.matches('headlights', code)) { if (!e?.repeat) cycleLights(); return true } if (isDrive && (actions.matches('radio', code) || actions.matches('radioNextTrack', code) || actions.matches('radioPrevTrack', code))) { if (o.audio?.radioKey?.(code, e)) return true; if (!e?.repeat) { if (actions.matches('radio', code)) o.audio?.radio?.('open'); else if (actions.matches('radioNextTrack', code)) o.audio?.radio?.('next'); else o.audio?.radio?.('prev') } return true } if (isDrive && actions.matches('vehicleAction', code)) { if (!e?.repeat) ls.repairByHand(); return true } if (isDrive && (actions.matches('lookBack', code) || actions.matches('horn', code))) return true; const line = scheme.lines.find((l) => l.once && (l.once === 'leave' ? actions.matches('vehicle', code) : l.once === 'roll' ? actions.matches('radio', code) : l.once === 'jump' ? actions.matches('jump', code) : schemeCodeOf(l.keys[0]) === code)); if (line) ls.once = line.once; return !!line } }) : null
+    ls.leave = scheme ? o.input.push({ name: 'mounted', solid: true, key: (code, e) => { if (actions.matches('cameraView', code)) { if (!offered()) return true; view(!ls.inside); if (isDrive) { showCamToast(); ls.refreshCard?.() } return true } if (isDrive && actions.matches('cameraDrive', code)) { nextView(); return true } if (isDrive && actions.matches('headlights', code)) { if (!e?.repeat) cycleLights(); return true } if (isDrive && (actions.matches('radio', code) || actions.matches('radioNextTrack', code) || actions.matches('radioPrevTrack', code))) { if (o.audio?.radioKey?.(code, e)) return true; if (!e?.repeat) { if (actions.matches('radio', code)) o.audio?.radio?.('open'); else if (actions.matches('radioNextTrack', code)) o.audio?.radio?.('next'); else o.audio?.radio?.('prev') } return true } if (isDrive && flip.offered && actions.matches('vehicle', code)) return true; if (isDrive && actions.matches('vehicleAction', code)) { if (!e?.repeat) ls.repairByHand(); return true } if (isDrive && (actions.matches('lookBack', code) || actions.matches('horn', code))) return true; const line = scheme.lines.find((l) => l.once && (l.once === 'leave' ? actions.matches('vehicle', code) : l.once === 'roll' ? actions.matches('radio', code) : l.once === 'jump' ? actions.matches('jump', code) : schemeCodeOf(l.keys[0]) === code)); if (line) ls.once = line.once; return !!line } }) : null
     ls.once = undefined
     showButtons(scheme || null)
   }
@@ -1020,19 +1038,11 @@ export function living(o: LivingOptions): Living {
       smolderingWrecks.delete(thing.id)
       ls.maybePruneOrigSkin(thing.id)
     },
-    place(thing, at, rot) {
-      if (o.world) return
-      if (thing === ls.riding) resetDriveMotion(true)
-      const piece = o.piece(thing.id)
-      if (piece) {
-        piece.pos = [at[0], at[1], at[2]]
-        piece.rot = [rot[0], rot[1], rot[2], rot[3]]
-      }
-      o.send({ place: { id: thing.id, at: [at[0], at[1], at[2]], rot: [rot[0], rot[1], rot[2], rot[3]] } })
-      o.wake()
-    },
+    place: placeThing,
     ...heardApi,
     ...frameApi,
+    forget() { flip.reset(); heardApi.forget() },
+    frame(dt) { flip.frame(dt); return frameApi.frame(dt) },
   }
 }
 

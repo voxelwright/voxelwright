@@ -213,7 +213,7 @@ export interface LivingShared {
   leave: (() => void) | null
   outline: Footprint
   coarse: MediaQueryList
-  held: { rise: number; horn: boolean }
+  held: { rise: number; horn: boolean; flip: boolean }
   touch: DriveTouch
   buttons: HTMLElement
   cabin: ReturnType<typeof cockpit>
@@ -227,6 +227,8 @@ export interface LivingShared {
   swallowClickUntil: number
   seat: HTMLButtonElement | null
   repairBtn: HTMLButtonElement | null
+  /** The touch button that flips a car lying over back onto its wheels (#1738, flip.ts); hidden until offered. */
+  flipBtn: HTMLButtonElement | null
   disposeRadioBtn: (() => void) | null
   beside: (() => void) | null
   where: Living["where"]
