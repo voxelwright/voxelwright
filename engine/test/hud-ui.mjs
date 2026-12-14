@@ -265,12 +265,12 @@ try {
     dispatchEvent(new KeyboardEvent('keydown', { code: 'Escape', key: 'Escape', bubbles: true }))
     const closedByKey = panel && panel.hidden
 
-    // 3. Programmatic pointer lock release via AppHsm must NOT open the settings menu
+    // 3. Programmatic pointer lock release via AppHsm must unlock the pointer and NOT open the settings menu
     locked = true
     document.dispatchEvent(new Event('pointerlockchange'))
-    getActiveAppHsm().releasePointerLock('test')
+    const released = getActiveAppHsm().releasePointerLock('test')
     await tick()
-    const stayedClosedOnExit = panel && panel.hidden
+    const stayedClosedOnExit = released === true && !locked && document.pointerLockElement === null && Boolean(panel && panel.hidden)
 
     // 4. Losing window focus (e.g. Alt-Tab) must NOT open the settings menu
     locked = true

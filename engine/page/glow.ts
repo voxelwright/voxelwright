@@ -136,6 +136,7 @@ export async function glow(gpu: Gpu, opts?: { readonly autoExposure?: boolean })
     resetAutoExposure: () => { gs.resetEyeNext = true; gs.lastEyeTime = -1 },
     exposureBuffer: gs.eye,
     bloomPyramidTexture: () => gs.kept?.pyrTex ?? null,
+    bloomSpreadTexture: () => gs.kept?.spreadTex ?? null,
     exposure: () => gs.lastExposure,
     combatOpticsStats: () => gs.combatOpticsPass?.stats() ?? null,
     drivingOpticsStats: () => gs.drivingOpticsPass?.stats() ?? null,
