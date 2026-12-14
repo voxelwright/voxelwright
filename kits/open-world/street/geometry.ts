@@ -707,6 +707,9 @@ export function laneGrid<R extends LaneRoad>(
   const P = { x: 0, z: 0, tx: 0, tz: 0 }
   const chain = [{ road: start, top: Math.max(0, Math.min(against ? start.len - s0 : s0, start.len - GRID_END) - GRID_END), head: 0 }]
   let back = 0, k = 0, turn = 0
+  // Lanes a kerb or median shut at a nearer row of this road. A car further back in one would launch into it, however
+  // open the asphalt under that car is (#1411). A row where every lane is shut is paint or a junction, not a kerb.
+  let shut = new Set<number>(), shutOn = start.key
   for (let tries = 0; out.length < n && tries < n * 24; tries++) {
     for (;;) {
       const c = chain[k]
@@ -720,21 +723,25 @@ export function laneGrid<R extends LaneRoad>(
       back = Math.max(back, chain[k].head)
     }
     const c = chain[k], r = c.road
+    if (r.key !== shutOn) { shut = new Set(); shutOn = r.key }
     const into = GRID_END + c.top - (back - c.head)
     const s = against ? r.len - into : into
     along(r.p, r.cum, s, P)
     const heading = Math.atan2(P.tz, P.tx) + (against ? Math.PI : 0)
     let placed: GridSlot | null = null, openCount = 0
+    const blocked: number[] = []
     for (let j = 0; j < r.lanes; j++) {
       const lane = (turn + j) % Math.max(1, r.lanes)
       const off = offset(r, lane), x = P.x - P.tz * off, z = P.z + P.tx * off
-      if (!clear(x, z, heading)) continue
+      if (!clear(x, z, heading)) { blocked.push(lane); continue }
+      if (shut.has(lane)) continue
       openCount++
       if (placed) continue
       let room = true
       for (const g of out) if (g.road === r.key && g.lane === lane && Math.abs(g.s - s) < GRID_ROW * 0.9) room = false
       if (room) placed = { x, z, heading, road: r.key, lane, s }
     }
+    if (blocked.length < r.lanes) for (const lane of blocked) shut.add(lane)
     if (placed) { out.push(placed); turn = placed.lane + 1 }
     back += placed && openCount >= 2 ? GRID_ROW / 2 : placed ? GRID_ROW : GRID_ROW / 2
   }

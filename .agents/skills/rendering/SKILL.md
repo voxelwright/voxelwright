@@ -215,7 +215,7 @@ our code where it is wrong and change this file. What does not bend: float spaci
 ## Review rubric
 
 This rubric is a floor, not the list of what to look for. Reviewers handed a list in batch 1 found fewer defects
-than those who read the code freely (#304, status of 2026-12-01: 8 to 10 against 13 and 14). Read the whole pass and its caller in `main/` (`frame-scene.ts`, `frame-overlays.ts`, `pipelines.ts`) first, then check at least:
+than those who read the code freely (#304, status of 2026-12-01: 8 to 10 against 13 and 14). Read the whole pass and its caller in `main/` (`frame-scene.ts`, `frame-overlays.ts` with `frame-post-fx.ts` and `frame-froxel.ts`, `pipelines.ts`) first, then check at least:
 
 1. **Scale and units.** Convert every constant you cite into cells, metres, linear radiance or pixels. Which preset,
    tier and switch does the code run under?

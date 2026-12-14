@@ -64,7 +64,7 @@ run(1)
 check(dived < 1000 && sets.get(SET.muffle) === 20000 && sets.get(SET.under) === 0 && sets.get(SET.cover) === 0, `back on the first view from under water, nothing muffles the radio (${dived} Hz, then ${sets.get(SET.muffle)} Hz)`)
 under = false
 
-const wiring = readFileSync(new URL('../places/sf/main/pipelines.ts', import.meta.url), 'utf8')
+const wiring = readFileSync(new URL('../places/sf/main/deferred-sound.ts', import.meta.url), 'utf8')
 check(/entered:\s*\(\)\s*=>\s*loaderGone\s*&&\s*deps\.getFirst\(\)\?\.engaged !== false/.test(wiring), 'the page says it is in only once the loader has gone and the first view is left')
 
 // ── The birds ───────────────────────────────────────────────────────────
