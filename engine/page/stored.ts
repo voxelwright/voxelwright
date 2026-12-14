@@ -6,6 +6,7 @@
 // (`DecompressionStream('brotli')`: Safari 18.4+, Firefox 147+, Node), else with the wasm decoder (brotli.ts: Chromium),
 // fetched the first time it is needed. When the `.br` is not there (a file Brotli did not shrink, the page server, a
 // release built without copies), will not decode, or the decoder will not load, it asks the plain address as before.
+import { sha256, tileStore } from './tile-store.ts'
 import { decodeBrotli, NOT_BROTLI } from './brotli.ts'
 
 const FORMAT = 'brotli' as CompressionFormat
@@ -45,7 +46,39 @@ export const storedTally = { decoded: 0, plain: 0 }
  * for the plain address: the decoded bytes, the copy's status and caching headers, and no Content-Length (the copy's
  * is the compressed length). A copy that is not there, will not decode, or fails to come falls back to the plain address.
  */
-export async function fetchStored(url: string | URL, init?: RequestInit): Promise<Response> {
+export async function fetchStored(url: string | URL, init?: RequestInit, hash?: string): Promise<Response> {
+  if (hash && tileStore.enabled) {
+    const hit = await readStored(hash)
+    if (hit) return new Response(hit)
+    let wire: ArrayBuffer | undefined
+    const response = await fetchWire(url, init, bytes => { wire = bytes.byteLength ? bytes : undefined })
+    if (!response.ok) return response
+    const body = await response.arrayBuffer()
+    if (await sha256(body) !== hash) throw new Error('release object sha256 mismatch')
+    void saveStored(hash, body, wire)
+    return new Response(body, { headers: response.headers })
+  }
+  return fetchWire(url, init)
+}
+
+// The key authenticates the decoded bytes. A damaged copy always falls through to a fresh request.
+export async function readStored(hash: string): Promise<ArrayBuffer | null> {
+  const data = await tileStore.read(hash, 'wire')
+  if (!data) return null
+  try {
+    const bytes = data.slice(1)
+    const decoded = new Uint8Array(data)[0] === 0 ? bytes : decoder === 'stream'
+      ? await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream(FORMAT))).arrayBuffer()
+      : await decodeBrotli(bytes)
+    return await sha256(decoded) === hash ? decoded : null
+  } catch { return null }
+}
+
+export function saveStored(hash: string, body: ArrayBuffer, wire?: ArrayBuffer) {
+  return tileStore.put(hash, 'wire', new Blob([new Uint8Array([wire ? 1 : 0]), wire ?? body]))
+}
+
+async function fetchWire(url: string | URL, init?: RequestInit, capture?: (bytes: ArrayBuffer) => void): Promise<Response> {
   const href = String(url)
   const at = new URL(href, typeof location !== 'undefined' ? location.href : undefined)
   if (decoder === 'none' || missedInARow >= GIVE_UP || !STORED.test(at.pathname) || at.pathname.endsWith('.br') || (init?.method && init.method !== 'GET')) {
@@ -68,7 +101,13 @@ export async function fetchStored(url: string | URL, init?: RequestInit): Promis
     // the plain address instead of failing in the caller's read of the body on every visit.
     let body: ArrayBuffer | null = null, brokenDecoder = false
     try {
-      body = decoder === 'stream'
+      if (capture) {
+        const bytes = await answer.arrayBuffer()
+        capture(bytes)
+        body = decoder === 'stream'
+          ? await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream(FORMAT))).arrayBuffer()
+          : await decodeBrotli(bytes.slice(0))
+      } else body = decoder === 'stream'
         ? await new Response(answer.body.pipeThrough(new DecompressionStream(FORMAT))).arrayBuffer()
         : await answer.arrayBuffer().then((compressed) => {
           if (init?.signal?.aborted) throw init.signal.reason ?? new DOMException('aborted', 'AbortError')
@@ -97,6 +136,7 @@ export async function fetchStored(url: string | URL, init?: RequestInit): Promis
     }
   }
   storedTally.plain++
+  capture?.(new ArrayBuffer(0))
   const plain = await fetch(url, init)
   if (answer?.status === 404 && plain.ok && !copiesCame) missedInARow++
   return plain

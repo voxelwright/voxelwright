@@ -3,7 +3,8 @@
 // wires the Quick Race feature (F6 menu, grid/reset placement, checkpoint beacons, and race always-keys).
 import { actions } from '../../../../../engine/page/actions.ts'
 import { getActiveAppHsm } from '../../../../../engine/runtime/app-hsm.ts'
-import { ON as BAY_ON, withGroundAt } from '../../../../../engine/page/bay.ts'
+import { RoadGraphStreamPredictor } from '../../../../../engine/page/road-stream.ts'
+import { ON as BAY_ON, warm, withGroundAt } from '../../../../../engine/page/bay.ts'
 import { boxes as boxEdit, type Edit } from '../../../../../engine/page/edits.ts'
 import type { Feature } from '../../../../../engine/page/feature-registry.ts'
 import type { RaceTunerFeature } from '../../../../../engine/page/features/race-tuner.ts'
@@ -49,7 +50,8 @@ export interface RacingBootDeps {
   readonly pacing: PacingFeature
   readonly controls: Input
   readonly over: Hud
-  readonly world: { readonly stats: { readonly stale: number } }
+  readonly waitForGrid: (x: number, z: number) => Promise<void>
+  readonly world: { raceLine?: Float64Array | null; readonly stats: { readonly stale: number } }
   readonly marine: Fog
   readonly device: GPUDevice
   readonly sceneFormat: GPUTextureFormat
@@ -199,6 +201,15 @@ export async function initRacingBoot(deps: RacingBootDeps): Promise<RacingBootHa
           return { x: w.at[0], y: w.at[1], z: w.at[2], yaw: Math.atan2(w.front[0], -w.front[2]), kmh: tel?.kmh ?? 0, rpm: tel?.rpm ?? 0, drifting: tel?.drifting ?? false }
         },
         grid,
+        async streamCourse(line, corners) {
+          world.raceLine = line
+          if (!line || line.length < 4) return
+          const hint = new RoadGraphStreamPredictor().predict(null, {
+            x: line[0] / M, z: line[1] / M, line, lookX: 0, lookZ: -1, vx: 0, vz: 0,
+            steer: 0, brake: 0, handbrake: false, yawRate: 0,
+          })
+          await Promise.all([warm(line[0], line[1], 1100, undefined, hint, corners), deps.waitForGrid(line[0], line[1])])
+        },
         drive: alive.race,
         wrecked: () => !!alive.riding?.state?.wrecked,
         // A wreck's (or R's) reset (#704): the car it drives, else one made for someone on foot, put down on the course

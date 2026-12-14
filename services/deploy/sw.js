@@ -85,6 +85,9 @@ function persistVerifiedMap(cache, cacheName, map) {
 const OFFLINE_HTML = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><meta name="theme-color" content="#10141a"><title>Offline · Voxelwright</title><style>html,body{margin:0;min-height:100%;background:#10141a;color:#e8ebf2;font:400 1rem/1.5 system-ui,-apple-system,sans-serif;display:grid;place-items:center;padding:16px;box-sizing:border-box}main{max-width:28rem;padding:24px;background:#1a2029;border-inline-start:8px solid #fff600;box-shadow:4px 5px 0 rgb(0 0 0/.45)}h1{margin:0 0 10px;font-size:1.35rem}p{margin:0;color:#b4bccb}button{margin-top:18px;padding:10px 16px;border:0;background:#fff600;color:#0a0f3d;font:650 0.95rem system-ui,sans-serif;cursor:pointer}</style></head><body><main><h1>You’re offline</h1><p>Voxelwright needs one online visit to cache San Francisco on this device. Reconnect and try again.</p><button type="button" onclick="location.reload()">Try again</button></main></body></html>`
 
 // A file or its stored Brotli copy (`.br`, which engine/page/stored.ts asks for where the browser decodes it, #1113).
+// These large payloads have their own cross-release OPFS budget. Bypass both storage and
+// the verified-URL index, including requests for their stored Brotli copies.
+const isStreamPayload = pathname => /\.(?:bay|pack|far)(?:\.br)?$/.test(pathname)
 const isPinnedReleaseMeta = (pathname) => /\/(?:manifest|far)\.json(?:\.br)?$|\/names\/|\/packs\/landing\.pack(?:\.br)?$|\/__vw_verified__$/.test(pathname)
 
 function releasePinFromPath(pathname) {
@@ -205,6 +208,7 @@ self.addEventListener('message', (event) => {
       try {
         const u = new URL(msg.url)
         if (u.origin !== self.location.origin) return
+        if (isStreamPayload(u.pathname)) return
         const pin = releasePinFromPath(u.pathname)
         if (!pin) return
         const cacheName = `${RELEASE_PREFIX}${pin}`
@@ -370,6 +374,7 @@ self.addEventListener('fetch', (event) => {
     return
   }
   if (pathname.startsWith('/releases/')) {
+    if (isStreamPayload(pathname)) return
     event.respondWith(handleReleaseAsset(request, pathname, event))
     return
   }

@@ -769,7 +769,7 @@ export async function bootWorldAndConfig(deps: BootWorldDeps): Promise<BootWorld
     gridAsked.length === 3 && gridAsked.every((n) => Number.isFinite(n))
       ? gridAsked.map((n) => bounded(String(n), 8, 2, 32, true))
       : phone
-        ? [8, 8, 8]
+        ? BAY_ON ? [16, 4, 16] : [8, 8, 8]
         : [16, 8, 16]
   ) as [number, number, number]
   /** Edits, one after another, as one edit of rows a column of sectors reads the same after their balls and blasts (the core's `merge_rows`). */

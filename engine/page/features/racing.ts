@@ -126,6 +126,7 @@ type Kit = { adopt(root?: Element): void }
 export interface RaceKey { readonly code: string; readonly repeat?: boolean; readonly target?: EventTarget | null; preventDefault?(): void }
 
 export interface RacingInit {
+  streamCourse?(line: Float64Array | null, corners?: readonly Gate[]): Promise<void>
   /** sf-courses.json, as fetched (parsed and validated here). */
   courses(): Promise<unknown>
   /** Where the HUD and the menu go (the page's HUD layer); none in Node. */
@@ -866,6 +867,14 @@ export const racingFeature: RacingFeature = {
     mapState.loop = found.mode === 'circuit'
     mapState.checkpoints = gates.map((g) => ({ x: g.at[0], z: g.at[1] }))
     courseLine = resetLine(street?.macro.router ?? null, found, line)
+    if (o.streamCourse) {
+      try { await o.streamCourse(courseLine, gates.slice(0, 2)) }
+      catch {
+        if (mine === run) { say('The course could not load. Try again.'); racingFeature.end() }
+        return false
+      }
+      if (mine !== run) return false
+    }
     wreckUntil = -1; resetting = false; wrecks = 0; resets = 0; lastCarSeen = false; armed = true; mendAt = -1
     o.drive.keep = true
     race.start()
@@ -880,6 +889,7 @@ export const racingFeature: RacingFeature = {
     if (race) { race.abort(); race.reset() }
     race = null; restart = null; gates = []
     clearCars()
+    void o?.streamCourse?.(null)
     course = null; grid = null
     clearBreakers()
     flares.clear()

@@ -367,6 +367,11 @@ fn march(ro: vec3f, rd: vec3f, t0: f32, level0: u32, most: u32, wide: f32, sprea
         if (OCTANT_SKIP && !plain && emptyOctant(supLo, supHi, w & vec3u(3u))) { size = 128; low = (kSec - vec3i(w & vec3u(1u))) * 64; }
       } else {
         entry = top[base + w.x + GRID.x * (w.z + GRID.z * w.y)];
+        ${world.options.surveyedWalls ? `// A newly arrived street column gives the ready skirt back to L0 over 200 ms.
+        if (L == 0u && g.levels > 1u && eyed && ditherOn && !through && !plain) {
+          let fading = top[STRIDE * ${world.options.levels}u + w.x + GRID.x * w.z];
+          entry = select(entry, UNREADY, f32(fading) > cascadeDither(cascadePx) * 16.0);
+        }` : ''}
         if ((entry & UNIFORM) != 0u) {
           // Not made yet (#1616): this sector is the next coarser box's to draw, from where the ray is now. It is air
           // here and the box ends at t, so the step below holds t and the box's own exit (above) takes the ray on: the

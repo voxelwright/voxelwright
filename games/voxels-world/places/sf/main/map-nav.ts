@@ -240,6 +240,7 @@ export function createMapNav(deps: MapNavDeps): MapNavController {
     })
   }
 
+  if (BAY_ON) void nearPicture.then(() => ensureMap())
   if (!LOCAL) void ensureMapSystem().then(() => startCarplay())
   // The arrival opens on the map (#711): defer minimap + map.bin until after `nearPicture` so it overlaps the loader dissolve instead of stalling cold boot (#840).
   else if (!globalThis.VW_LANDING) {

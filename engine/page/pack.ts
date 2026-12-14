@@ -8,10 +8,12 @@
 //   [8..8+L]  JSON object mapping relative member path -> [byteOffset, byteLength]
 //   [8+L..]   concatenated raw member payloads
 
+import { LOCAL } from './local.ts'
 import { fetchStored } from './stored.ts'
 import { releaseBuffer } from './wasm.ts'
 
 export interface PackConfig {
+  hashes?: Record<string, string>
   /** Base folder relative to the release manifest (default "packs/"). */
   dir?: string
   /** Single pack holding all landing cut .far tiles (e.g. "packs/landing.pack"). */
@@ -118,7 +120,7 @@ export function unpack(bytes: Uint8Array<ArrayBuffer>): Map<string, Uint8Array<A
   return out
 }
 
-function acquirePack(url: string, pin: boolean, priority?: RequestPriority): CachedPack | null {
+function acquirePack(url: string, pin: boolean, priority?: RequestPriority, hash = LOCAL?.packs?.hashes?.[url.slice(url.lastIndexOf('/') + 1)]): CachedPack | null {
   if (!PACKS_ENABLED) return null
   const existing = packCache.get(url)
   if (existing) {
@@ -138,7 +140,7 @@ function acquirePack(url: string, pin: boolean, priority?: RequestPriority): Cac
     evicted: false,
     pinned: pin,
   }
-  const p = fetchStored(url, { priority }).then(async (r) => {
+  const p = fetchStored(url, { priority }, hash).then(async (r) => {
     if (!r.ok) return null
     const buf = await r.arrayBuffer()
     const bytes = new Uint8Array(buf)
@@ -183,8 +185,8 @@ export function fetchPack(url: string): Promise<Map<string, Uint8Array<ArrayBuff
 }
 
 /** Reads one member's bytes (copied so callers can transfer/mutate safely) from a pack URL, or null on miss/failure. */
-export async function readPackedBytes(packUrl: string, member: string, priority?: RequestPriority): Promise<Uint8Array<ArrayBuffer> | null> {
-  const entry = acquirePack(packUrl, false, priority)
+export async function readPackedBytes(packUrl: string, member: string, priority?: RequestPriority, hash?: string): Promise<Uint8Array<ArrayBuffer> | null> {
+  const entry = acquirePack(packUrl, false, priority, hash)
   if (!entry) return null
   try {
     const m = await entry.promise

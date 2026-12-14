@@ -1,6 +1,7 @@
 // Act 0 starts at speed on the westbound upper deck. Police use the same
 // core pilot on the bridge and the street router downtown. The long highway
 // test retains its automatic handover and full-width roadblock via ?route=101.
+import { roadblocks } from '../../../../../engine/page/road-stream.ts'
 import { boxes } from '../../../../../engine/page/edits.ts'
 import { BARRIER_M, BayRun, FORK_M, OPENING_SPEED, bridgeBarricade, downtownRoute, seesCar, type Scene } from '../intro/act-zero.ts'
 import type { OpeningHud } from '../intro/run-ui.ts'
@@ -290,6 +291,7 @@ function stageBlock(street: IntroStreet): void {
     }
     const boxes = roadblockBoxes(route, s, -edge(-1), edge(1), top)
     if (!boxes.length) return
+    roadblocks.push(p.x / M, p.z / M)
     blockEdit = { boxes, box: boxesBox(boxes) }
     init.lay({ words: (() => { const w = new Int32Array(2 + boxes.length); w[0] = 5; w[1] = boxes.length / 7; w.set(boxes, 2); return w })(), box: blockEdit.box })
     log('roadblock', `${(boxes.length / 14) | 0} columns`)
@@ -328,6 +330,7 @@ function clearBlock(street: IntroStreet | null): void {
     const w = new Int32Array(2 + air.length); w[0] = 5; w[1] = air.length / 7; w.set(air, 2)
     o.lay({ words: w, box: blockEdit.box })
   }
+  roadblocks.length = 0
   blockEdit = null
   if (held && state !== 'pursuit') { street?.holdGrid(null); held = false }
   for (const id of blockCars) street?.remove(id)
@@ -495,6 +498,8 @@ function stepOpening(init: IntroInit, open: NonNullable<IntroInit['opening']>, s
         if (init.ready(p.x, p.z)) {
           const data = bridgeBarricade(route, init.roadTop)
           blockEdit = { boxes: data, box: boxesBox(data) }
+          const b = blockEdit.box
+          roadblocks.push((b[0] + b[3]) / (2 * M), (b[2] + b[5]) / (2 * M))
           init.lay(boxes(data, blockEdit.box))
           log('barricade')
         }

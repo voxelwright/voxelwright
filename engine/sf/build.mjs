@@ -520,10 +520,12 @@ if (!noPacks) {
   const writePack = (name, paths) => {
     const entries = [...paths].sort().map((p) => [p, readFileSync(join(relDir, p))])
     mkdirSync(packsDir, { recursive: true })
-    writeFileSync(join(packsDir, name), makePack(entries))
+    const pack = makePack(entries)
+    packsMeta.hashes[name] = createHash('sha256').update(pack).digest('hex')
+    writeFileSync(join(packsDir, name), pack)
     return entries.length
   }
-  const packsMeta = { dir: 'packs/' }
+  const packsMeta = { dir: 'packs/', hashes: {} }
   let packedFiles = 0, packCount = 0
   // 1. Landing cut: all landing .far tiles in one pack.
   const landingPaths = Object.values(manifest.far?.landing?.tiles ?? {}).map((r) => r.path)

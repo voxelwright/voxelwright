@@ -7,6 +7,10 @@ Quick Race and the Race Tuner are available in local San Francisco builds.
 
 A race is a course on the city's real streets and a set of racers driving it. The racing modules in [engine/page/racing](https://github.com/voxelwright/voxelwright/tree/main/engine/page/racing) hold the rules and draw the beacons. They move no car, read no key and draw no HUD. One feature, [features/racing.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/features/racing.ts), puts them together in the San Francisco realm: it owns the car, the keys and the HUD while a race runs.
 
+## Loading a course
+
+Quick Race warms the starting area, the next two checkpoints and up to 600 m of the routed line before the countdown. The start uses the same sector and collision readiness checks as arrival. A failed load returns to race selection. During the race the road graph also feeds side streets and short routes that reconnect with the course. Ending the race clears the route so an unscripted chase can continue using steering, camera direction, braking and nearby roadblocks.
+
 ## Playing
 
 | Key | What it does |

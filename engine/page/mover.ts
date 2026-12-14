@@ -2,7 +2,7 @@
 // bodies and the world as they meet it. The page tells it of each blast, which answers with
 // what the blast threw out and loosened, and then asks it every frame to move the bodies on. It answers in the core's own
 // words (told.ts reads them). Everything is done in the order asked.
-import { dropped, ground, holds, near, need, open, setBudgetTier, setTaken, unpin } from './bay.ts'
+import { dropped, ground, holds, levels, owning, near, need, open, setBudgetTier, setTaken, unpin } from './bay.ts'
 import { SLEEPERS_A_LOOK, sleepWatch } from './sleep-watch.ts'
 import type { DisplayOutcome } from './edits.ts'
 import { DISPLAY_CUT, type DisplayCore, installMarks, retireCoreEdits, supportsDisplayCuts, wasmView, writeCoreEdits } from './wasm.ts'
@@ -91,6 +91,7 @@ type Core = DisplayCore & CoreSubset<
   | 'bodies_asleep_unjudged' | 'bodies_cleft_cells' | 'joints_remove'
   | 'ragdoll_enable_reflexes' | 'ragdoll_blast_cover' | 'ragdoll_try_grab'
   | 'ragdoll_release_grab' | 'ragdoll_stand_up'
+  | 'bay_furniture' | 'bay_furniture_told'
   | 'bay_furniture_lockstep' | 'bay_furniture_tile_ready'
 >
 /** The core's joint for each of the page's handles (#166): the page names a joint before the core has made it. */
@@ -119,7 +120,15 @@ const join = (core: Core, j: Joint): number => {
  * coarser pack's ground) is made again from the tile, past its edge as far as a sector reaches, as the world's process
  * does (world.mjs `taken`), and what sleeps over it wakes to stand on it.
  */
-setTaken((c, x0, z0, size) => (c as Core).world_regrow?.(x0 - 96, z0 - 96, x0 + size + 96, z0 + size + 96))
+setTaken((c, x0, z0, size) => {
+  const core = c as Core
+  core.world_regrow?.(x0 - 96, z0 - 96, x0 + size + 96, z0 + size + 96)
+  if (!core.bay_furniture || !core.bay_furniture_told) return
+  const n = core.bay_furniture(x0, z0, size)
+  if (!n) return
+  const words = wasmView(Int32Array, core.memory, core.bay_furniture_told(), n * 8).slice()
+  ;(self as unknown as Worker).postMessage({ furnitureTile: `${x0 / size}_${z0 / size}`, words }, [words.buffer])
+})
 const reportMem = (core: Core): Core => { (self as unknown as Worker).postMessage({ wasmOnly: core.memory.buffer.byteLength }); return core }
 /**
  * A core that will not open is reported by the next ask, whose `await ready` throws and posts `{ failed }` (#398):
@@ -216,18 +225,25 @@ let here: Promise<void> = Promise.resolve()
 let bayAt: [number, number] | null = null
 /** The eye's last told ground velocity (cells a second, #651): off a phone, the tiles ahead of a fast eye are held too (bay.ts `near`). */
 let bayVel: [number, number] | null = null
+let branchTargets: number[] = []
 let bayLoading = false
 let pendingBay: { target: [number, number]; onStart?: () => void; onDone?: () => void } | null = null
 const loadBayFor = (core: Core, target: [number, number]) => {
-  // On phones (`tier === 2`), L0 ±110 m (+9.6 m reach = 239.2 m < 250 m tile) guarantees <= 2x2 = 4 L0 packs
-  // (never 3x3 = 9), and a single L1 tile under `target` prevents 2x2 = 4 L1 corner spikes so `wasmMover` stays flat (#255, #544).
+  // Pin the nearest four collision tiles. Inset the 96-cell border added by keysOf.
+  const side = levels()[0]?.size ?? 2500
+  const cx = Math.round(target[0] / side) * side, cz = Math.round(target[1] / side) * side
+  const r = side - 96
+  owning(core, [[cx - r, cz - r, cx + r, cz + r]])
+  const skirt = need(core, cx - r, cz - r, cx + r, cz + r, 1, 8000)
+  const extras = []
+  if (coreBudget?.tier !== 2) for (let i = 0; i < branchTargets.length; i += 2) {
+    const x = branchTargets[i], z = branchTargets[i + 1]
+    extras.push(need(core, x, z, x + 1, z + 1, 1, 8000))
+  }
   const load = coreBudget?.tier === 2
-    ? Promise.all([
-        need(core, target[0] - 1100, target[1] - 1100, target[0] + 1100, target[1] + 1100, 1, 8000),
-        need(core, target[0], target[1], target[0] + 1, target[1] + 1, 16, 8000),
-      ])
+    ? need(core, target[0], target[1], target[0] + 1, target[1] + 1, 16, 8000)
     : near(core, target[0], target[1], 8000, bayVel ?? undefined)
-  return load.then(() => { reportMem(core) }).then(() => {}, () => {})
+  return Promise.all([load, skirt, ...extras]).then(() => { reportMem(core) }).then(() => {}, () => {})
 }
 const pumpBay = (target: [number, number], gateMs?: number): Promise<void> => {
   // Superseding a queued pending target resolves its waiter so an older jump never hangs.
@@ -385,11 +401,12 @@ async function handle(data: Ask): Promise<void> {
     clearDisplayChecks()
     ready = watched(applyBudget(next).then(loadRoadMarks))
     void prev.then((c) => dropped(c), () => {})
-    bayAt = null; if (pendingBay) { pendingBay.onStart?.(); pendingBay.onDone?.(); pendingBay = null } here = Promise.resolve(); joints.clear()
+    branchTargets = []; bayAt = null; if (pendingBay) { pendingBay.onStart?.(); pendingBay.onDone?.(); pendingBay = null } here = Promise.resolve(); joints.clear()
     return
   }
   const bayReadyAsk = (data as unknown as { bayReady?: { id: number; x: number; z: number; vel?: [number, number]; timeoutMs?: number } }).bayReady
   if (bayReadyAsk) {
+    branchTargets = []
     const { id, x, z, vel, timeoutMs } = bayReadyAsk
     bayVel = vel && Number.isFinite(vel[0]) && Number.isFinite(vel[1]) ? [vel[0], vel[1]] : null
     bayAt = [x, z]
@@ -410,6 +427,7 @@ async function handle(data: Ask): Promise<void> {
   }
   const bay = (data as unknown as { bay?: [number, number] }).bay
   if (bay) {
+    branchTargets = (data as { branches?: number[] }).branches ?? []
     const vel = (data as unknown as { vel?: [number, number] }).vel
     bayVel = vel && Number.isFinite(vel[0]) && Number.isFinite(vel[1]) ? [vel[0], vel[1]] : null
     const jumped = !bayAt || Math.hypot(bay[0] - bayAt[0], bay[1] - bayAt[1]) > 1500
@@ -427,7 +445,7 @@ async function handle(data: Ask): Promise<void> {
     // Forgetting waits for the tiles of a jump too (#330): what is asked after it, a reset's cars, stands on them.
     // Do not wipe `pendingBay` here: Bay terrain packs are stateless geographic data, not world edits (#544).
     await here
-    if (ask.forget) { clearDisplayChecks(); bayAt = null; here = Promise.resolve(); joints.clear(); core.world_forget(); return }
+    if (ask.forget) { clearDisplayChecks(); branchTargets = []; bayAt = null; here = Promise.resolve(); joints.clear(); core.world_forget(); return }
     if (ask.drive) {
       core.living_drive(ask.drive.id, ask.drive.go, ask.drive.turn, ask.drive.rise, ask.drive.roll ? 1 : 0, ask.drive.jump ? 1 : 0)
       // Every drive says whether boost is held (a drive without it means off, as in world.mjs); rain wetness is owned

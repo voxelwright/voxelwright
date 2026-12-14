@@ -8,8 +8,9 @@ import type { AutoSettlerSample } from '../../../../../engine/page/auto-detect.t
 import type { AutoDetectController } from '../../../../../engine/page/auto-detect-runtime.ts'
 import type { RoadProfiles } from '../../../../../engine/page/marks.ts'
 import { createSurveyScheduler } from '../../../../../engine/page/survey-scheduler.ts'
+import { roadblocks, RoadGraphStreamPredictor } from '../../../../../engine/page/road-stream.ts'
 import { TurnBurstController } from '../../../../../engine/page/stream-traversal.ts'
-import { ON as BAY_ON, FURNITURE_ON, holds, marks as roadMarks, trackEye } from '../../../../../engine/page/bay.ts'
+import { ON as BAY_ON, FURNITURE_ON, holds, marks as roadMarks, trackEye, warm, clearCorridor } from '../../../../../engine/page/bay.ts'
 import { names as streetsNear } from '../bay.ts'
 import { releaseBuffer } from '../../../../../engine/page/wasm.ts'
 import type { Crumbs } from '../../../../../engine/page/crumbs.ts'
@@ -606,6 +607,8 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
   let roadProfiles: RoadProfiles | null = null
   const surveyScheduler = createSurveyScheduler()
   const turnBurst = new TurnBurstController()
+  const predictor = new RoadGraphStreamPredictor()
+  let lastYaw = 0, predictionAt = 0, warmAt = 0, warming = false
   let prevEyeSpeedMps = 0
 
   // Reusable per-frame scratch containers to keep `frame()` allocation-free.
@@ -1170,6 +1173,30 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
         lap('street')
       }
       const worldEye = eyeFine(interiorSys?.streetAnchor ?? getAhead() ?? v.eye)
+      if (bayOn && !podiumActive && !indoors && !resetInProgress && (ph?.alive.wheelDrive || world.raceLine || eyeSpeed >= 10)) {
+        if (now >= predictionAt) {
+          const yaw = Math.atan2(v.forward[0], -v.forward[2]), turn = yaw - lastYaw
+          const wheel = ph?.alive.wheelDrive
+          const hint = predictor.predict(mapSys?.data ?? null, {
+            x: v.eye[0] / M, z: v.eye[2] / M, vx: engineFrame.eyeVelocity[0] / M, vz: engineFrame.eyeVelocity[1] / M,
+            lookX: v.forward[0], lookZ: v.forward[2], roadblocks, line: world.raceLine,
+            yawRate: predictionAt ? Math.atan2(Math.sin(turn), Math.cos(turn)) * 1000 / (now - predictionAt + 60) : 0,
+            steer: wheel?.steer ?? 0, brake: wheel?.brake ?? 0, handbrake: !!wheel?.handbrake,
+          })
+          lastYaw = yaw; predictionAt = now + 60
+          world.setStreamHint(hint)
+          farModel.setStreamHint?.(hint)
+          if (!warming && now >= warmAt) {
+            warming = true; warmAt = now + 300
+            void warm(v.eye[0], v.eye[2], 1100, undefined, hint).catch(() => {}).finally(() => { warming = false })
+          }
+        }
+      } else if (world.streamHint) {
+        world.setStreamHint(null)
+        farModel.setStreamHint?.(null)
+        predictionAt = 0
+        clearCorridor()
+      }
       if (!podiumActive) {
         // Keep frustum-first column prioritization active (`only = false` under #1611 honest boot gate and after `seen.near`)
         // so forward buildings finish first while 360° L0/L1/L2 spawn-radius sectors build in parallel behind the cover.

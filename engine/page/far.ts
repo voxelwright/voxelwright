@@ -40,6 +40,7 @@ import { streamFar } from './stream-probe.ts'
 import { uploadFaces } from './far-upload.ts'
 import { LOCKERS, SLOTS } from './lockers.ts'
 import { DriveDetail, drivePackDistance, wantsFarDetail } from './far-stream.ts'
+import type { StreamHint } from './road-stream.ts'
 import { streamPackName } from './stream-packs.ts'
 import { PACKS_ENABLED } from './pack.ts'
 import { farFetcher } from './far-fetch.ts'
@@ -1534,6 +1535,7 @@ export interface Far {
   held(): string[]
   /** Destroys all resident far-band GPU face buffers and depth/mask textures when leaving SF for Studio (#1367). */
   releaseHeld(): void
+  setStreamHint?(hint: StreamHint | null): void
   /** Pauses band-1/2 fetches and GPU uploads during sharp turn bursts so 100% of upload bandwidth goes to the newly swung forward frustum (#1617). */
   setTurnBurst?(active: boolean): void
   /** Releases all GPU buffers, textures, and held tile geometry owned by the far model (#1495). */
@@ -1841,6 +1843,7 @@ export async function far(
   let uploadFrameStart = -1000
   let uploadFrameMs = 0
   let uploadFrameBytes = 0
+  let hint: StreamHint | null = null
   let turnBurstPaused = false
   const UPLOAD_BUDGET_MS = 3
   const UPLOAD_BUDGET_BYTES = 1_500_000
@@ -1900,7 +1903,7 @@ export async function far(
     try {
       // The tile from its pack when it holds one of the listed size, else from its own address (far-fetch.ts).
       const inPack = packUrlOf(t, band, rec)
-      const { head, faces, wire: wireBytes } = await fetcher.read({ priority: finer ? 'low' : 'auto', url: new URL(rec.path, releaseBaseUrl).href, pack: inPack?.packUrl ?? null, member: inPack?.relPath ?? null, size: rec.bytes ?? -1 })
+      const { head, faces, wire: wireBytes } = await fetcher.read({ priority: finer ? 'low' : 'auto', url: new URL(rec.path, releaseBaseUrl).href, hash: rec.sha256, packHash: inPack && packs?.hashes ? packs.hashes[inPack.packUrl.slice(inPack.packUrl.lastIndexOf('/') + 1)] : undefined, pack: inPack?.packUrl ?? null, member: inPack?.relPath ?? null, size: rec.bytes ?? -1 })
       if (epoch !== releaseEpoch) {
         releaseBuffer(faces.buffer)
         if (t.held[band] === 'coming') t.held[band] = null
@@ -2017,6 +2020,7 @@ export async function far(
     get ready() { return ready },
     shown() { first = false },
     left() { first = false; landed = false },
+    setStreamHint(next) { hint = next },
     setTurnBurst(active: boolean) { turnBurstPaused = active },
     edited(box) {
       const b = [box[0] - PAD, box[1] - PAD, box[2] - PAD, box[3] + PAD, box[4] + PAD, box[5] + PAD]
@@ -2197,7 +2201,14 @@ export async function far(
       const d = away(ex, ey, ez, t.lo, t.hi)
       const seen = d < furthCells && inView(ex, ey, ez, t.lo, t.hi) ? coverage(view, aspect, t.lo, t.hi) : 0
       // Unseen tiles are asked for by their distance from the nearer of the eye and where it is heading (#651), so a fast car prefetches ahead.
-      const dPre = seen ? d : prefetchAway(d, ex, ey, ez, leadX, leadZ, t.lo, t.hi)
+      let dPre = seen || hint ? d : prefetchAway(d, ex, ey, ez, leadX, leadZ, t.lo, t.hi)
+      if (hint && d < 8000) {
+        const a = hint.segments
+        for (let i = 0; i < hint.end; i += 6) {
+          const dist = boxAway((a[i] + a[i + 2]) * 10, ey, (a[i + 1] + a[i + 3]) * 10, t.lo, t.hi)
+          dPre = Math.min(dPre, dist + 500 * (1 - a[i + 5]))
+        }
+      }
       t.lastD = dPre
       t.lastSeen = seen
       if (d >= furthCells || (!seen && dPre > unseenMaxD)) {

@@ -139,7 +139,7 @@ export interface MoverBridgeDeps {
   readonly core: Pick<Core, 'memory' | 'edits_room' | 'world_edit' | 'world_kind'>
   readonly getInner: () => Core
   readonly nearMain: (core: object, x: number, z: number, velocity?: readonly [number, number], follow?: boolean) => Promise<boolean>
-  readonly world: Pick<World, 'edit' | 'stats' | 'setEditFocus' | 'pruneTransientEdits' | 'onRetireTransient' | 'onRetireWalkIns' | 'pendingDisplayHits' | 'editAt' | 'uncoveredDisplayCut' | 'editCount' | 'isSectorReady'>
+  readonly world: Pick<World, 'edit' | 'stats' | 'setEditFocus' | 'pruneTransientEdits' | 'onRetireTransient' | 'onRetireWalkIns' | 'pendingDisplayHits' | 'editAt' | 'uncoveredDisplayCut' | 'editCount' | 'isSectorReady' | 'streamHint'>
   readonly merge: (edits: readonly Edit[], lod: number, x0: number, x1: number, z0: number, z1: number) => Edit
   readonly farModel: Pick<Far, 'edited'>
   readonly march: Pick<Marcher, 'rain' | 'pick'>
@@ -476,8 +476,12 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
     w.postMessage({ budget: { ...moverBudget, pageRetiresEdits: manageTransient, shopWindows } })
     if (getPodiumActive()) w.postMessage({ podium: true })
     syncMoverFurnitureLockstep(w)
-    w.onmessage = (e: MessageEvent<Answer | DisplayReceipt | { wasmOnly: number } | { bayReady: number; ok: boolean }>) => {
+    w.onmessage = (e: MessageEvent<Answer | DisplayReceipt | { furnitureTile: string; words: Int32Array } | { wasmOnly: number } | { bayReady: number; ok: boolean }>) => {
       if (w !== moverWorker) return
+      if ('furnitureTile' in e.data) {
+        if (FURNITURE_ON && !furniture.isCellsOnly) furniture.hear(e.data.furnitureTile, e.data.words)
+        return
+      }
       if (e.data && 'wasmOnly' in e.data) { moverWasmBytes = e.data.wasmOnly; return }
       if (e.data && 'bayReady' in e.data) {
         const resolve = bayReadyWaiters.get(e.data.bayReady)
@@ -585,7 +589,17 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
       const inner = getInner()
       inner.world_set_focus?.(x, z)
       world.setEditFocus(x, z)
-      void nearMain(inner, x, z, vel, true); mover.postMessage({ bay: [x, z], ...(vel ? { vel } : {}) } as never)
+      const branches: number[] = [], hint = world.streamHint
+      if (hint && !ahead) {
+        const a = hint.segments, size = furnitureTileSize(), tiles = new Set<number>()
+        for (let i = 0; i < hint.end && tiles.size < 6; i += 6) {
+          const u = Math.round((a[i] + a[i + 2]) * M), v = Math.round((a[i + 1] + a[i + 3]) * M)
+          const key = Math.floor(u / size) * 65536 + Math.floor(v / size)
+          if (!tiles.has(key)) { tiles.add(key); branches.push(u, v) }
+        }
+      }
+      void nearMain(inner, x, z, vel, true)
+      mover.postMessage({ bay: [x, z], branches, ...(vel && !branches.length ? { vel } : {}) } as never)
     }
     tell()
     if (!eagerNear) void afterDissolve.then(tell)

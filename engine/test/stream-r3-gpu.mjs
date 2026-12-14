@@ -1,0 +1,127 @@
+// Run against the checkout's engine and the pinned, surveyed SF release. The fixture
+// constrains a mounted solver body to a repeatable path so traffic cannot end the run early.
+// The car still advances between samples and reports real impacts through the physics bridge.
+import { existsSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { pilotDirectory } from '../serve/studio.mjs'
+import { has, here, start } from './kit.mjs'
+
+const dir = pilotDirectory(here, 'tiles')
+const manifest = JSON.parse(readFileSync(join(dir, 'manifest.json')))
+const index = { levels: manifest.levels.map(({ size, gstep }) => ({ size, gstep })),
+  tiles: manifest.levels.map(l => Object.keys(l.tiles).map(k => k.split('_').map(Number))), squares: [] }
+const phone = has('phone')
+const { city, check, failures, finish } = await start()
+try {
+  let fineTiles = 0
+  const page = await city('tier=auto&bay=1&at=52008,75,67056&look=170,-7&rest=0', {
+    phone, beforeGoto: async page => {
+      await page.route('**/bay/tiles/**', route => {
+        const path = new URL(route.request().url()).pathname.slice(5)
+        if (path === 'tiles/index.json') return route.fulfill({ json: index })
+        if (path.startsWith('tiles/0/')) fineTiles++
+        return route.fulfill({ path: join(dir, path) })
+      })
+      await page.route('**/bay/earth/**', route => route.fulfill({ status: 204 }))
+      const map = join(here, 'dist-sf/bay/map.bin')
+      if (existsSync(map)) await page.route('**/bay/map.bin*', route => route.fulfill({ path: map }))
+    },
+  })
+  await page.waitForFunction(() => globalThis.engine?.world?.stats?.ready > 0 && globalThis.engine.alive, null, { timeout: 120000 })
+  const result = await page.evaluate(async () => {
+    const e = globalThis.engine, w = e.world
+    const sleep = ms => new Promise(r => setTimeout(r, ms))
+    if (e.me.on) e.me.walk(false)
+    let car
+    for (let i = 0; i < 6 && !car; i++) { await sleep(800); car = await e.summonCar() }
+    if (!car) throw new Error('No SF vehicle')
+    const own = [0, Math.PI, -Math.PI / 2, Math.PI / 2][car.motor.front]
+    const place = (x, z, yaw, speed) => {
+      const q = own - yaw
+      e.alive.place(car, [x * 10, e.ground(x, z) * 10 + 8, z * 10], [0, Math.sin(q / 2), 0, Math.cos(q / 2)])
+      e.alive.kick(car, [speed * 10 * Math.cos(yaw), 0, speed * 10 * Math.sin(yaw)])
+    }
+    // Powell south to Sutter, hairpin back to Pine, unannounced west turn, then reverse.
+    const bearing = Math.atan2(349, 63), ux = Math.cos(bearing), uz = Math.sin(bearing)
+    const speed = 150 * 0.44704
+    w.raceLine = new Float64Array([520080,670560,520710,674050,520310,671990,520140,670930])
+    place(52008, 67056, bearing, 0)
+    e.alive.race.keep = true
+    e.alive.mount(car)
+    for (let n = 0; n < 120; n++) {
+      await sleep(250)
+      if (w.streamHint && w.levels.slice(0, 3).every(l => l.state.every(s => s === 3))) break
+    }
+    const initial = { ready: w.stats.ready, wanted: w.stats.wanted, pool: w.stats.poolUsed, full: w.stats.full, lacking: w.stats.lacking }
+    const gaps = [], phases = new Set()
+    let minM = Infinity, cone = 0, holes = 0, motion = 0, off = 0, missing = 0, unmounted = 0, branches = 0, lastX = e.pose.x, lastZ = e.pose.z
+    const audit = (angle) => {
+      const hx = Math.cos(angle), hz = Math.sin(angle), eye = w.lastEye
+      minM = Math.min(minM, w.wholeAhead(0, hx, hz) / 10)
+      for (let li = 0; li <= 2; li++) {
+        const l = w.levels[li], o = l.origin, g = l.grid, size = 64 << li
+        for (let z = o[2]; z < o[2] + g[2]; z++) for (let x = o[0]; x < o[0] + g[0]; x++) {
+          const a = (x + 0.5) * size - eye[0], b = (z + 0.5) * size - eye[2]
+          const along = a * hx + b * hz
+          if (li ? a * a + b * b > 1000 ** 2 : along < 0 || Math.abs(a * hz - b * hx) > along * Math.tan(Math.PI / 12)) continue
+          for (let y = o[1]; y < o[1] + g[1]; y++) {
+            const i = l.slot(x, y, z)
+            if (l.state[i] !== 3 || l.top[i] === 0x80000000) li ? holes++ : cone++
+          }
+        }
+      }
+    }
+    let start, previous
+    await new Promise((resolve, reject) => {
+      const timeout = setTimeout(() => reject(new Error('Traversal stopped')), 45000)
+      const stop = e.watch(() => {
+        const now = performance.now()
+        if (previous) gaps.push(now - previous)
+        previous = now; start ??= now
+        const t = (now - start) / 1000
+        if (t > 12.7) { clearTimeout(timeout); stop(); resolve(); return }
+        let x, z, angle, v = speed
+        if (t < 5.3) {
+          phases.add('150 mph')
+          x = 52008 + ux * speed * t; z = 67056 + uz * speed * t; angle = bearing
+        } else if (t < 6.1) {
+          phases.add('hairpin')
+          const theta = Math.PI * (t - 5.3) / 0.8
+          angle = bearing + theta; v = 3 * Math.PI / 0.8
+          x = 52008 + ux * speed * 5.3 + 3 * (Math.sin(angle) - uz)
+          z = 67056 + uz * speed * 5.3 - 3 * (Math.cos(angle) - ux)
+        } else if (t < 9.3) {
+          w.raceLine = null
+          angle = bearing + Math.PI
+          x = 52008 + ux * speed * (11.4 - t) - 6 * uz
+          z = 67056 + uz * speed * (11.4 - t) + 6 * ux
+        } else {
+          phases.add(t < 11 ? 'shortcut' : 'J-turn')
+          const along = Math.min(t - 9.3, 12.7 - t) * speed
+          x = 52027 - uz * along; z = 67200 + ux * along
+          angle = bearing + (t < 11 ? Math.PI / 2 : -Math.PI / 2)
+        }
+        motion += Math.hypot(e.pose.x - lastX, e.pose.z - lastZ)
+        lastX = e.pose.x; lastZ = e.pose.z
+        if (!w.streamHint) missing++
+        if (e.alive.riding !== car) unmounted++
+        if (t > 9.3 && w.streamHint?.end > 6) branches++
+        if (Math.hypot(lastX - x, lastZ - z) > 35) off++
+        audit(angle)
+        place(x, z, angle, v)
+      })
+    })
+    const invisible = e.recorder.snapshotSync().diagnostics.workers.invisibleHit
+    gaps.sort((a,b) => a-b)
+    return { initial, full: w.stats.full, wanted: w.stats.wanted, scale: e.scale, gpu: e.gpuMs, frames: gaps.length, phases: [...phases], p99: gaps[Math.ceil(gaps.length * 0.99) - 1], max: gaps.at(-1),
+      minM, cone, holes, invisible, motion, off, missing, unmounted, branches, staged: w.stagedHits, faults: e.gpu.faults }
+  })
+  console.log(result)
+  check(fineTiles >= 4 && result.motion > 600 && result.phases.length === 4 && !result.off && !result.missing && !result.unmounted && result.branches && !result.faults.length, 'live SF traversal, mounted and streaming throughout')
+  check(result.p99 <= (phone ? 33.3 : 16.6), 'p99 frame budget')
+  check(result.max <= 25, 'no frame over 25 ms')
+  check(result.minM >= 40, '40 m L0 reach')
+  check(!result.cone && !result.holes, 'ready 30 degree cone and 360 degree skirt')
+  check(result.invisible === 0, 'no invisible impacts')
+} catch (err) { failures.push(String(err)) }
+await finish('stream-r3-gpu')

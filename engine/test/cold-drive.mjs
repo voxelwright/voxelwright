@@ -2,6 +2,8 @@
 // No GPU, latency, upload stalls, or eviction discounts. Count whole packs including unrequested neighbours.
 import { DriveDetail, drivePackDistance, wantsFarDetail } from '../page/far-stream.ts'
 import { boxAway, farVisibility, prefetchAway, sortFarWants } from '../page/far.ts'
+import { opfsFixture } from './lib/opfs.mjs'
+import { tileStore } from '../page/tile-store.ts'
 import { loadSw } from '../../services/deploy/sw-fixture.mjs'
 import { decodesBrotli, fetchStored } from '../page/stored.ts'
 import { brotliDecoder } from '../page/brotli.ts'
@@ -128,24 +130,32 @@ function drive(phone) {
   return trace
 }
 
-// Only Cache Storage and the network are fixtures. The service worker owns cache hits,
-// size accounting and eviction. The second pass can reuse cooked L0s by member path.
+// The network and browser storage are fixtures. Exercise the release readers and the
+// content store, including pack hashing and the service worker's stream bypass.
 for (const phone of [true, false]) {
   const trace = drive(phone)
+  Object.defineProperty(navigator, 'storage', { configurable: true, value: opfsFixture(4 * 1024 ** 3).storage })
+  tileStore.root = undefined
+  const hashes = new Map()
+  for (const { path, rec } of trace.values()) {
+    if (!hashes.has(path)) hashes.set(path, path === rec.path ? rec.sha256 :
+      createHash('sha256').update(brotliDecompressSync(wire(path))).digest('hex'))
+  }
   const budget = phone ? BUDGETS.phone : BUDGETS.desktop
   const base = `https://voxels.world/releases/${pin.release}/`
   let requests = 0, bytes = 0
-  const sw = loadSw({ fetchImpl: async request => {
+  const network = async request => {
     assert.ok(request.url.startsWith(base) && request.url.endsWith('.br'), request.url)
     const body = wire(request.url.slice(base.length, -3))
     requests++
     bytes += body.length
     return new Response(body, { headers: { 'content-length': String(body.length) } })
-  } })
+  }
+  const sw = loadSw({ fetchImpl: network })
   globalThis.fetch = async (url, init) => {
     const result = await sw.dispatchFetch(url, init)
-    assert.ok(result.handled)
-    return result.response
+    assert.equal(result.handled, false)
+    return network(new Request(url, init))
   }
   const tilesHeld = new Set()
   for (const warm of [false, true]) {
@@ -157,12 +167,13 @@ for (const phone of [true, false]) {
     for (const { path, rec, kind } of trace.values()) {
       if (tilesHeld.has(rec.path)) continue
       const member = path === rec.path
-        ? new Uint8Array(await (await fetchStored(base + path)).arrayBuffer())
-        : await (kind === 'bay0' ? page : worker).readPackedBytes(base + path, rec.path)
+        ? new Uint8Array(await (await fetchStored(base + path, undefined, hashes.get(path))).arrayBuffer())
+        : await (kind === 'bay0' ? page : worker).readPackedBytes(base + path, rec.path, undefined, hashes.get(path))
       assert.equal(member?.length, rec.bytes, rec.path)
       assert.equal(createHash('sha256').update(member).digest('hex'), rec.sha256, rec.path)
       if (kind === 'bay0') tilesHeld.add(rec.path)
     }
+    await tileStore.settled()
     console.log(phone ? 'Phone' : 'Desktop', warm ? 'warm' : 'cold', requests, 'requests,', bytes, 'bytes')
     if (warm) assert.deepEqual([requests, bytes], [0, 0])
     else {

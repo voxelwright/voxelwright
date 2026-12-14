@@ -92,17 +92,17 @@ test('/releases/* serves cache-first and enforces bounded LRU byte budget while 
   })
   const base = 'https://voxels.world/releases/abcdef0123456789/'
   await sw.dispatchFetch(`${base}manifest.json`)
-  await sw.dispatchFetch(`${base}tiles/0/0_0.bay`)
+  await sw.dispatchFetch(`${base}objects/0_0.bin`)
   // Second fetch of the same tile must come from cache without hitting network.
   const before = hits
-  const hitRes = await sw.dispatchFetch(`${base}tiles/0/0_0.bay`)
+  const hitRes = await sw.dispatchFetch(`${base}objects/0_0.bin`)
   assert.equal(hitRes.response.status, 200)
   assert.equal(hits, before, 'cached release tile does not hit network/Worker')
 
   // Load more tiles past the ~358 KiB budget to trigger eviction.
-  await sw.dispatchFetch(`${base}tiles/0/1_0.bay`)
-  await sw.dispatchFetch(`${base}tiles/0/2_0.bay`)
-  await sw.dispatchFetch(`${base}tiles/0/3_0.bay`)
+  await sw.dispatchFetch(`${base}objects/1_0.bin`)
+  await sw.dispatchFetch(`${base}objects/2_0.bin`)
+  await sw.dispatchFetch(`${base}objects/3_0.bin`)
 
   const bucket = sw.stores.get('vw-release-abcdef012345')
   assert.ok(bucket.has(`${base}manifest.json`), 'manifest.json is pinned against tile LRU eviction')
@@ -175,7 +175,7 @@ test('/releases/* aborts stalled upstream fetches instead of hanging forever', a
   })
   const t0 = Date.now()
   await assert.rejects(
-    sw.dispatchFetch('https://voxels.world/releases/abcdef0123456789/tiles/0/206_263.bay'),
+    sw.dispatchFetch('https://voxels.world/releases/abcdef0123456789/objects/206_263.bin'),
     /timeout|aborted/i,
   )
   assert.equal(aborted, true, 'AbortController signal fired on timeout')
@@ -187,7 +187,7 @@ test('/releases/* without Content-Length caches cleanly and survives cache quota
   const sw = loadSw({
     fetchImpl: async () => new Response(payload, { status: 200 }),
   })
-  const url = 'https://voxels.world/releases/abcdef0123456789/tiles/0/207_264.bay'
+  const url = 'https://voxels.world/releases/abcdef0123456789/objects/207_264.bin'
   const first = await sw.dispatchFetch(url)
   assert.equal(first.response.status, 200)
   assert.deepEqual(new Uint8Array(await first.response.arrayBuffer()), payload)
@@ -200,7 +200,7 @@ test('/releases/* without Content-Length caches cleanly and survives cache quota
     const c = await origOpen(name)
     return { ...c, put: async () => { throw new Error('QuotaExceededError') } }
   }
-  const second = await sw.dispatchFetch('https://voxels.world/releases/abcdef0123456789/tiles/0/208_264.bay')
+  const second = await sw.dispatchFetch('https://voxels.world/releases/abcdef0123456789/objects/208_264.bin')
   assert.equal(second.response.status, 200)
   assert.deepEqual(new Uint8Array(await second.response.arrayBuffer()), payload)
 })
@@ -215,7 +215,7 @@ test('MARK_VERIFIED tags /releases/* cache hits with X-VW-Verified and EVICT_REL
       return new Response(payload, { status: 200, headers: { 'Content-Length': String(payload.byteLength) } })
     },
   })
-  const url = 'https://voxels.world/releases/abcdef0123456789/tiles/0/209_264.bay'
+  const url = 'https://voxels.world/releases/abcdef0123456789/objects/209_264.bin'
   const first = await sw.dispatchFetch(url)
   assert.equal(first.response.headers.get('x-vw-verified'), null, 'initial network fetch is never pre-marked verified')
   assert.equal(fetches, 1)
@@ -234,4 +234,14 @@ test('MARK_VERIFIED tags /releases/* cache hits with X-VW-Verified and EVICT_REL
   const refetched = await sw.dispatchFetch(url)
   assert.equal(refetched.response.headers.get('x-vw-verified'), null, 'evicted asset re-fetches from network without verified header')
   assert.equal(fetches, 2)
+})
+
+test('stream payloads bypass URL storage and verification across release pins', async () => {
+  const sw = loadSw({ fetchImpl: async () => { throw new Error('intercepted') } })
+  for (const path of ['tiles/0/0_0.bay', 'tiles/1/1_1.bay.br', 'packs/landing.pack.br', 'packs/far.pack', 'far/a.far.br']) {
+    const url = 'https://voxels.world/releases/abcdef0123456789/' + path
+    assert.equal((await sw.dispatchFetch(url)).handled, false)
+    await sw.dispatchMessage({ type: 'MARK_VERIFIED', url, sha256: 'a'.repeat(64) })
+  }
+  assert.equal(sw.stores.has('vw-release-abcdef012345'), false)
 })
