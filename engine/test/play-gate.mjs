@@ -463,14 +463,14 @@ try {
   if (got.governor) delete got.governor.feed
   const traced = trace ? await trace.stop() : null
   if (chromeTrace) { mkdirSync(dirname(chromeTrace), { recursive: true }); writeFileSync(chromeTrace, await browser.stopTracing()); console.log(`kept ${chromeTrace}`) }
+  const peersAtEnd = peers()
   // Query async worker memory diagnostics only after the play window and traces are closed so the >=150 ms
-  // worker round-trip cannot inflate windowMs or mutate judgment inputs.
+  // worker round-trip cannot inflate windowMs, mutate judgment inputs, or affect peer contention validity.
   const tileMem = await page.evaluate(async () => {
     const tm = globalThis.engine?.tiles?.memory ? await globalThis.engine.tiles.memory().catch(() => null) : null
     return tm ? { workersWasmMB: Math.round(tm.workers.reduce((a, b) => a + b, 0) / 1048576), workerCount: tm.workers.length, tilesHeldMB: Math.round(tm.tiles / 1048576) } : null
   }).catch(() => null)
   if (tileMem && got.pageMem) Object.assign(got.pageMem, tileMem)
-  const peersAtEnd = peers()
 
   // The gaps judged are the window's own: together they cannot be longer than the window was open.
   const judgedMs = got.gaps.reduce((n, g) => n + g, 0)
