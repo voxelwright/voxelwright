@@ -11,7 +11,14 @@
 //   3. Closed-loop runtime settling (`createAutoSettler`) — session-only GPU-bound downshift fed
 //      from `res-governor.ts` (`scale`, `floor`, `shed`, `lateShare`, `gpuMs`, `workCpuMs`) that
 //      catches thermal throttling or heavy downtown scenes without poisoning the 30-day cache.
-import { DESKTOP_MED_MAX_CANVAS_PIXELS, LOCK_ROUNDING, refreshesPerFrame, type BudgetTier } from './perf-mode.ts'
+import {
+  DESKTOP_MED_MAX_CANVAS_PIXELS,
+  LOCK_ROUNDING,
+  PHONE_MAX_CANVAS_PIXELS,
+  PHONE_MED_MAX_CANVAS_PIXELS,
+  refreshesPerFrame,
+  type BudgetTier,
+} from './perf-mode.ts'
 
 export type MemoryTier = 'constrained' | 'standard' | 'large'
 export type AutoQualityTier = 'min' | 'med' | 'high' | 'ultra'
@@ -50,13 +57,13 @@ export function isZeroStutterLiveKnob(setting: string): setting is ZeroStutterLi
 
 export const AUTODETECT_VERSION = 2
 /** Bump whenever shader or per-tier pass costs change enough to invalidate cached GPU probe rates. */
-export const BENCH_VERSION = 2
+export const BENCH_VERSION = 3
 export const AUTODETECT_STORAGE_KEY = 'village.autodetect'
 export const AUTODETECT_TTL_MS = 30 * 24 * 60 * 60 * 1000
 /** Minimum backing pixel count ratio change before a window/monitor resize re-evaluates auto quality. */
 export const RESIZE_REEVAL_RATIO = 1.25
-/** Cap backing canvas pixels on `'constrained'` memory so 13" iPad Pro G-buffers stay inside WebKit's 2 GB jetsam ceiling. */
-export const CONSTRAINED_MAX_CANVAS_PIXELS = 2_073_600
+/** Cap backing canvas pixels on `'constrained'` memory to match `BUDGETS.phone.maxCanvasPixels` / `PHONE_MAX_CANVAS_PIXELS` (#1600, #1704). */
+export const CONSTRAINED_MAX_CANVAS_PIXELS = PHONE_MAX_CANVAS_PIXELS
 /** Cap backing canvas pixels on `'min'` (`fastShade`) quality tier (480k px / 800x600 pixel count, #941). */
 export const MIN_QUALITY_MAX_CANVAS_PIXELS = 480_000
 
@@ -435,8 +442,12 @@ export function effectiveDisplayPixels(
   const w = Math.max(1, Math.round(Math.max(1, display.cssWidth) * effDpr))
   const h = Math.max(1, Math.round(Math.max(1, display.cssHeight) * effDpr))
   const raw = w * h
-  const budgetCap = display.budgetMaxCanvasPixels
-    ?? (memoryTier === 'constrained' ? CONSTRAINED_MAX_CANVAS_PIXELS : Infinity)
+  // Match `qualitySpecFor(tier, true)` on `'constrained'` memory (`med` caps to 1.44M px, `high`/`ultra` to 1.60M px, #1600, #1704)
+  // so 12.9" iPads aren't scored against a stale 2.07M px target they never actually render.
+  const constrainedCap = tier === 'med' ? PHONE_MED_MAX_CANVAS_PIXELS : CONSTRAINED_MAX_CANVAS_PIXELS
+  const budgetCap = display.budgetMaxCanvasPixels !== undefined
+    ? (memoryTier === 'constrained' ? Math.min(display.budgetMaxCanvasPixels, constrainedCap) : display.budgetMaxCanvasPixels)
+    : (memoryTier === 'constrained' ? constrainedCap : Infinity)
   const cap = Math.min(budgetCap, TIER_COST_MODELS[tier].maxCanvasPixels)
   return Number.isFinite(cap) && raw > cap ? cap : raw
 }

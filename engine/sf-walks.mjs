@@ -940,6 +940,7 @@ export function createWalkGraph() {
   /** Evaluates startle (blast or crash shock) on one pedestrian at `(wi, seed, t)`. */
   function startleOf(wi, seed, t, hour, rain, shocks, crashShocks, feetAt, out = {}) {
     out.when = t; out.down = 0; out.flinch = 0; out.towards = 0; out.turned = 0; out.frozen = false
+    let hasVisual = false
     const w = walks[wi]
     const maxWalkReach = w.len * 0.5 + WALK_MOST + 25
     const checkList = (list, crash) => {
@@ -957,24 +958,25 @@ export function createWalkGraph() {
         const isClose = far < close
         if (!isClose && far >= reach) continue
         const held = isClose ? (crash ? 2.4 : 4.4) + 1.4 * chance(seed, 31) : (crash ? 0.9 : 1.2) + 0.8 * chance(seed, 31)
-        if (age < held) {
-          out.when = shock.t; out.frozen = true
-          if (isClose) {
-            out.down = ease(age / 0.3) * (1 - ease((age - held + 1.2) / 1.2))
-            out.turned = ease(age / 0.3)
-          } else {
-            out.flinch = ease(age / 0.12) * (1 - ease((age - held + 0.6) / 0.6))
-            if (crash) out.turned = ease(age / 0.2) * (1 - ease((age - held + 0.6) / 0.6)) * 0.85
+        const candWhen = age < held ? shock.t : Math.min(t, shock.t + (age - held) * 1.7)
+        if (candWhen < out.when) out.when = candWhen
+        if (!hasVisual) {
+          hasVisual = true
+          if (age < held) {
+            out.frozen = true
+            if (isClose) {
+              out.down = ease(age / 0.3) * (1 - ease((age - held + 1.2) / 1.2))
+              out.turned = ease(age / 0.3)
+            } else {
+              out.flinch = ease(age / 0.12) * (1 - ease((age - held + 0.6) / 0.6))
+              if (crash) out.turned = ease(age / 0.2) * (1 - ease((age - held + 0.6) / 0.6)) * 0.85
+            }
+            out.towards = Math.atan2(shock.at[0] - was.x, -(shock.at[2] - was.z))
           }
-          out.towards = Math.atan2(shock.at[0] - was.x, -(shock.at[2] - was.z))
-        } else {
-          out.when = Math.min(t, shock.t + (age - held) * 1.7)
         }
-        return true
       }
-      return false
     }
-    if (shocks?.length && checkList(shocks, false)) return out
+    if (shocks?.length) checkList(shocks, false)
     if (crashShocks?.length) checkList(crashShocks, true)
     return out
   }

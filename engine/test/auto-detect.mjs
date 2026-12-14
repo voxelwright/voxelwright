@@ -33,6 +33,7 @@ import {
   tierDisplay,
   shouldSkipBootProbe,
 } from '../page/auto-detect-runtime.ts'
+import { PHONE_MAX_CANVAS_PIXELS, PHONE_MED_MAX_CANVAS_PIXELS } from '../page/perf-mode.ts'
 import { NOISY_SPREAD, PROBE_BW_SCALE, PROBE_MARCH_SCALE, probeGpuCapacity, summarize } from '../page/gpu-probe.ts'
 
 const check = (name, fn) => {
@@ -131,13 +132,19 @@ check('fingerprint cache stores resolution-independent rates and enforces versio
   assert.equal(readAutoDetectCache(store, fp, 2000), null)
 })
 
-check('effectiveDisplayPixels clamps dpr to 2 and caps constrained iPad Pro G-buffers to 1080p', () => {
-  // iPhone dpr=3 clamped to dpr=2 (matches main.ts:448)
-  const iphonePx = effectiveDisplayPixels({ cssWidth: 440, cssHeight: 956, dpr: 3 }, 'med', 'constrained')
-  assert.equal(iphonePx, (440 * 2) * (956 * 2))
-  // 13" iPad Pro 1376x1032 at dpr=2 (5.68 MP) capped to 2,073,600 px on constrained memory
-  const ipadPx = effectiveDisplayPixels({ cssWidth: 1376, cssHeight: 1032, dpr: 2 }, 'med', 'constrained')
-  assert.equal(ipadPx, CONSTRAINED_MAX_CANVAS_PIXELS)
+check('effectiveDisplayPixels clamps dpr to 2 and matches runtime constrained pixel caps on iPhone and iPad Pro (#1704)', () => {
+  // iPhone 440x764 at dpr=3 clamped to dpr=2 (1,344,640 px, below 1.44M cap)
+  const iphoneShortPx = effectiveDisplayPixels({ cssWidth: 440, cssHeight: 764, dpr: 3 }, 'med', 'constrained')
+  assert.equal(iphoneShortPx, (440 * 2) * (764 * 2))
+  // Tall 3x iPhone (440x956 -> 1,682,560 px) caps to PHONE_MED_MAX_CANVAS_PIXELS (1.44M) on med and PHONE_MAX_CANVAS_PIXELS (1.60M) on high
+  assert.equal(effectiveDisplayPixels({ cssWidth: 440, cssHeight: 956, dpr: 3 }, 'med', 'constrained'), PHONE_MED_MAX_CANVAS_PIXELS)
+  assert.equal(effectiveDisplayPixels({ cssWidth: 440, cssHeight: 956, dpr: 3 }, 'high', 'constrained'), PHONE_MAX_CANVAS_PIXELS)
+  // 12.9"/13" iPad Pro at dpr=2 (5.42–5.68 MP) caps to 1.44M on med and 1.60M on high, matching qualitySpecFor(tier, true)
+  const ipadPro = { cssWidth: 1366, cssHeight: 992, dpr: 2 }
+  assert.equal(CONSTRAINED_MAX_CANVAS_PIXELS, PHONE_MAX_CANVAS_PIXELS)
+  assert.equal(effectiveDisplayPixels(ipadPro, 'med', 'constrained'), PHONE_MED_MAX_CANVAS_PIXELS)
+  assert.equal(effectiveDisplayPixels({ ...ipadPro, budgetMaxCanvasPixels: PHONE_MAX_CANVAS_PIXELS }, 'med', 'constrained'), PHONE_MED_MAX_CANVAS_PIXELS)
+  assert.equal(effectiveDisplayPixels(ipadPro, 'high', 'constrained'), CONSTRAINED_MAX_CANVAS_PIXELS)
   // Min quality caps desktop 4K to MIN_QUALITY_MAX_CANVAS_PIXELS (480,000 px / 800x600, #941)
   const min4k = effectiveDisplayPixels({ cssWidth: 3840, cssHeight: 2160, dpr: 1 }, 'min', 'standard')
   assert.equal(min4k, 480_000)
@@ -205,6 +212,18 @@ check('analytical cost model classifies real GPU x display matrix accurately', (
   // Slow/older mobile or throttled iPad (marchMpMs=4.5, bwMpMs=2.6) -> Min via cost model
   const slowMobile = { marchMpMs: 4.5, bwMpMs: 2.6, source: 'probe' }
   assert.equal(selectQualityTier(slowMobile, ipad, 'constrained', { isAppleMobileWebKit: true }).tier, 'min')
+
+  // #1704 regression: 12.9" iPad Pro (M2 10-core Apple GPU, 1366x992 @2x, constrained) with Apple Silicon probe rates
+  // (marchMpMs=1.60..1.75, bwMpMs=0.25..0.35) must classify as 'med' using the real 1.44M px cap, not 'min' from a stale 2.07M cap.
+  const ipadM2 = { cssWidth: 1366, cssHeight: 992, dpr: 2, refreshHz: 120 }
+  const m2Rates = { marchMpMs: 1.65, bwMpMs: 0.28, source: 'probe' }
+  const m2Decision = selectQualityTier(m2Rates, ipadM2, 'constrained', { isAppleMobileWebKit: true })
+  assert.equal(m2Decision.tier, 'med', `M2 iPad Pro must classify as med (got ${m2Decision.tier}, med predicted=${predictTierFrameMs(m2Rates, ipadM2, 'med', 'constrained').predictedMs.toFixed(2)} ms)`)
+  // Prior rates for Apple mobile on iPad Pro 12.9" also stay safely inside med (not sitting 0.02 ms from min)
+  const applePrior = priorRatesFor({ vendor: 'apple', isAppleMobileWebKit: true }, 'constrained')
+  assert.equal(selectQualityTier(applePrior, ipadM2, 'constrained', { isAppleMobileWebKit: true }).tier, 'med')
+  assert.ok(predictTierFrameMs(applePrior, ipadM2, 'med', 'constrained').predictedMs < 10.5)
+  assert.ok(BENCH_VERSION >= 3, 'BENCH_VERSION >= 3 invalidates stale v2 constrained probe caches (#1704)')
 
   // Higher refresh target (144 Hz -> 72 fps / 13.89 ms) is stricter than 60 Hz (16.67 ms)
   const borderline = { marchMpMs: 0.72, bwMpMs: 0.38, source: 'probe' }
@@ -956,6 +975,28 @@ await (async () => {
     assert.equal(boot.probed, true)
     assert.equal(store.getItem(AUTODETECT_STORAGE_KEY), null, 'a noisy probe is used for this visit only')
     console.log(`  ok  a busy GPU's probe is called noisy (${noisy} of 12) and is not kept in the 30-day cache`)
+  })()
+
+  await (async () => {
+    // #1704 regression: 1 ms quantized performance.now() (iOS/iPadOS Safari WebKit) must neither floor fenceMs to 0 ms
+    // nor inflate probe rates into misclassifying an M2 10-core iPad Pro (1366x992 @2x, constrained) as 'min'.
+    const ipadM2 = { cssWidth: 1366, cssHeight: 992, dpr: 2, refreshHz: 120 }
+    const tiers = new Set(), fences = [], marchRaw = [], bwRaw = []
+    for (let seed = 1; seed <= 16; seed++) {
+      const fence = 0.85 + (seed % 5) * 0.22
+      const v = virtualGpu(seed * 65537, { fence })
+      const quantizedNow = () => Math.floor(v.now())
+      const r = await probeGpuCapacity(v.gpu, { budgetMs: 180, batches: 5, now: quantizedNow })
+      assert.ok(r, `quantized seed ${seed}: probe returned null`)
+      assert.ok(r.fenceMs >= 0.5, `quantized seed ${seed}: paired fence must not floor to 0 ms (got ${r.fenceMs} ms for true ${fence.toFixed(2)} ms)`)
+      const m2LikeRates = { marchMpMs: r.rates.marchMpMs * 0.72, bwMpMs: r.rates.bwMpMs, source: 'probe' }
+      tiers.add(selectQualityTier(m2LikeRates, ipadM2, 'constrained', { isAppleMobileWebKit: true }).tier)
+      fences.push(r.fenceMs); marchRaw.push(r.rawMarchMpMs); bwRaw.push(r.rawBwMpMs)
+    }
+    assert.ok(marchRaw.every((x) => Math.abs(x - MARCH_MS_MP) <= 0.15 * MARCH_MS_MP), `quantized march drifted: ${marchRaw.map((x) => x.toFixed(2))}`)
+    assert.ok(bwRaw.every((x) => Math.abs(x - BW_MS_MP) <= 0.22 * BW_MS_MP), `quantized bw drifted: ${bwRaw.map((x) => x.toFixed(3))}`)
+    assert.deepEqual([...tiers], ['med'], `quantized 1 ms Safari clock must classify M2 iPad Pro as med (got ${[...tiers]})`)
+    console.log(`  ok  1 ms quantized Safari/iPadOS clock (#1704): 16 seeds, fence ${Math.min(...fences).toFixed(2)}-${Math.max(...fences).toFixed(2)} ms, march ${Math.min(...marchRaw).toFixed(2)}-${Math.max(...marchRaw).toFixed(2)}, bw ${Math.min(...bwRaw).toFixed(3)}-${Math.max(...bwRaw).toFixed(3)}, tier=med`)
   })()
 })()
 

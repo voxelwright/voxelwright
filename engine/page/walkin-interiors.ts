@@ -1500,6 +1500,12 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
     const y = Number.isFinite(yaw) ? yaw : 0
     return [Math.sin(y), -Math.cos(y)]
   }
+  const playerInsideFit = (fit: WalkInPlacement | undefined, p = lastPlayer): boolean => {
+    if (!fit) return false
+    const [lx, lz] = walkInWorldToLocal(fit, p.x, p.z)
+    const dy = p.y - fit.floorYCells / M
+    return lx >= -0.2 && lx <= fit.widthM + 0.2 && lz >= 0 && lz <= fit.depthM + 0.2 && dy >= -0.8 && dy <= fit.heightM + 0.2
+  }
   /** Whether a slot can be found for another room, the lowest-priority other room giving up its own. */
   const evictFor = (keep: ReadonlySet<string> | undefined, dryRun: boolean): boolean => {
     let size = hydrated.size
@@ -1509,7 +1515,7 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
       let farKey = ''
       let farScore = -Infinity
       for (const [id, s] of hydrated) {
-        if (s === currentInside || keep?.has(id) || gone.has(id)) continue
+        if (s === currentInside || playerInsideFit(s.fit) || keep?.has(id) || gone.has(id)) continue
         const sc = shopPriority(
           s.fit.doorX, s.fit.doorZ, s.fit.nx, s.fit.nz,
           lastPlayer.x, lastPlayer.z, fwdX, fwdZ, false, id === lastPriorityId,
@@ -1878,18 +1884,18 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
       const groundHere = sampleLoadedGroundCells(opts.land, player.x, player.z)
       const flyingHigh = groundHere !== null && (player.y - groundHere / M) > 18
 
-      // Evict distant hydrated shops
+      // Evict distant hydrated shops (never evict or retire a room physically containing the player, #1705)
       let evictedAny = false
       for (const [id, shop] of hydrated) {
         const d = Math.hypot(shop.fit.doorX - player.x, shop.fit.doorZ - player.z)
-        if (d > EVICT_RADIUS_M && shop !== currentInside) {
+        if (d > EVICT_RADIUS_M && shop !== currentInside && !playerInsideFit(shop.fit, player)) {
           hydrated.delete(id)
           destroyShop(shop)
           evictedAny = true
         }
       }
       for (const [id, { place }] of stream.active) {
-        if (!hydrated.has(id) && distanceTo(place) > EVICT_RADIUS_M) {
+        if (!hydrated.has(id) && distanceTo(place) > EVICT_RADIUS_M && !playerInsideFit(measured.get(id), player)) {
           if (opts.shopWindows && opts.retire) {
             const front = carvedMeta.get('bay:' + id), room = carvedMeta.get(id)
             if (!opts.retire([...(front?.sequences ?? []), ...(room?.sequences ?? [])])) continue
@@ -1950,6 +1956,7 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
         const nearest = [...picks.values()].sort((a, b) => a.score - b.score)
         const selected = new Set<string>()
         if (currentInside) selected.add(currentInside.place.id)
+        for (const [id, shop] of hydrated) if (playerInsideFit(shop.fit, player)) selected.add(id)
         for (const { place, tier } of nearest) {
           if (tier === 'room' && selected.size >= MAX_HYDRATED && !selected.has(place.id)) continue
           // A shop awaiting terrain cannot pre-empt one being built.
@@ -1962,6 +1969,7 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
         if (!job) {
           const keep = new Set<string>()
           if (currentInside) keep.add(currentInside.place.id)
+          for (const [id, shop] of hydrated) if (playerInsideFit(shop.fit, player)) keep.add(id)
           for (const { place, q, tier } of nearest) {
             if (tier === 'room' && keep.size >= MAX_HYDRATED && !keep.has(place.id)) continue
             if (!stream.queued.has(place.id)) {
