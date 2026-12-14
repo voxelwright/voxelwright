@@ -121,6 +121,7 @@ let checks = [
   ['stream-reach', 'node', ['test/stream-reach.mjs'], false, here, { noCore: true }],
   ['traversal-stutter', 'node', ['--test', '../kits/test/traversal-stutter.mjs'], false, here, { noCore: true }],
   ['piece-refit-upload', 'node', ['../games/voxels-world/test/piece-refit-upload.mjs'], false, here, { noCore: true }],
+  ['smoother-watchdog', 'node', ['../games/voxels-world/test/smoother-watchdog.mjs'], false, here, { noCore: true }],
   ['refit-look', 'node', ['test/refit-look.mjs'], false],
   ['tidy-off-thread', 'node', ['test/tidy-off-thread.mjs'], false],
   ['pillars-ui', 'node', ['--test', 'test/pillars-ui.mjs'], false, here, { noCore: true }],
