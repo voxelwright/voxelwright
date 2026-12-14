@@ -64,9 +64,12 @@ export async function simulateStream({ line = null, track = null, speed = 40, fp
     const { World, SIDE } = await import('../page/world.ts')
     // The phone's budgets (bay.ts `DEVICE`, read live by world.ts) and its compact finest box (#1659), as a phone's page sets them.
     const bay = await import('../page/bay.ts')
-    const tierBefore = bay.DEVICE === 'phone' ? 'phone' : 'desktop'
-    bay.setBudgetTier(phone ? 'phone' : tierBefore)
-    restoreTier = () => bay.setBudgetTier(tierBefore)
+    // The budget in force before, by identity (tablet, igpu and the rest are not `DEVICE`'s phone or desktop), put back after.
+    const tierBefore = Object.keys(bay.BUDGETS).find((k) => bay.BUDGETS[k] === bay.BUDGET)
+    if (phone) {
+      bay.setBudgetTier('phone')
+      if (tierBefore) restoreTier = () => bay.setBudgetTier(tierBefore)
+    }
     let poolWords = 0
     const device = {
       createBuffer: (d) => ({ label: d.label, size: d.size, usage: d.usage, destroy() {} }),
@@ -111,7 +114,7 @@ export async function simulateStream({ line = null, track = null, speed = 40, fp
       return k
     }
     /** How far ahead of the eye box `level` is whole across the road (the world's own `wholeAhead`, cells), and the box's reach. */
-    const ahead = (level, hx, hz) => ({ whole: world.wholeAhead(level, hx, hz, corridorM * CELLS_PER_M), edge: (grid[0] / 2) * (SIDE << level) })
+    const ahead = (level, hx, hz) => ({ whole: world.wholeAhead(level, hx, hz, corridorM * CELLS_PER_M), edge: (world.levels[level].grid[0] / 2) * (SIDE << level) })
     /** The eye's frustum along the way (`frustum.tanHalfX`: half the view across, as a tangent), level, as the page sets it each frame. */
     const look = (x, y, z, hx, hz) => { if (frustum) world.setFrustum({ eye: [x, y, z], forward: [hx, 0, hz], right: [-hz, 0, hx], tanHalfX: frustum.tanHalfX }, false) }
     // The world round the start, whole, before the run (as the bench settles before it records).
@@ -138,6 +141,30 @@ export async function simulateStream({ line = null, track = null, speed = 40, fp
     // The page's own late audit (world.ts `auditFrustumLateness`), armed with no grace once the start is whole.
     const late = []
     let armed = 0
+    // The 100 m skirts (#1654): L1 and L2 sectors within 100 m of the eye that are not made, a frame at a time, and the
+    // longest any one column stayed so.
+    const SKIRT = 1000
+    let skirtMissing = 0, skirtFrames = 0, skirtRunMax = 0
+    const skirtRun = new Map()
+    const skirts = (x, z) => {
+      let missing = 0
+      const seen = new Set()
+      for (let li = 1; li <= 2 && li < world.levels.length; li++) {
+        const l = world.levels[li], o = l.origin, g = l.grid, size = SIDE << li
+        for (let sz = o[2]; sz < o[2] + g[2]; sz++) for (let sx = o[0]; sx < o[0] + g[0]; sx++) {
+          if (Math.hypot((sx + 0.5) * size - x, (sz + 0.5) * size - z) > SKIRT) continue
+          let open = 0
+          for (let sy = o[1]; sy < o[1] + g[1]; sy++) if (l.state[l.slot(sx, sy, sz)] !== READY) open++
+          if (!open) continue
+          missing += open
+          const key = `${li}:${sx}:${sz}`, run = (skirtRun.get(key) ?? 0) + 1
+          seen.add(key); skirtRun.set(key, run); skirtRunMax = Math.max(skirtRunMax, run)
+        }
+      }
+      for (const key of skirtRun.keys()) if (!seen.has(key)) skirtRun.delete(key)
+      skirtMissing += missing
+      if (missing) skirtFrames++
+    }
     if (audit) { const [x, z, , , y] = at(s0); world.resetLateAudit(0); world.auditFrustumLateness([x, y, z]) }
     const lateBefore = world.stats.lateSectorInFrustum
     for (let f = 0; f < frames; f++) {
@@ -149,6 +176,7 @@ export async function simulateStream({ line = null, track = null, speed = 40, fp
       look(x, y, z, hx, hz)
       world.update([x, y, z])
       boxMoves += world.moved.length
+      if (audit) skirts(x, z)
       if (audit && world.l0AuditSettled && clock >= world.teleportGraceUntil) armed++
       if (audit && world.auditFrustumLateness([x, y, z]) > 0) late.push({ t: Math.round(clock - t0), atM: Math.round((s0 / CELLS_PER_M) + speed * ((clock - t0) / 1000)) })
       perFrame.asks.push(askedThisFrame); perFrame.takes.push(takes); perFrame.uploadKB.push(((poolWords - before) * 4) / 1024)
@@ -160,7 +188,8 @@ export async function simulateStream({ line = null, track = null, speed = 40, fp
     const r1 = (v) => (v === null ? null : Math.round(v * 10) / 10)
     const answered = answeredWords - settledAnswered, uploaded = poolWords - settledWords
     return {
-      lateSectors: world.stats.lateSectorInFrustum - lateBefore, late, auditArmed: audit ? Math.round((armed / Math.max(1, frames)) * 100) / 100 : 0, grid0: [...world.levels[0].grid],
+      lateSectors: world.stats.lateSectorInFrustum - lateBefore, late, auditArmed: audit ? Math.round((armed / Math.max(1, frames)) * 100) / 100 : 0,
+      skirts: audit ? { missingSectorFrames: skirtMissing, framesWithHoles: skirtFrames, longestColumnFrames: skirtRunMax } : null, grid0: [...world.levels[0].grid],
       stagedHits: world.stagedHits, speed, fps, seconds, workers, makeMs, lead, askOnAnswer,
       asks: asked - settledAsked, asksPerS: r1((asked - settledAsked) / seconds), boxMoves,
       /** The makers' ms asked for a second of the run, as makers kept busy; over `workers` the stream cannot keep up. */

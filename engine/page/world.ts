@@ -2509,18 +2509,34 @@ export class World {
   /** Whether turn-burst bandwidth reallocation is currently active (#1617). */
   get isTurnBurstActive(): boolean { return this.turnBurstActive }
 
-  /**
-   * True for an L0 column within the immediate safety ring around the eye (#1659, #1654): 28 m all round, but only 14 m
-   * behind and beside the view while driving (`streamHint`), so rear fill does not hold up the cone and the skirts. A
-   * column in view keeps the whole 28 m at any speed: it is what the late audit counts (`auditFrustumLateness`, 20 m),
-   * and side columns that a corner or a wide landscape view brings in must not wait behind skirts and pre-bakes (#1737).
-   */
-  private isNearL0Ring(levelIndex: number, sx: number, sz: number, inView = false): boolean {
+  /** True for an L0 column within the immediate 360-deg safety ring around the eye (14 m at speed, 28 m otherwise, #1659, #1654). */
+  private isNearL0Ring(levelIndex: number, sx: number, sz: number): boolean {
     if (levelIndex !== 0 || !this.lastEye) return false
     const cx = (sx + 0.5) * SIDE, cz = (sz + 0.5) * SIDE
     const dx = cx - this.lastEye[0], dz = cz - this.lastEye[2]
-    const rad = this.streamHint && !inView ? 140 : 280
+    const rad = this.streamHint ? 140 : 280
     return dx * dx + dz * dz <= rad * rad
+  }
+
+  /**
+   * Whether column `(sx, sz)` of `level` is in view from `eye` now (#1737): the frustum's planes (set again whenever the
+   * view turns) against the column's box measured from this eye, not from the eye the frustum was last set at, which
+   * lags by up to 32 cells an axis. The 3 x 3 kept round the eye is round this eye too, so a column behind the eye is
+   * never taken for one in view because it was beside the old one. False with no frustum.
+   */
+  private columnInViewFrom(level: Level, sx: number, sz: number, eye: readonly [number, number, number]): boolean {
+    if (!this.hasFrustum) return false
+    const size = SIDE << level.index
+    if (Math.abs(sx - Math.floor(eye[0] / size)) <= 1 && Math.abs(sz - Math.floor(eye[2] / size)) <= 1) return true
+    const l0 = sx * size - eye[0], h0 = l0 + size
+    const l1 = level.origin[1] * size - eye[1], h1 = l1 + level.grid[1] * size
+    const l2 = sz * size - eye[2], h2 = l2 + size
+    const p = this.fPlanes
+    for (let k = 0; k < 9; k += 3) {
+      const nx = p[k], ny = p[k + 1], nz = p[k + 2]
+      if (nx * (nx > 0 ? h0 : l0) + ny * (ny > 0 ? h1 : l1) + nz * (nz > 0 ? h2 : l2) < 0) return false
+    }
+    return true
   }
 
   /** Maps a column ask to its primary Bay tile `[bayLevel, tileKey]` for maker tile-affinity routing (#1659). */
@@ -3119,7 +3135,7 @@ export class World {
       for (let sz = o[2]; sz < o[2] + g[2]; sz++) {
         for (let sx = o[0]; sx < o[0] + g[0]; sx++) {
           const cx = (sx + 0.5) * size, cz = (sz + 0.5) * size
-          if (Math.hypot(cx - eye[0], cz - eye[2]) > maxDistCells || !this.columnInFrustum(level, sx, sz)) continue
+          if (Math.hypot(cx - eye[0], cz - eye[2]) > maxDistCells || !this.columnInViewFrom(level, sx, sz, eye)) continue
           for (let sy = syLo; sy <= syHi; sy++) {
             const st = level.state[level.slot(sx, sy, sz)]
             if (st === MISSING || st === QUEUED || st === FLYING) return 0
@@ -3136,7 +3152,7 @@ export class World {
         const cx = (sx + 0.5) * size, cz = (sz + 0.5) * size
         const dx = cx - eye[0], dz = cz - eye[2]
         const dist = Math.hypot(dx, dz)
-        if (dist > maxDistCells || !this.columnInFrustum(level, sx, sz)) {
+        if (dist > maxDistCells || !this.columnInViewFrom(level, sx, sz, eye)) {
           this.lateSeen.delete(key)
           continue
         }
@@ -3337,8 +3353,10 @@ export class World {
       // so workers never spend boot time or tile fetches on back-hemisphere or outer-rim sectors before `seen.near`.
       const [sx0, sx1, sz0, sz1] = this.frustumOnly ? this.frustumHalfBox(level) : [o[0], o[0] + g[0], o[2], o[2] + g[2]]
       for (let sz = sz0; sz < sz1; sz++) for (let sx = sx0; sx < sx1; sx++) {
-        const inF = !this.hasFrustum || this.columnInFrustum(level, sx, sz)
-        const nearL0Ring = level.index === 0 && this.isNearL0Ring(0, sx, sz, this.hasFrustum && inF)
+        // L0 asks whether a column is in view from this eye (#1737): the kept frustum's eye lags by up to 32 cells an axis,
+        // a third of the 20 m the late audit looks at.
+        const inF = !this.hasFrustum || (level.index === 0 ? this.columnInViewFrom(level, sx, sz, eye) : this.columnInFrustum(level, sx, sz))
+        const nearL0Ring = level.index === 0 && this.isNearL0Ring(0, sx, sz)
         // Turn-burst bandwidth reallocation (#1617): pause rear-hemisphere baking while |yawRate| spikes,
         // while always keeping the 28 m immediate L0 safety ring active so turns never expose un-uploaded L0 sectors (#1659).
         if (this.turnBurstActive && this.hasFrustum && !inF && !nearL0Ring && !this.protectedColumn(level.index, sx, sz)) continue
@@ -3383,9 +3401,16 @@ export class World {
         const inCone30 = !!hint && level.index === 0 && (movingFast || this.hasFrustum) && alongMove >= -size * 0.5 && crossMove <= Math.max(size * 1.15, alongMove * 0.36)
         const corridor = hint && !level.index ? corridorWeight(hint, cx / 10, cz / 10, 14) : 0
         const skirt = !!hint && level.index >= 1 && level.index <= 2 && dist <= 1120 + size * 0.71
-        const l0SideFill = !!hint && level.index === 0 && !corridor && !inCone30 && !nearL0Ring
+        // While driving the ring is 14 m (#1654); the L0 band from there to 28 m that is in view from the eye now is what
+        // the late audit counts (20 m) and what a corner or a wide landscape view brings in. It ranks after the nearer
+        // 100 m skirts and ahead of every pre-bake and side fill (#1737): as side fill it came late, and ahead of every
+        // skirt it starved them (stream-late-phone.mjs).
+        const viewBand = !!hint && level.index === 0 && !nearL0Ring && !inCone30 && !corridor && dist <= 280 && this.hasFrustum && inF
+        const l0SideFill = !!hint && level.index === 0 && !corridor && !inCone30 && !nearL0Ring && !viewBand
         const interior = !!hint && level.index >= 1 && level.index <= 2 && !skirt
-        const rank = l0SideFill
+        const rank = viewBand
+          ? 2.2 + 0.1 * Math.max(0, far)
+          : l0SideFill
           ? (this.compactL0Enabled ? 5.5 : 4.4) + Math.max(0, far) * 0.15 + (inF ? 0 : 0.6)
           : columnAskRank({ corridor, skirt, interior, inCone30, far, levelIndex: level.index, inFrustum: inF, inDriveCone, movingFast, farFrom: this.farFrom, stale, forwardNear200m, nearL0Ring })
         this.asks.push({ level: level.index, sx, sz, y0, y1, rank })
