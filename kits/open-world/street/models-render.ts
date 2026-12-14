@@ -207,6 +207,9 @@ export function createModelsRender(
           wide: (front < 2 ? raw.size[2] : raw.size[0]),
         }
         ready.set(id, done)
+        // A kept car with no detailed exterior can only draw the fleet fallback, close up and in every tier (#1679):
+        // it leaves the spawn pool until it has one. Robotaxi services build their own model and stay.
+        if (!serviceById.has(id) && !ownsDetailedExterior(raw)) library = library.filter((c) => c.id !== id)
         if (done.detail) void detailImage(done.detail.png).then((image) => { done.detailId = o.pieces.detail(id, image) }, () => {})
         if (prewarmOn) enqueueModelWarm(done)
         return done
