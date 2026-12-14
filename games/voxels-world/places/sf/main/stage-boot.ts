@@ -118,8 +118,8 @@ const nextTwoFrames = (): Promise<void> =>
 export function bootWorkbenchAndStudio(deps: StudioBootDeps): void {
   if (LOCAL || (!deps.stageWorkbench && !deps.studioWanted)) return
 
-  const wbMod = ['../workbench', 'ts'].join('.')
-  const wbVehMod = ['../workbench-vehicle', 'ts'].join('.')
+  const wbMod = ['/page/workbench', 'ts'].join('.')
+  const wbVehMod = ['/page/workbench-vehicle', 'ts'].join('.')
   const {
     stageWorkbench, studioWanted, podiumHost, query, canvas, device, core, world,
     nearLevels, nearMain, march, marine, falling, alive, pose, view, controls, watchers,
@@ -284,7 +284,7 @@ export function bootWorkbenchAndStudio(deps: StudioBootDeps): void {
     let huskOn = false
     let setHuskDisplay: ((on: boolean, name?: string) => Promise<boolean>) | undefined
     if (stageWorkbench) {
-      const oracleMod = ['../oracle-glb', 'ts'].join('.')
+      const oracleMod = ['/page/oracle-glb', 'ts'].join('.')
       let oracle: Promise<DiffOracle> | null = null
       let loadedPackKey = ''
       const ensureOracle = () => oracle ??= (import(oracleMod) as Promise<typeof import('../../../../../engine/page/oracle-glb.ts')>).then((m) => m.createDiffOracle({
@@ -335,7 +335,7 @@ export function bootWorkbenchAndStudio(deps: StudioBootDeps): void {
       let mesh = { device, march, format: deps.sceneFormat }
       let accepted: HuskView['appliedMaterial']
       let meshRequest = 0, materialRequest = 0
-      const huskMod = ['../husk-view', 'ts'].join('.')
+      const huskMod = ['/page/husk-view', 'ts'].join('.')
       let husk: Promise<HuskView> | null = null
       let huskView: HuskView | null = null
       let huskName = ''
@@ -422,7 +422,7 @@ export function bootWorkbenchAndStudio(deps: StudioBootDeps): void {
       Object.assign(workbench, {
         previewMaterial,
         async shaderEditor(ctx: import('../../../../../engine/page/studio/types.ts').StudioCtx) {
-          const path = ['../workbench-shader', 'ts'].join('.')
+          const path = ['/page/workbench-shader', 'ts'].join('.')
           const mod = await import(path) as typeof import('../../../../../engine/page/workbench-shader.ts')
           return mod.shaderEditor(workbench, ctx, () => mesh.device)
         },
@@ -492,7 +492,7 @@ export function bootWorkbenchAndStudio(deps: StudioBootDeps): void {
   }).catch((e: unknown) => { podiumHost?.failed(e); console.warn(`workbench: ${e instanceof Error ? e.message : String(e)}`) })
 
   if (studioWanted) {
-    const studioEntry = ['../studio', 'index.ts'].join('/')
+    const studioEntry = ['/page/studio', 'index.ts'].join('/')
     void wbReady.then(() => import(studioEntry)).then((m: { bootStudio: (o: { engine: unknown; canvas: HTMLCanvasElement }) => Promise<unknown> }) =>
       m.bootStudio({ engine: deps.compat.target, canvas }),
     ).then((studioInst) => {

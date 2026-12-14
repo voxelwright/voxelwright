@@ -91,11 +91,12 @@ export function selectRegion(frame: Frame, change: (region: Region) => void) {
   canvas.onpointerdown = e => {
     if (!e.isPrimary) return
     const [x,y] = position(e)
-    canvas.setPointerCapture(e.pointerId)
+    try { canvas.setPointerCapture(e.pointerId) } catch {}
     const region = (event: PointerEvent) => {
       const [u,v] = position(event)
       return { left: Math.min(x,u), top: Math.min(y,v), right: Math.max(x,u)+1, bottom: Math.max(y,v)+1 }
     }
+    const stop = () => { canvas.onpointermove = canvas.onpointerup = canvas.onpointercancel = null }
     canvas.onpointermove = event => {
       const r = region(event)
       const ctx = canvas.getContext('2d')!
@@ -104,8 +105,9 @@ export function selectRegion(frame: Frame, change: (region: Region) => void) {
       ctx.lineWidth = 4
       ctx.strokeRect(r.left,r.top,r.right-r.left,r.bottom-r.top)
     }
-    canvas.onpointerup = event => change(region(event))
-    canvas.onlostpointercapture = () => { canvas.onpointermove = canvas.onpointerup = null }
+    canvas.onpointerup = event => { stop(); change(region(event)) }
+    canvas.onpointercancel = () => { stop(); canvas.getContext('2d')!.drawImage(original, 0, 0) }
+    canvas.onlostpointercapture = stop
   }
   const original = panelImage(frame)
   return canvas
