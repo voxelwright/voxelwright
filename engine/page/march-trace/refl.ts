@@ -513,6 +513,7 @@ fn reflMarch(ro: vec3f, rd: vec3f, t0: f32, level0: u32, most: u32, wide: f32, s
           }
           let leafLo = pool[node];
           let leafHi = pool[node + 1u];
+          let payload = leafPayload(entry, node);
           var side = ((vec3f(cell) + ahead) - q0) * k;
           let each = abs(k);
           loop {
@@ -520,7 +521,7 @@ fn reflMarch(ro: vec3f, rd: vec3f, t0: f32, level0: u32, most: u32, wide: f32, s
             let lbit = lcc.x + 4u * lcc.z + 16u * lcc.y;
             if (has(leafLo, leafHi, lbit)) {
               let nth = before(leafLo, leafHi, lbit);
-              kind = (leafKind(entry, node, lbit, nth)) | 0x10000u;
+              kind = leafKind(payload, lbit, nth) | 0x10000u;
               ${world.options.bricks && deps.INLOOP ? fine.BLOCK : 'break;'}
             }
             if (side.x <= side.y && side.x <= side.z) {

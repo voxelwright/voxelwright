@@ -520,7 +520,7 @@ fn voxIsSolid(relPos: vec3f) -> bool {
         let cell = cc.x + 4u * cc.z + 16u * cc.y;
         if (!voxHasBit64(leafLo, leafHi, cell)) { return false; }
         let nth = voxBeforeBit64(leafLo, leafHi, cell);
-        kind = leafKind(entry, leaf, cell, nth);
+        kind = leafKind(leafPayload(entry, leaf), cell, nth);
       }
     }
   }

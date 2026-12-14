@@ -77,8 +77,7 @@ fn traceFoliageBrick(
   kLeaf: vec3i,
   leafLo: u32,
   leafHi: u32,
-  entry: u32,
-  node: u32,
+  payload: vec2u,
   isUniform: bool,
   uniformKind: u32,
   enterFace: vec3f,
@@ -124,7 +123,7 @@ fn traceFoliageBrick(
       let bit = cc.x + 4u * cc.z + 16u * cc.y;
       if (has(leafLo, leafHi, bit)) {
         let nth = before(leafLo, leafHi, bit);
-        let kW = leafKind(entry, node, bit, nth);
+        let kW = leafKind(payload, bit, nth);
         if ((kW & 15u) == 13u) {
           let qW = q0w + rd * (tCur * lvScale);
           let clusterN = fastClusterNormalRaw(qW, face, rd);
@@ -158,7 +157,7 @@ fn traceFoliageBrick(
         let bitR = ccR.x + 4u * ccR.z + 16u * ccR.y;
         if (has(leafLo, leafHi, bitR)) {
           let nthR = before(leafLo, leafHi, bitR);
-          let rawKind = leafKind(entry, node, bitR, nthR);
+          let rawKind = leafKind(payload, bitR, nthR);
           if ((rawKind & 15u) != 13u) {
             res.hit = true;
             res.t = tCur;
@@ -479,11 +478,13 @@ fn march(ro: vec3f, rd: vec3f, t0: f32, level0: u32, most: u32, wide: f32, sprea
             let enterF = select(n, negSign * vec3f(bmNear >= vec3f(bEnter - 1e-4)), bEnter > t + 1e-4);
             var fLo = 0xffffffffu;
             var fHi = 0xffffffffu;
+            var fPayload = vec2u(0u);
             if (!isUni) {
               fLo = pool[node];
               fHi = pool[node + 1u];
+              fPayload = leafPayload(entry, node);
             }
-            let fh = traceFoliageBrick(ro, rd, q0, k, ahead, toward, lvScale, bEnter, bExit, kLeaf, fLo, fHi, entry, node, isUni, info & 0xffffu, enterF);
+            let fh = traceFoliageBrick(ro, rd, q0, k, ahead, toward, lvScale, bEnter, bExit, kLeaf, fLo, fHi, fPayload, isUni, info & 0xffffu, enterF);
             if (fh.hit) {
               hitFoliageMeta = fh.packed;
               hit.t = fh.t;
@@ -512,6 +513,7 @@ fn march(ro: vec3f, rd: vec3f, t0: f32, level0: u32, most: u32, wide: f32, sprea
           }
           let leafLo = pool[node];
           let leafHi = pool[node + 1u];
+          let payload = leafPayload(entry, node);
           var side = ((vec3f(cell) + ahead) - q0) * k;
           let each = abs(k);
           loop {
@@ -520,7 +522,7 @@ fn march(ro: vec3f, rd: vec3f, t0: f32, level0: u32, most: u32, wide: f32, sprea
             let full = has(leafLo, leafHi, lbit);
             if (full && !through) {
               let nth = before(leafLo, leafHi, lbit);
-              kind = (leafKind(entry, node, lbit, nth)) | 0x10000u;
+              kind = leafKind(payload, lbit, nth) | 0x10000u;
               ${world.options.bricks && deps.INLOOP ? fine.BLOCK : 'break;'}
             }
             if (side.x <= side.y && side.x <= side.z) {
@@ -532,7 +534,7 @@ fn march(ro: vec3f, rd: vec3f, t0: f32, level0: u32, most: u32, wide: f32, sprea
             }
             ${withThrough ? `if (full${world.options.bricks && deps.INLOOP ? ' && through' : ''}) {
               let nth = before(leafLo, leafHi, lbit);
-              let kv = leafKind(entry, node, lbit, nth);
+              let kv = leafKind(payload, lbit, nth);
               if (((kv & 15u) != 11u || L > 1u) && ((kv & 79u) != 76u || L > 2u)) { hit.t = t; hit.kind = 1u; }
             }` : ''}
             if (any((cell >> vec3u(2u)) != kLeaf)) { break; }

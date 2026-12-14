@@ -349,7 +349,7 @@ fn sdfWorldKind(worldCell: vec3i) -> u32 {
   let cell = cc.x + 4u * cc.z + 16u * cc.y;
   if (!sdfHasBit64(leafLo, leafHi, cell)) { return 0u; }
   let nth = sdfBeforeBit64(leafLo, leafHi, cell);
-  return leafKind(entry, leaf, cell, nth);
+  return leafKind(leafPayload(entry, leaf), cell, nth);
 }
 
 fn cellLinear(x: u32, y: u32, z: u32) -> u32 {

@@ -335,7 +335,7 @@ fn kindAt(c: vec3i, L: u32) -> u32 {
   let cell = cc.x + 4u * cc.z + 16u * cc.y;
   if (!has(leafLo, leafHi, cell)) { return 0u; }
   let nth = before(leafLo, leafHi, cell);
-  return leafKind(entry, leaf, cell, nth);
+  return leafKind(leafPayload(entry, leaf), cell, nth);
 }
 fn kindExactAt(c: vec3i, L: u32) -> u32 {
   let entry = sectorOf(c, L);
@@ -360,7 +360,7 @@ fn kindExactAt(c: vec3i, L: u32) -> u32 {
   let cell = cc.x + 4u * cc.z + 16u * cc.y;
   if (!has(leafLo, leafHi, cell)) { return 0u; }
   let nth = before(leafLo, leafHi, cell);
-  return leafKind(entry, leaf, cell, nth);
+  return leafKind(leafPayload(entry, leaf), cell, nth);
 }
 `
 }
@@ -382,9 +382,9 @@ fn fineWord(entry: u32, c: vec3i) -> u32 {
   let cell = cc.x + 4u * cc.z + 16u * cc.y;
   if (!has(leafLo, leafHi, cell)) { return 0u; }
   let nth = before(leafLo, leafHi, cell);
-  let kinds = entry + pool[leaf + 2u];
-  if ((leafKind(entry, leaf, cell, nth) & 64u) == 0u) { return 0u; }
-  return pool[kinds + ((countOneBits(leafLo) + countOneBits(leafHi) + 1u) >> 1u) + nth];
+  let payload = leafPayload(entry, leaf);
+  if ((leafKind(payload, cell, nth) & 64u) == 0u) { return 0u; }
+  return pool[payload.x + ((countOneBits(leafLo) + countOneBits(leafHi) + 1u) >> 1u) + nth];
 }
 `,
   REFINE: /* wgsl */ `
@@ -453,7 +453,7 @@ fn refine(ro: vec3f, rd: vec3f, met: Hit, most: u32, wide: f32, spread: f32, rou
 `,
   BLOCK: /* wgsl */ `
           if ((kind & 64u) == 0u || width >= 1.0) { break; }
-          let word = pool[entry + pool[node + 2u] + ((countOneBits(leafLo) + countOneBits(leafHi) + 1u) >> 1u) + nth];
+          let word = pool[payload.x + ((countOneBits(leafLo) + countOneBits(leafHi) + 1u) >> 1u) + nth];
           let block = entry + (word & 0x7fffffffu);
           let fside = select(4, 8, (word >> 31u) != 0u);
           let ff = f32(fside);

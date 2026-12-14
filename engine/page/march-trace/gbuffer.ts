@@ -138,7 +138,7 @@ fn traceShadowRay(ro: vec3f, rdIn: vec3f, maxDist: f32) -> f32 {
   var supLo = 0u; var supHi = 0u;
   var entry = 0u; var rootLo = 0u; var rootHi = 0u; var rootChild = 0u;
   var midLo = 0u; var midHi = 0u; var midChild = 0u;
-  var leafLo = 0u; var leafHi = 0u; var leafNode = 0u;
+  var leafLo = 0u; var leafHi = 0u; var payload = vec2u(0u);
   var lv: Level;
   var q0 = vec3f(0.0);
   var k = vec3f(0.0);
@@ -281,7 +281,7 @@ fn traceShadowRay(ro: vec3f, rdIn: vec3f, maxDist: f32) -> f32 {
           size = 4;
           low = kLeaf * 4;
         } else {
-          leafLo = pool[node]; leafHi = pool[node + 1u]; leafNode = node;
+          leafLo = pool[node]; leafHi = pool[node + 1u]; payload = leafPayload(entry, node);
           have = 3u;
           if (enter > t) { skip = enter; }
         }
@@ -302,7 +302,7 @@ fn traceShadowRay(ro: vec3f, rdIn: vec3f, maxDist: f32) -> f32 {
         let bit = cc.x + 4u * cc.z + 16u * cc.y;
         if (has(leafLo, leafHi, bit)) {
           let nth = before(leafLo, leafHi, bit);
-          let kCell = leafKind(entry, leafNode, bit, nth);
+          let kCell = leafKind(payload, bit, nth);
           let st = kCell & 15u;
           if (st != 0u && st != 11u && st != 15u) { return 0.0; }
         }

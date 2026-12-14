@@ -66,7 +66,7 @@ The frame is UTM zone 10N with its origin at 500,000 m east and 4,250,000 m nort
 
 ## Live SF brickmap (`?brickmap=live`)
 
-Open `/city?bay=1&brickmap=live` on the development server to play SF with brickmap. Remove `brickmap=live` and reload to compare the same street. Public builds keep the default renderer.
+Append `?brickmap=live` to the local SF game URL (for example, `/sf/index.html?brickmap=live` on the live overlay) to play SF with brickmap. Remove `brickmap=live` and reload to compare the same street. Public builds keep the default renderer.
 
 For 10 cm sectors, the worker replays the usual edits, then writes 4×4×4 bricks into the existing GPU pool. Each brick has a 64-bit occupancy mask. A single material and colour fit inline. Mixed bricks use the same four-entry, sixteen-entry or direct attribute blocks as `BRK1`, indexed by cell position. These blocks carry exact game kinds so glass, flags and authored colours survive. The fourth word keeps the usual bounds and distant kind. Fine-detail bricks and other resolutions keep their original encoding.
 

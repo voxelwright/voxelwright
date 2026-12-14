@@ -1534,7 +1534,7 @@ fn sVoxSolid(worldCell: vec3i) -> bool {
         let cell = cc.x + 4u * cc.z + 16u * cc.y;
         if (!sHasBit64(leafLo, leafHi, cell)) { return false; }
         let nth = sBeforeBit64(leafLo, leafHi, cell);
-        kind = leafKind(entry, leaf, cell, nth);
+        kind = leafKind(leafPayload(entry, leaf), cell, nth);
       }
     }
   }

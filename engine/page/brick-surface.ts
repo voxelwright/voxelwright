@@ -157,7 +157,7 @@ fn l0KindExact(c: vec3i, boxSize: vec3u, wrap: vec3u, grid: vec3u, slots: u32) -
   let cell = cc.x + 4u * cc.z + 16u * cc.y;
   if (!hasBit64(leafLo, leafHi, cell)) { return 0u; }
   let nth = beforeBit64(leafLo, leafHi, cell);
-  return leafKind(entry, leaf, cell, nth);
+  return leafKind(leafPayload(entry, leaf), cell, nth);
 }
 
 // Fast leaf summary for sector scanning:

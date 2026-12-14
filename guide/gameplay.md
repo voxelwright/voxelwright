@@ -5,7 +5,7 @@ description: Everything a player does in the San Francisco realm, from the first
 
 The San Francisco realm is the Voxels.World game page (`games/voxels-world/places/sf/main.ts`) run with the realm's record, `engine/sf/realm.json`. The still picture of the skyline is the first view, and it is zahynailo.dev's front page now: a slim bundle of the same page that draws it, its signs, eggs, radio and settings and nothing of the game, where the PLAY / FREE ROAM sign opens voxels.world in a new tab ([the site](/site#the-realm%E2%80%99s-first-view-at-%2F)). voxels.world opens straight on the interactive 3D map with a scenic default spot pre-selected (North Beach, Columbus Ave framing the Transamerica Pyramid). A visitor presses **Play here** to dive straight into sunlit 10 cm streets or picks a different starting spot first, then walks, flies and drives through the city. Every control, every address option and the code behind each are below.
 
-In a development build, open `/city?bay=1&brickmap=live` to try [brickmap](/cells) while playing the city. Remove the flag to return to the usual renderer.
+In the live SF overlay, open `/sf/index.html?brickmap=live` to try [brickmap](/cells) while playing the city. Remove the flag to return to the usual renderer.
 
 ```mermaid
 stateDiagram-v2

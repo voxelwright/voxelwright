@@ -251,7 +251,7 @@ fn kindNear(c: vec3i, L: u32) -> u32 {
   let cell = cc.x + 4u * cc.z + 16u * cc.y;
   if (!has(leafLo, leafHi, cell)) { return 0u; }
   let nth = before(leafLo, leafHi, cell);
-  return leafKind(entry, leaf, cell, nth);
+  return leafKind(leafPayload(entry, leaf), cell, nth);
 }
 ${SUN_VOGEL_8_WGSL}
 ${KRING_WGSL}
