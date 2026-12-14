@@ -917,15 +917,6 @@ function drawEqualizer(
   }
 }
 
-function drawSignalBars(ctx: OffscreenCanvasRenderingContext2D | CanvasRenderingContext2D, x: number, y: number): void {
-  const heights = [4, 6.5, 9, 11.5]
-  for (let i = 0; i < heights.length; i++) {
-    ctx.fillStyle = i < 3 ? 'rgba(248, 250, 252, 0.88)' : 'rgba(248, 250, 252, 0.32)'
-    roundRectPath(ctx, x + i * 4.5, y + (11.5 - heights[i]), 3, heights[i], 1)
-    ctx.fill()
-  }
-}
-
 /** Paints the complete Apple CarPlay split-screen dashboard onto `ctx`. Returns whether the live map is on it (`mapBlitted`) and, where it is, the map's frame for the screen to lay under the paint (`under`). */
 export function paintCarPlay(
   ctx: OffscreenCanvasRenderingContext2D | CanvasRenderingContext2D,
