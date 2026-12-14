@@ -109,7 +109,7 @@ Only `$out/frames/checkpoint.json` records a complete pair with verified frame h
 
 ## Run the city
 
-On the bake Mac, start or resume the detached city job, and check on it:
+The detached city job is macOS only (launchd and `caffeinate`). The bake Mac was retired as a development host on December 14, 2026, so no development host can run it now: do not dispatch it to that machine. On a Mac, these start or resume the job and check on it:
 
 ```sh
 engine/bay/run-city.sh start
@@ -208,7 +208,7 @@ Run `"$PY" engine/bay/test_building_judge.py` for the controls without a GPU. To
 
 ## Facade paint and evidence
 
-Wall paint from street photographs is a separate, slower job:
+Wall paint from street photographs is a separate, slower job. Its launcher is macOS only too, so no development host can run it now:
 
 ```sh
 engine/bay/run-paint.sh start     # from the worktree root: installs the survey as a LaunchAgent

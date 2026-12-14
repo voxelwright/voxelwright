@@ -1,6 +1,6 @@
 ---
 name: webkit-footprint
-description: Verified facts and recipes for measuring what a page costs an iPhone's browser tab, as jetsam counts it (WebContent `phys_footprint`), on this Mac's own WebKit (#255). Which WebKit hosts run WebGPU here and which do not, how WebGPU memory is charged, how to find and sample the WebContent and GPU processes, and the test/webkit.mjs host. Load before measuring or budgeting the SF realm's memory for phones, or before changing engine/test/webkit*.
+description: Verified facts and recipes for measuring what a page costs an iPhone's browser tab, as jetsam counts it (WebContent `phys_footprint`), on macOS's own WebKit (#255). No development host runs macOS now, so the recipes need a new host before they can run. Which WebKit hosts run WebGPU here and which do not, how WebGPU memory is charged, how to find and sample the WebContent and GPU processes, and the test/webkit.mjs host. Load before measuring or budgeting the SF realm's memory for phones, or before changing engine/test/webkit*.
 ---
 
 # A page's footprint as jetsam counts it
@@ -9,6 +9,10 @@ Adopted November 30, 2026 (#255). Verified on an M1 Pro, macOS 27.2.1 (26B131), 
 (27B52), Simulator runtimes iOS 26.5 (23F77) and iOS 27.2 (24B8117), Node 25. Sources: the owner's
 JetsamEvent, `<libproc.h>` (`proc_pid_rusage`, `RUSAGE_INFO_V4`), WebKit's `WKWebView` API and the probes
 below. Refresh on a new macOS, Safari or Xcode major version, or when a probe here disagrees.
+
+**No host for this now.** The owner's MacBook was retired as a development host on December 14, 2026: do not
+dispatch these recipes to it. `knz-omarchy` and `steamdeck` run Linux, where the check below skips. The facts stay,
+and iOS stays a player target. "This Mac" below means the retired machine they were measured on.
 
 ## What an iPhone kills a tab for
 

@@ -18,7 +18,7 @@ Real skeletal clips only, authored once onto the single donor rig (`engine/sf/ch
 
    Follow the [vehicle contact rule](../../../release/v1-vision.md) (#1405). Fit a recorded reach or step to the panel, ground or other actor only during contact. Preserve the free foot’s swing and the knee bend plane. The current opening and pull fits cap horizontal shoe correction at 2.4 model cells. For a driver turning in a tight space, use the rig’s measured walk phase, fit the supporting shoe by at most 1.5 model cells in total and leave the swinging leg untouched. Each grip can use up to 0.76 radians of spine rotation and 2.2 model cells of pelvis travel to close the remaining gap. If a take needs more, change the take. Never stretch a limb or synthesize a replacement clip from joint angles.
 
-3. **Machine boundary (strict):** Autonomous browser/desktop interaction on Mixamo is approved **only on non-MacBook machines** (`knz-omarchy` / `steamdeck`). **NEVER use the owner's MacBook browser or desktop.**
+3. **Machine boundary (strict):** Autonomous browser/desktop interaction on Mixamo is approved **only on `knz-omarchy` / `steamdeck`**. The owner's MacBook is retired as a development host: **never use its browser or desktop.**
 
 ## Single donor rig architecture
 
@@ -40,7 +40,7 @@ Choose the lowest-friction source that covers the action cleanly:
 
 Use Mixamo first for standard human actions: strafe left/right, walk/run backwards, crouch idle/walk, shoulder bump, door open, seated driving, combat aim/fire/reload, vault, and get-up.
 
-1. On a **non-MacBook** Linux/desktop host (`knz-omarchy` or `steamdeck`), open Mixamo in the browser, select a standard Mixamo humanoid rig, search the clip, check **In Place** for locomotion loops, and download `.fbx` (`30` fps, With or Without Skin).
+1. On a Linux development host (`knz-omarchy` or `steamdeck`), open Mixamo in the browser, select a standard Mixamo humanoid rig, search the clip, check **In Place** for locomotion loops, and download `.fbx` (`30` fps, With or Without Skin).
 2. Save downloaded `.fbx` files into `~/.local/share/just-add-z/inbox/`.
 
 ### Tier 2 — Tencent HY-Motion 1.0 on Google Colab GPU (bespoke actions)

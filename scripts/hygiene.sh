@@ -1,6 +1,6 @@
 #!/bin/bash
-# Machine hygiene for the factory Mac (#465): removes finished git worktrees
-# and raises a disk alarm. Run hourly by launchd; see --install.
+# Machine hygiene for a development host (#465): removes finished git worktrees
+# and raises a disk alarm. --install runs it hourly by launchd, on macOS only.
 #
 #   scripts/hygiene.sh            remove finished worktrees, prune, check disk
 #   scripts/hygiene.sh --dry-run  print what would be removed, change nothing

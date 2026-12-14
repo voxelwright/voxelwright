@@ -11,7 +11,7 @@ Checked against `main` at `f6c6b401`. The code wins over this page; when they di
 
 - `node scripts/check.mjs --list` on this date: 65 checks, 18 eligible for CI, 45 local-only, 2 skipped
   (`host-regressions` flaky under load; `themes` fails on main).
-- AGENTS.md's "Run `npm run check -- --ci --webgl` on the Mac" names the root runner. For an engine change, the
+- AGENTS.md's `npm run check -- --ci --webgl` names the root runner. For an engine change, the
   checks that cover it are `npm --prefix engine run check -- --changed`, then the full engine suite once.
 - The root runner keeps each check's whole log in `.check/<name>.log` and prints the last 15 lines of each failure.
   It exits non-zero when a check named with `--only` was skipped, or when nothing ran: "A check asked for by

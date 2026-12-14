@@ -167,7 +167,7 @@ it does not apply. Case numbers point to [references/cases.md](references/cases.
 13. **Phone faults: reproduce the budget, not the phone.** An iPhone tab dies at 2048 MB of WebContent with no
     error; WebGPU memory counts against it (`webkit-footprint`). *Why:* desktop Chrome has headroom that hides
     the fault. *Ours:* the crash box survives the kill; `phone-memory.mjs`, `drive-soak` and `chaos-soak`
-    reproduce on a Mac with phone sizes and a budget; `memory_pressure` is silent on Safari, so do not read its
+    reproduce in desktop Chrome with phone sizes and a budget; `memory_pressure` is silent on Safari, so do not read its
     absence as health. *Spot:* a phone fix measured only on desktop totals.
 
 14. **Desync: we send state, so find the first divergence of what is sent.** Fiedler: "Because we send state,

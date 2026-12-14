@@ -85,7 +85,7 @@ The optional overlay holds the selection, advisory list and measured correlation
 
 | Tool | Version | Used for | Notes |
 | --- | --- | --- | --- |
-| uv | on this Mac | the environment: `(cd ears && uv sync)` (Python 3.12, `uv.lock`) | the gate fails, not skips, without it |
+| uv | on the host | the environment: `(cd ears && uv sync)` (Python 3.12, `uv.lock`) | the gate fails, not skips, without it |
 | librosa | 0.11 line (`uv.lock`) | STFT, chroma, onsets, resampling (soxr) | chroma_cqt at 22.05 kHz |
 | pyloudnorm | `uv.lock` | BS.1770 loudness, its K-weighting filters reused for 3 s loudness | pads clips under 1 s |
 | soundfile, scipy, numpy, matplotlib | `uv.lock` | reading wav/ogg/mp3/aiff, filters, pictures | |

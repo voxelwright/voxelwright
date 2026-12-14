@@ -130,8 +130,8 @@ flowchart LR
   V3 --> V4
 ```
 
-- **Wave V1 (`#1557`, `#1558`, `#1559`)** has zero dependencies on Track B (`#1532`) and can start immediately on idle `knz-omarchy` and MacBook Pro GPU slots while Steam Deck runs Track B.
-- **Wave V2 (`#1560`, `#1561`, `#1562`)** chains cleanly off V1 on `knz-omarchy` / MacBook Pro without blocking or colliding with Track B.
+- **Wave V1 (`#1557`, `#1558`, `#1559`)** has zero dependencies on Track B (`#1532`) and can start immediately on idle `knz-omarchy` GPU slots while Steam Deck runs Track B.
+- **Wave V2 (`#1560`, `#1561`, `#1562`)** chains cleanly off V1 on `knz-omarchy` without blocking or colliding with Track B.
 - **Wave V3 (`#1563`, `#1564`, `#1565`)** waits automatically via native GitHub `blocked_by` links on Track B's `#1538`, `#1542`, and `#1544` so surface packs author cleanly in `.vxshader`.
 - **Wave V4 (`#1566`, `#1567`, `#1568`)** waits automatically on Track B's `#1543` (two-pass Render Graph) and V1–V3 prerequisites.
 - All Track C coordination, machine slots, candidate queries, and cross-provider review routing live in `#1569`.
