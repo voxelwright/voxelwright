@@ -1491,6 +1491,9 @@ impl Bodies {
         if let Some(veh) = live.vehicle_mut() {
             veh.reset_on_place();
         }
+        if let Some(wk) = live.walker_mut() {
+            wk.reset_on_place();
+        }
         for foot in &mut live.feet {
             (foot.road, foot.rise, foot.surf) = (f32::NAN, 0.0, 1.0);
             foot.surf_cell = [i32::MIN; 3];

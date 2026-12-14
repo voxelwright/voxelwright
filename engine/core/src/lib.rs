@@ -2682,20 +2682,20 @@ mod tests {
         world_edit_walk_in(-1, 0);
 
         // Case A (main-thread core): ONLY player focus stands inside the carved walk-in room (no figure body).
+        // Push > 1.6 MiB (> PHONE_GROUND_EDITS_HARD_CAP) across 20 NEARBY non-far Edit::Runs around (525, 665)
+        // so `far == false` and hard-cap pruning starts from index 0 (the walk-in shell on unmodified base).
         world_set_focus(525, 665);
         assert_eq!(world_kind(525, floor_y + 10, 665), 0, "interior must start carved clear before pruning");
 
-        // Push > 1.6 MiB (> PHONE_GROUND_EDITS_HARD_CAP) across 20 distant Edit::Runs so hard-cap pruning triggers
-        // and the walk-in shell sits well before `len - 16`.
         let runs_per_edit = 4500i32; // 4500 * 20 bytes = 90 KB per edit -> 20 edits = 1.8 MB > 1.5 MiB
         let mut filler = Vec::with_capacity(2 + runs_per_edit as usize * 5);
         for k in 0..20 {
             filler.clear();
             filler.push(1);
             filler.push(runs_per_edit);
-            let bx = 3000 + k * 80;
+            let bx = 620 + k * 4;
             for r in 0..runs_per_edit {
-                filler.extend_from_slice(&[bx, bx + 2, 10 + (r % 20), 3000 + (r / 20), 8]);
+                filler.extend_from_slice(&[bx, bx + 2, 10 + (r % 20), 620 + (r / 20), 8]);
             }
             let ptr = edits_room(filler.len());
             unsafe { std::ptr::copy_nonoverlapping(filler.as_ptr(), ptr, filler.len()) };
@@ -2733,6 +2733,32 @@ mod tests {
             world_kind(525, floor_y + 15, 665),
             0,
             "walk-in shell head cell must remain carved air under phone hard-cap pruning"
+        );
+        // Case C: repeated non-walk-in rubble Edit::Runs overlapping a living figure MUST still be hard-cap pruned
+        // so protected memory cannot grow unbounded (#1705).
+        for k in 0..24 {
+            filler.clear();
+            filler.push(1);
+            filler.push(runs_per_edit);
+            for r in 0..runs_per_edit {
+                filler.extend_from_slice(&[515 + (k % 4), 535 + (k % 4), floor_y + 10 + (r % 5), 655 + (r / 5), 8]);
+            }
+            let ptr = edits_room(filler.len());
+            unsafe { std::ptr::copy_nonoverlapping(filler.as_ptr(), ptr, filler.len()) };
+            world_edit(-1);
+        }
+        let edits_bytes: usize = ffi::INSTANCE.with_borrow(|inst| {
+            inst.bodies.as_ref().map_or(0, |b| {
+                b.ground.edits.iter().map(|e| match e {
+                    crate::Edit::Runs(r) | crate::Edit::Rows(r) => r.len() * std::mem::size_of::<scratch::Run>(),
+                    _ => 0,
+                }).sum()
+            })
+        });
+        assert!(
+            edits_bytes <= 2 * 1024 * 1024,
+            "non-walk-in rubble overlapping a live figure must still be hard-cap pruned (got {} bytes)",
+            edits_bytes
         );
         world_forget();
     }

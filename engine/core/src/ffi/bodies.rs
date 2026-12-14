@@ -36,6 +36,7 @@ pub extern "C" fn world_budget(tier: u32, keeps: usize, max_bodies: usize, max_f
             b.set_budget(tier, clamped, max_bodies, max_fires);
             i.last_pruned_edit_gen = 0;
             i.last_pruned_focus_xz = None;
+            i.last_pruned_figure_xz = None;
             prune_phone_ground_edits(i);
         }
     })
@@ -231,6 +232,7 @@ pub extern "C" fn world_forget() {
         i.explicit_focus = false;
         i.last_pruned_edit_gen = 0;
         i.last_pruned_focus_xz = None;
+        i.last_pruned_figure_xz = None;
         reclaim_edits_scratch(&mut i.edits);
         i.nav.reset();
         if i.budget.is_some_and(|(tier, ..)| tier == bodies::Tier::Phone) {

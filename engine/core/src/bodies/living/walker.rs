@@ -24,10 +24,14 @@ const ESCAPE_DIRS: [[f32; 2]; 16] = [
 /// (matching the flight recorder's `inside_solid` check).
 #[inline]
 pub(super) fn figure_core_buried(ground: &mut Ground, low: [i32; 3], size: [usize; 3]) -> bool {
-    let cx = low[0] + (size[0] / 2) as i32;
-    let cz = low[2] + (size[2] / 2) as i32;
-    let chest_y = low[1] + (size[1] / 2) as i32;
-    let head_y = low[1] + size[1].saturating_sub(2).max(1) as i32;
+    let (Some(cx), Some(cz), Some(chest_y), Some(head_y)) = (
+        low[0].checked_add((size[0] / 2) as i32),
+        low[2].checked_add((size[2] / 2) as i32),
+        low[1].checked_add((size[1] / 2) as i32),
+        low[1].checked_add(size[1].saturating_sub(2).max(1) as i32),
+    ) else {
+        return false;
+    };
     ground.stops(cx, chest_y, cz) && ground.stops(cx, head_y, cz)
 }
 
@@ -35,6 +39,13 @@ pub(super) fn figure_core_buried(ground: &mut Ground, low: [i32; 3], size: [usiz
 #[inline]
 pub(super) fn figure_box_clear(ground: &mut Ground, low: [i32; 3], size: [usize; 3]) -> bool {
     let (sx, sy, sz) = (size[0] as i32, size[1] as i32, size[2] as i32);
+    let (Some(hi_x), Some(hi_y), Some(hi_z)) = (
+        low[0].checked_add(sx),
+        low[1].checked_add(sy),
+        low[2].checked_add(sz),
+    ) else {
+        return false;
+    };
     let cx = low[0] + sx / 2;
     let cz = low[2] + sz / 2;
     // Fast center-column reject before scanning the full box.
@@ -44,9 +55,9 @@ pub(super) fn figure_box_clear(ground: &mut Ground, low: [i32; 3], size: [usize;
     {
         return false;
     }
-    for y in low[1]..low[1] + sy {
-        for z in low[2]..low[2] + sz {
-            for x in low[0]..low[0] + sx {
+    for y in low[1]..hi_y {
+        for z in low[2]..hi_z {
+            for x in low[0]..hi_x {
                 if ground.stops(x, y, z) {
                     return false;
                 }
@@ -56,13 +67,30 @@ pub(super) fn figure_box_clear(ground: &mut Ground, low: [i32; 3], size: [usize;
     true
 }
 
+/// Returns true when the column at the figure's center has loaded terrain (rejects unloaded Bay `BED = -30`).
+#[inline]
+fn figure_column_loaded(low: [i32; 3], size: [usize; 3]) -> bool {
+    let (Some(cx), Some(cz)) = (
+        low[0].checked_add((size[0] / 2) as i32),
+        low[2].checked_add((size[2] / 2) as i32),
+    ) else {
+        return false;
+    };
+    crate::city::ground(cx, cz) > -25
+}
+
 /// Returns true when a clear figure box at `low` has solid non-water ground within leg reach beneath it.
 #[inline]
 fn figure_has_floor(ground: &mut Ground, low: [i32; 3], size: [usize; 3]) -> bool {
-    let cx = low[0] + (size[0] / 2) as i32;
-    let cz = low[2] + (size[2] / 2) as i32;
+    let (Some(cx), Some(cz)) = (
+        low[0].checked_add((size[0] / 2) as i32),
+        low[2].checked_add((size[2] / 2) as i32),
+    ) else {
+        return false;
+    };
     for dy in 1..=8 {
-        if ground.stops(cx, low[1] - dy, cz) {
+        let Some(y) = low[1].checked_sub(dy) else { break };
+        if ground.stops(cx, y, cz) {
             return true;
         }
     }
@@ -71,46 +99,61 @@ fn figure_has_floor(ground: &mut Ground, low: [i32; 3], size: [usize; 3]) -> boo
 
 /// Finds the nearest clear world-cell `low` corner for an embedded figure (#1705):
 /// 1. Small local lift (stepping out of a kerb/floor lip),
-/// 2. Expanding horizontal rings up to 11.2 m (exits 6-10 m storefronts onto the adjacent sidewalk),
+/// 2. Expanding horizontal rings up to 11.2 m (with dense inner rings so narrow doorways are never skipped),
 /// 3. Straight upward search up to 26 m onto a roof (when buried deep inside a wide building),
-/// 4. Nearest clear air pocket fallback (when exiting fly mode in mid-air next to a wall).
+/// 4. Nearest clear air pocket over loaded terrain (never over unloaded Bay `BED`).
 pub(super) fn find_clear_figure_low(ground: &mut Ground, low: [i32; 3], size: [usize; 3]) -> Option<[i32; 3]> {
     for dy in [1, 2, 3, 4, 6, 8] {
-        let cand = [low[0], low[1] + dy, low[2]];
+        let Some(ny) = low[1].checked_add(dy) else { continue };
+        let cand = [low[0], ny, low[2]];
         if figure_box_clear(ground, cand, size) && figure_has_floor(ground, cand, size) {
             return Some(cand);
         }
     }
     let mut air_fallback: Option<[i32; 3]> = None;
-    for radius in [3.0f32, 6.0, 10.0, 15.0, 22.0, 30.0, 40.0, 52.0, 65.0, 80.0, 96.0, 112.0] {
+    for radius in [2.0f32, 4.0, 7.0, 11.0, 16.0, 22.0, 30.0, 40.0, 52.0, 65.0, 80.0, 96.0, 112.0] {
         for &[dx_u, dz_u] in &ESCAPE_DIRS {
             let dx = (dx_u * radius).round() as i32;
             let dz = (dz_u * radius).round() as i32;
             for dy in [0, 3, -3, 6, -6, 10, -10, 15, -15] {
-                let cand = [low[0].saturating_add(dx), low[1].saturating_add(dy), low[2].saturating_add(dz)];
+                let (Some(nx), Some(ny), Some(nz)) = (
+                    low[0].checked_add(dx),
+                    low[1].checked_add(dy),
+                    low[2].checked_add(dz),
+                ) else {
+                    continue;
+                };
+                let cand = [nx, ny, nz];
                 if !figure_box_clear(ground, cand, size) {
                     continue;
                 }
                 if figure_has_floor(ground, cand, size) {
                     return Some(cand);
                 }
-                if air_fallback.is_none() {
+                if air_fallback.is_none() && figure_column_loaded(cand, size) {
                     air_fallback = Some(cand);
                 }
             }
         }
     }
     // Deep inside a wide solid structure: climb straight up to the first open roof surface.
-    let cx = low[0] + (size[0] / 2) as i32;
-    let cz = low[2] + (size[2] / 2) as i32;
-    let mut was_solid = ground.stops(cx, low[1] + (size[1] / 2) as i32, cz);
+    let (Some(cx), Some(cz), Some(mid_y)) = (
+        low[0].checked_add((size[0] / 2) as i32),
+        low[2].checked_add((size[2] / 2) as i32),
+        low[1].checked_add((size[1] / 2) as i32),
+    ) else {
+        return air_fallback;
+    };
+    let mut was_solid = ground.stops(cx, mid_y, cz);
     for dy in 1..=260 {
-        let y = low[1] + dy;
+        let Some(y) = low[1].checked_add(dy) else { break };
         let solid = ground.stops(cx, y, cz);
         if was_solid && !solid {
-            let cand = [low[0], y + 2, low[2]];
-            if figure_box_clear(ground, cand, size) {
-                return Some(cand);
+            if let Some(ry) = y.checked_add(2) {
+                let cand = [low[0], ry, low[2]];
+                if figure_box_clear(ground, cand, size) {
+                    return Some(cand);
+                }
             }
         }
         was_solid = solid;
@@ -133,6 +176,14 @@ pub struct WalkerState {
     pub(super) last_safe: Option<[i32; 3]>,
     /// Optional flight/hover propulsion (e.g. a walking figure whose motor also has `lift > 0`).
     pub flight: Option<FlyerState>,
+}
+
+impl WalkerState {
+    /// Clears embedded-recovery state when the figure is explicitly teleported/placed elsewhere (#1705).
+    pub(super) fn reset_on_place(&mut self) {
+        self.buried = 0.0;
+        self.last_safe = None;
+    }
 }
 
 /// State unique to gravity-reorienting walkers (`Bodies::down` with custom down vector or `cling`).
@@ -197,7 +248,13 @@ fn step_walker_inner(
                 let cur_low = o.cell(sub(b.pos, b.com));
                 let target = wk
                     .last_safe
-                    .filter(|&safe| figure_box_clear(ground, safe, b.size))
+                    .filter(|&safe| {
+                        safe[0].abs_diff(cur_low[0]) <= 120
+                            && safe[1].abs_diff(cur_low[1]) <= 120
+                            && safe[2].abs_diff(cur_low[2]) <= 120
+                            && figure_box_clear(ground, safe, b.size)
+                            && figure_has_floor(ground, safe, b.size)
+                    })
                     .or_else(|| find_clear_figure_low(ground, cur_low, b.size));
                 wk.buried = 0.0;
                 if let Some(clear_low) = target {

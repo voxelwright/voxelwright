@@ -2960,4 +2960,40 @@ fn person_embedded_in_solid_plaster_escapes_cleanly() {
         let (chest, head, p4) = chest_and_head_buried(&mut bodies, id);
         assert!(!(chest && head), "Case 4 (angled facade at low FPS): embedded at step {step_idx}: {p4:?}");
     }
+
+    // Case 5: Placing an existing walker inside a distant building (40 m away) must reset `last_safe`
+    // and escape locally rather than teleporting 40 m back to its previous safe location (#1705).
+    let mut bodies = Bodies::new();
+    bodies.ground.push(
+        Edit::Boxes(vec![
+            BoxRun { x0: 950, x1: 1650, y0: floor_y - 6, y1: floor_y, z0: 4000, z1: 4200, kind: kind(crate::kinds::ASPHALT, OWN) },
+            // Distant building 40 m (400 cells) east of spawn: x in 1480..1560
+            BoxRun { x0: 1480, x1: 1560, y0: floor_y, y1: floor_y + 40, z0: 4060, z1: 4140, kind: kind(PLASTER, OWN) },
+        ]),
+        false,
+        None,
+    );
+    let id = person(&mut bodies, [1100, floor_y + 4, 4100], 45.0);
+    for _ in 0..12 {
+        bodies.walk(id, 0.0, 0.5, 0.0, 0.0, false);
+        bodies.out.clear();
+        bodies.advance(1.0 / 30.0);
+    }
+    let old_x = spot(&bodies, id)[0];
+    // Explicitly place walker inside the distant building 40 m east (`place` takes world coordinates).
+    let com = the(&bodies, id).com;
+    let target_pos = [1510.0 + com[0], (floor_y + 3) as f32 + com[1], 4100.0 + com[2]];
+    assert!(bodies.place(id, target_pos, [0.0, 0.0, 0.0, 1.0]));
+    for _ in 0..12 {
+        bodies.walk(id, 0.0, 0.0, 0.0, 0.0, false);
+        bodies.out.clear();
+        bodies.advance(1.0 / 30.0);
+    }
+    let (chest, head, _) = chest_and_head_buried(&mut bodies, id);
+    let p5 = spot(&bodies, id);
+    assert!(!(chest && head), "Case 5: placed figure must escape the distant building, got {p5:?}");
+    assert!(
+        (p5[0] - 1510.0).abs() < 140.0 && (p5[0] - old_x).abs() > 250.0,
+        "Case 5: placed figure must escape locally near x=1510, not teleport 40 m back to old_x={old_x:.1} (got {p5:?})"
+    );
 }

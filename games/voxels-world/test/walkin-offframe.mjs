@@ -898,11 +898,15 @@ check(madeBoth && paints - paintsBefore2 === signsOf(shops[0]) + signsOf(shops[1
 // #1705: never evict a hydrated shop whose carved interior physically contains the player even if onFoot briefly toggles off.
 {
   const occupied = shops[0]
-  const others = Array.from({ length: walkIn.MAX_HYDRATED + 1 }, (_, i) => ({
+  // Place MAX_HYDRATED competing shops strictly CLOSER to the player's deep-interior position (front of gaze)
+  // than `occupied`'s own street door (which sits 9 m BEHIND the player), so `occupied` has the worst shopPriority
+  // and IS the #1 eviction victim unless `playerInsideFit` protects it.
+  const deepX = occupied.x - nx * 9, deepZ = occupied.z - nz * 9
+  const others = Array.from({ length: walkIn.MAX_HYDRATED }, (_, i) => ({
     ...shops[1],
     id: `crowd-${i}`,
-    x: shops[1].x + along[0] * 18 * i,
-    z: shops[1].z + along[1] * 18 * i,
+    x: deepX - nx * 1.5 + along[0] * (i - 1.5) * 0.4,
+    z: deepZ - nz * 1.5 + along[1] * (i - 1.5) * 0.4,
   }))
   const crowdInBldg = (cx, cy, cz) => cy >= 400 && cy <= 500 && [occupied, ...others].some((s) => {
     const dx = cx / 10 - s.x, dz = cz / 10 - s.z
@@ -920,12 +924,16 @@ check(madeBoth && paints - paintsBefore2 === signsOf(shops[0]) + signsOf(shops[1
     blueprintFor: (place, q) => synthesizeInteriorBlueprint(place, q),
   })
   const fit = mgr.ensureShop(occupied)
-  // Stand 5 m inside the occupied shop while onFoot briefly flips false (clearing currentInside), facing away toward the crowd.
-  const inside = { x: fit.doorX - fit.nx * 5, y: fit.floorYCells / 10 + 0.2, z: fit.doorZ - fit.nz * 5, yaw: Math.atan2(along[0], -along[1]) }
+  // Stand deep inside the occupied shop facing away from its door (toward `others`) while onFoot briefly flips false.
+  const inside = {
+    x: fit.doorX - fit.nx * Math.min(9, fit.depthM - 0.5),
+    y: fit.floorYCells / 10 + 0.2,
+    z: fit.doorZ - fit.nz * Math.min(9, fit.depthM - 0.5),
+    yaw: Math.atan2(-fit.nx, fit.nz),
+  }
   mgr.frame(0.25, { ...inside, onFoot: false, driving: false }, [occupied, ...others], null)
-  // Hydrate MAX_HYDRATED other shops via ensureShop while the player's lastPlayer pose is still inside `occupied`.
   for (const s of others) mgr.ensureShop(s)
-  check(mgr.isWalkInReady(occupied.id), 'an occupied shop stays hydrated even if onFoot briefly toggles off under MAX_HYDRATED pressure')
+  check(mgr.isWalkInReady(occupied.id), 'an occupied shop stays hydrated even when it has worst shopPriority and onFoot briefly toggles off')
 }
 
 if (failures.length) { console.error(`\nFAILED\n  ${failures.join('\n  ')}`); process.exit(1) }

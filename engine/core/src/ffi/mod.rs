@@ -82,6 +82,8 @@ pub(super) struct Instance {
     pub(super) last_pruned_edit_gen: u64,
     /// Focus `(x, z)` when `prune_phone_ground_edits` last checked capacity so driving away re-prunes even with no new edits (#544).
     pub(super) last_pruned_focus_xz: Option<[i32; 2]>,
+    /// Living figure `(x, z)` when `prune_phone_ground_edits` last ran so walking out of a protected walk-in invalidates the cache (#1705).
+    pub(super) last_pruned_figure_xz: Option<[i32; 2]>,
     /// The local phone mover waits for the page to retire solver edits by serial.
     pub(super) page_retires_edits: bool,
 }
@@ -114,6 +116,7 @@ thread_local! {
         explicit_focus: false,
         last_pruned_edit_gen: 0,
         last_pruned_focus_xz: None,
+        last_pruned_figure_xz: None,
         page_retires_edits: false,
     });
 }
@@ -123,6 +126,8 @@ thread_local! {
 pub(super) const PHONE_GROUND_EDITS_CAP: usize = 1 << 20;
 pub(super) const PHONE_GROUND_EDITS_TARGET: usize = 512 << 10;
 pub(super) const PHONE_GROUND_EDITS_HARD_CAP: usize = 1536 << 10;
+/// Maximum payload bytes of occupied `WalkIn` shells exempt from phone hard-cap pruning so protected memory stays strictly bounded (#1705).
+pub(super) const PHONE_PROTECTED_WALK_IN_BYTES_CAP: usize = 512 << 10;
 pub(super) const PHONE_GROUND_PROTECT_RADIUS: i64 = 1600; // 160 m
 pub(super) const PHONE_GROUND_MOVE_REPRUNE_SQ: i64 = 640 * 640; // 64 m
 pub(super) const PHONE_GROUND_TRANSIENT_COUNT_CAP: usize = 512;
@@ -176,20 +181,34 @@ pub(super) fn prune_phone_ground_edits(i: &mut Instance) {
         return;
     }
     let len = b.ground.edits.len();
-    let focus_moved = match (i.last_focus_xz, i.last_pruned_focus_xz) {
-        (Some(cur), Some(prev)) => {
-            let dx = cur[0] as i64 - prev[0] as i64;
-            let dz = cur[1] as i64 - prev[1] as i64;
+    let origin = b.origin;
+    let first_figure_xz = b.list.iter().find_map(|body| {
+        if body.live.as_ref().is_some_and(|l| l.figure && !l.ghost) {
+            let c = origin.cell(body.pos);
+            Some([c[0], c[2]])
+        } else {
+            None
+        }
+    });
+    let moved_far = |cur: Option<[i32; 2]>, prev: Option<[i32; 2]>| match (cur, prev) {
+        (Some(c), Some(p)) => {
+            let dx = c[0] as i64 - p[0] as i64;
+            let dz = c[1] as i64 - p[1] as i64;
             dx.saturating_mul(dx).saturating_add(dz.saturating_mul(dz)) >= PHONE_GROUND_MOVE_REPRUNE_SQ
         }
-        (Some(_), None) => true,
-        _ => false,
+        (Some(_), None) | (None, Some(_)) => true,
+        (None, None) => false,
     };
-    if b.ground.edit_gen == i.last_pruned_edit_gen && !focus_moved {
+    let focus_moved = moved_far(i.last_focus_xz, i.last_pruned_focus_xz);
+    let figure_moved = moved_far(first_figure_xz, i.last_pruned_figure_xz);
+    if b.ground.edit_gen == i.last_pruned_edit_gen && !focus_moved && !figure_moved {
         return;
     }
     if focus_moved {
         i.last_pruned_focus_xz = i.last_focus_xz;
+    }
+    if figure_moved {
+        i.last_pruned_figure_xz = first_figure_xz;
     }
     let managed = |ground: &crate::bodies::Ground, at| {
         ground.edit_group(at).is_some() || (i.page_retires_edits && ground.edit_is_transient(at))
@@ -206,16 +225,15 @@ pub(super) fn prune_phone_ground_edits(i: &mut Instance) {
         i.last_pruned_edit_gen = b.ground.edit_gen;
         return;
     }
-    let mut pruned = false;
-    let mut back = Vec::new();
-    let origin = b.origin;
-    for at in 0..len {
-        if managed(&b.ground, at) {
+    // Narrow protection strictly to occupied `WalkIn` shells (never unbounded rubble/crater edits) and bound
+    // total protected bytes, favoring the newest occupied shells first (#1705).
+    let mut protected_walk_in = vec![false; len];
+    let mut protected_bytes = 0usize;
+    for at in (0..len).rev() {
+        if managed(&b.ground, at) || !b.ground.edit_is_walk_in(at) {
             continue;
         }
         let (lo, hi) = b.ground.edit_box(at);
-        // Never prune an edit (especially a carved walk-in shell) while a living figure or the player's
-        // focus stands inside its bounds — re-solidifying walls around the player causes `inside_solid` (#1705).
         let holds_figure = b.list.iter().any(|body| {
             if !body.live.as_ref().is_some_and(|l| l.figure && !l.ghost) {
                 return false;
@@ -225,14 +243,26 @@ pub(super) fn prune_phone_ground_edits(i: &mut Instance) {
                 && c[1] >= lo[1].saturating_sub(20) && c[1] <= hi[1].saturating_add(20)
                 && c[2] >= lo[2].saturating_sub(20) && c[2] <= hi[2].saturating_add(20)
         });
-        let holds_focus_walk_in = b.ground.edit_is_walk_in(at)
-            && i.last_focus_xz.is_some_and(|[fx, fz]| {
-                fx >= lo[0].saturating_sub(20) && fx <= hi[0].saturating_add(20)
-                    && fz >= lo[2].saturating_sub(20) && fz <= hi[2].saturating_add(20)
-            });
-        if holds_figure || holds_focus_walk_in {
+        let holds_focus = i.last_focus_xz.is_some_and(|[fx, fz]| {
+            fx >= lo[0].saturating_sub(20) && fx <= hi[0].saturating_add(20)
+                && fz >= lo[2].saturating_sub(20) && fz <= hi[2].saturating_add(20)
+        });
+        if !holds_figure && !holds_focus {
             continue;
         }
+        let bytes = edit_payload_bytes(&b.ground.edits[at]);
+        if protected_bytes == 0 || protected_bytes.saturating_add(bytes) <= PHONE_PROTECTED_WALK_IN_BYTES_CAP {
+            protected_walk_in[at] = true;
+            protected_bytes = protected_bytes.saturating_add(bytes);
+        }
+    }
+    let mut pruned = false;
+    let mut back = Vec::new();
+    for at in 0..len {
+        if managed(&b.ground, at) || protected_walk_in[at] {
+            continue;
+        }
+        let (lo, hi) = b.ground.edit_box(at);
         let far = i.last_focus_xz.is_some_and(|f| edit_far((lo, hi), f));
         let is_transient = b.ground.edit_is_transient(at);
         let can_trim_runs = over_budget && (payload_bytes > PHONE_GROUND_EDITS_TARGET
