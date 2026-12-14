@@ -836,15 +836,21 @@ try {
           `WebKit body-coat parity maxDiff=${wkCmp.maxDiff.toExponential(3)}, unmaskedDrift=${wkCmp.maxUnmaskedDrift}`)
         check(wkReport.probesOk.length === wgslProbes.length,
           `WebKit validated all ${wgslProbes.length} WGSL probes (${wkReport.probesOk.join(', ')})`)
-        if (wkReport.warmGpuMed) {
-          const wkRatio = wkReport.warmGpuMed[0] / wkReport.warmGpuMed[1]
-          console.log(`WebKit warm GPU median: gen=${wkReport.warmGpuMed[0].toFixed(3)} ms, ref=${wkReport.warmGpuMed[1].toFixed(3)} ms, ratio=${wkRatio.toFixed(3)}x`)
-          check(wkRatio <= 1.5, `WebKit generated WGSL warm cost within 1.5x of hand-written (ratio=${wkRatio.toFixed(3)}x)`)
-        }
-        if (wkReport.runoffWarmMedMs != null) {
-          console.log(`WebKit road-runoff: build=${wkReport.compileMs.runoff.toFixed(1)} ms, warm GPU median=${wkReport.runoffWarmMedMs.toFixed(4)} ms (budget <= 0.45 ms)`)
-          check(wkReport.runoffWarmMedMs > 0 && wkReport.runoffWarmMedMs <= 0.45,
-            `WebKit road-runoff dispatch fits inside 0.45 ms road budget (${wkReport.runoffWarmMedMs.toFixed(4)} ms)`)
+        if (wkReport.hasTimestamp) {
+          check(wkReport.warmGpuMed !== null, 'WebKit timestamp-query produced valid warm GPU timing pairs')
+          if (wkReport.warmGpuMed) {
+            const wkRatio = wkReport.warmGpuMed[0] / wkReport.warmGpuMed[1]
+            console.log(`WebKit warm GPU median: gen=${wkReport.warmGpuMed[0].toFixed(3)} ms, ref=${wkReport.warmGpuMed[1].toFixed(3)} ms, ratio=${wkRatio.toFixed(3)}x`)
+            check(wkRatio <= 1.5, `WebKit generated WGSL warm cost within 1.5x of hand-written (ratio=${wkRatio.toFixed(3)}x)`)
+          }
+          check(wkReport.runoffWarmMedMs != null, 'WebKit timestamp-query produced valid road-runoff timing samples')
+          if (wkReport.runoffWarmMedMs != null) {
+            console.log(`WebKit road-runoff: build=${wkReport.compileMs.runoff.toFixed(1)} ms, warm GPU median=${wkReport.runoffWarmMedMs.toFixed(4)} ms (budget <= 0.45 ms)`)
+            check(wkReport.runoffWarmMedMs > 0 && wkReport.runoffWarmMedMs <= 0.45,
+              `WebKit road-runoff dispatch fits inside 0.45 ms road budget (${wkReport.runoffWarmMedMs.toFixed(4)} ms)`)
+          }
+        } else {
+          console.log('WebKit adapter did not advertise timestamp-query; GPU timing assertions skipped')
         }
       }
     } finally {

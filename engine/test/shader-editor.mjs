@@ -263,20 +263,36 @@ try {
   await click('Compare')
   const baseCanvas = panel.locator('canvas').first()
   await baseCanvas.waitFor({timeout:5000})
-  // Mobile touch cancel & uncaptured pointer regression (#1672): pointercancel must
-  // not throw or leave a half-drawn lock box, and uncaptured pointers must still lock.
-  const cancelClean = await baseCanvas.evaluate(canvas => {
+  // Mobile touch cancel, secondary-pointer & lost-capture regression (#1672):
+  // movement must draw, secondary fingers must be ignored, pointercancel & lostpointercapture
+  // must restore the clean frame and stop later moves, and uncaptured window pointerup must commit.
+  const dragCheck = await baseCanvas.evaluate(canvas => {
     const ctx = canvas.getContext('2d')
     const snap = () => ctx.getImageData(0, 0, canvas.width, canvas.height).data
+    const same = (a, b) => a.length === b.length && a.every((v, i) => v === b[i])
     const before = snap()
     const r = canvas.getBoundingClientRect()
     canvas.dispatchEvent(new PointerEvent('pointerdown', { pointerType: 'touch', isPrimary: true, pointerId: 99, clientX: r.left + r.width * .3, clientY: r.top + r.height * .4, bubbles: true }))
     canvas.dispatchEvent(new PointerEvent('pointermove', { pointerType: 'touch', isPrimary: true, pointerId: 99, clientX: r.left + r.width * .6, clientY: r.top + r.height * .6, bubbles: true }))
+    const drew = !same(before, snap())
+    // Second finger must neither commit nor cancel the active drag.
+    canvas.dispatchEvent(new PointerEvent('pointerup', { pointerType: 'touch', isPrimary: false, pointerId: 100, clientX: r.left + r.width * .7, clientY: r.top + r.height * .7, bubbles: true }))
     canvas.dispatchEvent(new PointerEvent('pointercancel', { pointerType: 'touch', isPrimary: true, pointerId: 99, bubbles: true }))
-    const after = snap()
-    return before.every((v, i) => v === after[i])
+    const restoredAfterCancel = same(before, snap())
+    canvas.dispatchEvent(new PointerEvent('pointermove', { pointerType: 'touch', isPrimary: true, pointerId: 99, clientX: r.left + r.width * .7, clientY: r.top + r.height * .7, bubbles: true }))
+    const noRedrawAfterCancel = same(before, snap())
+    // Unexpected capture loss must also restore the clean frame.
+    canvas.dispatchEvent(new PointerEvent('pointerdown', { pointerType: 'touch', isPrimary: true, pointerId: 101, clientX: r.left + r.width * .25, clientY: r.top + r.height * .35, bubbles: true }))
+    canvas.dispatchEvent(new PointerEvent('pointermove', { pointerType: 'touch', isPrimary: true, pointerId: 101, clientX: r.left + r.width * .55, clientY: r.top + r.height * .55, bubbles: true }))
+    const drewBeforeLoss = !same(before, snap())
+    canvas.dispatchEvent(new PointerEvent('lostpointercapture', { pointerType: 'touch', isPrimary: true, pointerId: 101, bubbles: true }))
+    const restoredAfterLoss = same(before, snap())
+    return { drew, restoredAfterCancel, noRedrawAfterCancel, drewBeforeLoss, restoredAfterLoss }
   })
-  check(cancelClean && !await panel.getByText('Trim + box locked').count(), 'pointercancel clears drag overlay without locking or throwing')
+  check(
+    dragCheck.drew && dragCheck.restoredAfterCancel && dragCheck.noRedrawAfterCancel && dragCheck.drewBeforeLoss && dragCheck.restoredAfterLoss && !await panel.getByText('Trim + box locked').count(),
+    `pointer drag draws, ignores secondary pointer, restores on cancel & lostpointercapture without locking (${JSON.stringify(dragCheck)})`,
+  )
   async function lockCentre() {
     const box = await baseCanvas.boundingBox()
     await page.mouse.move(box.x+box.width*.35,box.y+box.height*.48)
