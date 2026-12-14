@@ -143,7 +143,7 @@ const ok = (msg) => console.log(`  ok   ${msg}`)
     // In a side view, the outer flank must leave the upper half of each wheel exposed.
     if (PASSENGER.includes(arch) || arch === 'van') {
       for (const end of [-1, 1]) {
-        const axleX = end * L * 0.30
+        const axleX = end * L * (end < 0 ? 0.30 : arch === 'van' ? 0.33 : 0.295)
         const flank = tris.filter(t => t.pts.every(p => Math.abs(p[2]) > W * 0.4))
         const heights = []
         for (const t of flank) for (let i = 0; i < 3; i++) {
