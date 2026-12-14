@@ -35,3 +35,64 @@ test('SF race keys do not replace another always-handler', () => {
   scan(sf)
   assert.deepEqual(conflicts, [])
 })
+
+// Exercise the SF bridge itself. A single local square makes ground readiness asynchronous without a tile server.
+test('F6 prevents late SF grid placement and mounting after a restart', async (t) => {
+  const location = globalThis.location
+  t.after(() => { if (location) globalThis.location = location; else delete globalThis.location })
+  globalThis.location = new URL('http://localhost/?bay=551.7_4183.5')
+  const { initRacingBoot } = await import('../places/sf/main/racing-boot.ts')
+  const { parseCourses } = await import('../../../engine/page/racing/courses.ts')
+  const { buildRaceConfig, menuCourses } = await import('../../../engine/page/racing/race-menu.ts')
+  const raw = JSON.parse(readFileSync(new URL('../../../engine/sf/races/sf-courses.json', import.meta.url)))
+  const config = buildRaceConfig({ course: 'bay-to-broadway' }, menuCourses(parseCourses(raw)))
+  const ground = Promise.withResolvers(), spawning = Promise.withResolvers(), late = Promise.withResolvers()
+  const car = () => ({ alive: true, motor: { front: 0 } })
+  const old = car(), current = car(), inner = {}, pose = { x: 0, y: 0, z: 0 }
+  const moves = [], removed = []
+  let spawns = 0
+  const alive = {
+    riding: car(), race: { hold: false, boost: null, keep: false },
+    async spawn() { if (++spawns > 1) return current; spawning.resolve(); return late.promise },
+    place(c, [x, , z]) { moves.push(c); pose.x = x / 10; pose.z = z / 10 },
+    kick(c) { moves.push(c) }, mount(c) { moves.push(c); this.riding = c },
+    vanish(c) { removed.push(c) }, repair() {},
+  }
+  const { racing: r } = await initRacingBoot({
+    features: { start() {}, registerAndStart(feature, init) {
+      if (feature.id === 'racing') feature.init({ ...init, courses: async () => raw, storage: null,
+        breakers: undefined, beacons: undefined, streamCourse: undefined })
+      return feature
+    } },
+    controls: { always() {} }, over: { panel() {} }, alive, pose, me: { walk() {} },
+    getStreetLife: () => null, getHour: () => 12, setHour() {}, marine: {}, march: {},
+    mover: { postMessage() {} }, getShadow: () => null, getInner() { ground.resolve(); return inner },
+    core: { ground_at: () => 10 }, world: { stats: { stale: 0 } },
+  })
+  t.after(() => r.destroy())
+  const riding = r.start(config)
+  await ground.promise
+  r.key({ code: 'F6' })
+  assert.equal(await riding, false)
+  const earlyMoves = moves.length
+  alive.riding = null
+  const onFoot = r.start(config)
+  await spawning.promise
+  r.key({ code: 'F6' })
+  assert.equal(await r.start(config), true)
+  const before = moves.length
+  late.resolve(old)
+  assert.equal(await onFoot, false)
+  const after = moves.length
+  r.key({ code: 'KeyR' })
+  r.key({ code: 'KeyR' })
+  // Both ground callbacks have returned by the next turn, before the final grid placement.
+  await new Promise(resolve => setImmediate(resolve))
+  const regridMoves = moves.length - after
+  r.end()
+  assert.deepEqual({ earlyMoves, staleMoves: after - before, regridMoves }, { earlyMoves: 0, staleMoves: 0, regridMoves: 2 },
+    'only the latest restart may place and stop the car')
+  assert.equal(alive.riding, current)
+  assert.equal(removed.length, 1)
+  assert.equal(removed[0], old)
+})
