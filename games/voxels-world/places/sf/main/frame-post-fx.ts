@@ -8,7 +8,7 @@ import { AERO_VORTEX_MIN_KMH, type DrivingVfxExhaust, type DrivingVfxInput } fro
 import type { VoxelCollisionWorld } from '../../../../../engine/page/gpu-particles.ts'
 import { createContactShadowPass } from '../../../../../engine/page/gtao.ts'
 import { isReducedMotion } from '../../../../../engine/page/hud-shell.ts'
-import { type View } from '../../../../../engine/page/march.ts'
+import type { View } from '../../../../../engine/page/march.ts'
 import { qualitySpecFor } from '../../../../../engine/page/perf-mode.ts'
 import type { RacingRibbonInput } from '../../../../../engine/page/racing/racing-line.ts'
 import type { RenderGraph } from '../../../../../engine/page/render-graph.ts'

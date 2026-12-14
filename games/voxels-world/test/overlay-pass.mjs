@@ -196,7 +196,7 @@ console.log('zero-copy car glass (#1155)')
 {
   // See-through car glass drew in two passes of its own (`hero-glass`), each after a full-screen copy of the scene
   // (`heroSceneCopy`), and per skin in podium reflections and probes. It now blends at the tail of the overlay pass.
-  const pipelinesSrc = readFileSync(new URL('../places/sf/main/pipelines.ts', import.meta.url), 'utf8')
+  const pipelinesSrc = ['pipelines', 'pipeline-warmup', 'pipeline-prewarm'].map((n) => readFileSync(new URL(`../places/sf/main/${n}.ts`, import.meta.url), 'utf8')).join('\n')
   const heroSrc = readFileSync(new URL('../../../engine/page/hero-mesh/shaders.ts', import.meta.url), 'utf8') + readFileSync(new URL('../../../engine/page/hero-mesh/renderer.ts', import.meta.url), 'utf8')
   const beginPasses = [...src.matchAll(/beginRenderPass\(\s*(\w+)/g)].map((m) => m[1])
   check(!/label:\s*'hero-glass'/.test(src) && !beginPasses.some((d) => /glass/i.test(d)), `no render pass of the glass's own (passes begun: ${beginPasses.join(', ')})`)

@@ -646,6 +646,8 @@ check('5. every Track C knob is wired in engine/page/main/ and contactShadows/sp
     'main.ts',
     'main/boot.ts',
     'main/pipelines.ts',
+    'main/pipeline-warmup.ts',
+    'main/pipeline-prewarm.ts',
     'main/graphics-settings.ts',
     'main/frame-scene.ts',
     'main/frame-overlays.ts',

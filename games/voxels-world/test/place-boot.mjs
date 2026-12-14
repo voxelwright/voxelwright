@@ -119,8 +119,11 @@ await check('zero raw globalThis.engine accesses in main.ts or main/*.ts outside
 
 await check('pipelines.ts reads marine piers from PlaceManifest instead of hardcoding SF lat/lon', () => {
   const pipeSrc = readFileSync(join(PAGE, 'main', 'pipelines.ts'), 'utf8')
-  assert.equal(pipeSrc.includes('37.79553'), false, 'Ferry Building lat must live in places/sf/place.json, not pipelines.ts')
-  assert.equal(pipeSrc.includes('-122.39344'), false, 'Ferry Building lon must live in places/sf/place.json, not pipelines.ts')
+  // The sound hears the piers, so it is held to the same rule.
+  for (const src of [pipeSrc, readFileSync(join(PAGE, 'main', 'deferred-sound.ts'), 'utf8')]) {
+    assert.equal(src.includes('37.79553'), false, 'Ferry Building lat must live in places/sf/place.json, not the pipelines or sound module')
+    assert.equal(src.includes('-122.39344'), false, 'Ferry Building lon must live in places/sf/place.json, not the pipelines or sound module')
+  }
   assert.ok(pipeSrc.includes('readPlaceAtmosphereExt'), 'pipelines.ts must read marine piers and bayHorizon from PlaceManifest extensions')
 })
 

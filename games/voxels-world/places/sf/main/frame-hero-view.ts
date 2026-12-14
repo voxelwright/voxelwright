@@ -1,6 +1,6 @@
 // Pure view and instance helpers for the hero-mesh part of `frame-overlays.ts`: the mutable scratch shapes its
 // per-frame draw reuses, depth ordering, the reflection view-projection and the opaque-glass instance copy.
-import { type View } from '../../../../../engine/page/march.ts'
+import type { View } from '../../../../../engine/page/march.ts'
 import type {
   HeroFrame,
   HeroInstance,
