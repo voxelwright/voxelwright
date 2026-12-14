@@ -1,12 +1,7 @@
-// One draw path for a mesh car, asleep or awake (#584). A street car that is not alive (street.ts: parked at its kerb,
-// or driven in its lane with no body in the mover) used to draw its voxel look, and only an awake car drew its hero
-// mesh, so a parked Interceptor turned from blocks into its mesh as someone walked up to it. Here a sleeping car of a
-// mesh model wears the same hero skins an awake one does (hero-mesh.ts caches the GPU asset by its hash, so a model's
-// buffers, atlas and mask are held once however many cars wear them), posed from the street's own state, and drawn
-// by main.ts's `prepareHero` beside the awake ones with the same LOD rule. Its voxel look stays alive, hidden from the
-// colour passes (`Piece.meshDrawn`), for shadows, lamps and whatever reads the street's pieces.
-//
-// Behind a switch: `?streetMesh=1` or `engine.streetMesh = true`. Lengths are the world's finest cells (10 cm).
+// A sleeping street car wears the same hero mesh as an awake one (#584). Each model's GPU
+// buffers, atlas and mask are shared by hash. The preloaded polygon fleet covers cars while
+// skins load, outside the detail range and when phone slots go to nearer models (#1612, #1644).
+// Disable with ?streetMesh=0. Lengths are in 10 cm cells.
 import { DEVICE } from './bay.ts'
 import type { HeroRenderer, HeroSkin } from './hero-mesh.ts'
 import { vehicleHero, type HeroPosed, type VehicleHero, type WornHero } from './hero-vehicle.ts'
@@ -16,11 +11,11 @@ import { carveWheelWells, rollsOnCarWheels, type WheelProfile } from './wheel-ca
 type V3 = [number, number, number]
 type Q = [number, number, number, number]
 
-/** A sleeping car draws its mesh within this distance of the eye on unconstrained desktops (160 m), its voxel look beyond. */
+/** A sleeping car draws its mesh within this distance of the eye on unconstrained desktops (160 m), the fleet beyond. */
 export const STREET_MESH_DIST = 1600
-/** Sleeping street-mesh distance on constrained devices (iOS/iPadOS/mobile: 100 m, plus hysteresis to 115 m and 140 m prewarm). */
+/** Sleeping street-mesh distance on constrained devices (iOS/iPadOS/mobile: 100 m, plus hysteresis to 115 m). */
 export const STREET_MESH_CONSTRAINED_DIST = 1000
-/** Hysteresis factor past `max` before releasing a sleeping car's mesh back to voxels, preventing boundary flicker. */
+/** Hysteresis factor past `max` before releasing a sleeping car's mesh back to the fleet, preventing boundary flicker. */
 export const STREET_MESH_HYSTERESIS = 1.15
 export { STREET_WHEEL_ID } from './vehicle-surface.ts'
 /** Maximum combined phone hero-mesh model types (sleeping street-mesh + awake player/living masks) before evicting idle types (#544). */
@@ -28,7 +23,7 @@ export const PHONE_MAX_STREET_MESH_TYPES = 2
 /** How long a type counts as in use after a car asked for it: a prewarm never takes the place of one that does (#544). */
 const WARM_HOLD_MS = 1000
 
-/** The switch. Off by default: main stays as it was. */
+/** Street setup enables this unless the player opts out. */
 let on = false
 export const streetMeshOn = () => on
 export function setStreetMesh(value: boolean) { on = value }
@@ -159,7 +154,7 @@ export function createStreetMesh(o: {
     for (const k of [...paints.keys()]) if (k.startsWith(prefix)) paints.delete(k)
   }
 
-  /** Evicts least-recently-used car model types past `limit` so phone VRAM plateaus (#544). Prefers idle (`activeCars === 0`) types; when an external awake car shrinks `limit` below `readyCount`, falls back to evicting the LRU sleeping type back to voxels. */
+  /** Evicts least-recently-used car model types past `limit` so phone VRAM plateaus (#544). Prefers idle (`activeCars === 0`) types; when an external awake car shrinks `limit` below `readyCount`, falls back to evicting the LRU sleeping type back to the fleet. */
   const evictIdleTypes = (protect?: StreetMeshModel, limit = effectiveTypeCap(), allowActiveEvict = false) => {
     if (!Number.isFinite(limit)) return
     let readyCount = 0
@@ -324,12 +319,32 @@ export function createStreetMesh(o: {
       }
     }
   }
+  const selected = new Set<StreetMeshModel>()
   return {
+    /** Reserve the limited phone slots before posing any cars. Last frame's distant forks must
+     * become idle before type() tries to admit a nearer model, even if they are still on screen. */
+    prioritize(nearestFirst: readonly StreetMeshModel[]): ReadonlySet<StreetMeshModel> {
+      selected.clear()
+      const cap = effectiveTypeCap()
+      let remaining = cap
+      for (const m of nearestFirst) {
+        if (selected.size >= maxTypesCap()) break
+        if (types.get(m)?.status === 'failed') continue
+        // A sleeping instance can reuse an awake car's mask even when no new mask fits.
+        const shared = cap < maxTypesCap() && effectiveTypeCap(maskKeyOf(m)) > cap
+        if (!shared && !remaining) continue
+        if (!shared) remaining--
+        selected.add(m)
+      }
+      for (const [key, m] of carModels) if (!selected.has(m)) release(key)
+      evictIdleTypes(undefined, cap)
+      return selected
+    },
     driverDoor(m: StreetMeshModel) {
       const t = types.get(m)
       return t?.status === 'ready' ? t.root.driverDoor?.(t.front, t.look.low, t.look.per) : undefined
     },
-    /** Starts loading a model's mesh skins and optional paint appearance ahead of entry so cars never flash voxels. */
+    /** Starts loading a model's mesh skins and optional paint appearance ahead of entry to reduce time on the fleet. */
     warm(m: StreetMeshModel, paint = -1): void {
       if (!m.heroMesh || !m.motor) return
       const state = types.get(m)
@@ -350,7 +365,7 @@ export function createStreetMesh(o: {
         if (Number.isFinite(cap)) {
           // If external awake cars shrank the live budget below readyCount, actively evict sleeping types back to cap first.
           evictIdleTypes(undefined, cap, true)
-          // Make room for this incoming type by evicting an idle type; if all `cap` slots are actively worn or loading, keep this car on voxels (#544).
+          // Make room for this incoming type by evicting an idle type; if all `cap` slots are actively worn or loading, keep this car on the fleet (#544).
           evictIdleTypes(undefined, Math.max(0, cap - 1))
           let held = 0
           for (const st of types.values()) if (st.status === 'loading' || st.status === 'ready') held++

@@ -706,8 +706,22 @@ const manifest = { car_length_mm: 4600, wheels: { wheels: {
     hs3.prepare(input) // step one band
     await hs3.loadModel('rove', '/p1.phone.bin') // replace mid-upload
     await assert.rejects(pBand, (e) => e?.name === 'AbortError', 'replacing a model after stepping a band rejects prior whenModelReady with AbortError')
+    // #1644: an already visible fleet car upgrades when its phone pack reaches the GPU.
+    hs3.preloadFleetLod2(['suv'])
+    const parked = { ...carList.rove[0], key: -2, pos: [42, 2, 0], hide: [] }
+    const collectParked = () => {
+      const slot = hs3.hasFullPackReady('rove') ? 'rove' : huskCar.fleetLod2SlotName('suv')
+      hs3.collectAll(id => id === slot ? [parked] : [], cam, 440, 764)
+      assert.equal(hs3.stats().drawn, 1)
+      return hs3.stats().byLevel
+    }
+    assert.equal(collectParked()[2], 1, 'pending HSK1 upload uses the preloaded fleet')
     for (let f = 0; f < 200 && hs3.stats().uploadQueueBytes > 0; f++) { hs3.prepare(input); await new Promise((r) => setTimeout(r, 0)) }
     await hs3.whenModelReady('rove')
+    assert.equal(collectParked()[1], 1, 'the parked car at 4.2 m takes the full phone pack at LOD1')
+    assert.ok(hs3.demoteToLod2('rove'))
+    assert.equal(collectParked()[2], 1, 'memory pressure returns the same car to the fleet')
+    ok('parked car at 4.2 m: fleet to HSK1 LOD1 on phone and back')
     hs3.unload()
     ok('replacing a husk model mid-upload rejects prior whenModelReady with AbortError instead of stranding it')
   } finally {
@@ -768,15 +782,15 @@ if (process.env.VW_HUSK_RECORD && process.env.VW_HUSK_PACK) {
   assert.equal(huskPack.HUSK_PHONE_MAX_BYTES, huskCar.HUSK_PHONE_MAX_BYTES, 'single owner for HUSK_PHONE_MAX_BYTES')
 
   const read = (p) => readSource(join(here, p), 'utf8')
-  const boot = read('../games/voxels-world/places/sf/main/tier2.ts'), loop = read('../games/voxels-world/places/sf/main/frame-loop.ts'), overlays = read('../games/voxels-world/places/sf/main/frame-overlays.ts'), pass = read('page/husk-street.ts'), streetSrc = read('../kits/open-world/street/models-render.ts') + '\n' + read('../kits/open-world/street/traffic-system.ts'), piecesSrc = read('page/pieces.ts'), sceneSrc = read('../games/voxels-world/places/sf/main/frame-scene.ts')
+  const boot = read('../games/voxels-world/places/sf/main/tier2.ts'), loop = read('../games/voxels-world/places/sf/main/frame-loop.ts'), overlays = read('../games/voxels-world/places/sf/main/frame-overlays.ts'), pass = read('page/husk-street.ts'), streetSrc = read('../kits/open-world/street/models-render.ts') + '\n' + read('../kits/open-world/street/traffic-system.ts') + '\n' + read('../kits/open-world/street/traffic-wake.ts'), piecesSrc = read('page/pieces.ts'), sceneSrc = read('../games/voxels-world/places/sf/main/frame-scene.ts')
   assert.match(piecesSrc, /if \(!piece\.cell \|\| !piece\.count \|\| piece\.ghost \|\| piece\.meshDrawn \|\| piece\.hero\) continue/, 'pieces.castShadows skips mesh-drawn HSK1 and HMS1 hero cars (zero voxel shadow fallback, #1141)')
   assert.match(sceneSrc, /heroRef\.castShadows\(dynShadows, heroShadowCastersScratch\)/, 'frame-scene wires HMS1 mesh LOD shadow casters')
   assert.match(sceneSrc, /huskActive\?\.castShadows\?\.\(dynShadows\)/, 'frame-scene wires HSK1 LOD2/L3 mesh shadow casters')
   for (const [name, src] of [['tier2', boot], ['frame-loop', loop], ['frame-overlays', overlays]]) {
-    const statics = src.split('\n').filter((l) => /from '\.\.\/husk-street\.ts'/.test(l))
+    const statics = src.split('\n').filter((l) => /from '[^']*\/husk-street\.ts'/.test(l))
     assert.ok(statics.every((l) => l.startsWith('import type ')), `${name} imports the street pass by type only`)
   }
-  assert.equal([...boot.matchAll(/import\('\.\.\/husk-street\.ts'\)/g)].length, 1, 'tier2 imports the street pass in one place, lazily')
+  assert.equal([...boot.matchAll(/import\('[^']*\/husk-street\.ts'\)/g)].length, 1, 'tier2 imports the street pass in one place, lazily')
   assert.match(boot, /const fleetInfo = hs\.preloadFleetLod2\(\)\n\s+setHuskStreet\(hs\)/, 'tier2 preloads the LOD2/LOD3 polygon fleet and sets huskStreet immediately at boot (#1612)')
   assert.match(boot, /if \(!huskModels\.length\) return/, 'full HSK1 packs stream only when ?huskCar=, ?huskCars=, HUSK_STREET_MODELS or LOCAL.husk asks')
   assert.match(loop, /const husk = huskStreet\(\)\n\s+if \(husk\) \{\n\s+if \(off\.has\('husk'\)\) \{\n\s+husk\.clear\?\.\(\)\n\s+\} else \{\n\s+streetLifeForHusk = streetLife \?\? null\n\s+aliveForHusk = ph\?\.alive \?\? null\n\s+try \{ husk\.collectAll\(collectHuskCars, v, to\.size\[0\], to\.size\[1\]\) \} finally \{ streetLifeForHusk = null; aliveForHusk = null \}/, 'nothing is collected without the pass or with off.husk, and streetLifeForHusk / aliveForHusk are cleared immediately')
@@ -912,7 +926,7 @@ if (process.env.VW_HUSK_RECORD && process.env.VW_HUSK_PACK) {
 
   // 3. Street pass, street.ts, and living.ts wiring verification.
   const read = (p) => readSource(join(here, p), 'utf8')
-  const passSrc = read('page/husk-street.ts'), streetSrc = read('../kits/open-world/street/models-render.ts'), livingSrc = read('../kits/vehicles/living/controller.ts')
+  const passSrc = read('page/husk-street.ts'), streetSrc = read('../kits/open-world/street/models-render.ts'), livingSrc = read('../kits/vehicles/living/heard.ts')
   assert.match(passSrc, /if \(!huskCarNeedsCarved\(p\.car\) && !huskCarHasHiddenRanges\(p\.car\) && !ce && !dh\) m\.batchedByLevel\[p\.level\]\+\+/, 'closed intact cars keep 1-call instanced batching')
   assert.match(passSrc, /huskDoorModelMatrix\(doorWorld, world, doorHinge, curDoorFL\)\n\s+huskDoorModelMatrix\(doorPrevWorld, prevWorld, doorHinge, prevDoorFL\)/, 'open door writes both world and prevWorld for TAA velocity')
   assert.match(passSrc, /huskVisibleRanges\(d\.ranges, item\.partMask, item\.shatteredGlass, rangeScratch, HUSK_ANIM_DOOR_FL\)/, 'drawSpecial renders door ranges with extra doorInstance')

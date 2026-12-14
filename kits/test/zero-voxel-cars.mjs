@@ -387,3 +387,73 @@ for (const variant of ['phone', 'desktop']) {
 
   ok(`${variant} tier verified: boot frame 0 (${stBoot.drawn} cars at LOD2/LOD3), 30-frame fast driving, dense traffic & memory pressure all had 0 pieces.add voxel-car calls`)
 }
+
+// #1644: two farther models already wear both phone skins when a parked Polygon comes into view.
+{
+  const { setBudgetTier } = await import('../../engine/page/bay.ts')
+  const { setStreetMesh } = await import('../../engine/page/street-mesh.ts')
+  const { heroInstance } = await import('../../engine/page/hero-vehicle.ts')
+  setBudgetTier('phone')
+  setStreetMesh(true)
+  globalThis.location = new URL('https://example.invalid/sf/')
+  const hs = createHuskStreet(makeMockDevice(), [], { variant: 'phone' })
+  hs.preloadFleetLod2()
+  setHuskStreet(hs)
+  const vehicles = new VehicleTable()
+  const loads = []
+  const awake = new Set()
+  const renderer = {
+    surfaceMaskKeys: () => awake,
+    async loadSkin(id) { loads.push(id); return { id, release() {} } },
+    forkSkin(root) { return { id: root.id, release() {} } },
+  }
+  const street = createModelsRender({
+    cars: new URL('cars/', location), hour: () => 12, heroRenderer: async () => renderer,
+    robotaxis: Promise.resolve([]),
+  }, vehicles, {}, { getLivingCars: () => [] })
+  const view = { eye: [0, 0, 0], forward: [1, 0, 0], right: [0, 0, 1], up: [0, 1, 0], tanHalf: 0.6 }
+  const parked = (id, name, x) => {
+    const model = makeFakeModel(name, 'car', [57, 19, 24])
+    model.body.runs = Buffer.from([0x88, 0xcb, 1, 1]).toString('base64') // 57 × 19 × 24 body cells
+    const sha256 = String(id).repeat(64)
+    model.heroMesh = { version: 1, url: sha256 + '.hms', sha256, byteLength: 256 }
+    const car = vehicles.alloc({ id, model, paint: 0, kind: 'parked', seed: id, lifecycle: { kind: 'parked' }, x, y: 0, z: 0, heading: 0, v: 0 })
+    street.show(car, view, 0)
+    return car
+  }
+  const frame = () => {
+    const heroes = street.meshCars(view)
+    hs.collectAll(street.huskCars, view, 440, 764)
+    assert.equal(heroes.length + hs.stats().drawn, street.drawn.size, 'one mesh per car throughout the handoff')
+    return heroes
+  }
+  const settle = async () => {
+    for (let i = 0; i < 4; i++) { frame(); await new Promise(resolve => setImmediate(resolve)) }
+    return frame()
+  }
+  const far = parked(1, 'patrol', 650)
+  parked(2, 'suv', 400)
+  assert.equal((await settle()).length, 2)
+  const close = parked(3, 'polygon', 42)
+  assert.equal(frame().some(p => p.key === close.id), false, 'fleet covers the pending load')
+  const poses = await settle()
+  const near = poses.find(p => p.key === close.id)
+  assert.ok(near, 'the parked Polygon at 4.2 m displaces a farther model even while both remain visible')
+  assert.equal(heroInstance(near, view.eye, { cameraDistCells: 42 }).skin.id, 'street-type:polygon')
+  assert.deepEqual(poses.map(p => p.key).sort(), [2, 3])
+  assert.equal(street.streetMesh.typeCount, 2)
+  far.x = 390
+  assert.deepEqual(frame().map(p => p.key).sort(), [2, 3], 'near ties keep their existing skins')
+  assert.equal(loads.length, 3, 'stationary traffic does not cycle the cache')
+  awake.add('player-mask')
+  assert.deepEqual(frame().map(p => p.key), [3], 'the nearest model keeps the remaining slot beside an awake car')
+  awake.add('passenger-mask')
+  assert.equal(frame().length, 0, 'the fleet covers all cars when awake cars fill the budget')
+  awake.delete('passenger-mask')
+  assert.deepEqual((await settle()).map(p => p.key), [3], 'the nearest model upgrades again after pressure clears')
+  setHuskStreet(null)
+  hs.unload()
+  setStreetMesh(false)
+  setBudgetTier('desktop')
+  ok('phone: parked Polygon at 4.2 m upgrades from fleet to HMS1 LOD0 under a full two-model budget')
+}
