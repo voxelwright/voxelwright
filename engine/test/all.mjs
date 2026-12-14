@@ -525,6 +525,7 @@ let checks = [
   ['combat-tools-headless', 'node', ['../kits/test/combat-tools.mjs', '--headless'], false],
   ['weapon-mesh-impacts', 'node', ['../kits/test/weapon-mesh-impacts.mjs'], false, here, { noCore: true }],
   ['weapon-roster-recoil', 'node', ['../kits/test/weapon-roster-recoil.mjs'], false],
+  ['weapon-names', 'node', ['--test', '../games/voxels-world/test/weapon-names.mjs'], false, here, { noCore: true }],
   ['bullet-carve-decals', 'node', ['test/bullet-carve-decals.mjs'], false],
   ['ray-hit-entities', 'node', ['../kits/test/ray-hit-entities.mjs'], false, here, { noCore: true }],
   ['reset-weapons-regressions', 'node', ['test/reset-weapons-regressions.mjs'], true],
