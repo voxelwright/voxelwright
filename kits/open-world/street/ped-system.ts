@@ -140,6 +140,33 @@ interface PedPrep {
   movedSpeed: number
 }
 
+/** Advances or pauses a stuck-vehicle watcher's route clock without rewinding accumulated recovery progress on shock. */
+export function advanceWatchTime(
+  watch: { car: number; when: number; left?: number; seen: number },
+  t: number,
+  baseTime: number,
+  seconds: number,
+  startled: boolean,
+  stillStuck: boolean,
+): { rt: number; deleteWatch: boolean } {
+  if (t < watch.when) return { rt: baseTime, deleteWatch: true }
+  const currentRt = watch.left === undefined
+    ? watch.when
+    : Math.min(baseTime, watch.when + (t - watch.left) * 1.7)
+  if (startled) {
+    // Preserve any accumulated recovery progress before pausing again on shock/flinch.
+    watch.when = Math.min(baseTime, currentRt)
+    watch.left = undefined
+    watch.seen = seconds
+    return { rt: watch.when, deleteWatch: false }
+  }
+  if (!stillStuck) watch.left ??= t
+  const rt = watch.left === undefined ? watch.when : Math.min(baseTime, watch.when + (t - watch.left) * 1.7)
+  if (watch.left !== undefined && rt >= t) return { rt, deleteWatch: true }
+  watch.seen = seconds
+  return { rt, deleteWatch: false }
+}
+
 export function createPedSystem(
   o: StreetOptions,
   placeConfig: StreetPlaceConfig,
@@ -664,12 +691,16 @@ export function createPedSystem(
       ? (seed: number, baseTime: number, st: { down: number; flinch: number; turned: number; frozen: boolean }) => {
         const watch = watching.get(seed)
         if (!watch) return baseTime
-        if (st.down || st.flinch || st.turned || st.frozen || t < watch.when) { watching.delete(seed); return baseTime }
-        if (!stuckIds || !stuckIds.has(watch.car)) watch.left ??= t
-        const rt = watch.left === undefined ? watch.when : Math.min(t, watch.when + (t - watch.left) * 1.7)
-        if (watch.left !== undefined && rt >= t) watching.delete(seed)
-        watch.seen = seconds
-        return rt
+        const res = advanceWatchTime(
+          watch,
+          t,
+          baseTime,
+          seconds,
+          Boolean(st.down || st.flinch || st.turned || st.frozen),
+          Boolean(stuckIds && stuckIds.has(watch.car)),
+        )
+        if (res.deleteWatch) watching.delete(seed)
+        return res.rt
       }
       : undefined
 
@@ -879,13 +910,27 @@ export function createPedSystem(
 
       const nomX = x + hdx + rtdx
       const nomZ = z + hdz + rtdz
+      const isSlotClockJump = (slotIdx: number): boolean =>
+        pausedGap
+          ? Math.abs((t - prevFolkClock) - (seconds - prevSeconds)) > 1.5
+          : Math.abs((t - pedTable.clock[slotIdx]) - (seconds - pedTable.seen[slotIdx])) > 1.0
       let effLod = lod
       if (effLod === 3) {
         const prevSlot = pedTable.slotOfSeed(seed)
         if (prevSlot >= 0) {
           const prevGap = pausedGap ? prevSeconds - pedTable.seen[prevSlot] : seconds - pedTable.seen[prevSlot]
           const prevDist = Math.hypot(pedTable.x[prevSlot] - nomX, pedTable.z[prevSlot] - nomZ)
-          if (!rewound && pedTable.r2Pass[prevSlot] === folkPass - 1 && prevGap <= 1.5 && prevDist <= 800 && (pedTable.getMode(prevSlot) !== 'walk' || prevDist > 2.0)) {
+          const prevDistEye = Math.hypot(pedTable.x[prevSlot] - eye[0], pedTable.z[prevSlot] - eye[2])
+          const prevGround = graph.groundAt(pedTable.x[prevSlot], pedTable.z[prevSlot])
+          const prevSettled = pedTable.getMode(prevSlot) === 'walk' && prevDist <= 2.0
+          // Keep diverged / visible walkers in Ring 2 across brief stalls, Ring 3 caps, or 1-frame misses; only retire once back on-route or far off-camera.
+          const keepSlot = !rewound
+            && !isSlotClockJump(prevSlot)
+            && seconds >= pedTable.seen[prevSlot] - 0.5
+            && !prevSettled
+            && Number.isFinite(prevGround) && prevGround > -25
+            && (prevDistEye <= 750 || (prevGap <= 4.0 && prevDist <= 800))
+          if (keepSlot) {
             effLod = 2
             ev.lod = 2
           } else {
@@ -910,14 +955,13 @@ export function createPedSystem(
       if (effLod <= 2) {
         slot = pedTable.slotOfSeed(seed)
         const distNom = slot >= 0 ? Math.hypot(pedTable.x[slot] - nomX, pedTable.z[slot] - nomZ) : 0
-        const clockJump = slot >= 0
-          ? (pausedGap
-              ? Math.abs((t - prevFolkClock) - (seconds - prevSeconds)) > 1.5
-              : Math.abs((t - pedTable.clock[slot]) - (seconds - pedTable.seen[slot])) > 1.0)
-          : false
+        const distEye = slot >= 0 ? Math.hypot(pedTable.x[slot] - eye[0], pedTable.z[slot] - eye[2]) : Infinity
+        const clockJump = slot >= 0 ? isSlotClockJump(slot) : false
         const gapSinceSeen = slot >= 0 ? (pausedGap ? prevSeconds - pedTable.seen[slot] : seconds - pedTable.seen[slot]) : Infinity
         const stGround = slot >= 0 ? graph.groundAt(pedTable.x[slot], pedTable.z[slot]) : gNom
-        const stale = slot < 0 || rewound || clockJump || gapSinceSeen > 1.5 || seconds < pedTable.seen[slot] - 0.5 || distNom > 800 || !Number.isFinite(stGround) || stGround <= -25
+        // Never teleport an active nearby walker back to its nominal route across frame-stall gaps or >80 m diversions.
+        const farAbandoned = distEye > 750 && (gapSinceSeen > 4.0 || distNom > 800)
+        const stale = slot < 0 || rewound || clockJump || seconds < pedTable.seen[slot] - 0.5 || farAbandoned || !Number.isFinite(stGround) || stGround <= -25
         if (stale) {
           let sx = nomX, sz = nomZ
           const gNomPos = graph.groundAt(sx, sz)
@@ -1373,7 +1417,26 @@ export function createPedSystem(
         if (wasmRvo && rvoIndices.length < maxRvoPeds) {
           rvoSlot = rvoIndices.length
           rvoIndices.push(preps.length)
-        } else if (!wasmRvo) {
+        } else if (wasmRvo) {
+          // RVO capacity overflow: integrate smoothly along preferred velocity instead of freezing or snapping.
+          if (dt > 1e-4) {
+            const prevX = pedTable.x[slot], prevZ = pedTable.z[slot]
+            const pLen = Math.hypot(prefVx, prefVz)
+            const clamped = pLen > maxSpeed && pLen > 1e-4 ? maxSpeed / pLen : 1
+            const vx = prefVx * clamped, vz = prefVz * clamped
+            const nx = prevX + vx * dt, nz = prevZ + vz * dt
+            const ng = graph.groundAt(nx, nz)
+            if (Number.isFinite(ng) && ng > -25) {
+              pedTable.x[slot] = nx; pedTable.z[slot] = nz
+              pedTable.y[slot] = graph.surfaceFoot(o.land.feet_at(Math.round(nx), Math.round(nz)), ng)
+              pedTable.vx[slot] = vx; pedTable.vz[slot] = vz
+            } else {
+              pedTable.vx[slot] = 0; pedTable.vz[slot] = 0
+            }
+            movedSpeed = Math.hypot(pedTable.x[slot] - prevX, pedTable.z[slot] - prevZ) / dt
+          }
+          x = pedTable.x[slot]; z = pedTable.z[slot]; y = pedTable.y[slot]
+        } else {
           if (mode !== 'walk') {
             if (dt > 1e-4) {
               const prevX = pedTable.x[slot], prevZ = pedTable.z[slot]
@@ -1429,13 +1492,41 @@ export function createPedSystem(
               movedSpeed = Math.hypot(pedTable.vx[slot], pedTable.vz[slot])
             }
           } else {
-            const prop = o.pushOutProps?.(x, y, z, PED_RVO_RADIUS, propPush)
-            if (prop) {
-              x += prop[0]
-              z += prop[2]
-              y = graph.feetAt(x, z)
+            // Non-Wasm Ring 2: preserve divergence instead of snapping directly to nominal (x, z).
+            const prevX = pedTable.x[slot], prevZ = pedTable.z[slot]
+            let nx = x, nz = z, ny = y
+            if (!stale && dt > 1e-4) {
+              const dx = x - prevX, dz = z - prevZ
+              const dist = Math.hypot(dx, dz)
+              const step = Math.max(maxSpeed, 1) * dt
+              if (dist > step && dist > 1e-4) {
+                const candX = prevX + (dx * step) / dist
+                const candZ = prevZ + (dz * step) / dist
+                const cg = graph.groundAt(candX, candZ)
+                if (Number.isFinite(cg) && cg > -25) {
+                  nx = candX; nz = candZ; ny = graph.feetAt(nx, nz)
+                } else {
+                  nx = prevX; nz = prevZ; ny = pedTable.y[slot]
+                }
+              }
             }
+            const prop = o.pushOutProps?.(nx, ny, nz, PED_RVO_RADIUS, propPush)
+            if (prop) {
+              const px = nx + prop[0], pz = nz + prop[2]
+              const pg = graph.groundAt(px, pz)
+              if (Number.isFinite(pg) && pg > -25) {
+                nx = px
+                nz = pz
+                ny = graph.feetAt(nx, nz)
+              }
+            }
+            x = nx; z = nz; y = ny
             pedTable.x[slot] = x; pedTable.z[slot] = z; pedTable.y[slot] = y
+            if (dt > 1e-4) {
+              pedTable.vx[slot] = (x - prevX) / dt
+              pedTable.vz[slot] = (z - prevZ) / dt
+              movedSpeed = Math.hypot(pedTable.vx[slot], pedTable.vz[slot])
+            }
           }
         }
 

@@ -214,6 +214,8 @@ export const MANUAL_BUDGET_MS = 300
 export const MANUAL_BATCHES = 6
 const TARGET_BATCH_MS = 8
 const FENCE_TRIES = 5
+/** Measure two back-to-back empty fences per try so 1 ms Safari/iPadOS timer quantization cannot floor `fenceMs` to 0 ms (#1704). */
+const FENCE_PAIRS = 2
 const MARCH_MAX_REPS = 64
 const BW_MAX_REPS = 400
 /** Warm-up: at least this many batches, until two in a row agree to within `WARM_AGREE`. */
@@ -483,18 +485,20 @@ export async function probeGpuCapacity(gpu: Gpu, opts: GpuProbeOptions = {}): Pr
       if (!await readbackFence(device, readBuf, isLost)) return null
     }
 
-    // What every batch's fence costs by itself (submit, the GPU process's round trip, `mapAsync`), as the least of a few
-    // empty batches: taken off each batch below. On Apple GPUs the round trip is about a millisecond, which is most of
-    // what a few cheap compute passes take, so a reading that kept it measured the fence, and the fence moves (#943).
+    // What every batch's fence costs by itself (submit, the GPU process's round trip, `mapAsync`), measured as the
+    // lower quartile of paired empty fences: halves 1 ms Safari/iPadOS timer quantization error and prevents a single
+    // floored tick from underestimating `fenceMs` and inflating every probe rate (#943, #1704).
     const fenceMs = await (async () => {
-      let least = Infinity
+      const reads: number[] = []
       for (let i = 0; i < FENCE_TRIES; i++) {
         const t0 = now()
-        submitFence()
-        if (!await readbackFence(device, readBuf, isLost)) return -1
-        least = Math.min(least, now() - t0)
+        for (let p = 0; p < FENCE_PAIRS; p++) {
+          submitFence()
+          if (!await readbackFence(device, readBuf, isLost)) return -1
+        }
+        reads.push((now() - t0) / FENCE_PAIRS)
       }
-      return least
+      return lowerQuartile(reads)
     })()
     if (fenceMs < 0) return null
 
@@ -519,7 +523,14 @@ export async function probeGpuCapacity(gpu: Gpu, opts: GpuProbeOptions = {}): Pr
         const t = now()
         submit(reps, seed++)
         if (!await readbackFence(device, readBuf, isLost)) return null
-        const est = perMp(now() - t, reps)
+        const dt = now() - t
+        if (dt - fenceMs < 0.5 && reps < maxReps) {
+          // Under 1 ms timer quantization (iOS/iPadOS WebKit), a short warm-up batch can round down to <= fenceMs;
+          // step reps up smoothly instead of clamping `perMp` to 0.0005 and slamming straight to `maxReps` (#1704).
+          reps = Math.min(maxReps, Math.max(reps + 1, Math.round(reps * 4)))
+          continue
+        }
+        const est = perMp(dt, reps)
         warm.push(est)
         // Noise only ever adds time: size `reps` from the lower of the last two warm readings so a single
         // OS/Metal scheduler spike cannot shrink `reps` into the 1 ms timer-quantization / IPC floor (#1573).
@@ -538,7 +549,13 @@ export async function probeGpuCapacity(gpu: Gpu, opts: GpuProbeOptions = {}): Pr
           submit(reps, seed++)
           if (!await readbackFence(device, readBuf, isLost)) return null
           const dt = now() - t
-          if (dt > 0 && Number.isFinite(dt)) samples.push(perMp(dt, reps))
+          if (Number.isFinite(dt) && dt > 0) {
+            if (dt > fenceMs || reps >= maxReps) {
+              samples.push(perMp(dt, reps))
+            } else {
+              reps = Math.min(maxReps, Math.max(reps + 1, reps * 2))
+            }
+          }
         }
         if (summarize(samples).noisy === false || now() - t0 >= half) { attempts++; break }
       }

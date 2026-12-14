@@ -895,5 +895,46 @@ check(madeBoth && paints - paintsBefore2 === signsOf(shops[0]) + signsOf(shops[1
   check(mgr.isWalkInReady(shops[0].id), 'a room opens while higher-ranked shops still wait for their ground')
 }
 
+// #1705: never evict a hydrated shop whose carved interior physically contains the player even if onFoot briefly toggles off.
+{
+  const occupied = shops[0]
+  // Place MAX_HYDRATED competing shops strictly CLOSER to the player's deep-interior position (front of gaze)
+  // than `occupied`'s own street door (which sits 9 m BEHIND the player), so `occupied` has the worst shopPriority
+  // and IS the #1 eviction victim unless `playerInsideFit` protects it.
+  const deepX = occupied.x - nx * 9, deepZ = occupied.z - nz * 9
+  const others = Array.from({ length: walkIn.MAX_HYDRATED }, (_, i) => ({
+    ...shops[1],
+    id: `crowd-${i}`,
+    x: deepX - nx * 1.5 + along[0] * (i - 1.5) * 0.4,
+    z: deepZ - nz * 1.5 + along[1] * (i - 1.5) * 0.4,
+  }))
+  const crowdInBldg = (cx, cy, cz) => cy >= 400 && cy <= 500 && [occupied, ...others].some((s) => {
+    const dx = cx / 10 - s.x, dz = cz / 10 - s.z
+    const across = dx * along[0] + dz * along[1], depth = -(dx * nx + dz * nz)
+    return Math.abs(across) < 8 && depth > 0 && depth < 15
+  })
+  const mgr = createWalkInManager({
+    device, format: 'rgba16float',
+    pieces: { add() { return { pos: [0, 0, 0], rot: [0, 0, 0, 1], cell: 1, destroy() {} } } },
+    hud: { panel: () => ({ hidden: true, append() {} }), notice() {}, cue: () => ({ remove() {} }) },
+    input: { push: () => () => {} },
+    land: { ground_at: () => 400, top_at: () => 7, world_kind: (cx, cy, cz) => (crowdInBldg(cx, cy, cz) ? 9 : 0) },
+    lay: () => 0,
+    shellRetained: () => true,
+    blueprintFor: (place, q) => synthesizeInteriorBlueprint(place, q),
+  })
+  const fit = mgr.ensureShop(occupied)
+  // Stand deep inside the occupied shop facing away from its door (toward `others`) while onFoot briefly flips false.
+  const inside = {
+    x: fit.doorX - fit.nx * Math.min(9, fit.depthM - 0.5),
+    y: fit.floorYCells / 10 + 0.2,
+    z: fit.doorZ - fit.nz * Math.min(9, fit.depthM - 0.5),
+    yaw: Math.atan2(-fit.nx, fit.nz),
+  }
+  mgr.frame(0.25, { ...inside, onFoot: false, driving: false }, [occupied, ...others], null)
+  for (const s of others) mgr.ensureShop(s)
+  check(mgr.isWalkInReady(occupied.id), 'an occupied shop stays hydrated even when it has worst shopPriority and onFoot briefly toggles off')
+}
+
 if (failures.length) { console.error(`\nFAILED\n  ${failures.join('\n  ')}`); process.exit(1) }
 console.log('\nwalkin-offframe: ok')
