@@ -609,6 +609,7 @@ export class World {
   levels: Level[]
   pool: Pool
   paged?: BrickPages
+  private readonly pagedSignature?: number
   poolBuffer: GPUBuffer
   topBuffer: GPUBuffer
   /** Coalesced ring-buffered staging uploader for sector tree words (#1617). */
@@ -856,7 +857,10 @@ export class World {
     this.arrivals = new Float64Array(l0Grid[0] * l0Grid[2])
     this.fade = new Uint32Array(this.arrivals.length)
     this.pool = new Pool(poolWords)
-    if (options.pagedCore) this.paged = new BrickPages(options.pagedCore, poolWords, this.levels)
+    if (options.pagedCore) {
+      this.paged = new BrickPages(options.pagedCore, poolWords, this.levels)
+      this.pagedSignature = this.paged.signature
+    }
     this.uploadRing = new SectorUploadRing(device, DEVICE === 'phone')
     this.poolBuffer = device.createBuffer({ label: 'trees', size: poolWords * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC })
     this.topBuffer = device.createBuffer({ label: 'boxes', size: (this.fadeOffset + this.fade.length) * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
@@ -1375,6 +1379,7 @@ export class World {
     if (this.options.pagedCore) {
       if (!module) throw new Error('Paged storage requires the compiled core for reload')
       if (this.paged) this.paged = this.paged.rebind(module, this.options.poolWords)
+      else BrickPages.open(module, this.options.poolWords, this.pagedSignature)
     }
     this.dropPendingTakes()
     this.clearBreadcrumbCache()
@@ -1818,13 +1823,19 @@ export class World {
       const follow = retired && pad === 1 && this.lastFineSeq > this.editSeqs[retiredAt]
       for (let sz = lo2; sz <= hi2; sz++) for (let sx = lo0; sx <= hi0; sx++) {
         let first = lo1, last = hi1
-        if (follow && this.inBoxXZ(level, sx, sz)) {
+        // A fine column can have left L0 while a parent still shows its
+        // filtered seam. Follow later strokes for those parents too.
+        const heldParent = follow && replayFine && this.levels.some(p =>
+          p.index > 0 && p.index <= 5 && this.inBoxXZ(p, sx >> p.index, sz >> p.index, 0))
+        if (follow && (heldParent || this.inBoxXZ(level, sx, sz))) {
           const [low, high] = seamRange(this.edits, retiredAt + 1, sx * SIDE, (sx + 1) * SIDE,
             lo1 * SIDE, (hi1 + 1) * SIDE, sz * SIDE, (sz + 1) * SIDE, false)
           first = low / SIDE
           last = high / SIDE - 1
         }
-        if (replayFine) {
+        // Even ordinary edits extend one or two cells over an L0 seam.
+        // Coarser makers have no such pad, but can hold that derived layer.
+        if (this.paged && !cascade) {
           if (level.index === 0) {
             seamLow = Math.min(seamLow, first)
             seamHigh = Math.max(seamHigh, last)
@@ -2873,9 +2884,11 @@ export class World {
   /** Hires the makers again after they rested: what they held is fetched again from the page's held tiles. */
   private wake() {
     if (!this.resting) return
+    if (this.options.pagedCore && !this.paged) {
+      this.paged = new BrickPages(this.coreModule ?? this.options.pagedCore, this.options.poolWords, this.levels, this.pagedSignature)
+    }
     this.resting = false
     this.fit(this.options.poolWords)
-    if (this.options.pagedCore && !this.paged) this.paged = new BrickPages(this.coreModule ?? this.options.pagedCore, this.options.poolWords, this.levels)
     for (let i = 0; i < this.options.workers; i++) this.workers.push(this.hire())
   }
 
@@ -4113,7 +4126,7 @@ export class World {
     if (eb || always) this.onSectorReady?.(sx, sy, sz, eb)
   }
 
-  private take(answer: Answer, limitWords = 0) {
+  private take(answer: Answer & { retryY0?: number }, limitWords = 0) {
     mark(TILE_SWAP)
     this.tookWords = 0; this.tookEvicts = 0; this.tookFlushes = 0
     const level = this.levels[answer.level]
@@ -4236,6 +4249,8 @@ export class World {
           // suffix stays queued, with no second delivery of column events.
           this.stats.made--
           this.stats.boxes[answer.level].made -= answer.sizes.length - i
+          // A provisional prefix needs the same tile retry as the suffix.
+          if (answer.lacking) answer.retryY0 ??= answer.y0
           answer.y0 = sy
           answer.words = answer.words.subarray(from)
           answer.sizes = answer.sizes.subarray(i)
@@ -4305,7 +4320,7 @@ export class World {
       this.stats.lacking++
       const n = (this.tries.get(colKey) ?? 0) + 1
       this.tries.set(colKey, n)
-      this.again.push({ level: answer.level, sx: answer.sx, sz: answer.sz, y0: answer.y0, y1: answer.y0 + answer.sizes.length - 1, id: answer.id, due: performance.now() + Math.min(30_000, 400 * 2 ** Math.min(n - 1, 6)) })
+      this.again.push({ level: answer.level, sx: answer.sx, sz: answer.sz, y0: answer.retryY0 ?? answer.y0, y1: answer.y0 + answer.sizes.length - 1, id: answer.id, due: performance.now() + Math.min(30_000, 400 * 2 ** Math.min(n - 1, 6)) })
     } else if (this.tries.size) this.tries.delete(colKey)
     // A sector changed while it was being made is wanted again. Only re-plan when `asks` is empty or a STALE slot exists;
     // scanning for skipped/held-off MISSING slots on every answer otherwise triggers a full 9-level `replan()` every frame (#1654).

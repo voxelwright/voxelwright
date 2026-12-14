@@ -85,6 +85,7 @@ export class BrickPages {
   private cancelReload?: () => void
   private readonly core: CoreBrowserExports
   readonly module: WebAssembly.Module
+  readonly signature: number
   private readonly levels: readonly Level[]
   private deltaBytes = 0
   private deltas = 0
@@ -95,19 +96,31 @@ export class BrickPages {
   // replacement, even if that slot still displays an older valid tree.
   readonly reseed = new Set<number>()
 
-  constructor(module: WebAssembly.Module, words: number, levels: readonly Level[]) {
+  // Studio can install a new core while the street and its receiver are
+  // released. Validate the same contract there without retaining the pool.
+  static open(module: WebAssembly.Module, words: number, expected?: number) {
+    const core = new WebAssembly.Instance(module).exports as unknown as CoreBrowserExports
+    if (!core.paged_open?.(words)) throw new Error('Cannot open the paged brick pool with this core')
+    const signature = core.paged_signature?.()
+    if (signature === undefined || (expected !== undefined && signature !== expected)
+      || !core.paged_snapshot || !core.paged_stale || !core.paged_encode || !core.paged_packet || !core.paged_room
+      || !core.paged_install || !core.paged_drop || !core.paged_invalidate || !core.paged_advance || !core.paged_changes
+      || !core.paged_flush || !core.paged_uploads || !core.paged_stat) {
+      throw new Error('The new core uses a different paged brick format. Reload the page to switch.')
+    }
+    return { core, signature }
+  }
+
+  constructor(module: WebAssembly.Module, words: number, levels: readonly Level[], expected?: number) {
     this.module = module
-    this.core = new WebAssembly.Instance(module).exports as unknown as CoreBrowserExports
-    if (!this.core.paged_open?.(words)) throw new Error('Cannot open the paged brick pool with this core')
+    const { core, signature } = BrickPages.open(module, words, expected)
+    this.core = core
+    this.signature = signature
     this.levels = levels
   }
 
   private replacement(module: WebAssembly.Module, words: number): Handoff {
-    const next = new BrickPages(module, words, this.levels)
-    const dst = next.core
-    if (dst.paged_signature?.() !== this.core.paged_signature() || !dst.paged_snapshot || !dst.paged_stale) {
-      throw new Error('The new core uses a different paged brick format. Reload the page to switch.')
-    }
+    const next = new BrickPages(module, words, this.levels, this.signature)
     return { next, roots: this.levels.map(l => new Uint32Array(l.state.length).fill(NOT_COPIED)), ready: false }
   }
 

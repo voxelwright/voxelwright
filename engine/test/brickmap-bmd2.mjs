@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import { fineRows, rows } from '../page/edits.ts'
-import { brickAsks, pagedBudget, residentChain } from '../page/paged-bricks.ts'
+import { BrickPages, brickAsks, pagedBudget, residentChain } from '../page/paged-bricks.ts'
 import { Level, MISSING, READY, STALE } from '../page/world-slots.ts'
 import { World } from '../page/world.ts'
 import { materials } from '../page/march/materials.ts'
@@ -312,6 +312,33 @@ test('a removal outside L0 survives out-of-order coarse answers and queued reduc
   } finally { world.destroy() }
 })
 
+test('a dropped L0 seam cannot leave its upper brick in a coarser sector after undo', () => {
+  const { world, l, slot } = setup(MiB, { levels: 6, bricks: true, surveyedWalls: true })
+  try {
+    let id = 0
+    const air = new Uint32Array()
+    for (let i = 0; i < 6; i++) for (const y of new Set([7 >> i, 8 >> i])) column(world, i, y, air, ++id)
+    const lower = rows([31, 32, 511, 31, 0x2208], [31, 511, 31, 32, 512, 32])
+    assert.ok(residentChain(world.levels, lower.box, 1))
+    world.edit(lower)
+    // Model the layer supported just above the edit, at a seam shared
+    // by L0, L1, L2 and L3. Let it reach all the held parents first.
+    const upper = rows([31, 32, 512, 31, 0x2208], [31, 512, 31, 32, 513, 32])
+    column(world, 0, 7, air, ++id)
+    column(world, 0, 8, encode(upper.words, 0, false, [31, 0, 31, 32, 1, 32]), ++id)
+    const parents = world.levels.slice(1)
+    const at = p => p.slot(0, 8 >> p.index, 0)
+    for (let i = 0; i < 10 && world.paged.stats.pending; i++) world.paged.advance()
+    assert.ok(parents.every(p => p.top[at(p)]))
+    world.release(l, slot)
+    world.swap([])
+    assert.deepEqual(parents.map(p => p.state[at(p)]), Array(5).fill(STALE))
+    for (let i = 5; i > 0; i--) column(world, i, 8 >> i, air, ++id)
+    for (let i = 0; i < 10 && world.paged.stats.pending; i++) world.paged.advance()
+    assert.ok(parents.every(p => !p.top[at(p)]))
+  } finally { world.destroy() }
+})
+
 test('a near miss can reuse larger slots for a new size class, and shifting wakes blocked columns', () => {
   const { world, l, slot } = setup(paletteWords + 3 * 3072)
   try {
@@ -357,7 +384,24 @@ test('retiring a shell covers the extra sector reached by a later fine stroke', 
   } finally { world.destroy() }
 })
 
-test('the staging cap defers an expanded answer without replaying the first sector or column events', () => {
+test('retiring a shell follows a later fine stroke after the column leaves the L0 box', () => {
+  const { world, l } = setup(MiB, { levels: 6, bricks: true, surveyedWalls: true })
+  try {
+    world.onRetireWalkIns = () => {}
+    const shell = rows([31, 32, 576, 31, 0x2208], [31, 576, 31, 32, 577, 32])
+    world.edit({ ...shell, walkInShell: true, walkInGroup: 1 })
+    world.edit(fineRows(Int32Array.of(124, 128, 639 * 4, 124, 0x2203), [31, 639, 31, 32, 640, 32]))
+    world.update([256, 600, 32])
+    assert.ok(!world.inBoxXZ(l, 0, 0))
+    const parent = world.levels[1]
+    assert.ok(parent.holds(0, 5, 0))
+    column(world, 1, 5, Uint32Array.of(0x2203), 10)
+    assert.ok(world.retireWalkIns([1]))
+    assert.equal(parent.state[parent.slot(0, 5, 0)], STALE)
+  } finally { world.destroy() }
+})
+
+test('a deferred column retries all provisional sectors without replaying events', () => {
   const { world, l } = setup()
   try {
     world.uploadBudgetBytes = 2048
@@ -369,7 +413,7 @@ test('the staging cap defers an expanded answer without replaying the first sect
       const id = x + 1
       assert.ok(l.dispatch(l.slot(x, 8, 0), id))
       if (x) assert.ok(l.dispatch(l.slot(x, 7, 0), id))
-      world.pendingTakes.push({ id, level: 0, sx: x, sz: 0, y0: 8 - x, ms: 1, refused: 0, pillarEvents: {},
+      world.pendingTakes.push({ id, level: 0, sx: x, sz: 0, y0: 8 - x, ms: 1, refused: 0, pillarEvents: {}, lacking: x === 1,
         words, sizes: x ? Uint32Array.of(0, words.length) : Uint32Array.of(words.length) })
     }
     const before = world.paged.stats.uploaded
@@ -385,6 +429,12 @@ test('the staging cap defers an expanded answer without replaying the first sect
     assert.equal(world.paged.stats.revision, 3)
     assert.equal(world.stats.boxes[0].made, 3)
     assert.equal(events, 2)
+    const pair = [l.slot(1, 7, 0), l.slot(1, 8, 0)]
+    assert.deepEqual(pair.map(s => l.provisional[s]), [2, 2])
+    assert.equal(world.again.length, 1)
+    world.again[0].due = 0
+    world.retry()
+    assert.deepEqual(pair.map(s => l.state[s]), [STALE, STALE])
   } finally { world.destroy() }
 })
 
@@ -425,13 +475,25 @@ test('hot reload reconciles changed slots, rejects incompatible receivers and fo
     assert.equal(l.previousCore[slot], 0)
     device.queue.submit = () => {}
     world.releaseForStudio()
+    assert.throws(() => world.recore('blob:bad-studio', incompatible), /paged brick pool/)
+    const badExports = readFileSync(new URL('../page/core.wasm', import.meta.url))
+    badExports.write('paged_snapsh0t', badExports.indexOf('paged_snapshot'))
+    assert.throws(() => world.recore('blob:old', new WebAssembly.Module(badExports)), /paged brick format/)
+    assert.throws(() => BrickPages.open(module, world.options.poolWords, receiver.signature ^ 1), /paged brick format/)
+    assert.ok(world.resting && !world.paged)
     world.resumeFromStudio()
     assert.equal(world.paged.module, replacement)
     assert.equal(world.paged.stats.sectors, 0)
+    world.releaseForStudio()
+    world.recore('blob:good-studio', module)
+    assert.ok(world.resting && !world.paged)
+    world.resumeFromStudio()
+    assert.equal(world.paged.module, module)
   } finally { world.destroy() }
 })
 
-test('maker rollback uses the boot receiver even when the failed core cannot export its picture', () => {
+test('maker rollback uses the boot receiver even when the failed core cannot export its picture', t => {
+  const warnings = t.mock.method(console, 'warn', () => {})
   const prev = globalThis.Worker
   globalThis.Worker = class { postMessage() {} terminate() {} }
   try {
@@ -454,5 +516,7 @@ test('maker rollback uses the boot receiver even when the failed core cannot exp
         assert.equal(l.state[slot], READY)
       } finally { world.destroy() }
     }
+    assert.equal(warnings.mock.callCount(), 1)
+    assert.match(warnings.mock.calls[0].arguments[0], /Rebuilding paged sectors/)
   } finally { globalThis.Worker = prev }
 })

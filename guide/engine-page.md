@@ -201,7 +201,9 @@ sequenceDiagram
   M->>G: march.draw reads trees and boxes
 ```
 
-With `?brickmap=paged`, makers send [BMD2](/cells#sending-a-change) for nonuniform seeds and edited L0 bricks. `BrickPages` checks the slot's sector key after `Level.awaits` checks its request. The receiver stages dirty ranges before publishing top pointers. A rejected answer keeps the old root and requests a snapshot. Under pressure a nearer sector can displace cold outer slots, up to four per update. A box shift that frees slots wakes waiting columns. After the first answer, the byte limit applies to the actual pool ranges, including gaps and derived writes. A deferred column resumes at its first uncommitted sector. This path disables the separate cache of recently visited GPU sectors and the speculative column queue.
+With `?brickmap=paged`, makers send [BMD2](/cells#sending-a-change) for nonuniform seeds and edited L0 bricks. `BrickPages` checks the slot's sector key after `Level.awaits` checks its request. The receiver stages dirty ranges before publishing top pointers. A rejected answer keeps the old root and requests a snapshot. Under pressure a nearer sector can displace cold outer slots, up to four per update. A box shift that frees slots wakes waiting columns. This path disables the separate cache of recently visited GPU sectors and the speculative column queue.
+
+After the first answer, the byte limit applies to actual pool ranges, including gaps and derived writes. A deferred column resumes at its first uncommitted sector. If a tile was missing, the retry still covers the whole provisional column. Undoing an edit also invalidates the parts of neighbouring sectors it affected, even when only a coarser level still holds them.
 
 On hot reload a compatible replacement core imports confirmed sectors in short batches. The old core keeps drawing and flags any sectors that change during the copy. The replacement catches up before makers switch. A portal checks both directions before swapping worlds. If a failed build cannot export its sectors during rollback, the boot core rebuilds from the edit log. Changing the wire format or palette requires reloading the page.
 
