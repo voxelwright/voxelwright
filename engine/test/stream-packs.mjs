@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { spawnSync } from 'node:child_process'
 import { bundleHorizon, makePack, streamPacks } from '../sf/stream-packs.mjs'
-import { DriveDetail, wantsFarDetail } from '../page/far-stream.ts'
+import { DRIVE_REVERSE_GAP, DriveDetail, wantsFarDetail } from '../page/far-stream.ts'
 import { streamGroups } from '../page/stream-packs.ts'
 
 const malformed = { levels: [], far: { tiles: { '0_0': [{ path: 'bad.far' }] } } }
@@ -78,4 +78,14 @@ pace.start(1, 'a', 0)
 assert.ok(pace.allowed(1, 'a', 100, true))
 assert.ok(!pace.allowed(1, 'b', 100, true))
 assert.ok(pace.allowed(1, 'b', 100, false))
+// A reversal opens the pace once (#1663): not for a corner, once for a 180, then not again within DRIVE_REVERSE_GAP.
+const turning = new DriveDetail()
+turning.start(1, 'a', 0, 1, 0)
+assert.ok(!turning.turned(0, 1, 1000) && !turning.allowed(1, 'b', 1000, true), 'a 90 degree corner keeps the pace')
+assert.ok(turning.turned(-1, 0, 2000) && turning.allowed(1, 'b', 2000, true), 'a 180 lets one new object start')
+turning.start(1, 'b', 2000, -1, 0)
+assert.ok(!turning.allowed(1, 'c', 2100, true), 'the grant is spent by one start')
+assert.ok(!turning.turned(1, 0, 2000 + DRIVE_REVERSE_GAP - 1) && !turning.allowed(1, 'c', 2000 + DRIVE_REVERSE_GAP - 1, true), 'reversals are spaced')
+assert.ok(turning.turned(1, 0, 2000 + DRIVE_REVERSE_GAP) && turning.allowed(1, 'c', 2000 + DRIVE_REVERSE_GAP, true))
+assert.ok(!new DriveDetail().turned(-1, 0, 0), 'nothing to reverse before a first start')
 console.log('ok stream packs, priorities, fallback, detail policy', loose ? 'packs off' : 'packs on')

@@ -11,18 +11,49 @@ export function wantsFarDetail(band: number, phone: boolean, fine: boolean, visi
   return d * (phone ? Math.max(1.2, pixels) : pixels) < faceFocal * 10
 }
 
+/** While driving, a detail band starts at most one new object per this many ms (#1620). */
+export const DRIVE_DETAIL_GAP = 90_000
+/** A heading more than ~120° from the one its current object was chosen for is a reversal (cosine). */
+export const DRIVE_REVERSE_COS = -0.5
+/** Reversals open the pace early at most once per this many ms, so repeated turning cannot unlock every pack (#1663). */
+export const DRIVE_REVERSE_GAP = 20_000
+
 // A fast-moving camera can cross a detail tile before the download completes. Pace new objects,
 // never the other members of the selected pack. Resume normal filling on slowing down.
+// The object a band holds was chosen ahead of the heading it started on (drivePackDistance). After a reversal it is
+// behind the camera, and the view the player now drives into has only the coarse band: `turned` lets that band start
+// one new object at once instead of waiting out DRIVE_DETAIL_GAP (#1663). Each grant is spent by one `start`, and
+// grants are DRIVE_REVERSE_GAP apart, so the pace still bounds bytes on a drive that keeps turning.
 export class DriveDetail {
   private next = [0, 0, 0]
   private current = ['', '', '']
+  private hx = [0, 0, 0]
+  private hz = [0, 0, 0]
+  private granted = [-Infinity, -Infinity, -Infinity]
   allowed(band: number, key: string, now: number, driving: boolean): boolean {
     return !driving || now >= this.next[band] || key === this.current[band]
   }
-  start(band: number, key: string, now: number): void {
+  start(band: number, key: string, now: number, fx = 0, fz = 0): void {
     if (key === this.current[band]) return
     this.current[band] = key
-    this.next[band] = now + 90_000
+    this.next[band] = now + DRIVE_DETAIL_GAP
+    this.hx[band] = fx
+    this.hz[band] = fz
+  }
+  /** Called once a frame with the view's horizontal forward; returns whether any band's pace was opened. */
+  turned(fx: number, fz: number, now: number): boolean {
+    const len = Math.hypot(fx, fz)
+    if (!(len > 1e-6)) return false
+    let opened = false
+    for (let band = 0; band < this.next.length; band++) {
+      if (now >= this.next[band] || now - this.granted[band] < DRIVE_REVERSE_GAP) continue
+      const hl = Math.hypot(this.hx[band], this.hz[band])
+      if (!(hl > 1e-6) || (fx * this.hx[band] + fz * this.hz[band]) / (len * hl) > DRIVE_REVERSE_COS) continue
+      this.next[band] = now
+      this.granted[band] = now
+      opened = true
+    }
+    return opened
   }
 }
 
