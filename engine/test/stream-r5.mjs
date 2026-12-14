@@ -82,7 +82,6 @@ globalThis.fetch = net.fetch
 const fixture = opfsFixture(64 * GiB)
 // The readers (stored.ts, far-fetch.ts) use the page's one store: point it at the fixture.
 tileStore.backend = fixture.storage
-tileStore.root = undefined
 const place = (store = tileStore) => new OfflinePlace({ id: 'sf', name: 'San Francisco', pointer: new URL('/sf/current.json', ORIGIN) }, { store, fetch: net.fetch, tier: 'desktop' })
 
 test('(a) a release bump with 95% unchanged hashes downloads only the 5% that changed, and prunes the rest', async () => {
@@ -313,4 +312,37 @@ test('the cache gives way to a kept Place when space is short', async () => {
   assert.equal(kept.size, 34, 'all of the kept Place fits once the cache gives way')
   const u = await store.usage()
   assert.ok(u.offline + u.cache <= 4 * 1024 * 1024 * 0.9, `offline ${u.offline} + cache ${u.cache}`)
+})
+
+test('another context clearing the store, an unreadable release and a restart right after cancel', async () => {
+  // Two stores over one OPFS (a second tab, the far worker): one clears, the other keeps working.
+  const f = opfsFixture(64 * GiB)
+  let dirGone = false
+  const live = await f.storage.getDirectory()
+  const storage = { estimate: f.storage.estimate, getDirectory: async () => ({
+    getDirectoryHandle: async () => { dirGone = false; return { ...live, getFileHandle: async (n, o) => { if (dirGone) throw new DOMException('', 'NotFoundError'); return live.getFileHandle(n, o) } } },
+    removeEntry: async () => { f.files.clear(); dirGone = true },
+  }) }
+  const a = new TileStore(storage), b = new TileStore(storage)
+  assert.ok(await a.put('a'.repeat(64), 'wire', new Blob(['x'])))
+  await b.clear()
+  assert.ok(await a.put('b'.repeat(64), 'wire', new Blob(['y'])), 'the other store writes after a clear elsewhere')
+  assert.ok((await a.held('wire')).has('b'.repeat(64)))
+
+  // A release that cannot be read leaves the section usable, not stuck on Downloading.
+  net.current = makeRelease()
+  const broken = new OfflinePlace({ id: 'x', name: 'X', pointer: new URL('/nowhere/current.json', ORIGIN) }, { store: tileStore, fetch: async () => new Response('{}'), tier: 'desktop' })
+  await broken.download()
+  assert.equal(broken.snapshot.state, 'error')
+
+  // Cancel, then download again at once: the first run's late cleanup never drops the second run's claim.
+  await tileStore.clear()
+  const p = place()
+  await p.refresh()
+  const first = p.download()
+  await p.cancel()
+  const second = p.download()
+  await Promise.all([first, second])
+  assert.equal(p.snapshot.state, 'kept')
+  assert.ok((await tileStore.place('sf'))?.complete, 'the second run’s claim stands')
 })

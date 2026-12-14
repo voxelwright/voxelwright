@@ -33,7 +33,6 @@ export class TileStore {
   private get storage() { return this.backend ?? globalThis.navigator?.storage }
   private limit: number
   private cookedLimit: number
-  private root?: Promise<FileSystemDirectoryHandle>
   private touched = new Map<string, number>()
   private pending = 0
   private idle: (() => void)[] = []
@@ -49,8 +48,10 @@ export class TileStore {
   setCookedLimit(bytes: number) { this.cookedLimit = Math.max(0, bytes) }
   get caps() { return { limit: this.limit, cookedLimit: this.cookedLimit } }
   get enabled() { return !!this.storage?.getDirectory && !!globalThis.navigator?.locks && !!globalThis.crypto?.subtle }
+  // Resolved on every call, never cached: another tab or the far worker may have cleared (removed) the directory, and
+  // a handle to a removed directory fails every read and write until the page reloads.
   private dir() {
-    return this.root ??= this.storage!.getDirectory().then(d => d.getDirectoryHandle(directory, { create: true }))
+    return this.storage!.getDirectory().then(d => d.getDirectoryHandle(directory, { create: true }))
   }
   private async readIndex(dir: FileSystemDirectoryHandle): Promise<Index> {
     try { return JSON.parse(await (await file(dir, 'index')).text()) }
@@ -87,7 +88,7 @@ export class TileStore {
     try {
       await navigator.locks.request(directory, async () => {
         // Resolved under the lock, every time: another tab or the far worker may have cleared the directory since.
-        const dir = await (this.root = this.storage!.getDirectory().then(d => d.getDirectoryHandle(directory, { create: true })))
+        const dir = await this.dir()
         const index = await this.readIndex(dir)
         for (const [name, time] of this.touched) if (index.files[name]) index.files[name][1] = time
         this.touched.clear()
@@ -115,7 +116,7 @@ export class TileStore {
         for (const { key, data } of batch) {
           const prot = protectedFile(key), isCooked = !key.endsWith('.wire')
           const before = index.files[key]?.[0] ?? 0, grow = Math.max(0, data.size - before)
-          if (prot ? offline + grow > room : data.size > (isCooked ? cookedLimit : limit)) continue
+          if (offline + grow > room || (!prot && data.size > (isCooked ? cookedLimit : limit))) continue
           // The immutable key can be overwritten on repair. Reserve the larger size until close.
           index.files[key] = [before + grow, now, 1]
           if (prot) offline += grow; else { cache += grow; if (isCooked) cooked += grow }
@@ -148,12 +149,13 @@ export class TileStore {
         if (writing.size) await write(dir, 'index', JSON.stringify(index))
         ok = true
       })
-    } catch { this.root = undefined /* Private mode, revoked access, quota or damaged index: the network remains authoritative. */ }
+    } catch { /* Private mode, revoked access, quota or damaged index: the network remains authoritative. */ }
     finally {
       this.pending -= size
       if (!this.pending) for (const resolve of this.idle.splice(0)) resolve()
     }
-    return { ok, done }
+    // A batch whose index was not committed is not kept, whatever payloads landed (they stay pending, never held).
+    return { ok, done: ok ? done : new Set() }
   }
   async remember(id: string, hashes: string[], pinned = false): Promise<void> {
     if (!HASH.test(id)) return
@@ -217,7 +219,6 @@ export class TileStore {
       const top = await this.storage!.getDirectory()
       await navigator.locks.request(directory, async () => {
         await top.removeEntry(directory, { recursive: true }).catch((e: Error) => { if (e.name !== 'NotFoundError') throw e })
-        this.root = undefined
         this.touched.clear()
       })
     } catch { /* a store that cannot be reached holds nothing this page can clear */ }
@@ -231,11 +232,7 @@ export class TileStore {
       const bytes = await f.arrayBuffer()
       this.touched.set(key, Date.now())
       return bytes
-    } catch (e) {
-      // A directory another context removed is re-resolved on the next call; a missing file is just a miss.
-      if ((e as Error)?.name === 'NotFoundError') this.root = undefined
-      return null
-    }
+    } catch { return null }
   }
   /** Writes one payload. Resolves true when it is stored. */
   async put(hash: string, kind: string, bytes: Blob): Promise<boolean> {

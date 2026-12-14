@@ -345,12 +345,13 @@ export class OfflinePlace {
     // Whether a pause, cancel or clear let this run go (and maybe a resume started the next one) during a wait.
     const stale = () => run.signal.aborted || this.run !== run
     // A cancel or clear that landed while this run was writing its claim must still win: take the claim back.
-    const settle = async () => { if (run.signal.reason === LET_GO) await this.store.dropPlace(this.source.id) }
+    // Not when a newer run has started since: its claim is the one that stands.
+    const settle = async () => { if (run.signal.reason === LET_GO && this.run === null) await this.store.dropPlace(this.source.id) }
     try {
       if (!this.current) await this.refresh()
       const p = this.current
       if (stale()) return
-      if (!p) { this.run = null; return }
+      if (!p) { this.run = null; this.set({ state: 'error', message: 'The place’s release could not be read. Check the connection.' }); return }
       const old = await this.store.place(this.source.id)
       const carried = old?.offline && old.release !== p.release && old.complete ? old.hashes : []
       const hashes = [...new Set([...carried, ...p.objects.map(o => o.hash)])]
