@@ -147,7 +147,14 @@ export async function initRacingBoot(deps: RacingBootDeps): Promise<RacingBootHa
       alive.place(car, [x, y, z], headingQuat(car.motor.front, heading - Math.PI / 2))
       alive.kick(car, [0, 0, 0])
     }
-    const grid = async (xM: number, zM: number, heading: number): Promise<boolean> => {
+    // The solver can answer a spawn after F6. Remove only that unclaimed car, never a car the player is riding.
+    const canPlace = (car: Thing, ridden: Thing | null, isCurrent: () => boolean) => {
+      if (!car?.alive) return false
+      if (isCurrent()) return true
+      if (!ridden && alive.riding !== car) alive.vanish(car)
+      return false
+    }
+    const grid = async (xM: number, zM: number, heading: number, isCurrent: () => boolean): Promise<boolean> => {
       const x = Math.round(xM * M), z = Math.round(zM * M)
       getStreetLife()?.warmAt(x, z)
       // The eye goes over the start first, so the ground there is made (the car follows it once it is placed).
@@ -160,14 +167,17 @@ export async function initRacingBoot(deps: RacingBootDeps): Promise<RacingBootHa
         mover.postMessage({ bay: [x, z] } as never); getShadow()?.postMessage({ bay: [x, z] } as never)
         const inner = getInner()
         const placed = await withGroundAt(inner, [{ x, z }], 64, 8000, ([ready]) => {
-          if (!ready || getInner() !== inner || !ridden.alive) return false
+          if (!isCurrent() || !ready || getInner() !== inner || !ridden.alive) return false
           const g0 = core.ground_at(x, z)
           if (!(g0 > -25)) return false
           placeCar(ridden, x, g0 + 8, z, heading)
           return true
         })
-        if (!placed) return false
-        for (const until = performance.now() + 8000; performance.now() < until && Math.hypot(pose.x - xM, pose.z - zM) > 40;) await new Promise((r) => setTimeout(r, 50))
+        if (!placed || !isCurrent()) return false
+        for (const until = performance.now() + 8000; performance.now() < until && Math.hypot(pose.x - xM, pose.z - zM) > 40;) {
+          await new Promise((r) => setTimeout(r, 50))
+          if (!isCurrent()) return false
+        }
         // (The eye never came: the count would run over the old place. Better said than raced there.)
         if (Math.hypot(pose.x - xM, pose.z - zM) > 40) return false
       }
@@ -177,10 +187,11 @@ export async function initRacingBoot(deps: RacingBootDeps): Promise<RacingBootHa
         g = core.ground_at(x, z)
         if (g > -25 && world.stats.stale === 0 && performance.now() - t0 > 400) break
         await new Promise((r) => setTimeout(r, 150))
+        if (!isCurrent()) return false
       }
       if (!(g > -25)) return false
       const car = ridden ?? await alive.spawn(fineCar([x, g + 5, z]))
-      if (!car?.alive) return false
+      if (!canPlace(car, ridden, isCurrent)) return false
       placeCar(car, x, g + 8, z, heading)
       if (alive.riding !== car) alive.mount(car)
       return true
@@ -219,12 +230,13 @@ export async function initRacingBoot(deps: RacingBootDeps): Promise<RacingBootHa
         wrecked: () => !!alive.riding?.state?.wrecked,
         // A wreck's (or R's) reset (#704): the car it drives, else one made for someone on foot, put down on the course
         // facing the race's way, still, and refitted leaving `wear` of its crumple reserve spent; its fire goes out.
-        reset: async (xM, zM, heading, yM, wear) => {
+        reset: async (xM, zM, heading, yM, wear, isCurrent) => {
           const x = Math.round(xM * M), z = Math.round(zM * M)
           const g = yM !== null ? yM * M : core.ground_at(x, z)
           if (!(g > -25)) return false
-          const car = drivenCar() ?? await alive.spawn(fineCar([x, g + 5, z]))
-          if (!car?.alive) return false
+          const ridden = drivenCar()
+          const car = ridden ?? await alive.spawn(fineCar([x, g + 5, z]))
+          if (!canPlace(car, ridden, isCurrent)) return false
           placeCar(car, x, g + 8, z, heading)
           if (alive.riding !== car) alive.mount(car)
           alive.refit(car, wear)

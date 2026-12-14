@@ -104,7 +104,7 @@ The weapon wheel has eight slots, clockwise from twelve o'clock (`WEAPON_SLOTS` 
 
 While you drive, the car's mode is solid. Keys the page hears before any mode still work (Enter, `/`, O, M and Shift+M among them), but the hour, reset, K, G, `;` and Backquote wait until you are out; F gets you out and R repairs the car you are driving instead of reloading a firearm. In solo play it also restores the collision hull and any wheels knocked off in a crash. Parts cut off with Cleave stay gone.
 
-In a race, F6, R, X and the finish card's keys are the race's, and the race holds the car through the countdown and owns its boost ([racing](/racing)).
+Press F6 to cancel a [Quick Race](/racing) while it loads or to leave a race in progress. During a race, R, X and the finish card’s keys control the race. The race holds the car through the countdown and controls its boost.
 
 Riding something other than a car (a flying or hovering thing, or one that jumps) uses the schemes in `SCHEMES` in `engine/page/living.ts`: W and S, A and D, then Space and C to rise and sink, Q to roll over (hover) or Space to jump (ride). The wand ignores Q while `mounted` is live (`engine/page/wand.ts`), so on a hover vehicle Q rolls it over (and the touch key **Roll over** works too). The ray marcher draws mirrors, shadows and glass; [the engine](/engine#glass) explains how.
 

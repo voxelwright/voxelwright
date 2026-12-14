@@ -139,8 +139,9 @@ export interface RacingInit {
   readonly bore?: (xM: number, zM: number) => number | null
   /** The car the player drives, or null on foot. */
   car(): RaceCar | null
-  /** Puts the player in a car on the grid at [x, z] metres, heading radians clockwise from north. Whether it is there. */
-  grid(xM: number, zM: number, heading: number): Promise<boolean>
+  /** Puts the player in a car on the grid at [x, z] metres, heading radians clockwise from north. Grid and reset
+   * must check isCurrent after waiting, before moving the player. */
+  grid(xM: number, zM: number, heading: number, isCurrent: () => boolean): Promise<boolean>
   /** living.ts `race`: the countdown's (and a wreck's) hold, the race's say over the boost, and `keep`: the core
    * spares the driven car from a blow that would break it and marks it wrecked instead. */
   readonly drive: { hold: boolean; boost: boolean | null; keep: boolean }
@@ -149,7 +150,7 @@ export interface RacingInit {
   /** Puts the player's car (one is made if they are on foot) at [x, z] metres, on the floor `yM` metres (a tunnel's) or
    * the ground, heading radians clockwise from north, still, and repaired leaving `wear` (0..1) of its crumple reserve
    * spent (living.ts `refit`). Whether it is there. */
-  reset(xM: number, zM: number, heading: number, yM: number | null, wear: number): Promise<boolean>
+  reset(xM: number, zM: number, heading: number, yM: number | null, wear: number, isCurrent: () => boolean): Promise<boolean>
   /** Repairs the driven car where it is (living.ts `repair`): the finish and `end` put out its fire. */
   mend(): void
   /** Whether the throttle is held (the launch), and the nitrous key. */
@@ -243,7 +244,7 @@ let offs: Array<() => void> = []
 let clock = 0
 /** Seconds since start, for the beacons' pulse and the map's flashing. */
 let seconds = 0
-/** Each `start` is a new run: a start overtaken by `end` or another start finds its run gone and stops. */
+/** Starting, restarting and ending invalidate pending placements and setup from the previous run. */
 let run = 0
 let throttleWas = false, nitroWas = false
 let launchUntil = -1
@@ -333,8 +334,16 @@ const say = (text: string) => o?.notice?.(text, 3200)
 function loadCourses(): Promise<CoursesDoc | null> {
   if (doc) return Promise.resolve(doc)
   if (!docAsk && o) {
-    const init = o
-    docAsk = init.courses().then((raw) => { doc = parseCourses(raw); return doc }, (e: unknown) => { console.warn('racing: the courses could not be read', e); docAsk = null; return null })
+    // Starts and the menu share this request. A failed fetch or validation must leave the next ask free to retry.
+    const ask = o.courses().then(parseCourses).then((courses) => {
+      if (docAsk === ask) doc = courses
+      return courses
+    }).catch((e: unknown) => {
+      if (docAsk === ask) docAsk = null
+      console.warn('racing: the courses could not be read', e)
+      return null
+    })
+    docAsk = ask
   }
   return docAsk ?? Promise.resolve(null)
 }
@@ -343,7 +352,9 @@ function loadCourses(): Promise<CoursesDoc | null> {
 async function openMenu(courseId?: string): Promise<void> {
   if (!o?.mount) return
   if (!menu) {
+    const mine = run
     const d = await loadCourses()
+    if (mine !== run) return
     if (!d || !o?.mount || menu) { if (!d) say('The race courses could not be loaded.'); if (!menu) return }
     else {
       const ui = o.ui ?? { menu: raceMenu, hud: raceHud }
@@ -696,10 +707,14 @@ function countCops(): number {
   return n
 }
 
-async function setupBreakers(c: Course, street: RaceStreet | null): Promise<void> {
+async function setupBreakers(c: Course, street: RaceStreet | null, mine: number): Promise<void> {
   if (!o?.breakers) return
   if (!breakerDoc) {
-    try { breakerDoc = (await o.breakers()) as BreakerManifest } catch (e) { console.warn('racing: no pursuit breakers', e); return }
+    try {
+      const manifest = await o.breakers()
+      if (mine !== run) return
+      breakerDoc = manifest as BreakerManifest
+    } catch (e) { console.warn('racing: no pursuit breakers', e); return }
   }
   const route = [c.start.at, ...lapGates(c).map((g) => g.at)]
   const near = (p: readonly [number, number]) => { for (let i = 0; i + 1 < route.length; i++) if (distanceToSegmentM(p, route[i], route[i + 1]) <= BREAKER_CORRIDOR_M) return true; return false }
@@ -783,8 +798,18 @@ export const racingFeature: RacingFeature = {
   async start(c: RaceConfig) {
     if (!o) return false
     if (o.shared()) { say('Races run in a world of your own, not a shared one.'); return false }
-    const d = await loadCourses()
-    const found = d ? courseById(d, c.course.id) : null
+    // A cold start is cancellable even before the courses arrive. Once loaded, validate the choice before
+    // ending any race already under way.
+    let d = doc
+    if (!d) {
+      const loading = ++run
+      state = 'starting'
+      d = await loadCourses()
+      if (loading !== run) return false
+      state = 'idle'
+      if (!d) { say('The race courses could not be loaded.'); return false }
+    }
+    const found = courseById(d, c.course.id)
     if (!found) { say(`There is no course called ${c.course.name}.`); return false }
     if (state !== 'idle') racingFeature.end()
     const mine = ++run
@@ -805,17 +830,19 @@ export const racingFeature: RacingFeature = {
     grid = null
     let placed = false
     try {
-      placed = await putOnGrid()
+      placed = await putOnGrid(mine)
       if (placed && street && mine === run) {
-        grid = await findGrid(street, found, mine)
-        if (grid && mine === run) placed = await putOnGrid()
+        const slots = await findGrid(street, found, mine)
+        if (mine !== run) return false
+        grid = slots
+        if (grid) placed = await putOnGrid(mine)
       }
-    } catch (e) { console.warn('racing: the car could not be put on the grid', e) }
+    } catch (e) { placed = false; console.warn('racing: the car could not be put on the grid', e) }
     if (mine !== run) return false // ended, or started again, while the car was on its way
     if (!placed) { say('The car could not be put on the grid here.'); racingFeature.end(); return false }
     // A race starts with the car whole (#704): one driven in dented and smoking is mended on the grid, as a restart mends it.
     o.mend()
-    if (!beacons && o.beacons) { try { beacons = await o.beacons() } catch (e) { console.warn('racing: no beacons', e) } }
+    if (!beacons && o.beacons) await loadBeacons(o.beacons)
     if (mine !== run) return false
     const routing = await routingAsk
     if (mine !== run) return false
@@ -828,7 +855,11 @@ export const racingFeature: RacingFeature = {
     offs.push(bindFlares(race, flares, 'player', () => seconds * 1000))
     offs.push(race.on('launch', (e) => { if (e.racerId === 'player' && e.boost > 0) launchUntil = clock + e.boostMs }))
     offs.push(race.on('checkpoint', (e) => { if (e.racerId === 'player') hudState.splitDelta = e.deltaMs === null ? null : e.deltaMs / 1000 })) // the split plate's delta (null until there is a best run to compare against)
-    offs.push(race.on('reset', () => { routeArrow?.reset(); hudState.splitDelta = null; nitro.reset(); abilities.reset(); launchUntil = -1; finishedShown = false; lastSelf[3] = 0; wreckUntil = -1; noticeUntil = -1; wrecks = 0; resets = 0; o?.mend(); void regrid() }))
+    offs.push(race.on('reset', () => {
+      run++; resetting = false
+      routeArrow?.reset(); hudState.splitDelta = null; nitro.reset(); abilities.reset(); launchUntil = -1; finishedShown = false
+      lastSelf[3] = 0; wreckUntil = -1; noticeUntil = -1; wrecks = 0; resets = 0; o?.mend(); void regrid()
+    }))
     offs.push(race.on('finish', (e) => {
       if (e.racerId !== 'player') return
       // The finish puts the fire out: the car on the finish card is mended (and a wreck's hold has nothing left to do).
@@ -847,13 +878,13 @@ export const racingFeature: RacingFeature = {
     if (street && withRivals) {
       spawnRivals(street, found)
       // Every rival on the grid before the countdown, as the street comes to hold the roads behind the player.
-      for (const t0 = Date.now(); !fillGrid(street) && Date.now() - t0 < GRID_FILL_MS && mine === run;) await new Promise((r) => setTimeout(r, GRID_ASK_MS))
+      for (const t0 = Date.now(); mine === run && !fillGrid(street) && Date.now() - t0 < GRID_FILL_MS;) await new Promise((r) => setTimeout(r, GRID_ASK_MS))
       if (mine !== run) return false
       for (let i = 0; i < rivalCount; i++) aimRival(street, i)
       copsMost = Math.round(c.police.density * 6)
       if (copsMost > 0 && street.macro.router) cops = new PursuitDirector(street.macro.router)
     }
-    await setupBreakers(found, street)
+    await setupBreakers(found, street, mine)
     if (mine !== run) return false
     if (o.mount && !hud) hud = (o.ui ?? { menu: raceMenu, hud: raceHud }).hud({ mount: o.mount, kit: o.kit, onAction: finishAction })
     readHudPrefs()
@@ -1068,7 +1099,7 @@ export const racingFeature: RacingFeature = {
     if (o) {
       o = { ...o, beacons: beaconsFactory }
       if (race && course && state !== 'idle') {
-        try { beacons = await beaconsFactory() } catch (e) { console.warn('racing: beacons recovery failed', e) }
+        await loadBeacons(beaconsFactory)
       }
     }
   },
@@ -1083,17 +1114,29 @@ export const racingFeature: RacingFeature = {
     menu?.destroy(); menu = null
     beacons?.destroy()
     beacons = null
+    doc = null; docAsk = null; breakerDoc = null
     o = null
   },
 }
 
+/** Setup owns the beacons until the race exists. Recovery belongs to that race across R restarts. */
+async function loadBeacons(factory: () => Promise<CheckpointBeacons>): Promise<void> {
+  const owner = race ?? run
+  try {
+    const made = await factory()
+    if (owner !== (race ?? run) || o?.beacons !== factory) made.destroy()
+    else beacons = made
+  } catch (e) { console.warn('racing: no beacons', e) }
+}
+
 /** The player's car onto the grid's first slot (the street's, else the course's own). */
-function putOnGrid(): Promise<boolean> {
+function putOnGrid(mine: number): Promise<boolean> {
   if (!o || !course) return Promise.resolve(false)
+  const isCurrent = () => mine === run
   const slot = grid?.slots[0]
-  if (slot) return o.grid(slot.x / CELLS_PER_M, slot.z / CELLS_PER_M, fromNorth(slot.heading))
+  if (slot) return o.grid(slot.x / CELLS_PER_M, slot.z / CELLS_PER_M, fromNorth(slot.heading), isCurrent)
   const slots = gridSlots(course, 1)
-  return o.grid(slots[0][0], slots[0][1], (course.start.headingDeg * Math.PI) / 180)
+  return o.grid(slots[0][0], slots[0][1], (course.start.headingDeg * Math.PI) / 180, isCurrent)
 }
 
 /** After a restart everyone goes back on the grid (race-core takes the player's next report as being put there), and
@@ -1101,7 +1144,7 @@ function putOnGrid(): Promise<boolean> {
 async function regrid(): Promise<void> {
   if (!o || !course) return
   const mine = run
-  try { await putOnGrid() } catch { /* it drives from where it is */ }
+  try { await putOnGrid(mine) } catch { /* it drives from where it is */ }
   if (mine !== run || !o) return
   const street = o.street()
   if (!street) return
@@ -1249,7 +1292,7 @@ async function resetOnLine(): Promise<void> {
     // a street over a bore it stays on the street (as the rivals the pack drives, `stepRivals`).
     const e = router ? router.nearest(at.x, at.z, CAR_SNAP, 0, Math.sin(at.heading), -Math.cos(at.heading)) : -1
     const floor = e >= 0 && router!.graph.edgeFlags[e] & J_TUNNEL ? o.bore?.(xM, zM) ?? null : null
-    const ok = await o.reset(xM, zM, at.heading, floor, RESET_WEAR)
+    const ok = await o.reset(xM, zM, at.heading, floor, RESET_WEAR, () => mine === run)
     if (mine !== run || race !== live) return
     if (ok) { resets++; lastSelf[3] = 0; armed = false; armAt = seconds + ARM_S }
     else wreckUntil = seconds + WRECK_S // tried again after another hold

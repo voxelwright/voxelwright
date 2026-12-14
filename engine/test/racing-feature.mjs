@@ -269,17 +269,99 @@ console.log('every way out')
   await racingFeature.start(buildRaceConfig({}, courses))
   check(racingFeature.key({ code: 'F6' }) && racingFeature.state === 'idle' && page.restores === page.looks, 'F6 during a race ends it')
   // A start overtaken by an end while the car is on its way does not come back to life.
-  let release
-  const slow = { ...init, grid: (...a) => new Promise((r) => { release = () => { page.grids.push(a); r(true) } }) }
+  const asked = Promise.withResolvers(), release = Promise.withResolvers()
+  const slow = { ...init, grid() { asked.resolve(); return release.promise } }
   racingFeature.destroy(); racingFeature.init(slow, { frame, perf: null })
   const pending = racingFeature.start(buildRaceConfig({}, courses))
-  await new Promise((r) => setTimeout(r, 5))
+  await asked.promise
   check(racingFeature.state === 'starting' && chromeHidden(), 'while the car is on its way to the grid the race has begun, and the free-roam chrome is already hidden')
   racingFeature.end()
   check(!chromeHidden(), 'ended on the way: the chrome is back')
-  release()
+  release.resolve(true)
   check(!(await pending) && racingFeature.state === 'idle' && racingFeature.race === null, 'a start ended while the car was on its way stays ended')
   racingFeature.destroy()
+}
+
+console.log('cancelling setup before its last reply (#1649)')
+const quick = buildRaceConfig({ course: 'bay-to-broadway' }, courses)
+for (const restart of [false, true]) {
+  // A cold page for each case, so no cached manifest can skip the delayed request.
+  const { racingFeature: r } = await import(`../page/features/racing.ts?breakers=${restart}`)
+  const asked = Promise.withResolvers(), late = Promise.withResolvers()
+  let requests = 0, unpins = 0
+  const edits = []
+  r.init({ ...init,
+    breakers() { if (++requests > 1) return init.breakers(); asked.resolve(); return late.promise },
+    edit(data) { edits.push(data) },
+    async streamCourse(line) { if (!line) unpins++ },
+  }, { frame, perf: null })
+  const first = r.start(quick)
+  await asked.promise
+  check(r.key({ code: 'F6' }) && r.state === 'idle' && edits.length === 0, 'F6 cancels while the breaker manifest is in flight')
+  if (restart) check(await r.start(quick) && edits.length > 0, 'an immediate restart puts its own breakers on the course')
+  const live = r.race, line = r.courseLine, writes = edits.length, moves = page.grids.length, restored = page.restores, released = unpins
+  late.resolve(await init.breakers())
+  check(!(await first) && edits.length === writes && page.grids.length === moves,
+    `the cancelled manifest adds no edits or moves ${restart ? 'after a restart' : 'while idle'} (${edits.length - writes} extra batches)`)
+  check(r.race === live && r.courseLine === line && r.state === (restart ? 'countdown' : 'idle') && page.restores === restored && unpins === released,
+    'the old start leaves the current race, sky and route alone')
+  r.end()
+  check(edits.length === 2 * writes && edits.slice(writes).every(data => data[6] === 0), 'only the current run has stamps to remove')
+  r.destroy()
+}
+
+{
+  const { racingFeature: r } = await import('../page/features/racing.ts?courses')
+  let requests = 0
+  r.init({ ...init, courses: async () => ++requests === 1 ? {} : raw }, { frame, perf: null })
+  const invalid = await r.start(quick).catch(() => 'rejected')
+  check(invalid === false && r.state === 'idle' && page.notices.at(-1)?.includes('could not be loaded'), 'an invalid course file reports failure and leaves the player free to retry')
+  check(await r.start(quick).catch(() => false) && requests === 2, `a retry fetches a fresh course file (${requests} requests)`)
+  r.destroy()
+}
+
+{
+  const { racingFeature: r } = await import('../page/features/racing.ts?overlap')
+  const late = Promise.withResolvers(), moves = page.grids.length
+  let requests = 0
+  r.init({ ...init, courses() { requests++; return late.promise } }, { frame, perf: null })
+  const first = r.start(quick)
+  const cancelled = r.key({ code: 'F6' })
+  const retry = r.start(quick)
+  late.resolve(raw)
+  const [old, current] = await Promise.all([first, retry])
+  check(!old && current && cancelled && page.grids.length === moves + 1 && !r.menu?.isOpen, 'F6 during course loading leaves only the replacement start to move the player')
+  check(requests === 1, 'the two starts share one valid course request')
+  const live = r.race
+  const unknown = { ...quick, course: { ...quick.course, id: 'unknown' } }
+  check(!(await r.start(unknown)) && r.race === live && r.state === 'countdown', 'an unknown course cannot displace an active race')
+  r.destroy()
+}
+
+{
+  const asked = Promise.withResolvers(), late = Promise.withResolvers()
+  const disposed = []
+  const resource = id => ({ destroy() { disposed.push(id) } })
+  let requests = 0
+  racingFeature.init({ ...init, async beacons() {
+    if (++requests > 1) return resource('new')
+    asked.resolve()
+    return late.promise
+  } }, { frame, perf: null })
+  const first = racingFeature.start(quick)
+  await asked.promise
+  racingFeature.end()
+  check(await racingFeature.start(quick), 'the replacement countdown has its own beacons')
+  late.resolve(resource('old'))
+  check(!(await first) && disposed.join() === 'old', 'only the late beacons are discarded')
+  const recovered = Promise.withResolvers()
+  const rebinding = racingFeature.rebindGpu(() => recovered.promise)
+  racingFeature.key({ code: 'KeyR' })
+  recovered.resolve(resource('recovered'))
+  await rebinding
+  check(disposed.join() === 'old,new', 'restarting the same race keeps its recovered beacons')
+  racingFeature.destroy()
+  check(disposed.join() === 'old,new,recovered', 'teardown releases the current beacons')
 }
 
 console.log('course streaming before countdown')
@@ -316,6 +398,17 @@ console.log('the junction graph, asked for by a race')
   const slots = gridSlots(bay, 5).map(([x, z]) => ({ x: x * CELLS_PER_M, z: z * CELLS_PER_M, heading: Math.atan2(-Math.cos(h), Math.sin(h)), road: 'r', lane: 0, s: 0 }))
   const holds = []
   const street = { macro: { router: null, load: async () => { asked++; return 'failed' } }, spawnRacer: () => null, spawnEmergency: () => null, pace: () => false, remove: () => false, where: () => false, warmAt() {}, racerGrid: () => ({ slots, against: false }), holdGrid: (g) => { holds.push(g); return g ? ['r'] : [] }, raceTraffic: () => [] }
+  const probing = Promise.withResolvers()
+  let active = { ...street, racerGrid() { probing.resolve(); return { slots, against: false } } }
+  racingFeature.init({ ...init, street: () => active }, { frame, perf: null })
+  const pending = racingFeature.start(quick)
+  await probing.promise
+  racingFeature.end()
+  active = null
+  const replacement = await racingFeature.start(quick)
+  check(replacement && !(await pending) && racingFeature.grid === null, 'a late grid search cannot replace the new race’s course slots')
+  racingFeature.destroy()
+  asked = 0
   racingFeature.init({ ...init, street: () => street }, { frame, perf: null })
   check(asked === 0, 'nothing asks for the junction graph before a race starts')
   const before = page.notices.length
