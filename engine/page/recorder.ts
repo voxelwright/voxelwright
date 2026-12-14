@@ -8,7 +8,7 @@ import type { Input } from './input.ts'
 import type { Living } from './living.ts'
 import type { Marcher, View } from './march.ts'
 import type { Me } from './person.ts'
-import type { Street } from './street-api.ts'
+import type { NearCarFact, Street } from './street-api.ts'
 import { FRAME } from './bay.ts'
 import {
   buildFeedbackFormData,
@@ -478,6 +478,8 @@ export interface SessionTrace {
     latePipelineCompiles?: readonly LatePipelineCompileEvent[]
     /** Uncapped total count of late pipeline compiles (may exceed the bounded `latePipelineCompiles` event window, #1610). */
     latePipelineCompileCount?: number
+    /** Cars within 30 m of the eye, nearest first: model name, whole metres and what drew each (#1679). No coordinates. */
+    nearCars?: NearCarFact[]
     /** Optional metadata attached by automated soak runners (seed, route, GPU quietness, etc.). */
     soak?: Record<string, unknown>
   }
@@ -732,6 +734,12 @@ export interface Recorder {
   summary(): SessionSummary
   /** Clears buffered keyframes, events, edits, anomalies, and stats (e.g. between playtest scenarios). */
   clear(): void
+}
+
+/** The report's near-car record (#1679); omitted when there is no street, and never fatal to a report. */
+function nearCarsOf(street: Street | null, eye: readonly number[]): { nearCars?: NearCarFact[] } {
+  if (!street?.nearCars) return {}
+  try { return { nearCars: street.nearCars(eye) } } catch { return {} }
 }
 
 const KEYFRAME_MS = 200 // 5 Hz
@@ -1911,6 +1919,7 @@ export function createRecorder(deps: RecorderDeps): Recorder {
           ...(deps.gpuPassMs ? { gpuPassMs: deps.gpuPassMs() } : {}),
           ...(deps.latePipelineCompiles ? { latePipelineCompiles: deps.latePipelineCompiles() } : {}),
           ...(deps.latePipelineCompileCount ? { latePipelineCompileCount: deps.latePipelineCompileCount() } : {}),
+          ...nearCarsOf(deps.street(), v.eye),
         },
         summary: self.summary(),
         pick: options.pick ?? null,

@@ -260,6 +260,7 @@ export function street(o: StreetOptions): Street {
     meshCars: models.meshCars,
     meshWheels: models.meshWheels,
     huskCars: models.huskCars,
+    nearCars: models.nearCars,
     frame(dt, view) {
       if (!on) {
         trafficSys.hideAllWhenDisabled()

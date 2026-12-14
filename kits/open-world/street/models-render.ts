@@ -26,6 +26,8 @@ import {
   type StreetMeshCar,
 } from '../../../engine/page/street-mesh.ts'
 import type { WheelVehicle } from '../../../engine/page/wheels.ts'
+import type { NearCarFact } from '../../../engine/page/street-api.ts'
+import { EXCLUDED_STREET_CARS, ownsDetailedExterior } from './car-detail.ts'
 import { rollsOnCarWheels, type WheelProfile } from '../../../engine/page/wheel-carve.ts'
 import type { WorkerCarveSpec } from '../../../engine/page/streetfaces.ts'
 import { detailImage } from '../../../engine/page/pieces.ts'
@@ -172,7 +174,6 @@ export function createModelsRender(
     return fetchStored(new URL(relPath, o.cars)).then((r) => (r.ok ? (r.json() as Promise<T>) : null), () => null)
   }
 
-  const EXCLUDED_STREET_CARS = new Set(['rove'])
   let carsAsked = false
   const askCars = () => {
     if (carsAsked) return
@@ -1030,6 +1031,7 @@ export function createModelsRender(
         if (mesh) mesh.release(c.id)
         c.meshDrawn = false
         const fullReady = husk.hasFullPackReady ? husk.hasFullPackReady(m.id) : true
+        c.drawnAs = fullReady ? 'full' : husk.fleetLod2Ready ? 'fleet' : 'none'
         if (motor && (fullReady || husk.fleetLod2Ready)) {
           const profile = huskWheelsOf(m)
           meshWheelList.push({
@@ -1052,6 +1054,7 @@ export function createModelsRender(
           : undefined
         c.meshDrawn = !!pose
         if (pose && type) {
+          c.drawnAs = 'full'
           meshShown.push(pose)
           meshWheelList.push({
             id: STREET_WHEEL_ID + c.id, pos: [c.x, c.y, c.z], rot, size: m.size, low: [0, 0, 0], bornLow: [0, 0, 0],
@@ -1065,6 +1068,7 @@ export function createModelsRender(
         if (c.meshDrawn) c.meshDrawn = false
         if (mesh && !meshOn) mesh.release(c.id)
       }
+      c.drawnAs = husk?.fleetLod2Ready ? 'fleet' : 'none'
       // Preloaded LOD2/LOD3 polygon fleet cars keep real 3D wheels for every motorized vehicle (#1612).
       if (motor && husk?.fleetLod2Ready) {
         const profile = huskWheelsOf(m)
@@ -1094,11 +1098,13 @@ export function createModelsRender(
     for (const c of hooks.getLivingCars()) {
       const t = vehicleThingOf(c.lifecycle)
       if (!t?.alive) continue
-      if (husk?.hasFullPackReady?.(c.model.id)) continue
+      if (husk?.hasFullPackReady?.(c.model.id)) { c.drawnAs = 'full'; continue }
       const { body, worn, partMask, shatteredGlass, planes, coarseLive, carved } = o.alive.pieces(t)
       // A living car wears its exterior on a separate piece. Giving that piece to the fleet hides the loaded skin.
-      if (!body || c.meshDrawn || body.hero || worn[0]?.hero) continue
-      if (carved && !coarseLive && !(planes?.length)) continue
+      if (!body) { c.drawnAs = 'none'; continue }
+      if (c.meshDrawn || body.hero || worn[0]?.hero) { c.drawnAs = 'full'; continue }
+      if (carved && !coarseLive && !(planes?.length)) { c.drawnAs = 'carved'; continue }
+      c.drawnAs = 'fleet'
       const b = body.born
       const hideList = worn.length ? (worn.includes(body) ? worn : [...worn, body]) : [body]
       const doorFL = t.doorFL ?? c.doorFL ?? 0
@@ -1190,6 +1196,23 @@ export function createModelsRender(
     return out
   }
 
+  /** Whether a model ships its own detailed exterior (an HMS1 street mesh or an HSK1 pack); without one it only ever draws the fleet. */
+  const hasDetailedExterior = (m: Model): boolean => ownsDetailedExterior(m) || isHuskModel(m.id)
+  /** Cars within `r` cells of `eye` (default 30 m), nearest first, with what drew each on the last frame (#1679). */
+  const nearCars = (eye: readonly number[], r = NEAR_CAR_CELLS): NearCarFact[] => {
+    const out: NearCarFact[] = []
+    const add = (c: Car, living: boolean) => {
+      const d = Math.hypot(c.x - eye[0], c.y - eye[1], c.z - eye[2])
+      if (!(d < r)) return
+      out.push({ model: c.model.name ?? c.model.id, m: Math.round(d / 10), as: c.drawnAs ?? 'none', living, asset: hasDetailedExterior(c.model) })
+    }
+    for (const c of hooks.getLivingCars()) if (vehicleThingOf(c.lifecycle)?.alive) add(c, true)
+    for (const c of drawn) if (!vehicleThingOf(c.lifecycle)?.alive) add(c, false)
+    out.sort((a, b) => a.m - b.m)
+    if (out.length > 12) out.length = 12
+    return out
+  }
+
   const maybeTrimPhoneFineKept = (nowMs: number) => {
     if (DEVICE === 'phone' && fineKept.size > 0 && nowMs - lastFineTrimAt >= 2000) {
       lastFineTrimAt = nowMs
@@ -1242,6 +1265,8 @@ export function createModelsRender(
     meshCars,
     meshWheels: () => meshWheelList,
     huskCars,
+    nearCars,
+    hasDetailedExterior,
     maybeTrimPhoneFineKept,
   }
 }
