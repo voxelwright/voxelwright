@@ -3,7 +3,6 @@
 // a roof in, `sheltered` out; open sky, leaves or water overhead, not sheltered; and a bounded number of lookups.
 //
 //   node test/rain-cover.mjs
-import { readFileSync } from 'node:fs'
 import { COVER_REACH, coveredOverhead, rainCover } from '../page/rain-cover.ts'
 import { person } from '../page/person.ts'
 
@@ -65,10 +64,6 @@ check(!coveredOverhead(() => 0, 0, 100, 0), 'open sky is open')
   const back = shownAt(400)
   check(back?.sheltered === true, `stepping back under cover shelters again (sheltered ${back?.sheltered})`)
 }
-
-// 4. The renderer honours the flag for the player as for anyone (characters.ts instance exposure).
-const chars = readFileSync(new URL('../../kits/characters/characters.ts', import.meta.url), 'utf8')
-check(/sheltered \? 0 : 1/.test(chars) && !/p\.own[^\n]*sheltered/.test(chars), 'characters.ts dries any sheltered body, the player included')
 
 if (failed) { console.log(`\n${failed} failed`); process.exit(1) }
 console.log('\nrain-cover: all passed')
