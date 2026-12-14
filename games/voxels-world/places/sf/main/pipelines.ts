@@ -73,7 +73,7 @@ import {
 } from '../../../../../engine/page/pipeline-registry.ts'
 
 import { createDeferredSound } from './deferred-sound.ts'
-import { createLazyPasses } from './lazy-passes.ts'
+import { buildWithLatestOptions, createLazyPasses } from './lazy-passes.ts'
 import type { LazyTrace } from './lazy-owner.ts'
 import { createFirst5mPrewarm } from './pipeline-prewarm.ts'
 import { createSecondaryWarmup, type WarmupContext } from './pipeline-warmup.ts'
@@ -710,19 +710,16 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
         ctrl.heroVehicleMod = hv
         hm.setHeroSurfaceMaskTier(phone)
         hm.setHeroSurfaceMask(ctrl.heroSurfaceMaskOn)
-        const asked = heroOptions()
         // A release's cars (`.hms`, LODs, masks) come from `cars.pack` when packed (#1112), else stored Brotli copies (#1113).
-        const renderer = await hm.createHeroRenderer(device, fetchCarAsset, gpu.sceneFormat, {
-          ...asked,
-          damageEager: true,
-          backgroundSecondary: !isWebKitUa,
+        const renderer = await buildWithLatestOptions(heroOptions, async (asked) => {
+          const built = await hm.createHeroRenderer(device, fetchCarAsset, gpu.sceneFormat, {
+            ...asked,
+            damageEager: true,
+            backgroundSecondary: !isWebKitUa,
+          })
+          if (destroyed) { built.destroy(); throw new Error('pipeline controller destroyed') }
+          return built
         })
-        if (destroyed) { renderer.destroy(); throw new Error('pipeline controller destroyed') }
-        // A setting changed while it was building (a tier change only warms a renderer that already exists).
-        const now = heroOptions()
-        if (now.velocityMode !== asked.velocityMode || now.aux !== asked.aux || now.mirrored !== asked.mirrored || now.detailAtlas !== asked.detailAtlas) {
-          void renderer.warmMode?.(now)
-        }
         return (ctrl.heroRenderer = renderer)
       })
   const loadHeroRenderer = (mode?: 'warm'): Promise<HeroRenderer> => {

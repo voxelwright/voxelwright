@@ -7,7 +7,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import { qualitySpecFor } from '../../../engine/page/perf-mode.ts'
-import { createLazyPasses, PASS_MODULES } from '../places/sf/main/lazy-passes.ts'
+import { buildWithLatestOptions, createLazyPasses, PASS_MODULES } from '../places/sf/main/lazy-passes.ts'
 
 console.warn = () => {}
 
@@ -356,6 +356,20 @@ test('one-time passes latch or retry after a failure as before', async () => {
       await turn()
       assert.equal(r.of(kind).length - before, builds, `${kind} after a failure`)
     }
+  }
+})
+
+test('the car renderer is told of settings that changed while it was building', async () => {
+  for (const [changed, expected] of [[false, []], [true, [{ velocityMode: 'both', aux: false }]]]) {
+    let aux = true
+    const told = []
+    const built = buildWithLatestOptions(() => ({ velocityMode: 'both', aux }), async () => {
+      await turn()
+      return { warmMode: (o) => told.push(o) }
+    })
+    if (changed) aux = false
+    await built
+    assert.deepEqual(told, expected)
   }
 })
 

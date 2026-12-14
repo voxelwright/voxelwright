@@ -65,6 +65,21 @@ export interface LazyPassesContext {
 
 interface Disposable { destroy?(): void }
 
+/**
+ * Builds with the options as they are now, and tells the result if they changed while it was building (the car
+ * renderer: a tier change only warms a renderer that already exists).
+ */
+export async function buildWithLatestOptions<O extends object, R extends { warmMode?(options: O): unknown }>(
+  options: () => O,
+  create: (asked: O) => Promise<R>,
+): Promise<R> {
+  const asked = options()
+  const built = await create(asked)
+  const now = options()
+  if ((Object.keys(now) as (keyof O)[]).some((key) => now[key] !== asked[key])) void built.warmMode?.(now)
+  return built
+}
+
 export function createLazyPasses(context: LazyPassesContext) {
   const { deps, march, ctrl, destroyed } = context
   const { gpu, phone, query, canvas, hasCompute, stageWorkbench, initMax, renderMax } = deps
@@ -294,7 +309,8 @@ export function createLazyPasses(context: LazyPassesContext) {
   }
 
   // ── Sized passes: the size asked for is the caller's, or the active tier's as it is when the pass arrives ──
-  let shadowSize = (): number => tierSpec().dynShadowSize
+  const tierShadowSize = (): number => tierSpec().dynShadowSize
+  let shadowSize = tierShadowSize
   const dynShadows = own('dynShadows', {
     wanted: () => (ctrl().dynShadowsEnabled ? shadowSize() : null),
     installed: () => (ctrl().dynShadows ? ctrl().dynShadowsSize : null),
@@ -311,11 +327,12 @@ export function createLazyPasses(context: LazyPassesContext) {
     failed: (e) => { console.warn('dynShadows lazy init failed:', e); ctrl().dynShadowsEnabled = false },
   }, true)
   const ensureDynShadows = (size?: number): Promise<void> => {
-    shadowSize = size === undefined ? () => tierSpec().dynShadowSize : () => size
+    shadowSize = size === undefined ? tierShadowSize : () => size
     return dynShadows.ensure()
   }
 
-  let froxelDims = (): Dims3 => tierSpec().froxelDims
+  const tierFroxelDims = (): Dims3 => tierSpec().froxelDims
+  let froxelDims = tierFroxelDims
   const froxelFog = own('froxelFog', {
     wanted: () => (ctrl().froxelFogEnabled && hasCompute ? froxelDims() : null),
     installed: () => ctrl().froxelFog?.dims ?? null,
@@ -334,7 +351,7 @@ export function createLazyPasses(context: LazyPassesContext) {
     failed: (e) => { console.warn('froxelFog lazy init failed:', e); ctrl().froxelFogEnabled = false },
   }, true)
   const ensureFroxelFog = (dims?: Dims3): Promise<void> => {
-    froxelDims = dims === undefined ? () => tierSpec().froxelDims : () => dims
+    froxelDims = dims === undefined ? tierFroxelDims : () => dims
     return froxelFog.ensure()
   }
 
