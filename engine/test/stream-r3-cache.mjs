@@ -59,7 +59,10 @@ try {
         for await (const [name, handle] of root.entries()) {
           if (name.includes('.bayc') && (await handle.getFile().catch(() => null))?.size > 76) complete++
         }
-        if (complete >= expected) return b.tally
+        if (complete >= expected) {
+          await (await import('/page/tile-store.ts')).tileStore.settled()
+          return b.tally
+        }
         await new Promise(r => setTimeout(r, 50))
       }
       throw new Error('cooked writes did not settle')
@@ -221,6 +224,297 @@ try {
   const resumed = await install(false)
   check(resumed.state === 'kept' && calls.join() === 'manifest.json.br', 'resume only fetches the missing manifest ' + calls.join())
   await visit(two, 'Second St')
+
+  // Local-built tiles without manifest hashes (#1655): verify ETag 304 revalidation, content-hash cooked reuse
+  // without ETag, single-tile invalidation on disk change, and Wasm-change recook from OPFS wire bytes.
+  const localPage = await page()
+  const localRecords = records.slice(0, 6)
+  const localRaw = new Map(localRecords.map(([k, r]) => [k, Buffer.from(readFileSync(join(dir, r.path)))]))
+  const localIndex = {
+    levels: source.levels.map(({ size, gstep }) => ({ size, gstep })),
+    tiles: [localRecords.map(([k]) => k.split('_').map(Number)), [], []],
+    squares: [],
+  }
+  let local200 = 0, local304 = 0, localBytes = 0, localCooks = 0, sendEtag = true
+  localPage.on('worker', w => { if (w.url().includes('bay-cook')) localCooks++ })
+  await localPage.route('**/local-cache-test*', r => r.fulfill({ contentType: 'text/html', body: '<!doctype html><meta charset="utf-8">' }))
+  await localPage.route('**/bay/tiles/**', r => {
+    const pathname = new URL(r.request().url()).pathname
+    if (pathname.endsWith('/index.json')) return r.fulfill({ json: localIndex })
+    const m = /\/tiles\/0\/(-?\d+_-?\d+)\.bay$/.exec(pathname)
+    const buf = m && localRaw.get(m[1])
+    if (!buf) return r.fulfill({ status: 404 })
+    const etag = '"' + createHash('sha256').update(buf).digest('hex').slice(0, 16) + '"'
+    if (sendEtag && r.request().headers()['if-none-match'] === etag) {
+      local304++
+      return r.fulfill({ status: 304, headers: { ETag: etag } })
+    }
+    local200++
+    localBytes += buf.length
+    return r.fulfill({ status: 200, headers: sendEtag ? { ETag: etag } : {}, body: buf })
+  })
+  const runLocalVisit = async (label, keys, expectedCookedFiles) => {
+    local200 = local304 = localBytes = localCooks = 0
+    await localPage.goto(url + '/local-cache-test?bay=1')
+    const tally = await localPage.evaluate(async ({ keys, expected }) => {
+      const b = await import('/page/bay.ts')
+      await b.compileCore(location.origin + '/page/core.wasm')
+      for (const k of keys) {
+        const bytes = await b.tile(0, k)
+        if (new DataView(bytes).getUint32(0, true) !== 0x43594142) throw new Error('uncooked local ' + k)
+      }
+      if (expected > 0) {
+        const root = await (await navigator.storage.getDirectory()).getDirectoryHandle('vw-tiles-v1', { create: true })
+        let settled = false, lastComplete = 0
+        for (let i = 0; i < 100; i++) {
+          let complete = 0
+          for await (const [name, handle] of root.entries()) {
+            if (name.includes('.bayc') && (await handle.getFile().catch(() => null))?.size > 76) complete++
+          }
+          lastComplete = complete
+          if (complete >= expected) {
+            await (await import('/page/tile-store.ts')).tileStore.settled()
+            settled = true
+            break
+          }
+          await new Promise(r => setTimeout(r, 50))
+        }
+        if (!settled) throw new Error(`local cooked writes did not settle (${lastComplete} < ${expected})`)
+      }
+      return { ...b.tally }
+    }, { keys, expected: expectedCookedFiles })
+    console.log('local', { label, local200, local304, localBytes, localCooks, cookedHits: tally.cookedHits, cooks: tally.cooks, wireHits: tally.wireHits, localRevalidated: tally.localRevalidated })
+    return { tally, local200, local304, localBytes, localCooks }
+  }
+  const localKeys = localRecords.map(([k]) => k)
+  // Clear OPFS + localStorage on this context before testing local visits cleanly.
+  await localPage.goto(url + '/local-cache-test?bay=1')
+  await localPage.evaluate(async () => {
+    localStorage.removeItem('vw.localTileValidators.v1')
+    const root = await navigator.storage.getDirectory()
+    await root.removeEntry('vw-tiles-v1', { recursive: true }).catch(() => {})
+  })
+  // 0: Cold local visit with ETag
+  const lv0 = await runLocalVisit('cold-etag', localKeys, 6)
+  check(lv0.local200 === 6 && lv0.local304 === 0 && lv0.tally.cooks === 6 && lv0.tally.cookedHits === 0, 'local cold visit fetches and cooks all 6 tiles')
+  // 1: Warm reload with ETag -> 304 Not Modified, 0 wire bytes, 0 cooks, 6 cookedHits
+  const lv1 = await runLocalVisit('warm-etag-304', localKeys, 6)
+  check(lv1.local200 === 0 && lv1.local304 === 6 && lv1.localBytes === 0 && lv1.localCooks === 0 && lv1.tally.cooks === 0 && lv1.tally.cookedHits === 6 && lv1.tally.localRevalidated === 6, 'local warm reload serves 6 cooked OPFS hits via 304 with 0 bytes and 0 bay-cook spawns')
+  // 2: Warm reload WITHOUT ETag (stock local dev server) -> content-hash OPFS hit with 0 cooks
+  sendEtag = false
+  await localPage.evaluate(() => localStorage.removeItem('vw.localTileValidators.v1'))
+  const lv2 = await runLocalVisit('warm-no-etag-sha256', localKeys, 6)
+  check(lv2.local200 === 6 && lv2.localCooks === 0 && lv2.tally.cooks === 0 && lv2.tally.cookedHits === 6, 'local warm reload without ETag skips bay-cook via content-hash OPFS lookup')
+  // 3: Restore ETag validators, then mutate 1 tile on disk -> invalidates only that 1 tile
+  sendEtag = true
+  await runLocalVisit('reseed-etag', localKeys, 6)
+  const mutatedKey = localKeys[0]
+  // Replace tile 0 with a different valid BAY1 tile's bytes so ETag + SHA-256 change cleanly while staying valid BAY1.
+  localRaw.set(mutatedKey, Buffer.from(readFileSync(join(dir, records[6][1].path))))
+  const lv3 = await runLocalVisit('tile-changed', localKeys, 7)
+  check(lv3.local200 === 1 && lv3.local304 === 5 && lv3.tally.cookedHits === 5 && lv3.tally.cooks === 1, 'mutating 1 local tile invalidates and recooks only that 1 tile')
+  // 4: Change core.wasm -> all 6 tiles return 304 and recook from cached OPFS wire bytes (0 wire downloads)
+  await localPage.route('**/page/core.wasm', route => route.fulfill({
+    contentType: 'application/wasm',
+    body: Buffer.concat([readFileSync(join(here, 'page/core.wasm')), Buffer.from([0, 3, 2, 82, 51])]),
+  }))
+  const lv4 = await runLocalVisit('wasm-changed', localKeys, 13)
+  check(lv4.local200 === 0 && lv4.local304 === 6 && lv4.localBytes === 0 && lv4.tally.cookedHits === 0 && lv4.tally.wireHits === 6 && lv4.tally.cooks === 6, 'changing core.wasm invalidates local cooked cache and recooks from OPFS wire bytes with 0 bytes downloaded')
+  await localPage.close()
+
+  // 5 (#1655 review): Same-session tile edit after bytesHeld eviction must replace stale fixture metadata
+  // AND persist the new tile's lamp/wire fixtures under the new content hash in OPFS.
+  const lampCountOf = (buf) => {
+    const view = new DataView(buf.buffer, buf.byteOffset, buf.byteLength)
+    if (buf.byteLength < 72 || view.getInt32(0, true) !== 0x31594142) return { count: 0, cx: 0, cz: 0 }
+    const gw = view.getInt32(20, true), tstep = view.getInt32(32, true), tw = tstep > 0 ? view.getInt32(36, true) : 0
+    const nb = view.getInt32(48, true), nv = view.getInt32(52, true), nt = view.getInt32(56, true), flags = view.getInt32(60, true)
+    const samples = tw * tw, topBytes = samples * 2
+    const from = 64 + gw * gw * 2 + topBytes + samples + samples + ((flags & 1) === 1 ? topBytes : 0) + nb * 24 + nv * 12 + nt * 16
+    if (from + 8 > buf.byteLength || buf[from] !== 0x53 || buf[from + 1] !== 0x46 || buf[from + 2] !== 0x53 || buf[from + 3] !== 0x54) return { count: 0, cx: 0, cz: 0 }
+    const n = view.getUint32(from + 4, true)
+    const LAMP_KIND = 15 | (46 << 8)
+    let count = 0, sx = 0, sz = 0
+    for (let i = 0, o = from + 8; i < n && o + 32 <= buf.byteLength; i++, o += 32) {
+      if (view.getInt32(o + 28, true) !== LAMP_KIND) continue
+      count++
+      sx += (view.getInt32(o, true) + view.getInt32(o + 12, true)) * 0.5
+      sz += (view.getInt32(o + 8, true) + view.getInt32(o + 20, true)) * 0.5
+    }
+    return { count, cx: count ? sx / count : 0, cz: count ? sz / count : 0 }
+  }
+  const allL0 = Object.entries(source.levels[0].tiles)
+  let lampTileA = null, lampTileB = null, lampTileC = null
+  for (const [k, r] of allL0) {
+    const buf = Buffer.from(readFileSync(join(dir, r.path)))
+    const info = lampCountOf(buf)
+    if (info.count >= 4) {
+      if (!lampTileA) lampTileA = { key: k, buf, ...info }
+      else if (!lampTileB && Math.hypot(info.cx - lampTileA.cx, info.cz - lampTileA.cz) > 6000) lampTileB = { key: k, buf, ...info }
+      else if (lampTileB && Math.hypot(info.cx - lampTileA.cx, info.cz - lampTileA.cz) > 6000 && Math.hypot(info.cx - lampTileB.cx, info.cz - lampTileB.cz) > 6000) {
+        lampTileC = { key: k, buf, ...info }
+        break
+      }
+    }
+  }
+  check(Boolean(lampTileA && lampTileB && lampTileC), 'found three distant SF tiles with street lamps for fixture invalidation check')
+  if (lampTileA && lampTileB && lampTileC) {
+    const fixPage = await page()
+    const fixRaw = new Map([[lampTileA.key, lampTileA.buf], [lampTileB.key, lampTileB.buf]])
+    const fixIndex = {
+      levels: source.levels.map(({ size, gstep }) => ({ size, gstep })),
+      tiles: [[lampTileA.key.split('_').map(Number), lampTileB.key.split('_').map(Number)], [], []],
+      squares: [],
+    }
+    await fixPage.route('**/fixture-cache-test*', r => r.fulfill({ contentType: 'text/html', body: '<!doctype html><meta charset="utf-8">' }))
+    await fixPage.route('**/bay/tiles/**', r => {
+      const pathname = new URL(r.request().url()).pathname
+      if (pathname.endsWith('/index.json')) return r.fulfill({ json: fixIndex })
+      const m = /\/tiles\/0\/(-?\d+_-?\d+)\.bay$/.exec(pathname)
+      const buf = m && fixRaw.get(m[1])
+      if (!buf) return r.fulfill({ status: 404 })
+      const etag = '"' + createHash('sha256').update(buf).digest('hex').slice(0, 16) + '"'
+      if (r.request().headers()['if-none-match'] === etag) return r.fulfill({ status: 304, headers: { ETag: etag } })
+      return r.fulfill({ status: 200, headers: { ETag: etag }, body: buf })
+    })
+    await fixPage.goto(url + '/fixture-cache-test?bay=1')
+    await fixPage.evaluate(async () => {
+      localStorage.removeItem('vw.localTileValidators.v1')
+      const root = await navigator.storage.getDirectory()
+      await root.removeEntry('vw-tiles-v1', { recursive: true }).catch(() => {})
+    })
+    await fixPage.goto(url + '/fixture-cache-test?bay=1')
+    // Load tile A at keyA, then load tile B at keyB under tiny HOLD.bytes so keyA evicts from bytesHeld while staying in fitted!
+    const beforeSwap = await fixPage.evaluate(async ({ keyA, keyB, ax, az, bx, bz }) => {
+      const b = await import('/page/bay.ts')
+      b.HOLD.bytes = 1
+      await b.compileCore(location.origin + '/page/core.wasm')
+      await b.tile(0, keyA)
+      const lampsAtA = b.streetLamps(ax, az, 3000).length / 3
+      await b.tile(0, keyB)
+      return { lampsAtA, lampsAtB: b.streetLamps(bx, bz, 3000).length / 3 }
+    }, { keyA: lampTileA.key, keyB: lampTileB.key, ax: lampTileA.cx, az: lampTileA.cz, bx: lampTileB.cx, bz: lampTileB.cz })
+    check(beforeSwap.lampsAtA >= 4 && beforeSwap.lampsAtB >= 4, 'initial fixture lamps extracted for both tiles')
+    // Edit keyA on the server to brand-new unseen tile C's bytes so refetch MUST run fit() + cookTile() + saveCooked() under a new content hash!
+    fixRaw.set(lampTileA.key, lampTileC.buf)
+    const afterSwap = await fixPage.evaluate(async ({ keyA, ax, az, cx, cz }) => {
+      const b = await import('/page/bay.ts')
+      const cooksBefore = b.tally.cooks
+      await b.tile(0, keyA)
+      const root = await (await navigator.storage.getDirectory()).getDirectoryHandle('vw-tiles-v1', { create: true })
+      let settled = false
+      for (let i = 0; i < 100; i++) {
+        let complete = 0
+        for await (const [name, handle] of root.entries()) {
+          if (name.includes('.bayc') && (await handle.getFile().catch(() => null))?.size > 76) complete++
+        }
+        if (complete >= 3) { await (await import('/page/tile-store.ts')).tileStore.settled(); settled = true; break }
+        await new Promise(r => setTimeout(r, 50))
+      }
+      if (!settled) throw new Error('fixture cooked writes did not settle')
+      return {
+        cookedNew: b.tally.cooks - cooksBefore,
+        lampsAtA: b.streetLamps(ax, az, 3000).length / 3,
+        lampsAtC: b.streetLamps(cx, cz, 3000).length / 3,
+      }
+    }, { keyA: lampTileA.key, ax: lampTileA.cx, az: lampTileA.cz, cx: lampTileC.cx, cz: lampTileC.cz })
+    check(afterSwap.cookedNew === 1 && afterSwap.lampsAtA === 0 && afterSwap.lampsAtC >= 4, `same-session tile edit ran fit()+saveCooked() and replaced stale lamps (cooks=${afterSwap.cookedNew}, atA=${afterSwap.lampsAtA}, atC=${afterSwap.lampsAtC})`)
+    // Reload page and load ONLY keyA from OPFS cooked cache: must restore tile C's lamps (not stale tile A lamps)!
+    await fixPage.goto(url + '/fixture-cache-test?bay=1')
+    const afterReload = await fixPage.evaluate(async ({ keyA, ax, az, cx, cz }) => {
+      const b = await import('/page/bay.ts')
+      await b.compileCore(location.origin + '/page/core.wasm')
+      await b.tile(0, keyA)
+      return {
+        cookedHits: b.tally.cookedHits,
+        cooks: b.tally.cooks,
+        lampsAtA: b.streetLamps(ax, az, 3000).length / 3,
+        lampsAtC: b.streetLamps(cx, cz, 3000).length / 3,
+      }
+    }, { keyA: lampTileA.key, ax: lampTileA.cx, az: lampTileA.cz, cx: lampTileC.cx, cz: lampTileC.cz })
+    check(afterReload.cookedHits === 1 && afterReload.cooks === 0 && afterReload.lampsAtA === 0 && afterReload.lampsAtC >= 4, 'OPFS cooked cache persisted updated fixtures under new content hash')
+    await fixPage.close()
+  }
+
+  // 6 (#1655 review): Brotli-only local host (*.bay.br with ETag, plain *.bay returns 404) must revalidate the `.br`
+  // wire URL cleanly without turning a plain 404 into cached water, and must decode updated `.br` copies on change.
+  const brPage = await page()
+  const brRecords = records.slice(0, 2)
+  const brKeys = brRecords.map(([k]) => k)
+  const brStore = new Map(brRecords.map(([k, r]) => {
+    const raw = Buffer.from(readFileSync(join(dir, r.path)))
+    return [k, brotliCompressSync(raw, { params: { [constants.BROTLI_PARAM_QUALITY]: 2 } })]
+  }))
+  const brIndex = {
+    levels: source.levels.map(({ size, gstep }) => ({ size, gstep })),
+    tiles: [brKeys.map(k => k.split('_').map(Number)), [], []],
+    squares: [],
+  }
+  let brPlain404 = 0, br200 = 0, br304 = 0, brBytes = 0
+  await brPage.route('**/br-local-test*', r => r.fulfill({ contentType: 'text/html', body: '<!doctype html><meta charset="utf-8">' }))
+  await brPage.route('**/bay/tiles/**', r => {
+    const pathname = new URL(r.request().url()).pathname
+    if (pathname.endsWith('/index.json')) return r.fulfill({ json: brIndex })
+    const mBr = /\/tiles\/0\/(-?\d+_-?\d+)\.bay\.br$/.exec(pathname)
+    if (mBr) {
+      const wire = brStore.get(mBr[1])
+      if (!wire) return r.fulfill({ status: 404 })
+      const etag = '"' + createHash('sha256').update(wire).digest('hex').slice(0, 16) + '"'
+      if (r.request().headers()['if-none-match'] === etag) {
+        br304++
+        return r.fulfill({ status: 304, headers: { ETag: etag } })
+      }
+      br200++
+      brBytes += wire.length
+      return r.fulfill({ status: 200, headers: { ETag: etag }, body: wire })
+    }
+    if (pathname.endsWith('.bay')) brPlain404++
+    return r.fulfill({ status: 404 })
+  })
+  await brPage.goto(url + '/br-local-test?bay=1')
+  await brPage.evaluate(async () => {
+    localStorage.removeItem('vw.localTileValidators.v1')
+    const root = await navigator.storage.getDirectory()
+    await root.removeEntry('vw-tiles-v1', { recursive: true }).catch(() => {})
+  })
+  const runBrVisit = async (label, expectedCooked) => {
+    brPlain404 = br200 = br304 = brBytes = 0
+    await brPage.goto(url + '/br-local-test?bay=1')
+    const tally = await brPage.evaluate(async ({ keys, expected }) => {
+      const b = await import('/page/bay.ts')
+      await b.compileCore(location.origin + '/page/core.wasm')
+      for (const k of keys) {
+        const bytes = await b.tile(0, k)
+        if (!bytes || new DataView(bytes).getUint32(0, true) !== 0x43594142) throw new Error('bad br local tile ' + k)
+      }
+      const root = await (await navigator.storage.getDirectory()).getDirectoryHandle('vw-tiles-v1', { create: true })
+      let settled = false, lastComplete = 0
+      for (let i = 0; i < 100; i++) {
+        let complete = 0
+        for await (const [name, handle] of root.entries()) {
+          if (name.includes('.bayc') && (await handle.getFile().catch(() => null))?.size > 76) complete++
+        }
+        lastComplete = complete
+        if (complete >= expected) { await (await import('/page/tile-store.ts')).tileStore.settled(); settled = true; break }
+        await new Promise(r => setTimeout(r, 50))
+      }
+      if (!settled) throw new Error(`br local cooked writes did not settle (${lastComplete} < ${expected})`)
+      return { ...b.tally }
+    }, { keys: brKeys, expected: expectedCooked })
+    console.log('br-local', { label, brPlain404, br200, br304, brBytes, cookedHits: tally.cookedHits, cooks: tally.cooks, localRevalidated: tally.localRevalidated })
+    return { tally, brPlain404, br200, br304, brBytes }
+  }
+  const bv0 = await runBrVisit('br-cold', 2)
+  check(bv0.br200 === 2 && bv0.brPlain404 === 0 && bv0.tally.cooks === 2, 'br-only cold visit decodes and cooks both .bay.br tiles')
+  const bv1 = await runBrVisit('br-warm-304', 2)
+  check(bv1.br304 === 2 && bv1.br200 === 0 && bv1.brPlain404 === 0 && bv1.brBytes === 0 && bv1.tally.cookedHits === 2 && bv1.tally.cooks === 0, 'br-only warm reload revalidates .bay.br with 304 (0 plain 404s, 0 bytes, 0 cooks)')
+  // Change tile 0's .br payload on disk -> revalidation sees 200 on .br and decodes the updated .br copy cleanly!
+  brStore.set(brKeys[0], brotliCompressSync(Buffer.from(readFileSync(join(dir, records[7][1].path))), { params: { [constants.BROTLI_PARAM_QUALITY]: 2 } }))
+  const bv2 = await runBrVisit('br-changed', 3)
+  check(bv2.br304 === 1 && bv2.br200 >= 1 && bv2.brPlain404 === 0 && bv2.tally.cookedHits === 1 && bv2.tally.cooks === 1, 'br-only changed tile decodes new .br body and recooks only that tile')
+  const bv3 = await runBrVisit('br-warm-after-change', 3)
+  check(bv3.br304 === 2 && bv3.br200 === 0 && bv3.brPlain404 === 0 && bv3.tally.cookedHits === 2 && bv3.tally.cooks === 0, 'br-only warm reload after change hits 304 on both updated .bay.br tiles')
+  await brPage.close()
 } catch (err) { failures.push(String(err)) }
 finally { rmSync(out, { recursive: true, force: true }) }
 await finish('stream-r3-cache')
