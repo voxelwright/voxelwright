@@ -8,6 +8,7 @@ import type { Far } from '../../../../../engine/page/far.ts'
 import { firstView, type First } from '../../../../../engine/page/first.ts'
 import { veil } from '../../../../../engine/page/homecoming.ts'
 import { scopeZoomFovDeg } from '../../../../../engine/page/hud-shell.ts'
+import { cappedVerticalFovDeg } from '../../../../../engine/page/fov.ts'
 import type { Input } from '../../../../../engine/page/input.ts'
 import { loading } from '../../../../../engine/page/loading.ts'
 import { LOCAL, PUBLIC_RELEASE, type Local } from '../../../../../engine/page/local.ts'
@@ -375,7 +376,8 @@ export async function createCameraAndEntry(deps: CameraAndEntryDeps): Promise<Ca
 
   const view = (): View => {
     let pitch = pose.pitch + spellJolt[0] + recoilKickRad[0], yaw = pose.yaw + spellJolt[1] + recoilKickRad[1]
-    const curFov = scopeZoomFovDeg(baseFov(), shooterZoomBlend)
+    // One cap for every lens (on foot, driving boosts, the intro): a window wider than 16:9 shows no more than the cap's horizontal angle (#1739).
+    const curFov = scopeZoomFovDeg(cappedVerticalFovDeg(baseFov(), laid.w / Math.max(1, laid.h)), shooterZoomBlend)
     let tanHalf = Math.tan((curFov * Math.PI) / 360)
     if (podiumHost) {
       const framing = podiumFrame(laid.w, laid.h, tanHalf, document.documentElement.hasAttribute('data-vx-hwui') ? podiumInsets : undefined)

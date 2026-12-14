@@ -112,6 +112,8 @@ export interface RealmPage extends RealmLookOptions {
   }
   /** What the unused lower/outer windows show during video Easter eggs (eggs-pictures.ts): Ambilight, Equalizer, or Off. */
   windowEffect?: { modes: readonly WindowEffect[]; get(): WindowEffect; set(mode: WindowEffect): void }
+  /** Settings → Field of view (#1739): the vertical angle in degrees, kept with the other settings. `set` returns the value kept. Without it the panel has no such row. */
+  fov?: { min: number; max: number; get(): number; set(deg: number): number }
   /** Settings → Engine sound (#715): the shared engine beds, or each combustion car's own simulated engine. */
   engineSound?: { modes: readonly EngineSound[]; get(): EngineSound; set(mode: EngineSound): void }
   /** Settings → Audio levels (#1085): persisted Master, SFX, and Music sliders plus quick Mute toggle. */
