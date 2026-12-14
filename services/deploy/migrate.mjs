@@ -31,7 +31,7 @@ export function migrationPlan(target, { list = false, env = process.env, dir } =
   return { db, config, configPath, args }
 }
 
-export function migrate(target, { list = false, env = process.env, run = spawnSync } = {}) {
+export function migrate(target, { list = false, env = process.env, run = spawnSync, log = (line) => process.stdout.write(line) } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'vw-migrate-'))
   try {
     const plan = migrationPlan(target, { list, env, dir })
@@ -39,12 +39,12 @@ export function migrate(target, { list = false, env = process.env, run = spawnSy
     const r = run('npx', plan.args, { cwd: here, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: { ...env, CI: env.CI ?? 'true' } })
     if (r.error) throw r.error
     const out = `${r.stdout ?? ''}${r.stderr ?? ''}`
-    process.stdout.write(out)
+    log(out)
     if (r.status !== 0 && UNAUTHORIZED.test(out)) {
       // The deploy token cannot reach D1 (#1771): nothing was applied. Say so where it is seen and let the Worker
       // deploy, as before migrations ran here; the worker still creates missing tables itself (feedback-store.mjs).
       const note = `Feedback-database migrations for ${plan.db.name} were not checked or applied: the deploy's Cloudflare token has no D1 access (code 7403). Give the token D1 Edit.`
-      console.log(`::warning title=D1 migrations skipped::${note}`)
+      log(`::warning title=D1 migrations skipped::${note}\n`)
       if (env.GITHUB_STEP_SUMMARY) appendFileSync(env.GITHUB_STEP_SUMMARY, `- ${note}\n`)
       return { ...plan, skipped: 'unauthorized' }
     }
