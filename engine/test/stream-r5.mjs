@@ -18,7 +18,7 @@ import { createHash } from 'node:crypto'
 import { brotliCompressSync, constants } from 'node:zlib'
 import { opfsFixture } from './lib/opfs.mjs'
 import { TileStore, tileStore } from '../page/tile-store.ts'
-import { OfflinePlace, StorageFullError, streamBusy, planCorridor, planPlace, keepCorridor, trickle, trickleAllowed, CORRIDOR_REACH } from '../page/offline.ts'
+import { OfflinePlace, StorageFullError, streamBusy, planCorridor, planPlace, keepCorridor, splitCountdown, COUNTDOWN_BYTES, trickle, trickleAllowed, CORRIDOR_REACH } from '../page/offline.ts'
 import { fetchStored } from '../page/stored.ts'
 import { readFar } from '../page/far-fetch.ts'
 import { wantsFarDetail, FINEST_BAND } from '../page/far-stream.ts'
@@ -219,39 +219,122 @@ test('every SF course keeps the same terrain and far priorities on both tiers', 
     const line = resetLine(router, course)
     checkCorridor(manifest, line, base, course.id)
     if (!router) continue
-    // Older releases have no wire.json. Count the files fetchWireCopy asks for, once per hash.
+    let metres = 0
+    for (let p = 0; p + 3 < line.length; p += 2) metres += Math.hypot(line[p + 2] - line[p], line[p + 3] - line[p + 1]) / 10
+    // Older releases have no wire.json. Size each object by the file fetchWireCopy asks for, as the build would.
+    const sizes = {}
+    const sizeOf = url => (statSync(new URL(url + '.br'), { throwIfNoEntry: false }) ?? statSync(new URL(url))).size
     for (const tier of ['phone', 'desktop']) {
-      const seen = new Set()
-      for (const part of ['core', 'detail']) {
-        const totals = {}
-        let bytes = 0
-        const run = () => planCorridor(manifest, 'test', base, tier, line, null, part)
-        const plan = run()
-        if (budget) {
-          const samples = []
-          for (let i = -5; i < 21; i++) {
-            const start = performance.now()
-            run()
-            if (i >= 0) samples.push(performance.now() - start)
-          }
-          console.log(course.id, tier, part, 'median ms', samples.sort((a, b) => a - b)[10].toFixed(3))
-        }
-        for (const { hash, url } of plan.objects) {
-          if (seen.has(hash)) continue
-          seen.add(hash)
-          const group = new URL(url).pathname.split('/').slice(-3, -1).join('/')
-          const size = (statSync(new URL(url + '.br'), { throwIfNoEntry: false }) ?? statSync(new URL(url))).size
-          totals[group] = (totals[group] ?? 0) + size
-          bytes += size
-        }
-        const exceeded = part === 'core' && bytes > 40_000_000
-        if (exceeded) over.push(`${course.id} ${tier}: ${bytes}`)
-        console.log(course.id, tier, part, bytes, JSON.stringify(totals), exceeded ? 'OVER 40 MB' : '')
+      for (const o of planCorridor(manifest, 'test', base, tier, line, null, 'all').objects) sizes[o.hash] ??= sizeOf(o.url)
+      const wire = { version: 1, sizes }
+      const prepare = () => {
+        const reached = new Map()
+        const core = planCorridor(manifest, 'test', base, tier, line, wire, 'core', reached)
+        return { core, reached, ...splitCountdown(core, reached) }
       }
+      const median = run => {
+        const samples = []
+        for (let i = -5; i < 21; i++) {
+          const start = performance.now()
+          run()
+          if (i >= 0) samples.push(performance.now() - start)
+        }
+        return samples.sort((a, b) => a - b)[10].toFixed(3)
+      }
+      const { core, reached, wait, follow } = prepare()
+      const detail = planCorridor(manifest, 'test', base, tier, line, wire, 'detail')
+      checkSplit(core, reached, wait, follow, `${course.id} ${tier}`)
+      // Everything a car standing on the start can ask for is inside the countdown's wait.
+      const waits = new Set(wait.objects.map(o => o.hash))
+      const starting = planCorridor(manifest, 'test', base, tier, [line[0], line[1]], wire, 'core')
+      assert.deepEqual(starting.objects.filter(o => !waits.has(o.hash)).map(o => o.url), [], `${course.id} ${tier}: the start is waited for`)
+      // The bound is the player's (20–40 MB before a race), not the constant the split is made with.
+      if (wait.wireBytes > 40_000_000) over.push(`${course.id} ${tier}: ${wait.wireBytes}`)
+      if (!budget) continue
+      // The link that keeps what follows ahead of a car at 200 km/h: an object is readable once its batch (at most
+      // 6 MB, offline.ts) is written, and is needed when the car first brings it within reach.
+      let sent = 0, mbit = 0
+      for (const o of follow.objects) {
+        sent += o.wire
+        const seconds = reached.get(o.hash) / 10 / (200 / 3.6)
+        mbit = Math.max(mbit, (Math.min(sent + 6 * 1024 * 1024, follow.wireBytes) * 8 / 1e6) / seconds)
+      }
+      const totals = {}
+      for (const o of [...core.objects, ...detail.objects]) {
+        const group = new URL(o.url).pathname.split('/').slice(-3, -1).join('/')
+        totals[group] = (totals[group] ?? 0) + o.wire
+      }
+      console.log(course.id, tier, JSON.stringify({
+        routeM: Math.round(metres), countdown: wait.wireBytes, follow: follow.wireBytes, detail: detail.wireBytes,
+        followFromM: follow.objects.length ? Math.round(reached.get(follow.objects[0].hash) / 10) : null,
+        followNeedsMbit: Number(mbit.toFixed(1)), planMs: median(prepare), detailPlanMs: median(() => planCorridor(manifest, 'test', base, tier, line, wire, 'detail')), totals,
+      }))
     }
   }
-  if (budget) assert.deepEqual(over, [], 'cold countdown payload exceeds 40 MB')
+  assert.deepEqual(over, [], 'cold countdown payload exceeds 40 MB')
 })
+
+// The split loses nothing, asks for nothing twice, stays inside the budget and follows in the order the car needs.
+function checkSplit(core, reached, wait, follow, label, budget = COUNTDOWN_BYTES) {
+  const hashes = o => o.map(x => x.hash)
+  assert.deepEqual(hashes([...wait.objects, ...follow.objects]).sort(), hashes(core.objects).sort(), `${label}: coverage`)
+  assert.equal(new Set(hashes([...wait.objects, ...follow.objects])).size, core.objects.length, `${label}: no duplicates`)
+  assert.ok(core.objects.every(o => reached.has(o.hash)), `${label}: every object has a place on the route`)
+  assert.equal(wait.wireBytes + follow.wireBytes, core.wireBytes, `${label}: totals`)
+  if (!follow.objects.length) return
+  const at = o => reached.get(o.hash)
+  const start = core.objects.reduce((n, o) => n + (at(o) === 0 ? o.wire : 0), 0)
+  assert.ok(wait.wireBytes <= Math.max(budget, start), `${label}: ${wait.wireBytes} inside ${budget}, or the start's own ${start}`)
+  assert.ok(wait.wireBytes + follow.objects[0].wire > budget, `${label}: the wait is the longest that fits`)
+  assert.ok(follow.objects.every(o => at(o) > 0), `${label}: nothing the start needs follows`)
+  const last = wait.objects.reduce((n, o) => Math.max(n, at(o)), 0)
+  follow.objects.forEach((o, k) => assert.ok(at(o) >= (k ? at(follow.objects[k - 1]) : last), `${label}: route order at ${k}`))
+  const inPlan = core.objects.filter(o => wait.objects.includes(o))
+  assert.deepEqual(hashes(wait.objects), hashes(inPlan), `${label}: the wait keeps request priority`)
+}
+
+// Every object a lap along `line` asks its readers for, through the real readers, so a miss is a counted request.
+async function lapOf(r, base, line) {
+  const asked = new Set()
+  for (let p = 0; p + 3 < line.length; p += 2) for (let t = 0; t < 1; t += 0.05) {
+    const x = line[p] + (line[p + 2] - line[p]) * t, z = line[p + 1] + (line[p + 3] - line[p + 1]) * t
+    // Terrain a lap asks for: what the world streams round the eye at each level (corridor reach less a margin).
+    for (const l of r.manifest.levels) {
+      const reach = CORRIDOR_REACH.levels[l.level] * 0.8
+      for (const [key, rec] of Object.entries(l.tiles)) {
+        const [i, j] = key.split('_').map(Number)
+        const dx = Math.max(i * l.size - x, 0, x - (i + 1) * l.size), dz = Math.max(j * l.size - z, 0, z - (j + 1) * l.size)
+        if (Math.hypot(dx, dz) <= reach) asked.add(rec)
+      }
+    }
+    // The far model: the coarse band to the horizon, detail where far-stream.ts would ask for it on a 1080-line desktop picture.
+    for (const [key, bands] of Object.entries(r.manifest.far.tiles)) {
+      const [i, j] = key.split('_').map(Number)
+      const size = r.manifest.far.size
+      const dx = Math.max(i * size - x, 0, x - (i + 1) * size), dz = Math.max(j * size - z, 0, z - (j + 1) * size)
+      const d = Math.hypot(dx, dz)
+      const fx = Math.max(Math.abs(x - i * size), Math.abs(x - (i + 1) * size)), fz = Math.max(Math.abs(z - j * size), Math.abs(z - (j + 1) * size))
+      bands.forEach((rec, k) => {
+        if (!rec) return
+        const want = k === 0 ? d < 160_000 : wantsFarDetail(k, false, true, true, d, fx * fx + fz * fz, 1100, 0.75, [4, 1][k - 1] * 936)
+        if (want) asked.add(rec)
+      })
+    }
+  }
+  for (const rec of asked) {
+    const url = new URL(rec.path, base).href
+    if (rec.path.endsWith('.far')) {
+      // The real far reader, with its pack in front: a kept tile must be read before the pack is asked for.
+      await readFar({ url, hash: rec.sha256, pack: new URL('packs/far.pack', base).href, packHash: 'f'.repeat(64), member: rec.path, size: rec.bytes }, null).catch(() => {})
+    } else {
+      const answer = await fetchStored(url, {}, rec.sha256)
+      assert.ok(answer.ok)
+      await answer.arrayBuffer()
+    }
+  }
+  await tileStore.settled()
+  return asked.size
+}
 
 test('(b) a kept race corridor makes no network request across three laps; without it the laps do', async () => {
   const r = makeRelease()
@@ -259,47 +342,7 @@ test('(b) a kept race corridor makes no network request across three laps; witho
   const base = new URL(`${ORIGIN}/releases/${r.release}/manifest.json`)
   // A circuit over the terrain grid (cells).
   const line = [3000, 3000, 40000, 3000, 40000, 20000, 3000, 20000, 3000, 3000]
-  const lap = async () => {
-    const asked = new Set()
-    for (let p = 0; p + 3 < line.length; p += 2) for (let t = 0; t < 1; t += 0.05) {
-      const x = line[p] + (line[p + 2] - line[p]) * t, z = line[p + 1] + (line[p + 3] - line[p + 1]) * t
-      // Terrain a lap asks for: what the world streams round the eye at each level (corridor reach less a margin).
-      for (const l of r.manifest.levels) {
-        const reach = CORRIDOR_REACH.levels[l.level] * 0.8
-        for (const [key, rec] of Object.entries(l.tiles)) {
-          const [i, j] = key.split('_').map(Number)
-          const dx = Math.max(i * l.size - x, 0, x - (i + 1) * l.size), dz = Math.max(j * l.size - z, 0, z - (j + 1) * l.size)
-          if (Math.hypot(dx, dz) <= reach) asked.add(rec)
-        }
-      }
-      // The far model: the coarse band to the horizon, detail where far-stream.ts would ask for it on a 1080-line desktop picture.
-      for (const [key, bands] of Object.entries(r.manifest.far.tiles)) {
-        const [i, j] = key.split('_').map(Number)
-        const size = r.manifest.far.size
-        const dx = Math.max(i * size - x, 0, x - (i + 1) * size), dz = Math.max(j * size - z, 0, z - (j + 1) * size)
-        const d = Math.hypot(dx, dz)
-        const fx = Math.max(Math.abs(x - i * size), Math.abs(x - (i + 1) * size)), fz = Math.max(Math.abs(z - j * size), Math.abs(z - (j + 1) * size))
-        bands.forEach((rec, k) => {
-          if (!rec) return
-          const want = k === 0 ? d < 160_000 : wantsFarDetail(k, false, true, true, d, fx * fx + fz * fz, 1100, 0.75, [4, 1][k - 1] * 936)
-          if (want) asked.add(rec)
-        })
-      }
-    }
-    for (const rec of asked) {
-      const url = new URL(rec.path, base).href
-      if (rec.path.endsWith('.far')) {
-        // The real far reader, with its pack in front: a kept tile must be read before the pack is asked for.
-        await readFar({ url, hash: rec.sha256, pack: new URL('packs/far.pack', base).href, packHash: 'f'.repeat(64), member: rec.path, size: rec.bytes }, null).catch(() => {})
-      } else {
-        const answer = await fetchStored(url, {}, rec.sha256)
-        assert.ok(answer.ok)
-        await answer.arrayBuffer()
-      }
-    }
-    await tileStore.settled()
-    return asked.size
-  }
+  const lap = () => lapOf(r, base, line)
   // Without the corridor: the laps ask the network (the first lap at least), so the gate can fail.
   await tileStore.clear()
   net.requests = 0
@@ -309,7 +352,7 @@ test('(b) a kept race corridor makes no network request across three laps; witho
   await tileStore.clear()
   net.requests = 0
   const kept = await keepCorridor(r.manifest, r.release, base, 'desktop', line, { wire: r.wire })
-  const detail = await kept.detail
+  const detail = await kept.background
   console.log('corridor', { core: kept.plan.objects.length, detail: detail.plan.objects.length, fetched: net.requests })
   assert.equal(net.requests, kept.plan.objects.length + detail.plan.objects.length)
   net.requests = 0; net.paths = []
@@ -317,6 +360,66 @@ test('(b) a kept race corridor makes no network request across three laps; witho
   for (let i = 0; i < 3; i++) asked += await lap()
   assert.ok(asked > 100)
   assert.equal(net.requests, 0, `laps made ${net.requests} requests: ${net.paths.slice(0, 5).join(', ')}`)
+})
+
+test('a course over the countdown budget waits for what the car needs first and keeps all of it behind', async () => {
+  const r = makeRelease()
+  net.current = r
+  const base = new URL(`${ORIGIN}/releases/${r.release}/manifest.json`)
+  const line = [3000, 3000, 40000, 3000, 40000, 20000, 3000, 20000, 3000, 3000]
+  const reached = new Map()
+  const core = planCorridor(r.manifest, r.release, base, 'desktop', line, r.wire, 'core', reached)
+  const budget = Math.floor(core.wireBytes / 2)
+  const { wait, follow } = splitCountdown(core, reached, budget)
+  assert.ok(wait.objects.length && follow.objects.length)
+  checkSplit(core, reached, wait, follow, 'synthetic', budget)
+  // The order along the route: terrain near the start is waited for, the far end of the circuit's finest ground is not.
+  const waits = new Set(wait.objects.map(o => o.url))
+  assert.ok(waits.has(new URL('tiles/0/1_1.bay', base).href))
+  assert.ok(follow.objects.some(o => o.url.includes('/tiles/0/')))
+  // A budget below what the start needs still waits for all of the start.
+  const least = splitCountdown(core, reached, 1)
+  checkSplit(core, reached, least.wait, least.follow, 'synthetic start', 1)
+  assert.ok(least.wait.objects.length && least.wait.objects.every(o => reached.get(o.hash) === 0))
+  // Under the budget nothing moves, and a release with no wire sizes is never trimmed on a guess.
+  assert.equal(splitCountdown(core, reached).wait, core)
+  const guessed = planCorridor(r.manifest, r.release, base, 'desktop', line, null, 'core', new Map())
+  assert.equal(splitCountdown(guessed, reached, 1).wait, guessed)
+
+  await tileStore.clear()
+  net.requests = 0; net.paths = []
+  const kept = await keepCorridor(r.manifest, r.release, base, 'desktop', line, { wire: r.wire, countdownBytes: budget })
+  assert.equal(net.requests, wait.objects.length, 'the countdown waited for its share only')
+  assert.equal(kept.wireBytes, wait.wireBytes)
+  const rest = await kept.background
+  const detail = planCorridor(r.manifest, r.release, base, 'desktop', line, r.wire, 'detail')
+  assert.equal(net.requests, core.objects.length + detail.objects.length, 'each object once')
+  assert.equal(new Set(net.paths).size, net.requests)
+  assert.deepEqual(net.paths.slice(wait.objects.length, wait.objects.length + 3), follow.objects.slice(0, 3).map(o => new URL(o.url).pathname.split('/').slice(3).join('/') + '.br'), 'terrain the car needs next goes before far detail')
+  assert.equal(kept.wireBytes + rest.wireBytes, core.wireBytes + detail.wireBytes)
+  net.requests = 0; net.paths = []
+  for (let i = 0; i < 3; i++) assert.ok(await lapOf(r, base, line) > 100)
+  assert.equal(net.requests, 0, `laps made ${net.requests} requests: ${net.paths.slice(0, 5).join(', ')}`)
+
+  // Ending the race during the background stops it; the countdown's share stays, and the next race fetches the rest only.
+  await tileStore.clear()
+  net.requests = 0
+  const end = new AbortController()
+  const raced = await keepCorridor(r.manifest, r.release, base, 'desktop', line, { wire: r.wire, countdownBytes: budget, signal: end.signal, concurrency: 1 })
+  end.abort()
+  await assert.rejects(raced.background, { name: 'AbortError' })
+  assert.equal(net.requests, wait.objects.length, 'nothing is asked for after the race ends')
+  const held = await tileStore.held('wire')
+  assert.ok(wait.objects.every(o => held.has(o.hash)))
+  const again = await keepCorridor(r.manifest, r.release, base, 'desktop', line, { wire: r.wire, countdownBytes: budget })
+  assert.equal(again.fetched, 0)
+  await again.background
+  assert.equal(net.requests, core.objects.length + detail.objects.length)
+
+  // A shared cache too small for both parts says so rather than promising a lap from the device.
+  const small = new TileStore(opfsFixture(64 * GiB).storage, core.wireBytes + core.objects.length - 1)
+  const tight = await keepCorridor(r.manifest, r.release, base, 'desktop', line, { store: small, wire: r.wire, countdownBytes: budget })
+  await assert.rejects(tight.background, StorageFullError)
 })
 
 test('cancelling a corridor stops before detail and a second tab resumes only missing hashes under cache pressure', async () => {
@@ -342,7 +445,7 @@ test('cancelling a corridor stops before detail and a second tab resumes only mi
   assert.ok(remaining.length > all.objects.length - 24 && remaining.length < all.objects.length)
   net.paths = []
   const kept = await keepCorridor(r.manifest, r.release, base, 'phone', line, { store: second, concurrency: 1 })
-  const detail = await kept.detail
+  const detail = await kept.background
   assert.equal(kept.fetched + detail.fetched, all.objects.length)
   assert.equal(kept.held, 0)
   assert.equal(kept.wireBytes + detail.wireBytes, all.wireBytes)
@@ -354,7 +457,7 @@ test('cancelling a corridor stops before detail and a second tab resumes only mi
   const small = new TileStore(opfsFixture(64 * GiB).storage, capacity - 1)
   net.paths = []
   const partial = await keepCorridor(r.manifest, r.release, base, 'phone', line, { store: small })
-  await assert.rejects(partial.detail, StorageFullError)
+  await assert.rejects(partial.background, StorageFullError)
   assert.equal(net.paths.length, all.objects.length)
 })
 
@@ -387,6 +490,15 @@ test('(c) the store stays under its caps: compressed wire copies, bounded cooked
   u = await store.usage()
   assert.equal(u.offline + u.cache + u.cooked, 0)
   assert.equal(p.snapshot.state, 'none')
+})
+
+// A Hillcrest race on a GPU fetched level-2 tiles 10 to 13 km off its route while the corridor stopped at 5 km (#1661).
+test('the corridor keeps the coarsest terrain out to the horizon', () => {
+  const tile = key => ({ path: `tiles/2/${key}.bay`, bytes: 1, sha256: sha(key) })
+  const size = 40_000, manifest = { levels: [{ level: 2, size, tiles: { '3_0': tile('3_0'), '4_0': tile('4_0'), '5_0': tile('5_0') } }] }
+  // From x = 100 the three tiles start 12, 16 and 20 km away.
+  const { objects } = planCorridor(manifest, 'test', new URL(ORIGIN), 'desktop', [100, 100])
+  assert.deepEqual(objects.map(o => o.url.split('/').pop()), ['3_0.bay', '4_0.bay'])
 })
 
 test('tiers, corridor parts and the trickle policy', () => {
