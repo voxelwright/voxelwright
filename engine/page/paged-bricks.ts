@@ -78,10 +78,11 @@ export function residentChain(levels: readonly Level[], b: Edit['box'], pad: num
 
 // No valid top word has both the uniform tag and all the reserved bits.
 const NOT_COPIED = 0xffffffff
-type Handoff = { next: BrickPages; roots: Uint32Array[] }
+type Handoff = { next: BrickPages; roots: Uint32Array[]; ready: boolean }
 
 export class BrickPages {
   private handoff?: Handoff
+  private cancelReload?: () => void
   private readonly core: CoreBrowserExports
   readonly module: WebAssembly.Module
   private readonly levels: readonly Level[]
@@ -107,7 +108,7 @@ export class BrickPages {
     if (dst.paged_signature?.() !== this.core.paged_signature() || !dst.paged_snapshot || !dst.paged_stale) {
       throw new Error('The new core uses a different paged brick format. Reload the page to switch.')
     }
-    return { next, roots: this.levels.map(l => new Uint32Array(l.state.length).fill(NOT_COPIED)) }
+    return { next, roots: this.levels.map(l => new Uint32Array(l.state.length).fill(NOT_COPIED)), ready: false }
   }
 
   private copySector({ next, roots }: Handoff, l: Level, slot: number) {
@@ -126,14 +127,28 @@ export class BrickPages {
     roots[l.index][slot] = wasmView(Uint32Array, dst.memory, dst.paged_changes(), 7)[4]
   }
 
+  readyFor(module: WebAssembly.Module): boolean {
+    return module === this.module || (this.handoff?.next.module === module && this.handoff.ready)
+  }
+
   // Keep rendering while copying the old picture through BMD2 in short
   // slices. A moved or rewritten slot gives back its candidate address
   // immediately, even if the old address is reused before the next slice.
   async prepareReload(module: WebAssembly.Module, words: number, signal: AbortSignal) {
     signal.throwIfAborted()
     if (module === this.module) return
-    const handoff = this.handoff = this.replacement(module, words)
-    const clear = () => { if (this.handoff === handoff) this.handoff = undefined }
+    const handoff = this.replacement(module, words)
+    this.cancelReload?.()
+    this.handoff = handoff
+    // A waiting request's abort listener must not pin a displaced Wasm
+    // instance while Studio tries another build.
+    const clear = this.cancelReload = () => {
+      signal.removeEventListener('abort', clear)
+      if (this.handoff === handoff) {
+        this.handoff = undefined
+        this.cancelReload = undefined
+      }
+    }
     signal.addEventListener('abort', clear, { once: true })
     let start = performance.now()
     try {
@@ -142,9 +157,12 @@ export class BrickPages {
         if (performance.now() - start < 6) continue
         await new Promise<void>(resolve => setTimeout(resolve, 0))
         signal.throwIfAborted()
-        if (this.handoff !== handoff) throw new Error('Paged core reload superseded')
+        // A provisional Studio attempt can borrow the candidate slot.
+        // Only its successful publication cancels the realm request.
+        if (this.handoff !== handoff) return
         start = performance.now()
       }
+      handoff.ready = true
     } catch (error) {
       clear()
       throw error
@@ -168,7 +186,7 @@ export class BrickPages {
     for (const l of this.levels) for (let i = 0; i < l.state.length; i++) this.copySector(handoff, l, i)
     if (next.core.paged_stat(6) !== this.core.paged_stat(6)) throw new Error('Incomplete paged core handoff')
     return () => {
-      this.handoff = undefined
+      this.cancelReload?.()
       for (const l of this.levels) {
         for (let i = 0; i < l.at.length; i++) {
           const root = roots[l.index][i]

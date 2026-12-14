@@ -1660,6 +1660,54 @@ await check('D16: a failed manual replacement leaves the realm candidate pending
   assert.deepEqual(result, { error: 'manual failure', timeout: 'Studio core reload timed out', resumed: true, probes: 2, published: ['/realm'], released: true })
 })
 
+await check('D16: a failed Studio attempt during a paged copy resumes the realm in batches', async () => {
+  const result = runFreshWorkerProbe(`
+    import { readFileSync } from 'node:fs'
+    globalThis.location = new URL('http://localhost/page/?bay=0')
+    const bytes = readFileSync('./page/core.wasm')
+    globalThis.fetch = async () => new Response(bytes, { headers: { 'content-type': 'application/wasm' } })
+    const { createRecore } = await import('../games/voxels-world/places/sf/main/tools-api.ts')
+    const { compileCore, open } = await import('./page/bay.ts')
+    const { Level } = await import('./page/world-slots.ts')
+    const { BrickPages } = await import('./page/paged-bricks.ts')
+    const pagedCore = await compileCore('/boot'), poolWords = 1 << 20
+    let main = await open('/boot', { module: pagedCore })
+    const published = [], paused = Promise.withResolvers()
+    const world = {
+      options: { pagedCore, poolWords }, done: () => [],
+      paged: new BrickPages(pagedCore, poolWords, [new Level(0, [4, 4, 4])]),
+      recore(url, mod) {
+        if (url === '/manual') throw new Error('manual failure')
+        published.push([url, this.paged.handoff?.next.module === mod])
+        this.paged = this.paged.rebind(mod, poolWords)
+      },
+    }
+    // Hold the first slice until Studio has tried and failed to replace it.
+    let ticks = 0
+    performance.now = () => ticks += 7
+    const timer = globalThis.setTimeout
+    globalThis.setTimeout = (fn, ms, ...args) => {
+      if (ms === 0 && world.paged.handoff) {
+        globalThis.setTimeout = timer
+        paused.resolve(fn)
+        return
+      }
+      return timer(fn, ms, ...args)
+    }
+    const recore = createRecore({
+      getInner: () => main, swapInner: next => { main = next }, applyMainBudget() {}, getPodiumActive: () => false,
+      pose: { x: 10, z: 20 }, getAhead: () => null, setRecoreState() {}, getShadow: () => null,
+      nearMain: async () => true, world,
+    }, true)
+    const wanted = recore('/realm', () => {}, new AbortController().signal).then(() => true, e => e.message)
+    const resume = await paused.promise
+    const error = await recore('/manual').catch(e => e.message)
+    resume()
+    console.log(JSON.stringify({ error, resumed: await wanted, published }))
+  `)
+  assert.deepEqual(result, { error: 'manual failure', resumed: true, published: [['/realm', true]] })
+})
+
 await check('D16: retries and rollback leave realms already on the target core running', async () => {
   const { swapChangedRealms } = await import('../../../engine/plugins.mjs')
   const calls = []

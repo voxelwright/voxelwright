@@ -383,10 +383,6 @@ export function createRecore(deps: Pick<ToolsApiDeps,
       // shells resident on just the page when Studio rolls back the core.
       if (startWorld.onRetireWalkIns && !supportsDisplayCuts(next)) throw new Error('This core cannot retire streamed shop edits')
       applyMainBudget(next)
-      if (startWorld.paged) {
-        await startWorld.paged.prepareReload(mod, startWorld.options.poolWords, signal)
-        checkCurrent()
-      }
       if (stream) {
         // Only realm notifications retry. Reuse the unpublished core and follow
         // the player, who can keep moving on the old build during a tile outage.
@@ -409,8 +405,15 @@ export function createRecore(deps: Pick<ToolsApiDeps,
             }
             // The previous core fielded any movement while these tiles loaded.
             const [x, z] = target()
-            if (x === bx && z === bz) break
-            continue
+            if (x !== bx || z !== bz) continue
+            // Don't hold a second receiver through a tile outage. Check
+            // ownership and the current eye again after the copy yields.
+            if (startWorld.paged && !startWorld.paged.readyFor(mod)) {
+              await startWorld.paged.prepareReload(mod, startWorld.options.poolWords, signal)
+              checkCurrent()
+              continue
+            }
+            break
           }
           if (!onRetry) throw new Error('Core reload could not load nearby tiles')
           if (delay === 500) onRetry()
@@ -427,6 +430,8 @@ export function createRecore(deps: Pick<ToolsApiDeps,
           checkCurrent()
           delay = Math.min(15_000, delay * 2)
         }
+      } else if (startWorld.paged) {
+        await startWorld.paged.prepareReload(mod, startWorld.options.poolWords, signal)
       }
       // The live core kept receiving edits while this one was loading.
       checkCurrent()
