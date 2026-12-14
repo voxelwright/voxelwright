@@ -297,6 +297,7 @@ machines that need access are already connected, or ask the owner.
 - `assets/` — non-git engine source assets: `audio-packs/`, `audio-research/`,
   `characters/` (`style-c.chr`), `landing/`, `neural-clips/`, `studio/`, and
   `vehicles/` (`asset-bench/`, `kept-cars/`).
+- `ui-designs/` — latest approved UI v1 mocks organized by surface and device (`game/<surface>/{desktop,mobile}/`, `studio/<surface>/{desktop,mobile}/`, plus `INDEX.md`; supersedes earlier iterations kept in `dev-blog/`).
 - `private-refs/` — `eggs-and-references.tar.gz` (plus `.sha256`), holding
   production Easter egg media (`~/.village/engine/sf/eggs/`), sound calibration
   refs (`~/.village/engine/ears/refs/` and `~/.village/engine/ears/musiceval/`),
