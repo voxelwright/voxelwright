@@ -500,6 +500,53 @@ struct FOut {
       }
     }
 
+    // ── 3b. Neighbouring stamps keep their own lifetimes (#1668) ──
+    // An old wet tire rut, then 12 s and a camera scroll later a new one laid edge to edge beside it (touching, not
+    // overlapping). At 25 s the old one is past TRAIL_WET_DRY_SEC: none of it may read wet, its rim beside the new rut
+    // included, while the new rut (13 s old) still does. The shader reads what the march reads (evalGroundTrail).
+    trails.clear()
+    const nbX = testX + 200, nbZ = testZ + 60
+    const rut = (x, wet, indent = 0) => trails.stamp({ x, z: nbZ, halfWidth: 1.3, halfLength: 3.0, dirX: 0, dirZ: 1, shape: 'tire', indent, wet, mud: 0 })
+    const tick = (eye = [nbX, 16, nbZ]) => { const enc = device.createCommandEncoder(); trails.update(enc, eye, 1 / 60); device.queue.submit([enc.finish()]) }
+    rut(nbX, 0.9)
+    tick()
+    trails.advanceClock(12)
+    tick([nbX + 30, 16, nbZ + 12]) // the camera scrolls 3 m: the toroidal window shifts
+    rut(nbX + 2.7, 0.9)
+    tick([nbX + 30, 16, nbZ + 12])
+    // The rim test: x in [nbX - 4, nbX + 4] around the shared edge at nbX + 1.35; old rut covers x <= nbX + 1.3.
+    const wetIn = (ev, keep) => {
+      let m = 0
+      for (let py = 8; py < 56; py++) for (let px = 0; px < 64; px++) if (keep(nbX + 1.35 + (px - 32) * 0.125)) m = Math.max(m, ev.extra[(py * 64 + px) * 4 + 2])
+      return m
+    }
+    const nbEarly = await runEval(nbX + 1.35, nbZ, 7, 0, baseConc, 0.86, [0, -1, 0], 24)
+    const nbOldEarly = wetIn(nbEarly, (x) => x <= nbX + 1.2)
+    trails.advanceClock(13) // old: 25 s (dry at 24 s); new: 13 s
+    tick([nbX + 30, 16, nbZ + 12])
+    const nbLate = await runEval(nbX + 1.35, nbZ, 7, 0, baseConc, 0.86, [0, -1, 0], 24)
+    const nbOldLate = wetIn(nbLate, (x) => x <= nbX + 1.2)
+    const nbOldCore = wetIn(nbLate, (x) => x <= nbX + 0.6)
+    const nbNewLate = wetIn(nbLate, (x) => x >= nbX + 2.0)
+    // Same-texel overlap (the retained approximation, measured): an old sand indent, a wet-only print over it 30 s
+    // later. The shared timestamp re-ages the old indent under the new print; report how long it outlives 75 s.
+    trails.clear()
+    rut(nbX, 0, 0.95)
+    tick()
+    trails.advanceClock(30)
+    rut(nbX, 0.9, 0)
+    tick()
+    let overlapIndentLast = 0
+    for (let t = 30; t <= 120; t += 5) {
+      const ev = await runEval(nbX, nbZ, 4, 0, [0.68, 0.58, 0.38], 0.88, [0, -1, 0], 24)
+      let minAo = 1
+      for (let i = 0; i < 64 * 64; i++) minAo = Math.min(minAo, ev.normAo[i * 4 + 3])
+      if (minAo < 0.99) overlapIndentLast = t
+      trails.advanceClock(5)
+      tick()
+    }
+    const neighbours = { nbOldEarly, nbOldLate, nbOldCore, nbNewLate, overlapIndentLast }
+
     // ── 4. Mobile / Low half-resolution preset (1024 x 1024 = 6.25 cm/texel) ──
     const lowChanged = trails.setResolution(GROUND_TRAIL_LOW_DIM)
     const lowDim = trails.dim
@@ -584,6 +631,7 @@ struct FOut {
       blood: { freshBloodRedRatio, midBloodRedRatio, maxDecayedAlbErr, maxDecayedNormErr, overlapMaxRedRatio, overlapMaxWet },
       activePassMs,
       gpuFaults,
+      neighbours,
     }
   })
 
@@ -661,6 +709,15 @@ struct FOut {
     result.blood.overlapMaxWet > 0.45 && result.blood.overlapMaxRedRatio < 1.15,
     `new wet print over expired blood does not resurrect old blood stain (wet=${result.blood.overlapMaxWet.toFixed(2)}, max R/G=${result.blood.overlapMaxRedRatio.toFixed(2)})`,
   )
+  {
+    const n = result.neighbours
+    console.log('neighbour lifetimes (#1668):', JSON.stringify(n))
+    check(n.nbOldEarly > 0.3 && n.nbOldLate <= 0.01 && n.nbNewLate > 0.3,
+      `an old rut dries on schedule beside a newer one laid edge to edge after a camera scroll (old at 12 s ${n.nbOldEarly.toFixed(2)}, old at 25 s ${n.nbOldLate.toFixed(3)} incl. rim, core ${n.nbOldCore.toFixed(3)}, new at 13 s ${n.nbNewLate.toFixed(2)})`)
+    // The shared-timestamp approximation under one texel: bounded by the newer stamp (30 s later), never longer.
+    check(n.overlapIndentLast >= 70 && n.overlapIndentLast <= 75 + 30 + 5,
+      `same-texel overlap: an old indent under a wet-only print 30 s newer last shows at ${n.overlapIndentLast} s (own lifetime 75 s, bound 75 + 30 s)`)
+  }
   check(
     result.activePassMs <= 0.25,
     `active ground-trail stamp + strip-clear GPU cost <= 0.25 ms/frame (measured ${result.activePassMs.toFixed(4)} ms/frame)`,
