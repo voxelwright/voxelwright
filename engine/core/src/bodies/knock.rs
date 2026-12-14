@@ -247,7 +247,7 @@ impl Bodies {
                 let (a, kind) = (car.id, f.rods[0][7] as Kind);
                 // Told as the wall that would have cost it as much: a sign at 50 km/h is a tap, and not a crash at 50.
                 let felt = (k.closing * k.closing - after * after).max(0.0).sqrt();
-                self.struck.push(living::Struck { a, b: 0, at: k.on, speed: felt, push, kinds: [crate::kinds::kind(crate::kinds::STEEL, crate::kinds::OWN), kind], flags: 1 | 4 });
+                self.struck.push(living::Struck { a, b: 0, at: k.on, speed: felt, push, kinds: [crate::kinds::kind(crate::kinds::STEEL, crate::kinds::OWN), kind], flags: 1 | 4 | living::STRUCK_POST });
             }
         }
     }
@@ -568,6 +568,7 @@ mod tests {
         let (mut bodies, id, out) = drive_at(50.0 * KMH, 2.0, 5.0);
         let felled = records(&out, FELLED);
         assert_eq!(felled.len(), 1, "one thing fell");
+        assert_eq!(records(&out, STRUCK).iter().filter(|s| s[0] == id && s[9] & living::STRUCK_POST != 0).count(), 1);
         assert_eq!((felled[0][1], [felled[0][2] as i32, felled[0][3] as i32, felled[0][4] as i32], felled[0][7]), (furniture::LAMP, AT, BY_CAR));
         assert_eq!(standing_cells(&mut bodies), 0, "nothing of it hangs in the air");
         let post = the(&bodies, felled[0][0]);

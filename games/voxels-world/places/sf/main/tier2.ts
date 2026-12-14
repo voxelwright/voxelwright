@@ -161,6 +161,7 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
       playFeat?.social?.observeLocal(list)
       for (let i = 0; i < list.length; i++) {
         const p = list[i]
+        if (outdoorOnly) playFeat?.roam?.speak(p)
         if (p.inCar) folkSeen.delete(p.seed)
         else folkSeen.set(p.seed, p)
       }
@@ -486,9 +487,18 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
         combatSpells?.onPlayerDamage({ x: at[0], z: at[2] }, 0.65)
       }
     },
+    onRoadContact: (car, told, physicalOnly) => {
+      if (told.ploughed.length) playFeat?.delivery?.ctrl?.northBeach?.contact(car.id, told.ploughed)
+      playFeat?.roam?.contact(car, told, physicalOnly)
+    },
     shots, createToldScratch, extrapolatePose, readInto, rehireDelay, ball, boxEdit, clusterBoxes, rows, splitWideRemovals, strikePedestrians,
   })
-  moverBridge.setMoverLost(() => localUi?.moverLost())
+  moverBridge.setMoverLost(() => {
+    localUi?.moverLost()
+    // A transfer interrupted during backoff cannot save the old car.
+    // The replacement has now discarded the old bodies and their ids.
+    localUi?.remembering.hold('pickup', false)
+  })
   const { far, mover, moving, went, streaks, hue, change, put, strike, struck, blast, fell, leaning, clearPutting, blockIfShielded } = moverBridge
 
   // 4. Async mesh/surface smoother worker pool.
@@ -505,7 +515,7 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
   livingWiring = createLivingWiring({
     query, core, mover, far, controls, over, pose, march,
     getMe: () => personShadow.me,
-    moving, wheelsOff: moverBridge.wheelsOff, lookFaces, smoothing, smoothen,
+    moving, went, wheelsOff: moverBridge.wheelsOff, lookFaces, smoothing, smoothen,
     refitNow: query.get('refitnow') === '1', falling, smoke, debris, roadTracks, tireRubber, racingMix, hue,
     heroRenderer: () => pipelines.loadHeroRenderer(), wake, worldPace: () => combatSpells?.worldPace() ?? 1,
     setDriveLens: (fovAdd, rollAdd, energy, driftBlur) => camera.setDriveLens(fovAdd, rollAdd, energy, driftBlur),
@@ -911,7 +921,11 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
     compat,
   })
   sim.playHooks = { ...toolsApi.playHooks, carEntry,
-    beforeStunts: (dt, reset) => playFeat?.delivery?.ctrl?.northBeach?.beforeStunts(dt, reset || !!cs.rewind && cs.rewind.state !== 'live'),
+    beforeStunts(dt, reset) {
+      const interrupted = reset || !!cs.rewind && cs.rewind.state !== 'live'
+      playFeat?.roam?.frame(dt, interrupted)
+      playFeat?.delivery?.ctrl?.northBeach?.beforeStunts(dt, interrupted)
+    },
   }
   compat.attach({
     pace: {
@@ -1078,6 +1092,18 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
   })
   worldUi.decResetWarmFrames = () => { if (localUi && localUi.resetWarmFrames > 0) localUi.resetWarmFrames-- }
 
+  // A loaded page tile does not guarantee that the physics worker still
+  // has the road. Hold it through a recovery, retry or courier pickup.
+  async function prepareLanding(x: number, z: number, radius: number) {
+    if (!STREAM) return () => {}
+    const workerNow = () => far ? personShadow.shadow : moverBridge.moverWorker
+    const worker = workerNow()
+    if (!worker) return null
+    const release = await stageRecoveryGround(worker, x, z, radius)
+    if (!release || worker !== workerNow()) { release?.(); return null }
+    streetKept?.streetLife?.warmAt(x, z)
+    return release
+  }
   if (!stageWorkbench) {
     recovery = createRecovery({
       core, inner: getInner, controls, me, alive, pose, hud: over,
@@ -1100,16 +1126,7 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
         return streetKept?.streetLife?.snapshot(x, z, radius, 'extent').some((c) =>
           !c.living && Math.abs(c.y - y) < 20) ?? false
       },
-      async prepare(x, z, radius) {
-        if (!STREAM) return () => {}
-        const workerNow = () => far ? personShadow.shadow : moverBridge.moverWorker
-        const worker = workerNow()
-        if (!worker) return null
-        const release = await stageRecoveryGround(worker, x, z, radius)
-        if (!release || worker !== workerNow()) { release?.(); return null }
-        streetKept?.streetLife?.warmAt(x, z)
-        return release
-      },
+      prepare: prepareLanding,
       jumpEye,
       onPlayerDeath: () => playFeat?.police?.onPlayerDeath(),
       onFacilityRecovered: () => playerHealth.restore(),
@@ -1132,7 +1149,7 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
 
   // 13. Social, PhoneOS, Interiors, Walk-ins, Delivery, Garages, Police & Intro Chase.
   playFeat = createPlayFeatures({
-    stunts: stuntHud.engine,
+    stunts: stuntHud.engine, prepareLanding, getMoverWorker: () => moverBridge.moverWorker,
     query, device, sceneFormat: gpu.sceneFormat, core, getInner, world, getWorld: () => gpuSvc.world!, mover,
     getShadow: () => personShadow.shadow, getHeard: () => moverBridge.heard, put, change,
     setGrassNeedsRefresh: (r) => { if (gpuSvc.sceneRenderer) gpuSvc.sceneRenderer.grassNeedsRefresh = r }, nearMain, over, controls, far, others,

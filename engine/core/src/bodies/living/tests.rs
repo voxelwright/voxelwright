@@ -205,6 +205,51 @@ pub fn spot(bodies: &Bodies, id: u32) -> V {
 }
 
 #[test]
+fn coasting_into_loose_timber_still_smashes_it() {
+    let mut bodies = Bodies::new();
+    let [x, y, z] = street();
+    let id = car(&mut bodies, [x, y, z]);
+    run(&mut bodies, 0.5, id, [0.0; 3]);
+    let board = kind(WOOD, OWN) | crate::kinds::RUBBLE;
+    bodies.ground.push(Edit::Ball { centre: [x + 65, y + 2, z + 9], radius: 6, kind: board }, false, None);
+    bodies.living(id).unwrap().vel = [180.0, 0.0, 0.0];
+    let out = run(&mut bodies, 0.4, id, [0.0; 3]);
+    assert!(!records(&out, PLOUGH).is_empty(), "lifting off the gas cannot turn a breakaway into a wall");
+    assert!(the(&bodies, id).vel[0] > 120.0);
+}
+
+#[test]
+fn plough_names_the_driver_and_refill_reaches_only_that_tank() {
+    let mut bodies = Bodies::new();
+    let [x, y, z] = street();
+    let id = car(&mut bodies, [x, y, z]);
+    let other = car(&mut bodies, [x - 80, y, z]);
+    let board = kind(WOOD, OWN) | crate::kinds::RUBBLE;
+    bodies.ground.push(Edit::Ball { centre: [x + 65, y + 2, z + 9], radius: 6, kind: board }, false, None);
+    assert!(records(&run(&mut bodies, 0.5, id, [0.0; 3]), PLOUGH).is_empty());
+    let out = run(&mut bodies, 1.5, id, [1.0, 0.0, 0.0]);
+    let cuts = records(&out, PLOUGH);
+    assert!(!cuts.is_empty());
+    for batch in cuts {
+        let (cells, rest) = batch.as_chunks::<5>();
+        assert!(rest.is_empty());
+        for cut in cells {
+            assert_eq!((cut[0], cut[4]), (id, board as u32));
+            assert_eq!(bodies.ground.kind(cut[1] as i32, cut[2] as i32, cut[3] as i32), 0);
+        }
+    }
+    for car in [id, other] {
+        bodies.living(car).unwrap().live.as_mut().unwrap().vehicle_mut().unwrap().boost_fuel = 0.25;
+    }
+    assert!(!bodies.refill(id, f32::NAN) && !bodies.refill(id, -0.1));
+    assert!(bodies.refill(id, 0.25));
+    assert_eq!(the(&bodies, id).live.as_ref().unwrap().vehicle().unwrap().boost_fuel, 0.5);
+    assert!(bodies.refill(id, 1.0));
+    assert_eq!(the(&bodies, id).live.as_ref().unwrap().vehicle().unwrap().boost_fuel, 1.0);
+    assert_eq!(the(&bodies, other).live.as_ref().unwrap().vehicle().unwrap().boost_fuel, 0.25);
+}
+
+#[test]
 fn a_hull_rides_the_street_and_the_sea() {
     // An open steel hull 5 m by 2.4 m, as a craft would be: hover 5, no lift.
     let size = [50usize, 9, 24];

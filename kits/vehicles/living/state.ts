@@ -147,6 +147,7 @@ export interface LivingShared {
   prevAt: [number, number, number] | null
   velSm: [number, number, number]
   prevFwd: number
+  awaitingDrivePose: boolean
   prevAtScratch: [number, number, number]
   AXES_3: readonly ["go", "turn", "rise"]
   GEAR_RATIOS: readonly number[]

@@ -136,6 +136,7 @@ export const PREFS = {
   'vw.tier': 'perf-mode.ts',
   'vw.doorsmash.v1': 'delivery.ts',
   'vw.street-records.v1': 'street-records.ts',
+  'vw.free-roam.v1': 'free-roam-records.ts',
   'vw.north-beach.v1': 'north-beach.ts',
   'vw.raceTune': 'features/race-tuner.ts',
   'vw.motionblur': 'features/pacing.ts',

@@ -293,7 +293,7 @@ The bridge is driven end to end: from the San Francisco Toll Plaza up the curved
 
 ### Stunts
 
-`engine/page/stunts.ts` scores driving. Five kinds: **drift**, **air**, **spin**, **near miss** and **speed**.
+`engine/page/stunts.ts` scores six kinds of driving stunts.
 
 | Stunt | Scores when |
 | --- | --- |
@@ -302,8 +302,28 @@ The bridge is driven end to end: from the San Francisco Toll Plaza up the curved
 | Spin | Turning fast while sliding: a J-turn past 150 degrees, a spin past 320. |
 | Near miss | Traffic's near-miss event, worth more the faster and closer. |
 | Speed | Above 130 km/h for 2.5 s, repeating every 3 s while sustained until you drop below 118. |
+| Smash | In solo free roam, hit a striped board, break through a fence, knock down a roadside post or bring down scaffolding. Each earns points and restores some boost. Several pieces breaking in the same blow count once. |
 
 Stunts in a row make a **combo**. A stunt of a different kind from the last raises the multiplier by one, up to 5 (`MAX_MULTIPLIER`). The combo banks when 2.8 s pass with no new stunt (`GRACE_SECONDS`, paused while drifting, airborne, or sustaining Speed Demon) or when you get out. A hard impact (over 4.5 m/s), a ridden-vehicle crash event, staying overturned past 0.5 s, or landing on your roof busts it and loses the points; Reset world (`Backspace`) discards any live run without banking it, and also clears live grapple cables, in-flight rockets and fireballs. Records (best combo, longest drift, biggest jump, total banked) are kept in the save as `voxelwright.stunts.v1` ([What the game remembers](#what-the-game-remembers)).
+
+### Street dares
+
+In solo San Francisco, drive up with no job active. The minimap marks the nearest spot. An orange dashed line leads through a shortcut and turns mint when you open it. Follow the line through the start or press **E** (Interact) to line up your car. On touch, tap **Line up**. On a controller, press **D-pad down** to line up or retry. The right bumper still cycles the camera. Leave with **Later**, **Cancel** or **Escape**. Come back around the block to try again.
+
+| Landmark | Approach | Dare |
+| --- | --- | --- |
+| Civic Center | From the City Hall side of the plaza toward McAllister Street | Jump 6 m |
+| Marina Green | Head east across the grass toward Marina Boulevard | Jump 12 m |
+| Pier 39 | East along the Embarcadero | Cross the trap at 72 km/h |
+| Ocean Beach | South on Great Highway | Cross the trap at 96 km/h |
+| Palace of Fine Arts | South on Palace Drive | Drift 8 m |
+| Music Concourse | Northeast through Golden Gate Park | Drift 14 m |
+
+Smash a striped fence, follow the chevrons up the ramp and land on your wheels. Only the sections you break stay open. Hit the wooden scaffold beyond the landing to keep the combo going. In a chase, clip the scaffold on the right just before a speed trap to delay the cars following you. The chevron boards mark the start of a drift zone. Turn and hold Drift when you see **Slide now**, then straighten up. For a speed trap, cross between the boards with the wheels down. Any lane between them counts. The 25 seconds start when you cross the start line. The trap measures your speed and stops the replay at the boards. The target uses your measured speed before rounding for display. Speed follows your display setting. You can set a personal best even if you finish below the target.
+
+Keep a jump or drift clean until the combo banks. Your best slide in the chain counts. Once you land or finish a slide, you can keep the combo going without losing that result to the clock. A wipeout loses the attempt. Press **E** again or tap **Retry** to try with the same car and its current wear and fuel. You can keep driving during a chase, but you have to lose the police before you can move back to the start. A gold **PB** marker on the minimap replays your best run here. On a small map, a gold ring around your arrow means you’re level with it. Each spot keeps its own result across visits, separate from [the North Beach delivery](/gameplay#north-beach-pizza-run).
+
+Outside jobs, a nearby pedestrian can call out a big landing, slide, combo or crash. Tune to local FM to hear about it on air. Bystanders wait at least seven seconds between reactions and the station waits at least eighteen seconds between these reports.
 
 ### Garages
 
@@ -567,7 +587,7 @@ Press **Up Arrow** (or **P** in solo play, or tap the Phone key, a slim voxel ke
 
 ### North Beach pizza run
 
-In solo free roam, open **Phone → DoorSmash → North Beach** and choose **Start at Grant Ave**. Finish any other orders first. Your run starts once the car has settled at pickup and DoorSmash has accepted the order. If you’re already driving, your vehicle stays put until the pickup spot is ready and the order is accepted. Tap **Cargo** to check the food. June is waiting for a pizza and soup on Columbus Avenue. You can reopen DoorSmash to **Seal the soup** before heading down Union Street.
+In solo free roam, open **Phone → DoorSmash → North Beach** and choose **Start at Grant Ave**. Finish any other orders first. Your run starts once the car has settled at pickup and DoorSmash has accepted the order. If you’re already driving, your vehicle stays put until the pickup spot is ready and the order is accepted. Cancel during the move and your car returns to where you were. Once the car settles, cancelling ends the delivery and leaves you at your current location. Tap **Cargo** to check the food. June is waiting for a pizza and soup on Columbus Avenue. You can reopen DoorSmash to **Seal the soup** before heading down Union Street.
 
 - Follow GPS around Washington Square to keep the order intact, or follow the dashed line through the striped fence and over the ramp. The boards you knock out stay gone on a return visit. A hard landing can still shake the food. Police still respond to incidents along both routes. The chase camera eases back in the air unless reduced motion is on.
 - Stop within 10 m of June. Her review depends on what actually made it there. A delivery pays $65 plus any tip. Together with a fresh wallet, that covers **Fit shocks** for $140 on the delivery vehicle. Choose **Upgrades** on the receipt to open **Gear**. A hot, intact order earns **Sea Glass** pearl in Valet.
@@ -768,7 +788,7 @@ Run one from `engine/` with `node test/<name>.mjs`.
 
 | Part | Source | Check |
 | --- | --- | --- |
-| Keys and modes | `engine/page/input.ts`, `engine/page/keys.ts` | `engine/test/keys.mjs`, `engine/test/keys-stay.mjs`, `engine/test/input-stack.mjs` |
+| Keys and modes | `engine/page/input.ts`, `engine/page/keys.ts` | `engine/test/keys.mjs`, `engine/test/keys-stay.mjs`, `games/voxels-world/test/input-stack.mjs` |
 | First view, the PLAY sign & Map Dive | `engine/page/first.ts`, `engine/page/entry.ts`, `engine/page/explore.ts` | `engine/test/sf-entry.mjs`, `engine/test/sf-explore.mjs` |
 | Body, canopy | `engine/page/person.ts` | `engine/test/person.mjs` |
 | Skinned characters, car entry and exit | `engine/page/character-format.ts`, `kits/characters/character-anim.ts`, `kits/characters/characters.ts`, `kits/characters/character-ragdoll.ts`, `kits/characters/character-borrow.ts`, `engine/page/car-entry.ts`, `games/voxels-world/places/sf/main/car-entry-runtime.ts`, `kits/characters/avatar-ctrl.ts`, `engine/sf/character-pack.mjs`, `engine/sf/character-facets.mjs`, `engine/sf/character-render.mjs`, `engine/sf/character-ao.mjs`, `engine/sf/characters/style-c.chr` | `kits/test/character-skin.mjs`, `kits/test/character-motion.mjs`, `kits/test/car-entry-clips.mjs`, `games/voxels-world/test/car-entry.mjs`, `kits/test/car-collision-entry.mjs`, `kits/test/character-gpu.mjs`, `engine/test/character-shadow.mjs` |
@@ -790,6 +810,7 @@ Run one from `engine/` with `node test/<name>.mjs`.
 | Wand, spells | `engine/page/wand.ts`, `engine/page/spells.ts` | `engine/test/wand.mjs`, `engine/test/spells.mjs` |
 | Feedback, telemetry, crash black box, replay & playtests | `engine/page/recorder.ts`, `engine/page/feedback.ts`, `engine/probe/gpu.ts`, `engine/inbox.mjs`, `engine/scan.mjs`, `engine/replay.mjs`, `engine/playtest.mjs` | `games/voxels-world/test/telemetry.mjs`, `engine/test/crash-blackbox.mjs` |
 | Act 0 | `games/voxels-world/places/sf/intro/act-zero.ts`, `games/voxels-world/places/sf/features/intro.ts` | `games/voxels-world/test/act-zero.mjs`, `games/voxels-world/test/sf-act-zero.mjs` |
+| Street dares | `games/voxels-world/places/sf/free-roam.ts`, `games/voxels-world/places/sf/free-roam-spots.ts`, `games/voxels-world/places/sf/street-course.ts` | `games/voxels-world/test/free-roam.mjs`, `games/voxels-world/test/sf-free-roam.mjs --dist dist-sf --spot plaza --phone --reload`, `games/voxels-world/test/sf-free-roam.mjs --dist dist-sf --spot pier --phone --slow` |
 | North Beach | `games/voxels-world/places/sf/north-beach.ts`, `engine/page/street-records.ts` | `games/voxels-world/test/north-beach.mjs`, `engine/test/stunts.mjs`, `games/voxels-world/test/sf-north-beach.mjs` |
 | The highway survey | `games/voxels-world/places/sf/intro/chase-route.ts`, `engine/sf/intro/route.mjs` | `games/voxels-world/test/intro-route.mjs`, `games/voxels-world/test/sf-intro-route.mjs` (a built realm, GPU) |
 | Downtown memory & QA scenarios | `engine/page/scenarios.ts`, `engine/test/scenarios.mjs` | `engine/test/scenarios.mjs --all` (`sf-scenarios`) |

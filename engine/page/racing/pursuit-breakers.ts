@@ -328,10 +328,41 @@ export function containerGate(): BreakerBlueprint {
 // through loose cells at bumper contact, emitting their actual coloured
 // fragments and reporting the cuts to the page (solver_step.rs).
 export const LOOSE = 16
-export function looseTimber(widthM: number) {
-  const bp = timberBarricade(widthM)
+/** Cross-braced work platform over a temporary striped rail. Its entire
+ * frame is loose so a high landing is as real a contact as a low bumper. */
+export function looseScaffold(): BreakerBlueprint {
+  const s = new Sculpt(-3, 4, 19, -13, 14)
+  const pine = kind(WOOD, hue(3, 6)) | LOOSE, shadow = kind(WOOD, hue(2, 9)) | LOOSE
+  const stripe = (_x: number, _y: number, z: number) =>
+    kind(WOOD, Math.floor((z + 18) / 3) % 2 ? grey(1) : hue(2, 4)) | LOOSE
+  // Brace each side bay so the chase camera can follow a car through
+  // the opening even before the next world edit reaches the renderer.
+  const supports = [-13, -9, 8, 12]
+  for (const [i, z] of supports.entries()) {
+    for (const x of [-2, 2]) s.box(x, x + 1, 0, 17, z, z + 1, () => shadow, i + 1)
+    for (const y of [3, 9, 15]) s.box(-2, 3, y, y + 1, z, z + 1, () => pine, i + 1)
+  }
+  for (const z of [-13, 8]) for (const y of [1, 9]) for (let i = 0; i < 8; i++) {
+    const offset = z + Math.round(i * 4 / 7)
+    s.put(1, y + i, offset, pine, PART_HEAD)
+    s.put(1, y + 7 - i, offset, pine, PART_HEAD)
+  }
+  for (const y of [2, 5, 17]) s.box(-3, -2, y, y + 1, -13, 14, stripe, PART_HEAD)
+  s.box(-3, 4, 16, 17, -13, 14, () => pine, PART_HEAD)
+  s.box(-2, -1, 17, 19, -13, 14, () => shadow, PART_HEAD)
+  return finish(s, {
+    kind: 'barricade', title: 'Timber scaffold',
+    pillars: supports.map((_, i) => ({ name: 'frame ' + i, weak: band(BUMPER), material: WOOD, breakKmh: 12 })),
+    minHeld: 3, mount: 'across', fall: 'burst', hinge: [0, 0], kick: 0,
+    releaseSec: 0, rubbleSec: 4, nitro: 0.3, opens: false,
+  })
+}
+
+export function looseTimber(widthM: number, marker = false) {
+  const bp = timberBarricade(widthM, marker)
   const cells = bp.grid.cells
-  for (let i = 0; i < cells.length; i++) if (cells[i]) cells[i] |= LOOSE
+  // Preserve the paint. Traffic treats plaster and roofing as a fallen building.
+  for (let i = 0; i < cells.length; i++) if (cells[i]) cells[i] = (cells[i] & ~15) | WOOD | LOOSE
   return bp
 }
 
@@ -339,13 +370,19 @@ export function looseTimber(widthM: number) {
  * A timber construction barricade across an alley's mouth: four posts and three striped planks. It shuts the alley
  * to the router while it stands; any car through it at more than a walking pace smashes it open, for good.
  */
-export function timberBarricade(widthM = 4.5): BreakerBlueprint {
+export function timberBarricade(widthM = 4.5, marker = false): BreakerBlueprint {
   const hw = Math.max(4, Math.round((widthM * CELLS_PER_M) / STEP / 2))
-  const s = new Sculpt(-2, 2, BUMPER + 1, -hw, hw + 1)
+  const s = new Sculpt(-2, 2, marker ? 13 : BUMPER + 1, -hw, hw + 1)
   const post = kind(WOOD, hue(3, 9))
   const posts = [-hw, -Math.round(hw / 3), Math.round(hw / 3), hw]
   posts.forEach((z, i) => s.box(0, 1, 0, BUMPER, z, z + 1, () => post, i + 1))
   for (const y of [1, 3, 5]) s.box(-1, 0, y, y + 1, -hw, hw + 1, (_, __, z) => (Math.floor((z + hw) / 3) % 2 ? kind(ROOFING, grey(1)) : kind(PLASTER, hue(2, 4))), PART_HEAD)
+  // On a dare the two roadside boards also mark where to start sliding
+  // or cross the speed trap. Keep the chevron above the roof of traffic.
+  if (marker) s.box(-1, 0, 6, 13, -hw, hw + 1, (_, y, z) => {
+    const band = y + Math.floor(Math.abs(z) / 2)
+    return band === 10 || band === 11 ? kind(PLASTER, hue(3, 3)) : kind(ROOFING, grey(12))
+  }, PART_HEAD)
   return finish(s, {
     kind: 'barricade', title: 'Timber construction barricade',
     pillars: posts.map((_, i) => ({ name: `post ${i + 1}`, weak: (b: Box) => b, material: WOOD, breakKmh: 12 })),

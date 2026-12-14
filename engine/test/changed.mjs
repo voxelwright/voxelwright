@@ -161,6 +161,7 @@ export const OUTSIDE_RUNNERS = {
   'far-handover.mjs': { kind: 'sf-closer', reason: 'the far handover from 110 m up is a cross-fade TAA blends, not a checker or a line, and costs under a frame (#1657; built SF, GPU, a few minutes)' },
   'march-cuts.mjs': { kind: 'sf-closer', reason: "the march's per-pixel cuts change what a frame costs and not what it shows: the same picture and fewer steps with each switched off through march.reshade (#704; needs a built SF folder of this checkout, GPU, a minute)" },
   'phone-street-evict.mjs': { kind: 'sf-closer', reason: 'standalone SF phone kerb-car eviction check (needs dist-sf)' },
+  'sf-free-roam.mjs': { kind: 'sf-closer', reason: 'street dares, timber, driving records and retries in a built solo SF realm' },
   'sf-north-beach.mjs': { kind: 'sf-closer', reason: 'North Beach run through the real square with breakable boards, delivery, personal best, upgrade and replay (built SF, WebGPU)' },
   'sf-act-zero.mjs': { kind: 'sf-closer', reason: 'Act 0 in the loaded city, the Bay Bridge, Fremont ramp, boost and garage (built SF, WebGPU)' },
   'sf-intro-chase.mjs': { kind: 'sf-closer', reason: "the intro's chase driven in a built SF realm (GPU, minutes): the pack, the handover, the roadblock, the escape and the HUD over it (test/intro-hud.mjs)" },

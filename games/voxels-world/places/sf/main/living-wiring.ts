@@ -42,7 +42,7 @@ import type { Tracks } from '../../../../../engine/page/tracks.ts'
 import { resolveEngineOut, resolveEngineVent } from '../../../../../engine/page/vent-face.ts'
 import type { rollsOnCarWheels as rollsOnCarWheelsFn } from '../../../../../engine/page/wheel-carve.ts'
 import type { WheelVehicle } from '../../../../../engine/page/wheels.ts'
-import { M, type Core } from '../../../../../engine/page/main/types.ts'
+import { M, type Core, type Went } from '../../../../../engine/page/main/types.ts'
 
 export interface ShadeEntry {
   at: readonly [number, number, number]
@@ -70,6 +70,7 @@ export interface LivingWiringDeps {
   readonly march: Pick<Marcher, 'rain' | 'day'>
   readonly getMe: () => Me
   readonly moving: Map<number, Piece>
+  readonly went: WeakMap<Piece, Went>
   readonly wheelsOff: ReadonlyMap<number, number>
   readonly lookFaces: WeakMap<Uint16Array, Map<string, Born>>
   readonly smoothing: Map<Born, Piece[]>
@@ -234,6 +235,7 @@ export function createLivingWiring(deps: LivingWiringDeps): LivingWiringControll
     send: (ask) => { if (!far) mover.postMessage(ask) },
     wake,
     piece: (id) => moving.get(id),
+    reported: piece => deps.went.get(piece),
     look: (kinds, size, opts) => {
       if (opts?.meshOnly) {
         const piece = falling.add({
