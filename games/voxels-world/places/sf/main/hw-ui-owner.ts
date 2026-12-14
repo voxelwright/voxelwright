@@ -2,6 +2,7 @@
 // device there is. A tier that does not want it compiles none of its pipelines. One that does compiles all of them
 // behind the loader, as a warm-up provider (#1736): compiled lazily in play they stalled an iPhone's frames.
 import { hwGpuDecision, hwUiSwitch } from '../../../../../engine/page/hw-ui/dom.ts'
+import { isLoaderDismissed } from '../../../../../engine/page/pipeline-registry.ts'
 import type { EngineContext } from '../../../../../engine/runtime/create-engine.ts'
 import type { GameServices } from './services.ts'
 
@@ -69,7 +70,8 @@ export function createHwUiOwner() {
               canvas: env.canvas,
               display: DISPLAY_TRANSFORM_WGSL,
               lowGpu: () => gpuSvc.graphics!.activeTier === 'min',
-              prewarm: true,
+              // All variants behind the loader; in play (a tier raised to med) only those asked for, one at a time.
+              prewarm: !isLoaderDismissed(curDev),
             })
           })
       })

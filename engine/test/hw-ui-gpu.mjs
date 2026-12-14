@@ -1433,7 +1433,7 @@ await check('lazy hw-ui prewarm() compiles every pipeline either path asks for, 
 await check('the SF page mounts hw-ui behind the loader as a warm-up provider and prewarms it (#1736)', () => {
   const ownerSrc = read('../games/voxels-world/places/sf/main/hw-ui-owner.ts')
   assert.match(ownerSrc, /registerWarmupProvider\(\{[\s\S]{0,80}id: 'hw-ui'/, 'hw-ui-owner registers a hw-ui warm-up provider')
-  assert.match(ownerSrc, /prewarm: true/, 'the page mounts hw-ui with prewarm')
+  assert.match(ownerSrc, /prewarm: !isLoaderDismissed\(curDev\)/, 'the page prewarms hw-ui only behind the loader')
 })
 
 await check('main.ts gates hw-ui behind hwGpuDecision (zero compile on min tier), defers boot mount, and lazy-mounts on tier upgrade (#1573)', () => {

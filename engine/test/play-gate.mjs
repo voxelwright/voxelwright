@@ -12,7 +12,8 @@
 //                           [--shots folder [--shot-every 2]] [--crowd N]
 //
 //   --profile  the window: `desktop-ultrawide` is the owner's (3384 x 1289 at 1), `desktop` 1920 x 1080, `phone` an
-//              iPhone's (440 x 755 at 3, touch), `phone-landscape` one held sideways (826 x 378 at 3)
+//              iPhone's (440 x 755 at 3, touch), `phone-landscape` one held sideways (826 x 378 at 3); on either a
+//              pipeline compiled in play after the loader fails the run (#1736)
 //   --prefs    the saved Graphics setting: `auto` is a first visit (the page detects its tier), a tier's name is that
 //              tier chosen in Settings, as the owner's desktop has `ultra`
 //   --url      a deployed site (what players have now); otherwise this checkout's page (or `--code`'s) over a built
@@ -696,6 +697,10 @@ try {
     code = 3
   } else if (pageErrors.length) {
     console.error(`\nFAILED\n  page errors: ${pageErrors.join(' | ')}`)
+    code = 1
+  } else if (profileName.startsWith('phone') && (got.pipelines?.latePipelineCompiles ?? 0) > 0) {
+    // On a phone a pipeline compiled in play held whole frames (#1736): every one belongs in the boot warm-up.
+    console.error(`\nFAILED: ${got.pipelines.latePipelineCompiles} pipeline(s) compiled in play after the loader: ${(got.pipelines.lateCompiles ?? []).map((c) => c.label).join(', ')}`)
     code = 1
   } else if (huskLoad && !huskLoad.ok) {
     console.error(`\nFAILED: the mesh car's load (${huskLoad.failures.map((x) => x.rule).join(', ')})`)
