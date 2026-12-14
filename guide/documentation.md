@@ -9,7 +9,7 @@ Five checks run in `npm run check -- --ci`:
 
 - **`skills`** checks every skill's YAML frontmatter and its `.claude/skills/` symlink.
 - **`docs`** compares each page with the source it is bound to, and checks every path, link, command and flag it mentions.
-- **`docs-mentions`** runs the unit tests for the docs, coverage, mentions and skills gates, and for the stamps merge driver.
+- **`docs-mentions`** runs the unit tests for the docs, coverage, mentions and skills gates, for the stamps merge driver, and for the dev-blog capture harvest's exclusion and thinning rules.
 - **`docs-coverage`** fails a branch that changes a component's source without touching any of that component's pages.
 - **`docs-site`** builds `guide/` with the Mintlify CLI and checks its links.
 

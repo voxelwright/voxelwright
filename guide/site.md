@@ -78,6 +78,8 @@ Posts may use four custom elements, each as its own block. The build fails if a 
 
 Code blocks are highlighted by Shiki at build time: one dark theme on pages and the GitHub light and dark pair in the feed.
 
+Historical media for posts (before/after comparisons, gameplay clips, trailers, and UI snapshots) lives in the `dev-blog/` folder of the owner's private backup and is queried or scaffolded into `services/site/posts/<slug>/index.md` (`draft: true`) via [scripts/devblog-media.mjs](https://github.com/voxelwright/voxelwright/blob/main/scripts/devblog-media.mjs) and the `dev-blog` agent skill. New captures from worktrees and caches are backed up into the `dev-blog` inbox every night by [scripts/devblog-harvest.mjs](https://github.com/voxelwright/voxelwright/blob/main/scripts/devblog-harvest.mjs), so worktrees and caches can be deleted without losing them.
+
 ## AI sessions
 
 An `ai-session` block shows a conversation with a coding agent like a code block: numbered exchanges, the person's prompts, each agent's replies with its model and maker, decisions, and tool calls and subagents folded into one line each. Its file is `ai-session/1`, a small tool-neutral JSON format defined in [lib/session/format.mjs](https://github.com/voxelwright/voxelwright/blob/main/services/site/lib/session/format.mjs).

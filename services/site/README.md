@@ -63,6 +63,18 @@ npm run session -- cut posts/<slug>/founding.session.json t4,t9-t12
 
 Redaction runs before anything is written, and the build checks every session again. The format and the import options are in [notes/ai-session-format.md](notes/ai-session-format.md).
 
+## Dev blog media library
+
+Historical screenshots, before/after pairs (`__before`, `__after`, `__compare`), gameplay clips, and trailers are organized in the `dev-blog/` folder of the owner's private backup and indexed via `scripts/devblog-media.mjs`. `scripts/devblog-harvest.mjs` backs up new captures into the `dev-blog` inbox nightly:
+
+```sh
+node ../scripts/devblog-media.mjs sync-catalog --pull
+node ../scripts/devblog-media.mjs search "buildings" --type compare
+node ../scripts/devblog-media.mjs draft my-post --title "Working Title" --milestones "<topic/folder>" --upload
+```
+
+The `dev-blog` skill (`.agents/skills/dev-blog/SKILL.md`) teaches agents how to gather material and scaffold `posts/<slug>/index.md` (`draft: true`) with an outline and media ready for writing without writing the prose.
+
 ## Settings
 
 `site.config.mjs` holds the title, description, origin (`https://zahynailo.dev`), `base: "/blog/"`, social links, `flags` and `negotiateMarkdown`.

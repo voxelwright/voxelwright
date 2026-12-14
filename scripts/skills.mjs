@@ -54,6 +54,8 @@ export const AREA_RULES = [
   [/^engine\/(rules\/|world\.mjs$|plugins(\.mjs|\/))/, ['game-mechanics', 'game-design', 'code-craft', 'developer-experience']],
   [/^engine\/sound\//, ['google-ai-audio', 'game-sound', 'sound-judge']],
   [/^deploy\//, ['sf-sky', 'developer-experience', 'lobby-transport']],
+  [/^services\/site\/posts\//, ['dev-blog', 'site-craft']],
+  [/^scripts\/devblog-(media|harvest)(\.test)?\.mjs$/, ['dev-blog', 'developer-experience']],
   [/^site\//, ['site-craft', 'developer-experience']],
   [/^master\//, ['master-server', 'lobby-transport']],
   [/^scripts\/|^\.github\/workflows\//, ['developer-experience', 'documentation-maintenance', 'agentic-development']],

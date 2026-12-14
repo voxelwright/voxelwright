@@ -1428,7 +1428,7 @@
     "engine/page/hud-enter.ts": "lines:^export const ENTER_|^const LOOKING =|^return ahead\\(|^if \\(offer && touch\\)|textContent = pad \\?",
     "engine/page/connect.ts": "lines:Forget this key",
     "engine/sf/boards.json": "lines:\"text\": \"PLAY\\\\nFREE ROAM\"",
-    "engine/page/realm-ui/controls.ts": "lines:Your AI…"
+    "engine/page/realm-ui/controls.ts": "lines:Your AI\u2026"
   },
   "guide/racing.md": {
     "engine/page/racing/courses.ts": "lines:^export const (COURSES_SCHEMA|COURSES_FRAME|SF_BOUNDS|SF_WORLD_BOX|ROAD_MAX_M|GATE_RADIUS_M|MAX_LAPS) =|^export (async )?function ",
@@ -1571,7 +1571,7 @@
     "services/deploy/studio.mjs": "lines:export const AUDIO_STUDIO|engine/page/valet/suv-Red",
     "services/deploy/studio-render.mjs": "file",
     "services/deploy/studio-optics.mjs": "file",
-    "services/deploy/finish-page.mjs": "lines:^\\['(podium|audio|finish)'|STUDIO HUB · VW-00|SIGNAL DESK · SD-01|^const (colors|mats) =|HARDWARE FINISH",
+    "services/deploy/finish-page.mjs": "lines:^\\['(podium|audio|finish)'|STUDIO HUB \u00b7 VW-00|SIGNAL DESK \u00b7 SD-01|^const (colors|mats) =|HARDWARE FINISH",
     "engine/sf/workbench.mjs": "lines:^export function parsePaint|--paint r,g,b|action: 'setPaint'|const parts = Array.isArray\\(raw\\)|const rgb = parts.map|const renderer = paint|rgb.length !== 3|if \\(paint \\|\\| renderer|hasFlag\\('paint'\\) && flag|parseLamps|buildHuskStageCore|setHuskDisplay"
   },
   "guide/village.md": {
@@ -1759,5 +1759,8 @@
     "tools/hms1/shader.wgsl": "lines:^struct OemMaterial|^fn oemReflect",
     "tools/hms1/verify.py": "lines:^def acceptance|result\\(\"Alloy held-out log RMSE\"",
     "tools/hms1/results/residuals.json": "lines:all_log_rmse"
+  },
+  ".agents/skills/dev-blog/SKILL.md": {
+    "scripts/devblog-media.mjs": "lines:^export const (REMOTE|CACHE_DIR|TOPICS|EXCLUDE_DIRS)|^export function (makeSideBySide|convertWebmToMp4|buildCatalog|isExcluded)"
   }
 }

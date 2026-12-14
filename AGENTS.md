@@ -306,8 +306,12 @@ machines that need access are already connected, or ask the owner.
   `~/.village/handoffs/`.
 - `dev-blog/` — curated screenshots and clips grouped by topic
   (`00-highlights-and-trailers/` through `07-studio-and-tools/`, indexed by
-  `CATALOG.md` and `catalog.json`), `drafts/`, and historical capture archives
-  under `raw-archives/`.
+  `CATALOG.md` and `catalog.json`), `drafts/`, historical capture archives
+  under `raw-archives/`, and `inbox/<YYYY-MM>/<date>_<issue>-<label>/`, where
+  `scripts/devblog-harvest.mjs` backs up new captures from worktrees, `~/.cache`
+  and `~/.village/engine` every night (uncurated, one `NOTES.md` per folder).
+  Before deleting a worktree or cache folder, `node scripts/devblog-harvest.mjs
+  --verify <dir>` must exit 0.
 - `logs/` — archived `dispatch-log.jsonl`.
 
 ## Privacy and authority
