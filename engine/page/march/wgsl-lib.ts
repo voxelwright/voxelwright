@@ -212,9 +212,9 @@ fn bayer4x4(px: vec2f) -> f32 {
   );
   return (M[idx] + 0.5) * (1.0 / 16.0);
 }
-// Half the band's depth in cells for a reach (cells): 50 m, and never more than a tenth of a short reach.
+// Half the band's depth in cells for a reach (cells): 50 m (FAR_HANDOVER_MAX_HALF_CELLS), capped at a tenth of a short reach.
 fn handoverBand(reach: f32) -> f32 {
-  return ${FAR_NOISE_HARD ? '0.0' : `select(0.0, min(${FAR_HANDOVER_MAX_HALF_CELLS}.0, reach * 0.1), reach >= 500.0)`};
+  return ${FAR_NOISE_HARD ? '0.0' : 'select(0.0, min(500.0, reach * 0.1), reach >= 500.0)'};
 }
 // The frame's place in TAA's Halton cycle, from its jitter (\`jit\`, render pixels in [-0.5, 0.5]): the jitter's x is
 // the cycle's index in base 2 read backwards (taa-config.ts haltonJitter), so its bits reversed give the index back.
