@@ -147,6 +147,12 @@ export interface WorldOptions {
   maxWorkerWasmBytes?: number
   /** Minimum ms between lossless maker worker recycles (#544). Defaults to 15_000 ms. */
   recycleCooldownMs?: number
+  /** Enables compact phone 8×8 L0 symmetric centering and 1-sector outer halo staging (#1659). Defaults to `DEVICE === 'phone'`. */
+  compactL0?: boolean
+  /** Overrides `stageAhead` byte ceiling (bytes) for deterministic staging tests (#1659). */
+  maxStagedBytes?: number
+  /** Overrides `stageAhead` entry count ceiling for deterministic staging tests (#1659). */
+  maxStagedCount?: number
   /** Pure Studio Podium world mode (#630): flat floor + turntable with zero buildings/roads. */
   podium?: boolean
   /** The street's lamps, signs and poles are cells in this picture: whoever draws it has no shapes of its own for them (#1450). */
@@ -723,6 +729,19 @@ export class World {
   private stagedBytes = 0
   private stagedClaimedThisPlan = 0
   stagedHits = 0
+  stagedEvictions = 0
+  workerRecycles = 0
+  private readonly compactL0Enabled: boolean
+  private readonly maxStagedBytesOverride: number | undefined
+  private readonly maxStagedCountOverride: number | undefined
+  /** Current bytes held in the ahead/halo staging cache (`stageAhead`, #1659). */
+  get stagedByteCount(): number { return this.stagedBytes }
+  /** Current number of columns held in the ahead/halo staging cache (`stageAhead`, #1659). */
+  get stagedCount(): number { return this.staged.size }
+  /** True only for a compact 8×8 L0 box on the phone tier (or explicit `compactL0` option), keeping desktop/handheld forward bias untouched (#1659). */
+  private isCompactPhoneL0(level: Level | undefined): boolean {
+    return Boolean(this.compactL0Enabled && level && level.index === 0 && level.grid[0] <= 8 && level.grid[2] <= 8)
+  }
   private nextId = 1
   // Column IDs increase for the lifetime of this World, including across reloads.
   private firstCoreAsk = 1
@@ -840,7 +859,7 @@ export class World {
   setStreamHint(hint: StreamHint | null) {
     // The predictor reuses one object, so keep the previous signature separately.
     if (this.hintSignature !== hint?.signature) this.plan = true
-    if (!hint && this.streamHint && (this.levels[0]?.grid[0] ?? 16) > 8) this.clearStaged()
+    if (!hint && this.streamHint && !this.isCompactPhoneL0(this.levels[0])) this.clearStaged()
     this.hintSignature = hint?.signature
     this.streamHint = hint
   }
@@ -876,6 +895,9 @@ export class World {
     this.maxWorkerWasmBytes = options.maxWorkerWasmBytes ?? (DEVICE === 'phone' ? 24 << 20 : Infinity)
     this.workerGrowthHeadroomBytes = DEVICE === 'phone' ? 24 << 20 : 32 << 20
     this.recycleCooldownMs = options.recycleCooldownMs ?? (DEVICE === 'phone' ? 10_000 : 20_000)
+    this.compactL0Enabled = options.compactL0 ?? (DEVICE === 'phone')
+    this.maxStagedBytesOverride = options.maxStagedBytes
+    this.maxStagedCountOverride = options.maxStagedCount
     this.uploadBudgetBytes = DEVICE === 'phone' ? SECTOR_UPLOAD_BUDGET_PHONE_BYTES : SECTOR_UPLOAD_BUDGET_DESKTOP_BYTES
     this.maxBreadcrumbCache = DEVICE === 'phone' ? 96 : 128
     const { grid, levels, poolWords } = options
@@ -980,7 +1002,7 @@ export class World {
       slot.askedInfo.delete(msg.id)
       const ahead = this.aheadJobs.get(msg.id)
       this.aheadJobs.delete(msg.id)
-      const allowAhead = this.streamHint || (msg.level === 0 && (this.levels[0]?.grid[0] ?? 16) <= 8)
+      const allowAhead = this.streamHint || (msg.level === 0 && this.isCompactPhoneL0(this.levels[0]))
       if (ahead !== undefined && !staleCore && allowAhead && !msg.lacking && !msg.refused) {
         this.stageAhead(ahead, msg)
       } else if (staleCore || ahead !== undefined) {
@@ -1127,6 +1149,7 @@ export class World {
   private recycle(slot: Maker) {
     const at = this.workers.indexOf(slot)
     if (at < 0) return
+    this.workerRecycles++
     this.lastRecycleAt = performance.now()
     slot.worker.terminate()
     this.workers[at] = this.hire(slot.consecutiveHardRecycles)
@@ -2220,7 +2243,7 @@ export class World {
   private parkBreadcrumb(level: Level, slot: number, sx: number, sy: number, sz: number, now: number): boolean {
     if (level.index > 1 || this.maxBreadcrumbCache <= 0) return false
     if (level.state[slot] !== READY || level.at[slot] < 0 || level.previousCore?.[slot]) return false
-    const keepCompactL0 = level.index === 0 && level.grid[0] <= 8 && this.pool.used < this.pool.capacity * 0.75
+    const keepCompactL0 = this.isCompactPhoneL0(level) && this.pool.used < this.pool.capacity * 0.75
     if (!keepCompactL0 && !this.isBreadcrumbColumn(level.index, sx, sz, now) && !(this.raceLine && !level.index && this.protectedColumn(0, sx, sz))) return false
     if (this.pool.used > this.pool.capacity * 0.85) return false
     const key = breadcrumbSectorKey(level.index, sx, sy, sz)
@@ -2415,7 +2438,7 @@ export class World {
       // A smaller box cannot cover that skirt. Preserve its velocity bias
       // instead of sacrificing another one or two sectors of forward reach.
       let ox: number, oz: number
-      if (level.index === 0 && g[0] <= 8 && g[2] <= 8) {
+      if (this.isCompactPhoneL0(level)) {
         // Compact phone 8×8 L0 box (51.2 m): center symmetrically on the nearest sector boundary with zero
         // forward bias so all four edges stay 22.4-28.8 m from the eye (outside the 20 m audit radius) and
         // braking, cornering, or dismounting never drops columns inside 20 m (#1659).
@@ -2986,6 +3009,31 @@ export class World {
     return newlyLate
   }
 
+  private stagedLimits(): readonly [number, number] {
+    return [
+      this.maxStagedBytesOverride ?? (DEVICE === 'phone' ? 4 : 32) * 1024 * 1024,
+      this.maxStagedCountOverride ?? (DEVICE === 'phone' ? 64 : 384),
+    ]
+  }
+
+  /** Drops staged entries left far behind the moving boxes on compact phone L0/L1 before planning new ahead asks (#1659). */
+  private pruneStaleStaged() {
+    if (!this.compactL0Enabled || !this.staged.size) return
+    for (const [key, msg] of this.staged) {
+      const lvl = this.levels[msg.level]
+      if (!lvl) continue
+      const pad = msg.level === 0 ? 3 : 2
+      const o = lvl.origin, g = lvl.grid
+      if (msg.sx < o[0] - pad || msg.sx >= o[0] + g[0] + pad || msg.sz < o[2] - pad || msg.sz >= o[2] + g[2] + pad) {
+        const old = this.unstage(key)
+        if (old) {
+          releaseBuffer(old.words.buffer)
+          releaseBuffer(old.sizes.buffer)
+        }
+      }
+    }
+  }
+
   private stageAhead(key: number, msg: Answer) {
     if (this.staged.has(key)) {
       releaseBuffer(msg.words.buffer)
@@ -2995,11 +3043,11 @@ export class World {
     msg.furniture = undefined
     this.staged.set(key, msg)
     this.stagedBytes += msg.words.buffer.byteLength + msg.sizes.buffer.byteLength
-    const limit = (DEVICE === 'phone' ? 2 : 32) * 1024 * 1024
-    const maxCount = DEVICE === 'phone' ? 48 : 384
+    const [limit, maxCount] = this.stagedLimits()
     while (this.stagedBytes > limit || this.staged.size > maxCount) {
       const first = this.staged.keys().next().value!
       const old = this.unstage(first)!
+      this.stagedEvictions++
       releaseBuffer(old.words.buffer)
       releaseBuffer(old.sizes.buffer)
     }
@@ -3014,38 +3062,43 @@ export class World {
     return msg
   }
 
-  private planAhead(level: Level, hint: StreamHint) {
-    const o = level.origin, g = level.grid, li = level.index, width = li ? 2 : 4
+  private planAhead(level: Level, hint: StreamHint, queuedAhead: Set<number>, maxNewAhead: number) {
+    const o = level.origin, g = level.grid, li = level.index
+    const width = this.compactL0Enabled ? (li ? 1 : 2) : (li ? 2 : 4)
     const size = (SIDE << li) / 10
     const busy = new Set(this.aheadJobs.values())
     for (let sz = o[2] - width; sz < o[2] + g[2] + width; sz++) {
       for (let sx = o[0] - width; sx < o[0] + g[0] + width; sx++) {
+        if (queuedAhead.size >= maxNewAhead) return
         if (this.inBoxXZ(level, sx, sz)) continue
         const key = columnKey(li, sx, sz)
-        if (busy.has(key) || this.staged.has(key) || this.holdOff.has(key)) continue
+        if (busy.has(key) || queuedAhead.has(key) || this.staged.has(key) || this.holdOff.has(key)) continue
         const weight = corridorWeight(hint, (sx + 0.5) * size, (sz + 0.5) * size, li ? 112 : 24)
         if (!weight) continue
         const edge = Math.max(o[0] - sx, sx - o[0] - g[0] + 1, o[2] - sz, sz - o[2] - g[2] + 1)
+        queuedAhead.add(key)
         this.asks.push({ level: li, sx, sz, y0: o[1], y1: o[1] + g[1] - 1, rank: 5 + edge + (1 - weight) * 8, ahead: true })
       }
     }
   }
 
   /** Pre-bakes the 1-sector outer perimeter around a compact 8×8 L0 box into `staged` so box shifts hit 0 ms cache (#1659). */
-  private planCompactL0Halo(level: Level, eye: readonly [number, number, number], lx: number, lz: number) {
+  private planCompactL0Halo(level: Level, eye: readonly [number, number, number], lx: number, lz: number, queuedAhead: Set<number>, maxNewAhead: number) {
     const o = level.origin, g = level.grid, size = SIDE
     const busy = new Set(this.aheadJobs.values())
     for (let sz = o[2] - 1; sz <= o[2] + g[2]; sz++) {
       for (let sx = o[0] - 1; sx <= o[0] + g[0]; sx++) {
+        if (queuedAhead.size >= maxNewAhead) return
         if (sx >= o[0] && sx < o[0] + g[0] && sz >= o[2] && sz < o[2] + g[2]) continue
         const key = columnKey(0, sx, sz)
-        if (busy.has(key) || this.staged.has(key) || this.holdOff.has(key)) continue
+        if (busy.has(key) || queuedAhead.has(key) || this.staged.has(key) || this.holdOff.has(key)) continue
         const cx = (sx + 0.5) * size, cz = (sz + 0.5) * size
         const dist = Math.hypot(cx - eye[0], cz - eye[2])
         if (dist > 360) continue
         const inF = !this.hasFrustum || this.columnInFrustum(level, sx, sz)
         if (!inF && dist > 300) continue
         const far = askAway(cx, cz, eye[0], eye[2], lx, lz, size)
+        queuedAhead.add(key)
         this.asks.push({ level: 0, sx, sz, y0: o[1], y1: o[1] + g[1] - 1, rank: 5.5 + far + (inF ? 0 : 2), ahead: true })
       }
     }
@@ -3055,6 +3108,12 @@ export class World {
   private replan(eye: readonly [number, number, number]) {
     this.plan = false
     this.asks.length = 0
+    this.pruneStaleStaged()
+    const [stagedLimit, stagedMaxCount] = this.stagedLimits()
+    const queuedAhead = new Set<number>()
+    const maxNewAhead = this.compactL0Enabled
+      ? (this.stagedBytes >= stagedLimit * 0.9 ? 0 : Math.max(0, stagedMaxCount - this.staged.size - this.aheadJobs.size))
+      : Infinity
     const now = performance.now()
     for (const level of this.levels) {
       const g = level.grid, o = level.origin, size = SIDE << level.index
@@ -3129,8 +3188,8 @@ export class World {
         }
       }
       if (changed) level.statsDirty = true
-      if (this.streamHint && level.index < 2 && !this.frustumOnly) this.planAhead(level, this.streamHint)
-      if (!this.podium && !this.frustumOnly && !this.restsWhenWhole && !this.unseen && level.index === 0 && g[0] <= 8 && g[2] <= 8) this.planCompactL0Halo(level, eye, lx, lz)
+      if (!this.podium && !this.frustumOnly && !this.restsWhenWhole && !this.unseen && this.isCompactPhoneL0(level)) this.planCompactL0Halo(level, eye, lx, lz, queuedAhead, maxNewAhead)
+      if (this.streamHint && level.index < 2 && !this.frustumOnly) this.planAhead(level, this.streamHint, queuedAhead, maxNewAhead)
     }
     this.asks.sort((a, b) => b.rank - a.rank)
   }
@@ -3182,7 +3241,7 @@ export class World {
         level.statsDirty = true
         const timed = streamOn(), r0 = timed ? performance.now() : 0
         const reach = this.getReach(ask.level, ask.sx, ask.sz)
-        const allowHalo = ask.level === 0 && level.grid[0] <= 8 && level.grid[2] <= 8
+        const allowHalo = this.isCompactPhoneL0(level)
         const insideBox = ask.sx >= level.origin[0] && ask.sx < level.origin[0] + level.grid[0] && ask.sz >= level.origin[2] && ask.sz < level.origin[2] + level.grid[2]
         if (ask.ahead && (reach.length || (!this.streamHint && !allowHalo) || (allowHalo ? insideBox : this.inBoxXZ(level, ask.sx, ask.sz)))) continue
         if (timed) this.sentReachMs += performance.now() - r0

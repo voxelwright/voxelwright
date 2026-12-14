@@ -1746,10 +1746,10 @@ async function cookTile(raw: ArrayBuffer, stripWires: boolean): Promise<ArrayBuf
 /**
  * Bounds concurrent in-flight raw tile fetches + `bay-cook` jobs on phones (#1659): during boot, 30+ tiles
  * arriving together queue ~50 MB of raw `BAY1` ArrayBuffers behind the single serial cook worker before
- * `trimHeld()` can evict anything. Keeping 4 in-flight (with L0 prioritized) keeps `bay-cook` saturated
- * while capping in-flight raw tile RAM to ~6 MB.
+ * `trimHeld()` can evict anything. Keeping 2 in-flight (1 fetching while 1 cooks, L0 prioritized) keeps
+ * serial `bay-cook` saturated while capping in-flight raw tile RAM to ~3 MB.
  */
-const MAX_PHONE_INFLIGHT_TILES = 4
+const MAX_PHONE_INFLIGHT_TILES = 2
 let phoneInFlightTiles = 0
 const phoneTileQueue: { priority: number; run: () => void }[] = []
 function runBoundedPhoneTile<T>(level: number, fn: () => Promise<T>): Promise<T> {
@@ -2173,36 +2173,88 @@ export function shareCore(worker: Worker): Worker {
   return worker
 }
 
-let phoneShareChain: Promise<void> = Promise.resolve()
-let activeShareHandoffs = 0
-let mainPacksApplied = false
-let mainPackReleaseTimer: ReturnType<typeof setTimeout> | null = null
-let ownedLandmarksBuf: ArrayBuffer | null = null
-let ownedKerbsBuf: ArrayBuffer | null = null
+export type StaticPackKind = 'landmarks' | 'kerbs'
+export interface PackReleaseGuard {
+  beginPrepare(): void
+  endPrepare(applied: boolean): void
+  beginHandoff(): void
+  endHandoff(): void
+  track(kind: StaticPackKind, buf: ArrayBuffer): void
+  clear(): void
+  readonly activePrepares: number
+  readonly activeHandoffs: number
+  readonly applied: boolean
+  readonly scheduled: boolean
+  readonly releasedCount: number
+}
+/**
+ * Guards main-thread static-pack (`landmarks.bin` + `kerbs.bin`) ArrayBuffer reclamation on non-isolated phones
+ * (#1659): never releases while any page prepare or worker handoff is active, detaches buffers cleanly once idle,
+ * and clears cached promises so a later recycled worker re-fetches intact buffers instead of reading detached ones.
+ */
+export function createPackReleaseGuard(opts: {
+  canRelease: () => boolean
+  onRelease: (kind: StaticPackKind, buf: ArrayBuffer) => void
+  delayMs?: number
+}): PackReleaseGuard {
+  const delayMs = opts.delayMs ?? 300
+  const tracked: { landmarks: ArrayBuffer | null; kerbs: ArrayBuffer | null } = { landmarks: null, kerbs: null }
+  let activePrepares = 0
+  let activeHandoffs = 0
+  let applied = false
+  let releasedCount = 0
+  let timer: ReturnType<typeof setTimeout> | null = null
+  const clear = () => {
+    if (timer !== null) { clearTimeout(timer); timer = null }
+  }
+  const canRunNow = () => opts.canRelease() && applied && activePrepares === 0 && activeHandoffs === 0
+  const schedule = () => {
+    if (!canRunNow()) return
+    clear()
+    timer = setTimeout(() => {
+      timer = null
+      if (!canRunNow()) return
+      for (const kind of ['landmarks', 'kerbs'] as const) {
+        const buf = tracked[kind]
+        if (!buf) continue
+        tracked[kind] = null
+        releasedCount++
+        opts.onRelease(kind, buf)
+      }
+    }, delayMs)
+  }
+  return {
+    beginPrepare() { activePrepares++; clear() },
+    endPrepare(ok: boolean) {
+      activePrepares = Math.max(0, activePrepares - 1)
+      if (ok) applied = true
+      if (activePrepares === 0) schedule()
+    },
+    beginHandoff() { activeHandoffs++; clear() },
+    endHandoff() {
+      activeHandoffs = Math.max(0, activeHandoffs - 1)
+      if (activeHandoffs === 0) schedule()
+    },
+    track(kind, buf) { tracked[kind] = buf },
+    clear,
+    get activePrepares() { return activePrepares },
+    get activeHandoffs() { return activeHandoffs },
+    get applied() { return applied },
+    get scheduled() { return timer !== null },
+    get releasedCount() { return releasedCount },
+  }
+}
 
-function clearMainPackRelease() {
-  if (mainPackReleaseTimer !== null) { clearTimeout(mainPackReleaseTimer); mainPackReleaseTimer = null }
-}
-function scheduleMainPackRelease() {
-  if (!owns || DEVICE !== 'phone' || canShareBuffer() || !mainPacksApplied || activeShareHandoffs > 0) return
-  clearMainPackRelease()
-  mainPackReleaseTimer = setTimeout(() => {
-    mainPackReleaseTimer = null
-    if (!owns || DEVICE !== 'phone' || canShareBuffer() || !mainPacksApplied || activeShareHandoffs > 0) return
-    if (ownedLandmarksBuf) {
-      const buf = ownedLandmarksBuf
-      ownedLandmarksBuf = null
-      landmarksPack = null
-      releaseBuffer(buf)
-    }
-    if (ownedKerbsBuf) {
-      const buf = ownedKerbsBuf
-      ownedKerbsBuf = null
-      kerbing = null
-      releaseBuffer(buf)
-    }
-  }, 2500)
-}
+let phoneShareChain: Promise<void> = Promise.resolve()
+const mainPackReleaseGuard = createPackReleaseGuard({
+  canRelease: () => owns && DEVICE === 'phone' && !canShareBuffer(),
+  onRelease: (kind, buf) => {
+    if (kind === 'landmarks') landmarksPack = null
+    else kerbing = null
+    releaseBuffer(buf)
+  },
+  delayMs: 300,
+})
 
 /**
  * The page's side: gives a worker the compiled Wasm module immediately, then a port to ask for tiles on (where it
@@ -2268,8 +2320,7 @@ export function share(worker: Worker, roadContacts = false, source?: {
   // On non-isolated phones (`!canShareBuffer()`), serialize the 26 MB static-pack structured-clone handoff one worker
   // at a time so 3 workers never clone `landmarks.bin` simultaneously onto the boot peak (#1659).
   const serializePhoneHandoff = owns && DEVICE === 'phone' && !canShareBuffer() && typeof document !== 'undefined'
-  activeShareHandoffs++
-  clearMainPackRelease()
+  mainPackReleaseGuard.beginHandoff()
   const runHandoff = async () => {
     try {
       const [levels, h, sq, kb, br, lm, tn, rl] = await Promise.all([
@@ -2294,8 +2345,7 @@ export function share(worker: Worker, roadContacts = false, source?: {
         })
       }
     } finally {
-      activeShareHandoffs = Math.max(0, activeShareHandoffs - 1)
-      if (activeShareHandoffs === 0) scheduleMainPackRelease()
+      mainPackReleaseGuard.endHandoff()
     }
   }
   if (serializePhoneHandoff) {
@@ -2529,7 +2579,11 @@ export async function prepare<T>(instance: object, opts?: PrepareOptions): Promi
 type PrepareOptions = { signal?: AbortSignal; deferSurvey?: boolean; roadMarks?: Uint8Array }
 
 async function prepareRegistered(core: Core, opts?: PrepareOptions) {
-  if (owns) { mainPacksApplied = false; clearMainPackRelease() }
+  let prepareTracked = false
+  let prepareHandedOff = false
+  let prepareApplied = false
+  if (owns) { mainPackReleaseGuard.beginPrepare(); prepareTracked = true }
+  try {
   if (STREAM) core.bay_begin()
   // Landmarks by rule (#450, core/src/heroes.rs): every core is told where each stands before it makes a sector.
   // `?heroes=0` leaves them out (as the tiles have the place), for what they cost.
@@ -2589,11 +2643,17 @@ async function prepareRegistered(core: Core, opts?: PrepareOptions) {
     const kDone = kerbsAppliedEarly
       ? Promise.resolve()
       : kerbsP.then((kerbs) => { applyKerbs(core, kerbs) })
-    const pending = Promise.all([kDone, bDone]).then(() => {
-      try { core.bay_room(0); core.bay_trim_lean?.() } catch { /* ignore */ }
-      mainPacksApplied = true
-      scheduleMainPackRelease()
-    })
+    prepareHandedOff = true
+    const pending = Promise.all([kDone, bDone]).then(
+      () => {
+        try { core.bay_room(0); core.bay_trim_lean?.() } catch { /* ignore */ }
+        mainPackReleaseGuard.endPrepare(true)
+      },
+      (err) => {
+        mainPackReleaseGuard.endPrepare(false)
+        throw err
+      },
+    )
     pending.catch(() => {})
     // Wait for the initial `bridges.bin` install attempt before ingesting raw fine `BAY1` fallback tiles;
     // `bay.rs` skips `level_street_mounds` whenever `bridges.bin` was missing or invalid, so a missing or
@@ -2603,8 +2663,7 @@ async function prepareRegistered(core: Core, opts?: PrepareOptions) {
   } else {
     try { core.bay_room(0); core.bay_trim_lean?.() } catch { /* ignore */ }
     if (owns) {
-      mainPacksApplied = true
-      scheduleMainPackRelease()
+      prepareApplied = true
     } else {
       // Workers do not need their structured-cloned 26 MB static pack ArrayBuffers after ingest (#1659):
       // detach and release them immediately (clearing worker caches so any later recore() re-fetches cleanly)
@@ -2625,6 +2684,9 @@ async function prepareRegistered(core: Core, opts?: PrepareOptions) {
     }
   }
   for (const name of SQUARES) await take(core, await untilCancelled(whole(`${BASE}${name}.bay`), opts?.signal))
+  } finally {
+    if (prepareTracked && !prepareHandedOff) mainPackReleaseGuard.endPrepare(prepareApplied)
+  }
 }
 
 const fromBase64 = (b64: string): ArrayBuffer => {
@@ -2678,7 +2740,7 @@ const surveyedKerbs = () => (kerbing ??= (
           const bytes = await markFile('kerbs.bin', tries > 1 ? 'asking again' : "sidewalks keep the bake's 50 cm raster")
           if (bytes || tries <= 1 || !(ON && FRAME === '10n4250')) {
             const out = toShared(bytes)
-            if (out instanceof ArrayBuffer) ownedKerbsBuf = out
+            if (out instanceof ArrayBuffer) mainPackReleaseGuard.track('kerbs', out)
             return out
           }
           await new Promise((r) => setTimeout(r, 1000))
@@ -2749,7 +2811,7 @@ const streamedLandmarks = () => (landmarksPack ??= (
   !(ON && FRAME === '10n4250') ? Promise.resolve(null)
     : !owns ? portReady.then(() => (toldLandmarks !== undefined ? toldLandmarks : placePackFile('landmarks.bin', 'streamed landmarks are unavailable', () => { landmarksPack = null })))
       : placePackFile('landmarks.bin', 'streamed landmarks are unavailable', () => { landmarksPack = null }).then((out) => {
-        if (out instanceof ArrayBuffer) ownedLandmarksBuf = out
+        if (out instanceof ArrayBuffer) mainPackReleaseGuard.track('landmarks', out)
         return out
       })
 ))

@@ -44,6 +44,11 @@ export const LIMIT_MB = 2048
  * `--minutes 10` prints the footprint by distance and shows the climb.
  */
 export const BUDGET_MB = 1640
+/**
+ * Boot high-water ceiling in MiB (`MB = 1 << 20`): `1331 MiB` = `1.3 GiB` (vs `1,240 MiB` = `1.3 GB` decimal, #1659).
+ * Enforced alongside `lateSectorInFrustum === 0` and `invisibleHit === 0` so boot peaks cannot creep back over 1.3 GiB.
+ */
+export const BOOT_BUDGET_MIB = 1331
 const GUARD_MINUTES = 4
 
 const guard = has('guard')
@@ -51,6 +56,7 @@ const minutes = Number(arg('minutes', guard ? String(GUARD_MINUTES) : '10'))
 const rockets = guard || has('rockets')
 const polygon = guard || has('polygon')
 const maxFreezeMs = Number(arg('max-freeze-ms', '500'))
+const bootBudgetMiB = Number(arg('boot-budget-mb', String(BOOT_BUDGET_MIB)))
 const dist = resolve(here, arg('dist', 'dist-sf'))
 const out = resolve(arg('out', join(tmpdir(), `voxelwright-webkit-footprint-${Date.now()}`)))
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
@@ -290,6 +296,11 @@ const counters = async () => {
     worldWanted: ws?.wanted ?? null,
     worldReady: ws?.ready ?? null,
     lateSoFar: ws?.lateSectorInFrustum ?? null,
+    stagedHits: e?.world?.stagedHits ?? null,
+    stagedBytes: e?.world?.stagedByteCount ?? null,
+    stagedCount: e?.world?.stagedCount ?? null,
+    stagedEvictions: e?.world?.stagedEvictions ?? null,
+    workerRecycles: e?.world?.workerRecycles ?? null,
     canvas: [...document.querySelectorAll('canvas')].reduce((n, c) => n + c.width * c.height * 4, 0),
     frames: globalThis.__frames ?? null, scale: e?.scale ?? null, visible: document.visibilityState,
     pace: p ? { frames: p.frames, stallsOver100: p.stallsOver100, freezesOver250: p.freezesOver250, freezesOverMax: p.freezesOverMax, worstGapMs: Math.round(p.worstGapMs * 10) / 10 } : null,
@@ -413,6 +424,11 @@ const finalPace = await page.evaluate(() => {
     ...(p ? { frames: p.frames, stallsOver100: p.stallsOver100, freezesOver250: p.freezesOver250, freezesOverMax: p.freezesOverMax, worstGapMs: Math.round(p.worstGapMs * 10) / 10 } : {}),
     invisibleHit,
     lateSectorInFrustum,
+    stagedHits: e?.world?.stagedHits ?? null,
+    stagedBytes: e?.world?.stagedByteCount ?? null,
+    stagedCount: e?.world?.stagedCount ?? null,
+    stagedEvictions: e?.world?.stagedEvictions ?? null,
+    workerRecycles: e?.world?.workerRecycles ?? null,
     lateEvents,
     invisibleEvents,
   }
@@ -477,6 +493,12 @@ const summary = {
   paceFrames: finalPace?.frames ?? null,
   invisibleHit: finalPace?.invisibleHit ?? null,
   lateSectorInFrustum: finalPace?.lateSectorInFrustum ?? null,
+  stagedHits: finalPace?.stagedHits ?? null,
+  stagedBytesMB: finalPace?.stagedBytes == null ? null : Math.round((finalPace.stagedBytes / MB) * 100) / 100,
+  stagedCount: finalPace?.stagedCount ?? null,
+  stagedEvictions: finalPace?.stagedEvictions ?? null,
+  workerRecycles: finalPace?.workerRecycles ?? null,
+  bootBudgetMiB,
   ...(finalPace?.lateEvents?.length ? { lateEvents: finalPace.lateEvents } : {}),
   ...(finalPace?.invisibleEvents?.length ? { invisibleEvents: finalPace.invisibleEvents } : {}),
   polygon: polygonBeat,
@@ -503,6 +525,9 @@ check(fps.length > 0 && Math.min(...fps) >= 10 && rows.every((r) => r.visible ==
 if (polygon) check(Boolean(polygonBeat?.ok), `the Marconi Polygon hero car was summoned and driven (${JSON.stringify(polygonBeat)})`)
 if (rockets) check(!played?.error && played?.blasts >= 4 && played?.opened >= 2, `the rockets were fired and Settings opened (${JSON.stringify(played)})`)
 check((drove?.metres ?? 0) >= minutes * 60 * 3, `the car was driven (${((drove?.metres ?? 0) / 1000).toFixed(2)} km in ${minutes} min, ${drove?.resets ?? 0} times set back on the road; at least ${(minutes * 0.18).toFixed(2)} km)`)
-if (guard) check((peak?.max ?? Infinity) <= BUDGET_MB * MB, `WebContent's footprint at most ${BUDGET_MB} MB at any moment (most ${mb(peak?.max ?? 0)} MB; jetsam's limit ${LIMIT_MB} MB)`)
+check((bootMaxRow?.max ?? Infinity) <= bootBudgetMiB * MB, `WebContent boot peak at most ${bootBudgetMiB} MiB (${(bootBudgetMiB / 1024).toFixed(2)} GiB; got ${mb(bootMaxRow?.max ?? 0)} MiB)`)
+check((finalPace?.lateSectorInFrustum ?? 0) === 0, `no visible late L0 sectors in frustum (got ${finalPace?.lateSectorInFrustum ?? '?'})`)
+check((finalPace?.invisibleHit ?? 0) === 0, `no invisible pole or sector hits (got ${finalPace?.invisibleHit ?? '?'})`)
+if (guard) check((peak?.max ?? Infinity) <= BUDGET_MB * MB, `WebContent's footprint at most ${BUDGET_MB} MiB at any moment (most ${mb(peak?.max ?? 0)} MiB; jetsam's limit ${LIMIT_MB} MiB)`)
 if (guard) check((finalPace?.frames ?? 0) > 0 && (finalPace?.freezesOverMax ?? 0) === 0, `no WebKit frame freeze over ${maxFreezeMs} ms (worst ${finalPace?.worstGapMs ?? '?'} ms, >250ms: ${finalPace?.freezesOver250 ?? '?'}, >100ms: ${finalPace?.stallsOver100 ?? '?'})`)
 if (failures.length) { console.error(`FAILED\n  ${failures.join('\n  ')}`); end(1) } else { console.log('webkit-footprint: ok'); end(0) }
