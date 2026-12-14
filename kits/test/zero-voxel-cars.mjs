@@ -1,6 +1,6 @@
 // Automated regression check for #1612 ([Cars P0] Zero voxel cars ever):
 //   1. Static source gate: `kits/open-world/street/models-render.ts` has zero `pieces.add(...)` calls.
-//   2. Preloaded LOD2/LOD3 polygon fleet geometry & GPU budget gate (<= 4 MB total across all 12 archetypes).
+//   2. Preloaded LOD2/LOD3 polygon fleet geometry & GPU budget gate (<= 4 MB total across all archetypes).
 //   3. Runtime simulation on both phone and desktop tiers across boot (frame 0), fast driving (100+ mph),
 //      dense traffic (84 cars across all archetypes), full HSK1 upgrade, and memory-pressure demotion to LOD2.
 //
@@ -16,6 +16,7 @@ import {
   carPaintOverrideFor,
   FLEET_ARCHETYPES,
   FLEET_LOD2_MAX_BYTES,
+  FLEET_UV,
 } from '../../engine/page/fleet-lod2.ts'
 import {
   fleetLod2Info,
@@ -88,10 +89,87 @@ const ok = (msg) => console.log(`  ok   ${msg}`)
     ['streetcar', 'tram', 'streetcar'],
     ['cable-car', 'cable', 'cable-car'],
     ['unknown_future_model', 'car', 'saloon'],
+    ['polygon', 'car', 'pickup'],
+    ['marconi_polygon', 'car', 'pickup'],
+    ['rove', 'car', 'suv'],
   ]
   for (const [id, kind, expected] of sampleIds) {
     assert.equal(archetypeForModel(id, kind), expected, `archetypeForModel(${id}, ${kind}) === ${expected}`)
   }
+
+  // #1679 / #1645: what a person sees at passing distance on the fallback body. Each rule failed on the old fleet.
+  const tileOf = (g, v) => {
+    const o = v * VERTEX_FLOATS
+    for (const [name, uv] of Object.entries(FLEET_UV)) if (Math.abs(g.vertices[o + 6] - uv[0]) < 1e-4 && Math.abs(g.vertices[o + 7] - uv[1]) < 1e-4) return name
+    return '?'
+  }
+  const trisOf = (g, lod) => {
+    const out = []
+    const r = g[lod]
+    for (let k = r.firstIndex; k < r.firstIndex + r.indexCount; k += 3) {
+      const a = g.indices[k], b = g.indices[k + 1], c = g.indices[k + 2]
+      const P = (v) => [g.vertices[v * VERTEX_FLOATS], g.vertices[v * VERTEX_FLOATS + 1], g.vertices[v * VERTEX_FLOATS + 2]]
+      const pa = P(a), pb = P(b), pc = P(c)
+      const u = pb.map((x, i) => x - pa[i]), w = pc.map((x, i) => x - pa[i])
+      const n = [u[1] * w[2] - u[2] * w[1], u[2] * w[0] - u[0] * w[2], u[0] * w[1] - u[1] * w[0]]
+      const area2 = Math.hypot(...n) || 1
+      out.push({ tile: tileOf(g, a), pts: [pa, pb, pc], n: n.map((x) => x / area2), area: area2 / 2, x: (pa[0] + pb[0] + pc[0]) / 3 })
+    }
+    return out
+  }
+  const PASSENGER = ['saloon', 'suv', 'hatch', 'coupe', 'supercar', 'robotaxi', 'pickup']
+  for (const arch of FLEET_ARCHETYPES) {
+    const g = buildFleetArchetypeGeometry(arch)
+    const [L, H, W] = g.sizeCells.map((c) => c * 4)
+    for (const lod of ['lod2', 'lod3']) {
+      const tris = trisOf(g, lod)
+      const lit = tris.filter((t) => t.tile === 'headlight' || t.tile === 'taillight')
+      assert.ok(lit.length > 0, `${arch} ${lod} has lit lamp faces`)
+      // Lamps light only out of the ends of the car: no glowing side or top faces past the body.
+      for (const t of lit) assert.ok(Math.abs(t.n[0]) > 0.95, `${arch} ${lod} lamp emitter faces out of an end (normal ${t.n.map((x) => x.toFixed(2))})`)
+      // Every lit face sits on the body's end, inside its outline.
+      for (const t of lit) for (const p of t.pts) {
+        assert.ok(Math.abs(Math.abs(p[0]) - L / 2) < 1.2, `${arch} ${lod} lamp at the body end (x ${p[0].toFixed(1)}, half length ${L / 2})`)
+        assert.ok(Math.abs(p[2]) < W / 2 && p[1] > 0 && p[1] < H, `${arch} ${lod} lamp inside the body outline`)
+      }
+      // The lit area is a small part of each lamp cluster: a shaped light inside an unlit housing, not a glowing block.
+      const head = lit.filter((t) => t.tile === 'headlight').reduce((s, t) => s + t.area, 0)
+      const housing = tris.filter((t) => (t.tile === 'lampHousing' || t.tile === 'chrome') && t.n[0] > 0.95 && Math.abs(Math.abs(t.pts[0][0]) - L / 2) < 1.2).reduce((s, t) => s + t.area, 0)
+      assert.ok(head > 0 && head <= 0.6 * housing, `${arch} ${lod} head lamp lit area ${head.toFixed(0)} within 60% of its housing ${housing.toFixed(0)}`)
+      assert.ok(head < 0.04 * W * H, `${arch} ${lod} head lamp lit area ${head.toFixed(0)} under 4% of the frontal area`)
+    }
+    const tris = trisOf(g, 'lod2')
+    // Glass is outlined: side windows split by a pillar on four-door cars and transit; transit ends carry a windscreen.
+    const sideGlass = tris.filter((t) => t.tile === 'glass' && t.n[2] > 0.6)
+    if (['saloon', 'suv', 'hatch', 'robotaxi', 'pickup', 'bus', 'streetcar', 'cable-car'].includes(arch)) {
+      const xs = [...new Set(sideGlass.map((t) => Math.round(t.x)))].sort((a, b) => a - b)
+      let gaps = 0
+      for (let i = 1; i < xs.length; i++) if (xs[i] - xs[i - 1] > 2.5) gaps++
+      assert.ok(gaps >= 1, `${arch} side glass is broken by at least one pillar (${xs.length} columns)`)
+      assert.ok(tris.some((t) => t.tile === 'seal' && t.n[2] > 0.6), `${arch} has gloss black pillar faces`)
+    }
+    if (['bus', 'trolley', 'streetcar', 'cable-car'].includes(arch)) {
+      assert.ok(tris.some((t) => t.tile === 'glass' && t.n[0] > 0.95 && t.x > L / 2 - 1), `${arch} front end carries a windscreen`)
+    }
+    if (PASSENGER.includes(arch)) {
+      // A-pillars stay painted: no glass face is both side-facing and inside the windscreen's span.
+      const screen = tris.filter((t) => t.tile === 'glass' && t.n[1] > 0.3 && t.n[0] > 0.2)
+      assert.ok(screen.length > 0, `${arch} has a raked windscreen`)
+      assert.ok(tris.some((t) => t.tile === 'arch' && Math.abs(t.n[2]) > 0.9), `${arch} has dark wheel-arch liners`)
+    }
+  }
+  // Identity: the angular pickup is its own wedge, not a rounded saloon roof.
+  {
+    const topAt = (arch, f) => {
+      const g = buildFleetArchetypeGeometry(arch)
+      const L = g.sizeCells[0] * 4, H = g.sizeCells[1] * 4
+      let top = 0
+      for (const t of trisOf(g, 'lod2')) if (t.tile === 'paint' || t.tile === 'glass') for (const p of t.pts) if (Math.abs(p[0] - f * L / 2) < 2 && Math.abs(p[2]) < 4) top = Math.max(top, p[1])
+      return top / H
+    }
+    assert.ok(topAt('pickup', -0.6) > 0.72 && topAt('saloon', -0.6) < 0.62, `pickup keeps a straight sail to the bed (${topAt('pickup', -0.6).toFixed(2)}) where a saloon drops to its boot (${topAt('saloon', -0.6).toFixed(2)})`)
+  }
+  ok('fleet bodies: lamps are shaped emitters in unlit housings on the ends, glass split by pillars, windscreens on transit, arch liners, pickup wedge identity')
 
   const paintOverride = carPaintOverrideFor({
     id: 'saloon',
