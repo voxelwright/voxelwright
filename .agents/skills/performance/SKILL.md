@@ -259,7 +259,8 @@ apply.
     any extra receiver. Only the worker should own an arena. The BMD2 packet length excludes query damage
     masks, directory writes, gaps in staged ranges and derived levels. Use `node engine/test/brickmap-bmd2.mjs`
     to check the cap. Use `npm --prefix engine run sf -- --only sbv-hit` for ten impacts, and report the
-    worst main-thread span separately from worker latency and actual frame gaps.
+    worst effects span and total main-thread edit time per frame separately from worker latency and actual
+    frame gaps. Count overlapping edit spans once.
 
 13. **Design algorithms for city scale: spatial indexing, incremental compaction, and time-slicing.** Pairwise
     O(N²) loops collapse at city scale (700 lumps dropped from 111 ms to 19 ms once small-small pairs were

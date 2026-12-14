@@ -422,9 +422,14 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
     return req
   }
   const attachWorldHooks = (w: typeof world): void => {
-    w.onPageRetire = () => ({
+    w.onPageRetire = (id, transient) => ({
       request: { floors: getRubble()?.floors(), ...farRequest(w) },
       receive: reply => {
+        // Retirement follows earlier edits through the same ordered port.
+        // Only serials issued by this mover refer to its live releases.
+        if (getResetInProgress() || w !== world) return
+        const serials = transient?.age === moverAge ? [...transient.serials].sort((a, b) => a - b) : []
+        mover.postMessage({ retireEdits: Int32Array.of(id, ...serials), retireGroupCount: 1 })
         if (reply.lamps) deps.showLamps(reply.lamps)
         for (const change of reply.far) farModel.applyEdit?.(change)
         for (const tile of reply.floors) getRubble()?.applyFloor(tile)
@@ -433,9 +438,11 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
     if (shopWindows) {
       w.pendingDisplayHits = pendingDisplayHits
       w.onRetireWalkIns = (groups, edits) => {
-        const ids = Int32Array.from(groups.sort((a, b) => a - b))
-        if (!w.paged) retireCoreEdits(getInner(), ids, ids.length)
-        mover.postMessage({ retireEdits: ids, retireGroupCount: ids.length })
+        if (!w.paged) {
+          const ids = Int32Array.from(groups.sort((a, b) => a - b))
+          retireCoreEdits(getInner(), ids, ids.length)
+          mover.postMessage({ retireEdits: ids, retireGroupCount: ids.length })
+        }
         for (const { box } of edits) {
           spoiled.push({ box })
           if (!w.paged) getRubble()?.refresh(box)
@@ -445,11 +452,12 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
     }
     if (manageTransient) {
       w.onRetireTransient = (groups, edits) => {
-        const ids = groups.map(({ id }) => id).sort((a, b) => a - b)
-        if (!w.paged) retireCoreEdits(getInner(), Int32Array.from(ids), ids.length)
-        // A restarted mover has the replayed group IDs. Only its own serials refer to live releases.
-        const serials = groups.filter(({ age }) => age === moverAge).flatMap(({ serials }) => serials).sort((a, b) => a - b)
-        mover.postMessage({ retireEdits: Int32Array.from(ids.concat(serials)), retireGroupCount: ids.length })
+        if (!w.paged) {
+          const ids = groups.map(({ id }) => id).sort((a, b) => a - b)
+          retireCoreEdits(getInner(), Int32Array.from(ids), ids.length)
+          const serials = groups.filter(({ age }) => age === moverAge).flatMap(({ serials }) => serials).sort((a, b) => a - b)
+          mover.postMessage({ retireEdits: Int32Array.from(ids.concat(serials)), retireGroupCount: ids.length })
+        }
         for (const { box } of edits) {
           spoiled.push({ box })
           if (!w.paged) { getRubble()?.refresh(box); farModel.edited(box) }

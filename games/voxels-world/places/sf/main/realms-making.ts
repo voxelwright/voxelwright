@@ -205,7 +205,9 @@ export function createRealmsAndMaking(deps: RealmsMakingDeps): RealmsMakingContr
       lay: async (edit, at) => {
         if (getResetInProgress()) return false
         getTelemetry()?.noteUnreplayableEdit('lay')
-        if (edit.words[0] < 3) return make(edit, at) ?? true
+        // The paged writer accepts FINE atomically. Register the release
+        // before the reply so another intent in that batch cannot pass it.
+        if (edit.words[0] < 3 || world.paged) return make(edit, at) ?? true
         put()
         if (!await taken(edit)) return false
         incrementWaiting()

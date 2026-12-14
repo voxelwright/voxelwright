@@ -49,7 +49,7 @@ export interface PageHooks {
   commit(edit: Edit, reply: Reaction, breach: boolean): void
   made(l: Level, slot: number, x: number, y: number, z: number, changed: boolean): void
   rejected(l: Level, slot: number, seed: Result['rejected'][number]): void
-  reclaim(): boolean
+  reclaim(): boolean | 'defer'
   failed(reason: string): void
 }
 
@@ -65,6 +65,7 @@ export class BrickPages {
   private stopped = false
   private busy = false
   private remaining = 0
+  private needsReclaim = false
   private needsAdvance = false
   private nextIntent = 0
   private stagedEdits = 0
@@ -213,7 +214,7 @@ export class BrickPages {
   }
 
   private send(budget: number) {
-    if (this.busy || this.stopped || (!this.opening && !this.commands.length && !this.remaining && !this.needsAdvance)) return
+    if (this.busy || this.stopped || this.needsReclaim || (!this.opening && !this.commands.length && !this.remaining && !this.needsAdvance)) return
     const commands = this.commands
     this.commands = []
     this.queuedBytes = 0
@@ -295,7 +296,15 @@ export class BrickPages {
         }
       }
       for (const mask of r.samples) this.samples.shift()!(mask)
-      if (r.blocked && !this.commands.some(c => c.type === 'drop') && !hooks.reclaim()) {
+      this.needsReclaim = r.blocked
+    }
+    if (this.needsReclaim) {
+      // Keep the worker's head intent intact until World.update replenishes
+      // the eviction budget. A drop queued by streaming also unblocks it.
+      const result = this.commands.some(c => c.type === 'drop') || hooks.reclaim()
+      if (result === 'defer') return bytes
+      this.needsReclaim = false
+      if (!result) {
         this.fault = 'Paged arena full while committing an edit'
         this.close()
         hooks.failed(this.fault)

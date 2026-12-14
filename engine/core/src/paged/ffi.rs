@@ -123,13 +123,8 @@ pub extern "C" fn paged_install(x: i32, y: i32, z: i32, level: u32, limit_words:
             p[2] = s.revision.saturating_add(1);
             p[3] = s.ack;
             s.arena.staging_limit = limit_words;
-            let result = s.apply(p);
+            let result = s.apply_changes(p, Default::default(), provisional != 0);
             s.arena.staging_limit = 0;
-            if result.is_ok() && level == 0 && provisional != 0 {
-                if let Some(r) = s.active.get_mut(&Key { x, y, z, level }) {
-                    r.provisional = true;
-                }
-            }
             result.map_or_else(|e| e as i32, |_| s.publications.len() as i32)
         })
     })

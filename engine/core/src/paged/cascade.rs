@@ -121,10 +121,10 @@ impl Store {
         for id in dirty.ids() {
             let p = brick_xyz(id);
             let child = key.child(p.map(|v| v / 8));
-            let cells = if let Some(source) = self.newest(changes, child) {
+            let cells = if let Some(source) = self.newest(changes, child).filter(|r| !r.provisional) {
                 Self::filter(p, |id, bit| source.sector.cell(&self.arena, id, bit))
             } else {
-                // The child can leave the fine box before this slice, or
+                // A child may be provisional, already evicted, or
                 // have been edited before its first seed. Sample a pristine
                 // sector plus absolute changes, never the operation log.
                 if !staged.contains_key(&child) && !self.overlay.sectors.contains_key(&child) {

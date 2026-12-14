@@ -199,10 +199,10 @@ impl Store {
     /// any live address. A stale packet or failed allocation advances neither
     /// revision, and leaves no half-applied cross-sector edit behind.
     pub fn apply(&mut self, packet: &[u32]) -> Result<(), Error> {
-        self.apply_changes(packet, mutation::Layer::default())
+        self.apply_changes(packet, mutation::Layer::default(), false)
     }
 
-    fn apply_changes(&mut self, packet: &[u32], mut staged: mutation::Layer) -> Result<(), Error> {
+    fn apply_changes(&mut self, packet: &[u32], mut staged: mutation::Layer, provisional: bool) -> Result<(), Error> {
         self.publications.clear();
         let (h, data) = packet.split_at_checked(5).ok_or(Error::Invalid)?;
         if h[0] != MAGIC || h[1] != VERSION || h[4] > 256 || (h[4] == 0 && staged.is_empty()) {
@@ -215,7 +215,18 @@ impl Store {
             return Err(Error::Resync);
         }
         let mut changes = Vec::with_capacity(h[4] as usize);
-        let result = self.prepare(data, h[4], &mut changes).and_then(|_| self.propagate(&mut changes, &mut staged));
+        let result = self.prepare(data, h[4], &mut changes).and_then(|_| {
+            // A late preview may already have overlaid edits. Mark it
+            // before reducing or its untouched cells leak into real LODs.
+            if provisional {
+                for c in &mut changes {
+                    if c.key.level == 0 && c.snapshot {
+                        c.resident.provisional = true;
+                    }
+                }
+            }
+            self.propagate(&mut changes, &mut staged)
+        });
         if let Err(e) = result {
             for change in changes {
                 change.resident.sector.release(&mut self.arena);

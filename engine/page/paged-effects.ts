@@ -91,7 +91,17 @@ export class PagedEffects {
 
   resetRooms() { this.upper.reset() }
 
+  discard() {
+    for (const { key } of this.rooms) this.upper.discard(key)
+    this.rooms = []
+  }
+
   prepare(edit: Edit, request?: ReactionRequest) {
+    // Inherited state outlives the first intent even when FINE is refused.
+    if (request?.farSeed) {
+      this.exclusions.length = 0
+      for (const box of request.farSeed) this.exclusions.push([...box])
+    }
     this.rooms = []
     if (request?.breach) {
       this.upper.onBreachAt(...request.breach.at, request.breach.radius)
@@ -122,10 +132,6 @@ export class PagedEffects {
     const { rooms, kind } = prepared
     const reply: Reaction = { intent, rooms, far: [], floors: [] }
     const c = this.core
-    if (request?.farSeed) {
-      this.exclusions.length = 0
-      for (const box of request.farSeed) this.exclusions.push([...box])
-    }
     const changes = request?.breach ? rooms.map(r => r.edit) : [...rooms.map(r => r.edit), edit]
     const hadLights = this.lamps.length
     if (request?.retire) {

@@ -867,6 +867,8 @@ export interface UpperWindowMaterializer {
   readonly materializedCount: number
   /** Checks whether a room key (`buildingId:side:floor:bay`) has already been materialized. */
   hasMaterialized(key: string): boolean
+  /** Release a prepared room when the containing edit is refused. */
+  discard(key: string): void
   /** Clears materialized cache on world reset or Time Rewind. */
   reset(): void
 }
@@ -1027,6 +1029,7 @@ export function createUpperWindowMaterializer(deps: {
     onBeforeEdit,
     get materializedCount() { return materialized.size },
     hasMaterialized: (key: string) => materialized.has(key),
+    discard: key => { materialized.delete(key) },
     reset: () => { materialized.clear() },
   }
 }

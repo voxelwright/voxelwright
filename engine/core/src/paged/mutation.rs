@@ -51,7 +51,7 @@ impl Image {
         Self { cells, fine }
     }
 
-    fn read(s: &Scratch, id: usize) -> Self {
+    pub(super) fn read(s: &Scratch, id: usize) -> Self {
         let mut fine = Vec::new();
         let cells = std::array::from_fn(|bit| {
             let i = index(id, bit);
@@ -241,6 +241,16 @@ impl Store {
         Ok(())
     }
 
+    // A legitimate refusal consumes the intent, but none of its sectors.
+    // The next write can proceed without a resync.
+    fn refuse(&mut self, packet: &mut Vec<u32>) -> Result<(), Error> {
+        self.revision = packet[2];
+        self.ack = packet[3];
+        self.overlay.delta_words = 0;
+        packet.clear();
+        Err(Error::Refused)
+    }
+
     pub(crate) fn mutate(&mut self, intent: u32, group: u32, s: &mut Scratch, words: &[i32], packet: &mut Vec<u32>) -> Result<(), Error> {
         self.begin(intent, packet)?;
         if words.is_empty()
@@ -259,12 +269,21 @@ impl Store {
         };
         let mut patches = Layer::default();
         let mut damage = FastMap::<Key, Vec<u64>>::default();
-        let mut undo = Vec::new();
+        let mut undo = super::retire::Writes::default();
         for (key, dirty) in keys {
+            let hidden = if group == 0 {
+                match self.removable.underlay(key, &dirty, s, &edits, &mut undo) {
+                    Ok(masks) => masks,
+                    Err(Error::Refused) => return self.refuse(packet),
+                    Err(e) => return Err(e),
+                }
+            } else {
+                FastMap::default()
+            };
             let resident = self.active.get(&key).filter(|r| !r.provisional);
             let mut prior = Vec::new();
             if let Some(r) = resident {
-                if blast.is_some() && r.sector.root == 0 {
+                if blast.is_some() && r.sector.root == 0 && hidden.is_empty() {
                     continue;
                 }
                 s.start_raw(key.x, key.y, key.z, 0);
@@ -289,7 +308,7 @@ impl Store {
                         }
                     }
                     let image = Image::resident(&self.arena, r.sector, id);
-                    if blast.is_some() && image.cells == [0; 64] {
+                    if blast.is_some() && image.cells == [0; 64] && !hidden.contains_key(&id) {
                         continue;
                     }
                     image.load(s, id);
@@ -313,19 +332,13 @@ impl Store {
                 crate::apply_l0(s, e);
             }
             if s.refused != 0 {
-                // A legitimate refusal consumes the intent, but none of its
-                // sectors. The next write can proceed without a resync.
-                self.revision = packet[2];
-                self.ack = intent;
-                self.overlay.delta_words = 0;
-                packet.clear();
-                return Err(Error::Refused);
+                return self.refuse(packet);
             }
             for (id, old) in prior {
                 let after = Image::read(s, id);
-                let changed = old.difference(&after);
-                if let Some(save) = self.removable.stage(group, (key, id), old, changed, &edits) {
-                    undo.push(save);
+                let changed = old.difference(&after) | hidden.get(&id).copied().unwrap_or(0);
+                if group != 0 {
+                    self.removable.cover(group, (key, id), old, changed, &edits, &mut undo);
                 }
                 if changed != 0 {
                     // dirty.ids() and the patch map both enumerate ascending
@@ -338,7 +351,7 @@ impl Store {
             }
         }
         self.publish(intent, patches, damage, packet)?;
-        self.removable.commit(group, undo);
+        self.removable.commit(undo);
         Ok(())
     }
 
@@ -376,7 +389,7 @@ impl Store {
         if !patches.is_empty() {
             // Only the resident subset needs GPU slots. The staging layer
             // also supplies changes beyond the box to the near reductions.
-            self.apply_changes(packet, patches)?;
+            self.apply_changes(packet, patches, false)?;
         } else {
             // Even a no-op (e.g. a second cut in air) acknowledges its
             // sequence. There is no empty sector on the BMD2 wire.

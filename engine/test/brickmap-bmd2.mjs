@@ -269,6 +269,130 @@ test('a cold paint, late immutable seed and eviction cannot resurrect old materi
   } finally { world.destroy() }
 })
 
+test('opening, seeding and editing a paged world never instantiate a second page core', async () => {
+  const data = make(0x2203)
+  const calls = []
+  const originals = new Map()
+  for (const key of ['Instance', 'instantiate', 'instantiateStreaming']) {
+    const fn = WebAssembly[key]
+    if (!fn) continue
+    originals.set(key, fn)
+    WebAssembly[key] = new Proxy(fn, {
+      construct(target, args) { calls.push(key); return Reflect.construct(target, args) },
+      apply(target, receiver, args) { calls.push(key); return Reflect.apply(target, receiver, args) },
+    })
+  }
+  let world
+  try {
+    world = setup().world
+    column(world, 0, 8, data, 1)
+    world.edit(paint(0x5503))
+    await drain(world)
+    assert.deepEqual(calls, [])
+    assert.ok(world.paged.stats.workerWasmBytes > 0)
+  } finally {
+    for (const [key, original] of originals) WebAssembly[key] = original
+    world?.destroy()
+  }
+})
+
+
+test('a portal clears the outgoing eye projection before the incoming writer restarts revisions', async () => {
+  const { world } = setup(MiB, { podium: true })
+  const other = setup(MiB, { podium: true }).world
+  const eye = open()
+  eye.world_podium(1)
+  world.onPagePatch = (p, damage) => assert.equal(confirm(eye, p, damage), 1)
+  try {
+    world.edit(paint(0x2203))
+    world.edit(paint(0x5503))
+    await drain(world)
+    assert.equal(eye.world_kind(31, 550, 31), 0x5503)
+    world.trade(other)
+    assert.equal(eye.world_kind(31, 550, 31), 0)
+    world.edit(paint(0x7703))
+    await drain(world)
+    assert.equal(eye.world_kind(31, 550, 31), 0x7703)
+    assert.equal(world.paged.stats.lastAckIntent, 1)
+  } finally { world.destroy(); other.destroy() }
+})
+
+test('a refused first placement retains the far exclusions it inherited from the renderer', async () => {
+  const { world } = setup(MiB, { bricks: false })
+  const replies = []
+  const receive = r => replies.push(r)
+  try {
+    column(world, 0, 8, new Uint32Array(), 1)
+    const fine = fineRows(Int32Array.of(124, 125, 2200, 124, 0x5503), [31, 550, 31, 32, 551, 32])
+    world.edit(fine, { request: { farSize: 256, farSeed: [[-2000, 510, -2000, -1800, 565, -1800]] }, receive })
+    world.edit(paint(0x5503), { request: { farSize: 256 }, receive })
+    await drain(world)
+    assert.equal(replies[0].refused, true)
+    assert.equal(replies[1].far[0].index, 1)
+  } finally { world.destroy() }
+})
+
+test('an edit blocked after four evictions waits until the next update and commits once', async () => {
+  const { world } = setup(paletteWords + 3 * 3072)
+  try {
+    let id = 0
+    for (const [x, z] of [[-2, -2], [-2, -1], [-2, 0], [-2, 1], [-1, -2], [0, -2], [1, -2], [1, 1], [0, 1]]) {
+      const p = make(0x2203)
+      p[5] = x; p[7] = z
+      column(world, 0, 8, p, ++id, x, z)
+    }
+    column(world, 0, 8, new Uint32Array(), ++id)
+    await drain(world)
+    world.pagedReclaims = 4
+    world.edit(paint(0x5503))
+    world.flush()
+    const until = performance.now() + 5000
+    while (!world.paged.reply && performance.now() < until) await wait(2)
+    assert.ok(world.paged.reply?.blocked)
+    world.flush()
+    world.flush()
+    assert.ok(!world.paged.closed)
+    assert.ok(!world.paged.busy)
+    assert.equal(world.paged.stats.lastAckIntent, 0)
+    assert.ok(world.paged.stats.pending > 0)
+    world.update([32, 550, 32])
+    await drain(world)
+    assert.equal(world.paged.stats.lastAckIntent, 1)
+    assert.equal(world.done().length, 1)
+    assert.equal(world.evictedKeys.size, 1)
+  } finally { world.destroy() }
+})
+
+test('a later cleave samples confirmed crater floors without a page edit stream', async () => {
+  const { world } = setup(MiB, { podium: true })
+  const eye = open()
+  eye.world_podium(1)
+  world.onPagePatch = (p, damage) => assert.equal(confirm(eye, p, damage), 1)
+  const tile = () => {
+    const ptr = eye.rubble_tile(-97, -97, 4, 64, 263, 96, 64)
+    return new Float32Array(eye.memory.buffer, ptr, 64 * 64).slice()
+  }
+  try {
+    const before = tile()
+    let floor
+    const at = [31, 255, 31]
+    world.edit(ball(...at, 14, 0), { request: { impact: { at, radius: 14, rubble: true } },
+      receive: r => { floor = r.impact.floor } })
+    await drain(world)
+    const center = 32 * 64 + 32
+    const after = tile()
+    assert.ok(floor[center] < before[center])
+    assert.equal(after[center], floor[center])
+    assert.equal(after[0], before[0])
+    assert.equal(eye.core_mem_stat(3), 0)
+    // An upward placement must replace the sampled air as well.
+    world.edit(rows([31, 32, 265, 31, 0x5503], [31, 265, 31, 32, 266, 32]))
+    await drain(world)
+    const ptr = eye.rubble_tile(31, 31, 1, 2, 265, 96, 64)
+    assert.equal(new Float32Array(eye.memory.buffer, ptr, 1)[0], 266)
+  } finally { world.destroy() }
+})
+
 test('closing a worker cancels its in-flight publication and releases the pool and Wasm on both exits', async () => {
   const { world, l, slot, writes } = setup()
   try {

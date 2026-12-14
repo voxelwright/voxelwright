@@ -286,12 +286,12 @@ await check('#1764: pending room work leaves drive, tick and drawAhead live and 
     globalThis.engine = {}
     const { createMoverBridge } = await import('../games/voxels-world/places/sf/main/physics-bridge.ts')
     const { createToldScratch, readInto, extrapolatePose } = await import('./page/told.ts')
-    const { rows } = await import('./page/edits.ts')
+    const { rows, fineRows } = await import('./page/edits.ts')
     const noop = () => {}, car = { id: 7 }, piece = { pos: [10, 0, 0], rot: [0, 0, 0, 1] }
     const world = { stats: {}, paged: {}, edit(edit, hooks) { requests.push(hooks) } }
     let ticking = false, sent = 0
     const bridge = await createMoverBridge({
-      query: location.searchParams, stageWorkbench: false, world, off: new Set(), moverBudget: { tier: 0 },
+      query: location.searchParams, stageWorkbench: false, world, off: new Set(), moverBudget: { tier: 2 },
       getPodiumActive: noop, getResetInProgress: noop, getAlive: () => ({ riding: car, things: [car], heard: noop }),
       getMe: () => ({ heard: noop, edit: w => shown.push(w[2]) }),
       shots: () => ({ heard: noop }), getBodies: () => 1, setBodies: noop, onRoadContact: noop,
@@ -303,8 +303,7 @@ await check('#1764: pending room work leaves drive, tick and drawAhead live and 
       createToldScratch, readInto, extrapolatePose, spent: { heard: 0 }, report: { notes: [] },
     })
     const cut = x => rows([x, x + 1, 800, 4, 0], [x, 800, 4, x + 1, 801, 5])
-    const place = x => {
-      const e = cut(x)
+    const place = (x, e = cut(x)) => {
       bridge.waiting++
       const done = bridge.change(e)
       bridge.mover.postMessage({ edit: e.words, after: 1, release: [x, 800, 4] })
@@ -335,13 +334,32 @@ await check('#1764: pending room work leaves drive, tick and drawAhead live and 
     bridge.moverAge++
     bridge.waiting = 0
     requests[2].receive(ack)
-    console.log(JSON.stringify({ before, shown, outcomes: [ok, await refused, await late], outstanding,
-      sent: messages.filter(m => m.edit).map(m => [m.edit[2], !!m.release, m.age === bridge.moverAge]) }))
+    const shownSoFar = shown.slice()
+    const start = messages.length
+    const fine = fineRows(Int32Array.of(20, 21, 3200, 16, 0), [5, 800, 4, 6, 801, 5])
+    const first = place(5, fine)
+    const group = { id: 17, age: bridge.moverAge, serials: [41, 37] }
+    const retire = world.onPageRetire(group.id, group)
+    world.onRetireTransient([group], [fine])
+    const second = place(6)
+    const early = messages.slice(start).some(m => m.edit || m.retireEdits)
+    // One batch, no microtask between consecutive acknowledgements.
+    requests[3].receive(ack)
+    retire.receive(ack)
+    requests[4].receive(ack)
+    const stale = world.onPageRetire(18, { ...group, id: 18, age: group.age - 1 })
+    stale.receive(ack)
+    const ordered = messages.slice(start).filter(m => m.edit || m.retireEdits)
+      .map(m => m.edit ? ['edit', m.edit[2]] : ['retire', m.retireGroupCount, ...m.retireEdits])
+    console.log(JSON.stringify({ before, shown: shownSoFar, outcomes: [ok, await refused, await late, await first, await second], outstanding, early, ordered,
+      sent: messages.slice(0, start).filter(m => m.edit).map(m => [m.edit[2], !!m.release, m.age === bridge.moverAge]) }))
     process.exit(0)
   `)
   assert.deepEqual(result.before, [true, 2, 11.5, false, 0, true])
   assert.deepEqual(result.shown, [1, 2, 4])
-  assert.deepEqual(result.outcomes, [true, false, true])
+  assert.deepEqual(result.outcomes, [true, false, true, true, true])
+  assert.equal(result.early, false)
+  assert.deepEqual(result.ordered, [['edit', 20], ['retire', 1, 17, 37, 41], ['edit', 6], ['retire', 1, 18]])
   assert.equal(result.outstanding, 1, 'a refusal cannot leave the page waiting for a release it never sent')
   assert.deepEqual(result.sent, [[1, false, false], [2, true, false], [4, false, true]])
 })

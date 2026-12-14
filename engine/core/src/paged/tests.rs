@@ -539,3 +539,85 @@ fn retiring_overlapping_groups_restores_only_cells_they_still_own() {
         assert!(packet.is_empty());
     }
 }
+
+#[test]
+fn permanent_edits_reach_through_removable_air_and_matching_paint() {
+    let key = Key::default();
+    for edit in [&[0, 19, 18, 18, 4, 0][..], &[3, 1, 76, 77, 72, 72, 0], &[0, 19, 18, 18, 3, 0x5503]] {
+        let mut scratch = crate::Scratch::new();
+        scratch.finer = true;
+        let mut packet = vec![];
+        // Hiding the entire wall exercises both the empty-root and the
+        // empty-brick shortcuts. Paint can also match the visible layer.
+        let wall = [5, 1, 16, 24, 16, 20, 16, 20, 0x1203];
+        let mut cover = wall;
+        cover[8] = if edit.last() == Some(&0) { 0 } else { 0x5503 };
+        let mut expected = Store::new(1 << 20);
+        let mut s = Store::new(1 << 20);
+        for world in [&mut expected, &mut s] {
+            seed(world, key, 0);
+            world.mutate(1, 0, &mut scratch, &wall, &mut packet).unwrap();
+        }
+        expected.mutate(2, 0, &mut scratch, edit, &mut packet).unwrap();
+        s.mutate(2, 17, &mut scratch, &cover, &mut packet).unwrap();
+        s.mutate(3, 0, &mut scratch, edit, &mut packet).unwrap();
+        s.retire(4, 17, &mut packet).unwrap();
+        s.remove(key);
+        seed(&mut s, key, 0);
+        assert_eq!(s.kind(19, 18, 18), expected.kind(19, 18, 18), "{edit:?}");
+        assert!(s.overlay.sectors[&key] == expected.overlay.sectors[&key], "{edit:?}");
+    }
+}
+
+#[test]
+fn reductions_ignore_provisional_neighbours_even_after_eviction() {
+    let mut s = Store::new(1 << 20);
+    let mut scratch = crate::Scratch::new();
+    let mut packet = vec![];
+    let y = 8192;
+    let key = |level| Key { x: 0, y: y >> (6 + level), z: 0, level };
+    let preview = |s: &mut Store| {
+        let mut p = vec![];
+        codec::encode_sector(key(0), &[0x2203], None, true, &mut p);
+        p[2] = s.revision + 1;
+        p[3] = s.ack;
+        s.apply_changes(&p, Default::default(), true).unwrap();
+    };
+    preview(&mut s);
+    for level in 1..=2 {
+        seed(&mut s, key(level), 0);
+    }
+    s.mutate(1, 0, &mut scratch, &[1, 1, 0, 1, y, 0, 0x7703], &mut packet).unwrap();
+    assert_eq!(get(&s, key(1), [2, 0, 0]), 0);
+    s.remove(key(0));
+    preview(&mut s);
+    s.remove(key(0));
+    for level in 1..=2 {
+        for reinstall in [false, true] {
+            if reinstall {
+                s.remove(key(level));
+                seed(&mut s, key(level), 0);
+            }
+            assert_eq!(get(&s, key(level), [0; 3]), 0x7703);
+            assert_eq!(get(&s, key(level), [2, 0, 0]), 0, "L{level} reinstalled {reinstall}");
+        }
+    }
+}
+
+
+#[test]
+fn failed_commit_cannot_change_a_hidden_wall() {
+    let mut s = Store::new(1 << 20);
+    let mut scratch = crate::Scratch::new();
+    let mut packet = vec![];
+    seed(&mut s, Key::default(), 0x1203);
+    s.mutate(1, 17, &mut scratch, &[1, 1, 19, 20, 18, 18, 0], &mut packet).unwrap();
+    s.flush();
+    s.arena.staging_limit = 1;
+    assert_eq!(s.mutate(2, 0, &mut scratch, &[0, 19, 18, 18, 4, 0], &mut packet), Err(Error::Budget));
+    s.arena.staging_limit = 0;
+    assert_eq!(s.ack, 1);
+    assert_eq!(s.kind(19, 18, 18), 0);
+    s.retire(2, 17, &mut packet).unwrap();
+    assert_eq!(s.kind(19, 18, 18), 0x1203);
+}

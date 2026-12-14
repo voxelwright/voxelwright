@@ -3,9 +3,20 @@
 // and `frame_stall` favors the specific operation when it accounts for most of a broader lap.
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { FrameTimeline, afterEffect, effectsPending, observeEdits, blameWindow, clearBusy, longTaskObserverState, noteBusy, noteWasmGrowth, observeLongTasks } from '../page/stall-blame.ts'
+import { FrameTimeline, worstEditTime, afterEffect, effectsPending, observeEdits, blameWindow, clearBusy, longTaskObserverState, noteBusy, noteWasmGrowth, observeLongTasks } from '../page/stall-blame.ts'
 import { createRenderPipeline, createRenderPipelineAsync, getPipelineRegistrySnapshot, markLoaderDismissed } from '../page/pipeline-registry.ts'
 import { createTimingProbe } from '../page/recorder/timing-probe.ts'
+
+test('the impact budget sums sibling work per frame without double-counting nested spans', () => {
+  const spans = [{ start: 55, ms: 30 }, { start: 12, ms: 17 }, { start: 5, ms: 30 }, { start: 55, ms: 10 }]
+  assert.equal(worstEditTime(spans, [0, 100]), 60)
+  assert.equal(worstEditTime(spans, [0, 50, 100]), 30)
+  assert.equal(worstEditTime([{ start: 5, ms: 51 }], [0, 30, 100]), 51)
+  // A nested span overlapping a neighbour and deferred work beyond the last callback.
+  assert.equal(worstEditTime([...spans, { start: 25, ms: 16 }], [0]), 66)
+  assert.equal(worstEditTime([{ start: 0, ms: 20 }, { start: 25, ms: 30 }], [100]), 50)
+  assert.equal(worstEditTime([], [0, 100]), 0)
+})
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 

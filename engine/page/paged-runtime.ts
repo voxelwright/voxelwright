@@ -158,6 +158,7 @@ export class PagedRuntime {
         const n = cmd.request?.retire ? c.paged_retire(cmd.intent, cmd.request.retire) : c.paged_edit(cmd.intent, cmd.group)
         if (n === FULL) { this.blocked = true; break }
         if (n === REFUSED) {
+          this.effects.discard()
           this.lastDelta = 0
           reactions.push({ intent: cmd.intent, refused: true, rooms: [], far: [], floors: [] })
           this.prepared = undefined

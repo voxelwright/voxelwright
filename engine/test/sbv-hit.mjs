@@ -1,11 +1,13 @@
 // #1762, #1764. Ten consecutive surveyed impacts. Keep the main-thread
 // effects clock independent of both GPU pacing and the 150 ms recorder alarm.
-import { arg, has, start } from './kit.mjs'
+import { arg, has, quiet, start } from './kit.mjs'
+import { worstEditTime } from '../page/stall-blame.ts'
 import { attribute, markScript, sayTrace, startTrace } from './play-trace.mjs'
 import { worldStorage } from './play-census.mjs'
 import { openStreet } from './sf-brick-fixture.mjs'
 
 const { city, check, failures, finish } = await start()
+const giveQuiet = await quiet()
 const quality = arg('quality', 'min')
 const ceiling = { min: 150, med: 50, high: 50, ultra: 25 }[quality]
 const hits = 10
@@ -39,8 +41,11 @@ async function measure(mode) {
     const rows = globalThis.hitRows = [], spans = globalThis.hitSpans = []
     const stop = observeEdits((name, start, end) => spans.push({ name, start, ms: end - start }))
     rec.frame = (dt, gap, now, raw) => {
+      // A delayed rAF stamp can fall in the middle of synchronous work.
+      // Use the real callback to separate effects, the stamps to score gaps.
+      const boundary = performance.now()
       sample(dt, gap, now, raw)
-      rows.push({ now, laps: raw.timeline.read(now - gap, now), busy: gap > 50 ? blameWindow(now - gap, now) : [] })
+      rows.push({ now, boundary, laps: raw.timeline.read(now - gap, now), busy: gap > 50 ? blameWindow(now - gap, now) : [] })
     }
     globalThis.stopHit = () => { rec.frame = sample; stop() }
     await new Promise(resolve => { const off = e.watch(() => { off(); resolve() }) })
@@ -102,12 +107,12 @@ async function measure(mode) {
   const max = {}
   for (const { name, ms } of capture.spans) max[name] = Math.max(max[name] ?? 0, ms)
   const effects = capture.spans.filter(s => s.name === 'effects')
-  const worst = Math.max(...capture.spans.map(s => s.ms))
+  const worst = worstEditTime(capture.spans, capture.rows.map(r => r.boundary))
   const over = gaps.filter(ms => ms > ceiling)
   console.log(path, 'worst main-thread edit spans (ms)', Object.fromEntries(Object.entries(max).map(([name, ms]) => [name, +ms.toFixed(3)])))
   console.log(path, 'effects (ms)', effects.map(s => +s.ms.toFixed(3)).join(', '), 'gaps >50 ms', gaps.filter(ms => ms > 50).length)
   check(effects.length === hits && ['canopy', 'smoke burst', 'smoke refresh', 'rubble'].every(name => capture.spans.filter(s => s.name === name).length === hits)
-    && (mode !== 'paged' || ('impact intent' in max && 'worker reply' in max)) && worst <= 50, path + ' ' + effects.length + ' impact effects, worst edit span ' + worst.toFixed(3) + ' ms (limit 50 ms)')
+    && (mode !== 'paged' || ('impact intent' in max && 'worker reply' in max)) && worst <= 50, path + ' ' + effects.length + ' impact effects, worst edit time per frame ' + worst.toFixed(3) + ' ms (limit 50 ms)')
   check(gaps.length > hits && over.length === 0, path + ' ' + gaps.length + ' frame gaps, worst ' + Math.max(...gaps).toFixed(3) + ' ms, ' + over.length + ' over ' + ceiling + ' ms')
   if (over.length || has('trace')) console.log(path, 'end-of-window GPU', { scale: capture.scale, cost: capture.cost, passes: capture.gpuMs })
   const budgetMs = 1000 / 60
@@ -152,5 +157,7 @@ try {
   for (const mode of has('live') ? ['live'] : has('paged') ? ['paged'] : has('default') ? [false] : [false, 'paged']) await measure(mode)
 } catch (e) {
   failures.push(e.stack)
+} finally {
+  giveQuiet()
 }
 await finish('sbv-hit')

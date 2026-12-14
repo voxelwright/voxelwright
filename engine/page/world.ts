@@ -611,7 +611,7 @@ export class World {
   pool: Pool
   paged?: BrickPages
   onPagePatch: ((patch: Uint32Array | null, damage?: Uint32Array) => void) | null = null
-  onPageRetire: (() => EditHooks) | null = null
+  onPageRetire: ((id: number, transient?: TransientEditGroup) => EditHooks) | null = null
   poolBuffer: GPUBuffer
   topBuffer: GPUBuffer
   /** Coalesced ring-buffered staging uploader for sector tree words (#1617). */
@@ -1370,6 +1370,12 @@ export class World {
     other.centerBias.reset()
     this.flush()
     other.flush()
+    // The eye projection belongs to the outgoing writer's revision
+    // sequence. Portal adoption will seed queries for the incoming realm.
+    if (this.paged) {
+      this.onPagePatch?.(null)
+      other.onPagePatch?.(null)
+    }
     // Pool buffers travel through the portal, their makers do not. A preview
     // can predate a live reload, even when both realms now announce one build.
     const sameCore = !this.coreReverted && !other.coreReverted
@@ -1515,7 +1521,7 @@ export class World {
     rejected: (l, slot, seed) => {
       const { level, x: sx, z: sz, reason } = seed
       const key = columnKey(level, sx, sz)
-      const recovered = reason === -4 && this.reclaimPaged(l, slot)
+      const recovered = reason === -4 && this.reclaimPaged(l, slot) === true
       l.abandon(slot)
       l.statsDirty = this.plan = true
       if (recovered) return
@@ -1649,10 +1655,14 @@ export class World {
     return dx * dx + dz * dz > 1600 ** 2
   }
 
-  private retirePageGroup(id: number, box: Edit['box']) {
-    if (!this.paged) return
-    const hooks = this.onPageRetire?.() ?? { request: {}, receive() {} }
-    this.paged.edit({ words: new Int32Array(), box }, { ...hooks, request: { ...hooks.request, retire: id } })
+  private retirePageGroup(id: number, box: Edit['box'], transient?: TransientEditGroup) {
+    const owner = this.paged
+    if (!owner) return
+    const hooks = this.onPageRetire?.(id, transient)
+    owner.edit({ words: new Int32Array(), box }, {
+      request: { ...hooks?.request, retire: id },
+      receive: reply => { if (this.paged === owner) hooks?.receive(reply) },
+    })
   }
 
   /** Called after a whole solver group is applied, or when focus moves. */
@@ -1666,7 +1676,7 @@ export class World {
       this.transientEdits.delete(group)
       this.transientBytes -= group.bytes
       groups.push(group)
-      this.retirePageGroup(group.id, group.box)
+      this.retirePageGroup(group.id, group.box, group)
       for (const at of members) {
         const edit = this.edits[at]
         this.editsBytes -= edit.words.byteLength
@@ -3839,8 +3849,8 @@ export class World {
   // A rejected transaction has retained its old root. Only a cold rim
   // slot may yield to a closer sector or a pending edit. A slot can share
   // all its data, so bound retries even when eviction frees very little.
-  private reclaimPaged(incoming?: Level, slot = 0): boolean {
-    if (this.pagedReclaims >= 4) return false
+  private reclaimPaged(incoming?: Level, slot = 0): boolean | 'defer' {
+    if (this.pagedReclaims >= 4) return 'defer'
     this.pagedReclaims++
     const last = this.levels.length - 1
     const k = slot * 3, x = incoming?.key[k] ?? 0, z = incoming?.key[k + 2] ?? 0

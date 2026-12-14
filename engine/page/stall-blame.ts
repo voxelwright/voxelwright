@@ -76,6 +76,28 @@ export function observeEdits(fn: typeof editObserver): () => void {
   return () => { if (editObserver === fn) editObserver = undefined }
 }
 
+/** Largest individual span or total main-thread edit work within one frame.
+ * Count overlapping parent/child spans once. The first and last partial
+ * frames include callbacks outside the recorded ticks. */
+export function worstEditTime(spans: readonly { start: number; ms: number }[], ticks: readonly number[]): number {
+  let worst = 0, frame = 0, total = 0, covered = -Infinity
+  for (const { start, ms } of [...spans].sort((a, b) => a.start - b.start)) {
+    worst = Math.max(worst, ms)
+    const end = start + ms
+    let from = Math.max(covered, start)
+    while (from < end) {
+      const boundary = ticks[frame] ?? Infinity
+      if (from >= boundary) { frame++; total = 0; continue }
+      const to = Math.min(boundary, end)
+      total += to - from
+      worst = Math.max(worst, total)
+      from = to
+    }
+    covered = Math.max(covered, end)
+  }
+  return worst
+}
+
 // An impact can start a lazy GPU effect. Its promise may span many frames.
 // Count and time the actual continuation, never the wait between frames.
 let pendingEffects = 0

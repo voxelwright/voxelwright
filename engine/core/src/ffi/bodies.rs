@@ -510,7 +510,7 @@ fn resolve_rubble_unedited(c: RubbleCol, from_y: i32, depth: i32, up: i32) -> f3
 /// Fills an `n x n` grid of surface heights (cells, `f32`) for GPU rubble at `(x0 + i * step, z0 + j * step)` (#332).
 /// Looks down `depth` cells from `from_y`, and if already solid at `from_y` looks up `up` cells (returning
 /// `from_y + 1000` when still solid, so tall walls deflect rubble horizontally while low roofs/uphill slopes return
-/// their true top). Evaluates terrain, buildings and all edits in `Ground::edits` directly per column without
+/// their true top). Evaluates terrain, buildings and edits, including confirmed paged cells, per column without
 /// building 64³ sectors. Returns a pointer to `n * n` `f32` values in Wasm linear memory.
 #[unsafe(no_mangle)]
 pub extern "C" fn rubble_tile(x0: i32, z0: i32, step: i32, n: i32, from_y: i32, depth: i32, up: i32) -> *const f32 {
@@ -677,7 +677,13 @@ pub extern "C" fn rubble_tile(x0: i32, z0: i32, step: i32, n: i32, from_y: i32, 
             }
         }
 
-        if !any_dirty {
+        // A cleave can start a new rubble slab after a paged crater. Impact
+        // slabs already arrive from the worker. This synchronous fallback
+        // has only the eye's sparse projection, never a second edit stream.
+        let confirmed = inst.bodies.as_ref().map(|b| &b.ground.confirmed).filter(|c| {
+            c.touches([x0, y_lo, z0], [x1_excl - 1, y_hi - 1, z1_excl - 1], false)
+        });
+        if !any_dirty && confirmed.is_none() {
             for s in 0..count {
                 inst.rubble_heights[s] = resolve_rubble_unedited(inst.rubble_cols[s], from_y, depth, up);
             }
@@ -695,12 +701,13 @@ pub extern "C" fn rubble_tile(x0: i32, z0: i32, step: i32, n: i32, from_y: i32, 
 
         for s in 0..count {
             let c = inst.rubble_cols[s];
-            if (dirty[s >> 6] >> (s & 63)) & 1 == 0 {
+            let x = x0 + ((s % n_u) as i32) * step;
+            let z = z0 + ((s / n_u) as i32) * step;
+            let projected = confirmed.filter(|p| p.touches([x, y_lo, z], [x, y_hi - 1, z], false));
+            if (dirty[s >> 6] >> (s & 63)) & 1 == 0 && projected.is_none() {
                 inst.rubble_heights[s] = resolve_rubble_unedited(c, from_y, depth, up);
                 continue;
             }
-            let x = x0 + ((s % n_u) as i32) * step;
-            let z = z0 + ((s / n_u) as i32) * step;
             col_buf[..span].fill(0);
             let g_end = (c.ground_top - y_lo).clamp(0, span as i32) as usize;
             if g_end > 0 {
@@ -814,6 +821,13 @@ pub extern "C" fn rubble_tile(x0: i32, z0: i32, step: i32, n: i32, from_y: i32, 
                 }
             }
 
+            if let Some(p) = projected {
+                for (k, cell) in col_buf[..span].iter_mut().enumerate() {
+                    if let Some(kind) = p.get(x, y_lo + k as i32, z) {
+                        *cell = kind;
+                    }
+                }
+            }
             let h = if col_buf[f_idx] != 0 {
                 let mut found = None;
                 for k in (f_idx + 1)..span {

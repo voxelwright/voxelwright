@@ -2,11 +2,11 @@
 //! images. Ownership is per cell. Releasing one group neither resubmits
 //! older operations nor disturbs neighbouring cells in the same brick.
 use super::{
-    Error, FastMap, Key, Store,
+    Dirty, Error, FastMap, Key, Store,
     codec::*,
     mutation::{Image, Layer},
 };
-use crate::Edit;
+use crate::{Edit, Scratch};
 
 type Address = (Key, usize);
 
@@ -23,10 +23,10 @@ pub(super) struct Removable {
     groups: FastMap<u32, FastMap<Address, ()>>,
 }
 
-pub(super) struct Write {
-    key: Address,
-    mask: u64,
-    before: Image,
+#[derive(Default)]
+pub(super) struct Writes {
+    covers: Vec<(Address, Saved)>,
+    hidden: Vec<(Address, usize, Image)>,
 }
 
 impl Image {
@@ -61,12 +61,45 @@ impl Image {
 }
 
 impl Removable {
-    pub fn stage(&self, group: u32, address: Address, before: Image, mut mask: u64, edits: &[Edit]) -> Option<Write> {
-        let previous = self.saved.get(&address);
-        if group == 0 && previous.is_none() {
-            return None;
+    // Apply only this intent to the obscured cells, too. A material-sensitive
+    // blast over temporary air or a single FINE subcell cannot be handled by
+    // simply revoking ownership of the whole visible cell. Batch the saved
+    // bricks by depth and defer all replacements until publication succeeds.
+    pub fn underlay(&self, key: Key, dirty: &Dirty, s: &mut Scratch, edits: &[Edit], writes: &mut Writes) -> Result<FastMap<usize, u64>, Error> {
+        let mut changed = FastMap::default();
+        if self.saved.is_empty() {
+            return Ok(changed);
         }
-        if let Some(stack) = previous {
+        let mut touched: Vec<_> = dirty.ids().filter_map(|id| self.saved.get(&(key, id)).map(|stack| (id, stack))).collect();
+        let mut depth = 0;
+        while !touched.is_empty() {
+            s.start(key.x, key.y, key.z, 0);
+            for &(id, stack) in &touched {
+                stack[depth].before.load(s, id);
+            }
+            for e in edits {
+                crate::apply_l0(s, e);
+            }
+            if s.refused != 0 {
+                return Err(Error::Refused);
+            }
+            for &(id, stack) in &touched {
+                let saved = &stack[depth];
+                let after = Image::read(s, id);
+                let mask = saved.mask & saved.before.difference(&after);
+                if mask != 0 {
+                    writes.hidden.push(((key, id), depth, after));
+                    *changed.entry(id).or_default() |= mask;
+                }
+            }
+            depth += 1;
+            touched.retain(|(_, stack)| stack.len() > depth);
+        }
+        Ok(changed)
+    }
+
+    pub fn cover(&self, group: u32, address: Address, before: Image, mut mask: u64, edits: &[Edit], writes: &mut Writes) {
+        if let Some(stack) = self.saved.get(&address) {
             // A later explicit row or box also takes ownership when its
             // colour happens to match the temporary cell it covers.
             let (key, id) = address;
@@ -83,24 +116,18 @@ impl Removable {
                 }
             }
         }
-        (mask != 0).then_some(Write { key: address, mask, before })
+        if mask != 0 {
+            writes.covers.push((address, Saved { group, mask, before }));
+        }
     }
 
-    pub fn commit(&mut self, group: u32, changes: Vec<Write>) {
-        for Write { key, mask, before } in changes {
-            if group != 0 {
-                self.groups.entry(group).or_default().insert(key, ());
-                self.saved.entry(key).or_default().push(Saved { group, mask, before });
-            } else if let Some(stack) = self.saved.get_mut(&key) {
-                // A permanent change supersedes every temporary owner.
-                stack.retain_mut(|v| {
-                    v.mask &= !mask;
-                    v.mask != 0
-                });
-                if stack.is_empty() {
-                    self.saved.remove(&key);
-                }
-            }
+    pub fn commit(&mut self, writes: Writes) {
+        for (key, depth, after) in writes.hidden {
+            self.saved.get_mut(&key).unwrap()[depth].before = after;
+        }
+        for (key, saved) in writes.covers {
+            self.groups.entry(saved.group).or_default().insert(key, ());
+            self.saved.entry(key).or_default().push(saved);
         }
     }
 }
