@@ -50,10 +50,11 @@ try {
   site = await plain(resolve(dist), '127.0.0.1', 0)
 
   /** One page at the view: its settled frames, frames with TAA's history dropped, and the GPU's time. */
-  const look = async (name, query, { raw = false } = {}) => {
+  const look = async (name, query, { raw = false, pinScale = null } = {}) => {
     const page = await open({ size: SIZE, dpr: 1 })
     try {
-      await page.goto(`${site.url}/sf/index.html?quality=med&people=0&cars=0&intro=0&fly=0&sound=0&${query}`)
+      const scaleParam = pinScale !== null ? `&scale=${pinScale}` : ''
+      await page.goto(`${site.url}/sf/index.html?quality=med${scaleParam}&people=0&cars=0&intro=0&fly=0&sound=0&${query}`)
       await page.waitForFunction(() => {
         const e = globalThis.engine
         return e?.far?.whole && e.far.listing && e.pipelines?.loaderDismissed && e.homecoming?.landed
@@ -65,7 +66,14 @@ try {
         e.off.add('people')
         e.hour = 13
         Object.assign(e.pose, { x: v.x, y: e.ground(v.x, v.z) + v.up, z: v.z, yaw: v.yaw, pitch: v.pitch })
-        return { reach: e.far.reach, mode: e.upscaler?.mode ?? null }
+        const canvas = document.querySelector('body > canvas') ?? document.querySelector('canvas')
+        const s = Number.isFinite(e.scale) && e.scale > 0 ? e.scale : 1
+        return {
+          reach: e.far.reach,
+          mode: e.upscaler?.mode ?? null,
+          scale: s,
+          renderSize: canvas ? [Math.round(canvas.width * s), Math.round(canvas.height * s)] : [0, 0],
+        }
       }, VIEW)
       await page.waitForTimeout(2000)
       await place()
@@ -73,27 +81,64 @@ try {
       await still(page, { limit: 120_000 })
       const told = await place()   // the ground under the eye is made now
       await page.waitForTimeout(3000)
-      const gpu = await page.evaluate(async () => {
+      const gpuInfo = await page.evaluate(async () => {
         const e = globalThis.engine
-        let n = 0, total = 0
+        const s = Number.isFinite(e.scale) && e.scale > 0 ? e.scale : 1
+        // Pin the settled scale across the 300-frame timing window so dynamic resolution cannot drift mid-run (#1657).
+        e.scale = s
+        const canvas = document.querySelector('body > canvas') ?? document.querySelector('canvas')
+        const renderSize = canvas ? [Math.round(canvas.width * s), Math.round(canvas.height * s)] : [0, 0]
+        let n = 0, total = 0, timingMode = 'none'
         for (let i = 0; i < 330; i++) {
           await new Promise((r) => requestAnimationFrame(r))
           const p = e.gpuPassMs
-          if (i < 30 || !p?.supported) continue
+          if (i < 30 || !p?.supported || !p.mode || p.mode === 'none') continue
+          if (!Number.isFinite(p.totalGpuMs) || p.totalGpuMs <= 0) continue
+          timingMode = p.mode
           n++; total += p.totalGpuMs
         }
-        return n ? total / n : NaN
+        return {
+          ms: n ? total / n : NaN,
+          samples: n,
+          mode: timingMode,
+          scale: s,
+          renderSize,
+        }
       })
+      const gpu = gpuInfo.ms
       const shot = async (file) => { const b = await shotBuffer(page); writeFileSync(join(out, `${name}-${file}.png`), b); return b }
-      const frame = () => page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))))
-      const settled = [await shot('settled'), await frame().then(() => shot('settled-again'))]
+      const nextFrame = () => page.evaluate(() => new Promise((done) => {
+        const e = globalThis.engine
+        if (typeof e?.watch === 'function' && !e.resting) {
+          let off = () => {}
+          const timer = setTimeout(() => { off(); done() }, 5000)
+          off = e.watch(() => { off(); clearTimeout(timer); done() })
+        } else {
+          requestAnimationFrame(() => done())
+        }
+      }))
+      const settled = [await shot('settled'), await nextFrame().then(() => nextFrame()).then(() => shot('settled-again'))]
       const dropped = []
-      if (raw) for (let i = 0; i < 4; i++) { await page.evaluate(async () => {
-        // A frame between each shot, so two shots never catch the same frame on a loaded machine.
-        await new Promise((r) => requestAnimationFrame(r))
-        globalThis.engine.taa.reset()
-        await new Promise((r) => requestAnimationFrame(r))
-      }); dropped.push(await shot(`dropped-${i}`)) }
+      if (raw) {
+        // Hold TAA history reset across every rendered frame in this window so every captured frame is a genuine
+        // reset submission (zero history blend) while Halton jitter still advances each frame (#1657).
+        await page.evaluate(() => {
+          const e = globalThis.engine
+          e.taa.reset()
+          globalThis.__stopFarRawReset = typeof e.watch === 'function' ? e.watch(() => e.taa.reset()) : null
+        })
+        try {
+          for (let i = 0; i < 4; i++) {
+            await nextFrame()
+            dropped.push(await shot(`dropped-${i}`))
+          }
+        } finally {
+          await page.evaluate(() => {
+            globalThis.__stopFarRawReset?.()
+            globalThis.__stopFarRawReset = null
+          })
+        }
+      }
       const lumas = await Promise.all([...settled, ...dropped].map((png) => page.evaluate(async (b64) => {
         const picture = await createImageBitmap(await (await fetch(`data:image/png;base64,${b64}`)).blob())
         const paper = new OffscreenCanvas(picture.width, picture.height).getContext('2d')
@@ -105,8 +150,8 @@ try {
         return btoa(text)
       }, png.toString('base64'))))
       const luma = lumas.map((b64) => new Uint8Array(Buffer.from(b64, 'base64')))
-      console.log(`  ${name}: reach ${told.reach} m, upscaler ${told.mode}, GPU ${gpu.toFixed(2)} ms`)
-      return { gpu, told, settled: luma.slice(0, 2), dropped: luma.slice(2) }
+      console.log(`  ${name}: reach ${told.reach} m, upscaler ${told.mode}, render ${gpuInfo.renderSize.join('x')}, GPU ${gpu.toFixed(2)} ms (${gpuInfo.mode}, n=${gpuInfo.samples})`)
+      return { gpu, gpuInfo, told, settled: luma.slice(0, 2), dropped: luma.slice(2) }
     } finally {
       await page.context().close()
     }
@@ -121,8 +166,8 @@ try {
     }
   }
   const ships = await lookAgain('ships', '', { raw: true })
-  const held = await lookAgain('still', 'farnoise=still')
-  const hard = await lookAgain('hard', 'farnoise=hard')
+  const held = await lookAgain('still', 'farnoise=still', { raw: true, pinScale: ships.gpuInfo.scale })
+  const hard = await lookAgain('hard', 'farnoise=hard', { pinScale: ships.gpuInfo.scale })
 
   const [W, H] = SIZE
   // The band: where the still threshold's frame differs from the hard line's, grown by three pixels.
@@ -156,17 +201,26 @@ try {
   const cShips = checker(ships.settled[0]), cHeld = checker(held.settled[0]), cHard = checker(hard.settled[0])
   const excess = (cShips - cHard) / Math.max(cHeld - cHard, 1e-6)
   const turns = [0, 1, 2].map((k) => changed(ships.dropped[k], ships.dropped[k + 1]))
+  const heldTurns = [0, 1, 2].map((k) => changed(held.dropped[k], held.dropped[k + 1]))
+  const minShipsTurn = Math.min(...turns)
+  const maxHeldTurn = Math.max(...heldTurns)
   const rest = changed(ships.settled[0], ships.settled[1]), restHard = changed(hard.settled[0], hard.settled[1])
   let moved = 0
   for (let i = 0; i < band.length; i++) if (band[i]) moved += Math.abs(ships.settled[0][i] - ships.settled[1][i])
   moved /= Math.max(inBand, 1) * 255
+  const sameRenderSize = ships.gpuInfo.renderSize[0] > 0
+    && ships.gpuInfo.renderSize[0] === hard.gpuInfo.renderSize[0]
+    && ships.gpuInfo.renderSize[1] === hard.gpuInfo.renderSize[1]
+    && ships.gpuInfo.renderSize[0] === held.gpuInfo.renderSize[0]
+    && ships.gpuInfo.renderSize[1] === held.gpuInfo.renderSize[1]
 
   check(ships.told.reach === 500 && ships.told.mode === 'tsr', `the far model takes over at ${ships.told.reach} m and TAA (TSR) runs (${ships.told.mode})`)
   check(inBand > 20_000, `the band covers ${inBand} pixels of the frame (else this view does not see the handover)`)
   check(cHeld >= cHard * 1.33, `held still, the band is a checker: ${cHeld.toFixed(2)} against the hard line's ${cHard.toFixed(2)} (the check can see one)`)
   check(excess <= 0.5, `as shipped the band's checker is ${cShips.toFixed(2)}: ${(excess * 100).toFixed(0)}% of what the still threshold adds over the hard line (at most 50%)`)
-  check(Math.min(...turns) >= 0.1, `with TAA's history dropped, ${turns.map((t) => `${(t * 100).toFixed(0)}%`).join(', ')} of the band's pixels change frame to frame (the threshold turns; at least 10%)`)
+  check(minShipsTurn >= 0.1 && minShipsTurn >= maxHeldTurn + 0.08, `with TAA history reset each frame, shipped turns ${turns.map((t) => `${(t * 100).toFixed(0)}%`).join(', ')} of band pixels vs stationary-threshold jitter baseline ${heldTurns.map((t) => `${(t * 100).toFixed(0)}%`).join(', ')} (min >= 10% and >= still + 8 pts)`)
   check(moved <= 0.02, `settled, the band's pixels move ${(moved * 100).toFixed(2)}% of full scale frame to frame (at most 2%); ${(rest * 100).toFixed(1)}% of them by more than 5% (the hard line's ${(restHard * 100).toFixed(1)}%)`)
+  check(sameRenderSize && ships.gpuInfo.samples >= 60 && hard.gpuInfo.samples >= 60 && ships.gpuInfo.mode !== 'none' && hard.gpuInfo.mode !== 'none' && ships.gpu > 0 && hard.gpu > 0, `valid positive GPU timings at matched render size (ships=${ships.gpuInfo.renderSize.join('x')} ${ships.gpuInfo.mode} n=${ships.gpuInfo.samples}, hard=${hard.gpuInfo.renderSize.join('x')} ${hard.gpuInfo.mode} n=${hard.gpuInfo.samples})`)
   check(ships.gpu <= FRAME_MS, `from 110 m up the frame takes ${ships.gpu.toFixed(2)} ms of GPU (at most ${FRAME_MS.toFixed(1)} ms, one 60 Hz frame)`)
   check(ships.gpu - hard.gpu <= 0.75, `the band costs ${(ships.gpu - hard.gpu).toFixed(2)} ms over a hard line (${hard.gpu.toFixed(2)} ms; at most 0.75 ms)`)
 } catch (e) {
