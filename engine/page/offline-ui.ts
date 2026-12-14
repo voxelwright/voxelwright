@@ -65,7 +65,9 @@ export function offlineView(s: OfflineStatus, name: string): OfflineView {
   const size = s.plan ? `${s.plan.exact ? '' : 'about '}${formatBytes(s.plan.wireBytes)}` : ''
   const p = s.progress
   const percent = p && p.total ? Math.floor((p.done / p.total) * 100) : null
-  const counted = p ? `${formatBytes(p.wireBytes)} of ${formatBytes(p.totalWire)}` : ''
+  const counted = !p ? '' : s.plan?.exact === false
+    ? `${p.done} of ${p.total} ${p.total === 1 ? 'file' : 'files'}`
+    : `${formatBytes(p.wireBytes)} of ${formatBytes(p.totalWire)}`
   const held = s.usage.offline + s.usage.cache + s.usage.cooked
   const used = `Stored on this device: ${formatBytes(held)}${s.usage.offline ? ` (${formatBytes(s.usage.offline)} kept for offline play)` : ''}`
   const v: OfflineView = { said: '', used, percent: null, get: null, pause: false, resume: false, cancel: false, clear: held > 0 }
