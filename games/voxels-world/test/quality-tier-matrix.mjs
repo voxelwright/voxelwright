@@ -40,13 +40,14 @@ const {
   QUALITY_SPECS,
   QUALITY_TIERS,
   TRACK_C_KNOB_NAMES,
+  environmentEffects, environmentLimits,
   qualityFeaturesOf,
   qualitySpecFor,
 } = await import('../../../engine/page/perf-mode.ts')
 const { BUDGETS, setBudgetTier } = await import('../../../engine/page/bay.ts')
 const { activeStepMask } = await import('../../../engine/page/graphics-setup.ts')
 const { pacingFeature: pacing } = await import('../../../engine/page/features/pacing.ts')
-const { createGraphicsSettings } = await import('../places/sf/main/graphics-settings.ts')
+const { createGraphicsSettings, legacyPresetOf } = await import('../places/sf/main/graphics-settings.ts')
 const { marcher } = await import('../../../engine/page/march.ts')
 const { CHARACTER_LIGHTING } = await import('../../../engine/page/character-lighting.ts')
 const { QUALITY_STEPS } = await import('../../../engine/page/res-governor.ts')
@@ -286,6 +287,45 @@ check('3. phone specs keep sparseVis=true, clamp pixels ~1.3-1.6M px, enforce cr
   }
 })
 
+check('environment dispatch matrix across tiers, phone caps, forced effects and custom fast shading (#1664)', () => {
+  const keys = ['wind', 'trails', 'bricksurf', 'banners', 'ambient_air', 'grass']
+  let rows = 0
+  for (const phone of [false, true]) for (const preset of ['min', 'low', 'med', 'high', 'ultra']) {
+    const tier = legacyPresetOf(preset)
+    assert.equal(tier, preset === 'low' ? 'min' : preset)
+    const spec = qualitySpecFor(tier, phone)
+    const rich = tier === 'high' || tier === 'ultra'
+    for (const fast of [false, true]) for (let i = 0; i < 3 ** keys.length; i++) {
+      // Ternary digits enumerate absent, explicitly off and explicitly on, independently.
+      const q = new URLSearchParams()
+      const flags = keys.map((key, k) => {
+        const digit = Math.floor(i / 3 ** k) % 3
+        if (digit) q.set(key, String(digit - 1))
+        return digit === 0 ? null : digit === 2
+      })
+      const [wind, trails, bricks, cloth, air, grass] = flags
+      const on = (forced, normal) => !fast && (forced ?? (!phone && normal))
+      const field = on(wind, rich)
+      assert.deepEqual(environmentEffects(spec, fast, q, phone, environmentLimits(q, phone, true, false)), {
+        windField: field,
+        foliageWarp: field && !phone,
+        groundTrails: on(trails, tier !== 'min') ? phone || tier === 'med' ? 'low' : 'high' : 'off',
+        brickSurface: on(bricks, rich) ? phone ? 'low' : 'high' : 'off',
+        clothBanners: !fast && !phone && wind !== false && (cloth ?? field),
+        ambientAir: on(air, rich),
+        grass: !fast && !phone && grass !== false,
+        roadSurface: phone || fast || tier === 'min' ? 'basic' : rich ? 'full' : 'layered',
+      }, JSON.stringify({ phone, preset, fast, query: String(q) }))
+      rows++
+    }
+  }
+  assert.equal(rows, 14580)
+  const all = new URLSearchParams(keys.map((key) => [key, '1']))
+  assert.deepEqual(environmentLimits(all, false, false, true), {
+    groundTrailsWanted: false, brickSurfaceWanted: false, windFieldWanted: false, clothBannersWanted: false, ambientAirWanted: false,
+  })
+})
+
 // ── 4. Live runtime tier switching via mock WebGPU marcher() + createGraphicsSettings() + characterLod() ──
 await checkAsync('4a. marcher() compiles exact Track C WGSL override constants for med and switches live to high/min', async () => {
   const shadeConstants = []
@@ -426,7 +466,7 @@ await checkAsync('4b. createGraphicsSettings() toggles Track C march/character k
   globalThis.window = { setTimeout: globalThis.setTimeout, clearTimeout: globalThis.clearTimeout }
   globalThis.requestAnimationFrame = (fn) => setTimeout(fn, 0)
 
-  const runHarness = async ({ phone, budgetTier, cssW, cssH, dpr }) => {
+  const runHarness = async ({ phone, budgetTier, cssW, cssH, dpr, query = new URLSearchParams() }) => {
     globalThis.innerWidth = cssW
     globalThis.innerHeight = cssH
     globalThis.devicePixelRatio = dpr
@@ -466,7 +506,7 @@ await checkAsync('4b. createGraphicsSettings() toggles Track C march/character k
     const charLods = []
     const tierEvents = []
     const ctrl = createGraphicsSettings({
-      query: new URLSearchParams(''),
+      query,
       canvas: { width: cssW * dpr, height: cssH * dpr },
       laid: { w: cssW, h: cssH },
       gpu: { device, canTime: !phone },
@@ -510,7 +550,7 @@ await checkAsync('4b. createGraphicsSettings() toggles Track C march/character k
       getFlags: () => flags,
       setFlags: (f) => { flags = f },
       getGiOverride: () => null,
-      getRestirOverride: () => null,
+      getRestirOverride: () => query.has('restir') ? query.get('restir') === '1' : null,
       getTaaPass: () => null,
       getTaaFailed: () => false,
       ensureTaa: () => {},
@@ -616,6 +656,52 @@ await checkAsync('4b. createGraphicsSettings() toggles Track C march/character k
       assert.ok(mob.ctrl.activeMaxCanvasPixels <= PHONE_MAX_CANVAS_PIXELS,
         `phone ${tier} activeMaxCanvasPixels <= ${PHONE_MAX_CANVAS_PIXELS} (got ${mob.ctrl.activeMaxCanvasPixels})`)
       assert.equal(mob.ctrl.activeMaxCanvasPixels, spec.maxCanvasPixels, `phone ${tier} exact canvas pixel cap`)
+    }
+    const query = new URLSearchParams('quality=high&wind=1&bricksurf=1&trails=1&ambient_air=1&banners=1&grass=1&restir=1')
+    const forced = await runHarness({ phone: true, budgetTier: 'phone', cssW: 440, cssH: 956, dpr: 3, query })
+    await forced.waitApply()
+    assert.equal(forced.ctrl.activeTier, 'high', 'URL wins over saved med')
+    for (const tier of ['low', 'med', 'high', 'ultra']) {
+      forced.ctrl.graphics.set(tier)
+      await forced.waitApply()
+      const enabled = tier !== 'low'
+      assert.equal(forced.ctrl.activeTier, legacyPresetOf(tier))
+      assert.equal(forced.march.groundTrails, enabled)
+      assert.equal(forced.march.brickSurface, enabled)
+      assert.equal(forced.march.foliageShade, enabled)
+      assert.equal(forced.march.foliageWarp, false)
+      assert.equal(forced.ctrl.activeSpec.roadSurface, 'basic')
+      assert.equal(forced.ctrl.shedding('restirOff'), !enabled, 'explicit ReSTIR still respects fast shade')
+      if (enabled) assert.ok(pacing.governor.range.stepMask & (1 << QUALITY_STEPS.indexOf('restirOff')))
+    }
+    forced.ctrl.engineGraphics.features = { fastShade: true }
+    await forced.waitApply()
+    assert.equal(forced.ctrl.engineGraphics.effects.ambientAir, false)
+    assert.equal(forced.march.groundTrails, false)
+    assert.equal(forced.ctrl.shedding('restirOff'), true)
+
+    const pinned = await runHarness({ phone: false, budgetTier: 'desktop', cssW: 960, cssH: 540, dpr: 1,
+      query: new URLSearchParams('quality=high&fast_shade=1&wind=1&trails=1&restir=1') })
+    pinned.ctrl.engineGraphics.features = { fastShade: false }
+    await pinned.waitApply()
+    assert.equal(pinned.march.fastShade, true)
+    assert.equal(pinned.ctrl.activeFeatures.fastShade, true)
+    assert.equal(pinned.ctrl.activeSpec.roadSurface, 'basic')
+    assert.equal(pinned.ctrl.shedding('restirOff'), true)
+
+    const unpinned = await runHarness({ phone: true, budgetTier: 'phone', cssW: 440, cssH: 956, dpr: 3,
+      query: new URLSearchParams('quality=min&fast_shade=0&trails=1&restir=1') })
+    unpinned.ctrl.engineGraphics.features = { fastShade: true }
+    await unpinned.waitApply()
+    assert.equal(unpinned.march.fastShade, false)
+    assert.equal(unpinned.ctrl.engineGraphics.effects.groundTrails, 'low')
+    assert.equal(unpinned.ctrl.shedding('restirOff'), false)
+    const shed = Object.getOwnPropertyDescriptor(pacing.governor, 'shed')
+    try {
+      Object.defineProperty(pacing.governor, 'shed', { value: QUALITY_STEPS.indexOf('restirOff') + 1 })
+      assert.equal(unpinned.ctrl.shedding('restirOff'), true, 'governor still wins over explicit opt-in')
+    } finally {
+      Object.defineProperty(pacing.governor, 'shed', shed)
     }
   } finally {
     setBudgetTier('desktop')

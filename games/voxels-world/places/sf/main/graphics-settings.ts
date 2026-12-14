@@ -15,6 +15,8 @@ import type { Hud } from '../../../../../engine/page/hud.ts'
 import { LOCAL } from '../../../../../engine/page/local.ts'
 import { MIRRORS, SHADOWS, bounded, type Marcher } from '../../../../../engine/page/march.ts'
 import {
+  environmentEffects,
+  environmentLimits,
   QUALITY_SPECS,
   QUALITY_TIERS,
   parseSetup,
@@ -125,6 +127,8 @@ export interface EngineGraphicsApi {
   set features(patch: Partial<QualityFeatures>)
   get resolution(): GraphicsResolutionSnapshot
   set resolution(to: ResolveGraphicsInput)
+  /** Effective environmental settings before per-frame visibility and weather checks. */
+  readonly effects: ReturnType<typeof environmentEffects>
   readonly screenMs: number
   readonly pinned: boolean
 }
@@ -308,6 +312,8 @@ export function createGraphicsSettings(deps: GraphicsSettingsDeps): GraphicsSett
   const restirParam = query.get('restir')
   const gtaoParam = query.get('gtao')
   const fastShadeParam = query.get('fast_shade')
+  const effectiveFeatures = (f: QualityFeatures) => fastShadeParam === '1' || fastShadeParam === '0'
+    ? { ...f, fastShade: fastShadeParam === '1' } : f
   const autotileParam = query.get('autotile')
   const splitReflParam = query.get('split_refl')
   const probeSizeAsked = Number(query.get('probeSize'))
@@ -331,8 +337,11 @@ export function createGraphicsSettings(deps: GraphicsSettingsDeps): GraphicsSett
   const drawnScale = { renderScale: 1, shed: 0 }
 
   let activeTier: QualityTier = bootTier
-  let activeFeatures: QualityFeatures = bootFeatures
+  let activeFeatures: QualityFeatures = effectiveFeatures(bootFeatures)
   let activeSpec: QualitySpec = qualitySpecFor(bootTier, phone)
+  const resolveEffects = (spec: QualitySpec) => environmentEffects(spec, activeFeatures.fastShade, query, phone,
+    environmentLimits(query, phone, hasCompute, stageWorkbench))
+  let effects = resolveEffects(activeSpec)
   let activeMaxCanvasPixels = deps.initialActiveMaxCanvasPixels
   let autoTier: QualityTier = deps.initialAutoTier
   let upscaleMode: UpscaleMode = deps.initialUpscaleMode
@@ -350,12 +359,18 @@ export function createGraphicsSettings(deps: GraphicsSettingsDeps): GraphicsSett
     if (!id || id === 'auto') return null
     return UPSCALE_PRESETS.find((p) => p.id === id)?.scale ?? null
   }
-  const rangeFor = (mode: UpscaleMode, tier: QualityTier, features: QualityFeatures) =>
-    scaleRangeFor(mode, tier, features.fastShade, phone, upscalePresetScale(upscalePreset), activeStepMask(features, tier, phone))
+  // An explicit ReSTIR visit may run without GI. Keep the governor able to shed it.
+  const explicitRestir = () => hasCompute && restirParam !== '0' && getRestirOverride() === true
+  const rangeFor = (mode: UpscaleMode, tier: QualityTier, features: QualityFeatures) => {
+    let mask = activeStepMask(features, tier, phone)
+    if (!features.fastShade && explicitRestir()) mask |= 1 << QUALITY_STEPS.indexOf('restirOff')
+    return scaleRangeFor(mode, tier, features.fastShade, phone, upscalePresetScale(upscalePreset), mask)
+  }
 
   /** Whether a quality step is shed (res-governor.ts `QUALITY_STEPS`) by the governor or by the active graphics tier/features (`featuresShed`): the hooks below apply each. (`shedAll` in `engine.off` sheds them all, and a step's own name sheds that one, for costing them: scripts/frame-ledger.mjs.) */
   const shedding = (step: QualityStep) =>
-    pacing.governor.shed > QUALITY_STEPS.indexOf(step) || featuresShed(activeFeatures, activeTier, step) || off.has('shedAll') || off.has(step)
+    pacing.governor.shed > QUALITY_STEPS.indexOf(step) || off.has('shedAll') || off.has(step)
+    || (featuresShed(activeFeatures, activeTier, step) && !(step === 'restirOff' && !activeFeatures.fastShade && explicitRestir()))
 
   /** The output-size passes the clock timed (TAA, froxel fog, dynamic shadows, clouds), ms: the part of the GPU's cost a scale does not change. */
   const fixedGpuMs = () =>
@@ -669,11 +684,13 @@ export function createGraphicsSettings(deps: GraphicsSettingsDeps): GraphicsSett
       return
     }
     const prev = activeTier
+    features = effectiveFeatures(features)
     activeTier = tier
     activeFeatures = features
     setPipelineRegistryTier(gpu.device, tier)
     const spec = qualitySpecFor(tier, phone)
-    activeSpec = spec
+    effects = resolveEffects(spec)
+    activeSpec = { ...spec, ...effects, fastShade: features.fastShade }
     const painted = LOCAL && !stageWorkbench ? getNearPainted() : getFirstDrawn()
     const canWarmNow = painted || eagerAll
     activeMaxCanvasPixels = Math.min(BUDGET.maxCanvasPixels, features.fastShade ? QUALITY_SPECS.min.maxCanvasPixels : spec.maxCanvasPixels)
@@ -683,7 +700,6 @@ export function createGraphicsSettings(deps: GraphicsSettingsDeps): GraphicsSett
     const wantVol = features.volumetrics && !features.fastShade
     const volForced = !phone && wantVol && !spec.volumetrics
     const wantGi = phone ? (features.gi && !features.fastShade && spec.gi) : (features.gi && !features.fastShade)
-    const wantRestir = wantGi && (phone ? spec.restir : (features.gi === spec.gi ? spec.restir : true))
     const gtaoFromFeatures = phone ? spec.gtao : (features.volumetrics === spec.volumetrics ? spec.gtao : features.volumetrics)
     const wantGtao = !features.fastShade && gtaoFromFeatures
     const nextDynShadowsEnabled = dynShadowsParam !== null ? dynShadowsParam !== '0' : (features.shadows && !features.fastShade && spec.dynShadows)
@@ -702,18 +718,20 @@ export function createGraphicsSettings(deps: GraphicsSettingsDeps): GraphicsSett
     }
     if (keep) try { storage.setItem?.('village.graphics', tier) } catch { /* this visit only */ }
 
-    const nextFastShade = fastShadeParam === null ? features.fastShade : march.fastShade
+    const nextFastShade = features.fastShade
     const nextAutotile = autotileParam === null ? !features.fastShade : march.autotile
     const nextGtao = gtaoParam === null ? wantGtao : march.gtao
     const nextSparseVis = spec.sparseVis && (!features.fastShade || phone)
     const nextSplitRefl = splitReflParam !== '0' ? (spec.splitRefl && features.mirrors && !features.fastShade) : march.splitRefl
-    const nextBrickSurface = !phone && !features.fastShade && query.get('bricksurf') !== '0' && (query.get('bricksurf') === '1' || spec.brickSurface !== 'off')
-    const nextGroundTrails = !phone && !features.fastShade && query.get('trails') !== '0' && (query.get('trails') === '1' || spec.groundTrails !== 'off')
-    const nextWind = !phone && !features.fastShade && query.get('wind') !== '0' && (query.get('wind') === '1' || spec.windField)
+    const nextBrickSurface = effects.brickSurface !== 'off'
+    const nextGroundTrails = effects.groundTrails !== 'off'
+    const nextWind = effects.windField
+    const nextWarp = effects.foliageWarp
     const nextUpperWindow = !features.fastShade && query.get('upperparallax') !== '0' && (query.get('upperparallax') === '1' || spec.upperWindow)
-    const nextLayeredAsphalt = !phone && !features.fastShade && spec.roadSurface !== 'basic'
+    const nextLayeredAsphalt = effects.roadSurface !== 'basic'
     const nextGi = (getGiOverride() ?? wantGi) && hasCompute && giParam !== '0'
-    const nextRestir = (getRestirOverride() ?? (wantRestir && budgetTier !== 'xr')) && hasCompute && restirParam !== '0'
+    const wantRestir = nextGi && (phone ? spec.restir : (features.gi === spec.gi ? spec.restir : true))
+    const nextRestir = !features.fastShade && (getRestirOverride() ?? (wantRestir && budgetTier !== 'xr')) && hasCompute && restirParam !== '0'
     const froxelFog = getFroxelFog()
     const volClouds = getVolClouds()
     const dynShadows = getDynShadows()
@@ -730,7 +748,7 @@ export function createGraphicsSettings(deps: GraphicsSettingsDeps): GraphicsSett
       || (march.brickSurface !== undefined && nextBrickSurface !== march.brickSurface)
       || (march.groundTrails !== undefined && nextGroundTrails !== march.groundTrails)
       || (march.foliageShade !== undefined && nextWind !== march.foliageShade)
-      || (march.foliageWarp !== undefined && nextWind !== march.foliageWarp)
+      || (march.foliageWarp !== undefined && nextWarp !== march.foliageWarp)
       || (march.upperWindow !== undefined && nextUpperWindow !== march.upperWindow)
       || (march.layeredAsphalt !== undefined && nextLayeredAsphalt !== march.layeredAsphalt)
       || (nextDynShadowsEnabled && (!dynShadows || getDynShadowsSize() !== spec.dynShadowSize))
@@ -746,7 +764,7 @@ export function createGraphicsSettings(deps: GraphicsSettingsDeps): GraphicsSett
       || nextVolCloudsEnabled
       || (nextFroxelFogEnabled && !phone && !globalThis.VW_LANDING)
       || nextGi
-      || nextRestir,
+      || nextRestir || effects.ambientAir || (phone && (nextWind || nextGroundTrails || nextBrickSurface)),
     )
 
     const applyGpu = (): Promise<unknown> | null => {
@@ -763,10 +781,10 @@ export function createGraphicsSettings(deps: GraphicsSettingsDeps): GraphicsSett
       if (march.brickSurface !== undefined) march.brickSurface = nextBrickSurface
       if (march.groundTrails !== undefined) march.groundTrails = nextGroundTrails
       if (march.foliageShade !== undefined) march.foliageShade = nextWind
-      if (march.foliageWarp !== undefined) march.foliageWarp = nextWind
+      if (march.foliageWarp !== undefined) march.foliageWarp = nextWarp
       if (march.upperWindow !== undefined) march.upperWindow = nextUpperWindow
       if (march.layeredAsphalt !== undefined) march.layeredAsphalt = nextLayeredAsphalt
-      if (fastShadeParam === null) march.fastShade = features.fastShade
+      march.fastShade = nextFastShade
       if (getDynShadowsEnabled() && canWarmNow) ensureDynShadows(spec.dynShadowSize)
       if (getVolCloudsEnabled() && !getVolClouds() && canWarmNow) ensureVolClouds()
       if (getFroxelFogEnabled() && !phone && !globalThis.VW_LANDING && canWarmNow) ensureFroxelFog(spec.froxelDims)
@@ -1019,6 +1037,7 @@ export function createGraphicsSettings(deps: GraphicsSettingsDeps): GraphicsSett
     /** The resolution and preset: { scale, auto, setup, autoDetect, features, limit, target, fixed }; set with any of scale, auto, setup, autoDetect, features, limit and target, as the panel does. */
     get resolution(): GraphicsResolutionSnapshot { return graphics.resolution.get() },
     set resolution(to: ResolveGraphicsInput) { resolve(to) },
+    get effects() { return { ...effects } },
     /** The screen's own frame, ms, as a target of 0 aims at. */
     get screenMs() { return deps.getFastestMs ? deps.getFastestMs() : fastestMs },
     /** Whether the scale is pinned (manual resolution, the address, a check), not the GPU's to steer. */

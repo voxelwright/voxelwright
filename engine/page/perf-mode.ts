@@ -127,7 +127,7 @@ export interface TrackCSpec {
   readonly contactShadows: boolean
   /** V1 toroidal GPU ambient-life volumes (`ambient-air.ts`). */
   readonly ambientAir: boolean
-  /** V2 rolling 2D ground-trail render target (`ground-trails.ts`: `'off'`, `'low'` 512², `'high'` 1024²). */
+  /** V2 rolling 2D ground-trail render target (`ground-trails.ts`: `'off'`, `'low'` 1024², `'high'` 2048²). */
   readonly groundTrails: TrackCLevel
   /** V2 brickmap smooth/bent normals, crevice AO & on-stream weathering (`brick-surface.ts`). */
   readonly brickSurface: TrackCLevel
@@ -420,6 +420,36 @@ export function qualitySpecFor(tier: QualityTier, phone = false): QualitySpec {
     combatOptics: 'off',
     drivingOptics: 'off',
     gpuFluids: 'off',
+  }
+}
+
+/** Fixed for the visit. Warmup keeps its slice list stable even when a preset changes mid-compile. */
+export function environmentLimits(query: URLSearchParams, phone: boolean, hasCompute: boolean, stageWorkbench: boolean) {
+  const allowed = (key: string) => query.get(key) !== '0' && (!phone || query.get(key) === '1')
+  return {
+    groundTrailsWanted: hasCompute && allowed('trails'),
+    brickSurfaceWanted: hasCompute && allowed('bricksurf'),
+    windFieldWanted: hasCompute && allowed('wind'),
+    clothBannersWanted: hasCompute && !phone && query.get('wind') !== '0' && query.get('banners') !== '0',
+    ambientAirWanted: !stageWorkbench && allowed('ambient_air'),
+  }
+}
+
+/** Shared by initial shader creation, live settings and lazy pass owners. Scene conditions (indoors,
+ * weather, visible mounts, etc.) can still skip work. Phone grass, cloth, ray warp and runoff stay capped. */
+export function environmentEffects(spec: QualitySpec, fastShade: boolean, query: URLSearchParams, phone: boolean,
+  limits: ReturnType<typeof environmentLimits>) {
+  const windField = !fastShade && limits.windFieldWanted && (spec.windField || query.get('wind') === '1')
+  const trails = !fastShade && limits.groundTrailsWanted && (spec.groundTrails !== 'off' || query.get('trails') === '1')
+  const bricks = !fastShade && limits.brickSurfaceWanted && (spec.brickSurface !== 'off' || query.get('bricksurf') === '1')
+  const groundTrails: TrackCLevel = !trails ? 'off' : phone || spec.groundTrails === 'low' ? 'low' : 'high'
+  const brickSurface: TrackCLevel = !bricks ? 'off' : phone || spec.brickSurface === 'low' ? 'low' : 'high'
+  const roadSurface: RoadSurfaceMode = phone || fastShade ? 'basic' : spec.roadSurface
+  return {
+    windField, foliageWarp: windField && !phone, groundTrails, brickSurface, roadSurface,
+    clothBanners: !fastShade && limits.clothBannersWanted && (windField || query.get('banners') === '1'),
+    ambientAir: !fastShade && limits.ambientAirWanted && (spec.ambientAir || query.get('ambient_air') === '1'),
+    grass: !fastShade && !phone && query.get('grass') !== '0',
   }
 }
 

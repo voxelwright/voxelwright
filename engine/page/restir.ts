@@ -1316,7 +1316,15 @@ fn cs_spatial_reuse_and_shade(@builtin(global_invocation_id) gid: vec3u) {
 `
 }
 
+// The march chooses a profile once. Standalone evaluators retain the public defaults.
+const SCENE_SAMPLING = {
+  desktop: { initialCandidates: 12, maxTemporalM: 20, spatialNeighbors: 3, spatialRadius: 10 },
+  phone: { initialCandidates: 8, maxTemporalM: 12, spatialNeighbors: 2, spatialRadius: 12 },
+} as const
+
 export interface RestirDIOptions {
+  /** Scene sampling defaults. Explicit creation and then per-dispatch values take precedence. */
+  readonly samplingProfile?: keyof typeof SCENE_SAMPLING
   /** Persistent maximum render resolution `[width, height]` (default `[1280, 720]`). */
   readonly maxSize?: readonly [number, number]
   /** Initial RIS candidate draws per pixel in Pass 1 (default `16`, clamped `[1, 64]`). */
@@ -1410,6 +1418,8 @@ export interface RestirTimingWrites {
 }
 
 export interface RestirStats {
+  /** Last encoded uniform values, including the frame-rate adjusted temporal cap. */
+  readonly sampling: Required<Pick<RestirDIOptions, 'initialCandidates' | 'maxTemporalM' | 'spatialNeighbors' | 'spatialRadius'>> | null
   readonly reallocs: number
   readonly frames: number
   readonly resets: number
@@ -1902,10 +1912,11 @@ export async function createRestirDI(
     GPUTextureUsage.STORAGE_BINDING |
     GPUTextureUsage.TEXTURE_BINDING
   const initMax = options.maxSize ?? DEFAULT_RESTIR_MAX_SIZE
-  const defaultCandidates = Math.max(1, Math.min(64, Math.round(options.initialCandidates ?? DEFAULT_RESTIR_CANDIDATES)))
-  const defaultMaxM = Math.max(1, Math.min(64, Math.round(options.maxTemporalM ?? DEFAULT_RESTIR_MAX_TEMPORAL_M)))
-  const defaultSpatialK = Math.max(0, Math.min(8, Math.round(options.spatialNeighbors ?? DEFAULT_RESTIR_SPATIAL_NEIGHBORS)))
-  const defaultSpatialRadius = Math.max(1, Math.min(64, options.spatialRadius ?? DEFAULT_RESTIR_SPATIAL_RADIUS))
+  const profile = options.samplingProfile && SCENE_SAMPLING[options.samplingProfile]
+  const defaultCandidates = Math.max(1, Math.min(64, Math.round(options.initialCandidates ?? profile?.initialCandidates ?? DEFAULT_RESTIR_CANDIDATES)))
+  const defaultMaxM = Math.max(1, Math.min(64, Math.round(options.maxTemporalM ?? profile?.maxTemporalM ?? DEFAULT_RESTIR_MAX_TEMPORAL_M)))
+  const defaultSpatialK = Math.max(0, Math.min(8, Math.round(options.spatialNeighbors ?? profile?.spatialNeighbors ?? DEFAULT_RESTIR_SPATIAL_NEIGHBORS)))
+  const defaultSpatialRadius = Math.max(1, Math.min(64, options.spatialRadius ?? profile?.spatialRadius ?? DEFAULT_RESTIR_SPATIAL_RADIUS))
   const defaultShadowBias = Math.max(0.001, options.shadowBias ?? DEFAULT_RESTIR_SHADOW_BIAS)
   const viewSpaceNormals = options.normalSpace === 'view'
   const sceneEval = options.evalMode === 'scene'
@@ -2702,6 +2713,10 @@ export async function createRestirDI(
         capacity: [capW, capH],
         renderSize: [lastRenderW, lastRenderH],
         lightCount: lastLightCount,
+        sampling: frames ? {
+          initialCandidates: paramsU32[60], maxTemporalM: paramsU32[61],
+          spatialNeighbors: paramsU32[62], spatialRadius: paramsF32[45],
+        } : null,
         reservoirBytes: capW * capH * RESTIR_RESERVOIR_BYTES * 4,
       }
     },
