@@ -654,6 +654,8 @@ check('5. every Track C knob is wired in engine/page/main/ and contactShadows/sp
     'main/frame-post-fx.ts',
     'main/frame-froxel.ts',
     'main/frame-loop.ts',
+    'main/frame-scratch.ts',
+    'main/frame-gpu-times.ts',
     'main/tier2.ts',
   ].map((f) => readPage(f)).join('\n')
 

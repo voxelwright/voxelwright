@@ -1,106 +1,52 @@
-// Main render loop (`frame`), GPU timestamp frame clock, sun-map tile budget (`SUN_SHARE`, `sunMost`),
+// Main render loop (`frame`), GPU timestamp frame clock, sun-map tile budget (`sunMost`),
 // TAA/TSR resolve, glow blit, readiness milestones (`seen`), `burst()`, and road marks loader
 // extracted from `engine/page/main.ts` (#73, #140, #165, #255, #330, #450, #704, #840).
 import { huskStreet, type HuskCarPose } from '../../../../../engine/page/husk-car.ts'
-import { readMappedTimestampBuffer, type Gpu, type Offscreen } from '../../../../../engine/probe/gpu.ts'
-import type { Report } from '../../../../../engine/probe/tell.ts'
+import { readMappedTimestampBuffer, type Offscreen } from '../../../../../engine/probe/gpu.ts'
 import type { AutoSettlerSample } from '../../../../../engine/page/auto-detect.ts'
-import type { AutoDetectController } from '../../../../../engine/page/auto-detect-runtime.ts'
 import type { RoadProfiles } from '../../../../../engine/page/marks.ts'
 import { createSurveyScheduler } from '../../../../../engine/page/survey-scheduler.ts'
-import { roadblocks, RoadGraphStreamPredictor } from '../../../../../engine/page/road-stream.ts'
 import { TurnBurstController } from '../../../../../engine/page/stream-traversal.ts'
-import { ON as BAY_ON, FURNITURE_ON, holds, marks as roadMarks, trackEye, warm, clearCorridor } from '../../../../../engine/page/bay.ts'
+import { ON as BAY_ON, FURNITURE_ON, holds, marks as roadMarks, trackEye, warm } from '../../../../../engine/page/bay.ts'
 import { names as streetsNear } from '../bay.ts'
 import { releaseBuffer } from '../../../../../engine/page/wasm.ts'
-import type { Crumbs } from '../../../../../engine/page/crumbs.ts'
-import type { Edit } from '../../../../../engine/page/edits.ts'
-import type { Far } from '../../../../../engine/page/far.ts'
-import type { DrivingFrame, EngineFrame } from '../../../../../engine/page/feature-registry.ts'
-import type { CarPlayFeature } from '../../../../../engine/page/features/carplay.ts'
-import type { PacingFeature } from '../../../../../engine/page/features/pacing.ts'
-import type { FroxelFogApplyParams, FroxelFogPass } from '../../../../../engine/page/froxel-fog.ts'
-import { isDofActive, isLookCompositeActive, type GlowLookInput, type HeroChassisMask } from '../../../../../engine/page/looks.ts'
-import type { AtmosphereOpticsInput, CombatOpticsInput, DrivingOpticsInput, GlowPass, GlowSource, PortalMask } from '../../../../../engine/page/glow.ts'
+import type { DrivingFrame } from '../../../../../engine/page/feature-registry.ts'
+import { isDofActive, isLookCompositeActive, type HeroChassisMask } from '../../../../../engine/page/looks.ts'
+import type { AtmosphereOpticsInput, CombatOpticsInput, DrivingOpticsInput, GlowSource, PortalMask } from '../../../../../engine/page/glow.ts'
 import type { SpeedOpticsLevel } from '../../../../../engine/page/hud-shell.ts'
-import type { HwUiMount } from '../../../../../engine/page/hw-ui/mount.ts'
-import { createFrameCost, createGpuPassBreakdown, passesInOrder, type FrameCost, type GpuPassBreakdown } from '../../../../../engine/page/gpu-frame-cost.ts'
-import type { GraphicsSetupChoice } from '../../../../../engine/page/graphics-setup.ts'
 import type { HeroFrame } from '../../../../../engine/page/hero-mesh.ts'
-import type { Hud } from '../../../../../engine/page/hud.ts'
 import { isReducedMotion, weaponHasScope } from '../../../../../engine/page/hud-shell.ts'
 import type { Input } from '../../../../../engine/page/input.ts'
 import type { InteriorSystem } from '../../../../../engine/page/interiors.ts'
 import { loading } from '../../../../../engine/page/loading.ts'
-import { COUNT, HEAT, PICK, PLAIN, SUN_TILES_A_FRAME, bounded, type Marcher, type View } from '../../../../../engine/page/march.ts'
-import type { MapSystem } from '../../../../../engine/page/minimap.ts'
-import type { Neighborhood } from '../../../src/neighborhood.ts'
-import { PACE_CLOCK_PHASE, PACE_GPU_POST_FX, paceClockWords, paceOn, paceProbe, paceRan } from '../../../../../engine/page/pace-probe.ts'
-import { qualitySpecFor, REFRESH_MIN_MS, type QualitySpec, type QualityTier } from '../../../../../engine/page/perf-mode.ts'
+import { SUN_TILES_A_FRAME, bounded, type View } from '../../../../../engine/page/march.ts'
+import { PACE_CLOCK_PHASE, PACE_GPU_POST_FX, paceOn, paceProbe, paceRan } from '../../../../../engine/page/pace-probe.ts'
+import { qualitySpecFor } from '../../../../../engine/page/perf-mode.ts'
 import { tickIdlePrewarm } from '../../../../../engine/page/pipeline-registry.ts'
-import type { PhoneOS } from '../../../../../engine/page/phone.ts'
-import type { PillarsLoop } from '../../../../../engine/page/pillars-loop.ts'
-import type { PodiumHost } from '../../../../../engine/page/podium.ts'
 import type { Puffs } from '../../../../../engine/page/puffs.ts'
-import type { Pose } from '../../../../../engine/page/realms.ts'
 import type { Recorder } from '../../../../../engine/page/recorder.ts'
-import type { QualityStep } from '../../../../../engine/page/res-governor.ts'
 import type { Rewind } from '../../../../../engine/page/rewind.ts'
-import type { ShaderProbeGpu } from '../../../../../engine/page/shader-probe.ts'
-import type { SocialController } from '../../../../../engine/page/social.ts'
-import type { hearing as rawHearingFn } from '../../../../../engine/page/sound/world.ts'
-import { createFrameClock, stepFrameClock, type FrameClock } from '../../../../../engine/page/steer.ts'
+import { createFrameClock, stepFrameClock } from '../../../../../engine/page/steer.ts'
 import { streamProbe } from '../../../../../engine/page/stream-probe.ts'
 import type { StreetMeshCar } from '../../../../../engine/page/street-mesh.ts'
 import type { Street } from '../../../../../engine/page/street-api.ts'
 import { furniture, furnitureView, type Crackle } from '../../../../../engine/page/street-furniture.ts'
 import { createStreetNames } from '../../../../../engine/page/street-names.ts'
-import type { TaaInput, TaaPass } from '../../../../../engine/page/taa.ts'
-import type { UpscaleMode } from '../../../../../engine/page/taa-config.ts'
-import type { Tracks } from '../../../../../engine/page/tracks.ts'
-import type { WalkInManager } from '../../../../../engine/page/walkin-interiors.ts'
-import type { Wand } from '../../../../../engine/page/wand.ts'
 import { playClock } from '../../../../../engine/page/play-clock.ts'
-import { getActiveAppHsm, type AppHsm } from '../../../../../engine/runtime/app-hsm.ts'
-import { getActiveSimClock, type SimClock } from '../../../../../engine/runtime/sim-clock.ts'
-import type { Wheels } from '../../../../../engine/page/wheels.ts'
-import type { World } from '../../../../../engine/page/world.ts'
-import type { RealmLook, ShownLight } from '../../../../../engine/page/main/atmosphere.ts'
-import { REST_MS, type CameraShot } from './camera.ts'
-import type { OverlayFrameInput, OverlayRenderer } from './frame-overlays.ts'
-import type { ActiveShaderProbe, ScenePassInput, SceneRenderer } from './frame-scene.ts'
+import { getActiveAppHsm } from '../../../../../engine/runtime/app-hsm.ts'
+import { getActiveSimClock } from '../../../../../engine/runtime/sim-clock.ts'
+import { REST_MS } from './camera.ts'
+import type { OverlayFrameInput } from './frame-overlays.ts'
+import type { ActiveShaderProbe, SceneRenderer } from './frame-scene.ts'
 import type { SunRoomStats } from './local-ui.ts'
-import { M, type Core, type PlayHooks } from '../../../../../engine/page/main/types.ts'
+import { M, type PlayHooks } from '../../../../../engine/page/main/types.ts'
 
 declare global { var VW_LANDING: boolean | undefined }
 
-/** Share of each moving frame's GPU budget reserved for sun shadow map tiles (#73). */
-export const SUN_SHARE = 1 / 12
-
-/**
- * Computes the governor's target frame budget (ms) from display/target pacing rather than observed `screenMs`,
- * so GPU-bound 70-88 ms rAF gaps never inflate `budget` and convince `res-governor` that 80 ms/frame is healthy.
- * `pacing.interval` is the mode's own frame: where the governor holds the pacer to a lower rate (`lockMs`, #941) the
- * budget is still the mode's, and the governor fits the picture to its own `paceMs`.
- */
-export function governorBudgetMs(pacing: Pick<PacingFeature, 'interval' | 'refreshMs' | 'refreshKnown' | 'rate' | 'mode'>): number {
-  const target = pacing.interval > 0 ? pacing.interval : pacing.refreshMs
-  const lowLock = pacing.mode === 'quality' || (pacing.rate > 0 && pacing.rate <= 45)
-  const cap = !pacing.refreshKnown && !lowLock ? 1000 / 60 + 0.01 : lowLock ? 1000 / 20 + 0.01 : 1000 / 30 + 0.01
-  return Math.max(REFRESH_MIN_MS, Math.min(target, cap))
-}
-
-/** Scales post-boot column upload budget gently from 2.0 ms up to 3.25 ms during fast driving backlogs. */
-export function worldTakeBudgetMs(eyeSpeed: number, wanted: number): number {
-  if (!(eyeSpeed > 6) || wanted <= 8) return 2.0
-  const speedShare = Math.min(1, (eyeSpeed - 6) / 24)
-  const backlogShare = Math.min(1, (wanted - 8) / 48)
-  return 2.0 + 1.25 * speedShare * backlogShare
-}
+export { governorBudgetMs, SUN_SHARE, worldTakeBudgetMs } from './frame-budget.ts'
 
 const DEFAULT_SPACE_Y = 6_000
 const UNDER_GRADE: readonly [number, number] = [1.25, 0.35]
-const EMPTY_STREET_MESH_CARS: readonly StreetMeshCar[] = []
 export const MENU_MODES: ReadonlySet<string> = new Set(['settings', 'race-menu', 'lobbies', 'feedback', 'connect', 'radio-picker'])
 
 /** Whether any pause-gating menu mode is present anywhere in the input stack. */
@@ -111,292 +57,13 @@ export function hasMenuMode(controls: Pick<Input, 'top' | 'has'>): boolean {
   }
   return MENU_MODES.has(controls.top)
 }
+import { createFrameScratch, EMPTY_STREET_MESH_CARS } from './frame-scratch.ts'
+import { createGpuTimes } from './frame-gpu-times.ts'
+import { createStreamHint } from './frame-stream-hint.ts'
+import { governorBudgetMs, SUN_SHARE, worldTakeBudgetMs } from './frame-budget.ts'
+import type { BurstResult, FrameLoopController, FrameLoopDeps, FrameTimestampClock, SeenTimestamps } from './frame-loop-contract.ts'
 
-/** GPU timestamp query set and double-buffered readback buffers shared by frame-loop, scene, and overlays. */
-export interface FrameTimestampClock {
-  readonly set: GPUQuerySet
-  readonly resolved: GPUBuffer
-  readonly read: GPUBuffer
-  busy: boolean
-  phase: number
-  /** Whether the next frame timed is the pace phase's (only with the probe on). */
-  paceTurn: boolean
-}
-
-/** Opening readiness timestamps (ms since navigation/page start). */
-export interface SeenTimestamps {
-  first: number
-  near: number
-  whole: number
-}
-
-/** Result returned by debug `burst(n)` timing batches. */
-export interface BurstResult {
-  readonly frames: number
-  readonly ms: number
-  readonly cpuMs: number
-  readonly lost: string | null
-}
-
-type MutableTaaGlowSource = GlowSource & {
-  texture: GPUTexture
-  color: GPUTextureView
-  size: [number, number]
-  allocSize: [number, number]
-  bloomSize: [number, number]
-  bloomAllocSize: [number, number]
-}
-
-interface MutableOverlayFrameInput {
-  encoder: GPUCommandEncoder
-  to: Offscreen
-  view: View
-  overlayTemporal: OverlayFrameInput['overlayTemporal']
-  seconds: number
-  dt: number
-  worldRate: number
-  qualityTier: QualityTier
-  qualitySpec: QualitySpec | undefined
-  groundY: number | undefined
-  groundSlope: number
-  aspect: number
-  flags: number
-  indoors: boolean
-  podiumActive: boolean
-  podiumDarkroom: boolean
-  studioDarkBackdrop: boolean
-  isDebugOrPlain: boolean
-  cameraCut: boolean
-  taaActive: boolean
-  overlayAuxNeeded: boolean
-  taaReset: boolean
-  upscaleActive: boolean
-  upscaleMode: UpscaleMode
-  jitter: readonly [number, number]
-  fogLvl: number
-  overcast: number
-  goldenHaze: number
-  twilight: number
-  dayFade: number
-  physSun: readonly [number, number, number]
-  skyLutActive: boolean
-  giActive: boolean
-  skyExposure: number
-  aerialStrength: number
-  shownDirect: number
-  shownLow: number
-  lampPhases: number
-  drawPeople: boolean
-  catenaryWanted: boolean
-  froxelFogActive: boolean
-  contactShadowsActive: boolean
-  timedBase: boolean
-  timedPace: boolean
-  streetMeshCars: readonly StreetMeshCar[]
-  activeProbe: OverlayFrameInput['activeProbe']
-}
-
-interface MutablePortalMask {
-  view: GPUTextureView
-  uvMax: readonly [number, number]
-  uvClamp: readonly [number, number]
-}
-
-export interface FrameLoopDeps {
-  readonly query: Pick<URLSearchParams, 'get' | 'has'>
-  readonly canvas: HTMLCanvasElement
-  readonly context: GPUCanvasContext
-  readonly gpu: Pick<Gpu, 'adapter' | 'format' | 'sceneFormat' | 'canTime' | 'faults' | 'pipelines'>
-  readonly device: GPUDevice
-  readonly hsm?: AppHsm
-  readonly simClock?: SimClock
-  /** When true, an external runtime (`createEngine`) owns rAF scheduling and `simClock.step` (#1506). */
-  readonly externalDriver?: boolean
-  /** Optional callback notifying the external engine driver when a `burst()` starts/ends so rAF ticks pause during bursts. */
-  readonly onBurstState?: (active: boolean) => void
-  readonly isLost: () => boolean
-  readonly getLostWhy: () => string
-  readonly getPortalAlpha: () => boolean
-  readonly core: Pick<Core, 'ground_at' | 'surface4_at' | 'world_kind' | 'memory' | 'bay_road_epoch' | 'bay_road_field' | 'bay_road_field_words' | 'bay_sidewalks' | 'bay_sidewalk_words' | 'bay_marks_room' | 'bay_road_finish'>
-  readonly world: World
-  readonly march: Marcher
-  readonly farModel: Far
-  readonly nearLevels: World['levels']
-  readonly askNowDefault: boolean
-  readonly spaceY?: number
-  readonly bayOn?: boolean
-  readonly getSceneRenderer: () => SceneRenderer
-  readonly getOverlayRenderer: () => OverlayRenderer
-  readonly blit: GlowPass
-  /** The hardware UI pass (#1360), drawn over the tone-mapped picture; null while off or not built. */
-  readonly getHwUi?: () => HwUiMount | null
-  readonly taaGlowSrc: MutableTaaGlowSource
-  readonly getTaaPass: () => TaaPass | null
-  readonly getTaaSharpness: () => number
-  readonly getUpscaleMode: () => UpscaleMode
-  readonly getFroxelFog: () => FroxelFogPass | null
-  readonly getShaderProbeGpu: () => ShaderProbeGpu | null
-  readonly pacing: PacingFeature
-  readonly choice: Pick<GraphicsSetupChoice, 'setup'>
-  readonly fixed: boolean
-  readonly clocked: boolean
-  readonly hasExplicitTier: boolean
-  readonly hasSavedTier: boolean
-  readonly getActiveTier: () => QualityTier
-  readonly getActiveSpec?: () => QualitySpec
-  readonly getUserSetMotionBlur?: () => boolean
-  readonly getScale: () => number
-  readonly getFlags: () => number
-  readonly fit: () => Offscreen
-  readonly steer: (budget: number, gap: number, calm?: boolean, heldMs?: number, arriving?: boolean, workMs?: number) => void
-  readonly shedding: (step: QualityStep) => boolean
-  readonly fixedGpuMs: () => number
-  readonly drawnScale: { renderScale: number; shed: number }
-  readonly autoDetectCtrl: Pick<AutoDetectController, 'onRefreshKnown' | 'tickSettler'>
-  readonly isPendingSettingsApply: () => boolean
-  readonly pose: Pose
-  readonly view: () => View
-  readonly eyeFine: (at: readonly [number, number, number]) => readonly [number, number, number]
-  readonly project: (at: readonly [number, number, number]) => [number, number] | null
-  readonly walk: (dt: number) => void
-  readonly getSpeed: () => number
-  readonly controls: Input
-  readonly over: Hud
-  readonly first: { readonly engaged: boolean } | null
-  readonly joined: unknown
-  readonly headlessSession: boolean
-  readonly podiumActive: boolean
-  readonly getPodiumActive?: () => boolean
-  readonly podiumHost: Pick<PodiumHost, 'pictured' | 'failed'> | undefined
-  readonly arrivalAsked: boolean
-  readonly getResting: () => boolean
-  readonly setResting: (on: boolean) => void
-  readonly restful: (now: number) => boolean
-  readonly leaveLanding: () => void
-  readonly getAhead: () => readonly [number, number, number] | null
-  readonly getShot: () => CameraShot | null
-  readonly getDriveEnergy: () => number
-  readonly getDriveDrift: () => number
-  readonly getPlayedHud: () => { parts(): readonly { left: number; top: number; right: number; bottom: number }[] } | null
-  readonly shown: ShownLight
-  readonly realmLook: RealmLook
-  readonly getGrade: () => readonly [number, number]
-  readonly easeMood: (dt: number, own?: readonly [number, number]) => void
-  readonly started?: number
-  readonly seen?: SeenTimestamps
-  readonly off?: Set<string>
-  readonly engineFrame: EngineFrame
-  readonly features: { tick(): void; overlay(): void }
-  readonly tempo: { rate: number }
-  readonly carplay: Pick<CarPlayFeature, 'unit'>
-  readonly rainSheltered: () => boolean
-  readonly roomedBy: (dt: number, speed: number) => number
-  readonly spoiled: Pick<Edit, 'box'>[]
-  readonly getPlayHooks: () => PlayHooks | null
-  readonly getInteriorSys: () => InteriorSystem | null
-  readonly getWalkInSys: () => WalkInManager | null
-  readonly getPhoneOs: () => PhoneOS | null
-  readonly getRewind: () => Rewind | null
-  readonly getSmoke: () => Puffs | null
-  readonly getDebris: () => Crumbs | null
-  /** The core as it is now: what holds the ground (bay.ts `holds`). */
-  readonly getInner: () => object
-  readonly getRoadTracks: () => Tracks | null
-  readonly getCarWheels: () => Wheels | null
-  readonly getStaff: () => Wand | null
-  readonly getEars: () => ReturnType<typeof rawHearingFn> | null
-  readonly getStreetLife: () => Street | null
-  readonly getNeighborhood: () => Neighborhood | null
-  readonly getSocial: () => SocialController | null
-  readonly getPillars: () => PillarsLoop | null
-  readonly getMapSys: () => MapSystem | null
-  readonly getSettingsOpen: () => boolean
-  readonly getTelemetry: () => Recorder | null
-  readonly report: Pick<Report, 'notes'>
-  readonly isMainSurveyReady: () => boolean
-  readonly isResetInProgress: () => boolean
-  readonly getResetWarmFrames: () => number
-  readonly decResetWarmFrames: () => void
-  readonly onIdlePrewarmDrained?: () => void
-  readonly getTicking: () => boolean
-  readonly getTickSentAt: () => number
-  readonly setTickSentAt: (at: number) => void
-  readonly afterDissolve: Promise<void>
-  readonly firstPictured: () => void
-  readonly nearPictured: () => void
-  /** Returns true once the loading screen has been dismissed (`pipelines.loaderDismissed`, #1611). */
-  readonly isLoaderDismissed?: () => boolean
-  /** When true (playable SF under #1611), keep 360° L0/L1/L2 scheduling active from frame 0 while prioritizing frustum columns. */
-  readonly fullBootFrustum?: boolean
-}
-
-export interface FrameLoopController {
-  readonly started: number
-  readonly clock: FrameTimestampClock | null
-  /** The frame's whole GPU cost, every pass stamped (gpu-frame-cost.ts): null where the GPU does not draw passes in order, or has no clock to believe. */
-  readonly frameCost: FrameCost | null
-  /** Frames drawn since the page began (a refresh the pacer let go by is not one), and the display's time of the last, ms. */
-  readonly drawnFrames: number
-  readonly drawnAt: number
-  readonly sunRoom: SunRoomStats
-  readonly frameClock: FrameClock
-  readonly watchers: Set<(gap: number) => void>
-  readonly off: Set<string>
-  readonly laps: Record<string, number>
-  readonly spent: Record<string, number>
-  readonly seen: SeenTimestamps
-  readonly streetMeshCars: readonly StreetMeshCar[]
-  readonly marksAsked: boolean
-  readonly gpuInFlight: number
-  readonly frameMs: number
-  readonly screenMs: number
-  readonly fastestMs: number
-  readonly gpuMs: number
-  readonly totalGpuMs: number
-  readonly gpuPassMs: GpuPassBreakdown
-  readonly marchMs: number
-  readonly windowMs: number
-  readonly cpuMs: number
-  readonly lastRawCpuMs: number
-  readonly lastLaps: Readonly<Record<string, number>>
-  readonly workCpuMs: number
-  readonly presentWaitMs: number
-  readonly taaMs: number
-  readonly gtaoMs: number
-  readonly clusterLightsMs: number
-  readonly dynShadowsMs: number
-  readonly volCloudsMs: number
-  readonly froxelFogMs: number
-  readonly giMs: number
-  readonly giCascadeMs: number
-  readonly giTraceMs: number
-  readonly giSvgfMs: number
-  readonly soloSimTime: number
-  readonly rainTime: number
-  paused: boolean
-  /** Aggregate render-pause state (`manual | graphics-probe | settings-apply`) for read-only render watchers. */
-  readonly renderPaused: boolean
-  /** Independent pause/suspend owner for the App Shell (#1367), never colliding with Graphics Auto-detect `paused`. */
-  readonly shellSuspended: boolean
-  setShellSuspended(on: boolean): void
-  saying: string
-  podiumPicturePending: 'hero' | 'pieces' | null
-  sunMost(budget: number, moving: boolean): number
-  isMenuPaused(): boolean
-  markGiEditPending(): void
-  markRoads(tries: number): void
-  burst(n?: number): Promise<BurstResult>
-  /** Renders `count` full frames behind the opaque loading cover (bypassing cover draw throttle) before camera handoff (#1611). */
-  runHiddenWarmupFrames(count?: number): Promise<number>
-  /** Runs the pre-render frame stage (HSM sync, paused/opaqueCover updates, simulation, world streaming). Returns true when ready for `renderPrepared()`. */
-  prepareFrame(now: number, inBurst?: boolean): boolean
-  /** Encodes and submits the WebGPU scene/overlay/post-fx passes prepared by `prepareFrame()`. */
-  renderPrepared(): void
-  frame(now: number, inBurst?: boolean): void
-  start(): void
-  /** Stops rAF, removes visibility listeners, and destroys GPU timestamp/frame-cost buffers (#1495). */
-  destroy(): void
-}
+export type { BurstResult, FrameLoopController, FrameLoopDeps, FrameTimestampClock, SeenTimestamps } from './frame-loop-contract.ts'
 
 /**
  * Owns the GPU timestamp frame clock, sun-map tile budget, per-frame pacing/simulation/world update,
@@ -406,27 +73,113 @@ export interface FrameLoopController {
  */
 export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
   const {
-    query, canvas, context, gpu, device, isLost, getLostWhy, getPortalAlpha,
-    core, world, march, farModel, nearLevels, askNowDefault,
-    getSceneRenderer, getOverlayRenderer, blit, getHwUi, taaGlowSrc,
-    getTaaPass, getTaaSharpness, getUpscaleMode, getFroxelFog, getShaderProbeGpu,
-    pacing, choice, fixed, clocked, hasExplicitTier, hasSavedTier,
-    getActiveTier, getActiveSpec, getUserSetMotionBlur, getScale, getFlags, fit, steer, shedding, fixedGpuMs,
-    drawnScale, autoDetectCtrl, isPendingSettingsApply,
-    pose, view, eyeFine, project, walk, getSpeed, controls, over,
-    first, joined, headlessSession, podiumActive: initialPodiumActive, getPodiumActive, podiumHost, arrivalAsked,
-    getResting, setResting, restful, leaveLanding,
-    getAhead, getShot, getDriveEnergy, getDriveDrift, getPlayedHud,
-    shown, realmLook, getGrade, easeMood,
-    engineFrame, features, tempo, carplay, roomedBy, rainSheltered, spoiled,
-    getPlayHooks, getInteriorSys, getWalkInSys, getPhoneOs, getRewind,
-    getSmoke, getDebris, getRoadTracks, getCarWheels, getStaff, getEars,
-    getStreetLife, getNeighborhood, getSocial, getPillars, getMapSys,
-    getSettingsOpen, getTelemetry, report,
-    isMainSurveyReady, isResetInProgress, getResetWarmFrames, decResetWarmFrames,
-    getTicking, getTickSentAt, setTickSentAt,
-    afterDissolve, firstPictured, nearPictured,
-    isLoaderDismissed, fullBootFrustum,
+    query,
+    canvas,
+    context,
+    gpu,
+    device,
+    isLost,
+    getLostWhy,
+    getPortalAlpha,
+    core,
+    world,
+    march,
+    farModel,
+    nearLevels,
+    askNowDefault,
+    getSceneRenderer,
+    getOverlayRenderer,
+    blit,
+    getHwUi,
+    taaGlowSrc,
+    getTaaPass,
+    getTaaSharpness,
+    getUpscaleMode,
+    getFroxelFog,
+    getShaderProbeGpu,
+    pacing,
+    choice,
+    fixed,
+    clocked,
+    hasExplicitTier,
+    hasSavedTier,
+    getActiveTier,
+    getActiveSpec,
+    getUserSetMotionBlur,
+    getScale,
+    getFlags,
+    fit,
+    steer,
+    shedding,
+    fixedGpuMs,
+    drawnScale,
+    autoDetectCtrl,
+    isPendingSettingsApply,
+    pose,
+    view,
+    eyeFine,
+    project,
+    walk,
+    getSpeed,
+    controls,
+    over,
+    first,
+    joined,
+    headlessSession,
+    podiumActive: initialPodiumActive,
+    getPodiumActive,
+    podiumHost,
+    arrivalAsked,
+    getResting,
+    setResting,
+    restful,
+    leaveLanding,
+    getAhead,
+    getShot,
+    getDriveEnergy,
+    getDriveDrift,
+    getPlayedHud,
+    shown,
+    realmLook,
+    getGrade,
+    easeMood,
+    engineFrame,
+    features,
+    carplay,
+    roomedBy,
+    rainSheltered,
+    spoiled,
+    getPlayHooks,
+    getInteriorSys,
+    getWalkInSys,
+    getPhoneOs,
+    getRewind,
+    getSmoke,
+    getDebris,
+    getRoadTracks,
+    getCarWheels,
+    getStaff,
+    getEars,
+    getStreetLife,
+    getNeighborhood,
+    getSocial,
+    getPillars,
+    getMapSys,
+    getSettingsOpen,
+    getTelemetry,
+    report,
+    isMainSurveyReady,
+    isResetInProgress,
+    getResetWarmFrames,
+    decResetWarmFrames,
+    getTicking,
+    getTickSentAt,
+    setTickSentAt,
+    afterDissolve,
+    firstPictured,
+    nearPictured,
+    isLoaderDismissed,
+    fullBootFrustum,
   } = deps
 
   const spaceY = deps.spaceY ?? DEFAULT_SPACE_Y
@@ -495,20 +248,9 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
     return Math.min(SUN_TILES_A_FRAME, Math.floor(sunRoom.owed / sunRoom.tileMs))
   }
 
-  let gpuMs = 0, marchMs = 0, windowMs = 0, frames = 0
-  // The frame's whole GPU cost (gpu-frame-cost.ts, #941): every pass stamped, on a GPU that draws them in order and
-  // whose clock the governor believes (`clocked`: not a phone's). `?framecost=0` leaves it out.
-  const frameCost: FrameCost | null = clocked && query.get('framecost') !== '0' && passesInOrder((gpu.adapter as { info?: { vendor?: string } }).info)
-    ? createFrameCost({
-        device, isLost, faults: gpu.faults,
-        // The governor's whole-cost sample: the frame's passes added up, of which the march's share (its last reading,
-        // by the pixels) grows with the scale and the rest is taken as fixed.
-        onCost: (at, sumMs) => { if (marchPerScale2 > 0) { pacing.governor.sample(at, marchPerScale2 * at * at, 0, sumMs); pacing.feed.sample(at, marchPerScale2 * at * at, 0, sumMs) } },
-        onOff: (why) => { report.notes.push(`frame cost off: ${why}`) },
-      })
-    : null
-  /** The march's last span over the scale it was drawn at, squared: ms at scale 1 (0 before the frame clock's first reading). */
-  let marchPerScale2 = 0
+  let frames = 0
+  const gpuTimes = createGpuTimes({ deps, clock, sunRoom, onReadbackDone: () => { gpuInFlight = 0 } })
+  const { frameCost } = gpuTimes
   /** Frames drawn since the page began, and the display's time of the last one, ms. */
   let drawnFrames = 0, drawnAt = 0
   /** Hidden full-scene warmup frames requested behind the loading cover before camera handoff (#1611). */
@@ -516,7 +258,6 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
   let hiddenWarmupResolve: ((ran: number) => void) | null = null
   /** Whether the frame clock times the frame being drawn, and the frames drawn since it last timed one. */
   let clockFrame = false, sinceClockFrame = 2
-  let taaMs = 0, gtaoMs = 0, clusterLightsMs = 0, dynShadowsMs = 0, volCloudsMs = 0, froxelFogMs = 0
   const frameClock = createFrameClock(started)
   let frameMs = frameClock.frameMs, screenMs = frameClock.screenMs, fastestMs = frameClock.fastestMs
 
@@ -607,90 +348,42 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
   let roadProfiles: RoadProfiles | null = null
   const surveyScheduler = createSurveyScheduler()
   const turnBurst = new TurnBurstController()
-  const predictor = new RoadGraphStreamPredictor()
-  let lastYaw = 0, predictionAt = 0, warmAt = 0, warming = false
+  const streamHint = createStreamHint(world, farModel)
   let prevEyeSpeedMps = 0
 
   // Reusable per-frame scratch containers to keep `frame()` allocation-free.
   const eyeTrack = trackEye()
   const drivingNow: DrivingFrame = { kmh: 0, slip: 0, drifting: false }
-  const heroMaskScratch: {
-    center: readonly [number, number, number]
-    right: readonly [number, number, number]
-    up: readonly [number, number, number]
-    forward: readonly [number, number, number]
-    halfExtents: readonly [number, number, number]
-    wheels: readonly (readonly [number, number, number, number])[]
-  } = {
-    center: [0, 0, 0], right: [1, 0, 0], up: [0, 1, 0], forward: [0, 0, -1], halfExtents: [10, 7, 22], wheels: [],
-  }
-  const glowLookScratch: {
-    theme?: GlowLookInput['theme']
-    buffers?: GlowLookInput['buffers']
-    view?: View | null
-    aspect?: number
-    worldAnchor?: GlowLookInput['worldAnchor']
-    motionBlur?: number
-    motionBlurMaxPx?: number
-    heroMask?: HeroChassisMask | null
-    reducedMotion?: boolean
-    cameraCut?: boolean
-    dof?: GlowLookInput['dof']
-    inkScale?: number
-    exposureEv?: number
-    albedoPreserveBloom?: boolean
-    letterbox?: number
-    time?: number
-    cityLamps?: boolean
-  } = {}
-  const drivingOpticsScratch: {
-    night: number; rain: number; speedKmh: number; boost: number
-    chromaticLevel: SpeedOpticsLevel; reducedMotion: boolean
-    surfaceAux: GPUTextureView | null; lowTier: boolean
-  } = {
-    night: 0, rain: 0, speedKmh: 0, boost: 0,
-    chromaticLevel: 'high', reducedMotion: false,
-    surfaceAux: null, lowTier: false,
-  }
-  const atmosphereOpticsScratch: {
-    heatMirage: number
-    time: number
-    depthView: GPUTextureView
-    depthSize: readonly [number, number]
-    forward: readonly [number, number, number]
-    right: readonly [number, number, number]
-    up: readonly [number, number, number]
-    tanHalf: number
-    eyeAboveGroundCells: number
-    disabled: boolean
-  } = {
-    heatMirage: 0,
-    time: 0,
-    depthView: null as unknown as GPUTextureView,
-    depthSize: [1, 1],
-    forward: [0, 0, -1],
-    right: [1, 0, 0],
-    up: [0, 1, 0],
-    tanHalf: 0.7,
-    eyeAboveGroundCells: 20,
-    disabled: true,
-  }
-  const eyeWasScratch: [number, number, number] = [0, 0, 0]
+  // The objects each frame is filled into, made once so that `frame()` allocates nothing (frame-scratch.ts).
+  const {
+    heroMaskScratch,
+    glowLookScratch,
+    drivingOpticsScratch,
+    atmosphereOpticsScratch,
+    eyeWasScratch,
+    taaPrevEyeScratch,
+    hwUiSizeScratch,
+    taaPrevFwdScratch,
+    frustumScratch,
+    canvasSizeScratch,
+    sunTendTimingScratch,
+    taaTimingScratch,
+    sceneInputScratch,
+    overlayInputScratch,
+    combatOpticsPacedScratch,
+    taaInputScratch,
+    froxelApplyScratch,
+    portalMaskUvMaxScratch,
+    portalMaskUvClampScratch,
+    portalMaskScratch,
+    settlerSample,
+  } = createFrameScratch(clock, shown.rawSun, getActiveTier())
   let eyeWasValid = false
-  const taaPrevEyeScratch: [number, number, number] = [0, 0, 0]
-  const hwUiSizeScratch: [number, number] = [1, 1]
-  const taaPrevFwdScratch: [number, number, number] = [0, 0, 1]
   let taaPrevValid = false
   let taaPrevTanHalf = 1
   let taaPrevFlags = -1
   let taaPrevMaps = true
   let taaPrevUnder = false
-  const frustumScratch: {
-    eye: readonly [number, number, number]
-    forward: readonly [number, number, number]
-    right: readonly [number, number, number]
-    tanHalfX: number
-  } = { eye: [0, 0, 0], forward: [0, 0, -1], right: [1, 0, 0], tanHalfX: 1 }
   const kindAt = (x: number, y: number, z: number) => core.world_kind(x, y, z)
   const heldAt = (x: number, z: number) => holds(deps.getInner(), x, z, x + 1, z + 1, 1)
   const streetNames = createStreetNames(furniture, streetsNear)
@@ -698,209 +391,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
   const groundAtFloor = (x: number, z: number) => core.ground_at(Math.floor(x), Math.floor(z))
   /** Where the ground's surface is, which is what a thing lies on: its top cell is a cell lower, or more where a road is graded. */
   const surfaceAt = (x: number, z: number) => core.surface4_at ? core.surface4_at(Math.floor(x), Math.floor(z)) / 4 : core.ground_at(Math.floor(x), Math.floor(z)) + 1
-  const clockWordsScratch = new BigUint64Array(18)
-  const canvasSizeScratch: [number, number] = [1, 1]
-  const sunTendTimingScratch: { querySet: GPUQuerySet; begin: number; end: number } | undefined = clock
-    ? { querySet: clock.set, begin: 4, end: 5 }
-    : undefined
-  const taaTimingScratch: GPURenderPassTimestampWrites | undefined = clock
-    ? { querySet: clock.set, beginningOfPassWriteIndex: 8, endOfPassWriteIndex: 9 }
-    : undefined
 
-  const sceneInputScratch: ScenePassInput = {
-    encoder: null as unknown as GPUCommandEncoder,
-    to: null as unknown as Offscreen,
-    v: null as unknown as View,
-    extView: null as unknown as View,
-    flags: 0,
-    dt: 0,
-    now: 0,
-    worldRate: 1,
-    indoors: false,
-    podiumActive: false,
-    cameraCut: false,
-    timed: false,
-    timedPhase: -1,
-    timedBase: false,
-    timedPace: false,
-    streetMeshCars: EMPTY_STREET_MESH_CARS,
-  }
-  const overlayInputScratch: MutableOverlayFrameInput = {
-    encoder: null as unknown as GPUCommandEncoder,
-    to: null as unknown as Offscreen,
-    view: null as unknown as View,
-    overlayTemporal: null as unknown as OverlayFrameInput['overlayTemporal'],
-    seconds: 0,
-    dt: 0,
-    worldRate: 1,
-    qualityTier: 'high',
-    qualitySpec: undefined,
-    groundY: undefined,
-    groundSlope: 0,
-    aspect: 1,
-    flags: 0,
-    indoors: false,
-    podiumActive: false,
-    podiumDarkroom: false,
-    studioDarkBackdrop: false,
-    isDebugOrPlain: false,
-    cameraCut: false,
-    taaActive: false,
-    overlayAuxNeeded: false,
-    taaReset: false,
-    upscaleActive: false,
-    upscaleMode: 'tsr',
-    jitter: [0, 0] as readonly [number, number],
-    fogLvl: 0,
-    overcast: 0,
-    goldenHaze: 0,
-    twilight: 0,
-    dayFade: 0,
-    physSun: shown.rawSun,
-    skyLutActive: false,
-    giActive: true,
-    skyExposure: 1,
-    aerialStrength: 0,
-    shownDirect: 1,
-    shownLow: 0,
-    lampPhases: 0,
-    drawPeople: false,
-    catenaryWanted: false,
-    froxelFogActive: false,
-    contactShadowsActive: false,
-    timedBase: false,
-    timedPace: false,
-    streetMeshCars: EMPTY_STREET_MESH_CARS,
-    activeProbe: null,
-  }
-  const combatOpticsPacedScratch: { -readonly [K in keyof CombatOpticsInput]: CombatOpticsInput[K] } = {
-    view: null as unknown as View,
-    time: 0,
-    depth: null,
-    depthSize: undefined,
-    night: 0,
-    exposure: undefined,
-    adsBokeh: 0,
-    adsFocusDepth: 0,
-    thermalMode: 'off',
-    reticle: null,
-    ambientRim: 0,
-    hitPulse: 0,
-    hitAngleRad: 0,
-    suppression: 0,
-    reducedFlash: false,
-    wakes: undefined,
-    wakeCount: 0,
-    emitters: undefined,
-    emitterCount: 0,
-  }
-  const taaInputScratch: TaaInput = {
-    color: null as unknown as GPUTextureView,
-    depth: null as unknown as GPUTextureView,
-    velocity: null as unknown as GPUTextureView,
-    vis0: null,
-    vis1: null,
-    surfaceAux: null,
-    disableDemod: false,
-    renderSize: canvasSizeScratch,
-    allocSize: canvasSizeScratch,
-    outputSize: canvasSizeScratch,
-    jitter: [0, 0],
-    reset: false,
-    dt: 0,
-    sharpness: 0,
-    mode: 'tsr',
-  }
-  const froxelApplyScratch: FroxelFogApplyParams = {
-    target: null as unknown as GPUTextureView,
-    format: 'rgba16float',
-    depth: null as unknown as GPUTextureView,
-    farDepth: null,
-    viewportSize: canvasSizeScratch,
-    skyWeight: 1,
-  }
-  const portalMaskUvMaxScratch: [number, number] = [1, 1]
-  const portalMaskUvClampScratch: [number, number] = [1, 1]
-  const portalMaskScratch: MutablePortalMask = {
-    view: null as unknown as GPUTextureView,
-    uvMax: portalMaskUvMaxScratch,
-    uvClamp: portalMaskUvClampScratch,
-  }
-  // Pre-allocated mutable sample for `autoDetectCtrl.tickSettler` (zero per-frame GC allocation).
-  const settlerSample: {
-    dtMs: number; eligible: boolean; tier: QualityTier; driving: boolean
-    scale: number; floor: number; shed: number; clocked: boolean
-    totalGpuMs: number; budgetMs: number; lateShare: number; workCpuMs: number; given: boolean; whole: boolean; canLock30: boolean
-  } = {
-    dtMs: 0, eligible: false, tier: getActiveTier(), driving: false,
-    scale: 1, floor: 0.5, shed: 0, clocked: false,
-    totalGpuMs: 0, budgetMs: 16.67, lateShare: 0, workCpuMs: 0, given: false, whole: false, canLock30: false,
-  }
-
-  // In-flight timestamp readback metadata (guarded by `clock.busy` so at most one readback runs at a time).
-  let tsSampledPhase = 0
-  let tsSampledScale = 1
-  let tsPaceFrame = 0
-  let tsSunDrew = 0
-  let tsWindowed = false
-  let tsGtaoRan = false
-  let tsTaaRan = false
-  let tsClusterRan = false
-  let tsDynShadowRan = false
-  let tsVolCloudsRan = false
-  let tsFroxelFogRan = false
-  let tsGiRan = false
-  const onClockDone = () => { if (clock) clock.busy = false; gpuInFlight = 0 }
-  const onClockWords = (words: BigUint64Array) => {
-    if (tsPaceFrame) paceClockWords(tsPaceFrame, tsSampledPhase, words)
-    const [a, b, c, d, e, f, g0, g1, t0, t1, cl0, cl1, ds0, ds1, vc0, vc1, ff0, ff1] = words
-    // What a tile of the sun's maps took, from the first of this frame's beginning to the last one's end (a query
-    // nothing wrote keeps what it last read: counted only where tiles were drawn). Held to what a tile can be, so
-    // one wild reading (a phone's clock gives them, raw-webgpu) neither stops the maps nor floods the frame.
-    if (tsSunDrew > 0 && f > e) sunRoom.tileMs += (Math.max(0.05, Math.min(8, Number(f - e) / 1e6 / tsSunDrew)) - sunRoom.tileMs) * 0.2
-    const sceneRenderer = getSceneRenderer()
-    if (tsSampledPhase === 0) {
-      if (tsGtaoRan && g1 > g0) { const ms = Number(g1 - g0) / 1e6; gtaoMs = gtaoMs ? gtaoMs + (ms - gtaoMs) * 0.2 : ms }
-      if (tsTaaRan && t1 > t0) { const ms = Number(t1 - t0) / 1e6; taaMs = taaMs ? taaMs + (ms - taaMs) * 0.2 : ms }
-      if (tsClusterRan && cl1 > cl0) { const ms = Number(cl1 - cl0) / 1e6; clusterLightsMs = clusterLightsMs ? clusterLightsMs + (ms - clusterLightsMs) * 0.2 : ms }
-      if (tsDynShadowRan && ds1 > ds0) { const ms = Number(ds1 - ds0) / 1e6; dynShadowsMs = dynShadowsMs ? dynShadowsMs + (ms - dynShadowsMs) * 0.2 : ms }
-      if (tsVolCloudsRan && vc1 > vc0) { const ms = Number(vc1 - vc0) / 1e6; volCloudsMs = volCloudsMs ? volCloudsMs + (ms - volCloudsMs) * 0.2 : ms }
-      if (tsFroxelFogRan && ff1 > ff0) { const ms = Number(ff1 - ff0) / 1e6; froxelFogMs = froxelFogMs ? froxelFogMs + (ms - froxelFogMs) * 0.2 : ms }
-    } else if (tsSampledPhase === 1) {
-      if (tsGiRan && g1 > g0) { const ms = Number(g1 - g0) / 1e6; sceneRenderer.giMs = sceneRenderer.giMs ? sceneRenderer.giMs + (ms - sceneRenderer.giMs) * 0.2 : ms }
-    } else if (tsSampledPhase === 2) {
-      if (tsGiRan && g1 > g0) { const ms = Number(g1 - g0) / 1e6; sceneRenderer.giCascadeMs = sceneRenderer.giCascadeMs ? sceneRenderer.giCascadeMs + (ms - sceneRenderer.giCascadeMs) * 0.2 : ms }
-    } else if (tsSampledPhase === 3) {
-      if (tsGiRan) {
-        if (g1 > g0) { const ms = Number(g1 - g0) / 1e6; sceneRenderer.giTraceMs = sceneRenderer.giTraceMs ? sceneRenderer.giTraceMs + (ms - sceneRenderer.giTraceMs) * 0.2 : ms }
-        if (t1 > t0) { const ms = Number(t1 - t0) / 1e6; sceneRenderer.giSvgfMs = sceneRenderer.giSvgfMs ? sceneRenderer.giSvgfMs + (ms - sceneRenderer.giSvgfMs) * 0.2 : ms }
-      }
-    }
-    const through = tsWindowed && d > c ? Number(d - c) / 1e6 : 0
-    windowMs += (through - windowMs) * 0.1
-    // (The last one as it was is kept beside the smoothed: late frames are answered by what the march took just now.)
-    // Both marches as one stretch of the GPU's time, from where the page's own began to where the window's ended: added
-    // up, the two overlapped and were counted for more than they took.
-    if (b > a) {
-      marchMs = tsWindowed && d > a ? Number(d - a) / 1e6 : Number(b - a) / 1e6
-      gpuMs += (marchMs - gpuMs) * 0.1
-      // The governor's GPU sample: the march's own span (it grows with the pixels) and the timed output-size passes.
-      // (Where every pass is stamped the governor's sample is the whole frame's, given as each of those is read: gpu-frame-cost.ts.)
-      marchPerScale2 = marchMs / Math.max(0.01, tsSampledScale * tsSampledScale)
-      if (clocked && !frameCost?.on) { const fixedMs = fixedGpuMs(); pacing.governor.sample(tsSampledScale, marchMs, fixedMs); pacing.feed.sample(tsSampledScale, marchMs, fixedMs) }
-    }
-  }
-  const tsReadbackOptsScratch = clock
-    ? {
-        buffer: clock.read,
-        device,
-        isLost,
-        faults: gpu.faults,
-        into: clockWordsScratch,
-        onDone: onClockDone,
-        onWords: onClockWords,
-      }
-    : null
 
   const onPodiumPictured = () => podiumHost?.pictured()
   const onPodiumFailed = (e: unknown) => podiumHost?.failed(e)
@@ -1174,29 +665,8 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
       }
       const worldEye = eyeFine(interiorSys?.streetAnchor ?? getAhead() ?? v.eye)
       if (bayOn && !podiumActive && !indoors && !resetInProgress && (ph?.alive.wheelDrive || world.raceLine || eyeSpeed >= 10)) {
-        if (now >= predictionAt) {
-          const yaw = Math.atan2(v.forward[0], -v.forward[2]), turn = yaw - lastYaw
-          const wheel = ph?.alive.wheelDrive
-          const hint = predictor.predict(mapSys?.data ?? null, {
-            x: v.eye[0] / M, z: v.eye[2] / M, vx: engineFrame.eyeVelocity[0] / M, vz: engineFrame.eyeVelocity[1] / M,
-            lookX: v.forward[0], lookZ: v.forward[2], roadblocks, line: world.raceLine,
-            yawRate: predictionAt ? Math.atan2(Math.sin(turn), Math.cos(turn)) * 1000 / (now - predictionAt + 60) : 0,
-            steer: wheel?.steer ?? 0, brake: wheel?.brake ?? 0, handbrake: !!wheel?.handbrake,
-          })
-          lastYaw = yaw; predictionAt = now + 60
-          world.setStreamHint(hint)
-          farModel.setStreamHint?.(hint)
-          if (!warming && now >= warmAt) {
-            warming = true; warmAt = now + 300
-            void warm(v.eye[0], v.eye[2], 1100, undefined, hint).catch(() => {}).finally(() => { warming = false })
-          }
-        }
-      } else if (world.streamHint) {
-        world.setStreamHint(null)
-        farModel.setStreamHint?.(null)
-        predictionAt = 0
-        clearCorridor()
-      }
+        streamHint.follow(now, v, mapSys?.data ?? null, engineFrame.eyeVelocity, ph?.alive.wheelDrive)
+      } else streamHint.stop()
       if (!podiumActive) {
         // Keep frustum-first column prioritization active (`only = false` under #1611 honest boot gate and after `seen.near`)
         // so forward buildings finish first while 360° L0/L1/L2 spawn-radius sectors build in parallel behind the cover.
@@ -1552,7 +1022,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
         if (sceneOut.taaActive) sceneRenderer.taaFrame++
         sceneRenderer.taaNeedsReset = false
       } else {
-        taaMs = 0
+        gpuTimes.clearTaa()
       }
       sceneRenderer.taaWasActive = sceneOut.taaActive
       taaPrevEyeScratch[0] = v.eye[0]; taaPrevEyeScratch[1] = v.eye[1]; taaPrevEyeScratch[2] = v.eye[2]
@@ -1777,29 +1247,30 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
       interiorSys?.projectOverlay(project)
       getWalkInSys()?.projectOverlay(project)
       getSocial()?.frame()
-      if (timed && clock && tsReadbackOptsScratch) {
+      if (timed && clock && gpuTimes.readbackOptions) {
         clock.busy = true
-        tsSampledPhase = timedPhase
+        const sampled = gpuTimes.sample
+        sampled.phase = timedPhase
         // The scale this frame was drawn at: the governor reads its march time per pixel, not as now.
-        tsSampledScale = getScale()
-        tsPaceFrame = paceFrame
-        tsSunDrew = sunDrew
-        tsWindowed = sceneOut.windowed
-        tsGtaoRan = sceneOut.gtaoRan
-        tsTaaRan = taaRan
-        tsClusterRan = sceneOut.clusterRan
-        tsDynShadowRan = sceneOut.dynShadowRan
-        tsVolCloudsRan = sceneOut.volCloudsRan
-        tsFroxelFogRan = froxelFogRan
-        tsGiRan = sceneOut.giRan
+        sampled.scale = getScale()
+        sampled.paceFrame = paceFrame
+        sampled.sunDrew = sunDrew
+        sampled.windowed = sceneOut.windowed
+        sampled.gtaoRan = sceneOut.gtaoRan
+        sampled.taaRan = taaRan
+        sampled.clusterRan = sceneOut.clusterRan
+        sampled.dynShadowRan = sceneOut.dynShadowRan
+        sampled.volCloudsRan = sceneOut.volCloudsRan
+        sampled.froxelFogRan = froxelFogRan
+        sampled.giRan = sceneOut.giRan
         // The pace phase comes between two of the clock's own (probe on only); they keep their order.
         if (timedPace) clock.paceTurn = false
         else { clock.phase = sceneOut.giRan ? ((clock.phase + 1) & 3) : 0; clock.paceTurn = paceOn() }
-        void readMappedTimestampBuffer(tsReadbackOptsScratch)
+        void readMappedTimestampBuffer(gpuTimes.readbackOptions)
       }
       if (++frames % 15 === 0) {
         const s = world.stats
-        over.status(`${saying ? `${saying} · ` : ''}${(1000 / frameMs).toFixed(0)} fps · march ${gpuMs.toFixed(1)} ms at ${to.size[0]} x ${to.size[1]} · ${s.wanted ? `making ${s.wanted} sectors` : 'world made'} · ${(s.poolUsed / 262144).toFixed(0)} of ${(s.poolWords / 262144).toFixed(0)} MB${s.full ? ` · ${s.full} did not fit` : ''} · ${pose.x.toFixed(0)}, ${pose.y.toFixed(0)}, ${pose.z.toFixed(0)} m · ${getSpeed().toFixed(0)} m/s`)
+        over.status(`${saying ? `${saying} · ` : ''}${(1000 / frameMs).toFixed(0)} fps · march ${gpuTimes.gpuMs.toFixed(1)} ms at ${to.size[0]} x ${to.size[1]} · ${s.wanted ? `making ${s.wanted} sectors` : 'world made'} · ${(s.poolUsed / 262144).toFixed(0)} of ${(s.poolWords / 262144).toFixed(0)} MB${s.full ? ` · ${s.full} did not fit` : ''} · ${pose.x.toFixed(0)}, ${pose.y.toFixed(0)}, ${pose.z.toFixed(0)} m · ${getSpeed().toFixed(0)} m/s`)
       }
       // For whoever measures (test/sf.mjs): the first picture handed to the GPU, and the first with every box of the world made.
       if (!seen.first) { seen.first = performance.now(); firstPictured() }
@@ -1863,7 +1334,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
         settlerSample.shed = g.shed
         settlerSample.clocked = g.clocked
         // (The frame's whole cost where the governor has it, #941; else the frame clock's march and fixed passes.)
-        settlerSample.totalGpuMs = g.whole ? g.fixedMs + g.costPerScale2 * g.scale * g.scale : gpuMs + fixedGpuMs()
+        settlerSample.totalGpuMs = g.whole ? g.fixedMs + g.costPerScale2 * g.scale * g.scale : gpuTimes.gpuMs + fixedGpuMs()
         settlerSample.budgetMs = settlerBudget
         settlerSample.lateShare = g.lateShare
         settlerSample.workCpuMs = workCpuMs
@@ -2000,54 +1471,6 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
     }
   }
 
-  const r3NonNeg = (v: number): number => (Number.isFinite(v) && v > 0 ? Math.round(v * 1000) / 1000 : 0)
-  const computeTotalGpuMs = (): number => {
-    if (!gpu.canTime) return 0
-    if (frameCost?.on && frameCost.hasReading) return r3NonNeg(Math.max(frameCost.smoothSumMs, gpuMs))
-    if (!clock) return 0
-    const marchVal = r3NonNeg(gpuMs)
-    const taaVal = r3NonNeg(taaMs)
-    const froxelVal = r3NonNeg(froxelFogMs)
-    const cloudsVal = r3NonNeg(volCloudsMs)
-    const dynShVal = r3NonNeg(dynShadowsMs)
-    const clusterVal = r3NonNeg(clusterLightsMs)
-    const portalVal = r3NonNeg(windowMs)
-    return r3NonNeg(Math.max(marchVal, marchVal + taaVal + froxelVal + cloudsVal + dynShVal + clusterVal + portalVal))
-  }
-  const snapshotGpuPassMs = (): GpuPassBreakdown => {
-    if (!gpu.canTime) return createGpuPassBreakdown(false, 'none')
-    if (frameCost?.on && frameCost.hasReading) {
-      const out = frameCost.passBreakdown()
-      const marchFloor = r3NonNeg(gpuMs)
-      if (out.totalGpuMs < marchFloor) out.totalGpuMs = marchFloor
-      return out
-    }
-    const out = createGpuPassBreakdown(true, clock ? 'clock' : 'none')
-    if (!clock) return out
-    const sceneGi = getSceneRenderer()?.giMs ?? 0
-    const gtaoVal = r3NonNeg(gtaoMs)
-    const giVal = r3NonNeg(sceneGi)
-    const taaVal = r3NonNeg(taaMs)
-    const froxelVal = r3NonNeg(froxelFogMs)
-    const cloudsVal = r3NonNeg(volCloudsMs)
-    const dynShVal = r3NonNeg(dynShadowsMs)
-    const clusterVal = r3NonNeg(clusterLightsMs)
-    const portalVal = r3NonNeg(windowMs)
-    const marchVal = r3NonNeg(gpuMs)
-    out.marchMs = marchVal
-    out.marchShade = r3NonNeg(Math.max(0, gpuMs - gtaoVal - giVal))
-    out.gtao = gtaoVal
-    out.gi = giVal
-    out.taa = taaVal
-    out.froxelFog = froxelVal
-    out.volClouds = cloudsVal
-    out.dynShadows = dynShVal
-    out.clusterLights = clusterVal
-    out.overlays = portalVal
-    out.totalGpuMs = r3NonNeg(Math.max(marchVal, marchVal + taaVal + froxelVal + cloudsVal + dynShVal + clusterVal + portalVal))
-    return out
-  }
-
   return {
     started,
     clock,
@@ -2068,21 +1491,21 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
     get frameMs() { return frameMs },
     get screenMs() { return screenMs },
     get fastestMs() { return fastestMs },
-    get gpuMs() { return gpuMs },
-    get totalGpuMs() { return computeTotalGpuMs() },
-    get gpuPassMs() { return snapshotGpuPassMs() },
-    get marchMs() { return marchMs },
-    get windowMs() { return windowMs },
+    get gpuMs() { return gpuTimes.gpuMs },
+    get totalGpuMs() { return gpuTimes.computeTotalGpuMs() },
+    get gpuPassMs() { return gpuTimes.snapshotGpuPassMs() },
+    get marchMs() { return gpuTimes.marchMs },
+    get windowMs() { return gpuTimes.windowMs },
     get cpuMs() { return cpuMs },
     get lastRawCpuMs() { return lastRawCpuMs },
     get workCpuMs() { return workCpuMs },
     get presentWaitMs() { return presentWaitMs },
-    get taaMs() { return taaMs },
-    get gtaoMs() { return gtaoMs },
-    get clusterLightsMs() { return clusterLightsMs },
-    get dynShadowsMs() { return dynShadowsMs },
-    get volCloudsMs() { return volCloudsMs },
-    get froxelFogMs() { return froxelFogMs },
+    get taaMs() { return gpuTimes.taaMs },
+    get gtaoMs() { return gpuTimes.gtaoMs },
+    get clusterLightsMs() { return gpuTimes.clusterLightsMs },
+    get dynShadowsMs() { return gpuTimes.dynShadowsMs },
+    get volCloudsMs() { return gpuTimes.volCloudsMs },
+    get froxelFogMs() { return gpuTimes.froxelFogMs },
     get giMs() { return getSceneRenderer().giMs },
     get giCascadeMs() { return getSceneRenderer().giCascadeMs },
     get giTraceMs() { return getSceneRenderer().giTraceMs },
