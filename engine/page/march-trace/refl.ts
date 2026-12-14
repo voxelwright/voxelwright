@@ -387,6 +387,7 @@ fn reflMarch(ro: vec3f, rd: vec3f, t0: f32, level0: u32, most: u32, wide: f32, s
     var size = 0;
     var low = c;
     var kind = 0u;
+    ${world.options.pagedCore ? 'var opaqueNode = 0u; var opaqueBit = 0u;' : ''}
     if (have == 0u) {
       let kSec = c >> vec3u(6u);
       let w = wrapSec(vec3u(kSec), lvWrap, lvGrid);
@@ -493,7 +494,7 @@ fn reflMarch(ro: vec3f, rd: vec3f, t0: f32, level0: u32, most: u32, wide: f32, s
         size = 4;
         low = kLeaf * 4;
       } else {
-        let node = midChild + 4u * before(midLo, midHi, bit);
+        let node = leafNode(entry, midChild, before(midLo, midHi, bit));
         let info = pool[node + 3u];
         let m = meet(vec3f(kLeaf * 4 + vec3i((vec3u(info) >> vec3u(16u, 18u, 20u)) & vec3u(3u))), vec3f(kLeaf * 4 + vec3i(((vec3u(info) >> vec3u(22u, 24u, 26u)) & vec3u(3u)) + 1u)), q0, k);
         let enter = max(m.near.x, max(m.near.y, m.near.z));
@@ -521,6 +522,9 @@ fn reflMarch(ro: vec3f, rd: vec3f, t0: f32, level0: u32, most: u32, wide: f32, s
             let lbit = lcc.x + 4u * lcc.z + 16u * lcc.y;
             if (has(leafLo, leafHi, lbit)) {
               let nth = before(leafLo, leafHi, lbit);
+              ${world.options.pagedCore ? `if (leafOpaque(info)) {
+                opaqueNode = node; opaqueBit = lbit; kind = 0x10000u; break;
+              }` : ''}
               kind = leafKind(payload, lbit, nth) | 0x10000u;
               ${world.options.bricks && deps.INLOOP ? fine.BLOCK : 'break;'}
             }
@@ -540,6 +544,7 @@ fn reflMarch(ro: vec3f, rd: vec3f, t0: f32, level0: u32, most: u32, wide: f32, s
     if (kind != 0u) {
       hit.t = t;
       hit.kind = kind & 0xffffu;
+      ${world.options.pagedCore ? 'if (opaqueNode != 0u) { hit.kind = pagedKind(opaqueNode, opaqueBit); }' : ''}
       hit.n = n;
       hit.level = L;
       hit.cell = cell + g.level[L].cells;

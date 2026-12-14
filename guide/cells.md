@@ -72,6 +72,48 @@ For 10 cm sectors, the worker replays the usual edits, then writes 4×4×4 brick
 
 The trial keeps CPU edit authority, the existing save format and the usual sector uploads. The GPU edit timings, filtered colours and delta sizes below belong to the isolated experiment. Run `node engine/test/brickmap-live.mjs` with the pinned SF tiles installed to compare GPU cell values and replay an edit after streaming. For how this trial evolves into the full unified `4³` Sparse Brick Volume, 3-plane paged pool, GPU destruction, and directional cascade design, see [Target engine architecture](/engine-architecture).
 
+## Paged SF bricks
+
+On the local SF overlay, open `/sf/index.html?brickmap=paged` to compare the same street with a fixed GPU pool. Reload without the query to return to the default. Public Release 1 keeps the usual renderer. The comparison starts with 10 cm cells and supports 4³ and 8³ sub-cells. Asking for a separate finer base grid (`fine=1` or `fine=2`) selects the existing grid renderer.
+
+A world reserves one storage binding at startup. The requested sizes for `min`, `med`, `high` and `ultra` are 96, 192, 384 and 768 MiB. The device's buffer and binding limits both apply. An explicit `pool` request can use up to 1 GiB on desktop. A phone or constrained memory tier has a 112 MiB ceiling at every graphics setting. A new device negotiates the budget again.
+
+The pool starts with a 64 KiB inverse colour table and 32 KiB of uniform surfaces. An inline sector looks up the same surface as a brick with that colour, finish and material. The rest consists of 12 KiB pages. Every page has one slot size and can change size class when empty. At capacity, a smaller block can borrow a larger slot. The entire slot counts towards memory use. A nonuniform sector has a fixed directory, and each occupied 16³ region has a compact list of pointers indexed by occupancy rank. Air and uniform sectors need only a top word. The page keeps a separate Wasm copy of allocated storage to assemble replacements and upload changed ranges. It releases that copy on leaving for Studio.
+
+### What a brick holds
+
+Each 4³ brick has a 24-byte record. Two words hold occupancy in `x + 4z + 16y` order. A third selects the attribute mode and block. `BrickMeta` holds the representative kind, tight two-bit bounds on each axis, traversal flags, the paged marker and a uniform bit. The last two words hold a representative surface and the sparse side pointer with six face-contact bits. Opaque traversal can decide occupancy from the masks alone. Glass, water, lamps, foliage and finer cells request more detail where needed.
+
+| Attribute mode | Extra bytes | Data |
+| --- | ---: | --- |
+| 0, uniform | 0 | Inline surface |
+| 1, palette of four | 32 | Four surfaces and two-bit indices |
+| 2, palette of sixteen | 96 | Sixteen surfaces and four-bit indices |
+| 3, direct | 256 | One surface per cell |
+| 4, endpoints | 24 | Two RGB565 endpoints, common upper bits and two-bit weights |
+
+Endpoints require an exactly representable ramp with identical material, finish and flags. All fields of a shared block are immutable. Changing a colour, adding rubble or opening a room replaces only the affected bricks and their directory paths. A sparse mask selects cells with `CHARGED`, `POLISHED`, `FINE` or glass window IDs 242–255. Fine blocks travel inline and receive a local address during installation. Ordinary masonry allocates no side data.
+
+`BMD2` stores roughness as `round(15 × sqrt(r))`. The input uses the renderer’s material defaults, with a 0.22 maximum for polished cells. Shading squares the normalized value and applies the 0.045 floor. `BRK1` keeps its linear encoding. The visibility buffer still carries a game kind. Its palette colours round-trip through the inverse table. Authored RGB565 shading and directional filters come later in the [engine roadmap](/engine-architecture).
+
+### Sending a change
+
+`BMD2` uses little-endian 32-bit words. A packet starts with the four bytes `BMD2`, version 2, world revision, last acknowledged intent and sector count. Each sector supplies signed x, y and z, level, base and record count. A zero base patches a resident sector. A base with bit 31 set starts a snapshot filled with its low 16-bit kind, including zero for air. Bit 30 adds two packed xyz corners giving the half-open edited footprint, one byte per axis.
+
+Records are sorted, disjoint absolute replacements. The first word holds the 12-bit brick index, three-bit mode, side-data bit and a run bit for 64 aligned identical bricks. Next come the two occupancy words, metadata, representative surface, the selected attribute block and any side data. A sparse side block contains two mask words, one word per set bit and the corresponding fine blocks in order. Zero occupancy clears a brick. No GPU address crosses the wire.
+
+The receiver checks revision, acknowledgement, record bounds and allocation before publishing. A skipped revision or missing base needs a fresh seed. Rejected work leaves the last confirmed sector visible. Local makers send an unsequenced answer for one slot. Only after checking the current request ID does the world assign its revision. The edit log and save format stay unchanged.
+
+A resident edit updates L1 and L2 with L0, reducing each 2³ group to its most frequent occupied kind and preserving any occupancy. L3 through L5 follow in slices of up to 32 bricks per update. A late seed reapplies edited child regions. A rebuild from edit history cancels superseded filters before a stale child can overwrite a new parent. Retiring a change that affects a later fine stroke covers each whole sector in its chain of vertical seams. Missing coverage and levels above L5 use the usual maker replay. Phase 1 still assembles these updates on the page in Wasm.
+
+### Checking the comparison
+
+Build with `npm --prefix engine run core`, then run `node engine/test/brickmap-bmd2.mjs`. With WebGPU and the pinned SF tiles, `npm --prefix engine run sf -- --only brickmap-paged` compares a full sector in each of nine levels, checks endpoint colours, material finishes and both GPU readers, and verifies the edited street after a core reload and a fresh stream.
+
+On the pinned street at `52008,75,67056` with 19,584 resident sectors, one Intel UHD 770 run used 89.0 MiB of a 96 MiB GPU pool, compared with 189.3 MiB of 256 MiB by default. Uploads to fill the street fell from 196.2 MiB to 104.3 MiB. The paged receiver's separate Wasm memory reached 111.4 MiB. A four-cell change crossing a vertical seam sent 176 bytes from the makers. The original L0 sector tree alone was 199,528 bytes. GPU writes also include directory updates and derived levels.
+
+For a drive, run `node engine/test/play-gate.mjs --profile desktop --prefs med --query brickmap=paged --json /tmp/paged.json` and repeat without the query using a different output file. Compare `memory.page.world` at the end of each drive. Check the ready and wanted counts before comparing pool usage. Reserved GPU capacity and receiver Wasm are separate. Neither renderer met the 60 fps target on the test machine. Cold shader compilation could also exceed the startup limit. Total phone memory still needs a device check.
+
 ## Brickmap R&D spike (`?brickmap=1`)
 
 A standalone query-gated prototype (`engine/page/brickmap-spike.ts`, `engine/page/brickmap-spike-wgsl.ts`, `engine/page/brickmap-spike-scene.ts`, verified by `engine/test/brickmap-spike.mjs`) evaluates replacing the coupled 16-bit `Kind` 64-tree with a decoupled `4³` brickmap on a 32-sector (`256 × 128 × 256` cell) San Francisco showcase block before locking the streamed `VoxelWorldSource` pack format:

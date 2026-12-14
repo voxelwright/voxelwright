@@ -21,7 +21,7 @@ import * as almanac from '../places/sf/almanac.ts'
 import { localHour } from '../places/sf/almanac.ts'
 import { getDefaultSpeedUnit, loadSpeedUnit, setDefaultSpeedUnit } from '../../../engine/page/hud-shell.ts'
 import { WebGpuUnavailable } from '../../../engine/probe/gpu.ts'
-import { bootWorldAndConfig, openGpuAndCore } from '../places/sf/main/boot.ts'
+import { bootWorldAndConfig, openGpuAndCore, sfBrickmapMode } from '../places/sf/main/boot.ts'
 import { createCompatHarness } from '../places/sf/main/compat-global.ts'
 import { dismissFailCard, handleBootFailure } from '../places/sf/main/fail-card.ts'
 import { modes } from '../../../engine/page/modes.ts'
@@ -68,6 +68,15 @@ function stripLineComments(src) {
 }
 
 // ── 1. Static architectural gates ──
+await check('the local paged comparison requires an explicit SF link at the standard grid scale', () => {
+  const paged = new URLSearchParams({ brickmap: 'paged' })
+  assert.equal(sfBrickmapMode(new URLSearchParams(), true, 0), null)
+  assert.equal(sfBrickmapMode(paged, true, 0), 'paged')
+  assert.equal(sfBrickmapMode(paged, false, 0), null)
+  for (const fine of [1, 2]) assert.equal(sfBrickmapMode(paged, true, fine), null)
+  assert.equal(sfBrickmapMode(new URLSearchParams({ brickmap: 'live' }), true, 0), 'live')
+})
+
 await check('zero place === "sf" or LOCAL?.id === "sf" branches in engine runtime, main/, far.ts, and street/', () => {
   const files = [
     ...walkTs(join(ENGINE, 'runtime')),

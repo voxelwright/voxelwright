@@ -61,7 +61,7 @@ struct Leaf {
 }
 
 #[inline]
-fn pack_leaf_word3(kind: Kind, lo: [u8; 3], hi: [u8; 3], tag_or_uniform: u32) -> u32 {
+pub(crate) fn pack_leaf_word3(kind: Kind, lo: [u8; 3], hi: [u8; 3], tag_or_uniform: u32) -> u32 {
     let bounds = (lo[0] as u32)
         | ((lo[1] as u32) << 2)
         | ((lo[2] as u32) << 4)
@@ -103,7 +103,7 @@ struct MonoSlot {
 }
 
 #[inline]
-fn hash_words(words: &[u32]) -> u32 {
+pub(crate) fn hash_words(words: &[u32]) -> u32 {
     let mut h = (words.len() as u32).wrapping_mul(0x9e37_79b1);
     for &w in words {
         h = (h.rotate_left(5) ^ w).wrapping_mul(0x27d4_eb2d);
@@ -255,7 +255,7 @@ fn record_mono(table: &mut [MonoSlot], stamp: u32, list: &mut Vec<u16>, kind: Ki
 
 /// The kind most of `kinds` are (the first such, so the answer does not depend on anything but the cells).
 #[inline]
-fn most(kinds: &[Kind]) -> Kind {
+pub(crate) fn most(kinds: &[Kind]) -> Kind {
     debug_assert!(kinds.len() <= 64);
     let mut uniq = [(0 as Kind, 0u8); 64];
     let mut ulen = 0usize;
@@ -285,7 +285,7 @@ fn most(kinds: &[Kind]) -> Kind {
 
 /// Computes the inclusive `[lo, hi]` 0..=3 bounding box of set bits in a 4x4x4 node mask (`c = x + 4*z + 16*y`) in O(1).
 #[inline]
-fn bounds_from_mask(mask: u64) -> ([u8; 3], [u8; 3]) {
+pub(crate) fn bounds_from_mask(mask: u64) -> ([u8; 3], [u8; 3]) {
     debug_assert_ne!(mask, 0);
     let lo_y = (mask.trailing_zeros() >> 4) as u8;
     let hi_y = ((63 - mask.leading_zeros()) >> 4) as u8;
@@ -884,7 +884,7 @@ fn before(mask: u64, bit: usize) -> usize {
 }
 
 #[inline]
-fn leaf_kind(tree: &[u32], node: usize, bit: usize, rank: usize) -> Kind {
+pub(crate) fn leaf_kind(tree: &[u32], node: usize, bit: usize, rank: usize) -> Kind {
     let attr_ref = tree[node + 2];
     if attr_ref != 0 && attr_ref >> 30 == 0 {
         return (tree[attr_ref as usize + rank / 2] >> (16 * (rank % 2))) as Kind;

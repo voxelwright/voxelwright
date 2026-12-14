@@ -20,6 +20,7 @@
 use crate::bay::street_faces::StreetFace;
 use crate::bay::upper_rooms::UpperWindowInfo;
 use crate::brickmap::{Bmd1Record, BrickTopo, MidNode};
+use crate::paged::{Bmd2Header, BrickRecord, Key, Publication, Upload};
 use crate::acoustics::{EarlyTap, PATH_FLOATS, PathSignature, ROOM_FLOATS, RoomSignature};
 use core::mem::{offset_of, size_of};
 use std::fmt::Write as _;
@@ -325,6 +326,11 @@ pub fn layout_json() -> String {
     layout!(s, BrickTopo, occ_lo, occ_hi, attr_ref, mip_attr);
     layout!(s, MidNode, mask_lo, mask_hi, brick_table_off, solid_count, mip_rgba8, mip_mat_pbr, flags, _pad);
     layout!(s, Bmd1Record, brick_id, occ_lo, occ_hi, mip_attr);
+    layout!(s, Bmd2Header, magic, version, world_rev, acked_intent_id, sectors);
+    layout!(s, BrickRecord, occ_lo, occ_hi, attr_ref, meta, mip_attr, side_faces);
+    layout!(s, Key, x, y, z, level);
+    layout!(s, Publication, key, root, high, words);
+    layout!(s, Upload, dst, src, words);
     s.pop(); // the last comma
     s.push_str("},\"streams\":{");
     streams_json(&mut s);

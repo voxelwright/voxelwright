@@ -13,7 +13,13 @@ export function litPrimaryWgsl(world: World, useF16: boolean, probe: boolean, ca
   let p = ro + rd * hit.t;
   let seawallWater = rawStuff == 5u && (abs(hit.n.y) < 0.5 || (p.y > g.sea + 0.5 && p.y < g.sea + 45.0));
   let stuff = select(rawStuff, 7u, seawallWater);
-  let m = looks.material[stuff];
+  ${world.options.pagedCore ? `var m = looks.material[stuff];
+  // Resolve physical roughness only for the surface that won visibility.
+  // Refined sub-cells and synthetic surfaces retain their own material.
+  if ((hit.kind & 64u) == 0u && !seawallWater) {
+    let attr = pagedSurfaceAt(hit.cell - g.level[hit.level].cells, hit.level);
+    if (attr != 0u && ((attr >> 16u) & 15u) == stuff) { m.rough = pagedRoughness(attr); }
+  }` : 'let m = looks.material[stuff];'}
   let paintKind = select(hit.kind, 7u, seawallWater);
   var at = p;
   var n = hit.n;

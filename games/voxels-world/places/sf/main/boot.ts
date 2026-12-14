@@ -6,6 +6,8 @@ import { isAppleMobileWebKit, type AdapterHints } from '../../../../../engine/pa
 import { resolveBootAutoDetect, type BootAutoDetectResult } from '../../../../../engine/page/auto-detect-runtime.ts'
 import {
   BUDGET,
+  bootCoreModule,
+  compiledCore,
   budgetTierFor,
   capCanvasSize,
   DEVICE,
@@ -22,6 +24,7 @@ import {
   TIER_CODE,
   where,
 } from '../../../../../engine/page/bay.ts'
+import { pagedBudget } from '../../../../../engine/page/paged-bricks.ts'
 import type { Door } from '../../../../../engine/page/door.ts'
 import type { Edit } from '../../../../../engine/page/edits.ts'
 import { isEnvProbeSize, type EnvProbeSize } from '../../../../../engine/page/env-probe.ts'
@@ -72,6 +75,12 @@ declare global {
 
 const numbers = (query: URLSearchParams, name: string, fallback: number[]): number[] =>
   query.get(name)?.split(',').map(Number) ?? fallback
+
+export function sfBrickmapMode(query: URLSearchParams, bay: boolean, fine: number) {
+  if (!bay || PUBLIC_RELEASE) return null
+  const mode = query.get('brickmap')
+  return mode === 'live' || (mode === 'paged' && !fine) ? mode : null
+}
 
 export const legacyPresetOf = (s: string | null): QualityTier | null =>
   s === 'low' ? 'min' : s === 'medium' ? 'med' : s === 'high' ? 'high' : parseQualityTier(s)
@@ -795,8 +804,11 @@ export async function bootWorldAndConfig(deps: BootWorldDeps): Promise<BootWorld
   const underfootPromise = STREAM && !podiumActive ? need(getInner(), startX - 250, startZ - 250, startX + 250, startZ + 250, 1) : Promise.resolve(true)
   const releasedPromise = LOCAL?.release ? where().catch(() => null) : Promise.resolve(null)
 
-  const room = Math.min(device.limits.maxStorageBufferBindingSize, device.limits.maxBufferSize)
-  const poolMb = Math.min(bounded(query.get('pool'), POOL_MB, 16, 2048, true), Math.floor(room / (1 << 20)))
+  // The comparison starts at the normal 10 cm L0. Subcell FINE payloads
+  // remain supported. The separate finer grid experiment has its own L0.
+  const brickmapMode = sfBrickmapMode(query, BAY_ON, FINE_ASKED)
+  const pagedCore = brickmapMode === 'paged'
+    ? bootCoreModule ?? await compiledCore() ?? undefined : undefined
   // (Three whole sizes from 2 to 32 sectors, #81, or the device's own: a link cannot ask for a box past the GPU.)
   const gridAsked = numbers(query, 'grid', [])
   const grid = (
@@ -819,15 +831,19 @@ export async function bootWorldAndConfig(deps: BootWorldDeps): Promise<BootWorld
   const askNowDefault = query.has('asknow') ? query.get('asknow') === '1' : true
   const createWorld = (dev: GPUDevice, podiumOverride = podiumActive): World => {
     const devRoom = Math.min(dev.limits.maxStorageBufferBindingSize, dev.limits.maxBufferSize)
-    const devPoolMb = Math.min(bounded(query.get('pool'), POOL_MB, 16, 2048, true), Math.floor(devRoom / (1 << 20)))
+    const requested = bounded(query.get('pool'), POOL_MB, 16, 2048, true)
+    const devPoolMb = pagedCore
+      ? pagedBudget(dev.limits, bootTier, phone || bootAuto.memoryTier === 'constrained', query.has('pool') ? requested : undefined)
+      : Math.min(requested, Math.floor(devRoom / (1 << 20)))
     const w = new World(dev, {
       merge,
       surveyedWalls: BAY_ON,
-      brickmap: BAY_ON && !PUBLIC_RELEASE && query.get('brickmap') === 'live',
+      pagedCore,
+      brickmap: brickmapMode === 'live',
       roadMaterial: query.get('roadMaterial') === '1' ? LOCAL?.roadMaterial : undefined,
       grid,
       levels: bounded(query.get('levels'), (phone ? 8 : 9) + FINE_ASKED, 1, MAX_LEVELS, true),
-      poolWords: (devPoolMb << 20) / 4,
+      poolWords: devPoolMb * (1 << 18),
       fine: FINE_ASKED,
       // Cells may hold finer cells (#259): a made thing may be of cells of 2.5 or 1.25 cm (#372). `?bricks=1` from the
       // start, `?bricks=0` never; otherwise from the moment this world first holds such a thing, so that a world

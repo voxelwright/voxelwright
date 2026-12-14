@@ -326,6 +326,7 @@ fn march(ro: vec3f, rd: vec3f, t0: f32, level0: u32, most: u32, wide: f32, sprea
     var size = 0;
     var low = vec3i(0);
     var kind = 0u;
+    ${world.options.pagedCore ? 'var opaqueNode = 0u; var opaqueBit = 0u;' : ''}
     var cell = vec3i(0);
     ${withFarModel ? 'if (!FAR_MODEL || !skipping) {' : ''}
     let q = q0 + rdS * t;
@@ -457,7 +458,7 @@ fn march(ro: vec3f, rd: vec3f, t0: f32, level0: u32, most: u32, wide: f32, sprea
         low = kLeaf * 4;
         if (OCTANT_SKIP && !plain && emptyOctant(midLo, midHi, cc)) { size = 8; low = (kLeaf & vec3i(-2)) * 4; }
       } else {
-        let node = midChild + 4u * before(midLo, midHi, bit);
+        let node = leafNode(entry, midChild, before(midLo, midHi, bit));
         let info = pool[node + 3u];
         let m = meet(vec3f(kLeaf * 4 + vec3i((vec3u(info) >> vec3u(16u, 18u, 20u)) & vec3u(3u))), vec3f(kLeaf * 4 + vec3i(((vec3u(info) >> vec3u(22u, 24u, 26u)) & vec3u(3u)) + 1u)), q0, k);
         let enter = max(m.near.x, max(m.near.y, m.near.z));
@@ -522,6 +523,9 @@ fn march(ro: vec3f, rd: vec3f, t0: f32, level0: u32, most: u32, wide: f32, sprea
             let full = has(leafLo, leafHi, lbit);
             if (full && !through) {
               let nth = before(leafLo, leafHi, lbit);
+              ${world.options.pagedCore ? `if (leafOpaque(info)) {
+                opaqueNode = node; opaqueBit = lbit; kind = 0x10000u; break;
+              }` : ''}
               kind = leafKind(payload, lbit, nth) | 0x10000u;
               ${world.options.bricks && deps.INLOOP ? fine.BLOCK : 'break;'}
             }
@@ -534,7 +538,8 @@ fn march(ro: vec3f, rd: vec3f, t0: f32, level0: u32, most: u32, wide: f32, sprea
             }
             ${withThrough ? `if (full${world.options.bricks && deps.INLOOP ? ' && through' : ''}) {
               let nth = before(leafLo, leafHi, lbit);
-              let kv = leafKind(payload, lbit, nth);
+              ${world.options.pagedCore ? `var kv = 1u;
+              if (!leafOpaque(info)) { kv = leafKind(payload, lbit, nth); }` : 'let kv = leafKind(payload, lbit, nth);'}
               if (((kv & 15u) != 11u || L > 1u) && ((kv & 79u) != 76u || L > 2u)) { hit.t = t; hit.kind = 1u; }
             }` : ''}
             if (any((cell >> vec3u(2u)) != kLeaf)) { break; }
@@ -562,6 +567,7 @@ fn march(ro: vec3f, rd: vec3f, t0: f32, level0: u32, most: u32, wide: f32, sprea
       if (FAR_MODEL && skipping) { skipping = false; continue; }` : ''}
       hit.t = t;
       hit.kind = kind & 0xffffu;
+      ${world.options.pagedCore ? 'if (opaqueNode != 0u) { hit.kind = pagedKind(opaqueNode, opaqueBit); }' : ''}
       hit.n = n;
       hit.level = L;
       hit.cell = cell + reachOf(L).cells;

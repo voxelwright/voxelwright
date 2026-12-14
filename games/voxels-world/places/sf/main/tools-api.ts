@@ -405,8 +405,15 @@ export function createRecore(deps: Pick<ToolsApiDeps,
             }
             // The previous core fielded any movement while these tiles loaded.
             const [x, z] = target()
-            if (x === bx && z === bz) break
-            continue
+            if (x !== bx || z !== bz) continue
+            // Don't hold a second receiver through a tile outage. Check
+            // ownership and the current eye again after the copy yields.
+            if (startWorld.paged && !startWorld.paged.readyFor(mod)) {
+              await startWorld.paged.prepareReload(mod, startWorld.options.poolWords, signal)
+              checkCurrent()
+              continue
+            }
+            break
           }
           if (!onRetry) throw new Error('Core reload could not load nearby tiles')
           if (delay === 500) onRetry()
@@ -423,12 +430,17 @@ export function createRecore(deps: Pick<ToolsApiDeps,
           checkCurrent()
           delay = Math.min(15_000, delay * 2)
         }
+      } else if (startWorld.paged) {
+        await startWorld.paged.prepareReload(mod, startWorld.options.poolWords, signal)
       }
       // The live core kept receiving edits while this one was loading.
       checkCurrent()
       if (getPodiumActive()) next.world_podium?.(1)
       if (startWorld.options.bricks) next.fine_cells(1)
       for (const edit of startWorld.done()) writeWorldEdit(next, edit)
+      // Paged storage prepares the receiver here. If transfer fails, no
+      // page or worker has switched and the candidate can still be dropped.
+      if (startWorld.options.pagedCore) startWorld.recore(url, mod)
     } catch (err) {
       dropped(next)
       throw err
@@ -440,7 +452,7 @@ export function createRecore(deps: Pick<ToolsApiDeps,
     dropped(prev)
     useFineCore(next)
     setRecoreState(url, mod)
-    startWorld.recore(url, mod)
+    if (!startWorld.options.pagedCore) startWorld.recore(url, mod)
     const shadow = getShadow()
     if (shadow) {
       const moveCodes = [

@@ -1,0 +1,68 @@
+// BMD2, engine/core/src/paged. The directory resolves to immutable six-word
+// records. All addresses, including the palette inverse, share one binding.
+export function pagedWgsl(pool: string) {
+  return /* wgsl */ `
+// Whole sectors store their Kind in the box. They use the exact same
+// material table as mixed-sector bricks, following the RGB565 inverse.
+fn pagedUniform(kind: u32) -> u32 {
+  let i = (kind & 15u) | ((kind >> 4u) & 0xff0u) | ((kind & 128u) << 5u);
+  return ${pool}[16384u + i] | ((kind & 16u) << 26u);
+}
+fn pagedAttr(node: u32, bit: u32) -> u32 {
+  let refWord = ${pool}[node + 2u];
+  let base = refWord & 0xfffffffu;
+  switch (refWord >> 28u) {
+    case 0u: { return ${pool}[node + 4u]; }
+    case 1u: {
+      let indices = ${pool}[base + 4u + (bit >> 4u)];
+      return ${pool}[base + ((indices >> ((bit & 15u) * 2u)) & 3u)];
+    }
+    case 2u: {
+      let indices = ${pool}[base + 16u + (bit >> 3u)];
+      return ${pool}[base + ((indices >> ((bit & 7u) * 4u)) & 15u)];
+    }
+    case 4u: {
+      let indices = ${pool}[base + 2u + (bit >> 4u)];
+      let t = (indices >> ((bit & 15u) * 2u)) & 3u;
+      let ab = ${pool}[base];
+      let masks = vec3u(31u, 63u, 31u);
+      let shifts = vec3u(11u, 5u, 0u);
+      let a = (vec3u(ab) >> shifts) & masks;
+      let b = (vec3u(ab >> 16u) >> shifts) & masks;
+      let rgb = (a * (3u - t) + b * t + vec3u(1u)) / 3u;
+      return ${pool}[base + 1u] | (rgb.x << 11u) | (rgb.y << 5u) | rgb.z;
+    }
+    default: { return ${pool}[base + bit]; }
+  }
+}
+fn pagedRoughness(attr: u32) -> f32 {
+  let r = f32((attr >> 20u) & 15u) / 15.0;
+  return max(0.045, r * r);
+}
+fn pagedExtra(base: u32, bit: u32) -> u32 {
+  if (base == 0u) { return 0u; }
+  let word = ${pool}[base + (bit >> 5u)];
+  let mask = 1u << (bit & 31u);
+  if ((word & mask) == 0u) { return 0u; }
+  var rank = countOneBits(word & (mask - 1u));
+  if (bit >= 32u) { rank += countOneBits(${pool}[base]); }
+  return ${pool}[base + 2u + rank];
+}
+fn pagedSide(node: u32) -> u32 {
+  return (${pool}[node + 5u] & 0x03ffffffu) << 2u;
+}
+// The current visibility buffer carries a Kind. Preserve its exact color
+// index, including the default swatch, until rich shading consumes RGB565.
+fn pagedKind(node: u32, bit: u32) -> u32 {
+  let side = pagedSide(node);
+  if (side == 0u && ${pool}[node + 2u] == 0u) { return ${pool}[node + 3u] & 0xffffu; }
+  let attr = pagedAttr(node, bit);
+  let rgb = attr & 65535u;
+  var color = (${pool}[rgb >> 2u] >> ((rgb & 3u) * 8u)) & 255u;
+  let s = pagedExtra(side, bit);
+  if ((s >> 31u) == 0u && (s & 255u) != 0u) { color = s & 255u; }
+  return ((attr >> 16u) & 15u) | ((attr >> 26u) & 16u) | (color << 8u)
+    | ((s >> 24u) & 32u) | ((s >> 21u) & 128u) | ((s >> 25u) & 64u);
+}
+`
+}

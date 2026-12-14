@@ -148,7 +148,7 @@ fn l0KindExact(c: vec3i, boxSize: vec3u, wrap: vec3u, grid: vec3u, slots: u32) -
   let midHi = pool[mid + 1u];
   let mbit = cl.x + 4u * cl.z + 16u * cl.y;
   if (!hasBit64(midLo, midHi, mbit)) { return 0u; }
-  let leaf = entry + (pool[mid + 2u] & 0xfffffu) + 4u * beforeBit64(midLo, midHi, mbit);
+  let leaf = leafNode(entry, entry + (pool[mid + 2u] & 0xfffffu), beforeBit64(midLo, midHi, mbit));
   let lInfo = pool[leaf + 3u];
   if ((lInfo & UNIFORM_BIT) != 0u) { return lInfo & 0xffffu; }
   let leafLo = pool[leaf];
@@ -187,7 +187,7 @@ fn l0LeafSummary(cBrickCorner: vec3i, boxSize: vec3u, wrap: vec3u, grid: vec3u, 
   let midHi = pool[mid + 1u];
   let mbit = cl.x + 4u * cl.z + 16u * cl.y;
   if (!hasBit64(midLo, midHi, mbit)) { return 0u; }
-  let leaf = entry + (pool[mid + 2u] & 0xfffffu) + 4u * beforeBit64(midLo, midHi, mbit);
+  let leaf = leafNode(entry, entry + (pool[mid + 2u] & 0xfffffu), beforeBit64(midLo, midHi, mbit));
   let lInfo = pool[leaf + 3u];
   if ((lInfo & UNIFORM_BIT) != 0u) {
     let k = lInfo & 0xffffu;

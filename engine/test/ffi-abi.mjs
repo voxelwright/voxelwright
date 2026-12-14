@@ -71,6 +71,7 @@ const T = (name) => { if (!streams[name]) { failures++; console.error(`FAIL the 
   for (const required of [
     'make_sector', 'bodies_advance', 'bay_load', 'bay_street_face_count',
     'world_set_origin', 'world_origin_axis', 'world_source_kind', 'world_source_caps',
+    'paged_open', 'paged_apply_bmd2', 'paged_install', 'paged_encode', 'paged_advance', 'paged_flush',
     'world_brickmap_load', 'world_brickmap_drop', 'world_brickmap_apply_bmd1', 'world_brickmap_count',
     'world_landmark_load', 'world_landmark_drop', 'world_landmark_count',
     'world_tunnel_load', 'world_tunnel_count', 'world_rules_load',
@@ -388,6 +389,19 @@ eq('Bmd1Record.brick_id offset', bmd1.offsets.brick_id, 0)
 eq('Bmd1Record.occ_lo offset', bmd1.offsets.occ_lo, 4)
 eq('Bmd1Record.occ_hi offset', bmd1.offsets.occ_hi, 8)
 eq('Bmd1Record.mip_attr offset', bmd1.offsets.mip_attr, 12)
+
+// Paged worker packets, the actual GPU records, and the two bulk staging lists.
+for (const [type, fields] of [
+  ['Bmd2Header', ['magic', 'version', 'world_rev', 'acked_intent_id', 'sectors']],
+  ['BrickRecord', ['occ_lo', 'occ_hi', 'attr_ref', 'meta', 'mip_attr', 'side_faces']],
+  ['Key', ['x', 'y', 'z', 'level']],
+  ['Publication', ['key', null, null, null, 'root', 'high', 'words']],
+  ['Upload', ['dst', 'src', 'words']],
+]) {
+  const layout = S(type)
+  eq(type + ' bytes', layout.size, fields.length * 4)
+  fields.forEach((name, i) => { if (name) eq(type + '.' + name, layout.offsets[name], i * 4) })
+}
 
 const shop = S('StreetFace')
 eq('StreetFace stride', shop.floats, RUN_FLOATS)

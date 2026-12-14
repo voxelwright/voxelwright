@@ -340,7 +340,7 @@ fn sdfWorldKind(worldCell: vec3i) -> u32 {
   let midHi = voxPool[mid + 1u];
   let mbit = cl.x + 4u * cl.z + 16u * cl.y;
   if (!sdfHasBit64(midLo, midHi, mbit)) { return 0u; }
-  let leaf = entry + (voxPool[mid + 2u] & 0xfffffu) + 4u * sdfBeforeBit64(midLo, midHi, mbit);
+  let leaf = leafNode(entry, entry + (voxPool[mid + 2u] & 0xfffffu), sdfBeforeBit64(midLo, midHi, mbit));
   let lInfo = voxPool[leaf + 3u];
   if ((lInfo & SDF_UNIFORM_BIT) != 0u) { return lInfo & 0xffffu; }
   let leafLo = voxPool[leaf];

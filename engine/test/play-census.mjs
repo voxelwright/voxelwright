@@ -11,6 +11,27 @@
 // Counting only: one map lookup and an add per call, no clock. It is still a wrapper on every draw call, so a claim
 // that play is smooth cites a run without it.
 
+// Read by play-gate even without --census. The map can put hundreds of
+// characters of unrelated labels before the loader's failure message.
+export function bootFailure(doc = document) {
+  const { failed, failReason } = doc.documentElement.dataset
+  if (failed !== '1') return null
+  return (failReason || doc.body.innerText).trim().replace(/\s+/g, ' ').slice(0, 300)
+}
+
+// Read once after the timed window. A paged world has its own Wasm
+// instance outside both coreMem and the maker workers.
+export function worldStorage() {
+  const w = globalThis.engine?.world
+  if (!w?.poolBuffer || !Number.isFinite(w.stats?.poolUsed)) return null
+  const { poolUsed, ready, wanted, full, crashed } = w.stats
+  return {
+    usedBytes: poolUsed * 4, capacityBytes: w.poolBuffer.size,
+    receiverWasmBytes: w.paged?.stats?.shadowWasmBytes ?? 0,
+    ready, wanted, full, crashed,
+  }
+}
+
 /**
  * Runs in the page before its own code (`context.addInitScript`). Counts while the gate's window is open (`__play.on`);
  * with `{ count: false }` it only holds the probes, so a pass keeps the descriptor the page gave it (no timestamps).
@@ -319,6 +340,24 @@ if (process.argv[1] && import.meta.url === new URL(`file://${process.argv[1]}`).
   let failed = 0
   const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failed++ }
   const g = globalThis
+  const dataset = { failed: '1', failReason: 'boot shaders incomplete (6/32)' }
+  const doc = { documentElement: { dataset }, body: { innerText: 'Map labels' } }
+  check(bootFailure(doc) === dataset.failReason, 'the boot failure takes precedence over map labels')
+  dataset.failed = '0'
+  check(bootFailure(doc) === null, 'a completed retry ignores the old failure')
+  check(bootFailure({ documentElement: { dataset: { failed: '1' } }, body: { innerText: '  missing\n  tiles ' } }) === 'missing tiles',
+    'a loader without a reason still reports its visible message')
+  check(worldStorage() === null, 'a page without a world has no pool sample')
+  const world = { poolBuffer: { size: 65536 }, stats: { poolUsed: 1024, ready: 7, wanted: 1, full: 0, crashed: 0 } }
+  g.engine = { world }
+  const standard = worldStorage()
+  check(standard.usedBytes === 4096 && standard.capacityBytes === 65536 && standard.receiverWasmBytes === 0,
+    'a tree pool counts words in use separately from reserved bytes')
+  world.paged = { stats: { shadowWasmBytes: 131072 } }
+  const paged = worldStorage()
+  check(paged.usedBytes === standard.usedBytes && paged.receiverWasmBytes === 131072 && paged.wanted === 1,
+    'receiver Wasm is separate from GPU pool usage and missing slots remain visible')
+  delete g.engine
   // (The stand-ins keep what they were asked: every pass begun with its descriptor, its draws and its scissors.)
   const begun = []
   class Pass { constructor(d) { this.d = d; this.drawn = 0; this.scissors = []; begun.push(this) } draw() { this.drawn++ } drawIndexed() { this.drawn++ } drawIndirect() { this.drawn++ } setBindGroup() {} setPipeline() {} setVertexBuffer() {} setIndexBuffer() {} setViewport() {} setScissorRect(...r) { this.scissors.push(r) } end() {} }

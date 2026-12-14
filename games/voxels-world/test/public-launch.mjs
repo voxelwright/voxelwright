@@ -29,17 +29,17 @@ class Element extends EventTarget {
 const body = new Element()
 const root = { dataset: { publicRelease: '' }, classList: { remove() {} } }
 let pointerReleases = 0
-globalThis.document = {
-  body, documentElement: root,
+globalThis.document = Object.assign(new EventTarget(), {
+  body, documentElement: root, pointerLockElement: body,
   getElementById: (id) => id === 'realm' ? { textContent: '{"name":"San Francisco","rules":{"lobbies":"preview"}}' } : null,
   createElement: () => new Element(),
   querySelector: () => null,
-  exitPointerLock() { pointerReleases++ },
-}
+  exitPointerLock() { this.pointerLockElement = null; pointerReleases++ },
+})
 
 const { boardsHere, planesHere } = await import('../../../engine/page/boards-gate.ts')
 const { MASTER, RULES, realmQuery } = await import('../../../engine/page/local.ts')
-const { resolveLobbyJoin } = await import('../places/sf/main/boot.ts')
+const { resolveLobbyJoin, sfBrickmapMode } = await import('../places/sf/main/boot.ts')
 const { attachDeviceLoss } = await import('../places/sf/main/fail-card.ts')
 const { initRacingBoot } = await import('../places/sf/main/racing-boot.ts')
 const { firstView } = await import('../../../engine/page/first.ts')
@@ -62,6 +62,12 @@ test('public launch ignores lobby links and race keys while keeping driving audi
   })
   assert.deepEqual(features, ['tireRubber', 'racingMix'])
   assert.deepEqual(racing, { racing: null, raceTuner: null, ensureRacing: null })
+})
+
+test('public links cannot switch the SF storage format', () => {
+  for (const brickmap of ['live', 'paged']) {
+    assert.equal(sfBrickmapMode(new URLSearchParams({ brickmap }), true, 0), null)
+  }
 })
 
 test('public rooftop board overrides leave the Easter egg planes active', () => {

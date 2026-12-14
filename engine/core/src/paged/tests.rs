@@ -1,0 +1,364 @@
+use super::*;
+use crate::{
+    kinds::{CHARGED, FINE, POLISHED, RUBBLE},
+    tree::{self, CELLS, at},
+};
+use codec::{brick_id, encode_sector, lane};
+
+fn snapshot(k: Key, cells: &[Kind]) -> Vec<u32> {
+    let mut tree = vec![];
+    if let tree::Whole::Uniform(v) = tree::encode(cells, &mut tree) {
+        tree.push(v.into());
+    }
+    let mut p = Vec::new();
+    encode_sector(k, &tree, None, true, &mut p);
+    p
+}
+
+fn apply(s: &mut Store, mut p: Vec<u32>) {
+    p[2] = s.revision + 1;
+    p[3] = s.ack;
+    s.apply(&p).unwrap();
+}
+
+fn seed(s: &mut Store, k: Key, v: Kind) {
+    let mut p = vec![];
+    encode_sector(k, &[v.into()], None, true, &mut p);
+    apply(s, p);
+}
+
+fn delta(k: Key, id: usize, i: usize, v: Kind) -> Vec<u32> {
+    let mut p = vec![MAGIC, VERSION, 0, 0, 1, k.x as u32, k.y as u32, k.z as u32, k.level, 0, 1];
+    let mut cells = [0; 64];
+    cells[i] = v;
+    codec::encode_brick(id, &cells, &[0; 64], &[], &mut p);
+    p
+}
+
+fn get(s: &Store, k: Key, p: [usize; 3]) -> Kind {
+    s.active[&k].sector.cell(&s.arena, brick_id(p.map(|v| v / 4)), lane(p))
+}
+
+fn record(s: &Store, k: Key, id: usize) -> &[u32] {
+    s.arena.read(s.active[&k].sector.address(&s.arena, id))
+}
+
+#[test]
+fn streamed_cells_match_and_sparse_fine_refs_are_relocated() {
+    let key = Key::default();
+    let mut cells = vec![0; CELLS];
+    for y in 0..64 {
+        for z in 0..64 {
+            for x in 0..64 {
+                let i = at(x, y, z);
+                let material = (1 + (i % 15)) as Kind;
+                let color = ((i * 173 + y * 7 + z) & 255) as Kind;
+                cells[i] = match (x / 4, y / 4) {
+                    (0..=3, 0..=3) if z < 16 => 0x5503, // uniform mid
+                    (_, 6) => 0,
+                    (_, 7) => 0x1107,
+                    _ if (i + y + z) % 5 == 0 => 0,
+                    _ => material | (color << 8) | ((i as Kind & 7) << 4 & !FINE),
+                };
+            }
+        }
+    }
+    let mut bank = std::collections::HashMap::new();
+    let mut detail = [[0; 512]; 2];
+    detail[0][0..64].fill(0x550b);
+    detail[0][510] = 0x1103;
+    detail[1].fill(0x220c);
+    for i in 0..2 {
+        cells[at(63 - i, 63, 63)] = FINE | CHARGED | POLISHED | 0xfe0b;
+        bank.insert(at(63 - i, 63, 63) as u32, i as u32);
+    }
+    let mut tree = Vec::new();
+    tree::encode_fine(&cells, &bank, &detail, &mut tree);
+    let mut packet = vec![];
+    encode_sector(key, &tree, None, true, &mut packet);
+    let mut s = Store::new(2 << 20);
+    apply(&mut s, packet);
+    for (i, &k) in cells.iter().enumerate() {
+        assert_eq!(get(&s, key, [i % 64, i >> 12, (i >> 6) & 63]), k, "cell {i}");
+    }
+    let last = record(&s, key, 4095);
+    assert_eq!(last[3] & (codec::HAS_FINE | codec::TRANSLUCENT), codec::HAS_FINE | codec::TRANSLUCENT);
+    let side = s.arena.read((last[5] & 0x03ff_ffff) << 2);
+    let last_side = side[1 + codec::mask(side).count_ones() as usize];
+    assert_ne!(last_side & codec::EIGHT, 0);
+    let block = s.arena.read(last_side & codec::OFFSET);
+    assert_eq!((block[0], block[15]), (u32::MAX, 1 << 30));
+    assert_eq!(record(&s, key, 0)[5] >> 26, 63);
+    assert_eq!(record(&s, key, 0)[5] & 0x03ff_ffff, 0);
+    let mut reload = Vec::new();
+    s.active[&key].sector.snapshot(&s.arena, key, &mut reload);
+    let mut next = Store::new(2 << 20);
+    apply(&mut next, reload.clone());
+    let mut roundtrip = Vec::new();
+    next.active[&key].sector.snapshot(&next.arena, key, &mut roundtrip);
+    assert_eq!(reload, roundtrip);
+    for (i, &k) in cells.iter().enumerate() {
+        assert_eq!(get(&next, key, [i % 64, i >> 12, (i >> 6) & 63]), k);
+    }
+    s.remove(key);
+    assert_eq!(s.arena.used, 0);
+    assert_eq!(s.arena.committed(), surface::PALETTE_WORDS);
+}
+
+#[test]
+fn shared_attr_copy_on_write_paint_rubble_clear_and_reuse() {
+    let a = Key::default();
+    let b = Key { x: 1, ..a };
+    let mut cells = vec![0; CELLS];
+    cells[0] = 0xa503;
+    cells[1] = 0x1207;
+    let mut s = Store::new(1 << 20);
+    apply(&mut s, snapshot(a, &cells));
+    apply(&mut s, snapshot(b, &cells));
+    let shared = record(&s, a, 0)[2];
+    assert_ne!(shared, 0);
+    assert_eq!(shared, record(&s, b, 0)[2]);
+    let used = s.arena.used;
+    for _ in 0..32 {
+        cells[1] = 0x0e08 | RUBBLE | CHARGED;
+        let mut tree = Vec::new();
+        tree::encode(&cells, &mut tree);
+        let mut patch = vec![];
+        encode_sector(a, &tree, Some([1, 0, 0, 2, 1, 1]), false, &mut patch);
+        assert_eq!(patch[10], 1);
+        apply(&mut s, patch);
+        assert_ne!(shared, record(&s, a, 0)[2]);
+        assert_eq!(get(&s, b, [1, 0, 0]), 0x1207);
+        assert_eq!(get(&s, a, [1, 0, 0]), cells[1]);
+        apply(&mut s, delta(a, 0, 0, 0));
+        assert_eq!(s.active[&a].sector.high, 0);
+        cells[1] = 0x1207;
+        apply(&mut s, snapshot(a, &cells));
+        assert_eq!(s.arena.used, used);
+    }
+    s.remove(b);
+    s.remove(a);
+    assert_eq!(s.arena.used, 0);
+}
+
+#[test]
+fn atomic_cross_sector_and_sequence_rejection() {
+    let mut s = Store::new(1 << 20);
+    let a = Key { x: -1, ..Key::default() };
+    let b = Key::default();
+    seed(&mut s, a, 0);
+    seed(&mut s, b, 0);
+    let mut p = delta(a, 4095, 63, 0xf20b);
+    p[2..5].copy_from_slice(&[3, 7, 2]);
+    p.extend_from_slice(&delta(b, 0, 0, 0xff0b | CHARGED)[5..]);
+    for len in 0..p.len() {
+        assert_eq!(s.apply(&p[..len]), Err(Error::Invalid));
+        assert_eq!((s.revision, s.ack, s.arena.used), (2, 0, 0));
+    }
+    let mut bad = p.clone();
+    bad[1] = 1;
+    assert_eq!(s.apply(&bad), Err(Error::Invalid));
+    let mut trailing = p.clone();
+    trailing.push(0);
+    assert_eq!(s.apply(&trailing), Err(Error::Invalid));
+    assert_eq!(s.arena.used, 0);
+    s.apply(&p).unwrap();
+    assert_eq!(s.publications.len(), 2);
+    let last = record(&s, a, 4095);
+    assert_eq!(last[5] >> 26, 0b10_10_10);
+    assert_eq!((last[3] >> 16) & 4095, 4095);
+    assert_eq!(get(&s, a, [63; 3]), 0xf20b);
+    assert_eq!(get(&s, b, [0; 3]), 0xff0b | CHARGED);
+    assert_eq!(s.apply(&p), Err(Error::Stale));
+    p[2] = 5;
+    assert_eq!(s.apply(&p), Err(Error::Resync));
+    p[2..4].copy_from_slice(&[4, 6]);
+    assert_eq!(s.apply(&p), Err(Error::Stale));
+    assert_eq!((s.revision, s.ack), (3, 7));
+    let mut missing = delta(Key { y: 2, ..a }, 0, 1, 1);
+    missing[2..4].copy_from_slice(&[4, 7]);
+    assert_eq!(s.apply(&missing), Err(Error::Resync));
+}
+
+#[test]
+fn pool_exhaustion_rolls_back_without_retiring_confirmed_sector() {
+    let mut s = Store::new(surface::PALETTE_WORDS + 3 * 3072);
+    let a = Key::default();
+    seed(&mut s, a, 0);
+    apply(&mut s, delta(a, 0, 0, 0x1007));
+    // Leave exactly one of nine directory slots free. The new palette
+    // can borrow it under pressure, but its root cannot then be committed.
+    for x in 1..8 {
+        let other = Key { x, ..a };
+        seed(&mut s, other, 0);
+        apply(&mut s, delta(other, 0, 0, 0x2108));
+    }
+    let used = s.arena.used;
+    let mut p = delta(a, 0, 63, 0x9907 | CHARGED);
+    p.truncate(11);
+    let mut cells = [0; 64];
+    cells[63] = 0x9907 | CHARGED;
+    cells[62] = 0x3408;
+    codec::encode_brick(0, &cells, &[0; 64], &[], &mut p);
+    p[2] = s.revision + 1;
+    for _ in 0..50 {
+        assert_eq!(s.apply(&p), Err(Error::Full));
+        assert_eq!(s.arena.used, used);
+        assert_eq!(get(&s, a, [0; 3]), 0x1007);
+        assert_eq!(get(&s, a, [3; 3]), 0);
+    }
+    apply(&mut s, delta(a, 0, 63, 0x9907));
+    assert_eq!(get(&s, a, [3; 3]), 0x9907);
+    assert_eq!(s.arena.used, used);
+}
+
+#[test]
+fn invalidation_retires_only_the_changed_source_from_a_queued_octant() {
+    let mut s = Store::new(1 << 20);
+    let key = |x, level| Key { x, level, ..Key::default() };
+    for k in [key(-2, 2), key(-1, 2), key(-1, 3)] {
+        seed(&mut s, k, 0);
+    }
+    for x in [-2, -1] {
+        apply(&mut s, delta(key(x, 2), 0, 0, 0x2208));
+    }
+    assert_eq!(s.pending.len(), 1);
+    s.invalidate_sector(key(-1, 2));
+    assert_eq!(s.advance(32), Ok(1));
+    assert_eq!(get(&s, key(-1, 3), [0; 3]), 0x2208);
+    assert_eq!(get(&s, key(-1, 3), [32, 0, 0]), 0);
+    assert!(s.pending.is_empty());
+}
+
+#[test]
+fn dirty_chain_is_immediate_through_two_then_budgeted_and_coalesced() {
+    let mut s = Store::new(1 << 20);
+    let key = |level| Key { x: -1, y: -1, z: -1, level };
+    for l in 0..=5 {
+        seed(&mut s, key(l), 0);
+    }
+    for k in [0x1207, 0x5513] {
+        apply(&mut s, delta(key(0), 4095, 63, k));
+        for l in 0..=2 {
+            assert_eq!(get(&s, key(l), [63; 3]), k);
+        }
+        assert_eq!(s.pending.len(), 1);
+        assert_eq!(get(&s, key(3), [63; 3]), 0);
+    }
+    assert_eq!(s.advance(0), Ok(0));
+    for l in 3..=5 {
+        assert_eq!(s.advance(1), Ok(1));
+        assert_eq!(get(&s, key(l), [63; 3]), 0x5513);
+        assert_eq!(get(&s, key(l), [62; 3]), 0);
+    }
+    assert_eq!(s.advance(1), Ok(0));
+    apply(&mut s, delta(key(0), 4095, 63, 0));
+    for _ in 3..=5 {
+        s.advance(1).unwrap();
+    }
+    for l in 0..=5 {
+        assert_eq!(get(&s, key(l), [63; 3]), 0);
+    }
+    assert_eq!(s.arena.used, 0);
+}
+
+#[test]
+fn arriving_parents_restore_seams_and_a_uniform_sector_can_be_cut() {
+    let mut s = Store::new(1 << 20);
+    let fine = Key { x: 1, z: 1, ..Key::default() };
+    seed(&mut s, fine, 7);
+    apply(&mut s, delta(fine, 0, 63, 0x2203));
+    assert_eq!(get(&s, fine, [0; 3]), 0);
+    assert_eq!(get(&s, fine, [4, 0, 0]), 7);
+    let p = fine.parent();
+    seed(&mut s, p, 7);
+    assert_eq!(get(&s, p, [32, 0, 32]), 0);
+    assert_eq!(get(&s, p, [33, 1, 33]), 0x2203);
+    assert_eq!(get(&s, p, [31, 0, 31]), 7);
+    s.remove(p);
+    seed(&mut s, p, 7);
+    assert_eq!(get(&s, p, [32, 0, 32]), 0);
+    s.remove(p);
+    s.remove(fine);
+    assert_eq!(s.arena.used, 0);
+}
+
+#[test]
+fn malformed_traversal_flags_sidebands_and_fine_blocks_leave_no_writes() {
+    let mut s = Store::new(1 << 20);
+    let key = Key::default();
+    seed(&mut s, key, 0);
+    s.flush();
+    let mut pane = delta(key, 0, 0, 0xf90b);
+    pane[2] = 2;
+    let mut fine = pane[..11].to_vec();
+    let mut cells = [0; 64];
+    cells[63] = 0x5507 | FINE;
+    codec::encode_brick(0, &cells, &[1; 64], &[0, 0, 1, UNIFORM | 0x2403], &mut fine);
+    let mut reject = |wire: &[u32], at: usize, bits: u32| {
+        let mut p = wire.to_vec();
+        p[at] ^= bits;
+        assert_eq!(s.apply(&p), Err(Error::Invalid), "word {at} xor {bits:x}");
+        assert_eq!((s.revision, s.ack, s.arena.used), (1, 0, 0));
+        assert!(s.publications.is_empty());
+        assert!(s.flush().is_empty());
+    };
+    reject(&pane, 14, codec::TRANSLUCENT);
+    reject(&pane, 14, 1 << 17);
+    reject(&pane, 11, codec::SIDE);
+    reject(&pane, 16, 2);
+    reject(&pane, 18, 1);
+    reject(&pane, 18, codec::EIGHT);
+    reject(&fine, 14, codec::HAS_FINE);
+    reject(&fine, 20, 1);
+    reject(&fine, 21, 3);
+    s.apply(&fine).unwrap();
+    assert_eq!(get(&s, key, [3; 3]), 0x5507 | FINE);
+}
+
+#[test]
+fn reloading_a_core_drops_old_sources_without_blank_frames() {
+    let mut s = Store::new(1 << 20);
+    let key = |level| Key { level, ..Key::default() };
+    for l in 0..=5 {
+        seed(&mut s, key(l), 0);
+    }
+    apply(&mut s, delta(key(0), 0, 0, 0x3708));
+    assert_eq!(s.pending.len(), 1);
+    assert!(s.remove(key(2))); // a job lost its source, the World must re-seed
+    assert_eq!(s.advance(1), Ok(0));
+    seed(&mut s, key(2), 0);
+    assert_eq!(get(&s, key(2), [0; 3]), 0x3708);
+    assert_eq!(s.pending.len(), 1);
+    s.invalidate_sources();
+    assert!(s.pending.is_empty());
+    assert_eq!(get(&s, key(0), [0; 3]), 0x3708);
+    seed(&mut s, key(1), 0x1407);
+    assert_eq!(get(&s, key(1), [0; 3]), 0x1407);
+    seed(&mut s, key(0), 0x5503);
+    assert_eq!(get(&s, key(0), [0; 3]), 0x5503);
+    assert_eq!(get(&s, key(1), [0; 3]), 0x1407);
+}
+
+#[test]
+fn staging_counts_only_live_dirty_ranges_across_page_reuse() {
+    let mut s = Store::new(1 << 20);
+    let key = Key::default();
+    for i in 0..64 {
+        seed(&mut s, key, 0);
+        apply(&mut s, delta(key, 8, i, 0x2408));
+        if i % 3 == 0 {
+            s.remove(key);
+        }
+        if i % 4 == 0 {
+            continue;
+        }
+        let staged = s.arena.staged_words;
+        let uploaded: usize = s.flush().iter().map(|u| u.words as usize).sum();
+        assert_eq!(staged, uploaded);
+        assert!(s.flush().is_empty());
+        assert_eq!(s.arena.staged_words, 0);
+    }
+    s.remove(key);
+    assert_eq!(s.arena.used, 0);
+}
