@@ -782,24 +782,77 @@ ${BRICK_SURFACE_SHADE_WGSL}
       entries: [{ binding: 0, resource: { buffer: benchUBufOn } }, { binding: 1, resource: { buffer: brickSurface.buffer } }],
     })
     const target = offscreen(gpu, [1280, 720], gpu.sceneFormat)
-    const drawBench = (bg) => (enc, to) => {
+    const drawBench = (bg) => (enc, to, timing) => {
       const p = enc.beginRenderPass({
         colorAttachments: [{ view: to.color, loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 1] }],
+        ...(timing ? { timestampWrites: timing } : {}),
       })
       p.setPipeline(benchPipe)
       p.setBindGroup(0, bg)
       p.draw(3)
       p.end()
     }
-    // Warm up then measure paired ABAB to eliminate clock/thermal drift.
+    const adapterInfo = gpu.adapter?.info
+      ? `${gpu.adapter.info.vendor || 'unknown'} ${gpu.adapter.info.architecture || gpu.adapter.info.description || ''}`.trim()
+      : 'unknown'
+    // Warm up GPU boost clocks, then measure paired AB/BA GPU pass timestamps (isolated from concurrent GPU checks).
+    // Falls back to wall-clock pace() ABBA only on adapters without timestamp-query.
     await pace(gpu, target, drawBench(benchBgOn), 60)
-    const off1 = await pace(gpu, target, drawBench(benchBgOff), 180)
-    const on1 = await pace(gpu, target, drawBench(benchBgOn), 180)
-    const on2 = await pace(gpu, target, drawBench(benchBgOn), 180)
-    const off2 = await pace(gpu, target, drawBench(benchBgOff), 180)
-    const paceOffMs = 0.5 * (off1.ms + off2.ms)
-    const paceOnMs = 0.5 * (on1.ms + on2.ms)
-    const overheadMs = paceOnMs - paceOffMs
+    let paceOffMs = 0, paceOnMs = 0, overheadMs = 0
+    let timingMethod = 'pace'
+    const med = (xs) => { const s = [...xs].sort((a, b) => a - b); return s[s.length >> 1] }
+    if (gpu.canTime) {
+      const qs = device.createQuerySet({ type: 'timestamp', count: 4 })
+      const rb = device.createBuffer({ size: 32, usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC })
+      const mb = device.createBuffer({ size: 32, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ })
+      const offTs = [], onTs = [], diffTs = []
+      let prevAb = null
+      for (let i = 0; i < 28; i++) {
+        const ab = (i & 1) === 0
+        const enc = device.createCommandEncoder()
+        drawBench(ab ? benchBgOff : benchBgOn)(enc, target, { querySet: qs, beginningOfPassWriteIndex: 0, endOfPassWriteIndex: 1 })
+        drawBench(ab ? benchBgOn : benchBgOff)(enc, target, { querySet: qs, beginningOfPassWriteIndex: 2, endOfPassWriteIndex: 3 })
+        enc.resolveQuerySet(qs, 0, 4, rb, 0)
+        enc.copyBufferToBuffer(rb, 0, mb, 0, 32)
+        device.queue.submit([enc.finish()])
+        await mb.mapAsync(GPUMapMode.READ)
+        const t = new BigUint64Array(mb.getMappedRange().slice(0))
+        mb.unmap()
+        if (i >= 4 && t[1] > t[0] && t[3] > t[2]) {
+          const d0 = Number(t[1] - t[0]) / 1e6
+          const d1 = Number(t[3] - t[2]) / 1e6
+          const oMs = ab ? d0 : d1
+          const nMs = ab ? d1 : d0
+          if (ab) {
+            prevAb = { oMs, nMs }
+          } else if (prevAb) {
+            // Symmetric AB+BA pair cancels pass-1 cold-cache / pass-2 warm-cache asymmetry.
+            const pairOff = 0.5 * (prevAb.oMs + oMs)
+            const pairOn = 0.5 * (prevAb.nMs + nMs)
+            offTs.push(pairOff)
+            onTs.push(pairOn)
+            diffTs.push(pairOn - pairOff)
+            prevAb = null
+          }
+        }
+      }
+      qs.destroy(); rb.destroy(); mb.destroy()
+      if (diffTs.length >= 6) {
+        paceOffMs = med(offTs)
+        paceOnMs = med(onTs)
+        overheadMs = med(diffTs)
+        timingMethod = 'timestamp-query'
+      }
+    }
+    if (timingMethod === 'pace') {
+      const off1 = await pace(gpu, target, drawBench(benchBgOff), 180)
+      const on1 = await pace(gpu, target, drawBench(benchBgOn), 180)
+      const on2 = await pace(gpu, target, drawBench(benchBgOn), 180)
+      const off2 = await pace(gpu, target, drawBench(benchBgOff), 180)
+      paceOffMs = 0.5 * (off1.ms + off2.ms)
+      paceOnMs = 0.5 * (on1.ms + on2.ms)
+      overheadMs = paceOnMs - paceOffMs
+    }
 
     // Also measure incremental dirty-brick blast bake compute cost (45 dirty bricks).
     const dirtyPaceTarget = offscreen(gpu, [32, 32], gpu.sceneFormat)
@@ -844,6 +897,8 @@ ${BRICK_SURFACE_SHADE_WGSL}
       crossSeamCornerSample,
       wrapDiffs,
       paletteRatios,
+      adapterInfo,
+      timingMethod,
       paceOffMs,
       paceOnMs,
       overheadMs,
@@ -965,10 +1020,10 @@ ${BRICK_SURFACE_SHADE_WGSL}
   // Per-frame shading overhead budget (<= 0.35 ms) — measured at 55% architectural screen coverage (representative street view) on UHD 770.
   check(
     result.overheadMs <= 0.35,
-    `per-frame brick-surface shading overhead <= 0.35 ms (off=${result.paceOffMs.toFixed(3)} ms, on=${result.paceOnMs.toFixed(3)} ms, delta=${result.overheadMs.toFixed(3)} ms)`,
+    `per-frame brick-surface shading overhead <= 0.35 ms (off=${result.paceOffMs.toFixed(3)} ms, on=${result.paceOnMs.toFixed(3)} ms, delta=${result.overheadMs.toFixed(3)} ms, ${result.timingMethod})`,
   )
   console.log(
-    `brick-surface: stream=${result.afterStreamStats.sectorsScanned} sec, dirty=${result.afterDirtyStats.dirtyBricksDispatched} bricks (${result.dirtyComputeMs.toFixed(3)} ms/blast), ` +
+    `brick-surface (${result.adapterInfo}, ${result.timingMethod}): stream=${result.afterStreamStats.sectorsScanned} sec, dirty=${result.afterDirtyStats.dirtyBricksDispatched} bricks (${result.dirtyComputeMs.toFixed(3)} ms/blast), ` +
     `cornerAO ${corner0.creviceAo.toFixed(3)}->${corner1.creviceAo.toFixed(3)}, ` +
     `shadeDelta=${result.overheadMs.toFixed(3)} ms (${result.paceOffMs.toFixed(3)}->${result.paceOnMs.toFixed(3)} ms), ` +
     `vramLow=${(result.afterStreamStats.vramBytes / (1024 * 1024)).toFixed(2)} MiB`,
