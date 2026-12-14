@@ -1147,8 +1147,25 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
     })
   }
 
+  const avatar = avatarCtrl = createAvatarController({
+    device,
+    march,
+    folk,
+    me,
+    hud: over,
+    canvas,
+    query,
+    sfResidents: !stageWorkbench && Boolean(LOCAL?.street || WORLD?.release),
+    defaultResidentSkins: LOCAL ? LOCAL.residentSkins === true : Boolean(WORLD?.release),
+    afterNearPaint: pipelines.afterNearPaint,
+    defaultPlayerAvatar: stageWorkbench ? undefined : LOCAL ? (!far && LOCAL.playerAvatar && save.get('driver')?.avatar) || LOCAL.playerAvatar : WORLD?.release ? SF_PLAYER_SKIN : undefined,
+    getCharPbrLod: () => (graphics.activeFeatures.fastShade ? 'low' : graphics.activeSpec.charPbrLod),
+    resetTaa: () => gpuSvc.pipelines!.resetTaa(),
+  })
+
   // 13. Social, PhoneOS, Interiors, Walk-ins, Delivery, Garages, Police & Intro Chase.
   playFeat = createPlayFeatures({
+    opening: env.opening, exitOnFoot: livingWiring.exitOnFoot,
     stunts: stuntHud.engine, prepareLanding, getMoverWorker: () => moverBridge.moverWorker,
     query, device, sceneFormat: gpu.sceneFormat, core, getInner, world, getWorld: () => gpuSvc.world!, mover,
     getShadow: () => personShadow.shadow, getHeard: () => moverBridge.heard, put, change,
@@ -1163,7 +1180,7 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
     remembering: localUi.remembering,
     carSummon: localUi.carSummon, garageChoice: localUi.garageChoice, summonCarNow: localUi.summonCarNow,
     carKinds: streetKept.carKinds, carKindOf: localUi.carKindOf, remadeOf: localUi.remadeOf, carWheels,
-    stageWorkbench, folk, observeNpcFolk, lively, garagesWanted, deliveryAsked, introAsked,
+    stageWorkbench, folk, avatar, getHeroRenderer: () => gpuSvc.pipelines!.heroRenderer, observeNpcFolk, lively, garagesWanted, deliveryAsked, introAsked,
     finishLoading: finishLoadingWithGate,
     awaitBootGate: honestBoot ? () => bootGateDone.then(() => undefined) : undefined,
     laid, jumpEye,
@@ -1396,21 +1413,6 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
     } else over.notice('Quick Race is unavailable in this world.')
   }))
   compat.defineProp('raceTuner', { get: () => racingBoot?.raceTuner ?? null, configurable: true, enumerable: true })
-  const avatar = avatarCtrl = createAvatarController({
-    device,
-    march,
-    folk,
-    me,
-    hud: over,
-    canvas,
-    query,
-    sfResidents: !stageWorkbench && Boolean(LOCAL?.street || WORLD?.release),
-    defaultResidentSkins: LOCAL ? LOCAL.residentSkins === true : Boolean(WORLD?.release),
-    afterNearPaint: pipelines.afterNearPaint,
-    defaultPlayerAvatar: stageWorkbench ? undefined : LOCAL ? LOCAL.playerAvatar : WORLD?.release ? SF_PLAYER_SKIN : undefined,
-    getCharPbrLod: () => (graphics.activeFeatures.fastShade ? 'low' : graphics.activeSpec.charPbrLod),
-    resetTaa: () => gpuSvc.pipelines!.resetTaa(),
-  })
   compat.attach({
     avatar,
     features,

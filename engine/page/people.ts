@@ -293,6 +293,8 @@ export interface Person {
   }
   /** What they hold up before them and look at (a phone), 0 to 1. */
   reading?: number
+  /** World-space palm contacts for a two-handed prop, in cells. */
+  carry?: { left: readonly [number, number, number]; right: readonly [number, number, number]; weight: number }
   /** Holding up a phone forward at eye/chest level to film something ahead, 0 to 1. */
   filming?: number
   /** The stopped taxi this pedestrian is watching or addressing. */

@@ -236,6 +236,20 @@ try {
   )
   check(blueState.hasVault === false, 'hasVaultAnim updates to false when replacement avatar lacks Vault Low Cover')
 
+  // Finish a boot-time download after another character was explicitly equipped.
+  // Use the real loader and GPU model so the check catches a stale renderer assignment.
+  await page.route('**/characters/late-query.chr', async route => {
+    await page.evaluate(() => globalThis.engine.avatar.use('test-hero'))
+    await route.fulfill({ status: 200, contentType: 'application/octet-stream', body: Buffer.from(redChr) })
+  })
+  const later = await page.evaluate(async () => {
+    const e = globalThis.engine
+    await e.folk.characters.setPlayerAvatar('late-query')
+    const status = e.avatar.status()
+    return { equipped: status.playerAvatar, loaded: status.loadedModels.some(m => m.id === 'late-query') }
+  })
+  check(later.loaded && later.equipped === redInfo.id, 'a late query model loads without replacing the selected driver')
+
   // 4. Reading a phone keeps the skinned character (#1059: it used to hand the player back to the voxel figure).
   await page.evaluate(() => { globalThis.engine.me.phoneReading = true })
   await waitFrames(page, 4)
@@ -464,8 +478,16 @@ try {
   try {
     const shared = await (await browser.newContext({ viewport: { width: 640, height: 360 } })).newPage()
     shared.on('pageerror', e => failures.push(`shared world: ${e.message}`))
-    await shared.goto(`${server.url}/city?fly=0&shared=1&tier=desktop&scale=0.5&fire=0&people=0&rest=0`)
+    await shared.addInitScript(() => localStorage.setItem('voxelwright.save',
+      JSON.stringify({ v: 1, records: { intro: { at: 1, value: { state: 'completed' } } } })))
+    await shared.goto(`${server.url}/city?fly=0&shared=1&intro=1&tier=desktop&scale=0.5&fire=0&people=0&rest=0`)
     await shared.waitForFunction(() => globalThis.engine?.avatar, null, { timeout: 90_000 })
+    const solo = await shared.evaluate(async () => {
+      const e = globalThis.engine
+      await e.ensurePlayFeatures()
+      return !e.intro && e.save.get('intro')?.state === 'completed' && e.phone.apps.some(app => app.id === 'garage')
+    })
+    check(solo, 'a shared world ignores a replay request, keeps completion and offers the solo-only Valet app')
     await standOnStreet(shared)
     await shared.evaluate(async (bytes) => {
       await globalThis.engine.avatar.loadFile(new File([new Uint8Array(bytes)], 'shared-hero.chr'), { equip: true })

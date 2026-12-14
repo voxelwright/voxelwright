@@ -38,6 +38,7 @@ try {
     // every selection input has been tried, then reset an unclaimed prize.
     const locks = await page.evaluate(async () => {
       const { createGarageApp, SEA_GLASS } = await import('/games/voxels-world/places/sf/garage.ts')
+      const { starterCar } = await import('/page/driver.ts')
       const root = document.createElement('form')
       document.body.append(root) // Native radio changes require a connected control.
       const choice = { model: 'furia', color: 'Blue' }
@@ -65,10 +66,26 @@ try {
       view.onTick(0)
       const cleared = !choice.respray
       row().click()
+      const boughtPaint = choice.respray === owned[0].respray
+      const count = select.length
+      owned.push({ model: 'hoshi_wrt', respray: { colour: '#1851db', finish: 1 }, bought: 2 })
+      view.onShow()
+      view.onTick(0)
+      root.querySelectorAll('.garage-shelf button')[1]?.click()
+      const added = select.length === count + 1 && select.value === 'hoshi_wrt' && choice.respray === owned[1].respray
+        && !select.querySelector('option[value="valor_duelist"]') && root.querySelector('.garage-model').textContent.includes((count + 1) + ' models')
+      owned.pop()
+      view.onTick(0)
+      const removed = select.length === count && choice.model === select.value && !select.querySelector('option[value="hoshi_wrt"]')
       root.remove()
-      return [selected, locked, unlocked, cleared, choice.respray === owned[0].respray]
+      const gift = starterCar('saloon')
+      createGarageApp(gift, () => pending, () => null, () => owned).mount(document.createElement('div'), { sfx() {} })
+      const service = { colour: '#127c7a', finish: 2 }
+      const painted = starterCar('saloon', service)
+      createGarageApp(painted, () => pending, () => null, () => owned).mount(document.createElement('div'), { sfx() {} })
+      return [selected, locked, unlocked, cleared, boughtPaint, added, removed, gift.respray === owned[0].respray, painted.respray === service]
     })
-    assert.deepEqual(locks, [true, true, true, true, true], 'lock all Valet controls, drop only unowned reward paint')
+    assert.deepEqual(locks, Array(9).fill(true), 'lock Valet controls, respect paid and serviced paint and refresh the mounted fleet')
     await page.locator('[data-app-id="garage"]').click()
     const fleet = {
       saloon: 'Marconi 3', paymo: 'PayMo', patrol: 'Caliber Interceptor', suv: 'Richter K3',

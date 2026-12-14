@@ -179,6 +179,7 @@ export function createNorthBeach(o: DeliveryEngineOptions, world: NorthBeachWorl
   let pickup: AbortController | null = null
   let pending = false, generation = 0, waiting = 0, near = false, wasDriving = false
   let radioWait = 0, previousStreet = '', invited = false, drove = 0, cooldown = 0
+  let welcomeTip = false
   type Destination = 'orders' | 'cargo' | 'upgrades'
   let requestedTab: Destination | null = null
   const show = (tab: Destination) => {
@@ -263,6 +264,7 @@ export function createNorthBeach(o: DeliveryEngineOptions, world: NorthBeachWorl
       const arrival = settled && { settled, age: 0, end: end || undefined }
       pickup = null
       trip = { car: ready.car, order, cut: false, arrival }
+      welcomeTip = false
       waiting = 0
       records.start()
       return true
@@ -371,16 +373,16 @@ export function createNorthBeach(o: DeliveryEngineOptions, world: NorthBeachWorl
       // or a job. Sign-off continues to silence random order notifications.
       if (!p.driving || world.busy() || !orders.available() || o.phone.open) return
       drove += dt
-      if (!invited && drove > 9 && !history.deliveries) {
-        invited = true
-        banner.invite()
+      if (local && (!near || welcomeTip) && cooldown <= 0 && atCurb <= 0) {
+        const tip = !history.jump ? 'Clear 6 m at the square and land clean for bronze wheels'
+          : !history.drift ? 'Try an 8 m slide on Union St and bank the combo'
+          : 'I saw that landing. Can you beat your best?'
+        if (banner.line('Nico · Courier', tip)) {
+          welcomeTip = false
+          cooldown = 90
+        }
       }
-      if (local && !near && cooldown <= 0 && atCurb <= 0) {
-        cooldown = 90
-        if (!history.jump) banner.line('Nico · Courier', 'Clear 6 m at the square and land clean for bronze wheels')
-        else if (!history.drift) banner.line('Nico · Courier', 'Try an 8 m slide on Union St and bank the combo')
-        else banner.line('Nico · Courier', 'I saw that landing. Can you beat your best?')
-      }
+      if (!invited && drove > 9 && !history.deliveries) invited = banner.invite()
       near = local
       return
     }
@@ -394,6 +396,9 @@ export function createNorthBeach(o: DeliveryEngineOptions, world: NorthBeachWorl
 
   return {
     get history() { return refresh() },
+    // Leave the first few seconds on Union Street to Mack's completion banner.
+    // The player can still choose a delivery or earn a stunt reward immediately.
+    welcome() { cooldown = 6; drove = 0; welcomeTip = true },
     records, start, stop, finish, beforeStunts, frame, atDoor, blocked, contact: square.contact, report,
     get pending() { return pending },
     get arriving() { return !!trip?.arrival },
@@ -409,6 +414,7 @@ export function createNorthBeach(o: DeliveryEngineOptions, world: NorthBeachWorl
     reset(progress = false) {
       result = null
       near = false
+      welcomeTip = false
       atCurb = 0
       stop()
       square.reset()

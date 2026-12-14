@@ -110,7 +110,7 @@ export function forgetPlace(save: Save): void {
 }
 
 /** The address that plays the intro now, from the page's own (the settings' "Play the intro"): where the player was
- * (`at`, `look`) is dropped, as the intro sets its own start. Act 0 (`?intro=1`) ends at Mack’s Bay 2. */
+ * (`at`, `look`) is dropped, as the intro sets its own start on the bridge. */
 export function introAddress(href: string): string {
   const u = new URL(href)
   for (const k of ['at', 'look', 'garages', 'first', 'arrival', 'delivery', 'from', 'handover', 'police', 'route']) u.searchParams.delete(k)
@@ -120,6 +120,7 @@ export function introAddress(href: string): string {
 
 /** Marks the intro unseen (the settings' "Play the intro" does, before it plays it). */
 export function replayIntro(save: Save): void {
-  save.set('intro', { state: 'unseen' })
+  save.flush()
+  save.set('intro', { state: 'unseen', run: (save.get('intro')?.run ?? 0) + 1 })
   save.flush()
 }

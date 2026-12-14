@@ -67,6 +67,7 @@ let checks = [
   ['free-roam', 'node', ['../games/voxels-world/test/free-roam.mjs'], false, here, { noCore: true }],
   ['north-beach', 'node', ['../games/voxels-world/test/north-beach.mjs'], false, here, { noCore: true }],
   ['act-zero', 'node', ['../games/voxels-world/test/act-zero.mjs'], false, here, { noCore: true }],
+  ['mack', 'node', ['../games/voxels-world/test/mack.mjs'], false, here, { noCore: true }],
   ['bay-bridge-intro-stalls', 'node', ['../games/voxels-world/test/bay-bridge-intro-stalls.mjs'], false, here],
   ['cpu-steer-budget', 'node', ['../games/voxels-world/test/cpu-steer-budget.mjs'], false, here],
   ['intro-chase', 'node', ['../games/voxels-world/test/intro-chase.mjs'], false, here, { noCore: true }],

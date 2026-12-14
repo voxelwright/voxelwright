@@ -6,6 +6,7 @@
 //
 //   node test/save-page.mjs
 import { start, still } from './kit.mjs'
+import { SAVE_VERSION } from '../page/save.ts'
 
 const { browser, url, check, failures, finish } = await start()
 try {
@@ -57,7 +58,7 @@ try {
     const kept = JSON.parse(globalThis.savedAtLoad ?? 'null')
     return { v: kept?.v, place: kept?.records?.place?.value ?? null, car: kept?.records?.car?.value ?? null, state: globalThis.engine.save.state, problem: globalThis.engine.save.problem, carNow: globalThis.engine.save.get('car'), visit: globalThis.engine.save.get('visit') }
   })
-  check(back.v === 1 && back.state === 'kept' && back.problem === null, `the save is kept and opens cleanly (v${back.v}, ${back.state}, ${back.problem})`)
+  check(back.v === SAVE_VERSION && back.state === 'kept' && back.problem === null, `the save is kept and opens cleanly (v${back.v}, ${back.state}, ${back.problem})`)
   check(JSON.stringify(back.place) === JSON.stringify(left.place), `the place is found as it was left (${JSON.stringify(back.place)})`)
   check(JSON.stringify(back.car) === JSON.stringify(left.car) && JSON.stringify(back.carNow) === JSON.stringify(left.car), `the car is found as it was left (${JSON.stringify(back.car)})`)
   check(back.visit?.count === 1, `a reload within half an hour is the same visit (${back.visit?.count})`)

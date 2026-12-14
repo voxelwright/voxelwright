@@ -110,6 +110,7 @@ export interface GameEnvServices {
   readonly flying: boolean
   readonly podiumHost: PodiumHost | undefined
   podiumActive: boolean
+  readonly opening: import('../../../../../engine/page/driver.ts').IntroSession
   readonly fromColdStudio: boolean
   readonly started: number
   readonly off: Set<string>

@@ -1,12 +1,14 @@
-// Act 0 on the real streets. Run on a fast SF build with --dist <directory>.
+// The full intro on the real streets. Run on a fast SF build with --dist <directory>.
 // The test supplies steering. The retry case also cancels a pending garage route.
 import { strict as assert } from 'node:assert'
 import { mkdirSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { arg, has, here, launchChrome, turn } from '../../../engine/test/kit.mjs'
+import { parseQualityTier } from '../../../engine/page/perf-mode.ts'
 import { plain } from '../../../engine/player/serve.mjs'
 import { OPENING_M, TORO, downtownRoute } from '../places/sf/intro/act-zero.ts'
-
+import { FACES, isStarter } from '../../../engine/page/driver.ts'
+import { finishIntro, REPLAY_PURCHASE } from './lib/mack.mjs'
 import { drive, BAY_ROUTE } from '../../../engine/test/lib/drive.mjs'
 
 const dist = resolve(here, arg('dist', 'dist-sf')), out = resolve(arg('out', join(here, '..', '.check', 'act-zero')))
@@ -18,6 +20,14 @@ const site = await plain(dist, '127.0.0.1', 0)
 const browser = await launchChrome()
 const page = await browser.newPage({ viewport: has('phone') ? has('landscape') ? { width: 844, height: 390 } : { width: 390, height: 844 } : { width: 1280, height: 720 }, hasTouch: has('phone') })
 const errors = []
+page.on('response', response => {
+  // Fleet JSON and portraits have to resolve from both page/ and the bundled assets/ chunks.
+  const path = new URL(response.url()).pathname
+  if (/\/valet\/[^/]+\.(json|webp)$/.test(path) && response.status() >= 400) {
+    errors.push(`Valet asset ${path} returned ${response.status()}`)
+    console.error(errors.at(-1))
+  }
+})
 page.on('console', m => {
   if (m.type() === 'error' && /frame error|device lost|unhandled|validation error/i.test(m.text())) {
     errors.push(m.text().slice(0, 240))
@@ -35,9 +45,74 @@ const read = () => page.evaluate(() => {
     held: e.remembering?.held, text: document.querySelector('[data-panel="bay-run"]')?.innerText }
 })
 const wait = (check, timeout = 120_000) => page.waitForFunction(check, null, { timeout })
-try {
-  await page.goto(site.url + '/sf/index.html?newGame=1&sound=0&scale=' + arg('scale', '0.88') + '&weather=clear')
-  await wait(() => globalThis.engine?.intro && !document.querySelector('#loading'))
+const resume = arg('resume', ''), model = arg('starter', 'hoshi_wrt')
+const replay = has('replay') ? { name: 'Sol Ray', avatar: FACES[3], starter: 'hoshi_wrt' } : null
+
+// Seed only a previously reached checkpoint. All choices, exits, app actions and reloads run in the game.
+async function begin() {
+  assert.ok(isStarter(model) && ['', 'reveal', 'id', 'starter'].includes(resume))
+  if (has('cold')) {
+    assert.equal(resume, 'reveal', 'use --cold with --resume reveal')
+    // Hold the real car's readiness signal past the former 30 s loader fallback,
+    // even on a machine with warm shader caches. Never mask a genuine failure.
+    await page.addInitScript(model => {
+      function install() {
+        const alive = globalThis.engine?.alive
+        if (!alive) return requestAnimationFrame(install)
+        const status = alive.heroStatus.bind(alive)
+        alive.heroStatus = car => {
+          const result = status(car)
+          if (car.modelId !== model || result.status === 'failed') return result
+          globalThis.coldUntil ??= performance.now() + 35_000
+          if (performance.now() < globalThis.coldUntil) return { status: 'loading' }
+          alive.heroStatus = status
+          return result
+        }
+      }
+      install()
+    }, TORO.model)
+  }
+  if (resume || replay) {
+    const at = Date.now()
+    const records = {}
+    if (resume) {
+      const bay = resume === 'starter' ? { stage: 'starter', identity: { name: 'Nova Tide', avatar: FACES[2] } } : { stage: resume }
+      records.intro = { at, value: { state: 'unseen', bay } }
+    }
+    if (replay) {
+      records.driver = { at, value: replay }
+      records.owned = { at, value: { cars: [REPLAY_PURCHASE] } }
+      records.money = { at, value: { balance: 145, earned: 95, spent: 25 } }
+      records['pref:vw.north-beach.v1'] = { at, value: JSON.stringify({ deliveries: 2, clean: 1, jump: true, rep: 22 }) }
+    }
+    await page.addInitScript(records => {
+      if (!localStorage.getItem('voxelwright.save')) localStorage.setItem('voxelwright.save', JSON.stringify({ v: 1, records }))
+    }, records)
+  }
+  const url = new URL('/sf/index.html?newGame=1&sound=0&weather=clear', site.url)
+  url.searchParams.set('scale', arg('scale', '0.88'))
+  if (has('quality')) {
+    const quality = parseQualityTier(arg('quality', ''))
+    assert.ok(quality, 'choose a supported graphics quality')
+    url.searchParams.set('quality', quality)
+  }
+  await page.goto(url.href)
+  await wait(() => globalThis.engine?.bootGate?.failed || (globalThis.engine?.intro && !document.querySelector('#loading')))
+  assert.equal(await page.evaluate(() => engine.bootGate?.failed), false, 'the opening must pass the startup checks')
+  if (resume) {
+    const gate = await page.evaluate(() => engine.bootGate)
+    assert.ok(gate.ready && gate.dismissed && !gate.failed, 'resuming must wait for the boot gate before revealing the scene')
+    assert.equal((await read()).scene, resume)
+    if (resume === 'reveal') {
+      const status = await page.evaluate(() => {
+        const car = engine.carSummon.car
+        return car && engine.alive.heroStatus(car).status
+      })
+      assert.equal(status, 'ready', 'the loading screen must cover the unfinished Toro on a return to Bay 2')
+      if (has('cold')) assert.ok(await page.evaluate(() => performance.now() >= globalThis.coldUntil))
+    }
+    return
+  }
   await wait(() => engine.intro.state === 'failed' || engine.alive.telemetry?.kmh > 0)
   const start = await read()
   console.log('Opening', start)
@@ -50,7 +125,12 @@ try {
   assert.ok(start.m < OPENING_M + 100, 'the car ran away while the game was loading')
   assert.ok(start.held.includes('intro'))
   assert.equal(start.saved, 'unseen')
+  // Steer for the open lane before taking either picture. GPU readback can
+  // otherwise take the entire 150 m approach to the first barrier.
+  const line = Array.from(route.line)
+  const steer = (offset, speed) => page.evaluate(({ line, offset, speed }) => engine.alive.pilot(engine.alive.riding, Float32Array.from(line), offset, speed), { line, offset, speed })
   if (has('drive')) await page.evaluate(() => engine.street.raceTraffic({ line: null, density: 0 }))
+  if (!has('short') && !has('retry') && (!has('phone') || has('drive'))) await steer(48, 365)
   await wait(() => engine.intro.events.some(v => v.kind === 'barricade'))
   await shot('bridge')
   assert.ok(await page.evaluate(() => {
@@ -101,11 +181,10 @@ try {
     await wait(() => engine.alive.telemetry?.kmh > 0 && engine.intro.metres > 1980, 10_000)
     await page.locator('[data-panel="bay-run"] button').click()
     await wait(() => globalThis.engine?.save && !engine.intro && engine.save.get('intro')?.state === 'skipped')
-  } else if (has('phone')) {
+  } else if (has('phone') && !has('short') && !has('drive')) {
     await page.locator('[data-panel="bay-run"] button').tap()
     await wait(() => globalThis.engine?.save && !engine.intro && engine.save.get('intro')?.state === 'skipped')
   } else {
-    const line = Array.from(route.line)
     // Exercise cover on Ecker in the standard test. The optional long drive
     // stays on Mission all the way to South Van Ness after the first turn.
     // Only supply test-driver controls on streets in this release.
@@ -129,20 +208,19 @@ try {
     ]
     for (const [x, z] of town.slice(1)) line.push(x * 10, z * 10)
     // Go through the open lanes before taking the right fork.
-    const steer = (offset, speed) => page.evaluate(({ line, offset, speed }) => engine.alive.pilot(engine.alive.riding, Float32Array.from(line), offset, speed), { line, offset, speed })
     if (has('short')) {
       await page.evaluate(() => engine.intro.jump(3910, 'chase'))
       await wait(() => engine.intro.metres > 3900)
     } else {
-      await steer(48, 365)
-      await wait(() => engine.intro.metres >= 2960)
+      await wait(() => engine.intro.metres >= 2960 || engine.intro.events.some(v => v.kind === 'retry'))
+      assert.ok((await read()).m >= 2960, 'cleared the first barrier without a retry')
       await steer(20, 215)
       await wait(() => engine.intro.metres >= 3230)
     }
     // The route, boost and braking are real driver inputs. Feed them on
     // the page, so a slow screenshot cannot drive us past a whole block.
     await steer(0, 165)
-    await page.evaluate(({ line, longDrive }) => {
+    await page.evaluate(({ line }) => {
       const e = globalThis.engine, car = e.alive.riding, pts = Float32Array.from(line)
       let burn = false, cleared = false, slowed = false
       const advance = () => {
@@ -156,10 +234,10 @@ try {
         if (burn && !cleared && (x < 532330 || e.intro.scene !== 'boost')) {
           e.alive.race.boost = null
           e.alive.pilot(car, pts, 0, 165)
-          if (longDrive) return
           cleared = true
         }
         if (x < 512900 || e.alive.rider.at[2] > 692000) return
+        // Follow Mack's instruction to slow down out of sight on both routes.
         if (cleared && !slowed && x < 530380) {
           slowed = true
           e.alive.pilot(car, pts, 0, 65)
@@ -171,7 +249,7 @@ try {
         requestAnimationFrame(advance)
       }
       requestAnimationFrame(advance)
-    }, { line, longDrive: has('drive') })
+    }, { line })
     const end = Date.now() + 220_000
     let s, last = 0
     do {
@@ -256,32 +334,33 @@ try {
       assert.ok(await page.evaluate(() => /Bay 2/.test(engine.map.destination?.name)), 'keep guiding into the bay past the kerb')
     }
     await shot('shutter')
-    console.log('Arrival', await arriving)
-    await wait(() => engine.save.get('intro').state === 'completed', 5000)
+    const arrived = await arriving
+    console.log('Arrival', arrived)
+    await wait(() => engine.intro.scene === 'reveal', 5000)
     const bay = await read()
     console.log('Bay 2', bay)
-    assert.ok(bay.events.includes('delivered') && !bay.held.includes('intro'))
+    assert.ok(bay.events.includes('delivered') && bay.held.includes('intro'))
     assert.equal(bay.goal, 'done')
     assert.equal(bay.stars, 0)
-    const parked = await page.evaluate(() => engine.save.get('car'))
-    assert.equal(parked?.car.model, TORO.model)
-    assert.ok(parked.pose.x > 512890, 'the completed save includes the car inside the door')
-    assert.ok(bay.at[0] > 51289, 'the Toro must cross the threshold')
-    await page.waitForTimeout(1100)
-    await shot('delivered')
-    assert.ok(await page.evaluate(() => {
-      const card = document.querySelector('#garage-card')
-      return card.dataset.phase === 'paint' || (card.hasAttribute('data-handoff') &&
-        card.offsetHeight < innerHeight / 2 && document.querySelector('#garage-badge').hidden)
-    }), 'service card should leave the car in view')
-    await page.reload()
-    await wait(() => globalThis.engine?.save && !document.querySelector('#loading'))
-    assert.ok(await page.evaluate(() => !engine.intro && engine.save.get('intro')?.state === 'completed'))
+    assert.equal(await page.evaluate(() => engine.save.get('car')), null, 'the Toro is a delivery, never your saved car')
+    assert.ok(arrived.at[0] > 51289, 'the Toro must cross the threshold')
+  }
+}
+
+try {
+  await begin()
+  if (await page.evaluate(() => engine.save.get('intro')?.state === 'skipped')) {
+    await wait(() => engine.phone?.apps.some(a => a.id === 'garage'))
+    assert.deepEqual(await page.evaluate(() => engine.save.get('driver')), replay)
+  } else {
+    await finishIntro(page, { wait, shot, model, phone: has('phone'), interrupt: has('interrupt'), start: resume || 'reveal',
+      replay, reloadInstall: has('reload-install'), service: has('service'), skipMessage: has('skip-message'), noSpace: has('no-space') })
   }
   assert.deepEqual(errors, [])
   console.log('sf-act-zero: passed')
 } catch (e) {
   await shot('failed').catch(() => {})
+  console.log(await page.evaluate(() => ({ text: document.querySelector('#mack')?.innerText, apps: globalThis.engine?.phone?.apps.map(a => a.id), avatar: globalThis.engine?.avatar?.status()?.lastError })).catch(() => null))
   console.log(await read().catch(() => 'page unavailable'))
   throw e
 } finally {

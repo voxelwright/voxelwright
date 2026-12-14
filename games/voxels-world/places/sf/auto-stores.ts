@@ -83,17 +83,17 @@ export interface OwnedCars {
   sync(): void
 }
 
-/** Over `save.ts`'s `owned` record: read each time, so another tab's purchase is seen. */
+/** Check the full collection but only write the store's purchases. */
 export function ownedCars(store: Save, now: () => number = Date.now): OwnedCars {
-  const list = () => store.get('owned')?.cars ?? []
+  const purchases = () => store.get('owned')?.cars ?? []
   const self: OwnedCars = {
-    list,
-    get: (model) => list().find((c) => c.model === model) ?? null,
+    list: () => store.collection(),
+    get: (model) => store.collection().find((c) => c.model === model) ?? null,
     add(model, paint) {
-      store.set('owned', { cars: [...list().filter((c) => c.model !== model), { model, bought: now(), ...(paint ? { respray: paint } : {}) }] })
+      store.set('owned', { cars: [...purchases().filter((c) => c.model !== model), { model, bought: now(), ...(paint ? { respray: paint } : {}) }] })
     },
     remove(model) {
-      store.set('owned', { cars: list().filter((c) => c.model !== model) })
+      store.set('owned', { cars: purchases().filter((c) => c.model !== model) })
     },
     sync() { store.flush() },
   }

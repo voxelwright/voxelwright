@@ -29,8 +29,9 @@ import type { Hud } from '../../../../../engine/page/hud.ts'
 import type { Input } from '../../../../../engine/page/input.ts'
 import type { InteriorSystem } from '../../../../../engine/page/interiors.ts'
 import type { IntroFeature } from '../features/intro.ts'
-import { highwayTest, afterOpening } from '../intro/opening.ts'
+import { highwayTest, afterOpening, waitForOpeningCar } from '../intro/opening.ts'
 import { save } from '../../../../../engine/page/save.ts'
+import { checkpoint, starterCar, type IntroSession } from '../../../../../engine/page/driver.ts'
 import { introPlant } from '../intro/plant.ts'
 import type { Link } from '../../../../../engine/page/link.ts'
 import type { Living, Thing } from '../../../../../engine/page/living.ts'
@@ -77,6 +78,7 @@ export interface PlayFeaturesRegistry {
 
 export interface PlayFeaturesDeps {
   readonly query: URLSearchParams
+  readonly opening: IntroSession
   readonly device: GPUDevice
   readonly sceneFormat: GPUTextureFormat
   readonly core: Pick<Core, 'memory' | 'town_shop_front' | 'ground_at' | 'top_at' | 'world_kind' | 'feet_at' | 'bay_bridge_y' | 'bay_street_faces_local' | 'bay_street_face_count'>
@@ -97,6 +99,7 @@ export interface PlayFeaturesDeps {
   readonly others: { readonly name: string } | null
   readonly me: Me
   readonly stunts: import('../../../../../engine/page/stunts.ts').StuntEngine
+  readonly exitOnFoot: () => void
   readonly alive: Living
   readonly pose: Pose
   readonly view: () => View
@@ -130,7 +133,9 @@ export interface PlayFeaturesDeps {
   readonly remadeOf: (kind: CarKind, paint: Respray | null) => Remade | null
   readonly carWheels: Wheels
   readonly stageWorkbench: boolean
-  readonly folk: Pick<People, 'from'>
+  readonly folk: Pick<People, 'from' | 'characters'>
+  readonly avatar: import('../../../../../engine/page/avatar-api.ts').AvatarController
+  readonly getHeroRenderer: () => import('../../../../../engine/page/hero-mesh.ts').HeroRenderer | undefined
   readonly observeNpcFolk: (src: (v: View, s: number) => readonly Person[], outdoorOnly?: boolean) => (v: View, s: number) => readonly Person[]
   readonly lively: boolean
   readonly garagesWanted: boolean
@@ -269,6 +274,10 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
 
   let social: SocialController | null = null
   let phoneOs: PhoneOS | null = null
+  let installValet: () => void
+  const placeManifest = deps.place ?? null
+  const canStartIntro = garagesWanted && !far && introAsked && hasSupportedIntroScript(placeManifest)
+  const onboarding = canStartIntro && !highwayTest(query)
   let interiorSys: InteriorSystem | null = null
   let walkInSys: WalkInManager | null = null
   let walkInPushWrapped = false
@@ -313,7 +322,6 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
     if (STREAM) await Promise.all([underfoot(inner, gx, gz), nearMain(inner, gx, gz)])
   }
 
-  const placeManifest = deps.place ?? null
   const garagesAllowed = garagesWanted && (deliveryAsked || introAsked || placeHasLoop(placeManifest, 'garages'))
   const policeAllowed =
     !far && BAY_ON && lively && query.get('police') !== '0' &&
@@ -370,7 +378,9 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
       hour: () => deps.getHour() ?? 12,
       engaged: () => first?.engaged ?? true,
       driving: () => Boolean(alive.riding && (alive.riding.controls ?? 'drive') === 'drive'),
-      blocked: () => Boolean(deps.getMapSys()?.open || deps.getPlayedHud()?.choosing || deps.getPlayedHud()?.quickMenuOpen || over.line.open || document.documentElement.classList.contains('drawer')),
+      blocked: () => Boolean(document.documentElement.classList.contains('mack-scene') ||
+        (intro?.scene && garagesFeat && garagesFeat.phase !== 'idle') || deps.getMapSys()?.open ||
+        deps.getPlayedHud()?.choosing || deps.getPlayedHud()?.quickMenuOpen || over.line.open || document.documentElement.classList.contains('drawer')),
       sound: () => deps.getEars()?.voice ?? null,
       telemetry: () => alive.telemetry ? { kmh: alive.telemetry.kmh, slip: alive.telemetry.slip, drifting: alive.telemetry.drifting } : null,
       car: () => (alive.riding ? deps.getPlayedHud()?.body() ?? null : null),
@@ -625,7 +635,12 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
       },
     })
     delivery = del
-    phoneOs.registerApp(createGarageApp(garageChoice, summonCarNow, () => far ? 'Available in solo play' : alive.riding ? 'Summon on foot' : null, undefined, del.ctrl?.northBeach?.history))
+    const phone = phoneOs
+    installValet = () => {
+      if (phone.apps.some(app => app.id === 'garage')) return
+      phone.registerApp(createGarageApp(garageChoice, summonCarNow, () => far ? 'Available in solo play' : alive.riding ? 'Summon on foot' : null, undefined, del.ctrl?.northBeach?.history))
+    }
+    if (!onboarding || checkpoint(save)?.stage === 'handoff') installValet()
     const deliveryCtrl = del.ctrl!
     if (streetPlay) {
       const [{ freeRoam, clearStart }, { roamHud }, { streetNameAt }] = streetPlay
@@ -946,14 +961,16 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
   // Act 0 starts the player in the Toro. Only the long highway check uses the pilot.
   const startIntro = async () => {
     await ensurePlayFeatures()
-    if (!garagesFeat) return
-    const [{ introFeature }, { HANDOVER_M, START_M }, { OPENING_M, TORO }, { openingHud }] = await Promise.all([
-      import('../features/intro.ts'), import('../intro/chase.ts'), import('../intro/act-zero.ts'), import('../intro/run-ui.ts'),
+    if (!garagesFeat || !phoneOs) return
+    const [{ introFeature }, { HANDOVER_M, START_M }, { OPENING_M, TORO }, { openingHud }, { mackStory }] = await Promise.all([
+      import('../features/intro.ts'), import('../intro/chase.ts'), import('../intro/act-zero.ts'), import('../intro/run-ui.ts'), import('../intro/mack.ts'),
     ])
     const act = !highwayTest(query)
     if (act) {
-      save.set('intro', { state: 'unseen' })
-      save.flush()
+      // Resumes can reach the picker before shader warmup. Dismissing the loader then
+      // would cancel the remaining pipelines and advance dialogue behind the cover.
+      if (checkpoint(save)) await deps.awaitBootGate?.()
+      if (!deps.opening.current()) return
       void deps.ensureMap()
     }
     me.walk(false)
@@ -964,8 +981,45 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
       : undefined
     // (The drive check's plant of the old phone layout: the minimap at its desk size over the speed.)
     if (introPlant('hud')) document.documentElement.style.setProperty('--mm-w', '244px')
+    const finish = (scene: string) => {
+      const point = checkpoint(save)
+      const releaseDriver = () => {
+        deps.remembering.hold('intro', false)
+        deps.remembering.tick()
+      }
+      const result = deps.opening.finish(scene, () => {
+        delivery?.ctrl?.northBeach?.welcome()
+        releaseDriver()
+      })
+      if (!result) return
+      delete document.documentElement.dataset.bayRun
+      const href = afterOpening(location.href)
+      if (scene !== 'done') {
+        const issued = save.get('driver')
+        if (result === 'kept' || !issued || !point || !('driver' in point)) {
+          const next = new URL(href)
+          if (result !== 'kept') next.searchParams.set('intro', '0')
+          location.replace(next.href)
+          return
+        }
+        // Replacing this document would discard the only copy of the ID and keys.
+        // Mack has already released the camera, controls and bay. Keep the live ride.
+        Object.assign(garageChoice, starterCar(issued.starter, issued.starter === point.driver.starter ? point.respray : undefined))
+        phoneOs?.unregisterApp('messages')
+        installValet()
+        intro?.destroy?.()
+        intro = null
+        deps.onIntroReady?.(null)
+        deps.compat?.attach({ intro })
+        releaseDriver()
+        over.notice('Valet ready for this visit. Progress couldn’t be saved.', 4500)
+      }
+      history.replaceState(history.state, '', href)
+    }
     intro = features.registerAndStart(introFeature, {
       opening: act ? {
+        finish,
+        mack: mackStory(deps, garagesFeat, phoneOs, reach, installValet, finish),
         hud: openingHud(over, () => controls.device === 'pad' || controls.device === 'touch' ? controls.device : 'keyboard', () => deps.getEars()?.voice ?? null, () => intro?.skip()),
         reveal: () => {
           if (deps.awaitBootGate) void deps.awaitBootGate().then(() => deps.finishLoading())
@@ -975,19 +1029,6 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
         inCar: (car) => alive.riding === car,
         delivered: () => garagesFeat?.delivery === 'done',
         cancelDelivery: () => garagesFeat?.cancelDelivery(),
-        finish: (scene) => {
-          const done = scene === 'done'
-          if (done) {
-            deps.remembering.hold('intro', false)
-            deps.remembering.tick()
-          }
-          save.set('intro', done ? { state: 'completed' } : { state: 'skipped', stage: scene })
-          save.flush()
-          delete document.documentElement.dataset.bayRun
-          const href = afterOpening(location.href)
-          if (!done) { location.replace(href); return }
-          history.replaceState(history.state, '', href)
-        },
       } : undefined,
       road: nameRoad,
       police: query.get('police') || 'patrol',
@@ -1013,12 +1054,7 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
           if (!thing) return null
           // Show the finished car in the very first moving frame. A missing
           // mesh still has the usual voxel fallback.
-          const until = performance.now() + 14000
-          while (thing.hero && thing.alive && performance.now() < until) {
-            const status = alive.heroStatus(thing).status
-            if (status === 'ready' || status === 'failed') break
-            await new Promise(requestAnimationFrame)
-          }
+          if (thing.hero) await waitForOpeningCar(alive, thing)
           if (!thing.alive) return null
           carKinds.set(thing, { from: 'street', model, paint: -1, name: fleetModels[model], respray })
           alive.mount(thing)
@@ -1049,7 +1085,7 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
     deps.compat?.attach({ intro })
   }
   // Start the intro sequence right away behind the held loader (its `opening.reveal` awaits `BootGate` before dismissing).
-  if (garagesAllowed && !far && introAsked && hasSupportedIntroScript(placeManifest)) {
+  if (canStartIntro) {
     if (deps.awaitBootGate) void startIntro()
     else void nearPicture.then(() => { void startIntro() })
   }
