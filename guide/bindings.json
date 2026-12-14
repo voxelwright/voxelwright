@@ -818,6 +818,11 @@
     "scripts/checks.mjs": "lines:name: 'docs",
     "scripts/json-merge.mjs": "lines:^export const DRIVER"
   },
+  "guide/engine-architecture.md": {
+    "release/v1-vision.md": "lines:#1759",
+    "engine/core/src/brickmap.rs": "lines:^pub struct (SurfaceAttr|BrickTopo|MidNode|Bmd1Record)",
+    "engine/page/perf-mode.ts": "lines:^export type QualityTier"
+  },
   "guide/engine-core.md": {
     "engine/page/style.ts": "lines:^export type VisualStyle|^export function readVisualStyle|[.]get[(]'style'[)]|^export const STYLE(_C)?:",
     "engine/plugins.mjs": "lines:swapChangedRealms|r[.]world|world[.]swap|world[.]notifyCore|worlds[.]push|return worlds",

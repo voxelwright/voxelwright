@@ -10,6 +10,9 @@ our passes, not an API guide. WebGPU traps and honest GPU timing are in `raw-web
 held, traced and what its look cost to reach is in `cell-engine`; frame budgets and uploads in `performance`; the
 screenshot-and-score loop in `ui-craft`. Particles, smoke, explosions, decals and screen effects are in
 `visual-effects`. Fire's simulation belongs to the core lanes (#353). The paused `home/` uses `tsl-stylised-post`.
+For the 2026 WebGPU SOTA target rendering & voxel architecture (VisBuffer + Hi-Z/8x8 tile binning, directional
+SGGX cascade mips, SHaRC / Split Radiance Cascades + ReSTIR, sorted secondary rays, `min`–`ultra` scaling, and
+out-of-scope native frontier path), read [guide/engine-architecture.md](../../../guide/engine-architecture.md) (`#1759`).
 
 Every number below comes from a source that was opened and is listed in [sources.md](sources.md), or from our code
 as of the date above. Depth lives in `references/`; read only the file the task needs:

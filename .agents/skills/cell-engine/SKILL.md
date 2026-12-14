@@ -8,7 +8,11 @@ description: How Voxelwright's own engine (#140) holds, makes, draws and breaks 
 Begun November 11, 2026 (#140) on the owner's direction: an engine of our own, no loyalty to
 three.js or Jolt, 60 fps on an iPhone and the M1 Pro at the scale of a city. It lives in
 `engine/`. Tools it stands on have their own skills: `rust-wasm-core`, `raw-webgpu`. What the
-earlier street of cells learned is in `voxel-world`.
+earlier street of cells learned is in `voxel-world`. For the 2026 WebGPU SOTA target architecture
+(unified `4³` Sparse Brick Volumes, 3-plane paged pool, GPU destruction with Rust reconciliation,
+scalable `min`–`ultra` tiers, cited research, and the out-of-scope native frontier path), read
+[guide/engine-architecture.md](../../../guide/engine-architecture.md) (`#1759`); this skill documents
+the measured current implementation.
 
 ## How the world is held
 

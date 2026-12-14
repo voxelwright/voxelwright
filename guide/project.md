@@ -55,6 +55,7 @@ Play:
 World and engine:
 
 - [The engine](/engine): the parts and how a frame is made. Then [the core](/engine-core) and [the page](/engine-page).
+- [Target engine architecture](/engine-architecture): the 2026 WebGPU SOTA north star (unified `4³` Sparse Brick Volumes, 3-plane layout, GPU destruction & reconciliation, `min`–`ultra` tiers, research papers, and the out-of-scope native expansion path).
 - [Worlds as cells](/cells): cells, sectors, edits, tiles and releases, with their formats.
 - [The city pipeline](/city-pipeline): from public data to the pinned release a realm loads.
 - [The San Francisco release](/sf-release): the contract a realm loads, a pointer, a manifest named by its own hash and the files it lists.
