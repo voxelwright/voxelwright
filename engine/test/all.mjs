@@ -223,6 +223,7 @@ let checks = [
   ['gamepad', 'node', ['test/gamepad.mjs'], false],
   ['drive-touch', 'node', ['test/drive-touch.mjs'], false],
   ['flip-back', 'node', ['test/flip-back.mjs'], false],
+  ['flip-wiring', 'node', ['../kits/test/flip-wiring.mjs'], false],
   ['save', 'node', ['test/save.mjs'], false, here, { noCore: true }],
   ['save-page', 'node', ['test/save-page.mjs'], true],
   ['homecoming', 'node', ['test/homecoming.mjs'], false, here, { noCore: true }],

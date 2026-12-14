@@ -3,7 +3,6 @@
 // does it by itself, and one with no room is told so and left where it is. Made world, no page.
 //
 //   node test/flip-back.mjs
-import { readFileSync } from 'node:fs'
 import { FLIP_AUTO, FLIP_DWELL, FLIP_HOLD, FLIP_TIME, FlipWatch, clearOf, upYOf } from '../page/flip-back.ts'
 
 const failures = []
@@ -106,14 +105,6 @@ for (const [name, a] of [['over', Math.PI], ['on its side', Math.PI / 2]]) {
   const was = [...c.rot]
   const log = run(5, c, { held: (t) => t >= 2, solid: world(16) })
   check(log.blockedAt !== null && log.first === null && c.rot.every((v, i) => v === was[i]), 'with no room it is told so and not moved')
-}
-
-// Wired: the vehicle kit's controller runs the watch each frame, F (the get-off key) holds it, and a Flip button offers it.
-{
-  const dir = new URL('../../kits/vehicles/living/', import.meta.url)
-  const controller = readFileSync(new URL('controller.ts', dir), 'utf8'), flip = readFileSync(new URL('flip.ts', dir), 'utf8')
-  check(/createLivingFlip\(ls, placeThing\)/.test(controller) && /flip\.frame\(dt\)/.test(controller), 'the kit runs the flip watch each frame')
-  check(/new FlipWatch\(/.test(flip) && /actions\.held\(ls\.o\.input, "vehicle"\)/.test(flip) && /button\('flip'/.test(controller), 'the ridden car reads F and the Flip button')
 }
 
 if (failures.length) { console.error(`\n${failures.length} failed`); process.exit(1) }
