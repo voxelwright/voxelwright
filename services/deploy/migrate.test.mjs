@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict'
-import { readdirSync, readFileSync } from 'node:fs'
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { test } from 'node:test'
 import { DEV_FEEDBACK_DB, PROD_FEEDBACK_DB, feedbackDbFor } from './feedback-db.mjs'
 import { migrate, migrationPlan } from './migrate.mjs'
@@ -41,4 +43,19 @@ test('migrations are numbered in order and publish.sh applies them before each w
   const prod = publish.indexOf('node migrate.mjs production'), prodDeploy = publish.indexOf('publish voxelwright world ')
   assert.ok(dev > 0 && dev < devDeploy, 'dev migrates before voxelwright-dev deploys')
   assert.ok(prod > 0 && prod < prodDeploy, 'production migrates before voxelwright deploys')
+})
+
+test('a token without D1 access warns in the summary and lets the deploy go on; any other failure still stops it (#1771)', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'vw-migrate-test-'))
+  try {
+    const summary = join(dir, 'summary.md')
+    const denied = { status: 1, stdout: '', stderr: 'X [ERROR] A request to the Cloudflare API failed.\n  The given account is not valid or is not authorized to access this service [code: 7403]\n' }
+    const r = migrate('dev', { env: { GITHUB_STEP_SUMMARY: summary }, run: () => denied })
+    assert.equal(r.skipped, 'unauthorized')
+    assert.match(readFileSync(summary, 'utf8'), /no D1 access \(code 7403\)/)
+    const broken = { status: 1, stdout: '', stderr: 'Migration 0005_x.sql failed: near "TABEL": syntax error [code: 7500]' }
+    assert.throws(() => migrate('dev', { env: {}, run: () => broken }), /exited 1/)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
 })

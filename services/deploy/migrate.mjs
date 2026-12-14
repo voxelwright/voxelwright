@@ -9,12 +9,14 @@
 // 2026-12-14, so only newer files run. A migration runs before the new Worker and while the old one still serves, so it
 // must suit both: add tables, columns and indexes; never drop or rename what the live Worker reads.
 import { spawnSync } from 'node:child_process'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { feedbackDbFor } from './feedback-db.mjs'
 
 const here = import.meta.dirname
+// Cloudflare's answer when the token lacks the D1 permission (seen on the first CI run, 2026-12-14).
+const UNAUTHORIZED = /not authorized to access this service \[code: 7403\]/
 
 /** The Wrangler config and command that apply (or list) the target's migrations. */
 export function migrationPlan(target, { list = false, env = process.env, dir } = {}) {
@@ -34,8 +36,18 @@ export function migrate(target, { list = false, env = process.env, run = spawnSy
   try {
     const plan = migrationPlan(target, { list, env, dir })
     writeFileSync(plan.configPath, JSON.stringify(plan.config, null, 2))
-    const r = run('npx', plan.args, { cwd: here, stdio: 'inherit', env: { ...env, CI: env.CI ?? 'true' } })
+    const r = run('npx', plan.args, { cwd: here, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: { ...env, CI: env.CI ?? 'true' } })
     if (r.error) throw r.error
+    const out = `${r.stdout ?? ''}${r.stderr ?? ''}`
+    process.stdout.write(out)
+    if (r.status !== 0 && UNAUTHORIZED.test(out)) {
+      // The deploy token cannot reach D1 (#1771): nothing was applied. Say so where it is seen and let the Worker
+      // deploy, as before migrations ran here; the worker still creates missing tables itself (feedback-store.mjs).
+      const note = `Feedback-database migrations for ${plan.db.name} were not checked or applied: the deploy's Cloudflare token has no D1 access (code 7403). Give the token D1 Edit.`
+      console.log(`::warning title=D1 migrations skipped::${note}`)
+      if (env.GITHUB_STEP_SUMMARY) appendFileSync(env.GITHUB_STEP_SUMMARY, `- ${note}\n`)
+      return { ...plan, skipped: 'unauthorized' }
+    }
     if (r.status !== 0) throw Error(`wrangler d1 migrations ${list ? 'list' : 'apply'} ${plan.db.name} exited ${r.status}`)
     return plan
   } finally {
