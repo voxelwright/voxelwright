@@ -217,7 +217,8 @@ try {
     const max = gaps.at(-1)
     const canvas = document.querySelector('canvas')
     const rendering = {
-      preset: globalThis.__vwBoot?.tier ?? null,
+      preset: e.graphics?.preset ?? globalThis.__vwBoot?.tier ?? null,
+      bootAutoTier: globalThis.__vwBoot?.tier ?? null,
       scale: e.scale,
       canvas: canvas ? [canvas.width, canvas.height] : null,
       gpuMs: Math.round((e.gpuMs ?? 0) * 100) / 100,
