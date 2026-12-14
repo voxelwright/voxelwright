@@ -19,7 +19,7 @@ import {
   crashGridStale, crashRigInput, crashRigLocalOf, heroDebugMode, occupancyWrites,
   type V3, type V4, type HeroAssetInput, type HeroCrop, type HeroGet, type HeroLamp, type HeroPlane, type ShaderDebugView,
 } from "./format.ts"
-import { acquire, destroyAsset, deviceAssets, extent, uploadBuffer, volume, writeVolume, type Asset, type HeroArchetypeBytes } from "./occupancy.ts"
+import { acquire, extent, uploadBuffer, volume, writeVolume, type Asset, type HeroArchetypeBytes } from "./occupancy.ts"
 import { ALPINE_WHITE, OEM_MATERIALS, HAS_PAINT_MATERIAL, PAINT_MATERIAL_SHIFT, HAS_PAINT_TINT, HAS_ALBEDO_ATLAS, OPAQUE_GLASS, WRECKED, STROBES_OFF, COARSE_SKIN, CENTRE_PIPES } from "./materials.ts"
 import { HERO_SHADER, HERO_SHADOW_WGSL } from "./shaders.ts"
 import { buildCarvedOccupancy, capThickness, checkCrop, makeCaps, makeCarveCaps, normalizePlanes, pickAsset, type HeroHit } from "./carve.ts"
@@ -309,8 +309,6 @@ export interface HeroRenderer {
   castShadows(shadows: DynamicShadows, casters: readonly HeroShadowCaster[]): boolean
   /** Records depth-only mesh shadow draws into the active cascade pass. */
   recordShadow(pass: GPURenderPassEncoder, cascade: 0 | 1): void
-  /** Active cache keys of live or loading hero assets carrying a `hero-surface-mask` texture on this device (#544). */
-  surfaceMaskKeys(): ReadonlySet<string>
   /** Last frame's dynamic mesh shadow telemetry (casters and solid vs carved draws). */
   shadowStats(): HeroShadowStats
   /** Prewarms active-mode beauty/aux/mirrored/detailAtlas pipelines (including damage/glass) sequentially when display mode changes (tier, TAA, or Podium toggle, #1573). */
@@ -1910,16 +1908,6 @@ export async function createHeroRenderer(
           shadowCarvedDrawCount++
         }
       }
-    },
-    surfaceMaskKeys() {
-      const keys = new Set<string>()
-      const cache = deviceAssets.get(device)
-      if (cache) {
-        for (const [k, entry] of cache) {
-          if (entry.refs > 0 && entry.hasSurfaceMask) keys.add(k)
-        }
-      }
-      return keys
     },
     shadowStats() {
       return {

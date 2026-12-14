@@ -790,7 +790,7 @@ console.log('\n2. hero-mesh.ts + street-mesh.ts idle type LRU eviction & GPU des
       regRenderer.destroy()
     }
 
-    // 2d. Independent phone player and street paint masks & serialized phone loads (#544):
+    // 2d. Shared phone player and street paint masks & serialized phone loads (#544):
     {
       const prevCreateBitmap = globalThis.createImageBitmap
       const prevOffscreen = globalThis.OffscreenCanvas
@@ -859,48 +859,43 @@ console.log('\n2. hero-mesh.ts + street-mesh.ts idle type LRU eviction & GPU des
           cells: async () => new Uint16Array(64),
           body: () => new Uint16Array(64).fill(10 | (32 << 8)),
         })
-        const streetModels = Array.from({ length: 5 }, (_, i) => makeMaskedModel(i + 1))
-        for (let i = 0; i < 5; i++) {
-          let ready = false
-          for (let t = 0; t < 150 && !ready; t++) {
-            ready = Boolean(maskStreet.type(streetModels[i], 0))
-            if (!ready) await new Promise((r) => setTimeout(r, 10))
-          }
-          if (ready) maskStreet.pose(5000 + i, streetModels[i], 0, [i * 20, 0, 0], [0, 0, 0, 1], [0, 0, 0, 0])
+        const streetModels = Array.from({ length: 8 }, (_, i) => makeMaskedModel(i + 1))
+        const near = streetModels.at(-1)
+        // Eight speculative loads arrive in catalogue order. The closest car enters last.
+        const fetched = []
+        const getRenderer = maskRenderer.loadSkin.bind(maskRenderer)
+        maskRenderer.loadSkin = (id, gen, input) => {
+          fetched.push(id)
+          return getRenderer(id, gen, input)
         }
-        const liveMasks = (maskStats().texturesByLabel.get('hero-surface-mask') ?? []).filter(t => !t.destroyed)
-        check(liveMasks.filter(t => t.width === 512).length === 5 && liveMasks.filter(t => t.width === 1024).length === 1,
-          'five independent nearby exteriors retain paint and trim beside the full player mask')
-        check(maskStreet.count === 5 && maskStreet.typeCount === 5, 'all five nearby models are posed at once')
-        // A street instance of the same model must not lower the player mask resolution.
-        const richModel = { ...playerModel }
-        richModel.heroMeshLod1 = { ...richModel.heroMesh }
-        richModel.heroSubMeshes = [
-          { slot: 'cockpit', id: 'cockpit-0', descriptor: { ...richModel.heroMesh } },
-          { slot: 'engineBay', id: 'engine-0', descriptor: { ...richModel.heroMesh } },
-        ]
+        for (const m of streetModels) maskStreet.warm(m)
+        maskStreet.prioritize([near, ...streetModels.slice(0, 7)], 8)
+        for (let t = 0; t < 500 && !streetModels.every(m => maskStreet.type(m, 0)); t++) {
+          await new Promise(r => setTimeout(r, 10))
+        }
+        check(fetched[1] === 'street-type:' + near.id, 'nearest car takes the next phone load ahead of speculative work')
+        for (const [i, m] of streetModels.entries()) {
+          maskStreet.pose(5000 + i, m, 0, [i * 20, 0, 0], [0, 0, 0, 1], [0, 0, 0, 0])
+        }
+        const liveMasks = () => (maskStats().texturesByLabel.get('hero-surface-mask') ?? []).filter(t => !t.destroyed)
+        check(maskStreet.count === 8 && liveMasks().length === 9 && liveMasks().every(t => t.width === 1024),
+          'eight simultaneous street exteriors and a distinct player keep full phone masks')
+        const bytes = maskStats().liveGpuBytes
+        const awake = await Promise.all(streetModels.slice(0, 3).map((m, i) => maskRenderer.loadSkin('awake-' + i, 1, {
+          descriptor: m.heroMesh, surfaceMask: m.heroSurfaceMask,
+          baseline: { size: [4, 4, 4], kinds: new Uint16Array(64), restSize: [16, 16, 16], per: 4, origin: [0, 0, 0] },
+        })))
+        check(maskStats().liveGpuBytes === bytes && maskStreet.count === 8 && liveMasks().length === 9,
+          'waking three street models adds zero GPU bytes and keeps all parked bodies')
         maskStreet.clear()
-        let richReady = false
-        for (let t = 0; t < 150 && !richReady; t++) {
-          richReady = Boolean(maskStreet.type(richModel, 0))
-          if (!richReady) await new Promise((r) => setTimeout(r, 10))
-        }
-        const liveHeroVertsAfterRich = (maskStats().buffersByLabel.get('hero-vertices') ?? []).filter((b) => !b.destroyed).length
-        const liveHeroAtlasesAfterRich = (maskStats().texturesByLabel.get('hero-atlas') ?? []).filter((t) => !t.destroyed).length
-        check(richReady && liveHeroVertsAfterRich === 2 && liveHeroAtlasesAfterRich === 2,
-          `phone street-mesh skips subMeshes & lod1 so player (1) + sleeping model (1) stay at 2 hero-vertices & 2 hero-atlas (verts=${liveHeroVertsAfterRich}, atlases=${liveHeroAtlasesAfterRich})`)
-        maskStreet.pose(5999, richModel, 0, [0, 0, 0], [0, 0, 0, 1], [0, 0, 0, 0])
-        // A second awake external car must leave nearby street geometry in place.
-        const awakeModel2 = makeMaskedModel(10)
-        const awakeSkin2 = await maskRenderer.loadSkin('awake-car-2', 1, {
-          descriptor: { version: 1, url: awakeModel2.heroMesh.url, sha256: awakeModel2.heroMesh.sha256, byteLength: awakeModel2.heroMesh.byteLength },
-          surfaceMask: awakeModel2.heroSurfaceMask,
-          baseline: { size: [4, 4, 4], kinds: new Uint16Array(64).fill(1), restSize: [16, 16, 16], per: 4, origin: [0, 0, 0] },
-        })
-        const afterWake = (maskStats().texturesByLabel.get('hero-surface-mask') ?? []).filter(t => !t.destroyed)
-        check(afterWake.length === 3 && afterWake.filter(t => t.width === 1024).length === 2 && maskStreet.count === 1,
-          'two awake masks coexist with a street skin of the same model at independent resolution')
-        awakeSkin2.release()
+        check(liveMasks().length === 4, 'player and three awake cars retain their shared masks after street teardown')
+        for (const skin of awake) skin.release()
+        const richModel = { ...playerModel, heroLod1: playerModel.heroMesh, heroLod1Charts: [],
+          heroSubMeshes: [{ slot: 'cockpit', id: 'cockpit-0', descriptor: playerModel.heroMesh }] }
+        for (let t = 0; t < 150 && !maskStreet.type(richModel, 0); t++) await new Promise(r => setTimeout(r, 10))
+        const vertices = maskStats().buffersByLabel.get('hero-vertices').filter(b => !b.destroyed)
+        check(maskStreet.type(richModel, 0) && vertices.length === 1 && liveMasks().length === 1,
+          'parking the player model reuses the same geometry and mask and skips duplicate LOD and cabin assets')
         maskStreet.clear()
         // Verify concurrent hero loadSkin calls serialize on phone (max 1 HMS1 fetch in flight).
         maxInFlight = 0

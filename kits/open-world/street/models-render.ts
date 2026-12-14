@@ -1096,7 +1096,8 @@ export function createModelsRender(
       if (!t?.alive) continue
       if (husk?.hasFullPackReady?.(c.model.id)) continue
       const { body, worn, partMask, shatteredGlass, planes, coarseLive, carved } = o.alive.pieces(t)
-      if (!body || body.hero) continue
+      // A living car wears its exterior on a separate piece. Giving that piece to the fleet hides the loaded skin.
+      if (!body || c.meshDrawn || body.hero || worn[0]?.hero) continue
       if (carved && !coarseLive && !(planes?.length)) continue
       const b = body.born
       const hideList = worn.length ? (worn.includes(body) ? worn : [...worn, body]) : [body]

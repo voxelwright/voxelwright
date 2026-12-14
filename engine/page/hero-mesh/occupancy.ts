@@ -943,7 +943,7 @@ async function prepareAssetPaced(
     })
     const maskSide = mask ? Math.round(Math.sqrt(mask.byteLength / 4)) : 0
     if (mask && input.surfaceMask && maskSide > 0) {
-      const res = await surfaceMaskLevelsPaced(mask, maskSide, input.streetMask ? 512 : surfaceMaskSide, checkLive)
+      const res = await surfaceMaskLevelsPaced(mask, maskSide, surfaceMaskSide, checkLive)
       if (!res.levels.includes(mask)) releaseBuffer(mask.buffer)
       maskData = res
     } else {
@@ -1042,7 +1042,6 @@ export function destroyAsset(asset: Asset) {
 interface CacheEntry {
   readonly abort: AbortController
   readonly loaded: Promise<Asset>
-  readonly hasSurfaceMask: boolean
   refs: number
   asset?: Asset
 }
@@ -1094,14 +1093,11 @@ export function acquire(device: GPUDevice, input: HeroAssetInput, get: HeroGet) 
   }
   // The same HMS1 with and without its mask are different GPU assets.
   const maskInput = surfaceMaskOn ? surfaceMask : undefined
-  // Eight 512² mip chains cost the same as two 1024² chains. Keep the player
-  // asset distinct so loading a parked model first cannot lower the player's detail.
-  const streetMask = maskInput && input.streetMask && maskInput.side > 512
-  const cache = cacheFor(device), key = maskInput ? `${descriptor.sha256}:${maskInput.sha256}${streetMask ? ':street' : ''}` : descriptor.sha256
+  const cache = cacheFor(device), key = maskInput ? `${descriptor.sha256}:${maskInput.sha256}` : descriptor.sha256
   let entry = cache.get(key)
   if (!entry) {
     const abort = new AbortController()
-    const created: CacheEntry = { abort, hasSurfaceMask: Boolean(maskInput), refs: 0, loaded: Promise.resolve().then(() => withPhoneHeroLoadSlot(abort.signal, async () => {
+    const created: CacheEntry = { abort, refs: 0, loaded: Promise.resolve().then(() => withPhoneHeroLoadSlot(abort.signal, async () => {
       // Entry identity is the generation tag. An abandoned fetch can never publish to a replacement.
       const checkLive = () => {
         if (cache.get(key) !== created || abort.signal.aborted) throw new Error('HMS1 load superseded')
@@ -1109,8 +1105,7 @@ export function acquire(device: GPUDevice, input: HeroAssetInput, get: HeroGet) 
       checkLive()
       const [payload, mask] = await Promise.all([
         fetchVerified(get, descriptor.url, descriptor.byteLength, descriptor.sha256, abort.signal, 'HMS1'),
-        maskInput ? loadSurfaceMask(get, maskInput, abort.signal,
-          streetMask ? (bytes, side) => decodeSurfaceMask(bytes, side, 512) : undefined) : null,
+        maskInput ? loadSurfaceMask(get, maskInput, abort.signal) : null,
       ])
       checkLive()
       // Pace decode/prep/upload across frame-budgeted slices so newly encountered mesh cars never stall one frame.

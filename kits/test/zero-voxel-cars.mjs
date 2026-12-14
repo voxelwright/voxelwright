@@ -220,7 +220,7 @@ for (const variant of ['phone', 'desktop']) {
       },
       alive: {
         pieces: (t) => {
-          if (t?.__mockBody) return { body: t.__mockBody, worn: [] }
+          if (t?.__mockBody) return { body: t.__mockBody, worn: t.worn ?? [] }
           return { body: null, worn: [] }
         },
       },
@@ -364,6 +364,17 @@ for (const variant of ['phone', 'desktop']) {
     Math.hypot(mRef[12] - mFleet[12], mRef[13] - mFleet[13], mRef[14] - mFleet[14]) < 1e-4,
     `${variant}: living front=2 fleet pose preserves exact world translation`,
   )
+  // An awake car wears its skin on a separate piece, not the physics body.
+  mockThing.worn = [{ hero: { skin: { id: mockThing.id } } }]
+  modelsRender.huskCars(fleetLod2SlotName('hatch'), outHatch)
+  assert.ok(!outHatch.some(p => p.key === mockThing.id), 'the fleet cannot hide a ready worn exterior after wake')
+  mockThing.worn = []
+  livingCar.meshDrawn = true
+  modelsRender.huskCars(fleetLod2SlotName('hatch'), outHatch)
+  assert.ok(!outHatch.some(p => p.key === mockThing.id), 'the street skin owns the car during landing')
+  livingCar.meshDrawn = false
+  modelsRender.huskCars(fleetLod2SlotName('hatch'), outHatch)
+  assert.ok(outHatch.some(p => p.key === mockThing.id), 'fallback resumes if neither detailed skin is available')
   living.length = 0
 
   // Verify fleet:suv slot stays intact and draws all SUVs on LOD2/LOD3

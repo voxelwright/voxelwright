@@ -3,15 +3,17 @@
 // mesh). Each must stand on four wheels: the wheel pass's own instances for it (`engine.wheels.state`), none
 // detached, and the frame at each arch not the road seen through it.
 //
-//   node test/sf-mesh-cars.mjs --dist <an sf/build.mjs folder> [--out DIR] [--model suv]
+//   node test/sf-mesh-cars.mjs --dist <an sf/build.mjs folder> [--out DIR] [--model suv] [--phone]
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { chromium } from 'playwright'
 import { arg, CHROME, here, quiet } from './kit.mjs'
 import { HERO_INSTANCE_BYTES } from '../page/hero-mesh/format.ts'
+import { PHONE_CONTEXT } from './phone-memory.mjs'
 import { plain } from '../player/serve.mjs'
 
 const dist = resolve(here, arg('dist', 'dist-sf')), out = resolve(arg('out', join(here, '..', '.check', 'mesh-cars')))
+const phone = process.argv.includes('--phone')
 const model = arg('model', 'suv') // rename: suv -> richter-k3
 mkdirSync(out, { recursive: true })
 const failures = []
@@ -22,11 +24,12 @@ const back = await quiet()
 const browser = await chromium.launch({ ...CHROME, headless: true })
 const errors = []
 try {
-  const page = await (await browser.newContext({ viewport: { width: 1280, height: 720 } })).newPage()
+  const page = await (await browser.newContext(phone ? PHONE_CONTEXT : { viewport: { width: 1280, height: 720 } })).newPage()
   page.on('pageerror', (e) => errors.push(e.message))
   page.on('console', (m) => { if (m.type() === 'error' && !/404 \(Not Found\)/.test(m.text())) errors.push(m.text()) })
-  await page.goto(`${site.url}/sf/index.html?hour=12.5&sound=0&intro=0&first=0&arrival=0&streetMesh=1`)
-  await page.waitForFunction(() => globalThis.engine?.seen?.whole > 0, null, { timeout: 180_000 })
+  await page.goto(`${site.url}/sf/index.html?hour=12.5&sound=0&intro=0&first=0&arrival=0`)
+  await page.waitForFunction(() => globalThis.engine?.seen?.whole > 0 &&
+    typeof globalThis.engine.ground === 'function' && globalThis.engine.bootGate?.dismissed, null, { timeout: 180_000 })
   // The local realm can start paused in Settings. Resume before positioning the camera or testing wake.
   if (await page.evaluate(() => globalThis.engine.menuPaused)) await page.keyboard.press('Escape')
   await page.waitForFunction(() => !globalThis.engine.menuPaused)
@@ -53,12 +56,32 @@ try {
   }, { c: car, side, walk })
   const settle = () => page.waitForFunction(() => { const s = globalThis.engine.world.stats; return s.wanted === 0 && s.stale === 0 }, null, { timeout: 60_000, polling: 250 }).catch(() => null)
 
+  if (phone) {
+    // Observe poses consumed by the real frame loop. Do not force loads by calling meshCars ourselves.
+    await page.evaluate(() => {
+      const street = globalThis.engine.street
+      const meshCars = street.meshCars
+      street.meshCars = function (v) {
+        const poses = meshCars.call(this, v)
+        const ids = new Set(poses.map(p => p.key))
+        const cars = street.snapshot(v.eye[0], v.eye[2], 1200)
+        globalThis.drawnStreetModels = [...new Set(cars.filter(c => ids.has(c.id)).map(c => c.modelId))]
+        return poses
+      }
+    })
+  }
+
   // In flight beside it: the street's piece, not woken.
-  await beside(1, false); await settle(); await page.waitForTimeout(1500)
+  await beside(phone ? -1 : 1, false); await settle(); await page.waitForTimeout(1500)
+  if (phone) {
+    await page.waitForFunction(() => globalThis.drawnStreetModels?.length > 2, null, { timeout: 30_000 })
+    const held = await page.evaluate(() => globalThis.drawnStreetModels)
+    check(held.length > 2, `simultaneous detailed street exteriors on phone (${held.join(', ')})`)
+  }
   await page.screenshot({ path: join(out, 'parked-piece.png') })
   // On foot beside it: it wakes, and its hero mesh and wheels are drawn.
   const t0 = Date.now()
-  await beside(1, true)
+  await beside(phone ? -1 : 1, true)
   // Wake and the asynchronous mesh upload finish on different frames. Follow the same
   // living thing once it has a worn skin, even if traffic enters the search radius.
   const id = await page.waitForFunction((c) => {
@@ -67,7 +90,7 @@ try {
       const w = t.alive && t.hero && e.alive.where(t)
       return w && Math.hypot(w.at[0] - c.x, w.at[2] - c.z) < 30 && e.alive.pieces(t).worn[0]?.hero?.skin
     })
-    return car && { id: car.id }
+    return car && e.wheels.state.get(car.id)?.wheels.length === 4 && { id: car.id }
   }, car, { timeout: 60_000 }).then(async h => (await h.jsonValue()).id, () => undefined)
   check(id !== undefined, 'on foot beside it, the living car has loaded its hero mesh')
   console.log(`  woken and loaded after ${Date.now() - t0} ms`)

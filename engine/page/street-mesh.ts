@@ -164,8 +164,32 @@ export function createStreetMesh(o: {
     return held < cap
   }
 
+  // The phone decoder is serial. Keep speculative work here until the next slot
+  // opens so a newly visible car always goes ahead of distant parked models.
+  const waiting = new Map<StreetMeshModel, number>()
+  const selected = new Set<StreetMeshModel>()
+  const phoneBusy = () => {
+    for (const st of types.values()) if (st.status === 'loading') return true
+    return false
+  }
+  const startNext = () => {
+    if (DEVICE !== 'phone' || phoneBusy()) return
+    const cap = typeLimit()
+    for (const m of selected) {
+      if (types.has(m)) continue
+      evictIdleTypes(undefined, cap - 1)
+      loadType(m, -1)
+      return
+    }
+    if (types.size >= cap) return
+    for (const [m, paint] of waiting) {
+      waiting.delete(m)
+      if (!types.has(m)) { loadType(m, paint); return }
+    }
+  }
   const loadType = (m: StreetMeshModel, paint: number) => {
     const request = { status: 'loading' } as const
+    waiting.delete(m)
     types.set(m, request)
     void (async () => {
       try {
@@ -214,7 +238,7 @@ export function createStreetMesh(o: {
         const lod1Desc = phoneTier ? undefined : hero.lod1
         const tag = `street-type:${m.id}`, gen = ++generation
         const settled = await Promise.allSettled([
-          r.loadSkin(tag, gen, { descriptor: hero.descriptor, charts: hero.charts, baseline, ...(hero.surfaceMask ? { surfaceMask: hero.surfaceMask, streetMask: phoneTier } : {}) }),
+          r.loadSkin(tag, gen, { descriptor: hero.descriptor, charts: hero.charts, baseline, ...(hero.surfaceMask ? { surfaceMask: hero.surfaceMask } : {}) }),
           ...subConfigs.map((sub, k) => r.loadSkin(`${tag}:sub:${k}`, gen, { descriptor: sub.descriptor, baseline })),
           ...(lod1Desc ? [r.loadSkin(`${tag}:lod1`, gen, { descriptor: lod1Desc, charts: hero.lod1Charts, baseline })] : []),
         ])
@@ -236,6 +260,8 @@ export function createStreetMesh(o: {
         if (types.get(m) !== request) return
         types.set(m, { status: 'failed', error: String(error) })
         console.warn(`street mesh ${m.id}: ${String(error)}`)
+      } finally {
+        startNext()
       }
     })()
   }
@@ -281,7 +307,6 @@ export function createStreetMesh(o: {
       }
     }
   }
-  const selected = new Set<StreetMeshModel>()
   return {
     /** A near type reserves its exterior independently of player and awake-car masks.
      * A single loaded root supplies every car of that model, in every paint. */
@@ -295,6 +320,7 @@ export function createStreetMesh(o: {
       }
       for (const [key, m] of carModels) if (!selected.has(m)) release(key)
       evictIdleTypes()
+      startNext()
       return selected
     },
     driverDoor(m: StreetMeshModel) {
@@ -307,7 +333,10 @@ export function createStreetMesh(o: {
       const state = types.get(m)
       if (!state) {
         evictIdleTypes()
-        if (roomToWarm()) loadType(m, paint)
+        if (DEVICE === 'phone') {
+          if (types.size < typeLimit()) waiting.set(m, paint)
+          startNext()
+        } else if (roomToWarm()) loadType(m, paint)
         return
       }
       if (state.status === 'ready') { state.lastUsed = ++useTick; state.askedAt = performance.now(); paintOf(m, paint); evictIdleTypes(m) }
@@ -317,6 +346,7 @@ export function createStreetMesh(o: {
       if (!m.heroMesh || !m.motor) return undefined
       const state = types.get(m)
       if (!state) {
+        if (DEVICE === 'phone' && phoneBusy()) return undefined
         const cap = typeLimit()
         if (Number.isFinite(cap)) {
           // Retire an idle model before admitting another, including loads already in flight.
@@ -375,6 +405,7 @@ export function createStreetMesh(o: {
     get typeCount() { return types.size },
     clear() {
       selected.clear()
+      waiting.clear()
       nearbyTypes = 0
       for (const key of [...cars.keys()]) release(key)
       evictIdleTypes(undefined, 0)
