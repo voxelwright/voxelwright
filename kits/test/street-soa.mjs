@@ -418,7 +418,7 @@ console.log('4. PlaceManifest activityProfile, speedUnit & Left-Hand Drive (LHD)
 
   const runPlaceSim = async (manifest) => {
     let clockS = 1000
-    const land = { ground_at: () => 42, feet_at: () => 42, world_kind: () => 0, top_at: () => 6 }
+    const land = { ground_at: () => 42, feet_at: () => 42, world_footprint_solid: () => 0, world_kind: () => 0, top_at: () => 6 }
     const st = street({
       life: new URL('http://localhost/life/'),
       cars: new URL('http://localhost/cars/'),
@@ -507,7 +507,7 @@ console.log('4. PlaceManifest activityProfile, speedUnit & Left-Hand Drive (LHD)
     const st = street({
       life: new URL('http://localhost/life/'),
       cars: new URL('http://localhost/cars/'),
-      land: { ground_at: () => 42, feet_at: () => 42, world_kind: () => 0, top_at: () => 6 },
+      land: { ground_at: () => 42, feet_at: () => 42, world_footprint_solid: () => 0, world_kind: () => 0, top_at: () => 6 },
       place: rhdManifest,
       fine: () => true,
       hour: () => 12,

@@ -395,7 +395,7 @@ export function createTrafficSystem(
     for (const how of pending.values()) {
       if (how.toDrive) pendingResolvers.push(how.toDrive)
     }
-    traffic.length = 0; depotCars.length = 0; tc.forgetTrams(); parked.clear(); gone.clear(); takenSlots.clear()
+    traffic.length = 0; depotCars.length = 0; tc.forgetTrams(); parked.clear(); gone.clear(); tc.unvalidated.clear(); takenSlots.clear()
     holds.clear(); living.clear(); cables.length = 0; pending.clear(); ejectedDrivers.length = 0
     tc.heard = o.shocks.length
     vehicles.clear()

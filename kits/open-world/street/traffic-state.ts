@@ -207,6 +207,8 @@ export interface TrafficShared {
   parkAt: number; parkEyeX: number; parkEyeZ: number; parkedTrackGen: number
   parkLiveBoxes: { x: number; z: number; fx: number; fz: number; halfL: number; halfW: number }[]
   parkSeen: Set<number>
+  /** Slots of parked cars put down on coarse ground and not yet cleared of furniture on fine ground (#1740): none wakes before it is. */
+  unvalidated: Set<number>
   activeFootScratch: { car: Car; x: number; z: number }[]
   nearbyUnwokenScratch: Car[]
   spawnAt: number; spawnEyeX: number; spawnEyeZ: number
@@ -506,7 +508,7 @@ export function createTrafficShared(
     holds, letGo: () => {}, P, Q, W,
     detourGraph, streetMacro: null, macroState: o.junctions ? "idle" : "off", macroLoading: null,
     heldRoads, racing: null, racers, RS, RN, OBB,
-    parkAt: -Infinity, parkEyeX: 0, parkEyeZ: 0, parkedTrackGen: -1, parkLiveBoxes, parkSeen,
+    parkAt: -Infinity, parkEyeX: 0, parkEyeZ: 0, parkedTrackGen: -1, parkLiveBoxes, parkSeen, unvalidated: new Set<number>(),
     activeFootScratch, nearbyUnwokenScratch, spawnAt: -Infinity, spawnEyeX: Infinity, spawnEyeZ: Infinity,
     spawnNear, spawnSeen, spawnShares,
     depots, depotByService, obstacles, aiObstacles, emitters, pedPts, pedPtPool,

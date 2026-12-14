@@ -156,6 +156,100 @@ fn a_kerb_inside_a_lot_cannot_cut_the_walk() {
 }
 
 #[test]
+fn a_walk_is_kept_past_a_kerb_only_where_it_runs_on_unbroken() {
+    // The pack's pavement runs z 100 to 150, road below. A kerb along z 120 lies 2 m inside the walk: its band
+    // (z 102 to 120) is road by the survey, paving by the bake, and the paving runs on past the band, so the walk
+    // is kept (#1740). With one raster row of the run not paving (z 110 to 115), paving at the sample and again past
+    // the band as at Broadway and Bannam Place, that is no evidence the survey is wrong: the band is road.
+    let concrete = |hole: bool| {
+        let mut b = pack();
+        if hole {
+            let class = 64 + 65 * 65 * 2 + 128 * 128 * 2;
+            b[class + 22 * 128..class + 23 * 128].fill(YARD);
+        }
+        unsafe { std::ptr::copy_nonoverlapping(b.as_ptr(), room(b.len()), b.len()); }
+        assert_eq!(load(), 1);
+        assert_eq!(take_kerbs(&[(false, vec![[0, 120], [600, 120]])]), 1);
+        let n = (200..300).filter(|&x| material(top(x, 104)) == CONCRETE).count();
+        STATE.with(|st| state_with_mut(&st.kerbs, |k| *k = Kerbs::default()));
+        clear();
+        n
+    };
+    let (whole, broken) = (concrete(false), concrete(true));
+    println!("concrete columns of 100 at 1.6 m from the kerb: {whole} where the walk runs on, {broken} where one row is road");
+    assert_eq!(whole, 100, "paving that runs on unbroken past the band keeps the walk");
+    assert_eq!(broken, 0, "paving past the band with a break in it does not");
+}
+
+/// What `column_band` must say, by the per-cell route: any cell from `lo` to `hi` above the column's ground has a kind.
+fn band_by_cells(x: i32, z: i32, lo: i32, hi: i32) -> (i32, bool) {
+    let g = crate::city::ground(x, z);
+    (g, (g + lo..=g + hi).any(|y| kind_single(x, y, z) != 0))
+}
+
+fn give(b: &[u8]) {
+    unsafe { std::ptr::copy_nonoverlapping(b.as_ptr(), room(b.len()), b.len()); }
+    assert_eq!(load(), 1);
+}
+
+#[test]
+fn a_band_over_a_raised_rod_is_not_called_open() {
+    // A horizontal steel rod, 4 m long, 11 cells above the ground at x 120 (inside the car band of 3 to 13 cells). Air five
+    // cells up proved nothing about it: every column under the rod must say what the per-cell route says (#1740).
+    give(&pack());
+    let g = crate::city::ground(120, 120);
+    clear();
+    let mut b = pack();
+    b.extend(b"SFST");
+    b.extend(1u32.to_le_bytes());
+    for n in [100, g + 11, 120, 140, g + 11, 120, 12, kind(STEEL, OWN) as i32] {
+        b.extend(n.to_le_bytes());
+    }
+    give(&b);
+    let (mut solid, mut wrong) = (0, 0);
+    for z in 100..140 {
+        for x in 80..160 {
+            let want = band_by_cells(x, z, 3, 13);
+            solid += want.1 as i32;
+            if column_band(x, z, 3, 13) != Some(want) {
+                wrong += 1;
+            }
+        }
+    }
+    println!("{solid} columns hold the rod in the band, {wrong} answered other than by the per-cell route");
+    assert!(solid > 10, "the rod is in the band");
+    assert_eq!(wrong, 0, "a column band answers as its cells do");
+    clear();
+}
+
+#[test]
+fn a_band_on_stepped_ground_is_taken_from_the_ground_the_cells_use() {
+    // Marked as steps, the pavement's column builds a tread-rounded ground; the page's `ground_at` (and the per-cell route
+    // an edit is read through) is `city::ground`. The band must stand on the latter (#1740).
+    let mut b = pack();
+    let class = 64 + 65 * 65 * 2 + 128 * 128 * 2;
+    for j in 20..30 {
+        for i in 0..64 {
+            b[class + j * 128 + i] |= STEPS;
+        }
+    }
+    give(&b);
+    let (mut apart, mut seen) = (0, 0);
+    for z in 90..160 {
+        for x in 0..640 {
+            let Some((g, _)) = column_band(x, z, 3, 13) else { continue };
+            seen += 1;
+            if g != crate::city::ground(x, z) {
+                apart += 1;
+            }
+        }
+    }
+    println!("{apart} of {seen} stepped columns took a ground other than city::ground");
+    assert_eq!(apart, 0);
+    clear();
+}
+
+#[test]
 fn a_kerb_lays_road_only_beside_road() {
     // The pack's road ends at z 100 and its pavement runs to z 150. A kerb along z 102 settles the road's edge; one
     // along z 145, as along a paper street, has the bake's road 4.5 m away and lays none (#364).

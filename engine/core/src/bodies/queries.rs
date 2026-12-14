@@ -1299,6 +1299,30 @@ impl Ground {
         }
     }
 
+    /// Whether any cell of column (`x`, `z`) from `lo` to `hi` cells above its ground holds a kind, edits and all, as
+    /// `kind_no_alloc` has each of them (#1740). In Bay mode the column is built once for the whole band
+    /// (`bay::column_band`) unless an edit or a kept sector reaches it; anywhere else each cell is asked.
+    pub fn band_solid_no_alloc(&mut self, x: i32, z: i32, lo: i32, hi: i32) -> bool {
+        let g = if crate::bay::on() {
+            match crate::bay::column_band(x, z, lo, hi) {
+                Some((g, any)) => {
+                    let touched = ((g + lo - 2) >> 6..=(g + hi + 2) >> 6).any(|ky| {
+                        let key = [x >> 6, ky, z >> 6];
+                        self.kept.contains_key(&key) || self.sector_edits.contains_key(&key)
+                    });
+                    if !touched {
+                        return any;
+                    }
+                    g
+                }
+                None => crate::city::ground(x, z),
+            }
+        } else {
+            crate::city::ground(x, z)
+        };
+        (g + lo..=g + hi).any(|y| self.kind_no_alloc(x, y, z) != 0)
+    }
+
     /// Exact single-cell solidity query that never builds 262,144-cell `Sector::Bits` slots in Bay mode.
     /// Reads warm `sectors`/`kept` first, then evaluates overlapping edits via `RunIndex` and falls back to
     /// `bay::solid_single` (only calling `bay::kind_single` when a blast covers the cell). Falls back to `solid`

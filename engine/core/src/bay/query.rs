@@ -511,15 +511,57 @@ impl Pack {
     }
 
     #[inline]
-    pub(super) fn street_edge(&self, hit: KerbHit) -> Option<f32> {
+    pub(super) fn street_edge(&self, px: f32, pz: f32, hit: KerbHit) -> Option<f32> {
+        if hit.signed < 0.0 && self.walk_outruns_kerb(px, pz, hit) {
+            return None;
+        }
+        self.survey_edge(hit)
+    }
+
+    /// The surveyed edge as it is, with no walk kept past it: what the curb survey alone says (`street_survey`).
+    #[inline]
+    pub(super) fn survey_edge(&self, hit: KerbHit) -> Option<f32> {
         (hit.signed >= 0.0 || self.accepts_kerb(hit.cx.floor() as i32, hit.cz.floor() as i32))
             .then_some(hit.signed)
+    }
+
+    // On Columbus Ave in North Beach (#1740) a surveyed curb lies 2 to 3 m
+    // inside the baked walk. Its 1.8 m band turned only part of that walk
+    // into road: the sidewalk narrowed to 2 m and a strip of paving was
+    // left lying on the roadway between the band and the baked curb. When
+    // the bake's paving runs on past the band, the curb is not this walk's
+    // edge: keep the raster, whose curb is one line. One paved sample past
+    // the band is not that evidence (it laid a 20 cm strip of paving across
+    // Broadway and Bannam Place): the paving must run unbroken from the curb
+    // itself, a raster sample apart, out to 1 m past the band.
+    #[inline]
+    pub(super) fn walk_outruns_kerb(&self, px: f32, pz: f32, hit: KerbHit) -> bool {
+        let paved = |x: f32, z: f32| {
+            self.cell(x.floor() as i32, z.floor() as i32)
+                .is_some_and(|k| self.class[k] & (7 | BUILT) == PAVEMENT)
+        };
+        if !paved(px, pz) {
+            return false;
+        }
+        let d = -hit.signed;
+        if d < 1e-3 {
+            return false;
+        }
+        let (ux, uz) = ((px - hit.cx) / d, (pz - hit.cz) / d);
+        let (step, past) = (self.tstep.max(1) as f32, KERB_REACH + 1.0);
+        for i in 0..=(past / step).ceil() as i32 {
+            let t = (i as f32 * step).min(past);
+            if !paved(hit.cx + ux * t, hit.cz + uz * t) {
+                return false;
+            }
+        }
+        true
     }
 
     pub(super) fn resolve_kerb_slice(&self, kerbs: &[KerbEval], x: i32, z: i32) -> Option<f32> {
         let (px, pz) = (x as f32 + 0.5, z as f32 + 0.5);
         if let Some(hit) = signed_distance_in_slice_reach(kerbs, px, pz, KERB_REACH) {
-            return self.street_edge(hit);
+            return self.street_edge(px, pz, hit);
         }
         if self.cell(x, z).is_some_and(|k| self.class[k] & 7 == ROAD) {
             if let Some(hit) = signed_distance_in_slice_reach(kerbs, px, pz, KERB_BLEED_REACH) {
@@ -534,7 +576,24 @@ impl Pack {
     pub(super) fn resolve_kerb_global(&self, kb: &Kerbs, x: i32, z: i32) -> Option<f32> {
         let (px, pz) = (x as f32 + 0.5, z as f32 + 0.5);
         if let Some(hit) = kb.signed_distance_within(px, pz, KERB_REACH) {
-            return self.street_edge(hit);
+            return self.street_edge(px, pz, hit);
+        }
+        if self.cell(x, z).is_some_and(|k| self.class[k] & 7 == ROAD) {
+            if let Some(hit) = kb.signed_distance_within(px, pz, KERB_BLEED_REACH) {
+                if self.is_raster_bleed(px, pz, hit) {
+                    return Some(hit.signed);
+                }
+            }
+        }
+        None
+    }
+
+    /// `resolve_kerb_global` as the curb survey alone has it: no walk kept past a kerb (`walk_outruns_kerb`). Only the
+    /// street-strip check reads it (`street_survey`), to tell what the rule changed from what the survey said.
+    pub(super) fn survey_kerb_global(&self, kb: &Kerbs, x: i32, z: i32) -> Option<f32> {
+        let (px, pz) = (x as f32 + 0.5, z as f32 + 0.5);
+        if let Some(hit) = kb.signed_distance_within(px, pz, KERB_REACH) {
+            return self.survey_edge(hit);
         }
         if self.cell(x, z).is_some_and(|k| self.class[k] & 7 == ROAD) {
             if let Some(hit) = kb.signed_distance_within(px, pz, KERB_BLEED_REACH) {
@@ -2000,6 +2059,72 @@ fn kind_single_miss(x: i32, y: i32, z: i32, in_tunnel: bool, epoch: u32, idx: us
     }))
 }
 
+/// Whether nothing at all can stand in column (`x`, `z`) from `y_lo` to `y_hi` (pack cells; `y_lo` at least 3 above the
+/// ground, past the kerb and the treads), shown from the pack's own bounds without building the column (#1740): no
+/// tunnel, hero or deck, the block's highest top (fixtures included) below the band, or else no fixture whose reach
+/// meets the band, no surveyed top, trunk or building at or above its low edge. Conservative: `false` is "build it".
+fn band_open(packs: &[Pack], x: i32, z: i32, y_lo: i32, y_hi: i32, g: i32) -> bool {
+    if y_lo < g + 3 || STATE.with(|st| st.tunnels.borrow().near(x, z)) {
+        return false;
+    }
+    let (_, hero_n) = heroes_at(x, z, 1);
+    if hero_n > 0 || STATE.with(|st| state_with_ref(&st.bridges, |b| !b.eval_point(x as f32 + 0.5, z as f32 + 0.5, 1).is_empty())) {
+        return false;
+    }
+    let Some(p) = pick(packs, x, z, 1) else { return false };
+    let bx = ((x - p.gx0) >> BLOCK).clamp(0, p.bw - 1);
+    let bz = ((z - p.gz0) >> BLOCK).clamp(0, p.bw - 1);
+    if y_lo > p.highs[(bz * p.bw + bx) as usize] as i32 + 4 {
+        return true;
+    }
+    if !p.fixtures_near.is_empty() {
+        let px = ((x - p.gx0) >> PATCH).clamp(0, p.pw - 1);
+        let pz = ((z - p.gz0) >> PATCH).clamp(0, p.pw - 1);
+        for &fi in p.fixtures_near.get((pz * p.pw + px) as usize) {
+            let r = p.fixtures[fi as usize];
+            let pad = (r[6].max(0) + 9) / 10 + 2;
+            let y_pad = pad.max(4);
+            if y_hi >= r[1].min(r[4]) - y_pad
+                && y_lo <= r[1].max(r[4]) + y_pad
+                && x >= r[0].min(r[3]) - pad
+                && x <= r[0].max(r[3]) + pad
+                && z >= r[2].min(r[5]) - pad
+                && z <= r[2].max(r[5]) + pad
+            {
+                return false;
+            }
+        }
+    }
+    if p.top(x, z).is_some_and(|t| y_lo <= t + 8) || (!p.stems.is_empty() && p.has_stem_near(x, z, y_lo)) {
+        return false;
+    }
+    p.building_idx(x, z).is_none()
+}
+
+/// The column (`x`, `z`) built once for a band, rather than a query a cell (#1740): its ground (`city::ground`, the same
+/// the page asks and the per-cell route reads, not the column's own tread-rounded one), and whether any cell from `lo`
+/// to `hi` cells above it has a kind, edits left out. `None` where the single-cell route has more to say than the
+/// column does: a tunnel, a brickmap anywhere (its cells are asked one at a time), or nothing under the column.
+pub fn column_band(x: i32, z: i32, lo: i32, hi: i32) -> Option<(i32, bool)> {
+    if crate::world_source::brickmap_count() > 0 {
+        return None;
+    }
+    let [px, py0, pz] = crate::world_source::origin().local_to_pack(x, 0, z);
+    if STATE.with(|st| st.tunnels.borrow().near(px, pz)) {
+        return None;
+    }
+    let g = crate::city::ground(x, z);
+    STATE.with(|st| state_with_ref(&st.packs, |packs| {
+        pick(packs, px, pz, 1)?;
+        let (y_lo, y_hi) = (g + py0 + lo, g + py0 + hi);
+        if lo >= 3 && band_open(packs, px, pz, y_lo, y_hi, g + py0) {
+            return Some((g, false));
+        }
+        let (c, _) = column_for_min_y(packs, px, pz, 1, Some(y_lo));
+        Some((g, (y_lo..=y_hi).any(|py| kind_at(&c, px, py, pz, 1) != 0)))
+    }))
+}
+
 /// Inner pack-coordinate single-cell kind query (caller has already translated local→pack).
 fn kind_single_pack(x: i32, y: i32, z: i32) -> Kind {
     let in_tunnel = STATE.with(|st| st.tunnels.borrow().near(x, z));
@@ -3081,6 +3206,18 @@ pub fn street_probe(x: i32, z: i32) -> [i32; 8] {
             }) as i32
         };
         [raw, drawn, c.g.saturating_sub(oy), tag, high.saturating_sub(oy), trunk, stem, c.ground as i32]
+    }))
+}
+
+/// The class a column is drawn with by the curb survey alone, as `street_probe`'s second number but with no walk kept
+/// past a kerb (#1740): -1 off the Bay. The check of the rule's reach reads it beside `street_probe`.
+pub fn street_survey(x: i32, z: i32) -> i32 {
+    let [x, _, z] = crate::world_source::origin().local_to_pack(x, 0, z);
+    STATE.with(|st| state_with_ref(&st.packs, |packs| {
+        let Some(p) = pick(packs, x, z, 1) else { return -1 };
+        let raw = p.cell(x, z).map_or(-1, |k| p.class[k] as i32);
+        let sdf = if matches!(raw & 7, 0 | 1) { STATE.with(|st| state_with_ref(&st.kerbs, |kb| p.survey_kerb_global(kb, x, z))) } else { None };
+        p.surface_with_kerbs(x, z, sdf).0 as i32
     }))
 }
 

@@ -398,6 +398,20 @@ pub extern "C" fn world_kind(x: i32, y: i32, z: i32) -> u32 {
     })
 }
 
+/// Whether anything solid stands in an oriented footprint (footprint.rs, #1740): the rectangle at cell (`x`, `z`) turned
+/// by `yaw`, `long` by `wide` cells, grown by `margin`, from `lo` to `hi` cells above the ground of each column, edits
+/// and all as `world_kind` has them. 1 if so. One call a parked-car slot, not one per cell.
+#[unsafe(no_mangle)]
+pub extern "C" fn world_footprint_solid(x: f64, z: f64, yaw: f64, long: f64, wide: f64, margin: f64, lo: i32, hi: i32) -> u32 {
+    INSTANCE.with_borrow_mut(|i| {
+        if i.last_focus_xz.is_none() {
+            i.last_focus_xz = Some([x as i32, z as i32]);
+        }
+        let ground = &mut moving(i).ground;
+        crate::footprint::footprint_solid(|px, pz, a, b| ground.band_solid_no_alloc(px, pz, a, b), x, z, yaw, long, wide, margin, lo, hi) as u32
+    })
+}
+
 /// Whether a cell of the world is solid (`1`) or air (`0`), edits and all, without allocating 512 KB `Ground::kept` sectors.
 #[unsafe(no_mangle)]
 pub extern "C" fn world_solid(x: i32, y: i32, z: i32) -> u32 {

@@ -252,7 +252,7 @@ async function runHeadlessStreet(opts, fn) {
       land: opts.land ?? {
         ground_at: () => 40,
         feet_at: () => 41,
-        world_kind: (_x, y) => (y < 41 ? 6 : 0),
+        world_footprint_solid: () => 0, world_kind: (_x, y) => (y < 41 ? 6 : 0),
         top_at: () => 6,
       },
       hour: () => 13,
@@ -383,7 +383,7 @@ console.log('4. Blast crater road blockage & prior-junction detouring')
     land: {
       ground_at: () => 40,
       feet_at: () => 41,
-      world_kind: (x, y, z) => {
+      world_footprint_solid: () => 0, world_kind: (x, y, z) => {
         if (craterActive && Math.hypot(x - craterCenter[0], z - craterCenter[2]) < 55 && y >= 36 && y <= 41) return 0
         return y < 41 ? 6 : 0
       },
@@ -708,7 +708,7 @@ console.log('7. Delayed blast rubble & lateral roadside wall guards prevent vehi
     land: {
       ground_at: () => 40,
       feet_at: (x, z) => (rubbleLanded && x >= 900 && x <= 990 && z >= 0 && z <= 35 ? 56 : 41),
-      world_kind: (x, y, z) => {
+      world_footprint_solid: () => 0, world_kind: (x, y, z) => {
         if (rubbleLanded && inRubbleBox(x, y, z)) return 9
         return y < 41 ? 6 : 0
       },
@@ -755,7 +755,7 @@ console.log('7. Delayed blast rubble & lateral roadside wall guards prevent vehi
     land: {
       ground_at: () => 40,
       feet_at: (x, z) => (inWall(x, 45, z) ? 60 : 41),
-      world_kind: (x, y, z) => (inWall(x, y, z) ? 9 : y < 41 ? 6 : 0),
+      world_footprint_solid: () => 0, world_kind: (x, y, z) => (inWall(x, y, z) ? 9 : y < 41 ? 6 : 0),
       top_at: (x, z) => (inWall(x, 45, z) ? 9 : 6),
     },
   }, async ({ st, step }) => {
@@ -857,7 +857,7 @@ console.log('8. Micro-segment overtake continuity, 2->1 merge deadlock, and unby
     try {
       const st = street({
         life: new URL('http://local/life/'), cars: new URL('http://local/cars/'),
-        land: { ground_at: () => 280, feet_at: () => 281, world_kind: (_x, y) => (y < 281 ? 6 : 0), top_at: () => 6 },
+        land: { ground_at: () => 280, feet_at: () => 281, world_footprint_solid: () => 0, world_kind: (_x, y) => (y < 281 ? 6 : 0), top_at: () => 6 },
         hour: () => 13, rain: () => rain, clock: () => clockSec, shocks: [], bodies: () => [], feet: () => null,
         pieces: noopPieces, alive,
         hud: { cue: () => ({ remove() {} }), notice() {} },
@@ -946,7 +946,7 @@ console.log('8. Micro-segment overtake continuity, 2->1 merge deadlock, and unby
     land: {
       ground_at: () => 40,
       feet_at: (x, z) => (inWall(x, 45, z) ? 60 : 41),
-      world_kind: (x, y, z) => (inWall(x, y, z) ? 9 : y < 41 ? 6 : 0),
+      world_footprint_solid: () => 0, world_kind: (x, y, z) => (inWall(x, y, z) ? 9 : y < 41 ? 6 : 0),
       top_at: (x, z) => (inWall(x, 45, z) ? 9 : 6),
     },
   }, async ({ st, step }) => {
@@ -993,7 +993,7 @@ console.log('9. Stopped, slowed, and rewound time freeze cars, walkers, crowd_st
     memory: mem,
     ground_at: () => 40,
     feet_at: () => 41,
-    world_kind: (_x, y) => (y < 41 ? 6 : 0),
+    world_footprint_solid: () => 0, world_kind: (_x, y) => (y < 41 ? 6 : 0),
     top_at: () => 6,
     crowd_capacity: () => cap,
     crowd_agents_ptr: () => crowdPtr,
@@ -1355,7 +1355,7 @@ console.log('11. Stuck robotaxi sidewalk-sliding curb gather (#431)')
   const sidewalkLand = {
     ground_at: () => 40,
     feet_at: () => 41,
-    world_kind: (_x, y, z) => (y < 41 ? (z >= 75 ? 7 : 6) : 0),
+    world_footprint_solid: () => 0, world_kind: (_x, y, z) => (y < 41 ? (z >= 75 ? 7 : 6) : 0),
     top_at: (_x, z) => (z >= 75 ? 7 : 6),
   }
   await runHeadlessStreet({

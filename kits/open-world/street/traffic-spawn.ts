@@ -47,11 +47,17 @@ import {
   along,
   offLine,
   overlapsLiveVehicle,
+  parkedClear,
   pickCivilianPaint,
   policeLiveryName,
   raceLineNear,
 } from './geometry.ts'
 import { type TrafficShared } from './traffic-state.ts'
+
+/** How long one parking pass may spend asking the land whether a slot is clear of furniture (ms): about one saloon slot. */
+const CLEAR_MS = 4
+/** How long a coarse slot that failed to settle waits before it is tried again (ms). */
+const COARSE_RETRY_MS = 3000
 
 export function createTrafficSpawn(tc: TrafficShared) {
   const {
@@ -537,6 +543,8 @@ export function createTrafficSpawn(tc: TrafficShared) {
     if (dens <= 0) return 0
     return Math.min(1, (s.mapped ? 0.8 : 0.6) * (hour < 7 || hour > 20 ? 1.15 : 1) * dens)
   }
+  /** Slot -> when a coarse slot that failed to settle may be tried again (ms on the sim clock). */
+  const coarseRetry = new Map<number, number>()
   const park = (eye: readonly number[], hour: number) => {
     const cars = carModels()
     if (!cars.length) return
@@ -563,6 +571,16 @@ export function createTrafficSpawn(tc: TrafficShared) {
     let fineSettleBudget = tc.filled ? 12 : Infinity
     let spawnBudget = tc.filled ? 6 : Infinity
     let spawnCapped = false
+    // A clear saloon slot reads about 1,700 columns of 11 heights, 1 to 2 ms: a pass asks for at most CLEAR_MS of them,
+    // and the rest wait for the next frame (the first pass and a teleport included), so a street of slots never stalls one.
+    const clearBy = performance.now() + CLEAR_MS
+    let asked = 0
+    /** Whether a slot is clear of furniture, or `null` when this pass has spent its time (ask again next frame). */
+    const clearOf = (s: Slot, m: { long: number; wide: number }): boolean | null => {
+      if (asked > 0 && performance.now() > clearBy) { spawnCapped = true; return null }
+      asked++
+      return parkedClear(tc.o.land, { x: s.x, z: s.z, yaw: s.yaw, long: m.long, wide: m.wide })
+    }
     if (tc.placeConfig.parkedVehicleDensity > 0) {
       for (let gx = Math.floor((eye[0] - parkedKeep) / GRID); gx <= Math.floor((eye[0] + parkedKeep) / GRID); gx++) {
         for (let gz = Math.floor((eye[2] - parkedKeep) / GRID); gz <= Math.floor((eye[2] + parkedKeep) / GRID); gz++) {
@@ -577,7 +595,17 @@ export function createTrafficSpawn(tc: TrafficShared) {
             if (existing) {
               const exThing = vehicleThingOf(existing.lifecycle)
               if (!isFineGround(existing.lifecycle) && !exThing && !isWaking(existing.lifecycle) && isFine && fineSettleBudget > 0) {
+                // The car stood on coarse ground, before its tile's furniture was in: the decision is taken now, on fine.
+                const free = clearOf(s, existing.model)
+                if (free === null) continue
                 fineSettleBudget--
+                tc.unvalidated.delete(i)
+                if (!free) {
+                  tc.parked.delete(i)
+                  tc.freeVehicle(existing)
+                  tc.gone.add(i)
+                  continue
+                }
                 settle(existing, true)
                 tc.syncVehicle(existing)
                 const inner = unwrapLifecycle(existing.lifecycle)
@@ -592,6 +620,7 @@ export function createTrafficSpawn(tc: TrafficShared) {
               }
               continue
             }
+            if (!isFine && (coarseRetry.get(i) ?? 0) > now) continue
             if (spawnBudget <= 0) { spawnCapped = true; continue }
             if (chance(s.seed, 3) >= parkedFill(s, hour)) continue
             if (!s.aligned) {
@@ -607,6 +636,13 @@ export function createTrafficSpawn(tc: TrafficShared) {
             const paint = pickCivilianPaint(m, () => chance(s.seed, 5), () => chance(s.seed, 6))
             if (tc.parkLiveBoxes.length && overlapsLiveVehicle({ x: s.x, z: s.z, yaw: s.yaw, long: m.long, wide: m.wide }, tc.parkLiveBoxes)) continue
             if (inLane(s.x, s.z, m.wide / 2) || carInTrack(s.x, s.z, s.yaw, m.long, m.wide)) { tc.gone.add(i); tc.inLanes++; continue }
+            // Only fine ground holds the furniture: a coarse answer would mark a slot gone (or clear) for good on
+            // ground the tile then contradicts. A car put down on coarse ground is asked again when its tile settles.
+            if (isFine) {
+              const free = clearOf(s, m)
+              if (free === null) continue
+              if (!free) { tc.gone.add(i); continue }
+            }
             spawnBudget--
             const c = tc.vehicles.alloc({
               id: tc.ids++, model: m, paint, kind: 'parked', seed: s.seed,
@@ -621,8 +657,15 @@ export function createTrafficSpawn(tc: TrafficShared) {
             if (Math.abs(c.y + (m.looks[0]?.low[1] ?? 0) - g) > 8 || Math.abs(c.pitch) > 0.25 || Math.abs(c.roll ?? 0) > 0.22) {
               tc.freeVehicle(c)
               if (isFine) tc.gone.add(i)
+              else {
+                // A coarse slot that cannot be settled yet cannot progress: it does not spend a spawn of this pass, and it
+                // waits (a few seconds, or until its tile is fine) so a run of them never holds back the slots after it.
+                spawnBudget++
+                coarseRetry.set(i, now + COARSE_RETRY_MS)
+              }
               continue
             }
+            if (!isFine) tc.unvalidated.add(i)
             tc.indexVehicleImmediate(c)
             tc.parked.set(i, c)
           }
@@ -645,6 +688,7 @@ export function createTrafficSpawn(tc: TrafficShared) {
       if (!tc.parkSeen.has(i) && !vehicleThingOf(c.lifecycle)) {
         tc.pending.delete(c)
         tc.parked.delete(i)
+        tc.unvalidated.delete(i)
         tc.freeVehicle(c)
       }
     }

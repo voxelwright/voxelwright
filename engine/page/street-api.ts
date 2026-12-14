@@ -170,6 +170,8 @@ export interface Ground {
   bay_bridge_y?(x: number, z: number, layer: number): number
   bay_tunnel_y?(x: number, z: number): number
   world_kind(x: number, y: number, z: number): number
+  /** Whether anything solid stands in an oriented footprint (engine/core/src/footprint.rs, #1740): 1 if so. */
+  world_footprint_solid(x: number, z: number, yaw: number, long: number, wide: number, margin: number, lo: number, hi: number): number
   world_under?(x: number, y: number, z: number, depth: number): number
   top_at?(x: number, z: number): number
   memory?: WebAssembly.Memory

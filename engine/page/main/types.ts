@@ -41,7 +41,7 @@ import type { CoreSubset } from '../core-abi.d.ts'
 /** Main-thread WebAssembly core exports read by `page/main.ts` and its submodules. */
 export type Core = DisplayCore & CoreSubset<
   | 'town_shop_front' | 'hero_night' | 'hero_reach' | 'ground_at' | 'top_at' | 'feet_at'
-  | 'world_edit' | 'world_forget' | 'paving_at' | 'world_kind' | 'edits_room'
+  | 'world_edit' | 'world_forget' | 'paving_at' | 'world_kind' | 'world_footprint_solid' | 'edits_room'
   | 'merge_rows' | 'merged_words' | 'fine_cells' | 'fine_refused' | 'make_sector',
   | 'world_trim_edited' | 'bay_street_faces_local' | 'bay_street_face_count'
   | 'bay_street_blade_edited' | 'bay_street_revision' | 'bay_road_epoch'

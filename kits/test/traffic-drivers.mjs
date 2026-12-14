@@ -329,7 +329,7 @@ console.log('2. Integrated street(): active traffic vs robotaxi vs parked, hill+
       land: {
         ground_at: groundAt,
         feet_at: (x, z) => groundAt(x, z) + 1,
-        world_kind: (_x, y) => (y < 40 ? 6 : 0),
+        world_footprint_solid: () => 0, world_kind: (_x, y) => (y < 40 ? 6 : 0),
         top_at: () => 6,
       },
       hour: () => 13,

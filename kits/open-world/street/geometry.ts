@@ -1051,3 +1051,26 @@ export function inTrackEnvelope(
   }
   return false
 }
+
+/** How far a parked car keeps from street furniture, a wall or a planter: 0.5 m, in cells (#1740). */
+export const PARKED_CLEAR = 5
+
+/**
+ * Whether a parked car's footprint, grown by `clear` cells, is free of anything solid from 0.3 to 1.3 m above the
+ * ground under it (#1740). Asked once a slot, and only on fine ground (a coarse answer is not the tile's furniture):
+ * on Columbus Ave a slot put a car's flank against a bollard and a bench: the slots come from the street graph
+ * (sf/life.py) and know nothing of the furniture baked into the tiles, so the spawn asks the land.
+ * The kerb's 10 cm lip is below the band; a pole, a bench, a hydrant, a planter, a shrub or a wall is in it.
+ *
+ * The core walks it (`world_footprint_solid`, engine/core/src/footprint.rs): every world cell in the rotated
+ * footprint's bounding box turned back into the car's frame and kept if inside the grown rectangle, every height of
+ * the band, stopping at the first solid cell, in one call. Rotating a grid of unit steps and rounding leaves holes
+ * (a 46 x 19 car at yaw 0.79 missed a post one cell across), and a call a cell cost 3.5 ms a saloon slot.
+ */
+export function parkedClear(
+  land: { world_footprint_solid(x: number, z: number, yaw: number, long: number, wide: number, margin: number, lo: number, hi: number): number },
+  slot: { x: number; z: number; yaw: number; long: number; wide: number },
+  clear = PARKED_CLEAR,
+): boolean {
+  return land.world_footprint_solid(slot.x, slot.z, slot.yaw, slot.long, slot.wide, clear, 3, 13) === 0
+}
