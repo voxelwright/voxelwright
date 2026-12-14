@@ -644,7 +644,7 @@ export function createFrameBuffers(st: MarchState): void {
   st.halfVelTex = null
   st.halfMatTex = null
   st.halfAlbedoTex = null
-  st.marchGraph = createRenderGraph(st.device, { cullUnused: false, mergePasses: true })
+  st.marchGraph = createRenderGraph(st.device, { cullUnused: 'explicit', mergePasses: true })
   st.beamBind1 = null
   st.visBind1 = null
   st.visCoarseBind1 = null

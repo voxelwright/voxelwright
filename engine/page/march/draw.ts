@@ -9,7 +9,7 @@ import { DEFAULT_SKY_EXPOSURE } from '../style.ts'
 import { ensureGtaoSize, auxFor, ensureVisTextures, resolveVisBind0, ensureCoarseVisTextures, ensureHalfGbufTextures, rebuildShadeBind1, ensureReflTextures, resolveShadeBind2, resolveShadeBind3 } from './resources.ts'
 import { paceRan, PACE_GPU_VIS_TRACE, PACE_GPU_SHADE } from '../pace-probe.ts'
 import { lightBudget } from '../light-budget.ts'
-import { type RgTextureHandle, RG_TRANSIENT_RGBA16F_USAGE } from '../render-graph.ts'
+import { type RgPassId, type RgTextureHandle, RG_TRANSIENT_RGBA16F_USAGE } from '../render-graph.ts'
 import { warmMarchNeon, warmSdfClay } from './overlays.ts'
 import { addGiPasses, addRestirPasses } from './draw-lighting.ts'
 
@@ -702,23 +702,35 @@ export function drawMarch(st: MarchState, encoder: GPUCommandEncoder, to: Target
       needShadeBindRebuild = true
     }
     if (needShadeBindRebuild) rebuildShadeBind1(st)
-    const sceneColorH = st.marchGraph.importTexture('march-scene-color', null, to.color)
-    const sceneDepthH = st.marchGraph.importTexture('march-scene-depth', null, to.depth)
+    // Visibility was recorded above. Imported target stores escape to the rest of the frame or PICK/COUNT readback.
+    const vis = [st.marchGraph.importTexture('vis0', st.vis0Tex, st.vis0View), st.marchGraph.importTexture('vis1', st.vis1Tex, st.vis1View)]
+    const sceneColorH = st.marchGraph.importOutput(isReadback ? 'march-readback' : 'march-scene-color', null, to.color)
+    const sceneDepthH = st.marchGraph.importOutput('march-scene-depth', null, to.depth)
 
-    let gtaoRawH: RgTextureHandle | null = null
+    // Private denoised views are selected during execution. Keep their producers without extending raw scratch lifetimes.
+    const shadeInputs: RgPassId[] = []
+    const shadeReads = [...vis]
+    const shadeWrites = [sceneColorH, sceneDepthH]
+    if (!isReadback) {
+      shadeWrites.push(st.marchGraph.importOutput('velocity', null, aux.velocityView),
+        st.marchGraph.importOutput('surface-aux', null, aux.visNormalView))
+      if (mirrors || st.panesWritten.has(aux.panes)) shadeWrites.push(st.marchGraph.importOutput('panes', aux.panes, aux.panesView))
+    }
     if (runGtaoLive) {
-      gtaoRawH = st.marchGraph.createTransient({
+      const gtaoH = st.marchGraph.createTransient({
         label: 'gtao-raw-ao',
         size: [halfPoolW, halfPoolH],
         format: 'rgba16float',
         usage: RG_TRANSIENT_RGBA16F_USAGE,
       })
-      const gtaoH = gtaoRawH
+      // Only the denoised view escapes. Raw AO can alias the next pass even when temporal AO is active.
+      const ao = st.marchGraph.importOutput('gtao-denoised', st.gtaoPass!.texture, st.gtaoPass!.view)
+      shadeReads.push(ao)
       st.marchGraph.addPass({
         name: 'march-gtao',
         kind: 'custom',
-        writes: [gtaoH],
-        sideEffect: true,
+        reads: vis,
+        writes: [gtaoH, ao],
         execute({ encoder: enc, resolveView }) {
           st.gtaoPass!.dispatch(enc, {
             vis0: st.vis0View,
@@ -774,11 +786,18 @@ export function drawMarch(st: MarchState, encoder: GPUCommandEncoder, to: Target
         usage: RG_TRANSIENT_RGBA16F_USAGE,
       })
       const geomH = halfGeomH
+      const half = {
+        normal: geomH,
+        depth: st.marchGraph.importTexture('half-depth', st.halfDepthTex, st.halfDepthView),
+        velocity: st.marchGraph.importTexture('half-velocity', st.halfVelTex, st.halfVelView),
+        material: st.marchGraph.importTexture('half-material', st.halfMatTex, st.halfMatView),
+        albedo: st.marchGraph.importTexture('half-albedo', st.halfAlbedoTex, st.halfAlbedoView),
+      }
       st.marchGraph.addPass({
         name: 'march-half-gbuf',
         kind: 'custom',
-        writes: [geomH],
-        sideEffect: true,
+        reads: vis,
+        writes: Object.values(half),
         execute({ encoder: enc, resolveView }) {
           const gView = resolveView(geomH)
           if (st.halfGeomView !== gView) {
@@ -805,9 +824,9 @@ export function drawMarch(st: MarchState, encoder: GPUCommandEncoder, to: Target
         },
       })
 
-      if (runGiPass) giAtrousOutH = addGiPasses(st, geomH, giAtrousCount, extra, view, anchor, w, h, halfW, halfH)
+      if (runGiPass) giAtrousOutH = addGiPasses(st, half, shadeInputs, giAtrousCount, extra, view, anchor, w, h, halfW, halfH)
 
-      if (runRestirPass) addRestirPasses(st, geomH, extra, view, anchor, w, h, halfW, halfH, jx, jy, clusterActiveCount)
+      if (runRestirPass) addRestirPasses(st, half, shadeInputs, extra, view, anchor, w, h, halfW, halfH, jx, jy, clusterActiveCount)
     }
 
     if (runReflPass) {
@@ -817,11 +836,12 @@ export function drawMarch(st: MarchState, encoder: GPUCommandEncoder, to: Target
         format: 'rgba16float',
         usage: RG_TRANSIENT_RGBA16F_USAGE,
       })
-      st.marchGraph.addPass({
+      shadeInputs.push(st.marchGraph.addPass({
         name: 'march-refl',
         kind: 'custom',
+        reads: vis,
         writes: [reflRawH],
-        sideEffect: true,
+        sideEffect: true, // Reset indirect args, advance ping-pong history and publish the new reflection view.
         execute({ encoder: enc, resolveView }) {
           ensureReflTextures(st, st.visAllocW, st.visAllocH, resolveView(reflRawH))
           st.reflParamsU32[0] = w; st.reflParamsU32[1] = h; st.reflParamsU32[2] = halfW; st.reflParamsU32[3] = halfH
@@ -864,19 +884,18 @@ export function drawMarch(st: MarchState, encoder: GPUCommandEncoder, to: Target
           st.lastReflRan = true
           st.reflDispatches++
         },
-      })
+      }))
     }
 
     // Keep halfGeom (and giAtrous1 when 2-pass) live through march-shade so nothing aliases over them.
-    const shadeReads: RgTextureHandle[] = []
     if (halfGeomH !== null) shadeReads.push(halfGeomH)
     if (giAtrousOutH !== null) shadeReads.push(giAtrousOutH)
     st.marchGraph.addPass({
       name: 'march-shade',
       kind: 'custom',
+      dependsOn: shadeInputs,
       reads: shadeReads,
-      writes: [sceneColorH, sceneDepthH],
-      sideEffect: true,
+      writes: shadeWrites,
       execute({ encoder: enc }) {
         st.glassReady = !wantsMirrors || mirrors
         if (!isReadback) {
@@ -928,9 +947,8 @@ export function drawMarch(st: MarchState, encoder: GPUCommandEncoder, to: Target
         st.marchGraph.addPass({
           name: 'march-decals',
           kind: 'custom',
-          reads: [sceneColorH],
+          reads: [sceneColorH, ...vis],
           writes: [sceneColorH],
-          sideEffect: true,
           execute({ encoder: enc }) {
             activeDecals.apply(enc, {
               target: to.color,
@@ -972,7 +990,7 @@ export function drawMarch(st: MarchState, encoder: GPUCommandEncoder, to: Target
           colorAttachments: [{ texture: sceneColorH, loadOp: 'load', storeOp: 'store' }],
           viewport: [w, h],
           scissor: only ? [only[0], only[1], only[2], only[3]] : [0, 0, w, h],
-          sideEffect: true,
+          reads: vis,
           execute({ pass: np }) {
             np.setPipeline(neonPipe)
             np.setBindGroup(0, nb)
@@ -1007,7 +1025,7 @@ export function drawMarch(st: MarchState, encoder: GPUCommandEncoder, to: Target
           colorAttachments: [{ texture: sceneColorH, loadOp: 'load', storeOp: 'store' }],
           viewport: [w, h],
           scissor: [0, 0, w, h],
-          sideEffect: true,
+          reads: [vis[1]],
           execute({ pass: cp }) {
             cp.setPipeline(clayPipe)
             cp.setBindGroup(0, cb)
