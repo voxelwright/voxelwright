@@ -64,6 +64,7 @@ export const GARAGE_SITES: readonly GarageSite[] = [
   { id: "pacific-auto-repair", name: "Pacific Auto Repair", street: "Powell Street", x: 51926, z: 66621, nx: 0.8, nz: -0.6, widthM: 14 },
   { id: "luscious-garage", name: "Luscious Garage", street: "9th Street", x: 52056.4, z: 69339, nx: -0.705, nz: -0.709, widthM: 14 },
   { id: "auto-city-repair", name: "Auto City Repair", street: "Folsom Street", x: 52071.6, z: 68954.5, nx: 0.71, nz: 0.704, widthM: 14 },
+  { id: "maple-grove-garage-service", name: "Maple Grove Garage Service", street: "Bush St", x: 52110.1, z: 67325, nx: -0.985, nz: 0.171, widthM: 5.6 },
   { id: "all-tire", name: "All Tire", street: "Potrero Avenue", x: 52200.8, z: 70077.5, nx: -0.997, nz: 0.072, widthM: 14 },
   { id: "carl-and-dan-auto-repair", name: "Carl and Dan Auto Repair", street: "Potrero Avenue", x: 52226.6, z: 70394.7, nx: -0.997, nz: 0.077, widthM: 9 },
   { id: "fog-city-auto-repair", name: "Fog City Auto Repair", street: "Bryant Street", x: 52292.8, z: 69220, nx: 0.705, nz: -0.709, widthM: 14 },
