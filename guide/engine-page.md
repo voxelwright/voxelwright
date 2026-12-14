@@ -318,7 +318,7 @@ The SF browser entry, `main.ts`, its `main/` modules and the place-specific feat
 
 ## The app shell
 
-On a bundled SF visit, `offline.ts` checks the installed Place before the page reads the inline realm. It opens the last complete manifest and resolves the city’s static file requests from verified local copies. The junction worker opens the same store. Settings can check the current release and stage changed files while that city remains playable. A newly completed release takes effect on the next visit. See [Keeping a Place on the device](/sf-release#keeping-a-place-on-the-device).
+On a bundled SF visit, `offline.ts` checks the installed Place before the page reads the inline realm. It opens the last complete manifest and resolves the city’s static file requests from verified local copies. The junction worker opens the same store. Settings can check the current release and stage changed files while that city remains playable. Its offline meter counts bytes when the size is known and files otherwise. Storage totals follow committed batches, and Resume repairs missing files even if their index entries survived. A newly completed release takes effect on the next visit. See [Keeping a Place on the device](/sf-release#keeping-a-place-on-the-device).
 
 `app-shell.ts` (#1367) lets one page hold the game and the Studio and switch between them without a page load. It owns six routes: `/` (the game), `/studio` (the Studio Hub, `VWS-01`), `/studio/podium`, `/studio/audio`, `/studio/finish` and `/studio/ui-kit`. A trailing slash and `/index.html` are the same route, and `/studio/bootstrap` (the dev server's Studio bridge) is not one.
 

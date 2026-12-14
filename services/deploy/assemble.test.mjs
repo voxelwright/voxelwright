@@ -41,6 +41,7 @@ test('assemble separates the personal site from the public realm', (t) => {
   put('realm/sf/husk/rove.bin', 'HSK1desk')
   put('realm/sf/husk/rove.phone.bin', 'HSK1phone')
   put('realm/sf/races/courses.json', '{}')
+  put('realm/sf/current.json', JSON.stringify({ release: 'p', offline: { objects: [{ path: 'races/courses.json' }, { path: 'bay/map.bin' }] } }))
   put('realm/sf/releases/p/manifest.json', '{"version":1}')
   put('realm/sf/releases/p/manifest.json.br', 'compressed release')
   put('realm/sf/releases/p/tiles/0/1_2.bay', 'uncompressed tile')
@@ -115,6 +116,8 @@ test('assemble separates the personal site from the public realm', (t) => {
   for (const path of ['alpha.js', 'alpha-sign.webp', 'races']) {
     assert.equal(existsSync(join(root, 'dist-world', path)), false, `${path} is excluded from the public build`)
   }
+
+  assert.deepEqual(JSON.parse(read('dist-world/current.json')), { release: 'p', offline: { objects: [{ path: 'bay/map.bin' }] } })
 
   // the street graphs stay out, plain and Brotli
   assert.equal(existsSync(join(root, 'dist-world/releases/p/graph')), false)
@@ -342,6 +345,7 @@ test('assemble --dev --world-only builds dist-world-dev with dev origin and noin
   put('realm/sf/index.html', '<!doctype html><html lang="en"><head><title>San Francisco</title></head><body><script type="module" src="../assets/main-deadbeef.js"></script></body></html>')
   put('realm/assets/main-deadbeef.js', 'console.log("hi")')
   put('realm/sf/races/courses.json', '{}')
+  put('realm/sf/current.json', JSON.stringify({ release: 'p', offline: { objects: [{ path: 'races/courses.json' }, { path: 'bay/map.bin' }] } }))
   put('site/index.html', '<html><body>Personal</body></html>')
   put('site/blog/index.html', '<html><body>Blog</body></html>')
   put('site/blog/favicon.svg', '<svg/>')
@@ -361,6 +365,7 @@ test('assemble --dev --world-only builds dist-world-dev with dev origin and noin
   assert.match(index, /rel="icon" href="\/icons\/favicon\.png"/)
   assert.doesNotMatch(index, /data-public-release/, 'staging keeps developer mode available')
   assert.equal(read('dist-world-dev/races/courses.json'), '{}')
+  assert.equal(JSON.parse(read('dist-world-dev/current.json')).offline.objects[0].path, 'races/courses.json')
   const headers = read('dist-world-dev/_headers')
   assert.match(headers, /  X-Robots-Tag: noindex, nofollow\n/)
 })
