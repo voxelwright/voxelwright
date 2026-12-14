@@ -57,7 +57,7 @@ const {
 } = await import('../../../engine/page/hero-limits.mjs')
 const HERO_LAYER_ID = { PAINT: 0, GLASS: 1, TRIM_MATTE: 2, CHROME_METAL: 3, LAMP: 4 }
 const {
-  PHONE_MAX_STREET_MESH_TYPES,
+  PHONE_WARM_STREET_TYPES,
   createStreetMesh,
 } = await import('../../../engine/page/street-mesh.ts')
 const {
@@ -530,7 +530,7 @@ console.log('\n2. hero-mesh.ts + street-mesh.ts idle type LRU eviction & GPU des
   }
 
   try {
-    check(PHONE_MAX_STREET_MESH_TYPES === 2, `PHONE_MAX_STREET_MESH_TYPES === 2 (got ${PHONE_MAX_STREET_MESH_TYPES})`)
+    const modelCount = PHONE_WARM_STREET_TYPES + 7
 
     const heroRenderer = await createHeroRenderer(device, heroGet)
     const streetMesh = createStreetMesh({
@@ -539,10 +539,9 @@ console.log('\n2. hero-mesh.ts + street-mesh.ts idle type LRU eviction & GPU des
       primary: () => 0,
       cells: async () => new Uint16Array(64),
       body: () => new Uint16Array(64).fill(10 | (32 << 8)),
-      maxTypes: PHONE_MAX_STREET_MESH_TYPES,
     })
 
-    // Stream 9 distinct sleeping car models (pose -> drive past -> release), simulating driving through SF traffic variety.
+    // Stream distinct sleeping car models (pose -> drive past -> release), simulating driving through SF traffic variety.
     const waitReady = async (m) => {
       for (let t = 0; t < 200; t++) {
         if (streetMesh.type(m, 0)) return true
@@ -551,33 +550,33 @@ console.log('\n2. hero-mesh.ts + street-mesh.ts idle type LRU eviction & GPU des
       return false
     }
 
-    let bytesAt5 = 0
-    for (let i = 0; i < 9; i++) {
+    let bytesAtLimit = 0
+    for (let i = 0; i < modelCount; i++) {
       const m = makeModel(i)
       const ok = await waitReady(m)
       assert.ok(ok, `street car model ${m.id} loaded`)
       const posed = streetMesh.pose(1000 + i, m, 0, [i * 200, 0, 0], [0, 0, 0, 1], [0, 0, 0, 0])
       assert.ok(posed, `street car model ${m.id} posed`)
       streetMesh.release(1000 + i)
-      if (i === PHONE_MAX_STREET_MESH_TYPES - 1) bytesAt5 = stats().liveGpuBytes
+      if (i === PHONE_WARM_STREET_TYPES - 1) bytesAtLimit = stats().liveGpuBytes
     }
 
     const st = stats()
     const cachedAssets = heroCacheStats(device)
 
-    check(streetMesh.typeCount <= PHONE_MAX_STREET_MESH_TYPES,
-      `street-mesh cached types bounded <= ${PHONE_MAX_STREET_MESH_TYPES} (got ${streetMesh.typeCount} after 9 models)`)
-    check(cachedAssets.length <= PHONE_MAX_STREET_MESH_TYPES,
-      `hero-mesh deviceAssets cache dropped evicted types to <= ${PHONE_MAX_STREET_MESH_TYPES} (got ${cachedAssets.length})`)
+    check(streetMesh.typeCount <= PHONE_WARM_STREET_TYPES,
+      `street-mesh cached types bounded <= ${PHONE_WARM_STREET_TYPES} (got ${streetMesh.typeCount} after ${modelCount} models)`)
+    check(cachedAssets.length <= PHONE_WARM_STREET_TYPES,
+      `hero-mesh deviceAssets cache dropped evicted types to <= ${PHONE_WARM_STREET_TYPES} (got ${cachedAssets.length})`)
     check(st.destroyedTextures >= 4 && st.destroyedBuffers >= 12,
       `evicted car types destroy GPU atlas textures & geometry buffers (destroyedTextures=${st.destroyedTextures}, destroyedBuffers=${st.destroyedBuffers})`)
-    check(st.liveGpuBytes <= bytesAt5 + 64 * 1024,
-      `live street/hero GPU VRAM stays flat after reaching ${PHONE_MAX_STREET_MESH_TYPES}-type cap (${(bytesAt5 / MB).toFixed(2)} -> ${(st.liveGpuBytes / MB).toFixed(2)} MB across 9 models)`)
+    check(st.liveGpuBytes <= bytesAtLimit + 64 * 1024,
+      `live street/hero GPU VRAM stays flat after reaching ${PHONE_WARM_STREET_TYPES}-type cap (${(bytesAtLimit / MB).toFixed(2)} -> ${(st.liveGpuBytes / MB).toFixed(2)} MB across ${modelCount} models)`)
 
     streetMesh.clear()
 
     // 2b. Strict active-type ceiling + HMS1 payload ArrayBuffer release (#544):
-    // When 5 types are actively posed (not released), demanding a 6th/7th type must NOT load past the 5-type cap,
+    // A host with an explicit hard cap must refuse extra loads while every type is posed,
     // and raw fetched HMS1 ArrayBuffers must be detached immediately after GPU upload.
     const fetchedHmsPayloads = []
     const trackingHeroGet = async (url) => {
@@ -598,10 +597,10 @@ console.log('\n2. hero-mesh.ts + street-mesh.ts idle type LRU eviction & GPU des
       primary: () => 0,
       cells: async () => new Uint16Array(64),
       body: () => new Uint16Array(64).fill(10 | (32 << 8)),
-      maxTypes: PHONE_MAX_STREET_MESH_TYPES,
+      maxTypes: PHONE_WARM_STREET_TYPES,
     })
-    const activeModels = Array.from({ length: 7 }, (_, i) => makeModel(40 + i))
-    for (let i = 0; i < PHONE_MAX_STREET_MESH_TYPES; i++) {
+    const activeModels = Array.from({ length: PHONE_WARM_STREET_TYPES + 2 }, (_, i) => makeModel(40 + i))
+    for (let i = 0; i < PHONE_WARM_STREET_TYPES; i++) {
       const m = activeModels[i]
       let ready = false
       for (let t = 0; t < 200 && !ready; t++) {
@@ -613,26 +612,26 @@ console.log('\n2. hero-mesh.ts + street-mesh.ts idle type LRU eviction & GPU des
     }
     // Now demand 2 more distinct models while all cap slots are actively worn: must refuse rather than exceed cap!
     for (let t = 0; t < 20; t++) {
-      activeStreet.type(activeModels[PHONE_MAX_STREET_MESH_TYPES], 0)
-      activeStreet.type(activeModels[PHONE_MAX_STREET_MESH_TYPES + 1], 0)
+      activeStreet.type(activeModels[PHONE_WARM_STREET_TYPES], 0)
+      activeStreet.type(activeModels[PHONE_WARM_STREET_TYPES + 1], 0)
       await new Promise((r) => setTimeout(r, 5))
     }
     const liveAtlasesAtFull = (activeStats().texturesByLabel.get('hero-atlas') ?? []).filter((t) => !t.destroyed).length
-    check(activeStreet.typeCount === PHONE_MAX_STREET_MESH_TYPES && liveAtlasesAtFull === PHONE_MAX_STREET_MESH_TYPES,
-      `active ${PHONE_MAX_STREET_MESH_TYPES}-type cap refuses extra simultaneous hero types (typeCount=${activeStreet.typeCount}, liveAtlases=${liveAtlasesAtFull})`)
+    check(activeStreet.typeCount === PHONE_WARM_STREET_TYPES && liveAtlasesAtFull === PHONE_WARM_STREET_TYPES,
+      `active ${PHONE_WARM_STREET_TYPES}-type cap refuses extra simultaneous hero types (typeCount=${activeStreet.typeCount}, liveAtlases=${liveAtlasesAtFull})`)
     const detachedHms = fetchedHmsPayloads.filter((b) => b.byteLength === 0).length
-    check(detachedHms === fetchedHmsPayloads.length && fetchedHmsPayloads.length === PHONE_MAX_STREET_MESH_TYPES,
+    check(detachedHms === fetchedHmsPayloads.length && fetchedHmsPayloads.length === PHONE_WARM_STREET_TYPES,
       `raw HMS1 payload ArrayBuffers detached immediately after GPU upload (${detachedHms}/${fetchedHmsPayloads.length})`)
     // Releasing one active car immediately frees a slot for the next model and destroys the evicted GPU assets.
     activeStreet.release(2000)
     let nextReady = false
     for (let t = 0; t < 200 && !nextReady; t++) {
-      nextReady = Boolean(activeStreet.type(activeModels[PHONE_MAX_STREET_MESH_TYPES], 0))
+      nextReady = Boolean(activeStreet.type(activeModels[PHONE_WARM_STREET_TYPES], 0))
       if (!nextReady) await new Promise((r) => setTimeout(r, 10))
     }
     const liveAtlasesAfterSwap = (activeStats().texturesByLabel.get('hero-atlas') ?? []).filter((t) => !t.destroyed).length
-    check(nextReady && activeStreet.typeCount <= PHONE_MAX_STREET_MESH_TYPES && liveAtlasesAfterSwap <= PHONE_MAX_STREET_MESH_TYPES,
-      `releasing an active car admits next model while keeping live GPU types <= ${PHONE_MAX_STREET_MESH_TYPES} (liveAtlases=${liveAtlasesAfterSwap})`)
+    check(nextReady && activeStreet.typeCount <= PHONE_WARM_STREET_TYPES && liveAtlasesAfterSwap <= PHONE_WARM_STREET_TYPES,
+      `releasing an active car admits next model while keeping live GPU types <= ${PHONE_WARM_STREET_TYPES} (liveAtlases=${liveAtlasesAfterSwap})`)
     activeStreet.clear()
     activeHero.destroy()
 
@@ -791,11 +790,11 @@ console.log('\n2. hero-mesh.ts + street-mesh.ts idle type LRU eviction & GPU des
       regRenderer.destroy()
     }
 
-    // 2d. Combined phone hero-surface-mask cap (player hero car + street-mesh <= 4 total) & serialized phone loads (#544):
+    // 2d. Shared phone player and street paint masks & serialized phone loads (#544):
     {
       const prevCreateBitmap = globalThis.createImageBitmap
       const prevOffscreen = globalThis.OffscreenCanvas
-      globalThis.createImageBitmap = async () => ({ width: 256, height: 256, close() {} })
+      globalThis.createImageBitmap = async () => ({ width: 1024, height: 1024, close() {} })
       globalThis.OffscreenCanvas = class MockOffscreen {
         constructor(w, h) { this.w = w; this.h = h }
         getContext() {
@@ -831,7 +830,7 @@ console.log('\n2. hero-mesh.ts + street-mesh.ts idle type LRU eviction & GPU des
               sha256,
               byteLength: buf.byteLength,
             },
-            heroSurfaceMask: { url: `${maskSha}.png`, sha256: maskSha, byteLength: maskBuf.byteLength, side: 256 },
+            heroSurfaceMask: { url: `${maskSha}.png`, sha256: maskSha, byteLength: maskBuf.byteLength, side: 1024 },
             heroRestBox: { size: [16, 16, 16], per: 4, low: [0, 0, 0] },
           }
         }
@@ -859,51 +858,44 @@ console.log('\n2. hero-mesh.ts + street-mesh.ts idle type LRU eviction & GPU des
           primary: () => 0,
           cells: async () => new Uint16Array(64),
           body: () => new Uint16Array(64).fill(10 | (32 << 8)),
-          maxTypes: PHONE_MAX_STREET_MESH_TYPES,
         })
-        const streetModels = Array.from({ length: 5 }, (_, i) => makeMaskedModel(i + 1))
-        for (let i = 0; i < 5; i++) {
-          let ready = false
-          for (let t = 0; t < 150 && !ready; t++) {
-            ready = Boolean(maskStreet.type(streetModels[i], 0))
-            if (!ready) await new Promise((r) => setTimeout(r, 10))
-          }
-          if (ready) maskStreet.pose(5000 + i, streetModels[i], 0, [i * 20, 0, 0], [0, 0, 0, 1], [0, 0, 0, 0])
+        const streetModels = Array.from({ length: 8 }, (_, i) => makeMaskedModel(i + 1))
+        const near = streetModels.at(-1)
+        // Eight speculative loads arrive in catalogue order. The closest car enters last.
+        const fetched = []
+        const getRenderer = maskRenderer.loadSkin.bind(maskRenderer)
+        maskRenderer.loadSkin = (id, gen, input) => {
+          fetched.push(id)
+          return getRenderer(id, gen, input)
         }
-        const liveMasks = (maskStats().texturesByLabel.get('hero-surface-mask') ?? []).filter((t) => !t.destroyed).length
-        check(liveMasks === PHONE_MAX_STREET_MESH_TYPES && maskRenderer.surfaceMaskKeys().size === PHONE_MAX_STREET_MESH_TYPES && maskStreet.typeCount === PHONE_MAX_STREET_MESH_TYPES - 1,
-          `combined player (1) + street (${maskStreet.typeCount}) hero-surface-mask textures capped at ${PHONE_MAX_STREET_MESH_TYPES} on phone (liveMasks=${liveMasks}, keys=${maskRenderer.surfaceMaskKeys().size})`)
-        // Verify phone street-mesh skips subMeshes & lod1 (1 hero-vertices + 1 hero-atlas per sleeping model)
-        // AND actively evicts LRU sleeping types when a 2nd external awake car arrives (#544 Wave 7C-2).
-        const richModel = makeMaskedModel(9)
-        richModel.heroMeshLod1 = { ...richModel.heroMesh }
-        richModel.heroSubMeshes = [
-          { slot: 'cockpit', id: 'cockpit-0', descriptor: { ...richModel.heroMesh } },
-          { slot: 'engineBay', id: 'engine-0', descriptor: { ...richModel.heroMesh } },
-        ]
+        for (const m of streetModels) maskStreet.warm(m)
+        maskStreet.prioritize([near, ...streetModels.slice(0, 7)], 8)
+        for (let t = 0; t < 500 && !streetModels.every(m => maskStreet.type(m, 0)); t++) {
+          await new Promise(r => setTimeout(r, 10))
+        }
+        check(fetched[1] === 'street-type:' + near.id, 'nearest car takes the next phone load ahead of speculative work')
+        for (const [i, m] of streetModels.entries()) {
+          maskStreet.pose(5000 + i, m, 0, [i * 20, 0, 0], [0, 0, 0, 1], [0, 0, 0, 0])
+        }
+        const liveMasks = () => (maskStats().texturesByLabel.get('hero-surface-mask') ?? []).filter(t => !t.destroyed)
+        check(maskStreet.count === 8 && liveMasks().length === 9 && liveMasks().every(t => t.width === 1024),
+          'eight simultaneous street exteriors and a distinct player keep full phone masks')
+        const bytes = maskStats().liveGpuBytes
+        const awake = await Promise.all(streetModels.slice(0, 3).map((m, i) => maskRenderer.loadSkin('awake-' + i, 1, {
+          descriptor: m.heroMesh, surfaceMask: m.heroSurfaceMask,
+          baseline: { size: [4, 4, 4], kinds: new Uint16Array(64), restSize: [16, 16, 16], per: 4, origin: [0, 0, 0] },
+        })))
+        check(maskStats().liveGpuBytes === bytes && maskStreet.count === 8 && liveMasks().length === 9,
+          'waking three street models adds zero GPU bytes and keeps all parked bodies')
         maskStreet.clear()
-        let richReady = false
-        for (let t = 0; t < 150 && !richReady; t++) {
-          richReady = Boolean(maskStreet.type(richModel, 0))
-          if (!richReady) await new Promise((r) => setTimeout(r, 10))
-        }
-        const liveHeroVertsAfterRich = (maskStats().buffersByLabel.get('hero-vertices') ?? []).filter((b) => !b.destroyed).length
-        const liveHeroAtlasesAfterRich = (maskStats().texturesByLabel.get('hero-atlas') ?? []).filter((t) => !t.destroyed).length
-        check(richReady && liveHeroVertsAfterRich === 2 && liveHeroAtlasesAfterRich === 2,
-          `phone street-mesh skips subMeshes & lod1 so player (1) + sleeping model (1) stay at 2 hero-vertices & 2 hero-atlas (verts=${liveHeroVertsAfterRich}, atlases=${liveHeroAtlasesAfterRich})`)
-        maskStreet.pose(5999, richModel, 0, [0, 0, 0], [0, 0, 0, 1], [0, 0, 0, 0])
-        // A 2nd awake external car arrives -> effectiveTypeCap drops to 0 -> active sleeping car evicted back to voxels.
-        const awakeModel2 = makeMaskedModel(10)
-        const awakeSkin2 = await maskRenderer.loadSkin('awake-car-2', 1, {
-          descriptor: { version: 1, url: awakeModel2.heroMesh.url, sha256: awakeModel2.heroMesh.sha256, byteLength: awakeModel2.heroMesh.byteLength },
-          surfaceMask: awakeModel2.heroSurfaceMask,
-          baseline: { size: [4, 4, 4], kinds: new Uint16Array(64).fill(1), restSize: [16, 16, 16], per: 4, origin: [0, 0, 0] },
-        })
-        maskStreet.type(streetModels[0], 0)
-        const liveMasksAfterAwake2 = (maskStats().texturesByLabel.get('hero-surface-mask') ?? []).filter((t) => !t.destroyed).length
-        check(maskStreet.typeCount === 0 && liveMasksAfterAwake2 === PHONE_MAX_STREET_MESH_TYPES,
-          `street-mesh actively evicts sleeping hero type when external awake cars fill cap (streetTypes=${maskStreet.typeCount}, liveMasks=${liveMasksAfterAwake2})`)
-        awakeSkin2.release()
+        check(liveMasks().length === 4, 'player and three awake cars retain their shared masks after street teardown')
+        for (const skin of awake) skin.release()
+        const richModel = { ...playerModel, heroLod1: playerModel.heroMesh, heroLod1Charts: [],
+          heroSubMeshes: [{ slot: 'cockpit', id: 'cockpit-0', descriptor: playerModel.heroMesh }] }
+        for (let t = 0; t < 150 && !maskStreet.type(richModel, 0); t++) await new Promise(r => setTimeout(r, 10))
+        const vertices = maskStats().buffersByLabel.get('hero-vertices').filter(b => !b.destroyed)
+        check(maskStreet.type(richModel, 0) && vertices.length === 1 && liveMasks().length === 1,
+          'parking the player model reuses the same geometry and mask and skips duplicate LOD and cabin assets')
         maskStreet.clear()
         // Verify concurrent hero loadSkin calls serialize on phone (max 1 HMS1 fetch in flight).
         maxInFlight = 0

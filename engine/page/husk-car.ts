@@ -19,7 +19,7 @@ import type { HuskPaintOverride } from './husk-materials.ts'
 import type { DynamicShadows } from './dynamic-shadows.ts'
 import type { HiZSnapshot } from './hiz-cull.ts'
 import type { FleetArchetypeId, FleetLod2ReadyInfo } from './fleet-lod2.ts'
-import { HERO_PART_ID } from './hero-limits.mjs'
+import { HERO_PART_ID, NEAR_CAR_CELLS } from './hero-limits.mjs'
 
 export type { FleetArchetypeId, FleetLod2ReadyInfo }
 
@@ -349,7 +349,9 @@ export function planHuskLevelsMulti(groups: readonly HuskPlanGroup[], cam: HuskC
       const d2 = rx * rx + ry * ry + rz * rz, dist = Math.sqrt(d2)
       const px = huskScreenPx(lengthCells, dist, height, th)
       const prev = last.get(car.key) ?? -1
-      const level = huskLevelFor(px, prev)
+      // Phone packs start at L1. A small render target must not push a nearby car below it.
+      const requested = huskLevelFor(px, prev)
+      const level = dist <= NEAR_CAR_CELLS ? Math.min(1, requested) : requested
       const z = rx * cam.forward[0] + ry * cam.forward[1] + rz * cam.forward[2]
       const x = rx * cam.right[0] + ry * cam.right[1] + rz * cam.right[2], y = rx * cam.up[0] + ry * cam.up[1] + rz * cam.up[2]
       const visible = z + r > 0 && Math.abs(y) <= z * th + r * ky && Math.abs(x) <= z * tw + r * kx

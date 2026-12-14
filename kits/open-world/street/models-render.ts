@@ -4,6 +4,7 @@ import { BUDGET, DEVICE, shareCore, TIER, WASM_SHARED_QUERY } from '../../../eng
 import { LOCAL } from '../../../engine/page/local.ts'
 import { fetchStored } from '../../../engine/page/stored.ts'
 import { carsPackUrlFor, PACKS_ENABLED, readPackedJson } from '../../../engine/page/pack.ts'
+import { NEAR_CAR_CELLS } from '../../../engine/page/hero-limits.mjs'
 import { parseHeroWheels } from '../../../engine/page/hero-vehicle.ts'
 import {
   FLEET_LOD2_SLOT_PREFIX,
@@ -484,7 +485,7 @@ export function createModelsRender(
 
   const enqueueModelWarm = (m: Model) => {
     const huskHandles = isHuskModel(m.id)
-    if (!huskHandles && streetMeshOn() && DEVICE !== 'phone' && m.heroMesh && m.motor) streetMesh?.warm(m, -1)
+    if (!huskHandles && streetMeshOn() && m.heroMesh && m.motor) streetMesh?.warm(m, -1)
     // Street cars render exclusively via polygon meshes (HSK1 / HMS1 / preloaded LOD2/LOD3 fleet, #1612),
     // so never prewarm voxel face buffers into `streetfaces.ts`.
   }
@@ -909,7 +910,7 @@ export function createModelsRender(
     const dFlat = Math.hypot(c.x - view.eye[0], c.z - view.eye[2])
     const isMoving = c.kind === 'traffic' || c.kind === 'tram' || c.kind === 'cable'
     const isTransit = c.kind === 'tram' || c.kind === 'cable' || c.model.kind === 'bus' || c.model.kind === 'trolley'
-    // Phones assign their limited slots together in meshCars, after visibility is known.
+    // Phones prewarm the shared exteriors and reserve nearby models together in meshCars.
     if (DEVICE !== 'phone' && !isHuskModel(c.model.id) && streetMesh && c.model.heroMesh && streetMeshOn() && c.model.motor && d < STREET_MESH_DIST * 1.4 && (!thing || landing)) {
       streetMesh.warm(c.model, c.paint)
     }
@@ -994,7 +995,7 @@ export function createModelsRender(
   const nearest = new Map<Model, number>()
   const ranked: Model[] = []
   const byDistance = (a: Model, b: Model) => nearest.get(a)! - nearest.get(b)!
-  const phoneModels = (view: View) => {
+  const phoneModels = (view: View, mesh: NonNullable<typeof streetMesh>) => {
     nearest.clear()
     ranked.length = 0
     for (const c of drawn) {
@@ -1007,7 +1008,11 @@ export function createModelsRender(
       if (prev === undefined) ranked.push(m)
       if (prev === undefined || score < prev) nearest.set(m, score)
     }
-    return ranked.sort(byDistance)
+    ranked.sort(byDistance)
+    // Reserve all models on approach, a full close-view radius before the pass.
+    let nearCount = 0
+    while (nearCount < ranked.length && nearest.get(ranked[nearCount])! <= 2 * NEAR_CAR_CELLS) nearCount++
+    return mesh.prioritize(ranked, nearCount)
   }
 
   const meshCars = (view: View): readonly StreetMeshCar[] => {
@@ -1017,7 +1022,7 @@ export function createModelsRender(
     const meshOn = streetMeshOn()
     const husk = huskStreet()
     const meshMaxDist = DEVICE === 'phone' ? STREET_MESH_CONSTRAINED_DIST : STREET_MESH_DIST
-    const selected = DEVICE === 'phone' && meshOn ? mesh?.prioritize(phoneModels(view)) : undefined
+    const selected = DEVICE === 'phone' && meshOn && mesh ? phoneModels(view, mesh) : undefined
     for (const c of drawn) {
       const m = c.model, motor = m.motor
       const rot = c.rot ?? turnOf(m, c.heading, c.pitch, c.roll ?? 0)
@@ -1091,7 +1096,8 @@ export function createModelsRender(
       if (!t?.alive) continue
       if (husk?.hasFullPackReady?.(c.model.id)) continue
       const { body, worn, partMask, shatteredGlass, planes, coarseLive, carved } = o.alive.pieces(t)
-      if (!body || body.hero) continue
+      // A living car wears its exterior on a separate piece. Giving that piece to the fleet hides the loaded skin.
+      if (!body || c.meshDrawn || body.hero || worn[0]?.hero) continue
       if (carved && !coarseLive && !(planes?.length)) continue
       const b = body.born
       const hideList = worn.length ? (worn.includes(body) ? worn : [...worn, body]) : [body]

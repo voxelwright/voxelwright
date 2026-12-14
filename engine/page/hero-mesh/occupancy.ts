@@ -1042,7 +1042,6 @@ export function destroyAsset(asset: Asset) {
 interface CacheEntry {
   readonly abort: AbortController
   readonly loaded: Promise<Asset>
-  readonly hasSurfaceMask: boolean
   refs: number
   asset?: Asset
 }
@@ -1098,7 +1097,7 @@ export function acquire(device: GPUDevice, input: HeroAssetInput, get: HeroGet) 
   let entry = cache.get(key)
   if (!entry) {
     const abort = new AbortController()
-    const created: CacheEntry = { abort, hasSurfaceMask: Boolean(maskInput), refs: 0, loaded: Promise.resolve().then(() => withPhoneHeroLoadSlot(abort.signal, async () => {
+    const created: CacheEntry = { abort, refs: 0, loaded: Promise.resolve().then(() => withPhoneHeroLoadSlot(abort.signal, async () => {
       // Entry identity is the generation tag. An abandoned fetch can never publish to a replacement.
       const checkLive = () => {
         if (cache.get(key) !== created || abort.signal.aborted) throw new Error('HMS1 load superseded')

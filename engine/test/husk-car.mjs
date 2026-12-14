@@ -273,6 +273,9 @@ const manifest = { car_length_mm: 4600, wheels: { wheels: {
   planHuskLevelsMulti(groups, cam, W, H, 0)
   assert.equal(groups.flatMap((g) => g.out).filter((p) => p.level === 0).length, 0, 'phone maxL0 = 0 assigns 0 cars to L0')
   assert.ok(groups[0].out[0].level === 1 && groups[1].out[0].level === 1, 'closest cars on phone clamp to L1')
+  planHuskLevelsMulti(groups, cam, 320, 480, 0)
+  assert.ok(groups.flatMap(g => g.out).filter(p => p.visible && p.d2 <= 300 ** 2).every(p => p.level === 1),
+    'a small phone render target keeps every nearby pack at its best available phone level')
   ok('multi-model LOD: 3 models share one global L0 cap (2 desktop, 0 phone)')
 }
 
