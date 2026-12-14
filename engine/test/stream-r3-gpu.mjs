@@ -28,9 +28,7 @@ const { city, check, failures, finish } = await start()
 try {
   let fineTiles = 0
   const pipelineErrors = []
-  // Use `tier=auto` on both desktop and `--phone` so Playwright's mobile context exercises the same
-  // constrained phone memory/streaming budget (`BUDGETS.phone`) AND real hardware auto-detection (#1654).
-  const page = await city('tier=auto&bay=1&at=52008,75,67056&look=170,-7&rest=0', {
+  const page = await city('tier=' + (phone ? 'phone' : 'auto') + '&bay=1&at=52008,75,67056&look=170,-7&rest=0', {
     phone, size: phone ? [390, 844] : [1280, 720], beforeGoto: async page => {
       page.on('console', message => {
         if (message.type() === 'error' && /pipeline could not be compiled|GPUPipelineError/i.test(message.text())) pipelineErrors.push(message.text())
@@ -194,7 +192,8 @@ try {
     const impacts = trace.events.filter(event => event.kind === 'invisible_hit').map(event => ({ t: event.t, ...event.data }))
     const ledgerEnd = e.gpu.ledger?.snapshot?.() ?? null
     const workerDemand = {
-      workers: BUDGET.workers,
+      workers: w.workerHealth().busy.length,
+      budgetWorkers: BUDGET.workers,
       peakWanted,
       wantedEnd: w.stats.wanted,
       madeDelta: w.stats.made - madeStart,
@@ -235,7 +234,7 @@ try {
       ledgerEnd,
     }
     return { initial, lost, worldChanged, shortSkirt, firstZero, firstMissingColumn, firstConeMissing, firstSkirtMissing, peakWanted, impacts, full: w.stats.full, wanted: w.stats.wanted, scale: e.scale, gpu: e.gpuMs, frames: gaps.length, phases: [...phases], p99, max,
-      minM, cone, holes, rearHoles, reversalFrames, wheelMask, invisible, motion, off, missing, unmounted, branches, staged: w.stagedHits, faults: e.gpu.faults,
+      minM, cone, holes, rearHoles, reversalFrames, wheelMask, invisible, motion, off, missing, unmounted, branches, staged: workerDemand.stagedHits, faults: e.gpu.faults,
       workerDemand, upload, rendering, gpuMemory }
   }, { isPhone: phone, hostPlatform: process.platform })
   console.dir({ build, ...result, pipelineErrors }, { depth: null })

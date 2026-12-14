@@ -6671,3 +6671,38 @@ fn furniture_lockstep_gates_pole_collision_until_tile_visually_uploaded() {
     assert!(furniture::left_out(&lamp_post));
     reset();
 }
+
+#[test]
+fn uniform_earth_fast_path_respects_dem_interpolation_halo_and_deep_interior() {
+    reset();
+    // 10-cell DEM spanning 320x320 cells (`gw = 33`, `gstep = 10`, `gx0 = -64, gz0 = -64` so sectors (0..3,*,0..3) are strictly interior).
+    let (gw, tw) = (33i32, 32i32);
+    let gstep = 10i32;
+    let gx0 = -64i32;
+    let gz0 = -64i32;
+    let mut b = Vec::new();
+    for w in [0x3159_4142i32, gx0, gz0, 320, gstep, gw, gx0, gz0, 10, tw, 0, 0, 0, 0, 0, 0] {
+        b.extend(w.to_le_bytes());
+    }
+    // High plateau (y = 200) everywhere EXCEPT one neighbor sample just past sector (0,0,0)'s x=63 boundary (i = 13 -> x = 66, j = 9 -> z = 26) at y = 0.
+    for j in 0..gw {
+        for i in 0..gw {
+            let h: i16 = if i == 13 && j == 9 { 0 } else { 200 };
+            b.extend(h.to_le_bytes());
+        }
+    }
+    for _ in 0..(tw * tw) { b.extend(NONE.to_le_bytes()); }
+    b.extend(vec![GRASS_HERE; (tw * tw) as usize]);
+    b.extend(vec![0u8; (tw * tw) as usize]);
+    let ptr = crate::bay::room(b.len());
+    unsafe { std::ptr::copy_nonoverlapping(b.as_ptr(), ptr, b.len()); }
+    assert_eq!(crate::bay::load(), 1);
+    // Sector (0, 0, 0, lod=0) spans x=0..64, y=0..64, z=0..64; neighbor sample at x=66 (y=0) lies in interpolation halo -> MUST NOT short-circuit!
+    assert!(!crate::bay::is_uniform_earth_sector(0, 0, 0, 0), "neighbor DEM sample in interpolation halo must block uniform EARTH fast-path");
+    // Sector (2, 0, 2, lod=0) spans x=128..192, z=128..192, y=0..64 where every sample + halo is y=200 -> MUST short-circuit to uniform EARTH!
+    assert!(crate::bay::is_uniform_earth_sector(2, 0, 2, 0), "deep interior sector below flat y=200 plateau must use uniform EARTH fast-path");
+    // Under offline-tools, make_sector on (2, 0, 2, 0) also refreshes scratch so sector_top8 returns 513 (EARTH at y=63), not stale 0.
+    assert_eq!(crate::make_sector(2, 0, 2, 0), 1);
+    assert_eq!(crate::sector_top8(0, 0, 0, 64), (513 << 16) | crate::kinds::kind(crate::kinds::EARTH, crate::kinds::OWN) as u32);
+    reset();
+}

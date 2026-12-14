@@ -152,9 +152,19 @@ pub extern "C" fn make_sector(sx: i32, sy: i32, sz: i32, lod: u32) -> usize {
             && !crate::world_source::has_brickmaps()
             && crate::bay::is_uniform_earth_sector(sx, sy, sz, lod)
         {
+            let earth = kinds::kind(kinds::EARTH, kinds::OWN);
             i.scratch.refused = 0;
+            #[cfg(feature = "offline-tools")]
+            {
+                if i.scratch.cells.len() != tree::CELLS {
+                    i.scratch.cells.resize(tree::CELLS, earth);
+                } else {
+                    i.scratch.cells.fill(earth);
+                }
+                i.scratch.fine_of.clear();
+            }
             i.tree.clear();
-            i.tree.push(kinds::kind(kinds::EARTH, kinds::OWN) as u32);
+            i.tree.push(earth as u32);
             return 1;
         }
         fill_encoded(&mut i.scratch, sx, sy, sz, lod, &i.edits, &mut i.run_buf, &mut i.box_buf);

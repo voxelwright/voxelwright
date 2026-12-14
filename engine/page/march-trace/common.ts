@@ -152,7 +152,7 @@ struct TraceParams {
 `
 /** Shared 64-tree constants, bit helpers, and node lookup routines (used by trace, beam, sun, and shade). */
 export const treeCommonWgsl = (world: World) => {
-  const levels = world.levels
+  const levels = world.levels?.length ? world.levels : [{ grid: world.options.grid }]
   const g0 = levels[0].grid
   const uniform = levels.every((l) => l.grid[0] === g0[0] && l.grid[1] === g0[1] && l.grid[2] === g0[2])
   const slots0 = g0[0] * g0[1] * g0[2]

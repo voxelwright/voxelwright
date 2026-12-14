@@ -286,7 +286,9 @@ impl Field {
         }
         let shrink = if spec.half_res { 2 } else { 1 };
         let dims = spec.body.map(|n| (n as usize).div_ceil(shrink));
-        let n = dims[0] * dims[1] * dims[2];
+        let Some(n) = dims[0].checked_mul(dims[1]).and_then(|v| v.checked_mul(dims[2])) else {
+            return Err(Reject::Size);
+        };
         if n > MAX_TEXELS {
             return Err(Reject::Size);
         }

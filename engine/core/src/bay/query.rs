@@ -3313,8 +3313,9 @@ pub(crate) fn rubble_tile_cols(x0: i32, z0: i32, step: i32, n: usize, out: &mut 
 }
 
 /// True when every cell in unedited sector `(sx, sy, sz, lod)` lies strictly below the ground surface band
-/// (`g - 3 * max(2, cell)`), with all four corners covered by loaded packs and no tunnels/heroes reaching into it,
-/// so the entire sector is guaranteed to be uniform `kind(EARTH, OWN)` (#1654).
+/// (`g - 3 * max(2, cell)`), strictly inside a single loaded pack including the bilinear terrain interpolation
+/// halo (`±gstep`) with no tunnels or heroes reaching into it, so the entire sector is guaranteed to be
+/// uniform `kind(EARTH, OWN)` (#1654).
 pub(crate) fn is_uniform_earth_sector(sx: i32, sy: i32, sz: i32, lod: u32) -> bool {
     let cell = 1i32 << lod;
     let size = (SIDE as i32) << lod;
@@ -3324,34 +3325,44 @@ pub(crate) fn is_uniform_earth_sector(sx: i32, sy: i32, sz: i32, lod: u32) -> bo
     // Highest cell midpoint in this sector (matching `boundary.rs` / `kind_at`).
     let top_mid = sy * size + oy + ((SIDE as i32 - 1) << lod) + cell / 2;
     let earth_margin = 3 * cell.max(2) + 16;
+    let least = least_step(cell);
     STATE.with(|st| state_with_ref(&st.packs, |packs| {
         if packs.is_empty() {
             return false;
         }
+        // Require a single pack to cover the entire sector plus its bilinear interpolation halo (`±gstep`)
+        // so tile seams and gaps between packs never short-circuit; also check any finer overlapping pack
+        // that `pick()` could select for a sub-region.
+        let mut covered_by_one = false;
         let mut lo = i32::MAX;
-        let mut corner_mask = 0u8;
-        let cx = [x0, x1 - 1];
-        let cz = [z0, z1 - 1];
         for p in packs {
-            let wide = (p.gw - 1) * p.gstep;
-            if x1 <= p.gx0 || z1 <= p.gz0 || x0 >= p.gx0 + wide || z0 >= p.gz0 + wide {
+            if p.gstep < least {
                 continue;
             }
-            for ci in 0..4 {
-                let px = cx[ci & 1];
-                let pz = cz[ci >> 1];
-                if px >= p.gx0 && pz >= p.gz0 && px < p.gx0 + wide && pz < p.gz0 + wide {
-                    corner_mask |= 1 << ci;
-                }
+            let wide = (p.gw - 1) * p.gstep;
+            let halo = p.gstep;
+            let px0 = x0 - halo;
+            let pz0 = z0 - halo;
+            let px1 = x1 + halo;
+            let pz1 = z1 + halo;
+            if px1 <= p.gx0 || pz1 <= p.gz0 || px0 >= p.gx0 + wide || pz0 >= p.gz0 + wide {
+                continue;
             }
-            for bz in ((z0 - p.gz0) >> BLOCK).max(0)..=((z1 - 1 - p.gz0) >> BLOCK).min(p.bw - 1) {
-                for bx in ((x0 - p.gx0) >> BLOCK).max(0)..=((x1 - 1 - p.gx0) >> BLOCK).min(p.bw - 1) {
+            if px0 >= p.gx0 && pz0 >= p.gz0 && px1 <= p.gx0 + wide && pz1 <= p.gz0 + wide {
+                covered_by_one = true;
+            }
+            let bz0 = ((pz0 - p.gz0) >> BLOCK).max(0);
+            let bz1 = ((pz1 - 1 - p.gz0) >> BLOCK).min(p.bw - 1);
+            let bx0 = ((px0 - p.gx0) >> BLOCK).max(0);
+            let bx1 = ((px1 - 1 - p.gx0) >> BLOCK).min(p.bw - 1);
+            for bz in bz0..=bz1 {
+                for bx in bx0..=bx1 {
                     let k = (bz * p.bw + bx) as usize;
                     lo = lo.min(p.lows[k] as i32);
                 }
             }
         }
-        if corner_mask != 0b1111 || lo == i32::MAX || lo <= 4 {
+        if !covered_by_one || lo == i32::MAX || lo <= 4 {
             return false;
         }
         if top_mid >= lo - earth_margin {

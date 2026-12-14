@@ -2301,6 +2301,33 @@ export class World {
     }
   }
 
+  private trimUniformBreadcrumbCache(): void {
+    const uniformCap = this.compactL0Enabled
+      ? this.maxBreadcrumbCache * (this.raceLine ? 48 : 8)
+      : (this.raceLine ? 24576 : 16384)
+    while (this.uniformBreadcrumbCache.size > uniformCap) {
+      const oldestKey = this.uniformBreadcrumbCache.keys().next().value
+      if (oldestKey === undefined) break
+      const oldest = this.uniformBreadcrumbCache.get(oldestKey)!
+      this.uniformBreadcrumbCache.delete(oldestKey)
+      this.bumpBreadcrumbCol(oldest.level, oldest.sx, oldest.sz, -1)
+    }
+  }
+
+  private trimTreeBreadcrumbCache(): void {
+    const treeCap = this.compactL0Enabled
+      ? this.maxBreadcrumbCache * (this.raceLine ? 4 : 1)
+      : (this.raceLine ? 8192 : 6144)
+    while (this.breadcrumbCache.size > treeCap) {
+      const oldestKey = this.breadcrumbCache.keys().next().value
+      if (oldestKey === undefined) break
+      const oldest = this.breadcrumbCache.get(oldestKey)!
+      this.breadcrumbCache.delete(oldestKey)
+      this.bumpBreadcrumbCol(oldest.level, oldest.sx, oldest.sz, -1)
+      this.freeCachedEntry(oldest)
+    }
+  }
+
   private parkBreadcrumb(level: Level, slot: number, sx: number, sy: number, sz: number, now: number): boolean {
     if (level.index > 2 || this.maxBreadcrumbCache <= 0) return false
     if (level.state[slot] !== READY || level.previousCore?.[slot] || level.provisional[slot]) return false
@@ -2334,16 +2361,7 @@ export class World {
       })
       if (!hadUniform) this.bumpBreadcrumbCol(level.index, sx, sz, 1, now)
       level.vacate(slot)
-      const uniformCap = this.compactL0Enabled
-        ? this.maxBreadcrumbCache * (this.raceLine ? 48 : 8)
-        : (this.raceLine ? 24576 : 16384)
-      while (this.uniformBreadcrumbCache.size > uniformCap) {
-        const oldestKey = this.uniformBreadcrumbCache.keys().next().value
-        if (oldestKey === undefined) break
-        const oldest = this.uniformBreadcrumbCache.get(oldestKey)!
-        this.uniformBreadcrumbCache.delete(oldestKey)
-        this.bumpBreadcrumbCol(oldest.level, oldest.sx, oldest.sz, -1)
-      }
+      this.trimUniformBreadcrumbCache()
       return true
     }
     if (poolFrac > (this.compactL0Enabled ? 0.82 : 0.88)) return false
@@ -2372,17 +2390,7 @@ export class World {
     level.at[slot] = -1
     level.size[slot] = 0
     level.vacate(slot)
-    const treeCap = this.compactL0Enabled
-      ? this.maxBreadcrumbCache * (this.raceLine ? 4 : 1)
-      : (this.raceLine ? 8192 : 6144)
-    while (this.breadcrumbCache.size > treeCap) {
-      const oldestKey = this.breadcrumbCache.keys().next().value
-      if (oldestKey === undefined) break
-      const oldest = this.breadcrumbCache.get(oldestKey)!
-      this.breadcrumbCache.delete(oldestKey)
-      this.bumpBreadcrumbCol(oldest.level, oldest.sx, oldest.sz, -1)
-      this.freeCachedEntry(oldest)
-    }
+    this.trimTreeBreadcrumbCache()
     return true
   }
 
@@ -3212,14 +3220,7 @@ export class World {
     const count = this.breadcrumbColCounts.get(ck) ?? 0
     if (count < y1 - y0 + 1) return false
     const cutoff = now - this.breadcrumbTtlMs()
-    // O(1) zero-allocation fast path when caches have not been externally mutated (e.g. direct Map.delete in tests).
-    if (
-      this.breadcrumbCache.size === this.trackedTreeBreadcrumbSize
-      && this.uniformBreadcrumbCache.size === this.trackedUniformBreadcrumbSize
-    ) {
-      const oldest = this.breadcrumbColOldest.get(ck)
-      if (oldest !== undefined && oldest >= cutoff) return true
-    }
+    // Verify exact Y-range coverage so a shifted cached vertical span (e.g. [-5, 2]) never masks missing sectors in [-4, 3].
     for (let sy = y0; sy <= y1; sy++) {
       const key = breadcrumbSectorKey(levelIndex, sx, sy, sz)
       const entry = this.breadcrumbCache.get(key) ?? this.uniformBreadcrumbCache.get(key)
@@ -3977,14 +3978,37 @@ export class World {
       this.holdOff.set(colKey, due)
       return
     }
+    // Only allow vertical-halo parking when this reply is still valid and actively awaited by at least one
+    // in-box slot (prevents stale/post-swap replies from leaking back into breadcrumb caches, #1654).
+    let allowVerticalHalo = false
+    if (
+      this.streamHint
+      && answer.level === 0
+      && !answer.lacking
+      && this.maxBreadcrumbCache > 0
+      && !this.jobs.ofOldBuild(answer.id)
+      && this.inBoxXZ(level, answer.sx, answer.sz, 0)
+      && !this.getReach(0, answer.sx, answer.sz).length
+    ) {
+      for (let i = 0; i < answer.sizes.length; i++) {
+        const sy = answer.y0 + i
+        if (!level.holds(answer.sx, sy, answer.sz)) continue
+        if (level.awaits(level.slot(answer.sx, sy, answer.sz), answer.id)) {
+          allowVerticalHalo = true
+          break
+        }
+      }
+    }
+    const haloLo = level.origin[1] - 1
+    const haloHi = level.origin[1] + level.grid[1]
     for (let i = 0; i < answer.sizes.length; i++) {
       const n = answer.sizes[i], sy = answer.y0 + i, from = at
       at += n
       this.stats.made++
       if (!level.holds(answer.sx, sy, answer.sz)) {
-        // Park out-of-box vertical halo sectors (y0-1 / y1+1 from padded L0 asks & staged replies) directly
-        // into the breadcrumb cache so downhill/uphill `oy` shifts restore at 0 ms with zero worker roundtrips (#1654).
-        if (this.streamHint && answer.level === 0 && !answer.lacking && this.maxBreadcrumbCache > 0 && !this.getReach(0, answer.sx, answer.sz).length) {
+        // Park deliberately padded adjacent vertical halo sectors (y0-1 / y1+1) from valid unedited replies
+        // into the breadcrumb cache so downhill/uphill `oy` shifts restore at 0 ms (#1654).
+        if (allowVerticalHalo && (sy === haloLo || sy === haloHi)) {
           const nowPark = performance.now()
           const key = breadcrumbSectorKey(0, answer.sx, sy, answer.sz)
           if (n <= 1) {
@@ -4000,6 +4024,7 @@ export class World {
             const hadUniform = this.uniformBreadcrumbCache.delete(key)
             this.uniformBreadcrumbCache.set(key, { level: 0, sx: answer.sx, sy, sz: answer.sz, at: -1, size: 0, word, high, touchedAt: nowPark, flushEpoch: this.flushEpoch })
             if (!hadUniform) this.bumpBreadcrumbCol(0, answer.sx, answer.sz, 1, nowPark)
+            this.trimUniformBreadcrumbCache()
           } else if (this.pool.used / Math.max(1, this.pool.capacity) < (this.compactL0Enabled ? 0.85 : 0.94)) {
             let room = this.pool.take(n)
             if (room < 0) room = this.evictBreadcrumbCacheFor(n)
@@ -4017,6 +4042,7 @@ export class World {
               }
               this.breadcrumbCache.set(key, { level: 0, sx: answer.sx, sy, sz: answer.sz, at: room, size: n, word: room, high, touchedAt: nowPark, flushEpoch: this.flushEpoch })
               this.bumpBreadcrumbCol(0, answer.sx, answer.sz, 1, nowPark)
+              this.trimTreeBreadcrumbCache()
             }
           }
         }

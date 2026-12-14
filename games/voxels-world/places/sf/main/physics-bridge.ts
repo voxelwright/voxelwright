@@ -740,12 +740,12 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
     // avoids synchronous 8x8x8 `bay_upper_window_at` Wasm scans (40-60 ms spikes) inside `mover.onmessage` (#1654).
     if (cut) change(cut, true, true)
   }
-  const changeTransient = (edits: Edit[], box: Edit['box'], serials: number[], rawBytes: number): void => {
+  const changeTransient = (edits: Edit[], box: Edit['box'], serials: number[], rawBytes: number, skipUpperWindow = false): void => {
     const transient: TransientEditGroup | undefined = manageTransient ? {
       id: nextRetirementId++, age: moverAge, serials, box,
       bytes: Math.max(rawBytes, edits.reduce((sum, edit) => sum + edit.words.byteLength, 0)),
     } : undefined
-    for (const edit of edits) change(transient ? { ...edit, transient } : edit, true, true)
+    for (const edit of edits) change(transient ? { ...edit, transient } : edit, true, skipUpperWindow)
     if (transient) world.pruneTransientEdits()
   }
   /** Cells that bodies have become, waiting to be put in the world together. */
@@ -773,7 +773,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
         for (const r of rowEdits) releaseBuffer(r.words.buffer)
         for (const p of cluster.items) releaseBuffer(p.runs.buffer)
       }
-      changeTransient([all], box, serials, rawBytes)
+      changeTransient([all], box, serials, rawBytes, true)
     }
   }
   /** How far over the biggest body is, in degrees from upright: for a picture taken as a tall thing goes over. */
