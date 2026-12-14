@@ -399,7 +399,7 @@ export function street(o: StreetOptions): Street {
     lights: trafficSys.lights,
     get ms() { return ms + pedSys.peopleMs },
     get ingestErrors() { return world.ingestErrors },
-    get squares() { return world.squares.size },
+    get squares() { return world.squareRecords.size },
     get ready() { return world.roads.size > 0 && models.ready.size > 0 && models.robotaxiModels.size === ROBOTAXI_SERVICES.length },
     get progress() { return world.roads.size + models.ready.size + models.robotaxiModels.size },
     carOfThing: trafficSys.carOfThing,

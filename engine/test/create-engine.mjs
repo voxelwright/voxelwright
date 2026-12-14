@@ -945,6 +945,208 @@ await check('regression (CodeRabbit): live HSM reconcile, out-of-order globals s
   assert.equal(abortCleanups, 1)
 })
 
+await check('regression (#1680): sync & delayed async teardown reentry never self-awaits while external callers wait for full reverse cleanup', async () => {
+  const withTimeout = (promise, label, ms = 500) => Promise.race([
+    promise,
+    new Promise((_, reject) => setTimeout(() => reject(new Error(`${label} deadlocked after ${ms}ms`)), ms)),
+  ])
+
+  // 1. Delayed async reentry inside plugin teardown + concurrent external teardown caller waiting for completion.
+  const order = []
+  const counts = { first: 0, middle: 0, last: 0 }
+  let releaseMiddle
+  const middleGate = new Promise((resolve) => { releaseMiddle = resolve })
+  let releaseLast
+  const lastGate = new Promise((resolve) => { releaseLast = resolve })
+  let externalResolved = false
+  let savedLastCtx = null
+
+  const engine = createEngine({ hsm: { host: null, attach: false } })
+  engine
+    .use({
+      id: 'first',
+      teardown: async (ctx) => {
+        counts.first++
+        order.push('first:start')
+        // Sync reentry via both ctx.engine and outer engine before yielding must return immediately.
+        const syncOuter = engine.teardown()
+        const syncCtx = ctx.engine.teardown()
+        await syncOuter
+        await syncCtx
+        await Promise.resolve()
+        await ctx.engine.teardown()
+        order.push('first:end')
+      },
+    })
+    .use({
+      id: 'middle',
+      teardown: async (ctx) => {
+        counts.middle++
+        order.push('middle:start')
+        await middleGate
+        await ctx.engine.teardown()
+        order.push('middle:end')
+      },
+    })
+    .use({
+      id: 'last',
+      teardown: async (ctx) => {
+        savedLastCtx = ctx
+        counts.last++
+        order.push('last:start')
+        await Promise.resolve()
+        order.push('last:after-microtask')
+        // Delayed reentry after yielding a microtask must NOT self-await outer teardownPromise.
+        await ctx.engine.teardown()
+        order.push('last:after-reentry')
+        await lastGate
+        order.push('last:end')
+      },
+    })
+
+  await engine.boot()
+  const td1 = engine.teardown()
+  // Yield so `last` is suspended past its microtask and waiting on `lastGate`.
+  await Promise.resolve()
+  await Promise.resolve()
+  assert.equal(engine.state, 'stopping')
+  assert.deepEqual(order, ['last:start', 'last:after-microtask', 'last:after-reentry'])
+
+  // Independent concurrent external caller joins while `last` is suspended and MUST wait for actual completion.
+  const td2 = engine.teardown()
+  assert.equal(td2, td1)
+  void td2.then(() => { externalResolved = true })
+  await Promise.resolve()
+  await Promise.resolve()
+  assert.equal(externalResolved, false, 'external teardown() caller must not resolve while plugins are still tearing down')
+
+  // Let `last` finish so `middle` starts; once `last` settled, calling teardown() on its saved ctx waits for completion.
+  releaseLast()
+  await Promise.resolve()
+  await Promise.resolve()
+  await Promise.resolve()
+  assert.ok(order.includes('middle:start'))
+  let postSettleResolved = false
+  const postSettleP = savedLastCtx.engine.teardown()
+  void postSettleP.then(() => { postSettleResolved = true })
+  await Promise.resolve()
+  assert.equal(postSettleResolved, false, 'post-settle call on saved teardown ctx must still wait for remaining plugins')
+  assert.equal(externalResolved, false)
+
+  releaseMiddle()
+  await withTimeout(Promise.all([td1, td2, postSettleP]), 'delayed async reentry shutdown')
+  assert.equal(engine.state, 'stopped')
+  assert.equal(externalResolved, true)
+  assert.equal(postSettleResolved, true)
+  assert.deepEqual(counts, { first: 1, middle: 1, last: 1 })
+  assert.deepEqual(order, [
+    'last:start',
+    'last:after-microtask',
+    'last:after-reentry',
+    'last:end',
+    'middle:start',
+    'middle:end',
+    'first:start',
+    'first:end',
+  ])
+
+  // Idempotent subsequent call does not re-run any plugin teardown.
+  await engine.teardown()
+  assert.deepEqual(counts, { first: 1, middle: 1, last: 1 })
+
+  // 2. Failures combined with delayed reentry: all remaining plugins clean up exactly once and external callers share AggregateError.
+  const errOrder = []
+  const errCounts = { a: 0, b: 0, c: 0 }
+  const eErr = createEngine({ hsm: { host: null, attach: false } })
+  eErr
+    .use({
+      id: 'a',
+      teardown: async (ctx) => {
+        errCounts.a++
+        errOrder.push('a')
+        await Promise.resolve()
+        await ctx.engine.teardown()
+        throw new Error('err-a')
+      },
+    })
+    .use({
+      id: 'b',
+      teardown: () => {
+        errCounts.b++
+        errOrder.push('b')
+      },
+    })
+    .use({
+      id: 'c',
+      teardown: async (ctx) => {
+        errCounts.c++
+        errOrder.push('c')
+        await Promise.resolve()
+        await ctx.engine.teardown()
+        throw new Error('err-c')
+      },
+    })
+  await eErr.boot()
+  const errTd1 = eErr.teardown()
+  await Promise.resolve()
+  const errTd2 = eErr.teardown()
+  assert.equal(errTd1, errTd2)
+  await withTimeout(
+    assert.rejects(
+      () => errTd1,
+      (err) => err instanceof AggregateError && err.errors.map((e) => e.message).join(',') === 'err-c,err-a',
+    ),
+    'error teardown 1',
+  )
+  await assert.rejects(
+    () => errTd2,
+    (err) => err instanceof AggregateError && err.errors.map((e) => e.message).join(',') === 'err-c,err-a',
+  )
+  assert.equal(eErr.state, 'stopped')
+  assert.deepEqual(errOrder, ['c', 'b', 'a'])
+  assert.deepEqual(errCounts, { a: 1, b: 1, c: 1 })
+
+  // 3. Delayed async reentry inside rollback teardown when teardown() interrupts boot().
+  const rbOrder = []
+  let releaseBootGate
+  const bootGate = new Promise((resolve) => { releaseBootGate = resolve })
+  const eRb = createEngine({ hsm: { host: null, attach: false } })
+  eRb
+    .use({
+      id: 'rb-1',
+      boot: () => { rbOrder.push('boot:1') },
+      teardown: () => { rbOrder.push('teardown:1') },
+    })
+    .use({
+      id: 'rb-2',
+      boot: () => { rbOrder.push('boot:2') },
+      teardown: async (ctx) => {
+        rbOrder.push('teardown:2:start')
+        await Promise.resolve()
+        await ctx.engine.teardown()
+        rbOrder.push('teardown:2:end')
+      },
+    })
+    .use({
+      id: 'rb-3',
+      boot: async () => {
+        rbOrder.push('boot:3:wait')
+        await bootGate
+      },
+    })
+  const rbBootP = eRb.boot()
+  await Promise.resolve()
+  const rbTd1 = eRb.teardown()
+  await Promise.resolve()
+  const rbTd2 = eRb.teardown()
+  assert.equal(rbTd1, rbTd2)
+  await withTimeout(assert.rejects(() => rbBootP, /teardown\(\) was called during boot/), 'boot rollback abort')
+  await withTimeout(Promise.all([rbTd1, rbTd2]), 'boot rollback teardown')
+  releaseBootGate()
+  assert.equal(eRb.state, 'stopped')
+  assert.deepEqual(rbOrder, ['boot:1', 'boot:2', 'boot:3:wait', 'teardown:2:start', 'teardown:2:end', 'teardown:1'])
+})
+
 console.log(`\ncreate-engine: ${checks - failures.length}/${checks} passed`)
 if (failures.length) {
   console.error(`FAILURES: ${failures.join(', ')}`)
