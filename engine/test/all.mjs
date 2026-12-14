@@ -453,6 +453,7 @@ let checks = [
   ['racing-abilities', 'node', ['test/racing-abilities.mjs'], false],
   ['racing-ui', 'node', ['test/racing-ui.mjs'], false],
   ['racing-feature', 'node', ['test/racing-feature.mjs'], false],
+  ['racing-keys', 'node', ['--test', '../games/voxels-world/test/racing-keys.mjs'], false, here, { noCore: true }],
   ['racing-rivals', 'node', ['../kits/test/racing-rivals.mjs'], false],
   ['racing-traffic', 'node', ['../kits/test/racing-traffic.mjs'], false],
   ['race-pilot', 'node', ['test/race-pilot.mjs'], false],
