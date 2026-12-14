@@ -223,7 +223,8 @@ export const QUALITY_SPECS: Readonly<Record<QualityTier, QualitySpec>> = {
     envProbeSize: 64,
     motionBlur: false,
     minRenderScale: 0.8,
-    emergencyMinRenderScale: EMERGENCY_DESKTOP_MIN_SCALE,
+    // `min` already caps the canvas at 480k px: do not drop further into ~145k px mush (#1704).
+    emergencyMinRenderScale: 0.8,
     sunSide: 512,
     contactShadows: false,
     ambientAir: false,
@@ -403,9 +404,9 @@ export function qualitySpecFor(tier: QualityTier, phone = false): QualitySpec {
     // Keep 3x DPR phones in the sharp ~1.3–1.6M px (~2x Retina) band: med caps canvas to 1.44M px (0.95x -> 1.30M px),
     // high/ultra cap to 1.60M px (0.90x -> 1.30M px) — never 0.5x mush (#1598, #1600).
     minRenderScale: phoneMed ? 0.95 : 0.9,
-    // Allow emergency over-budget escape down to 0.55x (~436–484k rendered px) only if all quality steps are shed
-    // and GPU time remains severely below playable rate (< 24 fps) (#1704).
-    emergencyMinRenderScale: EMERGENCY_PHONE_MIN_SCALE,
+    // Allow emergency over-budget escape down to 0.55x (~436–484k rendered px) on non-min tiers only if all quality
+    // steps are shed and GPU time stays below 24 fps; `min` is already capped at 480k px (#1704).
+    emergencyMinRenderScale: phoneMin ? 0.9 : EMERGENCY_PHONE_MIN_SCALE,
     sunSide: Math.min(s.sunSide, 512),
     contactShadows: false,
     ambientAir: false,

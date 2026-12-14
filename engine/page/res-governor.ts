@@ -233,10 +233,12 @@ export interface GovernorConfig {
   readonly shedStepHold: number
   /** Emergency over-budget escape (#1704): GPU time must exceed `max(budget * emergencyRatio, emergencyFloorMs)` while all active quality steps are shed at the crisp floor... */
   readonly emergencyRatio: number
-  /** ...and be slower than this playable frame-time ceiling (ms; default `1000 / 24`, so a crisp 30 fps floor never drops while < 24 fps overload escapes)... */
+  /** ...and be slower than this playable frame-time ceiling (ms; default `1000 / 24`, so both 60 fps and 30 fps locks escape below 24 fps while 30 fps holds crisp)... */
   readonly emergencyFloorMs: number
-  /** ...for this many milliseconds before unlocking `range.emergencyMin` (#1704). */
+  /** ...for this many milliseconds of raw over-threshold frames before unlocking `range.emergencyMin` (#1704). */
   readonly emergencyDwellMs: number
+  /** Initial calm dwell (ms) in unclocked emergency mode before probing back to `crispFloor` (backs off exponentially up to 8x if emergency immediately re-trips, #1704). */
+  readonly emergencyProbeMs: number
 }
 
 export const GOVERNOR_DEFAULTS: GovernorConfig = {
@@ -287,9 +289,10 @@ export const GOVERNOR_DEFAULTS: GovernorConfig = {
   fitSpan: 0.05,
   shedFirst: true,
   shedStepHold: 45,
-  emergencyRatio: 1.35,
+  emergencyRatio: 1.25,
   emergencyFloorMs: 1000 / 24,
   emergencyDwellMs: 1500,
+  emergencyProbeMs: 10_000,
 }
 
 /** One frame's signals (see the header). */
@@ -353,8 +356,10 @@ export interface Governor {
   /** The smoothed GPU cost per unit of scale squared, ms, and of the output-size passes, ms (0 before a sample). */
   readonly costPerScale2: number
   readonly fixedMs: number
-  /** Active minimum render scale floor (`emergencyMin` while emergency escape is active, else `crispFloor`). */
+  /** Normal crisp minimum render scale floor (`driveMin` in `drive` role when set, else `range.min`). Kept as `floor` so the auto-settler stays active during emergency escape (#1704). */
   readonly floor: number
+  /** Effective minimum render scale floor currently enforced by the governor (`emergencyMin` while emergency escape is active, else `crispFloor`). */
+  readonly activeFloor: number
   /** Normal crisp minimum render scale floor (`driveMin` in `drive` role when set, else `range.min`). */
   readonly crispFloor: number
   /** True while the governor has unlocked `range.emergencyMin` under sustained severe GPU overload (#1704). */
@@ -432,7 +437,7 @@ export function createGovernor(range: GovernorRange, config: Partial<GovernorCon
   const ALL_STEPS_MASK = (1 << ALL) - 1
   let r = range
   let role: GovernorRole = 'drive', wantRole: 'drive' | 'guard' = 'drive', pinned = false
-  let emergencyActive = false, emergencyRunMs = 0, emaGpuIntervalMs = 0
+  let emergencyActive = false, emergencyRunMs = 0, emergencyCalmMs = 0, emergencyRetryMs = c.emergencyProbeMs, sinceEmergencyExitMs = 1e9
   const ceiling = () => (wantRole === 'guard' ? Math.min(r.max, r.quality) : r.max)
   const crispFloor = () => (wantRole === 'drive' ? Math.min(r.min, r.driveMin ?? r.min) : r.min)
   const emergencyFloor = () => (r.emergencyMin !== undefined && Number.isFinite(r.emergencyMin) ? Math.min(crispFloor(), Math.max(0.25, r.emergencyMin)) : crispFloor())
@@ -666,17 +671,13 @@ export function createGovernor(range: GovernorRange, config: Partial<GovernorCon
     if (taught) {
       late += ((lateNow ? 1 : 0) - late) * c.lateWeight
       miss += ((lateNow ? 1 : 0) - miss) * c.missWeight
-      if (!cpuBound) {
-        const sampleMs = Math.min(f.intervalMs, 250)
-        emaGpuIntervalMs = emaGpuIntervalMs === 0 ? sampleMs : emaGpuIntervalMs + (sampleMs - emaGpuIntervalMs) * 0.15
-      }
     }
   }
 
   /**
    * Emergency over-budget escape (#1704): once every active quality step is shed and scale is pinned at `crispFloor`,
-   * sustained severe GPU overload (`> max(budget * emergencyRatio, emergencyFloorMs)`) for `emergencyDwellMs` unlocks
-   * `range.emergencyMin` so play stays responsive instead of deadlocking at 9–14 fps.
+   * sustained severe GPU overload (`> max(budget * emergencyRatio, emergencyFloorMs)` — exact `< 24 fps` at both
+   * 60 fps and 30 fps budgets) across raw non-CPU-bound frames for `emergencyDwellMs` unlocks `range.emergencyMin`.
    */
   const checkEmergency = (f: GovernorFrame, budget: number, wholeMode: boolean): boolean => {
     if (emergencyActive) return false
@@ -686,18 +687,24 @@ export function createGovernor(range: GovernorRange, config: Partial<GovernorCon
     }
     const severeMs = Math.max(budget * c.emergencyRatio, c.emergencyFloorMs)
     const canTakeSlowerLock = c.returnPicture && (wholeMode || clocked) && budget + 1e-3 < slowestOf(f)
+    // On unclocked interval steering, require each counted frame's raw interval to exceed `severeMs` (never a lagging EMA)
+    // so short frame hitches decay immediately instead of tripping emergency mode (#1704).
     const severe = !canTakeSlowerLock && (wholeMode
       ? costAt(scale) > severeMs
-      : taught && emaGpuIntervalMs > severeMs && late > c.lateShare)
+      : taught && f.intervalMs > severeMs && late > c.lateShare)
     if (severe) {
       emergencyRunMs += dt
       if (emergencyRunMs >= c.emergencyDwellMs) {
+        if (sinceEmergencyExitMs < 5000) {
+          emergencyRetryMs = Math.min(c.emergencyProbeMs * 8, emergencyRetryMs * 2)
+        }
         emergencyActive = true
         emergencyRunMs = 0
+        emergencyCalmMs = 0
         return true
       }
     } else if (wholeMode || taught) {
-      emergencyRunMs = Math.max(0, emergencyRunMs - dt)
+      emergencyRunMs = Math.max(0, emergencyRunMs - dt * 2)
     }
     return false
   }
@@ -916,6 +923,9 @@ export function createGovernor(range: GovernorRange, config: Partial<GovernorCon
     if (emergencyActive && scale >= crispFloor() - 1e-6 && costAt(scale) <= aim(budget) * (1 + c.dropBand)) {
       emergencyActive = false
       emergencyRunMs = 0
+      emergencyCalmMs = 0
+      emergencyRetryMs = c.emergencyProbeMs
+      sinceEmergencyExitMs = 1e9
     }
     if (checkEmergency(f, budget, true)) {
       sinceChange = Math.max(sinceChange, c.minChangeFrames)
@@ -1049,8 +1059,36 @@ export function createGovernor(range: GovernorRange, config: Partial<GovernorCon
     if (emergencyActive && (scale > crispFloor() + 1e-6 || (scale >= crispFloor() - 1e-6 && (!lastRaise || heldASecond)))) {
       emergencyActive = false
       emergencyRunMs = 0
+      emergencyCalmMs = 0
+      emergencyRetryMs = c.emergencyProbeMs
+      sinceEmergencyExitMs = 1e9
     }
     if (f.calm) return false
+    if (!emergencyActive) {
+      sinceEmergencyExitMs = Math.min(1e9, sinceEmergencyExitMs + dt)
+      if (sinceEmergencyExitMs >= 5000 && emergencyRunMs === 0) emergencyRetryMs = c.emergencyProbeMs
+    } else if (taught && !cpuBound) {
+      // Evidence-based exit for unclocked 60 fps budgets where a 30-40 fps device never climbs back to `crispFloor`:
+      // once emergency frames stay cleanly playable (`<= severeMs`) for `emergencyRetryMs`, probe back to `crispFloor`
+      // (with exponential backoff if overload immediately re-trips, #1704).
+      const severeMs = Math.max(budget * c.emergencyRatio, c.emergencyFloorMs)
+      if (f.intervalMs <= severeMs) {
+        emergencyCalmMs += dt
+        if (emergencyCalmMs >= emergencyRetryMs) {
+          emergencyActive = false
+          emergencyRunMs = 0
+          emergencyCalmMs = 0
+          sinceEmergencyExitMs = 0
+          climbing = false
+          lastRaise = false
+          late = 0
+          hold = 0
+          return setScale(crispFloor())
+        }
+      } else {
+        emergencyCalmMs = 0
+      }
+    }
     if (given) {
       // Let go when frames come at the mode's rate by themselves; else the floor is asked again when that is due.
       const onBase = f.intervalMs <= lateOver(f, f.budgetMs)
@@ -1255,7 +1293,7 @@ export function createGovernor(range: GovernorRange, config: Partial<GovernorCon
   const step = (f: GovernorFrame): boolean => {
     // While the world arrives, readings are of a frame that will not last and late frames are the loading's. (The
     // readings of its last frames come a few frames after it: they are let go by too.)
-    if (role === 'off' || f.arriving) { pending = false; arrived = 4; emergencyRunMs = 0; emaGpuIntervalMs = 0; return visiting > 0 && role !== 'off' ? callOff() : false }
+    if (role === 'off' || f.arriving) { pending = false; arrived = 4; emergencyRunMs = 0; emergencyCalmMs = 0; return visiting > 0 && role !== 'off' ? callOff() : false }
     if (arrived > 0) { arrived--; pending = false }
     tk = f.calm ? 1 : clamp(Math.round(f.intervalMs / f.budgetMs), 1, 4)
     dt = f.calm ? 0 : Math.min(f.intervalMs, 250)
@@ -1307,7 +1345,8 @@ export function createGovernor(range: GovernorRange, config: Partial<GovernorCon
     get changes() { return changes },
     get costPerScale2() { return k },
     get fixedMs() { return fixed },
-    get floor() { return floor() },
+    get floor() { return crispFloor() },
+    get activeFloor() { return floor() },
     get crispFloor() { return crispFloor() },
     get emergency() { return emergencyActive },
     get lateShare() { return late },
@@ -1320,7 +1359,7 @@ export function createGovernor(range: GovernorRange, config: Partial<GovernorCon
       // A new floor or ceiling (another tier, another upscaler) is another machine to the floor's verdict: it is asked afresh.
       if (fresh || Math.abs(crispFloor() - lo) > 1e-6 || Math.abs(ceiling() - hi) > 1e-6 || Math.abs(emergencyFloor() - em) > 1e-6) {
         if (visiting > 0) shed = savedShed
-        emergencyActive = false; emergencyRunMs = 0; emaGpuIntervalMs = 0
+        emergencyActive = false; emergencyRunMs = 0; emergencyCalmMs = 0; emergencyRetryMs = c.emergencyProbeMs; sinceEmergencyExitMs = 1e9
         settle()
         sinceVisit = 1e9
       }
@@ -1335,7 +1374,7 @@ export function createGovernor(range: GovernorRange, config: Partial<GovernorCon
       if (pinned) return
       role = next
       shed = 0; late = 0; miss = 0; missRun = 0; calmRun = 0; raiseRun = 0; overMinRun = 0; shedRun = 0; restoreRun = 0; measureIn = 0; measuredStep = -1
-      emergencyActive = false; emergencyRunMs = 0; emaGpuIntervalMs = 0
+      emergencyActive = false; emergencyRunMs = 0; emergencyCalmMs = 0; emergencyRetryMs = c.emergencyProbeMs; sinceEmergencyExitMs = 1e9
       settle()
       // Quality rests at its ceiling; Performance starts from where it was (or its floor on an exhausted fallback lock) and finds its level.
       scale = next === 'guard' ? ceiling() : startAtFloor ? floor() : clamp(scale, floor(), ceiling())
@@ -1346,7 +1385,7 @@ export function createGovernor(range: GovernorRange, config: Partial<GovernorCon
       role = 'off'
       shed = 0
       scale = at
-      emergencyActive = false; emergencyRunMs = 0; emaGpuIntervalMs = 0
+      emergencyActive = false; emergencyRunMs = 0; emergencyCalmMs = 0; emergencyRetryMs = c.emergencyProbeMs; sinceEmergencyExitMs = 1e9
       settle()
     },
     unpin() {

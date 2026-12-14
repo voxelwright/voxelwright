@@ -867,8 +867,16 @@ await okAsync('createGraphicsSettings (#1598): upscaler presets keep governor ac
       // 3b. Severe sustained <24 fps overload (60 ms) after passes are shed unlocks emergency escape (#1704) instead of deadlocking.
       for (let i = 0; i < 120; i++) ctrl.steer(16.67, 60, false, 4, false, 4)
       assert.equal(pacing.governor.emergency, true, 'sustained <24 fps overload after shed exhaustion unlocks emergency escape (#1704)')
+      assert.equal(pacing.governor.floor, CRISP_PHONE_MED_MIN_SCALE, 'governor.floor stays at crispFloor so auto-settler stays active')
+      assert.equal(pacing.governor.activeFloor, 0.55, 'governor.activeFloor drops to 0.55 during emergency escape')
       assert.ok(ctrl.scale < CRISP_PHONE_MED_MIN_SCALE - 0.05, `emergency escape lowers scale below crisp floor (saw ${ctrl.scale})`)
       assert.ok(ctrl.scale >= 0.55 - 1e-6, `emergency escape stays bounded >= 0.55 (saw ${ctrl.scale})`)
+
+      // 3b2. Phone `min` (fastShade, already 480k px capped) does not unlock emergency scaling down into 145k px mush.
+      const phoneMin = makeCtrl({ phone: true, budgetTier: 'phone', tier: 'min', dpr: 2, cssW: 1366, cssH: 992, canTime: false })
+      for (let i = 0; i < 160; i++) phoneMin.ctrl.steer(16.67, 60, false, 4, false, 4)
+      assert.equal(pacing.governor.emergency, false, 'phone min (480k px) does not enter emergency scale-down below 0.90')
+      assert.ok(phoneMin.ctrl.scale >= 0.9 - 1e-6, `phone min holds 0.90 floor (saw ${phoneMin.ctrl.scale})`)
 
       // 3c. Selecting 'quality' preset on phone while Dynamic Resolution ON keeps governor active and actively sheds under 20 fps load.
       const phonePreset = makeCtrl({ phone: true, budgetTier: 'phone', tier: 'med', dpr: 3, cssW: 440, cssH: 956, canTime: false })

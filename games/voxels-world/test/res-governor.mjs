@@ -1358,7 +1358,8 @@ assert.equal(typeof createGovernor(RANGE).lockMs, 'number', 'lock: the governor 
     assert.equal(shedExhaustedAtCrisp, true, 'iPad #1704: exhausts active quality steps at crisp floor 0.90 BEFORE emergency escape')
     assert.ok(enteredEmergencyAt >= 0, 'iPad #1704: engages emergency escape after sustained <24 fps overload at crisp floor')
     assert.equal(g.emergency, true, 'iPad #1704: governor.emergency is true during severe overload')
-    assert.equal(g.floor, 0.55, `iPad #1704: active floor unlocks to emergencyMin 0.55 (got ${g.floor})`)
+    assert.equal(g.floor, 0.9, `iPad #1704: governor.floor stays at crispFloor 0.90 so auto-settler stays active (got ${g.floor})`)
+    assert.equal(g.activeFloor, 0.55, `iPad #1704: activeFloor unlocks to emergencyMin 0.55 (got ${g.activeFloor})`)
     assert.ok(minScale <= 0.65, `iPad #1704: scale drops well below 0.90 lock to restore playability (saw minScale=${minScale})`)
     assert.ok(escapedMs < 45, `iPad #1704: frame time improves from ~77 ms into playable range (saw ${escapedMs.toFixed(1)} ms)`)
 
@@ -1380,6 +1381,7 @@ assert.equal(typeof createGovernor(RANGE).lockMs, 'number', 'lock: the governor 
     }
     assert.equal(g.emergency, false, 'iPad #1704: exits emergency mode once scale recovers and holds above crispFloor')
     assert.equal(g.floor, 0.9, `iPad #1704: crisp floor 0.90 restored after recovery (got ${g.floor})`)
+    assert.equal(g.activeFloor, 0.9, `iPad #1704: activeFloor restored to 0.90 after recovery (got ${g.activeFloor})`)
     assert.equal(g.scale, 1.0, `iPad #1704: recovers all the way to 1.00 (got ${g.scale})`)
     assert.equal(g.shed, 0, `iPad #1704: restores all shed passes to 0 (got ${g.shed})`)
     console.log(`res-governor #1704 iPad escape: shed 0->4->5 at 0.90, escaped at frame ${enteredEmergencyAt} to ${minScale} (${escapedMs.toFixed(1)} ms vs 77 ms deadlock), recovered to 1.00/0`)
@@ -1418,7 +1420,8 @@ assert.equal(typeof createGovernor(RANGE).lockMs, 'number', 'lock: the governor 
       g.frame({ budgetMs: B60, intervalMs: Math.max(B60, ms), workCpuMs: 4, refreshMs: B60, slowestMs: 2 * B60 })
     }
     assert.equal(g.emergency, true, 'whole-cost severe overload engages emergency escape after 30 fps lock is exhausted')
-    assert.equal(g.floor, 0.5)
+    assert.equal(g.floor, 0.8, 'whole-cost floor stays at crispFloor 0.80 so settler remains active')
+    assert.equal(g.activeFloor, 0.5)
     assert.ok(g.scale <= 0.6, `whole-cost emergency drops scale below 0.80 into playable 30 fps range (got ${g.scale})`)
     // Clear load -> returns smoothly to crisp floor and exits emergency
     for (let i = 0; i < 900; i++) {
@@ -1431,8 +1434,58 @@ assert.equal(typeof createGovernor(RANGE).lockMs, 'number', 'lock: the governor 
     }
     assert.equal(g.emergency, false, 'whole-cost exits emergency once scale recovers above crispFloor 0.80')
     assert.equal(g.floor, 0.8)
+    assert.equal(g.activeFloor, 0.8)
     assert.ok(g.scale >= 0.95, `whole-cost recovers scale cleanly (got ${g.scale})`)
     console.log(`res-governor #1704 whole-cost escape: unlocked 0.50 under 55 ms load, recovered to ${g.scale} (emergency=${g.emergency})`)
+  }
+
+  // 36d. Short hitch at 60 fps budget: 6 frames of 180 ms on a 34 ms/frame floor must NOT trip emergency mode.
+  {
+    const g = createGovernor(IPAD_ULTRA, { shedFirst: true })
+    // Settle to crisp floor 0.90 with all passes shed on steady 34 ms frames
+    for (let i = 0; i < 260; i++) g.frame({ budgetMs: B60, intervalMs: 34, workCpuMs: 4, refreshMs: B60 })
+    assert.equal(g.emergency, false)
+    assert.equal(g.scale, 0.9)
+    // Inject 6-frame 180 ms hitch (1080 ms < 1500 ms dwell), followed by steady 34 ms frames
+    for (let i = 0; i < 6; i++) g.frame({ budgetMs: B60, intervalMs: 180, workCpuMs: 4, refreshMs: B60 })
+    for (let i = 0; i < 120; i++) g.frame({ budgetMs: B60, intervalMs: 34, workCpuMs: 4, refreshMs: B60 })
+    assert.equal(g.emergency, false, '6-frame 180 ms hitch on 34 ms floor never trips emergency mode')
+    assert.equal(g.scale, 0.9, `hitch holds crisp floor 0.90 (got ${g.scale})`)
+  }
+
+  // 36e. Partial recovery at 60 fps budget: temporary 75 ms spike trips emergency, then load eases to 25 ms at 0.90
+  //      (still > 16.67 ms 60 fps budget, so normal climb never triggers); timed probe-back exits emergency and holds 0.90.
+  {
+    const g = createGovernor(IPAD_ULTRA, { shedFirst: true })
+    for (let i = 0; i < 180; i++) {
+      const s = g.scale
+      const ms = 12 + 80 * s * s
+      g.frame({ budgetMs: B60, intervalMs: ms, workCpuMs: 4, refreshMs: B60 })
+    }
+    assert.equal(g.emergency, true, 'temporary spike enters emergency mode')
+    assert.ok(g.scale < 0.85, `emergency lowered scale below 0.85 (got ${g.scale})`)
+    // Partial recovery: 25 ms at 0.90 (playable 40 fps, slower than 60 fps budget) for ~15 s
+    for (let i = 0; i < 600; i++) {
+      const s = g.scale
+      const ms = 7 + 22 * s * s
+      g.frame({ budgetMs: B60, intervalMs: ms, workCpuMs: 4, refreshMs: B60 })
+    }
+    assert.equal(g.emergency, false, 'partial 40 fps recovery exits emergency via timed probe-back at 60 fps budget')
+    assert.equal(g.scale, 0.9, `partial recovery returns to crisp floor 0.90 (got ${g.scale})`)
+  }
+
+  // 36f. 30 fps lock threshold matches documented < 24 fps (41.67 ms): steady 44.9 ms (22.3 fps) escapes cleanly.
+  {
+    const B30 = 1000 / 30
+    const g = createGovernor(IPAD_ULTRA, { shedFirst: true })
+    for (let i = 0; i < 240; i++) {
+      const s = g.scale
+      const ms = 10 + 43.1 * s * s // 44.9 ms at 0.90, drops to ~23 ms at 0.55
+      g.frame({ budgetMs: B30, intervalMs: ms, workCpuMs: 4, refreshMs: B60 })
+    }
+    assert.equal(g.emergency, true, 'steady 44.9 ms (22.3 fps) at 30 fps lock escapes below crisp floor (< 24 fps rule)')
+    assert.ok(g.scale < 0.85, `30 fps lock escape lowered scale (got ${g.scale})`)
+    console.log('res-governor #1704 hitch, partial-recovery probe-back & 30 fps <24 fps edge: ok')
   }
 }
 

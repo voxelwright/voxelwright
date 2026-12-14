@@ -116,7 +116,8 @@ export function scaleRangeFor(
   // that preset ceiling so the governor stays active to shed optional passes without dropping below the preset into 0.5x mush.
   const min = Math.min(baseMin, max)
   const driveMin = Math.min(baseDriveMin, max)
-  const emergencyMin = Math.min(min, spec.emergencyMinRenderScale)
+  // `min` / `fastShade` already caps canvas pixels to 480k px; do not shrink further below its crisp floor (#1704).
+  const emergencyMin = (tier === 'min' || fastShade) ? min : Math.min(min, spec.emergencyMinRenderScale)
   const quality = Math.max(min, Math.min(max, BUDGET.qualityRenderScale))
   return {
     min,
