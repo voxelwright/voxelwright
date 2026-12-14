@@ -162,4 +162,4 @@ Each font folder's README has the exact commands for its files. Vox Block and Vo
 
 ### Licence
 
-The Vox fonts are under the SIL Open Font License 1.1, with the copy in each folder's `OFL.txt`. The reserved font names are "Vox", "Vox Block", "Vox Sign", "Vox Sign 2", "Vox Sentence", "Vox Text", "Vox Zakon", "Vox Zakon Text", "Vox Zakon Text Caps" and "Vox Zakon Text Bold". A modified version must be renamed. The kit's code is Apache-2.0 (`engine/kit/LICENSE`), and the keyboard recordings are MIT (`engine/kit/src/core/audio/LICENSE`). `engine/kit/NOTICE` lists all three.
+The Vox fonts are under the SIL Open Font License 1.1, with the copy in each folder's `OFL.txt`. The reserved font names are "Vox", "Vox Block", "Vox Sign", "Vox Sign 2", "Vox Sentence", "Vox Text", "Vox Zakon", "Vox Zakon Text", "Vox Zakon Text Caps" and "Vox Zakon Text Bold". A modified version must be renamed. The kit's code is MPL-2.0 (`engine/kit/LICENSE`), and the keyboard recordings are MIT (`engine/kit/src/core/audio/LICENSE`). `engine/kit/NOTICE` lists all three.

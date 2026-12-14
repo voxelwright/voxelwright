@@ -65,6 +65,6 @@ Run the last command before merging. See the [runner options](guide/check-cli.md
 
 ## Licences
 
-Copyright 2026 Pavlo Zahynailo. Project code carries the [Apache License 2.0](LICENSE). Project documentation and prose carry [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), except for the owner's personal writing in [site/posts](services/site/posts/NOTICE) and [site/writing](services/site/writing/NOTICE), which is all rights reserved. The project's Vox fonts carry the SIL Open Font License 1.1 with reserved names. Third-party works and baked data retain their source terms. See [credits](CREDITS.md), [data licences](DATA-LICENSES.md) and [NOTICE](NOTICE).
+Copyright 2026 Pavlo Zahynailo. Engine, kit, and services code carries the [Mozilla Public License 2.0](LICENSE) (`MPL-2.0`). The Voxels World game — original game code, worlds, authored vehicles, characters, audio, and branding in [games/voxels-world](games/voxels-world/NOTICE) — is all rights reserved. Project documentation and prose carry [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), except for the owner's personal writing in [site/posts](services/site/posts/NOTICE) and [site/writing](services/site/writing/NOTICE), which is all rights reserved. The project's Vox fonts carry the SIL Open Font License 1.1 with reserved names. Third-party works and baked data retain their source terms. See [credits](CREDITS.md), [data licences](DATA-LICENSES.md) and [NOTICE](NOTICE).
 
 Voxelwright and Voxelmorphism are names belonging to Pavlo Zahynailo. Please choose another name for your fork.
