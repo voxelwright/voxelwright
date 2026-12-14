@@ -483,7 +483,7 @@ class MeshBuilder {
       const bl0 = r0[0], br0 = r0[nRing - 1]
       const bl1 = r1[0], br1 = r1[nRing - 1]
       const recess = bl0.y > sill[i] || bl1.y > sill[i + 1]
-      const floor = (x: number, p: {y: number; z: number}, y: number) => [x, y, p.z * 0.55]
+      const floor = (x: number, p: { y: number; z: number }, y: number) => [x, y, p.z * 0.55] as const
       if (recess) {
         for (const [a, b] of [[bl0, bl1], [br0, br1]]) {
           const side = [0, 0, Math.sign(a.z)]
