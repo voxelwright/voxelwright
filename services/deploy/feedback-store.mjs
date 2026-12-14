@@ -29,6 +29,12 @@ export const FEEDBACK_DAILY_AI = 300
 // A report's trace and screenshot are up to 4 MiB in R2. With the bucket expiring objects after 30 days
 // (deploy/README.md), this stays under the 10 GB free tier. Past it a report keeps only its D1 row.
 export const FEEDBACK_DAILY_BLOBS = 75
+// With no R2 bucket bound, the blobs go to D1 (#1735). D1 holds a value or row up to 2 MB (Cloudflare's D1 limits page)
+// and 500 MB a database on the free plan, so each blob is held to 512 KB (a screenshot is typically 64-100 KB, a
+// gzipped trace 12-45 KB) and all of them together to 150 MB, leaving the reports' own rows room.
+export const FEEDBACK_D1_BLOB_MAX_BYTES = 512 * 1024
+export const FEEDBACK_D1_BLOBS_TOTAL_BYTES = 150 * 1024 * 1024
+export const FEEDBACK_D1_BLOB_DAYS = 30
 
 const SCHEMA_STATEMENTS = [
   `CREATE TABLE IF NOT EXISTS feedback_reports (
@@ -92,6 +98,16 @@ const SCHEMA_STATEMENTS = [
   `CREATE INDEX IF NOT EXISTS idx_hotspots_rank ON feedback_hotspots (city_id, max_severity_rank DESC, report_count DESC, last_report_at DESC)`,
   `CREATE INDEX IF NOT EXISTS idx_hotspots_status ON feedback_hotspots (status, city_id, max_severity_rank DESC, report_count DESC)`,
   `CREATE TABLE IF NOT EXISTS feedback_budget (day TEXT PRIMARY KEY, reports INTEGER NOT NULL)`,
+  `CREATE TABLE IF NOT EXISTS feedback_blobs (
+    report_id TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    content_type TEXT NOT NULL,
+    content_encoding TEXT,
+    bytes BLOB NOT NULL,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (report_id, kind)
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_feedback_blobs_created ON feedback_blobs (created_at)`,
 ]
 
 // One row a day. At the cap the upsert changes nothing and returns nothing, so a flood past it writes no rows.
@@ -129,6 +145,36 @@ export async function claimDailyReport(db, day, cap = FEEDBACK_DAILY_REPORTS) {
   const res = await withSchema(db, () => db.prepare(CLAIM_BUDGET_SQL).bind(day, cap).all())
   const n = Number(res?.results?.[0]?.reports)
   return Number.isInteger(n) && n > 0 ? n : null
+}
+
+/**
+ * Keeps a report's blobs in D1 (no R2 bound). Returns what each report column should say: `d1:<kind>/<id>` for a
+ * stored blob, `skip:<reason>` for one dropped (too large, or the table is full), null for none or a fault. Blobs older
+ * than FEEDBACK_D1_BLOB_DAYS are deleted first, as the R2 bucket's expiry would. A fault loses the blobs only.
+ */
+export async function storeBlobsInD1(db, id, createdAt, blobs) {
+  const out = { shot: null, trace: null }
+  try {
+    const cutoff = new Date(Date.parse(createdAt) - FEEDBACK_D1_BLOB_DAYS * 86400000).toISOString()
+    await withSchema(db, () => db.prepare('DELETE FROM feedback_blobs WHERE created_at < ?').bind(cutoff).run())
+    const sum = await db.prepare('SELECT COALESCE(SUM(LENGTH(bytes)), 0) AS n FROM feedback_blobs').all()
+    let total = Number(sum?.results?.[0]?.n) || 0
+    for (const [kind, blob] of Object.entries(blobs)) {
+      if (!blob) continue
+      const size = blob.bytes.byteLength
+      if (size > FEEDBACK_D1_BLOB_MAX_BYTES) { out[kind] = 'skip:too_large'; continue }
+      if (total + size > FEEDBACK_D1_BLOBS_TOTAL_BYTES) { out[kind] = 'skip:d1_full'; continue }
+      await db
+        .prepare('INSERT OR REPLACE INTO feedback_blobs (report_id, kind, content_type, content_encoding, bytes, created_at) VALUES (?, ?, ?, ?, ?, ?)')
+        .bind(id, kind, blob.contentType, blob.contentEncoding ?? null, blob.bytes, createdAt)
+        .run()
+      total += size
+      out[kind] = `d1:${kind}/${id}`
+    }
+  } catch {
+    // The report is still written, without the blobs it could not keep.
+  }
+  return out
 }
 
 /** False only when the binding says this address is over its rate: absent (local, tests) or failing, it lets through. */
@@ -828,7 +874,8 @@ export async function ingestFeedback(request, env, { ctx, fetchImpl = fetch } = 
     return later(503, 3600, STORAGE_DOWN)
   }
   if (nth === null) return later(429, secondsToUtcMidnight(now), 'Today’s reports are full; this one can be sent tomorrow')
-  const r2 = nth <= FEEDBACK_DAILY_BLOBS ? env.FEEDBACK_R2 || null : null
+  const blobsInBudget = nth <= FEEDBACK_DAILY_BLOBS
+  const r2 = blobsInBudget ? env.FEEDBACK_R2 || null : null
   let traceKey = r2 && traceBlob ? `feedback/${spatial.city_id}/${datePrefix}/${id}.${traceBlob.ext}` : null
   let shotKey = r2 && shotBlob ? `feedback/${spatial.city_id}/${datePrefix}/${id}.${shotBlob.ext}` : null
 
@@ -857,6 +904,18 @@ export async function ingestFeedback(request, env, { ctx, fetchImpl = fetch } = 
       : null,
     shotKey ? put(shotKey, shotBlob.bytes, { contentType: shotBlob.contentType }) : null,
   ])
+
+  // No R2 bound: the blobs go to D1 instead. `rowShotKey` and `rowTraceKey` are what the report row says, a dropped
+  // blob included; the hotspot and the classifier only ever get a key that holds something.
+  let rowShotKey = shotKey
+  let rowTraceKey = traceKey
+  if (blobsInBudget && !env.FEEDBACK_R2 && (traceBlob || shotBlob)) {
+    const d1 = await storeBlobsInD1(db, id, createdAt, { shot: shotBlob, trace: traceBlob })
+    rowShotKey = d1.shot
+    rowTraceKey = d1.trace
+    shotKey = d1.shot?.startsWith('d1:') ? d1.shot : null
+    traceKey = d1.trace?.startsWith('d1:') ? d1.trace : null
+  }
 
   const initialBucket = normalizedCategory === 'spot' || normalizedCategory === 'building'
     ? 'spot_wrong'
@@ -900,8 +959,8 @@ export async function ingestFeedback(request, env, { ctx, fetchImpl = fetch } = 
             spatial.street,
             spatial.release_sha,
             spatial.build,
-            traceKey,
-            shotKey,
+            rowTraceKey,
+            rowShotKey,
             traceBlob?.bytes.byteLength ?? 0,
             shotBlob?.bytes.byteLength ?? 0,
             contextJson,
@@ -963,7 +1022,9 @@ export async function ingestFeedback(request, env, { ctx, fetchImpl = fetch } = 
   } catch {
     // Give the claimed place back, so a storage fault does not leave the day's reports spent once storage recovers;
     // not when a blob was stored, which would let the day's uploads pass FEEDBACK_DAILY_BLOBS.
-    if (!traceKey && !shotKey) await db.prepare(RELEASE_BUDGET_SQL).bind(datePrefix).run().catch(() => {})
+    // D1 blobs are deleted with the refused row, so only an R2 blob that stays keeps the place.
+    if (!r2 && (traceKey || shotKey)) await db.prepare('DELETE FROM feedback_blobs WHERE report_id = ?').bind(id).run().catch(() => {})
+    if (!r2 || (!traceKey && !shotKey)) await db.prepare(RELEASE_BUDGET_SQL).bind(datePrefix).run().catch(() => {})
     return later(503, 3600, STORAGE_DOWN)
   }
 
@@ -1001,9 +1062,9 @@ export async function ingestFeedback(request, env, { ctx, fetchImpl = fetch } = 
       id,
       city_id: spatial.city_id,
       grid_cell: spatial.grid_cell,
-      traceKey,
-      shotKey,
-      storage: { d1: true, r2: Boolean(traceKey || shotKey) },
+      traceKey: rowTraceKey,
+      shotKey: rowShotKey,
+      storage: { d1: true, r2: Boolean(r2 && (traceKey || shotKey)), blobs: Boolean(traceKey || shotKey) },
     },
     asyncWork,
   }

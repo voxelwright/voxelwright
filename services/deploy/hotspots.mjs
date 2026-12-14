@@ -144,7 +144,7 @@ function hasApiCredentials(env = process.env) {
   return Boolean(env.ACCESS_JWT || (env.CF_ACCESS_CLIENT_ID && env.CF_ACCESS_CLIENT_SECRET))
 }
 
-function runCfD1Query(dbId, sql, params = [], { exec = execFileSync } = {}) {
+export function runCfD1Query(dbId, sql, params = [], { exec = execFileSync } = {}) {
   const body = JSON.stringify(params.length ? { sql, params } : { sql })
   const out = exec(
     'npx',
