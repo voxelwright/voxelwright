@@ -3403,13 +3403,16 @@ export class World {
         const skirt = !!hint && level.index >= 1 && level.index <= 2 && dist <= 1120 + size * 0.71
         // While driving the ring is 14 m (#1654); the L0 band from there to 28 m that is in view from the eye now is what
         // the late audit counts (20 m) and what a corner or a wide landscape view brings in. It ranks after the nearer
-        // 100 m skirts and ahead of every pre-bake and side fill (#1737): as side fill it came late, and ahead of every
+        // 100 m skirts and ahead of side fill and the deeper pre-bakes (#1737): as side fill it came late, and ahead of every
         // skirt it starved them (stream-late-phone.mjs).
         const viewBand = !!hint && level.index === 0 && !nearL0Ring && !inCone30 && !corridor && dist <= 280 && this.hasFrustum && inF
         const l0SideFill = !!hint && level.index === 0 && !corridor && !inCone30 && !nearL0Ring && !viewBand
         const interior = !!hint && level.index >= 1 && level.index <= 2 && !skirt
+        // A stale column keeps the stale override (columnAskRank: -1) in the band too. The band's farther columns
+        // (2.55+) interleave with the imminent L0 pre-bake (planAhead); holding all of them ahead of it took time from
+        // the skirts again at 35 ms a column (stream-late-phone.mjs).
         const rank = viewBand
-          ? 2.2 + 0.1 * Math.max(0, far)
+          ? (stale ? -1 : 2.2 + 0.1 * Math.max(0, far))
           : l0SideFill
           ? (this.compactL0Enabled ? 5.5 : 4.4) + Math.max(0, far) * 0.15 + (inF ? 0 : 0.6)
           : columnAskRank({ corridor, skirt, interior, inCone30, far, levelIndex: level.index, inFrustum: inF, inDriveCone, movingFast, farFrom: this.farFrom, stale, forwardNear200m, nearL0Ring })
