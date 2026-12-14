@@ -1,9 +1,12 @@
 // Two different release URLs on one real Chrome origin. Count actual tile requests, including
 // Brotli copies. Each reload loses every in-memory table, the cook worker and its Wasm instance.
 import { createHash } from 'node:crypto'
-import { readFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { brotliCompressSync, constants } from 'node:zlib'
+import { bundlePage } from '../sf/bundle.mjs'
+import { junctionsFor } from '../sf/junctions.mjs'
 import { pilotDirectory } from '../serve/studio.mjs'
 import { here, start } from './kit.mjs'
 
@@ -12,6 +15,7 @@ const source = JSON.parse(readFileSync(join(dir, 'manifest.json')))
 const records = Object.entries(source.levels[0].tiles).slice(0, 21)
 const bodies = new Map(records.map(([,r]) => [r.path, brotliCompressSync(readFileSync(join(dir, r.path)), { params: { [constants.BROTLI_PARAM_QUALITY]: 2 } })]))
 const { url, page, check, failures, finish } = await start()
+const out = mkdtempSync(join(tmpdir(), 'vw-offline-'))
 try {
   const p = await page()
   let downloads = 0, cooks = 0, current, json, entries
@@ -66,5 +70,157 @@ try {
     if (visit === 3) check(cooks > 0, 'changed Wasm recooks from cached wire bytes')
     if (visit === 2) check(!cooks, 'warm session never started bay-cook')
   }
+  // A real square, transit routes, a mesh car and the folded city graph. Only the release
+  // and Bay asset servers go away. Each visit gets a fresh page, JS heap and empty Cache Storage.
+  const city = await page()
+  const bundle = await bundlePage({ root: here, out, extra: { offline: 'page/offline.ts' }, fail: why => { throw new Error(why) } })
+  // Run the shipped entry and junction worker. Substitute only the renderer at the point
+  // it would start the game, then drive the readers directly without a GPU.
+  await city.route('**/assets/*', route => {
+    const file = new URL(route.request().url()).pathname.split('/').pop()
+    if (file === bundle.entryFiles.main) return route.fulfill({ contentType: 'text/javascript', body: 'globalThis.started = true' })
+    return route.fulfill({ path: join(out, 'assets', file) })
+  })
+  const square = '551.7_4183.5'
+  const hash = data => createHash('sha256').update(data).digest('hex')
+  const graph = junctionsFor(dir).bytes
+  function release(street) {
+    const files = new Map(), sizes = {}
+    const put = (path, bytes) => {
+      const sha256 = hash(bytes)
+      const wire = brotliCompressSync(bytes, { params: { [constants.BROTLI_PARAM_QUALITY]: 2 } })
+      files.set(path, wire)
+      sizes[sha256] = wire.length
+      return { path, sha256, bytes: bytes.length }
+    }
+    const library = (folder, names) => {
+      const index = JSON.parse(readFileSync(join(dir, folder, 'index.json')))
+      if (folder === 'life') index.life = { [square]: index.life[square] }
+      else index.cars = index.cars.filter(car => car.id === 'patrol')
+      return {
+        index: put(folder + '/index.json', Buffer.from(JSON.stringify(index))),
+        objects: Object.fromEntries(names.map(name => {
+          const path = folder + '/' + name
+          return [name, put(path, readFileSync(join(dir, path)))]
+        })),
+      }
+    }
+    const names = JSON.parse(readFileSync(join(dir, source.names[square].path)))
+    names.names[0] = street
+    const car = JSON.parse(readFileSync(join(dir, 'cars/patrol.json')))
+    const manifest = { version: 1, frame: source.frame, credits: [], levels: [], names: {
+      [square]: put(source.names[square].path, Buffer.from(JSON.stringify(names))),
+    }, life: library('life', [square + '.json', 'transit.json']), cars: library('cars', ['patrol.json', car.heroMesh.url]) }
+    const json = Buffer.from(JSON.stringify(manifest))
+    const pin = put('manifest.json', json)
+    const junctions = put('bay/junctions.bin', graph)
+    const objects = [{ ...junctions, wire: sizes[junctions.sha256] }]
+    for (const [path, file] of [['page/valet/scooter.json', 'page/valet/scooter.json'], ['races/sf-courses.json', 'sf/races/sf-courses.json']]) {
+      const bytes = readFileSync(join(here, file))
+      files.set(path, bytes)
+      objects.push({ path, sha256: hash(bytes), bytes: bytes.length, wire: bytes.length })
+    }
+    const offline = { manifestBytes: json.length, wire: sizes[pin.sha256], objects }
+    const pointer = { version: 1, release: pin.sha256, manifest: 'releases/' + pin.sha256 + '/manifest.json', offline }
+    return { pointer, files, json, wire: { version: 1, sizes } }
+  }
+  const one = release('First St'), two = release('Second St')
+  let active = one, offline = false
+  const calls = []
+  await city.route('**/city-test', route => route.fulfill({ contentType: 'text/html', body:
+    '<script type="application/json" id="realm">' + JSON.stringify({ id: 'sf', world: { bay: '1' }, release: '/current.json',
+      pinned: active.pointer, street: {}, packs: { cars: 'packs/cars.pack', names: 4, life: 4 } }) + '</script>' }))
+  await city.route(/\/(current\.json|releases\/|bay\/|page\/valet\/|races\/)/, route => {
+    const path = new URL(route.request().url()).pathname.replace(/^\/(releases\/[a-f0-9]+\/)?/, '')
+    if (offline) { if (path !== 'current.json') calls.push(path); return route.abort() }
+    if (path === 'current.json') return route.fulfill({ json: active.pointer })
+    if (path === 'manifest.json') return route.fulfill({ body: active.json })
+    if (path === 'wire.json') return route.fulfill({ json: active.wire })
+    calls.push(path)
+    const body = active.files.get(path.replace(/\.br$/, ''))
+    return body ? route.fulfill({ body }) : route.fulfill({ status: 404 })
+  })
+  const install = async pause => {
+    offline = false
+    await city.goto(url + '/city-test')
+    calls.length = 0
+    return city.evaluate(async pause => {
+      const { OfflinePlace } = await import('/page/offline.ts')
+      const { fetchWireCopy } = await import('/page/stored.ts')
+      const staged = Promise.withResolvers()
+      const place = new OfflinePlace({ id: 'sf', name: 'SF', pointer: new URL('/current.json', location.href) }, {
+        tier: 'phone', fetchCopy: async (...args) => {
+          if (pause && String(args[0]).endsWith('manifest.json')) {
+            await staged.promise
+            place.pause()
+            throw new Error('interrupted')
+          }
+          try { return await fetchWireCopy(...args) } finally { staged.resolve() }
+        },
+      })
+      await place.download()
+      return place.snapshot
+    }, pause)
+  }
+  const visit = async (expected, street) => {
+    await city.evaluate(async () => Promise.all((await caches.keys()).map(k => caches.delete(k))))
+    offline = true
+    calls.length = 0
+    await city.goto(url + '/city-test')
+    const got = await city.evaluate(async ({ start, worker }) => {
+      await import(start)
+      if (!globalThis.started) throw new Error('city entry did not run')
+      const bay = await import('/page/bay.ts')
+      const { LOCAL } = await import('/page/local.ts')
+      const { createWalkGraph } = await import('/sf-walks.mjs')
+      const { carsPackFetch } = await import('/page/pack.ts')
+      const { fetchStored } = await import('/page/stored.ts')
+      const { loadJunctionRouter } = await import('/page/junction-graph.ts')
+      const source = await bay.where()
+      const n = source.names[0]
+      const names = await bay.loadNames(n.url, n.square, source.manifest)
+      const life = async file => (await fetchStored(new URL(file, new URL(LOCAL.street.life, location.href)))).json()
+      const index = await life('index.json')
+      const traffic = await life(index.life[n.square].path)
+      const transit = await life(index.transit.path)
+      const graph = createWalkGraph()
+      graph.addSquare(n.square, traffic)
+      const car = carsPackFetch(LOCAL.street.cars, LOCAL.packs)
+      const asset = file => car(new URL(file, new URL(LOCAL.street.cars, location.href)).href)
+      const fleet = await (await asset('index.json')).json()
+      const model = await (await asset(fleet.cars[0].path)).json()
+      const mesh = await (await asset(model.heroMesh.url)).arrayBuffer()
+      const { valetAsset } = await import('/page/valet-assets.ts')
+      const scooter = await (await fetch(valetAsset('scooter.json'))).json()
+      const races = await (await fetch('/races/sf-courses.json')).json()
+      let fromWorker = false
+      const router = await loadJunctionRouter(bay.bayFile('junctions.bin'), { landmarks: 0 }, () => {
+        const w = new Worker(worker, { type: 'module' })
+        w.addEventListener('message', () => { fromWorker = true })
+        return w
+      })
+      const g = router.graph
+      const core = g.edgeFrom.filter((_, e) => router.inCore(e))
+      const route = router.route(core[0], core[Math.floor(core.length / 2)], 'commuter', new Int32Array(512))
+      return { release: source.release, name: names?.names[0], roads: traffic.roads.length, residents: graph.residentCount,
+        transit: transit.routes.length, fleet: fleet.cars.length, mesh: mesh.byteLength, route, fromWorker, scooter: scooter.name, races: Object.keys(races).length }
+    }, { start: bundle.mainScriptHref, worker: '/assets/' + bundle.entryFiles['junction-maker'] })
+    console.log('disconnected', got)
+    check(got.release === expected.pointer.release && got.name === street, 'the installed street name survives a new shell')
+    check(got.roads > 0 && got.residents > 0 && got.transit > 0 && got.fromWorker && got.route > 1 && got.fleet > 0 && got.mesh > 0 && got.scooter && got.races > 0, 'life, routing, cars and mesh load from OPFS')
+    check(!calls.length, 'no city asset requests after cache purge: ' + calls.join(', '))
+  }
+  const first = await install(false)
+  console.log('city install', first.progress, first.usage)
+  check(first.state === 'kept' && first.usage.offline === first.plan.wireBytes + first.plan.objects, 'exact wire bytes plus one flag per file')
+  await visit(one, 'First St')
+  active = two
+  check((await install(true)).state === 'paused', 'interrupted update')
+  check(calls.length === 1 && calls[0].startsWith('names/'), 'only the changed square was staged ' + calls.join())
+  await visit(one, 'First St')
+  const resumed = await install(false)
+  check(resumed.state === 'kept' && calls.join() === 'manifest.json.br', 'resume only fetches the missing manifest ' + calls.join())
+  await visit(two, 'Second St')
 } catch (err) { failures.push(String(err)) }
+finally { rmSync(out, { recursive: true, force: true }) }
 await finish('stream-r3-cache')

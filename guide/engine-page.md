@@ -306,6 +306,8 @@ The SF browser entry, `main.ts`, its `main/` modules and the place-specific feat
 
 ## The app shell
 
+On a bundled SF visit, `offline.ts` checks the installed Place before the page reads the inline realm. It opens the last complete manifest and resolves the city’s static file requests from verified local copies. The junction worker opens the same store. Settings can check the current release and stage changed files while that city remains playable. A newly completed release takes effect on the next visit. See [Keeping a Place on the device](/sf-release#keeping-a-place-on-the-device).
+
 `app-shell.ts` (#1367) lets one page hold the game and the Studio and switch between them without a page load. It owns six routes: `/` (the game), `/studio` (the Studio Hub, `VWS-01`), `/studio/podium`, `/studio/audio`, `/studio/finish` and `/studio/ui-kit`. A trailing slash and `/index.html` are the same route, and `/studio/bootstrap` (the dev server's Studio bridge) is not one.
 
 - **Packs.** Each mode names the packs it needs (`MODE_PACKS`): `ui-core`, `studio-hub`, `studio-finish`, `studio-audio`, `studio-podium`, `studio-ui-kit`, `sf-world-core` and `sf-city-chunks`. A cold visit to a Studio route asks for its own packs and no SF world pack (`coldBootPacks`). Moving between modes fetches only what the next mode is missing (`planDelta`). Heavy packs (the SF world, the Podium) that the next mode does not need are freed. Light ones stay warm.
