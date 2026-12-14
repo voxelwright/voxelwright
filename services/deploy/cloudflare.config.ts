@@ -10,22 +10,14 @@ import { bindings, defineConfig } from "cf/config";
 import { AUDIO_WORKER_ROUTES, LEGACY_WORLD_HOSTS, STUDIO_PREFIX } from "./public-routes.mjs";
 import site from "../site/site.config.mjs";
 import { PAGE_ROUTE_PATTERNS } from "../site/lib/paths.mjs";
+import { feedbackDbFor } from "./feedback-db.mjs";
 
-const PROD_FEEDBACK_DB_ID = "3b394a2f-5733-4822-bc01-3be5bfc7e57d";
-const PROD_FEEDBACK_DB_NAME = "voxelwright-feedback";
-// Dev's own database, so test reports never mix with players'. Kept here, not in a repository variable: while the id
-// lived only there and nobody set it, every report filed on dev.voxels.world got 503 (#1187).
-const DEV_FEEDBACK_DB_ID = "1bba7889-2686-4abb-9984-ef29579554da";
-const DEV_FEEDBACK_DB_NAME = "voxelwright-feedback-dev";
 
 function buildWorldWorker({ dev, feedbackR2 }) {
   // An unset repository variable reaches the deploy as an empty string.
-  const devFeedbackDbId = (process.env.DEV_FEEDBACK_DB_ID || "").trim() || DEV_FEEDBACK_DB_ID;
-  const devFeedbackDbName = (process.env.DEV_FEEDBACK_DB_NAME || "").trim() || DEV_FEEDBACK_DB_NAME;
   const devFeedbackR2Name = (process.env.DEV_FEEDBACK_R2_NAME || "").trim();
-  const feedbackDb = dev
-    ? bindings.d1({ id: devFeedbackDbId, name: devFeedbackDbName })
-    : bindings.d1({ id: PROD_FEEDBACK_DB_ID, name: PROD_FEEDBACK_DB_NAME });
+  // The same database migrate.mjs migrates before this Worker deploys (publish.sh).
+  const feedbackDb = bindings.d1(feedbackDbFor(dev ? "dev" : "production"));
   const feedbackBucket = dev
     ? (feedbackR2 && devFeedbackR2Name ? bindings.r2({ name: devFeedbackR2Name }) : null)
     : (feedbackR2 ? bindings.r2({ name: "voxelwright-feedback" }) : null);
