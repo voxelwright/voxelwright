@@ -364,12 +364,15 @@ class MeshBuilder {
     lowerUv: readonly [number, number] = UV_PAINT,
     opts: { readonly crown?: number; readonly pillars?: readonly number[]; readonly pillarW?: number; readonly linear?: boolean } = {},
   ) {
-    // [x, yBot, yBelt, yTop, wBot, wBelt, wTop, glass, pillar(segment starting here)]
-    type St = [number, number, number, number, number, number, number, number, number]
+    // [x, yBot, yBelt, yTop, wBot, wBelt, wTop, glass, pillar, glazed crown (both for the segment starting here)]
+    type St = [number, number, number, number, number, number, number, number, number, number]
     const dense: St[] = []
     for (let i = 0; i < stations.length; i++) {
       const a = stations[i]
-      dense.push([a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], 0])
+      // Decide from the authored slope before smoothing or inserting pillars.
+      const next = stations[i + 1]
+      const screen = next && a[7] !== next[7] && Math.abs(a[3] - next[3]) > 2 ? 1 : 0
+      dense.push([a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], 0, screen])
       if (i + 1 < stations.length && longSubdivs > 1) {
         const b = stations[i + 1]
         for (let s = 1; s < longSubdivs; s++) {
@@ -384,7 +387,7 @@ class MeshBuilder {
             a[5] + (b[5] - a[5]) * sm,
             a[6] + (b[6] - a[6]) * sm,
             a[7] > 0.5 && b[7] > 0.5 ? 1 : 0,
-            0,
+            0, screen,
           ])
         }
       }
@@ -398,7 +401,7 @@ class MeshBuilder {
         if (k < 0) continue
         const a = dense[k], b = dense[k + 1]
         const t = (xi - a[0]) / (b[0] - a[0])
-        const st: St = [xi, 0, 0, 0, 0, 0, 0, a[7] > 0.5 && b[7] > 0.5 ? 1 : 0, 0]
+        const st: St = [xi, 0, 0, 0, 0, 0, 0, a[7] > 0.5 && b[7] > 0.5 ? 1 : 0, 0, a[9]]
         for (let q = 1; q < 7; q++) st[q] = a[q] + (b[q] - a[q]) * t
         dense.splice(k + 1, 0, st)
       }
@@ -454,7 +457,7 @@ class MeshBuilder {
         const b0 = r1[j], b1 = r1[j + 1]
         let uv: readonly [number, number]
         if (a0.zone === 'lower' && a1.zone === 'lower') uv = lowerUv
-        else if (a0.zone === 'crown' || a1.zone === 'crown') uv = g0 !== g1 && Math.abs(dense[i][3] - dense[i + 1][3]) > 2 ? UV_GLASS : upperUv
+        else if (a0.zone === 'crown' || a1.zone === 'crown') uv = dense[i][9] ? UV_GLASS : upperUv
         else uv = pillar ? UV_SEAL : g0 && g1 ? UV_GLASS : upperUv
         this.addQuad([x0, a0.y, a0.z], [x0, a1.y, a1.z], [x1, b1.y, b1.z], [x1, b0.y, b0.z], uv)
       }
@@ -600,7 +603,7 @@ function addArches(mb: MeshBuilder, axles: readonly number[], rWheel: number, yB
       const pts: number[][] = []
       for (let k = 0; k <= n; k++) {
         const a = aMin + (Math.PI - 2 * aMin) * (k / n)
-        pts.push([ax + Math.cos(a) * rA, cy + Math.sin(a) * rA, s * (zMax + 0.35)])
+        pts.push([ax + Math.cos(a) * rA, cy + Math.sin(a) * rA, s * (zMax + 0.16)])
       }
       mb.addFan(pts, [0, 0, s], UV_ARCH)
     }
@@ -712,14 +715,14 @@ function makePassengerSpec(sizeCells: readonly [number, number, number], cfg: Pa
 }
 
 /** Lamps for a transit or utility end face: `count` 2 is a pair of round lamps, 1 a single centre lamp. */
-function addTransitLamps(mb: MeshBuilder, hl: number, yC: number, hw: number, count: 1 | 2, detailed: boolean) {
+function addTransitLamps(mb: MeshBuilder, hl: number, yC: number, hw: number, count: 1 | 2, detailed: boolean, tailY = yC) {
   if (count === 1) {
     addLampClusterSingle(mb, hl, true, yC, detailed)
-    addLampClusterSingle(mb, -hl, false, yC, detailed)
+    addLampClusterSingle(mb, -hl, false, tailY, detailed)
     return
   }
   addLampCluster(mb, hl, true, yC - 5, yC + 5, hw * 0.6, hw * 0.82, 'round', detailed)
-  addLampCluster(mb, -hl, false, yC - 5, yC + 5, hw * 0.6, hw * 0.82, 'round', detailed)
+  addLampCluster(mb, -hl, false, tailY - 5, tailY + 5, hw * 0.6, hw * 0.82, 'round', detailed)
 }
 
 function addLampClusterSingle(mb: MeshBuilder, x: number, front: boolean, yC: number, detailed: boolean) {
@@ -799,7 +802,7 @@ const ARCHETYPE_SPECS: Readonly<Record<FleetArchetypeId, ArchetypeSpec>> = {
       addLampCluster(mb, hl, true, 28, yBelt * 0.82 - 0.6, hw * 0.44, hw * 0.8, 'swept', detailed)
       addLampCluster(mb, -hl, false, 32, 46, hw * 0.62, hw * 0.86, 'swept', detailed)
       mb.addFan([[hl + 0.25, yBot + 4, -hw * 0.38], [hl + 0.25, yBot + 4, hw * 0.38], [hl + 0.25, 34, hw * 0.38], [hl + 0.25, 34, -hw * 0.38]], [1, 0, 0], UV_TRIM)
-      addArches(mb, [hl * 0.66, -hl * 0.6], 15, yBot, () => hw * 0.98, detailed)
+      addArches(mb, [hl * 0.66, -hl * 0.6], 15, yBot, () => hw * 1.022, detailed)
     },
   },
   truck: {
@@ -815,7 +818,7 @@ const ARCHETYPE_SPECS: Readonly<Record<FleetArchetypeId, ArchetypeSpec>> = {
         [hl * 0.86, 20, 56, 62, hw * 0.86, hw * 0.90, hw * 0.84, 0],
         [hl, 22, 50, 54, hw * 0.82, hw * 0.86, hw * 0.80, 0],
       ], detailed ? 5 : 3, detailed ? 2 : 1)
-      addTransitLamps(mb, hl, 30, hw * 0.86, 2, detailed)
+      addTransitLamps(mb, hl, 30, hw * 0.86, 2, detailed, 40)
       mb.addFan([[hl + 0.25, 24, -hw * 0.4], [hl + 0.25, 24, hw * 0.4], [hl + 0.25, 44, hw * 0.4], [hl + 0.25, 44, -hw * 0.4]], [1, 0, 0], UV_TRIM)
     },
   },

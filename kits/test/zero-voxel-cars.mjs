@@ -124,12 +124,13 @@ const ok = (msg) => console.log(`  ok   ${msg}`)
     for (const lod of ['lod2', 'lod3']) {
       const tris = trisOf(g, lod)
       const lit = tris.filter((t) => t.tile === 'headlight' || t.tile === 'taillight')
-      assert.ok(lit.length > 0, `${arch} ${lod} has lit lamp faces`)
+      assert.ok(lit.some(t => t.tile === 'taillight'), `${arch} ${lod} has lit lamp faces`)
       // Lamps light only out of the ends of the car: no glowing side or top faces past the body.
-      for (const t of lit) assert.ok(Math.abs(t.n[0]) > 0.95, `${arch} ${lod} lamp emitter faces out of an end (normal ${t.n.map((x) => x.toFixed(2))})`)
+      for (const t of lit) assert.ok(t.n[0] * (t.tile === 'headlight' ? 1 : -1) > 0.95, `${arch} ${lod} lamp emitter faces out of an end (normal ${t.n.map((x) => x.toFixed(2))})`)
       // Every lit face sits on the body's end, inside its outline.
       for (const t of lit) for (const p of t.pts) {
         assert.ok(Math.abs(Math.abs(p[0]) - L / 2) < 1.2, `${arch} ${lod} lamp at the body end (x ${p[0].toFixed(1)}, half length ${L / 2})`)
+        if (arch === 'truck' && t.tile === 'taillight') assert.ok(p[1] >= 34 && p[1] <= 46, 'truck tail lamps sit on the cargo box')
         assert.ok(Math.abs(p[2]) < W / 2 && p[1] > 0 && p[1] < H, `${arch} ${lod} lamp inside the body outline`)
       }
       // The lit area is a small part of each lamp cluster: a shaped light inside an unlit housing, not a glowing block.
@@ -139,6 +140,10 @@ const ok = (msg) => console.log(`  ok   ${msg}`)
       assert.ok(head < 0.04 * W * H, `${arch} ${lod} head lamp lit area ${head.toFixed(0)} under 4% of the frontal area`)
     }
     const tris = trisOf(g, 'lod2')
+    if (arch === 'van' || arch === 'robotaxi') {
+      const linerZ = tris.filter(t => t.tile === 'arch').map(t => Math.abs(t.pts[0][2]))
+      assert.ok(linerZ.length && linerZ.every(z => arch === 'van' ? z > 42.9 : z > 44.9 && z < 45.268), arch + ' liners clear the flank and wheel face')
+    }
     // Glass is outlined: side windows split by a pillar on four-door cars and transit; transit ends carry a windscreen.
     const sideGlass = tris.filter((t) => t.tile === 'glass' && t.n[2] > 0.6)
     if (['saloon', 'suv', 'hatch', 'robotaxi', 'pickup', 'bus', 'streetcar', 'cable-car'].includes(arch)) {
@@ -154,6 +159,12 @@ const ok = (msg) => console.log(`  ok   ${msg}`)
     if (PASSENGER.includes(arch)) {
       // A-pillars stay painted: no glass face is both side-facing and inside the windscreen's span.
       const screen = tris.filter((t) => t.tile === 'glass' && t.n[1] > 0.3 && t.n[0] > 0.2)
+      const span = faces => {
+        const x = faces.flatMap(t => t.pts.map(p => p[0]))
+        return Math.max(...x) - Math.min(...x)
+      }
+      const farScreen = trisOf(g, 'lod3').filter(t => t.tile === 'glass' && t.n[1] > 0.3 && t.n[0] > 0.2)
+      assert.ok(span(screen) > 0 && Math.abs(span(screen) - span(farScreen)) < 0.01, arch + ' keeps its full windscreen across LODs')
       assert.ok(screen.length > 0, `${arch} has a raked windscreen`)
       assert.ok(tris.some((t) => t.tile === 'arch' && Math.abs(t.n[2]) > 0.9), `${arch} has dark wheel-arch liners`)
     }
@@ -163,11 +174,23 @@ const ok = (msg) => console.log(`  ok   ${msg}`)
     const topAt = (arch, f) => {
       const g = buildFleetArchetypeGeometry(arch)
       const L = g.sizeCells[0] * 4, H = g.sizeCells[1] * 4
+      const x = f * L / 2
       let top = 0
-      for (const t of trisOf(g, 'lod2')) if (t.tile === 'paint' || t.tile === 'glass') for (const p of t.pts) if (Math.abs(p[0] - f * L / 2) < 2 && Math.abs(p[2]) < 4) top = Math.max(top, p[1])
+      for (const t of trisOf(g, 'lod2')) {
+        if (t.tile !== 'paint' && t.tile !== 'glass') continue
+        for (let i = 0; i < 3; i++) {
+          const a = t.pts[i], b = t.pts[(i + 1) % 3]
+          if (a[0] === b[0] || (a[0] - x) * (b[0] - x) > 0) continue
+          top = Math.max(top, a[1] + (b[1] - a[1]) * (x - a[0]) / (b[0] - a[0]))
+        }
+      }
+      assert.ok(top > 0, arch + ' has a roof sample')
       return top / H
     }
-    assert.ok(topAt('pickup', -0.6) > 0.72 && topAt('saloon', -0.6) < 0.62, `pickup keeps a straight sail to the bed (${topAt('pickup', -0.6).toFixed(2)}) where a saloon drops to its boot (${topAt('saloon', -0.6).toFixed(2)})`)
+    // Sample at the saloon's boot seam and compare the slope on either side of the midpoint.
+    const rear = topAt('pickup', -0.78), mid = topAt('pickup', -0.39), peak = topAt('pickup', 0)
+    assert.ok(rear > topAt('saloon', -0.78) + 0.05 && peak > mid && mid > rear && Math.abs(mid - (peak + rear) / 2) < 0.02,
+      'pickup has a straight sail where the saloon roof drops to the boot')
   }
   ok('fleet bodies: lamps are shaped emitters in unlit housings on the ends, glass split by pillars, windscreens on transit, arch liners, pickup wedge identity')
 
