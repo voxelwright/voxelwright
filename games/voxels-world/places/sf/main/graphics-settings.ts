@@ -1,5 +1,6 @@
 // Dynamic resolution governor helpers, render-target sizing, quality tiers, upscaler switching, auto-detect runtime wiring, and Settings/console graphics APIs (#255, #704, #811).
 import { offscreen, type Gpu, type Offscreen } from '../../../../../engine/probe/gpu.ts'
+import { RESIZE_SETTLE_MS, growScaleFor, planTargetFit } from '../../../../../engine/page/target-fit.ts'
 import { shouldDefaultTo30Fps, type AdapterHints, type DisplayHints, type GpuRates, type MemoryTier, type StorageLike } from '../../../../../engine/page/auto-detect.ts'
 import { createAutoDetectController, type ApplyTierOutcome, type AutoDetectController, type BootAutoDetectResult } from '../../../../../engine/page/auto-detect-runtime.ts'
 import { BUDGET, DEVICE, capCanvasSize } from '../../../../../engine/page/bay.ts'
@@ -409,10 +410,13 @@ export function createGraphicsSettings(deps: GraphicsSettingsDeps): GraphicsSett
   let lastFitLaidH = -1
   let lastFitDpr = -1
   let lastFitMaxPx = -1
+  /** When the canvas last changed size (#1733): the targets grow only once it has held one size for `RESIZE_SETTLE_MS`. */
+  let laidChangedAt = -Infinity
   let fitW = 1
   let fitH = 1
   const fitSize: [number, number] = [1, 1]
   const fitGrow: [number, number] = [1, 1]
+  const fitCap: [number, number] = [1, 1]
   const fitInit: [number, number] = [1, 1]
 
   const fit = (): Offscreen => {
@@ -424,12 +428,21 @@ export function createGraphicsSettings(deps: GraphicsSettingsDeps): GraphicsSett
       const capped = capCanvasSize(laid.w * dpr, laid.h * dpr, maxPx)
       fitW = capped[0]
       fitH = capped[1]
+      // (A turned phone, or its address bar: told to the crash box once a burst of sizes, with the GPU ledger beside it, #1733.)
+      if (lastFitLaidW >= 0) {
+        const t = performance.now()
+        if (t - laidChangedAt >= RESIZE_SETTLE_MS) getTelemetry()?.event('resize', { w: laid.w, h: laid.h, dpr, px: [fitW, fitH] })
+        laidChangedAt = t
+      }
       lastFitLaidW = laid.w
       lastFitLaidH = laid.h
       lastFitDpr = dpr
       lastFitMaxPx = maxPx
     }
-    const w = fitW, h = fitH
+    // (While the canvas is still changing size, its backing store keeps the last settled size and the browser stretches
+    // it: the swapchain and what follows the canvas (TAA history, interpolation) are made once a turn, #1733.)
+    const holding = target !== null && canvas.width > 1 && performance.now() - laidChangedAt < RESIZE_SETTLE_MS
+    const w = holding ? canvas.width : fitW, h = holding ? canvas.height : fitH
     if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h }
     fitSize[0] = Math.max(1, Math.round(w * scale))
     fitSize[1] = Math.max(1, Math.round(h * scale))
@@ -447,10 +460,22 @@ export function createGraphicsSettings(deps: GraphicsSettingsDeps): GraphicsSett
       target = offscreen(gpu, fitInit, gpu.sceneFormat)
       target.resize(fitSize)
     } else {
-      if (fitSize[0] > target.allocSize[0] || fitSize[1] > target.allocSize[1]) {
-        fitGrow[0] = Math.max(fitSize[0], target.allocSize[0])
-        fitGrow[1] = Math.max(fitSize[1], target.allocSize[1])
+      // One growth a turn of the phone, at the highest scale reachable now (target-fit.ts, #1733): not one for every size
+      // iOS passes through while it turns, and not another for each governor step up after it; a pinned scale grows
+      // to itself, not to the tier's ceiling.
+      const growScale = fitted ? scale : growScaleFor({ pinned: fixed || pacing.governor.pinned, scale, governorMax: pacing.governor.range.max, allocScale })
+      fitCap[0] = Math.max(fitSize[0], Math.round(w * growScale))
+      fitCap[1] = Math.max(fitSize[1], Math.round(h * growScale))
+      const plan = planTargetFit({ draw: fitSize, alloc: target.allocSize, cap: fitCap, sinceResizeMs: fitted ? Infinity : performance.now() - laidChangedAt })
+      if (plan.grow) {
+        fitGrow[0] = plan.grow[0]
+        fitGrow[1] = plan.grow[1]
+        // (Written to the crash box before the textures are made: if they are what the phone cannot hold, it says so.)
+        getTelemetry()?.event('targets_grown', { from: [target.allocSize[0], target.allocSize[1]], to: [fitGrow[0], fitGrow[1]] })
         target.resize(fitGrow)
+      } else if (plan.settling) {
+        fitSize[0] = plan.draw[0]
+        fitSize[1] = plan.draw[1]
       }
       target.resize(fitSize)
     }
