@@ -144,8 +144,13 @@ export function createTimingProbe(opts: TimingProbeOptions): TimingProbe {
     // What else was busy in the gap (#1736): compiles, shader modules, uploads, long tasks, wasm growth.
     // The gap is between frame timestamps (`now`), so it is blamed over exactly that span, not up to the call.
     const culprits = blameWindow(endMs - stallMs, endMs)
-    const top = culprits[0]
-    const frameLeads = longestMs >= 1 && longestMs >= (top?.overlapMs ?? 0)
+    const outsideFrameMs = measured ? Math.max(0, stallMs - (rawCpuMs ?? 0)) : undefined
+    // An ordinary lap cannot account for a gap spent mostly outside the callback.
+    // Prefer a named operation covering most of the broader lap or browser long task.
+    const broadestMs = Math.max(longestMs, culprits[0]?.overlapMs ?? 0)
+    const specific = culprits.find(c => c.kind !== 'longtask' && c.overlapMs > broadestMs / 2)
+    const top = specific ?? culprits[0]
+    const frameLeads = !specific && longestMs > (outsideFrameMs ?? 0) && longestMs >= (top?.overlapMs ?? 0)
     const culprit = frameLeads ? `frame ${longestLap}` : top ? `${top.kind} ${top.name}` : 'unknown'
     const overlapMs = frameLeads ? longestMs : top?.overlapMs
     opts.pushAnomaly(
@@ -155,7 +160,7 @@ export function createTimingProbe(opts: TimingProbeOptions): TimingProbe {
       {
         gapMs: r1(stallMs), gpuMs: r1(p.gpuMs), cpuMs: r1(p.cpuMs),
         culprit,
-        ...(measured && rawCpuMs !== undefined ? { outsideFrameMs: r1(Math.max(0, stallMs - rawCpuMs)) } : {}),
+        ...(outsideFrameMs !== undefined ? { outsideFrameMs: r1(outsideFrameMs) } : {}),
         ...(longestLap ? { longestLap } : {}),
         ...(culprits.length ? { culprits } : {}),
         ...(rawCpuMs !== undefined && Number.isFinite(rawCpuMs) ? { rawCpuMs: r1(rawCpuMs) } : {}),

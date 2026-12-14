@@ -1,6 +1,6 @@
 // A frame stall names what overlapped its gap (#1736): the iPhone's 242–2140 ms stalls had every frame lap near 0 and
 // said nothing more. A compile through the pipeline registry, a shader module or a wasm growth is noted as a busy span,
-// and `frame_stall` carries the longest overlap as its `culprit` ('unknown' only when nothing was busy).
+// and `frame_stall` favors the specific operation when it accounts for most of a broader lap.
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { FrameTimeline, blameWindow, clearBusy, longTaskObserverState, noteBusy, noteWasmGrowth, observeLongTasks } from '../page/stall-blame.ts'
@@ -167,4 +167,35 @@ test('a stall outside a frame retains the worker span and no stale frame cost', 
   assert.equal(detail.rawCpuMs, 0)
   assert.equal(detail.outsideFrameMs, 300)
   assert.equal(detail.laps, undefined)
+})
+
+test('a tiny frame lap cannot explain a mostly external stall or hide a wasm growth observation', () => {
+  clearBusy()
+  const timeline = new FrameTimeline()
+  timeline.begin(501)
+  timeline.end('draw', 503)
+  const { p, anomalies } = probe()
+  p.sampleFrame(300, 800, perf, { timeline })
+  assert.equal(anomalies[0].detail.outsideFrameMs, 298)
+  assert.equal(anomalies[0].detail.culprit, 'unknown')
+  noteWasmGrowth(65536, 131072, 600)
+  p.sampleFrame(300, 800, perf, { timeline })
+  assert.equal(anomalies[1].detail.culprit, 'wasm-grow page wasm +64 KiB')
+})
+
+test('a specific operation covering most of a lap outranks the lap and browser wrapper', () => {
+  clearBusy()
+  const timeline = new FrameTimeline()
+  timeline.begin(500)
+  timeline.end('update', 750)
+  const { p, anomalies } = probe()
+  noteBusy('edit', 'crater', 510, 520)
+  p.sampleFrame(300, 800, perf, { timeline })
+  assert.equal(anomalies[0].detail.culprit, 'frame update')
+  noteBusy('edit', 'effects', 520, 740)
+  noteBusy('longtask', 'callback', 500, 760)
+  p.sampleFrame(300, 800, perf, { timeline })
+  assert.equal(anomalies[1].detail.longestLap, 'update')
+  assert.equal(anomalies[1].detail.culprit, 'edit effects')
+  assert.match(anomalies[1].message, /edit effects 220 ms/)
 })

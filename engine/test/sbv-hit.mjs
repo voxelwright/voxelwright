@@ -9,7 +9,7 @@ try {
   const street = await openStreet(city, failures, has('live'))
   const { page, ready } = street
   await ready()
-  await page.waitForFunction(() => engine.combat && engine.recorder && performance.now() > 3500, null, { timeout: 90000 })
+  await page.waitForFunction(() => engine.combat && engine.recorder?.summary().durationS > 3, null, { polling: 200, timeout: 90000 })
   const before = await page.evaluate(async () => {
     engine.pose.yaw = Math.PI / 2
     engine.pose.pitch = 0.22
