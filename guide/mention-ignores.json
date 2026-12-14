@@ -198,7 +198,24 @@
   },
   "AGENTS.md": {
     "feature/": "Branch-name prefix, not a path.",
-    ".agents/dispatch-log.jsonl": "Local untracked dispatch log."
+    ".agents/dispatch-log.jsonl": "Local untracked dispatch log.",
+    "sf-city/": "Folder in the owner's private cloud backup storage; not in the repository.",
+    "inputs/": "Subfolder under sf-city/ in private cloud backup storage; not in the repository.",
+    "graphs/": "Subfolder under sf-city/ in private cloud backup storage; not in the repository.",
+    "facade-paint/": "Subfolder under sf-city/ in private cloud backup storage; not in the repository.",
+    "audio-packs/": "Subfolder under assets/ in private cloud backup storage; not in the repository.",
+    "audio-research/": "Subfolder under assets/ in private cloud backup storage; not in the repository.",
+    "neural-clips/": "Subfolder under assets/ in private cloud backup storage; not in the repository.",
+    "asset-bench/": "Subfolder under assets/vehicles/ in private cloud backup storage; not in the repository.",
+    "kept-cars/": "Subfolder under assets/vehicles/ in private cloud backup storage; not in the repository.",
+    "private-refs/": "Folder in the owner's private cloud backup storage; not in the repository.",
+    "dev-blog/": "Folder in the owner's private cloud backup storage; not in the repository.",
+    "00-highlights-and-trailers/": "Topic folder under dev-blog/ in private cloud backup storage; not in the repository.",
+    "07-studio-and-tools/": "Topic folder under dev-blog/ in private cloud backup storage; not in the repository.",
+    "CATALOG.md": "Index file under dev-blog/ in private cloud backup storage; not in the repository.",
+    "drafts/": "Subfolder under dev-blog/ in private cloud backup storage; not in the repository.",
+    "raw-archives/": "Subfolder under dev-blog/ in private cloud backup storage; not in the repository.",
+    "logs/": "Folder in the owner's private cloud backup storage; not in the repository."
   },
   "tools/engine-sim/README.md": {
     "tools/engine-sim/build/engine-sim-render": "Build output of the cmake commands above it.",
