@@ -282,6 +282,33 @@ Before building or changing UI, read [DESIGN.md](DESIGN.md).
   avoid integer division/modulo by using nested `(y, z, x)` loops or packed
   coordinates. See `.agents/skills/rust-wasm-core/SKILL.md`.
 
+## Backups
+
+Large non-git city data, source packs, private references, and historical media
+live in the owner's private cloud storage, organized semantically rather than by
+machine. Do not store connection details or credentials in the repository —
+machines that need access are already connected, or ask the owner.
+
+- `sf-city/` — San Francisco city bake seed and staged releases: `inputs/`
+  (restores to `~/.village/engine/bay/sf-450-city/inputs/`), `graphs/`
+  (`~/.village/engine/bay/sf-450-city/packs/graph/`), `facade-paint/` (accepted
+  facade-paint metadata), and `releases/` (pinned SF releases,
+  `~/.village/engine/bay/450-city-paint/sf/releases/`).
+- `assets/` — non-git engine source assets: `audio-packs/`, `audio-research/`,
+  `characters/` (`style-c.chr`), `landing/`, `neural-clips/`, `studio/`, and
+  `vehicles/` (`asset-bench/`, `kept-cars/`).
+- `private-refs/` — `eggs-and-references.tar.gz` (plus `.sha256`), holding
+  production Easter egg media (`~/.village/engine/sf/eggs/`), sound calibration
+  refs (`~/.village/engine/ears/refs/` and `~/.village/engine/ears/musiceval/`),
+  private vehicle reference photos (`~/.village/engine/asset-bench/*-refs/`),
+  `~/.village/engine/fast-voxels-independent/`, `~/.village/showcase/`, and
+  `~/.village/handoffs/`.
+- `dev-blog/` — curated screenshots and clips grouped by topic
+  (`00-highlights-and-trailers/` through `07-studio-and-tools/`, indexed by
+  `CATALOG.md` and `catalog.json`), `drafts/`, and historical capture archives
+  under `raw-archives/`.
+- `logs/` — archived `dispatch-log.jsonl`.
+
 ## Privacy and authority
 
 - Use synthetic data until the operating-system and application boundaries
