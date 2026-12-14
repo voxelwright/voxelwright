@@ -84,7 +84,7 @@ const [sx, sz] = releaseDir ? [50060, 71585] : [100 * 500, 140 * 500]
  * One drive: `turns` lists the seconds at which a fast (1 s) 180 starts. `grant` false replays the pace before #1663.
  * Returns the timeline and the times a visible first-detail tile beyond the handover was first held.
  */
-function drive(tier, turns, seconds, grant) {
+function drive(tier, turns, seconds, grant, warmCoarse = false) {
   const phone = tier === 'phone'
   const detail = qualitySpecFor(phone ? 'med' : 'high', phone).farDetail
   const focal = (phone ? 1680 : 1080) / (2 * Math.tan(35 * Math.PI / 180))
@@ -105,6 +105,10 @@ function drive(tier, turns, seconds, grant) {
     arrives.set(p, at)
   }
   let x = sx, z = sz
+  // The coarse band already held everywhere: nothing fills the in-flight cap, so a start mid-turn would show.
+  if (warmCoarse) for (const t of tiles) if (t.recs[0]) state.set(t.recs[0].path, 'held')
+  /** Cosine between each detail start after the first turn and the heading the drive settles on. */
+  const aims = []
   const timeline = [], firstDetail = [], turnEnds = turns.map(t => t + 1)
   const pending = []
   for (let step = 0; step * STEP <= seconds; step++) {
@@ -156,7 +160,10 @@ function drive(tier, turns, seconds, grant) {
       if (w.band > 0) {
         const key = w.band === 1 ? w.packUrl : w.t.key
         if (finer >= 2 || !pace.allowed(w.band, key, ms, true)) continue
-        if (!arrives.has(packOf(w.band, w.t))) starts++
+        if (!arrives.has(packOf(w.band, w.t))) {
+          starts++
+          if (turns.length && now > turns[0]) aims.push(Math.cos(yaw - Math.PI * turns.length))
+        }
         pace.start(w.band, key, ms, fx, fz)
         finer++
       }
@@ -173,7 +180,7 @@ function drive(tier, turns, seconds, grant) {
     }
     if (step % 50 === 0) timeline.push({ t: Math.round(now), bytes: bytes.reduce((a, b) => a + b, 0), far1: bytes[1], far2: bytes[2], skyline: visible ? +(visibleHeld / visible).toFixed(3) : null })
   }
-  return { timeline, firstDetail, bytes, starts }
+  return { timeline, firstDetail, bytes, starts, aims }
 }
 
 const report = {}
@@ -182,15 +189,21 @@ for (const tier of ['desktop', 'phone']) {
   const fixed = drive(tier, [40], 100, true)
   const old = drive(tier, [40], 100, false)
   const zigzag = drive(tier, [20, 30, 40, 50, 60, 70], 100, true)
+  const warm = drive(tier, [40], 100, true, true)
   const mb = n => (n / 1e6).toFixed(2)
   console.log(`${tier}: first detail ${fixed.firstDetail[0]?.toFixed(1)} s; after the 180 ${fixed.firstDetail[1]?.toFixed(1) ?? 'never'} s`
     + ` (before #1663: ${old.firstDetail[1]?.toFixed(1) ?? 'never within 60 s'}); bytes straight ${mb(straight.bytes.reduce((a, b) => a + b))} MB,`
-    + ` with the 180 ${mb(fixed.bytes.reduce((a, b) => a + b))} MB (before ${mb(old.bytes.reduce((a, b) => a + b))} MB); detail starts ${fixed.starts} (before ${old.starts}), six turns ${zigzag.starts}`)
-  report[tier] = { mbit: TIERS[tier].mbit, straight, fixed, old, zigzag }
+    + ` with the 180 ${mb(fixed.bytes.reduce((a, b) => a + b))} MB (before ${mb(old.bytes.reduce((a, b) => a + b))} MB); detail starts ${fixed.starts} (before ${old.starts}), six turns ${zigzag.starts};`
+    + ` coarse already held: after the 180 ${warm.firstDetail[1]?.toFixed(1) ?? 'never'} s`)
+  report[tier] = { mbit: TIERS[tier].mbit, straight, fixed, old, zigzag, warm }
   assert.ok(fixed.firstDetail[0] !== undefined, `${tier}: no visible detail on the first drive`)
   assert.ok(fixed.firstDetail[1] !== undefined && fixed.firstDetail[1] <= TURN_DETAIL_S, `${tier}: detail ${fixed.firstDetail[1]} s after the 180, bound ${TURN_DETAIL_S} s`)
   // The scenario must show the fault the grant fixes, or the bound above proves nothing.
   assert.ok(old.firstDetail[1] === undefined || old.firstDetail[1] > TURN_DETAIL_S, `${tier}: the old pace already met the bound; the replay no longer tests the turn`)
+  // Coarse band held, so detail can start the moment the pace opens: still within the bound, and every start after
+  // the turn aimed along the heading the turn settled on (within 10 degrees), never along one mid-turn.
+  assert.ok(warm.firstDetail[1] !== undefined && warm.firstDetail[1] <= TURN_DETAIL_S, `${tier}: coarse held, detail ${warm.firstDetail[1]} s after the 180`)
+  for (const r of [fixed, warm]) assert.ok(r.aims.length && r.aims.every(c => c >= Math.cos(10 * Math.PI / 180)), `${tier}: a detail pack aimed mid-turn (cosines ${r.aims.map(c => c.toFixed(2))})`)
   // Bounded bytes: one turn buys at most one extra detail start; six turns in 60 s at most one per DRIVE_REVERSE_GAP.
   assert.ok(fixed.starts <= old.starts + 1, `${tier}: a 180 started ${fixed.starts - old.starts} extra detail objects`)
   assert.ok(zigzag.starts <= straight.starts + Math.ceil(60_000 / DRIVE_REVERSE_GAP) + 1, `${tier}: repeated turns started ${zigzag.starts} detail objects`)

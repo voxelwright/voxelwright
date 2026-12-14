@@ -17,6 +17,8 @@ export const DRIVE_DETAIL_GAP = 90_000
 export const DRIVE_REVERSE_COS = -0.5
 /** Reversals open the pace early at most once per this many ms, so repeated turning cannot unlock every pack (#1663). */
 export const DRIVE_REVERSE_GAP = 20_000
+/** A heading counts as settled once it has stayed within ~10° (cosine) for this many ms. */
+export const DRIVE_STEADY_COS = Math.cos(10 * Math.PI / 180), DRIVE_STEADY_MS = 300
 
 // A fast-moving camera can cross a detail tile before the download completes. Pace new objects,
 // never the other members of the selected pack. Resume normal filling on slowing down.
@@ -40,10 +42,23 @@ export class DriveDetail {
     this.hx[band] = fx
     this.hz[band] = fz
   }
-  /** Called once a frame with the view's horizontal forward; returns whether any band's pace was opened. */
+  private sx = 0
+  private sz = 0
+  private steadySince = 0
+  /**
+   * Called once a frame with the view's horizontal forward; returns whether any band's pace was opened. It waits for the
+   * heading to hold within DRIVE_STEADY_COS for DRIVE_STEADY_MS, so a pack is never aimed along a heading mid-turn.
+   */
   turned(fx: number, fz: number, now: number): boolean {
     const len = Math.hypot(fx, fz)
     if (!(len > 1e-6)) return false
+    const sl = Math.hypot(this.sx, this.sz)
+    if (!(sl > 1e-6) || (fx * this.sx + fz * this.sz) / (len * sl) < DRIVE_STEADY_COS) {
+      this.sx = fx
+      this.sz = fz
+      this.steadySince = now
+    }
+    if (now - this.steadySince < DRIVE_STEADY_MS) return false
     let opened = false
     for (let band = 0; band < this.next.length; band++) {
       if (now >= this.next[band] || now - this.granted[band] < DRIVE_REVERSE_GAP) continue
