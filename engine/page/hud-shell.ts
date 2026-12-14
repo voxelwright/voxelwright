@@ -507,7 +507,7 @@ export function applyUiAccess(prefs: UiAccessPrefs, root: HTMLElement = document
   root.style.setProperty('--vw-ui-scale', String(prefs.scale))
   hudUiScale = prefs.scale
   hudFramed = prefs.frame16x9
-  if (root === document.documentElement && hudScaleWatched) updateHudScale(root)
+  if (typeof document !== 'undefined' && root === document.documentElement && hudScaleWatched) updateHudScale(root)
   if (prefs.vision === 'none') delete root.dataset.vxVision
   else root.dataset.vxVision = prefs.vision
   if (prefs.captions) root.dataset.vxCaptions = '1'

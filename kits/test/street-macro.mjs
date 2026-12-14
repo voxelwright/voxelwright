@@ -463,6 +463,46 @@ console.log('5. City routing in street()')
     check(s.arrivals === 1, `it reaches its goal junction ${metres.toFixed(0)} m of route away within 2 minutes (${s.arrivals} arrivals; came within ${(best / 10).toFixed(0)} m${last ? `, last ${last.wait ? `waiting for ${last.wait}` : 'on its way'}` : ''})`)
     st.macro.clear(routed.id)
     check(st.macro.stats().routed === 0, 'clear hands the car back to local driving')
+
+    // Regression (#1675): a macro-routed police car spawned > 150 m away from the initial eye
+    // must survive the >1500-cell camera jump to it and complete its junction handoffs & arrival.
+    const jumpOrigin = [(b[0] + b[2]) / 2, 80, (b[1] + b[3]) / 2]
+    view.eye = [...jumpOrigin]
+    step(0.05)
+    // Finish any remaining time-sliced square ingestion so the pinned starting road is loaded.
+    let jumpSpawn = null
+    for (let i = 0; i < 40 && !jumpSpawn; i++) {
+      jumpSpawn = st.spawnEmergency({ kind: 'police', roadKey: '8916563/65299293/65299294', s: 10 })
+      if (!jumpSpawn) step(0.05)
+    }
+    const jumpGoal = [525304, 670077]
+    const jumpDist = jumpSpawn ? Math.hypot(jumpSpawn.x - jumpOrigin[0], jumpSpawn.z - jumpOrigin[2]) : 0
+    const jumpRouted = !!jumpSpawn && st.macro.route(jumpSpawn.id, jumpGoal[0], jumpGoal[1], 'interceptor')
+    check(jumpRouted && jumpDist > 1500, `pinned 804 m route spawns >150 m from eye and routes (${(jumpDist / 10).toFixed(0)} m away)`)
+    if (jumpRouted && jumpSpawn) {
+      const baseHandoffs = st.macro.stats().handoffs
+      const baseArrivals = st.macro.stats().arrivals
+      const baseStranded = st.macro.stats().stranded
+      let jumpBest = Infinity, jumpLast = null
+      for (let i = 0; i < 3600; i++) {
+        const me = st.cars(view.eye[0], view.eye[2], 40000).find((c) => c.id === jumpSpawn.id)
+        if (!me) break
+        jumpLast = me
+        view.eye = [me.x, 80, me.z]
+        jumpBest = Math.min(jumpBest, Math.hypot(me.x - jumpGoal[0], me.z - jumpGoal[1]))
+        if (st.macro.stats().arrivals > baseArrivals) break
+        step(0.05)
+      }
+      const js = st.macro.stats()
+      const deltaHandoffs = js.handoffs - baseHandoffs
+      const deltaArrivals = js.arrivals - baseArrivals
+      const deltaStranded = js.stranded - baseStranded
+      check(
+        deltaHandoffs >= 2 && deltaArrivals === 1 && deltaStranded === 0,
+        `pinned 804 m route survives >150 m camera jump with handoffs and arrival (${deltaHandoffs} handoffs, ${deltaArrivals} arrivals, closest ${(jumpBest / 10).toFixed(0)} m${jumpLast ? '' : ', vanished'})`,
+      )
+      st.macro.clear(jumpSpawn.id)
+    }
   })
   check(errors.length === 0, `no console errors with routing on (${errors.length}${errors.length ? `: ${errors[0].slice(0, 120)}` : ''})`)
 
