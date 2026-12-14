@@ -205,7 +205,7 @@ export function createSecondaryWarmup(context: WarmupContext, runHiddenWarmup: (
       })
     }
     if (ctrl.dynShadowsEnabled && !ctrl.dynShadows) {
-      slices.push(() => (ctrl.dynShadowsEnabled && !ctrl.dynShadows ? ensureDynShadows(qualitySpecFor(deps.getActiveTier(), phone).dynShadowSize) : undefined))
+      slices.push(() => (ctrl.dynShadowsEnabled && !ctrl.dynShadows ? ensureDynShadows() : undefined))
     }
     if (ctrl.clusterLightsEnabled && !march.localLights.clustered && hasCompute) {
       slices.push(() => (ctrl.clusterLightsEnabled && !march.localLights.clustered ? ensureClusterLights() : undefined))
@@ -218,7 +218,7 @@ export function createSecondaryWarmup(context: WarmupContext, runHiddenWarmup: (
     }
     if (ctrl.froxelFogEnabled && !ctrl.froxelFog && !phone && !globalThis.VW_LANDING && hasCompute) {
       slices.push(() => (ctrl.froxelFogEnabled && !ctrl.froxelFog && !phone && !globalThis.VW_LANDING
-        ? ensureFroxelFog(qualitySpecFor(deps.getActiveTier(), phone).froxelDims)
+        ? ensureFroxelFog()
         : undefined))
     }
     const activeFeatures = deps.getActiveFeatures()

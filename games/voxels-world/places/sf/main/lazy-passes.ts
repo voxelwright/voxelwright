@@ -342,15 +342,17 @@ export function createLazyPasses(context: LazyPassesContext) {
   let cloudsAsked: Size2 | null = null
   let cloudsRefused: Size2 | null = null
   const covers = (have: Size2, want: Size2) => have[0] >= want[0] && have[1] >= want[1]
+  const refused = (size: Size2) => cloudsRefused !== null && size[0] === cloudsRefused[0] && size[1] === cloudsRefused[1]
   const askClouds = (w: number, h: number) => {
     const max = ctrl().volCloudsMax
-    const from = cloudsAsked ?? (ctrl().volClouds ? max : null)
+    // A size that was refused is not built on: the request starts from the installed one again.
+    const from = cloudsAsked && !refused(cloudsAsked) ? cloudsAsked : ctrl().volClouds ? max : null
     if (!from) cloudsAsked = [w, h]
     else if (!covers(from, [w, h])) cloudsAsked = [Math.max(from[0], w), Math.max(from[1], h)]
     else cloudsAsked = from
   }
   const volClouds = own('volClouds', {
-    wanted: () => (ctrl().volCloudsEnabled && hasCompute && cloudsAsked !== cloudsRefused ? cloudsAsked : null),
+    wanted: () => (ctrl().volCloudsEnabled && hasCompute && cloudsAsked && !refused(cloudsAsked) ? cloudsAsked : null),
     installed: () => (ctrl().volClouds ? ctrl().volCloudsMax : null),
     same: covers,
     create: (size: Size2) => modules.volClouds().then(({ createVolumetricClouds }) => createVolumetricClouds(device, [size[0], size[1]])),

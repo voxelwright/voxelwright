@@ -2,7 +2,7 @@
 // off, destroyed or failed while it is pending, and only the latest request may end up installed, with every stale
 // resource destroyed. No GPU: the pass modules are stand-ins that count what they build and destroy.
 //
-//   node --test games/voxels-world/test/lazy-passes.mjs
+//   node games/voxels-world/test/lazy-passes.mjs
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
@@ -274,9 +274,9 @@ test('clouds: a larger size asked while pending replaces the smaller one; a fail
   await turn()
   assert.equal(r.of('volClouds').length, 3, 'the refused size is left alone')
   assert.equal(r.ctrl.volCloudsEnabled, true, 'the smaller pass goes on drawing')
-  r.passes.ensureVolCloudsSize(3200, 900)
+  r.passes.ensureVolCloudsSize(2500, 900)
   await turn()
-  assert.equal(r.of('volClouds').length, 4, 'another size is tried')
+  assert.equal(r.of('volClouds')[3].args, '2500x900', 'another size is tried, smaller ones too')
 })
 
 test('GI and ReSTIR: overridden off while pending are destroyed, not installed', async () => {
@@ -365,5 +365,7 @@ test('the game builds its lazy passes through this owner and hands each caller\'
   assert.match(pipelines, /createLazyPasses\(/)
   assert.doesNotMatch(pipelines, /\b(?!furniture)\w+(?:Opening|Growing)\b[^\n]*Promise/, 'no second pending slot beside the owner')
   assert.match(main('graphics-wiring.ts'), /ensureFroxelFog: \(dims\) => gpuSvc\.pipelines!\.ensureFroxelFog\(dims\)/)
-  assert.doesNotMatch(main('pipeline-prewarm.ts'), /ensure(?:DynShadows|FroxelFog)\(bootSpec/, 'a queued task never re-asks for the boot size')
+  for (const f of ['pipeline-prewarm.ts', 'pipeline-warmup.ts']) {
+    assert.doesNotMatch(main(f), /ensure(?:DynShadows|FroxelFog)\((?:bootSpec|qualitySpecFor)/, `${f}: a queued task asks for the tier's size when it runs, not when it was listed`)
+  }
 })
