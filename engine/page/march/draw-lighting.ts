@@ -5,14 +5,16 @@ import { lightsNow } from './globals.ts'
 import { GLOBALS_LIGHT_SUN_F32 } from './config.ts'
 import { rebuildShadeBind1, ensureRestirPacked, restirPackedLayers } from './resources.ts'
 import { paceRan, PACE_GPU_GI, PACE_GPU_RESTIR } from '../pace-probe.ts'
-import { type RgTextureHandle, RG_TRANSIENT_RGBA16F_USAGE } from '../render-graph.ts'
+import { type RgPassId, type RgTextureHandle, RG_TRANSIENT_RGBA16F_USAGE } from '../render-graph.ts'
+
+type HalfGbuffer = Record<'normal' | 'depth' | 'velocity' | 'material' | 'albedo', RgTextureHandle>
 
 /**
  * The march's half-resolution lighting passes, added to the frame's render graph by `drawMarch` (#1603): the voxel
  * GI trace with its temporal and a-trous filters, and ReSTIR direct light from the clustered local lights. Both read
- * the half-res G-buffer `geomH` that `drawMarch` writes first.
+ * the half-res G-buffer that `drawMarch` writes first.
  */
-export function addGiPasses(st: MarchState, geomH: RgTextureHandle, giAtrousCount: number, extra: MarcherDrawExtra | undefined, view: View, anchor: [number, number, number], w: number, h: number, halfW: number, halfH: number): RgTextureHandle | null {
+export function addGiPasses(st: MarchState, half: HalfGbuffer, shadeInputs: RgPassId[], giAtrousCount: number, extra: MarcherDrawExtra | undefined, view: View, anchor: [number, number, number], w: number, h: number, halfW: number, halfH: number): RgTextureHandle | null {
   let outH: RgTextureHandle | null = null
   const giRawH = st.marchGraph.createTransient({
     label: 'gi-raw',
@@ -29,12 +31,12 @@ export function addGiPasses(st: MarchState, geomH: RgTextureHandle, giAtrousCoun
     })
   }
   const atrous1H = outH ?? giRawH
-  st.marchGraph.addPass({
+  shadeInputs.push(st.marchGraph.addPass({
     name: 'march-gi',
     kind: 'custom',
-    reads: [geomH],
+    reads: [half.normal, half.depth, half.velocity, half.material],
     writes: outH ? [giRawH, outH] : [giRawH],
-    sideEffect: true,
+    sideEffect: true, // Persistent radiance cascades and SVGF history, including reset frames.
     execute({ encoder: enc, resolveTexture, resolveView }) {
       const lb = GLOBALS_LIGHT_SUN_F32
       const hDay = st.day
@@ -95,7 +97,7 @@ export function addGiPasses(st: MarchState, geomH: RgTextureHandle, giAtrousCoun
         enc,
         {
           depth: st.halfDepthView,
-          normal: resolveView(geomH),
+          normal: resolveView(half.normal),
           velocity: st.halfVelView,
           renderSize: [halfW, halfH],
           allocSize: [st.halfAllocW, st.halfAllocH],
@@ -133,11 +135,11 @@ export function addGiPasses(st: MarchState, geomH: RgTextureHandle, giAtrousCoun
       paceRan(PACE_GPU_GI)
       st.lastGiRan = true
     },
-  })
+  }))
   return outH
 }
 
-export function addRestirPasses(st: MarchState, geomH: RgTextureHandle, extra: MarcherDrawExtra | undefined, view: View, anchor: [number, number, number], w: number, h: number, halfW: number, halfH: number, jx: number, jy: number, clusterActiveCount: number): void {
+export function addRestirPasses(st: MarchState, half: HalfGbuffer, shadeInputs: RgPassId[], extra: MarcherDrawExtra | undefined, view: View, anchor: [number, number, number], w: number, h: number, halfW: number, halfH: number, jx: number, jy: number, clusterActiveCount: number): void {
   const restirAH = st.marchGraph.createTransient({
     label: 'restir-scratch-a',
     size: [st.halfAllocW, st.halfAllocH],
@@ -150,12 +152,12 @@ export function addRestirPasses(st: MarchState, geomH: RgTextureHandle, extra: M
     format: 'rgba16float',
     usage: RG_TRANSIENT_RGBA16F_USAGE,
   })
-  st.marchGraph.addPass({
+  shadeInputs.push(st.marchGraph.addPass({
     name: 'march-restir',
     kind: 'custom',
-    reads: [geomH],
+    reads: Object.values(half),
     writes: [restirAH, restirBH],
-    sideEffect: true,
+    sideEffect: true, // Reservoir history and packed light layers (direct writes or fallback copies).
     execute({ encoder: enc, resolveView, resolveTexture }) {
       const c = st.localLights.clustered!
       st.restirJitterBuf[0] = jx * 0.5 - 0.25
@@ -167,7 +169,7 @@ export function addRestirPasses(st: MarchState, geomH: RgTextureHandle, extra: M
         enc,
         {
           depth: st.halfDepthView,
-          normal: resolveView(geomH),
+          normal: resolveView(half.normal),
           albedo: st.halfAlbedoView,
           material: st.halfMatView,
           velocity: st.halfVelView,
@@ -227,5 +229,5 @@ export function addRestirPasses(st: MarchState, geomH: RgTextureHandle, extra: M
       paceRan(PACE_GPU_RESTIR)
       st.lastRestirRan = true
     },
-  })
+  }))
 }

@@ -3,7 +3,7 @@
 import { huskStreet } from '../../../../../engine/page/husk-car.ts'
 import { furnitureView, sparksView } from '../../../../../engine/page/street-furniture.ts'
 import type { HuskStreet, HuskStreetInput } from '../../../../../engine/page/husk-street.ts'
-import { FAR, NEAR, type Offscreen } from '../../../../../engine/probe/gpu.ts'
+import { FAR, NEAR, type Offscreen, type Target } from '../../../../../engine/probe/gpu.ts'
 import type { CatenaryLighting } from '../../../../../engine/page/catenary-wires.ts'
 import type {
   HeroFrame,
@@ -19,12 +19,12 @@ import { streetLampTint } from '../../../../../engine/page/lights.ts'
 import { MIRRORS, SHADOWS, type OverlayTemporal, type View } from '../../../../../engine/page/march.ts'
 import type { SourceDisplayInput } from '../../../../../engine/page/oracle-glb.ts'
 import { PACE_GPU_PIECES_HERO, paceRan } from '../../../../../engine/page/pace-probe.ts'
-import type { Piece } from '../../../../../engine/page/pieces.ts'
+import type { Piece, Pieces } from '../../../../../engine/page/pieces.ts'
 import { compareDepthDesc, compareDistAsc, copyHeroInstanceOpaque, writeViewProjection, type HeroEntry, type HeroPrepResult, type MutableHeroInstance, type MutableHeroTarget, type MutableHeroTemporal, type MutableHeroView } from './frame-hero-view.ts'
 import { createPostOverlayFx } from './frame-post-fx.ts'
 import { createOverlayPass } from './overlay-pass.ts'
-import { createRenderGraph } from '../../../../../engine/page/render-graph.ts'
-import { createHiZPyramid, type HiZSnapshot } from '../../../../../engine/page/hiz-cull.ts'
+import { createRenderGraph, type RenderGraph } from '../../../../../engine/page/render-graph.ts'
+import { createHiZPyramid, type HiZSnapshot, type HiZPyramid } from '../../../../../engine/page/hiz-cull.ts'
 import { qualitySpecFor } from '../../../../../engine/page/perf-mode.ts'
 import type { SkyLut } from '../../../../../engine/page/sky-lut.ts'
 import { STREET_WHEEL_ID } from '../../../../../engine/page/vehicle-surface.ts'
@@ -72,6 +72,35 @@ interface MutableCatenaryLighting {
 
 const ZERO_V3: readonly [number, number, number] = [0, 0, 0]
 const NDC_ZERO: readonly [number, number] = [0, 0]
+
+/** The pyramid's view is chosen during build. Only the indirect draws outside this graph are roots. */
+export function addOverlayCulling(
+  graph: RenderGraph, to: Target, pyramid: HiZPyramid | null,
+  pieces: Pick<Pieces, 'dispatchCull'> | null, husk: Pick<HuskStreet, 'dispatchCull'> | null,
+) {
+  graph.beginFrame()
+  let snapshot: HiZSnapshot | null = null
+  const dependsOn = pyramid ? [graph.addPass({
+    name: 'hiz-build',
+    kind: 'custom',
+    reads: [graph.importTexture('scene-depth-hiz', null, to.depth)],
+    execute: ({ encoder }) => { snapshot = pyramid.build(encoder, to.depth, to.size[0], to.size[1]) },
+  })] : undefined
+  if (pieces) graph.addPass({
+    name: 'pieces-gpu-cull',
+    kind: 'custom',
+    dependsOn,
+    sideEffect: true,
+    execute: ({ encoder }) => { pieces.dispatchCull(encoder, snapshot) },
+  })
+  if (husk) graph.addPass({
+    name: 'husk-gpu-cull',
+    kind: 'custom',
+    dependsOn,
+    sideEffect: true,
+    execute: ({ encoder }) => { husk.dispatchCull(encoder, snapshot) },
+  })
+}
 
 /**
  * Builds the zero-allocation per-frame overlay, hero/street mesh, Studio Podium reflection,
@@ -351,7 +380,7 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
     froxelFogRan: false,
     deferredFroxelSkyWeight: null,
   }
-  const overlayGraph = createRenderGraph(device, { cullUnused: false, mergePasses: true })
+  const overlayGraph = createRenderGraph(device, { cullUnused: 'explicit', mergePasses: true })
   const hizPyramid = createHiZPyramid(device, { maxWidth: phone ? 256 : 512, maxHeight: phone ? 128 : 256 })
   const overlayFrameStats = {
     declaredPassCount: 0,
@@ -1132,44 +1161,7 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
       const runHuskCull = Boolean(drawHusk && husk && husk.dispatchCull)
       if (runPiecesCull || runHuskCull) {
         const useHiZ = !indoors && !podiumActive && !off.has('hiz') && Boolean(to.depth)
-        let hizSnapshot: HiZSnapshot | null = null
-        overlayGraph.beginFrame()
-        const sceneDepthH = useHiZ ? overlayGraph.importTexture('scene-depth-hiz', null, to.depth) : null
-        const hizOutH = useHiZ ? overlayGraph.importTexture('hiz-pyramid', null, hizPyramid.dummyView) : null
-        if (useHiZ && sceneDepthH !== null && hizOutH !== null) {
-          overlayGraph.addPass({
-            name: 'hiz-build',
-            kind: 'custom',
-            reads: [sceneDepthH],
-            writes: [hizOutH],
-            sideEffect: true,
-            execute: ({ encoder: enc }) => {
-              hizSnapshot = hizPyramid.build(enc, to.depth, to.size[0], to.size[1])
-            },
-          })
-        }
-        if (runPiecesCull && falling) {
-          overlayGraph.addPass({
-            name: 'pieces-gpu-cull',
-            kind: 'custom',
-            reads: hizOutH !== null ? [hizOutH] : undefined,
-            sideEffect: true,
-            execute: ({ encoder: enc }) => {
-              falling.dispatchCull(enc, hizSnapshot)
-            },
-          })
-        }
-        if (runHuskCull && husk) {
-          overlayGraph.addPass({
-            name: 'husk-gpu-cull',
-            kind: 'custom',
-            reads: hizOutH !== null ? [hizOutH] : undefined,
-            sideEffect: true,
-            execute: ({ encoder: enc }) => {
-              husk.dispatchCull?.(enc, hizSnapshot)
-            },
-          })
-        }
+        addOverlayCulling(overlayGraph, to, useHiZ ? hizPyramid : null, runPiecesCull ? falling : null, runHuskCull ? husk : null)
         accumOverlayFrameStats(overlayGraph.execute(encoder))
       }
       if (overlayMask) {
@@ -1215,7 +1207,7 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
         if (anyOverlayAux) {
           // Declarative Render Graph auto-merges adjacent overlay-aux passes sharing `(surfaceAuxView, to.depth)` into ONE pass (#1495).
           overlayGraph.beginFrame()
-          const auxColH = overlayGraph.importTexture('surface-aux', null, march.surfaceAuxView)
+          const auxColH = overlayGraph.importOutput('surface-aux', null, march.surfaceAuxView)
           const auxDepH = overlayGraph.importTexture('scene-depth', null, to.depth)
           const auxCol = [{ texture: auxColH, loadOp: 'load' as const, storeOp: 'store' as const }]
           const auxDep = { texture: auxDepH, depthReadOnly: true }
@@ -1226,7 +1218,6 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
               colorAttachments: auxCol,
               depthStencilAttachment: auxDep,
               viewport: to.size,
-              sideEffect: true,
               execute: ({ pass }) => mainHero.frame.recordAux(pass),
             })
           } else if (drawSourceAux && sourceDisplay) {
@@ -1236,7 +1227,6 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
               colorAttachments: auxCol,
               depthStencilAttachment: auxDep,
               viewport: to.size,
-              sideEffect: true,
               execute: ({ pass }) => sourceDisplay.recordAux(pass),
             })
           }
@@ -1247,7 +1237,6 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
               colorAttachments: auxCol,
               depthStencilAttachment: auxDep,
               viewport: to.size,
-              sideEffect: true,
               execute: ({ pass }) => husk.recordAux(pass),
             })
           }
@@ -1258,7 +1247,6 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
               colorAttachments: auxCol,
               depthStencilAttachment: auxDep,
               viewport: to.size,
-              sideEffect: true,
               execute: ({ pass }) => folk.recordAux(pass),
             })
           }

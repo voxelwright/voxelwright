@@ -52,9 +52,13 @@ export interface RgComputeContext extends RgExecutionContext {
 export interface RgPassBase {
   readonly name: string
   readonly reads?: readonly RgTextureHandle[]
+  /** A write replaces the previous value. Partial updates must also declare a read (attachment load does this). */
   readonly writes?: readonly RgTextureHandle[]
   readonly readBuffers?: readonly RgBufferHandle[]
   readonly writeBuffers?: readonly RgBufferHandle[]
+  /** Consume an earlier pass's private result (e.g. a view selected during execution). Does not extend scratch lifetimes. */
+  readonly dependsOn?: readonly RgPassId[]
+  /** Root for effects outside declared outputs, e.g. advancing private history or filling indirect draw buffers. */
   readonly sideEffect?: boolean
 }
 
@@ -112,8 +116,9 @@ export interface RgCompiledPlan {
 }
 
 export interface RenderGraphOptions {
-  /** Prune passes whose outputs are never read by an external sink or side-effect pass. Default true. */
-  readonly cullUnused?: boolean
+  /** True (default) retains every import writer. 'explicit' roots only final importOutput stores,
+   * buffer writes (no byte ranges tracked) and sideEffect passes. False records every pass. */
+  readonly cullUnused?: boolean | 'explicit'
   /** Auto-merge adjacent render passes sharing identical physical attachments. Default true. */
   readonly mergePasses?: boolean
   /** Allow pooling `rgba16float`/`rgba8unorm` 2D single-sample transients with unified render+storage usage. Default true. */
@@ -148,6 +153,8 @@ export interface RenderGraph {
   readonly destroyed: boolean
   beginFrame(): void
   importTexture(label: string, texture: GPUTexture | null, view: GPUTextureView, format?: GPUTextureFormat): RgTextureHandle
+  /** Import a target whose final value escapes this graph (presentation, history, readback or a later stage). */
+  importOutput(label: string, texture: GPUTexture | null, view: GPUTextureView): RgTextureHandle
   createTransient(desc: RgTransientDesc): RgTextureHandle
   importBuffer(label: string, buffer: GPUBuffer): RgBufferHandle
   addPass(pass: RgPassDesc): RgPassId
@@ -476,6 +483,7 @@ interface TextureRecord {
   id: RgTextureHandle
   label: string
   imported: boolean
+  output?: boolean
   desc: RgTransientDesc | null
   texture: GPUTexture | null
   view: GPUTextureView | null
@@ -551,7 +559,8 @@ function canMergeIntoRenderGroup(
   resolveBuffer: (h: RgBufferHandle) => GPUBuffer,
 ): boolean {
   const a = group[group.length - 1]
-  if (a.allowMerge === false || b.allowMerge === false) return false
+  // A private result may need the preceding GPU pass to finish before it can be consumed.
+  if (a.allowMerge === false || b.allowMerge === false || b.dependsOn?.length) return false
 
   // Timestamp compatibility across the COMPLETE group:
   // - Once any pass in the group writes endOfPassWriteIndex, no further pass may merge.
@@ -626,7 +635,7 @@ function applyViewportScissor(
  * and `destroy()` on teardown or `device.lost`.
  */
 export function createRenderGraph(device: GPUDevice, options: RenderGraphOptions = {}): RenderGraph {
-  const cullUnused = options.cullUnused !== false
+  const cullUnused = options.cullUnused ?? true
   const mergePasses = options.mergePasses !== false
   const pool = createTransientTexturePool(device, { promoteCommonUsage: options.promoteCommonUsage })
 
@@ -707,6 +716,14 @@ export function createRenderGraph(device: GPUDevice, options: RenderGraphOptions
     }
   }
 
+  const registerImport = (label: string, texture: GPUTexture | null, view: GPUTextureView, output: boolean) => {
+    assertAlive()
+    const id = textures.length as RgTextureHandle
+    textures.push({ id, label, imported: true, output, desc: null, texture, view, firstPass: -1, lastPass: -1 })
+    compiled = null
+    return id
+  }
+
   const compile = (): RgCompiledPlan => {
     assertAlive()
     if (compiled) return compiled
@@ -720,17 +737,9 @@ export function createRenderGraph(device: GPUDevice, options: RenderGraphOptions
       collectPassIO(passes[i], passReads[i], passWrites[i])
     }
 
-    // Build dependency edges (RAW, WAW, WAR) across both textures and buffers.
-    const adj: Set<number>[] = Array.from({ length: n }, () => new Set<number>())
+    // Only real inputs propagate liveness. Add ordering constraints after pruning so an
+    // intervening dead overwrite cannot break the chain between surviving readers and writers.
     const rev: Set<number>[] = Array.from({ length: n }, () => new Set<number>())
-    const addEdge = (from: number, to: number, orderingOnly = false) => {
-      if (from === to) return
-      adj[from].add(to)
-      // A write must wait for live readers, but it does not consume their outputs.
-      // A second edge between these passes may still carry a real dependency.
-      if (!orderingOnly) rev[to].add(from)
-    }
-
     // Early transient reads depend on the first writer other than the reader itself.
     const texWriters = new Map<RgTextureHandle, number[]>()
     for (let i = 0; i < n; i++) {
@@ -742,17 +751,21 @@ export function createRenderGraph(device: GPUDevice, options: RenderGraphOptions
     }
 
     const lastTexWriter = new Map<RgTextureHandle, number>()
-    const texReadersSinceWrite = new Map<RgTextureHandle, number[]>()
     const lastBufWriter = new Map<RgBufferHandle, number>()
-    const bufReadersSinceWrite = new Map<RgBufferHandle, number[]>()
 
     for (let i = 0; i < n; i++) {
       const p = passes[i]
+      if (p.dependsOn) for (const producer of p.dependsOn) {
+        if (!Number.isInteger(producer) || producer < 0 || producer >= i) {
+          throw new Error(`render-graph: ${p.name} must depend on an earlier pass, got ${producer}`)
+        }
+        rev[i].add(producer)
+      }
       // Texture RAW / out-of-order producer edges
       for (const r of passReads[i]) {
         const prevW = lastTexWriter.get(r)
         if (prevW !== undefined) {
-          addEdge(prevW, i)
+          rev[i].add(prevW)
         } else if (!textures[r]?.imported) {
           // Bind out-of-order transient reads to the first (initializing) writer only so a later overwrite
           // gets a WAR edge (reader -> overwrite) instead of creating a false cycle.
@@ -760,54 +773,20 @@ export function createRenderGraph(device: GPUDevice, options: RenderGraphOptions
           if (allW) {
             for (let k = 0; k < allW.length; k++) {
               if (allW[k] !== i) {
-                addEdge(allW[k], i)
+                rev[i].add(allW[k])
                 break
               }
             }
           }
         }
-        let readers = texReadersSinceWrite.get(r)
-        if (!readers) { readers = []; texReadersSinceWrite.set(r, readers) }
-        readers.push(i)
       }
-      // Texture WAW & WAR edges
-      for (const w of passWrites[i]) {
-        const prevW = lastTexWriter.get(w)
-        if (prevW !== undefined) addEdge(prevW, i)
-        const readers = texReadersSinceWrite.get(w)
-        // A transient's first write supplies its early readers. Keep them pending until
-        // the next write. Imported textures already have a version to protect.
-        if (readers && (prevW !== undefined || textures[w]?.imported)) {
-          for (let k = 0; k < readers.length; k++) addEdge(readers[k], i, true)
-          readers.length = 0
-        }
-        lastTexWriter.set(w, i)
+      for (const w of passWrites[i]) lastTexWriter.set(w, i)
+      // Buffers are imported. Early reads consume the pre-existing value.
+      if (p.readBuffers) for (const b of p.readBuffers) {
+        const writer = lastBufWriter.get(b)
+        if (writer !== undefined) rev[i].add(writer)
       }
-      // Buffer RAW / WAW / WAR edges (all buffers are imported, so reads before any write in this
-      // frame consume pre-existing contents and must NOT depend on a later writer in declaration order).
-      if (p.readBuffers) {
-        for (let j = 0; j < p.readBuffers.length; j++) {
-          const b = p.readBuffers[j]
-          const prevW = lastBufWriter.get(b)
-          if (prevW !== undefined) addEdge(prevW, i)
-          let readers = bufReadersSinceWrite.get(b)
-          if (!readers) { readers = []; bufReadersSinceWrite.set(b, readers) }
-          readers.push(i)
-        }
-      }
-      if (p.writeBuffers) {
-        for (let j = 0; j < p.writeBuffers.length; j++) {
-          const b = p.writeBuffers[j]
-          const prevW = lastBufWriter.get(b)
-          if (prevW !== undefined) addEdge(prevW, i)
-          const readers = bufReadersSinceWrite.get(b)
-          if (readers) {
-            for (let k = 0; k < readers.length; k++) addEdge(readers[k], i, true)
-            readers.length = 0
-          }
-          lastBufWriter.set(b, i)
-        }
-      }
+      if (p.writeBuffers) for (const b of p.writeBuffers) lastBufWriter.set(b, i)
     }
 
     // Dead-pass culling: keep passes reachable backward from sinks (imported resource writers or sideEffect).
@@ -821,7 +800,11 @@ export function createRenderGraph(device: GPUDevice, options: RenderGraphOptions
         let isSink = Boolean(p.sideEffect)
         if (!isSink) {
           for (const w of passWrites[i]) {
-            if (textures[w]?.imported) { isSink = true; break }
+            const target = textures[w]
+            if (cullUnused === 'explicit' ? target?.output && lastTexWriter.get(w) === i : target?.imported) {
+              isSink = true
+              break
+            }
           }
         }
         if (!isSink && p.writeBuffers && p.writeBuffers.length > 0) isSink = true
@@ -839,6 +822,44 @@ export function createRenderGraph(device: GPUDevice, options: RenderGraphOptions
           }
         }
       }
+    }
+
+    // RAW and private inputs, then WAW and WAR over live versions only. A load/modify/store
+    // already retained its previous writer through the read. A clear only has to wait for it.
+    const adj: Set<number>[] = Array.from({ length: n }, () => new Set<number>())
+    const texReaders = new Map<RgTextureHandle, number[]>()
+    const bufReaders = new Map<RgBufferHandle, number[]>()
+    lastTexWriter.clear()
+    lastBufWriter.clear()
+    const orderAccess = <H extends number>(
+      i: number, reads: Iterable<H> | undefined, writes: Iterable<H> | undefined,
+      readers: Map<H, number[]>, writers: Map<H, number>, imported: (h: H) => boolean,
+    ) => {
+      if (reads) for (const r of reads) {
+        let pending = readers.get(r)
+        if (!pending) { pending = []; readers.set(r, pending) }
+        pending.push(i)
+      }
+      if (writes) for (const w of writes) {
+        const prev = writers.get(w)
+        if (prev !== undefined && prev !== i) adj[prev].add(i)
+        const pending = readers.get(w)
+        // Early transient readers consume the first write. Protect them until the next one.
+        if (pending && (prev !== undefined || imported(w))) {
+          for (const reader of pending) if (reader !== i) adj[reader].add(i)
+          pending.length = 0
+        }
+        writers.set(w, i)
+      }
+    }
+    const importedTexture = (h: RgTextureHandle) => textures[h]?.imported
+    const importedBuffer = () => true
+    for (let i = 0; i < n; i++) {
+      if (!live[i]) continue
+      for (const producer of rev[i]) adj[producer].add(i)
+      orderAccess(i, passReads[i], passWrites[i], texReaders, lastTexWriter, importedTexture)
+      const p = passes[i]
+      if (p.readBuffers || p.writeBuffers) orderAccess(i, p.readBuffers, p.writeBuffers, bufReaders, lastBufWriter, importedBuffer)
     }
 
     // Deterministic Kahn topological sort over live passes (lowest declaration index wins ties).
@@ -988,11 +1009,10 @@ export function createRenderGraph(device: GPUDevice, options: RenderGraphOptions
       pool.beginFrame()
     },
     importTexture(label, texture, view) {
-      assertAlive()
-      const id = textures.length as RgTextureHandle
-      textures.push({ id, label, imported: true, desc: null, texture, view, firstPass: -1, lastPass: -1 })
-      compiled = null
-      return id
+      return registerImport(label, texture, view, false)
+    },
+    importOutput(label, texture, view) {
+      return registerImport(label, texture, view, true)
     },
     createTransient(desc) {
       assertAlive()
