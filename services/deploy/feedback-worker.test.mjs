@@ -9,7 +9,7 @@ import { test } from 'node:test'
 import { gzipSync } from 'node:zlib'
 import { clearJwksCache } from './access.mjs'
 import { buildBoundedContextJson, FEEDBACK_CONTEXT_MAX_BYTES } from './feedback-store.mjs'
-import { classifyFeedbackHeuristic, normalizeJevClassification } from './jev-classifier.mjs'
+import { classifyFeedbackHeuristic, classifyFeedbackWithJev, normalizeJevClassification } from './jev-classifier.mjs'
 import { createWorldWorker, securityHeaders } from './worker.mjs'
 
 function bytesToB64url(bytes) {
@@ -1007,4 +1007,21 @@ test('context_json preserves structured latePipelineCompiles telemetry for F8/D1
     elapsedSec: 4.5,
     mode: 'play',
   }])
+})
+
+test('classifyFeedbackWithJev clears its Workers AI timeout timer on settlement (#1677)', async () => {
+  const countTimeouts = () => process.getActiveResourcesInfo().filter((r) => r === 'Timeout').length
+  const before = countTimeouts()
+  const out = await classifyFeedbackWithJev(
+    { category: 'bug', message: 'wheel sank into road', anomalies: [] },
+    {
+      AI: {
+        async run() {
+          return { response: '{"bucket":"bug_glitch","pipeline_system":"vehicle_physics","canonical_issue":"Wheel sank into road","severity":"high"}' }
+        },
+      },
+    },
+  )
+  assert.equal(out.classifier, 'jev')
+  assert.equal(countTimeouts(), before, 'Workers AI race timeout must be cleared once env.AI.run resolves')
 })
