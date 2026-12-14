@@ -1,5 +1,5 @@
 // Mount a reviewed surface on the same rest grid and pose as the fine voxel skin.
-import { HERO_ALL_PARTS, HERO_PART_ID } from './hero-limits.mjs'
+import { HERO_ALL_PARTS, HERO_PART_ID, NEAR_CAR_CELLS } from './hero-limits.mjs'
 import type { HeroChart, HeroCrop, HeroDescriptor, HeroInstance, HeroPlane, HeroSkin, HeroSurfaceMaskDescriptor } from './hero-mesh.ts'
 import { parseHeroLamps, parseHeroLivery, type HeroLamps, type HeroLivery } from './hero-livery.ts'
 import { palette } from './march.ts'
@@ -351,8 +351,8 @@ export function releaseWornHero(hero: WornHero | undefined) {
 export type HeroPosed = Pick<Piece, 'hero' | 'pos' | 'rot' | 'cell' | 'texOffset' | 'lamps' | 'lampMask' | 'parked' | 'strobes' | 'charred' | 'deform' | 'cracks' | 'doorFL'>
   & { readonly born: Pick<Piece['born'], 'com' | 'size'> }
 
-/** Eye distance (world cells, 26 m) from which an intact hero car draws its coarse far exterior. */
-export const HERO_LOD1_DIST = 260
+/** First cell beyond the full-detail radius. */
+export const HERO_LOD1_DIST = NEAR_CAR_CELLS + 1
 
 export interface HeroLodOptions {
   readonly surface?: HeroInstance['surface']

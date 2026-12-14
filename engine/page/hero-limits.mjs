@@ -1,3 +1,6 @@
+/** Full nearby traffic detail through 30 m, including low resolution phone views. */
+export const NEAR_CAR_CELLS = 300
+
 // HMS1 wire limits. The offline Rust codec enforces the same bounds.
 // 60K tris fit u16 indices (<= 65,536 vertices); 2.0 MB covers 20-byte vertices + indices + atlas.
 export const MAX_HMS_BYTES = 2_000_000

@@ -130,6 +130,8 @@ export interface HeroAssetInput {
   readonly charts?: readonly HeroChart[]
   /** The LOD0's per-pixel paint/trim mask; sub-meshes and the LOD1 have none and bind a zero texel. */
   readonly surfaceMask?: HeroSurfaceMaskDescriptor
+  /** Street exteriors share a smaller paint/trim texture. Player skins retain their own resolution. */
+  readonly streetMask?: boolean
 }
 export interface DrawRange {
   readonly first: number
