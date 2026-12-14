@@ -69,7 +69,12 @@ export function attribute({ profile, marks, ticks, budgetMs, slowAt = 1.5, worst
   let run = null
   for (let i = 0; i < at.length; i++) {
     const isMark = nodes.get(profile.samples[i])?.callFrame.functionName === MARK_NAME
-    if (isMark) { if (run && at[i] - run.last < MARK_MS / 2) run.last = at[i]; else runs.push((run = { first: at[i], last: at[i] })) }
+    if (!isMark) continue
+    // A descheduled profiler can miss the middle of a mark. Bound the whole run
+    // by the actual page interval, with the same clock tolerance as below.
+    const mark = marks[runs.length - 1]
+    if (run && mark && at[i] - run.first <= mark[1] - mark[0] + 0.5) run.last = at[i]
+    else runs.push((run = { first: at[i], last: at[i] }))
   }
   if (runs.length !== marks.length || !runs.length) return { ok: false, why: `the profile holds ${runs.length} marks, the page made ${marks.length}: the clocks cannot be laid together` }
   // A mark's first sample comes after its start and its last before its end, so each mark brackets the offset (the
@@ -198,6 +203,9 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   const sparse = { ...profile, samples: samples.map((id, i) => (i * 0.2 >= 50 && i * 0.2 < 57 ? 2 : id)) }
   const lateStart = attribute({ profile: sparse, marks, ticks, budgetMs })
   check(lateStart.ok && lateStart.syncMs < 0.5 && lateStart.late.self[0]?.name === 'compile', `a mark whose first 7 ms went unsampled is laid by its end (${lateStart.ok ? r1(lateStart.syncMs) : lateStart.why})`)
+  const split = { ...profile, samples: samples.map((id, i) => (i * 0.2 >= 54 && i * 0.2 < 70 ? 2 : id)) }
+  const interrupted = attribute({ profile: split, marks, ticks, budgetMs })
+  check(interrupted.ok && interrupted.syncMs < 0.5, 'a 16 ms hole in a 24 ms mark leaves one mark')
   check(!attribute({ profile, marks: [[50, 74]], ticks, budgetMs }).ok, 'a missing mark attributes nothing')
   if (failures.length) { console.error(`\nFAILED\n  ${failures.join('\n  ')}`); process.exit(1) }
   console.log('\nplay-trace: ok')

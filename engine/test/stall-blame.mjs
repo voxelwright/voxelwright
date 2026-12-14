@@ -1,9 +1,9 @@
 // A frame stall names what overlapped its gap (#1736): the iPhone's 242–2140 ms stalls had every frame lap near 0 and
 // said nothing more. A compile through the pipeline registry, a shader module or a wasm growth is noted as a busy span,
-// and `frame_stall` carries the longest overlap as its `culprit` ('unknown' only when nothing was busy).
+// and `frame_stall` favors the specific operation when it accounts for most of a broader lap.
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { blameWindow, clearBusy, longTaskObserverState, noteBusy, noteWasmGrowth, observeLongTasks } from '../page/stall-blame.ts'
+import { FrameTimeline, blameWindow, clearBusy, longTaskObserverState, noteBusy, noteWasmGrowth, observeLongTasks } from '../page/stall-blame.ts'
 import { createRenderPipeline, createRenderPipelineAsync, getPipelineRegistrySnapshot, markLoaderDismissed } from '../page/pipeline-registry.ts'
 import { createTimingProbe } from '../page/recorder/timing-probe.ts'
 
@@ -123,4 +123,79 @@ test('the long-task observer is shared across recorders and disconnects when the
   } finally {
     globalThis.PerformanceObserver = saved
   }
+})
+
+test('a delayed rAF splits a long lap across gaps, excluding the following frame and idle time', () => {
+  clearBusy()
+  const timeline = new FrameTimeline()
+  timeline.begin(100)
+  timeline.end('steer', 480)
+  timeline.end('draw', 490)
+  timeline.end('present', 510)
+  timeline.end('draw', 520)
+  timeline.end('overlay', 530)
+  timeline.begin(605)
+  timeline.end('update', 800)
+  const { p, anomalies } = probe()
+  const raw = { timeline, rawCpuMs: 999, laps: { street: 999 } }
+  p.sampleFrame(200, 300, perf, raw)
+  p.sampleFrame(300, 600, perf, raw)
+  const [a, b] = anomalies.map(a => a.detail)
+  assert.deepEqual(a.laps, { steer: 200 })
+  assert.equal(a.rawCpuMs, 200)
+  assert.deepEqual(b.laps, { steer: 180, draw: 20, present: 20, overlay: 10 })
+  assert.equal(b.rawCpuMs, 230)
+  assert.equal(b.outsideFrameMs, 70)
+  assert.equal(b.longestLap, 'steer')
+  assert.equal(b.culprit, 'frame steer')
+  assert.deepEqual(timeline.read(530, 605), {})
+})
+
+test('a stall outside a frame retains the worker span and no stale frame cost', () => {
+  clearBusy()
+  const timeline = new FrameTimeline()
+  for (let i = 0; i < 500; i++) {
+    timeline.begin(i)
+    timeline.end('draw', i + 1)
+  }
+  assert.deepEqual(timeline.read(470, 500), { draw: 30 })
+  noteBusy('worker', 'mover', 520, 780)
+  const { p, anomalies } = probe()
+  p.sampleFrame(300, 800, { ...perf, rawCpuMs: 99, laps: { draw: 99 } }, { timeline })
+  const detail = anomalies[0].detail
+  assert.equal(detail.culprit, 'worker mover')
+  assert.equal(detail.rawCpuMs, 0)
+  assert.equal(detail.outsideFrameMs, 300)
+  assert.equal(detail.laps, undefined)
+})
+
+test('a tiny frame lap cannot explain a mostly external stall or hide a wasm growth observation', () => {
+  clearBusy()
+  const timeline = new FrameTimeline()
+  timeline.begin(501)
+  timeline.end('draw', 503)
+  const { p, anomalies } = probe()
+  p.sampleFrame(300, 800, perf, { timeline })
+  assert.equal(anomalies[0].detail.outsideFrameMs, 298)
+  assert.equal(anomalies[0].detail.culprit, 'unknown')
+  noteWasmGrowth(65536, 131072, 600)
+  p.sampleFrame(300, 800, perf, { timeline })
+  assert.equal(anomalies[1].detail.culprit, 'wasm-grow page wasm +64 KiB')
+})
+
+test('a specific operation covering most of a lap outranks the lap and browser wrapper', () => {
+  clearBusy()
+  const timeline = new FrameTimeline()
+  timeline.begin(500)
+  timeline.end('update', 750)
+  const { p, anomalies } = probe()
+  noteBusy('edit', 'crater', 510, 520)
+  p.sampleFrame(300, 800, perf, { timeline })
+  assert.equal(anomalies[0].detail.culprit, 'frame update')
+  noteBusy('edit', 'effects', 520, 740)
+  noteBusy('longtask', 'callback', 500, 760)
+  p.sampleFrame(300, 800, perf, { timeline })
+  assert.equal(anomalies[1].detail.longestLap, 'update')
+  assert.equal(anomalies[1].detail.culprit, 'edit effects')
+  assert.match(anomalies[1].message, /edit effects 220 ms/)
 })

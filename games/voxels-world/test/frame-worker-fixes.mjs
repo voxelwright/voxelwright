@@ -246,6 +246,38 @@ await check('D1: ask.figure uses separate Answer.figure field and never swaps ID
   }
 })
 
+await check('#1762: only a player cut probes for rooms, even without phone edit retirement', () => {
+  const result = runFreshWorkerProbe(`
+    globalThis.location = new URL('http://localhost/')
+    globalThis.Worker = class { postMessage() {} terminate() {} }
+    globalThis.engine = {}
+    const { createMoverBridge } = await import('../games/voxels-world/places/sf/main/physics-bridge.ts')
+    const { createToldScratch, readInto } = await import('./page/told.ts')
+    const { boxes, splitWideRemovals } = await import('./page/edits.ts')
+    let queries = 0, applied = 0
+    const noop = () => {}
+    const core = { world_kind() { queries++; return 0 }, memory: new WebAssembly.Memory({ initial: 1 }),
+      edits_room: () => 0, world_edit() { applied++ } }
+    const bridge = await createMoverBridge({
+      query: location.searchParams, stageWorkbench: false, world: { stats: {}, edit: noop }, off: new Set(), moverBudget: { tier: 0 },
+      getInner: () => core, core, boxEdit: boxes, splitWideRemovals, staff: { changed: noop }, farModel: { edited: noop },
+      markGiEditPending: noop, trackLampEdit: noop, spoiled: [], getFlames: () => [],
+      getPodiumActive: noop, getResetInProgress: noop, getAlive: () => ({ heard: noop, things: [] }), getMe: () => ({ heard: noop, edit: noop }),
+      shots: () => ({ heard: noop }), getBodies: () => 0, setBodies: noop, getTicking: noop,
+      getRewind: noop, getShadow: noop, getEars: noop, getCleave: noop, getPillars: noop, getRubble: noop, getStreetLife: noop,
+      folkSeen: new Map(), createToldScratch, readInto, spent: { heard: 0 }, report: { notes: [] },
+    })
+    const box = [0, 800, 0, 2, 802, 2], cut = [0, 2, 800, 802, 0, 2, 0]
+    const words = Uint32Array.of(15, 13, ...box, ...cut, 1, 11, ...box, 0, 2, 800, 0, 0)
+    bridge.mover.onmessage({ data: { words, age: bridge.moverAge, bodies: 0 } })
+    const solverQueries = queries
+    bridge.change(boxes(Int32Array.from(cut), box))
+    console.log(JSON.stringify({ applied, solverQueries, playerQueries: queries - solverQueries }))
+    process.exit(0)
+  `)
+  assert.deepEqual(result, { applied: 3, solverQueries: 0, playerQueries: 8 })
+})
+
 await check('#1475: delayed steps keep the submitting driver and never undo a newer placement', () => {
   const result = runFreshWorkerProbe(`
     globalThis.location = new URL('http://localhost/')

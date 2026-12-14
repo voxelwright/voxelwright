@@ -70,7 +70,7 @@ import {
   createMemoryProbe,
   type MemoryProbe,
 } from './recorder/memory-probe.ts'
-import { noteWasmGrowth, observeLongTasks } from './stall-blame.ts'
+import { type FrameSample, noteWasmGrowth, observeLongTasks } from './stall-blame.ts'
 import {
   CRASH_EVENTS_MAX,
   CRASH_MAX_AGE_MS,
@@ -682,7 +682,7 @@ export interface Recorder {
   /** Adds a session-level tag (such as `fault-injection`) carried into snapshots and inbox flushes. */
   tag(name: string): void
   /** Called once per animation frame in main.ts. */
-  frame(dt: number, gapMs: number, now: number, rawPerf?: { readonly rawCpuMs?: number; readonly laps?: Readonly<Record<string, number>> }): void
+  frame(dt: number, gapMs: number, now: number, rawPerf?: FrameSample): void
   /** Called immediately after `device.queue.submit()` inside main.ts's frame loop so canvas captures are never blank. */
   onPresented(canvas: HTMLCanvasElement): void
   /** Records a discrete gameplay/system event into the rolling log. */

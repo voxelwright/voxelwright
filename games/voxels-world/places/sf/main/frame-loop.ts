@@ -24,6 +24,7 @@ import { PACE_CLOCK_PHASE, PACE_GPU_POST_FX, paceOn, paceProbe, paceRan } from '
 import { qualitySpecFor } from '../../../../../engine/page/perf-mode.ts'
 import { tickIdlePrewarm } from '../../../../../engine/page/pipeline-registry.ts'
 import type { Puffs } from '../../../../../engine/page/puffs.ts'
+import { FrameTimeline } from '../../../../../engine/page/stall-blame.ts'
 import type { Recorder } from '../../../../../engine/page/recorder.ts'
 import type { Rewind } from '../../../../../engine/page/rewind.ts'
 import { createFrameClock, stepFrameClock } from '../../../../../engine/page/steer.ts'
@@ -271,7 +272,10 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
   const lastLaps: Record<string, number> = {
     steer: 0, fallOn: 0, street: 0, update: 0, spoil: 0, step: 0, tend: 0, draw: 0, present: 0,
   }
-  const rawPerfScratch = { rawCpuMs: 0, laps: lastLaps }
+  // The pace probe keeps inclusive draw timings. The flight recorder needs disjoint
+  // intervals on the browser clock so it can clip each lap to the actual stalled gap.
+  const timeline = new FrameTimeline()
+  const rawPerfScratch = { rawCpuMs: 0, laps: lastLaps, timeline }
   const recordLastFramePerf = (rawMs: number, fullFrame: boolean) => {
     lastRawCpuMs = rawMs
     lastLaps.steer = laps.steer ?? 0
@@ -286,6 +290,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
   }
   const lap = (name: string) => {
     const t = performance.now()
+    timeline.end(name, t)
     laps[name] = t - mark
     spent[name] = (spent[name] ?? 0) * 0.95 + (t - mark) * 0.05
     mark = t
@@ -447,7 +452,11 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
   }
 
   const handleFrameError = (err: unknown) => {
-    if (frameRan > 0) lastRawCpuMs = Math.max(0, performance.now() - frameRan)
+    if (frameRan > 0) {
+      const end = performance.now()
+      timeline.end('error', end)
+      lastRawCpuMs = Math.max(0, end - frameRan)
+    }
     const msg = err instanceof Error ? err.message : String(err)
     getTelemetry()?.error(err, 'frame')
     // A note for each new error, ten at most (#330): a fault that throws every frame would add sixty a second, for good.
@@ -482,6 +491,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
       paceProbe.frameStart(now)
       streamProbe.frameStart(now, world.stats)
       const began = mark = performance.now()
+      timeline.begin(began)
       const rawGap = Math.max(0, now - frameClock.last)
       // A frame's time is when it was scheduled, which can be before a long task held the thread (#330): the gap is also
       // measured from when the last frame ran, or the watchdogs take a 3 s stall for a stalled worker.
@@ -505,6 +515,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
         for (const each of watchers) each(rawGap)
         telemetry?.frame(dtPaused, rawGap, now, rawPerfScratch)
         frameClock.last = now
+        timeline.end('paused', performance.now())
         return false
       }
       if (hsm.opaqueCover && hiddenWarmupPending === 0) {
@@ -522,6 +533,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
         if (ahead) world.update(eyeFine(ahead))
         carplay.unit?.frame(now, (now - started) / 1000)
         frameClock.last = now
+        timeline.end('paused', performance.now())
         return false
       }
       // A frame the page draws (a refresh the pacer let go by returned above): what a check counts and times (`engine.frames`, `engine.frameAt`).
@@ -704,7 +716,9 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
         const nearReady = isMainSurveyReady() && world.stats.stale === 0 && world.stats.made > 0 && fp.done
         const farNeedsTick = !farModel.ready && pose.y <= spaceY && farModel.stats.coming === 0
         if (!nearReady && !farNeedsTick && now - lastCoveredDraw < 250) {
-          recordLastFramePerf(performance.now() - began, false)
+          const end = performance.now()
+          timeline.end('loading', end)
+          recordLastFramePerf(end - began, false)
           return false
         }
         lastCoveredDraw = now
@@ -712,7 +726,9 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
         // The same ~4 Hz after the near picture while the loader still covers the canvas (until `done` starts showing it):
         // full-rate draws nobody sees only slow the boxes, uploads and shader compiles it is waiting for.
         if (now - lastCoveredDraw < 250) {
-          recordLastFramePerf(performance.now() - began, false)
+          const end = performance.now()
+          timeline.end('loading', end)
+          recordLastFramePerf(end - began, false)
           return false
         }
         lastCoveredDraw = now
@@ -1045,7 +1061,10 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
         context.configure({ device, format: gpu.format, alphaMode: portalAlpha ? 'premultiplied' : 'opaque' })
         backbufferView = context.getCurrentTexture().createView()
       }
-      const texMs = performance.now() - texBegan
+      const texEnd = performance.now()
+      timeline.end('draw', texBegan)
+      timeline.end('present', texEnd)
+      const texMs = texEnd - texBegan
       let portalMask: PortalMask | null = null
       if (portalAlpha && march.screen.portal && march.screen.up > 0 && farModel.portalMask) {
         portalMaskUvMaxScratch[0] = to.size[0] / to.allocSize[0]
@@ -1176,7 +1195,11 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
         hwUi.submit(blitSrc, backbufferView, hwUiSizeScratch, blit.exposure())
       } else hwUi?.deactivate()
       // DOM measurement and encoding are CPU work, even after the scene submit.
-      const uiWorkMs = performance.now() - uiBegan
+      const uiEnd = performance.now()
+      timeline.end('draw', subBegan)
+      timeline.end('present', uiBegan)
+      timeline.end('ui', uiEnd)
+      const uiWorkMs = uiEnd - uiBegan
       if (drawUi && samplingCost && frameCost) {
         // Include the separately submitted UI passes. Keep the readback independent
         // of a rejected or empty UI command buffer. Only in-order GPUs sample here.
@@ -1302,7 +1325,9 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
       leaveLanding()
       if (!seen.whole && world.stats.wanted === 0 && world.stats.stale === 0 && world.stats.made > 0) seen.whole = performance.now()
       features.overlay()
-      const frameCpuMs = performance.now() - began
+      const overlayEnd = performance.now()
+      timeline.end('overlay', overlayEnd)
+      const frameCpuMs = overlayEnd - began
       recordLastFramePerf(frameCpuMs, true)
       const workMs = Math.max(0, frameCpuMs - presentMs)
       cpuMs += (frameCpuMs - cpuMs) * 0.05
@@ -1359,6 +1384,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
           resolve?.(hiddenWarmupDone)
         }
       }
+      timeline.end('tail', performance.now())
     } catch (err) {
       handleFrameError(err)
     }
