@@ -140,9 +140,20 @@ const ok = (msg) => console.log(`  ok   ${msg}`)
       assert.ok(head < 0.04 * W * H, `${arch} ${lod} head lamp lit area ${head.toFixed(0)} under 4% of the frontal area`)
     }
     const tris = trisOf(g, 'lod2')
-    if (arch === 'van' || arch === 'robotaxi') {
-      const linerZ = tris.filter(t => t.tile === 'arch').map(t => Math.abs(t.pts[0][2]))
-      assert.ok(linerZ.length && linerZ.every(z => arch === 'van' ? z > 42.9 : z > 44.9 && z < 45.268), arch + ' liners clear the flank and wheel face')
+    // In a side view, the outer flank must leave the upper half of each wheel exposed.
+    if (PASSENGER.includes(arch) || arch === 'van') {
+      for (const end of [-1, 1]) {
+        const axleX = end * L * 0.30
+        const flank = tris.filter(t => t.pts.every(p => Math.abs(p[2]) > W * 0.4))
+        const heights = []
+        for (const t of flank) for (let i = 0; i < 3; i++) {
+          const a = t.pts[i], b = t.pts[(i + 1) % 3]
+          if (a[0] === b[0] || (a[0] - axleX) * (b[0] - axleX) > 0) continue
+          heights.push(a[1] + (b[1] - a[1]) * (axleX - a[0]) / (b[0] - a[0]))
+        }
+        const top = arch === 'van' ? 29 : Math.min(0.43 * H, 31)
+        assert.ok(heights.length && Math.min(...heights) >= top, arch + ' wheel opening at ' + axleX + ' clears ' + top)
+      }
     }
     // Glass is outlined: side windows split by a pillar on four-door cars and transit; transit ends carry a windscreen.
     const sideGlass = tris.filter((t) => t.tile === 'glass' && t.n[2] > 0.6)

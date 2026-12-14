@@ -5,16 +5,16 @@
 // Each archetype builds clean, smooth-shaded multi-part polygon geometry in canonical HSK1 fine-cell
 // coordinates (`HUSK_UNIT = 0.25` world cells = 2.5 cm, +x forward, +y up with y = 0 at tyre bottom,
 // +z right, centred in x/z) at two levels:
-//   - LOD2 (~600-1,200 triangles): lofted body with tumblehome, glass split by painted A/C pillars and
+//   - LOD2 (308–1,624 triangles): lofted body with tumblehome, glass split by painted A/C pillars and
 //     gloss-black B-pillars, transit windscreens, wheel-arch liners, mirrors, handles, and shaped lamps.
-//   - LOD3 (~150-360 triangles): lightweight distant silhouette with the same lamps and glass layout.
+//   - LOD3 (144–452 triangles): lightweight distant silhouette with the same lamps and glass layout.
 //
 // What a person reads at passing distance (#1679, #1645): lamps are small lit emitters (a running strip, a
 // projector, a tail bar with a return) inside unlit housings, every lit face looks straight out of an end, and
 // each street model maps to an archetype with its silhouette (the angular pickup is its own wedge).
 //
 // All 13 archetypes share one 64x64 RGBA8 atlas of 4x4 flat material tiles (48 KB for its three maps), keeping
-// the whole preloaded fleet around ~2.4 MB of GPU memory (inside the 4 MB ceiling).
+// the whole preloaded fleet around ~3.6 MB of GPU memory (inside the 4 MB ceiling).
 
 import type { HuskPaintOverride } from './husk-materials.ts'
 import { HUSK_PAINT_FINISHES } from './husk-materials.ts'
@@ -362,7 +362,7 @@ class MeshBuilder {
     longSubdivs: number,
     upperUv: readonly [number, number] = UV_PAINT,
     lowerUv: readonly [number, number] = UV_PAINT,
-    opts: { readonly crown?: number; readonly pillars?: readonly number[]; readonly pillarW?: number; readonly linear?: boolean } = {},
+    opts: { readonly crown?: number; readonly pillars?: readonly number[]; readonly pillarW?: number; readonly linear?: boolean; readonly wells?: { axles: number[]; radius: number } } = {},
   ) {
     // [x, yBot, yBelt, yTop, wBot, wBelt, wTop, glass, pillar, glazed crown (both for the segment starting here)]
     type St = [number, number, number, number, number, number, number, number, number, number]
@@ -392,21 +392,40 @@ class MeshBuilder {
         }
       }
     }
-    // B-pillars: insert two stations bracketing each pillar inside a greenhouse run; the segment between draws seal black.
+    // Interpolate the profile without changing the material of the roof segment.
+    const insert = (x: number) => {
+      const k = dense.findIndex((d, j) => j + 1 < dense.length && d[0] < x && dense[j + 1][0] > x)
+      if (k < 0) return
+      const a = dense[k], b = dense[k + 1]
+      const t = (x - a[0]) / (b[0] - a[0])
+      if (t < 0.0001 || t > 0.9999) return
+      const st: St = [x, 0, 0, 0, 0, 0, 0, a[7] && b[7] ? 1 : 0, a[8], a[9]]
+      for (let q = 1; q < 7; q++) st[q] = a[q] + (b[q] - a[q]) * t
+      dense.splice(k + 1, 0, st)
+    }
     const pw = opts.pillarW ?? 3
     for (const px of opts.pillars ?? []) {
-      const x0 = px - pw * 0.5, x1 = px + pw * 0.5
-      for (const xi of [x0, x1]) {
-        const k = dense.findIndex((d, j) => j + 1 < dense.length && d[0] < xi && dense[j + 1][0] > xi)
-        if (k < 0) continue
-        const a = dense[k], b = dense[k + 1]
-        const t = (xi - a[0]) / (b[0] - a[0])
-        const st: St = [xi, 0, 0, 0, 0, 0, 0, a[7] > 0.5 && b[7] > 0.5 ? 1 : 0, 0, a[9]]
-        for (let q = 1; q < 7; q++) st[q] = a[q] + (b[q] - a[q]) * t
-        dense.splice(k + 1, 0, st)
+      insert(px - pw / 2)
+      insert(px + pw / 2)
+      for (const st of dense) if (st[0] >= px - pw / 2 && st[0] < px + pw / 2) st[8] = 1
+    }
+    // Cut actual wheel openings. Flat decals on an uncut flank hide the upper half of each live wheel.
+    const wells = opts.wells
+    if (wells) {
+      const rx = wells.radius * 1.36
+      const steps = longSubdivs > 1 ? 6 : 4
+      for (const ax of wells.axles) {
+        for (let k = 0; k <= steps; k++) insert(ax + rx * Math.cos(k * Math.PI / steps))
       }
-      const k0 = dense.findIndex((d) => Math.abs(d[0] - x0) < 1e-6)
-      if (k0 >= 0) dense[k0][8] = 1
+    }
+    const sill = dense.map(st => st[1])
+    if (wells) for (const st of dense) {
+      for (const ax of wells.axles) {
+        const dx = (st[0] - ax) / (wells.radius * 1.36)
+        if (Math.abs(dx) >= 1 - 1e-6) continue
+        const top = Math.min(st[2] - 0.5, wells.radius * 2.24)
+        st[1] += (top - st[1]) * Math.sqrt(1 - dx * dx)
+      }
     }
 
     const crownSteps = Math.max(2, profileSteps)
@@ -463,7 +482,21 @@ class MeshBuilder {
       }
       const bl0 = r0[0], br0 = r0[nRing - 1]
       const bl1 = r1[0], br1 = r1[nRing - 1]
-      this.addQuad([x0, br0.y, br0.z], [x0, bl0.y, bl0.z], [x1, bl1.y, bl1.z], [x1, br1.y, br1.z], UV_TRIM)
+      const recess = bl0.y > sill[i] || bl1.y > sill[i + 1]
+      const floor = (x: number, p: {y: number; z: number}, y: number) => [x, y, p.z * 0.55]
+      if (recess) {
+        for (const [a, b] of [[bl0, bl1], [br0, br1]]) {
+          const side = [0, 0, Math.sign(a.z)]
+          const l = floor(x0, a, a.y), r = floor(x1, b, b.y)
+          this.addTriFacing([x0, a.y, a.z], [x1, b.y, b.z], r, [0, -1, 0], UV_ARCH)
+          this.addTriFacing([x0, a.y, a.z], r, l, [0, -1, 0], UV_ARCH)
+          if (b.y > sill[i + 1]) this.addTriFacing(l, r, floor(x1, b, sill[i + 1]), side, UV_ARCH)
+          if (a.y > sill[i]) this.addTriFacing(l, floor(x1, b, sill[i + 1]), floor(x0, a, sill[i]), side, UV_ARCH)
+        }
+        this.addQuad(floor(x0, br0, sill[i]), floor(x0, bl0, sill[i]), floor(x1, bl1, sill[i + 1]), floor(x1, br1, sill[i + 1]), UV_TRIM)
+      } else {
+        this.addQuad([x0, br0.y, br0.z], [x0, bl0.y, bl0.z], [x1, bl1.y, bl1.z], [x1, br1.y, br1.z], UV_TRIM)
+      }
     }
 
     // End caps: lower body fan below the belt, upper fan above it (glass when the end station is greenhouse).
@@ -588,28 +621,6 @@ function addLampCluster(
   }
 }
 
-/** Dark wheel-arch liners on both flanks so the separate wheels sit in wells, not against a flat slab. */
-function addArches(mb: MeshBuilder, axles: readonly number[], rWheel: number, yBot: number, sideZ: (y: number) => number, detailed: boolean) {
-  const rA = rWheel * 1.14
-  const cy = rWheel
-  const yMin = yBot + 0.4
-  const aMin = Math.asin(Math.max(-1, Math.min(1, (yMin - cy) / rA)))
-  const n = detailed ? 10 : 5
-  // One flat liner just proud of the widest flank it covers, so the curved side never pokes through it.
-  let zMax = 0
-  for (let y = yMin; y <= cy + rA; y += 0.5) zMax = Math.max(zMax, sideZ(y))
-  for (const ax of axles) {
-    for (const s of [-1, 1]) {
-      const pts: number[][] = []
-      for (let k = 0; k <= n; k++) {
-        const a = aMin + (Math.PI - 2 * aMin) * (k / n)
-        pts.push([ax + Math.cos(a) * rA, cy + Math.sin(a) * rA, s * (zMax + 0.16)])
-      }
-      mb.addFan(pts, [0, 0, s], UV_ARCH)
-    }
-  }
-}
-
 /** The lamp style each passenger archetype wears, and the lamp anchor points it reports to the street's lights. */
 interface PassengerCfg {
   yBot: number
@@ -671,6 +682,7 @@ function makePassengerSpec(sizeCells: readonly [number, number, number], cfg: Pa
     },
     build(mb, detailed) {
       mb.addLoftedBody(stations, detailed ? 6 : 3, detailed ? 3 : 1, UV_PAINT, UV_PAINT, {
+        wells: { axles: [hl * 0.59, -hl * 0.60], radius: wheelR },
         crown: cfg.crown, linear: cfg.linear, pillars: (cfg.pillars ?? []).map((f) => f * hl), pillarW: detailed ? 3.2 : 4,
       })
       addLampCluster(mb, hl, true, head.y0, head.y1, head.zIn, head.zOut, style, detailed)
@@ -681,11 +693,6 @@ function makePassengerSpec(sizeCells: readonly [number, number, number], cfg: Pa
       mb.addFan([[hl + 0.25, nose[1] + 2, -gz], [hl + 0.25, nose[1] + 2, gz], [hl + 0.25, gy1, gz], [hl + 0.25, gy1, -gz]], [1, 0, 0], UV_TRIM)
       const py = tail[1] + (rear.y0 - tail[1]) * 0.45
       mb.addFan([[-hl - 0.25, py - 2.4, -6], [-hl - 0.25, py - 2.4, 6], [-hl - 0.25, py + 2.4, 6], [-hl - 0.25, py + 2.4, -6]], [-1, 0, 0], UV_CREAM)
-      // Wheel wells, read from the side at the lower body's width.
-      addArches(mb, [hl * 0.64, -hl * 0.62], wheelR, yBot, (y) => {
-        const t = Math.max(0, Math.min(1, (y - yBot) / Math.max(1, yBelt - yBot)))
-        return hw * 0.96 + hw * 0.04 * t + Math.sin(t * Math.PI) * 0.04 * hw
-      }, detailed)
       if (detailed) {
         // Lower splitter & rear diffuser, side skirts, mirrors and door handles.
         mb.addBox(hl - 5, hl + 0.8, nose[1] - 1.0, nose[1] + 2.0, -hw * 0.82, hw * 0.82, UV_TRIM)
@@ -798,11 +805,10 @@ const ARCHETYPE_SPECS: Readonly<Record<FleetArchetypeId, ArchetypeSpec>> = {
         [hl * 0.56, yBot, yBelt, yRoof, hw * 0.96, hw, hw * 0.88, 1],
         [hl * 0.76, yBot, yBelt, yBelt + 8, hw * 0.95, hw, hw * 0.90, 0],
         [hl, yBot + 2, yBelt * 0.82, yBelt * 0.86, hw * 0.88, hw * 0.92, hw * 0.84, 0],
-      ], detailed ? 6 : 3, detailed ? 3 : 1)
+      ], detailed ? 6 : 3, detailed ? 3 : 1, UV_PAINT, UV_PAINT, { wells: { axles: [hl * 0.66, -hl * 0.6], radius: 15 } })
       addLampCluster(mb, hl, true, 28, yBelt * 0.82 - 0.6, hw * 0.44, hw * 0.8, 'swept', detailed)
       addLampCluster(mb, -hl, false, 32, 46, hw * 0.62, hw * 0.86, 'swept', detailed)
       mb.addFan([[hl + 0.25, yBot + 4, -hw * 0.38], [hl + 0.25, yBot + 4, hw * 0.38], [hl + 0.25, 34, hw * 0.38], [hl + 0.25, 34, -hw * 0.38]], [1, 0, 0], UV_TRIM)
-      addArches(mb, [hl * 0.66, -hl * 0.6], 15, yBot, () => hw * 1.022, detailed)
     },
   },
   truck: {
@@ -969,7 +975,7 @@ export interface FleetLod2GpuPack {
 
 /**
  * Uploads the entire preloaded LOD2/LOD3 polygon fleet onto `device` as lightweight `HuskLoaded` slots
- * sharing a single 64x64 RGBA8 material atlas (~2.4 MB total GPU memory, < 5 ms upload).
+ * sharing a single 64x64 RGBA8 material atlas (~3.6 MB total GPU memory, < 5 ms upload).
  */
 export function uploadFleetLod2(
   device: GPUDevice,
