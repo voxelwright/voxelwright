@@ -9,6 +9,8 @@ export interface Loader {
   step(stage: Stage, next?: string): void
   progress(share: number): void
   stageProgress?(stage: Stage, share: number, detail?: string, timeoutMs?: number): void
+  /** Expected wait for street life after measured warmup, when arriving by map. */
+  arrivalEstimate?(ms: number): void
   /** A compile that actually took a device slot. Release it on success or failure. */
   compiling?(label: string): ((success: boolean) => void) | undefined
   shaderProgress?(done: number, total: number): void
@@ -25,6 +27,7 @@ export const loading: Loader = {
   step: (stage, next) => shown?.step(stage, next),
   progress: (share) => shown?.progress(share),
   stageProgress: (...args) => shown?.stageProgress?.(...args),
+  arrivalEstimate: shown?.arrivalEstimate,
   compiling: shown?.compiling,
   shaderProgress: (done, total) => shown?.shaderProgress?.(done, total),
   onSkipShaders: (cb) => shown?.onSkipShaders?.(cb),

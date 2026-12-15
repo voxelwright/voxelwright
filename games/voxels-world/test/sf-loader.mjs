@@ -724,6 +724,7 @@ const shadersStage = async (name, kind, ask, view, mobile) => {
     await page.evaluate(() => {
       document.documentElement.dataset.publicRelease = ''
       villageLoading.step('gpu')
+      villageLoading.arrivalEstimate?.(5000)
     })
     await page.clock.runFor(2100)
     const early = await read()
@@ -772,6 +773,13 @@ const shadersStage = async (name, kind, ask, view, mobile) => {
     await page.evaluate(() => globalThis.releaseHero(false))
     await page.clock.runFor(3000)
     check((await read()).stalled, 'a failed shader is not headway')
+    await page.evaluate(() => {
+      villageLoading.shaderProgress(13, 13)
+      villageLoading.stageProgress('shaders', 0.90, 'Warming scene effects · 1/2')
+    })
+    const effects = await read()
+    check(effects.label.includes('scene effects · 1/2'), 'the first provider label survives rounding at the end of warmup')
+    check(effects.eta === '~0:06 left', 'the last shader estimate includes the separate traffic wait')
     await page.evaluate(() => {
       villageLoading.step('shaders', 'Opening the city map')
       villageLoading.stageProgress('handoff', 0.5, 'Streaming the street view')

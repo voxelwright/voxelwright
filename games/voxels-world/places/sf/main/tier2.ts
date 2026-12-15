@@ -3,7 +3,7 @@
 // and portal/flight modules stay completely off the Frame 1 bundle & critical path.
 import type { PlayerHealth, PlayerDeath } from '../../../../../engine/page/damage-events.ts'
 import type { EngineContext } from '../../../../../engine/runtime/create-engine.ts'
-import { behind } from './behind-loader.ts'
+import { behind, STALL_MS } from './behind-loader.ts'
 import {
   fleetLod2Info, fleetLod2Ready, huskPackUrls, huskStreet, huskStreetModels, huskVariantFor,
   setHuskStreet, whenFleetLod2Ready,
@@ -112,6 +112,8 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
   const hasCompute = typeof device.createComputePipelineAsync === 'function'
   const { march, blit, farModel, released, nearLevels } = pipelines
   const { pose, street, first, own, scenarioAsked, deliveryAsked, introAsked, garagesWanted, arrivalAsked } = camera
+
+  loading.arrivalEstimate?.(arrivalAsked ? STALL_MS : 0)
 
   const simClock = ctx.clock
   const folkClock = { now: () => simClock.now() }

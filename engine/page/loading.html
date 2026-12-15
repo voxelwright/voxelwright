@@ -113,7 +113,7 @@
     <div class="bar" role="progressbar" aria-label="Opening {{name}}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><i></i></div>
     <div class="readout"><b class="percent"></b><span class="eta"></span><span class="elapsed"></span></div>
     <div class="skip" hidden><button type="button">Skip</button><span>May stutter briefly while graphics finish warming</span></div>
-    <div class="slow" role="status" hidden><span>Still going — a slow connection can take a while. You can wait or reload.</span><button type="button">Reload</button></div>
+    <div class="slow" role="status" hidden><span>Still going — this step is taking longer than expected. You can wait or reload.</span><button type="button">Reload</button></div>
     <div class="reaction" hidden><button type="button" aria-live="polite">Play a reaction test</button></div>
   </div>
 </div>
@@ -578,6 +578,10 @@
     }, 900 + Math.random() * 1600)
   })
 
+  // A city arrival can spend a fixed wait on traffic even on a fast connection.
+  // Predict only the work up to handoff from the measured loading rate.
+  const beforeHandoff = 1 - STAGES[SHADERS_STAGE + 1][2]
+  let arrivalMs = 0
   // Estimate from this visit's average rate of weighted work. Never count down
   // on a stopped stage or predict a finish for an unmeasured handoff.
   const mark = () => {
@@ -587,7 +591,7 @@
     slow.hidden = !stalled
     reaction.hidden = seconds < 2 || stalled || !!finishing
     if (stalled && play.dataset.light) resetLight('Play a reaction test')
-    const remaining = fraction ? Math.ceil((since - started) / 1000 / fraction - seconds) : 0
+    const remaining = fraction ? Math.ceil(((since - started) * beforeHandoff / fraction + arrivalMs) / 1000 - seconds) : 0
     const estimate = finishing ? '' : stalled ? 'Waiting'
       : seconds < 2 || reached < WORLD_STAGE || reached > SHADERS_STAGE || remaining <= 0 || now - since > 5000 ? 'Estimating…' : `~${clock(remaining)} left`
     write(eta, estimate)
@@ -663,6 +667,7 @@
       if (stage === 'world') gatedWorld = true
       advance(STAGES.findIndex(([s]) => s === stage), part, detail, timeoutMs)
     },
+    arrivalEstimate(ms) { arrivalMs = ms },
     compiling(label) {
       if (over || finishing || failed) return
       const job = { label }
@@ -678,7 +683,7 @@
       if (shadersSkipped || !Number.isInteger(done) || !Number.isInteger(total) || total <= 0 || done > total) return
       // These are warmup steps, some of which cover multiple shaders. Leave
       // the final tenth for providers, hidden frames and the GPU queue.
-      advance(SHADERS_STAGE, 0.9 * done / total, `Warming graphics · ${done}/${total}`)
+      advance(SHADERS_STAGE, 0.9 * (done / total), `Warming graphics · ${done}/${total}`)
     },
     onSkipShaders(cb) { if (typeof cb !== 'function') return; if (shadersSkipped) { try { cb() } catch {}; return } skipCallbacks.push(cb); syncSkip() },
     view(eye) { if (over || failed) return; told = eye; if (kind === 'fog') size() },
