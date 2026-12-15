@@ -165,13 +165,50 @@ check(() => {
       offset = sign * (local(corner, rig.neck)[0] - local(straight, rig.neck)[0])
       peak = Math.max(peak, offset)
       for (const leg of [rig.legL, rig.legR]) {
-        assert.ok(Math.hypot(...sub(local(corner, leg[2]), local(straight, leg[2]))) < 0.001, 'banking disturbs the step')
+        const [x, y, z] = sub(local(corner, leg[2]), local(straight, leg[2]))
+        assert.ok(Math.abs(y) < 0.06 && Math.hypot(x, z) <= 1.51, 'turn fit lifted or overreached a shoe')
+        const heel = leg === rig.legL ? rig.ankleLY : rig.ankleRY
+        if (local(straight, leg[2])[1] > heel + 1) {
+          assert.ok(Math.hypot(x, y, z) < 0.001, 'the swinging leg must keep the recorded arc')
+        }
       }
     }
     assert.ok(peak > 0.25 && peak < 1, `${fps} Hz: lean into the bend by a few cm, got ${peak * 10} cm`)
     assert.ok(Math.abs(offset) < 0.01, 'settle upright after the turn')
   }
-  ok('#1405 the body leans into either turn and settles without changing foot placement at 30, 60 and 120 Hz')
+  ok('#1405 the body leans into either turn and settles without disturbing the free leg at 30, 60 and 120 Hz')
+})
+
+// Measure both balls of the feet in world space through loaded frames
+// on a tight arc. Alternate floating origins to catch an anchor-relative lock.
+check(() => {
+  const rig = limbRigFor(player)
+  let worst = 0
+  for (const fps of [30, 60, 120]) for (const sign of [-1, 1]) {
+    const inst = createAnimInstance(player, crowdVariety(1, player.name, true))
+    const at = [0, 0, 0], last = new Map(), slip = []
+    for (let i = 0; i < fps * 3; i++) {
+      const t = i / fps, yaw = sign * 3 * t
+      at[0] += Math.sin(yaw) * 45 / fps
+      at[2] -= Math.cos(yaw) * 45 / fps
+      const anchor = i % 2 ? [100, 0, -80] : [0, 0, 0]
+      stepCharacterAnim(inst, { seed: 1, own: true, at, yaw, walking: 1, running: 1, pace: 45,
+        weaponAnim: { tool: 'sixSeven', ads: false, fireAge: Infinity } }, anchor, t)
+      if (t < 0.5) continue
+      for (const toe of [rig.toeL, rig.toeR]) {
+        const point = world(inst, toe).map((v, k) => v + anchor[k])
+        const ankle = toe === rig.toeL ? rig.legL[2] : rig.legR[2]
+        const down = point[1] < 0.35 && local(inst, ankle)[1] < 1.6
+        const prev = last.get(toe)
+        if (down && prev) slip.push(Math.hypot(point[0] - prev[0], point[2] - prev[2]) * fps / 45)
+        last.set(toe, down ? point : null)
+      }
+    }
+    assert.ok(slip.length > 8)
+    worst = Math.max(worst, slip.sort((a, b) => a - b)[Math.floor(slip.length / 2)])
+  }
+  assert.ok(worst < 0.18, `supporting toe skates at ${(worst * 100).toFixed(1)}% of travel speed`)
+  ok(`#1405 a turning sprint holds the loaded toe, worst median slip ${(worst * 100).toFixed(1)}% of travel speed`)
 })
 
 check(() => {
@@ -208,6 +245,32 @@ check(() => {
     assert.ok(Math.abs(wrap(drawnYaw(inst) - Math.PI)) < 0.03, 'complete the turn within half a second')
   }
   ok('#1405 a free half turn has a bounded turn rate at phone and desktop frame rates')
+})
+
+// Third-person free movement changes heading before the old velocity has
+// died away. Keep the stride moving forward through that reversal. Aiming
+// while backing up deliberately still needs the reverse cycle.
+check(() => {
+  for (const fps of [30, 60, 120]) {
+    const inst = createAnimInstance(player)
+    let z = 0, speed = -45
+    for (let f = -fps; f <= fps; f++) {
+      speed += ((f < 0 ? -45 : 45) - speed) * (1 - Math.exp(-10 / fps))
+      z += speed / fps
+      const ads = f >= fps * 0.75
+      stepCharacterAnim(inst, {
+        own: true, seed: 1, at: [0, 0, z], yaw: f < 0 || ads ? 0 : Math.PI,
+        walking: 1, running: 1, pace: Math.abs(speed),
+        weaponAnim: { tool: 'sixSeven', ads, fireAge: Infinity },
+      }, [0, 0, 0], 1 + f / fps)
+      if (!ads) {
+        assert.ok(inst.activeRate > 0, `${fps} Hz: free turn reversed the stride on frame ${f}`)
+        assert.ok(Math.abs(inst.warp) < 0.01, `${fps} Hz: free turn twisted the legs on frame ${f}`)
+      }
+    }
+    assert.ok(inst.activeRate < 0, 'deliberate backpedaling still reverses the gait')
+  }
+  ok('#1405 an about-face keeps a forward stride while intentional backpedaling reverses it')
 })
 
 // Include quick reversals as well as a full raise and release. Follow the

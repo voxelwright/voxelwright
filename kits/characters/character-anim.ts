@@ -258,6 +258,10 @@ export interface CharacterAnimInstance {
   trailingZ: number
   /** Signed look into a turn (radians), eased independently of the root. */
   lookAhead: number
+  /** Supporting toe in world cells during a free turn. -1 between contacts. */
+  turnToe: number
+  turnX: number
+  turnZ: number
   /** Rise over run of the ground under the feet along the way they go, eased (+ uphill). */
   grade: number
   /** The way the drawn body faces (radians, `Person.yaw`'s convention), turned smoothly toward `p.yaw`. */
@@ -402,6 +406,9 @@ export function createAnimInstance(asset: CharacterAsset, variety: CrowdVariety 
     trailingX: 0,
     trailingZ: 0,
     lookAhead: 0,
+    turnToe: -1,
+    turnX: 0,
+    turnZ: 0,
     grade: 0,
     facing: 0,
     hasFacing: false,
@@ -1147,10 +1154,11 @@ function sampleFootGround(
   cosYaw: number, sinYaw: number,
   scale: number,
   footGround: (x: number, z: number, refY?: number) => number,
+  shiftX = 0, shiftZ = 0,
 ): number {
-  const ax = wm[ankle * 16 + 12], az = wm[ankle * 16 + 14]
-  const tx = toe >= 0 ? wm[toe * 16 + 12] : ax
-  const tz = toe >= 0 ? wm[toe * 16 + 14] : az - 1.4
+  const ax = wm[ankle * 16 + 12] + shiftX, az = wm[ankle * 16 + 14] + shiftZ
+  const tx = toe >= 0 ? wm[toe * 16 + 12] + shiftX : ax
+  const tz = toe >= 0 ? wm[toe * 16 + 14] + shiftZ : az - 1.4
 
   let best = -Infinity
   let hits = 0
@@ -1485,6 +1493,65 @@ function fitFootContact(
   const h = leg[0] * 16 + 12, k = leg[1] * 16 + 12
   solveTwoBone(asset, wm, localR, leg, ax + mx*s, catching ? ay + my*s : wm[f+1], az + mz*s,
     wm[k] - wm[h], wm[k+1] - wm[h+1], wm[k+2] - wm[h+2], 1)
+}
+
+/** During a bend the outside foot covers more ground than the inside one.
+ * Hold the loaded toe in world space, then roll off it as the heel rises.
+ * Let the terrain solver own every step with a change of support height. */
+function plantTurn(inst: CharacterAnimInstance, p: Person, anchor: readonly number[]): void {
+  const { asset, model: m, worldMats: wm } = inst
+  // Each half-cycle starts at the corresponding foot’s forward reach.
+  // Wait for the toe to land and fade out after the passing pose at 0.25.
+  const phase = inst.loco.stridePhase ?? 0
+  const left = phase < 0.5
+  const beat = left ? phase : phase - 0.5
+  const rig = limbRigFor(asset)
+  const leg = left ? rig.legL : rig.legR
+  const toe = left ? rig.toeL : rig.toeR
+  if (!leg || toe < 0 || beat < 0.13 || beat >= 0.45) {
+    inst.turnToe = -1
+    return
+  }
+  const f = leg[2] * 16 + 12, t = toe * 16 + 12
+  const lift = wm[t+1] - (left ? rig.toeLY : rig.toeRY)
+  const heel = wm[f+1] - (left ? rig.ankleLY : rig.ankleRY)
+  const contact = 1 - smoothstep01(Math.max((lift - 0.18) / 0.26, (heel - 0.35) / 0.65, (beat - 0.26) / 0.19))
+  if (contact <= 0) {
+    inst.turnToe = -1
+    return
+  }
+  const x = anchor[0] + m[12] + m[0] * wm[t] + m[8] * wm[t+2]
+  const z = anchor[2] + m[14] + m[2] * wm[t] + m[10] * wm[t+2]
+  if (inst.turnToe !== toe) {
+    inst.turnToe = toe
+    inst.turnX = x
+    inst.turnZ = z
+    return
+  }
+  const dx = inst.turnX - x, dz = inst.turnZ - z
+  const inv = 1 / (m[0] * m[0] + m[2] * m[2])
+  const weight = contact * smoothstep01(Math.abs(inst.lookAhead) / 0.09)
+  // Cap horizontal travel at 15 cm. Project onto the reachable disk at
+  // the recorded ankle height, keeping a little bend in the loaded knee.
+  // A full 3D reach clamp here would lift the sole on the outside of a bend.
+  const h = leg[0] * 16 + 12, k = leg[1] * 16 + 12
+  const upper = Math.hypot(wm[h]-wm[k], wm[h+1]-wm[k+1], wm[h+2]-wm[k+2])
+  const lower = Math.hypot(wm[k]-wm[f], wm[k+1]-wm[f+1], wm[k+2]-wm[f+2])
+  const ax = wm[f]-wm[h], az = wm[f+2]-wm[h+2], height = wm[f+1]-wm[h+1]
+  const slack = Math.max(0, (upper + lower)**2 - height*height - ax*ax - az*az)
+  const gain = Math.min(1, 1.5 / Math.max(1e-5, Math.sqrt((dx*dx + dz*dz)*inv)))
+  const targetX = ax + (m[0]*dx + m[2]*dz)*inv*gain
+  const targetZ = az + (m[8]*dx + m[10]*dz)*inv*gain
+  const reach = Math.min(1, Math.sqrt((ax*ax + az*az + 0.8*slack) / Math.max(1e-6, targetX*targetX + targetZ*targetZ)))
+  const shiftX = (targetX*reach - ax) * weight, shiftZ = (targetZ*reach - az) * weight
+  // A turn can sweep the sole sideways onto a curb missed by the unmodified step.
+  if (p.footGround && sampleFootGround(wm, leg[2], toe, p.at[0], p.at[1], p.at[2],
+      Math.cos(inst.facing), Math.sin(inst.facing), inst.variety.heightScale, p.footGround, shiftX, shiftZ) !== 0) {
+    inst.turnToe = -1
+    return
+  }
+  fitLeg(inst, leg, wm[f] + shiftX, wm[f+1], wm[f+2] + shiftZ, 1)
+  forwardKinematics(asset, inst.localT, inst.localR, inst.localS, wm)
 }
 
 /** Keep the supporting shoe in world space as the actor turns. */
@@ -2184,7 +2251,11 @@ export function stepCharacterAnim(
   // Armed, the body faces the aim and may move any way: the legs go the way it moves (backwards past 105 degrees).
   const armed = Boolean(p.weaponAnim?.tool)
   const speedH = Math.hypot(inst.velX, inst.velZ)
-  const steering = armed && !p.inCar && !p.ragdollPose?.limbs?.length && (p.walking ?? 0) > 0.12 && speedH > 2 && !override?.clip
+  // A lowered one-hand carry turns with travel. On a reversal the old
+  // velocity briefly points behind the new heading. Only steer independently
+  // when the controller keeps the chest on a target (including the grapple).
+  const followsTravel = p.own && isPistolAnimTool(p.weaponAnim?.tool) && !p.weaponAnim?.ads && !p.move?.aim
+  const steering = armed && !followsTravel && !p.inCar && !p.ragdollPose?.limbs?.length && (p.walking ?? 0) > 0.12 && speedH > 2 && !override?.clip
   // Crouched, the cycle plays in reverse like any other, but the legs are not turned to the way they go.
   const directional = steering && !p.crouching
   let relMove = 0
@@ -2561,6 +2632,12 @@ export function stepCharacterAnim(
   // Keep the pose snapshot and tracked joint velocities in sync with the actual displayed pose.
   const wm = inst.worldMats
   forwardKinematics(asset, inst.localT, inst.localR, inst.localS, wm)
+  if (lodTier === 0 && !snapImmediate && !teleported && inst.activeState === 'locomotion' &&
+      isGaitClip(asset, inst.activeClip) && !p.crouching && !p.aloft && !p.frame && !p.struck &&
+      (!plan.upper || plan.upper.lowCarry && followsTravel) && Math.abs(inst.lookAhead) > 0.005 &&
+      Math.abs(inst.grade) < 0.01 && Math.abs(inst.footOffL) + Math.abs(inst.footOffR) < 0.01) {
+    plantTurn(inst, p, anchor)
+  } else inst.turnToe = -1
   if (!override?.clip && !ragOn) {
     if (inst.inertializer.active && lodTier < 2 && inst.hasLastFootSamples && !p.inCar && !p.aloft && !p.carEntry && !p.struck && (p.down ?? 0) <= 0.05) {
       enforceInertializedFootFloor(inst, p)
