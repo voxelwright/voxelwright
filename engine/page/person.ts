@@ -26,6 +26,11 @@ import { NAMED, type Move } from './moves.ts'
 import type { Limbs } from './link.ts'
 import type { Told } from './told.ts'
 
+function groundSpeed(previous: number, measured: number, dt: number): number {
+  const next = previous + (measured - previous) * (1 - Math.exp(-dt * 45))
+  return measured < 0.5 && next < 1.5 ? 0 : next
+}
+
 /** How big someone's body is in cells (wide, tall, deep): a box 1.4 m tall on a leg that reaches 0.6 m down, 1.76 m in all. */
 export const BODY: [number, number, number] = [4, 14, 3]
 /** How a person moves until a rule says otherwise: runs at 4.5 m/s (walks at a third of it), jumps 0.75 m. */
@@ -390,6 +395,7 @@ export function person(o: {
   const walk = (to: boolean, streamingGround = false) => {
     if (to === on) return
     on = to
+    footMotion.measured = footMotion.requested = 0
     leave?.()
     leave = null
     if (!on) {
@@ -509,6 +515,16 @@ export function person(o: {
       for (const m of told.moves) if (m.id === id) {
         if (!at) at = [m.pos[0], m.pos[1], m.pos[2]]
         else { at[0] = m.pos[0]; at[1] = m.pos[1]; at[2] = m.pos[2] }
+      }
+      // A render frame without a new position says nothing about the
+      // player's speed. Use the time covered by the reply, including when
+      // it contains several frames or no complete physics step at all.
+      if (answer.step && hadPosition && at) {
+        const dt = answer.steps !== undefined ? answer.steps / 120 : answer.steppedSeconds ?? 0
+        if (dt > 0) {
+          const distance = Math.hypot(at[0] - previousX, at[2] - previousZ)
+          footMotion.measured = distance < 20 ? groundSpeed(footMotion.measured, distance / dt, dt) : 0
+        }
       }
       for (const l of told.live) if (l.id === id) {
         frame[0] = l.frame[0]; frame[1] = l.frame[1]; frame[2] = l.frame[2]; frame[3] = l.frame[3]
@@ -661,8 +677,7 @@ export function person(o: {
           const instSpeed = dt > 1e-4 ? step / dt : 0
           stride += step / strideAt(speed)
           speed += (instSpeed - speed) * Math.min(1, dt * 10)
-          moveSpeed += (instSpeed - moveSpeed) * (1 - Math.exp(-dt * 45))
-          if (instSpeed < 0.5 && moveSpeed < 1.5) moveSpeed = 0
+          moveSpeed = groundSpeed(moveSpeed, instSpeed, dt)
         }
         if (dt > 0 && Math.abs(rise) < 60) sinking += (-rise / dt - sinking) * Math.min(1, dt * 10)
         const halfStride = Math.floor(stride * 2)
@@ -673,7 +688,6 @@ export function person(o: {
           }
         }
         walking += ((speed > 3 ? 1 : 0) - walking) * Math.min(1, dt * 8)
-        footMotion.measured = moveSpeed
         crouchBlend += ((crouching ? 1 : 0) - crouchBlend) * (1 - Math.exp(-dt * 14))
         if (!crouching && crouchBlend < 1e-3) crouchBlend = 0
         shown.at = f.at

@@ -1,34 +1,43 @@
 // The player's real controller and Wasm motor have distinct clocks. Play an
 // empty stretch of level street through both before measuring the drawn shoes.
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { readFileSync, readdirSync } from 'node:fs'
 import { CHR_STATIC_FLOATS, parseCharacterPack } from '../../engine/page/character-format.ts'
 import { rows } from '../../engine/page/edits.ts'
 import { numbers } from '../../engine/page/living.ts'
 import { BODY, ON_FOOT, person } from '../../engine/page/person.ts'
+import { SF_PLAYER_SKIN, SF_SPECIALIST_SKINS } from '../../engine/page/sf-resident-roster.ts'
 import { read } from '../../engine/page/told.ts'
 import { createAnimInstance, crowdVariety, stepCharacterAnim } from '../characters/character-anim.ts'
+import { borrowClips } from '../characters/character-borrow.ts'
 import { limbRigFor } from '../characters/character-ik.ts'
 
 globalThis.matchMedia = () => ({ matches: false })
 const file = path => new Uint8Array(readFileSync(new URL('../../engine/' + path, import.meta.url))).buffer
 const wasm = new WebAssembly.Module(file('page/core.wasm'))
-const player = parseCharacterPack(file('sf/characters/style-c.chr'))
-const rig = limbRigFor(player)
+const roster = readdirSync(new URL('../../engine/sf/characters/', import.meta.url)).filter(f => f.endsWith('.chr'))
+  .map(f => parseCharacterPack(file('sf/characters/' + f)))
+const donors = [SF_PLAYER_SKIN, SF_SPECIALIST_SKINS.courier, 'resident-01-tech-founder'].map(name => roster.find(a => a.name === name))
+const player = donors[0]
 
 // Use the actual shoe mesh. A toe joint can sit above the road while
 // the tip of the rotated shoe has already gone through it.
-const shoes = [[], []]
-for (let v = 0; v < player.vertexCount; v++) {
-  const weights = [0, 0]
-  for (let k = 4 * v; k < 4 * v + 4; k++) {
-    const joint = player.jointNodes[player.skinJoints[k]]
-    if (joint === rig.toeL || joint === rig.legL[2]) weights[0] += player.skinWeights[k]
-    if (joint === rig.toeR || joint === rig.legR[2]) weights[1] += player.skinWeights[k]
+function shoeVertices(player, rig) {
+  const shoes = [[], []]
+  for (let v = 0; v < player.vertexCount; v++) {
+    const weights = [0, 0]
+    for (let k = 4 * v; k < 4 * v + 4; k++) {
+      const joint = player.jointNodes[player.skinJoints[k]]
+      if (joint === rig.toeL || joint === rig.legL[2]) weights[0] += player.skinWeights[k]
+      if (joint === rig.toeR || joint === rig.legR[2]) weights[1] += player.skinWeights[k]
+    }
+    for (let i = 0; i < 2; i++) if (weights[i] > 32767) shoes[i].push(v)
   }
-  for (let i = 0; i < 2; i++) if (weights[i] > 32767) shoes[i].push(v)
+  assert.ok(shoes.every(vertices => vertices.length), player.name)
+  return shoes
 }
-function lowest(joints, vertices) {
+
+function lowest(player, joints, vertices) {
   const src = player.staticVertices
   let low = Infinity
   for (const v of vertices) {
@@ -43,7 +52,8 @@ function lowest(joints, vertices) {
   return low / 65535
 }
 
-function street(fps, wall = false) {
+function street(fps, { wall = false, carry = false, asset = player } = {}) {
+  const rig = limbRigFor(asset), shoes = shoeVertices(asset, rig)
   const dt = 1 / fps
   const core = new WebAssembly.Instance(wasm, {}).exports
   const pad = []
@@ -72,11 +82,12 @@ function street(fps, wall = false) {
     return read(new Uint32Array(core.memory.buffer, core.bodies_words(), words))
   }
   me.heard({ figure: id, spawned: id, bodies: 1 }, step())
-  for (let j = 0; j < 2 * fps; j++) { me.frame(dt); me.heard({ step: 1, bodies: 1 }, step()) }
+  const hear = result => me.heard({ step: true, steps: core.bodies_last_steps(), bodies: 1 }, result)
+  for (let j = 0; j < 2 * fps; j++) { me.frame(dt); hear(step()) }
 
   ask = null
   let frame = 0, old = me.feet.at
-  const inst = createAnimInstance(player, crowdVariety(1, player.name, true))
+  const inst = createAnimInstance(asset, crowdVariety(1, asset.name, true))
   const toe = (node, origin) => {
     const m = inst.model, w = inst.worldMats, b = 16 * node + 12
     return origin.map((v, k) => v + m[12+k] + m[k]*w[b] + m[4+k]*w[b+1] + m[8+k]*w[b+2])
@@ -89,6 +100,7 @@ function street(fps, wall = false) {
     const p = from[0](null, t)[0]
     assert.ok(Math.abs(p.at[1] - 513) < 0.01, 'stay on the pad')
     p.footGround = () => 513
+    if (carry) p.weaponAnim = { tool: 'sixSeven', ads: false, fireAge: Infinity }
     const origin = frame % 2 ? [700, 513, 4060] : [640, 513, 4096]
     const pose = stepCharacterAnim(inst, p, origin, t)
     const speed = fps * Math.hypot(p.at[0] - old[0], p.at[2] - old[2])
@@ -100,11 +112,12 @@ function street(fps, wall = false) {
       ask = null
     }
     if (!late && reply) {
-      me.heard({ step: 1, bodies: 1 }, reply)
+      hear(reply)
       reply = null
     }
-    const soles = shoes.map(v => lowest(inst.currJoints, v) * inst.model[5] + inst.model[13])
-    return { speed, clip: pose.activeClipIndex, facing: inst.facing, soles, toes: [toe(rig.toeL, origin), toe(rig.toeR, origin)] }
+    const soles = shoes.map(v => lowest(asset, inst.currJoints, v) * inst.model[5] + inst.model[13])
+    return { speed, clip: pose.activeClipIndex, rate: inst.activeRate, facing: inst.facing, soles,
+      wrist: toe(asset.bones.leftHand, origin), toes: [toe(rig.toeL, origin), toe(rig.toeR, origin)] }
   }
 }
 
@@ -112,16 +125,19 @@ const dist = (a, b) => Math.hypot(a[0] - b[0], a[2] - b[2])
 const { idle, stroll, walk, run } = player.clipAliases
 const cm = cells => (10 * cells).toFixed(1)
 
-function stopTrials(fps) {
-  const step = street(fps)
+function stopTrials(fps, asset = player) {
+  const { idle, stroll, walk, briskWalk, run } = asset.clipAliases
+  const step = street(fps, { asset })
+  const durations = asset === player ? [1.18, 1.26, 1.35, 1.42, 1.51, 1.6, 1.65, 1.76, 1.84, 1.9, 2.01, 2.09] : [1.18, 1.26]
   const play = (strength, yaw, seconds) => Array.from({ length: Math.round(fps * seconds) }, () => step(strength, yaw))
-  let start = 0, finish = 0, slip = 0, sink = 0, push = 0
+  let start = 0, finish = 0, slip = 0, sink = 0, push = 0, count = 0
   play(0, 0, 0.5)
   let previousYaw = 0
-  for (const [strength, take] of [[0.2, stroll], [0.32, walk], [0.7, run], [1, run]]) {
+  for (const [strength, take] of [[0.2, stroll], [0.32, briskWalk ?? walk], [0.7, run], [1, run]]) {
     // Release at different points in the cycle, then turn around from rest.
-    for (const duration of [1.18, 1.42, 1.65, 1.9]) {
-      const yaw = duration > 1.5 ? Math.PI : 0
+    for (const duration of durations) {
+      count++
+      const yaw = (count - 1) % 4 >= 2 ? Math.PI : 0
       const stride = play(strength, yaw, duration)
       const braking = play(0, yaw, 0.9)
       const still = braking.slice(braking.findLastIndex(f => f.speed >= 0.5) + 1)
@@ -144,11 +160,11 @@ function stopTrials(fps) {
       slip = Math.max(slip, Math.min(...drift))
     }
   }
-  console.log(`  ${fps} Hz, 16 starts/stops, delay ${start}/${finish} frames, support drift ${cm(slip)} cm, deepest sole ${cm(sink)} cm`)
+  if (asset === player) console.log(`  ${fps} Hz, ${count} starts/stops, delay ${start}/${finish} frames, support drift ${cm(slip)} cm, deepest sole ${cm(sink)} cm`)
   assert.ok(start <= 1 && finish <= 1, 'respond within one frame of physical motion and rest')
   assert.ok(push < 0.5, `a straight push-off needs a planted shoe, slid ${cm(push)} cm`)
   assert.ok(slip < 0.5, 'one planted shoe stays within 5 cm of its spot')
-  assert.ok(sink < 0.3, 'the pavement should not cover more than the outsole')
+  assert.ok(sink < 0.15, 'the pavement should not cover more than the tread')
 }
 
 function reversals(fps) {
@@ -171,7 +187,7 @@ function reversals(fps) {
 }
 
 function blocked(fps) {
-  const step = street(fps, true)
+  const step = street(fps, { wall: true })
   let stopped = 0
   for (let i = 0; i < fps * 2; i++) {
     const f = step(0.7, 0)
@@ -189,6 +205,59 @@ function blocked(fps) {
     if (i > fps / 4) assert.equal(f.clip, stroll, 'keep the same walk through missed reports')
   }
   console.log(`  ${fps} Hz, held against a wall and walked away on alternate physics frames`)
+}
+
+function slide(fps) {
+  // A glancing collision lets the player move along the wall. The legs
+  // need to follow that path even though the stick points into the wall.
+  for (const [degrees, strength, clip] of [[10, 1, stroll], [-20, 1, walk], [30, 0.7, walk]]) {
+    const step = street(fps, { wall: true })
+    let prev, travel = 0, slip = 0
+    for (let i = 0; i < 2 * fps; i++) {
+      const f = step(strength, degrees * Math.PI / 180)
+      if (i >= fps) {
+        assert.equal(f.clip, clip, `${degrees}° into a wall should play the walk the body can manage`)
+        travel += f.speed / fps
+        const k = f.soles[0] < f.soles[1] ? 0 : 1
+        slip += dist(f.toes[k], prev.toes[k])
+      }
+      prev = f
+    }
+    assert.ok(travel > 4 && slip < travel * 0.6, `${degrees}° lower foot sliding ${cm(slip)} cm over ${cm(travel)} cm`)
+  }
+  console.log(`  ${fps} Hz, a glancing collision turns the legs along the wall`)
+}
+
+function lateReplies(fps) {
+  for (const [strength, clip] of [[0.1, stroll], [0.32, walk], [0.7, run]]) {
+    const step = street(fps)
+    let min = Infinity, max = 0
+    for (let i = 0; i < 2 * fps; i++) {
+      // One missed update, then whole batches covering 100 ms at a time.
+      const late = i === fps / 2 || (i >= fps && (i + 1) % (fps / 10) !== 0)
+      const f = step(strength, 0, late)
+      if (i < fps / 3) continue
+      assert.equal(f.clip, clip, `a late reply interrupted ${player.clips[clip].name}`)
+      min = Math.min(min, f.rate)
+      max = Math.max(max, f.rate)
+    }
+    assert.ok(max < min * 1.1, 'a held speed should keep the same cadence across late replies')
+  }
+  console.log(`  ${fps} Hz, steady steps between 100 ms motor replies`)
+}
+
+function carryStop(fps, asset = player) {
+  const free = street(fps, { asset }), carry = street(fps, { carry: true, asset })
+  let wrist = 0, shoe = 0
+  for (let i = 0; i < 3 * fps; i++) {
+    const strength = i < fps / 2 || i >= 2 * fps ? 0 : 1
+    const a = free(strength), b = carry(strength)
+    if (i < 2 * fps) continue
+    wrist = Math.max(wrist, dist(a.wrist, b.wrist))
+    for (let k = 0; k < 2; k++) shoe = Math.max(shoe, dist(a.toes[k], b.toes[k]))
+  }
+  assert.ok(wrist < 0.5 && shoe < 0.5, `low carry changed free wrist by ${cm(wrist)} cm, feet by ${cm(shoe)} cm on release`)
+  if (asset === player) console.log(`  ${fps} Hz, the free arm and both legs finish the same step with a low carry`)
 }
 
 function interruptions(fps) {
@@ -224,6 +293,21 @@ for (const fps of [30, 60, 120]) {
   stopTrials(fps)
   reversals(fps)
   blocked(fps)
+  slide(fps)
+  lateReplies(fps)
+  carryStop(fps)
   interruptions(fps)
 }
-console.log('character-street: 12 checks passed')
+// Retargeting changes stance width, the shoe mesh and the resting
+// elbow. Drive the other rigs through the same controller as the player.
+for (const raw of roster) {
+  if (raw === player) continue
+  const asset = borrowClips(raw, donors)
+  try {
+    stopTrials(60, asset)
+    carryStop(60, asset)
+  } catch (error) {
+    throw new Error(asset.name, { cause: error })
+  }
+}
+console.log(`character-street: 21 player checks and ${roster.length - 1} alternate rigs passed`)

@@ -108,6 +108,8 @@ export interface LocoState {
   pivoting?: boolean
   /** Hysteresis for light stick pressure within the walking gait. */
   strolling?: boolean
+  /** Time the player travelled well below the requested pace. */
+  limitedFor?: number
   /** Seconds off the ground in a row. */
   aloftFor: number
   /** Moving against the way the body faces (armed): the walk or run plays backwards. */
@@ -315,6 +317,11 @@ const NAMED_CAR_MOVES: readonly (readonly [unknown, CanonicalClipKey])[] = [
 
 // ── Declarative locomotion blend tree ──
 
+// Allow a start to build speed before treating a shortfall as a constraint.
+export function limitedByGround(loco?: LocoState | null): boolean {
+  return (loco?.limitedFor ?? 0) >= 0.15
+}
+
 function evaluateLocomotionBlendTree(ctx: AnimGraphContext): GraphEvaluation {
   const { asset, person: p, loco, deps } = ctx
   const action = resolveUpperAction(ctx)
@@ -327,10 +334,7 @@ function evaluateLocomotionBlendTree(ctx: AnimGraphContext): GraphEvaluation {
   const motion = !action || action.lowCarry ? p.footMotion : undefined
   const released = motion && motion.requested < 1
   if (motion) {
-    // Trust the fast signal only between the smoothed and requested speeds.
-    // A delayed worker can report two frames of travel together at cruise.
-    const lo = Math.min(pace, motion.requested), hi = Math.max(pace, motion.requested)
-    pace = loco?.pivoting ? Math.min(hi, motion.measured) : Math.max(lo, Math.min(hi, motion.measured))
+    pace = motion.measured
     // Coast on the current run for its last step. Never restart it from
     // a late report after the feet have already settled.
     walking = released ? +(pace > RUN_ENTER_PACE && !!loco?.gait) : +(motion.measured > 1)
@@ -338,7 +342,7 @@ function evaluateLocomotionBlendTree(ctx: AnimGraphContext): GraphEvaluation {
   }
   const isMoving = walking > 0.12
   // Pick the gait for the next step, but time it against actual travel.
-  const intent = motion && !released ? motion.requested : pace
+  const intent = motion && !released && !limitedByGround(loco) ? motion.requested : pace
   const gait = gaitFor(walking, running, intent, loco ? loco.gait : 0)
   const stroll = motion && gait === 1 && intent < (loco?.strolling ? 13.5 : 12)
   if (loco) {
@@ -370,7 +374,7 @@ function evaluateLocomotionBlendTree(ctx: AnimGraphContext): GraphEvaluation {
     } else {
       const brisk = asset.clipAliases.briskWalk
       const c = stroll && asset.clipAliases.stroll !== undefined ? asset.clipAliases.stroll
-        : brisk !== undefined && pace > deps.maxWalkPace(asset) ? brisk : pickClipAlias(asset, 'walk', 'run', 'idle')
+        : brisk !== undefined && intent > deps.maxWalkPace(asset) ? brisk : pickClipAlias(asset, 'walk', 'run', 'idle')
       base = { clip: c >= 0 ? c : 0, loop: true, rate: dir * deps.gaitRate(asset, c, pace, WALK_REF_PACE) }
     }
   } else {
@@ -380,7 +384,7 @@ function evaluateLocomotionBlendTree(ctx: AnimGraphContext): GraphEvaluation {
 
   // Keep the combat layer running across starts and stops (#1405) so arms never fade back to locomotion mid-blend.
   const stop = motion && !isMoving
-  const blend = stop ? Math.min(CLIP_BLEND_SECONDS, 0.045 + pace * 0.0045) : CLIP_BLEND_SECONDS
+  const blend = stop ? Math.min(CLIP_BLEND_SECONDS, 0.035 + pace * 0.0045) : CLIP_BLEND_SECONDS
   if (action) {
     if (!isMoving && !p.crouching) {
       const blendDuration = action.drivenTime !== undefined ? COMBAT_BLEND_SECONDS : blend
@@ -877,7 +881,7 @@ export interface PoseInertializer {
   elapsed: number
   duration: number
   mask: Uint8Array | null
-  /** On a free stop the arms finish their swing after the feet have settled. */
+  /** On a free stop the hips and arms settle after the feet. */
   followThrough: Uint8Array | null
   blendModel: boolean
 }
@@ -1299,9 +1303,11 @@ export function stepPoseInertializer(
     const h1T = plant ? legVel : bodyVel
     const o3 = i * 3
     const o4 = i * 4
-    localT[o3] += offT[o3] * h0 + velT[o3] * h1T
-    localT[o3 + 1] += offT[o3 + 1] * h0 + velT[o3 + 1] * h1T
-    localT[o3 + 2] += offT[o3 + 2] * h0 + velT[o3 + 2] * h1T
+    // The recorded hip translation carries the body's weight. Let it
+    // rise out of the last step over the full blend, as the arms settle.
+    localT[o3] += offT[o3] * body + velT[o3] * bodyVel
+    localT[o3 + 1] += offT[o3 + 1] * body + velT[o3 + 1] * bodyVel
+    localT[o3 + 2] += offT[o3 + 2] * body + velT[o3 + 2] * bodyVel
 
     // Preserve authored negative scales (e.g. mirrored GLB X-scale = -1) while keeping scales away from zero.
     for (let k = 0; k < 3; k++) {
